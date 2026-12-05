@@ -19,6 +19,8 @@
 | 行号与标题 | 开启行号时标题不放大，只加粗着色；关闭行号时按级别放大 |
 | 中文斜体 | 不做：编辑器和预览里汉字都保持直立，西文照常变斜 |
 | 中西文间距 | 不插入空格，交给系统排版和预览的样式表 |
+| HTML 强调标签 | `<strong>`、`<em>`、`<del>` 这类 GitHub 会渲染的标签，编辑器里照样显示粗体、斜体、删除线，标签本身变淡 |
+| Swift 语言模式 | Swift 6；App 默认在主线程运行，逻辑包不设默认隔离（ADR-014） |
 | 发行 | 开源，同时在 App Store 收费 |
 | 开发方式 | AI 编码代理写代码，一人把关验收 |
 
@@ -33,7 +35,7 @@ MDMdE/
 │   ├── paper-lessons.md      Paper 三篇文章的要点，以及对本项目的影响
 │   ├── naming.md             名称、副标题、包名的约定
 │   ├── scope.md              范围：逐项需求的做法与状态，与 Xed-Editor 的对照
-│   ├── decisions.md          十三项技术决策：结论、依据、待验证的问题
+│   ├── decisions.md          十四项技术决策：结论、依据、待验证的问题
 │   ├── feature-backlog.md    值得加入的功能，按性价比排序
 │   ├── safari-tabs.md        Safari 标签页的行为拆解与照做的办法
 │   ├── roadmap.md            三个阶段与过关标准
@@ -57,10 +59,11 @@ MDMdE/
 
 | 部分 | 状态 |
 | --- | --- |
-| `Packages/MarkdownCore` | 已用 Swift 6.4.3 在 Linux 上编译并通过 29 个单元测试。「加粗遇到中文标点」的判定与 markdown-it 的 2,112 个实际渲染结果完全一致 |
+| `Packages/MarkdownCore` | 已用 Swift 6.4.3 在 Linux 上编译并通过 29 个单元测试，在 Mac（Swift 6.4.2）上同样通过。「加粗遇到中文标点」的判定与 markdown-it 的 2,112 个实际渲染结果完全一致 |
 | `spikes/02-preview-web` | 已在无头 Chromium 里实测：功能覆盖、中文不做斜体、过滤、滚动同步、长文耗时全部通过 |
 | `spikes/03-language-service` | 已在 V8 和真正的 JavaScriptCore（关闭 JIT）里实测通过 |
-| `spikes/01`、`spikes/05`、`spikes/03/host-swift` | 只通过了语法检查，**没有在 Xcode 里编译过** |
+| `spikes/01-editor-textkit2` | 2026-12-05 在 Xcode 27.2 上编译通过，在 iOS 27.2 模拟器上运行过，修了一处样式不刷新的缺陷；**真机未验证** |
+| `spikes/05`、`spikes/03/host-swift` | 只通过了语法检查，**没有在 Xcode 里编译过** |
 | `spikes/04-libgit2-build` | 脚本**没有运行过** |
 
 ## 今天从哪里开始

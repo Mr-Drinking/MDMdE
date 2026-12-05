@@ -1,5 +1,6 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 6.0
 // 纯逻辑包：不依赖 UIKit，macOS 和 Linux 上都能用 `swift test` 验证。
+// Swift 6 语言模式（ADR-014）。不设默认隔离：任何线程都能调用，语言服务、字数统计可能在后台用到。
 import PackageDescription
 
 let package = Package(
@@ -14,5 +15,6 @@ let package = Package(
             dependencies: ["MarkdownCore"],
             resources: [.copy("Fixtures")]
         ),
-    ]
+    ],
+    swiftLanguageModes: [.v6]
 )

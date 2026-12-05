@@ -1,6 +1,7 @@
 // 原型用的简化高亮：逐段落用正则套样式，标记字符保留但变淡。
-// 【未编译验证】它不是最终的扫描器，只用来验证「段落级、只影响显示」这条技术路线和性能量级。
+// 它不是最终的扫描器，只用来验证「段落级、只影响显示」这条技术路线和性能量级。
 // 加粗 / 斜体 / 删除线会先用 MarkdownCore 的定界规则判断：GitHub 不会渲染的，这里也不显示成粗体。
+// 反过来，<strong>、<em>、<del> 这类 GitHub 会渲染的 HTML 标签，这里也显示出对应的样式，标签本身变淡。
 
 import UIKit
 import MarkdownCore
@@ -105,6 +106,11 @@ struct MarkdownStyler {
     private static let strike = regex(#"(~~)(?=\S)(.+?)(?<=\S)\1"#)
     private static let link = regex(#"(!?\[)([^\]\n]*)(\]\()([^)\n]*)(\))"#)
     private static let htmlTag = regex(#"</?[A-Za-z][^>\n]*>"#)
+    /// 行内 HTML 的强调标签：格式栏在中文标点旁插的就是这些，插完要看得出效果。
+    /// 第 1 组是标签名，第 2 组是内容；标签名不分大小写，可以带属性。嵌套时只认最外层（原型）。
+    private static let htmlEmphasis = try! NSRegularExpression(
+        pattern: #"<(strong|b|em|i|del|s|strike)(?:\s[^>\n]*)?>(.+?)</\1\s*>"#,
+        options: [.caseInsensitive])
 
     /// paragraph 是一个段落的可变副本；location 是它在整篇文档里的起始位置（UTF-16）。
     func apply(to paragraph: NSMutableAttributedString, at location: Int, blocks: BlockMap) {
@@ -171,6 +177,16 @@ struct MarkdownStyler {
         styleDelimited(Self.emphasis) { paragraph.addAttribute(.font, value: italicFont, range: $0) }
         styleDelimited(Self.strike) {
             paragraph.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: $0)
+        }
+        // 行内 HTML 的强调标签：内容按对应样式显示，标签本身在后面统一变淡。
+        // <em>、<i> 用的是同一个斜体字体，汉字照样保持直立（ADR-013）。
+        for match in Self.htmlEmphasis.matches(in: string, range: full) where !insideCode(match.range) {
+            let content = match.range(at: 2)
+            switch ns.substring(with: match.range(at: 1)).lowercased() {
+            case "strong", "b": paragraph.addAttribute(.font, value: boldFont, range: content)
+            case "em", "i": paragraph.addAttribute(.font, value: italicFont, range: content)
+            default: paragraph.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: content)
+            }
         }
 
         for match in Self.link.matches(in: string, range: full) where !insideCode(match.range) {

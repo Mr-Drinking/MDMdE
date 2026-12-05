@@ -102,12 +102,16 @@ github-markdown-css。滚动同步用「块级元素带源码行号、相邻标�
 
 **实验后填写。** 真机上首次索引：＿＿　补全：＿＿　内存：＿＿
 
-## ADR-005 Git：libgit2，首版只做 HTTPS（已定方向，待实验 04）
+## ADR-005 Git：libgit2，首版只做 HTTPS（已定方向；构建与克隆在模拟器上已验证，待真机复核）
 
 **结论。**
 
 - 引擎用 libgit2 1.9.7，自己维护构建脚本和一层 Swift 封装；2.0 正式发布后迁移。
 - **首版只做 HTTPS**（已定）：令牌或网页登录。不引入 libssh2 和 OpenSSL。
+- **HTTPS 用 libgit2 自带的 Secure Transport**（已定，2026-12-06）：首版不写自己的传输。碰上只配了 HTTP 代理（或 PAC）
+  的网络连不上，或者苹果宣布拿掉 Secure Transport（每年看 WWDC 的 SDK 测试版），就直接换成基于 URLSession 的传输
+  （`git_transport_register` 加 `git_transport_smart`）。不走只换加密层的 Network.framework（`git_stream_register`）：
+  它解决 TLS 1.3 和弃用，代理照样不通，最后还是得写 URLSession 的传输。
 - 提交签名用 SSH 签名格式，密钥由 CryptoKit 生成和保管（可放进安全隔区）。**签名不依赖 SSH 传输**，
   所以首版就可以做。
 - `.git` 目录放在 App 容器里，工作树在容器里或用户选定的文件夹。iCloud 工作区不提供 Git。
@@ -117,10 +121,33 @@ github-markdown-css。滚动同步用「块级元素带源码行号、相邻标�
 **依据。** Working Copy、Code App、GitSync 都用 libgit2 上架；现有的 Swift 封装都不完整
 （SwiftGitX 没有凭据回调，swift-libgit2 停在 1.9.1）。
 
-**未定。** HTTPS 后端先用 Secure Transport（上限 TLS 1.2），还是直接写基于 URLSession 的传输；
-分支与冲突解决做到什么程度。
+HTTPS 的三条路：
 
-**实验后填写。** 构建是否一次通过：＿＿　克隆 GitHub：＿＿　克隆 Gitee：＿＿　体积增量：＿＿
+| | Secure Transport | Network.framework（只换加密层） | URLSession（换掉整个 HTTP 层） |
+| --- | --- | --- | --- |
+| 要写的代码 | 不用写，实验 04 已跑通 | 一个 TLS 流，参照 libgit2 自带的 Secure Transport 流（386 行 C） | 一个传输，参照 libgit2 给 Windows 写的 WinHTTP 传输（1,718 行 C） |
+| TLS 1.3 | 没有，最高 1.2 | 有 | 有 |
+| 无线局域网设置里的 HTTP 代理、PAC | 不走 | 不走，连接仍由 libgit2 自己建 | 走 |
+| 苹果的态度 | iOS 13 起弃用，iOS 27.2 的 SDK 里还在 | 推荐 | 推荐 |
+
+眼下这些差别都不碍事：GitHub、Gitee 都接受 TLS 1.2；VPN 类的代理 App 接管全部流量，三条路按理都能用（未实测）。
+以后再换，代价不比现在大：换传输只是启动时向 libgit2 注册一次，克隆、拉取、推送的调用和凭据回调都不用改。
+
+**未定。** 分支与冲突解决做到什么程度。
+
+**实验后填写**（2026-12-06，iPhone 18 Pro 模拟器，iOS 27.2）。构建是否一次通过：是。cmake 4.5.1、Xcode 27.2，约 28 秒，零警告；
+Swift 里直接 `import Clibgit2`　克隆 GitHub：通过，`github/gitignore`（12,221 个对象、3.4 MB、4,407 个提交）约 2 秒
+　克隆 Gitee：通过，同一个仓库的镜像约 2.8 秒　体积增量：真机 arm64 可执行文件里约 979 KB（只用到克隆、遍历提交、读索引），
+整个库全用上不超过约 1.4 MB。真机未测。
+
+另外确认了：
+
+- 服务器要求认证时，GitHub、Gitee 都会调用凭据回调，允许的类型是用户名加密码，令牌登录就走这条路。证书回调拿到的是系统的校验结论。
+- Secure Transport 在 iOS 27.2 SDK 里仍可用：iOS 13 起弃用，没有标成不可用。libgit2 把 TLS 限定在 1.0 到 1.2，证书交给系统校验；
+  GitHub、Gitee 都接受。它不读系统的代理设置（按源码推断，未实测）。
+- Swift 调不了可变参数的 `git_libgit2_opts`，正式的封装要加一层 C。
+
+细节见实验 04 的 README。
 
 ## ADR-006 标签页：照着 Safari 的行为自己画（待实验 05）
 

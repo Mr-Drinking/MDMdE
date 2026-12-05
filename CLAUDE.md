@@ -30,6 +30,10 @@ cd spikes/03-language-service && npm install && node build.mjs && node test/bare
 cd spikes/01-editor-textkit2 && xcodegen generate && xcodebuild -scheme EditorSpike -destination 'generic/platform=iOS Simulator' build
 ```
 
+```bash
+cd spikes/04-libgit2-build && ./build-libgit2.sh && xcodegen generate && xcodebuild -scheme CloneTest -destination 'generic/platform=iOS Simulator' build
+```
+
 ## 规则
 
 1. **逻辑与界面分开。** 能脱离界面的逻辑（解析、格式化、规则判断、编码转换）放进 `Packages/`，必须带单元测试；
@@ -68,6 +72,7 @@ cd spikes/01-editor-textkit2 && xcodegen generate && xcodebuild -scheme EditorSp
 ## 已知的坑
 
 - DOMPurify 会删掉值里含 `-->` 的 HTML 属性：Mermaid 源码不能放进属性。
+- Swift 调不了 C 的可变参数函数，比如 libgit2 的 `git_libgit2_opts`：要在 C 里包一层不带可变参数的函数。
 - 预览页设置 `<base>` 之后，`#锚点` 链接会解析到别处，要由脚本接管。
 - 语言服务用的 Markdown 解析器必须识别 YAML 头，否则它会被当成二级标题。
 - Swift 里 `"\r\n"` 是一个 `Character`。处理换行符时按字节或按 Unicode 标量处理，不要按字符。

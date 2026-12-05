@@ -14,7 +14,7 @@
 | 终端 | 不做 |
 | 工程起点 | 全新工程，按需借鉴 FSNotes（MIT）里的格式化逻辑 |
 | 最低系统 | 只支持 iOS / iPadOS 27 |
-| Git 连接 | 首版只做 HTTPS，SSH 放到后续版本 |
+| Git 连接 | 首版只做 HTTPS，用系统的 Secure Transport；SSH 放到后续版本 |
 | 开源许可证 | GPLv3 |
 | 行号与标题 | 开启行号时标题不放大，只加粗着色；关闭行号时按级别放大 |
 | 中文斜体 | 不做：编辑器和预览里汉字都保持直立，西文照常变斜 |
@@ -47,7 +47,7 @@ MDMdE/
 │   ├── 01-editor-textkit2/   编辑器内核原型（需要 Xcode）        ← 最先做
 │   ├── 02-preview-web/       预览管线（已实测通过）
 │   ├── 03-language-service/  链接补全与改名同步引用（已实测通过）
-│   ├── 04-libgit2-build/     libgit2 的 iOS 构建脚本（需要 Mac）
+│   ├── 04-libgit2-build/     libgit2 的 iOS 构建脚本与克隆测试 App（模拟器上已跑通）
 │   └── 05-tabs-ui/           标签页交互原型（需要 Xcode）
 ├── samples/                  测试文档：全特性样例、CJK 强调用例、10 万字长文
 └── scripts/                  生成长文、生成强调规则的对照用例、Mac 上的一键准备
@@ -64,7 +64,7 @@ MDMdE/
 | `spikes/03-language-service` | 已在 V8 和真正的 JavaScriptCore（关闭 JIT）里实测通过 |
 | `spikes/01-editor-textkit2` | 2026-12-06 在 iPad Pro 12.9 英寸（第 5 代，iPadOS 27.3 测试版）上验证了长文和长段落里的拼音输入、行高、代码圆角、光标，编辑器内核定案（ADR-001）。实验的其余题目待测，iPhone 未测 |
 | `spikes/05`、`spikes/03/host-swift` | 只通过了语法检查，**没有在 Xcode 里编译过** |
-| `spikes/04-libgit2-build` | 脚本**没有运行过** |
+| `spikes/04-libgit2-build` | 2026-12-06 脚本一次构建成功；测试 App 在 iOS 27.2 模拟器上用 HTTPS 克隆 GitHub、Gitee 通过，凭据回调会被调用；可执行文件增加约 1 MB。真机未测 |
 
 ## 今天从哪里开始
 

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120" viewBox="0 0 320 120">
+  <rect width="320" height="120" rx="12" fill="#e8f0fe"/>
+  <circle cx="60" cy="60" r="28" fill="#1a73e8"/>
+  <text x="104" y="54" font-family="sans-serif" font-size="18" fill="#174ea6">工作区里的图片</text>
+  <text x="104" y="80" font-family="sans-serif" font-size="13" fill="#5f6368">samples/assets/sample.svg</text>
+</svg>

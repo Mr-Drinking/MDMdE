@@ -1,0 +1,78 @@
+# 给编码代理的工程约定
+
+## 项目是什么
+
+MDMdE（Mr. Drinking's Markdown Editor，中文区叫「斟酌」）：iOS / iPadOS 27 上的原生 Markdown 写作编辑器，文件夹工作区、Safari 式标签页、GFM 预览、内置 Git（libgit2）。
+不做终端。许可证 GPLv3，作者署名一律写 Mr. Drinking。范围见 `docs/scope.md`，技术决策见 `docs/decisions.md`，命名见 `docs/naming.md`。
+
+## 目录约定
+
+- `Packages/`：不依赖 UIKit 的纯逻辑，每个包都能用 `swift test` 在命令行验证。
+- `spikes/`：技术实验。每个实验的 README 开头是「要回答的问题」，做完把结论写进 `docs/decisions.md`。
+- `docs/research/`：调研原始笔记，只读，查事实和来源用。
+- `samples/`：测试文档。改了样例要重跑依赖它的测试。
+
+## 常用命令
+
+```bash
+cd Packages/MarkdownCore && swift test
+```
+
+```bash
+cd spikes/02-preview-web && npm install && node build.mjs && node test/verify.mjs
+```
+
+```bash
+cd spikes/03-language-service && npm install && node build.mjs && node test/bare-vm.test.mjs
+```
+
+```bash
+cd spikes/01-editor-textkit2 && xcodegen generate && xcodebuild -scheme EditorSpike -destination 'generic/platform=iOS Simulator' build
+```
+
+## 规则
+
+1. **逻辑与界面分开。** 能脱离界面的逻辑（解析、格式化、规则判断、编码转换）放进 `Packages/`，必须带单元测试；
+   `swift test` 通过才算完成。
+2. **界面改动要能构建。** 改完在模拟器上构建通过。涉及输入法、手势、动画、视觉的改动，在说明里列出
+   「需要人在真机上验收的清单」，不要自己声称已经验证。
+3. **不手改 `.xcodeproj`。** 工程由 `project.yml` 经 XcodeGen 生成，改工程就改 `project.yml`。
+4. **只用公开接口。** 不调用私有 API，不依赖系统 App 的内部类。
+5. **许可证。** 项目是 GPLv3。只引入与它兼容的依赖（MIT、BSD、Apache-2.0、MPL-2.0、LGPL、带链接例外的 GPLv2）。
+   不把别的 GPL 程序（bash、git 本体、GNU 工具）链接进 App。每引入一个依赖，在 `docs/decisions.md` 记一笔。
+6. **文本文件一律 UTF-8、无 BOM、LF。**
+7. **最低系统是 iOS 27。** 不写向下兼容的分支。用到 iOS 26、27 的新接口时先查官方文档，
+   不要凭记忆写：这些接口比多数模型的训练数据新。
+8. **编辑器的四条铁律。**
+   - 文本存储里只放纯文本，样式只加在显示层（内容存储代理返回的段落副本）。
+   - 不访问 `UITextView.layoutManager`，那会让文本视图悄悄退回 TextKit 1。
+   - 开启行号时标题不放大字号，只加粗着色。倍数由 `MarkdownCore.SemanticStyle` 给出，不要在界面层另写一套。
+   - 中文不做斜体（ADR-013）。编辑器里不给汉字加倾斜矩阵；预览的样式表保留 `font-synthesis-style: none`。
+     看到「汉字没有变斜」不要当成缺陷去修。
+9. **与 GitHub 的渲染保持一致。** 加粗、斜体、删除线能否生效以 `MarkdownCore.EmphasisRules` 为准；
+   GitHub 不会渲染成粗体的文字，编辑器里也不显示成粗体，格式栏改插 HTML 标签。
+   这条管的是标记是否生效，不管字形：中文不做斜体是有意的差异。
+10. **预览与语言服务是 JavaScript。** 改了 `spikes/02-preview-web/src` 要重跑 `node test/verify.mjs`；
+    改了 `spikes/03-language-service/src` 要重跑两套测试。
+11. **不确定就写下来。** 没验证过的东西标「未验证」，不要写成事实；实验结论和踩到的坑写回对应的 README。
+12. **界面文字用简体中文，代码注释用中文，标识符用英文。**
+13. **优先用系统控件。** 系统更新时它们会自己变好；自绘的只有标签页。没有合适的系统控件时，先问这个功能是不是非做不可。
+14. **编辑器的功能按模块组织**（ADR-012）。一个功能一个模块，有明确的建立与拆除时机；文本视图、代理和控制器只做转发，
+    模块之间直接调用方法。实验 01 把功能写在一个控制器里，那是原型的写法，不是范例。
+15. **不要假设文字只从键盘进来。** 听写、随手写、扫描文本、拖放、粘贴、自动改正、写作工具都会改文本。
+    样式和结构的更新挂在文本的变化上，不挂在按键上。
+
+## 已知的坑
+
+- DOMPurify 会删掉值里含 `-->` 的 HTML 属性：Mermaid 源码不能放进属性。
+- 预览页设置 `<base>` 之后，`#锚点` 链接会解析到别处，要由脚本接管。
+- 语言服务用的 Markdown 解析器必须识别 YAML 头，否则它会被当成二级标题。
+- Swift 里 `"\r\n"` 是一个 `Character`。处理换行符时按字节或按 Unicode 标量处理，不要按字符。
+- 不要往源文件里插入中英文之间的空格。间距是排版层的事：编辑器靠系统，预览页靠样式表里的 `text-autospace`。
+- 系统框架的行为看不懂时，在自己的代码里下断点看调用栈里的方法名，或者对框架方法下符号断点。
+- `textView(_:shouldChangeTextIn:replacementText:)` 和 `textView(_:editMenuForTextIn:suggestedActions:)` 在 iOS 27 已弃用，
+  用带 `Ranges` 的版本（参数是 `[NSValue]`，可能有多段）。
+- 倾斜属性 `obliqueness` 和拉伸属性 `expansion` 在 TextKit 2 下不受支持。
+- 文本视图在可编辑状态下，系统自带的链接点按与长按很可能不触发（文档写的是只在不可编辑时可交互）。
+- 一个段落只认第一个字符上的段落样式：段落样式要加在整段的范围上。
+- 中文和西文混排的表格，只有在中文恰为两个西文字宽的等宽字体下才看得出对齐。

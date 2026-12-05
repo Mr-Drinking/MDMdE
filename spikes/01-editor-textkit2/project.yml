@@ -1,0 +1,33 @@
+# XcodeGen 工程定义。生成工程：brew install xcodegen && xcodegen generate
+# 【未在 Mac 上验证】如果 XcodeGen 报错，也可以在 Xcode 里新建一个 iOS App，
+# 把 Sources 里的文件拖进去，再把 ../../Packages/MarkdownCore 作为本地包加入。
+name: EditorSpike
+options:
+  bundleIdPrefix: io.github.mr-drinking.mdmde.spike
+  deploymentTarget:
+    iOS: "27.0"
+packages:
+  MarkdownCore:
+    path: ../../Packages/MarkdownCore
+targets:
+  EditorSpike:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: ../../samples
+        type: folder          # 整个文件夹作为资源打进包，运行时路径是 samples/xxx.md
+        buildPhase: resources
+    dependencies:
+      - package: MarkdownCore
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic

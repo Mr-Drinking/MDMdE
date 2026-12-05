@@ -8,6 +8,7 @@
 //   4. 行号栏、查找替换、写作工具、格式栏在这套方案上是否都能工作？
 
 import UIKit
+import CoreText
 import MarkdownCore
 
 final class MarkdownTextViewController: UIViewController, UITextViewDelegate, NSTextContentStorageDelegate,
@@ -40,6 +41,25 @@ final class MarkdownTextViewController: UIViewController, UITextViewDelegate, NS
     /// 行高倍数。实验里可以在工具栏切换，用来对照「备忘录」挑一个。
     var lineHeightMultiple = SemanticStyle().lineHeightMultiple {
         didSet { if oldValue != lineHeightMultiple, isViewLoaded { applyMode() } }
+    }
+
+    /// 实验用的开关（第 11、14 题），见 SpikeExperiments.swift。
+    var options = SpikeOptions() {
+        didSet {
+            guard oldValue != options, isViewLoaded else { return }
+            SpikeLog.write("实验设置：链接属性=\(options.linkMode.rawValue) 汉字回退=\(options.cjkFallback.rawValue)")
+            applyMode()
+            applyStorageLinks()
+        }
+    }
+
+    /// 第 14 题的对照组：文本视图不可编辑（仍可选中）。
+    var isReadOnly = false {
+        didSet {
+            guard oldValue != isReadOnly, isViewLoaded else { return }
+            textView.isEditable = !isReadOnly
+            SpikeLog.write("第 14 题：可编辑=\(textView.isEditable) 可选中=\(textView.isSelectable)")
+        }
     }
 
     private var contentStorage: NSTextContentStorage? {
@@ -102,6 +122,13 @@ final class MarkdownTextViewController: UIViewController, UITextViewDelegate, NS
             statusLabel.heightAnchor.constraint(equalToConstant: 22),
         ])
         applyMode()
+        // 第 16 题的试验代码：剪贴板一变就记下里面有哪些类型
+        NotificationCenter.default.addObserver(self, selector: #selector(pasteboardDidChange(_:)),
+                                               name: UIPasteboard.changedNotification, object: nil)
+        textView.isEditable = !isReadOnly
+        SpikeLog.write("—— 启动：首选语言=\(Locale.preferredLanguages) 可编辑=\(textView.isEditable) "
+                       + "允许编辑文字属性=\(textView.allowsEditingTextAttributes) 链接属性=\(options.linkMode.rawValue) "
+                       + "汉字回退=\(options.cjkFallback.rawValue) 语言属性的原始值=\(NSAttributedString.Key.languageIdentifier.rawValue)")
     }
 
     func load(text: String) {
@@ -112,6 +139,7 @@ final class MarkdownTextViewController: UIViewController, UITextViewDelegate, NS
         styledBlocks = blocks
         textView.selectedRange = NSRange(location: 0, length: 0)
         textView.setContentOffset(.zero, animated: false)
+        applyStorageLinks()
         documentDidChange()
     }
 
@@ -121,7 +149,7 @@ final class MarkdownTextViewController: UIViewController, UITextViewDelegate, NS
             ? .monospacedSystemFont(ofSize: 16, weight: .regular)
             : .systemFont(ofSize: UIFont.preferredFont(forTextStyle: .body).pointSize)
         let style = SemanticStyle(showsLineNumbers: showsLineNumbers, lineHeightMultiple: lineHeightMultiple)
-        styler = MarkdownStyler(style: style, baseFont: base)
+        styler = MarkdownStyler(style: style, baseFont: base, options: options)
         textView.font = base
         textView.lineHeightMultiple = CGFloat(lineHeightMultiple)
         gutterWidth.constant = showsLineNumbers ? 44 : 0
@@ -190,6 +218,149 @@ final class MarkdownTextViewController: UIViewController, UITextViewDelegate, NS
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         if showsLineNumbers { gutter.setNeedsDisplay() }
+    }
+
+    // MARK: 实验：第 14 题（链接的点按与长按）
+
+    /// 对照组：把链接属性加在文本存储上（违反 ADR-002，只为看系统的链接交互是不是只认文本存储）。
+    /// 只在换文本和切换设置时加一次，打字时不跟着更新（实验够用）。
+    private func applyStorageLinks() {
+        guard let storage = contentStorage, let textStorage = storage.textStorage else { return }
+        let full = NSRange(location: 0, length: textStorage.length)
+        storage.performEditingTransaction {
+            textStorage.removeAttribute(.link, range: full)
+            guard options.linkMode == .storage else { return }
+            for link in MarkdownStyler.links(in: textStorage.string) {
+                textStorage.addAttribute(.link, value: link.url, range: link.text)
+            }
+        }
+    }
+
+    private func describe(_ textItem: UITextItem) -> String {
+        let content = switch textItem.content {
+        case .link(let url): "链接 \(url.absoluteString)"
+        case .textAttachment: "附件"
+        case .tag(let tag): "标签 \(tag)"
+        @unknown default: "未知"
+        }
+        return "range=\(NSStringFromRange(textItem.range)) \(content) 可编辑=\(textView.isEditable) "
+            + "第一响应者=\(textView.isFirstResponder)"
+    }
+
+    func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+        SpikeLog.write("第 14 题：primaryActionFor 被调用 \(describe(textItem)) 默认动作=\(defaultAction.title)")
+        // 「实验」菜单的「点按链接不执行默认动作」或启动参数 -spikeLinkPrimaryNil YES：返回 nil，看点按会不会改成放光标（文档说改为弹出菜单）
+        if UserDefaults.standard.bool(forKey: "spikeLinkPrimaryNil") { return nil }
+        // 实验里不真的打开 Safari，只记下默认动作被执行了，App 留在前台
+        return UIAction(title: defaultAction.title, image: defaultAction.image) { _ in
+            SpikeLog.write("第 14 题：点按的动作被执行了（默认动作是「\(defaultAction.title)」，实验里拦下）")
+        }
+    }
+
+    func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem, defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
+        let titles = defaultMenu.children.map { ($0 as? UIAction)?.title ?? ($0 as? UIMenu)?.title ?? "\(type(of: $0))" }
+        SpikeLog.write("第 14 题：menuConfigurationFor 被调用 \(describe(textItem)) 系统菜单=\(titles)")
+        // 用系统默认的预览，看预览会不会出现
+        return UITextItem.MenuConfiguration(menu: defaultMenu)
+    }
+
+    func textView(_ textView: UITextView, textItemMenuWillDisplayFor textItem: UITextItem, animator: UIContextMenuInteractionAnimating) {
+        SpikeLog.write("第 14 题：文本项菜单将要出现 \(describe(textItem))")
+    }
+
+    func textView(_ textView: UITextView, textItemMenuWillEndFor textItem: UITextItem, animator: UIContextMenuInteractionAnimating) {
+        SpikeLog.write("第 14 题：文本项菜单将要消失 \(describe(textItem))")
+    }
+
+    /// 「长按链接」的另一种做法：系统的编辑菜单出现时（选中文字、点按光标、长按后松手），
+    /// 光标或选区落在 Markdown 链接上就在菜单最前面加「打开链接」。直接从源码找链接，不依赖链接属性。
+    func textView(_ textView: UITextView, editMenuForTextInRanges ranges: [NSValue], suggestedActions: [UIMenuElement]) -> UIMenu? {
+        let ranges = ranges.map(\.rangeValue)
+        let text = (textView.text ?? "") as NSString
+        let hit = ranges.first.flatMap { selection -> (text: NSRange, whole: NSRange, url: URL)? in
+            let paragraph = text.paragraphRange(for: NSRange(location: min(selection.location, text.length), length: 0))
+            return MarkdownStyler.links(in: text as String, range: paragraph).first { link in
+                selection.location >= link.whole.location && selection.location <= NSMaxRange(link.whole)
+            }
+        }
+        SpikeLog.write("第 14 题：编辑菜单 ranges=\(ranges.map(NSStringFromRange)) 可编辑=\(textView.isEditable) "
+                       + "落在链接上=\(hit?.url.absoluteString ?? "否") 系统建议 \(suggestedActions.count) 项")
+        guard let hit else { return nil }
+        let open = UIAction(title: "打开链接", subtitle: hit.url.host(), image: UIImage(systemName: "safari")) { _ in
+            SpikeLog.write("第 14 题：编辑菜单里点了「打开链接」\(hit.url.absoluteString)")
+            UIApplication.shared.open(hit.url)
+        }
+        return UIMenu(children: [UIMenu(options: .displayInline, children: [open])] + suggestedActions)
+    }
+
+    func textViewDidBeginEditing(_ textView: UITextView) {
+        SpikeLog.write("第 14 题：开始编辑，选区=\(NSStringFromRange(textView.selectedRange))")
+    }
+
+    // MARK: 实验：第 16 题（复制到剪贴板的内容）
+
+    @objc private func pasteboardDidChange(_ notification: Notification) {
+        let added = notification.userInfo?[UIPasteboard.changedTypesAddedUserInfoKey] ?? "无"
+        SpikeLog.write("第 16 题：剪贴板变了，新增类型=\(added)")
+        PasteboardProbe.dump(reason: "复制之后自动记录")
+    }
+
+    // MARK: 实验：第 11、15、10 题（字形、斜体、间距）
+
+    /// 记下本进程的首选语言、正文字体的默认回退列表、测试字落到了哪个字体上，以及排版后的实际位置。
+    func logGlyphProbe(reason: String) {
+        SpikeLog.write("第 11 题：字形记录（\(reason)）首选语言=\(Locale.preferredLanguages) "
+                       + "汉字回退=\(options.cjkFallback.rawValue) 行号=\(showsLineNumbers)")
+        SpikeLog.write("  正文字体 \(styler.baseFont.fontName) 的默认回退列表：\(GlyphProbe.defaultCascade(of: styler.baseFont))")
+        var extra: [NSAttributedString.Key: Any] = [:]
+        if options.cjkFallback == .language { extra[.languageIdentifier] = "zh-Hans" }
+        for (name, font) in styler.probeFonts {
+            let attributes = extra.merging([.font: font]) { $1 }
+            SpikeLog.write("  \(name)：\(GlyphProbe.describeRuns(GlyphProbe.regionalSample, attributes: attributes))")
+        }
+        // 弯引号（U+201C、U+201D）中西文共用，看它落在哪个字体上、两边有没有自动间距
+        SpikeLog.write("  引号：\(GlyphProbe.describeRuns("选中“重点”点", attributes: extra.merging([.font: styler.baseFont]) { $1 }))")
+        // 第 15 题：斜体字体排中西混排
+        if let italic = styler.probeFonts.first(where: { $0.name == "斜体" })?.font {
+            let attributes = extra.merging([.font: italic]) { $1 }
+            SpikeLog.write("第 15 题：斜体 \(italic.fontName)：\(GlyphProbe.describeRuns("中文 English 混排", attributes: attributes))")
+        }
+        logLayoutProbe()
+    }
+
+    /// 第 10、11、15 题：在文本视图实际的排版结果里量字的位置（TextKit 2 的行片段），与 CoreText 单独排版的宽度对照。
+    private func logLayoutProbe() {
+        guard let layoutManager = textView.textLayoutManager, let storage = contentStorage else { return }
+        let text = (textView.text ?? "") as NSString
+        // 表格行（以竖线开头的行）不写死：格式栏对齐之后行的内容会变
+        let tableLines = text.components(separatedBy: "\n").filter { $0.hasPrefix("|") }
+        let lines = ["中文English混排123数字", "*中文 English 混排*", GlyphProbe.regionalSample, "选中“重点”点"] + tableLines
+        for line in lines {
+            let found = text.range(of: line)
+            guard found.location != NSNotFound,
+                  let start = storage.location(storage.documentRange.location, offsetBy: found.location),
+                  let fragment = layoutManager.textLayoutFragment(for: start) else {
+                SpikeLog.write("  排版：没有找到「\(line)」"); continue
+            }
+            layoutManager.ensureLayout(for: fragment.rangeInElement)
+            guard let lineFragment = fragment.textLineFragments.first else { continue }
+            let paragraphStart = storage.offset(from: storage.documentRange.location, to: fragment.rangeInElement.location)
+            let local = found.location - paragraphStart
+            let xs = (0...(line as NSString).length).map { lineFragment.locationForCharacter(at: local + $0).x }
+            let positions = xs.map { String(format: "%.1f", $0) }.joined(separator: " ")
+            SpikeLog.write("  排版「\(line)」各字左边的 x：\(positions)")
+            // 第 10 题：同一段显示副本单独交给 CoreText 排，看中西文之间多出来的间距是 TextKit 2 加的还是 CoreText 本来就有
+            if let paragraph = (fragment.textElement as? NSTextParagraph)?.attributedString {
+                let range = NSRange(location: local, length: (line as NSString).length)
+                let ctLine = CTLineCreateWithAttributedString(paragraph.attributedSubstring(from: range))
+                let ctXs = (0...range.length).map { CTLineGetOffsetForStringIndex(ctLine, $0, nil) }
+                SpikeLog.write("    CoreText 单独排同一段：\(ctXs.map { String(format: "%.1f", $0) }.joined(separator: " "))")
+            }
+            if line.hasPrefix("|") {
+                let bars = line.utf16.enumerated().filter { $0.element == 0x7C }.map { String(format: "%.1f", xs[$0.offset]) }
+                SpikeLog.write("    竖线的 x：\(bars.joined(separator: " "))")
+            }
+        }
     }
 
     // MARK: 回车时的列表续行
@@ -273,6 +444,20 @@ final class MarkdownTextViewController: UIViewController, UITextViewDelegate, NS
         case .html(let tag): replacement = "<\(tag)>\(inner)</\(tag)>"
         }
         replace(NSRange(trimmed, in: text), with: replacement)
+        // 第 6 题的试验记录：格式栏改完之后这一段是什么样
+        let content = (textView.text ?? "") as NSString
+        let paragraph = content.paragraphRange(for: NSRange(location: min(textView.selectedRange.location, content.length), length: 0))
+        SpikeLog.write("第 6 题：格式栏（\(marker.rawValue)）选中「\(inner)」→ \(content.substring(with: paragraph).debugDescription)")
+    }
+
+    /// 第 6 题的试验代码：选中第一处 needle（启动参数 -spikeSelect 给的），省得在模拟器上拖选区把手。
+    func selectFirst(_ needle: String) {
+        let range = ((textView.text ?? "") as NSString).range(of: needle)
+        guard range.location != NSNotFound else { return }
+        textView.becomeFirstResponder()
+        textView.selectedRange = range
+        textView.scrollRangeToVisible(range)
+        SpikeLog.write("第 6 题：已选中「\(needle)」\(NSStringFromRange(range))")
     }
 
     /// 把光标所在的表格按显示宽度对齐。

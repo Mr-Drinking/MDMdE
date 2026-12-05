@@ -1,7 +1,7 @@
 // 编辑器内核原型：UITextView + TextKit 2。
-// 【未编译验证】这份代码是在没有 Xcode 的环境里写的，第一次打开时请先让它编译通过。
+// 2026-12-05 在 Xcode 27.2 上编译通过，在 iOS 27.2 模拟器上运行过；真机未验证。
 //
-// 要回答的问题（记录到 docs/decisions/ADR-001、ADR-002）：
+// 要回答的问题（记录到 docs/decisions.md 的 ADR-001、ADR-002）：
 //   1. 10 万字中文长文下，输入、滚动、拼音组字是否流畅？有没有光标跳动？
 //   2. 用「内容存储代理」做只影响显示的样式（不改动文本存储），是否足够快、足够稳？
 //   3. 文本视图有没有悄悄退回 TextKit 1？（状态栏会显示）
@@ -22,6 +22,7 @@ final class MarkdownTextViewController: UIViewController, UITextViewDelegate, NS
     private var styledParagraphs = 0
     private var stylingSeconds: CFTimeInterval = 0
     private var statusWork: DispatchWorkItem?
+    private var needsRestyle = false
 
     /// 开启行号时：等宽字体，标题不放大；关闭时：正文用比例字体，标题按级别放大。
     var showsLineNumbers = false {
@@ -83,6 +84,9 @@ final class MarkdownTextViewController: UIViewController, UITextViewDelegate, NS
 
     func load(text: String) {
         loadViewIfNeeded()
+        // 先按新文本算好代码块区间再换文本：换文本时内容存储马上就会向代理要段落，
+        // 这时用的若还是上一篇的区间，新文档里落在旧区间位置上的段落会被误判成代码。
+        blocks = BlockMap(text: text)
         textView.text = text
         textView.selectedRange = NSRange(location: 0, length: 0)
         textView.setContentOffset(.zero, animated: false)
@@ -122,13 +126,28 @@ final class MarkdownTextViewController: UIViewController, UITextViewDelegate, NS
         let old = blocks
         blocks = BlockMap(text: textView.text ?? "")
         // 围栏代码块的范围变了（例如刚敲出 ```），后面的段落都要重新套样式。
-        // 原型里直接让整篇重新排版；正式实现只让受影响的区间失效。
-        if invalidateAll || old.codeRanges != blocks.codeRanges, let manager = textView.textLayoutManager {
-            manager.invalidateLayout(for: manager.documentRange)
+        // 原型里直接让整篇重新套样式；正式实现只让受影响的区间失效。
+        if invalidateAll || old.codeRanges != blocks.codeRanges { needsRestyle = true }
+        // 输入法组字期间不动文本存储，等组字结束（下一次文本变化）再做。
+        if needsRestyle, textView.markedTextRange == nil {
+            needsRestyle = false
+            restyleDocument()
         }
         gutter.lineIndex = LineIndex(text: textView.text ?? "")
         gutter.setNeedsDisplay()
         scheduleStatusUpdate()
+    }
+
+    /// 让内容存储丢掉已经生成的段落，重新向代理要。
+    /// 只调用 textLayoutManager.invalidateLayout(for:) 不够：它只重新排版，不会再调用
+    /// textContentStorage(_:textParagraphWith:)，段落会一直停在旧样式（2026-12-05 在模拟器上确认）。
+    /// 做法是在编辑事务里给文本存储标记一次「属性改动」，文字本身不变。
+    private func restyleDocument() {
+        guard let storage = contentStorage, let textStorage = storage.textStorage, textStorage.length > 0 else { return }
+        let whole = NSRange(location: 0, length: textStorage.length)
+        storage.performEditingTransaction {
+            textStorage.edited(.editedAttributes, range: whole, changeInLength: 0)
+        }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {

@@ -51,6 +51,7 @@ cd spikes/01-editor-textkit2 && xcodegen generate && xcodebuild -scheme EditorSp
      看到「汉字没有变斜」不要当成缺陷去修。
 9. **与 GitHub 的渲染保持一致。** 加粗、斜体、删除线能否生效以 `MarkdownCore.EmphasisRules` 为准；
    GitHub 不会渲染成粗体的文字，编辑器里也不显示成粗体，格式栏改插 HTML 标签。
+   反过来，`<strong>`、`<em>`、`<del>` 这类 GitHub 会渲染的标签，编辑器里也显示出对应的样式，标签本身变淡。
    这条管的是标记是否生效，不管字形：中文不做斜体是有意的差异。
 10. **预览与语言服务是 JavaScript。** 改了 `spikes/02-preview-web/src` 要重跑 `node test/verify.mjs`；
     改了 `spikes/03-language-service/src` 要重跑两套测试。
@@ -61,6 +62,8 @@ cd spikes/01-editor-textkit2 && xcodegen generate && xcodebuild -scheme EditorSp
     模块之间直接调用方法。实验 01 把功能写在一个控制器里，那是原型的写法，不是范例。
 15. **不要假设文字只从键盘进来。** 听写、随手写、扫描文本、拖放、粘贴、自动改正、写作工具都会改文本。
     样式和结构的更新挂在文本的变化上，不挂在按键上。
+16. **Swift 6 语言模式**（ADR-014）。正式工程和 `Packages/` 用 Swift 6 模式；App 目标打开 Approachable Concurrency，
+    默认隔离设为 MainActor；`Packages/` 不设默认隔离，任何线程都能调用。实验保持 Swift 5。
 
 ## 已知的坑
 
@@ -75,4 +78,6 @@ cd spikes/01-editor-textkit2 && xcodegen generate && xcodebuild -scheme EditorSp
 - 倾斜属性 `obliqueness` 和拉伸属性 `expansion` 在 TextKit 2 下不受支持。
 - 文本视图在可编辑状态下，系统自带的链接点按与长按很可能不触发（文档写的是只在不可编辑时可交互）。
 - 一个段落只认第一个字符上的段落样式：段落样式要加在整段的范围上。
+- 内容存储代理（`textContentStorage(_:textParagraphWith:)`）只在段落重新生成时被调用。`textLayoutManager.invalidateLayout(for:)`
+  只重新排版，样式会停在旧的状态；要重新套样式，在 `performEditingTransaction` 里对文本存储标记一次属性改动（见实验 01 的 `restyleDocument()`）。
 - 中文和西文混排的表格，只有在中文恰为两个西文字宽的等宽字体下才看得出对齐。

@@ -1,0 +1,9 @@
+node_modules/
+.build/
+*.xcodeproj
+DerivedData/
+.DS_Store
+spikes/04-libgit2-build/build/
+spikes/04-libgit2-build/out/
+.swiftpm/
+.claude/settings.local.json

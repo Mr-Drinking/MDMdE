@@ -1,0 +1,28 @@
+html, body { margin: 0; background: #fff; }
+.markdown-body { box-sizing: border-box; max-width: 860px; margin: 0 auto; padding: 24px 20px 60vh; }
+/* 中西文之间的间距：编辑器里由系统排版处理，网页要显式打开（Safari 18.4 起支持）。代码保持等宽对齐，不加间距。 */
+.markdown-body { text-autospace: normal; }
+.markdown-body pre, .markdown-body code, .markdown-body kbd, .markdown-body samp { text-autospace: no-autospace; }
+/* 中文不做斜体（ADR-013）：字体没有斜体字形时，浏览器默认会把字形推斜来冒充；这里关掉。有真斜体的西文字体不受影响。 */
+.markdown-body { font-synthesis-style: none; }
+.line-marker { height: 0; margin: 0; padding: 0; border: 0; }
+table.frontmatter { font-size: 85%; }
+.mermaid-block { text-align: center; margin: 16px 0; }
+.mermaid-block svg { max-width: 100%; height: auto; }
+.mermaid-pending, .mermaid-error { text-align: left; }
+.math-block { overflow-x: auto; }
+.markdown-body img, .markdown-body video { max-width: 100%; }
+.markdown-body audio { width: 100%; }
+@media (prefers-color-scheme: dark) {
+  html, body { background: #0d1117; }
+  /* 纯黑（OLED）：只覆盖背景相关的变量，其余沿用深色主题 */
+  html[data-oled], html[data-oled] body { background: #000; }
+  html[data-oled] .markdown-body {
+    --bgColor-default: #000;
+    --bgColor-muted: #0b0b0b;
+    --bgColor-neutral-muted: #1c1c1c;
+    --borderColor-default: #2a2a2a;
+    --borderColor-muted: #1f1f1f;
+    background: #000;
+  }
+}

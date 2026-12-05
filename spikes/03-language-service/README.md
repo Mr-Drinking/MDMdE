@@ -52,12 +52,23 @@ jsc --useJIT=false test/jsc-driver.js
 
 - `src/bridge.js`：桥接层。宿主只要提供四个同步函数（读文件、列出 Markdown 文件、查状态、读目录），
   就能调用补全、改名同步引用、大纲、断链检查、反向链接、全工作区标题搜索。
-- `host-swift/MarkdownLanguageService.swift`：用 `JSContext` 承载它的宿主示例。**只通过了语法检查，未编译。**
+- `host-swift/MarkdownLanguageService.swift`：用 `JSContext` 承载它的宿主示例。2026-12-06 起由实验 06 直接编译，
+  在模拟器上跑通了全部操作（见下）。
 - `test/`：内存工作区生成器和两套测试脚本。
+
+## Swift 宿主在模拟器上的结果（2026-12-06，见实验 06）
+
+实验 06（`spikes/06-device-bench`）把 `host-swift` 的原文件编进一个 App，在缓存目录写出与 `make-workspace.js` 相同的
+1,000 篇笔记，经宿主读磁盘跑同一套操作：首次索引加标题搜索 90 ms，路径补全 9 ms，断链检查 2 ms，移动文件后的引用修改 101 ms，
+结果全部正确；App 进程多用约 120 MB。模拟器的 JSContext 有 JIT，这些不是真机的数字。宿主为此改了两处：
+
+- 列出 Markdown 文件时由工作区根目录拼相对路径，不用文件枚举器给的绝对 URL。真机上 `/var` 是 `/private/var` 的符号链接，
+  两种前缀混用时语言服务会把同一个文件当成两个（防御性修改，真机上是否出现未验证）。
+- 加了 `collectGarbage(completion:)`，收到内存警告时可以调用；实测调用后 `phys_footprint` 不会立刻下降。
 
 ## 接下来
 
-1. 在真机上用 `host-swift` 的宿主跑同一套操作，记录耗时。
+1. 在真机上用 `host-swift` 的宿主跑同一套操作，记录耗时。实验 06 已经做好，装到 iPad 上点「运行」即可。
 2. 决定未保存的缓冲区内容怎么同步给语言服务（`didChange(url, text:)` 已经留了口子）。
 3. 大型工作区的首次索引要放到后台，并缓存结果。
 

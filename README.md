@@ -62,7 +62,7 @@ MDMdE/
 | `Packages/MarkdownCore` | 已用 Swift 6.4.3 在 Linux 上编译并通过 29 个单元测试，在 Mac（Swift 6.4.2）上同样通过。「加粗遇到中文标点」的判定与 markdown-it 的 2,112 个实际渲染结果完全一致 |
 | `spikes/02-preview-web` | 已在无头 Chromium 里实测：功能覆盖、中文不做斜体、过滤、滚动同步、长文耗时全部通过 |
 | `spikes/03-language-service` | 已在 V8 和真正的 JavaScriptCore（关闭 JIT）里实测通过 |
-| `spikes/01-editor-textkit2` | 2026-12-05 在 Xcode 27.2 上编译通过，在 iOS 27.2 模拟器上运行过，修了一处样式不刷新的缺陷；**真机未验证** |
+| `spikes/01-editor-textkit2` | 2026-12-06 在 iPad Pro 12.9 英寸（第 5 代，iPadOS 27.3 测试版）上验证了长文和长段落里的拼音输入、行高、代码圆角、光标，编辑器内核定案（ADR-001）。实验的其余题目待测，iPhone 未测 |
 | `spikes/05`、`spikes/03/host-swift` | 只通过了语法检查，**没有在 Xcode 里编译过** |
 | `spikes/04-libgit2-build` | 脚本**没有运行过** |
 

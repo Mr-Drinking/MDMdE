@@ -26,20 +26,26 @@ struct MarkdownStyler {
     /// 各级标题的行高。字号比正文大的标题行要更高，不能用正文的固定行高（会叠字）。
     private let headingParagraphStyles: [NSParagraphStyle]
 
-    init(style: SemanticStyle, baseFont: UIFont = .preferredFont(forTextStyle: .body)) {
+    /// 实验用的开关（第 11、14 题），见 SpikeExperiments.swift。
+    let options: SpikeOptions
+
+    init(style: SemanticStyle, baseFont: UIFont = .preferredFont(forTextStyle: .body), options: SpikeOptions = SpikeOptions()) {
         self.style = style
-        self.baseFont = baseFont
+        self.options = options
+        // 第 11 题的试验代码：选了「回退列表首位放苹方简体」时，每个字体都换成带回退列表的版本
+        let fallback = { (font: UIFont) in Self.applying(options.cjkFallback, to: font) }
+        self.baseFont = fallback(baseFont)
         // 代码与正文同一字号（SemanticStyle.codeFontScale），否则段落变成代码时行高变化，下面的内容会挪动
-        codeFont = .monospacedSystemFont(ofSize: baseFont.pointSize * CGFloat(style.codeFontScale), weight: .regular)
-        boldFont = Self.font(baseFont, adding: .traitBold)
+        codeFont = fallback(.monospacedSystemFont(ofSize: baseFont.pointSize * CGFloat(style.codeFontScale), weight: .regular))
+        boldFont = fallback(Self.font(baseFont, adding: .traitBold))
         // 中文不做斜体（ADR-013）：苹方没有斜体字形，汉字会落到正体上，这正是想要的效果。
         // 不要为了让汉字变斜去加倾斜矩阵；倾斜属性（obliqueness）在 TextKit 2 下本来也不受支持。
-        italicFont = Self.font(baseFont, adding: .traitItalic)
+        italicFont = fallback(Self.font(baseFont, adding: .traitItalic))
         headingFonts = (1...6).map { level in
             let size = baseFont.pointSize * CGFloat(style.headingScale(level: level))
-            return style.showsLineNumbers
+            return fallback(style.showsLineNumbers
                 ? .monospacedSystemFont(ofSize: size, weight: .bold)
-                : .systemFont(ofSize: size, weight: .bold)
+                : .systemFont(ofSize: size, weight: .bold))
         }
         // 正文、行内代码、代码块都用同一个固定行高 = 系统正文的标准行高 × 行高倍数；标题按字号等比放大。
         let multiple = CGFloat(style.lineHeightMultiple)
@@ -73,6 +79,31 @@ struct MarkdownStyler {
         return UIFont(descriptor: descriptor, size: base.pointSize)
     }
 
+    /// 第 11 题的试验代码：给字体指定回退列表，汉字固定落到苹方简体上（README 里原来那段代码）。
+    /// 回退描述符只写字体族名就够了：CoreText 会按原字体配粗细，加粗和标题落在 PingFangSC-Semibold（2026-12-06 模拟器上记录）。
+    /// 结论是不采用这个做法，改为给显示副本标语言，见 README 第 11 题。
+    private static func applying(_ fallback: CJKFallback, to font: UIFont) -> UIFont {
+        guard fallback == .pingFangSC else { return font }
+        let cjk = UIFontDescriptor(fontAttributes: [.family: "PingFang SC"])
+        let descriptor = font.fontDescriptor.addingAttributes([.cascadeList: [cjk]])
+        return UIFont(descriptor: descriptor, size: font.pointSize)
+    }
+
+    /// 实验记录用：各个字体（第 11、15 题看汉字落在哪个回退字体上）。
+    var probeFonts: [(name: String, font: UIFont)] {
+        [("正文", baseFont), ("加粗", boldFont), ("斜体", italicFont), ("一级标题", headingFonts[0]), ("代码", codeFont)]
+    }
+
+    /// 第 14 题的试验代码：找出 Markdown 链接，返回链接文字的范围、整个链接的范围和网址。
+    static func links(in string: String, range: NSRange? = nil) -> [(text: NSRange, whole: NSRange, url: URL)] {
+        let ns = string as NSString
+        let searchRange = range ?? NSRange(location: 0, length: ns.length)
+        return link.matches(in: string, range: searchRange).compactMap { match in
+            guard let url = URL(string: ns.substring(with: match.range(at: 4))) else { return nil }
+            return (match.range(at: 2), match.range, url)
+        }
+    }
+
     private static func regex(_ pattern: String) -> NSRegularExpression {
         // 模式都是写死的常量，构造失败说明代码写错了
         try! NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines])
@@ -96,6 +127,10 @@ struct MarkdownStyler {
     func apply(to paragraph: NSMutableAttributedString, at location: Int, blocks: CodeBlockMap) {
         let full = NSRange(location: 0, length: paragraph.length)
         paragraph.addAttributes([.font: baseFont, .foregroundColor: UIColor.label, .paragraphStyle: paragraphStyle], range: full)
+        // 第 11 题的试验代码：字体不变，只标上语言，看 CoreText 会不会按语言挑回退字体
+        if options.cjkFallback == .language {
+            paragraph.addAttribute(.languageIdentifier, value: "zh-Hans", range: full)
+        }
 
         if let block = blocks.range(containing: location) {
             // 圆角卡片由 CodeBackgroundLayoutFragment 画，这里只标明段落在卡片的上边、下边还是中间
@@ -178,6 +213,10 @@ struct MarkdownStyler {
 
         for match in Self.link.matches(in: string, range: full) where !insideCode(match.range) {
             paragraph.addAttribute(.foregroundColor, value: UIColor.link, range: match.range(at: 2))
+            // 第 14 题的试验代码：只在显示副本上加链接属性，文本存储不动（ADR-002）
+            if options.linkMode == .display, let url = URL(string: ns.substring(with: match.range(at: 4))) {
+                paragraph.addAttribute(.link, value: url, range: match.range(at: 2))
+            }
             for index in [1, 3, 4, 5] {
                 paragraph.addAttribute(.foregroundColor, value: markupColor, range: match.range(at: index))
             }

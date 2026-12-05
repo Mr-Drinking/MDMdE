@@ -1,8 +1,10 @@
-// 在 App 里承载 dist/mdls.js 的宿主示例：一个串行队列上的 JSContext。【未编译验证】
+// 在 App 里承载 dist/mdls.js 的宿主示例：一个串行队列上的 JSContext。
+// 2026-12-06 起由实验 06（spikes/06-device-bench）直接编译并在模拟器上跑通，真机待复核。
 // JS 侧的接口见 ../src/bridge.js；这里只做四件事：提供文件访问、初始化、转发调用、通知文件变化。
 //
 // 关于 URI：以 JS 侧的规范形式为准（非 ASCII 字符和部分符号按百分号编码）。
 // Swift 侧一律用 URL(string:) 解析后再使用，不要拿 URI 字符串做相等比较。
+// 交给 JS 的文件 URI 一律由工作区根目录拼出相对路径得到，前缀与 workspaceRoot 相同。
 
 import Foundation
 import JavaScriptCore
@@ -52,11 +54,19 @@ final class MarkdownLanguageService {
                 return [item.lastPathComponent, isDirectory]
             }
         }
+        // 用相对路径拼出 URL：文件枚举器给的绝对路径可能带上 /private 前缀（真机上 /var 是它的符号链接），
+        // 与调用方传来的 URL 前缀不同，语言服务就会把同一个文件当成两个。【真机上是否出现未验证，先防着】
         let listMarkdownFiles: @convention(block) () -> [String] = {
             var result: [String] = []
-            guard let enumerator = fileManager.enumerator(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return result }
-            for case let url as URL in enumerator where ["md", "markdown"].contains(url.pathExtension.lowercased()) {
-                result.append(url.absoluteString)
+            guard let enumerator = fileManager.enumerator(atPath: root.path) else { return result }
+            while let relative = enumerator.nextObject() as? String {
+                let name = (relative as NSString).lastPathComponent
+                if name.hasPrefix(".") {
+                    enumerator.skipDescendants()
+                    continue
+                }
+                guard ["md", "markdown"].contains((name as NSString).pathExtension.lowercased()) else { continue }
+                result.append(root.appendingPathComponent(relative).absoluteString)
             }
             return result
         }
@@ -106,6 +116,14 @@ final class MarkdownLanguageService {
             service?.invokeMethod("didCreate", withArguments: [new.absoluteString])
         }
         call("renameFiles", params: ["renames": [["oldUri": old.absoluteString, "newUri": new.absoluteString]]], completion: completion)
+    }
+
+    /// 立即回收 JavaScript 的垃圾（收到内存警告时可以调用）。回调在服务队列上执行。
+    func collectGarbage(completion: @escaping () -> Void) {
+        queue.async { [self] in
+            JSGarbageCollect(context.jsGlobalContextRef)
+            completion()
+        }
     }
 
     enum ServiceError: Error {

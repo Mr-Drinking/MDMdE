@@ -1,0 +1,53 @@
+# XcodeGen 工程定义。生成工程：brew install xcodegen && xcodegen generate
+# 签名团队写在不提交的 ../Signing.local.xcconfig 里，见 ../Signing.xcconfig；模拟器构建不需要团队。
+# 实验 02、03 的文件直接从原目录引用，不复制：改了它们的 dist 或 host-swift，这里重新构建就是新的。
+name: DeviceBench
+options:
+  bundleIdPrefix: io.github.mr-drinking.mdmde.spike
+  deploymentTarget:
+    iOS: "27.0"
+targets:
+  DeviceBench:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Resources
+        buildPhase: resources
+      # 实验 03 的 JSContext 宿主，原文件参与编译
+      - path: ../03-language-service/host-swift
+      # 实验 03 的打包结果和内存工作区生成器（「内存工作区」模式用）
+      - path: ../03-language-service/dist/mdls.js
+        buildPhase: resources
+      - path: ../03-language-service/test/make-workspace.js
+        buildPhase: resources
+      # 实验 02 的预览页：整个 dist 目录作为资源，运行时路径是 dist/xxx
+      - path: ../02-preview-web/dist
+        type: folder
+        buildPhase: resources
+    configFiles:
+      Debug: ../Signing.xcconfig
+      Release: ../Signing.xcconfig
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: 真机复核
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+schemes:
+  DeviceBench:
+    build:
+      targets:
+        DeviceBench: all
+    # 量的是耗时，运行一律用 Release：Swift 侧的文件读取回调不受调试构建拖累
+    run:
+      config: Release
+    archive:
+      config: Release

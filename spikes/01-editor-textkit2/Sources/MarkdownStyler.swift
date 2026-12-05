@@ -6,60 +6,7 @@
 import UIKit
 import MarkdownCore
 
-/// 整篇文档里「不做行内解析」的区间：围栏代码块和开头的 YAML 头。每次文本变化后重新扫描（O(n)）。
-struct BlockMap {
-    private(set) var codeRanges: [NSRange] = []
-
-    init(text: String) {
-        let content = text as NSString
-        var location = 0
-        var lineNumber = 0
-        var fenceStart: Int?
-        var fenceMarker = ""
-        var inFrontMatter = false
-
-        while location < content.length {
-            let lineRange = content.lineRange(for: NSRange(location: location, length: 0))
-            let line = content.substring(with: lineRange).trimmingCharacters(in: .whitespacesAndNewlines)
-
-            if lineNumber == 0, line == "---" {
-                inFrontMatter = true
-                fenceStart = 0
-            } else if inFrontMatter {
-                if line == "---" || line == "..." {
-                    codeRanges.append(NSRange(location: 0, length: NSMaxRange(lineRange)))
-                    inFrontMatter = false
-                    fenceStart = nil
-                }
-            } else if let start = fenceStart {
-                if line.hasPrefix(fenceMarker), line.allSatisfy({ $0 == fenceMarker.first }) {
-                    codeRanges.append(NSRange(location: start, length: NSMaxRange(lineRange) - start))
-                    fenceStart = nil
-                }
-            } else if line.hasPrefix("```") || line.hasPrefix("~~~") {
-                let marker = line.first!
-                fenceMarker = String(line.prefix(while: { $0 == marker }))
-                fenceStart = lineRange.location
-            }
-            location = NSMaxRange(lineRange)
-            lineNumber += 1
-        }
-        // 没有闭合的围栏一直延伸到文末
-        if let start = fenceStart { codeRanges.append(NSRange(location: start, length: content.length - start)) }
-    }
-
-    func isCode(at location: Int) -> Bool {
-        // 区间按位置有序，二分查找
-        var low = 0
-        var high = codeRanges.count - 1
-        while low <= high {
-            let mid = (low + high) / 2
-            let range = codeRanges[mid]
-            if location < range.location { high = mid - 1 } else if location >= NSMaxRange(range) { low = mid + 1 } else { return true }
-        }
-        return false
-    }
-}
+// 代码块区间（CodeBlockMap）在 MarkdownCore 里，有单元测试。
 
 struct MarkdownStyler {
     let style: SemanticStyle
@@ -71,11 +18,19 @@ struct MarkdownStyler {
     private let italicFont: UIFont
     private let headingFonts: [UIFont]   // 一到六级
     private let markupColor = UIColor.tertiaryLabel
+    /// 行高。段落只认第一个字符上的段落样式，所以加在整段上（见 CLAUDE.md「已知的坑」）。
+    /// 用固定行高（最小、最大行高相等），不用行高倍数：倍数乘的是每行自己的自然高度，等宽字体比正文矮约 7%，
+    /// 段落一变成代码就整体变矮，下面的内容跟着挪（2026-12-06 模拟器上量到 24.3 点对 26.1 点）。
+    /// 正文字体也不能带文字样式，原因见 systemBodyLineHeight(scaledTo:)。
+    private let paragraphStyle: NSParagraphStyle
+    /// 各级标题的行高。字号比正文大的标题行要更高，不能用正文的固定行高（会叠字）。
+    private let headingParagraphStyles: [NSParagraphStyle]
 
     init(style: SemanticStyle, baseFont: UIFont = .preferredFont(forTextStyle: .body)) {
         self.style = style
         self.baseFont = baseFont
-        codeFont = .monospacedSystemFont(ofSize: baseFont.pointSize * 0.94, weight: .regular)
+        // 代码与正文同一字号（SemanticStyle.codeFontScale），否则段落变成代码时行高变化，下面的内容会挪动
+        codeFont = .monospacedSystemFont(ofSize: baseFont.pointSize * CGFloat(style.codeFontScale), weight: .regular)
         boldFont = Self.font(baseFont, adding: .traitBold)
         // 中文不做斜体（ADR-013）：苹方没有斜体字形，汉字会落到正体上，这正是想要的效果。
         // 不要为了让汉字变斜去加倾斜矩阵；倾斜属性（obliqueness）在 TextKit 2 下本来也不受支持。
@@ -86,6 +41,31 @@ struct MarkdownStyler {
                 ? .monospacedSystemFont(ofSize: size, weight: .bold)
                 : .systemFont(ofSize: size, weight: .bold)
         }
+        // 正文、行内代码、代码块都用同一个固定行高 = 系统正文的标准行高 × 行高倍数；标题按字号等比放大。
+        let multiple = CGFloat(style.lineHeightMultiple)
+        let bodyLineHeight = (Self.systemBodyLineHeight(scaledTo: baseFont.pointSize) * multiple).rounded()
+        paragraphStyle = Self.fixedLineHeight(bodyLineHeight)
+        headingParagraphStyles = headingFonts.map { font in
+            let height = (Self.systemBodyLineHeight(scaledTo: font.pointSize) * multiple).rounded()
+            return Self.fixedLineHeight(max(bodyLineHeight, height))
+        }
+    }
+
+    /// 系统正文的标准行高：正文文字样式字体的行高加上它自带的行距（默认字号下约 22 点），按字号等比换算。
+    /// 行高倍数 1.0 就是这个高度。
+    ///
+    /// 排版本身要用不带文字样式的字体（由控制器传进来）：带文字样式的正文字体（preferredFont）自带约 1.72 点行距，
+    /// TextKit 2 会把它加在固定行高之上，而等宽的代码字体没有，正文行就比代码行高（2026-12-06 量到 27.72 点对 26 点）。
+    private static func systemBodyLineHeight(scaledTo pointSize: CGFloat) -> CGFloat {
+        let body = UIFont.preferredFont(forTextStyle: .body)
+        return (body.lineHeight + body.leading) * pointSize / body.pointSize
+    }
+
+    private static func fixedLineHeight(_ height: CGFloat) -> NSParagraphStyle {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = height
+        paragraph.maximumLineHeight = height
+        return paragraph
     }
 
     private static func font(_ base: UIFont, adding trait: UIFontDescriptor.SymbolicTraits) -> UIFont {
@@ -113,12 +93,17 @@ struct MarkdownStyler {
         options: [.caseInsensitive])
 
     /// paragraph 是一个段落的可变副本；location 是它在整篇文档里的起始位置（UTF-16）。
-    func apply(to paragraph: NSMutableAttributedString, at location: Int, blocks: BlockMap) {
+    func apply(to paragraph: NSMutableAttributedString, at location: Int, blocks: CodeBlockMap) {
         let full = NSRange(location: 0, length: paragraph.length)
-        paragraph.addAttributes([.font: baseFont, .foregroundColor: UIColor.label], range: full)
+        paragraph.addAttributes([.font: baseFont, .foregroundColor: UIColor.label, .paragraphStyle: paragraphStyle], range: full)
 
-        if blocks.isCode(at: location) {
-            paragraph.addAttributes([.font: codeFont, .foregroundColor: UIColor.secondaryLabel], range: full)
+        if let block = blocks.range(containing: location) {
+            // 圆角卡片由 CodeBackgroundLayoutFragment 画，这里只标明段落在卡片的上边、下边还是中间
+            var edges: CodeBlockEdges = []
+            if location == block.location { edges.insert(.top) }
+            if location + paragraph.length >= NSMaxRange(block) { edges.insert(.bottom) }
+            paragraph.addAttributes([.font: codeFont, .foregroundColor: UIColor.secondaryLabel,
+                                     .codeBlockEdges: edges.rawValue], range: full)
             return
         }
         let string = paragraph.string
@@ -126,6 +111,7 @@ struct MarkdownStyler {
         if let match = Self.heading.firstMatch(in: string, range: full) {
             let level = match.range(at: 1).length
             paragraph.addAttribute(.font, value: headingFonts[min(level, 6) - 1], range: full)
+            paragraph.addAttribute(.paragraphStyle, value: headingParagraphStyles[min(level, 6) - 1], range: full)
             paragraph.addAttribute(.foregroundColor, value: markupColor, range: match.range(at: 1))
             return
         }
@@ -141,7 +127,8 @@ struct MarkdownStyler {
         var codeSpans: [NSRange] = []
         for match in Self.codeSpan.matches(in: string, range: full) {
             codeSpans.append(match.range)
-            paragraph.addAttributes([.font: codeFont, .backgroundColor: UIColor.secondarySystemFill], range: match.range)
+            // 圆角底色由 CodeBackgroundLayoutFragment 画；系统的背景色属性只能画直角
+            paragraph.addAttributes([.font: codeFont, .inlineCode: true], range: match.range)
             paragraph.addAttribute(.foregroundColor, value: markupColor, range: match.range(at: 1))
             let closing = NSRange(location: NSMaxRange(match.range) - match.range(at: 1).length, length: match.range(at: 1).length)
             paragraph.addAttribute(.foregroundColor, value: markupColor, range: closing)

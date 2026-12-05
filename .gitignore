@@ -7,3 +7,4 @@ spikes/04-libgit2-build/build/
 spikes/04-libgit2-build/out/
 .swiftpm/
 .claude/settings.local.json
+*.local.xcconfig

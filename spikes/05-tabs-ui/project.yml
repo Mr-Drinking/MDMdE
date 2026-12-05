@@ -9,6 +9,9 @@ targets:
     type: application
     platform: iOS
     sources: [Sources]
+    configFiles:
+      Debug: ../Signing.xcconfig
+      Release: ../Signing.xcconfig
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

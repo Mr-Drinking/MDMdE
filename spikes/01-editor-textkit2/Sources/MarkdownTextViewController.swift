@@ -10,23 +10,36 @@
 import UIKit
 import MarkdownCore
 
-final class MarkdownTextViewController: UIViewController, UITextViewDelegate, NSTextContentStorageDelegate {
+final class MarkdownTextViewController: UIViewController, UITextViewDelegate, NSTextContentStorageDelegate,
+                                        NSTextStorageDelegate {
 
-    let textView = UITextView(usingTextLayoutManager: true)
+    let textView = EditorTextView(usingTextLayoutManager: true)
     private let gutter = LineNumberGutterView()
     private let statusLabel = UILabel()
     private var gutterWidth: NSLayoutConstraint!
 
-    private var blocks = BlockMap(text: "")
+    /// 当前文本的代码块区间。内容存储代理生成段落时用它，所以每次文字改动后立刻更新（见 didProcessEditing）。
+    private var blocks = CodeBlockMap(text: "")
+    /// 已经生成的段落是按哪一份区间套的样式。与 blocks 比较，才知道哪些段落的样式过时了。
+    private var styledBlocks = CodeBlockMap(text: "")
+    /// 上次判断之后累积的文字改动。输入法组字期间会攒好几次，组字结束再一起判断。
+    private var pendingEdit: TextEdit?
     private var styler = MarkdownStyler(style: SemanticStyle(showsLineNumbers: false))
     private var styledParagraphs = 0
     private var stylingSeconds: CFTimeInterval = 0
+    private var restyledCharacters = 0
     private var statusWork: DispatchWorkItem?
-    private var needsRestyle = false
+    /// 排版管理器只弱引用它的代理，转发对象要由这里持有
+    private var fragmentProvider: LayoutFragmentProvider?
 
     /// 开启行号时：等宽字体，标题不放大；关闭时：正文用比例字体，标题按级别放大。
     var showsLineNumbers = false {
         didSet { if oldValue != showsLineNumbers, isViewLoaded { applyMode() } }
+    }
+
+    /// 行高倍数。实验里可以在工具栏切换，用来对照「备忘录」挑一个。
+    var lineHeightMultiple = SemanticStyle().lineHeightMultiple {
+        didSet { if oldValue != lineHeightMultiple, isViewLoaded { applyMode() } }
     }
 
     private var contentStorage: NSTextContentStorage? {
@@ -52,6 +65,15 @@ final class MarkdownTextViewController: UIViewController, UITextViewDelegate, NS
         textView.textContainerInset = UIEdgeInsets(top: 16, left: 12, bottom: 240, right: 16)
         textView.inputAccessoryView = makeFormatBar()
         contentStorage?.delegate = self
+        // 文字改动一律从文本存储这里知道：键盘、输入法、粘贴、听写、写作工具都会经过它（CLAUDE.md 第 15 条）。
+        assert(textView.textStorage.delegate == nil, "文本存储已经有代理，不能直接覆盖")
+        textView.textStorage.delegate = self
+        // 代码的圆角底色要自己画：给代码段落换成 CodeBackgroundLayoutFragment。
+        // UIKit 自己就是排版管理器的代理，不能覆盖，所以插一层转发（见 LayoutFragmentProvider）。
+        if let layoutManager = textView.textLayoutManager {
+            fragmentProvider = LayoutFragmentProvider(original: layoutManager.delegate)
+            layoutManager.delegate = fragmentProvider
+        }
 
         gutter.textView = textView
         gutter.backgroundColor = .secondarySystemBackground
@@ -84,24 +106,29 @@ final class MarkdownTextViewController: UIViewController, UITextViewDelegate, NS
 
     func load(text: String) {
         loadViewIfNeeded()
-        // 先按新文本算好代码块区间再换文本：换文本时内容存储马上就会向代理要段落，
-        // 这时用的若还是上一篇的区间，新文档里落在旧区间位置上的段落会被误判成代码。
-        blocks = BlockMap(text: text)
+        // 换文本时 didProcessEditing 先按新文本算好区间，内容存储随后生成的段落都是按新区间套的，不必再重套。
         textView.text = text
+        pendingEdit = nil
+        styledBlocks = blocks
         textView.selectedRange = NSRange(location: 0, length: 0)
         textView.setContentOffset(.zero, animated: false)
-        documentDidChange(invalidateAll: true)
+        documentDidChange()
     }
 
     private func applyMode() {
+        // 正文用「正文文字样式」的字号，但不用带文字样式的字体本身：它自带的行距会叠在固定行高上（见 MarkdownStyler）
         let base: UIFont = showsLineNumbers
             ? .monospacedSystemFont(ofSize: 16, weight: .regular)
-            : .preferredFont(forTextStyle: .body)
-        styler = MarkdownStyler(style: SemanticStyle(showsLineNumbers: showsLineNumbers), baseFont: base)
+            : .systemFont(ofSize: UIFont.preferredFont(forTextStyle: .body).pointSize)
+        let style = SemanticStyle(showsLineNumbers: showsLineNumbers, lineHeightMultiple: lineHeightMultiple)
+        styler = MarkdownStyler(style: style, baseFont: base)
         textView.font = base
+        textView.lineHeightMultiple = CGFloat(lineHeightMultiple)
         gutterWidth.constant = showsLineNumbers ? 44 : 0
         gutter.isHidden = !showsLineNumbers
-        documentDidChange(invalidateAll: true)
+        // 样式规则本身变了，整篇都要重套。只有切换模式时这样做；打字时只重套变了的那一段。
+        restyle(NSRange(location: 0, length: textView.textStorage.length))
+        documentDidChange()
     }
 
     // MARK: 只影响显示的样式（TextKit 2 的内容存储代理）
@@ -118,35 +145,46 @@ final class MarkdownTextViewController: UIViewController, UITextViewDelegate, NS
 
     // MARK: 文本变化
 
-    func textViewDidChange(_ textView: UITextView) {
-        documentDidChange(invalidateAll: false)
+    /// 文本存储处理完一次改动、内容存储重新生成段落之前调用。先让代码区间跟上新文本，并记下这次改动。
+    /// 只管文字改动；restyle(_:) 自己发出的「属性改动」不算。
+    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorage.EditActions,
+                     range editedRange: NSRange, changeInLength delta: Int) {
+        guard editedMask.contains(.editedCharacters) else { return }
+        blocks = CodeBlockMap(text: textStorage.string)
+        let edit = TextEdit(range: editedRange, changeInLength: delta)
+        pendingEdit = pendingEdit.map { $0.followed(by: edit) } ?? edit
     }
 
-    private func documentDidChange(invalidateAll: Bool) {
-        let old = blocks
-        blocks = BlockMap(text: textView.text ?? "")
-        // 围栏代码块的范围变了（例如刚敲出 ```），后面的段落都要重新套样式。
-        // 原型里直接让整篇重新套样式；正式实现只让受影响的区间失效。
-        if invalidateAll || old.codeRanges != blocks.codeRanges { needsRestyle = true }
-        // 输入法组字期间不动文本存储，等组字结束（下一次文本变化）再做。
-        if needsRestyle, textView.markedTextRange == nil {
-            needsRestyle = false
-            restyleDocument()
+    func textViewDidChange(_ textView: UITextView) {
+        documentDidChange()
+    }
+
+    private func documentDidChange() {
+        // 改动所在的段落系统会自己重新生成；别的段落只在「是不是代码」真的变了时才重套，
+        // 范围由 MarkdownCore.CodeBlockMap 算（在代码块前面打字只是平移，不算变化）。
+        // 输入法组字期间不动文本存储，改动先攒着，等组字结束（下一次文本变化）再判断。
+        if textView.markedTextRange == nil, let edit = pendingEdit {
+            pendingEdit = nil
+            if let range = blocks.restyleRange(comparedTo: styledBlocks, edit: edit) { restyle(range) }
+            styledBlocks = blocks
         }
         gutter.lineIndex = LineIndex(text: textView.text ?? "")
         gutter.setNeedsDisplay()
         scheduleStatusUpdate()
     }
 
-    /// 让内容存储丢掉已经生成的段落，重新向代理要。
+    /// 让内容存储丢掉这段文字已经生成的段落，重新向代理要。
     /// 只调用 textLayoutManager.invalidateLayout(for:) 不够：它只重新排版，不会再调用
     /// textContentStorage(_:textParagraphWith:)，段落会一直停在旧样式（2026-12-05 在模拟器上确认）。
     /// 做法是在编辑事务里给文本存储标记一次「属性改动」，文字本身不变。
-    private func restyleDocument() {
-        guard let storage = contentStorage, let textStorage = storage.textStorage, textStorage.length > 0 else { return }
-        let whole = NSRange(location: 0, length: textStorage.length)
+    /// 范围要尽量小：让整篇失效，TextKit 2 会重新估算视口外的高度，滚动位置随之乱跳（2026-12-06 真机上确认）。
+    private func restyle(_ range: NSRange) {
+        guard let storage = contentStorage, let textStorage = storage.textStorage else { return }
+        let clipped = NSIntersectionRange(range, NSRange(location: 0, length: textStorage.length))
+        guard clipped.length > 0 else { return }
+        restyledCharacters += clipped.length
         storage.performEditingTransaction {
-            textStorage.edited(.editedAttributes, range: whole, changeInLength: 0)
+            textStorage.edited(.editedAttributes, range: clipped, changeInLength: 0)
         }
     }
 
@@ -184,7 +222,7 @@ final class MarkdownTextViewController: UIViewController, UITextViewDelegate, NS
     // MARK: 写作工具：把代码块和 YAML 头排除在外
 
     func textView(_ textView: UITextView, writingToolsIgnoredRangesInEnclosingRange enclosingRange: NSRange) -> [NSValue] {
-        blocks.codeRanges.compactMap { range in
+        blocks.ranges.compactMap { range in
             let overlap = NSIntersectionRange(range, enclosingRange)
             return overlap.length > 0 ? NSValue(range: overlap) : nil
         }
@@ -281,6 +319,8 @@ final class MarkdownTextViewController: UIViewController, UITextViewDelegate, NS
         let stats = WordCounter.count(textView.text ?? "")
         let engine = textView.textLayoutManager != nil ? "TextKit 2" : "已退回 TextKit 1 ⚠️"
         let average = styledParagraphs > 0 ? stylingSeconds / Double(styledParagraphs) * 1_000_000 : 0
+        let lineHeight = String(format: "%.1f", lineHeightMultiple)
         statusLabel.text = "\(stats.words) 字 · \(engine) · 段落样式均值 \(Int(average)) 微秒 × \(styledParagraphs) 次"
+            + " · 重套 \(restyledCharacters) 字 · 行高 \(lineHeight) 倍"
     }
 }

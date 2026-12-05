@@ -1,6 +1,6 @@
 # XcodeGen 工程定义。生成工程：brew install xcodegen && xcodegen generate
-# 【未在 Mac 上验证】如果 XcodeGen 报错，也可以在 Xcode 里新建一个 iOS App，
-# 把 Sources 里的文件拖进去，再把 ../../Packages/MarkdownCore 作为本地包加入。
+# 2026-12-05 在 Mac 上用 XcodeGen 2.49.0 生成、用 Xcode 27.2 构建通过。
+# 签名团队写在不提交的 ../Signing.local.xcconfig 里，见 ../Signing.xcconfig。
 name: EditorSpike
 options:
   bundleIdPrefix: io.github.mr-drinking.mdmde.spike
@@ -20,6 +20,9 @@ targets:
         buildPhase: resources
     dependencies:
       - package: MarkdownCore
+    configFiles:
+      Debug: ../Signing.xcconfig
+      Release: ../Signing.xcconfig
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

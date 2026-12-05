@@ -37,7 +37,7 @@ MDMdE/
 │   ├── scope.md              范围：逐项需求的做法与状态，与 Xed-Editor 的对照
 │   ├── decisions.md          十四项技术决策：结论、依据、待验证的问题
 │   ├── feature-backlog.md    值得加入的功能，按性价比排序
-│   ├── safari-tabs.md        Safari 标签页的行为拆解与照做的办法
+│   ├── safari-tabs.md        主界面与 Safari 式标签页：设计、Safari 的行为拆解、照做的办法
 │   ├── roadmap.md            三个阶段与过关标准
 │   └── research/             六份调研原始笔记（英文，带全部来源）
 ├── Packages/
@@ -63,7 +63,8 @@ MDMdE/
 | `spikes/02-preview-web` | 已在无头 Chromium 里实测：功能覆盖、中文不做斜体、过滤、滚动同步、长文耗时全部通过 |
 | `spikes/03-language-service` | 已在 V8 和真正的 JavaScriptCore（关闭 JIT）里实测通过 |
 | `spikes/01-editor-textkit2` | 2026-12-06 在 iPad Pro 12.9 英寸（第 5 代，iPadOS 27.3 测试版）上验证了长文和长段落里的拼音输入、行高、代码圆角、光标，编辑器内核定案（ADR-001）。实验的其余题目待测，iPhone 未测 |
-| `spikes/05`、`spikes/03/host-swift` | 只通过了语法检查，**没有在 Xcode 里编译过** |
+| `spikes/05-tabs-ui` | 2026-12-06 按定下的主界面重写，用 Xcode 27.2 构建通过，在 iPhone 18 Pro、iPad Air 11 英寸模拟器上走通。真机未测 |
+| `spikes/03/host-swift` | 只通过了语法检查，**没有在 Xcode 里编译过** |
 | `spikes/04-libgit2-build` | 2026-12-06 脚本一次构建成功；测试 App 在 iOS 27.2 模拟器上用 HTTPS 克隆 GitHub、Gitee 通过，凭据回调会被调用；可执行文件增加约 1 MB。真机未测 |
 
 ## 今天从哪里开始

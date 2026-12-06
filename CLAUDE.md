@@ -9,6 +9,7 @@ MDMdE（Mr. Drinking's Markdown Editor，中文区叫「斟酌」）：iOS / iPa
 
 - `Packages/`：不依赖 UIKit 的纯逻辑，每个包都能用 `swift test` 在命令行验证。
 - `spikes/`：技术实验。每个实验的 README 开头是「要回答的问题」，做完把结论写进 `docs/decisions.md`。
+  结论写完的实验就冻结（比如实验 05、07），不再修原型里的问题；正式工程另写，只挑能用的代码搬过去。
 - `docs/research/`：调研原始笔记，只读，查事实和来源用。
 - `samples/`：测试文档。改了样例要重跑依赖它的测试。
 

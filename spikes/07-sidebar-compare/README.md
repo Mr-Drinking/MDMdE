@@ -1,5 +1,7 @@
 # 实验 07：同一个侧边栏在 iPad 与 iPhone 上的原生表现对照
 
+**状态（2026-12-07）：主界面已定用 SwiftUI `NavigationSplitView`（ADR-006），这个对照实验不再继续，留作参考。**
+
 ## 要回答的问题
 
 1. 同一份文件树侧边栏放到 **UIKit `UISplitViewController`** 里，在 iPad 横屏（`.tile` 并排）、iPad 竖屏（`.overlay` 浮层）、iPad 窄分屏（`compact`）与 iPhone 竖屏/横屏（自动折叠成单列导航栈）下的实际交互、正文是否重排、以及手势手感有何区别？

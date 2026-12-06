@@ -12,17 +12,22 @@
 - 两种状态之间切换用系统导航的推入与返回，不自绘（2026-12-06 定）：两种状态放进同一个导航栈，只有文件树时点文稿，
   文稿像备忘录点开笔记那样推进来，栏跟着换成 Safari 那套；关掉最后一个标签页，退回文件树。
   iPad 上从侧边栏点开文稿是直接换掉内容区，这是系统分栏视图本来的样子，不另加动画。
-  原型现在两种状态各有一个导航栈，切换时整个根视图直接换掉，系统不当作导航，也就没有动画，待改。
+  原型已照此改，模拟器上录屏逐帧看过；关掉最后一个标签页退回时，大标题有时是收起的，见实验 05 的 README「踩到的坑」。
 - 重开 App 时恢复上次的标签页（2026-12-06 定，照 Safari）：各标签页停在哪一篇、是编辑还是预览，都原样回来。
-  用系统的场景状态恢复，iPad 上每个窗口各存各的。所以「只有文件树」只在第一次用、关掉全部标签页之后出现。
-  文稿在 App 外被删或挪走时那个标签页怎么办，留到正式工程定。原型不存标签页，待改。
+  所以「只有文件树」只在第一次用、关掉全部标签页之后出现。
+  标签页存在 App 自己的存储里，不用系统的场景状态恢复（`SceneStorage`）：文档写明场景被明确销毁时（比如在多任务里划掉）
+  数据跟着销毁，Safari 划掉后标签页还在。待定：iPad 多窗口时每个窗口各存一份，窗口被划掉时它的标签页丢掉还是放进最近关闭
+  （iOS 27 可以在用户关窗口前弹确认：UIKit 的 `UIWindowScene.closureConfirmation`，SwiftUI 的 `dismissalConfirmationDialog`；
+  在多任务里划掉时弹不弹，未验证）；
+  文稿在 App 外被删或挪走时那个标签页怎么办。原型存在 UserDefaults，只有一份，文稿不在的标签页回到首页。
 
 ## 文件树
 
 - 只有一页，没有多层级：文件夹同「文件」App 那样就地展开，用系统的展开控件。
 - 展开状态要记住，下次打开 App 还是那样展开着。首页、iPad 侧边栏、iPhone 横屏的文件树面板用同一份展开状态。
 - 按工作区分节（本机、iCloud、各个 Git 仓库），切换工作区就是换一节看。点节标题可以收起整节，收起状态和文件夹的展开状态一起记住
-  （2026-12-06 定）。用系统列表自带的可收起分节（iOS 17 起的 `Section(isExpanded:)`）；首页现在的列表样式下节标题旁有没有折叠箭头，未验证。
+  （2026-12-06 定）。用系统列表自带的可收起分节（iOS 17 起的 `Section(isExpanded:)`）。它只在侧边栏样式的列表里有折叠箭头和交互，
+  insetGrouped 下点了没反应（模拟器上试过），所以首页的列表也用侧边栏样式，iPhone 上看着和 insetGrouped 一样。
 - 文件夹长按：在这里新建文稿、在这里新建文件夹。文稿长按：在新标签页中打开。
 
 ## 页面与标签页
@@ -91,7 +96,7 @@
 - 在侧边栏里点文稿，规则同首页：在当前标签页里打开，已经开着就切过去；长按有「在新标签页中打开」。
 - 窗口变窄（分屏、台前调度的小窗口）时换成 iPhone 的布局。
 - 没有打开的文稿时，内容区上方列最近打开的几篇，点一下就开，下面是系统空状态视图的提示和「新建文稿」；
-  第一次用还没有记录，只有提示（2026-12-06 定）。原型现在只有提示，待改。
+  第一次用还没有记录，只有提示（2026-12-06 定）。原型已有；竖屏时侧边栏盖在上面，最近打开被挡住一大半。
 - 待定：侧边栏里「新建文件夹」「新建文稿」「⋯」的位置（原型里三个都在侧边栏顶栏的右边）。
 
 ## 标签条
@@ -144,12 +149,50 @@
 - 文件树用系统列表和 `DisclosureGroup`。底栏的搜索框用 iOS 26 起的 `DefaultToolbarItem(kind: .search, placement: .bottomBar)`，
   文档写明搜索框可以放在底栏。
 - 自绘的只有标签条、标签页总览，以及地址栏的玻璃胶囊。
+- 2026-12-06 又查了 iOS 27 有没有更原生的做法：
+  - 仍没有文稿标签页的控件。标签栏（`UITabBarController`、SwiftUI 的 `TabView`）管的是 App 的分区导航；iOS 27 让 iPhone 的
+    标签栏也能选用侧边栏（`sidebar.preferredPlacement = .sidebar`），由系统在宽度够（比如水平尺寸类为 regular）时才显示，
+    仍是分区导航，也解决不了 iPhone 竖屏的侧边栏（WWDC26 第 278 讲「Modernize your UIKit app」）。
+  - Apple 对 iPad 上多篇文稿的建议是一篇文稿一个窗口（WWDC25 第 208 讲），窗口里面的标签页没有系统控件。
+  - iOS 27 的 SwiftUI 有了通用的拖动排序：`ForEach` 上加 `reorderable()`，外面的容器加 `reorderContainer(for:isEnabled:move:)`，
+    容器可以是列表、栈、网格或自定义布局；跨组用 `reorderable(collectionID:)` 和 `reorderDestination`（WWDC26 第 269 讲）。
+    标签页总览、标签条的拖动排序可以先试它，能不能代替集合视图，未验证。
+  - 滚动时收起栏：UIKit 的 `UINavigationItem.navigationBarMinimization`，SwiftUI 的 `toolbarMinimizationBehavior(_:for:)`
+    （`.never`、`.onScrollDown`、`.onScrollUp`），另有「滚回顶端才恢复」、安全区跟不跟着变的选项。要不要照 Safari 让栏随滚动收起，
+    还是编辑时设 `.never`，待定；默认的 `.automatic` 在我们的栏上是什么效果，没试过。
+  - 栏里放不下时，系统把按钮挪进溢出菜单：`visibilityPriority(_:)` 定先挪哪个；`topBarPinnedTrailing` 把按钮钉在右端，
+    只有搜索展开又放不下时才挪；`toolbarOverflowMenu` 放总在溢出菜单里的操作；`contentMarginsRemoved(_:)` 去掉按钮四周的内边距
+    （UIKit 是 `UIBarButtonItem` 的 `visibilityPriority`、`isPaddingRemoved`）。横屏顶部一行按钮多，可以先试这些（未验证）。
+  - 自绘的玻璃胶囊、标签条要和外层的圆角同心，用 `concentricCornerRadii`（iOS 27）。
+  - iPadOS 27 的窗口不在前台时，系统的标签文字会变淡；自绘的标签条照 WWDC26 第 269 讲的做法，读 `appearsActive` 跟着变淡。
+
+## iPhone Duo 与可改尺寸的 iPhone（待定）
+
+2026-12-06 核查 iOS 27 时查到的。主界面还没按它设计，实验 05 也没在 iPhone Duo 模拟器上跑过（本机 Xcode 27.2 有这台模拟器）。
+来源见 `docs/research/ios27_recheck.md`。
+
+- iPhone Duo 是折叠屏 iPhone，2026-10-23 发售。2027 年 4 月起提交的 App 都必须附 Duo 的截图。
+- 用 iOS 27.1 及以后的 SDK 构建（我们现在用 27.2），展开后 App 铺满内屏，工具栏和标签栏竖排在右侧状态栏下面。
+  用 27.0 SDK 构建的会避开右侧状态栏，用 26 SDK 构建的居中显示、四周留空。竖排栏出不出现只看构建用的 SDK。
+- 外屏和普通 iPhone 一样；内屏宽高都是 regular。苹果要求内屏看起来像 iPad 布局的延伸，按尺寸类和可用空间决定布局，
+  不要按设备类型、屏幕方向或屏幕尺寸判断；可改尺寸的环境里，App 声明的支持方向只是偏好（WWDC26 第 278 讲）。
+  原型按水平尺寸类和可用空间的宽高比切换布局，没有用设备类型和屏幕方向。
+- iPhone 镜像（macOS 27）里，iPhone App 的窗口也能任意拉伸（第 278 讲）。
+- Safari 在 Duo 上没有「紧凑」标签页布局（iPhone 使用手册）；WebKit 的博客说内屏上标签栏在顶部，像 iPad 和 Mac（没在模拟器上核对）。
+- 竖排栏的接口（都是 iOS 27.1 起）：关掉竖排用 UIKit 的 `preferredVerticalBarBehavior`、SwiftUI 的 `toolbarVerticalBehavior(_:)`，
+  苹果只建议全屏视频播放器、计算器这类界面关掉；按钮能不能进竖排栏用 `axisBehavior`；按钮和标签栏挤不下时谁先压缩，
+  用 `verticalBarCompressionBehavior`；竖排栏在哪一边，看 `verticalBarEdge`（SwiftUI 是 `toolbarVerticalEdge`）。
+- 折痕：布局用 `UIArrangementViewController`、SwiftUI 的 `ArrangementView`，或视图的保留区域（遮挡、分隔两种）避开它；
+  铰链的角度和开合（`UIHinge`、`onHingeChange`）只当输入用，不用来布局（27.1 起）。
+- 待定：竖排栏下，地址栏（`.principal` 里自己套的玻璃胶囊）、底栏那一整条玻璃、自绘的标签条各放哪里，要不要关掉竖排；
+  内屏是不是直接用 iPad 的布局（侧边栏文件树加标签条）；外屏横放时照 iPhone 横屏还是别的。在 Duo 模拟器上看过再定。
 
 ## 还没有答案的地方
 
 - Safari 的标签页承载的都是网页，本项目有首页、编辑、预览、差异几种内容，总览的卡片上要能一眼分清。
 - 差异页从哪里进（文件历史、提交详情），随 Git 界面再定。
 - 大屏 iPhone 横屏时宽度是 regular，原型这时会换成 iPad 的布局、带侧边栏；Safari 这时什么样、是哪几款，都没核对。
+  iPhone Duo 展开后、iPhone 镜像拉宽后也会这样，见「iPhone Duo 与可改尺寸的 iPhone」。
 
 ## 参照：Safari 的行为
 

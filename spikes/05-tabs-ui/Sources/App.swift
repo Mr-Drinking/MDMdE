@@ -1,5 +1,6 @@
 // 标签页外壳的交互原型，照 2026-12-06 定的主界面（docs/safari-tabs.md）。不含真实的编辑器和预览。
-//   · iPhone 竖屏：没有打开的文稿时只有文件树，照备忘录；打开文稿后进入标签页，照 Safari 的「顶部」布局
+//   · iPhone 竖屏：没有打开的文稿时只有文件树，照备忘录；打开文稿后进入标签页，照 Safari 的「顶部」布局。
+//     两种状态共用一个导航栈：点开第一篇时文稿推进来，关掉最后一个标签页时退回文件树，动画都是系统导航自带的
 //   · iPhone 横屏：照 Safari 横屏，按钮都在顶部一行，下面一行标签条，文件树整页弹出
 //   · iPad：侧边栏文件树 + 工具栏 + 工具栏下的标签条
 // 文件树只有一页，文件夹同「文件」App 那样就地展开，展开状态记住。
@@ -48,9 +49,8 @@ struct RootView: View {
                 }
             } else if phoneOverlaySidebar {
                 phoneSplitView
-            } else if model.tabs.isEmpty {
-                FileBrowser()
             } else {
+                // 只有文件树和标签页不分成两个视图：换整个根视图系统不当作导航，不会配动画。
                 TabContainer()
             }
         }
@@ -104,17 +104,11 @@ struct RootView: View {
         }
     }
 
+    /// iPad 上从侧边栏点开文稿是直接换掉内容区，这是系统分栏视图本来的样子，不另加动画。
     @ViewBuilder
     private var detail: some View {
         if model.tabs.isEmpty {
-            // 待定：iPad 上没有打开的文稿时，内容区放什么。
-            ContentUnavailableView {
-                Label("没有打开的文稿", systemImage: "doc.text")
-            } description: {
-                Text("在左边的文件树里点一篇文稿，或者新建一篇。")
-            } actions: {
-                Button("新建文稿") { model.createDocument(in: model.currentFolder) }
-            }
+            EmptyDetail()
         } else {
             TabContainer()
         }
@@ -122,6 +116,7 @@ struct RootView: View {
 }
 
 /// 当前标签页的导航栈：首页（文件树）之下只有文稿一层。切换标签页时整个换掉（.id），各标签页互不影响。
+/// iPhone 上没有标签页时也是它：首页照备忘录的栏，点开第一篇时同一个导航栈把文稿推进来。
 struct TabContainer: View {
     @Environment(AppModel.self) private var model
 
@@ -129,21 +124,46 @@ struct TabContainer: View {
         @Bindable var model = model
         NavigationStack(path: $model.currentStack) {
             HomePage()
+                .environment(\.chromeStyle, model.homeChromeStyle)
                 .navigationDestination(for: Route.self) { route in
                     DocumentPage(path: route.path)
                 }
         }
-        .id(model.selectedID)
+        .id(model.stackKey)
     }
 }
 
-/// iPhone 上只有文件树（没有打开的文稿）时：照备忘录，只有一页。点文稿就开第一个标签页。
-struct FileBrowser: View {
+/// iPad 上没有打开的文稿时的内容区：上面列最近打开，点一下就开；下面是系统空状态视图的提示和「新建文稿」。
+/// 还没有打开过文稿时只有提示。
+struct EmptyDetail: View {
+    @Environment(AppModel.self) private var model
+
     var body: some View {
-        NavigationStack {
-            HomePage()
+        if model.recent.isEmpty {
+            prompt
+        } else {
+            List {
+                Section("最近打开") {
+                    ForEach(model.recent, id: \.self) { path in
+                        DocumentRow(path: path) { model.open(path) }
+                    }
+                }
+                Section {
+                    prompt
+                }
+                .listRowBackground(Color.clear)
+            }
         }
-        .environment(\.chromeStyle, .notes)
+    }
+
+    private var prompt: some View {
+        ContentUnavailableView {
+            Label("没有打开的文稿", systemImage: "doc.text")
+        } description: {
+            Text("在左边的文件树里点一篇文稿，或者新建一篇。")
+        } actions: {
+            Button("新建文稿") { model.createDocument(in: model.currentFolder) }
+        }
     }
 }
 
@@ -153,8 +173,12 @@ struct Sidebar: View {
 
     var body: some View {
         List {
+            // 整节可以收起，用系统列表自带的可收起分节；收起状态和首页的文件树共用。
             ForEach(model.workspaces) { workspace in
-                Section(workspace.name) {
+                Section(workspace.name, isExpanded: Binding(
+                    get: { model.isWorkspaceExpanded(workspace.name) },
+                    set: { model.setWorkspaceExpanded(workspace.name, $0) }
+                )) {
                     TreeRows(paths: model.children(of: workspace.name))
                 }
             }

@@ -4,7 +4,7 @@
 import SwiftUI
 
 /// 标签页里首页之下的一层。首页就是文件树（只有一页，文件夹就地展开），所以下面只有文稿。
-enum Route: Hashable {
+enum Route: Hashable, Codable {
     case document(String)
 
     var path: String {
@@ -15,7 +15,7 @@ enum Route: Hashable {
 }
 
 /// 文稿页现在显示什么。
-enum DocDisplay {
+enum DocDisplay: String, Codable {
     case edit, preview, split
 }
 
@@ -38,8 +38,8 @@ enum SheetKind: String, Identifiable {
     var id: Self { self }
 }
 
-struct BrowserTab: Identifiable {
-    let id = UUID()
+struct BrowserTab: Identifiable, Codable {
+    var id = UUID()
     /// 空的是首页（文件树）；有一项就是打开的文稿。「<」回到首页并露出这篇文稿所在的位置。
     var stack: [Route] = []
     var display: DocDisplay = .edit
@@ -47,6 +47,12 @@ struct BrowserTab: Identifiable {
     var openerID: UUID?
 
     var location: Route? { stack.last }
+}
+
+/// 存下来的标签页，重开 App 时恢复。
+private struct SavedTabs: Codable {
+    let tabs: [BrowserTab]
+    let selectedID: UUID?
 }
 
 struct Workspace: Identifiable {
@@ -134,15 +140,49 @@ final class AppModel {
         didSet { UserDefaults.standard.set(Array(expanded), forKey: Self.expandedKey) }
     }
 
+    /// 收起了整节的工作区。和文件夹的展开状态一样要记住。
+    var collapsedWorkspaces: Set<String> {
+        didSet { UserDefaults.standard.set(Array(collapsedWorkspaces), forKey: Self.collapsedKey) }
+    }
+
     /// 回到文件树时要露出来的那一行：它的各级上层都展开，并滚到它。
     var revealTarget: String?
 
     // MARK: 标签页与界面状态
 
     /// 可以是空的：没有打开的文稿时只显示文件树（照备忘录），见 docs/safari-tabs.md。
-    var tabs: [BrowserTab] = []
-    var selectedID: UUID?
-    var recent: [String] = []
+    /// 重开 App 时照 Safari 恢复，所以标签页存在 App 自己的存储里（原型用 UserDefaults）。不用 SceneStorage：
+    /// 用户在多任务里划掉 App 时，系统连场景的存储一起丢掉（SceneStorage 文档原话），Safari 划掉后标签页还在。
+    var tabs: [BrowserTab] = [] {
+        didSet {
+            // 从只有文件树推进来的那个标签页回到了首页（或被关掉），就是普通的标签页了。
+            if let id = notesRootTabID, tabs.first(where: { $0.id == id })?.stack.isEmpty ?? true {
+                notesRootTabID = nil
+            }
+            saveTabs()
+        }
+    }
+    var selectedID: UUID? {
+        didSet { saveTabs() }
+    }
+    var recent: [String] = [] {
+        didSet { UserDefaults.standard.set(recent, forKey: Self.recentKey) }
+    }
+
+    /// 标签页里导航栈的身份（`.id`）。切换标签页时换一个，整个导航栈直接换掉。
+    /// 从只有文件树打开第一篇时不换：还是同一个导航栈，文稿推进来，系统配上推入的动画；关掉最后一个标签页时也不换，文稿退回去。
+    private(set) var stackKey = UUID()
+
+    /// 从只有文件树推进来的那个标签页。它的文稿还盖在首页上面时，底下的首页先保持备忘录的栏，
+    /// 这样推入时栏从备忘录的样子过渡到 Safari 的样子，不会在推之前先跳一下。
+    private var notesRootTabID: UUID?
+
+    /// 首页用哪种栏：没有标签页时照备忘录，有了照 Safari。
+    var homeChromeStyle: ChromeStyle {
+        if tabs.isEmpty { return .notes }
+        if let id = notesRootTabID, id == selectedID, !currentStack.isEmpty { return .notes }
+        return .safari
+    }
     var previewMode: PreviewMode = .inPlace
     var sheet: SheetKind?
     var showsOverview = false
@@ -156,16 +196,29 @@ final class AppModel {
     var quickOpenMode: QuickOpenMode = .files
 
     private static let expandedKey = "expandedFolders"
+    private static let collapsedKey = "collapsedWorkspaces"
+    private static let tabsKey = "openTabs"
+    private static let recentKey = "recentDocuments"
 
     init() {
+        let defaults = UserDefaults.standard
+        // 测试用：启动参数 -spikeResetState 清掉记住的标签页、最近打开、展开与收起，回到第一次打开的样子。
+        if ProcessInfo.processInfo.arguments.contains("-spikeResetState") {
+            for key in [Self.expandedKey, Self.collapsedKey, Self.tabsKey, Self.recentKey] {
+                defaults.removeObject(forKey: key)
+            }
+        }
         workspaces = SampleData.workspaces
-        expanded = Set(UserDefaults.standard.stringArray(forKey: Self.expandedKey) ?? [])
+        expanded = Set(defaults.stringArray(forKey: Self.expandedKey) ?? [])
+        collapsedWorkspaces = Set(defaults.stringArray(forKey: Self.collapsedKey) ?? [])
         for workspace in workspaces { folders.insert(workspace.name) }
         for (path, text) in SampleData.files {
             insert(path, isFolder: false)
             texts[path] = text
         }
-        recent = SampleData.recent
+        // 原型里新建的文稿只在内存里，重开后就没了：最近打开和标签页里都去掉它们。
+        recent = (defaults.stringArray(forKey: Self.recentKey) ?? SampleData.recent).filter { texts[$0] != nil }
+        restoreTabs()
     }
 
     // MARK: 当前标签页
@@ -213,9 +266,20 @@ final class AppModel {
         if isExpanded { expanded.insert(folder) } else { expanded.remove(folder) }
     }
 
+    func isWorkspaceExpanded(_ workspace: String) -> Bool {
+        !collapsedWorkspaces.contains(workspace)
+    }
+
+    func setWorkspaceExpanded(_ workspace: String, _ isExpanded: Bool) {
+        if isExpanded { collapsedWorkspaces.remove(workspace) } else { collapsedWorkspaces.insert(workspace) }
+    }
+
     /// 回到文件树（当前标签页回首页），展开到这一行并滚过去。
     func reveal(_ path: String) {
         addressEditing = false
+        if let workspace = path.split(separator: "/").first.map(String.init), !isWorkspaceExpanded(workspace) {
+            setWorkspaceExpanded(workspace, true)
+        }
         var opened = expanded
         for folder in Paths.ancestors(of: path) { opened.insert(folder) }
         if folders.contains(path) { opened.insert(path) }
@@ -229,6 +293,9 @@ final class AppModel {
 
     func select(_ id: UUID) {
         addressEditing = false
+        guard id != selectedID else { return }
+        notesRootTabID = nil
+        stackKey = UUID()
         selectedID = id
     }
 
@@ -243,10 +310,13 @@ final class AppModel {
         addressEditing = false
         let closing = tabs.remove(at: index)
         if tabs.isEmpty {
+            // 导航栈不换：上面的文稿退回首页，系统配上返回的动画，首页换回备忘录的栏。
             selectedID = nil
             return
         }
         guard closing.id == selectedID else { return }
+        notesRootTabID = nil
+        stackKey = UUID()
         if let opener = closing.openerID, tabs.contains(where: { $0.id == opener }) {
             selectedID = opener
         } else {
@@ -454,8 +524,33 @@ final class AppModel {
     /// 新标签页插在当前标签页后面，并切过去。
     private func insertTab(_ tab: BrowserTab) {
         addressEditing = false
+        let fromFileTreeOnly = tabs.isEmpty
         tabs.insert(tab, at: currentIndex.map { $0 + 1 } ?? tabs.count)
+        if fromFileTreeOnly && !tab.stack.isEmpty {
+            // 从只有文件树打开第一篇：导航栈不换，文稿推进来（备忘录点开笔记那样）。
+            notesRootTabID = tab.id
+        } else {
+            notesRootTabID = nil
+            stackKey = UUID()
+        }
         selectedID = tab.id
+    }
+
+    /// 重开 App：恢复上次的标签页和当前是哪一个。文稿已经不在的标签页回到首页。
+    private func restoreTabs() {
+        guard let data = UserDefaults.standard.data(forKey: Self.tabsKey),
+              let saved = try? JSONDecoder().decode(SavedTabs.self, from: data) else { return }
+        tabs = saved.tabs.map { tab in
+            var tab = tab
+            if let path = tab.location?.path, texts[path] == nil { tab.stack = [] }
+            return tab
+        }
+        selectedID = tabs.contains { $0.id == saved.selectedID } ? saved.selectedID : tabs.first?.id
+    }
+
+    private func saveTabs() {
+        guard let data = try? JSONEncoder().encode(SavedTabs(tabs: tabs, selectedID: selectedID)) else { return }
+        UserDefaults.standard.set(data, forKey: Self.tabsKey)
     }
 
     private func tab(showing path: String) -> BrowserTab? {

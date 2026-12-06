@@ -11,7 +11,9 @@
 
 - 写作需要的系统能力全部自带：拼写检查、自动改正、听写、随手写、查找替换、内联的写作工具。
 - 只有 TextKit 2 能得到完整的内联写作工具；iOS 27 的行号与折叠扩展点也只在 TextKit 2 上。
-- Apple 工程师在 2026-06 的论坛答复和 WWDC26 第 370 讲都建议这条路线。
+- Apple 工程师在 2026-06 的论坛答复（[帖子 832728](https://developer.apple.com/forums/thread/832728)：有人要在 iOS 27 上做带行号、
+  高亮、折叠的编辑器，工程师推荐 UITextView 加新的视口代理）和 WWDC26 第 370 讲（Elevate your app's text experience with TextKit）
+  都建议这条路线。做法见 ADR-008「2026-12-06 用本机 27.2 SDK 复核时查到的」。
 
 **备选。** Runestone 主干（MIT，面向代码，中文段落折行要改）；TextKit 1（稳定，但失去内联写作工具）；
 WKWebView 里的 CodeMirror 6（不是原生文本视图，只作兜底）。
@@ -94,7 +96,16 @@ github-markdown-css。滚动同步用「块级元素带源码行号、相邻标�
 
 **为什么不是原生渲染。** Mermaid 需要浏览器 DOM；现有的原生渲染库都不支持内联 HTML 与脚注。
 
-**要复核。** iOS 27 上自定义协议页面是否保留 JIT；视频经自定义协议的分段请求；预览进程被终止后的恢复。
+**要复核。** iOS 27 上自定义协议页面是否保留 JIT（按 WebKit 源码推断保留，见下）；视频经自定义协议的分段请求；预览进程被终止后的恢复。
+
+**JIT（2026-12-06 查 WebKit 源码）。** iOS 27 没有公开宣布对哪类页面停用 JIT。Safari 27.0 对应的 WebKit 源码里，「增强安全」启发式
+（`EnhancedSecurityHeuristicsEnabled`）在苹果平台默认打开，只在主框架导航到非本机的 `http:` 地址时触发；触发后页面换到不带 JIT 的进程，
+据源码与 `WKWebpagePreferences.securityRestrictionMode` 设成 `.maximizeCompatibility` 是同一套机制。自定义协议不是 `http`，不会触发，
+注册了 `WKURLSchemeHandler` 的协议还算安全上下文。所以预览只要不导航到 `http://`、不用 `http://` 作基址，就保留 JIT。
+以上按源码推断，真机未验证，Mermaid 的耗时仍要在真机上量。
+
+**传长文的备选（iOS 27，未试）。** `WKUserContentController.addBuffer(_:name:contentWorld:)` 把一块 `NSData` 直接挂到页面的
+`window.webkit.buffers.<name>` 上，10 万字的原文可以不经 `evaluateJavaScript` 的字符串转义传进去。
 
 **实验后填写。** 真机上 Mermaid 耗时：＿＿　视频拖动：＿＿　进程终止后的表现：＿＿
 
@@ -124,7 +135,8 @@ github-markdown-css。滚动同步用「块级元素带源码行号、相邻标�
 - 提交签名用 SSH 签名格式，密钥由 CryptoKit 生成和保管（可放进安全隔区）。**签名不依赖 SSH 传输**，
   所以首版就可以做。
 - `.git` 目录放在 App 容器里，工作树在容器里或用户选定的文件夹。iCloud 工作区不提供 Git。
-- 耗时操作用 `BGContinuedProcessingTask`，并把服务器的进度消息也计入进度。
+- 耗时操作用 `BGContinuedProcessingTask`，并把服务器的进度消息也计入进度。提交任务用 iOS 27 的 `submitTaskRequest(_:)`
+  （异步，头文件要求不在主线程调用）；旧的 `submit(_:)` 在 iOS 27.0 弃用。
 - 提交说明生成用 Foundation Models，做成可缺省。
 
 **依据。** Working Copy、Code App、GitSync 都用 libgit2 上架；现有的 Swift 封装都不完整
@@ -158,7 +170,7 @@ Swift 里直接 `import Clibgit2`　克隆 GitHub：通过，`github/gitignore`�
 
 细节见实验 04 的 README。
 
-## ADR-006 主界面与标签页：照着 Safari 的行为自己画（已定，原型待改，待真机复核）
+## ADR-006 主界面与标签页：照着 Safari 的行为自己画（已定，原型已照改，待真机复核）
 
 **结论。** 标签页没有公开接口，也没有在维护的开源组件：标签条和标签页总览用集合视图、拖放和 Liquid Glass 接口自己画，
 其余用系统控件。iPhone 竖屏照 Safari 的「顶部」布局：顶部地址栏、底部工具栏、总览网格；iPhone 横屏和 iPad 照 Safari 横屏：
@@ -170,7 +182,8 @@ Swift 里直接 `import Clibgit2`　克隆 GitHub：通过，`github/gitignore`�
 - 没有打开的文稿时只有文件树，照备忘录；打开第一篇就进入标签页，标签页里的首页、文稿页都照 Safari。
   关掉最后一个标签页，回到只有文件树的样子。两种状态之间切换用系统导航的推入与返回，不自绘：
   点开第一篇时文稿像备忘录点开笔记那样推进来，关掉最后一个标签页时退回文件树。
-- 重开 App 时恢复上次的标签页，照 Safari（2026-12-06 定），用系统的场景状态恢复。
+- 重开 App 时恢复上次的标签页，照 Safari（2026-12-06 定）。标签页存在 App 自己的存储里，不用系统的场景状态恢复：
+  用户在多任务里划掉 App 时，系统连场景的存储一起丢掉（`SceneStorage` 文档原话），Safari 划掉后标签页还在。
 - 文件树只有一页，文件夹就地展开，展开状态记住。
 - 一个标签页显示首页（文件树）或一篇文稿。文稿有编辑、预览两种状态；差异页以后加。
 - 「+」新开的标签页停在首页。在首页点文稿，就在当前标签页里打开。
@@ -184,11 +197,16 @@ Swift 里直接 `import Clibgit2`　克隆 GitHub：通过，`github/gitignore`�
 Safari 的代码也不能进 GPLv3 的仓库。照着做的办法是在模拟器里的 Safari 上对照（模拟器自带 Safari，没有备忘录）。
 不在地址栏上左右滑动切换标签页。iPhone 上不用盖在内容上的侧边栏（2026-12-06 定，照 Safari）。
 
+**iPhone Duo（2026-12-06 查到，待定）。** 用 iOS 27.1 及以后的 SDK 构建时，iPhone Duo 展开后 App 铺满内屏，工具栏和标签栏竖排在
+右侧状态栏下面。上面的顶栏、底栏、标签条在 Duo 上什么样，还没设计，也没在模拟器上看过，见 `docs/safari-tabs.md`「iPhone Duo 与可改尺寸的 iPhone」。
+
 **实验后填写**（2026-12-06）。模型是否顺手：顺手，照上面的模型定
 　iPhone 上是否需要标签条：不需要。竖屏照 Safari 的「顶部」布局，切换靠总览和地址栏的长按菜单；Safari 在 iPhone 竖屏也没有标签条。
-系统没有现成的文稿标签页控件（`UITab` 管的是 App 的分区导航，见 `docs/research/apple_platform.md` 第 3 节），以后系统给了更原生的做法就换用
+系统没有现成的文稿标签页控件（`UITab` 管的是 App 的分区导航，见 `docs/research/apple_platform.md` 第 3 节；2026-12-06 又查了 iOS 27，
+仍没有，见 `docs/safari-tabs.md`「用哪些系统控件」），以后系统给了更原生的做法就换用
 　只有文件树与标签页两种状态之间切换是否自然：保留两种状态，切换用系统导航的推入与返回（系统自带的另一种是淡入淡出，
-像换了个画面，不像打开文稿）。原型现在没有动画：它把整个根视图直接换掉，这不是导航动作，系统不会自动配动画；要改成两种状态共用一个导航栈
+像换了个画面，不像打开文稿）。原型原来没有动画：它把整个根视图直接换掉，这不是导航动作，系统不会自动配动画。
+已改成两种状态共用一个导航栈，模拟器上录屏逐帧看过，推入、返回都是系统动画，真机待看
 
 ## ADR-007 工作区与文件
 
@@ -201,8 +219,11 @@ Safari 的代码也不能进 GPLv3 的仓库。照着做的办法是在模拟器
   会改动内容的归一化，在 Git 工作区里先提示一次。
 - 非 Markdown 文件在 App 内用快速查看；系统没有提供直接唤起「预览」App 的接口。
 
-- 声明可以打开任何文本文件（`public.text`），并导入 Markdown 的类型标识 `net.daringfireball.markdown`。
-  系统是否已经自带 Markdown 的类型声明，写之前查一下文档。
+- 声明可以打开任何文本文件（`public.text`）和 Markdown（`UTType.markdown`）。iOS 27 起系统自带 Markdown 的类型声明
+  （`net.daringfireball.markdown`，归在 `public.utf8-plain-text` 下，见 27.2 SDK 的 `UTCoreTypes.h`），不用再自己导入。
+  `.md`、`.markdown` 两种扩展名是否都认，真机上确认（未验证）。
+- SwiftUI 在 iOS 27 新增了 `Document`（`ReadableDocument` 加 `WritableDocument`），`FileDocument` 标为将来弃用。
+  它配合 `DocumentGroup` 用（WWDC26 第 269 讲）；我们的文件夹工作区加标签页不走 `DocumentGroup`，仍用 `UIDocument`。
 - 剪贴板：默认的复制只放纯文本，也就是 Markdown 源码。Paper 的经验是同时放富文本会让别的 Markdown 编辑器
   优先取富文本，来回转换后格式走样。「复制为富文本」做成单独的命令，富文本直接用预览管线生成的 HTML，
   不走系统的属性字符串转换（iOS 上只支持纯文本、RTF、RTFD、HTML，而且转换质量不稳定）。
@@ -214,30 +235,68 @@ Safari 的代码也不能进 GPLv3 的仓库。照着做的办法是在模拟器
 链接属性即使进了文本存储也一样）。「默认的复制只放纯文本」不用写代码就成立，细节见实验 01 第 16 题
 　粘贴到备忘录、邮件：模拟器里没有这两个 App，＿＿
 
-## ADR-008 最低系统：只支持 iOS / iPadOS 27（已定）
+## ADR-008 最低系统：只支持 iOS / iPadOS 27.2 及以后（已定）
+
+**结论。** 部署目标是 iOS / iPadOS 27.2。2026-12-06 从 27.0 提上来，理由见下面「为什么是 27.2」。
 
 **后果。**
 
+- 27.1、27.2 的接口直接用，不写 `if #available`。
+- 本机的 iOS 27.0 模拟器运行时跑不了正式工程，在 27.2 的运行时上测（iPhone 13 mini 要在 27.2 上新建一台）。
+  实验工程（`spikes/*/project.yml`）的部署目标仍是 27.0，用到 27.1 起的接口时再改。
 - 可以直接用 iOS 27 给 `UITextView` 开放的视口排版扩展点做行号与折叠，不必为 iOS 26 手写一套。
-- 可以用 Private Cloud Compute（32K 上下文）处理长稿的提交说明。
-- Liquid Glass 与场景生命周期是强制的，从第一天按它设计。
+- 可以用 Private Cloud Compute（32K 上下文）处理长稿的提交说明。前提是加入 App Store 小型企业计划、名下每个 App 首次下载
+  都不到 200 万、获批托管授权；只在 Apple 智能可用的地区提供，中国大陆暂不可用（来源见 `docs/research/ios27_recheck.md`）。
+- Liquid Glass 与场景生命周期是强制的，从第一天按它设计。用 27 SDK 构建而不用场景生命周期的 App 启动不了，
+  没有启动屏的 App 上架会被拒（iOS 27 发布说明）。
 - 编辑器只需要在一个系统版本上验收。
 - 不支持 iPad 第 8 代、iPad mini 5、iPad Air 3、2018 款 iPad Pro。按 2026-11 的第三方统计，iOS 27 约占 61%。
 
-**注意。** iOS 27 的接口比多数模型的训练数据新，写之前先查文档。
+**为什么是 27.2**（2026-12-06 定，原来是 27.0）。iPhone Duo 相关的接口从 27.1 才有（竖排栏的 `preferredVerticalBarBehavior`、
+`toolbarVerticalBehavior(_:)`，铰链，视图的保留区域，`ArrangementView`），导航栏标题对齐（`titleAlignment`、`toolbarTitleAlignment(_:)`）
+从 27.2 才有。部署目标停在 27.0，用它们就得加 `if #available`，和 `CLAUDE.md` 第 7 条「不写向下兼容的分支」冲突；
+而竖排栏会不会出现只看构建用的 SDK，与部署目标无关，这些接口迟早要用。放弃的人很少：27.2 在 2026-10-26 推送，
+2026-12 的正式版已是 27.2.1；苹果的发布记录里普通设备是从 27.0 直接升到 27.2，27.1 看起来只给了 iPhone Duo（推断），
+所以定 27.1 和定 27.2 对普通设备没有区别。各点版本的占比没有找到数据（未验证）。点版本不改支持的机型。
+
+**注意。** iOS 27 的接口比多数模型的训练数据新，写之前先查文档；可用版本、弃用版本以本机 SDK 的头文件为准（`CLAUDE.md` 第 7 条）。
 
 **已经查到的变化**（2026-12-05 查苹果的开发者文档）：
 
 - `textView(_:shouldChangeTextIn:replacementText:)` 和 `textView(_:editMenuForTextIn:suggestedActions:)`
-  在 iOS 27 标为弃用。改用 iOS 26 引入的多段选区版本：`textView(_:shouldChangeTextInRanges:replacementText:)`、
+  标为将来弃用（文档网站显示成「27.0 弃用」，原因见下面 12-06 的复核）。改用 iOS 26 引入的多段选区版本：`textView(_:shouldChangeTextInRanges:replacementText:)`、
   `textView(_:editMenuForTextInRanges:suggestedActions:)`。只实现旧方法时，系统会把各段选区的并集传给它。
   实验 01 的列表续行已改用新方法。
-- 倾斜属性 `NSAttributedString.Key.obliqueness` 和拉伸属性 `.expansion`：文档注明 TextKit 2 不支持，iOS 27.3 起标为弃用。
+- 倾斜属性 `NSAttributedString.Key.obliqueness` 和拉伸属性 `.expansion`：文档注明 TextKit 2 不支持，标为将来弃用
+  （文档网站显示成「27.3 弃用」）。
 - 文本视图里的链接：文档写明只有「可选中但不可编辑」的文本视图里链接才能交互。这句话写在 iOS 17 起弃用的旧代理方法页面上，
   新的文本项接口（`UITextItem`）的页面没有重申，也没有说已经放开。所以编辑器里的「长按链接」不能指望系统自带的行为，
   见 `docs/scope.md` 和实验 01 第 14 项。2026-12-06 模拟器上的实验与这个说法不一致，见下面「实验后填写」。
 - 写作工具：按范围排除用代理方法 `textView(_:writingToolsIgnoredRangesInEnclosingRange:)`（iOS 18.0 起，原型已接）。
   另有一个文本属性 `writingToolsExclusion`（iOS 18.2 起），要写进文本存储才有意义，我们的样式不进文本存储，用不上。
+
+**2026-12-06 用本机 27.2 SDK 复核时查到的**（Xcode 27.2，SDK 24B8118；来源见 `docs/research/ios27_recheck.md`）：
+
+- 弃用版本以头文件为准。上面两条原来写的「iOS 27 弃用」「27.3 起弃用」，在头文件里都是 `API_TO_BE_DEPRECATED`（将来弃用，不带版本号）。
+  文档网站把这类接口一律显示成当前版本弃用：早就标了将来弃用的 `UITableViewCell.textLabel`，网站上同样显示「27.0 弃用」。
+  改用新接口的结论不变。
+- `UITextView.selectedRange` 也标为将来弃用，改用 iOS 26 起的 `selectedRanges`。实验 01 的格式栏还在用旧的。
+- 视口布局：iOS 27 起 `UITextView` 遵从 `NSTextViewportLayoutControllerDelegate`，子类可以覆盖 `viewportBounds(for:)`、
+  `textViewportLayoutControllerWillLayout(_:)`、`textViewportLayoutController(_:configureRenderingSurfaceFor:)`、
+  `textViewportLayoutControllerDidLayout(_:)`、`textViewportLayoutControllerReceivedSetNeedsLayout(_:)`，都要调 super。
+  WWDC26 第 370 讲在排版时收集视口里各段的位置，画进文本视图旁边一个独立的视图，行号按段落编号；
+  折叠段落另配 iOS 15 起的 `textContentManager(_:shouldEnumerate:options:)` 跳过收起的段落。配套示例代码两种都有。
+  论坛上的苹果工程师还提醒：不要直接调 `layoutViewport()`，改用 `textViewportLayoutControllerReceivedSetNeedsLayout(_:)`（转述，帖子 832728）。
+- 语法检查（iOS 27）：输入特性 `grammarCheckingType`，`UITextChecker` 新增语法检查，写作工具的协调器新增语法提示。
+  苹果把打字时的语法建议算作 Apple 智能，中国大陆暂不可用。默认开不开、查不查中文、会不会把 Markdown 标记当成错误，
+  都没写，未验证（`docs/scope.md`「拼写检查」一行）。
+- Markdown 的类型标识系统自带了（`UTType.markdown`），见 ADR-007。
+- iPhone Duo 与可改尺寸的 iPhone、栏随滚动收起、按钮放不下时的优先级、关窗口前的确认，见 `docs/safari-tabs.md`。
+- iOS 27.1 起 `UIView` 的默认布局边距是 0；`NSTextTable` 开放给了 UIKit，但编辑器里不用。都记在 `CLAUDE.md` 已知的坑。
+- iOS 27.0 弃用：`canOpenURL(_:)`、`BGTaskScheduler.submit(_:)`（见 ADR-005）、`UIScreen` 的 `displayLink`，
+  以及应用代理里的 `supportedInterfaceOrientationsForWindow`（改由场景代理提供）。
+- 系统希望省电时（`systemPrefersReducedResourceUsage`，iOS 27，有对应的特征和通知），语言服务的重扫、预览的实时刷新可以放慢（还没设计）。
+- 按需下载资源（`NSBundleResourceRequest`）在 iOS 27.0 弃用，苹果让改用 Background Assets。以后要按需下载 2:1 等宽的中文字体，就走它。
 
 **实验后填写**（2026-12-06，iPad Pro 11 英寸 M5 模拟器，iOS 27.2，真机待复核）。编辑状态下链接能否点按、长按：取决于链接属性放在哪里，与能否编辑无关。
 链接属性只加在显示副本上（ADR-002 的做法）时，可编辑、不可编辑都不触发文本项的代理方法，没有系统的预览和菜单；

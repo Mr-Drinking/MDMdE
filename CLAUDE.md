@@ -45,8 +45,9 @@ cd spikes/04-libgit2-build && ./build-libgit2.sh && xcodegen generate && xcodebu
 5. **许可证。** 项目是 GPLv3。只引入与它兼容的依赖（MIT、BSD、Apache-2.0、MPL-2.0、LGPL、带链接例外的 GPLv2）。
    不把别的 GPL 程序（bash、git 本体、GNU 工具）链接进 App。每引入一个依赖，在 `docs/decisions.md` 记一笔。
 6. **文本文件一律 UTF-8、无 BOM、LF。**
-7. **最低系统是 iOS 27。** 不写向下兼容的分支。用到 iOS 26、27 的新接口时先查官方文档，
-   不要凭记忆写：这些接口比多数模型的训练数据新。
+7. **最低系统是 iOS / iPadOS 27.2**（ADR-008）。不写向下兼容的分支，27.1、27.2 的接口直接用。用到 iOS 26、27 的新接口时先查官方文档，
+   不要凭记忆写：这些接口比多数模型的训练数据新。接口从哪个版本起有、弃没弃用，以本机 SDK（`xcrun --sdk iphoneos --show-sdk-path`）
+   的头文件和 `.swiftinterface` 为准：文档网站把「将来弃用」（`API_TO_BE_DEPRECATED`）的接口一律显示成当前版本弃用。
 8. **编辑器的四条铁律。**
    - 文本存储里只放纯文本，样式只加在显示层（内容存储代理返回的段落副本）。
    - 不访问 `UITextView.layoutManager`，那会让文本视图悄悄退回 TextKit 1。
@@ -78,10 +79,11 @@ cd spikes/04-libgit2-build && ./build-libgit2.sh && xcodegen generate && xcodebu
 - Swift 里 `"\r\n"` 是一个 `Character`。处理换行符时按字节或按 Unicode 标量处理，不要按字符。
 - 不要往源文件里插入中英文之间的空格。间距是排版层的事：编辑器靠系统，预览页靠样式表里的 `text-autospace`。
 - 系统框架的行为看不懂时，在自己的代码里下断点看调用栈里的方法名，或者对框架方法下符号断点。
-- `textView(_:shouldChangeTextIn:replacementText:)` 和 `textView(_:editMenuForTextIn:suggestedActions:)` 在 iOS 27 已弃用，
-  用带 `Ranges` 的版本（参数是 `[NSValue]`，可能有多段）。
+- `textView(_:shouldChangeTextIn:replacementText:)`、`textView(_:editMenuForTextIn:suggestedActions:)` 和 `UITextView.selectedRange`
+  在 iOS 27.2 SDK 里标为将来弃用，用带 `Ranges` 的版本和 `selectedRanges`（iOS 26 起，参数是 `[NSValue]`，可能有多段）。
 - 倾斜属性 `obliqueness` 和拉伸属性 `expansion` 在 TextKit 2 下不受支持。
-- 文本视图在可编辑状态下，系统自带的链接点按与长按很可能不触发（文档写的是只在不可编辑时可交互）。
+- 文本视图里系统自带的链接点按与长按，触不触发看链接属性放在哪里，与能不能编辑无关（iOS 27.2 模拟器，ADR-008）：
+  只加在显示副本上时不触发；加在文本存储上时，正在编辑也是一点就打开链接。苹果文档「只在不可编辑时可交互」的说法不成立。
 - 一个段落只认第一个字符上的段落样式：段落样式要加在整段的范围上。
 - 内容存储代理（`textContentStorage(_:textParagraphWith:)`）只在段落重新生成时被调用。`textLayoutManager.invalidateLayout(for:)`
   只重新排版，样式会停在旧的状态；要重新套样式，在 `performEditingTransaction` 里对文本存储标记一次属性改动（见实验 01 的 `restyle(_:)`）。
@@ -93,4 +95,14 @@ cd spikes/04-libgit2-build && ./build-libgit2.sh && xcodegen generate && xcodebu
   要每行一样高，排版用同字号、不带文字样式的系统字体（见实验 01 的 `MarkdownStyler`）。
 - UITextView 自己就是 `NSTextLayoutManager` 的代理（UIKit 内部类），不要覆盖。要自定义排版片段（比如画圆角底色），
   插一层转发，只在 UIKit 给的是普通 `NSTextLayoutFragment` 时才替换（见实验 01 的 `LayoutFragmentProvider`）。
+- iOS 27 起 `UITextView` 遵从视口布局控制器的代理协议，子类可以覆盖那几个方法（ADR-008），但一律要调 super：
+  头文件标了 `NS_REQUIRES_SUPER`。
 - 中文和西文混排的表格，只有在中文恰为两个西文字宽的等宽字体下才看得出对齐。
+- `NSTextTable` 在 iOS 27 开放给了 UIKit，但不要放进编辑器：macOS 的 `NSTextView` 遇到它会退回 TextKit 1，
+  `UITextView` 会不会同样退回未验证。
+- iOS 27.1 起 `UIView` 的默认布局边距是 0（27.2 发布说明）。视图控制器的根视图仍有系统给的最小边距，
+  子视图要沿用就设 `preservesSuperviewLayoutMargins = true`。
+- 不要按设备类型（`userInterfaceIdiom`）、屏幕方向或 `UIScreen.main` 决定布局，看尺寸类和视图实际的宽高：iOS 27 上
+  iPhone App 在 iPhone Duo 展开后、iPhone 镜像里都会被任意改尺寸（`docs/safari-tabs.md`「iPhone Duo」一节）。
+- iOS 27.0 弃用、不要再用：`canOpenURL(_:)`（直接打开，再处理失败）、`BGTaskScheduler.submit(_:)`（改用 `submitTaskRequest(_:)`，
+  不要在主线程调用）、`UIScreen` 的 `displayLink(withTarget:selector:)`（改用 `UIWindowScene` 的）。

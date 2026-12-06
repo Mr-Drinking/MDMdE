@@ -46,8 +46,8 @@ struct PageChrome: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if chromeStyle == .notes {
-            // 只有文件树（没有打开的文稿）：照备忘录。
+        if chromeStyle == .notes && kind == .home {
+            // 只有文件树（没有打开的文稿）：照备忘录。文稿页总是 Safari 的栏，不管外面设的是什么。
             content
                 .navigationBarTitleDisplayMode(.large)
                 .modifier(NotesChrome())

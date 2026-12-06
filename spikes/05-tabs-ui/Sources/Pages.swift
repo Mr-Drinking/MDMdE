@@ -19,8 +19,12 @@ struct FileTree: View {
     var body: some View {
         ScrollViewReader { proxy in
             List {
+                // 整节可以收起，用系统列表自带的可收起分节（iOS 17 起）；收起状态要记住，和 iPad 侧边栏共用。
                 ForEach(model.workspaces) { workspace in
-                    Section {
+                    Section(isExpanded: Binding(
+                        get: { model.isWorkspaceExpanded(workspace.name) },
+                        set: { model.setWorkspaceExpanded(workspace.name, $0) }
+                    )) {
                         TreeRows(paths: model.children(of: workspace.name))
                     } header: {
                         HStack {
@@ -32,7 +36,8 @@ struct FileTree: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
+            // 用侧边栏样式：可收起分节的折叠箭头和点节标题收起，系统只在这种样式里给（insetGrouped 下点了没反应，模拟器上试过）。
+            .listStyle(.sidebar)
             .onChange(of: model.revealTarget, initial: true) { _, target in
                 guard let target else { return }
                 // 等展开的行排好再滚。
@@ -88,6 +93,28 @@ struct FolderLabel: View {
         } icon: {
             Image(systemName: "folder").foregroundStyle(.tint)
         }
+    }
+}
+
+/// 一篇文稿的一行，照 VS Code 快速打开的排法：文档名在前，所在文件夹变淡跟在后面。
+/// 快速打开的结果、iPad 空白页的最近打开都用它。
+struct DocumentRow: View {
+    let path: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: "doc.text").foregroundStyle(.secondary)
+                Text(Paths.name(of: path)).layoutPriority(1)
+                Text(Paths.parent(of: path))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .truncationMode(.head)
+            }
+            .lineLimit(1)
+        }
+        .foregroundStyle(.primary)
     }
 }
 

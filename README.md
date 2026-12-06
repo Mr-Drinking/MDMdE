@@ -66,7 +66,7 @@ MDMdE/
 | `Packages/MarkdownCore` | 最初用 Swift 6.4.3 在 Linux 上编译通过；2026-12-07 在 Mac 上 44 个单元测试全部通过。「加粗遇到中文标点」的判定与 markdown-it 的 2,112 个实际渲染结果完全一致 |
 | `spikes/02-preview-web` | 已在无头 Chromium 里实测：功能覆盖、中文不做斜体、过滤、滚动同步、长文耗时全部通过。2026-12-06 在 iPhone 13 mini（iOS 27.3）的 WKWebView 里复核通过（实验 06，ADR-003） |
 | `spikes/03-language-service` | 已在 V8 和真正的 JavaScriptCore（关闭 JIT）里实测通过。2026-12-06 在 iPhone 13 mini 的 App 里复核通过（实验 06，ADR-004） |
-| `spikes/01-editor-textkit2` | 2026-12-06 在 iPad Pro 12.9 英寸（第 5 代，iPadOS 27.3 测试版）上验证了长文和长段落里的拼音输入、行高、代码圆角、光标，编辑器内核定案（ADR-001）。其余题目大部分在模拟器上答过；iPhone 未测，是阶段 0 收尾的一项 |
+| `spikes/01-editor-textkit2` | 2026-12-06 在 iPad Pro 12.9 英寸（第 5 代，iPadOS 27.3 测试版）上验证了长文和长段落里的拼音输入、行高、代码圆角、光标，编辑器内核定案（ADR-001）。其余题目大部分在模拟器上答过；2026-12-07 作者确认真机项早已测完，没有问题 |
 | `spikes/05-tabs-ui` | 2026-12-07 第四轮改为纯 SwiftUI 优先，Xcode 27.2 构建通过，模拟器上走通；作者在真机上试用后，主界面设计定稿（ADR-006）。原型冻结，不再修改 |
 | `spikes/03-language-service/host-swift` | 已编进实验 06，在 iPhone 13 mini 上运行通过 |
 | `spikes/04-libgit2-build` | 2026-12-06 脚本一次构建成功；测试 App 在 iOS 27.2 模拟器上用 HTTPS 克隆 GitHub、Gitee 通过，凭据回调会被调用；可执行文件增加约 1 MB。真机未测，是阶段 0 收尾的一项 |
@@ -75,8 +75,8 @@ MDMdE/
 
 ## 现在到哪一步
 
-阶段 0（原型验证）只剩两项真机验证：实验 01 和实验 04 装到 iPhone 13 mini 上各跑一次。这两项具体看什么、
-各项决策的状态，以及阶段 1 从哪里开始，见 `docs/roadmap.md`「阶段 0 收尾」。
+阶段 0（原型验证）只剩一项真机验证：实验 04 装到真机上克隆一次。具体怎么做、各项决策的状态，
+以及阶段 1 从哪里开始，见 `docs/roadmap.md`「阶段 0 收尾」。
 
 新机器上先跑一遍准备脚本，它会检查工具并重跑已通过的测试：
 

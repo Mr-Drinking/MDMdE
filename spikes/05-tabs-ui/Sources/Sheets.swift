@@ -74,22 +74,8 @@ struct QuickOpenList: View {
         .foregroundStyle(.primary)
     }
 
-    /// 文件结果照 VS Code 的排法：文档名在前，路径变淡跟在后面。
     private func fileRow(_ path: String) -> some View {
-        Button {
-            pick(path)
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "doc.text").foregroundStyle(.secondary)
-                Text(Paths.name(of: path)).layoutPriority(1)
-                Text(Paths.parent(of: path))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .truncationMode(.head)
-            }
-            .lineLimit(1)
-        }
-        .foregroundStyle(.primary)
+        DocumentRow(path: path) { pick(path) }
     }
 
     private func pick(_ path: String) {

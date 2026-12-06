@@ -79,7 +79,7 @@ Paper 是一个人维护的原生 Markdown 写作编辑器：2015 年动工，Ma
 - **富文本由预览管线生成，不走系统的格式转换。** iOS 上属性字符串只能转成纯文本、RTF、RTFD 和 HTML；
   作者对 RTF、RTFD 以外的转换评价都是「时好时坏」。我们已经有 markdown-it 生成的 HTML，直接用它。→ ADR-007。
 - **声明能打开任何文本文件。** Paper 声明支持 `public.text`，所以 `.html`、`.rtf` 等也能当纯文本打开，
-  对应「其他文件按纯文本打开」的需求。Markdown 的类型标识 `net.daringfireball.markdown` 不是苹果定义的。→ ADR-007。
+  对应「其他文件按纯文本打开」的需求。Markdown 的类型标识 `net.daringfireball.markdown` 当时不是苹果定义的，iOS 27 起系统自带（`UTType.markdown`）。→ ADR-007。
 - **PDF 与打印绑在一起。** 属性字符串没有直接转 PDF 的便捷接口，iOS 上要经打印格式化器和页面渲染器。
   → 我们从预览的网页视图导出（功能清单「导出 PDF 与 HTML」），绕开这个问题。
 - **Word 格式可以自己写。** iOS 的系统转换不支持 DOCX。作者花了几周研究 Pages 和 Word 生成的文件，
@@ -120,14 +120,15 @@ Paper 是一个人维护的原生 Markdown 写作编辑器：2015 年动工，Ma
 ## 顺着文章查苹果文档时确认的事实
 
 2026-12-05 查的是苹果开发者文档的当前版本。这些不是文章里的内容，是核对文章说法时顺带查到的，都已写进 ADR-008。
+2026-12-06 用本机 27.2 SDK 复核：表里的「弃用」在头文件里都是「将来弃用」，网站显示的版本号不可靠（ADR-008）。
 
 | 事实 | 文档 |
 | --- | --- |
 | 字体描述符的回退列表：默认值是「用户所在语言与地区的系统默认列表」。iOS 7 起可用 | [cascadeList](https://developer.apple.com/documentation/uikit/uifontdescriptor/attributename/cascadelist) |
-| 倾斜属性：TextKit 2 不支持，iOS 27.3 起弃用 | [obliqueness](https://developer.apple.com/documentation/foundation/nsattributedstring/key/obliqueness) |
+| 倾斜属性：TextKit 2 不支持，标为将来弃用（网站显示成 27.3） | [obliqueness](https://developer.apple.com/documentation/foundation/nsattributedstring/key/obliqueness) |
 | 写作工具的排除属性：iOS 18.2 起可用 | [writingToolsExclusion](https://developer.apple.com/documentation/foundation/nsattributedstring/key/writingtoolsexclusionattributename) |
 | 写作工具按范围排除的代理方法：iOS 18.0 起可用，文档举的例子就是排除代码 | [writingToolsIgnoredRangesInEnclosingRange](<https://developer.apple.com/documentation/uikit/uitextviewdelegate/textview(_:writingtoolsignoredrangesinenclosingrange:)>) |
 | 链接只在「可选中但不可编辑」的文本视图里才能交互（写在 iOS 17 起弃用的旧方法页面上） | [shouldInteractWith](<https://developer.apple.com/documentation/uikit/uitextviewdelegate/textview(_:shouldinteractwith:in:interaction:)-622ub>) |
 | 文本项的点按与菜单代理方法：iOS 17 起可用，页面没有说明可编辑状态下的行为 | [UITextItem](https://developer.apple.com/documentation/uikit/uitextitem) |
-| 文本变化的代理方法：只传一个范围的旧版本在 iOS 27 弃用，新版本传多段范围，iOS 26 起可用 | [shouldChangeTextInRanges](<https://developer.apple.com/documentation/uikit/uitextviewdelegate/textview(_:shouldchangetextinranges:replacementtext:)>) |
+| 文本变化的代理方法：只传一个范围的旧版本标为将来弃用（网站显示成 27.0），新版本传多段范围，iOS 26 起可用 | [shouldChangeTextInRanges](<https://developer.apple.com/documentation/uikit/uitextviewdelegate/textview(_:shouldchangetextinranges:replacementtext:)>) |
 | 编辑菜单的代理方法：同上 | [editMenuForTextInRanges](<https://developer.apple.com/documentation/uikit/uitextviewdelegate/textview(_:editmenufortextinranges:suggestedactions:)>) |

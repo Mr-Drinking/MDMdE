@@ -84,7 +84,7 @@ cmark-gfm 的规则不用自己写，但单独解析一段会丢上下文（嵌�
 建议：不指定回退顺序，改为在内容存储代理里给每段显示副本标上文档语言（默认简体中文，以后可在设置里改），文本存储不动。
 真机待复核，细节见实验 01 第 11 题
 
-## ADR-003 预览管线：WKWebView 里的 markdown-it（已验证，待真机复核）
+## ADR-003 预览管线：WKWebView 里的 markdown-it（已验证，iPhone 真机已复核）
 
 **结论。** 预览是一个随包分发的网页：markdown-it 加插件、KaTeX、Mermaid、highlight.js、DOMPurify、
 github-markdown-css。滚动同步用「块级元素带源码行号、相邻标记之间插值」的做法。
@@ -107,9 +107,19 @@ github-markdown-css。滚动同步用「块级元素带源码行号、相邻标�
 **传长文的备选（iOS 27，未试）。** `WKUserContentController.addBuffer(_:name:contentWorld:)` 把一块 `NSData` 直接挂到页面的
 `window.webkit.buffers.<name>` 上，10 万字的原文可以不经 `evaluateJavaScript` 的字符串转义传进去。
 
-**实验后填写。** 真机上 Mermaid 耗时：＿＿　视频拖动：＿＿　进程终止后的表现：＿＿
+**实验后填写**（2026-12-06，iPhone 13 mini，iOS 27.3（24C5058a），Release 构建；iPad 还没跑。工具是实验 06，`spikes/06-device-bench`）。
+自定义协议页面的 JIT：**开着**。同一份小基准，预览页 52 ms，关闭 JIT 的对照组（`securityRestrictionMode = .maximizeCompatibility`）
+459 ms，App 内的 JSContext 527 ms（没有 JIT，与对照组相当）。模拟的 http 页面（`loadSimulatedRequest`）也是 55 ms，有 JIT；
+iOS 27 对 http 页面停用 JIT 的规则在这种载入上没有生效，真实的网络载入未测
+　真机上 Mermaid 耗时：两张图首次 452 ms（含载入 5.6 MB 的脚本），之后 40 ms；关闭 JIT 时 539 / 112 ms。
+10 万字长文生成 HTML 首次 48 ms、之后 29 ms（关闭 JIT 180 / 167 ms），连排版到下一帧 129～163 ms
+　视频拖动：正常。经自定义协议的 93 个分段请求全部 206，自动拖到五个位置都准确落点（每次 6～92 ms），29 MB 的文件只取了 2.8 MB
+　进程终止后的表现：网页进程申请到约 1.3 GB 时被系统终止（4 GB 内存的 iPhone），代理方法被调用；
+按终止前的源码行号重新渲染，266 ms 渲染完、284 ms 回到原来的行。按行号恢复，不按像素
+　另外：DOMPurify 会删掉 `mdpreview://` 这类自定义协议的绝对地址，文档里的图片、视频要用相对路径（靠 `<base>` 解析）。
+程序滚动在真机上几毫秒内到位，没有出现模拟器上偶见的回跳。模拟器上的数字见实验 06 的 README。
 
-## ADR-004 链接语言服务的运行环境：JSContext（已验证，待真机复核）
+## ADR-004 链接语言服务的运行环境：JSContext（已验证，iPhone 真机已复核）
 
 **结论。** `vscode-markdown-languageservice` 打成一个脚本，放进后台队列上的 `JSContext`，由 Swift 提供文件访问。
 
@@ -120,7 +130,15 @@ github-markdown-css。滚动同步用「块级元素带源码行号、相邻标�
 
 **边界。** 只处理标准 Markdown 链接，不处理 `[[维基链接]]`。App 外发生的改名只能在重扫时推断。
 
-**实验后填写。** 真机上首次索引：＿＿　补全：＿＿　内存：＿＿
+**实验后填写**（2026-12-06，iPhone 13 mini，iOS 27.3（24C5058a），Release 构建；iPad 还没跑。工具是实验 06，`spikes/06-device-bench`）。
+`host-swift` 的宿主编译通过；1,000 篇笔记写在磁盘上，由宿主读文件，全部操作结果正确。App 内的 JSContext 没有 JIT（见 ADR-003），
+速度与实验 03 在 Linux 上关闭 JIT 的 jsc 相当。
+真机上首次索引：494 ms（含经 Swift 宿主读 1,000 个文件；Linux 上关闭 JIT 是 429 ms）　补全：路径补全 32 ms，再补一次仍是 32 ms；
+标题锚点补全 0.7 ms，大纲 0.2 ms，断链检查 3.5 ms；移动文件后的引用修改 565 ms（含第一次建链接索引）
+　内存：App 进程多用约 23 MB（其中建 JSContext 并载入脚本约 9 MB），各步骤期间最高 52.7 MB；离系统给本进程的上限还有约 2 GB
+（4 GB 内存的 iPhone）。模拟器上多用约 120 MB，不能代表真机
+　结论：JSContext 够用，不必换成隐藏的 WKWebView。首次索引和移动文件后的引用修改各约半秒，要放在后台并缓存索引；
+补全和断链检查在输入时直接算就行。5,000 篇和「内存工作区」模式没在真机上测，模拟器上的数字见实验 06 的 README。
 
 ## ADR-005 Git：libgit2，首版只做 HTTPS（已定方向；构建与克隆在模拟器上已验证，待真机复核）
 
@@ -376,7 +394,8 @@ Swift 里直接 `import Clibgit2`　克隆 GitHub：通过，`github/gitignore`�
 
 **实验后填写**（2026-12-06，部分）。编辑器里的汉字：模拟器（iPad Pro 11 英寸 M5，iOS 27.2）上直立。`*中文 English 混排*` 里汉字落在苹方简体常规体，
 字体矩阵没有倾斜，西文是 SF 的真斜体；日文环境下汉字落在冬青黑体，同样直立。截图放大一致，真机待复核，细节见实验 01 第 15 题
-　WKWebView 里的汉字：＿＿
+　WKWebView 里的汉字：真机（iPhone 13 mini，iOS 27.3）上直立。`*中文强调*`、`<i>`、`<cite>` 里的汉字，斜体与正体的截图逐像素相同，
+`*English emphasis*` 不同（变斜了）；`font-synthesis-style` 的计算值是 `none`。iPad 未测，工具是实验 06
 
 **后果。**
 

@@ -85,7 +85,7 @@ final class MarkdownTextViewController: UIViewController, UITextViewDelegate, NS
         textView.textContainerInset = UIEdgeInsets(top: 16, left: 12, bottom: 240, right: 16)
         textView.inputAccessoryView = makeFormatBar()
         contentStorage?.delegate = self
-        // 文字改动一律从文本存储这里知道：键盘、输入法、粘贴、听写、写作工具都会经过它（CLAUDE.md 第 15 条）。
+        // 文字改动一律从文本存储这里知道：键盘、输入法、粘贴、听写、写作工具都会经过它（AGENTS.md 第 15 条）。
         assert(textView.textStorage.delegate == nil, "文本存储已经有代理，不能直接覆盖")
         textView.textStorage.delegate = self
         // 代码的圆角底色要自己画：给代码段落换成 CodeBackgroundLayoutFragment。

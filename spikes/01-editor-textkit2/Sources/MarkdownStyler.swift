@@ -18,7 +18,7 @@ struct MarkdownStyler {
     private let italicFont: UIFont
     private let headingFonts: [UIFont]   // 一到六级
     private let markupColor = UIColor.tertiaryLabel
-    /// 行高。段落只认第一个字符上的段落样式，所以加在整段上（见 CLAUDE.md「已知的坑」）。
+    /// 行高。段落只认第一个字符上的段落样式，所以加在整段上（见 AGENTS.md「已知的坑」）。
     /// 用固定行高（最小、最大行高相等），不用行高倍数：倍数乘的是每行自己的自然高度，等宽字体比正文矮约 7%，
     /// 段落一变成代码就整体变矮，下面的内容跟着挪（2026-12-06 模拟器上量到 24.3 点对 26.1 点）。
     /// 正文字体也不能带文字样式，原因见 systemBodyLineHeight(scaledTo:)。

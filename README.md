@@ -24,8 +24,10 @@
 | Git 连接 | 首版只做 HTTPS，用系统的 Secure Transport；SSH 放到后续版本。网页登录只做 GitHub（设备码登录，App 里不放密钥），其余平台用令牌（ADR-005，2026-12-08） |
 | Git 首版范围 | 照实验 05 的原型做全：分支切换与合并、储藏、逐块解决冲突、标签（ADR-005，2026-12-08） |
 | Apple 智能 | 作者的两台设备都用不了；提交说明生成排到 Git 功能的最后，做成可缺省 |
-| 开源许可证 | GPLv3 |
-| 外部贡献 | 接受；仓库里加一条 App Store 例外说明，贡献者提交即表示同意（ADR-009，2026-12-08） |
+| 开源许可证 | `GPL-3.0-only`（附 `libgit2` 链接例外，见 `LINKING-EXCEPTION.md`） |
+| 外部贡献 | 接受；贡献者须通过 PR 模板显式同意 `GPL-3.0-only` 及官方免费/收费 App Store 分发与书面转授权，见 `CONTRIBUTING.md` 与 `APP_STORE.md`（ADR-009，2026-12-08） |
+| App Store 上架 | 只许官方 App；别人想上架分支，先开 issue 来问，个案书面许可（`APP_STORE.md`，2026-12-08） |
+| 名称与品牌素材 | 名称、App 图标及其他品牌素材不随 GPL 授权；第三方编译分发的成品（无论是否修改）须换名换图标（`TRADEMARKS.md`，2026-12-08） |
 | 行号与标题 | 开启行号时标题不放大，只加粗着色；关闭行号时按级别放大 |
 | 中文斜体 | 不做：编辑器和预览里汉字都保持直立，西文照常变斜；选中纯中文点斜体按钮，照常插入标记（2026-12-08） |
 | 中西文间距 | 不插入空格，交给系统排版和预览的样式表 |
@@ -40,7 +42,12 @@
 MDMdE/
 ├── README.md                 本文件
 ├── AGENTS.md                 给编码代理的工程约定
-├── LICENSE                   GPLv3 全文
+├── LICENSE                   GPLv3 全文（项目限定仅第 3 版，GPL-3.0-only）
+├── LINKING-EXCEPTION.md      GPLv3 第 7 条附加许可：允许与 libgit2 链接
+├── APP_STORE.md              App Store 上架政策与贡献者分发许可：只许官方 App，别人先来问
+├── TRADEMARKS.md             名称、图标及其他品牌素材：不随 GPL 授权
+├── CONTRIBUTING.md           参与贡献：许可条款与工程约定
+├── .github/                  PR 模板（含贡献者许可显式勾选确认）
 ├── docs/
 │   ├── paper-lessons.md      Paper 三篇文章的要点，以及对本项目的影响
 │   ├── naming.md             名称、副标题、包名的约定
@@ -104,4 +111,4 @@ MDMdE/
 
 报告从 2026-12-05 起不再更新。之后的决定（Paper 第一、三篇的要点，中文不做斜体等）只记在这个文件夹里，两者不一致时以文件夹为准。
 
-© 2026 Mr. Drinking。以 GPLv3 发布，全文见 `LICENSE`。
+© 2026 Mr. Drinking。代码以 `GPL-3.0-only` 发布，全文见 `LICENSE`，`libgit2` 链接例外见 `LINKING-EXCEPTION.md`；App Store 上架政策与贡献许可见 `APP_STORE.md`，名称与品牌素材见 `TRADEMARKS.md`。参与贡献见 `CONTRIBUTING.md`。

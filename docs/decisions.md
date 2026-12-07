@@ -366,35 +366,71 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 （[iA Writer 的 iPad 快捷键](https://ia.net/writer/support/basics/shortcuts/keyboard-shortcuts-ipad)）；Drafts 平时链接点不了，
 切到「链接模式」才能点，那时不能编辑（[Drafts 的链接模式](https://docs.getdrafts.com/docs/editor/linkmode.html)）。细节见实验 01 第 14 题
 
-## ADR-009 许可证：GPLv3（已定）
+## ADR-009 许可证：GPL-3.0-only（已定）
 
-**含义。** 任何人可以拿到源码、修改、再分发，但衍生作品也必须以 GPLv3 开源。可以收费。
+**含义。** 明确限定为 GNU GPL 仅第 3 版（`GPL-3.0-only`，按 GPLv3 第 14 条，不含「或任何更新版本」），
+并附 `libgit2` 链接例外（`LINKING-EXCEPTION.md`）。任何人可以拿到源码、修改、再分发，但衍生作品也必须以 GPLv3 开源。可以收费。
 
-**依赖是否兼容。**
+**依赖是否兼容（同时满足 GPL-3.0-only 与 App Store 上架）。**
 
 | 依赖 | 许可证 | 能否并入 |
 | --- | --- | --- |
-| libgit2 | GPLv2 加链接例外 | 可以 |
+| libgit2 | GPLv2-only 加链接例外 | 可以，**须配合 `LINKING-EXCEPTION.md`**（libgit2 自身的链接例外避免它传染宿主，但 GPLv3 第 5(c)/6 条反过来要求对应源码整体按 GPLv3 授权，因此 MDMdE 一侧须按 GPLv3 第 7 条加链接例外） |
 | markdown-it 及插件、KaTeX、Mermaid、highlight.js、github-markdown-css、vscode-markdown-languageservice、FSNotes、Runestone、SwiftTerm | MIT、ISC、BSD | 可以 |
-| DOMPurify | MPL-2.0 或 Apache-2.0 | 可以 |
-| Firefox iOS、Brave 的代码 | MPL-2.0 | 可以，原文件保持 MPL |
+| DOMPurify | MPL-2.0 或 Apache-2.0 | 可以（选用 Apache-2.0，避免 MPL 文件级 copyleft 义务） |
+| Firefox iOS、Brave 的代码 | MPL-2.0 | 可以（前提是不带 Exhibit B 的「与次级许可证不兼容」声明；原文件保持 MPL-2.0） |
 | DuckDuckGo、swift-markdown、OpenSSL 3 | Apache-2.0 | 可以 |
-| STTextView | GPLv3 或商业 | 可以 |
+| STTextView | GPLv3 或商业 | **仅商业授权可以**；GPLv3 版不在 `APP_STORE.md` 豁免内，不可直接上 App Store |
+| 第三方 LGPL（LGPLv2.1 / LGPLv3） | LGPL | **不引入**（iOS 静态链接与 App Store 签名/DRM 环境下难以满足用户替换重链接及 LGPLv3 反 DRM 要求，且不在 `APP_STORE.md` 豁免内） |
 | 仅 GPLv2 的代码（git 本体、BusyBox） | GPLv2-only | **不可以** |
 
 **App Store。** FSF 认为 App Store 的条款与 GPL 冲突。对你自己写的代码没有影响：你是版权人，
 可以用任何方式发行。有影响的是**别人以 GPL 贡献进来的代码**。两种常见做法：
 
-1. 仿照 iSH 的 `LICENSE.IOS` 和 Mosh 的 `COPYING.iOS`，在仓库里加一条说明，承诺不因 App Store 条款与 GPL
-   的冲突追究通过 App Store 发行的行为，并要求贡献者同意。
-2. 让贡献者签署协议，把再许可的权利交给你。
+1. 仿照 iSH 的 `LICENSE.IOS` 和 Mosh 的 `COPYING.iOS`，对所有人承诺不因 App Store 条款与 GPL 的冲突追究。
+2. 保持对外为纯 GPLv3，由贡献者向项目维护者授予永久、不可撤销、免版税的 App Store 分发及书面转授权（轻量不对称 CLA）。
 
-这部分不是法律意见，正式发布前建议请懂开源许可的人看一眼。
+本项目采用第 2 种做法。没有沿用 iSH 的 `LICENSE.IOS` 文件名，改叫 `APP_STORE.md`，避免熟悉 iSH 的开发者或开源合规扫描器把它误认成「对所有人的对外例外」。
 
-**外部贡献**（已定，2026-12-08）：接受，用上面第 1 种做法：仓库里加一条 App Store 例外说明，贡献者提交代码即表示同意。
-说明文字在收第一份外部贡献之前写好。
+**外部贡献**（已定，2026-12-08）：接受。因为本项目是对外纯 GPLv3、对内额外收取 App Store 分发权的**不对称授权**，
+GitHub 服务条款默认的 `inbound = outbound` 无法覆盖这项额外授权，因此不能只靠 `CONTRIBUTING.md` 里的被动声明，
+而是在 `.github/PULL_REQUEST_TEMPLATE.md` 中要求贡献者显式勾选确认（PR 以外的补丁须书面确认）：
 
-**提醒。** 开源后别人可以重新打包上架。GPL 保证他们也得开源，但不阻止他们发布；名称与商标是主要的保护。
+1. 贡献按 `GPL-3.0-only` 发布，同时适用 `LINKING-EXCEPTION.md` 的 `libgit2` 链接例外与 `TRADEMARKS.md` 的 GPLv3 第 7 条声明；
+2. 向 Mr. Drinking（`@Mr-Drinking`）及其继受人和受让人授予永久、不可撤销、全球、非排他、免版税的著作权许可及必要专利权利要求许可，允许复制、修改、编译、分发及提供该贡献及其衍生版本，作为 MDMdE 或任何基于 MDMdE 的 App 的一部分，连同名称、图标及其他品牌素材，免费或收费通过 Apple 的 App Store（含 TestFlight 及其他 App Store 分发渠道）分发，不受 App Store 条款与 GPL 冲突的影响，并可书面转授给第三方；
+3. 贡献者确认有权作出上述授权（排除雇主、客户或第三方权属冲突）。
+
+正式条款见 `CONTRIBUTING.md` 与 `APP_STORE.md`（两者均明确以英文为准，附中文说明）。
+
+**App Store 上架只许官方 App**（已定，2026-12-08）。起草时先照 Mosh 的 `COPYING.iOS`、iSH 的 `LICENSE.IOS` 写成对所有人的承诺
+（只要其他方面遵守 GPL，就不因它与 App Store 条款冲突追究），作者看过后没有采用，那一稿没有公开过。改成只给官方 App 的理由：
+
+- 放开容易收回难：对所有人的承诺一旦公开、被人依赖，又按它收了贡献，就很难收回；先只给官方 App，以后想放开随时能补一条声明。
+- 作者靠 App Store 收费：放开之后，别人只要公开源码就能改名上架，名称和商标拦不住改了名的版本。
+- 不放开就保留了投诉的办法：按自由软件基金会的看法，把 GPL 代码放上 App Store 本身就与 GPL 冲突。2010 年当时以 GPLv2 发布的 VLC
+  有一位核心作者以此向苹果发起版权投诉，另一家公司移植的 VLC iOS 版在 2011 年 1 月被下架
+  （[9to5Mac 的报道](https://9to5mac.com/2011/01/07/vlc-for-ios-removed-from-the-app-store/)）。这靠的是苹果处理版权投诉的做法，没有上过法庭。
+
+代价：不对等，贡献者的代码官方 App 能上架，他们自己的分支却不能，可能劝退一些人；对用户有益的分支也要作者点头才能上架。
+别人想上架分支，先开 issue 来问，作者个案书面许可（`APP_STORE.md` 的转授权已覆盖「基于 MDMdE 的 App」，可合法向改名改图标的第三方分支出具书面许可）。
+
+**名称、图标与其他品牌素材**（已定，2026-12-08）：不随 GPL 授权，见 `TRADEMARKS.md`。
+
+- 按 GPLv3 第 7(d)、7(e) 条的允许，不授予「MDMdE」「Mr. Drinking's Markdown Editor」「斟酌」「斟酌・Markdown 写作编辑器」及作者名「Mr. Drinking」的商标权利，也不得未经许可将作者名用于宣传背书；
+- App 图标及其他官方品牌素材（徽标、字标等）保留一切著作权，不随 GPL 授权；
+- **无论是否修改源码**，只要第三方编译并对外分发构建产物或 App，都必须换用不同的名称、图标与品牌素材；
+- **与 GPL 对应源码的协调**：公开仓库默认使用开源占位图标，确保 GPL 源码可按第 4/6 条自由复制、编译与再分发；官方专有图标与品牌素材和默认构建隔离（如仓库里放有官方素材，仅限个人克隆与本地测试，不得带官方素材对外分发成品）；
+- **中国大陆商标现实**：中国采用商标申请在先原则，「斟酌」属常用词，在未就第 9 类核准注册前，商标声明在大陆的维权力度有限（原创图标则自创作完成起享有著作权，必要时可做作品登记）。
+
+阶段 1 与上架前的合规待办：
+
+- 阶段 1 建正式工程时：按 GPLv3 第 7 条第 6 段要求，在源文件头统一加注 `SPDX-License-Identifier: GPL-3.0-only` 及指向 `LINKING-EXCEPTION.md` 和 `TRADEMARKS.md` 的声明；实验目录（`spikes/02-preview-web`、`spikes/03-language-service`）的 `package.json` 里残留的 `"license": "ISC"` 不要带入正式工程。
+- 公开仓库配置开源占位图标，官方图标与品牌素材放在独立路径并在发布构建时注入。
+- 合并外部贡献后，官方 App Store 版本仍须履行与 App Store 条款不冲突的 GPLv3 义务：在 App 的「关于 / 开源许可」页面展示适当的法律声明（GPLv3 第 5(d) 条：版权声明、无担保声明、GPLv3 全文及第三方开源组件声明），并为每个正式上架版本在 GitHub 公开对应的源码标签或归档（GPLv3 第 6(d) 条）。
+- 以上都不是法律意见，也没有经懂开源许可的律师审阅，正式收费上架及合并外部 PR 前请专业律师过一遍最终文本。
+
+**提醒。** 开源后别人可以拿源码自己构建、修改、分发，GPL 保证他们也得开源。App Store 上只许官方 App（见上）；在 App Store 以外的渠道，
+GPL 不阻止他们发布，名称与品牌素材（`TRADEMARKS.md`）是主要的保护。
 
 ## ADR-010 不做终端（已定）
 

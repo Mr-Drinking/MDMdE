@@ -3,7 +3,7 @@
 ## 项目是什么
 
 MDMdE（Mr. Drinking's Markdown Editor，中文区叫「斟酌」）：iOS / iPadOS 27 上的原生 Markdown 写作编辑器，文件夹工作区、Safari 式标签页、GFM 预览、内置 Git（libgit2）。
-不做终端。许可证 GPLv3，作者署名一律写 Mr. Drinking。范围见 `docs/scope.md`，技术决策见 `docs/decisions.md`，主界面见 `docs/safari-tabs.md`，命名见 `docs/naming.md`。
+不做终端。许可证 `GPL-3.0-only`（附 `libgit2` 链接例外），作者署名一律写 Mr. Drinking。范围见 `docs/scope.md`，技术决策见 `docs/decisions.md`，主界面见 `docs/safari-tabs.md`，命名见 `docs/naming.md`。
 
 ## 目录约定
 
@@ -47,8 +47,12 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
    「需要人在真机上验收的清单」，不要自己声称已经验证。
 3. **不手改 `.xcodeproj`。** 工程由 `project.yml` 经 XcodeGen 生成，改工程就改 `project.yml`。
 4. **只用公开接口。** 不调用私有 API，不依赖系统 App 的内部类。
-5. **许可证。** 项目是 GPLv3。只引入与它兼容的依赖（MIT、BSD、Apache-2.0、MPL-2.0、LGPL、带链接例外的 GPLv2）。
-   不把别的 GPL 程序（bash、git 本体、GNU 工具）链接进 App。每引入一个依赖，在 `docs/decisions.md` 记一笔。
+5. **许可证。** 项目以 `GPL-3.0-only` 发布（`LICENSE`），附 `libgit2` 链接例外（`LINKING-EXCEPTION.md`）与 GPLv3 第 7 条名称/品牌保留（`TRADEMARKS.md`）。
+   只引入与 GPLv3 及 App Store 均兼容的依赖（MIT、ISC、BSD、Apache-2.0、不带 Exhibit B 的 MPL-2.0；`libgit2` 通过 `LINKING-EXCEPTION.md` 链接例外接入）。
+   不引入第三方 GPL、LGPL 或仅 GPLv2 的依赖（不把 bash、git 本体、GNU 工具或第三方 LGPL 库链接进 App）。每引入一个依赖，在 `docs/decisions.md` 记一笔。
+   App Store 上架只许官方 App，贡献者须通过 PR 模板显式同意 `CONTRIBUTING.md` 与 `APP_STORE.md` 的分发与转授权，第三方 GPL/LGPL 代码不在其内。
+   名称、App 图标及其他品牌素材不随 GPL 授权（`TRADEMARKS.md`），不要当成 GPL 代码处理；公开仓库默认用开源占位图标保证可自由构建，正式品牌素材与源码隔离。
+   正式工程的源文件头按 GPLv3 第 7 条加注 SPDX 标识（`GPL-3.0-only`）及指向 `LINKING-EXCEPTION.md`、`TRADEMARKS.md` 的说明。
 6. **文本文件一律 UTF-8、无 BOM、LF。**
 7. **最低系统是 iOS / iPadOS 27.2**（ADR-008）。不写向下兼容的分支，27.1、27.2 的接口直接用。用到 iOS 26、27 的新接口时先查官方文档，
    不要凭记忆写：这些接口比多数模型的训练数据新。接口从哪个版本起有、弃没弃用，以本机 SDK（`xcrun --sdk iphoneos --show-sdk-path`）

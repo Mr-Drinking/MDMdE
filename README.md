@@ -39,7 +39,7 @@
 ```
 MDMdE/
 ├── README.md                 本文件
-├── CLAUDE.md                 给编码代理的工程约定
+├── AGENTS.md                 给编码代理的工程约定
 ├── LICENSE                   GPLv3 全文
 ├── docs/
 │   ├── paper-lessons.md      Paper 三篇文章的要点，以及对本项目的影响

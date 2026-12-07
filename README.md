@@ -1,4 +1,4 @@
-# MDMdE · Mr. Drinking's Markdown Editor（斟酌）· 工作文件夹
+# MDMdE・Mr. Drinking’s Markdown Editor・斟酌的工作文件夹
 
 一个面向写作的、原生的、纯 Markdown 编辑器：工作区是一个文件夹，内置 Git，界面参照 Safari 的标签页。
 形态上最接近 Android 的 Xed-Editor（文件树、标签页、全局工具），但只做 Markdown，且为写作而不是为写代码设计。

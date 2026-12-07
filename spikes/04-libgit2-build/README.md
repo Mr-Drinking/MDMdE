@@ -7,7 +7,10 @@
 3. 包体积增加多少？
 
 **状态：2026-12-06 在 Mac 上跑通。** 脚本第一次运行就构建成功；测试 App 在 iPhone 18 Pro 模拟器（iOS 27.2）上
-用 HTTPS 克隆 GitHub、Gitee 都成功，凭据回调和证书回调都被调用了。**真机还没跑过**，见文末的验收清单。
+用 HTTPS 克隆 GitHub、Gitee 都成功，凭据回调和证书回调都被调用了。
+
+**2026-12-07 装到 iPhone 13 mini 上跑了三轮。** 真机构建、签名、安装一次通过；GitHub 每轮都能克隆，凭据回调每轮都被调用；
+Gitee 第一轮通过（很慢），后两轮在 TLS 握手时被断开。见下面「真机上的结果」。
 
 ## 结论
 
@@ -34,6 +37,26 @@
 Use Network.framework.”，但没有标成不可用。libgit2 把它的 TLS 版本限定在 1.0 到 1.2（`src/libgit2/streams/stransport.c`），
 证书交给系统的 `SecTrustEvaluate` 校验。GitHub、Gitee 都接受 TLS 1.2。libgit2 的源码里没有读取系统代理设置的调用，
 所以在 iPad 的无线局域网设置里配的 HTTP 代理对它不起作用（推断，未实测）。
+
+## 真机上的结果（2026-12-07，iPhone 13 mini）
+
+iPhone 13 mini，iOS 27.3 测试版（24C5058a），Debug 构建，免费个人团队签名。用 `devicectl` 以 `-autorun -exit` 启动，
+三轮在十分钟之内先后跑完。最后一列是第 3 轮之后马上在模拟器上跑的对照，走的是 Mac 的网络。
+
+| 用例 | 第 1 轮 | 第 2 轮 | 第 3 轮 | 模拟器对照 |
+| --- | --- | --- | --- | --- |
+| GitHub 小仓库 | 通过，3.3 秒 | 通过，3.9 秒 | 通过，6.8 秒 | 握手中断 |
+| GitHub `github/gitignore`（3.4 MB） | 通过，44.3 秒 | 通过，14.2 秒 | 通过，13.2 秒 | 握手中断 |
+| Gitee 同一仓库的镜像（3.2 MB） | 通过，132.8 秒 | 握手中断 | 握手中断 | 通过，3.2 秒 |
+| GitHub 需要认证的地址 | 凭据回调被调用 | 凭据回调被调用 | 凭据回调被调用 | 凭据回调被调用 |
+| Gitee 需要认证的地址 | 凭据回调被调用 | 握手中断 | 握手中断 | 凭据回调被调用 |
+
+- 「握手中断」都是同一个错误：TLS 握手进行到一半连接被断开，Secure Transport 报 -9806，SDK 里是 `errSSLClosedAbort`
+  （“connection closed via error”）。证书回调还没走到。
+- 不是协议不兼容：两个站点在真机上都完成过握手和克隆；通过的几次里，对象数、提交数、HEAD 与模拟器一致。
+- 同一时间在 Mac 上用 curl 直连两边（限定 TLS 1.2），各试几次都正常。
+- 失败像是跟着网络路径走（推断，未验证）：模拟器经 Mac 直连（Mac 开的是系统代理模式，libgit2 不走系统代理），国内的 Gitee 正常、
+  国外的 GitHub 被断；手机上正好相反，像是手机的流量经代理类 App 绕到了境外。手机当时开没开代理类 App，没有记录。
 
 ## 步骤
 
@@ -63,7 +86,21 @@ xcrun simctl launch --console-pty booted io.github.mr-drinking.mdmde.spike.Clone
 ```
 
 装到真机：在 `spikes/Signing.local.xcconfig` 里写好团队 ID（见 `spikes/Signing.xcconfig`），`xcodegen generate` 之后
-用 Xcode 打开 `CloneTest.xcodeproj`，选 iPad 运行。
+用 Xcode 打开 `CloneTest.xcodeproj` 运行；或者用命令行构建、安装、启动（`<UDID>` 换成设备的标识，`xcrun devicectl list devices` 里有）：
+
+```bash
+xcodebuild -scheme CloneTest -destination 'platform=iOS,id=<UDID>' -allowProvisioningUpdates build
+```
+
+```bash
+xcrun devicectl device install app --device <UDID> <构建出的 CloneTest.app 的路径>
+```
+
+```bash
+xcrun devicectl device process launch --console --terminate-existing --device <UDID> -- io.github.mr-drinking.mdmde.spike.CloneTest -autorun -exit
+```
+
+设备要解锁（锁着屏时系统拒绝启动，只能装上），并且和 Mac 在同一个 Wi-Fi 下或用线连着。
 
 ## 测试 App 里有什么
 
@@ -77,7 +114,7 @@ xcrun simctl launch --console-pty booted io.github.mr-drinking.mdmde.spike.Clone
 
 ## 需要人在真机上验收的清单
 
-- 在 iPad 上点「全部运行」：五个用例是否都通过，耗时和模拟器差多少。模拟器走的是 Mac 的网络，真机走 iPad 自己的网络栈。
+- ~~在真机上跑全部用例~~：2026-12-07 在 iPhone 13 mini 上跑了三轮，见上面「真机上的结果」。iPad 没有跑。
 - 克隆进行到一半时切到后台、锁屏，再回来：克隆是否中断。这里没有用 `BGContinuedProcessingTask`，预期会被挂起。
 - 开着全局 VPN 或代理类 App 时克隆 GitHub 是否正常；在无线局域网设置里配 HTTP 代理时是否确实不走代理。
 
@@ -89,6 +126,10 @@ xcrun simctl launch --console-pty booted io.github.mr-drinking.mdmde.spike.Clone
   克隆返回后再抛出。
 - **C 回调不能捕获上下文。** 状态经 `payload` 指针传：`Unmanaged.passUnretained(self).toOpaque()`，调用方要保证克隆期间对象一直活着。
 - **回调在克隆所在的后台线程上调用。** 界面读进度要加锁，或者搬回主线程；原型用锁加每 0.1 秒轮询。
+- **TLS 握手会被中途断开**（2026-12-07，真机和模拟器都遇到）。Secure Transport 报 -9806（`errSSLClosedAbort`），
+  libgit2 把它报成类别 16 或 12 的错误 -1，原文是 “unexpected return value from ssl handshake -9806” 或
+  “SecureTransport error: OSStatus -9806”。同一个站点几分钟前后可以一次通过、一次被断。正式的封装要对这类传输错误自动重试，
+  失败时给用户看得懂的提示，不能直接显示错误码。
 
 ## 还没试的
 

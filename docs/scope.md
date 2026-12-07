@@ -25,7 +25,7 @@
 | 链接：预览显示引用的媒体 | 自定义协议读取工作区文件 | 本地图片已实测；音视频待真机复核 |
 | 链接：编辑时自动选择、补全 | vscode-markdown-languageservice | **已实测通过**（实验 03）；补全弹窗自研（中） |
 | 链接：改名后提示同步修改引用 | 同上 | **已实测通过**。App 外的改名只能尽力推断 |
-| Git：clone、commit、push、pull | libgit2，首版只做 HTTPS | 构建与 HTTPS 克隆在模拟器上通过（实验 04），真机待复核；推送、拉取未试 |
+| Git：clone、commit、push、pull | libgit2，首版只做 HTTPS | 构建与 HTTPS 克隆在模拟器和 iPhone 13 mini 上通过（实验 04）；TLS 握手偶尔被中途断开，阶段 2 要自动重试并对比两种传输（ADR-005）；推送、拉取未试 |
 | Git：文件历史、diff、工作台 | libgit2 给数据，独立标签页界面参考 VS Code 与 Xed-Editor（更改/暂存/冲突/提交图/时间线/分支/储藏/词级 Diff） | 原型 UI 已在实验 05 第四轮完成，底层接入待阶段 2 |
 | Git：提交说明生成 | Foundation Models，可缺省 | 国行设备目前不可用 |
 | Git：签名 | SSH 签名格式加 CryptoKit | 自研（小），不依赖 SSH 传输 |

@@ -3,8 +3,8 @@
 一个面向写作的、原生的、纯 Markdown 编辑器：工作区是一个文件夹，内置 Git，界面参照 Safari 的标签页。
 形态上最接近 Android 的 Xed-Editor（文件树、标签页、全局工具），但只做 Markdown，且为写作而不是为写代码设计。
 
-目前处在阶段 0（原型验证）的收尾：七个实验、一个已通过测试的逻辑包、一份决策记录。还剩什么、阶段 1 从哪里开始，
-见 `docs/roadmap.md`。名称、包名的约定见 `docs/naming.md`。
+阶段 0（原型验证）已于 2026-12-07 通过：七个实验、一个已通过测试的逻辑包、一份决策记录。下一步是阶段 1 的正式工程，
+从哪里开始见 `docs/roadmap.md`。名称、包名的约定见 `docs/naming.md`。
 
 ## 已经定下的事
 
@@ -49,7 +49,7 @@ MDMdE/
 │   ├── 01-editor-textkit2/   编辑器内核原型（已定案，ADR-001）
 │   ├── 02-preview-web/       预览管线（已实测通过，iPhone 真机已复核）
 │   ├── 03-language-service/  链接补全与改名同步引用（已实测通过，iPhone 真机已复核）
-│   ├── 04-libgit2-build/     libgit2 的 iOS 构建脚本与克隆测试 App（模拟器上已跑通）
+│   ├── 04-libgit2-build/     libgit2 的 iOS 构建脚本与克隆测试 App（模拟器和 iPhone 上都能克隆）
 │   ├── 05-tabs-ui/           主界面原型（设计已定稿，原型冻结）
 │   ├── 06-device-bench/      真机复核宿主：在真机上量预览管线与语言服务
 │   └── 07-sidebar-compare/   侧边栏三种原生写法的对照（不再继续）
@@ -69,14 +69,14 @@ MDMdE/
 | `spikes/01-editor-textkit2` | 2026-12-06 在 iPad Pro 12.9 英寸（第 5 代，iPadOS 27.3 测试版）上验证了长文和长段落里的拼音输入、行高、代码圆角、光标，编辑器内核定案（ADR-001）。其余题目大部分在模拟器上答过；2026-12-07 作者确认真机项早已测完，没有问题 |
 | `spikes/05-tabs-ui` | 2026-12-07 第四轮改为纯 SwiftUI 优先，Xcode 27.2 构建通过，模拟器上走通；作者在真机上试用后，主界面设计定稿（ADR-006）。原型冻结，不再修改 |
 | `spikes/03-language-service/host-swift` | 已编进实验 06，在 iPhone 13 mini 上运行通过 |
-| `spikes/04-libgit2-build` | 2026-12-06 脚本一次构建成功；测试 App 在 iOS 27.2 模拟器上用 HTTPS 克隆 GitHub、Gitee 通过，凭据回调会被调用；可执行文件增加约 1 MB。真机未测，是阶段 0 收尾的一项 |
+| `spikes/04-libgit2-build` | 2026-12-06 脚本一次构建成功；测试 App 在 iOS 27.2 模拟器上用 HTTPS 克隆 GitHub、Gitee 通过，凭据回调会被调用；可执行文件增加约 1 MB。2026-12-07 在 iPhone 13 mini 上跑了三轮：GitHub 每轮都能克隆，Gitee 有两轮 TLS 握手被中途断开（ADR-005） |
 | `spikes/06-device-bench` | 2026-12-06 在 iPhone 13 mini（iOS 27.3）上跑完预览页和语言服务页，结果写进 ADR-003、ADR-004；iPad 不再单独跑 |
 | `spikes/07-sidebar-compare` | 三种侧边栏写法的对照，留作参考。主界面已定用 `NavigationSplitView`（ADR-006），不再继续 |
 
 ## 现在到哪一步
 
-阶段 0（原型验证）只剩一项真机验证：实验 04 装到真机上克隆一次。具体怎么做、各项决策的状态，
-以及阶段 1 从哪里开始，见 `docs/roadmap.md`「阶段 0 收尾」。
+阶段 0（原型验证）已于 2026-12-07 通过，下一步是阶段 1 的正式工程。各项决策的状态、推迟到后面阶段的事，
+以及阶段 1 从哪里开始，见 `docs/roadmap.md`。
 
 新机器上先跑一遍准备脚本，它会检查工具并重跑已通过的测试：
 

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
 // 构建预览页：dist/ 目录可以原样放进 App 包，由自定义协议提供给 WKWebView。
 // 用法：node build.mjs
 import { build } from 'esbuild';

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
 // 表格自动对齐：按「显示宽度」补空格，中日韩字符与全角符号算 2 格。
 // 只有在等宽且中文恰为两个西文字宽的字体下，补齐后的表格看起来才是对齐的。
 

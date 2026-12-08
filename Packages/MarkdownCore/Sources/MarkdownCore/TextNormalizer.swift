@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
 // 「锁定 UTF-8 与 LF」：读入时去掉 BOM、统一换行符，并报告原文件是什么情况；写出时恒为 UTF-8 无 BOM 加 LF。
 
 import Foundation

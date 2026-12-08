@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
 // 整篇文档里「不做行内解析」的区间（开头的 YAML 头、围栏代码块），以及文本改动之后哪些地方要重新套样式。
 // 坐标一律是 UTF-16 偏移，与 NSString、NSRange、NSTextStorage 一致。
 

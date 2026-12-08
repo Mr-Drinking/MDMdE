@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
 // CJK 字数统计：汉字、假名、谚文逐字计数，其余文字按词计数。
 
 public struct TextStatistics: Equatable, Sendable {

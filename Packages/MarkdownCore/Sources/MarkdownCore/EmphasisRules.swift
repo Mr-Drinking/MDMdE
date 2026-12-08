@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
 // 格式栏的核心判断：给选区两侧加上 ** / * / ~~ 之后，CommonMark 会不会把它解析成强调？
 // 不会的话（典型情况：定界符紧邻中文标点），改用 <strong> / <em> / <del>。
 //

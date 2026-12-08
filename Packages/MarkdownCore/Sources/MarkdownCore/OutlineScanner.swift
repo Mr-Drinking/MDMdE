@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
 // 大纲：扫描 ATX 标题（# 开头），跳过 YAML 头和围栏代码块。
 // 这是不依赖解析库的轻量版本，够用来做大纲原型；正式实现以 cmark-gfm 或语言服务的结果为准（Setext 标题这里不识别）。
 

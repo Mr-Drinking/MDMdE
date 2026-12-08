@@ -92,8 +92,13 @@ Gemini 那一轮把框架搭对了：对外纯 `GPL-3.0-only`；用 GPLv3 第 7 
 **怎么改（二选一）。**
 
 - A. 留着：ADR-009 加一行「elkjs｜EPL-2.0 OR GPL-3.0-or-later｜官方 App 按 EPL-2.0 使用」；第三方声明里放 EPL-2.0 全文和源码地址；`AGENTS.md` 第 5 条注明这一个例外。
-- B. 去掉：从 Mermaid 的 ESM 入口用 esbuild 自己打包，把 `elkjs` 换成空模块。代价是写了 `layout: elk` 的图退回默认布局（Mermaid 12 缺 ELK 时具体怎么表现，未验证）。
-  包也能小一截。
+  还有一处细节（推断）：EPL-2.0 第 3.2(b) 条要求分发所用的协议代表 ELK 的全体贡献者排除担保和责任，苹果的标准 EULA 只替开发者（Licensor）免责。
+  要么在 App Store Connect 里改用自定义 EULA 补上这一句，要么请律师判断法律信息页里的声明够不够。
+- B. 去掉：从 Mermaid 的 ESM 入口用 esbuild 自己打包，不打进 `elkjs`。Mermaid 自带回退：遇到没注册的排版引擎，记一条警告，改用默认的 dagre
+  （打包好的 `mermaid.min.js` 里有这段逻辑）。所以写了 `layout: elk` 的图照样画得出来，只是排版不同。要让 ELK 不被注册或不被调用
+  （比如渲染前把 `layout: elk` 改回默认值）；只把 `elkjs` 换成空模块、排版器照样注册的话，调用时大概会出错。具体做法未验证。
+  按 ELK 代码在文件里的起止位置粗算，包能小约 1.4 MB（`mermaid.min.js` 共 5.8 MB）。
+  GitHub 网页支不支持 `layout: elk` 没查到官方说法（未验证）；不支持的话，去掉反而和 GitHub 一致。
 
 建议 B，除非确定要支持 ELK 布局。
 

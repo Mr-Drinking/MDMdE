@@ -7,62 +7,98 @@
 
 - **开源代码许可证**：本项目代码以 **GPL-3.0-only** 发布（全文见 `LICENSE`），附
   `libgit2` 链接例外（见 `LINKING-EXCEPTION.md`）。
-- **官方 App Store 分发与贡献者许可**：官方的斟酌（MDMdE）App 通过 Apple App Store
-  **免费或收费**发行。App Store 条款可能与 GPL 冲突，因此贡献者须额外授予维护者一项
-  App Store 分发及书面转授权（详见 `APP_STORE.md`）。
+- **官方 App 的分发与贡献者授权**：官方的斟酌（MDMdE）App 通过 Apple 的分发渠道
+  **免费或收费**发行。这些渠道的条款可能与 GPL 冲突，所以贡献者要按下面的贡献者条款
+  额外授权给维护者（政策背景见 `APP_STORE.md`）。
 - **名称与品牌素材**：名称、App 图标及其他品牌素材不随 GPL 授权，见 `TRADEMARKS.md`。
 
-提交 Pull Request 时，须在 PR 模板（`.github/PULL_REQUEST_TEMPLATE.md`）中勾选确认
-同意下面的贡献者许可条款；通过其他方式提交补丁的，须在提交说明中书面写明同意。
+贡献者条款只有下面这一份正文，以英文为准。`APP_STORE.md` 和 PR 模板只引用它的版本号。
 
-### Contributor License Terms (Authoritative English Text)
+### 怎样表示同意
 
-> By submitting a contribution (a pull request, patch, documentation, or other
-> copyrightable material) to this project and confirming acceptance, you agree
-> that:
+- 提 Pull Request 时，在 PR 模板里勾选同意第 1.1 版贡献者条款。
+- 项目启用签署机器人之后，还要按它的提示在 PR 下回复确认：PR 里每个提交的作者各签一次，条款升版后重签。
+- 不走 PR 的补丁，在提交说明里写明「I agree to the MDMdE Contributor Terms version 1.1」。
+
+### Contributor Terms (version 1.1, 2026-12-08)
+
+> "Maintainer" means the individual who holds the GitHub account `Mr-Drinking`
+> (GitHub user ID 176790195) and publishes as "Mr. Drinking", any legal entity
+> that individual controls or designates in writing as the publisher of the
+> official MDMdE app, and their successors and assigns.
 >
-> 1. Your contribution is licensed under the GNU General Public License,
->    version 3 only (`GPL-3.0-only`), together with the `libgit2` linking
->    exception in `LINKING-EXCEPTION.md` and the section 7 terms in
->    `TRADEMARKS.md`.
-> 2. You grant Mr. Drinking (GitHub user `@Mr-Drinking`), and his successors
->    and assigns, a perpetual, irrevocable, worldwide, non-exclusive,
->    royalty-free copyright license and license under your essential patent
->    claims (as defined in section 11 of the GPLv3) to reproduce, modify,
->    compile, distribute, and make available your contribution, and
->    modifications or derivative works thereof, as part of MDMdE or any app
->    based on MDMdE, together with MDMdE's names, icon, and other branding
->    assets, free of charge or for a fee, through Apple's App Store (including
->    TestFlight and Apple's other App Store distribution channels), despite any
->    conflict between the App Store terms and the GPL, and to sublicense or
->    extend this permission in writing to third parties (as further described
->    in `APP_STORE.md`).
-> 3. You have the legal right to grant the licenses above: the contribution is
->    your original work (and not subject to conflicting employer, client, or
->    third-party rights), or you have obtained all necessary permissions to
->    submit it under these terms.
+> "Apple Distribution Channels" means any channel for distributing apps for
+> Apple platforms that is operated, authorized, or required by Apple,
+> including the App Store, TestFlight, Custom Apps, alternative app
+> marketplaces, and web distribution.
+>
+> By submitting a contribution (a pull request, patch, documentation, or other
+> copyrightable material) to this project and confirming acceptance of these
+> terms, you agree that:
+>
+> 1. **Outbound license.** Your contribution is licensed under the GNU General
+>    Public License, version 3 only (`GPL-3.0-only`), together with the
+>    additional permission in `LINKING-EXCEPTION.md` and the additional terms
+>    in `TRADEMARKS.md`.
+> 2. **Additional grant.** You grant the Maintainer a perpetual, worldwide,
+>    non-exclusive, royalty-free, irrevocable copyright license, and a license
+>    under your essential patent claims (as defined in section 11 of the GPL),
+>    to reproduce, modify, prepare derivative works of, compile, distribute,
+>    and make available your contribution and derivative works of it, as part
+>    of MDMdE or any app based on MDMdE, together with MDMdE's names, icon,
+>    and other branding assets, free of charge or for a fee, through Apple
+>    Distribution Channels under the terms those channels require,
+>    notwithstanding any conflict between those terms and the GPL; and to
+>    sublicense or extend these rights in writing to third parties for the
+>    same purposes.
+> 3. **Additional permissions.** You authorize the Maintainer to add, on your
+>    behalf and for MDMdE as a whole including your contribution, additional
+>    permissions under section 7 of the GPL (for example, permission to link
+>    with a specific library). Your contribution always remains available
+>    under `GPL-3.0-only`.
+> 4. **Third-party material.** If your contribution includes material that
+>    you did not create, you will identify it and its license in your pull
+>    request. Such material must be under a license allowed by rule 5 of
+>    `AGENTS.md`. The grants in sections 2 and 3 apply only to rights that you
+>    hold.
+> 5. **Your rights.** You have the legal right to grant these licenses,
+>    including with respect to any rights of your employer or clients.
+> 6. **No warranty.** Unless required by applicable law, you provide your
+>    contribution "AS IS", without warranties or conditions of any kind, and
+>    you are not obliged to provide support for it.
+> 7. **Version.** These are version 1.1 of the Contributor Terms. Your
+>    contribution remains under the version you accepted when you submitted
+>    it.
 
 ### 中文说明（以上面的英文条款为准）
 
-向本项目提交贡献（拉取请求、补丁、文档或其他受著作权保护的材料）并勾选/书面确认后，
-即表示你同意：
+「维护者」指持有 GitHub 账号 `Mr-Drinking`（数字 ID 176790195，改用户名也不变）、以「Mr. Drinking」名义发布的自然人，
+该人控制或书面指定为官方 MDMdE App 发行方的法律实体，以及他们的继受人和受让人。
 
-1. 该贡献以 `GPL-3.0-only` 发布，同时适用 `LINKING-EXCEPTION.md` 中的 `libgit2`
-   链接例外与 `TRADEMARKS.md` 中的 GPLv3 第 7 条声明；
-2. 你授予 Mr. Drinking（GitHub 用户 `@Mr-Drinking`）及其继受人和受让人一项永久、
-   不可撤销、全球范围、非排他、免版税的著作权许可及必要专利权利要求许可（定义同
-   GPLv3 第 11 条）：允许复制、修改、编译、分发及向公众提供该贡献及其修改版或衍生
-   作品，作为 MDMdE 或任何基于 MDMdE 的 App 的一部分，连同 MDMdE 的名称、图标及其他
-   品牌素材，免费或收费通过 Apple 的 App Store（含 TestFlight 及 Apple 其他 App Store
-   分发渠道）分发，不受 App Store 条款与 GPL 冲突的影响，并可将上述许可书面转授或扩展
-   给第三方（详见 `APP_STORE.md`）；
-3. 你有合法权利作出上述授权：内容是你自己的原创作品（且不受雇主、客户或第三方冲突
-   权利的限制），或者你已取得按上述条件提交该内容所需的全部许可。
+「Apple 分发渠道」指由 Apple 运营、授权或要求的、面向 Apple 各平台分发 App 的任何渠道，包括 App Store、TestFlight、
+自定 App、其他应用商城和网页分发。
+
+向本项目提交贡献（拉取请求、补丁、文档或其他受著作权保护的材料）并确认接受本条款，即表示你同意：
+
+1. **对外许可。** 你的贡献以 `GPL-3.0-only` 发布，同时适用 `LINKING-EXCEPTION.md` 的附加许可与 `TRADEMARKS.md` 的附加条款。
+2. **额外授权。** 你授予维护者一项永久、全球、非排他、免版税、不可撤销的著作权许可，以及你的必要专利权利要求
+   （定义同 GPL 第 11 条）之下的许可：可以复制、修改、制作衍生作品、编译、分发和向公众提供你的贡献及其衍生作品，
+   作为 MDMdE 或任何基于 MDMdE 的 App 的一部分，连同 MDMdE 的名称、图标及其他品牌素材，免费或收费，
+   按 Apple 分发渠道要求的条款通过这些渠道分发，不受这些条款与 GPL 冲突的影响；并可为同样的目的把这些权利书面转授或扩展给第三方。
+3. **附加许可。** 你授权维护者代表你，为整个 MDMdE（含你的贡献）增加 GPL 第 7 条的附加许可（比如允许与某个库链接）。
+   你的贡献始终可以按 `GPL-3.0-only` 获得。
+4. **第三方材料。** 贡献里有不是你创作的材料时，你要在拉取请求里写明它和它的许可证。这些材料必须使用 `AGENTS.md`
+   第 5 条允许的许可证。第 2、3 条的授权只及于你自己享有的权利。
+5. **你的权利。** 你有合法权利作出这些授权，包括与你的雇主或客户可能享有的权利有关的部分。
+6. **不提供担保。** 除非适用法律另有要求，你的贡献按「原样」提供，不附带任何形式的担保或条件，你也没有义务为它提供支持。
+7. **版本。** 本条款为贡献者条款第 1.1 版。你的贡献始终适用你提交时接受的那一版。
+
+第 1.0 版是此前写在本文件和 `APP_STORE.md` 里的那一稿，没有人按它提交过外部贡献。
 
 想把你的分支上架 App Store，请先开 issue 来问（见 `APP_STORE.md`）。
 
 要引入新的第三方依赖，先在 issue 里说明它的许可证；能用哪些许可证见 `AGENTS.md` 第 5 条
-（不接受第三方 GPL 或 LGPL 依赖）。
+（不接受第三方 GPL、LGPL、EPL 代码；`libgit2` 内含的 xdiff 是唯一的例外）。
 
 ## 工程约定
 

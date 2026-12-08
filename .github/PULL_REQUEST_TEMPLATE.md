@@ -13,9 +13,9 @@
 
 ## 许可确认（必填）/ Required License Confirmation
 
-请先阅读 [`CONTRIBUTING.md`](https://github.com/Mr-Drinking/MDMdE/blob/main/CONTRIBUTING.md)、[`APP_STORE.md`](https://github.com/Mr-Drinking/MDMdE/blob/main/APP_STORE.md)、[`LINKING-EXCEPTION.md`](https://github.com/Mr-Drinking/MDMdE/blob/main/LINKING-EXCEPTION.md) 和 [`TRADEMARKS.md`](https://github.com/Mr-Drinking/MDMdE/blob/main/TRADEMARKS.md)，并勾选以下两项（以英文条款为准）：
+请先阅读 [`CONTRIBUTING.md`](https://github.com/Mr-Drinking/MDMdE/blob/main/CONTRIBUTING.md) 里的贡献者条款（第 1.1 版，以英文为准），并勾选以下两项。项目启用签署机器人之后，还要按它的提示在 PR 下回复确认。
 
-- [ ] **License & App Store Permission:** I have read and agree to the Contributor License Terms in `CONTRIBUTING.md` and `APP_STORE.md` (English text governs). My contribution is licensed under `GPL-3.0-only` together with `LINKING-EXCEPTION.md` and `TRADEMARKS.md`, and I grant Mr. Drinking (`@Mr-Drinking`), and his successors and assigns, a perpetual, irrevocable, worldwide, non-exclusive, royalty-free copyright and essential patent license to reproduce, modify, compile, distribute, and make available my contribution (and derivative works thereof) as part of MDMdE or any app based on MDMdE, together with its branding assets, free of charge or for a fee, through Apple's App Store (including TestFlight and other App Store channels), despite any conflict with the GPL, and to sublicense this permission in writing to third parties.
-  （我已阅读并同意 `CONTRIBUTING.md` 与 `APP_STORE.md` 中的贡献者许可条款（以英文为准）：按 `GPL-3.0-only` 及链接例外、名称/品牌声明发布本贡献，并向 Mr. Drinking 及其继受人/受让人授予永久、不可撤销、免版税的著作权及必要专利许可，允许将本贡献及其衍生版本作为 MDMdE 或基于它的 App 的一部分，免费或收费通过 App Store（含 TestFlight）分发，并可书面转授给第三方。）
-- [ ] **Right to Submit & Dependencies:** I have the legal right to submit this contribution under the terms above (including clearance of any employer, client, or third-party rights), and any new third-party dependency complies with `AGENTS.md` rule 5 (no third-party GPL or LGPL dependencies).
-  （我有合法权利按上述条款提交本贡献，已排除雇主或第三方权属冲突；如引入新依赖，符合 `AGENTS.md` 第 5 条，不含第三方 GPL 或 LGPL 依赖。）
+- [ ] **Contributor Terms:** I agree to the MDMdE Contributor Terms version 1.1 in `CONTRIBUTING.md` (English text governs), including the license of my contribution under `GPL-3.0-only` and the additional grant to the Maintainer for Apple Distribution Channels.
+  （我同意 `CONTRIBUTING.md` 中的第 1.1 版贡献者条款（以英文为准），包括按 `GPL-3.0-only` 发布本贡献，以及就 Apple 分发渠道向维护者作出的额外授权。）
+- [ ] **Third-party material & dependencies:** I have identified any material in this pull request that I did not create, together with its license, and any new dependency uses a license allowed by `AGENTS.md` rule 5.
+  （本 PR 里不是我创作的材料都已写明来源和许可证；新引入的依赖符合 `AGENTS.md` 第 5 条。）

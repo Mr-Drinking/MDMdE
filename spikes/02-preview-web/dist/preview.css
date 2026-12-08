@@ -18,17 +18,64 @@ pre code.hljs{display:block;overflow-x:auto;padding:1em}code.hljs{padding:3px 5p
   Outdated base version: https://github.com/primer/github-syntax-dark
   Current colors taken from GitHub's CSS
 */.hljs{color:#c9d1d9;background:#0d1117}.hljs-doctag,.hljs-keyword,.hljs-meta .hljs-keyword,.hljs-template-tag,.hljs-template-variable,.hljs-type,.hljs-variable.language_{color:#ff7b72}.hljs-title,.hljs-title.class_,.hljs-title.class_.inherited__,.hljs-title.function_{color:#d2a8ff}.hljs-attr,.hljs-attribute,.hljs-literal,.hljs-meta,.hljs-number,.hljs-operator,.hljs-selector-attr,.hljs-selector-class,.hljs-selector-id,.hljs-variable{color:#79c0ff}.hljs-meta .hljs-string,.hljs-regexp,.hljs-string{color:#a5d6ff}.hljs-built_in,.hljs-symbol{color:#ffa657}.hljs-code,.hljs-comment,.hljs-formula{color:#8b949e}.hljs-name,.hljs-quote,.hljs-selector-pseudo,.hljs-selector-tag{color:#7ee787}.hljs-subst{color:#c9d1d9}.hljs-section{color:#1f6feb;font-weight:700}.hljs-bullet{color:#f2cc60}.hljs-emphasis{color:#c9d1d9;font-style:italic}.hljs-strong{color:#c9d1d9;font-weight:700}.hljs-addition{color:#aff5b4;background-color:#033a16}.hljs-deletion{color:#ffdcd7;background-color:#67060c}}
-html, body { margin: 0; background: #fff; }
-.markdown-body { box-sizing: border-box; max-width: 860px; margin: 0 auto; padding: 24px 20px 60vh; }
+:root {
+  --mdmde-font-size: 16px;
+  --mdmde-top-inset: 24px;
+  --mdmde-bottom-inset: 60vh;
+}
+html, body { margin: 0; background: #fff; touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; }
+.markdown-body {
+  box-sizing: border-box;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: var(--mdmde-top-inset) 20px var(--mdmde-bottom-inset);
+  font-size: var(--mdmde-font-size);
+}
 /* 中西文之间的间距：编辑器里由系统排版处理，网页要显式打开（Safari 18.4 起支持）。代码保持等宽对齐，不加间距。 */
 .markdown-body { text-autospace: normal; }
 .markdown-body pre, .markdown-body code, .markdown-body kbd, .markdown-body samp { text-autospace: no-autospace; }
 /* 中文不做斜体（ADR-013）：字体没有斜体字形时，浏览器默认会把字形推斜来冒充；这里关掉。有真斜体的西文字体不受影响。 */
 .markdown-body { font-synthesis-style: none; }
 .line-marker { height: 0; margin: 0; padding: 0; border: 0; }
-table.frontmatter { font-size: 85%; }
-.mermaid-block { text-align: center; margin: 16px 0; }
-.mermaid-block svg { max-width: 100%; height: auto; }
+table.frontmatter {
+  font-size: 88%;
+  width: 100%;
+  display: table;
+  border-collapse: collapse;
+  margin-bottom: 18px;
+}
+table.frontmatter th {
+  width: 1%;
+  white-space: nowrap;
+  text-align: left;
+  font-weight: 600;
+  color: var(--fgColor-muted, #59636e);
+  background: var(--bgColor-muted, #f6f8fa);
+  vertical-align: top;
+}
+table.frontmatter td {
+  width: auto;
+  word-break: break-word;
+  vertical-align: top;
+}
+.mermaid-block {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  text-align: center;
+  margin: 16px 0;
+  padding-bottom: 6px;
+}
+.mermaid-block svg {
+  display: inline-block;
+  max-width: 100%;
+  height: auto;
+}
+.mermaid-block.mermaid-wide {
+  text-align: left;
+}
+.mermaid-block.mermaid-wide svg {
+  max-width: none;
+}
 .mermaid-pending, .mermaid-error { text-align: left; }
 .math-block { overflow-x: auto; }
 .markdown-body img, .markdown-body video { max-width: 100%; }

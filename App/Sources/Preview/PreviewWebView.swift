@@ -3,7 +3,7 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 真实 GFM 预览视图（ADR-003 / ADR-013）：
-//   · 复用实验 02 构建的 markdown-it + KaTeX + Mermaid + highlight.js + DOMPurify 前端产物；
+//   · 复用实验 02 构建的 markdown-it + MathJax + Mermaid + highlight.js + DOMPurify 前端产物；
 //   · 通过自定义协议 mdmde-preview://app/ 供应预览资源，并通过 mdmde-preview://app/ws/<docBase>/
 //     直接读取磁盘工作区里的相对图片与音视频（支持 HTTP 206 Range 分段请求）；
 //   · 保留中文不做斜体（font-synthesis-style: none）、自动深色与 OLED 纯黑切换、滚动同步与网页进程终止恢复；
@@ -239,6 +239,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
     let onOpenLink: (String) -> Void
     let onScrollToLine: ((Double) -> Void)?
     var onScrollChromeUpdate: ((_ deltaY: CGFloat, _ isAtTop: Bool) -> Void)?
+    var onRegisterSnapshotProvider: ((@escaping () -> UIImage?) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -263,6 +264,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
         webView.backgroundColor = bg
         webView.scrollView.backgroundColor = bg
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.topEdgeEffect.style = .soft
         // 禁止整页双指/双击缩放，避免与边缘侧滑返回、Mermaid 局部横滚及行号同步冲突
         webView.scrollView.bouncesZoom = false
         webView.scrollView.minimumZoomScale = 1.0
@@ -270,6 +272,10 @@ struct GFMPreviewWebView: UIViewRepresentable {
         webView.scrollView.pinchGestureRecognizer?.isEnabled = false
         webView.overrideUserInterfaceStyle = theme.uiStyle
         context.coordinator.webView = webView
+        let coord = context.coordinator
+        onRegisterSnapshotProvider? { [weak coord] in
+            coord?.captureWebViewSnapshot()
+        }
         context.coordinator.loadPreviewShell()
         return webView
     }
@@ -279,6 +285,9 @@ struct GFMPreviewWebView: UIViewRepresentable {
         coord.parent = self
         coord.schemeHandler?.documentDirectoryURL = documentDirectoryURL
         webView.overrideUserInterfaceStyle = theme.uiStyle
+        onRegisterSnapshotProvider? { [weak coord] in
+            coord?.captureWebViewSnapshot()
+        }
 
         let bg = EditorPreferences.editorBackgroundColor(usesOLEDBlack: usesOLEDBlack)
         webView.backgroundColor = bg
@@ -329,6 +338,22 @@ struct GFMPreviewWebView: UIViewRepresentable {
             lastBottomInset = nil
             let url = URL(string: "\(PreviewSchemeHandler.origin)index.html")!
             webView?.load(URLRequest(url: url))
+        }
+
+        func captureWebViewSnapshot() -> UIImage? {
+            guard let webView,
+                  webView.window != nil,
+                  !webView.isHidden,
+                  webView.bounds.width > 40,
+                  webView.bounds.height > 40
+            else { return nil }
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = min(max(webView.traitCollection.displayScale, 1.0), 2.0)
+            format.opaque = true
+            let renderer = UIGraphicsImageRenderer(bounds: webView.bounds, format: format)
+            return renderer.image { _ in
+                webView.drawHierarchy(in: webView.bounds, afterScreenUpdates: false)
+            }
         }
 
         func updateIfNeeded(

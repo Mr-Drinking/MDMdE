@@ -4,41 +4,22 @@
 
 // 响应式纯 SwiftUI 主外壳（ADR-006 / docs/safari-tabs.md）：
 //   · 严格按 horizontalSizeClass / verticalSizeClass 与容器实际几何尺寸布局，不读取 userInterfaceIdiom 或 UIScreen.main；
-//   · 全屏穿透滚动：正文、预览和起始页从屏幕顶边滚到底边，顶部地址栏与底部液态玻璃栏悬浮覆盖，文字可在两道玻璃下方平滑滚动；
-//   · Safari 式自动收起：向下滚动时顶栏收成极简文件名小胶囊、底栏平滑下潜；向上滚动、回到顶部、点小胶囊或呼出键盘立刻恢复；
-//   · 屏幕边缘跟手侧滑即时生效，切页/总览自动抓取真实页面截图。
+//   · 全屏穿透滚动：正文、预览和起始页从屏幕顶边滚到底边，顶部地址栏使用原生 .safeAreaBar(edge: .top) 附带系统柔和边缘虚化；
+//   · Safari 式自动收起：向下轻滚即收成极简文件名小胶囊、底栏平滑下潜；向上滚动、回到顶部、点小胶囊或呼出键盘立刻恢复；
+//   · 标签页总览使用系统原生 .fullScreenCover + .navigationTransition(.zoom) 与纯内容截图，零自绘过渡层。
 
 import MarkdownCore
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
-
-private struct OverviewHeroPayload {
-    let tab: BrowserTab
-    let snapshot: UIImage?
-    var cardRect: CGRect
-    let cardCornerRadius: CGFloat
-    let virtualWidth: CGFloat
-}
 
 struct WorkspaceShell: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
+    @Namespace private var overviewZoomNS
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
-    @State private var rootSize: CGSize = .zero
-    @State private var detailFullFrame: CGRect = .zero
-
-    // Safari 标签页总览缩放动画状态机
-    @State private var isOverviewMounted = false
-    @State private var overviewProgress: CGFloat = 0
-    @State private var overviewHero: OverviewHeroPayload?
-    @State private var heroAtCard = false
-    @State private var heroOpacity: CGFloat = 1
-    @State private var awaitingOpeningCardID: UUID?
-    @State private var overviewCardFrames: [UUID: CGRect] = [:]
-    @State private var overviewTransitionToken = 0
+    @State private var createNameText = ""
 
     private var usesSplitSidebar: Bool {
         horizontalSizeClass == .regular
@@ -60,84 +41,21 @@ struct WorkspaceShell: View {
             let sideBySide = prefersSideBySideSidebar(isLandscape: isLandscape)
 
             ZStack {
-                Group {
-                    if usesSplitSidebar {
-                        regularSplitShell(sideBySide: sideBySide)
-                    } else {
-                        compactShell
-                    }
-                }
-                .scaleEffect(1.0 - 0.055 * overviewProgress)
-                .allowsHitTesting(!isOverviewMounted)
-
-                if isOverviewMounted {
-                    TabOverviewView(
-                        hiddenCardID: overviewHero?.tab.id,
-                        onSelectTab: { tabID, cardFrame in
-                            dismissOverviewWithZoom(to: tabID, cardFrame: cardFrame)
-                        },
-                        onDismiss: { cardFrame in
-                            dismissOverviewWithZoom(to: model.selectedID, cardFrame: cardFrame)
-                        },
-                        onNewTab: {
-                            dismissOverviewWithAction {
-                                model.newTab(animated: false)
-                            }
-                        },
-                        onCloseAllTabs: {
-                            dismissOverviewWithAction {
-                                model.closeAllTabs()
-                            }
-                        },
-                        onReopenClosedTab: { closedID in
-                            dismissOverviewWithAction {
-                                model.reopenClosedTab(closedID, animated: false)
-                            }
-                        },
-                        onCardFrameChanged: { tabID, rect in
-                            overviewCardFrames[tabID] = rect
-                            handleReportedCardFrame(tabID: tabID, rect: rect)
-                        }
-                    )
-                    .opacity(overviewProgress)
-                    .scaleEffect(0.94 + 0.06 * overviewProgress)
-                    .zIndex(50)
-                }
-
-                if let hero = overviewHero {
-                    OverviewHeroOverlay(
-                        hero: hero,
-                        fullRect: effectiveFullRect(in: geometry.size),
-                        isAtCard: heroAtCard,
-                        heroOpacity: heroOpacity
-                    )
-                    .allowsHitTesting(false)
-                    .zIndex(60)
+                if usesSplitSidebar {
+                    regularSplitShell(sideBySide: sideBySide)
+                } else {
+                    compactShell
                 }
 
                 if let toast = model.toastMessage, !model.showsFileTreeSheet {
                     VStack {
                         ToastPill(message: toast)
-                            .padding(.top, isWideChrome ? 64 : 66)
+                            .padding(.top, isWideChrome ? 60 : 64)
                         Spacer()
                     }
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .allowsHitTesting(false)
                     .zIndex(80)
-                }
-            }
-            .coordinateSpace(name: "workspaceRoot")
-            .onAppear {
-                rootSize = geometry.size
-            }
-            .onChange(of: geometry.size) { _, newSize in
-                rootSize = newSize
-            }
-            .onChange(of: model.showsOverview) { _, wantsOverview in
-                if wantsOverview {
-                    beginOverviewOpeningAnimation()
-                } else if isOverviewMounted {
-                    dismissOverviewWithAction {}
                 }
             }
             .animation(.snappy(duration: 0.24), value: model.toastMessage)
@@ -158,6 +76,16 @@ struct WorkspaceShell: View {
                     columnVisibility = .all
                 }
             }
+            .onChange(of: model.revealImportedWorkspaceID) { _, _ in
+                if usesSplitSidebar {
+                    if !sideBySide { model.dismissKeyboard() }
+                    withAnimation(.snappy(duration: 0.25)) {
+                        columnVisibility = .all
+                    }
+                } else {
+                    model.showsFileTreeSheet = true
+                }
+            }
             .onChange(of: model.overlayAutoDismissID) { _, _ in
                 if usesSplitSidebar && !sideBySide && columnVisibility == .all {
                     withAnimation(.snappy(duration: 0.25)) {
@@ -165,6 +93,11 @@ struct WorkspaceShell: View {
                     }
                 }
             }
+        }
+        .fullScreenCover(isPresented: $model.showsOverview) {
+            TabOverviewView()
+                .environment(model)
+                .navigationTransition(.zoom(sourceID: "tabsOverviewSource", in: overviewZoomNS))
         }
         .sheet(isPresented: $model.showsFileTreeSheet) {
             FileTreePanel(isSheet: true) {
@@ -184,26 +117,30 @@ struct WorkspaceShell: View {
                         .environment(model)
                 }
         }
-        .background {
-            Color.clear
-                .fileImporter(
-                    isPresented: Binding(
-                        get: { !model.showsFileTreeSheet && model.isPresentingFolderImporter },
-                        set: { newValue in
-                            if !newValue && !model.showsFileTreeSheet {
-                                model.isPresentingFolderImporter = false
-                            }
-                        }
-                    ),
-                    allowedContentTypes: [.folder],
-                    allowsMultipleSelection: false,
-                    onCompletion: { result in
-                        model.handleFolderImporterResult(result)
-                    },
-                    onCancellation: {
-                        model.handleFolderImporterCancelled()
-                    }
-                )
+        .alert(
+            model.createItemRequest?.kind == .folder ? "新建文件夹" : "新建文件",
+            isPresented: Binding(
+                get: { !model.showsFileTreeSheet && model.createItemRequest != nil },
+                set: { if !$0 && !model.showsFileTreeSheet { model.createItemRequest = nil } }
+            )
+        ) {
+            TextField(model.createItemRequest?.defaultName ?? "名称", text: $createNameText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("取消", role: .cancel) { model.createItemRequest = nil }
+            Button("创建") {
+                if let req = model.createItemRequest {
+                    model.createItemRequest = nil
+                    model.confirmCreateItem(req, inputName: createNameText)
+                }
+            }
+        } message: {
+            if let req = model.createItemRequest {
+                Text("在“\(WorkspacePath.name(of: req.folder))”中创建，留空将使用“\(req.defaultName)”。")
+            }
+        }
+        .onChange(of: model.createItemRequest) { _, req in
+            if req != nil { createNameText = "" }
         }
         .alert(
             "即将打开外部链接",
@@ -259,8 +196,8 @@ struct WorkspaceShell: View {
             TabDetailWorkspace(
                 isRegularWidth: true,
                 isWideChrome: true,
-                onToggleSidebar: { toggleRegularSidebar(sideBySide: sideBySide) },
-                onDetailFrameChanged: { detailFullFrame = $0 }
+                overviewZoomNS: overviewZoomNS,
+                onToggleSidebar: { toggleRegularSidebar(sideBySide: sideBySide) }
             )
             .toolbar(.hidden, for: .navigationBar)
         }
@@ -281,229 +218,9 @@ struct WorkspaceShell: View {
         TabDetailWorkspace(
             isRegularWidth: usesSplitSidebar,
             isWideChrome: isWideChrome,
-            onToggleSidebar: { model.showsFileTreeSheet = true },
-            onDetailFrameChanged: { detailFullFrame = $0 }
+            overviewZoomNS: overviewZoomNS,
+            onToggleSidebar: { model.showsFileTreeSheet = true }
         )
-    }
-
-    // MARK: - Safari 标签页总览缩放动画协调
-
-    private func effectiveFullRect(in fallbackSize: CGSize) -> CGRect {
-        if detailFullFrame.width > 40 && detailFullFrame.height > 40 {
-            return detailFullFrame
-        }
-        return CGRect(origin: .zero, size: fallbackSize)
-    }
-
-    private func fallbackCenteredCardRect(in size: CGSize, aspect: CGFloat) -> CGRect {
-        let w = max(120, min(size.width * 0.44, 240))
-        let h = max(100, w / max(aspect, 0.4))
-        return CGRect(
-            x: (size.width - w) * 0.5,
-            y: max(60, (size.height - h) * 0.44),
-            width: w,
-            height: h
-        )
-    }
-
-    private func beginOverviewOpeningAnimation() {
-        overviewTransitionToken += 1
-        let token = overviewTransitionToken
-        overviewCardFrames.removeAll()
-
-        let activeTab = model.currentTab
-        let metrics = TabOverviewView.layoutMetrics(
-            for: rootSize,
-            isRegular: usesSplitSidebar,
-            isCompactHeight: verticalSizeClass == .compact
-        )
-        let snapshot = usableTabSnapshot(
-            for: activeTab.id,
-            snapshots: model.tabSnapshots,
-            targetIsLandscape: metrics.isLandscape
-        )
-        let fallbackRect = fallbackCenteredCardRect(in: rootSize, aspect: metrics.aspectRatio)
-
-        var tx = Transaction()
-        tx.disablesAnimations = true
-        withTransaction(tx) {
-            heroAtCard = false
-            heroOpacity = 1
-            overviewProgress = 0
-            awaitingOpeningCardID = activeTab.id
-            overviewHero = OverviewHeroPayload(
-                tab: activeTab,
-                snapshot: snapshot,
-                cardRect: fallbackRect,
-                cardCornerRadius: metrics.isLandscape ? 18 : 22,
-                virtualWidth: metrics.virtualWidth
-            )
-            isOverviewMounted = true
-        }
-
-        // 若目标卡片在一帧内未在视口中回报精确坐标，按兜底位置立刻起飞避免卡顿
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) {
-            guard overviewTransitionToken == token, awaitingOpeningCardID != nil else { return }
-            awaitingOpeningCardID = nil
-            launchOpeningHeroFlight(token: token)
-        }
-    }
-
-    private func handleReportedCardFrame(tabID: UUID, rect: CGRect) {
-        guard awaitingOpeningCardID == tabID else { return }
-        let token = overviewTransitionToken
-        awaitingOpeningCardID = nil
-
-        var tx = Transaction()
-        tx.disablesAnimations = true
-        withTransaction(tx) {
-            overviewHero?.cardRect = rect
-        }
-
-        DispatchQueue.main.async {
-            guard overviewTransitionToken == token else { return }
-            launchOpeningHeroFlight(token: token)
-        }
-    }
-
-    private func launchOpeningHeroFlight(token: Int) {
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-            heroAtCard = true
-            overviewProgress = 1
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) {
-            guard overviewTransitionToken == token else { return }
-            overviewHero = nil
-        }
-    }
-
-    private func dismissOverviewWithZoom(to tabID: UUID, cardFrame: CGRect?) {
-        overviewTransitionToken += 1
-        let token = overviewTransitionToken
-        awaitingOpeningCardID = nil
-
-        let targetTab = model.tabs.first(where: { $0.id == tabID }) ?? model.currentTab
-        let metrics = TabOverviewView.layoutMetrics(
-            for: rootSize,
-            isRegular: usesSplitSidebar,
-            isCompactHeight: verticalSizeClass == .compact
-        )
-        let candidateRect = cardFrame ?? overviewCardFrames[targetTab.id]
-        let isCardVisible = candidateRect.map {
-            $0.width > 24 && $0.height > 24 && $0.maxY > -40 && $0.minY < rootSize.height + 40
-        } ?? false
-
-        model.selectTab(targetTab.id, animated: false)
-
-        guard isCardVisible, let sourceRect = candidateRect else {
-            dismissOverviewWithAction {}
-            return
-        }
-
-        let snapshot = usableTabSnapshot(
-            for: targetTab.id,
-            snapshots: model.tabSnapshots,
-            targetIsLandscape: metrics.isLandscape
-        )
-
-        var tx = Transaction()
-        tx.disablesAnimations = true
-        withTransaction(tx) {
-            heroAtCard = true
-            heroOpacity = 1
-            overviewHero = OverviewHeroPayload(
-                tab: targetTab,
-                snapshot: snapshot,
-                cardRect: sourceRect,
-                cardCornerRadius: metrics.isLandscape ? 18 : 22,
-                virtualWidth: metrics.virtualWidth
-            )
-        }
-
-        DispatchQueue.main.async {
-            guard overviewTransitionToken == token else { return }
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
-                heroAtCard = false
-                overviewProgress = 0
-            }
-        }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            guard overviewTransitionToken == token else { return }
-            withAnimation(.easeOut(duration: 0.09)) {
-                heroOpacity = 0
-            }
-        }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            guard overviewTransitionToken == token else { return }
-            overviewHero = nil
-            isOverviewMounted = false
-            if model.showsOverview {
-                model.showsOverview = false
-            }
-        }
-    }
-
-    private func dismissOverviewWithAction(_ action: () -> Void) {
-        overviewTransitionToken += 1
-        let token = overviewTransitionToken
-        awaitingOpeningCardID = nil
-        overviewHero = nil
-        action()
-
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.90)) {
-            overviewProgress = 0
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.29) {
-            guard overviewTransitionToken == token else { return }
-            isOverviewMounted = false
-            if model.showsOverview {
-                model.showsOverview = false
-            }
-        }
-    }
-}
-
-private struct OverviewHeroOverlay: View {
-    let hero: OverviewHeroPayload
-    let fullRect: CGRect
-    let isAtCard: Bool
-    let heroOpacity: CGFloat
-
-    var body: some View {
-        let rect = isAtCard ? hero.cardRect : fullRect
-        let radius: CGFloat = isAtCard ? hero.cardCornerRadius : 0
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-
-        Color.clear
-            .overlay(alignment: .topLeading) {
-                Color(.systemBackground)
-                    .overlay(alignment: .top) {
-                        if let image = hero.snapshot {
-                            Image(uiImage: image)
-                                .resizable()
-                                .scaledToFill()
-                        } else {
-                            TabThumbnailPreview(tab: hero.tab, virtualWidth: hero.virtualWidth)
-                        }
-                    }
-                    .clipShape(shape)
-                    .overlay {
-                        shape.strokeBorder(
-                            Color.accentColor.opacity(isAtCard ? 0.9 : 0),
-                            lineWidth: isAtCard ? 2 : 0
-                        )
-                    }
-                    .shadow(
-                        color: .black.opacity(isAtCard ? 0.22 : 0.08),
-                        radius: isAtCard ? 14 : 6,
-                        y: isAtCard ? 6 : 2
-                    )
-                    .frame(width: max(1, rect.width), height: max(1, rect.height))
-                    .offset(x: rect.minX, y: rect.minY)
-                    .opacity(heroOpacity)
-            }
     }
 }
 
@@ -519,31 +236,32 @@ private struct AdaptiveSplitStyle: ViewModifier {
     }
 }
 
-// MARK: - 详情工作区（全屏穿透滚动 + Safari 自动收起悬浮玻璃栏）
+// MARK: - 详情工作区（全屏穿透滚动 + 原生 .safeAreaBar 柔和边缘虚化 + Safari 自动收起）
 
 private struct TabDetailWorkspace: View {
     let isRegularWidth: Bool
     let isWideChrome: Bool
+    let overviewZoomNS: Namespace.ID
     let onToggleSidebar: () -> Void
-    let onDetailFrameChanged: (CGRect) -> Void
 
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
     @State private var edgeDragOffset: CGFloat = 0
     @State private var isEdgeDragging = false
     @State private var isKeyboardVisible = false
     @State private var isChromeMinimized = false
     @State private var scrollAccumulator: CGFloat = 0
 
-    // 方向性标签页切换动画状态（不影响保活的 EditorViewController）
-    @State private var switchOutgoingSnapshot: UIImage?
-    @State private var switchProgress: CGFloat = 1
-    @State private var switchDirection: CGFloat = 1
-    @State private var switchAnimationToken = 0
+    /// 用于计算顶部内容留白（不随地址栏编辑态变化，避免点地址栏时底层编辑器跳动）。
+    private var shouldReserveTabStripSpace: Bool {
+        guard isWideChrome else { return false }
+        return model.alwaysShowTabStripOnWide || model.tabs.count >= 2
+    }
 
     private var shouldShowTabStrip: Bool {
-        guard isWideChrome, !model.isAddressEditing else { return false }
-        return model.alwaysShowTabStripOnWide || model.tabs.count >= 2
+        shouldReserveTabStripSpace && !model.isAddressEditing
     }
 
     private var shouldShowBottomBar: Bool {
@@ -556,7 +274,10 @@ private struct TabDetailWorkspace: View {
 
     private var expandedTopChromeInset: CGFloat {
         if isWideChrome {
-            return shouldShowTabStrip ? 98 : 54
+            if verticalSizeClass == .compact {
+                return shouldReserveTabStripSpace ? 82 : 48
+            }
+            return shouldReserveTabStripSpace ? 92 : 54
         }
         return 56
     }
@@ -581,7 +302,7 @@ private struct TabDetailWorkspace: View {
             let progress = min(1, abs(edgeDragOffset) / width)
 
             ZStack {
-                // 底层全屏内容（不裁切顶部与底部，文字流畅滚到两道液态玻璃下方）
+                // 底层全屏内容（不裁切顶部与底部，文字在顶栏柔和边缘虚化与液态玻璃下方平滑滚动）
                 ZStack {
                     if edgeDragOffset > 0, let prevPage = model.previousTrailPage {
                         trailPreviewView(
@@ -591,10 +312,10 @@ private struct TabDetailWorkspace: View {
                             topSafeArea: topSafe,
                             bottomSafeArea: bottomSafe
                         )
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .offset(x: -width * 0.25 * (1 - progress))
-                            .overlay(Color.black.opacity(0.14 * (1 - progress)).allowsHitTesting(false))
-                            .allowsHitTesting(false)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .offset(x: -width * 0.25 * (1 - progress))
+                        .overlay(Color.black.opacity(0.14 * (1 - progress)).allowsHitTesting(false))
+                        .allowsHitTesting(false)
                     } else if edgeDragOffset < 0, let nextPage = model.nextTrailPage {
                         trailPreviewView(
                             for: nextPage,
@@ -603,10 +324,10 @@ private struct TabDetailWorkspace: View {
                             topSafeArea: topSafe,
                             bottomSafeArea: bottomSafe
                         )
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .offset(x: width * 0.25 * (1 - progress))
-                            .overlay(Color.black.opacity(0.14 * (1 - progress)).allowsHitTesting(false))
-                            .allowsHitTesting(false)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .offset(x: width * 0.25 * (1 - progress))
+                        .overlay(Color.black.opacity(0.14 * (1 - progress)).allowsHitTesting(false))
+                        .allowsHitTesting(false)
                     }
 
                     // 当前页不强加销毁式 .id，交由 DocumentTabView + EditorHostView 切换保活子控制器
@@ -619,34 +340,12 @@ private struct TabDetailWorkspace: View {
                         bottomSafeArea: bottomSafe
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background {
-                        TabSnapshotProbe { capture in
-                            model.captureActiveTabSnapshotHandler = capture
-                        }
-                    }
-                    .offset(x: edgeDragOffset + (switchOutgoingSnapshot != nil ? switchDirection * width * 0.16 * (1 - switchProgress) : 0))
-                    .scaleEffect(switchOutgoingSnapshot != nil ? (0.985 + 0.015 * switchProgress) : 1.0)
-                    .opacity(switchOutgoingSnapshot != nil ? (0.35 + 0.65 * switchProgress) : 1.0)
+                    .offset(x: edgeDragOffset)
                     .shadow(
                         color: .black.opacity(edgeDragOffset == 0 ? 0 : 0.16 * (1 - progress * 0.5)),
                         radius: 14,
                         x: edgeDragOffset > 0 ? -4 : 4
                     )
-
-                    if let outgoing = switchOutgoingSnapshot {
-                        Color.clear
-                            .ignoresSafeArea()
-                            .overlay {
-                                Image(uiImage: outgoing)
-                                    .resizable()
-                                    .scaledToFill()
-                            }
-                            .clipped()
-                            .offset(x: -switchDirection * width * 0.22 * switchProgress)
-                            .scaleEffect(1.0 - 0.03 * switchProgress)
-                            .opacity(1.0 - switchProgress)
-                            .allowsHitTesting(false)
-                    }
 
                     if model.isAddressEditing {
                         QuickOpenOverlay(
@@ -658,30 +357,12 @@ private struct TabDetailWorkspace: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background {
-                    Color.clear
-                        .ignoresSafeArea()
-                        .onGeometryChange(for: CGRect.self) { proxy in
-                            proxy.frame(in: .named("workspaceRoot"))
-                        } action: { rect in
-                            if rect.width > 40 && rect.height > 40 {
-                                onDetailFrameChanged(rect)
-                            }
-                        }
-                }
-
-                // 顶部悬浮液态玻璃栏（Safari 式自动收起 / 展开）
-                VStack(spacing: 0) {
-                    topChromeContainer
-                    Spacer(minLength: 0)
-                }
-                .zIndex(20)
 
                 // 底部悬浮 Safari 式窄圆角液态玻璃栏（贴近屏幕底部指示条，文字从其下方穿透）
                 if shouldShowBottomBar {
                     VStack(spacing: 0) {
                         Spacer(minLength: 0)
-                        BottomActionBar(isRegularWidth: isRegularWidth)
+                        BottomActionBar(isRegularWidth: isRegularWidth, overviewZoomNS: overviewZoomNS)
                             .frame(maxWidth: 312)
                             .padding(.horizontal, 26)
                             .padding(.bottom, max(12, bottomSafe - 18))
@@ -693,6 +374,10 @@ private struct TabDetailWorkspace: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .zIndex(20)
                 }
+            }
+            // 原生 iOS 26/27 顶栏安全区条：自动在顶部悬浮栏与标签条后方提供系统柔和边缘虚化，防止下方文字生硬映出
+            .safeAreaBar(edge: .top, spacing: 0) {
+                topChromeContainer
             }
             .background(rootBackground.ignoresSafeArea())
             .background {
@@ -711,7 +396,7 @@ private struct TabDetailWorkspace: View {
             .animation(.easeInOut(duration: 0.22), value: model.isAddressEditing)
             .animation(.snappy(duration: 0.24), value: shouldShowTabStrip)
             .animation(.easeInOut(duration: 0.2), value: shouldShowBottomBar)
-            .animation(.snappy(duration: 0.26), value: effectiveMinimized)
+            .animation(.snappy(duration: 0.24), value: effectiveMinimized)
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 if !model.isAddressEditing {
                     isKeyboardVisible = true
@@ -736,33 +421,6 @@ private struct TabDetailWorkspace: View {
             .onChange(of: isLandscape) { _, _ in
                 scheduleSnapshotRefresh()
             }
-            .onChange(of: model.tabSwitchAnimation) { _, req in
-                guard let req else { return }
-                runTabSwitchAnimation(req)
-            }
-        }
-    }
-
-    private func runTabSwitchAnimation(_ req: TabSwitchAnimationRequest) {
-        guard let outgoing = req.outgoingSnapshot else { return }
-        switchAnimationToken = req.token
-
-        var tx = Transaction()
-        tx.disablesAnimations = true
-        withTransaction(tx) {
-            switchOutgoingSnapshot = outgoing
-            switchDirection = req.direction
-            switchProgress = 0
-        }
-
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.90)) {
-            switchProgress = 1
-        }
-
-        let token = req.token
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
-            guard switchAnimationToken == token else { return }
-            switchOutgoingSnapshot = nil
         }
     }
 
@@ -771,7 +429,7 @@ private struct TabDetailWorkspace: View {
         if isAtTop {
             scrollAccumulator = 0
             if isChromeMinimized {
-                withAnimation(.snappy(duration: 0.26)) { isChromeMinimized = false }
+                withAnimation(.snappy(duration: 0.24)) { isChromeMinimized = false }
             }
             return
         }
@@ -781,19 +439,20 @@ private struct TabDetailWorkspace: View {
         }
         scrollAccumulator += deltaY
 
-        if !isChromeMinimized && scrollAccumulator > 34 {
+        // 向下滚动 12pt 即及时收起顶栏与标签条，避免滚动正文长时间与顶栏/标签条重叠
+        if !isChromeMinimized && scrollAccumulator > 12 {
             scrollAccumulator = 0
-            withAnimation(.snappy(duration: 0.26)) { isChromeMinimized = true }
-        } else if isChromeMinimized && scrollAccumulator < -16 {
+            withAnimation(.snappy(duration: 0.24)) { isChromeMinimized = true }
+        } else if isChromeMinimized && scrollAccumulator < -12 {
             scrollAccumulator = 0
-            withAnimation(.snappy(duration: 0.24)) { isChromeMinimized = false }
+            withAnimation(.snappy(duration: 0.22)) { isChromeMinimized = false }
         }
     }
 
     private func restoreChrome() {
         scrollAccumulator = 0
         if isChromeMinimized {
-            withAnimation(.snappy(duration: 0.24)) { isChromeMinimized = false }
+            withAnimation(.snappy(duration: 0.22)) { isChromeMinimized = false }
         }
     }
 
@@ -848,11 +507,16 @@ private struct TabDetailWorkspace: View {
         if effectiveMinimized {
             MinimizedAddressPill(onRestore: restoreChrome)
                 .padding(.top, 2)
+                .padding(.bottom, 4)
                 .transition(.move(edge: .top).combined(with: .opacity))
         } else {
-            VStack(spacing: 6) {
+            VStack(spacing: verticalSizeClass == .compact ? 5 : 6) {
                 if isWideChrome {
-                    WideTopBar(isRegularWidth: isRegularWidth, onToggleSidebar: onToggleSidebar)
+                    WideTopBar(
+                        isRegularWidth: isRegularWidth,
+                        overviewZoomNS: overviewZoomNS,
+                        onToggleSidebar: onToggleSidebar
+                    )
                 } else {
                     CompactTopBar(isRegularWidth: isRegularWidth, onOpenFileTree: onToggleSidebar)
                 }
@@ -862,7 +526,7 @@ private struct TabDetailWorkspace: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
-            .padding(.top, 4)
+            .padding(.top, verticalSizeClass == .compact ? 2 : 4)
             .padding(.bottom, 4)
             .transition(.move(edge: .top).combined(with: .opacity))
         }
@@ -930,73 +594,6 @@ private struct TabDetailWorkspace: View {
             }
             .ignoresSafeArea(.container, edges: [.top, .bottom])
             .background(rootBackground.ignoresSafeArea())
-        }
-    }
-}
-
-// MARK: - 实时标签页截图桥接（截取当前内容容器真实界面，供总览展示）
-
-private struct TabSnapshotProbe: UIViewRepresentable {
-    let onReady: (@escaping () -> UIImage?) -> Void
-
-    func makeUIView(context: Context) -> ProbeView {
-        let view = ProbeView()
-        view.backgroundColor = .clear
-        view.isUserInteractionEnabled = false
-        view.onReady = onReady
-        return view
-    }
-
-    func updateUIView(_ uiView: ProbeView, context: Context) {
-        uiView.onReady = onReady
-        uiView.registerCaptureIfPossible()
-    }
-
-    final class ProbeView: UIView {
-        var onReady: ((@escaping () -> UIImage?) -> Void)?
-        private var didRegister = false
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            registerCaptureIfPossible()
-        }
-
-        func registerCaptureIfPossible() {
-            guard !didRegister, window != nil else { return }
-            didRegister = true
-            onReady? { [weak self] in
-                self?.captureSnapshot()
-            }
-        }
-
-        private func captureSnapshot() -> UIImage? {
-            guard let target = bestCaptureTarget(),
-                  target.bounds.width > 80,
-                  target.bounds.height > 80
-            else { return nil }
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = min(max(traitCollection.displayScale, 1.0), 2.0)
-            format.opaque = true
-            let renderer = UIGraphicsImageRenderer(bounds: target.bounds, format: format)
-            return renderer.image { _ in
-                target.drawHierarchy(in: target.bounds, afterScreenUpdates: false)
-            }
-        }
-
-        private func bestCaptureTarget() -> UIView? {
-            // 往上找到当前内容页容器（与自身尺寸匹配的最近超视图）
-            var cursor = superview
-            var best: UIView?
-            while let view = cursor {
-                if view.bounds.width > 120 && view.bounds.height > 120 {
-                    best = view
-                    if String(describing: type(of: view)).contains("Hosting") {
-                        return view
-                    }
-                }
-                cursor = view.superview
-            }
-            return best ?? window?.rootViewController?.view
         }
     }
 }

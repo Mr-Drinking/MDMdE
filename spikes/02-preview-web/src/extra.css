@@ -39,25 +39,65 @@ table.frontmatter td {
   vertical-align: top;
 }
 .mermaid-block {
+  margin: 16px 0;
+  padding: 16px 12px;
+  border: 1px solid var(--borderColor-default, #d1d9e0);
+  border-radius: 6px;
+  background: var(--bgColor-default, #ffffff);
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
   text-align: center;
-  margin: 16px 0;
-  padding-bottom: 6px;
 }
 .mermaid-block svg {
-  display: inline-block;
+  display: block;
+  margin: 0 auto;
   max-width: 100%;
   height: auto;
 }
-.mermaid-block.mermaid-wide {
-  text-align: left;
+.mermaid-pending, .mermaid-error { text-align: left; }
+.math-block {
+  margin: 16px 0;
+  padding: 4px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  text-align: center;
 }
-.mermaid-block.mermaid-wide svg {
+.math-block.math-inline-block {
+  display: block;
+}
+.math-block mjx-container[jax="SVG"][display="true"] {
+  display: block;
+  margin: 0 auto !important;
+  text-align: center;
+}
+.math-inline mjx-container[jax="SVG"] {
+  display: inline-block;
+  vertical-align: middle;
+}
+.math-block mjx-container svg,
+.math-inline mjx-container svg {
   max-width: none;
 }
-.mermaid-pending, .mermaid-error { text-align: left; }
-.math-block { overflow-x: auto; }
+mjx-assistive-mml {
+  position: absolute !important;
+  top: 0;
+  left: 0;
+  width: 1px !important;
+  height: 1px !important;
+  clip: rect(1px, 1px, 1px, 1px);
+  overflow: hidden !important;
+  padding: 0 !important;
+  border: 0 !important;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.math-error {
+  color: var(--fgColor-danger, #d1242f);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 90%;
+  text-align: left;
+}
 .markdown-body img, .markdown-body video { max-width: 100%; }
 .markdown-body audio { width: 100%; }
 @media (prefers-color-scheme: dark) {

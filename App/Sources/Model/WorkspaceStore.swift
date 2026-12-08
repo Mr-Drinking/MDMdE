@@ -261,18 +261,43 @@ final class WorkspaceStore {
         syncAppDocumentsAndCombineWorkspaces()
     }
 
+    private func canonicalURL(_ url: URL) -> URL {
+        url.resolvingSymlinksInPath().standardizedFileURL
+    }
+
+    private func friendlyFolderName(for url: URL) -> String {
+        if let localized = (try? url.resourceValues(forKeys: [.localizedNameKey]))?.localizedName,
+           !localized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            if localized == "File Provider Storage" { return "本地文件" }
+            if localized == "com~apple~CloudDocs" { return "iCloud云盘" }
+            return localized
+        }
+        let raw = url.lastPathComponent
+        if raw == "File Provider Storage" { return "本地文件" }
+        if raw == "com~apple~CloudDocs" { return "iCloud云盘" }
+        return raw.isEmpty ? "外部文件夹" : raw
+    }
+
     private func isDirectoryReadable(at url: URL, hasSecurityScope: Bool) -> Bool {
         let fm = FileManager.default
         if fm.isReadableFile(atPath: url.path) { return true }
         if hasSecurityScope && fm.fileExists(atPath: url.path) { return true }
-        return (try? fm.contentsOfDirectory(atPath: url.path)) != nil
+        if (try? fm.contentsOfDirectory(atPath: url.path)) != nil { return true }
+        var coordError: NSError?
+        var readable = false
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { coordinated in
+            readable = (try? fm.contentsOfDirectory(atPath: coordinated.path)) != nil || fm.fileExists(atPath: coordinated.path)
+        }
+        return readable
     }
 
     private func createBookmarkData(for url: URL) throws -> Data {
+        // iOS 安全作用域文件夹优先使用完整书签（options: []）保留文件提供器元数据，失败再退回最小书签
         do {
-            return try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
-        } catch {
             return try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+        } catch {
+            return try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
         }
     }
 
@@ -294,7 +319,7 @@ final class WorkspaceStore {
 
         // 1. 内置默认工作区「斟酌笔记」（若存在）优先排在最前面
         if fm.fileExists(atPath: builtInRootURL.path) {
-            let stdBuiltIn = builtInRootURL.standardizedFileURL
+            let stdBuiltIn = canonicalURL(builtInRootURL)
             list.append(WorkspaceRecord(
                 id: Self.builtInWorkspaceID,
                 name: Self.defaultWorkspaceName,
@@ -316,7 +341,7 @@ final class WorkspaceStore {
             let values = try? item.resourceValues(forKeys: Set(keys))
             let isDir = (values?.isDirectory == true) && (values?.isPackage != true)
             if isDir {
-                if item.standardizedFileURL == builtInRootURL.standardizedFileURL { continue }
+                if canonicalURL(item) == canonicalURL(builtInRootURL) { continue }
                 // 跳过系统「拷贝到斟酌」产生的空 Inbox 目录；若有文件则照常显示
                 if name == "Inbox" {
                     let inboxCount = (try? fm.contentsOfDirectory(atPath: item.path).count) ?? 0
@@ -345,7 +370,7 @@ final class WorkspaceStore {
                 origin: .appDocumentsFolder,
                 bookmarkNeedsReauth: false
             ))
-            knownURLs.insert(dirURL.standardizedFileURL)
+            knownURLs.insert(canonicalURL(dirURL))
         }
 
         // 3. 若用户直接把单文件放进了「斟酌」根目录，单独提供一个轻量根目录入口
@@ -363,13 +388,13 @@ final class WorkspaceStore {
 
         // 4. 追加外部安全书签工作区（自动过滤已作为 Documents/ 文件夹发现的重复项）
         for ext in externalWorkspaces {
-            if let std = ext.rootURL?.standardizedFileURL, knownURLs.contains(std) {
+            if let std = ext.rootURL.map(canonicalURL), knownURLs.contains(std) {
                 continue
             }
             var copy = ext
             copy.name = makeUniqueWorkspaceName(ext.name, existing: &usedNames)
             list.append(copy)
-            if let std = copy.rootURL?.standardizedFileURL {
+            if let std = copy.rootURL.map(canonicalURL) {
                 knownURLs.insert(std)
             }
         }
@@ -405,26 +430,6 @@ final class WorkspaceStore {
     /// 挂载从系统文件夹选择器选中的外部目录（或刷新已失效的同名书签）。
     @discardableResult
     func mountExternalFolder(url: URL, replacingWorkspaceID: UUID? = nil) throws -> WorkspaceRecord {
-        let standardized = url.standardizedFileURL
-        let docsStd = documentsDirectoryURL.standardizedFileURL
-
-        // 如果选中的就是「斟酌」根目录或根目录下的直接子文件夹，无需建冗余书签，直接刷新发现即可
-        if standardized == docsStd {
-            syncAppDocumentsAndCombineWorkspaces()
-            rescanAllWorkspaces()
-            if let first = workspaces.first { return first }
-        }
-        if standardized.path.hasPrefix(docsStd.path + "/") {
-            let relative = String(standardized.path.dropFirst(docsStd.path.count + 1))
-            if !relative.contains("/") {
-                syncAppDocumentsAndCombineWorkspaces()
-                rescanAllWorkspaces()
-                if let matched = workspaces.first(where: { $0.rootURL?.standardizedFileURL == standardized }) {
-                    return matched
-                }
-            }
-        }
-
         let accessed = url.startAccessingSecurityScopedResource()
         var transferredScopeToStore = false
         defer {
@@ -433,20 +438,39 @@ final class WorkspaceStore {
             }
         }
 
-        let data = try createBookmarkData(for: url)
-        let displayName = url.lastPathComponent
+        let canonical = canonicalURL(url)
+        let docsCanonical = canonicalURL(documentsDirectoryURL)
+
+        // 如果选中的就是「斟酌」根目录或根目录下的直接子文件夹，无需建冗余书签，直接刷新发现即可
+        if canonical == docsCanonical {
+            syncAppDocumentsAndCombineWorkspaces()
+            rescanAllWorkspaces()
+            if let first = workspaces.first { return first }
+        }
+        if canonical.path.hasPrefix(docsCanonical.path + "/") {
+            let relative = String(canonical.path.dropFirst(docsCanonical.path.count + 1))
+            if !relative.contains("/") {
+                syncAppDocumentsAndCombineWorkspaces()
+                rescanAllWorkspaces()
+                if let matched = workspaces.first(where: { $0.rootURL.map(canonicalURL) == canonical }) {
+                    return matched
+                }
+            }
+        }
+
+        let displayName = friendlyFolderName(for: url)
+        let bookmarkData = try? createBookmarkData(for: url)
         let targetID: UUID
 
-        if let replacingID = replacingWorkspaceID,
-           let idx = savedBookmarks.firstIndex(where: { $0.id == replacingID })
-        {
-            savedBookmarks[idx].displayName = displayName
-            savedBookmarks[idx].bookmarkData = data
-            targetID = replacingID
-        } else {
-            // 如果已挂载同一路径，则刷新它的书签而不是重复挂载
-            if let existing = externalWorkspaces.first(where: { $0.rootURL?.standardizedFileURL == standardized }),
-               let idx = savedBookmarks.firstIndex(where: { $0.id == existing.id })
+        if let data = bookmarkData {
+            if let replacingID = replacingWorkspaceID,
+               let idx = savedBookmarks.firstIndex(where: { $0.id == replacingID })
+            {
+                savedBookmarks[idx].displayName = displayName
+                savedBookmarks[idx].bookmarkData = data
+                targetID = replacingID
+            } else if let existing = externalWorkspaces.first(where: { $0.rootURL.map(canonicalURL) == canonical }),
+                      let idx = savedBookmarks.firstIndex(where: { $0.id == existing.id })
             {
                 savedBookmarks[idx].displayName = displayName
                 savedBookmarks[idx].bookmarkData = data
@@ -456,16 +480,50 @@ final class WorkspaceStore {
                 savedBookmarks.append(SavedBookmark(id: newID, displayName: displayName, bookmarkData: data))
                 targetID = newID
             }
-        }
 
-        persistBookmarks()
-        reloadWorkspaceList()
+            persistBookmarks()
+            reloadWorkspaceList()
 
-        // 兜底：少数文件提供器刚创建书签立刻解析可能暂返不可读，若本次选择器传入的 URL 本身有效，本会话先沿用它
-        if let extIdx = externalWorkspaces.firstIndex(where: { $0.id == targetID }),
-           externalWorkspaces[extIdx].bookmarkNeedsReauth,
-           isDirectoryReadable(at: url, hasSecurityScope: accessed)
-        {
+            // 兜底：部分文件提供器刚创建书签立刻解析可能暂返不可读，若本次选择器传入的 URL 本身有效，本会话先沿用它
+            if let extIdx = externalWorkspaces.firstIndex(where: { $0.id == targetID }),
+               externalWorkspaces[extIdx].bookmarkNeedsReauth,
+               isDirectoryReadable(at: url, hasSecurityScope: accessed)
+            {
+                if accessed {
+                    if let old = scopedURLs.removeValue(forKey: targetID) {
+                        old.stopAccessingSecurityScopedResource()
+                    }
+                    scopedURLs[targetID] = url
+                    transferredScopeToStore = true
+                }
+                externalWorkspaces[extIdx].rootURL = url
+                externalWorkspaces[extIdx].kind = classifyWorkspaceKind(at: url)
+                externalWorkspaces[extIdx].bookmarkNeedsReauth = false
+                syncAppDocumentsAndCombineWorkspaces()
+            }
+        } else {
+            // 少数第三方文件提供器不支持生成持久化书签但允许当前会话直接读写：直接挂入本会话而非报错丢弃
+            guard isDirectoryReadable(at: url, hasSecurityScope: accessed) else {
+                throw CocoaError(.fileReadNoPermission)
+            }
+            if let existingIdx = externalWorkspaces.firstIndex(where: { $0.rootURL.map(canonicalURL) == canonical }) {
+                targetID = externalWorkspaces[existingIdx].id
+                externalWorkspaces[existingIdx].name = displayName
+                externalWorkspaces[existingIdx].rootURL = url
+                externalWorkspaces[existingIdx].kind = classifyWorkspaceKind(at: url)
+                externalWorkspaces[existingIdx].bookmarkNeedsReauth = false
+            } else {
+                targetID = replacingWorkspaceID ?? UUID()
+                externalWorkspaces.removeAll { $0.id == targetID }
+                externalWorkspaces.append(WorkspaceRecord(
+                    id: targetID,
+                    name: displayName,
+                    kind: classifyWorkspaceKind(at: url),
+                    rootURL: url,
+                    origin: .externalBookmark,
+                    bookmarkNeedsReauth: false
+                ))
+            }
             if accessed {
                 if let old = scopedURLs.removeValue(forKey: targetID) {
                     old.stopAccessingSecurityScopedResource()
@@ -473,16 +531,13 @@ final class WorkspaceStore {
                 scopedURLs[targetID] = url
                 transferredScopeToStore = true
             }
-            externalWorkspaces[extIdx].rootURL = url
-            externalWorkspaces[extIdx].kind = classifyWorkspaceKind(at: url)
-            externalWorkspaces[extIdx].bookmarkNeedsReauth = false
             syncAppDocumentsAndCombineWorkspaces()
         }
 
         rescanAllWorkspaces()
 
         if let record = workspaces.first(where: { $0.id == targetID })
-            ?? workspaces.first(where: { $0.rootURL?.standardizedFileURL == standardized })
+            ?? workspaces.first(where: { $0.rootURL.map(canonicalURL) == canonical })
         {
             return record
         }
@@ -570,11 +625,23 @@ final class WorkspaceStore {
     ) {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.isDirectoryKey, .isHiddenKey, .contentModificationDateKey, .isPackageKey]
-        guard let contents = try? fm.contentsOfDirectory(
+        var contents = try? fm.contentsOfDirectory(
             at: url,
             includingPropertiesForKeys: keys,
             options: [.skipsHiddenFiles]
-        ) else { return }
+        )
+        if contents == nil {
+            // iCloud 云盘与第三方文件提供器在未本地枚举前可能需经 NSFileCoordinator 触发物化
+            var coordError: NSError?
+            NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { coordinated in
+                contents = try? fm.contentsOfDirectory(
+                    at: coordinated,
+                    includingPropertiesForKeys: keys,
+                    options: [.skipsHiddenFiles]
+                )
+            }
+        }
+        guard let contents else { return }
 
         var directChildren: [String] = []
         for item in contents {
@@ -674,6 +741,16 @@ final class WorkspaceStore {
 
     // MARK: - 真实磁盘文件操作
 
+    func suggestedNewDocumentName(in folder: String) -> String {
+        guard let folderURL = urlByLogicalPath[folder] else { return "未命名.md" }
+        return uniqueFileName(in: folderURL, base: "未命名", ext: ".md")
+    }
+
+    func suggestedNewFolderName(in folder: String) -> String {
+        guard let folderURL = urlByLogicalPath[folder] else { return "新建文件夹" }
+        return uniqueFileName(in: folderURL, base: "新建文件夹", ext: "")
+    }
+
     func createDocument(in folder: String, named customName: String? = nil) throws -> String {
         guard let folderURL = urlByLogicalPath[folder] else {
             throw CocoaError(.fileNoSuchFile)
@@ -681,12 +758,19 @@ final class WorkspaceStore {
         let targetName: String
         if let customName, !customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let trimmed = customName.trimmingCharacters(in: .whitespacesAndNewlines)
-            targetName = (trimmed.hasSuffix(".md") || trimmed.hasSuffix(".markdown")) ? trimmed : trimmed + ".md"
+            guard !trimmed.contains("/") else {
+                throw CocoaError(.fileWriteInvalidFileName)
+            }
+            let hasExtension = !(trimmed as NSString).pathExtension.isEmpty
+            targetName = hasExtension ? trimmed : trimmed + ".md"
         } else {
             targetName = uniqueFileName(in: folderURL, base: "未命名", ext: ".md")
         }
 
         let targetURL = folderURL.appending(path: targetName)
+        guard !FileManager.default.fileExists(atPath: targetURL.path) else {
+            throw CocoaError(.fileWriteFileExists)
+        }
         let title = (targetName as NSString).deletingPathExtension
         let content = "# \(title)\n\n"
         try TextNormalizer.encode(content).write(to: targetURL, options: .atomic)
@@ -717,11 +801,18 @@ final class WorkspaceStore {
         }
         let targetName: String
         if let customName, !customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            targetName = customName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = customName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.contains("/") else {
+                throw CocoaError(.fileWriteInvalidFileName)
+            }
+            targetName = trimmed
         } else {
             targetName = uniqueFileName(in: folderURL, base: "新建文件夹", ext: "")
         }
         let targetURL = folderURL.appending(path: targetName, directoryHint: .isDirectory)
+        guard !FileManager.default.fileExists(atPath: targetURL.path) else {
+            throw CocoaError(.fileWriteFileExists)
+        }
         try FileManager.default.createDirectory(at: targetURL, withIntermediateDirectories: true)
         rescanAllWorkspaces()
         return "\(folder)/\(targetName)"

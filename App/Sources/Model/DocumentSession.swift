@@ -38,6 +38,8 @@ final class DocumentSession {
     var liveTopLine: Double = 0
     /// 单独记录全屏预览滚动到的源码行号，退出预览回到编辑时精准跳回。
     @ObservationIgnored var previewScrolledLine: Double?
+    /// 预览态时由 GFMPreviewWebView 注册的纯内容截图钩子（只截 WKWebView，绝不包含顶栏/底栏/总览）。
+    @ObservationIgnored var previewSnapshotProvider: (() -> UIImage?)?
 
     @ObservationIgnored private var knownDiskModificationDate: Date?
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
@@ -135,6 +137,55 @@ final class DocumentSession {
         debounceTask?.cancel()
         await flushSaveIfNeeded()
         _ = await document.close()
+    }
+
+    /// 放弃未保存修改并关闭 UIDocument（删除磁盘文件前调用，避免 UIDocument 自动保存把已删文件写回磁盘）。
+    func discardAndCloseDocument() async {
+        debounceTask?.cancel()
+        document.updateChangeCount(.cleared)
+        _ = await document.close()
+    }
+
+    /// 抓取纯内容区域页面截图（只截编辑器或预览 WKWebView，不包含悬浮顶栏、标签条、底栏或总览本身）。
+    func captureContentSnapshot(display: DocDisplay) -> UIImage? {
+        switch display {
+        case .preview:
+            return previewSnapshotProvider?()
+        case .edit:
+            return captureViewSnapshot(editorController.isViewLoaded ? editorController.view : nil)
+        case .split:
+            let editorShot = captureViewSnapshot(editorController.isViewLoaded ? editorController.view : nil)
+            let previewShot = previewSnapshotProvider?()
+            guard let left = editorShot, let right = previewShot else {
+                return editorShot ?? previewShot
+            }
+            let totalSize = CGSize(width: left.size.width + right.size.width, height: max(left.size.height, right.size.height))
+            guard totalSize.width > 1, totalSize.height > 1 else { return left }
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = min(max(left.scale, 1.0), 2.0)
+            format.opaque = true
+            let renderer = UIGraphicsImageRenderer(size: totalSize, format: format)
+            return renderer.image { _ in
+                left.draw(in: CGRect(x: 0, y: 0, width: left.size.width, height: totalSize.height))
+                right.draw(in: CGRect(x: left.size.width, y: 0, width: right.size.width, height: totalSize.height))
+            }
+        }
+    }
+
+    private func captureViewSnapshot(_ target: UIView?) -> UIImage? {
+        guard let target,
+              target.window != nil,
+              !target.isHidden,
+              target.bounds.width > 40,
+              target.bounds.height > 40
+        else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = min(max(target.traitCollection.displayScale, 1.0), 2.0)
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(bounds: target.bounds, format: format)
+        return renderer.image { _ in
+            target.drawHierarchy(in: target.bounds, afterScreenUpdates: false)
+        }
     }
 
     func viewportSnapshot() -> SavedViewportSnapshot {
@@ -333,6 +384,22 @@ final class DocumentSessionPool {
         }
         Task {
             await session.closeDocument()
+        }
+    }
+
+    /// 删除磁盘文件或文件夹前立即放弃并关闭对应会话，防止 UIDocument 复活已删除文件。
+    func discardAndRemove(prefix: String) {
+        let matching = sessions.keys.filter { $0 == prefix || $0.hasPrefix(prefix + "/") }
+        for path in matching {
+            snapshots.removeValue(forKey: path)
+            if let session = sessions.removeValue(forKey: path) {
+                Task {
+                    await session.discardAndCloseDocument()
+                }
+            }
+        }
+        if !matching.isEmpty {
+            saveSnapshots()
         }
     }
 

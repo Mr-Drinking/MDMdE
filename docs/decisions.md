@@ -91,8 +91,10 @@ WKWebView 里的 CodeMirror 6（不是原生文本视图，只作兜底）。
 
 ## ADR-003 预览管线：WKWebView 里的 markdown-it（已验证，iPhone 真机已复核）
 
-**结论。** 预览是一个随包分发的网页：markdown-it 加插件、KaTeX、Mermaid、highlight.js、DOMPurify、
+**结论。** 预览是一个随包分发的网页：markdown-it 加插件、MathJax（`mathjax@3.2.2`，Apache-2.0）、Mermaid、highlight.js、DOMPurify、
 github-markdown-css。滚动同步用「块级元素带源码行号、相邻标记之间插值」的做法。
+
+**数学公式引擎变更（2026-12-08：KaTeX → MathJax）。** 真机实测发现 `@vscode/markdown-it-katex` + KaTeX 对复杂 LaTeX 环境、化学式（`\ce`）、无空行紧接段落的 `$$` 块、`\(...\)`/`\[...\]` 及部分中文紧邻公式兼容性不佳。改用单文件离线全扩展的 `mathjax@3.2.2`（`es5/tex-svg-full.js`，Apache-2.0，无外部字体请求），并与 Mermaid 一样按需懒加载（无公式文档零开销）；TeX 源码先写入 DOMPurify 过滤后的文本节点再由 MathJax 本地转成 SVG，避免属性过滤风险；Mermaid 恢复自然比例卡片展示（取消强制放大，保留 `min(100%, naturalWidth)`，不叠加按钮交互）。
 
 **已验证。** 见 `spikes/02-preview-web/README.md`：需求里的每种语法都渲染成功；同步误差小于一个像素；
 恶意 HTML 没有执行；10 万字文档生成 HTML 约 35 到 70 毫秒。
@@ -371,7 +373,8 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 | 依赖 | 许可证 | 能否并入 |
 | --- | --- | --- |
 | libgit2 | GPLv2-only 加链接例外 | 可以，**须配合 `LINKING-EXCEPTION.md`**（libgit2 自身的链接例外避免它传染宿主，但 GPLv3 第 5(c)/6 条反过来要求对应源码整体按 GPLv3 授权，因此 MDMdE 一侧须按 GPLv3 第 7 条加链接例外） |
-| markdown-it 及插件、KaTeX、Mermaid、highlight.js、github-markdown-css、vscode-markdown-languageservice、FSNotes、Runestone、SwiftTerm | MIT、ISC、BSD | 可以 |
+| markdown-it 及插件、Mermaid、highlight.js、github-markdown-css、vscode-markdown-languageservice、FSNotes、Runestone、SwiftTerm | MIT、ISC、BSD | 可以 |
+| MathJax（`mathjax@3.2.2`） | Apache-2.0 | 可以 |
 | DOMPurify | MPL-2.0 或 Apache-2.0 | 可以（选用 Apache-2.0，避免 MPL 文件级 copyleft 义务） |
 | Firefox iOS、Brave 的代码 | MPL-2.0 | 可以（前提是不带 Exhibit B 的「与次级许可证不兼容」声明；原文件保持 MPL-2.0） |
 | DuckDuckGo、swift-markdown、OpenSSL 3 | Apache-2.0 | 可以 |

@@ -124,8 +124,9 @@ final class EditorViewController: UIViewController,
         textView.writingToolsBehavior = .complete
         // iOS 27.1+ 默认 layoutMargins 为 0（AGENTS.md 已知的坑）
         textView.preservesSuperviewLayoutMargins = false
-        // 全屏穿透滚动：顶部与底部悬浮玻璃栏（含安全区）由 chromeTopInset / chromeBottomInset 精确控制
+        // 全屏穿透滚动：顶部与底部悬浮玻璃栏（含安全区）由 chromeTopInset / chromeBottomInset 精确控制，顶部启用原生柔和边缘虚化
         textView.contentInsetAdjustmentBehavior = .never
+        textView.topEdgeEffect.style = .soft
 
         contentStorage?.delegate = self
         assert(textView.textStorage.delegate == nil, "文本存储已有代理，避免静默覆盖")
@@ -326,7 +327,8 @@ final class EditorViewController: UIViewController,
     private func performRealWidthLayoutSync() {
         if let layoutManager = textView.textLayoutManager {
             let containerWidth = max(1, textView.bounds.width - textView.textContainerInset.left - textView.textContainerInset.right)
-            layoutManager.textContainer?.size = CGSize(width: containerWidth, height: 0)
+            // UIKit TextKit 2 下 textContainer.size.height 必须保持极大值；设为 0 会导致第 1 行以下点击命中全回退到首行！
+            layoutManager.textContainer?.size = CGSize(width: containerWidth, height: .greatestFiniteMagnitude)
             layoutManager.invalidateLayout(for: layoutManager.documentRange)
             textView.setNeedsLayout()
             textView.layoutIfNeeded()
@@ -445,6 +447,8 @@ final class EditorViewController: UIViewController,
     func loadDocumentText(_ text: String, restoreCaret: Int?, restoreScrollY: CGFloat?) {
         loadViewIfNeeded()
         isProgrammaticReload = true
+        // 先于 textView.text 赋值重建跨段代码块/公式块/YAML 索引，避免首屏段落首次生成时漏掉底色
+        structureModule.resetIndex(for: text)
         textView.text = text
         for module in modules {
             module.documentDidReload()
@@ -589,16 +593,8 @@ final class EditorViewController: UIViewController,
         editMenuForTextInRanges ranges: [NSValue],
         suggestedActions: [UIMenuElement]
     ) -> UIMenu? {
-        var prepended: [UIMenuElement] = []
-        if let linkGroup = linkActionModule.linkMenuGroup(for: ranges) {
-            prepended.append(linkGroup)
-        }
-        let copyAlternates = clipboardModule.alternateCopyActions(for: ranges)
-        if !copyAlternates.isEmpty {
-            prepended.append(UIMenu(options: .displayInline, children: copyAlternates))
-        }
-        guard !prepended.isEmpty else { return nil }
-        return UIMenu(children: prepended + suggestedActions)
+        guard let linkGroup = linkActionModule.linkMenuGroup(for: ranges) else { return nil }
+        return UIMenu(children: [linkGroup] + suggestedActions)
     }
 
     func textView(
@@ -618,8 +614,8 @@ final class EditorViewController: UIViewController,
         onTopLineChanged?(currentTopLine)
 
         let topEdge = -scrollView.adjustedContentInset.top
-        let isAtTop = y <= topEdge + 10
-        let hasEnoughContentToCollapse = scrollView.contentSize.height > scrollView.bounds.height + 60
+        let isAtTop = y <= topEdge + 4
+        let hasEnoughContentToCollapse = scrollView.contentSize.height + chromeTopInset > scrollView.bounds.height + 24
         if isAtTop {
             onScrollChromeUpdate?(deltaY, true)
         } else if hasEnoughContentToCollapse && (scrollView.isDragging || scrollView.isDecelerating) {

@@ -1,12 +1,10 @@
-// 预览页的全部逻辑：Markdown → HTML（带源码行号）→ 过滤 → 数学公式 / Mermaid → 滚动同步。
+// 预览页的全部逻辑：Markdown → HTML（带源码行号）→ 过滤 → MathJax 公式 / Mermaid 图表 → 滚动同步。
 // 原生端通过 window.MDPreview 调用；页面通过 webkit.messageHandlers.preview 回传消息。
 import MarkdownIt from 'markdown-it';
 import footnote from 'markdown-it-footnote';
 import taskLists from 'markdown-it-task-lists';
 import frontMatter from 'markdown-it-front-matter';
 import alertsPlugin from 'markdown-it-github-alerts';
-import katexPlugin from '@vscode/markdown-it-katex';
-import katex from 'katex';
 import hljs from 'highlight.js/lib/common';
 import DOMPurify from 'dompurify';
 import { parse as parseYaml } from 'yaml';
@@ -14,6 +12,243 @@ import { parse as parseYaml } from 'yaml';
 const pick = (m) => (m && m.default) || m;
 const escapeHtml = (s) => String(s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+// ---------- 数学公式解析插件（与 GitHub / Obsidian / LaTeX 高度兼容，交由 MathJax 渲染） ----------
+
+const isWs = (code) => code === 0x20 || code === 0x09 || code === 0x0A || code === 0x0D;
+const isDigit = (code) => code >= 0x30 && code <= 0x39;
+const hasOddLeadingBackslashes = (str, idx) => {
+  let count = 0;
+  for (let i = idx - 1; i >= 0 && str.charCodeAt(i) === 0x5C; i--) count++;
+  return (count & 1) === 1;
+};
+
+const BARE_MATH_ENVS = new Set([
+  'equation', 'equation*', 'align', 'align*', 'aligned', 'alignat', 'alignat*',
+  'gather', 'gather*', 'gathered', 'multline', 'multline*', 'eqnarray', 'eqnarray*',
+  'flalign', 'flalign*', 'split', 'cases', 'dcases', 'rcases',
+  'matrix', 'pmatrix', 'bmatrix', 'Bmatrix', 'vmatrix', 'Vmatrix',
+  'CD', 'subequations', 'empheq',
+]);
+
+function mathPlugin(md) {
+  function mathBlock(state, startLine, endLine, silent) {
+    if (state.sCount[startLine] - state.blkIndent >= 4) return false;
+    const pos = state.bMarks[startLine] + state.tShift[startLine];
+    const max = state.eMarks[startLine];
+    const firstLine = state.src.slice(pos, max);
+
+    // 1. $$ ... $$ 与 \[ ... \]（支持单行、多行、紧接正文段落且无需前面空行）
+    let openDelim = null;
+    let closeDelim = null;
+    if (firstLine.startsWith('$$')) {
+      openDelim = '$$';
+      closeDelim = '$$';
+    } else if (firstLine.startsWith('\\[')) {
+      openDelim = '\\[';
+      closeDelim = '\\]';
+    }
+
+    if (openDelim) {
+      const rest = firstLine.slice(openDelim.length);
+      const trimmedRest = rest.trimEnd();
+      if (trimmedRest.length >= closeDelim.length && trimmedRest.endsWith(closeDelim)) {
+        const closePos = trimmedRest.length - closeDelim.length;
+        if (!hasOddLeadingBackslashes(trimmedRest, closePos)) {
+          const inner = trimmedRest.slice(0, closePos).trim();
+          if (inner.length > 0) {
+            if (silent) return true;
+            const token = state.push('math_block', 'div', 0);
+            token.block = true;
+            token.content = inner;
+            token.map = [startLine, startLine + 1];
+            token.markup = openDelim;
+            state.line = startLine + 1;
+            return true;
+          }
+        }
+      }
+
+      let nextLine = startLine + 1;
+      let closingLineText = null;
+      for (; nextLine < endLine; nextLine++) {
+        if (state.sCount[nextLine] < state.blkIndent) break;
+        const lPos = state.bMarks[nextLine] + state.tShift[nextLine];
+        const lMax = state.eMarks[nextLine];
+        const lineStr = state.src.slice(lPos, lMax);
+        const trimmed = lineStr.trimEnd();
+        if (trimmed.endsWith(closeDelim)) {
+          const closePos = trimmed.length - closeDelim.length;
+          if (!hasOddLeadingBackslashes(trimmed, closePos)) {
+            closingLineText = trimmed.slice(0, closePos);
+            break;
+          }
+        }
+      }
+      if (closingLineText === null) return false;
+      if (silent) return true;
+
+      const bodyLines = [];
+      if (rest.trim().length > 0) bodyLines.push(rest);
+      if (nextLine > startLine + 1) {
+        bodyLines.push(state.getLines(startLine + 1, nextLine, state.blkIndent, false));
+      }
+      if (closingLineText.trim().length > 0) bodyLines.push(closingLineText);
+
+      const token = state.push('math_block', 'div', 0);
+      token.block = true;
+      token.content = bodyLines.join('\n').trim();
+      token.map = [startLine, nextLine + 1];
+      token.markup = openDelim;
+      state.line = nextLine + 1;
+      return true;
+    }
+
+    // 2. 裸 LaTeX 数学环境 \begin{align} ... \end{align}
+    const envMatch = firstLine.match(/^\\begin\{([A-Za-z*]+)\}/);
+    if (envMatch && BARE_MATH_ENVS.has(envMatch[1])) {
+      const endTag = `\\end{${envMatch[1]}}`;
+      if (firstLine.includes(endTag)) {
+        if (silent) return true;
+        const token = state.push('math_block', 'div', 0);
+        token.block = true;
+        token.content = firstLine.trim();
+        token.map = [startLine, startLine + 1];
+        token.markup = envMatch[1];
+        state.line = startLine + 1;
+        return true;
+      }
+
+      let nextLine = startLine + 1;
+      let found = false;
+      for (; nextLine < endLine; nextLine++) {
+        if (state.sCount[nextLine] < state.blkIndent) break;
+        const lPos = state.bMarks[nextLine] + state.tShift[nextLine];
+        const lMax = state.eMarks[nextLine];
+        if (state.src.slice(lPos, lMax).includes(endTag)) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) return false;
+      if (silent) return true;
+
+      const token = state.push('math_block', 'div', 0);
+      token.block = true;
+      token.content = state.getLines(startLine, nextLine + 1, state.blkIndent, false).trim();
+      token.map = [startLine, nextLine + 1];
+      token.markup = envMatch[1];
+      state.line = nextLine + 1;
+      return true;
+    }
+
+    return false;
+  }
+
+  function mathInline(state, silent) {
+    const pos = state.pos;
+    const max = state.posMax;
+    const src = state.src;
+    const ch = src.charCodeAt(pos);
+
+    // 1. LaTeX 行内 \( ... \) 与行间 \[ ... \]
+    if (ch === 0x5C && pos + 1 < max) {
+      const next = src.charCodeAt(pos + 1);
+      if (next === 0x28 || next === 0x5B) { // '(' 或 '['
+        const isDisplay = next === 0x5B;
+        const closeCode = isDisplay ? 0x5D : 0x29; // ']' 或 ')'
+        let j = pos + 2;
+        while (j + 1 < max) {
+          if (src.charCodeAt(j) === 0x5C) {
+            if (src.charCodeAt(j + 1) === closeCode) {
+              const content = src.slice(pos + 2, j).trim();
+              if (!content) return false;
+              if (!silent) {
+                const token = state.push(isDisplay ? 'math_inline_display' : 'math_inline', 'math', 0);
+                token.markup = isDisplay ? '\\[' : '\\(';
+                token.content = content;
+              }
+              state.pos = j + 2;
+              return true;
+            }
+            j += 2;
+            continue;
+          }
+          j += 1;
+        }
+        return false;
+      }
+      return false;
+    }
+
+    if (ch !== 0x24) return false; // '$'
+
+    // 2. 段内 $$ ... $$
+    if (pos + 1 < max && src.charCodeAt(pos + 1) === 0x24) {
+      let j = pos + 2;
+      while (j + 1 < max) {
+        if (src.charCodeAt(j) === 0x5C) {
+          j += 2;
+          continue;
+        }
+        if (src.charCodeAt(j) === 0x24 && src.charCodeAt(j + 1) === 0x24) {
+          const content = src.slice(pos + 2, j).trim();
+          if (!content) return false;
+          if (!silent) {
+            const token = state.push('math_inline_display', 'math', 0);
+            token.markup = '$$';
+            token.content = content;
+          }
+          state.pos = j + 2;
+          return true;
+        }
+        j += 1;
+      }
+      return false;
+    }
+
+    // 3. 行内 $ ... $（紧邻中文无需空格；避开 $5 和 $10 价格误判）
+    if (pos + 1 >= max || isWs(src.charCodeAt(pos + 1))) return false;
+    let j = pos + 1;
+    while (j < max) {
+      const c = src.charCodeAt(j);
+      if (c === 0x5C) {
+        j += 2;
+        continue;
+      }
+      if (c === 0x24) {
+        if (j === pos + 1 || isWs(src.charCodeAt(j - 1))) return false;
+        if (j + 1 < max && isDigit(src.charCodeAt(j + 1))) return false;
+        const content = src.slice(pos + 1, j);
+        if (!silent) {
+          const token = state.push('math_inline', 'math', 0);
+          token.markup = '$';
+          token.content = content;
+        }
+        state.pos = j + 1;
+        return true;
+      }
+      j += 1;
+    }
+    return false;
+  }
+
+  md.block.ruler.after('blockquote', 'math_block', mathBlock, {
+    alt: ['paragraph', 'reference', 'blockquote', 'list'],
+  });
+  md.inline.ruler.before('escape', 'math_inline', mathInline);
+
+  // TeX 源码放在文本节点里而非 HTML 属性里，彻底避开 DOMPurify 过滤属性值中 --> 或 < 的坑。
+  md.renderer.rules.math_inline = (tokens, idx) =>
+    `<span class="math-inline"><code class="math-tex">${escapeHtml(tokens[idx].content)}</code></span>`;
+  md.renderer.rules.math_inline_display = (tokens, idx) =>
+    `<span class="math-block math-inline-block"><code class="math-tex">${escapeHtml(tokens[idx].content)}</code></span>`;
+  md.renderer.rules.math_block = (tokens, idx) => {
+    const token = tokens[idx];
+    const line = token.map ? ` data-line="${token.map[0]}"` : '';
+    return `<div class="math-block code-line"${line}><pre class="math-tex">${escapeHtml(token.content)}</pre></div>\n`;
+  };
+}
 
 // ---------- 渲染管线 ----------
 
@@ -31,7 +266,7 @@ md.use(footnote)
   .use(taskLists, { enabled: false, label: false })
   .use(frontMatter, () => {})
   .use(pick(alertsPlugin))
-  .use(pick(katexPlugin), { throwOnError: false });
+  .use(mathPlugin);
 
 // 给每个块级元素标上源码起始行（从 0 数），滚动同步靠它。做法与 VS Code 的预览相同。
 const SELF_CLOSING_WITH_LINE = new Set(['fence', 'code_block', 'hr']);
@@ -44,18 +279,18 @@ md.core.ruler.push('source_lines', (state) => {
   }
 });
 
-// 原始 HTML 块和公式块的渲染结果不带属性，在前面放一个零高度的行号标记。
+// 原始 HTML 块的渲染结果不带属性，在前面放一个零高度的行号标记。
 const marker = (token) => (token.map ? `<div class="code-line line-marker" data-line="${token.map[0]}"></div>` : '');
-for (const type of ['html_block', 'math_block', 'math_block_eqno']) {
-  const original = md.renderer.rules[type];
-  md.renderer.rules[type] = (tokens, idx, options, env, self) =>
+{
+  const original = md.renderer.rules.html_block;
+  md.renderer.rules.html_block = (tokens, idx, options, env, self) =>
     marker(tokens[idx]) + (original ? original(tokens, idx, options, env, self) : tokens[idx].content);
 }
 
 const defaultFence = md.renderer.rules.fence;
 md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   const token = tokens[idx];
-  const lang = token.info.trim().split(/\s+/)[0];
+  const lang = token.info.trim().split(/\s+/)[0].toLowerCase();
   const line = token.map ? ` data-line="${token.map[0]}"` : '';
   if (lang === 'mermaid') {
     // 源码放在文本节点里。不能放进属性：DOMPurify 会删掉值里含有「-->」的属性，而那正是 Mermaid 的箭头。
@@ -64,7 +299,7 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   }
   if (lang === 'math') { // GitHub 的 ```math 写法
     return `<div class="math-block code-line"${line}>`
-      + katex.renderToString(token.content, { displayMode: true, throwOnError: false }) + '</div>\n';
+      + `<pre class="math-tex">${escapeHtml(token.content.trim())}</pre></div>\n`;
   }
   return defaultFence(tokens, idx, options, env, self);
 };
@@ -110,22 +345,22 @@ function toHtml(markdown) {
   return DOMPurify.sanitize(md.render(markdown), PURIFY);
 }
 
-// 生成适合粘贴到备忘录 / 邮件等外部 App 的干净富文本 HTML：剥离 KaTeX 的双重 DOM，保留可读公式源码。
+// 生成适合粘贴到备忘录 / 邮件等外部 App 的干净富文本 HTML：公式保留可读源码。
 function toRichTextHtml(markdown) {
   const host = document.createElement('div');
   host.innerHTML = toHtml(markdown);
-  for (const display of host.querySelectorAll('.katex-display')) {
-    const ann = display.querySelector('annotation[encoding="application/x-tex"]');
-    const tex = (ann ? ann.textContent : display.textContent || '').trim();
+  for (const block of host.querySelectorAll('.math-block')) {
+    const src = block.querySelector('.math-tex');
+    const tex = (src ? src.textContent : block.textContent || '').trim();
     const pre = document.createElement('pre');
     const code = document.createElement('code');
     code.textContent = tex;
     pre.appendChild(code);
-    display.replaceWith(pre);
+    block.replaceWith(pre);
   }
-  for (const inline of host.querySelectorAll('.katex')) {
-    const ann = inline.querySelector('annotation[encoding="application/x-tex"]');
-    const tex = (ann ? ann.textContent : inline.textContent || '').trim();
+  for (const inline of host.querySelectorAll('.math-inline')) {
+    const src = inline.querySelector('.math-tex');
+    const tex = (src ? src.textContent : inline.textContent || '').trim();
     const code = document.createElement('code');
     code.textContent = tex;
     inline.replaceWith(code);
@@ -134,10 +369,87 @@ function toRichTextHtml(markdown) {
   return host.innerHTML;
 }
 
-// ---------- Mermaid：只在文档里出现时才加载 ----------
+// ---------- MathJax（Apache-2.0，单文件 SVG，只在文档里出现公式时才加载） ----------
 
 // 页面之后会用 <base> 指向文档所在目录，所以这里先把自带资源的地址解析成绝对地址。
-const MERMAID_URL = new URL('vendor/mermaid.min.js', (document.currentScript && document.currentScript.src) || location.href).href;
+const SCRIPT_BASE = (document.currentScript && document.currentScript.src) || location.href;
+const MATHJAX_URL = new URL('vendor/mathjax-tex-svg.js', SCRIPT_BASE).href;
+let mathjaxLoading = null;
+
+function loadMathJax() {
+  if (!mathjaxLoading) {
+    mathjaxLoading = new Promise((resolve, reject) => {
+      if (window.MathJax && typeof window.MathJax.tex2svg === 'function') {
+        resolve(window.MathJax);
+        return;
+      }
+      window.MathJax = {
+        tex: {
+          tags: 'ams',
+          inlineMath: [],
+          displayMath: [],
+        },
+        svg: {
+          fontCache: 'local',
+          mtextInheritFont: true,
+          merrorInheritFont: true,
+        },
+        options: {
+          enableMenu: false,
+          renderActions: {
+            addMenu: [],
+          },
+        },
+        startup: {
+          typeset: false,
+          ready() {
+            window.MathJax.startup.defaultReady();
+            if (typeof window.MathJax.svgStylesheet === 'function' && !document.getElementById('MJX-SVG-styles')) {
+              document.head.appendChild(window.MathJax.svgStylesheet());
+            }
+            resolve(window.MathJax);
+          },
+        },
+      };
+      const s = document.createElement('script');
+      s.src = MATHJAX_URL;
+      s.onerror = () => {
+        mathjaxLoading = null;
+        reject(new Error('MathJax 加载失败'));
+      };
+      document.head.appendChild(s);
+    });
+  }
+  return mathjaxLoading;
+}
+
+async function renderMath(root, gen) {
+  const nodes = root.querySelectorAll('.math-inline, .math-block');
+  if (!nodes.length) return 0;
+  const MJ = await loadMathJax();
+  if (gen !== renderGeneration) return 0;
+  if (typeof MJ.texReset === 'function') MJ.texReset();
+  let count = 0;
+  for (const el of nodes) {
+    const srcEl = el.querySelector('.math-tex');
+    const tex = srcEl ? srcEl.textContent : (el.__tex || '');
+    el.__tex = tex;
+    const display = el.classList.contains('math-block');
+    try {
+      const mjx = MJ.tex2svg(tex, { display });
+      el.replaceChildren(mjx);
+      el.classList.add('math-done');
+      count += 1;
+    } catch (e) {
+      el.innerHTML = `<code class="math-error">${escapeHtml(tex)}</code>`;
+    }
+  }
+  return count;
+}
+
+// ---------- Mermaid：只在文档里出现时才加载（沿用 Mermaid 自身样式，不额外放按钮交互） ----------
+
+const MERMAID_URL = new URL('vendor/mermaid.min.js', SCRIPT_BASE).href;
 let mermaidLoading = null;
 function loadMermaid() {
   if (!mermaidLoading) {
@@ -145,7 +457,10 @@ function loadMermaid() {
       const s = document.createElement('script');
       s.src = MERMAID_URL;
       s.onload = () => resolve(window.mermaid);
-      s.onerror = () => reject(new Error('mermaid 加载失败'));
+      s.onerror = () => {
+        mermaidLoading = null;
+        reject(new Error('mermaid 加载失败'));
+      };
       document.head.appendChild(s);
     });
   }
@@ -153,6 +468,7 @@ function loadMermaid() {
 }
 const isDark = () => window.matchMedia('(prefers-color-scheme: dark)').matches;
 let mermaidSeq = 0;
+
 function naturalSvgWidth(svg) {
   const vb = svg.getAttribute('viewBox');
   if (vb) {
@@ -164,60 +480,43 @@ function naturalSvgWidth(svg) {
     const n = parseFloat(rawW);
     if (Number.isFinite(n) && n > 0) return n;
   }
-  try {
-    const box = svg.getBBox();
-    if (box && box.width > 0) return box.width;
-  } catch (e) { /* 忽略不可测量场景 */ }
   return 0;
 }
 
-function fitMermaidBlock(block) {
-  const svg = block.querySelector('svg');
-  if (!svg) return;
-  const naturalW = block.__naturalWidth || naturalSvgWidth(svg);
-  block.__naturalWidth = naturalW;
-  const containerW = block.clientWidth || (document.getElementById('content') && document.getElementById('content').clientWidth) || window.innerWidth;
-  if (naturalW > containerW * 1.2) {
-    // 大图保持可读字号并开启横向滚动，不再被强行缩成蚂蚁大小
-    block.classList.add('mermaid-wide');
-    svg.style.width = `${Math.round(naturalW)}px`;
-    svg.style.maxWidth = 'none';
-    svg.style.height = 'auto';
-  } else {
-    block.classList.remove('mermaid-wide');
-    svg.style.width = '';
-    svg.style.maxWidth = '100%';
-    svg.style.height = 'auto';
-  }
-}
-
-async function renderMermaid(root) {
+async function renderMermaid(root, gen) {
   const blocks = root.querySelectorAll('.mermaid-block');
   if (!blocks.length) return 0;
   const mermaid = await loadMermaid();
-  mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: isDark() ? 'dark' : 'default' });
+  if (gen !== undefined && gen !== renderGeneration) return 0;
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: 'strict',
+    theme: isDark() ? 'dark' : 'default',
+  });
   for (const block of blocks) {
+    if (gen !== undefined && gen !== renderGeneration) return 0;
     const pending = block.querySelector('pre.mermaid-pending');
     const source = pending ? pending.textContent : (block.__source || '');
     block.__source = source;
     try {
       const { svg } = await mermaid.render('mmd-' + (mermaidSeq++), source);
+      if (gen !== undefined && gen !== renderGeneration) return 0;
       block.innerHTML = svg;
       block.classList.add('mermaid-done');
-      block.__naturalWidth = 0;
-      fitMermaidBlock(block);
+      const svgEl = block.querySelector('svg');
+      if (svgEl) {
+        const nat = naturalSvgWidth(svgEl);
+        svgEl.removeAttribute('height');
+        svgEl.style.width = '100%';
+        svgEl.style.height = 'auto';
+        svgEl.style.maxWidth = nat > 0 ? `min(100%, ${Math.ceil(nat)}px)` : '100%';
+      }
     } catch (e) {
       block.innerHTML = `<pre class="mermaid-error">${escapeHtml(String((e && e.message) || e))}</pre>`;
     }
   }
   return blocks.length;
 }
-
-window.addEventListener('resize', () => {
-  for (const block of document.querySelectorAll('.mermaid-block.mermaid-done')) {
-    fitMermaidBlock(block);
-  }
-});
 
 const darkSchemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
 if (darkSchemeQuery && typeof darkSchemeQuery.addEventListener === 'function') {
@@ -336,22 +635,36 @@ document.addEventListener('click', (event) => {
 
 // ---------- 对外接口 ----------
 
+let renderGeneration = 0;
+
 async function render(markdown, options) {
+  const gen = ++renderGeneration;
   const t0 = performance.now();
   const root = document.getElementById('content');
   root.innerHTML = toHtml(markdown);
   const htmlMs = performance.now() - t0;
   if (options && typeof options.line === 'number') scrollToLine(options.line);
-  const t1 = performance.now();
-  const diagrams = await renderMermaid(root);
+
+  const tMath = performance.now();
+  const formulas = await renderMath(root, gen);
+  if (gen !== renderGeneration) return null;
+  const mathMs = performance.now() - tMath;
+
+  const tMmd = performance.now();
+  const diagrams = await renderMermaid(root, gen);
+  if (gen !== renderGeneration) return null;
+  const mermaidMs = performance.now() - tMmd;
+
   const stats = {
     type: 'rendered',
     htmlMs: Math.round(htmlMs * 10) / 10,
-    mermaidMs: Math.round((performance.now() - t1) * 10) / 10,
+    mathMs: Math.round(mathMs * 10) / 10,
+    mermaidMs: Math.round(mermaidMs * 10) / 10,
+    formulas,
     diagrams,
     chars: markdown.length,
   };
-  if (diagrams && options && typeof options.line === 'number') scrollToLine(options.line);
+  if ((formulas || diagrams) && options && typeof options.line === 'number') scrollToLine(options.line);
   post(stats);
   return stats;
 }

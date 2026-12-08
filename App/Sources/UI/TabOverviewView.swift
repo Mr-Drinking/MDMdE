@@ -3,22 +3,14 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // Safari 式标签页总览（不含标签页分组，docs/safari-tabs.md）：
-//   · 严格固定卡片比例（竖屏 0.74 竖卡、横屏 1.38 横卡），横屏下切为紧凑单顶栏 + 3 列横卡，保证整行完整可见；
-//   · 卡片底图使用布局中性的固定比例底板 + overlay(alignment: .top)，杜绝任意方向截图撑坏网格；
-//   · 通过 onGeometryChange 实时回报卡片在 workspaceRoot 中的精确位置，驱动进入/退出总览的 Safari 缩放动画。
+//   · 通过原生 .fullScreenCover + .navigationTransition(.zoom) 呈现与关闭，无自绘过渡层；
+//   · 严格固定卡片比例（竖屏 0.74 竖卡、横屏 1.65 宽卡），横屏下切为紧凑单顶栏 + 3 列横卡；
+//   · 卡片仅展示纯内容区截图或轻量矢量预览，绝不出现顶栏/底栏套娃。
 
 import MarkdownCore
 import SwiftUI
 
 struct TabOverviewView: View {
-    let hiddenCardID: UUID?
-    let onSelectTab: (_ tabID: UUID, _ cardFrame: CGRect?) -> Void
-    let onDismiss: (_ selectedCardFrame: CGRect?) -> Void
-    let onNewTab: () -> Void
-    let onCloseAllTabs: () -> Void
-    let onReopenClosedTab: (_ closedID: UUID) -> Void
-    let onCardFrameChanged: (_ tabID: UUID, _ frame: CGRect) -> Void
-
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -26,7 +18,6 @@ struct TabOverviewView: View {
 
     @State private var showsSearch = false
     @State private var filter = ""
-    @State private var localCardFrames: [UUID: CGRect] = [:]
 
     private var isRegular: Bool { sizeClass == .regular }
 
@@ -49,8 +40,8 @@ struct TabOverviewView: View {
         } else {
             columnCount = containerSize.width >= 820 ? 3 : 2
         }
-        // Safari 固定比例：横屏约 1.38 横卡，竖屏约 0.74 竖卡
-        let aspect: CGFloat = isLandscape ? 1.38 : 0.74
+        // 对齐 iOS 27.2 Safari 比例：横屏 1.65 宽卡、竖屏 0.74 竖卡
+        let aspect: CGFloat = isLandscape ? 1.65 : 0.74
         let virtualWidth: CGFloat = isLandscape
             ? (isRegular ? 760 : 620)
             : (isRegular ? 520 : 390)
@@ -104,13 +95,9 @@ struct TabOverviewView: View {
                                         aspectRatio: metrics.aspectRatio,
                                         virtualWidth: metrics.virtualWidth,
                                         isLandscape: metrics.isLandscape,
-                                        isHiddenForHero: hiddenCardID == tab.id,
-                                        onFrameChanged: { rect in
-                                            localCardFrames[tab.id] = rect
-                                            onCardFrameChanged(tab.id, rect)
-                                        },
                                         onSelect: {
-                                            onSelectTab(tab.id, localCardFrames[tab.id])
+                                            model.selectTab(tab.id, animated: false)
+                                            model.showsOverview = false
                                         }
                                     )
                                     .id(tab.id)
@@ -132,6 +119,7 @@ struct TabOverviewView: View {
                         }
                     }
                     .scrollDismissesKeyboard(.interactively)
+                    .scrollEdgeEffectStyle(.soft, for: .top)
                     .onAppear {
                         scrollProxy.scrollTo(model.selectedID, anchor: .center)
                     }
@@ -145,9 +133,7 @@ struct TabOverviewView: View {
                 }
             }
             .background {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .overlay(colorScheme == .dark ? Color.black.opacity(0.24) : Color.white.opacity(0.18))
+                Color(.systemGroupedBackground)
                     .ignoresSafeArea()
             }
             .animation(.snappy(duration: 0.22), value: showsSearch)
@@ -165,7 +151,10 @@ struct TabOverviewView: View {
                         .monospacedDigit()
                     Spacer()
                     HStack(spacing: 2) {
-                        Button(action: onNewTab) {
+                        Button {
+                            model.newTab(animated: false)
+                            model.showsOverview = false
+                        } label: {
                             Image(systemName: "plus")
                                 .font(.system(size: 19, weight: .semibold))
                                 .frame(width: 42, height: 42)
@@ -215,7 +204,10 @@ struct TabOverviewView: View {
     private var compactBottomBar: some View {
         GlassEffectContainer(spacing: 12) {
             HStack {
-                Button(action: onNewTab) {
+                Button {
+                    model.newTab(animated: false)
+                    model.showsOverview = false
+                } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 20, weight: .semibold))
                         .frame(width: 48, height: 48)
@@ -245,14 +237,15 @@ struct TabOverviewView: View {
                 Menu("最近关闭的标签页", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90") {
                     ForEach(model.recentlyClosed.prefix(6)) { closed in
                         Button(model.title(of: closed), systemImage: model.kind(of: closed).symbol) {
-                            onReopenClosedTab(closed.id)
+                            model.reopenClosedTab(closed.id, animated: false)
+                            model.showsOverview = false
                         }
                     }
                 }
                 Divider()
             }
             Button("关闭所有标签页", systemImage: "trash", role: .destructive) {
-                onCloseAllTabs()
+                model.closeAllTabs()
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -268,7 +261,7 @@ struct TabOverviewView: View {
     private func doneButton(compact: Bool) -> some View {
         let size: CGFloat = compact ? 48 : 42
         return Button {
-            onDismiss(localCardFrames[model.selectedID])
+            model.showsOverview = false
         } label: {
             Image(systemName: "checkmark")
                 .font(.system(size: 18, weight: .bold))
@@ -310,7 +303,7 @@ struct TabOverviewLayoutMetrics: Equatable {
     let rowSpacing: CGFloat
 }
 
-/// 供卡片与 Safari 缩放动画共享的缩略图选取逻辑：避免将横屏截图强行放大裁切到竖屏窄卡中。
+/// 选取与目标卡片方向兼容的纯内容截图：避免把横屏截图强行放大裁切到竖屏窄卡中。
 func usableTabSnapshot(for tabID: UUID, snapshots: [UUID: UIImage], targetIsLandscape: Bool) -> UIImage? {
     guard let snapshot = snapshots[tabID],
           snapshot.size.width > 1,
@@ -328,8 +321,6 @@ private struct TabOverviewCard: View {
     let aspectRatio: CGFloat
     let virtualWidth: CGFloat
     let isLandscape: Bool
-    let isHiddenForHero: Bool
-    let onFrameChanged: (CGRect) -> Void
     let onSelect: () -> Void
 
     @Environment(AppModel.self) private var model
@@ -337,7 +328,7 @@ private struct TabOverviewCard: View {
 
     var body: some View {
         let isSelected = tab.id == model.selectedID
-        let cornerRadius: CGFloat = isLandscape ? 18 : 22
+        let cornerRadius: CGFloat = isLandscape ? 16 : 22
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let snapshot = usableTabSnapshot(
             for: tab.id,
@@ -366,15 +357,8 @@ private struct TabOverviewCard: View {
                             lineWidth: isSelected ? 2 : 0.5
                         )
                     }
-                    .shadow(color: .black.opacity(isSelected ? 0.22 : 0.12), radius: isSelected ? 14 : 8, y: isSelected ? 6 : 3)
+                    .shadow(color: .black.opacity(isSelected ? 0.18 : 0.10), radius: isSelected ? 12 : 7, y: isSelected ? 5 : 2)
                     .contentShape(shape)
-                    .onGeometryChange(for: CGRect.self) { proxy in
-                        proxy.frame(in: .named("workspaceRoot"))
-                    } action: { rect in
-                        if rect.width > 10 && rect.height > 10 {
-                            onFrameChanged(rect)
-                        }
-                    }
                     .onTapGesture(perform: onSelect)
 
                 Button {
@@ -392,7 +376,6 @@ private struct TabOverviewCard: View {
                 .padding(4)
                 .accessibilityLabel("关闭标签页")
             }
-            .opacity(isHiddenForHero ? 0 : 1)
 
             VStack(spacing: 2) {
                 HStack(spacing: 5) {
@@ -415,7 +398,6 @@ private struct TabOverviewCard: View {
                 }
             }
             .padding(.horizontal, 4)
-            .opacity(isHiddenForHero ? 0.15 : 1)
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .contextMenu {
@@ -449,7 +431,7 @@ struct TabThumbnailPreview: View {
                 .frame(width: virtualWidth, height: geometry.size.height / max(scale, 0.01), alignment: .topLeading)
                 .scaleEffect(scale, anchor: .topLeading)
         }
-        .background(Color(.systemBackground))
+        .background(tab.currentPage == .startPage ? Color(.systemGroupedBackground) : Color(.systemBackground))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -458,26 +440,40 @@ struct TabThumbnailPreview: View {
     private var thumbnailContent: some View {
         switch tab.currentPage {
         case .startPage:
-            VStack(alignment: .leading, spacing: 14) {
-                Text("斟酌").font(.largeTitle.bold())
-                Text("启动").font(.headline).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("斟酌").font(.largeTitle.bold())
+                    Text("字斟句酌，纯Markdown写作").font(.subheadline).foregroundStyle(.secondary)
+                }
+                Text("启动").font(.headline)
                 HStack(spacing: 10) {
                     Label("新建文件", systemImage: "square.and.pencil")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
                     Label("打开文件夹", systemImage: "folder.badge.plus")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
                 }
-                .font(.subheadline)
-                .padding(10)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .font(.subheadline.weight(.medium))
 
-                Text("最近").font(.headline).foregroundStyle(.secondary)
-                ForEach(model.recent.prefix(4), id: \.self) { path in
-                    Label(WorkspacePath.name(of: path), systemImage: "doc.text")
-                        .font(.body)
+                if !model.recent.isEmpty {
+                    Text("最近").font(.headline)
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(model.recent.prefix(4), id: \.self) { path in
+                            Label(WorkspacePath.name(of: path), systemImage: "doc.text")
+                                .font(.body)
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
                 }
             }
-            .padding(.leading, 22)
-            .padding(.trailing, 56)
-            .padding(.top, 24)
+            .padding(.horizontal, 22)
+            .padding(.top, 26)
             .frame(maxWidth: .infinity, alignment: .leading)
 
         case .document(let path):

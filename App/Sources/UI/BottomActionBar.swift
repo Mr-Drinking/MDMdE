@@ -9,6 +9,7 @@ import SwiftUI
 
 struct BottomActionBar: View {
     let isRegularWidth: Bool
+    let overviewZoomNS: Namespace.ID
 
     var body: some View {
         HStack(spacing: 0) {
@@ -20,7 +21,7 @@ struct BottomActionBar: View {
                 .frame(maxWidth: .infinity, minHeight: 46)
             PreviewToggleButton(isRegularWidth: isRegularWidth, iconSize: 19)
                 .frame(maxWidth: .infinity, minHeight: 46)
-            TabsOverviewButton(iconSize: 19)
+            TabsOverviewButton(iconSize: 19, overviewZoomNS: overviewZoomNS)
                 .frame(maxWidth: .infinity, minHeight: 46)
         }
         .padding(.horizontal, 6)
@@ -34,11 +35,14 @@ struct NavHistoryCapsule: View {
     var compactHeight: CGFloat = 44
 
     var body: some View {
+        let iconSize: CGFloat = compactHeight < 42 ? 18 : 20
+        let buttonWidth: CGFloat = compactHeight < 42 ? 38 : 44
+
         HStack(spacing: 2) {
-            BackNavButton(isRegularWidth: isRegularWidth, iconSize: 20)
-                .frame(width: 44, height: compactHeight)
-            ForwardNavButton(isRegularWidth: isRegularWidth, iconSize: 20)
-                .frame(width: 44, height: compactHeight)
+            BackNavButton(isRegularWidth: isRegularWidth, iconSize: iconSize)
+                .frame(width: buttonWidth, height: compactHeight)
+            ForwardNavButton(isRegularWidth: isRegularWidth, iconSize: iconSize)
+                .frame(width: buttonWidth, height: compactHeight)
         }
         .padding(.horizontal, 4)
         .frame(height: compactHeight)
@@ -48,18 +52,23 @@ struct NavHistoryCapsule: View {
 
 struct WideTrailingToolsCapsule: View {
     let isRegularWidth: Bool
+    let overviewZoomNS: Namespace.ID
+    var compactHeight: CGFloat = 44
 
     var body: some View {
+        let iconSize: CGFloat = compactHeight < 42 ? 18 : 20
+        let buttonWidth: CGFloat = compactHeight < 42 ? 38 : 44
+
         HStack(spacing: 2) {
-            MoreMenuButton(iconSize: 20)
-                .frame(width: 44, height: 44)
-            PreviewToggleButton(isRegularWidth: isRegularWidth, iconSize: 20)
-                .frame(width: 44, height: 44)
-            TabsOverviewButton(iconSize: 20)
-                .frame(width: 44, height: 44)
+            MoreMenuButton(iconSize: iconSize)
+                .frame(width: buttonWidth, height: compactHeight)
+            PreviewToggleButton(isRegularWidth: isRegularWidth, iconSize: iconSize)
+                .frame(width: buttonWidth, height: compactHeight)
+            TabsOverviewButton(iconSize: iconSize, overviewZoomNS: overviewZoomNS)
+                .frame(width: buttonWidth, height: compactHeight)
         }
         .padding(.horizontal, 4)
-        .frame(height: 44)
+        .frame(height: compactHeight)
         .glassEffect(.regular.interactive(), in: Capsule())
     }
 }
@@ -315,6 +324,7 @@ struct PreviewToggleButton: View {
 
 struct TabsOverviewButton: View {
     var iconSize: CGFloat = 20
+    let overviewZoomNS: Namespace.ID
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -348,6 +358,7 @@ struct TabsOverviewButton: View {
             model.openTabOverview()
         }
         .tint(.primary)
+        .matchedTransitionSource(id: "tabsOverviewSource", in: overviewZoomNS)
         .accessibilityLabel("切换标签页（当前\(model.tabs.count)个）")
     }
 }

@@ -81,16 +81,24 @@ struct CompactTopBar: View {
 
 struct WideTopBar: View {
     let isRegularWidth: Bool
+    let overviewZoomNS: Namespace.ID
     let onToggleSidebar: () -> Void
     @Environment(AppModel.self) private var model
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    private var barHeight: CGFloat {
+        verticalSizeClass == .compact ? 40 : 44
+    }
 
     var body: some View {
-        HStack(spacing: 10) {
+        let iconSize: CGFloat = verticalSizeClass == .compact ? 17 : 19
+
+        HStack(spacing: verticalSizeClass == .compact ? 8 : 10) {
             if !model.isAddressEditing {
                 Button(action: onToggleSidebar) {
                     Image(systemName: isRegularWidth ? "sidebar.left" : "folder")
-                        .font(.system(size: 19, weight: .medium))
-                        .frame(width: 44, height: 44)
+                        .font(.system(size: iconSize, weight: .medium))
+                        .frame(width: barHeight, height: barHeight)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -98,20 +106,20 @@ struct WideTopBar: View {
                 .accessibilityLabel(isRegularWidth ? "切换侧边栏" : "显示文件树")
                 .transition(.opacity)
 
-                NavHistoryCapsule(isRegularWidth: isRegularWidth, compactHeight: 44)
+                NavHistoryCapsule(isRegularWidth: isRegularWidth, compactHeight: barHeight)
                     .transition(.opacity)
 
                 if isRegularWidth { Spacer(minLength: 4) }
             }
 
-            AddressCapsule(isRegularWidth: isRegularWidth)
+            AddressCapsule(isRegularWidth: isRegularWidth, height: barHeight)
                 .frame(maxWidth: model.isAddressEditing ? .infinity : 500)
 
             if model.isAddressEditing {
                 Button { model.endAddressEditing() } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(width: 44, height: 44)
+                        .font(.system(size: verticalSizeClass == .compact ? 15 : 17, weight: .semibold))
+                        .frame(width: barHeight, height: barHeight)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -120,8 +128,12 @@ struct WideTopBar: View {
                 .transition(.opacity)
             } else {
                 if isRegularWidth { Spacer(minLength: 4) }
-                WideTrailingToolsCapsule(isRegularWidth: isRegularWidth)
-                    .transition(.opacity)
+                WideTrailingToolsCapsule(
+                    isRegularWidth: isRegularWidth,
+                    overviewZoomNS: overviewZoomNS,
+                    compactHeight: barHeight
+                )
+                .transition(.opacity)
             }
         }
         .padding(.horizontal, 14)
@@ -131,6 +143,7 @@ struct WideTopBar: View {
 
 private struct AddressCapsule: View {
     let isRegularWidth: Bool
+    var height: CGFloat = 44
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -180,7 +193,7 @@ private struct AddressCapsule: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 44)
+        .frame(height: height)
         .glassEffect(.regular.interactive(), in: Capsule())
     }
 
@@ -541,6 +554,7 @@ struct QuickOpenOverlay: View {
         .listStyle(.insetGrouped)
         .contentMargins(.top, topChromeInset, for: .scrollContent)
         .scrollDismissesKeyboard(.interactively)
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
     }
 

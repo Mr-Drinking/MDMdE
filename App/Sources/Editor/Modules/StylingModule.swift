@@ -247,6 +247,15 @@ final class StylingModule: EditorModule {
                 paragraph.addAttribute(.foregroundColor, value: markupColor, range: span.openMarkerRange)
                 paragraph.addAttribute(.foregroundColor, value: markupColor, range: span.closeMarkerRange)
 
+            case .mathSpan:
+                paragraph.addAttributes([
+                    .font: typography.codeFont,
+                    .foregroundColor: UIColor.secondaryLabel,
+                    .mdInlineCode: true,
+                ], range: span.wholeRange)
+                paragraph.addAttribute(.foregroundColor, value: markupColor, range: span.openMarkerRange)
+                paragraph.addAttribute(.foregroundColor, value: markupColor, range: span.closeMarkerRange)
+
             case .strong, .htmlStrong:
                 boldRanges.append(span.contentRange)
                 paragraph.addAttribute(.foregroundColor, value: markupColor, range: span.openMarkerRange)
@@ -283,8 +292,8 @@ final class StylingModule: EditorModule {
             }
         }
 
-        // 5. 应用字体特征（保留代码段等宽字体不被强调覆盖）
-        let codeRanges = parsed.spans.filter { $0.kind == .codeSpan }.map(\.wholeRange)
+        // 5. 应用字体特征（保留代码段与公式段等宽字体不被强调覆盖）
+        let codeRanges = parsed.spans.filter { $0.kind == .codeSpan || $0.kind == .mathSpan }.map(\.wholeRange)
 
         func applyFont(_ font: UIFont, to range: NSRange) {
             guard range.length > 0 else { return }

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
 // 用无头 Chromium 实测预览页：功能覆盖、HTML 过滤、内容安全策略、滚动同步精度、长文耗时。
 // 用法：node test/verify.mjs      （先执行 node build.mjs）
 // 需要 Playwright。结果打印到终端，截图存到 screenshots/。

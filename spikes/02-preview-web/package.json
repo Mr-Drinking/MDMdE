@@ -1,6 +1,7 @@
 {
   "name": "02-preview-web",
   "version": "1.0.0",
+  "private": true,
   "description": "",
   "main": "index.js",
   "directories": {
@@ -10,8 +11,8 @@
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "author": "Mr. Drinking",
+  "license": "GPL-3.0-only",
   "dependencies": {
     "dompurify": "^3.5.1",
     "github-markdown-css": "^5.9.0",

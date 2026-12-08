@@ -1,3 +1,8 @@
+/*!
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (c) 2026 Mr. Drinking.
+ * Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+ */
 // 预览页的全部逻辑：Markdown → HTML（带源码行号）→ 过滤 → MathJax 公式 / Mermaid 图表 → 滚动同步。
 // 原生端通过 window.MDPreview 调用；页面通过 webkit.messageHandlers.preview 回传消息。
 import MarkdownIt from 'markdown-it';

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
 // 语义化样式的参数。关键规则：开启行号时标题不放大字号（只加粗、着色），关闭行号时才按级别放大。
 
 public struct SemanticStyle: Equatable, Sendable {

@@ -1,6 +1,7 @@
 {
   "name": "03-language-service",
   "version": "1.0.0",
+  "private": true,
   "description": "",
   "main": "index.js",
   "directories": {
@@ -10,8 +11,8 @@
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "author": "Mr. Drinking",
+  "license": "GPL-3.0-only",
   "dependencies": {
     "markdown-it": "^15.0.3",
     "markdown-it-front-matter": "^0.2.4",

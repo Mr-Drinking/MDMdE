@@ -359,7 +359,78 @@ public enum FormatToggle {
         )
     }
 
-    // MARK: - 表格对齐并保留光标所在单元格（修复实验 01 已知坑）
+    // MARK: - 新建与对齐 Markdown 表格
+
+    /// 在指定选区位置插入指定行列数的 GFM 表格（rows 为含表头的总行数，至少 2 行；columns 为列数，至少 1 列）。
+    /// 自动补齐前后空行以保证 GFM 正确解析，并将光标放在第 1 个表头单元格内方便直接输入。
+    public static func insertTable(
+        rows: Int,
+        columns: Int,
+        in text: String,
+        selection: NSRange
+    ) -> FormatEdit {
+        let cols = min(max(1, columns), 12)
+        let totalRows = min(max(2, rows), 30)
+
+        let ns = text as NSString
+        let loc = min(max(0, selection.location), ns.length)
+        let len = min(max(0, selection.length), ns.length - loc)
+        let safeSel = NSRange(location: loc, length: len)
+
+        let prefix: String
+        if loc == 0 {
+            prefix = ""
+        } else {
+            let prevChar = ns.character(at: loc - 1)
+            if prevChar == 0x0A {
+                if loc >= 2 && ns.character(at: loc - 2) == 0x0A {
+                    prefix = ""
+                } else {
+                    prefix = "\n"
+                }
+            } else {
+                prefix = "\n\n"
+            }
+        }
+
+        let afterLoc = NSMaxRange(safeSel)
+        let suffix: String
+        if afterLoc >= ns.length {
+            suffix = "\n"
+        } else {
+            let nextChar = ns.character(at: afterLoc)
+            if nextChar == 0x0A {
+                if afterLoc + 1 < ns.length && ns.character(at: afterLoc + 1) == 0x0A {
+                    suffix = ""
+                } else {
+                    suffix = "\n"
+                }
+            } else {
+                suffix = "\n\n"
+            }
+        }
+
+        let emptyRow = "| " + Array(repeating: "   ", count: cols).joined(separator: " | ") + " |"
+        let separatorRow = "| " + Array(repeating: "---", count: cols).joined(separator: " | ") + " |"
+        var lines: [String] = [emptyRow, separatorRow]
+        for _ in 0..<(totalRows - 1) {
+            lines.append(emptyRow)
+        }
+        let body = lines.joined(separator: "\n")
+        let replacement = prefix + body + suffix
+        // 光标落到第 1 个表头单元格内部（`| ` 之后）
+        let caret = loc + (prefix as NSString).length + 2
+        return FormatEdit(
+            replaceRange: safeSel,
+            replacement: replacement,
+            newSelection: NSRange(location: caret, length: 0)
+        )
+    }
+
+    /// 判断当前光标是否位于合法的 GFM 表格内。
+    public static func isCursorInsideTable(in text: String, caretOffset: Int) -> Bool {
+        formatTablePreservingCaret(in: text, caretOffset: caretOffset) != nil
+    }
 
     /// 找到光标所在的 GFM 表格范围，按显示宽度对齐，并把光标放回原来的行与列单元格内。
     public static func formatTablePreservingCaret(

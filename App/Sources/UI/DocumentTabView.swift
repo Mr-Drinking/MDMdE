@@ -12,6 +12,8 @@ struct DocumentTabView: View {
     let path: String
     let chromeTopInset: CGFloat
     let chromeBottomInset: CGFloat
+    let scrollIndicatorTopInset: CGFloat
+    let scrollIndicatorBottomInset: CGFloat
     let topSafeArea: CGFloat
     let bottomSafeArea: CGFloat
     let onScrollChromeUpdate: (_ deltaY: CGFloat, _ isAtTop: Bool) -> Void
@@ -41,6 +43,8 @@ struct DocumentTabView: View {
                 surfaceBackground: surfaceBackground,
                 chromeTopInset: chromeTopInset,
                 chromeBottomInset: chromeBottomInset,
+                scrollIndicatorTopInset: scrollIndicatorTopInset,
+                scrollIndicatorBottomInset: scrollIndicatorBottomInset,
                 topSafeArea: topSafeArea,
                 bottomSafeArea: bottomSafeArea,
                 onScrollChromeUpdate: onScrollChromeUpdate
@@ -64,6 +68,8 @@ private struct DocumentSessionContentView: View {
     let surfaceBackground: Color
     let chromeTopInset: CGFloat
     let chromeBottomInset: CGFloat
+    let scrollIndicatorTopInset: CGFloat
+    let scrollIndicatorBottomInset: CGFloat
     let topSafeArea: CGFloat
     let bottomSafeArea: CGFloat
     let onScrollChromeUpdate: (_ deltaY: CGFloat, _ isAtTop: Bool) -> Void
@@ -155,7 +161,9 @@ private struct DocumentSessionContentView: View {
             editorController: session.editorController,
             preferences: model.editorPreferences,
             chromeTopInset: topSafeArea + chromeTopInset,
-            chromeBottomInset: bottomSafeArea + chromeBottomInset
+            chromeBottomInset: bottomSafeArea + chromeBottomInset,
+            scrollIndicatorTopInset: scrollIndicatorTopInset,
+            scrollIndicatorBottomInset: scrollIndicatorBottomInset
         )
         .ignoresSafeArea(.container, edges: [.top, .bottom])
         .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -171,6 +179,8 @@ private struct DocumentSessionContentView: View {
             bodyFontSize: model.editorPreferences.resolvedBodyPointSize,
             topContentInset: topSafeArea + chromeTopInset + 4,
             bottomContentInset: bottomSafeArea + chromeBottomInset,
+            scrollIndicatorTopInset: scrollIndicatorTopInset,
+            scrollIndicatorBottomInset: scrollIndicatorBottomInset,
             usesOLEDBlack: model.editorPreferences.usesOLEDBlack,
             theme: model.editorPreferences.theme,
             onOpenLink: { href in

@@ -49,6 +49,9 @@ final class EditorViewController: UIViewController,
     /// 顶部与底部悬浮玻璃栏的额外留白（文字可流畅滚动到两道玻璃下方）。
     private var chromeTopInset: CGFloat = 0
     private var chromeBottomInset: CGFloat = 0
+    /// 滚动条可移动区域的上下边距（上下控制栏收起后随之拉长）。
+    private var scrollIndicatorTopInset: CGFloat = 0
+    private var scrollIndicatorBottomInset: CGFloat = 0
 
     // 直接回调给 DocumentSession（不经通知中心）
     var onUserTextEdit: (() -> Void)?
@@ -88,7 +91,13 @@ final class EditorViewController: UIViewController,
         updateContainerBackground()
         stylingModule.updateBackgroundColor()
         lineNumberModule.updateGutterAppearance()
-        lastForegroundInterfaceStyle = traitCollection.userInterfaceStyle
+        let style = traitCollection.userInterfaceStyle
+        if style != lastForegroundInterfaceStyle {
+            lastForegroundInterfaceStyle = style
+            structureModule.restyleVisibleViewport()
+            textView.setNeedsDisplay()
+            lineNumberModule.refreshFromCurrentViewport()
+        }
     }
 
     override func viewDidLayoutSubviews() {
@@ -143,6 +152,7 @@ final class EditorViewController: UIViewController,
         formatBarModule = FormatBarModule(
             textView: textView,
             structure: structureModule,
+            preferences: preferences,
             onSavePastedImage: { [weak self] image in self?.onSavePastedImage?(image) },
             onDidProgrammaticEdit: { [weak self] in self?.handleTextDidChange() },
             onShowToast: { [weak self] msg in self?.onShowToast?(msg) }
@@ -305,7 +315,6 @@ final class EditorViewController: UIViewController,
         let wasAtTop = textView.contentOffset.y <= -oldTopInset + 4
         if abs(oldTopInset - chromeTopInset) > 0.5 {
             textView.contentInset.top = chromeTopInset
-            textView.verticalScrollIndicatorInsets.top = chromeTopInset
             if wasAtTop {
                 isProgrammaticScroll = true
                 textView.setContentOffset(CGPoint(x: 0, y: -chromeTopInset), animated: false)
@@ -313,7 +322,18 @@ final class EditorViewController: UIViewController,
                 lastObservedScrollY = -chromeTopInset
             }
         }
-        textView.verticalScrollIndicatorInsets.bottom = max(chromeBottomInset, keyboardOverlapHeight)
+        applyScrollIndicatorInsets()
+        lineNumberModule.scrollViewDidScroll()
+    }
+
+    private func applyScrollIndicatorInsets() {
+        let top = max(0, scrollIndicatorTopInset)
+        let bottom = max(scrollIndicatorBottomInset, keyboardOverlapHeight)
+        if abs(textView.verticalScrollIndicatorInsets.top - top) > 0.5
+            || abs(textView.verticalScrollIndicatorInsets.bottom - bottom) > 0.5
+        {
+            textView.verticalScrollIndicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+        }
     }
 
     private func updateGutterWidth() {
@@ -384,16 +404,75 @@ final class EditorViewController: UIViewController,
         isViewLoaded ? stylingModule.bodyPointSize : preferences.resolvedBodyPointSize
     }
 
-    /// 更新悬浮顶部/底部玻璃栏对应的滚动留白。
-    func updateChromeInsets(top: CGFloat, bottom: CGFloat) {
-        let topChanged = abs(chromeTopInset - top) > 0.5
-        let bottomChanged = abs(chromeBottomInset - bottom) > 0.5
-        guard topChanged || bottomChanged else { return }
+    /// 更新悬浮顶部/底部玻璃栏对应的滚动留白与滚动条可移动区域。
+    func updateChromeInsets(
+        top: CGFloat,
+        bottom: CGFloat,
+        indicatorTop: CGFloat? = nil,
+        indicatorBottom: CGFloat? = nil
+    ) {
+        let targetIndTop = indicatorTop ?? top
+        let targetIndBottom = indicatorBottom ?? bottom
+        let chromeChanged = abs(chromeTopInset - top) > 0.5 || abs(chromeBottomInset - bottom) > 0.5
+        let indicatorChanged = abs(scrollIndicatorTopInset - targetIndTop) > 0.5
+            || abs(scrollIndicatorBottomInset - targetIndBottom) > 0.5
+        guard chromeChanged || indicatorChanged else { return }
         chromeTopInset = top
         chromeBottomInset = bottom
+        scrollIndicatorTopInset = targetIndTop
+        scrollIndicatorBottomInset = targetIndBottom
         guard isViewLoaded else { return }
-        updateReadingInsets()
+        if chromeChanged {
+            updateReadingInsets()
+            lineNumberModule.refreshFromCurrentViewport()
+        } else {
+            applyScrollIndicatorInsets()
+        }
+    }
+
+    /// 退出或关闭 Markdown 文稿时将末尾换行归一化为单一尾换行，不打断当前滚动位置。
+    func applyTrailingNewlineNormalization(_ normalized: String) {
+        loadViewIfNeeded()
+        guard normalized != currentText else { return }
+        let savedOffset = textView.contentOffset
+        let savedSelection = textView.primarySelectedRange
+        isProgrammaticReload = true
+        structureModule.resetIndex(for: normalized)
+        textView.text = normalized
+        for module in modules {
+            module.documentDidReload()
+        }
+        isProgrammaticReload = false
+        let newLen = textView.textStorage.length
+        let clampedLoc = min(savedSelection.location, newLen)
+        let clampedLen = min(savedSelection.length, newLen - clampedLoc)
+        textView.primarySelectedRange = NSRange(location: clampedLoc, length: clampedLen)
+        isProgrammaticScroll = true
+        textView.setContentOffset(savedOffset, animated: false)
+        isProgrammaticScroll = false
+        lastObservedScrollY = textView.contentOffset.y
+        updateGutterWidth()
         lineNumberModule.refreshFromCurrentViewport()
+    }
+
+    /// 截取纯编辑区截图（临时隐藏顶缘虚化遮罩，避免卡片顶部出现模糊雾带）。
+    func capturePureContentSnapshot() -> UIImage? {
+        guard isViewLoaded,
+              view.window != nil,
+              !view.isHidden,
+              view.bounds.width > 40,
+              view.bounds.height > 40
+        else { return nil }
+        let wasHidden = textView.topEdgeEffect.isHidden
+        textView.topEdgeEffect.isHidden = true
+        defer { textView.topEdgeEffect.isHidden = wasHidden }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = min(max(view.traitCollection.displayScale, 1.0), 2.0)
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(bounds: view.bounds, format: format)
+        return renderer.image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: !wasHidden)
+        }
     }
 
     /// 当前视口顶部对应的 0 基源码行号（带小数插值，供预览双向同步滚动）。
@@ -435,12 +514,14 @@ final class EditorViewController: UIViewController,
         preferences = newPreferences
         guard isViewLoaded else { return }
         view.overrideUserInterfaceStyle = newPreferences.theme.uiStyle
+        lineNumberModule.gutterView.overrideUserInterfaceStyle = newPreferences.theme.uiStyle
         updateContainerBackground()
         for module in modules {
             module.preferencesDidChange(newPreferences)
         }
         updateGutterWidth()
         updateReadingInsets()
+        textView.setNeedsDisplay()
     }
 
     /// 首次加载文档内容并可选恢复上次光标与滚动位置。

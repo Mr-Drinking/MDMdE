@@ -234,6 +234,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
     let bodyFontSize: CGFloat
     let topContentInset: CGFloat
     let bottomContentInset: CGFloat
+    let scrollIndicatorTopInset: CGFloat
+    let scrollIndicatorBottomInset: CGFloat
     let usesOLEDBlack: Bool
     let theme: AppTheme
     let onOpenLink: (String) -> Void
@@ -260,11 +262,17 @@ struct GFMPreviewWebView: UIViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
-        let bg = EditorPreferences.editorBackgroundColor(usesOLEDBlack: usesOLEDBlack)
+        let bg = EditorPreferences.previewBackgroundColor(usesOLEDBlack: usesOLEDBlack)
         webView.backgroundColor = bg
         webView.scrollView.backgroundColor = bg
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.topEdgeEffect.style = .soft
+        webView.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(
+            top: max(0, scrollIndicatorTopInset),
+            left: 0,
+            bottom: max(0, scrollIndicatorBottomInset),
+            right: 0
+        )
         // 禁止整页双指/双击缩放，避免与边缘侧滑返回、Mermaid 局部横滚及行号同步冲突
         webView.scrollView.bouncesZoom = false
         webView.scrollView.minimumZoomScale = 1.0
@@ -289,9 +297,16 @@ struct GFMPreviewWebView: UIViewRepresentable {
             coord?.captureWebViewSnapshot()
         }
 
-        let bg = EditorPreferences.editorBackgroundColor(usesOLEDBlack: usesOLEDBlack)
+        let bg = EditorPreferences.previewBackgroundColor(usesOLEDBlack: usesOLEDBlack)
         webView.backgroundColor = bg
         webView.scrollView.backgroundColor = bg
+        let indTop = max(0, scrollIndicatorTopInset)
+        let indBottom = max(0, scrollIndicatorBottomInset)
+        if abs(webView.scrollView.verticalScrollIndicatorInsets.top - indTop) > 0.5
+            || abs(webView.scrollView.verticalScrollIndicatorInsets.bottom - indBottom) > 0.5
+        {
+            webView.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: indTop, left: 0, bottom: indBottom, right: 0)
+        }
         coord.updateIfNeeded(
             markdown: markdown,
             revision: revision,
@@ -347,12 +362,15 @@ struct GFMPreviewWebView: UIViewRepresentable {
                   webView.bounds.width > 40,
                   webView.bounds.height > 40
             else { return nil }
+            let wasHidden = webView.scrollView.topEdgeEffect.isHidden
+            webView.scrollView.topEdgeEffect.isHidden = true
+            defer { webView.scrollView.topEdgeEffect.isHidden = wasHidden }
             let format = UIGraphicsImageRendererFormat()
             format.scale = min(max(webView.traitCollection.displayScale, 1.0), 2.0)
             format.opaque = true
             let renderer = UIGraphicsImageRenderer(bounds: webView.bounds, format: format)
             return renderer.image { _ in
-                webView.drawHierarchy(in: webView.bounds, afterScreenUpdates: false)
+                webView.drawHierarchy(in: webView.bounds, afterScreenUpdates: !wasHidden)
             }
         }
 

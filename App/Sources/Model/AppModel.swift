@@ -13,6 +13,7 @@ import MarkdownCore
 import Observation
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 enum DocDisplay: String, Codable, Hashable, Sendable {
     case edit, preview, split
@@ -53,6 +54,23 @@ enum NavButtonBehavior: String, CaseIterable, Identifiable, Codable, Sendable {
             return "轻点</>切换左侧或右侧标签页，长按显示相邻标签页；处于最右侧标签页时>会自动变为“+”新建标签页。"
         }
     }
+}
+
+enum FileTreeOpenBehavior: String, CaseIterable, Identifiable, Codable, Sendable {
+    case newTab = "新建标签页"
+    case replaceCurrent = "替换当前标签页"
+
+    var id: Self { self }
+}
+
+struct FileClipboardItem: Equatable, Sendable {
+    enum Operation: Equatable, Sendable {
+        case copy
+        case cut
+    }
+
+    let operation: Operation
+    let path: String
 }
 
 enum QuickOpenMode: Equatable {
@@ -120,11 +138,6 @@ struct TextHit: Identifiable {
     var id: String { "\(path)#\(lineNumber)" }
 }
 
-enum FolderPickerMode: String, Equatable {
-    case move = "移动到"
-    case copy = "拷贝到"
-}
-
 struct RenameRequest: Identifiable, Equatable {
     let id = UUID()
     let path: String
@@ -151,11 +164,11 @@ struct PendingMissingLink: Identifiable, Equatable {
 
 enum AppVersion {
     static var marketing: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.2"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.3"
     }
 
     static var build: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "3"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "4"
     }
 
     static var displayString: String {
@@ -168,7 +181,6 @@ enum ActiveSheet: Identifiable, Equatable {
     case outline(String)
     case stats(String)
     case exportDoc(String)
-    case folderPicker(mode: FolderPickerMode, paths: [String])
     case quickLook(URL)
 
     var id: String {
@@ -177,7 +189,6 @@ enum ActiveSheet: Identifiable, Equatable {
         case .outline(let p): return "outline:\(p)"
         case .stats(let p): return "stats:\(p)"
         case .exportDoc(let p): return "export:\(p)"
-        case .folderPicker(let mode, let paths): return "picker:\(mode.rawValue):\(paths.joined(separator: ","))"
         case .quickLook(let url): return "ql:\(url.path)"
         }
     }
@@ -220,15 +231,20 @@ final class AppModel {
 
     var revealTarget: String?
     var lastOpenedFolder: String = ""
-    var isSelectingFiles = false
-    var selectedFilePaths: Set<String> = []
+    var fileClipboard: FileClipboardItem?
 
     // MARK: 偏好设置
 
     var editorPreferences: EditorPreferences {
         didSet {
             persistPreferences()
+            if oldValue.theme != editorPreferences.theme {
+                applyWindowInterfaceStyle()
+            }
             sessions.updatePreferences(editorPreferences)
+            if oldValue.theme != editorPreferences.theme || oldValue.usesOLEDBlack != editorPreferences.usesOLEDBlack {
+                tabSnapshots.removeAll()
+            }
         }
     }
 
@@ -238,6 +254,10 @@ final class AppModel {
 
     var navBehavior: NavButtonBehavior {
         didSet { UserDefaults.standard.set(navBehavior.rawValue, forKey: Self.navBehaviorKey) }
+    }
+
+    var fileTreeOpenBehavior: FileTreeOpenBehavior {
+        didSet { UserDefaults.standard.set(fileTreeOpenBehavior.rawValue, forKey: Self.fileTreeOpenBehaviorKey) }
     }
 
     var alwaysShowTabStripOnWide: Bool {
@@ -266,8 +286,10 @@ final class AppModel {
     var pendingMissingLocalLink: PendingMissingLink?
     var toastMessage: String?
 
-    /// 标签页总览纯内容页面截图缓存（仅截取编辑器或预览 WKWebView，绝不包含悬浮栏或总览本身）。
+    /// 标签页总览纯内容页面截图缓存（起始页、编辑器或预览 WKWebView，绝不包含悬浮栏或总览本身）。
     var tabSnapshots: [UUID: UIImage] = [:]
+    /// 起始页纯内容截图钩子（由 StartPageSnapshotHost 注册）。
+    @ObservationIgnored var startPageSnapshotProvider: (() -> UIImage?)?
 
     /// 导入外部文件夹后请求自动展开文件树（iPhone 弹 Sheet，iPad 展开侧边栏）。
     var revealImportedWorkspaceID = 0
@@ -285,6 +307,7 @@ final class AppModel {
     private static let favoritesKey = "mdmde_favorites_v1"
     private static let previewModeKey = "mdmde_previewMode_v1"
     private static let navBehaviorKey = "mdmde_navBehavior_v1"
+    private static let fileTreeOpenBehaviorKey = "mdmde_fileTreeOpenBehavior_v1"
     private static let alwaysShowStripKey = "mdmde_alwaysShowTabStrip_v1"
     private static let editorPrefsKey = "mdmde_editorPrefs_v1"
 
@@ -298,6 +321,8 @@ final class AppModel {
         collapsedSections = Set(defaults.stringArray(forKey: Self.collapsedSectionsKey) ?? [])
         previewMode = defaults.string(forKey: Self.previewModeKey).flatMap(PreviewMode.init(rawValue:)) ?? .auto
         navBehavior = defaults.string(forKey: Self.navBehaviorKey).flatMap(NavButtonBehavior.init(rawValue:)) ?? .parentPath
+        fileTreeOpenBehavior = defaults.string(forKey: Self.fileTreeOpenBehaviorKey)
+            .flatMap(FileTreeOpenBehavior.init(rawValue:)) ?? .newTab
         alwaysShowTabStripOnWide = defaults.object(forKey: Self.alwaysShowStripKey) as? Bool ?? false
 
         if let data = defaults.data(forKey: Self.editorPrefsKey),
@@ -322,9 +347,38 @@ final class AppModel {
                 recent = [welcome]
             }
         }
+
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleSceneDidEnterBackground()
+            }
+        }
     }
 
-    // MARK: 生命周期钩子（回前台重扫 + 进后台落盘）
+    // MARK: 生命周期钩子（回前台重扫 + 退后台归一化尾空行并落盘 + 窗口外观同步）
+
+    func applyWindowInterfaceStyle() {
+        let style = editorPreferences.theme.uiStyle
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                if window.overrideUserInterfaceStyle != style {
+                    window.overrideUserInterfaceStyle = style
+                }
+                var cursor = window.rootViewController
+                while let vc = cursor {
+                    if vc.overrideUserInterfaceStyle != style {
+                        vc.overrideUserInterfaceStyle = style
+                    }
+                    cursor = vc.presentedViewController
+                }
+            }
+        }
+    }
 
     func handleSceneDidBecomeActive() {
         let oldWorkspaces = Set(store.workspaces.map(\.name))
@@ -338,11 +392,24 @@ final class AppModel {
         }
     }
 
-    func handleSceneWillResignOrBackground() {
+    func handleSceneWillResignInactive() {
         saveTabs()
         Task {
-            await sessions.flushAllSaves()
+            await sessions.flushAllSaves(normalizeMarkdown: false)
         }
+    }
+
+    func handleSceneDidEnterBackground() {
+        saveTabs()
+        sessions.normalizeAllMarkdownTrailingNewlines()
+        Task {
+            await sessions.flushAllSaves(normalizeMarkdown: true)
+        }
+    }
+
+    private func normalizeCurrentDocumentOnExit() {
+        guard let doc = currentDocument, let session = sessions.existingSession(for: doc) else { return }
+        session.normalizeMarkdownTrailingNewlineIfNeeded()
     }
 
     /// 获取或创建并保活指定路径的 DocumentSession。
@@ -441,7 +508,7 @@ final class AppModel {
         }
     }
 
-    func revealInFileTree(_ path: String, isRegularWidth: Bool) {
+    func revealInFileTree(_ path: String, usesSidebar: Bool) {
         let ws = WorkspacePath.workspace(of: path)
         if let kind = store.workspace(named: ws)?.kind {
             setLocationSectionExpanded(kind, true)
@@ -453,7 +520,7 @@ final class AppModel {
         if next != expanded { expanded = next }
         revealTarget = path
 
-        if isRegularWidth {
+        if usesSidebar {
             revealSidebarRequestID += 1
         } else {
             showsFileTreeSheet = true
@@ -537,7 +604,7 @@ final class AppModel {
     }
 
     @discardableResult
-    func submitAddress(_ raw: String, isRegularWidth: Bool) -> Bool {
+    func submitAddress(_ raw: String, usesSidebar: Bool) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             endAddressEditing()
@@ -551,7 +618,7 @@ final class AppModel {
                 return true
             case .folder(let folder):
                 endAddressEditing()
-                revealInFileTree(folder, isRegularWidth: isRegularWidth)
+                revealInFileTree(folder, usesSidebar: usesSidebar)
                 return true
             case .notFound:
                 break
@@ -573,6 +640,7 @@ final class AppModel {
     }
 
     func beginAddressEditing(mode: QuickOpenMode? = nil) {
+        showsFileTreeSheet = false
         if let mode { quickOpenMode = mode }
         let editable = currentEditableAddress
         addressOriginal = editable
@@ -614,7 +682,7 @@ final class AppModel {
         }
     }
 
-    func tapBack(isRegularWidth: Bool) {
+    func tapBack(usesSidebar: Bool) {
         dismissKeyboard()
         switch navBehavior {
         case .parentPath:
@@ -623,11 +691,12 @@ final class AppModel {
             if tabs.indices.contains(currentIndex) {
                 tabs[currentIndex].pathForwardStack.append(doc)
             }
-            revealInFileTree(parent.isEmpty ? doc : parent, isRegularWidth: isRegularWidth)
+            revealInFileTree(parent.isEmpty ? doc : parent, usesSidebar: usesSidebar)
         case .previousFile:
             guard tabs.indices.contains(currentIndex) else { return }
             var h = tabs[currentIndex].history
             if h.goBack() {
+                normalizeCurrentDocumentOnExit()
                 captureCurrentTabSnapshot()
                 withAnimation(.snappy(duration: 0.22)) {
                     tabs[currentIndex].history = h
@@ -639,7 +708,7 @@ final class AppModel {
         }
     }
 
-    func tapForward(isRegularWidth: Bool) {
+    func tapForward(usesSidebar: Bool) {
         dismissKeyboard()
         switch navBehavior {
         case .parentPath:
@@ -649,12 +718,13 @@ final class AppModel {
             if store.isFile(nextPath) {
                 openFile(nextPath)
             } else if store.isFolder(nextPath) {
-                revealInFileTree(nextPath, isRegularWidth: isRegularWidth)
+                revealInFileTree(nextPath, usesSidebar: usesSidebar)
             }
         case .previousFile:
             guard tabs.indices.contains(currentIndex) else { return }
             var h = tabs[currentIndex].history
             if h.goForward() {
+                normalizeCurrentDocumentOnExit()
                 captureCurrentTabSnapshot()
                 withAnimation(.snappy(duration: 0.22)) {
                     tabs[currentIndex].history = h
@@ -685,6 +755,7 @@ final class AppModel {
     func jumpToHistory(index: Int) {
         guard tabs.indices.contains(currentIndex) else { return }
         dismissKeyboard()
+        normalizeCurrentDocumentOnExit()
         var h = tabs[currentIndex].history
         if h.jump(to: index) {
             withAnimation(.snappy(duration: 0.2)) { tabs[currentIndex].history = h }
@@ -713,6 +784,7 @@ final class AppModel {
     func goBackAlongTrail() {
         dismissKeyboard()
         if isAddressEditing { endAddressEditing(); return }
+        normalizeCurrentDocumentOnExit()
         if tabs.indices.contains(currentIndex) {
             var h = tabs[currentIndex].history
             if h.goBack() {
@@ -734,26 +806,33 @@ final class AppModel {
     func goForwardAlongTrail() {
         guard tabs.indices.contains(currentIndex) else { return }
         dismissKeyboard()
+        normalizeCurrentDocumentOnExit()
         var h = tabs[currentIndex].history
         if h.goForward() { tabs[currentIndex].history = h }
     }
 
-    /// 仅抓取当前文稿的纯内容视图截图（编辑器或预览 WKWebView），供标签页总览展示。
+    /// 抓取当前页面的纯内容视图截图（起始页、编辑器或预览 WKWebView），供标签页总览展示。
     @discardableResult
     func captureCurrentTabSnapshot() -> UIImage? {
         guard !showsOverview else { return tabSnapshots[selectedID] }
-        guard let doc = currentDocument,
-              let session = sessions.existingSession(for: doc),
-              session.isLoaded
-        else {
-            tabSnapshots.removeValue(forKey: selectedID)
-            return nil
+        switch currentPage {
+        case .startPage:
+            if let image = startPageSnapshotProvider?() {
+                tabSnapshots[selectedID] = image
+                return image
+            }
+            return tabSnapshots[selectedID]
+        case .document(let doc):
+            guard let session = sessions.existingSession(for: doc), session.isLoaded else {
+                tabSnapshots.removeValue(forKey: selectedID)
+                return nil
+            }
+            if let image = session.captureContentSnapshot(display: currentDisplay) {
+                tabSnapshots[selectedID] = image
+                return image
+            }
+            return tabSnapshots[selectedID]
         }
-        if let image = session.captureContentSnapshot(display: currentDisplay) {
-            tabSnapshots[selectedID] = image
-            return image
-        }
-        return tabSnapshots[selectedID]
     }
 
     func openTabOverview() {
@@ -768,6 +847,7 @@ final class AppModel {
         guard id != selectedID,
               tabs.contains(where: { $0.id == id })
         else { return }
+        normalizeCurrentDocumentOnExit()
         captureCurrentTabSnapshot()
         dismissKeyboard()
         endAddressEditing()
@@ -782,6 +862,7 @@ final class AppModel {
     }
 
     func newTab(page: TabPage = .startPage, display: DocDisplay = .edit, openerID: UUID? = nil, animated: Bool = true) {
+        normalizeCurrentDocumentOnExit()
         captureCurrentTabSnapshot()
         dismissKeyboard()
         endAddressEditing()
@@ -909,6 +990,17 @@ final class AppModel {
 
     // MARK: 打开文稿 / 链接 / 预览
 
+    /// 按设置决定在文件栏点击文件时的默认打开方式（默认新建标签页；若当前为空白起始页则直接复用当前标签页）。
+    func openFileFromFileTree(_ path: String) {
+        switch fileTreeOpenBehavior {
+        case .newTab:
+            let canReuseEmptyStartPage = (currentPage == .startPage && !currentTab.canGoBackInHistory)
+            openFile(path, display: .edit, inNewTab: !canReuseEmptyStartPage)
+        case .replaceCurrent:
+            openFile(path, display: .edit, inNewTab: false)
+        }
+    }
+
     func openFile(_ path: String, display: DocDisplay = .edit, inNewTab: Bool = false, forcePlainText: Bool = false) {
         guard store.isFile(path), let url = store.url(for: path) else { return }
         if !forcePlainText && !store.isEditableTextFile(path) {
@@ -918,6 +1010,9 @@ final class AppModel {
             return
         }
 
+        if currentDocument != path {
+            normalizeCurrentDocumentOnExit()
+        }
         showsFileTreeSheet = false
         overlayAutoDismissID += 1
         lastOpenedFolder = WorkspacePath.parent(of: path)
@@ -1114,13 +1209,44 @@ final class AppModel {
         }
     }
 
+    func requestImportSingleFile(into folder: String? = nil) {
+        dismissKeyboard()
+        let target = (folder?.isEmpty == false) ? folder! : targetFolderForNewItem
+        let presenter = FolderPickerPresenter()
+        folderPickerPresenter = presenter
+        presenter.presentSingleFileImport(
+            onPick: { [weak self] url in
+                guard let self else { return }
+                self.folderPickerPresenter = nil
+                self.importSingleFile(from: url, into: target)
+            },
+            onCancel: { [weak self] in
+                self?.folderPickerPresenter = nil
+            }
+        )
+    }
+
+    private func importSingleFile(from sourceURL: URL, into folder: String) {
+        do {
+            let importedPath = try store.importFile(from: sourceURL, intoFolder: folder)
+            setExpanded(folder, true)
+            revealTarget = importedPath
+            if store.isEditableTextFile(importedPath) {
+                openFileFromFileTree(importedPath)
+            } else {
+                showToast("已导入“\(WorkspacePath.name(of: importedPath))”")
+            }
+        } catch {
+            showToast("导入文件失败：\(error.localizedDescription)")
+        }
+    }
+
     func createDocument(in folder: String? = nil, named customName: String? = nil) {
         let target = (folder?.isEmpty == false) ? folder! : targetFolderForNewItem
         do {
             let created = try store.createDocument(in: target, named: customName)
             setExpanded(target, true)
-            openFile(created)
-            showToast("已新建“\(WorkspacePath.name(of: created))”")
+            openFileFromFileTree(created)
         } catch {
             showToast("新建文稿失败：\(error.localizedDescription)")
         }
@@ -1130,7 +1256,6 @@ final class AppModel {
         do {
             let created = try store.createDocumentAtFullLogicalPath(fullPath)
             openFile(created)
-            showToast("已新建“\(WorkspacePath.name(of: created))”")
         } catch {
             showToast("新建文稿失败：\(error.localizedDescription)")
         }
@@ -1143,9 +1268,144 @@ final class AppModel {
             setExpanded(target, true)
             setExpanded(created, true)
             revealTarget = created
-            showToast("已新建文件夹“\(WorkspacePath.name(of: created))”")
         } catch {
             showToast("新建文件夹失败：\(error.localizedDescription)")
+        }
+    }
+
+    // MARK: 文件树长按菜单操作（拷贝/剪切/粘贴、共享、在「文件」中显示、时间线/Git）
+
+    /// 文件树拷贝：记录内部文件剪贴板供「在此处粘贴」使用；若是文稿，同时按当前编辑模式（写作=富文本 / 行号=源码）写入系统剪贴板。
+    func copyFileTreeItem(_ path: String) {
+        let isFolder = store.isFolder(path)
+        let name = WorkspacePath.name(of: path)
+        if store.workspace(named: path)?.origin != .appDocumentsLooseFiles {
+            fileClipboard = FileClipboardItem(operation: .copy, path: path)
+        }
+        if !isFolder {
+            if store.isEditableTextFile(path) {
+                let text = sessions.existingSession(for: path)?.currentText
+                    ?? store.readTextFromDisk(at: path)
+                    ?? ""
+                if editorPreferences.showsLineNumbers {
+                    UIPasteboard.general.setItems([
+                        [UTType.utf8PlainText.identifier: text],
+                    ], options: [:])
+                    showToast("已拷贝“\(name)”（Markdown源码）")
+                } else {
+                    let html = RichTextHTMLRenderer.renderDocument(text)
+                    var item: [String: Any] = [
+                        UTType.utf8PlainText.identifier: text,
+                    ]
+                    if let htmlData = html.data(using: .utf8) {
+                        item[UTType.html.identifier] = htmlData
+                    }
+                    UIPasteboard.general.setItems([item], options: [:])
+                    showToast("已拷贝“\(name)”（富文本）")
+                }
+            } else if let url = store.url(for: path) {
+                UIPasteboard.general.url = url
+                showToast("已拷贝“\(name)”")
+            }
+        } else {
+            showToast("已拷贝文件夹“\(name)”")
+        }
+    }
+
+    func cutFileTreeItem(_ path: String) {
+        guard !store.isRootWorkspace(path) else {
+            showToast("根文件夹不支持剪切")
+            return
+        }
+        fileClipboard = FileClipboardItem(operation: .cut, path: path)
+        showToast("已剪切“\(WorkspacePath.name(of: path))”")
+    }
+
+    func canPasteFileTreeItem(intoFolder destFolder: String) -> Bool {
+        guard let item = fileClipboard,
+              store.isFolder(destFolder),
+              (store.isFile(item.path) || store.isFolder(item.path))
+        else { return false }
+        if item.operation == .cut && store.isRootWorkspace(item.path) {
+            return false
+        }
+        if store.workspace(named: item.path)?.origin == .appDocumentsLooseFiles {
+            return false
+        }
+        if let ws = store.workspace(named: destFolder), ws.origin == .appDocumentsLooseFiles, store.isFolder(item.path) {
+            return false
+        }
+        if store.isFolder(item.path) {
+            if destFolder == item.path || destFolder.hasPrefix(item.path + "/") {
+                return false
+            }
+        }
+        if item.operation == .cut && WorkspacePath.parent(of: item.path) == destFolder {
+            return false
+        }
+        return true
+    }
+
+    func pasteFileTreeItem(intoFolder destFolder: String) {
+        guard let item = fileClipboard, canPasteFileTreeItem(intoFolder: destFolder) else { return }
+        switch item.operation {
+        case .copy:
+            copy(paths: [item.path], toFolder: destFolder)
+        case .cut:
+            move(paths: [item.path], toFolder: destFolder)
+            fileClipboard = nil
+        }
+    }
+
+    func shareFileTreeItem(_ path: String) {
+        guard let url = store.url(for: path) else {
+            showToast("找不到可共享的项目")
+            return
+        }
+        FolderPickerPresenter.presentShareSheet(for: [url])
+    }
+
+    /// 跳转到系统「文件」App 并定位到该文件夹或文件所在目录（不调用已弃用的 canOpenURL）。
+    func revealInFilesApp(_ path: String) {
+        guard let url = store.url(for: path) else {
+            showToast("找不到磁盘位置")
+            return
+        }
+        let targetDir = store.isFolder(path) ? url : url.deletingLastPathComponent()
+        guard var components = URLComponents(url: targetDir, resolvingAgainstBaseURL: false) else {
+            showToast("无法构造「文件」路径")
+            return
+        }
+        components.scheme = "shareddocuments"
+        guard let filesURL = components.url else {
+            showToast("无法打开「文件」App")
+            return
+        }
+        UIApplication.shared.open(filesURL) { [weak self] ok in
+            if !ok {
+                MainActor.assumeIsolated {
+                    self?.showToast("无法在「文件」中打开该位置")
+                }
+            }
+        }
+    }
+
+    /// Git / 时间线入口（阶段 2 接入 libgit2 工作台与单文件/文件夹时间线）。
+    func openGitOrTimeline(for path: String, isRoot: Bool) {
+        let wsName = WorkspacePath.workspace(of: path)
+        let isGitRepo = store.workspace(named: wsName)?.kind == .git
+        if isRoot {
+            if isGitRepo {
+                showToast("Git 工作台将于阶段 2 接入（libgit2）")
+            } else {
+                showToast("“\(wsName)”尚未初始化 Git 仓库")
+            }
+        } else {
+            if isGitRepo {
+                showToast("时间线视图将于阶段 2 随 Git 工作台一起接入")
+            } else {
+                showToast("当前工作区不是 Git 仓库，暂无时间线")
+            }
         }
     }
 
@@ -1196,7 +1456,9 @@ final class AppModel {
             for p in paths { sessions.discardAndRemove(prefix: p) }
             try store.delete(paths: paths)
             for p in paths { cleanupDeletedPrefix(p) }
-            selectedFilePaths.subtract(paths)
+            if let clip = fileClipboard, paths.contains(where: { clip.path == $0 || clip.path.hasPrefix($0 + "/") }) {
+                fileClipboard = nil
+            }
             showToast("已删除\(paths.count)项")
         } catch {
             showToast("删除失败：\(error.localizedDescription)")

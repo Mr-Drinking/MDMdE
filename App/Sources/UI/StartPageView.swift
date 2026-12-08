@@ -2,12 +2,75 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 「斟酌」起始页（欢迎页，docs/safari-tabs.md）。
+// 「斟酌」起始页（欢迎页，docs/safari-tabs.md）：
+//   · 通过 StartPageSnapshotHost 托管纯内容视图，使标签页总览展示起始页真实实时截图（无顶栏/底栏套娃）；
+//   · 底部不放版本号页脚（版本信息统一收在「设置 -> 关于斟酌」中）。
 
 import MarkdownCore
 import SwiftUI
+import UIKit
+
+/// 托管 StartPageView 的轻量容器，专门注册纯内容截图钩子，供标签页总览展示真实起始页截图。
+struct StartPageSnapshotHost: UIViewControllerRepresentable {
+    let usesSidebar: Bool
+    let isRegularWidth: Bool
+    let chromeTopInset: CGFloat
+    let chromeBottomInset: CGFloat
+    let topSafeArea: CGFloat
+    let bottomSafeArea: CGFloat
+    @Environment(AppModel.self) private var model
+
+    private func makeRootView() -> AnyView {
+        AnyView(
+            StartPageView(
+                usesSidebar: usesSidebar,
+                isRegularWidth: isRegularWidth,
+                chromeTopInset: chromeTopInset,
+                chromeBottomInset: chromeBottomInset,
+                topSafeArea: topSafeArea,
+                bottomSafeArea: bottomSafeArea
+            )
+            .environment(model)
+            .preferredColorScheme(model.editorPreferences.theme.colorScheme)
+        )
+    }
+
+    func makeUIViewController(context: Context) -> UIHostingController<AnyView> {
+        let controller = UIHostingController(rootView: makeRootView())
+        controller.safeAreaRegions = []
+        controller.overrideUserInterfaceStyle = model.editorPreferences.theme.uiStyle
+        controller.view.backgroundColor = .systemGroupedBackground
+        registerProvider(for: controller)
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIHostingController<AnyView>, context: Context) {
+        controller.overrideUserInterfaceStyle = model.editorPreferences.theme.uiStyle
+        controller.rootView = makeRootView()
+        registerProvider(for: controller)
+    }
+
+    private func registerProvider(for controller: UIHostingController<AnyView>) {
+        model.startPageSnapshotProvider = { [weak controller] in
+            guard let view = controller?.view,
+                  view.window != nil,
+                  !view.isHidden,
+                  view.bounds.width > 40,
+                  view.bounds.height > 40
+            else { return nil }
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = min(max(view.traitCollection.displayScale, 1.0), 2.0)
+            format.opaque = true
+            let renderer = UIGraphicsImageRenderer(bounds: view.bounds, format: format)
+            return renderer.image { _ in
+                view.drawHierarchy(in: view.bounds, afterScreenUpdates: false)
+            }
+        }
+    }
+}
 
 struct StartPageView: View {
+    let usesSidebar: Bool
     let isRegularWidth: Bool
     var chromeTopInset: CGFloat = 56
     var chromeBottomInset: CGFloat = 72
@@ -67,7 +130,7 @@ struct StartPageView: View {
                                         iconColor: model.store.isFolder(path) ? .accentColor : .secondary
                                     ) {
                                         if model.store.isFolder(path) {
-                                            model.revealInFileTree(path, isRegularWidth: isRegularWidth)
+                                            model.revealInFileTree(path, usesSidebar: usesSidebar)
                                         } else {
                                             model.openFile(path)
                                         }
@@ -119,8 +182,8 @@ struct StartPageView: View {
                                         Button("在新标签页中打开", systemImage: "plus.square.on.square") {
                                             model.openFile(path, inNewTab: true)
                                         }
-                                        Button("在文件树中显示", systemImage: isRegularWidth ? "sidebar.left" : "folder") {
-                                            model.revealInFileTree(path, isRegularWidth: isRegularWidth)
+                                        Button("在文件树中显示", systemImage: usesSidebar ? "sidebar.left" : "folder") {
+                                            model.revealInFileTree(path, usesSidebar: usesSidebar)
                                         }
                                         Button(
                                             model.isFavorite(path) ? "取消收藏" : "加入收藏",
@@ -185,12 +248,6 @@ struct StartPageView: View {
                         }
                     }
                 }
-
-                Text("斟酌 \(AppVersion.displayString)")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.top, 4)
             }
             .frame(maxWidth: 720, alignment: .leading)
             .padding(.horizontal, isRegularWidth ? 28 : 16)
@@ -199,7 +256,7 @@ struct StartPageView: View {
             .frame(maxWidth: .infinity)
         }
         .ignoresSafeArea(.container, edges: [.top, .bottom])
-        .scrollEdgeEffectStyle(.soft, for: .top)
+        .scrollEdgeEffectHidden(true, for: .top)
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
     }
 

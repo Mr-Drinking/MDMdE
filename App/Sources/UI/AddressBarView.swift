@@ -40,26 +40,12 @@ struct MinimizedAddressPill: View {
 }
 
 struct CompactTopBar: View {
-    let isRegularWidth: Bool
-    let onOpenFileTree: () -> Void
+    let usesSidebar: Bool
     @Environment(AppModel.self) private var model
 
     var body: some View {
         HStack(spacing: 10) {
-            if !model.isAddressEditing {
-                Button(action: onOpenFileTree) {
-                    Image(systemName: isRegularWidth ? "sidebar.left" : "folder")
-                        .font(.system(size: 19, weight: .medium))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: Circle())
-                .accessibilityLabel(isRegularWidth ? "切换侧边栏" : "显示文件树")
-                .transition(.opacity)
-            }
-
-            AddressCapsule(isRegularWidth: isRegularWidth)
+            AddressCapsule(usesSidebar: usesSidebar)
 
             if model.isAddressEditing {
                 Button { model.endAddressEditing() } label: {
@@ -80,6 +66,7 @@ struct CompactTopBar: View {
 }
 
 struct WideTopBar: View {
+    let usesSidebar: Bool
     let isRegularWidth: Bool
     let overviewZoomNS: Namespace.ID
     let onToggleSidebar: () -> Void
@@ -96,23 +83,23 @@ struct WideTopBar: View {
         HStack(spacing: verticalSizeClass == .compact ? 8 : 10) {
             if !model.isAddressEditing {
                 Button(action: onToggleSidebar) {
-                    Image(systemName: isRegularWidth ? "sidebar.left" : "folder")
+                    Image(systemName: usesSidebar ? "sidebar.left" : "folder")
                         .font(.system(size: iconSize, weight: .medium))
                         .frame(width: barHeight, height: barHeight)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: Circle())
-                .accessibilityLabel(isRegularWidth ? "切换侧边栏" : "显示文件树")
+                .accessibilityLabel(usesSidebar ? "切换侧边栏" : "显示文件树")
                 .transition(.opacity)
 
-                NavHistoryCapsule(isRegularWidth: isRegularWidth, compactHeight: barHeight)
+                NavHistoryCapsule(usesSidebar: usesSidebar, compactHeight: barHeight)
                     .transition(.opacity)
 
                 if isRegularWidth { Spacer(minLength: 4) }
             }
 
-            AddressCapsule(isRegularWidth: isRegularWidth, height: barHeight)
+            AddressCapsule(usesSidebar: usesSidebar, height: barHeight)
                 .frame(maxWidth: model.isAddressEditing ? .infinity : 500)
 
             if model.isAddressEditing {
@@ -142,7 +129,7 @@ struct WideTopBar: View {
 }
 
 private struct AddressCapsule: View {
-    let isRegularWidth: Bool
+    let usesSidebar: Bool
     var height: CGFloat = 44
     @Environment(AppModel.self) private var model
 
@@ -160,7 +147,7 @@ private struct AddressCapsule: View {
                         text: $model.addressQuery,
                         placeholder: model.quickOpenMode == .text ? "全局搜索正文…" : "搜索文件或输入路径",
                         onSubmit: {
-                            _ = model.submitAddress(model.addressQuery, isRegularWidth: isRegularWidth)
+                            _ = model.submitAddress(model.addressQuery, usesSidebar: usesSidebar)
                         }
                     )
                     .frame(maxWidth: .infinity, minHeight: 38)
@@ -349,7 +336,7 @@ private struct AutoSelectTextField: UIViewRepresentable {
 // MARK: - 快速打开、路径直达与全局搜索替换浮层
 
 struct QuickOpenOverlay: View {
-    let isRegularWidth: Bool
+    let usesSidebar: Bool
     var topChromeInset: CGFloat = 56
     @Environment(AppModel.self) private var model
 
@@ -414,7 +401,7 @@ struct QuickOpenOverlay: View {
                 Section("路径直达") {
                     Button {
                         model.endAddressEditing()
-                        model.revealInFileTree(folder, isRegularWidth: isRegularWidth)
+                        model.revealInFileTree(folder, usesSidebar: usesSidebar)
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "folder.fill").foregroundStyle(.tint)

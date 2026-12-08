@@ -4,9 +4,10 @@
 
 // 响应式纯 SwiftUI 主外壳（ADR-006 / docs/safari-tabs.md）：
 //   · 严格按 horizontalSizeClass / verticalSizeClass 与容器实际几何尺寸布局，不读取 userInterfaceIdiom 或 UIScreen.main；
-//   · 全屏穿透滚动：正文、预览和起始页从屏幕顶边滚到底边，顶部地址栏使用原生 .safeAreaBar(edge: .top) 附带系统柔和边缘虚化；
-//   · Safari 式自动收起：向下轻滚即收成极简文件名小胶囊、底栏平滑下潜；向上滚动、回到顶部、点小胶囊或呼出键盘立刻恢复；
-//   · 标签页总览使用系统原生 .fullScreenCover + .navigationTransition(.zoom) 与纯内容截图，零自绘过渡层。
+//   · 横屏所有手机（含 compact × compact 小屏手机）均走原生 NavigationSplitView 浮层侧边栏，详情列还原真实 horizontalSizeClass 避免小屏强行并排预览；
+//   · 窄屏竖屏顶栏由搜索栏占满，底栏支持类「地图」「查找」向上拖动调出原生液态玻璃文件浮层（并忽略键盘安全区杜绝收起键盘跳动）；
+//   · 全屏穿透滚动：上下控制栏收起时同步拉长编辑区与预览区滚动条可移动区域；
+//   · 标签页总览使用系统原生 .fullScreenCover + .navigationTransition(.zoom) 与纯内容截图（含起始页截图），零自绘过渡层。
 
 import MarkdownCore
 import SwiftUI
@@ -18,19 +19,12 @@ struct WorkspaceShell: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @Namespace private var overviewZoomNS
-    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+    @State private var columnVisibility: NavigationSplitViewVisibility = .detailOnly
+    @State private var fileTreeDetent: PresentationDetent = .medium
     @State private var createNameText = ""
 
-    private var usesSplitSidebar: Bool {
+    private var isRealRegularWidth: Bool {
         horizontalSizeClass == .regular
-    }
-
-    private var isWideChrome: Bool {
-        usesSplitSidebar || verticalSizeClass == .compact
-    }
-
-    private func prefersSideBySideSidebar(isLandscape: Bool) -> Bool {
-        horizontalSizeClass == .regular && verticalSizeClass == .regular && isLandscape
     }
 
     var body: some View {
@@ -38,19 +32,25 @@ struct WorkspaceShell: View {
 
         GeometryReader { geometry in
             let isLandscape = geometry.size.width > geometry.size.height
-            let sideBySide = prefersSideBySideSidebar(isLandscape: isLandscape)
+            let usesSplitSidebar = isRealRegularWidth || (verticalSizeClass == .compact && geometry.size.width >= 560)
+            let isCompactLandscapeSidebar = !isRealRegularWidth && usesSplitSidebar
+            let sideBySide = isRealRegularWidth && verticalSizeClass == .regular && isLandscape
+            let isWideChrome = usesSplitSidebar || verticalSizeClass == .compact
 
             ZStack {
                 if usesSplitSidebar {
-                    regularSplitShell(sideBySide: sideBySide)
+                    regularSplitShell(
+                        sideBySide: sideBySide,
+                        isCompactLandscapeSidebar: isCompactLandscapeSidebar
+                    )
                 } else {
-                    compactShell
+                    compactShell(isWideChrome: isWideChrome)
                 }
 
                 if let toast = model.toastMessage, !model.showsFileTreeSheet {
                     VStack {
                         ToastPill(message: toast)
-                            .padding(.top, isWideChrome ? 60 : 64)
+                            .padding(.top, verticalSizeClass == .compact ? 66 : (isWideChrome ? 60 : 64))
                         Spacer()
                     }
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -59,6 +59,16 @@ struct WorkspaceShell: View {
                 }
             }
             .animation(.snappy(duration: 0.24), value: model.toastMessage)
+            .onChange(of: usesSplitSidebar) { _, splitEnabled in
+                if splitEnabled {
+                    model.showsFileTreeSheet = false
+                    withAnimation(.snappy(duration: 0.25)) {
+                        columnVisibility = sideBySide ? .all : .detailOnly
+                    }
+                } else {
+                    columnVisibility = .detailOnly
+                }
+            }
             .onChange(of: sideBySide) { _, tile in
                 guard usesSplitSidebar else { return }
                 withAnimation(.snappy(duration: 0.25)) {
@@ -83,6 +93,7 @@ struct WorkspaceShell: View {
                         columnVisibility = .all
                     }
                 } else {
+                    fileTreeDetent = .medium
                     model.showsFileTreeSheet = true
                 }
             }
@@ -97,15 +108,18 @@ struct WorkspaceShell: View {
         .fullScreenCover(isPresented: $model.showsOverview) {
             TabOverviewView()
                 .environment(model)
+                .preferredColorScheme(model.editorPreferences.theme.colorScheme)
                 .navigationTransition(.zoom(sourceID: "tabsOverviewSource", in: overviewZoomNS))
         }
         .sheet(isPresented: $model.showsFileTreeSheet) {
-            FileTreePanel(isSheet: true) {
+            FileTreePanel(isSheet: true, isRealRegularWidth: isRealRegularWidth) {
                 model.showsFileTreeSheet = false
             }
             .environment(model)
-            .presentationDetents([.medium, .large])
+            .preferredColorScheme(model.editorPreferences.theme.colorScheme)
+            .presentationDetents([.medium, .large], selection: $fileTreeDetent)
             .presentationDragIndicator(.visible)
+            .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
         .background {
             Color.clear
@@ -115,6 +129,7 @@ struct WorkspaceShell: View {
                 )) { sheet in
                     SheetRouter(sheet: sheet)
                         .environment(model)
+                        .preferredColorScheme(model.editorPreferences.theme.colorScheme)
                 }
         }
         .alert(
@@ -187,20 +202,29 @@ struct WorkspaceShell: View {
     }
 
     @ViewBuilder
-    private func regularSplitShell(sideBySide: Bool) -> some View {
+    private func regularSplitShell(sideBySide: Bool, isCompactLandscapeSidebar: Bool) -> some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            FileTreePanel(isSheet: false, onDismiss: nil)
-                .navigationSplitViewColumnWidth(min: 250, ideal: 290, max: 350)
+            FileTreePanel(isSheet: false, isRealRegularWidth: isRealRegularWidth, onDismiss: nil)
+                .navigationSplitViewColumnWidth(
+                    min: isCompactLandscapeSidebar ? 230 : 250,
+                    ideal: isCompactLandscapeSidebar ? 260 : 290,
+                    max: isCompactLandscapeSidebar ? 300 : 350
+                )
                 .toolbar(.hidden, for: .navigationBar)
         } detail: {
             TabDetailWorkspace(
-                isRegularWidth: true,
+                usesSidebar: true,
+                isRegularWidth: isRealRegularWidth,
                 isWideChrome: true,
                 overviewZoomNS: overviewZoomNS,
-                onToggleSidebar: { toggleRegularSidebar(sideBySide: sideBySide) }
+                onToggleSidebar: { toggleRegularSidebar(sideBySide: sideBySide) },
+                onPullUpFileTree: { _ in toggleRegularSidebar(sideBySide: sideBySide) }
             )
+            .environment(\.horizontalSizeClass, horizontalSizeClass)
             .toolbar(.hidden, for: .navigationBar)
         }
+        // 小屏手机横屏（compact × compact）强制保持原生 NavigationSplitView 不折叠，滑出与 Pro Max / iPad 一致的浮层侧边栏
+        .environment(\.horizontalSizeClass, .regular)
         .modifier(AdaptiveSplitStyle(isSideBySide: sideBySide))
     }
 
@@ -214,12 +238,20 @@ struct WorkspaceShell: View {
         }
     }
 
-    private var compactShell: some View {
+    private func compactShell(isWideChrome: Bool) -> some View {
         TabDetailWorkspace(
-            isRegularWidth: usesSplitSidebar,
+            usesSidebar: false,
+            isRegularWidth: false,
             isWideChrome: isWideChrome,
             overviewZoomNS: overviewZoomNS,
-            onToggleSidebar: { model.showsFileTreeSheet = true }
+            onToggleSidebar: {
+                fileTreeDetent = .medium
+                model.showsFileTreeSheet = true
+            },
+            onPullUpFileTree: { preferLarge in
+                fileTreeDetent = preferLarge ? .large : .medium
+                model.showsFileTreeSheet = true
+            }
         )
     }
 }
@@ -239,10 +271,12 @@ private struct AdaptiveSplitStyle: ViewModifier {
 // MARK: - 详情工作区（全屏穿透滚动 + 原生 .safeAreaBar 柔和边缘虚化 + Safari 自动收起）
 
 private struct TabDetailWorkspace: View {
+    let usesSidebar: Bool
     let isRegularWidth: Bool
     let isWideChrome: Bool
     let overviewZoomNS: Namespace.ID
     let onToggleSidebar: () -> Void
+    let onPullUpFileTree: (_ preferLarge: Bool) -> Void
 
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
@@ -253,6 +287,8 @@ private struct TabDetailWorkspace: View {
     @State private var isKeyboardVisible = false
     @State private var isChromeMinimized = false
     @State private var scrollAccumulator: CGFloat = 0
+    /// 缓存非键盘态的真实底部安全区高度，防止收起键盘过程中 safeAreaInsets.bottom 变动导致底栏跳动。
+    @State private var stableBottomSafeArea: CGFloat = 0
 
     /// 用于计算顶部内容留白（不随地址栏编辑态变化，避免点地址栏时底层编辑器跳动）。
     private var shouldReserveTabStripSpace: Bool {
@@ -264,18 +300,18 @@ private struct TabDetailWorkspace: View {
         shouldReserveTabStripSpace && !model.isAddressEditing
     }
 
-    private var shouldShowBottomBar: Bool {
-        !isWideChrome && !model.isAddressEditing && !isKeyboardVisible
-    }
-
     private var effectiveMinimized: Bool {
         isChromeMinimized && !model.isAddressEditing && !isKeyboardVisible && model.currentDocument != nil
+    }
+
+    private var isBottomBarHidden: Bool {
+        model.isAddressEditing || isKeyboardVisible || effectiveMinimized
     }
 
     private var expandedTopChromeInset: CGFloat {
         if isWideChrome {
             if verticalSizeClass == .compact {
-                return shouldReserveTabStripSpace ? 82 : 48
+                return shouldReserveTabStripSpace ? 92 : 58
             }
             return shouldReserveTabStripSpace ? 92 : 54
         }
@@ -283,7 +319,7 @@ private struct TabDetailWorkspace: View {
     }
 
     private var expandedBottomChromeInset: CGFloat {
-        isWideChrome ? 20 : 72
+        isWideChrome ? 20 : 80
     }
 
     private var rootBackground: Color {
@@ -298,8 +334,14 @@ private struct TabDetailWorkspace: View {
             let width = max(containerGeo.size.width, 1)
             let isLandscape = containerGeo.size.width > containerGeo.size.height
             let topSafe = containerGeo.safeAreaInsets.top
-            let bottomSafe = containerGeo.safeAreaInsets.bottom
+            let bottomSafe = isKeyboardVisible ? stableBottomSafeArea : containerGeo.safeAreaInsets.bottom
             let progress = min(1, abs(edgeDragOffset) / width)
+
+            // 上下控制栏收起后，滚动条可移动区域随之拉长（内容 contentInset 保持稳定不跳动）
+            let scrollIndicatorTop = effectiveMinimized ? (topSafe + 8) : (topSafe + expandedTopChromeInset)
+            let scrollIndicatorBottom = (effectiveMinimized || isWideChrome)
+                ? (bottomSafe + 8)
+                : (bottomSafe + expandedBottomChromeInset)
 
             ZStack {
                 // 底层全屏内容（不裁切顶部与底部，文字在顶栏柔和边缘虚化与液态玻璃下方平滑滚动）
@@ -336,6 +378,8 @@ private struct TabDetailWorkspace: View {
                         tabID: model.selectedID,
                         topInset: expandedTopChromeInset,
                         bottomInset: expandedBottomChromeInset,
+                        indicatorTopInset: scrollIndicatorTop,
+                        indicatorBottomInset: scrollIndicatorBottom,
                         topSafeArea: topSafe,
                         bottomSafeArea: bottomSafe
                     )
@@ -349,7 +393,7 @@ private struct TabDetailWorkspace: View {
 
                     if model.isAddressEditing {
                         QuickOpenOverlay(
-                            isRegularWidth: isRegularWidth,
+                            usesSidebar: usesSidebar,
                             topChromeInset: expandedTopChromeInset
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -358,20 +402,24 @@ private struct TabDetailWorkspace: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // 底部悬浮 Safari 式窄圆角液态玻璃栏（贴近屏幕底部指示条，文字从其下方穿透）
-                if shouldShowBottomBar {
+                // 底部悬浮 Safari 式液态玻璃栏（支持上拉呼出文件浮层；同时忽略容器与键盘底安全区，杜绝收起键盘跳动）
+                if !isWideChrome {
                     VStack(spacing: 0) {
                         Spacer(minLength: 0)
-                        BottomActionBar(isRegularWidth: isRegularWidth, overviewZoomNS: overviewZoomNS)
-                            .frame(maxWidth: 312)
-                            .padding(.horizontal, 26)
-                            .padding(.bottom, max(12, bottomSafe - 18))
-                            .offset(y: effectiveMinimized ? 96 : 0)
-                            .opacity(effectiveMinimized ? 0 : 1)
-                            .allowsHitTesting(!effectiveMinimized)
+                        BottomActionBar(
+                            usesSidebar: usesSidebar,
+                            isRegularWidth: isRegularWidth,
+                            overviewZoomNS: overviewZoomNS,
+                            onPullUpFileTree: onPullUpFileTree
+                        )
+                        .frame(maxWidth: 316)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, max(12, bottomSafe - 16))
+                        .offset(y: isBottomBarHidden ? 104 : 0)
+                        .opacity(isBottomBarHidden ? 0 : 1)
+                        .allowsHitTesting(!isBottomBarHidden)
                     }
-                    .ignoresSafeArea(.container, edges: .bottom)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .ignoresSafeArea(.all, edges: .bottom)
                     .zIndex(20)
                 }
             }
@@ -395,8 +443,19 @@ private struct TabDetailWorkspace: View {
             }
             .animation(.easeInOut(duration: 0.22), value: model.isAddressEditing)
             .animation(.snappy(duration: 0.24), value: shouldShowTabStrip)
-            .animation(.easeInOut(duration: 0.2), value: shouldShowBottomBar)
+            .animation(.easeOut(duration: 0.22), value: isBottomBarHidden)
             .animation(.snappy(duration: 0.24), value: effectiveMinimized)
+            .onAppear {
+                if !isKeyboardVisible {
+                    stableBottomSafeArea = containerGeo.safeAreaInsets.bottom
+                }
+                scheduleSnapshotRefresh()
+            }
+            .onChange(of: containerGeo.safeAreaInsets.bottom) { _, newBottom in
+                if !isKeyboardVisible {
+                    stableBottomSafeArea = newBottom
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 if !model.isAddressEditing {
                     isKeyboardVisible = true
@@ -421,7 +480,14 @@ private struct TabDetailWorkspace: View {
             .onChange(of: isLandscape) { _, _ in
                 scheduleSnapshotRefresh()
             }
+            .onChange(of: colorScheme) { _, _ in
+                // 深浅色切换时立刻清除旧色调缓存截图并重拍当前页，避免总览卡片残留反色旧图
+                model.tabSnapshots.removeAll()
+                scheduleSnapshotRefresh()
+            }
         }
+        // 整个详情工作区忽略键盘底部安全区，确保键盘收起瞬间底栏容器几何尺寸零抖动（编辑器自身监听键盘高度留白）
+        .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
     private func handleScrollChromeUpdate(deltaY: CGFloat, isAtTop: Bool) {
@@ -506,19 +572,20 @@ private struct TabDetailWorkspace: View {
     private var topChromeContainer: some View {
         if effectiveMinimized {
             MinimizedAddressPill(onRestore: restoreChrome)
-                .padding(.top, 2)
+                .padding(.top, verticalSizeClass == .compact ? 8 : 2)
                 .padding(.bottom, 4)
                 .transition(.move(edge: .top).combined(with: .opacity))
         } else {
-            VStack(spacing: verticalSizeClass == .compact ? 5 : 6) {
+            VStack(spacing: verticalSizeClass == .compact ? 6 : 6) {
                 if isWideChrome {
                     WideTopBar(
+                        usesSidebar: usesSidebar,
                         isRegularWidth: isRegularWidth,
                         overviewZoomNS: overviewZoomNS,
                         onToggleSidebar: onToggleSidebar
                     )
                 } else {
-                    CompactTopBar(isRegularWidth: isRegularWidth, onOpenFileTree: onToggleSidebar)
+                    CompactTopBar(usesSidebar: usesSidebar)
                 }
 
                 if shouldShowTabStrip {
@@ -526,8 +593,9 @@ private struct TabDetailWorkspace: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
-            .padding(.top, verticalSizeClass == .compact ? 2 : 4)
-            .padding(.bottom, 4)
+            // 横屏无顶部状态栏安全区，增加顶部呼吸间距避免控制栏贴顶偏上
+            .padding(.top, verticalSizeClass == .compact ? 10 : 4)
+            .padding(.bottom, verticalSizeClass == .compact ? 6 : 4)
             .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
@@ -538,24 +606,30 @@ private struct TabDetailWorkspace: View {
         tabID: UUID,
         topInset: CGFloat,
         bottomInset: CGFloat,
+        indicatorTopInset: CGFloat,
+        indicatorBottomInset: CGFloat,
         topSafeArea: CGFloat,
         bottomSafeArea: CGFloat
     ) -> some View {
         switch page {
         case .startPage:
-            StartPageView(
+            StartPageSnapshotHost(
+                usesSidebar: usesSidebar,
                 isRegularWidth: isRegularWidth,
                 chromeTopInset: topInset,
                 chromeBottomInset: bottomInset,
                 topSafeArea: topSafeArea,
                 bottomSafeArea: bottomSafeArea
             )
+            .ignoresSafeArea(.container, edges: [.top, .bottom])
         case .document(let path):
             DocumentTabView(
                 tabID: tabID,
                 path: path,
                 chromeTopInset: topInset,
                 chromeBottomInset: bottomInset,
+                scrollIndicatorTopInset: indicatorTopInset,
+                scrollIndicatorBottomInset: indicatorBottomInset,
                 topSafeArea: topSafeArea,
                 bottomSafeArea: bottomSafeArea,
                 onScrollChromeUpdate: handleScrollChromeUpdate
@@ -575,6 +649,7 @@ private struct TabDetailWorkspace: View {
         switch page {
         case .startPage:
             StartPageView(
+                usesSidebar: usesSidebar,
                 isRegularWidth: isRegularWidth,
                 chromeTopInset: topInset,
                 chromeBottomInset: bottomInset,

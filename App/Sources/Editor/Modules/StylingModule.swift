@@ -134,6 +134,11 @@ final class StylingModule: EditorModule {
         textView.font = typography.baseFont
         textView.lineHeightMultiple = CGFloat(preferences.lineHeightMultiple)
         textView.overrideUserInterfaceStyle = preferences.theme.uiStyle
+        switch preferences.theme {
+        case .system: textView.keyboardAppearance = .default
+        case .light: textView.keyboardAppearance = .light
+        case .dark: textView.keyboardAppearance = .dark
+        }
         updateBackgroundColor()
     }
 

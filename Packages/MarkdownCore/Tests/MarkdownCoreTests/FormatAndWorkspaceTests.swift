@@ -123,6 +123,35 @@ final class FormatToggleTests: XCTestCase {
         let prefixBeforeCaret = updatedNS.substring(with: NSRange(location: lineRange.location, length: edit.newSelection.location - lineRange.location))
         XCTAssertEqual(prefixBeforeCaret, "| A")
     }
+
+    func testInsertTableAtEmptyAndMidDocument() {
+        // 空文档插入 3 行 × 2 列（1 表头 + 分隔行 + 2 数据行）
+        let e1 = FormatToggle.insertTable(rows: 3, columns: 2, in: "", selection: NSRange(location: 0, length: 0))
+        let s1 = apply(e1, to: "")
+        let expected1 = "|     |     |\n| --- | --- |\n|     |     |\n|     |     |\n"
+        XCTAssertEqual(s1, expected1)
+        XCTAssertEqual(e1.newSelection, NSRange(location: 2, length: 0))
+        XCTAssertTrue(FormatToggle.isCursorInsideTable(in: s1, caretOffset: e1.newSelection.location))
+
+        // 正文中间插入自动补齐前后空行
+        let mid = "段落一\n段落二"
+        let e2 = FormatToggle.insertTable(rows: 2, columns: 3, in: mid, selection: NSRange(location: 3, length: 0))
+        let s2 = apply(e2, to: mid)
+        XCTAssertTrue(s2.hasPrefix("段落一\n\n|     |     |     |\n| --- | --- | --- |\n|     |     |     |\n\n段落二"))
+        XCTAssertTrue(FormatToggle.isCursorInsideTable(in: s2, caretOffset: e2.newSelection.location))
+    }
+
+    func testNormalizeMarkdownTrailingNewline() {
+        XCTAssertEqual(TextNormalizer.normalizeMarkdownTrailingNewline(""), "")
+        XCTAssertEqual(TextNormalizer.normalizeMarkdownTrailingNewline("\n\n   \n\t"), "")
+        XCTAssertEqual(TextNormalizer.normalizeMarkdownTrailingNewline("# 标题"), "# 标题\n")
+        XCTAssertEqual(TextNormalizer.normalizeMarkdownTrailingNewline("# 标题\n"), "# 标题\n")
+        XCTAssertEqual(TextNormalizer.normalizeMarkdownTrailingNewline("# 标题\n\n\n"), "# 标题\n")
+        XCTAssertEqual(TextNormalizer.normalizeMarkdownTrailingNewline("# 标题\n   \n\t\n"), "# 标题\n")
+        // 保留非空行尾的双空格硬换行
+        XCTAssertEqual(TextNormalizer.normalizeMarkdownTrailingNewline("硬换行  \n\n"), "硬换行  \n")
+        XCTAssertEqual(TextNormalizer.normalizeMarkdownTrailingNewline("第一行\r\n第二行\r\n\r\n"), "第一行\n第二行\n")
+    }
 }
 
 final class WorkspaceLogicTests: XCTestCase {

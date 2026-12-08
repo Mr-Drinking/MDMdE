@@ -67,6 +67,53 @@ public enum TextNormalizer {
         }
         return Data(bytes)
     }
+
+    /// 退出或关闭 Markdown 文稿时将末尾锁死在恰好一行空行（标准 LF 单尾换行）：
+    /// · 去掉末尾多余空行（含仅由空格/制表符构成的尾部空行）；
+    /// · 保留最后一个非空内容行上的尾部空格（不破坏 Markdown 双空格硬换行）；
+    /// · 非空文稿恒以单个 `\n` 结尾；纯空白文稿归零为空串。
+    public static func normalizeMarkdownTrailingNewline(_ text: String) -> String {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(text.utf8.count + 1)
+        var previousWasCR = false
+        for b in text.utf8 {
+            if b == 0x0D { bytes.append(0x0A); previousWasCR = true; continue }
+            if b == 0x0A && previousWasCR { previousWasCR = false; continue }
+            previousWasCR = false
+            bytes.append(b)
+        }
+
+        // 从末尾逐行回退，跳过所有空行或仅含空格/制表符的尾部空白行
+        var end = bytes.count
+        while end > 0 {
+            // 定位当前尾部行的起始（上一个 0x0A 之后或 0）
+            var lineStart = end
+            while lineStart > 0 && bytes[lineStart - 1] != 0x0A {
+                lineStart -= 1
+            }
+            var lineIsBlank = true
+            var i = lineStart
+            while i < end {
+                let b = bytes[i]
+                if b != 0x20 && b != 0x09 {
+                    lineIsBlank = false
+                    break
+                }
+                i += 1
+            }
+            if lineIsBlank {
+                // 连同这一行前面的换行符一起截断
+                end = lineStart > 0 ? lineStart - 1 : 0
+            } else {
+                break
+            }
+        }
+
+        guard end > 0 else { return "" }
+        bytes.removeSubrange(end..<bytes.count)
+        bytes.append(0x0A)
+        return String(decoding: bytes, as: UTF8.self)
+    }
 }
 
 extension String {

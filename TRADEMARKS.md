@@ -13,6 +13,8 @@ other branding assets.
   License, version 3: no rights under trademark law are granted to use any of
   these names or marks, and the author's name may not be used for publicity or
   to imply endorsement without prior written permission.
+- As permitted by section 7(c), modified versions must be marked as different
+  from the original, as described under "Rules for Distribution" below.
 
 ## App Icon and Other Branding Assets (Not under the GPL)
 
@@ -29,14 +31,21 @@ other branding assets.
 
 ## Rules for Distribution
 
-- **Distributed builds or apps (whether modified or unmodified):** If you
-  compile and distribute a binary, package, or app built from MDMdE — whether
-  you modified the code or not — you must give it a different name and
-  different icon/branding assets, and must not suggest that it is the official
-  app published or endorsed by Mr. Drinking.
-- **Source code and factual references:** You may redistribute verbatim source
-  code with its required GPL copyright and license notices (section 4 of the
-  GPL), and you may factually state that your app is based on MDMdE.
+- **Modified versions (GPL section 7(c)).** If you distribute a modified
+  version of MDMdE, in source or binary form, you must mark it in reasonable
+  ways as different from the original: do not call it by any of the names
+  listed above, do not use the official icon or other official branding
+  assets, and do not suggest that it is the official app or that Mr. Drinking
+  publishes or endorses it.
+- **Trademark policy for all builds (GPL section 7(e)).** No trademark license
+  is granted. Distributing a build of your own, modified or not, under any of
+  the names above, or with the official icon or branding assets, requires
+  prior written permission. This is a matter of trademark law, not an
+  additional condition of the GPL: it does not limit your rights to copy,
+  modify, and convey the code under the GPL.
+- **Factual references.** You may state truthfully that your app is based on
+  MDMdE, and you must keep the copyright and license notices that the GPL
+  requires.
 
 ---
 
@@ -51,6 +60,7 @@ GPL（`LICENSE`）管的是斟酌（MDMdE）的源代码，不管它的名称、
   Mr. Drinking（`@Mr-Drinking`）发布的官方 App。
 - 按 GPLv3 第 7(d) 与第 7(e) 条的允许：不授予上述名称或标识的任何商标权利；未经事先
   书面许可，不得将作者名用于宣传或暗示官方背书。
+- 按第 7(c) 条的允许：修改版必须标明与原版不同，具体见下面的「分发规则」。
 
 ### App 图标及其他品牌素材（不随 GPL 授权）
 
@@ -63,8 +73,9 @@ GPL（`LICENSE`）管的是斟酌（MDMdE）的源代码，不管它的名称、
 
 ### 分发规则
 
-- **分发构建产物或 App（无论是否修改源码）：** 只要由你编译并对外分发基于 MDMdE 的
-  二进制、安装包或 App，不论是否修改过代码，都必须换用不同的名称、图标和品牌素材，
-  且不得让人误以为它是 Mr. Drinking 发布或背书的官方 App。
-- **源码与事实说明：** 你可以按 GPL 第 4 条保留必要的版权与许可声明来原样分发源码，
-  也可以客观说明你的 App 基于 MDMdE（斟酌）。
+- **修改版（GPL 第 7(c) 条）：** 分发 MDMdE 的修改版（源码或二进制）时，必须以合理的方式标明它与原版不同：
+  不用上面列出的任何名称，不用官方图标或其他官方品牌素材，也不暗示它是官方 App 或由 Mr. Drinking 发布、背书。
+- **所有构建的商标政策（GPL 第 7(e) 条）：** 不授予商标许可。自己构建的版本，不论是否修改过，
+  要用上面的名称或官方图标、品牌素材对外分发，须事先取得书面许可。这是商标法上的事，不是 GPL 的附加条件，
+  不限制你按 GPL 复制、修改和分发代码的权利。
+- **事实说明：** 你可以如实说明你的 App 基于 MDMdE（斟酌），并须保留 GPL 要求的版权与许可声明。

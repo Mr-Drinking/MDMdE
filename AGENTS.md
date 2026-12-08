@@ -48,9 +48,12 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 3. **不手改 `.xcodeproj`。** 工程由 `project.yml` 经 XcodeGen 生成，改工程就改 `project.yml`。
 4. **只用公开接口。** 不调用私有 API，不依赖系统 App 的内部类。
 5. **许可证。** 项目以 `GPL-3.0-only` 发布（`LICENSE`），附 `libgit2` 链接例外（`LINKING-EXCEPTION.md`）与 GPLv3 第 7 条名称/品牌保留（`TRADEMARKS.md`）。
-   只引入与 GPLv3 及 App Store 均兼容的依赖（MIT、ISC、BSD、Apache-2.0、不带 Exhibit B 的 MPL-2.0；`libgit2` 通过 `LINKING-EXCEPTION.md` 链接例外接入）。
-   不引入第三方 GPL、LGPL 或仅 GPLv2 的依赖（不把 bash、git 本体、GNU 工具或第三方 LGPL 库链接进 App）。每引入一个依赖，在 `docs/decisions.md` 记一笔。
-   App Store 上架只许官方 App，贡献者须通过 PR 模板显式同意 `CONTRIBUTING.md` 与 `APP_STORE.md` 的分发与转授权，第三方 GPL/LGPL 代码不在其内。
+   只引入与 GPLv3 及 App Store 均兼容的依赖，许可证限于这些 SPDX 标识：`MIT`、`ISC`、`BSD-2-Clause`、`BSD-3-Clause`、`Apache-2.0`、`Zlib`、
+   `BSL-1.0`、`0BSD`、`Unlicense`、`CC0-1.0`、`PSF-2.0`、不带 Exhibit B 的 `MPL-2.0`；字体另可用 `OFL-1.1`。双许可的依赖选其中一项，在 ADR-009 写明选了哪项。
+   `libgit2` 通过 `LINKING-EXCEPTION.md` 接入；它内含的 xdiff（`LGPL-2.1-or-later`）是唯一的 LGPL 例外，条件见 ADR-009。
+   除此以外不引入第三方 GPL、LGPL、EPL 或仅 GPLv2 的代码（不把 bash、git 本体、GNU 工具或第三方 LGPL 库链接进 App）。
+   每引入或升级一个依赖，在 `docs/decisions.md` 记一笔，并重新生成第三方声明 `THIRD-PARTY-NOTICES.md`（构建脚本会检查有没有漏）。
+   App Store 上架只许官方 App；贡献者按 `CONTRIBUTING.md` 的贡献者条款（第 1.1 版）额外授权维护者，第三方代码不在其内。
    名称、App 图标及其他品牌素材不随 GPL 授权（`TRADEMARKS.md`），不要当成 GPL 代码处理；公开仓库默认用开源占位图标保证可自由构建，正式品牌素材与源码隔离。
    正式工程的源文件头按 GPLv3 第 7 条加注 SPDX 标识（`GPL-3.0-only`）及指向 `LINKING-EXCEPTION.md`、`TRADEMARKS.md` 的说明。
 6. **文本文件一律 UTF-8、无 BOM、LF。**

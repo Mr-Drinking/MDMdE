@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+import XCTest
+import Foundation
+@testable import MarkdownCore
+
+final class FormatToggleTests: XCTestCase {
+
+    private func apply(_ edit: FormatEdit, to text: String) -> String {
+        (text as NSString).replacingCharacters(in: edit.replaceRange, with: edit.replacement)
+    }
+
+    func testToggleStrongMarkdownAddAndRemove() {
+        let original = "中文加粗中文"
+        let sel = (original as NSString).range(of: "加粗")
+        let added = FormatToggle.toggleInline(.strong, in: original, selection: sel)
+        let afterAdd = apply(added, to: original)
+        XCTAssertEqual(afterAdd, "中文**加粗**中文")
+        XCTAssertEqual((afterAdd as NSString).substring(with: added.newSelection), "加粗")
+
+        // 用上次返回的新选区再切一次：干净还原
+        let removed = FormatToggle.toggleInline(.strong, in: afterAdd, selection: added.newSelection)
+        let afterRemove = apply(removed, to: afterAdd)
+        XCTAssertEqual(afterRemove, original)
+        XCTAssertEqual((afterRemove as NSString).substring(with: removed.newSelection), "加粗")
+    }
+
+    func testToggleStrongChinesePunctuationHTMLRoundTrip() {
+        let original = "这是“重点”后文"
+        let sel = (original as NSString).range(of: "“重点”")
+        let added = FormatToggle.toggleInline(.strong, in: original, selection: sel)
+        let afterAdd = apply(added, to: original)
+        XCTAssertEqual(afterAdd, "这是<strong>“重点”</strong>后文")
+        XCTAssertEqual((afterAdd as NSString).substring(with: added.newSelection), "“重点”")
+
+        // 识别 <strong> 标签并一键去除
+        let removed = FormatToggle.toggleInline(.strong, in: afterAdd, selection: added.newSelection)
+        let afterRemove = apply(removed, to: afterAdd)
+        XCTAssertEqual(afterRemove, original)
+    }
+
+    func testToggleEmptyCaretInsertsAndCancelsPair() {
+        let original = "前缀 后缀"
+        let caret = NSRange(location: 3, length: 0)
+        let inserted = FormatToggle.toggleInline(.strong, in: original, selection: caret)
+        let afterInsert = apply(inserted, to: original)
+        XCTAssertEqual(afterInsert, "前缀 ****后缀")
+        XCTAssertEqual(inserted.newSelection, NSRange(location: 5, length: 0))
+
+        let canceled = FormatToggle.toggleInline(.strong, in: afterInsert, selection: inserted.newSelection)
+        XCTAssertEqual(apply(canceled, to: afterInsert), original)
+        XCTAssertEqual(canceled.newSelection, caret)
+    }
+
+    func testToggleInlineCodeHandlesBackticksInside() {
+        let original = "写 a`b 代码"
+        let sel = (original as NSString).range(of: "a`b")
+        let added = FormatToggle.toggleInlineCode(in: original, selection: sel)
+        let afterAdd = apply(added, to: original)
+        XCTAssertEqual(afterAdd, "写 ``a`b`` 代码")
+
+        let removed = FormatToggle.toggleInlineCode(in: afterAdd, selection: added.newSelection)
+        XCTAssertEqual(apply(removed, to: afterAdd), original)
+    }
+
+    func testToggleBlockMutuallyExclusive() {
+        let line = "普通段落"
+        let e1 = FormatToggle.toggleBlock(.heading(2), in: line, selection: NSRange(location: 2, length: 0))
+        let s1 = apply(e1, to: line)
+        XCTAssertEqual(s1, "## 普通段落")
+        XCTAssertEqual(e1.newSelection, NSRange(location: 5, length: 0))
+
+        // 标题切引用：互斥替换而非叠成 `> ## `
+        let e2 = FormatToggle.toggleBlock(.blockquote, in: s1, selection: e1.newSelection)
+        let s2 = apply(e2, to: s1)
+        XCTAssertEqual(s2, "> 普通段落")
+        XCTAssertEqual(e2.newSelection, NSRange(location: 4, length: 0))
+
+        // 再次点击引用：去掉前缀
+        let e3 = FormatToggle.toggleBlock(.blockquote, in: s2, selection: e2.newSelection)
+        XCTAssertEqual(apply(e3, to: s2), line)
+        XCTAssertEqual(e3.newSelection, NSRange(location: 2, length: 0))
+    }
+
+    func testPasteURLTurnsSelectionIntoMarkdownLink() {
+        let text = "欢迎访问 官网 查看"
+        let sel = (text as NSString).range(of: "官网")
+        let edit = FormatToggle.pasteURL("https://example.com/md", replacing: sel, in: text)
+        XCTAssertNotNil(edit)
+        if let edit {
+            XCTAssertEqual(apply(edit, to: text), "欢迎访问 [官网](https://example.com/md) 查看")
+        }
+
+        // 粘贴普通文字或空选区不拦截
+        XCTAssertNil(FormatToggle.pasteURL("不是网址", replacing: sel, in: text))
+        XCTAssertNil(FormatToggle.pasteURL("https://example.com", replacing: NSRange(location: 0, length: 0), in: text))
+    }
+
+    func testFormatTablePreservesCaretCell() throws {
+        let doc = """
+        前言
+
+        | 名称 | 说明 |
+        |---|---|
+        | A | 第一行 |
+        | 长名称 | 第二行 |
+
+        后记
+        """
+        let ns = doc as NSString
+        // 光标放在第 3 行（| A | 第一行 |）的第 1 列「A」后
+        let caret = ns.range(of: "A").location + 1
+        let edit = try XCTUnwrap(FormatToggle.formatTablePreservingCaret(in: doc, caretOffset: caret))
+        let updated = apply(edit, to: doc)
+        let updatedNS = updated as NSString
+        XCTAssertTrue(updated.contains("| A      | 第一行 |"))
+        // 光标应落在对齐后的「| A」后，而不是跳到表格末尾
+        let lineRange = updatedNS.lineRange(for: edit.newSelection)
+        let caretLine = updatedNS.substring(with: lineRange)
+        XCTAssertTrue(caretLine.contains("第一行"), "光标应仍在同一行，实际行：\(caretLine)")
+        let prefixBeforeCaret = updatedNS.substring(with: NSRange(location: lineRange.location, length: edit.newSelection.location - lineRange.location))
+        XCTAssertEqual(prefixBeforeCaret, "| A")
+    }
+}
+
+final class WorkspaceLogicTests: XCTestCase {
+
+    func testPathResolutionVariants() {
+        let workspaces = ["我的笔记", "MDMdE"]
+        let docs: Set<String> = [
+            "我的笔记/日记.md",
+            "我的笔记/资料/大纲.md",
+            "MDMdE/README.md",
+            "MDMdE/docs/scope.md",
+            "MDMdE/docs/decisions.md",
+        ]
+        let folders: Set<String> = [
+            "我的笔记",
+            "我的笔记/资料",
+            "MDMdE",
+            "MDMdE/docs",
+        ]
+
+        // 完整路径
+        XCTAssertEqual(
+            PathResolver.resolve("MDMdE/docs/scope.md", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: workspaces, documents: docs, folders: folders),
+            .document("MDMdE/docs/scope.md")
+        )
+        // 跨工作区后缀 + 省略 .md
+        XCTAssertEqual(
+            PathResolver.resolve("docs/scope", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: workspaces, documents: docs, folders: folders),
+            .document("MDMdE/docs/scope.md")
+        )
+        // 相对当前文稿（含 ..）
+        XCTAssertEqual(
+            PathResolver.resolve("../README.md", currentDocument: "MDMdE/docs/scope.md", lastOpenedFolder: nil, workspaceNames: workspaces, documents: docs, folders: folders),
+            .document("MDMdE/README.md")
+        )
+        // 文件夹定位
+        XCTAssertEqual(
+            PathResolver.resolve("/我的笔记/资料/", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: workspaces, documents: docs, folders: folders),
+            .folder("我的笔记/资料")
+        )
+        // 不存在时给出新建建议
+        XCTAssertEqual(
+            PathResolver.suggestedNewDocumentPath(from: "docs/new-note", currentDocument: "MDMdE/README.md", defaultWorkspace: "我的笔记", workspaceNames: workspaces, documents: docs, folders: folders),
+            "MDMdE/docs/new-note.md"
+        )
+    }
+
+    func testWorkspacePathResolveLinkRespectsBoundary() {
+        XCTAssertEqual(WorkspacePath.resolveLink("../README.md#intro", from: "MDMdE/docs/scope.md"), "MDMdE/README.md")
+        XCTAssertNil(WorkspacePath.resolveLink("../../outside.md", from: "MDMdE/docs/scope.md"))
+    }
+
+    func testTabHistoryNavigationAndCapacity() {
+        var history = TabHistory<String>(initial: "start", capacity: 3)
+        history.navigate(to: "a")
+        history.navigate(to: "b")
+        XCTAssertEqual(history.current, "b")
+        XCTAssertTrue(history.canGoBack)
+        XCTAssertFalse(history.canGoForward)
+
+        XCTAssertTrue(history.goBack())
+        XCTAssertEqual(history.current, "a")
+        XCTAssertTrue(history.canGoForward)
+
+        // 后退后导航到新页面，截断前进分支
+        history.navigate(to: "c")
+        XCTAssertFalse(history.canGoForward)
+        XCTAssertEqual(history.entries, ["start", "a", "c"])
+
+        // 超过容量上限 3 时淘汰最旧记录
+        history.navigate(to: "d")
+        XCTAssertEqual(history.entries, ["a", "c", "d"])
+        XCTAssertEqual(history.current, "d")
+    }
+}

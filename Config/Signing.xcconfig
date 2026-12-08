@@ -1,0 +1,4 @@
+// 正式工程签名配置：团队 ID 不进仓库，优先读取同目录 Signing.local.xcconfig，
+// 若不存在则复用 spikes/Signing.local.xcconfig；模拟器构建不需要签名团队。
+#include? "Signing.local.xcconfig"
+#include? "../spikes/Signing.local.xcconfig"

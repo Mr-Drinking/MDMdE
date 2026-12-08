@@ -1,0 +1,93 @@
+# 斟酌（MDMdE）正式工程定义：由 XcodeGen 生成 MDMdE.xcodeproj（不要手改 .xcodeproj）
+# 生成：xcodegen generate
+# 模拟器构建：xcodebuild -scheme MDMdE -destination 'generic/platform=iOS Simulator' build
+name: MDMdE
+options:
+  deploymentTarget:
+    iOS: "27.2"
+  developmentLanguage: zh-Hans
+packages:
+  MarkdownCore:
+    path: Packages/MarkdownCore
+targets:
+  MDMdE:
+    type: application
+    platform: iOS
+    sources:
+      - path: App/Sources
+      - path: App/Assets.xcassets
+      - path: App/Resources/zh-Hans.lproj
+      - path: App/Resources/en.lproj
+      # 预览页前端产物（实验 02）：整目录打进包，运行时路径为 dist/index.html 等
+      - path: spikes/02-preview-web/dist
+        type: folder
+        buildPhase: resources
+      # 测试样例文档：首次启动自动复制到「斟酌笔记」真实工作区，方便直接编辑与验收
+      - path: samples
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: MarkdownCore
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    info:
+      path: App/Resources/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleDisplayName: 斟酌
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleLocalizations:
+          - zh-Hans
+          - en
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Markdown Document
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - net.daringfireball.markdown
+          - CFBundleTypeName: Plain Text Document
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.plain-text
+              - public.text
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.mr-drinking.mdmde
+        PRODUCT_NAME: MDMdE
+        MARKETING_VERSION: "0.1.1"
+        CURRENT_PROJECT_VERSION: "2"
+        SWIFT_VERSION: "6.0"
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        INFOPLIST_KEY_UIObservationTrackingEnabled: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+schemes:
+  MDMdE:
+    build:
+      targets:
+        MDMdE: all
+    run:
+      config: Debug
+    archive:
+      config: Release

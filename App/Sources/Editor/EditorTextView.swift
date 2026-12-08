@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+// 薄文本视图子类（ADR-012）：
+// 只做必须由 UITextView 子类覆写的三件事：
+//   1. 行高加大后将系统光标高度缩回字本身的高度（实验 01 经验）；
+//   2. 转发 iOS 27 原生 NSTextViewportLayoutControllerDelegate 回调给行号/视口模块（一律调用 super）；
+//   3. 转发 paste(_:) 给粘贴辅助模块（选中文字粘贴网址自动变 Markdown 链接，粘贴图片存资源目录）。
+
+import UIKit
+
+/// 供行号等模块接收 iOS 27 TextKit 2 视口布局事件。
+@MainActor
+protocol EditorViewportObserver: AnyObject {
+    func viewportWillLayout(_ controller: NSTextViewportLayoutController)
+    func viewport(_ controller: NSTextViewportLayoutController, didConfigure fragment: NSTextLayoutFragment)
+    func viewportDidLayout(_ controller: NSTextViewportLayoutController)
+}
+
+final class EditorTextView: UITextView {
+    /// 与当前行高倍数同步，用于修正光标长度。
+    var lineHeightMultiple: CGFloat = 1.2
+
+    /// 视口布局观察者（通常为 LineNumberModule），弱引用避免循环持有。
+    weak var viewportObserver: EditorViewportObserver?
+
+    /// 拦截自定义粘贴（返回 true 表示已消费；返回 false 走系统默认粘贴）。
+    var onCustomPaste: (() -> Bool)?
+
+    /// 拦截自定义拷贝（默认写作模式拷贝富文本，行号源码模式拷贝原文本）。
+    var onCustomCopy: (() -> Bool)?
+
+    /// 拦截自定义剪切（与拷贝遵循相同模式，删除选区自然进入撤销栈）。
+    var onCustomCut: (() -> Bool)?
+
+    /// 读取首个主选区（使用 iOS 26+ selectedRanges，避开将来弃用的 selectedRange）。
+    var primarySelectedRange: NSRange {
+        get {
+            selectedRanges.first ?? NSRange(location: 0, length: 0)
+        }
+        set {
+            let maxLen = textStorage.length
+            let loc = min(max(0, newValue.location), maxLen)
+            let len = min(max(0, newValue.length), maxLen - loc)
+            selectedRanges = [NSRange(location: loc, length: len)]
+        }
+    }
+
+    override func caretRect(for position: UITextPosition) -> CGRect {
+        var rect = super.caretRect(for: position)
+        guard lineHeightMultiple > 1, rect.height > 0 else { return rect }
+        let height = (rect.height / lineHeightMultiple).rounded()
+        rect.origin.y += rect.height - height
+        rect.size.height = height
+        return rect
+    }
+
+    override func paste(_ sender: Any?) {
+        if onCustomPaste?() == true {
+            return
+        }
+        super.paste(sender)
+    }
+
+    override func copy(_ sender: Any?) {
+        if onCustomCopy?() == true {
+            return
+        }
+        super.copy(sender)
+    }
+
+    override func cut(_ sender: Any?) {
+        if onCustomCut?() == true {
+            return
+        }
+        super.cut(sender)
+    }
+
+    // MARK: - iOS 27 原生视口排版代理（ADR-008：一律调用 super，不直接调用 layoutViewport()）
+
+    override func textViewportLayoutControllerWillLayout(_ textViewportLayoutController: NSTextViewportLayoutController) {
+        super.textViewportLayoutControllerWillLayout(textViewportLayoutController)
+        viewportObserver?.viewportWillLayout(textViewportLayoutController)
+    }
+
+    override func textViewportLayoutController(
+        _ textViewportLayoutController: NSTextViewportLayoutController,
+        configureRenderingSurfaceFor textLayoutFragment: NSTextLayoutFragment
+    ) {
+        super.textViewportLayoutController(textViewportLayoutController, configureRenderingSurfaceFor: textLayoutFragment)
+        viewportObserver?.viewport(textViewportLayoutController, didConfigure: textLayoutFragment)
+    }
+
+    override func textViewportLayoutControllerDidLayout(_ textViewportLayoutController: NSTextViewportLayoutController) {
+        super.textViewportLayoutControllerDidLayout(textViewportLayoutController)
+        viewportObserver?.viewportDidLayout(textViewportLayoutController)
+    }
+}

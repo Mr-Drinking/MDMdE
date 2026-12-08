@@ -9,6 +9,12 @@ public enum LineEnding: String, Equatable, Sendable {
 public struct NormalizationReport: Equatable, Sendable {
     public var hadBOM = false
     public var lineEnding: LineEnding = .none
+
+    public init(hadBOM: Bool = false, lineEnding: LineEnding = .none) {
+        self.hadBOM = hadBOM
+        self.lineEnding = lineEnding
+    }
+
     /// 归一化是否改动了内容。为 true 且文件在 Git 仓库里时，应先提示用户：整个文件会显示为已修改。
     public var changed: Bool { hadBOM || lineEnding == .crlf || lineEnding == .cr || lineEnding == .mixed }
 }

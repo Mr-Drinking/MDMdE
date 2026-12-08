@@ -9,9 +9,36 @@ public struct TextStatistics: Equatable, Sendable {
     public var characters = 0
     /// 含空白的字符数
     public var charactersIncludingSpaces = 0
+    /// 总行数（按 `\n` 计数，空文本为 0）
+    public var lines = 0
+    /// 非空段落数
+    public var paragraphs = 0
+
+    public init(
+        cjkCharacters: Int = 0,
+        latinWords: Int = 0,
+        characters: Int = 0,
+        charactersIncludingSpaces: Int = 0,
+        lines: Int = 0,
+        paragraphs: Int = 0
+    ) {
+        self.cjkCharacters = cjkCharacters
+        self.latinWords = latinWords
+        self.characters = characters
+        self.charactersIncludingSpaces = charactersIncludingSpaces
+        self.lines = lines
+        self.paragraphs = paragraphs
+    }
 
     /// 中文写作习惯的「字数」：CJK 字符数加西文词数
     public var words: Int { cjkCharacters + latinWords }
+
+    /// 预计阅读时间（秒）：按中文约 400 字/分钟、西文约 220 词/分钟估算。
+    public var estimatedReadingSeconds: Int {
+        guard words > 0 else { return 0 }
+        let minutes = Double(cjkCharacters) / 400.0 + Double(latinWords) / 220.0
+        return max(1, Int((minutes * 60.0).rounded()))
+    }
 }
 
 public enum WordCounter {
@@ -59,6 +86,27 @@ public enum WordCounter {
         for ch in text {
             stats.charactersIncludingSpaces += 1
             if !ch.isWhitespace { stats.characters += 1 }
+        }
+        if !text.isEmpty {
+            var lineCount = 1
+            var currentLineHasNonWhitespace = false
+            var inParagraph = false
+            for scalar in text.unicodeScalars {
+                if scalar == "\n" {
+                    lineCount += 1
+                    if !currentLineHasNonWhitespace {
+                        inParagraph = false
+                    }
+                    currentLineHasNonWhitespace = false
+                } else if scalar != "\r" && !scalar.properties.isWhitespace {
+                    if !inParagraph {
+                        stats.paragraphs += 1
+                        inParagraph = true
+                    }
+                    currentLineHasNonWhitespace = true
+                }
+            }
+            stats.lines = lineCount
         }
         return stats
     }

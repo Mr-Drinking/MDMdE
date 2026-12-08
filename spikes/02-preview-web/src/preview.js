@@ -69,7 +69,7 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   return defaultFence(tokens, idx, options, env, self);
 };
 
-// YAML 头渲染成表格，与 GitHub、VS Code 的默认行为一致。
+// YAML 头渲染成竖向双列键-值表，移动端与窄屏下避免多列挤成两字一行。
 function yamlValueToHtml(value) {
   if (value === null || value === undefined) return '';
   if (Array.isArray(value)) {
@@ -78,8 +78,9 @@ function yamlValueToHtml(value) {
   }
   if (typeof value === 'object') {
     const keys = Object.keys(value);
-    return '<table><thead><tr>' + keys.map((k) => `<th>${escapeHtml(k)}</th>`).join('') + '</tr></thead><tbody><tr>'
-      + keys.map((k) => `<td>${yamlValueToHtml(value[k])}</td>`).join('') + '</tr></tbody></table>';
+    return '<table><tbody>'
+      + keys.map((k) => `<tr><th>${escapeHtml(k)}</th><td>${yamlValueToHtml(value[k])}</td></tr>`).join('')
+      + '</tbody></table>';
   }
   if (value instanceof Date) return escapeHtml(value.toISOString().slice(0, 10));
   return escapeHtml(String(value));
@@ -92,9 +93,10 @@ md.renderer.rules.front_matter = (tokens, idx) => {
     return `<pre class="frontmatter code-line" data-line="0"><code>${escapeHtml(raw)}</code></pre>\n`;
   }
   const keys = Object.keys(data);
-  return '<table class="frontmatter code-line" data-line="0"><thead><tr>'
-    + keys.map((k) => `<th>${escapeHtml(k)}</th>`).join('') + '</tr></thead><tbody><tr>'
-    + keys.map((k) => `<td>${yamlValueToHtml(data[k])}</td>`).join('') + '</tr></tbody></table>\n';
+  if (!keys.length) return '';
+  return '<table class="frontmatter code-line" data-line="0"><tbody>'
+    + keys.map((k) => `<tr><th>${escapeHtml(k)}</th><td>${yamlValueToHtml(data[k])}</td></tr>`).join('')
+    + '</tbody></table>\n';
 };
 
 // 过滤规则：在 GitHub 的白名单之外，额外放行本地音视频。
@@ -106,6 +108,30 @@ const PURIFY = {
 
 function toHtml(markdown) {
   return DOMPurify.sanitize(md.render(markdown), PURIFY);
+}
+
+// 生成适合粘贴到备忘录 / 邮件等外部 App 的干净富文本 HTML：剥离 KaTeX 的双重 DOM，保留可读公式源码。
+function toRichTextHtml(markdown) {
+  const host = document.createElement('div');
+  host.innerHTML = toHtml(markdown);
+  for (const display of host.querySelectorAll('.katex-display')) {
+    const ann = display.querySelector('annotation[encoding="application/x-tex"]');
+    const tex = (ann ? ann.textContent : display.textContent || '').trim();
+    const pre = document.createElement('pre');
+    const code = document.createElement('code');
+    code.textContent = tex;
+    pre.appendChild(code);
+    display.replaceWith(pre);
+  }
+  for (const inline of host.querySelectorAll('.katex')) {
+    const ann = inline.querySelector('annotation[encoding="application/x-tex"]');
+    const tex = (ann ? ann.textContent : inline.textContent || '').trim();
+    const code = document.createElement('code');
+    code.textContent = tex;
+    inline.replaceWith(code);
+  }
+  for (const markerEl of host.querySelectorAll('.line-marker')) markerEl.remove();
+  return host.innerHTML;
 }
 
 // ---------- Mermaid：只在文档里出现时才加载 ----------
@@ -127,6 +153,44 @@ function loadMermaid() {
 }
 const isDark = () => window.matchMedia('(prefers-color-scheme: dark)').matches;
 let mermaidSeq = 0;
+function naturalSvgWidth(svg) {
+  const vb = svg.getAttribute('viewBox');
+  if (vb) {
+    const parts = vb.trim().split(/[\s,]+/).map(Number);
+    if (parts.length === 4 && Number.isFinite(parts[2]) && parts[2] > 0) return parts[2];
+  }
+  const rawW = svg.getAttribute('width') || '';
+  if (rawW && !rawW.includes('%')) {
+    const n = parseFloat(rawW);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  try {
+    const box = svg.getBBox();
+    if (box && box.width > 0) return box.width;
+  } catch (e) { /* 忽略不可测量场景 */ }
+  return 0;
+}
+
+function fitMermaidBlock(block) {
+  const svg = block.querySelector('svg');
+  if (!svg) return;
+  const naturalW = block.__naturalWidth || naturalSvgWidth(svg);
+  block.__naturalWidth = naturalW;
+  const containerW = block.clientWidth || (document.getElementById('content') && document.getElementById('content').clientWidth) || window.innerWidth;
+  if (naturalW > containerW * 1.2) {
+    // 大图保持可读字号并开启横向滚动，不再被强行缩成蚂蚁大小
+    block.classList.add('mermaid-wide');
+    svg.style.width = `${Math.round(naturalW)}px`;
+    svg.style.maxWidth = 'none';
+    svg.style.height = 'auto';
+  } else {
+    block.classList.remove('mermaid-wide');
+    svg.style.width = '';
+    svg.style.maxWidth = '100%';
+    svg.style.height = 'auto';
+  }
+}
+
 async function renderMermaid(root) {
   const blocks = root.querySelectorAll('.mermaid-block');
   if (!blocks.length) return 0;
@@ -140,11 +204,29 @@ async function renderMermaid(root) {
       const { svg } = await mermaid.render('mmd-' + (mermaidSeq++), source);
       block.innerHTML = svg;
       block.classList.add('mermaid-done');
+      block.__naturalWidth = 0;
+      fitMermaidBlock(block);
     } catch (e) {
       block.innerHTML = `<pre class="mermaid-error">${escapeHtml(String((e && e.message) || e))}</pre>`;
     }
   }
   return blocks.length;
+}
+
+window.addEventListener('resize', () => {
+  for (const block of document.querySelectorAll('.mermaid-block.mermaid-done')) {
+    fitMermaidBlock(block);
+  }
+});
+
+const darkSchemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
+if (darkSchemeQuery && typeof darkSchemeQuery.addEventListener === 'function') {
+  darkSchemeQuery.addEventListener('change', () => {
+    const root = document.getElementById('content');
+    if (root && root.querySelector('.mermaid-block')) {
+      renderMermaid(root);
+    }
+  });
 }
 
 // ---------- 与宿主通信 ----------
@@ -168,6 +250,8 @@ function lineElements() {
 const topOf = (el) => el.getBoundingClientRect().top + window.scrollY;
 
 let ignoreScrollUntil = 0;
+let scrollAnchorOffset = 0;
+let lastReportedScrollY = 0;
 
 // line 可以带小数：12.5 表示第 12 行与下一个标记行之间的一半。
 function scrollToLine(line) {
@@ -186,15 +270,17 @@ function scrollToLine(line) {
       y += ((line - previous.line) / (next.line - previous.line)) * (topOf(next.el) - y);
     }
   }
-  ignoreScrollUntil = performance.now() + 200;
-  window.scrollTo(0, Math.max(0, y));
+  const targetY = Math.max(0, y - scrollAnchorOffset);
+  ignoreScrollUntil = performance.now() + 260;
+  lastReportedScrollY = targetY;
+  window.scrollTo(0, targetY);
 }
 
 // 反方向：当前滚动位置对应源码的哪一行（带小数）。
 function topLine() {
   const items = lineElements();
   if (!items.length) return 0;
-  const y = window.scrollY;
+  const y = window.scrollY + scrollAnchorOffset;
   let previous = null;
   let next = null;
   for (const item of items) {
@@ -208,14 +294,26 @@ function topLine() {
   return previous.line + (b > a ? (y - a) / (b - a) : 0) * (next.line - previous.line);
 }
 
-let scrollTimer = null;
+let scrollRaf = 0;
 window.addEventListener('scroll', () => {
-  if (performance.now() < ignoreScrollUntil) return;
-  if (scrollTimer) return;
-  scrollTimer = setTimeout(() => {
-    scrollTimer = null;
-    post({ type: 'scroll', line: topLine() });
-  }, 50);
+  if (performance.now() < ignoreScrollUntil) {
+    lastReportedScrollY = window.scrollY;
+    return;
+  }
+  if (scrollRaf) return;
+  scrollRaf = requestAnimationFrame(() => {
+    scrollRaf = 0;
+    const currentY = window.scrollY;
+    const deltaY = currentY - lastReportedScrollY;
+    lastReportedScrollY = currentY;
+    post({
+      type: 'scroll',
+      line: topLine(),
+      y: currentY,
+      deltaY,
+      isAtTop: currentY <= 4,
+    });
+  });
 }, { passive: true });
 
 // 链接点按交给宿主决定：仓库内链接开新标签页，外部链接交给系统。
@@ -227,7 +325,10 @@ document.addEventListener('click', (event) => {
   if (href.startsWith('#')) { // 页内锚点（脚注、标题）：设置了 <base> 后不能交给默认行为
     let target = null;
     try { target = document.getElementById(decodeURIComponent(href.slice(1))); } catch (e) { /* 忽略非法编码 */ }
-    if (target) target.scrollIntoView();
+    if (target) {
+      const targetY = Math.max(0, topOf(target) - scrollAnchorOffset);
+      window.scrollTo({ top: targetY, behavior: 'smooth' });
+    }
     return;
   }
   post({ type: 'link', href });
@@ -258,6 +359,7 @@ async function render(markdown, options) {
 window.MDPreview = {
   render,
   toHtml,
+  toRichTextHtml,
   scrollToLine,
   topLine,
   // 文档所在目录的 URL，相对路径的图片、音视频据此解析
@@ -265,6 +367,21 @@ window.MDPreview = {
     let base = document.querySelector('base');
     if (!base) { base = document.createElement('base'); document.head.prepend(base); }
     base.href = url;
+  },
+  // 与编辑器正文字号保持一致
+  setFontSize(px) {
+    const size = Number(px);
+    if (Number.isFinite(size) && size >= 11 && size <= 32) {
+      document.documentElement.style.setProperty('--mdmde-font-size', `${size}px`);
+    }
+  },
+  // 顶部与底部悬浮玻璃栏穿透留白；anchorOffset 控制滚到指定源码行时的顶部避让
+  setContentInsets(top, bottom, anchorOffset) {
+    const t = Math.max(0, Number(top) || 0);
+    const b = Math.max(0, Number(bottom) || 0);
+    scrollAnchorOffset = Math.max(0, Number(anchorOffset !== undefined ? anchorOffset : t) || 0);
+    document.documentElement.style.setProperty('--mdmde-top-inset', `${t}px`);
+    document.documentElement.style.setProperty('--mdmde-bottom-inset', `max(60vh, ${Math.round(b + 80)}px)`);
   },
   // 纯黑（OLED）只在深色下生效；浅色 / 深色本身跟随系统（WKWebView 可由原生端强制）
   setOLED(on) { document.documentElement.toggleAttribute('data-oled', !!on); },
@@ -277,6 +394,8 @@ window.addEventListener('message', (event) => {
   else if (m.type === 'scrollToLine') scrollToLine(m.line);
   else if (m.type === 'setOLED') window.MDPreview.setOLED(m.on);
   else if (m.type === 'setBase') window.MDPreview.setBase(m.url);
+  else if (m.type === 'setFontSize') window.MDPreview.setFontSize(m.px);
+  else if (m.type === 'setContentInsets') window.MDPreview.setContentInsets(m.top, m.bottom, m.anchorOffset);
 });
 
 post({ type: 'ready' });

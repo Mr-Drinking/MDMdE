@@ -38,7 +38,7 @@ struct StartPageView: View {
                             symbol: "square.and.pencil",
                             tint: .blue
                         ) {
-                            model.createDocument()
+                            model.requestCreateDocument()
                         }
 
                         startActionCard(
@@ -199,6 +199,7 @@ struct StartPageView: View {
             .frame(maxWidth: .infinity)
         }
         .ignoresSafeArea(.container, edges: [.top, .bottom])
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
     }
 

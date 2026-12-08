@@ -131,6 +131,18 @@ struct RenameRequest: Identifiable, Equatable {
     let isFolder: Bool
 }
 
+enum CreateItemKind: Equatable, Sendable {
+    case file
+    case folder
+}
+
+struct CreateItemRequest: Identifiable, Equatable {
+    let id = UUID()
+    let kind: CreateItemKind
+    let folder: String
+    let defaultName: String
+}
+
 struct PendingMissingLink: Identifiable, Equatable {
     let id = UUID()
     let rawLink: String
@@ -139,26 +151,15 @@ struct PendingMissingLink: Identifiable, Equatable {
 
 enum AppVersion {
     static var marketing: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.1"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.2"
     }
 
     static var build: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "2"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "3"
     }
 
     static var displayString: String {
         "\(marketing) (\(build))"
-    }
-}
-
-struct TabSwitchAnimationRequest: Equatable {
-    let token: Int
-    /// +1 表示向右/前进切入（新页从右滑入，旧页向左滑出），-1 表示向左/后退切入。
-    let direction: CGFloat
-    let outgoingSnapshot: UIImage?
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.token == rhs.token
     }
 }
 
@@ -257,8 +258,7 @@ final class AppModel {
         didSet { if showsOverview { dismissKeyboard() } }
     }
     var activeSheet: ActiveSheet?
-    var isPresentingFolderImporter = false
-    var folderImporterReauthWorkspaceID: UUID?
+    var createItemRequest: CreateItemRequest?
     var renameRequest: RenameRequest?
     var pendingRemoveWorkspace: String?
     var pendingDeleteAppFolder: String?
@@ -266,16 +266,15 @@ final class AppModel {
     var pendingMissingLocalLink: PendingMissingLink?
     var toastMessage: String?
 
-    /// 标签页总览实时页面截图缓存（切页或打开总览前由当前页面视图抓取）。
+    /// 标签页总览纯内容页面截图缓存（仅截取编辑器或预览 WKWebView，绝不包含悬浮栏或总览本身）。
     var tabSnapshots: [UUID: UIImage] = [:]
-    @ObservationIgnored var captureActiveTabSnapshotHandler: (() -> UIImage?)?
 
-    /// 方向性标签页切换动画请求（由 TabDetailWorkspace 消费并做跟手过渡）。
-    var tabSwitchAnimation: TabSwitchAnimationRequest?
-    @ObservationIgnored private var nextTabSwitchToken = 0
-
+    /// 导入外部文件夹后请求自动展开文件树（iPhone 弹 Sheet，iPad 展开侧边栏）。
+    var revealImportedWorkspaceID = 0
     var revealSidebarRequestID = 0
     var overlayAutoDismissID = 0
+
+    @ObservationIgnored private var folderPickerPresenter: FolderPickerPresenter?
 
     // MARK: UserDefaults 键
 
@@ -629,8 +628,10 @@ final class AppModel {
             guard tabs.indices.contains(currentIndex) else { return }
             var h = tabs[currentIndex].history
             if h.goBack() {
-                triggerTabSwitchAnimation(direction: -1)
-                tabs[currentIndex].history = h
+                captureCurrentTabSnapshot()
+                withAnimation(.snappy(duration: 0.22)) {
+                    tabs[currentIndex].history = h
+                }
             }
         case .switchTab:
             guard currentIndex > 0 else { return }
@@ -654,8 +655,10 @@ final class AppModel {
             guard tabs.indices.contains(currentIndex) else { return }
             var h = tabs[currentIndex].history
             if h.goForward() {
-                triggerTabSwitchAnimation(direction: 1)
-                tabs[currentIndex].history = h
+                captureCurrentTabSnapshot()
+                withAnimation(.snappy(duration: 0.22)) {
+                    tabs[currentIndex].history = h
+                }
             }
         case .switchTab:
             if currentIndex + 1 < tabs.count {
@@ -735,25 +738,22 @@ final class AppModel {
         if h.goForward() { tabs[currentIndex].history = h }
     }
 
-    /// 主动抓取当前活动标签页的真实界面截图，供标签页总览与切换动画使用。
+    /// 仅抓取当前文稿的纯内容视图截图（编辑器或预览 WKWebView），供标签页总览展示。
     @discardableResult
     func captureCurrentTabSnapshot() -> UIImage? {
-        if let image = captureActiveTabSnapshotHandler?() {
+        guard !showsOverview else { return tabSnapshots[selectedID] }
+        guard let doc = currentDocument,
+              let session = sessions.existingSession(for: doc),
+              session.isLoaded
+        else {
+            tabSnapshots.removeValue(forKey: selectedID)
+            return nil
+        }
+        if let image = session.captureContentSnapshot(display: currentDisplay) {
             tabSnapshots[selectedID] = image
             return image
         }
         return tabSnapshots[selectedID]
-    }
-
-    private func triggerTabSwitchAnimation(direction: CGFloat) {
-        guard !showsOverview else { return }
-        let outgoing = captureCurrentTabSnapshot()
-        nextTabSwitchToken += 1
-        tabSwitchAnimation = TabSwitchAnimationRequest(
-            token: nextTabSwitchToken,
-            direction: direction,
-            outgoingSnapshot: outgoing
-        )
     }
 
     func openTabOverview() {
@@ -766,19 +766,14 @@ final class AppModel {
 
     func selectTab(_ id: UUID, animated: Bool = true) {
         guard id != selectedID,
-              let newIndex = tabs.firstIndex(where: { $0.id == id })
+              tabs.contains(where: { $0.id == id })
         else { return }
-        let oldIndex = currentIndex
-        if animated && !showsOverview {
-            triggerTabSwitchAnimation(direction: newIndex >= oldIndex ? 1 : -1)
-        } else {
-            captureCurrentTabSnapshot()
-        }
+        captureCurrentTabSnapshot()
         dismissKeyboard()
         endAddressEditing()
         sessions.snapshotAllAndPersist()
         if animated {
-            withAnimation(.snappy(duration: 0.24)) {
+            withAnimation(.snappy(duration: 0.22)) {
                 selectedID = id
             }
         } else {
@@ -787,17 +782,13 @@ final class AppModel {
     }
 
     func newTab(page: TabPage = .startPage, display: DocDisplay = .edit, openerID: UUID? = nil, animated: Bool = true) {
-        if animated && !showsOverview {
-            triggerTabSwitchAnimation(direction: 1)
-        } else {
-            captureCurrentTabSnapshot()
-        }
+        captureCurrentTabSnapshot()
         dismissKeyboard()
         endAddressEditing()
         let tab = BrowserTab(historyEntries: [page], historyIndex: 0, display: display, openerID: openerID)
         let insertAt = min(currentIndex + 1, tabs.count)
         if animated {
-            withAnimation(.snappy(duration: 0.24)) {
+            withAnimation(.snappy(duration: 0.22)) {
                 tabs.insert(tab, at: insertAt)
                 selectedID = tab.id
             }
@@ -811,9 +802,6 @@ final class AppModel {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         dismissKeyboard()
         let closing = tabs[index]
-        if closing.id == selectedID && !showsOverview {
-            triggerTabSwitchAnimation(direction: -1)
-        }
         tabSnapshots.removeValue(forKey: closing.id)
         recordClosed(closing)
 
@@ -821,6 +809,10 @@ final class AppModel {
             let fresh = BrowserTab()
             tabs = [fresh]
             selectedID = fresh.id
+            // 最后一个标签页被关掉时回到干净起始页并自动退出总览，避免留下点不掉的空起始页卡片
+            if showsOverview {
+                showsOverview = false
+            }
         } else {
             tabs.remove(at: index)
             if closing.id == selectedID {
@@ -854,6 +846,9 @@ final class AppModel {
         let fresh = BrowserTab()
         tabs = [fresh]
         selectedID = fresh.id
+        if showsOverview {
+            showsOverview = false
+        }
         pruneUnusedSessions()
     }
 
@@ -865,9 +860,7 @@ final class AppModel {
             selectTab(existing.id, animated: animated)
             return
         }
-        if animated && !showsOverview {
-            triggerTabSwitchAnimation(direction: 1)
-        }
+        captureCurrentTabSnapshot()
         var copy = restored
         copy.id = UUID()
         if let path = copy.documentPath, !store.isFile(path) {
@@ -875,7 +868,7 @@ final class AppModel {
         }
         let insertAt = min(currentIndex + 1, tabs.count)
         if animated {
-            withAnimation(.snappy(duration: 0.24)) {
+            withAnimation(.snappy(duration: 0.22)) {
                 tabs.insert(copy, at: insertAt)
                 selectedID = copy.id
             }
@@ -1045,37 +1038,29 @@ final class AppModel {
 
     func requestOpenExternalFolder(reauthWorkspaceID: UUID? = nil) {
         dismissKeyboard()
-        folderImporterReauthWorkspaceID = reauthWorkspaceID
-        // 若从 Menu 弹出菜单内触发，延后一个 runloop 周期等菜单收起再拉起系统文件夹选择器，避免 UIKit 并发弹层被吞
-        DispatchQueue.main.async { [weak self] in
-            self?.isPresentingFolderImporter = true
-        }
+        let presenter = FolderPickerPresenter()
+        folderPickerPresenter = presenter
+        presenter.present(
+            onPick: { [weak self] url in
+                guard let self else { return }
+                self.folderPickerPresenter = nil
+                self.mountFolder(url: url, replacingWorkspaceID: reauthWorkspaceID, revealAfterMount: true)
+            },
+            onCancel: { [weak self] in
+                self?.folderPickerPresenter = nil
+            }
+        )
     }
 
-    func handleFolderImporterResult(_ result: Result<[URL], Error>) {
-        let reauthID = folderImporterReauthWorkspaceID
-        folderImporterReauthWorkspaceID = nil
-        isPresentingFolderImporter = false
-        switch result {
-        case .success(let urls):
-            guard let url = urls.first else { return }
-            mountFolder(url: url, replacingWorkspaceID: reauthID)
-        case .failure(let error):
-            showToast("无法打开文件夹：\(error.localizedDescription)")
-        }
-    }
-
-    func handleFolderImporterCancelled() {
-        folderImporterReauthWorkspaceID = nil
-        isPresentingFolderImporter = false
-    }
-
-    func mountFolder(url: URL, replacingWorkspaceID: UUID?) {
+    func mountFolder(url: URL, replacingWorkspaceID: UUID?, revealAfterMount: Bool = false) {
         do {
             let ws = try store.mountExternalFolder(url: url, replacingWorkspaceID: replacingWorkspaceID)
             setExpanded(ws.name, true)
             setLocationSectionExpanded(ws.kind, true)
             revealTarget = ws.name
+            if revealAfterMount && !showsFileTreeSheet {
+                revealImportedWorkspaceID += 1
+            }
             showToast("已打开文件夹“\(ws.name)”")
         } catch {
             showToast("无法挂载文件夹：\(error.localizedDescription)")
@@ -1093,6 +1078,7 @@ final class AppModel {
 
     func deleteAppDocumentsWorkspace(named name: String) {
         do {
+            sessions.discardAndRemove(prefix: name)
             let deleted = try store.deleteAppDocumentsWorkspace(named: name)
             if deleted {
                 cleanupDeletedPrefix(name)
@@ -1100,6 +1086,31 @@ final class AppModel {
             }
         } catch {
             showToast("删除文件夹失败：\(error.localizedDescription)")
+        }
+    }
+
+    func requestCreateDocument(in folder: String? = nil) {
+        dismissKeyboard()
+        let target = (folder?.isEmpty == false) ? folder! : targetFolderForNewItem
+        let suggestion = store.suggestedNewDocumentName(in: target)
+        createItemRequest = CreateItemRequest(kind: .file, folder: target, defaultName: suggestion)
+    }
+
+    func requestCreateFolder(in folder: String? = nil) {
+        dismissKeyboard()
+        let target = (folder?.isEmpty == false) ? folder! : targetFolderForNewItem
+        let suggestion = store.suggestedNewFolderName(in: target)
+        createItemRequest = CreateItemRequest(kind: .folder, folder: target, defaultName: suggestion)
+    }
+
+    func confirmCreateItem(_ request: CreateItemRequest, inputName: String) {
+        let trimmed = inputName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveName = trimmed.isEmpty ? nil : trimmed
+        switch request.kind {
+        case .file:
+            createDocument(in: request.folder, named: effectiveName)
+        case .folder:
+            createFolder(in: request.folder, named: effectiveName)
         }
     }
 
@@ -1181,6 +1192,8 @@ final class AppModel {
 
     func delete(paths: [String]) {
         do {
+            // 先丢弃并关闭对应 UIDocument，防止磁盘删除后被自动保存复活
+            for p in paths { sessions.discardAndRemove(prefix: p) }
             try store.delete(paths: paths)
             for p in paths { cleanupDeletedPrefix(p) }
             selectedFilePaths.subtract(paths)

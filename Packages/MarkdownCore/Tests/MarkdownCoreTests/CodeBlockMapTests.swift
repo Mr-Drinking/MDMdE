@@ -149,6 +149,52 @@ final class CodeBlockMapTests: XCTestCase {
         XCTAssertEqual(merged.changeInLength, -1)
         XCTAssertEqual(merged.range, NSRange(location: 2, length: 7))                     // 覆盖到原来插入的那段（平移到 6..<9）
     }
+
+    func testFindsMultiLineAndSingleLineDollarMathBlocks() {
+        let text = """
+        正文。
+
+        $$
+        \\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi}
+        $$
+
+        $$E = mc^2$$
+
+        后文。
+
+        """
+        let map = CodeBlockMap(text: text)
+        XCTAssertEqual(map.ranges.count, 2)
+        XCTAssertTrue(map.isCode(at: location(of: "\\int", in: text)))
+        XCTAssertTrue(map.isCode(at: location(of: "E = mc^2", in: text)))
+        XCTAssertFalse(map.isCode(at: location(of: "正文", in: text)))
+        XCTAssertFalse(map.isCode(at: location(of: "后文", in: text)))
+    }
+
+    func testDollarFenceInsideCodeBlockDoesNotCloseCodeBlock() {
+        let text = "```\n$$\nlet x = 1\n```\n正文\n"
+        let map = CodeBlockMap(text: text)
+        XCTAssertEqual(map.ranges.count, 1)
+        XCTAssertTrue(map.isCode(at: location(of: "let x = 1", in: text)))
+        XCTAssertFalse(map.isCode(at: location(of: "正文", in: text)))
+    }
+
+    func testOpeningAndClosingDollarMathBlockRestylesIncrementally() {
+        let base = "前文\n\n公式行\n后文\n"
+        let old = CodeBlockMap(text: base)
+        let at = location(of: "公式行", in: base)
+        let (opened, editOpen) = apply(base, replacing: NSRange(location: at, length: 0), with: "$$\n")
+        let openMap = CodeBlockMap(text: opened)
+        let restyle1 = openMap.restyleRange(comparedTo: old, edit: editOpen)
+        XCTAssertEqual(restyle1, NSRange(location: at, length: length(opened) - at))
+
+        let afterFormula = location(of: "后文", in: opened)
+        let (closed, editClose) = apply(opened, replacing: NSRange(location: afterFormula, length: 0), with: "$$\n")
+        let closeMap = CodeBlockMap(text: closed)
+        let restyle2 = closeMap.restyleRange(comparedTo: openMap, edit: editClose)
+        XCTAssertEqual(restyle2, NSRange(location: afterFormula, length: length(closed) - afterFormula))
+        XCTAssertFalse(closeMap.isCode(at: location(of: "后文", in: closed)))
+    }
 }
 
 final class LineHeightTests: XCTestCase {

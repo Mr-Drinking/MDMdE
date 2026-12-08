@@ -3,10 +3,10 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 剪贴板复制模块（ADR-007 / ADR-012）：
-//   · 默认写作模式（关闭行号）：系统「拷贝 / 剪切」同时写入干净语义 HTML（public.html）与纯文本后备，
+//   · 默认写作模式（关闭行号）：直接接管系统「拷贝 / 剪切」，写入干净语义 HTML（public.html）与纯文本后备，
 //     粘贴到系统备忘录、邮件、Pages、微信时呈现富文本，且公式保留干净源码不会出现 KaTeX 双重 DOM 炸裂；
-//   · 源码模式（打开行号）：系统「拷贝 / 剪切」仅写入纯 Markdown 源码；
-//   · 在系统编辑菜单中提供另一模式的显式入口（「拷贝Markdown源码」或「拷贝为富文本」）。
+//   · 源码模式（打开行号）：直接接管系统「拷贝 / 剪切」，仅写入纯 Markdown 源码；
+//   · 不在编辑菜单里额外塞入「拷贝为富文本 / 拷贝Markdown源码」冗余按钮。
 
 import MarkdownCore
 import UIKit
@@ -46,24 +46,6 @@ final class ClipboardModule: EditorModule {
 
     func preferencesDidChange(_ preferences: EditorPreferences) {
         showsLineNumbers = preferences.showsLineNumbers
-    }
-
-    /// 供编辑菜单在非空选区时补充与当前默认模式相反的显式拷贝动作。
-    func alternateCopyActions(for ranges: [NSValue]) -> [UIMenuElement] {
-        guard let selected = selectedMarkdown(from: ranges), !selected.isEmpty else { return [] }
-        if showsLineNumbers {
-            let copyRich = UIAction(title: "拷贝为富文本", image: UIImage(systemName: "doc.richtext")) { [weak self] _ in
-                self?.writeRichText(selected)
-                self?.onShowToast?("已拷贝为富文本")
-            }
-            return [copyRich]
-        } else {
-            let copyRaw = UIAction(title: "拷贝Markdown源码", image: UIImage(systemName: "chevron.left.forwardslash.chevron.right")) { [weak self] _ in
-                self?.writePlainMarkdown(selected)
-                self?.onShowToast?("已拷贝Markdown源码")
-            }
-            return [copyRaw]
-        }
     }
 
     // MARK: - 内部实现

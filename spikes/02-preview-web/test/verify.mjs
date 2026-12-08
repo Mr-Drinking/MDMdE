@@ -52,7 +52,7 @@ const found = await page.evaluate(() => {
     任务复选框: q('input[type=checkbox]'),
     表格: q('table:not(.frontmatter)'),
     脚注区: q('.footnotes'),
-    公式: q('.katex'),
+    公式: q('.math-inline mjx-container, .math-block mjx-container'),
     Mermaid图: q('.mermaid-block svg'),
     代码着色: q('pre code [class^=hljs-]'),
     kbd: q('kbd'), sub: q('sub'), sup: q('sup'), details: q('details'),
@@ -86,7 +86,7 @@ const shotPair = async (locator) => {
 };
 const formulaShots = async () => {
   const out = [];
-  for (const el of await page.locator('#content .katex').all()) out.push(await el.screenshot());
+  for (const el of await page.locator('#content .math-inline mjx-container, #content .math-block mjx-container').all()) out.push(await el.screenshot());
   return out;
 };
 const formulasBefore = await formulaShots();

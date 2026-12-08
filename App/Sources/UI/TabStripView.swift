@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 宽屏 / 横屏极简标签条（docs/safari-tabs.md，纯 SwiftUI + matchedGeometryEffect + .reorderable()）。
+// 宽屏 / 横屏液态玻璃标签条（docs/safari-tabs.md，纯 SwiftUI + Liquid Glass + matchedGeometryEffect + .reorderable()）。
 
 import MarkdownCore
 import SwiftUI
@@ -11,14 +11,22 @@ struct TabStripView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @Namespace private var stripNamespace
 
+    private var barHeight: CGFloat {
+        verticalSizeClass == .compact ? 32 : 36
+    }
+
     var body: some View {
+        let segmentHeight = barHeight - 4
+
         GeometryReader { geometry in
             let tabs = model.tabs
             let count = max(tabs.count, 1)
-            let available = max(0, geometry.size.width - 24)
+            // 与 WideTopBar 的 .padding(.horizontal, 14) 严格左右对齐
+            let available = max(0, geometry.size.width - 28)
             let innerWidth = max(0, available - 4)
             let equalWidth = innerWidth / CGFloat(count)
             let itemWidth = max(min(148, innerWidth), equalWidth)
@@ -35,9 +43,10 @@ struct TabStripView: View {
                                 tab: tab,
                                 isSelected: isSelected,
                                 showsTrailingDivider: showsDivider,
+                                compact: verticalSizeClass == .compact,
                                 namespace: stripNamespace
                             )
-                            .frame(width: itemWidth, height: 34)
+                            .frame(width: itemWidth, height: segmentHeight)
                             .id(tab.id)
                         }
                         .reorderable()
@@ -55,10 +64,10 @@ struct TabStripView: View {
                     }
                 }
                 .scrollIndicators(.hidden)
-                .frame(width: available, height: 38)
-                .background(trackBackground, in: Capsule())
+                .frame(width: available, height: barHeight)
                 .clipShape(Capsule())
-                .padding(.horizontal, 12)
+                .glassEffect(.regular.interactive(), in: Capsule())
+                .padding(.horizontal, 14)
                 .onChange(of: model.selectedID, initial: true) { _, selected in
                     withAnimation(.snappy(duration: 0.22)) {
                         proxy.scrollTo(selected, anchor: .center)
@@ -73,12 +82,8 @@ struct TabStripView: View {
                 }
             }
         }
-        .frame(height: 38)
+        .frame(height: barHeight)
         .opacity(appearsActive ? 1.0 : 0.65)
-    }
-
-    private var trackBackground: Color {
-        colorScheme == .dark ? Color.white.opacity(0.10) : Color(.tertiarySystemFill)
     }
 }
 
@@ -86,6 +91,7 @@ private struct TabStripSegment: View {
     let tab: BrowserTab
     let isSelected: Bool
     let showsTrailingDivider: Bool
+    let compact: Bool
     let namespace: Namespace.ID
 
     @Environment(AppModel.self) private var model
@@ -97,7 +103,7 @@ private struct TabStripSegment: View {
 
             if isSelected {
                 Capsule()
-                    .fill(colorScheme == .dark ? Color.white.opacity(0.18) : Color(.systemBackground))
+                    .fill(colorScheme == .dark ? Color.white.opacity(0.20) : Color(.systemBackground).opacity(0.92))
                     .overlay {
                         Capsule()
                             .strokeBorder(
@@ -105,20 +111,20 @@ private struct TabStripSegment: View {
                                 lineWidth: 0.5
                             )
                     }
-                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.20 : 0.08), radius: 2.5, y: 0.5)
+                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.18 : 0.08), radius: 2, y: 0.5)
                     .matchedGeometryEffect(id: "activeTabCapsule", in: namespace)
             }
 
             HStack(spacing: 5) {
                 Image(systemName: model.kind(of: tab).symbol)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: compact ? 11 : 12, weight: .medium))
                     .foregroundStyle(isSelected ? .primary : .secondary)
                 Text(model.title(of: tab))
-                    .font(.system(size: 13.5, weight: isSelected ? .semibold : .regular))
+                    .font(.system(size: compact ? 12.5 : 13.5, weight: isSelected ? .semibold : .regular))
                     .foregroundStyle(isSelected ? .primary : .secondary)
                     .lineLimit(1)
             }
-            .padding(.horizontal, isSelected ? 36 : 12)
+            .padding(.horizontal, isSelected ? 32 : 10)
 
             if isSelected {
                 HStack {
@@ -126,10 +132,10 @@ private struct TabStripSegment: View {
                         withAnimation(.snappy(duration: 0.2)) { model.closeTab(tab.id) }
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 16))
+                            .font(.system(size: compact ? 14.5 : 16))
                             .symbolRenderingMode(.monochrome)
-                            .foregroundStyle(.primary.opacity(colorScheme == .dark ? 0.88 : 0.78))
-                            .frame(width: 34, height: 34)
+                            .foregroundStyle(.primary.opacity(colorScheme == .dark ? 0.85 : 0.72))
+                            .frame(width: compact ? 28 : 32, height: compact ? 28 : 32)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
@@ -143,8 +149,8 @@ private struct TabStripSegment: View {
                 HStack {
                     Spacer(minLength: 0)
                     Rectangle()
-                        .fill(Color(.separator).opacity(0.55))
-                        .frame(width: 0.5, height: 16)
+                        .fill(Color(.separator).opacity(0.5))
+                        .frame(width: 0.5, height: compact ? 14 : 16)
                 }
             }
         }

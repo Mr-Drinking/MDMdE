@@ -68,12 +68,17 @@ targets:
             LSItemContentTypes:
               - public.plain-text
               - public.text
+          - CFBundleTypeName: Folder Workspace
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.folder
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.mr-drinking.mdmde
         PRODUCT_NAME: MDMdE
-        MARKETING_VERSION: "0.1.1"
-        CURRENT_PROJECT_VERSION: "2"
+        MARKETING_VERSION: "0.1.2"
+        CURRENT_PROJECT_VERSION: "3"
         SWIFT_VERSION: "6.0"
         SWIFT_APPROACHABLE_CONCURRENCY: YES
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
@@ -82,12 +87,30 @@ targets:
         CODE_SIGN_STYLE: Automatic
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+  MDMdEUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: App/UITests
+    dependencies:
+      - target: MDMdE
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.mr-drinking.mdmde.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "6.0"
+        TEST_TARGET_NAME: MDMdE
 schemes:
   MDMdE:
     build:
       targets:
         MDMdE: all
+        MDMdEUITests: [test]
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - MDMdEUITests
     archive:
       config: Release

@@ -196,4 +196,31 @@ final class InlineParserTests: XCTestCase {
         XCTAssertEqual(index.utf16Offset(forZeroBasedLine: 0), 0)
         XCTAssertEqual(index.utf16Offset(forZeroBasedLine: 3), 9)
     }
+
+    func testInlineMathSpansAndPriceGuards() {
+        let text = "质能方程$E=mc^2$与$a_1 * b_2$成立，花了 $5 和 $10 元，段内 $$x+y$$ 也可。"
+        let ns = text as NSString
+        let parsed = InlineParser.parse(text)
+        let maths = parsed.spans.filter { $0.kind == .mathSpan }
+        XCTAssertEqual(maths.count, 3)
+        XCTAssertEqual(ns.substring(with: maths[0].wholeRange), "$E=mc^2$")
+        XCTAssertEqual(ns.substring(with: maths[0].contentRange), "E=mc^2")
+        XCTAssertEqual(ns.substring(with: maths[1].wholeRange), "$a_1 * b_2$")
+        XCTAssertEqual(ns.substring(with: maths[2].wholeRange), "$$x+y$$")
+        XCTAssertEqual(ns.substring(with: maths[2].openMarkerRange), "$$")
+        XCTAssertEqual(ns.substring(with: maths[2].closeMarkerRange), "$$")
+        // 公式内的下划线与星号不应被误识别为斜体或加粗
+        XCTAssertFalse(parsed.spans.contains { $0.kind == .emphasis || $0.kind == .strong })
+        XCTAssertTrue(parsed.hasInlineCode)
+    }
+
+    func testEscapedDollarAndBacktickCodeBeatInlineMath() {
+        let text = "转义 \\$5 与 \\$10，代码 `$E=mc^2$`，内部转义 $\\text{\\$5}+x$。"
+        let ns = text as NSString
+        let parsed = InlineParser.parse(text)
+        let maths = parsed.spans.filter { $0.kind == .mathSpan }
+        XCTAssertEqual(maths.count, 1)
+        XCTAssertEqual(ns.substring(with: maths[0].wholeRange), "$\\text{\\$5}+x$")
+        XCTAssertEqual(parsed.spans.filter { $0.kind == .codeSpan }.count, 1)
+    }
 }

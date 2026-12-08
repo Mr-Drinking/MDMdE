@@ -183,6 +183,9 @@ private struct DocumentSessionContentView: View {
             },
             onScrollChromeUpdate: { deltaY, isAtTop in
                 onScrollChromeUpdate(deltaY, isAtTop)
+            },
+            onRegisterSnapshotProvider: { provider in
+                session.previewSnapshotProvider = provider
             }
         )
         .ignoresSafeArea(.container, edges: [.top, .bottom])

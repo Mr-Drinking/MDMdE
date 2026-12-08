@@ -40,8 +40,8 @@ public struct TextEdit: Equatable, Sendable {
     }
 }
 
-/// 整篇文档里「不做行内解析」的区间：开头的 YAML 头和围栏代码块，按位置排好序。
-/// 每次文本变化后整篇重新扫描（线性时间）。规则是原型级的：只认行首的 ``` 和 ~~~，不认缩进代码块。
+/// 整篇文档里「不做行内解析」的区间：开头的 YAML 头、围栏代码块与 `$$` 块级公式，按位置排好序。
+/// 每次文本变化后整篇重新扫描（线性时间）。规则：识别行首的 ```、~~~、$$ 及文首 YAML 头，不认缩进代码块。
 public struct CodeBlockMap: Equatable, Sendable {
     public private(set) var ranges: [NSRange] = []
 
@@ -67,7 +67,12 @@ public struct CodeBlockMap: Equatable, Sendable {
                     fenceStart = nil
                 }
             } else if let start = fenceStart {
-                if line.hasPrefix(fenceMarker), line.allSatisfy({ $0 == fenceMarker.first }) {
+                if fenceMarker == "$$" {
+                    if Self.isClosingDollarFence(line) {
+                        ranges.append(NSRange(location: start, length: NSMaxRange(lineRange) - start))
+                        fenceStart = nil
+                    }
+                } else if line.hasPrefix(fenceMarker), line.allSatisfy({ $0 == fenceMarker.first }) {
                     ranges.append(NSRange(location: start, length: NSMaxRange(lineRange) - start))
                     fenceStart = nil
                 }
@@ -75,12 +80,40 @@ public struct CodeBlockMap: Equatable, Sendable {
                 let marker = line.first!
                 fenceMarker = String(line.prefix(while: { $0 == marker }))
                 fenceStart = lineRange.location
+            } else if line.hasPrefix("$$") {
+                if Self.isSingleLineDollarBlock(line) {
+                    ranges.append(lineRange)
+                } else {
+                    fenceMarker = "$$"
+                    fenceStart = lineRange.location
+                }
             }
             location = NSMaxRange(lineRange)
             lineNumber += 1
         }
         // 没有闭合的围栏（或 YAML 头）一直延伸到文末
         if let start = fenceStart { ranges.append(NSRange(location: start, length: content.length - start)) }
+    }
+
+    /// 独立一行的 `$$ ... $$` 公式块（不含 `$$$$` 空块或被反斜杠转义的 `\$$`）。
+    private static func isSingleLineDollarBlock(_ trimmedLine: String) -> Bool {
+        guard trimmedLine.count > 4, trimmedLine.hasPrefix("$$"), trimmedLine.hasSuffix("$$") else { return false }
+        let beforeClose = trimmedLine.dropLast(2)
+        return !hasOddTrailingBackslashes(beforeClose)
+    }
+
+    private static func isClosingDollarFence(_ trimmedLine: String) -> Bool {
+        guard trimmedLine.hasSuffix("$$") else { return false }
+        let beforeClose = trimmedLine.dropLast(2)
+        return !hasOddTrailingBackslashes(beforeClose)
+    }
+
+    private static func hasOddTrailingBackslashes<S: StringProtocol>(_ text: S) -> Bool {
+        var count = 0
+        for scalar in text.unicodeScalars.reversed() {
+            if scalar == "\\" { count += 1 } else { break }
+        }
+        return (count & 1) == 1
     }
 
     /// 这个位置是否在代码块或 YAML 头里。

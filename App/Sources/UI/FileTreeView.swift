@@ -15,6 +15,7 @@ struct FileTreePanel: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var renameText = ""
+    @State private var createNameText = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -69,10 +70,13 @@ struct FileTreePanel: View {
         .overlay(alignment: .top) {
             if isSheet, let toast = model.toastMessage {
                 ToastPill(message: toast)
-                    .padding(.top, 14)
+                    .padding(.top, 28)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .allowsHitTesting(false)
             }
+        }
+        .onAppear {
+            _ = model.store.rescanAllWorkspaces()
         }
         .animation(.snappy(duration: 0.24), value: model.toastMessage)
         .onDrop(of: [.folder, .fileURL], isTargeted: nil) { providers in
@@ -107,6 +111,31 @@ struct FileTreePanel: View {
         }
         .onChange(of: model.renameRequest) { _, req in
             if let req { renameText = WorkspacePath.name(of: req.path) }
+        }
+        .alert(
+            model.createItemRequest?.kind == .folder ? "新建文件夹" : "新建文件",
+            isPresented: Binding(
+                get: { isSheet && model.createItemRequest != nil },
+                set: { if !$0 && isSheet { model.createItemRequest = nil } }
+            )
+        ) {
+            TextField(model.createItemRequest?.defaultName ?? "名称", text: $createNameText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("取消", role: .cancel) { model.createItemRequest = nil }
+            Button("创建") {
+                if let req = model.createItemRequest {
+                    model.createItemRequest = nil
+                    model.confirmCreateItem(req, inputName: createNameText)
+                }
+            }
+        } message: {
+            if let req = model.createItemRequest {
+                Text("在“\(WorkspacePath.name(of: req.folder))”中创建，留空将使用“\(req.defaultName)”。")
+            }
+        }
+        .onChange(of: model.createItemRequest) { _, req in
+            if req != nil { createNameText = "" }
         }
         .confirmationDialog(
             "从列表移除“\(model.pendingRemoveWorkspace ?? "")”？",
@@ -157,27 +186,6 @@ struct FileTreePanel: View {
                     SheetRouter(sheet: sheet)
                         .environment(model)
                 }
-        }
-        .background {
-            Color.clear
-                .fileImporter(
-                    isPresented: Binding(
-                        get: { isSheet && model.isPresentingFolderImporter },
-                        set: { newValue in
-                            if !newValue && isSheet {
-                                model.isPresentingFolderImporter = false
-                            }
-                        }
-                    ),
-                    allowedContentTypes: [.folder],
-                    allowsMultipleSelection: false,
-                    onCompletion: { result in
-                        model.handleFolderImporterResult(result)
-                    },
-                    onCancellation: {
-                        model.handleFolderImporterCancelled()
-                    }
-                )
         }
     }
 
@@ -302,10 +310,10 @@ struct FileTreePanel: View {
                     // 统一“新建”入口：点一下弹出新建文件、新建文件夹、打开外部文件夹
                     Menu {
                         Button("新建文件", systemImage: "doc.badge.plus") {
-                            model.createDocument()
+                            model.requestCreateDocument()
                         }
                         Button("新建文件夹", systemImage: "folder.badge.plus") {
-                            model.createFolder()
+                            model.requestCreateFolder()
                         }
                         Divider()
                         Button("打开外部文件夹…", systemImage: "folder.badge.gearshape") {
@@ -435,9 +443,9 @@ private struct RootWorkspaceRow: View {
                 }
             }
             .contextMenu {
-                Button("新建文件", systemImage: "doc.badge.plus") { model.createDocument(in: path) }
+                Button("新建文件", systemImage: "doc.badge.plus") { model.requestCreateDocument(in: path) }
                 if workspace.origin != .appDocumentsLooseFiles {
-                    Button("新建文件夹", systemImage: "folder.badge.plus") { model.createFolder(in: path) }
+                    Button("新建文件夹", systemImage: "folder.badge.plus") { model.requestCreateFolder(in: path) }
                 }
                 Button("刷新目录", systemImage: "arrow.clockwise") {
                     _ = model.store.rescanAllWorkspaces()
@@ -512,6 +520,15 @@ private struct TreeRowsView: View {
             }
         }
         .id(path)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button("删除", systemImage: "trash", role: .destructive) {
+                withAnimation(.snappy(duration: 0.2)) { model.delete(paths: [path]) }
+            }
+            Button("重命名", systemImage: "pencil") {
+                model.renameRequest = RenameRequest(path: path, isFolder: true)
+            }
+            .tint(.orange)
+        }
         .contextMenu { folderContextMenu(path) }
     }
 
@@ -547,6 +564,15 @@ private struct TreeRowsView: View {
             .fontWeight(isCurrent ? .semibold : .regular)
         }
         .id(path)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button("删除", systemImage: "trash", role: .destructive) {
+                withAnimation(.snappy(duration: 0.2)) { model.delete(paths: [path]) }
+            }
+            Button("重命名", systemImage: "pencil") {
+                model.renameRequest = RenameRequest(path: path, isFolder: false)
+            }
+            .tint(.orange)
+        }
         .contextMenu { fileContextMenu(path) }
     }
 
@@ -638,8 +664,8 @@ private struct TreeRowsView: View {
             }
         }
 
-        Button("新建文件", systemImage: "doc.badge.plus") { model.createDocument(in: path) }
-        Button("新建文件夹", systemImage: "folder.badge.plus") { model.createFolder(in: path) }
+        Button("新建文件", systemImage: "doc.badge.plus") { model.requestCreateDocument(in: path) }
+        Button("新建文件夹", systemImage: "folder.badge.plus") { model.requestCreateFolder(in: path) }
 
         Divider()
 

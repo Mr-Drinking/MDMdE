@@ -43,6 +43,7 @@ public enum ParagraphBlockKind: Equatable, Hashable, Sendable {
 public enum InlineSpanKind: Equatable, Hashable, Sendable {
     case escape
     case codeSpan
+    case mathSpan
     case strong
     case emphasis
     case strikethrough
@@ -111,9 +112,9 @@ public struct ParsedParagraph: Equatable, Sendable {
         self.spans = spans
     }
 
-    /// 段落内是否包含行内代码（供自定义排版片段快速判断是否需要圆角底色）。
+    /// 段落内是否包含行内代码或行内公式（供自定义排版片段快速判断是否需要圆角底色）。
     public var hasInlineCode: Bool {
-        spans.contains { $0.kind == .codeSpan }
+        spans.contains { $0.kind == .codeSpan || $0.kind == .mathSpan }
     }
 
     /// 段落是否属于代码块（含 YAML 头）。
@@ -489,6 +490,19 @@ public enum InlineParser {
                     continue
                 }
 
+                // 2b. 行内数学公式（`$...$` 与段内 `$$...$$`，内部不做强调解析，与预览 MathJax 口径一致）
+                if ch == "$" {
+                    if let math = parseInlineMath(from: i) {
+                        spans.append(math.span)
+                        i = math.nextIndex
+                        continue
+                    }
+                    if i + 1 < end && s[i + 1] == "$" {
+                        i += 2
+                        continue
+                    }
+                }
+
                 // 3. 自动链接 `<scheme:...>` 或行内 HTML 标签
                 if ch == "<" {
                     if let autolink = parseAngleAutolink(from: i) {
@@ -618,6 +632,68 @@ public enum InlineParser {
                 } else {
                     j += 1
                 }
+            }
+            return nil
+        }
+
+        private func parseInlineMath(from index: Int) -> (span: InlineSpan, nextIndex: Int)? {
+            let s = table.scalars
+            guard index < end, s[index] == "$" else { return nil }
+
+            // 1. 段内 $$ ... $$
+            if index + 1 < end && s[index + 1] == "$" {
+                var j = index + 2
+                while j + 1 < end {
+                    if s[j] == "\\" {
+                        j += 2
+                        continue
+                    }
+                    if s[j] == "$" && s[j + 1] == "$" {
+                        guard j > index + 2 else { return nil }
+                        let span = InlineSpan(
+                            kind: .mathSpan,
+                            wholeRange: table.range(index, j + 2),
+                            openMarkerRange: table.range(index, index + 2),
+                            contentRange: table.range(index + 2, j),
+                            closeMarkerRange: table.range(j, j + 2)
+                        )
+                        return (span, j + 2)
+                    }
+                    j += 1
+                }
+                return nil
+            }
+
+            // 2. 行内 $ ... $（紧邻中文无需空格；避开 $5 和 $10 等货币价格）
+            guard index + 1 < end else { return nil }
+            let afterOpen = s[index + 1]
+            if afterOpen == " " || afterOpen == "\t" || afterOpen == "\n" || afterOpen == "\r" {
+                return nil
+            }
+            var j = index + 1
+            while j < end {
+                if s[j] == "\\" {
+                    j += 2
+                    continue
+                }
+                if s[j] == "$" {
+                    let beforeClose = s[j - 1]
+                    if j == index + 1 || beforeClose == " " || beforeClose == "\t" || beforeClose == "\n" || beforeClose == "\r" {
+                        return nil
+                    }
+                    if j + 1 < end && isASCIIDigit(s[j + 1]) {
+                        return nil
+                    }
+                    let span = InlineSpan(
+                        kind: .mathSpan,
+                        wholeRange: table.range(index, j + 1),
+                        openMarkerRange: table.range(index, index + 1),
+                        contentRange: table.range(index + 1, j),
+                        closeMarkerRange: table.range(j, j + 1)
+                    )
+                    return (span, j + 1)
+                }
+                j += 1
             }
             return nil
         }

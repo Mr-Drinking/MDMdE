@@ -286,7 +286,7 @@ public enum RichTextHTMLRenderer {
             switch span.kind {
             case .escape:
                 html += escapeHTML(ns.substring(with: span.contentRange))
-            case .codeSpan:
+            case .codeSpan, .mathSpan:
                 html += "<code>\(escapeHTML(ns.substring(with: span.contentRange)))</code>"
             case .strong, .htmlStrong:
                 html += "<strong>\(renderSlice(ns: ns, range: span.contentRange, spans: innerSpans))</strong>"

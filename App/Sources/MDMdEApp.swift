@@ -16,12 +16,21 @@ struct MDMdEApp: App {
             WorkspaceShell()
                 .environment(model)
                 .preferredColorScheme(model.editorPreferences.theme.colorScheme)
+                .onAppear {
+                    model.applyWindowInterfaceStyle()
+                }
+                .onChange(of: model.editorPreferences.theme) { _, _ in
+                    model.applyWindowInterfaceStyle()
+                }
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .active:
+                        model.applyWindowInterfaceStyle()
                         model.handleSceneDidBecomeActive()
-                    case .inactive, .background:
-                        model.handleSceneWillResignOrBackground()
+                    case .inactive:
+                        model.handleSceneWillResignInactive()
+                    case .background:
+                        model.handleSceneDidEnterBackground()
                     @unknown default:
                         break
                     }

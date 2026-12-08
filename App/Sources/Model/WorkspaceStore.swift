@@ -702,9 +702,13 @@ final class WorkspaceStore {
         workspaces.contains { $0.name == path }
     }
 
-    func isMarkdownFile(_ path: String) -> Bool {
+    static func isMarkdownFile(_ path: String) -> Bool {
         let ext = (WorkspacePath.name(of: path) as NSString).pathExtension.lowercased()
-        return Self.markdownExtensions.contains(ext)
+        return markdownExtensions.contains(ext)
+    }
+
+    func isMarkdownFile(_ path: String) -> Bool {
+        Self.isMarkdownFile(path)
     }
 
     func isEditableTextFile(_ path: String) -> Bool {
@@ -818,6 +822,25 @@ final class WorkspaceStore {
         return "\(folder)/\(targetName)"
     }
 
+    /// 导入外部单个文件到指定工作区文件夹（自动去重命名）。
+    func importFile(from sourceURL: URL, intoFolder destFolder: String) throws -> String {
+        guard let destURL = urlByLogicalPath[destFolder] else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let accessed = sourceURL.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { sourceURL.stopAccessingSecurityScopedResource() }
+        }
+        let ext = sourceURL.pathExtension.isEmpty ? "" : ".\(sourceURL.pathExtension)"
+        let stem = sourceURL.deletingPathExtension().lastPathComponent
+        let base = stem.isEmpty ? "导入的文件" : stem
+        let targetName = uniqueFileName(in: destURL, base: base, ext: ext)
+        let targetURL = destURL.appending(path: targetName)
+        try FileManager.default.copyItem(at: sourceURL, to: targetURL)
+        rescanAllWorkspaces()
+        return "\(destFolder)/\(targetName)"
+    }
+
     func rename(path: String, to newNameRaw: String) throws -> String {
         let newName = newNameRaw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !newName.isEmpty, !newName.contains("/") else {
@@ -893,7 +916,11 @@ final class WorkspaceStore {
         }
         var created: [String] = []
         for path in paths {
-            guard !isRootWorkspace(path), let srcURL = urlByLogicalPath[path] else { continue }
+            if let ws = workspace(named: path), ws.origin == .appDocumentsLooseFiles { continue }
+            guard destFolder != path,
+                  !destFolder.hasPrefix(path + "/"),
+                  let srcURL = urlByLogicalPath[path]
+            else { continue }
             let isDir = isFolder(path)
             let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
             let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent

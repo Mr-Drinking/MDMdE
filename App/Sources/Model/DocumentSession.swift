@@ -22,6 +22,7 @@ struct SavedViewportSnapshot: Codable, Equatable {
 final class DocumentSession {
     let logicalPath: String
     let fileURL: URL
+    let isMarkdown: Bool
     let document: MarkdownDocument
     let editorController: EditorViewController
 
@@ -54,6 +55,7 @@ final class DocumentSession {
     ) {
         self.logicalPath = logicalPath
         self.fileURL = fileURL
+        self.isMarkdown = WorkspaceStore.isMarkdownFile(logicalPath)
         self.document = MarkdownDocument(fileURL: fileURL)
         self.editorController = EditorViewController(preferences: preferences)
 
@@ -132,9 +134,23 @@ final class DocumentSession {
         }
     }
 
+    /// 退出或关闭 Markdown 文稿时，将末尾锁死在恰好一行空行（标准 LF 单尾换行）。
+    func normalizeMarkdownTrailingNewlineIfNeeded() {
+        guard isLoaded, isMarkdown else { return }
+        let current = editorController.currentText
+        let normalized = TextNormalizer.normalizeMarkdownTrailingNewline(current)
+        guard normalized != current else { return }
+        editorController.applyTrailingNewlineNormalization(normalized)
+        document.text = normalized
+        document.noteUserEdit()
+        wordStats = WordCounter.count(normalized)
+        textRevision += 1
+    }
+
     /// 关闭并清理 UIDocument（从会话池移除时调用）。
     func closeDocument() async {
         debounceTask?.cancel()
+        normalizeMarkdownTrailingNewlineIfNeeded()
         await flushSaveIfNeeded()
         _ = await document.close()
     }
@@ -146,15 +162,15 @@ final class DocumentSession {
         _ = await document.close()
     }
 
-    /// 抓取纯内容区域页面截图（只截编辑器或预览 WKWebView，不包含悬浮顶栏、标签条、底栏或总览本身）。
+    /// 抓取纯内容区域页面截图（只截编辑器或预览 WKWebView，不包含悬浮顶栏、标签条、底栏、顶缘虚化遮罩或总览本身）。
     func captureContentSnapshot(display: DocDisplay) -> UIImage? {
         switch display {
         case .preview:
             return previewSnapshotProvider?()
         case .edit:
-            return captureViewSnapshot(editorController.isViewLoaded ? editorController.view : nil)
+            return editorController.capturePureContentSnapshot()
         case .split:
-            let editorShot = captureViewSnapshot(editorController.isViewLoaded ? editorController.view : nil)
+            let editorShot = editorController.capturePureContentSnapshot()
             let previewShot = previewSnapshotProvider?()
             guard let left = editorShot, let right = previewShot else {
                 return editorShot ?? previewShot
@@ -169,22 +185,6 @@ final class DocumentSession {
                 left.draw(in: CGRect(x: 0, y: 0, width: left.size.width, height: totalSize.height))
                 right.draw(in: CGRect(x: left.size.width, y: 0, width: right.size.width, height: totalSize.height))
             }
-        }
-    }
-
-    private func captureViewSnapshot(_ target: UIView?) -> UIImage? {
-        guard let target,
-              target.window != nil,
-              !target.isHidden,
-              target.bounds.width > 40,
-              target.bounds.height > 40
-        else { return nil }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = min(max(target.traitCollection.displayScale, 1.0), 2.0)
-        format.opaque = true
-        let renderer = UIGraphicsImageRenderer(bounds: target.bounds, format: format)
-        return renderer.image { _ in
-            target.drawHierarchy(in: target.bounds, afterScreenUpdates: false)
         }
     }
 
@@ -363,7 +363,16 @@ final class DocumentSessionPool {
         saveSnapshots()
     }
 
-    func flushAllSaves() async {
+    func normalizeAllMarkdownTrailingNewlines() {
+        for session in sessions.values {
+            session.normalizeMarkdownTrailingNewlineIfNeeded()
+        }
+    }
+
+    func flushAllSaves(normalizeMarkdown: Bool = false) async {
+        if normalizeMarkdown {
+            normalizeAllMarkdownTrailingNewlines()
+        }
         snapshotAllAndPersist()
         for session in sessions.values {
             await session.flushSaveIfNeeded()

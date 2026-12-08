@@ -8,30 +8,86 @@ import MarkdownCore
 import SwiftUI
 
 struct BottomActionBar: View {
+    let usesSidebar: Bool
     let isRegularWidth: Bool
     let overviewZoomNS: Namespace.ID
+    let onPullUpFileTree: (_ preferLarge: Bool) -> Void
+
+    @State private var pullOffset: CGFloat = 0
+    @State private var didTriggerPull = false
 
     var body: some View {
-        HStack(spacing: 0) {
-            BackNavButton(isRegularWidth: isRegularWidth, iconSize: 19)
-                .frame(maxWidth: .infinity, minHeight: 46)
-            ForwardNavButton(isRegularWidth: isRegularWidth, iconSize: 19)
-                .frame(maxWidth: .infinity, minHeight: 46)
-            MoreMenuButton(iconSize: 19)
-                .frame(maxWidth: .infinity, minHeight: 46)
-            PreviewToggleButton(isRegularWidth: isRegularWidth, iconSize: 19)
-                .frame(maxWidth: .infinity, minHeight: 46)
-            TabsOverviewButton(iconSize: 19, overviewZoomNS: overviewZoomNS)
-                .frame(maxWidth: .infinity, minHeight: 46)
+        VStack(spacing: 0) {
+            // 顶部细长拖动指示条（类系统「地图」「查找」底栏上拉呼出文件列表，轻点亦可直接打开）
+            Button {
+                onPullUpFileTree(false)
+            } label: {
+                Capsule()
+                    .fill(Color.primary.opacity(0.28))
+                    .frame(width: 34, height: 3.5)
+                    .padding(.top, 5)
+                    .padding(.bottom, 1)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("显示文件树")
+            .accessibilityHint("向上拖动底栏或轻点打开文件列表")
+
+            HStack(spacing: 0) {
+                BackNavButton(usesSidebar: usesSidebar, iconSize: 19)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                ForwardNavButton(usesSidebar: usesSidebar, iconSize: 19)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                MoreMenuButton(iconSize: 19)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                PreviewToggleButton(isRegularWidth: isRegularWidth, iconSize: 19)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                TabsOverviewButton(iconSize: 19, overviewZoomNS: overviewZoomNS)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .padding(.horizontal, 6)
         }
-        .padding(.horizontal, 6)
-        .frame(height: 46)
+        .frame(height: 54)
         .glassEffect(.regular.interactive(), in: Capsule())
+        .offset(y: pullOffset)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                .onChanged { value in
+                    let dy = value.translation.height
+                    let dx = value.translation.width
+                    guard dy < 0, abs(dy) > abs(dx) * 1.1 else {
+                        if pullOffset != 0 {
+                            withAnimation(.snappy(duration: 0.18)) { pullOffset = 0 }
+                        }
+                        return
+                    }
+                    pullOffset = -min(26, (-dy) * 0.45)
+                    if -dy >= 22 && !didTriggerPull {
+                        didTriggerPull = true
+                        let preferLarge = value.predictedEndTranslation.height < -150
+                        withAnimation(.snappy(duration: 0.2)) { pullOffset = 0 }
+                        onPullUpFileTree(preferLarge)
+                    }
+                }
+                .onEnded { value in
+                    if !didTriggerPull,
+                       value.translation.height < -14,
+                       abs(value.translation.height) > abs(value.translation.width) * 1.1,
+                       value.predictedEndTranslation.height < -80
+                    {
+                        let preferLarge = value.predictedEndTranslation.height < -160
+                        onPullUpFileTree(preferLarge)
+                    }
+                    didTriggerPull = false
+                    withAnimation(.snappy(duration: 0.22)) { pullOffset = 0 }
+                }
+        )
     }
 }
 
 struct NavHistoryCapsule: View {
-    let isRegularWidth: Bool
+    let usesSidebar: Bool
     var compactHeight: CGFloat = 44
 
     var body: some View {
@@ -39,9 +95,9 @@ struct NavHistoryCapsule: View {
         let buttonWidth: CGFloat = compactHeight < 42 ? 38 : 44
 
         HStack(spacing: 2) {
-            BackNavButton(isRegularWidth: isRegularWidth, iconSize: iconSize)
+            BackNavButton(usesSidebar: usesSidebar, iconSize: iconSize)
                 .frame(width: buttonWidth, height: compactHeight)
-            ForwardNavButton(isRegularWidth: isRegularWidth, iconSize: iconSize)
+            ForwardNavButton(usesSidebar: usesSidebar, iconSize: iconSize)
                 .frame(width: buttonWidth, height: compactHeight)
         }
         .padding(.horizontal, 4)
@@ -74,7 +130,7 @@ struct WideTrailingToolsCapsule: View {
 }
 
 struct BackNavButton: View {
-    let isRegularWidth: Bool
+    let usesSidebar: Bool
     var iconSize: CGFloat = 20
     @Environment(AppModel.self) private var model
 
@@ -86,7 +142,7 @@ struct BackNavButton: View {
                 Section("当前文稿的各级目录") {
                     ForEach(levels) { level in
                         Button(level.title, systemImage: "folder") {
-                            model.revealInFileTree(level.folder, isRegularWidth: isRegularWidth)
+                            model.revealInFileTree(level.folder, usesSidebar: usesSidebar)
                         }
                     }
                 }
@@ -127,7 +183,7 @@ struct BackNavButton: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
         } primaryAction: {
-            model.tapBack(isRegularWidth: isRegularWidth)
+            model.tapBack(usesSidebar: usesSidebar)
         }
         .disabled(!model.canTapBack)
         .tint(.primary)
@@ -136,7 +192,7 @@ struct BackNavButton: View {
 }
 
 struct ForwardNavButton: View {
-    let isRegularWidth: Bool
+    let usesSidebar: Bool
     var iconSize: CGFloat = 20
     @Environment(AppModel.self) private var model
 
@@ -166,7 +222,7 @@ struct ForwardNavButton: View {
                         ForEach(stack, id: \.self) { path in
                             Button(WorkspacePath.name(of: path), systemImage: model.store.isFolder(path) ? "folder" : "doc.text") {
                                 if model.store.isFolder(path) {
-                                    model.revealInFileTree(path, isRegularWidth: isRegularWidth)
+                                    model.revealInFileTree(path, usesSidebar: usesSidebar)
                                 } else {
                                     model.openFile(path)
                                 }
@@ -202,7 +258,7 @@ struct ForwardNavButton: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
         } primaryAction: {
-            model.tapForward(isRegularWidth: isRegularWidth)
+            model.tapForward(usesSidebar: usesSidebar)
         }
         .disabled(!enabled)
         .tint(.primary)
@@ -240,6 +296,7 @@ struct MoreMenuButton: View {
                 ) {
                     model.editorPreferences.showsLineNumbers.toggle()
                 }
+                .disabled(doc == nil || model.currentDisplay == .preview)
             }
 
             Section {

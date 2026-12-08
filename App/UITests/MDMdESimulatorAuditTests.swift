@@ -393,4 +393,367 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         sleep(2)
         snap("26_complex_math_preview_mermaid")
     }
+
+    @MainActor
+    func testDarkModeDiagnostic() throws {
+        let app = XCUIApplication()
+        app.launch()
+        XCUIDevice.shared.orientation = .portrait
+        sleep(2)
+
+        // 若已有打开的文稿，先关闭全部标签页回到干净起始页
+        if !app.buttons.matching(NSPredicate(format: "label CONTAINS '打开文件夹'")).firstMatch.waitForExistence(timeout: 2) {
+            let overviewInit = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '切换标签页'")).firstMatch
+            if overviewInit.waitForExistence(timeout: 3) {
+                overviewInit.tap()
+                sleep(1)
+                let moreTabs = app.buttons["更多标签页操作"]
+                if moreTabs.waitForExistence(timeout: 2) {
+                    moreTabs.tap()
+                    sleep(1)
+                    let closeAll = app.buttons["关闭所有标签页"]
+                    if closeAll.waitForExistence(timeout: 2) {
+                        closeAll.tap()
+                        sleep(1)
+                    }
+                }
+            }
+        }
+
+        // 1. 起始页（顶部满宽搜索栏、无版本号、底部带拉手 5 键栏）
+        snap("v_01_startpage")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '斟酌 0.'")).firstMatch.exists, "起始页底部不应再显示版本号")
+
+        // 验证起始页下「显示行号」禁用
+        let moreBtn = app.buttons["更多菜单"]
+        XCTAssertTrue(moreBtn.waitForExistence(timeout: 3))
+        moreBtn.tap()
+        sleep(1)
+        snap("v_02_startpage_more_menu")
+        let lineNumOnStart = app.buttons["显示行号"]
+        if lineNumOnStart.exists {
+            XCTAssertFalse(lineNumOnStart.isEnabled, "起始页上不应允许开关行号")
+        }
+        // 点击空白处收起菜单
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+        sleep(1)
+
+        // 2. 向上拖动底栏调出文件树（类地图/查找）
+        let bottomStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.93))
+        let bottomUp = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+        bottomStart.press(forDuration: 0.05, thenDragTo: bottomUp)
+        sleep(1)
+        snap("v_03_filetree_dragged_up")
+
+        // 验证顶栏右侧放大的「+」菜单含「导入文件…」且无多选按钮
+        XCTAssertFalse(app.buttons["选择文件"].exists, "文件树不再有多选按钮")
+        let plusBtn = app.buttons["新建"]
+        XCTAssertTrue(plusBtn.waitForExistence(timeout: 3), "文件树顶栏应有放大的加号按钮")
+        plusBtn.tap()
+        sleep(1)
+        snap("v_04_filetree_plus_menu")
+        XCTAssertTrue(app.buttons["导入文件…"].waitForExistence(timeout: 2), "加号菜单应包含导入单个文件功能")
+        // 关闭加号菜单
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.52)).tap()
+        sleep(1)
+
+        // 3. 长按根文件夹菜单
+        let rootFolder = app.staticTexts["斟酌笔记"].firstMatch
+        if rootFolder.waitForExistence(timeout: 3) {
+            rootFolder.press(forDuration: 0.8)
+            sleep(1)
+            snap("v_05_root_folder_context_menu")
+            XCTAssertTrue(app.buttons["打开 Git"].exists, "根文件夹菜单应显示打开 Git")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.25)).tap()
+            sleep(1)
+        }
+
+        // 4. 长按子文件夹 assets 菜单
+        let assetsFolder = app.staticTexts["assets"].firstMatch
+        if assetsFolder.waitForExistence(timeout: 3) {
+            assetsFolder.press(forDuration: 0.8)
+            sleep(1)
+            snap("v_06_subfolder_context_menu")
+            XCTAssertTrue(app.buttons["打开时间线"].exists, "子文件夹菜单应显示打开时间线")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.25)).tap()
+            sleep(1)
+        }
+
+        // 5. 长按文件菜单
+        let welcomeCell = app.cells.containing(NSPredicate(format: "label CONTAINS '欢迎使用斟酌.md'")).firstMatch
+        if welcomeCell.waitForExistence(timeout: 3) {
+            welcomeCell.press(forDuration: 0.8)
+            sleep(1)
+            snap("v_07_file_context_menu")
+            XCTAssertTrue(app.buttons["打开「预览」"].exists, "文件菜单应显示打开「预览」")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.25)).tap()
+            sleep(1)
+            // 点开 欢迎使用斟酌.md
+            welcomeCell.tap()
+            sleep(2)
+        }
+
+        // 6. 再拉出文件树点开 全特性样例.md，验证默认新建标签页（现在应有 2 个标签页）
+        bottomStart.press(forDuration: 0.05, thenDragTo: bottomUp)
+        sleep(1)
+        let sampleCell = app.cells.containing(NSPredicate(format: "label CONTAINS '全特性样例.md'")).firstMatch
+        if sampleCell.waitForExistence(timeout: 3) {
+            sampleCell.tap()
+            sleep(2)
+        }
+        let overview2 = app.buttons["切换标签页（当前2个）"]
+        XCTAssertTrue(overview2.waitForExistence(timeout: 3), "文件栏点击文件默认应新建标签页")
+
+        // 7. 打开行号检查行号与编辑区对齐，并检查设置面板新项
+        moreBtn.tap()
+        sleep(1)
+        let toggleLineNums = app.buttons["显示行号"]
+        if toggleLineNums.waitForExistence(timeout: 2) && toggleLineNums.isEnabled {
+            toggleLineNums.tap()
+            sleep(1)
+        }
+        snap("v_08_editor_linenums_aligned")
+
+        // 8. 唤出键盘：检查独立撤销/前进胶囊 + 点击表格按钮弹出行列选择器
+        let tv = app.textViews.firstMatch
+        if tv.waitForExistence(timeout: 3) {
+            tv.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
+            sleep(1)
+            snap("v_09_formatbar_split_undo_redo")
+
+            // 在格式栏中滚动找到「表格」按钮并点击
+            let tableBtn = app.buttons["表格"]
+            if !tableBtn.isHittable {
+                let formatBarArea = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.54))
+                let formatBarLeft = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.54))
+                formatBarArea.press(forDuration: 0.05, thenDragTo: formatBarLeft)
+                sleep(1)
+            }
+            if tableBtn.waitForExistence(timeout: 2) {
+                tableBtn.tap()
+                sleep(1)
+                snap("v_10_table_picker_popover")
+                // 真正点击「插入 3×3 表格」验证插入生效并自动关闭弹窗
+                let insertTableBtn = app.buttons["插入 3×3 表格"]
+                XCTAssertTrue(insertTableBtn.waitForExistence(timeout: 2), "表格弹窗应有插入 3×3 表格按钮")
+                insertTableBtn.tap()
+                sleep(1)
+                snap("v_10b_table_inserted")
+                let undoBtn = app.buttons["撤销"]
+                if undoBtn.waitForExistence(timeout: 2) && undoBtn.isEnabled {
+                    undoBtn.tap()
+                    sleep(1)
+                }
+            }
+
+            let dismissKb = app.buttons["收起键盘"]
+            if dismissKb.waitForExistence(timeout: 2) {
+                dismissKb.tap()
+                sleep(1)
+            }
+            snap("v_11_after_keyboard_dismiss")
+        }
+
+        // 9. 向下滚动：验证上下控制栏收起后滚动条可移动区域拉长
+        if tv.exists {
+            tv.swipeUp()
+            sleep(1)
+            snap("v_12_collapsed_chrome_long_scrollbar")
+            let expandPill = app.buttons["展开地址栏与工具栏"]
+            if expandPill.waitForExistence(timeout: 2) {
+                expandPill.tap()
+                sleep(1)
+            }
+        }
+
+        // 10. 设置面板确认「文件栏点击文件」设置项
+        moreBtn.tap()
+        sleep(1)
+        let settingsBtn = app.buttons["设置"]
+        if settingsBtn.waitForExistence(timeout: 2) {
+            settingsBtn.tap()
+            sleep(1)
+            app.collectionViews.firstMatch.swipeUp()
+            sleep(1)
+            snap("v_13_settings_filetree_open_mode")
+            let doneBtn = app.buttons["完成"]
+            if doneBtn.exists { doneBtn.tap(); sleep(1) }
+        }
+
+        // 11. 切到预览截图
+        let previewBtn = app.buttons["预览"]
+        if previewBtn.waitForExistence(timeout: 3) {
+            previewBtn.tap()
+            sleep(3)
+            snap("v_14_preview")
+            let exitPreview = app.buttons["退出预览"]
+            if exitPreview.exists { exitPreview.tap(); sleep(1) }
+        }
+
+        // 12. 新建一个起始页标签，停 1 秒让起始页截图完成，再进标签页总览验证：
+        //     起始页有真实截图 + 总览顶部无遮罩 + 卡片顶部无模糊雾带
+        let overviewBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '切换标签页'")).firstMatch
+        if overviewBtn.waitForExistence(timeout: 3) {
+            overviewBtn.tap()
+            sleep(1)
+            let newTabBtn = app.buttons["新建标签页"]
+            if newTabBtn.waitForExistence(timeout: 2) {
+                newTabBtn.tap()
+                sleep(2) // 等待起始页截图刷新
+                if overviewBtn.waitForExistence(timeout: 2) {
+                    overviewBtn.tap()
+                    sleep(1)
+                    snap("v_15_overview_startpage_shot_no_mask")
+                    let doneBtn = app.buttons["完成"]
+                    if doneBtn.exists { doneBtn.tap(); sleep(1) }
+                }
+            }
+        }
+
+        // 13. 横屏（iPhone 13 mini compact × compact）：
+        //     验证上方控制栏不再偏上 + 左上角强制切为侧边栏按钮并可滑出原生浮层侧边栏
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(1)
+        snap("v_16_landscape_top_bar_spacing")
+        let sidebarBtn = app.buttons["切换侧边栏"]
+        XCTAssertTrue(sidebarBtn.waitForExistence(timeout: 3), "小屏手机横屏也应强制启用侧边栏按钮")
+        sidebarBtn.tap()
+        sleep(1)
+        snap("v_17_landscape_forced_sidebar_open")
+
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    @MainActor
+    func testInAppSettingsThemeSwitch() throws {
+        let app = XCUIApplication()
+        app.launch()
+        XCUIDevice.shared.orientation = .portrait
+        sleep(2)
+
+        // 先确保进入「全特性样例.md」编辑区（如果当前在起始页，直接点「最近」里的全特性样例.md 或拉出文件树点开）
+        if !app.textViews.firstMatch.waitForExistence(timeout: 2) {
+            let recentSample = app.buttons.matching(NSPredicate(format: "label CONTAINS '全特性样例.md'")).firstMatch
+            if recentSample.waitForExistence(timeout: 2) {
+                recentSample.tap()
+                sleep(2)
+            } else {
+                let bottomStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.93))
+                let bottomUp = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+                bottomStart.press(forDuration: 0.05, thenDragTo: bottomUp)
+                sleep(1)
+                let sampleCell = app.cells.containing(NSPredicate(format: "label CONTAINS '全特性样例.md'")).firstMatch
+                if sampleCell.waitForExistence(timeout: 3) {
+                    sampleCell.tap()
+                    sleep(2)
+                }
+            }
+        }
+        let exitPreviewInit = app.buttons["退出预览"]
+        if exitPreviewInit.waitForExistence(timeout: 1) && exitPreviewInit.isHittable {
+            exitPreviewInit.tap()
+            sleep(1)
+        }
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 3), "应已进入编辑器")
+
+        let moreBtn = app.buttons["更多菜单"]
+        let settingsBtn = app.buttons["设置"]
+        let themePicker = app.buttons.matching(NSPredicate(format: "label CONTAINS '主题'")).firstMatch
+        let doneBtn = app.buttons["完成"]
+
+        // 1. 在 App 设置里切到「深色」
+        XCTAssertTrue(moreBtn.waitForExistence(timeout: 3))
+        moreBtn.tap()
+        sleep(1)
+        XCTAssertTrue(settingsBtn.waitForExistence(timeout: 2))
+        settingsBtn.tap()
+        sleep(1)
+        XCTAssertTrue(themePicker.waitForExistence(timeout: 3))
+        themePicker.tap()
+        sleep(1)
+        app.buttons["深色"].firstMatch.tap()
+        sleep(1)
+        snap("ts2_01_settings_inapp_dark")
+        if doneBtn.exists { doneBtn.tap(); sleep(1) }
+
+        // 检查编辑器、行号、YAML 代码块底色
+        snap("ts2_02_editor_inapp_dark")
+
+        // 唤出键盘与格式栏检查深色 + 点表格看修复高度后的表格弹窗
+        let tv = app.textViews.firstMatch
+        tv.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
+        sleep(1)
+        snap("ts2_03_keyboard_formatbar_inapp_dark")
+
+        let tableBtn = app.buttons["表格"]
+        if !tableBtn.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.68, dy: 0.54))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.54)))
+            sleep(1)
+        }
+        if tableBtn.waitForExistence(timeout: 2) {
+            tableBtn.tap()
+            sleep(1)
+            snap("ts2_03b_table_picker_fixed_height")
+            let insertBtn = app.buttons["插入 3×3 表格"]
+            if insertBtn.waitForExistence(timeout: 2) {
+                insertBtn.tap()
+                sleep(1)
+                let undoBtn = app.buttons["撤销"]
+                if undoBtn.waitForExistence(timeout: 2) && undoBtn.isEnabled {
+                    undoBtn.tap()
+                    sleep(1)
+                }
+            }
+        }
+        let dismissKb = app.buttons["收起键盘"]
+        if dismissKb.waitForExistence(timeout: 2) { dismissKb.tap(); sleep(1) }
+
+        // 检查预览页在 App 内深色模式下的显示
+        let previewBtn = app.buttons["预览"]
+        if previewBtn.waitForExistence(timeout: 3) {
+            previewBtn.tap()
+            sleep(3)
+            snap("ts2_04_preview_inapp_dark")
+            let exitPreview = app.buttons["退出预览"]
+            if exitPreview.exists { exitPreview.tap(); sleep(1) }
+        }
+
+        // 2. 在 App 设置里切到「浅色」：验证设置页本身、编辑器、键盘格式栏与预览页立刻全切回浅色！
+        moreBtn.tap()
+        sleep(1)
+        settingsBtn.tap()
+        sleep(1)
+        themePicker.tap()
+        sleep(1)
+        app.buttons["浅色"].firstMatch.tap()
+        sleep(1)
+        snap("ts2_05_settings_inapp_light")
+        if doneBtn.exists { doneBtn.tap(); sleep(1) }
+        snap("ts2_06_editor_inapp_light")
+
+        tv.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
+        sleep(1)
+        snap("ts2_07_keyboard_formatbar_inapp_light")
+        if dismissKb.waitForExistence(timeout: 2) { dismissKb.tap(); sleep(1) }
+
+        if previewBtn.waitForExistence(timeout: 3) {
+            previewBtn.tap()
+            sleep(3)
+            snap("ts2_08_preview_inapp_light")
+            let exitPreview = app.buttons["退出预览"]
+            if exitPreview.exists { exitPreview.tap(); sleep(1) }
+        }
+
+        // 恢复「跟随系统」
+        moreBtn.tap()
+        sleep(1)
+        settingsBtn.tap()
+        sleep(1)
+        themePicker.tap()
+        sleep(1)
+        app.buttons["跟随系统"].firstMatch.tap()
+        sleep(1)
+        if doneBtn.exists { doneBtn.tap(); sleep(1) }
+    }
 }

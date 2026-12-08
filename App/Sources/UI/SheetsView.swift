@@ -25,8 +25,6 @@ struct SheetRouter: View {
             DocumentStatsSheet(documentPath: path)
         case .exportDoc(let path):
             ExportSheet(documentPath: path)
-        case .folderPicker(let mode, let paths):
-            FolderPickerSheet(mode: mode, sourcePaths: paths)
         case .quickLook(let url):
             QuickLookSheet(fileURL: url)
         }
@@ -291,6 +289,11 @@ struct SettingsSheet: View {
                 }
 
                 Section("标签页") {
+                    Picker("文件栏点击文件", selection: $model.fileTreeOpenBehavior) {
+                        ForEach(FileTreeOpenBehavior.allCases) { behavior in
+                            Text(behavior.rawValue).tag(behavior)
+                        }
+                    }
                     Toggle("单标签页时也显示宽屏标签条", isOn: $model.alwaysShowTabStripOnWide)
                 }
 
@@ -435,65 +438,6 @@ struct ExportSheet: View {
         UIPasteboard.general.setItems([item], options: [:])
         model.showToast("已复制为富文本，可直接粘贴到邮件或备忘录")
         dismiss()
-    }
-}
-
-// MARK: - 移动 / 拷贝目标文件夹选择器
-
-struct FolderPickerSheet: View {
-    let mode: FolderPickerMode
-    let sourcePaths: [String]
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("已选\(sourcePaths.count)项") {
-                    ForEach(sourcePaths.prefix(5), id: \.self) { path in
-                        Label(WorkspacePath.name(of: path), systemImage: model.store.isFolder(path) ? "folder" : "doc.text")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Section("选择目标文件夹") {
-                    ForEach(model.store.allFoldersSorted, id: \.self) { folder in
-                        let depth = max(0, folder.split(separator: "/").count - 1)
-                        Button {
-                            if mode == .move {
-                                model.move(paths: sourcePaths, toFolder: folder)
-                            } else {
-                                model.copy(paths: sourcePaths, toFolder: folder)
-                            }
-                            model.isSelectingFiles = false
-                            model.selectedFilePaths.removeAll()
-                            dismiss()
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: depth == 0 ? "externaldrive" : "folder.fill")
-                                    .foregroundStyle(.tint)
-                                Text(WorkspacePath.name(of: folder)).foregroundStyle(.primary)
-                                Spacer()
-                                if depth > 0 {
-                                    Text(WorkspacePath.parent(of: folder))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .padding(.leading, CGFloat(depth) * 14)
-                        }
-                    }
-                }
-            }
-            .navigationTitle(mode.rawValue)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-            }
-        }
     }
 }
 

@@ -14,19 +14,31 @@ struct EditorHostView: UIViewControllerRepresentable {
     let preferences: EditorPreferences
     var chromeTopInset: CGFloat = 0
     var chromeBottomInset: CGFloat = 0
+    var scrollIndicatorTopInset: CGFloat = 0
+    var scrollIndicatorBottomInset: CGFloat = 0
 
     func makeUIViewController(context: Context) -> EditorContainerController {
         let container = EditorContainerController()
         container.show(editorController)
         editorController.updatePreferences(preferences)
-        editorController.updateChromeInsets(top: chromeTopInset, bottom: chromeBottomInset)
+        editorController.updateChromeInsets(
+            top: chromeTopInset,
+            bottom: chromeBottomInset,
+            indicatorTop: scrollIndicatorTopInset,
+            indicatorBottom: scrollIndicatorBottomInset
+        )
         return container
     }
 
     func updateUIViewController(_ container: EditorContainerController, context: Context) {
         container.show(editorController)
         editorController.updatePreferences(preferences)
-        editorController.updateChromeInsets(top: chromeTopInset, bottom: chromeBottomInset)
+        editorController.updateChromeInsets(
+            top: chromeTopInset,
+            bottom: chromeBottomInset,
+            indicatorTop: scrollIndicatorTopInset,
+            indicatorBottom: scrollIndicatorBottomInset
+        )
     }
 
     static func dismantleUIViewController(_ container: EditorContainerController, coordinator: ()) {

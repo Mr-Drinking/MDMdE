@@ -119,7 +119,7 @@ struct TabOverviewView: View {
                         }
                     }
                     .scrollDismissesKeyboard(.interactively)
-                    .scrollEdgeEffectStyle(.soft, for: .top)
+                    .scrollEdgeEffectHidden(true, for: .top)
                     .onAppear {
                         scrollProxy.scrollTo(model.selectedID, anchor: .center)
                     }
@@ -353,8 +353,8 @@ private struct TabOverviewCard: View {
                     .clipShape(shape)
                     .overlay {
                         shape.strokeBorder(
-                            isSelected ? Color.accentColor.opacity(0.9) : Color.primary.opacity(colorScheme == .dark ? 0.15 : 0.08),
-                            lineWidth: isSelected ? 2 : 0.5
+                            isSelected ? Color.accentColor.opacity(0.95) : Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.08),
+                            lineWidth: isSelected ? 2 : 0.6
                         )
                     }
                     .shadow(color: .black.opacity(isSelected ? 0.18 : 0.10), radius: isSelected ? 12 : 7, y: isSelected ? 5 : 2)

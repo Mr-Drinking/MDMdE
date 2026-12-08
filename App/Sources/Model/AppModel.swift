@@ -159,7 +159,7 @@ enum AppVersion {
     }
 
     static var displayString: String {
-        "\(marketing) (\(build))"
+        marketing
     }
 }
 

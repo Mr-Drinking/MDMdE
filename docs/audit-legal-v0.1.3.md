@@ -224,7 +224,9 @@ Gemini 那一轮把框架搭对了：对外纯 `GPL-3.0-only`；用 GPLv3 第 7 
    这和「署名一律写 Mr. Drinking」直接相关：个人账号在 App Store 上的卖家名本来就是法定姓名，欧盟还要公开联系方式。
    上架前要定：不上欧盟区；用商务地址或信箱申报；或者以公司身份注册开发者账号。
 5. **中国大陆区的生成式 AI 申报（推断）。** `docs/research/apple_platform.md:190` 记了：App Store Connect 要求中国大陆区的 App 申报是否提供生成式 AI 服务。
-   提交说明生成（Foundation Models）在中国大陆区关掉、申报「否」风险最低，Apple 智能在中国大陆本来也用不了。ICP 备案路线图里已经有了。
+   首发（阶段 1）没有用到生成式 AI 的功能，申报「否」。提交说明生成（Foundation Models）排在阶段 2 的最后（`docs/scope.md:30`），
+   到时在中国大陆区关掉、继续申报「否」风险最低。Apple 智能目前在国行设备上用不了，但 iOS 27.3 起会陆续开放（`docs/research/apple_platform.md:37`），
+   做这个功能之前要重查 Foundation Models 在大陆能不能用、怎么申报。ICP 备案路线图里已经有了。
 6. **界面照着 Safari 做（推断）。** ADR-006 写的是标签页总览「照抄 Safari」。审核指南 5.2.5 不许 App 与苹果自己的产品、界面「容易混淆地相似」，
    苹果的商标规定也不许在 App 的名称、图标和宣传里用 Safari。用系统控件做出 Safari 式的交互本身不是问题，审核看的是会不会让人误以为是苹果的 App。
    商店文案、截图、关键词里不出现 Safari 和它的图标；关键词里也不放 Obsidian、iA Writer、Typora 这些别家的名字（审核指南 2.3.7）。

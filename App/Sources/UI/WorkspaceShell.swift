@@ -522,8 +522,7 @@ private struct TabDetailWorkspace: View {
     private func scheduleSnapshotRefresh() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             if !model.showsOverview {
-                // 用户正看着这一页：不为去掉边缘虚化而同步渲染（会闪），拍不了就保留上一张
-                model.captureCurrentTabSnapshot(.backgroundRefresh)
+                model.captureCurrentTabSnapshot()
             }
         }
     }

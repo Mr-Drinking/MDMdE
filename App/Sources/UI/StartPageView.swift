@@ -51,10 +51,11 @@ struct StartPageSnapshotHost: UIViewControllerRepresentable {
     }
 
     private func registerProvider(for controller: UIHostingController<AnyView>) {
-        // 起始页关掉了顶部边缘虚化（StartPageView 的 scrollEdgeEffectHidden），不用另外处理虚化
-        model.startPageSnapshotProvider = { [weak controller] request in
+        // 和编辑器、预览一样裁掉顶栏后面的留白，三种卡片的内容都从顶栏下方开始
+        let cropTop = topSafeArea + chromeTopInset
+        model.startPageSnapshotProvider = { [weak controller] quality in
             guard let view = controller?.view else { return nil }
-            return TabContentSnapshotter.capture(view, edgeScrollView: nil, request: request)
+            return TabContentSnapshotter.capture(view, croppingTop: cropTop, quality: quality)
         }
     }
 }

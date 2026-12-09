@@ -4,9 +4,10 @@
 
 // 标签页内容截图（总览卡片与总览开合过渡共用，docs/safari-tabs.md「标签页总览」）：
 //   · 只截内容视图（起始页、编辑器、预览 WKWebView），不含悬浮的顶栏、标签条、底栏；
-//   · 卡片缩略图按屏幕倍率的一半渲染；开合过渡用的那张按屏幕实际倍率渲染，总览关上就释放；
-//   · 内容滚离顶部时，顶部边缘虚化下面有字，要先藏起虚化再同步渲染一帧，卡片顶部才不会出现雾带；
-//     停在顶部时虚化下面没有内容，直接取最近画好的一帧，不强制同步渲染。
+//   · 顶栏后面那一截直接不截：系统的顶部边缘虚化画在这一截里，裁掉它，卡片顶部就不会有雾带，
+//     不用临时藏起虚化，也不用为此同步渲染，任何时候都直接取最近画好的一帧
+//     （虚化的渐隐会不会越过这一截，未在真机验证）；
+//   · 卡片缩略图按屏幕倍率的一半渲染；开合过渡用的那张按屏幕实际倍率渲染，总览关上就释放。
 
 import UIKit
 
@@ -28,25 +29,10 @@ enum TabSnapshotQuality: Sendable {
     }
 }
 
-/// 一次截图的要求。
-struct TabSnapshotRequest: Sendable {
-    var quality: TabSnapshotQuality
-    /// 是否允许为了去掉边缘虚化而同步渲染一帧。
-    /// 后台延时补拍时不允许：用户正看着这一页，藏起虚化会闪一下；这时宁可不拍，保留上一张。
-    var allowsSynchronousRender: Bool
-
-    /// 离开当前页（切标签页、新建标签页、在历史里前进后退）之前拍的缩略图。页面马上要换掉，同步渲染的那一帧看不出来。
-    static let leavingPage = TabSnapshotRequest(quality: .thumbnail, allowsSynchronousRender: true)
-    /// 页面变化后延时补拍的缩略图。
-    static let backgroundRefresh = TabSnapshotRequest(quality: .thumbnail, allowsSynchronousRender: false)
-    /// 打开总览时拍的全分辨率图，给开合过渡用。
-    static let overviewTransition = TabSnapshotRequest(quality: .full, allowsSynchronousRender: true)
-}
-
 /// 截图结果。
 struct TabContentSnapshot {
     let image: UIImage
-    /// 截图时内容视图在窗口坐标里的位置。总览开合过渡用它当整页的起点和终点
+    /// 截下的那块区域（已裁掉顶栏后面那一截）在窗口坐标里的位置。总览开合过渡用它当整页的起点和终点
     /// （iPad 横屏侧边栏展开时，内容区只是详情列，不是整个窗口）。
     let frameInWindow: CGRect
 }
@@ -58,51 +44,55 @@ struct OverviewTransitionSnapshot {
 }
 
 enum TabContentSnapshotter {
-    /// 截取 `view` 当前的画面。`edgeScrollView` 是要去掉顶部边缘虚化的滚动视图（编辑器、预览），没有就传 nil。
-    /// 返回 nil：视图不在屏幕上，或者需要同步渲染但请求不允许。
-    static func capture(_ view: UIView, edgeScrollView: UIScrollView?, request: TabSnapshotRequest) -> TabContentSnapshot? {
+    /// 截取 `view` 当前的画面，裁掉顶部 `topInset` 那一截（顶栏、标签条和状态栏后面的留白，边缘虚化就画在这里）。
+    /// 返回 nil：视图不在屏幕上，或者裁完太小。
+    static func capture(_ view: UIView, croppingTop topInset: CGFloat, quality: TabSnapshotQuality) -> TabContentSnapshot? {
+        let bounds = view.bounds
+        let cropTop = min(max(0, topInset), bounds.height)
+        let captureRect = CGRect(
+            x: bounds.minX,
+            y: bounds.minY + cropTop,
+            width: bounds.width,
+            height: bounds.height - cropTop
+        )
         guard view.window != nil,
               !view.isHidden,
-              view.bounds.width > 40,
-              view.bounds.height > 40
+              captureRect.width > 40,
+              captureRect.height > 40
         else { return nil }
 
-        // 内容滚离顶部时，顶部边缘虚化下面才有字，才需要藏起虚化
-        var edgeToHide: UIScrollView?
-        if let scrollView = edgeScrollView,
-           !scrollView.topEdgeEffect.isHidden,
-           scrollView.contentOffset.y > -scrollView.adjustedContentInset.top + 1 {
-            guard request.allowsSynchronousRender else { return nil }
-            edgeToHide = scrollView
-        }
-        edgeToHide?.topEdgeEffect.isHidden = true
-        defer { edgeToHide?.topEdgeEffect.isHidden = false }
-
         let format = UIGraphicsImageRendererFormat()
-        format.scale = request.quality.renderScale(displayScale: view.traitCollection.displayScale)
+        format.scale = quality.renderScale(displayScale: view.traitCollection.displayScale)
         format.opaque = true
-        let renderer = UIGraphicsImageRenderer(bounds: view.bounds, format: format)
+        // 画布只覆盖裁剪后的区域：整个视图照常画进去，顶上那一截落在画布外面
+        let renderer = UIGraphicsImageRenderer(bounds: captureRect, format: format)
         let image = renderer.image { _ in
-            // 藏起虚化之后，要等这次改动画到屏幕上才截得到；没藏就直接取最近一帧，不强制同步渲染
-            view.drawHierarchy(in: view.bounds, afterScreenUpdates: edgeToHide != nil)
+            view.drawHierarchy(in: bounds, afterScreenUpdates: false)
         }
-        return TabContentSnapshot(image: image, frameInWindow: view.convert(view.bounds, to: nil))
+        return TabContentSnapshot(image: image, frameInWindow: view.convert(captureRect, to: nil))
     }
 
-    /// 并排显示时，把编辑器和预览两张图左右拼起来。
+    /// 并排显示时，把编辑器和预览两张图按各自在窗口里的位置左右拼起来（两边裁掉的高度可能差几点，按实际位置对齐）。
     static func sideBySide(_ left: TabContentSnapshot, _ right: TabContentSnapshot) -> TabContentSnapshot {
-        let leftSize = left.image.size
-        let rightSize = right.image.size
-        let totalSize = CGSize(width: leftSize.width + rightSize.width, height: max(leftSize.height, rightSize.height))
-        guard totalSize.width > 1, totalSize.height > 1 else { return left }
+        let union = left.frameInWindow.union(right.frameInWindow)
+        let top = max(left.frameInWindow.minY, right.frameInWindow.minY)
+        let bottom = min(left.frameInWindow.maxY, right.frameInWindow.maxY)
+        let frame = CGRect(x: union.minX, y: top, width: union.width, height: bottom - top)
+        guard frame.width > 1, frame.height > 1 else { return left }
         let format = UIGraphicsImageRendererFormat()
         format.scale = max(left.image.scale, 1)
         format.opaque = true
-        let image = UIGraphicsImageRenderer(size: totalSize, format: format).image { _ in
-            left.image.draw(in: CGRect(x: 0, y: 0, width: leftSize.width, height: totalSize.height))
-            right.image.draw(in: CGRect(x: leftSize.width, y: 0, width: rightSize.width, height: totalSize.height))
+        let image = UIGraphicsImageRenderer(size: frame.size, format: format).image { _ in
+            for part in [left, right] {
+                part.image.draw(in: CGRect(
+                    x: part.frameInWindow.minX - frame.minX,
+                    y: part.frameInWindow.minY - frame.minY,
+                    width: part.frameInWindow.width,
+                    height: part.frameInWindow.height
+                ))
+            }
         }
-        return TabContentSnapshot(image: image, frameInWindow: left.frameInWindow.union(right.frameInWindow))
+        return TabContentSnapshot(image: image, frameInWindow: frame)
     }
 
     /// 把全分辨率截图缩成存给卡片的缩略图。

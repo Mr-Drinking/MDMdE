@@ -241,7 +241,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
     let onOpenLink: (String) -> Void
     let onScrollToLine: ((Double) -> Void)?
     var onScrollChromeUpdate: ((_ deltaY: CGFloat, _ isAtTop: Bool) -> Void)?
-    var onRegisterSnapshotProvider: ((@escaping (TabSnapshotRequest) -> TabContentSnapshot?) -> Void)?
+    var onRegisterSnapshotProvider: ((@escaping (TabSnapshotQuality) -> TabContentSnapshot?) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -281,8 +281,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
         webView.overrideUserInterfaceStyle = theme.uiStyle
         context.coordinator.webView = webView
         let coord = context.coordinator
-        onRegisterSnapshotProvider? { [weak coord] request in
-            coord?.captureWebViewSnapshot(request)
+        onRegisterSnapshotProvider? { [weak coord] quality in
+            coord?.captureWebViewSnapshot(quality)
         }
         context.coordinator.loadPreviewShell()
         return webView
@@ -293,8 +293,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
         coord.parent = self
         coord.schemeHandler?.documentDirectoryURL = documentDirectoryURL
         webView.overrideUserInterfaceStyle = theme.uiStyle
-        onRegisterSnapshotProvider? { [weak coord] request in
-            coord?.captureWebViewSnapshot(request)
+        onRegisterSnapshotProvider? { [weak coord] quality in
+            coord?.captureWebViewSnapshot(quality)
         }
 
         let bg = EditorPreferences.previewBackgroundColor(usesOLEDBlack: usesOLEDBlack)
@@ -355,9 +355,10 @@ struct GFMPreviewWebView: UIViewRepresentable {
             webView?.load(URLRequest(url: url))
         }
 
-        func captureWebViewSnapshot(_ request: TabSnapshotRequest) -> TabContentSnapshot? {
+        /// 截取预览画面。页面顶部的留白（topContentInset，顶缘虚化画在这里）直接裁掉。
+        func captureWebViewSnapshot(_ quality: TabSnapshotQuality) -> TabContentSnapshot? {
             guard let webView else { return nil }
-            return TabContentSnapshotter.capture(webView, edgeScrollView: webView.scrollView, request: request)
+            return TabContentSnapshotter.capture(webView, croppingTop: parent.topContentInset, quality: quality)
         }
 
         func updateIfNeeded(

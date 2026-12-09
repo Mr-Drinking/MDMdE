@@ -40,7 +40,7 @@ final class DocumentSession {
     /// 单独记录全屏预览滚动到的源码行号，退出预览回到编辑时精准跳回。
     @ObservationIgnored var previewScrolledLine: Double?
     /// 预览态时由 GFMPreviewWebView 注册的纯内容截图钩子（只截 WKWebView，绝不包含顶栏/底栏/总览）。
-    @ObservationIgnored var previewSnapshotProvider: ((TabSnapshotRequest) -> TabContentSnapshot?)?
+    @ObservationIgnored var previewSnapshotProvider: ((TabSnapshotQuality) -> TabContentSnapshot?)?
 
     @ObservationIgnored private var knownDiskModificationDate: Date?
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
@@ -163,21 +163,19 @@ final class DocumentSession {
     }
 
     /// 抓取纯内容区域页面截图（只截编辑器或预览 WKWebView，不包含悬浮顶栏、标签条、底栏、顶缘虚化遮罩或总览本身）。
-    func captureContentSnapshot(display: DocDisplay, request: TabSnapshotRequest) -> TabContentSnapshot? {
+    func captureContentSnapshot(display: DocDisplay, quality: TabSnapshotQuality) -> TabContentSnapshot? {
         switch display {
         case .preview:
-            return previewSnapshotProvider?(request)
+            return previewSnapshotProvider?(quality)
         case .edit:
-            return editorController.capturePureContentSnapshot(request)
+            return editorController.capturePureContentSnapshot(quality)
         case .split:
-            let editorShot = editorController.capturePureContentSnapshot(request)
-            let previewShot = previewSnapshotProvider?(request)
-            if let left = editorShot, let right = previewShot {
-                return TabContentSnapshotter.sideBySide(left, right)
+            let editorShot = editorController.capturePureContentSnapshot(quality)
+            let previewShot = previewSnapshotProvider?(quality)
+            guard let left = editorShot, let right = previewShot else {
+                return editorShot ?? previewShot
             }
-            // 后台补拍时，缺的一半可能只是因为不许同步渲染而跳过了：宁可不拍，免得卡片只剩半边
-            guard request.allowsSynchronousRender else { return nil }
-            return editorShot ?? previewShot
+            return TabContentSnapshotter.sideBySide(left, right)
         }
     }
 

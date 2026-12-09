@@ -455,10 +455,14 @@ final class EditorViewController: UIViewController,
         lineNumberModule.refreshFromCurrentViewport()
     }
 
-    /// 截取纯编辑区画面（内容滚离顶部时临时藏起顶缘虚化，避免卡片顶部出现模糊雾带；规则见 TabContentSnapshotter）。
-    func capturePureContentSnapshot(_ request: TabSnapshotRequest) -> TabContentSnapshot? {
+    /// 截取纯编辑区画面。顶栏后面的留白（contentInset.top，顶缘虚化画在这里）直接裁掉，卡片顶部不会出现模糊雾带。
+    func capturePureContentSnapshot(_ quality: TabSnapshotQuality) -> TabContentSnapshot? {
         guard isViewLoaded else { return nil }
-        return TabContentSnapshotter.capture(view, edgeScrollView: textView, request: request)
+        return TabContentSnapshotter.capture(
+            view,
+            croppingTop: textView.frame.minY + textView.contentInset.top,
+            quality: quality
+        )
     }
 
     /// 当前视口顶部对应的 0 基源码行号（带小数插值，供预览双向同步滚动）。

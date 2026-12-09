@@ -254,7 +254,8 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
   （苹果论坛 792753，UIKit）。改为同层覆盖层＋`matchedGeometryEffect`，动截图（`TabOverviewHost`，`docs/safari-tabs.md`「标签页总览」）。
 - 标签条的 `ForEach` 遍历 `enumerated()` 出来的元组，`reorderContainer(for: BrowserTab.self)` 认不出条目，拖动重排不起作用
   （`docs/audit-v0.1.3.md` 第十节 P1）；改为直接遍历 `[BrowserTab]`。重排与「关掉标签页后选中哪个」的规则移进 `MarkdownCore.TabListLogic` 并补了单元测试。
-- 截图：卡片缩略图降到屏幕倍率的一半；只在离开页面和打开总览时，为去掉边缘虚化同步渲染一帧，后台补拍不再这样做。
+- 截图：卡片缩略图降到屏幕倍率的一半；顶栏后面那一截（顶部边缘虚化画在这里）直接裁掉，不再临时藏起虚化再同步渲染
+  （原来每次截图都同步渲染一帧）。虚化的渐隐会不会越过这一截，未在真机验证。
 - 以上界面改动没有在模拟器上构建过（改动时手边没有 Xcode），手感项待真机验收，清单见对应 PR。
 
 **iPhone Duo（阶段 1 设计）。** iPhone Duo 展开态为 `regular × regular`，自动采用 iPad 分栏布局；iOS 27.1+ 竖排栏与自定义顶栏胶囊的配合还没有核验。

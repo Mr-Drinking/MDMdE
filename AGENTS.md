@@ -121,6 +121,9 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   子视图要沿用就设 `preservesSuperviewLayoutMargins = true`。
 - 不要按设备类型（`userInterfaceIdiom`）、屏幕方向或 `UIScreen.main` 决定布局，看尺寸类和视图实际的宽高：iOS 27 上
   iPhone App 在 iPhone Duo 展开后、iPhone 镜像里都会被任意改尺寸（`docs/safari-tabs.md`「iPhone Duo」一节）。
+- 用 `drawHierarchy` 截滚动视图，会把系统的顶部边缘虚化一起截进去。要干净的图就裁掉顶栏后面那一截（虚化画在那里；
+  渐隐会不会越过这一截未在真机验证），不要临时藏起虚化再 `afterScreenUpdates: true`：那样每次都要同步渲染一帧，
+  屏幕上的虚化还会闪一下（`TabContentSnapshotter`）。
 - SwiftUI 的 `reorderContainer(for: Item.self)` 按元素类型认条目：`.reorderable()` 所在的 `ForEach` 要直接遍历 `[Item]`。
   遍历 `enumerated()` 出来的元组时类型对不上，拖动重排不起作用（标签条踩过；按苹果文档的几个重载推断，真机复核见 ADR-006 的 2026-12-09 修订）。
 - `.navigationTransition(.zoom)` 的起点只能在呈现方：被呈现的一层只能从起点视图里长出来、缩回起点视图。要「页面缩进卡片、卡片放大成页面」

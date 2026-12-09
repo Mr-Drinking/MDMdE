@@ -181,6 +181,23 @@ await page.screenshot({ path: path.join(shots, 'oled-top.png') });
 report.themes = { 深色背景: darkBg, 纯黑背景: oledBg };
 assert.equal(oledBg, 'rgb(0, 0, 0)');
 
+// ---- 6. 不带 ELK：指定 ELK 排版的图回退到 dagre ----
+// 打包时去掉了 Eclipse ELK（EPL-2.0，见 ADR-009 和 build.mjs 的 noElk）。Mermaid 遇到没注册的排版算法会回退到 dagre，
+// 三种写法都要照常出图，不能报错。
+const elkCases = [
+  ['---', 'config:', '  layout: elk', '---', 'flowchart LR', '  A --> B --> C'],
+  ['%%{init: {"layout": "elk.stress"}}%%', 'flowchart TD', '  C --> D'],
+  ['flowchart-elk TD', '  E --> F'],
+];
+const elkMd = elkCases.map((l) => ['```mermaid', ...l, '```', ''].join('\n')).join('\n');
+await page.evaluate((t) => window.MDPreview.render(t), elkMd);
+const elk = await page.evaluate(() => ({
+  出图: document.querySelectorAll('#content .mermaid-block.mermaid-done svg').length,
+  报错: Array.from(document.querySelectorAll('#content .mermaid-error')).map((e) => e.textContent.slice(0, 120)),
+}));
+report.elk回退 = elk;
+assert.deepEqual(elk, { 出图: elkCases.length, 报错: [] });
+
 // 过滤测试阶段的日志属于预期：DOMPurify 在惰性文档里解析恶意 HTML 时，Chromium 会报一条
 // 「内联事件处理器被内容安全策略拦截」。去掉策略后复测，恶意代码同样没有执行，说明过滤器本身已经挡住。
 report.过滤测试阶段的日志 = problems.filter((p) => p.phase === '过滤测试').map((p) => p.text.slice(0, 90));

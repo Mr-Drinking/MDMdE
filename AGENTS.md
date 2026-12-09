@@ -12,6 +12,8 @@ MDMdE（Mr. Drinking's Markdown Editor，中文区叫「斟酌」）：iOS / iPa
   结论写完的实验就冻结（比如实验 05、07），不再修原型里的问题；正式工程另写，只挑能用的代码搬过去。
 - `docs/research/`：调研原始笔记，只读，查事实和来源用。
 - `samples/`：测试文档。改了样例要重跑依赖它的测试。
+- `scripts/`：构建脚本共用的工具，比如第三方声明的生成器 `third-party-notices.mjs`；npm 包里没带许可证全文的，
+  从上游取来放在 `scripts/third-party-licenses/<名称>@<版本>/`。
 
 ## 常用命令
 
@@ -86,6 +88,8 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 
 - DOMPurify 会删掉值里含 `-->` 的 HTML 属性：Mermaid 源码不能放进属性。
 - DOMPurify 也会删掉自定义协议的绝对地址（`<img src="mdpreview://…">` 等）：预览里的图片、音视频用相对路径，靠 `<base>` 解析。
+- Mermaid 自带的 `mermaid.min.js` 打包了 Eclipse ELK（EPL），不要直接复制进 `dist/`。预览页从 ESM 入口自己打包并去掉 ELK
+  （`spikes/02-preview-web/build.mjs` 的 `noElk`）；升级 Mermaid 后构建报这一步的错，是它注册排版器的写法变了。
 - Swift 调不了 C 的可变参数函数，比如 libgit2 的 `git_libgit2_opts`：要在 C 里包一层不带可变参数的函数。
 - 预览页设置 `<base>` 之后，`#锚点` 链接会解析到别处，要由脚本接管。
 - 语言服务用的 Markdown 解析器必须识别 YAML 头，否则它会被当成二级标题。

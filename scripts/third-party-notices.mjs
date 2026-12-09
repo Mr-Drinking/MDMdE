@@ -15,7 +15,9 @@ export const ALLOWED_LICENSES = [
   'Unlicense', 'CC0-1.0', 'PSF-2.0', 'Apache-2.0', 'MPL-2.0', 'OFL-1.1',
 ];
 
+// 许可证文件：LICENSE、LICENSE.md、LICENSE-MIT.txt、COPYING、NOTICE 之类；同名前缀的脚本（cytoscape 的 license-update.mjs）不算
 const LICENSE_FILE = /^(licen[cs]e|copying|notice)([.\-_].*)?$/i;
+const NOT_LICENSE_FILE = /\.(m?js|cjs|ts|json|sh|py)$/i;
 
 // npm 元数据没写许可证、但包里的许可证文件写明了的包。按版本列，升级后要重新看文件；
 // check 是许可证文件里必须出现的一句话，对不上就当没声明处理。
@@ -75,7 +77,9 @@ function readComponent(root, dir) {
   const pkg = JSON.parse(fs.readFileSync(path.join(abs, 'package.json'), 'utf8'));
   const id = `${pkg.name}@${pkg.version}`;
   const read = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').trimEnd();
-  const files = fs.readdirSync(abs).filter((f) => LICENSE_FILE.test(f) && fs.statSync(path.join(abs, f)).isFile()).sort();
+  const files = fs.readdirSync(abs)
+    .filter((f) => LICENSE_FILE.test(f) && !NOT_LICENSE_FILE.test(f) && fs.statSync(path.join(abs, f)).isFile())
+    .sort();
   let texts = files.map((f) => ({ file: f, text: read(path.join(abs, f)) }));
   if (texts.length === 0 && SUPPLIED_TEXTS[id]) {
     const dir = path.join(SUPPLIED_DIR, id);

@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+// v0.1.3 审计第一节三条 P0 的界面回归测试。按中文无障碍标签找控件：改文案要同步改这里。
+//   · iPad 横屏：弹键盘、开查找、再进并排预览不闪退；
+//   · 同一篇文稿一个编辑标签页、一个并排标签页来回切换不闪退；
+//   · iPad 竖屏轻点正文后正文还在；
+//   · 新建文稿后立刻改名：新名字的文稿里有刚输入的字，旧名字不会复活。
+// iPad 用例在 iPhone 上运行时跳过；改名用例两种设备都跑。
+
+import XCTest
+
+/// UI 测试共用的小工具。
+enum MDMdEUITestSupport {
+    /// 窄屏把常驻文件面板拉到中等高度；宽屏打开边栏。
+    @MainActor
+    static func showFileList(_ app: XCUIApplication) {
+        let showSidebar = app.buttons["显示边栏"]
+        if showSidebar.exists && showSidebar.isHittable {
+            showSidebar.tap()
+            sleep(1)
+            return
+        }
+        if app.buttons["隐藏边栏"].exists {
+            return
+        }
+        // 从常驻文件面板的拖动条往上拖
+        let grabber = app.buttons["表单控制柄"].firstMatch
+        let startY: CGFloat
+        if grabber.waitForExistence(timeout: 2) {
+            startY = grabber.frame.midY
+        } else {
+            startY = app.frame.height - 60
+        }
+        let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: startY))
+        // 拉到全高：中等高度时列表下半截在屏幕外，靠下的文稿滑不到
+        let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: app.frame.height * 0.08))
+        start.press(forDuration: 0.1, thenDragTo: end)
+        sleep(1)
+    }
+
+    /// 回到只有一个起始页标签的状态。
+    @MainActor
+    static func resetToStartPage(_ app: XCUIApplication) {
+        let tabs = app.buttons["标签页"].firstMatch
+        guard tabs.waitForExistence(timeout: 3) else { return }
+        tabs.press(forDuration: 1.0)
+        let closeAll = app.buttons["关闭所有标签页"]
+        if closeAll.waitForExistence(timeout: 2) {
+            closeAll.tap()
+            sleep(1)
+        } else {
+            let closeOne = app.buttons["关闭标签页"]
+            if closeOne.waitForExistence(timeout: 1) {
+                closeOne.tap()
+                sleep(1)
+            } else {
+                // 菜单里没有可关闭的项：已经在起始页
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+            }
+        }
+    }
+
+    /// 在文件列表里打开名字包含 name 的文稿。
+    @MainActor
+    @discardableResult
+    static func openDocument(named name: String, in app: XCUIApplication) -> Bool {
+        showFileList(app)
+        var cell = app.cells.containing(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        if !cell.waitForExistence(timeout: 2) {
+            let workspace = app.staticTexts["斟酌笔记"].firstMatch
+            if workspace.waitForExistence(timeout: 2) {
+                workspace.tap()
+                sleep(1)
+            }
+            cell = app.cells.containing(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        }
+        guard cell.waitForExistence(timeout: 3) else { return false }
+        cell.tap()
+        sleep(2)
+        return true
+    }
+}
+
+/// 让旧的巡检脚本里 `fileTreeBtn.tap()` 的写法继续可用（v0.1.3 起窄屏没有「显示文件树」按钮）。
+struct FileListOpener {
+    let app: XCUIApplication
+
+    func waitForExistence(timeout: TimeInterval) -> Bool { true }
+
+    @MainActor
+    func tap() {
+        MDMdEUITestSupport.showFileList(app)
+    }
+}
+
+final class MDMdERegressionTests: XCTestCase {
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    @MainActor
+    private func launchApp() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launch()
+        sleep(2)
+        return app
+    }
+
+    @MainActor
+    private func requireRegularWidth(_ app: XCUIApplication) throws {
+        // 这几条是审计里 iPad 的 P0。手机横屏也有边栏按钮，但只有 375pt 高，列表靠下的文稿加载不出来，不在这里测
+        if UIDevice.current.userInterfaceIdiom != .pad {
+            throw XCTSkip("这条用例只在 iPad 上有意义")
+        }
+        // 宽屏才有边栏按钮；iPad 窗口被缩窄时没有
+        let sidebarToggle = app.buttons.matching(NSPredicate(format: "label == '显示边栏' OR label == '隐藏边栏'")).firstMatch
+        if !sidebarToggle.waitForExistence(timeout: 3) {
+            throw XCTSkip("这条用例只在 iPad 宽屏上有意义")
+        }
+    }
+
+    /// 审计第一节第 1 条：iPad 横屏，弹键盘、开查找、收键盘、滚动，再点预览进并排，不能闪退。
+    @MainActor
+    func testIPadLandscapeSplitPreviewAfterKeyboardAndFindDoesNotCrash() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launchApp()
+        try requireRegularWidth(app)
+        MDMdEUITestSupport.resetToStartPage(app)
+        XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "全特性样例.md", in: app))
+
+        let textView = app.textViews.firstMatch
+        XCTAssertTrue(textView.waitForExistence(timeout: 4))
+        textView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
+        sleep(1)
+
+        app.buttons["更多"].firstMatch.tap()
+        // iPad 上菜单栏「编辑」里也有一个「查找和替换」，取「更多」菜单弹出的那个（第一个）
+        let find = app.buttons["查找和替换"].firstMatch
+        if find.waitForExistence(timeout: 2) {
+            find.tap()
+            sleep(1)
+        }
+        let hideKeyboard = app.buttons["隐藏键盘"]
+        if hideKeyboard.exists && hideKeyboard.isHittable {
+            hideKeyboard.tap()
+        }
+        textView.swipeUp()
+        sleep(1)
+
+        let preview = app.buttons["预览"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 3))
+        preview.tap()
+        sleep(3)
+
+        XCTAssertEqual(app.state, .runningForeground, "进入并排预览后 App 不应退出")
+        XCTAssertTrue(app.textViews.firstMatch.exists, "并排时编辑区应仍在")
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 4), "并排时预览应出现")
+    }
+
+    /// 审计第十节第 3 部分：同一篇文稿一个编辑标签页、一个并排标签页，来回切换不能闪退。
+    @MainActor
+    func testSwitchingBetweenEditAndSplitTabsOfSameDocument() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launchApp()
+        try requireRegularWidth(app)
+        MDMdEUITestSupport.resetToStartPage(app)
+        XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "CJK强调测试.md", in: app))
+
+        // 按住预览按钮 → 在新标签页预览 → 再按住改成并排
+        let preview = app.buttons["预览"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 3))
+        preview.press(forDuration: 1.0)
+        let newTabPreview = app.buttons["在新标签页预览"]
+        XCTAssertTrue(newTabPreview.waitForExistence(timeout: 2))
+        newTabPreview.tap()
+        sleep(2)
+        let exitPreview = app.buttons["退出预览"].firstMatch
+        XCTAssertTrue(exitPreview.waitForExistence(timeout: 3))
+        exitPreview.press(forDuration: 1.0)
+        let split = app.buttons["并排预览（宽屏）"]
+        if split.waitForExistence(timeout: 2) {
+            split.tap()
+            sleep(2)
+        }
+
+        // 用 ⌃Tab 之外的办法切：点标签条上的标签
+        for _ in 0..<4 {
+            let tabs = app.staticTexts.matching(NSPredicate(format: "label == 'CJK强调测试.md'"))
+            guard tabs.count >= 2 else { break }
+            tabs.element(boundBy: 0).tap()
+            sleep(1)
+            tabs.element(boundBy: 1).tap()
+            sleep(1)
+        }
+        XCTAssertEqual(app.state, .runningForeground, "编辑与并排标签页来回切换后 App 不应退出")
+        XCTAssertTrue(app.textViews.firstMatch.exists)
+    }
+
+    /// 审计第一节第 2 条：iPad 竖屏轻点正文，正文不能整页消失。
+    @MainActor
+    func testIPadPortraitTapKeepsEditorVisible() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        try requireRegularWidth(app)
+        MDMdEUITestSupport.resetToStartPage(app)
+        XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "全特性样例.md", in: app))
+
+        let textView = app.textViews.firstMatch
+        XCTAssertTrue(textView.waitForExistence(timeout: 4))
+        textView.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.5)).tap()
+        sleep(2)
+        XCTAssertTrue(app.textViews.firstMatch.exists, "轻点正文后编辑区应仍在")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3) || app.buttons["粗体"].exists, "应弹出键盘或格式栏")
+    }
+
+    /// 审计第一节第 3 条：新建文稿后立刻改名，新名字的文稿保留刚输入的字，旧名字不会复活。
+    @MainActor
+    func testRenameRightAfterCreateKeepsLatestText() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        MDMdEUITestSupport.resetToStartPage(app)
+
+        let stamp = String(Int(Date().timeIntervalSince1970) % 100_000)
+        let originalName = "改名回归\(stamp)"
+        let renamed = "改名回归\(stamp)新"
+
+        let create = app.buttons["新建文稿"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 4))
+        create.tap()
+        let nameField = app.alerts.textFields.firstMatch
+        XCTAssertTrue(nameField.waitForExistence(timeout: 3))
+        nameField.typeText(originalName)
+        app.alerts.buttons["创建"].tap()
+        sleep(2)
+
+        let textView = app.textViews.firstMatch
+        XCTAssertTrue(textView.waitForExistence(timeout: 4))
+        textView.tap()
+        sleep(1)
+        textView.typeText("RENAME_OK")
+        let hideKeyboard = app.buttons["隐藏键盘"]
+        if hideKeyboard.exists && hideKeyboard.isHittable {
+            hideKeyboard.tap()
+            sleep(1)
+        }
+
+        // 立刻在文件列表里改名（左滑「重新命名」）
+        MDMdEUITestSupport.showFileList(app)
+        let cell = app.cells.containing(NSPredicate(format: "label CONTAINS %@", "\(originalName).md")).firstMatch
+        XCTAssertTrue(cell.waitForExistence(timeout: 4), "新建的文稿应在文件列表里")
+        cell.swipeLeft()
+        let renameButton = app.buttons["重新命名"].firstMatch
+        XCTAssertTrue(renameButton.waitForExistence(timeout: 2))
+        renameButton.tap()
+        let renameField = app.alerts.textFields.firstMatch
+        XCTAssertTrue(renameField.waitForExistence(timeout: 3))
+        renameField.clearAndType("\(renamed).md")
+        // iPad 上输完字软键盘才弹起，提示框跟着上移，马上按会按在旧位置上：等一下再按，没关掉就再按一次
+        sleep(1)
+        let confirm = app.alerts.buttons["好"].firstMatch
+        confirm.tap()
+        if confirm.waitForExistence(timeout: 1.5) {
+            sleep(1)
+            confirm.tap()
+        }
+        sleep(3)
+
+        let renamedCell = app.cells.containing(NSPredicate(format: "label CONTAINS %@", "\(renamed).md")).firstMatch
+        XCTAssertTrue(renamedCell.waitForExistence(timeout: 4), "改名后的文稿应在列表里")
+        let oldCell = app.cells.containing(NSPredicate(format: "label == %@", "\(originalName).md")).firstMatch
+        XCTAssertFalse(oldCell.exists, "旧名字的文稿不应复活")
+
+        renamedCell.tap()
+        sleep(2)
+        let value = app.textViews.firstMatch.value as? String ?? ""
+        XCTAssertTrue(value.contains("RENAME_OK"), "改名后的文稿应保留刚输入的文字")
+
+        // 收尾：删掉测试文稿
+        MDMdEUITestSupport.showFileList(app)
+        let cleanup = app.cells.containing(NSPredicate(format: "label CONTAINS %@", "\(renamed).md")).firstMatch
+        if cleanup.waitForExistence(timeout: 3) {
+            cleanup.swipeLeft()
+            let delete = app.buttons["删除"].firstMatch
+            if delete.waitForExistence(timeout: 2) {
+                delete.tap()
+                let confirm = app.alerts.buttons["删除"].firstMatch
+                if confirm.waitForExistence(timeout: 2) { confirm.tap() }
+            }
+        }
+    }
+
+    /// 0.1.4 真机反馈：窄屏常驻文件面板收在最低一档时，5 个按钮要在面板里看得见、点得到。
+    @MainActor
+    func testCollapsedFileSheetShowsFiveButtons() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        if app.buttons.matching(NSPredicate(format: "label == '显示边栏' OR label == '隐藏边栏'")).firstMatch.exists {
+            throw XCTSkip("这条用例只在窄屏上有意义")
+        }
+        snap("sheet_0_collapsed")
+        let grabber = app.buttons["表单控制柄"].firstMatch
+        XCTAssertTrue(grabber.waitForExistence(timeout: 3), "常驻面板应在")
+        for label in ["返回", "前进", "更多", "预览", "标签页"] {
+            let button = app.buttons[label].firstMatch
+            XCTAssertTrue(button.exists, "缺少「\(label)」")
+            // 按钮要落在面板之内（拖动条下方），不能被排到面板外面裁掉
+            XCTAssertGreaterThanOrEqual(button.frame.minY, grabber.frame.minY - 4, "「\(label)」在面板外面")
+            XCTAssertTrue(button.isHittable, "「\(label)」点不到")
+        }
+        // 按钮在面板可见的那块玻璃里上下居中（0.1.4 真机反馈：偏下）。玻璃取包住「返回」中心、比一行按钮宽的最小容器
+        let back = app.buttons["返回"].firstMatch.frame
+        let glass = app.otherElements.allElementsBoundByIndex
+            .map(\.frame)
+            .filter { $0.contains(CGPoint(x: back.midX, y: back.midY)) && $0.height < 100 && $0.width > back.width * 3 }
+            .min { $0.height < $1.height }
+        if let glass {
+            XCTAssertLessThanOrEqual(abs(glass.midY - back.midY), 2, "按钮没有上下居中：玻璃 \(glass)，按钮 \(back)")
+        }
+    }
+
+    /// 0.1.4 真机反馈：iPhone 竖屏打字时转到横屏整屏变黑。转屏后正文和顶栏都要在，转回来也一样。
+    /// 只有深色模式加软键盘时才复现：模拟器接着硬件键盘时，设环境变量 MDMDE_UITEST_HOLD_SECONDS（例如 30），
+    /// 测试点开正文后会停一会儿，趁这时在 Device Hub 的「设备 › 键盘 › 切换软键盘」打开软键盘。
+    @MainActor
+    func testRotateWhileTypingKeepsContent() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        if app.buttons.matching(NSPredicate(format: "label == '显示边栏' OR label == '隐藏边栏'")).firstMatch.exists {
+            throw XCTSkip("这条用例只在窄屏上有意义")
+        }
+        if !app.textViews.firstMatch.waitForExistence(timeout: 2) {
+            XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "全特性样例.md", in: app))
+        }
+        let textView = app.textViews.firstMatch
+        XCTAssertTrue(textView.waitForExistence(timeout: 4))
+        textView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3), "应弹出键盘")
+        if let hold = ProcessInfo.processInfo.environment["MDMDE_UITEST_HOLD_SECONDS"], let seconds = UInt32(hold) {
+            sleep(seconds)
+        }
+        textView.typeText("a")
+        textView.typeText(XCUIKeyboardKey.delete.rawValue)
+        snap("rot_1_typing")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(3)
+        snap("rot_2_landscape")
+        XCTAssertTrue(app.textViews.firstMatch.exists && app.textViews.firstMatch.isHittable, "转到横屏后正文不见了")
+
+        XCUIDevice.shared.orientation = .portrait
+        sleep(3)
+        snap("rot_3_portrait_again")
+        XCTAssertTrue(app.textViews.firstMatch.exists && app.textViews.firstMatch.isHittable, "转回竖屏后正文不见了")
+    }
+
+    /// 设了环境变量 MDMDE_UITEST_SHOT_DIR 时把截图写进去，方便人看；没设就不写。
+    @MainActor
+    private func snap(_ name: String) {
+        guard let dir = ProcessInfo.processInfo.environment["MDMDE_UITEST_SHOT_DIR"], !dir.isEmpty else { return }
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let shot = XCUIScreen.main.screenshot()
+        try? shot.pngRepresentation.write(to: URL(fileURLWithPath: "\(dir)/\(name).png"))
+    }
+}
+
+private extension XCUIElement {
+    /// 清空输入框后输入新文字。
+    func clearAndType(_ text: String) {
+        tap()
+        if let current = value as? String, !current.isEmpty {
+            typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        }
+        typeText(text)
+    }
+}

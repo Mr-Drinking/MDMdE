@@ -4,11 +4,12 @@
 
 // 旁路段落结构索引（ADR-002）：
 // 严格遵守「文本存储只放纯文本」，不向 NSTextStorage 写自定义属性。
-// 内部组合：全篇 CodeBlockMap + UTF-16 行起始索引 LineIndex + 按段缓存的 ParsedParagraph。
+// 内部组合：全篇 CodeBlockMap + UTF-16 行起始索引 LineIndex + 按段缓存的 ParsedParagraph
+// （支持跨行软换行强调 `**a\nb**` 与 Setext 标题 `===` / `---`）。
 
 import Foundation
 
-/// UTF-16 行起始偏移索引。按 UTF-16 码元扫描 `\n`（0x0A），线性构建、二分查找。
+/// UTF-16 行起始偏移索引。按 UTF-16 码元扫描 `\n`、`\r\n` 与独立 `\r`，线性构建、二分查找。
 public struct LineIndex: Equatable, Sendable {
     /// 每行起始的 UTF-16 偏移（下标即从 0 数的行号）。
     public private(set) var lineStarts: [Int]
@@ -16,13 +17,28 @@ public struct LineIndex: Equatable, Sendable {
     public var lineCount: Int { lineStarts.count }
 
     public init(text: String) {
+        self.init(utf16Units: Array(text.utf16))
+    }
+
+    init(utf16Units units: [UInt16]) {
         var starts: [Int] = [0]
-        starts.reserveCapacity(max(16, text.utf16.count / 32))
-        var offset = 0
-        for unit in text.utf16 {
-            offset += 1
+        starts.reserveCapacity(max(16, units.count / 32))
+        var i = 0
+        while i < units.count {
+            let unit = units[i]
             if unit == 0x0A {
-                starts.append(offset)
+                starts.append(i + 1)
+                i += 1
+            } else if unit == 0x0D {
+                if i + 1 < units.count && units[i + 1] == 0x0A {
+                    starts.append(i + 2)
+                    i += 2
+                } else {
+                    starts.append(i + 1)
+                    i += 1
+                }
+            } else {
+                i += 1
             }
         }
         self.lineStarts = starts
@@ -68,30 +84,38 @@ public struct ParagraphIndex: Sendable {
     private struct CacheEntry: Sendable {
         let text: String
         let edges: CodeBlockEdges?
+        let contextKey: Int
         let parsed: ParsedParagraph
     }
 
+    private var utf16Units: [UInt16]
     private var cache: [Int: CacheEntry] = [:]
     private let maxCacheEntries: Int
 
     public init(text: String = "", punctuationRule: PunctuationRule = .spec031, maxCacheEntries: Int = 2000) {
+        let units = Array(text.utf16)
+        self.utf16Units = units
         self.codeBlocks = CodeBlockMap(text: text)
-        self.lineIndex = LineIndex(text: text)
+        self.lineIndex = LineIndex(utf16Units: units)
         self.punctuationRule = punctuationRule
         self.maxCacheEntries = maxCacheEntries
     }
 
     /// 重载整篇文档时调用。
     public mutating func reset(text: String) {
+        let units = Array(text.utf16)
+        utf16Units = units
         codeBlocks = CodeBlockMap(text: text)
-        lineIndex = LineIndex(text: text)
+        lineIndex = LineIndex(utf16Units: units)
         cache.removeAll(keepingCapacity: true)
     }
 
     /// 文本存储发生改动后同步更新索引，并平移或局部失效段落缓存。
     public mutating func update(after edit: TextEdit, newText: String) {
+        let units = Array(newText.utf16)
+        utf16Units = units
         codeBlocks = CodeBlockMap(text: newText)
-        lineIndex = LineIndex(text: newText)
+        lineIndex = LineIndex(utf16Units: units)
 
         guard !cache.isEmpty else { return }
         let dirtyStart = edit.range.location
@@ -103,18 +127,58 @@ public struct ParagraphIndex: Sendable {
         for (loc, entry) in cache {
             let oldEnd = loc + entry.parsed.utf16Length
             if oldEnd <= dirtyStart {
-                // 改动点之前的段落位置不变
                 nextCache[loc] = entry
             } else if loc >= dirtyOldEnd {
-                // 改动点之后的段落只需平移偏移（如果代码块状态变了，查询时会因 edges 不匹配自动重算）
                 let shifted = loc + delta
                 if shifted >= 0 {
                     nextCache[shifted] = entry
                 }
             }
-            // 与改动区间重叠的段落自然丢弃，等下次需要时重算
         }
         cache = nextCache
+    }
+
+    /// 计算需要重新向 TextKit 2 索取段落副本的最小 UTF-16 范围（含代码块切换、跨行段落、Setext 标题变化）。
+    public func restyleRange(comparedTo previousCodeBlocks: CodeBlockMap, edit: TextEdit) -> NSRange? {
+        var dirty = codeBlocks.restyleRange(comparedTo: previousCodeBlocks, edit: edit)
+
+        let totalLen = utf16Units.count
+        guard totalLen > 0 else { return dirty }
+        let probeStart = min(max(0, edit.range.location), totalLen - 1)
+        let probeEnd = min(max(probeStart, NSMaxRange(edit.range)), totalLen - 1)
+        let startLine = max(0, lineIndex.zeroBasedLine(atUTF16Offset: probeStart) - 1)
+        let endLine = min(lineIndex.lineCount - 1, lineIndex.zeroBasedLine(atUTF16Offset: probeEnd) + 1)
+
+        var multiStart: Int?
+        var multiEnd: Int?
+        var line = startLine
+        while line <= endLine {
+            if let ctx = paragraphContext(atLine: line) {
+                // 仅当涉及多行段落组、Setext 标题或 Setext 下划线时才需要重套相邻行
+                let touchesAdjacent = ctx.groupStartLine < ctx.groupEndLine
+                    || ctx.setextLevel != nil
+                    || ctx.isSetextUnderline
+                if touchesAdjacent {
+                    let gStart = lineIndex.utf16Offset(forZeroBasedLine: ctx.groupStartLine)
+                    let gEnd = lineEndUTF16(forZeroBasedLine: ctx.groupEndLine)
+                    multiStart = min(multiStart ?? gStart, gStart)
+                    multiEnd = max(multiEnd ?? gEnd, gEnd)
+                    if ctx.setextLevel != nil, ctx.groupEndLine + 1 < lineIndex.lineCount {
+                        let uEnd = lineEndUTF16(forZeroBasedLine: ctx.groupEndLine + 1)
+                        multiEnd = max(multiEnd ?? uEnd, uEnd)
+                    }
+                    line = ctx.groupEndLine + 1
+                    continue
+                }
+            }
+            line += 1
+        }
+
+        if let s = multiStart, let e = multiEnd, e > s {
+            let groupDirty = NSRange(location: s, length: e - s)
+            dirty = dirty.map { NSUnionRange($0, groupDirty) } ?? groupDirty
+        }
+        return dirty
     }
 
     /// 计算某个段落在整篇代码块区间里的边缘标记；不在代码块里返回 nil。
@@ -126,20 +190,22 @@ public struct ParagraphIndex: Sendable {
         return edges
     }
 
-    /// 查询或懒解析单个段落的结构（按位置缓存，并校验文本与代码块边缘防失步）。
+    /// 查询或懒解析单个段落的结构（按位置缓存，并校验文本、代码块边缘与跨行上下文）。
     public mutating func parsedParagraph(text: String, at location: Int) -> ParsedParagraph {
         let utf16Len = text.utf16.count
         let edges = codeBlockEdges(for: location, utf16Length: utf16Len)
+        let ctx = edges == nil ? paragraphContext(atLocation: location, expectedLength: utf16Len) : nil
+        let ctxKey = ctx?.signature ?? 0
 
-        if let hit = cache[location], hit.edges == edges, hit.text == text {
+        if let hit = cache[location], hit.edges == edges, hit.contextKey == ctxKey, hit.text == text {
             return hit.parsed
         }
 
-        let parsed = InlineParser.parse(text, codeBlockEdges: edges, rule: punctuationRule)
+        let parsed = buildParsedParagraph(text: text, location: location, edges: edges, context: ctx)
         if cache.count >= maxCacheEntries {
             cache.removeAll(keepingCapacity: true)
         }
-        cache[location] = CacheEntry(text: text, edges: edges, parsed: parsed)
+        cache[location] = CacheEntry(text: text, edges: edges, contextKey: ctxKey, parsed: parsed)
         return parsed
     }
 
@@ -147,12 +213,270 @@ public struct ParagraphIndex: Sendable {
     public func inspectParagraph(text: String, at location: Int) -> ParsedParagraph {
         let utf16Len = text.utf16.count
         let edges = codeBlockEdges(for: location, utf16Length: utf16Len)
-        if let hit = cache[location], hit.edges == edges, hit.text == text {
+        let ctx = edges == nil ? paragraphContext(atLocation: location, expectedLength: utf16Len) : nil
+        let ctxKey = ctx?.signature ?? 0
+        if let hit = cache[location], hit.edges == edges, hit.contextKey == ctxKey, hit.text == text {
             return hit.parsed
         }
-        return InlineParser.parse(text, codeBlockEdges: edges, rule: punctuationRule)
+        return buildParsedParagraph(text: text, location: location, edges: edges, context: ctx)
     }
 
     /// 供单元测试核对缓存命中与失效行为。
     public var cachedParagraphCount: Int { cache.count }
+
+    // MARK: - 跨行段落组与 Setext 标题辅助
+
+    private struct ParagraphContext {
+        let targetLine: Int
+        let groupStartLine: Int
+        let groupEndLine: Int
+        let setextLevel: Int?
+        let isSetextUnderline: Bool
+        let signature: Int
+    }
+
+    private func lineEndUTF16(forZeroBasedLine line: Int) -> Int {
+        if line + 1 < lineIndex.lineCount {
+            return lineIndex.lineStarts[line + 1]
+        }
+        return utf16Units.count
+    }
+
+    private func lineRangeUTF16(forZeroBasedLine line: Int) -> NSRange {
+        let start = lineIndex.utf16Offset(forZeroBasedLine: line)
+        let end = lineEndUTF16(forZeroBasedLine: line)
+        return NSRange(location: start, length: max(0, end - start))
+    }
+
+    private func lineText(forZeroBasedLine line: Int) -> String {
+        let r = lineRangeUTF16(forZeroBasedLine: line)
+        guard r.length > 0, r.location + r.length <= utf16Units.count else { return "" }
+        return String(decoding: utf16Units[r.location..<(r.location + r.length)], as: UTF16.self)
+    }
+
+    private func isLineBlank(_ text: String) -> Bool {
+        text.unicodeScalars.allSatisfy { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" }
+    }
+
+    private func isPlainParagraphText(_ text: String, at lineStart: Int) -> Bool {
+        if codeBlocks.isCode(at: lineStart) { return false }
+        if isLineBlank(text) { return false }
+        if InlineParser.setextUnderlineLevel(of: text) != nil { return false }
+        let single = InlineParser.parse(text, codeBlockEdges: nil, rule: punctuationRule)
+        if case .paragraph = single.blockKind { return true }
+        return false
+    }
+
+    private func canStartGroup(_ text: String, at lineStart: Int) -> (allowed: Bool, isListItem: Bool) {
+        if codeBlocks.isCode(at: lineStart) { return (false, false) }
+        if isLineBlank(text) { return (false, false) }
+        if InlineParser.setextUnderlineLevel(of: text) != nil { return (false, false) }
+        let single = InlineParser.parse(text, codeBlockEdges: nil, rule: punctuationRule)
+        switch single.blockKind {
+        case .paragraph: return (true, false)
+        case .listItem: return (true, true)
+        default: return (false, false)
+        }
+    }
+
+    private func paragraphContext(atLocation location: Int, expectedLength: Int) -> ParagraphContext? {
+        guard location >= 0, location <= utf16Units.count else { return nil }
+        let lineIdx = lineIndex.zeroBasedLine(atUTF16Offset: location)
+        let r = lineRangeUTF16(forZeroBasedLine: lineIdx)
+        guard r.location == location, r.length == expectedLength else { return nil }
+        return paragraphContext(atLine: lineIdx)
+    }
+
+    private func paragraphContext(atLine lineIdx: Int) -> ParagraphContext? {
+        guard lineIdx >= 0, lineIdx < lineIndex.lineCount else { return nil }
+        let lr = lineRangeUTF16(forZeroBasedLine: lineIdx)
+        guard !codeBlocks.isCode(at: lr.location) else { return nil }
+        let currentText = lineText(forZeroBasedLine: lineIdx)
+        guard !isLineBlank(currentText) else { return nil }
+
+        // 1. 当前行是否作为前一段落组的 Setext 下划线
+        if let uLevel = InlineParser.setextUnderlineLevel(of: currentText), lineIdx > 0 {
+            let prevLoc = lineIndex.utf16Offset(forZeroBasedLine: lineIdx - 1)
+            let prevText = lineText(forZeroBasedLine: lineIdx - 1)
+            if isPlainParagraphText(prevText, at: prevLoc) {
+                var hasher = Hasher()
+                hasher.combine(2)
+                hasher.combine(uLevel)
+                hasher.combine(lineIdx)
+                return ParagraphContext(
+                    targetLine: lineIdx,
+                    groupStartLine: lineIdx,
+                    groupEndLine: lineIdx,
+                    setextLevel: nil,
+                    isSetextUnderline: true,
+                    signature: hasher.finalize()
+                )
+            }
+            // 上一行是普通文本之外的块（例如 `---` 分隔线或独立 `===`）
+            if currentText.unicodeScalars.contains("-") {
+                return nil
+            }
+        }
+
+        let currentKind = canStartGroup(currentText, at: lr.location)
+        guard currentKind.allowed else { return nil }
+
+        // 2. 向上寻找段落组起点（最多回溯 24 行，避免超长连续无空行段落引起大范围重算）
+        var startLine = lineIdx
+        var startedWithListItem = currentKind.isListItem
+        if !startedWithListItem {
+            let minLine = max(0, lineIdx - 24)
+            while startLine > minLine {
+                let prevLine = startLine - 1
+                let prevLoc = lineIndex.utf16Offset(forZeroBasedLine: prevLine)
+                let prevText = lineText(forZeroBasedLine: prevLine)
+                let prevKind = canStartGroup(prevText, at: prevLoc)
+                if !prevKind.allowed { break }
+                startLine = prevLine
+                if prevKind.isListItem {
+                    startedWithListItem = true
+                    break
+                }
+            }
+        }
+
+        // 3. 向下寻找段落组终点（最多前瞻 24 行）
+        var endLine = lineIdx
+        let maxLine = min(lineIndex.lineCount - 1, startLine + 24)
+        while endLine < maxLine {
+            let nextLine = endLine + 1
+            let nextLoc = lineIndex.utf16Offset(forZeroBasedLine: nextLine)
+            let nextText = lineText(forZeroBasedLine: nextLine)
+            if isPlainParagraphText(nextText, at: nextLoc) {
+                endLine = nextLine
+            } else {
+                break
+            }
+        }
+
+        // 4. 检查紧随其后的行是否为 Setext 标题下划线（仅对普通段落组生效，列表项不升为 Setext 标题）
+        var setextLevel: Int?
+        if !startedWithListItem, endLine + 1 < lineIndex.lineCount {
+            let afterLoc = lineIndex.utf16Offset(forZeroBasedLine: endLine + 1)
+            if !codeBlocks.isCode(at: afterLoc) {
+                let afterText = lineText(forZeroBasedLine: endLine + 1)
+                if let level = InlineParser.setextUnderlineLevel(of: afterText) {
+                    setextLevel = level
+                }
+            }
+        }
+
+        if startLine == endLine && setextLevel == nil {
+            return nil
+        }
+
+        let groupStartUTF16 = lineIndex.utf16Offset(forZeroBasedLine: startLine)
+        let groupEndUTF16 = lineEndUTF16(forZeroBasedLine: endLine)
+        var hasher = Hasher()
+        hasher.combine(1)
+        hasher.combine(startLine)
+        hasher.combine(endLine)
+        hasher.combine(setextLevel ?? 0)
+        if groupEndUTF16 <= utf16Units.count && groupStartUTF16 < groupEndUTF16 {
+            for unit in utf16Units[groupStartUTF16..<groupEndUTF16] {
+                hasher.combine(unit)
+            }
+        }
+        return ParagraphContext(
+            targetLine: lineIdx,
+            groupStartLine: startLine,
+            groupEndLine: endLine,
+            setextLevel: setextLevel,
+            isSetextUnderline: false,
+            signature: hasher.finalize()
+        )
+    }
+
+    private func buildParsedParagraph(
+        text: String,
+        location: Int,
+        edges: CodeBlockEdges?,
+        context: ParagraphContext?
+    ) -> ParsedParagraph {
+        if let edges {
+            return ParsedParagraph(utf16Length: text.utf16.count, blockKind: .codeBlock(edges: edges), spans: [])
+        }
+        guard let context else {
+            return InlineParser.parse(text, codeBlockEdges: nil, rule: punctuationRule)
+        }
+        if context.isSetextUnderline {
+            let level = InlineParser.setextUnderlineLevel(of: text) ?? 2
+            return ParsedParagraph(
+                utf16Length: text.utf16.count,
+                blockKind: .setextUnderline(level: level),
+                spans: []
+            )
+        }
+
+        let groupStart = lineIndex.utf16Offset(forZeroBasedLine: context.groupStartLine)
+        let groupEnd = lineEndUTF16(forZeroBasedLine: context.groupEndLine)
+        guard groupEnd > groupStart, groupEnd <= utf16Units.count else {
+            return InlineParser.parse(text, codeBlockEdges: nil, rule: punctuationRule)
+        }
+
+        let groupText = String(decoding: utf16Units[groupStart..<groupEnd], as: UTF16.self)
+        let firstLineParsed = InlineParser.parse(
+            lineText(forZeroBasedLine: context.groupStartLine),
+            codeBlockEdges: nil,
+            rule: punctuationRule
+        )
+        let inlineStartInGroup = firstLineParsed.listContentStartUTF16 ?? 0
+        let allSpans = InlineParser.parseInlineOnly(groupText, fromUTF16: inlineStartInGroup, rule: punctuationRule)
+
+        let lineRelStart = location - groupStart
+        let lineLen = text.utf16.count
+        let lineRel = NSRange(location: lineRelStart, length: lineLen)
+
+        let projectedSpans: [InlineSpan] = allSpans.compactMap { span in
+            let wholeHit = NSIntersectionRange(span.wholeRange, lineRel)
+            guard wholeHit.length > 0 else { return nil }
+            let isFragment = wholeHit.length < span.wholeRange.length
+
+            func shiftClip(_ range: NSRange, fallbackLocation: Int) -> NSRange {
+                let hit = NSIntersectionRange(range, lineRel)
+                if hit.length > 0 {
+                    return NSRange(location: hit.location - lineRelStart, length: hit.length)
+                }
+                return NSRange(location: fallbackLocation, length: 0)
+            }
+
+            let shiftedWhole = NSRange(location: wholeHit.location - lineRelStart, length: wholeHit.length)
+            let shiftedOpen = shiftClip(span.openMarkerRange, fallbackLocation: shiftedWhole.location)
+            let shiftedContent = shiftClip(span.contentRange, fallbackLocation: NSMaxRange(shiftedOpen))
+            let shiftedClose = shiftClip(span.closeMarkerRange, fallbackLocation: NSMaxRange(shiftedWhole))
+            return InlineSpan(
+                kind: span.kind,
+                wholeRange: shiftedWhole,
+                openMarkerRange: shiftedOpen,
+                contentRange: shiftedContent,
+                closeMarkerRange: shiftedClose,
+                isMultilineFragment: isFragment
+            )
+        }
+
+        let blockKind: ParagraphBlockKind
+        let listContentStart: Int?
+        if let level = context.setextLevel {
+            blockKind = .heading(level: level, markerRange: NSRange(location: 0, length: 0), closingMarkerRange: nil)
+            listContentStart = nil
+        } else if context.targetLine == context.groupStartLine {
+            blockKind = firstLineParsed.blockKind
+            listContentStart = firstLineParsed.listContentStartUTF16
+        } else {
+            blockKind = .paragraph
+            listContentStart = nil
+        }
+
+        return ParsedParagraph(
+            utf16Length: lineLen,
+            blockKind: blockKind,
+            spans: projectedSpans,
+            listContentStartUTF16: listContentStart
+        )
+    }
 }

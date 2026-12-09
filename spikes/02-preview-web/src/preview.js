@@ -339,14 +339,36 @@ md.renderer.rules.front_matter = (tokens, idx) => {
     + '</tbody></table>\n';
 };
 
-// 过滤规则：在 GitHub 的白名单之外，额外放行本地音视频。
+// 过滤规则：在 GitHub 的白名单之外，额外放行本地音视频；禁用 style/autoplay 与伪装表单控件。
 const PURIFY = {
   ADD_TAGS: ['video', 'audio', 'source', 'track'],
   ADD_ATTR: ['controls', 'loop', 'muted', 'poster', 'preload', 'playsinline', 'target', 'data-line'],
-  FORBID_TAGS: ['style', 'form'],
+  FORBID_TAGS: ['style', 'form', 'button', 'select', 'textarea', 'iframe', 'object', 'embed'],
+  FORBID_ATTR: ['style', 'autoplay'],
 };
 
+let purifyHooksInstalled = false;
+function ensurePurifyHooks() {
+  if (purifyHooksInstalled) return;
+  purifyHooksInstalled = true;
+  DOMPurify.addHook('uponSanitizeElement', (node) => {
+    if (!node || !node.tagName) return;
+    if (node.tagName.toUpperCase() === 'INPUT') {
+      const type = (node.getAttribute('type') || '').toLowerCase();
+      const isTaskCheckbox = type === 'checkbox'
+        && node.classList
+        && node.classList.contains('task-list-item-checkbox');
+      if (!isTaskCheckbox) {
+        node.remove();
+      } else {
+        node.setAttribute('disabled', '');
+      }
+    }
+  });
+}
+
 function toHtml(markdown) {
+  ensurePurifyHooks();
   return DOMPurify.sanitize(md.render(markdown), PURIFY);
 }
 
@@ -379,7 +401,29 @@ function toRichTextHtml(markdown) {
 // 页面之后会用 <base> 指向文档所在目录，所以这里先把自带资源的地址解析成绝对地址。
 const SCRIPT_BASE = (document.currentScript && document.currentScript.src) || location.href;
 const MATHJAX_URL = new URL('vendor/mathjax-tex-svg.js', SCRIPT_BASE).href;
+const MATHJAX_SAFE_URL = new URL('vendor/mathjax-safe.js', SCRIPT_BASE).href;
 let mathjaxLoading = null;
+
+const MAX_MATH_CACHE = 256;
+const MAX_MATH_ITEMS = 400;
+const mathCache = new Map();
+
+function cacheGet(map, key) {
+  if (!map.has(key)) return undefined;
+  const val = map.get(key);
+  map.delete(key);
+  map.set(key, val);
+  return val;
+}
+
+function cacheSet(map, key, val, limit) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, val);
+  if (map.size > limit) {
+    const firstKey = map.keys().next().value;
+    map.delete(firstKey);
+  }
+}
 
 function loadMathJax() {
   if (!mathjaxLoading) {
@@ -404,15 +448,27 @@ function loadMathJax() {
           renderActions: {
             addMenu: [],
           },
+          safeOptions: {
+            allow: { URLs: 'safe', classes: 'safe', cssIDs: 'safe', styles: 'none' },
+          },
         },
         startup: {
           typeset: false,
           ready() {
-            window.MathJax.startup.defaultReady();
-            if (typeof window.MathJax.svgStylesheet === 'function' && !document.getElementById('MJX-SVG-styles')) {
-              document.head.appendChild(window.MathJax.svgStylesheet());
-            }
-            resolve(window.MathJax);
+            const safeScript = document.createElement('script');
+            safeScript.src = MATHJAX_SAFE_URL;
+            safeScript.onload = () => {
+              window.MathJax.startup.defaultReady();
+              if (typeof window.MathJax.svgStylesheet === 'function' && !document.getElementById('MJX-SVG-styles')) {
+                document.head.appendChild(window.MathJax.svgStylesheet());
+              }
+              resolve(window.MathJax);
+            };
+            safeScript.onerror = () => {
+              mathjaxLoading = null;
+              reject(new Error('MathJax safe 扩展加载失败'));
+            };
+            document.head.appendChild(safeScript);
           },
         },
       };
@@ -428,26 +484,84 @@ function loadMathJax() {
   return mathjaxLoading;
 }
 
+function renderSingleMathNode(MJ, el) {
+  if (el.classList.contains('math-done')) return false;
+  const srcEl = el.querySelector('.math-tex');
+  const tex = srcEl ? srcEl.textContent : (el.__tex || '');
+  el.__tex = tex;
+  const display = el.classList.contains('math-block');
+  const cacheKey = `${display ? 'D' : 'I'}:${tex}`;
+  const cached = cacheGet(mathCache, cacheKey);
+  if (cached !== undefined) {
+    el.innerHTML = cached;
+    el.classList.add('math-done');
+    return true;
+  }
+  try {
+    const mjx = MJ.tex2svg(tex, { display });
+    el.replaceChildren(mjx);
+    el.classList.add('math-done');
+    cacheSet(mathCache, cacheKey, el.innerHTML, MAX_MATH_CACHE);
+    return true;
+  } catch (e) {
+    const errHtml = `<code class="math-error">${escapeHtml(tex)}</code>`;
+    el.innerHTML = errHtml;
+    el.classList.add('math-done');
+    return false;
+  }
+}
+
+let mathObserver = null;
+
 async function renderMath(root, gen) {
-  const nodes = root.querySelectorAll('.math-inline, .math-block');
-  if (!nodes.length) return 0;
+  if (mathObserver) {
+    mathObserver.disconnect();
+    mathObserver = null;
+  }
+  const allNodes = Array.from(root.querySelectorAll('.math-inline, .math-block'));
+  if (!allNodes.length) return 0;
+  const nodes = allNodes.slice(0, MAX_MATH_ITEMS);
+  for (let k = MAX_MATH_ITEMS; k < allNodes.length; k++) {
+    allNodes[k].classList.add('math-error');
+  }
   const MJ = await loadMathJax();
   if (gen !== renderGeneration) return 0;
   if (typeof MJ.texReset === 'function') MJ.texReset();
-  let count = 0;
-  for (const el of nodes) {
-    const srcEl = el.querySelector('.math-tex');
-    const tex = srcEl ? srcEl.textContent : (el.__tex || '');
-    el.__tex = tex;
-    const display = el.classList.contains('math-block');
-    try {
-      const mjx = MJ.tex2svg(tex, { display });
-      el.replaceChildren(mjx);
-      el.classList.add('math-done');
-      count += 1;
-    } catch (e) {
-      el.innerHTML = `<code class="math-error">${escapeHtml(tex)}</code>`;
+
+  if (nodes.length <= 24 || typeof IntersectionObserver !== 'function') {
+    let count = 0;
+    for (const el of nodes) {
+      if (gen !== renderGeneration) return count;
+      if (renderSingleMathNode(MJ, el)) count += 1;
     }
+    return count;
+  }
+
+  // 公式很多时优先渲染视口附近元素，其余由 IntersectionObserver 按需渲染，避免阻塞内存
+  let count = 0;
+  const vh = window.innerHeight || 900;
+  const pending = [];
+  for (const el of nodes) {
+    const rect = el.getBoundingClientRect();
+    if (rect.top < vh * 1.6 && rect.bottom > -vh * 0.5) {
+      if (renderSingleMathNode(MJ, el)) count += 1;
+    } else {
+      pending.push(el);
+    }
+  }
+  if (pending.length) {
+    mathObserver = new IntersectionObserver((entries) => {
+      if (gen !== renderGeneration) {
+        mathObserver?.disconnect();
+        return;
+      }
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        renderSingleMathNode(MJ, entry.target);
+        mathObserver?.unobserve(entry.target);
+      }
+    }, { rootMargin: '800px 0px' });
+    for (const el of pending) mathObserver.observe(el);
   }
   return count;
 }
@@ -488,37 +602,101 @@ function naturalSvgWidth(svg) {
   return 0;
 }
 
+const MAX_MERMAID_CACHE = 64;
+const MAX_MERMAID_ITEMS = 40;
+const mermaidCache = new Map();
+let mermaidObserver = null;
+
+function applyMermaidSvgSizing(block) {
+  const svgEl = block.querySelector('svg');
+  if (svgEl) {
+    const nat = naturalSvgWidth(svgEl);
+    svgEl.removeAttribute('height');
+    svgEl.style.width = '100%';
+    svgEl.style.height = 'auto';
+    svgEl.style.maxWidth = nat > 0 ? `min(100%, ${Math.ceil(nat)}px)` : '100%';
+  }
+}
+
+async function renderSingleMermaidBlock(mermaid, block, theme, gen) {
+  if (gen !== undefined && gen !== renderGeneration) return false;
+  const pending = block.querySelector('pre.mermaid-pending');
+  const source = pending ? pending.textContent : (block.__source || '');
+  block.__source = source;
+  const cacheKey = `${theme}:${source}`;
+  const cached = cacheGet(mermaidCache, cacheKey);
+  if (cached !== undefined) {
+    block.innerHTML = cached;
+    block.classList.add('mermaid-done');
+    applyMermaidSvgSizing(block);
+    return true;
+  }
+  try {
+    const { svg } = await mermaid.render('mmd-' + (mermaidSeq++), source);
+    if (gen !== undefined && gen !== renderGeneration) return false;
+    block.innerHTML = svg;
+    block.classList.add('mermaid-done');
+    applyMermaidSvgSizing(block);
+    cacheSet(mermaidCache, cacheKey, block.innerHTML, MAX_MERMAID_CACHE);
+    return true;
+  } catch (e) {
+    block.innerHTML = `<pre class="mermaid-error">${escapeHtml(String((e && e.message) || e))}</pre>`;
+    return false;
+  }
+}
+
 async function renderMermaid(root, gen) {
-  const blocks = root.querySelectorAll('.mermaid-block');
-  if (!blocks.length) return 0;
+  if (mermaidObserver) {
+    mermaidObserver.disconnect();
+    mermaidObserver = null;
+  }
+  const allBlocks = Array.from(root.querySelectorAll('.mermaid-block'));
+  if (!allBlocks.length) return 0;
+  const blocks = allBlocks.slice(0, MAX_MERMAID_ITEMS);
+  for (let k = MAX_MERMAID_ITEMS; k < allBlocks.length; k++) {
+    allBlocks[k].innerHTML = '<pre class="mermaid-error">图表数量超出单页上限（40）</pre>';
+  }
   const mermaid = await loadMermaid();
   if (gen !== undefined && gen !== renderGeneration) return 0;
+  const theme = isDark() ? 'dark' : 'default';
   mermaid.initialize({
     startOnLoad: false,
     securityLevel: 'strict',
-    theme: isDark() ? 'dark' : 'default',
+    theme,
   });
-  for (const block of blocks) {
-    if (gen !== undefined && gen !== renderGeneration) return 0;
-    const pending = block.querySelector('pre.mermaid-pending');
-    const source = pending ? pending.textContent : (block.__source || '');
-    block.__source = source;
-    try {
-      const { svg } = await mermaid.render('mmd-' + (mermaidSeq++), source);
+
+  if (blocks.length <= 4 || typeof IntersectionObserver !== 'function') {
+    for (const block of blocks) {
+      await renderSingleMermaidBlock(mermaid, block, theme, gen);
       if (gen !== undefined && gen !== renderGeneration) return 0;
-      block.innerHTML = svg;
-      block.classList.add('mermaid-done');
-      const svgEl = block.querySelector('svg');
-      if (svgEl) {
-        const nat = naturalSvgWidth(svgEl);
-        svgEl.removeAttribute('height');
-        svgEl.style.width = '100%';
-        svgEl.style.height = 'auto';
-        svgEl.style.maxWidth = nat > 0 ? `min(100%, ${Math.ceil(nat)}px)` : '100%';
-      }
-    } catch (e) {
-      block.innerHTML = `<pre class="mermaid-error">${escapeHtml(String((e && e.message) || e))}</pre>`;
     }
+    return blocks.length;
+  }
+
+  const vh = window.innerHeight || 900;
+  const pending = [];
+  for (const block of blocks) {
+    const rect = block.getBoundingClientRect();
+    if (rect.top < vh * 1.6 && rect.bottom > -vh * 0.5) {
+      await renderSingleMermaidBlock(mermaid, block, theme, gen);
+    } else {
+      pending.push(block);
+    }
+    if (gen !== undefined && gen !== renderGeneration) return 0;
+  }
+  if (pending.length) {
+    mermaidObserver = new IntersectionObserver((entries) => {
+      if (gen !== renderGeneration) {
+        mermaidObserver?.disconnect();
+        return;
+      }
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        mermaidObserver?.unobserve(entry.target);
+        void renderSingleMermaidBlock(mermaid, entry.target, theme, gen);
+      }
+    }, { rootMargin: '800px 0px' });
+    for (const b of pending) mermaidObserver.observe(b);
   }
   return blocks.length;
 }
@@ -537,8 +715,16 @@ if (darkSchemeQuery && typeof darkSchemeQuery.addEventListener === 'function') {
 
 function post(message) {
   const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.preview;
-  if (handler) handler.postMessage(message);
-  else if (window.parent !== window) window.parent.postMessage(Object.assign({ source: 'mdpreview' }, message), '*');
+  if (handler) {
+    handler.postMessage(message);
+    return;
+  }
+  // 原生容器使用独立 WKContentWorld.defaultClient 时，只向宿主世界派发状态事件（链接点击和滚动由宿主世界直接监听 DOM）
+  if (location.protocol === 'mdmde-preview:') {
+    document.dispatchEvent(new CustomEvent('mdmde-preview-status', { detail: message }));
+  } else if (window.parent !== window) {
+    window.parent.postMessage(Object.assign({ source: 'mdpreview' }, message), location.origin);
+  }
 }
 
 // ---------- 滚动同步 ----------
@@ -576,6 +762,7 @@ function scrollToLine(line) {
   }
   const targetY = Math.max(0, y - scrollAnchorOffset);
   ignoreScrollUntil = performance.now() + 260;
+  document.documentElement.dataset.ignoreScrollUntil = String(Date.now() + 260);
   lastReportedScrollY = targetY;
   window.scrollTo(0, targetY);
 }
@@ -599,32 +786,40 @@ function topLine() {
 }
 
 let scrollRaf = 0;
-window.addEventListener('scroll', () => {
-  if (performance.now() < ignoreScrollUntil) {
-    lastReportedScrollY = window.scrollY;
-    return;
-  }
-  if (scrollRaf) return;
-  scrollRaf = requestAnimationFrame(() => {
-    scrollRaf = 0;
-    const currentY = window.scrollY;
-    const deltaY = currentY - lastReportedScrollY;
-    lastReportedScrollY = currentY;
-    post({
-      type: 'scroll',
-      line: topLine(),
-      y: currentY,
-      deltaY,
-      isAtTop: currentY <= 4,
-    });
-  });
-}, { passive: true });
+const hasDirectHandler = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.preview);
+const isInNativeWebView = location.protocol === 'mdmde-preview:';
 
-// 链接点按交给宿主决定：仓库内链接开新标签页，外部链接交给系统。
+if (hasDirectHandler || !isInNativeWebView) {
+  window.addEventListener('scroll', () => {
+    if (performance.now() < ignoreScrollUntil) {
+      lastReportedScrollY = window.scrollY;
+      return;
+    }
+    if (scrollRaf) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = 0;
+      const currentY = window.scrollY;
+      const deltaY = currentY - lastReportedScrollY;
+      lastReportedScrollY = currentY;
+      post({
+        type: 'scroll',
+        line: topLine(),
+        y: currentY,
+        deltaY,
+        isAtTop: currentY <= 4,
+      });
+    });
+  }, { passive: true });
+}
+
+// 链接点按交给宿主决定：拦截 <a>、<area> 与 SVG xlink:href，页内 # 锚点由脚本接管滚动。
 document.addEventListener('click', (event) => {
-  const a = event.target.closest && event.target.closest('a[href]');
-  if (!a) return;
-  const href = a.getAttribute('href');
+  const targetEl = event.target && event.target.closest ? event.target.closest('a, area') : null;
+  if (!targetEl) return;
+  const href = targetEl.getAttribute('href')
+    || (targetEl.getAttributeNS && targetEl.getAttributeNS('http://www.w3.org/1999/xlink', 'href'))
+    || targetEl.getAttribute('xlink:href');
+  if (!href) return;
   event.preventDefault();
   if (href.startsWith('#')) { // 页内锚点（脚注、标题）：设置了 <base> 后不能交给默认行为
     let target = null;
@@ -635,10 +830,27 @@ document.addEventListener('click', (event) => {
     }
     return;
   }
-  post({ type: 'link', href });
+  if (hasDirectHandler || !isInNativeWebView) {
+    post({ type: 'link', href });
+  }
 });
 
 // ---------- 对外接口 ----------
+
+function countRemoteMedia(root) {
+  const isRemoteUrl = (raw) => /^https?:\/\//i.test((raw || '').trim());
+  let count = 0;
+  for (const el of root.querySelectorAll('img[src], video[src], video[poster], audio[src], source[src], track[src]')) {
+    if (isRemoteUrl(el.getAttribute('src')) || isRemoteUrl(el.getAttribute('poster'))) {
+      count += 1;
+    }
+  }
+  for (const img of root.querySelectorAll('img[srcset]')) {
+    const srcset = img.getAttribute('srcset') || '';
+    if (/https?:\/\//i.test(srcset)) count += 1;
+  }
+  return count;
+}
 
 let renderGeneration = 0;
 
@@ -647,6 +859,7 @@ async function render(markdown, options) {
   const t0 = performance.now();
   const root = document.getElementById('content');
   root.innerHTML = toHtml(markdown);
+  const remoteMediaCount = countRemoteMedia(root);
   const htmlMs = performance.now() - t0;
   if (options && typeof options.line === 'number') scrollToLine(options.line);
 
@@ -667,6 +880,7 @@ async function render(markdown, options) {
     mermaidMs: Math.round(mermaidMs * 10) / 10,
     formulas,
     diagrams,
+    remoteMediaCount,
     chars: markdown.length,
   };
   if ((formulas || diagrams) && options && typeof options.line === 'number') scrollToLine(options.line);
@@ -698,6 +912,7 @@ window.MDPreview = {
     const t = Math.max(0, Number(top) || 0);
     const b = Math.max(0, Number(bottom) || 0);
     scrollAnchorOffset = Math.max(0, Number(anchorOffset !== undefined ? anchorOffset : t) || 0);
+    document.documentElement.dataset.scrollAnchorOffset = String(scrollAnchorOffset);
     document.documentElement.style.setProperty('--mdmde-top-inset', `${t}px`);
     document.documentElement.style.setProperty('--mdmde-bottom-inset', `max(60vh, ${Math.round(b + 80)}px)`);
   },
@@ -705,15 +920,18 @@ window.MDPreview = {
   setOLED(on) { document.documentElement.toggleAttribute('data-oled', !!on); },
 };
 
-// 浏览器演示页用 postMessage 驱动；WKWebView 里直接 evaluateJavaScript 调用 MDPreview。
-window.addEventListener('message', (event) => {
-  const m = event.data || {};
-  if (m.type === 'render') render(m.markdown, m.options);
-  else if (m.type === 'scrollToLine') scrollToLine(m.line);
-  else if (m.type === 'setOLED') window.MDPreview.setOLED(m.on);
-  else if (m.type === 'setBase') window.MDPreview.setBase(m.url);
-  else if (m.type === 'setFontSize') window.MDPreview.setFontSize(m.px);
-  else if (m.type === 'setContentInsets') window.MDPreview.setContentInsets(m.top, m.bottom, m.anchorOffset);
-});
+// 仅在 HTTP(S) 浏览器演示页（demo.html）下接收同源父窗口 postMessage；WKWebView 里严格关闭。
+if (location.protocol === 'http:' || location.protocol === 'https:') {
+  window.addEventListener('message', (event) => {
+    if (event.source !== window.parent || event.origin !== location.origin) return;
+    const m = event.data || {};
+    if (m.type === 'render') render(m.markdown, m.options);
+    else if (m.type === 'scrollToLine') scrollToLine(m.line);
+    else if (m.type === 'setOLED') window.MDPreview.setOLED(m.on);
+    else if (m.type === 'setBase') window.MDPreview.setBase(m.url);
+    else if (m.type === 'setFontSize') window.MDPreview.setFontSize(m.px);
+    else if (m.type === 'setContentInsets') window.MDPreview.setContentInsets(m.top, m.bottom, m.anchorOffset);
+  });
+}
 
 post({ type: 'ready' });

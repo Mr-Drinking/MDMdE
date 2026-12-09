@@ -2,62 +2,103 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 大纲：扫描 ATX 标题（# 开头），跳过 YAML 头和围栏代码块。
-// 这是不依赖解析库的轻量版本，够用来做大纲原型；正式实现以 cmark-gfm 或语言服务的结果为准（Setext 标题这里不识别）。
+// 大纲：扫描 ATX 标题（# 开头）与 Setext 标题（=== / --- 下划线），
+// 复用 CodeBlockMap 跳过已闭合的 YAML 头、围栏代码块、缩进代码块和 $$ 公式块。
+
+import Foundation
 
 public struct Heading: Equatable, Sendable {
     public let level: Int
     public let title: String
     /// 从 0 数的行号
     public let line: Int
+
+    public init(level: Int, title: String, line: Int) {
+        self.level = level
+        self.title = title
+        self.line = line
+    }
 }
 
 public struct OutlineNode: Equatable, Sendable {
     public let heading: Heading
     public var children: [OutlineNode] = []
+
+    public init(heading: Heading, children: [OutlineNode] = []) {
+        self.heading = heading
+        self.children = children
+    }
 }
 
 public enum OutlineScanner {
 
     public static func headings(in text: String) -> [Heading] {
+        guard !text.isEmpty else { return [] }
+        let codeBlocks = CodeBlockMap(text: text)
+        let lineIndex = LineIndex(text: text)
+        let ns = text as NSString
+        let lineCount = lineIndex.lineCount
+
         var result: [Heading] = []
-        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        var index = 0
+        var pendingParagraphLines: [(line: Int, text: String)] = []
 
-        // YAML 头
-        if let first = lines.first, first == "---" {
-            index = 1
-            while index < lines.count, lines[index] != "---", lines[index] != "..." { index += 1 }
-            index += 1
-        }
+        for idx in 0..<lineCount {
+            let start = lineIndex.lineStarts[idx]
+            let end = idx + 1 < lineCount ? lineIndex.lineStarts[idx + 1] : ns.length
+            if codeBlocks.isCode(at: start) {
+                pendingParagraphLines.removeAll(keepingCapacity: true)
+                continue
+            }
 
-        var fence: (char: Character, length: Int)?
-        while index < lines.count {
-            let raw = lines[index]
+            var raw = ns.substring(with: NSRange(location: start, length: max(0, end - start)))
+            while let last = raw.unicodeScalars.last, last == "\n" || last == "\r" {
+                raw.removeLast()
+            }
             let indent = raw.prefix(while: { $0 == " " }).count
-            let line = raw.dropFirst(indent)
+            let trimmedLeft = raw.dropFirst(indent)
 
-            if let open = fence {
-                let run = line.prefix(while: { $0 == open.char }).count
-                if indent <= 3, run >= open.length, line.dropFirst(run).allSatisfy({ $0 == " " || $0 == "\t" }) { fence = nil }
-            } else if indent <= 3, let c = line.first, c == "`" || c == "~" {
-                let run = line.prefix(while: { $0 == c }).count
-                if run >= 3, !(c == "`" && line.dropFirst(run).contains("`")) { fence = (c, run) }
-            } else if indent <= 3, line.first == "#" {
-                let level = line.prefix(while: { $0 == "#" }).count
-                let rest = line.dropFirst(level)
+            if trimmedLeft.allSatisfy({ $0 == " " || $0 == "\t" }) {
+                pendingParagraphLines.removeAll(keepingCapacity: true)
+                continue
+            }
+
+            // Setext 标题下划线（仅对前序普通段落有效）
+            if !pendingParagraphLines.isEmpty, let setextLevel = InlineParser.setextUnderlineLevel(of: raw) {
+                let title = pendingParagraphLines
+                    .map { $0.text.trimmingCharacters(in: .whitespaces) }
+                    .joined(separator: " ")
+                let firstLine = pendingParagraphLines[0].line
+                result.append(Heading(level: setextLevel, title: title, line: firstLine))
+                pendingParagraphLines.removeAll(keepingCapacity: true)
+                continue
+            }
+
+            // ATX 标题（0–3 空格，1–6 个 #，后接空白或行尾）
+            if indent <= 3, trimmedLeft.first == "#" {
+                let level = trimmedLeft.prefix(while: { $0 == "#" }).count
+                let rest = trimmedLeft.dropFirst(level)
                 if level <= 6, rest.isEmpty || rest.first == " " || rest.first == "\t" {
                     var title = rest.trimmed()
-                    // 去掉结尾的闭合井号：「## 标题 ##」
                     let closing = title.reversed().prefix(while: { $0 == "#" }).count
                     if closing > 0 {
                         let body = title.dropLast(closing)
-                        if body.isEmpty || body.last == " " || body.last == "\t" { title = body.trimmed() }
+                        if body.isEmpty || body.last == " " || body.last == "\t" {
+                            title = body.trimmed()
+                        }
                     }
-                    result.append(Heading(level: level, title: String(title), line: index))
+                    result.append(Heading(level: level, title: String(title), line: idx))
+                    pendingParagraphLines.removeAll(keepingCapacity: true)
+                    continue
                 }
             }
-            index += 1
+
+            // 检查是否可以作为 Setext 标题文本行累积
+            let parsed = InlineParser.parse(raw)
+            if case .paragraph = parsed.blockKind {
+                pendingParagraphLines.append((idx, raw))
+            } else {
+                pendingParagraphLines.removeAll(keepingCapacity: true)
+            }
         }
         return result
     }
@@ -65,7 +106,7 @@ public enum OutlineScanner {
     /// 把标题列表组织成树。maxDepth 之外的层级仍保留在树里，是否展开由界面决定。
     public static func tree(from headings: [Heading]) -> [OutlineNode] {
         var roots: [OutlineNode] = []
-        var path: [Int] = [] // 当前分支上每一层在其父节点 children 里的下标
+        var path: [Int] = []
 
         func append(_ node: OutlineNode, at path: ArraySlice<Int>, into nodes: inout [OutlineNode]) -> Int {
             if let first = path.first {

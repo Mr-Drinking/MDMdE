@@ -37,6 +37,7 @@ public enum ParagraphBlockKind: Equatable, Hashable, Sendable {
     case blockquote(level: Int, markerRange: NSRange, alert: GitHubAlertKind?, alertMarkerRange: NSRange?)
     case listItem(markerRange: NSRange, checkboxRange: NSRange?, isChecked: Bool?)
     case thematicBreak
+    case setextUnderline(level: Int)
 }
 
 /// 行内元素类型。
@@ -50,6 +51,9 @@ public enum InlineSpanKind: Equatable, Hashable, Sendable {
     case htmlStrong
     case htmlEmphasis
     case htmlStrikethrough
+    case htmlCode
+    case htmlInsert
+    case htmlKeyboard
     case htmlTag
     case link(url: String, isImage: Bool)
     case autolink(url: String)
@@ -84,19 +88,23 @@ public struct InlineSpan: Equatable, Hashable, Sendable {
     public let contentRange: NSRange
     /// 结束标记范围（如 `**`、`</strong>`、`](url)`、`` ` ``；无结束标记时长度为 0）。
     public let closeMarkerRange: NSRange
+    /// 是否是跨行强调/行内结构切分后落在单行内的局部片段（避免单行格式切换误删半边标记）。
+    public let isMultilineFragment: Bool
 
     public init(
         kind: InlineSpanKind,
         wholeRange: NSRange,
         openMarkerRange: NSRange,
         contentRange: NSRange,
-        closeMarkerRange: NSRange
+        closeMarkerRange: NSRange,
+        isMultilineFragment: Bool = false
     ) {
         self.kind = kind
         self.wholeRange = wholeRange
         self.openMarkerRange = openMarkerRange
         self.contentRange = contentRange
         self.closeMarkerRange = closeMarkerRange
+        self.isMultilineFragment = isMultilineFragment
     }
 }
 
@@ -105,16 +113,26 @@ public struct ParsedParagraph: Equatable, Sendable {
     public let utf16Length: Int
     public let blockKind: ParagraphBlockKind
     public let spans: [InlineSpan]
+    /// 若本段为列表项，表示行首到列表正文起点的 UTF-16 偏移（用于编辑器悬挂缩进）；否则为 nil。
+    public let listContentStartUTF16: Int?
 
-    public init(utf16Length: Int, blockKind: ParagraphBlockKind, spans: [InlineSpan]) {
+    public init(
+        utf16Length: Int,
+        blockKind: ParagraphBlockKind,
+        spans: [InlineSpan],
+        listContentStartUTF16: Int? = nil
+    ) {
         self.utf16Length = utf16Length
         self.blockKind = blockKind
         self.spans = spans
+        self.listContentStartUTF16 = listContentStartUTF16
     }
 
     /// 段落内是否包含行内代码或行内公式（供自定义排版片段快速判断是否需要圆角底色）。
     public var hasInlineCode: Bool {
-        spans.contains { $0.kind == .codeSpan || $0.kind == .mathSpan }
+        spans.contains {
+            $0.kind == .codeSpan || $0.kind == .mathSpan || $0.kind == .htmlCode || $0.kind == .htmlKeyboard
+        }
     }
 
     /// 段落是否属于代码块（含 YAML 头）。
@@ -140,7 +158,7 @@ public struct ParsedParagraph: Equatable, Sendable {
 
     /// 返回包含或紧贴指定选区的某种强调（同时识别 Markdown 定界符与 HTML 强调标签）。
     public func enclosingEmphasis(marker: InlineMarker, for selection: NSRange) -> InlineSpan? {
-        let candidates = spans.filter { $0.kind.emphasisMarker == marker }
+        let candidates = spans.filter { !$0.isMultilineFragment && $0.kind.emphasisMarker == marker }
         // 优先取最内层（长度最短）完全包住选区的强调
         let matching = candidates.filter { span in
             if selection.length == 0 {
@@ -181,14 +199,63 @@ public enum InlineParser {
             contentEnd -= 1
         }
 
-        let (blockKind, inlineStart, inlineEnd) = detectBlockPrefix(in: table, limit: contentEnd)
+        let (blockKind, inlineStart, inlineEnd, listContentUTF16) = detectBlockPrefix(in: table, limit: contentEnd)
         if case .thematicBreak = blockKind {
+            return ParsedParagraph(utf16Length: table.utf16Length, blockKind: blockKind, spans: [])
+        }
+        if case .setextUnderline = blockKind {
             return ParsedParagraph(utf16Length: table.utf16Length, blockKind: blockKind, spans: [])
         }
 
         var scanner = Scanner(table: table, start: inlineStart, end: inlineEnd, rule: rule)
         let spans = scanner.scan()
-        return ParsedParagraph(utf16Length: table.utf16Length, blockKind: blockKind, spans: spans)
+        return ParsedParagraph(
+            utf16Length: table.utf16Length,
+            blockKind: blockKind,
+            spans: spans,
+            listContentStartUTF16: listContentUTF16
+        )
+    }
+
+    /// 仅按给定起始行内偏移与跨度直接解析整段（允许内部含 `\n` 软换行，供跨行强调与 Setext 标题使用）。
+    public static func parseInlineOnly(
+        _ text: String,
+        fromUTF16 inlineStartUTF16: Int = 0,
+        rule: PunctuationRule = .spec031
+    ) -> [InlineSpan] {
+        let table = ScalarTable(text)
+        var contentEnd = table.count
+        if contentEnd > 0 && table.scalars[contentEnd - 1] == "\n" { contentEnd -= 1 }
+        if contentEnd > 0 && table.scalars[contentEnd - 1] == "\r" { contentEnd -= 1 }
+        var startIdx = 0
+        while startIdx < contentEnd && table.utf16Starts[startIdx] < inlineStartUTF16 {
+            startIdx += 1
+        }
+        var scanner = Scanner(table: table, start: startIdx, end: contentEnd, rule: rule)
+        return scanner.scan()
+    }
+
+    /// 判断一行纯文本（不含末尾换行）是否为 Setext 标题下划线（0–3 空格缩进，纯 `=` 或 `-` 后仅可跟空白），返回对应级别（1 或 2）。
+    public static func setextUnderlineLevel(of line: String) -> Int? {
+        var scalars = Array(line.unicodeScalars)
+        while let last = scalars.last, last == "\n" || last == "\r" {
+            scalars.removeLast()
+        }
+        var i = 0
+        var leadingSpaces = 0
+        while i < scalars.count && scalars[i] == " " {
+            leadingSpaces += 1
+            i += 1
+        }
+        guard leadingSpaces <= 3, i < scalars.count else { return nil }
+        let ch = scalars[i]
+        guard ch == "=" || ch == "-" else { return nil }
+        while i < scalars.count && scalars[i] == ch { i += 1 }
+        while i < scalars.count {
+            if scalars[i] != " " && scalars[i] != "\t" { return nil }
+            i += 1
+        }
+        return ch == "=" ? 1 : 2
     }
 
     // MARK: - UTF-16 标量表（O(1) 坐标映射，避开 Swift Character 把 \r\n 合并的坑）
@@ -238,7 +305,7 @@ public enum InlineParser {
     private static func detectBlockPrefix(
         in table: ScalarTable,
         limit: Int
-    ) -> (ParagraphBlockKind, Int, Int) {
+    ) -> (ParagraphBlockKind, Int, Int, Int?) {
         let s = table.scalars
         var i = 0
         var leadingSpaces = 0
@@ -263,7 +330,7 @@ public enum InlineParser {
                 j += 1
             }
             if valid && markerCount >= 3 {
-                return (.thematicBreak, limit, limit)
+                return (.thematicBreak, limit, limit, nil)
             }
         }
 
@@ -293,7 +360,7 @@ public enum InlineParser {
                     closingRange = table.range(closeStart, tail)
                     contentEnd = closeStart
                 }
-                return (.heading(level: level, markerRange: markerRange, closingMarkerRange: closingRange), contentStart, contentEnd)
+                return (.heading(level: level, markerRange: markerRange, closingMarkerRange: closingRange), contentStart, contentEnd, nil)
             }
             i = hashStart
         }
@@ -330,9 +397,9 @@ public enum InlineParser {
 
             // 检查是否整行是 GitHub 提示块头部（> [!NOTE] 等）
             if level == 1, let (alert, alertRange, afterAlert) = parseGitHubAlert(in: table, from: inlineStart, limit: limit) {
-                return (.blockquote(level: level, markerRange: markerRange, alert: alert, alertMarkerRange: alertRange), afterAlert, limit)
+                return (.blockquote(level: level, markerRange: markerRange, alert: alert, alertMarkerRange: alertRange), afterAlert, limit, nil)
             }
-            return (.blockquote(level: level, markerRange: markerRange, alert: nil, alertMarkerRange: nil), inlineStart, limit)
+            return (.blockquote(level: level, markerRange: markerRange, alert: nil, alertMarkerRange: nil), inlineStart, limit, nil)
         }
 
         // 4. 列表项（任意缩进的 `-` / `*` / `+` 或 1–9 位数字加 `.`/`)`，后接空白，支持任务复选框）
@@ -382,12 +449,13 @@ public enum InlineParser {
                 return (
                     .listItem(markerRange: table.range(markerStart, mEnd), checkboxRange: checkboxRange, isChecked: isChecked),
                     contentStart,
-                    limit
+                    limit,
+                    table.utf16Starts[contentStart]
                 )
             }
         }
 
-        return (.paragraph, 0, limit)
+        return (.paragraph, 0, limit, nil)
     }
 
     private static func parseGitHubAlert(
@@ -804,6 +872,32 @@ public enum InlineParser {
                 )
             }
 
+            // 开标签：标签名后必须紧跟空白、`/`（自闭合）或 `>`，拒绝 `<strong!>` 等非法形式
+            guard j < end else { return nil }
+            let afterName = s[j]
+            if afterName == ">" {
+                return ParsedHTMLTag(
+                    tagName: tagName,
+                    isClosing: false,
+                    isSelfClosing: false,
+                    range: table.range(index, j + 1),
+                    nextIndex: j + 1
+                )
+            }
+            if afterName == "/" {
+                guard j + 1 < end && s[j + 1] == ">" else { return nil }
+                return ParsedHTMLTag(
+                    tagName: tagName,
+                    isClosing: false,
+                    isSelfClosing: true,
+                    range: table.range(index, j + 2),
+                    nextIndex: j + 2
+                )
+            }
+            guard afterName == " " || afterName == "\t" || afterName == "\n" || afterName == "\r" else {
+                return nil
+            }
+
             // 开标签：跳过属性（支持单双引号值）
             var quote: Unicode.Scalar?
             while j < end {
@@ -836,6 +930,9 @@ public enum InlineParser {
             case "strong", "b": .htmlStrong
             case "em", "i": .htmlEmphasis
             case "del", "s", "strike": .htmlStrikethrough
+            case "code": .htmlCode
+            case "ins": .htmlInsert
+            case "kbd": .htmlKeyboard
             default: nil
             }
 
@@ -849,7 +946,20 @@ public enum InlineParser {
                     ))
                     return
                 } else if let idx = htmlOpeners.lastIndex(where: { $0.tagName == tag.tagName }) {
-                    let opener = htmlOpeners.remove(at: idx)
+                    let opener = htmlOpeners[idx]
+                    // 清理夹在内层但未闭合的 HTML 标签，避免产生跨层交叉区间
+                    if idx + 1 < htmlOpeners.count {
+                        for inner in htmlOpeners[(idx + 1)...] {
+                            spans.append(InlineSpan(
+                                kind: .htmlTag,
+                                wholeRange: inner.openRange,
+                                openMarkerRange: inner.openRange,
+                                contentRange: NSRange(location: NSMaxRange(inner.openRange), length: 0),
+                                closeMarkerRange: NSRange(location: NSMaxRange(inner.openRange), length: 0)
+                            ))
+                        }
+                    }
+                    htmlOpeners.removeSubrange(idx..<htmlOpeners.count)
                     let contentLength = max(0, tag.range.location - opener.contentStartUTF16)
                     let wholeLength = NSMaxRange(tag.range) - opener.openRange.location
                     spans.append(InlineSpan(

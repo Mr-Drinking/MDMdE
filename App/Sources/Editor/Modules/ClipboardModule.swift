@@ -51,11 +51,14 @@ final class ClipboardModule: EditorModule {
     // MARK: - 内部实现
 
     private func handleCopy(isCut: Bool) -> Bool {
-        let sel = textView.primarySelectedRange
-        guard sel.length > 0 else { return false }
+        // 多段选区（iOS 26 起 selectedRanges 可能有多段）全部拷贝，段与段之间换行
         let ns = textView.textStorage.string as NSString
-        guard NSMaxRange(sel) <= ns.length else { return false }
-        let selected = ns.substring(with: sel)
+        let ranges = textView.selectedRanges
+            .filter { $0.length > 0 && NSMaxRange($0) <= ns.length }
+            .sorted { $0.location < $1.location }
+        guard !ranges.isEmpty,
+              let selected = selectedMarkdown(from: ranges.map { NSValue(range: $0) })
+        else { return false }
 
         if showsLineNumbers {
             writePlainMarkdown(selected)
@@ -64,13 +67,16 @@ final class ClipboardModule: EditorModule {
         }
 
         if isCut {
-            if let start = textView.position(from: textView.beginningOfDocument, offset: sel.location),
-               let end = textView.position(from: start, offset: sel.length),
-               let textRange = textView.textRange(from: start, to: end)
-            {
-                textView.replace(textRange, withText: "")
-                onDidProgrammaticEdit()
+            // 从后往前删，前面的位置不受影响；每段都走 UITextInput，自然进入撤销栈
+            for sel in ranges.reversed() {
+                if let start = textView.position(from: textView.beginningOfDocument, offset: sel.location),
+                   let end = textView.position(from: start, offset: sel.length),
+                   let textRange = textView.textRange(from: start, to: end)
+                {
+                    textView.replace(textRange, withText: "")
+                }
             }
+            onDidProgrammaticEdit()
         }
         return true
     }

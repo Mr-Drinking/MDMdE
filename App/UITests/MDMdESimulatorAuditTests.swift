@@ -34,11 +34,11 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         // 确保从起始页开始（若上次测试遗留了打开的文稿，点总览关闭所有标签页回到起始页）
         var openFolderCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '打开文件夹'")).firstMatch
         if !openFolderCard.waitForExistence(timeout: 2) {
-            let overviewBtnInit = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '切换标签页'")).firstMatch
+            let overviewBtnInit = app.buttons.matching(NSPredicate(format: "label == '标签页'")).firstMatch
             if overviewBtnInit.waitForExistence(timeout: 3) {
                 overviewBtnInit.tap()
                 sleep(1)
-                let moreTabsBtn = app.buttons["更多标签页操作"]
+                let moreTabsBtn = app.buttons["更多"]
                 if moreTabsBtn.waitForExistence(timeout: 2) {
                     moreTabsBtn.tap()
                     sleep(1)
@@ -95,16 +95,12 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         // 3. 文件树内点「+ 新建 -> 新建文件」，验证命名弹窗与创建
         let newMenu = app.buttons["新建"]
         if !newMenu.waitForExistence(timeout: 3) {
-            let fileTreeBtn = app.buttons["显示文件树"]
-            if fileTreeBtn.waitForExistence(timeout: 2) {
-                fileTreeBtn.tap()
-                sleep(1)
-            }
+            MDMdEUITestSupport.showFileList(app)
         }
         XCTAssertTrue(newMenu.waitForExistence(timeout: 3), "文件树底部应有新建按钮")
         newMenu.tap()
         sleep(1)
-        let newFileBtn = app.buttons["新建文件"]
+        let newFileBtn = app.buttons["新建文稿"]
         XCTAssertTrue(newFileBtn.waitForExistence(timeout: 3))
         newFileBtn.tap()
         sleep(1)
@@ -119,7 +115,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         snap("05_created_file_opened")
 
         // 4. 左滑删除刚刚创建的「测试笔记.md」
-        let fileTreeBtn = app.buttons["显示文件树"]
+        let fileTreeBtn = FileListOpener(app: app)
         XCTAssertTrue(fileTreeBtn.waitForExistence(timeout: 3))
         fileTreeBtn.tap()
         sleep(2)
@@ -165,7 +161,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         XCTAssertFalse(app.menuItems["拷贝为富文本"].exists, "编辑菜单不应再单独显示拷贝为富文本")
 
         // 撤销测试输入并收起键盘
-        let dismissKb = app.buttons["收起键盘"]
+        let dismissKb = app.buttons["隐藏键盘"]
         if dismissKb.exists {
             dismissKb.tap()
             sleep(1)
@@ -229,13 +225,13 @@ final class MDMdESimulatorAuditTests: XCTestCase {
                     }
                 }
             } else {
-                let closeTree = app.buttons["关闭文件树"]
+                let closeTree = app.buttons["收起文件"]
                 if closeTree.exists { closeTree.tap(); sleep(1) }
             }
         }
 
         // 7. 多标签页与原生总览（验证无套娃截图）
-        let overviewBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '切换标签页'")).firstMatch
+        let overviewBtn = app.buttons.matching(NSPredicate(format: "label == '标签页'")).firstMatch
         XCTAssertTrue(overviewBtn.waitForExistence(timeout: 3))
         overviewBtn.tap()
         sleep(1)
@@ -351,7 +347,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
             sleep(1)
         }
         if !app.buttons.matching(NSPredicate(format: "label CONTAINS '复杂公式与图表.md'")).firstMatch.exists {
-            let fileTreeBtn = app.buttons["显示文件树"]
+            let fileTreeBtn = FileListOpener(app: app)
             XCTAssertTrue(fileTreeBtn.waitForExistence(timeout: 3))
             fileTreeBtn.tap()
             sleep(1)
@@ -403,11 +399,11 @@ final class MDMdESimulatorAuditTests: XCTestCase {
 
         // 若已有打开的文稿，先关闭全部标签页回到干净起始页
         if !app.buttons.matching(NSPredicate(format: "label CONTAINS '打开文件夹'")).firstMatch.waitForExistence(timeout: 2) {
-            let overviewInit = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '切换标签页'")).firstMatch
+            let overviewInit = app.buttons.matching(NSPredicate(format: "label == '标签页'")).firstMatch
             if overviewInit.waitForExistence(timeout: 3) {
                 overviewInit.tap()
                 sleep(1)
-                let moreTabs = app.buttons["更多标签页操作"]
+                let moreTabs = app.buttons["更多"]
                 if moreTabs.waitForExistence(timeout: 2) {
                     moreTabs.tap()
                     sleep(1)
@@ -425,7 +421,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '斟酌 0.'")).firstMatch.exists, "起始页底部不应再显示版本号")
 
         // 验证起始页下「显示行号」禁用
-        let moreBtn = app.buttons["更多菜单"]
+        let moreBtn = app.buttons["更多"]
         XCTAssertTrue(moreBtn.waitForExistence(timeout: 3))
         moreBtn.tap()
         sleep(1)
@@ -463,7 +459,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
             rootFolder.press(forDuration: 0.8)
             sleep(1)
             snap("v_05_root_folder_context_menu")
-            XCTAssertTrue(app.buttons["打开 Git"].exists, "根文件夹菜单应显示打开 Git")
+            XCTAssertFalse(app.buttons["打开 Git"].exists, "未实现的打开 Git 占位项应已去掉")
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.25)).tap()
             sleep(1)
         }
@@ -474,7 +470,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
             assetsFolder.press(forDuration: 0.8)
             sleep(1)
             snap("v_06_subfolder_context_menu")
-            XCTAssertTrue(app.buttons["打开时间线"].exists, "子文件夹菜单应显示打开时间线")
+            XCTAssertFalse(app.buttons["打开时间线"].exists, "未实现的打开时间线占位项应已去掉")
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.25)).tap()
             sleep(1)
         }
@@ -485,7 +481,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
             welcomeCell.press(forDuration: 0.8)
             sleep(1)
             snap("v_07_file_context_menu")
-            XCTAssertTrue(app.buttons["打开「预览」"].exists, "文件菜单应显示打开「预览」")
+            XCTAssertTrue(app.buttons["预览"].exists, "文件菜单应显示打开「预览」")
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.25)).tap()
             sleep(1)
             // 点开 欢迎使用斟酌.md
@@ -534,7 +530,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
                 sleep(1)
                 snap("v_10_table_picker_popover")
                 // 真正点击「插入 3×3 表格」验证插入生效并自动关闭弹窗
-                let insertTableBtn = app.buttons["插入 3×3 表格"]
+                let insertTableBtn = app.buttons["插入表格"]
                 XCTAssertTrue(insertTableBtn.waitForExistence(timeout: 2), "表格弹窗应有插入 3×3 表格按钮")
                 insertTableBtn.tap()
                 sleep(1)
@@ -546,7 +542,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
                 }
             }
 
-            let dismissKb = app.buttons["收起键盘"]
+            let dismissKb = app.buttons["隐藏键盘"]
             if dismissKb.waitForExistence(timeout: 2) {
                 dismissKb.tap()
                 sleep(1)
@@ -592,7 +588,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
 
         // 12. 新建一个起始页标签，停 1 秒让起始页截图完成，再进标签页总览验证：
         //     起始页有真实截图 + 总览顶部无遮罩 + 卡片顶部无模糊雾带
-        let overviewBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '切换标签页'")).firstMatch
+        let overviewBtn = app.buttons.matching(NSPredicate(format: "label == '标签页'")).firstMatch
         if overviewBtn.waitForExistence(timeout: 3) {
             overviewBtn.tap()
             sleep(1)
@@ -615,7 +611,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         sleep(1)
         snap("v_16_landscape_top_bar_spacing")
-        let sidebarBtn = app.buttons["切换侧边栏"]
+        let sidebarBtn = app.buttons.matching(NSPredicate(format: "label == '显示边栏' OR label == '隐藏边栏'")).firstMatch
         XCTAssertTrue(sidebarBtn.waitForExistence(timeout: 3), "小屏手机横屏也应强制启用侧边栏按钮")
         sidebarBtn.tap()
         sleep(1)
@@ -656,7 +652,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         }
         XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 3), "应已进入编辑器")
 
-        let moreBtn = app.buttons["更多菜单"]
+        let moreBtn = app.buttons["更多"]
         let settingsBtn = app.buttons["设置"]
         let themePicker = app.buttons.matching(NSPredicate(format: "label CONTAINS '主题'")).firstMatch
         let doneBtn = app.buttons["完成"]
@@ -695,7 +691,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
             tableBtn.tap()
             sleep(1)
             snap("ts2_03b_table_picker_fixed_height")
-            let insertBtn = app.buttons["插入 3×3 表格"]
+            let insertBtn = app.buttons["插入表格"]
             if insertBtn.waitForExistence(timeout: 2) {
                 insertBtn.tap()
                 sleep(1)
@@ -706,7 +702,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
                 }
             }
         }
-        let dismissKb = app.buttons["收起键盘"]
+        let dismissKb = app.buttons["隐藏键盘"]
         if dismissKb.waitForExistence(timeout: 2) { dismissKb.tap(); sleep(1) }
 
         // 检查预览页在 App 内深色模式下的显示
@@ -766,7 +762,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         sleep(2)
         openSampleDocumentIfNeeded(app)
 
-        let moreBtn = app.buttons["更多菜单"]
+        let moreBtn = app.buttons["更多"]
         XCTAssertTrue(moreBtn.waitForExistence(timeout: 3))
         moreBtn.tap()
         let settingsBtn = app.buttons["设置"]

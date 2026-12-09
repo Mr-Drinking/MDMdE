@@ -11,10 +11,12 @@ import UIKit
 
 final class ListContinuationModule: EditorModule {
     private unowned let textView: EditorTextView
+    private unowned let structure: DocumentStructureModule
     private let onDidProgrammaticEdit: () -> Void
 
-    init(textView: EditorTextView, onDidProgrammaticEdit: @escaping () -> Void) {
+    init(textView: EditorTextView, structure: DocumentStructureModule, onDidProgrammaticEdit: @escaping () -> Void) {
         self.textView = textView
+        self.structure = structure
         self.onDidProgrammaticEdit = onDidProgrammaticEdit
     }
 
@@ -31,12 +33,19 @@ final class ListContinuationModule: EditorModule {
               textView.markedTextRange == nil
         else { return true }
 
-        let content = (textView.text ?? "") as NSString
+        let content = textView.textStorage.string as NSString
         guard range.location <= content.length else { return true }
         let lineRange = content.lineRange(for: NSRange(location: range.location, length: 0))
-        var line = content.substring(with: lineRange)
-        if line.hasSuffix("\n") { line.removeLast() }
-        if line.hasSuffix("\r") { line.removeLast() }
+        // 代码块和 YAML 头里的 `- `、`> `、`1. `（diff、命令行提示符）不续行，照常换行（审计第十节第 4 部分）
+        if lineRange.location < content.length, structure.index.codeBlocks.isCode(at: lineRange.location) {
+            return true
+        }
+        // 按 Unicode 标量去掉行尾换行：Swift 里 "\r\n" 是一个 Character，hasSuffix("\n") 认不出来
+        var scalars = String.UnicodeScalarView(content.substring(with: lineRange).unicodeScalars)
+        while let last = scalars.last, last == "\n" || last == "\r" {
+            scalars.removeLast()
+        }
+        let line = String(scalars)
 
         // 只在光标位于行尾时续行，避免在行中按回车破坏文本
         guard range.location == lineRange.location + (line as NSString).length else { return true }

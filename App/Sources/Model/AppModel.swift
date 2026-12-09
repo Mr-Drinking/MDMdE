@@ -2,11 +2,10 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 正式工程主应用状态模型（ADR-006 / ADR-007）：
-//   · 统一单一标签页体系（始终至少 1 个标签页，新建或关闭最后一个回到「斟酌」起始页）；
-//   · 真实磁盘工作区由 WorkspaceStore 承载，已打开文稿由 DocumentSessionPool 保活；
-//   · 路径解析与逐标签页历史委托给 MarkdownCore（WorkspaceLogic）纯逻辑并受单元测试保护；
-//   · 预览默认方式：宽屏默认左右并排、窄屏页内切换（ADR-006，2026-12-08 定）。
+// 正式工程状态模型（ADR-006 / ADR-007）：
+//   · SharedAppStore（应用级共享）：真实磁盘工作区 WorkspaceStore、保活会话池 DocumentSessionPool、偏好设置、收藏与最近项目；
+//   · WindowModel（每窗口独立）：标签页列表、选中项、最近关闭、快速打开与全文搜索、面板/弹窗与轻提示状态，彻底支持多窗口；
+//   · 改名/移动/删除/卸载工作区前均先 await 会话保存与关闭，所有写盘走 NSFileCoordinator，绝不写回旧路径复活文件。
 
 import Foundation
 import MarkdownCore
@@ -15,17 +14,44 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+// MARK: - 稳定编码枚举（存储键与显示文案分离，避免改文案重置设置）
+
 enum DocDisplay: String, Codable, Hashable, Sendable {
     case edit, preview, split
 }
 
 enum PreviewMode: String, CaseIterable, Identifiable, Codable, Sendable {
-    case auto = "自动（宽屏并排，窄屏页内）"
-    case inPlace = "在当前标签页预览"
-    case split = "并排预览（宽屏）"
-    case newTab = "在新标签页预览"
+    case auto
+    case inPlace
+    case split
+    case newTab
 
     var id: Self { self }
+
+    var displayTitle: String {
+        switch self {
+        case .auto: return "自动（宽屏并排，窄屏页内）"
+        case .inPlace: return "在当前标签页预览"
+        case .split: return "并排预览（宽屏）"
+        case .newTab: return "在新标签页预览"
+        }
+    }
+
+    init(fromStored raw: String) {
+        switch raw {
+        case "auto", "自动（宽屏并排，窄屏页内）": self = .auto
+        case "inPlace", "在当前标签页预览": self = .inPlace
+        case "split", "并排预览（宽屏）": self = .split
+        case "newTab", "在新标签页预览": self = .newTab
+        default: self = .auto
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self)) ?? "auto"
+        self = PreviewMode(fromStored: raw)
+    }
 
     var symbol: String {
         switch self {
@@ -38,42 +64,76 @@ enum PreviewMode: String, CaseIterable, Identifiable, Codable, Sendable {
 }
 
 enum NavButtonBehavior: String, CaseIterable, Identifiable, Codable, Sendable {
-    case parentPath = "返回路径上一级"
-    case previousFile = "返回上一个文件"
-    case switchTab = "切换标签页"
+    case parentPath
+    case previousFile
+    case switchTab
 
     var id: Self { self }
+
+    var displayTitle: String {
+        switch self {
+        case .parentPath: return "返回路径上一级"
+        case .previousFile: return "返回上一个文件"
+        case .switchTab: return "切换标签页"
+        }
+    }
+
+    init(fromStored raw: String) {
+        switch raw {
+        case "parentPath", "返回路径上一级": self = .parentPath
+        case "previousFile", "返回上一个文件": self = .previousFile
+        case "switchTab", "切换标签页": self = .switchTab
+        default: self = .parentPath
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self)) ?? "parentPath"
+        self = NavButtonBehavior(fromStored: raw)
+    }
 
     var descriptionText: String {
         switch self {
         case .parentPath:
-            return "轻点<在文件树中返回并定位上一级目录，长按列出各级父文件夹；>可回到刚退出的下一级，不可行时变灰。"
+            return "轻点后退在文件树中返回并定位上一级目录，长按列出各级父文件夹；前进可回到刚退出的下一级，不可行时变灰。"
         case .previousFile:
-            return "轻点</>在当前标签页的浏览历史中后退或前进，长按显示历史记录，无记录时变灰。"
+            return "轻点返回或前进按钮在浏览历史中移动，长按可查看历史记录。"
         case .switchTab:
-            return "轻点</>切换左侧或右侧标签页，长按显示相邻标签页；处于最右侧标签页时>会自动变为“+”新建标签页。"
+            return "轻点返回或前进按钮在相邻标签页间切换，长按可查看标签页列表；在最后一个标签页时，前进按钮会变成新建标签页。"
         }
     }
 }
 
 enum FileTreeOpenBehavior: String, CaseIterable, Identifiable, Codable, Sendable {
-    case newTab = "新建标签页"
-    case replaceCurrent = "替换当前标签页"
+    case newTab
+    case replaceCurrent
 
     var id: Self { self }
-}
 
-struct FileClipboardItem: Equatable, Sendable {
-    enum Operation: Equatable, Sendable {
-        case copy
-        case cut
+    var displayTitle: String {
+        switch self {
+        case .newTab: return "新建标签页"
+        case .replaceCurrent: return "替换当前标签页"
+        }
     }
 
-    let operation: Operation
-    let path: String
+    init(fromStored raw: String) {
+        switch raw {
+        case "newTab", "新建标签页": self = .newTab
+        case "replaceCurrent", "替换当前标签页": self = .replaceCurrent
+        default: self = .newTab
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self)) ?? "newTab"
+        self = FileTreeOpenBehavior(fromStored: raw)
+    }
 }
 
-enum QuickOpenMode: Equatable {
+enum QuickOpenMode: Equatable, Hashable, Sendable {
     case files, text
 }
 
@@ -87,30 +147,100 @@ nonisolated enum TabPage: Hashable, Codable, Sendable {
     }
 }
 
+nonisolated struct TabHistoryEntry: Codable, Hashable, Sendable {
+    var page: TabPage
+    var display: DocDisplay
+}
+
 struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
     var id = UUID()
-    var historyEntries: [TabPage] = [.startPage]
-    var historyIndex: Int = 0
-    var display: DocDisplay = .edit
+    var historyEntries: [TabHistoryEntry]
+    var historyIndex: Int
     var openerID: UUID?
-    var pathForwardStack: [String] = []
+    var pathForwardStack: [String]
 
-    var history: TabHistory<TabPage> {
-        get { TabHistory(entries: historyEntries, currentIndex: historyIndex, fallback: .startPage) }
+    init(
+        id: UUID = UUID(),
+        historyEntries: [TabHistoryEntry] = [TabHistoryEntry(page: .startPage, display: .edit)],
+        historyIndex: Int = 0,
+        openerID: UUID? = nil,
+        pathForwardStack: [String] = []
+    ) {
+        self.id = id
+        self.historyEntries = historyEntries.isEmpty ? [TabHistoryEntry(page: .startPage, display: .edit)] : historyEntries
+        self.historyIndex = min(max(0, historyIndex), self.historyEntries.count - 1)
+        self.openerID = openerID
+        self.pathForwardStack = pathForwardStack
+    }
+
+    init(page: TabPage, display: DocDisplay = .edit, openerID: UUID? = nil) {
+        self.init(
+            historyEntries: [TabHistoryEntry(page: page, display: display)],
+            historyIndex: 0,
+            openerID: openerID,
+            pathForwardStack: []
+        )
+    }
+
+    // 兼容旧版仅存 [TabPage] + display 的持久化格式
+    private enum CodingKeys: String, CodingKey {
+        case id, historyEntries, historyIndex, display, openerID, pathForwardStack
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        let openerID = try c.decodeIfPresent(UUID.self, forKey: .openerID)
+        let pathForwardStack = try c.decodeIfPresent([String].self, forKey: .pathForwardStack) ?? []
+        let idx = try c.decodeIfPresent(Int.self, forKey: .historyIndex) ?? 0
+
+        if let entries = try? c.decode([TabHistoryEntry].self, forKey: .historyEntries), !entries.isEmpty {
+            self.init(id: id, historyEntries: entries, historyIndex: idx, openerID: openerID, pathForwardStack: pathForwardStack)
+        } else if let legacyPages = try? c.decode([TabPage].self, forKey: .historyEntries), !legacyPages.isEmpty {
+            let legacyDisplay = (try? c.decode(DocDisplay.self, forKey: .display)) ?? .edit
+            let converted = legacyPages.enumerated().map { offset, page in
+                TabHistoryEntry(page: page, display: offset == idx ? legacyDisplay : .edit)
+            }
+            self.init(id: id, historyEntries: converted, historyIndex: idx, openerID: openerID, pathForwardStack: pathForwardStack)
+        } else {
+            self.init(id: id)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(historyEntries, forKey: .historyEntries)
+        try c.encode(historyIndex, forKey: .historyIndex)
+        try c.encodeIfPresent(openerID, forKey: .openerID)
+        try c.encode(pathForwardStack, forKey: .pathForwardStack)
+    }
+
+    var history: TabHistory<TabHistoryEntry> {
+        get { TabHistory(entries: historyEntries, currentIndex: historyIndex, fallback: TabHistoryEntry(page: .startPage, display: .edit)) }
         set {
             historyEntries = newValue.entries
             historyIndex = newValue.currentIndex
         }
     }
 
-    var currentPage: TabPage { history.current }
+    var currentEntry: TabHistoryEntry { history.current }
+    var currentPage: TabPage { currentEntry.page }
+    var display: DocDisplay {
+        get { currentEntry.display }
+        set {
+            if historyEntries.indices.contains(historyIndex) {
+                historyEntries[historyIndex].display = newValue
+            }
+        }
+    }
     var documentPath: String? { currentPage.documentPath }
     var canGoBackInHistory: Bool { history.canGoBack }
     var canGoForwardInHistory: Bool { history.canGoForward }
 
-    mutating func navigate(to page: TabPage) {
+    mutating func navigate(to page: TabPage, display: DocDisplay) {
         var h = history
-        h.navigate(to: page)
+        h.navigate(to: TabHistoryEntry(page: page, display: display))
         history = h
     }
 }
@@ -118,6 +248,7 @@ struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
 private struct SavedTabsPayload: Codable {
     let tabs: [BrowserTab]
     let selectedID: UUID?
+    let recentlyClosed: [BrowserTab]?
 }
 
 struct UpLevel: Identifiable {
@@ -131,7 +262,7 @@ struct TabKind {
     let symbol: String
 }
 
-struct TextHit: Identifiable {
+nonisolated struct TextHit: Identifiable, Sendable {
     let path: String
     let lineNumber: Int
     let line: String
@@ -142,6 +273,31 @@ struct RenameRequest: Identifiable, Equatable {
     let id = UUID()
     let path: String
     let isFolder: Bool
+}
+
+struct MoveRequest: Identifiable, Equatable {
+    let id = UUID()
+    let paths: [String]
+}
+
+struct PendingMoveConflict: Identifiable, Equatable {
+    let id = UUID()
+    let conflict: MoveConflict
+    let remainingPaths: [String]
+}
+
+struct PendingDeleteRequest: Identifiable, Equatable {
+    let id = UUID()
+    let paths: [String]
+    let isPermanentFallback: Bool
+}
+
+struct PendingGlobalReplace: Identifiable, Equatable {
+    let id = UUID()
+    let needle: String
+    let replacement: String
+    let filePaths: [String]
+    let matchCount: Int
 }
 
 enum CreateItemKind: Equatable, Sendable {
@@ -162,6 +318,24 @@ struct PendingMissingLink: Identifiable, Equatable {
     let suggestedPath: String?
 }
 
+struct PendingErrorAlert: Identifiable, Equatable {
+    let id = UUID()
+    let title: String
+    let message: String
+}
+
+enum FileImporterRequest: Identifiable, Equatable {
+    case externalFolder(reauthWorkspaceID: UUID?)
+    case singleFile(targetFolder: String)
+
+    var id: String {
+        switch self {
+        case .externalFolder(let w): return "folder:\(w?.uuidString ?? "new")"
+        case .singleFile(let f): return "file:\(f)"
+        }
+    }
+}
+
 enum AppVersion {
     static var marketing: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.3"
@@ -171,47 +345,33 @@ enum AppVersion {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "4"
     }
 
-    static var displayString: String {
-        marketing
-    }
+    static var displayString: String { marketing }
 }
 
 enum ActiveSheet: Identifiable, Equatable {
     case settings
     case outline(String)
     case stats(String)
-    case exportDoc(String)
     case quickLook(URL)
+    case movePicker(MoveRequest)
 
     var id: String {
         switch self {
         case .settings: return "settings"
         case .outline(let p): return "outline:\(p)"
         case .stats(let p): return "stats:\(p)"
-        case .exportDoc(let p): return "export:\(p)"
         case .quickLook(let url): return "ql:\(url.path)"
+        case .movePicker(let req): return "move:\(req.id.uuidString)"
         }
     }
 }
 
+// MARK: - 应用级共享存储（跨所有窗口唯一）
+
 @Observable
-final class AppModel {
+final class SharedAppStore {
     let store = WorkspaceStore()
     let sessions = DocumentSessionPool()
-
-    // MARK: 标签页状态（落盘持久化，划掉 App 重开仍恢复）
-
-    var tabs: [BrowserTab] = [] {
-        didSet { saveTabs() }
-    }
-
-    var selectedID: UUID {
-        didSet { saveTabs() }
-    }
-
-    var recentlyClosed: [BrowserTab] = []
-
-    // MARK: 文件树展开、收藏、最近
 
     var expanded: Set<String> {
         didSet { UserDefaults.standard.set(Array(expanded), forKey: Self.expandedKey) }
@@ -229,21 +389,17 @@ final class AppModel {
         didSet { UserDefaults.standard.set(recent, forKey: Self.recentKey) }
     }
 
-    var revealTarget: String?
-    var lastOpenedFolder: String = ""
-    var fileClipboard: FileClipboardItem?
-
-    // MARK: 偏好设置
-
     var editorPreferences: EditorPreferences {
         didSet {
             persistPreferences()
             if oldValue.theme != editorPreferences.theme {
-                applyWindowInterfaceStyle()
+                applyAllWindowsInterfaceStyle()
             }
             sessions.updatePreferences(editorPreferences)
             if oldValue.theme != editorPreferences.theme || oldValue.usesOLEDBlack != editorPreferences.usesOLEDBlack {
-                tabSnapshots.removeAll()
+                for win in registeredWindows {
+                    win.tabSnapshots.removeAll()
+                }
             }
         }
     }
@@ -264,45 +420,14 @@ final class AppModel {
         didSet { UserDefaults.standard.set(alwaysShowTabStripOnWide, forKey: Self.alwaysShowStripKey) }
     }
 
-    // MARK: 界面交互状态
-
-    var quickOpenMode: QuickOpenMode = .files
-    var isAddressEditing = false
-    var addressQuery = ""
-    var addressOriginal = ""
-
-    var showsFileTreeSheet = false {
-        didSet { if showsFileTreeSheet { dismissKeyboard() } }
+    private struct WeakWindow {
+        weak var value: WindowModel?
     }
-    var showsOverview = false {
-        didSet { if showsOverview { dismissKeyboard() } }
-    }
-    var activeSheet: ActiveSheet?
-    var createItemRequest: CreateItemRequest?
-    var renameRequest: RenameRequest?
-    var pendingRemoveWorkspace: String?
-    var pendingDeleteAppFolder: String?
-    var pendingExternalURL: URL?
-    var pendingMissingLocalLink: PendingMissingLink?
-    var toastMessage: String?
-
-    /// 标签页总览纯内容页面截图缓存（起始页、编辑器或预览 WKWebView，绝不包含悬浮栏或总览本身）。
-    var tabSnapshots: [UUID: UIImage] = [:]
-    /// 起始页纯内容截图钩子（由 StartPageSnapshotHost 注册）。
-    @ObservationIgnored var startPageSnapshotProvider: (() -> UIImage?)?
-
-    /// 导入外部文件夹后请求自动展开文件树（iPhone 弹 Sheet，iPad 展开侧边栏）。
-    var revealImportedWorkspaceID = 0
-    var revealSidebarRequestID = 0
-    var overlayAutoDismissID = 0
-
-    @ObservationIgnored private var folderPickerPresenter: FolderPickerPresenter?
-
-    // MARK: UserDefaults 键
+    @ObservationIgnored private var windows: [UUID: WeakWindow] = [:]
+    @ObservationIgnored private var isRescanningAsync = false
 
     private static let expandedKey = "mdmde_expandedFolders_v1"
     private static let collapsedSectionsKey = "mdmde_collapsedSections_v1"
-    private static let tabsKey = "mdmde_openTabs_v1"
     private static let recentKey = "mdmde_recentDocuments_v1"
     private static let favoritesKey = "mdmde_favorites_v1"
     private static let previewModeKey = "mdmde_previewMode_v1"
@@ -313,16 +438,21 @@ final class AppModel {
 
     init() {
         let defaults = UserDefaults.standard
-        let initialTab = BrowserTab()
-        selectedID = initialTab.id
-        tabs = [initialTab]
-
         expanded = Set(defaults.stringArray(forKey: Self.expandedKey) ?? [WorkspaceStore.defaultWorkspaceName])
-        collapsedSections = Set(defaults.stringArray(forKey: Self.collapsedSectionsKey) ?? [])
-        previewMode = defaults.string(forKey: Self.previewModeKey).flatMap(PreviewMode.init(rawValue:)) ?? .auto
-        navBehavior = defaults.string(forKey: Self.navBehaviorKey).flatMap(NavButtonBehavior.init(rawValue:)) ?? .parentPath
+
+        // 迁移旧版中文分区折叠键（例如 loc:本机 -> loc:local）
+        let rawCollapsed = defaults.stringArray(forKey: Self.collapsedSectionsKey) ?? []
+        collapsedSections = Set(rawCollapsed.map { entry in
+            if entry.hasPrefix("loc:"), let kind = WorkspaceKind(fromStored: String(entry.dropFirst(4))) {
+                return "loc:\(kind.rawValue)"
+            }
+            return entry
+        })
+
+        previewMode = defaults.string(forKey: Self.previewModeKey).map(PreviewMode.init(fromStored:)) ?? .auto
+        navBehavior = defaults.string(forKey: Self.navBehaviorKey).map(NavButtonBehavior.init(fromStored:)) ?? .parentPath
         fileTreeOpenBehavior = defaults.string(forKey: Self.fileTreeOpenBehaviorKey)
-            .flatMap(FileTreeOpenBehavior.init(rawValue:)) ?? .newTab
+            .map(FileTreeOpenBehavior.init(fromStored:)) ?? .newTab
         alwaysShowTabStripOnWide = defaults.object(forKey: Self.alwaysShowStripKey) as? Bool ?? false
 
         if let data = defaults.data(forKey: Self.editorPrefsKey),
@@ -333,14 +463,14 @@ final class AppModel {
             editorPreferences = EditorPreferences()
         }
 
-        favorites = (defaults.stringArray(forKey: Self.favoritesKey) ?? [])
-            .filter { store.isFile($0) || store.isFolder($0) }
-        recent = (defaults.stringArray(forKey: Self.recentKey) ?? [])
-            .filter { store.isFile($0) }
-        lastOpenedFolder = recent.first.map(WorkspacePath.parent) ?? WorkspaceStore.defaultWorkspaceName
+        // 书签暂时失效时保留对应工作区里的收藏与最近记录，防止下次重授权限时丢失
+        favorites = (defaults.stringArray(forKey: Self.favoritesKey) ?? []).filter {
+            store.isFile($0) || store.isFolder($0) || store.workspaceNeedsReauth(forPath: $0)
+        }
+        recent = (defaults.stringArray(forKey: Self.recentKey) ?? []).filter {
+            store.isFile($0) || store.workspaceNeedsReauth(forPath: $0)
+        }
 
-        restoreTabs()
-        // 首次启动还没有任何已打开标签页时，自动把欢迎文档放进「最近」方便一点就开
         if recent.isEmpty {
             let welcome = "\(WorkspaceStore.defaultWorkspaceName)/欢迎使用斟酌.md"
             if store.isFile(welcome) {
@@ -354,14 +484,49 @@ final class AppModel {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.handleSceneDidEnterBackground()
+                self?.flushAllSessionsWithBackgroundTask(normalizeMarkdown: true)
+            }
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleMemoryWarning()
             }
         }
     }
 
-    // MARK: 生命周期钩子（回前台重扫 + 退后台归一化尾空行并落盘 + 窗口外观同步）
+    var registeredWindows: [WindowModel] {
+        windows.values.compactMap(\.value)
+    }
 
-    func applyWindowInterfaceStyle() {
+    var isPrimaryWindowUnclaimed: Bool {
+        registeredWindows.isEmpty
+    }
+
+    func registerWindow(_ win: WindowModel) {
+        windows = windows.filter { $0.value.value != nil }
+        windows[win.windowID] = WeakWindow(value: win)
+    }
+
+    func unregisterWindow(_ id: UUID) {
+        windows.removeValue(forKey: id)
+        sessions.releaseControllers(forClosedWindow: id)
+        pruneAllUnusedSessions()
+    }
+
+    func activeWindowForIncomingURL() -> WindowModel? {
+        let list = registeredWindows
+        if let keyWin = list.first(where: { $0.windowScene?.activationState == .foregroundActive }) {
+            return keyWin
+        }
+        return list.first
+    }
+
+    func applyAllWindowsInterfaceStyle() {
         let style = editorPreferences.theme.uiStyle
         for scene in UIApplication.shared.connectedScenes {
             guard let windowScene = scene as? UIWindowScene else { continue }
@@ -380,31 +545,276 @@ final class AppModel {
         }
     }
 
-    func handleSceneDidBecomeActive() {
+    func handleMemoryWarning() {
+        for win in registeredWindows {
+            win.tabSnapshots.removeAll()
+        }
+        pruneAllUnusedSessions()
+    }
+
+    func flushAllSessionsWithBackgroundTask(normalizeMarkdown: Bool) {
+        for win in registeredWindows {
+            win.saveTabs()
+        }
+        var bgTaskID: UIBackgroundTaskIdentifier = .invalid
+        bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "MDMdESaveAll") {
+            if bgTaskID != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTaskID)
+                bgTaskID = .invalid
+            }
+        }
+        Task { @MainActor [weak self] in
+            if let self {
+                await self.sessions.flushAllSaves(normalizeMarkdown: normalizeMarkdown)
+            }
+            if bgTaskID != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTaskID)
+                bgTaskID = .invalid
+            }
+        }
+    }
+
+    func rescanAndCheckExternalModifications() async {
+        guard !isRescanningAsync else { return }
+        isRescanningAsync = true
+        defer { isRescanningAsync = false }
+
         let oldWorkspaces = Set(store.workspaces.map(\.name))
-        _ = store.rescanAllWorkspaces()
+        _ = await store.rescanAllWorkspacesAsync()
         let newWorkspaces = store.workspaces.filter { !oldWorkspaces.contains($0.name) }
         for ws in newWorkspaces {
             setLocationSectionExpanded(ws.kind, true)
         }
+        await sessions.checkExternalModifications()
+    }
+
+    func pruneAllUnusedSessions() {
+        var activePaths: Set<String> = []
+        var activeWindows: Set<UUID> = []
+        for win in registeredWindows {
+            activeWindows.insert(win.windowID)
+            for tab in win.tabs {
+                if let p = tab.documentPath { activePaths.insert(p) }
+            }
+        }
+        sessions.pruneUnused(keeping: activePaths, activeWindowIDs: activeWindows)
+    }
+
+    func isLocationSectionExpanded(_ kind: WorkspaceKind) -> Bool {
+        !collapsedSections.contains("loc:\(kind.rawValue)")
+    }
+
+    func setLocationSectionExpanded(_ kind: WorkspaceKind, _ isExpanded: Bool) {
+        let key = "loc:\(kind.rawValue)"
+        if isExpanded { collapsedSections.remove(key) } else { collapsedSections.insert(key) }
+    }
+
+    func setExpanded(_ folder: String, _ isExpanded: Bool) {
+        if isExpanded { expanded.insert(folder) } else { expanded.remove(folder) }
+    }
+
+    func isFavorite(_ path: String) -> Bool { favorites.contains(path) }
+
+    func noteRecent(_ path: String) {
+        recent.removeAll { $0 == path }
+        recent.insert(path, at: 0)
+        if recent.count > 12 { recent.removeLast() }
+    }
+
+    func broadcastPathRewrite(from oldPrefix: String, to newPrefix: String) {
+        favorites = WorkspacePathMigration.rewriteList(favorites, from: oldPrefix, to: newPrefix)
+        recent = WorkspacePathMigration.rewriteList(recent, from: oldPrefix, to: newPrefix)
+        expanded = WorkspacePathMigration.rewriteSet(expanded, from: oldPrefix, to: newPrefix)
+        sessions.migrateSnapshots(from: oldPrefix, to: newPrefix)
+        for win in registeredWindows {
+            win.rewriteWindowReferences(from: oldPrefix, to: newPrefix)
+        }
+    }
+
+    func broadcastDeletedPrefix(_ prefix: String) {
+        let matches: (String) -> Bool = { WorkspacePathMigration.matches($0, prefix: prefix) }
+        favorites.removeAll(where: matches)
+        recent.removeAll(where: matches)
+        expanded = Set(expanded.filter { !matches($0) })
+        for win in registeredWindows {
+            win.cleanupWindowDeletedPrefix(prefix)
+        }
+        pruneAllUnusedSessions()
+    }
+
+    private func persistPreferences() {
+        let box = EditorPreferencesCodable(from: editorPreferences)
+        if let data = try? JSONEncoder().encode(box) {
+            UserDefaults.standard.set(data, forKey: Self.editorPrefsKey)
+        }
+    }
+}
+
+// MARK: - 按窗口独立的状态与操作模型
+
+@Observable
+final class WindowModel {
+    let windowID: UUID
+    let shared: SharedAppStore
+    private let persistsPrimaryTabs: Bool
+
+    weak var windowScene: UIWindowScene?
+
+    var store: WorkspaceStore { shared.store }
+    var sessions: DocumentSessionPool { shared.sessions }
+
+    var editorPreferences: EditorPreferences {
+        get { shared.editorPreferences }
+        set { shared.editorPreferences = newValue }
+    }
+    var previewMode: PreviewMode {
+        get { shared.previewMode }
+        set { shared.previewMode = newValue }
+    }
+    var navBehavior: NavButtonBehavior {
+        get { shared.navBehavior }
+        set { shared.navBehavior = newValue }
+    }
+    var fileTreeOpenBehavior: FileTreeOpenBehavior {
+        get { shared.fileTreeOpenBehavior }
+        set { shared.fileTreeOpenBehavior = newValue }
+    }
+    var alwaysShowTabStripOnWide: Bool {
+        get { shared.alwaysShowTabStripOnWide }
+        set { shared.alwaysShowTabStripOnWide = newValue }
+    }
+    var expanded: Set<String> {
+        get { shared.expanded }
+        set { shared.expanded = newValue }
+    }
+    var favorites: [String] {
+        get { shared.favorites }
+        set { shared.favorites = newValue }
+    }
+    var recent: [String] {
+        get { shared.recent }
+        set { shared.recent = newValue }
+    }
+
+    // MARK: 本窗口标签页与历史（独立状态，支持多窗口同时浏览不同文档）
+
+    var tabs: [BrowserTab] = [] {
+        didSet { saveTabs() }
+    }
+
+    var selectedID: UUID {
+        didSet { saveTabs() }
+    }
+
+    var recentlyClosed: [BrowserTab] = [] {
+        didSet { saveTabs() }
+    }
+
+    var revealTarget: String?
+    var lastOpenedFolder: String = ""
+
+    // MARK: 界面交互状态
+
+    var quickOpenMode: QuickOpenMode = .files
+    var isAddressEditing = false
+    var addressQuery = ""
+    var addressOriginal = ""
+    var searchHits: [TextHit] = []
+    var isSearchingText = false
+
+    /// 窄屏常驻文件底栏 sheet 及其当前高度档位；宽屏侧边栏可见性。
+    var showsOverview = false {
+        didSet { if showsOverview { dismissKeyboard() } }
+    }
+    var fileTreeDetent: PresentationDetent = .height(66)
+    var columnVisibility: NavigationSplitViewVisibility
+    /// 横屏手机（紧凑高度）的浮层边栏开合，默认收起，不写进 iPad 的记忆。
+    var compactHeightSidebarVisibility: NavigationSplitViewVisibility = .detailOnly
+
+    /// 边栏此刻是否展开（顶栏边栏按钮的朗读用）：紧凑高度看浮层边栏，否则看 iPad 记住的状态。
+    func isSidebarShown(compactHeight: Bool) -> Bool {
+        (compactHeight ? compactHeightSidebarVisibility : columnVisibility) != .detailOnly
+    }
+
+    var activeSheet: ActiveSheet?
+    var createItemRequest: CreateItemRequest?
+    var renameRequest: RenameRequest?
+    var pendingMoveConflict: PendingMoveConflict?
+    var pendingDeleteRequest: PendingDeleteRequest?
+    var pendingRemoveWorkspace: String?
+    var pendingDeleteAppFolder: String?
+    var pendingExternalURL: URL?
+    var pendingMissingLocalLink: PendingMissingLink?
+    var pendingGlobalReplace: PendingGlobalReplace?
+    var pendingErrorAlert: PendingErrorAlert?
+    var fileImporterRequest: FileImporterRequest?
+    var toastMessage: String?
+
+    var tabSnapshots: [UUID: UIImage] = [:]
+    @ObservationIgnored var startPageSnapshotProvider: (() -> UIImage?)?
+
+    var revealImportedWorkspaceID = 0
+    var revealSidebarRequestID = 0
+    var overlayAutoDismissID = 0
+    /// 外壳当前是否用边栏布局（宽屏）；窄屏用常驻文件面板。由 WorkspaceShell 按尺寸类更新。
+    var usesSidebarLayout = false
+
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
+    @ObservationIgnored private var textSearchTask: Task<Void, Never>?
+
+    private static let tabsKey = "mdmde_openTabs_v1"
+    private static let sidebarKey = "mdmde_sidebarExpanded_v1"
+
+    init(shared: SharedAppStore, isPrimaryWindow: Bool? = nil) {
+        self.windowID = UUID()
+        self.shared = shared
+        let claimPrimary = isPrimaryWindow ?? shared.isPrimaryWindowUnclaimed
+        self.persistsPrimaryTabs = claimPrimary
+
+        let initialTab = BrowserTab()
+        self.selectedID = initialTab.id
+        self.tabs = [initialTab]
+        self.lastOpenedFolder = shared.recent.first.map(WorkspacePath.parent) ?? WorkspaceStore.defaultWorkspaceName
+
+        let savedSidebarOpen = UserDefaults.standard.object(forKey: Self.sidebarKey) as? Bool ?? true
+        self.columnVisibility = savedSidebarOpen ? .all : .detailOnly
+
+        shared.registerWindow(self)
+        if claimPrimary {
+            restoreTabs()
+        }
+    }
+
+    deinit {
+        textSearchTask?.cancel()
+        toastTask?.cancel()
+    }
+
+    // MARK: 生命周期钩子
+
+    func applyWindowInterfaceStyle() {
+        shared.applyAllWindowsInterfaceStyle()
+    }
+
+    func handleSceneDidBecomeActive() {
         Task {
-            await sessions.checkExternalModifications()
+            await shared.rescanAndCheckExternalModifications()
         }
     }
 
     func handleSceneWillResignInactive() {
         saveTabs()
-        Task {
-            await sessions.flushAllSaves(normalizeMarkdown: false)
-        }
+        shared.flushAllSessionsWithBackgroundTask(normalizeMarkdown: false)
     }
 
     func handleSceneDidEnterBackground() {
         saveTabs()
-        sessions.normalizeAllMarkdownTrailingNewlines()
-        Task {
-            await sessions.flushAllSaves(normalizeMarkdown: true)
-        }
+        shared.flushAllSessionsWithBackgroundTask(normalizeMarkdown: true)
+    }
+
+    func persistSidebarVisibility(_ visibility: NavigationSplitViewVisibility) {
+        columnVisibility = visibility
+        UserDefaults.standard.set(visibility == .all, forKey: Self.sidebarKey)
     }
 
     private func normalizeCurrentDocumentOnExit() {
@@ -412,7 +822,6 @@ final class AppModel {
         session.normalizeMarkdownTrailingNewlineIfNeeded()
     }
 
-    /// 获取或创建并保活指定路径的 DocumentSession。
     func documentSession(for path: String) -> DocumentSession? {
         guard let url = store.url(for: path) else { return nil }
         return sessions.session(
@@ -424,6 +833,9 @@ final class AppModel {
             },
             onShowToast: { [weak self] msg in
                 self?.showToast(msg)
+            },
+            onSaveError: { [weak self] errMsg in
+                self?.pendingErrorAlert = PendingErrorAlert(title: "保存失败", message: errMsg)
             }
         )
     }
@@ -436,6 +848,10 @@ final class AppModel {
     var currentPage: TabPage { currentTab.currentPage }
     var currentDocument: String? { currentPage.documentPath }
     var currentDisplay: DocDisplay { currentTab.display }
+
+    var isFileSheetExpanded: Bool {
+        fileTreeDetent != .height(66)
+    }
 
     var targetFolderForNewItem: String {
         if let doc = currentDocument {
@@ -467,48 +883,50 @@ final class AppModel {
     }
 
     func showToast(_ message: String) {
+        toastTask?.cancel()
         withAnimation(.snappy(duration: 0.22)) {
             toastMessage = message
         }
-        let expected = message
-        Task {
+        toastTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2.2))
-            if toastMessage == expected {
-                withAnimation(.easeOut(duration: 0.22)) {
-                    toastMessage = nil
-                }
+            guard !Task.isCancelled, let self else { return }
+            withAnimation(.easeOut(duration: 0.22)) {
+                self.toastMessage = nil
             }
         }
+    }
+
+    func showError(title: String, message: String) {
+        pendingErrorAlert = PendingErrorAlert(title: title, message: message)
     }
 
     // MARK: 文件夹与收藏
 
     func isLocationSectionExpanded(_ kind: WorkspaceKind) -> Bool {
-        !collapsedSections.contains("loc:\(kind.rawValue)")
+        shared.isLocationSectionExpanded(kind)
     }
 
     func setLocationSectionExpanded(_ kind: WorkspaceKind, _ isExpanded: Bool) {
-        let key = "loc:\(kind.rawValue)"
-        if isExpanded { collapsedSections.remove(key) } else { collapsedSections.insert(key) }
+        shared.setLocationSectionExpanded(kind, isExpanded)
     }
 
     func setExpanded(_ folder: String, _ isExpanded: Bool) {
-        if isExpanded { expanded.insert(folder) } else { expanded.remove(folder) }
+        shared.setExpanded(folder, isExpanded)
     }
 
-    func isFavorite(_ path: String) -> Bool { favorites.contains(path) }
+    func isFavorite(_ path: String) -> Bool { shared.isFavorite(path) }
 
     func toggleFavorite(_ path: String) {
         if let idx = favorites.firstIndex(of: path) {
             favorites.remove(at: idx)
-            showToast("已取消收藏")
+            showToast("已取消个人收藏")
         } else {
             favorites.insert(path, at: 0)
-            showToast("已加入收藏")
+            showToast("已加入个人收藏")
         }
     }
 
-    func revealInFileTree(_ path: String, usesSidebar: Bool) {
+    func revealInFileTree(_ path: String, usesSidebar: Bool, preferLarge: Bool = false) {
         let ws = WorkspacePath.workspace(of: path)
         if let kind = store.workspace(named: ws)?.kind {
             setLocationSectionExpanded(kind, true)
@@ -523,11 +941,20 @@ final class AppModel {
         if usesSidebar {
             revealSidebarRequestID += 1
         } else {
-            showsFileTreeSheet = true
+            dismissKeyboard()
+            withAnimation(.snappy(duration: 0.26)) {
+                fileTreeDetent = preferLarge ? .large : .medium
+            }
         }
     }
 
-    // MARK: 路径直达与搜索（委托给 MarkdownCore.PathResolver）
+    func collapsePersistentFileSheet() {
+        withAnimation(.snappy(duration: 0.24)) {
+            fileTreeDetent = .height(66)
+        }
+    }
+
+    // MARK: 路径直达、异步防抖全文搜索与带确认的安全全局替换
 
     func resolvePath(_ raw: String) -> PathResolution {
         PathResolver.resolve(
@@ -566,41 +993,182 @@ final class AppModel {
         return scored.sorted { $0.1 < $1.1 }.map(\.0)
     }
 
-    func searchText(_ query: String) -> [TextHit] {
+    func updateTextSearchQuery(_ query: String) {
+        textSearchTask?.cancel()
         let needle = query.trimmingCharacters(in: .whitespaces)
-        guard !needle.isEmpty else { return [] }
-        var hits: [TextHit] = []
+        guard !needle.isEmpty else {
+            searchHits = []
+            isSearchingText = false
+            return
+        }
+        isSearchingText = true
+
+        // 收集主线程上已打开会话文本与待读磁盘文件 URL
+        var openTexts: [String: String] = [:]
+        var diskCandidates: [(path: String, url: URL)] = []
         for path in store.allFilesSorted where store.isEditableTextFile(path) {
-            let text = sessions.existingSession(for: path)?.currentText ?? store.readTextFromDisk(at: path) ?? ""
-            let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-            for (idx, line) in lines.enumerated() where line.localizedCaseInsensitiveContains(needle) {
-                hits.append(TextHit(path: path, lineNumber: idx + 1, line: String(line)))
-                if hits.count >= 200 { return hits }
+            if let session = sessions.existingSession(for: path), session.isLoaded {
+                openTexts[path] = session.currentText
+            } else if let url = store.url(for: path) {
+                diskCandidates.append((path, url))
             }
         }
-        return hits
+        let openSnapshot = openTexts
+        let candidates = diskCandidates
+        let orderedPaths = store.allFilesSorted.filter { store.isEditableTextFile($0) }
+
+        textSearchTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled else { return }
+
+            let hits = await Task.detached(priority: .userInitiated) { () -> [TextHit] in
+                var diskTexts: [String: String] = [:]
+                for item in candidates {
+                    if Task.isCancelled { return [] }
+                    var coordError: NSError?
+                    var data: Data?
+                    NSFileCoordinator().coordinate(readingItemAt: item.url, options: [], error: &coordError) { coord in
+                        data = try? Data(contentsOf: coord)
+                    }
+                    if let data {
+                        diskTexts[item.path] = MarkdownDocument.decodeText(from: data).text
+                    }
+                }
+                var collected: [TextHit] = []
+                for path in orderedPaths {
+                    if Task.isCancelled { return [] }
+                    guard let content = openSnapshot[path] ?? diskTexts[path] else { continue }
+                    let lines = content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+                    for (idx, line) in lines.enumerated() where line.localizedCaseInsensitiveContains(needle) {
+                        collected.append(TextHit(path: path, lineNumber: idx + 1, line: String(line)))
+                        if collected.count >= 200 { return collected }
+                    }
+                }
+                return collected
+            }.value
+
+            guard !Task.isCancelled, let self else { return }
+            self.searchHits = hits
+            self.isSearchingText = false
+        }
     }
 
-    func replaceAllOccurrences(of needle: String, with replacement: String) -> Int {
-        guard !needle.isEmpty else { return 0 }
-        var total = 0
+    func prepareGlobalReplace(needle: String, replacement: String) {
+        let trimmed = needle.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return }
+        var matchedFiles: [String] = []
+        var totalMatches = 0
+
         for path in store.allFilesSorted where store.isEditableTextFile(path) {
-            guard let url = store.url(for: path) else { continue }
-            let session = sessions.existingSession(for: path)
-            let original = session?.currentText ?? store.readTextFromDisk(at: path) ?? ""
-            guard original.localizedCaseInsensitiveContains(needle) else { continue }
-            let updated = original.replacingOccurrences(of: needle, with: replacement, options: .caseInsensitive)
-            guard updated != original else { continue }
-            let diffCount = max(1, original.components(separatedBy: needle).count - 1)
-            if let session {
-                session.applyExternalBatchReplacement(updated)
-            } else {
-                try? TextNormalizer.encode(updated).write(to: url, options: .atomic)
+            if let session = sessions.existingSession(for: path), session.isLoaded {
+                guard !session.requiresUTF8Conversion, !session.hasExternalConflict else { continue }
+                let count = Self.countCaseInsensitiveMatches(of: trimmed, in: session.currentText)
+                if count > 0 {
+                    matchedFiles.append(path)
+                    totalMatches += count
+                }
+            } else if let url = store.url(for: path) {
+                var coordError: NSError?
+                var data: Data?
+                NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { coord in
+                    data = try? Data(contentsOf: coord)
+                }
+                guard let data, let utf8 = TextNormalizer.decodeUTF8(data) else { continue }
+                let count = Self.countCaseInsensitiveMatches(of: trimmed, in: utf8.text)
+                if count > 0 {
+                    matchedFiles.append(path)
+                    totalMatches += count
+                }
             }
-            total += diffCount
         }
-        showToast("已全局替换\(total)处")
-        return total
+
+        guard totalMatches > 0 else {
+            showToast("没有找到可替换的 UTF-8 文稿内容")
+            return
+        }
+        pendingGlobalReplace = PendingGlobalReplace(
+            needle: trimmed,
+            replacement: replacement,
+            filePaths: matchedFiles,
+            matchCount: totalMatches
+        )
+    }
+
+    func confirmGlobalReplace(_ pending: PendingGlobalReplace) {
+        pendingGlobalReplace = nil
+        var openUpdatedCount = 0
+        var diskTargets: [(path: String, url: URL)] = []
+
+        for path in pending.filePaths {
+            if let session = sessions.existingSession(for: path), session.isLoaded {
+                guard !session.requiresUTF8Conversion, !session.hasExternalConflict else { continue }
+                let updated = session.currentText.replacingOccurrences(
+                    of: pending.needle,
+                    with: pending.replacement,
+                    options: .caseInsensitive
+                )
+                if updated != session.currentText {
+                    session.applyExternalBatchReplacement(updated)
+                    openUpdatedCount += 1
+                }
+            } else if let url = store.url(for: path) {
+                diskTargets.append((path, url))
+            }
+        }
+
+        let needle = pending.needle
+        let replacement = pending.replacement
+        let targets = diskTargets
+        Task { [weak self] in
+            let failedPaths = await Task.detached(priority: .userInitiated) { () -> [String] in
+                var failed: [String] = []
+                for item in targets {
+                    var coordError: NSError?
+                    var opError: Error?
+                    NSFileCoordinator().coordinate(writingItemAt: item.url, options: .forReplacing, error: &coordError) { coord in
+                        do {
+                            let data = try Data(contentsOf: coord)
+                            guard let decoded = TextNormalizer.decodeUTF8(data) else { return }
+                            let updated = decoded.text.replacingOccurrences(
+                                of: needle,
+                                with: replacement,
+                                options: .caseInsensitive
+                            )
+                            if updated != decoded.text {
+                                try TextNormalizer.encode(updated).write(to: coord, options: .atomic)
+                            }
+                        } catch {
+                            opError = error
+                        }
+                    }
+                    if coordError != nil || opError != nil {
+                        failed.append(item.path)
+                    }
+                }
+                return failed
+            }.value
+
+            guard let self else { return }
+            self.updateTextSearchQuery(pending.needle)
+            if failedPaths.isEmpty {
+                self.showToast("已替换 \(pending.matchCount) 处（共 \(pending.filePaths.count) 个文件）")
+            } else {
+                self.showError(
+                    title: "部分文件替换失败",
+                    message: "以下 \(failedPaths.count) 个文件未能写入：\(failedPaths.map(WorkspacePath.name).joined(separator: "、"))"
+                )
+            }
+        }
+    }
+
+    private static func countCaseInsensitiveMatches(of needle: String, in text: String) -> Int {
+        var count = 0
+        var searchStart = text.startIndex
+        while let range = text.range(of: needle, options: .caseInsensitive, range: searchStart..<text.endIndex) {
+            count += 1
+            searchStart = range.upperBound
+        }
+        return count
     }
 
     @discardableResult
@@ -625,8 +1193,7 @@ final class AppModel {
             }
         }
         if trimmed.hasPrefix("%") || quickOpenMode == .text {
-            let needle = trimmed.hasPrefix("%") ? String(trimmed.dropFirst()) : trimmed
-            if let hit = searchText(needle).first {
+            if let hit = searchHits.first {
                 endAddressEditing()
                 openFile(hit.path)
                 return true
@@ -640,7 +1207,7 @@ final class AppModel {
     }
 
     func beginAddressEditing(mode: QuickOpenMode? = nil) {
-        showsFileTreeSheet = false
+        collapsePersistentFileSheet()
         if let mode { quickOpenMode = mode }
         let editable = currentEditableAddress
         addressOriginal = editable
@@ -652,6 +1219,9 @@ final class AppModel {
 
     func endAddressEditing() {
         guard isAddressEditing else { return }
+        textSearchTask?.cancel()
+        searchHits = []
+        isSearchingText = false
         dismissKeyboard()
         withAnimation(.easeInOut(duration: 0.2)) {
             isAddressEditing = false
@@ -660,7 +1230,7 @@ final class AppModel {
         }
     }
 
-    // MARK: `<` `>` 导航与边缘侧滑「来时路」
+    // MARK: 后退 / 前进与边缘侧滑「来时路」
 
     var canTapBack: Bool {
         switch navBehavior {
@@ -701,6 +1271,7 @@ final class AppModel {
                 withAnimation(.snappy(duration: 0.22)) {
                     tabs[currentIndex].history = h
                 }
+                shared.pruneAllUnusedSessions()
             }
         case .switchTab:
             guard currentIndex > 0 else { return }
@@ -729,6 +1300,7 @@ final class AppModel {
                 withAnimation(.snappy(duration: 0.22)) {
                     tabs[currentIndex].history = h
                 }
+                shared.pruneAllUnusedSessions()
             }
         case .switchTab:
             if currentIndex + 1 < tabs.count {
@@ -745,11 +1317,11 @@ final class AppModel {
     }
 
     func backHistoryEntries() -> [(index: Int, page: TabPage)] {
-        currentTab.history.backEntries
+        currentTab.history.backEntries.map { ($0.index, $0.page.page) }
     }
 
     func forwardHistoryEntries() -> [(index: Int, page: TabPage)] {
-        currentTab.history.forwardEntries
+        currentTab.history.forwardEntries.map { ($0.index, $0.page.page) }
     }
 
     func jumpToHistory(index: Int) {
@@ -759,6 +1331,7 @@ final class AppModel {
         var h = tabs[currentIndex].history
         if h.jump(to: index) {
             withAnimation(.snappy(duration: 0.2)) { tabs[currentIndex].history = h }
+            shared.pruneAllUnusedSessions()
         }
     }
 
@@ -770,7 +1343,7 @@ final class AppModel {
     }
 
     var previousTrailPage: TabPage? {
-        if let prev = currentTab.history.previousPage { return prev }
+        if let prev = currentTab.history.previousPage { return prev.page }
         if let opener = currentTab.openerID, let openerTab = tabs.first(where: { $0.id == opener }) {
             return openerTab.currentPage
         }
@@ -778,7 +1351,7 @@ final class AppModel {
     }
 
     var nextTrailPage: TabPage? {
-        currentTab.history.nextPage
+        currentTab.history.nextPage?.page
     }
 
     func goBackAlongTrail() {
@@ -789,6 +1362,7 @@ final class AppModel {
             var h = tabs[currentIndex].history
             if h.goBack() {
                 tabs[currentIndex].history = h
+                shared.pruneAllUnusedSessions()
                 return
             }
         }
@@ -798,8 +1372,9 @@ final class AppModel {
         }
         if tabs.indices.contains(currentIndex), currentPage != .startPage {
             var h = tabs[currentIndex].history
-            h.prependAndJumpToRoot(.startPage)
+            h.prependAndJumpToRoot(TabHistoryEntry(page: .startPage, display: .edit))
             tabs[currentIndex].history = h
+            shared.pruneAllUnusedSessions()
         }
     }
 
@@ -808,36 +1383,54 @@ final class AppModel {
         dismissKeyboard()
         normalizeCurrentDocumentOnExit()
         var h = tabs[currentIndex].history
-        if h.goForward() { tabs[currentIndex].history = h }
+        if h.goForward() {
+            tabs[currentIndex].history = h
+            shared.pruneAllUnusedSessions()
+        }
     }
 
-    /// 抓取当前页面的纯内容视图截图（起始页、编辑器或预览 WKWebView），供标签页总览展示。
+    /// 抓取当前页纯内容截图并缩放到总览卡片尺寸（限制最大边长 600pt，显著降低内存占用）。
     @discardableResult
     func captureCurrentTabSnapshot() -> UIImage? {
         guard !showsOverview else { return tabSnapshots[selectedID] }
+        let raw: UIImage?
         switch currentPage {
         case .startPage:
-            if let image = startPageSnapshotProvider?() {
-                tabSnapshots[selectedID] = image
-                return image
-            }
-            return tabSnapshots[selectedID]
+            raw = startPageSnapshotProvider?()
         case .document(let doc):
             guard let session = sessions.existingSession(for: doc), session.isLoaded else {
                 tabSnapshots.removeValue(forKey: selectedID)
                 return nil
             }
-            if let image = session.captureContentSnapshot(display: currentDisplay) {
-                tabSnapshots[selectedID] = image
-                return image
-            }
-            return tabSnapshots[selectedID]
+            raw = session.captureContentSnapshot(display: currentDisplay, windowID: windowID)
+        }
+        if let raw {
+            let scaled = Self.downscaleSnapshot(raw, maxSide: 600)
+            tabSnapshots[selectedID] = scaled
+            return scaled
+        }
+        return tabSnapshots[selectedID]
+    }
+
+    private static func downscaleSnapshot(_ image: UIImage, maxSide: CGFloat) -> UIImage {
+        let size = image.size
+        let longest = max(size.width, size.height)
+        guard longest > maxSide, longest > 0 else { return image }
+        let ratio = maxSide / longest
+        let target = CGSize(width: (size.width * ratio).rounded(), height: (size.height * ratio).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = min(max(image.scale, 1.0), 2.0)
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: target, format: format)
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
         }
     }
 
     func openTabOverview() {
         captureCurrentTabSnapshot()
         dismissKeyboard()
+        collapsePersistentFileSheet()
         showsOverview = true
     }
 
@@ -866,7 +1459,7 @@ final class AppModel {
         captureCurrentTabSnapshot()
         dismissKeyboard()
         endAddressEditing()
-        let tab = BrowserTab(historyEntries: [page], historyIndex: 0, display: display, openerID: openerID)
+        let tab = BrowserTab(page: page, display: display, openerID: openerID)
         let insertAt = min(currentIndex + 1, tabs.count)
         if animated {
             withAnimation(.snappy(duration: 0.22)) {
@@ -890,10 +1483,7 @@ final class AppModel {
             let fresh = BrowserTab()
             tabs = [fresh]
             selectedID = fresh.id
-            // 最后一个标签页被关掉时回到干净起始页并自动退出总览，避免留下点不掉的空起始页卡片
-            if showsOverview {
-                showsOverview = false
-            }
+            if showsOverview { showsOverview = false }
         } else {
             tabs.remove(at: index)
             if closing.id == selectedID {
@@ -904,10 +1494,27 @@ final class AppModel {
                 }
             }
         }
-        pruneUnusedSessions()
+        if let doc = closing.documentPath,
+           store.workspace(named: WorkspacePath.workspace(of: doc))?.isExternalSingleFiles == true,
+           !shared.registeredWindows.contains(where: { $0.tabs.contains { $0.documentPath == doc } })
+        {
+            store.removeStandaloneSingleFile(at: doc)
+        }
+        shared.pruneAllUnusedSessions()
     }
 
     func closeCurrentTab() { closeTab(selectedID) }
+
+    /// ⌘W 关闭语义：先关当前标签页；若是最后一个标签页且已停在起始页（且存在其他窗口或支持关闭场景），则关闭当前窗口。
+    func performCloseCommand() {
+        if tabs.count == 1 && currentPage == .startPage, let scene = windowScene {
+            let options = UIWindowSceneDestructionRequestOptions()
+            options.windowDismissalAnimation = .standard
+            UIApplication.shared.requestSceneSessionDestruction(scene.session, options: options) { _ in }
+        } else {
+            closeCurrentTab()
+        }
+    }
 
     func closeOtherTabs(except keepID: UUID) {
         guard let kept = tabs.first(where: { $0.id == keepID }) else { return }
@@ -917,7 +1524,7 @@ final class AppModel {
         }
         tabs = [kept]
         selectedID = kept.id
-        pruneUnusedSessions()
+        shared.pruneAllUnusedSessions()
     }
 
     func closeAllTabs() {
@@ -927,10 +1534,8 @@ final class AppModel {
         let fresh = BrowserTab()
         tabs = [fresh]
         selectedID = fresh.id
-        if showsOverview {
-            showsOverview = false
-        }
-        pruneUnusedSessions()
+        if showsOverview { showsOverview = false }
+        shared.pruneAllUnusedSessions()
     }
 
     func reopenClosedTab(_ id: UUID, animated: Bool = true) {
@@ -945,7 +1550,8 @@ final class AppModel {
         var copy = restored
         copy.id = UUID()
         if let path = copy.documentPath, !store.isFile(path) {
-            copy = BrowserTab()
+            showToast("文稿“\(WorkspacePath.name(of: path))”已不存在")
+            return
         }
         let insertAt = min(currentIndex + 1, tabs.count)
         if animated {
@@ -979,18 +1585,12 @@ final class AppModel {
         if recentlyClosed.count > 12 { recentlyClosed.removeLast() }
     }
 
-    private func pruneUnusedSessions() {
-        let activeDocs = Set(tabs.compactMap(\.documentPath))
-        sessions.closeUnused(keeping: activeDocs)
-    }
-
     private func tab(showingDocument path: String) -> BrowserTab? {
         tabs.first { $0.documentPath == path && $0.display != .preview } ?? tabs.first { $0.documentPath == path }
     }
 
     // MARK: 打开文稿 / 链接 / 预览
 
-    /// 按设置决定在文件栏点击文件时的默认打开方式（默认新建标签页；若当前为空白起始页则直接复用当前标签页）。
     func openFileFromFileTree(_ path: String) {
         switch fileTreeOpenBehavior {
         case .newTab:
@@ -1002,10 +1602,15 @@ final class AppModel {
     }
 
     func openFile(_ path: String, display: DocDisplay = .edit, inNewTab: Bool = false, forcePlainText: Bool = false) {
+        if store.workspaceNeedsReauth(forPath: path),
+           let ws = store.workspace(named: WorkspacePath.workspace(of: path))
+        {
+            requestOpenExternalFolder(reauthWorkspaceID: ws.id)
+            return
+        }
         guard store.isFile(path), let url = store.url(for: path) else { return }
         if !forcePlainText && !store.isEditableTextFile(path) {
-            // 非文本文件走系统 QuickLook（ADR-007）
-            showsFileTreeSheet = false
+            collapsePersistentFileSheet()
             activeSheet = .quickLook(url)
             return
         }
@@ -1013,10 +1618,10 @@ final class AppModel {
         if currentDocument != path {
             normalizeCurrentDocumentOnExit()
         }
-        showsFileTreeSheet = false
+        collapsePersistentFileSheet()
         overlayAutoDismissID += 1
         lastOpenedFolder = WorkspacePath.parent(of: path)
-        noteRecent(path)
+        shared.noteRecent(path)
 
         if !inNewTab, let other = tab(showingDocument: path), other.id != selectedID {
             selectTab(other.id)
@@ -1042,19 +1647,28 @@ final class AppModel {
 
         withAnimation(.snappy(duration: 0.22)) {
             if tabs.indices.contains(currentIndex) {
-                tabs[currentIndex].navigate(to: .document(path))
-                tabs[currentIndex].display = display
+                tabs[currentIndex].navigate(to: .document(path), display: display)
                 tabs[currentIndex].pathForwardStack.removeAll()
             }
         }
+        shared.pruneAllUnusedSessions()
     }
 
-    /// 处理编辑器“打开链接”或预览页点击链接：外部网址先弹窗确认，工作区内相对链接存在则打开、不存在则弹窗提示（可一键新建）。
     func openMarkdownLink(_ rawLink: String, fromDocument sourcePath: String) {
-        let trimmed = rawLink.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        var trimmed = rawLink.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return }
 
-        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") || trimmed.hasPrefix("mailto:"),
+        // 预览页长按链接给出的是按 <base> 解析后的绝对地址（mdmde-asset://ws/…），换回相对工作区根目录的路径
+        let assetOrigin = WorkspaceAssetSchemeHandler.origin
+        if trimmed.lowercased().hasPrefix(assetOrigin) {
+            trimmed = "/" + trimmed.dropFirst(assetOrigin.count)
+        } else if trimmed.lowercased().hasPrefix(PreviewSchemeHandler.origin) {
+            return
+        }
+
+        let lowered = trimmed.lowercased()
+        if (lowered.hasPrefix("http://") || lowered.hasPrefix("https://")
+            || lowered.hasPrefix("mailto:") || lowered.hasPrefix("tel:") || lowered.hasPrefix("sms:")),
            let url = URL(string: trimmed)
         {
             pendingExternalURL = url
@@ -1077,20 +1691,21 @@ final class AppModel {
         pendingMissingLocalLink = PendingMissingLink(rawLink: trimmed, suggestedPath: nil)
     }
 
-    /// 用户确认后真正调用系统打开外部链接（iOS 27 弃用 canOpenURL，直接 open 并处理失败）。
     func confirmOpenExternalURL(_ url: URL) {
         UIApplication.shared.open(url) { [weak self] ok in
             if !ok {
                 MainActor.assumeIsolated {
-                    self?.showToast("无法打开链接：\(url.absoluteString)")
+                    self?.showError(title: "无法打开链接", message: url.absoluteString)
                 }
             }
         }
     }
 
-    /// 预览按钮点击：默认遵循 ADR-006（宽屏并排、窄屏页内切换）。
     func tapPreview(regularWidth: Bool) {
         guard currentDocument != nil, tabs.indices.contains(currentIndex) else { return }
+        if let doc = currentDocument, let session = sessions.existingSession(for: doc) {
+            session.existingEditorController(for: windowID)?.dismissFindNavigatorIfActive()
+        }
         withAnimation(.snappy(duration: 0.22)) {
             if tabs[currentIndex].display != .edit {
                 tabs[currentIndex].display = .edit
@@ -1103,6 +1718,9 @@ final class AppModel {
     func showPreview(_ mode: PreviewMode, regularWidth: Bool) {
         guard let doc = currentDocument, tabs.indices.contains(currentIndex) else { return }
         let effectiveSplit = (mode == .split || (mode == .auto && regularWidth)) && regularWidth
+        if let session = sessions.existingSession(for: doc) {
+            session.existingEditorController(for: windowID)?.dismissFindNavigatorIfActive()
+        }
         if !effectiveSplit { dismissKeyboard() }
         withAnimation(.snappy(duration: 0.22)) {
             switch mode {
@@ -1120,31 +1738,48 @@ final class AppModel {
 
     func triggerFindInCurrentDocument() {
         guard let doc = currentDocument, let session = documentSession(for: doc) else { return }
-        session.editorController.presentFindNavigator()
+        session.editorController(for: windowID, preferences: editorPreferences).presentFindNavigator()
     }
 
     func jumpToHeading(line: Int, inDocument path: String) {
         guard let session = documentSession(for: path) else { return }
         session.liveTopLine = Double(line)
-        session.editorController.scrollToZeroBasedLine(line, animated: false)
+        if currentDisplay == .preview {
+            session.previewScrollHandler?(Double(line))
+        } else {
+            session.editorController(for: windowID, preferences: editorPreferences).scrollToZeroBasedLine(line, animated: false)
+            if currentDisplay == .split {
+                session.previewScrollHandler?(Double(line))
+            }
+        }
     }
 
-    // MARK: 真实文件操作（封装 WorkspaceStore 并同步标签页/收藏/最近）
+    // MARK: 真实文件操作（同步保障会话关闭/数据安全与多窗口广播）
 
     func requestOpenExternalFolder(reauthWorkspaceID: UUID? = nil) {
         dismissKeyboard()
-        let presenter = FolderPickerPresenter()
-        folderPickerPresenter = presenter
-        presenter.present(
-            onPick: { [weak self] url in
-                guard let self else { return }
-                self.folderPickerPresenter = nil
-                self.mountFolder(url: url, replacingWorkspaceID: reauthWorkspaceID, revealAfterMount: true)
-            },
-            onCancel: { [weak self] in
-                self?.folderPickerPresenter = nil
+        fileImporterRequest = .externalFolder(reauthWorkspaceID: reauthWorkspaceID)
+    }
+
+    func requestImportSingleFile(into folder: String? = nil) {
+        dismissKeyboard()
+        let target = (folder?.isEmpty == false) ? folder! : targetFolderForNewItem
+        fileImporterRequest = .singleFile(targetFolder: target)
+    }
+
+    func handleFileImporterResult(_ result: Result<URL, Error>, request: FileImporterRequest) {
+        fileImporterRequest = nil
+        switch result {
+        case .success(let url):
+            switch request {
+            case .externalFolder(let reauthID):
+                mountFolder(url: url, replacingWorkspaceID: reauthID, revealAfterMount: true)
+            case .singleFile(let targetFolder):
+                importSingleFile(from: url, into: targetFolder)
             }
-        )
+        case .failure(let error):
+            showError(title: "无法打开项目", message: error.localizedDescription)
+        }
     }
 
     func mountFolder(url: URL, replacingWorkspaceID: UUID?, revealAfterMount: Bool = false) {
@@ -1153,34 +1788,42 @@ final class AppModel {
             setExpanded(ws.name, true)
             setLocationSectionExpanded(ws.kind, true)
             revealTarget = ws.name
-            if revealAfterMount && !showsFileTreeSheet {
+            if revealAfterMount && !isFileSheetExpanded {
                 revealImportedWorkspaceID += 1
             }
             showToast("已打开文件夹“\(ws.name)”")
         } catch {
-            showToast("无法挂载文件夹：\(error.localizedDescription)")
+            showError(title: "无法打开文件夹", message: error.localizedDescription)
         }
     }
 
     func removeWorkspace(named name: String) {
-        guard store.unmountExternalWorkspace(named: name) else {
-            showToast("工作区“\(name)”不可取消挂载")
-            return
+        Task {
+            // 先保存并关闭该工作区下全部打开会话，再释放安全作用域
+            await sessions.flushAndClose(prefix: name)
+            guard store.unmountExternalWorkspace(named: name) else {
+                showError(title: "无法移除工作区", message: "“\(name)”当前不可移除。")
+                return
+            }
+            shared.broadcastDeletedPrefix(name)
+            showToast("已移除“\(name)”")
         }
-        cleanupDeletedPrefix(name)
-        showToast("已移除工作区“\(name)”（原文件夹未删除）")
     }
 
-    func deleteAppDocumentsWorkspace(named name: String) {
-        do {
-            sessions.discardAndRemove(prefix: name)
-            let deleted = try store.deleteAppDocumentsWorkspace(named: name)
-            if deleted {
-                cleanupDeletedPrefix(name)
-                showToast("已删除文件夹“\(name)”")
+    func deleteAppDocumentsWorkspace(named name: String, allowPermanentFallback: Bool = false) {
+        Task {
+            await sessions.discardAndRemove(prefix: name)
+            do {
+                let res = try store.deleteAppDocumentsWorkspace(named: name, allowPermanentFallback: allowPermanentFallback)
+                if !res.needsPermanentConfirmation.isEmpty {
+                    pendingDeleteRequest = PendingDeleteRequest(paths: res.needsPermanentConfirmation, isPermanentFallback: true)
+                } else if !res.deletedPaths.isEmpty {
+                    shared.broadcastDeletedPrefix(name)
+                    showToast("已移到“最近删除”")
+                }
+            } catch {
+                showError(title: "删除文件夹失败", message: error.localizedDescription)
             }
-        } catch {
-            showToast("删除文件夹失败：\(error.localizedDescription)")
         }
     }
 
@@ -1209,23 +1852,6 @@ final class AppModel {
         }
     }
 
-    func requestImportSingleFile(into folder: String? = nil) {
-        dismissKeyboard()
-        let target = (folder?.isEmpty == false) ? folder! : targetFolderForNewItem
-        let presenter = FolderPickerPresenter()
-        folderPickerPresenter = presenter
-        presenter.presentSingleFileImport(
-            onPick: { [weak self] url in
-                guard let self else { return }
-                self.folderPickerPresenter = nil
-                self.importSingleFile(from: url, into: target)
-            },
-            onCancel: { [weak self] in
-                self?.folderPickerPresenter = nil
-            }
-        )
-    }
-
     private func importSingleFile(from sourceURL: URL, into folder: String) {
         do {
             let importedPath = try store.importFile(from: sourceURL, intoFolder: folder)
@@ -1237,7 +1863,7 @@ final class AppModel {
                 showToast("已导入“\(WorkspacePath.name(of: importedPath))”")
             }
         } catch {
-            showToast("导入文件失败：\(error.localizedDescription)")
+            showError(title: "导入文件失败", message: error.localizedDescription)
         }
     }
 
@@ -1248,7 +1874,7 @@ final class AppModel {
             setExpanded(target, true)
             openFileFromFileTree(created)
         } catch {
-            showToast("新建文稿失败：\(error.localizedDescription)")
+            showError(title: "新建文稿失败", message: error.localizedDescription)
         }
     }
 
@@ -1257,7 +1883,7 @@ final class AppModel {
             let created = try store.createDocumentAtFullLogicalPath(fullPath)
             openFile(created)
         } catch {
-            showToast("新建文稿失败：\(error.localizedDescription)")
+            showError(title: "新建文稿失败", message: error.localizedDescription)
         }
     }
 
@@ -1269,199 +1895,128 @@ final class AppModel {
             setExpanded(created, true)
             revealTarget = created
         } catch {
-            showToast("新建文件夹失败：\(error.localizedDescription)")
+            showError(title: "新建文件夹失败", message: error.localizedDescription)
         }
     }
 
-    // MARK: 文件树长按菜单操作（拷贝/剪切/粘贴、共享、在「文件」中显示、时间线/Git）
-
-    /// 文件树拷贝：记录内部文件剪贴板供「在此处粘贴」使用；若是文稿，同时按当前编辑模式（写作=富文本 / 行号=源码）写入系统剪贴板。
+    /// 文件树「拷贝」：先确保已打开会话内容落盘，再按系统「文件」习惯把文件 URL 写入剪贴板。
     func copyFileTreeItem(_ path: String) {
-        let isFolder = store.isFolder(path)
-        let name = WorkspacePath.name(of: path)
-        if store.workspace(named: path)?.origin != .appDocumentsLooseFiles {
-            fileClipboard = FileClipboardItem(operation: .copy, path: path)
-        }
-        if !isFolder {
-            if store.isEditableTextFile(path) {
-                let text = sessions.existingSession(for: path)?.currentText
-                    ?? store.readTextFromDisk(at: path)
-                    ?? ""
-                if editorPreferences.showsLineNumbers {
-                    UIPasteboard.general.setItems([
-                        [UTType.utf8PlainText.identifier: text],
-                    ], options: [:])
-                    showToast("已拷贝“\(name)”（Markdown源码）")
-                } else {
-                    let html = RichTextHTMLRenderer.renderDocument(text)
-                    var item: [String: Any] = [
-                        UTType.utf8PlainText.identifier: text,
-                    ]
-                    if let htmlData = html.data(using: .utf8) {
-                        item[UTType.html.identifier] = htmlData
-                    }
-                    UIPasteboard.general.setItems([item], options: [:])
-                    showToast("已拷贝“\(name)”（富文本）")
-                }
-            } else if let url = store.url(for: path) {
-                UIPasteboard.general.url = url
-                showToast("已拷贝“\(name)”")
+        Task {
+            if let session = sessions.existingSession(for: path) {
+                _ = await session.flushSaveIfNeeded()
             }
-        } else {
-            showToast("已拷贝文件夹“\(name)”")
+            guard let url = store.url(for: path) else { return }
+            UIPasteboard.general.url = url
+            showToast("已拷贝“\(WorkspacePath.name(of: path))”")
         }
     }
 
-    func cutFileTreeItem(_ path: String) {
-        guard !store.isRootWorkspace(path) else {
-            showToast("根文件夹不支持剪切")
-            return
-        }
-        fileClipboard = FileClipboardItem(operation: .cut, path: path)
-        showToast("已剪切“\(WorkspacePath.name(of: path))”")
-    }
-
-    func canPasteFileTreeItem(intoFolder destFolder: String) -> Bool {
-        guard let item = fileClipboard,
-              store.isFolder(destFolder),
-              (store.isFile(item.path) || store.isFolder(item.path))
-        else { return false }
-        if item.operation == .cut && store.isRootWorkspace(item.path) {
-            return false
-        }
-        if store.workspace(named: item.path)?.origin == .appDocumentsLooseFiles {
-            return false
-        }
-        if let ws = store.workspace(named: destFolder), ws.origin == .appDocumentsLooseFiles, store.isFolder(item.path) {
-            return false
-        }
-        if store.isFolder(item.path) {
-            if destFolder == item.path || destFolder.hasPrefix(item.path + "/") {
-                return false
-            }
-        }
-        if item.operation == .cut && WorkspacePath.parent(of: item.path) == destFolder {
-            return false
-        }
-        return true
-    }
-
-    func pasteFileTreeItem(intoFolder destFolder: String) {
-        guard let item = fileClipboard, canPasteFileTreeItem(intoFolder: destFolder) else { return }
-        switch item.operation {
-        case .copy:
-            copy(paths: [item.path], toFolder: destFolder)
-        case .cut:
-            move(paths: [item.path], toFolder: destFolder)
-            fileClipboard = nil
-        }
-    }
-
-    func shareFileTreeItem(_ path: String) {
+    func shareFileTreeItem(_ path: String, sourceView: UIView? = nil) {
         guard let url = store.url(for: path) else {
-            showToast("找不到可共享的项目")
+            showError(title: "无法共享", message: "找不到该项目的本地文件位置。")
             return
         }
-        FolderPickerPresenter.presentShareSheet(for: [url])
-    }
-
-    /// 跳转到系统「文件」App 并定位到该文件夹或文件所在目录（不调用已弃用的 canOpenURL）。
-    func revealInFilesApp(_ path: String) {
-        guard let url = store.url(for: path) else {
-            showToast("找不到磁盘位置")
-            return
-        }
-        let targetDir = store.isFolder(path) ? url : url.deletingLastPathComponent()
-        guard var components = URLComponents(url: targetDir, resolvingAgainstBaseURL: false) else {
-            showToast("无法构造「文件」路径")
-            return
-        }
-        components.scheme = "shareddocuments"
-        guard let filesURL = components.url else {
-            showToast("无法打开「文件」App")
-            return
-        }
-        UIApplication.shared.open(filesURL) { [weak self] ok in
-            if !ok {
-                MainActor.assumeIsolated {
-                    self?.showToast("无法在「文件」中打开该位置")
-                }
-            }
-        }
-    }
-
-    /// Git / 时间线入口（阶段 2 接入 libgit2 工作台与单文件/文件夹时间线）。
-    func openGitOrTimeline(for path: String, isRoot: Bool) {
-        let wsName = WorkspacePath.workspace(of: path)
-        let isGitRepo = store.workspace(named: wsName)?.kind == .git
-        if isRoot {
-            if isGitRepo {
-                showToast("Git 工作台将于阶段 2 接入（libgit2）")
-            } else {
-                showToast("“\(wsName)”尚未初始化 Git 仓库")
-            }
-        } else {
-            if isGitRepo {
-                showToast("时间线视图将于阶段 2 随 Git 工作台一起接入")
-            } else {
-                showToast("当前工作区不是 Git 仓库，暂无时间线")
-            }
-        }
+        ShareSheetPresenter.present(items: [url], in: windowScene, sourceView: sourceView)
     }
 
     func rename(path: String, to newName: String) {
-        do {
-            let updated = try store.rename(path: path, to: newName)
-            rewriteReferences(from: path, to: updated)
-            showToast("已重命名为“\(WorkspacePath.name(of: updated))”")
-        } catch {
-            showToast("重命名失败：\(error.localizedDescription)")
+        Task {
+            // P0：改名前必须先保存并关闭路径及其全部子路径下的会话，再走 NSFileCoordinator 移动
+            await sessions.flushAndClose(prefix: path)
+            do {
+                let updated = try store.rename(path: path, to: newName)
+                shared.broadcastPathRewrite(from: path, to: updated)
+                showToast("已重新命名为“\(WorkspacePath.name(of: updated))”")
+            } catch {
+                showError(title: "重新命名失败", message: error.localizedDescription)
+            }
         }
     }
 
     func duplicate(path: String) {
-        do {
-            let created = try store.duplicate(path: path)
-            revealTarget = created
-            showToast("已复制“\(WorkspacePath.name(of: created))”")
-        } catch {
-            showToast("复制失败：\(error.localizedDescription)")
-        }
-    }
-
-    func move(paths: [String], toFolder dest: String) {
-        do {
-            let mapping = try store.move(paths: paths, toFolder: dest)
-            for (old, new) in mapping { rewriteReferences(from: old, to: new) }
-            setExpanded(dest, true)
-            showToast("已移动\(mapping.count)项")
-        } catch {
-            showToast("移动失败：\(error.localizedDescription)")
-        }
-    }
-
-    func copy(paths: [String], toFolder dest: String) {
-        do {
-            let created = try store.copy(paths: paths, toFolder: dest)
-            setExpanded(dest, true)
-            showToast("已拷贝\(created.count)项")
-        } catch {
-            showToast("拷贝失败：\(error.localizedDescription)")
-        }
-    }
-
-    func delete(paths: [String]) {
-        do {
-            // 先丢弃并关闭对应 UIDocument，防止磁盘删除后被自动保存复活
-            for p in paths { sessions.discardAndRemove(prefix: p) }
-            try store.delete(paths: paths)
-            for p in paths { cleanupDeletedPrefix(p) }
-            if let clip = fileClipboard, paths.contains(where: { clip.path == $0 || clip.path.hasPrefix($0 + "/") }) {
-                fileClipboard = nil
+        Task {
+            await sessions.flushAndClose(prefix: path)
+            do {
+                let created = try store.duplicate(path: path)
+                revealTarget = created
+                showToast("已复制“\(WorkspacePath.name(of: created))”")
+            } catch {
+                showError(title: "复制失败", message: error.localizedDescription)
             }
-            showToast("已删除\(paths.count)项")
-        } catch {
-            showToast("删除失败：\(error.localizedDescription)")
+        }
+    }
+
+    func requestMove(_ paths: [String]) {
+        activeSheet = .movePicker(MoveRequest(paths: paths))
+    }
+
+    func move(paths: [String], toFolder dest: String, policy: MoveConflictPolicy = .ask) {
+        Task {
+            for p in paths {
+                await sessions.flushAndClose(prefix: p)
+            }
+            if policy == .replace {
+                // 被替换掉的同名项目如果正在某个标签页里打开，先放弃并关闭它的 UIDocument，免得自动保存把它写回来
+                for p in paths {
+                    let target = "\(dest)/\(WorkspacePath.name(of: p))"
+                    if target != p, store.isFile(target) || store.isFolder(target) {
+                        await sessions.discardAndRemove(prefix: target)
+                        shared.broadcastDeletedPrefix(target)
+                    }
+                }
+            }
+            do {
+                let result = try store.move(paths: paths, toFolder: dest, conflictPolicy: policy)
+                for (old, new) in result.mapping {
+                    shared.broadcastPathRewrite(from: old, to: new)
+                }
+                if !result.mapping.isEmpty {
+                    setExpanded(dest, true)
+                }
+                if let firstConflict = result.conflicts.first {
+                    let rest = Array(result.conflicts.dropFirst().map(\.sourcePath))
+                    pendingMoveConflict = PendingMoveConflict(conflict: firstConflict, remainingPaths: rest)
+                } else if !result.mapping.isEmpty {
+                    showToast("已移动 \(result.mapping.count) 项")
+                }
+            } catch {
+                showError(title: "移动失败", message: error.localizedDescription)
+            }
+        }
+    }
+
+    func resolveMoveConflict(_ pending: PendingMoveConflict, policy: MoveConflictPolicy) {
+        pendingMoveConflict = nil
+        let targets = [pending.conflict.sourcePath] + pending.remainingPaths
+        move(paths: targets, toFolder: pending.conflict.destinationFolder, policy: policy)
+    }
+
+    func requestDelete(_ paths: [String]) {
+        pendingDeleteRequest = PendingDeleteRequest(paths: paths, isPermanentFallback: false)
+    }
+
+    func confirmDelete(_ req: PendingDeleteRequest) {
+        pendingDeleteRequest = nil
+        Task {
+            for p in req.paths {
+                await sessions.discardAndRemove(prefix: p)
+            }
+            do {
+                let result = try store.trashOrDelete(paths: req.paths, allowPermanentFallback: req.isPermanentFallback)
+                for p in result.deletedPaths {
+                    shared.broadcastDeletedPrefix(p)
+                }
+                if !result.needsPermanentConfirmation.isEmpty {
+                    pendingDeleteRequest = PendingDeleteRequest(
+                        paths: result.needsPermanentConfirmation,
+                        isPermanentFallback: true
+                    )
+                } else if !result.deletedPaths.isEmpty {
+                    showToast(req.isPermanentFallback ? "已永久删除" : "已移到“最近删除”")
+                }
+            } catch {
+                showError(title: "删除失败", message: error.localizedDescription)
+            }
         }
     }
 
@@ -1503,46 +2058,53 @@ final class AppModel {
         return kind(of: tab.currentPage)
     }
 
-    // MARK: 内部持久化与引用更新
+    // MARK: 跨窗口引用更新与持久化
 
-    private func noteRecent(_ path: String) {
-        recent.removeAll { $0 == path }
-        recent.insert(path, at: 0)
-        if recent.count > 12 { recent.removeLast() }
-    }
-
-    private func rewriteReferences(from oldPrefix: String, to newPrefix: String) {
-        func map(_ p: String) -> String {
-            if p == oldPrefix { return newPrefix }
-            if p.hasPrefix(oldPrefix + "/") { return newPrefix + p.dropFirst(oldPrefix.count) }
-            return p
-        }
-        sessions.closeAndRemove(path: oldPrefix)
-        favorites = favorites.map(map)
-        recent = recent.map(map)
+    func rewriteWindowReferences(from oldPrefix: String, to newPrefix: String) {
         for i in tabs.indices {
-            tabs[i].historyEntries = tabs[i].historyEntries.map { page in
-                if case .document(let p) = page { return .document(map(p)) }
-                return page
+            tabs[i].historyEntries = tabs[i].historyEntries.map { entry in
+                if case .document(let p) = entry.page,
+                   let next = WorkspacePathMigration.rewritten(p, from: oldPrefix, to: newPrefix)
+                {
+                    return TabHistoryEntry(page: .document(next), display: entry.display)
+                }
+                return entry
             }
         }
-    }
-
-    private func cleanupDeletedPrefix(_ prefix: String) {
-        func matches(_ p: String) -> Bool { p == prefix || p.hasPrefix(prefix + "/") }
-        favorites.removeAll(where: matches)
-        recent.removeAll(where: matches)
-        for i in tabs.indices {
-            tabs[i].historyEntries = tabs[i].historyEntries.map { page in
-                if case .document(let p) = page, matches(p) { return .startPage }
-                return page
+        for i in recentlyClosed.indices {
+            recentlyClosed[i].historyEntries = recentlyClosed[i].historyEntries.map { entry in
+                if case .document(let p) = entry.page,
+                   let next = WorkspacePathMigration.rewritten(p, from: oldPrefix, to: newPrefix)
+                {
+                    return TabHistoryEntry(page: .document(next), display: entry.display)
+                }
+                return entry
             }
         }
-        pruneUnusedSessions()
+        if let mappedLast = WorkspacePathMigration.rewritten(lastOpenedFolder, from: oldPrefix, to: newPrefix) {
+            lastOpenedFolder = mappedLast
+        }
     }
 
-    private func saveTabs() {
-        let payload = SavedTabsPayload(tabs: tabs, selectedID: selectedID)
+    func cleanupWindowDeletedPrefix(_ prefix: String) {
+        let matches: (String) -> Bool = { WorkspacePathMigration.matches($0, prefix: prefix) }
+        for i in tabs.indices {
+            tabs[i].historyEntries = tabs[i].historyEntries.map { entry in
+                if case .document(let p) = entry.page, matches(p) {
+                    return TabHistoryEntry(page: .startPage, display: .edit)
+                }
+                return entry
+            }
+        }
+        recentlyClosed.removeAll { tab in
+            if let p = tab.documentPath, matches(p) { return true }
+            return false
+        }
+    }
+
+    func saveTabs() {
+        guard persistsPrimaryTabs else { return }
+        let payload = SavedTabsPayload(tabs: tabs, selectedID: selectedID, recentlyClosed: recentlyClosed)
         if let data = try? JSONEncoder().encode(payload) {
             UserDefaults.standard.set(data, forKey: Self.tabsKey)
         }
@@ -1553,28 +2115,44 @@ final class AppModel {
               let saved = try? JSONDecoder().decode(SavedTabsPayload.self, from: data),
               !saved.tabs.isEmpty
         else { return }
+
+        var missingNames: [String] = []
         let cleaned = saved.tabs.map { tab -> BrowserTab in
             var copy = tab
-            copy.historyEntries = copy.historyEntries.map { page in
-                if case .document(let p) = page, !store.isFile(p) { return .startPage }
-                return page
+            copy.historyEntries = copy.historyEntries.map { entry in
+                if case .document(let p) = entry.page {
+                    if store.isFile(p) || store.workspaceNeedsReauth(forPath: p) {
+                        return entry
+                    }
+                    missingNames.append(WorkspacePath.name(of: p))
+                    return TabHistoryEntry(page: .startPage, display: .edit)
+                }
+                return entry
             }
-            if copy.historyEntries.isEmpty { copy.historyEntries = [.startPage] }
+            if copy.historyEntries.isEmpty {
+                copy.historyEntries = [TabHistoryEntry(page: .startPage, display: .edit)]
+            }
             copy.historyIndex = min(max(0, copy.historyIndex), copy.historyEntries.count - 1)
             return copy
         }
+
         tabs = cleaned
         if let id = saved.selectedID, cleaned.contains(where: { $0.id == id }) {
             selectedID = id
         } else {
             selectedID = cleaned[0].id
         }
-    }
 
-    private func persistPreferences() {
-        let box = EditorPreferencesCodable(from: editorPreferences)
-        if let data = try? JSONEncoder().encode(box) {
-            UserDefaults.standard.set(data, forKey: Self.editorPrefsKey)
+        if let closed = saved.recentlyClosed {
+            recentlyClosed = closed.filter { tab in
+                guard let p = tab.documentPath else { return false }
+                return store.isFile(p) || store.workspaceNeedsReauth(forPath: p)
+            }
+        }
+
+        if !missingNames.isEmpty {
+            let uniqueMissing = Array(Set(missingNames)).sorted()
+            showToast("部分上次打开的文稿已移动或删除：\(uniqueMissing.prefix(2).joined(separator: "、"))")
         }
     }
 }
@@ -1605,5 +2183,99 @@ private struct EditorPreferencesCodable: Codable {
             usesOLEDBlack: usesOLEDBlack,
             theme: theme
         )
+    }
+}
+
+// MARK: - 菜单命令、导出与界面状态辅助
+
+extension WindowModel {
+    /// 有弹窗、表单、全屏总览或文件选择器正在显示（常驻文件面板此时不随键盘与地址栏显隐，免得把它们一起带走）。
+    var hasAnyModalPresented: Bool {
+        showsOverview
+            || activeSheet != nil
+            || createItemRequest != nil
+            || renameRequest != nil
+            || pendingMoveConflict != nil
+            || pendingDeleteRequest != nil
+            || pendingRemoveWorkspace != nil
+            || pendingDeleteAppFolder != nil
+            || pendingExternalURL != nil
+            || pendingMissingLocalLink != nil
+            || pendingGlobalReplace != nil
+            || pendingErrorAlert != nil
+            || fileImporterRequest != nil
+    }
+
+    func reopenMostRecentlyClosedTab() {
+        guard let first = recentlyClosed.first else { return }
+        reopenClosedTab(first.id)
+    }
+
+    func presentSettings() {
+        dismissKeyboard()
+        activeSheet = .settings
+    }
+
+    /// ⌃Tab、⌃⇧Tab：循环切换相邻标签页。
+    func selectAdjacentTab(offset: Int) {
+        guard tabs.count > 1 else { return }
+        let next = ((currentIndex + offset) % tabs.count + tabs.count) % tabs.count
+        selectTab(tabs[next].id)
+    }
+
+    /// ⌘1–⌘9：与 Safari 一致，⌘9 总是最后一个标签页。
+    func selectTab(atPosition position: Int) {
+        guard !tabs.isEmpty else { return }
+        let index = position >= 9 ? tabs.count - 1 : position - 1
+        guard tabs.indices.contains(index) else { return }
+        selectTab(tabs[index].id)
+    }
+
+    /// 宽屏开合边栏（顶栏的边栏按钮）；窄屏展开或收起文件面板（菜单「显示文件」）。宽屏的 ⌃⌘S 由系统分栏自己处理。
+    func toggleSidebarFromCommand() {
+        if usesSidebarLayout {
+            persistSidebarVisibility(columnVisibility == .detailOnly ? .all : .detailOnly)
+        } else if isFileSheetExpanded {
+            collapsePersistentFileSheet()
+        } else {
+            dismissKeyboard()
+            fileTreeDetent = .medium
+        }
+    }
+
+    // MARK: 共享与导出
+
+    func fileURL(for path: String) -> URL? {
+        store.url(for: path)
+    }
+
+    /// 已打开文稿取编辑器里的最新文字，没打开的从磁盘读。
+    func currentText(of path: String) -> String {
+        sessions.existingSession(for: path)?.currentText ?? store.readTextFromDisk(at: path) ?? ""
+    }
+
+    func copyMarkdownSource(of path: String) {
+        UIPasteboard.general.setItems([
+            [UTType.utf8PlainText.identifier: currentText(of: path)],
+        ], options: [:])
+        showToast("已拷贝Markdown源码")
+    }
+
+    /// 拷贝为富文本：同时放 HTML 和纯文本，粘贴到「邮件」「备忘录」保留格式。
+    func copyRichText(of path: String) {
+        let markdown = currentText(of: path)
+        var item: [String: Any] = [UTType.utf8PlainText.identifier: markdown]
+        if let html = RichTextHTMLRenderer.renderDocument(markdown).data(using: .utf8) {
+            item[UTType.html.identifier] = html
+        }
+        UIPasteboard.general.setItems([item], options: [:])
+        showToast("已拷贝为富文本")
+    }
+
+    /// 共享前先把已打开文稿存一次盘，共享出去的是最新内容。
+    func prepareForSharing(_ path: String) async {
+        if let session = sessions.existingSession(for: path) {
+            _ = await session.flushSaveIfNeeded()
+        }
     }
 }

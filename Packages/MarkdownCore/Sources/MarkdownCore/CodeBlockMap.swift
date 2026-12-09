@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 整篇文档里「不做行内解析」的区间（开头的 YAML 头、围栏代码块），以及文本改动之后哪些地方要重新套样式。
+// 整篇文档里「不做行内解析」的区间（已闭合的 YAML 头、围栏代码块、缩进代码块、`$$` 块级公式），
+// 以及文本改动之后哪些地方要重新套样式。
 // 坐标一律是 UTF-16 偏移，与 NSString、NSRange、NSTextStorage 一致。
 
 import Foundation
@@ -44,59 +45,279 @@ public struct TextEdit: Equatable, Sendable {
     }
 }
 
-/// 整篇文档里「不做行内解析」的区间：开头的 YAML 头、围栏代码块与 `$$` 块级公式，按位置排好序。
-/// 每次文本变化后整篇重新扫描（线性时间）。规则：识别行首的 ```、~~~、$$ 及文首 YAML 头，不认缩进代码块。
+/// 整篇文档里「不做行内解析」的区间：已闭合的 YAML 头、围栏代码块、缩进代码块与 `$$` 块级公式，按位置排好序。
 public struct CodeBlockMap: Equatable, Sendable {
-    public private(set) var ranges: [NSRange] = []
+    public enum BlockKind: Equatable, Sendable {
+        case frontmatter
+        case fencedCode
+        case indentedCode
+        case mathBlock
+    }
+
+    public struct Entry: Equatable, Sendable {
+        public let range: NSRange
+        public let kind: BlockKind
+
+        public init(range: NSRange, kind: BlockKind) {
+            self.range = range
+            self.kind = kind
+        }
+    }
+
+    public private(set) var entries: [Entry] = []
+    public var ranges: [NSRange] { entries.map(\.range) }
 
     public init(text: String) {
         let content = text as NSString
+        let totalLength = content.length
+        guard totalLength > 0 else { return }
+
         var location = 0
         var lineNumber = 0
+
+        // 1. 仅识别已闭合的文首 YAML Frontmatter（第 0 行无缩进的 `---`，且后续存在无缩进的 `---` 或 `...`）
+        let firstLineRange = content.lineRange(for: NSRange(location: 0, length: 0))
+        let firstRaw = Self.stripTrailingNewlines(content.substring(with: firstLineRange))
+        if Self.isExactUnindentedMarker(firstRaw, marker: "---") {
+            var scanLoc = NSMaxRange(firstLineRange)
+            var foundCloseEnd: Int?
+            while scanLoc < totalLength {
+                let lr = content.lineRange(for: NSRange(location: scanLoc, length: 0))
+                let raw = Self.stripTrailingNewlines(content.substring(with: lr))
+                if Self.isExactUnindentedMarker(raw, marker: "---") || Self.isExactUnindentedMarker(raw, marker: "...") {
+                    foundCloseEnd = NSMaxRange(lr)
+                    break
+                }
+                scanLoc = NSMaxRange(lr)
+            }
+            if let closeEnd = foundCloseEnd {
+                entries.append(Entry(range: NSRange(location: 0, length: closeEnd), kind: .frontmatter))
+                location = closeEnd
+                lineNumber = 1 // 已离开第 0 行
+            }
+        }
+
+        // 2. 扫描围栏代码块、`$$` 公式块与 4 空格/Tab 缩进代码块
         var fenceStart: Int?
         var fenceMarker = ""
-        var inFrontMatter = false
+        var fenceKind: BlockKind = .fencedCode
 
-        while location < content.length {
+        var indentedStart: Int?
+        var indentedLastNonBlankEnd: Int?
+
+        var canInterruptWithIndented = true
+        var inListContext = false
+
+        func flushIndentedIfNeeded() {
+            if let start = indentedStart, let end = indentedLastNonBlankEnd, end > start {
+                entries.append(Entry(range: NSRange(location: start, length: end - start), kind: .indentedCode))
+            }
+            indentedStart = nil
+            indentedLastNonBlankEnd = nil
+        }
+
+        while location < totalLength {
             let lineRange = content.lineRange(for: NSRange(location: location, length: 0))
-            let line = content.substring(with: lineRange).trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawLine = Self.stripTrailingNewlines(content.substring(with: lineRange))
+            let indentCols = Self.leadingIndentColumns(rawLine)
+            let isBlank = Self.isBlankLine(rawLine)
+            let trimmedLeft = Self.dropLeadingSpacesAndTabs(rawLine)
 
-            if lineNumber == 0, line == "---" {
-                inFrontMatter = true
-                fenceStart = 0
-            } else if inFrontMatter {
-                if line == "---" || line == "..." {
-                    ranges.append(NSRange(location: 0, length: NSMaxRange(lineRange)))
-                    inFrontMatter = false
-                    fenceStart = nil
-                }
-            } else if let start = fenceStart {
+            if let start = fenceStart {
                 if fenceMarker == "$$" {
-                    if Self.isClosingDollarFence(line) {
-                        ranges.append(NSRange(location: start, length: NSMaxRange(lineRange) - start))
+                    let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+                    if Self.isClosingDollarFence(trimmed) {
+                        entries.append(Entry(range: NSRange(location: start, length: NSMaxRange(lineRange) - start), kind: .mathBlock))
                         fenceStart = nil
+                        canInterruptWithIndented = true
+                        inListContext = false
                     }
-                } else if line.hasPrefix(fenceMarker), line.allSatisfy({ $0 == fenceMarker.first }) {
-                    ranges.append(NSRange(location: start, length: NSMaxRange(lineRange) - start))
-                    fenceStart = nil
+                } else if indentCols.columns <= 3,
+                          let ch = fenceMarker.first,
+                          trimmedLeft.hasPrefix(fenceMarker)
+                {
+                    let run = trimmedLeft.prefix(while: { $0 == ch }).count
+                    let afterClose = trimmedLeft.dropFirst(run)
+                    if run >= fenceMarker.count && afterClose.allSatisfy({ $0 == " " || $0 == "\t" }) {
+                        entries.append(Entry(range: NSRange(location: start, length: NSMaxRange(lineRange) - start), kind: fenceKind))
+                        fenceStart = nil
+                        canInterruptWithIndented = true
+                        inListContext = false
+                    }
                 }
-            } else if line.hasPrefix("```") || line.hasPrefix("~~~") {
-                let marker = line.first!
-                fenceMarker = String(line.prefix(while: { $0 == marker }))
-                fenceStart = lineRange.location
-            } else if line.hasPrefix("$$") {
-                if Self.isSingleLineDollarBlock(line) {
-                    ranges.append(lineRange)
+                location = NSMaxRange(lineRange)
+                lineNumber += 1
+                continue
+            }
+
+            if isBlank {
+                if indentedStart != nil {
+                    // 缩进代码块内部允许夹空行，等待后续缩进行决定是否把末尾空行裁剪
+                    location = NSMaxRange(lineRange)
+                    lineNumber += 1
+                    continue
+                }
+                canInterruptWithIndented = true
+                location = NSMaxRange(lineRange)
+                lineNumber += 1
+                continue
+            }
+
+            // 如果正在收集缩进代码块，遇到 >= 4 列的行继续延伸；否则先结算缩进代码块
+            if indentedStart != nil {
+                if indentCols.columns >= 4 {
+                    indentedLastNonBlankEnd = NSMaxRange(lineRange)
+                    location = NSMaxRange(lineRange)
+                    lineNumber += 1
+                    continue
                 } else {
-                    fenceMarker = "$$"
-                    fenceStart = lineRange.location
+                    flushIndentedIfNeeded()
                 }
             }
+
+            // 围栏代码块（0–3 空格缩进；反引号围栏的 info string 不能包含反引号）
+            if indentCols.columns <= 3, (trimmedLeft.hasPrefix("```") || trimmedLeft.hasPrefix("~~~")) {
+                let marker = trimmedLeft.first!
+                let run = trimmedLeft.prefix(while: { $0 == marker }).count
+                let info = trimmedLeft.dropFirst(run)
+                if !(marker == "`" && info.contains("`")) {
+                    fenceMarker = String(repeating: marker, count: run)
+                    fenceKind = .fencedCode
+                    fenceStart = lineRange.location
+                    canInterruptWithIndented = false
+                    inListContext = false
+                    location = NSMaxRange(lineRange)
+                    lineNumber += 1
+                    continue
+                }
+            }
+
+            // 块级公式（0–3 空格缩进，`$$` 开头）
+            if indentCols.columns <= 3, trimmedLeft.hasPrefix("$$") {
+                let trimmed = trimmedLeft.trimmingCharacters(in: .whitespaces)
+                if Self.isSingleLineDollarBlock(trimmed) {
+                    entries.append(Entry(range: lineRange, kind: .mathBlock))
+                    canInterruptWithIndented = true
+                    inListContext = false
+                } else {
+                    fenceMarker = "$$"
+                    fenceKind = .mathBlock
+                    fenceStart = lineRange.location
+                    canInterruptWithIndented = false
+                    inListContext = false
+                }
+                location = NSMaxRange(lineRange)
+                lineNumber += 1
+                continue
+            }
+
+            // 缩进代码块（>= 4 列缩进，且不能打断普通段落，也不能误把嵌套列表项当成缩进代码块）
+            if indentCols.columns >= 4, canInterruptWithIndented {
+                if !(inListContext && Self.looksLikeListMarker(trimmedLeft)) {
+                    indentedStart = lineRange.location
+                    indentedLastNonBlankEnd = NSMaxRange(lineRange)
+                    inListContext = false
+                    location = NSMaxRange(lineRange)
+                    lineNumber += 1
+                    continue
+                }
+            }
+
+            // 更新段落 / 列表状态，决定下一行若出现 4 空格能否开缩进代码块
+            if indentCols.columns <= 3 && Self.isBlockBoundaryLine(trimmedLeft) {
+                canInterruptWithIndented = true
+                inListContext = Self.looksLikeListMarker(trimmedLeft)
+            } else if inListContext && Self.looksLikeListMarker(trimmedLeft) {
+                canInterruptWithIndented = true
+            } else {
+                canInterruptWithIndented = false
+                if indentCols.columns == 0 {
+                    inListContext = false
+                }
+            }
+
             location = NSMaxRange(lineRange)
             lineNumber += 1
         }
-        // 没有闭合的围栏（或 YAML 头）一直延伸到文末
-        if let start = fenceStart { ranges.append(NSRange(location: start, length: content.length - start)) }
+
+        flushIndentedIfNeeded()
+        // 未闭合的围栏（或 $$ 块）一直延伸到文末
+        if let start = fenceStart {
+            entries.append(Entry(range: NSRange(location: start, length: totalLength - start), kind: fenceKind))
+        }
+    }
+
+    // MARK: - 行解析辅助
+
+    private static func stripTrailingNewlines(_ line: String) -> String {
+        var scalars = Substring.UnicodeScalarView(line.unicodeScalars)
+        while let last = scalars.last, last == "\n" || last == "\r" {
+            scalars = scalars.dropLast()
+        }
+        return String(scalars)
+    }
+
+    private static func isExactUnindentedMarker(_ rawWithoutNewline: String, marker: String) -> Bool {
+        guard rawWithoutNewline.hasPrefix(marker) else { return false }
+        let rest = rawWithoutNewline.dropFirst(marker.count)
+        return rest.allSatisfy { $0 == " " || $0 == "\t" }
+    }
+
+    private static func isBlankLine(_ rawWithoutNewline: String) -> Bool {
+        rawWithoutNewline.unicodeScalars.allSatisfy { $0 == " " || $0 == "\t" }
+    }
+
+    private static func leadingIndentColumns(_ rawWithoutNewline: String) -> (columns: Int, scalarCount: Int) {
+        var cols = 0
+        var count = 0
+        for s in rawWithoutNewline.unicodeScalars {
+            if s == " " {
+                cols += 1
+                count += 1
+            } else if s == "\t" {
+                cols += 4 - (cols % 4)
+                count += 1
+            } else {
+                break
+            }
+        }
+        return (cols, count)
+    }
+
+    private static func dropLeadingSpacesAndTabs(_ rawWithoutNewline: String) -> Substring {
+        rawWithoutNewline.drop(while: { $0 == " " || $0 == "\t" })
+    }
+
+    private static func looksLikeListMarker(_ trimmedLeft: Substring) -> Bool {
+        if let f = trimmedLeft.first, f == "-" || f == "*" || f == "+" {
+            let next = trimmedLeft.dropFirst().first
+            return next == " " || next == "\t"
+        }
+        let digits = trimmedLeft.prefix(while: { $0.isASCII && $0.isNumber })
+        if !digits.isEmpty, digits.count <= 9 {
+            let after = trimmedLeft.dropFirst(digits.count)
+            if let d = after.first, d == "." || d == ")" {
+                let next = after.dropFirst().first
+                return next == " " || next == "\t"
+            }
+        }
+        return false
+    }
+
+    private static func isBlockBoundaryLine(_ trimmedLeft: Substring) -> Bool {
+        if looksLikeListMarker(trimmedLeft) { return true }
+        if trimmedLeft.hasPrefix("#") {
+            let level = trimmedLeft.prefix(while: { $0 == "#" }).count
+            let after = trimmedLeft.dropFirst(level)
+            if level <= 6 && (after.isEmpty || after.first == " " || after.first == "\t") { return true }
+        }
+        if trimmedLeft.hasPrefix(">") { return true }
+        // 分隔线
+        if let f = trimmedLeft.first, f == "*" || f == "-" || f == "_" {
+            let count = trimmedLeft.filter { $0 == f }.count
+            if count >= 3 && trimmedLeft.allSatisfy({ $0 == f || $0 == " " || $0 == "\t" }) { return true }
+        }
+        return false
     }
 
     /// 独立一行的 `$$ ... $$` 公式块（不含 `$$$$` 空块或被反斜杠转义的 `\$$`）。
@@ -127,48 +348,47 @@ public struct CodeBlockMap: Equatable, Sendable {
 
     /// 包含这个位置的代码块（或 YAML 头）的区间；不在任何代码块里返回 nil。区间按位置有序，二分查找。
     public func range(containing location: Int) -> NSRange? {
+        entry(containing: location)?.range
+    }
+
+    public func entry(containing location: Int) -> Entry? {
         var low = 0
-        var high = ranges.count - 1
+        var high = entries.count - 1
         while low <= high {
             let mid = (low + high) / 2
-            let range = ranges[mid]
-            if location < range.location {
+            let entry = entries[mid]
+            if location < entry.range.location {
                 high = mid - 1
-            } else if location >= NSMaxRange(range) {
+            } else if location >= NSMaxRange(entry.range) {
                 low = mid + 1
             } else {
-                return range
+                return entry
             }
         }
         return nil
     }
 
     /// 文本改动之后，哪一段文字「是不是代码」可能和改动之前不同，需要重新套样式；没有返回 nil。
-    ///
-    /// `previous` 是改动之前的区间表，`edit` 是这期间的改动（可以是几次改动合成的）。
-    /// 只是整体平移（在代码块前面打字）或者只在代码块里面打字，都不算变化。
-    /// 改动之前的文字状态不会变（扫描是从前往后的），所以返回的范围从改动处开始，不会伸到上面去：
-    /// 让上面的段落失效，TextKit 2 会重新估算视口外的高度，滚动位置就会乱跳。
     public func restyleRange(comparedTo previous: CodeBlockMap, edit: TextEdit) -> NSRange? {
-        let mapped = previous.ranges.map { range -> NSRange in
-            let start = edit.mapStart(range.location)
-            let end = max(start, edit.mapEnd(NSMaxRange(range)))
+        let mapped = previous.entries.map { entry -> NSRange in
+            let start = edit.mapStart(entry.range.location)
+            let end = max(start, edit.mapEnd(NSMaxRange(entry.range)))
             return NSRange(location: start, length: end - start)
         }
-        if mapped == ranges { return nil }
+        let currentRanges = ranges
+        if mapped == currentRanges { return nil }
 
-        // 去掉首尾相同的区间，剩下的就是变了的
         var head = 0
-        while head < mapped.count, head < ranges.count, mapped[head] == ranges[head] { head += 1 }
+        while head < mapped.count, head < currentRanges.count, mapped[head] == currentRanges[head] { head += 1 }
         var mappedTail = mapped.count - 1
-        var currentTail = ranges.count - 1
-        while mappedTail >= head, currentTail >= head, mapped[mappedTail] == ranges[currentTail] {
+        var currentTail = currentRanges.count - 1
+        while mappedTail >= head, currentTail >= head, mapped[mappedTail] == currentRanges[currentTail] {
             mappedTail -= 1
             currentTail -= 1
         }
         var changed: [NSRange] = []
         if head <= mappedTail { changed += mapped[head...mappedTail] }
-        if head <= currentTail { changed += ranges[head...currentTail] }
+        if head <= currentTail { changed += currentRanges[head...currentTail] }
         guard let lowest = changed.map(\.location).min(), let highest = changed.map(NSMaxRange).max() else { return nil }
 
         let lower = max(lowest, edit.range.location)

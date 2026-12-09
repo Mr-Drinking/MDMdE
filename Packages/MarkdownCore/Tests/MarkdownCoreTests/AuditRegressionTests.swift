@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+import Foundation
+import XCTest
+@testable import MarkdownCore
+
+final class AuditRegressionTests: XCTestCase {
+
+    func testUnclosedYAMLFrontmatterDoesNotSwallowDocument() {
+        let md = "---\n\n# 正常标题\n\n正文 **加粗**\n"
+        let map = CodeBlockMap(text: md)
+        XCTAssertTrue(map.ranges.isEmpty, "未闭合的 --- 不应被当成吞掉全文的 YAML 头")
+
+        let headings = OutlineScanner.headings(in: md)
+        XCTAssertEqual(headings.map(\.title), ["正常标题"])
+    }
+
+    func testIndentedCodeBlockAndNestedListDistinction() {
+        let md = """
+        段落一。
+
+            let x = 1
+            let y = 2
+
+        - 父列表
+            - 子列表
+        """
+        let map = CodeBlockMap(text: md)
+        XCTAssertEqual(map.entries.count, 1)
+        XCTAssertEqual(map.entries.first?.kind, .indentedCode)
+        let ns = md as NSString
+        XCTAssertTrue(map.isCode(at: ns.range(of: "let x = 1").location))
+        XCTAssertFalse(map.isCode(at: ns.range(of: "子列表").location))
+    }
+
+    func testFencedCodeIndentAndBacktickInfoGuard() {
+        let md = """
+            ```swift
+        not a fence
+
+        ```foo`bar
+        not a fence either
+        """
+        let map = CodeBlockMap(text: md)
+        // 四空格缩进的是缩进代码块第一行，不是围栏代码块；含反引号的 info string 不是围栏
+        XCTAssertFalse(map.entries.contains { $0.kind == .fencedCode })
+    }
+
+    func testSetextHeadingsInParagraphIndexOutlineAndHTML() {
+        let md = """
+        主标题
+        ===
+
+        副标题
+        ---
+
+        ---
+        """
+        let headings = OutlineScanner.headings(in: md)
+        XCTAssertEqual(headings.count, 2)
+        XCTAssertEqual(headings[0], Heading(level: 1, title: "主标题", line: 0))
+        XCTAssertEqual(headings[1], Heading(level: 2, title: "副标题", line: 3))
+
+        var index = ParagraphIndex(text: md)
+        let h1 = index.parsedParagraph(text: "主标题\n", at: 0)
+        if case .heading(let lvl, _, _) = h1.blockKind {
+            XCTAssertEqual(lvl, 1)
+        } else {
+            XCTFail("应识别 Setext 一级标题")
+        }
+        let u1 = index.parsedParagraph(text: "===\n", at: index.lineIndex.utf16Offset(forZeroBasedLine: 1))
+        XCTAssertEqual(u1.blockKind, .setextUnderline(level: 1))
+
+        let standaloneHR = index.parsedParagraph(text: "---", at: index.lineIndex.utf16Offset(forZeroBasedLine: 6))
+        XCTAssertEqual(standaloneHR.blockKind, .thematicBreak)
+
+        let html = RichTextHTMLRenderer.renderBodyFragment(md)
+        XCTAssertEqual(html, "<h1>主标题</h1>\n<h2>副标题</h2>\n<hr>")
+    }
+
+    func testInlineHTMLCodeInsKbdAndStrictTagBoundary() {
+        let parsed = InlineParser.parse("按 <kbd>⌘K</kbd> 插入 <code>foo</code> 和 <ins>新增</ins>，忽略 <strong!>非法</strong>")
+        XCTAssertTrue(parsed.spans.contains { $0.kind == .htmlKeyboard })
+        XCTAssertTrue(parsed.spans.contains { $0.kind == .htmlCode })
+        XCTAssertTrue(parsed.spans.contains { $0.kind == .htmlInsert })
+        XCTAssertFalse(parsed.spans.contains { $0.kind == .htmlStrong })
+
+        let html = RichTextHTMLRenderer.renderBodyFragment("按 <kbd>⌘K</kbd> 与 <code>a</code> 和 <ins>b</ins>")
+        XCTAssertEqual(html, "按 <kbd>⌘K</kbd> 与 <code>a</code> 和 <ins>b</ins>")
+    }
+
+    func testMultilineEmphasisAcrossSoftLineBreak() {
+        let md = "第一行 **跨行\n加粗** 结束"
+        var index = ParagraphIndex(text: md)
+        let line0Loc = 0
+        let line0Text = "第一行 **跨行\n"
+        let p0 = index.parsedParagraph(text: line0Text, at: line0Loc)
+        XCTAssertTrue(p0.spans.contains { $0.kind == .strong && $0.isMultilineFragment })
+
+        let line1Loc = (line0Text as NSString).length
+        let line1Text = "加粗** 结束"
+        let p1 = index.parsedParagraph(text: line1Text, at: line1Loc)
+        XCTAssertTrue(p1.spans.contains { $0.kind == .strong && $0.isMultilineFragment })
+
+        let html = RichTextHTMLRenderer.renderBodyFragment(md)
+        XCTAssertEqual(html, "<p>第一行 <strong>跨行<br>加粗</strong> 结束</p>")
+    }
+
+    func testListContentStartUTF16ForHangingIndent() {
+        let bullet = InlineParser.parse("  - 项目正文")
+        XCTAssertEqual(bullet.listContentStartUTF16, 4)
+
+        let ordered = InlineParser.parse("12. 编号条目")
+        XCTAssertEqual(ordered.listContentStartUTF16, 4)
+
+        let task = InlineParser.parse("- [x] 完成事项")
+        XCTAssertEqual(task.listContentStartUTF16, 6)
+    }
+
+    func testCycleHeadingUpToH4AndBackToParagraph() {
+        var text = "标题正文"
+        var sel = NSRange(location: 0, length: 0)
+        for expected in ["# 标题正文", "## 标题正文", "### 标题正文", "#### 标题正文", "标题正文"] {
+            let edit = FormatToggle.cycleHeading(in: text, selection: sel, maxLevel: 4)
+            text = (text as NSString).replacingCharacters(in: edit.replaceRange, with: edit.replacement)
+            sel = edit.newSelection
+            XCTAssertEqual(text, expected)
+        }
+    }
+
+    func testCRLFHandlingAcrossLineIndexListContinuationWordCounterAndFormatToggle() {
+        let crlf = "a\r\nb\r\nc"
+        let idx = LineIndex(text: crlf)
+        XCTAssertEqual(idx.lineCount, 3)
+        XCTAssertEqual(idx.utf16Offset(forZeroBasedLine: 1), 3)
+        XCTAssertEqual(idx.utf16Offset(forZeroBasedLine: 2), 6)
+
+        XCTAssertEqual(ListContinuation.action(forLine: "- 条目\r\n"), .insert("\n- "))
+        XCTAssertEqual(ListContinuation.action(forLine: "- \r\n"), .endList(prefixLength: 2))
+
+        let stats = WordCounter.count("一\r二\r\n三")
+        XCTAssertEqual(stats.lines, 3)
+
+        XCTAssertNil(FormatToggle.pasteURL("https://example.com", replacing: NSRange(location: 0, length: 4), in: "第一\r\n第二"))
+    }
+
+    func testWorkspaceLogicFixesAndMigration() {
+        // 锚点、查询串、外部协议与绝对/相对链接
+        XCTAssertNil(WorkspacePath.resolveLink("#section", from: "WS/a.md"))
+        XCTAssertNil(WorkspacePath.resolveLink("https://example.com/a.md", from: "WS/a.md"))
+        XCTAssertNil(WorkspacePath.resolveLink("tel:12345", from: "WS/a.md"))
+        XCTAssertEqual(WorkspacePath.resolveLink("sub/b.md?raw=1#top", from: "WS/dir/a.md"), "WS/dir/sub/b.md")
+        XCTAssertEqual(WorkspacePath.resolveLink("/root.md", from: "WS/dir/a.md"), "WS/root.md")
+        XCTAssertEqual(WorkspacePath.relative("WS"), "")
+
+        // 新建文件名扩展名白名单
+        XCTAssertEqual(DocumentFileNaming.normalizedNewFileName("版本1.2"), "版本1.2.md")
+        XCTAssertEqual(DocumentFileNaming.normalizedNewFileName("notes.txt"), "notes.txt")
+        XCTAssertEqual(DocumentFileNaming.normalizedNewFileName("guide.markdown"), "guide.markdown")
+
+        // 文件夹改名映射所有子会话
+        let mappings = WorkspacePathMigration.affectedSessionMappings(
+            sessionPaths: ["WS/docs/a.md", "WS/docs/sub/b.md", "WS/other.md"],
+            from: "WS/docs",
+            to: "WS/archive"
+        )
+        XCTAssertEqual(mappings.count, 2)
+        XCTAssertEqual(mappings[0].oldPath, "WS/docs/a.md")
+        XCTAssertEqual(mappings[0].newPath, "WS/archive/a.md")
+        XCTAssertEqual(mappings[1].oldPath, "WS/docs/sub/b.md")
+        XCTAssertEqual(mappings[1].newPath, "WS/archive/sub/b.md")
+
+        // TabHistory 容量与去重
+        var hist = TabHistory(entries: ["1", "2", "3", "4"], currentIndex: 3, fallback: "0", capacity: 2)
+        XCTAssertEqual(hist.entries, ["3", "4"])
+        hist.prependAndJumpToRoot("0")
+        XCTAssertEqual(hist.entries, ["0", "3"])
+        hist.prependAndJumpToRoot("0")
+        XCTAssertEqual(hist.entries, ["0", "3"])
+    }
+}

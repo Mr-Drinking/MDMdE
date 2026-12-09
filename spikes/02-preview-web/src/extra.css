@@ -106,8 +106,16 @@ mjx-assistive-mml {
 .markdown-body img, .markdown-body video { max-width: 100%; }
 .markdown-body audio { width: 100%; }
 @media (prefers-color-scheme: dark) {
-  html, body { background: #0d1117; }
-  /* 纯黑（OLED）：只覆盖背景相关的变量，其余沿用深色主题 */
+  html, body { background: #000; }
+  .markdown-body {
+    --bgColor-default: #000;
+    --bgColor-muted: #111113;
+    --bgColor-neutral-muted: #1c1c1e;
+    --borderColor-default: #2c2c2e;
+    --borderColor-muted: #222224;
+    background: #000;
+  }
+  /* 纯黑（OLED）：只覆盖背景相关的变量 */
   html[data-oled], html[data-oled] body { background: #000; }
   html[data-oled] .markdown-body {
     --bgColor-default: #000;

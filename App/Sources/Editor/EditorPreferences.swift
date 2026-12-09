@@ -8,11 +8,34 @@ import SwiftUI
 import UIKit
 
 enum AppTheme: String, CaseIterable, Identifiable, Codable, Sendable {
-    case system = "跟随系统"
-    case light = "浅色"
-    case dark = "深色"
+    case system
+    case light
+    case dark
 
     var id: Self { self }
+
+    var displayTitle: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+
+    init(fromStored raw: String) {
+        switch raw {
+        case "system", "跟随系统": self = .system
+        case "light", "浅色": self = .light
+        case "dark", "深色": self = .dark
+        default: self = .system
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self)) ?? "system"
+        self = AppTheme(fromStored: raw)
+    }
 
     var colorScheme: ColorScheme? {
         switch self {
@@ -81,15 +104,8 @@ struct EditorPreferences: Equatable, Sendable {
         }
     }
 
-    /// 预览页底层背景色：与 github-markdown-css / extra.css 的深色底色（#0d1117）和 OLED 纯黑严格一致，避免过滚露出色差。
+    /// 预览页底层背景色：与编辑器背景及 OLED 纯黑设置严格一致，消除横屏两侧色差。
     static func previewBackgroundColor(usesOLEDBlack: Bool) -> UIColor {
-        UIColor { traits in
-            if traits.userInterfaceStyle == .dark {
-                return usesOLEDBlack
-                    ? .black
-                    : UIColor(red: 13.0 / 255.0, green: 17.0 / 255.0, blue: 23.0 / 255.0, alpha: 1.0)
-            }
-            return UIColor.systemBackground.resolvedColor(with: traits)
-        }
+        editorBackgroundColor(usesOLEDBlack: usesOLEDBlack)
     }
 }

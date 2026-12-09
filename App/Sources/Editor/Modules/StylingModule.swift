@@ -17,6 +17,10 @@ final class StylingModule: EditorModule {
 
     private var preferences: EditorPreferences
     private var typography: TypographyCache
+    /// 列表悬挂缩进的段落样式，按缩进宽度（取到 0.5pt）缓存，长文里不必每段都新建。
+    private var hangingIndentStyles: [Int: NSParagraphStyle] = [:]
+    /// 列表前缀宽度，按前缀文字缓存（前缀种类有限）。
+    private var prefixWidthCache: [String: CGFloat] = [:]
     private var fragmentProvider: LayoutFragmentProvider?
     private var originalLayoutDelegate: NSTextLayoutManagerDelegate?
 
@@ -116,22 +120,32 @@ final class StylingModule: EditorModule {
         let layoutChanged = newPreferences.requiresLayoutRebuild(comparedTo: old)
         if layoutChanged {
             typography = TypographyCache(preferences: newPreferences)
+            hangingIndentStyles.removeAll()
+            prefixWidthCache.removeAll()
         }
-        applyBaseTextViewProperties()
-        if layoutChanged || old.usesOLEDBlack != newPreferences.usesOLEDBlack || old.theme != newPreferences.theme {
-            // 结构缓存（ParagraphIndex）完全复用，仅重新生成显示副本
+        applyBaseTextViewProperties(updatingFont: layoutChanged)
+        if layoutChanged {
+            // 字号、行高、行号变了，排版要整篇重来；结构缓存（ParagraphIndex）完全复用，只重新生成显示副本
             structure.restyleEntireDocument()
+        } else if old.usesOLEDBlack != newPreferences.usesOLEDBlack || old.theme != newPreferences.theme {
+            // 只换颜色时只重套视口附近：整篇重套会让 TextKit 2 重新估算视口外高度，长文滚动位置乱跳（审计第十节第 4 部分）
+            structure.restyleVisibleViewport()
         }
     }
 
     func contentSizeCategoryDidChange() {
         typography = TypographyCache(preferences: preferences)
-        applyBaseTextViewProperties()
+        hangingIndentStyles.removeAll()
+        prefixWidthCache.removeAll()
+        applyBaseTextViewProperties(updatingFont: true)
         structure.restyleEntireDocument()
     }
 
-    private func applyBaseTextViewProperties() {
-        textView.font = typography.baseFont
+    private func applyBaseTextViewProperties(updatingFont: Bool = true) {
+        // 字体只在字号或行号变化时设置：每次设 textView.font 都会让整篇重新排版
+        if updatingFont || textView.font != typography.baseFont {
+            textView.font = typography.baseFont
+        }
         textView.lineHeightMultiple = CGFloat(preferences.lineHeightMultiple)
         textView.overrideUserInterfaceStyle = preferences.theme.uiStyle
         switch preferences.theme {
@@ -196,6 +210,11 @@ final class StylingModule: EditorModule {
             paragraph.addAttribute(.foregroundColor, value: markupColor, range: full)
             return
 
+        case .setextUnderline:
+            // Setext 标题的 `===` / `---` 下划线：和其他标记一样变淡
+            paragraph.addAttribute(.foregroundColor, value: markupColor, range: full)
+            return
+
         case .heading(let level, let markerRange, let closingRange):
             headingLevel = level
             let idx = min(max(1, level), 6) - 1
@@ -221,6 +240,11 @@ final class StylingModule: EditorModule {
             }
 
         case .listItem(let markerRange, let checkboxRange, let isChecked):
+            // 悬挂缩进：折行后的文字对齐到正文第一个字下方（段落样式加在整段上）
+            if let contentStart = parsed.listContentStartUTF16, contentStart > 0, contentStart <= full.length {
+                let prefix = (paragraph.string as NSString).substring(to: contentStart)
+                paragraph.addAttribute(.paragraphStyle, value: hangingIndentStyle(forPrefix: prefix), range: full)
+            }
             paragraph.addAttribute(.foregroundColor, value: UIColor.tintColor, range: markerRange)
             if let checkboxRange {
                 paragraph.addAttribute(.foregroundColor, value: isChecked == true ? UIColor.systemGreen : UIColor.tintColor, range: checkboxRange)
@@ -280,6 +304,21 @@ final class StylingModule: EditorModule {
             case .htmlTag:
                 paragraph.addAttribute(.foregroundColor, value: markupColor, range: span.wholeRange)
 
+            case .htmlCode, .htmlKeyboard:
+                // <code>、<kbd>：内容用等宽字体和行内代码底色，标签本身变淡（规则 9）
+                paragraph.addAttributes([
+                    .font: typography.codeFont,
+                    .mdInlineCode: true,
+                ], range: span.contentRange)
+                paragraph.addAttribute(.foregroundColor, value: markupColor, range: span.openMarkerRange)
+                paragraph.addAttribute(.foregroundColor, value: markupColor, range: span.closeMarkerRange)
+
+            case .htmlInsert:
+                // <ins>：GitHub 显示为下划线
+                paragraph.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: span.contentRange)
+                paragraph.addAttribute(.foregroundColor, value: markupColor, range: span.openMarkerRange)
+                paragraph.addAttribute(.foregroundColor, value: markupColor, range: span.closeMarkerRange)
+
             case .link(_, let isImage):
                 // 链接属性不放进文本存储（ADR-002 / ADR-008）；编辑区点按/长按不误跳，编辑菜单里点「打开链接」
                 paragraph.addAttribute(.foregroundColor, value: isImage ? UIColor.systemIndigo : UIColor.link, range: span.contentRange)
@@ -298,7 +337,13 @@ final class StylingModule: EditorModule {
         }
 
         // 5. 应用字体特征（保留代码段与公式段等宽字体不被强调覆盖）
-        let codeRanges = parsed.spans.filter { $0.kind == .codeSpan || $0.kind == .mathSpan }.map(\.wholeRange)
+        let codeRanges = parsed.spans.compactMap { span -> NSRange? in
+            switch span.kind {
+            case .codeSpan, .mathSpan: return span.wholeRange
+            case .htmlCode, .htmlKeyboard: return span.contentRange
+            default: return nil
+            }
+        }.sorted { $0.location < $1.location }
 
         func applyFont(_ font: UIFont, to range: NSRange) {
             guard range.length > 0 else { return }
@@ -341,6 +386,29 @@ final class StylingModule: EditorModule {
                 }
             }
         }
+    }
+
+    /// 按列表前缀（缩进、标记、复选框和其后的空白）的实际宽度生成悬挂缩进样式，保留固定行高。
+    private func hangingIndentStyle(forPrefix prefix: String) -> NSParagraphStyle {
+        let width: CGFloat
+        if let cached = prefixWidthCache[prefix] {
+            width = cached
+        } else {
+            let measured = (prefix as NSString).size(withAttributes: [.font: typography.baseFont]).width
+            width = measured
+            if prefixWidthCache.count > 256 { prefixWidthCache.removeAll() }
+            prefixWidthCache[prefix] = measured
+        }
+        // 过深的嵌套不再继续缩进，免得窄屏上正文被挤成一条（不按视图宽度算：离屏载入时宽度是 0）
+        let clamped = min(width, 180)
+        let key = Int((clamped * 2).rounded())
+        if let style = hangingIndentStyles[key] { return style }
+        let style = NSMutableParagraphStyle()
+        style.setParagraphStyle(typography.bodyParagraphStyle)
+        style.firstLineHeadIndent = 0
+        style.headIndent = CGFloat(key) / 2
+        hangingIndentStyles[key] = style
+        return style
     }
 
     private func alertColor(for kind: GitHubAlertKind) -> UIColor {

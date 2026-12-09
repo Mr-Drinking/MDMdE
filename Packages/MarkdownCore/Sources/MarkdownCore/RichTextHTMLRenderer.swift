@@ -62,44 +62,77 @@ public enum RichTextHTMLRenderer {
         var out: [String] = []
         var i = 0
 
-        // 可选 YAML Frontmatter（渲染为竖向双列键-值表）
-        if lines.count >= 2 && lines[0].trimmingCharacters(in: .whitespaces) == "---" {
-            var end = 1
-            while end < lines.count {
-                let t = lines[end].trimmingCharacters(in: .whitespaces)
-                if t == "---" || t == "..." { break }
-                end += 1
-            }
-            if end < lines.count {
-                let yamlLines = Array(lines[1..<end])
-                out.append(renderFrontmatter(yamlLines))
-                i = end + 1
+        // 复用 CodeBlockMap 判定已闭合的 YAML Frontmatter（无缩进 `---` 且有闭合线）
+        let codeMap = CodeBlockMap(text: normalized)
+        if let firstEntry = codeMap.entries.first, firstEntry.kind == .frontmatter {
+            let ns = normalized as NSString
+            let fmBlock = ns.substring(with: firstEntry.range)
+            let fmLines = fmBlock.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            if fmLines.count >= 2 {
+                let inner = Array(fmLines.dropFirst().dropLast(fmLines.last?.isEmpty == true ? 2 : 1))
+                out.append(renderFrontmatter(inner))
+                i = fmLines.count - (fmLines.last?.isEmpty == true ? 1 : 0)
             }
         }
 
         while i < lines.count {
             let line = lines[i]
+            let indentCols = leadingIndentColumns(line)
+            let trimmedLeft = line.drop(while: { $0 == " " || $0 == "\t" })
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty {
                 i += 1
                 continue
             }
 
-            // 围栏代码块（含 ```math 块）
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                let fenceChar = trimmed.first!
-                let fenceLen = trimmed.prefix(while: { $0 == fenceChar }).count
-                var codeLines: [String] = []
-                i += 1
-                while i < lines.count {
-                    let candidate = lines[i].trimmingCharacters(in: .whitespaces)
-                    if candidate.prefix(while: { $0 == fenceChar }).count >= fenceLen,
-                       candidate.allSatisfy({ $0 == fenceChar })
-                    {
+            // 围栏代码块（0–3 空格缩进，反引号 info string 不能含反引号）
+            if indentCols <= 3, trimmedLeft.hasPrefix("```") || trimmedLeft.hasPrefix("~~~") {
+                let fenceChar = trimmedLeft.first!
+                let fenceLen = trimmedLeft.prefix(while: { $0 == fenceChar }).count
+                let info = trimmedLeft.dropFirst(fenceLen)
+                if !(fenceChar == "`" && info.contains("`")) {
+                    var codeLines: [String] = []
+                    i += 1
+                    while i < lines.count {
+                        let cIndent = leadingIndentColumns(lines[i])
+                        let cLeft = lines[i].drop(while: { $0 == " " || $0 == "\t" })
+                        let cRun = cLeft.prefix(while: { $0 == fenceChar }).count
+                        if cIndent <= 3, cRun >= fenceLen,
+                           cLeft.dropFirst(cRun).allSatisfy({ $0 == " " || $0 == "\t" })
+                        {
+                            i += 1
+                            break
+                        }
+                        codeLines.append(lines[i])
                         i += 1
+                    }
+                    let body = escapeHTML(codeLines.joined(separator: "\n"))
+                    out.append("<pre><code>\(body)</code></pre>")
+                    continue
+                }
+            }
+
+            // 缩进代码块（4 空格或 Tab，不打断前序段落）
+            if indentCols >= 4 {
+                var codeLines: [String] = []
+                while i < lines.count {
+                    let cur = lines[i]
+                    if cur.trimmingCharacters(in: .whitespaces).isEmpty {
+                        var peek = i + 1
+                        while peek < lines.count && lines[peek].trimmingCharacters(in: .whitespaces).isEmpty {
+                            peek += 1
+                        }
+                        if peek < lines.count && leadingIndentColumns(lines[peek]) >= 4 {
+                            while i < peek {
+                                codeLines.append("")
+                                i += 1
+                            }
+                            continue
+                        }
                         break
                     }
-                    codeLines.append(lines[i])
+                    guard leadingIndentColumns(cur) >= 4 else { break }
+                    codeLines.append(stripFourIndentColumns(cur))
                     i += 1
                 }
                 let body = escapeHTML(codeLines.joined(separator: "\n"))
@@ -107,8 +140,8 @@ public enum RichTextHTMLRenderer {
                 continue
             }
 
-            // 块级公式 `$$ ... $$`：保持干净源码块，不输出会炸裂的 KaTeX 双重 DOM
-            if trimmed == "$$" {
+            // 块级公式 `$$ ... $$`
+            if indentCols <= 3, trimmed == "$$" {
                 var mathLines: [String] = []
                 i += 1
                 while i < lines.count && lines[i].trimmingCharacters(in: .whitespaces) != "$$" {
@@ -211,23 +244,41 @@ public enum RichTextHTMLRenderer {
                 itemsHTML += "</\(tag)>"
                 out.append(itemsHTML)
 
-            case .paragraph, .codeBlock:
-                var paraLines: [String] = []
+            case .paragraph, .codeBlock, .setextUnderline:
+                var paraRawLines: [String] = []
+                var setextLevel: Int?
                 while i < lines.count {
                     let cur = lines[i]
+                    let curIndent = leadingIndentColumns(cur)
+                    let curLeft = cur.drop(while: { $0 == " " || $0 == "\t" })
                     let curTrim = cur.trimmingCharacters(in: .whitespaces)
-                    if curTrim.isEmpty || curTrim.hasPrefix("```") || curTrim.hasPrefix("~~~") || curTrim == "$$" {
+                    if curTrim.isEmpty || (curIndent <= 3 && (curLeft.hasPrefix("```") || curLeft.hasPrefix("~~~"))) || curTrim == "$$" {
+                        break
+                    }
+                    if !paraRawLines.isEmpty, let uLevel = InlineParser.setextUnderlineLevel(of: cur) {
+                        setextLevel = uLevel
+                        i += 1
                         break
                     }
                     let p = InlineParser.parse(cur)
                     if case .paragraph = p.blockKind {
-                        paraLines.append(renderInline(cur, parsed: p))
+                        paraRawLines.append(curTrim)
                         i += 1
                     } else {
                         break
                     }
                 }
-                out.append("<p>\(paraLines.joined(separator: "<br>"))</p>")
+                if !paraRawLines.isEmpty {
+                    let joined = paraRawLines.joined(separator: "\n")
+                    let rendered = renderInline(joined).replacingOccurrences(of: "\n", with: "<br>")
+                    if let level = setextLevel {
+                        out.append("<h\(level)>\(rendered)</h\(level)>")
+                    } else {
+                        out.append("<p>\(rendered)</p>")
+                    }
+                } else {
+                    i += 1
+                }
             }
         }
 
@@ -294,12 +345,17 @@ public enum RichTextHTMLRenderer {
                 html += "<em>\(renderSlice(ns: ns, range: span.contentRange, spans: innerSpans))</em>"
             case .strikethrough, .htmlStrikethrough:
                 html += "<del>\(renderSlice(ns: ns, range: span.contentRange, spans: innerSpans))</del>"
+            case .htmlCode:
+                html += "<code>\(renderSlice(ns: ns, range: span.contentRange, spans: innerSpans))</code>"
+            case .htmlInsert:
+                html += "<ins>\(renderSlice(ns: ns, range: span.contentRange, spans: innerSpans))</ins>"
+            case .htmlKeyboard:
+                html += "<kbd>\(renderSlice(ns: ns, range: span.contentRange, spans: innerSpans))</kbd>"
             case .htmlTag:
-                // 保留安全的常见行内排版标签（kbd/sub/sup/br），其余转义防注入
+                // 保留安全的常见行内排版标签（br/sub/sup），其余转义防注入
                 let rawTag = ns.substring(with: span.wholeRange)
                 let low = rawTag.lowercased()
                 if low == "<br>" || low == "<br/>" || low == "<br />"
-                    || low == "<kbd>" || low == "</kbd>"
                     || low == "<sub>" || low == "</sub>"
                     || low == "<sup>" || low == "</sup>"
                 {
@@ -347,5 +403,34 @@ public enum RichTextHTMLRenderer {
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
             .replacingOccurrences(of: "\"", with: "&quot;")
+    }
+
+    private static func leadingIndentColumns(_ line: String) -> Int {
+        var cols = 0
+        for s in line.unicodeScalars {
+            if s == " " { cols += 1 }
+            else if s == "\t" { cols += 4 - (cols % 4) }
+            else { break }
+        }
+        return cols
+    }
+
+    private static func stripFourIndentColumns(_ line: String) -> String {
+        var cols = 0
+        var idx = line.unicodeScalars.startIndex
+        let end = line.unicodeScalars.endIndex
+        while idx < end && cols < 4 {
+            let s = line.unicodeScalars[idx]
+            if s == " " {
+                cols += 1
+                idx = line.unicodeScalars.index(after: idx)
+            } else if s == "\t" {
+                cols += 4 - (cols % 4)
+                idx = line.unicodeScalars.index(after: idx)
+            } else {
+                break
+            }
+        }
+        return String(line.unicodeScalars[idx...])
     }
 }

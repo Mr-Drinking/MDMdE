@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 工作区路径规范化、地址栏路径直达解析、逐标签页浏览历史栈（纯逻辑，配单元测试，AGENTS.md 第 1 条）。
+// 工作区路径规范化、地址栏路径直达解析、逐标签页浏览历史栈、新建文件扩展名白名单与路径迁移规则
+// （纯逻辑，配单元测试，AGENTS.md 第 1 条）。
 
 import Foundation
 
@@ -21,10 +22,10 @@ public enum WorkspacePath {
         path.split(separator: "/").dropLast().joined(separator: "/")
     }
 
-    /// 相对工作区根目录的路径（不含第一段工作区名）。
+    /// 相对工作区根目录的路径（不含第一段工作区名；根工作区本身返回空字符串）。
     public static func relative(_ path: String) -> String {
         let parts = path.split(separator: "/")
-        guard parts.count > 1 else { return path }
+        guard parts.count > 1 else { return "" }
         return parts.dropFirst().joined(separator: "/")
     }
 
@@ -39,13 +40,39 @@ public enum WorkspacePath {
         return result
     }
 
-    /// 把文稿内的相对链接解析为完整逻辑路径；越出工作区边界时返回 nil。
+    /// 把文稿内的相对链接解析为完整逻辑路径；锚点、外部协议或越出工作区边界时返回 nil。
     public static func resolveLink(_ link: String, from documentPath: String) -> String? {
-        let cleaned = link.split(separator: "#", maxSplits: 1).first.map(String.init) ?? link
-        let decoded = cleaned.removingPercentEncoding ?? cleaned
+        let noFragment = link.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? link
+        let noQuery = noFragment.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? noFragment
+        let trimmed = noQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // 拒绝带 scheme 的外部链接（如 https://、mailto:、tel:、sms:、javascript:）
+        if let colonIdx = trimmed.firstIndex(of: ":") {
+            let prefix = trimmed[..<colonIdx]
+            if !prefix.isEmpty,
+               !prefix.contains("/"),
+               let first = prefix.unicodeScalars.first,
+               (first.value >= 0x41 && first.value <= 0x5A) || (first.value >= 0x61 && first.value <= 0x7A),
+               prefix.unicodeScalars.allSatisfy({
+                   ($0.value >= 0x41 && $0.value <= 0x5A)
+                       || ($0.value >= 0x61 && $0.value <= 0x7A)
+                       || ($0.value >= 0x30 && $0.value <= 0x39)
+                       || $0 == "+" || $0 == "." || $0 == "-"
+               })
+            {
+                return nil
+            }
+        }
+
+        let decoded = trimmed.removingPercentEncoding ?? trimmed
         guard !decoded.isEmpty else { return nil }
-        var parts = parent(of: documentPath).split(separator: "/").map(String.init)
-        guard let workspace = parts.first else { return nil }
+
+        let parentParts = parent(of: documentPath).split(separator: "/").map(String.init)
+        guard let workspace = parentParts.first else { return nil }
+
+        // 以 `/` 开头视为相对工作区根目录，否则相对当前文稿所在目录
+        var parts = decoded.hasPrefix("/") ? [workspace] : parentParts
         for component in decoded.split(separator: "/") {
             switch component {
             case ".":
@@ -58,6 +85,76 @@ public enum WorkspacePath {
             }
         }
         return parts.first == workspace ? parts.joined(separator: "/") : nil
+    }
+}
+
+/// 新建文稿默认扩展名判断（白名单制，避免「版本1.2」因含点号被误认为已有扩展名）。
+public enum DocumentFileNaming {
+    public static let knownTextExtensions: Set<String> = [
+        "md", "markdown", "mdown", "mkdn", "mkd",
+        "txt", "text", "yaml", "yml", "json", "toml",
+        "xml", "html", "htm", "css", "js", "ts", "swift",
+        "py", "sh", "zsh", "csv", "tsv", "tex", "org", "rst",
+    ]
+
+    public static func normalizedNewFileName(_ raw: String, knownExtensions: Set<String> = knownTextExtensions) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "未命名.md" }
+        let ext = (trimmed as NSString).pathExtension.lowercased()
+        if !ext.isEmpty && knownExtensions.contains(ext) {
+            return trimmed
+        }
+        return trimmed + ".md"
+    }
+}
+
+/// 改名、移动与路径迁移规则（供工作区改名/移动前映射并更新全部会话与引用，保证父目录改名不遗漏子文稿）。
+public enum WorkspacePathMigration {
+
+    /// 判断 `candidate` 是否等于 `prefix` 或位于 `prefix/` 之下。
+    public static func matches(_ candidate: String, prefix: String) -> Bool {
+        candidate == prefix || candidate.hasPrefix(prefix + "/")
+    }
+
+    /// 将 `candidate` 中的 `oldPrefix` 迁移为 `newPrefix`；不匹配时原样返回 nil。
+    public static func rewritten(_ candidate: String, from oldPrefix: String, to newPrefix: String) -> String? {
+        if candidate == oldPrefix {
+            return newPrefix
+        }
+        if candidate.hasPrefix(oldPrefix + "/") {
+            return newPrefix + candidate.dropFirst(oldPrefix.count)
+        }
+        return nil
+    }
+
+    /// 给定当前全部打开的会话路径集合，返回改名/移动前必须先保存并迁移的映射表 `[旧路径: 新路径]`。
+    public static func affectedSessionMappings(
+        sessionPaths: [String],
+        from oldPrefix: String,
+        to newPrefix: String
+    ) -> [(oldPath: String, newPath: String)] {
+        sessionPaths.sorted().compactMap { path in
+            guard let next = rewritten(path, from: oldPrefix, to: newPrefix) else { return nil }
+            return (path, next)
+        }
+    }
+
+    /// 批量替换列表里的路径（保持顺序并去重）。
+    public static func rewriteList(_ items: [String], from oldPrefix: String, to newPrefix: String) -> [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        for item in items {
+            let mapped = rewritten(item, from: oldPrefix, to: newPrefix) ?? item
+            if seen.insert(mapped).inserted {
+                result.append(mapped)
+            }
+        }
+        return result
+    }
+
+    /// 批量替换集合里的路径。
+    public static func rewriteSet(_ items: Set<String>, from oldPrefix: String, to newPrefix: String) -> Set<String> {
+        Set(items.map { rewritten($0, from: oldPrefix, to: newPrefix) ?? $0 })
     }
 }
 
@@ -122,7 +219,9 @@ public enum PathResolver {
         for lc in lowerCandidates {
             if let hit = sortedDocs.first(where: {
                 let k = $0.lowercased()
-                return k == lc || (!lc.hasSuffix(".md") && k == lc + ".md")
+                return k == lc
+                    || (!lc.hasSuffix(".md") && k == lc + ".md")
+                    || (!lc.hasSuffix(".markdown") && k == lc + ".markdown")
             }) {
                 return .document(hit)
             }
@@ -132,11 +231,13 @@ public enum PathResolver {
         }
 
         // 3. 跨工作区后缀路径匹配（如在起始页输入 `docs/scope.md`）
-        let suffixNeedle = "/" + cleaned.lowercased()
-        let suffixNeedleMd = cleaned.lowercased().hasSuffix(".md") ? suffixNeedle : suffixNeedle + ".md"
+        let lowCleaned = cleaned.lowercased()
+        let suffixNeedle = "/" + lowCleaned
+        let suffixNeedleMd = lowCleaned.hasSuffix(".md") ? suffixNeedle : suffixNeedle + ".md"
+        let suffixNeedleMarkdown = lowCleaned.hasSuffix(".markdown") ? suffixNeedle : suffixNeedle + ".markdown"
         if let hit = sortedDocs.first(where: {
             let low = $0.lowercased()
-            return low.hasSuffix(suffixNeedle) || low.hasSuffix(suffixNeedleMd)
+            return low.hasSuffix(suffixNeedle) || low.hasSuffix(suffixNeedleMd) || low.hasSuffix(suffixNeedleMarkdown)
         }) {
             return .document(hit)
         }
@@ -157,10 +258,20 @@ public enum PathResolver {
         folders: Set<String>
     ) -> String? {
         var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty,
+              !cleaned.hasPrefix("~/"),
+              !cleaned.hasSuffix("/"),
+              !cleaned.contains("//")
+        else { return nil }
+
         while cleaned.hasPrefix("/") || cleaned.hasPrefix("./") {
             cleaned = cleaned.hasPrefix("./") ? String(cleaned.dropFirst(2)) : String(cleaned.dropFirst())
         }
-        guard !cleaned.isEmpty, cleaned.contains("/") || cleaned.hasSuffix(".md") else { return nil }
+        guard !cleaned.isEmpty, !cleaned.hasPrefix("/") else { return nil }
+        let segments = cleaned.split(separator: "/", omittingEmptySubsequences: false)
+        guard !segments.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
+        guard cleaned.contains("/") || cleaned.hasSuffix(".md") || cleaned.hasSuffix(".markdown") else { return nil }
+
         guard resolve(
             cleaned,
             currentDocument: currentDocument,
@@ -217,13 +328,26 @@ public struct TabHistory<Page: Equatable & Sendable>: Equatable, Sendable {
     }
 
     public init(entries: [Page], currentIndex: Int, fallback: Page, capacity: Int = 40) {
-        self.capacity = max(2, capacity)
+        let cap = max(2, capacity)
+        self.capacity = cap
         if entries.isEmpty {
             self.entries = [fallback]
             self.currentIndex = 0
         } else {
-            self.entries = entries
-            self.currentIndex = min(max(0, currentIndex), entries.count - 1)
+            var trimmed = entries
+            var idx = min(max(0, currentIndex), trimmed.count - 1)
+            if trimmed.count > cap {
+                let overflow = trimmed.count - cap
+                if idx >= overflow {
+                    trimmed.removeFirst(overflow)
+                    idx -= overflow
+                } else {
+                    trimmed = Array(trimmed.prefix(cap))
+                    idx = min(idx, cap - 1)
+                }
+            }
+            self.entries = trimmed
+            self.currentIndex = idx
         }
     }
 
@@ -284,9 +408,21 @@ public struct TabHistory<Page: Equatable & Sendable>: Equatable, Sendable {
         return true
     }
 
+    /// 将当前历史里的页面按映射重写（用于文稿或文件夹改名/移动）。
+    public mutating func rewrite(_ transform: (Page) -> Page) {
+        entries = entries.map(transform)
+    }
+
     /// 当处于孤立页需要退回起始页时，在栈底插入起始页并回退。
     public mutating func prependAndJumpToRoot(_ root: Page) {
+        if entries.first == root {
+            currentIndex = 0
+            return
+        }
         entries.insert(root, at: 0)
+        if entries.count > capacity {
+            entries.removeLast(entries.count - capacity)
+        }
         currentIndex = 0
     }
 }

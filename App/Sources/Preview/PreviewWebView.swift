@@ -3,18 +3,18 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 真实 GFM 预览视图（ADR-003 / ADR-013）：
-//   · 复用实验 02 构建的 markdown-it + MathJax + Mermaid + highlight.js + DOMPurify 前端产物；
-//   · 通过自定义协议 mdmde-preview://app/ 供应预览资源，并通过 mdmde-preview://app/ws/<docBase>/
-//     直接读取磁盘工作区里的相对图片与音视频（支持 HTTP 206 Range 分段请求）；
-//   · 保留中文不做斜体（font-synthesis-style: none）、自动深色与 OLED 纯黑切换、滚动同步与网页进程终止恢复；
-//   · 提供「复制为富文本（HTML）」与「导出 HTML / PDF」能力（ADR-007）。
+//   · 双 Scheme 来源隔离：外壳静态资源走 mdmde-preview://app/，工作区图片/音视频走独立 mdmde-asset://ws/；
+//   · 严格路径边界与符号链接校验 + 媒体扩展名白名单 + sandbox CSP，杜绝越权读取与同源脚本注入；
+//   · 默认 CSP 屏蔽远程图片/媒体加载，按文稿提供确认后放行；
+//   · 导航全拦截（仅放行外壳 index.html）、WKContentWorld.defaultClient 桥接隔离、WKUIDelegate 禁预取；
+//   · 网页进程连续崩溃两次熔断停止重载、任务可取消、直接行号滚动通道避免长文主线程比对字符串。
 
 import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 @preconcurrency import WebKit
 
-// MARK: - 自定义协议处理器（支持工作区媒体 Range 206）
+// MARK: - 静态外壳协议处理器（mdmde-preview://app/）
 
 @MainActor
 final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
@@ -22,17 +22,16 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
     static let origin = "mdmde-preview://app/"
 
     let distRoot: URL
-    var documentDirectoryURL: URL?
-
+    private let resolvedDistRoot: URL
     private var active: [ObjectIdentifier: PreviewCancelFlag] = [:]
     private let ioQueue = DispatchQueue(label: "mdmde.preview.scheme.io", qos: .userInitiated)
-    nonisolated private static let chunkSize = 512 * 1024
 
     override init() {
         guard let dist = Bundle.main.url(forResource: "dist", withExtension: nil) else {
             fatalError("App 包缺少 dist 预览资源目录")
         }
         self.distRoot = dist
+        self.resolvedDistRoot = dist.resolvingSymlinksInPath().standardizedFileURL
         super.init()
     }
 
@@ -42,19 +41,246 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
         active[id] = flag
 
         guard let url = task.request.url, let file = resolve(url) else {
-            finishError(task, id: id, status: 404, url: task.request.url)
+            PreviewSchemeSupport.finishError(task, id: id, status: 404, url: task.request.url, fallbackOrigin: Self.origin, active: &active)
             return
         }
-        let rangeHeader = task.request.value(forHTTPHeaderField: "Range")
-        let mime = Self.mimeType(for: file.pathExtension)
 
+        // index.html 允许按当前文稿的「允许加载远程图片」开关动态放宽 img-src / media-src
+        if file.lastPathComponent == "index.html",
+           let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        {
+            let allowRemote = components.queryItems?.contains(where: { $0.name == "remote" && $0.value == "1" }) ?? false
+            serveIndexHTML(file: file, url: url, allowRemote: allowRemote, task: task, id: id)
+            return
+        }
+
+        PreviewSchemeSupport.serveLocalFile(
+            file,
+            for: task,
+            id: id,
+            url: url,
+            rangeHeader: task.request.value(forHTTPHeaderField: "Range"),
+            extraHeaders: [:],
+            active: &active,
+            ioQueue: ioQueue,
+            onComplete: { [weak self] in
+                self?.active.removeValue(forKey: id)
+            }
+        )
+    }
+
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
+        active.removeValue(forKey: ObjectIdentifier(task))?.set()
+    }
+
+    private func serveIndexHTML(file: URL, url: URL, allowRemote: Bool, task: WKURLSchemeTask, id: ObjectIdentifier) {
         let boxedTask = SendableSchemeTask(task: task)
         ioQueue.async { [weak self] in
+            guard var html = try? String(contentsOf: file, encoding: .utf8) else {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        PreviewSchemeSupport.finishError(boxedTask.task, id: id, status: 404, url: url, fallbackOrigin: Self.origin, active: &self.active)
+                    }
+                }
+                return
+            }
+            let csp: String
+            if allowRemote {
+                csp = "default-src 'none'; img-src 'self' mdmde-asset: https: data: blob:; media-src 'self' mdmde-asset: https: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'"
+                let defaultMeta = "img-src 'self' mdmde-asset: data: blob:; media-src 'self' mdmde-asset: blob:"
+                let relaxedMeta = "img-src 'self' mdmde-asset: https: data: blob:; media-src 'self' mdmde-asset: https: blob:"
+                html = html.replacingOccurrences(of: defaultMeta, with: relaxedMeta)
+            } else {
+                csp = "default-src 'none'; img-src 'self' mdmde-asset: data: blob:; media-src 'self' mdmde-asset: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'"
+            }
+            let data = Data(html.utf8)
+            let headers = [
+                "Content-Type": "text/html; charset=utf-8",
+                "Content-Length": String(data.count),
+                "Cache-Control": "no-cache",
+                "Content-Security-Policy": csp,
+            ]
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.active.removeValue(forKey: id) != nil else { return }
+                    boxedTask.task.didReceive(response)
+                    boxedTask.task.didReceive(data)
+                    boxedTask.task.didFinish()
+                }
+            }
+        }
+    }
+
+    private func resolve(_ url: URL) -> URL? {
+        guard url.scheme == Self.scheme, url.host() == "app" else { return nil }
+        let rawPath = url.path(percentEncoded: false)
+        let parts = rawPath.split(separator: "/").map(String.init)
+        guard !parts.isEmpty, !parts.contains(".."), !parts.contains(".") else { return nil }
+        let candidate = distRoot.appending(path: parts.joined(separator: "/")).resolvingSymlinksInPath().standardizedFileURL
+        guard PreviewSchemeSupport.isPath(candidate, insideRoot: resolvedDistRoot) else { return nil }
+        return candidate
+    }
+}
+
+// MARK: - 独立工作区媒体协议处理器（mdmde-asset://ws/，带根目录与白名单校验）
+
+@MainActor
+final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
+    static let scheme = "mdmde-asset"
+    static let origin = "mdmde-asset://ws/"
+
+    private static let allowedExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "webp", "heic", "avif", "bmp", "ico", "svg",
+        "mp4", "m4v", "mov", "webm", "mp3", "m4a", "wav", "ogg", "aac", "flac",
+    ]
+
+    var workspaceRootURL: URL?
+    var fallbackDocumentDirectoryURL: URL?
+
+    private var active: [ObjectIdentifier: PreviewCancelFlag] = [:]
+    private let ioQueue = DispatchQueue(label: "mdmde.preview.asset.io", qos: .userInitiated)
+
+    func baseURL(for documentDirectoryURL: URL?) -> String {
+        guard let root = workspaceRootURL ?? fallbackDocumentDirectoryURL else {
+            return Self.origin
+        }
+        guard let docDir = documentDirectoryURL else { return Self.origin }
+        let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL
+        let resolvedDoc = docDir.resolvingSymlinksInPath().standardizedFileURL
+        guard PreviewSchemeSupport.isPath(resolvedDoc, insideRoot: resolvedRoot) else {
+            return Self.origin
+        }
+        let rootPath = resolvedRoot.path.hasSuffix("/") ? resolvedRoot.path : resolvedRoot.path + "/"
+        if resolvedDoc.path == resolvedRoot.path || resolvedDoc.path + "/" == rootPath {
+            return Self.origin
+        }
+        let rel = String(resolvedDoc.path.dropFirst(rootPath.count))
+        let encoded = rel
+            .split(separator: "/")
+            .compactMap { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) }
+            .joined(separator: "/")
+        return encoded.isEmpty ? Self.origin : "\(Self.origin)\(encoded)/"
+    }
+
+    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
+        let id = ObjectIdentifier(task)
+        let flag = PreviewCancelFlag()
+        active[id] = flag
+
+        guard let url = task.request.url, let file = resolveAsset(url) else {
+            PreviewSchemeSupport.finishError(task, id: id, status: 404, url: task.request.url, fallbackOrigin: Self.origin, active: &active)
+            return
+        }
+        PreviewSchemeSupport.serveLocalFile(
+            file,
+            for: task,
+            id: id,
+            url: url,
+            rangeHeader: task.request.value(forHTTPHeaderField: "Range"),
+            extraHeaders: [
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+                "X-Content-Type-Options": "nosniff",
+            ],
+            active: &active,
+            ioQueue: ioQueue,
+            onComplete: { [weak self] in
+                self?.active.removeValue(forKey: id)
+            }
+        )
+    }
+
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
+        active.removeValue(forKey: ObjectIdentifier(task))?.set()
+    }
+
+    private func resolveAsset(_ url: URL) -> URL? {
+        guard url.scheme == Self.scheme, url.host() == "ws" else { return nil }
+        guard let root = workspaceRootURL ?? fallbackDocumentDirectoryURL else { return nil }
+        let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL
+
+        let rawPath = url.path(percentEncoded: false)
+        let parts = rawPath.split(separator: "/").map(String.init)
+        guard !parts.isEmpty else { return nil }
+
+        // 拼接后解析符号链接并标准化，严格校验必须在工作区根目录之内
+        let rel = parts.joined(separator: "/")
+        let candidate = resolvedRoot.appending(path: rel).resolvingSymlinksInPath().standardizedFileURL
+        guard PreviewSchemeSupport.isPath(candidate, insideRoot: resolvedRoot) else { return nil }
+
+        // 仅放行图片与音视频扩展名（拒绝 .html/.js/.plist/.md 等）
+        let ext = candidate.pathExtension.lowercased()
+        guard Self.allowedExtensions.contains(ext) else { return nil }
+
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir), !isDir.boolValue else {
+            return nil
+        }
+        return candidate
+    }
+}
+
+// MARK: - 共享流式响应工具（支持 Range 206）
+
+private enum PreviewSchemeSupport {
+    nonisolated private static let chunkSize = 512 * 1024
+
+    static func isPath(_ candidate: URL, insideRoot root: URL) -> Bool {
+        let c = candidate.path
+        let r = root.path
+        if c == r { return true }
+        let prefix = r.hasSuffix("/") ? r : r + "/"
+        return c.hasPrefix(prefix)
+    }
+
+    @MainActor
+    static func finishError(
+        _ task: WKURLSchemeTask,
+        id: ObjectIdentifier,
+        status: Int,
+        url: URL?,
+        fallbackOrigin: String,
+        headers: [String: String] = [:],
+        active: inout [ObjectIdentifier: PreviewCancelFlag]
+    ) {
+        guard active.removeValue(forKey: id) != nil else { return }
+        let target = url ?? URL(string: fallbackOrigin)!
+        var fields = headers
+        fields["Content-Length"] = "0"
+        task.didReceive(HTTPURLResponse(url: target, statusCode: status, httpVersion: "HTTP/1.1", headerFields: fields)!)
+        task.didFinish()
+    }
+
+    @MainActor
+    static func serveLocalFile(
+        _ file: URL,
+        for task: WKURLSchemeTask,
+        id: ObjectIdentifier,
+        url: URL,
+        rangeHeader: String?,
+        extraHeaders: [String: String],
+        active: inout [ObjectIdentifier: PreviewCancelFlag],
+        ioQueue: DispatchQueue,
+        onComplete: @MainActor @escaping () -> Void
+    ) {
+        guard let flag = active[id] else { return }
+        let mime = mimeType(for: file.pathExtension)
+        let boxedTask = SendableSchemeTask(task: task)
+        let completionBox = SendableMainClosure(onComplete)
+
+        ioQueue.async {
             let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value
             guard let size else {
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        self?.finishError(boxedTask.task, id: id, status: 404, url: url)
+                        guard !flag.isSet else {
+                            completionBox.call()
+                            return
+                        }
+                        completionBox.call()
+                        boxedTask.task.didReceive(HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "0"])!)
+                        boxedTask.task.didFinish()
                     }
                 }
                 return
@@ -64,19 +290,26 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
             var status = 200
             var startOffset: Int64 = 0
             var length = size
-            var headers = [
-                "Content-Type": mime,
-                "Accept-Ranges": "bytes",
-                "Cache-Control": "no-cache",
-            ]
+            var headers = extraHeaders
+            headers["Content-Type"] = mime
+            headers["Accept-Ranges"] = "bytes"
+            headers["Cache-Control"] = "no-cache"
+
             switch parsedRange {
             case .none:
                 break
             case .unsatisfiable:
                 headers["Content-Range"] = "bytes */\(size)"
+                headers["Content-Length"] = "0"
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        self?.finishError(boxedTask.task, id: id, status: 416, url: url, headers: headers)
+                        guard !flag.isSet else {
+                            completionBox.call()
+                            return
+                        }
+                        completionBox.call()
+                        boxedTask.task.didReceive(HTTPURLResponse(url: url, statusCode: 416, httpVersion: "HTTP/1.1", headerFields: headers)!)
+                        boxedTask.task.didFinish()
                     }
                 }
                 return
@@ -91,7 +324,7 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
 
             var alive = DispatchQueue.main.sync {
                 MainActor.assumeIsolated { () -> Bool in
-                    guard self?.active[id] != nil else { return false }
+                    guard !flag.isSet else { return false }
                     boxedTask.task.didReceive(response)
                     return true
                 }
@@ -102,12 +335,12 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
                 try? handle.seek(toOffset: UInt64(startOffset))
                 var remaining = length
                 while remaining > 0, alive, !flag.isSet {
-                    let count = Int(min(remaining, Int64(Self.chunkSize)))
+                    let count = Int(min(remaining, Int64(chunkSize)))
                     guard let chunk = try? handle.read(upToCount: count), !chunk.isEmpty else { break }
                     remaining -= Int64(chunk.count)
                     alive = DispatchQueue.main.sync {
                         MainActor.assumeIsolated { () -> Bool in
-                            guard self?.active[id] != nil else { return false }
+                            guard !flag.isSet else { return false }
                             boxedTask.task.didReceive(chunk)
                             return true
                         }
@@ -117,44 +350,15 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
 
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self else { return }
-                    if self.active.removeValue(forKey: id) != nil {
-                        boxedTask.task.didFinish()
-                    }
+                    completionBox.call()
+                    guard !flag.isSet else { return }
+                    boxedTask.task.didFinish()
                 }
             }
         }
     }
 
-    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
-        active.removeValue(forKey: ObjectIdentifier(task))?.set()
-    }
-
-    private func finishError(_ task: WKURLSchemeTask, id: ObjectIdentifier, status: Int, url: URL?, headers: [String: String] = [:]) {
-        guard active.removeValue(forKey: id) != nil else { return }
-        let target = url ?? URL(string: Self.origin)!
-        var fields = headers
-        fields["Content-Length"] = "0"
-        task.didReceive(HTTPURLResponse(url: target, statusCode: status, httpVersion: "HTTP/1.1", headerFields: fields)!)
-        task.didFinish()
-    }
-
-    private func resolve(_ url: URL) -> URL? {
-        guard url.scheme == Self.scheme, url.host() == "app" else { return nil }
-        let rawPath = url.path(percentEncoded: false)
-        let parts = rawPath.split(separator: "/").map(String.init)
-        guard !parts.isEmpty else { return nil }
-
-        // `/doc/...` 映射到当前文稿所在目录（允许 `..` 访问同工作区上级目录的资源）
-        if parts[0] == "doc", let baseDir = documentDirectoryURL {
-            let rel = parts.dropFirst().joined(separator: "/")
-            return baseDir.appending(path: rel).standardizedFileURL
-        }
-        guard !parts.contains(".."), !parts.contains(".") else { return nil }
-        return distRoot.appending(path: parts.joined(separator: "/"))
-    }
-
-    private static let knownTypes: [String: String] = [
+    nonisolated private static let knownTypes: [String: String] = [
         "html": "text/html; charset=utf-8",
         "js": "text/javascript; charset=utf-8",
         "css": "text/css; charset=utf-8",
@@ -168,14 +372,26 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
         "mp4": "video/mp4",
         "m4v": "video/x-m4v",
         "mov": "video/quicktime",
+        "webm": "video/webm",
         "mp3": "audio/mpeg",
         "m4a": "audio/mp4",
+        "wav": "audio/wav",
+        "ogg": "audio/ogg",
+        "aac": "audio/aac",
+        "flac": "audio/flac",
     ]
 
-    private static func mimeType(for ext: String) -> String {
+    nonisolated static func mimeType(for ext: String) -> String {
         let low = ext.lowercased()
         if let known = knownTypes[low] { return known }
         return UTType(filenameExtension: low)?.preferredMIMEType ?? "application/octet-stream"
+    }
+}
+
+private struct SendableMainClosure: @unchecked Sendable {
+    let call: @MainActor () -> Void
+    init(_ call: @MainActor @escaping () -> Void) {
+        self.call = call
     }
 }
 
@@ -223,14 +439,16 @@ private nonisolated enum PreviewByteRange: Sendable {
     }
 }
 
-// MARK: - SwiftUI 预览视图（接管渲染、滚动同步、进程终止恢复与链接跳转）
+// MARK: - SwiftUI 预览视图（隔离世界桥接、导航安全拦截、直接行号同步与崩溃熔断）
 
 struct GFMPreviewWebView: UIViewRepresentable {
+    let documentPath: String
     let markdown: String
     let revision: Int
+    let workspaceRootURL: URL?
     let documentDirectoryURL: URL?
     let initialLine: Double
-    let syncTargetLine: Double?
+    let allowRemoteMedia: Bool
     let bodyFontSize: CGFloat
     let topContentInset: CGFloat
     let bottomContentInset: CGFloat
@@ -241,6 +459,10 @@ struct GFMPreviewWebView: UIViewRepresentable {
     let onOpenLink: (String) -> Void
     let onScrollToLine: ((Double) -> Void)?
     var onScrollChromeUpdate: ((_ deltaY: CGFloat, _ isAtTop: Bool) -> Void)?
+    var onRemoteMediaDetected: ((Int) -> Void)?
+    var onCrashLimitReached: ((Bool) -> Void)?
+    var onRegisterScrollToLineHandler: ((@escaping (Double) -> Void) -> Void)?
+    var onRegisterReloadHandler: ((@escaping () -> Void) -> Void)?
     var onRegisterSnapshotProvider: ((@escaping () -> UIImage?) -> Void)?
 
     func makeCoordinator() -> Coordinator {
@@ -248,19 +470,38 @@ struct GFMPreviewWebView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
-        let handler = PreviewSchemeHandler()
-        handler.documentDirectoryURL = documentDirectoryURL
-        context.coordinator.schemeHandler = handler
+        let previewHandler = PreviewSchemeHandler()
+        let assetHandler = WorkspaceAssetSchemeHandler()
+        assetHandler.workspaceRootURL = workspaceRootURL
+        assetHandler.fallbackDocumentDirectoryURL = documentDirectoryURL
+        context.coordinator.schemeHandler = previewHandler
+        context.coordinator.assetHandler = assetHandler
 
         let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(handler, forURLScheme: PreviewSchemeHandler.scheme)
+        config.setURLSchemeHandler(previewHandler, forURLScheme: PreviewSchemeHandler.scheme)
+        config.setURLSchemeHandler(assetHandler, forURLScheme: WorkspaceAssetSchemeHandler.scheme)
         config.allowsInlineMediaPlayback = true
-        config.mediaTypesRequiringUserActionForPlayback = []
+        config.mediaTypesRequiringUserActionForPlayback = .all
         config.ignoresViewportScaleLimits = false
-        config.userContentController.add(WeakPreviewMessageHandler(target: context.coordinator), name: "preview")
+
+        // 桥接放在独立的 .defaultClient 内容世界，与页面 .page 全局隔离
+        let bridgeScript = WKUserScript(
+            source: Self.clientBridgeScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true,
+            in: .defaultClient
+        )
+        config.userContentController.addUserScript(bridgeScript)
+        config.userContentController.add(
+            WeakPreviewMessageHandler(target: context.coordinator),
+            contentWorld: .defaultClient,
+            name: "preview"
+        )
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
+        webView.isFindInteractionEnabled = true
         webView.isOpaque = false
         let bg = EditorPreferences.previewBackgroundColor(usesOLEDBlack: usesOLEDBlack)
         webView.backgroundColor = bg
@@ -273,28 +514,42 @@ struct GFMPreviewWebView: UIViewRepresentable {
             bottom: max(0, scrollIndicatorBottomInset),
             right: 0
         )
-        // 禁止整页双指/双击缩放，避免与边缘侧滑返回、Mermaid 局部横滚及行号同步冲突
         webView.scrollView.bouncesZoom = false
         webView.scrollView.minimumZoomScale = 1.0
         webView.scrollView.maximumZoomScale = 1.0
         webView.scrollView.pinchGestureRecognizer?.isEnabled = false
         webView.overrideUserInterfaceStyle = theme.uiStyle
-        context.coordinator.webView = webView
+
         let coord = context.coordinator
+        coord.webView = webView
         onRegisterSnapshotProvider? { [weak coord] in
             coord?.captureWebViewSnapshot()
         }
-        context.coordinator.loadPreviewShell()
+        onRegisterScrollToLineHandler? { [weak coord] line in
+            coord?.scrollToLine(line)
+        }
+        onRegisterReloadHandler? { [weak coord] in
+            coord?.manualReloadAfterCrash()
+        }
+        coord.loadPreviewShell(allowRemoteMedia: allowRemoteMedia)
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         let coord = context.coordinator
         coord.parent = self
-        coord.schemeHandler?.documentDirectoryURL = documentDirectoryURL
+        coord.assetHandler?.workspaceRootURL = workspaceRootURL
+        coord.assetHandler?.fallbackDocumentDirectoryURL = documentDirectoryURL
         webView.overrideUserInterfaceStyle = theme.uiStyle
+
         onRegisterSnapshotProvider? { [weak coord] in
             coord?.captureWebViewSnapshot()
+        }
+        onRegisterScrollToLineHandler? { [weak coord] line in
+            coord?.scrollToLine(line)
+        }
+        onRegisterReloadHandler? { [weak coord] in
+            coord?.manualReloadAfterCrash()
         }
 
         let bg = EditorPreferences.previewBackgroundColor(usesOLEDBlack: usesOLEDBlack)
@@ -307,52 +562,168 @@ struct GFMPreviewWebView: UIViewRepresentable {
         {
             webView.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: indTop, left: 0, bottom: indBottom, right: 0)
         }
+
+        if coord.loadedRemoteMedia != allowRemoteMedia {
+            coord.loadPreviewShell(allowRemoteMedia: allowRemoteMedia)
+            return
+        }
+
+        coord.updateBaseIfNeeded()
         coord.updateIfNeeded(
+            documentPath: documentPath,
             markdown: markdown,
             revision: revision,
             bodyFontSize: bodyFontSize,
             topInset: topContentInset,
             bottomInset: bottomContentInset,
-            usesOLEDBlack: usesOLEDBlack,
-            syncLine: syncTargetLine
+            usesOLEDBlack: usesOLEDBlack
         )
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.cancelPendingRender()
         webView.navigationDelegate = nil
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "preview")
+        webView.uiDelegate = nil
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "preview", contentWorld: .defaultClient)
     }
 
+    /// 注入到 `WKContentWorld.defaultClient` 独立世界的桥接脚本：
+    /// 滚动检测、链接/热区/SVG 点击拦截均在独立世界内完成；不向页面暴露原生处理器。
+    private static let clientBridgeScript = """
+    (() => {
+      const handler = () => window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.preview;
+      const post = (msg) => { const h = handler(); if (h) h.postMessage(msg); };
+      const anchorOffset = () => Number(document.documentElement.dataset.scrollAnchorOffset || 0) || 0;
+      const topOf = (el) => el.getBoundingClientRect().top + window.scrollY;
+      function topLine() {
+        const els = document.querySelectorAll('[data-line]');
+        if (!els.length) return 0;
+        const y = window.scrollY + anchorOffset();
+        let prev = null, prevLine = 0, next = null, nextLine = 0;
+        for (const el of els) {
+          const line = Number(el.getAttribute('data-line'));
+          if (Number.isNaN(line)) continue;
+          if (topOf(el) <= y + 0.5) { prev = el; prevLine = line; }
+          else { next = el; nextLine = line; break; }
+        }
+        if (!prev) return 0;
+        if (!next || nextLine === prevLine) return prevLine;
+        const a = topOf(prev), b = topOf(next);
+        return prevLine + (b > a ? (y - a) / (b - a) : 0) * (nextLine - prevLine);
+      }
+
+      document.addEventListener('mdmde-preview-status', (ev) => {
+        const d = ev && ev.detail;
+        if (!d || (d.type !== 'ready' && d.type !== 'rendered')) return;
+        post(d);
+      });
+
+      let scrollRaf = 0;
+      let lastY = 0;
+      window.addEventListener('scroll', () => {
+        const until = Number(document.documentElement.dataset.ignoreScrollUntil || 0) || 0;
+        if (Date.now() < until) { lastY = window.scrollY; return; }
+        if (scrollRaf) return;
+        scrollRaf = requestAnimationFrame(() => {
+          scrollRaf = 0;
+          const y = window.scrollY;
+          const deltaY = y - lastY;
+          lastY = y;
+          post({ type: 'scroll', line: topLine(), y, deltaY, isAtTop: y <= 4 });
+        });
+      }, { passive: true });
+
+      document.addEventListener('click', (event) => {
+        const target = event.target && event.target.closest ? event.target.closest('a, area') : null;
+        if (!target) return;
+        const href = target.getAttribute('href')
+          || (target.getAttributeNS && target.getAttributeNS('http://www.w3.org/1999/xlink', 'href'))
+          || target.getAttribute('xlink:href');
+        if (!href) return;
+        event.preventDefault();
+        if (href.startsWith('#')) {
+          let el = null;
+          try { el = document.getElementById(decodeURIComponent(href.slice(1))); } catch (e) {}
+          if (el) {
+            window.scrollTo({ top: Math.max(0, topOf(el) - anchorOffset()), behavior: 'smooth' });
+          }
+          return;
+        }
+        post({ type: 'link', href });
+      }, true);
+    })();
+    """
+
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         var parent: GFMPreviewWebView
         weak var webView: WKWebView?
         var schemeHandler: PreviewSchemeHandler?
+        var assetHandler: WorkspaceAssetSchemeHandler?
 
         private var isPageReady = false
+        private(set) var loadedRemoteMedia = false
+        private var lastBaseURL: String = ""
+        private var lastRenderedDocumentPath: String = ""
         private var lastRenderedRevision: Int = -1
-        private var lastRenderedMarkdown: String = ""
         private var lastOLED: Bool?
         private var lastFontSize: CGFloat?
         private var lastTopInset: CGFloat?
         private var lastBottomInset: CGFloat?
         private var lastReportedTopLine: Double = 0
         private var lastSyncedLine: Double?
+        private var renderTask: Task<Void, Never>?
+        private var consecutiveCrashCount = 0
 
         init(_ parent: GFMPreviewWebView) {
             self.parent = parent
             self.lastReportedTopLine = parent.initialLine
+            self.loadedRemoteMedia = parent.allowRemoteMedia
         }
 
-        func loadPreviewShell() {
+        func cancelPendingRender() {
+            renderTask?.cancel()
+            renderTask = nil
+        }
+
+        func loadPreviewShell(allowRemoteMedia: Bool) {
+            cancelPendingRender()
             isPageReady = false
+            loadedRemoteMedia = allowRemoteMedia
+            lastBaseURL = ""
+            lastRenderedDocumentPath = ""
             lastRenderedRevision = -1
             lastOLED = nil
             lastFontSize = nil
             lastTopInset = nil
             lastBottomInset = nil
-            let url = URL(string: "\(PreviewSchemeHandler.origin)index.html")!
+            let suffix = allowRemoteMedia ? "?remote=1" : ""
+            let url = URL(string: "\(PreviewSchemeHandler.origin)index.html\(suffix)")!
             webView?.load(URLRequest(url: url))
+        }
+
+        func manualReloadAfterCrash() {
+            consecutiveCrashCount = 0
+            parent.onCrashLimitReached?(false)
+            loadPreviewShell(allowRemoteMedia: parent.allowRemoteMedia)
+        }
+
+        func updateBaseIfNeeded() {
+            guard isPageReady, let assetHandler else { return }
+            let nextBase = assetHandler.baseURL(for: parent.documentDirectoryURL)
+            guard nextBase != lastBaseURL else { return }
+            lastBaseURL = nextBase
+            let escaped = nextBase
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "'", with: "\\'")
+            webView?.evaluateJavaScript("MDPreview.setBase('\(escaped)'); 0", in: nil, in: .page, completionHandler: nil)
+        }
+
+        func scrollToLine(_ line: Double) {
+            guard isPageReady, let webView else { return }
+            if let lastSyncedLine, abs(lastSyncedLine - line) <= 0.08 { return }
+            lastSyncedLine = line
+            webView.evaluateJavaScript("MDPreview.scrollToLine(\(line)); 0", in: nil, in: .page, completionHandler: nil)
         }
 
         func captureWebViewSnapshot() -> UIImage? {
@@ -375,24 +746,24 @@ struct GFMPreviewWebView: UIViewRepresentable {
         }
 
         func updateIfNeeded(
+            documentPath: String,
             markdown: String,
             revision: Int,
             bodyFontSize: CGFloat,
             topInset: CGFloat,
             bottomInset: CGFloat,
-            usesOLEDBlack: Bool,
-            syncLine: Double?
+            usesOLEDBlack: Bool
         ) {
             guard isPageReady, let webView else { return }
 
             if lastOLED != usesOLEDBlack {
                 lastOLED = usesOLEDBlack
-                webView.evaluateJavaScript("MDPreview.setOLED(\(usesOLEDBlack ? "true" : "false")); 0")
+                webView.evaluateJavaScript("MDPreview.setOLED(\(usesOLEDBlack ? "true" : "false")); 0", in: nil, in: .page, completionHandler: nil)
             }
 
             if lastFontSize == nil || abs((lastFontSize ?? 0) - bodyFontSize) > 0.25 {
                 lastFontSize = bodyFontSize
-                webView.evaluateJavaScript("MDPreview.setFontSize(\(bodyFontSize)); 0")
+                webView.evaluateJavaScript("MDPreview.setFontSize(\(bodyFontSize)); 0", in: nil, in: .page, completionHandler: nil)
             }
 
             if lastTopInset == nil
@@ -401,52 +772,130 @@ struct GFMPreviewWebView: UIViewRepresentable {
             {
                 lastTopInset = topInset
                 lastBottomInset = bottomInset
-                webView.evaluateJavaScript("MDPreview.setContentInsets(\(topInset), \(bottomInset), \(topInset)); 0")
+                webView.evaluateJavaScript("MDPreview.setContentInsets(\(topInset), \(bottomInset), \(topInset)); 0", in: nil, in: .page, completionHandler: nil)
             }
 
-            if lastRenderedRevision != revision || lastRenderedMarkdown != markdown {
-                let firstRender = (lastRenderedRevision == -1)
+            if lastRenderedDocumentPath != documentPath || lastRenderedRevision != revision {
+                let firstRender = (lastRenderedRevision == -1 || lastRenderedDocumentPath != documentPath)
+                lastRenderedDocumentPath = documentPath
                 lastRenderedRevision = revision
-                lastRenderedMarkdown = markdown
-                let targetLine = firstRender ? parent.initialLine : nil
+                let targetLine = firstRender ? (lastSyncedLine ?? parent.initialLine) : nil
                 renderMarkdown(markdown, line: targetLine)
-            } else if let syncLine, abs((lastSyncedLine ?? -999) - syncLine) > 0.08 {
-                lastSyncedLine = syncLine
-                webView.evaluateJavaScript("MDPreview.scrollToLine(\(syncLine)); 0")
             }
         }
 
         private func renderMarkdown(_ markdown: String, line: Double?) {
             guard let webView else { return }
+            renderTask?.cancel()
             var options: [String: Any] = [:]
             if let line { options["line"] = line }
-            Task { @MainActor in
+            renderTask = Task { @MainActor [weak self, weak webView] in
+                guard !Task.isCancelled, let webView else { return }
                 _ = try? await webView.callAsyncJavaScript(
                     "await MDPreview.render(markdown, options); return 0;",
                     arguments: ["markdown": markdown, "options": options],
+                    in: nil,
                     contentWorld: .page
                 )
+                if Task.isCancelled { return }
+                self?.renderTask = nil
             }
         }
 
-        // MARK: WKScriptMessageHandler
+        // MARK: WKNavigationDelegate（主文档以外全部拦截，导航开始立即清空就绪态）
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            isPageReady = false
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+        ) {
+            guard let url = navigationAction.request.url else {
+                decisionHandler(.cancel)
+                return
+            }
+            if navigationAction.targetFrame?.isMainFrame == true,
+               url.scheme == PreviewSchemeHandler.scheme,
+               url.host() == "app",
+               url.path == "/index.html"
+            {
+                decisionHandler(.allow)
+                return
+            }
+            decisionHandler(.cancel)
+            let href = url.absoluteString
+            if !href.isEmpty, href != "about:blank" {
+                parent.onOpenLink(href)
+            }
+        }
+
+        // MARK: WKUIDelegate（拦截 _blank 与长按链接预取）
+
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            if let href = navigationAction.request.url?.absoluteString, !href.isEmpty, href != "about:blank" {
+                parent.onOpenLink(href)
+            }
+            return nil
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
+            completionHandler: @escaping @MainActor @Sendable (UIContextMenuConfiguration?) -> Void
+        ) {
+            guard let linkURL = elementInfo.linkURL else {
+                completionHandler(nil)
+                return
+            }
+            let href = linkURL.absoluteString
+            let config = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                let openAction = UIAction(title: "打开链接", image: UIImage(systemName: "arrow.up.right.square")) { _ in
+                    self?.parent.onOpenLink(href)
+                }
+                let copyAction = UIAction(title: "拷贝链接", image: UIImage(systemName: "doc.on.doc")) { _ in
+                    UIPasteboard.general.string = href
+                }
+                return UIMenu(children: [openAction, copyAction])
+            }
+            completionHandler(config)
+        }
+
+        // MARK: WKScriptMessageHandler（仅接收来自主框架预览外壳的消息）
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.frameInfo.isMainFrame,
+                  message.frameInfo.securityOrigin.protocol == PreviewSchemeHandler.scheme,
+                  message.frameInfo.securityOrigin.host == "app"
+            else { return }
             guard let dict = message.body as? [String: Any], let type = dict["type"] as? String else { return }
+
             switch type {
             case "ready":
                 isPageReady = true
-                // 设置相对路径基址指向当前文稿目录，图片与音视频自动经自定义协议加载
-                webView?.evaluateJavaScript("MDPreview.setBase('\(PreviewSchemeHandler.origin)doc/'); 0")
+                lastBaseURL = ""
+                updateBaseIfNeeded()
                 updateIfNeeded(
+                    documentPath: parent.documentPath,
                     markdown: parent.markdown,
                     revision: parent.revision,
                     bodyFontSize: parent.bodyFontSize,
                     topInset: parent.topContentInset,
                     bottomInset: parent.bottomContentInset,
-                    usesOLEDBlack: parent.usesOLEDBlack,
-                    syncLine: parent.syncTargetLine
+                    usesOLEDBlack: parent.usesOLEDBlack
                 )
+            case "rendered":
+                consecutiveCrashCount = 0
+                parent.onCrashLimitReached?(false)
+                let remoteCount = (dict["remoteMediaCount"] as? NSNumber)?.intValue ?? 0
+                parent.onRemoteMediaDetected?(remoteCount)
             case "scroll":
                 if let line = (dict["line"] as? NSNumber)?.doubleValue {
                     lastReportedTopLine = line
@@ -464,15 +913,19 @@ struct GFMPreviewWebView: UIViewRepresentable {
             }
         }
 
-        // MARK: 网页进程被系统终止后的恢复（按源码行号恢复，ADR-003）
+        // MARK: 网页进程被系统终止后的熔断与恢复（连续崩溃 2 次即停止自动重载）
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            lastRenderedRevision = -1
-            let resumeLine = lastReportedTopLine
+            cancelPendingRender()
             isPageReady = false
-            let url = URL(string: "\(PreviewSchemeHandler.origin)index.html")!
-            webView.load(URLRequest(url: url))
-            lastSyncedLine = resumeLine
+            lastRenderedRevision = -1
+            consecutiveCrashCount += 1
+            if consecutiveCrashCount >= 2 {
+                parent.onCrashLimitReached?(true)
+                return
+            }
+            lastSyncedLine = lastReportedTopLine
+            loadPreviewShell(allowRemoteMedia: parent.allowRemoteMedia)
         }
     }
 }
@@ -486,46 +939,5 @@ private final class WeakPreviewMessageHandler: NSObject, WKScriptMessageHandler 
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         target?.userContentController(userContentController, didReceive: message)
-    }
-}
-
-// MARK: - 导出 HTML / 富文本剪贴板辅助（复用预览管线，ADR-007）
-
-@MainActor
-final class PreviewExportHelper: NSObject, WKScriptMessageHandler {
-    private var webView: WKWebView?
-    private var schemeHandler: PreviewSchemeHandler?
-    private var readyContinuation: CheckedContinuation<Void, Never>?
-
-    func renderHTMLFragment(for markdown: String) async -> String? {
-        let wv = await ensureLoadedWebView()
-        let result = try? await wv.callAsyncJavaScript(
-            "return MDPreview.toRichTextHtml(markdown);",
-            arguments: ["markdown": markdown],
-            contentWorld: .page
-        )
-        return result as? String
-    }
-
-    private func ensureLoadedWebView() async -> WKWebView {
-        if let webView { return webView }
-        let handler = PreviewSchemeHandler()
-        schemeHandler = handler
-        let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(handler, forURLScheme: PreviewSchemeHandler.scheme)
-        config.userContentController.add(WeakPreviewMessageHandler(target: self), name: "preview")
-        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 640, height: 800), configuration: config)
-        webView = wv
-        await withCheckedContinuation { cont in
-            readyContinuation = cont
-            wv.load(URLRequest(url: URL(string: "\(PreviewSchemeHandler.origin)index.html")!))
-        }
-        return wv
-    }
-
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let dict = message.body as? [String: Any], dict["type"] as? String == "ready" else { return }
-        readyContinuation?.resume()
-        readyContinuation = nil
     }
 }

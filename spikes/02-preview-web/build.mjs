@@ -80,8 +80,9 @@ fs.writeFileSync(path.join(dist, 'preview.css'),
   + fs.readFileSync(path.join(root, 'src/extra.css'), 'utf8'));
 fs.copyFileSync(nm('github-markdown-css/github-markdown.css'), path.join(dist, 'vendor/github-markdown.css'));
 
-// MathJax（Apache-2.0）：单文件全扩展 SVG 构建，文档里出现数学公式时才按需加载，不额外请求外部字体
+// MathJax（Apache-2.0）：单文件全扩展 SVG 构建 + ui/safe 安全过滤扩展，文档里出现数学公式时才按需加载
 fs.copyFileSync(nm('mathjax/es5/tex-svg-full.js'), path.join(dist, 'vendor/mathjax-tex-svg.js'));
+fs.copyFileSync(nm('mathjax/es5/ui/safe.js'), path.join(dist, 'vendor/mathjax-safe.js'));
 
 for (const f of fs.readdirSync(path.join(root, 'public'))) fs.copyFileSync(path.join(root, 'public', f), path.join(dist, f));
 // 演示和测试用的样例文档
@@ -97,6 +98,7 @@ const components = writeThirdPartyNotices({
   ],
   copied: [
     { dir: 'node_modules/mathjax', file: 'vendor/mathjax-tex-svg.js' },
+    { dir: 'node_modules/mathjax', file: 'vendor/mathjax-safe.js' },
     { dir: 'node_modules/github-markdown-css', file: 'vendor/github-markdown.css' },
     { dir: 'node_modules/highlight.js', file: 'preview.css' },
   ],

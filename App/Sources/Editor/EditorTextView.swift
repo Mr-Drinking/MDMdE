@@ -34,6 +34,13 @@ final class EditorTextView: UITextView {
     /// 拦截自定义剪切（与拷贝遵循相同模式，删除选区自然进入撤销栈）。
     var onCustomCut: (() -> Bool)?
 
+    /// 外接键盘 ⌘B、⌘I：系统「格式」菜单发来的 toggleBoldface: / toggleItalics:，改为插入 Markdown 标记。
+    var onToggleBoldface: (() -> Void)?
+    var onToggleItalics: (() -> Void)?
+
+    /// 外接键盘 ⌘W（系统「关闭」命令 performClose:）：照 Safari 的习惯先关标签页，最后一个才关窗口。
+    var onPerformClose: (() -> Void)?
+
     /// 读取首个主选区（使用 iOS 26+ selectedRanges，避开将来弃用的 selectedRange）。
     var primarySelectedRange: NSRange {
         get {
@@ -75,6 +82,36 @@ final class EditorTextView: UITextView {
             return
         }
         super.cut(sender)
+    }
+
+    // 文本存储里只放纯文本（AGENTS.md 规则 8），不打开 allowsEditingTextAttributes；粗体、斜体改由格式栏插入标记
+    override func toggleBoldface(_ sender: Any?) {
+        onToggleBoldface?()
+    }
+
+    override func toggleItalics(_ sender: Any?) {
+        onToggleItalics?()
+    }
+
+    override func performClose(_ sender: Any?) {
+        if let onPerformClose {
+            onPerformClose()
+        } else {
+            super.performClose(sender)
+        }
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(toggleBoldface(_:)) || action == #selector(toggleItalics(_:)) {
+            return isEditable
+        }
+        if action == #selector(performClose(_:)), onPerformClose != nil {
+            return true
+        }
+        if action == #selector(toggleUnderline(_:)) {
+            return false
+        }
+        return super.canPerformAction(action, withSender: sender)
     }
 
     // MARK: - iOS 27 原生视口排版代理（ADR-008：一律调用 super，不直接调用 layoutViewport()）

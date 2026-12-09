@@ -2,192 +2,113 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 真实文件夹树面板（窄屏底栏上拉浮层与宽屏/横屏侧边栏共用，docs/safari-tabs.md）：
-//   · 参考系统「查找」布局：顶栏左侧「文件」标题、右侧放大的纯图标圆形液态玻璃「+」菜单（含新建文件、新建文件夹、导入单个文件、打开外部文件夹）；
-//   · 取消多选模式与底栏，长按文件/文件夹菜单顶部提供原生并排「拷贝 | 剪切 | 共享」。
+// 文件面板（窄屏常驻文件面板与宽屏边栏共用，docs/safari-tabs.md）：
+//   · 标题「文件」用系统导航栏标题，「＋」是工具栏里的系统菜单（审计第二节第 4、6 条，第三节）；
+//   · 节标题用 Section(_:isExpanded:) 的系统样式；边栏不铺不透明底色，由系统画玻璃；
+//   · 长按菜单照「文件」App：顶行拷贝、移动、共享，不可用的项隐藏而不是变灰。
 
 import MarkdownCore
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct FileTreePanel: View {
     let isSheet: Bool
-    let isRealRegularWidth: Bool
-    let onDismiss: (() -> Void)?
+    /// 列表不铺底色，由外面画玻璃（横屏手机的浮层边栏）
+    var clearsBackground = false
 
-    @Environment(AppModel.self) private var model
-    @State private var renameText = ""
-    @State private var createNameText = ""
+    @Environment(WindowModel.self) private var model
 
     var body: some View {
-        VStack(spacing: 0) {
-            headerBar
+        if isSheet {
+            NavigationStack {
+                fileList
+                    .navigationTitle("文件")
+                    .toolbarTitleDisplayMode(.inlineLarge)
+                    .toolbar { toolbarContent }
+            }
+        } else {
+            fileList
+                .navigationTitle("文件")
+                .toolbar { toolbarContent }
+        }
+    }
 
-            ScrollViewReader { proxy in
-                List {
-                    ForEach(WorkspaceKind.allCases) { kind in
-                        let groupWorkspaces = model.store.workspaces(of: kind)
-                        if kind == .local || !groupWorkspaces.isEmpty {
-                            Section(isExpanded: Binding(
-                                get: { model.isLocationSectionExpanded(kind) },
-                                set: { model.setLocationSectionExpanded(kind, $0) }
-                            )) {
-                                if groupWorkspaces.isEmpty {
-                                    emptyLocationRow(kind)
-                                } else {
-                                    ForEach(groupWorkspaces) { ws in
-                                        RootWorkspaceRow(
-                                            workspace: ws,
-                                            isRealRegularWidth: isRealRegularWidth
-                                        )
-                                    }
+    private var fileList: some View {
+        ScrollViewReader { proxy in
+            List(selection: Binding<String?>(
+                get: { model.currentDocument },
+                set: { _ in }
+            )) {
+                ForEach(WorkspaceKind.allCases) { kind in
+                    let groupWorkspaces = model.store.workspaces(of: kind)
+                    if kind == .local || !groupWorkspaces.isEmpty {
+                        Section(sectionTitle(kind), isExpanded: Binding(
+                            get: { model.isLocationSectionExpanded(kind) },
+                            set: { model.setLocationSectionExpanded(kind, $0) }
+                        )) {
+                            if groupWorkspaces.isEmpty {
+                                Button {
+                                    model.requestOpenExternalFolder()
+                                } label: {
+                                    Label("打开文件夹…", systemImage: "folder")
                                 }
-                            } header: {
-                                locationSectionHeader(kind, count: groupWorkspaces.count)
+                            } else {
+                                ForEach(groupWorkspaces) { ws in
+                                    RootWorkspaceRow(workspace: ws)
+                                }
                             }
                         }
                     }
                 }
-                .listStyle(.sidebar)
-                .scrollContentBackground(isSheet ? .hidden : .automatic)
-                .contentMargins(.top, 4, for: .scrollContent)
-                .contentMargins(.bottom, 20, for: .scrollContent)
-                .refreshable {
-                    _ = model.store.rescanAllWorkspaces()
-                    await model.sessions.checkExternalModifications()
-                }
-                .onChange(of: model.revealTarget, initial: true) { _, target in
-                    guard let target else { return }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                        withAnimation(.snappy(duration: 0.25)) {
-                            proxy.scrollTo(target, anchor: .center)
-                        }
-                        model.revealTarget = nil
+            }
+            .listStyle(.sidebar)
+            .scrollContentBackground(isSheet || clearsBackground ? .hidden : .automatic)
+            .refreshable {
+                await model.shared.rescanAndCheckExternalModifications()
+            }
+            .onChange(of: model.revealTarget, initial: true) { _, target in
+                guard let target else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    withAnimation(.snappy(duration: 0.25)) {
+                        proxy.scrollTo(target, anchor: .center)
                     }
+                    model.revealTarget = nil
                 }
             }
         }
-        .overlay(alignment: .top) {
-            if isSheet, let toast = model.toastMessage {
-                ToastPill(message: toast)
-                    .padding(.top, 20)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .allowsHitTesting(false)
-            }
-        }
-        .onAppear {
-            _ = model.store.rescanAllWorkspaces()
-        }
-        .animation(.snappy(duration: 0.24), value: model.toastMessage)
         .onDrop(of: [.folder, .fileURL], isTargeted: nil) { providers in
             handleDroppedFolders(providers)
         }
-        .background {
-            if !isSheet {
-                Color(.systemGroupedBackground).ignoresSafeArea()
-            }
-        }
-        .alert(
-            model.renameRequest?.isFolder == true ? "重命名文件夹" : "重命名文稿",
-            isPresented: Binding(
-                get: { model.renameRequest != nil },
-                set: { if !$0 { model.renameRequest = nil } }
-            )
-        ) {
-            TextField("新名称", text: $renameText)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            Button("取消", role: .cancel) { model.renameRequest = nil }
-            Button("确定") {
-                if let req = model.renameRequest {
-                    model.rename(path: req.path, to: renameText)
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Button("新建文稿", systemImage: "square.and.pencil") {
+                    model.requestCreateDocument()
                 }
-                model.renameRequest = nil
-            }
-        } message: {
-            if let req = model.renameRequest {
-                Text("将“\(WorkspacePath.name(of: req.path))”改名为：")
-            }
-        }
-        .onChange(of: model.renameRequest) { _, req in
-            if let req { renameText = WorkspacePath.name(of: req.path) }
-        }
-        .alert(
-            model.createItemRequest?.kind == .folder ? "新建文件夹" : "新建文件",
-            isPresented: Binding(
-                get: { isSheet && model.createItemRequest != nil },
-                set: { if !$0 && isSheet { model.createItemRequest = nil } }
-            )
-        ) {
-            TextField(model.createItemRequest?.defaultName ?? "名称", text: $createNameText)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            Button("取消", role: .cancel) { model.createItemRequest = nil }
-            Button("创建") {
-                if let req = model.createItemRequest {
-                    model.createItemRequest = nil
-                    model.confirmCreateItem(req, inputName: createNameText)
+                Button("新建文件夹", systemImage: "folder.badge.plus") {
+                    model.requestCreateFolder()
                 }
-            }
-        } message: {
-            if let req = model.createItemRequest {
-                Text("在“\(WorkspacePath.name(of: req.folder))”中创建，留空将使用“\(req.defaultName)”。")
-            }
-        }
-        .onChange(of: model.createItemRequest) { _, req in
-            if req != nil { createNameText = "" }
-        }
-        .confirmationDialog(
-            "从列表移除“\(model.pendingRemoveWorkspace ?? "")”？",
-            isPresented: Binding(
-                get: { model.pendingRemoveWorkspace != nil },
-                set: { if !$0 { model.pendingRemoveWorkspace = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let target = model.pendingRemoveWorkspace {
-                Button("移除工作区（保留磁盘原文件）", role: .destructive) {
-                    withAnimation(.snappy(duration: 0.22)) {
-                        model.removeWorkspace(named: target)
-                    }
-                    model.pendingRemoveWorkspace = nil
+                Divider()
+                Button("导入文件…", systemImage: "square.and.arrow.down") {
+                    model.requestImportSingleFile()
                 }
-            }
-            Button("取消", role: .cancel) { model.pendingRemoveWorkspace = nil }
-        } message: {
-            Text("仅取消挂载该外部文件夹，不会删除磁盘上的原始文件。")
-        }
-        .confirmationDialog(
-            "永久删除文件夹“\(model.pendingDeleteAppFolder ?? "")”？",
-            isPresented: Binding(
-                get: { model.pendingDeleteAppFolder != nil },
-                set: { if !$0 { model.pendingDeleteAppFolder = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let target = model.pendingDeleteAppFolder {
-                Button("删除文件夹及其全部内容", role: .destructive) {
-                    withAnimation(.snappy(duration: 0.22)) {
-                        model.deleteAppDocumentsWorkspace(named: target)
-                    }
-                    model.pendingDeleteAppFolder = nil
+                Button("打开文件夹…", systemImage: "folder") {
+                    model.requestOpenExternalFolder()
                 }
+            } label: {
+                Label("新建", systemImage: "plus")
             }
-            Button("取消", role: .cancel) { model.pendingDeleteAppFolder = nil }
-        } message: {
-            Text("该文件夹位于“斟酌”根目录内，删除后无法恢复。")
         }
-        .background {
-            Color.clear
-                .sheet(item: Binding<ActiveSheet?>(
-                    get: { isSheet ? model.activeSheet : nil },
-                    set: { if isSheet { model.activeSheet = $0 } }
-                )) { sheet in
-                    SheetRouter(sheet: sheet)
-                        .environment(model)
-                        .preferredColorScheme(model.editorPreferences.theme.colorScheme)
-                }
-        }
+        // 窄屏的文件面板是常驻 sheet，往下拖就回到最低一档，不放关闭按钮（「查找」「地图」的面板也没有）
+    }
+
+    /// 「本机」用 Apple 的叫法「我的iPhone」「我的iPad」（审计第五节用词表）。
+    private func sectionTitle(_ kind: WorkspaceKind) -> String {
+        kind == .local ? "我的\(UIDevice.current.model)" : kind.displayTitle
     }
 
     private func handleDroppedFolders(_ providers: [NSItemProvider]) -> Bool {
@@ -218,75 +139,11 @@ struct FileTreePanel: View {
         }
         return accepted
     }
-
-    /// 顶部栏：参考系统「查找」，左侧醒目标题、右侧放大的纯加号圆形玻璃按钮（无文字）。
-    private var headerBar: some View {
-        HStack(spacing: 12) {
-            Text("文件")
-                .font(.title2.bold())
-                .foregroundStyle(.primary)
-
-            Spacer(minLength: 8)
-
-            Menu {
-                Button("新建文件", systemImage: "doc.badge.plus") {
-                    model.requestCreateDocument()
-                }
-                Button("新建文件夹", systemImage: "folder.badge.plus") {
-                    model.requestCreateFolder()
-                }
-                Divider()
-                Button("导入文件…", systemImage: "square.and.arrow.down") {
-                    model.requestImportSingleFile()
-                }
-                Button("打开外部文件夹…", systemImage: "folder.badge.gearshape") {
-                    model.requestOpenExternalFolder()
-                }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 21, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
-            }
-            .tint(.primary)
-            .glassEffect(.regular.interactive(), in: Circle())
-            .accessibilityLabel("新建")
-        }
-        .padding(.horizontal, 18)
-        .padding(.top, isSheet ? 18 : 12)
-        .padding(.bottom, 6)
-    }
-
-    private func locationSectionHeader(_ kind: WorkspaceKind, count: Int) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: kind.symbol)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(kind == .git ? .orange : .secondary)
-            Text(kind.rawValue)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-            Spacer()
-            Text("\(count)").font(.caption).foregroundStyle(.secondary)
-        }
-        .textCase(nil)
-    }
-
-    private func emptyLocationRow(_ kind: WorkspaceKind) -> some View {
-        Button {
-            model.requestOpenExternalFolder()
-        } label: {
-            Label("打开\(kind.rawValue)文件夹…", systemImage: "folder.badge.plus")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-    }
 }
 
 private struct RootWorkspaceRow: View {
     let workspace: WorkspaceRecord
-    let isRealRegularWidth: Bool
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
 
     var body: some View {
         let path = workspace.name
@@ -295,21 +152,20 @@ private struct RootWorkspaceRow: View {
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(workspace.name).font(.body.weight(.medium))
-                    Text("文件夹访问权限已失效，点此重新选择授权")
-                        .font(.caption)
+                    Text(workspace.name).lineLimit(1)
+                    Text("暂时无法访问这个文件夹")
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                Spacer()
-                Button("重新授权") {
+                Spacer(minLength: 4)
+                Button("重新选择…") {
                     model.requestOpenExternalFolder(reauthWorkspaceID: workspace.id)
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
             }
             .swipeActions(edge: .trailing) {
                 if workspace.isExternalBookmark {
-                    Button("移除", role: .destructive) {
+                    Button("移除", systemImage: "minus.circle", role: .destructive) {
                         model.pendingRemoveWorkspace = path
                     }
                 }
@@ -319,24 +175,12 @@ private struct RootWorkspaceRow: View {
                 get: { model.expanded.contains(path) },
                 set: { model.setExpanded(path, $0) }
             )) {
-                TreeRowsView(
-                    paths: model.store.children(of: path),
-                    isRealRegularWidth: isRealRegularWidth
-                )
+                TreeRowsView(paths: model.store.children(of: path))
             } label: {
                 Label {
-                    HStack(spacing: 6) {
-                        Text(workspace.name)
-                            .font(.body.weight(.medium))
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Text("\(model.store.children(of: path).count)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    Text(workspace.name).lineLimit(1)
                 } icon: {
-                    Image(systemName: workspace.kind == .git ? "folder.fill.badge.gearshape" : "folder.fill")
-                        .foregroundStyle(workspace.kind == .git ? Color.orange : Color.accentColor)
+                    Image(systemName: workspace.kind == .git ? "folder.badge.gearshape" : "folder")
                 }
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -351,11 +195,11 @@ private struct RootWorkspaceRow: View {
             .id(path)
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if workspace.isExternalBookmark {
-                    Button("移除", role: .destructive) {
+                    Button("移除", systemImage: "minus.circle", role: .destructive) {
                         model.pendingRemoveWorkspace = path
                     }
                 } else if workspace.isAppDocumentsFolder {
-                    Button("删除", role: .destructive) {
+                    Button("删除", systemImage: "trash", role: .destructive) {
                         model.pendingDeleteAppFolder = path
                     }
                 }
@@ -366,8 +210,7 @@ private struct RootWorkspaceRow: View {
 
 private struct TreeRowsView: View {
     let paths: [String]
-    let isRealRegularWidth: Bool
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
 
     var body: some View {
         ForEach(paths, id: \.self) { path in
@@ -384,21 +227,12 @@ private struct TreeRowsView: View {
             get: { model.expanded.contains(path) },
             set: { model.setExpanded(path, $0) }
         )) {
-            TreeRowsView(
-                paths: model.store.children(of: path),
-                isRealRegularWidth: isRealRegularWidth
-            )
+            TreeRowsView(paths: model.store.children(of: path))
         } label: {
             Label {
-                HStack {
-                    Text(WorkspacePath.name(of: path)).lineLimit(1)
-                    Spacer()
-                    Text("\(model.store.children(of: path).count)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text(WorkspacePath.name(of: path)).lineLimit(1)
             } icon: {
-                Image(systemName: "folder.fill").foregroundStyle(.tint)
+                Image(systemName: "folder")
             }
             .contentShape(Rectangle())
             .onTapGesture {
@@ -413,9 +247,9 @@ private struct TreeRowsView: View {
         .id(path)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button("删除", systemImage: "trash", role: .destructive) {
-                withAnimation(.snappy(duration: 0.2)) { model.delete(paths: [path]) }
+                model.requestDelete([path])
             }
-            Button("重命名", systemImage: "pencil") {
+            Button("重新命名", systemImage: "pencil") {
                 model.renameRequest = RenameRequest(path: path, isFolder: true)
             }
             .tint(.orange)
@@ -424,7 +258,7 @@ private struct TreeRowsView: View {
 
     private func fileRow(_ path: String) -> some View {
         let isCurrent = model.currentDocument == path
-        let isFav = model.isFavorite(path)
+        let isFavorite = model.isFavorite(path)
         let isEditable = model.store.isEditableTextFile(path)
 
         return Button {
@@ -434,143 +268,126 @@ private struct TreeRowsView: View {
                 HStack(spacing: 6) {
                     Text(WorkspacePath.name(of: path)).lineLimit(1)
                     Spacer(minLength: 4)
-                    if isFav {
+                    if isFavorite {
                         Image(systemName: "star.fill")
-                            .font(.caption2)
+                            .font(.caption)
                             .foregroundStyle(.yellow)
+                            .accessibilityLabel("个人收藏")
                     }
                 }
             } icon: {
                 Image(systemName: isEditable ? "doc.text" : "doc")
             }
-            .foregroundStyle(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+            .foregroundStyle(.primary)
             .fontWeight(isCurrent ? .semibold : .regular)
         }
+        // 选择绑定是 String?，标签也要是可选类型才对得上（系统边栏的选中高亮）
+        .tag(Optional(path))
         .id(path)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button("删除", systemImage: "trash", role: .destructive) {
-                withAnimation(.snappy(duration: 0.2)) { model.delete(paths: [path]) }
+                model.requestDelete([path])
             }
-            Button("重命名", systemImage: "pencil") {
+            Button("重新命名", systemImage: "pencil") {
                 model.renameRequest = RenameRequest(path: path, isFolder: false)
             }
             .tint(.orange)
         }
         .contextMenu {
-            FileContextMenuItems(path: path, isRealRegularWidth: isRealRegularWidth)
+            FileContextMenuItems(path: path)
         }
     }
 }
 
-// MARK: - 文件夹长按菜单（拷贝/剪切/共享并排 → 粘贴/复制/新建/文件显示 → Git或时间线 → 拷贝路径 → 重命名/删除）
+// MARK: - 文件夹长按菜单
 
 private struct FolderContextMenuItems: View {
     let path: String
     let workspace: WorkspaceRecord?
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
 
     private var isRoot: Bool { workspace != nil }
     private var isLooseFiles: Bool { workspace?.origin == .appDocumentsLooseFiles }
     private var canRename: Bool { workspace == nil || workspace?.isAppDocumentsFolder == true }
-    private var canDeleteOrRemove: Bool {
-        workspace == nil || workspace?.isAppDocumentsFolder == true || workspace?.isExternalBookmark == true
-    }
 
     var body: some View {
         ControlGroup {
-            Button("拷贝", systemImage: "doc.on.doc") {
-                model.copyFileTreeItem(path)
+            if !isLooseFiles {
+                Button("拷贝", systemImage: "doc.on.doc") {
+                    model.copyFileTreeItem(path)
+                }
             }
-            .disabled(isLooseFiles)
-
-            Button("剪切", systemImage: "scissors") {
-                model.cutFileTreeItem(path)
+            if !isRoot {
+                Button("移动", systemImage: "folder") {
+                    model.requestMove([path])
+                }
             }
-            .disabled(isRoot)
-
-            Button("共享", systemImage: "square.and.arrow.up") {
-                model.shareFileTreeItem(path)
-            }
-            .disabled(isLooseFiles)
-        }
-
-        Divider()
-
-        Button("在此处粘贴", systemImage: "doc.on.clipboard") {
-            model.pasteFileTreeItem(intoFolder: path)
-        }
-        .disabled(!model.canPasteFileTreeItem(intoFolder: path))
-
-        Button("复制", systemImage: "plus.square.on.square") {
-            model.duplicate(path: path)
-        }
-        .disabled(isRoot)
-
-        Button("新建文件", systemImage: "doc.badge.plus") {
-            model.requestCreateDocument(in: path)
-        }
-
-        Button("新建文件夹", systemImage: "folder.badge.plus") {
-            model.requestCreateFolder(in: path)
-        }
-        .disabled(isLooseFiles)
-
-        Button("在「文件」中显示", systemImage: "folder") {
-            model.revealInFilesApp(path)
-        }
-
-        Divider()
-
-        if isRoot {
-            Button("打开 Git", systemImage: "arrow.triangle.branch") {
-                model.openGitOrTimeline(for: path, isRoot: true)
-            }
-        } else {
-            Button("打开时间线", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90") {
-                model.openGitOrTimeline(for: path, isRoot: false)
+            if !isLooseFiles, let url = model.fileURL(for: path) {
+                ShareLink(item: url) {
+                    Label("共享", systemImage: "square.and.arrow.up")
+                }
             }
         }
 
-        Divider()
-
-        Button("拷贝路径", systemImage: "link") {
-            let displayPath = isRoot ? path : WorkspacePath.relative(path)
-            UIPasteboard.general.string = displayPath
-            model.showToast("已拷贝路径：\(displayPath)")
+        Section {
+            Button("新建文稿", systemImage: "square.and.pencil") {
+                model.requestCreateDocument(in: path)
+            }
+            if !isLooseFiles {
+                Button("新建文件夹", systemImage: "folder.badge.plus") {
+                    model.requestCreateFolder(in: path)
+                }
+            }
         }
 
-        Divider()
-
-        Button("重命名", systemImage: "pencil") {
-            model.renameRequest = RenameRequest(path: path, isFolder: true)
+        Section {
+            if !isRoot {
+                Button("复制", systemImage: "plus.square.on.square") {
+                    model.duplicate(path: path)
+                }
+            }
+            if canRename {
+                Button("重新命名", systemImage: "pencil") {
+                    model.renameRequest = RenameRequest(path: path, isFolder: true)
+                }
+            }
+            Button(
+                model.isFavorite(path) ? "从个人收藏中移除" : "添加到个人收藏",
+                systemImage: model.isFavorite(path) ? "star.slash" : "star"
+            ) {
+                model.toggleFavorite(path)
+            }
+            Button("拷贝路径", systemImage: "link") {
+                UIPasteboard.general.string = isRoot ? path : WorkspacePath.relative(path)
+                model.showToast("已拷贝路径")
+            }
         }
-        .disabled(!canRename)
 
-        Button(
-            workspace?.isExternalBookmark == true ? "移除工作区" : "删除",
-            systemImage: "trash",
-            role: .destructive
-        ) {
-            if let workspace {
-                if workspace.isExternalBookmark {
+        if let workspace {
+            if workspace.isExternalBookmark {
+                Button("从列表中移除", systemImage: "minus.circle", role: .destructive) {
                     model.pendingRemoveWorkspace = path
-                } else if workspace.isAppDocumentsFolder {
+                }
+            } else if workspace.isAppDocumentsFolder {
+                Button("删除", systemImage: "trash", role: .destructive) {
                     model.pendingDeleteAppFolder = path
                 }
-            } else {
-                withAnimation(.snappy(duration: 0.2)) { model.delete(paths: [path]) }
+            }
+        } else {
+            Button("删除", systemImage: "trash", role: .destructive) {
+                model.requestDelete([path])
             }
         }
-        .disabled(!canDeleteOrRemove)
     }
 }
 
-// MARK: - 文件长按菜单（按模式拷贝/剪切/共享并排 → 预览/打开方式/文件显示 → 粘贴/复制/新建 → 时间线 → 拷贝路径 → 重命名/删除）
+// MARK: - 文件长按菜单
 
 private struct FileContextMenuItems: View {
     let path: String
-    let isRealRegularWidth: Bool
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private var parentFolder: String { WorkspacePath.parent(of: path) }
     private var parentIsLooseFiles: Bool {
@@ -583,34 +400,26 @@ private struct FileContextMenuItems: View {
             Button("拷贝", systemImage: "doc.on.doc") {
                 model.copyFileTreeItem(path)
             }
-            Button("剪切", systemImage: "scissors") {
-                model.cutFileTreeItem(path)
+            Button("移动", systemImage: "folder") {
+                model.requestMove([path])
             }
-            Button("共享", systemImage: "square.and.arrow.up") {
-                model.shareFileTreeItem(path)
-            }
-        }
-
-        Divider()
-
-        Button("打开「预览」", systemImage: "eye") {
-            if isEditable {
-                model.openFile(path, display: .preview)
-            } else {
-                model.openFile(path)
-            }
-        }
-
-        Menu("打开方式", systemImage: "arrow.up.right.square") {
-            if isEditable {
-                Button("在当前标签页编辑", systemImage: "doc.text") {
-                    model.openFile(path, display: .edit, inNewTab: false)
+            if let url = model.fileURL(for: path) {
+                ShareLink(item: url) {
+                    Label("共享", systemImage: "square.and.arrow.up")
                 }
+            }
+        }
+
+        Section {
+            if isEditable {
                 Button("在新标签页中打开", systemImage: "plus.square.on.square") {
                     model.openFile(path, display: .edit, inNewTab: true)
                 }
-                if isRealRegularWidth {
-                    Button("并排编辑与预览", systemImage: "rectangle.split.2x1") {
+                Button("预览", systemImage: "eye") {
+                    model.openFile(path, display: .preview)
+                }
+                if horizontalSizeClass == .regular {
+                    Button("并排编辑和预览", systemImage: "rectangle.split.2x1") {
                         model.openFile(path, display: .split, inNewTab: false)
                     }
                 }
@@ -618,62 +427,33 @@ private struct FileContextMenuItems: View {
                 Button("快速查看", systemImage: "eye") {
                     model.openFile(path)
                 }
-                Button("按纯文本打开", systemImage: "doc.plaintext") {
+                Button("作为纯文本打开", systemImage: "doc.plaintext") {
                     model.openFile(path, forcePlainText: true)
                 }
             }
-            Divider()
-            Button("用其他 App 打开", systemImage: "square.and.arrow.up.on.square") {
-                model.shareFileTreeItem(path)
+        }
+
+        Section {
+            Button("复制", systemImage: "plus.square.on.square") {
+                model.duplicate(path: path)
+            }
+            Button("重新命名", systemImage: "pencil") {
+                model.renameRequest = RenameRequest(path: path, isFolder: false)
+            }
+            Button(
+                model.isFavorite(path) ? "从个人收藏中移除" : "添加到个人收藏",
+                systemImage: model.isFavorite(path) ? "star.slash" : "star"
+            ) {
+                model.toggleFavorite(path)
+            }
+            Button("拷贝路径", systemImage: "link") {
+                UIPasteboard.general.string = WorkspacePath.relative(path)
+                model.showToast("已拷贝路径")
             }
         }
 
-        Button("在「文件」中显示", systemImage: "folder") {
-            model.revealInFilesApp(path)
-        }
-
-        Divider()
-
-        Button("在此处粘贴", systemImage: "doc.on.clipboard") {
-            model.pasteFileTreeItem(intoFolder: parentFolder)
-        }
-        .disabled(!model.canPasteFileTreeItem(intoFolder: parentFolder))
-
-        Button("复制", systemImage: "plus.square.on.square") {
-            model.duplicate(path: path)
-        }
-
-        Button("新建文件", systemImage: "doc.badge.plus") {
-            model.requestCreateDocument(in: parentFolder)
-        }
-
-        Button("新建文件夹", systemImage: "folder.badge.plus") {
-            model.requestCreateFolder(in: parentFolder)
-        }
-        .disabled(parentIsLooseFiles)
-
-        Divider()
-
-        Button("打开时间线", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90") {
-            model.openGitOrTimeline(for: path, isRoot: false)
-        }
-
-        Divider()
-
-        Button("拷贝路径", systemImage: "link") {
-            let rel = WorkspacePath.relative(path)
-            UIPasteboard.general.string = rel
-            model.showToast("已拷贝路径：\(rel)")
-        }
-
-        Divider()
-
-        Button("重命名", systemImage: "pencil") {
-            model.renameRequest = RenameRequest(path: path, isFolder: false)
-        }
-
         Button("删除", systemImage: "trash", role: .destructive) {
-            withAnimation(.snappy(duration: 0.2)) { model.delete(paths: [path]) }
+            model.requestDelete([path])
         }
     }
 }

@@ -63,7 +63,8 @@ final class DocumentStructureModule: EditorModule {
     func flushPendingRestyleIfNeeded() {
         guard textView.markedTextRange == nil, let edit = pendingEdit else { return }
         pendingEdit = nil
-        if let dirtyRange = index.codeBlocks.restyleRange(comparedTo: styledCodeBlocks, edit: edit) {
+        // 除代码块切换外，还包括跨行强调与 Setext 标题所在的整段（ParagraphIndex.restyleRange）
+        if let dirtyRange = index.restyleRange(comparedTo: styledCodeBlocks, edit: edit) {
             restyle(dirtyRange)
         }
         styledCodeBlocks = index.codeBlocks

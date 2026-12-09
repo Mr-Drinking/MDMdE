@@ -35,6 +35,11 @@ final class EditorViewController: UIViewController,
 
     /// 避免重载文档文本时把初始化写入当成用户编辑。
     private var isProgrammaticReload = false
+    /// 会话发起的局部替换（尾空行归一化、全部替换、另一窗口同步）：照常更新结构索引，但不回报为用户编辑。
+    private var isApplyingSessionEdit = false
+    private var isTornDown = false
+    /// 文本存储有改动、还没走过 handleTextDidChange（规则 15：写作工具、拖放等不一定发 textViewDidChange）。
+    private var changeNeedsHandling = false
     /// 避免大纲跳转或状态恢复的编程滚动误触 Safari 收起逻辑。
     private var isProgrammaticScroll = false
     /// 若文档在零宽离屏状态载入（例如十万字长文还在加载页），首次获得真实宽度时同步 TextKit 2 布局。
@@ -61,6 +66,10 @@ final class EditorViewController: UIViewController,
     var onTopLineChanged: ((Double) -> Void)?
     var onScrollChromeUpdate: ((_ deltaY: CGFloat, _ isAtTop: Bool) -> Void)?
     var onKeyboardVisibilityChanged: ((Bool) -> Void)?
+    /// ⌘W：交给本窗口的 WindowModel 关标签页（由文稿页在接上编辑器时设置）。
+    var onPerformClose: (() -> Void)? {
+        didSet { textView.onPerformClose = onPerformClose }
+    }
 
     private var contentStorage: NSTextContentStorage? {
         textView.textLayoutManager?.textContentManager as? NSTextContentStorage
@@ -140,13 +149,15 @@ final class EditorViewController: UIViewController,
         contentStorage?.delegate = self
         assert(textView.textStorage.delegate == nil, "文本存储已有代理，避免静默覆盖")
         textView.textStorage.delegate = self
+        textView.onToggleBoldface = { [weak self] in self?.toggleBoldfaceFromKeyboard() }
+        textView.onToggleItalics = { [weak self] in self?.toggleItalicsFromKeyboard() }
     }
 
     private func assembleModules() {
         structureModule = DocumentStructureModule(textView: textView)
         stylingModule = StylingModule(textView: textView, structure: structureModule, preferences: preferences)
         lineNumberModule = LineNumberModule(textView: textView, structure: structureModule, preferences: preferences)
-        listModule = ListContinuationModule(textView: textView) { [weak self] in
+        listModule = ListContinuationModule(textView: textView, structure: structureModule) { [weak self] in
             self?.handleTextDidChange()
         }
         formatBarModule = FormatBarModule(
@@ -168,7 +179,7 @@ final class EditorViewController: UIViewController,
             onOpenLink: { [weak self] url in self?.onOpenLink?(url) },
             onCopyLink: { [weak self] url in self?.onShowToast?("已拷贝链接：\(url)") }
         )
-        writingToolsModule = WritingToolsModule(structure: structureModule)
+        writingToolsModule = WritingToolsModule(textView: textView, structure: structureModule)
 
         modules = [
             structureModule,
@@ -272,13 +283,16 @@ final class EditorViewController: UIViewController,
     }
 
     private func updateKeyboardOverlap(endFrameInScreen: CGRect?) {
-        guard let endFrame = endFrameInScreen, let window = view.window else {
+        guard let endFrame = endFrameInScreen, let window = view.window,
+              let screenSpace = window.windowScene?.screen.coordinateSpace
+        else {
             keyboardOverlapHeight = 0
             updateReadingInsets()
             onKeyboardVisibilityChanged?(false)
             return
         }
-        let localFrame = view.convert(endFrame, from: window.coordinateSpace)
+        // 键盘的结束位置是屏幕坐标，不是窗口坐标：窗口没铺满屏幕（台前调度、窗口缩放）时按窗口换算会算错（审计第十节第 4 部分）
+        let localFrame = view.convert(endFrame, from: screenSpace)
         let overlap = max(0, view.bounds.maxY - localFrame.minY)
         keyboardOverlapHeight = overlap
         updateReadingInsets()
@@ -430,29 +444,123 @@ final class EditorViewController: UIViewController,
         }
     }
 
-    /// 退出或关闭 Markdown 文稿时将末尾换行归一化为单一尾换行，不打断当前滚动位置。
+    /// 退出或关闭 Markdown 文稿时将末尾换行归一化为单一尾换行：只替换尾部差异，撤销历史和滚动位置都保留。
     func applyTrailingNewlineNormalization(_ normalized: String) {
+        replaceDifferingRange(with: normalized, registerUndo: true)
+    }
+
+    /// 「全部替换」写进已打开的文稿：作为一次可撤销的编辑。
+    func applyBatchReplacementPreservingUndo(_ newText: String) {
+        replaceDifferingRange(with: newText, registerUndo: true)
+    }
+
+    /// 同一篇文稿在另一个窗口里被编辑：同步文字，不进本窗口的撤销栈。
+    /// 本窗口原有的撤销记录指向旧位置，同步后会错位，所以一并清空。
+    func syncTextFromPeerWindow(_ newText: String) {
+        guard replaceDifferingRange(with: newText, registerUndo: false) else { return }
+        textView.undoManager?.removeAllActions()
+        formatBarModule.updateUndoRedoButtons()
+    }
+
+    /// 只替换新旧文本不同的那一段（UTF-16 公共前缀与后缀之外），光标按改动平移，滚动位置不变。
+    @discardableResult
+    private func replaceDifferingRange(with newText: String, registerUndo: Bool) -> Bool {
         loadViewIfNeeded()
-        guard normalized != currentText else { return }
+        guard !isTornDown else { return false }
+        let old = textView.textStorage.string as NSString
+        let new = newText as NSString
+        let oldLength = old.length
+        let newLength = new.length
+        let shorter = min(oldLength, newLength)
+
+        var prefix = 0
+        while prefix < shorter && old.character(at: prefix) == new.character(at: prefix) {
+            prefix += 1
+        }
+        // 不把代理对（emoji、扩展区汉字）从中间切开
+        if prefix > 0, prefix < shorter, UTF16.isLeadSurrogate(old.character(at: prefix - 1)) {
+            prefix -= 1
+        }
+        var suffix = 0
+        while suffix < shorter - prefix
+            && old.character(at: oldLength - 1 - suffix) == new.character(at: newLength - 1 - suffix)
+        {
+            suffix += 1
+        }
+        if suffix > 0, suffix < shorter - prefix, UTF16.isTrailSurrogate(old.character(at: oldLength - suffix)) {
+            suffix -= 1
+        }
+
+        let oldRange = NSRange(location: prefix, length: oldLength - prefix - suffix)
+        let replacement = new.substring(with: NSRange(location: prefix, length: newLength - prefix - suffix))
+        guard oldRange.length > 0 || !replacement.isEmpty else { return false }
+        guard let start = textView.position(from: textView.beginningOfDocument, offset: oldRange.location),
+              let end = textView.position(from: start, offset: oldRange.length),
+              let range = textView.textRange(from: start, to: end)
+        else { return false }
+
         let savedOffset = textView.contentOffset
         let savedSelection = textView.primarySelectedRange
-        isProgrammaticReload = true
-        structureModule.resetIndex(for: normalized)
-        textView.text = normalized
-        for module in modules {
-            module.documentDidReload()
+        let delta = (replacement as NSString).length - oldRange.length
+
+        isApplyingSessionEdit = true
+        if !registerUndo { textView.undoManager?.disableUndoRegistration() }
+        textView.replace(range, withText: replacement)
+        if !registerUndo { textView.undoManager?.enableUndoRegistration() }
+        isApplyingSessionEdit = false
+
+        // 光标在改动之后的平移，在改动之内的落到替换段末尾
+        func mapped(_ location: Int) -> Int {
+            if location <= oldRange.location { return location }
+            if location >= NSMaxRange(oldRange) { return location + delta }
+            return oldRange.location + (replacement as NSString).length
         }
-        isProgrammaticReload = false
-        let newLen = textView.textStorage.length
-        let clampedLoc = min(savedSelection.location, newLen)
-        let clampedLen = min(savedSelection.length, newLen - clampedLoc)
-        textView.primarySelectedRange = NSRange(location: clampedLoc, length: clampedLen)
+        let newStart = mapped(savedSelection.location)
+        let newEnd = mapped(NSMaxRange(savedSelection))
+        textView.primarySelectedRange = NSRange(location: newStart, length: max(0, newEnd - newStart))
         isProgrammaticScroll = true
         textView.setContentOffset(savedOffset, animated: false)
         isProgrammaticScroll = false
         lastObservedScrollY = textView.contentOffset.y
-        updateGutterWidth()
-        lineNumberModule.refreshFromCurrentViewport()
+        handleTextDidChange(notifySession: false)
+        return true
+    }
+
+    /// 非 UTF-8 文稿在确认转换前只读；正在关闭的会话不再接受输入。
+    func setEditable(_ editable: Bool) {
+        loadViewIfNeeded()
+        let target = editable && !isTornDown
+        guard textView.isEditable != target else { return }
+        if !target && textView.isFirstResponder {
+            textView.resignFirstResponder()
+        }
+        textView.isEditable = target
+    }
+
+    /// 拆除各模块、断开回调（会话关闭或窗口关闭时由 DocumentSession 调用；之后不再使用这个控制器）。
+    func teardown() {
+        guard !isTornDown else { return }
+        isTornDown = true
+        NotificationCenter.default.removeObserver(self)
+        onUserTextEdit = nil
+        onTopLineChanged = nil
+        onScrollChromeUpdate = nil
+        onKeyboardVisibilityChanged = nil
+        onPerformClose = nil
+        guard isViewLoaded else { return }
+        if textView.isFirstResponder {
+            textView.resignFirstResponder()
+        }
+        textView.isEditable = false
+        for module in modules.reversed() {
+            module.teardown()
+        }
+    }
+
+    /// 查找界面开着时先关掉（切换显示方式前调用，避免查找界面在容器转手时残留）。
+    func dismissFindNavigatorIfActive() {
+        guard isViewLoaded, let find = textView.findInteraction, find.isFindNavigatorVisible else { return }
+        find.dismissFindNavigator()
     }
 
     /// 截取纯编辑区截图（临时隐藏顶缘虚化遮罩，避免卡片顶部出现模糊雾带）。
@@ -621,6 +729,15 @@ final class EditorViewController: UIViewController,
         return delta
     }
 
+    /// 外接键盘 ⌘B、⌘I（系统「格式」菜单的 toggleBoldface: / toggleItalics:）。
+    func toggleBoldfaceFromKeyboard() {
+        formatBarModule.toggleBoldface()
+    }
+
+    func toggleItalicsFromKeyboard() {
+        formatBarModule.toggleItalics()
+    }
+
     func presentFindNavigator() {
         loadViewIfNeeded()
         textView.becomeFirstResponder()
@@ -648,6 +765,15 @@ final class EditorViewController: UIViewController,
     ) {
         guard !isProgrammaticReload else { return }
         structureModule.textStorageDidProcessEditing(editedMask: editedMask, range: editedRange, changeInLength: delta)
+        // 样式重套与标脏挂在文本的变化上，不挂在按键上（规则 15）：在这里登记，下一轮运行循环合并处理一次。
+        // 平常打字时 textViewDidChange 会先处理掉，这里就什么也不做；写作工具、拖放等不发那个回调的路径由这里兜底。
+        guard editedMask.contains(.editedCharacters), !changeNeedsHandling else { return }
+        changeNeedsHandling = true
+        let notifySession = !isApplyingSessionEdit
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.changeNeedsHandling, !self.isTornDown else { return }
+            self.handleTextDidChange(notifySession: notifySession)
+        }
     }
 
     // MARK: - 薄事件转发：UITextViewDelegate
@@ -661,7 +787,7 @@ final class EditorViewController: UIViewController,
     }
 
     func textViewDidChange(_ textView: UITextView) {
-        guard !isProgrammaticReload else { return }
+        guard !isProgrammaticReload, !isApplyingSessionEdit else { return }
         handleTextDidChange()
     }
 
@@ -704,11 +830,14 @@ final class EditorViewController: UIViewController,
         }
     }
 
-    private func handleTextDidChange() {
+    private func handleTextDidChange(notifySession: Bool = true) {
+        changeNeedsHandling = false
         structureModule.flushPendingRestyleIfNeeded()
         updateGutterWidth()
         lineNumberModule.refreshFromCurrentViewport()
         formatBarModule.updateUndoRedoButtons()
-        onUserTextEdit?()
+        if notifySession {
+            onUserTextEdit?()
+        }
     }
 }

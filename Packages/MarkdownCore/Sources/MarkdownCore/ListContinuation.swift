@@ -4,12 +4,14 @@
 
 // 列表自动续行：光标在行尾按回车时，根据当前行的前缀决定插入什么。
 
+import Foundation
+
 public enum ListContinuation {
 
     public enum Action: Equatable, Sendable {
         /// 在光标处插入这段文本（以换行开头）
         case insert(String)
-        /// 当前项是空的：删掉这段前缀，结束列表
+        /// 当前项是空的：删掉这段前缀，结束列表（prefixLength 为 UTF-16 长度）
         case endList(prefixLength: Int)
         /// 普通行，按默认方式换行
         case none
@@ -20,13 +22,14 @@ public enum ListContinuation {
         var quote = ""            // 例如 "> " 或 "> > "
         var marker = ""           // "-" "*" "+" 或 "12." "3)"
         var task: Bool = false
-        var length = 0            // 前缀的字符数
+        var utf16Length = 0       // 前缀的 UTF-16 长度
         var rest = ""             // 前缀之后的内容
     }
 
     static func parse(_ line: String) -> Prefix? {
+        let clean = stripTrailingNewlines(line)
         var p = Prefix()
-        var chars = Substring(line)
+        var chars = Substring(clean)
 
         while let c = chars.first, c == " " || c == "\t" { p.indent.append(c); chars = chars.dropFirst() }
         while chars.hasPrefix(">") {
@@ -59,14 +62,15 @@ public enum ListContinuation {
             if !p.task, chars == "[ ]" || chars == "[x]" || chars == "[X]" { p.task = true; chars = "" }
         }
         p.rest = String(chars)
-        p.length = line.count - p.rest.count
+        p.utf16Length = clean.utf16.count - p.rest.utf16.count
         return p
     }
 
     public static func action(forLine line: String) -> Action {
-        guard let p = parse(line) else { return .none }
+        let clean = stripTrailingNewlines(line)
+        guard let p = parse(clean) else { return .none }
         if p.rest.allSatisfy({ $0 == " " || $0 == "\t" }) {
-            return .endList(prefixLength: line.count)
+            return .endList(prefixLength: clean.utf16.count)
         }
         var next = p.marker
         if let last = p.marker.last, last == "." || last == ")", let n = Int(p.marker.dropLast()) {
@@ -76,5 +80,13 @@ public enum ListContinuation {
         if !next.isEmpty { text += next + " " }
         if p.task { text += "[ ] " }
         return .insert(text)
+    }
+
+    private static func stripTrailingNewlines(_ line: String) -> String {
+        var view = Substring.UnicodeScalarView(line.unicodeScalars)
+        while let last = view.last, last == "\n" || last == "\r" {
+            view = view.dropLast()
+        }
+        return String(view)
     }
 }

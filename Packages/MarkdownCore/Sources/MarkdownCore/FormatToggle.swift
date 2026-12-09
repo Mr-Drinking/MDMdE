@@ -240,6 +240,26 @@ public enum FormatToggle {
 
     // MARK: - 块级前缀切换（标题 / 引用 / 列表，互斥替换）
 
+    /// 标题循环：普通段落 → H1 → H2 → … → H(maxLevel) → 普通段落（默认循环至 H4）。
+    public static func cycleHeading(
+        in paragraph: String,
+        selection: NSRange,
+        maxLevel: Int = 4
+    ) -> FormatEdit {
+        let cap = min(max(1, maxLevel), 6)
+        if let existing = detectLeadingBlockPrefix(in: paragraph),
+           case .heading(let level) = existing.style
+        {
+            if level < cap {
+                return toggleBlock(.heading(level + 1), in: paragraph, selection: selection)
+            } else {
+                // 已达到最高循环层级：去掉标题前缀回到普通段落
+                return toggleBlock(.heading(level), in: paragraph, selection: selection)
+            }
+        }
+        return toggleBlock(.heading(1), in: paragraph, selection: selection)
+    }
+
     public static func toggleBlock(
         _ style: BlockFormatStyle,
         in paragraph: String,
@@ -271,11 +291,20 @@ public enum FormatToggle {
             replacement = targetPrefix
         }
 
-        let delta = (replacement as NSString).length - replaceRange.length
-        let newLoc = max(0, safeSel.location >= NSMaxRange(replaceRange)
-            ? safeSel.location + delta
-            : (replacement as NSString).length)
-        let newSel = NSRange(location: newLoc, length: safeSel.length)
+        let repLen = (replacement as NSString).length
+        let delta = repLen - replaceRange.length
+        let prefixEnd = NSMaxRange(replaceRange)
+        let newLoc: Int
+        let newLen: Int
+        if safeSel.location >= prefixEnd {
+            newLoc = max(0, safeSel.location + delta)
+            newLen = safeSel.length
+        } else {
+            let selEnd = NSMaxRange(safeSel)
+            newLoc = repLen
+            newLen = max(0, selEnd - prefixEnd)
+        }
+        let newSel = NSRange(location: newLoc, length: newLen)
         return FormatEdit(replaceRange: replaceRange, replacement: replacement, newSelection: newSel)
     }
 
@@ -286,43 +315,92 @@ public enum FormatToggle {
         guard idx < ns.length else { return nil }
         let rest = ns.substring(from: idx)
 
-        // 标题 `# `..`###### `
+        // 标题 `# `..`###### `（允许多个空格或仅 `#`）
         if rest.hasPrefix("#") {
             let count = rest.prefix(while: { $0 == "#" }).count
             let afterHashes = rest.dropFirst(count)
-            if (1...6).contains(count), afterHashes.first == " " || afterHashes.first == "\t" {
-                return (.heading(count), NSRange(location: 0, length: idx + count + 1))
+            if (1...6).contains(count),
+               (afterHashes.isEmpty || afterHashes.first == " " || afterHashes.first == "\t" || afterHashes.first == "\n" || afterHashes.first == "\r")
+            {
+                let wsCount = afterHashes.prefix(while: { $0 == " " || $0 == "\t" }).count
+                return (.heading(count), NSRange(location: 0, length: idx + count + wsCount))
             }
         }
         // 引用 `> `
-        if rest.hasPrefix("> ") {
+        if rest.hasPrefix("> ") || rest.hasPrefix(">\t") {
             return (.blockquote, NSRange(location: 0, length: idx + 2))
         }
         if rest.hasPrefix(">") {
             return (.blockquote, NSRange(location: 0, length: idx + 1))
         }
-        // 任务列表 `- [ ] ` / `- [x] `
-        for box in ["- [ ] ", "- [x] ", "- [X] ", "* [ ] ", "* [x] ", "* [X] "] {
-            if rest.hasPrefix(box) {
-                return (.taskList, NSRange(location: 0, length: idx + (box as NSString).length))
+        // 任务列表 `- [ ] ` / `* [ ] ` / `+ [ ] `
+        for bullet in ["-", "*", "+"] {
+            for box in ["[ ]", "[x]", "[X]"] {
+                let prefixSpace = "\(bullet) \(box) "
+                let prefixTab = "\(bullet) \(box)\t"
+                if rest.hasPrefix(prefixSpace) {
+                    return (.taskList, NSRange(location: 0, length: idx + (prefixSpace as NSString).length))
+                }
+                if rest.hasPrefix(prefixTab) {
+                    return (.taskList, NSRange(location: 0, length: idx + (prefixTab as NSString).length))
+                }
             }
         }
         // 无序列表 `- ` / `* ` / `+ `
-        if rest.hasPrefix("- ") || rest.hasPrefix("* ") || rest.hasPrefix("+ ") {
+        if rest.hasPrefix("- ") || rest.hasPrefix("* ") || rest.hasPrefix("+ ")
+            || rest.hasPrefix("-\t") || rest.hasPrefix("*\t") || rest.hasPrefix("+\t")
+        {
             return (.bulletList, NSRange(location: 0, length: idx + 2))
         }
-        // 有序列表 `1. `
+        // 有序列表 `1. ` / `1) `
         let digits = rest.prefix(while: { $0.isASCII && $0.isNumber })
         if !digits.isEmpty, digits.count <= 9 {
             let after = rest.dropFirst(digits.count)
-            if after.hasPrefix(". ") || after.hasPrefix(") ") {
+            if after.hasPrefix(". ") || after.hasPrefix(") ") || after.hasPrefix(".\t") || after.hasPrefix(")\t") {
                 return (.orderedList, NSRange(location: 0, length: idx + digits.count + 2))
             }
         }
         return nil
     }
 
-    // MARK: - 选中文字粘贴网址自动变成 Markdown 链接
+    // MARK: - 链接模板与粘贴网址自动变成 Markdown 链接
+
+    /// 插入 `[]( )` 链接模板；若选区跨多行，仅在首行（换行前）加链接标记，避免生成跨行破坏结构的 `[a\nb]()`。
+    public static func insertLink(in text: String, selection: NSRange) -> FormatEdit {
+        let ns = text as NSString
+        let loc = min(max(0, selection.location), ns.length)
+        let len = min(max(0, selection.length), ns.length - loc)
+        var effectiveSel = NSRange(location: loc, length: len)
+        if effectiveSel.length > 0 {
+            let raw = ns.substring(with: effectiveSel)
+            if containsNewline(raw) {
+                var firstLineUTF16 = 0
+                for scalar in raw.unicodeScalars {
+                    if scalar == "\n" || scalar == "\r" { break }
+                    firstLineUTF16 += scalar.utf16.count
+                }
+                effectiveSel = NSRange(location: loc, length: firstLineUTF16)
+            }
+        }
+        if effectiveSel.length > 0 {
+            let selected = ns.substring(with: effectiveSel)
+            let replacement = "[\(selected)]()"
+            return FormatEdit(
+                replaceRange: effectiveSel,
+                replacement: replacement,
+                newSelection: NSRange(location: effectiveSel.location + (selected as NSString).length + 3, length: 0)
+            )
+        }
+        return FormatEdit(
+            replaceRange: effectiveSel,
+            replacement: "[]()",
+            newSelection: NSRange(location: effectiveSel.location + 1, length: 0)
+        )
+    }
+
+    private static func containsNewline(_ text: String) -> Bool {
+        text.unicodeScalars.contains { $0 == "\n" || $0 == "\r" }
+    }
 
     /// 当用户选中一段文字并粘贴合法的 http/https 网址时，返回 `[选中文字](网址)` 编辑；否则返回 nil 走默认粘贴。
     public static func pasteURL(
@@ -333,7 +411,7 @@ public enum FormatToggle {
         guard selection.length > 0 else { return nil }
         let trimmedURL = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedURL.isEmpty,
-              !trimmedURL.contains("\n"),
+              !containsNewline(trimmedURL),
               !trimmedURL.contains(" "),
               (trimmedURL.hasPrefix("https://") || trimmedURL.hasPrefix("http://")),
               let parsedURL = URL(string: trimmedURL),
@@ -344,7 +422,7 @@ public enum FormatToggle {
         guard selection.location >= 0, NSMaxRange(selection) <= ns.length else { return nil }
         let selectedText = ns.substring(with: selection)
         // 选区跨行或本身已是网址时，直接替换，不套链接
-        if selectedText.contains("\n") { return nil }
+        if containsNewline(selectedText) { return nil }
         let trimmedSel = selectedText.trimmingCharacters(in: .whitespaces)
         if trimmedSel.isEmpty || trimmedSel.hasPrefix("http://") || trimmedSel.hasPrefix("https://") {
             return nil
@@ -381,13 +459,11 @@ public enum FormatToggle {
         if loc == 0 {
             prefix = ""
         } else {
-            let prevChar = ns.character(at: loc - 1)
-            if prevChar == 0x0A {
-                if loc >= 2 && ns.character(at: loc - 2) == 0x0A {
-                    prefix = ""
-                } else {
-                    prefix = "\n"
-                }
+            let prev = trailingNewlineCount(before: loc, in: ns)
+            if prev >= 2 {
+                prefix = ""
+            } else if prev == 1 {
+                prefix = "\n"
             } else {
                 prefix = "\n\n"
             }
@@ -398,13 +474,11 @@ public enum FormatToggle {
         if afterLoc >= ns.length {
             suffix = "\n"
         } else {
-            let nextChar = ns.character(at: afterLoc)
-            if nextChar == 0x0A {
-                if afterLoc + 1 < ns.length && ns.character(at: afterLoc + 1) == 0x0A {
-                    suffix = ""
-                } else {
-                    suffix = "\n"
-                }
+            let next = leadingNewlineCount(from: afterLoc, in: ns)
+            if next >= 2 {
+                suffix = ""
+            } else if next == 1 {
+                suffix = "\n"
             } else {
                 suffix = "\n\n"
             }
@@ -461,7 +535,8 @@ public enum FormatToggle {
         }
 
         let originalTable = ns.substring(with: tableRange)
-        let hasTrailingNewline = originalTable.hasSuffix("\n")
+        let lineSeparator = originalTable.unicodeScalars.contains("\r") && originalTable.contains("\r\n") ? "\r\n" : "\n"
+        let hasTrailingNewline = originalTable.unicodeScalars.last == "\n" || originalTable.unicodeScalars.last == "\r"
         let originalLines = originalTable.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             .map(String.init)
             .filter { !$0.isEmpty }
@@ -479,12 +554,13 @@ public enum FormatToggle {
         let pipeCount = countUnescapedPipes(in: currentLinePrefix)
         let targetCol = max(0, pipeCount - 1)
 
-        let formattedBody = formattedLines.joined(separator: "\n") + (hasTrailingNewline ? "\n" : "")
+        let formattedBody = formattedLines.joined(separator: lineSeparator) + (hasTrailingNewline ? lineSeparator : "")
 
         // 计算对齐后该单元格内容末尾的 UTF-16 偏移
+        let sepLen = (lineSeparator as NSString).length
         var lineOffset = 0
         for r in 0..<targetRowIndex {
-            lineOffset += (formattedLines[r] as NSString).length + 1 // + "\n"
+            lineOffset += (formattedLines[r] as NSString).length + sepLen
         }
         let targetLine = formattedLines[targetRowIndex]
         let cellOffset = utf16OffsetInFormattedCell(line: targetLine, columnIndex: targetCol)
@@ -542,5 +618,47 @@ public enum FormatToggle {
         }
         pos = max(pos, contentEnd)
         return pos
+    }
+
+    private static func trailingNewlineCount(before loc: Int, in ns: NSString) -> Int {
+        var count = 0
+        var cursor = loc
+        while cursor > 0 && count < 2 {
+            let ch = ns.character(at: cursor - 1)
+            if ch == 0x0A {
+                count += 1
+                cursor -= 1
+                if cursor > 0 && ns.character(at: cursor - 1) == 0x0D {
+                    cursor -= 1
+                }
+            } else if ch == 0x0D {
+                count += 1
+                cursor -= 1
+            } else {
+                break
+            }
+        }
+        return count
+    }
+
+    private static func leadingNewlineCount(from loc: Int, in ns: NSString) -> Int {
+        var count = 0
+        var cursor = loc
+        while cursor < ns.length && count < 2 {
+            let ch = ns.character(at: cursor)
+            if ch == 0x0D {
+                count += 1
+                cursor += 1
+                if cursor < ns.length && ns.character(at: cursor) == 0x0A {
+                    cursor += 1
+                }
+            } else if ch == 0x0A {
+                count += 1
+                cursor += 1
+            } else {
+                break
+            }
+        }
+        return count
     }
 }

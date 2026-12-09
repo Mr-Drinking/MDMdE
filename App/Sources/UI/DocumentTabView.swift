@@ -2,7 +2,11 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 文稿页：承载保活的模块化 TextKit 2 编辑器、外部修改冲突横幅、真实 GFM 预览（含双向同步滚动与字号一致）与宽屏并排。
+// 文稿页：承载保活的模块化 TextKit 2 编辑器、真实 GFM 预览（双向同步滚动、字号一致）与宽屏并排。
+//   · 编辑区在「仅编辑」「并排」「仅预览」三种方式里始终是同一个宿主、同一个视图身份，只在旁边增减预览
+//     （仅预览时编辑器留在下面不显示）。不再随显示方式换分支，两个容器不会同时去认领同一个编辑器（审计第一节第 1 条）；
+//   · 每个窗口有自己的编辑器控制器（DocumentSession 按 windowID 分开），多窗口开同一篇不互相抢；
+//   · 横幅：外部修改冲突（含 iCloud 冲突版本）、非 UTF-8 只读、已阻止远程图片、预览多次意外退出。
 
 import MarkdownCore
 import SwiftUI
@@ -18,7 +22,7 @@ struct DocumentTabView: View {
     let bottomSafeArea: CGFloat
     let onScrollChromeUpdate: (_ deltaY: CGFloat, _ isAtTop: Bool) -> Void
 
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var colorScheme
 
@@ -53,7 +57,7 @@ struct DocumentTabView: View {
             ContentUnavailableView(
                 "找不到文稿",
                 systemImage: "doc.questionmark",
-                description: Text("文件可能已被移动或外部文件夹需要重新授权。")
+                description: Text("文稿可能已被移动或删除，或者需要重新选择它所在的文件夹。")
             )
             .background(surfaceBackground.ignoresSafeArea())
         }
@@ -74,17 +78,31 @@ private struct DocumentSessionContentView: View {
     let bottomSafeArea: CGFloat
     let onScrollChromeUpdate: (_ deltaY: CGFloat, _ isAtTop: Bool) -> Void
 
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
     @State private var previewInitialLine: Double = 0
+    @State private var previewCrashed = false
+    @State private var previewReloadHandler: (() -> Void)?
+    @State private var showsConvertConfirmation = false
+
+    private var editorController: EditorViewController {
+        session.editorController(for: model.windowID, preferences: model.editorPreferences) { deltaY, isAtTop in
+            onScrollChromeUpdate(deltaY, isAtTop)
+        }
+    }
+
+    /// 宽屏并排；窄屏选了并排也按仅预览处理（并排需要常规宽度）。
+    private var showsSplit: Bool { display == .split && isRegularWidth }
+    private var showsPreviewOnly: Bool { display == .preview || (display == .split && !isRegularWidth) }
+    private var showsPreview: Bool { showsSplit || showsPreviewOnly }
 
     var body: some View {
         ZStack(alignment: .top) {
             Group {
                 if let error = session.loadError {
-                    ContentUnavailableView("打开失败", systemImage: "exclamationmark.triangle", description: Text(error))
+                    ContentUnavailableView("无法打开", systemImage: "exclamationmark.triangle", description: Text(error))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if !session.isLoaded {
-                    ProgressView("正在打开文稿…")
+                    ProgressView("正在打开…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     contentBody
@@ -92,73 +110,102 @@ private struct DocumentSessionContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if session.hasExternalConflict {
-                externalConflictBanner
-                    .padding(.top, topSafeArea + chromeTopInset)
+            VStack(spacing: 8) {
+                if session.hasExternalConflict {
+                    externalConflictBanner
+                } else if session.requiresUTF8Conversion {
+                    legacyEncodingBanner
+                }
+                if showsPreview && session.remoteMediaCount > 0 && !session.allowRemoteMedia {
+                    remoteMediaBanner
+                }
+                if showsPreview && previewCrashed {
+                    previewCrashedBanner
+                }
             }
+            .padding(.horizontal, 12)
+            .padding(.top, topSafeArea + chromeTopInset + 6)
+            .animation(.snappy(duration: 0.24), value: session.hasExternalConflict)
         }
         .background(surfaceBackground.ignoresSafeArea())
         .onAppear {
-            wireEditorCallbacks()
-            previewInitialLine = session.editorController.currentTopLine
+            wireCloseCommand()
+            previewInitialLine = session.previewScrolledLine ?? editorController.currentTopLine
         }
         .onChange(of: path) { _, _ in
-            wireEditorCallbacks()
+            wireCloseCommand()
+            previewInitialLine = session.previewScrolledLine ?? session.liveTopLine
         }
         .onChange(of: display) { oldDisplay, newDisplay in
             if oldDisplay == .edit && (newDisplay == .preview || newDisplay == .split) {
-                let currentLine = session.editorController.currentTopLine
+                let currentLine = editorController.currentTopLine
                 previewInitialLine = currentLine
                 session.liveTopLine = currentLine
                 session.previewScrolledLine = nil
-            } else if oldDisplay == .preview && newDisplay == .edit {
+            } else if oldDisplay != .edit && newDisplay == .edit {
                 if let line = session.previewScrolledLine {
-                    session.editorController.scrollToZeroBasedLine(Int(line.rounded(.down)), animated: false)
+                    editorController.scrollToZeroBasedLine(Int(line.rounded(.down)), animated: false)
                     session.previewScrolledLine = nil
                 }
             }
         }
-        .onChange(of: session.normalizationNotice) { _, notice in
-            if let notice {
-                model.showToast(notice)
-                session.normalizationNotice = nil
+        .confirmationDialog(
+            "转为UTF-8并编辑？",
+            isPresented: $showsConvertConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("转为UTF-8并编辑") {
+                session.confirmConvertToUTF8AndEdit()
             }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("保存时会改用UTF-8编码写回这个文件。只用旧编码打开它的其他App可能显示乱码。")
         }
     }
 
-    private func wireEditorCallbacks() {
-        session.editorController.onScrollChromeUpdate = { deltaY, isAtTop in
-            onScrollChromeUpdate(deltaY, isAtTop)
+    /// ⌘W 交给本窗口：关当前标签页，最后一个标签页才关窗口。弱引用，窗口关闭后不留引用环。
+    private func wireCloseCommand() {
+        let window = model
+        editorController.onPerformClose = { [weak window] in
+            window?.performCloseCommand()
         }
     }
 
-    @ViewBuilder
+    // MARK: 编辑区与预览（编辑区始终在同一位置，预览只在旁边增减）
+
     private var contentBody: some View {
-        switch display {
-        case .edit:
-            editorSurface
-                .transition(.opacity)
-        case .preview:
-            previewSurface(syncLine: nil)
-                .transition(.opacity)
-        case .split:
-            if isRegularWidth {
-                HStack(spacing: 0) {
-                    editorSurface
-                    Divider()
-                    previewSurface(syncLine: session.liveTopLine)
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let editorWidth = showsSplit ? floor(width / 2) : width
+            ZStack(alignment: .topLeading) {
+                editorSurface
+                    .frame(width: editorWidth)
+                    .opacity(showsPreviewOnly ? 0 : 1)
+                    .allowsHitTesting(!showsPreviewOnly)
+                    .accessibilityHidden(showsPreviewOnly)
+
+                if showsPreview {
+                    previewSurface
+                        .frame(width: showsSplit ? width - editorWidth : width)
+                        .offset(x: showsSplit ? editorWidth : 0)
+                        .transition(.opacity)
                 }
-                .transition(.opacity)
-            } else {
-                previewSurface(syncLine: nil)
-                    .transition(.opacity)
+
+                if showsSplit {
+                    Rectangle()
+                        .fill(Color(.separator))
+                        .frame(width: 1 / max(1, UITraitCollection.current.displayScale))
+                        .offset(x: editorWidth)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
             }
         }
     }
 
     private var editorSurface: some View {
         EditorHostView(
-            editorController: session.editorController,
+            editorController: editorController,
             preferences: model.editorPreferences,
             chromeTopInset: topSafeArea + chromeTopInset,
             chromeBottomInset: bottomSafeArea + chromeBottomInset,
@@ -169,13 +216,15 @@ private struct DocumentSessionContentView: View {
         .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
-    private func previewSurface(syncLine: Double?) -> some View {
-        GFMPreviewWebView(
+    private var previewSurface: some View {
+        var preview = GFMPreviewWebView(
+            documentPath: path,
             markdown: session.currentText,
             revision: session.textRevision,
+            workspaceRootURL: model.store.workspaceRootURL(forDocumentPath: path),
             documentDirectoryURL: session.fileURL.deletingLastPathComponent(),
             initialLine: previewInitialLine,
-            syncTargetLine: syncLine,
+            allowRemoteMedia: session.allowRemoteMedia,
             bodyFontSize: model.editorPreferences.resolvedBodyPointSize,
             topContentInset: topSafeArea + chromeTopInset + 4,
             bottomContentInset: bottomSafeArea + chromeBottomInset,
@@ -190,48 +239,150 @@ private struct DocumentSessionContentView: View {
                 if display == .preview {
                     session.previewScrolledLine = line
                 }
-            },
-            onScrollChromeUpdate: { deltaY, isAtTop in
-                onScrollChromeUpdate(deltaY, isAtTop)
-            },
-            onRegisterSnapshotProvider: { provider in
-                session.previewSnapshotProvider = provider
             }
         )
-        .ignoresSafeArea(.container, edges: [.top, .bottom])
+        preview.onScrollChromeUpdate = { deltaY, isAtTop in
+            onScrollChromeUpdate(deltaY, isAtTop)
+        }
+        preview.onRemoteMediaDetected = { count in
+            if session.remoteMediaCount != count {
+                session.remoteMediaCount = count
+            }
+        }
+        preview.onCrashLimitReached = { crashed in
+            if previewCrashed != crashed {
+                previewCrashed = crashed
+            }
+        }
+        preview.onRegisterScrollToLineHandler = { handler in
+            // 编辑器滚动、大纲跳转时直接调用预览滚动，不经 SwiftUI 重算（审计第十节第 5 部分第 1 条）
+            session.previewScrollHandler = handler
+        }
+        preview.onRegisterReloadHandler = { handler in
+            previewReloadHandler = handler
+        }
+        preview.onRegisterSnapshotProvider = { provider in
+            session.previewSnapshotProvider = provider
+        }
+        return preview
+            .ignoresSafeArea(.container, edges: [.top, .bottom])
     }
 
+    // MARK: 横幅
+
     private var externalConflictBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("文件已在外部被修改")
-                    .font(.subheadline.weight(.semibold))
-                Text("为避免丢失未保存内容，请选择保留当前编辑或重新载入磁盘版本。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        BannerCard(tint: .orange, symbol: "exclamationmark.triangle.fill") {
+            Text("这篇文稿在别处被修改了")
+                .font(.subheadline.weight(.semibold))
+            Text("为免覆盖，暂停了保存。保留你的版本时，另一版本会存成“冲突副本”。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } actions: {
+            if !session.conflictVersions.isEmpty {
+                Menu("选择版本") {
+                    ForEach(session.conflictVersions, id: \.url) { version in
+                        Button(versionTitle(version)) {
+                            session.resolveConflict(using: version)
+                            model.showToast("已换成所选版本")
+                        }
+                    }
+                }
+                .buttonStyle(.bordered)
             }
-            Spacer(minLength: 4)
             Button("重新载入") {
                 session.resolveConflictByReloadingDisk()
-                model.showToast("已重新载入磁盘版本")
             }
             .buttonStyle(.bordered)
-            .controlSize(.small)
-
-            Button("保留本地") {
+            Button("保留我的版本") {
                 Task {
                     await session.resolveConflictByKeepingLocal()
-                    model.showToast("已保存当前编辑版本")
                 }
             }
             .buttonStyle(.borderedProminent)
+        }
+    }
+
+    private var legacyEncodingBanner: some View {
+        BannerCard(tint: .blue, symbol: "lock.fill") {
+            Text("以只读方式打开")
+                .font(.subheadline.weight(.semibold))
+            Text("这篇文稿不是UTF-8编码\(session.legacyEncodingName.map { "（检测为\($0)）" } ?? "")。直接编辑可能把它存坏。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } actions: {
+            Button("转为UTF-8并编辑…") {
+                showsConvertConfirmation = true
+            }
+            .buttonStyle(.borderedProminent)
+        }
+    }
+
+    private var remoteMediaBanner: some View {
+        BannerCard(tint: .gray, symbol: "photo.badge.exclamationmark") {
+            Text("已阻止\(session.remoteMediaCount)个远程图片或媒体")
+                .font(.subheadline.weight(.semibold))
+            Text("加载远程内容会让对方知道你打开了这篇文稿。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } actions: {
+            Button("加载") {
+                session.allowRemoteMedia = true
+            }
+            .buttonStyle(.bordered)
+        }
+    }
+
+    private var previewCrashedBanner: some View {
+        BannerCard(tint: .red, symbol: "exclamationmark.octagon.fill") {
+            Text("预览多次意外退出")
+                .font(.subheadline.weight(.semibold))
+            Text("这篇文稿可能太大或包含无法显示的内容。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } actions: {
+            Button("重新载入") {
+                previewReloadHandler?()
+            }
+            .buttonStyle(.bordered)
+        }
+    }
+
+    private func versionTitle(_ version: NSFileVersion) -> String {
+        let device = version.localizedNameOfSavingComputer ?? "另一台设备"
+        if let date = version.modificationDate {
+            return "\(device)：\(date.formatted(date: .abbreviated, time: .shortened))"
+        }
+        return device
+    }
+}
+
+/// 文稿页顶部的提示卡片：标题、说明、操作按钮。
+private struct BannerCard<Content: View, Actions: View>: View {
+    let tint: Color
+    let symbol: String
+    @ViewBuilder let content: Content
+    @ViewBuilder let actions: Actions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: symbol)
+                    .foregroundStyle(tint)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    content
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                actions
+            }
             .controlSize(.small)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(.regularMaterial)
-        .overlay(Color.orange.opacity(0.12).allowsHitTesting(false))
+        .padding(14)
+        .frame(maxWidth: 640)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .accessibilityElement(children: .contain)
     }
 }

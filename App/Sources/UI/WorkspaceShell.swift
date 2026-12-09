@@ -3,268 +3,559 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 响应式纯 SwiftUI 主外壳（ADR-006 / docs/safari-tabs.md）：
-//   · 严格按 horizontalSizeClass / verticalSizeClass 与容器实际几何尺寸布局，不读取 userInterfaceIdiom 或 UIScreen.main；
-//   · 横屏所有手机（含 compact × compact 小屏手机）均走原生 NavigationSplitView 浮层侧边栏，详情列还原真实 horizontalSizeClass 避免小屏强行并排预览；
-//   · 窄屏竖屏顶栏由搜索栏占满，底栏支持类「地图」「查找」向上拖动调出原生液态玻璃文件浮层（并忽略键盘安全区杜绝收起键盘跳动）；
-//   · 全屏穿透滚动：上下控制栏收起时同步拉长编辑区与预览区滚动条可移动区域；
-//   · 标签页总览使用系统原生 .fullScreenCover + .navigationTransition(.zoom) 与纯内容截图（含起始页截图），零自绘过渡层。
+//   · 布局只看尺寸类和容器宽度，不看宽高比、设备类型或 UIScreen.main；外层量尺寸时忽略键盘，弹出键盘不会让布局换分支（审计第一节第 2 条）；
+//   · 宽屏（常规宽度，以及横屏手机）用 NavigationSplitView 的系统玻璃边栏，开合状态按窗口记住，不在选中文稿后强制收回；
+//     分栏样式不随键盘或方向在同一棵树里来回换类型；
+//   · 窄屏用常驻 sheet 作文件面板（作者定）：最低一档放底栏 5 个按钮，上拉到中等、全高显示文件列表，拖动条与跟手由系统提供；
+//     编辑正文、编辑地址栏时暂时收起；设置、大纲、总览、提示框等从当前可见的那一层弹出，不会互相顶掉；
+//   · 标签页总览使用系统原生 .fullScreenCover + .navigationTransition(.zoom) 与纯内容截图。
 
 import MarkdownCore
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct WorkspaceShell: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @Namespace private var overviewZoomNS
-    @State private var columnVisibility: NavigationSplitViewVisibility = .detailOnly
-    @State private var fileTreeDetent: PresentationDetent = .medium
-    @State private var createNameText = ""
-
-    private var isRealRegularWidth: Bool {
-        horizontalSizeClass == .regular
-    }
+    /// 本窗口的编辑器正在输入（只认斟酌自己的文本视图，提示框里的输入框不算）。
+    @State private var isEditorFocused = false
+    /// 有弹窗显示时冻结常驻面板的显隐，免得面板收起时把从它上面弹出的东西一起带走。
+    @State private var pinnedSheetVisibility: Bool?
 
     var body: some View {
-        @Bindable var model = model
-
         GeometryReader { geometry in
-            let isLandscape = geometry.size.width > geometry.size.height
-            let usesSplitSidebar = isRealRegularWidth || (verticalSizeClass == .compact && geometry.size.width >= 560)
-            let isCompactLandscapeSidebar = !isRealRegularWidth && usesSplitSidebar
-            let sideBySide = isRealRegularWidth && verticalSizeClass == .regular && isLandscape
-            let isWideChrome = usesSplitSidebar || verticalSizeClass == .compact
+            let usesSidebar = horizontalSizeClass == .regular
+                || (verticalSizeClass == .compact && geometry.size.width >= 560)
+            let sheetVisible = persistentSheetVisible(usesSidebar: usesSidebar)
 
             ZStack {
-                if usesSplitSidebar {
-                    regularSplitShell(
-                        sideBySide: sideBySide,
-                        isCompactLandscapeSidebar: isCompactLandscapeSidebar
+                if usesSidebar {
+                    SidebarShell(overviewZoomNS: overviewZoomNS)
+                } else {
+                    TabDetailWorkspace(
+                        usesSidebar: false,
+                        isRegularWidth: false,
+                        isWideChrome: false,
+                        overviewZoomNS: overviewZoomNS,
+                        onToggleSidebar: { model.toggleSidebarFromCommand() }
                     )
-                } else {
-                    compactShell(isWideChrome: isWideChrome)
-                }
-
-                if let toast = model.toastMessage, !model.showsFileTreeSheet {
-                    VStack {
-                        ToastPill(message: toast)
-                            .padding(.top, verticalSizeClass == .compact ? 66 : (isWideChrome ? 60 : 64))
-                        Spacer()
-                    }
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .allowsHitTesting(false)
-                    .zIndex(80)
                 }
             }
-            .animation(.snappy(duration: 0.24), value: model.toastMessage)
-            .onChange(of: usesSplitSidebar) { _, splitEnabled in
-                if splitEnabled {
-                    model.showsFileTreeSheet = false
-                    withAnimation(.snappy(duration: 0.25)) {
-                        columnVisibility = sideBySide ? .all : .detailOnly
-                    }
-                } else {
-                    columnVisibility = .detailOnly
+            // 弹窗挂在当前可见的那一层：常驻面板在显示时从面板上弹出，否则从主界面弹出
+            .modifier(WindowModals(isActive: !sheetVisible, overviewZoomNS: overviewZoomNS))
+            .sheet(isPresented: Binding(
+                get: { sheetVisible },
+                set: { _ in }
+            )) {
+                PersistentFileSheet(overviewZoomNS: overviewZoomNS)
+                    .environment(model)
+                    .scrollEdgeEffectStyle(.soft, for: .top)
+                    .preferredColorScheme(model.editorPreferences.theme.colorScheme)
+                    .modifier(WindowModals(isActive: sheetVisible, overviewZoomNS: overviewZoomNS))
+            }
+            .onAppear {
+                model.usesSidebarLayout = usesSidebar
+            }
+            .onChange(of: usesSidebar) { _, newValue in
+                model.usesSidebarLayout = newValue
+                if newValue {
+                    model.collapsePersistentFileSheet()
                 }
             }
-            .onChange(of: sideBySide) { _, tile in
-                guard usesSplitSidebar else { return }
-                withAnimation(.snappy(duration: 0.25)) {
-                    columnVisibility = tile ? .all : .detailOnly
-                }
-            }
-            .task {
-                guard usesSplitSidebar else { return }
-                columnVisibility = sideBySide ? .all : .detailOnly
-            }
-            .onChange(of: model.revealSidebarRequestID) { _, _ in
-                guard usesSplitSidebar else { return }
-                if !sideBySide { model.dismissKeyboard() }
-                withAnimation(.snappy(duration: 0.25)) {
-                    columnVisibility = .all
-                }
-            }
-            .onChange(of: model.revealImportedWorkspaceID) { _, _ in
-                if usesSplitSidebar {
-                    if !sideBySide { model.dismissKeyboard() }
-                    withAnimation(.snappy(duration: 0.25)) {
-                        columnVisibility = .all
-                    }
-                } else {
-                    fileTreeDetent = .medium
-                    model.showsFileTreeSheet = true
-                }
-            }
-            .onChange(of: model.overlayAutoDismissID) { _, _ in
-                if usesSplitSidebar && !sideBySide && columnVisibility == .all {
-                    withAnimation(.snappy(duration: 0.25)) {
-                        columnVisibility = .detailOnly
-                    }
-                }
+            .onChange(of: model.hasAnyModalPresented) { _, presented in
+                pinnedSheetVisibility = presented ? sheetVisible : nil
             }
         }
-        .fullScreenCover(isPresented: $model.showsOverview) {
-            TabOverviewView()
-                .environment(model)
-                .preferredColorScheme(model.editorPreferences.theme.colorScheme)
-                .navigationTransition(.zoom(sourceID: "tabsOverviewSource", in: overviewZoomNS))
-        }
-        .sheet(isPresented: $model.showsFileTreeSheet) {
-            FileTreePanel(isSheet: true, isRealRegularWidth: isRealRegularWidth) {
-                model.showsFileTreeSheet = false
-            }
-            .environment(model)
-            .preferredColorScheme(model.editorPreferences.theme.colorScheme)
-            .presentationDetents([.medium, .large], selection: $fileTreeDetent)
-            .presentationDragIndicator(.visible)
-            .presentationBackgroundInteraction(.enabled(upThrough: .medium))
-        }
-        .background {
-            Color.clear
-                .sheet(item: Binding<ActiveSheet?>(
-                    get: { model.showsFileTreeSheet ? nil : model.activeSheet },
-                    set: { if !model.showsFileTreeSheet { model.activeSheet = $0 } }
-                )) { sheet in
-                    SheetRouter(sheet: sheet)
-                        .environment(model)
-                        .preferredColorScheme(model.editorPreferences.theme.colorScheme)
-                }
-        }
-        .alert(
-            model.createItemRequest?.kind == .folder ? "新建文件夹" : "新建文件",
-            isPresented: Binding(
-                get: { !model.showsFileTreeSheet && model.createItemRequest != nil },
-                set: { if !$0 && !model.showsFileTreeSheet { model.createItemRequest = nil } }
-            )
-        ) {
-            TextField(model.createItemRequest?.defaultName ?? "名称", text: $createNameText)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            Button("取消", role: .cancel) { model.createItemRequest = nil }
-            Button("创建") {
-                if let req = model.createItemRequest {
-                    model.createItemRequest = nil
-                    model.confirmCreateItem(req, inputName: createNameText)
-                }
-            }
-        } message: {
-            if let req = model.createItemRequest {
-                Text("在“\(WorkspacePath.name(of: req.folder))”中创建，留空将使用“\(req.defaultName)”。")
+        // 外层量到的尺寸不受键盘影响（审计第一节第 2 条的根因之一）
+        .ignoresSafeArea(.keyboard)
+        // 所有顶栏下的滚动边缘效果统一用柔和样式（作者定，2026-12-09）
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidBeginEditingNotification)) { note in
+            if isOwnEditor(note.object) {
+                isEditorFocused = true
+                // 面板在中等高度时直接点背后的正文：结束编辑后面板应回到最低一档，不要又弹回半屏
+                if model.isFileSheetExpanded { model.collapsePersistentFileSheet() }
             }
         }
-        .onChange(of: model.createItemRequest) { _, req in
-            if req != nil { createNameText = "" }
-        }
-        .alert(
-            "即将打开外部链接",
-            isPresented: Binding(
-                get: { model.pendingExternalURL != nil },
-                set: { if !$0 { model.pendingExternalURL = nil } }
-            )
-        ) {
-            Button("取消", role: .cancel) {
-                model.pendingExternalURL = nil
-            }
-            Button("打开链接") {
-                if let url = model.pendingExternalURL {
-                    model.pendingExternalURL = nil
-                    model.confirmOpenExternalURL(url)
-                }
-            }
-        } message: {
-            if let url = model.pendingExternalURL {
-                Text("将离开斟酌并在外部打开：\n\(url.absoluteString)")
-            }
-        }
-        .alert(
-            "找不到目标文稿",
-            isPresented: Binding(
-                get: { model.pendingMissingLocalLink != nil },
-                set: { if !$0 { model.pendingMissingLocalLink = nil } }
-            )
-        ) {
-            if let suggested = model.pendingMissingLocalLink?.suggestedPath {
-                Button("新建并打开") {
-                    model.pendingMissingLocalLink = nil
-                    model.createDocumentAtFullPath(suggested)
-                }
-            }
-            Button("好", role: .cancel) {
-                model.pendingMissingLocalLink = nil
-            }
-        } message: {
-            if let missing = model.pendingMissingLocalLink {
-                Text("本地链接“\(missing.rawLink)”指向的文稿不存在或已被移动。")
-            }
+        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidEndEditingNotification)) { note in
+            if isOwnEditor(note.object) { isEditorFocused = false }
         }
     }
 
-    @ViewBuilder
-    private func regularSplitShell(sideBySide: Bool, isCompactLandscapeSidebar: Bool) -> some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            FileTreePanel(isSheet: false, isRealRegularWidth: isRealRegularWidth, onDismiss: nil)
-                .navigationSplitViewColumnWidth(
-                    min: isCompactLandscapeSidebar ? 230 : 250,
-                    ideal: isCompactLandscapeSidebar ? 260 : 290,
-                    max: isCompactLandscapeSidebar ? 300 : 350
-                )
-                .toolbar(.hidden, for: .navigationBar)
-        } detail: {
-            TabDetailWorkspace(
-                usesSidebar: true,
-                isRegularWidth: isRealRegularWidth,
-                isWideChrome: true,
-                overviewZoomNS: overviewZoomNS,
-                onToggleSidebar: { toggleRegularSidebar(sideBySide: sideBySide) },
-                onPullUpFileTree: { _ in toggleRegularSidebar(sideBySide: sideBySide) }
-            )
-            .environment(\.horizontalSizeClass, horizontalSizeClass)
-            .toolbar(.hidden, for: .navigationBar)
-        }
-        // 小屏手机横屏（compact × compact）强制保持原生 NavigationSplitView 不折叠，滑出与 Pro Max / iPad 一致的浮层侧边栏
-        .environment(\.horizontalSizeClass, .regular)
-        .modifier(AdaptiveSplitStyle(isSideBySide: sideBySide))
+    /// 窄屏常驻文件面板此刻是否显示：编辑正文、编辑地址栏时收起；有弹窗时保持弹出那一刻的状态。
+    private func persistentSheetVisible(usesSidebar: Bool) -> Bool {
+        guard !usesSidebar else { return false }
+        if let pinned = pinnedSheetVisibility { return pinned }
+        return !isEditorFocused && !model.isAddressEditing
     }
 
-    private func toggleRegularSidebar(sideBySide: Bool) {
-        let opening = (columnVisibility == .detailOnly) || (!sideBySide && columnVisibility == .automatic)
-        if opening && !sideBySide {
-            model.dismissKeyboard()
-        }
-        withAnimation(.snappy(duration: 0.25)) {
-            columnVisibility = opening ? .all : .detailOnly
-        }
-    }
-
-    private func compactShell(isWideChrome: Bool) -> some View {
-        TabDetailWorkspace(
-            usesSidebar: false,
-            isRegularWidth: false,
-            isWideChrome: isWideChrome,
-            overviewZoomNS: overviewZoomNS,
-            onToggleSidebar: {
-                fileTreeDetent = .medium
-                model.showsFileTreeSheet = true
-            },
-            onPullUpFileTree: { preferLarge in
-                fileTreeDetent = preferLarge ? .large : .medium
-                model.showsFileTreeSheet = true
-            }
-        )
+    /// 只认本窗口里斟酌自己的编辑器（多窗口时另一个窗口的输入不影响这里）。
+    private func isOwnEditor(_ object: Any?) -> Bool {
+        guard let textView = object as? EditorTextView else { return false }
+        guard let scene = model.windowScene else { return true }
+        return textView.window?.windowScene === scene
     }
 }
 
-private struct AdaptiveSplitStyle: ViewModifier {
-    let isSideBySide: Bool
+// MARK: - 宽屏：系统玻璃边栏 + 详情
+
+private struct SidebarShell: View {
+    let overviewZoomNS: Namespace.ID
+
+    @Environment(WindowModel.self) private var model
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    private var isCompactHeight: Bool { verticalSizeClass == .compact }
+
+    var body: some View {
+        let realHorizontalSizeClass = horizontalSizeClass
+        NavigationSplitView(columnVisibility: visibilityBinding) {
+            FileTreePanel(isSheet: false, clearsBackground: isCompactHeight)
+                .modifier(CompactHeightGlassSidebar(isActive: isCompactHeight))
+                .navigationSplitViewColumnWidth(
+                    min: isCompactHeight ? 240 : 260,
+                    ideal: isCompactHeight ? 270 : 300,
+                    max: isCompactHeight ? 320 : 380
+                )
+                .toolbar(removing: .sidebarToggle)
+        } detail: {
+            TabDetailWorkspace(
+                usesSidebar: true,
+                isRegularWidth: realHorizontalSizeClass == .regular,
+                isWideChrome: true,
+                overviewZoomNS: overviewZoomNS,
+                onToggleSidebar: toggleSidebar
+            )
+            // 详情列还原真实的尺寸类：横屏小屏手机不会因此被当成宽屏去并排预览
+            .environment(\.horizontalSizeClass, realHorizontalSizeClass)
+            .toolbar(.hidden, for: .navigationBar)
+        }
+        .modifier(SplitStyleForHeight(isCompactHeight: isCompactHeight))
+        // 横屏小屏手机（紧凑宽度）也保留边栏（v0.1.3 起的设计）：NavigationSplitView 在紧凑宽度会退化成单栏堆栈
+        .environment(\.horizontalSizeClass, .regular)
+        .onChange(of: model.revealSidebarRequestID) { _, _ in
+            setVisibility(.all)
+        }
+        .onChange(of: model.revealImportedWorkspaceID) { _, _ in
+            setVisibility(.all)
+        }
+        .onChange(of: model.overlayAutoDismissID) { _, _ in
+            // 只有浮层边栏（横屏手机）在打开文稿后收起；iPad 并排的边栏保持用户的选择
+            if isCompactHeight, model.compactHeightSidebarVisibility != .detailOnly {
+                withAnimation(.snappy(duration: 0.25)) { model.compactHeightSidebarVisibility = .detailOnly }
+            }
+        }
+    }
+
+    private var visibilityBinding: Binding<NavigationSplitViewVisibility> {
+        Binding(
+            get: { isCompactHeight ? model.compactHeightSidebarVisibility : model.columnVisibility },
+            set: { newValue in
+                if isCompactHeight {
+                    model.compactHeightSidebarVisibility = newValue
+                } else {
+                    model.persistSidebarVisibility(newValue)
+                }
+            }
+        )
+    }
+
+    private func setVisibility(_ visibility: NavigationSplitViewVisibility) {
+        if isCompactHeight { model.dismissKeyboard() }
+        withAnimation(.snappy(duration: 0.25)) {
+            visibilityBinding.wrappedValue = visibility
+        }
+    }
+
+    private func toggleSidebar() {
+        let current = visibilityBinding.wrappedValue
+        setVisibility(current == .detailOnly ? .all : .detailOnly)
+    }
+}
+
+/// 横屏手机的浮层边栏：系统给的是不透明的整块白板，这里把列表和分栏容器的底色去掉，铺一层系统玻璃（作者要求，审计第三节）。
+/// iPad 的边栏照 Safari 用系统默认样式，不加这层。
+private struct CompactHeightGlassSidebar: ViewModifier {
+    let isActive: Bool
 
     func body(content: Content) -> some View {
-        if isSideBySide {
-            content.navigationSplitViewStyle(.balanced)
+        if isActive {
+            content
+                .containerBackground(.clear, for: .navigation)
+                .background {
+                    Color.clear
+                        .glassEffect(.regular, in: .rect)
+                        .ignoresSafeArea()
+                }
         } else {
-            content.navigationSplitViewStyle(.prominentDetail)
+            content
         }
+    }
+}
+
+/// 分栏样式只按高度尺寸类定：iPad 一直是并排（.balanced），横屏手机一直是浮层（.prominentDetail）。
+/// 两者只在旋转手机、整个布局本来就要重建时才会切换，不会因键盘或选中文稿在同一棵树里换类型。
+private struct SplitStyleForHeight: ViewModifier {
+    let isCompactHeight: Bool
+
+    func body(content: Content) -> some View {
+        if isCompactHeight {
+            content.navigationSplitViewStyle(.prominentDetail)
+        } else {
+            content.navigationSplitViewStyle(.balanced)
+        }
+    }
+}
+
+// MARK: - 窄屏常驻文件面板（最低一档是底栏 5 个按钮）
+
+private struct PersistentFileSheet: View {
+    let overviewZoomNS: Namespace.ID
+    @Environment(WindowModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        // 用 GeometryReader 把内容钉在面板顶上：面板只有最低一档那么高时，下面的文件列表往下溢出、被面板裁掉，
+        // 按钮行仍在可见区域里。原先是 VStack 加 minHeight，内容比面板高时被整体居中，按钮被挤到面板上方看不见（0.1.4 真机反馈）。
+        GeometryReader { geometry in
+            // 按钮行和最低一档一样高，按钮在里面上下居中。系统把收起的面板整体缩小约 0.85 显示
+            // （13 mini 上 375pt 宽的内容缩进 319pt 宽的玻璃，66pt 的档位显示成 56pt 高），所以按钮行要占满整个档位
+            let rowHeight = min(geometry.size.height, Self.buttonRowHeight)
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    BackNavButton(usesSidebar: false, iconSize: Self.iconSize)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                    ForwardNavButton(usesSidebar: false, iconSize: Self.iconSize)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                    MoreMenuButton(iconSize: Self.iconSize)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                    PreviewToggleButton(isRegularWidth: false, iconSize: Self.iconSize)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                    TabsOverviewButton(iconSize: Self.iconSize, overviewZoomNS: overviewZoomNS)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: rowHeight)
+
+                // 文件列表始终在按钮下方：上拉时跟着露出来，不在档位之间整块切换
+                FileTreePanel(isSheet: true)
+                    .frame(height: max(geometry.size.height - rowHeight, 280))
+                    .opacity(model.isFileSheetExpanded ? 1 : 0)
+                    .accessibilityHidden(!model.isFileSheetExpanded)
+            }
+            .frame(width: geometry.size.width, alignment: .top)
+        }
+        .overlay(alignment: .top) {
+            if model.fileTreeDetent == .large, let toast = model.toastMessage {
+                ToastPill(message: toast)
+                    .padding(.top, 20)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.snappy(duration: 0.24), value: model.toastMessage)
+        .animation(.easeInOut(duration: 0.2), value: model.isFileSheetExpanded)
+        .presentationDetents([Self.collapsedDetent, .medium, .large], selection: $model.fileTreeDetent)
+        .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled()
+    }
+
+    static let collapsedDetent = PresentationDetent.height(66)
+    private static let buttonRowHeight: CGFloat = 66
+    /// 收起时整体缩小约 0.85，24pt 显示出来约 20pt，接近系统工具栏的图标
+    private static let iconSize: CGFloat = 24
+}
+
+// MARK: - 本窗口的弹窗、提示框、总览与文件选择器（挂在当前可见的那一层）
+
+private struct WindowModals: ViewModifier {
+    let isActive: Bool
+    let overviewZoomNS: Namespace.ID
+
+    @Environment(WindowModel.self) private var model
+    @State private var createNameText = ""
+    @State private var renameText = ""
+    @State private var importerRequest: FileImporterRequest?
+
+    func body(content: Content) -> some View {
+        @Bindable var model = model
+        content
+            .sheet(item: Binding<ActiveSheet?>(
+                get: { isActive ? model.activeSheet : nil },
+                set: { if isActive { model.activeSheet = $0 } }
+            )) { sheet in
+                SheetRouter(sheet: sheet)
+                    .environment(model)
+                    .scrollEdgeEffectStyle(.soft, for: .top)
+                    .preferredColorScheme(model.editorPreferences.theme.colorScheme)
+            }
+            .fullScreenCover(isPresented: Binding(
+                get: { isActive && model.showsOverview },
+                set: { if isActive { model.showsOverview = $0 } }
+            )) {
+                TabOverviewView()
+                    .environment(model)
+                    .scrollEdgeEffectStyle(.soft, for: .top)
+                    .preferredColorScheme(model.editorPreferences.theme.colorScheme)
+                    .navigationTransition(.zoom(sourceID: "tabsOverviewSource", in: overviewZoomNS))
+            }
+            .fileImporter(
+                isPresented: Binding(
+                    get: { isActive && model.fileImporterRequest != nil },
+                    set: { if isActive && !$0 { model.fileImporterRequest = nil } }
+                ),
+                allowedContentTypes: importerContentTypes,
+                allowsMultipleSelection: false
+            ) { result in
+                guard let request = importerRequest else { return }
+                importerRequest = nil
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else {
+                        model.fileImporterRequest = nil
+                        return
+                    }
+                    model.handleFileImporterResult(.success(url), request: request)
+                case .failure(let error):
+                    // 用户取消不算错误，不弹提示框
+                    if (error as? CocoaError)?.code == .userCancelled {
+                        model.fileImporterRequest = nil
+                        return
+                    }
+                    model.handleFileImporterResult(.failure(error), request: request)
+                }
+            }
+            .onChange(of: model.fileImporterRequest) { _, request in
+                if let request { importerRequest = request }
+            }
+            .alert(
+                model.createItemRequest?.kind == .folder ? "新建文件夹" : "新建文稿",
+                isPresented: Binding(
+                    get: { isActive && model.createItemRequest != nil },
+                    set: { if isActive && !$0 { model.createItemRequest = nil } }
+                )
+            ) {
+                TextField(model.createItemRequest?.defaultName ?? "名称", text: $createNameText)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("取消", role: .cancel) { model.createItemRequest = nil }
+                Button("创建") {
+                    if let req = model.createItemRequest {
+                        model.createItemRequest = nil
+                        model.confirmCreateItem(req, inputName: createNameText)
+                    }
+                }
+            } message: {
+                if let req = model.createItemRequest {
+                    Text("在“\(WorkspacePath.name(of: req.folder))”中创建。不填名称则使用“\(req.defaultName)”。")
+                }
+            }
+            .onChange(of: model.createItemRequest) { _, req in
+                if req != nil { createNameText = "" }
+            }
+            .alert(
+                "重新命名",
+                isPresented: Binding(
+                    get: { isActive && model.renameRequest != nil },
+                    set: { if isActive && !$0 { model.renameRequest = nil } }
+                )
+            ) {
+                TextField("名称", text: $renameText)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("取消", role: .cancel) { model.renameRequest = nil }
+                Button("好") {
+                    if let req = model.renameRequest {
+                        model.renameRequest = nil
+                        model.rename(path: req.path, to: renameText)
+                    }
+                }
+            } message: {
+                if let req = model.renameRequest {
+                    Text("为“\(WorkspacePath.name(of: req.path))”输入新名称。")
+                }
+            }
+            .onChange(of: model.renameRequest) { _, req in
+                if let req { renameText = WorkspacePath.name(of: req.path) }
+            }
+            .alert(
+                deleteTitle,
+                isPresented: Binding(
+                    get: { isActive && model.pendingDeleteRequest != nil },
+                    set: { if isActive && !$0 { model.pendingDeleteRequest = nil } }
+                )
+            ) {
+                Button("取消", role: .cancel) { model.pendingDeleteRequest = nil }
+                Button(model.pendingDeleteRequest?.isPermanentFallback == true ? "永久删除" : "删除", role: .destructive) {
+                    if let req = model.pendingDeleteRequest {
+                        model.confirmDelete(req)
+                    }
+                }
+            } message: {
+                if model.pendingDeleteRequest?.isPermanentFallback == true {
+                    Text("这个位置不支持“最近删除”。永久删除后不能恢复。")
+                } else {
+                    Text("项目会移到“最近删除”，可以在“文件”App中恢复。")
+                }
+            }
+            .alert(
+                moveConflictTitle,
+                isPresented: Binding(
+                    get: { isActive && model.pendingMoveConflict != nil },
+                    set: { if isActive && !$0 { model.pendingMoveConflict = nil } }
+                )
+            ) {
+                Button("替换", role: .destructive) {
+                    if let pending = model.pendingMoveConflict {
+                        model.resolveMoveConflict(pending, policy: .replace)
+                    }
+                }
+                Button("保留两者") {
+                    if let pending = model.pendingMoveConflict {
+                        model.resolveMoveConflict(pending, policy: .keepBoth)
+                    }
+                }
+                Button("跳过", role: .cancel) {
+                    if let pending = model.pendingMoveConflict {
+                        model.resolveMoveConflict(pending, policy: .skip)
+                    }
+                }
+            } message: {
+                Text("目标文件夹里已有同名项目。替换会把原有项目移到“最近删除”。")
+            }
+            .alert(
+                globalReplaceTitle,
+                isPresented: Binding(
+                    get: { isActive && model.pendingGlobalReplace != nil },
+                    set: { if isActive && !$0 { model.pendingGlobalReplace = nil } }
+                )
+            ) {
+                Button("取消", role: .cancel) { model.pendingGlobalReplace = nil }
+                Button("全部替换", role: .destructive) {
+                    if let pending = model.pendingGlobalReplace {
+                        model.confirmGlobalReplace(pending)
+                    }
+                }
+            } message: {
+                if let pending = model.pendingGlobalReplace {
+                    Text("在\(pending.filePaths.count)个文稿中把“\(pending.needle)”替换为“\(pending.replacement)”。已打开的文稿可以撤销，其余文稿会直接保存。只处理UTF-8文稿。")
+                }
+            }
+            .alert(
+                model.pendingErrorAlert?.title ?? "",
+                isPresented: Binding(
+                    get: { isActive && model.pendingErrorAlert != nil },
+                    set: { if isActive && !$0 { model.pendingErrorAlert = nil } }
+                )
+            ) {
+                Button("好", role: .cancel) { model.pendingErrorAlert = nil }
+            } message: {
+                if let message = model.pendingErrorAlert?.message {
+                    Text(message)
+                }
+            }
+            .alert(
+                "打开外部链接？",
+                isPresented: Binding(
+                    get: { isActive && model.pendingExternalURL != nil },
+                    set: { if isActive && !$0 { model.pendingExternalURL = nil } }
+                )
+            ) {
+                Button("取消", role: .cancel) { model.pendingExternalURL = nil }
+                Button("打开") {
+                    if let url = model.pendingExternalURL {
+                        model.pendingExternalURL = nil
+                        model.confirmOpenExternalURL(url)
+                    }
+                }
+            } message: {
+                if let url = model.pendingExternalURL {
+                    Text(url.absoluteString)
+                }
+            }
+            .alert(
+                "找不到文稿",
+                isPresented: Binding(
+                    get: { isActive && model.pendingMissingLocalLink != nil },
+                    set: { if isActive && !$0 { model.pendingMissingLocalLink = nil } }
+                )
+            ) {
+                if let suggested = model.pendingMissingLocalLink?.suggestedPath {
+                    Button("新建并打开") {
+                        model.pendingMissingLocalLink = nil
+                        model.createDocumentAtFullPath(suggested)
+                    }
+                }
+                Button("好", role: .cancel) { model.pendingMissingLocalLink = nil }
+            } message: {
+                if let missing = model.pendingMissingLocalLink {
+                    Text("链接“\(missing.rawLink)”指向的文稿不存在或已被移动。")
+                }
+            }
+            .alert(
+                "从列表中移除“\(model.pendingRemoveWorkspace ?? "")”？",
+                isPresented: Binding(
+                    get: { isActive && model.pendingRemoveWorkspace != nil },
+                    set: { if isActive && !$0 { model.pendingRemoveWorkspace = nil } }
+                )
+            ) {
+                Button("取消", role: .cancel) { model.pendingRemoveWorkspace = nil }
+                Button("移除", role: .destructive) {
+                    if let target = model.pendingRemoveWorkspace {
+                        model.pendingRemoveWorkspace = nil
+                        model.removeWorkspace(named: target)
+                    }
+                }
+            } message: {
+                Text("只从斟酌的列表中移除，不会删除这个文件夹里的文件。")
+            }
+            .alert(
+                "删除文件夹“\(model.pendingDeleteAppFolder ?? "")”？",
+                isPresented: Binding(
+                    get: { isActive && model.pendingDeleteAppFolder != nil },
+                    set: { if isActive && !$0 { model.pendingDeleteAppFolder = nil } }
+                )
+            ) {
+                Button("取消", role: .cancel) { model.pendingDeleteAppFolder = nil }
+                Button("删除", role: .destructive) {
+                    if let target = model.pendingDeleteAppFolder {
+                        model.pendingDeleteAppFolder = nil
+                        model.deleteAppDocumentsWorkspace(named: target)
+                    }
+                }
+            } message: {
+                Text("文件夹及其中的项目会移到“最近删除”。")
+            }
+    }
+
+    private var importerContentTypes: [UTType] {
+        switch importerRequest ?? model.fileImporterRequest {
+        case .externalFolder: [.folder]
+        case .singleFile: [.item]
+        case nil: [.folder]
+        }
+    }
+
+    private var deleteTitle: String {
+        guard let req = model.pendingDeleteRequest else { return "" }
+        let name = req.paths.count == 1 ? "“\(WorkspacePath.name(of: req.paths[0]))”" : "\(req.paths.count)个项目"
+        return req.isPermanentFallback ? "永久删除\(name)？" : "删除\(name)？"
+    }
+
+    private var moveConflictTitle: String {
+        guard let pending = model.pendingMoveConflict else { return "" }
+        return "“\(WorkspacePath.name(of: pending.conflict.existingPath))”已存在"
+    }
+
+    private var globalReplaceTitle: String {
+        guard let pending = model.pendingGlobalReplace else { return "" }
+        return "替换\(pending.matchCount)处？"
     }
 }
 
@@ -276,15 +567,15 @@ private struct TabDetailWorkspace: View {
     let isWideChrome: Bool
     let overviewZoomNS: Namespace.ID
     let onToggleSidebar: () -> Void
-    let onPullUpFileTree: (_ preferLarge: Bool) -> Void
 
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var edgeDragOffset: CGFloat = 0
     @State private var isEdgeDragging = false
     @State private var isKeyboardVisible = false
+    @State private var keyboardHeight: CGFloat = 0
     @State private var isChromeMinimized = false
     @State private var scrollAccumulator: CGFloat = 0
     /// 缓存非键盘态的真实底部安全区高度，防止收起键盘过程中 safeAreaInsets.bottom 变动导致底栏跳动。
@@ -300,12 +591,13 @@ private struct TabDetailWorkspace: View {
         shouldReserveTabStripSpace && !model.isAddressEditing
     }
 
+    /// 横屏手机（紧凑高度）打字时把顶栏收成小胶囊，多留几行正文（审计第四节 P1）。
     private var effectiveMinimized: Bool {
-        isChromeMinimized && !model.isAddressEditing && !isKeyboardVisible && model.currentDocument != nil
-    }
-
-    private var isBottomBarHidden: Bool {
-        model.isAddressEditing || isKeyboardVisible || effectiveMinimized
+        guard !model.isAddressEditing, model.currentDocument != nil else { return false }
+        if isKeyboardVisible {
+            return verticalSizeClass == .compact
+        }
+        return isChromeMinimized
     }
 
     private var expandedTopChromeInset: CGFloat {
@@ -318,11 +610,16 @@ private struct TabDetailWorkspace: View {
         return 56
     }
 
+    /// 窄屏底部是常驻文件面板的最低一档（66pt），正文能滚到它上方。
     private var expandedBottomChromeInset: CGFloat {
         isWideChrome ? 20 : 80
     }
 
+    /// 根背景跟随当前页：起始页用分组底色，横屏两侧不再露出白边（审计第二节第 2 条）。
     private var rootBackground: Color {
+        if model.currentPage == .startPage {
+            return Color(.systemGroupedBackground)
+        }
         if colorScheme == .dark && model.editorPreferences.usesOLEDBlack {
             return .black
         }
@@ -384,6 +681,8 @@ private struct TabDetailWorkspace: View {
                         bottomSafeArea: bottomSafe
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // 快速打开时背后的页面不给 VoiceOver 读、也不能被激活（审计第十节第 6 部分）
+                    .accessibilityHidden(model.isAddressEditing)
                     .offset(x: edgeDragOffset)
                     .shadow(
                         color: .black.opacity(edgeDragOffset == 0 ? 0 : 0.16 * (1 - progress * 0.5)),
@@ -394,7 +693,7 @@ private struct TabDetailWorkspace: View {
                     if model.isAddressEditing {
                         QuickOpenOverlay(
                             usesSidebar: usesSidebar,
-                            topChromeInset: expandedTopChromeInset
+                            bottomKeyboardInset: keyboardHeight
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .transition(.opacity)
@@ -402,27 +701,18 @@ private struct TabDetailWorkspace: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // 底部悬浮 Safari 式液态玻璃栏（支持上拉呼出文件浮层；同时忽略容器与键盘底安全区，杜绝收起键盘跳动）
-                if !isWideChrome {
-                    VStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        BottomActionBar(
-                            usesSidebar: usesSidebar,
-                            isRegularWidth: isRegularWidth,
-                            overviewZoomNS: overviewZoomNS,
-                            onPullUpFileTree: onPullUpFileTree
-                        )
-                        .frame(maxWidth: 316)
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, max(12, bottomSafe - 16))
-                        .offset(y: isBottomBarHidden ? 104 : 0)
-                        .opacity(isBottomBarHidden ? 0 : 1)
-                        .allowsHitTesting(!isBottomBarHidden)
+                if let toast = model.toastMessage, !(model.fileTreeDetent == .large && !usesSidebar) {
+                    VStack {
+                        ToastPill(message: toast)
+                            .padding(.top, topSafe + (verticalSizeClass == .compact ? 52 : 60))
+                        Spacer()
                     }
-                    .ignoresSafeArea(.all, edges: .bottom)
-                    .zIndex(20)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+                    .zIndex(80)
                 }
             }
+            .animation(.snappy(duration: 0.24), value: model.toastMessage)
             // 原生 iOS 26/27 顶栏安全区条：自动在顶部悬浮栏与标签条后方提供系统柔和边缘虚化，防止下方文字生硬映出
             .safeAreaBar(edge: .top, spacing: 0) {
                 topChromeContainer
@@ -430,8 +720,8 @@ private struct TabDetailWorkspace: View {
             .background(rootBackground.ignoresSafeArea())
             .background {
                 ScreenEdgeSwipeInstaller(
-                    canSwipeBack: model.canGoBackAlongTrail && !model.showsOverview && !model.showsFileTreeSheet,
-                    canSwipeForward: model.currentTab.canGoForwardInHistory && !model.isAddressEditing && !model.showsOverview && !model.showsFileTreeSheet,
+                    canSwipeBack: model.canGoBackAlongTrail && !model.showsOverview && !model.isFileSheetExpanded,
+                    canSwipeForward: model.currentTab.canGoForwardInHistory && !model.isAddressEditing && !model.showsOverview && !model.isFileSheetExpanded,
                     onBegan: {
                         model.dismissKeyboard()
                         restoreChrome()
@@ -443,7 +733,6 @@ private struct TabDetailWorkspace: View {
             }
             .animation(.easeInOut(duration: 0.22), value: model.isAddressEditing)
             .animation(.snappy(duration: 0.24), value: shouldShowTabStrip)
-            .animation(.easeOut(duration: 0.22), value: isBottomBarHidden)
             .animation(.snappy(duration: 0.24), value: effectiveMinimized)
             .onAppear {
                 if !isKeyboardVisible {
@@ -456,14 +745,18 @@ private struct TabDetailWorkspace: View {
                     stableBottomSafeArea = newBottom
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+                keyboardHeight = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect)?.height ?? 0
                 if !model.isAddressEditing {
                     isKeyboardVisible = true
-                    restoreChrome()
+                    if verticalSizeClass != .compact {
+                        restoreChrome()
+                    }
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                 isKeyboardVisible = false
+                keyboardHeight = 0
             }
             .onChange(of: model.selectedID) { _, _ in
                 restoreChrome()
@@ -594,7 +887,8 @@ private struct TabDetailWorkspace: View {
                 }
             }
             // 横屏无顶部状态栏安全区，增加顶部呼吸间距避免控制栏贴顶偏上
-            .padding(.top, verticalSizeClass == .compact ? 10 : 4)
+            // 常规高度时不额外下移：顶栏按钮与边栏导航栏里的「文件」「＋」中线对齐（照 Safari，iPad 13 英寸上都在 y=54）
+            .padding(.top, verticalSizeClass == .compact ? 10 : 0)
             .padding(.bottom, verticalSizeClass == .compact ? 6 : 4)
             .transition(.move(edge: .top).combined(with: .opacity))
         }
@@ -621,6 +915,8 @@ private struct TabDetailWorkspace: View {
                 topSafeArea: topSafeArea,
                 bottomSafeArea: bottomSafeArea
             )
+            // 只忽略上下两边：左右要留出 iPad 浮动边栏和横屏刘海，否则内容会铺到边栏底下。
+            // 横屏两侧的灰底由外层的 rootBackground 铺满（审计第二节第 2 条）
             .ignoresSafeArea(.container, edges: [.top, .bottom])
         case .document(let path):
             DocumentTabView(
@@ -660,6 +956,7 @@ private struct TabDetailWorkspace: View {
             let text = model.sessions.existingSession(for: path)?.currentText ?? model.store.readTextFromDisk(at: path) ?? ""
             ScrollView {
                 Text(String(text.prefix(1800)))
+                    .accessibilityHidden(true)
                     .font(.body)
                     .frame(maxWidth: 700, alignment: .leading)
                     .padding(.horizontal, 18)
@@ -727,19 +1024,16 @@ private struct ScreenEdgeSwipeInstaller: UIViewRepresentable {
             onAttachHost?(host)
         }
 
+        /// 沿响应链找最近的视图控制器，手势挂在它的根视图上（规则 4：不按类名识别系统私有视图）。
         private func nearestHostingContainer() -> UIView? {
-            var cursor = superview
-            var fallback: UIView?
-            while let view = cursor {
-                if String(describing: type(of: view)).contains("Hosting") {
-                    return view
+            var responder: UIResponder? = next
+            while let current = responder {
+                if let controller = current as? UIViewController {
+                    return controller.view
                 }
-                if view.bounds.width > 120 && view.bounds.height > 120 {
-                    fallback = view
-                }
-                cursor = view.superview
+                responder = current.next
             }
-            return fallback ?? window?.rootViewController?.view
+            return window?.rootViewController?.view
         }
     }
 

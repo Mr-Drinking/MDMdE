@@ -3,7 +3,9 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 格式栏与智能粘贴模块（ADR-012）：
-//   · 键盘上方三段式原生 Liquid Glass 悬浮条：左侧独立「撤销 / 重做」双键胶囊 + 中间可横向滑动的格式胶囊 + 右侧固定收起键盘圆钮；
+//   · 键盘上方三段式原生 Liquid Glass 悬浮条：左侧「撤销、重做」胶囊 + 中间可横向滑动的格式胶囊 + 右侧「隐藏键盘」圆钮；
+//     按钮点按区 44×44pt、符号跟随动态字体并支持大内容查看器；宽屏（iPad）键盘自带快捷栏时只留中间胶囊并按内容收拢居中；
+//   · 输入法组字中、光标在代码块或 YAML 头里时格式按钮不可用（不把拼音包进标记，不改写代码）；
 //   · 格式按钮全部调用 MarkdownCore.FormatToggle（读取 DocumentStructureModule 的结构层，支持切换去除、中文标点改插 HTML、互斥块级切换、保留表格光标格）；
 //   · 点击表格按钮弹出原生行列选择器（支持交互式网格与微调步进器新建任意行列数表格；光标已在表格内时额外提供一键对齐）；
 //   · 接管粘贴：选中文字粘贴网址自动变 `[选中文字](网址)`；剪贴板是图片时自动保存到文稿旁 `assets/` 并插入相对链接。
@@ -19,10 +21,14 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
     private let onShowToast: ((String) -> Void)?
 
     private var theme: AppTheme
-    private var accessoryBar: UIInputView?
+    private var accessoryBar: FormatAccessoryBar?
     private weak var undoButton: UIButton?
     private weak var redoButton: UIButton?
     private weak var tableButton: UIButton?
+    /// 受组字与代码块状态影响的格式按钮（撤销、重做、查找、隐藏键盘不在其中）。
+    private var formatButtons: [UIButton] = []
+    private var lastUndoState: (Bool, Bool)?
+    private var lastFormatEnabled: Bool?
 
     init(
         textView: EditorTextView,
@@ -65,13 +71,35 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         textView.inputAccessoryView = nil
         textView.onCustomPaste = nil
         accessoryBar = nil
+        formatButtons = []
     }
 
+    /// 撤销、重做与格式按钮的可用状态；只在状态真的变化时才重设按钮配置（每次击键都会调用）。
     func updateUndoRedoButtons() {
         let canUndo = textView.undoManager?.canUndo ?? false
         let canRedo = textView.undoManager?.canRedo ?? false
-        applyEnabledAppearance(undoButton, enabled: canUndo)
-        applyEnabledAppearance(redoButton, enabled: canRedo)
+        if lastUndoState.map({ $0 != (canUndo, canRedo) }) ?? true {
+            lastUndoState = (canUndo, canRedo)
+            applyEnabledAppearance(undoButton, enabled: canUndo)
+            applyEnabledAppearance(redoButton, enabled: canRedo)
+        }
+        let formatEnabled = isFormattingAllowed
+        if lastFormatEnabled != formatEnabled {
+            lastFormatEnabled = formatEnabled
+            for button in formatButtons {
+                applyEnabledAppearance(button, enabled: formatEnabled)
+            }
+        }
+    }
+
+    /// 组字中不动文本；光标在代码块或 YAML 头里时不套 Markdown 标记（审计第十节第 4 部分）。
+    private var isFormattingAllowed: Bool {
+        guard textView.isEditable, textView.markedTextRange == nil else { return false }
+        let location = textView.primarySelectedRange.location
+        let length = textView.textStorage.length
+        guard length > 0 else { return true }
+        let probe = min(location, length - 1)
+        return !structure.index.codeBlocks.isCode(at: probe)
     }
 
     private func applyEnabledAppearance(_ button: UIButton?, enabled: Bool) {
@@ -82,31 +110,15 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         button.configuration = config
     }
 
-    // MARK: - 键盘上方三段式原生 Liquid Glass 悬浮格式条（撤销/重做独立成左胶囊）
+    // MARK: - 键盘上方三段式原生 Liquid Glass 悬浮格式条
 
-    private func buildAccessoryBar() -> UIInputView {
-        let bar = UIInputView(frame: CGRect(x: 0, y: 0, width: 375, height: 54), inputViewStyle: .default)
-        bar.allowsSelfSizing = true
-        bar.backgroundColor = .clear
-
-        let containerEffect = UIGlassContainerEffect()
-        containerEffect.spacing = 8
-        let glassContainer = UIVisualEffectView(effect: containerEffect)
-        glassContainer.translatesAutoresizingMaskIntoConstraints = false
-
-        // 1. 左侧独立「撤销 / 重做」玻璃胶囊（不随格式工具滚动出视口）
-        let undoRedoGlass = UIGlassEffect(style: .regular)
-        undoRedoGlass.isInteractive = true
-        let undoRedoPill = UIVisualEffectView(effect: undoRedoGlass)
-        undoRedoPill.cornerConfiguration = .capsule()
-        undoRedoPill.translatesAutoresizingMaskIntoConstraints = false
-
-        let undoBtn = makeBarButton(symbol: "arrow.uturn.backward", label: "撤销", minWidth: 34) { [weak self] in
+    private func buildAccessoryBar() -> FormatAccessoryBar {
+        let undoBtn = makeBarButton(symbol: "arrow.uturn.backward", label: "撤销") { [weak self] in
             self?.textView.undoManager?.undo()
             self?.onDidProgrammaticEdit()
             self?.updateUndoRedoButtons()
         }
-        let redoBtn = makeBarButton(symbol: "arrow.uturn.forward", label: "重做", minWidth: 34) { [weak self] in
+        let redoBtn = makeBarButton(symbol: "arrow.uturn.forward", label: "重做") { [weak self] in
             self?.textView.undoManager?.redo()
             self?.onDidProgrammaticEdit()
             self?.updateUndoRedoButtons()
@@ -114,146 +126,61 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         undoButton = undoBtn
         redoButton = redoBtn
 
-        let undoRedoStack = UIStackView(arrangedSubviews: [undoBtn, redoBtn])
-        undoRedoStack.axis = .horizontal
-        undoRedoStack.alignment = .center
-        undoRedoStack.spacing = 0
-        undoRedoStack.translatesAutoresizingMaskIntoConstraints = false
-        undoRedoPill.contentView.addSubview(undoRedoStack)
-
-        // 2. 中间可横向滑动的格式胶囊
-        let mainGlass = UIGlassEffect(style: .regular)
-        mainGlass.isInteractive = true
-        let mainPill = UIVisualEffectView(effect: mainGlass)
-        mainPill.cornerConfiguration = .capsule()
-        mainPill.translatesAutoresizingMaskIntoConstraints = false
-
-        let scroll = UIScrollView()
-        scroll.showsHorizontalScrollIndicator = false
-        scroll.alwaysBounceHorizontal = true
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-
-        let stack = UIStackView()
-        stack.axis = .horizontal
-        stack.alignment = .center
-        stack.spacing = 2
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
         let tblBtn = makeBarButton(symbol: "tablecells", label: "表格") { [weak self] in
             self?.presentTablePicker()
         }
         tableButton = tblBtn
 
-        let buttons: [UIView] = [
-            makeBarButton(symbol: "bold", label: "加粗") { [weak self] in self?.toggleInline(.strong) },
-            makeBarButton(symbol: "italic", label: "斜体") { [weak self] in self?.toggleInline(.emphasis) },
-            makeBarButton(symbol: "strikethrough", label: "删除线") { [weak self] in self?.toggleInline(.strikethrough) },
-            makeBarButton(symbol: "chevron.left.forwardslash.chevron.right", label: "行内代码") { [weak self] in self?.toggleInlineCode() },
-            makeDivider(),
-            makeBarButton(title: "H", label: "标题") { [weak self] in self?.cycleHeading() },
-            makeBarButton(symbol: "text.quote", label: "引用") { [weak self] in self?.toggleBlock(.blockquote) },
-            makeBarButton(symbol: "list.bullet", label: "无序列表") { [weak self] in self?.toggleBlock(.bulletList) },
-            makeBarButton(symbol: "checklist", label: "任务列表") { [weak self] in self?.toggleBlock(.taskList) },
-            makeBarButton(symbol: "link", label: "插入链接") { [weak self] in self?.insertLinkTemplate() },
-            tblBtn,
-            makeBarButton(symbol: "magnifyingglass", label: "查找与替换") { [weak self] in
-                self?.textView.findInteraction?.presentFindNavigator(showingReplace: true)
-            },
-        ]
-
-        for view in buttons {
-            stack.addArrangedSubview(view)
+        // 按使用频率排序：放大后竖屏一屏只露四五个按钮
+        let bold = makeBarButton(symbol: "bold", label: "粗体") { [weak self] in self?.toggleInline(.strong) }
+        let heading = makeBarButton(symbol: "number", label: "标题") { [weak self] in self?.cycleHeading() }
+        let bullet = makeBarButton(symbol: "list.bullet", label: "项目符号列表") { [weak self] in self?.toggleBlock(.bulletList) }
+        let checklist = makeBarButton(symbol: "checklist", label: "核对清单") { [weak self] in self?.toggleBlock(.taskList) }
+        let italic = makeBarButton(symbol: "italic", label: "斜体") { [weak self] in self?.toggleInline(.emphasis) }
+        let link = makeBarButton(symbol: "link", label: "添加链接") { [weak self] in self?.insertLinkTemplate() }
+        let quote = makeBarButton(symbol: "text.quote", label: "引用") { [weak self] in self?.toggleBlock(.blockquote) }
+        let strike = makeBarButton(symbol: "strikethrough", label: "删除线") { [weak self] in self?.toggleInline(.strikethrough) }
+        let code = makeBarButton(symbol: "chevron.left.forwardslash.chevron.right", label: "行内代码") { [weak self] in self?.toggleInlineCode() }
+        let find = makeBarButton(symbol: "magnifyingglass", label: "查找和替换") { [weak self] in
+            guard let self else { return }
+            // 查找界面出来前先收起表格选择器之类的弹窗
+            self.hostingViewController()?.presentedViewController?.dismiss(animated: false)
+            self.textView.findInteraction?.presentFindNavigator(showingReplace: true)
         }
-        scroll.addSubview(stack)
-        mainPill.contentView.addSubview(scroll)
+        formatButtons = [bold, heading, bullet, checklist, italic, link, quote, strike, code, tblBtn]
 
-        // 3. 右侧独立收起键盘圆钮
-        let dismissGlass = UIGlassEffect(style: .regular)
-        dismissGlass.isInteractive = true
-        let dismissPill = UIVisualEffectView(effect: dismissGlass)
-        dismissPill.cornerConfiguration = .capsule()
-        dismissPill.translatesAutoresizingMaskIntoConstraints = false
-
-        let dismissBtn = makeBarButton(symbol: "keyboard.chevron.compact.down", label: "收起键盘") { [weak self] in
+        let dismissBtn = makeBarButton(symbol: "keyboard.chevron.compact.down", label: "隐藏键盘") { [weak self] in
             self?.textView.resignFirstResponder()
         }
-        dismissPill.contentView.addSubview(dismissBtn)
 
-        glassContainer.contentView.addSubview(undoRedoPill)
-        glassContainer.contentView.addSubview(mainPill)
-        glassContainer.contentView.addSubview(dismissPill)
-        bar.addSubview(glassContainer)
-
-        NSLayoutConstraint.activate([
-            bar.heightAnchor.constraint(equalToConstant: 54),
-
-            glassContainer.leadingAnchor.constraint(equalTo: bar.safeAreaLayoutGuide.leadingAnchor, constant: 10),
-            glassContainer.trailingAnchor.constraint(equalTo: bar.safeAreaLayoutGuide.trailingAnchor, constant: -10),
-            glassContainer.topAnchor.constraint(equalTo: bar.topAnchor, constant: 4),
-            glassContainer.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -8),
-
-            undoRedoPill.leadingAnchor.constraint(equalTo: glassContainer.contentView.leadingAnchor),
-            undoRedoPill.centerYAnchor.constraint(equalTo: glassContainer.contentView.centerYAnchor),
-            undoRedoPill.heightAnchor.constraint(equalToConstant: 42),
-
-            undoRedoStack.leadingAnchor.constraint(equalTo: undoRedoPill.contentView.leadingAnchor, constant: 4),
-            undoRedoStack.trailingAnchor.constraint(equalTo: undoRedoPill.contentView.trailingAnchor, constant: -4),
-            undoRedoStack.topAnchor.constraint(equalTo: undoRedoPill.contentView.topAnchor),
-            undoRedoStack.bottomAnchor.constraint(equalTo: undoRedoPill.contentView.bottomAnchor),
-
-            mainPill.leadingAnchor.constraint(equalTo: undoRedoPill.trailingAnchor, constant: 8),
-            mainPill.topAnchor.constraint(equalTo: glassContainer.contentView.topAnchor),
-            mainPill.bottomAnchor.constraint(equalTo: glassContainer.contentView.bottomAnchor),
-            mainPill.trailingAnchor.constraint(equalTo: dismissPill.leadingAnchor, constant: -8),
-
-            scroll.leadingAnchor.constraint(equalTo: mainPill.contentView.leadingAnchor, constant: 6),
-            scroll.trailingAnchor.constraint(equalTo: mainPill.contentView.trailingAnchor, constant: -6),
-            scroll.topAnchor.constraint(equalTo: mainPill.contentView.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: mainPill.contentView.bottomAnchor),
-
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 2),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -4),
-            stack.topAnchor.constraint(equalTo: scroll.frameLayoutGuide.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: scroll.frameLayoutGuide.bottomAnchor),
-
-            dismissPill.trailingAnchor.constraint(equalTo: glassContainer.contentView.trailingAnchor),
-            dismissPill.centerYAnchor.constraint(equalTo: glassContainer.contentView.centerYAnchor),
-            dismissPill.widthAnchor.constraint(equalToConstant: 42),
-            dismissPill.heightAnchor.constraint(equalToConstant: 42),
-
-            dismissBtn.centerXAnchor.constraint(equalTo: dismissPill.contentView.centerXAnchor),
-            dismissBtn.centerYAnchor.constraint(equalTo: dismissPill.contentView.centerYAnchor),
-            dismissBtn.widthAnchor.constraint(equalToConstant: 42),
-            dismissBtn.heightAnchor.constraint(equalToConstant: 42),
-        ])
-
-        return bar
+        return FormatAccessoryBar(
+            leadingButtons: [undoBtn, redoBtn],
+            formatItems: [bold, heading, bullet, checklist, italic, link, makeDivider(), quote, strike, code, tblBtn, find],
+            trailingButton: dismissBtn
+        )
     }
 
     private func makeBarButton(
-        symbol: String? = nil,
-        title: String? = nil,
+        symbol: String,
         label: String,
-        minWidth: CGFloat = 34,
         action: @escaping () -> Void
     ) -> UIButton {
         var config = UIButton.Configuration.plain()
         config.baseForegroundColor = .label
-        config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 7, bottom: 6, trailing: 7)
-        if let symbol {
-            config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
-        }
-        if let title {
-            var attr = AttributedString(title)
-            attr.font = .systemFont(ofSize: 15, weight: .semibold)
-            config.attributedTitle = attr
-        }
+        config.contentInsets = .zero
+        // 符号跟随动态字体（body 文字样式约 17–19pt），大字号下一起放大
+        config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .body, scale: .large)
+        config.image = UIImage(systemName: symbol)
         let button = UIButton(configuration: config, primaryAction: UIAction { _ in action() })
         button.accessibilityLabel = label
+        button.showsLargeContentViewer = true
+        button.largeContentTitle = label
+        button.largeContentImage = UIImage(systemName: symbol)
+        button.addInteraction(UILargeContentViewerInteraction())
         button.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(greaterThanOrEqualToConstant: minWidth),
-            button.heightAnchor.constraint(equalToConstant: 34),
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            button.heightAnchor.constraint(equalToConstant: 44),
         ])
         return button
     }
@@ -262,100 +189,79 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         let view = UIView()
         view.backgroundColor = .separator
         view.translatesAutoresizingMaskIntoConstraints = false
+        view.isAccessibilityElement = false
         NSLayoutConstraint.activate([
             view.widthAnchor.constraint(equalToConstant: 0.5),
-            view.heightAnchor.constraint(equalToConstant: 18),
+            view.heightAnchor.constraint(equalToConstant: 20),
         ])
         return view
     }
 
     // MARK: - 格式切换操作
 
-    private func toggleInline(_ marker: InlineMarker) {
+    /// 外接键盘 ⌘B。
+    func toggleBoldface() {
+        guard isFormattingAllowed else { return }
+        toggleInline(.strong)
+    }
+
+    /// 外接键盘 ⌘I。
+    func toggleItalics() {
+        guard isFormattingAllowed else { return }
+        toggleInline(.emphasis)
+    }
+
+    private func currentParagraph() -> (range: NSRange, text: String, localSelection: NSRange)? {
+        guard isFormattingAllowed else { return nil }
         let selection = textView.primarySelectedRange
-        let fullText = (textView.text ?? "") as NSString
+        let fullText = textView.textStorage.string as NSString
         let paraRange = fullText.paragraphRange(for: NSRange(location: min(selection.location, fullText.length), length: 0))
         let clippedSel = NSIntersectionRange(selection, paraRange)
         let localSel = NSRange(location: max(0, clippedSel.location - paraRange.location), length: clippedSel.length)
-        let paraText = fullText.substring(with: paraRange)
-        let parsed = structure.parsedParagraph(text: paraText, at: paraRange.location)
+        return (paraRange, fullText.substring(with: paraRange), localSel)
+    }
 
-        let edit = FormatToggle.toggleInline(marker, in: paraText, selection: localSel, parsed: parsed)
-        applyLocalEdit(edit, paragraphOffset: paraRange.location)
+    private func toggleInline(_ marker: InlineMarker) {
+        guard let para = currentParagraph() else { return }
+        let parsed = structure.parsedParagraph(text: para.text, at: para.range.location)
+        let edit = FormatToggle.toggleInline(marker, in: para.text, selection: para.localSelection, parsed: parsed)
+        applyLocalEdit(edit, paragraphOffset: para.range.location)
     }
 
     private func toggleInlineCode() {
-        let selection = textView.primarySelectedRange
-        let fullText = (textView.text ?? "") as NSString
-        let paraRange = fullText.paragraphRange(for: NSRange(location: min(selection.location, fullText.length), length: 0))
-        let clippedSel = NSIntersectionRange(selection, paraRange)
-        let localSel = NSRange(location: max(0, clippedSel.location - paraRange.location), length: clippedSel.length)
-        let paraText = fullText.substring(with: paraRange)
-        let parsed = structure.parsedParagraph(text: paraText, at: paraRange.location)
-
-        let edit = FormatToggle.toggleInlineCode(in: paraText, selection: localSel, parsed: parsed)
-        applyLocalEdit(edit, paragraphOffset: paraRange.location)
+        guard let para = currentParagraph() else { return }
+        let parsed = structure.parsedParagraph(text: para.text, at: para.range.location)
+        let edit = FormatToggle.toggleInlineCode(in: para.text, selection: para.localSelection, parsed: parsed)
+        applyLocalEdit(edit, paragraphOffset: para.range.location)
     }
 
-    /// 标题循环：普通段落 → H1 → H2 → H3 → 普通段落（单按钮顺手操作，类似 iA Writer / Bear）。
+    /// 标题循环：正文 → H1 → H2 → H3 → H4 → 正文（作者定：保持轻点循环，循环到 H4）。
     private func cycleHeading() {
-        let selection = textView.primarySelectedRange
-        let fullText = (textView.text ?? "") as NSString
-        let paraRange = fullText.paragraphRange(for: NSRange(location: min(selection.location, fullText.length), length: 0))
-        let paraText = fullText.substring(with: paraRange)
-        let parsed = structure.parsedParagraph(text: paraText, at: paraRange.location)
-
-        let nextStyle: BlockFormatStyle
-        if case .heading(let level, _, _) = parsed.blockKind {
-            nextStyle = level < 3 ? .heading(level + 1) : .heading(level)
-        } else {
-            nextStyle = .heading(1)
-        }
-        toggleBlock(nextStyle)
+        guard let para = currentParagraph() else { return }
+        let edit = FormatToggle.cycleHeading(in: para.text, selection: para.localSelection, maxLevel: 4)
+        applyLocalEdit(edit, paragraphOffset: para.range.location)
     }
 
     private func toggleBlock(_ style: BlockFormatStyle) {
-        let selection = textView.primarySelectedRange
-        let fullText = (textView.text ?? "") as NSString
-        let paraRange = fullText.paragraphRange(for: NSRange(location: min(selection.location, fullText.length), length: 0))
-        let localSel = NSRange(
-            location: max(0, selection.location - paraRange.location),
-            length: min(selection.length, max(0, NSMaxRange(paraRange) - selection.location))
-        )
-        let paraText = fullText.substring(with: paraRange)
-        let edit = FormatToggle.toggleBlock(style, in: paraText, selection: localSel)
-        applyLocalEdit(edit, paragraphOffset: paraRange.location)
+        guard let para = currentParagraph() else { return }
+        let edit = FormatToggle.toggleBlock(style, in: para.text, selection: para.localSelection)
+        applyLocalEdit(edit, paragraphOffset: para.range.location)
     }
 
+    /// 选区跨行时只给第一行加链接，不生成跨行的 `[a\nb]()`。
     private func insertLinkTemplate() {
-        let sel = textView.primarySelectedRange
-        let ns = (textView.text ?? "") as NSString
-        if sel.length > 0 {
-            let selected = ns.substring(with: sel)
-            let replacement = "[\(selected)]()"
-            let edit = FormatEdit(
-                replaceRange: sel,
-                replacement: replacement,
-                newSelection: NSRange(location: sel.location + (selected as NSString).length + 3, length: 0)
-            )
-            applyDocumentEdit(edit)
-        } else {
-            let edit = FormatEdit(
-                replaceRange: sel,
-                replacement: "[]()",
-                newSelection: NSRange(location: sel.location + 1, length: 0)
-            )
-            applyDocumentEdit(edit)
-        }
+        guard isFormattingAllowed else { return }
+        let edit = FormatToggle.insertLink(in: textView.textStorage.string, selection: textView.primarySelectedRange)
+        applyDocumentEdit(edit)
     }
 
     // MARK: - 表格新建（选行列数）与对齐弹窗
 
     private func presentTablePicker() {
-        guard let host = hostingViewController() else { return }
+        guard isFormattingAllowed, let host = hostingViewController() else { return }
         if host.presentedViewController != nil { return }
 
-        let fullText = textView.text ?? ""
+        let fullText = textView.textStorage.string
         let caret = textView.primarySelectedRange.location
         let insideTable = FormatToggle.isCursorInsideTable(in: fullText, caretOffset: caret)
 
@@ -366,7 +272,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
                 let edit = FormatToggle.insertTable(
                     rows: rows,
                     columns: cols,
-                    in: self.textView.text ?? "",
+                    in: self.textView.textStorage.string,
                     selection: self.textView.primarySelectedRange
                 )
                 self.applyDocumentEdit(edit)
@@ -412,7 +318,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
     }
 
     private func alignTable() {
-        let fullText = textView.text ?? ""
+        let fullText = textView.textStorage.string
         let caret = textView.primarySelectedRange.location
         guard let edit = FormatToggle.formatTablePreservingCaret(in: fullText, caretOffset: caret) else {
             return
@@ -428,7 +334,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         // 1. 选中文字 + 剪贴板是网址 → 自动变成 `[选中文字](网址)`
         if let pastedString = pb.string {
             let sel = textView.primarySelectedRange
-            if let edit = FormatToggle.pasteURL(pastedString, replacing: sel, in: textView.text ?? "") {
+            if let edit = FormatToggle.pasteURL(pastedString, replacing: sel, in: textView.textStorage.string) {
                 applyDocumentEdit(edit)
                 return true
             }
@@ -475,6 +381,144 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
     }
 }
 
+// MARK: - 格式条视图（按尺寸类决定是否显示撤销、重做与隐藏键盘）
+
+private final class FormatAccessoryBar: UIInputView {
+    private let undoRedoPill: UIVisualEffectView
+    private let mainPill: UIVisualEffectView
+    private let dismissPill: UIVisualEffectView
+    private let stack = UIStackView()
+    private let scroll = UIScrollView()
+    private var fullWidthConstraints: [NSLayoutConstraint] = []
+    private var compactCenteredConstraints: [NSLayoutConstraint] = []
+
+    init(leadingButtons: [UIButton], formatItems: [UIView], trailingButton: UIButton) {
+        func glass() -> UIVisualEffectView {
+            let effect = UIGlassEffect(style: .regular)
+            effect.isInteractive = true
+            let view = UIVisualEffectView(effect: effect)
+            view.cornerConfiguration = .capsule()
+            view.translatesAutoresizingMaskIntoConstraints = false
+            return view
+        }
+        undoRedoPill = glass()
+        mainPill = glass()
+        dismissPill = glass()
+        super.init(frame: CGRect(x: 0, y: 0, width: 375, height: 60), inputViewStyle: .default)
+        allowsSelfSizing = true
+        backgroundColor = .clear
+
+        let containerEffect = UIGlassContainerEffect()
+        containerEffect.spacing = 8
+        let glassContainer = UIVisualEffectView(effect: containerEffect)
+        glassContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        let undoRedoStack = UIStackView(arrangedSubviews: leadingButtons)
+        undoRedoStack.axis = .horizontal
+        undoRedoStack.alignment = .center
+        undoRedoStack.translatesAutoresizingMaskIntoConstraints = false
+        undoRedoPill.contentView.addSubview(undoRedoStack)
+
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.alwaysBounceHorizontal = true
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 2
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        for item in formatItems {
+            stack.addArrangedSubview(item)
+        }
+        scroll.addSubview(stack)
+        mainPill.contentView.addSubview(scroll)
+
+        trailingButton.translatesAutoresizingMaskIntoConstraints = false
+        dismissPill.contentView.addSubview(trailingButton)
+
+        glassContainer.contentView.addSubview(undoRedoPill)
+        glassContainer.contentView.addSubview(mainPill)
+        glassContainer.contentView.addSubview(dismissPill)
+        addSubview(glassContainer)
+
+        let content = glassContainer.contentView
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 60),
+
+            glassContainer.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 10),
+            glassContainer.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -10),
+            glassContainer.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            glassContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+
+            undoRedoPill.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            undoRedoPill.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            undoRedoPill.heightAnchor.constraint(equalToConstant: 48),
+
+            undoRedoStack.leadingAnchor.constraint(equalTo: undoRedoPill.contentView.leadingAnchor, constant: 2),
+            undoRedoStack.trailingAnchor.constraint(equalTo: undoRedoPill.contentView.trailingAnchor, constant: -2),
+            undoRedoStack.centerYAnchor.constraint(equalTo: undoRedoPill.contentView.centerYAnchor),
+
+            mainPill.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            mainPill.heightAnchor.constraint(equalToConstant: 48),
+
+            scroll.leadingAnchor.constraint(equalTo: mainPill.contentView.leadingAnchor, constant: 4),
+            scroll.trailingAnchor.constraint(equalTo: mainPill.contentView.trailingAnchor, constant: -4),
+            scroll.topAnchor.constraint(equalTo: mainPill.contentView.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: mainPill.contentView.bottomAnchor),
+
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.frameLayoutGuide.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: scroll.frameLayoutGuide.bottomAnchor),
+
+            dismissPill.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            dismissPill.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            dismissPill.widthAnchor.constraint(equalToConstant: 48),
+            dismissPill.heightAnchor.constraint(equalToConstant: 48),
+
+            trailingButton.centerXAnchor.constraint(equalTo: dismissPill.contentView.centerXAnchor),
+            trailingButton.centerYAnchor.constraint(equalTo: dismissPill.contentView.centerYAnchor),
+        ])
+
+        // 窄屏：中间胶囊夹在左右两个胶囊之间、拉满
+        fullWidthConstraints = [
+            mainPill.leadingAnchor.constraint(equalTo: undoRedoPill.trailingAnchor, constant: 8),
+            mainPill.trailingAnchor.constraint(equalTo: dismissPill.leadingAnchor, constant: -8),
+        ]
+        // 宽屏：键盘自带快捷栏已有撤销、重做和隐藏键盘，只留中间胶囊，按内容收拢后居中
+        let fitWidth = mainPill.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: 8)
+        fitWidth.priority = .defaultHigh
+        compactCenteredConstraints = [
+            mainPill.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            mainPill.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor),
+            fitWidth,
+        ]
+
+        registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self]) { (self: FormatAccessoryBar, _) in
+            self.applyLayoutForCurrentTraits()
+        }
+        applyLayoutForCurrentTraits()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("不从 nib 加载")
+    }
+
+    /// 横竖都是常规尺寸类时（iPad 全屏或宽窗口）键盘带快捷栏；iPhone 横屏宽度虽是常规，但键盘没有快捷栏，仍显示全部按钮。
+    private func applyLayoutForCurrentTraits() {
+        let hasSystemShortcutBar = traitCollection.horizontalSizeClass == .regular
+            && traitCollection.verticalSizeClass == .regular
+        undoRedoPill.isHidden = hasSystemShortcutBar
+        dismissPill.isHidden = hasSystemShortcutBar
+        if hasSystemShortcutBar {
+            NSLayoutConstraint.deactivate(fullWidthConstraints)
+            NSLayoutConstraint.activate(compactCenteredConstraints)
+        } else {
+            NSLayoutConstraint.deactivate(compactCenteredConstraints)
+            NSLayoutConstraint.activate(fullWidthConstraints)
+        }
+    }
+}
+
 // MARK: - 原生表格行列数选择器弹窗（交互网格 + 行列微调 + 可选对齐当前表格）
 
 private final class TablePickerViewController: UIViewController {
@@ -505,7 +549,24 @@ private final class TablePickerViewController: UIViewController {
         self.onInsert = onInsert
         self.onAlignCurrentTable = onAlignCurrentTable
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 268, height: canAlignCurrentTable ? 372 : 320)
+        preferredContentSize = CGSize(width: 280, height: canAlignCurrentTable ? 372 : 320)
+    }
+
+    private let scrollView = UIScrollView()
+    private let rootStack = UIStackView()
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // 不写死高度：按内容算；横屏高度不够时外层可以滚动，步进器和插入按钮不会被挤掉（审计第二节第 5 条）
+        let fitting = rootStack.systemLayoutSizeFitting(
+            CGSize(width: 280 - 28, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        )
+        let target = CGSize(width: 280, height: ceil(fitting.height + 28))
+        if abs(preferredContentSize.height - target.height) > 1 {
+            preferredContentSize = target
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -520,17 +581,25 @@ private final class TablePickerViewController: UIViewController {
     }
 
     private func buildUI() {
-        let rootStack = UIStackView()
         rootStack.axis = .vertical
         rootStack.spacing = 10
         rootStack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(rootStack)
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.alwaysBounceVertical = false
+        view.addSubview(scrollView)
+        scrollView.addSubview(rootStack)
 
         NSLayoutConstraint.activate([
-            rootStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14),
-            rootStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
-            rootStack.topAnchor.constraint(equalTo: view.topAnchor, constant: 14),
-            rootStack.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -14),
+            scrollView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+
+            rootStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 14),
+            rootStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -14),
+            rootStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 14),
+            rootStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -14),
+            rootStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -28),
         ])
 
         if canAlignCurrentTable {
@@ -554,9 +623,12 @@ private final class TablePickerViewController: UIViewController {
             rootStack.addArrangedSubview(sep)
         }
 
-        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        titleLabel.textColor = .secondaryLabel
+        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.textColor = .label
         titleLabel.textAlignment = .center
+        titleLabel.text = "新建表格"
+        titleLabel.accessibilityTraits.insert(.header)
         rootStack.addArrangedSubview(titleLabel)
 
         // 交互式 6列 × 5行 预览网格（支持点选与滑动选择，第 1 行标示为表头）
@@ -577,7 +649,7 @@ private final class TablePickerViewController: UIViewController {
         ])
 
         cellViews = []
-        for r in 0..<gridRows {
+        for _ in 0..<gridRows {
             let rowStack = UIStackView()
             rowStack.axis = .horizontal
             rowStack.spacing = 5
@@ -613,13 +685,16 @@ private final class TablePickerViewController: UIViewController {
         rowsStepper.value = Double(selectedRows)
         rowsStepper.addTarget(self, action: #selector(stepperChanged), for: .valueChanged)
 
+        colsStepper.accessibilityLabel = "列数"
+        rowsStepper.accessibilityLabel = "行数（含表头）"
         rootStack.addArrangedSubview(makeStepperRow(title: "列数", valueLabel: colsValueLabel, stepper: colsStepper))
         rootStack.addArrangedSubview(makeStepperRow(title: "行数（含表头）", valueLabel: rowsValueLabel, stepper: rowsStepper))
 
         var insertConfig = UIButton.Configuration.filled()
         insertConfig.cornerStyle = .capsule
+        insertConfig.title = "插入表格"
         insertButton.configuration = insertConfig
-        insertButton.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        insertButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         insertButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             let r = self.selectedRows
@@ -634,10 +709,13 @@ private final class TablePickerViewController: UIViewController {
     private func makeStepperRow(title: String, valueLabel: UILabel, stepper: UIStepper) -> UIView {
         let nameLabel = UILabel()
         nameLabel.text = title
-        nameLabel.font = .systemFont(ofSize: 13)
+        nameLabel.font = .preferredFont(forTextStyle: .subheadline)
+        nameLabel.adjustsFontForContentSizeCategory = true
         nameLabel.textColor = .label
+        nameLabel.isAccessibilityElement = false
 
-        valueLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .semibold)
+        valueLabel.isAccessibilityElement = false
         valueLabel.textColor = .secondaryLabel
         valueLabel.setContentHuggingPriority(.required, for: .horizontal)
 
@@ -670,13 +748,12 @@ private final class TablePickerViewController: UIViewController {
     }
 
     private func refreshSelectionUI() {
-        titleLabel.text = "新建表格：\(selectedCols)列 × \(selectedRows)行（含表头）"
+        // 行列数只在步进器旁边显示一次（原来标题、步进器、按钮里各重复一遍）
         colsValueLabel.text = "\(selectedCols)"
         rowsValueLabel.text = "\(selectedRows)"
-
-        var config = insertButton.configuration
-        config?.title = "插入 \(selectedCols)×\(selectedRows) 表格"
-        insertButton.configuration = config
+        colsStepper.accessibilityValue = "\(selectedCols)列"
+        rowsStepper.accessibilityValue = "\(selectedRows)行"
+        gridContainer.accessibilityLabel = "\(selectedCols)列，\(selectedRows)行"
 
         let visibleCols = min(selectedCols, gridCols)
         let visibleRows = min(selectedRows, gridRows)

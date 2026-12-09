@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 辅助面板集合：设置、文稿大纲（真跳转）、文稿统计面板（字数/字符/段落/阅读时长/结构明细）、
-// 共享/导出（含干净富文本 HTML 拷贝）、目标文件夹选择、系统文件夹选择器与 QuickLook 预览。
+// 辅助面板集合：设置、大纲（点按跳到对应行）、文稿统计（系统分组列表）、移动到文件夹、QuickLook 预览。
+// 共享与导出不再有中间页：菜单里的「共享…」直接弹系统共享表单（审计第五节）。
 
 import MarkdownCore
 import QuickLook
@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 
 struct SheetRouter: View {
     let sheet: ActiveSheet
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
 
     var body: some View {
         switch sheet {
@@ -23,174 +23,82 @@ struct SheetRouter: View {
             OutlineSheet(documentPath: path)
         case .stats(let path):
             DocumentStatsSheet(documentPath: path)
-        case .exportDoc(let path):
-            ExportSheet(documentPath: path)
         case .quickLook(let url):
             QuickLookSheet(fileURL: url)
+        case .movePicker(let request):
+            MovePickerSheet(request: request)
         }
     }
 }
 
-// MARK: - 文稿统计面板（参考 Bear / iA Writer / Ulysses 风格）
+// MARK: - 文稿统计（系统分组列表，口径写在节脚注里；审计第五节）
 
 struct DocumentStatsSheet: View {
     let documentPath: String
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let text = model.sessions.existingSession(for: documentPath)?.currentText
-            ?? model.store.readTextFromDisk(at: documentPath)
-            ?? ""
+        let text = model.currentText(of: documentPath)
         let stats = WordCounter.count(text)
         let headingCount = OutlineScanner.headings(in: text).count
         let codeBlockCount = CodeBlockMap(text: text).ranges.count
         let fileURL = model.store.url(for: documentPath)
-        let fileSize = fileSizeText(for: fileURL)
-        let modifiedAt = modifiedDateText(for: fileURL)
 
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    LazyVGrid(
-                        columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
-                        spacing: 12
-                    ) {
-                        statCard(
-                            title: "字数",
-                            value: formattedCount(stats.words),
-                            footnote: "中文逐字，西文按词",
-                            symbol: "character.textbox",
-                            tint: .blue
-                        )
-                        statCard(
-                            title: "字符数",
-                            value: formattedCount(stats.characters),
-                            footnote: "含空白\(formattedCount(stats.charactersIncludingSpaces))",
-                            symbol: "textformat.123",
-                            tint: .indigo
-                        )
-                        statCard(
-                            title: "段落与行",
-                            value: "\(formattedCount(stats.paragraphs))段",
-                            footnote: "共\(formattedCount(stats.lines))行",
-                            symbol: "text.alignleft",
-                            tint: .teal
-                        )
-                        statCard(
-                            title: "预计阅读",
-                            value: readingTimeText(seconds: stats.estimatedReadingSeconds),
-                            footnote: "按每分钟400字估算",
-                            symbol: "clock",
-                            tint: .orange
-                        )
-                    }
+            List {
+                Section {
+                    LabeledContent("字数", value: formatted(stats.words))
+                    LabeledContent("字符数", value: formatted(stats.charactersIncludingSpaces))
+                    LabeledContent("不含空格的字符数", value: formatted(stats.characters))
+                    LabeledContent("段落", value: formatted(stats.paragraphs))
+                    LabeledContent("行", value: formatted(stats.lines))
+                    LabeledContent("预计阅读时间", value: readingTimeText(seconds: stats.estimatedReadingSeconds))
+                } footer: {
+                    Text("字数按中文一个字算一个、西文一个词算一个统计；阅读时间按每分钟400字估算。")
+                }
 
-                    detailSection(title: "构成明细") {
-                        detailRow("中日韩文字", value: "\(formattedCount(stats.cjkCharacters))字")
-                        Divider().padding(.leading, 14)
-                        detailRow("西文词数", value: "\(formattedCount(stats.latinWords))词")
-                        Divider().padding(.leading, 14)
-                        detailRow("标题数", value: "\(headingCount)个")
-                        Divider().padding(.leading, 14)
-                        detailRow("代码块", value: "\(codeBlockCount)段")
-                    }
+                Section("构成") {
+                    LabeledContent("汉字和假名", value: formatted(stats.cjkCharacters))
+                    LabeledContent("西文词", value: formatted(stats.latinWords))
+                    LabeledContent("标题", value: formatted(headingCount))
+                    LabeledContent("代码块", value: formatted(codeBlockCount))
+                }
 
-                    detailSection(title: "文件信息") {
-                        detailRow("文件名", value: WorkspacePath.name(of: documentPath))
-                        Divider().padding(.leading, 14)
-                        detailRow("路径", value: WorkspacePath.relative(documentPath))
-                        if let fileSize {
-                            Divider().padding(.leading, 14)
-                            detailRow("大小", value: fileSize)
-                        }
-                        if let modifiedAt {
-                            Divider().padding(.leading, 14)
-                            detailRow("修改时间", value: modifiedAt)
-                        }
+                Section("文件") {
+                    LabeledContent("名称", value: WorkspacePath.name(of: documentPath))
+                    LabeledContent("位置", value: WorkspacePath.parent(of: documentPath))
+                    if let size = fileSizeText(for: fileURL) {
+                        LabeledContent("大小", value: size)
+                    }
+                    if let modified = modifiedDateText(for: fileURL) {
+                        LabeledContent("修改日期", value: modified)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
             }
-            .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .navigationTitle("文稿统计")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                    Button(role: .confirm) { dismiss() }
                 }
             }
         }
         .presentationDetents([.medium, .large])
     }
 
-    private func statCard(title: String, value: String, footnote: String, symbol: String, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: symbol)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(tint)
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            Text(value)
-                .font(.title2.bold().monospacedDigit())
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-            Text(footnote)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private func detailSection<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.leading, 6)
-            VStack(spacing: 0) {
-                content()
-            }
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        }
-    }
-
-    private func detailRow(_ label: String, value: String) -> some View {
-        HStack {
-            Text(label)
-                .font(.subheadline)
-                .foregroundStyle(.primary)
-            Spacer(minLength: 12)
-            Text(value)
-                .font(.subheadline.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.head)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-    }
-
-    private func formattedCount(_ n: Int) -> String {
+    private func formatted(_ n: Int) -> String {
         n.formatted(.number)
     }
 
     private func readingTimeText(seconds: Int) -> String {
-        if seconds <= 0 { return "0秒" }
-        if seconds < 60 { return "约\(seconds)秒" }
+        if seconds <= 0 { return "不到1分钟" }
+        if seconds < 60 { return "不到1分钟" }
         let minutes = Int((Double(seconds) / 60.0).rounded())
         if minutes < 60 { return "约\(minutes)分钟" }
         let hours = minutes / 60
         let rem = minutes % 60
-        return rem == 0 ? "约\(hours)小时" : "约\(hours)小时\(rem)分"
+        return rem == 0 ? "约\(hours)小时" : "约\(hours)小时\(rem)分钟"
     }
 
     private func fileSizeText(for url: URL?) -> String? {
@@ -204,18 +112,74 @@ struct DocumentStatsSheet: View {
         guard let url,
               let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         else { return nil }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_Hans")
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
+        return date.formatted(date: .abbreviated, time: .shortened)
     }
 }
 
-// MARK: - 设置面板
+// MARK: - 移动到文件夹（取代原来的「剪切」加「在此处粘贴」；审计第四节 P2）
+
+struct MovePickerSheet: View {
+    let request: MoveRequest
+    @Environment(WindowModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    private var candidateFolders: [String] {
+        model.store.allFoldersSorted.filter { folder in
+            if let ws = model.store.workspace(named: folder), ws.origin == .appDocumentsLooseFiles || ws.isExternalSingleFiles {
+                return false
+            }
+            if model.store.workspaceNeedsReauth(forPath: folder) { return false }
+            return !request.paths.contains { moving in
+                folder == moving || folder.hasPrefix(moving + "/") || WorkspacePath.parent(of: moving) == folder
+            }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(candidateFolders, id: \.self) { folder in
+                Button {
+                    dismiss()
+                    model.move(paths: request.paths, toFolder: folder)
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(WorkspacePath.name(of: folder))
+                                .foregroundStyle(.primary)
+                            let parent = WorkspacePath.parent(of: folder)
+                            if !parent.isEmpty {
+                                Text(parent)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.head)
+                            }
+                        }
+                    } icon: {
+                        Image(systemName: "folder")
+                    }
+                }
+            }
+            .overlay {
+                if candidateFolders.isEmpty {
+                    ContentUnavailableView("没有可移入的文件夹", systemImage: "folder")
+                }
+            }
+            .navigationTitle(request.paths.count == 1 ? "移动“\(WorkspacePath.name(of: request.paths[0]))”" : "移动\(request.paths.count)个项目")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(role: .cancel) { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 设置（只留用户能理解的选项，说明写效果不写实现；审计第五节）
 
 struct SettingsSheet: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -226,58 +190,56 @@ struct SettingsSheet: View {
                 Section {
                     Toggle("显示行号", isOn: $model.editorPreferences.showsLineNumbers)
 
-                    Picker("行高倍数", selection: $model.editorPreferences.lineHeightMultiple) {
+                    Picker("行距", selection: $model.editorPreferences.lineHeightMultiple) {
                         ForEach(SemanticStyle.lineHeightChoices, id: \.self) { choice in
-                            Text(String(format: "%.1f倍", choice)).tag(choice)
+                            Text(choice.formatted(.number.precision(.fractionLength(1)))).tag(choice)
                         }
                     }
 
-                    Stepper(
-                        "字号微调：\(model.editorPreferences.fontSizeOffset >= 0 ? "+" : "")\(Int(model.editorPreferences.fontSizeOffset))pt",
-                        value: $model.editorPreferences.fontSizeOffset,
-                        in: -4...8,
-                        step: 1
-                    )
+                    Stepper(value: $model.editorPreferences.fontSizeOffset, in: -4...8, step: 1) {
+                        LabeledContent("字号", value: fontSizeOffsetText(model.editorPreferences.fontSizeOffset))
+                    }
+                    .accessibilityValue(fontSizeOffsetText(model.editorPreferences.fontSizeOffset))
 
-                    Picker("宽屏正文行宽上限", selection: $model.editorPreferences.maxLineWidth) {
-                        Text("紧凑（600pt）").tag(600.0)
-                        Text("舒适（700pt）").tag(700.0)
-                        Text("宽松（820pt）").tag(820.0)
-                        Text("满宽").tag(2000.0)
+                    Picker("正文宽度", selection: $model.editorPreferences.maxLineWidth) {
+                        Text("窄").tag(600.0)
+                        Text("适中").tag(700.0)
+                        Text("宽").tag(820.0)
+                        Text("铺满").tag(2000.0)
                     }
                 } header: {
-                    Text("编辑器排版")
+                    Text("编辑器")
                 } footer: {
-                    Text("关闭行号时默认拷贝富文本；开启行号时标题不放大字号并默认拷贝Markdown源码。中文始终保持直立不做斜体。")
+                    Text("显示行号时标题不放大，拷贝的是Markdown源码；不显示行号时拷贝带格式的文字。正文宽度只在宽屏上起作用。")
                 }
 
                 Section("外观") {
-                    Picker("主题", selection: $model.editorPreferences.theme) {
+                    Picker("外观", selection: $model.editorPreferences.theme) {
                         ForEach(AppTheme.allCases) { theme in
-                            Text(theme.rawValue).tag(theme)
+                            Text(theme.displayTitle).tag(theme)
                         }
                     }
-                    Toggle("深色模式下使用OLED纯黑背景", isOn: $model.editorPreferences.usesOLEDBlack)
+                    Toggle("深色模式下使用纯黑背景", isOn: $model.editorPreferences.usesOLEDBlack)
                 }
 
                 Section {
-                    Picker("前进/后退按钮行为", selection: $model.navBehavior) {
+                    Picker("返回和前进按钮", selection: $model.navBehavior) {
                         ForEach(NavButtonBehavior.allCases) { behavior in
-                            Text(behavior.rawValue).tag(behavior)
+                            Text(behavior.displayTitle).tag(behavior)
                         }
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
                 } header: {
-                    Text("</>按钮行为")
+                    Text("返回和前进按钮")
                 } footer: {
                     Text(model.navBehavior.descriptionText)
                 }
 
                 Section {
-                    Picker("默认预览方式", selection: $model.previewMode) {
+                    Picker("预览方式", selection: $model.previewMode) {
                         ForEach(PreviewMode.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
+                            Text(mode.displayTitle).tag(mode)
                         }
                     }
                     .pickerStyle(.inline)
@@ -285,22 +247,24 @@ struct SettingsSheet: View {
                 } header: {
                     Text("预览方式")
                 } footer: {
-                    Text("默认在宽屏并排预览、窄屏页内切换；长按预览按钮可临时改用其他方式。")
+                    Text("按住预览按钮可以临时换一种方式。")
                 }
 
-                Section("标签页") {
-                    Picker("文件栏点击文件", selection: $model.fileTreeOpenBehavior) {
+                Section {
+                    Picker("从文件列表打开文稿时", selection: $model.fileTreeOpenBehavior) {
                         ForEach(FileTreeOpenBehavior.allCases) { behavior in
-                            Text(behavior.rawValue).tag(behavior)
+                            Text(behavior.displayTitle).tag(behavior)
                         }
                     }
-                    Toggle("单标签页时也显示宽屏标签条", isOn: $model.alwaysShowTabStripOnWide)
+                    Toggle("总是显示标签栏", isOn: $model.alwaysShowTabStripOnWide)
+                } header: {
+                    Text("标签页")
+                } footer: {
+                    Text("“总是显示标签栏”在宽屏上只有一个标签页时也显示标签栏。")
                 }
 
-                Section("关于斟酌（MDMdE）") {
+                Section("关于斟酌") {
                     LabeledContent("版本", value: AppVersion.displayString)
-                    LabeledContent("编辑器内核", value: "UITextView + TextKit 2")
-                    LabeledContent("开源许可证", value: "GPL-3.0-only")
                     // GPLv3 第 5(d) 条的法律声明、源代码地址、附加条款和第三方许可证（LegalInfoView.swift）
                     NavigationLink("法律信息") {
                         LegalInfoView()
@@ -311,10 +275,16 @@ struct SettingsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                    Button(role: .confirm) { dismiss() }
                 }
             }
         }
+    }
+
+    private func fontSizeOffsetText(_ offset: Double) -> String {
+        let value = Int(offset)
+        if value == 0 { return "默认" }
+        return value > 0 ? "大\(value)级" : "小\(-value)级"
     }
 }
 
@@ -322,14 +292,11 @@ struct SettingsSheet: View {
 
 struct OutlineSheet: View {
     let documentPath: String
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
     private var headings: [MarkdownCore.Heading] {
-        let text = model.sessions.existingSession(for: documentPath)?.currentText
-            ?? model.store.readTextFromDisk(at: documentPath)
-            ?? ""
-        return OutlineScanner.headings(in: text)
+        OutlineScanner.headings(in: model.currentText(of: documentPath))
     }
 
     var body: some View {
@@ -360,88 +327,15 @@ struct OutlineSheet: View {
                     ContentUnavailableView("没有标题", systemImage: "list.bullet.indent")
                 }
             }
-            .navigationTitle("文稿大纲")
+            .navigationTitle("大纲")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                    Button(role: .confirm) { dismiss() }
                 }
             }
         }
         .presentationDetents([.medium, .large])
-    }
-}
-
-// MARK: - 共享与导出面板（含 ADR-007 干净富文本 HTML 拷贝）
-
-struct ExportSheet: View {
-    let documentPath: String
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        let text = model.sessions.existingSession(for: documentPath)?.currentText
-            ?? model.store.readTextFromDisk(at: documentPath)
-            ?? ""
-        let stats = WordCounter.count(text)
-        let name = WorkspacePath.name(of: documentPath)
-        let fileURL = model.store.url(for: documentPath)
-
-        NavigationStack {
-            List {
-                Section("文稿概览") {
-                    LabeledContent("文件名", value: name)
-                    LabeledContent("相对路径", value: WorkspacePath.relative(documentPath))
-                    LabeledContent("字数（中文逐字/西文按词）", value: "\(stats.words)字")
-                    LabeledContent("字符数（不含空白/全部）", value: "\(stats.characters) / \(stats.charactersIncludingSpaces)")
-                }
-
-                Section("共享与复制") {
-                    if let fileURL {
-                        ShareLink(item: fileURL) {
-                            Label("通过系统共享表单分享文件", systemImage: "square.and.arrow.up")
-                        }
-                    }
-
-                    Button {
-                        UIPasteboard.general.setItems([
-                            [UTType.utf8PlainText.identifier: text],
-                        ], options: [:])
-                        model.showToast("已拷贝Markdown源码")
-                        dismiss()
-                    } label: {
-                        Label("拷贝Markdown纯文本", systemImage: "doc.on.doc")
-                    }
-
-                    Button {
-                        copyAsRichTextHTML(markdown: text)
-                    } label: {
-                        Label("复制为富文本（兼容备忘录与邮件）", systemImage: "doc.richtext")
-                    }
-                }
-            }
-            .navigationTitle("共享/导出")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-    }
-
-    private func copyAsRichTextHTML(markdown: String) {
-        let fullHTML = RichTextHTMLRenderer.renderDocument(markdown)
-        var item: [String: Any] = [
-            UTType.utf8PlainText.identifier: markdown,
-        ]
-        if let htmlData = fullHTML.data(using: .utf8) {
-            item[UTType.html.identifier] = htmlData
-        }
-        UIPasteboard.general.setItems([item], options: [:])
-        model.showToast("已复制为富文本，可直接粘贴到邮件或备忘录")
-        dismiss()
     }
 }
 

@@ -95,20 +95,26 @@ public enum WordCounter {
             var lineCount = 1
             var currentLineHasNonWhitespace = false
             var inParagraph = false
-            for scalar in text.unicodeScalars {
-                if scalar == "\n" {
+            var idx = 0
+            while idx < scalars.count {
+                let scalar = scalars[idx]
+                if scalar == "\n" || scalar == "\r" {
+                    if scalar == "\r", idx + 1 < scalars.count, scalars[idx + 1] == "\n" {
+                        idx += 1
+                    }
                     lineCount += 1
                     if !currentLineHasNonWhitespace {
                         inParagraph = false
                     }
                     currentLineHasNonWhitespace = false
-                } else if scalar != "\r" && !scalar.properties.isWhitespace {
+                } else if !scalar.properties.isWhitespace {
                     if !inParagraph {
                         stats.paragraphs += 1
                         inParagraph = true
                     }
                     currentLineHasNonWhitespace = true
                 }
+                idx += 1
             }
             stats.lines = lineCount
         }

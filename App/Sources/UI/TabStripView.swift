@@ -8,7 +8,7 @@ import MarkdownCore
 import SwiftUI
 
 struct TabStripView: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appearsActive) private var appearsActive
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -34,7 +34,9 @@ struct TabStripView: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     HStack(spacing: 0) {
-                        ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
+                        // 元素必须是 BrowserTab 本身，reorderContainer(for: BrowserTab.self) 才接得住拖动（审计第十节第 3 部分）
+                        ForEach(tabs) { tab in
+                            let index = tabs.firstIndex(where: { $0.id == tab.id }) ?? 0
                             let isSelected = tab.id == model.selectedID
                             let nextSelected = (index + 1 < tabs.count) && (tabs[index + 1].id == model.selectedID)
                             let showsDivider = (index + 1 < tabs.count) && !isSelected && !nextSelected
@@ -94,7 +96,7 @@ private struct TabStripSegment: View {
     let compact: Bool
     let namespace: Namespace.ID
 
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -136,7 +138,9 @@ private struct TabStripSegment: View {
                             .symbolRenderingMode(.monochrome)
                             .foregroundStyle(.primary.opacity(colorScheme == .dark ? 0.85 : 0.72))
                             .frame(width: compact ? 28 : 32, height: compact ? 28 : 32)
-                            .contentShape(Circle())
+                            // 点按区 44×44pt（审计第四节 P2），图标本身保持小号
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("关闭标签页")
@@ -158,19 +162,23 @@ private struct TabStripSegment: View {
         .contentShape(Capsule())
         .contentShape(.contextMenuPreview, Capsule())
         .onTapGesture { model.selectTab(tab.id) }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(named: "关闭标签页") {
+            withAnimation(.snappy(duration: 0.2)) { model.closeTab(tab.id) }
+        }
         .contextMenu {
             if let doc = tab.documentPath {
-                Button("文稿统计", systemImage: "chart.bar.doc.horizontal") {
-                    model.activeSheet = .stats(doc)
+                Section {
+                    Button("文稿统计", systemImage: "chart.bar.doc.horizontal") {
+                        model.activeSheet = .stats(doc)
+                    }
+                    DocumentShareMenuItems(path: doc)
+                    Button("拷贝路径", systemImage: "link") {
+                        UIPasteboard.general.string = WorkspacePath.relative(doc)
+                        model.showToast("已拷贝路径")
+                    }
                 }
-                Button("共享/导出", systemImage: "square.and.arrow.up") {
-                    model.activeSheet = .exportDoc(doc)
-                }
-                Button("拷贝路径", systemImage: "doc.on.doc") {
-                    UIPasteboard.general.string = WorkspacePath.relative(doc)
-                    model.showToast("已拷贝路径")
-                }
-                Divider()
             }
             Button("新建标签页", systemImage: "plus") {
                 withAnimation(.snappy(duration: 0.22)) { model.newTab() }
@@ -184,7 +192,7 @@ private struct TabStripSegment: View {
             Button("关闭标签页", systemImage: "xmark", role: .destructive) {
                 withAnimation(.snappy(duration: 0.22)) { model.closeTab(tab.id) }
             }
-            Button("关闭所有标签页", systemImage: "trash", role: .destructive) {
+            Button("关闭所有标签页", systemImage: "xmark.square", role: .destructive) {
                 withAnimation(.snappy(duration: 0.22)) { model.closeAllTabs() }
             }
         }

@@ -10,7 +10,7 @@ import UIKit
 
 struct MinimizedAddressPill: View {
     let onRestore: () -> Void
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
 
     var body: some View {
         Button(action: onRestore) {
@@ -41,7 +41,7 @@ struct MinimizedAddressPill: View {
 
 struct CompactTopBar: View {
     let usesSidebar: Bool
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
 
     var body: some View {
         HStack(spacing: 10) {
@@ -70,7 +70,7 @@ struct WideTopBar: View {
     let isRegularWidth: Bool
     let overviewZoomNS: Namespace.ID
     let onToggleSidebar: () -> Void
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private var barHeight: CGFloat {
@@ -90,7 +90,7 @@ struct WideTopBar: View {
                 }
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: Circle())
-                .accessibilityLabel(usesSidebar ? "切换侧边栏" : "显示文件树")
+                .accessibilityLabel(model.isSidebarShown(compactHeight: verticalSizeClass == .compact) ? "隐藏边栏" : "显示边栏")
                 .transition(.opacity)
 
                 NavHistoryCapsule(usesSidebar: usesSidebar, compactHeight: barHeight)
@@ -131,7 +131,7 @@ struct WideTopBar: View {
 private struct AddressCapsule: View {
     let usesSidebar: Bool
     var height: CGFloat = 44
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
 
     var body: some View {
         @Bindable var model = model
@@ -145,9 +145,12 @@ private struct AddressCapsule: View {
 
                     AutoSelectTextField(
                         text: $model.addressQuery,
-                        placeholder: model.quickOpenMode == .text ? "全局搜索正文…" : "搜索文件或输入路径",
+                        placeholder: model.quickOpenMode == .text ? "在全部文稿中查找" : "搜索文件或输入路径",
                         onSubmit: {
                             _ = model.submitAddress(model.addressQuery, usesSidebar: usesSidebar)
+                        },
+                        onEscape: {
+                            model.endAddressEditing()
                         }
                     )
                     .frame(maxWidth: .infinity, minHeight: 38)
@@ -157,9 +160,11 @@ private struct AddressCapsule: View {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 17))
                                 .foregroundStyle(.secondary)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("清空")
+                        .accessibilityLabel("清除文本")
                     }
                 }
                 .padding(.horizontal, 14)
@@ -174,8 +179,11 @@ private struct AddressCapsule: View {
                 .contentShape(.contextMenuPreview, Capsule())
                 .onTapGesture { model.beginAddressEditing() }
                 .contextMenu { addressContextMenu }
+                // 图标和文字合成一个元素，VoiceOver 不再读两遍（审计第十节第 6 部分）
+                .accessibilityElement(children: .ignore)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityLabel(model.currentAddressDisplayText.isEmpty ? "搜索或输入路径" : model.currentAddressDisplayText)
+                .accessibilityAction { model.beginAddressEditing() }
                 .transition(.opacity)
             }
         }
@@ -223,51 +231,55 @@ private struct AddressCapsule: View {
     @ViewBuilder
     private var addressContextMenu: some View {
         if let doc = model.currentDocument {
-            Button("文稿统计", systemImage: "chart.bar.doc.horizontal") {
-                model.activeSheet = .stats(doc)
+            Section {
+                Button("文稿统计", systemImage: "chart.bar.doc.horizontal") {
+                    model.activeSheet = .stats(doc)
+                }
+                DocumentShareMenuItems(path: doc)
+                Button("拷贝路径", systemImage: "link") {
+                    UIPasteboard.general.string = WorkspacePath.relative(doc)
+                    model.showToast("已拷贝路径")
+                }
+                Button(
+                    model.isFavorite(doc) ? "从个人收藏中移除" : "添加到个人收藏",
+                    systemImage: model.isFavorite(doc) ? "star.slash" : "star"
+                ) {
+                    model.toggleFavorite(doc)
+                }
             }
-            Button("共享/导出", systemImage: "square.and.arrow.up") {
-                model.activeSheet = .exportDoc(doc)
-            }
-            Button("拷贝路径", systemImage: "doc.on.doc") {
-                UIPasteboard.general.string = WorkspacePath.relative(doc)
-                model.showToast("已拷贝路径：\(WorkspacePath.relative(doc))")
-            }
-            Button(
-                model.isFavorite(doc) ? "取消收藏" : "加入收藏",
-                systemImage: model.isFavorite(doc) ? "star.slash" : "star"
-            ) {
-                model.toggleFavorite(doc)
-            }
-            Divider()
         }
 
-        Menu("切换标签页", systemImage: "arrow.left.arrow.right") {
-            ForEach(model.tabs) { tab in
-                Button { model.selectTab(tab.id) } label: {
-                    if tab.id == model.selectedID {
-                        Label(model.title(of: tab), systemImage: "checkmark")
-                    } else {
-                        Label(model.title(of: tab), systemImage: model.kind(of: tab).symbol)
+        if model.tabs.count > 1 {
+            Menu("切换标签页", systemImage: "arrow.left.arrow.right") {
+                ForEach(model.tabs) { tab in
+                    Button { model.selectTab(tab.id) } label: {
+                        if tab.id == model.selectedID {
+                            Label(model.title(of: tab), systemImage: "checkmark")
+                        } else {
+                            Label(model.title(of: tab), systemImage: model.kind(of: tab).symbol)
+                        }
                     }
                 }
             }
         }
 
-        Button("显示全部标签页", systemImage: "square.on.square") {
+        Button("显示标签页概览", systemImage: "square.on.square") {
             model.openTabOverview()
         }
         Button("新建标签页", systemImage: "plus") {
             withAnimation(.snappy(duration: 0.22)) { model.newTab() }
         }
 
-        Divider()
-
-        Button("关闭所有标签页", systemImage: "trash", role: .destructive) {
-            withAnimation(.snappy(duration: 0.22)) { model.closeAllTabs() }
-        }
-        Button("关闭标签页", systemImage: "xmark", role: .destructive) {
-            withAnimation(.snappy(duration: 0.22)) { model.closeCurrentTab() }
+        if model.tabs.count > 1 || model.currentPage != .startPage {
+            Divider()
+            Button("关闭标签页", systemImage: "xmark", role: .destructive) {
+                withAnimation(.snappy(duration: 0.22)) { model.closeCurrentTab() }
+            }
+            if model.tabs.count > 1 {
+                Button("关闭所有标签页", systemImage: "xmark.square", role: .destructive) {
+                    withAnimation(.snappy(duration: 0.22)) { model.closeAllTabs() }
+                }
+            }
         }
     }
 }
@@ -278,11 +290,15 @@ private struct AutoSelectTextField: UIViewRepresentable {
     @Binding var text: String
     let placeholder: String
     let onSubmit: () -> Void
+    var onEscape: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func makeUIView(context: Context) -> UITextField {
-        let field = UITextField(frame: .zero)
+    func makeUIView(context: Context) -> EscapableTextField {
+        let field = EscapableTextField(frame: .zero)
+        field.onEscape = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onEscape()
+        }
         field.delegate = context.coordinator
         field.font = .preferredFont(forTextStyle: .subheadline)
         field.adjustsFontForContentSizeCategory = true
@@ -297,7 +313,7 @@ private struct AutoSelectTextField: UIViewRepresentable {
         return field
     }
 
-    func updateUIView(_ field: UITextField, context: Context) {
+    func updateUIView(_ field: EscapableTextField, context: Context) {
         context.coordinator.parent = self
         if field.placeholder != placeholder { field.placeholder = placeholder }
         if field.markedTextRange == nil && field.text != text {
@@ -333,12 +349,26 @@ private struct AutoSelectTextField: UIViewRepresentable {
     }
 }
 
+/// 外接键盘按 Esc 退出地址栏（审计第十节第 7 部分）。
+final class EscapableTextField: UITextField {
+    var onEscape: (() -> Void)?
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if presses.contains(where: { $0.key?.keyCode == .keyboardEscape }) {
+            onEscape?()
+            return
+        }
+        super.pressesBegan(presses, with: event)
+    }
+}
+
 // MARK: - 快速打开、路径直达与全局搜索替换浮层
 
 struct QuickOpenOverlay: View {
     let usesSidebar: Bool
-    var topChromeInset: CGFloat = 56
-    @Environment(AppModel.self) private var model
+    /// 键盘高度：结果列表底部留出这么多，横屏时不被键盘整块挡住（审计第四节 P1）。
+    var bottomKeyboardInset: CGFloat = 0
+    @Environment(WindowModel.self) private var model
 
     @State private var showsReplaceBar = false
     @State private var replacementText = ""
@@ -450,9 +480,19 @@ struct QuickOpenOverlay: View {
             }
 
             if searchNeedle.isEmpty {
-                Section("搜索模式") {
-                    modeRow(title: "转到文件或路径", hint: "输入文件名或完整/相对路径", symbol: "doc.text.magnifyingglass", value: .files)
-                    modeRow(title: "全局搜索正文", hint: "外接键盘可加%前缀", symbol: "text.magnifyingglass", value: .text)
+                Section {
+                    Picker("搜索范围", selection: Binding(
+                        get: { model.quickOpenMode },
+                        set: { model.quickOpenMode = $0 }
+                    )) {
+                        Text("文件名或路径").tag(QuickOpenMode.files)
+                        Text("全部正文").tag(QuickOpenMode.text)
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                } footer: {
+                    Text(model.quickOpenMode == .text ? "在所有工作区的文稿正文中查找。" : "输入文件名或路径。以“%”开头则查找正文。")
                 }
 
                 if !model.recent.isEmpty {
@@ -482,36 +522,44 @@ struct QuickOpenOverlay: View {
                     }
                 }
             } else {
-                let hits = model.searchText(searchNeedle)
+                let hits = model.searchHits
                 Section {
                     HStack {
-                        Text("找到\(hits.count)处匹配")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                        if model.isSearchingText {
+                            ProgressView()
+                            Text("正在查找…")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text(hits.count >= 200 ? "找到200处以上" : "找到\(hits.count)处")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
                         Spacer()
-                        Button(showsReplaceBar ? "收起替换" : "全局替换") {
+                        Button(showsReplaceBar ? "完成" : "替换…") {
                             withAnimation(.snappy(duration: 0.2)) { showsReplaceBar.toggle() }
                         }
                         .font(.subheadline.weight(.medium))
                     }
                     if showsReplaceBar {
                         HStack(spacing: 8) {
-                            TextField("替换为…", text: $replacementText)
+                            TextField("替换为", text: $replacementText)
                                 .textFieldStyle(.roundedBorder)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
-                            Button("全部替换") {
-                                _ = model.replaceAllOccurrences(of: searchNeedle, with: replacementText)
+                            // 先统计受影响的文稿和处数，确认后才替换（审计第十节第 3 部分）
+                            Button("全部替换…") {
+                                model.prepareGlobalReplace(needle: searchNeedle, replacement: replacementText)
                             }
                             .buttonStyle(.borderedProminent)
-                            .disabled(hits.isEmpty)
+                            .disabled(hits.isEmpty || model.isSearchingText)
                         }
                     }
                 }
 
-                Section("正文匹配") {
-                    if hits.isEmpty {
-                        Text("全工作区没有找到“\(searchNeedle)”")
+                Section("正文") {
+                    if hits.isEmpty && !model.isSearchingText {
+                        Text("没有找到“\(searchNeedle)”")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     } else {
@@ -539,24 +587,17 @@ struct QuickOpenOverlay: View {
             }
         }
         .listStyle(.insetGrouped)
-        .contentMargins(.top, topChromeInset, for: .scrollContent)
+        // 顶部安全区已经包含地址栏（safeAreaBar），不再额外加一层留白，结果紧贴搜索框（审计第四节 P1）
+        .contentMargins(.top, 4, for: .scrollContent)
+        .contentMargins(.bottom, bottomKeyboardInset + 12, for: .scrollContent)
         .scrollDismissesKeyboard(.interactively)
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
-    }
-
-    private func modeRow(title: String, hint: String, symbol: String, value: QuickOpenMode) -> some View {
-        Button { model.quickOpenMode = value } label: {
-            HStack {
-                Label(title, systemImage: symbol)
-                Spacer()
-                Text(hint).font(.caption).foregroundStyle(.secondary)
-                Image(systemName: "checkmark")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tint)
-                    .opacity(activeMode == value ? 1 : 0)
+        .task(id: activeMode == .text ? searchNeedle : "") {
+            // 正文搜索：防抖、后台读盘、新输入取消旧任务（AppModel.updateTextSearchQuery）
+            if activeMode == .text {
+                model.updateTextSearchQuery(searchNeedle)
             }
         }
-        .foregroundStyle(.primary)
     }
 }

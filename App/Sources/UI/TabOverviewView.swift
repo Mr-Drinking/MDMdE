@@ -11,7 +11,7 @@ import MarkdownCore
 import SwiftUI
 
 struct TabOverviewView: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.colorScheme) private var colorScheme
@@ -34,12 +34,8 @@ struct TabOverviewView: View {
     static func layoutMetrics(for containerSize: CGSize, isRegular: Bool, isCompactHeight: Bool) -> TabOverviewLayoutMetrics {
         let isLandscape = containerSize.width > containerSize.height
         let usesSingleTopBar = isRegular || isCompactHeight || isLandscape
-        let columnCount: Int
-        if isLandscape {
-            columnCount = containerSize.width >= 560 ? 3 : 2
-        } else {
-            columnCount = containerSize.width >= 820 ? 3 : 2
-        }
+        // 竖屏一律 2 列（设计稿；审计第十节第 3 部分：iPad 竖屏原来是 3 列），横屏 3 列
+        let columnCount = isLandscape && containerSize.width >= 560 ? 3 : 2
         // 对齐 iOS 27.2 Safari 比例：横屏 1.65 宽卡、竖屏 0.74 竖卡
         let aspect: CGFloat = isLandscape ? 1.65 : 0.74
         let virtualWidth: CGFloat = isLandscape
@@ -119,8 +115,7 @@ struct TabOverviewView: View {
                         }
                     }
                     .scrollDismissesKeyboard(.interactively)
-                    .scrollEdgeEffectHidden(true, for: .top)
-                    .onAppear {
+                                .onAppear {
                         scrollProxy.scrollTo(model.selectedID, anchor: .center)
                     }
                 }
@@ -146,54 +141,22 @@ struct TabOverviewView: View {
                 if usesSingleTopBar {
                     moreMenuButton
                     Spacer()
-                    Text("\(model.tabs.count)个标签页")
-                        .font(.headline)
-                        .monospacedDigit()
+                    tabCountTitle
                     Spacer()
-                    HStack(spacing: 2) {
-                        Button {
-                            model.newTab(animated: false)
-                            model.showsOverview = false
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 19, weight: .semibold))
-                                .frame(width: 42, height: 42)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("新建标签页")
-
-                        Button {
-                            withAnimation(.snappy(duration: 0.2)) {
-                                showsSearch.toggle()
-                                if !showsSearch { filter = "" }
-                            }
-                        } label: {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 18, weight: .medium))
-                                .frame(width: 42, height: 42)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("搜索标签页")
+                    Button("新建标签页", systemImage: "plus") {
+                        model.newTab(animated: false)
+                        model.showsOverview = false
                     }
-                    .padding(.horizontal, 4)
-                    .glassEffect(.regular.interactive(), in: Capsule())
+                    .labelStyle(.iconOnly)
+                    .font(.title3)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .buttonStyle(.glass)
 
-                    doneButton(compact: false)
+                    searchToggleButton
+
+                    doneButton
                 } else {
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            showsSearch.toggle()
-                            if !showsSearch { filter = "" }
-                        }
-                    } label: {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 19, weight: .medium))
-                            .frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: Circle())
-                    .accessibilityLabel("搜索标签页")
-
+                    searchToggleButton
                     Spacer()
                     moreMenuButton
                 }
@@ -204,31 +167,42 @@ struct TabOverviewView: View {
     private var compactBottomBar: some View {
         GlassEffectContainer(spacing: 12) {
             HStack {
-                Button {
+                Button("新建标签页", systemImage: "plus") {
                     model.newTab(animated: false)
                     model.showsOverview = false
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 20, weight: .semibold))
-                        .frame(width: 48, height: 48)
                 }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: Circle())
-                .accessibilityLabel("新建标签页")
+                .labelStyle(.iconOnly)
+                .font(.title3)
+                .frame(minWidth: 44, minHeight: 44)
+                .buttonStyle(.glass)
 
                 Spacer()
-
-                Text("\(model.tabs.count)个标签页")
-                    .font(.subheadline.weight(.semibold))
-                    .monospacedDigit()
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .glassEffect(.regular, in: Capsule())
-
+                tabCountTitle
                 Spacer()
-                doneButton(compact: true)
+                doneButton
             }
         }
+    }
+
+    /// 两种布局里统一用同一个字号（审计第二节第 6 条）。
+    private var tabCountTitle: some View {
+        Text("\(model.tabs.count)个标签页")
+            .font(.headline)
+            .monospacedDigit()
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var searchToggleButton: some View {
+        Button(showsSearch ? "结束搜索" : "搜索标签页", systemImage: "magnifyingglass") {
+            withAnimation(.snappy(duration: 0.2)) {
+                showsSearch.toggle()
+                if !showsSearch { filter = "" }
+            }
+        }
+        .labelStyle(.iconOnly)
+        .font(.title3)
+        .frame(minWidth: 44, minHeight: 44)
+        .buttonStyle(.glass)
     }
 
     private var moreMenuButton: some View {
@@ -244,33 +218,27 @@ struct TabOverviewView: View {
                 }
                 Divider()
             }
-            Button("关闭所有标签页", systemImage: "trash", role: .destructive) {
-                model.closeAllTabs()
+            if model.tabs.count > 1 {
+                Button("关闭所有标签页", systemImage: "xmark.square", role: .destructive) {
+                    model.closeAllTabs()
+                }
             }
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 42, height: 42)
+            Label("更多", systemImage: "ellipsis")
+                .labelStyle(.iconOnly)
+                .font(.title3)
+                .frame(minWidth: 44, minHeight: 44)
         }
-        .glassEffect(.regular.interactive(), in: Circle())
+        .buttonStyle(.glass)
         .tint(.primary)
-        .accessibilityLabel("更多标签页操作")
     }
 
-    private func doneButton(compact: Bool) -> some View {
-        let size: CGFloat = compact ? 48 : 42
-        return Button {
+    private var doneButton: some View {
+        Button(role: .confirm) {
             model.showsOverview = false
-        } label: {
-            Image(systemName: "checkmark")
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: size, height: size)
         }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.tint(.accentColor).interactive(), in: Circle())
-        .accessibilityLabel("完成")
+        .buttonStyle(.glassProminent)
+        .frame(minWidth: 44, minHeight: 44)
     }
 
     private var searchField: some View {
@@ -323,8 +291,13 @@ private struct TabOverviewCard: View {
     let isLandscape: Bool
     let onSelect: () -> Void
 
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
+
+    /// 只剩一个起始页标签时没有可关闭的东西（审计第四节 P3）。
+    private var isClosable: Bool {
+        model.tabs.count > 1 || tab.currentPage != .startPage
+    }
 
     var body: some View {
         let isSelected = tab.id == model.selectedID
@@ -341,11 +314,15 @@ private struct TabOverviewCard: View {
                 // 使用布局中性的固定比例底板 + overlay(alignment: .top)，严格锁住 Safari 卡片比例
                 Color(.systemBackground)
                     .aspectRatio(aspectRatio, contentMode: .fit)
-                    .overlay(alignment: .top) {
+                    .overlay(alignment: .topLeading) {
                         if let snapshot {
-                            Image(uiImage: snapshot)
-                                .resizable()
-                                .scaledToFill()
+                            // 按左上角对齐后裁切，行首不会被切掉（审计第四节 P2）
+                            GeometryReader { geo in
+                                Image(uiImage: snapshot)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                            }
                         } else {
                             TabThumbnailPreview(tab: tab, virtualWidth: virtualWidth)
                         }
@@ -361,20 +338,21 @@ private struct TabOverviewCard: View {
                     .contentShape(shape)
                     .onTapGesture(perform: onSelect)
 
-                Button {
-                    withAnimation(.snappy(duration: 0.22)) { model.closeTab(tab.id) }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(colorScheme == .dark ? .white.opacity(0.9) : .secondary)
-                        .frame(width: 24, height: 24)
-                        .background(.regularMaterial, in: Circle())
-                        .frame(width: 34, height: 34)
-                        .contentShape(Circle())
+                if isClosable {
+                    Button {
+                        withAnimation(.snappy(duration: 0.22)) { model.closeTab(tab.id) }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(colorScheme == .dark ? .white.opacity(0.9) : .secondary)
+                            .frame(width: 24, height: 24)
+                            .background(.regularMaterial, in: Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
-                .padding(4)
-                .accessibilityLabel("关闭标签页")
             }
 
             VStack(spacing: 2) {
@@ -400,6 +378,17 @@ private struct TabOverviewCard: View {
             .padding(.horizontal, 4)
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        // 缩略图、标题、所在文件夹合成一个元素；关闭做成自定义操作（审计第十节第 6 部分）
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(model.title(of: tab))
+        .accessibilityValue([model.kind(of: tab).label, model.subtitle(of: tab)].compactMap { $0 }.joined(separator: "，"))
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(.default) { onSelect() }
+        .accessibilityAction(named: "关闭标签页") {
+            if isClosable {
+                withAnimation(.snappy(duration: 0.22)) { model.closeTab(tab.id) }
+            }
+        }
         .contextMenu {
             if let doc = tab.documentPath {
                 Button("拷贝路径", systemImage: "doc.on.doc") {
@@ -412,8 +401,10 @@ private struct TabOverviewCard: View {
                     withAnimation(.snappy(duration: 0.22)) { model.closeOtherTabs(except: tab.id) }
                 }
             }
-            Button("关闭标签页", systemImage: "xmark", role: .destructive) {
-                withAnimation(.snappy(duration: 0.22)) { model.closeTab(tab.id) }
+            if isClosable {
+                Button("关闭标签页", systemImage: "xmark", role: .destructive) {
+                    withAnimation(.snappy(duration: 0.22)) { model.closeTab(tab.id) }
+                }
             }
         }
     }
@@ -422,7 +413,7 @@ private struct TabOverviewCard: View {
 struct TabThumbnailPreview: View {
     let tab: BrowserTab
     let virtualWidth: CGFloat
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var model
 
     var body: some View {
         GeometryReader { geometry in
@@ -440,35 +431,25 @@ struct TabThumbnailPreview: View {
     private var thumbnailContent: some View {
         switch tab.currentPage {
         case .startPage:
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("斟酌").font(.largeTitle.bold())
-                    Text("字斟句酌，纯Markdown写作").font(.subheadline).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 14) {
+                Text("斟酌").font(.largeTitle.bold())
+                VStack(alignment: .leading, spacing: 12) {
+                    Label("新建文稿", systemImage: "square.and.pencil")
+                    Label("打开文件夹…", systemImage: "folder")
                 }
-                Text("启动").font(.headline)
-                HStack(spacing: 10) {
-                    Label("新建文件", systemImage: "square.and.pencil")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
-                    Label("打开文件夹", systemImage: "folder.badge.plus")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
-                }
-                .font(.subheadline.weight(.medium))
-
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
                 if !model.recent.isEmpty {
-                    Text("最近").font(.headline)
+                    Text("最近项目").font(.title3.bold())
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(model.recent.prefix(4), id: \.self) { path in
                             Label(WorkspacePath.name(of: path), systemImage: "doc.text")
-                                .font(.body)
                                 .lineLimit(1)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
+                    .padding(14)
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
                 }
             }
@@ -477,17 +458,20 @@ struct TabThumbnailPreview: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
         case .document(let path):
-            let raw = model.sessions.existingSession(for: path)?.currentText ?? model.store.readTextFromDisk(at: path) ?? ""
-            let previewSnippet = String(raw.prefix(1200))
+            // 只用已打开文稿内存里的文字；没打开的不去读盘，只显示名称
+            let snippet = model.sessions.existingSession(for: path).map { String($0.currentText.prefix(1200)) }
             VStack(alignment: .leading, spacing: 8) {
-                if tab.display != .edit {
-                    Label(tab.display == .split ? "并排预览" : "GFM预览", systemImage: "eye")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tint)
+                if let snippet {
+                    Text(snippet)
+                        .font(tab.display == .edit ? .body : .callout)
+                        .foregroundStyle(.primary)
+                } else {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 44))
+                        .foregroundStyle(.tertiary)
+                    Text(WorkspacePath.name(of: path))
+                        .font(.title3.bold())
                 }
-                Text(previewSnippet)
-                    .font(tab.display == .edit ? .body : .callout)
-                    .foregroundStyle(.primary)
             }
             .padding(.leading, 20)
             .padding(.trailing, 56)

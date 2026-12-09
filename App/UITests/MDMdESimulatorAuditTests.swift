@@ -756,4 +756,80 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         sleep(1)
         if doneBtn.exists { doneBtn.tap(); sleep(1) }
     }
+
+    /// 设置 → 关于 → 法律信息：GPL 声明、许可证全文、第三方组件的许可证都能打开（GPLv3 第 5(d) 条，ADR-009）
+    @MainActor
+    func testLegalInformationPage() throws {
+        let app = XCUIApplication()
+        app.launch()
+        XCUIDevice.shared.orientation = .portrait
+        sleep(2)
+        openSampleDocumentIfNeeded(app)
+
+        let moreBtn = app.buttons["更多菜单"]
+        XCTAssertTrue(moreBtn.waitForExistence(timeout: 3))
+        moreBtn.tap()
+        let settingsBtn = app.buttons["设置"]
+        XCTAssertTrue(settingsBtn.waitForExistence(timeout: 2))
+        settingsBtn.tap()
+        sleep(1)
+
+        // 「关于」在设置页最下面
+        let legal = app.buttons["法律信息"]
+        scrollUntilVisible(legal, in: app)
+        XCTAssertTrue(legal.exists, "设置页里应有「法律信息」")
+        legal.tap()
+        XCTAssertTrue(app.staticTexts["© 2026 Mr. Drinking"].waitForExistence(timeout: 3), "应显示版权声明")
+        snap("legal_01_info")
+
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'GNU通用公共许可证第3版'")).firstMatch.tap()
+        let gplTitle = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'GNU GENERAL PUBLIC LICENSE'")).firstMatch
+        XCTAssertTrue(gplTitle.waitForExistence(timeout: 3), "应显示 GPL 全文")
+        snap("legal_02_gpl")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        sleep(1)
+
+        let thirdParty = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '第三方组件'")).firstMatch
+        scrollUntilVisible(thirdParty, in: app)
+        thirdParty.tap()
+        // 清单按名称排序，第一个是 @braintree/sanitize-url（MIT）
+        let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '@braintree/sanitize-url'")).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 3), "第三方清单应能打开")
+        snap("legal_03_third_party_list")
+        first.tap()
+        let mit = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Permission is hereby granted'")).firstMatch
+        XCTAssertTrue(mit.waitForExistence(timeout: 3), "应显示组件自带的许可证全文")
+        snap("legal_04_third_party_license")
+    }
+
+    /// 起始页时先打开「全特性样例.md」，让底栏的「更多菜单」出现（同 testInAppSettingsThemeSwitch 的做法）
+    @MainActor
+    private func openSampleDocumentIfNeeded(_ app: XCUIApplication) {
+        guard !app.textViews.firstMatch.waitForExistence(timeout: 2) else { return }
+        let recentSample = app.buttons.matching(NSPredicate(format: "label CONTAINS '全特性样例.md'")).firstMatch
+        if recentSample.waitForExistence(timeout: 2) {
+            recentSample.tap()
+            sleep(2)
+            return
+        }
+        let bottomStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.93))
+        let bottomUp = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+        bottomStart.press(forDuration: 0.05, thenDragTo: bottomUp)
+        sleep(1)
+        let sampleCell = app.cells.containing(NSPredicate(format: "label CONTAINS '全特性样例.md'")).firstMatch
+        if sampleCell.waitForExistence(timeout: 3) {
+            sampleCell.tap()
+            sleep(2)
+        }
+    }
+
+    /// 列表里不在屏幕上的行可能还没进无障碍树：往上滑，直到它出现并且点得到
+    @MainActor
+    private func scrollUntilVisible(_ element: XCUIElement, in app: XCUIApplication, maxSwipes: Int = 8) {
+        var swipes = 0
+        while !(element.exists && element.isHittable) && swipes < maxSwipes {
+            app.swipeUp()
+            swipes += 1
+        }
+    }
 }

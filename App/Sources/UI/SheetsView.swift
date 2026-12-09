@@ -301,6 +301,10 @@ struct SettingsSheet: View {
                     LabeledContent("版本", value: AppVersion.displayString)
                     LabeledContent("编辑器内核", value: "UITextView + TextKit 2")
                     LabeledContent("开源许可证", value: "GPL-3.0-only")
+                    // GPLv3 第 5(d) 条的法律声明、源代码地址、附加条款和第三方许可证（LegalInfoView.swift）
+                    NavigationLink("法律信息") {
+                        LegalInfoView()
+                    }
                 }
             }
             .navigationTitle("设置")

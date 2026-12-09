@@ -236,7 +236,6 @@ private struct AddressCapsule: View {
                 DocumentShareMenuItems(path: doc)
                 Button("拷贝路径", systemImage: "link") {
                     UIPasteboard.general.string = WorkspacePath.relative(doc)
-                    model.showToast("已拷贝路径")
                 }
                 Button(
                     model.isFavorite(doc) ? "从个人收藏中移除" : "添加到个人收藏",
@@ -489,8 +488,6 @@ struct QuickOpenOverlay: View {
                     .pickerStyle(.segmented)
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                } footer: {
-                    Text(model.quickOpenMode == .text ? "在所有工作区的文稿正文中查找。" : "输入文件名或路径。以“%”开头则查找正文。")
                 }
 
                 if !model.recent.isEmpty {

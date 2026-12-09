@@ -7,13 +7,16 @@
   --mdmde-font-size: 16px;
   --mdmde-top-inset: 24px;
   --mdmde-bottom-inset: 60vh;
+  /* 横屏刘海、iPad 浮动边栏占掉的左右宽度：预览铺满整个宽度（顶栏后面的边缘虚化才不会在两侧断掉），文字往里缩这么多 */
+  --mdmde-left-inset: 0px;
+  --mdmde-right-inset: 0px;
 }
 html, body { margin: 0; background: #fff; touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; }
 .markdown-body {
   box-sizing: border-box;
-  max-width: 860px;
+  max-width: calc(860px + var(--mdmde-left-inset) + var(--mdmde-right-inset));
   margin: 0 auto;
-  padding: var(--mdmde-top-inset) 20px var(--mdmde-bottom-inset);
+  padding: var(--mdmde-top-inset) calc(var(--mdmde-right-inset) + 20px) var(--mdmde-bottom-inset) calc(var(--mdmde-left-inset) + 20px);
   font-size: var(--mdmde-font-size);
 }
 /* 中西文之间的间距：编辑器里由系统排版处理，网页要显式打开（Safari 18.4 起支持）。代码保持等宽对齐，不加间距。 */

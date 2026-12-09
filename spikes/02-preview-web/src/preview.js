@@ -908,9 +908,11 @@ window.MDPreview = {
     }
   },
   // 顶部与底部悬浮玻璃栏穿透留白；anchorOffset 控制滚到指定源码行时的顶部避让
-  setContentInsets(top, bottom, anchorOffset) {
+  setContentInsets(top, bottom, anchorOffset, left, right) {
     const t = Math.max(0, Number(top) || 0);
     const b = Math.max(0, Number(bottom) || 0);
+    document.documentElement.style.setProperty('--mdmde-left-inset', `${Math.max(0, Number(left) || 0)}px`);
+    document.documentElement.style.setProperty('--mdmde-right-inset', `${Math.max(0, Number(right) || 0)}px`);
     scrollAnchorOffset = Math.max(0, Number(anchorOffset !== undefined ? anchorOffset : t) || 0);
     document.documentElement.dataset.scrollAnchorOffset = String(scrollAnchorOffset);
     document.documentElement.style.setProperty('--mdmde-top-inset', `${t}px`);

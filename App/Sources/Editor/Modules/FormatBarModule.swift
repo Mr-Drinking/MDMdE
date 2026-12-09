@@ -3,15 +3,23 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 格式栏与智能粘贴模块（ADR-012）：
-//   · 键盘上方三段式原生 Liquid Glass 悬浮条：左侧「撤销、重做」胶囊 + 中间可横向滑动的格式胶囊 + 右侧「隐藏键盘」圆钮；
+//   · 键盘上方三段式原生 Liquid Glass 悬浮条：左侧「撤销、重做」胶囊 + 中间可横向滑动的格式胶囊 + 右侧「隐藏键盘」圆钮
+//     （接着实体键盘时右侧是着色的「完成」对勾）；
 //     按钮点按区 44×44pt、符号跟随动态字体并支持大内容查看器；宽屏（iPad）键盘自带快捷栏时只留中间胶囊并按内容收拢居中；
 //   · 输入法组字中、光标在代码块或 YAML 头里时格式按钮不可用（不把拼音包进标记，不改写代码）；
 //   · 格式按钮全部调用 MarkdownCore.FormatToggle（读取 DocumentStructureModule 的结构层，支持切换去除、中文标点改插 HTML、互斥块级切换、保留表格光标格）；
 //   · 点击表格按钮弹出原生行列选择器（支持交互式网格与微调步进器新建任意行列数表格；光标已在表格内时额外提供一键对齐）；
 //   · 接管粘贴：选中文字粘贴网址自动变 `[选中文字](网址)`；剪贴板是图片时自动保存到文稿旁 `assets/` 并插入相对链接。
 
+import GameController
 import MarkdownCore
 import UIKit
+
+extension Notification.Name {
+    /// 编辑器的格式条进出屏幕：object 是文本视图，userInfo["onScreen"] 是 Bool。收起时等动画放完、从窗口里拿掉才发。
+    /// 窄屏常驻面板等它完全退下再出来：接着实体键盘时系统不发键盘通知，只能靠这个（WorkspaceShell）
+    static let editorFormatBarDidChangeVisibility = Notification.Name("MDMdE.editorFormatBarDidChangeVisibility")
+}
 
 final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationControllerDelegate {
     private unowned let textView: EditorTextView
@@ -25,6 +33,10 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
     private weak var undoButton: UIButton?
     private weak var redoButton: UIButton?
     private weak var tableButton: UIButton?
+    private weak var dismissButton: UIButton?
+    private var usesDoneButton = false
+    private var trailingButtonConfigured = false
+    private var hardwareKeyboardObservers: [NSObjectProtocol] = []
     /// 受组字与代码块状态影响的格式按钮（撤销、重做、查找、隐藏键盘不在其中）。
     private var formatButtons: [UIButton] = []
     private var lastUndoState: (Bool, Bool)?
@@ -51,11 +63,58 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         let bar = buildAccessoryBar()
         bar.overrideUserInterfaceStyle = theme.uiStyle
         accessoryBar = bar
+        bar.onWindowChange = { [weak self] onScreen in
+            guard let self else { return }
+            NotificationCenter.default.post(
+                name: .editorFormatBarDidChangeVisibility,
+                object: self.textView,
+                userInfo: ["onScreen": onScreen]
+            )
+        }
         textView.inputAccessoryView = bar
         textView.onCustomPaste = { [weak self] in
             self?.handleCustomPaste() ?? false
         }
+        // 接没接实体键盘：开始编辑时、键盘接上或拔掉时各查一次（App 刚启动时 GameController 可能还没发现键盘）
+        hardwareKeyboardObservers = [Notification.Name.GCKeyboardDidConnect, .GCKeyboardDidDisconnect].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateTrailingButton() }
+            }
+        }
+        hardwareKeyboardObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: UITextView.textDidBeginEditingNotification,
+                object: textView,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateTrailingButton() }
+            }
+        )
+        updateTrailingButton()
         updateUndoRedoButtons()
+    }
+
+    /// 格式条右端的按钮：平时是「隐藏键盘」；接着实体键盘时屏幕键盘不出来，「隐藏键盘」说不通，
+    /// 换成「完成」（对勾，同「备忘录」，作者定，2026-12-10），点了一样结束编辑。
+    /// 用 GameController 查有没有接键盘：这时系统不发键盘位置的通知（iOS 27.2 模拟器关掉屏幕键盘后实测），没法按键盘高度判断。
+    private func updateTrailingButton() {
+        let usesDone = GCKeyboard.coalesced != nil
+        guard usesDone != usesDoneButton || !trailingButtonConfigured, let button = dismissButton else { return }
+        usesDoneButton = usesDone
+        trailingButtonConfigured = true
+        let symbol = usesDone ? "checkmark" : "keyboard.chevron.compact.down"
+        let label = usesDone ? "完成" : "隐藏键盘"
+        var config = button.configuration
+        config?.image = UIImage(systemName: symbol)
+        // 「完成」的对勾加粗一档，同系统的完成按钮
+        config?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .body, scale: .large)
+            .applying(UIImage.SymbolConfiguration(weight: usesDone ? .semibold : .regular))
+        config?.baseForegroundColor = usesDone ? .white : .label
+        button.configuration = config
+        button.accessibilityLabel = label
+        button.largeContentTitle = label
+        button.largeContentImage = UIImage(systemName: symbol)
+        accessoryBar?.setUsesDoneStyle(usesDone)
     }
 
     func preferencesDidChange(_ preferences: EditorPreferences) {
@@ -68,6 +127,8 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
     }
 
     func teardown() {
+        hardwareKeyboardObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        hardwareKeyboardObservers = []
         textView.inputAccessoryView = nil
         textView.onCustomPaste = nil
         accessoryBar = nil
@@ -152,6 +213,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         let dismissBtn = makeBarButton(symbol: "keyboard.chevron.compact.down", label: "隐藏键盘") { [weak self] in
             self?.textView.resignFirstResponder()
         }
+        dismissButton = dismissBtn
 
         return FormatAccessoryBar(
             leadingButtons: [undoBtn, redoBtn],
@@ -351,7 +413,6 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
                 newSelection: NSRange(location: sel.location + 2, length: 0)
             )
             applyDocumentEdit(edit)
-            onShowToast?("已保存图片到\(relativePath)")
             return true
         }
 
@@ -391,6 +452,8 @@ private final class FormatAccessoryBar: UIInputView {
     private let scroll = UIScrollView()
     private var fullWidthConstraints: [NSLayoutConstraint] = []
     private var compactCenteredConstraints: [NSLayoutConstraint] = []
+    /// 格式条进出键盘窗口时调用（true = 进来）。收起时等动画放完、从窗口里拿掉才调用
+    var onWindowChange: ((Bool) -> Void)?
 
     init(leadingButtons: [UIButton], formatItems: [UIView], trailingButton: UIButton) {
         func glass() -> UIVisualEffectView {
@@ -501,6 +564,19 @@ private final class FormatAccessoryBar: UIInputView {
 
     required init?(coder: NSCoder) {
         fatalError("不从 nib 加载")
+    }
+
+    /// 「完成」用着色的玻璃（同系统的突出样式按钮），「隐藏键盘」用普通玻璃。
+    func setUsesDoneStyle(_ done: Bool) {
+        let effect = UIGlassEffect(style: .regular)
+        effect.isInteractive = true
+        effect.tintColor = done ? .tintColor : nil
+        dismissPill.effect = effect
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        onWindowChange?(window != nil)
     }
 
     /// 横竖都是常规尺寸类时（iPad 全屏或宽窗口）键盘带快捷栏；iPhone 横屏宽度虽是常规，但键盘没有快捷栏，仍显示全部按钮。

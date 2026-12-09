@@ -57,14 +57,21 @@ final class EditorViewController: UIViewController,
     /// 滚动条可移动区域的上下边距（上下控制栏收起后随之拉长）。
     private var scrollIndicatorTopInset: CGFloat = 0
     private var scrollIndicatorBottomInset: CGFloat = 0
+    /// 横屏刘海、iPad 浮动边栏占掉的左右宽度。编辑器铺满整个宽度（顶栏后面的系统边缘虚化才不会在两侧断掉，作者指出），
+    /// 文字和行号往里缩这么多。
+    private var safeLeadingInset: CGFloat = 0
+    private var safeTrailingInset: CGFloat = 0
+    private var gutterLeadingConstraint: NSLayoutConstraint?
 
     // 直接回调给 DocumentSession（不经通知中心）
     var onUserTextEdit: (() -> Void)?
-    var onOpenLink: ((String) -> Void)?
+    /// 打开链接：第二个参数指定在不在新标签页打开，nil 按设置
+    var onOpenLink: ((String, Bool?) -> Void)?
     var onShowToast: ((String) -> Void)?
     var onSavePastedImage: ((UIImage) -> String?)?
     var onTopLineChanged: ((Double) -> Void)?
-    var onScrollChromeUpdate: ((_ deltaY: CGFloat, _ isAtTop: Bool) -> Void)?
+    /// 滚动状态报给顶栏收起逻辑（ScrollChromeState，Chrome 式跟手收起）
+    var onScrollChromeUpdate: ((ScrollChromeSample) -> Void)?
     var onKeyboardVisibilityChanged: ((Bool) -> Void)?
     /// ⌘W：交给本窗口的 WindowModel 关标签页（由文稿页在接上编辑器时设置）。
     var onPerformClose: (() -> Void)? {
@@ -176,8 +183,7 @@ final class EditorViewController: UIViewController,
         )
         linkActionModule = LinkActionModule(
             structure: structureModule,
-            onOpenLink: { [weak self] url in self?.onOpenLink?(url) },
-            onCopyLink: { [weak self] url in self?.onShowToast?("已拷贝链接：\(url)") }
+            onOpenLink: { [weak self] url, inNewTab in self?.onOpenLink?(url, inNewTab) }
         )
         writingToolsModule = WritingToolsModule(textView: textView, structure: structureModule)
 
@@ -202,19 +208,22 @@ final class EditorViewController: UIViewController,
         gutter.translatesAutoresizingMaskIntoConstraints = false
         textView.translatesAutoresizingMaskIntoConstraints = false
 
-        view.addSubview(gutter)
+        // 文本视图铺满整个宽度，行号栏叠在它上面、让开左边的安全区；文字的左边距里留出安全区和行号栏
         view.addSubview(textView)
+        view.addSubview(gutter)
 
         let widthConstraint = gutter.widthAnchor.constraint(equalToConstant: lineNumberModule.preferredWidth)
         gutterWidthConstraint = widthConstraint
+        let gutterLeading = gutter.leadingAnchor.constraint(equalTo: view.leadingAnchor)
+        gutterLeadingConstraint = gutterLeading
 
         NSLayoutConstraint.activate([
             widthConstraint,
-            gutter.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            gutterLeading,
             gutter.topAnchor.constraint(equalTo: view.topAnchor),
             gutter.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-            textView.leadingAnchor.constraint(equalTo: gutter.trailingAnchor),
+            textView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             textView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             textView.topAnchor.constraint(equalTo: view.topAnchor),
             textView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -305,7 +314,9 @@ final class EditorViewController: UIViewController,
 
     /// 宽屏行宽上限 + 顶部/底部悬浮玻璃栏穿透留白。
     private func updateReadingInsets() {
-        let availableWidth = textView.bounds.width
+        let gutterWidth = gutterWidthConstraint?.constant ?? 0
+        let leadingEdge = safeLeadingInset + gutterWidth
+        let availableWidth = textView.bounds.width - leadingEdge - safeTrailingInset
         guard availableWidth > 0 else { return }
 
         let minHorizontal: CGFloat = preferences.showsLineNumbers ? 8 : 16
@@ -319,7 +330,12 @@ final class EditorViewController: UIViewController,
         }
 
         let bottomPadding: CGFloat = max(140, chromeBottomInset + 28, keyboardOverlapHeight + 56)
-        let targetInset = UIEdgeInsets(top: 12, left: horizontalInset, bottom: bottomPadding, right: horizontalInset)
+        let targetInset = UIEdgeInsets(
+            top: 12,
+            left: leadingEdge + horizontalInset,
+            bottom: bottomPadding,
+            right: safeTrailingInset + horizontalInset
+        )
         if textView.textContainerInset != targetInset {
             textView.textContainerInset = targetInset
         }
@@ -343,10 +359,13 @@ final class EditorViewController: UIViewController,
     private func applyScrollIndicatorInsets() {
         let top = max(0, scrollIndicatorTopInset)
         let bottom = max(scrollIndicatorBottomInset, keyboardOverlapHeight)
+        // 滚动条让开右边的安全区（横屏刘海）
+        let right = safeTrailingInset
         if abs(textView.verticalScrollIndicatorInsets.top - top) > 0.5
             || abs(textView.verticalScrollIndicatorInsets.bottom - bottom) > 0.5
+            || abs(textView.verticalScrollIndicatorInsets.right - right) > 0.5
         {
-            textView.verticalScrollIndicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+            textView.verticalScrollIndicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: right)
         }
     }
 
@@ -354,6 +373,9 @@ final class EditorViewController: UIViewController,
         let target = lineNumberModule.preferredWidth
         if gutterWidthConstraint?.constant != target {
             gutterWidthConstraint?.constant = target
+        }
+        if gutterLeadingConstraint?.constant != safeLeadingInset {
+            gutterLeadingConstraint?.constant = safeLeadingInset
         }
     }
 
@@ -423,10 +445,21 @@ final class EditorViewController: UIViewController,
         top: CGFloat,
         bottom: CGFloat,
         indicatorTop: CGFloat? = nil,
-        indicatorBottom: CGFloat? = nil
+        indicatorBottom: CGFloat? = nil,
+        leading: CGFloat = 0,
+        trailing: CGFloat = 0
     ) {
         let targetIndTop = indicatorTop ?? top
         let targetIndBottom = indicatorBottom ?? bottom
+        let sidesChanged = abs(safeLeadingInset - leading) > 0.5 || abs(safeTrailingInset - trailing) > 0.5
+        if sidesChanged {
+            safeLeadingInset = leading
+            safeTrailingInset = trailing
+            if isViewLoaded {
+                updateGutterWidth()
+                updateReadingInsets()
+            }
+        }
         let chromeChanged = abs(chromeTopInset - top) > 0.5 || abs(chromeBottomInset - bottom) > 0.5
         let indicatorChanged = abs(scrollIndicatorTopInset - targetIndTop) > 0.5
             || abs(scrollIndicatorBottomInset - targetIndBottom) > 0.5
@@ -810,15 +843,19 @@ final class EditorViewController: UIViewController,
 
         guard !isProgrammaticReload && !isProgrammaticScroll else { return }
         onTopLineChanged?(currentTopLine)
+        onScrollChromeUpdate?(ScrollChromeSample(.scrolled, scrollView: scrollView))
+    }
 
-        let topEdge = -scrollView.adjustedContentInset.top
-        let isAtTop = y <= topEdge + 4
-        let hasEnoughContentToCollapse = scrollView.contentSize.height + chromeTopInset > scrollView.bounds.height + 24
-        if isAtTop {
-            onScrollChromeUpdate?(deltaY, true)
-        } else if hasEnoughContentToCollapse && (scrollView.isDragging || scrollView.isDecelerating) {
-            onScrollChromeUpdate?(deltaY, false)
-        }
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        onScrollChromeUpdate?(ScrollChromeSample(.dragBegan, scrollView: scrollView))
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        onScrollChromeUpdate?(ScrollChromeSample(decelerate ? .dragEnded : .scrollEnded, scrollView: scrollView))
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        onScrollChromeUpdate?(ScrollChromeSample(.scrollEnded, scrollView: scrollView))
     }
 
     private func handleTextDidChange(notifySession: Bool = true) {

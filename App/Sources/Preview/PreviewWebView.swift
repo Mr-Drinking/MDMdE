@@ -28,7 +28,7 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
 
     override init() {
         guard let dist = Bundle.main.url(forResource: "dist", withExtension: nil) else {
-            fatalError("App 包缺少 dist 预览资源目录")
+            fatalError("App包缺少dist预览资源目录")
         }
         self.distRoot = dist
         self.resolvedDistRoot = dist.resolvingSymlinksInPath().standardizedFileURL
@@ -452,13 +452,18 @@ struct GFMPreviewWebView: UIViewRepresentable {
     let bodyFontSize: CGFloat
     let topContentInset: CGFloat
     let bottomContentInset: CGFloat
+    /// 左右安全区（横屏刘海、iPad 浮动边栏）：预览铺满宽度，网页正文往里缩这么多。
+    var leadingContentInset: CGFloat = 0
+    var trailingContentInset: CGFloat = 0
     let scrollIndicatorTopInset: CGFloat
     let scrollIndicatorBottomInset: CGFloat
     let usesOLEDBlack: Bool
     let theme: AppTheme
-    let onOpenLink: (String) -> Void
+    /// 打开链接：第二个参数指定在不在新标签页打开，nil 按设置
+    let onOpenLink: (String, Bool?) -> Void
     let onScrollToLine: ((Double) -> Void)?
-    var onScrollChromeUpdate: ((_ deltaY: CGFloat, _ isAtTop: Bool) -> Void)?
+    /// 滚动状态报给顶栏收起逻辑（ScrollChromeState）。取自网页视图自己的滚动视图，能分清按下、松手、停稳
+    var onScrollChromeUpdate: ((ScrollChromeSample) -> Void)?
     var onRemoteMediaDetected: ((Int) -> Void)?
     var onCrashLimitReached: ((Bool) -> Void)?
     var onRegisterScrollToLineHandler: ((@escaping (Double) -> Void) -> Void)?
@@ -522,6 +527,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
 
         let coord = context.coordinator
         coord.webView = webView
+        // 网页视图的滚动视图允许另设代理（WebKit 自己的代理另存一份），顶栏收起要知道按下、松手、停稳
+        webView.scrollView.delegate = coord
         onRegisterSnapshotProvider? { [weak coord] quality in
             coord?.captureWebViewSnapshot(quality)
         }
@@ -576,6 +583,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
             bodyFontSize: bodyFontSize,
             topInset: topContentInset,
             bottomInset: bottomContentInset,
+            leadingInset: leadingContentInset,
+            trailingInset: trailingContentInset,
             usesOLEDBlack: usesOLEDBlack
         )
     }
@@ -655,7 +664,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
     """
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UIScrollViewDelegate {
         var parent: GFMPreviewWebView
         weak var webView: WKWebView?
         var schemeHandler: PreviewSchemeHandler?
@@ -670,6 +679,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
         private var lastFontSize: CGFloat?
         private var lastTopInset: CGFloat?
         private var lastBottomInset: CGFloat?
+        private var lastLeadingInset: CGFloat = 0
+        private var lastTrailingInset: CGFloat = 0
         private var lastReportedTopLine: Double = 0
         private var lastSyncedLine: Double?
         private var renderTask: Task<Void, Never>?
@@ -744,6 +755,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
             bodyFontSize: CGFloat,
             topInset: CGFloat,
             bottomInset: CGFloat,
+            leadingInset: CGFloat,
+            trailingInset: CGFloat,
             usesOLEDBlack: Bool
         ) {
             guard isPageReady, let webView else { return }
@@ -761,10 +774,20 @@ struct GFMPreviewWebView: UIViewRepresentable {
             if lastTopInset == nil
                 || abs((lastTopInset ?? 0) - topInset) > 0.5
                 || abs((lastBottomInset ?? 0) - bottomInset) > 0.5
+                || abs(lastLeadingInset - leadingInset) > 0.5
+                || abs(lastTrailingInset - trailingInset) > 0.5
             {
                 lastTopInset = topInset
                 lastBottomInset = bottomInset
-                webView.evaluateJavaScript("MDPreview.setContentInsets(\(topInset), \(bottomInset), \(topInset)); 0", in: nil, in: .page, completionHandler: nil)
+                lastLeadingInset = leadingInset
+                lastTrailingInset = trailingInset
+                webView.evaluateJavaScript(
+                    "MDPreview.setContentInsets(\(topInset), \(bottomInset), \(topInset), \(leadingInset), \(trailingInset)); 0",
+                    in: nil,
+                    in: .page,
+                    completionHandler: nil
+                )
+                webView.scrollView.verticalScrollIndicatorInsets.right = trailingInset
             }
 
             if lastRenderedDocumentPath != documentPath || lastRenderedRevision != revision {
@@ -820,7 +843,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
             decisionHandler(.cancel)
             let href = url.absoluteString
             if !href.isEmpty, href != "about:blank" {
-                parent.onOpenLink(href)
+                parent.onOpenLink(href, nil)
             }
         }
 
@@ -833,7 +856,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
             windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
             if let href = navigationAction.request.url?.absoluteString, !href.isEmpty, href != "about:blank" {
-                parent.onOpenLink(href)
+                parent.onOpenLink(href, nil)
             }
             return nil
         }
@@ -850,12 +873,20 @@ struct GFMPreviewWebView: UIViewRepresentable {
             let href = linkURL.absoluteString
             let config = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 let openAction = UIAction(title: "打开链接", image: UIImage(systemName: "arrow.up.right.square")) { _ in
-                    self?.parent.onOpenLink(href)
+                    self?.parent.onOpenLink(href, nil)
                 }
                 let copyAction = UIAction(title: "拷贝链接", image: UIImage(systemName: "doc.on.doc")) { _ in
                     UIPasteboard.general.string = href
                 }
-                return UIMenu(children: [openAction, copyAction])
+                // 指向工作区里别的文稿的链接（经 <base> 解析成 mdmde-asset://）另给一种打开方式
+                var children: [UIMenuElement] = [openAction]
+                if href.lowercased().hasPrefix(WorkspaceAssetSchemeHandler.origin) {
+                    children.append(LinkActionModule.alternateTabAction(for: href) { link, inNewTab in
+                        self?.parent.onOpenLink(link, inNewTab)
+                    })
+                }
+                children.append(copyAction)
+                return UIMenu(children: children)
             }
             completionHandler(config)
         }
@@ -881,6 +912,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
                     bodyFontSize: parent.bodyFontSize,
                     topInset: parent.topContentInset,
                     bottomInset: parent.bottomContentInset,
+                    leadingInset: parent.leadingContentInset,
+                    trailingInset: parent.trailingContentInset,
                     usesOLEDBlack: parent.usesOLEDBlack
                 )
             case "rendered":
@@ -893,16 +926,31 @@ struct GFMPreviewWebView: UIViewRepresentable {
                     lastReportedTopLine = line
                     parent.onScrollToLine?(line)
                 }
-                let deltaY = CGFloat((dict["deltaY"] as? NSNumber)?.doubleValue ?? 0)
-                let isAtTop = (dict["isAtTop"] as? NSNumber)?.boolValue ?? false
-                parent.onScrollChromeUpdate?(deltaY, isAtTop)
             case "link":
                 if let href = dict["href"] as? String {
-                    parent.onOpenLink(href)
+                    parent.onOpenLink(href, nil)
                 }
             default:
                 break
             }
+        }
+
+        // MARK: 滚动状态报给顶栏收起逻辑（Chrome 式跟手收起）
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            parent.onScrollChromeUpdate?(ScrollChromeSample(.scrolled, scrollView: scrollView))
+        }
+
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            parent.onScrollChromeUpdate?(ScrollChromeSample(.dragBegan, scrollView: scrollView))
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            parent.onScrollChromeUpdate?(ScrollChromeSample(decelerate ? .dragEnded : .scrollEnded, scrollView: scrollView))
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            parent.onScrollChromeUpdate?(ScrollChromeSample(.scrollEnded, scrollView: scrollView))
         }
 
         // MARK: 网页进程被系统终止后的熔断与恢复（连续崩溃 2 次即停止自动重载）

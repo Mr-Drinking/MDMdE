@@ -13,9 +13,10 @@ import SwiftUI
 /// 不用系统底部工具栏：那样胶囊多宽、按钮怎么分布由系统决定，放进 sheet 里还会被拖动条压住（实验 08）。
 /// 玻璃是系统材质，interactive 让整条胶囊按下时有形变反馈。
 struct SheetControlBar: View {
-    /// 面板上拉后才给控制栏垫自己的玻璃胶囊。收在最低一档时面板本身就是那块胶囊，拖动条和按钮都在它里面，
+    /// 控制栏自己的玻璃胶囊显出多少：0 = 不画，1 = 完整。收在最低一档时面板本身就是那块胶囊，拖动条和按钮都在它里面，
     /// 不再套一层：套一层时两层圆角对不齐（作者定，同「查找」收起时的样子）。
-    let showsOwnGlass: Bool
+    /// 面板上拉的过程中跟着高度一点点显出来，不在某个高度一下子冒出来（同「查找」，作者对照录屏指出，2026-12-10）。
+    let ownGlassAmount: CGFloat
 
     var body: some View {
         HStack(spacing: 0) {
@@ -33,8 +34,12 @@ struct SheetControlBar: View {
         }
         .padding(.horizontal, 6)
         .frame(height: Self.height)
-        // 换成 identity 只是不画玻璃，视图不重建，按钮的菜单不受影响
-        .glassEffect(showsOwnGlass ? .regular.interactive() : .identity, in: .capsule)
+        // 系统的玻璃没有「显出一半」的接口：玻璃单独画在按钮后面一层，调这一层的透明度
+        .background {
+            Color.clear
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .opacity(ownGlassAmount)
+        }
         // UI 测试按这个标识找胶囊，量按钮是否居中、拖动条是否压住
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheetControlBar")

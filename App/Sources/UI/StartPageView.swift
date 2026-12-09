@@ -4,7 +4,7 @@
 
 // 「斟酌」起始页（欢迎页，docs/safari-tabs.md）：
 //   · 通过 StartPageSnapshotHost 托管纯内容视图，使标签页总览展示起始页真实实时截图（无顶栏/底栏套娃）；
-//   · 系统 insetGrouped 列表，没有口号、没有解释性副标题，空分区不显示（审计第五节）；
+//   · 卡片式（v0.1.3 的样子，作者要求换回），标题层级和文案用 0.1.4 调整后的；没有口号、没有说明文字，空分区不显示；
 //   · 底部不放版本号页脚（版本信息在「设置」的「关于斟酌」里）。
 
 import MarkdownCore
@@ -19,6 +19,9 @@ struct StartPageSnapshotHost: UIViewControllerRepresentable {
     let chromeBottomInset: CGFloat
     let topSafeArea: CGFloat
     let bottomSafeArea: CGFloat
+    /// 左右安全区（横屏刘海、iPad 浮动边栏）：起始页铺满宽度，内容往里缩这么多。
+    var leadingSafeArea: CGFloat = 0
+    var trailingSafeArea: CGFloat = 0
     @Environment(WindowModel.self) private var model
 
     private func makeRootView() -> AnyView {
@@ -29,7 +32,9 @@ struct StartPageSnapshotHost: UIViewControllerRepresentable {
                 chromeTopInset: chromeTopInset,
                 chromeBottomInset: chromeBottomInset,
                 topSafeArea: topSafeArea,
-                bottomSafeArea: bottomSafeArea
+                bottomSafeArea: bottomSafeArea,
+                leadingSafeArea: leadingSafeArea,
+                trailingSafeArea: trailingSafeArea
             )
             .environment(model)
             .preferredColorScheme(model.editorPreferences.theme.colorScheme)
@@ -62,7 +67,9 @@ struct StartPageSnapshotHost: UIViewControllerRepresentable {
     }
 }
 
-/// 起始页：系统 insetGrouped 列表（审计第二节第 6 条、第五节）。单色符号，行标题用正文字号，没有内容的分区不显示。
+/// 起始页：v0.1.3 的卡片式样子（作者要求换回，2026-12-09），但标题层级沿用 0.1.4 的（大标题「斟酌」、加大的分区标题），
+/// 文案用按 Apple 用词调整后的；圆角加大到和系统分组列表一样（Liquid Glass）。
+/// 没有口号、没有说明文字，空的分区不显示（作者要求去掉提示）。
 struct StartPageView: View {
     let usesSidebar: Bool
     let isRegularWidth: Bool
@@ -70,53 +77,63 @@ struct StartPageView: View {
     var chromeBottomInset: CGFloat = 72
     var topSafeArea: CGFloat = 0
     var bottomSafeArea: CGFloat = 0
+    var leadingSafeArea: CGFloat = 0
+    var trailingSafeArea: CGFloat = 0
     @Environment(WindowModel.self) private var model
 
+    /// 卡片圆角：和 iOS 27 分组列表的分区一样大，连续曲率。
+    static let cardCornerRadius: CGFloat = 26
+
     var body: some View {
-        GeometryReader { geometry in
-            // 宽屏上正文列不超过 720pt，左右留白均分
-            let sideMargin = max(0, (geometry.size.width - 720) / 2)
-            List {
-                Section {
-                    Button {
-                        model.requestCreateDocument()
-                    } label: {
-                        Label("新建文稿", systemImage: "square.and.pencil")
-                    }
-                    Button {
-                        model.requestOpenExternalFolder()
-                    } label: {
-                        Label("打开文件夹…", systemImage: "folder")
-                    }
-                } header: {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                VStack(alignment: .leading, spacing: 14) {
                     Text("斟酌")
                         .font(.largeTitle.bold())
-                        .foregroundStyle(.primary)
-                        .textCase(nil)
-                        .padding(.bottom, 6)
                         .accessibilityAddTraits(.isHeader)
+                        .padding(.leading, 4)
+
+                    // 两张卡片上下各占一行（作者定，2026-12-10）：并排时窄屏上「打开文件夹…」放不下
+                    VStack(spacing: 12) {
+                        startActionCard(title: "新建文稿", symbol: "square.and.pencil", tint: .blue) {
+                            model.requestCreateDocument()
+                        }
+                        startActionCard(title: "打开文件夹…", symbol: "folder.badge.plus", tint: .indigo) {
+                            model.requestOpenExternalFolder()
+                        }
+                    }
                 }
+                .padding(.top, 8)
 
                 if !model.favorites.isEmpty {
-                    Section("个人收藏") {
-                        ForEach(model.favorites, id: \.self) { path in
-                            let isFolder = model.store.isFolder(path)
-                            DocumentRow(path: path, iconName: isFolder ? "folder" : "doc.text") {
-                                if isFolder {
-                                    model.revealInFileTree(path, usesSidebar: usesSidebar)
-                                } else {
-                                    model.openFile(path)
-                                }
-                            }
-                            .font(.headline)
-                            .contextMenu {
-                                if !isFolder {
-                                    Button("在新标签页中打开", systemImage: "plus.square.on.square") {
-                                        model.openFile(path, inNewTab: true)
+                    section(title: "个人收藏") {
+                        groupedCard {
+                            ForEach(Array(model.favorites.enumerated()), id: \.element) { index, path in
+                                let isFolder = model.store.isFolder(path)
+                                StartPageDocumentRow(
+                                    path: path,
+                                    iconName: isFolder ? "folder.fill" : "doc.text",
+                                    iconColor: isFolder ? .accentColor : .secondary,
+                                    showsStar: true
+                                ) {
+                                    if isFolder {
+                                        model.revealInFileTree(path, usesSidebar: usesSidebar)
+                                    } else {
+                                        model.openFile(path)
                                     }
                                 }
-                                Button("从个人收藏中移除", systemImage: "star.slash") {
-                                    model.toggleFavorite(path)
+                                .contextMenu {
+                                    if !isFolder {
+                                        Button("在新标签页中打开", systemImage: "plus.square.on.square") {
+                                            model.openFile(path, inNewTab: true)
+                                        }
+                                    }
+                                    Button("从个人收藏中移除", systemImage: "star.slash") {
+                                        model.toggleFavorite(path)
+                                    }
+                                }
+                                if index + 1 < model.favorites.count {
+                                    rowDivider
                                 }
                             }
                         }
@@ -124,89 +141,198 @@ struct StartPageView: View {
                 }
 
                 if !model.recent.isEmpty {
-                    Section {
-                        ForEach(model.recent, id: \.self) { path in
-                            DocumentRow(path: path) { model.openFile(path) }
-                                .font(.headline)
-                                .contextMenu {
-                                    Button("在新标签页中打开", systemImage: "plus.square.on.square") {
-                                        model.openFile(path, inNewTab: true)
+                    section(title: "最近项目", clear: {
+                        withAnimation(.snappy(duration: 0.2)) { model.recent.removeAll() }
+                    }) {
+                        groupedCard {
+                            ForEach(Array(model.recent.enumerated()), id: \.element) { index, path in
+                                StartPageDocumentRow(path: path) { model.openFile(path) }
+                                    .contextMenu {
+                                        Button("在新标签页中打开", systemImage: "plus.square.on.square") {
+                                            model.openFile(path, inNewTab: true)
+                                        }
+                                        Button("在文件列表中显示", systemImage: usesSidebar ? "sidebar.left" : "folder") {
+                                            model.revealInFileTree(path, usesSidebar: usesSidebar)
+                                        }
+                                        Button(
+                                            model.isFavorite(path) ? "从个人收藏中移除" : "添加到个人收藏",
+                                            systemImage: model.isFavorite(path) ? "star.slash" : "star"
+                                        ) {
+                                            model.toggleFavorite(path)
+                                        }
                                     }
-                                    Button("在文件列表中显示", systemImage: usesSidebar ? "sidebar.left" : "folder") {
-                                        model.revealInFileTree(path, usesSidebar: usesSidebar)
-                                    }
-                                    Button(
-                                        model.isFavorite(path) ? "从个人收藏中移除" : "添加到个人收藏",
-                                        systemImage: model.isFavorite(path) ? "star.slash" : "star"
-                                    ) {
-                                        model.toggleFavorite(path)
-                                    }
+                                if index + 1 < model.recent.count {
+                                    rowDivider
                                 }
-                        }
-                    } header: {
-                        sectionHeaderWithClear("最近项目") {
-                            withAnimation(.snappy(duration: 0.2)) { model.recent.removeAll() }
+                            }
                         }
                     }
                 }
 
                 if !model.recentlyClosed.isEmpty {
-                    Section {
-                        ForEach(model.recentlyClosed.prefix(5)) { tab in
-                            Button {
-                                withAnimation(.snappy(duration: 0.22)) { model.reopenClosedTab(tab.id) }
-                            } label: {
-                                Label {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(model.title(of: tab))
-                                            .font(.headline)
-                                            .foregroundStyle(Color.primary)
-                                            .lineLimit(1)
-                                        if let sub = model.subtitle(of: tab) {
-                                            Text(sub)
-                                                .font(.subheadline)
-                                                .foregroundStyle(Color.secondary)
-                                                .lineLimit(1)
-                                                .truncationMode(.head)
-                                        }
-                                    }
-                                } icon: {
-                                    Image(systemName: model.kind(of: tab).symbol)
+                    let closed = Array(model.recentlyClosed.prefix(5))
+                    section(title: "最近关闭的标签页", clear: {
+                        withAnimation(.snappy(duration: 0.2)) { model.recentlyClosed.removeAll() }
+                    }) {
+                        groupedCard {
+                            ForEach(Array(closed.enumerated()), id: \.element.id) { index, tab in
+                                Button {
+                                    withAnimation(.snappy(duration: 0.22)) { model.reopenClosedTab(tab.id) }
+                                } label: {
+                                    StartPageRowLabel(
+                                        title: model.title(of: tab),
+                                        subtitle: model.subtitle(of: tab),
+                                        iconName: model.kind(of: tab).symbol,
+                                        iconColor: .secondary,
+                                        showsStar: false
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                if index + 1 < closed.count {
+                                    rowDivider
                                 }
                             }
-                        }
-                    } header: {
-                        sectionHeaderWithClear("最近关闭的标签页") {
-                            withAnimation(.snappy(duration: 0.2)) { model.recentlyClosed.removeAll() }
                         }
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .headerProminence(.increased)
-            .scrollEdgeEffectStyle(.soft, for: .top)
-            .contentMargins(.top, topSafeArea + chromeTopInset, for: .scrollContent)
-            .contentMargins(.bottom, bottomSafeArea + chromeBottomInset + 24, for: .scrollContent)
-            // 窄屏用系统默认边距，分组才是带圆角的卡片（像「备忘录」）；设成 0 会让分组铺满整行、圆角消失
-            .contentMargins(.horizontal, sideMargin > 0 ? sideMargin : nil, for: .scrollContent)
-            .scrollContentBackground(.hidden)
-            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .frame(maxWidth: 720, alignment: .leading)
+            .padding(.horizontal, isRegularWidth ? 28 : 16)
+            .padding(.top, topSafeArea + chromeTopInset)
+            .padding(.bottom, bottomSafeArea + chromeBottomInset + 24)
+            .frame(maxWidth: .infinity)
+            // 滚动视图铺满整个宽度（顶栏后面的边缘虚化才不会在两侧断掉），内容在安全区里居中
+            .padding(.leading, leadingSafeArea)
+            .padding(.trailing, trailingSafeArea)
         }
         .ignoresSafeArea(.container, edges: [.top, .bottom])
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
     }
 
-    /// 分区标题右侧的「清除」，点按区不小于 44pt（审计第四节 P2）。
-    private func sectionHeaderWithClear(_ title: String, action: @escaping () -> Void) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Button("清除", action: action)
-                .font(.body)
-                .textCase(nil)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-                .accessibilityLabel("清除\(title)")
+    /// 分区：标题沿用 0.1.4 加大后的层级（同系统分组列表的「加大」分区标题），右边可带「清除」。
+    private func section<Content: View>(
+        title: String,
+        clear: (() -> Void)? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title)
+                    .font(.title3.bold())
+                    .foregroundStyle(.primary)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                if let clear {
+                    // 点按区不小于 44pt（审计第四节 P2）
+                    Button("清除", action: clear)
+                        .font(.body)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                        .accessibilityLabel("清除\(title)")
+                }
+            }
+            .padding(.leading, 4)
+            .frame(minHeight: 44)
+            content()
         }
+    }
+
+    private func startActionCard(title: String, symbol: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 34, height: 34)
+                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                Text(title)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 12)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func groupedCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) { content() }
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous))
+    }
+
+    private var rowDivider: some View {
+        Divider().padding(.leading, 48)
+    }
+}
+
+/// 起始页卡片里的一行文稿（v0.1.3 的样子）：图标、名称，下面一行灰色的所在文件夹。
+private struct StartPageDocumentRow: View {
+    let path: String
+    var iconName: String = "doc.text"
+    var iconColor: Color = .secondary
+    var showsStar = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            StartPageRowLabel(
+                title: WorkspacePath.name(of: path),
+                subtitle: {
+                    let folder = WorkspacePath.parent(of: path)
+                    return folder.isEmpty ? nil : folder
+                }(),
+                iconName: iconName,
+                iconColor: iconColor,
+                showsStar: showsStar
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct StartPageRowLabel: View {
+    let title: String
+    let subtitle: String?
+    let iconName: String
+    let iconColor: Color
+    let showsStar: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: iconName)
+                .foregroundStyle(iconColor)
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.body)
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.footnote)
+                        .foregroundStyle(Color.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
+            }
+            Spacer(minLength: 0)
+            if showsStar {
+                Image(systemName: "star.fill")
+                    .font(.caption)
+                    .foregroundStyle(.yellow)
+                    .accessibilityLabel("个人收藏")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
 }
 

@@ -489,12 +489,13 @@ private final class TabStripCell: UICollectionViewCell {
         stackTrailing.constant = isSelected ? -32 : -10
 
         closeButton.isHidden = !isSelected
+        // 关闭按钮只画一个小叉，不画深色实心圆（同 Safari 的标签栏；作者指出原来的叉太大，2026-12-10）。点按区仍是 44pt
         var config = UIButton.Configuration.plain()
         config.image = UIImage(
-            systemName: "xmark.circle.fill",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: compact ? 14.5 : 16)
+            systemName: "xmark",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: compact ? 10 : 11, weight: .semibold)
         )
-        config.baseForegroundColor = UIColor.label.withAlphaComponent(isDark ? 0.85 : 0.72)
+        config.baseForegroundColor = .secondaryLabel
         config.contentInsets = .zero
         closeButton.configuration = config
 

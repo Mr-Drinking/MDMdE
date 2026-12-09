@@ -12,6 +12,7 @@
 //   · 标签页总览是不带系统动画弹出的透明全屏层（TabOverviewHost），开合时当前页截图在整页与卡片之间放大缩小。
 
 import MarkdownCore
+import QuickLook
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -25,6 +26,12 @@ struct WorkspaceShell: View {
     @State private var isEditorFocused = false
     /// 有弹窗显示时冻结常驻面板的显隐，免得面板收起时把从它上面弹出的东西一起带走。
     @State private var pinnedSheetVisibility: Bool?
+    /// 屏幕键盘从开始弹出到完全收起（keyboardDidHide）。键盘还在往下收时就让面板弹回来，系统会先让面板躲着键盘往上顶，
+    /// 键盘没了再落回去，底栏按钮看起来跳一下才归位（作者指出，模拟器录屏里升高约 20pt 再落回）。等键盘完全收起再出来。
+    @State private var isSoftwareKeyboardShown = false
+    /// 编辑器的格式条还在屏幕上（收起动画放完才算退下）。接着实体键盘时系统不发键盘通知，结束编辑后格式条还没退完
+    /// 面板就弹上来，被顶高约 10pt 再落回（作者用实体键盘时指出，2026-12-10；模拟器关掉屏幕键盘后录屏复现）：等格式条退下再出来
+    @State private var isFormatBarOnScreen = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -50,7 +57,7 @@ struct WorkspaceShell: View {
                 get: { sheetVisible },
                 set: { _ in }
             )) {
-                PersistentFileSheet()
+                PersistentFileSheet(windowHeight: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom)
                     .environment(model)
                     // 顶上的「文件」标题栏、底部的控制栏下都用柔和的滚动边缘效果
                     .scrollEdgeEffectStyle(.soft, for: .vertical)
@@ -84,13 +91,34 @@ struct WorkspaceShell: View {
         .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidEndEditingNotification)) { note in
             if isOwnEditor(note.object) { isEditorFocused = false }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .editorFormatBarDidChangeVisibility)) { note in
+            if isOwnEditor(note.object) {
+                isFormatBarOnScreen = note.userInfo?["onScreen"] as? Bool ?? false
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            // 弹出、换高度时更新；往下收（结束位置在屏幕外）时不在这里清，等 keyboardDidHide
+            guard let covered = SoftwareKeyboard.coveredHeight(note, in: ownWindow), covered > 0 else { return }
+            isSoftwareKeyboardShown = covered > SoftwareKeyboard.minimumCoveredHeight
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            isSoftwareKeyboardShown = false
+        }
     }
 
-    /// 窄屏常驻文件面板此刻是否显示：编辑正文、编辑地址栏时收起；有弹窗时保持弹出那一刻的状态。
+    /// 窄屏常驻文件面板此刻是否显示：编辑正文、编辑地址栏时收起，键盘和格式条完全退下后才出来；有弹窗时保持弹出那一刻的状态。
     private func persistentSheetVisible(usesSidebar: Bool) -> Bool {
         guard !usesSidebar else { return false }
         if let pinned = pinnedSheetVisibility { return pinned }
-        return !isEditorFocused && !model.isAddressEditing
+        // 往下滚、顶栏收过一半时底栏整块滑走（Chrome 式，底栏是系统 sheet 不能跟手挪，作者定）；面板拉起来时不算
+        let scrolledAway = model.isScrollChromeCollapsed && !model.isFileSheetExpanded
+        return !isEditorFocused && !isFormatBarOnScreen && !model.isAddressEditing && !scrolledAway
+            && !(isSoftwareKeyboardShown && !model.hasAnyModalPresented)
+    }
+
+    /// 本窗口（多窗口时每个窗口各算各的键盘遮挡）。
+    private var ownWindow: UIWindow? {
+        model.windowScene?.keyWindow ?? model.windowScene?.windows.first
     }
 
     /// 只认本窗口里斟酌自己的编辑器（多窗口时另一个窗口的输入不影响这里）。
@@ -212,58 +240,84 @@ private struct SplitStyleForHeight: ViewModifier {
 // MARK: - 窄屏常驻文件面板（底部是 Safari 式控制栏）
 
 private struct PersistentFileSheet: View {
+    /// 整个窗口的高度（含安全区），用来估算面板此刻离中等、全高两档有多远。
+    let windowHeight: CGFloat
     @Environment(WindowModel.self) private var model
+    /// 面板此刻的实际高度。拖动时系统一帧帧改面板的高度，这里跟着变，不等松手后档位改了才变。
+    @State private var liveHeight: CGFloat = WindowModel.collapsedFileSheetHeight
+
+    /// 0 = 收在最低一档，1 = 拉高了约 110pt：文件列表和标题栏跟着手指逐渐显出来（同「查找」，作者指出原来要松手才跳出来）。
+    private var reveal: CGFloat {
+        min(1, max(0, (liveHeight - WindowModel.collapsedFileSheetHeight - 6) / 110))
+    }
+
+    /// 0 = 中等高度，1 = 全高。全高时系统把面板换成不透明的白底，展开的文件夹那一组的白色圆角底就看不出来了；
+    /// 越往全高拉，越在列表后面铺系统的分组灰底（同「设置」「查找」全高时的样子，作者指出圆角分隔没了）。
+    private var largeness: CGFloat {
+        guard windowHeight > 0 else { return 0 }
+        return min(1, max(0, (liveHeight - windowHeight * 0.55) / (windowHeight * 0.3)))
+    }
 
     var body: some View {
         @Bindable var model = model
         // 控制栏用 safeAreaBar 放在面板底部（实验 08 的方案 B，作者定）。收在最低一档时面板本身就是一块胶囊：
         // 拖动条在顶上，5 个按钮在胶囊里上下居中，控制栏不垫自己的玻璃（同「查找」收起时）；
-        // 上拉到中等、全高后控制栏才垫上玻璃胶囊，贴近面板底边（同「查找」），文件列表从它下面滚过。
+        // 往上拉的过程中控制栏自己的玻璃胶囊跟着面板高度一点点显出来，贴近面板底边（同「查找」），文件列表从它下面滚过。
         // 最低一档 80pt（作者定），控制栏 52pt，收起时上下各留 14pt。原先是上 20、下 8，按钮偏下（作者指出）。
         // 系统把收起的面板整体缩小约 0.85 显示（13 mini 上 375pt 宽的内容缩进 319pt 宽的玻璃），80pt 显示出来约 68pt。
         NavigationStack {
-            FileTreePanel(isSheet: true)
-                // 收在最低一档时只露出控制栏：列表淡出，标题栏藏起来（不藏的话「文件」和「＋」会叠在控制栏上）
-                .opacity(model.isFileSheetExpanded ? 1 : 0)
-                .accessibilityHidden(!model.isFileSheetExpanded)
-                .toolbar(model.isFileSheetExpanded ? .visible : .hidden, for: .navigationBar)
+            // 收在最低一档时只露出控制栏：列表连同顶上的「文件」「＋」一起透明、不接点按，叠在控制栏上也看不见、点不到。
+            // 导航栏一直藏着：标题那一行是面板内容的一部分（FileTreePanel.sheetHeader），一直占着位置，
+            // 拉起、收起时只改透明度，不加上、拿掉，列表和控制栏不会跳
+            FileTreePanel(
+                isSheet: true,
+                // 收在最低一档时「文件」那一行不占地方，往上拉多少就多占多少，到 70pt 为止（FileTreePanel.sheetHeaderLayoutHeight）
+                sheetHeaderLayoutHeight: min(70, max(0, liveHeight - WindowModel.collapsedFileSheetHeight))
+            )
+                .opacity(reveal)
+                .allowsHitTesting(reveal > 0.5)
+                .accessibilityHidden(reveal < 0.5)
+                .toolbar(.hidden, for: .navigationBar)
+                .background {
+                    Color(.systemGroupedBackground)
+                        .opacity(largeness)
+                        .ignoresSafeArea()
+                }
                 // safeAreaBar 挂在导航栈里面的列表上：挂在导航栈外面时列表留的底部空白不够，
                 // 滚到底最后一行仍压在控制栏下面（iPhone 13 mini 模拟器实测）
                 .safeAreaBar(edge: .bottom) {
-                    SheetControlBar(showsOwnGlass: model.isFileSheetExpanded)
+                    SheetControlBar(ownGlassAmount: reveal)
                         .padding(.horizontal, 12)
-                        .padding(.bottom, Self.barBottomInset(for: model.fileTreeDetent))
+                        .padding(.bottom, barBottomInset)
                 }
                 // 面板里不给主屏指示条留安全区，控制栏离面板底边多远全由 barBottomInset 定。
                 // 留着的话中等高度时控制栏离面板底边约 40pt，比「查找」高出一截（作者要求调低）。
                 // 要挂在导航栈里面、safeAreaBar 之后：挂在导航栈外面不起作用，导航栈照样把安全区传给里面（模拟器实测）
                 .ignoresSafeArea(.container, edges: .bottom)
         }
-        .overlay(alignment: .top) {
-            if model.fileTreeDetent == .large, let toast = model.toastMessage {
-                ToastPill(message: toast)
-                    .padding(.top, 20)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .allowsHitTesting(false)
-            }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { height in
+            liveHeight = height
         }
-        .animation(.snappy(duration: 0.24), value: model.toastMessage)
-        .animation(.easeInOut(duration: 0.2), value: model.isFileSheetExpanded)
         .presentationDetents([WindowModel.collapsedFileSheetDetent, .medium, .large], selection: $model.fileTreeDetent)
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled()
     }
 
-    /// 控制栏离面板底边的距离。
+    /// 控制栏离面板底边的距离，跟着面板高度连续变化。
     /// 收起：上下留白相等，按钮在胶囊里上下居中。
     /// 中等高度：面板浮在屏幕底边上方约 8pt，离面板底边 12pt，和两侧一样，也正好让开主屏指示条（同「查找」）。
     /// 全高：面板一直到屏幕底边，留 20pt 让开主屏指示条，和中等高度时离屏幕底边的距离差不多。
-    private static func barBottomInset(for detent: PresentationDetent) -> CGFloat {
-        if detent == WindowModel.collapsedFileSheetDetent {
-            return (WindowModel.collapsedFileSheetHeight - SheetControlBar.height) / 2
+    private var barBottomInset: CGFloat {
+        let collapsed = (WindowModel.collapsedFileSheetHeight - SheetControlBar.height) / 2
+        let medium: CGFloat = 12
+        let large: CGFloat = 20
+        if largeness > 0 {
+            return medium + (large - medium) * largeness
         }
-        return detent == .large ? 20 : 12
+        return collapsed + (medium - collapsed) * reveal
     }
 }
 
@@ -301,6 +355,11 @@ private struct WindowModals: ViewModifier {
                     .preferredColorScheme(model.editorPreferences.theme.colorScheme)
                     .presentationBackground(.clear)
             }
+            // 非文本文件（SVG、图片、PDF 等）：系统的全屏快速查看，自带「完成」（ADR-007）
+            .quickLookPreview(Binding(
+                get: { isActive ? model.quickLookURL : nil },
+                set: { if isActive { model.quickLookURL = $0 } }
+            ))
             .fileImporter(
                 isPresented: Binding(
                     get: { isActive && model.fileImporterRequest != nil },
@@ -571,8 +630,8 @@ private struct TabDetailWorkspace: View {
     @State private var isEdgeDragging = false
     @State private var isKeyboardVisible = false
     @State private var keyboardHeight: CGFloat = 0
-    @State private var isChromeMinimized = false
-    @State private var scrollAccumulator: CGFloat = 0
+    /// 滚动时顶栏跟着手指收起的进度（Chrome 式，ScrollChrome.swift）
+    @State private var scrollChrome = ScrollChromeState()
     /// 缓存非键盘态的真实底部安全区高度，防止收起键盘过程中 safeAreaInsets.bottom 变动导致底栏跳动。
     @State private var stableBottomSafeArea: CGFloat = 0
 
@@ -592,7 +651,14 @@ private struct TabDetailWorkspace: View {
         if isKeyboardVisible {
             return verticalSizeClass == .compact
         }
-        return isChromeMinimized
+        return scrollChrome.isCollapsed
+    }
+
+    /// 不跟着滚动走时顶栏固定在哪：编辑地址栏、起始页总是展开，横屏手机打字时收起，其余时候为 nil（跟着滚动）。
+    private var forcedChromeProgress: CGFloat? {
+        if model.isAddressEditing || model.currentDocument == nil { return 1 }
+        if isKeyboardVisible { return verticalSizeClass == .compact ? 0 : 1 }
+        return nil
     }
 
     private var expandedTopChromeInset: CGFloat {
@@ -673,7 +739,9 @@ private struct TabDetailWorkspace: View {
                         indicatorTopInset: scrollIndicatorTop,
                         indicatorBottomInset: scrollIndicatorBottom,
                         topSafeArea: topSafe,
-                        bottomSafeArea: bottomSafe
+                        bottomSafeArea: bottomSafe,
+                        leadingSafeArea: containerGeo.safeAreaInsets.leading,
+                        trailingSafeArea: containerGeo.safeAreaInsets.trailing
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     // 快速打开时背后的页面不给 VoiceOver 读、也不能被激活（审计第十节第 6 部分）
@@ -728,7 +796,6 @@ private struct TabDetailWorkspace: View {
             }
             .animation(.easeInOut(duration: 0.22), value: model.isAddressEditing)
             .animation(.snappy(duration: 0.24), value: shouldShowTabStrip)
-            .animation(.snappy(duration: 0.24), value: effectiveMinimized)
             .onAppear {
                 if !isKeyboardVisible {
                     stableBottomSafeArea = containerGeo.safeAreaInsets.bottom
@@ -757,6 +824,9 @@ private struct TabDetailWorkspace: View {
                 restoreChrome()
                 scheduleSnapshotRefresh()
             }
+            .onChange(of: scrollChrome.isCollapsed) { _, collapsed in
+                model.isScrollChromeCollapsed = collapsed
+            }
             .onChange(of: model.currentPage) { _, _ in
                 restoreChrome()
                 scheduleSnapshotRefresh()
@@ -778,36 +848,13 @@ private struct TabDetailWorkspace: View {
         .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
-    private func handleScrollChromeUpdate(deltaY: CGFloat, isAtTop: Bool) {
-        guard !model.isAddressEditing, !isKeyboardVisible, model.currentDocument != nil else { return }
-        if isAtTop {
-            scrollAccumulator = 0
-            if isChromeMinimized {
-                withAnimation(.snappy(duration: 0.24)) { isChromeMinimized = false }
-            }
-            return
-        }
-        // 反向滚动时重置累计量
-        if (deltaY > 0 && scrollAccumulator < 0) || (deltaY < 0 && scrollAccumulator > 0) {
-            scrollAccumulator = 0
-        }
-        scrollAccumulator += deltaY
-
-        // 向下滚动 12pt 即及时收起顶栏与标签条，避免滚动正文长时间与顶栏/标签条重叠
-        if !isChromeMinimized && scrollAccumulator > 12 {
-            scrollAccumulator = 0
-            withAnimation(.snappy(duration: 0.24)) { isChromeMinimized = true }
-        } else if isChromeMinimized && scrollAccumulator < -12 {
-            scrollAccumulator = 0
-            withAnimation(.snappy(duration: 0.22)) { isChromeMinimized = false }
-        }
+    private func handleScrollChromeUpdate(_ sample: ScrollChromeSample) {
+        let isEnabled = !model.isAddressEditing && !isKeyboardVisible && model.currentDocument != nil
+        scrollChrome.handle(sample, isEnabled: isEnabled)
     }
 
     private func restoreChrome() {
-        scrollAccumulator = 0
-        if isChromeMinimized {
-            withAnimation(.snappy(duration: 0.22)) { isChromeMinimized = false }
-        }
+        scrollChrome.restore()
     }
 
     private func scheduleSnapshotRefresh() {
@@ -856,15 +903,14 @@ private struct TabDetailWorkspace: View {
         }
     }
 
-    @ViewBuilder
     private var topChromeContainer: some View {
-        if effectiveMinimized {
-            MinimizedAddressPill(onRestore: restoreChrome)
-                .padding(.top, verticalSizeClass == .compact ? 8 : 2)
-                .padding(.bottom, 4)
-                .transition(.move(edge: .top).combined(with: .opacity))
-        } else {
-            VStack(spacing: verticalSizeClass == .compact ? 6 : 6) {
+        ProgressiveTopChrome(
+            state: scrollChrome,
+            forcedProgress: forcedChromeProgress,
+            isCompactHeight: verticalSizeClass == .compact,
+            onRestore: restoreChrome
+        ) {
+            VStack(spacing: 6) {
                 if isWideChrome {
                     WideTopBar(
                         usesSidebar: usesSidebar,
@@ -884,7 +930,6 @@ private struct TabDetailWorkspace: View {
             // 常规高度时不额外下移：顶栏按钮与边栏导航栏里的「文件」「＋」中线对齐（照 Safari，iPad 13 英寸上都在 y=54）
             .padding(.top, verticalSizeClass == .compact ? 10 : 0)
             .padding(.bottom, verticalSizeClass == .compact ? 6 : 4)
-            .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
 
@@ -897,7 +942,9 @@ private struct TabDetailWorkspace: View {
         indicatorTopInset: CGFloat,
         indicatorBottomInset: CGFloat,
         topSafeArea: CGFloat,
-        bottomSafeArea: CGFloat
+        bottomSafeArea: CGFloat,
+        leadingSafeArea: CGFloat,
+        trailingSafeArea: CGFloat
     ) -> some View {
         switch page {
         case .startPage:
@@ -907,11 +954,13 @@ private struct TabDetailWorkspace: View {
                 chromeTopInset: topInset,
                 chromeBottomInset: bottomInset,
                 topSafeArea: topSafeArea,
-                bottomSafeArea: bottomSafeArea
+                bottomSafeArea: bottomSafeArea,
+                leadingSafeArea: leadingSafeArea,
+                trailingSafeArea: trailingSafeArea
             )
-            // 只忽略上下两边：左右要留出 iPad 浮动边栏和横屏刘海，否则内容会铺到边栏底下。
-            // 横屏两侧的灰底由外层的 rootBackground 铺满（审计第二节第 2 条）
-            .ignoresSafeArea(.container, edges: [.top, .bottom])
+            // 铺满整个窗口，左右的浮动边栏、横屏刘海由起始页自己往里缩（leadingSafeArea、trailingSafeArea）：
+            // 只忽略上下两边时，横屏顶栏后面的边缘虚化在两侧断开（作者指出，对照「Claude」App 的顶栏）
+            .ignoresSafeArea(.container)
         case .document(let path):
             DocumentTabView(
                 tabID: tabID,

@@ -22,7 +22,7 @@ nonisolated enum WorkspaceKind: String, CaseIterable, Identifiable, Codable, Has
     var displayTitle: String {
         switch self {
         case .local: return "本机"
-        case .git: return "Git 仓库"
+        case .git: return "Git仓库"
         case .iCloud: return "iCloud"
         }
     }
@@ -30,7 +30,7 @@ nonisolated enum WorkspaceKind: String, CaseIterable, Identifiable, Codable, Has
     init?(fromStored raw: String) {
         switch raw {
         case "local", "本机": self = .local
-        case "git", "Git仓库", "Git 仓库": self = .git
+        case "git", "Git仓库", "Git仓库": self = .git
         case "iCloud": self = .iCloud
         default: return nil
         }
@@ -1034,6 +1034,54 @@ final class WorkspaceStore {
                 try coordinatedMoveItem(from: srcURL, to: targetURL)
                 mapping[path] = "\(destFolder)/\(name)"
             }
+        }
+        if !mapping.isEmpty {
+            rescanAllWorkspaces()
+        }
+        return MoveResult(mapping: mapping, conflicts: conflicts)
+    }
+
+    /// 「在此处粘贴」拷贝过来的项目：同名时和移动一样先问（替换、保留两者、跳过），不再一律自动改名。
+    /// 返回的 mapping 是原路径到新路径；粘贴回原文件夹时按「复制」处理，自动起一个不重名的名字。
+    func copy(paths: [String], toFolder destFolder: String, conflictPolicy: MoveConflictPolicy) throws -> MoveResult {
+        guard let destURL = urlByLogicalPath[destFolder] else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        var mapping: [String: String] = [:]
+        var conflicts: [MoveConflict] = []
+        for path in paths {
+            if let ws = workspace(named: path), ws.origin == .appDocumentsLooseFiles { continue }
+            guard destFolder != path,
+                  !destFolder.hasPrefix(path + "/"),
+                  let srcURL = urlByLogicalPath[path]
+            else { continue }
+            let isDir = isFolder(path)
+            let name = srcURL.lastPathComponent
+            let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
+            let stem = isDir ? name : srcURL.deletingPathExtension().lastPathComponent
+            var targetURL = destURL.appending(path: name)
+            var targetName = name
+            if FileManager.default.fileExists(atPath: targetURL.path) {
+                let sameItem = canonicalURL(srcURL) == canonicalURL(targetURL)
+                switch sameItem ? .keepBoth : conflictPolicy {
+                case .ask:
+                    conflicts.append(MoveConflict(
+                        sourcePath: path,
+                        destinationFolder: destFolder,
+                        existingPath: "\(destFolder)/\(name)"
+                    ))
+                    continue
+                case .skip:
+                    continue
+                case .replace:
+                    try coordinatedTrashOrDelete(urls: [("\(destFolder)/\(name)", targetURL)], allowPermanentFallback: true)
+                case .keepBoth:
+                    targetName = uniqueFileName(in: destURL, base: stem, ext: ext)
+                    targetURL = destURL.appending(path: targetName)
+                }
+            }
+            try coordinatedCopyItem(from: srcURL, to: targetURL)
+            mapping[path] = "\(destFolder)/\(targetName)"
         }
         if !mapping.isEmpty {
             rescanAllWorkspaces()

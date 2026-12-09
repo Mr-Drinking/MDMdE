@@ -16,6 +16,9 @@ struct EditorHostView: UIViewControllerRepresentable {
     var chromeBottomInset: CGFloat = 0
     var scrollIndicatorTopInset: CGFloat = 0
     var scrollIndicatorBottomInset: CGFloat = 0
+    /// 左右安全区（横屏刘海、iPad 浮动边栏）：编辑器铺满宽度，文字往里缩这么多。
+    var leadingInset: CGFloat = 0
+    var trailingInset: CGFloat = 0
 
     func makeUIViewController(context: Context) -> EditorContainerController {
         let container = EditorContainerController()
@@ -25,7 +28,9 @@ struct EditorHostView: UIViewControllerRepresentable {
             top: chromeTopInset,
             bottom: chromeBottomInset,
             indicatorTop: scrollIndicatorTopInset,
-            indicatorBottom: scrollIndicatorBottomInset
+            indicatorBottom: scrollIndicatorBottomInset,
+            leading: leadingInset,
+            trailing: trailingInset
         )
         return container
     }
@@ -37,7 +42,9 @@ struct EditorHostView: UIViewControllerRepresentable {
             top: chromeTopInset,
             bottom: chromeBottomInset,
             indicatorTop: scrollIndicatorTopInset,
-            indicatorBottom: scrollIndicatorBottomInset
+            indicatorBottom: scrollIndicatorBottomInset,
+            leading: leadingInset,
+            trailing: trailingInset
         )
     }
 

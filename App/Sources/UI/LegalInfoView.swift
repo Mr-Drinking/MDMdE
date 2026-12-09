@@ -23,6 +23,38 @@ enum LegalResources {
         return try? String(contentsOf: url, encoding: .utf8)
     }
 
+    /// 移植进来的 Chromium 代码（MarkdownCore/ScrollChromeModel.swift，顶栏随滚动收起）的版权声明与许可证。
+    /// BSD-3-Clause 要求以二进制分发时在随附材料里重现它（取自 chromium/chromium 主干的 LICENSE，2026-12-10）
+    static let chromiumNotice = """
+        Copyright 2015 The Chromium Authors
+
+        Redistribution and use in source and binary forms, with or without
+        modification, are permitted provided that the following conditions are
+        met:
+
+           * Redistributions of source code must retain the above copyright
+        notice, this list of conditions and the following disclaimer.
+           * Redistributions in binary form must reproduce the above
+        copyright notice, this list of conditions and the following disclaimer
+        in the documentation and/or other materials provided with the
+        distribution.
+           * Neither the name of Google LLC nor the names of its
+        contributors may be used to endorse or promote products derived from
+        this software without specific prior written permission.
+
+        THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+        "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+        LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+        A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+        OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+        SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+        LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+        DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+        THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+        (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+        OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+        """
+
     /// 第三方声明清单：第一次用到时读一次
     static let thirdPartyNotices: ThirdPartyNotices? = {
         guard let url = Bundle.main.url(forResource: "third-party-notices", withExtension: "json", subdirectory: "dist"),
@@ -76,6 +108,16 @@ struct LegalInfoView: View {
                 }
             } footer: {
                 Text("预览页里打包的开源组件，各按自己的许可证提供，不属于斟酌自己的GPL代码。")
+            }
+
+            Section {
+                NavigationLink("Chromium（顶栏随滚动收起）") {
+                    LegalPlainTextView(title: "Chromium", text: LegalResources.chromiumNotice, missing: "")
+                }
+            } header: {
+                Text("移植的代码")
+            } footer: {
+                Text("从Chromium移植成Swift的部分按BSD-3-Clause许可证提供。")
             }
         }
         .navigationTitle("法律信息")

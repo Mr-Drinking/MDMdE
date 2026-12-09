@@ -240,16 +240,34 @@ final class MDMdERegressionTests: XCTestCase {
         textView.tap()
         sleep(1)
         textView.typeText("RENAME_OK")
-        let hideKeyboard = app.buttons["隐藏键盘"]
-        if hideKeyboard.exists && hideKeyboard.isHittable {
-            hideKeyboard.tap()
-            sleep(1)
+        // 格式条右端：屏幕键盘时是「隐藏键盘」，接着实体键盘（模拟器默认）时是「完成」
+        for label in ["隐藏键盘", "完成"] {
+            let endEditing = app.buttons[label]
+            if endEditing.exists && endEditing.isHittable {
+                endEditing.tap()
+                sleep(1)
+                break
+            }
         }
 
         // 立刻在文件列表里改名（左滑「重新命名」）
         MDMdEUITestSupport.showFileList(app)
         let cell = app.cells.containing(NSPredicate(format: "label CONTAINS %@", "\(originalName).md")).firstMatch
-        XCTAssertTrue(cell.waitForExistence(timeout: 4), "新建的文稿应在文件列表里")
+        // 新建的文稿放在最近打开的文件夹里（targetFolderForNewItem），可能在列表靠下、还没载入的地方：往上滑着找
+        var found = cell.waitForExistence(timeout: 3)
+        var swipes = 0
+        while !found && swipes < 6 {
+            app.swipeUp()
+            found = cell.waitForExistence(timeout: 1)
+            swipes += 1
+        }
+        if !found {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "rename_list_missing"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        XCTAssertTrue(found, "新建的文稿应在文件列表里")
         cell.swipeLeft()
         let renameButton = app.buttons["重新命名"].firstMatch
         XCTAssertTrue(renameButton.waitForExistence(timeout: 2))
@@ -280,7 +298,12 @@ final class MDMdERegressionTests: XCTestCase {
         // 收尾：删掉测试文稿
         MDMdEUITestSupport.showFileList(app)
         let cleanup = app.cells.containing(NSPredicate(format: "label CONTAINS %@", "\(renamed).md")).firstMatch
-        if cleanup.waitForExistence(timeout: 3) {
+        var cleanupSwipes = 0
+        while !(cleanup.exists && cleanup.isHittable) && cleanupSwipes < 6 {
+            app.swipeUp()
+            cleanupSwipes += 1
+        }
+        if cleanup.exists && cleanup.isHittable {
             cleanup.swipeLeft()
             let delete = app.buttons["删除"].firstMatch
             if delete.waitForExistence(timeout: 2) {
@@ -353,13 +376,11 @@ final class MDMdERegressionTests: XCTestCase {
         // 贴近底边（同「查找」），但让开主屏指示条：离屏幕底边 16～24pt（原先约 42pt）
         let bottomGap: CGFloat = app.frame.height - expandedBar.frame.maxY
         XCTAssertTrue((16...24).contains(bottomGap), "上拉后控制栏离屏幕底边 \(bottomGap)pt，应在 16～24pt")
-        // 标题「文件」与节标题「我的iPhone」的字左边对齐
-        let title = app.navigationBars.staticTexts["文件"].firstMatch
-        let header = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '我的'")).firstMatch
-        XCTAssertTrue(title.exists && header.exists, "找不到标题或节标题")
-        if title.exists && header.exists {
-            let offset: CGFloat = title.frame.minX - header.frame.minX
-            XCTAssertLessThanOrEqual(abs(offset), 1, "标题没有和节标题对齐：标题 \(title.frame)，节标题 \(header.frame)")
+        // 标题「文件」在系统标题的位置，左边距 16pt（0.1.7 作者要求从 0.1.6 往右挪的位置挪回来；标题改成面板内容的一部分，不在导航栏里）
+        let title = app.staticTexts["文件"].firstMatch
+        XCTAssertTrue(title.exists, "找不到标题")
+        if title.exists {
+            XCTAssertLessThanOrEqual(abs(title.frame.minX - 16), 1.5, "标题不在左边距处：\(title.frame)")
         }
         XCTAssertTrue(app.buttons["标签页"].firstMatch.isHittable, "上拉后「标签页」点不到")
     }

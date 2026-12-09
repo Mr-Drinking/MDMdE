@@ -2,11 +2,10 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 辅助面板集合：设置、大纲（点按跳到对应行）、文稿统计（系统分组列表）、移动到文件夹、QuickLook 预览。
+// 辅助面板集合：设置、大纲（点按跳到对应行）、文稿统计、移动到文件夹。非文本文件用系统的全屏快速查看（WorkspaceShell.WindowModals）。
 // 共享与导出不再有中间页：菜单里的「共享…」直接弹系统共享表单（审计第五节）。
 
 import MarkdownCore
-import QuickLook
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -23,15 +22,13 @@ struct SheetRouter: View {
             OutlineSheet(documentPath: path)
         case .stats(let path):
             DocumentStatsSheet(documentPath: path)
-        case .quickLook(let url):
-            QuickLookSheet(fileURL: url)
         case .movePicker(let request):
             MovePickerSheet(request: request)
         }
     }
 }
 
-// MARK: - 文稿统计（系统分组列表，口径写在节脚注里；审计第五节）
+// MARK: - 文稿统计（上面是 v0.1.3 的田字格四张卡片，下面是系统分组列表；作者要求两者结合，2026-12-09）
 
 struct DocumentStatsSheet: View {
     let documentPath: String
@@ -48,14 +45,41 @@ struct DocumentStatsSheet: View {
         NavigationStack {
             List {
                 Section {
-                    LabeledContent("字数", value: formatted(stats.words))
-                    LabeledContent("字符数", value: formatted(stats.charactersIncludingSpaces))
-                    LabeledContent("不含空格的字符数", value: formatted(stats.characters))
-                    LabeledContent("段落", value: formatted(stats.paragraphs))
-                    LabeledContent("行", value: formatted(stats.lines))
-                    LabeledContent("预计阅读时间", value: readingTimeText(seconds: stats.estimatedReadingSeconds))
-                } footer: {
-                    Text("字数按中文一个字算一个、西文一个词算一个统计；阅读时间按每分钟400字估算。")
+                    LazyVGrid(
+                        columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+                        spacing: 12
+                    ) {
+                        statCard(
+                            title: "字数",
+                            value: formatted(stats.words),
+                            footnote: "中文逐字，西文按词",
+                            symbol: "character.textbox",
+                            tint: .blue
+                        )
+                        statCard(
+                            title: "字符数",
+                            value: formatted(stats.characters),
+                            footnote: "含空格\(formatted(stats.charactersIncludingSpaces))",
+                            symbol: "textformat.123",
+                            tint: .indigo
+                        )
+                        statCard(
+                            title: "段落",
+                            value: formatted(stats.paragraphs),
+                            footnote: "共\(formatted(stats.lines))行",
+                            symbol: "text.alignleft",
+                            tint: .teal
+                        )
+                        statCard(
+                            title: "预计阅读时间",
+                            value: readingTimeText(seconds: stats.estimatedReadingSeconds),
+                            footnote: "按每分钟400字估算",
+                            symbol: "clock",
+                            tint: .orange
+                        )
+                    }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
                 }
 
                 Section("构成") {
@@ -76,6 +100,7 @@ struct DocumentStatsSheet: View {
                     }
                 }
             }
+            .listSectionSpacing(.compact)
             .navigationTitle("文稿统计")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -85,6 +110,28 @@ struct DocumentStatsSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    /// 田字格里的一张卡片：圆角和下面系统分组列表的分区一样大。
+    private func statCard(title: String, value: String, footnote: String, symbol: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(title, systemImage: symbol)
+                .labelStyle(StatCardTitleStyle(tint: tint))
+            Text(value)
+                .font(.title2.bold().monospacedDigit())
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text(footnote)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: StartPageView.cardCornerRadius, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 
     private func formatted(_ n: Int) -> String {
@@ -113,6 +160,21 @@ struct DocumentStatsSheet: View {
               let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         else { return nil }
         return date.formatted(date: .abbreviated, time: .shortened)
+    }
+}
+
+/// 统计卡片左上角的小标题：彩色图标加灰色字。
+private struct StatCardTitleStyle: LabelStyle {
+    let tint: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) {
+            configuration.icon
+                .foregroundStyle(tint)
+            configuration.title
+                .foregroundStyle(.secondary)
+        }
+        .font(.subheadline.weight(.semibold))
     }
 }
 
@@ -246,8 +308,6 @@ struct SettingsSheet: View {
                     .labelsHidden()
                 } header: {
                     Text("预览方式")
-                } footer: {
-                    Text("按住预览按钮可以临时换一种方式。")
                 }
 
                 Section {
@@ -256,6 +316,7 @@ struct SettingsSheet: View {
                             Text(behavior.displayTitle).tag(behavior)
                         }
                     }
+                    Toggle("在新标签页中打开文稿链接", isOn: $model.opensFileLinksInNewTab)
                     Toggle("总是显示标签栏", isOn: $model.alwaysShowTabStripOnWide)
                 } header: {
                     Text("标签页")
@@ -336,31 +397,5 @@ struct OutlineSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-    }
-}
-
-// MARK: - 非文本文件 QuickLook 预览（ADR-007）
-
-struct QuickLookSheet: UIViewControllerRepresentable {
-    let fileURL: URL
-
-    func makeCoordinator() -> Coordinator { Coordinator(fileURL: fileURL) }
-
-    func makeUIViewController(context: Context) -> UINavigationController {
-        let ql = QLPreviewController()
-        ql.dataSource = context.coordinator
-        return UINavigationController(rootViewController: ql)
-    }
-
-    func updateUIViewController(_ uiViewController: UINavigationController, context: Context) {}
-
-    final class Coordinator: NSObject, QLPreviewControllerDataSource {
-        let fileURL: URL
-        init(fileURL: URL) { self.fileURL = fileURL }
-
-        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
-        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
-            fileURL as NSURL
-        }
     }
 }

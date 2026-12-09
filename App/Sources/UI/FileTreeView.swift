@@ -5,7 +5,8 @@
 // 文件面板（窄屏常驻文件面板与宽屏边栏共用，docs/safari-tabs.md）：
 //   · 标题「文件」用系统导航栏标题，「＋」是工具栏里的系统菜单（审计第二节第 4、6 条，第三节）；
 //   · 节标题用 Section(_:isExpanded:) 的系统样式；边栏不铺不透明底色，由系统画玻璃；
-//   · 长按菜单照「文件」App：顶行拷贝、移动、共享，不可用的项隐藏而不是变灰。
+//   · 长按菜单整体照 0.1.3（顶行拷贝、剪切、共享；在此处粘贴；打开时间线），用词按 Apple 的叫法，用不了的项隐藏而不是变灰；
+//   · 向右滑出「收藏」，向左滑出「删除」「重新命名」。
 
 import MarkdownCore
 import SwiftUI
@@ -16,31 +17,20 @@ struct FileTreePanel: View {
     let isSheet: Bool
     /// 列表不铺底色，由外面画玻璃（横屏手机的浮层边栏）
     var clearsBackground = false
+    /// 窄屏面板顶上「文件」那一行占的高度（nil = 完整的 70pt）。面板收在最低一档时是 0：
+    /// 这一行一直占 70pt 的话，它加上底部控制栏比最低一档（80pt）高，系统把控制栏往下挤（回归测试量出偏了约 24pt）
+    var sheetHeaderLayoutHeight: CGFloat?
 
     @Environment(WindowModel.self) private var model
 
     var body: some View {
         if isSheet {
-            // 窄屏面板的导航栈和底部控制栏由 WorkspaceShell.PersistentFileSheet 提供
-            // 标题与节标题「我的iPhone」的字左边对齐（作者要求）。系统画的标题只能在导航栏的边距处（13 mini 上 x=16），
-            // 节标题的字在 x=36（模拟器量得），所以不设系统标题，在左上角自己放一行同样字号的字、往右挪 20pt。
-            // 试过的不行（模拟器实测）：放在 .title 位置会被居中，系统还另起一行画大标题；
-            // 留着系统标题再用 .toolbar(removing: .title)，标题没去掉，左上角的字反被挤到右边。
-            // 这个导航栈不推入别的页面，不设系统标题没有别的影响
+            // 窄屏面板的导航栈和底部控制栏由 WorkspaceShell.PersistentFileSheet 提供，导航栏一直藏着。
+            // 标题「文件」和「＋」是面板内容的一部分（同「查找」的「我」和「＋」）：面板拉起来的过程中跟着列表一起渐显，
+            // 收起时一起渐隐。原先在某个高度把整条导航栏加上或拿掉，「＋」的玻璃圆圈一下子冒出来，
+            // 收起时控制栏还会往上跳约 20pt 再落回（作者对照「查找」的录屏指出，2026-12-10）。
             fileList
-                .toolbarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Text("文件")
-                            .font(.largeTitle.bold())
-                            // 不加的话工具栏只给这一项约 36pt 宽，字被裁掉一半
-                            .fixedSize()
-                            .padding(.leading, 20)
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                    toolbarContent
-                }
+                .safeAreaBar(edge: .top) { sheetHeader }
         } else {
             fileList
                 .navigationTitle("文件")
@@ -100,24 +90,60 @@ struct FileTreePanel: View {
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
-                Button("新建文稿", systemImage: "square.and.pencil") {
-                    model.requestCreateDocument()
-                }
-                Button("新建文件夹", systemImage: "folder.badge.plus") {
-                    model.requestCreateFolder()
-                }
-                Divider()
-                Button("导入文件…", systemImage: "square.and.arrow.down") {
-                    model.requestImportSingleFile()
-                }
-                Button("打开文件夹…", systemImage: "folder") {
-                    model.requestOpenExternalFolder()
-                }
+                newItemMenuItems
             } label: {
                 Label("新建", systemImage: "plus")
             }
         }
-        // 窄屏的文件面板是常驻 sheet，往下拖就回到最低一档，不放关闭按钮（「查找」「地图」的面板也没有）
+    }
+
+    /// 窄屏面板顶上的一行：标题「文件」和「＋」。
+    /// 窄屏的文件面板是常驻 sheet，往下拖就回到最低一档，不放关闭按钮（「查找」「地图」的面板也没有）。
+    private var sheetHeader: some View {
+        HStack(spacing: 8) {
+            Text("文件")
+                .font(.largeTitle.bold())
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            Menu {
+                newItemMenuItems
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Color.primary)
+                    .frame(width: 36, height: 36)
+                    .contentShape(.circle)
+            }
+            .glassEffect(.regular.interactive(), in: .circle)
+            .accessibilityLabel("新建")
+        }
+        // 位置照原来系统导航栏里的（13 mini 模拟器量的）：标题在导航栏边距处（x=16，作者要求挪回这里，2026-12-10），
+        // 「＋」36pt 见方、离右边 20pt，两者的中线离面板顶 38pt，列表从 70pt 处开始
+        .padding(.leading, 16)
+        .padding(.trailing, 20)
+        .frame(height: 44)
+        .padding(.top, 16)
+        .padding(.bottom, 10)
+        // 面板很矮时只少占地方、不挪位置：字照样画在顶上（这时是透明的），超出的部分不裁
+        .frame(height: sheetHeaderLayoutHeight, alignment: .top)
+    }
+
+    @ViewBuilder
+    private var newItemMenuItems: some View {
+        Button("新建文稿", systemImage: "square.and.pencil") {
+            model.requestCreateDocument()
+        }
+        Button("新建文件夹", systemImage: "folder.badge.plus") {
+            model.requestCreateFolder()
+        }
+        Divider()
+        Button("导入文件…", systemImage: "square.and.arrow.down") {
+            model.requestImportSingleFile()
+        }
+        Button("打开文件夹…", systemImage: "folder") {
+            model.requestOpenExternalFolder()
+        }
     }
 
     /// 「本机」用 Apple 的叫法「我的iPhone」「我的iPad」（审计第五节用词表）。
@@ -259,6 +285,9 @@ private struct TreeRowsView: View {
             }
         }
         .id(path)
+        .swipeActions(edge: .leading) {
+            FavoriteSwipeButton(path: path)
+        }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button("删除", systemImage: "trash", role: .destructive) {
                 model.requestDelete([path])
@@ -299,6 +328,9 @@ private struct TreeRowsView: View {
         .tag(Optional(path))
         .id(path)
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        .swipeActions(edge: .leading) {
+            FavoriteSwipeButton(path: path)
+        }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button("删除", systemImage: "trash", role: .destructive) {
                 model.requestDelete([path])
@@ -315,6 +347,8 @@ private struct TreeRowsView: View {
 }
 
 // MARK: - 文件夹长按菜单
+// 整体照 0.1.3（作者要求换回，2026-12-10）：拷贝、剪切、共享并排 → 粘贴、复制、新建、在“文件”中显示、收藏 →
+// 打开 Git（根文件夹）或打开时间线 → 拷贝路径 → 重新命名、删除。用词按 Apple 的叫法；用不了的项隐藏，不变灰（HIG）。
 
 private struct FolderContextMenuItems: View {
     let path: String
@@ -333,8 +367,8 @@ private struct FolderContextMenuItems: View {
                 }
             }
             if !isRoot {
-                Button("移动", systemImage: "folder") {
-                    model.requestMove([path])
+                Button("剪切", systemImage: "scissors") {
+                    model.cutFileTreeItem(path)
                 }
             }
             if !isLooseFiles, let url = model.fileURL(for: path) {
@@ -345,6 +379,16 @@ private struct FolderContextMenuItems: View {
         }
 
         Section {
+            if model.canPasteFileTreeItem(intoFolder: path) {
+                Button("在此处粘贴", systemImage: "doc.on.clipboard") {
+                    model.pasteFileTreeItem(intoFolder: path)
+                }
+            }
+            if !isRoot {
+                Button("复制", systemImage: "plus.square.on.square") {
+                    model.duplicate(path: path)
+                }
+            }
             Button("新建文稿", systemImage: "square.and.pencil") {
                 model.requestCreateDocument(in: path)
             }
@@ -353,69 +397,75 @@ private struct FolderContextMenuItems: View {
                     model.requestCreateFolder(in: path)
                 }
             }
+            Button("在“文件”中显示", systemImage: "folder") {
+                model.revealInFilesApp(path)
+            }
+            FavoriteMenuButton(path: path)
         }
 
         Section {
-            if !isRoot {
-                Button("复制", systemImage: "plus.square.on.square") {
-                    model.duplicate(path: path)
+            if isRoot {
+                Button("打开Git", systemImage: "arrow.triangle.branch") {
+                    model.openGitOrTimeline(for: path, isRoot: true)
+                }
+            } else {
+                Button("打开时间线", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90") {
+                    model.openGitOrTimeline(for: path, isRoot: false)
                 }
             }
+        }
+
+        Section {
+            Button("拷贝路径", systemImage: "link") {
+                UIPasteboard.general.string = isRoot ? path : WorkspacePath.relative(path)
+            }
+        }
+
+        Section {
             if canRename {
                 Button("重新命名", systemImage: "pencil") {
                     model.renameRequest = RenameRequest(path: path, isFolder: true)
                 }
             }
-            Button(
-                model.isFavorite(path) ? "从个人收藏中移除" : "添加到个人收藏",
-                systemImage: model.isFavorite(path) ? "star.slash" : "star"
-            ) {
-                model.toggleFavorite(path)
-            }
-            Button("拷贝路径", systemImage: "link") {
-                UIPasteboard.general.string = isRoot ? path : WorkspacePath.relative(path)
-                model.showToast("已拷贝路径")
-            }
-        }
-
-        if let workspace {
-            if workspace.isExternalBookmark {
-                Button("从列表中移除", systemImage: "minus.circle", role: .destructive) {
-                    model.pendingRemoveWorkspace = path
+            if let workspace {
+                if workspace.isExternalBookmark {
+                    Button("从列表中移除", systemImage: "minus.circle", role: .destructive) {
+                        model.pendingRemoveWorkspace = path
+                    }
+                } else if workspace.isAppDocumentsFolder {
+                    Button("删除", systemImage: "trash", role: .destructive) {
+                        model.pendingDeleteAppFolder = path
+                    }
                 }
-            } else if workspace.isAppDocumentsFolder {
+            } else {
                 Button("删除", systemImage: "trash", role: .destructive) {
-                    model.pendingDeleteAppFolder = path
+                    model.requestDelete([path])
                 }
-            }
-        } else {
-            Button("删除", systemImage: "trash", role: .destructive) {
-                model.requestDelete([path])
             }
         }
     }
 }
 
 // MARK: - 文件长按菜单
+// 整体照 0.1.3（作者要求换回，2026-12-10），去掉「打开方式」「预览」，加上收藏：拷贝、剪切、共享并排 →
+// 在“文件”中显示、收藏 → 粘贴、复制、新建 → 打开时间线 → 拷贝路径 → 重新命名、删除。
 
 private struct FileContextMenuItems: View {
     let path: String
     @Environment(WindowModel.self) private var model
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private var parentFolder: String { WorkspacePath.parent(of: path) }
     private var parentIsLooseFiles: Bool {
         model.store.workspace(named: parentFolder)?.origin == .appDocumentsLooseFiles
     }
-    private var isEditable: Bool { model.store.isEditableTextFile(path) }
 
     var body: some View {
         ControlGroup {
             Button("拷贝", systemImage: "doc.on.doc") {
                 model.copyFileTreeItem(path)
             }
-            Button("移动", systemImage: "folder") {
-                model.requestMove([path])
+            Button("剪切", systemImage: "scissors") {
+                model.cutFileTreeItem(path)
             }
             if let url = model.fileURL(for: path) {
                 ShareLink(item: url) {
@@ -425,49 +475,80 @@ private struct FileContextMenuItems: View {
         }
 
         Section {
-            if isEditable {
-                Button("在新标签页中打开", systemImage: "plus.square.on.square") {
-                    model.openFile(path, display: .edit, inNewTab: true)
+            Button("在“文件”中显示", systemImage: "folder") {
+                model.revealInFilesApp(path)
+            }
+            FavoriteMenuButton(path: path)
+        }
+
+        Section {
+            if model.canPasteFileTreeItem(intoFolder: parentFolder) {
+                Button("在此处粘贴", systemImage: "doc.on.clipboard") {
+                    model.pasteFileTreeItem(intoFolder: parentFolder)
                 }
-                Button("预览", systemImage: "eye") {
-                    model.openFile(path, display: .preview)
-                }
-                if horizontalSizeClass == .regular {
-                    Button("并排编辑和预览", systemImage: "rectangle.split.2x1") {
-                        model.openFile(path, display: .split, inNewTab: false)
-                    }
-                }
-            } else {
-                Button("快速查看", systemImage: "eye") {
-                    model.openFile(path)
-                }
-                Button("作为纯文本打开", systemImage: "doc.plaintext") {
-                    model.openFile(path, forcePlainText: true)
+            }
+            Button("复制", systemImage: "plus.square.on.square") {
+                model.duplicate(path: path)
+            }
+            Button("新建文稿", systemImage: "square.and.pencil") {
+                model.requestCreateDocument(in: parentFolder)
+            }
+            if !parentIsLooseFiles {
+                Button("新建文件夹", systemImage: "folder.badge.plus") {
+                    model.requestCreateFolder(in: parentFolder)
                 }
             }
         }
 
         Section {
-            Button("复制", systemImage: "plus.square.on.square") {
-                model.duplicate(path: path)
-            }
-            Button("重新命名", systemImage: "pencil") {
-                model.renameRequest = RenameRequest(path: path, isFolder: false)
-            }
-            Button(
-                model.isFavorite(path) ? "从个人收藏中移除" : "添加到个人收藏",
-                systemImage: model.isFavorite(path) ? "star.slash" : "star"
-            ) {
-                model.toggleFavorite(path)
-            }
-            Button("拷贝路径", systemImage: "link") {
-                UIPasteboard.general.string = WorkspacePath.relative(path)
-                model.showToast("已拷贝路径")
+            Button("打开时间线", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90") {
+                model.openGitOrTimeline(for: path, isRoot: false)
             }
         }
 
-        Button("删除", systemImage: "trash", role: .destructive) {
-            model.requestDelete([path])
+        Section {
+            Button("拷贝路径", systemImage: "link") {
+                UIPasteboard.general.string = WorkspacePath.relative(path)
+            }
         }
+
+        Section {
+            Button("重新命名", systemImage: "pencil") {
+                model.renameRequest = RenameRequest(path: path, isFolder: false)
+            }
+            Button("删除", systemImage: "trash", role: .destructive) {
+                model.requestDelete([path])
+            }
+        }
+    }
+}
+
+/// 添加到个人收藏 / 从个人收藏中移除。
+private struct FavoriteMenuButton: View {
+    let path: String
+    @Environment(WindowModel.self) private var model
+
+    var body: some View {
+        let isFavorite = model.isFavorite(path)
+        Button(
+            isFavorite ? "从个人收藏中移除" : "添加到个人收藏",
+            systemImage: isFavorite ? "star.slash" : "star"
+        ) {
+            model.toggleFavorite(path)
+        }
+    }
+}
+
+/// 向右滑出「收藏」（作者定：右滑收藏，左滑删除、重新命名，2026-12-10）。
+private struct FavoriteSwipeButton: View {
+    let path: String
+    @Environment(WindowModel.self) private var model
+
+    var body: some View {
+        let isFavorite = model.isFavorite(path)
+        Button(isFavorite ? "取消收藏" : "收藏", systemImage: isFavorite ? "star.slash.fill" : "star.fill") {
+            model.toggleFavorite(path)
+        }
+        .tint(.yellow)
     }
 }

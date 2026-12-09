@@ -345,6 +345,29 @@ final class StylingModule: EditorModule {
             }
         }.sorted { $0.location < $1.location }
 
+        // 行内代码、公式的灰底向两边各多出 CodeBackgroundLayoutFragment.inlinePadding.width。紧挨着别的字时
+        // （多半是汉字，中间没有空格）给两边让出这点距离，灰底不压字（作者指出，2026-12-10）。
+        // 字距只加在显示副本上，文本里不插空格。前面是句末标点（字形靠左、右边本来就空着）、
+        // 后面是开引号开括号（字形靠右、左边空着）时不用让
+        let text = paragraph.string as NSString
+        let padding = CodeBackgroundLayoutFragment.inlinePadding.width
+        for code in codeRanges where code.length > 0 {
+            if code.location > 0 {
+                let before = text.rangeOfComposedCharacterSequence(at: code.location - 1)
+                if !Self.isSpaceOrRoomyAfter(text.substring(with: before)) {
+                    paragraph.addAttribute(.kern, value: padding, range: before)
+                }
+            }
+            let after = NSMaxRange(code)
+            if after < text.length {
+                let next = text.rangeOfComposedCharacterSequence(at: after)
+                if !Self.isSpaceOrRoomyBefore(text.substring(with: next)) {
+                    let last = text.rangeOfComposedCharacterSequence(at: after - 1)
+                    paragraph.addAttribute(.kern, value: padding, range: last)
+                }
+            }
+        }
+
         func applyFont(_ font: UIFont, to range: NSRange) {
             guard range.length > 0 else { return }
             if codeRanges.isEmpty {
@@ -386,6 +409,16 @@ final class StylingModule: EditorModule {
                 }
             }
         }
+    }
+
+    /// 这个字后面本来就有空：空白、换行，或字形靠左的中文句末标点。
+    private static func isSpaceOrRoomyAfter(_ character: String) -> Bool {
+        character.allSatisfy(\.isWhitespace) || "，。、；：！？）」』》〉】〕".contains(character)
+    }
+
+    /// 这个字前面本来就有空：空白、换行，或字形靠右的中文开引号、开括号。
+    private static func isSpaceOrRoomyBefore(_ character: String) -> Bool {
+        character.allSatisfy(\.isWhitespace) || "（「『《〈【〔".contains(character)
     }
 
     /// 按列表前缀（缩进、标记、复选框和其后的空白）的实际宽度生成悬挂缩进样式，保留固定行高。

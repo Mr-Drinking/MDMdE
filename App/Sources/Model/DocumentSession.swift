@@ -70,7 +70,8 @@ final class DocumentSession {
     @ObservationIgnored private var isSavingExplicitly = false
     @ObservationIgnored private var pendingSnapshot: SavedViewportSnapshot?
     @ObservationIgnored private var defaultPreferences: EditorPreferences
-    @ObservationIgnored private var onOpenLink: (String) -> Void
+    /// 打开链接：第二个参数指定在不在新标签页打开，nil 按设置
+    @ObservationIgnored private var onOpenLink: (String, Bool?) -> Void
     @ObservationIgnored private var onShowToast: (String) -> Void
     @ObservationIgnored private var onSaveError: (String) -> Void
 
@@ -78,7 +79,7 @@ final class DocumentSession {
         logicalPath: String,
         fileURL: URL,
         preferences: EditorPreferences,
-        onOpenLink: @escaping (String) -> Void,
+        onOpenLink: @escaping (String, Bool?) -> Void,
         onShowToast: @escaping (String) -> Void,
         onSaveError: @escaping (String) -> Void
     ) {
@@ -135,7 +136,7 @@ final class DocumentSession {
     func editorController(
         for windowID: UUID,
         preferences: EditorPreferences,
-        onScrollChromeUpdate: ((_ deltaY: CGFloat, _ isAtTop: Bool) -> Void)? = nil
+        onScrollChromeUpdate: ((ScrollChromeSample) -> Void)? = nil
     ) -> EditorViewController {
         defaultPreferences = preferences
         touchWindowAccess(windowID)
@@ -162,8 +163,8 @@ final class DocumentSession {
             guard let self, let controller else { return }
             self.handleUserTextEdit(from: windowID, controller: controller)
         }
-        controller.onOpenLink = { [weak self] raw in
-            self?.onOpenLink(raw)
+        controller.onOpenLink = { [weak self] raw, inNewTab in
+            self?.onOpenLink(raw, inNewTab)
         }
         controller.onShowToast = { [weak self] msg in
             self?.onShowToast(msg)
@@ -652,7 +653,7 @@ final class DocumentSessionPool {
         for path: String,
         fileURL: URL,
         preferences: EditorPreferences,
-        onOpenLink: @escaping (String) -> Void,
+        onOpenLink: @escaping (String, Bool?) -> Void,
         onShowToast: @escaping (String) -> Void,
         onSaveError: @escaping (String) -> Void
     ) -> DocumentSession {

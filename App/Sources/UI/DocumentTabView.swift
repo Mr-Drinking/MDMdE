@@ -20,7 +20,7 @@ struct DocumentTabView: View {
     let scrollIndicatorBottomInset: CGFloat
     let topSafeArea: CGFloat
     let bottomSafeArea: CGFloat
-    let onScrollChromeUpdate: (_ deltaY: CGFloat, _ isAtTop: Bool) -> Void
+    let onScrollChromeUpdate: (ScrollChromeSample) -> Void
 
     @Environment(WindowModel.self) private var model
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -76,7 +76,7 @@ private struct DocumentSessionContentView: View {
     let scrollIndicatorBottomInset: CGFloat
     let topSafeArea: CGFloat
     let bottomSafeArea: CGFloat
-    let onScrollChromeUpdate: (_ deltaY: CGFloat, _ isAtTop: Bool) -> Void
+    let onScrollChromeUpdate: (ScrollChromeSample) -> Void
 
     @Environment(WindowModel.self) private var model
     @State private var previewInitialLine: Double = 0
@@ -85,8 +85,8 @@ private struct DocumentSessionContentView: View {
     @State private var showsConvertConfirmation = false
 
     private var editorController: EditorViewController {
-        session.editorController(for: model.windowID, preferences: model.editorPreferences) { deltaY, isAtTop in
-            onScrollChromeUpdate(deltaY, isAtTop)
+        session.editorController(for: model.windowID, preferences: model.editorPreferences) { sample in
+            onScrollChromeUpdate(sample)
         }
     }
 
@@ -173,19 +173,27 @@ private struct DocumentSessionContentView: View {
 
     // MARK: 编辑区与预览（编辑区始终在同一位置，预览只在旁边增减）
 
+    /// 编辑器和预览铺满整个宽度（左右安全区也铺），文字往里缩安全区那么多：
+    /// 顶栏后面的系统边缘虚化画在滚动视图上，视图让开刘海的话，横屏时虚化在两侧就断了（作者指出）。
     private var contentBody: some View {
         GeometryReader { geometry in
-            let width = geometry.size.width
-            let editorWidth = showsSplit ? floor(width / 2) : width
+            let leading = geometry.safeAreaInsets.leading
+            let trailing = geometry.safeAreaInsets.trailing
+            // 量到的宽度是去掉左右安全区后看得见的那一段；下面的 ZStack 忽略左右安全区，实际铺满左右安全区加这一段。
+            // iPad 的边栏浮在正文上面，左边的安全区就是边栏那么宽：并排时按看得见的宽度对半分，
+            // 按量到的宽度直接排的话编辑区几乎全在边栏底下、右边空出一截（模拟器截图和元素位置，2026-12-10）
+            let visibleWidth = max(1, geometry.size.width)
+            let width = leading + visibleWidth + trailing
+            let editorWidth = showsSplit ? leading + floor(visibleWidth / 2) : width
             ZStack(alignment: .topLeading) {
-                editorSurface
+                editorSurface(leading: leading, trailing: showsSplit ? 0 : trailing)
                     .frame(width: editorWidth)
                     .opacity(showsPreviewOnly ? 0 : 1)
                     .allowsHitTesting(!showsPreviewOnly)
                     .accessibilityHidden(showsPreviewOnly)
 
                 if showsPreview {
-                    previewSurface
+                    previewSurface(leading: showsSplit ? 0 : leading, trailing: trailing)
                         .frame(width: showsSplit ? width - editorWidth : width)
                         .offset(x: showsSplit ? editorWidth : 0)
                         .transition(.opacity)
@@ -200,23 +208,26 @@ private struct DocumentSessionContentView: View {
                         .allowsHitTesting(false)
                 }
             }
+            .ignoresSafeArea(.container, edges: .horizontal)
         }
     }
 
-    private var editorSurface: some View {
+    private func editorSurface(leading: CGFloat, trailing: CGFloat) -> some View {
         EditorHostView(
             editorController: editorController,
             preferences: model.editorPreferences,
             chromeTopInset: topSafeArea + chromeTopInset,
             chromeBottomInset: bottomSafeArea + chromeBottomInset,
             scrollIndicatorTopInset: scrollIndicatorTopInset,
-            scrollIndicatorBottomInset: scrollIndicatorBottomInset
+            scrollIndicatorBottomInset: scrollIndicatorBottomInset,
+            leadingInset: leading,
+            trailingInset: trailing
         )
-        .ignoresSafeArea(.container, edges: [.top, .bottom])
+        .ignoresSafeArea(.container)
         .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
-    private var previewSurface: some View {
+    private func previewSurface(leading: CGFloat, trailing: CGFloat) -> some View {
         var preview = GFMPreviewWebView(
             documentPath: path,
             markdown: session.currentText,
@@ -228,12 +239,14 @@ private struct DocumentSessionContentView: View {
             bodyFontSize: model.editorPreferences.resolvedBodyPointSize,
             topContentInset: topSafeArea + chromeTopInset + 4,
             bottomContentInset: bottomSafeArea + chromeBottomInset,
+            leadingContentInset: leading,
+            trailingContentInset: trailing,
             scrollIndicatorTopInset: scrollIndicatorTopInset,
             scrollIndicatorBottomInset: scrollIndicatorBottomInset,
             usesOLEDBlack: model.editorPreferences.usesOLEDBlack,
             theme: model.editorPreferences.theme,
-            onOpenLink: { href in
-                model.openMarkdownLink(href, fromDocument: path)
+            onOpenLink: { href, inNewTab in
+                model.openMarkdownLink(href, fromDocument: path, inNewTab: inNewTab)
             },
             onScrollToLine: { line in
                 if display == .preview {
@@ -241,8 +254,8 @@ private struct DocumentSessionContentView: View {
                 }
             }
         )
-        preview.onScrollChromeUpdate = { deltaY, isAtTop in
-            onScrollChromeUpdate(deltaY, isAtTop)
+        preview.onScrollChromeUpdate = { sample in
+            onScrollChromeUpdate(sample)
         }
         preview.onRemoteMediaDetected = { count in
             if session.remoteMediaCount != count {
@@ -265,7 +278,7 @@ private struct DocumentSessionContentView: View {
             session.previewSnapshotProvider = provider
         }
         return preview
-            .ignoresSafeArea(.container, edges: [.top, .bottom])
+            .ignoresSafeArea(.container)
     }
 
     // MARK: 横幅
@@ -283,7 +296,6 @@ private struct DocumentSessionContentView: View {
                     ForEach(session.conflictVersions, id: \.url) { version in
                         Button(versionTitle(version)) {
                             session.resolveConflict(using: version)
-                            model.showToast("已换成所选版本")
                         }
                     }
                 }

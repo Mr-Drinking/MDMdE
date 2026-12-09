@@ -284,6 +284,15 @@ struct PendingMoveConflict: Identifiable, Equatable {
     let id = UUID()
     let conflict: MoveConflict
     let remainingPaths: [String]
+    /// 是拷贝过来（在此处粘贴拷贝的项目）而不是移动
+    var isCopy = false
+}
+
+/// 文件列表里「拷贝」「剪切」的项目，给「在此处粘贴」用（剪切只能在斟酌里粘贴，系统剪贴板表达不了剪切）。
+struct FileClipboardItem: Equatable, Sendable {
+    enum Operation: Sendable { case copy, cut }
+    let operation: Operation
+    let path: String
 }
 
 struct PendingDeleteRequest: Identifiable, Equatable {
@@ -352,7 +361,6 @@ enum ActiveSheet: Identifiable, Equatable {
     case settings
     case outline(String)
     case stats(String)
-    case quickLook(URL)
     case movePicker(MoveRequest)
 
     var id: String {
@@ -360,7 +368,6 @@ enum ActiveSheet: Identifiable, Equatable {
         case .settings: return "settings"
         case .outline(let p): return "outline:\(p)"
         case .stats(let p): return "stats:\(p)"
-        case .quickLook(let url): return "ql:\(url.path)"
         case .movePicker(let req): return "move:\(req.id.uuidString)"
         }
     }
@@ -420,6 +427,11 @@ final class SharedAppStore {
         didSet { UserDefaults.standard.set(alwaysShowTabStripOnWide, forKey: Self.alwaysShowStripKey) }
     }
 
+    /// 点文稿里指向别的文稿的链接时在新标签页中打开（作者要求加的设置，2026-12-10；默认开，和原来的行为一样）
+    var opensFileLinksInNewTab: Bool {
+        didSet { UserDefaults.standard.set(opensFileLinksInNewTab, forKey: Self.fileLinksNewTabKey) }
+    }
+
     private struct WeakWindow {
         weak var value: WindowModel?
     }
@@ -434,6 +446,12 @@ final class SharedAppStore {
     private static let navBehaviorKey = "mdmde_navBehavior_v1"
     private static let fileTreeOpenBehaviorKey = "mdmde_fileTreeOpenBehavior_v1"
     private static let alwaysShowStripKey = "mdmde_alwaysShowTabStrip_v1"
+    private static let fileLinksNewTabKey = "mdmde_fileLinksNewTab_v1"
+
+    /// 文稿链接默认在新标签页中打开（编辑器、预览的链接长按菜单据此给出另一种打开方式）。
+    static var opensFileLinksInNewTabSetting: Bool {
+        UserDefaults.standard.object(forKey: fileLinksNewTabKey) as? Bool ?? true
+    }
     private static let editorPrefsKey = "mdmde_editorPrefs_v1"
 
     init() {
@@ -454,6 +472,7 @@ final class SharedAppStore {
         fileTreeOpenBehavior = defaults.string(forKey: Self.fileTreeOpenBehaviorKey)
             .map(FileTreeOpenBehavior.init(fromStored:)) ?? .newTab
         alwaysShowTabStripOnWide = defaults.object(forKey: Self.alwaysShowStripKey) as? Bool ?? false
+        opensFileLinksInNewTab = defaults.object(forKey: Self.fileLinksNewTabKey) as? Bool ?? true
 
         if let data = defaults.data(forKey: Self.editorPrefsKey),
            let decoded = try? JSONDecoder().decode(EditorPreferencesCodable.self, from: data)
@@ -683,6 +702,11 @@ final class WindowModel {
         get { shared.fileTreeOpenBehavior }
         set { shared.fileTreeOpenBehavior = newValue }
     }
+    var opensFileLinksInNewTab: Bool {
+        get { shared.opensFileLinksInNewTab }
+        set { shared.opensFileLinksInNewTab = newValue }
+    }
+
     var alwaysShowTabStripOnWide: Bool {
         get { shared.alwaysShowTabStripOnWide }
         set { shared.alwaysShowTabStripOnWide = newValue }
@@ -752,6 +776,12 @@ final class WindowModel {
     var pendingGlobalReplace: PendingGlobalReplace?
     var pendingErrorAlert: PendingErrorAlert?
     var fileImporterRequest: FileImporterRequest?
+    /// 用系统快速查看打开的非文本文件（SVG、图片、PDF 等）。
+    var quickLookURL: URL?
+    /// 文件列表里拷贝、剪切的项目（在此处粘贴）
+    var fileClipboard: FileClipboardItem?
+    /// 往下滚动、顶栏收过一半（ScrollChromeState.isCollapsed）：窄屏常驻底栏整块滑走
+    var isScrollChromeCollapsed = false
     var toastMessage: String?
 
     /// 标签页总览的卡片缩略图（起始页、编辑器或预览的纯内容画面，裁掉了顶栏后面那一截，不含悬浮栏和总览本身）。
@@ -840,8 +870,8 @@ final class WindowModel {
             for: path,
             fileURL: url,
             preferences: editorPreferences,
-            onOpenLink: { [weak self] rawLink in
-                self?.openMarkdownLink(rawLink, fromDocument: path)
+            onOpenLink: { [weak self] rawLink, inNewTab in
+                self?.openMarkdownLink(rawLink, fromDocument: path, inNewTab: inNewTab)
             },
             onShowToast: { [weak self] msg in
                 self?.showToast(msg)
@@ -931,10 +961,8 @@ final class WindowModel {
     func toggleFavorite(_ path: String) {
         if let idx = favorites.firstIndex(of: path) {
             favorites.remove(at: idx)
-            showToast("已取消个人收藏")
         } else {
             favorites.insert(path, at: 0)
-            showToast("已加入个人收藏")
         }
     }
 
@@ -1095,7 +1123,7 @@ final class WindowModel {
         }
 
         guard totalMatches > 0 else {
-            showToast("没有找到可替换的 UTF-8 文稿内容")
+            showToast("没有找到可替换的UTF-8文稿内容")
             return
         }
         pendingGlobalReplace = PendingGlobalReplace(
@@ -1163,11 +1191,11 @@ final class WindowModel {
             guard let self else { return }
             self.updateTextSearchQuery(pending.needle)
             if failedPaths.isEmpty {
-                self.showToast("已替换 \(pending.matchCount) 处（共 \(pending.filePaths.count) 个文件）")
+                self.showToast("已替换\(pending.matchCount)处（共\(pending.filePaths.count)个文件）")
             } else {
                 self.showError(
                     title: "部分文件替换失败",
-                    message: "以下 \(failedPaths.count) 个文件未能写入：\(failedPaths.map(WorkspacePath.name).joined(separator: "、"))"
+                    message: "以下\(failedPaths.count)个文件未能写入：\(failedPaths.map(WorkspacePath.name).joined(separator: "、"))"
                 )
             }
         }
@@ -1646,7 +1674,8 @@ final class WindowModel {
         guard store.isFile(path), let url = store.url(for: path) else { return }
         if !forcePlainText && !store.isEditableTextFile(path) {
             collapsePersistentFileSheet()
-            activeSheet = .quickLook(url)
+            // 系统的全屏快速查看，自带「完成」；原来放在面板里，SVG 等文件看完关不掉（作者指出）
+            quickLookURL = url
             return
         }
 
@@ -1689,7 +1718,9 @@ final class WindowModel {
         shared.pruneAllUnusedSessions()
     }
 
-    func openMarkdownLink(_ rawLink: String, fromDocument sourcePath: String) {
+    /// 打开文稿里的链接。指向别的文稿时按设置在新标签页或当前标签页打开；长按菜单里可以指定（inNewTab）。
+    func openMarkdownLink(_ rawLink: String, fromDocument sourcePath: String, inNewTab: Bool? = nil) {
+        let newTab = inNewTab ?? opensFileLinksInNewTab
         var trimmed = rawLink.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return }
 
@@ -1712,11 +1743,11 @@ final class WindowModel {
 
         if let resolved = WorkspacePath.resolveLink(trimmed, from: sourcePath) {
             if store.isFile(resolved) {
-                openFile(resolved, display: currentDisplay == .preview ? .preview : .edit, inNewTab: true)
+                openFile(resolved, display: currentDisplay == .preview ? .preview : .edit, inNewTab: newTab)
                 return
             }
             if !resolved.hasSuffix(".md"), store.isFile(resolved + ".md") {
-                openFile(resolved + ".md", display: currentDisplay == .preview ? .preview : .edit, inNewTab: true)
+                openFile(resolved + ".md", display: currentDisplay == .preview ? .preview : .edit, inNewTab: newTab)
                 return
             }
             let suggested = (resolved as NSString).pathExtension.isEmpty ? "\(resolved).md" : resolved
@@ -1826,7 +1857,6 @@ final class WindowModel {
             if revealAfterMount && !isFileSheetExpanded {
                 revealImportedWorkspaceID += 1
             }
-            showToast("已打开文件夹“\(ws.name)”")
         } catch {
             showError(title: "无法打开文件夹", message: error.localizedDescription)
         }
@@ -1841,7 +1871,6 @@ final class WindowModel {
                 return
             }
             shared.broadcastDeletedPrefix(name)
-            showToast("已移除“\(name)”")
         }
     }
 
@@ -1854,7 +1883,6 @@ final class WindowModel {
                     pendingDeleteRequest = PendingDeleteRequest(paths: res.needsPermanentConfirmation, isPermanentFallback: true)
                 } else if !res.deletedPaths.isEmpty {
                     shared.broadcastDeletedPrefix(name)
-                    showToast("已移到“最近删除”")
                 }
             } catch {
                 showError(title: "删除文件夹失败", message: error.localizedDescription)
@@ -1895,7 +1923,6 @@ final class WindowModel {
             if store.isEditableTextFile(importedPath) {
                 openFileFromFileTree(importedPath)
             } else {
-                showToast("已导入“\(WorkspacePath.name(of: importedPath))”")
             }
         } catch {
             showError(title: "导入文件失败", message: error.localizedDescription)
@@ -1934,16 +1961,106 @@ final class WindowModel {
         }
     }
 
-    /// 文件树「拷贝」：先确保已打开会话内容落盘，再按系统「文件」习惯把文件 URL 写入剪贴板。
+    /// 文件树「拷贝」：先确保已打开会话内容落盘，再按系统「文件」习惯把文件 URL 写入剪贴板；同时记下来给「在此处粘贴」用。
     func copyFileTreeItem(_ path: String) {
+        if store.workspace(named: path)?.origin != .appDocumentsLooseFiles {
+            fileClipboard = FileClipboardItem(operation: .copy, path: path)
+        }
         Task {
             if let session = sessions.existingSession(for: path) {
                 _ = await session.flushSaveIfNeeded()
             }
             guard let url = store.url(for: path) else { return }
             UIPasteboard.general.url = url
-            showToast("已拷贝“\(WorkspacePath.name(of: path))”")
         }
+    }
+
+    /// 文件树「剪切」：记下来，在别的文件夹「在此处粘贴」时移过去。根文件夹不能剪切。
+    func cutFileTreeItem(_ path: String) {
+        guard !store.isRootWorkspace(path) else { return }
+        fileClipboard = FileClipboardItem(operation: .cut, path: path)
+    }
+
+    /// 能不能把拷贝或剪切的项目粘贴到这个文件夹（不能粘进自己或自己的子文件夹；剪切的粘回原处没有意义）。
+    func canPasteFileTreeItem(intoFolder destFolder: String) -> Bool {
+        guard let item = fileClipboard,
+              store.isFolder(destFolder),
+              store.isFile(item.path) || store.isFolder(item.path)
+        else { return false }
+        if item.operation == .cut && store.isRootWorkspace(item.path) { return false }
+        if store.workspace(named: item.path)?.origin == .appDocumentsLooseFiles { return false }
+        if store.workspace(named: destFolder)?.origin == .appDocumentsLooseFiles, store.isFolder(item.path) {
+            return false
+        }
+        if store.isFolder(item.path), destFolder == item.path || destFolder.hasPrefix(item.path + "/") {
+            return false
+        }
+        if item.operation == .cut && WorkspacePath.parent(of: item.path) == destFolder { return false }
+        return true
+    }
+
+    /// 在此处粘贴：剪切的移过来，拷贝的拷过来；同名时都先问（替换、保留两者、跳过，作者定）。
+    func pasteFileTreeItem(intoFolder destFolder: String) {
+        guard let item = fileClipboard, canPasteFileTreeItem(intoFolder: destFolder) else { return }
+        switch item.operation {
+        case .cut:
+            fileClipboard = nil
+            move(paths: [item.path], toFolder: destFolder)
+        case .copy:
+            copyItems([item.path], toFolder: destFolder, policy: .ask)
+        }
+    }
+
+    private func copyItems(_ paths: [String], toFolder dest: String, policy: MoveConflictPolicy) {
+        Task {
+            for p in paths {
+                if let session = sessions.existingSession(for: p) {
+                    _ = await session.flushSaveIfNeeded()
+                }
+            }
+            if policy == .replace {
+                for p in paths {
+                    let target = "\(dest)/\(WorkspacePath.name(of: p))"
+                    if target != p, store.isFile(target) || store.isFolder(target) {
+                        await sessions.discardAndRemove(prefix: target)
+                        shared.broadcastDeletedPrefix(target)
+                    }
+                }
+            }
+            do {
+                let result = try store.copy(paths: paths, toFolder: dest, conflictPolicy: policy)
+                if let created = result.mapping.values.first {
+                    setExpanded(dest, true)
+                    revealTarget = created
+                }
+                if let firstConflict = result.conflicts.first {
+                    let rest = Array(result.conflicts.dropFirst().map(\.sourcePath))
+                    pendingMoveConflict = PendingMoveConflict(conflict: firstConflict, remainingPaths: rest, isCopy: true)
+                }
+            } catch {
+                showError(title: "粘贴失败", message: error.localizedDescription)
+            }
+        }
+    }
+
+    /// 在“文件”中显示：用系统「文件」App 打开这个文件夹，或文件所在的文件夹（不调用已弃用的 canOpenURL，打不开再提示）。
+    func revealInFilesApp(_ path: String) {
+        guard let url = store.url(for: path) else { return }
+        let folder = store.isFolder(path) ? url : url.deletingLastPathComponent()
+        guard var components = URLComponents(url: folder, resolvingAgainstBaseURL: false) else { return }
+        components.scheme = "shareddocuments"
+        guard let filesURL = components.url else { return }
+        UIApplication.shared.open(filesURL) { [weak self] opened in
+            guard !opened else { return }
+            MainActor.assumeIsolated {
+                self?.showError(title: "无法在“文件”中显示", message: "“文件”App打不开这个位置。")
+            }
+        }
+    }
+
+    /// 打开时间线、打开 Git：阶段 2 随 Git 工作台（libgit2）一起接入，现在只说明还没有（作者要求菜单项留着，2026-12-10）。
+    func openGitOrTimeline(for path: String, isRoot: Bool) {
+        showToast(isRoot ? "Git工作台尚未推出" : "时间线尚未推出")
     }
 
     func shareFileTreeItem(_ path: String, sourceView: UIView? = nil) {
@@ -1961,7 +2078,6 @@ final class WindowModel {
             do {
                 let updated = try store.rename(path: path, to: newName)
                 shared.broadcastPathRewrite(from: path, to: updated)
-                showToast("已重新命名为“\(WorkspacePath.name(of: updated))”")
             } catch {
                 showError(title: "重新命名失败", message: error.localizedDescription)
             }
@@ -1974,7 +2090,6 @@ final class WindowModel {
             do {
                 let created = try store.duplicate(path: path)
                 revealTarget = created
-                showToast("已复制“\(WorkspacePath.name(of: created))”")
             } catch {
                 showError(title: "复制失败", message: error.localizedDescription)
             }
@@ -2011,8 +2126,6 @@ final class WindowModel {
                 if let firstConflict = result.conflicts.first {
                     let rest = Array(result.conflicts.dropFirst().map(\.sourcePath))
                     pendingMoveConflict = PendingMoveConflict(conflict: firstConflict, remainingPaths: rest)
-                } else if !result.mapping.isEmpty {
-                    showToast("已移动 \(result.mapping.count) 项")
                 }
             } catch {
                 showError(title: "移动失败", message: error.localizedDescription)
@@ -2023,7 +2136,11 @@ final class WindowModel {
     func resolveMoveConflict(_ pending: PendingMoveConflict, policy: MoveConflictPolicy) {
         pendingMoveConflict = nil
         let targets = [pending.conflict.sourcePath] + pending.remainingPaths
-        move(paths: targets, toFolder: pending.conflict.destinationFolder, policy: policy)
+        if pending.isCopy {
+            copyItems(targets, toFolder: pending.conflict.destinationFolder, policy: policy)
+        } else {
+            move(paths: targets, toFolder: pending.conflict.destinationFolder, policy: policy)
+        }
     }
 
     func requestDelete(_ paths: [String]) {
@@ -2046,8 +2163,6 @@ final class WindowModel {
                         paths: result.needsPermanentConfirmation,
                         isPermanentFallback: true
                     )
-                } else if !result.deletedPaths.isEmpty {
-                    showToast(req.isPermanentFallback ? "已永久删除" : "已移到“最近删除”")
                 }
             } catch {
                 showError(title: "删除失败", message: error.localizedDescription)
@@ -2239,6 +2354,7 @@ extension WindowModel {
             || pendingGlobalReplace != nil
             || pendingErrorAlert != nil
             || fileImporterRequest != nil
+            || quickLookURL != nil
     }
 
     func reopenMostRecentlyClosedTab() {
@@ -2293,7 +2409,6 @@ extension WindowModel {
         UIPasteboard.general.setItems([
             [UTType.utf8PlainText.identifier: currentText(of: path)],
         ], options: [:])
-        showToast("已拷贝Markdown源码")
     }
 
     /// 拷贝为富文本：同时放 HTML 和纯文本，粘贴到「邮件」「备忘录」保留格式。
@@ -2304,7 +2419,6 @@ extension WindowModel {
             item[UTType.html.identifier] = html
         }
         UIPasteboard.general.setItems([item], options: [:])
-        showToast("已拷贝为富文本")
     }
 
     /// 共享前先把已打开文稿存一次盘，共享出去的是最新内容。

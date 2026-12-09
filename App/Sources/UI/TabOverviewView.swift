@@ -942,15 +942,15 @@ struct TabThumbnailPreview: View {
             // 截不到起始页时的替身，样子跟着起始页走（StartPageView）
             VStack(alignment: .leading, spacing: 18) {
                 Text("斟酌").font(.largeTitle.bold())
-                HStack(spacing: 12) {
+                VStack(spacing: 12) {
                     Label("新建文稿", systemImage: "square.and.pencil")
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(14)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                    Label("打开文件夹…", systemImage: "folder")
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: StartPageView.cardCornerRadius, style: .continuous))
+                    Label("打开文件夹…", systemImage: "folder.badge.plus")
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(14)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: StartPageView.cardCornerRadius, style: .continuous))
                 }
                 .font(.subheadline.weight(.semibold))
                 if !model.recent.isEmpty {
@@ -963,7 +963,7 @@ struct TabThumbnailPreview: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: StartPageView.cardCornerRadius, style: .continuous))
                 }
             }
             .padding(.horizontal, 22)

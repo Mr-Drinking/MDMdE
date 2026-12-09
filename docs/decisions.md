@@ -343,6 +343,28 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 - 回归测试 `testCollapsedFileSheetShowsFiveButtons` 改为量控制栏：5 个按钮间距相等、收起时在面板里上下居中（差 1.5pt 以内），
   拖动条在按钮上方，拉到全高后控制栏仍在底部。
 
+**2026-12-10 补：0.1.7（作者在 0.1.6 上提的修改，含对照「查找」的录屏）。**
+- 常驻面板的「文件」「＋」改成面板内容（`FileTreePanel.sheetHeader`，`safeAreaBar(edge: .top)`），导航栏一直藏着。原先在面板拉起约 2pt 时整条显示导航栏、收起时整条藏掉：
+  「＋」的系统玻璃圆圈一下子冒出来，收起时控制栏往上跳约 20pt 再落回（模拟器录屏逐帧量的）。现在它们和列表一起按面板高度渐显，控制栏自己的玻璃胶囊也按高度渐显
+  （SwiftUI 的 `glassEffect` 画在单独一层，调这一层的 `opacity` 能平滑渐变，模拟器录屏看过）。标题那一行占的高度随面板高度从 0 涨到 70pt：
+  一直占 70pt 的话，它加上底部控制栏比最低一档高，控制栏被挤下去约 24pt（回归测试 `testCollapsedFileSheetShowsFiveButtons` 量出来的）。
+- 往下滚时顶栏跟手收起（作者要求照抄 Chrome）：`MarkdownCore.ScrollChromeModel` 逐段移植 Chromium iOS 的 `FullscreenModel`（平滑滚动分支）和 `LegacyFullscreenMediator::FullscreenModelScrollEventEnded`，
+  许可证见 ADR-009。编辑器和预览各自报按下、滚动、松手、停稳（预览改用网页视图滚动视图的代理，不再靠网页脚本报位移）。进度只在顶栏里读（`ProgressiveTopChrome`），
+  整页不跟着每帧重算；进度不到一半时窄屏底栏整块滑走（作者定）。收起所需的滚动距离取两种顶栏的高度差，至少 32pt。
+- 接着实体键盘编辑：iOS 27.2 这时把键盘「最小化」，不发任何键盘位置通知（模拟器关掉屏幕键盘后看日志，位置是 `{{0, 812}, {0, 0}}`），
+  所以原来等 `keyboardDidHide` 再弹出底栏不管用：格式条还在往下退，底栏就上来了，被它顶高约 10pt 再落回。现在底栏还要等格式条从窗口里拿掉（`didMoveToWindow`）。
+  格式条右端换成着色的「完成」（`GCKeyboard.coalesced` 判断接没接键盘，作者在三种做法里选的）。
+- 行内代码、公式的灰底向两边各多出 3pt，紧挨着汉字时压字（作者截图）：在显示副本上给代码前一个字和代码最后一个字加 3pt 字距；前面是句末标点、后面是开引号开括号时不加。
+- 标签栏的关闭按钮从深色实心圆叉改成 11pt 的灰色小叉（同 Safari，作者指出太大），点按区仍是 44pt。
+- 文件长按菜单换回 0.1.3 的结构，左右滑分开（见 `docs/safari-tabs.md`）；新增设置「在新标签页中打开文稿链接」（默认开），链接的长按菜单另给一种打开方式。
+- 起始页换回 0.1.3 的卡片样式（作者要求），标题层级和文案用 0.1.4 改过的；两张启动卡片上下各占一行，卡片圆角 26pt。
+  文稿统计：上面田字格四张卡片，下面系统分组列表。非文本文件（SVG 等）改用系统全屏快速查看（`.quickLookPreview`），自带关闭；原先放在 sheet 里关不掉。
+- 屏幕键盘收起时，常驻底栏等 `keyboardDidHide` 再出来：键盘还在往下收时就出来，会先被顶高约 20pt 再落回（作者指出）。
+- 横屏时顶栏后面的边缘虚化铺满整个宽度（作者对照「Claude」「文件」App 指出原来在两侧断开）：编辑器、预览、起始页的滚动视图铺满左右安全区，文字按安全区往里缩。
+  并排时按看得见的宽度对半分；iPad 的边栏浮在正文上面，算在左边的安全区里（按量到的宽度直接排的话编辑区几乎全在边栏底下，模拟器发现）。
+- 去掉操作后的确认提示（拷贝、收藏、改名、复制、移动、删除、导入等），只留结果说明（全局替换的处数、文稿不存在、时间线尚未推出）；设置和快速打开里的两条用法提示去掉。
+  界面文字里中西文之间手动加的空格去掉（系统排版会加）。
+
 ## ADR-007 工作区与文件
 
 **结论。**
@@ -480,6 +502,7 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 | DOMPurify | MPL-2.0 或 Apache-2.0 | 可以（选用 Apache-2.0，避免 MPL 文件级 copyleft 义务） |
 | 语言服务（`spikes/03-language-service/dist/mdls.js`，还没接进 App）：vscode-markdown-languageservice、vscode-languageserver 系列、markdown-it、node-html-parser、css-select 等 | MIT、BSD-2-Clause、ISC | 可以。27 个组件，列在 `dist/THIRD-PARTY-NOTICES.md`。`boolbase@1.0.0`、`@vscode/l10n@0.0.18` 的 npm 包没带许可证全文，2026-12-09 从上游仓库取来，放在 `scripts/third-party-licenses/` |
 | FSNotes、Runestone、SwiftTerm | MIT | 可以（目前只参考做法，没有搬代码；审计时抽查过，没有逐一比对） |
+| Chromium iOS 的全屏模型（`ios/chrome/browser/fullscreen/ui_bundled/fullscreen_model.mm`、`legacy_fullscreen_mediator.mm`，2026-12-10 主干） | BSD-3-Clause | 可以（2026-12-10，作者要求顶栏收起照抄 Chrome）。移植成 Swift：`MarkdownCore/ScrollChromeModel.swift`，源文件头保留 Chromium 的版权声明和许可证全文；以二进制分发时的声明放在 App 的「设置 → 法律信息 → 移植的代码」（`LegalInfoView.swift` 的 `chromiumNotice`）。只搬了算进度的部分 |
 | Firefox iOS、Brave 的代码 | MPL-2.0 | 可以（前提是不带 Exhibit B 的「与次级许可证不兼容」声明；原文件保持 MPL-2.0） |
 | DuckDuckGo、swift-markdown、OpenSSL 3 | Apache-2.0 | 可以 |
 | STTextView | GPLv3 或商业 | **仅商业授权可以**；GPLv3 版不在 `APP_STORE.md` 豁免内，不可直接上 App Store |

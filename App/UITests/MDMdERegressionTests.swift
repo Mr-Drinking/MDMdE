@@ -292,6 +292,9 @@ final class MDMdERegressionTests: XCTestCase {
     }
 
     /// 0.1.4 真机反馈：窄屏常驻文件面板收在最低一档时，5 个按钮要在面板里看得见、点得到。
+    /// 0.1.5起按钮在面板底部的 Safari 式控制栏里（实验 08）：等分一整行、间距相等，拖动条在按钮上方；
+    /// 收起时面板本身就是一块胶囊，按钮在里面上下居中（作者指出原先偏下）；面板拉到全高后控制栏贴近底边、让开主屏指示条，
+    /// 标题「文件」与节标题的字左边对齐（0.1.6 作者要求）。
     @MainActor
     func testCollapsedFileSheetShowsFiveButtons() throws {
         XCUIDevice.shared.orientation = .portrait
@@ -302,22 +305,63 @@ final class MDMdERegressionTests: XCTestCase {
         snap("sheet_0_collapsed")
         let grabber = app.buttons["表单控制柄"].firstMatch
         XCTAssertTrue(grabber.waitForExistence(timeout: 3), "常驻面板应在")
+        let bar = app.otherElements["sheetControlBar"].firstMatch
+        XCTAssertTrue(bar.exists, "缺少底部控制栏")
+        let barFrame = bar.frame
+        print("拖动条 \(grabber.frame)，控制栏 \(barFrame)，窗口 \(app.frame)")
+
+        var centers: [CGFloat] = []
         for label in ["返回", "前进", "更多", "预览", "标签页"] {
             let button = app.buttons[label].firstMatch
             XCTAssertTrue(button.exists, "缺少「\(label)」")
-            // 按钮要落在面板之内（拖动条下方），不能被排到面板外面裁掉
-            XCTAssertGreaterThanOrEqual(button.frame.minY, grabber.frame.minY - 4, "「\(label)」在面板外面")
             XCTAssertTrue(button.isHittable, "「\(label)」点不到")
+            let frame = button.frame
+            print("「\(label)」\(frame)")
+            XCTAssertTrue(barFrame.insetBy(dx: -1, dy: -1).contains(frame), "「\(label)」不在控制栏里：\(frame)")
+            XCTAssertLessThanOrEqual(abs(frame.midY - barFrame.midY), 2, "「\(label)」没有上下居中：按钮 \(frame)，控制栏 \(barFrame)")
+            centers.append(frame.midX)
         }
-        // 按钮在面板可见的那块玻璃里上下居中（0.1.4 真机反馈：偏下）。玻璃取包住「返回」中心、比一行按钮宽的最小容器
+        // 撑满整行、间距相等
+        let gaps = zip(centers.dropFirst(), centers).map { $0 - $1 }
+        if let first = gaps.first {
+            for gap in gaps {
+                XCTAssertLessThanOrEqual(abs(gap - first), 1, "按钮间距不等：\(gaps)")
+            }
+        }
+        // 拖动条在按钮上方，不压住按钮（最低一档 66pt 时会压住，实验 08）
+        XCTAssertLessThanOrEqual(grabber.frame.midY, barFrame.minY, "拖动条压住了控制栏：拖动条 \(grabber.frame)，控制栏 \(barFrame)")
+        // 按钮在面板那一整块胶囊里上下居中。面板取包住「返回」中心、比按钮高、比一行按钮宽的最小容器（控制栏自己除外）
         let back = app.buttons["返回"].firstMatch.frame
-        let glass = app.otherElements.allElementsBoundByIndex
+        let sheet = app.otherElements.allElementsBoundByIndex
+            .filter { $0.identifier != "sheetControlBar" }
             .map(\.frame)
-            .filter { $0.contains(CGPoint(x: back.midX, y: back.midY)) && $0.height < 100 && $0.width > back.width * 3 }
+            .filter { $0.contains(CGPoint(x: back.midX, y: back.midY)) && $0.height > back.height + 10 && $0.height < 100 && $0.width > back.width * 3 }
             .min { $0.height < $1.height }
-        if let glass {
-            XCTAssertLessThanOrEqual(abs(glass.midY - back.midY), 2, "按钮没有上下居中：玻璃 \(glass)，按钮 \(back)")
+        print("收起的面板 \(String(describing: sheet))")
+        XCTAssertNotNil(sheet, "找不到收起的面板")
+        if let sheet {
+            XCTAssertLessThanOrEqual(abs(sheet.midY - back.midY), 1.5, "按钮没有在面板里上下居中：面板 \(sheet)，按钮 \(back)")
         }
+
+        // 拉到全高：控制栏仍贴着面板底部，按钮仍可点
+        MDMdEUITestSupport.showFileList(app)
+        snap("sheet_1_expanded")
+        let expandedBar = app.otherElements["sheetControlBar"].firstMatch
+        XCTAssertTrue(expandedBar.exists, "上拉后控制栏不见了")
+        print("上拉后控制栏 \(expandedBar.frame)")
+        XCTAssertGreaterThan(expandedBar.frame.minY, app.frame.height * 0.8, "上拉后控制栏不在底部：\(expandedBar.frame)")
+        // 贴近底边（同「查找」），但让开主屏指示条：离屏幕底边 16～24pt（原先约 42pt）
+        let bottomGap: CGFloat = app.frame.height - expandedBar.frame.maxY
+        XCTAssertTrue((16...24).contains(bottomGap), "上拉后控制栏离屏幕底边 \(bottomGap)pt，应在 16～24pt")
+        // 标题「文件」与节标题「我的iPhone」的字左边对齐
+        let title = app.navigationBars.staticTexts["文件"].firstMatch
+        let header = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '我的'")).firstMatch
+        XCTAssertTrue(title.exists && header.exists, "找不到标题或节标题")
+        if title.exists && header.exists {
+            let offset: CGFloat = title.frame.minX - header.frame.minX
+            XCTAssertLessThanOrEqual(abs(offset), 1, "标题没有和节标题对齐：标题 \(title.frame)，节标题 \(header.frame)")
+        }
+        XCTAssertTrue(app.buttons["标签页"].firstMatch.isHittable, "上拉后「标签页」点不到")
     }
 
     /// 0.1.4 真机反馈：iPhone 竖屏打字时转到横屏整屏变黑。转屏后正文和顶栏都要在，转回来也一样。

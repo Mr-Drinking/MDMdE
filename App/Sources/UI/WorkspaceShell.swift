@@ -6,7 +6,8 @@
 //   · 布局只看尺寸类和容器宽度，不看宽高比、设备类型或 UIScreen.main；外层量尺寸时忽略键盘，弹出键盘不会让布局换分支（审计第一节第 2 条）；
 //   · 宽屏（常规宽度，以及横屏手机）用 NavigationSplitView 的系统玻璃边栏，开合状态按窗口记住，不在选中文稿后强制收回；
 //     分栏样式不随键盘或方向在同一棵树里来回换类型；
-//   · 窄屏用常驻 sheet 作文件面板（作者定）：最低一档放底栏 5 个按钮，上拉到中等、全高显示文件列表，拖动条与跟手由系统提供；
+//   · 窄屏用常驻 sheet 作文件面板（作者定）：底部是 Safari 式控制栏（5 个按钮等分一整条玻璃胶囊），最低一档只露出它，
+//     上拉到中等、全高显示文件列表、控制栏仍在底部，拖动条与跟手由系统提供；
 //     编辑正文、编辑地址栏时暂时收起；设置、大纲、总览、提示框等从当前可见的那一层弹出，不会互相顶掉；
 //   · 标签页总览使用系统原生 .fullScreenCover + .navigationTransition(.zoom) 与纯内容截图。
 
@@ -53,7 +54,8 @@ struct WorkspaceShell: View {
             )) {
                 PersistentFileSheet(overviewZoomNS: overviewZoomNS)
                     .environment(model)
-                    .scrollEdgeEffectStyle(.soft, for: .top)
+                    // 顶上的「文件」标题栏、底部的控制栏下都用柔和的滚动边缘效果
+                    .scrollEdgeEffectStyle(.soft, for: .vertical)
                     .preferredColorScheme(model.editorPreferences.theme.colorScheme)
                     .modifier(WindowModals(isActive: sheetVisible, overviewZoomNS: overviewZoomNS))
             }
@@ -212,7 +214,7 @@ private struct SplitStyleForHeight: ViewModifier {
     }
 }
 
-// MARK: - 窄屏常驻文件面板（最低一档是底栏 5 个按钮）
+// MARK: - 窄屏常驻文件面板（底部是 Safari 式控制栏）
 
 private struct PersistentFileSheet: View {
     let overviewZoomNS: Namespace.ID
@@ -220,35 +222,28 @@ private struct PersistentFileSheet: View {
 
     var body: some View {
         @Bindable var model = model
-        // 用 GeometryReader 把内容钉在面板顶上：面板只有最低一档那么高时，下面的文件列表往下溢出、被面板裁掉，
-        // 按钮行仍在可见区域里。原先是 VStack 加 minHeight，内容比面板高时被整体居中，按钮被挤到面板上方看不见（0.1.4 真机反馈）。
-        GeometryReader { geometry in
-            // 按钮行和最低一档一样高，按钮在里面上下居中。系统把收起的面板整体缩小约 0.85 显示
-            // （13 mini 上 375pt 宽的内容缩进 319pt 宽的玻璃，66pt 的档位显示成 56pt 高），所以按钮行要占满整个档位
-            let rowHeight = min(geometry.size.height, Self.buttonRowHeight)
-            VStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    BackNavButton(usesSidebar: false, iconSize: Self.iconSize)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                    ForwardNavButton(usesSidebar: false, iconSize: Self.iconSize)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                    MoreMenuButton(iconSize: Self.iconSize)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                    PreviewToggleButton(isRegularWidth: false, iconSize: Self.iconSize)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                    TabsOverviewButton(iconSize: Self.iconSize, overviewZoomNS: overviewZoomNS)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+        // 控制栏用 safeAreaBar 放在面板底部（实验 08 的方案 B，作者定）。收在最低一档时面板本身就是一块胶囊：
+        // 拖动条在顶上，5 个按钮在胶囊里上下居中，控制栏不垫自己的玻璃（同「查找」收起时）；
+        // 上拉到中等、全高后控制栏才垫上玻璃胶囊，贴近面板底边（同「查找」），文件列表从它下面滚过。
+        // 最低一档 80pt（作者定），控制栏 52pt，收起时上下各留 14pt。原先是上 20、下 8，按钮偏下（作者指出）。
+        // 系统把收起的面板整体缩小约 0.85 显示（13 mini 上 375pt 宽的内容缩进 319pt 宽的玻璃），80pt 显示出来约 68pt。
+        NavigationStack {
+            FileTreePanel(isSheet: true)
+                // 收在最低一档时只露出控制栏：列表淡出，标题栏藏起来（不藏的话「文件」和「＋」会叠在控制栏上）
+                .opacity(model.isFileSheetExpanded ? 1 : 0)
+                .accessibilityHidden(!model.isFileSheetExpanded)
+                .toolbar(model.isFileSheetExpanded ? .visible : .hidden, for: .navigationBar)
+                // safeAreaBar 挂在导航栈里面的列表上：挂在导航栈外面时列表留的底部空白不够，
+                // 滚到底最后一行仍压在控制栏下面（iPhone 13 mini 模拟器实测）
+                .safeAreaBar(edge: .bottom) {
+                    SheetControlBar(overviewZoomNS: overviewZoomNS, showsOwnGlass: model.isFileSheetExpanded)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, Self.barBottomInset(for: model.fileTreeDetent))
                 }
-                .padding(.horizontal, 12)
-                .frame(height: rowHeight)
-
-                // 文件列表始终在按钮下方：上拉时跟着露出来，不在档位之间整块切换
-                FileTreePanel(isSheet: true)
-                    .frame(height: max(geometry.size.height - rowHeight, 280))
-                    .opacity(model.isFileSheetExpanded ? 1 : 0)
-                    .accessibilityHidden(!model.isFileSheetExpanded)
-            }
-            .frame(width: geometry.size.width, alignment: .top)
+                // 面板里不给主屏指示条留安全区，控制栏离面板底边多远全由 barBottomInset 定。
+                // 留着的话中等高度时控制栏离面板底边约 40pt，比「查找」高出一截（作者要求调低）。
+                // 要挂在导航栈里面、safeAreaBar 之后：挂在导航栈外面不起作用，导航栈照样把安全区传给里面（模拟器实测）
+                .ignoresSafeArea(.container, edges: .bottom)
         }
         .overlay(alignment: .top) {
             if model.fileTreeDetent == .large, let toast = model.toastMessage {
@@ -260,16 +255,22 @@ private struct PersistentFileSheet: View {
         }
         .animation(.snappy(duration: 0.24), value: model.toastMessage)
         .animation(.easeInOut(duration: 0.2), value: model.isFileSheetExpanded)
-        .presentationDetents([Self.collapsedDetent, .medium, .large], selection: $model.fileTreeDetent)
+        .presentationDetents([WindowModel.collapsedFileSheetDetent, .medium, .large], selection: $model.fileTreeDetent)
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled()
     }
 
-    static let collapsedDetent = PresentationDetent.height(66)
-    private static let buttonRowHeight: CGFloat = 66
-    /// 收起时整体缩小约 0.85，24pt 显示出来约 20pt，接近系统工具栏的图标
-    private static let iconSize: CGFloat = 24
+    /// 控制栏离面板底边的距离。
+    /// 收起：上下留白相等，按钮在胶囊里上下居中。
+    /// 中等高度：面板浮在屏幕底边上方约 8pt，离面板底边 12pt，和两侧一样，也正好让开主屏指示条（同「查找」）。
+    /// 全高：面板一直到屏幕底边，留 20pt 让开主屏指示条，和中等高度时离屏幕底边的距离差不多。
+    private static func barBottomInset(for detent: PresentationDetent) -> CGFloat {
+        if detent == WindowModel.collapsedFileSheetDetent {
+            return (WindowModel.collapsedFileSheetHeight - SheetControlBar.height) / 2
+        }
+        return detent == .large ? 20 : 12
+    }
 }
 
 // MARK: - 本窗口的弹窗、提示框、总览与文件选择器（挂在当前可见的那一层）
@@ -610,7 +611,7 @@ private struct TabDetailWorkspace: View {
         return 56
     }
 
-    /// 窄屏底部是常驻文件面板的最低一档（66pt），正文能滚到它上方。
+    /// 窄屏底部是常驻文件面板的最低一档（80pt，缩小后显示约 68pt），正文能滚到它上方。
     private var expandedBottomChromeInset: CGFloat {
         isWideChrome ? 20 : 80
     }

@@ -654,6 +654,10 @@ final class SharedAppStore {
 
 @Observable
 final class WindowModel {
+    /// 窄屏常驻文件面板最低一档的高度：只露出拖动条和底部的控制栏（实验 08，作者定 80pt）。
+    static let collapsedFileSheetHeight: CGFloat = 80
+    static let collapsedFileSheetDetent = PresentationDetent.height(collapsedFileSheetHeight)
+
     let windowID: UUID
     let shared: SharedAppStore
     private let persistsPrimaryTabs: Bool
@@ -726,7 +730,7 @@ final class WindowModel {
     var showsOverview = false {
         didSet { if showsOverview { dismissKeyboard() } }
     }
-    var fileTreeDetent: PresentationDetent = .height(66)
+    var fileTreeDetent: PresentationDetent = WindowModel.collapsedFileSheetDetent
     var columnVisibility: NavigationSplitViewVisibility
     /// 横屏手机（紧凑高度）的浮层边栏开合，默认收起，不写进 iPad 的记忆。
     var compactHeightSidebarVisibility: NavigationSplitViewVisibility = .detailOnly
@@ -850,7 +854,7 @@ final class WindowModel {
     var currentDisplay: DocDisplay { currentTab.display }
 
     var isFileSheetExpanded: Bool {
-        fileTreeDetent != .height(66)
+        fileTreeDetent != Self.collapsedFileSheetDetent
     }
 
     var targetFolderForNewItem: String {
@@ -950,7 +954,7 @@ final class WindowModel {
 
     func collapsePersistentFileSheet() {
         withAnimation(.snappy(duration: 0.24)) {
-            fileTreeDetent = .height(66)
+            fileTreeDetent = Self.collapsedFileSheetDetent
         }
     }
 

@@ -125,7 +125,16 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   不要在主线程调用）、`UIScreen` 的 `displayLink(withTarget:selector:)`（改用 `UIWindowScene` 的）。
 - 常驻 sheet 的内容比当前档位高时，SwiftUI 会把整块内容居中，顶部的按钮被挤到 sheet 可见区域外面
   （`.frame(maxHeight: .infinity, alignment: .top)` 拦不住：子视图比提议的高时，框跟着变高）。要把内容钉在顶上，用 `GeometryReader` 包一层，
-  多出来的部分往下溢出、被 sheet 裁掉（`WorkspaceShell.PersistentFileSheet`）。
+  多出来的部分往下溢出、被 sheet 裁掉（0.1.4（5）的常驻文件面板这样做过；0.1.5起按钮改用 `safeAreaBar` 放在面板底部，不再需要）。
+- 收在小档位的 sheet 被系统缩成一块浮动的玻璃，里面再套一层胶囊时两层圆角不同心，看着对不齐：要么不套（常驻文件面板收起时用 `Glass.identity`），
+  要么用 `ConcentricRectangle` 让里层的圆角跟着容器走。
+- 导航栈里的内容不想给主屏指示条留底部安全区时，`.ignoresSafeArea(.container, edges: .bottom)` 要挂在导航栈里面（`safeAreaBar` 之后）：
+  挂在 `NavigationStack` 外面不起作用，导航栈照样把安全区传给里面（iOS 27.2 模拟器实测）。
+- 导航栏的大标题（含 `.inlineLarge`）只能在导航栏边距处，挪不动：放进 `ToolbarItem(placement: .title)` 会被居中、系统还另起一行画大标题；
+  留着标题再 `.toolbar(removing: .title)` 去不掉，`.topBarLeading` 的项反被挤到右边。要对齐别的东西，就不设系统标题，
+  在 `.topBarLeading` 放自己的字（`.sharedBackgroundVisibility(.hidden)`，字要 `.fixedSize()`，否则只给约 36pt 宽、被裁掉）。
+- 在 sheet 里给列表加底部的 `safeAreaBar`，要挂在 `NavigationStack` 里面的列表上。挂在导航栈外面时，列表留的底部空白不够，
+  滚到底最后一行仍压在栏下面（iOS 27.2 模拟器实测，`WorkspaceShell.PersistentFileSheet`）。
 - 按钮里的 `.foregroundStyle(.primary)` 是相对当前前景样式的层级，在列表行按钮里等于强调色，文字会变蓝；要黑字用 `Color.primary`。
 - 常驻的 `EditorViewController` 换容器（转屏、宽窄切换、进出并排）时新旧两棵视图树会短暂并存，旧容器的 update 晚到会把编辑器抢回去，
   随后旧容器拆除时编辑器被一起摘掉，正文整块空白（深色下全黑；机制是推断，按它改后复现用例通过）。只让最新认领的容器挂编辑器，拆除时交还给剩下的最新容器

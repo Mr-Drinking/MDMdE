@@ -3,10 +3,49 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 返回、前进、更多、预览、标签页 5 个按钮（docs/safari-tabs.md）：
-// 窄屏放在常驻文件面板的最低一档（WorkspaceShell.PersistentFileSheet），宽屏放在顶栏的两个玻璃胶囊里。
+// 窄屏是常驻文件面板底部的 Safari 式控制栏（SheetControlBar，放在 WorkspaceShell.PersistentFileSheet 的 safeAreaBar 里），
+// 宽屏放在顶栏的两个玻璃胶囊里。
 
 import MarkdownCore
 import SwiftUI
+
+/// 窄屏的 Safari 式控制栏：5 个按钮等分一整条玻璃胶囊，撑满整行、间距相等（实验 08 的方案 B，作者定）。
+/// 不用系统底部工具栏：那样胶囊多宽、按钮怎么分布由系统决定，放进 sheet 里还会被拖动条压住（实验 08）。
+/// 玻璃是系统材质，interactive 让整条胶囊按下时有形变反馈。
+struct SheetControlBar: View {
+    let overviewZoomNS: Namespace.ID
+    /// 面板上拉后才给控制栏垫自己的玻璃胶囊。收在最低一档时面板本身就是那块胶囊，拖动条和按钮都在它里面，
+    /// 不再套一层：套一层时两层圆角对不齐（作者定，同「查找」收起时的样子）。
+    let showsOwnGlass: Bool
+
+    var body: some View {
+        HStack(spacing: 0) {
+            // 每个按钮平分一格，整格都能点
+            BackNavButton(usesSidebar: false, iconSize: Self.iconSize)
+                .frame(maxWidth: .infinity, minHeight: 44)
+            ForwardNavButton(usesSidebar: false, iconSize: Self.iconSize)
+                .frame(maxWidth: .infinity, minHeight: 44)
+            MoreMenuButton(iconSize: Self.iconSize)
+                .frame(maxWidth: .infinity, minHeight: 44)
+            PreviewToggleButton(isRegularWidth: false, iconSize: Self.iconSize)
+                .frame(maxWidth: .infinity, minHeight: 44)
+            TabsOverviewButton(iconSize: Self.iconSize, overviewZoomNS: overviewZoomNS)
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .padding(.horizontal, 6)
+        .frame(height: Self.height)
+        // 换成 identity 只是不画玻璃，视图不重建，按钮的菜单和标签页总览的缩放来源都不受影响
+        .glassEffect(showsOwnGlass ? .regular.interactive() : .identity, in: .capsule)
+        // UI 测试按这个标识找胶囊，量按钮是否居中、拖动条是否压住
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("sheetControlBar")
+    }
+
+    /// 胶囊高度。面板收起时整体缩小约 0.85，显示出来约 44pt
+    static let height: CGFloat = 52
+    /// 收起时显示出来约 20pt，接近系统工具栏的图标（0.1.4 作者要求加大）
+    static let iconSize: CGFloat = 24
+}
 
 struct NavHistoryCapsule: View {
     let usesSidebar: Bool

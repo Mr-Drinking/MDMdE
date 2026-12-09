@@ -21,12 +21,26 @@ struct FileTreePanel: View {
 
     var body: some View {
         if isSheet {
-            NavigationStack {
-                fileList
-                    .navigationTitle("文件")
-                    .toolbarTitleDisplayMode(.inlineLarge)
-                    .toolbar { toolbarContent }
-            }
+            // 窄屏面板的导航栈和底部控制栏由 WorkspaceShell.PersistentFileSheet 提供
+            // 标题与节标题「我的iPhone」的字左边对齐（作者要求）。系统画的标题只能在导航栏的边距处（13 mini 上 x=16），
+            // 节标题的字在 x=36（模拟器量得），所以不设系统标题，在左上角自己放一行同样字号的字、往右挪 20pt。
+            // 试过的不行（模拟器实测）：放在 .title 位置会被居中，系统还另起一行画大标题；
+            // 留着系统标题再用 .toolbar(removing: .title)，标题没去掉，左上角的字反被挤到右边。
+            // 这个导航栈不推入别的页面，不设系统标题没有别的影响
+            fileList
+                .toolbarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Text("文件")
+                            .font(.largeTitle.bold())
+                            // 不加的话工具栏只给这一项约 36pt 宽，字被裁掉一半
+                            .fixedSize()
+                            .padding(.leading, 20)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                    toolbarContent
+                }
         } else {
             fileList
                 .navigationTitle("文件")

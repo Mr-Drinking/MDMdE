@@ -12,7 +12,7 @@
 | 滚动同步 | 跳到指定源码行后，对应标题距视口顶部 0.39 像素；反查行号误差 0.014 行；带小数的行号可以往返 |
 | 过滤 | `<script>`、`onerror`、`javascript:` 链接、`<iframe>` 全部被去掉，恶意代码没有执行；去掉内容安全策略复测结果相同 |
 | 长文 | 10.8 万字符的文档，生成 HTML 约 35 到 70 毫秒 |
-| 体积 | `preview.js` 936 KB（压缩后 296 KB）；`mermaid.min.js` 5.6 MB（压缩后 1.6 MB），只在文档含 mermaid 代码块时加载 |
+| 体积 | `preview.js` 936 KB（压缩后 296 KB）；`mermaid.min.js` 5.6 MB（压缩后 1.6 MB），只在文档含 mermaid 代码块时加载。2026-12-09 起 Mermaid 改为自己打包、不带 ELK，`preview.js` 410 KB（压缩后 145 KB），`mermaid.min.js` 3.9 MB（压缩后 1.1 MB） |
 | 主题 | 浅色、深色跟随系统；纯黑通过 `MDPreview.setOLED(true)` 切换 |
 
 截图在 `screenshots/`。
@@ -39,16 +39,22 @@ npx --yes http-server dist -p 8123 -c-1
 
 然后访问 `http://127.0.0.1:8123/demo.html`。
 
-## 踩到的两个坑（已处理，接入时别再踩）
+## 踩到的坑（已处理，接入时别再踩）
 
 1. **Mermaid 源码不能放进 HTML 属性。** DOMPurify 会删掉值里含 `-->` 的属性，而那正是 Mermaid 的箭头。
    现在源码放在 `<pre>` 的文本节点里。
 2. **设置 `<base>` 之后，页内锚点会跳走。** 为了让相对路径的图片能解析，页面用 `<base>` 指向文档所在目录；
    这会让 `#fn1` 这类脚注链接解析到别的地址，所以点按由脚本接管，自己滚动。
+3. **Mermaid 自带的 `mermaid.min.js` 里有 Eclipse ELK（`EPL-2.0 OR GPL-3.0-or-later`，ADR-009 不收）。** 现在从 Mermaid 的 ESM 入口
+   （`src/mermaid-entry.js`）自己打包，打包时删掉 ELK 排版器的注册（`build.mjs` 的 `noElk`）。图里写了 `layout: elk`、
+   `flowchart-elk` 时，Mermaid 改用默认的 dagre，照样出图（`test/verify.mjs` 第 6 节）。升级 Mermaid 后构建报 `noElk` 的错，
+   先看它注册排版器的 `registerDefaultLayoutLoaders` 写法变了没有。
 
 ## 原生端怎么接
 
 - `dist/` 整个目录放进 App 包，用自定义协议（`WKURLSchemeHandler`）提供给 WKWebView。
+- 构建时按 esbuild 的 metafile 生成第三方声明：`dist/THIRD-PARTY-NOTICES.md` 给人看，`dist/third-party-notices.json` 给 App 的「法律信息」页。
+  打进来的包许可证不在 `AGENTS.md` 第 5 条的白名单里、或者包里没有许可证文本，构建失败（生成器在 `scripts/third-party-notices.mjs`）。
 - 渲染：`MDPreview.render(markdown, { line })`；编辑器滚动时：`MDPreview.scrollToLine(line)`，`line` 可带小数。
 - 页面回传：`webkit.messageHandlers.preview` 收到 `{ type: 'scroll' | 'link' | 'rendered' | 'ready' }`。
 - 需求里的三个选项：打开预览时传一次 `line`，即「打开时同步进度」；双向持续传，即「进度一直绑定」；

@@ -25860,3 +25860,11 @@ ${video(uri, maxMediaWidth)}`;
     didDelete: (uri) => workspace.didDelete(uri)
   };
 })();
+/*! Bundled license information:
+
+he/he.js:
+  (*! https://mths.be/he v1.2.0 by @mathias | MIT license *)
+
+markdown-it/dist/markdown-it.mjs:
+  (*! markdown-it 15.0.3 https://github.com/markdown-it/markdown-it @license MIT *)
+*/

@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+// 第三方声明：按 esbuild 的 metafile 找出真正打进产物的 npm 包，收集包里自带的许可证文本，
+// 生成 THIRD-PARTY-NOTICES.md（给人看），需要时再生成一份 JSON（给 App 的「法律信息」页）。
+// 许可证不在 AGENTS.md 第 5 条的白名单里，或者包里找不到许可证文本，就抛错让构建失败。
+// 只用 Node 自带的模块，两个实验的构建脚本都能直接 import。
+import fs from 'node:fs';
+import path from 'node:path';
+
+// AGENTS.md 第 5 条的白名单（SPDX 标识）。双许可时按这个顺序选第一个允许的：先选宽松许可，再选 MPL。
+export const ALLOWED_LICENSES = [
+  'MIT', 'ISC', '0BSD', 'BSD-2-Clause', 'BSD-3-Clause', 'Zlib', 'BSL-1.0',
+  'Unlicense', 'CC0-1.0', 'PSF-2.0', 'Apache-2.0', 'MPL-2.0', 'OFL-1.1',
+];
+
+const LICENSE_FILE = /^(licen[cs]e|copying|notice)([.\-_].*)?$/i;
+
+// npm 元数据没写许可证、但包里的许可证文件写明了的包。按版本列，升级后要重新看文件；
+// check 是许可证文件里必须出现的一句话，对不上就当没声明处理。
+const DECLARED_IN_FILE = {
+  'khroma@2.1.0': { license: 'MIT', check: 'The MIT License (MIT)' },
+};
+
+// npm 包里没带许可证文件、由我们从上游仓库补上全文的包，全文放在 scripts/third-party-licenses/<名称>@<版本>/。
+// 按版本列：升级后先看新版本的包里有没有自带，没有再重新从上游取。source 和 fetched（取得日期）写进声明，说明全文从哪里来。
+const SUPPLIED_TEXTS = {
+  '@vscode/l10n@0.0.18': { source: 'https://github.com/microsoft/vscode-l10n/blob/main/LICENSE', fetched: '2026-12-09' },
+  'boolbase@1.0.0': { source: 'https://github.com/fb55/boolbase/blob/master/LICENSE', fetched: '2026-12-09' },
+};
+const SUPPLIED_DIR = new URL('third-party-licenses/', import.meta.url).pathname;
+
+// metafile 里的输入路径 → 所在 npm 包的目录（相对 root）。不在 node_modules 里的（自己的源码、插件的虚拟模块）返回 null。
+function packageDirOf(input) {
+  if (input.includes(':')) return null;
+  const p = input.split(path.sep).join('/');
+  const marker = 'node_modules/';
+  const i = p.lastIndexOf(marker);
+  if (i < 0) return null;
+  const parts = p.slice(i + marker.length).split('/');
+  const name = parts[0].startsWith('@') ? `${parts[0]}/${parts[1]}` : parts[0];
+  return p.slice(0, i + marker.length) + name;
+}
+
+function licenseExpression(pkg) {
+  if (typeof pkg.license === 'string') return pkg.license;
+  if (pkg.license && typeof pkg.license.type === 'string') return pkg.license.type;
+  if (Array.isArray(pkg.licenses)) return pkg.licenses.map((l) => l.type || l).join(' OR ');
+  return '';
+}
+
+// 「(MPL-2.0 OR Apache-2.0)」选 Apache-2.0；「MIT AND ISC」两项都要在白名单里。
+function chooseLicense(expr) {
+  const e = expr.replace(/[()]/g, '').trim();
+  if (!e) return null;
+  if (/ AND /.test(e)) {
+    const parts = e.split(/ AND /).map((s) => s.trim());
+    return parts.every((x) => ALLOWED_LICENSES.includes(x)) ? parts.join(' AND ') : null;
+  }
+  const options = e.split(/ OR /).map((s) => s.trim());
+  return ALLOWED_LICENSES.find((x) => options.includes(x)) || null;
+}
+
+function repoUrl(pkg) {
+  let u = pkg.homepage || (typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url) || '';
+  u = u.replace(/^git\+/, '').replace(/\.git$/, '').replace(/^git:\/\//, 'https://');
+  if (/^[\w.-]+\/[\w.-]+$/.test(u)) u = `https://github.com/${u}`;
+  if (/^github:/.test(u)) u = `https://github.com/${u.slice(7)}`;
+  return u;
+}
+
+function readComponent(root, dir) {
+  const abs = path.join(root, dir);
+  const pkg = JSON.parse(fs.readFileSync(path.join(abs, 'package.json'), 'utf8'));
+  const id = `${pkg.name}@${pkg.version}`;
+  const read = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').trimEnd();
+  const files = fs.readdirSync(abs).filter((f) => LICENSE_FILE.test(f) && fs.statSync(path.join(abs, f)).isFile()).sort();
+  let texts = files.map((f) => ({ file: f, text: read(path.join(abs, f)) }));
+  if (texts.length === 0 && SUPPLIED_TEXTS[id]) {
+    const dir = path.join(SUPPLIED_DIR, id);
+    const { source, fetched } = SUPPLIED_TEXTS[id];
+    texts = fs.readdirSync(dir).sort().map((f) => ({ file: `${f}（npm 包里没有，${fetched} 取自 ${source}）`, text: read(path.join(dir, f)) }));
+  }
+  if (texts.length === 0) {
+    throw new Error(`第三方声明：${id} 的包里没有许可证文件，需要从上游补上全文（见 SUPPLIED_TEXTS）`);
+  }
+  let expr = licenseExpression(pkg);
+  const declared = DECLARED_IN_FILE[id];
+  if (!expr && declared && texts.some((t) => t.text.includes(declared.check))) expr = declared.license;
+  const chosen = chooseLicense(expr);
+  if (!chosen) {
+    throw new Error(`第三方声明：${id} 的许可证「${expr || '未声明'}」不在 AGENTS.md 第 5 条的白名单里`);
+  }
+  return {
+    name: pkg.name,
+    version: pkg.version,
+    license: chosen,
+    licenseExpression: expr,
+    homepage: repoUrl(pkg),
+    files: [],
+    texts,
+  };
+}
+
+/**
+ * 生成第三方声明。
+ * @param {object} o
+ * @param {string} o.root 构建脚本所在目录（esbuild 的 absWorkingDir）
+ * @param {Array<{metafile: object, label?: (output: string) => string}>} o.bundles 各次 esbuild 构建的 metafile
+ * @param {Array<{dir: string, file: string}>} [o.copied] 整文件复制进产物的包：包目录（相对 root）和产物里的文件名
+ * @param {string} o.what 这份声明覆盖什么，写进开头的说明（中文）
+ * @param {string} o.whatEn 同上（英文）
+ * @param {string} o.generator 生成它的脚本，写进开头的说明
+ * @param {string} o.outMarkdown 输出的 Markdown 路径
+ * @param {string} [o.outJson] 输出的 JSON 路径（App 用），可省略
+ * @returns {Array<object>} 组件列表
+ */
+export function writeThirdPartyNotices(o) {
+  const byDir = new Map();
+  const use = (dir, file) => {
+    if (!byDir.has(dir)) byDir.set(dir, readComponent(o.root, dir));
+    const c = byDir.get(dir);
+    if (!c.files.includes(file)) c.files.push(file);
+  };
+  for (const { metafile, label } of o.bundles) {
+    for (const [output, info] of Object.entries(metafile.outputs)) {
+      if (output.endsWith('.map')) continue;
+      const file = label ? label(output) : path.basename(output);
+      for (const [input, { bytesInOutput }] of Object.entries(info.inputs)) {
+        // 被摇树摇掉的模块不占产物字节，不算分发
+        const dir = bytesInOutput > 0 ? packageDirOf(input) : null;
+        if (dir) use(dir, file);
+      }
+    }
+  }
+  for (const { dir, file } of o.copied || []) use(dir, file);
+
+  const comps = [...byDir.values()].sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
+  const md = [];
+  md.push('# 第三方组件声明 / Third-Party Notices', '');
+  md.push(`下面这些第三方组件随${o.what}一起分发，按各自的许可证提供，不属于斟酌（MDMdE）自己的 \`GPL-3.0-only\` 代码。`);
+  md.push(`本文件由 \`${o.generator}\` 按 esbuild 的 metafile 生成，不要手改。`, '');
+  md.push(`The following third-party components are distributed with ${o.whatEn} under their own licenses.`);
+  md.push(`This file is generated by \`${o.generator}\` from esbuild's metafile; do not edit it by hand.`, '');
+  md.push('| 组件 | 版本 | 许可证 | 所在文件 |', '| --- | --- | --- | --- |');
+  for (const c of comps) {
+    const name = c.homepage ? `[${c.name}](${c.homepage})` : c.name;
+    const lic = c.license === c.licenseExpression ? c.license : `${c.license}（原文 \`${c.licenseExpression}\`，选用 ${c.license}）`;
+    md.push(`| ${name} | ${c.version} | ${lic} | ${c.files.join('、')} |`);
+  }
+  for (const c of comps) {
+    md.push('', '---', '', `## ${c.name} ${c.version}`, '');
+    md.push(`- 许可证：${c.license}${c.license === c.licenseExpression ? '' : `（原文 \`${c.licenseExpression}\`）`}`);
+    if (c.homepage) md.push(`- 来源：${c.homepage}`);
+    md.push(`- 所在文件：${c.files.join('、')}`);
+    for (const t of c.texts) md.push('', `${t.file}：`, '', '````text', t.text, '````');
+  }
+  fs.writeFileSync(o.outMarkdown, md.join('\n') + '\n');
+  if (o.outJson) fs.writeFileSync(o.outJson, JSON.stringify({ generator: o.generator, components: comps }) + '\n');
+  return comps;
+}

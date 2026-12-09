@@ -21,6 +21,14 @@ targets:
       # 隐私清单：用到的需声明原因的接口（UserDefaults、文件时间戳）及原因代码，见 ADR-009
       - path: App/Resources/PrivacyInfo.xcprivacy
         buildPhase: resources
+      # 「法律信息」页显示的全文：GPLv3、libgit2 链接例外、名称与品牌（LegalInfoView.swift）。
+      # 第三方许可证在预览页的 dist/third-party-notices.json 里，随 dist 目录一起打包
+      - path: LICENSE
+        buildPhase: resources
+      - path: LINKING-EXCEPTION.md
+        buildPhase: resources
+      - path: TRADEMARKS.md
+        buildPhase: resources
       # 预览页前端产物（实验 02）：整目录打进包，运行时路径为 dist/index.html 等
       - path: spikes/02-preview-web/dist
         type: folder

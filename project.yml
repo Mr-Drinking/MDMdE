@@ -18,6 +18,9 @@ targets:
       - path: App/Assets.xcassets
       - path: App/Resources/zh-Hans.lproj
       - path: App/Resources/en.lproj
+      # 隐私清单：用到的需声明原因的接口（UserDefaults、文件时间戳）及原因代码，见 ADR-009
+      - path: App/Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
       # 预览页前端产物（实验 02）：整目录打进包，运行时路径为 dist/index.html 等
       - path: spikes/02-preview-web/dist
         type: folder
@@ -43,6 +46,8 @@ targets:
           - en
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        # 出口合规：只用系统自带的加密，不含非豁免加密（ADR-009）。接入 libgit2 的 HTTPS、SSH 前要重新判断
+        ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true

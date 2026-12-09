@@ -463,7 +463,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
     var onCrashLimitReached: ((Bool) -> Void)?
     var onRegisterScrollToLineHandler: ((@escaping (Double) -> Void) -> Void)?
     var onRegisterReloadHandler: ((@escaping () -> Void) -> Void)?
-    var onRegisterSnapshotProvider: ((@escaping () -> UIImage?) -> Void)?
+    var onRegisterSnapshotProvider: ((@escaping (TabSnapshotQuality) -> TabContentSnapshot?) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -522,8 +522,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
 
         let coord = context.coordinator
         coord.webView = webView
-        onRegisterSnapshotProvider? { [weak coord] in
-            coord?.captureWebViewSnapshot()
+        onRegisterSnapshotProvider? { [weak coord] quality in
+            coord?.captureWebViewSnapshot(quality)
         }
         onRegisterScrollToLineHandler? { [weak coord] line in
             coord?.scrollToLine(line)
@@ -542,8 +542,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
         coord.assetHandler?.fallbackDocumentDirectoryURL = documentDirectoryURL
         webView.overrideUserInterfaceStyle = theme.uiStyle
 
-        onRegisterSnapshotProvider? { [weak coord] in
-            coord?.captureWebViewSnapshot()
+        onRegisterSnapshotProvider? { [weak coord] quality in
+            coord?.captureWebViewSnapshot(quality)
         }
         onRegisterScrollToLineHandler? { [weak coord] line in
             coord?.scrollToLine(line)
@@ -726,23 +726,15 @@ struct GFMPreviewWebView: UIViewRepresentable {
             webView.evaluateJavaScript("MDPreview.scrollToLine(\(line)); 0", in: nil, in: .page, completionHandler: nil)
         }
 
-        func captureWebViewSnapshot() -> UIImage? {
-            guard let webView,
-                  webView.window != nil,
-                  !webView.isHidden,
-                  webView.bounds.width > 40,
-                  webView.bounds.height > 40
-            else { return nil }
-            let wasHidden = webView.scrollView.topEdgeEffect.isHidden
-            webView.scrollView.topEdgeEffect.isHidden = true
-            defer { webView.scrollView.topEdgeEffect.isHidden = wasHidden }
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = min(max(webView.traitCollection.displayScale, 1.0), 2.0)
-            format.opaque = true
-            let renderer = UIGraphicsImageRenderer(bounds: webView.bounds, format: format)
-            return renderer.image { _ in
-                webView.drawHierarchy(in: webView.bounds, afterScreenUpdates: !wasHidden)
-            }
+        /// 截取预览画面。页面顶部的留白（topContentInset，顶缘虚化画在这里）和底栏后面的一截直接裁掉。
+        func captureWebViewSnapshot(_ quality: TabSnapshotQuality) -> TabContentSnapshot? {
+            guard let webView else { return nil }
+            return TabContentSnapshotter.capture(
+                webView,
+                croppingTop: parent.topContentInset,
+                bottom: parent.bottomContentInset,
+                quality: quality
+            )
         }
 
         func updateIfNeeded(

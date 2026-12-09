@@ -9,7 +9,7 @@
 //   · 窄屏用常驻 sheet 作文件面板（作者定）：底部是 Safari 式控制栏（5 个按钮等分一整条玻璃胶囊），最低一档只露出它，
 //     上拉到中等、全高显示文件列表、控制栏仍在底部，拖动条与跟手由系统提供；
 //     编辑正文、编辑地址栏时暂时收起；设置、大纲、总览、提示框等从当前可见的那一层弹出，不会互相顶掉；
-//   · 标签页总览使用系统原生 .fullScreenCover + .navigationTransition(.zoom) 与纯内容截图。
+//   · 标签页总览是不带系统动画弹出的透明全屏层（TabOverviewHost），开合时当前页截图在整页与卡片之间放大缩小。
 
 import MarkdownCore
 import SwiftUI
@@ -21,7 +21,6 @@ struct WorkspaceShell: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
-    @Namespace private var overviewZoomNS
     /// 本窗口的编辑器正在输入（只认斟酌自己的文本视图，提示框里的输入框不算）。
     @State private var isEditorFocused = false
     /// 有弹窗显示时冻结常驻面板的显隐，免得面板收起时把从它上面弹出的东西一起带走。
@@ -35,29 +34,28 @@ struct WorkspaceShell: View {
 
             ZStack {
                 if usesSidebar {
-                    SidebarShell(overviewZoomNS: overviewZoomNS)
+                    SidebarShell()
                 } else {
                     TabDetailWorkspace(
                         usesSidebar: false,
                         isRegularWidth: false,
                         isWideChrome: false,
-                        overviewZoomNS: overviewZoomNS,
                         onToggleSidebar: { model.toggleSidebarFromCommand() }
                     )
                 }
             }
             // 弹窗挂在当前可见的那一层：常驻面板在显示时从面板上弹出，否则从主界面弹出
-            .modifier(WindowModals(isActive: !sheetVisible, overviewZoomNS: overviewZoomNS))
+            .modifier(WindowModals(isActive: !sheetVisible))
             .sheet(isPresented: Binding(
                 get: { sheetVisible },
                 set: { _ in }
             )) {
-                PersistentFileSheet(overviewZoomNS: overviewZoomNS)
+                PersistentFileSheet()
                     .environment(model)
                     // 顶上的「文件」标题栏、底部的控制栏下都用柔和的滚动边缘效果
                     .scrollEdgeEffectStyle(.soft, for: .vertical)
                     .preferredColorScheme(model.editorPreferences.theme.colorScheme)
-                    .modifier(WindowModals(isActive: sheetVisible, overviewZoomNS: overviewZoomNS))
+                    .modifier(WindowModals(isActive: sheetVisible))
             }
             .onAppear {
                 model.usesSidebarLayout = usesSidebar
@@ -106,8 +104,6 @@ struct WorkspaceShell: View {
 // MARK: - 宽屏：系统玻璃边栏 + 详情
 
 private struct SidebarShell: View {
-    let overviewZoomNS: Namespace.ID
-
     @Environment(WindowModel.self) private var model
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -130,7 +126,6 @@ private struct SidebarShell: View {
                 usesSidebar: true,
                 isRegularWidth: realHorizontalSizeClass == .regular,
                 isWideChrome: true,
-                overviewZoomNS: overviewZoomNS,
                 onToggleSidebar: toggleSidebar
             )
             // 详情列还原真实的尺寸类：横屏小屏手机不会因此被当成宽屏去并排预览
@@ -217,7 +212,6 @@ private struct SplitStyleForHeight: ViewModifier {
 // MARK: - 窄屏常驻文件面板（底部是 Safari 式控制栏）
 
 private struct PersistentFileSheet: View {
-    let overviewZoomNS: Namespace.ID
     @Environment(WindowModel.self) private var model
 
     var body: some View {
@@ -236,7 +230,7 @@ private struct PersistentFileSheet: View {
                 // safeAreaBar 挂在导航栈里面的列表上：挂在导航栈外面时列表留的底部空白不够，
                 // 滚到底最后一行仍压在控制栏下面（iPhone 13 mini 模拟器实测）
                 .safeAreaBar(edge: .bottom) {
-                    SheetControlBar(overviewZoomNS: overviewZoomNS, showsOwnGlass: model.isFileSheetExpanded)
+                    SheetControlBar(showsOwnGlass: model.isFileSheetExpanded)
                         .padding(.horizontal, 12)
                         .padding(.bottom, Self.barBottomInset(for: model.fileTreeDetent))
                 }
@@ -277,7 +271,6 @@ private struct PersistentFileSheet: View {
 
 private struct WindowModals: ViewModifier {
     let isActive: Bool
-    let overviewZoomNS: Namespace.ID
 
     @Environment(WindowModel.self) private var model
     @State private var createNameText = ""
@@ -296,15 +289,17 @@ private struct WindowModals: ViewModifier {
                     .scrollEdgeEffectStyle(.soft, for: .top)
                     .preferredColorScheme(model.editorPreferences.theme.colorScheme)
             }
+            // 标签页总览：不带系统动画弹出的透明全屏层，开合动画（当前页截图缩进卡片、卡片放大成页面）由 TabOverviewHost 自己做。
+            // 用全屏层而不是同层覆盖层：窄屏的常驻文件面板是 sheet，同层的东西盖不住它
             .fullScreenCover(isPresented: Binding(
                 get: { isActive && model.showsOverview },
-                set: { if isActive { model.showsOverview = $0 } }
+                set: { _ in }
             )) {
-                TabOverviewView()
+                TabOverviewHost()
                     .environment(model)
                     .scrollEdgeEffectStyle(.soft, for: .top)
                     .preferredColorScheme(model.editorPreferences.theme.colorScheme)
-                    .navigationTransition(.zoom(sourceID: "tabsOverviewSource", in: overviewZoomNS))
+                    .presentationBackground(.clear)
             }
             .fileImporter(
                 isPresented: Binding(
@@ -566,7 +561,6 @@ private struct TabDetailWorkspace: View {
     let usesSidebar: Bool
     let isRegularWidth: Bool
     let isWideChrome: Bool
-    let overviewZoomNS: Namespace.ID
     let onToggleSidebar: () -> Void
 
     @Environment(WindowModel.self) private var model
@@ -875,7 +869,6 @@ private struct TabDetailWorkspace: View {
                     WideTopBar(
                         usesSidebar: usesSidebar,
                         isRegularWidth: isRegularWidth,
-                        overviewZoomNS: overviewZoomNS,
                         onToggleSidebar: onToggleSidebar
                     )
                 } else {

@@ -252,8 +252,9 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 - **底栏与 `<` `>` 三种模式**：iPhone 竖屏底栏为一整条 5 键 Liquid Glass 胶囊（`<`、`>`、`≡`、`👁`、`⧉`）；
   `<` `>` 在设置里三选一（返回路径上一级 / 返回上一个文件 / 切换标签页），在「切换标签页」模式处于最右标签页时 `>` 平滑变形为 `+`（新建标签页），其余不可行时变灰。
 - **极简 SwiftUI 标签条与 Safari 式总览（不含分组）**：iOS 27.2 仍没有公开的文稿标签条控件，宽屏/横屏标签条改用纯 SwiftUI
-  `GlassEffectContainer` + `matchedGeometryEffect` 放进 `NavigationSplitView` 的 `detail` 列 `.safeAreaInset(edge: .top)` 内，
-  打开/收起侧边栏时自动跟随详情列实际宽度流畅缩放；标签页总览照抄 Safari（实时毛玻璃、多类型缩略图、`.reorderable()` 拖拽排序），明确**不做标签页分组**。
+  （整条一块 `.glassEffect`，选中胶囊用 `matchedGeometryEffect` 滑动）放进 `NavigationSplitView` 的 `detail` 列顶部的 `.safeAreaBar(edge: .top)` 里，
+  打开/收起侧边栏时自动跟随详情列实际宽度流畅缩放；标签页总览照抄 Safari（同层覆盖层、截图在整页与卡片之间放大缩小的开合过渡、
+  多类型缩略图、`.reorderable()` 拖拽排序），明确**不做标签页分组**。
 - **文件树与 Git 入口**：文件树单页就地展开，底栏放 `Git`（轻点选根文件夹打开对应 Git 独立标签页）、`选择`（多选批处理）、`新建文件（最后打开处）` 与 `新建文件夹`；长按文件/文件夹菜单顶部使用原生 `ControlGroup(.palette)` 三图标栏 `[拷贝 | 移动 | 共享]`，涵盖预览、打开方式、查找引用、时间线、拷贝路径、重命名与删除。
 - **路径直达**：地址栏支持完整路径、相对路径（含 `..`）、跨工作区后缀、省略 `.md` 与文件夹定位，回车直接命中。
 - **分栏判定规则**：所有 `horizontalSizeClass == .regular` 均启用 `NavigationSplitView` 侧边栏——`regular × regular` 横屏（iPad 横屏 / 展开后的 Duo）采用 `.balanced` 并排常开；`regular × regular` 竖屏（iPad 竖屏）与 `regular × compact`（大屏 iPhone 如 18 Pro Max 横屏）采用 `.prominentDetail` 浮层侧边栏（默认收起，点 `◫` 从左侧滑出，选中文档后自动收回）。切换/新建/关闭标签页、打开总览或呼出浮层文件树/侧边栏时主动收起软键盘。
@@ -264,6 +265,22 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 完整设计见 `docs/safari-tabs.md`。
 
 **不做的事。** 不调用私有接口、不反编译 Safari；不做标签页分组；不做在地址栏上左右滑动切换标签页；不再用 UIKit 手动叠层托管标签条。
+
+**2026-12-09 修订（总览开合、标签条重排、截图）。**
+- 总览原先用 `fullScreenCover` + `.navigationTransition(.zoom)`，起点是 `⧉` 按钮：打开时整张网格从按钮里长出来，点卡片时整个总览缩回按钮，
+  被点的卡片不会放大成页面，和 Safari 相反。zoom 的起点只能在呈现方，总览作为被呈现的一层做不出 Safari 的效果。另一条路是把总览做成
+  NavigationStack 的根、网页从卡片 zoom 推出来，但整个工作区外壳都要变成被推出来的页面；启动直接落在网页上时，有报告说 zoom 的拖动退出会失灵
+  （苹果论坛 792753，UIKit）。改为同层覆盖层＋`matchedGeometryEffect`，动截图（`TabOverviewHost`，`docs/safari-tabs.md`「标签页总览」）。
+- 标签条的 `ForEach` 遍历 `enumerated()` 出来的元组，`reorderContainer(for: BrowserTab.self)` 认不出条目，拖动重排不起作用
+  （`docs/audit-v0.1.3.md` 第十节 P1）；改为直接遍历 `[BrowserTab]`。重排与「关掉标签页后选中哪个」的规则移进 `MarkdownCore.TabListLogic` 并补了单元测试。
+- 截图：卡片缩略图降到屏幕倍率的一半；顶栏后面那一截（顶部边缘虚化画在这里）直接裁掉，不再临时藏起虚化再同步渲染
+  （原来每次截图都同步渲染一帧）。虚化的渐隐会不会越过这一截，未在真机验证。
+- 以上是另一个对话的分支（PR #1）。2026-12-10 合回 main 时在模拟器上实测后又改了三处：
+  - 同层覆盖层盖不住窄屏的常驻文件面板（sheet），改为不带系统动画弹出的透明全屏层，开合动画仍由 `TabOverviewHost` 自己做；
+  - SwiftUI 的 `.reorderable()` 只要和 `.contextMenu` 一起用，松手时拖着的卡片就缩成一个点再冒出来（去掉菜单就正常，模拟器录屏）。
+    总览网格和标签栏都改用 UIKit 的 `UICollectionView`：长按菜单、拖动让位、落回空位都是系统现成的。标签栏外面套系统的可交互玻璃
+    （`UIGlassEffect.isInteractive`），按下去整条回弹（作者指出 SwiftUI 版没有）；
+  - 截图底部也裁掉底栏后面那一截，打开总览的头几帧过渡图不再盖住底栏。
 
 **iPhone Duo（阶段 1 设计）。** iPhone Duo 展开态为 `regular × regular`，自动采用 iPad 分栏布局；iOS 27.1+ 竖排栏与自定义顶栏胶囊的配合还没有核验。
 2026-12-08 定 iPhone 先打磨、iPad 跟进，Duo 展开后的布局算在 iPhone 这边一起做。

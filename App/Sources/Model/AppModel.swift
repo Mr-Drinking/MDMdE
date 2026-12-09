@@ -754,8 +754,16 @@ final class WindowModel {
     var fileImporterRequest: FileImporterRequest?
     var toastMessage: String?
 
+    /// 标签页总览的卡片缩略图（起始页、编辑器或预览的纯内容画面，裁掉了顶栏后面那一截，不含悬浮栏和总览本身）。
     var tabSnapshots: [UUID: UIImage] = [:]
-    @ObservationIgnored var startPageSnapshotProvider: (() -> UIImage?)?
+    /// 起始页纯内容截图钩子（由 StartPageSnapshotHost 注册）。
+    @ObservationIgnored var startPageSnapshotProvider: ((TabSnapshotQuality) -> TabContentSnapshot?)?
+    /// 打开总览时拍下的当前页全分辨率截图，只给总览的开合过渡用；总览关上后释放（TabOverviewHost）。
+    @ObservationIgnored var overviewTransitionSnapshot: OverviewTransitionSnapshot?
+    /// 最近一次截图时内容区在窗口里的位置，没有过渡截图时拿它当整页的位置。
+    @ObservationIgnored var lastContentFrameInWindow: CGRect?
+    /// 别处要关掉总览（关掉最后一个标签页、关闭所有标签页）：总览先淡出再收起，不走系统的下滑动画。
+    var overviewDismissRequestID = 0
 
     var revealImportedWorkspaceID = 0
     var revealSidebarRequestID = 0
@@ -1393,49 +1401,58 @@ final class WindowModel {
         }
     }
 
-    /// 抓取当前页纯内容截图并缩放到总览卡片尺寸（限制最大边长 600pt，显著降低内存占用）。
+    /// 抓取当前页面的纯内容截图（起始页、编辑器或预览 WKWebView，裁掉顶栏后面那一截）：缩略图存给标签页总览的卡片，
+    /// 截到的原图返回给调用方。拍不到（视图不在屏幕上）时保留上一张缩略图，返回 nil。
     @discardableResult
-    func captureCurrentTabSnapshot() -> UIImage? {
-        guard !showsOverview else { return tabSnapshots[selectedID] }
-        let raw: UIImage?
+    func captureCurrentTabSnapshot(_ quality: TabSnapshotQuality = .thumbnail) -> TabContentSnapshot? {
+        guard !showsOverview else { return nil }
+        let shot: TabContentSnapshot?
         switch currentPage {
         case .startPage:
-            raw = startPageSnapshotProvider?()
+            shot = startPageSnapshotProvider?(quality)
         case .document(let doc):
             guard let session = sessions.existingSession(for: doc), session.isLoaded else {
                 tabSnapshots.removeValue(forKey: selectedID)
                 return nil
             }
-            raw = session.captureContentSnapshot(display: currentDisplay, windowID: windowID)
+            shot = session.captureContentSnapshot(display: currentDisplay, windowID: windowID, quality: quality)
         }
-        if let raw {
-            let scaled = Self.downscaleSnapshot(raw, maxSide: 600)
-            tabSnapshots[selectedID] = scaled
-            return scaled
-        }
-        return tabSnapshots[selectedID]
+        guard let shot else { return nil }
+        tabSnapshots[selectedID] = quality == .full ? TabContentSnapshotter.thumbnail(from: shot) : shot.image
+        lastContentFrameInWindow = shot.frameInWindow
+        return shot
     }
 
-    private static func downscaleSnapshot(_ image: UIImage, maxSide: CGFloat) -> UIImage {
-        let size = image.size
-        let longest = max(size.width, size.height)
-        guard longest > maxSide, longest > 0 else { return image }
-        let ratio = maxSide / longest
-        let target = CGSize(width: (size.width * ratio).rounded(), height: (size.height * ratio).rounded())
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = min(max(image.scale, 1.0), 2.0)
-        format.opaque = true
-        let renderer = UIGraphicsImageRenderer(size: target, format: format)
-        return renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: target))
-        }
-    }
-
+    /// 打开标签页总览。先拍一张当前页的全分辨率截图，总览打开时由它从整页缩进自己的卡片（TabOverviewHost）。
+    /// 总览是不带系统动画弹出的全屏层：开合动画全由 TabOverviewHost 自己做。
     func openTabOverview() {
-        captureCurrentTabSnapshot()
+        guard !showsOverview else { return }
+        endAddressEditing()
+        let shot = captureCurrentTabSnapshot(.full)
+        overviewTransitionSnapshot = shot.map { OverviewTransitionSnapshot(tabID: selectedID, snapshot: $0) }
         dismissKeyboard()
         collapsePersistentFileSheet()
-        showsOverview = true
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            showsOverview = true
+        }
+    }
+
+    /// 收起总览（由 TabOverviewHost 在开合动画做完后调用）：不带系统动画，下面已经是切好的页面。
+    func finishClosingOverview() {
+        overviewTransitionSnapshot = nil
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            showsOverview = false
+        }
+    }
+
+    /// 别处要关掉总览：交给 TabOverviewHost 先淡出。
+    private func requestOverviewDismiss() {
+        guard showsOverview else { return }
+        overviewDismissRequestID += 1
     }
 
     // MARK: 标签页生命周期
@@ -1487,15 +1504,18 @@ final class WindowModel {
             let fresh = BrowserTab()
             tabs = [fresh]
             selectedID = fresh.id
-            if showsOverview { showsOverview = false }
+            requestOverviewDismiss()
         } else {
+            // 关掉后选哪个由 MarkdownCore.TabListLogic 决定（有单元测试）
+            let next = TabListLogic.selectionAfterClosing(
+                closing.id,
+                in: tabs.map(\.id),
+                selected: selectedID,
+                opener: closing.openerID
+            )
             tabs.remove(at: index)
-            if closing.id == selectedID {
-                if let opener = closing.openerID, tabs.contains(where: { $0.id == opener }) {
-                    selectedID = opener
-                } else {
-                    selectedID = tabs[min(index, tabs.count - 1)].id
-                }
+            if let next, next != selectedID {
+                selectedID = next
             }
         }
         if let doc = closing.documentPath,
@@ -1538,7 +1558,7 @@ final class WindowModel {
         let fresh = BrowserTab()
         tabs = [fresh]
         selectedID = fresh.id
-        if showsOverview { showsOverview = false }
+        requestOverviewDismiss()
         shared.pruneAllUnusedSessions()
     }
 
@@ -1569,17 +1589,28 @@ final class WindowModel {
         }
     }
 
-    func reorderTabs(sources: [UUID], before targetID: UUID?) {
-        guard !sources.isEmpty else { return }
-        let sourceSet = Set(sources)
-        let moving = tabs.filter { sourceSet.contains($0.id) }
-        var remaining = tabs.filter { !sourceSet.contains($0.id) }
-        if let targetID, let dest = remaining.firstIndex(where: { $0.id == targetID }) {
-            remaining.insert(contentsOf: moving, at: dest)
-        } else {
-            remaining.append(contentsOf: moving)
+    /// 复制标签页：在原标签页右边插一个一模一样的（页面、显示方式、前进后退记录都带上），选中不变。
+    func duplicateTab(_ id: UUID) {
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        if id == selectedID {
+            captureCurrentTabSnapshot()
         }
-        tabs = remaining
+        var copy = tabs[index]
+        copy.id = UUID()
+        copy.openerID = id
+        tabs.insert(copy, at: index + 1)
+        if let snapshot = tabSnapshots[id] {
+            tabSnapshots[copy.id] = snapshot
+        }
+    }
+
+    /// 拖动重排（标签条与总览共用）。新顺序由 MarkdownCore.TabListLogic 算出（有单元测试）。
+    func reorderTabs(sources: [UUID], before targetID: UUID?) {
+        let currentOrder = tabs.map(\.id)
+        let newOrder = TabListLogic.reordered(currentOrder, moving: sources, before: targetID)
+        guard newOrder != currentOrder else { return }
+        let tabByID = Dictionary(tabs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        tabs = newOrder.compactMap { tabByID[$0] }
     }
 
     private func recordClosed(_ tab: BrowserTab) {

@@ -121,6 +121,14 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   子视图要沿用就设 `preservesSuperviewLayoutMargins = true`。
 - 不要按设备类型（`userInterfaceIdiom`）、屏幕方向或 `UIScreen.main` 决定布局，看尺寸类和视图实际的宽高：iOS 27 上
   iPhone App 在 iPhone Duo 展开后、iPhone 镜像里都会被任意改尺寸（`docs/safari-tabs.md`「iPhone Duo」一节）。
+- 用 `drawHierarchy` 截滚动视图，会把系统的顶部边缘虚化一起截进去。要干净的图就裁掉顶栏后面那一截（虚化画在那里；
+  渐隐会不会越过这一截未在真机验证），不要临时藏起虚化再 `afterScreenUpdates: true`：那样每次都要同步渲染一帧，
+  屏幕上的虚化还会闪一下（`TabContentSnapshotter`）。
+- SwiftUI 的 `reorderContainer(for: Item.self)` 按元素类型认条目：`.reorderable()` 所在的 `ForEach` 要直接遍历 `[Item]`。
+  另外，`.reorderable()` 和 `.contextMenu` 放在一起时，长按出菜单再拖动，松手那一下拖着的东西会缩成一个点再冒出来（iOS 27.2 模拟器录屏）。
+  既要长按菜单又要拖动重排的（标签栏、标签页总览），用 UIKit 的 `UICollectionView`。
+- `.navigationTransition(.zoom)` 的起点只能在呈现方：被呈现的一层只能从起点视图里长出来、缩回起点视图。要「页面缩进卡片、卡片放大成页面」
+  这种两头都对得上的效果，自己动截图：不带系统动画弹出透明的全屏层，在里面把截图从整页的位置挪到卡片的位置（`TabOverviewHost`）。
 - iOS 27.0 弃用、不要再用：`canOpenURL(_:)`（直接打开，再处理失败）、`BGTaskScheduler.submit(_:)`（改用 `submitTaskRequest(_:)`，
   不要在主线程调用）、`UIScreen` 的 `displayLink(withTarget:selector:)`（改用 `UIWindowScene` 的）。
 - 常驻 sheet 的内容比当前档位高时，SwiftUI 会把整块内容居中，顶部的按钮被挤到 sheet 可见区域外面

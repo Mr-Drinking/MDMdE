@@ -52,20 +52,12 @@ struct StartPageSnapshotHost: UIViewControllerRepresentable {
     }
 
     private func registerProvider(for controller: UIHostingController<AnyView>) {
-        model.startPageSnapshotProvider = { [weak controller] in
-            guard let view = controller?.view,
-                  view.window != nil,
-                  !view.isHidden,
-                  view.bounds.width > 40,
-                  view.bounds.height > 40
-            else { return nil }
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = min(max(view.traitCollection.displayScale, 1.0), 2.0)
-            format.opaque = true
-            let renderer = UIGraphicsImageRenderer(bounds: view.bounds, format: format)
-            return renderer.image { _ in
-                view.drawHierarchy(in: view.bounds, afterScreenUpdates: false)
-            }
+        // 和编辑器、预览一样裁掉顶栏后面的留白，三种卡片的内容都从顶栏下方开始
+        let cropTop = topSafeArea + chromeTopInset
+        let cropBottom = bottomSafeArea + chromeBottomInset
+        model.startPageSnapshotProvider = { [weak controller] quality in
+            guard let view = controller?.view else { return nil }
+            return TabContentSnapshotter.capture(view, croppingTop: cropTop, bottom: cropBottom, quality: quality)
         }
     }
 }

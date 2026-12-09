@@ -563,24 +563,15 @@ final class EditorViewController: UIViewController,
         find.dismissFindNavigator()
     }
 
-    /// 截取纯编辑区截图（临时隐藏顶缘虚化遮罩，避免卡片顶部出现模糊雾带）。
-    func capturePureContentSnapshot() -> UIImage? {
-        guard isViewLoaded,
-              view.window != nil,
-              !view.isHidden,
-              view.bounds.width > 40,
-              view.bounds.height > 40
-        else { return nil }
-        let wasHidden = textView.topEdgeEffect.isHidden
-        textView.topEdgeEffect.isHidden = true
-        defer { textView.topEdgeEffect.isHidden = wasHidden }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = min(max(view.traitCollection.displayScale, 1.0), 2.0)
-        format.opaque = true
-        let renderer = UIGraphicsImageRenderer(bounds: view.bounds, format: format)
-        return renderer.image { _ in
-            view.drawHierarchy(in: view.bounds, afterScreenUpdates: !wasHidden)
-        }
+    /// 截取纯编辑区画面。顶栏后面的留白（contentInset.top，顶缘虚化画在这里）和底栏后面的一截直接裁掉，卡片顶部不会出现模糊雾带。
+    func capturePureContentSnapshot(_ quality: TabSnapshotQuality) -> TabContentSnapshot? {
+        guard isViewLoaded else { return nil }
+        return TabContentSnapshotter.capture(
+            view,
+            croppingTop: textView.frame.minY + textView.contentInset.top,
+            bottom: max(0, view.bounds.maxY - textView.frame.maxY) + chromeBottomInset,
+            quality: quality
+        )
     }
 
     /// 当前视口顶部对应的 0 基源码行号（带小数插值，供预览双向同步滚动）。

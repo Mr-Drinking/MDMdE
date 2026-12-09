@@ -13,7 +13,6 @@ import SwiftUI
 /// 不用系统底部工具栏：那样胶囊多宽、按钮怎么分布由系统决定，放进 sheet 里还会被拖动条压住（实验 08）。
 /// 玻璃是系统材质，interactive 让整条胶囊按下时有形变反馈。
 struct SheetControlBar: View {
-    let overviewZoomNS: Namespace.ID
     /// 面板上拉后才给控制栏垫自己的玻璃胶囊。收在最低一档时面板本身就是那块胶囊，拖动条和按钮都在它里面，
     /// 不再套一层：套一层时两层圆角对不齐（作者定，同「查找」收起时的样子）。
     let showsOwnGlass: Bool
@@ -29,12 +28,12 @@ struct SheetControlBar: View {
                 .frame(maxWidth: .infinity, minHeight: 44)
             PreviewToggleButton(isRegularWidth: false, iconSize: Self.iconSize)
                 .frame(maxWidth: .infinity, minHeight: 44)
-            TabsOverviewButton(iconSize: Self.iconSize, overviewZoomNS: overviewZoomNS)
+            TabsOverviewButton(iconSize: Self.iconSize)
                 .frame(maxWidth: .infinity, minHeight: 44)
         }
         .padding(.horizontal, 6)
         .frame(height: Self.height)
-        // 换成 identity 只是不画玻璃，视图不重建，按钮的菜单和标签页总览的缩放来源都不受影响
+        // 换成 identity 只是不画玻璃，视图不重建，按钮的菜单不受影响
         .glassEffect(showsOwnGlass ? .regular.interactive() : .identity, in: .capsule)
         // UI 测试按这个标识找胶囊，量按钮是否居中、拖动条是否压住
         .accessibilityElement(children: .contain)
@@ -69,7 +68,6 @@ struct NavHistoryCapsule: View {
 
 struct WideTrailingToolsCapsule: View {
     let isRegularWidth: Bool
-    let overviewZoomNS: Namespace.ID
     var compactHeight: CGFloat = 44
 
     var body: some View {
@@ -81,7 +79,7 @@ struct WideTrailingToolsCapsule: View {
                 .frame(width: buttonWidth, height: compactHeight)
             PreviewToggleButton(isRegularWidth: isRegularWidth, iconSize: iconSize)
                 .frame(width: buttonWidth, height: compactHeight)
-            TabsOverviewButton(iconSize: iconSize, overviewZoomNS: overviewZoomNS)
+            TabsOverviewButton(iconSize: iconSize)
                 .frame(width: buttonWidth, height: compactHeight)
         }
         .padding(.horizontal, 4)
@@ -381,7 +379,6 @@ struct PreviewToggleButton: View {
 
 struct TabsOverviewButton: View {
     var iconSize: CGFloat = 20
-    let overviewZoomNS: Namespace.ID
     @Environment(WindowModel.self) private var model
 
     var body: some View {
@@ -422,7 +419,6 @@ struct TabsOverviewButton: View {
             model.openTabOverview()
         }
         .tint(.primary)
-        .matchedTransitionSource(id: "tabsOverviewSource", in: overviewZoomNS)
         .accessibilityLabel("标签页")
         .accessibilityValue("\(model.tabs.count)个")
         .accessibilityHint("显示标签页概览")

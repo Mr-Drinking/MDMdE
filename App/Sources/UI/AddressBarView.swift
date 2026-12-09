@@ -68,7 +68,6 @@ struct CompactTopBar: View {
 struct WideTopBar: View {
     let usesSidebar: Bool
     let isRegularWidth: Bool
-    let overviewZoomNS: Namespace.ID
     let onToggleSidebar: () -> Void
     @Environment(WindowModel.self) private var model
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -117,7 +116,6 @@ struct WideTopBar: View {
                 if isRegularWidth { Spacer(minLength: 4) }
                 WideTrailingToolsCapsule(
                     isRegularWidth: isRegularWidth,
-                    overviewZoomNS: overviewZoomNS,
                     compactHeight: barHeight
                 )
                 .transition(.opacity)

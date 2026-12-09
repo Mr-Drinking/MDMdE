@@ -52,8 +52,8 @@ final class DocumentSession {
     @ObservationIgnored var liveTopLine: Double = 0
     /// 单独记录全屏预览滚动到的源码行号，退出预览回到编辑时精准跳回。
     @ObservationIgnored var previewScrolledLine: Double?
-    /// 预览态时由 GFMPreviewWebView 注册的纯内容截图钩子。
-    @ObservationIgnored var previewSnapshotProvider: (() -> UIImage?)?
+    /// 预览态时由 GFMPreviewWebView 注册的纯内容截图钩子（只截 WKWebView，绝不包含顶栏、底栏、总览）。
+    @ObservationIgnored var previewSnapshotProvider: ((TabSnapshotQuality) -> TabContentSnapshot?)?
     /// 直接触发预览滚到指定源码行的轻量通道（绕开 SwiftUI 视图树 diff）。
     @ObservationIgnored var previewScrollHandler: ((Double) -> Void)?
 
@@ -364,29 +364,20 @@ final class DocumentSession {
     }
 
     /// 抓取纯内容区域页面截图。
-    func captureContentSnapshot(display: DocDisplay, windowID: UUID) -> UIImage? {
+    func captureContentSnapshot(display: DocDisplay, windowID: UUID, quality: TabSnapshotQuality) -> TabContentSnapshot? {
         let controller = editorControllers[windowID] ?? controllerAccessOrder.last.flatMap { editorControllers[$0] }
         switch display {
         case .preview:
-            return previewSnapshotProvider?()
+            return previewSnapshotProvider?(quality)
         case .edit:
-            return controller?.capturePureContentSnapshot()
+            return controller?.capturePureContentSnapshot(quality)
         case .split:
-            let editorShot = controller?.capturePureContentSnapshot()
-            let previewShot = previewSnapshotProvider?()
+            let editorShot = controller?.capturePureContentSnapshot(quality)
+            let previewShot = previewSnapshotProvider?(quality)
             guard let left = editorShot, let right = previewShot else {
                 return editorShot ?? previewShot
             }
-            let totalSize = CGSize(width: left.size.width + right.size.width, height: max(left.size.height, right.size.height))
-            guard totalSize.width > 1, totalSize.height > 1 else { return left }
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = min(max(left.scale, 1.0), 2.0)
-            format.opaque = true
-            let renderer = UIGraphicsImageRenderer(size: totalSize, format: format)
-            return renderer.image { _ in
-                left.draw(in: CGRect(x: 0, y: 0, width: left.size.width, height: totalSize.height))
-                right.draw(in: CGRect(x: left.size.width, y: 0, width: right.size.width, height: totalSize.height))
-            }
+            return TabContentSnapshotter.sideBySide(left, right)
         }
     }
 

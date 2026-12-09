@@ -370,17 +370,38 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 
 **依赖是否兼容（同时满足 GPL-3.0-only 与 App Store 上架）。**
 
+白名单（SPDX 标识，2026-12-08 按审计放宽并写成标识，`AGENTS.md` 第 5 条）：`MIT`、`ISC`、`BSD-2-Clause`、`BSD-3-Clause`、`Apache-2.0`、`Zlib`、
+`BSL-1.0`、`0BSD`、`Unlicense`、`CC0-1.0`、`PSF-2.0`、不带 Exhibit B 的 `MPL-2.0`；字体另可用 `OFL-1.1`。下表按 2026-12-09 的锁文件和构建产物重列。
+
 | 依赖 | 许可证 | 能否并入 |
 | --- | --- | --- |
-| libgit2 | GPLv2-only 加链接例外 | 可以，**须配合 `LINKING-EXCEPTION.md`**（libgit2 自身的链接例外避免它传染宿主，但 GPLv3 第 5(c)/6 条反过来要求对应源码整体按 GPLv3 授权，因此 MDMdE 一侧须按 GPLv3 第 7 条加链接例外） |
-| markdown-it 及插件、Mermaid、highlight.js、github-markdown-css、vscode-markdown-languageservice、FSNotes、Runestone、SwiftTerm | MIT、ISC、BSD | 可以 |
+| libgit2 | GPLv2-only 加链接例外 | 可以，**须配合 `LINKING-EXCEPTION.md`**（libgit2 自身的链接例外避免它传染宿主，但 GPLv3 第 5(c)/6 条反过来要求对应源码整体按 GPLv3 授权，因此 MDMdE 一侧须按 GPLv3 第 7 条加链接例外；2026-12-08 照自由软件基金会的范本补上「或该库的修改版」） |
+| libgit2 内含的 xdiff | `LGPL-2.1-or-later`（其中 `xhistogram.c` 是 BSD-3-Clause，据 Debian 的逐文件清单） | 可以，**唯一的 LGPL 例外**（2026-12-08）。LGPL-2.1 第 3 条允许改按 GPL 使用；第 6 条的重新链接按 6(a) 满足：每个版本公开完整对应源码（含所用 libgit2 的源码和构建脚本）。不改 xdiff，要改就公开改动；第三方声明里放 LGPL-2.1 全文。阶段 2 接入时按 libgit2 1.9.7 源码包的许可说明和 `deps/` 逐个核对 |
+| 预览页（`spikes/02-preview-web/dist`）：markdown-it 及插件、highlight.js、github-markdown-css、Mermaid 及其依赖（d3、cytoscape、dagre-d3-es、KaTeX、lodash-es、marked、roughjs、dayjs、chevrotain 等） | MIT、ISC、BSD-2-Clause、BSD-3-Clause、Apache-2.0 | 可以。2026-12-09 的构建打进 77 个组件：ISC 32、MIT 31、Apache-2.0 7、BSD-3-Clause 6、BSD-2-Clause 1，逐个列在 `dist/THIRD-PARTY-NOTICES.md` |
+| Eclipse ELK（`elkjs`，Mermaid 的可选排版引擎） | EPL-2.0 OR GPL-3.0-or-later | **不打进 App**（2026-12-08 定，12-09 做完），理由见表下 |
 | MathJax（`mathjax@3.2.2`） | Apache-2.0 | 可以 |
 | DOMPurify | MPL-2.0 或 Apache-2.0 | 可以（选用 Apache-2.0，避免 MPL 文件级 copyleft 义务） |
+| 语言服务（`spikes/03-language-service/dist/mdls.js`，还没接进 App）：vscode-markdown-languageservice、vscode-languageserver 系列、markdown-it、node-html-parser、css-select 等 | MIT、BSD-2-Clause、ISC | 可以。27 个组件，列在 `dist/THIRD-PARTY-NOTICES.md`。`boolbase@1.0.0`、`@vscode/l10n@0.0.18` 的 npm 包没带许可证全文，2026-12-09 从上游仓库取来，放在 `scripts/third-party-licenses/` |
+| FSNotes、Runestone、SwiftTerm | MIT | 可以（目前只参考做法，没有搬代码；审计时抽查过，没有逐一比对） |
 | Firefox iOS、Brave 的代码 | MPL-2.0 | 可以（前提是不带 Exhibit B 的「与次级许可证不兼容」声明；原文件保持 MPL-2.0） |
 | DuckDuckGo、swift-markdown、OpenSSL 3 | Apache-2.0 | 可以 |
 | STTextView | GPLv3 或商业 | **仅商业授权可以**；GPLv3 版不在 `APP_STORE.md` 豁免内，不可直接上 App Store |
-| 第三方 LGPL（LGPLv2.1 / LGPLv3） | LGPL | **不引入**（iOS 静态链接与 App Store 签名/DRM 环境下难以满足用户替换重链接及 LGPLv3 反 DRM 要求，且不在 `APP_STORE.md` 豁免内） |
+| 其他第三方 LGPL（LGPLv2.1 / LGPLv3） | LGPL | **不引入**（iOS 静态链接与 App Store 签名/DRM 环境下难以满足用户替换重链接及 LGPLv3 反 DRM 要求，且不在 `APP_STORE.md` 豁免内）；xdiff 是唯一的例外，见上 |
 | 仅 GPLv2 的代码（git 本体、BusyBox） | GPLv2-only | **不可以** |
+
+**为什么不带 ELK**（2026-12-08 定）。Mermaid 12 把 ELK 当作可选的排版引擎一起打包，许可证是 `EPL-2.0 OR GPL-3.0-or-later`，审计前没有记录。
+按 GPL 那一项用，就是把别人的 GPL 代码放上 App Store，正是本项目另向贡献者要授权才避开的冲突；按 EPL-2.0 用，第 3.2(b) 条要求分发所用的协议
+代表 ELK 的全体贡献者排除担保和责任，苹果的标准最终用户许可协议只替开发者免责（推断）。所以不带：预览页从 Mermaid 的 ESM 入口自己打包，
+打包时删掉 ELK 排版器的注册（`spikes/02-preview-web/build.mjs` 的 `noElk`；Mermaid 改了写法，构建就失败）。图里写了 `layout: elk`、
+`flowchart-elk` 时，Mermaid 回退到默认的 dagre，照样出图，只是排版不同（`test/verify.mjs` 第 6 节）。`mermaid.min.js` 由 5.6 MB 降到 3.9 MB
+（gzip 1.6 MB → 1.1 MB）。GitHub 网页支不支持 ELK 排版，没查到官方说法（未验证）。
+
+**双许可的依赖**选其中一项并写在这里：DOMPurify 选 Apache-2.0。
+
+**第三方声明**（2026-12-09）。两个 JS 构建都按 esbuild 的 metafile 列出真正打进产物的 npm 包，收集包里自带的许可证全文，生成
+`dist/THIRD-PARTY-NOTICES.md`；预览页另生成 `dist/third-party-notices.json`，App 的「设置 → 关于 → 法律信息」读它。打进来的包许可证不在白名单里、
+或者包里找不到全文，构建失败（`scripts/third-party-notices.mjs`）。整文件复制的（MathJax、GitHub 样式、highlight.js 的配色）在构建脚本里手工列；
+产物末尾保留各包自带的许可注释（`legalComments: 'eof'`）。这个生成器只管 npm 包，阶段 2 接入 libgit2 时，它和 xdiff 等组件的声明要另外加进来。
 
 **App Store。** FSF 认为 App Store 的条款与 GPL 冲突。对你自己写的代码没有影响：你是版权人，
 可以用任何方式发行。有影响的是**别人以 GPL 贡献进来的代码**。两种常见做法：
@@ -391,14 +412,24 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 本项目采用第 2 种做法。没有沿用 iSH 的 `LICENSE.IOS` 文件名，改叫 `APP_STORE.md`，避免熟悉 iSH 的开发者或开源合规扫描器把它误认成「对所有人的对外例外」。
 
 **外部贡献**（已定，2026-12-08）：接受。因为本项目是对外纯 GPLv3、对内额外收取 App Store 分发权的**不对称授权**，
-GitHub 服务条款默认的 `inbound = outbound` 无法覆盖这项额外授权，因此不能只靠 `CONTRIBUTING.md` 里的被动声明，
-而是在 `.github/PULL_REQUEST_TEMPLATE.md` 中要求贡献者显式勾选确认（PR 以外的补丁须书面确认）：
+GitHub 服务条款默认的 `inbound = outbound` 无法覆盖这项额外授权，所以贡献者要明确同意 `CONTRIBUTING.md` 里的贡献者条款。
+2026-12-08 按审计把条款合并成唯一的一份第 1.1 版（以英文为准，附中文说明；`APP_STORE.md` 和 PR 模板只引用版本号）：
 
-1. 贡献按 `GPL-3.0-only` 发布，同时适用 `LINKING-EXCEPTION.md` 的 `libgit2` 链接例外与 `TRADEMARKS.md` 的 GPLv3 第 7 条声明；
-2. 向 Mr. Drinking（`@Mr-Drinking`）及其继受人和受让人授予永久、不可撤销、全球、非排他、免版税的著作权许可及必要专利权利要求许可，允许复制、修改、编译、分发及提供该贡献及其衍生版本，作为 MDMdE 或任何基于 MDMdE 的 App 的一部分，连同名称、图标及其他品牌素材，免费或收费通过 Apple 的 App Store（含 TestFlight 及其他 App Store 分发渠道）分发，不受 App Store 条款与 GPL 冲突的影响，并可书面转授给第三方；
-3. 贡献者确认有权作出上述授权（排除雇主、客户或第三方权属冲突）。
+- 定义「维护者」（持有 GitHub 账号 `Mr-Drinking`、用户 ID 176790195 的人，该人控制或书面指定的官方 App 发行主体，以及继受人和受让人）
+  和「Apple 分发渠道」（App Store、TestFlight、自定 App、其他应用商城、网页分发等由 Apple 运营、授权或要求的渠道）；
+- 第 1 条：贡献按 `GPL-3.0-only` 发布，连同 `LINKING-EXCEPTION.md` 的附加许可和 `TRADEMARKS.md` 的附加条款；
+- 第 2 条：另向维护者授予永久、不可撤销、全球、非排他、免版税的著作权许可及必要专利许可，可经 Apple 分发渠道免费或收费分发
+  含该贡献的 MDMdE 或基于它的 App，不受渠道条款与 GPL 冲突的影响，并可书面转授给第三方；
+- 第 3 条（2026-12-08 定，保留）：授权维护者代为给 MDMdE 整体（含该贡献）加 GPLv3 第 7 条的附加许可。以后要对所有人放开 App Store、
+  或调整链接例外，不必回头找每位贡献者；贡献本身始终可按 `GPL-3.0-only` 使用；
+- 第 4 条：第三方材料要在 PR 里标明来源和许可证，许可证须在白名单内，第 2、3 条只涉及贡献者自己持有的权利；
+- 第 5 条：贡献者确认有权作出这些授权（含雇主、客户的权利）；第 6 条：不提供担保；第 7 条：版本，贡献按提交时同意的版本。
 
-正式条款见 `CONTRIBUTING.md` 与 `APP_STORE.md`（两者均明确以英文为准，附中文说明）。
+著作人身权（审计附录 A 的可选条款）没有放进 1.1 版，留给律师定（2026-12-08）。第 1.0 版没有外部贡献者签过，直接换成 1.1 版。
+
+确认方式：PR 模板里勾选；PR 以外的补丁在提交说明里写「I agree to the MDMdE Contributor Terms version 1.1」。
+**收第一份外部 PR 之前启用签署机器人**（2026-12-08 定），签署记录存在仓库里，条款升版后重签；候选 CLA Assistant Lite，
+用之前确认它还在维护（未验证）。
 
 **App Store 上架只许官方 App**（已定，2026-12-08）。起草时先照 Mosh 的 `COPYING.iOS`、iSH 的 `LICENSE.IOS` 写成对所有人的承诺
 （只要其他方面遵守 GPL，就不因它与 App Store 条款冲突追究），作者看过后没有采用，那一稿没有公开过。改成只给官方 App 的理由：
@@ -416,16 +447,44 @@ GitHub 服务条款默认的 `inbound = outbound` 无法覆盖这项额外授权
 
 - 按 GPLv3 第 7(d)、7(e) 条的允许，不授予「MDMdE」「Mr. Drinking's Markdown Editor」「斟酌」「斟酌・Markdown 写作编辑器」及作者名「Mr. Drinking」的商标权利，也不得未经许可将作者名用于宣传背书；
 - App 图标及其他官方品牌素材（徽标、字标等）保留一切著作权，不随 GPL 授权；
-- **无论是否修改源码**，只要第三方编译并对外分发构建产物或 App，都必须换用不同的名称、图标与品牌素材；
+- 修改版按第 7(c) 条必须以合理方式标明与原版不同：不用这些名称和官方图标，不暗示官方；所有构建（改没改都一样）按第 7(e) 条不授予商标许可，
+  用这些名称或官方图标、品牌素材对外分发须事先书面许可。后一条是商标政策，不是 GPL 的附加条件，不限制复制、修改、分发代码的权利
+  （2026-12-08 按审计改：原来把「未修改也要换名」写成了许可条件，超出第 7 条允许的范围，接收者可以把它当作进一步限制删掉）；
 - **与 GPL 对应源码的协调**：公开仓库默认使用开源占位图标，确保 GPL 源码可按第 4/6 条自由复制、编译与再分发；官方专有图标与品牌素材和默认构建隔离（如仓库里放有官方素材，仅限个人克隆与本地测试，不得带官方素材对外分发成品）；
 - **中国大陆商标现实**：中国采用商标申请在先原则，「斟酌」属常用词，在未就第 9 类核准注册前，商标声明在大陆的维权力度有限（原创图标则自创作完成起享有著作权，必要时可做作品登记）。
 
-阶段 1 与上架前的合规待办：
+**提交署名与 AI 写的代码**（2026-12-08）。作者本人的提交统一署名 Mr. Drinking（当天改写过一次历史，统一了作者身份）；
+AI 编码代理写的提交保留它自己的署名（Claude），并带 `Co-Authored-By`，如实反映开发方式。完全由 AI 生成的内容能否受著作权保护，
+各国结论不一（审计第 8 条）；GPL、「只许官方 App 上架」和版权投诉都以著作权为前提，所以保留人的创作证据（ADR、设计文档、审阅记录、
+改动说明），商标也更要紧（见下面的待办）。审阅时留意 AI 有没有原样吐出别处的代码，尤其是 GPL 代码。
 
-- 阶段 1 建正式工程时：按 GPLv3 第 7 条第 6 段要求，在源文件头统一加注 `SPDX-License-Identifier: GPL-3.0-only` 及指向 `LINKING-EXCEPTION.md` 和 `TRADEMARKS.md` 的声明；实验目录（`spikes/02-preview-web`、`spikes/03-language-service`）的 `package.json` 里残留的 `"license": "ISC"` 不要带入正式工程。
-- 公开仓库配置开源占位图标，官方图标与品牌素材放在独立路径并在发布构建时注入。
-- 合并外部贡献后，官方 App Store 版本仍须履行与 App Store 条款不冲突的 GPLv3 义务：在 App 的「关于 / 开源许可」页面展示适当的法律声明（GPLv3 第 5(d) 条：版权声明、无担保声明、GPLv3 全文及第三方开源组件声明），并为每个正式上架版本在 GitHub 公开对应的源码标签或归档（GPLv3 第 6(d) 条）。
-- 以上都不是法律意见，也没有经懂开源许可的律师审阅，正式收费上架及合并外部 PR 前请专业律师过一遍最终文本。
+阶段 1 与上架前的合规待办（2026-12-09 更新状态）：
+
+- 已完成（2026-12-08、09）：
+  - 源文件头加注 `SPDX-License-Identifier: GPL-3.0-only` 及指向 `LINKING-EXCEPTION.md` 和 `TRADEMARKS.md` 的声明（正式工程、`Packages/`、预览页源码）；
+    实验 02、03 的 `package.json` 改为 `GPL-3.0-only` 并加 `"private": true`。
+  - 构建时生成第三方声明，去掉 ELK（见上）。
+  - App 里的「设置 → 关于 → 法律信息」：版权、GPL 声明与不提供担保、GPL 全文、两份附加条款、源代码地址、第三方组件及其许可证全文
+    （GPLv3 第 5(d) 条）。还没在模拟器上构建，等作者在 Mac 上验收。
+  - 隐私清单（`App/Resources/PrivacyInfo.xcprivacy`：UserDefaults 原因 `CA92.1`，文件时间戳原因 `C617.1`、`3B52.1`、`DDA9.1`，不追踪、不收集）
+    和出口合规键 `ITSAppUsesNonExemptEncryption: false`。阶段 2 接入 libgit2 的 HTTPS、SSH 和 CryptoKit 签名后重新判断出口合规；
+    首发上欧盟区，法国对加密产品另有申报要求，到时一起看（未核实）。
+- 上架前要做：
+  - 仓库公开；每次上传 App Store Connect 都打标签（如 `v0.1.3-4`），标签里要有构建脚本、`project.yml`、锁文件、前端源码和 `dist/`
+    （GPLv3 第 6(d) 条）。法律信息页的源码链接现在指向仓库首页，打标签后可以改成指向对应版本。阶段 2 起把 libgit2 源码包的 SHA-256 写进构建脚本，
+    源码包挂在对应的 GitHub Release 上。
+  - 公开仓库配置开源占位图标，官方图标与品牌素材放在独立路径并在发布构建时注入（审计建议集中到 `Config/Branding.xcconfig` 加一张字符串表）。
+  - 商标：在国家知识产权局的商标网查「斟酌」「MDMdE」在第 9 类（软件）、第 42 类有没有在先注册，能注册就申请；「斟酌」是常用词，
+    能否核准问代理机构。图标定稿后做作品登记；可以考虑计算机软件著作权登记，申请时如实说明开发方式。
+  - 隐私政策网址：文稿只在本机和用户选的位置；预览遇到文档里的网络图片、音视频会直接连那些服务器；阶段 2 起 Git 只连用户配置的远端。
+    App Store Connect 的隐私标签填「不收集数据」。中国大陆对 App 内展示隐私政策的方式另有要求，未核实。
+  - 中国大陆区：ICP 备案（见 `docs/roadmap.md`）；生成式 AI 申报「否」（首发没有生成式 AI 功能）。
+  - 欧盟区（2026-12-09 定首发就上）：在 App Store Connect 申报经营者身份，地址、电话、邮箱会公开显示在欧盟区的产品页上，作者接受公开
+    （见 `docs/roadmap.md`）。
+  - 商店文案、截图、关键词里不出现 Safari 及其图标，也不放别家 App 的名字（审核指南 5.2.5、2.3.7）。
+  - 收第一份外部 PR 之前启用签署机器人（见上）。
+- 以上都不是法律意见，也没有经懂开源许可的律师审阅，正式收费上架及合并外部 PR 前请专业律师过一遍最终文本
+  （贡献者条款 1.1 版、`APP_STORE.md`、`TRADEMARKS.md`、`LINKING-EXCEPTION.md`），著作人身权要不要写进贡献者条款也请律师定。
 
 **提醒。** 开源后别人可以拿源码自己构建、修改、分发，GPL 保证他们也得开源。App Store 上只许官方 App（见上）；在 App Store 以外的渠道，
 GPL 不阻止他们发布，名称与品牌素材（`TRADEMARKS.md`）是主要的保护。

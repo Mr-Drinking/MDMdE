@@ -286,10 +286,14 @@ final class AppModel {
     var pendingMissingLocalLink: PendingMissingLink?
     var toastMessage: String?
 
-    /// 标签页总览纯内容页面截图缓存（起始页、编辑器或预览 WKWebView，绝不包含悬浮栏或总览本身）。
+    /// 标签页总览纯内容页面截图缓存（缩略图；起始页、编辑器或预览 WKWebView，绝不包含悬浮栏或总览本身）。
     var tabSnapshots: [UUID: UIImage] = [:]
     /// 起始页纯内容截图钩子（由 StartPageSnapshotHost 注册）。
-    @ObservationIgnored var startPageSnapshotProvider: (() -> UIImage?)?
+    @ObservationIgnored var startPageSnapshotProvider: ((TabSnapshotRequest) -> TabContentSnapshot?)?
+    /// 打开总览时拍下的当前页全分辨率截图，只给总览的开合过渡用；总览关上后释放（TabOverviewHost）。
+    @ObservationIgnored var overviewTransitionSnapshot: OverviewTransitionSnapshot?
+    /// 最近一次截图时内容区在窗口里的位置，没有过渡截图时拿它当整页的位置。
+    @ObservationIgnored var lastContentFrameInWindow: CGRect?
 
     /// 导入外部文件夹后请求自动展开文件树（iPhone 弹 Sheet，iPad 展开侧边栏）。
     var revealImportedWorkspaceID = 0
@@ -811,32 +815,37 @@ final class AppModel {
         if h.goForward() { tabs[currentIndex].history = h }
     }
 
-    /// 抓取当前页面的纯内容视图截图（起始页、编辑器或预览 WKWebView），供标签页总览展示。
+    /// 抓取当前页面的纯内容视图截图（起始页、编辑器或预览 WKWebView）：缩略图存给标签页总览的卡片，
+    /// 截到的原图返回给调用方。拍不到（视图不在屏幕上，或后台补拍不许同步渲染）时保留上一张缩略图，返回 nil。
     @discardableResult
-    func captureCurrentTabSnapshot() -> UIImage? {
-        guard !showsOverview else { return tabSnapshots[selectedID] }
+    func captureCurrentTabSnapshot(_ request: TabSnapshotRequest = .leavingPage) -> TabContentSnapshot? {
+        guard !showsOverview else { return nil }
+        let shot: TabContentSnapshot?
         switch currentPage {
         case .startPage:
-            if let image = startPageSnapshotProvider?() {
-                tabSnapshots[selectedID] = image
-                return image
-            }
-            return tabSnapshots[selectedID]
+            shot = startPageSnapshotProvider?(request)
         case .document(let doc):
             guard let session = sessions.existingSession(for: doc), session.isLoaded else {
                 tabSnapshots.removeValue(forKey: selectedID)
                 return nil
             }
-            if let image = session.captureContentSnapshot(display: currentDisplay) {
-                tabSnapshots[selectedID] = image
-                return image
-            }
-            return tabSnapshots[selectedID]
+            shot = session.captureContentSnapshot(display: currentDisplay, request: request)
         }
+        guard let shot else { return nil }
+        tabSnapshots[selectedID] = request.quality == .full ? TabContentSnapshotter.thumbnail(from: shot) : shot.image
+        lastContentFrameInWindow = shot.frameInWindow
+        return shot
     }
 
+    /// 打开标签页总览。先拍一张当前页的全分辨率截图，总览打开时由它从整页缩进自己的卡片（TabOverviewHost）。
     func openTabOverview() {
-        captureCurrentTabSnapshot()
+        guard !showsOverview else { return }
+        let shot = captureCurrentTabSnapshot(.overviewTransition)
+        overviewTransitionSnapshot = shot.map { OverviewTransitionSnapshot(tabID: selectedID, snapshot: $0) }
+        // 总览是同层覆盖层，盖不住 sheet：停在半高的文件面板先收起，免得浮在总览上面
+        if showsFileTreeSheet {
+            showsFileTreeSheet = false
+        }
         dismissKeyboard()
         showsOverview = true
     }
@@ -895,13 +904,16 @@ final class AppModel {
                 showsOverview = false
             }
         } else {
+            // 关掉后选哪个由 MarkdownCore.TabListLogic 决定（有单元测试）
+            let next = TabListLogic.selectionAfterClosing(
+                closing.id,
+                in: tabs.map(\.id),
+                selected: selectedID,
+                opener: closing.openerID
+            )
             tabs.remove(at: index)
-            if closing.id == selectedID {
-                if let opener = closing.openerID, tabs.contains(where: { $0.id == opener }) {
-                    selectedID = opener
-                } else {
-                    selectedID = tabs[min(index, tabs.count - 1)].id
-                }
+            if let next, next != selectedID {
+                selectedID = next
             }
         }
         pruneUnusedSessions()
@@ -959,17 +971,13 @@ final class AppModel {
         }
     }
 
+    /// 拖动重排（标签条与总览共用）。新顺序由 MarkdownCore.TabListLogic 算出（有单元测试）。
     func reorderTabs(sources: [UUID], before targetID: UUID?) {
-        guard !sources.isEmpty else { return }
-        let sourceSet = Set(sources)
-        let moving = tabs.filter { sourceSet.contains($0.id) }
-        var remaining = tabs.filter { !sourceSet.contains($0.id) }
-        if let targetID, let dest = remaining.firstIndex(where: { $0.id == targetID }) {
-            remaining.insert(contentsOf: moving, at: dest)
-        } else {
-            remaining.append(contentsOf: moving)
-        }
-        tabs = remaining
+        let currentOrder = tabs.map(\.id)
+        let newOrder = TabListLogic.reordered(currentOrder, moving: sources, before: targetID)
+        guard newOrder != currentOrder else { return }
+        let tabByID = Dictionary(tabs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        tabs = newOrder.compactMap { tabByID[$0] }
     }
 
     private func recordClosed(_ tab: BrowserTab) {

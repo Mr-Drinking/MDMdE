@@ -7,7 +7,7 @@
 //   · 横屏所有手机（含 compact × compact 小屏手机）均走原生 NavigationSplitView 浮层侧边栏，详情列还原真实 horizontalSizeClass 避免小屏强行并排预览；
 //   · 窄屏竖屏顶栏由搜索栏占满，底栏支持类「地图」「查找」向上拖动调出原生液态玻璃文件浮层（并忽略键盘安全区杜绝收起键盘跳动）；
 //   · 全屏穿透滚动：上下控制栏收起时同步拉长编辑区与预览区滚动条可移动区域；
-//   · 标签页总览使用系统原生 .fullScreenCover + .navigationTransition(.zoom) 与纯内容截图（含起始页截图），零自绘过渡层。
+//   · 标签页总览是最外层 ZStack 里的同层覆盖层（TabOverviewHost），开合时当前页截图在整页与卡片之间放大缩小。
 
 import MarkdownCore
 import SwiftUI
@@ -18,7 +18,6 @@ struct WorkspaceShell: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
-    @Namespace private var overviewZoomNS
     @State private var columnVisibility: NavigationSplitViewVisibility = .detailOnly
     @State private var fileTreeDetent: PresentationDetent = .medium
     @State private var createNameText = ""
@@ -38,14 +37,22 @@ struct WorkspaceShell: View {
             let isWideChrome = usesSplitSidebar || verticalSizeClass == .compact
 
             ZStack {
-                if usesSplitSidebar {
-                    regularSplitShell(
-                        sideBySide: sideBySide,
-                        isCompactLandscapeSidebar: isCompactLandscapeSidebar
-                    )
-                } else {
-                    compactShell(isWideChrome: isWideChrome)
+                Group {
+                    if usesSplitSidebar {
+                        regularSplitShell(
+                            sideBySide: sideBySide,
+                            isCompactLandscapeSidebar: isCompactLandscapeSidebar
+                        )
+                    } else {
+                        compactShell(isWideChrome: isWideChrome)
+                    }
                 }
+                // 总览盖在上面时，读屏和界面测试只看得到总览
+                .accessibilityHidden(model.showsOverview)
+
+                // Safari 式标签页总览：同层覆盖层，压在提示（zIndex 80）下面，总览里「拷贝路径」等操作的提示照样看得见
+                TabOverviewHost()
+                    .zIndex(60)
 
                 if let toast = model.toastMessage, !model.showsFileTreeSheet {
                     VStack {
@@ -104,12 +111,6 @@ struct WorkspaceShell: View {
                     }
                 }
             }
-        }
-        .fullScreenCover(isPresented: $model.showsOverview) {
-            TabOverviewView()
-                .environment(model)
-                .preferredColorScheme(model.editorPreferences.theme.colorScheme)
-                .navigationTransition(.zoom(sourceID: "tabsOverviewSource", in: overviewZoomNS))
         }
         .sheet(isPresented: $model.showsFileTreeSheet) {
             FileTreePanel(isSheet: true, isRealRegularWidth: isRealRegularWidth) {
@@ -216,7 +217,6 @@ struct WorkspaceShell: View {
                 usesSidebar: true,
                 isRegularWidth: isRealRegularWidth,
                 isWideChrome: true,
-                overviewZoomNS: overviewZoomNS,
                 onToggleSidebar: { toggleRegularSidebar(sideBySide: sideBySide) },
                 onPullUpFileTree: { _ in toggleRegularSidebar(sideBySide: sideBySide) }
             )
@@ -243,7 +243,6 @@ struct WorkspaceShell: View {
             usesSidebar: false,
             isRegularWidth: false,
             isWideChrome: isWideChrome,
-            overviewZoomNS: overviewZoomNS,
             onToggleSidebar: {
                 fileTreeDetent = .medium
                 model.showsFileTreeSheet = true
@@ -274,7 +273,6 @@ private struct TabDetailWorkspace: View {
     let usesSidebar: Bool
     let isRegularWidth: Bool
     let isWideChrome: Bool
-    let overviewZoomNS: Namespace.ID
     let onToggleSidebar: () -> Void
     let onPullUpFileTree: (_ preferLarge: Bool) -> Void
 
@@ -409,7 +407,6 @@ private struct TabDetailWorkspace: View {
                         BottomActionBar(
                             usesSidebar: usesSidebar,
                             isRegularWidth: isRegularWidth,
-                            overviewZoomNS: overviewZoomNS,
                             onPullUpFileTree: onPullUpFileTree
                         )
                         .frame(maxWidth: 316)
@@ -525,7 +522,8 @@ private struct TabDetailWorkspace: View {
     private func scheduleSnapshotRefresh() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             if !model.showsOverview {
-                model.captureCurrentTabSnapshot()
+                // 用户正看着这一页：不为去掉边缘虚化而同步渲染（会闪），拍不了就保留上一张
+                model.captureCurrentTabSnapshot(.backgroundRefresh)
             }
         }
     }
@@ -581,7 +579,6 @@ private struct TabDetailWorkspace: View {
                     WideTopBar(
                         usesSidebar: usesSidebar,
                         isRegularWidth: isRegularWidth,
-                        overviewZoomNS: overviewZoomNS,
                         onToggleSidebar: onToggleSidebar
                     )
                 } else {

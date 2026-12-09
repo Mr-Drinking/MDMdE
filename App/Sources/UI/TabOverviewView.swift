@@ -3,14 +3,300 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // Safari 式标签页总览（不含标签页分组，docs/safari-tabs.md）：
-//   · 通过原生 .fullScreenCover + .navigationTransition(.zoom) 呈现与关闭，无自绘过渡层；
+//   · 总览是放在 WorkspaceShell 最外层 ZStack 里的同层覆盖层（TabOverviewHost），开合时当前页截图在整页与卡片之间放大缩小；
+//     不用 fullScreenCover＋zoom：zoom 的起点只能在呈现方，那样总览只能从按钮里长出来、缩回按钮里，
+//     做不出 Safari 那样「页面缩进自己的卡片、点哪张卡片哪张放大成页面」；
 //   · 严格固定卡片比例（竖屏 0.74 竖卡、横屏 1.65 宽卡），横屏下切为紧凑单顶栏 + 3 列横卡；
 //   · 卡片仅展示纯内容区截图或轻量矢量预览，绝不出现顶栏/底栏套娃。
 
 import MarkdownCore
 import SwiftUI
 
+// MARK: - 开合编排
+
+/// 开合过渡里截图贴靠的位置：整页，或某张卡片的缩略图。
+enum OverviewHeroAnchor: Hashable {
+    case page
+    case card(UUID)
+}
+
+/// 标签页总览的开合编排：
+///   · 打开：当前页的全分辨率截图先原样盖在页面的位置上，再缩进它自己的卡片，其余卡片和工具栏同时淡入；
+///   · 点卡片或「完成」：先在下面无动画切好标签页，再让那张卡片的图放大回整页，最后淡出覆盖层，露出真页面；
+///   · 新建、恢复最近关闭的标签页，以及别处关掉总览（关掉最后一个标签页、关闭所有标签页）时直接淡出；
+///   · 动的始终是截图，不是活的编辑器或 WKWebView。
+struct TabOverviewHost: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Namespace private var heroNamespace
+
+    @State private var phase: Phase = .hidden
+    @State private var hero: Hero?
+    /// 过渡图此刻贴在整页的位置（true）还是卡片的位置（false）。
+    @State private var heroAtPage = true
+    /// 网格与上下工具栏是否显示（背景始终不透明）。
+    @State private var showsContent = false
+
+    private enum Phase {
+        case hidden, opening, open, closing
+    }
+
+    /// 正在做开合过渡的标签页和它用的画面。
+    private struct Hero {
+        let tabID: UUID
+        /// 截图；没有可用的截图时为 nil，改用 `tab` 的矢量预览顶替。
+        let image: UIImage?
+        let tab: BrowserTab?
+        /// 整页在窗口坐标里的位置；nil 或已失效（转过屏）时用整个窗口。
+        let pageFrame: CGRect?
+    }
+
+    private static var heroAnimation: Animation {
+        .spring(duration: 0.42, bounce: 0.12)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let metrics = TabOverviewView.layoutMetrics(
+                for: proxy.size,
+                isRegular: sizeClass == .regular,
+                isCompactHeight: verticalSizeClass == .compact
+            )
+            let cardCornerRadius = TabOverviewCard.cornerRadius(isLandscape: metrics.isLandscape)
+
+            ZStack {
+                if phase != .hidden {
+                    ZStack {
+                        // 挡住下面的工作区：总览没盖到的地方也点不穿
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .ignoresSafeArea()
+
+                        TabOverviewView(
+                            heroNamespace: heroNamespace,
+                            transitioningTabID: hero?.tabID,
+                            showsContent: showsContent,
+                            onOpenTab: { id in
+                                closeWithHero(showing: id, pageIsLandscape: metrics.isLandscape)
+                            },
+                            onDone: { currentCardIsLaidOut in
+                                if currentCardIsLaidOut {
+                                    closeWithHero(showing: model.selectedID, pageIsLandscape: metrics.isLandscape)
+                                } else {
+                                    closeWithoutHero {}
+                                }
+                            },
+                            onNewTab: {
+                                closeWithoutHero { model.newTab(animated: false) }
+                            },
+                            onReopenClosed: { id in
+                                closeWithoutHero { model.reopenClosedTab(id, animated: false) }
+                            }
+                        )
+
+                        if let hero {
+                            heroLayer(hero, cornerRadius: cardCornerRadius, virtualWidth: metrics.virtualWidth)
+                        }
+
+                        if phase != .open {
+                            // 开合过渡中不接受点按
+                            Color.clear
+                                .contentShape(Rectangle())
+                                .ignoresSafeArea()
+                        }
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+        }
+        .allowsHitTesting(phase != .hidden)
+        .onChange(of: model.showsOverview) { _, shows in
+            handleShowsOverviewChange(shows)
+        }
+    }
+
+    /// 过渡图所在的一层：铺满整个窗口，整页的贴靠位置也放在这一层。
+    private func heroLayer(_ hero: Hero, cornerRadius: CGFloat, virtualWidth: CGFloat) -> some View {
+        GeometryReader { layer in
+            let layerFrame = layer.frame(in: .global)
+            let page = Self.resolvedPageFrame(hero.pageFrame, in: layerFrame)
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                    .frame(width: page.width, height: page.height)
+                    .matchedGeometryEffect(id: OverviewHeroAnchor.page, in: heroNamespace, isSource: true)
+                    .position(x: page.midX - layerFrame.minX, y: page.midY - layerFrame.minY)
+
+                OverviewHeroImage(image: hero.image, tab: hero.tab, virtualWidth: virtualWidth)
+                    .clipShape(RoundedRectangle(cornerRadius: heroAtPage ? 0 : cornerRadius, style: .continuous))
+                    .matchedGeometryEffect(
+                        id: heroAtPage ? OverviewHeroAnchor.page : OverviewHeroAnchor.card(hero.tabID),
+                        in: heroNamespace,
+                        isSource: false
+                    )
+            }
+            .frame(width: layer.size.width, height: layer.size.height, alignment: .topLeading)
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// 截图记下的整页位置还能不能用：转过屏、或位置超出窗口，就退回整个窗口。
+    private static func resolvedPageFrame(_ stored: CGRect?, in window: CGRect) -> CGRect {
+        guard let stored,
+              stored.width > 40,
+              stored.height > 40,
+              (stored.width > stored.height) == (window.width > window.height),
+              window.insetBy(dx: -1, dy: -1).contains(stored)
+        else { return window }
+        return stored
+    }
+
+    private func handleShowsOverviewChange(_ shows: Bool) {
+        if shows {
+            if phase == .hidden {
+                open()
+            }
+        } else if phase == .opening || phase == .open {
+            // 别处关掉了总览（关掉最后一个标签页、关闭所有标签页）：直接淡出
+            fadeOut()
+        }
+    }
+
+    private func open() {
+        guard let source = model.overviewTransitionSnapshot, source.tabID == model.selectedID else {
+            // 拍不到当前页（比如文稿还没载入完）：退回普通的淡入
+            hero = nil
+            heroAtPage = true
+            showsContent = true
+            withAnimation(.easeOut(duration: 0.2)) {
+                phase = .open
+            }
+            return
+        }
+        // 第一帧：截图原样盖在页面原来的位置上，看起来和打开前一样；网格先透明，同时排好并滚到当前卡片
+        hero = Hero(
+            tabID: source.tabID,
+            image: source.snapshot.image,
+            tab: nil,
+            pageFrame: source.snapshot.frameInWindow
+        )
+        heroAtPage = true
+        showsContent = false
+        phase = .opening
+        Task { @MainActor in
+            // 等网格排好、滚到当前卡片（LazyVGrid 建好这张卡片，它的贴靠位置才存在），再缩进去
+            try? await Task.sleep(for: .milliseconds(40))
+            guard phase == .opening else { return }
+            withAnimation(Self.heroAnimation) {
+                heroAtPage = false
+                showsContent = true
+            } completion: {
+                guard phase == .opening else { return }
+                phase = .open
+                hero = nil
+            }
+        }
+    }
+
+    private func closeWithHero(showing tabID: UUID, pageIsLandscape: Bool) {
+        guard phase == .open, let tab = model.tabs.first(where: { $0.id == tabID }) else { return }
+        // 过渡图的方向要和现在的页面一致，否则放大到整页时会被拉伸裁切；对不上就改用矢量预览
+        func matchesPage(_ image: UIImage) -> Bool {
+            (image.size.width > image.size.height) == pageIsLandscape
+        }
+        let transition = model.overviewTransitionSnapshot
+        var image: UIImage?
+        if let transition, transition.tabID == tabID, matchesPage(transition.snapshot.image) {
+            image = transition.snapshot.image
+        } else if let thumbnail = model.tabSnapshots[tabID], matchesPage(thumbnail) {
+            image = thumbnail
+        }
+        let pageFrame = transition?.snapshot.frameInWindow ?? model.lastContentFrameInWindow
+
+        // 先在下面无动画切好标签页：最后淡出覆盖层时，露出来的就是它
+        model.selectTab(tabID, animated: false)
+        hero = Hero(tabID: tabID, image: image, tab: image == nil ? tab : nil, pageFrame: pageFrame)
+        heroAtPage = false
+        phase = .closing
+        Task { @MainActor in
+            // 先让过渡图在卡片的位置上落定一帧，再放大
+            try? await Task.sleep(for: .milliseconds(16))
+            guard phase == .closing else { return }
+            withAnimation(Self.heroAnimation) {
+                heroAtPage = true
+                showsContent = false
+            } completion: {
+                finish()
+            }
+        }
+    }
+
+    private func closeWithoutHero(_ change: () -> Void) {
+        guard phase == .open else { return }
+        phase = .closing
+        change()
+        finish()
+    }
+
+    /// 淡出覆盖层，露出下面已经切好的页面。
+    private func finish() {
+        fadeOut()
+        model.showsOverview = false
+    }
+
+    private func fadeOut() {
+        model.overviewTransitionSnapshot = nil
+        withAnimation(.easeOut(duration: 0.15)) {
+            phase = .hidden
+        } completion: {
+            // 淡出期间过渡图还要显示，结束后再释放
+            if phase == .hidden {
+                hero = nil
+            }
+        }
+    }
+}
+
+/// 过渡图：截图贴左上角铺满、超出部分由外面裁掉，和卡片缩略图的摆法一致；没有截图时用矢量预览。
+private struct OverviewHeroImage: View {
+    let image: UIImage?
+    let tab: BrowserTab?
+    let virtualWidth: CGFloat
+
+    var body: some View {
+        Color(.systemBackground)
+            .overlay(alignment: .topLeading) {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else if let tab {
+                    TabThumbnailPreview(tab: tab, virtualWidth: virtualWidth)
+                }
+            }
+    }
+}
+
+// MARK: - 总览
+
 struct TabOverviewView: View {
+    /// 开合过渡用的命名空间：每张卡片的缩略图都登记为一个贴靠位置（TabOverviewHost）。
+    let heroNamespace: Namespace.ID
+    /// 正在做开合过渡的标签页：它的缩略图先藏起来，由过渡图顶替，免得叠出两张。
+    let transitioningTabID: UUID?
+    /// 网格与上下工具栏是否显示；开合时淡入淡出，背景始终不透明。
+    let showsContent: Bool
+    /// 点卡片：打开这个标签页。
+    let onOpenTab: (UUID) -> Void
+    /// 点「完成」：回到当前标签页。参数表示当前标签页的卡片此刻是否已由 LazyVGrid 建好
+    /// （网格滚得很远时没有建，过渡图就没有位置可以贴靠，只能直接淡出）。
+    let onDone: (_ currentCardIsLaidOut: Bool) -> Void
+    let onNewTab: () -> Void
+    let onReopenClosed: (UUID) -> Void
+
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -18,6 +304,8 @@ struct TabOverviewView: View {
 
     @State private var showsSearch = false
     @State private var filter = ""
+    /// LazyVGrid 此刻建好的卡片。
+    @State private var laidOutCardIDs: Set<UUID> = []
 
     private var isRegular: Bool { sizeClass == .regular }
 
@@ -74,6 +362,7 @@ struct TabOverviewView: View {
                     .padding(.horizontal, isRegular ? 20 : 14)
                     .padding(.top, metrics.isLandscape ? 6 : 8)
                     .padding(.bottom, metrics.isLandscape ? 8 : 10)
+                    .opacity(showsContent ? 1 : 0)
 
                 if showsSearch {
                     searchField
@@ -95,12 +384,13 @@ struct TabOverviewView: View {
                                         aspectRatio: metrics.aspectRatio,
                                         virtualWidth: metrics.virtualWidth,
                                         isLandscape: metrics.isLandscape,
-                                        onSelect: {
-                                            model.selectTab(tab.id, animated: false)
-                                            model.showsOverview = false
-                                        }
+                                        heroNamespace: heroNamespace,
+                                        hidesThumbnail: transitioningTabID == tab.id,
+                                        onSelect: { onOpenTab(tab.id) }
                                     )
                                     .id(tab.id)
+                                    .onAppear { _ = laidOutCardIDs.insert(tab.id) }
+                                    .onDisappear { _ = laidOutCardIDs.remove(tab.id) }
                                 }
                                 .reorderable()
                             }
@@ -124,12 +414,14 @@ struct TabOverviewView: View {
                         scrollProxy.scrollTo(model.selectedID, anchor: .center)
                     }
                 }
+                .opacity(showsContent ? 1 : 0)
 
                 if !metrics.usesSingleTopBar {
                     compactBottomBar
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
                         .padding(.bottom, 10)
+                        .opacity(showsContent ? 1 : 0)
                 }
             }
             .background {
@@ -138,6 +430,9 @@ struct TabOverviewView: View {
             }
             .animation(.snappy(duration: 0.22), value: showsSearch)
         }
+        // 盖在工作区上面：整片都接住点按，读屏只读总览
+        .contentShape(Rectangle())
+        .accessibilityAddTraits(.isModal)
     }
 
     private func topBar(usesSingleTopBar: Bool) -> some View {
@@ -152,8 +447,7 @@ struct TabOverviewView: View {
                     Spacer()
                     HStack(spacing: 2) {
                         Button {
-                            model.newTab(animated: false)
-                            model.showsOverview = false
+                            onNewTab()
                         } label: {
                             Image(systemName: "plus")
                                 .font(.system(size: 19, weight: .semibold))
@@ -205,8 +499,7 @@ struct TabOverviewView: View {
         GlassEffectContainer(spacing: 12) {
             HStack {
                 Button {
-                    model.newTab(animated: false)
-                    model.showsOverview = false
+                    onNewTab()
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 20, weight: .semibold))
@@ -237,8 +530,7 @@ struct TabOverviewView: View {
                 Menu("最近关闭的标签页", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90") {
                     ForEach(model.recentlyClosed.prefix(6)) { closed in
                         Button(model.title(of: closed), systemImage: model.kind(of: closed).symbol) {
-                            model.reopenClosedTab(closed.id, animated: false)
-                            model.showsOverview = false
+                            onReopenClosed(closed.id)
                         }
                     }
                 }
@@ -261,7 +553,7 @@ struct TabOverviewView: View {
     private func doneButton(compact: Bool) -> some View {
         let size: CGFloat = compact ? 48 : 42
         return Button {
-            model.showsOverview = false
+            onDone(laidOutCardIDs.contains(model.selectedID))
         } label: {
             Image(systemName: "checkmark")
                 .font(.system(size: 18, weight: .bold))
@@ -321,15 +613,22 @@ private struct TabOverviewCard: View {
     let aspectRatio: CGFloat
     let virtualWidth: CGFloat
     let isLandscape: Bool
+    /// 开合过渡的命名空间：缩略图在这里登记为过渡图的贴靠位置（TabOverviewHost）。
+    let heroNamespace: Namespace.ID
+    /// 开合过渡时由过渡图顶替，缩略图自己先藏起来。
+    let hidesThumbnail: Bool
     let onSelect: () -> Void
 
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
 
+    static func cornerRadius(isLandscape: Bool) -> CGFloat {
+        isLandscape ? 16 : 22
+    }
+
     var body: some View {
         let isSelected = tab.id == model.selectedID
-        let cornerRadius: CGFloat = isLandscape ? 16 : 22
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius(isLandscape: isLandscape), style: .continuous)
         let snapshot = usableTabSnapshot(
             for: tab.id,
             snapshots: model.tabSnapshots,
@@ -338,10 +637,11 @@ private struct TabOverviewCard: View {
 
         VStack(spacing: isLandscape ? 6 : 8) {
             ZStack(alignment: .topTrailing) {
-                // 使用布局中性的固定比例底板 + overlay(alignment: .top)，严格锁住 Safari 卡片比例
+                // 使用布局中性的固定比例底板 + overlay(alignment: .topLeading)，严格锁住 Safari 卡片比例；
+                // 贴左上角裁切：横屏截图放进卡片时切掉的是右边，不切行首
                 Color(.systemBackground)
                     .aspectRatio(aspectRatio, contentMode: .fit)
-                    .overlay(alignment: .top) {
+                    .overlay(alignment: .topLeading) {
                         if let snapshot {
                             Image(uiImage: snapshot)
                                 .resizable()
@@ -360,6 +660,11 @@ private struct TabOverviewCard: View {
                     .shadow(color: .black.opacity(isSelected ? 0.18 : 0.10), radius: isSelected ? 12 : 7, y: isSelected ? 5 : 2)
                     .contentShape(shape)
                     .onTapGesture(perform: onSelect)
+                    // 长按只抬起缩略图（和 Safari 一样），不带下面的标题
+                    .contentShape(.contextMenuPreview, shape)
+                    .contextMenu { cardMenu }
+                    .matchedGeometryEffect(id: OverviewHeroAnchor.card(tab.id), in: heroNamespace, isSource: true)
+                    .opacity(hidesThumbnail ? 0 : 1)
 
                 Button {
                     withAnimation(.snappy(duration: 0.22)) { model.closeTab(tab.id) }
@@ -400,21 +705,23 @@ private struct TabOverviewCard: View {
             .padding(.horizontal, 4)
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .contextMenu {
-            if let doc = tab.documentPath {
-                Button("拷贝路径", systemImage: "doc.on.doc") {
-                    UIPasteboard.general.string = WorkspacePath.relative(doc)
-                    model.showToast("已拷贝路径")
-                }
+    }
+
+    @ViewBuilder
+    private var cardMenu: some View {
+        if let doc = tab.documentPath {
+            Button("拷贝路径", systemImage: "doc.on.doc") {
+                UIPasteboard.general.string = WorkspacePath.relative(doc)
+                model.showToast("已拷贝路径")
             }
-            if model.tabs.count > 1 {
-                Button("关闭其他标签页", systemImage: "xmark.circle") {
-                    withAnimation(.snappy(duration: 0.22)) { model.closeOtherTabs(except: tab.id) }
-                }
+        }
+        if model.tabs.count > 1 {
+            Button("关闭其他标签页", systemImage: "xmark.circle") {
+                withAnimation(.snappy(duration: 0.22)) { model.closeOtherTabs(except: tab.id) }
             }
-            Button("关闭标签页", systemImage: "xmark", role: .destructive) {
-                withAnimation(.snappy(duration: 0.22)) { model.closeTab(tab.id) }
-            }
+        }
+        Button("关闭标签页", systemImage: "xmark", role: .destructive) {
+            withAnimation(.snappy(duration: 0.22)) { model.closeTab(tab.id) }
         }
     }
 }

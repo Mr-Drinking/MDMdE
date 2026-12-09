@@ -51,20 +51,10 @@ struct StartPageSnapshotHost: UIViewControllerRepresentable {
     }
 
     private func registerProvider(for controller: UIHostingController<AnyView>) {
-        model.startPageSnapshotProvider = { [weak controller] in
-            guard let view = controller?.view,
-                  view.window != nil,
-                  !view.isHidden,
-                  view.bounds.width > 40,
-                  view.bounds.height > 40
-            else { return nil }
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = min(max(view.traitCollection.displayScale, 1.0), 2.0)
-            format.opaque = true
-            let renderer = UIGraphicsImageRenderer(bounds: view.bounds, format: format)
-            return renderer.image { _ in
-                view.drawHierarchy(in: view.bounds, afterScreenUpdates: false)
-            }
+        // 起始页关掉了顶部边缘虚化（StartPageView 的 scrollEdgeEffectHidden），不用另外处理虚化
+        model.startPageSnapshotProvider = { [weak controller] request in
+            guard let view = controller?.view else { return nil }
+            return TabContentSnapshotter.capture(view, edgeScrollView: nil, request: request)
         }
     }
 }

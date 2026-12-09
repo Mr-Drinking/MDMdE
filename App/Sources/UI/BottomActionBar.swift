@@ -10,7 +10,6 @@ import SwiftUI
 struct BottomActionBar: View {
     let usesSidebar: Bool
     let isRegularWidth: Bool
-    let overviewZoomNS: Namespace.ID
     let onPullUpFileTree: (_ preferLarge: Bool) -> Void
 
     @State private var pullOffset: CGFloat = 0
@@ -43,7 +42,7 @@ struct BottomActionBar: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
                 PreviewToggleButton(isRegularWidth: isRegularWidth, iconSize: 19)
                     .frame(maxWidth: .infinity, minHeight: 44)
-                TabsOverviewButton(iconSize: 19, overviewZoomNS: overviewZoomNS)
+                TabsOverviewButton(iconSize: 19)
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .padding(.horizontal, 6)
@@ -108,7 +107,6 @@ struct NavHistoryCapsule: View {
 
 struct WideTrailingToolsCapsule: View {
     let isRegularWidth: Bool
-    let overviewZoomNS: Namespace.ID
     var compactHeight: CGFloat = 44
 
     var body: some View {
@@ -120,7 +118,7 @@ struct WideTrailingToolsCapsule: View {
                 .frame(width: buttonWidth, height: compactHeight)
             PreviewToggleButton(isRegularWidth: isRegularWidth, iconSize: iconSize)
                 .frame(width: buttonWidth, height: compactHeight)
-            TabsOverviewButton(iconSize: iconSize, overviewZoomNS: overviewZoomNS)
+            TabsOverviewButton(iconSize: iconSize)
                 .frame(width: buttonWidth, height: compactHeight)
         }
         .padding(.horizontal, 4)
@@ -381,7 +379,6 @@ struct PreviewToggleButton: View {
 
 struct TabsOverviewButton: View {
     var iconSize: CGFloat = 20
-    let overviewZoomNS: Namespace.ID
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -415,7 +412,6 @@ struct TabsOverviewButton: View {
             model.openTabOverview()
         }
         .tint(.primary)
-        .matchedTransitionSource(id: "tabsOverviewSource", in: overviewZoomNS)
         .accessibilityLabel("切换标签页（当前\(model.tabs.count)个）")
     }
 }

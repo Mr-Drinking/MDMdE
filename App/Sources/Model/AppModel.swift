@@ -289,7 +289,7 @@ final class AppModel {
     /// 标签页总览纯内容页面截图缓存（缩略图；起始页、编辑器或预览 WKWebView，绝不包含悬浮栏或总览本身）。
     var tabSnapshots: [UUID: UIImage] = [:]
     /// 起始页纯内容截图钩子（由 StartPageSnapshotHost 注册）。
-    @ObservationIgnored var startPageSnapshotProvider: ((TabSnapshotRequest) -> TabContentSnapshot?)?
+    @ObservationIgnored var startPageSnapshotProvider: ((TabSnapshotQuality) -> TabContentSnapshot?)?
     /// 打开总览时拍下的当前页全分辨率截图，只给总览的开合过渡用；总览关上后释放（TabOverviewHost）。
     @ObservationIgnored var overviewTransitionSnapshot: OverviewTransitionSnapshot?
     /// 最近一次截图时内容区在窗口里的位置，没有过渡截图时拿它当整页的位置。
@@ -815,24 +815,24 @@ final class AppModel {
         if h.goForward() { tabs[currentIndex].history = h }
     }
 
-    /// 抓取当前页面的纯内容视图截图（起始页、编辑器或预览 WKWebView）：缩略图存给标签页总览的卡片，
-    /// 截到的原图返回给调用方。拍不到（视图不在屏幕上，或后台补拍不许同步渲染）时保留上一张缩略图，返回 nil。
+    /// 抓取当前页面的纯内容视图截图（起始页、编辑器或预览 WKWebView，裁掉顶栏后面那一截）：缩略图存给标签页总览的卡片，
+    /// 截到的原图返回给调用方。拍不到（视图不在屏幕上）时保留上一张缩略图，返回 nil。
     @discardableResult
-    func captureCurrentTabSnapshot(_ request: TabSnapshotRequest = .leavingPage) -> TabContentSnapshot? {
+    func captureCurrentTabSnapshot(_ quality: TabSnapshotQuality = .thumbnail) -> TabContentSnapshot? {
         guard !showsOverview else { return nil }
         let shot: TabContentSnapshot?
         switch currentPage {
         case .startPage:
-            shot = startPageSnapshotProvider?(request)
+            shot = startPageSnapshotProvider?(quality)
         case .document(let doc):
             guard let session = sessions.existingSession(for: doc), session.isLoaded else {
                 tabSnapshots.removeValue(forKey: selectedID)
                 return nil
             }
-            shot = session.captureContentSnapshot(display: currentDisplay, request: request)
+            shot = session.captureContentSnapshot(display: currentDisplay, quality: quality)
         }
         guard let shot else { return nil }
-        tabSnapshots[selectedID] = request.quality == .full ? TabContentSnapshotter.thumbnail(from: shot) : shot.image
+        tabSnapshots[selectedID] = quality == .full ? TabContentSnapshotter.thumbnail(from: shot) : shot.image
         lastContentFrameInWindow = shot.frameInWindow
         return shot
     }
@@ -840,7 +840,7 @@ final class AppModel {
     /// 打开标签页总览。先拍一张当前页的全分辨率截图，总览打开时由它从整页缩进自己的卡片（TabOverviewHost）。
     func openTabOverview() {
         guard !showsOverview else { return }
-        let shot = captureCurrentTabSnapshot(.overviewTransition)
+        let shot = captureCurrentTabSnapshot(.full)
         overviewTransitionSnapshot = shot.map { OverviewTransitionSnapshot(tabID: selectedID, snapshot: $0) }
         // 总览是同层覆盖层，盖不住 sheet：停在半高的文件面板先收起，免得浮在总览上面
         if showsFileTreeSheet {

@@ -40,7 +40,7 @@ final class DocumentSession {
     /// 单独记录全屏预览滚动到的源码行号，退出预览回到编辑时精准跳回。
     @ObservationIgnored var previewScrolledLine: Double?
     /// 预览态时由 GFMPreviewWebView 注册的纯内容截图钩子（只截 WKWebView，绝不包含顶栏/底栏/总览）。
-    @ObservationIgnored var previewSnapshotProvider: (() -> UIImage?)?
+    @ObservationIgnored var previewSnapshotProvider: ((TabSnapshotRequest) -> TabContentSnapshot?)?
 
     @ObservationIgnored private var knownDiskModificationDate: Date?
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
@@ -163,28 +163,21 @@ final class DocumentSession {
     }
 
     /// 抓取纯内容区域页面截图（只截编辑器或预览 WKWebView，不包含悬浮顶栏、标签条、底栏、顶缘虚化遮罩或总览本身）。
-    func captureContentSnapshot(display: DocDisplay) -> UIImage? {
+    func captureContentSnapshot(display: DocDisplay, request: TabSnapshotRequest) -> TabContentSnapshot? {
         switch display {
         case .preview:
-            return previewSnapshotProvider?()
+            return previewSnapshotProvider?(request)
         case .edit:
-            return editorController.capturePureContentSnapshot()
+            return editorController.capturePureContentSnapshot(request)
         case .split:
-            let editorShot = editorController.capturePureContentSnapshot()
-            let previewShot = previewSnapshotProvider?()
-            guard let left = editorShot, let right = previewShot else {
-                return editorShot ?? previewShot
+            let editorShot = editorController.capturePureContentSnapshot(request)
+            let previewShot = previewSnapshotProvider?(request)
+            if let left = editorShot, let right = previewShot {
+                return TabContentSnapshotter.sideBySide(left, right)
             }
-            let totalSize = CGSize(width: left.size.width + right.size.width, height: max(left.size.height, right.size.height))
-            guard totalSize.width > 1, totalSize.height > 1 else { return left }
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = min(max(left.scale, 1.0), 2.0)
-            format.opaque = true
-            let renderer = UIGraphicsImageRenderer(size: totalSize, format: format)
-            return renderer.image { _ in
-                left.draw(in: CGRect(x: 0, y: 0, width: left.size.width, height: totalSize.height))
-                right.draw(in: CGRect(x: left.size.width, y: 0, width: right.size.width, height: totalSize.height))
-            }
+            // 后台补拍时，缺的一半可能只是因为不许同步渲染而跳过了：宁可不拍，免得卡片只剩半边
+            guard request.allowsSynchronousRender else { return nil }
+            return editorShot ?? previewShot
         }
     }
 

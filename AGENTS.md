@@ -121,5 +121,9 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   子视图要沿用就设 `preservesSuperviewLayoutMargins = true`。
 - 不要按设备类型（`userInterfaceIdiom`）、屏幕方向或 `UIScreen.main` 决定布局，看尺寸类和视图实际的宽高：iOS 27 上
   iPhone App 在 iPhone Duo 展开后、iPhone 镜像里都会被任意改尺寸（`docs/safari-tabs.md`「iPhone Duo」一节）。
+- SwiftUI 的 `reorderContainer(for: Item.self)` 按元素类型认条目：`.reorderable()` 所在的 `ForEach` 要直接遍历 `[Item]`。
+  遍历 `enumerated()` 出来的元组时类型对不上，拖动重排不起作用（标签条踩过；按苹果文档的几个重载推断，真机复核见 ADR-006 的 2026-12-09 修订）。
+- `.navigationTransition(.zoom)` 的起点只能在呈现方：被呈现的一层只能从起点视图里长出来、缩回起点视图。要「页面缩进卡片、卡片放大成页面」
+  这种两头都对得上的效果，在同一层里用 `matchedGeometryEffect` 动截图（`TabOverviewHost`）。
 - iOS 27.0 弃用、不要再用：`canOpenURL(_:)`（直接打开，再处理失败）、`BGTaskScheduler.submit(_:)`（改用 `submitTaskRequest(_:)`，
   不要在主线程调用）、`UIScreen` 的 `displayLink(withTarget:selector:)`（改用 `UIWindowScene` 的）。

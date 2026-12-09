@@ -241,7 +241,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
     let onOpenLink: (String) -> Void
     let onScrollToLine: ((Double) -> Void)?
     var onScrollChromeUpdate: ((_ deltaY: CGFloat, _ isAtTop: Bool) -> Void)?
-    var onRegisterSnapshotProvider: ((@escaping () -> UIImage?) -> Void)?
+    var onRegisterSnapshotProvider: ((@escaping (TabSnapshotRequest) -> TabContentSnapshot?) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -281,8 +281,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
         webView.overrideUserInterfaceStyle = theme.uiStyle
         context.coordinator.webView = webView
         let coord = context.coordinator
-        onRegisterSnapshotProvider? { [weak coord] in
-            coord?.captureWebViewSnapshot()
+        onRegisterSnapshotProvider? { [weak coord] request in
+            coord?.captureWebViewSnapshot(request)
         }
         context.coordinator.loadPreviewShell()
         return webView
@@ -293,8 +293,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
         coord.parent = self
         coord.schemeHandler?.documentDirectoryURL = documentDirectoryURL
         webView.overrideUserInterfaceStyle = theme.uiStyle
-        onRegisterSnapshotProvider? { [weak coord] in
-            coord?.captureWebViewSnapshot()
+        onRegisterSnapshotProvider? { [weak coord] request in
+            coord?.captureWebViewSnapshot(request)
         }
 
         let bg = EditorPreferences.previewBackgroundColor(usesOLEDBlack: usesOLEDBlack)
@@ -355,23 +355,9 @@ struct GFMPreviewWebView: UIViewRepresentable {
             webView?.load(URLRequest(url: url))
         }
 
-        func captureWebViewSnapshot() -> UIImage? {
-            guard let webView,
-                  webView.window != nil,
-                  !webView.isHidden,
-                  webView.bounds.width > 40,
-                  webView.bounds.height > 40
-            else { return nil }
-            let wasHidden = webView.scrollView.topEdgeEffect.isHidden
-            webView.scrollView.topEdgeEffect.isHidden = true
-            defer { webView.scrollView.topEdgeEffect.isHidden = wasHidden }
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = min(max(webView.traitCollection.displayScale, 1.0), 2.0)
-            format.opaque = true
-            let renderer = UIGraphicsImageRenderer(bounds: webView.bounds, format: format)
-            return renderer.image { _ in
-                webView.drawHierarchy(in: webView.bounds, afterScreenUpdates: !wasHidden)
-            }
+        func captureWebViewSnapshot(_ request: TabSnapshotRequest) -> TabContentSnapshot? {
+            guard let webView else { return nil }
+            return TabContentSnapshotter.capture(webView, edgeScrollView: webView.scrollView, request: request)
         }
 
         func updateIfNeeded(

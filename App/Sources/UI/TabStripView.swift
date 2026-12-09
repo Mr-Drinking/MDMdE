@@ -25,6 +25,13 @@ struct TabStripView: View {
         GeometryReader { geometry in
             let tabs = model.tabs
             let count = max(tabs.count, 1)
+            // ForEach 必须直接遍历 [BrowserTab]：reorderContainer(for: BrowserTab.self) 按元素类型认条目，
+            // 遍历 enumerated() 出来的元组时拖动重排不起作用（docs/audit-v0.1.3.md 第十节）。下标另查。
+            let indexByID = Dictionary(
+                tabs.enumerated().map { pair in (pair.element.id, pair.offset) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            let selectedIndex = indexByID[model.selectedID]
             // 与 WideTopBar 的 .padding(.horizontal, 14) 严格左右对齐
             let available = max(0, geometry.size.width - 28)
             let innerWidth = max(0, available - 4)
@@ -34,9 +41,10 @@ struct TabStripView: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     HStack(spacing: 0) {
-                        ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
+                        ForEach(tabs) { tab in
+                            let index = indexByID[tab.id] ?? 0
                             let isSelected = tab.id == model.selectedID
-                            let nextSelected = (index + 1 < tabs.count) && (tabs[index + 1].id == model.selectedID)
+                            let nextSelected = selectedIndex == index + 1
                             let showsDivider = (index + 1 < tabs.count) && !isSelected && !nextSelected
 
                             TabStripSegment(
@@ -119,12 +127,17 @@ private struct TabStripSegment: View {
                 Image(systemName: model.kind(of: tab).symbol)
                     .font(.system(size: compact ? 11 : 12, weight: .medium))
                     .foregroundStyle(isSelected ? .primary : .secondary)
+                    .accessibilityHidden(true)
                 Text(model.title(of: tab))
                     .font(.system(size: compact ? 12.5 : 13.5, weight: isSelected ? .semibold : .regular))
                     .foregroundStyle(isSelected ? .primary : .secondary)
                     .lineLimit(1)
             }
             .padding(.horizontal, isSelected ? 32 : 10)
+            // 整格靠 onTapGesture 响应，VoiceOver 不知道它能点、也读不出选中：补上按钮与选中特征和默认操作
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+            .accessibilityAction { model.selectTab(tab.id) }
 
             if isSelected {
                 HStack {

@@ -376,7 +376,7 @@ final class MDMdERegressionTests: XCTestCase {
         // 贴近底边（同「查找」），但让开主屏指示条：离屏幕底边 16～24pt（原先约 42pt）
         let bottomGap: CGFloat = app.frame.height - expandedBar.frame.maxY
         XCTAssertTrue((16...24).contains(bottomGap), "上拉后控制栏离屏幕底边 \(bottomGap)pt，应在 16～24pt")
-        // 标题「文件」在系统标题的位置，左边距 16pt（0.1.7 作者要求从 0.1.6 往右挪的位置挪回来；标题改成面板内容的一部分，不在导航栏里）
+        // 标题「文件」在系统标题的位置，左边距 16pt（0.1.7 作者要求从 0.1.6 往右挪的位置挪回来；0.1.9 起又是系统导航栏的行内大标题）
         let title = app.staticTexts["文件"].firstMatch
         XCTAssertTrue(title.exists, "找不到标题")
         if title.exists {

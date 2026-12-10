@@ -246,6 +246,8 @@ private struct PersistentFileSheet: View {
     @Environment(WindowModel.self) private var model
     /// 面板此刻的实际高度。拖动时系统一帧帧改面板的高度，这里跟着变，不等松手后档位改了才变。
     @State private var liveHeight: CGFloat = WindowModel.collapsedFileSheetHeight
+    /// 面板此刻底下两个角的圆角半径（布局坐标，ContainerCornerRadiusReader 读出来的）。收起时面板是胶囊，圆角是高度的一半
+    @State private var cornerRadius: CGFloat = WindowModel.collapsedFileSheetHeight / 2
 
     /// 0 = 收在最低一档，1 = 拉高了约 110pt：文件列表和标题栏跟着手指逐渐显出来（同「查找」，作者指出原来要松手才跳出来）。
     private var reveal: CGFloat {
@@ -261,41 +263,48 @@ private struct PersistentFileSheet: View {
 
     var body: some View {
         @Bindable var model = model
-        // 控制栏用 safeAreaBar 放在面板底部（实验 08 的方案 B，作者定）。收在最低一档时面板本身就是一块胶囊：
+        // 控制栏是 Safari 式的 5 个按钮（实验 08 的方案 B，作者定），叠在面板底部。收在最低一档时面板本身就是一块胶囊：
         // 拖动条在顶上，5 个按钮在胶囊里上下居中，控制栏不垫自己的玻璃（同「查找」收起时）；
         // 往上拉的过程中控制栏自己的玻璃胶囊跟着面板高度一点点显出来，贴近面板底边（同「查找」），文件列表从它下面滚过。
         // 最低一档 80pt（作者定），控制栏 52pt，收起时上下各留 14pt。原先是上 20、下 8，按钮偏下（作者指出）。
         // 系统把收起的面板整体缩小约 0.85 显示（13 mini 上 375pt 宽的内容缩进 319pt 宽的玻璃），80pt 显示出来约 68pt。
-        NavigationStack {
-            // 收在最低一档时只露出控制栏：列表连同顶上的「文件」「＋」一起透明、不接点按，叠在控制栏上也看不见、点不到。
-            // 导航栏一直藏着：标题那一行是面板内容的一部分（FileTreePanel.sheetHeader），一直占着位置，
-            // 拉起、收起时只改透明度，不加上、拿掉，列表和控制栏不会跳
-            FileTreePanel(
-                isSheet: true,
-                // 收在最低一档时「文件」那一行不占地方，往上拉多少就多占多少，到 60pt 为止（FileTreePanel.sheetHeaderLayoutHeight；
-                // 下面另有 10pt 留白，列表仍从 70pt 处开始）
-                sheetHeaderLayoutHeight: min(60, max(0, liveHeight - WindowModel.collapsedFileSheetHeight))
-            )
-                .opacity(reveal)
-                .allowsHitTesting(reveal > 0.5)
-                .accessibilityHidden(reveal < 0.5)
-                .toolbar(.hidden, for: .navigationBar)
-                .background {
-                    Color(.systemGroupedBackground)
-                        .opacity(largeness)
-                        .ignoresSafeArea()
-                }
-                // safeAreaBar 挂在导航栈里面的列表上：挂在导航栈外面时列表留的底部空白不够，
-                // 滚到底最后一行仍压在控制栏下面（iPhone 13 mini 模拟器实测）
-                .safeAreaBar(edge: .bottom) {
-                    SheetControlBar(ownGlassAmount: reveal)
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, barBottomInset)
-                }
-                // 面板里不给主屏指示条留安全区，控制栏离面板底边多远全由 barBottomInset 定。
-                // 留着的话中等高度时控制栏离面板底边约 40pt，比「查找」高出一截（作者要求调低）。
-                // 要挂在导航栈里面、safeAreaBar 之后：挂在导航栈外面不起作用，导航栈照样把安全区传给里面（模拟器实测）
-                .ignoresSafeArea(.container, edges: .bottom)
+        //
+        // 顶上是系统导航栏（「文件」行内大标题、工具栏里的「＋」），往下翻列表时整条收起、一往回翻就恢复（FileTreePanel，同「查找」）。
+        // 导航栏一直显示，拉起、收起面板时不加上、拿掉，整块导航栈跟着面板高度边淡出边变糊（同「查找」往下收面板时）：
+        // 0.1.6 那样在某个高度加上、拿掉导航栏，「＋」的玻璃会一下子冒出来，列表和控制栏会跳。
+        // 控制栏因此不能是列表的 safeAreaBar：收在最低一档时导航栏仍占着顶上的安全区，剩下的地方放不下控制栏，系统把它往下挤。
+        // 它叠在导航栈外面；列表上另挂一个 safeAreaBar，放一份看不见的同款控制栏，只为给控制栏留出底部空白、让系统照常在那里画边缘虚化
+        // （用 safeAreaPadding 或透明的 Color.clear 占位时都没有虚化，控制栏下面露出清楚的字，iPhone 18 Pro Max 模拟器对比）。
+        // 这一份在最低一档被挤下去也看不见：那时整块导航栈是透明的。
+        ZStack(alignment: .bottom) {
+            NavigationStack {
+                FileTreePanel(isSheet: true)
+                    .background {
+                        Color(.systemGroupedBackground)
+                            .opacity(largeness)
+                            .ignoresSafeArea()
+                    }
+                    .safeAreaBar(edge: .bottom) {
+                        controlBar
+                            .opacity(0)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                    // 面板里不给主屏指示条留安全区，控制栏离面板底边多远全由 barInsets 定。
+                    // 要挂在导航栈里面、safeAreaBar 之后：挂在导航栈外面不起作用，导航栈照样把安全区传给里面（模拟器实测）
+                    .ignoresSafeArea(.container, edges: .bottom)
+            }
+            .opacity(reveal)
+            .blur(radius: (1 - reveal) * 8)
+            .allowsHitTesting(reveal > 0.5)
+            .accessibilityHidden(reveal < 0.5)
+
+            controlBar
+        }
+        .ignoresSafeArea(.container, edges: .bottom)
+        .background {
+            ContainerCornerRadiusReader { cornerRadius = $0 }
+                .ignoresSafeArea()
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.height
@@ -308,18 +317,33 @@ private struct PersistentFileSheet: View {
         .interactiveDismissDisabled()
     }
 
-    /// 控制栏离面板底边的距离，跟着面板高度连续变化。
-    /// 收起：上下留白相等，按钮在胶囊里上下居中。
+    /// 底部控制栏，离面板两侧、底边的距离见 barInsets。
+    private var controlBar: some View {
+        let insets = barInsets
+        return SheetControlBar(ownGlassAmount: reveal)
+            .padding(.horizontal, insets.horizontal)
+            .padding(.bottom, insets.bottom)
+    }
+
+    /// 控制栏离面板两侧、底边的距离，跟着面板高度连续变化。
+    /// 收起：两侧 12pt，上下留白相等，按钮在胶囊里上下居中。
     /// 中等高度：面板浮在屏幕底边上方约 8pt，离面板底边 12pt，和两侧一样，也正好让开主屏指示条（同「查找」）。
-    /// 全高：面板一直到屏幕底边，留 20pt 让开主屏指示条，和中等高度时离屏幕底边的距离差不多。
-    private var barBottomInset: CGFloat {
+    /// 全高：面板一直到屏幕底边，离底边 20pt 让开主屏指示条，和中等高度时离屏幕底边的距离差不多。
+    /// 面板圆角大的机型（18 Pro Max）再往里收，让胶囊两端接近和面板圆角同心；13 mini 上各档位不变（MarkdownCore.SheetControlBarLayout）。
+    private var barInsets: (horizontal: CGFloat, bottom: CGFloat) {
         let collapsed = (WindowModel.collapsedFileSheetHeight - SheetControlBar.height) / 2
         let medium: CGFloat = 12
         let large: CGFloat = 20
-        if largeness > 0 {
-            return medium + (large - medium) * largeness
-        }
-        return collapsed + (medium - collapsed) * reveal
+        let baseBottom = largeness > 0
+            ? medium + (large - medium) * largeness
+            : collapsed + (medium - collapsed) * reveal
+        let insets = SheetControlBarLayout.insets(
+            cornerRadius: Double(cornerRadius),
+            barHeight: Double(SheetControlBar.height),
+            baseHorizontal: 12,
+            baseBottom: Double(baseBottom)
+        )
+        return (CGFloat(insets.horizontal), CGFloat(insets.bottom))
     }
 }
 

@@ -150,7 +150,14 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   要知道接没接键盘用 `GCKeyboard.coalesced`（App 刚启动时可能还没发现键盘，开始编辑时再查一次）；要等格式条退下，看它的 `didMoveToWindow`（`FormatBarModule`、`WorkspaceShell`）。
   模拟器默认接着实体键盘，测屏幕键盘要先在 Device Hub 打开软键盘。
 - 常驻 sheet 里在拖动过程中切换导航栏的显隐（`.toolbar(.hidden/.visible, for: .navigationBar)`），列表和底部控制栏会跳，工具栏按钮的玻璃也会一下子冒出来。
-  要跟着面板高度渐显的标题栏，做成内容的一部分（`safeAreaBar(edge: .top)`）调透明度；它占的高度也要随面板高度变，否则在最低一档时内容比档位高（见上一条「内容比当前档位高」）。
+  要跟着面板高度渐显的标题栏，导航栏一直显示，整块 `NavigationStack` 调透明度（0.1.9 的常驻文件面板）。这时底部的控制栏不能是列表的 `safeAreaBar`：
+  最低一档里导航栏仍占着顶上的安全区，剩下的地方放不下控制栏，系统把它往下挤。控制栏叠在导航栈外面（`WorkspaceShell.PersistentFileSheet`）。
+- `safeAreaBar` 里只放 `Color.clear`、或者改用 `safeAreaPadding` 留白时，系统不画边缘虚化，栏下面的列表露出清楚的字。要虚化又不想让栏里的东西显示，
+  放一份同样的内容再 `.opacity(0)`（iOS 27.2 模拟器对比）。
+- 往下滚时整条导航栏收起、反向滚就恢复（「查找」的效果），用 iOS 27 的 `toolbarMinimizationBehavior(.onScrollDown, for: .navigationBar)`，sheet 里也能用。
+- 读 sheet 此刻的圆角：放一块铺满 sheet、`cornerConfiguration` 设成 `.containerConcentric()` 的 UIView，在 `layoutSubviews` 里读 `effectiveRadius(corner:)`
+  （`ContainerCornerRadiusReader`）。这块视图要 `.ignoresSafeArea()`，否则比 sheet 矮一截（底部主屏指示条那 34pt），读数偏小。
+  读出来的是布局坐标：常驻 sheet 收起、浮在中等高度时系统把整块内容缩小显示。`containerCornerOffset(_:sizeToFit:)` 对 sheet 里的底栏没有作用。
 - `GeometryReader` 量到的宽度是去掉左右安全区后的那一段；里面的视图忽略左右安全区铺满时，实际宽度是 `leading + width + trailing`。
   iPad 的边栏浮在正文上面，它的宽度算在左边的安全区里：按量到的宽度排并排视图，编辑区几乎全在边栏底下（`DocumentTabView.contentBody`）。
 - 常驻的 `EditorViewController` 换容器（转屏、宽窄切换、进出并排）时新旧两棵视图树会短暂并存，旧容器的 update 晚到会把编辑器抢回去，

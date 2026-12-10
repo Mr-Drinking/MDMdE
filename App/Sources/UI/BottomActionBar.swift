@@ -3,7 +3,7 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 返回、前进、更多、预览、标签页 5 个按钮（docs/safari-tabs.md）：
-// 窄屏是常驻文件面板底部的 Safari 式控制栏（SheetControlBar，放在 WorkspaceShell.PersistentFileSheet 的 safeAreaBar 里），
+// 窄屏是常驻文件面板底部的 Safari 式控制栏（SheetControlBar，叠在 WorkspaceShell.PersistentFileSheet 的底部），
 // 宽屏放在顶栏的两个玻璃胶囊里。
 
 import MarkdownCore

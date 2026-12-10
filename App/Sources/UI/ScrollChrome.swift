@@ -6,7 +6,7 @@
 //   · 编辑器、预览把滚动视图的状态（按下、滚动、松手、停稳）报上来（ScrollChromeSample）；
 //   · 进度由 MarkdownCore.ScrollChromeModel 算（移植自 Chromium 的 FullscreenModel），停稳后过半展开、否则收起；
 //   · 进度每帧都变，放在单独的可观察对象里，只让顶栏读它，整页不跟着重算；
-//   · 进度过了一半，窄屏的常驻底栏整块滑走（底栏是系统 sheet，不能跟手挪，作者定）。
+//   · 窄屏的常驻底栏不跟着收（作者定，2026-12-10，WorkspaceShell.persistentSheetVisible）。
 
 import MarkdownCore
 import SwiftUI
@@ -25,13 +25,13 @@ extension ScrollChromeSample {
     }
 }
 
-/// 顶栏收起进度。`progress` 每帧都变，只给顶栏读；`isCollapsed` 过半才变，给底栏和其余界面读。
+/// 顶栏收起进度。`progress` 每帧都变，只给顶栏读；`isCollapsed` 过半才变，给其余界面读。
 @MainActor
 @Observable
 final class ScrollChromeState {
     /// 1 = 顶栏完全展开，0 = 完全收起
     private(set) var progress: CGFloat = 1
-    /// 进度不到一半：顶栏算收起，窄屏底栏滑走
+    /// 进度不到一半：顶栏算收起（横屏手机打字时顶栏固定收起，按这个判断）
     private(set) var isCollapsed = false
 
     @ObservationIgnored private var model = ScrollChromeModel(toolbarHeightDelta: 40)
@@ -138,10 +138,11 @@ private struct TopChromeLayout<Expanded: View>: View, Animatable {
                     expandedHeight = height
                     updateDelta()
                 }
-                // 收的时候往上缩一点、往上挪一点，收到四分之一时已经看不见（同 Chrome 顶栏收起时地址栏变小上移）
+                // 收的时候往上缩一点、往上挪一点，收到一半时正好看不见（同 Chrome 顶栏收起时地址栏变小上移）。
+                // 小胶囊从一半才开始出现：两个胶囊不同时露出来，原来收到四分之一才淡完，中间一段两个叠在一起（作者指出）
                 .scaleEffect(0.9 + 0.1 * progress, anchor: .top)
                 .offset(y: -(1 - progress) * 10)
-                .opacity(Double(max(0, (progress - 0.25) / 0.75)))
+                .opacity(Double(max(0, (progress - 0.5) / 0.5)))
                 .allowsHitTesting(progress > 0.5)
                 .accessibilityHidden(progress <= 0.5)
 

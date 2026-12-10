@@ -137,12 +137,11 @@ struct WorkspaceShell: View {
     }
 
     /// 窄屏常驻文件面板此刻是否显示：编辑正文、编辑地址栏时收起，键盘和格式条完全退下后才出来；有弹窗时保持弹出那一刻的状态。
+    /// 往下滚时不收，只收顶栏（作者定，2026-12-10）：系统关面板时往右下斜着退场，改成沉到零高的档位又会在底边留一条缝（13 mini 模拟器）。
     private func persistentSheetVisible(usesSidebar: Bool) -> Bool {
         guard !usesSidebar else { return false }
         if let pinned = pinnedSheetVisibility { return pinned }
-        // 往下滚、顶栏收过一半时底栏整块滑走（Chrome 式，底栏是系统 sheet 不能跟手挪，作者定）；面板拉起来时不算
-        let scrolledAway = scrollChrome.isCollapsed && !model.isFileSheetExpanded
-        return !isEditorFocused && !isFormatBarOnScreen && !model.isAddressEditing && !scrolledAway
+        return !isEditorFocused && !isFormatBarOnScreen && !model.isAddressEditing
             && !(isSoftwareKeyboardShown && !model.hasAnyModalPresented)
     }
 

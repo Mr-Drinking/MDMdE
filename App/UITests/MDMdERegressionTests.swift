@@ -196,8 +196,9 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertTrue(app.textViews.firstMatch.exists)
     }
 
+    /// 往下滚只收顶栏、底栏不动；转屏、回前台后顶栏展开；小胶囊下面的空白也能点开。
     @MainActor
-    func testScrollChromeRestoresBottomBarAfterRotationAndForeground() throws {
+    func testScrollChromeRestoresAfterRotationAndForeground() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp()
         let bar = app.otherElements["sheetControlBar"].firstMatch
@@ -212,7 +213,7 @@ final class MDMdERegressionTests: XCTestCase {
 
         dragPage(in: app, x: 0.5, towardEnd: true)
         XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: true, timeout: 4))
-        XCTAssertTrue(bar.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(bar.exists, "往下滚时底栏不收")
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(app.buttons["预览"].firstMatch.waitForExistence(timeout: 5))
         XCUIDevice.shared.orientation = .portrait
@@ -220,7 +221,7 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: false, timeout: 4))
 
         dragPage(in: app, x: 0.5, towardEnd: true)
-        XCTAssertTrue(bar.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: true, timeout: 4))
         XCUIDevice.shared.press(.home)
         app.activate()
         XCTAssertTrue(bar.waitForExistence(timeout: 5))
@@ -230,7 +231,6 @@ final class MDMdERegressionTests: XCTestCase {
         dragPage(in: app, x: 0.5, towardEnd: true)
         XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: true, timeout: 4))
         XCTAssertGreaterThanOrEqual(pill.frame.height, 44)
-        snap("pill_collapsed")
         pill.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
         XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: false, timeout: 4), "点胶囊下方的点按区应展开顶栏")
     }
@@ -250,6 +250,41 @@ final class MDMdERegressionTests: XCTestCase {
         let newTab = app.buttons["在新标签页预览"].firstMatch
         XCTAssertTrue(newTab.waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["在当前标签页预览"].exists)
+    }
+
+    /// 打字时底栏收起，收起键盘后回到原位；往下滚时底栏留在原位，只收顶栏。
+    @MainActor
+    func testBottomBarHidesWhileTypingAndStaysWhenScrolling() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        let bar = app.otherElements["sheetControlBar"].firstMatch
+        guard bar.waitForExistence(timeout: 3) else {
+            throw XCTSkip("这条用例需要手机的竖屏底栏")
+        }
+        MDMdEUITestSupport.resetToStartPage(app)
+        XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "10万字长文.md", in: app))
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        let grabber = app.buttons["表单控制柄"].firstMatch
+        XCTAssertTrue(grabber.waitForExistence(timeout: 4))
+        let restingY = grabber.frame.midY
+
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.2)).tap()
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 4), "开始打字时底栏应收起")
+        let endEditing = app.buttons.matching(
+            NSPredicate(format: "label == '隐藏键盘' OR label == '完成'")
+        ).firstMatch
+        XCTAssertTrue(endEditing.waitForExistence(timeout: 5))
+        endEditing.tap()
+        XCTAssertTrue(bar.waitForExistence(timeout: 5), "收起键盘后底栏应回来")
+        XCTAssertTrue(grabber.waitForExistence(timeout: 3))
+        sleep(1)
+        XCTAssertEqual(grabber.frame.midY, restingY, accuracy: 1)
+
+        dragPage(in: app, x: 0.55, towardEnd: true)
+        XCTAssertTrue(app.buttons["展开地址栏与工具栏"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        XCTAssertTrue(bar.exists, "往下滚时底栏不收")
+        XCTAssertEqual(grabber.frame.midY, restingY, accuracy: 1)
     }
 
     @MainActor

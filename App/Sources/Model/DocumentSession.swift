@@ -56,6 +56,8 @@ final class DocumentSession {
     @ObservationIgnored var previewSnapshotProvider: ((TabSnapshotQuality) -> TabContentSnapshot?)?
     /// 直接触发预览滚到指定源码行的轻量通道（绕开 SwiftUI 视图树 diff）。
     @ObservationIgnored var previewScrollHandler: ((Double) -> Void)?
+    /// 并排时编辑区和预览谁带谁滚（两个方向同一套规则，见 MarkdownCore.ScrollSyncLogic）。
+    @ObservationIgnored var scrollSync = ScrollSyncLogic()
 
     @ObservationIgnored private var editorControllers: [UUID: EditorViewController] = [:]
     @ObservationIgnored private var controllerAccessOrder: [UUID] = []
@@ -161,7 +163,12 @@ final class DocumentSession {
         let controller = EditorViewController(preferences: preferences)
         controller.onUserTextEdit = { [weak self, weak controller] in
             guard let self, let controller else { return }
+            // 在编辑区打字：由编辑区带预览滚
+            self.scrollSync.userDidInteract(with: .editor)
             self.handleUserTextEdit(from: windowID, controller: controller)
+        }
+        controller.onUserInteraction = { [weak self] in
+            self?.scrollSync.userDidInteract(with: .editor)
         }
         controller.onOpenLink = { [weak self] raw, inNewTab in
             self?.onOpenLink(raw, inNewTab)
@@ -175,7 +182,10 @@ final class DocumentSession {
         controller.onTopLineChanged = { [weak self] line in
             guard let self else { return }
             self.liveTopLine = line
-            self.previewScrollHandler?(line)
+            // 编辑区领头时带预览走；编辑区是被预览带着滚的时候，这里不回传
+            if let target = self.scrollSync.topLineDidChange(line, on: .editor) {
+                self.previewScrollHandler?(target)
+            }
         }
         controller.onScrollChromeUpdate = onScrollChromeUpdate
 
@@ -194,6 +204,25 @@ final class DocumentSession {
 
     func existingEditorController(for windowID: UUID) -> EditorViewController? {
         editorControllers[windowID]
+    }
+
+    // MARK: 并排时的双向滚动（和编辑区那一头对称：开始拖动的一边领头，被带着走的一边不回传）
+
+    /// 用户开始拖动预览：从这时起由预览带编辑区滚。
+    func previewUserDidInteract() {
+        scrollSync.userDidInteract(with: .preview)
+    }
+
+    /// 并排时预览报来它顶端的源码行号：预览领头就让这个窗口的编辑区跟过去。
+    func previewTopLineDidChange(_ line: Double, windowID: UUID) {
+        guard let target = scrollSync.topLineDidChange(line, on: .preview) else { return }
+        liveTopLine = target
+        editorControllers[windowID]?.syncScroll(toTopLine: target)
+    }
+
+    /// 进入并排时由编辑区领头（人是从编辑区点开预览的）。
+    func resetScrollSync() {
+        scrollSync = ScrollSyncLogic()
     }
 
     func updatePreferences(_ preferences: EditorPreferences) {

@@ -462,6 +462,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
     /// 打开链接：第二个参数指定在不在新标签页打开，nil 按设置
     let onOpenLink: (String, Bool?) -> Void
     let onScrollToLine: ((Double) -> Void)?
+    /// 用户开始拖动预览：并排时从这时起由预览带编辑区滚（ScrollSyncLogic，和编辑区那一头同一套规则）
+    var onUserBeganScrolling: (() -> Void)?
     /// 滚动状态报给顶栏收起逻辑（ScrollChromeState）。取自网页视图自己的滚动视图，能分清按下、松手、停稳
     var onScrollChromeUpdate: ((ScrollChromeSample) -> Void)?
     var onRemoteMediaDetected: ((Int) -> Void)?
@@ -629,6 +631,11 @@ struct GFMPreviewWebView: UIViewRepresentable {
 
       let scrollRaf = 0;
       let lastY = 0;
+      // 手指按上预览（或用触控板滚）时，程序滚动留下的「不回报」窗口作废：接下来是人在滚，要马上报，
+      // 编辑区才能立刻跟上（编辑区那一头的程序滚动标记是同步清掉的，两边一样快）
+      const userTouched = () => { document.documentElement.dataset.ignoreScrollUntil = '0'; };
+      window.addEventListener('touchstart', userTouched, { passive: true, capture: true });
+      window.addEventListener('wheel', userTouched, { passive: true, capture: true });
       window.addEventListener('scroll', () => {
         const until = Number(document.documentElement.dataset.ignoreScrollUntil || 0) || 0;
         if (Date.now() < until) { lastY = window.scrollY; return; }
@@ -730,10 +737,17 @@ struct GFMPreviewWebView: UIViewRepresentable {
             webView?.evaluateJavaScript("MDPreview.setBase('\(escaped)'); 0", in: nil, in: .page, completionHandler: nil)
         }
 
+        /// 滚到源码第 line 行（带小数）。并排时跟着编辑区滚走这里，和编辑区那一头（`EditorViewController.syncScroll`）
+        /// 做的事一样：正在惯性滚动的先停下，再滚到位；页面上的程序滚动不回报位置（ignoreScrollUntil）。
+        /// 发不发、多小的变化不发，由 ScrollSyncLogic 统一管，这里只略过完全相同的行号。
         func scrollToLine(_ line: Double) {
-            guard isPageReady, let webView else { return }
-            if let lastSyncedLine, abs(lastSyncedLine - line) <= 0.08 { return }
+            guard isPageReady, let webView, line.isFinite else { return }
+            if let lastSyncedLine, abs(lastSyncedLine - line) < 0.0005 { return }
             lastSyncedLine = line
+            let scrollView = webView.scrollView
+            if scrollView.isDecelerating {
+                scrollView.setContentOffset(scrollView.contentOffset, animated: false)
+            }
             webView.evaluateJavaScript("MDPreview.scrollToLine(\(line)); 0", in: nil, in: .page, completionHandler: nil)
         }
 
@@ -942,6 +956,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            parent.onUserBeganScrolling?()
             parent.onScrollChromeUpdate?(ScrollChromeSample(.dragBegan, scrollView: scrollView))
         }
 

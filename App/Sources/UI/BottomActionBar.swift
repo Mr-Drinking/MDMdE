@@ -27,7 +27,7 @@ struct SheetControlBar: View {
                 .frame(maxWidth: .infinity, minHeight: 44)
             MoreMenuButton(iconSize: Self.iconSize)
                 .frame(maxWidth: .infinity, minHeight: 44)
-            PreviewToggleButton(isRegularWidth: false, iconSize: Self.iconSize)
+            PreviewToggleButton(allowsSplit: false, iconSize: Self.iconSize)
                 .frame(maxWidth: .infinity, minHeight: 44)
             TabsOverviewButton(iconSize: Self.iconSize)
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -72,7 +72,7 @@ struct NavHistoryCapsule: View {
 }
 
 struct WideTrailingToolsCapsule: View {
-    let isRegularWidth: Bool
+    let allowsSplit: Bool
     var compactHeight: CGFloat = 44
 
     var body: some View {
@@ -82,7 +82,7 @@ struct WideTrailingToolsCapsule: View {
         HStack(spacing: 2) {
             MoreMenuButton(iconSize: iconSize)
                 .frame(width: buttonWidth, height: compactHeight)
-            PreviewToggleButton(isRegularWidth: isRegularWidth, iconSize: iconSize)
+            PreviewToggleButton(allowsSplit: allowsSplit, iconSize: iconSize)
                 .frame(width: buttonWidth, height: compactHeight)
             TabsOverviewButton(iconSize: iconSize)
                 .frame(width: buttonWidth, height: compactHeight)
@@ -340,7 +340,8 @@ struct DocumentShareMenuItems: View {
 }
 
 struct PreviewToggleButton: View {
-    let isRegularWidth: Bool
+    /// 能不能左右并排：和边栏同一个条件（WorkspaceShell 的 usesSidebar），小手机横屏也算
+    let allowsSplit: Bool
     var iconSize: CGFloat = 20
     @Environment(WindowModel.self) private var model
 
@@ -348,7 +349,7 @@ struct PreviewToggleButton: View {
         let isDoc = model.currentDocument != nil
         let isPreviewing = isDoc && model.currentDisplay != .edit
         let options = PreviewMode.allCases.filter { mode in
-            mode != .auto && (isRegularWidth || mode != .split)
+            mode != .auto && (allowsSplit || mode != .split)
         }
 
         Menu {
@@ -356,13 +357,13 @@ struct PreviewToggleButton: View {
                 Section("这次用") {
                     ForEach(options) { mode in
                         Button(mode.displayTitle, systemImage: mode.symbol) {
-                            model.showPreview(mode, regularWidth: isRegularWidth)
+                            model.showPreview(mode, allowsSplit: allowsSplit)
                         }
                     }
                 }
                 if isPreviewing {
                     Button("返回编辑", systemImage: "pencil") {
-                        model.tapPreview(regularWidth: isRegularWidth)
+                        model.tapPreview(allowsSplit: allowsSplit)
                     }
                 }
             }
@@ -375,7 +376,7 @@ struct PreviewToggleButton: View {
                 .contentShape(Rectangle())
         } primaryAction: {
             guard isDoc else { return }
-            model.tapPreview(regularWidth: isRegularWidth)
+            model.tapPreview(allowsSplit: allowsSplit)
         }
         .tint(isPreviewing ? .accentColor : .primary)
         .accessibilityLabel(isPreviewing ? "退出预览" : "预览")

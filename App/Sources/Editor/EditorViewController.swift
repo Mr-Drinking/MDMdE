@@ -70,6 +70,8 @@ final class EditorViewController: UIViewController,
     var onShowToast: ((String) -> Void)?
     var onSavePastedImage: ((UIImage) -> String?)?
     var onTopLineChanged: ((Double) -> Void)?
+    /// 用户在编辑区里动了（开始拖动、移动插入点）：并排时从这时起由编辑区带预览滚（ScrollSyncLogic）
+    var onUserInteraction: (() -> Void)?
     /// 滚动状态报给顶栏收起逻辑（ScrollChromeState，Chrome 式跟手收起）
     var onScrollChromeUpdate: ((ScrollChromeSample) -> Void)?
     var onKeyboardVisibilityChanged: ((Bool) -> Void)?
@@ -577,6 +579,7 @@ final class EditorViewController: UIViewController,
         NotificationCenter.default.removeObserver(self)
         onUserTextEdit = nil
         onTopLineChanged = nil
+        onUserInteraction = nil
         onScrollChromeUpdate = nil
         onKeyboardVisibilityChanged = nil
         onPerformClose = nil
@@ -639,6 +642,47 @@ final class EditorViewController: UIViewController,
             return Double(structureModule.lineIndex.zeroBasedLine(atUTF16Offset: offset))
         }
         return 0
+    }
+
+    /// 并排时跟着预览滚：把源码第 line 行（带小数）放到视口顶端，是 `currentTopLine` 的反算。
+    /// 和预览那一头（`GFMPreviewWebView.Coordinator.scrollToLine`）做的事一样：正在惯性滚动的先停下，
+    /// 再滚到位；程序滚动不回报位置，不动插入点。
+    func syncScroll(toTopLine line: Double) {
+        guard isViewLoaded, !isTornDown, textView.bounds.height > 0, line.isFinite else { return }
+        isProgrammaticScroll = true
+        defer { isProgrammaticScroll = false }
+        if textView.isDecelerating {
+            textView.setContentOffset(textView.contentOffset, animated: false)
+        }
+        // TextKit 2 对视口外的段落高度是估算的：滚过去以后那一带真正排了版，目标段落的位置可能变，再对一次
+        for _ in 0..<2 {
+            guard let targetY = contentOffsetY(forTopLine: line) else { break }
+            if abs(textView.contentOffset.y - targetY) < 0.5 { break }
+            textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: targetY), animated: false)
+            textView.layoutIfNeeded()
+        }
+        lastObservedScrollY = textView.contentOffset.y
+    }
+
+    /// 让源码第 line 行（带小数）落在视口顶端要用的 contentOffset.y。
+    /// 换算和 `currentTopLine` 相反：可见区顶端（扣掉顶栏和正文上边距）= 这一行所在段落的顶 + 小数部分 × 段落高。
+    private func contentOffsetY(forTopLine line: Double) -> CGFloat? {
+        guard let storage = contentStorage, let layoutManager = textView.textLayoutManager else { return nil }
+        let minY = -textView.adjustedContentInset.top
+        let maxY = max(minY, textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom)
+        // currentTopLine 在可见区还没越过正文上边距时一律报 0，反过来第 0 行就是滚到最顶上
+        if line <= 0 { return minY }
+        let baseLine = Int(line.rounded(.down))
+        let fraction = CGFloat(line - Double(baseLine))
+        let offset = min(structureModule.lineIndex.utf16Offset(forZeroBasedLine: baseLine), textView.textStorage.length)
+        guard let location = storage.location(storage.documentRange.location, offsetBy: offset),
+              let fragment = layoutManager.textLayoutFragment(for: location)
+        else { return nil }
+        layoutManager.ensureLayout(for: fragment.rangeInElement)
+        let frame = fragment.layoutFragmentFrame
+        let visibleTopY = frame.minY + fraction * frame.height
+        let y = visibleTopY - textView.adjustedContentInset.top + textView.textContainerInset.top
+        return min(max(y, minY), maxY)
     }
 
     func updatePreferences(_ newPreferences: EditorPreferences) {
@@ -817,6 +861,10 @@ final class EditorViewController: UIViewController,
 
     func textViewDidChangeSelection(_ textView: UITextView) {
         formatBarModule.updateUndoRedoButtons()
+        // 用户在编辑区里挪插入点（点按、方向键），编辑区会跟着插入点滚，这时该由编辑区带预览
+        if textView.isFirstResponder, !isProgrammaticReload, !isProgrammaticScroll, !isApplyingSessionEdit {
+            onUserInteraction?()
+        }
     }
 
     func textView(
@@ -847,6 +895,7 @@ final class EditorViewController: UIViewController,
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        onUserInteraction?()
         onScrollChromeUpdate?(ScrollChromeSample(.dragBegan, scrollView: scrollView))
     }
 

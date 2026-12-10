@@ -1767,7 +1767,7 @@ final class WindowModel {
         }
     }
 
-    func tapPreview(regularWidth: Bool) {
+    func tapPreview(allowsSplit: Bool) {
         guard currentDocument != nil, tabs.indices.contains(currentIndex) else { return }
         if let doc = currentDocument, let session = sessions.existingSession(for: doc) {
             session.existingEditorController(for: windowID)?.dismissFindNavigatorIfActive()
@@ -1776,14 +1776,15 @@ final class WindowModel {
             if tabs[currentIndex].display != .edit {
                 tabs[currentIndex].display = .edit
             } else {
-                showPreview(previewMode, regularWidth: regularWidth)
+                showPreview(previewMode, allowsSplit: allowsSplit)
             }
         }
     }
 
-    func showPreview(_ mode: PreviewMode, regularWidth: Bool) {
+    /// allowsSplit：放不放得下左右并排，和边栏同一个条件（WorkspaceShell 的 usesSidebar），小手机横屏也算。
+    func showPreview(_ mode: PreviewMode, allowsSplit: Bool) {
         guard let doc = currentDocument, tabs.indices.contains(currentIndex) else { return }
-        let effectiveSplit = (mode == .split || (mode == .auto && regularWidth)) && regularWidth
+        let effectiveSplit = (mode == .split || mode == .auto) && allowsSplit
         if let session = sessions.existingSession(for: doc) {
             session.existingEditorController(for: windowID)?.dismissFindNavigatorIfActive()
         }
@@ -1791,11 +1792,11 @@ final class WindowModel {
         withAnimation(.snappy(duration: 0.22)) {
             switch mode {
             case .auto:
-                tabs[currentIndex].display = regularWidth ? .split : .preview
+                tabs[currentIndex].display = allowsSplit ? .split : .preview
             case .inPlace:
                 tabs[currentIndex].display = .preview
             case .split:
-                tabs[currentIndex].display = regularWidth ? .split : .preview
+                tabs[currentIndex].display = allowsSplit ? .split : .preview
             case .newTab:
                 newTab(page: .document(doc), display: .preview, openerID: selectedID)
             }

@@ -2,7 +2,10 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 文稿页：承载保活的模块化 TextKit 2 编辑器、真实 GFM 预览（双向同步滚动、字号一致）与宽屏并排。
+// 文稿页：承载保活的模块化 TextKit 2 编辑器、真实 GFM 预览（字号一致）与并排。
+//   · 并排的条件和边栏一样（WorkspaceShell 的 usesSidebar：常规宽度，或横屏且宽度够），小手机横屏也能并排（作者定，2026-12-10）；
+//   · 并排时两边互相带着滚：开始拖动哪一边就由哪一边带另一边，两个方向同一套规则（MarkdownCore.ScrollSyncLogic）；
+//     仅预览时记下预览滚到的行，回到编辑时编辑区跳过去；
 //   · 编辑区在「仅编辑」「并排」「仅预览」三种方式里始终是同一个宿主、同一个视图身份，只在旁边增减预览
 //     （仅预览时编辑器留在下面不显示）。不再随显示方式换分支，两个容器不会同时去认领同一个编辑器（审计第一节第 1 条）；
 //   · 每个窗口有自己的编辑器控制器（DocumentSession 按 windowID 分开），多窗口开同一篇不互相抢；
@@ -20,10 +23,11 @@ struct DocumentTabView: View {
     let scrollIndicatorBottomInset: CGFloat
     let topSafeArea: CGFloat
     let bottomSafeArea: CGFloat
+    /// 能不能左右并排：和边栏同一个条件（WorkspaceShell 的 usesSidebar）
+    let allowsSplit: Bool
     let onScrollChromeUpdate: (ScrollChromeSample) -> Void
 
     @Environment(WindowModel.self) private var model
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var colorScheme
 
     private var display: DocDisplay {
@@ -43,7 +47,7 @@ struct DocumentTabView: View {
                 session: session,
                 path: path,
                 display: display,
-                isRegularWidth: horizontalSizeClass == .regular,
+                allowsSplit: allowsSplit,
                 surfaceBackground: surfaceBackground,
                 chromeTopInset: chromeTopInset,
                 chromeBottomInset: chromeBottomInset,
@@ -68,7 +72,7 @@ private struct DocumentSessionContentView: View {
     let session: DocumentSession
     let path: String
     let display: DocDisplay
-    let isRegularWidth: Bool
+    let allowsSplit: Bool
     let surfaceBackground: Color
     let chromeTopInset: CGFloat
     let chromeBottomInset: CGFloat
@@ -90,9 +94,9 @@ private struct DocumentSessionContentView: View {
         }
     }
 
-    /// 宽屏并排；窄屏选了并排也按仅预览处理（并排需要常规宽度）。
-    private var showsSplit: Bool { display == .split && isRegularWidth }
-    private var showsPreviewOnly: Bool { display == .preview || (display == .split && !isRegularWidth) }
+    /// 放得下就并排；放不下时选了并排也按仅预览处理。
+    private var showsSplit: Bool { display == .split && allowsSplit }
+    private var showsPreviewOnly: Bool { display == .preview || (display == .split && !allowsSplit) }
     private var showsPreview: Bool { showsSplit || showsPreviewOnly }
 
     var body: some View {
@@ -131,6 +135,10 @@ private struct DocumentSessionContentView: View {
         .onAppear {
             wireCloseCommand()
             previewInitialLine = session.previewScrolledLine ?? editorController.currentTopLine
+            // 一出现就是并排（转到横屏、切到并排的标签页）：整页是新建的，预览从上面这一行开始
+            if showsSplit {
+                alignForSplit()
+            }
         }
         .onChange(of: path) { _, _ in
             wireCloseCommand()
@@ -142,6 +150,11 @@ private struct DocumentSessionContentView: View {
                 previewInitialLine = currentLine
                 session.liveTopLine = currentLine
                 session.previewScrolledLine = nil
+                // 从编辑区点开并排：由编辑区领头
+                session.resetScrollSync()
+            } else if oldDisplay == .preview && newDisplay == .split && allowsSplit {
+                // 仅预览时长按改成并排：两边对到预览正看着的地方
+                alignForSplit()
             } else if oldDisplay != .edit && newDisplay == .edit {
                 if let line = session.previewScrolledLine {
                     editorController.scrollToZeroBasedLine(Int(line.rounded(.down)), animated: false)
@@ -160,6 +173,21 @@ private struct DocumentSessionContentView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("保存时会改用UTF-8编码写回这个文件。只用旧编码打开它的其他App可能显示乱码。")
+        }
+    }
+
+    /// 进入并排：由编辑区领头；刚才在仅预览里滚过的话（竖屏看预览再转到横屏、长按改成并排），两边都对到预览正看着的那一行。
+    /// 等这一轮布局和换宽的动画过去再对：编辑区和预览都变成半宽，按旧宽度算的位置换行一变就不准了。
+    private func alignForSplit() {
+        session.resetScrollSync()
+        guard let line = session.previewScrolledLine else { return }
+        session.previewScrolledLine = nil
+        session.liveTopLine = line
+        let controller = editorController
+        let session = session
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            controller.syncScroll(toTopLine: line)
+            session.previewScrollHandler?(line)
         }
     }
 
@@ -249,11 +277,16 @@ private struct DocumentSessionContentView: View {
                 model.openMarkdownLink(href, fromDocument: path, inNewTab: inNewTab)
             },
             onScrollToLine: { line in
-                if display == .preview {
+                if showsSplit {
+                    session.previewTopLineDidChange(line, windowID: model.windowID)
+                } else if showsPreviewOnly {
                     session.previewScrolledLine = line
                 }
             }
         )
+        preview.onUserBeganScrolling = {
+            session.previewUserDidInteract()
+        }
         preview.onScrollChromeUpdate = { sample in
             onScrollChromeUpdate(sample)
         }

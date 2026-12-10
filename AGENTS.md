@@ -92,6 +92,8 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   （`spikes/02-preview-web/build.mjs` 的 `noElk`）；升级 Mermaid 后构建报这一步的错，是它注册排版器的写法变了。
 - Swift 调不了 C 的可变参数函数，比如 libgit2 的 `git_libgit2_opts`：要在 C 里包一层不带可变参数的函数。
 - 预览页设置 `<base>` 之后，`#锚点` 链接会解析到别处，要由脚本接管。
+- App 里预览的滚动位置由 `PreviewWebView.swift` 注入 `.defaultClient` 世界的桥接脚本上报；`spikes/02-preview-web/src/preview.js` 自己的 `scroll` 监听在 App 里不装
+  （页面世界拿不到原生的消息处理器，只给演示页用）。改上报逻辑改桥接脚本；两个世界共用 DOM，程序滚动的「不回报」窗口放在 `dataset.ignoreScrollUntil` 上。
 - 语言服务用的 Markdown 解析器必须识别 YAML 头，否则它会被当成二级标题。
 - Swift 里 `"\r\n"` 是一个 `Character`。处理换行符时按字节或按 Unicode 标量处理，不要按字符。
 - 不要往源文件里插入中英文之间的空格。间距是排版层的事：编辑器靠系统，预览页靠样式表里的 `text-autospace`。

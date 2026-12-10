@@ -156,7 +156,8 @@ private struct SidebarShell: View {
                 isWideChrome: true,
                 onToggleSidebar: toggleSidebar
             )
-            // 详情列还原真实的尺寸类：横屏小屏手机不会因此被当成宽屏去并排预览
+            // 详情列还原真实的尺寸类：起始页边距、顶栏间距等仍按真实宽窄排。
+            // 并排预览不看尺寸类，和边栏同一个条件（TabDetailWorkspace 的 usesSidebar），小手机横屏也能并排
             .environment(\.horizontalSizeClass, realHorizontalSizeClass)
             .toolbar(.hidden, for: .navigationBar)
         }
@@ -271,8 +272,9 @@ private struct PersistentFileSheet: View {
             // 拉起、收起时只改透明度，不加上、拿掉，列表和控制栏不会跳
             FileTreePanel(
                 isSheet: true,
-                // 收在最低一档时「文件」那一行不占地方，往上拉多少就多占多少，到 70pt 为止（FileTreePanel.sheetHeaderLayoutHeight）
-                sheetHeaderLayoutHeight: min(70, max(0, liveHeight - WindowModel.collapsedFileSheetHeight))
+                // 收在最低一档时「文件」那一行不占地方，往上拉多少就多占多少，到 60pt 为止（FileTreePanel.sheetHeaderLayoutHeight；
+                // 下面另有 10pt 留白，列表仍从 70pt 处开始）
+                sheetHeaderLayoutHeight: min(60, max(0, liveHeight - WindowModel.collapsedFileSheetHeight))
             )
                 .opacity(reveal)
                 .allowsHitTesting(reveal > 0.5)
@@ -971,6 +973,8 @@ private struct TabDetailWorkspace: View {
                 scrollIndicatorBottomInset: indicatorBottomInset,
                 topSafeArea: topSafeArea,
                 bottomSafeArea: bottomSafeArea,
+                // 并排的条件和边栏一样：用边栏的布局（常规宽度，或横屏且够宽）就能并排（作者定，2026-12-10）
+                allowsSplit: usesSidebar,
                 onScrollChromeUpdate: handleScrollChromeUpdate
             )
         }

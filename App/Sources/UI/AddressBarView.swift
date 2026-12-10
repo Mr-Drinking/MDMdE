@@ -115,7 +115,8 @@ struct WideTopBar: View {
             } else {
                 if isRegularWidth { Spacer(minLength: 4) }
                 WideTrailingToolsCapsule(
-                    isRegularWidth: isRegularWidth,
+                    // 宽顶栏只在用边栏的布局里出现，并排的条件和边栏一样
+                    allowsSplit: usesSidebar,
                     compactHeight: barHeight
                 )
                 .transition(.opacity)

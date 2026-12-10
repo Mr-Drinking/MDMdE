@@ -525,6 +525,9 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 **含义。** 明确限定为 GNU GPL 仅第 3 版（`GPL-3.0-only`，按 GPLv3 第 14 条，不含「或任何更新版本」），
 并附 `libgit2` 链接例外（`LINKING-EXCEPTION.md`）。任何人可以拿到源码、修改、再分发，但衍生作品也必须以 GPLv3 开源。可以收费。
 
+本节说的「审计」指 2026-12-08 的法律与许可审计（`docs/audit-legal-v0.1.3.md`）。2026-12-10 把只记在它里面的事挪进本节的「合规待办」和
+「请律师看的问题」之后，那份审计删掉了，原文用 `git log -- docs/audit-legal-v0.1.3.md` 找。
+
 **依赖是否兼容（同时满足 GPL-3.0-only 与 App Store 上架）。**
 
 白名单（SPDX 标识，2026-12-08 按审计放宽并写成标识，`AGENTS.md` 第 5 条）：`MIT`、`ISC`、`BSD-2-Clause`、`BSD-3-Clause`、`Apache-2.0`、`Zlib`、
@@ -583,7 +586,7 @@ GitHub 服务条款默认的 `inbound = outbound` 无法覆盖这项额外授权
 - 第 4 条：第三方材料要在 PR 里标明来源和许可证，许可证须在白名单内，第 2、3 条只涉及贡献者自己持有的权利；
 - 第 5 条：贡献者确认有权作出这些授权（含雇主、客户的权利）；第 6 条：不提供担保；第 7 条：版本，贡献按提交时同意的版本。
 
-著作人身权（审计附录 A 的可选条款）没有放进 1.1 版，留给律师定（2026-12-08）。第 1.0 版没有外部贡献者签过，直接换成 1.1 版。
+著作人身权（审计附录 A 的可选条款）没有放进 1.1 版，留给律师定（2026-12-08）；候选文本见下面的「请律师看的问题」。第 1.0 版没有外部贡献者签过，直接换成 1.1 版。
 
 确认方式：PR 模板里勾选；PR 以外的补丁在提交说明里写「I agree to the MDMdE Contributor Terms version 1.1」。
 **收第一份外部 PR 之前启用签署机器人**（2026-12-08 定），签署记录存在仓库里，条款升版后重签；候选 CLA Assistant Lite，
@@ -613,41 +616,69 @@ GitHub 服务条款默认的 `inbound = outbound` 无法覆盖这项额外授权
 
 **提交署名与 AI 写的代码**（2026-12-08）。作者本人的提交统一署名 Mr. Drinking（当天改写过一次历史，统一了作者身份）；
 AI 编码代理写的提交保留它自己的署名（Claude），并带 `Co-Authored-By`，如实反映开发方式。完全由 AI 生成的内容能否受著作权保护，
-各国结论不一（审计第 8 条）；GPL、「只许官方 App 上架」和版权投诉都以著作权为前提，所以保留人的创作证据（ADR、设计文档、审阅记录、
-改动说明），商标也更要紧（见下面的待办）。审阅时留意 AI 有没有原样吐出别处的代码，尤其是 GPL 代码。
+各国结论不一（审计第 8 条）：美国版权局 2025-01-29 的报告（Copyright and Artificial Intelligence, Part 2: Copyrightability）认为
+完全由 AI 生成的内容不受保护，只给提示词一般不够，人对 AI 产出的选择、编排、修改可以受保护；北京互联网法院 2023 年 11 月的李某诉刘某案
+认定体现了人的智力投入（提示词、参数、反复调整和筛选）的 AI 生成图片构成作品，之后的案件要求拿出生成过程的记录作证据。
+GPL、「只许官方 App 上架」和版权投诉都以著作权为前提，所以保留人的创作证据（ADR、设计文档、审阅记录、改动说明；会话记录方便的话按版本存档），
+商标也更要紧（见下面的待办）。发版权投诉时，主张人写的部分（设计、文档、界面文字、对代码的选择与编排、人工修改）以及整体作为汇编作品的权利；
+「© 2026 Mr. Drinking」照写，但不要把它当作证明（推断）。审阅时留意 AI 有没有原样吐出别处的代码，尤其是 GPL 代码。
 
-阶段 1 与上架前的合规待办（2026-12-09 更新状态）：
+阶段 1 与上架前的合规待办（2026-12-10 更新状态）：
 
 - 已完成（2026-12-08、09）：
   - 源文件头加注 `SPDX-License-Identifier: GPL-3.0-only` 及指向 `LINKING-EXCEPTION.md` 和 `TRADEMARKS.md` 的声明（正式工程、`Packages/`、预览页源码）；
     实验 02、03 的 `package.json` 改为 `GPL-3.0-only` 并加 `"private": true`。
   - 构建时生成第三方声明，去掉 ELK（见上）。
   - App 里的「设置 → 关于 → 法律信息」：版权、GPL 声明与不提供担保、GPL 全文、两份附加条款、源代码地址、第三方组件及其许可证全文
-    （GPLv3 第 5(d) 条）。还没在模拟器上构建，等作者在 Mac 上验收。
+    （GPLv3 第 5(d) 条）。0.1.4 起随每版编进 App，但 UI 测试 `testLegalInformationPage` 没跑过，页面还没人验收（2026-12-10 查）。
   - 隐私清单（`App/Resources/PrivacyInfo.xcprivacy`：UserDefaults 原因 `CA92.1`，文件时间戳原因 `C617.1`、`3B52.1`、`DDA9.1`，不追踪、不收集）
     和出口合规键 `ITSAppUsesNonExemptEncryption: false`。阶段 2 接入 libgit2 的 HTTPS、SSH 和 CryptoKit 签名后重新判断出口合规；
-    首发上欧盟区，法国对加密产品另有申报要求，到时一起看（未核实）。
+    首发上欧盟区，法国对加密产品另有申报要求，到时一起看（未核实）。苹果文档还提醒，用豁免加密的可能要向美国政府交年度自我分类报告，
+    适不适用也到时确认（未验证）。2026-12-10 按 v0.1.9 的代码重扫，要声明原因的接口仍只有 UserDefaults 和文件时间戳，隐私清单不用改。
 - 上架前要做：
   - 仓库公开；每次上传 App Store Connect 都打标签（如 `v0.1.3-4`），标签里要有构建脚本、`project.yml`、锁文件、前端源码和 `dist/`
     （GPLv3 第 6(d) 条）。法律信息页的源码链接现在指向仓库首页，打标签后可以改成指向对应版本。阶段 2 起把 libgit2 源码包的 SHA-256 写进构建脚本，
     源码包挂在对应的 GitHub Release 上。
   - 公开仓库配置开源占位图标，官方图标与品牌素材放在独立路径并在发布构建时注入（审计建议集中到 `Config/Branding.xcconfig` 加一张字符串表）。
+    2026-12-10 查：`AppIcon.appiconset` 里连占位图标都没有，没有图标不能提交审核；「斟酌」写死在 `project.yml`、`InfoPlist.strings` 和 10 个 Swift 文件里。
+  - 预览页仍从冻结的实验目录打进 App（`project.yml` 引用 `spikes/02-preview-web/dist`）。阶段 1 后期搬到正式目录（比如 `Web/Preview/`），
+    第三方声明的生成跟着搬（审计第 9 条）。
   - 商标：在国家知识产权局的商标网查「斟酌」「MDMdE」在第 9 类（软件）、第 42 类有没有在先注册，能注册就申请；「斟酌」是常用词，
     能否核准问代理机构。图标定稿后做作品登记；可以考虑计算机软件著作权登记，申请时如实说明开发方式。
   - 隐私政策网址：文稿只在本机和用户选的位置；预览遇到文档里的网络图片、音视频会直接连那些服务器；阶段 2 起 Git 只连用户配置的远端。
     App Store Connect 的隐私标签填「不收集数据」。中国大陆对 App 内展示隐私政策的方式另有要求，未核实。
-  - 中国大陆区：ICP 备案（见 `docs/roadmap.md`）；生成式 AI 申报「否」（首发没有生成式 AI 功能）。
+  - 中国大陆区：ICP 备案（见 `docs/roadmap.md`）；生成式 AI 申报「否」（首发没有生成式 AI 功能）。阶段 2 做提交说明生成（Foundation Models）之前，
+    重查它在国行设备上能不能用、怎么申报：苹果中国官网说 iOS 27.3 起陆续开放 Apple 智能（`docs/research/apple_platform.md`）。按 App Store Connect 的说明，
+    功能在那里没有或关掉时可以申报「否」，所以在中国大陆区关掉这个功能风险最低（审计第 7 条）。
   - 欧盟区（2026-12-09 定首发就上）：在 App Store Connect 申报经营者身份，地址、电话、邮箱会公开显示在欧盟区的产品页上，作者接受公开
     （见 `docs/roadmap.md`）。
   - 商店文案、截图、关键词里不出现 Safari 及其图标，也不放别家 App 的名字（审核指南 5.2.5、2.3.7）。
   - 收第一份外部 PR 之前启用签署机器人（见上）。
-- 以上都不是法律意见，也没有经懂开源许可的律师审阅，正式收费上架及合并外部 PR 前请专业律师过一遍最终文本
-  （贡献者条款 1.1 版、`APP_STORE.md`、`TRADEMARKS.md`、`LINKING-EXCEPTION.md`），著作人身权要不要写进贡献者条款也请律师定。
+- 以上都不是法律意见，也没有经懂开源许可的律师审阅。正式收费上架及合并外部 PR 之前，请专业律师看下面这些问题。
+
+**请律师看的问题**（2026-12-10 从审计里挪过来）：
+
+1. 最终文本：贡献者条款 1.1 版、`APP_STORE.md`、`TRADEMARKS.md`、`LINKING-EXCEPTION.md`。
+2. 本节按条文推出来的几条结论：别人的 GPL 代码不能随官方 App 上架；xdiff（LGPL-2.1+）按第 6(a) 条为每个版本公开完整对应源码就够；
+   「所有构建都不授予商标许可」是商标政策，不算 GPL 的进一步限制。
+3. 著作人身权：要不要写进贡献者条款。中国著作权法里的署名权、修改权、保护作品完整权不能转让，官方 App 会改动贡献者的代码。
+   审计起草的候选文本（未经律师审阅）：
+
+   ```
+   Moral rights. To the extent permitted by applicable law, you agree not to
+   assert moral rights in your contribution against the Maintainer's exercise
+   of the rights granted in section 2. Attribution is kept in the project's
+   version history.
+   ```
+
+4. 准据法和争议解决：贡献者条款都没写。
+5. 署名（可选，作者没定）：要不要按 GPLv3 第 7(b) 条再加一条附加条款，要求分支保留「基于 MDMdE（Mr. Drinking）」这样的署名。
+   法律信息页显示了第 5(d) 条的适当法律声明，有交互界面的分支也得照样显示版权声明和许可说明；7(b) 管的是在此之外的署名（推断）。
 
 **提醒。** 开源后别人可以拿源码自己构建、修改、分发，GPL 保证他们也得开源。App Store 上只许官方 App（见上）；在 App Store 以外的渠道，
 GPL 不阻止他们发布，名称与品牌素材（`TRADEMARKS.md`）是主要的保护。
 
-**2026-12-09 依赖：Playwright（Apache-2.0，只用于测试）。** 实验 02 的 `test/verify.mjs` 改用 Playwright 的 WebKit 测预览页（审计第十节第 2 部分），
+**2026-12-09 依赖：Playwright（Apache-2.0，只用于测试）。** 实验 02 的 `test/verify.mjs` 改用 Playwright 的 WebKit 测预览页（v0.1.3 代码审计第十节第 2 部分），
 `package.json` 的 `devDependencies` 加了 `playwright`。它不进 App 包，也不进 `dist/`，第三方声明里不列。`package-lock.json` 还没更新：
 需要先 `npm install` 并下载 WebKit 浏览器（`npx playwright install webkit`）才能跑。MathJax 的 `ui/safe` 扩展随 MathJax（Apache-2.0）一起复制进 `dist/vendor/mathjax-safe.js`，第三方声明已重新生成。
 

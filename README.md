@@ -61,7 +61,6 @@ MDMdE/
 │   ├── safari-tabs.md        主界面与 Safari 式标签页：设计、Safari 的行为拆解、照做的办法
 │   ├── roadmap.md            三个阶段、过关标准、阶段 0 收尾清单
 │   ├── audit-v0.1.9.md       v0.1.9 的问题清单：代码审查与能在 Linux 上跑的测试，下一版照它改
-│   ├── audit-legal-v0.1.3.md v0.1.3 的法律与许可审计；后续处理见 ADR-009
 │   └── research/             七份调研原始笔记（英文，带全部来源）
 ├── Packages/
 │   └── MarkdownCore/         纯 Swift 逻辑包：强调定界规则、行内扫描与段落索引、格式栏切换、表格对齐、

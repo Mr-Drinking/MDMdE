@@ -12,33 +12,16 @@ import MarkdownCore
 import SwiftUI
 import UIKit
 
-/// 编辑器、预览报上来的一次滚动状态。
-struct ScrollChromeSample {
-    enum Phase {
-        /// 手指按下开始拖
-        case dragBegan
-        /// 内容偏移变了（拖动中、惯性中，或程序滚动）
-        case scrolled
-        /// 手指抬起（之后可能还有惯性）
-        case dragEnded
-        /// 停稳了（抬手时没有惯性，或惯性放完）
-        case scrollEnded
-    }
-
-    let phase: Phase
-    /// 内容偏移（UIScrollView.contentOffset.y），滚到最顶是 -topInset
-    let offsetY: CGFloat
-    let topInset: CGFloat
-    /// 内容总高，含底部留白：滚到底时 offsetY + viewportHeight == contentHeight
-    let contentHeight: CGFloat
-    let viewportHeight: CGFloat
-
+extension ScrollChromeSample {
     init(_ phase: Phase, scrollView: UIScrollView) {
-        self.phase = phase
-        offsetY = scrollView.contentOffset.y
-        topInset = scrollView.adjustedContentInset.top
-        contentHeight = scrollView.contentSize.height + scrollView.adjustedContentInset.bottom
-        viewportHeight = scrollView.bounds.height
+        self.init(
+            phase,
+            source: ObjectIdentifier(scrollView),
+            offsetY: Double(scrollView.contentOffset.y),
+            topInset: Double(scrollView.adjustedContentInset.top),
+            contentHeight: Double(scrollView.contentSize.height + scrollView.adjustedContentInset.bottom),
+            viewportHeight: Double(scrollView.bounds.height)
+        )
     }
 }
 
@@ -52,6 +35,21 @@ final class ScrollChromeState {
     private(set) var isCollapsed = false
 
     @ObservationIgnored private var model = ScrollChromeModel(toolbarHeightDelta: 40)
+    @ObservationIgnored private var snap: Snap?
+
+    private struct Snap {
+        static let duration = 0.28
+        static let curve = UnitCurve.easeOut
+
+        let from: CGFloat
+        let to: CGFloat
+        let start: CFTimeInterval
+
+        func progress(at time: CFTimeInterval) -> CGFloat {
+            let fraction = Self.curve.value(at: (time - start) / Self.duration)
+            return from + (to - from) * CGFloat(fraction)
+        }
+    }
 
     /// 顶栏展开与收起的高度差变了（转屏、显示或隐藏标签条）。
     func setToolbarHeightDelta(_ delta: CGFloat) {
@@ -59,40 +57,20 @@ final class ScrollChromeState {
         model.toolbarHeightsDidChange(delta: Double(delta))
     }
 
-    /// 处理一次滚动。`isEnabled` 为 false 时（编辑地址栏、弹出键盘、起始页）只跟着记位置，不收顶栏。
-    func handle(_ sample: ScrollChromeSample, isEnabled: Bool) {
-        model.topInset = Double(sample.topInset)
-        model.contentHeight = Double(sample.contentHeight)
-        model.scrollViewHeight = Double(sample.viewportHeight)
-        model.isEnabled = isEnabled
-        switch sample.phase {
-        case .dragBegan:
-            model.setYContentOffset(Double(sample.offsetY))
-            model.setDragging(true)
-            model.setScrolling(true)
-        case .scrolled:
-            model.setYContentOffset(Double(sample.offsetY))
-            // 程序滚到了最顶（点状态栏回到顶部、跳到开头）：顶栏跟着展开
-            if !model.isScrolling, sample.offsetY <= -sample.topInset + 1, model.progress < 1 {
-                restore()
-                return
-            }
-        case .dragEnded:
-            model.setDragging(false)
-        case .scrollEnded:
-            model.setDragging(false)
-            if let target = model.setScrolling(false) {
-                model.animationEnded(withProgress: target)
-                publish(animated: true)
-                return
-            }
+    func handle(_ sample: ScrollChromeSample) {
+        var presentedProgress: Double?
+        if sample.phase == .dragBegan, let snap {
+            presentedProgress = Double(snap.progress(at: CACurrentMediaTime()))
+            self.snap = nil
         }
-        publish(animated: false)
+        let animated = model.handle(sample, presentedProgress: presentedProgress)
+        publish(animated: animated)
     }
 
     /// 顶栏回到展开（点收起后的小胶囊、换文稿、换标签页）。
     func restore(animated: Bool = true) {
         model.resetForNavigation()
+        if !animated { snap = nil }
         publish(animated: animated)
     }
 
@@ -101,7 +79,9 @@ final class ScrollChromeState {
         let newCollapsed = newProgress < 0.5
         guard newProgress != progress || newCollapsed != isCollapsed else { return }
         if animated {
-            withAnimation(.snappy(duration: 0.28)) {
+            let now = CACurrentMediaTime()
+            snap = Snap(from: snap?.progress(at: now) ?? progress, to: newProgress, start: now)
+            withAnimation(.timingCurve(Snap.curve, duration: Snap.duration)) {
                 progress = newProgress
                 isCollapsed = newCollapsed
             }
@@ -123,11 +103,35 @@ struct ProgressiveTopChrome<Expanded: View>: View {
     let onRestore: () -> Void
     @ViewBuilder let expanded: () -> Expanded
 
+    var body: some View {
+        TopChromeLayout(
+            progress: forcedProgress ?? state.progress,
+            isCompactHeight: isCompactHeight,
+            onRestore: onRestore,
+            onHeightDelta: state.setToolbarHeightDelta,
+            expanded: expanded
+        )
+        .animation(.snappy(duration: 0.24), value: forcedProgress)
+    }
+}
+
+private struct TopChromeLayout<Expanded: View>: View, Animatable {
+    var progress: CGFloat
+    let isCompactHeight: Bool
+    let onRestore: () -> Void
+    let onHeightDelta: (CGFloat) -> Void
+    @ViewBuilder let expanded: () -> Expanded
+
     @State private var expandedHeight: CGFloat = 0
     @State private var collapsedHeight: CGFloat = 0
 
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
     var body: some View {
-        let progress = min(1, max(0, forcedProgress ?? state.progress))
+        let progress = min(1, max(0, progress))
         ZStack(alignment: .top) {
             expanded()
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
@@ -141,9 +145,7 @@ struct ProgressiveTopChrome<Expanded: View>: View {
                 .allowsHitTesting(progress > 0.5)
                 .accessibilityHidden(progress <= 0.5)
 
-            MinimizedAddressPill(onRestore: onRestore)
-                .padding(.top, isCompactHeight ? 8 : 2)
-                .padding(.bottom, 4)
+            MinimizedAddressPill(topPadding: isCompactHeight ? 8 : 2, onRestore: onRestore)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                     collapsedHeight = height
                     updateDelta()
@@ -155,13 +157,12 @@ struct ProgressiveTopChrome<Expanded: View>: View {
                 .accessibilityHidden(progress > 0.5)
         }
         .frame(height: expandedHeight > 0 ? collapsedHeight + (expandedHeight - collapsedHeight) * progress : nil, alignment: .top)
-        .animation(.snappy(duration: 0.24), value: forcedProgress)
     }
 
     /// 滚过多少顶栏收完：取两种形态的高度差，至少 32pt（约等于 Chrome 在 iPhone 竖屏上顶栏展开与收起之差）。
-    /// 斟酌的顶栏只差约 22pt，照实算的话手指一动就收完了
+    /// 窄屏两种顶栏的高度差较小，设下限以免手指一动就收完。
     private func updateDelta() {
         guard expandedHeight > 0, collapsedHeight > 0 else { return }
-        state.setToolbarHeightDelta(max(32, expandedHeight - collapsedHeight))
+        onHeightDelta(max(32, expandedHeight - collapsedHeight))
     }
 }

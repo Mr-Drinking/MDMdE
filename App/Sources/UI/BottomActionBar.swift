@@ -149,6 +149,7 @@ struct BackNavButton: View {
         }
         .tint(.primary)
         .accessibilityLabel(model.navBehavior == .switchTab ? "上一个标签页" : "返回")
+        .accessibilityValue(model.canTapBack ? "" : "不可用")
         .accessibilityHint("按住可查看记录或更改按钮行为")
     }
 }
@@ -248,6 +249,7 @@ struct ForwardNavButton: View {
         }
         .tint(.primary)
         .accessibilityLabel(actsAsPlus ? "新建标签页" : (model.navBehavior == .switchTab ? "下一个标签页" : "前进"))
+        .accessibilityValue(enabled ? "" : "不可用")
     }
 }
 
@@ -346,40 +348,41 @@ struct PreviewToggleButton: View {
     @Environment(WindowModel.self) private var model
 
     var body: some View {
-        let isDoc = model.currentDocument != nil
-        let isPreviewing = isDoc && model.currentDisplay != .edit
-        let options = PreviewMode.allCases.filter { mode in
-            mode != .auto && (allowsSplit || mode != .split)
-        }
-
-        Menu {
-            if isDoc {
+        if model.currentDocument != nil {
+            let isPreviewing = model.currentDisplay != .edit
+            Menu {
                 Section("这次用") {
-                    ForEach(options) { mode in
+                    ForEach(model.previewMode.alternatives(allowsSplit: allowsSplit)) { mode in
                         Button(mode.displayTitle, systemImage: mode.symbol) {
                             model.showPreview(mode, allowsSplit: allowsSplit)
                         }
                     }
                 }
-                if isPreviewing {
-                    Button("返回编辑", systemImage: "pencil") {
-                        model.tapPreview(allowsSplit: allowsSplit)
-                    }
-                }
+            } label: {
+                icon(isPreviewing: isPreviewing)
+                    .foregroundStyle(isPreviewing ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+            } primaryAction: {
+                model.tapPreview(allowsSplit: allowsSplit)
             }
-        } label: {
-            Image(systemName: isPreviewing ? "eye.fill" : "eye")
-                .font(.system(size: iconSize, weight: .medium))
-                .contentTransition(.symbolEffect(.replace))
-                .foregroundStyle(isDoc ? (isPreviewing ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary)) : AnyShapeStyle(.tertiary))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-        } primaryAction: {
-            guard isDoc else { return }
-            model.tapPreview(allowsSplit: allowsSplit)
+            .tint(isPreviewing ? .accentColor : .primary)
+            .accessibilityLabel(isPreviewing ? "退出预览" : "预览")
+        } else {
+            Button {} label: {
+                icon(isPreviewing: false)
+                    .foregroundStyle(.tertiary)
+            }
+            .tint(.primary)
+            .disabled(true)
+            .accessibilityLabel("预览")
         }
-        .tint(isPreviewing ? .accentColor : .primary)
-        .accessibilityLabel(isPreviewing ? "退出预览" : "预览")
+    }
+
+    private func icon(isPreviewing: Bool) -> some View {
+        Image(systemName: isPreviewing ? "eye.fill" : "eye")
+            .font(.system(size: iconSize, weight: .medium))
+            .contentTransition(.symbolEffect(.replace))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
     }
 }
 

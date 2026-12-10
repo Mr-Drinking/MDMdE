@@ -21,7 +21,9 @@ struct WorkspaceShell: View {
     @Environment(WindowModel.self) private var model
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
 
+    @State private var scrollChrome = ScrollChromeState()
     /// 本窗口的编辑器正在输入（只认斟酌自己的文本视图，提示框里的输入框不算）。
     @State private var isEditorFocused = false
     /// 有弹窗显示时冻结常驻面板的显隐，免得面板收起时把从它上面弹出的东西一起带走。
@@ -29,6 +31,10 @@ struct WorkspaceShell: View {
     /// 屏幕键盘从开始弹出到完全收起（keyboardDidHide）。键盘还在往下收时就让面板弹回来，系统会先让面板躲着键盘往上顶，
     /// 键盘没了再落回去，底栏按钮看起来跳一下才归位（作者指出，模拟器录屏里升高约 20pt 再落回）。等键盘完全收起再出来。
     @State private var isSoftwareKeyboardShown = false
+    /// 屏幕键盘为页面弹出（编辑地址栏时弹出的不算），从开始弹出到开始往下收（keyboardWillHide）。横屏手机据此把顶栏固定收起。
+    /// 地址栏的不算：结束编辑地址栏后键盘还要约 0.3 秒才收完，算进来的话顶栏会先收成小胶囊再展开
+    @State private var isPageKeyboardShown = false
+    @State private var keyboardHeight: CGFloat = 0
     /// 编辑器的格式条还在屏幕上（收起动画放完才算退下）。接着实体键盘时系统不发键盘通知，结束编辑后格式条还没退完
     /// 面板就弹上来，被顶高约 10pt 再落回（作者用实体键盘时指出，2026-12-10；模拟器关掉屏幕键盘后录屏复现）：等格式条退下再出来
     @State private var isFormatBarOnScreen = false
@@ -41,13 +47,22 @@ struct WorkspaceShell: View {
 
             ZStack {
                 if usesSidebar {
-                    SidebarShell()
+                    SidebarShell(
+                        scrollChrome: scrollChrome,
+                        isSoftwareKeyboardShown: isSoftwareKeyboardShown,
+                        isPageKeyboardShown: isPageKeyboardShown,
+                        keyboardHeight: keyboardHeight
+                    )
                 } else {
                     TabDetailWorkspace(
                         usesSidebar: false,
                         isRegularWidth: false,
                         isWideChrome: false,
-                        onToggleSidebar: { model.toggleSidebarFromCommand() }
+                        onToggleSidebar: { model.toggleSidebarFromCommand() },
+                        scrollChrome: scrollChrome,
+                        isSoftwareKeyboardShown: isSoftwareKeyboardShown,
+                        isPageKeyboardShown: isPageKeyboardShown,
+                        keyboardHeight: keyboardHeight
                     )
                 }
             }
@@ -68,6 +83,7 @@ struct WorkspaceShell: View {
                 model.usesSidebarLayout = usesSidebar
             }
             .onChange(of: usesSidebar) { _, newValue in
+                scrollChrome.restore(animated: false)
                 model.usesSidebarLayout = newValue
                 if newValue {
                     model.collapsePersistentFileSheet()
@@ -81,6 +97,11 @@ struct WorkspaceShell: View {
         .ignoresSafeArea(.keyboard)
         // 所有顶栏下的滚动边缘效果统一用柔和样式（作者定，2026-12-09）
         .scrollEdgeEffectStyle(.soft, for: .top)
+        // 进后台时展开顶栏（Chromium 的 applicationDidEnterBackground），回来时已经是展开的。
+        // 只拉下控制中心、通知中心或弹出系统提示（非活跃）时不动；回前台也要先经过非活跃，所以不在变回活跃时判断
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { scrollChrome.restore(animated: false) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidBeginEditingNotification)) { note in
             if isOwnEditor(note.object) {
                 isEditorFocused = true
@@ -97,9 +118,18 @@ struct WorkspaceShell: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
-            // 弹出、换高度时更新；往下收（结束位置在屏幕外）时不在这里清，等 keyboardDidHide
-            guard let covered = SoftwareKeyboard.coveredHeight(note, in: ownWindow), covered > 0 else { return }
+            // 弹出、换高度时更新；往下收（结束位置在屏幕外）时不在这里清，等 keyboardWillHide、keyboardDidHide。
+            // 不看编辑器有没有焦点：UITextView 可能先发键盘通知、后发开始编辑的通知（未验证），按焦点过滤会漏掉第一次弹出
+            guard let window = ownWindow, window.isKeyWindow,
+                  let covered = SoftwareKeyboard.coveredHeight(note, in: window), covered > 0
+            else { return }
+            keyboardHeight = covered
             isSoftwareKeyboardShown = covered > SoftwareKeyboard.minimumCoveredHeight
+            if !model.isAddressEditing { isPageKeyboardShown = isSoftwareKeyboardShown }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardHeight = 0
+            isPageKeyboardShown = false
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
             isSoftwareKeyboardShown = false
@@ -111,7 +141,7 @@ struct WorkspaceShell: View {
         guard !usesSidebar else { return false }
         if let pinned = pinnedSheetVisibility { return pinned }
         // 往下滚、顶栏收过一半时底栏整块滑走（Chrome 式，底栏是系统 sheet 不能跟手挪，作者定）；面板拉起来时不算
-        let scrolledAway = model.isScrollChromeCollapsed && !model.isFileSheetExpanded
+        let scrolledAway = scrollChrome.isCollapsed && !model.isFileSheetExpanded
         return !isEditorFocused && !isFormatBarOnScreen && !model.isAddressEditing && !scrolledAway
             && !(isSoftwareKeyboardShown && !model.hasAnyModalPresented)
     }
@@ -132,6 +162,11 @@ struct WorkspaceShell: View {
 // MARK: - 宽屏：系统玻璃边栏 + 详情
 
 private struct SidebarShell: View {
+    let scrollChrome: ScrollChromeState
+    let isSoftwareKeyboardShown: Bool
+    let isPageKeyboardShown: Bool
+    let keyboardHeight: CGFloat
+
     @Environment(WindowModel.self) private var model
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -154,7 +189,11 @@ private struct SidebarShell: View {
                 usesSidebar: true,
                 isRegularWidth: realHorizontalSizeClass == .regular,
                 isWideChrome: true,
-                onToggleSidebar: toggleSidebar
+                onToggleSidebar: toggleSidebar,
+                scrollChrome: scrollChrome,
+                isSoftwareKeyboardShown: isSoftwareKeyboardShown,
+                isPageKeyboardShown: isPageKeyboardShown,
+                keyboardHeight: keyboardHeight
             )
             // 详情列还原真实的尺寸类：起始页边距、顶栏间距等仍按真实宽窄排。
             // 并排预览不看尺寸类，和边栏同一个条件（TabDetailWorkspace 的 usesSidebar），小手机横屏也能并排
@@ -647,6 +686,10 @@ private struct TabDetailWorkspace: View {
     let isRegularWidth: Bool
     let isWideChrome: Bool
     let onToggleSidebar: () -> Void
+    let scrollChrome: ScrollChromeState
+    let isSoftwareKeyboardShown: Bool
+    let isPageKeyboardShown: Bool
+    let keyboardHeight: CGFloat
 
     @Environment(WindowModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
@@ -654,10 +697,6 @@ private struct TabDetailWorkspace: View {
 
     @State private var edgeDragOffset: CGFloat = 0
     @State private var isEdgeDragging = false
-    @State private var isKeyboardVisible = false
-    @State private var keyboardHeight: CGFloat = 0
-    /// 滚动时顶栏跟着手指收起的进度（Chrome 式，ScrollChrome.swift）
-    @State private var scrollChrome = ScrollChromeState()
     /// 缓存非键盘态的真实底部安全区高度，防止收起键盘过程中 safeAreaInsets.bottom 变动导致底栏跳动。
     @State private var stableBottomSafeArea: CGFloat = 0
 
@@ -673,17 +712,14 @@ private struct TabDetailWorkspace: View {
 
     /// 横屏手机（紧凑高度）打字时把顶栏收成小胶囊，多留几行正文（审计第四节 P1）。
     private var effectiveMinimized: Bool {
-        guard !model.isAddressEditing, model.currentDocument != nil else { return false }
-        if isKeyboardVisible {
-            return verticalSizeClass == .compact
-        }
+        if let forcedChromeProgress { return forcedChromeProgress == 0 }
         return scrollChrome.isCollapsed
     }
 
     /// 不跟着滚动走时顶栏固定在哪：编辑地址栏、起始页总是展开，横屏手机打字时收起，其余时候为 nil（跟着滚动）。
     private var forcedChromeProgress: CGFloat? {
         if model.isAddressEditing || model.currentDocument == nil { return 1 }
-        if isKeyboardVisible { return verticalSizeClass == .compact ? 0 : 1 }
+        if verticalSizeClass == .compact && isPageKeyboardShown { return 0 }
         return nil
     }
 
@@ -718,7 +754,7 @@ private struct TabDetailWorkspace: View {
             let width = max(containerGeo.size.width, 1)
             let isLandscape = containerGeo.size.width > containerGeo.size.height
             let topSafe = containerGeo.safeAreaInsets.top
-            let bottomSafe = isKeyboardVisible ? stableBottomSafeArea : containerGeo.safeAreaInsets.bottom
+            let bottomSafe = isSoftwareKeyboardShown ? stableBottomSafeArea : containerGeo.safeAreaInsets.bottom
             let progress = min(1, abs(edgeDragOffset) / width)
 
             // 上下控制栏收起后，滚动条可移动区域随之拉长（内容 contentInset 保持稳定不跳动）
@@ -823,35 +859,22 @@ private struct TabDetailWorkspace: View {
             .animation(.easeInOut(duration: 0.22), value: model.isAddressEditing)
             .animation(.snappy(duration: 0.24), value: shouldShowTabStrip)
             .onAppear {
-                if !isKeyboardVisible {
+                if !isSoftwareKeyboardShown {
                     stableBottomSafeArea = containerGeo.safeAreaInsets.bottom
                 }
                 scheduleSnapshotRefresh()
             }
             .onChange(of: containerGeo.safeAreaInsets.bottom) { _, newBottom in
-                if !isKeyboardVisible {
+                if !isSoftwareKeyboardShown {
                     stableBottomSafeArea = newBottom
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
-                keyboardHeight = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect)?.height ?? 0
-                if !model.isAddressEditing {
-                    isKeyboardVisible = true
-                    if verticalSizeClass != .compact {
-                        restoreChrome()
-                    }
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-                isKeyboardVisible = false
-                keyboardHeight = 0
+            .onChange(of: forcedChromeProgress) { _, forced in
+                if forced != nil { scrollChrome.restore(animated: false) }
             }
             .onChange(of: model.selectedID) { _, _ in
                 restoreChrome()
                 scheduleSnapshotRefresh()
-            }
-            .onChange(of: scrollChrome.isCollapsed) { _, collapsed in
-                model.isScrollChromeCollapsed = collapsed
             }
             .onChange(of: model.currentPage) { _, _ in
                 restoreChrome()
@@ -875,8 +898,8 @@ private struct TabDetailWorkspace: View {
     }
 
     private func handleScrollChromeUpdate(_ sample: ScrollChromeSample) {
-        let isEnabled = !model.isAddressEditing && !isKeyboardVisible && model.currentDocument != nil
-        scrollChrome.handle(sample, isEnabled: isEnabled)
+        guard forcedChromeProgress == nil else { return }
+        scrollChrome.handle(sample)
     }
 
     private func restoreChrome() {
@@ -1001,6 +1024,8 @@ private struct TabDetailWorkspace: View {
                 allowsSplit: usesSidebar,
                 onScrollChromeUpdate: handleScrollChromeUpdate
             )
+            // 正文用固定的顶部留白，顶栏的边缘虚化随手势改变高度时，正文的布局尺寸不跟着变。
+            .ignoresSafeArea(.container, edges: .top)
         }
     }
 

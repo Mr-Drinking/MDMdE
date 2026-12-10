@@ -101,8 +101,9 @@ final class MDMdERegressionTests: XCTestCase {
     }
 
     @MainActor
-    private func launchApp() -> XCUIApplication {
+    private func launchApp(arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
+        app.launchArguments = arguments
         app.launch()
         sleep(2)
         return app
@@ -163,7 +164,7 @@ final class MDMdERegressionTests: XCTestCase {
     @MainActor
     func testSwitchingBetweenEditAndSplitTabsOfSameDocument() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
-        let app = launchApp()
+        let app = launchApp(arguments: ["-mdmde_previewMode_v1", "auto"])
         try requireRegularWidth(app)
         MDMdEUITestSupport.resetToStartPage(app)
         XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "CJK强调测试.md", in: app))
@@ -178,12 +179,9 @@ final class MDMdERegressionTests: XCTestCase {
         sleep(2)
         let exitPreview = app.buttons["退出预览"].firstMatch
         XCTAssertTrue(exitPreview.waitForExistence(timeout: 3))
-        exitPreview.press(forDuration: 1.0)
-        let split = app.buttons["并排预览（宽屏）"]
-        if split.waitForExistence(timeout: 2) {
-            split.tap()
-            sleep(2)
-        }
+        exitPreview.tap()
+        preview.tap()
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 4))
 
         // 用 ⌃Tab 之外的办法切：点标签条上的标签
         for _ in 0..<4 {
@@ -196,6 +194,98 @@ final class MDMdERegressionTests: XCTestCase {
         }
         XCTAssertEqual(app.state, .runningForeground, "编辑与并排标签页来回切换后 App 不应退出")
         XCTAssertTrue(app.textViews.firstMatch.exists)
+    }
+
+    @MainActor
+    func testScrollChromeRestoresBottomBarAfterRotationAndForeground() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        let bar = app.otherElements["sheetControlBar"].firstMatch
+        guard bar.waitForExistence(timeout: 3) else {
+            throw XCTSkip("这条用例需要手机的竖屏底栏")
+        }
+        MDMdEUITestSupport.resetToStartPage(app)
+        XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "10万字长文.md", in: app))
+        let editor = app.textViews.firstMatch
+        let pill = app.buttons["展开地址栏与工具栏"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+
+        dragPage(in: app, x: 0.5, towardEnd: true)
+        XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 4))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(app.buttons["预览"].firstMatch.waitForExistence(timeout: 5))
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: false, timeout: 4))
+
+        dragPage(in: app, x: 0.5, towardEnd: true)
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 4))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: false, timeout: 4))
+
+        // 小胶囊的点按区（读到的 frame）有 44pt 高，看得见的胶囊只有约 28pt：点胶囊下面的空白也能展开
+        dragPage(in: app, x: 0.5, towardEnd: true)
+        XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        XCTAssertGreaterThanOrEqual(pill.frame.height, 44)
+        snap("pill_collapsed")
+        pill.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+        XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: false, timeout: 4), "点胶囊下方的点按区应展开顶栏")
+    }
+
+    @MainActor
+    func testPreviewDefaultIsOmittedFromNarrowMenu() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(arguments: ["-mdmde_previewMode_v1", "auto"])
+        guard app.otherElements["sheetControlBar"].firstMatch.waitForExistence(timeout: 3) else {
+            throw XCTSkip("这条用例需要手机的竖屏底栏")
+        }
+        MDMdEUITestSupport.resetToStartPage(app)
+        XCTAssertFalse(app.buttons["预览"].firstMatch.isEnabled)
+        XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "全特性样例.md", in: app))
+        let preview = app.buttons["预览"].firstMatch
+        preview.press(forDuration: 1)
+        let newTab = app.buttons["在新标签页预览"].firstMatch
+        XCTAssertTrue(newTab.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["在当前标签页预览"].exists)
+    }
+
+    @MainActor
+    func testBothPanesDriveChromeAndSplitIsOmittedFromWideMenu() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launchApp(arguments: ["-mdmde_previewMode_v1", "auto"])
+        try requireRegularWidth(app)
+        MDMdEUITestSupport.resetToStartPage(app)
+        XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "全特性样例.md", in: app))
+        let preview = app.buttons["预览"].firstMatch
+        preview.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["在当前标签页预览"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["并排预览（宽屏）"].exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.9)).tap()
+        preview.tap()
+        let webView = app.webViews.firstMatch
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(webView.waitForExistence(timeout: 5))
+        XCTAssertTrue(editor.exists)
+
+        let pill = app.buttons["展开地址栏与工具栏"].firstMatch
+        for pane in [editor, webView] {
+            dragPage(in: pane, x: 0.66, towardEnd: true)
+            XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: true, timeout: 4), "往下滚应收起顶栏")
+            dragPage(in: pane, x: 0.66, towardEnd: false)
+            XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: false, timeout: 4), "往回滚应展开顶栏")
+        }
+    }
+
+    @MainActor
+    private func dragPage(in element: XCUIElement, x: CGFloat, towardEnd: Bool) {
+        let upper = element.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.33))
+        let lower = element.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.70))
+        let start = towardEnd ? lower : upper
+        let end = towardEnd ? upper : lower
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: 300, thenHoldForDuration: 0.1)
     }
 
     /// 审计第一节第 2 条：iPad 竖屏轻点正文，正文不能整页消失。

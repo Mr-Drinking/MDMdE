@@ -9,8 +9,11 @@ import SwiftUI
 import UIKit
 
 struct MinimizedAddressPill: View {
+    /// 胶囊上方的留白，算在点按区里
+    var topPadding: CGFloat = 0
     let onRestore: () -> Void
     @Environment(WindowModel.self) private var model
+    @ScaledMetric(relativeTo: .caption) private var capsuleHeight: CGFloat = 28
 
     var body: some View {
         Button(action: onRestore) {
@@ -30,11 +33,16 @@ struct MinimizedAddressPill: View {
                 }
             }
             .padding(.horizontal, 14)
-            .frame(height: 28)
-            .contentShape(Capsule())
+            .frame(minHeight: capsuleHeight)
+            .glassEffect(.regular.interactive(), in: Capsule())
+            // 点按区至少 44pt 高，胶囊上方的留白也算在里面，顶栏只比原来（留白 + 胶囊 + 4pt）多出凑够 44pt 的那一点。
+            // 不能把点按区伸到顶栏外面：出了顶栏的触摸直接交给下面的正文（iOS 27.2 模拟器实测）
+            .padding(.top, topPadding)
+            .padding(.bottom, 4)
+            .frame(minHeight: 44, alignment: .top)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Capsule())
         .accessibilityLabel("展开地址栏与工具栏")
     }
 }

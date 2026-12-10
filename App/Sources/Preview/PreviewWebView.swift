@@ -10,6 +10,7 @@
 //   · 网页进程连续崩溃两次熔断停止重载、任务可取消、直接行号滚动通道避免长文主线程比对字符串。
 
 import Foundation
+import MarkdownCore
 import SwiftUI
 import UniformTypeIdentifiers
 @preconcurrency import WebKit
@@ -556,9 +557,6 @@ struct GFMPreviewWebView: UIViewRepresentable {
         }
         onRegisterScrollToLineHandler? { [weak coord] line in
             coord?.scrollToLine(line)
-        }
-        onRegisterReloadHandler? { [weak coord] in
-            coord?.manualReloadAfterCrash()
         }
 
         let bg = EditorPreferences.previewBackgroundColor(usesOLEDBlack: usesOLEDBlack)

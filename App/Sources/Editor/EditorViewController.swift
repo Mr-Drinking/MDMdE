@@ -46,7 +46,6 @@ final class EditorViewController: UIViewController,
     private var needsLayoutSyncAfterLoad = false
     private var pendingRestoreScrollY: CGFloat?
     private var lastLayoutWidth: CGFloat = 0
-    private var lastObservedScrollY: CGFloat = 0
     private var lastForegroundInterfaceStyle: UIUserInterfaceStyle = .unspecified
 
     /// 键盘占用的底部高度，用于更新滚动底部留白。
@@ -351,7 +350,6 @@ final class EditorViewController: UIViewController,
                 isProgrammaticScroll = true
                 textView.setContentOffset(CGPoint(x: 0, y: -chromeTopInset), animated: false)
                 isProgrammaticScroll = false
-                lastObservedScrollY = -chromeTopInset
             }
         }
         applyScrollIndicatorInsets()
@@ -408,7 +406,6 @@ final class EditorViewController: UIViewController,
             textView.setContentOffset(CGPoint(x: 0, y: minY), animated: false)
             isProgrammaticScroll = false
         }
-        lastObservedScrollY = textView.contentOffset.y
         lineNumberModule.refreshFromCurrentViewport()
     }
 
@@ -419,7 +416,6 @@ final class EditorViewController: UIViewController,
         isProgrammaticScroll = true
         textView.setContentOffset(CGPoint(x: 0, y: min(max(targetY, minY), maxY)), animated: false)
         isProgrammaticScroll = false
-        lastObservedScrollY = textView.contentOffset.y
         lineNumberModule.refreshFromCurrentViewport()
     }
 
@@ -556,7 +552,6 @@ final class EditorViewController: UIViewController,
         isProgrammaticScroll = true
         textView.setContentOffset(savedOffset, animated: false)
         isProgrammaticScroll = false
-        lastObservedScrollY = textView.contentOffset.y
         handleTextDidChange(notifySession: false)
         return true
     }
@@ -661,7 +656,6 @@ final class EditorViewController: UIViewController,
             textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: targetY), animated: false)
             textView.layoutIfNeeded()
         }
-        lastObservedScrollY = textView.contentOffset.y
     }
 
     /// 让源码第 line 行（带小数）落在视口顶端要用的 contentOffset.y。
@@ -732,7 +726,6 @@ final class EditorViewController: UIViewController,
                 isProgrammaticScroll = true
                 textView.setContentOffset(CGPoint(x: 0, y: topEdge), animated: false)
                 isProgrammaticScroll = false
-                lastObservedScrollY = topEdge
             }
         }
         updateGutterWidth()
@@ -770,7 +763,6 @@ final class EditorViewController: UIViewController,
             let drift = self.alignOffsetToTopOfViewport(utf16Offset: utf16Offset, animated: animated && remainingPasses == 1)
             self.isProgrammaticScroll = false
             self.lineNumberModule.refreshFromCurrentViewport()
-            self.lastObservedScrollY = self.textView.contentOffset.y
             if drift > 4, remainingPasses > 1 {
                 self.settleJump(utf16Offset: utf16Offset, remainingPasses: remainingPasses - 1, animated: false)
             }
@@ -885,10 +877,6 @@ final class EditorViewController: UIViewController,
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         lineNumberModule.scrollViewDidScroll()
-        let y = scrollView.contentOffset.y
-        let deltaY = y - lastObservedScrollY
-        lastObservedScrollY = y
-
         guard !isProgrammaticReload && !isProgrammaticScroll else { return }
         onTopLineChanged?(currentTopLine)
         onScrollChromeUpdate?(ScrollChromeSample(.scrolled, scrollView: scrollView))

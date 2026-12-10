@@ -119,4 +119,104 @@ final class ScrollChromeModelTests: XCTestCase {
         XCTAssertEqual(model.progress, 1)
         XCTAssertFalse(model.isScrolling)
     }
+
+    private final class Editor {}
+    private final class Preview {}
+
+    private func editor(
+        _ phase: ScrollChromeSample.Phase, _ offset: Double, contentHeight: Double = 20_000
+    ) -> ScrollChromeSample {
+        ScrollChromeSample(phase, source: ObjectIdentifier(Editor.self), offsetY: offset,
+                           topInset: 103, contentHeight: contentHeight, viewportHeight: 874)
+    }
+
+    private func preview(_ phase: ScrollChromeSample.Phase, _ offset: Double) -> ScrollChromeSample {
+        ScrollChromeSample(phase, source: ObjectIdentifier(Preview.self), offsetY: offset,
+                           topInset: 0, contentHeight: 30_000, viewportHeight: 874)
+    }
+
+    func testEditorDragIgnoresPreviewScrollingInEitherDirection() {
+        for (scale, translation) in [(1.4, 100.0), (0.6, 0.0)] {
+            var model = ScrollChromeModel(toolbarHeightDelta: 32)
+            model.handle(editor(.dragBegan, 2000))
+            for step in 1...5 {
+                let y = 2000 + Double(step * 3)
+                model.handle(editor(.scrolled, y))
+                model.handle(preview(.scrolled, y * scale + translation))
+            }
+            XCTAssertEqual(model.progress, 0.53125)
+            model.handle(preview(.dragEnded, 0))
+            model.handle(preview(.scrollEnded, 0))
+            XCTAssertTrue(model.isDragging)
+            XCTAssertTrue(model.isScrolling)
+            model.handle(editor(.dragEnded, 2015))
+            for step in 1...20 {
+                let y = 2015 - Double(step * 3)
+                model.handle(editor(.scrolled, y))
+                model.handle(preview(.scrolled, y * scale + translation))
+            }
+            model.handle(editor(.scrollEnded, 1955))
+            XCTAssertEqual(model.progress, 1)
+        }
+    }
+
+    func testPreviewCanTakeOverDuringEditorDecelerationAndScrollToTopLater() {
+        var model = ScrollChromeModel(toolbarHeightDelta: 32)
+        model.handle(editor(.dragBegan, 2000))
+        model.handle(editor(.scrolled, 2010))
+        model.handle(editor(.dragEnded, 2010))
+        model.handle(preview(.dragBegan, 4000))
+        XCTAssertEqual(model.progress, 0.6875)
+        model.handle(editor(.scrollEnded, 2030))
+        model.handle(preview(.scrolled, 4032))
+        XCTAssertEqual(model.progress, 0)
+        model.handle(preview(.scrollEnded, 4032))
+        XCTAssertTrue(model.handle(preview(.scrolled, 0)))
+        XCTAssertEqual(model.progress, 1)
+    }
+
+    func testShortContentUsesTopInsetAndCanStillExpand() {
+        var model = ScrollChromeModel(toolbarHeightDelta: 32)
+        model.handle(editor(.dragBegan, -103, contentHeight: 791))
+        model.handle(editor(.scrolled, -83, contentHeight: 791))
+        model.handle(editor(.scrollEnded, -83, contentHeight: 791))
+        XCTAssertEqual(model.progress, 1)
+
+        model.handle(editor(.dragBegan, -103, contentHeight: 804))
+        XCTAssertTrue(model.canCollapseToolbar)
+        model.handle(editor(.scrolled, -71, contentHeight: 804))
+        XCTAssertEqual(model.progress, 0)
+        model.handle(editor(.scrolled, -85, contentHeight: 791))
+        model.handle(editor(.scrolled, -102, contentHeight: 791))
+        XCTAssertEqual(model.progress, 0.53125)
+    }
+
+    func testSecondDragAtBottomExpandsAndKeepsToolbarOpenThroughBounce() {
+        var model = ScrollChromeModel(toolbarHeightDelta: 32)
+        let height = 5000.0
+        let bottom = height - 874
+        model.handle(editor(.dragBegan, bottom - 200, contentHeight: height))
+        for step in 1...20 {
+            model.handle(editor(.scrolled, bottom - 200 + Double(step * 10), contentHeight: height))
+        }
+        model.handle(editor(.scrollEnded, bottom, contentHeight: height))
+        XCTAssertEqual(model.progress, 0)
+        XCTAssertTrue(model.handle(editor(.dragBegan, bottom, contentHeight: height)))
+        model.handle(editor(.scrolled, bottom + 20, contentHeight: height))
+        model.handle(editor(.scrolled, bottom, contentHeight: height))
+        model.handle(editor(.scrollEnded, bottom, contentHeight: height))
+        XCTAssertEqual(model.progress, 1)
+    }
+
+    func testDragDuringSnapStartsFromPresentedProgress() {
+        var model = ScrollChromeModel(toolbarHeightDelta: 32)
+        model.handle(editor(.dragBegan, 2000))
+        model.handle(editor(.scrolled, 2024))
+        XCTAssertTrue(model.handle(editor(.scrollEnded, 2024)))
+        XCTAssertEqual(model.progress, 0)
+
+        model.handle(editor(.dragBegan, 2024), presentedProgress: 0.125)
+        model.handle(editor(.scrolled, 2016))
+        XCTAssertEqual(model.progress, 0.375)
+    }
 }

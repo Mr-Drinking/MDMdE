@@ -85,8 +85,13 @@ private struct DocumentSessionContentView: View {
     @Environment(WindowModel.self) private var model
     @State private var previewInitialLine: Double = 0
     @State private var previewCrashed = false
-    @State private var previewReloadHandler: (() -> Void)?
+    @State private var previewActions = PreviewActions()
     @State private var showsConvertConfirmation = false
+
+    // 网页视图建立时注册重载动作，注册本身无需触发页面更新。
+    private final class PreviewActions {
+        var reload: (() -> Void)?
+    }
 
     private var editorController: EditorViewController {
         session.editorController(for: model.windowID, preferences: model.editorPreferences) { sample in
@@ -305,7 +310,7 @@ private struct DocumentSessionContentView: View {
             session.previewScrollHandler = handler
         }
         preview.onRegisterReloadHandler = { handler in
-            previewReloadHandler = handler
+            previewActions.reload = handler
         }
         preview.onRegisterSnapshotProvider = { provider in
             session.previewSnapshotProvider = provider
@@ -386,7 +391,7 @@ private struct DocumentSessionContentView: View {
                 .foregroundStyle(.secondary)
         } actions: {
             Button("重新载入") {
-                previewReloadHandler?()
+                previewActions.reload?()
             }
             .buttonStyle(.bordered)
         }

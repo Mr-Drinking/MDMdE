@@ -20,14 +20,7 @@ enum DocDisplay: String, Codable, Hashable, Sendable {
     case edit, preview, split
 }
 
-enum PreviewMode: String, CaseIterable, Identifiable, Codable, Sendable {
-    case auto
-    case inPlace
-    case split
-    case newTab
-
-    var id: Self { self }
-
+extension PreviewMode {
     var displayTitle: String {
         switch self {
         case .auto: return "自动（宽屏并排，窄屏页内）"
@@ -35,22 +28,6 @@ enum PreviewMode: String, CaseIterable, Identifiable, Codable, Sendable {
         case .split: return "并排预览（宽屏）"
         case .newTab: return "在新标签页预览"
         }
-    }
-
-    init(fromStored raw: String) {
-        switch raw {
-        case "auto", "自动（宽屏并排，窄屏页内）": self = .auto
-        case "inPlace", "在当前标签页预览": self = .inPlace
-        case "split", "并排预览（宽屏）": self = .split
-        case "newTab", "在新标签页预览": self = .newTab
-        default: self = .auto
-        }
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let raw = (try? container.decode(String.self)) ?? "auto"
-        self = PreviewMode(fromStored: raw)
     }
 
     var symbol: String {
@@ -780,8 +757,6 @@ final class WindowModel {
     var quickLookURL: URL?
     /// 文件列表里拷贝、剪切的项目（在此处粘贴）
     var fileClipboard: FileClipboardItem?
-    /// 往下滚动、顶栏收过一半（ScrollChromeState.isCollapsed）：窄屏常驻底栏整块滑走
-    var isScrollChromeCollapsed = false
     var toastMessage: String?
 
     /// 标签页总览的卡片缩略图（起始页、编辑器或预览的纯内容画面，裁掉了顶栏后面那一截，不含悬浮栏和总览本身）。
@@ -1784,19 +1759,17 @@ final class WindowModel {
     /// allowsSplit：放不放得下左右并排，和边栏同一个条件（WorkspaceShell 的 usesSidebar），小手机横屏也算。
     func showPreview(_ mode: PreviewMode, allowsSplit: Bool) {
         guard let doc = currentDocument, tabs.indices.contains(currentIndex) else { return }
-        let effectiveSplit = (mode == .split || mode == .auto) && allowsSplit
+        let effectiveMode = mode.resolved(allowsSplit: allowsSplit)
         if let session = sessions.existingSession(for: doc) {
             session.existingEditorController(for: windowID)?.dismissFindNavigatorIfActive()
         }
-        if !effectiveSplit { dismissKeyboard() }
+        if effectiveMode != .split { dismissKeyboard() }
         withAnimation(.snappy(duration: 0.22)) {
-            switch mode {
-            case .auto:
-                tabs[currentIndex].display = allowsSplit ? .split : .preview
-            case .inPlace:
+            switch effectiveMode {
+            case .auto, .inPlace:
                 tabs[currentIndex].display = .preview
             case .split:
-                tabs[currentIndex].display = allowsSplit ? .split : .preview
+                tabs[currentIndex].display = .split
             case .newTab:
                 newTab(page: .document(doc), display: .preview, openerID: selectedID)
             }

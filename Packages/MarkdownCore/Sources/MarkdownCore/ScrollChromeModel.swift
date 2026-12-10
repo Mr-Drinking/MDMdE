@@ -5,8 +5,8 @@
 // 滚动时顶栏跟着手指收起、展开的进度（Chrome 式）。作者要求照抄 Chrome（2026-12-10），
 // 这里把 Chromium iOS 的全屏模型逐段移植成 Swift，取自 chromium/chromium 主干（2026-12-10）：
 //   · ios/chrome/browser/fullscreen/ui_bundled/fullscreen_model.mm（FullscreenModel：基准位移、进度、方向反转、忽略回弹）；
-//   · ios/chrome/browser/fullscreen/ui_bundled/legacy_fullscreen_mediator.mm（FullscreenModelScrollEventEnded：
-//     松手后过半就展开，否则收起）。
+//   · ios/chrome/browser/fullscreen/ui_bundled/legacy_fullscreen_mediator.mm（停止滚动时吸附、在文末重新拖动时展开）；
+//   · ios/chrome/browser/fullscreen/coordinator/fullscreen_mediator.mm（短内容只允许展开）。
 // 斟酌的顶栏叠在内容上面，滚动视图不改大小，对应 Chromium 的「平滑滚动」分支（IsFullscreenSmoothScrollingSupported）。
 // 没搬的：统计、功能开关（滚动阈值、变速）、缩放、强制全屏、「滚动时改滚动视图大小」那一路。
 //
@@ -40,8 +40,33 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-/// 顶栏收起进度：1 = 完全展开，0 = 完全收起。界面层把滚动视图的状态喂进来，按 `progress` 画顶栏，
-/// 滚动结束时按 `setScrolling(false)` 返回的目标值做吸附动画，动画放完调 `animationEnded(withProgress:)`。
+/// 一次滚动回调。内容高度含底部留白，顶部留白单独给出。
+public struct ScrollChromeSample: Sendable {
+    public enum Phase: Sendable {
+        case dragBegan, scrolled, dragEnded, scrollEnded
+    }
+
+    public let phase: Phase
+    public let source: ObjectIdentifier
+    public let offsetY: Double
+    public let topInset: Double
+    public let contentHeight: Double
+    public let viewportHeight: Double
+
+    public init(
+        _ phase: Phase, source: ObjectIdentifier, offsetY: Double,
+        topInset: Double, contentHeight: Double, viewportHeight: Double
+    ) {
+        self.phase = phase
+        self.source = source
+        self.offsetY = offsetY
+        self.topInset = topInset
+        self.contentHeight = contentHeight
+        self.viewportHeight = viewportHeight
+    }
+}
+
+/// 顶栏收起进度：1 = 完全展开，0 = 完全收起。界面层用 `handle` 喂入滚动状态，按 `progress` 画顶栏。
 public struct ScrollChromeModel: Sendable {
     public enum ScrollDirection: Sendable, Equatable {
         case none, up, down
@@ -63,6 +88,7 @@ public struct ScrollChromeModel: Sendable {
     public private(set) var lastScrollDirection: ScrollDirection = .none
     public private(set) var isScrolling = false
     public private(set) var isDragging = false
+    private var scrollSource: ObjectIdentifier?
     private var yContentOffset: Double = 0
     /// 算进度的基准位移；nan 表示还没有（Chromium 的 base_offset_ = NAN）。
     private var baseOffset: Double = .nan
@@ -71,9 +97,55 @@ public struct ScrollChromeModel: Sendable {
         self.toolbarHeightDelta = toolbarHeightDelta
     }
 
-    /// 内容放得下、不用收顶栏（Chromium 的 can_collapse_toolbar 取反）。
+    /// 返回这次进度变化是否要播动画。并排时，从开始拖动到惯性停下，只用发起滚动的那侧坐标。
+    @discardableResult
+    public mutating func handle(_ sample: ScrollChromeSample, presentedProgress: Double? = nil) -> Bool {
+        if sample.phase != .dragBegan {
+            if let scrollSource {
+                guard sample.source == scrollSource else { return false }
+            } else {
+                guard sample.phase == .scrolled else { return false }
+            }
+        }
+
+        topInset = sample.topInset
+        contentHeight = sample.contentHeight
+        scrollViewHeight = sample.viewportHeight
+        switch sample.phase {
+        case .dragBegan:
+            scrollSource = sample.source
+            // 接续另一侧惯性或吸附时，从手指碰到的偏移和屏幕上的进度重新起算。
+            isDragging = false
+            isScrolling = false
+            if let presentedProgress { progress = min(1, max(0, presentedProgress)) }
+            setYContentOffset(sample.offsetY)
+            let opensAtBottom = isEnabled && progress == 0 && canCollapseToolbar && isScrolledToBottom
+            if opensAtBottom { progress = 1 }
+            setDragging(true)
+            setScrolling(true)
+            return opensAtBottom
+        case .scrolled:
+            setYContentOffset(sample.offsetY)
+            if !isScrolling, sample.offsetY <= -sample.topInset + 1, progress < 1 {
+                resetForNavigation()
+                return true
+            }
+        case .dragEnded:
+            setDragging(false)
+        case .scrollEnded:
+            scrollSource = nil
+            setDragging(false)
+            if let target = setScrolling(false) {
+                animationEnded(withProgress: target)
+                return true
+            }
+        }
+        return false
+    }
+
+    /// 可滚的距离足以收起顶栏。内容总高含底部留白，顶部留白另算。
     public var canCollapseToolbar: Bool {
-        contentHeight > scrollViewHeight + toolbarHeightDelta
+        contentHeight + topInset - scrollViewHeight > toolbarHeightDelta
     }
 
     /// 是否滚到了底（Chromium 平滑滚动分支的 is_scrolled_to_bottom，容差 1pt）。
@@ -150,6 +222,8 @@ public struct ScrollChromeModel: Sendable {
     public mutating func resetForNavigation() {
         progress = 1
         isScrolling = false
+        isDragging = false
+        scrollSource = nil
         baseOffset = .nan
     }
 
@@ -165,15 +239,16 @@ public struct ScrollChromeModel: Sendable {
         if !isEnabled || !isScrolling || toolbarHeightDelta == 0 || yContentOffset == fromOffset {
             return .updateBaseOffset
         }
-        // 忽略：顶上回弹、内容放得下还往上推、到底以后的回弹
+        // 忽略：顶上回弹、短内容继续往下滚、到底以后的回弹
         let scrollingContentDown = yContentOffset - fromOffset < 0
         let scrollingPastTop = yContentOffset <= -topInset
-        let contentFits = contentHeight <= scrollViewHeight - topInset
         let wasScrolledToBottom = fromOffset + scrollViewHeight >= contentHeight
-        if (scrollingPastTop && !scrollingContentDown)
-            || (contentFits && !scrollingContentDown)
-            || (wasScrolledToBottom && isScrolledToBottom) {
+        if wasScrolledToBottom && isScrolledToBottom {
             return .ignore
+        }
+        if !scrollingContentDown {
+            if scrollingPastTop { return .ignore }
+            if !canCollapseToolbar { return .updateBaseOffset }
         }
         return baseOffset.isNaN ? .updateBaseOffsetAndProgress : .updateProgress
     }

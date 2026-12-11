@@ -58,11 +58,21 @@ struct DocumentTabView: View {
                 onScrollChromeUpdate: onScrollChromeUpdate
             )
         } else {
-            ContentUnavailableView(
-                "找不到文稿",
-                systemImage: "doc.questionmark",
-                description: Text("文稿可能已被移动或删除，或者需要重新选择它所在的文件夹。")
-            )
+            Group {
+                if model.store.standaloneFileNeedsReauth(at: path) {
+                    ContentUnavailableView(
+                        "无法访问外部文稿",
+                        systemImage: "lock.doc",
+                        description: Text("请从“文件”App重新打开这篇文稿以恢复访问权限。")
+                    )
+                } else {
+                    ContentUnavailableView(
+                        "找不到文稿",
+                        systemImage: "doc.questionmark",
+                        description: Text("文稿可能已被移动或删除，或者需要重新选择它所在的文件夹。")
+                    )
+                }
+            }
             .background(surfaceBackground.ignoresSafeArea())
         }
     }
@@ -87,6 +97,7 @@ private struct DocumentSessionContentView: View {
     @State private var previewCrashed = false
     @State private var previewActions = PreviewActions()
     @State private var showsConvertConfirmation = false
+    @State private var showsReloadConfirmation = false
 
     // 网页视图建立时注册重载动作，注册本身无需触发页面更新。
     private final class PreviewActions {
@@ -178,6 +189,14 @@ private struct DocumentSessionContentView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("保存时会改用UTF-8编码写回这个文件。只用旧编码打开它的其他App可能显示乱码。")
+        }
+        .alert("重新载入磁盘版本？", isPresented: $showsReloadConfirmation) {
+            Button("取消", role: .cancel) {}
+            Button("放弃改动并重新载入", role: .destructive) {
+                session.resolveConflictByReloadingDisk()
+            }
+        } message: {
+            Text("这会丢弃在斟酌里尚未保存的改动。")
         }
     }
 
@@ -325,7 +344,7 @@ private struct DocumentSessionContentView: View {
         BannerCard(tint: .orange, symbol: "exclamationmark.triangle.fill") {
             Text("这篇文稿在别处被修改了")
                 .font(.subheadline.weight(.semibold))
-            Text("为免覆盖，暂停了保存。保留你的版本时，另一版本会存成“冲突副本”。")
+            Text("解决冲突后可继续编辑。保留你的版本时，磁盘上的版本会存成“冲突副本”。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         } actions: {
@@ -339,8 +358,8 @@ private struct DocumentSessionContentView: View {
                 }
                 .buttonStyle(.bordered)
             }
-            Button("重新载入") {
-                session.resolveConflictByReloadingDisk()
+            Button("重新载入…") {
+                showsReloadConfirmation = true
             }
             .buttonStyle(.bordered)
             Button("保留我的版本") {

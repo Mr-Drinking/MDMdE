@@ -38,7 +38,8 @@ public enum ListContinuation {
             if chars.hasPrefix(" ") { p.quote += " "; chars = chars.dropFirst() }
         }
 
-        if let c = chars.first, c == "-" || c == "*" || c == "+", chars.dropFirst().first == " " {
+        if let c = chars.first, c == "-" || c == "*" || c == "+", chars.dropFirst().first == " ",
+           !InlineParser.isThematicBreak(chars.unicodeScalars) {
             p.marker = String(c)
             chars = chars.dropFirst(2)
         } else {

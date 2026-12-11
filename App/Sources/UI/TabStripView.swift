@@ -460,6 +460,9 @@ private final class TabStripCell: UICollectionViewCell {
         ])
 
         isAccessibilityElement = true
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: TabStripCell, _) in
+            cell.updateSelectedCapsuleAppearance()
+        }
     }
 
     @available(*, unavailable)
@@ -467,12 +470,8 @@ private final class TabStripCell: UICollectionViewCell {
 
     func configure(item: TabStripItem, isSelected: Bool, showsDivider: Bool, compact: Bool, onClose: @escaping () -> Void) {
         self.onClose = onClose
-        let isDark = traitCollection.userInterfaceStyle == .dark
-
         selectedCapsule.isHidden = !isSelected
-        selectedCapsule.backgroundColor = isDark ? UIColor.white.withAlphaComponent(0.20) : UIColor.systemBackground.withAlphaComponent(0.92)
-        selectedCapsule.layer.borderColor = (isDark ? UIColor.white.withAlphaComponent(0.16) : UIColor.black.withAlphaComponent(0.06)).cgColor
-        selectedCapsule.layer.shadowOpacity = isDark ? 0.18 : 0.08
+        updateSelectedCapsuleAppearance()
 
         let tint: UIColor = isSelected ? .label : .secondaryLabel
         iconView.image = UIImage(
@@ -506,10 +505,10 @@ private final class TabStripCell: UICollectionViewCell {
         accessibilityTraits = isSelected ? [.button, .selected] : [.button]
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        selectedCapsule.layer.borderColor = (traitCollection.userInterfaceStyle == .dark
-            ? UIColor.white.withAlphaComponent(0.16)
-            : UIColor.black.withAlphaComponent(0.06)).cgColor
+    private func updateSelectedCapsuleAppearance() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        selectedCapsule.backgroundColor = isDark ? UIColor.white.withAlphaComponent(0.20) : UIColor.systemBackground.withAlphaComponent(0.92)
+        selectedCapsule.layer.borderColor = (isDark ? UIColor.white.withAlphaComponent(0.16) : UIColor.black.withAlphaComponent(0.06)).cgColor
+        selectedCapsule.layer.shadowOpacity = isDark ? 0.18 : 0.08
     }
 }

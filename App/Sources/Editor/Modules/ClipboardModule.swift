@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 剪贴板复制模块（ADR-007 / ADR-012）：
+// 剪贴板与拖入模块（ADR-007 / ADR-012）：
 //   · 默认写作模式（关闭行号）：直接接管系统「拷贝 / 剪切」，写入干净语义 HTML（public.html）与纯文本后备，
 //     粘贴到系统备忘录、邮件、Pages、微信时呈现富文本，且公式保留干净源码不会出现 KaTeX 双重 DOM 炸裂；
 //   · 源码模式（打开行号）：直接接管系统「拷贝 / 剪切」，仅写入纯 Markdown 源码；
@@ -12,22 +12,29 @@ import MarkdownCore
 import UIKit
 import UniformTypeIdentifiers
 
-final class ClipboardModule: EditorModule {
+final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
     private unowned let textView: EditorTextView
     private var showsLineNumbers: Bool
     private let onDidProgrammaticEdit: () -> Void
     private let onShowToast: ((String) -> Void)?
+    private let onSaveImage: (Data, String) -> String?
+
+    // 文件提供方可能同时提供转码版本，优先保留动图和 HEIC。
+    private static let imageTypes: [UTType] = [.gif, .heic, .jpeg, .png]
 
     init(
         textView: EditorTextView,
         preferences: EditorPreferences,
         onDidProgrammaticEdit: @escaping () -> Void,
-        onShowToast: ((String) -> Void)?
+        onShowToast: ((String) -> Void)?,
+        onSaveImage: @escaping (Data, String) -> String?
     ) {
         self.textView = textView
         self.showsLineNumbers = preferences.showsLineNumbers
         self.onDidProgrammaticEdit = onDidProgrammaticEdit
         self.onShowToast = onShowToast
+        self.onSaveImage = onSaveImage
+        super.init()
     }
 
     func install() {
@@ -37,15 +44,70 @@ final class ClipboardModule: EditorModule {
         textView.onCustomCut = { [weak self] in
             self?.handleCopy(isCut: true) ?? false
         }
+        textView.pasteDelegate = self
+        let accepted = [UTType.text, .url, .rtfd, .image] + Self.imageTypes
+        textView.pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: accepted.map(\.identifier))
     }
 
     func teardown() {
         textView.onCustomCopy = nil
         textView.onCustomCut = nil
+        textView.pasteDelegate = nil
+        textView.pasteConfiguration = nil
     }
 
     func preferencesDidChange(_ preferences: EditorPreferences) {
         showsLineNumbers = preferences.showsLineNumbers
+    }
+
+    func textPasteConfigurationSupporting(
+        _ supporting: any UITextPasteConfigurationSupporting,
+        transform item: any UITextPasteItem
+    ) {
+        let provider = item.itemProvider
+        guard provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else {
+            item.setDefaultResult()
+            return
+        }
+
+        Task { [weak self] in
+            let image = await Self.loadImage(from: provider)
+            guard let self, self.textView.isEditable, self.textView.window != nil else {
+                item.setNoResult()
+                return
+            }
+            guard let image else {
+                self.onShowToast?("无法读取图片。")
+                item.setNoResult()
+                return
+            }
+            if let path = self.onSaveImage(image.data, image.fileExtension) {
+                // UIKit 按实际的粘贴或拖放位置插入纯文本，并处理选区与撤销。
+                item.setResult(string: "![](\(path))")
+            } else {
+                item.setNoResult()
+            }
+        }
+    }
+
+    private static func loadImage(from provider: NSItemProvider) async -> (data: Data, fileExtension: String)? {
+        for type in imageTypes where provider.registeredTypeIdentifiers.contains(type.identifier) {
+            let bytes: Data? = await withCheckedContinuation { continuation in
+                provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
+                    continuation.resume(returning: data)
+                }
+            }
+            if let bytes, !bytes.isEmpty, let fileExtension = type.preferredFilenameExtension {
+                return (bytes, fileExtension)
+            }
+        }
+        guard provider.canLoadObject(ofClass: UIImage.self) else { return nil }
+        let png: Data? = await withCheckedContinuation { continuation in
+            provider.loadObject(ofClass: UIImage.self) { image, _ in
+                continuation.resume(returning: (image as? UIImage)?.pngData())
+            }
+        }
+        return png.map { ($0, "png") }
     }
 
     // MARK: - 内部实现

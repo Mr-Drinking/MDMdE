@@ -67,7 +67,7 @@ final class EditorViewController: UIViewController,
     /// 打开链接：第二个参数指定在不在新标签页打开，nil 按设置
     var onOpenLink: ((String, Bool?) -> Void)?
     var onShowToast: ((String) -> Void)?
-    var onSavePastedImage: ((UIImage) -> String?)?
+    var onSaveImage: ((Data, String) -> String?)?
     var onTopLineChanged: ((Double) -> Void)?
     /// 用户在编辑区里动了（开始拖动、移动插入点）：并排时从这时起由编辑区带预览滚（ScrollSyncLogic）
     var onUserInteraction: (() -> Void)?
@@ -172,7 +172,6 @@ final class EditorViewController: UIViewController,
             textView: textView,
             structure: structureModule,
             preferences: preferences,
-            onSavePastedImage: { [weak self] image in self?.onSavePastedImage?(image) },
             onDidProgrammaticEdit: { [weak self] in self?.handleTextDidChange() },
             onShowToast: { [weak self] msg in self?.onShowToast?(msg) }
         )
@@ -180,7 +179,8 @@ final class EditorViewController: UIViewController,
             textView: textView,
             preferences: preferences,
             onDidProgrammaticEdit: { [weak self] in self?.handleTextDidChange() },
-            onShowToast: { [weak self] msg in self?.onShowToast?(msg) }
+            onShowToast: { [weak self] msg in self?.onShowToast?(msg) },
+            onSaveImage: { [weak self] data, fileExtension in self?.onSaveImage?(data, fileExtension) }
         )
         linkActionModule = LinkActionModule(
             structure: structureModule,
@@ -473,11 +473,6 @@ final class EditorViewController: UIViewController,
         } else {
             applyScrollIndicatorInsets()
         }
-    }
-
-    /// 退出或关闭 Markdown 文稿时将末尾换行归一化为单一尾换行：只替换尾部差异，撤销历史和滚动位置都保留。
-    func applyTrailingNewlineNormalization(_ normalized: String) {
-        replaceDifferingRange(with: normalized, registerUndo: true)
     }
 
     /// 「全部替换」写进已打开的文稿：作为一次可撤销的编辑。

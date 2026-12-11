@@ -541,6 +541,7 @@ struct QuickOpenOverlay: View {
                         }
                         Spacer()
                         Button(showsReplaceBar ? "完成" : "替换…") {
+                            if showsReplaceBar { model.cancelGlobalReplacePreparation() }
                             withAnimation(.snappy(duration: 0.2)) { showsReplaceBar.toggle() }
                         }
                         .font(.subheadline.weight(.medium))
@@ -551,12 +552,16 @@ struct QuickOpenOverlay: View {
                                 .textFieldStyle(.roundedBorder)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
+                                .disabled(model.isPreparingGlobalReplace)
                             // 先统计受影响的文稿和处数，确认后才替换（审计第十节第 3 部分）
                             Button("全部替换…") {
                                 model.prepareGlobalReplace(needle: searchNeedle, replacement: replacementText)
                             }
                             .buttonStyle(.borderedProminent)
-                            .disabled(hits.isEmpty || model.isSearchingText)
+                            .disabled(hits.isEmpty || model.isSearchingText || model.isPreparingGlobalReplace)
+                        }
+                        if model.isPreparingGlobalReplace {
+                            ProgressView("正在统计替换范围…")
                         }
                     }
                 }
@@ -601,6 +606,8 @@ struct QuickOpenOverlay: View {
             // 正文搜索：防抖、后台读盘、新输入取消旧任务（AppModel.updateTextSearchQuery）
             if activeMode == .text {
                 model.updateTextSearchQuery(searchNeedle)
+            } else {
+                model.cancelGlobalReplacePreparation()
             }
         }
     }

@@ -461,10 +461,10 @@ final class SharedAppStore {
 
         // 书签暂时失效时保留对应工作区里的收藏与最近记录，防止下次重授权限时丢失
         favorites = (defaults.stringArray(forKey: Self.favoritesKey) ?? []).filter {
-            store.isFile($0) || store.isFolder($0) || store.workspaceNeedsReauth(forPath: $0)
+            store.isFile($0) || store.isFolder($0) || store.workspaceNeedsReauth(forPath: $0) || store.standaloneFileNeedsReauth(at: $0)
         }
         recent = (defaults.stringArray(forKey: Self.recentKey) ?? []).filter {
-            store.isFile($0) || store.workspaceNeedsReauth(forPath: $0)
+            store.isFile($0) || store.workspaceNeedsReauth(forPath: $0) || store.standaloneFileNeedsReauth(at: $0)
         }
 
         if recent.isEmpty {
@@ -480,7 +480,7 @@ final class SharedAppStore {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.flushAllSessionsWithBackgroundTask(normalizeMarkdown: true)
+                self?.flushAllSessionsWithBackgroundTask()
             }
         }
 
@@ -548,7 +548,7 @@ final class SharedAppStore {
         pruneAllUnusedSessions()
     }
 
-    func flushAllSessionsWithBackgroundTask(normalizeMarkdown: Bool) {
+    func flushAllSessionsWithBackgroundTask() {
         for win in registeredWindows {
             win.saveTabs()
         }
@@ -561,7 +561,7 @@ final class SharedAppStore {
         }
         Task { @MainActor [weak self] in
             if let self {
-                await self.sessions.flushAllSaves(normalizeMarkdown: normalizeMarkdown)
+                await self.sessions.flushAllSaves()
             }
             if bgTaskID != .invalid {
                 UIApplication.shared.endBackgroundTask(bgTaskID)
@@ -576,7 +576,7 @@ final class SharedAppStore {
         defer { isRescanningAsync = false }
 
         let oldWorkspaces = Set(store.workspaces.map(\.name))
-        _ = await store.rescanAllWorkspacesAsync()
+        await store.rescanAllWorkspacesAsync()
         let newWorkspaces = store.workspaces.filter { !oldWorkspaces.contains($0.name) }
         for ws in newWorkspaces {
             setLocationSectionExpanded(ws.kind, true)
@@ -593,7 +593,10 @@ final class SharedAppStore {
                 if let p = tab.documentPath { activePaths.insert(p) }
             }
         }
-        sessions.pruneUnused(keeping: activePaths, activeWindowIDs: activeWindows)
+        sessions.pruneUnused(keeping: activePaths, activeWindowIDs: activeWindows) { [weak self] path in
+            guard let self else { return true }
+            return !self.registeredWindows.contains { $0.tabs.contains { $0.documentPath == path } }
+        }
     }
 
     func isLocationSectionExpanded(_ kind: WorkspaceKind) -> Bool {
@@ -726,6 +729,7 @@ final class WindowModel {
     var addressOriginal = ""
     var searchHits: [TextHit] = []
     var isSearchingText = false
+    var isPreparingGlobalReplace = false
 
     /// 窄屏常驻文件底栏 sheet 及其当前高度档位；宽屏侧边栏可见性。
     var showsOverview = false {
@@ -754,7 +758,10 @@ final class WindowModel {
     var pendingErrorAlert: PendingErrorAlert?
     var fileImporterRequest: FileImporterRequest?
     /// 用系统快速查看打开的非文本文件（SVG、图片、PDF 等）。
-    var quickLookURL: URL?
+    var quickLookURL: URL? {
+        didSet { quickLookAccess = quickLookURL.map(SecurityScopedFileAccess.init) }
+    }
+    @ObservationIgnored private var quickLookAccess: SecurityScopedFileAccess?
     /// 文件列表里拷贝、剪切的项目（在此处粘贴）
     var fileClipboard: FileClipboardItem?
     var toastMessage: String?
@@ -778,6 +785,8 @@ final class WindowModel {
 
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var textSearchTask: Task<Void, Never>?
+    @ObservationIgnored private var globalReplaceTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingTabClosures: Set<UUID> = []
 
     private static let tabsKey = "mdmde_openTabs_v1"
     private static let sidebarKey = "mdmde_sidebarExpanded_v1"
@@ -804,6 +813,7 @@ final class WindowModel {
 
     deinit {
         textSearchTask?.cancel()
+        globalReplaceTask?.cancel()
         toastTask?.cancel()
     }
 
@@ -821,12 +831,12 @@ final class WindowModel {
 
     func handleSceneWillResignInactive() {
         saveTabs()
-        shared.flushAllSessionsWithBackgroundTask(normalizeMarkdown: false)
+        shared.flushAllSessionsWithBackgroundTask()
     }
 
     func handleSceneDidEnterBackground() {
         saveTabs()
-        shared.flushAllSessionsWithBackgroundTask(normalizeMarkdown: true)
+        shared.flushAllSessionsWithBackgroundTask()
     }
 
     func persistSidebarVisibility(_ visibility: NavigationSplitViewVisibility) {
@@ -834,16 +844,12 @@ final class WindowModel {
         UserDefaults.standard.set(visibility == .all, forKey: Self.sidebarKey)
     }
 
-    private func normalizeCurrentDocumentOnExit() {
-        guard let doc = currentDocument, let session = sessions.existingSession(for: doc) else { return }
-        session.normalizeMarkdownTrailingNewlineIfNeeded()
-    }
-
     func documentSession(for path: String) -> DocumentSession? {
         guard let url = store.url(for: path) else { return nil }
         return sessions.session(
             for: path,
             fileURL: url,
+            isStandaloneFile: store.isStandaloneFile(at: path),
             preferences: editorPreferences,
             onOpenLink: { [weak self] rawLink, inNewTab in
                 self?.openMarkdownLink(rawLink, fromDocument: path, inNewTab: inNewTab)
@@ -1010,6 +1016,7 @@ final class WindowModel {
 
     func updateTextSearchQuery(_ query: String) {
         textSearchTask?.cancel()
+        cancelGlobalReplacePreparation()
         let needle = query.trimmingCharacters(in: .whitespaces)
         guard !needle.isEmpty else {
             searchHits = []
@@ -1040,12 +1047,7 @@ final class WindowModel {
                 var diskTexts: [String: String] = [:]
                 for item in candidates {
                     if Task.isCancelled { return [] }
-                    var coordError: NSError?
-                    var data: Data?
-                    NSFileCoordinator().coordinate(readingItemAt: item.url, options: [], error: &coordError) { coord in
-                        data = try? Data(contentsOf: coord)
-                    }
-                    if let data {
+                    if let data = WorkspaceStore.readData(from: item.url) {
                         diskTexts[item.path] = MarkdownDocument.decodeText(from: data).text
                     }
                 }
@@ -1070,49 +1072,66 @@ final class WindowModel {
 
     func prepareGlobalReplace(needle: String, replacement: String) {
         let trimmed = needle.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return }
-        var matchedFiles: [String] = []
-        var totalMatches = 0
+        guard !trimmed.isEmpty, !isPreparingGlobalReplace else { return }
+        var openTexts: [String: String] = [:]
+        var diskURLs: [String: URL] = [:]
+        let paths = store.allFilesSorted.filter { store.isEditableTextFile($0) }
 
-        for path in store.allFilesSorted where store.isEditableTextFile(path) {
+        for path in paths {
             if let session = sessions.existingSession(for: path), session.isLoaded {
                 guard !session.requiresUTF8Conversion, !session.hasExternalConflict else { continue }
-                let count = Self.countCaseInsensitiveMatches(of: trimmed, in: session.currentText)
-                if count > 0 {
-                    matchedFiles.append(path)
-                    totalMatches += count
-                }
-            } else if let url = store.url(for: path) {
-                var coordError: NSError?
-                var data: Data?
-                NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { coord in
-                    data = try? Data(contentsOf: coord)
-                }
-                guard let data, let utf8 = TextNormalizer.decodeUTF8(data) else { continue }
-                let count = Self.countCaseInsensitiveMatches(of: trimmed, in: utf8.text)
-                if count > 0 {
-                    matchedFiles.append(path)
-                    totalMatches += count
-                }
+                openTexts[path] = session.currentText
+            } else {
+                diskURLs[path] = store.url(for: path)
             }
         }
 
-        guard totalMatches > 0 else {
-            showToast("没有找到可替换的UTF-8文稿内容")
-            return
+        isPreparingGlobalReplace = true
+        let worker = Task.detached(priority: .userInitiated) { [openTexts, diskURLs] in
+            var filePaths: [String] = []
+            var matchCount = 0
+            for path in paths {
+                if Task.isCancelled { break }
+                let text = openTexts[path] ?? diskURLs[path]
+                    .flatMap { WorkspaceStore.readData(from: $0) }
+                    .flatMap { TextNormalizer.decodeUTF8($0)?.text }
+                guard let text else { continue }
+                let count = Self.countCaseInsensitiveMatches(of: trimmed, in: text)
+                if count > 0 {
+                    filePaths.append(path)
+                    matchCount += count
+                }
+            }
+            return (filePaths, matchCount)
         }
-        pendingGlobalReplace = PendingGlobalReplace(
-            needle: trimmed,
-            replacement: replacement,
-            filePaths: matchedFiles,
-            matchCount: totalMatches
-        )
+        globalReplaceTask = Task { [weak self] in
+            let (filePaths, matchCount) = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.isPreparingGlobalReplace = false
+            self.globalReplaceTask = nil
+            guard matchCount > 0 else {
+                self.showToast("没有找到可替换的UTF-8文稿内容")
+                return
+            }
+            self.pendingGlobalReplace = PendingGlobalReplace(
+                needle: trimmed, replacement: replacement, filePaths: filePaths, matchCount: matchCount
+            )
+        }
+    }
+
+    func cancelGlobalReplacePreparation() {
+        globalReplaceTask?.cancel()
+        globalReplaceTask = nil
+        isPreparingGlobalReplace = false
     }
 
     func confirmGlobalReplace(_ pending: PendingGlobalReplace) {
         pendingGlobalReplace = nil
-        var openUpdatedCount = 0
-        var diskTargets: [(path: String, url: URL)] = []
+        var diskTargets: [(path: String, url: URL, isMarkdown: Bool)] = []
 
         for path in pending.filePaths {
             if let session = sessions.existingSession(for: path), session.isLoaded {
@@ -1124,10 +1143,9 @@ final class WindowModel {
                 )
                 if updated != session.currentText {
                     session.applyExternalBatchReplacement(updated)
-                    openUpdatedCount += 1
                 }
             } else if let url = store.url(for: path) {
-                diskTargets.append((path, url))
+                diskTargets.append((path, url, store.isMarkdownFile(path)))
             }
         }
 
@@ -1138,6 +1156,8 @@ final class WindowModel {
             let failedPaths = await Task.detached(priority: .userInitiated) { () -> [String] in
                 var failed: [String] = []
                 for item in targets {
+                    let access = SecurityScopedFileAccess(item.url)
+                    defer { withExtendedLifetime(access) {} }
                     var coordError: NSError?
                     var opError: Error?
                     NSFileCoordinator().coordinate(writingItemAt: item.url, options: .forReplacing, error: &coordError) { coord in
@@ -1150,7 +1170,8 @@ final class WindowModel {
                                 options: .caseInsensitive
                             )
                             if updated != decoded.text {
-                                try TextNormalizer.encode(updated).write(to: coord, options: .atomic)
+                                let snapshot = DocumentSaveSnapshot(editorText: updated, isMarkdown: item.isMarkdown)
+                                try Data(snapshot.diskText.utf8).write(to: coord, options: .atomic)
                             }
                         } catch {
                             opError = error
@@ -1176,7 +1197,7 @@ final class WindowModel {
         }
     }
 
-    private static func countCaseInsensitiveMatches(of needle: String, in text: String) -> Int {
+    private nonisolated static func countCaseInsensitiveMatches(of needle: String, in text: String) -> Int {
         var count = 0
         var searchStart = text.startIndex
         while let range = text.range(of: needle, options: .caseInsensitive, range: searchStart..<text.endIndex) {
@@ -1235,6 +1256,7 @@ final class WindowModel {
     func endAddressEditing() {
         guard isAddressEditing else { return }
         textSearchTask?.cancel()
+        cancelGlobalReplacePreparation()
         searchHits = []
         isSearchingText = false
         dismissKeyboard()
@@ -1281,7 +1303,6 @@ final class WindowModel {
             guard tabs.indices.contains(currentIndex) else { return }
             var h = tabs[currentIndex].history
             if h.goBack() {
-                normalizeCurrentDocumentOnExit()
                 captureCurrentTabSnapshot()
                 withAnimation(.snappy(duration: 0.22)) {
                     tabs[currentIndex].history = h
@@ -1310,7 +1331,6 @@ final class WindowModel {
             guard tabs.indices.contains(currentIndex) else { return }
             var h = tabs[currentIndex].history
             if h.goForward() {
-                normalizeCurrentDocumentOnExit()
                 captureCurrentTabSnapshot()
                 withAnimation(.snappy(duration: 0.22)) {
                     tabs[currentIndex].history = h
@@ -1342,7 +1362,6 @@ final class WindowModel {
     func jumpToHistory(index: Int) {
         guard tabs.indices.contains(currentIndex) else { return }
         dismissKeyboard()
-        normalizeCurrentDocumentOnExit()
         var h = tabs[currentIndex].history
         if h.jump(to: index) {
             withAnimation(.snappy(duration: 0.2)) { tabs[currentIndex].history = h }
@@ -1372,7 +1391,6 @@ final class WindowModel {
     func goBackAlongTrail() {
         dismissKeyboard()
         if isAddressEditing { endAddressEditing(); return }
-        normalizeCurrentDocumentOnExit()
         if tabs.indices.contains(currentIndex) {
             var h = tabs[currentIndex].history
             if h.goBack() {
@@ -1396,7 +1414,6 @@ final class WindowModel {
     func goForwardAlongTrail() {
         guard tabs.indices.contains(currentIndex) else { return }
         dismissKeyboard()
-        normalizeCurrentDocumentOnExit()
         var h = tabs[currentIndex].history
         if h.goForward() {
             tabs[currentIndex].history = h
@@ -1464,7 +1481,6 @@ final class WindowModel {
         guard id != selectedID,
               tabs.contains(where: { $0.id == id })
         else { return }
-        normalizeCurrentDocumentOnExit()
         captureCurrentTabSnapshot()
         dismissKeyboard()
         endAddressEditing()
@@ -1479,7 +1495,6 @@ final class WindowModel {
     }
 
     func newTab(page: TabPage = .startPage, display: DocDisplay = .edit, openerID: UUID? = nil, animated: Bool = true) {
-        normalizeCurrentDocumentOnExit()
         captureCurrentTabSnapshot()
         dismissKeyboard()
         endAddressEditing()
@@ -1497,6 +1512,10 @@ final class WindowModel {
     }
 
     func closeTab(_ id: UUID) {
+        closeAfterSavingStandaloneTabs([id]) { self.finishClosingTab(id) }
+    }
+
+    private func finishClosingTab(_ id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         dismissKeyboard()
         let closing = tabs[index]
@@ -1521,12 +1540,6 @@ final class WindowModel {
                 selectedID = next
             }
         }
-        if let doc = closing.documentPath,
-           store.workspace(named: WorkspacePath.workspace(of: doc))?.isExternalSingleFiles == true,
-           !shared.registeredWindows.contains(where: { $0.tabs.contains { $0.documentPath == doc } })
-        {
-            store.removeStandaloneSingleFile(at: doc)
-        }
         shared.pruneAllUnusedSessions()
     }
 
@@ -1544,30 +1557,67 @@ final class WindowModel {
     }
 
     func closeOtherTabs(except keepID: UUID) {
-        guard let kept = tabs.first(where: { $0.id == keepID }) else { return }
-        for tab in tabs where tab.id != keepID {
-            tabSnapshots.removeValue(forKey: tab.id)
-            recordClosed(tab)
+        guard tabs.contains(where: { $0.id == keepID }) else { return }
+        let ids = Set(tabs.map(\.id)).subtracting([keepID])
+        closeAfterSavingStandaloneTabs(ids) {
+            guard self.tabs.contains(where: { $0.id == keepID }) else { return }
+            for tab in self.tabs where ids.contains(tab.id) {
+                self.tabSnapshots.removeValue(forKey: tab.id)
+                self.recordClosed(tab)
+            }
+            self.tabs.removeAll { ids.contains($0.id) }
+            self.selectedID = keepID
+            self.shared.pruneAllUnusedSessions()
         }
-        tabs = [kept]
-        selectedID = kept.id
-        shared.pruneAllUnusedSessions()
     }
 
     func closeAllTabs() {
         dismissKeyboard()
-        for tab in tabs.reversed() { recordClosed(tab) }
-        tabSnapshots.removeAll()
-        let fresh = BrowserTab()
-        tabs = [fresh]
-        selectedID = fresh.id
-        requestOverviewDismiss()
-        shared.pruneAllUnusedSessions()
+        let ids = Set(tabs.map(\.id))
+        closeAfterSavingStandaloneTabs(ids) {
+            for tab in self.tabs.reversed() where ids.contains(tab.id) {
+                self.recordClosed(tab)
+                self.tabSnapshots.removeValue(forKey: tab.id)
+            }
+            let remaining = self.tabs.filter { !ids.contains($0.id) }
+            self.tabs = remaining.isEmpty ? [BrowserTab()] : remaining
+            if ids.contains(self.selectedID) { self.selectedID = self.tabs[0].id }
+            self.requestOverviewDismiss()
+            self.shared.pruneAllUnusedSessions()
+        }
+    }
+
+    private func closeAfterSavingStandaloneTabs(_ ids: Set<UUID>, close: @escaping () -> Void) {
+        guard pendingTabClosures.isDisjoint(with: ids) else { return }
+        let documents = tabs.filter { ids.contains($0.id) }.compactMap(\.documentPath)
+        let standalone = Set(documents.filter { store.isStandaloneFile(at: $0) })
+        guard !standalone.isEmpty else {
+            close()
+            return
+        }
+
+        dismissKeyboard()
+        pendingTabClosures.formUnion(ids)
+        Task {
+            defer { pendingTabClosures.subtract(ids) }
+            for path in standalone {
+                if let session = sessions.existingSession(for: path), !(await session.flushSaveIfNeeded()) {
+                    if let tab = tab(showingDocument: path) { selectTab(tab.id) }
+                    requestOverviewDismiss()
+                    return
+                }
+            }
+            close()
+        }
     }
 
     func reopenClosedTab(_ id: UUID, animated: Bool = true) {
         guard let index = recentlyClosed.firstIndex(where: { $0.id == id }) else { return }
         dismissKeyboard()
+        if let path = recentlyClosed[index].documentPath, store.standaloneFileNeedsReauth(at: path) {
+            showToast("请从“文件”App重新打开“\(WorkspacePath.name(of: path))”以恢复访问权限。")
+            return
+        }
         let restored = recentlyClosed.remove(at: index)
         if let path = restored.documentPath, let existing = tab(showingDocument: path) {
             selectTab(existing.id, animated: animated)
@@ -1640,6 +1690,10 @@ final class WindowModel {
     }
 
     func openFile(_ path: String, display: DocDisplay = .edit, inNewTab: Bool = false, forcePlainText: Bool = false) {
+        if store.standaloneFileNeedsReauth(at: path) {
+            showToast("请从“文件”App重新打开“\(WorkspacePath.name(of: path))”以恢复访问权限。")
+            return
+        }
         if store.workspaceNeedsReauth(forPath: path),
            let ws = store.workspace(named: WorkspacePath.workspace(of: path))
         {
@@ -1654,9 +1708,6 @@ final class WindowModel {
             return
         }
 
-        if currentDocument != path {
-            normalizeCurrentDocumentOnExit()
-        }
         collapsePersistentFileSheet()
         overlayAutoDismissID += 1
         lastOpenedFolder = WorkspacePath.parent(of: path)
@@ -1823,24 +1874,26 @@ final class WindowModel {
     }
 
     func mountFolder(url: URL, replacingWorkspaceID: UUID?, revealAfterMount: Bool = false) {
-        do {
-            let ws = try store.mountExternalFolder(url: url, replacingWorkspaceID: replacingWorkspaceID)
-            setExpanded(ws.name, true)
-            setLocationSectionExpanded(ws.kind, true)
-            revealTarget = ws.name
-            if revealAfterMount && !isFileSheetExpanded {
-                revealImportedWorkspaceID += 1
+        Task {
+            do {
+                let ws = try await store.mountExternalFolder(url: url, replacingWorkspaceID: replacingWorkspaceID)
+                setExpanded(ws.name, true)
+                setLocationSectionExpanded(ws.kind, true)
+                revealTarget = ws.name
+                if revealAfterMount && !isFileSheetExpanded {
+                    revealImportedWorkspaceID += 1
+                }
+            } catch {
+                showError(title: "无法打开文件夹", message: error.localizedDescription)
             }
-        } catch {
-            showError(title: "无法打开文件夹", message: error.localizedDescription)
         }
     }
 
     func removeWorkspace(named name: String) {
         Task {
             // 先保存并关闭该工作区下全部打开会话，再释放安全作用域
-            await sessions.flushAndClose(prefix: name)
-            guard store.unmountExternalWorkspace(named: name) else {
+            guard await sessions.flushAndClose(prefix: name) else { return }
+            guard await store.unmountExternalWorkspace(named: name) else {
                 showError(title: "无法移除工作区", message: "“\(name)”当前不可移除。")
                 return
             }
@@ -1852,7 +1905,7 @@ final class WindowModel {
         Task {
             await sessions.discardAndRemove(prefix: name)
             do {
-                let res = try store.deleteAppDocumentsWorkspace(named: name, allowPermanentFallback: allowPermanentFallback)
+                let res = try await store.deleteAppDocumentsWorkspace(named: name, allowPermanentFallback: allowPermanentFallback)
                 if !res.needsPermanentConfirmation.isEmpty {
                     pendingDeleteRequest = PendingDeleteRequest(paths: res.needsPermanentConfirmation, isPermanentFallback: true)
                 } else if !res.deletedPaths.isEmpty {
@@ -1890,48 +1943,56 @@ final class WindowModel {
     }
 
     private func importSingleFile(from sourceURL: URL, into folder: String) {
-        do {
-            let importedPath = try store.importFile(from: sourceURL, intoFolder: folder)
-            setExpanded(folder, true)
-            revealTarget = importedPath
-            if store.isEditableTextFile(importedPath) {
-                openFileFromFileTree(importedPath)
-            } else {
+        Task {
+            do {
+                let importedPath = try await store.importFile(from: sourceURL, intoFolder: folder)
+                setExpanded(folder, true)
+                revealTarget = importedPath
+                if store.isEditableTextFile(importedPath) {
+                    openFileFromFileTree(importedPath)
+                } else {
+                }
+            } catch {
+                showError(title: "导入文件失败", message: error.localizedDescription)
             }
-        } catch {
-            showError(title: "导入文件失败", message: error.localizedDescription)
         }
     }
 
     func createDocument(in folder: String? = nil, named customName: String? = nil) {
         let target = (folder?.isEmpty == false) ? folder! : targetFolderForNewItem
-        do {
-            let created = try store.createDocument(in: target, named: customName)
-            setExpanded(target, true)
-            openFileFromFileTree(created)
-        } catch {
-            showError(title: "新建文稿失败", message: error.localizedDescription)
+        Task {
+            do {
+                let created = try await store.createDocument(in: target, named: customName)
+                setExpanded(target, true)
+                openFileFromFileTree(created)
+            } catch {
+                showError(title: "新建文稿失败", message: error.localizedDescription)
+            }
         }
     }
 
     func createDocumentAtFullPath(_ fullPath: String) {
-        do {
-            let created = try store.createDocumentAtFullLogicalPath(fullPath)
-            openFile(created)
-        } catch {
-            showError(title: "新建文稿失败", message: error.localizedDescription)
+        Task {
+            do {
+                let created = try await store.createDocumentAtFullLogicalPath(fullPath)
+                openFile(created)
+            } catch {
+                showError(title: "新建文稿失败", message: error.localizedDescription)
+            }
         }
     }
 
     func createFolder(in folder: String? = nil, named customName: String? = nil) {
         let target = (folder?.isEmpty == false) ? folder! : targetFolderForNewItem
-        do {
-            let created = try store.createFolder(in: target, named: customName)
-            setExpanded(target, true)
-            setExpanded(created, true)
-            revealTarget = created
-        } catch {
-            showError(title: "新建文件夹失败", message: error.localizedDescription)
+        Task {
+            do {
+                let created = try await store.createFolder(in: target, named: customName)
+                setExpanded(target, true)
+                setExpanded(created, true)
+                revealTarget = created
+            } catch {
+                showError(title: "新建文件夹失败", message: error.localizedDescription)
+            }
         }
     }
 
@@ -2002,7 +2063,7 @@ final class WindowModel {
                 }
             }
             do {
-                let result = try store.copy(paths: paths, toFolder: dest, conflictPolicy: policy)
+                let result = try await store.copy(paths: paths, toFolder: dest, conflictPolicy: policy)
                 if let created = result.mapping.values.first {
                     setExpanded(dest, true)
                     revealTarget = created
@@ -2048,9 +2109,9 @@ final class WindowModel {
     func rename(path: String, to newName: String) {
         Task {
             // P0：改名前必须先保存并关闭路径及其全部子路径下的会话，再走 NSFileCoordinator 移动
-            await sessions.flushAndClose(prefix: path)
+            guard await sessions.flushAndClose(prefix: path) else { return }
             do {
-                let updated = try store.rename(path: path, to: newName)
+                let updated = try await store.rename(path: path, to: newName)
                 shared.broadcastPathRewrite(from: path, to: updated)
             } catch {
                 showError(title: "重新命名失败", message: error.localizedDescription)
@@ -2060,9 +2121,9 @@ final class WindowModel {
 
     func duplicate(path: String) {
         Task {
-            await sessions.flushAndClose(prefix: path)
+            guard await sessions.flushAndClose(prefix: path) else { return }
             do {
-                let created = try store.duplicate(path: path)
+                let created = try await store.duplicate(path: path)
                 revealTarget = created
             } catch {
                 showError(title: "复制失败", message: error.localizedDescription)
@@ -2077,7 +2138,7 @@ final class WindowModel {
     func move(paths: [String], toFolder dest: String, policy: MoveConflictPolicy = .ask) {
         Task {
             for p in paths {
-                await sessions.flushAndClose(prefix: p)
+                guard await sessions.flushAndClose(prefix: p) else { return }
             }
             if policy == .replace {
                 // 被替换掉的同名项目如果正在某个标签页里打开，先放弃并关闭它的 UIDocument，免得自动保存把它写回来
@@ -2090,7 +2151,7 @@ final class WindowModel {
                 }
             }
             do {
-                let result = try store.move(paths: paths, toFolder: dest, conflictPolicy: policy)
+                let result = try await store.move(paths: paths, toFolder: dest, conflictPolicy: policy)
                 for (old, new) in result.mapping {
                     shared.broadcastPathRewrite(from: old, to: new)
                 }
@@ -2124,11 +2185,14 @@ final class WindowModel {
     func confirmDelete(_ req: PendingDeleteRequest) {
         pendingDeleteRequest = nil
         Task {
-            for p in req.paths {
+            for p in req.paths where store.isStandaloneFile(at: p) {
+                guard await sessions.flushAndClose(prefix: p) else { return }
+            }
+            for p in req.paths where !store.isStandaloneFile(at: p) {
                 await sessions.discardAndRemove(prefix: p)
             }
             do {
-                let result = try store.trashOrDelete(paths: req.paths, allowPermanentFallback: req.isPermanentFallback)
+                let result = try await store.trashOrDelete(paths: req.paths, allowPermanentFallback: req.isPermanentFallback)
                 for p in result.deletedPaths {
                     shared.broadcastDeletedPrefix(p)
                 }
@@ -2241,10 +2305,15 @@ final class WindowModel {
         else { return }
 
         var missingNames: [String] = []
+        var standaloneReauthNames: Set<String> = []
         let cleaned = saved.tabs.map { tab -> BrowserTab in
             var copy = tab
             copy.historyEntries = copy.historyEntries.map { entry in
                 if case .document(let p) = entry.page {
+                    if store.standaloneFileNeedsReauth(at: p) {
+                        standaloneReauthNames.insert(WorkspacePath.name(of: p))
+                        return entry
+                    }
                     if store.isFile(p) || store.workspaceNeedsReauth(forPath: p) {
                         return entry
                     }
@@ -2270,14 +2339,20 @@ final class WindowModel {
         if let closed = saved.recentlyClosed {
             recentlyClosed = closed.filter { tab in
                 guard let p = tab.documentPath else { return false }
-                return store.isFile(p) || store.workspaceNeedsReauth(forPath: p)
+                return store.isFile(p) || store.workspaceNeedsReauth(forPath: p) || store.standaloneFileNeedsReauth(at: p)
             }
         }
 
+        var messages: [String] = []
         if !missingNames.isEmpty {
             let uniqueMissing = Array(Set(missingNames)).sorted()
-            showToast("部分上次打开的文稿已移动或删除：\(uniqueMissing.prefix(2).joined(separator: "、"))")
+            messages.append("上次打开的文稿已移动或删除：\(uniqueMissing.prefix(2).joined(separator: "、"))。")
         }
+        if !standaloneReauthNames.isEmpty {
+            let names = standaloneReauthNames.sorted().prefix(2).joined(separator: "、")
+            messages.append("请从“文件”App重新打开外部文稿：\(names)。")
+        }
+        if !messages.isEmpty { showToast(messages.joined(separator: "\n")) }
     }
 }
 

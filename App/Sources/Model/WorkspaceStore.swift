@@ -4,7 +4,7 @@
 
 // 真实文件夹工作区存储（ADR-007）：
 //   · 默认工作区放在 App 自己的文稿目录（Documents/斟酌笔记），在系统「文件」App 可直接看到；
-//   · 外部文件夹通过系统选择器挂载并保存安全书签；独立打开的外部单文件持有单文件安全作用域而不强行挂载父目录；
+//   · 外部文件夹和独立打开的外部文稿保存安全书签；单文件的访问权限由各文稿会话持有；
 //   · 所有写操作（新建、改名、移动、拷贝、移入废纸篓/删除）统一经过 NSFileCoordinator；
 //   · 枚举与旧中文设置兼容迁移，且书签暂时失效时保留用户收藏/最近/标签页并引导重新授权。
 
@@ -30,7 +30,7 @@ nonisolated enum WorkspaceKind: String, CaseIterable, Identifiable, Codable, Has
     init?(fromStored raw: String) {
         switch raw {
         case "local", "本机": self = .local
-        case "git", "Git仓库", "Git仓库": self = .git
+        case "git", "Git仓库": self = .git
         case "iCloud": self = .iCloud
         default: return nil
         }
@@ -97,32 +97,55 @@ private struct SavedBookmark: Codable {
     var bookmarkData: Data
 }
 
+private struct SavedStandaloneFile: Codable {
+    var lastKnownPath: String
+    var bookmarkData: Data?
+}
+
+nonisolated final class SecurityScopedFileAccess: Sendable {
+    private let url: URL
+    private let didStart: Bool
+
+    init(_ url: URL) {
+        self.url = url
+        didStart = url.startAccessingSecurityScopedResource()
+    }
+
+    deinit {
+        if didStart { url.stopAccessingSecurityScopedResource() }
+    }
+}
+
 private nonisolated struct ScanSnapshot: Sendable {
     var folders: Set<String> = []
     var files: Set<String> = []
     var childPaths: [String: [String]] = [:]
     var urlByLogicalPath: [String: URL] = [:]
-    var modificationDates: [String: Date] = [:]
 }
 
 @Observable
 final class WorkspaceStore {
+    private let defaults: UserDefaults
     private(set) var workspaces: [WorkspaceRecord] = []
     private(set) var folders: Set<String> = []
     private(set) var files: Set<String> = []
     private(set) var childPaths: [String: [String]] = [:]
     private(set) var urlByLogicalPath: [String: URL] = [:]
-    private(set) var modificationDates: [String: Date] = [:]
 
     /// 正在保持安全作用域访问权限的外部工作区根目录。
     @ObservationIgnored private var scopedURLs: [UUID: URL] = [:]
     /// 通过系统「文件」App 直接打开的独立外部单文件（按逻辑路径索引）。
     @ObservationIgnored private var standaloneFileURLs: [String: URL] = [:]
+    @ObservationIgnored private var standaloneBookmarks: [String: SavedStandaloneFile] = [:]
+    private var unavailableStandaloneFiles: Set<String> = []
     @ObservationIgnored private var externalWorkspaces: [WorkspaceRecord] = []
     @ObservationIgnored private var savedBookmarks: [SavedBookmark] = []
     @ObservationIgnored private var appDocumentsIDByName: [String: UUID] = [:]
+    @ObservationIgnored private var scanTask: Task<Void, Never>?
+    @ObservationIgnored private var needsScan = false
 
     private static let bookmarksKey = "mdmde_mountedFolderBookmarks_v1"
+    private static let standaloneBookmarksKey = "mdmde_standaloneFileBookmarks_v1"
     private static let seededKey = "mdmde_didSeedDefaultWorkspace_v1"
     private static let builtInWorkspaceID = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
     private static let looseFilesWorkspaceID = UUID(uuidString: "00000000-0000-4000-8000-000000000002")!
@@ -131,23 +154,26 @@ final class WorkspaceStore {
     static let looseFilesWorkspaceName = "斟酌（根目录）"
     static let standaloneWorkspaceName = "外部文稿"
 
+    private var registeredStandaloneWorkspaceName: String? {
+        standaloneBookmarks.keys.first.map(WorkspacePath.parent)
+    }
+
     static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn"]
     static let plainTextExtensions: Set<String> = [
         "txt", "text", "json", "yaml", "yml", "toml", "xml", "html", "htm", "css", "js", "ts", "swift", "py", "sh", "csv",
     ]
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         loadSavedBookmarks()
+        loadStandaloneBookmarks()
         ensureDefaultWorkspaceSeeded()
         reloadWorkspaceList()
-        rescanAllWorkspaces()
+        applyScanSnapshot(Self.buildSnapshot(workspaces: workspaces, standaloneFiles: standaloneFileURLs))
     }
 
     deinit {
         for url in scopedURLs.values {
-            url.stopAccessingSecurityScopedResource()
-        }
-        for url in standaloneFileURLs.values {
             url.stopAccessingSecurityScopedResource()
         }
     }
@@ -173,15 +199,15 @@ final class WorkspaceStore {
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         )) ?? []
-        let didSeedBefore = UserDefaults.standard.bool(forKey: Self.seededKey)
+        let didSeedBefore = defaults.bool(forKey: Self.seededKey)
         if fm.fileExists(atPath: root.path) || (didSeedBefore && !existingTopLevel.isEmpty) {
-            UserDefaults.standard.set(true, forKey: Self.seededKey)
+            defaults.set(true, forKey: Self.seededKey)
             return
         }
 
         do {
             try fm.createDirectory(at: root, withIntermediateDirectories: true)
-            UserDefaults.standard.set(true, forKey: Self.seededKey)
+            defaults.set(true, forKey: Self.seededKey)
             let welcome = """
             # 欢迎使用斟酌
 
@@ -223,32 +249,92 @@ final class WorkspaceStore {
 
     // MARK: - 独立外部单文件接入（从「文件」App 用斟酌打开单个文稿）
 
-    func registerExternalSingleFile(url: URL) -> String {
-        let canonical = canonicalURL(url)
-        if let existing = urlByLogicalPath.first(where: { canonicalURL($0.value) == canonical })?.key {
+    func registerExternalSingleFile(url: URL) async -> String {
+        let access = SecurityScopedFileAccess(url)
+        defer { withExtendedLifetime(access) {} }
+        let canonicalPath = canonicalURL(url).path
+        if let existing = urlByLogicalPath.first(where: {
+            !isStandaloneFile(at: $0.key) && $0.value.standardizedFileURL.path == url.standardizedFileURL.path
+        })?.key {
             return existing
         }
-        _ = url.startAccessingSecurityScopedResource()
+        let knownPath = standaloneBookmarks.first(where: {
+            $0.value.lastKnownPath == canonicalPath || standaloneFileURLs[$0.key]?.path == url.path
+        })?.key
+        var usedNames = Set(workspaces.map(\.name))
+        let workspaceName = registeredStandaloneWorkspaceName
+            ?? makeUniqueWorkspaceName(Self.standaloneWorkspaceName, existing: &usedNames)
         let baseName = url.lastPathComponent.isEmpty ? "外部文稿.md" : url.lastPathComponent
-        var candidate = "\(Self.standaloneWorkspaceName)/\(baseName)"
+        var candidate = knownPath ?? "\(workspaceName)/\(baseName)"
         var n = 2
-        while standaloneFileURLs[candidate] != nil || files.contains(candidate) {
+        while knownPath == nil && (standaloneBookmarks[candidate] != nil || files.contains(candidate)) {
             let stem = (baseName as NSString).deletingPathExtension
             let ext = (baseName as NSString).pathExtension
             let nextName = ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)"
-            candidate = "\(Self.standaloneWorkspaceName)/\(nextName)"
+            candidate = "\(workspaceName)/\(nextName)"
             n += 1
         }
         standaloneFileURLs[candidate] = url
-        syncAppDocumentsAndCombineWorkspaces()
-        rescanAllWorkspaces()
+        standaloneBookmarks[candidate] = SavedStandaloneFile(
+            lastKnownPath: canonicalPath,
+            bookmarkData: (try? url.bookmarkData(options: .minimalBookmark)) ?? standaloneBookmarks[candidate]?.bookmarkData
+        )
+        unavailableStandaloneFiles.remove(candidate)
+        persistStandaloneBookmarks()
+        await rescanAllWorkspacesAsync()
         return candidate
+    }
+
+    func isStandaloneFile(at path: String) -> Bool {
+        standaloneBookmarks[path] != nil
+    }
+
+    func standaloneFileNeedsReauth(at path: String) -> Bool {
+        if unavailableStandaloneFiles.contains(path) { return true }
+        // 旧版只存了标签页里的路径，外部文稿还需要重新从「文件」打开一次。
+        return WorkspacePath.parent(of: path) == Self.standaloneWorkspaceName && !isFile(path)
+            && (workspace(named: Self.standaloneWorkspaceName)?.isExternalSingleFiles ?? true)
+    }
+
+    private func loadStandaloneBookmarks() {
+        guard let data = defaults.data(forKey: Self.standaloneBookmarksKey),
+              let saved = try? JSONDecoder().decode([String: SavedStandaloneFile].self, from: data)
+        else { return }
+
+        standaloneBookmarks = saved
+        for (path, record) in saved {
+            var isStale = false
+            guard let bookmark = record.bookmarkData,
+                  let url = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &isStale)
+            else {
+                unavailableStandaloneFiles.insert(path)
+                continue
+            }
+            let access = SecurityScopedFileAccess(url)
+            defer { withExtendedLifetime(access) {} }
+            standaloneBookmarks[path]?.lastKnownPath = canonicalURL(url).path
+            guard FileManager.default.isReadableFile(atPath: url.path) else {
+                unavailableStandaloneFiles.insert(path)
+                continue
+            }
+            standaloneFileURLs[path] = url
+            if isStale, let renewed = try? url.bookmarkData(options: .minimalBookmark) {
+                standaloneBookmarks[path]?.bookmarkData = renewed
+            }
+        }
+        persistStandaloneBookmarks()
+    }
+
+    private func persistStandaloneBookmarks() {
+        if let data = try? JSONEncoder().encode(standaloneBookmarks) {
+            defaults.set(data, forKey: Self.standaloneBookmarksKey)
+        }
     }
 
     // MARK: - 安全书签加载与挂载外部文件夹
 
     private func loadSavedBookmarks() {
-        guard let data = UserDefaults.standard.data(forKey: Self.bookmarksKey),
+        guard let data = defaults.data(forKey: Self.bookmarksKey),
               let decoded = try? JSONDecoder().decode([SavedBookmark].self, from: data)
         else { return }
         savedBookmarks = decoded
@@ -256,7 +342,7 @@ final class WorkspaceStore {
 
     private func persistBookmarks() {
         if let data = try? JSONEncoder().encode(savedBookmarks) {
-            UserDefaults.standard.set(data, forKey: Self.bookmarksKey)
+            defaults.set(data, forKey: Self.bookmarksKey)
         }
     }
 
@@ -371,6 +457,7 @@ final class WorkspaceStore {
 
         var list: [WorkspaceRecord] = []
         var usedNames: Set<String> = []
+        if let name = registeredStandaloneWorkspaceName { usedNames.insert(name) }
         var knownURLs: Set<URL> = []
 
         if fm.fileExists(atPath: builtInRootURL.path) {
@@ -450,11 +537,10 @@ final class WorkspaceStore {
             }
         }
 
-        if !standaloneFileURLs.isEmpty {
-            usedNames.insert(Self.standaloneWorkspaceName)
+        if !standaloneFileURLs.isEmpty, let name = registeredStandaloneWorkspaceName {
             list.append(WorkspaceRecord(
                 id: Self.standaloneWorkspaceID,
-                name: Self.standaloneWorkspaceName,
+                name: name,
                 kind: .local,
                 rootURL: nil,
                 origin: .externalSingleFiles,
@@ -491,7 +577,7 @@ final class WorkspaceStore {
     }
 
     @discardableResult
-    func mountExternalFolder(url: URL, replacingWorkspaceID: UUID? = nil) throws -> WorkspaceRecord {
+    func mountExternalFolder(url: URL, replacingWorkspaceID: UUID? = nil) async throws -> WorkspaceRecord {
         let accessed = url.startAccessingSecurityScopedResource()
         var transferredScopeToStore = false
         defer {
@@ -504,15 +590,13 @@ final class WorkspaceStore {
         let docsCanonical = canonicalURL(documentsDirectoryURL)
 
         if canonical == docsCanonical {
-            syncAppDocumentsAndCombineWorkspaces()
-            rescanAllWorkspaces()
+            await rescanAllWorkspacesAsync()
             if let first = workspaces.first { return first }
         }
         if canonical.path.hasPrefix(docsCanonical.path + "/") {
             let relative = String(canonical.path.dropFirst(docsCanonical.path.count + 1))
             if !relative.contains("/") {
-                syncAppDocumentsAndCombineWorkspaces()
-                rescanAllWorkspaces()
+                await rescanAllWorkspacesAsync()
                 if let matched = workspaces.first(where: { $0.rootURL.map(canonicalURL) == canonical }) {
                     return matched
                 }
@@ -593,7 +677,7 @@ final class WorkspaceStore {
             syncAppDocumentsAndCombineWorkspaces()
         }
 
-        rescanAllWorkspaces()
+        await rescanAllWorkspacesAsync()
 
         if let record = workspaces.first(where: { $0.id == targetID })
             ?? workspaces.first(where: { $0.rootURL.map(canonicalURL) == canonical })
@@ -604,7 +688,7 @@ final class WorkspaceStore {
     }
 
     /// 移除已挂载的外部工作区（调用方须先完成打开会话的保存与关闭，再调用本方法释放安全作用域）。
-    func unmountExternalWorkspace(named name: String) -> Bool {
+    func unmountExternalWorkspace(named name: String) async -> Bool {
         guard let ws = workspaces.first(where: { $0.name == name && $0.isExternalBookmark }) else { return false }
         if let url = scopedURLs.removeValue(forKey: ws.id) {
             url.stopAccessingSecurityScopedResource()
@@ -612,20 +696,19 @@ final class WorkspaceStore {
         savedBookmarks.removeAll { $0.id == ws.id }
         persistBookmarks()
         reloadWorkspaceList()
-        rescanAllWorkspaces()
+        await rescanAllWorkspacesAsync()
         return true
     }
 
-    func removeStandaloneSingleFile(at logicalPath: String) {
-        if let url = standaloneFileURLs.removeValue(forKey: logicalPath) {
-            url.stopAccessingSecurityScopedResource()
-            syncAppDocumentsAndCombineWorkspaces()
-            rescanAllWorkspaces()
-        }
+    private func removeStandaloneSingleFile(at logicalPath: String) {
+        standaloneBookmarks.removeValue(forKey: logicalPath)
+        standaloneFileURLs.removeValue(forKey: logicalPath)
+        unavailableStandaloneFiles.remove(logicalPath)
+        persistStandaloneBookmarks()
     }
 
     /// 删除用户放到「斟酌」根目录（`Documents/`）下的文件夹（优先移入废纸篓）。
-    func deleteAppDocumentsWorkspace(named name: String, allowPermanentFallback: Bool = false) throws -> DeleteResult {
+    func deleteAppDocumentsWorkspace(named name: String, allowPermanentFallback: Bool = false) async throws -> DeleteResult {
         guard let ws = workspaces.first(where: { $0.name == name && $0.isAppDocumentsFolder }),
               let rootURL = ws.rootURL
         else { return DeleteResult(deletedPaths: [], needsPermanentConfirmation: []) }
@@ -633,45 +716,44 @@ final class WorkspaceStore {
         let result = try coordinatedTrashOrDelete(urls: [(name, rootURL)], allowPermanentFallback: allowPermanentFallback)
         if !result.deletedPaths.isEmpty {
             appDocumentsIDByName.removeValue(forKey: rootURL.lastPathComponent)
-            rescanAllWorkspaces()
+            await rescanAllWorkspacesAsync()
         }
         return result
     }
 
-    // MARK: - 目录树扫描（支持同步与后台异步全树扫描）
+    // MARK: - 目录树扫描
 
-    @discardableResult
-    func rescanAllWorkspaces() -> Set<String> {
-        syncAppDocumentsAndCombineWorkspaces()
-        let snapshot = Self.buildSnapshot(workspaces: workspaces, standaloneFiles: standaloneFileURLs)
-        return applyScanSnapshot(snapshot)
+    func rescanAllWorkspacesAsync() async {
+        needsScan = true
+        if let scanTask {
+            await scanTask.value
+            return
+        }
+        let task = Task { await self.refreshFileIndex() }
+        scanTask = task
+        await task.value
     }
 
-    func rescanAllWorkspacesAsync() async -> Set<String> {
-        syncAppDocumentsAndCombineWorkspaces()
-        let wsSnapshot = workspaces
-        let standaloneSnapshot = standaloneFileURLs
-        let scan = await Task.detached(priority: .userInitiated) {
-            Self.buildSnapshot(workspaces: wsSnapshot, standaloneFiles: standaloneSnapshot)
-        }.value
-        return applyScanSnapshot(scan)
+    private func refreshFileIndex() async {
+        defer { scanTask = nil }
+        // 若扫描时又发生文件操作，等待新的扫描结果；旧快照会把已删除、改名的路径写回索引。
+        repeat {
+            needsScan = false
+            syncAppDocumentsAndCombineWorkspaces()
+            let ws = workspaces
+            let files = standaloneFileURLs
+            let snapshot = await Task.detached(priority: .userInitiated) {
+                Self.buildSnapshot(workspaces: ws, standaloneFiles: files)
+            }.value
+            if !needsScan { applyScanSnapshot(snapshot) }
+        } while needsScan
     }
 
-    private func applyScanSnapshot(_ snapshot: ScanSnapshot) -> Set<String> {
-        let previousDates = modificationDates
+    private func applyScanSnapshot(_ snapshot: ScanSnapshot) {
         folders = snapshot.folders
         files = snapshot.files
         childPaths = snapshot.childPaths
         urlByLogicalPath = snapshot.urlByLogicalPath
-        modificationDates = snapshot.modificationDates
-
-        var modifiedPaths: Set<String> = []
-        for (path, newDate) in snapshot.modificationDates {
-            if let oldDate = previousDates[path], abs(newDate.timeIntervalSince(oldDate)) > 0.001 {
-                modifiedPaths.insert(path)
-            }
-        }
-        return modifiedPaths
     }
 
     private nonisolated static func buildSnapshot(
@@ -687,14 +769,13 @@ final class WorkspaceStore {
                     children.append(path)
                     snap.files.insert(path)
                     snap.urlByLogicalPath[path] = url
-                    if let mdate = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate {
-                        snap.modificationDates[path] = mdate
-                    }
                 }
                 snap.childPaths[ws.name] = children
                 continue
             }
             guard let rootURL = ws.rootURL, !ws.bookmarkNeedsReauth else { continue }
+            let access = SecurityScopedFileAccess(rootURL)
+            defer { withExtendedLifetime(access) {} }
             snap.urlByLogicalPath[ws.name] = rootURL
             scanDirectory(
                 at: rootURL,
@@ -713,7 +794,7 @@ final class WorkspaceStore {
         into snap: inout ScanSnapshot
     ) {
         let fm = FileManager.default
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isHiddenKey, .contentModificationDateKey, .isPackageKey]
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
         var contents = try? fm.contentsOfDirectory(
             at: url,
             includingPropertiesForKeys: keys,
@@ -736,7 +817,7 @@ final class WorkspaceStore {
             let name = item.lastPathComponent
             if name.hasPrefix(".") { continue }
             let values = try? item.resourceValues(forKeys: Set(keys))
-            let isDir = (values?.isDirectory == true) && (values?.isPackage != true)
+            let isDir = values?.isDirectory == true && values?.isPackage != true && values?.isSymbolicLink != true
             if isDir && !includeSubdirectories { continue }
             let logicalPath = "\(logicalFolder)/\(name)"
             directChildren.append(logicalPath)
@@ -747,9 +828,6 @@ final class WorkspaceStore {
                 scanDirectory(at: item, logicalFolder: logicalPath, includeSubdirectories: true, into: &snap)
             } else {
                 snap.files.insert(logicalPath)
-                if let mdate = values?.contentModificationDate {
-                    snap.modificationDates[logicalPath] = mdate
-                }
             }
         }
         snap.childPaths[logicalFolder] = directChildren
@@ -828,29 +906,34 @@ final class WorkspaceStore {
     }
 
     func readTextFromDisk(at path: String) -> String? {
-        guard let url = urlByLogicalPath[path] else { return nil }
+        guard let url = urlByLogicalPath[path], let data = Self.readData(from: url) else { return nil }
+        return MarkdownDocument.decodeText(from: data).text
+    }
+
+    nonisolated static func readData(from url: URL) -> Data? {
+        let access = SecurityScopedFileAccess(url)
+        defer { withExtendedLifetime(access) {} }
         var coordError: NSError?
         var data: Data?
         NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { coordinated in
             data = try? Data(contentsOf: coordinated)
         }
-        guard let data else { return nil }
-        return MarkdownDocument.decodeText(from: data).text
+        return data
     }
 
     // MARK: - 协调写盘与文件操作（全部走 NSFileCoordinator）
 
     func suggestedNewDocumentName(in folder: String) -> String {
         guard let folderURL = urlByLogicalPath[folder] else { return "未命名.md" }
-        return uniqueFileName(in: folderURL, base: "未命名", ext: ".md")
+        return Self.uniqueFileName(in: folderURL, base: "未命名", ext: ".md")
     }
 
     func suggestedNewFolderName(in folder: String) -> String {
         guard let folderURL = urlByLogicalPath[folder] else { return "未命名文件夹" }
-        return uniqueFileName(in: folderURL, base: "未命名文件夹", ext: "")
+        return Self.uniqueFileName(in: folderURL, base: "未命名文件夹", ext: "")
     }
 
-    func createDocument(in folder: String, named customName: String? = nil) throws -> String {
+    func createDocument(in folder: String, named customName: String? = nil) async throws -> String {
         guard let folderURL = urlByLogicalPath[folder] else {
             throw CocoaError(.fileNoSuchFile)
         }
@@ -862,7 +945,7 @@ final class WorkspaceStore {
             }
             targetName = DocumentFileNaming.normalizedNewFileName(trimmed)
         } else {
-            targetName = uniqueFileName(in: folderURL, base: "未命名", ext: ".md")
+            targetName = Self.uniqueFileName(in: folderURL, base: "未命名", ext: ".md")
         }
 
         let targetURL = folderURL.appending(path: targetName)
@@ -872,11 +955,11 @@ final class WorkspaceStore {
         let title = (targetName as NSString).deletingPathExtension
         let data = TextNormalizer.encode("# \(title)\n\n")
         try coordinatedWriteData(data, to: targetURL)
-        rescanAllWorkspaces()
+        await rescanAllWorkspacesAsync()
         return "\(folder)/\(targetName)"
     }
 
-    func createDocumentAtFullLogicalPath(_ fullPath: String) throws -> String {
+    func createDocumentAtFullLogicalPath(_ fullPath: String) async throws -> String {
         let wsName = WorkspacePath.workspace(of: fullPath)
         guard let wsRoot = urlByLogicalPath[wsName] else {
             throw CocoaError(.fileNoSuchFile)
@@ -889,11 +972,11 @@ final class WorkspaceStore {
             let title = fileURL.deletingPathExtension().lastPathComponent
             try coordinatedWriteData(TextNormalizer.encode("# \(title)\n\n"), to: fileURL)
         }
-        rescanAllWorkspaces()
+        await rescanAllWorkspacesAsync()
         return fullPath
     }
 
-    func createFolder(in folder: String, named customName: String? = nil) throws -> String {
+    func createFolder(in folder: String, named customName: String? = nil) async throws -> String {
         guard let folderURL = urlByLogicalPath[folder] else {
             throw CocoaError(.fileNoSuchFile)
         }
@@ -905,7 +988,7 @@ final class WorkspaceStore {
             }
             targetName = trimmed
         } else {
-            targetName = uniqueFileName(in: folderURL, base: "未命名文件夹", ext: "")
+            targetName = Self.uniqueFileName(in: folderURL, base: "未命名文件夹", ext: "")
         }
         let targetURL = folderURL.appending(path: targetName, directoryHint: .isDirectory)
         guard !FileManager.default.fileExists(atPath: targetURL.path) else {
@@ -921,11 +1004,11 @@ final class WorkspaceStore {
             }
         }
         if let err = createError ?? coordError { throw err }
-        rescanAllWorkspaces()
+        await rescanAllWorkspacesAsync()
         return "\(folder)/\(targetName)"
     }
 
-    func importFile(from sourceURL: URL, intoFolder destFolder: String) throws -> String {
+    func importFile(from sourceURL: URL, intoFolder destFolder: String) async throws -> String {
         guard let destURL = urlByLogicalPath[destFolder] else {
             throw CocoaError(.fileNoSuchFile)
         }
@@ -936,14 +1019,14 @@ final class WorkspaceStore {
         let ext = sourceURL.pathExtension.isEmpty ? "" : ".\(sourceURL.pathExtension)"
         let stem = sourceURL.deletingPathExtension().lastPathComponent
         let base = stem.isEmpty ? "导入的文件" : stem
-        let targetName = uniqueFileName(in: destURL, base: base, ext: ext)
+        let targetName = Self.uniqueFileName(in: destURL, base: base, ext: ext)
         let targetURL = destURL.appending(path: targetName)
         try coordinatedCopyItem(from: sourceURL, to: targetURL)
-        rescanAllWorkspaces()
+        await rescanAllWorkspacesAsync()
         return "\(destFolder)/\(targetName)"
     }
 
-    func rename(path: String, to newNameRaw: String) throws -> String {
+    func rename(path: String, to newNameRaw: String) async throws -> String {
         let newName = newNameRaw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !newName.isEmpty, !newName.contains("/") else {
             throw CocoaError(.fileWriteInvalidFileName)
@@ -957,7 +1040,7 @@ final class WorkspaceStore {
             if let existingID = appDocumentsIDByName.removeValue(forKey: srcURL.lastPathComponent) {
                 appDocumentsIDByName[newName] = existingID
             }
-            rescanAllWorkspaces()
+            await rescanAllWorkspacesAsync()
             return newName
         }
         guard !isRootWorkspace(path),
@@ -969,12 +1052,12 @@ final class WorkspaceStore {
             throw CocoaError(.fileWriteFileExists)
         }
         try coordinatedMoveItem(from: srcURL, to: dstURL)
-        rescanAllWorkspaces()
+        await rescanAllWorkspacesAsync()
         let parent = WorkspacePath.parent(of: path)
         return "\(parent)/\(newName)"
     }
 
-    func duplicate(path: String) throws -> String {
+    func duplicate(path: String) async throws -> String {
         guard !isRootWorkspace(path), let srcURL = urlByLogicalPath[path] else {
             throw CocoaError(.fileNoSuchFile)
         }
@@ -982,14 +1065,14 @@ final class WorkspaceStore {
         let isDir = isFolder(path)
         let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
         let base = isDir ? "\(srcURL.lastPathComponent)副本" : "\(srcURL.deletingPathExtension().lastPathComponent)副本"
-        let dstName = uniqueFileName(in: parentURL, base: base, ext: ext)
+        let dstName = Self.uniqueFileName(in: parentURL, base: base, ext: ext)
         let dstURL = parentURL.appending(path: dstName)
         try coordinatedCopyItem(from: srcURL, to: dstURL)
-        rescanAllWorkspaces()
+        await rescanAllWorkspacesAsync()
         return "\(WorkspacePath.parent(of: path))/\(dstName)"
     }
 
-    func move(paths: [String], toFolder destFolder: String, conflictPolicy: MoveConflictPolicy = .ask) throws -> MoveResult {
+    func move(paths: [String], toFolder destFolder: String, conflictPolicy: MoveConflictPolicy = .ask) async throws -> MoveResult {
         guard let destURL = urlByLogicalPath[destFolder] else {
             throw CocoaError(.fileNoSuchFile)
         }
@@ -1025,7 +1108,7 @@ final class WorkspaceStore {
                     let isDir = isFolder(path)
                     let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
                     let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
-                    let uniqueName = uniqueFileName(in: destURL, base: stem, ext: ext)
+                    let uniqueName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
                     let uniqueTarget = destURL.appending(path: uniqueName)
                     try coordinatedMoveItem(from: srcURL, to: uniqueTarget)
                     mapping[path] = "\(destFolder)/\(uniqueName)"
@@ -1036,14 +1119,14 @@ final class WorkspaceStore {
             }
         }
         if !mapping.isEmpty {
-            rescanAllWorkspaces()
+            await rescanAllWorkspacesAsync()
         }
         return MoveResult(mapping: mapping, conflicts: conflicts)
     }
 
     /// 「在此处粘贴」拷贝过来的项目：同名时和移动一样先问（替换、保留两者、跳过），不再一律自动改名。
     /// 返回的 mapping 是原路径到新路径；粘贴回原文件夹时按「复制」处理，自动起一个不重名的名字。
-    func copy(paths: [String], toFolder destFolder: String, conflictPolicy: MoveConflictPolicy) throws -> MoveResult {
+    func copy(paths: [String], toFolder destFolder: String, conflictPolicy: MoveConflictPolicy) async throws -> MoveResult {
         guard let destURL = urlByLogicalPath[destFolder] else {
             throw CocoaError(.fileNoSuchFile)
         }
@@ -1076,7 +1159,7 @@ final class WorkspaceStore {
                 case .replace:
                     try coordinatedTrashOrDelete(urls: [("\(destFolder)/\(name)", targetURL)], allowPermanentFallback: true)
                 case .keepBoth:
-                    targetName = uniqueFileName(in: destURL, base: stem, ext: ext)
+                    targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
                     targetURL = destURL.appending(path: targetName)
                 }
             }
@@ -1084,12 +1167,12 @@ final class WorkspaceStore {
             mapping[path] = "\(destFolder)/\(targetName)"
         }
         if !mapping.isEmpty {
-            rescanAllWorkspaces()
+            await rescanAllWorkspacesAsync()
         }
         return MoveResult(mapping: mapping, conflicts: conflicts)
     }
 
-    func copy(paths: [String], toFolder destFolder: String) throws -> [String] {
+    func copy(paths: [String], toFolder destFolder: String) async throws -> [String] {
         guard let destURL = urlByLogicalPath[destFolder] else {
             throw CocoaError(.fileNoSuchFile)
         }
@@ -1103,28 +1186,31 @@ final class WorkspaceStore {
             let isDir = isFolder(path)
             let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
             let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
-            let targetName = uniqueFileName(in: destURL, base: stem, ext: ext)
+            let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
             let targetURL = destURL.appending(path: targetName)
             try coordinatedCopyItem(from: srcURL, to: targetURL)
             created.append("\(destFolder)/\(targetName)")
         }
-        rescanAllWorkspaces()
+        await rescanAllWorkspacesAsync()
         return created
     }
 
-    func trashOrDelete(paths: [String], allowPermanentFallback: Bool = false) throws -> DeleteResult {
+    func trashOrDelete(paths: [String], allowPermanentFallback: Bool = false) async throws -> DeleteResult {
         var targets: [(String, URL)] = []
+        var standalone: [String] = []
         for path in paths {
             guard !isRootWorkspace(path), let url = urlByLogicalPath[path] else { continue }
             if workspace(named: WorkspacePath.workspace(of: path))?.isExternalSingleFiles == true {
-                removeStandaloneSingleFile(at: path)
+                standalone.append(path)
                 continue
             }
             targets.append((path, url))
         }
-        let result = try coordinatedTrashOrDelete(urls: targets, allowPermanentFallback: allowPermanentFallback)
+        var result = try coordinatedTrashOrDelete(urls: targets, allowPermanentFallback: allowPermanentFallback)
+        for path in standalone { removeStandaloneSingleFile(at: path) }
+        result.deletedPaths.append(contentsOf: standalone)
         if !result.deletedPaths.isEmpty {
-            rescanAllWorkspaces()
+            await rescanAllWorkspacesAsync()
         }
         return result
     }
@@ -1145,6 +1231,8 @@ final class WorkspaceStore {
     }
 
     private func coordinatedMoveItem(from srcURL: URL, to dstURL: URL) throws {
+        let access = SecurityScopedFileAccess(srcURL)
+        defer { withExtendedLifetime(access) {} }
         var coordError: NSError?
         var moveError: Error?
         let coordinator = NSFileCoordinator()
@@ -1166,6 +1254,8 @@ final class WorkspaceStore {
     }
 
     private func coordinatedCopyItem(from srcURL: URL, to dstURL: URL) throws {
+        let access = SecurityScopedFileAccess(srcURL)
+        defer { withExtendedLifetime(access) {} }
         var coordError: NSError?
         var copyError: Error?
         NSFileCoordinator().coordinate(
@@ -1229,16 +1319,16 @@ final class WorkspaceStore {
         return DeleteResult(deletedPaths: deleted, needsPermanentConfirmation: needsConfirm)
     }
 
-    private func uniqueFileName(in directory: URL, base: String, ext: String) -> String {
+    nonisolated static func uniqueFileName(in directory: URL, base: String, ext: String, separator: String = " ") -> String {
         let fm = FileManager.default
         let first = "\(base)\(ext)"
         if !fm.fileExists(atPath: directory.appending(path: first).path) {
             return first
         }
         var n = 2
-        while fm.fileExists(atPath: directory.appending(path: "\(base) \(n)\(ext)").path) {
+        while fm.fileExists(atPath: directory.appending(path: "\(base)\(separator)\(n)\(ext)").path) {
             n += 1
         }
-        return "\(base) \(n)\(ext)"
+        return "\(base)\(separator)\(n)\(ext)"
     }
 }

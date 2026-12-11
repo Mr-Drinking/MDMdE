@@ -23,6 +23,8 @@ enum ShareSheetPresenter {
         }
 
         let activity = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        let scopedFiles = items.compactMap { ($0 as? URL).map(SecurityScopedFileAccess.init) }
+        activity.completionWithItemsHandler = { _, _, _, _ in withExtendedLifetime(scopedFiles) {} }
         if let popover = activity.popoverPresentationController {
             if let sourceView, sourceView.window != nil {
                 popover.sourceView = sourceView

@@ -461,13 +461,15 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
   关闭后的 `UIDocument` 锁死写盘，不会把内容写回旧路径。保存一律用 `document.fileURL`，保存失败弹警告框。
 - 删除先确认，移到「最近删除」（`trashItem`）；所在位置不支持时再确认一次永久删除。移动遇到同名项目时询问替换、保留两者或跳过。
 - 读入严格无损：UTF-8 失败后只接受无损的 GB 18030、Big5、UTF-16；非 UTF-8 或有损的文稿只读打开，确认「转为 UTF-8 并编辑」后才能写。
-  尾空行归一化只对这次真的编辑过的文稿做，用局部替换，撤销记录保留。
+  2026-12-11 起，修改过的 Markdown 在生成写盘数据时才归一化尾空行。会话保存写盘前的编辑器文本和归一化后的磁盘文本，用于分别判断本地编辑和外部修改。
 - 外部修改冲突期间不写盘（`UIDocument` 的写盘闸门），覆写 `presentedItemDidChange` 感知前台的外部修改，`.inConflict` 时列出 `NSFileVersion` 冲突版本；
   保留本地版本前先把磁盘上的版本另存为「冲突副本」。判断磁盘变化是不是自己写的，用最近一次读入或写入的文本比对，自动保存不会被误报成冲突。
 - 停笔两秒请 `UIDocument` 自动保存一次（原来的系统间隔可能超过 10 秒）。
 - 多窗口（作者定：保留）：应用级 `SharedAppStore` 管工作区、会话池、偏好；每个窗口一个 `WindowModel`，标签页、弹窗、前后台状态各管各的。
   同一篇文稿在两个窗口里各有一个编辑器控制器，一边输入同步到另一边（另一边的撤销记录会清空）。只有第一个窗口的标签页会存下来，下次启动恢复。
 - 首次启动的欢迎文稿改为正式文案；测试样例仍复制进「斟酌笔记」，方便这一轮真机验收（作者定），上架前再决定是否去掉。
+
+**2026-12-11 补（v0.1.9 审计）。** 独立打开的外部文稿保存文件书签。最后一个标签页关闭时先保存，会话关闭后交还访问权限，书签供最近关闭的标签页与下次启动使用。书签失效时保留原标签位置，并提示从「文件」App 重新打开。冲突期间暂停编辑，重新载入磁盘版本前确认，保留本地版本前先写好冲突副本。图片粘贴与拖入优先保存剪贴板提供的 GIF、HEIC、JPEG 或 PNG 原始数据，放进文稿同级的 `assets/`。同一秒收到多张图片时加序号。文件操作后的递归扫描与全局替换统计在后台运行。
 
 ## ADR-008 最低系统：只支持 iOS / iPadOS 27.2 及以后（已定）
 
@@ -704,8 +706,7 @@ GPL、「只许官方 App 上架」和版权投诉都以著作权为前提，所
 GPL 不阻止他们发布，名称与品牌素材（`TRADEMARKS.md`）是主要的保护。
 
 **2026-12-09 依赖：Playwright（Apache-2.0，只用于测试）。** 实验 02 的 `test/verify.mjs` 改用 Playwright 的 WebKit 测预览页（v0.1.3 代码审计第十节第 2 部分），
-`package.json` 的 `devDependencies` 加了 `playwright`。它不进 App 包，也不进 `dist/`，第三方声明里不列。`package-lock.json` 还没更新：
-需要先 `npm install` 并下载 WebKit 浏览器（`npx playwright install webkit`）才能跑。MathJax 的 `ui/safe` 扩展随 MathJax（Apache-2.0）一起复制进 `dist/vendor/mathjax-safe.js`，第三方声明已重新生成。
+`package.json` 的 `devDependencies` 加了 `playwright`。它不进 App 包，也不进 `dist/`，第三方声明里不列。2026-12-11 补锁文件，锁定 Playwright 1.66.0。验证命令为 `npm ci`、`npx playwright install webkit`、`node build.mjs` 和 `node test/verify.mjs`。重新生成的预览第三方声明与提交中的文件一致。MathJax 的 `ui/safe` 扩展随 MathJax（Apache-2.0）一起复制进 `dist/vendor/mathjax-safe.js`。
 
 ## ADR-010 不做终端（已定）
 

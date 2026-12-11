@@ -302,6 +302,19 @@ public enum InlineParser {
 
     // MARK: - 块级前缀识别
 
+    static func isThematicBreak(_ scalars: some Collection<Unicode.Scalar>) -> Bool {
+        guard let marker = scalars.first, marker == "*" || marker == "-" || marker == "_" else { return false }
+        var count = 0
+        for scalar in scalars {
+            if scalar == marker {
+                count += 1
+            } else if scalar != " " && scalar != "\t" {
+                return false
+            }
+        }
+        return count >= 3
+    }
+
     private static func detectBlockPrefix(
         in table: ScalarTable,
         limit: Int
@@ -315,23 +328,8 @@ public enum InlineParser {
         }
 
         // 1. 分隔线（0–3 空格，至少 3 个相同的 * / - / _，中间可夹空白）
-        if leadingSpaces <= 3 && i < limit && (s[i] == "*" || s[i] == "-" || s[i] == "_") {
-            let marker = s[i]
-            var j = i
-            var markerCount = 0
-            var valid = true
-            while j < limit {
-                if s[j] == marker {
-                    markerCount += 1
-                } else if s[j] != " " && s[j] != "\t" {
-                    valid = false
-                    break
-                }
-                j += 1
-            }
-            if valid && markerCount >= 3 {
-                return (.thematicBreak, limit, limit, nil)
-            }
+        if leadingSpaces <= 3 && isThematicBreak(s[i..<limit]) {
+            return (.thematicBreak, limit, limit, nil)
         }
 
         // 2. ATX 标题（0–3 空格，1–6 个 #，后接空白或行尾）

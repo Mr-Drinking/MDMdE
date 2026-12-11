@@ -101,7 +101,6 @@ targets:
         SWIFT_VERSION: "6.0"
         SWIFT_APPROACHABLE_CONCURRENCY: YES
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
-        INFOPLIST_KEY_UIObservationTrackingEnabled: YES
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -119,6 +118,18 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_VERSION: "6.0"
         TEST_TARGET_NAME: MDMdE
+  MDMdEModelTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: App/Tests
+    dependencies:
+      - target: MDMdE
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.mr-drinking.mdmde.modeltests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "6.0"
 schemes:
   MDMdE:
     build:
@@ -130,6 +141,7 @@ schemes:
     test:
       config: Debug
       targets:
+        - MDMdEModelTests
         - MDMdEUITests
     archive:
       config: Release

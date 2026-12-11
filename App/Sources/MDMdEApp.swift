@@ -85,25 +85,19 @@ private struct WindowRootView: View {
 
     /// 从系统「文件」App 用「斟酌」打开文件夹或文稿时的入口。
     private func handleIncomingFileURL(_ url: URL) {
-        let accessed = url.startAccessingSecurityScopedResource()
+        let access = SecurityScopedFileAccess(url)
+        defer { withExtendedLifetime(access) {} }
         let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
-        if accessed {
-            url.stopAccessingSecurityScopedResource()
-        }
         if isDir {
             window.mountFolder(url: url, replacingWorkspaceID: nil, revealAfterMount: true)
             return
         }
         // 已在某个工作区里：直接打开。否则只登记这一个文件（系统只授权了这个文件），不去挂载它的父文件夹（审计第一节）
-        let standardized = url.standardizedFileURL.resolvingSymlinksInPath()
-        if let existingPath = shared.store.urlByLogicalPath.first(where: {
-            $0.value.standardizedFileURL.resolvingSymlinksInPath() == standardized
-        })?.key {
-            window.openFile(existingPath, inNewTab: window.currentPage != .startPage)
-            return
+        Task {
+            let logicalPath = await shared.store.registerExternalSingleFile(url: url)
+            let opensNewTab = window.currentPage != .startPage && window.currentDocument != logicalPath
+            window.openFile(logicalPath, inNewTab: opensNewTab)
         }
-        let logicalPath = shared.store.registerExternalSingleFile(url: url)
-        window.openFile(logicalPath, inNewTab: window.currentPage != .startPage)
     }
 }
 

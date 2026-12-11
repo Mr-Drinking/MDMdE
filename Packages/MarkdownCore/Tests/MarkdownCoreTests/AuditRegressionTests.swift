@@ -8,6 +8,27 @@ import XCTest
 
 final class AuditRegressionTests: XCTestCase {
 
+    func testSavedMarkdownSnapshotKeepsEditorBlankLinesAndTracksUnsavedEdits() {
+        let editorText = "第一段。\n\n"
+        let saved = DocumentSaveSnapshot(editorText: editorText, isMarkdown: true)
+
+        XCTAssertEqual(saved.diskText, "第一段。\n")
+        XCTAssertEqual(saved.editorText, editorText)
+        XCTAssertFalse(saved.hasUnsavedChanges(in: editorText, documentIsDirty: false))
+        XCTAssertTrue(saved.hasUnsavedChanges(in: editorText + "下一段。", documentIsDirty: false))
+        XCTAssertTrue(saved.hasUnsavedChanges(in: editorText + "\n", documentIsDirty: false))
+        XCTAssertTrue(saved.hasUnsavedChanges(in: editorText, documentIsDirty: true))
+    }
+
+    func testLoadedSnapshotPreservesExistingTrailingLinesAndPlainTextWritesPreserveThem() {
+        let text = "正文\n\n"
+        let loaded = DocumentSaveSnapshot(loadedText: text)
+
+        XCTAssertEqual(loaded.diskText, text)
+        XCTAssertFalse(loaded.hasUnsavedChanges(in: text, documentIsDirty: false))
+        XCTAssertEqual(DocumentSaveSnapshot(editorText: "正文\r\n\r\n", isMarkdown: false).diskText, text)
+    }
+
     func testUnclosedYAMLFrontmatterDoesNotSwallowDocument() {
         let md = "---\n\n# 正常标题\n\n正文 **加粗**\n"
         let map = CodeBlockMap(text: md)
@@ -144,6 +165,14 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertEqual(stats.lines, 3)
 
         XCTAssertNil(FormatToggle.pasteURL("https://example.com", replacing: NSRange(location: 0, length: 4), in: "第一\r\n第二"))
+    }
+
+    func testThematicBreakDoesNotContinueAList() {
+        XCTAssertEqual(ListContinuation.action(forLine: "* * *"), .none)
+        XCTAssertEqual(ListContinuation.action(forLine: "  - -\t- \r\n"), .none)
+        XCTAssertEqual(ListContinuation.action(forLine: "> * * *"), .insert("\n> "))
+        XCTAssertEqual(ListContinuation.action(forLine: "- -"), .insert("\n- "))
+        XCTAssertEqual(ListContinuation.action(forLine: "* - *"), .insert("\n* "))
     }
 
     func testWorkspaceLogicFixesAndMigration() {

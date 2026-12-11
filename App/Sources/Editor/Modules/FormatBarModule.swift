@@ -24,7 +24,6 @@ extension Notification.Name {
 final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationControllerDelegate {
     private unowned let textView: EditorTextView
     private unowned let structure: DocumentStructureModule
-    private let onSavePastedImage: ((UIImage) -> String?)?
     private let onDidProgrammaticEdit: () -> Void
     private let onShowToast: ((String) -> Void)?
 
@@ -46,14 +45,12 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         textView: EditorTextView,
         structure: DocumentStructureModule,
         preferences: EditorPreferences,
-        onSavePastedImage: ((UIImage) -> String?)?,
         onDidProgrammaticEdit: @escaping () -> Void,
         onShowToast: ((String) -> Void)?
     ) {
         self.textView = textView
         self.structure = structure
         self.theme = preferences.theme
-        self.onSavePastedImage = onSavePastedImage
         self.onDidProgrammaticEdit = onDidProgrammaticEdit
         self.onShowToast = onShowToast
         super.init()
@@ -388,35 +385,15 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         applyDocumentEdit(edit)
     }
 
-    // MARK: - 智能粘贴（选中文字粘贴网址变链接 / 粘贴图片自动存进 assets/）
+    // MARK: - 选中文字时将粘贴的网址转换为链接
 
     private func handleCustomPaste() -> Bool {
-        let pb = UIPasteboard.general
-
-        // 1. 选中文字 + 剪贴板是网址 → 自动变成 `[选中文字](网址)`
-        if let pastedString = pb.string {
-            let sel = textView.primarySelectedRange
-            if let edit = FormatToggle.pasteURL(pastedString, replacing: sel, in: textView.textStorage.string) {
-                applyDocumentEdit(edit)
-                return true
-            }
-            return false
-        }
-
-        // 2. 剪贴板只有图片（无文本）→ 保存进文稿同级 assets/ 并插入相对路径图片链接
-        if let image = pb.image, let relativePath = onSavePastedImage?(image) {
-            let sel = textView.primarySelectedRange
-            let insertion = "![](\(relativePath))"
-            let edit = FormatEdit(
-                replaceRange: sel,
-                replacement: insertion,
-                newSelection: NSRange(location: sel.location + 2, length: 0)
-            )
-            applyDocumentEdit(edit)
-            return true
-        }
-
-        return false
+        let selection = textView.primarySelectedRange
+        guard selection.length > 0, let text = UIPasteboard.general.string,
+              let edit = FormatToggle.pasteURL(text, replacing: selection, in: textView.textStorage.string)
+        else { return false }
+        applyDocumentEdit(edit)
+        return true
     }
 
     // MARK: - 通过 UITextInput 替换（自然进入撤销栈）

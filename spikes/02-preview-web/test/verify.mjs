@@ -147,7 +147,8 @@ report.scrollSync = {
   半行反查: +sync.halfBack.toFixed(3),
 };
 assert.ok(Math.abs(sync.exact.headingTop) < 1.5, '标题应贴在视口顶部');
-assert.ok(Math.abs(sync.exact.back - target) < 0.05, '反查应回到同一行');
+// WebKit 会把滚动位置取整，整行的正向位置用上面的像素误差检查，反查应仍落在同一个源码行。
+assert.equal(Math.round(sync.exact.back), target, '反查应回到同一行');
 assert.ok(Math.abs(sync.halfBack - (target + 0.5)) < 0.1, '带小数的行号应能往返');
 
 // ---- 3. 过滤与安全加固回归测试 ----

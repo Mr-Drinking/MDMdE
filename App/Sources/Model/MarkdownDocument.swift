@@ -13,9 +13,10 @@ import Foundation
 import MarkdownCore
 import UIKit
 
-private nonisolated final class WriteGate: @unchecked Sendable {
+private nonisolated final class DocumentWriteState: @unchecked Sendable {
     private let lock = NSLock()
     private var blocked = false
+    private var saved = (text: DocumentSaveSnapshot(loadedText: ""), legacyEncodingName: String?.none)
 
     var isBlocked: Bool {
         lock.lock()
@@ -26,6 +27,18 @@ private nonisolated final class WriteGate: @unchecked Sendable {
     func setBlocked(_ value: Bool) {
         lock.lock()
         blocked = value
+        lock.unlock()
+    }
+
+    var lastSavedContents: (text: DocumentSaveSnapshot, legacyEncodingName: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        return saved
+    }
+
+    func recordSavedSnapshot(_ snapshot: DocumentSaveSnapshot, legacyEncodingName: String? = nil) {
+        lock.lock()
+        saved = (snapshot, legacyEncodingName)
         lock.unlock()
     }
 }
@@ -40,8 +53,8 @@ private nonisolated final class WeakDocumentBox: @unchecked Sendable {
 }
 
 final class MarkdownDocument: UIDocument {
-    /// 磁盘与内存同步的纯文本内容。
-    var text: String = ""
+    private(set) var text = ""
+    var isMarkdown = false
 
     /// 最近一次读入时的换行与 BOM 归一化报告。
     private(set) var lastNormalizationReport = NormalizationReport()
@@ -55,22 +68,20 @@ final class MarkdownDocument: UIDocument {
     /// 是否已经完成首次打开。
     private(set) var hasOpened = false
 
-    /// 最近一次读入或交给系统写盘的文本。判断磁盘变化是不是自己写的，用它而不是 `text`：
-    /// `text` 会随停笔防抖更新，比磁盘上的内容新，拿它比对会把自己的自动保存误判成外部修改。
-    private(set) var lastPersistedText = ""
+    var lastSavedContents: (text: DocumentSaveSnapshot, legacyEncodingName: String?) { writeState.lastSavedContents }
 
     /// 供外部查询/控制写盘锁定（冲突期间或未确认转换的非 UTF-8 文件期间禁止写盘）。
-    private nonisolated let writeGate = WriteGate()
+    private nonisolated let writeState = DocumentWriteState()
     var isWriteBlocked: Bool {
-        get { writeGate.isBlocked }
-        set { writeGate.setBlocked(newValue) }
+        get { writeState.isBlocked }
+        set { writeState.setBlocked(newValue) }
     }
 
     /// 供 UIDocument 在保存时直接向保活的编辑器索取最新纯文本。
     var textProvider: (() -> String)?
 
-    /// 外部改写磁盘文件且 UIDocument 重新载入后回调。
-    var onExternalReload: ((String) -> Void)?
+    /// 先将读到的外部版本交给会话判断，再决定是否替换当前文本及保存基准。
+    var onExternalReload: ((DecodedTextResult) -> Void)?
 
     /// UIDocument 状态变化（如冲突、保存失败）回调。
     var onStateChanged: ((UIDocument.State) -> Void)?
@@ -78,7 +89,7 @@ final class MarkdownDocument: UIDocument {
     /// 前台期间 NSFilePresenter 检测到外部改动时回调。
     var onPresentedItemDidChange: (() -> Void)?
 
-    /// 每次 UIDocument 成功写盘（含自动保存）后回调，用于同步更新已知磁盘修改时间。
+    /// 每次 UIDocument 成功写盘（含自动保存）后回调。
     var onDidSaveToDisk: (() -> Void)?
 
     override init(fileURL url: URL) {
@@ -115,22 +126,18 @@ final class MarkdownDocument: UIDocument {
     }
 
     override func autosave(completionHandler: (@Sendable (Bool) -> Void)? = nil) {
-        if writeGate.isBlocked {
-            completionHandler?(false)
+        if writeState.isBlocked {
+            completionHandler?(!hasUnsavedChanges)
             return
         }
         super.autosave(completionHandler: completionHandler)
     }
 
     override func contents(forType typeName: String) throws -> Any {
-        if writeGate.isBlocked {
+        if writeState.isBlocked {
             throw CocoaError(.fileWriteNoPermission)
         }
-        let latest = textProvider?() ?? text
-        text = latest
-        // UIDocument 在主线程取内容、在后台写盘；先记下即将写入的文本，后台写完之前的比对也不会误报冲突
-        lastPersistedText = latest
-        return TextNormalizer.encode(latest)
+        return DocumentSaveSnapshot(editorText: textProvider?() ?? text, isMarkdown: isMarkdown)
     }
 
     nonisolated override func writeContents(
@@ -139,10 +146,14 @@ final class MarkdownDocument: UIDocument {
         safelyTo url: URL,
         for saveOperation: UIDocument.SaveOperation
     ) throws {
-        if writeGate.isBlocked {
+        if writeState.isBlocked {
             throw CocoaError(.fileWriteNoPermission)
         }
-        try super.writeContents(contents, andAttributes: additionalFileAttributes, safelyTo: url, for: saveOperation)
+        guard let snapshot = contents as? DocumentSaveSnapshot else { throw CocoaError(.fileWriteUnknown) }
+        let data = Data(snapshot.diskText.utf8)
+        try super.writeContents(data, andAttributes: additionalFileAttributes, safelyTo: url, for: saveOperation)
+        // 在写盘的队列上记录真正写入的版本，失败时仍以先前的版本为准。
+        writeState.recordSavedSnapshot(snapshot)
         let box = WeakDocumentBox(self)
         Task { @MainActor in
             box.document?.onDidSaveToDisk?()
@@ -160,25 +171,20 @@ final class MarkdownDocument: UIDocument {
         }
 
         let decoded = Self.decodeText(from: rawData)
+        if hasOpened {
+            onExternalReload?(decoded)
+        } else {
+            hasOpened = true
+            acceptDiskContents(decoded)
+        }
+    }
+
+    func acceptDiskContents(_ decoded: DecodedTextResult) {
         lastNormalizationReport = decoded.report
         detectedLegacyEncodingName = decoded.legacyEncodingName
         isLossyOrLegacy = decoded.isLossyOrLegacy
-
-        let wasOpened = hasOpened
-        let changed = (decoded.text != text)
-        hasOpened = true
-        lastPersistedText = decoded.text
-
-        if wasOpened {
-            if changed {
-                if !hasUnsavedChanges {
-                    text = decoded.text
-                }
-                onExternalReload?(decoded.text)
-            }
-        } else {
-            text = decoded.text
-        }
+        text = decoded.text
+        writeState.recordSavedSnapshot(DocumentSaveSnapshot(loadedText: decoded.text), legacyEncodingName: decoded.legacyEncodingName)
     }
 
     /// 返回当前未解决的 NSFileVersion 冲突版本列表。

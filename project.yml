@@ -16,6 +16,12 @@ targets:
     sources:
       - path: App/Sources
       - path: App/Assets.xcassets
+      # 正式图标由本机品牌素材提供，公开仓库的构建不依赖它。
+      - path: Config/Branding
+        optional: true
+        type: group
+        includes: [AppIcon.icon]
+        buildPhase: resources
       - path: App/Resources/zh-Hans.lproj
       - path: App/Resources/en.lproj
       # 隐私清单：用到的需声明原因的接口（UserDefaults、文件时间戳）及原因代码，见 ADR-009
@@ -90,8 +96,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.mr-drinking.mdmde
         PRODUCT_NAME: MDMdE
-        MARKETING_VERSION: "0.1.11"
-        CURRENT_PROJECT_VERSION: "15"
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "17"
         SWIFT_VERSION: "6.0"
         SWIFT_APPROACHABLE_CONCURRENCY: YES
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor

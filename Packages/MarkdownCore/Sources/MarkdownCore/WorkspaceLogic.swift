@@ -426,3 +426,44 @@ public struct TabHistory<Page: Equatable & Sendable>: Equatable, Sendable {
         currentIndex = 0
     }
 }
+
+/// 「导入」与「打开」的区分（作者定，2026-12-12）：导入是拷贝进 App，打开只是原地读写原件。
+/// 别的 App 交来的文稿（微信、邮件里「用斟酌打开」）系统已经拷了一份放进 App 自己的沙盒（`Documents/Inbox` 等），算导入，
+/// 挪进「外部文稿」文件夹；沙盒外的原件（从「文件」App 打开、文件面板「打开文件…」）只登记引用，也列在「外部文稿」下。
+public enum ExternalDocumentRules {
+
+    /// 系统交来的文件是不是 App 沙盒里的拷贝（在 `containerPath` 之下）。
+    /// 调用方先排除已经在某个工作区里的文件（那种直接打开）。`/private/var` 与 `/var` 视为同一处。
+    public static func isCopyInsideContainer(filePath: String, containerPath: String) -> Bool {
+        let file = normalized(filePath)
+        let container = normalized(containerPath)
+        guard !container.isEmpty, container != "/" else { return false }
+        return file.hasPrefix(container + "/")
+    }
+
+    /// 放进同一个文件夹时不重名：同名就在扩展名前加「 2」「 3」…（同 `WorkspaceStore.uniqueFileName`）。
+    public static func uniqueName(for name: String, taken: Set<String>) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = trimmed.isEmpty ? "外部文稿.md" : trimmed
+        guard taken.contains(base) else { return base }
+        let ext = (base as NSString).pathExtension
+        let stem = ext.isEmpty ? base : (base as NSString).deletingPathExtension
+        let suffix = ext.isEmpty ? "" : ".\(ext)"
+        var n = 2
+        while taken.contains("\(stem) \(n)\(suffix)") {
+            n += 1
+        }
+        return "\(stem) \(n)\(suffix)"
+    }
+
+    private static func normalized(_ path: String) -> String {
+        var result = path
+        while result.count > 1 && result.hasSuffix("/") {
+            result.removeLast()
+        }
+        if result.hasPrefix("/private/var/") || result == "/private/var" {
+            result.removeFirst("/private".count)
+        }
+        return result
+    }
+}

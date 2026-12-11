@@ -92,13 +92,16 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         }
         snap("03_folder_imported_in_tree")
 
-        // 3. 文件树内点「+ 新建 -> 新建文件」，验证命名弹窗与创建
-        let newMenu = app.buttons["新建"]
-        if !newMenu.waitForExistence(timeout: 3) {
+        // 3. 文件树里长按「斟酌笔记」→「在此处…」→「新建文稿」，验证命名弹窗与创建（「＋」只剩打开，2026-12-12）
+        let notesFolder = app.staticTexts["斟酌笔记"].firstMatch
+        if !notesFolder.waitForExistence(timeout: 3) {
             MDMdEUITestSupport.showFileList(app)
         }
-        XCTAssertTrue(newMenu.waitForExistence(timeout: 3), "文件树底部应有新建按钮")
-        newMenu.tap()
+        XCTAssertTrue(notesFolder.waitForExistence(timeout: 3), "文件面板里应有「斟酌笔记」")
+        notesFolder.press(forDuration: 0.8)
+        let addHere = app.buttons["在此处…"]
+        XCTAssertTrue(addHere.waitForExistence(timeout: 3), "文件夹长按菜单应有「在此处…」")
+        addHere.tap()
         sleep(1)
         let newFileBtn = app.buttons["新建文稿"]
         XCTAssertTrue(newFileBtn.waitForExistence(timeout: 3))
@@ -441,14 +444,15 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         sleep(1)
         snap("v_03_filetree_dragged_up")
 
-        // 验证顶栏右侧放大的「+」菜单含「导入文件…」且无多选按钮
+        // 验证顶栏右侧的「+」菜单只有「打开文件…」「打开文件夹…」，且无多选按钮（新建、导入在长按菜单里，2026-12-12）
         XCTAssertFalse(app.buttons["选择文件"].exists, "文件树不再有多选按钮")
-        let plusBtn = app.buttons["新建"]
-        XCTAssertTrue(plusBtn.waitForExistence(timeout: 3), "文件树顶栏应有放大的加号按钮")
+        let plusBtn = app.buttons["打开"].firstMatch
+        XCTAssertTrue(plusBtn.waitForExistence(timeout: 3), "文件树顶栏应有加号按钮")
         plusBtn.tap()
         sleep(1)
         snap("v_04_filetree_plus_menu")
-        XCTAssertTrue(app.buttons["导入文件…"].waitForExistence(timeout: 2), "加号菜单应包含导入单个文件功能")
+        XCTAssertTrue(app.buttons["打开文件…"].waitForExistence(timeout: 2), "加号菜单应包含打开文件")
+        XCTAssertFalse(app.buttons["新建文稿"].exists, "加号菜单不再有新建文稿")
         // 关闭加号菜单
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.52)).tap()
         sleep(1)

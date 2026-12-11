@@ -5,6 +5,8 @@
 // 真实文件夹工作区存储（ADR-007）：
 //   · 默认工作区放在 App 自己的文稿目录（Documents/斟酌笔记），在系统「文件」App 可直接看到；
 //   · 外部文件夹和独立打开的外部文稿保存安全书签；单文件的访问权限由各文稿会话持有；
+//   · 「外部文稿」把两种外来的文稿放在一起（作者定，2026-12-12）：别的 App 交来的拷贝（导入）挪进真文件夹 `Documents/外部文稿`，
+//     原地打开的原件（打开）只登记引用，两者列在同一个「外部文稿」下；
 //   · 所有写操作（新建、改名、移动、拷贝、移入废纸篓/删除）统一经过 NSFileCoordinator；
 //   · 枚举与旧中文设置兼容迁移，且书签暂时失效时保留用户收藏/最近/标签页并引导重新授权。
 
@@ -154,8 +156,9 @@ final class WorkspaceStore {
     static let looseFilesWorkspaceName = "斟酌（根目录）"
     static let standaloneWorkspaceName = "外部文稿"
 
-    private var registeredStandaloneWorkspaceName: String? {
-        standaloneBookmarks.keys.first.map(WorkspacePath.parent)
+    /// 「外部文稿」的真文件夹：别的 App 交来的拷贝挪到这里，「文件」App 里也看得到。
+    var externalDocumentsFolderURL: URL {
+        documentsDirectoryURL.appending(path: Self.standaloneWorkspaceName, directoryHint: .isDirectory)
     }
 
     static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn"]
@@ -168,6 +171,7 @@ final class WorkspaceStore {
         loadSavedBookmarks()
         loadStandaloneBookmarks()
         ensureDefaultWorkspaceSeeded()
+        adoptLeftoverInboxCopies()
         reloadWorkspaceList()
         applyScanSnapshot(Self.buildSnapshot(workspaces: workspaces, standaloneFiles: standaloneFileURLs))
     }
@@ -249,31 +253,105 @@ final class WorkspaceStore {
 
     // MARK: - 独立外部单文件接入（从「文件」App 用斟酌打开单个文稿）
 
+    /// 系统交来的单个文稿（`onOpenURL`）：已在某个工作区里的直接打开；App 沙盒里的拷贝（别的 App「用斟酌打开」）是导入，
+    /// 挪进「外部文稿」文件夹；沙盒外的原件（从「文件」App 打开）是打开，只登记引用。返回逻辑路径。
+    func receiveIncomingFile(url: URL) async throws -> String {
+        if let existing = existingLogicalPath(forFileURL: url) {
+            return existing
+        }
+        let containerPath = canonicalURL(URL(filePath: NSHomeDirectory(), directoryHint: .isDirectory)).path
+        if ExternalDocumentRules.isCopyInsideContainer(filePath: canonicalURL(url).path, containerPath: containerPath) {
+            return try await adoptHandedOverCopy(at: url)
+        }
+        return await registerExternalSingleFile(url: url)
+    }
+
+    /// 已经在某个工作区里（不算原地打开的外部文稿引用）的文件的逻辑路径。
+    private func existingLogicalPath(forFileURL url: URL) -> String? {
+        let standardized = url.standardizedFileURL.path
+        if let hit = urlByLogicalPath.first(where: {
+            !isStandaloneFile(at: $0.key) && $0.value.standardizedFileURL.path == standardized
+        }) {
+            return hit.key
+        }
+        // 路径写法不同（`/private/var` 与 `/var`、符号链接）时再逐个解析比较
+        let target = canonicalURL(url).path
+        return urlByLogicalPath.first(where: {
+            !isStandaloneFile(at: $0.key) && isFile($0.key) && canonicalURL($0.value).path == target
+        })?.key
+    }
+
+    /// 「外部文稿」下已经用掉的名字：真文件夹里的项目加上原地打开的引用。
+    private func takenExternalDocumentNames() -> Set<String> {
+        var taken = Set(
+            standaloneBookmarks.keys
+                .filter { WorkspacePath.parent(of: $0) == Self.standaloneWorkspaceName }
+                .map(WorkspacePath.name)
+        )
+        let onDisk = (try? FileManager.default.contentsOfDirectory(atPath: externalDocumentsFolderURL.path)) ?? []
+        taken.formUnion(onDisk)
+        return taken
+    }
+
+    /// 别的 App 交来的拷贝挪进「外部文稿」文件夹（挪不走就拷一份），返回逻辑路径。
+    private func adoptHandedOverCopy(at url: URL) async throws -> String {
+        let name = try moveCopyIntoExternalDocumentsFolder(url)
+        await rescanAllWorkspacesAsync()
+        return "\(Self.standaloneWorkspaceName)/\(name)"
+    }
+
+    private func moveCopyIntoExternalDocumentsFolder(_ url: URL) throws -> String {
+        let fm = FileManager.default
+        try fm.createDirectory(at: externalDocumentsFolderURL, withIntermediateDirectories: true)
+        let name = ExternalDocumentRules.uniqueName(for: url.lastPathComponent, taken: takenExternalDocumentNames())
+        let destination = externalDocumentsFolderURL.appending(path: name)
+        do {
+            try coordinatedMoveItem(from: url, to: destination)
+        } catch {
+            try coordinatedCopyItem(from: url, to: destination)
+            try? fm.removeItem(at: url)
+        }
+        removeInboxIfEmpty()
+        return name
+    }
+
+    private var inboxURL: URL {
+        documentsDirectoryURL.appending(path: "Inbox", directoryHint: .isDirectory)
+    }
+
+    /// 拷贝挪走后留下的空 Inbox 文件夹删掉，免得「文件」App 里多一个空文件夹（系统下次交来文件时会重建）。
+    private func removeInboxIfEmpty() {
+        let fm = FileManager.default
+        guard let rest = try? fm.contentsOfDirectory(atPath: inboxURL.path), rest.isEmpty else { return }
+        try? fm.removeItem(at: inboxURL)
+    }
+
+    /// 上次没来得及处理的拷贝（App 收到文件后被关掉）：启动时一并挪进「外部文稿」，`Documents/Inbox` 不再作为文件夹出现。
+    private func adoptLeftoverInboxCopies() {
+        let items = (try? FileManager.default.contentsOfDirectory(
+            at: inboxURL,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        for item in items {
+            _ = try? moveCopyIntoExternalDocumentsFolder(item)
+        }
+        removeInboxIfEmpty()
+    }
+
+    /// 原地打开一个外部文稿（「文件」App 里的原件、文件面板「打开文件…」）：只登记引用，列在「外部文稿」下。
     func registerExternalSingleFile(url: URL) async -> String {
         let access = SecurityScopedFileAccess(url)
         defer { withExtendedLifetime(access) {} }
         let canonicalPath = canonicalURL(url).path
-        if let existing = urlByLogicalPath.first(where: {
-            !isStandaloneFile(at: $0.key) && $0.value.standardizedFileURL.path == url.standardizedFileURL.path
-        })?.key {
+        if let existing = existingLogicalPath(forFileURL: url) {
             return existing
         }
         let knownPath = standaloneBookmarks.first(where: {
             $0.value.lastKnownPath == canonicalPath || standaloneFileURLs[$0.key]?.path == url.path
         })?.key
-        var usedNames = Set(workspaces.map(\.name))
-        let workspaceName = registeredStandaloneWorkspaceName
-            ?? makeUniqueWorkspaceName(Self.standaloneWorkspaceName, existing: &usedNames)
-        let baseName = url.lastPathComponent.isEmpty ? "外部文稿.md" : url.lastPathComponent
-        var candidate = knownPath ?? "\(workspaceName)/\(baseName)"
-        var n = 2
-        while knownPath == nil && (standaloneBookmarks[candidate] != nil || files.contains(candidate)) {
-            let stem = (baseName as NSString).deletingPathExtension
-            let ext = (baseName as NSString).pathExtension
-            let nextName = ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)"
-            candidate = "\(workspaceName)/\(nextName)"
-            n += 1
-        }
+        let name = ExternalDocumentRules.uniqueName(for: url.lastPathComponent, taken: takenExternalDocumentNames())
+        let candidate = knownPath ?? "\(Self.standaloneWorkspaceName)/\(name)"
         standaloneFileURLs[candidate] = url
         standaloneBookmarks[candidate] = SavedStandaloneFile(
             lastKnownPath: canonicalPath,
@@ -457,7 +535,8 @@ final class WorkspaceStore {
 
         var list: [WorkspaceRecord] = []
         var usedNames: Set<String> = []
-        if let name = registeredStandaloneWorkspaceName { usedNames.insert(name) }
+        // 「外部文稿」的名字留给外部文稿（真文件夹与原地打开的引用合在一起），别的工作区重名时改叫「外部文稿 2」
+        usedNames.insert(Self.standaloneWorkspaceName)
         var knownURLs: Set<URL> = []
 
         if fm.fileExists(atPath: builtInRootURL.path) {
@@ -483,10 +562,8 @@ final class WorkspaceStore {
             let isDir = (values?.isDirectory == true) && (values?.isPackage != true)
             if isDir {
                 if canonicalURL(item) == canonicalURL(builtInRootURL) { continue }
-                if name == "Inbox" {
-                    let inboxCount = (try? fm.contentsOfDirectory(atPath: item.path).count) ?? 0
-                    if inboxCount == 0 { continue }
-                }
+                // 别的 App 交来的拷贝已挪进「外部文稿」；「外部文稿」文件夹本身由下面的外部文稿工作区代表
+                if name == "Inbox" || name == Self.standaloneWorkspaceName { continue }
                 extraDirs.append(item)
             } else {
                 hasLooseFiles = true
@@ -537,12 +614,15 @@ final class WorkspaceStore {
             }
         }
 
-        if !standaloneFileURLs.isEmpty, let name = registeredStandaloneWorkspaceName {
+        let externalFolder = externalDocumentsFolderURL
+        let externalFolderItems = (try? fm.contentsOfDirectory(atPath: externalFolder.path))?
+            .filter { !$0.hasPrefix(".") } ?? []
+        if !standaloneFileURLs.isEmpty || !externalFolderItems.isEmpty {
             list.append(WorkspaceRecord(
                 id: Self.standaloneWorkspaceID,
-                name: name,
+                name: Self.standaloneWorkspaceName,
                 kind: .local,
-                rootURL: nil,
+                rootURL: externalFolderItems.isEmpty ? nil : externalFolder,
                 origin: .externalSingleFiles,
                 bookmarkNeedsReauth: false
             ))
@@ -764,9 +844,15 @@ final class WorkspaceStore {
         for ws in workspaces {
             snap.folders.insert(ws.name)
             if ws.origin == .externalSingleFiles {
-                var children: [String] = []
+                // 真文件夹里的拷贝照常扫描，原地打开的引用并进同一层；同名时引用优先（登记引用时已避开重名）
+                if let rootURL = ws.rootURL {
+                    snap.urlByLogicalPath[ws.name] = rootURL
+                    scanDirectory(at: rootURL, logicalFolder: ws.name, includeSubdirectories: true, into: &snap)
+                }
+                var children = snap.childPaths[ws.name] ?? []
                 for (path, url) in standaloneFiles.sorted(by: { $0.key < $1.key }) {
-                    children.append(path)
+                    if !children.contains(path) { children.append(path) }
+                    snap.folders.remove(path)
                     snap.files.insert(path)
                     snap.urlByLogicalPath[path] = url
                 }
@@ -844,6 +930,8 @@ final class WorkspaceStore {
     }
 
     func workspaceRootURL(forDocumentPath path: String) -> URL? {
+        // 原地打开的外部文稿不在「外部文稿」文件夹里，预览按文稿自己所在的目录找图片
+        if isStandaloneFile(at: path) { return nil }
         let wsName = WorkspacePath.workspace(of: path)
         return workspace(named: wsName)?.rootURL
     }
@@ -867,6 +955,11 @@ final class WorkspaceStore {
 
     func isRootWorkspace(_ path: String) -> Bool {
         workspaces.contains { $0.name == path }
+    }
+
+    /// 在「外部文稿」里（它本身或它下面的项目）：这里只放外来的文稿，不在此新建、导入或粘贴。
+    func isInExternalDocuments(_ path: String) -> Bool {
+        workspace(named: WorkspacePath.workspace(of: path))?.isExternalSingleFiles == true
     }
 
     static func isMarkdownFile(_ path: String) -> Bool {
@@ -1008,22 +1101,42 @@ final class WorkspaceStore {
         return "\(folder)/\(targetName)"
     }
 
-    func importFile(from sourceURL: URL, intoFolder destFolder: String) async throws -> String {
+    /// 导入：把选中的文件或文件夹拷进 `destFolder`（原件不动），同名时自动改名。返回拷过来之后的逻辑路径。
+    func importItems(from sourceURLs: [URL], intoFolder destFolder: String) async throws -> [String] {
         guard let destURL = urlByLogicalPath[destFolder] else {
             throw CocoaError(.fileNoSuchFile)
         }
-        let accessed = sourceURL.startAccessingSecurityScopedResource()
-        defer {
-            if accessed { sourceURL.stopAccessingSecurityScopedResource() }
+        var imported: [String] = []
+        var failure: Error?
+        let destPath = canonicalURL(destURL).path
+        for sourceURL in sourceURLs {
+            let access = SecurityScopedFileAccess(sourceURL)
+            defer { withExtendedLifetime(access) {} }
+            let values = try? sourceURL.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+            let isDir = values?.isDirectory == true && values?.isPackage != true
+            // 不能把文件夹导入它自己或它的子文件夹
+            let sourcePath = canonicalURL(sourceURL).path
+            if isDir && (destPath == sourcePath || destPath.hasPrefix(sourcePath + "/")) {
+                failure = CocoaError(.fileWriteInvalidFileName)
+                break
+            }
+            let ext = isDir || sourceURL.pathExtension.isEmpty ? "" : ".\(sourceURL.pathExtension)"
+            let stem = isDir ? sourceURL.lastPathComponent : sourceURL.deletingPathExtension().lastPathComponent
+            let base = stem.isEmpty ? (isDir ? "导入的文件夹" : "导入的文件") : stem
+            let targetName = Self.uniqueFileName(in: destURL, base: base, ext: ext)
+            do {
+                try coordinatedCopyItem(from: sourceURL, to: destURL.appending(path: targetName))
+                imported.append("\(destFolder)/\(targetName)")
+            } catch {
+                failure = error
+                break
+            }
         }
-        let ext = sourceURL.pathExtension.isEmpty ? "" : ".\(sourceURL.pathExtension)"
-        let stem = sourceURL.deletingPathExtension().lastPathComponent
-        let base = stem.isEmpty ? "导入的文件" : stem
-        let targetName = Self.uniqueFileName(in: destURL, base: base, ext: ext)
-        let targetURL = destURL.appending(path: targetName)
-        try coordinatedCopyItem(from: sourceURL, to: targetURL)
-        await rescanAllWorkspacesAsync()
-        return "\(destFolder)/\(targetName)"
+        if !imported.isEmpty {
+            await rescanAllWorkspacesAsync()
+        }
+        if let failure { throw failure }
+        return imported
     }
 
     func rename(path: String, to newNameRaw: String) async throws -> String {
@@ -1200,7 +1313,8 @@ final class WorkspaceStore {
         var standalone: [String] = []
         for path in paths {
             guard !isRootWorkspace(path), let url = urlByLogicalPath[path] else { continue }
-            if workspace(named: WorkspacePath.workspace(of: path))?.isExternalSingleFiles == true {
+            // 原地打开的外部文稿只从列表里拿掉引用；「外部文稿」文件夹里的拷贝照常移到「最近删除」
+            if isStandaloneFile(at: path) {
                 standalone.append(path)
                 continue
             }

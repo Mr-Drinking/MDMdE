@@ -92,12 +92,9 @@ private struct WindowRootView: View {
             window.mountFolder(url: url, replacingWorkspaceID: nil, revealAfterMount: true)
             return
         }
-        // 已在某个工作区里：直接打开。否则只登记这一个文件（系统只授权了这个文件），不去挂载它的父文件夹（审计第一节）
-        Task {
-            let logicalPath = await shared.store.registerExternalSingleFile(url: url)
-            let opensNewTab = window.currentPage != .startPage && window.currentDocument != logicalPath
-            window.openFile(logicalPath, inNewTab: opensNewTab)
-        }
+        // 已在某个工作区里：直接打开。别的 App 交来的拷贝挪进「外部文稿」文件夹；「文件」App 里的原件只登记这一个文件
+        // （系统只授权了这个文件），不去挂载它的父文件夹（审计第一节），也列在「外部文稿」下
+        window.openIncomingFile(url)
     }
 }
 

@@ -310,15 +310,29 @@ struct PendingErrorAlert: Identifiable, Equatable {
     let message: String
 }
 
+/// 系统文件选择器的用途。打开是原地读写原件，导入是拷进 App（作者定，2026-12-12）。
 enum FileImporterRequest: Identifiable, Equatable {
+    /// 打开文件夹（原地读写，保存书签）
     case externalFolder(reauthWorkspaceID: UUID?)
-    case singleFile(targetFolder: String)
+    /// 打开文件（原地读写，列在「外部文稿」下）
+    case externalFile
+    /// 导入文件（拷进这个文件夹，可多选）
+    case importFiles(targetFolder: String)
+    /// 导入文件夹（整个拷进这个文件夹）
+    case importFolder(targetFolder: String)
 
     var id: String {
         switch self {
         case .externalFolder(let w): return "folder:\(w?.uuidString ?? "new")"
-        case .singleFile(let f): return "file:\(f)"
+        case .externalFile: return "open-file"
+        case .importFiles(let f): return "import-files:\(f)"
+        case .importFolder(let f): return "import-folder:\(f)"
         }
+    }
+
+    var allowsMultipleSelection: Bool {
+        if case .importFiles = self { return true }
+        return false
     }
 }
 
@@ -877,11 +891,12 @@ final class WindowModel {
     }
 
     var targetFolderForNewItem: String {
+        // 「外部文稿」只放外来的文稿，新建的文稿不放进去
         if let doc = currentDocument {
             let folder = WorkspacePath.parent(of: doc)
-            if store.isFolder(folder) { return folder }
+            if store.isFolder(folder) && !store.isInExternalDocuments(folder) { return folder }
         }
-        if !lastOpenedFolder.isEmpty && store.isFolder(lastOpenedFolder) {
+        if !lastOpenedFolder.isEmpty && store.isFolder(lastOpenedFolder) && !store.isInExternalDocuments(lastOpenedFolder) {
             return lastOpenedFolder
         }
         return defaultWorkspace
@@ -1852,24 +1867,82 @@ final class WindowModel {
         fileImporterRequest = .externalFolder(reauthWorkspaceID: reauthWorkspaceID)
     }
 
-    func requestImportSingleFile(into folder: String? = nil) {
+    /// 文件面板「＋」里的「打开文件…」：原地读写选中的文稿，列在「外部文稿」下。
+    func requestOpenExternalFile() {
         dismissKeyboard()
-        let target = (folder?.isEmpty == false) ? folder! : targetFolderForNewItem
-        fileImporterRequest = .singleFile(targetFolder: target)
+        fileImporterRequest = .externalFile
     }
 
-    func handleFileImporterResult(_ result: Result<URL, Error>, request: FileImporterRequest) {
+    /// 长按菜单「在此处…」「在此目录…」里的「导入文件…」：拷进这个文件夹。
+    func requestImportFiles(into folder: String) {
+        dismissKeyboard()
+        fileImporterRequest = .importFiles(targetFolder: folder)
+    }
+
+    /// 长按菜单「在此处…」「在此目录…」里的「导入文件夹…」：整个拷进这个文件夹。
+    func requestImportFolder(into folder: String) {
+        dismissKeyboard()
+        fileImporterRequest = .importFolder(targetFolder: folder)
+    }
+
+    /// 能不能在这个文件夹里新建、导入（长按菜单的「在此处…」「在此目录…」）。「外部文稿」只放外来的文稿。
+    func canAddItems(in folder: String) -> Bool {
+        store.isFolder(folder) && store.url(for: folder) != nil
+            && !store.isInExternalDocuments(folder) && !store.workspaceNeedsReauth(forPath: folder)
+    }
+
+    /// 这个文件夹里能不能再放文件夹：「斟酌（根目录）」下的文件夹会变成单独的根文件夹，不在这里建。
+    func canAddFolders(in folder: String) -> Bool {
+        store.workspace(named: folder)?.origin != .appDocumentsLooseFiles
+    }
+
+    func handleFileImporterResult(_ result: Result<[URL], Error>, request: FileImporterRequest) {
         fileImporterRequest = nil
         switch result {
-        case .success(let url):
+        case .success(let urls):
+            guard let url = urls.first else { return }
             switch request {
             case .externalFolder(let reauthID):
                 mountFolder(url: url, replacingWorkspaceID: reauthID, revealAfterMount: true)
-            case .singleFile(let targetFolder):
-                importSingleFile(from: url, into: targetFolder)
+            case .externalFile:
+                openExternalFile(url)
+            case .importFiles(let targetFolder), .importFolder(let targetFolder):
+                importItems(from: urls, into: targetFolder)
             }
         case .failure(let error):
             showError(title: "无法打开项目", message: error.localizedDescription)
+        }
+    }
+
+    /// 原地打开一个外部文稿（文件面板「打开文件…」）。已经在某个工作区里的直接打开。
+    private func openExternalFile(_ url: URL) {
+        Task {
+            let path = await store.registerExternalSingleFile(url: url)
+            revealExternalDocument(path)
+            openFile(path, inNewTab: currentPage != .startPage && currentDocument != path)
+        }
+    }
+
+    /// 系统交来的文稿（从「文件」App 或别的 App「用斟酌打开」）：拷贝挪进「外部文稿」文件夹，原件原地打开。
+    func openIncomingFile(_ url: URL) {
+        Task {
+            do {
+                let path = try await store.receiveIncomingFile(url: url)
+                revealExternalDocument(path)
+                openFile(path, inNewTab: currentPage != .startPage && currentDocument != path)
+            } catch {
+                showError(title: "无法打开文稿", message: error.localizedDescription)
+            }
+        }
+    }
+
+    /// 打开的是外部文稿时，文件面板里展开「外部文稿」，下次拉起面板就能看到它。
+    private func revealExternalDocument(_ path: String) {
+        guard store.isInExternalDocuments(path) else { return }
+        let root = WorkspacePath.workspace(of: path)
+        setExpanded(root, true)
+        if let kind = store.workspace(named: root)?.kind {
+            setLocationSectionExpanded(kind, true)
         }
     }
 
@@ -1942,18 +2015,20 @@ final class WindowModel {
         }
     }
 
-    private func importSingleFile(from sourceURL: URL, into folder: String) {
+    /// 导入：拷进 `folder`，原件不动。只导入了一篇文稿时直接打开它，其余情况在文件面板里展开并滚到第一项。
+    private func importItems(from sourceURLs: [URL], into folder: String) {
         Task {
             do {
-                let importedPath = try await store.importFile(from: sourceURL, intoFolder: folder)
+                let imported = try await store.importItems(from: sourceURLs, intoFolder: folder)
+                guard let first = imported.first else { return }
                 setExpanded(folder, true)
-                revealTarget = importedPath
-                if store.isEditableTextFile(importedPath) {
-                    openFileFromFileTree(importedPath)
+                if imported.count == 1, store.isFile(first), store.isEditableTextFile(first) {
+                    openFileFromFileTree(first)
                 } else {
+                    revealTarget = first
                 }
             } catch {
-                showError(title: "导入文件失败", message: error.localizedDescription)
+                showError(title: "导入失败", message: error.localizedDescription)
             }
         }
     }
@@ -2027,6 +2102,8 @@ final class WindowModel {
         if store.workspace(named: destFolder)?.origin == .appDocumentsLooseFiles, store.isFolder(item.path) {
             return false
         }
+        // 「外部文稿」只放外来的文稿
+        if store.isInExternalDocuments(destFolder) { return false }
         if store.isFolder(item.path), destFolder == item.path || destFolder.hasPrefix(item.path + "/") {
             return false
         }

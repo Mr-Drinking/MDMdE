@@ -3,7 +3,8 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 文件面板（窄屏常驻文件面板与宽屏边栏共用，docs/safari-tabs.md）：
-//   · 标题「文件」用系统导航栏标题，「＋」是工具栏里的系统菜单（审计第二节第 4、6 条，第三节）；
+//   · 标题「文件」用系统导航栏标题，「＋」是工具栏里的系统菜单（审计第二节第 4、6 条，第三节），只放「打开文件…」「打开文件夹…」；
+//     新建与导入挪到长按菜单的「在此处…」（文件夹）、「在此目录…」（文件）里（作者定，2026-12-12）。打开是原地读写，导入是拷进 App；
 //     窄屏常驻面板的标题是行内大标题，往下翻列表时整条导航栏收起、一往回翻就恢复（同「查找」，作者定，2026-12-10）；
 //   · Git 仓库的图标照 0.1.3：实心、带齿轮、橙色；
 //   · 节标题用 Section(_:isExpanded:) 的系统样式；边栏不铺不透明底色，由系统画玻璃；
@@ -92,27 +93,16 @@ struct FileTreePanel: View {
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
-                newItemMenuItems
+                // 打开：原地读写原件，不拷进 App。打开的文稿列在「外部文稿」下
+                Button("打开文件…", systemImage: "doc") {
+                    model.requestOpenExternalFile()
+                }
+                Button("打开文件夹…", systemImage: "folder") {
+                    model.requestOpenExternalFolder()
+                }
             } label: {
-                Label("新建", systemImage: "plus")
+                Label("打开", systemImage: "plus")
             }
-        }
-    }
-
-    @ViewBuilder
-    private var newItemMenuItems: some View {
-        Button("新建文稿", systemImage: "square.and.pencil") {
-            model.requestCreateDocument()
-        }
-        Button("新建文件夹", systemImage: "folder.badge.plus") {
-            model.requestCreateFolder()
-        }
-        Divider()
-        Button("导入文件…", systemImage: "square.and.arrow.down") {
-            model.requestImportSingleFile()
-        }
-        Button("打开文件夹…", systemImage: "folder") {
-            model.requestOpenExternalFolder()
         }
     }
 
@@ -194,6 +184,9 @@ private struct RootWorkspaceRow: View {
                     if workspace.kind == .git {
                         Image(systemName: "folder.fill.badge.gearshape")
                             .foregroundStyle(.orange)
+                    } else if workspace.isExternalSingleFiles {
+                        // 「外部文稿」不是一个真实的文件夹（原地打开的原件散在别处），不用文件夹图标（作者定，2026-12-12）
+                        Image(systemName: "tray.full")
                     } else {
                         Image(systemName: "folder")
                     }
@@ -323,7 +316,7 @@ private struct TreeRowsView: View {
 }
 
 // MARK: - 文件夹长按菜单
-// 整体照 0.1.3（作者要求换回，2026-12-10）：拷贝、剪切、共享并排 → 粘贴、复制、新建、在“文件”中显示、收藏 →
+// 整体照 0.1.3（作者要求换回，2026-12-10）：拷贝、剪切、共享并排 → 粘贴、复制、在此处…、在“文件”中显示、收藏 →
 // 打开 Git（根文件夹）或打开时间线 → 拷贝路径 → 重新命名、删除。用词按 Apple 的叫法；用不了的项隐藏，不变灰（HIG）。
 
 private struct FolderContextMenuItems: View {
@@ -365,14 +358,7 @@ private struct FolderContextMenuItems: View {
                     model.duplicate(path: path)
                 }
             }
-            Button("新建文稿", systemImage: "square.and.pencil") {
-                model.requestCreateDocument(in: path)
-            }
-            if !isLooseFiles {
-                Button("新建文件夹", systemImage: "folder.badge.plus") {
-                    model.requestCreateFolder(in: path)
-                }
-            }
+            AddItemsMenu(title: "在此处…", folder: path)
             Button("在“文件”中显示", systemImage: "folder") {
                 model.revealInFilesApp(path)
             }
@@ -424,16 +410,13 @@ private struct FolderContextMenuItems: View {
 
 // MARK: - 文件长按菜单
 // 整体照 0.1.3（作者要求换回，2026-12-10），去掉「打开方式」「预览」，加上收藏：拷贝、剪切、共享并排 →
-// 在“文件”中显示、收藏 → 粘贴、复制、新建 → 打开时间线 → 拷贝路径 → 重新命名、删除。
+// 在“文件”中显示、收藏 → 粘贴、复制、在此目录… → 打开时间线 → 拷贝路径 → 重新命名、删除。
 
 private struct FileContextMenuItems: View {
     let path: String
     @Environment(WindowModel.self) private var model
 
     private var parentFolder: String { WorkspacePath.parent(of: path) }
-    private var parentIsLooseFiles: Bool {
-        model.store.workspace(named: parentFolder)?.origin == .appDocumentsLooseFiles
-    }
 
     var body: some View {
         ControlGroup {
@@ -466,14 +449,7 @@ private struct FileContextMenuItems: View {
             Button("复制", systemImage: "plus.square.on.square") {
                 model.duplicate(path: path)
             }
-            Button("新建文稿", systemImage: "square.and.pencil") {
-                model.requestCreateDocument(in: parentFolder)
-            }
-            if !parentIsLooseFiles {
-                Button("新建文件夹", systemImage: "folder.badge.plus") {
-                    model.requestCreateFolder(in: parentFolder)
-                }
-            }
+            AddItemsMenu(title: "在此目录…", folder: parentFolder)
         }
 
         Section {
@@ -494,6 +470,44 @@ private struct FileContextMenuItems: View {
             }
             Button("删除", systemImage: "trash", role: .destructive) {
                 model.requestDelete([path])
+            }
+        }
+    }
+}
+
+/// 长按菜单里的「在此处…」（文件夹）、「在此目录…」（文件所在的文件夹）：点进去新建或导入（作者定，2026-12-12）。
+/// 导入是拷进这个文件夹，原件不动。「外部文稿」里不显示；「斟酌（根目录）」下不建、不导入文件夹。
+private struct AddItemsMenu: View {
+    let title: String
+    let folder: String
+    @Environment(WindowModel.self) private var model
+
+    var body: some View {
+        if model.canAddItems(in: folder) {
+            let allowsFolders = model.canAddFolders(in: folder)
+            Menu {
+                Section {
+                    Button("新建文稿", systemImage: "square.and.pencil") {
+                        model.requestCreateDocument(in: folder)
+                    }
+                    if allowsFolders {
+                        Button("新建文件夹", systemImage: "folder.badge.plus") {
+                            model.requestCreateFolder(in: folder)
+                        }
+                    }
+                }
+                Section {
+                    Button("导入文件…", systemImage: "square.and.arrow.down") {
+                        model.requestImportFiles(into: folder)
+                    }
+                    if allowsFolders {
+                        Button("导入文件夹…", systemImage: "square.and.arrow.down.on.square") {
+                            model.requestImportFolder(into: folder)
+                        }
+                    }
+                }
+            } label: {
+                Label(title, systemImage: "plus.circle")
             }
         }
     }

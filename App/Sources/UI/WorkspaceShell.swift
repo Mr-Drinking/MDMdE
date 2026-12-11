@@ -430,17 +430,17 @@ private struct WindowModals: ViewModifier {
                     set: { if isActive && !$0 { model.fileImporterRequest = nil } }
                 ),
                 allowedContentTypes: importerContentTypes,
-                allowsMultipleSelection: false
+                allowsMultipleSelection: (importerRequest ?? model.fileImporterRequest)?.allowsMultipleSelection ?? false
             ) { result in
                 guard let request = importerRequest else { return }
                 importerRequest = nil
                 switch result {
                 case .success(let urls):
-                    guard let url = urls.first else {
+                    guard !urls.isEmpty else {
                         model.fileImporterRequest = nil
                         return
                     }
-                    model.handleFileImporterResult(.success(url), request: request)
+                    model.handleFileImporterResult(.success(urls), request: request)
                 case .failure(let error):
                     // 用户取消不算错误，不弹提示框
                     if (error as? CocoaError)?.code == .userCancelled {
@@ -655,8 +655,11 @@ private struct WindowModals: ViewModifier {
 
     private var importerContentTypes: [UTType] {
         switch importerRequest ?? model.fileImporterRequest {
-        case .externalFolder: [.folder]
-        case .singleFile: [.item]
+        case .externalFolder, .importFolder: [.folder]
+        // 打开：编辑器能读写的文本文稿（Markdown 归在纯文本下，ADR-007）
+        case .externalFile: [.text]
+        // 导入：什么文件都能拷进来（图片、PDF 等给文稿引用）
+        case .importFiles: [.item]
         case nil: [.folder]
         }
     }

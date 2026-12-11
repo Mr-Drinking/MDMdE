@@ -304,6 +304,14 @@ struct PendingMissingLink: Identifiable, Equatable {
     let suggestedPath: String?
 }
 
+/// 关标签页时，原地打开的外部文稿的改动存不进原件（所在位置暂时用不了、在别处被改过）：问另存一份、放弃改动还是取消。
+struct PendingUnsavedClose: Identifiable {
+    let id = UUID()
+    let path: String
+    /// 这一篇处理完后接着关标签页
+    let retry: () -> Void
+}
+
 struct PendingErrorAlert: Identifiable, Equatable {
     let id = UUID()
     let title: String
@@ -770,6 +778,7 @@ final class WindowModel {
     var pendingMissingLocalLink: PendingMissingLink?
     var pendingGlobalReplace: PendingGlobalReplace?
     var pendingErrorAlert: PendingErrorAlert?
+    var pendingUnsavedClose: PendingUnsavedClose?
     var fileImporterRequest: FileImporterRequest?
     /// 用系统快速查看打开的非文本文件（SVG、图片、PDF 等）。
     var quickLookURL: URL? {
@@ -873,6 +882,12 @@ final class WindowModel {
             },
             onSaveError: { [weak self] errMsg in
                 self?.pendingErrorAlert = PendingErrorAlert(title: "保存失败", message: errMsg)
+            },
+            assetFolderSetting: { [store] in
+                store.assetFolderSetting(forDocument: path)
+            },
+            onFilesChanged: { [store] in
+                Task { await store.rescanAllWorkspacesAsync() }
             }
         )
     }
@@ -1613,16 +1628,39 @@ final class WindowModel {
 
         dismissKeyboard()
         pendingTabClosures.formUnion(ids)
+        // 处理完存不进原件的那一篇后接着关（在 Task 外面建，免得弱引用和 Task 隐式持有的强引用混在一起）
+        let retry: () -> Void = { [weak self] in
+            self?.closeAfterSavingStandaloneTabs(ids, close: close)
+        }
         Task {
             defer { pendingTabClosures.subtract(ids) }
             for path in standalone {
                 if let session = sessions.existingSession(for: path), !(await session.flushSaveIfNeeded()) {
                     if let tab = tab(showingDocument: path) { selectTab(tab.id) }
                     requestOverviewDismiss()
+                    // 不再停在这里关不掉：问另存一份、放弃改动还是取消，处理完再接着关
+                    pendingUnsavedClose = PendingUnsavedClose(path: path, retry: retry)
                     return
                 }
             }
             close()
+        }
+    }
+
+    /// 关标签页时改动存不进原件：`keepCopy` 为真时先把编辑器里的文字另存进「外部文稿」，然后放弃原件上的改动，接着关标签页。
+    func resolveUnsavedClose(_ request: PendingUnsavedClose, keepCopy: Bool) {
+        pendingUnsavedClose = nil
+        Task {
+            if keepCopy, let session = sessions.existingSession(for: request.path) {
+                guard let copyName = session.saveCopyOfCurrentText(into: store.externalDocumentsFolderURL) else {
+                    showError(title: "无法另存", message: "没能把改动存进“外部文稿”，请检查磁盘空间后再试。标签页没有关。")
+                    return
+                }
+                await store.rescanAllWorkspacesAsync()
+                showToast("改动已另存为“外部文稿”里的“\(copyName)”")
+            }
+            await sessions.discardAndRemove(prefix: request.path)
+            request.retry()
         }
     }
 

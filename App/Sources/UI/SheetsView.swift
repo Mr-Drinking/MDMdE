@@ -240,6 +240,86 @@ struct MovePickerSheet: View {
 
 // MARK: - 设置（只留用户能理解的选项，说明写效果不写实现；审计第五节）
 
+// MARK: - 附件位置（每个根文件夹一页：位置和文件夹名，规则见 MarkdownCore.AssetFolderRules）
+
+extension AssetPlacement {
+    var displayTitle: String {
+        switch self {
+        case .nearest: "就近"
+        case .topmost: "统一"
+        }
+    }
+
+    var descriptionText: String {
+        switch self {
+        case .nearest: "用离文稿最近的附件文件夹，没有就建在文稿旁边。"
+        case .topmost: "用最上层的附件文件夹，没有就建在根文件夹里。"
+        }
+    }
+}
+
+struct AssetFolderSettingView: View {
+    @Environment(WindowModel.self) private var model
+    let workspace: WorkspaceRecord
+    @State private var folderName = ""
+
+    var body: some View {
+        let setting = model.store.assetFolderSetting(for: workspace)
+        Form {
+            Section {
+                Picker("位置", selection: Binding(
+                    get: { setting.placement },
+                    set: { placement in
+                        var updated = model.store.assetFolderSetting(for: workspace)
+                        updated.placement = placement
+                        model.store.setAssetFolderSetting(updated, for: workspace)
+                    }
+                )) {
+                    ForEach(AssetPlacement.allCases, id: \.self) { placement in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(placement.displayTitle)
+                            Text(placement.descriptionText)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .tag(placement)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } header: {
+                Text("位置")
+            }
+
+            Section {
+                TextField(AssetFolderRules.defaultFolderName, text: $folderName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            } header: {
+                Text("文件夹名")
+            } footer: {
+                if AssetFolderRules.validatedFolderName(folderName) == nil {
+                    Text("文件夹名不能是空的，不能带“/”或“:”，也不能以“.”开头。")
+                        .foregroundStyle(.red)
+                } else {
+                    Text("路径上已经有同名的文件夹时，直接放进去。")
+                }
+            }
+        }
+        .navigationTitle(workspace.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { folderName = setting.folderName }
+        .onChange(of: folderName) { _, newName in
+            // 只存合规的名字；改到一半的空名字等不存，离开时仍是上次合规的那个
+            guard let valid = AssetFolderRules.validatedFolderName(newName) else { return }
+            var updated = model.store.assetFolderSetting(for: workspace)
+            guard updated.folderName != valid else { return }
+            updated.folderName = valid
+            model.store.setAssetFolderSetting(updated, for: workspace)
+        }
+    }
+}
+
 /// App 图标：默认一直是黑色的（`AppIcon`），可以换成跟随深浅外观切换的备选图标（`AppIcon-Adaptive`）。
 /// 两套都是本机的品牌素材（`Config/Branding`），公开仓库的构建里没有备选图标，设置里就不显示这一项。
 enum AppIconChoice {
@@ -352,6 +432,21 @@ struct SettingsSheet: View {
                     Text("标签页")
                 } footer: {
                     Text("“总是显示标签栏”在宽屏上只有一个标签页时也显示标签栏。")
+                }
+
+                Section {
+                    ForEach(model.store.workspaces.filter { !$0.isExternalSingleFiles }) { workspace in
+                        let setting = model.store.assetFolderSetting(for: workspace)
+                        NavigationLink {
+                            AssetFolderSettingView(workspace: workspace)
+                        } label: {
+                            LabeledContent(workspace.name, value: "\(setting.placement.displayTitle) · \(setting.folderName)")
+                        }
+                    }
+                } header: {
+                    Text("附件")
+                } footer: {
+                    Text("粘贴或拖进文稿的图片存放的位置，每个根文件夹各自设置。外部文稿不能添加图片。")
                 }
 
                 Section("关于斟酌") {

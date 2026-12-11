@@ -567,6 +567,27 @@ private struct WindowModals: ViewModifier {
                 }
             }
             .alert(
+                "改动存不进“\(WorkspacePath.name(of: model.pendingUnsavedClose?.path ?? ""))”",
+                isPresented: Binding(
+                    get: { isActive && model.pendingUnsavedClose != nil },
+                    set: { if isActive && !$0 { model.pendingUnsavedClose = nil } }
+                )
+            ) {
+                Button("存一份到斟酌里") {
+                    if let request = model.pendingUnsavedClose {
+                        model.resolveUnsavedClose(request, keepCopy: true)
+                    }
+                }
+                Button("放弃改动", role: .destructive) {
+                    if let request = model.pendingUnsavedClose {
+                        model.resolveUnsavedClose(request, keepCopy: false)
+                    }
+                }
+                Button("取消", role: .cancel) { model.pendingUnsavedClose = nil }
+            } message: {
+                Text("原文件可能暂时用不了，或者在别处被改过。可以把这次的改动另存一份放进“外部文稿”，再关掉标签页。")
+            }
+            .alert(
                 model.pendingErrorAlert?.title ?? "",
                 isPresented: Binding(
                     get: { isActive && model.pendingErrorAlert != nil },

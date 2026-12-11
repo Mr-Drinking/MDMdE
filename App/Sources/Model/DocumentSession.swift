@@ -78,6 +78,10 @@ final class DocumentSession {
     @ObservationIgnored private var onOpenLink: (String, Bool?) -> Void
     @ObservationIgnored private var onShowToast: (String) -> Void
     @ObservationIgnored private var onSaveError: (String) -> Void
+    /// 所在根文件夹的附件设置；外部文稿不加附件，给 nil。
+    @ObservationIgnored private let assetFolderSetting: () -> AssetFolderSetting?
+    /// 往磁盘上加了文件（附件），文件列表要重新扫描。
+    @ObservationIgnored private let onFilesChanged: () -> Void
 
     init(
         logicalPath: String,
@@ -86,7 +90,9 @@ final class DocumentSession {
         preferences: EditorPreferences,
         onOpenLink: @escaping (String, Bool?) -> Void,
         onShowToast: @escaping (String) -> Void,
-        onSaveError: @escaping (String) -> Void
+        onSaveError: @escaping (String) -> Void,
+        assetFolderSetting: @escaping () -> AssetFolderSetting?,
+        onFilesChanged: @escaping () -> Void
     ) {
         self.logicalPath = logicalPath
         self.isMarkdown = WorkspaceStore.isMarkdownFile(logicalPath)
@@ -96,6 +102,8 @@ final class DocumentSession {
         self.onOpenLink = onOpenLink
         self.onShowToast = onShowToast
         self.onSaveError = onSaveError
+        self.assetFolderSetting = assetFolderSetting
+        self.onFilesChanged = onFilesChanged
         self.fileAccess = SecurityScopedFileAccess(fileURL)
         self.document.isMarkdown = isMarkdown
 
@@ -638,30 +646,62 @@ final class DocumentSession {
         return saved && coordError == nil
     }
 
-    /// 将粘贴或拖入的图片存进文稿同级 `assets/` 并返回相对路径。
+    /// 关标签页时改动存不进原件：把编辑器里现在的文字另存进 `folder`，返回存下的文件名，失败返回 nil。
+    func saveCopyOfCurrentText(into folder: URL) -> String? {
+        let stem = fileURL.deletingPathExtension().lastPathComponent
+        let ext = fileURL.pathExtension.isEmpty ? "" : ".\(fileURL.pathExtension)"
+        let stamp = ISO8601DateFormatter.compactTimestamp(Date())
+        let data = Data(DocumentSaveSnapshot(editorText: currentText, isMarkdown: isMarkdown).diskText.utf8)
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return nil }
+        let name = WorkspaceStore.uniqueFileName(in: folder, base: "\(stem) (未保存的改动 \(stamp))", ext: ext)
+        var coordError: NSError?
+        var saved = false
+        NSFileCoordinator().coordinate(writingItemAt: folder.appending(path: name), options: .forReplacing, error: &coordError) { url in
+            saved = (try? data.write(to: url, options: .withoutOverwriting)) != nil
+        }
+        return saved && coordError == nil ? name : nil
+    }
+
+    /// 将粘贴或拖入的图片存进附件文件夹，返回插进文稿的相对路径。附件文件夹的位置和名字按所在根文件夹的设置
+    /// （`MarkdownCore.AssetFolderRules`）：逻辑路径少一段，磁盘上就往上一级。
     private func saveImage(_ data: Data, fileExtension: String) -> String? {
         guard canEdit else { return nil }
-        guard !isStandaloneFile else {
-            onShowToast("添加图片需要文稿所在文件夹的权限。请打开所在文件夹后再添加图片。")
+        guard !isStandaloneFile, let setting = assetFolderSetting() else {
+            onShowToast("外部文稿不能添加图片。把文稿放进文件列表里的文件夹后再添加。")
             return nil
         }
-        let assetsDir = fileURL.deletingLastPathComponent().appending(path: "assets", directoryHint: .isDirectory)
+        let folderName = AssetFolderRules.validatedFolderName(setting.folderName) ?? AssetFolderRules.defaultFolderName
+        let documentFolder = fileURL.deletingLastPathComponent()
+        func assetFolderURL(levelsUp: Int) -> URL {
+            var folder = documentFolder
+            for _ in 0..<levelsUp { folder = folder.deletingLastPathComponent() }
+            return folder.appending(path: folderName, directoryHint: .isDirectory)
+        }
+        let choice = AssetFolderRules.choose(documentPath: logicalPath, placement: setting.placement) { level in
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: assetFolderURL(levelsUp: level).path, isDirectory: &isDirectory)
+                && isDirectory.boolValue
+        }
+        let assetsDir = assetFolderURL(levelsUp: choice.levelsUp)
         let stamp = ISO8601DateFormatter.compactTimestamp(Date())
-        var relativePath: String?
+        var linkPath: String?
         do {
             try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
             var coordError: NSError?
             NSFileCoordinator().coordinate(writingItemAt: assetsDir, options: [], error: &coordError) { directory in
                 let fileName = WorkspaceStore.uniqueFileName(in: directory, base: "img-\(stamp)", ext: ".\(fileExtension)", separator: "-")
                 if (try? data.write(to: directory.appending(path: fileName), options: .withoutOverwriting)) != nil {
-                    relativePath = "assets/\(fileName)"
+                    linkPath = AssetFolderRules.linkPath(levelsUp: choice.levelsUp, folderName: folderName, fileName: fileName)
                 }
             }
-            if coordError == nil, let relativePath { return relativePath }
+            if coordError == nil, let linkPath {
+                onFilesChanged()
+                return linkPath
+            }
         } catch {
             // 目录不可写时显示与图片写入失败相同的反馈。
         }
-        onShowToast("无法保存图片，请检查文稿所在文件夹的权限和磁盘空间。")
+        onShowToast("无法保存图片，请检查附件文件夹的权限和磁盘空间。")
         return nil
     }
 
@@ -709,7 +749,9 @@ final class DocumentSessionPool {
         preferences: EditorPreferences,
         onOpenLink: @escaping (String, Bool?) -> Void,
         onShowToast: @escaping (String) -> Void,
-        onSaveError: @escaping (String) -> Void
+        onSaveError: @escaping (String) -> Void,
+        assetFolderSetting: @escaping () -> AssetFolderSetting?,
+        onFilesChanged: @escaping () -> Void
     ) -> DocumentSession {
         // 关闭期间重新打开同一个文稿时，先用原来的会话，关闭完成后再重新加载。
         _ = closedSessionRevision
@@ -726,7 +768,9 @@ final class DocumentSessionPool {
             preferences: preferences,
             onOpenLink: onOpenLink,
             onShowToast: onShowToast,
-            onSaveError: onSaveError
+            onSaveError: onSaveError,
+            assetFolderSetting: assetFolderSetting,
+            onFilesChanged: onFilesChanged
         )
         sessions[path] = created
         created.startOpening(snapshot: snapshots[path])

@@ -167,6 +167,19 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertNil(FormatToggle.pasteURL("https://example.com", replacing: NSRange(location: 0, length: 4), in: "第一\r\n第二"))
     }
 
+    func testPastedTextWinsOverImageUnlessItIsJustTheImageAddress() {
+        // 只有图片：存图
+        XCTAssertTrue(PasteContentRule.prefersImage(hasImage: true, plainText: nil))
+        XCTAssertTrue(PasteContentRule.prefersImage(hasImage: true, plainText: "  \n"))
+        // 网页上拷图片：附带的文字只是图片地址
+        XCTAssertTrue(PasteContentRule.prefersImage(hasImage: true, plainText: "https://example.com/a/图.png?x=1\n"))
+        // 表格、图文：粘文字
+        XCTAssertFalse(PasteContentRule.prefersImage(hasImage: true, plainText: "名称\t数量\n苹果\t3"))
+        XCTAssertFalse(PasteContentRule.prefersImage(hasImage: true, plainText: "见 https://example.com"))
+        XCTAssertFalse(PasteContentRule.prefersImage(hasImage: true, plainText: "mailto:a@example.com"))
+        XCTAssertFalse(PasteContentRule.prefersImage(hasImage: false, plainText: nil))
+    }
+
     func testThematicBreakDoesNotContinueAList() {
         XCTAssertEqual(ListContinuation.action(forLine: "* * *"), .none)
         XCTAssertEqual(ListContinuation.action(forLine: "  - -\t- \r\n"), .none)

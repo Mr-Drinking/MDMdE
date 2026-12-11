@@ -71,6 +71,13 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         }
 
         Task { [weak self] in
+            // 同时带文字时文字优先；网页图片附带的只是图片地址，照样存图（MarkdownCore.PasteContentRule）
+            let text = provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
+                ? await Self.loadPlainText(from: provider) : nil
+            guard PasteContentRule.prefersImage(hasImage: true, plainText: text) else {
+                item.setDefaultResult()
+                return
+            }
             let image = await Self.loadImage(from: provider)
             guard let self, self.textView.isEditable, self.textView.window != nil else {
                 item.setNoResult()
@@ -86,6 +93,15 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
                 item.setResult(string: "![](\(path))")
             } else {
                 item.setNoResult()
+            }
+        }
+    }
+
+    private static func loadPlainText(from provider: NSItemProvider) async -> String? {
+        guard provider.canLoadObject(ofClass: NSString.self) else { return nil }
+        return await withCheckedContinuation { continuation in
+            _ = provider.loadObject(ofClass: NSString.self) { object, _ in
+                continuation.resume(returning: object as? String)
             }
         }
     }

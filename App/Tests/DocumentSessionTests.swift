@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
+import MarkdownCore
 import XCTest
 @testable import MDMdE
 
@@ -133,6 +134,61 @@ final class DocumentSessionTests: XCTestCase {
         _ = await session.closeDocument()
     }
 
+    func testImagesGoWhereTheRootFolderSettingSays() async throws {
+        // 逻辑路径「根/笔记/2026/周记.md」对应磁盘上的 root/笔记/2026/周记.md
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appending(path: "笔记/2026", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appending(path: "周记.md")
+        try Data("原文。\n".utf8).write(to: url)
+        let gif = Data([0x47, 0x49, 0x46, 0x38, 0x39, 0x61])
+
+        // 统一：一个都没有时建在根文件夹里
+        let topmost = await openSession(url, path: "根/笔记/2026/周记.md",
+                                        assetSetting: AssetFolderSetting(placement: .topmost, folderName: "图片"))
+        let editor = topmost.editorController(for: UUID(), preferences: EditorPreferences())
+        let first = try XCTUnwrap(editor.onSaveImage?(gif, "gif"))
+        XCTAssertTrue(first.hasPrefix("../../图片/img-"), first)
+        XCTAssertEqual(try Data(contentsOf: folder.appending(path: first)), gif)
+        _ = await topmost.closeDocument()
+
+        // 就近：用离文稿最近的已有文件夹（「笔记/图片」比根文件夹的「图片」近）
+        try FileManager.default.createDirectory(at: root.appending(path: "笔记/图片"), withIntermediateDirectories: true)
+        let nearest = await openSession(url, path: "根/笔记/2026/周记.md",
+                                        assetSetting: AssetFolderSetting(placement: .nearest, folderName: "图片"))
+        let second = try XCTUnwrap(nearest.editorController(for: UUID(), preferences: EditorPreferences()).onSaveImage?(gif, "gif"))
+        XCTAssertTrue(second.hasPrefix("../图片/img-"), second)
+        XCTAssertEqual(try Data(contentsOf: folder.appending(path: second)), gif)
+        _ = await nearest.closeDocument()
+    }
+
+    func testExternalDocumentsCannotAddImages() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var toasts: [String] = []
+        let session = await openSession(url, path: "外部文稿/审计.md", assetSetting: nil) { toasts.append($0) }
+        let editor = session.editorController(for: UUID(), preferences: EditorPreferences())
+        XCTAssertNil(editor.onSaveImage?(Data([1, 2, 3]), "png"))
+        XCTAssertEqual(toasts.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appending(path: "assets").path))
+        _ = await session.closeDocument()
+    }
+
+    func testUnsavedChangesCanBeSavedAsACopyWhenClosing() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        session.applyExternalBatchReplacement("存不进原件的改动。\n\n")
+        let folder = directory.appending(path: "外部文稿", directoryHint: .isDirectory)
+
+        let name = try XCTUnwrap(session.saveCopyOfCurrentText(into: folder))
+        XCTAssertTrue(name.hasPrefix("审计 (未保存的改动 "), name)
+        XCTAssertTrue(name.hasSuffix(".md"), name)
+        XCTAssertEqual(try String(contentsOf: folder.appending(path: name), encoding: .utf8), "存不进原件的改动。\n")
+        _ = await session.closeDocument()
+    }
+
     private func makeDocument() throws -> (directory: URL, url: URL) {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -141,11 +197,19 @@ final class DocumentSessionTests: XCTestCase {
         return (directory, url)
     }
 
-    private func openSession(_ url: URL, path: String = "笔记/审计.md", standalone: Bool = false) async -> DocumentSession {
+    private func openSession(
+        _ url: URL,
+        path: String = "笔记/审计.md",
+        standalone: Bool = false,
+        assetSetting: AssetFolderSetting? = .standard,
+        onShowToast: @escaping (String) -> Void = { _ in }
+    ) async -> DocumentSession {
         let session = DocumentSession(
             logicalPath: path, fileURL: url, isStandaloneFile: standalone,
-            preferences: EditorPreferences(), onOpenLink: { _, _ in }, onShowToast: { _ in },
-            onSaveError: { XCTFail($0) }
+            preferences: EditorPreferences(), onOpenLink: { _, _ in }, onShowToast: onShowToast,
+            onSaveError: { XCTFail($0) },
+            assetFolderSetting: { assetSetting },
+            onFilesChanged: {}
         )
         await session.startOpening(snapshot: nil).value
         XCTAssertTrue(session.isLoaded)

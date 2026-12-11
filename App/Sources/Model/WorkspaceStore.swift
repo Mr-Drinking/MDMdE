@@ -145,9 +145,12 @@ final class WorkspaceStore {
     @ObservationIgnored private var appDocumentsIDByName: [String: UUID] = [:]
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var needsScan = false
+    /// 各根文件夹的附件设置，键见 `assetSettingsKey(for:)`。
+    private var assetFolderSettings: [String: AssetFolderSetting] = [:]
 
     private static let bookmarksKey = "mdmde_mountedFolderBookmarks_v1"
     private static let standaloneBookmarksKey = "mdmde_standaloneFileBookmarks_v1"
+    private static let assetFolderSettingsKey = "mdmde_assetFolderSettings_v1"
     private static let seededKey = "mdmde_didSeedDefaultWorkspace_v1"
     private static let builtInWorkspaceID = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
     private static let looseFilesWorkspaceID = UUID(uuidString: "00000000-0000-4000-8000-000000000002")!
@@ -170,6 +173,7 @@ final class WorkspaceStore {
         self.defaults = defaults
         loadSavedBookmarks()
         loadStandaloneBookmarks()
+        loadAssetFolderSettings()
         ensureDefaultWorkspaceSeeded()
         adoptLeftoverInboxCopies()
         reloadWorkspaceList()
@@ -406,6 +410,47 @@ final class WorkspaceStore {
     private func persistStandaloneBookmarks() {
         if let data = try? JSONEncoder().encode(standaloneBookmarks) {
             defaults.set(data, forKey: Self.standaloneBookmarksKey)
+        }
+    }
+
+    // MARK: - 附件位置（每个根文件夹各自设置，MarkdownCore.AssetFolderRules）
+
+    /// 文档目录里的文件夹每次启动都拿到新的 ID，按文件夹名记；别的根文件夹的 ID 不变，按 ID 记。
+    private func assetSettingsKey(for workspace: WorkspaceRecord) -> String {
+        if workspace.isAppDocumentsFolder, let url = workspace.rootURL {
+            return "folder:" + url.lastPathComponent
+        }
+        return "id:" + workspace.id.uuidString
+    }
+
+    func assetFolderSetting(for workspace: WorkspaceRecord) -> AssetFolderSetting {
+        assetFolderSettings[assetSettingsKey(for: workspace)] ?? .standard
+    }
+
+    func setAssetFolderSetting(_ setting: AssetFolderSetting, for workspace: WorkspaceRecord) {
+        assetFolderSettings[assetSettingsKey(for: workspace)] = setting
+        persistAssetFolderSettings()
+    }
+
+    /// 文稿所在根文件夹的附件设置。外部文稿（原地打开的原件和别的 App 交来的拷贝）不加附件，返回 nil。
+    func assetFolderSetting(forDocument path: String) -> AssetFolderSetting? {
+        guard let workspace = workspace(named: WorkspacePath.workspace(of: path)),
+              !workspace.isExternalSingleFiles,
+              !isStandaloneFile(at: path)
+        else { return nil }
+        return assetFolderSetting(for: workspace)
+    }
+
+    private func loadAssetFolderSettings() {
+        guard let data = defaults.data(forKey: Self.assetFolderSettingsKey),
+              let saved = try? JSONDecoder().decode([String: AssetFolderSetting].self, from: data)
+        else { return }
+        assetFolderSettings = saved
+    }
+
+    private func persistAssetFolderSettings() {
+        if let data = try? JSONEncoder().encode(assetFolderSettings) {
+            defaults.set(data, forKey: Self.assetFolderSettingsKey)
         }
     }
 
@@ -1152,6 +1197,11 @@ final class WorkspaceStore {
             try coordinatedMoveItem(from: srcURL, to: dstURL)
             if let existingID = appDocumentsIDByName.removeValue(forKey: srcURL.lastPathComponent) {
                 appDocumentsIDByName[newName] = existingID
+            }
+            // 附件设置按文件夹名记，跟着改名
+            if let setting = assetFolderSettings.removeValue(forKey: "folder:" + srcURL.lastPathComponent) {
+                assetFolderSettings["folder:" + newName] = setting
+                persistAssetFolderSettings()
             }
             await rescanAllWorkspacesAsync()
             return newName

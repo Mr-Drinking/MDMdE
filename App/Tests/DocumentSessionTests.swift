@@ -95,6 +95,26 @@ final class DocumentSessionTests: XCTestCase {
         _ = await session.closeDocument()
     }
 
+    func testStandaloneConflictCopyGoesIntoExternalDocumentsFolder() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url, path: "外部文稿/审计.md", standalone: true)
+        session.applyExternalBatchReplacement("未保存的输入。")
+        try replaceDiskText("另一处的输入。\n", at: url)
+        let closed = await session.closeDocument()
+        XCTAssertFalse(closed)
+
+        await session.resolveConflictByKeepingLocal()
+        XCTAssertFalse(session.hasExternalConflict)
+        let folder = URL.documentsDirectory.appending(path: WorkspaceStore.standaloneWorkspaceName, directoryHint: .isDirectory)
+        let backup = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.hasPrefix("审计 (冲突副本") })
+        defer { try? FileManager.default.removeItem(at: backup) }
+        XCTAssertEqual(try String(contentsOf: backup, encoding: .utf8), "另一处的输入。\n")
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "未保存的输入。\n")
+        _ = await session.closeDocument()
+    }
+
     func testSavingTwoImagesKeepsBothOriginalByteStreams() async throws {
         let (directory, url) = try makeDocument()
         defer { try? FileManager.default.removeItem(at: directory) }

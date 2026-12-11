@@ -365,6 +365,8 @@ private struct DocumentSessionContentView: View {
             Button("保留我的版本") {
                 Task {
                     await session.resolveConflictByKeepingLocal()
+                    // 冲突副本是新文件，重新扫描后才出现在文件列表里
+                    await model.store.rescanAllWorkspacesAsync()
                 }
             }
             .buttonStyle(.borderedProminent)

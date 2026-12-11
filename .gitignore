@@ -8,4 +8,5 @@ spikes/04-libgit2-build/out/
 .swiftpm/
 .claude/settings.local.json
 *.local.xcconfig
-/Config/Branding/AppIcon.icon/
+/Config/Branding/*.icon/
+/Config/Branding/previews/

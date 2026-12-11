@@ -16,11 +16,12 @@ targets:
     sources:
       - path: App/Sources
       - path: App/Assets.xcassets
-      # 正式图标由本机品牌素材提供，公开仓库的构建不依赖它。
+      # 正式图标由本机品牌素材提供，公开仓库的构建不依赖它。AppIcon 是默认的黑色图标，
+      # AppIcon-Adaptive 是跟随深浅外观的备选图标（设置 › 外观里切换）；缺了备选图标时那一项不显示。
       - path: Config/Branding
         optional: true
         type: group
-        includes: [AppIcon.icon]
+        includes: [AppIcon.icon, AppIcon-Adaptive.icon]
         buildPhase: resources
       - path: App/Resources/zh-Hans.lproj
       - path: App/Resources/en.lproj
@@ -96,14 +97,16 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.mr-drinking.mdmde
         PRODUCT_NAME: MDMdE
-        MARKETING_VERSION: "0.2.1"
-        CURRENT_PROJECT_VERSION: "18"
+        MARKETING_VERSION: "0.2.2"
+        CURRENT_PROJECT_VERSION: "19"
         SWIFT_VERSION: "6.0"
         SWIFT_APPROACHABLE_CONCURRENCY: YES
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # 把工程里其余的 App 图标（AppIcon-Adaptive）作为备选图标打进包里
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
   MDMdEUITests:
     type: bundle.ui-testing

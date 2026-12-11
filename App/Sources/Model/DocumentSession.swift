@@ -620,7 +620,8 @@ final class DocumentSession {
         let url = document.fileURL
         let dir: URL
         if isStandaloneFile {
-            dir = URL.documentsDirectory.appending(path: "冲突副本", directoryHint: .isDirectory)
+            // 原地打开的原件没有所在文件夹的权限：副本放进「外部文稿」的真文件夹，和原件的引用列在一起（作者定，2026-12-12）
+            dir = URL.documentsDirectory.appending(path: WorkspaceStore.standaloneWorkspaceName, directoryHint: .isDirectory)
             guard (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil else { return false }
         } else {
             dir = url.deletingLastPathComponent()

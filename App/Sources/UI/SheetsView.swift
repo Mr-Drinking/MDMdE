@@ -320,30 +320,9 @@ struct AssetFolderSettingView: View {
     }
 }
 
-/// App 图标：默认一直是黑色的（`AppIcon`），可以换成跟随深浅外观切换的备选图标（`AppIcon-Adaptive`）。
-/// 两套都是本机的品牌素材（`Config/Branding`），公开仓库的构建里没有备选图标，设置里就不显示这一项。
-enum AppIconChoice {
-    static let adaptiveName = "AppIcon-Adaptive"
-
-    static var isAvailable: Bool {
-        guard UIApplication.shared.supportsAlternateIcons else { return false }
-        return ["CFBundleIcons", "CFBundleIcons~ipad"].contains { key in
-            let icons = Bundle.main.object(forInfoDictionaryKey: key) as? [String: Any]
-            let alternates = icons?["CFBundleAlternateIcons"] as? [String: Any]
-            return alternates?[adaptiveName] != nil
-        }
-    }
-
-    static var followsAppearance: Bool {
-        UIApplication.shared.alternateIconName == adaptiveName
-    }
-}
-
 struct SettingsSheet: View {
     @Environment(WindowModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var iconFollowsAppearance = AppIconChoice.followsAppearance
-    @State private var iconChangeError: String?
 
     var body: some View {
         @Bindable var model = model
@@ -383,15 +362,8 @@ struct SettingsSheet: View {
                         }
                     }
                     Toggle("深色模式下使用纯黑背景", isOn: $model.editorPreferences.usesOLEDBlack)
-                    if AppIconChoice.isAvailable {
-                        Toggle("图标随深浅外观切换", isOn: $iconFollowsAppearance)
-                    }
                 } header: {
                     Text("外观")
-                } footer: {
-                    if AppIconChoice.isAvailable {
-                        Text("关闭时，主屏幕上的图标一直是黑色的。")
-                    }
                 }
 
                 Section {
@@ -463,26 +435,6 @@ struct SettingsSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(role: .confirm) { dismiss() }
                 }
-            }
-            .onChange(of: iconFollowsAppearance) { _, follows in
-                guard follows != AppIconChoice.followsAppearance else { return }
-                Task {
-                    do {
-                        // 换好后系统自己会弹一个「已更改图标」的提示
-                        try await UIApplication.shared.setAlternateIconName(follows ? AppIconChoice.adaptiveName : nil)
-                    } catch {
-                        iconFollowsAppearance = AppIconChoice.followsAppearance
-                        iconChangeError = error.localizedDescription
-                    }
-                }
-            }
-            .alert(
-                "无法更换图标",
-                isPresented: Binding(get: { iconChangeError != nil }, set: { if !$0 { iconChangeError = nil } })
-            ) {
-                Button("好", role: .cancel) {}
-            } message: {
-                Text(iconChangeError ?? "")
             }
         }
     }

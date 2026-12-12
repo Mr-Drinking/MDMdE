@@ -125,6 +125,9 @@ private struct AddressCapsule: View {
     /// 收起后文字缩到多大：说明文字（12pt）比副标题（15pt）
     private static let collapsedLabelScale: CGFloat = 0.8
     private static let labelPadding: CGFloat = 14
+    /// 收起后文字离胶囊左右边的留白：照 Safari 收起后的小地址栏，文字到边约 19～21pt（iPhone 13 mini 模拟器量的），
+    /// 图标和文字自带约 0.5～1pt 字形边距
+    private static let collapsedLabelPadding: CGFloat = 19
 
     var body: some View {
         Color.clear
@@ -176,6 +179,8 @@ private struct AddressCapsule: View {
         var labelScale: CGFloat
         /// 标签按原字号排时可用的宽度（缩放前）
         var labelWidth: CGFloat
+        /// 标签离胶囊左右边的留白，从展开时的 14pt 渐变到收起后的 19pt
+        var labelPadding: CGFloat
     }
 
     /// 胶囊此刻画在哪：从占的位置连续变到顶上正中的小胶囊。完全展开时返回 nil，铺满占的位置：
@@ -185,8 +190,9 @@ private struct AddressCapsule: View {
               morph.collapsedLane.upperBound > morph.collapsedLane.lowerBound else { return nil }
         let lane = morph.collapsedLane
         let scale = 1 - (1 - Self.collapsedLabelScale) * collapse
+        let padding = Self.labelPadding + (Self.collapsedLabelPadding - Self.labelPadding) * collapse
         let collapsedWidth = min(
-            max(morph.collapsedHeight, collapsedLabelWidth * Self.collapsedLabelScale + 2 * Self.labelPadding),
+            max(morph.collapsedHeight, collapsedLabelWidth * Self.collapsedLabelScale + 2 * Self.collapsedLabelPadding),
             slot.width,
             lane.upperBound - lane.lowerBound
         )
@@ -199,7 +205,8 @@ private struct AddressCapsule: View {
             size: CGSize(width: width, height: height),
             offset: CGSize(width: (target.x - slot.midX) * collapse, height: (target.y - slot.midY) * collapse),
             labelScale: scale,
-            labelWidth: max(0, (width - 2 * Self.labelPadding) / scale)
+            labelWidth: max(0, (width - 2 * padding) / scale),
+            labelPadding: padding
         )
     }
 
@@ -244,7 +251,7 @@ private struct AddressCapsule: View {
             idleAddressLabel(collapse: collapse)
                 .frame(width: frame?.labelWidth)
                 .scaleEffect(frame?.labelScale ?? 1)
-                .frame(width: frame.map { max(0, $0.size.width - 2 * Self.labelPadding) })
+                .frame(width: frame.map { max(0, $0.size.width - 2 * $0.labelPadding) })
                 .padding(.horizontal, frame == nil ? Self.labelPadding : 0)
                 // 编辑时让给上面那层输入框
                 .opacity(isEditing ? 0 : 1)

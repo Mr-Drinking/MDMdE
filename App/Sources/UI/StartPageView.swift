@@ -4,7 +4,7 @@
 
 // 「斟酌」起始页（欢迎页，docs/safari-tabs.md）：
 //   · 通过 StartPageSnapshotHost 托管纯内容视图，使标签页总览展示起始页真实实时截图（无顶栏/底栏套娃）；
-//   · 卡片式（v0.1.3 的样子，作者要求换回），标题层级和文案用 0.1.4 调整后的；没有口号、没有说明文字，空分区不显示；
+//   · 大标题和副标题下方放操作卡片，空分区不显示；
 //   · 底部不放版本号页脚（版本信息在「设置」的「关于斟酌」里）。
 
 import MarkdownCore
@@ -69,7 +69,6 @@ struct StartPageSnapshotHost: UIViewControllerRepresentable {
 
 /// 起始页：v0.1.3 的卡片式样子（作者要求换回，2026-12-09），但标题层级沿用 0.1.4 的（大标题「斟酌」、加大的分区标题），
 /// 文案用按 Apple 用词调整后的；圆角加大到和系统分组列表一样（Liquid Glass）。
-/// 没有口号、没有说明文字，空的分区不显示（作者要求去掉提示）。
 struct StartPageView: View {
     let usesSidebar: Bool
     let isRegularWidth: Bool
@@ -88,10 +87,15 @@ struct StartPageView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("斟酌")
-                        .font(.largeTitle.bold())
-                        .accessibilityAddTraits(.isHeader)
-                        .padding(.leading, 4)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("斟酌")
+                            .font(.largeTitle.bold())
+                            .accessibilityAddTraits(.isHeader)
+                        Text("字斟句酌，纯 Markdown 写作。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.leading, 4)
 
                     // 两张卡片上下各占一行（作者定，2026-12-10）：并排时窄屏上「打开文件夹…」放不下
                     VStack(spacing: 12) {

@@ -417,7 +417,7 @@ final class DocumentSession {
         return true
     }
 
-    /// 放弃未保存修改并关闭 UIDocument（删除磁盘文件前调用，避免 UIDocument 自动保存复活已删文件）。
+    /// 用户确认放弃未保存修改后关闭 UIDocument。
     func discardAndCloseDocument() async {
         if let closingTask { _ = await closingTask.value }
         guard !isClosed else { return }
@@ -841,6 +841,31 @@ final class DocumentSessionPool {
         }
     }
 
+    /// 文件操作等系统返回期间，其他窗口也不能按旧索引重新打开将要删除或替换的文稿。
+    private var busyPrefixes: Set<String> = []
+
+    func isBusy(_ path: String) -> Bool {
+        busyPrefixes.contains { WorkspacePathMigration.matches(path, prefix: $0) }
+    }
+
+    func withClosedDocuments<T>(at paths: [String], perform: () async throws -> T) async rethrows -> T? {
+        if paths.isEmpty { return try await perform() }
+        guard !paths.contains(where: { path in
+            isBusy(path) || busyPrefixes.contains { WorkspacePathMigration.matches($0, prefix: path) }
+        }) else { return nil }
+        busyPrefixes.formUnion(paths)
+        defer { busyPrefixes.subtract(paths) }
+        for path in paths {
+            guard await flushAndClose(prefix: path) else { return nil }
+        }
+        return try await perform()
+    }
+
+    func forgetSnapshots(under prefix: String) {
+        snapshots = snapshots.filter { !WorkspacePathMigration.matches($0.key, prefix: prefix) }
+        saveSnapshots()
+    }
+
     /// 改名、移动或取消挂载外部工作区前，必须先等待受影响会话保存并关闭，杜绝写回旧路径复活文件。
     func flushAndClose(prefix: String) async -> Bool {
         let matching = sessions.keys.filter { WorkspacePathMigration.matches($0, prefix: prefix) }
@@ -857,7 +882,7 @@ final class DocumentSessionPool {
         return true
     }
 
-    /// 删除磁盘文件或文件夹前等待放弃并关闭对应会话，防止 UIDocument 复活已删除文件。
+    /// 关页时用户明确放弃了改动，移除会话和快照。
     func discardAndRemove(prefix: String) async {
         let matching = sessions.keys.filter { WorkspacePathMigration.matches($0, prefix: prefix) }
         for path in matching {

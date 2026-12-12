@@ -150,8 +150,11 @@ final class MDMdERegressionTests: XCTestCase {
         textView.swipeUp()
         sleep(1)
 
+        // 向上滑动会收起顶栏。此时「预览」还在无障碍树里，但点不到。
+        let pill = app.buttons["展开地址栏与工具栏"].firstMatch
+        if pill.exists && pill.isHittable { pill.tap() }
         let preview = app.buttons["预览"].firstMatch
-        XCTAssertTrue(preview.waitForExistence(timeout: 3))
+        XCTAssertTrue(preview.wait(for: \.isHittable, toEqual: true, timeout: 3))
         preview.tap()
         sleep(3)
 

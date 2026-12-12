@@ -26,6 +26,8 @@ struct WorkspaceShell: View {
     @State private var scrollChrome = ScrollChromeState()
     /// 本窗口的编辑器正在输入（只认斟酌自己的文本视图，提示框里的输入框不算）。
     @State private var isEditorFocused = false
+    /// 焦点从正文交给系统查找框后，实体键盘下也要保持文件面板收起。
+    @State private var findingEditor: ObjectIdentifier?
     /// 有弹窗显示时冻结常驻面板的显隐，免得面板收起时把从它上面弹出的东西一起带走。
     @State private var pinnedSheetVisibility: Bool?
     /// 屏幕键盘从开始弹出到完全收起（keyboardDidHide）。键盘还在往下收时就让面板弹回来，系统会先让面板躲着键盘往上顶，
@@ -71,7 +73,7 @@ struct WorkspaceShell: View {
             .sheet(isPresented: Binding(
                 get: { sheetVisible },
                 set: { _ in }
-            )) {
+            ), onDismiss: { model.presentPendingFind() }) {
                 PersistentFileSheet(windowHeight: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom)
                     .environment(model)
                     // 顶上的「文件」标题栏、底部的控制栏下都用柔和的滚动边缘效果
@@ -112,6 +114,14 @@ struct WorkspaceShell: View {
         .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidEndEditingNotification)) { note in
             if isOwnEditor(note.object) { isEditorFocused = false }
         }
+        .onReceive(NotificationCenter.default.publisher(for: FindModule.sessionDidChange)) { note in
+            guard let editor = note.object as? EditorTextView else { return }
+            if note.userInfo?["active"] as? Bool == true {
+                if isOwnEditor(editor) { findingEditor = ObjectIdentifier(editor) }
+            } else if findingEditor == ObjectIdentifier(editor) {
+                findingEditor = nil
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .editorFormatBarDidChangeVisibility)) { note in
             if isOwnEditor(note.object) {
                 isFormatBarOnScreen = note.userInfo?["onScreen"] as? Bool ?? false
@@ -141,7 +151,8 @@ struct WorkspaceShell: View {
     private func persistentSheetVisible(usesSidebar: Bool) -> Bool {
         guard !usesSidebar else { return false }
         if let pinned = pinnedSheetVisibility { return pinned }
-        return !isEditorFocused && !isFormatBarOnScreen && !model.isAddressEditing
+        return model.pendingFindPath == nil && findingEditor == nil
+            && !isEditorFocused && !isFormatBarOnScreen && !model.isAddressEditing
             && !(isSoftwareKeyboardShown && !model.hasAnyModalPresented)
     }
 
@@ -518,7 +529,7 @@ private struct WindowModals: ViewModifier {
                 }
             } message: {
                 if model.pendingDeleteRequest?.isPermanentFallback == true {
-                    Text("这个位置不支持“最近删除”。永久删除后不能恢复。")
+                    Text("无法移到“最近删除”。永久删除后不能恢复。")
                 } else {
                     Text("项目会移到“最近删除”，可以在“文件”App中恢复。")
                 }
@@ -666,7 +677,7 @@ private struct WindowModals: ViewModifier {
                 Button("删除", role: .destructive) {
                     if let target = model.pendingDeleteAppFolder {
                         model.pendingDeleteAppFolder = nil
-                        model.deleteAppDocumentsWorkspace(named: target)
+                        model.confirmDelete(PendingDeleteRequest(paths: [target], isPermanentFallback: false))
                     }
                 }
             } message: {

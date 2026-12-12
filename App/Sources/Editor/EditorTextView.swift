@@ -3,11 +3,12 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 薄文本视图子类（ADR-012）：
-// 只做必须由 UITextView 子类覆写的三件事：
+// 只做必须由 UITextView 子类覆写的事：
 //   1. 行高加大后将系统光标高度缩回字本身的高度（实验 01 经验）；
 //   2. 转发 iOS 27 原生 NSTextViewportLayoutControllerDelegate 回调给行号/视口模块（一律调用 super）；
 //   3. 转发 paste(_:) 给粘贴辅助模块（选中文字粘贴网址自动变 Markdown 链接，粘贴图片和文件存附件文件夹），
-//      剪贴板里只有图片或文件时也放行「粘贴」。
+//      剪贴板里只有图片或文件时也放行「粘贴」；
+//   4. 转发系统查找会话的开始与结束。
 
 import UIKit
 import UniformTypeIdentifiers
@@ -60,6 +61,48 @@ final class EditorTextView: UITextView {
             let loc = min(max(0, newValue.location), maxLen)
             let len = min(max(0, newValue.length), maxLen - loc)
             selectedRanges = [NSRange(location: loc, length: len)]
+        }
+    }
+
+    /// 组字中的文字由输入法单独绘制，颜色交给样式模块决定。
+    var markedTextColor: (() -> UIColor?)?
+
+    override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        guard let markedText, !markedText.isEmpty, let color = markedTextColor?() else {
+            super.setMarkedText(markedText, selectedRange: selectedRange)
+            return
+        }
+        super.setAttributedMarkedText(
+            NSAttributedString(string: markedText, attributes: [.foregroundColor: color]),
+            selectedRange: selectedRange
+        )
+    }
+
+    override func setAttributedMarkedText(_ markedText: NSAttributedString?, selectedRange: NSRange) {
+        guard let markedText, markedText.length > 0, let color = markedTextColor?() else {
+            super.setAttributedMarkedText(markedText, selectedRange: selectedRange)
+            return
+        }
+        let display = NSMutableAttributedString(attributedString: markedText)
+        display.addAttribute(.foregroundColor, value: color, range: NSRange(location: 0, length: display.length))
+        super.setAttributedMarkedText(display, selectedRange: selectedRange)
+    }
+
+    weak var findModule: FindModule?
+
+    override func findInteraction(_ interaction: UIFindInteraction, didBegin session: UIFindSession) {
+        super.findInteraction(interaction, didBegin: session)
+        findModule?.sessionChanged(active: true)
+    }
+
+    override func findInteraction(_ interaction: UIFindInteraction, didEnd session: UIFindSession) {
+        super.findInteraction(interaction, didEnd: session)
+        findModule?.sessionChanged(active: false)
+    }
+
+    override func scrollRangeToVisible(_ range: UITextRange, inDocument document: (NSCopying & NSObjectProtocol)?) {
+        if findModule?.reveal(range) != true {
+            super.scrollRangeToVisible(range, inDocument: document)
         }
     }
 

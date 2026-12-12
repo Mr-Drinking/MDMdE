@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+// 系统查找负责匹配、着色和替换。编辑器铺满窗口，滚动到匹配处时要扣除键盘和查找栏。
+import UIKit
+
+final class FindModule: EditorModule {
+    static let sessionDidChange = Notification.Name("MDMdE.findSessionDidChange")
+
+    private unowned let textView: EditorTextView
+    private var result: UITextRange?
+    private var keyboardOverlap: CGFloat = 0
+    private var viewportSize: CGSize = .zero
+
+    init(textView: EditorTextView) {
+        self.textView = textView
+    }
+
+    func install() {
+        textView.findModule = self
+        textView.isFindInteractionEnabled = true
+    }
+
+    func teardown() {
+        textView.findInteraction?.dismissFindNavigator()
+        textView.findModule = nil
+        result = nil
+    }
+
+    func sessionChanged(active: Bool) {
+        result = nil
+        NotificationCenter.default.post(name: Self.sessionDidChange, object: textView, userInfo: ["active": active])
+    }
+
+    func forgetResult() {
+        result = nil
+    }
+
+    func documentDidReload() {
+        forgetResult()
+    }
+
+    /// 切换输入法或展开替换栏时，系统不会再要求滚到同一个结果。只在可见区域改变时补一次。
+    func viewportChanged(keyboardOverlap: CGFloat) {
+        guard self.keyboardOverlap != keyboardOverlap || viewportSize != textView.bounds.size else { return }
+        self.keyboardOverlap = keyboardOverlap
+        viewportSize = textView.bounds.size
+        if let result { _ = reveal(result) }
+    }
+
+    func reveal(_ range: UITextRange) -> Bool {
+        result = range
+        let rect = textView.firstRect(for: range)
+        guard !rect.isEmpty, !rect.isInfinite else { return false }
+        // 键盘通知包含输入附件（查找栏），接实体键盘只剩附件时也看布局指南。
+        let guide = textView.keyboardLayoutGuide.layoutFrame
+        let covered = max(keyboardOverlap, textView.bounds.intersection(guide).height)
+        var target = rect.insetBy(dx: 0, dy: -8)
+        target.size.height += covered
+        textView.scrollRectToVisible(target, animated: false)
+        return true
+    }
+}

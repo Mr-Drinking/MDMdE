@@ -7,7 +7,7 @@
 //   · 外部文件夹和独立打开的外部文稿保存安全书签；单文件的访问权限由各文稿会话持有；
 //   · 「外部文稿」把两种外来的文稿放在一起（作者定，2026-12-12）：别的 App 交来的拷贝（导入）挪进真文件夹 `Documents/外部文稿`，
 //     原地打开的原件（打开）只登记引用，两者列在同一个「外部文稿」下；
-//   · 所有写操作（新建、改名、移动、拷贝、移入废纸篓/删除）统一经过 NSFileCoordinator；
+//   · 新建、改名、移动、拷贝和永久删除经 NSFileCoordinator；移入「最近删除」由系统自行协调；
 //   · 枚举与旧中文设置兼容迁移，且书签暂时失效时保留用户收藏/最近/标签页并引导重新授权。
 
 import Foundation
@@ -86,6 +86,21 @@ struct MoveConflict: Identifiable, Equatable, Sendable {
 struct MoveResult: Sendable {
     var mapping: [String: String]
     var conflicts: [MoveConflict]
+    var replacedPaths: [String]
+}
+
+private nonisolated enum ReplacementError: LocalizedError {
+    case cannotTrash(String)
+    case transferFailed(String, Error)
+
+    var errorDescription: String? {
+        switch self {
+        case .cannotTrash(let name):
+            "无法将“\(name)”移到“最近删除”，已停止替换。可以选择“保留两者”。"
+        case .transferFailed(let name, let error):
+            "原有的“\(name)”已移到“最近删除”，可以在“文件”App中恢复。\n\(error.localizedDescription)"
+        }
+    }
 }
 
 struct DeleteResult: Sendable {
@@ -169,7 +184,15 @@ final class WorkspaceStore {
         "txt", "text", "json", "yaml", "yml", "toml", "xml", "html", "htm", "css", "js", "ts", "swift", "py", "sh", "csv",
     ]
 
-    init(defaults: UserDefaults = .standard) {
+    private let trashItem: @Sendable (URL) throws -> Void
+
+    init(
+        defaults: UserDefaults = .standard,
+        trashItem: @escaping @Sendable (URL) throws -> Void = {
+            try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+        }
+    ) {
+        self.trashItem = trashItem
         self.defaults = defaults
         loadSavedBookmarks()
         loadStandaloneBookmarks()
@@ -832,20 +855,6 @@ final class WorkspaceStore {
         persistStandaloneBookmarks()
     }
 
-    /// 删除用户放到「斟酌」根目录（`Documents/`）下的文件夹（优先移入废纸篓）。
-    func deleteAppDocumentsWorkspace(named name: String, allowPermanentFallback: Bool = false) async throws -> DeleteResult {
-        guard let ws = workspaces.first(where: { $0.name == name && $0.isAppDocumentsFolder }),
-              let rootURL = ws.rootURL
-        else { return DeleteResult(deletedPaths: [], needsPermanentConfirmation: []) }
-
-        let result = try coordinatedTrashOrDelete(urls: [(name, rootURL)], allowPermanentFallback: allowPermanentFallback)
-        if !result.deletedPaths.isEmpty {
-            appDocumentsIDByName.removeValue(forKey: rootURL.lastPathComponent)
-            await rescanAllWorkspacesAsync()
-        }
-        return result
-    }
-
     // MARK: - 目录树扫描
 
     func rescanAllWorkspacesAsync() async {
@@ -1241,6 +1250,7 @@ final class WorkspaceStore {
         }
         var mapping: [String: String] = [:]
         var conflicts: [MoveConflict] = []
+        var replacedPaths: [String] = []
 
         for path in paths {
             guard !isRootWorkspace(path),
@@ -1264,8 +1274,8 @@ final class WorkspaceStore {
                 case .skip:
                     continue
                 case .replace:
-                    try coordinatedTrashOrDelete(urls: [("\(destFolder)/\(name)", targetURL)], allowPermanentFallback: true)
-                    try coordinatedMoveItem(from: srcURL, to: targetURL)
+                    try await replaceItem(at: targetURL, from: srcURL, transfer: coordinatedMoveItem)
+                    replacedPaths.append("\(destFolder)/\(name)")
                     mapping[path] = "\(destFolder)/\(name)"
                 case .keepBoth:
                     let isDir = isFolder(path)
@@ -1284,7 +1294,7 @@ final class WorkspaceStore {
         if !mapping.isEmpty {
             await rescanAllWorkspacesAsync()
         }
-        return MoveResult(mapping: mapping, conflicts: conflicts)
+        return MoveResult(mapping: mapping, conflicts: conflicts, replacedPaths: replacedPaths)
     }
 
     /// 「在此处粘贴」拷贝过来的项目：同名时和移动一样先问（替换、保留两者、跳过），不再一律自动改名。
@@ -1295,6 +1305,7 @@ final class WorkspaceStore {
         }
         var mapping: [String: String] = [:]
         var conflicts: [MoveConflict] = []
+        var replacedPaths: [String] = []
         for path in paths {
             if let ws = workspace(named: path), ws.origin == .appDocumentsLooseFiles { continue }
             guard destFolder != path,
@@ -1320,7 +1331,10 @@ final class WorkspaceStore {
                 case .skip:
                     continue
                 case .replace:
-                    try coordinatedTrashOrDelete(urls: [("\(destFolder)/\(name)", targetURL)], allowPermanentFallback: true)
+                    try await replaceItem(at: targetURL, from: srcURL, transfer: coordinatedCopyItem)
+                    replacedPaths.append("\(destFolder)/\(name)")
+                    mapping[path] = "\(destFolder)/\(name)"
+                    continue
                 case .keepBoth:
                     targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
                     targetURL = destURL.appending(path: targetName)
@@ -1332,7 +1346,7 @@ final class WorkspaceStore {
         if !mapping.isEmpty {
             await rescanAllWorkspacesAsync()
         }
-        return MoveResult(mapping: mapping, conflicts: conflicts)
+        return MoveResult(mapping: mapping, conflicts: conflicts, replacedPaths: replacedPaths)
     }
 
     func copy(paths: [String], toFolder destFolder: String) async throws -> [String] {
@@ -1358,21 +1372,55 @@ final class WorkspaceStore {
         return created
     }
 
-    func trashOrDelete(paths: [String], allowPermanentFallback: Bool = false) async throws -> DeleteResult {
-        var targets: [(String, URL)] = []
-        var standalone: [String] = []
-        for path in paths {
-            guard !isRootWorkspace(path), let url = urlByLogicalPath[path] else { continue }
-            // 原地打开的外部文稿只从列表里拿掉引用；「外部文稿」文件夹里的拷贝照常移到「最近删除」
-            if isStandaloneFile(at: path) {
-                standalone.append(path)
-                continue
-            }
-            targets.append((path, url))
+    /// 同名替换只允许移到「最近删除」。原件还在时绝不能继续移动或拷贝。
+    private func replaceItem(at target: URL, from source: URL, transfer: (URL, URL) throws -> Void) async throws {
+        // 例如把 A/A 移到 A 的上一级，不能连来源一起移走。
+        let sourcePath = canonicalURL(source).path
+        let targetPath = canonicalURL(target).path
+        guard sourcePath != targetPath, !sourcePath.hasPrefix(targetPath + "/") else {
+            throw CocoaError(.fileWriteInvalidFileName)
         }
-        var result = try coordinatedTrashOrDelete(urls: targets, allowPermanentFallback: allowPermanentFallback)
-        for path in standalone { removeStandaloneSingleFile(at: path) }
-        result.deletedPaths.append(contentsOf: standalone)
+        do {
+            try await moveToTrash(target)
+        } catch {
+            throw ReplacementError.cannotTrash(target.lastPathComponent)
+        }
+        do {
+            try transfer(source, target)
+        } catch {
+            await rescanAllWorkspacesAsync()
+            throw ReplacementError.transferFailed(target.lastPathComponent, error)
+        }
+    }
+
+    private func moveToTrash(_ url: URL) async throws {
+        // iOS 的 trashItem 会在另一条队列上协调移动。外层再占用 .forDeleting 会互相等待。
+        try await Task.detached(priority: .userInitiated) { [trashItem] in
+            try trashItem(url)
+        }.value
+    }
+
+    func trashOrDelete(paths: [String], permanently: Bool = false) async throws -> DeleteResult {
+        var result = DeleteResult(deletedPaths: [], needsPermanentConfirmation: [])
+        for path in paths {
+            let isAppFolder = workspace(named: path)?.isAppDocumentsFolder == true
+            guard !isRootWorkspace(path) || isAppFolder, let url = urlByLogicalPath[path] else { continue }
+            if isStandaloneFile(at: path) {
+                // 原地打开的外部文稿只移除引用，永远不删原件。
+                removeStandaloneSingleFile(at: path)
+            } else if permanently {
+                try await Self.deletePermanently(url)
+            } else {
+                do {
+                    try await moveToTrash(url)
+                } catch {
+                    result.needsPermanentConfirmation.append(path)
+                    continue
+                }
+            }
+            if isAppFolder { appDocumentsIDByName.removeValue(forKey: url.lastPathComponent) }
+            result.deletedPaths.append(path)
+        }
         if !result.deletedPaths.isEmpty {
             await rescanAllWorkspacesAsync()
         }
@@ -1438,49 +1486,19 @@ final class WorkspaceStore {
         if let err = copyError ?? coordError { throw err }
     }
 
-    @discardableResult
-    private func coordinatedTrashOrDelete(urls: [(String, URL)], allowPermanentFallback: Bool) throws -> DeleteResult {
-        var deleted: [String] = []
-        var needsConfirm: [String] = []
-        let fm = FileManager.default
-
-        for (logicalPath, url) in urls {
-            var coordError: NSError?
-            var opError: Error?
-            var needPermanent = false
-
-            NSFileCoordinator().coordinate(writingItemAt: url, options: .forDeleting, error: &coordError) { coordinated in
-                do {
-                    try fm.trashItem(at: coordinated, resultingItemURL: nil)
-                } catch {
-                    let nsErr = error as NSError
-                    let isTrashUnsupported = nsErr.domain == NSCocoaErrorDomain
-                        && (nsErr.code == NSFeatureUnsupportedError || nsErr.code == NSFileWriteNoPermissionError)
-                    if allowPermanentFallback {
-                        do {
-                            try fm.removeItem(at: coordinated)
-                        } catch let rmErr {
-                            opError = rmErr
-                        }
-                    } else if isTrashUnsupported {
-                        needPermanent = true
-                    } else {
-                        // 某些本地/外部卷不支持废纸篓时统一走永久删除确认，绝不静默永久销毁
-                        needPermanent = true
-                    }
-                }
-            }
-
-            if let err = opError ?? coordError {
-                throw err
-            }
-            if needPermanent {
-                needsConfirm.append(logicalPath)
-            } else {
-                deleted.append(logicalPath)
+    /// 仅供用户在第二次确认中明确选择「永久删除」后调用。
+    @concurrent
+    private static func deletePermanently(_ url: URL) async throws {
+        var coordError: NSError?
+        var opError: Error?
+        NSFileCoordinator().coordinate(writingItemAt: url, options: .forDeleting, error: &coordError) { coordinated in
+            do {
+                try FileManager.default.removeItem(at: coordinated)
+            } catch {
+                opError = error
             }
         }
-        return DeleteResult(deletedPaths: deleted, needsPermanentConfirmation: needsConfirm)
+        if let err = opError ?? coordError { throw err }
     }
 
     nonisolated static func uniqueFileName(in directory: URL, base: String, ext: String, separator: String = " ") -> String {

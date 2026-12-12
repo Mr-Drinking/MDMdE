@@ -103,10 +103,25 @@ final class StylingModule: EditorModule {
             fragmentProvider = provider
             layoutManager.delegate = provider
         }
+        textView.markedTextColor = { [weak self] in self?.compositionColor() }
         applyBaseTextViewProperties()
     }
 
+    // 系统组字时会覆盖段落副本的颜色。只给临时的组字串着色，不改 typingAttributes，避免写进文本存储。
+    private func compositionColor() -> UIColor? {
+        guard let position = (textView.markedTextRange ?? textView.selectedTextRange)?.start else { return nil }
+        let offset = textView.offset(from: textView.beginningOfDocument, to: position)
+        guard let paragraph = structure.parsedParagraph(containingDocumentLocation: offset),
+              case .blockquote(_, let marker, _, _) = paragraph.parsed.blockKind,
+              offset >= paragraph.paragraphRange.location + NSMaxRange(marker),
+              structure.lineIndex.zeroBasedLine(atUTF16Offset: offset)
+                == structure.lineIndex.zeroBasedLine(atUTF16Offset: paragraph.paragraphRange.location)
+        else { return nil }
+        return .secondaryLabel
+    }
+
     func teardown() {
+        textView.markedTextColor = nil
         if let layoutManager = textView.textLayoutManager, fragmentProvider != nil {
             layoutManager.delegate = originalLayoutDelegate
         }

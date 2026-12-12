@@ -59,7 +59,9 @@ struct DocumentTabView: View {
             )
         } else {
             Group {
-                if model.store.standaloneFileNeedsReauth(at: path) {
+                if model.sessions.isBusy(path) {
+                    ProgressView("正在处理文稿…")
+                } else if model.store.standaloneFileNeedsReauth(at: path) {
                     ContentUnavailableView(
                         "无法访问外部文稿",
                         systemImage: "lock.doc",

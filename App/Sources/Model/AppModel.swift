@@ -653,6 +653,7 @@ final class SharedAppStore {
     }
 
     func broadcastDeletedPrefix(_ prefix: String) {
+        sessions.forgetSnapshots(under: prefix)
         let matches: (String) -> Bool = { WorkspacePathMigration.matches($0, prefix: prefix) }
         favorites.removeAll(where: matches)
         recent.removeAll(where: matches)
@@ -747,6 +748,7 @@ final class WindowModel {
 
     var quickOpenMode: QuickOpenMode = .files
     var isAddressEditing = false
+    var pendingFindPath: String?
     var addressQuery = ""
     var addressOriginal = ""
     var searchHits: [TextHit] = []
@@ -870,7 +872,7 @@ final class WindowModel {
     }
 
     func documentSession(for path: String) -> DocumentSession? {
-        guard let url = store.url(for: path) else { return nil }
+        guard !sessions.isBusy(path), let url = store.url(for: path) else { return nil }
         return sessions.session(
             for: path,
             fileURL: url,
@@ -1889,7 +1891,16 @@ final class WindowModel {
     }
 
     func triggerFindInCurrentDocument() {
-        guard let doc = currentDocument, let session = documentSession(for: doc) else { return }
+        guard let doc = currentDocument else { return }
+        // 窄屏的「更多」在常驻面板上。面板退场会结束输入，等它完全消失再交给系统查找框。
+        pendingFindPath = doc
+        if usesSidebarLayout { presentPendingFind() }
+    }
+
+    func presentPendingFind() {
+        guard let doc = pendingFindPath else { return }
+        pendingFindPath = nil
+        guard currentDocument == doc, let session = documentSession(for: doc) else { return }
         session.editorController(for: windowID, preferences: editorPreferences).presentFindNavigator()
     }
 
@@ -2017,22 +2028,6 @@ final class WindowModel {
                 return
             }
             shared.broadcastDeletedPrefix(name)
-        }
-    }
-
-    func deleteAppDocumentsWorkspace(named name: String, allowPermanentFallback: Bool = false) {
-        Task {
-            await sessions.discardAndRemove(prefix: name)
-            do {
-                let res = try await store.deleteAppDocumentsWorkspace(named: name, allowPermanentFallback: allowPermanentFallback)
-                if !res.needsPermanentConfirmation.isEmpty {
-                    pendingDeleteRequest = PendingDeleteRequest(paths: res.needsPermanentConfirmation, isPermanentFallback: true)
-                } else if !res.deletedPaths.isEmpty {
-                    shared.broadcastDeletedPrefix(name)
-                }
-            } catch {
-                showError(title: "删除文件夹失败", message: error.localizedDescription)
-            }
         }
     }
 
@@ -2169,24 +2164,24 @@ final class WindowModel {
         }
     }
 
+    private func replacementTargets(_ paths: [String], in dest: String, policy: MoveConflictPolicy) -> [String] {
+        guard policy == .replace else { return [] }
+        return paths.map { "\(dest)/\(WorkspacePath.name(of: $0))" }
+    }
+
     private func copyItems(_ paths: [String], toFolder dest: String, policy: MoveConflictPolicy) {
         Task {
             for p in paths {
                 if let session = sessions.existingSession(for: p) {
-                    _ = await session.flushSaveIfNeeded()
+                    guard await session.flushSaveIfNeeded() else { return }
                 }
             }
-            if policy == .replace {
-                for p in paths {
-                    let target = "\(dest)/\(WorkspacePath.name(of: p))"
-                    if target != p, store.isFile(target) || store.isFolder(target) {
-                        await sessions.discardAndRemove(prefix: target)
-                        shared.broadcastDeletedPrefix(target)
-                    }
-                }
-            }
+            let targets = replacementTargets(paths, in: dest, policy: policy)
             do {
-                let result = try await store.copy(paths: paths, toFolder: dest, conflictPolicy: policy)
+                guard let result = try await sessions.withClosedDocuments(at: targets, perform: {
+                    try await store.copy(paths: paths, toFolder: dest, conflictPolicy: policy)
+                }) else { return }
+                for path in result.replacedPaths { shared.broadcastDeletedPrefix(path) }
                 if let created = result.mapping.values.first {
                     setExpanded(dest, true)
                     revealTarget = created
@@ -2260,21 +2255,12 @@ final class WindowModel {
 
     func move(paths: [String], toFolder dest: String, policy: MoveConflictPolicy = .ask) {
         Task {
-            for p in paths {
-                guard await sessions.flushAndClose(prefix: p) else { return }
-            }
-            if policy == .replace {
-                // 被替换掉的同名项目如果正在某个标签页里打开，先放弃并关闭它的 UIDocument，免得自动保存把它写回来
-                for p in paths {
-                    let target = "\(dest)/\(WorkspacePath.name(of: p))"
-                    if target != p, store.isFile(target) || store.isFolder(target) {
-                        await sessions.discardAndRemove(prefix: target)
-                        shared.broadcastDeletedPrefix(target)
-                    }
-                }
-            }
+            let targets = replacementTargets(paths, in: dest, policy: policy)
             do {
-                let result = try await store.move(paths: paths, toFolder: dest, conflictPolicy: policy)
+                guard let result = try await sessions.withClosedDocuments(at: paths + targets, perform: {
+                    try await store.move(paths: paths, toFolder: dest, conflictPolicy: policy)
+                }) else { return }
+                for path in result.replacedPaths { shared.broadcastDeletedPrefix(path) }
                 for (old, new) in result.mapping {
                     shared.broadcastPathRewrite(from: old, to: new)
                 }
@@ -2308,14 +2294,10 @@ final class WindowModel {
     func confirmDelete(_ req: PendingDeleteRequest) {
         pendingDeleteRequest = nil
         Task {
-            for p in req.paths where store.isStandaloneFile(at: p) {
-                guard await sessions.flushAndClose(prefix: p) else { return }
-            }
-            for p in req.paths where !store.isStandaloneFile(at: p) {
-                await sessions.discardAndRemove(prefix: p)
-            }
             do {
-                let result = try await store.trashOrDelete(paths: req.paths, allowPermanentFallback: req.isPermanentFallback)
+                guard let result = try await sessions.withClosedDocuments(at: req.paths, perform: {
+                    try await store.trashOrDelete(paths: req.paths, permanently: req.isPermanentFallback)
+                }) else { return }
                 for p in result.deletedPaths {
                     shared.broadcastDeletedPrefix(p)
                 }

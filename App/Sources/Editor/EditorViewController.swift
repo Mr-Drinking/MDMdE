@@ -31,6 +31,7 @@ final class EditorViewController: UIViewController,
     private var clipboardModule: ClipboardModule!
     private var linkActionModule: LinkActionModule!
     private var writingToolsModule: WritingToolsModule!
+    private var findModule: FindModule!
     private var modules: [EditorModule] = []
 
     /// 避免重载文档文本时把初始化写入当成用户编辑。
@@ -149,7 +150,6 @@ final class EditorViewController: UIViewController,
         // Markdown 源码不自动替换成弯引号和长破折号
         textView.smartQuotesType = .no
         textView.smartDashesType = .no
-        textView.isFindInteractionEnabled = true
         textView.writingToolsBehavior = .complete
         // iOS 27.1+ 默认 layoutMargins 为 0（AGENTS.md 已知的坑）
         textView.preservesSuperviewLayoutMargins = false
@@ -191,6 +191,7 @@ final class EditorViewController: UIViewController,
             onOpenLink: { [weak self] url, inNewTab in self?.onOpenLink?(url, inNewTab) }
         )
         writingToolsModule = WritingToolsModule(textView: textView, structure: structureModule)
+        findModule = FindModule(textView: textView)
 
         modules = [
             structureModule,
@@ -201,6 +202,7 @@ final class EditorViewController: UIViewController,
             clipboardModule,
             linkActionModule,
             writingToolsModule,
+            findModule,
         ]
         for module in modules {
             module.install()
@@ -357,6 +359,7 @@ final class EditorViewController: UIViewController,
             }
         }
         applyScrollIndicatorInsets()
+        findModule.viewportChanged(keyboardOverlap: keyboardOverlapHeight)
         lineNumberModule.scrollViewDidScroll()
     }
 
@@ -823,6 +826,7 @@ final class EditorViewController: UIViewController,
         changeInLength delta: Int
     ) {
         guard !isProgrammaticReload else { return }
+        if editedMask.contains(.editedCharacters) { findModule.forgetResult() }
         structureModule.textStorageDidProcessEditing(editedMask: editedMask, range: editedRange, changeInLength: delta)
         // 样式重套与标脏挂在文本的变化上，不挂在按键上（规则 15）：在这里登记，下一轮运行循环合并处理一次。
         // 平常打字时 textViewDidChange 会先处理掉，这里就什么也不做；写作工具、拖放等不发那个回调的路径由这里兜底。
@@ -882,6 +886,7 @@ final class EditorViewController: UIViewController,
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        findModule.forgetResult()
         onUserInteraction?()
         onScrollChromeUpdate?(ScrollChromeSample(.dragBegan, scrollView: scrollView))
     }

@@ -1,0 +1,19 @@
+AMS msam10 符号（MathJax 转换的修改版，在 New Computer Modern 的字形文件里）
+
+据 MathJax 维护者在 https://github.com/mathjax/MathJax/issues/1856 的说明（2026-12-09），MathJax 4 默认字体里有一部分字形取自美国数学学会（American Mathematical Society）的 msam10 字体，按 SIL Open Font License 1.1 提供。
+
+版权归 American Mathematical Society（http://www.ams.org）。原字体完整的版权声明还没核对，具体是哪些字形也没核对。
+
+MathJax 把这些字形转成 SVG 路径数据，和 New Computer Modern 的字形放在同样的文件里（mathjax 包的 tex-svg.js、@mathjax/mathjax-newcm-font 包的 svg/dynamic/*.js），字体改名为 mjx-ncm。斟酌（MDMdE）原样分发这些文件，不含原字体文件，也不单独出售字形。原字体见 https://ctan.org/pkg/amsfonts 。
+
+这里的版本号 4.1.3 是 MathJax 字形包的版本，不是原字体的版本。
+
+---
+
+According to the MathJax maintainer in https://github.com/mathjax/MathJax/issues/1856 (2026-12-09), some glyphs of the MathJax 4 default font are taken from the American Mathematical Society's msam10 font, available under the SIL Open Font License 1.1.
+
+Copyright is held by the American Mathematical Society (http://www.ams.org). The original font's full copyright notice, and exactly which glyphs are affected, have not been checked yet.
+
+MathJax converted these glyphs into SVG path data in the same files as the New Computer Modern glyphs (tex-svg.js from the mathjax package, svg/dynamic/*.js from @mathjax/mathjax-newcm-font) and renamed the font mjx-ncm. MDMdE redistributes these files unchanged, without the original font files, and does not sell the glyphs on their own. The original font is available at https://ctan.org/pkg/amsfonts .
+
+The version number 4.1.3 here is that of the MathJax glyph package, not of the original font.

@@ -206,13 +206,18 @@ final class LegalNoticesTests: XCTestCase {
         XCTAssertEqual(notices.generator, "spikes/02-preview-web/build.mjs")
         XCTAssertFalse(notices.components.isEmpty)
 
-        // AGENTS.md 第 5 条的白名单
+        // AGENTS.md 第 5 条的白名单；LPPL-1.3c 是 GUST 字体许可证（GFL），只对字体放行（ADR-009）
         let allowed: Set<String> = ["MIT", "ISC", "0BSD", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "BSL-1.0",
                                     "Unlicense", "CC0-1.0", "PSF-2.0", "Apache-2.0", "MPL-2.0", "OFL-1.1"]
+        let fontsOnly: Set<String> = ["LPPL-1.3c"]
         var ids = Set<String>()
         for c in notices.components {
             XCTAssertTrue(ids.insert(c.id).inserted, "重复的组件 \(c.id)")
-            XCTAssertTrue(allowed.contains(c.license), "\(c.id) 的许可证 \(c.license) 不在白名单里")
+            if fontsOnly.contains(c.license) {
+                XCTAssertTrue(c.homepage.hasPrefix("https://ctan.org/pkg/"), "\(c.id) 的许可证 \(c.license) 只对字体放行")
+            } else {
+                XCTAssertTrue(allowed.contains(c.license), "\(c.id) 的许可证 \(c.license) 不在白名单里")
+            }
             XCTAssertFalse(c.files.isEmpty, c.id)
             XCTAssertFalse(c.texts.isEmpty, "\(c.id) 没有许可证全文")
             for t in c.texts {
@@ -221,6 +226,9 @@ final class LegalNoticesTests: XCTestCase {
             }
         }
         XCTAssertTrue(notices.components.contains { $0.name == "markdown-it" })
+        // MathJax 文件里的字形按原字体的许可证另列（ADR-009）
+        XCTAssertTrue(notices.components.contains { $0.name.hasPrefix("New Computer Modern") && $0.license == "LPPL-1.3c" })
+        XCTAssertTrue(notices.components.contains { $0.name.hasPrefix("AMS msam10") && $0.license == "OFL-1.1" })
         XCTAssertFalse(notices.components.contains { $0.name == "elkjs" }, "ELK 不应打进预览页（ADR-009）")
     }
 

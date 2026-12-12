@@ -612,9 +612,9 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 | --- | --- | --- |
 | libgit2 | GPLv2-only 加链接例外 | 可以，**须配合 `LINKING-EXCEPTION.md`**（libgit2 自身的链接例外避免它传染宿主，但 GPLv3 第 5(c)/6 条反过来要求对应源码整体按 GPLv3 授权，因此 MDMdE 一侧须按 GPLv3 第 7 条加链接例外；2026-12-08 照自由软件基金会的范本补上「或该库的修改版」） |
 | libgit2 内含的 xdiff | `LGPL-2.1-or-later`（其中 `xhistogram.c` 是 BSD-3-Clause，据 Debian 的逐文件清单） | 可以，**唯一的 LGPL 例外**（2026-12-08）。LGPL-2.1 第 3 条允许改按 GPL 使用；第 6 条的重新链接按 6(a) 满足：每个版本公开完整对应源码（含所用 libgit2 的源码和构建脚本）。不改 xdiff，要改就公开改动；第三方声明里放 LGPL-2.1 全文。阶段 2 接入时按 libgit2 1.9.7 源码包的许可说明和 `deps/` 逐个核对 |
-| 预览页（`spikes/02-preview-web/dist`）：markdown-it 及插件、highlight.js、github-markdown-css、Mermaid 及其依赖（d3、cytoscape、dagre-d3-es、KaTeX、lodash-es、marked、roughjs、dayjs、chevrotain 等） | MIT、ISC、BSD-2-Clause、BSD-3-Clause、Apache-2.0 | 可以。2026-12-13 的构建打进 79 个组件：ISC 32、MIT 31、Apache-2.0 9、BSD-3-Clause 6、BSD-2-Clause 1，逐个列在 `dist/THIRD-PARTY-NOTICES.md` |
+| 预览页（`spikes/02-preview-web/dist`）：markdown-it 及插件、highlight.js、github-markdown-css、Mermaid 及其依赖（d3、cytoscape、dagre-d3-es、KaTeX、lodash-es、marked、roughjs、dayjs、chevrotain 等） | MIT、ISC、BSD-2-Clause、BSD-3-Clause、Apache-2.0 | 可以。2026-12-13 的构建打进 79 个组件：ISC 32、MIT 31、Apache-2.0 9、BSD-3-Clause 6、BSD-2-Clause 1；同日把 MathJax 的字形另列成两项，共 81 项，多了 LPPL-1.3c（GFL）1、OFL-1.1 1。逐个列在 `dist/THIRD-PARTY-NOTICES.md` |
 | Eclipse ELK（`elkjs`，Mermaid 的可选排版引擎） | EPL-2.0 OR GPL-3.0-or-later | **不打进 App**（2026-12-08 定，12-09 做完），理由见表下 |
-| MathJax（`mathjax@4.1.3`、`@mathjax/mathjax-newcm-font@4.1.3`、`@mathjax/mathjax-mhchem-font-extension@4.1.3`） | 代码 Apache-2.0；NewCM 字形据维护者说是 GFL | 代码可以；**字形的许可证待上游定论**，见表下 |
+| MathJax（`mathjax@4.1.3`、`@mathjax/mathjax-newcm-font@4.1.3`、`@mathjax/mathjax-mhchem-font-extension@4.1.3`） | 代码 Apache-2.0；字形是 New Computer Modern（GFL，即 LPPL 1.3c），其中部分符号取自 AMS msam10（OFL-1.1） | 可以。GFL 只对字体放行（2026-12-13），字形单独列进第三方声明，见表下 |
 | DOMPurify | MPL-2.0 或 Apache-2.0 | 可以（选用 Apache-2.0，避免 MPL 文件级 copyleft 义务） |
 | 语言服务（`spikes/03-language-service/dist/mdls.js`，还没接进 App）：vscode-markdown-languageservice、vscode-languageserver 系列、markdown-it、node-html-parser、css-select 等 | MIT、BSD-2-Clause、ISC | 可以。27 个组件，列在 `dist/THIRD-PARTY-NOTICES.md`。`boolbase@1.0.0`、`@vscode/l10n@0.0.18` 的 npm 包没带许可证全文，2026-12-09 从上游仓库取来，放在 `scripts/third-party-licenses/` |
 | FSNotes、Runestone、SwiftTerm | MIT | 可以（目前只参考做法，没有搬代码；审计时抽查过，没有逐一比对） |
@@ -637,6 +637,7 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 **第三方声明**（2026-12-09）。两个 JS 构建都按 esbuild 的 metafile 列出真正打进产物的 npm 包，收集包里自带的许可证全文，生成
 `dist/THIRD-PARTY-NOTICES.md`；预览页另生成 `dist/third-party-notices.json`，App 的「设置 → 关于 → 法律信息」读它。打进来的包许可证不在白名单里、
 或者包里找不到全文，构建失败（`scripts/third-party-notices.mjs`）。整文件复制的（MathJax、GitHub 样式、highlight.js 的配色）在构建脚本里手工列；
+MathJax 文件里的字形另按原字体的许可证列成组件（`FONTS`、`GLYPHS_IN`，见下面「MathJax 字形的许可证」）；
 产物末尾保留各包自带的许可注释（`legalComments: 'eof'`）。这个生成器只管 npm 包，阶段 2 接入 libgit2 时，它和 xdiff 等组件的声明要另外加进来。
 
 **App Store。** FSF 认为 App Store 的条款与 GPL 冲突。对你自己写的代码没有影响：你是版权人，
@@ -763,7 +764,7 @@ GPL 不阻止他们发布，名称与品牌素材（`TRADEMARKS.md`）是主要�
 `package.json` 指向的 `mathjax/MathJax-fonts` 仓库公开访问不到，全文取自 MathJax 4.1.3 主仓库的 `LICENSE`（与 `mathjax` 包自带的逐字节相同），
 放在 `scripts/third-party-licenses/@mathjax/`。
 
-**MathJax 字形的许可证（待定，2026-12-13 作者定：先不管，等上游一锤定音）。** npm 元数据的 Apache-2.0 只管 JavaScript 代码，不管字体本身。
+**MathJax 字形的许可证（2026-12-13 定：GFL 只对字体放行，补上声明）。** npm 元数据的 Apache-2.0 只管 JavaScript 代码，不管字体本身。
 出处是 [mathjax/MathJax#1856](https://github.com/mathjax/MathJax/issues/1856)：2017 年有人问 MathJax 字体的许可证，团队回复应按 SIL OFL 授权，
 文件一直没改；2026-12-09 首席开发者 dpvc 在同一个 issue 里说明：
 - Apache-2.0 只适用于 JavaScript。
@@ -772,10 +773,25 @@ GPL 不阻止他们发布，名称与品牌素材（`TRADEMARKS.md`）是主要�
 - v4 默认字体基于 New Computer Modern，许可证是 GUST 字体许可证（GFL，与 LPPL 1.3c 等同）；少数字符取自 AMS 的 msam10（OFL）。
   CTAN 上 New Computer Modern 登记为 GFL 或「GPL-3 加字体例外」二选一，后者与 ELK 同理不能用。
 
-GFL 不在 `AGENTS.md` 第 5 条的白名单里。issue 在 2026-12-11 关闭后又被重新打开，包里至今没有字体许可证的正式说明。作者的判断：MathJax 被大量网站和产品原样使用，
-上游没定论之前不为此改方案。所以现在照 npm 元数据把两个字体包记成 Apache-2.0，第三方声明里没有 GFL、OFL 全文和 New Computer Modern 的署名；
-v3 的 TeX 字体也一直只列了 Apache-2.0，缺的是同一部分。上游在包里写明字体许可证后，再决定补声明、把 GFL 加进字体白名单，还是改用 TeX 字体
-（`@mathjax/mathjax-tex-font`，GPT 2026-12-12 实测整套约 2.55 MB）。mhchem 字形扩展的字形出处没查到（未验证）。
+issue 在 2026-12-11 关闭后又被重新打开，包里至今没有字体许可证的正式说明。同日早些时候作者定先不管，照 npm 元数据把两个字体包记成 Apache-2.0；
+当晚改定：把 GFL 加进 `AGENTS.md` 第 5 条，只对字体放行，补上声明。依据：
+- 字体是和程序分开的作品，GFL 管字形本身，不牵动 App 代码的许可证；LPPL 1.3c 没有禁止附加条款的条款，和 App Store 的条款不冲突（推断，没请律师看）。
+- 分发 MathJax 转换的字形，按 LPPL 第 2 条算分发修改版。第 6 条要求修改版说明自己是修改版、写明改了什么、不暗示原作者提供支持、
+  附原版或取得原版的办法，这些写在声明的 NOTICE 里。GFL 另请求（不强制）修改版改名，MathJax 已改名为 mjx-ncm。
+
+做法（`scripts/third-party-notices.mjs` 的 `FONTS`、`GLYPHS_IN`，文本在 `scripts/third-party-licenses/fonts/`）：
+- New Computer Modern 记成一个组件，许可证写 `LPPL-1.3c`（SPDX 没有 GFL 的标识）。所在文件是 `tex-svg.js`（基础字形直接打在主脚本里，
+  抽查 154 个字形路径都在 NewCM 的字形文件里，不带字体的 `tex-svg-nofont.js` 里一个也没有）、NewCM 的 40 个 `svg/dynamic/*.js` 和 mhchem 的 `svg.js`。
+  附 NOTICE（包里 woff2 字体 name 表的版权声明原文、修改说明、原版出处）、GFL 和 LPPL 1.3c 全文。
+- AMS msam10 记成一个 OFL-1.1 组件，附 NOTICE 和 OFL 全文。具体是哪些字形、原字体完整的版权声明还没核对，所在文件先按整套 NewCM 字形列。
+- mhchem 字形扩展：包里 woff2 字体的版权声明和 NewCM 的一字不差（Antonis Tsolomitis，GFL），记在 New Computer Modern 名下。
+- 全文来源：GFL 取自 npm 包 `mathjax@2.7.9`（去掉每行开头的「% 」），OFL 取自同一个包，LPPL 1.3c 取自 `spdx-license-list@6.12.0`。
+  CTAN、tug.org 在云端环境里打不开，以后有机会和原文对一下。
+- 字形和 mathjax、`@mathjax/` 各包的版本挂钩：升级后没改 `GLYPHS_IN`，构建失败，先核对新版本的字形来源再放行。
+
+这次在云端改的：没跑 `npm ci` 和 `node build.mjs`（装依赖要先问作者），`dist/` 里的两份声明是用已提交的清单搭假的 `node_modules`
+重新生成的。旧生成器用同样的输入逐字节重现了提交里的文件，新生成器只多了两个组件和开头的两句说明。`swift test` 也没跑（云端没有 Swift 工具链）。
+下次在 Mac 上跑 `node build.mjs` 和 `swift test`，声明应当和提交里的一致。
 
 ## ADR-010 不做终端（已定）
 

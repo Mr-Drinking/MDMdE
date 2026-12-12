@@ -51,7 +51,8 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 4. **只用公开接口。** 不调用私有 API，不依赖系统 App 的内部类。
 5. **许可证。** 项目以 `GPL-3.0-only` 发布（`LICENSE`），附 `libgit2` 链接例外（`LINKING-EXCEPTION.md`）与 GPLv3 第 7 条名称/品牌保留（`TRADEMARKS.md`）。
    只引入与 GPLv3 及 App Store 均兼容的依赖，许可证限于这些 SPDX 标识：`MIT`、`ISC`、`BSD-2-Clause`、`BSD-3-Clause`、`Apache-2.0`、`Zlib`、
-   `BSL-1.0`、`0BSD`、`Unlicense`、`CC0-1.0`、`PSF-2.0`、不带 Exhibit B 的 `MPL-2.0`；字体另可用 `OFL-1.1`。双许可的依赖选其中一项，在 ADR-009 写明选了哪项。
+   `BSL-1.0`、`0BSD`、`Unlicense`、`CC0-1.0`、`PSF-2.0`、不带 Exhibit B 的 `MPL-2.0`；字体另可用 `OFL-1.1` 和 GUST 字体许可证
+   （GFL，法律上就是 LPPL 1.3c，声明里记作 `LPPL-1.3c`；2026-12-13 起，只限字体）。双许可的依赖选其中一项，在 ADR-009 写明选了哪项。
    `libgit2` 通过 `LINKING-EXCEPTION.md` 接入；它内含的 xdiff（`LGPL-2.1-or-later`）是唯一的 LGPL 例外，条件见 ADR-009。
    除此以外不引入第三方 GPL、LGPL、EPL 或仅 GPLv2 的代码（不把 bash、git 本体、GNU 工具或第三方 LGPL 库链接进 App）。
    每引入或升级一个依赖，在 `docs/decisions.md` 记一笔，并重新生成第三方声明 `THIRD-PARTY-NOTICES.md`（构建脚本会检查有没有漏）。
@@ -91,7 +92,9 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 - Mermaid 自带的 `mermaid.min.js` 打包了 Eclipse ELK（EPL），不要直接复制进 `dist/`。预览页从 ESM 入口自己打包并去掉 ELK
   （`spikes/02-preview-web/build.mjs` 的 `noElk`）；升级 Mermaid 后构建报这一步的错，是它注册排版器的写法变了。
 - MathJax 4 的字形和扩展按需加载：用 `tex2svgPromise`，同步的 `tex2svg` 遇到没加载的部分会抛出「重试」。新加 TeX 扩展要同时进
-  `spikes/02-preview-web/src/mathjax.mjs` 的清单，否则不会打进包、也不放行。MathJax 字形的许可证待上游定论（ADR-009），作者定先不管。
+  `spikes/02-preview-web/src/mathjax.mjs` 的清单，否则不会打进包、也不放行。MathJax 文件里的字形按原字体的许可证另列（NewCM 是 GFL，
+  部分符号取自 AMS msam10，是 OFL）；升级 MathJax 要先核对新版本的字形来源，再改 `scripts/third-party-notices.mjs` 的 `GLYPHS_IN`，
+  不改就构建失败（ADR-009）。
 - Swift 调不了 C 的可变参数函数，比如 libgit2 的 `git_libgit2_opts`：要在 C 里包一层不带可变参数的函数。
 - 预览页设置 `<base>` 之后，`#锚点` 链接会解析到别处，要由脚本接管。
 - App 里预览的滚动位置由 `PreviewWebView.swift` 注入 `.defaultClient` 世界的桥接脚本上报；`spikes/02-preview-web/src/preview.js` 自己的 `scroll` 监听在 App 里不装

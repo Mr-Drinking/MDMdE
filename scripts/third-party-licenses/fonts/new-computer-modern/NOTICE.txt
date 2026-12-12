@@ -1,0 +1,27 @@
+New Computer Modern 字形（MathJax 转换的修改版）
+
+原字体的版权声明（逐字取自 npm 包 @mathjax/mathjax-newcm-font 4.1.3 里 woff2 字体的 name 表）：
+
+Copyright (c) 2024 MathJax, Inc. (www.mathjax.org) Original copyright: (C) 2019-2021 Antonis Tsolomitis.  This work is released under the GUST Font License -- see http://tug.org/fonts/licenses/GUST-FONT-LICENSE.txt for details.
+
+这是 New Computer Modern 的修改版，不是原作品。MathJax 把原字体的字形轮廓转成 SVG 路径数据，写进 JavaScript 文件，字体改名为 mjx-ncm。斟酌（MDMdE）原样分发 MathJax 4.1.3 的这些文件：mathjax 包的 tex-svg.js、@mathjax/mathjax-newcm-font 包的 svg/dynamic/*.js、@mathjax/mathjax-mhchem-font-extension 包的 svg.js。只含字形数据，不含原字体文件，斟酌没有再改动字形。
+
+原作者不为这个修改版提供任何支持，包括报告和处理错误。
+
+完整、未修改的原作品见 https://ctan.org/pkg/newcomputermodern 。
+
+这里的版本号 4.1.3 是 MathJax 字形包的版本，不是原字体的版本。
+
+按 GUST 字体许可证（GFL）分发。GFL 在法律上就是 LaTeX Project Public License 1.3c 再加一条不强制的改名请求，两份全文附在后面。
+
+---
+
+This is a modified version of New Computer Modern, not the original Work. MathJax converted the glyph outlines of the original font into SVG path data inside JavaScript files and renamed the font mjx-ncm. MDMdE redistributes these MathJax 4.1.3 files unchanged: tex-svg.js from the mathjax package, svg/dynamic/*.js from @mathjax/mathjax-newcm-font, and svg.js from @mathjax/mathjax-mhchem-font-extension. They contain glyph data only, not the original font files, and MDMdE made no further changes to the glyphs.
+
+The original authors provide no support of any kind for this modified version, including the reporting and handling of errors.
+
+The complete, unmodified original Work is available at https://ctan.org/pkg/newcomputermodern .
+
+The version number 4.1.3 here is that of the MathJax glyph package, not of the original font.
+
+Distributed under the GUST Font License (GFL), which is legally the LaTeX Project Public License 1.3c plus a non-binding request to rename. Both texts follow.

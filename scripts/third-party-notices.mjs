@@ -5,6 +5,7 @@
 // 第三方声明：按 esbuild 的 metafile 找出真正打进产物的 npm 包，收集包里自带的许可证文本，
 // 生成 THIRD-PARTY-NOTICES.md（给人看），需要时再生成一份 JSON（给 App 的「法律信息」页）。
 // 许可证不在 AGENTS.md 第 5 条的白名单里，或者包里找不到许可证文本，就抛错让构建失败。
+// MathJax 文件里的字形另按原字体的许可证单独列成组件（见 FONTS、GLYPHS_IN）。
 // 只用 Node 自带的模块，两个实验的构建脚本都能直接 import。
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,6 +35,48 @@ const SUPPLIED_TEXTS = {
   'boolbase@1.0.0': { source: 'https://github.com/fb55/boolbase/blob/master/LICENSE', fetched: '2026-12-09' },
 };
 const SUPPLIED_DIR = new URL('third-party-licenses/', import.meta.url).pathname;
+
+// AGENTS.md 第 5 条另外只对字体放行的许可证。GUST 字体许可证（GFL）在法律上就是 LPPL 1.3c 加一条不强制的改名请求，
+// SPDX 没有单独的标识，记作 LPPL-1.3c。只用于下面 FONTS 里的字形：npm 包声明成 LPPL 照样构建失败。
+export const ALLOWED_FONT_LICENSES = ['OFL-1.1', 'LPPL-1.3c'];
+
+// 随产物分发的字体字形。MathJax 的 npm 元数据写 Apache-2.0，那只管它的 JavaScript，转换来的字形另按原字体的许可证（docs/decisions.md ADR-009）。
+// 文本放在 scripts/third-party-licenses/fonts/<键>/，按这里列的顺序写进声明；source 说明全文从哪里来。
+const FONTS = {
+  'new-computer-modern': {
+    name: 'New Computer Modern（MathJax 转换的 SVG 字形）',
+    version: '4.1.3',
+    license: 'LPPL-1.3c',
+    homepage: 'https://ctan.org/pkg/newcomputermodern',
+    texts: [
+      { file: 'NOTICE.txt' },
+      { file: 'GUST-FONT-LICENSE.txt', source: '2026-12-13 取自 npm 包 mathjax@2.7.9 的 fonts/HTML-CSS/Latin-Modern/，去掉了每行开头的「% 」' },
+      { file: 'LPPL-1.3c.txt', source: '2026-12-13 取自 npm 包 spdx-license-list@6.12.0，是 SPDX 收录的正文，段落没有硬折行' },
+    ],
+  },
+  'ams-msam10': {
+    name: 'AMS msam10（New Computer Modern 字形里的部分符号）',
+    version: '4.1.3',
+    license: 'OFL-1.1',
+    homepage: 'https://ctan.org/pkg/amsfonts',
+    texts: [
+      { file: 'NOTICE.txt' },
+      { file: 'OFL.txt', source: '2026-12-13 取自 npm 包 mathjax@2.7.9 的 fonts/HTML-CSS/STIX-Web/OFL.txt，从许可证标题那行起' },
+    ],
+  },
+};
+const FONTS_DIR = new URL('third-party-licenses/fonts/', import.meta.url).pathname;
+
+// 哪些包的哪些产物文件含上面的字形。按版本列：mathjax 和 @mathjax/ 下的包没列就构建失败，
+// 升级后先核对新版本的字形来源（woff2 字体的 name 表、上游的说明），再改这里；不含字形的包写 fonts: []。
+// msam10 的字形据维护者说在默认字体里；mhchem 字形扩展的 woff2 只写了 New Computer Modern。
+const GLYPHS_IN = {
+  'mathjax@4.1.3': { files: /(^|\/)tex-svg\.js$/, fonts: ['new-computer-modern', 'ams-msam10'] },
+  '@mathjax/mathjax-newcm-font@4.1.3': { files: /\/svg\//, fonts: ['new-computer-modern', 'ams-msam10'] },
+  '@mathjax/mathjax-mhchem-font-extension@4.1.3': { files: /(^|\/)svg\.js$/, fonts: ['new-computer-modern'] },
+};
+
+const readText = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').trimEnd();
 
 // metafile 里的输入路径 → 所在 npm 包的目录（相对 root）。不在 node_modules 里的（自己的源码、插件的虚拟模块）返回 null。
 function packageDirOf(input) {
@@ -78,7 +121,7 @@ function readComponent(root, dir) {
   const abs = path.join(root, dir);
   const pkg = JSON.parse(fs.readFileSync(path.join(abs, 'package.json'), 'utf8'));
   const id = `${pkg.name}@${pkg.version}`;
-  const read = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').trimEnd();
+  const read = readText;
   const files = fs.readdirSync(abs)
     .filter((f) => LICENSE_FILE.test(f) && !NOT_LICENSE_FILE.test(f) && fs.statSync(path.join(abs, f)).isFile())
     .sort();
@@ -109,6 +152,38 @@ function readComponent(root, dir) {
   };
 }
 
+function readFont(key) {
+  const f = FONTS[key];
+  if (!ALLOWED_FONT_LICENSES.includes(f.license)) {
+    throw new Error(`第三方声明：字体 ${f.name} 的许可证「${f.license}」不在 AGENTS.md 第 5 条对字体放行的白名单里`);
+  }
+  return {
+    name: f.name,
+    version: f.version,
+    license: f.license,
+    licenseExpression: f.license,
+    homepage: f.homepage,
+    files: [],
+    texts: f.texts.map(({ file, source }) => ({
+      file: source ? `${file}（${source}）` : file,
+      text: readText(path.join(FONTS_DIR, key, file)),
+    })),
+  };
+}
+
+// 组件 c 的产物文件 file 含哪些字体的字形（FONTS 的键）
+function glyphFontsOf(c, file) {
+  const id = `${c.name}@${c.version}`;
+  const g = GLYPHS_IN[id];
+  if (!g) {
+    if (c.name === 'mathjax' || c.name.startsWith('@mathjax/')) {
+      throw new Error(`第三方声明：${id} 不在 GLYPHS_IN 里。MathJax 的字形另按字体许可证，先核对这个版本的字形来源（ADR-009）再补上`);
+    }
+    return [];
+  }
+  return g.files.test(file) ? g.fonts : [];
+}
+
 /**
  * 生成第三方声明。
  * @param {object} o
@@ -124,10 +199,16 @@ function readComponent(root, dir) {
  */
 export function writeThirdPartyNotices(o) {
   const byDir = new Map();
+  const fonts = new Map();
   const use = (dir, file) => {
     if (!byDir.has(dir)) byDir.set(dir, readComponent(o.root, dir));
     const c = byDir.get(dir);
     if (!c.files.includes(file)) c.files.push(file);
+    for (const key of glyphFontsOf(c, file)) {
+      if (!fonts.has(key)) fonts.set(key, readFont(key));
+      const f = fonts.get(key);
+      if (!f.files.includes(file)) f.files.push(file);
+    }
   };
   for (const { metafile, label } of o.bundles) {
     for (const [output, info] of Object.entries(metafile.outputs)) {
@@ -142,13 +223,17 @@ export function writeThirdPartyNotices(o) {
   }
   for (const { dir, file } of o.copied || []) use(dir, file);
 
-  const comps = [...byDir.values()].sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
+  const comps = [...byDir.values(), ...fonts.values()].sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
   const md = [];
   md.push('# 第三方组件声明 / Third-Party Notices', '');
   md.push(`下面这些第三方组件随${o.what}一起分发，按各自的许可证提供，不属于斟酌（MDMdE）自己的 \`GPL-3.0-only\` 代码。`);
-  md.push(`本文件由 \`${o.generator}\` 按 esbuild 的 metafile 生成，不要手改。`, '');
+  md.push(`本文件由 \`${o.generator}\` 按 esbuild 的 metafile 生成，不要手改。`);
+  if (fonts.size) md.push('MathJax 的 npm 元数据写的 Apache-2.0 只管它的 JavaScript，它文件里的字形按原字体的许可证另列成组件。');
+  md.push('');
   md.push(`The following third-party components are distributed with ${o.whatEn} under their own licenses.`);
-  md.push(`This file is generated by \`${o.generator}\` from esbuild's metafile; do not edit it by hand.`, '');
+  md.push(`This file is generated by \`${o.generator}\` from esbuild's metafile; do not edit it by hand.`);
+  if (fonts.size) md.push('The Apache-2.0 license in MathJax\'s npm metadata covers only its JavaScript; the glyph data in its files is listed as separate components under the original fonts\' licenses.');
+  md.push('');
   md.push('| 组件 | 版本 | 许可证 | 所在文件 |', '| --- | --- | --- | --- |');
   for (const c of comps) {
     const name = c.homepage ? `[${c.name}](${c.homepage})` : c.name;

@@ -322,6 +322,12 @@ final class AppModel {
         didSet { UserDefaults.standard.set(alwaysShowTabStripOnWide, forKey: Self.alwaysShowStripKey) }
     }
 
+    /// 实验：给拖拽排序的标签/卡片挂不挂长按菜单。
+    /// 2026-12-12 复测确认「松手时缩成一个点」与菜单无关；开关留着，方便以后系统版本再对比。
+    var showsReorderContextMenus: Bool {
+        didSet { UserDefaults.standard.set(showsReorderContextMenus, forKey: Self.reorderContextMenusKey) }
+    }
+
     /// 界面交互状态
     var quickOpenMode: QuickOpenMode = .files
     var isAddressEditing = false
@@ -363,6 +369,7 @@ final class AppModel {
     private static let previewModeKey = "v4_previewMode"
     private static let navBehaviorKey = "v4_navBehavior"
     private static let alwaysShowStripKey = "v4_alwaysShowTabStrip"
+    private static let reorderContextMenusKey = "v4_reorderContextMenus"
 
     init() {
         let defaults = UserDefaults.standard
@@ -370,6 +377,7 @@ final class AppModel {
             for key in [
                 Self.expandedKey, Self.collapsedKey, Self.tabsKey, Self.recentKey,
                 Self.favoritesKey, Self.previewModeKey, Self.navBehaviorKey, Self.alwaysShowStripKey,
+                Self.reorderContextMenusKey,
             ] {
                 defaults.removeObject(forKey: key)
             }
@@ -384,6 +392,7 @@ final class AppModel {
         previewMode = defaults.string(forKey: Self.previewModeKey).flatMap(PreviewMode.init(rawValue:)) ?? .inPlace
         navBehavior = defaults.string(forKey: Self.navBehaviorKey).flatMap(NavButtonBehavior.init(rawValue:)) ?? .parentPath
         alwaysShowTabStripOnWide = defaults.object(forKey: Self.alwaysShowStripKey) as? Bool ?? false
+        showsReorderContextMenus = defaults.object(forKey: Self.reorderContextMenusKey) as? Bool ?? true
 
         for workspace in workspaces {
             folders.insert(workspace.name)

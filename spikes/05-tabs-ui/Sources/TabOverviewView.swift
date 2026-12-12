@@ -60,7 +60,6 @@ struct TabOverviewView: View {
                                     model.selectTab(tab.id)
                                     onDismiss()
                                 }
-                                .id(tab.id)
                             }
                             .reorderable()
                         }
@@ -69,9 +68,8 @@ struct TabOverviewView: View {
                             case .before(let id): id
                             case .end: nil
                             }
-                            withAnimation(.snappy(duration: 0.22)) {
-                                model.reorderTabs(sources: difference.sources, before: target)
-                            }
+                            // 官方写法：直接改数组，落位动画交给 reorderContainer。
+                            model.reorderTabs(sources: difference.sources, before: target)
                         }
                         .padding(.horizontal, isRegular ? 24 : 16)
                         .padding(.top, 4)
@@ -344,7 +342,7 @@ private struct TabOverviewCard: View {
             .padding(.horizontal, 4)
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .contextMenu {
+        .modifier(ReorderContextMenu(isEnabled: model.showsReorderContextMenus) {
             if let doc = tab.documentPath {
                 Button("拷贝路径", systemImage: "doc.on.doc") {
                     UIPasteboard.general.string = Paths.relative(doc)
@@ -363,7 +361,7 @@ private struct TabOverviewCard: View {
                     model.closeTab(tab.id)
                 }
             }
-        }
+        })
         .accessibilityElement(children: .combine)
         .accessibilityLabel(model.title(of: tab))
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)

@@ -51,6 +51,14 @@ struct SettingsSheet: View {
                     Text("关闭时照 Safari 规则：宽屏与横屏在打开 2 个及以上标签页时自动浮现标签条。")
                 }
 
+                Section {
+                    Toggle("拖拽排序时显示长按菜单", isOn: $model.showsReorderContextMenus)
+                } header: {
+                    Text("实验：长按菜单")
+                } footer: {
+                    Text("关掉后，标签条和总览卡片不再挂长按菜单。2026-12-12 已验过：松手缩小与菜单无关，留着供以后系统版本对比。")
+                }
+
                 Section("原型说明") {
                     LabeledContent("最低系统要求", value: "iOS / iPadOS 27.2")
                     LabeledContent("界面架构", value: "纯 SwiftUI + Liquid Glass")

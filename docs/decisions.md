@@ -260,7 +260,7 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 - **极简 SwiftUI 标签条与 Safari 式总览（不含分组）**：iOS 27.2 仍没有公开的文稿标签条控件，宽屏/横屏标签条改用纯 SwiftUI
   （整条一块 `.glassEffect`，选中胶囊用 `matchedGeometryEffect` 滑动）放进 `NavigationSplitView` 的 `detail` 列顶部的 `.safeAreaBar(edge: .top)` 里，
   打开/收起侧边栏时自动跟随详情列实际宽度流畅缩放；标签页总览照抄 Safari（同层覆盖层、截图在整页与卡片之间放大缩小的开合过渡、
-  多类型缩略图、`.reorderable()` 拖拽排序），明确**不做标签页分组**。
+  多类型缩略图、`.reorderable()` 拖拽排序），明确**不做标签页分组**（后来因落位动画缺陷改用 `UICollectionView`，见本节末）。
 - **文件树与 Git 入口**：文件树单页就地展开，底栏放 `Git`（轻点选根文件夹打开对应 Git 独立标签页）、`选择`（多选批处理）、`新建文件（最后打开处）` 与 `新建文件夹`；长按文件/文件夹菜单顶部使用原生 `ControlGroup(.palette)` 三图标栏 `[拷贝 | 移动 | 共享]`，涵盖预览、打开方式、查找引用、时间线、拷贝路径、重命名与删除。
 - **路径直达**：地址栏支持完整路径、相对路径（含 `..`）、跨工作区后缀、省略 `.md` 与文件夹定位，回车直接命中。
 - **分栏判定规则**：所有 `horizontalSizeClass == .regular` 均启用 `NavigationSplitView` 侧边栏——`regular × regular` 横屏（iPad 横屏 / 展开后的 Duo）采用 `.balanced` 并排常开；`regular × regular` 竖屏（iPad 竖屏）与 `regular × compact`（大屏 iPhone 如 18 Pro Max 横屏）采用 `.prominentDetail` 浮层侧边栏（默认收起，点 `◫` 从左侧滑出，选中文档后自动收回）。切换/新建/关闭标签页、打开总览或呼出浮层文件树/侧边栏时主动收起软键盘。
@@ -284,9 +284,13 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
   （原来每次截图都同步渲染一帧）。虚化的渐隐会不会越过这一截，未在真机验证。
 - 以上是另一个对话的分支（PR #1）。2026-12-10 合回 main 时在模拟器上实测后又改了三处：
   - 同层覆盖层盖不住窄屏的常驻文件面板（sheet），改为不带系统动画弹出的透明全屏层，开合动画仍由 `TabOverviewHost` 自己做；
-  - SwiftUI 的 `.reorderable()` 只要和 `.contextMenu` 一起用，松手时拖着的卡片就缩成一个点再冒出来（去掉菜单就正常，模拟器录屏）。
-    总览网格和标签栏都改用 UIKit 的 `UICollectionView`：长按菜单、拖动让位、落回空位都是系统现成的。标签栏外面套系统的可交互玻璃
-    （`UIGlassEffect.isInteractive`），按下去整条回弹（作者指出 SwiftUI 版没有）；
+  - SwiftUI 的 `.reorderable()` 松手时拖着的卡片会缩成一个点再冒出来（模拟器录屏）；总览网格和标签栏都改用 UIKit 的 `UICollectionView`：
+    长按菜单、拖动让位、落回空位都是系统现成的。标签栏外面套系统的可交互玻璃
+    （`UIGlassEffect.isInteractive`），按下去整条回弹（作者指出 SwiftUI 版没有）。
+    2026-12-12 复测更正原因：不是 `.contextMenu`，也不是 `withAnimation`、`enumerated()` 或额外的 `.id`。用官方最小写法
+    （`@State` 数组、`ForEach(items).reorderable()`、`reorderContainer` 里直接改数组）在 iOS 27.2 模拟器上仍能复现：
+    **从前往后拖**（索引小的拖到索引大的）松手时卡片缩小消失约 0.4 秒，再从落点出现；反方向正常。实验 05 同一写法在
+    iPhone 13 mini（iOS 27.3）上也一样。属于 SwiftUI 落位动画的缺陷，正式工程继续用 `UICollectionView`；
   - 截图底部也裁掉底栏后面那一截，打开总览的头几帧过渡图不再盖住底栏。
 
 **iPhone Duo（阶段 1 设计）。** iPhone Duo 展开态为 `regular × regular`，自动采用 iPad 分栏布局；iOS 27.1+ 竖排栏与自定义顶栏胶囊的配合还没有核验。

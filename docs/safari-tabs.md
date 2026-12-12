@@ -180,7 +180,9 @@ Git 不再挤在侧边栏狭小面板里，而是作为一等独立标签页提�
   裁掉之后卡片顶部不会有雾带，也不用临时藏起虚化、强制同步渲染（虚化的渐隐会不会越过这一截，未在真机验证）；底下也裁掉，打开的头几帧过渡图才不会盖住还没淡出的底栏。
   卡片存屏幕倍率一半的缩略图；打开总览时另拍一张全分辨率的给过渡用，总览关上就释放。
 - 卡片网格是 `UICollectionView`（`TabOverviewGridView`）：长按只抬起缩略图，菜单是「拷贝路径」「复制标签页」和红色的「关闭标签页」「关闭其他标签页」；
-  拖动时其他卡片让位，松手后缩略图落回空位。SwiftUI 的 `.reorderable()` 加 `.contextMenu` 时，松手那一下拖着的卡片会缩成一个点再冒出来（模拟器录屏，2026-12-10），所以不用它。
+  拖动时其他卡片让位，松手后缩略图落回空位。SwiftUI 的 `.reorderable()` 从前往后拖时，松手那一下拖着的卡片会缩成一个点再冒出来
+  （模拟器录屏 2026-12-10；2026-12-12 用官方最小写法在 iOS 27.2 模拟器复现，与 `.contextMenu`、`withAnimation`、`enumerated()`、
+  额外 `.id` 均无关；实验 05 在 iOS 27.3 真机也复现，反方向正常），所以不用它。
 - 没有搜索（作者定，2026-12-09）。三个圆形玻璃按钮（`+`、`⋯`、`✓`）一样大。
 - 窄屏：没有顶栏；底栏左 `+`、中 `N 个标签页`、右 `⋯`（最近关闭的标签页 / 关闭所有标签页）和蓝色 `✓`；2 列竖卡。
 - 宽屏：无底栏，全部控制集中在顶栏（左 `⋯`、中 `N 个标签页`、右 `+` / 蓝色 `✓`）；横屏 3 列横卡，竖屏 2 列竖卡。
@@ -188,6 +190,6 @@ Git 不再挤在侧边栏狭小面板里，而是作为一等独立标签页提�
 
 ## 系统控件策略与 iPhone Duo
 
-- 全部采用公开 SwiftUI + Liquid Glass 接口（`NavigationSplitView`、`GlassEffectContainer`、`.glassEffect`、`matchedGeometryEffect`、`ControlGroup(.palette)`、`.reorderable()`、`Menu(..., primaryAction:)`），仅地址栏编辑态用 30 行 `UIViewRepresentable` 包装 `UITextField` 确保自动聚焦全选与中文输入法组字稳定。
+- 全部采用公开的 SwiftUI + Liquid Glass 接口（`NavigationSplitView`、`GlassEffectContainer`、`.glassEffect`、`matchedGeometryEffect`、`ControlGroup(.palette)`、`Menu(..., primaryAction:)`）；标签条与总览的拖拽/长按菜单用系统 `UICollectionView`（iOS 27 的 SwiftUI `.reorderable()` 落位动画有缺陷，见上节），地址栏编辑态用 30 行 `UIViewRepresentable` 包装 `UITextField` 确保自动聚焦全选与中文输入法组字稳定。
 - 严格只按尺寸类（`horizontalSizeClass`、`verticalSizeClass`）与容器实际几何尺寸布局，不读取 `userInterfaceIdiom`、`UIDevice.orientation` 或 `UIScreen.main`。
 - iPhone Duo 展开态为 `regular × regular`，自动落入 iPad 分栏布局；iOS 27.1+ 竖排栏（`toolbarVerticalBehavior`）在 Duo 模拟器上的实际视觉细节待真机/Duo 专项复核。

@@ -25,10 +25,16 @@ struct TabStripView: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     HStack(spacing: 0) {
-                        ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
+                        // .reorderable() 所在的 ForEach 必须直接遍历 [BrowserTab]，
+                        // 否则 reorderContainer 按元素类型认不出条目。
+                        let nextTabByID = Dictionary(
+                            uniqueKeysWithValues: zip(tabs, tabs.dropFirst()).map { ($0.id, $1) }
+                        )
+                        ForEach(tabs) { tab in
                             let isSelected = tab.id == model.selectedID
-                            let nextSelected = (index + 1 < tabs.count) && (tabs[index + 1].id == model.selectedID)
-                            let showsDivider = (index + 1 < tabs.count) && !isSelected && !nextSelected
+                            let nextTab = nextTabByID[tab.id]
+                            let nextSelected = nextTab?.id == model.selectedID
+                            let showsDivider = nextTab != nil && !isSelected && !nextSelected
 
                             TabStripSegment(
                                 tab: tab,
@@ -37,7 +43,6 @@ struct TabStripView: View {
                                 namespace: stripNamespace
                             )
                             .frame(width: itemWidth, height: 34)
-                            .id(tab.id)
                         }
                         .reorderable()
                     }
@@ -48,9 +53,8 @@ struct TabStripView: View {
                         case .before(let id): id
                         case .end: nil
                         }
-                        withAnimation(.snappy(duration: 0.22)) {
-                            model.reorderTabs(sources: difference.sources, before: target)
-                        }
+                        // 官方写法：直接改数组，落位动画交给 reorderContainer。
+                        model.reorderTabs(sources: difference.sources, before: target)
                     }
                 }
                 .scrollIndicators(.hidden)
@@ -163,7 +167,7 @@ private struct TabStripSegment: View {
         .onTapGesture {
             model.selectTab(tab.id)
         }
-        .contextMenu {
+        .modifier(ReorderContextMenu(isEnabled: model.showsReorderContextMenus) {
             if let doc = tab.documentPath {
                 Button("共享 / 导出", systemImage: "square.and.arrow.up") {
                     model.activeSheet = .exportDoc(doc)
@@ -201,7 +205,7 @@ private struct TabStripSegment: View {
                     model.closeAllTabs()
                 }
             }
-        }
+        })
         .accessibilityElement(children: .combine)
         .accessibilityLabel(model.title(of: tab))
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)

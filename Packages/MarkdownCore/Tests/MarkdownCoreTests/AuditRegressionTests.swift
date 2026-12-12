@@ -180,6 +180,31 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertFalse(PasteContentRule.prefersImage(hasImage: false, plainText: nil))
     }
 
+    func testDroppedFilesThatAreNeitherImageNorTextAreNotInserted() {
+        typealias Rule = PasteContentRule
+        // 「照片」拷贝、截屏「拷贝并删除」：只有图片
+        XCTAssertEqual(Rule.handling(hasImage: true, plainText: nil, hasTextType: false, hasWebAddress: false), .image)
+        // Safari 拷图：附带图片地址
+        XCTAssertEqual(Rule.handling(hasImage: true, plainText: "https://example.com/a.png", hasTextType: true, hasWebAddress: true), .image)
+        // Numbers 拷单元格：文字优先
+        XCTAssertEqual(Rule.handling(hasImage: true, plainText: "名称\t数量", hasTextType: true, hasWebAddress: false), .text)
+        // 地址栏拷网址、拖一个网页链接
+        XCTAssertEqual(Rule.handling(hasImage: false, plainText: nil, hasTextType: false, hasWebAddress: true), .text)
+        // 富文本里没有纯文字也照样交给系统
+        XCTAssertEqual(Rule.handling(hasImage: false, plainText: nil, hasTextType: true, hasWebAddress: false), .text)
+        // 「文件」里拖来的 PDF：系统默认会插入本机的 file:// 路径（0.2.3 验收 2.11）
+        XCTAssertEqual(Rule.handling(hasImage: false, plainText: nil, hasTextType: false, hasWebAddress: false), .unsupportedFile)
+    }
+
+    func testSeveralPastedItemsGoOnSeparateParagraphs() {
+        XCTAssertEqual(
+            PasteContentRule.joinedItems(["![](assets/a.jpeg)", "", "![](assets/b.jpeg)"]),
+            "![](assets/a.jpeg)\n\n![](assets/b.jpeg)"
+        )
+        XCTAssertEqual(PasteContentRule.joinedItems(["只有一项"]), "只有一项")
+        XCTAssertEqual(PasteContentRule.joinedItems([]), "")
+    }
+
     func testThematicBreakDoesNotContinueAList() {
         XCTAssertEqual(ListContinuation.action(forLine: "* * *"), .none)
         XCTAssertEqual(ListContinuation.action(forLine: "  - -\t- \r\n"), .none)

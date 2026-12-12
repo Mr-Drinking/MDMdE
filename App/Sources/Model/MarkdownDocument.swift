@@ -125,12 +125,49 @@ final class MarkdownDocument: UIDocument {
         updateChangeCount(.done)
     }
 
+    /// 存盘被拦下（原件不可写）时回调，会话据此报「保存失败」。
+    var onSaveRefused: (() -> Void)?
+
+    /// 原件还在却不让写（锁定、只读）。这时不交给 UIDocument 去存：iOS 26 起它会把只读的原件「导入」App 的 Documents
+    /// 根目录、改存那一份（`UIDocument.didMoveToWritableLocationNotification`；系统日志「document is readonly and will be
+    /// imported now」），改动从此写进 App 里的拷贝，原件不变，文件面板的「斟酌（根目录）」里还多出一篇同名文稿。
+    /// 原件被锁定时拷贝做到一半失败，只留下一份锁定的旧稿（0.2.3 验收，iOS 27.2 模拟器）。
+    nonisolated private static func isReadOnlyOriginal(_ url: URL) -> Bool {
+        let path = url.path(percentEncoded: false)
+        return FileManager.default.fileExists(atPath: path) && !FileManager.default.isWritableFile(atPath: path)
+    }
+
+    nonisolated override func save(
+        to url: URL,
+        for saveOperation: UIDocument.SaveOperation,
+        completionHandler: (@Sendable (Bool) -> Void)? = nil
+    ) {
+        if saveOperation == .forOverwriting, Self.isReadOnlyOriginal(url) {
+            refuseSave(completionHandler: completionHandler)
+            return
+        }
+        super.save(to: url, for: saveOperation, completionHandler: completionHandler)
+    }
+
     override func autosave(completionHandler: (@Sendable (Bool) -> Void)? = nil) {
         if writeState.isBlocked {
             completionHandler?(!hasUnsavedChanges)
             return
         }
+        // 定时自动保存不经过 save(to:for:)，导入也是在这条路上发生的
+        if hasUnsavedChanges, Self.isReadOnlyOriginal(fileURL) {
+            refuseSave(completionHandler: completionHandler)
+            return
+        }
         super.autosave(completionHandler: completionHandler)
+    }
+
+    nonisolated private func refuseSave(completionHandler: (@Sendable (Bool) -> Void)?) {
+        let box = WeakDocumentBox(self)
+        Task { @MainActor in
+            box.document?.onSaveRefused?()
+            completionHandler?(false)
+        }
     }
 
     override func contents(forType typeName: String) throws -> Any {

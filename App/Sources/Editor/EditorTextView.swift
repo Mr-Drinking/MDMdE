@@ -6,7 +6,8 @@
 // 只做必须由 UITextView 子类覆写的三件事：
 //   1. 行高加大后将系统光标高度缩回字本身的高度（实验 01 经验）；
 //   2. 转发 iOS 27 原生 NSTextViewportLayoutControllerDelegate 回调给行号/视口模块（一律调用 super）；
-//   3. 转发 paste(_:) 给粘贴辅助模块（选中文字粘贴网址自动变 Markdown 链接，粘贴图片存资源目录）。
+//   3. 转发 paste(_:) 给粘贴辅助模块（选中文字粘贴网址自动变 Markdown 链接，粘贴图片存资源目录），
+//      剪贴板只有图片时也放行「粘贴」。
 
 import UIKit
 
@@ -27,6 +28,13 @@ final class EditorTextView: UITextView {
 
     /// 拦截自定义粘贴（返回 true 表示已消费；返回 false 走系统默认粘贴）。
     var onCustomPaste: (() -> Bool)?
+
+    /// 剪贴板里只有图片时也给「粘贴」（由粘贴辅助模块打开，图片交给它的粘贴代理存进附件文件夹）。
+    var acceptsImageOnlyPaste = false
+
+    /// 最近一次从键盘快捷栏（iPad 键盘上方那一排）的「粘贴」按钮粘贴的时间。这个按钮不让 App 读剪贴板里的图片
+    /// （读取报未授权；长按菜单里的「粘贴」和 ⌘V 可以，iOS 27.2 iPad 模拟器），读不出来时据此给出改用的办法。
+    private(set) var lastShortcutsBarPasteDate: Date?
 
     /// 拦截自定义拷贝（默认写作模式拷贝富文本，行号源码模式拷贝原文本）。
     var onCustomCopy: (() -> Bool)?
@@ -64,6 +72,7 @@ final class EditorTextView: UITextView {
     }
 
     override func paste(_ sender: Any?) {
+        if sender is UITextInputAssistantItem { lastShortcutsBarPasteDate = Date() }
         if onCustomPaste?() == true {
             return
         }
@@ -110,6 +119,13 @@ final class EditorTextView: UITextView {
         }
         if action == #selector(toggleUnderline(_:)) {
             return false
+        }
+        if action == #selector(paste(_:)) {
+            // 不打开 allowsEditingTextAttributes 的文本视图只在剪贴板有文字或网址时给「粘贴」：
+            // 从「照片」拷贝、截屏后「拷贝并删除」的剪贴板只有图片，编辑菜单、⌘V 和键盘上的粘贴按钮都不可用。
+            // hasImages 只看有没有图片类型，不读内容，不会弹出粘贴提示。
+            return super.canPerformAction(action, withSender: sender)
+                || (acceptsImageOnlyPaste && isEditable && UIPasteboard.general.hasImages)
         }
         return super.canPerformAction(action, withSender: sender)
     }

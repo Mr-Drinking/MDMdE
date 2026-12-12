@@ -115,6 +115,10 @@ final class DocumentSession {
             self?.handleExternalReload(decoded)
         }
 
+        self.document.onSaveRefused = { [weak self] in
+            guard let self, !self.document.isWriteBlocked else { return }
+            self.reportSaveError()
+        }
         self.document.onStateChanged = { [weak self] state in
             guard let self else { return }
             if state.contains(.inConflict) {
@@ -196,6 +200,9 @@ final class DocumentSession {
         }
         controller.onSaveImage = { [weak self] data, fileExtension in
             self?.saveImage(data, fileExtension: fileExtension)
+        }
+        controller.imageInsertionBlockedMessage = { [weak self] in
+            self?.imageInsertionBlockedMessage
         }
         controller.onTopLineChanged = { [weak self] line in
             guard let self else { return }
@@ -662,14 +669,21 @@ final class DocumentSession {
         return saved && coordError == nil ? name : nil
     }
 
+    /// 这篇文稿不能加图片时的提示，能加时为 nil。外部文稿不属于任何根文件夹，没有地方放附件。
+    private var imageInsertionBlockedMessage: String? {
+        guard isStandaloneFile || assetFolderSetting() == nil else { return nil }
+        return "外部文稿不能添加图片。把文稿放进文件列表里的文件夹后再添加。"
+    }
+
     /// 将粘贴或拖入的图片存进附件文件夹，返回插进文稿的相对路径。附件文件夹的位置和名字按所在根文件夹的设置
     /// （`MarkdownCore.AssetFolderRules`）：逻辑路径少一段，磁盘上就往上一级。
     private func saveImage(_ data: Data, fileExtension: String) -> String? {
         guard canEdit else { return nil }
-        guard !isStandaloneFile, let setting = assetFolderSetting() else {
-            onShowToast("外部文稿不能添加图片。把文稿放进文件列表里的文件夹后再添加。")
+        if let message = imageInsertionBlockedMessage {
+            onShowToast(message)
             return nil
         }
+        guard let setting = assetFolderSetting() else { return nil }
         let folderName = AssetFolderRules.validatedFolderName(setting.folderName) ?? AssetFolderRules.defaultFolderName
         let documentFolder = fileURL.deletingLastPathComponent()
         func assetFolderURL(levelsUp: Int) -> URL {

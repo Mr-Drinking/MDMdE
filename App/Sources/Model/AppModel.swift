@@ -779,6 +779,8 @@ final class WindowModel {
     var pendingGlobalReplace: PendingGlobalReplace?
     var pendingErrorAlert: PendingErrorAlert?
     var pendingUnsavedClose: PendingUnsavedClose?
+    /// 关外部文稿的标签页前正在存盘：存不进时紧接着要问「改动存不进」，这段时间常驻文件面板不随键盘收起而弹出
+    private(set) var isSavingBeforeClose = false
     var fileImporterRequest: FileImporterRequest?
     /// 用系统快速查看打开的非文本文件（SVG、图片、PDF 等）。
     var quickLookURL: URL? {
@@ -1626,14 +1628,20 @@ final class WindowModel {
             return
         }
 
-        dismissKeyboard()
         pendingTabClosures.formUnion(ids)
+        // 先把常驻文件面板钉在当前状态，再收键盘：收键盘会让面板弹出来，这时要问「改动存不进」，
+        // 弹框会挂到正在弹出的面板上，弹不出来，面板也跟着不见（0.2.3 验收 4.6，iPhone 竖屏）
+        isSavingBeforeClose = true
+        dismissKeyboard()
         // 处理完存不进原件的那一篇后接着关（在 Task 外面建，免得弱引用和 Task 隐式持有的强引用混在一起）
         let retry: () -> Void = { [weak self] in
             self?.closeAfterSavingStandaloneTabs(ids, close: close)
         }
         Task {
-            defer { pendingTabClosures.subtract(ids) }
+            defer {
+                pendingTabClosures.subtract(ids)
+                isSavingBeforeClose = !pendingTabClosures.isEmpty
+            }
             for path in standalone {
                 if let session = sessions.existingSession(for: path), !(await session.flushSaveIfNeeded()) {
                     if let tab = tab(showingDocument: path) { selectTab(tab.id) }
@@ -2517,6 +2525,8 @@ extension WindowModel {
             || pendingMissingLocalLink != nil
             || pendingGlobalReplace != nil
             || pendingErrorAlert != nil
+            || pendingUnsavedClose != nil
+            || isSavingBeforeClose
             || fileImporterRequest != nil
             || quickLookURL != nil
     }

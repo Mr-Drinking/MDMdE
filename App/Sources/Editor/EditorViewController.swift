@@ -68,6 +68,8 @@ final class EditorViewController: UIViewController,
     var onOpenLink: ((String, Bool?) -> Void)?
     var onShowToast: ((String) -> Void)?
     var onSaveImage: ((Data, String) -> String?)?
+    /// 这篇不能加图片时的提示（外部文稿），能加时为 nil
+    var imageInsertionBlockedMessage: (() -> String?)?
     var onTopLineChanged: ((Double) -> Void)?
     /// 用户在编辑区里动了（开始拖动、移动插入点）：并排时从这时起由编辑区带预览滚（ScrollSyncLogic）
     var onUserInteraction: (() -> Void)?
@@ -180,7 +182,8 @@ final class EditorViewController: UIViewController,
             preferences: preferences,
             onDidProgrammaticEdit: { [weak self] in self?.handleTextDidChange() },
             onShowToast: { [weak self] msg in self?.onShowToast?(msg) },
-            onSaveImage: { [weak self] data, fileExtension in self?.onSaveImage?(data, fileExtension) }
+            onSaveImage: { [weak self] data, fileExtension in self?.onSaveImage?(data, fileExtension) },
+            imageInsertionBlockedMessage: { [weak self] in self?.imageInsertionBlockedMessage?() }
         )
         linkActionModule = LinkActionModule(
             structure: structureModule,

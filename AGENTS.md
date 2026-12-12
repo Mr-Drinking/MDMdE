@@ -163,3 +163,15 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 - 常驻的 `EditorViewController` 换容器（转屏、宽窄切换、进出并排）时新旧两棵视图树会短暂并存，旧容器的 update 晚到会把编辑器抢回去，
   随后旧容器拆除时编辑器被一起摘掉，正文整块空白（深色下全黑；机制是推断，按它改后复现用例通过）。只让最新认领的容器挂编辑器，拆除时交还给剩下的最新容器
   （`EditorContainerController.claim(_:)`、`releaseClaim()`）。这个问题浅色、接硬件键盘时复现不出来，要用深色加软键盘试。
+- 不打开 `allowsEditingTextAttributes` 的 `UITextView` 只在剪贴板有文字或网址时给「粘贴」：从「照片」拷贝、截屏「拷贝并删除」的剪贴板只有图片，
+  编辑菜单、⌘V、键盘上的粘贴按钮都不可用，设了 `pasteConfiguration` 也一样。要在 `canPerformAction` 里按 `UIPasteboard.hasImages` 放行
+  （只看类型，不弹粘贴提示；`EditorTextView.acceptsImageOnlyPaste`）。
+- iPad 键盘快捷栏（键盘上方那一排）的「粘贴」按钮交来的内容，App 读不出图片：`NSItemProvider` 和同步读 `UIPasteboard` 都报未授权
+  （PBErrorDomain 13，iOS 27.2 模拟器）；长按菜单里的「粘贴」和 ⌘V 可以。读不出来时提示改用这两种（`ClipboardModule`）。
+- 「文件」里拷贝或拖来的文件，除了 `public.file-url` 还登记一个 `public.url`：判断是不是网址要先排除带文件地址的，否则交给系统默认处理，
+  插进来的是一长串本机 `file://` 路径。
+- iOS 26 起 `UIDocument` 存只读的原件时（锁定的文件实测；只读权限的未验证），会由系统服务把原件「导入」App 的 Documents 根目录、改存那一份
+  （系统日志「document is readonly and will be imported now」，`UIDocument.didMoveToWritableLocationNotification`），改动从此不进原件。
+  定时自动保存走的是内部路径，不经过 `save(to:for:)`：两处都要拦（`MarkdownDocument.isReadOnlyOriginal`）。
+- iPhone 竖屏的常驻文件面板随键盘显隐，弹窗挂在当前可见的那一层。新加的弹窗、以及「马上就要弹窗」的等待状态，都要算进 `hasAnyModalPresented`，
+  把面板钉住：否则收键盘时面板正往上弹，弹框挂到半路的面板上弹不出来，面板也跟着不见（0.2.3 验收 4.6，「改动存不进」漏了这一项）。

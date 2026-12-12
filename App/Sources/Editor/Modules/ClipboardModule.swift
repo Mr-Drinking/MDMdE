@@ -18,6 +18,8 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
     private let onDidProgrammaticEdit: () -> Void
     private let onShowToast: ((String) -> Void)?
     private let onSaveImage: (Data, String) -> String?
+    /// 这篇文稿不能加图片时的提示（外部文稿），能加时为 nil。在读图片之前先问，免得读不出来时给出不相干的提示。
+    private let imageInsertionBlockedMessage: () -> String?
 
     // 文件提供方可能同时提供转码版本，优先保留动图和 HEIC。
     private static let imageTypes: [UTType] = [.gif, .heic, .jpeg, .png]
@@ -27,13 +29,15 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         preferences: EditorPreferences,
         onDidProgrammaticEdit: @escaping () -> Void,
         onShowToast: ((String) -> Void)?,
-        onSaveImage: @escaping (Data, String) -> String?
+        onSaveImage: @escaping (Data, String) -> String?,
+        imageInsertionBlockedMessage: @escaping () -> String?
     ) {
         self.textView = textView
         self.showsLineNumbers = preferences.showsLineNumbers
         self.onDidProgrammaticEdit = onDidProgrammaticEdit
         self.onShowToast = onShowToast
         self.onSaveImage = onSaveImage
+        self.imageInsertionBlockedMessage = imageInsertionBlockedMessage
         super.init()
     }
 
@@ -45,6 +49,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
             self?.handleCopy(isCut: true) ?? false
         }
         textView.pasteDelegate = self
+        textView.acceptsImageOnlyPaste = true
         let accepted = [UTType.text, .url, .rtfd, .image] + Self.imageTypes
         textView.pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: accepted.map(\.identifier))
     }
@@ -53,6 +58,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         textView.onCustomCopy = nil
         textView.onCustomCut = nil
         textView.pasteDelegate = nil
+        textView.acceptsImageOnlyPaste = false
         textView.pasteConfiguration = nil
     }
 
@@ -65,26 +71,49 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         transform item: any UITextPasteItem
     ) {
         let provider = item.itemProvider
+        let types = provider.registeredTypeIdentifiers.compactMap(UTType.init)
+        let hasTextType = types.contains { $0.conforms(to: .text) || $0.conforms(to: .rtfd) || $0.conforms(to: .flatRTFD) }
+        // 「文件」里的文件除了 public.file-url 还登记一个 public.url，带本机文件地址的一律不算网址
+        let isFileReference = types.contains { $0.conforms(to: .fileURL) }
+        let hasWebAddress = !isFileReference && types.contains { $0.conforms(to: .url) }
         guard provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else {
-            item.setDefaultResult()
+            // PDF 等既不是图片也不是文字的文件，系统默认会插入一长串本机的 file:// 路径（MarkdownCore.PasteContentRule）
+            switch PasteContentRule.handling(hasImage: false, plainText: nil, hasTextType: hasTextType, hasWebAddress: hasWebAddress) {
+            case .unsupportedFile:
+                onShowToast?("这一版只能加入图片和文字，PDF 等其他文件不会加进文稿。")
+                item.setNoResult()
+            case .image, .text:
+                item.setDefaultResult()
+            }
             return
         }
 
+        let fromShortcutsBar = textView.lastShortcutsBarPasteDate.map { Date().timeIntervalSince($0) < 2 } ?? false
         Task { [weak self] in
             // 同时带文字时文字优先；网页图片附带的只是图片地址，照样存图（MarkdownCore.PasteContentRule）
             let text = provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
                 ? await Self.loadPlainText(from: provider) : nil
-            guard PasteContentRule.prefersImage(hasImage: true, plainText: text) else {
+            let handling = PasteContentRule.handling(
+                hasImage: true, plainText: text, hasTextType: hasTextType, hasWebAddress: hasWebAddress
+            )
+            guard handling == .image else {
                 item.setDefaultResult()
                 return
             }
-            let image = await Self.loadImage(from: provider)
             guard let self, self.textView.isEditable, self.textView.window != nil else {
                 item.setNoResult()
                 return
             }
+            if let message = self.imageInsertionBlockedMessage() {
+                self.onShowToast?(message)
+                item.setNoResult()
+                return
+            }
+            let image = await Self.loadImage(from: provider)
             guard let image else {
-                self.onShowToast?("无法读取图片。")
+                self.onShowToast?(fromShortcutsBar
+                    ? "键盘上的粘贴按钮粘不进图片。请长按正文，在菜单里选“粘贴”，或者按 ⌘V。"
+                    : "无法读取图片。")
                 item.setNoResult()
                 return
             }
@@ -95,6 +124,19 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
                 item.setNoResult()
             }
         }
+    }
+
+    /// 一次粘贴或拖进来好几项（「文件」里多选几张图一起拖）：每项各占一段。系统默认只隔一个空格，几个链接会挤在同一行。
+    func textPasteConfigurationSupporting(
+        _ supporting: any UITextPasteConfigurationSupporting,
+        combineItemAttributedStrings itemStrings: [NSAttributedString],
+        for textRange: UITextRange
+    ) -> NSAttributedString {
+        guard itemStrings.count > 1 else { return itemStrings.first ?? NSAttributedString() }
+        return NSAttributedString(
+            string: PasteContentRule.joinedItems(itemStrings.map(\.string)),
+            attributes: textView.typingAttributes
+        )
     }
 
     private static func loadPlainText(from provider: NSItemProvider) async -> String? {

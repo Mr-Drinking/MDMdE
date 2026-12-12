@@ -90,6 +90,8 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 - DOMPurify 也会删掉自定义协议的绝对地址（`<img src="mdpreview://…">` 等）：预览里的图片、音视频用相对路径，靠 `<base>` 解析。
 - Mermaid 自带的 `mermaid.min.js` 打包了 Eclipse ELK（EPL），不要直接复制进 `dist/`。预览页从 ESM 入口自己打包并去掉 ELK
   （`spikes/02-preview-web/build.mjs` 的 `noElk`）；升级 Mermaid 后构建报这一步的错，是它注册排版器的写法变了。
+- MathJax 4 的字形和扩展按需加载：用 `tex2svgPromise`，同步的 `tex2svg` 遇到没加载的部分会抛出「重试」。新加 TeX 扩展要同时进
+  `spikes/02-preview-web/src/mathjax.mjs` 的清单，否则不会打进包、也不放行。MathJax 字形的许可证待上游定论（ADR-009），作者定先不管。
 - Swift 调不了 C 的可变参数函数，比如 libgit2 的 `git_libgit2_opts`：要在 C 里包一层不带可变参数的函数。
 - 预览页设置 `<base>` 之后，`#锚点` 链接会解析到别处，要由脚本接管。
 - App 里预览的滚动位置由 `PreviewWebView.swift` 注入 `.defaultClient` 世界的桥接脚本上报；`spikes/02-preview-web/src/preview.js` 自己的 `scroll` 监听在 App 里不装

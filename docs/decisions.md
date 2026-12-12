@@ -105,10 +105,25 @@ WKWebView 里的 CodeMirror 6（不是原生文本视图，只作兜底）。
 
 ## ADR-003 预览管线：WKWebView 里的 markdown-it（已验证，iPhone 真机已复核）
 
-**结论。** 预览是一个随包分发的网页：markdown-it 加插件、MathJax（`mathjax@3.2.2`，Apache-2.0）、Mermaid、highlight.js、DOMPurify、
+**结论。** 预览是一个随包分发的网页：markdown-it 加插件、MathJax（`mathjax@4.1.3`，代码 Apache-2.0，字形许可证见 ADR-009）、Mermaid、highlight.js、DOMPurify、
 github-markdown-css。滚动同步用「块级元素带源码行号、相邻标记之间插值」的做法。
 
 **数学公式引擎变更（2026-12-08：KaTeX → MathJax）。** 真机实测发现 `@vscode/markdown-it-katex` + KaTeX 对复杂 LaTeX 环境、化学式（`\ce`）、无空行紧接段落的 `$$` 块、`\(...\)`/`\[...\]` 及部分中文紧邻公式兼容性不佳。改用单文件离线全扩展的 `mathjax@3.2.2`（`es5/tex-svg-full.js`，Apache-2.0，无外部字体请求），并与 Mermaid 一样按需懒加载（无公式文档零开销）；TeX 源码先写入 DOMPurify 过滤后的文本节点再由 MathJax 本地转成 SVG，避免属性过滤风险；Mermaid 恢复自然比例卡片展示（取消强制放大，保留 `min(100%, naturalWidth)`，不叠加按钮交互）。
+
+**升级到 MathJax 4（2026-12-13）。** `mathjax@4.1.3`，字体跟上游默认用 NewCM（`@mathjax/mathjax-newcm-font`），化学式另带
+`@mathjax/mathjax-mhchem-font-extension`。图的是更全的数学符号（小写黑板体、西里尔字母等 v3 会退回系统字体的字符）和与上游一致。
+与 v3 的差别和对应做法：
+- v3 的 `es5/tex-svg-full.js` 是单文件全扩展；v4 的 `tex-svg.js` 只带基础包，字形也拆成约 40 个按需加载的文件。构建脚本保留 MathJax 加载器的目录结构，
+  整套放进 `dist/vendor/mathjax/`（主脚本、`ui/safe`、`a11y/assistive-mml`、允许的 TeX 扩展、NewCM 全部 SVG 字形、mhchem 字形）。
+  `<base>` 指向文稿目录，加载器的路径要按预览页自己的地址解析（`src/mathjax.mjs`）。
+- v3 全扩展版里自带、v4 不会自动加载的扩展（`cases`、`mathtools`、`upgreek` 等 8 个）启动时预载；其余扩展靠 `\require` 和自动加载，
+  只放行随包分发的那些，不放行 `texhtml`、`setoptions`。构建脚本和预览页共用 `src/mathjax.mjs` 里的同一份清单。
+- 同步的 `tex2svg` 遇到还没加载的字形或扩展会抛出「重试」，改用 `tex2svgPromise`；MathJax 4 自己会把并发的转换排队。
+- 无障碍沿用 v3 的隐藏 MathML 交给系统朗读；v4 的语音、盲文和公式浏览要另起 Web Worker，关掉。
+- 体积：MathJax 全部 11.7 MB（gzip 3.7 MB），v3 是 2.29 MB（gzip 0.72 MB）。只在文稿里有公式时加载，用到哪块字形才读哪块。
+- `test/verify.mjs` 第 1c 节：14 个公式（化学式、mathtools、黑板体小写、哥特体、西里尔字母等）都要排出 SVG 路径，不出错误框、不退回系统字体，
+  扩展和字形都从包内取到、不向外请求；`\require{setoptions}` 要报错且不发请求。iOS 27.2 模拟器构建通过；真机上的外观、长文里视口外公式的补渲染、
+  VoiceOver 朗读还没看（未验证）。
 
 **已验证。** 见 `spikes/02-preview-web/README.md`：需求里的每种语法都渲染成功；同步误差小于一个像素；
 恶意 HTML 没有执行；10 万字文档生成 HTML 约 35 到 70 毫秒。
@@ -146,7 +161,7 @@ iOS 27 对 http 页面停用 JIT 的规则在这种载入上没有生效，真�
 - 导航只放行外壳 `index.html` 的载入，其余一律取消并转交 App 处理链接；导航一开始就把就绪状态清掉，不会把正文送给跳走后的页面。
 - 桥接放进独立的 `WKContentWorld.defaultClient`，页面里拿不到原生消息通道；只收主框架、本来源的消息。长按链接只给「打开链接」「拷贝链接」，不预取。
 - 默认不加载远程图片和音视频（CSP 只放行本地来源），文稿页提示「已阻止 N 个远程图片或媒体」，用户点「加载」后才按这篇文稿放行。
-- DOMPurify 禁用 `style` 属性、`autoplay`，去掉表单控件和非任务列表的 `<input>`；MathJax 载入 `safe` 扩展。
+- DOMPurify 禁用 `style` 属性、`autoplay`，去掉表单控件和非任务列表的 `<input>`；MathJax 载入 `safe` 扩展，`\require` 只放行随包分发的扩展（2026-12-13）。
 - 公式和 Mermaid 按源码缓存、单页设上限、只渲染视口附近；网页进程连续崩溃两次就停止自动重载，提示用户手动重新载入。
 - 验证：这批改动由另一个代理（Antigravity）用 macOS 上的 WKWebView 跑过一组探针（导航拦截、桥接隔离、`style`、表单控件、`autoplay` 都通过），
   iOS 上没跑。`test/verify.mjs` 已改成 Playwright 的 WebKit、截图写到临时目录、补了安全用例，但本机没装 Playwright，**还没跑过（未验证）**。
@@ -597,9 +612,9 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 | --- | --- | --- |
 | libgit2 | GPLv2-only 加链接例外 | 可以，**须配合 `LINKING-EXCEPTION.md`**（libgit2 自身的链接例外避免它传染宿主，但 GPLv3 第 5(c)/6 条反过来要求对应源码整体按 GPLv3 授权，因此 MDMdE 一侧须按 GPLv3 第 7 条加链接例外；2026-12-08 照自由软件基金会的范本补上「或该库的修改版」） |
 | libgit2 内含的 xdiff | `LGPL-2.1-or-later`（其中 `xhistogram.c` 是 BSD-3-Clause，据 Debian 的逐文件清单） | 可以，**唯一的 LGPL 例外**（2026-12-08）。LGPL-2.1 第 3 条允许改按 GPL 使用；第 6 条的重新链接按 6(a) 满足：每个版本公开完整对应源码（含所用 libgit2 的源码和构建脚本）。不改 xdiff，要改就公开改动；第三方声明里放 LGPL-2.1 全文。阶段 2 接入时按 libgit2 1.9.7 源码包的许可说明和 `deps/` 逐个核对 |
-| 预览页（`spikes/02-preview-web/dist`）：markdown-it 及插件、highlight.js、github-markdown-css、Mermaid 及其依赖（d3、cytoscape、dagre-d3-es、KaTeX、lodash-es、marked、roughjs、dayjs、chevrotain 等） | MIT、ISC、BSD-2-Clause、BSD-3-Clause、Apache-2.0 | 可以。2026-12-09 的构建打进 77 个组件：ISC 32、MIT 31、Apache-2.0 7、BSD-3-Clause 6、BSD-2-Clause 1，逐个列在 `dist/THIRD-PARTY-NOTICES.md` |
+| 预览页（`spikes/02-preview-web/dist`）：markdown-it 及插件、highlight.js、github-markdown-css、Mermaid 及其依赖（d3、cytoscape、dagre-d3-es、KaTeX、lodash-es、marked、roughjs、dayjs、chevrotain 等） | MIT、ISC、BSD-2-Clause、BSD-3-Clause、Apache-2.0 | 可以。2026-12-13 的构建打进 79 个组件：ISC 32、MIT 31、Apache-2.0 9、BSD-3-Clause 6、BSD-2-Clause 1，逐个列在 `dist/THIRD-PARTY-NOTICES.md` |
 | Eclipse ELK（`elkjs`，Mermaid 的可选排版引擎） | EPL-2.0 OR GPL-3.0-or-later | **不打进 App**（2026-12-08 定，12-09 做完），理由见表下 |
-| MathJax（`mathjax@3.2.2`） | Apache-2.0 | 可以 |
+| MathJax（`mathjax@4.1.3`、`@mathjax/mathjax-newcm-font@4.1.3`、`@mathjax/mathjax-mhchem-font-extension@4.1.3`） | 代码 Apache-2.0；NewCM 字形据维护者说是 GFL | 代码可以；**字形的许可证待上游定论**，见表下 |
 | DOMPurify | MPL-2.0 或 Apache-2.0 | 可以（选用 Apache-2.0，避免 MPL 文件级 copyleft 义务） |
 | 语言服务（`spikes/03-language-service/dist/mdls.js`，还没接进 App）：vscode-markdown-languageservice、vscode-languageserver 系列、markdown-it、node-html-parser、css-select 等 | MIT、BSD-2-Clause、ISC | 可以。27 个组件，列在 `dist/THIRD-PARTY-NOTICES.md`。`boolbase@1.0.0`、`@vscode/l10n@0.0.18` 的 npm 包没带许可证全文，2026-12-09 从上游仓库取来，放在 `scripts/third-party-licenses/` |
 | FSNotes、Runestone、SwiftTerm | MIT | 可以（目前只参考做法，没有搬代码；审计时抽查过，没有逐一比对） |
@@ -742,7 +757,25 @@ GPL、「只许官方 App 上架」和版权投诉都以著作权为前提，所
 GPL 不阻止他们发布，名称与品牌素材（`TRADEMARKS.md`）是主要的保护。
 
 **2026-12-09 依赖：Playwright（Apache-2.0，只用于测试）。** 实验 02 的 `test/verify.mjs` 改用 Playwright 的 WebKit 测预览页（v0.1.3 代码审计第十节第 2 部分），
-`package.json` 的 `devDependencies` 加了 `playwright`。它不进 App 包，也不进 `dist/`，第三方声明里不列。2026-12-11 补锁文件，锁定 Playwright 1.66.0。验证命令为 `npm ci`、`npx playwright install webkit`、`node build.mjs` 和 `node test/verify.mjs`。重新生成的预览第三方声明与提交中的文件一致。MathJax 的 `ui/safe` 扩展随 MathJax（Apache-2.0）一起复制进 `dist/vendor/mathjax-safe.js`。
+`package.json` 的 `devDependencies` 加了 `playwright`。它不进 App 包，也不进 `dist/`，第三方声明里不列。2026-12-11 补锁文件，锁定 Playwright 1.66.0。验证命令为 `npm ci`、`npx playwright install webkit`、`node build.mjs` 和 `node test/verify.mjs`。重新生成的预览第三方声明与提交中的文件一致。MathJax 的 `ui/safe` 扩展随 MathJax（Apache-2.0）一起复制进 `dist/vendor/mathjax-safe.js`（2026-12-13 升到 v4 后在 `dist/vendor/mathjax/ui/safe.js`）。
+
+**2026-12-13 依赖：MathJax 3.2.2 → 4.1.3，字体 NewCM。** 做法见 ADR-003。两个字体包的 npm 元数据写 Apache-2.0，但包里没带许可证全文；
+`package.json` 指向的 `mathjax/MathJax-fonts` 仓库公开访问不到，全文取自 MathJax 4.1.3 主仓库的 `LICENSE`（与 `mathjax` 包自带的逐字节相同），
+放在 `scripts/third-party-licenses/@mathjax/`。
+
+**MathJax 字形的许可证（待定，2026-12-13 作者定：先不管，等上游一锤定音）。** npm 元数据的 Apache-2.0 只管 JavaScript 代码，不管字体本身。
+出处是 [mathjax/MathJax#1856](https://github.com/mathjax/MathJax/issues/1856)：2017 年有人问 MathJax 字体的许可证，团队回复应按 SIL OFL 授权，
+文件一直没改；2026-12-09 首席开发者 dpvc 在同一个 issue 里说明：
+- Apache-2.0 只适用于 JavaScript。
+- v3 的字体沿袭 v2 的 MathJax TeX 字体，由开源的 Computer Modern 经 mftrace 描出（具体许可证他没点名；2017 年的回复说应为 OFL，
+  提问者说 v3 的 WOFF 文件里写着 OFL，我们没核对）。
+- v4 默认字体基于 New Computer Modern，许可证是 GUST 字体许可证（GFL，与 LPPL 1.3c 等同）；少数字符取自 AMS 的 msam10（OFL）。
+  CTAN 上 New Computer Modern 登记为 GFL 或「GPL-3 加字体例外」二选一，后者与 ELK 同理不能用。
+
+GFL 不在 `AGENTS.md` 第 5 条的白名单里。issue 在 2026-12-11 关闭后又被重新打开，包里至今没有字体许可证的正式说明。作者的判断：MathJax 被大量网站和产品原样使用，
+上游没定论之前不为此改方案。所以现在照 npm 元数据把两个字体包记成 Apache-2.0，第三方声明里没有 GFL、OFL 全文和 New Computer Modern 的署名；
+v3 的 TeX 字体也一直只列了 Apache-2.0，缺的是同一部分。上游在包里写明字体许可证后，再决定补声明、把 GFL 加进字体白名单，还是改用 TeX 字体
+（`@mathjax/mathjax-tex-font`，GPT 2026-12-12 实测整套约 2.55 MB）。mhchem 字形扩展的字形出处没查到（未验证）。
 
 ## ADR-010 不做终端（已定）
 

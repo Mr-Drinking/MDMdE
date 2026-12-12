@@ -28,6 +28,8 @@ const DECLARED_IN_FILE = {
 // npm 包里没带许可证文件、由我们从上游仓库补上全文的包，全文放在 scripts/third-party-licenses/<名称>@<版本>/。
 // 按版本列：升级后先看新版本的包里有没有自带，没有再重新从上游取。source 和 fetched（取得日期）写进声明，说明全文从哪里来。
 const SUPPLIED_TEXTS = {
+  '@mathjax/mathjax-newcm-font@4.1.3': { source: 'https://github.com/mathjax/MathJax/blob/4.1.3/LICENSE', fetched: '2026-12-13' },
+  '@mathjax/mathjax-mhchem-font-extension@4.1.3': { source: 'https://github.com/mathjax/MathJax/blob/4.1.3/LICENSE', fetched: '2026-12-13' },
   '@vscode/l10n@0.0.18': { source: 'https://github.com/microsoft/vscode-l10n/blob/main/LICENSE', fetched: '2026-12-09' },
   'boolbase@1.0.0': { source: 'https://github.com/fb55/boolbase/blob/master/LICENSE', fetched: '2026-12-09' },
 };

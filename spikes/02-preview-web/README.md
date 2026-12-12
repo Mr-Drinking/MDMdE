@@ -49,6 +49,10 @@ npx --yes http-server dist -p 8123 -c-1
    （`src/mermaid-entry.js`）自己打包，打包时删掉 ELK 排版器的注册（`build.mjs` 的 `noElk`）。图里写了 `layout: elk`、
    `flowchart-elk` 时，Mermaid 改用默认的 dagre，照样出图（`test/verify.mjs` 第 6 节）。升级 Mermaid 后构建报 `noElk` 的错，
    先看它注册排版器的 `registerDefaultLayoutLoaders` 写法变了没有。
+4. **MathJax 4 不是 v3 那样的单文件。**（2026-12-13 升到 4.1.3，字体 NewCM，见 ADR-003）`tex-svg.js` 只带基础包，
+   扩展和字形都按需从 `dist/vendor/mathjax/` 加载，所以加载器的路径要按预览页自己的地址算（`<base>` 已经指向文稿）。
+   同步的 `tex2svg` 遇到没加载的部分会抛出「重试」，要用 `tex2svgPromise`。v3 全扩展版里自带的 8 个扩展要预载，
+   允许 `\require` 的扩展清单在 `src/mathjax.mjs`，构建脚本按同一份清单复制文件。`test/verify.mjs` 第 1c 节测这些。
 
 ## 原生端怎么接
 

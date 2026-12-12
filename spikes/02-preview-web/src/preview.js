@@ -13,6 +13,7 @@ import alertsPlugin from 'markdown-it-github-alerts';
 import hljs from 'highlight.js/lib/common';
 import DOMPurify from 'dompurify';
 import { parse as parseYaml } from 'yaml';
+import { loadMathJax } from './mathjax.mjs';
 
 const pick = (m) => (m && m.default) || m;
 const escapeHtml = (s) => String(s)
@@ -396,13 +397,10 @@ function toRichTextHtml(markdown) {
   return host.innerHTML;
 }
 
-// ---------- MathJax（Apache-2.0，单文件 SVG，只在文档里出现公式时才加载） ----------
+// ---------- MathJax 4（Apache-2.0，SVG 输出、NewCM 字形，只在文档里出现公式时才加载） ----------
 
 // 页面之后会用 <base> 指向文档所在目录，所以这里先把自带资源的地址解析成绝对地址。
 const SCRIPT_BASE = (document.currentScript && document.currentScript.src) || location.href;
-const MATHJAX_URL = new URL('vendor/mathjax-tex-svg.js', SCRIPT_BASE).href;
-const MATHJAX_SAFE_URL = new URL('vendor/mathjax-safe.js', SCRIPT_BASE).href;
-let mathjaxLoading = null;
 
 const MAX_MATH_CACHE = 256;
 const MAX_MATH_ITEMS = 400;
@@ -425,66 +423,9 @@ function cacheSet(map, key, val, limit) {
   }
 }
 
-function loadMathJax() {
-  if (!mathjaxLoading) {
-    mathjaxLoading = new Promise((resolve, reject) => {
-      if (window.MathJax && typeof window.MathJax.tex2svg === 'function') {
-        resolve(window.MathJax);
-        return;
-      }
-      window.MathJax = {
-        tex: {
-          tags: 'ams',
-          inlineMath: [],
-          displayMath: [],
-        },
-        svg: {
-          fontCache: 'local',
-          mtextInheritFont: true,
-          merrorInheritFont: true,
-        },
-        options: {
-          enableMenu: false,
-          renderActions: {
-            addMenu: [],
-          },
-          safeOptions: {
-            allow: { URLs: 'safe', classes: 'safe', cssIDs: 'safe', styles: 'none' },
-          },
-        },
-        startup: {
-          typeset: false,
-          ready() {
-            const safeScript = document.createElement('script');
-            safeScript.src = MATHJAX_SAFE_URL;
-            safeScript.onload = () => {
-              window.MathJax.startup.defaultReady();
-              if (typeof window.MathJax.svgStylesheet === 'function' && !document.getElementById('MJX-SVG-styles')) {
-                document.head.appendChild(window.MathJax.svgStylesheet());
-              }
-              resolve(window.MathJax);
-            };
-            safeScript.onerror = () => {
-              mathjaxLoading = null;
-              reject(new Error('MathJax safe 扩展加载失败'));
-            };
-            document.head.appendChild(safeScript);
-          },
-        },
-      };
-      const s = document.createElement('script');
-      s.src = MATHJAX_URL;
-      s.onerror = () => {
-        mathjaxLoading = null;
-        reject(new Error('MathJax 加载失败'));
-      };
-      document.head.appendChild(s);
-    });
-  }
-  return mathjaxLoading;
-}
-
-function renderSingleMathNode(MJ, el) {
+// v4 的字形分块按需加载，\ce 等扩展也是用到才加载：同步的 tex2svg 遇到没加载的部分会抛出「重试」，
+// 只能用 tex2svgPromise。MathJax 自己会把并发的转换排成队，这里不用再串起来。
+async function renderSingleMathNode(MJ, el, gen) {
   if (el.classList.contains('math-done')) return false;
   const srcEl = el.querySelector('.math-tex');
   const tex = srcEl ? srcEl.textContent : (el.__tex || '');
@@ -498,14 +439,15 @@ function renderSingleMathNode(MJ, el) {
     return true;
   }
   try {
-    const mjx = MJ.tex2svg(tex, { display });
+    const mjx = await MJ.tex2svgPromise(tex, { display });
+    if (gen !== renderGeneration || !el.isConnected) return false;
     el.replaceChildren(mjx);
     el.classList.add('math-done');
     cacheSet(mathCache, cacheKey, el.innerHTML, MAX_MATH_CACHE);
     return true;
   } catch (e) {
-    const errHtml = `<code class="math-error">${escapeHtml(tex)}</code>`;
-    el.innerHTML = errHtml;
+    if (gen !== renderGeneration || !el.isConnected) return false;
+    el.innerHTML = `<code class="math-error">${escapeHtml(tex)}</code>`;
     el.classList.add('math-done');
     return false;
   }
@@ -524,46 +466,42 @@ async function renderMath(root, gen) {
   for (let k = MAX_MATH_ITEMS; k < allNodes.length; k++) {
     allNodes[k].classList.add('math-error');
   }
-  const MJ = await loadMathJax();
+  const MJ = await loadMathJax(SCRIPT_BASE);
   if (gen !== renderGeneration) return 0;
   if (typeof MJ.texReset === 'function') MJ.texReset();
 
   if (nodes.length <= 24 || typeof IntersectionObserver !== 'function') {
-    let count = 0;
-    for (const el of nodes) {
-      if (gen !== renderGeneration) return count;
-      if (renderSingleMathNode(MJ, el)) count += 1;
-    }
-    return count;
+    const done = await Promise.all(nodes.map((el) => renderSingleMathNode(MJ, el, gen)));
+    return done.filter(Boolean).length;
   }
 
   // 公式很多时优先渲染视口附近元素，其余由 IntersectionObserver 按需渲染，避免阻塞内存
-  let count = 0;
   const vh = window.innerHeight || 900;
+  const visible = [];
   const pending = [];
   for (const el of nodes) {
     const rect = el.getBoundingClientRect();
-    if (rect.top < vh * 1.6 && rect.bottom > -vh * 0.5) {
-      if (renderSingleMathNode(MJ, el)) count += 1;
-    } else {
-      pending.push(el);
-    }
+    if (rect.top < vh * 1.6 && rect.bottom > -vh * 0.5) visible.push(el);
+    else pending.push(el);
   }
+  const done = await Promise.all(visible.map((el) => renderSingleMathNode(MJ, el, gen)));
+  if (gen !== renderGeneration) return 0;
   if (pending.length) {
-    mathObserver = new IntersectionObserver((entries) => {
+    const observer = new IntersectionObserver((entries) => {
       if (gen !== renderGeneration) {
-        mathObserver?.disconnect();
+        observer.disconnect();
         return;
       }
       for (const entry of entries) {
         if (!entry.isIntersecting) continue;
-        renderSingleMathNode(MJ, entry.target);
-        mathObserver?.unobserve(entry.target);
+        observer.unobserve(entry.target);
+        renderSingleMathNode(MJ, entry.target, gen);
       }
     }, { rootMargin: '800px 0px' });
-    for (const el of pending) mathObserver.observe(el);
+    mathObserver = observer;
+    for (const el of pending) observer.observe(el);
   }
-  return count;
+  return done.filter(Boolean).length;
 }
 
 // ---------- Mermaid：只在文档里出现时才加载（沿用 Mermaid 自身样式，不额外放按钮交互） ----------

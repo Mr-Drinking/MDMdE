@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { writeThirdPartyNotices } from '../../scripts/third-party-notices.mjs';
+import { texExtensions } from './src/mathjax.mjs';
 
 const root = new URL('.', import.meta.url).pathname;
 const dist = path.join(root, 'dist');
@@ -80,9 +81,23 @@ fs.writeFileSync(path.join(dist, 'preview.css'),
   + fs.readFileSync(path.join(root, 'src/extra.css'), 'utf8'));
 fs.copyFileSync(nm('github-markdown-css/github-markdown.css'), path.join(dist, 'vendor/github-markdown.css'));
 
-// MathJax（Apache-2.0）：单文件全扩展 SVG 构建 + ui/safe 安全过滤扩展，文档里出现数学公式时才按需加载
-fs.copyFileSync(nm('mathjax/es5/tex-svg-full.js'), path.join(dist, 'vendor/mathjax-tex-svg.js'));
-fs.copyFileSync(nm('mathjax/es5/ui/safe.js'), path.join(dist, 'vendor/mathjax-safe.js'));
+// MathJax 4 的 tex-svg 已带 NewCM 基本字形。保留加载器的目录结构，只分发 SVG 用到的脚本。
+const mathFiles = [];
+function copyMathFile(pkg, source) {
+  const dir = 'node_modules/' + pkg;
+  const prefix = pkg === 'mathjax' ? '' : 'fonts/' + path.basename(pkg) + '/';
+  const file = 'vendor/mathjax/' + prefix + source;
+  fs.mkdirSync(path.dirname(path.join(dist, file)), { recursive: true });
+  fs.copyFileSync(path.join(root, dir, source), path.join(dist, file));
+  mathFiles.push({ dir, file });
+}
+for (const file of ['tex-svg.js', 'ui/safe.js', 'a11y/assistive-mml.js']) copyMathFile('mathjax', file);
+for (const name of texExtensions) copyMathFile('mathjax', 'input/tex/extensions/' + name + '.js');
+const newcm = '@mathjax/mathjax-newcm-font';
+const glyphs = fs.readdirSync(nm(newcm + '/svg/dynamic')).filter((f) => f.endsWith('.js')).sort();
+if (!glyphs.length) throw new Error('没有找到 NewCM 的 SVG 字形数据');
+for (const file of glyphs) copyMathFile(newcm, 'svg/dynamic/' + file);
+copyMathFile('@mathjax/mathjax-mhchem-font-extension', 'svg.js');
 
 for (const f of fs.readdirSync(path.join(root, 'public'))) fs.copyFileSync(path.join(root, 'public', f), path.join(dist, f));
 // 演示和测试用的样例文档
@@ -97,8 +112,7 @@ const components = writeThirdPartyNotices({
     { metafile: mermaidBuild.metafile, label: toDist },
   ],
   copied: [
-    { dir: 'node_modules/mathjax', file: 'vendor/mathjax-tex-svg.js' },
-    { dir: 'node_modules/mathjax', file: 'vendor/mathjax-safe.js' },
+    ...mathFiles,
     { dir: 'node_modules/github-markdown-css', file: 'vendor/github-markdown.css' },
     { dir: 'node_modules/highlight.js', file: 'preview.css' },
   ],
@@ -112,11 +126,17 @@ const tally = {};
 for (const c of components) tally[c.license] = (tally[c.license] || 0) + 1;
 console.log(`第三方声明：${components.length} 个组件`, JSON.stringify(tally));
 
-const size = (p) => {
-  const b = fs.readFileSync(path.join(dist, p));
-  return `${(b.length / 1024).toFixed(0)} KB（gzip ${(gzipSync(b).length / 1024).toFixed(0)} KB）`;
+const size = (...files) => {
+  let raw = 0, gz = 0;
+  for (const file of files) {
+    const b = fs.readFileSync(path.join(dist, file));
+    raw += b.length;
+    gz += gzipSync(b).length;
+  }
+  return `${(raw / 1024).toFixed(0)} KiB（gzip ${(gz / 1024).toFixed(0)} KiB）`;
 };
 console.log('preview.js               ', size('preview.js'));
-console.log('vendor/mathjax-tex-svg.js', size('vendor/mathjax-tex-svg.js'));
+console.log('vendor/mathjax/tex-svg.js', size('vendor/mathjax/tex-svg.js'));
+console.log('MathJax（含扩展和字形）   ', size(...mathFiles.map(({ file }) => file)));
 console.log('vendor/mermaid.min.js    ', size('vendor/mermaid.min.js'));
 console.log('preview.css              ', size('preview.css'));

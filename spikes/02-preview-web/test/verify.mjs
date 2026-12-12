@@ -106,6 +106,69 @@ const cjkWithSynthesis = await shotPair(control);
 const formulasWithSynthesis = await formulaShots();
 await page.evaluate(() => document.head.lastElementChild.remove());
 
+// ---- 1c. MathJax 4：扩展按需加载、NewCM 分块字形、全部离线 ----
+// v4 的 tex-svg 不像 v3 的 tex-svg-full 那样内置全部扩展，字形也拆成了按需加载的文件；
+// 这些都要从包内的 vendor/mathjax 取到，不能去 CDN，也不能出错误框或退回系统字体。
+const mathRequests = [];
+const onMathResponse = (res) => {
+  if (res.url().includes('/vendor/mathjax/')) mathRequests.push({ path: new URL(res.url()).pathname, status: res.status() });
+};
+const onMathRequest = (req) => {
+  if (!req.url().startsWith(origin)) mathRequests.push({ path: req.url(), status: 'outside' });
+};
+page.on('response', onMathResponse);
+page.on('request', onMathRequest);
+const mathCases = [
+  ['mhchem', String.raw`\ce{2H2 + O2 -> 2H2O}`],
+  ['mhchem 平衡箭头', String.raw`\ce{CO2 + C <=> 2CO}`],
+  ['矩阵', String.raw`\begin{pmatrix} a & b \\ c & d \end{pmatrix}`],
+  ['align 编号', String.raw`\begin{align} x &= 1 \\ y &= 2 \end{align}`],
+  ['mathtools dcases', String.raw`\begin{dcases} x & x > 0 \\ -x & x \le 0 \end{dcases}`],
+  ['黑板体小写和数字', String.raw`\mathbb{a}\mathbb{z}\mathbb{1}`],
+  ['哥特体和花体', String.raw`\mathfrak{G}\mathcal{L}\mathscr{H}`],
+  ['cancel', String.raw`\cancel{x} + \bcancel{y}`],
+  ['boldsymbol', String.raw`\boldsymbol{\alpha\beta}`],
+  ['braket', String.raw`\braket{\phi|\psi}`],
+  ['upgreek', String.raw`\upalpha\upbeta`],
+  ['gensymb', String.raw`30\degree`],
+  ['extpfeil', String.raw`A \xtwoheadrightarrow{f} B`],
+  ['西里尔字母', String.raw`\unicode{x416}\unicode{x44F}`],
+];
+const blocked = String.raw`\require{setoptions}\setOptions{tags=none} x`;
+const mathMd = [
+  ...mathCases.flatMap(([, tex]) => ['$$', tex, '$$', '']),
+  '$$', blocked, '$$', '',
+].join('\n');
+await page.evaluate((t) => window.MDPreview.render(t), mathMd);
+const mathResult = await page.evaluate(() => Array.from(document.querySelectorAll('#content .math-block')).map((el) => ({
+  rendered: !!el.querySelector('mjx-container svg'),
+  error: !!el.querySelector('[data-mjx-error], mjx-merror, .math-error') || el.classList.contains('math-error'),
+  // 字体里没有的字符会退成 SVG <text>，靠系统字体显示。mtext 按配置本来就用正文字体；
+  // align 的编号列另有空的 <text> 占位：这两种都不算
+  fallbackText: Array.from(el.querySelectorAll('mjx-container svg text'))
+    .filter((t) => t.textContent.trim() && t.closest('[data-mml-node]')?.getAttribute('data-mml-node') !== 'mtext').length,
+})));
+page.off('response', onMathResponse);
+page.off('request', onMathRequest);
+const mathOk = mathResult.slice(0, mathCases.length);
+const badMath = mathCases.map(([name], i) => ({ name, ...mathOk[i] })).filter((r) => !r.rendered || r.error || r.fallbackText);
+const mathFailures = mathRequests.filter((r) => r.status !== 200);
+const loaded = (part) => mathRequests.some((r) => r.status === 200 && r.path.includes(part));
+report.mathjax4 = {
+  公式: mathCases.length,
+  有问题的: badMath,
+  请求的资源: mathRequests.length,
+  失败或越界的请求: mathFailures,
+  未放行的扩展被拦住: mathResult[mathCases.length]?.error === true,
+};
+assert.deepEqual(badMath, [], '每个公式都应排出 SVG 路径，不出错误框、不退回系统字体');
+assert.deepEqual(mathFailures, [], 'MathJax 的扩展和字形都要从包内取到');
+assert.ok(loaded('/input/tex/extensions/mhchem.js'), '\\ce 应按需加载 mhchem 扩展');
+assert.ok(loaded('/fonts/mathjax-mhchem-font-extension/svg.js'), '\\ce 应加载 mhchem 字形');
+assert.ok(loaded('/fonts/mathjax-newcm-font/svg/dynamic/double-struck.js'), '黑板体小写应加载 NewCM 分块字形');
+assert.ok(!loaded('setoptions'), '未放行的扩展不应被请求');
+assert.equal(report.mathjax4.未放行的扩展被拦住, true, '\\require 未放行的扩展应报错');
+
 await page.evaluate((t) => window.MDPreview.render(t), '*中文强调* 与 *English emphasis*，还有 <i>斜体标签</i>、<cite>引用标题</cite>。\n');
 const ems = page.locator('#content em');
 report.italics = {

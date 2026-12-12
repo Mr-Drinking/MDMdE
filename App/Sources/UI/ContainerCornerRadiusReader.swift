@@ -12,11 +12,13 @@ import UIKit
 /// 用的时候要 `.ignoresSafeArea()`：只铺到安全区时它比面板矮一截（底部主屏指示条那 34pt），读出来的是缩进去那一块的同心圆角，偏小。
 /// 试过不行的：`containerCornerOffset(_:sizeToFit:)` 对面板里的底栏没有作用（iOS 27.2 模拟器）。
 struct ContainerCornerRadiusReader: UIViewRepresentable {
+    let onAttach: (UIView) -> Void
     let onChange: (CGFloat) -> Void
 
     func makeUIView(context: Context) -> ProbeView {
         let view = ProbeView()
         view.onChange = onChange
+        onAttach(view)
         return view
     }
 

@@ -72,9 +72,13 @@ public struct ScrollChromeModel: Sendable {
         case none, up, down
     }
 
+    /// 顶栏收完至少要滚这么远：Safari「底部」模式里地址栏收成小胶囊约滚 48pt（iOS 27.2 模拟器录屏，慢拖）。
+    /// 斟酌顶栏两种形态的高度差很小，按高度差算手指一动就收完。
+    public static let minimumCollapseDistance = 48.0
+
     /// 1 = 顶栏完全展开，0 = 完全收起（Chromium 的 progress_）。
     public private(set) var progress: Double = 1
-    /// 顶栏完全展开与收起的高度差（Chromium 的 get_toolbar_height_delta）：内容滚过这么多，顶栏从展开变成收起。
+    /// 顶栏从展开到完全收起所需的滚动距离（Chromium 的 get_toolbar_height_delta）。
     public var toolbarHeightDelta: Double
     /// 内容顶部留白：滚到最顶时内容偏移是 -topInset（Chromium 的 top_inset_）。
     public var topInset: Double = 0
@@ -93,7 +97,7 @@ public struct ScrollChromeModel: Sendable {
     /// 算进度的基准位移；nan 表示还没有（Chromium 的 base_offset_ = NAN）。
     private var baseOffset: Double = .nan
 
-    public init(toolbarHeightDelta: Double) {
+    public init(toolbarHeightDelta: Double = minimumCollapseDistance) {
         self.toolbarHeightDelta = toolbarHeightDelta
     }
 
@@ -213,8 +217,9 @@ public struct ScrollChromeModel: Sendable {
 
     /// 顶栏的高度变了（转屏、显示或隐藏标签条）：基准位移作废，下次滚动重算（FullscreenModel::ToolbarsHeightDidChange）。
     public mutating func toolbarHeightsDidChange(delta: Double) {
-        guard delta != toolbarHeightDelta else { return }
-        toolbarHeightDelta = delta
+        let distance = max(Self.minimumCollapseDistance, delta)
+        guard distance != toolbarHeightDelta else { return }
+        toolbarHeightDelta = distance
         baseOffset = .nan
     }
 

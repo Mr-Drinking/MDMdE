@@ -8,6 +8,37 @@ import XCTest
 /// Chrome 式顶栏收起进度（移植自 Chromium 的 FullscreenModel，见 ScrollChromeModel.swift）。
 final class ScrollChromeModelTests: XCTestCase {
 
+    func testDefaultCollapseDistanceKeepsShortDragExpanded() {
+        var model = ScrollChromeModel()
+        model.toolbarHeightsDidChange(delta: 4)
+        XCTAssertEqual(model.toolbarHeightDelta, ScrollChromeModel.minimumCollapseDistance)
+        model.handle(editor(.dragBegan, 0))
+        model.handle(editor(.scrolled, 20))
+        XCTAssertGreaterThan(model.progress, 0.5)
+        model.handle(editor(.dragEnded, 20))
+        model.handle(editor(.scrollEnded, 20))
+        XCTAssertEqual(model.progress, 1)
+
+        model.handle(editor(.dragBegan, 20))
+        model.handle(editor(.scrolled, 44))
+        XCTAssertEqual(model.progress, 0.5, accuracy: 0.0001)
+        model.handle(editor(.scrolled, 68))
+        XCTAssertEqual(model.progress, 0)
+    }
+
+    func testCollapseDistanceRespectsTallerToolbarAndShortPage() {
+        var model = ScrollChromeModel()
+        model.toolbarHeightsDidChange(delta: 96)
+        XCTAssertEqual(model.toolbarHeightDelta, 96)
+        model.toolbarHeightsDidChange(delta: 44)
+        XCTAssertEqual(model.toolbarHeightDelta, ScrollChromeModel.minimumCollapseDistance)
+        // 正文连同顶部留白只能滚 46pt：比高度差长，比收起距离短。
+        model.handle(editor(.dragBegan, -103, contentHeight: 817))
+        model.handle(editor(.scrolled, -57, contentHeight: 817))
+        XCTAssertFalse(model.canCollapseToolbar)
+        XCTAssertEqual(model.progress, 1)
+    }
+
     /// 顶栏可收 40pt，顶部留白 60pt，可见 700pt，内容 3000pt；手指按下、开始滚动。
     private func makeModel() -> ScrollChromeModel {
         var model = ScrollChromeModel(toolbarHeightDelta: 40)

@@ -24,6 +24,7 @@ struct WorkspaceShell: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var scrollChrome = ScrollChromeState()
+    @State private var sheetExit = FileSheetExit()
     /// 本窗口的编辑器正在输入（只认斟酌自己的文本视图，提示框里的输入框不算）。
     @State private var isEditorFocused = false
     /// 焦点从正文交给系统查找框后，实体键盘下也要保持文件面板收起。
@@ -70,17 +71,31 @@ struct WorkspaceShell: View {
             }
             // 弹窗挂在当前可见的那一层：常驻面板在显示时从面板上弹出，否则从主界面弹出
             .modifier(WindowModals(isActive: !sheetVisible))
-            .sheet(isPresented: Binding(
-                get: { sheetVisible },
-                set: { _ in }
-            ), onDismiss: { model.presentPendingFind() }) {
-                PersistentFileSheet(windowHeight: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom)
-                    .environment(model)
-                    // 顶上的「文件」标题栏、底部的控制栏下都用柔和的滚动边缘效果
-                    .scrollEdgeEffectStyle(.soft, for: .vertical)
-                    .preferredColorScheme(model.editorPreferences.theme.colorScheme)
-                    .modifier(WindowModals(isActive: sheetVisible))
+            // 单独挂在背景上，只关面板的退场动画，不影响地址栏、正文或其他弹窗。
+            .background {
+                Color.clear
+                    .sheet(isPresented: .constant(sheetVisible), onDismiss: {
+                        sheetExit.slideDown()
+                        model.presentPendingFind()
+                    }) {
+                        PersistentFileSheet(
+                            windowHeight: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom,
+                            exit: sheetExit
+                        )
+                        .environment(model)
+                        .scrollEdgeEffectStyle(.soft, for: .vertical)
+                        .preferredColorScheme(model.editorPreferences.theme.colorScheme)
+                        .modifier(WindowModals(isActive: sheetVisible))
+                    }
+                    .transaction(value: sheetVisible) { transaction in
+                        if !sheetVisible && !usesSidebar { transaction.disablesAnimations = true }
+                    }
             }
+            .onChange(of: sheetVisible) { _, visible in
+                sheetExit.cancel()
+                if !visible && !usesSidebar { sheetExit.prepare() }
+            }
+            .onDisappear { sheetExit.cancel() }
             .onAppear {
                 model.usesSidebarLayout = usesSidebar
             }
@@ -147,7 +162,7 @@ struct WorkspaceShell: View {
     }
 
     /// 窄屏常驻文件面板此刻是否显示：编辑正文、编辑地址栏时收起，键盘和格式条完全退下后才出来；有弹窗时保持弹出那一刻的状态。
-    /// 往下滚时不收，只收顶栏（作者定，2026-12-10）：系统关面板时往右下斜着退场，改成沉到零高的档位又会在底边留一条缝（13 mini 模拟器）。
+    /// 往下滚时不收，只收顶栏（作者定，2026-12-10）。
     private func persistentSheetVisible(usesSidebar: Bool) -> Bool {
         guard !usesSidebar else { return false }
         if let pinned = pinnedSheetVisibility { return pinned }
@@ -289,9 +304,49 @@ private struct SplitStyleForHeight: ViewModifier {
 
 // MARK: - 窄屏常驻文件面板（底部是 Safari 式控制栏）
 
+/// 系统把浮动面板斜着移向右下角。键盘弹出时直接关闭面板，只让原位置的画面竖直下滑。
+/// 量圆角的视图铺满面板，转到窗口坐标就能得到系统缩放后玻璃的实际位置。
+private final class FileSheetExit {
+    weak var surface: UIView?
+    private weak var snapshot: UIView?
+
+    func cancel() {
+        snapshot?.removeFromSuperview()
+        snapshot = nil
+    }
+
+    /// 先盖在原位。首次弹键盘时系统可能晚几帧才撤掉面板，提前移动会露出两条底栏。
+    func prepare() {
+        guard !UIAccessibility.isReduceMotionEnabled, let surface, let window = surface.window else { return }
+        let frame = surface.convert(surface.bounds, to: window)
+        guard !frame.isEmpty, frame.intersects(window.bounds),
+              let snapshot = window.resizableSnapshotView(from: frame, afterScreenUpdates: false, withCapInsets: .zero)
+        else { return }
+        snapshot.frame = frame
+        snapshot.isUserInteractionEnabled = false
+        snapshot.accessibilityElementsHidden = true
+        let scale = frame.height / surface.bounds.height
+        snapshot.layer.cornerRadius = surface.effectiveRadius(corner: [.bottomLeft, .bottomRight]) * scale
+        snapshot.clipsToBounds = true
+        window.addSubview(snapshot)
+        self.snapshot = snapshot
+    }
+
+    func slideDown() {
+        guard let snapshot, let window = snapshot.window else { return }
+        let distance = window.bounds.maxY - snapshot.frame.minY
+        UIView.animate(withDuration: 0.22, delay: 0, options: .curveEaseIn) {
+            snapshot.transform = CGAffineTransform(translationX: 0, y: distance)
+        } completion: { _ in
+            snapshot.removeFromSuperview()
+        }
+    }
+}
+
 private struct PersistentFileSheet: View {
     /// 整个窗口的高度（含安全区），用来估算面板此刻离中等、全高两档有多远。
     let windowHeight: CGFloat
+    let exit: FileSheetExit
     @Environment(WindowModel.self) private var model
     /// 面板此刻的实际高度。拖动时系统一帧帧改面板的高度，这里跟着变，不等松手后档位改了才变。
     @State private var liveHeight: CGFloat = WindowModel.collapsedFileSheetHeight
@@ -352,7 +407,7 @@ private struct PersistentFileSheet: View {
         }
         .ignoresSafeArea(.container, edges: .bottom)
         .background {
-            ContainerCornerRadiusReader { cornerRadius = $0 }
+            ContainerCornerRadiusReader(onAttach: { exit.surface = $0 }) { cornerRadius = $0 }
                 .ignoresSafeArea()
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
@@ -1006,6 +1061,7 @@ private struct TabDetailWorkspace: View {
 
                 if shouldShowTabStrip {
                     TabStripView()
+                        .topChromeAccessory(anchor: .top)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }

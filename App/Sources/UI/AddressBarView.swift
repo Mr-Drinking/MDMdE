@@ -8,42 +8,13 @@ import MarkdownCore
 import SwiftUI
 import UIKit
 
-struct MinimizedAddressPill: View {
-    /// 胶囊上方的留白，算在点按区里
-    var topPadding: CGFloat = 0
-    let onRestore: () -> Void
-    @Environment(WindowModel.self) private var model
-    @ScaledMetric(relativeTo: .caption) private var capsuleHeight: CGFloat = 28
-
-    var body: some View {
-        Button(action: onRestore) {
-            HStack(spacing: 5) {
-                if let doc = model.currentDocument {
-                    Image(systemName: model.currentDisplay == .preview ? "eye" : "doc.text")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Text(WorkspacePath.name(of: doc))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                } else {
-                    Text("斟酌")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                }
-            }
-            .padding(.horizontal, 14)
-            .frame(minHeight: capsuleHeight)
-            .glassEffect(.regular.interactive(), in: Capsule())
-            // 点按区至少 44pt 高，胶囊上方的留白也算在里面，顶栏只比原来（留白 + 胶囊 + 4pt）多出凑够 44pt 的那一点。
-            // 不能把点按区伸到顶栏外面：出了顶栏的触摸直接交给下面的正文（iOS 27.2 模拟器实测）
-            .padding(.top, topPadding)
-            .padding(.bottom, 4)
-            .frame(minHeight: 44, alignment: .top)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("展开地址栏与工具栏")
+private extension View {
+    /// 第一行跟着窗口控制按钮让位，标签条仍用整行。避让区内侧留 12pt（同 Safari），
+    /// 外侧再留 2pt，没遇到窗口按钮时两端仍是原来的 14pt。
+    func topBarMargins() -> some View {
+        padding(.horizontal, 12)
+            .containerCornerOffset(.horizontal, sizeToFit: true)
+            .padding(.horizontal, 2)
     }
 }
 
@@ -68,7 +39,7 @@ struct CompactTopBar: View {
                 .transition(.opacity)
             }
         }
-        .padding(.horizontal, 14)
+        .topBarMargins()
         .animation(.easeInOut(duration: 0.22), value: model.isAddressEditing)
     }
 }
@@ -98,9 +69,11 @@ struct WideTopBar: View {
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: Circle())
                 .accessibilityLabel(model.isSidebarShown(compactHeight: verticalSizeClass == .compact) ? "隐藏边栏" : "显示边栏")
+                .topChromeAccessory(anchor: .trailing)
                 .transition(.opacity)
 
                 NavHistoryCapsule(usesSidebar: usesSidebar, compactHeight: barHeight)
+                    .topChromeAccessory(anchor: .trailing)
                     .transition(.opacity)
 
                 if isRegularWidth { Spacer(minLength: 4) }
@@ -127,80 +100,187 @@ struct WideTopBar: View {
                     allowsSplit: usesSidebar,
                     compactHeight: barHeight
                 )
+                .topChromeAccessory(anchor: .leading)
                 .transition(.opacity)
             }
         }
-        .padding(.horizontal, 14)
+        .topBarMargins()
         .animation(.easeInOut(duration: 0.22), value: model.isAddressEditing)
     }
 }
 
+/// 地址胶囊。顶栏收起时不换成另一颗胶囊，而是这一颗玻璃连续缩小、挪到顶上正中（照 Safari「底部」模式）：
+/// 文件名一直留着、跟着缩小，前面的路径先淡出、收窄；收过一半后点它是展开顶栏。
+/// 胶囊在 HStack 里占的位置不变，变的只是画出来的那一层，旁边的按钮不跟着挪。
 private struct AddressCapsule: View {
     let usesSidebar: Bool
     var height: CGFloat = 44
     @Environment(WindowModel.self) private var model
+    @Environment(\.topChromeMorph) private var morph
+    /// 胶囊在顶栏里占的位置（展开时的样子）
+    @State private var slot: CGRect = .zero
+    /// 只有图标和文件名时，标签按展开时字号的宽度
+    @State private var collapsedLabelWidth: CGFloat = 0
+
+    /// 收起后文字缩到多大：说明文字（12pt）比副标题（15pt）
+    private static let collapsedLabelScale: CGFloat = 0.8
+    private static let labelPadding: CGFloat = 14
 
     var body: some View {
-        @Bindable var model = model
-
-        ZStack {
-            if model.isAddressEditing {
-                HStack(spacing: 8) {
-                    Image(systemName: model.quickOpenMode == .text ? "text.magnifyingglass" : "magnifyingglass")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.secondary)
-
-                    AutoSelectTextField(
-                        text: $model.addressQuery,
-                        placeholder: model.quickOpenMode == .text ? "在全部文稿中查找" : "搜索文件或输入路径",
-                        onSubmit: {
-                            _ = model.submitAddress(model.addressQuery, usesSidebar: usesSidebar)
-                        },
-                        onEscape: {
-                            model.endAddressEditing()
-                        }
-                    )
-                    .frame(maxWidth: .infinity, minHeight: 38)
-
-                    if !model.addressQuery.isEmpty {
-                        Button { model.addressQuery = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 17))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("清除文本")
-                    }
-                }
-                .padding(.horizontal, 14)
-                .transition(.opacity)
-            } else {
-                ZStack {
-                    Capsule().fill(Color.primary.opacity(0.001))
-                    idleAddressLabel.padding(.horizontal, 14)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Capsule())
-                .contentShape(.contextMenuPreview, Capsule())
-                .onTapGesture { model.beginAddressEditing() }
-                .contextMenu { addressContextMenu }
-                // 图标和文字合成一个元素，VoiceOver 不再读两遍（审计第十节第 6 部分）
-                .accessibilityElement(children: .ignore)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityLabel(model.currentAddressDisplayText.isEmpty ? "搜索或输入路径" : model.currentAddressDisplayText)
-                .accessibilityAction { model.beginAddressEditing() }
-                .transition(.opacity)
+        Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(TopChromeMorph.space)) } action: { slot = $0 }
+            // 收起后的小胶囊要和这一行（窗口按钮）对齐
+            .preference(key: TopChromeFirstRowMidY.self, value: slot.midY)
+            .background {
+                // 量只剩图标和文件名时的宽度，算收起后的小胶囊有多宽
+                idleAddressLabel(collapse: 1)
+                    .fixedSize()
+                    .hidden()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { collapsedLabelWidth = $0 }
             }
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: height)
-        .glassEffect(.regular.interactive(), in: Capsule())
+            .overlay { capsule }
     }
 
+    private var capsule: some View {
+        let isEditing = model.isAddressEditing
+        // 编辑地址栏时顶栏固定展开
+        let collapse = isEditing ? 0 : (morph?.collapse ?? 0)
+        let isCollapsed = !isEditing && (morph?.isCollapsed ?? false)
+        let frame = visualFrame(collapse: collapse)
+
+        return idleContent(collapse: collapse, frame: frame, isCollapsed: isCollapsed, isEditing: isEditing)
+            .frame(width: frame?.size.width, height: frame?.size.height)
+            .frame(maxWidth: frame == nil ? .infinity : nil, maxHeight: frame == nil ? .infinity : nil)
+            .glassEffect(.regular.interactive(), in: Capsule())
+            // 长按菜单挂在玻璃外面，预览是整颗胶囊。挂在里面时预览只有文字：贴着屏幕顶边的预览会被系统往下挪出边距，
+            // 玻璃留在原地，文字掉到胶囊下沿（iOS 27.2 模拟器：iPhone 竖屏约 16pt，iPad 全屏约 22pt、窗口化约 44pt）。
+            .contentShape(.contextMenuPreview, Capsule())
+            .contextMenu {
+                if !isEditing && !isCollapsed { addressContextMenu }
+            }
+            // 输入框叠在玻璃上面、不在长按菜单的范围里：包在里面时点输入框没反应，光标放不进去
+            .overlay {
+                if isEditing {
+                    editingContent
+                        .transition(.opacity)
+                }
+            }
+            .offset(frame?.offset ?? .zero)
+    }
+
+    private struct VisualFrame {
+        var size: CGSize
+        var offset: CGSize
+        var labelScale: CGFloat
+        /// 标签按原字号排时可用的宽度（缩放前）
+        var labelWidth: CGFloat
+    }
+
+    /// 胶囊此刻画在哪：从占的位置连续变到顶上正中的小胶囊。完全展开时返回 nil，铺满占的位置：
+    /// 量到的位置是动画的终点，开始编辑地址栏时胶囊以动画变宽，照量到的值画会一下子跳过去。
+    private func visualFrame(collapse: CGFloat) -> VisualFrame? {
+        guard collapse > 0, slot.width > 0, slot.height > 0, let morph,
+              morph.collapsedLane.upperBound > morph.collapsedLane.lowerBound else { return nil }
+        let lane = morph.collapsedLane
+        let scale = 1 - (1 - Self.collapsedLabelScale) * collapse
+        let collapsedWidth = min(
+            max(morph.collapsedHeight, collapsedLabelWidth * Self.collapsedLabelScale + 2 * Self.labelPadding),
+            slot.width,
+            lane.upperBound - lane.lowerBound
+        )
+        let width = slot.width + (collapsedWidth - slot.width) * collapse
+        let height = slot.height + (morph.collapsedHeight - slot.height) * collapse
+        // 放在顶栏正中；会碰到窗口按钮时往旁边让，让到刚好不碰
+        let centerX = min(max(morph.chromeWidth / 2, lane.lowerBound + collapsedWidth / 2), lane.upperBound - collapsedWidth / 2)
+        let target = CGPoint(x: centerX, y: morph.collapsedTop + morph.collapsedHeight / 2)
+        return VisualFrame(
+            size: CGSize(width: width, height: height),
+            offset: CGSize(width: (target.x - slot.midX) * collapse, height: (target.y - slot.midY) * collapse),
+            labelScale: scale,
+            labelWidth: max(0, (width - 2 * Self.labelPadding) / scale)
+        )
+    }
+
+    private var editingContent: some View {
+        @Bindable var model = model
+        return HStack(spacing: 8) {
+            Image(systemName: model.quickOpenMode == .text ? "text.magnifyingglass" : "magnifyingglass")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            AutoSelectTextField(
+                text: $model.addressQuery,
+                placeholder: model.quickOpenMode == .text ? "在全部文稿中查找" : "搜索文件或输入路径",
+                onSubmit: {
+                    _ = model.submitAddress(model.addressQuery, usesSidebar: usesSidebar)
+                },
+                onEscape: {
+                    model.endAddressEditing()
+                }
+            )
+            .frame(maxWidth: .infinity, minHeight: 38)
+
+            if !model.addressQuery.isEmpty {
+                Button { model.addressQuery = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 17))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除文本")
+            }
+        }
+        .padding(.horizontal, Self.labelPadding)
+    }
+
+    private func idleContent(collapse: CGFloat, frame: VisualFrame?, isCollapsed: Bool, isEditing: Bool) -> some View {
+        ZStack {
+            Capsule().fill(Color.primary.opacity(0.001))
+            // 标签按原字号排、整体缩小；外面再按胶囊里实际可用的宽度占位，不撑大胶囊
+            idleAddressLabel(collapse: collapse)
+                .frame(width: frame?.labelWidth)
+                .scaleEffect(frame?.labelScale ?? 1)
+                .frame(width: frame.map { max(0, $0.size.width - 2 * Self.labelPadding) })
+                .padding(.horizontal, frame == nil ? Self.labelPadding : 0)
+                // 编辑时让给上面那层输入框
+                .opacity(isEditing ? 0 : 1)
+        }
+        // 收起后的小胶囊只有 28pt 高，点按区上下补到 44pt
+        .contentShape(PillHitShape(minHeight: isCollapsed ? 44 : 0))
+        .onTapGesture {
+            if isEditing { return }
+            if isCollapsed {
+                morph?.restore()
+            } else {
+                model.beginAddressEditing()
+            }
+        }
+        // 图标和文字合成一个元素，VoiceOver 不再读两遍（审计第十节第 6 部分）
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(isCollapsed ? "展开地址栏与工具栏" : accessibilityAddress)
+        .accessibilityAction {
+            if isCollapsed {
+                morph?.restore()
+            } else {
+                model.beginAddressEditing()
+            }
+        }
+        // 编辑时只读上面那层输入框
+        .accessibilityHidden(isEditing)
+    }
+
+    private var accessibilityAddress: String {
+        model.currentAddressDisplayText.isEmpty ? "搜索或输入路径" : model.currentAddressDisplayText
+    }
+
+    /// `collapse`：0 = 展开，1 = 收起。收起时路径先淡出、再收窄，文件名一直在。
     @ViewBuilder
-    private var idleAddressLabel: some View {
+    private func idleAddressLabel(collapse: CGFloat) -> some View {
         switch model.currentPage {
         case .startPage:
             HStack(spacing: 6) {
@@ -220,17 +300,28 @@ private struct AddressCapsule: View {
                 Image(systemName: model.currentDisplay == .preview ? "eye" : "doc.text")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.secondary)
-                Group {
-                    if folder.isEmpty {
-                        Text(fileName)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                    } else {
-                        Text("\(Text("\(folder)/").font(.subheadline).foregroundStyle(.secondary))\(Text(fileName).font(.subheadline.weight(.semibold)).foregroundStyle(.primary))")
+                HStack(spacing: 0) {
+                    if !folder.isEmpty {
+                        // 收起时路径从左边收窄、同时淡出，图标和文件名之间不空出一截。
+                        // 放不下时先省略路径的开头，文件名优先
+                        let remaining = max(0, 1 - collapse / 0.7)
+                        CollapsingWidth(fraction: remaining) {
+                            Text("\(folder)/")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.head)
+                        }
+                        .clipped()
+                        .opacity(Double(remaining * remaining))
                     }
+                    Text(fileName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                        .layoutPriority(1)
                 }
-                .lineLimit(1)
-                .truncationMode(.head)
             }
         }
     }
@@ -287,6 +378,43 @@ private struct AddressCapsule: View {
                 }
             }
         }
+    }
+}
+
+/// 按比例收窄子视图占的宽度：子视图仍按原来的宽度排，贴右边放，左边超出的部分由外面裁掉。
+private struct CollapsingWidth: Layout {
+    var fraction: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let size = child.sizeThatFits(childProposal(proposal))
+        return CGSize(width: size.width * fraction, height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        let size = child.sizeThatFits(childProposal(proposal))
+        child.place(
+            at: CGPoint(x: bounds.maxX, y: bounds.midY),
+            anchor: .trailing,
+            proposal: ProposedViewSize(width: size.width, height: bounds.height)
+        )
+    }
+
+    /// 只能占比例宽度时，子视图可以按除回去的宽度排，不提前省略
+    private func childProposal(_ proposal: ProposedViewSize) -> ProposedViewSize {
+        guard let width = proposal.width, fraction < 1 else { return proposal }
+        return ProposedViewSize(width: fraction > 0 ? width / fraction : .infinity, height: proposal.height)
+    }
+}
+
+/// 点按区：上下补到至少 `minHeight` 高。
+private nonisolated struct PillHitShape: Shape {
+    var minHeight: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let extra = max(0, minHeight - rect.height) / 2
+        return Path(rect.insetBy(dx: 0, dy: -extra))
     }
 }
 

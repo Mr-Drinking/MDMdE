@@ -236,7 +236,8 @@ struct StartPageView: View {
                         .accessibilityLabel("清除\(title)")
                 }
             }
-            .padding(.leading, 4)
+            // 同「文件」浏览页的「位置」「标签」，标题从卡片左缘向内缩进。
+            .padding(.leading, 20)
             .frame(minHeight: 44)
             content()
         }

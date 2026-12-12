@@ -123,14 +123,37 @@ final class DocumentSessionTests: XCTestCase {
         let editor = session.editorController(for: UUID(), preferences: EditorPreferences())
         let first = Data([0x47, 0x49, 0x46, 0x38, 0x39, 0x61])
         let second = first + Data([1])
-        let firstPath = try XCTUnwrap(editor.onSaveImage?(first, "gif"))
-        let secondPath = try XCTUnwrap(editor.onSaveImage?(second, "gif"))
+        let firstPath = try XCTUnwrap(editor.onSaveAttachment?(try staged(first, "gif"), nil, .image)?.linkPath)
+        let secondPath = try XCTUnwrap(editor.onSaveAttachment?(try staged(second, "gif"), nil, .image)?.linkPath)
 
         XCTAssertNotEqual(firstPath, secondPath)
         XCTAssertTrue(secondPath.hasSuffix(".gif"))
         XCTAssertFalse(secondPath.contains(" "))
         XCTAssertEqual(try Data(contentsOf: directory.appending(path: firstPath)), first)
         XCTAssertEqual(try Data(contentsOf: directory.appending(path: secondPath)), second)
+        _ = await session.closeDocument()
+    }
+
+    func testPastedFilesKeepTheirOriginalNameAndBytes() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        let editor = session.editorController(for: UUID(), preferences: EditorPreferences())
+        let pdf = Data("%PDF-1.7\n".utf8)
+        let source = try staged(pdf, "pdf")
+
+        let saved = try XCTUnwrap(editor.onSaveAttachment?(source, "合同 终版.pdf", .file))
+        XCTAssertEqual(saved.fileName, "合同 终版.pdf")
+        XCTAssertEqual(saved.linkPath, "assets/合同%20终版.pdf")
+        XCTAssertEqual(try Data(contentsOf: directory.appending(path: "assets/合同 终版.pdf")), pdf)
+        // 原件是挪过去的，临时目录里不留
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+        // 重名加序号
+        let again = try XCTUnwrap(editor.onSaveAttachment?(try staged(pdf, "pdf"), "合同 终版", .file))
+        XCTAssertEqual(again.fileName, "合同 终版-2.pdf")
+        // 原名的扩展名写法不同但是同一种类型：沿用原名
+        let photo = try XCTUnwrap(editor.onSaveAttachment?(try staged(Data([0xFF, 0xD8, 0xFF]), "jpeg"), "photo.jpg", .image))
+        XCTAssertEqual(photo.fileName, "photo.jpg")
         _ = await session.closeDocument()
     }
 
@@ -148,7 +171,7 @@ final class DocumentSessionTests: XCTestCase {
         let topmost = await openSession(url, path: "根/笔记/2026/周记.md",
                                         assetSetting: AssetFolderSetting(placement: .topmost, folderName: "图片"))
         let editor = topmost.editorController(for: UUID(), preferences: EditorPreferences())
-        let first = try XCTUnwrap(editor.onSaveImage?(gif, "gif"))
+        let first = try XCTUnwrap(editor.onSaveAttachment?(try staged(gif, "gif"), nil, .image)?.linkPath)
         XCTAssertTrue(first.hasPrefix("../../图片/img-"), first)
         XCTAssertEqual(try Data(contentsOf: folder.appending(path: first)), gif)
         _ = await topmost.closeDocument()
@@ -157,7 +180,10 @@ final class DocumentSessionTests: XCTestCase {
         try FileManager.default.createDirectory(at: root.appending(path: "笔记/图片"), withIntermediateDirectories: true)
         let nearest = await openSession(url, path: "根/笔记/2026/周记.md",
                                         assetSetting: AssetFolderSetting(placement: .nearest, folderName: "图片"))
-        let second = try XCTUnwrap(nearest.editorController(for: UUID(), preferences: EditorPreferences()).onSaveImage?(gif, "gif"))
+        let second = try XCTUnwrap(
+            nearest.editorController(for: UUID(), preferences: EditorPreferences())
+                .onSaveAttachment?(try staged(gif, "gif"), nil, .image)?.linkPath
+        )
         XCTAssertTrue(second.hasPrefix("../图片/img-"), second)
         XCTAssertEqual(try Data(contentsOf: folder.appending(path: second)), gif)
         _ = await nearest.closeDocument()
@@ -169,7 +195,7 @@ final class DocumentSessionTests: XCTestCase {
         var toasts: [String] = []
         let session = await openSession(url, path: "外部文稿/审计.md", assetSetting: nil) { toasts.append($0) }
         let editor = session.editorController(for: UUID(), preferences: EditorPreferences())
-        XCTAssertNil(editor.onSaveImage?(Data([1, 2, 3]), "png"))
+        XCTAssertNil(editor.onSaveAttachment?(try staged(Data([1, 2, 3]), "png"), nil, .image))
         XCTAssertEqual(toasts.count, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appending(path: "assets").path))
         _ = await session.closeDocument()
@@ -219,5 +245,14 @@ final class DocumentSessionTests: XCTestCase {
     private func replaceDiskText(_ text: String, at url: URL) throws {
         try Data(text.utf8).write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(1)], ofItemAtPath: url.path)
+    }
+
+    /// 粘贴模块交给会话的是拷在临时目录里的原件：这里照样放一份。
+    private func staged(_ data: Data, _ ext: String) throws -> URL {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appending(path: "pasted.\(ext)")
+        try data.write(to: url)
+        return url
     }
 }

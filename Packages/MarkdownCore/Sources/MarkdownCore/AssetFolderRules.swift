@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 附件（粘贴、拖进文稿的图片）放在哪（作者定，2026-12-12）：每个根文件夹各自选位置和文件夹名，外部文稿不加附件。
+// 附件（粘贴、拖进文稿的图片、视频和其他文件）放在哪（作者定，2026-12-12）：每个根文件夹各自选位置和文件夹名，外部文稿不加附件。
 
 import Foundation
 
@@ -58,7 +58,7 @@ public enum AssetFolderRules {
         return (placement == .nearest ? 0 : top, true)
     }
 
-    /// 插进文稿的相对链接：往上几级就加几个 `../`。空格、括号、尖括号和 `%`、`#`、`?` 转成百分号编码，
+    /// 插进文稿的相对链接：往上几级就加几个 `../`。空格、括号、尖括号、引号和 `%`、`#`、`?`、`&` 转成百分号编码，
     /// 免得链接在 Markdown 里断开或被当成锚点、查询串；汉字照原样写，GitHub 和预览都认。
     public static func linkPath(levelsUp: Int, folderName: String, fileName: String) -> String {
         let raw = String(repeating: "../", count: max(levelsUp, 0)) + folderName + "/" + fileName
@@ -73,6 +73,9 @@ public enum AssetFolderRules {
             case ")": result += "%29"
             case "<": result += "%3C"
             case ">": result += "%3E"
+            // 视频、音频的链接写在 HTML 属性里
+            case "\"": result += "%22"
+            case "&": result += "%26"
             default: result.unicodeScalars.append(scalar)
             }
         }

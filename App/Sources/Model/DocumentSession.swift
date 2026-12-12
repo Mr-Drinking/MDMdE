@@ -13,6 +13,7 @@ import Foundation
 import MarkdownCore
 import Observation
 import UIKit
+import UniformTypeIdentifiers
 
 struct SavedViewportSnapshot: Codable, Equatable {
     var caretOffset: Int
@@ -198,11 +199,11 @@ final class DocumentSession {
         controller.onShowToast = { [weak self] msg in
             self?.onShowToast(msg)
         }
-        controller.onSaveImage = { [weak self] data, fileExtension in
-            self?.saveImage(data, fileExtension: fileExtension)
+        controller.onSaveAttachment = { [weak self] source, suggestedName, kind in
+            self?.saveAttachment(fileAt: source, suggestedName: suggestedName, kind: kind)
         }
-        controller.imageInsertionBlockedMessage = { [weak self] in
-            self?.imageInsertionBlockedMessage
+        controller.attachmentBlockedMessage = { [weak self] in
+            self?.attachmentBlockedMessage
         }
         controller.onTopLineChanged = { [weak self] line in
             guard let self else { return }
@@ -669,17 +670,18 @@ final class DocumentSession {
         return saved && coordError == nil ? name : nil
     }
 
-    /// 这篇文稿不能加图片时的提示，能加时为 nil。外部文稿不属于任何根文件夹，没有地方放附件。
-    private var imageInsertionBlockedMessage: String? {
+    /// 这篇文稿不能加图片和其他文件时的提示，能加时为 nil。外部文稿不属于任何根文件夹，没有地方放附件。
+    private var attachmentBlockedMessage: String? {
         guard isStandaloneFile || assetFolderSetting() == nil else { return nil }
-        return "外部文稿不能添加图片。把文稿放进文件列表里的文件夹后再添加。"
+        return "外部文稿不能添加图片和其他文件。把文稿放进文件列表里的文件夹后再添加。"
     }
 
-    /// 将粘贴或拖入的图片存进附件文件夹，返回插进文稿的相对路径。附件文件夹的位置和名字按所在根文件夹的设置
+    /// 把粘贴或拖入的原件（粘贴模块拷在临时目录里的那份）挪进附件文件夹，返回插进文稿的相对路径和存下来的文件名。
+    /// 有原文件名就沿用，重名时加序号（`MarkdownCore.AttachmentMarkup.fileName`）。附件文件夹的位置和名字按所在根文件夹的设置
     /// （`MarkdownCore.AssetFolderRules`）：逻辑路径少一段，磁盘上就往上一级。
-    private func saveImage(_ data: Data, fileExtension: String) -> String? {
+    private func saveAttachment(fileAt source: URL, suggestedName: String?, kind: AttachmentMarkup.Kind) -> SavedAttachment? {
         guard canEdit else { return nil }
-        if let message = imageInsertionBlockedMessage {
+        if let message = attachmentBlockedMessage {
             onShowToast(message)
             return nil
         }
@@ -698,24 +700,41 @@ final class DocumentSession {
         }
         let assetsDir = assetFolderURL(levelsUp: choice.levelsUp)
         let stamp = ISO8601DateFormatter.compactTimestamp(Date())
-        var linkPath: String?
+        // 原名的扩展名和内容是同一种类型（`photo.jpg` 与 `jpeg`）时沿用原名的写法，免得存成 `photo.jpg.jpeg`
+        var fileExtension = source.pathExtension
+        if let suggestedName, let contentType = UTType(filenameExtension: fileExtension) {
+            let originalExtension = (suggestedName as NSString).pathExtension
+            if !originalExtension.isEmpty, UTType(filenameExtension: originalExtension)?.conforms(to: contentType) == true {
+                fileExtension = originalExtension
+            }
+        }
+        let name = AttachmentMarkup.fileName(
+            suggestedName: suggestedName, fileExtension: fileExtension, kind: kind, stamp: stamp
+        )
+        var saved: SavedAttachment?
         do {
             try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
             var coordError: NSError?
             NSFileCoordinator().coordinate(writingItemAt: assetsDir, options: [], error: &coordError) { directory in
-                let fileName = WorkspaceStore.uniqueFileName(in: directory, base: "img-\(stamp)", ext: ".\(fileExtension)", separator: "-")
-                if (try? data.write(to: directory.appending(path: fileName), options: .withoutOverwriting)) != nil {
-                    linkPath = AssetFolderRules.linkPath(levelsUp: choice.levelsUp, folderName: folderName, fileName: fileName)
+                let fileName = WorkspaceStore.uniqueFileName(
+                    in: directory, base: name.base, ext: name.ext.isEmpty ? "" : ".\(name.ext)", separator: "-"
+                )
+                // 原件已经拷在 App 的临时目录里：挪过去，不再读一遍内容（视频可能很大）
+                if (try? FileManager.default.moveItem(at: source, to: directory.appending(path: fileName))) != nil {
+                    saved = SavedAttachment(
+                        linkPath: AssetFolderRules.linkPath(levelsUp: choice.levelsUp, folderName: folderName, fileName: fileName),
+                        fileName: fileName
+                    )
                 }
             }
-            if coordError == nil, let linkPath {
+            if coordError == nil, let saved {
                 onFilesChanged()
-                return linkPath
+                return saved
             }
         } catch {
-            // 目录不可写时显示与图片写入失败相同的反馈。
+            // 目录不可写时显示与写入失败相同的反馈。
         }
-        onShowToast("无法保存图片，请检查附件文件夹的权限和磁盘空间。")
+        onShowToast("无法存进附件文件夹，请检查它的权限和磁盘空间。")
         return nil
     }
 

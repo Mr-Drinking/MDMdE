@@ -67,9 +67,10 @@ final class EditorViewController: UIViewController,
     /// 打开链接：第二个参数指定在不在新标签页打开，nil 按设置
     var onOpenLink: ((String, Bool?) -> Void)?
     var onShowToast: ((String) -> Void)?
-    var onSaveImage: ((Data, String) -> String?)?
-    /// 这篇不能加图片时的提示（外部文稿），能加时为 nil
-    var imageInsertionBlockedMessage: (() -> String?)?
+    /// 把粘贴或拖入的原件挪进附件文件夹（参数：临时目录里的原件、原文件名、种类）
+    var onSaveAttachment: ((URL, String?, AttachmentMarkup.Kind) -> SavedAttachment?)?
+    /// 这篇不能加图片和其他文件时的提示（外部文稿），能加时为 nil
+    var attachmentBlockedMessage: (() -> String?)?
     var onTopLineChanged: ((Double) -> Void)?
     /// 用户在编辑区里动了（开始拖动、移动插入点）：并排时从这时起由编辑区带预览滚（ScrollSyncLogic）
     var onUserInteraction: (() -> Void)?
@@ -182,8 +183,8 @@ final class EditorViewController: UIViewController,
             preferences: preferences,
             onDidProgrammaticEdit: { [weak self] in self?.handleTextDidChange() },
             onShowToast: { [weak self] msg in self?.onShowToast?(msg) },
-            onSaveImage: { [weak self] data, fileExtension in self?.onSaveImage?(data, fileExtension) },
-            imageInsertionBlockedMessage: { [weak self] in self?.imageInsertionBlockedMessage?() }
+            onSaveAttachment: { [weak self] url, name, kind in self?.onSaveAttachment?(url, name, kind) },
+            attachmentBlockedMessage: { [weak self] in self?.attachmentBlockedMessage?() }
         )
         linkActionModule = LinkActionModule(
             structure: structureModule,

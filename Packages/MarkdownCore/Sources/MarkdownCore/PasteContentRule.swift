@@ -5,7 +5,7 @@
 // 粘贴、拖入的内容里同时有文字和图片时用哪个（作者定，2026-12-12：文字优先）。
 // Numbers、Excel 拷单元格，备忘录拷图文时，剪贴板里除了文字还带一张图，这时要粘文字；
 // 网页上拷图片时附带的文字只是图片的网址，这时要存图片。
-// 既不是图片也不是文字的文件（PDF 等）这一版不加进文稿：系统默认会插入本机的 file:// 路径（0.2.3 验收 2.11）。
+// 既不是图片也不是文字的（视频、PDF 等）当附件拷进附件文件夹（作者定，2026-12-12，`AttachmentMarkup`）。
 
 import Foundation
 
@@ -26,8 +26,8 @@ public enum PasteContentRule {
         case image
         /// 交给系统按文字插入
         case text
-        /// 别的文件（PDF、视频、压缩包……）：这一版不加进文稿。系统默认会插入一长串本机的 `file://` 路径，不能放行。
-        case unsupportedFile
+        /// 别的文件（视频、PDF、压缩包……）：拷进附件文件夹，插链接。不能交给系统：它会插入一长串本机的 `file://` 路径。
+        case attachment
     }
 
     /// - Parameters:
@@ -38,7 +38,7 @@ public enum PasteContentRule {
     public static func handling(hasImage: Bool, plainText: String?, hasTextType: Bool, hasWebAddress: Bool) -> ItemHandling {
         if prefersImage(hasImage: hasImage, plainText: plainText) { return .image }
         if hasTextType || hasWebAddress || plainText != nil { return .text }
-        return .unsupportedFile
+        return .attachment
     }
 
     /// 一次粘贴或拖入好几项时（比如在「文件」里多选几张图一起拖进来），每项各占一段，中间空一行。

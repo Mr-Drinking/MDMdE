@@ -50,6 +50,11 @@ final class AssetFolderRulesTests: XCTestCase {
             AssetFolderRules.linkPath(levelsUp: 1, folderName: "my assets (旧) #1?", fileName: "100%.gif"),
             "../my%20assets%20%28旧%29%20%231%3F/100%25.gif"
         )
+        // 视频、音频的链接写在 HTML 属性里，引号和 & 也要编码
+        XCTAssertEqual(
+            AssetFolderRules.linkPath(levelsUp: 0, folderName: "assets", fileName: "a\"b&c.mov"),
+            "assets/a%22b%26c.mov"
+        )
     }
 
     func testFolderNameValidation() {

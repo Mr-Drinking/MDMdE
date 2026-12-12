@@ -192,8 +192,31 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertEqual(Rule.handling(hasImage: false, plainText: nil, hasTextType: false, hasWebAddress: true), .text)
         // 富文本里没有纯文字也照样交给系统
         XCTAssertEqual(Rule.handling(hasImage: false, plainText: nil, hasTextType: true, hasWebAddress: false), .text)
-        // 「文件」里拖来的 PDF：系统默认会插入本机的 file:// 路径（0.2.3 验收 2.11）
-        XCTAssertEqual(Rule.handling(hasImage: false, plainText: nil, hasTextType: false, hasWebAddress: false), .unsupportedFile)
+        // 「文件」里拖来的 PDF、「照片」里拷的视频：当附件（系统默认会插入本机的 file:// 路径，0.2.3 验收 2.11）
+        XCTAssertEqual(Rule.handling(hasImage: false, plainText: nil, hasTextType: false, hasWebAddress: false), .attachment)
+    }
+
+    func testAttachmentMarkupByKind() {
+        typealias M = AttachmentMarkup
+        XCTAssertEqual(M.markup(kind: .image, linkPath: "assets/a.heic", fileName: "a.heic"), "![](assets/a.heic)")
+        XCTAssertEqual(M.markup(kind: .video, linkPath: "../assets/%E7.mov", fileName: "x.mov"), "<video src=\"../assets/%E7.mov\" controls></video>")
+        XCTAssertEqual(M.markup(kind: .audio, linkPath: "assets/a.m4a", fileName: "a.m4a"), "<audio src=\"assets/a.m4a\" controls></audio>")
+        XCTAssertEqual(M.markup(kind: .file, linkPath: "assets/%E5%90%88%E5%90%8C.pdf", fileName: "合同[终版].pdf"),
+                       "[合同\\[终版\\].pdf](assets/%E5%90%88%E5%90%8C.pdf)")
+    }
+
+    func testAttachmentKeepsOriginalNameWhenKnown() {
+        typealias M = AttachmentMarkup
+        // 原文件名带不带扩展名都只留一个
+        XCTAssertEqual(M.fileName(suggestedName: "IMG_0001.HEIC", fileExtension: "heic", kind: .image, stamp: "20261212-150000").base, "IMG_0001")
+        XCTAssertEqual(M.fileName(suggestedName: "合同 终版", fileExtension: "pdf", kind: .file, stamp: "s").base, "合同 终版")
+        XCTAssertEqual(M.fileName(suggestedName: "合同 终版", fileExtension: "pdf", kind: .file, stamp: "s").ext, "pdf")
+        // 没有名字：截屏、网页上拷的图
+        XCTAssertEqual(M.fileName(suggestedName: nil, fileExtension: "png", kind: .image, stamp: "20261212-150000").base, "img-20261212-150000")
+        XCTAssertEqual(M.fileName(suggestedName: "  ", fileExtension: "mov", kind: .video, stamp: "20261212-150000").base, "file-20261212-150000")
+        // 不能有「/」「:」，不以「.」开头
+        XCTAssertEqual(M.fileName(suggestedName: ".a/b:c", fileExtension: "zip", kind: .file, stamp: "s").base, "a-b-c")
+        XCTAssertEqual(M.fileName(suggestedName: ".pdf", fileExtension: "pdf", kind: .file, stamp: "s").base, "file-s")
     }
 
     func testSeveralPastedItemsGoOnSeparateParagraphs() {

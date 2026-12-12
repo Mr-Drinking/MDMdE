@@ -49,8 +49,8 @@ final class WorkspaceStoreTests: XCTestCase {
             return try await store.move(paths: [path], toFolder: dest, conflictPolicy: .replace)
         }
         XCTAssertFalse(pool.isBusy(existing))
-        XCTAssertEqual(result?.replacedPaths, [existing])
-        XCTAssertEqual(result?.mapping[path], existing)
+        XCTAssertEqual(result.replacedPaths, [existing])
+        XCTAssertEqual(result.mapping[path], existing)
         XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "新稿")
         XCTAssertEqual(try String(contentsOf: trashed, encoding: .utf8), "旧稿")
         XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
@@ -74,6 +74,44 @@ final class WorkspaceStoreTests: XCTestCase {
         }
         XCTAssertEqual(try String(contentsOf: trashed, encoding: .utf8), "旧稿")
         XCTAssertFalse(store.isFile(dest + "/同名.md"))
+    }
+
+    func testFailedReplacementReturnsItemsAlreadyMoved() async throws {
+        let (root, _, target) = try makeConflict()
+        let first = root.appending(path: "甲.md")
+        try Data("甲".utf8).write(to: first)
+        let store = WorkspaceStore(trashItem: { _ in throw CocoaError(.featureUnsupported) })
+        let dest = root.lastPathComponent + "/目标"
+        let firstPath = root.lastPathComponent + "/甲.md"
+        let conflictPath = root.lastPathComponent + "/同名.md"
+        do {
+            _ = try await store.move(paths: [firstPath, conflictPath], toFolder: dest, conflictPolicy: .replace)
+            XCTFail("第二项移不进最近删除，整批应该报错")
+        } catch let error as PartialFileOperationError<MoveResult> {
+            // 第一项已经移过去，界面要靠这份结果改标签页路径
+            XCTAssertEqual(error.completed.mapping, [firstPath: dest + "/甲.md"])
+            XCTAssertTrue(error.completed.replacedPaths.isEmpty)
+            XCTAssertTrue(error.localizedDescription.contains("已停止替换"))
+        }
+        XCTAssertTrue(store.isFile(dest + "/甲.md"))
+        XCTAssertFalse(store.isFile(firstPath))
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "旧稿")
+    }
+
+    func testFileOperationOnBusyPathReportsInsteadOfDoingNothing() async throws {
+        let pool = DocumentSessionPool()
+        let folder = "工作区/文件夹"
+        try await pool.withClosedDocuments(at: [folder]) {
+            for path in [folder + "/甲.md", "工作区"] {
+                do {
+                    try await pool.withClosedDocuments(at: [path]) { XCTFail("正在处理的路径不能再开始另一项操作") }
+                    XCTFail("应该报「正在进行另一项文件操作」")
+                } catch let error as FileOperationBlocked {
+                    XCTAssertTrue(error.localizedDescription.contains("正在进行另一项文件操作"))
+                }
+            }
+        }
+        XCTAssertFalse(pool.isBusy(folder))
     }
 
     func testDeletingFolderRequiresSecondConfirmationWhenTrashIsUnavailable() async throws {

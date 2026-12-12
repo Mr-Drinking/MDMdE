@@ -2022,8 +2022,16 @@ final class WindowModel {
     func removeWorkspace(named name: String) {
         Task {
             // 先保存并关闭该工作区下全部打开会话，再释放安全作用域
-            guard await sessions.flushAndClose(prefix: name) else { return }
-            guard await store.unmountExternalWorkspace(named: name) else {
+            let unmounted: Bool
+            do {
+                unmounted = try await sessions.withClosedDocuments(at: [name]) {
+                    await store.unmountExternalWorkspace(named: name)
+                }
+            } catch {
+                showError(title: "无法移除工作区", message: error.localizedDescription)
+                return
+            }
+            guard unmounted else {
                 showError(title: "无法移除工作区", message: "“\(name)”当前不可移除。")
                 return
             }
@@ -2172,27 +2180,36 @@ final class WindowModel {
     private func copyItems(_ paths: [String], toFolder dest: String, policy: MoveConflictPolicy) {
         Task {
             for p in paths {
-                if let session = sessions.existingSession(for: p) {
-                    guard await session.flushSaveIfNeeded() else { return }
+                if let session = sessions.existingSession(for: p), !(await session.flushSaveIfNeeded()) {
+                    let blocked = FileOperationBlocked.unsaved(WorkspacePath.name(of: p))
+                    showError(title: "粘贴失败", message: blocked.localizedDescription)
+                    return
                 }
             }
             let targets = replacementTargets(paths, in: dest, policy: policy)
             do {
-                guard let result = try await sessions.withClosedDocuments(at: targets, perform: {
+                let result = try await sessions.withClosedDocuments(at: targets) {
                     try await store.copy(paths: paths, toFolder: dest, conflictPolicy: policy)
-                }) else { return }
-                for path in result.replacedPaths { shared.broadcastDeletedPrefix(path) }
-                if let created = result.mapping.values.first {
-                    setExpanded(dest, true)
-                    revealTarget = created
                 }
-                if let firstConflict = result.conflicts.first {
-                    let rest = Array(result.conflicts.dropFirst().map(\.sourcePath))
-                    pendingMoveConflict = PendingMoveConflict(conflict: firstConflict, remainingPaths: rest, isCopy: true)
-                }
+                applyCopied(result, into: dest)
+            } catch let error as PartialFileOperationError<MoveResult> {
+                applyCopied(error.completed, into: dest)
+                showError(title: "粘贴失败", message: error.localizedDescription)
             } catch {
                 showError(title: "粘贴失败", message: error.localizedDescription)
             }
+        }
+    }
+
+    private func applyCopied(_ result: MoveResult, into dest: String) {
+        for path in result.replacedPaths { shared.broadcastDeletedPrefix(path) }
+        if let created = result.mapping.values.first {
+            setExpanded(dest, true)
+            revealTarget = created
+        }
+        if let firstConflict = result.conflicts.first {
+            let rest = Array(result.conflicts.dropFirst().map(\.sourcePath))
+            pendingMoveConflict = PendingMoveConflict(conflict: firstConflict, remainingPaths: rest, isCopy: true)
         }
     }
 
@@ -2227,9 +2244,10 @@ final class WindowModel {
     func rename(path: String, to newName: String) {
         Task {
             // P0：改名前必须先保存并关闭路径及其全部子路径下的会话，再走 NSFileCoordinator 移动
-            guard await sessions.flushAndClose(prefix: path) else { return }
             do {
-                let updated = try await store.rename(path: path, to: newName)
+                let updated = try await sessions.withClosedDocuments(at: [path]) {
+                    try await store.rename(path: path, to: newName)
+                }
                 shared.broadcastPathRewrite(from: path, to: updated)
             } catch {
                 showError(title: "重新命名失败", message: error.localizedDescription)
@@ -2239,9 +2257,10 @@ final class WindowModel {
 
     func duplicate(path: String) {
         Task {
-            guard await sessions.flushAndClose(prefix: path) else { return }
             do {
-                let created = try await store.duplicate(path: path)
+                let created = try await sessions.withClosedDocuments(at: [path]) {
+                    try await store.duplicate(path: path)
+                }
                 revealTarget = created
             } catch {
                 showError(title: "复制失败", message: error.localizedDescription)
@@ -2257,23 +2276,31 @@ final class WindowModel {
         Task {
             let targets = replacementTargets(paths, in: dest, policy: policy)
             do {
-                guard let result = try await sessions.withClosedDocuments(at: paths + targets, perform: {
+                let result = try await sessions.withClosedDocuments(at: paths + targets) {
                     try await store.move(paths: paths, toFolder: dest, conflictPolicy: policy)
-                }) else { return }
-                for path in result.replacedPaths { shared.broadcastDeletedPrefix(path) }
-                for (old, new) in result.mapping {
-                    shared.broadcastPathRewrite(from: old, to: new)
                 }
-                if !result.mapping.isEmpty {
-                    setExpanded(dest, true)
-                }
-                if let firstConflict = result.conflicts.first {
-                    let rest = Array(result.conflicts.dropFirst().map(\.sourcePath))
-                    pendingMoveConflict = PendingMoveConflict(conflict: firstConflict, remainingPaths: rest)
-                }
+                applyMoved(result, into: dest)
+            } catch let error as PartialFileOperationError<MoveResult> {
+                applyMoved(error.completed, into: dest)
+                showError(title: "移动失败", message: error.localizedDescription)
             } catch {
                 showError(title: "移动失败", message: error.localizedDescription)
             }
+        }
+    }
+
+    /// 先关掉被替换的，再把移走的标签页、收藏改到新路径。
+    private func applyMoved(_ result: MoveResult, into dest: String) {
+        for path in result.replacedPaths { shared.broadcastDeletedPrefix(path) }
+        for (old, new) in result.mapping {
+            shared.broadcastPathRewrite(from: old, to: new)
+        }
+        if !result.mapping.isEmpty {
+            setExpanded(dest, true)
+        }
+        if let firstConflict = result.conflicts.first {
+            let rest = Array(result.conflicts.dropFirst().map(\.sourcePath))
+            pendingMoveConflict = PendingMoveConflict(conflict: firstConflict, remainingPaths: rest)
         }
     }
 
@@ -2295,9 +2322,9 @@ final class WindowModel {
         pendingDeleteRequest = nil
         Task {
             do {
-                guard let result = try await sessions.withClosedDocuments(at: req.paths, perform: {
+                let result = try await sessions.withClosedDocuments(at: req.paths) {
                     try await store.trashOrDelete(paths: req.paths, permanently: req.isPermanentFallback)
-                }) else { return }
+                }
                 for p in result.deletedPaths {
                     shared.broadcastDeletedPrefix(p)
                 }
@@ -2307,6 +2334,11 @@ final class WindowModel {
                         isPermanentFallback: true
                     )
                 }
+            } catch let error as PartialFileOperationError<DeleteResult> {
+                for p in error.completed.deletedPaths {
+                    shared.broadcastDeletedPrefix(p)
+                }
+                showError(title: "删除失败", message: error.localizedDescription)
             } catch {
                 showError(title: "删除失败", message: error.localizedDescription)
             }

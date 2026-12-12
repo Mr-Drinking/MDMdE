@@ -752,6 +752,23 @@ private extension ISO8601DateFormatter {
     }
 }
 
+/// 删除、移动、改名等文件操作被打开着的文稿挡住。抛出时还没动任何文件。
+nonisolated enum FileOperationBlocked: LocalizedError {
+    /// 同一项目正在进行另一项文件操作。
+    case busy(String)
+    /// 文稿有改动存不进去（比如外部修改冲突期间），不能关掉它。
+    case unsaved(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .busy(let name):
+            "“\(name)”正在进行另一项文件操作，请稍后再试。"
+        case .unsaved(let name):
+            "“\(name)”有改动存不进去，为免丢失改动，没有更改任何文件。请先处理好这篇文稿再试。"
+        }
+    }
+}
+
 /// 管理所有已打开文稿的保活会话池，按文件路径唯一索引。
 @Observable
 final class DocumentSessionPool {
@@ -848,15 +865,20 @@ final class DocumentSessionPool {
         busyPrefixes.contains { WorkspacePathMigration.matches(path, prefix: $0) }
     }
 
-    func withClosedDocuments<T>(at paths: [String], perform: () async throws -> T) async rethrows -> T? {
+    /// 先保存并关闭这些路径下的文稿，再做文件操作。被挡住时抛 `FileOperationBlocked`，此时还没动任何文件。
+    func withClosedDocuments<T>(at paths: [String], perform: () async throws -> T) async throws -> T {
         if paths.isEmpty { return try await perform() }
-        guard !paths.contains(where: { path in
+        if let busy = paths.first(where: { path in
             isBusy(path) || busyPrefixes.contains { WorkspacePathMigration.matches($0, prefix: path) }
-        }) else { return nil }
+        }) {
+            throw FileOperationBlocked.busy(WorkspacePath.name(of: busy))
+        }
         busyPrefixes.formUnion(paths)
         defer { busyPrefixes.subtract(paths) }
         for path in paths {
-            guard await flushAndClose(prefix: path) else { return nil }
+            if let unsaved = await closeSessions(under: path) {
+                throw FileOperationBlocked.unsaved(WorkspacePath.name(of: unsaved))
+            }
         }
         return try await perform()
     }
@@ -867,7 +889,8 @@ final class DocumentSessionPool {
     }
 
     /// 改名、移动或取消挂载外部工作区前，必须先等待受影响会话保存并关闭，杜绝写回旧路径复活文件。
-    func flushAndClose(prefix: String) async -> Bool {
+    /// 返回第一篇存不进去的文稿路径（比如外部修改冲突期间还有改动），全部关好时返回 nil。
+    private func closeSessions(under prefix: String) async -> String? {
         let matching = sessions.keys.filter { WorkspacePathMigration.matches($0, prefix: prefix) }
         var closed: [(String, DocumentSession)] = []
         defer {
@@ -876,10 +899,10 @@ final class DocumentSessionPool {
         for path in matching {
             guard let session = sessions[path] else { continue }
             if session.isLoaded { snapshots[path] = session.viewportSnapshot() }
-            guard await session.closeDocument() else { return false }
+            guard await session.closeDocument() else { return path }
             closed.append((path, session))
         }
-        return true
+        return nil
     }
 
     /// 关页时用户明确放弃了改动，移除会话和快照。

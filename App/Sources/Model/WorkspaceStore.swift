@@ -89,6 +89,14 @@ struct MoveResult: Sendable {
     var replacedPaths: [String]
 }
 
+/// 一批文件操作做到一半出错：已经做完的部分照常交回界面（改标签页路径、关掉被替换或删除的），再报这个错。
+nonisolated struct PartialFileOperationError<Completed: Sendable>: LocalizedError {
+    var completed: Completed
+    var underlying: any Error
+
+    var errorDescription: String? { underlying.localizedDescription }
+}
+
 private nonisolated enum ReplacementError: LocalizedError {
     case cannotTrash(String)
     case transferFailed(String, Error)
@@ -1262,39 +1270,61 @@ final class WorkspaceStore {
             let targetURL = destURL.appending(path: name)
             guard canonicalURL(srcURL) != canonicalURL(targetURL) else { continue }
 
-            if FileManager.default.fileExists(atPath: targetURL.path) {
-                switch conflictPolicy {
-                case .ask:
-                    conflicts.append(MoveConflict(
-                        sourcePath: path,
-                        destinationFolder: destFolder,
-                        existingPath: "\(destFolder)/\(name)"
-                    ))
-                    continue
-                case .skip:
-                    continue
-                case .replace:
-                    try await replaceItem(at: targetURL, from: srcURL, transfer: coordinatedMoveItem)
-                    replacedPaths.append("\(destFolder)/\(name)")
+            do {
+                if FileManager.default.fileExists(atPath: targetURL.path) {
+                    switch conflictPolicy {
+                    case .ask:
+                        conflicts.append(MoveConflict(
+                            sourcePath: path,
+                            destinationFolder: destFolder,
+                            existingPath: "\(destFolder)/\(name)"
+                        ))
+                        continue
+                    case .skip:
+                        continue
+                    case .replace:
+                        try await replaceItem(at: targetURL, from: srcURL, transfer: coordinatedMoveItem)
+                        replacedPaths.append("\(destFolder)/\(name)")
+                        mapping[path] = "\(destFolder)/\(name)"
+                    case .keepBoth:
+                        let isDir = isFolder(path)
+                        let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
+                        let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
+                        let uniqueName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
+                        let uniqueTarget = destURL.appending(path: uniqueName)
+                        try coordinatedMoveItem(from: srcURL, to: uniqueTarget)
+                        mapping[path] = "\(destFolder)/\(uniqueName)"
+                    }
+                } else {
+                    try coordinatedMoveItem(from: srcURL, to: targetURL)
                     mapping[path] = "\(destFolder)/\(name)"
-                case .keepBoth:
-                    let isDir = isFolder(path)
-                    let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
-                    let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
-                    let uniqueName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
-                    let uniqueTarget = destURL.appending(path: uniqueName)
-                    try coordinatedMoveItem(from: srcURL, to: uniqueTarget)
-                    mapping[path] = "\(destFolder)/\(uniqueName)"
                 }
-            } else {
-                try coordinatedMoveItem(from: srcURL, to: targetURL)
-                mapping[path] = "\(destFolder)/\(name)"
+            } catch {
+                throw await stopBatch(
+                    after: error, mapping: mapping, replacedPaths: replacedPaths, target: "\(destFolder)/\(name)"
+                )
             }
         }
         if !mapping.isEmpty {
             await rescanAllWorkspacesAsync()
         }
         return MoveResult(mapping: mapping, conflicts: conflicts, replacedPaths: replacedPaths)
+    }
+
+    /// 一批移动或拷贝中途出错：重新扫描，把做完的部分随错误交回。没交回的同名冲突不再询问，整批到此为止。
+    /// 原件已移到「最近删除」、新的却没放进去时，原件也算被替换掉了，它的标签页要关。
+    private func stopBatch(
+        after error: Error, mapping: [String: String], replacedPaths: [String], target: String
+    ) async -> PartialFileOperationError<MoveResult> {
+        var replaced = replacedPaths
+        if let replacement = error as? ReplacementError, case .transferFailed = replacement {
+            replaced.append(target)
+        }
+        await rescanAllWorkspacesAsync()
+        return PartialFileOperationError(
+            completed: MoveResult(mapping: mapping, conflicts: [], replacedPaths: replaced),
+            underlying: error
+        )
     }
 
     /// 「在此处粘贴」拷贝过来的项目：同名时和移动一样先问（替换、保留两者、跳过），不再一律自动改名。
@@ -1318,30 +1348,36 @@ final class WorkspaceStore {
             let stem = isDir ? name : srcURL.deletingPathExtension().lastPathComponent
             var targetURL = destURL.appending(path: name)
             var targetName = name
-            if FileManager.default.fileExists(atPath: targetURL.path) {
-                let sameItem = canonicalURL(srcURL) == canonicalURL(targetURL)
-                switch sameItem ? .keepBoth : conflictPolicy {
-                case .ask:
-                    conflicts.append(MoveConflict(
-                        sourcePath: path,
-                        destinationFolder: destFolder,
-                        existingPath: "\(destFolder)/\(name)"
-                    ))
-                    continue
-                case .skip:
-                    continue
-                case .replace:
-                    try await replaceItem(at: targetURL, from: srcURL, transfer: coordinatedCopyItem)
-                    replacedPaths.append("\(destFolder)/\(name)")
-                    mapping[path] = "\(destFolder)/\(name)"
-                    continue
-                case .keepBoth:
-                    targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
-                    targetURL = destURL.appending(path: targetName)
+            do {
+                if FileManager.default.fileExists(atPath: targetURL.path) {
+                    let sameItem = canonicalURL(srcURL) == canonicalURL(targetURL)
+                    switch sameItem ? .keepBoth : conflictPolicy {
+                    case .ask:
+                        conflicts.append(MoveConflict(
+                            sourcePath: path,
+                            destinationFolder: destFolder,
+                            existingPath: "\(destFolder)/\(name)"
+                        ))
+                        continue
+                    case .skip:
+                        continue
+                    case .replace:
+                        try await replaceItem(at: targetURL, from: srcURL, transfer: coordinatedCopyItem)
+                        replacedPaths.append("\(destFolder)/\(name)")
+                        mapping[path] = "\(destFolder)/\(name)"
+                        continue
+                    case .keepBoth:
+                        targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
+                        targetURL = destURL.appending(path: targetName)
+                    }
                 }
+                try coordinatedCopyItem(from: srcURL, to: targetURL)
+                mapping[path] = "\(destFolder)/\(targetName)"
+            } catch {
+                throw await stopBatch(
+                    after: error, mapping: mapping, replacedPaths: replacedPaths, target: "\(destFolder)/\(name)"
+                )
             }
-            try coordinatedCopyItem(from: srcURL, to: targetURL)
-            mapping[path] = "\(destFolder)/\(targetName)"
         }
         if !mapping.isEmpty {
             await rescanAllWorkspacesAsync()
@@ -1388,7 +1424,7 @@ final class WorkspaceStore {
         do {
             try transfer(source, target)
         } catch {
-            await rescanAllWorkspacesAsync()
+            // 调用方（stopBatch）会重新扫描，并把原件当作已被替换交回界面。
             throw ReplacementError.transferFailed(target.lastPathComponent, error)
         }
     }
@@ -1409,7 +1445,13 @@ final class WorkspaceStore {
                 // 原地打开的外部文稿只移除引用，永远不删原件。
                 removeStandaloneSingleFile(at: path)
             } else if permanently {
-                try await Self.deletePermanently(url)
+                do {
+                    try await Self.deletePermanently(url)
+                } catch {
+                    // 前面已经删掉的照常交回界面关标签页
+                    if !result.deletedPaths.isEmpty { await rescanAllWorkspacesAsync() }
+                    throw PartialFileOperationError(completed: result, underlying: error)
+                }
             } else {
                 do {
                     try await moveToTrash(url)

@@ -187,3 +187,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   定时自动保存走的是内部路径，不经过 `save(to:for:)`：两处都要拦（`MarkdownDocument.isReadOnlyOriginal`）。
 - iPhone 竖屏的常驻文件面板随键盘显隐，弹窗挂在当前可见的那一层。新加的弹窗、以及「马上就要弹窗」的等待状态，都要算进 `hasAnyModalPresented`，
   把面板钉住：否则收键盘时面板正往上弹，弹框挂到半路的面板上弹不出来，面板也跟着不见（0.2.3 验收 4.6，「改动存不进」漏了这一项）。
+- iOS 27.2 TextKit 2 `UITextView` 在改完左右 `textContainerInset`（布局失效）且视口尚未重排时，若紧接着单改底边距或调用 `setContentOffset`，
+  随后再改 `frame` 宽度和左右边距，末段坐标会被缓存到 `y = 0`，`ui_contentSizeForLastContainerView` 从此只返回末段高度导致滚不动（纯原生 `UITextView` 模拟器实测）。
+  不要在 `updateUIViewController` 或键盘通知里趁旧 `bounds` 同步改 `textContainerInset`，统一标 `setNeedsLayout()` 交由 `viewDidLayoutSubviews` 在最终 `bounds` 下一次性应用，
+  且 `contentInset.top` / `setContentOffset` 写在 `textContainerInset` 之前（`EditorViewController`）。

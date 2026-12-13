@@ -112,7 +112,7 @@ final class FileTreeRulesTests: XCTestCase {
     func testToolbarDestinationUsesDefaultWorkspaceWhenPresentAndRootWhenMissing() {
         XCTAssertEqual(
             FileTreeCreateRules.toolbarDestination(hasDefaultWorkspace: true),
-            .folder("斟酌笔记")
+            .builtIn("斟酌笔记")
         )
         XCTAssertEqual(
             FileTreeCreateRules.toolbarDestination(hasDefaultWorkspace: false),
@@ -129,6 +129,30 @@ final class FileTreeRulesTests: XCTestCase {
         XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName(".hidden"))
         XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName("Inbox"))
         XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName("外部文稿"))
+    }
+
+    func testNamesAndReservedRootAliases() {
+        for name in ["inbox", "INBOX", "iNbOx", " Inbox ", "斟酌（根目录）"] {
+            XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName(name))
+            XCTAssertTrue(FileTreeCreateRules.isValidItemName(name))
+        }
+        for name in [" ", "..", ".草稿", " .草稿.md", "a:b", "a/b", "a\0b"] {
+            XCTAssertFalse(FileTreeCreateRules.isValidItemName(name))
+        }
+        XCTAssertTrue(FileTreeCreateRules.isValidItemName("草稿.1.md"))
+    }
+
+    func testCreationSkipsInaccessibleCurrentAndRecentFolders() {
+        func target(_ available: Set<String>) -> CreateItemDestination {
+            FileTreeCreateRules.preferredDestination(
+                currentDocument: "当前/文稿.md", lastFolder: "上次", roots: ["失联", "本地"],
+                canCreate: available.contains
+            )
+        }
+        XCTAssertEqual(target(["当前", "上次"]), .folder("当前"))
+        XCTAssertEqual(target(["上次", "本地"]), .folder("上次"))
+        XCTAssertEqual(target(["本地"]), .folder("本地"))
+        XCTAssertEqual(target([]), .appDocumentsRoot)
     }
 
     func testPromptMessageIncludesLongPressHintOnlyWhenRequested() {

@@ -378,8 +378,8 @@ enum ActiveSheet: Identifiable, Equatable {
 
 @Observable
 final class SharedAppStore {
-    let store = WorkspaceStore()
-    let sessions = DocumentSessionPool()
+    let store: WorkspaceStore
+    let sessions: DocumentSessionPool
 
     var expanded: Set<String> {
         didSet { UserDefaults.standard.set(Array(expanded), forKey: Self.expandedKey) }
@@ -455,7 +455,9 @@ final class SharedAppStore {
     }
     private static let editorPrefsKey = "mdmde_editorPrefs_v1"
 
-    init() {
+    init(store: WorkspaceStore = WorkspaceStore()) {
+        self.store = store
+        self.sessions = DocumentSessionPool(store: store)
         let defaults = UserDefaults.standard
         expanded = Set(defaults.stringArray(forKey: Self.expandedKey) ?? [WorkspaceStore.defaultWorkspaceName])
 
@@ -914,18 +916,10 @@ final class WindowModel {
     }
 
     var targetDestinationForNewItem: CreateItemDestination {
-        // 「外部文稿」只放外来的文稿，新建的文稿不放进去
-        if let doc = currentDocument {
-            let folder = WorkspacePath.parent(of: doc)
-            if store.isFolder(folder) && !store.isInExternalDocuments(folder) { return .folder(folder) }
-        }
-        if !lastOpenedFolder.isEmpty && store.isFolder(lastOpenedFolder) && !store.isInExternalDocuments(lastOpenedFolder) {
-            return .folder(lastOpenedFolder)
-        }
-        if let fallback = store.workspaces.first(where: { !$0.isExternalSingleFiles && !$0.bookmarkNeedsReauth }) {
-            return .folder(fallback.name)
-        }
-        return .appDocumentsRoot
+        FileTreeCreateRules.preferredDestination(
+            currentDocument: currentDocument, lastFolder: lastOpenedFolder,
+            roots: store.workspaces.map(\.name), canCreate: canAddItems(in:)
+        )
     }
 
     var currentAddressDisplayText: String {

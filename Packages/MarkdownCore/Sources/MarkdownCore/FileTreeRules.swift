@@ -102,6 +102,8 @@ public enum FileTreeSeparatorRules {
 public enum CreateItemDestination: Equatable, Sendable {
     /// 已存在的逻辑文件夹（例如「斟酌笔记」、子文件夹或外部文件夹）。
     case folder(String)
+    /// 工具栏指定的内置目录，不能按显示名查找同名的外部工作区。
+    case builtIn(String)
     /// App 文稿根目录（`Documents/`）：「斟酌笔记」不存在时，文件面板「＋」新建落到这里。
     case appDocumentsRoot
 }
@@ -113,22 +115,33 @@ public enum FileTreeCreateRules {
         hasDefaultWorkspace: Bool,
         defaultWorkspaceName: String = "斟酌笔记"
     ) -> CreateItemDestination {
-        hasDefaultWorkspace ? .folder(defaultWorkspaceName) : .appDocumentsRoot
+        hasDefaultWorkspace ? .builtIn(defaultWorkspaceName) : .appDocumentsRoot
     }
 
-    /// 根目录新建文件夹的名字校验：排除空白、路径分隔符、点开头的隐藏目录以及保留目录（`Inbox`、`外部文稿`）。
+    /// 各层目录的扫描都忽略隐藏项，不能创建无法从文件面板打开的项目。
+    public static func isValidItemName(_ raw: String) -> Bool {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !name.isEmpty && !name.hasPrefix(".") && !name.contains("/")
+            && !name.contains(":") && !name.utf8.contains(0)
+    }
+
     public static func isValidAppRootFolderName(
         _ raw: String,
-        reservedNames: Set<String> = ["Inbox", "外部文稿"]
+        reservedNames: Set<String> = ["Inbox", "外部文稿", "斟酌（根目录）"]
     ) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              !trimmed.contains("/"),
-              !trimmed.contains(":"),
-              !trimmed.hasPrefix("."),
-              !reservedNames.contains(trimmed)
-        else { return false }
-        return true
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return isValidItemName(name) && !reservedNames.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    /// 当前文稿与上次访问的目录都可能已失去授权。
+    public static func preferredDestination(
+        currentDocument: String?, lastFolder: String, roots: [String], canCreate: (String) -> Bool
+    ) -> CreateItemDestination {
+        let candidates = [currentDocument.map(WorkspacePath.parent) ?? "", lastFolder] + roots
+        guard let folder = candidates.first(where: { !$0.isEmpty && canCreate($0) }) else {
+            return .appDocumentsRoot
+        }
+        return .folder(folder)
     }
 
     /// 询问新建名称的弹窗说明。由文件面板「＋」打开时用分号连接长按文件夹「在此处…」的提示（单行不换行）。
@@ -139,7 +152,7 @@ public enum FileTreeCreateRules {
     ) -> String {
         let locationPrefix: String
         switch destination {
-        case .folder(let folder):
+        case .folder(let folder), .builtIn(let folder):
             locationPrefix = "在“\(WorkspacePath.name(of: folder))”中创建"
         case .appDocumentsRoot:
             locationPrefix = "在根目录中创建"

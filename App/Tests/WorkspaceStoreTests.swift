@@ -3,6 +3,7 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 import MarkdownCore
+import UIKit
 import XCTest
 @testable import MDMdE
 
@@ -164,6 +165,126 @@ final class WorkspaceStoreTests: XCTestCase {
                 // 预期拒绝非法或保留目录名
             }
         }
+    }
+
+    /// 每次用全新的文稿目录和书签，测试不移动或改写模拟器里用户的文稿。
+    private func makeWindow() throws -> WindowModel {
+        let suite = "mdmde.fileTree.\(UUID().uuidString)"
+        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: root.appending(path: "Documents", directoryHint: .isDirectory))
+        return WindowModel(shared: SharedAppStore(store: store), isPrimaryWindow: false)
+    }
+
+    private func open(_ path: String, in model: WindowModel) async throws -> DocumentSession {
+        let session = try XCTUnwrap(model.documentSession(for: path))
+        for _ in 0..<150 where !session.isLoaded { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(session.isLoaded)
+        return session
+    }
+
+    func testRootCreationAndRenameCannotDisplaceMountedWorkspace() async throws {
+        let model = try makeWindow()
+        let store = model.store
+        let root = store.documentsDirectoryURL
+        try FileManager.default.removeItem(at: root.appending(path: WorkspaceStore.defaultWorkspaceName))
+        let external = root.deletingLastPathComponent().appending(path: "项目", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: external, withIntermediateDirectories: true)
+        let original = external.appending(path: "笔记.md")
+        try Data("外部原件\n".utf8).write(to: original)
+        let mounted = try await store.mountExternalFolder(url: external)
+        let path = mounted.name + "/笔记.md"
+        let session = try await open(path, in: model)
+        model.requestCreateFromFileTreeToolbar(.folder)
+        let destination = try XCTUnwrap(model.createItemRequest?.destination)
+        XCTAssertEqual(destination, .appDocumentsRoot)
+        let other = try await store.createFolder(at: destination, named: "其他")
+        for rename in [false, true] {
+            do {
+                if rename {
+                    _ = try await store.rename(path: other, to: mounted.name)
+                } else {
+                    _ = try await store.createFolder(at: destination, named: mounted.name)
+                }
+                XCTFail("不能抢占已挂载工作区的名字")
+            } catch let error as CocoaError {
+                XCTAssertEqual(error.code, .fileWriteFileExists)
+            }
+            XCTAssertEqual(store.workspace(named: mounted.name)?.id, mounted.id)
+            XCTAssertTrue(model.documentSession(for: path) === session)
+        }
+        let local = try await store.createDocument(in: other, named: "笔记")
+        let newSession = try await open(local, in: model)
+        newSession.applyExternalBatchReplacement("本地新稿")
+        _ = await newSession.closeDocument()
+        XCTAssertEqual(store.readTextFromDisk(at: local), "本地新稿\n")
+        XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "外部原件\n")
+
+        // 模拟在「文件」里绕过 App 新建同名目录。即使逻辑路径被复用，原件的会话也不能借给新文件。
+        let localRoot = root.appending(path: mounted.name)
+        try FileManager.default.createDirectory(at: localRoot, withIntermediateDirectories: true)
+        try Data("另一个文件".utf8).write(to: localRoot.appending(path: "笔记.md"))
+        await store.rescanAllWorkspacesAsync()
+        XCTAssertNil(model.documentSession(for: path))
+        XCTAssertEqual(model.currentText(of: path), "另一个文件")
+        _ = await session.closeDocument()
+    }
+
+    func testToolbarUsesRestoredBuiltInFolderEvenBeforeRescan() async throws {
+        let model = try makeWindow()
+        let store = model.store
+        let name = WorkspaceStore.defaultWorkspaceName
+        let local = store.documentsDirectoryURL.appending(path: name, directoryHint: .isDirectory)
+        let external = store.documentsDirectoryURL.deletingLastPathComponent().appending(path: name, directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: local, to: external)
+        let mounted = try await store.mountExternalFolder(url: external)
+        XCTAssertEqual(mounted.name, name)
+        try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
+        model.requestCreateFromFileTreeToolbar(.file)
+        let destination = try XCTUnwrap(model.createItemRequest?.destination)
+        let path = try await store.createDocument(at: destination, named: "新稿")
+        XCTAssertTrue(store.isFile(path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: local.appending(path: "新稿.md").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: external.appending(path: "新稿.md").path))
+    }
+
+    func testReservedAndHiddenNamesAtEveryCreationDestination() async throws {
+        let store = try makeWindow().store
+        let file = try await store.createDocument(at: .appDocumentsRoot, named: "散文件")
+        let loose = WorkspacePath.workspace(of: file)
+        let created = try await store.createFolder(in: loose, named: "根文件夹")
+        XCTAssertEqual(created, "根文件夹")
+        for destination: CreateItemDestination in [.appDocumentsRoot, .folder(loose), .folder(created), .builtIn(WorkspaceStore.defaultWorkspaceName)] {
+            for name in [".草稿", "a:b", "a/b"] {
+                do {
+                    _ = try await store.createDocument(at: destination, named: name)
+                    XCTFail("不应创建文稿：\(name)")
+                } catch let error as CocoaError { XCTAssertEqual(error.code, .fileWriteInvalidFileName) }
+                do {
+                    _ = try await store.createFolder(at: destination, named: name)
+                    XCTFail("不应创建文件夹：\(name)")
+                } catch let error as CocoaError { XCTAssertEqual(error.code, .fileWriteInvalidFileName) }
+            }
+        }
+        for name in ["inbox", "INBOX", "斟酌（根目录）"] {
+            do {
+                _ = try await store.createFolder(in: loose, named: name)
+                XCTFail("不能以保留名创建根文件夹")
+            } catch let error as CocoaError { XCTAssertEqual(error.code, .fileWriteInvalidFileName) }
+        }
+        let legacy = store.documentsDirectoryURL.appending(path: "inbox", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        let original = legacy.appending(path: "原稿.md")
+        try Data("原稿".utf8).write(to: original)
+        let suite = "mdmde.inbox.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        _ = WorkspaceStore(defaults: defaults, documentsDirectoryURL: store.documentsDirectoryURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: original.path))
     }
 
     private func makeConflict() throws -> (root: URL, source: URL, target: URL) {

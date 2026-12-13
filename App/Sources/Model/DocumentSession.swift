@@ -29,6 +29,11 @@ final class DocumentSession {
 
     var fileURL: URL { document.fileURL }
 
+    fileprivate func matchesFile(at url: URL) -> Bool {
+        if fileURL == url { return true }
+        return fileURL.resolvingSymlinksInPath().standardizedFileURL == url.resolvingSymlinksInPath().standardizedFileURL
+    }
+
     private(set) var isLoaded = false
     private(set) var loadError: String?
     /// 供预览页、大纲、缩略图按需刷新，不把整篇大字符串塞进 SwiftUI 属性。
@@ -780,12 +785,18 @@ final class DocumentSessionPool {
     private static let snapshotsKey = "mdmde_viewportSnapshots_v1"
     private static let maxCachedInactiveSessions = 6
 
-    init() {
+    private let store: WorkspaceStore?
+
+    init(store: WorkspaceStore? = nil) {
+        self.store = store
         loadSnapshots()
     }
 
     func existingSession(for path: String) -> DocumentSession? {
-        sessions[path]
+        guard let session = sessions[path] else { return nil }
+        // 搜索、全局替换和导出也不能取到另一个同名文件的正文。
+        if let url = store?.url(for: path), !session.matchesFile(at: url) { return nil }
+        return session
     }
 
     func allSessionPaths() -> [String] {
@@ -802,12 +813,14 @@ final class DocumentSessionPool {
         onSaveError: @escaping (String) -> Void,
         assetFolderSetting: @escaping () -> AssetFolderSetting?,
         onFilesChanged: @escaping () -> Void
-    ) -> DocumentSession {
+    ) -> DocumentSession? {
         // 关闭期间重新打开同一个文稿时，先用原来的会话，关闭完成后再重新加载。
         _ = closedSessionRevision
         touchSessionOrder(path)
         // 正在关闭（改名、移动、删除）中的会话仍留在池里，界面这时取到的是它，不会另开一个写回旧路径
         if let existing = sessions[path] {
+            // 外部工作区被改名或重扫时，旧会话不能借给同逻辑路径的另一个原件。
+            guard existing.matchesFile(at: fileURL) else { return nil }
             existing.updatePreferences(preferences)
             return existing
         }

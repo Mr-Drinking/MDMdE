@@ -10,7 +10,7 @@
 //     不用同层覆盖层：窄屏的常驻文件面板是 sheet，同层的东西盖不住它；
 //   · 自定义 Layout 一次排好全部卡片，交给 SwiftUI 的 .reorderable() 处理让位和落位。
 //     用 LazyVGrid 从前往后拖，松手时卡片会短暂消失（iOS 27.2 模拟器，见 docs/decisions.md）。
-//     长按和拖动只抬起圆角缩略图，不带底部标题；
+//     长按预览保留名称和文件夹，拖动时只抬起圆角缩略图；
 //   · 严格固定卡片比例（竖屏 0.74 竖卡、横屏 1.65 宽卡），横屏下切为紧凑单顶栏 + 3 列横卡；
 //   · 卡片只放纯内容区截图或轻量矢量预览，不出现顶栏、底栏套娃；
 //   · 没有搜索（作者定，2026-12-09）。
@@ -52,7 +52,7 @@ final class OverviewGridRegistry {
 /// 标签页总览的开合编排：
 ///   · 打开：当前页的全分辨率截图先原样盖在页面的位置上，再缩进它自己的卡片，背景、其余卡片和工具栏同时淡入；
 ///   · 点卡片或「完成」：先在下面无动画切好标签页，再让那张卡片的图放大回整页、背景淡出，最后收起全屏层，露出真页面；
-///   · 新建、恢复最近关闭的标签页，以及别处关掉总览（关掉最后一个标签页、关闭所有标签页）时直接淡出；
+///   · 新建标签页或从别处关掉总览时直接淡出；
 ///   · 动的始终是截图，不是活的编辑器或 WKWebView。
 struct TabOverviewHost: View {
     @Environment(WindowModel.self) private var model
@@ -115,9 +115,6 @@ struct TabOverviewHost: View {
                     },
                     onNewTab: {
                         closeWithoutHero { model.newTab(animated: false) }
-                    },
-                    onReopenClosed: { id in
-                        closeWithoutHero { model.reopenClosedTab(id, animated: false) }
                     }
                 )
 
@@ -310,7 +307,6 @@ struct TabOverviewView: View {
     /// 点「完成」：回到当前标签页。
     let onDone: () -> Void
     let onNewTab: () -> Void
-    let onReopenClosed: (UUID) -> Void
 
     @Environment(WindowModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -382,21 +378,19 @@ struct TabOverviewView: View {
         .accessibilityAddTraits(.isModal)
     }
 
-    /// 宽屏、横屏：一行顶栏，左边「更多」，中间标签页数，右边新建与完成。
+    /// 宽屏、横屏：标签页数相对整条顶栏居中，右边是新建与完成。
     private var singleTopBar: some View {
         GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
-                moreMenuButton
-                Spacer()
-                tabCountTitle
                 Spacer()
                 newTabButton
                 doneButton
             }
+            .overlay { tabCountTitle }
         }
     }
 
-    /// 竖屏窄屏：底部一行，左边新建，中间标签页数，右边「更多」与完成（同 Safari 的底栏）。
+    /// 竖屏窄屏：底栏左边新建，中间标签页数，右边完成。
     private var compactBottomBar: some View {
         GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
@@ -404,7 +398,6 @@ struct TabOverviewView: View {
                 Spacer()
                 tabCountTitle
                 Spacer()
-                moreMenuButton
                 doneButton
             }
         }
@@ -418,8 +411,6 @@ struct TabOverviewView: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    // 三个圆形玻璃按钮用同一种写法：系统玻璃样式、圆形、大号控件，按钮和菜单一样大（作者指出原来「更多」偏大）
-
     private var newTabButton: some View {
         Button("新建标签页", systemImage: "plus") {
             onNewTab()
@@ -428,35 +419,6 @@ struct TabOverviewView: View {
         .buttonStyle(.glass)
         .buttonBorderShape(.circle)
         .controlSize(.large)
-    }
-
-    private var moreMenuButton: some View {
-        Menu {
-            if !model.recentlyClosed.isEmpty {
-                Menu("最近关闭的标签页", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90") {
-                    ForEach(model.recentlyClosed.prefix(6)) { closed in
-                        Button(model.title(of: closed), systemImage: model.kind(of: closed).symbol) {
-                            onReopenClosed(closed.id)
-                        }
-                    }
-                }
-            }
-            if model.tabs.count > 1 {
-                Section {
-                    Button("关闭所有标签页", systemImage: "xmark.square", role: .destructive) {
-                        model.closeAllTabs()
-                    }
-                }
-            }
-        } label: {
-            Label("更多", systemImage: "ellipsis")
-        }
-        .labelStyle(.iconOnly)
-        .menuStyle(.button)
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
-        .tint(.primary)
     }
 
     private var doneButton: some View {
@@ -496,7 +458,7 @@ func usableTabSnapshot(for tabID: UUID, snapshots: [UUID: UIImage], targetIsLand
 // MARK: - 卡片网格（自定义非 Lazy Layout + iOS 27 .reorderable）
 
 private nonisolated enum OverviewSpace {
-    case grid
+    case grid, card
 }
 
 private struct TabOverviewGrid: View {
@@ -601,19 +563,27 @@ private nonisolated struct TabOverviewGridLayout: Layout {
     }
 }
 
-/// 仅包住卡片顶部圆角缩略图的预览形状：长按菜单和拖拽只抬起缩略图，不把底部标题和透明边缘框进矩形阴影（同 Safari）。
-private nonisolated struct TabThumbnailPreviewShape: Shape {
+/// 长按轮廓分开包住缩略图和文字，避免给两者之间的透明部分投影。拖动只用缩略图。
+private nonisolated struct TabOverviewPreviewShape: Shape {
     let aspectRatio: CGFloat
     let cornerRadius: CGFloat
+    var caption: CGRect = .zero
 
     func path(in rect: CGRect) -> Path {
         let thumbHeight = min(rect.height, rect.width / max(aspectRatio, 0.01))
         let thumbRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: thumbHeight)
-        return Path(roundedRect: thumbRect, cornerRadius: cornerRadius, style: .continuous)
+        var path = Path(roundedRect: thumbRect, cornerRadius: cornerRadius, style: .continuous)
+        if !caption.isEmpty {
+            let label = caption.offsetBy(dx: rect.minX, dy: rect.minY).insetBy(dx: -4, dy: -2)
+            if rect.intersects(label) {
+                path.addRoundedRect(in: label.intersection(rect), cornerSize: CGSize(width: 6, height: 6))
+            }
+        }
+        return path
     }
 }
 
-/// 一张卡片：缩略图（右上角关闭按钮）加两行字；长按菜单与拖拽只抬起顶部圆角缩略图。
+/// 一张卡片：缩略图（右上角关闭按钮）加两行字。
 struct TabOverviewCard: View {
     let tab: BrowserTab
     let aspectRatio: CGFloat
@@ -626,6 +596,8 @@ struct TabOverviewCard: View {
 
     @Environment(WindowModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
+
+    @State private var captionFrame: CGRect = .zero
 
     static func cornerRadius(isLandscape: Bool) -> CGFloat {
         isLandscape ? 16 : 22
@@ -646,7 +618,7 @@ struct TabOverviewCard: View {
         let isSelected = tab.id == model.selectedID
         let cornerRadius = Self.cornerRadius(isLandscape: isLandscape)
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let previewShape = TabThumbnailPreviewShape(aspectRatio: aspectRatio, cornerRadius: cornerRadius)
+        let dragShape = TabOverviewPreviewShape(aspectRatio: aspectRatio, cornerRadius: cornerRadius)
         let snapshot = usableTabSnapshot(
             for: tab.id,
             snapshots: model.tabSnapshots,
@@ -694,23 +666,33 @@ struct TabOverviewCard: View {
                 }
             }
 
+            let subtitle = model.subtitle(of: tab)
+            // 只量可见的文字，起始页为第二行预留的空白不进入长按预览。
             VStack(spacing: 2) {
-                HStack(spacing: 5) {
-                    Image(systemName: model.kind(of: tab).symbol)
-                        .font(.caption)
-                        .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                    Text(model.title(of: tab))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                VStack(spacing: 2) {
+                    HStack(spacing: 5) {
+                        Image(systemName: model.kind(of: tab).symbol)
+                            .font(.caption)
+                            .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                        Text(model.title(of: tab))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                    if let sub = subtitle {
+                        Text(sub)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                    }
                 }
-                if let sub = model.subtitle(of: tab) {
-                    Text(sub)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                } else {
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .named(OverviewSpace.card))
+                } action: { frame in
+                    captionFrame = frame
+                }
+                if subtitle == nil {
                     Text(" ").font(.caption2).hidden()
                 }
             }
@@ -720,7 +702,11 @@ struct TabOverviewCard: View {
             .onTapGesture(perform: onSelect)
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .contentShape([.contextMenuPreview, .dragPreview], previewShape)
+        .coordinateSpace(.named(OverviewSpace.card))
+        .contentShape(.contextMenuPreview, TabOverviewPreviewShape(
+            aspectRatio: aspectRatio, cornerRadius: cornerRadius, caption: captionFrame
+        ))
+        .contentShape(.dragPreview, dragShape)
         // 长按菜单：拷贝路径、复制标签页，再是两个红色的关闭项（作者定，2026-12-09）
         .contextMenu {
             Section {

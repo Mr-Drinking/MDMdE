@@ -313,7 +313,9 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
   换成一次排好所有卡片的 `Layout` 后，保留长按菜单也能正常落位。标签栏仍用横向 `UICollectionView` 和可交互玻璃。
 - 正式总览使用 [SwiftUI 的重排接口](https://developer.apple.com/documentation/swiftui/reordering-items-in-lists-stacks-grids-and-custom-layouts)。
   `ForEach(model.tabs).reorderable()` 保留标签页身份，`reorderContainer` 把来源和落点交给已有的 `WindowModel.reorderTabs`。
-  长按菜单和拖动的预览轮廓只包含圆角缩略图。卡片位置按标签页 ID 记录在网格坐标内，滚动时只更新网格在窗口中的位置。
+  卡片位置按标签页 ID 记录在网格坐标内，滚动时只更新网格在窗口中的位置。
+- 长按预览保留名称和文件夹，拖动预览只包含圆角缩略图。若只把菜单挂在缩略图上，放大的预览会挡住原位的名称。
+  总览移除「更多」，最近关闭的标签页和关闭所有标签页仍可从主界面的标签页按钮长按菜单访问。
 - iOS 27.2 模拟器上，iPhone 13 mini 竖屏录屏检查了长按菜单、跨行双向拖动和滚动后的开合。界面回归测试用四个同名标签页检查顺序和选中项。
   iPad Pro 11 英寸横屏用五个标签页检查了三列网格的跨行重排，重启后顺序和选中项保留。首次长按后有一次只收起菜单，按相同轨迹复测成功，原因未确认。
   正式版的真机手感与大量标签页时的性能未验证。

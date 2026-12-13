@@ -31,25 +31,10 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         sleep(2)
 
-        // 确保从起始页开始（若上次测试遗留了打开的文稿，点总览关闭所有标签页回到起始页）
-        var openFolderCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '打开文件夹'")).firstMatch
+        // 总览里没有「更多」，长按主界面的标签页按钮回到起始页。
+        let openFolderCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '打开文件夹'")).firstMatch
         if !openFolderCard.waitForExistence(timeout: 2) {
-            let overviewBtnInit = app.buttons.matching(NSPredicate(format: "label == '标签页'")).firstMatch
-            if overviewBtnInit.waitForExistence(timeout: 3) {
-                overviewBtnInit.tap()
-                sleep(1)
-                let moreTabsBtn = app.buttons["更多"]
-                if moreTabsBtn.waitForExistence(timeout: 2) {
-                    moreTabsBtn.tap()
-                    sleep(1)
-                    let closeAll = app.buttons["关闭所有标签页"]
-                    if closeAll.waitForExistence(timeout: 2) {
-                        closeAll.tap()
-                        sleep(1)
-                    }
-                }
-            }
-            openFolderCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '打开文件夹'")).firstMatch
+            MDMdEUITestSupport.resetToStartPage(app)
         }
 
         // 1. 起始页（检查版本号 0.1.2 (3)）
@@ -402,21 +387,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
 
         // 若已有打开的文稿，先关闭全部标签页回到干净起始页
         if !app.buttons.matching(NSPredicate(format: "label CONTAINS '打开文件夹'")).firstMatch.waitForExistence(timeout: 2) {
-            let overviewInit = app.buttons.matching(NSPredicate(format: "label == '标签页'")).firstMatch
-            if overviewInit.waitForExistence(timeout: 3) {
-                overviewInit.tap()
-                sleep(1)
-                let moreTabs = app.buttons["更多"]
-                if moreTabs.waitForExistence(timeout: 2) {
-                    moreTabs.tap()
-                    sleep(1)
-                    let closeAll = app.buttons["关闭所有标签页"]
-                    if closeAll.waitForExistence(timeout: 2) {
-                        closeAll.tap()
-                        sleep(1)
-                    }
-                }
-            }
+            MDMdEUITestSupport.resetToStartPage(app)
         }
 
         // 1. 起始页（顶部满宽搜索栏、无版本号、底部带拉手 5 键栏）

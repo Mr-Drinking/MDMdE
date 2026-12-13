@@ -328,6 +328,13 @@ final class AppModel {
         didSet { UserDefaults.standard.set(showsReorderContextMenus, forKey: Self.reorderContextMenusKey) }
     }
 
+    /// 实验：标签页总览用自定义非 Lazy 网格 Layout，对比系统 LazyVGrid 的落位动画。
+    /// 2026-12-13 模拟器对照确认「松手缩小消失约 0.5 秒」只发生在 Lazy* 容器，非 Lazy Layout 正常；
+    /// 默认开启，关掉可切回 LazyVGrid 对比手感。
+    var usesEagerOverviewGrid: Bool {
+        didSet { UserDefaults.standard.set(usesEagerOverviewGrid, forKey: Self.eagerOverviewGridKey) }
+    }
+
     /// 界面交互状态
     var quickOpenMode: QuickOpenMode = .files
     var isAddressEditing = false
@@ -370,6 +377,7 @@ final class AppModel {
     private static let navBehaviorKey = "v4_navBehavior"
     private static let alwaysShowStripKey = "v4_alwaysShowTabStrip"
     private static let reorderContextMenusKey = "v4_reorderContextMenus"
+    private static let eagerOverviewGridKey = "v4_eagerOverviewGrid"
 
     init() {
         let defaults = UserDefaults.standard
@@ -377,7 +385,7 @@ final class AppModel {
             for key in [
                 Self.expandedKey, Self.collapsedKey, Self.tabsKey, Self.recentKey,
                 Self.favoritesKey, Self.previewModeKey, Self.navBehaviorKey, Self.alwaysShowStripKey,
-                Self.reorderContextMenusKey,
+                Self.reorderContextMenusKey, Self.eagerOverviewGridKey,
             ] {
                 defaults.removeObject(forKey: key)
             }
@@ -393,6 +401,7 @@ final class AppModel {
         navBehavior = defaults.string(forKey: Self.navBehaviorKey).flatMap(NavButtonBehavior.init(rawValue:)) ?? .parentPath
         alwaysShowTabStripOnWide = defaults.object(forKey: Self.alwaysShowStripKey) as? Bool ?? false
         showsReorderContextMenus = defaults.object(forKey: Self.reorderContextMenusKey) as? Bool ?? true
+        usesEagerOverviewGrid = defaults.object(forKey: Self.eagerOverviewGridKey) as? Bool ?? true
 
         for workspace in workspaces {
             folders.insert(workspace.name)

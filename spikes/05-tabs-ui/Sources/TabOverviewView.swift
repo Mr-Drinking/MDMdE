@@ -34,7 +34,9 @@ struct TabOverviewView: View {
             let columnCount = isRegular ? (isLandscape ? 3 : 2) : 2
             let aspect: CGFloat = (isRegular && isLandscape) ? 1.28 : 0.72
             let virtualWidth: CGFloat = isRegular ? (isLandscape ? 700 : 520) : 390
-            let columns = Array(repeating: GridItem(.flexible(), spacing: isRegular ? 22 : 16), count: columnCount)
+            let hSpacing: CGFloat = isRegular ? 22 : 16
+            let vSpacing: CGFloat = isRegular ? 24 : 20
+            let columns = Array(repeating: GridItem(.flexible(), spacing: hSpacing), count: columnCount)
 
             VStack(spacing: 0) {
                 topBar
@@ -54,23 +56,14 @@ struct TabOverviewView: View {
                         ContentUnavailableView.search(text: filter)
                             .padding(.top, 80)
                     } else {
-                        LazyVGrid(columns: columns, spacing: isRegular ? 24 : 20) {
-                            ForEach(visibleTabs) { tab in
-                                TabOverviewCard(tab: tab, aspectRatio: aspect, virtualWidth: virtualWidth) {
-                                    model.selectTab(tab.id)
-                                    onDismiss()
-                                }
-                            }
-                            .reorderable()
-                        }
-                        .reorderContainer(for: BrowserTab.self, isEnabled: filter.isEmpty) { difference in
-                            let target: UUID? = switch difference.destination.position {
-                            case .before(let id): id
-                            case .end: nil
-                            }
-                            // 官方写法：直接改数组，落位动画交给 reorderContainer。
-                            model.reorderTabs(sources: difference.sources, before: target)
-                        }
+                        overviewGrid(
+                            columnCount: columnCount,
+                            columns: columns,
+                            hSpacing: hSpacing,
+                            vSpacing: vSpacing,
+                            aspect: aspect,
+                            virtualWidth: virtualWidth
+                        )
                         .padding(.horizontal, isRegular ? 24 : 16)
                         .padding(.top, 4)
                         .padding(.bottom, 28)
@@ -92,6 +85,51 @@ struct TabOverviewView: View {
                     .ignoresSafeArea()
             }
             .animation(.snappy(duration: 0.22), value: showsSearch)
+        }
+    }
+
+    // MARK: 卡片网格（自定义非 Lazy Layout 与 LazyVGrid 对照）
+
+    @ViewBuilder
+    private func overviewGrid(
+        columnCount: Int,
+        columns: [GridItem],
+        hSpacing: CGFloat,
+        vSpacing: CGFloat,
+        aspect: CGFloat,
+        virtualWidth: CGFloat
+    ) -> some View {
+        let cards = ForEach(visibleTabs) { tab in
+            TabOverviewCard(tab: tab, aspectRatio: aspect, virtualWidth: virtualWidth) {
+                model.selectTab(tab.id)
+                onDismiss()
+            }
+        }
+        .reorderable()
+
+        let handleMove: (ReorderDifference<UUID, ReorderableSingleCollectionIdentifier>) -> Void = { difference in
+            let target: UUID? = switch difference.destination.position {
+            case .before(let id): id
+            case .end: nil
+            }
+            // 官方写法：直接改数组，落位动画交给 reorderContainer。
+            model.reorderTabs(sources: difference.sources, before: target)
+        }
+
+        if model.usesEagerOverviewGrid {
+            TabOverviewGridLayout(
+                columns: columnCount,
+                horizontalSpacing: hSpacing,
+                verticalSpacing: vSpacing
+            ) {
+                cards
+            }
+            .reorderContainer(for: BrowserTab.self, isEnabled: filter.isEmpty, move: handleMove)
+        } else {
+            LazyVGrid(columns: columns, spacing: vSpacing) {
+                cards
+            }
+            .reorderContainer(for: BrowserTab.self, isEnabled: filter.isEmpty, move: handleMove)
         }
     }
 
@@ -262,6 +300,68 @@ struct TabOverviewView: View {
     }
 }
 
+// MARK: - 自定义非 Lazy 多列网格 Layout（绕开 iOS 27 Lazy* 容器前向拖拽落位动画缺陷）
+
+private struct TabOverviewGridLayout: Layout {
+    let columns: Int
+    let horizontalSpacing: CGFloat
+    let verticalSpacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = max(0, proposal.width ?? 0)
+        guard !subviews.isEmpty else { return CGSize(width: width, height: 0) }
+        let colCount = max(1, columns)
+        let itemWidth = max(0, (width - horizontalSpacing * CGFloat(colCount - 1)) / CGFloat(colCount))
+        let rowHeights = computeRowHeights(subviews: subviews, colCount: colCount, itemWidth: itemWidth)
+        let totalHeight = rowHeights.reduce(0, +) + verticalSpacing * CGFloat(max(0, rowHeights.count - 1))
+        return CGSize(width: width, height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let colCount = max(1, columns)
+        let itemWidth = max(0, (bounds.width - horizontalSpacing * CGFloat(colCount - 1)) / CGFloat(colCount))
+        let rowHeights = computeRowHeights(subviews: subviews, colCount: colCount, itemWidth: itemWidth)
+
+        var y = bounds.minY
+        for row in 0..<rowHeights.count {
+            let rowHeight = rowHeights[row]
+            let rowStart = row * colCount
+            let rowEnd = min(rowStart + colCount, subviews.count)
+            for index in rowStart..<rowEnd {
+                let col = index - rowStart
+                let x = bounds.minX + CGFloat(col) * (itemWidth + horizontalSpacing)
+                subviews[index].place(
+                    at: CGPoint(x: x, y: y),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: itemWidth, height: rowHeight)
+                )
+            }
+            y += rowHeight + verticalSpacing
+        }
+    }
+
+    private func computeRowHeights(subviews: Subviews, colCount: Int, itemWidth: CGFloat) -> [CGFloat] {
+        let rowCount = (subviews.count + colCount - 1) / colCount
+        let itemProposal = ProposedViewSize(width: itemWidth, height: nil)
+        var heights = [CGFloat]()
+        heights.reserveCapacity(rowCount)
+        for row in 0..<rowCount {
+            let start = row * colCount
+            let end = min(start + colCount, subviews.count)
+            var maxH: CGFloat = 0
+            for index in start..<end {
+                let measured = subviews[index].sizeThatFits(itemProposal).height
+                if measured.isFinite {
+                    maxH = max(maxH, measured)
+                }
+            }
+            heights.append(maxH)
+        }
+        return heights
+    }
+}
+
 // MARK: - 单个标签页卡片与多类型缩略图
 
 private struct TabOverviewCard: View {
@@ -342,6 +442,11 @@ private struct TabOverviewCard: View {
             .padding(.horizontal, 4)
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        // 长按菜单与拖拽只抬起顶部的圆角缩略图，不把底部标题和外围透明区域框进矩形阴影（同 Safari）。
+        .contentShape(
+            [.contextMenuPreview, .dragPreview],
+            TabThumbnailPreviewShape(aspectRatio: aspectRatio, cornerRadius: 22)
+        )
         .modifier(ReorderContextMenu(isEnabled: model.showsReorderContextMenus) {
             if let doc = tab.documentPath {
                 Button("拷贝路径", systemImage: "doc.on.doc") {
@@ -368,6 +473,18 @@ private struct TabOverviewCard: View {
         .accessibilityAction(named: "关闭标签页") {
             model.closeTab(tab.id)
         }
+    }
+}
+
+/// 仅包住卡片顶部圆角缩略图的形状，供长按菜单与拖拽预览裁剪，避免系统按整个 VStack 画矩形底框和阴影。
+private struct TabThumbnailPreviewShape: Shape {
+    let aspectRatio: CGFloat
+    let cornerRadius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let thumbHeight = min(rect.height, rect.width / max(aspectRatio, 0.01))
+        let thumbRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: thumbHeight)
+        return Path(roundedRect: thumbRect, cornerRadius: cornerRadius, style: .continuous)
     }
 }
 

@@ -52,11 +52,12 @@ struct SettingsSheet: View {
                 }
 
                 Section {
+                    Toggle("总览用自定义非 Lazy 网格", isOn: $model.usesEagerOverviewGrid)
                     Toggle("拖拽排序时显示长按菜单", isOn: $model.showsReorderContextMenus)
                 } header: {
-                    Text("实验：长按菜单")
+                    Text("实验：拖拽重排")
                 } footer: {
-                    Text("关掉后，标签条和总览卡片不再挂长按菜单。2026-12-12 已验过：松手缩小与菜单无关，留着供以后系统版本对比。")
+                    Text("打开第一个开关时，总览用自定义非 Lazy Layout 替代 LazyVGrid，可对比两者的落位动画；关闭第二个开关可去掉标签条与总览卡片的长按菜单。")
                 }
 
                 Section("原型说明") {

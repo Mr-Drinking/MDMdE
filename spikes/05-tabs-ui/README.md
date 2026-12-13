@@ -16,6 +16,16 @@
 `reorderContainer` 直接改数组的官方最小示例，在 iOS 27.2 模拟器上同样复现，排除了 `.contextMenu`、`withAnimation`、`enumerated()`
 和额外 `.id`。正式 App 继续用 `UICollectionView` 的拖拽实现。详见 `docs/decisions.md` 与 `docs/safari-tabs.md`。
 
+**2026-12-13 二次定位与对照（继续在实验 05 验证）：** 逐帧对照 10 种容器与官方 WWDC26（Session 269 / 271）原样写法后，
+确认上述前向拖拽落位缺陷**仅发生在 `Lazy*` 容器（`LazyVGrid`、`LazyVStack`、`LazyHStack`）**；
+所有非 Lazy 容器（`HStack`、`VStack`、自定义 `Layout`）与 `List` 在 iOS 27.2 模拟器上即使挂 `.contextMenu`、长按出菜单后再拖，
+前向与后向落位均无消失或闪烁。
+- `TabOverviewView.swift` 新增自定义非 Lazy 多列网格 `TabOverviewGridLayout`（`Layout` 协议）替代 `LazyVGrid`，
+  并在设置里增加「总览用自定义非 Lazy 网格」开关（默认开启，可关掉与 `LazyVGrid` 现场对照）。
+- iOS 27.2 模拟器（iPhone 13 mini，5 个标签页含奇数末行、开启 `.contextMenu`）逐帧实测：
+  跨行从第 1 行第 1 列拖到第 2 行第 2 列时卡片平滑放大落回空位，未再出现缩小淡出与约 0.5 秒空白。
+- 真机手感、iPad 3 列横卡与多标签页下的性能尚未在真机验收（未验证）。
+
 没有真实的编辑器和预览（编辑使用系统 `TextEditor`，预览为轻量逐行 Markdown 替身），Git 工作台为纯内存模拟的完整原型 UI（不链接 libgit2），只为验证外壳架构、导航流与视觉层次。
 
 ## 第四轮重构改动要点（2026-12-07）

@@ -163,7 +163,7 @@ private struct TabStripSegment: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Capsule())
-        .contentShape(.contextMenuPreview, Capsule())
+        .contentShape([.contextMenuPreview, .dragPreview], Capsule())
         .onTapGesture {
             model.selectTab(tab.id)
         }

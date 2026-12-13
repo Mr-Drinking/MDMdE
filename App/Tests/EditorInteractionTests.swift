@@ -185,6 +185,14 @@ final class EditorInteractionTests: XCTestCase {
 
     /// 长文先在零宽度下写入、接上窗口后才排版（performRealWidthLayoutSync 那条路），修复前内容高度卡在 180pt，换宽也救不回来。
     func testLongDocumentLoadedBeforeAttachKeepsContentHeight() throws {
+        try checkPreloadedLongDocument(restoreScrollY: nil)
+    }
+
+    func testPreloadedLongDocumentRestoresScrollAfterLayoutRepair() throws {
+        try checkPreloadedLongDocument(restoreScrollY: 4000)
+    }
+
+    private func checkPreloadedLongDocument(restoreScrollY: CGFloat?) throws {
         let samples = try XCTUnwrap(Bundle.main.url(forResource: "samples", withExtension: nil))
         let text = try String(contentsOf: samples.appending(path: "long-100k.md"), encoding: .utf8)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
@@ -200,7 +208,7 @@ final class EditorInteractionTests: XCTestCase {
             editor.teardown()
             window.isHidden = true
         }
-        editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: restoreScrollY)
         container.claim(editor)
         container.view.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
@@ -215,6 +223,9 @@ final class EditorInteractionTests: XCTestCase {
             XCTAssertGreaterThan(fragment.layoutFragmentFrame.minY, 10000, stage)
         }
         try assertNotCollapsed("载入后")
+        if let restoreScrollY {
+            XCTAssertEqual(editor.currentScrollDistanceFromTop, restoreScrollY, accuracy: 1)
+        }
 
         window.frame = CGRect(x: 0, y: 0, width: 440, height: 956)
         container.view.frame = window.bounds

@@ -141,7 +141,6 @@ final class EditorViewController: UIViewController,
             needsLineNumberRefreshAfterLayout = false
             lastLayoutWidth = currentWidth
             performRealWidthLayoutSync()
-            repairCollapsedLayoutIfNeeded()
             return
         }
         if widthChanged || sidesChanged {
@@ -418,6 +417,8 @@ final class EditorViewController: UIViewController,
             )
             layoutManager.ensureLayout(for: visibleRect)
         }
+        // 恢复位置前先修正内容高度，否则 applyRestoredScrollY 会把长文的滚动距离限制到 0。
+        repairCollapsedLayoutIfNeeded()
         let minY = -textView.adjustedContentInset.top
         if let y = pendingRestoreScrollY {
             pendingRestoreScrollY = nil

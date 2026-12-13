@@ -93,8 +93,8 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   （`spikes/02-preview-web/build.mjs` 的 `noElk`）；升级 Mermaid 后构建报这一步的错，是它注册排版器的写法变了。
 - MathJax 4 的字形和扩展按需加载：用 `tex2svgPromise`，同步的 `tex2svg` 遇到没加载的部分会抛出「重试」。新加 TeX 扩展要同时进
   `spikes/02-preview-web/src/mathjax.mjs` 的清单，否则不会打进包、也不放行。MathJax 文件里的字形按原字体的许可证另列（NewCM 是 GFL，
-  部分符号取自 AMS msam10，是 OFL）；升级 MathJax 要先核对新版本的字形来源，再改 `scripts/third-party-notices.mjs` 的 `GLYPHS_IN`，
-  不改就构建失败（ADR-009）。
+  部分符号取自 AMS msam10，是 OFL）；升级 MathJax 要先核对新版本的字形来源，再改 `scripts/third-party-notices.mjs` 的 `GLYPHS_IN`；
+  还要查复制的文件里嵌了哪些别的 npm 包（找别人的版权注释，比如 mhchem 扩展里的 mhchemparser），再改 `EMBEDDED_IN`，不改就构建失败（ADR-009）。
 - Swift 调不了 C 的可变参数函数，比如 libgit2 的 `git_libgit2_opts`：要在 C 里包一层不带可变参数的函数。
 - 预览页设置 `<base>` 之后，`#锚点` 链接会解析到别处，要由脚本接管。
 - App 里预览的滚动位置由 `PreviewWebView.swift` 注入 `.defaultClient` 世界的桥接脚本上报；`spikes/02-preview-web/src/preview.js` 自己的 `scroll` 监听在 App 里不装

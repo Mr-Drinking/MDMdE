@@ -657,7 +657,7 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 | --- | --- | --- |
 | libgit2 | GPLv2-only 加链接例外 | 可以，**须配合 `LINKING-EXCEPTION.md`**（libgit2 自身的链接例外避免它传染宿主，但 GPLv3 第 5(c)/6 条反过来要求对应源码整体按 GPLv3 授权，因此 MDMdE 一侧须按 GPLv3 第 7 条加链接例外；2026-12-08 照自由软件基金会的范本补上「或该库的修改版」） |
 | libgit2 内含的 xdiff | `LGPL-2.1-or-later`（其中 `xhistogram.c` 是 BSD-3-Clause，据 Debian 的逐文件清单） | 可以，**唯一的 LGPL 例外**（2026-12-08）。LGPL-2.1 第 3 条允许改按 GPL 使用；第 6 条的重新链接按 6(a) 满足：每个版本公开完整对应源码（含所用 libgit2 的源码和构建脚本）。不改 xdiff，要改就公开改动；第三方声明里放 LGPL-2.1 全文。阶段 2 接入时按 libgit2 1.9.7 源码包的许可说明和 `deps/` 逐个核对 |
-| 预览页（`spikes/02-preview-web/dist`）：markdown-it 及插件、highlight.js、github-markdown-css、Mermaid 及其依赖（d3、cytoscape、dagre-d3-es、KaTeX、lodash-es、marked、roughjs、dayjs、chevrotain 等） | MIT、ISC、BSD-2-Clause、BSD-3-Clause、Apache-2.0 | 可以。2026-12-13 的构建打进 79 个组件：ISC 32、MIT 31、Apache-2.0 9、BSD-3-Clause 6、BSD-2-Clause 1；同日把 MathJax 的字形另列成两项，共 81 项，多了 LPPL-1.3c（GFL）1、OFL-1.1 1。逐个列在 `dist/THIRD-PARTY-NOTICES.md` |
+| 预览页（`spikes/02-preview-web/dist`）：markdown-it 及插件、highlight.js、github-markdown-css、Mermaid 及其依赖（d3、cytoscape、dagre-d3-es、KaTeX、lodash-es、marked、roughjs、dayjs、chevrotain 等） | MIT、ISC、BSD-2-Clause、BSD-3-Clause、Apache-2.0 | 可以。2026-12-13 的构建打进 79 个组件：ISC 32、MIT 31、Apache-2.0 9、BSD-3-Clause 6、BSD-2-Clause 1；同日把 MathJax 的字形另列成两项，共 81 项，多了 LPPL-1.3c（GFL）1、OFL-1.1 1；同日晚些时候把嵌在 MathJax 的 mhchem 扩展里的 mhchemparser（Apache-2.0）单列，共 82 项，Apache-2.0 变成 10。逐个列在 `dist/THIRD-PARTY-NOTICES.md` |
 | Eclipse ELK（`elkjs`，Mermaid 的可选排版引擎） | EPL-2.0 OR GPL-3.0-or-later | **不打进 App**（2026-12-08 定，12-09 做完），理由见表下 |
 | MathJax（`mathjax@4.1.3`、`@mathjax/mathjax-newcm-font@4.1.3`、`@mathjax/mathjax-mhchem-font-extension@4.1.3`） | 代码 Apache-2.0；字形是 New Computer Modern（GFL，即 LPPL 1.3c），其中部分符号取自 AMS msam10（OFL-1.1） | 可以。GFL 只对字体放行（2026-12-13），字形单独列进第三方声明，见表下 |
 | DOMPurify | MPL-2.0 或 Apache-2.0 | 可以（选用 Apache-2.0，避免 MPL 文件级 copyleft 义务） |
@@ -683,6 +683,9 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 `dist/THIRD-PARTY-NOTICES.md`；预览页另生成 `dist/third-party-notices.json`，App 的「设置 → 关于 → 法律信息」读它。打进来的包许可证不在白名单里、
 或者包里找不到全文，构建失败（`scripts/third-party-notices.mjs`）。整文件复制的（MathJax、GitHub 样式、highlight.js 的配色）在构建脚本里手工列；
 MathJax 文件里的字形另按原字体的许可证列成组件（`FONTS`、`GLYPHS_IN`，见下面「MathJax 字形的许可证」）；
+MathJax 预先打进自己文件里的别的 npm 包也单独列（`EMBEDDED`、`EMBEDDED_IN`）：`mathjax@4.1.3` 的 `input/tex/extensions/mhchem.js` 里嵌着
+mhchemparser 4.2.1（Martin Hensel，Apache-2.0；文件中段保留着它的文件头，写着版本和版权），2026-12-13 补上，许可证全文取自 npm 包，
+放在 `scripts/third-party-licenses/mhchemparser@4.2.1/`。复制的 MathJax 文件里，除了 MathJax 自己，只有这一处别人的版权注释（同日逐个文件查过）。
 产物末尾保留各包自带的许可注释（`legalComments: 'eof'`）。这个生成器只管 npm 包，阶段 2 接入 libgit2 时，它和 xdiff 等组件的声明要另外加进来。
 
 **App Store。** FSF 认为 App Store 的条款与 GPL 冲突。对你自己写的代码没有影响：你是版权人，

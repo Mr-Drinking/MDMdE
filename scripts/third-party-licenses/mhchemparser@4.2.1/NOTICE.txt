@@ -1,0 +1,21 @@
+mhchemParser 4.2.1（嵌在 MathJax 的 mhchem 扩展里）
+
+mhchemParser 是 mhchem 的 \ce、\pu 命令的解析器，把化学式和物理单位的写法转成 LaTeX。MathJax 4.1.3 构建 mathjax 包时把它打进了 input/tex/extensions/mhchem.js，斟酌（MDMdE）原样分发这个文件，没有改动。文件里保留着它的版权注释，版本号 4.2.1 也写在注释里。
+
+原文件头的版权声明：
+
+Copyright (c) 2015-2023 Martin Hensel
+
+原项目见 https://github.com/mhchem/mhchemParser ，npm 包名 mhchemparser。
+
+---
+
+mhchemParser 4.2.1 (embedded in MathJax's mhchem extension)
+
+mhchemParser parses mhchem's \ce and \pu commands, converting chemical formulae and physical units into LaTeX. When MathJax 4.1.3 built the mathjax package, it bundled mhchemParser into input/tex/extensions/mhchem.js. MDMdE redistributes that file unchanged. The file keeps mhchemParser's copyright comment, which also states the version 4.2.1.
+
+Copyright notice from the original file header:
+
+Copyright (c) 2015-2023 Martin Hensel
+
+The original project is at https://github.com/mhchem/mhchemParser (npm package name mhchemparser).

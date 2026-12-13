@@ -275,7 +275,7 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 - **极简 SwiftUI 标签条与 Safari 式总览（不含分组）**：iOS 27.2 仍没有公开的文稿标签条控件，宽屏/横屏标签条改用纯 SwiftUI
   （整条一块 `.glassEffect`，选中胶囊用 `matchedGeometryEffect` 滑动）放进 `NavigationSplitView` 的 `detail` 列顶部的 `.safeAreaBar(edge: .top)` 里，
   打开/收起侧边栏时自动跟随详情列实际宽度流畅缩放；标签页总览照抄 Safari（同层覆盖层、截图在整页与卡片之间放大缩小的开合过渡、
-  多类型缩略图、`.reorderable()` 拖拽排序），明确**不做标签页分组**（后来因落位动画缺陷改用 `UICollectionView`，见本节末）。
+  多类型缩略图、`.reorderable()` 拖拽排序），明确**不做标签页分组**（总览网格与标签栏的后续选择见下文）。
 - **文件树与 Git 入口**：文件树单页就地展开，底栏放 `Git`（轻点选根文件夹打开对应 Git 独立标签页）、`选择`（多选批处理）、`新建文件（最后打开处）` 与 `新建文件夹`；长按文件/文件夹菜单顶部使用原生 `ControlGroup(.palette)` 三图标栏 `[拷贝 | 移动 | 共享]`，涵盖预览、打开方式、查找引用、时间线、拷贝路径、重命名与删除。
 - **路径直达**：地址栏支持完整路径、相对路径（含 `..`）、跨工作区后缀、省略 `.md` 与文件夹定位，回车直接命中。
 - **分栏判定规则**：所有 `horizontalSizeClass == .regular` 均启用 `NavigationSplitView` 侧边栏——`regular × regular` 横屏（iPad 横屏 / 展开后的 Duo）采用 `.balanced` 并排常开；`regular × regular` 竖屏（iPad 竖屏）与 `regular × compact`（大屏 iPhone 如 18 Pro Max 横屏）采用 `.prominentDetail` 浮层侧边栏（默认收起，点 `◫` 从左侧滑出，选中文档后自动收回）。切换/新建/关闭标签页、打开总览或呼出浮层文件树/侧边栏时主动收起软键盘。
@@ -305,8 +305,18 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
     2026-12-12 复测更正原因：不是 `.contextMenu`，也不是 `withAnimation`、`enumerated()` 或额外的 `.id`。用官方最小写法
     （`@State` 数组、`ForEach(items).reorderable()`、`reorderContainer` 里直接改数组）在 iOS 27.2 模拟器上仍能复现：
     **从前往后拖**（索引小的拖到索引大的）松手时卡片缩小消失约 0.4 秒，再从落点出现；反方向正常。实验 05 同一写法在
-    iPhone 13 mini（iOS 27.3）上也一样。属于 SwiftUI 落位动画的缺陷，正式工程继续用 `UICollectionView`；
+    iPhone 13 mini（iOS 27.3）上也一样。当时正式工程继续用 `UICollectionView`；
   - 截图底部也裁掉底栏后面那一截，打开总览的头几帧过渡图不再盖住底栏。
+
+**2026-12-13 补：总览网格改用 SwiftUI 自定义 Layout。**
+- 实验 05 的对照结果把问题缩小到容器选择。iOS 27.2 模拟器上，`LazyVGrid` 从前往后拖会短暂消失，
+  换成一次排好所有卡片的 `Layout` 后，保留长按菜单也能正常落位。标签栏仍用横向 `UICollectionView` 和可交互玻璃。
+- 正式总览使用 [SwiftUI 的重排接口](https://developer.apple.com/documentation/swiftui/reordering-items-in-lists-stacks-grids-and-custom-layouts)。
+  `ForEach(model.tabs).reorderable()` 保留标签页身份，`reorderContainer` 把来源和落点交给已有的 `WindowModel.reorderTabs`。
+  长按菜单和拖动的预览轮廓只包含圆角缩略图。卡片位置按标签页 ID 记录在网格坐标内，滚动时只更新网格在窗口中的位置。
+- iOS 27.2 模拟器上，iPhone 13 mini 竖屏录屏检查了长按菜单、跨行双向拖动和滚动后的开合。界面回归测试用四个同名标签页检查顺序和选中项。
+  iPad Pro 11 英寸横屏用五个标签页检查了三列网格的跨行重排，重启后顺序和选中项保留。首次长按后有一次只收起菜单，按相同轨迹复测成功，原因未确认。
+  正式版的真机手感与大量标签页时的性能未验证。
 
 **iPhone Duo（阶段 1 设计）。** iPhone Duo 展开态为 `regular × regular`，自动采用 iPad 分栏布局；iOS 27.1+ 竖排栏与自定义顶栏胶囊的配合还没有核验。
 2026-12-08 定 iPhone 先打磨、iPad 跟进，Duo 展开后的布局算在 iPhone 这边一起做。

@@ -8,8 +8,9 @@
 //     不用 .navigationTransition(.zoom)：zoom 的起点只能在呈现方，那样总览只能从按钮里长出来、缩回按钮里，
 //     做不出 Safari 那样「页面缩进自己的卡片、点哪张卡片哪张放大成页面」；
 //     不用同层覆盖层：窄屏的常驻文件面板是 sheet，同层的东西盖不住它；
-//   · 卡片网格是 UICollectionView（TabOverviewGridView）：长按菜单、拖动时其他卡片让位、松手后落回空位都由系统做。
-//     SwiftUI 的 .reorderable() 加上 .contextMenu 时，松手那一下拖着的卡片会缩成一个点再冒出来（模拟器录屏，2026-12-10）；
+//   · 自定义 Layout 一次排好全部卡片，交给 SwiftUI 的 .reorderable() 处理让位和落位。
+//     用 LazyVGrid 从前往后拖，松手时卡片会短暂消失（iOS 27.2 模拟器，见 docs/decisions.md）。
+//     长按和拖动只抬起圆角缩略图，不带底部标题；
 //   · 严格固定卡片比例（竖屏 0.74 竖卡、横屏 1.65 宽卡），横屏下切为紧凑单顶栏 + 3 列横卡；
 //   · 卡片只放纯内容区截图或轻量矢量预览，不出现顶栏、底栏套娃；
 //   · 没有搜索（作者定，2026-12-09）。
@@ -23,14 +24,28 @@ import UIKit
 /// 总览网格的位置查询：开合过渡要知道某张卡片的缩略图此刻在窗口里的哪里。
 @MainActor
 final class OverviewGridRegistry {
-    weak var gridView: TabOverviewGridView?
+    var viewportFrameInWindow: CGRect = .zero
+    var gridFrameInWindow: CGRect = .zero
+    private var framesInGrid: [UUID: CGRect] = [:]
+
+    func setThumbnailFrame(_ frame: CGRect, for id: UUID) {
+        framesInGrid[id] = frame
+    }
+
+    func prune(keeping validIDs: Set<UUID>) {
+        framesInGrid = framesInGrid.filter { validIDs.contains($0.key) }
+    }
 
     func thumbnailFrameInWindow(for id: UUID) -> CGRect? {
-        gridView?.thumbnailFrameInWindow(for: id)
+        guard !gridFrameInWindow.isEmpty, let frame = framesInGrid[id], !frame.isEmpty else { return nil }
+        return frame.offsetBy(dx: gridFrameInWindow.minX, dy: gridFrameInWindow.minY)
     }
 
     func isCardVisible(_ id: UUID) -> Bool {
-        gridView?.isCardVisible(id) ?? false
+        guard let frame = thumbnailFrameInWindow(for: id), !viewportFrameInWindow.isEmpty else {
+            return false
+        }
+        return viewportFrameInWindow.intersects(frame)
     }
 }
 
@@ -136,7 +151,7 @@ struct TabOverviewHost: View {
             let layerFrame = layer.frame(in: .global)
             let page = Self.resolvedPageFrame(hero.pageFrame, in: layerFrame)
             let rect = heroAtPage ? page : (hero.cardFrame ?? page)
-            OverviewHeroImage(image: hero.image, tab: hero.tab, virtualWidth: virtualWidth)
+            OverviewImage(image: hero.image, tab: hero.tab, virtualWidth: virtualWidth)
                 .frame(width: rect.width, height: rect.height)
                 .clipShape(RoundedRectangle(cornerRadius: heroAtPage ? 0 : cornerRadius, style: .continuous))
                 .position(x: rect.midX - layerFrame.minX, y: rect.midY - layerFrame.minY)
@@ -261,8 +276,8 @@ struct TabOverviewHost: View {
     }
 }
 
-/// 过渡图：截图贴左上角铺满、超出部分由外面裁掉，和卡片缩略图的摆法一致；没有截图时用矢量预览。
-private struct OverviewHeroImage: View {
+/// 缩略图和过渡图共用。截图贴左上角铺满，超出部分裁掉，保留行首。没有截图时用矢量预览。
+private struct OverviewImage: View {
     let image: UIImage?
     let tab: BrowserTab?
     let virtualWidth: CGFloat
@@ -343,11 +358,8 @@ struct TabOverviewView: View {
                 }
 
                 TabOverviewGrid(
-                    tabs: model.tabs,
-                    selectedID: model.selectedID,
                     metrics: metrics,
                     hiddenThumbnailID: transitioningTabID,
-                    model: model,
                     registry: registry,
                     onSelect: onOpenTab
                 )
@@ -481,333 +493,127 @@ func usableTabSnapshot(for tabID: UUID, snapshots: [UUID: UIImage], targetIsLand
     return snapshot
 }
 
-// MARK: - 卡片网格（UICollectionView）
+// MARK: - 卡片网格（自定义非 Lazy Layout + iOS 27 .reorderable）
 
-private struct TabOverviewGrid: UIViewRepresentable {
-    let tabs: [BrowserTab]
-    let selectedID: UUID
+private nonisolated enum OverviewSpace {
+    case grid
+}
+
+private struct TabOverviewGrid: View {
     let metrics: TabOverviewLayoutMetrics
     let hiddenThumbnailID: UUID?
-    let model: WindowModel
     let registry: OverviewGridRegistry
     let onSelect: (UUID) -> Void
 
-    func makeUIView(context: Context) -> TabOverviewGridView {
-        let view = TabOverviewGridView()
-        registry.gridView = view
-        return view
-    }
+    @Environment(WindowModel.self) private var model
+    @State private var didInitialScroll = false
 
-    func updateUIView(_ view: TabOverviewGridView, context: Context) {
-        registry.gridView = view
-        view.onSelect = onSelect
-        view.update(model: model, tabs: tabs, selectedID: selectedID, metrics: metrics, hiddenThumbnailID: hiddenThumbnailID)
+    var body: some View {
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                TabOverviewGridLayout(
+                    columns: metrics.columnCount,
+                    columnSpacing: metrics.columnSpacing,
+                    rowSpacing: metrics.rowSpacing
+                ) {
+                    // 直接遍历 [BrowserTab]，reorderContainer 按元素类型认条目。
+                    ForEach(model.tabs) { tab in
+                        TabOverviewCard(
+                            tab: tab,
+                            aspectRatio: metrics.aspectRatio,
+                            virtualWidth: metrics.virtualWidth,
+                            isLandscape: metrics.isLandscape,
+                            hidesThumbnail: hiddenThumbnailID == tab.id,
+                            onSelect: { onSelect(tab.id) },
+                            onThumbnailFrameChange: { registry.setThumbnailFrame($0, for: tab.id) }
+                        )
+                    }
+                    .reorderable()
+                }
+                .reorderContainer(for: BrowserTab.self, isEnabled: model.tabs.count > 1) { difference in
+                    let target: UUID? = switch difference.destination.position {
+                    case .before(let id): id
+                    case .end: nil
+                    }
+                    // 只提交新顺序，让位和落位的动画由系统负责。
+                    model.reorderTabs(sources: difference.sources, before: target)
+                }
+                // 卡片只记录网格内的位置。滚动时只更新整个网格的窗口坐标。
+                .coordinateSpace(.named(OverviewSpace.grid))
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .global)
+                } action: { frame in
+                    registry.gridFrameInWindow = frame
+                }
+                .padding(.top, metrics.usesSingleTopBar ? 4 : 12)
+                .padding(.bottom, metrics.usesSingleTopBar ? 20 : 28)
+                .padding(.horizontal, metrics.horizontalPadding)
+            }
+            .scrollBounceBehavior(.always, axes: .vertical)
+            .scrollEdgeEffectHidden(true, for: .top)
+            .clipped() // 竖屏窄屏没有顶栏，滚出网格的文字不能叠到状态栏上。
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .global)
+            } action: { frame in
+                registry.viewportFrameInWindow = frame
+            }
+            .onAppear {
+                guard !didInitialScroll else { return }
+                didInitialScroll = true
+                scrollProxy.scrollTo(model.selectedID, anchor: .center)
+            }
+            .onChange(of: model.tabs.map(\.id)) { _, ids in
+                registry.prune(keeping: Set(ids))
+            }
+        }
     }
 }
 
-final class TabOverviewGridView: UIView, UICollectionViewDelegate, UICollectionViewDragDelegate, UICollectionViewDropDelegate {
-    var onSelect: (UUID) -> Void = { _ in }
+/// 每张卡片都给标题和副标题各留一行。用实测高度统一行高，拖动让位时各行不会跟着换高。
+private nonisolated struct TabOverviewGridLayout: Layout {
+    let columns: Int
+    let columnSpacing: CGFloat
+    let rowSpacing: CGFloat
 
-    private weak var model: WindowModel?
-    private var metrics: TabOverviewLayoutMetrics?
-    private var tabsByID: [UUID: BrowserTab] = [:]
-    private var order: [UUID] = []
-    private var selectedID: UUID?
-    private var hiddenThumbnailID: UUID?
-    private var didInitialScroll = false
-    private var lastLaidOutSize: CGSize = .zero
+    private func columnWidth(in width: CGFloat) -> CGFloat {
+        max(0, (width - columnSpacing * CGFloat(columns - 1)) / CGFloat(columns))
+    }
 
-    private let layout = UICollectionViewFlowLayout()
-    private lazy var collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
-    private var dataSource: UICollectionViewDiffableDataSource<Int, UUID>!
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let width = proposal.width, width.isFinite, !subviews.isEmpty else { return .zero }
+        let item = ProposedViewSize(width: columnWidth(in: width), height: nil)
+        let height = subviews.reduce(CGFloat.zero) { max($0, $1.sizeThatFits(item).height) }
+        let rows = (subviews.count + columns - 1) / columns
+        return CGSize(width: width, height: CGFloat(rows) * height + CGFloat(rows - 1) * rowSpacing)
+    }
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        collectionView.backgroundColor = .clear
-        collectionView.alwaysBounceVertical = true
-        collectionView.delegate = self
-        collectionView.dragDelegate = self
-        collectionView.dropDelegate = self
-        collectionView.dragInteractionEnabled = true
-        collectionView.reorderingCadence = .immediate
-        collectionView.topEdgeEffect.isHidden = true
-        collectionView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(collectionView)
-        NSLayoutConstraint.activate([
-            collectionView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            collectionView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            collectionView.topAnchor.constraint(equalTo: topAnchor),
-            collectionView.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
-
-        let registration = UICollectionView.CellRegistration<UICollectionViewCell, UUID> { [weak self] cell, _, id in
-            self?.configure(cell, id: id)
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let rows = (subviews.count + columns - 1) / columns
+        let width = columnWidth(in: bounds.width)
+        let height = max(0, (bounds.height - CGFloat(rows - 1) * rowSpacing) / CGFloat(rows))
+        let item = ProposedViewSize(width: width, height: height)
+        for index in subviews.indices {
+            let x = bounds.minX + CGFloat(index % columns) * (width + columnSpacing)
+            let y = bounds.minY + CGFloat(index / columns) * (height + rowSpacing)
+            subviews[index].place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: item)
         }
-        dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { collectionView, indexPath, id in
-            collectionView.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: id)
-        }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if bounds.size != lastLaidOutSize {
-            lastLaidOutSize = bounds.size
-            updateItemSize()
-        }
-        if !didInitialScroll, bounds.height > 0, !order.isEmpty {
-            didInitialScroll = true
-            collectionView.layoutIfNeeded()
-            scrollToSelected()
-        }
-    }
-
-    func update(model: WindowModel, tabs: [BrowserTab], selectedID: UUID, metrics: TabOverviewLayoutMetrics, hiddenThumbnailID: UUID?) {
-        self.model = model
-        let newOrder = tabs.map(\.id)
-        let newTabs = Dictionary(tabs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let metricsChanged = metrics != self.metrics
-        let contentChanged = newTabs != tabsByID || selectedID != self.selectedID || hiddenThumbnailID != self.hiddenThumbnailID
-
-        tabsByID = newTabs
-        self.selectedID = selectedID
-        self.hiddenThumbnailID = hiddenThumbnailID
-        self.metrics = metrics
-
-        if metricsChanged {
-            updateItemSize()
-        }
-        if newOrder != order {
-            let isFirst = order.isEmpty
-            order = newOrder
-            var snapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
-            snapshot.appendSections([0])
-            snapshot.appendItems(newOrder)
-            dataSource.apply(snapshot, animatingDifferences: !isFirst && window != nil)
-        }
-        if contentChanged || metricsChanged {
-            var snapshot = dataSource.snapshot()
-            snapshot.reconfigureItems(snapshot.itemIdentifiers)
-            dataSource.apply(snapshot, animatingDifferences: false)
-        }
-    }
-
-    private func configure(_ cell: UICollectionViewCell, id: UUID) {
-        guard let model, let metrics, let tab = tabsByID[id] else { return }
-        cell.contentConfiguration = UIHostingConfiguration {
-            TabOverviewCard(
-                tab: tab,
-                aspectRatio: metrics.aspectRatio,
-                virtualWidth: metrics.virtualWidth,
-                isLandscape: metrics.isLandscape,
-                hidesThumbnail: hiddenThumbnailID == id,
-                onSelect: { [weak self] in self?.onSelect(id) }
-            )
-            .environment(model)
-        }
-        .margins(.all, 0)
-    }
-
-    /// 卡片尺寸：宽按列数均分，高是缩略图（按固定比例）加下面两行字。
-    private func updateItemSize() {
-        guard let metrics, bounds.width > 0 else { return }
-        let columns = CGFloat(metrics.columnCount)
-        let available = bounds.width - metrics.horizontalPadding * 2 - metrics.columnSpacing * (columns - 1)
-        let width = floor(max(40, available / columns))
-        let textHeight = (metrics.isLandscape ? 6 : 8)
-            + UIFont.preferredFont(forTextStyle: .subheadline).lineHeight
-            + 2
-            + UIFont.preferredFont(forTextStyle: .caption2).lineHeight
-        layout.itemSize = CGSize(width: width, height: ceil(width / metrics.aspectRatio + textHeight + 2))
-        layout.minimumInteritemSpacing = metrics.columnSpacing
-        layout.minimumLineSpacing = metrics.rowSpacing
-        layout.sectionInset = UIEdgeInsets(
-            top: metrics.usesSingleTopBar ? 4 : 12,
-            left: metrics.horizontalPadding,
-            bottom: metrics.usesSingleTopBar ? 20 : 28,
-            right: metrics.horizontalPadding
-        )
-        layout.invalidateLayout()
-    }
-
-    private func scrollToSelected() {
-        guard let selectedID, let indexPath = dataSource.indexPath(for: selectedID) else { return }
-        guard collectionView.contentSize.height > collectionView.bounds.height else { return }
-        collectionView.scrollToItem(at: indexPath, at: .centeredVertically, animated: false)
-    }
-
-    // MARK: 给开合过渡用的位置
-
-    private func thumbnailRect(for indexPath: IndexPath) -> CGRect? {
-        guard let metrics, let attributes = collectionView.layoutAttributesForItem(at: indexPath) else { return nil }
-        let frame = attributes.frame
-        return CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.width / metrics.aspectRatio)
-    }
-
-    func thumbnailFrameInWindow(for id: UUID) -> CGRect? {
-        collectionView.layoutIfNeeded()
-        guard let indexPath = dataSource.indexPath(for: id), let rect = thumbnailRect(for: indexPath) else { return nil }
-        return collectionView.convert(rect, to: nil)
-    }
-
-    func isCardVisible(_ id: UUID) -> Bool {
-        guard let indexPath = dataSource.indexPath(for: id), let rect = thumbnailRect(for: indexPath) else { return false }
-        return collectionView.bounds.intersects(rect)
-    }
-
-    // MARK: 点按
-
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        collectionView.deselectItem(at: indexPath, animated: false)
-        guard let id = dataSource.itemIdentifier(for: indexPath) else { return }
-        onSelect(id)
-    }
-
-    // MARK: 长按菜单：拷贝路径、复制标签页，再是两个红色的关闭项（作者定，2026-12-09）
-
-    func collectionView(
-        _ collectionView: UICollectionView,
-        contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
-        point: CGPoint
-    ) -> UIContextMenuConfiguration? {
-        guard indexPaths.count == 1,
-              let indexPath = indexPaths.first,
-              let id = dataSource.itemIdentifier(for: indexPath),
-              let tab = tabsByID[id]
-        else { return nil }
-        return UIContextMenuConfiguration(identifier: id as NSUUID, previewProvider: nil) { [weak self] _ in
-            guard let model = self?.model else { return nil }
-            var top: [UIMenuElement] = []
-            if let doc = tab.documentPath {
-                top.append(UIAction(title: "拷贝路径", image: UIImage(systemName: "link")) { _ in
-                    UIPasteboard.general.string = WorkspacePath.relative(doc)
-                })
-            }
-            top.append(UIAction(title: "复制标签页", image: UIImage(systemName: "plus.square.on.square")) { _ in
-                model.duplicateTab(id)
-            })
-            var closing: [UIMenuElement] = []
-            if model.tabs.count > 1 || tab.currentPage != .startPage {
-                closing.append(UIAction(title: "关闭标签页", image: UIImage(systemName: "xmark"), attributes: .destructive) { _ in
-                    model.closeTab(id)
-                })
-            }
-            if model.tabs.count > 1 {
-                closing.append(UIAction(title: "关闭其他标签页", image: UIImage(systemName: "xmark.square"), attributes: .destructive) { _ in
-                    model.closeOtherTabs(except: id)
-                })
-            }
-            return UIMenu(children: [
-                UIMenu(options: .displayInline, children: top),
-                UIMenu(options: .displayInline, children: closing),
-            ])
-        }
-    }
-
-    func collectionView(
-        _ collectionView: UICollectionView,
-        contextMenuConfiguration configuration: UIContextMenuConfiguration,
-        highlightPreviewForItemAt indexPath: IndexPath
-    ) -> UITargetedPreview? {
-        thumbnailPreview(at: indexPath)
-    }
-
-    func collectionView(
-        _ collectionView: UICollectionView,
-        contextMenuConfiguration configuration: UIContextMenuConfiguration,
-        dismissalPreviewForItemAt indexPath: IndexPath
-    ) -> UITargetedPreview? {
-        thumbnailPreview(at: indexPath)
-    }
-
-    /// 长按、拖动只抬起缩略图（和 Safari 一样），不带下面的标题。
-    private func thumbnailPreviewParameters(for cell: UICollectionViewCell) -> UIDragPreviewParameters {
-        let parameters = UIDragPreviewParameters()
-        if let metrics {
-            let rect = CGRect(x: 0, y: 0, width: cell.bounds.width, height: cell.bounds.width / metrics.aspectRatio)
-            parameters.visiblePath = UIBezierPath(
-                roundedRect: rect,
-                cornerRadius: TabOverviewCard.cornerRadius(isLandscape: metrics.isLandscape)
-            )
-        }
-        parameters.backgroundColor = .clear
-        return parameters
-    }
-
-    private func thumbnailPreview(at indexPath: IndexPath) -> UITargetedPreview? {
-        guard let cell = collectionView.cellForItem(at: indexPath) else { return nil }
-        return UITargetedPreview(view: cell, parameters: thumbnailPreviewParameters(for: cell))
-    }
-
-    // MARK: 拖动重排（其他卡片让位、松手落回空位都由系统做）
-
-    func collectionView(
-        _ collectionView: UICollectionView,
-        itemsForBeginning session: UIDragSession,
-        at indexPath: IndexPath
-    ) -> [UIDragItem] {
-        guard let id = dataSource.itemIdentifier(for: indexPath) else { return [] }
-        let item = UIDragItem(itemProvider: NSItemProvider())
-        item.localObject = id
-        return [item]
-    }
-
-    func collectionView(_ collectionView: UICollectionView, dragSessionIsRestrictedToDraggingApplication session: UIDragSession) -> Bool {
-        true
-    }
-
-    func collectionView(_ collectionView: UICollectionView, dragPreviewParametersForItemAt indexPath: IndexPath) -> UIDragPreviewParameters? {
-        guard let cell = collectionView.cellForItem(at: indexPath) else { return nil }
-        return thumbnailPreviewParameters(for: cell)
-    }
-
-    func collectionView(_ collectionView: UICollectionView, dropPreviewParametersForItemAt indexPath: IndexPath) -> UIDragPreviewParameters? {
-        guard let cell = collectionView.cellForItem(at: indexPath) else { return nil }
-        return thumbnailPreviewParameters(for: cell)
-    }
-
-    func collectionView(_ collectionView: UICollectionView, canHandle session: UIDropSession) -> Bool {
-        session.localDragSession != nil
-    }
-
-    func collectionView(
-        _ collectionView: UICollectionView,
-        dropSessionDidUpdate session: UIDropSession,
-        withDestinationIndexPath destinationIndexPath: IndexPath?
-    ) -> UICollectionViewDropProposal {
-        guard session.localDragSession != nil, collectionView.hasActiveDrag else {
-            return UICollectionViewDropProposal(operation: .forbidden)
-        }
-        return UICollectionViewDropProposal(operation: .move, intent: .insertAtDestinationIndexPath)
-    }
-
-    func collectionView(_ collectionView: UICollectionView, performDropWith coordinator: UICollectionViewDropCoordinator) {
-        guard let dropItem = coordinator.items.first,
-              let sourceIndexPath = dropItem.sourceIndexPath,
-              let id = dropItem.dragItem.localObject as? UUID,
-              let destination = coordinator.destinationIndexPath
-        else { return }
-        var newOrder = order
-        newOrder.remove(at: sourceIndexPath.item)
-        let target = min(destination.item, newOrder.count)
-        newOrder.insert(id, at: target)
-        order = newOrder
-
-        var snapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
-        snapshot.appendSections([0])
-        snapshot.appendItems(newOrder)
-        dataSource.apply(snapshot, animatingDifferences: false)
-        coordinator.drop(dropItem.dragItem, toItemAt: IndexPath(item: target, section: 0))
-
-        let before = target + 1 < newOrder.count ? newOrder[target + 1] : nil
-        model?.reorderTabs(sources: [id], before: before)
     }
 }
 
-/// 一张卡片：缩略图（右上角关闭按钮）加两行字。点按、长按、拖动由外面的 UICollectionView 处理。
+/// 仅包住卡片顶部圆角缩略图的预览形状：长按菜单和拖拽只抬起缩略图，不把底部标题和透明边缘框进矩形阴影（同 Safari）。
+private nonisolated struct TabThumbnailPreviewShape: Shape {
+    let aspectRatio: CGFloat
+    let cornerRadius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let thumbHeight = min(rect.height, rect.width / max(aspectRatio, 0.01))
+        let thumbRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: thumbHeight)
+        return Path(roundedRect: thumbRect, cornerRadius: cornerRadius, style: .continuous)
+    }
+}
+
+/// 一张卡片：缩略图（右上角关闭按钮）加两行字；长按菜单与拖拽只抬起顶部圆角缩略图。
 struct TabOverviewCard: View {
     let tab: BrowserTab
     let aspectRatio: CGFloat
@@ -816,6 +622,7 @@ struct TabOverviewCard: View {
     /// 开合过渡时由过渡图顶替，缩略图自己先藏起来。
     let hidesThumbnail: Bool
     let onSelect: () -> Void
+    let onThumbnailFrameChange: (CGRect) -> Void
 
     @Environment(WindowModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
@@ -829,9 +636,17 @@ struct TabOverviewCard: View {
         model.tabs.count > 1 || tab.currentPage != .startPage
     }
 
+    private func close() {
+        withAnimation(.snappy(duration: 0.25)) {
+            model.closeTab(tab.id)
+        }
+    }
+
     var body: some View {
         let isSelected = tab.id == model.selectedID
-        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius(isLandscape: isLandscape), style: .continuous)
+        let cornerRadius = Self.cornerRadius(isLandscape: isLandscape)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let previewShape = TabThumbnailPreviewShape(aspectRatio: aspectRatio, cornerRadius: cornerRadius)
         let snapshot = usableTabSnapshot(
             for: tab.id,
             snapshots: model.tabSnapshots,
@@ -840,33 +655,31 @@ struct TabOverviewCard: View {
 
         VStack(spacing: isLandscape ? 6 : 8) {
             ZStack(alignment: .topTrailing) {
-                // 固定比例的底板 + overlay(alignment: .topLeading)，锁住 Safari 的卡片比例；
-                // 贴左上角裁切：横屏截图放进卡片时切掉的是右边，不切行首（审计第四节 P2）
-                Color(.systemBackground)
+                OverviewImage(image: snapshot, tab: tab, virtualWidth: virtualWidth)
                     .aspectRatio(aspectRatio, contentMode: .fit)
-                    .overlay(alignment: .topLeading) {
-                        if let snapshot {
-                            Image(uiImage: snapshot)
-                                .resizable()
-                                .scaledToFill()
-                        } else {
-                            TabThumbnailPreview(tab: tab, virtualWidth: virtualWidth)
-                        }
-                    }
                     .clipShape(shape)
+                    .background {
+                        // 只有圆角底板投影，截图和文字不再各自投影。
+                        shape.fill(Color(.systemBackground))
+                            .shadow(color: .black.opacity(isSelected ? 0.18 : 0.10), radius: isSelected ? 12 : 7, y: isSelected ? 5 : 2)
+                    }
                     .overlay {
                         shape.strokeBorder(
                             isSelected ? Color.accentColor.opacity(0.95) : Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.08),
                             lineWidth: isSelected ? 2 : 0.6
                         )
                     }
-                    .shadow(color: .black.opacity(isSelected ? 0.18 : 0.10), radius: isSelected ? 12 : 7, y: isSelected ? 5 : 2)
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .named(OverviewSpace.grid))
+                    } action: { frame in
+                        onThumbnailFrameChange(frame)
+                    }
                     .opacity(hidesThumbnail ? 0 : 1)
+                    .contentShape(shape)
+                    .onTapGesture(perform: onSelect)
 
                 if isClosable {
-                    Button {
-                        model.closeTab(tab.id)
-                    } label: {
+                    Button(action: close) {
                         Image(systemName: "xmark")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(colorScheme == .dark ? .white.opacity(0.9) : .secondary)
@@ -902,17 +715,49 @@ struct TabOverviewCard: View {
                 }
             }
             .padding(.horizontal, 4)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onSelect)
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        .contentShape([.contextMenuPreview, .dragPreview], previewShape)
+        // 长按菜单：拷贝路径、复制标签页，再是两个红色的关闭项（作者定，2026-12-09）
+        .contextMenu {
+            Section {
+                if let doc = tab.documentPath {
+                    Button("拷贝路径", systemImage: "link") {
+                        UIPasteboard.general.string = WorkspacePath.relative(doc)
+                    }
+                }
+                Button("复制标签页", systemImage: "plus.square.on.square") {
+                    withAnimation(.snappy(duration: 0.25)) {
+                        model.duplicateTab(tab.id)
+                    }
+                }
+            }
+            Section {
+                if isClosable {
+                    Button("关闭标签页", systemImage: "xmark", role: .destructive, action: close)
+                }
+                if model.tabs.count > 1 {
+                    Button("关闭其他标签页", systemImage: "xmark.square", role: .destructive) {
+                        withAnimation(.snappy(duration: 0.25)) {
+                            model.closeOtherTabs(except: tab.id)
+                        }
+                    }
+                }
+            }
+        }
         // 缩略图、标题、所在文件夹合成一个元素；关闭做成自定义操作（审计第十节第 6 部分）
         .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("overviewTab.\(tab.id)")
         .accessibilityLabel(model.title(of: tab))
         .accessibilityValue([model.kind(of: tab).label, model.subtitle(of: tab)].compactMap { $0 }.joined(separator: "，"))
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(.default) { onSelect() }
-        .accessibilityAction(named: "关闭标签页") {
+        .accessibilityActions {
             if isClosable {
-                model.closeTab(tab.id)
+                Button("关闭标签页", action: close)
             }
         }
     }

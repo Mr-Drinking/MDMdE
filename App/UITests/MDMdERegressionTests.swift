@@ -163,6 +163,54 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 4), "并排时预览应出现")
     }
 
+    /// 四张同名起始页按标签页 ID 区分。长按出菜单后跨行拖到末尾，再从末尾拖回首位。
+    @MainActor
+    func testOverviewReordersAcrossRowsAndKeepsSelection() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        MDMdEUITestSupport.resetToStartPage(app)
+        let overview = app.buttons["标签页"].firstMatch
+        let add = app.buttons["新建标签页"].firstMatch
+        let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'overviewTab.'"))
+
+        func openOverview() {
+            XCTAssertTrue(overview.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            overview.tap()
+            XCTAssertTrue(add.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        }
+
+        for _ in 1..<4 {
+            openOverview()
+            add.tap()
+            XCTAssertTrue(add.waitForNonExistence(timeout: 5))
+        }
+        openOverview()
+        let ids = cards.allElementsBoundByIndex.map(\.identifier)
+        XCTAssertEqual(ids.count, 4)
+        XCTAssertEqual(Set(ids).count, 4)
+        XCTAssertTrue(app.buttons[ids[3]].isSelected)
+
+        func drag(from source: Int, to destination: Int) {
+            let start = cards.element(boundBy: source).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+            let end = cards.element(boundBy: destination).coordinate(
+                withNormalizedOffset: CGVector(dx: source < destination ? 0.7 : 0.25, dy: 0.45)
+            )
+            start.press(forDuration: 0.8, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+
+        drag(from: 0, to: 3)
+        XCTAssertEqual(cards.allElementsBoundByIndex.map(\.identifier), [ids[1], ids[2], ids[3], ids[0]])
+        XCTAssertTrue(app.buttons[ids[3]].isSelected)
+        drag(from: 3, to: 0)
+        XCTAssertEqual(cards.allElementsBoundByIndex.map(\.identifier), ids)
+        XCTAssertTrue(app.buttons[ids[3]].isSelected)
+
+        app.buttons[ids[0]].tap()
+        XCTAssertTrue(add.waitForNonExistence(timeout: 5))
+        openOverview()
+        XCTAssertTrue(app.buttons[ids[0]].isSelected)
+    }
+
     /// 审计第十节第 3 部分：同一篇文稿一个编辑标签页、一个并排标签页，来回切换不能闪退。
     @MainActor
     func testSwitchingBetweenEditAndSplitTabsOfSameDocument() throws {

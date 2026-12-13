@@ -16,9 +16,25 @@
 
 ### 怎样表示同意
 
-- 提 Pull Request 时，在 PR 模板里勾选同意第 1.1 版贡献者条款。
-- 项目启用签署机器人之后，还要按它的提示在 PR 下回复确认：PR 里每个提交的作者各签一次，条款升版后重签。
-- 不走 PR 的补丁，在提交说明里写明「I agree to the MDMdE Contributor Terms version 1.1」。
+1. 提 Pull Request 时，请先阅读下方的英文条款，确认同意并勾选 PR 模板里的两项许可声明。
+2. 向 `main` 提交 PR 后，机器人会列出尚未签署的账号。PR 发起人、每个提交的作者和 GitHub 识别出的共同作者
+   都需要用自己的账号签署。维护者本人按下文的 GitHub 数字 ID 豁免。同一账号每版只签一次，升版后重签。
+3. 如同意，请在 PR 的对话区**新发一条评论**，仅包含以下一行英文（编辑旧评论或在代码审查中回复无效）。
+
+```text
+I agree to the MDMdE Contributor Terms version 1.1
+```
+
+签署后，[公开存档](https://github.com/Mr-Drinking/MDMdE/tree/cla-signatures)会保存你的 GitHub 数字 ID、签署时的用户名、
+时间、PR 编号、评论链接、签署声明、条款版本、原文链接及 SHA-256 摘要。请勿在评论中附加邮箱或其他个人资料。
+
+若机器人提示无法识别作者，请检查提交邮箱是否关联到正确的 GitHub 账号，并请维护者核实。
+修正后可单独回复 `cla recheck` 重新检查。若签署时工作流出错且签名没有存档，请重新发一条签署评论。
+不走 PR 的补丁请在提交说明里写明同一句英文声明。
+
+For PRs to `main`, the author of the PR and each commit author and co-author must accept once per version.
+Read the English terms below, then post the exact line above as a new PR comment from your own account.
+Your GitHub ID, username, time, PR and comment reference, acceptance statement and versioned terms are archived publicly.
 
 ### Contributor Terms (version 1.1, 2026-12-08)
 

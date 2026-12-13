@@ -81,7 +81,7 @@ MDMdE/
 ├── TRADEMARKS.md             名称、图标及其他品牌素材：不随 GPL 授权
 ├── CONTRIBUTING.md           参与贡献：贡献者条款（第 1.1 版）与工程约定
 ├── project.yml               正式工程定义，由 XcodeGen 生成 MDMdE.xcodeproj
-├── .github/                  PR 模板（含贡献者条款确认）
+├── .github/                  PR 模板与贡献者条款签署工作流
 ├── App/                      正式工程：源码、资源（含隐私清单）、单元测试与界面测试
 ├── Config/                   签名配置（团队 ID 放不入库的 Signing.local.xcconfig；品牌素材不入库）
 ├── Packages/

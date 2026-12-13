@@ -713,8 +713,19 @@ GitHub 服务条款默认的 `inbound = outbound` 无法覆盖这项额外授权
 著作人身权（审计附录 A 的可选条款）没有放进 1.1 版，留给律师定（2026-12-08）；候选文本见下面的「请律师看的问题」。第 1.0 版没有外部贡献者签过，直接换成 1.1 版。
 
 确认方式：PR 模板里勾选；PR 以外的补丁在提交说明里写「I agree to the MDMdE Contributor Terms version 1.1」。
-**收第一份外部 PR 之前启用签署机器人**（2026-12-08 定），签署记录存在仓库里，条款升版后重签；候选 CLA Assistant Lite，
-用之前确认它还在维护（未验证）。
+**收第一份外部 PR 之前启用签署机器人**（2026-12-08 定）。2026-12-13 采用仓库内的 GitHub Actions 工作流
+（`.github/workflows/cla.yml`、`scripts/cla.mjs`），原候选 [CLA Assistant Lite](https://github.com/contributor-assistant/github-action)
+已归档。工作流只执行主仓库 `main` 的脚本，按完整提交 SHA 固定 `actions/checkout`，运行时只用 Node.js 内置模块和 GitHub API。
+
+- 每个提交及其共同作者按 GitHub 返回的数字 ID 去重，连同 PR 发起人逐人检查，只有维护者 ID 176790195 豁免。
+  账号无法关联、单个提交的作者清单不完整或读取失败时不放行。维护者应核查提交归属，尤其是 AI 代理署名和第三方材料。
+- 只认新建的 PR 对话评论。签名写入独立分支 `cla-signatures` 的 `v<版本>/<数字 ID>.json`，同版复用。
+  每版留存英文快照 `v<版本>/TERMS.md`。摘要从英文标题到中文说明前的引文末尾，末尾只保留一个 LF。
+- `main` 的必需提交状态为 `MDMdE CLA`，写在 PR 最新提交上。存档分支要求 `MDMdE CLA archive`，禁止普通用户删除和强推。
+  两项检查均指定来源 GitHub Actions（App ID 15368），管理员可绕过。日常直接推送不经过 PR 签署检查。
+- 条款升版时同步更新 `CONTRIBUTING.md`、PR 模板、其他版本引用及脚本里的版本号和摘要，运行 `node --test scripts/cla.test.mjs`。
+  更改进入 `main` 后，工作流会保存新快照并重查所有打开的 PR。可在 Actions 的 MDMdE Contributor Terms 中手动重跑；
+  单个 PR 可评论 `cla recheck`。重查只读取既有签名，存档失败需重跑原签署事件或新发评论。
 
 **App Store 上架只许官方 App**（已定，2026-12-08）。起草时先照 Mosh 的 `COPYING.iOS`、iSH 的 `LICENSE.IOS` 写成对所有人的承诺
 （只要其他方面遵守 GPL，就不因它与 App Store 条款冲突追究），作者看过后没有采用，那一稿没有公开过。改成只给官方 App 的理由：
@@ -780,7 +791,7 @@ GPL、「只许官方 App 上架」和版权投诉都以著作权为前提，所
   - 欧盟区（2026-12-09 定首发就上）：在 App Store Connect 申报经营者身份，地址、电话、邮箱会公开显示在欧盟区的产品页上，作者接受公开
     （见 `docs/roadmap.md`）。
   - 商店文案、截图、关键词里不出现 Safari 及其图标，也不放别家 App 的名字（审核指南 5.2.5、2.3.7）。
-  - 收第一份外部 PR 之前启用签署机器人（见上）。
+  - 首份外部 PR 合并前核实每位贡献者的签署记录和第三方材料声明（见上）。
 - 以上都不是法律意见，也没有经懂开源许可的律师审阅。正式收费上架及合并外部 PR 之前，请专业律师看下面这些问题。
 
 **请律师看的问题**（2026-12-10 从审计里挪过来）：

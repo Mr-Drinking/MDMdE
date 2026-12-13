@@ -1,0 +1,52 @@
+name: MDMdE Contributor Terms
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+  issue_comment:
+    types: [created]
+  push:
+    branches: [main]
+    paths:
+      - CONTRIBUTING.md
+      - .github/workflows/cla.yml
+      - scripts/cla*.mjs
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'Mr-Drinking/MDMdE' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'issue_comment' ||
+        (github.event.issue.pull_request && github.event.comment.user.type == 'User' &&
+          (startsWith(github.event.comment.body, 'I agree to the MDMdE Contributor Terms version ') ||
+           github.event.comment.body == 'cla recheck')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # 签名写入同一分支。排队保留每条签署事件，运行时重新读取 PR 及当前条款。
+    concurrency:
+      group: mdmde-cla
+      queue: max
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
+    steps:
+      # 只取本仓库受信的 main。不得检出 PR 分支或执行评论内容。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/cla.mjs
+            scripts/cla.test.mjs
+            CONTRIBUTING.md
+          sparse-checkout-cone-mode: false
+      - run: node --test scripts/cla.test.mjs
+      - run: node scripts/cla.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

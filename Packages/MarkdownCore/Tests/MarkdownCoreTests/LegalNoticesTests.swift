@@ -242,7 +242,7 @@ final class LegalNoticesTests: XCTestCase {
         ]}
         """
         let notices = try ThirdPartyNotices.decode(Data(json.utf8))
-        XCTAssertEqual(notices.components[0].licenseDescription, "Apache-2.0（原文 (MPL-2.0 OR Apache-2.0)，选用 Apache-2.0）")
+        XCTAssertEqual(notices.components[0].licenseDescription, "Apache-2.0（原文(MPL-2.0 OR Apache-2.0)，选用Apache-2.0）")
         XCTAssertEqual(notices.components[1].licenseDescription, "ISC")
         XCTAssertEqual(notices.components[1].id, "d3@7.9.2")
     }

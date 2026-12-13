@@ -112,7 +112,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
             }
             guard let original = await Self.loadOriginal(from: provider, wantsImage: handling == .image) else {
                 self.onShowToast?(fromShortcutsBar
-                    ? "键盘上的粘贴按钮粘不进图片和文件。请长按正文，在菜单里选“粘贴”，或者按 ⌘V。"
+                    ? "键盘上的粘贴按钮粘不进图片和文件。请长按正文，在菜单里选“粘贴”，或者按⌘V。"
                     : (handling == .image ? "无法读取图片。" : "无法读取这个文件。"))
                 item.setNoResult()
                 return

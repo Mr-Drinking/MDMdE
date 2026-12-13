@@ -91,11 +91,13 @@ struct StartPageView: View {
                         Text("斟酌")
                             .font(.largeTitle.bold())
                             .accessibilityAddTraits(.isHeader)
-                        Text("字斟句酌，纯 Markdown 写作。")
+                            .padding(.leading, 4)
+                        Text("字斟句酌，纯Markdown写作。")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
+                            // 同下方分区标题，从卡片左缘向内缩进 20pt。
+                            .padding(.leading, 20)
                     }
-                    .padding(.leading, 4)
 
                     // 两张卡片上下各占一行（作者定，2026-12-10）：并排时窄屏上「打开文件夹…」放不下
                     VStack(spacing: 12) {

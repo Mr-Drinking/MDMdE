@@ -243,7 +243,7 @@ public struct ThirdPartyNotices: Decodable, Equatable, Sendable {
 
         /// 双许可时注明原文
         public var licenseDescription: String {
-            license == licenseExpression ? license : "\(license)（原文 \(licenseExpression)，选用 \(license)）"
+            license == licenseExpression ? license : "\(license)（原文\(licenseExpression)，选用\(license)）"
         }
     }
 

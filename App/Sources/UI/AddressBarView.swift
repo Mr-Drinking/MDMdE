@@ -152,25 +152,52 @@ private struct AddressCapsule: View {
         let collapse = isEditing ? 0 : (morph?.collapse ?? 0)
         let isCollapsed = !isEditing && (morph?.isCollapsed ?? false)
         let frame = visualFrame(collapse: collapse)
+        let hitHeight = isCollapsed ? max(44, frame?.size.height ?? 44) : frame?.size.height
 
-        return idleContent(collapse: collapse, frame: frame, isCollapsed: isCollapsed, isEditing: isEditing)
-            .frame(width: frame?.size.width, height: frame?.size.height)
-            .frame(maxWidth: frame == nil ? .infinity : nil, maxHeight: frame == nil ? .infinity : nil)
-            .glassEffect(.regular.interactive(), in: Capsule())
-            // 长按菜单挂在玻璃外面，预览是整颗胶囊。挂在里面时预览只有文字：贴着屏幕顶边的预览会被系统往下挪出边距，
-            // 玻璃留在原地，文字掉到胶囊下沿（iOS 27.2 模拟器：iPhone 竖屏约 16pt，iPad 全屏约 22pt、窗口化约 44pt）。
-            .contentShape(.contextMenuPreview, Capsule())
-            .contextMenu {
-                if !isEditing && !isCollapsed { addressContextMenu }
-            }
-            // 输入框叠在玻璃上面、不在长按菜单的范围里：包在里面时点输入框没反应，光标放不进去
-            .overlay {
-                if isEditing {
-                    editingContent
-                        .transition(.opacity)
+        return ZStack {
+            // 视觉胶囊与展开态长按菜单：
+            // · 长按菜单挂在玻璃外面，预览才包含整颗胶囊（贴顶时玻璃与文字不会分开）；
+            // · 收起时把无障碍节点让给外层 44pt 点按层，避免玻璃/菜单容器残留展开时的宽度，导致无障碍框偏移。
+            idleContent(collapse: collapse, frame: frame, isCollapsed: isCollapsed, isEditing: isEditing)
+                .frame(width: frame?.size.width, height: frame?.size.height)
+                .frame(maxWidth: frame == nil ? .infinity : nil, maxHeight: frame == nil ? .infinity : nil)
+                .glassEffect(.regular.interactive(), in: Capsule())
+                // 长按菜单挂在玻璃外面，预览是整颗胶囊。挂在里面时预览只有文字：贴着屏幕顶边的预览会被系统往下挪出边距，
+                // 玻璃留在原地，文字掉到胶囊下沿（iOS 27.2 模拟器：iPhone 竖屏约 16pt，iPad 全屏约 22pt、窗口化约 44pt）。
+                .contentShape(.contextMenuPreview, Capsule())
+                .contextMenu {
+                    if !isEditing && !isCollapsed { addressContextMenu }
                 }
+                // 图标和文字合成一个元素，VoiceOver 不再读两遍（审计第十节第 6 部分）
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel(accessibilityAddress)
+                .accessibilityAction { model.beginAddressEditing() }
+                // 编辑态交给输入框，收起态交给下面 44pt 的小胶囊点按层
+                .accessibilityHidden(isEditing || isCollapsed)
+
+            // 收起后的小胶囊只有 30pt 高，在玻璃与菜单容器外单独放一层 44pt 点按与无障碍热区，
+            // 上下各补 7pt 仍完全落在顶栏 44pt 高度内，点胶囊下方空白也能展开、不穿透到正文。
+            if isCollapsed {
+                Color.primary.opacity(0.001)
+                    .frame(width: frame?.size.width, height: hitHeight)
+                    .contentShape(Rectangle())
+                    .onTapGesture { morph?.restore() }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel("展开地址栏与工具栏")
+                    .accessibilityAction { morph?.restore() }
             }
-            .offset(frame?.offset ?? .zero)
+
+            // 输入框叠在玻璃上面、不在长按菜单的范围里：包在里面时点输入框没反应，光标放不进去
+            if isEditing {
+                editingContent
+                    .frame(width: frame?.size.width, height: frame?.size.height)
+                    .frame(maxWidth: frame == nil ? .infinity : nil, maxHeight: frame == nil ? .infinity : nil)
+                    .transition(.opacity)
+            }
+        }
+        .offset(frame?.offset ?? .zero)
     }
 
     private struct VisualFrame {
@@ -256,8 +283,7 @@ private struct AddressCapsule: View {
                 // 编辑时让给上面那层输入框
                 .opacity(isEditing ? 0 : 1)
         }
-        // 收起后的小胶囊只有 28pt 高，点按区上下补到 44pt
-        .contentShape(PillHitShape(minHeight: isCollapsed ? 44 : 0))
+        .contentShape(Capsule())
         .onTapGesture {
             if isEditing { return }
             if isCollapsed {
@@ -266,19 +292,6 @@ private struct AddressCapsule: View {
                 model.beginAddressEditing()
             }
         }
-        // 图标和文字合成一个元素，VoiceOver 不再读两遍（审计第十节第 6 部分）
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(isCollapsed ? "展开地址栏与工具栏" : accessibilityAddress)
-        .accessibilityAction {
-            if isCollapsed {
-                morph?.restore()
-            } else {
-                model.beginAddressEditing()
-            }
-        }
-        // 编辑时只读上面那层输入框
-        .accessibilityHidden(isEditing)
     }
 
     private var accessibilityAddress: String {
@@ -412,16 +425,6 @@ private struct CollapsingWidth: Layout {
     private func childProposal(_ proposal: ProposedViewSize) -> ProposedViewSize {
         guard let width = proposal.width, fraction < 1 else { return proposal }
         return ProposedViewSize(width: fraction > 0 ? width / fraction : .infinity, height: proposal.height)
-    }
-}
-
-/// 点按区：上下补到至少 `minHeight` 高。
-private nonisolated struct PillHitShape: Shape {
-    var minHeight: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        let extra = max(0, minHeight - rect.height) / 2
-        return Path(rect.insetBy(dx: 0, dy: -extra))
     }
 }
 

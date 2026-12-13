@@ -8,21 +8,29 @@ import XCTest
 /// Chrome 式顶栏收起进度（移植自 Chromium 的 FullscreenModel，见 ScrollChromeModel.swift）。
 final class ScrollChromeModelTests: XCTestCase {
 
-    func testDefaultCollapseDistanceKeepsShortDragExpanded() {
+    func testDefaultCollapseDistanceAndDeadzoneKeepShortDragExpanded() {
         var model = ScrollChromeModel()
         model.toolbarHeightsDidChange(delta: 4)
         XCTAssertEqual(model.toolbarHeightDelta, ScrollChromeModel.minimumCollapseDistance)
+        XCTAssertEqual(model.collapseThreshold, ScrollChromeModel.defaultCollapseThreshold)
+
+        // 16pt 死区内顶栏完全不动
         model.handle(editor(.dragBegan, 0))
-        model.handle(editor(.scrolled, 20))
-        XCTAssertGreaterThan(model.progress, 0.5)
-        model.handle(editor(.dragEnded, 20))
-        model.handle(editor(.scrollEnded, 20))
+        model.handle(editor(.scrolled, 16))
         XCTAssertEqual(model.progress, 1)
 
-        model.handle(editor(.dragBegan, 20))
-        model.handle(editor(.scrolled, 44))
+        // 单次拖 30pt（越过死区 14pt）：仍在过半以上，松手回到展开
+        model.handle(editor(.scrolled, 30))
+        XCTAssertGreaterThan(model.progress, 0.5)
+        model.handle(editor(.dragEnded, 30))
+        model.handle(editor(.scrollEnded, 30))
+        XCTAssertEqual(model.progress, 1)
+
+        // 新一轮拖动：16pt 死区 + 40pt = 56pt 到一半，16 + 80 = 96pt 完全收起
+        model.handle(editor(.dragBegan, 30))
+        model.handle(editor(.scrolled, 86))
         XCTAssertEqual(model.progress, 0.5, accuracy: 0.0001)
-        model.handle(editor(.scrolled, 68))
+        model.handle(editor(.scrolled, 126))
         XCTAssertEqual(model.progress, 0)
     }
 
@@ -32,16 +40,75 @@ final class ScrollChromeModelTests: XCTestCase {
         XCTAssertEqual(model.toolbarHeightDelta, 96)
         model.toolbarHeightsDidChange(delta: 44)
         XCTAssertEqual(model.toolbarHeightDelta, ScrollChromeModel.minimumCollapseDistance)
-        // 正文连同顶部留白只能滚 46pt：比高度差长，比收起距离短。
-        model.handle(editor(.dragBegan, -103, contentHeight: 817))
-        model.handle(editor(.scrolled, -57, contentHeight: 817))
+        // 正文连同顶部留白只能滚 90pt：超过 80pt 行程，但不足「80pt + 16pt 死区」，不应收起。
+        model.handle(editor(.dragBegan, -103, contentHeight: 861))
+        model.handle(editor(.scrolled, -13, contentHeight: 861))
         XCTAssertFalse(model.canCollapseToolbar)
         XCTAssertEqual(model.progress, 1)
     }
 
-    /// 顶栏可收 40pt，顶部留白 60pt，可见 700pt，内容 3000pt；手指按下、开始滚动。
+    func testDeadzonePreservedAcrossDuplicateOffsetAndSkippedOnExpand() {
+        var model = ScrollChromeModel(toolbarHeightDelta: 80, collapseThreshold: 16)
+        model.handle(editor(.dragBegan, 100))
+        // 已在死区里拖了 10pt，重复相同偏移回调不能重置死区
+        model.handle(editor(.scrolled, 110))
+        XCTAssertEqual(model.progress, 1)
+        model.handle(editor(.scrolled, 110))
+        XCTAssertEqual(model.progress, 1)
+        // 再拖 10pt（累计 20pt，超出死区 4pt）：进度应立刻降到 1 - 4/80 = 0.95
+        model.handle(editor(.scrolled, 120))
+        XCTAssertEqual(model.progress, 0.95, accuracy: 0.0001)
+
+        // 收到底后往回滚：展开不设死区
+        model.handle(editor(.scrolled, 220))
+        XCTAssertEqual(model.progress, 0)
+        model.handle(editor(.scrolled, 210))
+        XCTAssertEqual(model.progress, 0)
+        model.handle(editor(.scrolled, 170))
+        XCTAssertEqual(model.progress, 0.5, accuracy: 0.0001)
+        model.handle(editor(.scrolled, 130))
+        XCTAssertEqual(model.progress, 1, accuracy: 0.0001)
+
+        // 回到完全展开后再次反转往下滚：重新启用 16pt 死区
+        model.handle(editor(.scrolled, 135))
+        XCTAssertEqual(model.progress, 1)
+        model.handle(editor(.scrolled, 151))
+        XCTAssertEqual(model.progress, 1)
+        model.handle(editor(.scrolled, 159))
+        XCTAssertEqual(model.progress, 0.9, accuracy: 0.0001)
+    }
+
+    func testMidDragReversalAdoptsPresentedProgressButBounceDoesNot() {
+        var model = ScrollChromeModel(toolbarHeightDelta: 80, collapseThreshold: 16)
+        model.handle(editor(.dragBegan, 200))
+        // 快速往下拖，模型瞬间归零，但屏幕追赶动画只收到 0.6
+        model.handle(editor(.scrolled, 320))
+        XCTAssertEqual(model.progress, 0)
+
+        // 同方向继续往下拖：不打断追赶，模型仍为 0
+        model.handle(editor(.scrolled, 340), presentedProgress: 0.5)
+        XCTAssertEqual(model.progress, 0)
+
+        // 手指仍在屏幕上突然往回拖：从屏幕实际进度 0.5 接手，随后往 1 展开，不逆着手指往下掉
+        model.handle(editor(.scrolled, 330), presentedProgress: 0.5)
+        XCTAssertEqual(model.progress, 0.5, accuracy: 0.0001)
+        model.handle(editor(.scrolled, 310))
+        XCTAssertEqual(model.progress, 0.75, accuracy: 0.0001)
+
+        // 惯性阶段（已松手）在顶部过冲回弹：即使 presentedProgress 滞后，也不能打断展开
+        model.handle(editor(.scrolled, 100))
+        XCTAssertEqual(model.progress, 1)
+        model.handle(editor(.dragEnded, 100))
+        model.handle(editor(.scrolled, -130), presentedProgress: 0.4)
+        model.handle(editor(.scrolled, -110), presentedProgress: 0.5)
+        XCTAssertEqual(model.progress, 1)
+        XCTAssertTrue(model.handle(editor(.scrollEnded, -103)))
+        XCTAssertEqual(model.progress, 1)
+    }
+
+    /// 顶栏可收 40pt（无死区），顶部留白 60pt，可见 700pt，内容 3000pt；手指按下、开始滚动。
     private func makeModel() -> ScrollChromeModel {
-        var model = ScrollChromeModel(toolbarHeightDelta: 40)
+        var model = ScrollChromeModel(toolbarHeightDelta: 40, collapseThreshold: 0)
         model.topInset = 60
         model.scrollViewHeight = 700
         model.contentHeight = 3000
@@ -114,7 +181,7 @@ final class ScrollChromeModelTests: XCTestCase {
         model.setYContentOffset(-60)
         XCTAssertEqual(model.progress, 1)
 
-        var short = ScrollChromeModel(toolbarHeightDelta: 40)
+        var short = ScrollChromeModel(toolbarHeightDelta: 40, collapseThreshold: 0)
         short.topInset = 60
         short.scrollViewHeight = 700
         short.contentHeight = 500
@@ -127,7 +194,7 @@ final class ScrollChromeModelTests: XCTestCase {
     }
 
     func testProgrammaticScrollAndDisabledModelDoNotMoveToolbar() {
-        var model = ScrollChromeModel(toolbarHeightDelta: 40)
+        var model = ScrollChromeModel(toolbarHeightDelta: 40, collapseThreshold: 0)
         model.topInset = 60
         model.scrollViewHeight = 700
         model.contentHeight = 3000
@@ -168,7 +235,7 @@ final class ScrollChromeModelTests: XCTestCase {
 
     func testEditorDragIgnoresPreviewScrollingInEitherDirection() {
         for (scale, translation) in [(1.4, 100.0), (0.6, 0.0)] {
-            var model = ScrollChromeModel(toolbarHeightDelta: 32)
+            var model = ScrollChromeModel(toolbarHeightDelta: 32, collapseThreshold: 0)
             model.handle(editor(.dragBegan, 2000))
             for step in 1...5 {
                 let y = 2000 + Double(step * 3)
@@ -192,7 +259,7 @@ final class ScrollChromeModelTests: XCTestCase {
     }
 
     func testPreviewCanTakeOverDuringEditorDecelerationAndScrollToTopLater() {
-        var model = ScrollChromeModel(toolbarHeightDelta: 32)
+        var model = ScrollChromeModel(toolbarHeightDelta: 32, collapseThreshold: 0)
         model.handle(editor(.dragBegan, 2000))
         model.handle(editor(.scrolled, 2010))
         model.handle(editor(.dragEnded, 2010))
@@ -207,7 +274,7 @@ final class ScrollChromeModelTests: XCTestCase {
     }
 
     func testShortContentUsesTopInsetAndCanStillExpand() {
-        var model = ScrollChromeModel(toolbarHeightDelta: 32)
+        var model = ScrollChromeModel(toolbarHeightDelta: 32, collapseThreshold: 0)
         model.handle(editor(.dragBegan, -103, contentHeight: 791))
         model.handle(editor(.scrolled, -83, contentHeight: 791))
         model.handle(editor(.scrollEnded, -83, contentHeight: 791))
@@ -223,7 +290,7 @@ final class ScrollChromeModelTests: XCTestCase {
     }
 
     func testSecondDragAtBottomExpandsAndKeepsToolbarOpenThroughBounce() {
-        var model = ScrollChromeModel(toolbarHeightDelta: 32)
+        var model = ScrollChromeModel(toolbarHeightDelta: 32, collapseThreshold: 0)
         let height = 5000.0
         let bottom = height - 874
         model.handle(editor(.dragBegan, bottom - 200, contentHeight: height))
@@ -240,7 +307,7 @@ final class ScrollChromeModelTests: XCTestCase {
     }
 
     func testDragDuringSnapStartsFromPresentedProgress() {
-        var model = ScrollChromeModel(toolbarHeightDelta: 32)
+        var model = ScrollChromeModel(toolbarHeightDelta: 32, collapseThreshold: 0)
         model.handle(editor(.dragBegan, 2000))
         model.handle(editor(.scrolled, 2024))
         XCTAssertTrue(model.handle(editor(.scrollEnded, 2024)))

@@ -4,7 +4,8 @@
 
 // 滚动时顶栏跟着手指收起（Chrome 式，作者要求照抄 Chrome，2026-12-10）：
 //   · 编辑器、预览把滚动视图的状态（按下、滚动、松手、停稳）报上来（ScrollChromeSample）；
-//   · 进度由 MarkdownCore.ScrollChromeModel 算（移植自 Chromium 的 FullscreenModel），停稳后过半展开、否则收起；
+//   · 进度由 MarkdownCore.ScrollChromeModel 算（移植自 Chromium 的 FullscreenModel，带向下起始死区），
+//     再经 MarkdownCore.ScrollChromeDamper 限速平滑（慢拖 1:1 跟手，快拨封顶收起速率，停稳后过半展开、否则收起）；
 //   · 进度每帧都变，放在单独的可观察对象里，只让顶栏读它，整页不跟着重算；
 //   · 画面照 Safari「底部」模式（作者定，2026-12-13）：地址胶囊连续缩成顶上的小胶囊，不是两颗胶囊交替淡入淡出；
 //   · 窄屏的常驻底栏不跟着收（作者定，2026-12-10，WorkspaceShell.persistentSheetVisible）。
@@ -26,69 +27,113 @@ extension ScrollChromeSample {
     }
 }
 
-/// 顶栏收起进度。`progress` 每帧都变，只给顶栏读；`isCollapsed` 过半才变，给其余界面读。
+/// 顶栏收起进度。慢拖时 `progress` 每帧直跟手指，快速拨动和松手吸附时由顶栏内的 `TimelineView` 按帧读 `presentedProgress(at:)`；
+/// `isCollapsed` 过半才变，给其余界面读。
 @MainActor
 @Observable
 final class ScrollChromeState {
-    /// 1 = 顶栏完全展开，0 = 完全收起
+    /// 1 = 顶栏完全展开，0 = 完全收起（静止或 1:1 慢拖时的进度）
     private(set) var progress: CGFloat = 1
     /// 进度不到一半：顶栏算收起（横屏手机打字时顶栏固定收起，按这个判断）
     private(set) var isCollapsed = false
+    /// 正在播放限速追赶或松手吸附过渡：只有为 true 时顶栏内的 `TimelineView` 才按帧刷新
+    private(set) var isAnimating = false
 
     @ObservationIgnored private var model = ScrollChromeModel()
-    @ObservationIgnored private var snap: Snap?
-
-    private struct Snap {
-        static let duration = 0.28
-        static let curve = UnitCurve.easeOut
-
-        let from: CGFloat
-        let to: CGFloat
-        let start: CFTimeInterval
-
-        func progress(at time: CFTimeInterval) -> CGFloat {
-            let fraction = Self.curve.value(at: (time - start) / Self.duration)
-            return from + (to - from) * CGFloat(fraction)
-        }
-    }
+    @ObservationIgnored private var damper = ScrollChromeDamper()
+    @ObservationIgnored private var settleTask: Task<Void, Never>?
+    @ObservationIgnored private var scheduledEndTime: Double?
 
     /// 顶栏展开与收起的高度差变了（转屏、显示或隐藏标签条）。
     func setToolbarHeightDelta(_ delta: CGFloat) {
         model.toolbarHeightsDidChange(delta: Double(delta))
     }
 
+    /// 渲染帧要画的进度。动画中按 `date` 现算；静止或慢拖时读 `progress` 建立 SwiftUI 观察依赖。
+    func presentedProgress(at date: Date) -> CGFloat {
+        if isAnimating {
+            return CGFloat(damper.presentedProgress(at: date.timeIntervalSinceReferenceDate))
+        }
+        return progress
+    }
+
     func handle(_ sample: ScrollChromeSample) {
-        var presentedProgress: Double?
-        if sample.phase == .dragBegan, let snap {
-            presentedProgress = Double(snap.progress(at: CACurrentMediaTime()))
-            self.snap = nil
+        let now = Date.now.timeIntervalSinceReferenceDate
+        let presentedProgress: Double?
+        if sample.phase == .dragBegan {
+            presentedProgress = damper.takeOverIfAnimating(at: now)
+        } else if sample.phase == .scrolled, damper.isAnimating(at: now) {
+            presentedProgress = damper.presentedProgress(at: now)
+        } else {
+            presentedProgress = nil
         }
         let animated = model.handle(sample, presentedProgress: presentedProgress)
-        publish(animated: animated)
+        damper.track(target: model.progress, animated: animated, at: now)
+        syncState(at: now)
     }
 
     /// 顶栏回到展开（点收起后的小胶囊、换文稿、换标签页）。
     func restore(animated: Bool = true) {
         model.resetForNavigation()
-        if !animated { snap = nil }
-        publish(animated: animated)
+        let now = Date.now.timeIntervalSinceReferenceDate
+        if animated {
+            damper.track(target: model.progress, animated: true, at: now)
+        } else {
+            damper.reset(to: model.progress)
+        }
+        syncState(at: now)
     }
 
-    private func publish(animated: Bool) {
-        let newProgress = CGFloat(model.progress)
-        let newCollapsed = newProgress < 0.5
-        guard newProgress != progress || newCollapsed != isCollapsed else { return }
-        if animated {
-            let now = CACurrentMediaTime()
-            snap = Snap(from: snap?.progress(at: now) ?? progress, to: newProgress, start: now)
-            withAnimation(.timingCurve(Snap.curve, duration: Snap.duration)) {
-                progress = newProgress
-                isCollapsed = newCollapsed
-            }
+    private func syncState(at now: Double) {
+        let animating = damper.isAnimating(at: now)
+        let targetProgress = CGFloat(damper.target)
+        let targetCollapsed = targetProgress < 0.5
+        if isCollapsed != targetCollapsed { isCollapsed = targetCollapsed }
+
+        if animating {
+            if !isAnimating { isAnimating = true }
+            scheduleSettle(at: now)
         } else {
-            progress = newProgress
-            if newCollapsed != isCollapsed { isCollapsed = newCollapsed }
+            cancelSettle()
+            if progress != targetProgress { progress = targetProgress }
+            if isAnimating { isAnimating = false }
         }
+    }
+
+    private func scheduleSettle(at now: Double) {
+        let endTime = damper.estimatedEndTime
+        if settleTask != nil, scheduledEndTime == endTime { return }
+        cancelSettle()
+        let remaining = damper.remainingDuration(at: now)
+        guard remaining > 0 else {
+            if isAnimating { isAnimating = false }
+            return
+        }
+        scheduledEndTime = endTime
+        let delay = remaining + 0.02
+        settleTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            self?.finishIfSettled()
+        }
+    }
+
+    private func cancelSettle() {
+        settleTask?.cancel()
+        settleTask = nil
+        scheduledEndTime = nil
+    }
+
+    private func finishIfSettled() {
+        let now = Date.now.timeIntervalSinceReferenceDate
+        let settleTime = max(now, damper.estimatedEndTime ?? now)
+        damper.settle(at: settleTime)
+        cancelSettle()
+        let finalProgress = CGFloat(damper.target)
+        let finalCollapsed = finalProgress < 0.5
+        if progress != finalProgress { progress = finalProgress }
+        if isCollapsed != finalCollapsed { isCollapsed = finalCollapsed }
+        if isAnimating { isAnimating = false }
     }
 }
 
@@ -105,14 +150,16 @@ struct ProgressiveTopChrome<Expanded: View>: View {
     @ViewBuilder let expanded: () -> Expanded
 
     var body: some View {
-        TopChromeLayout(
-            progress: forcedProgress ?? state.progress,
-            isCompactHeight: isCompactHeight,
-            onRestore: onRestore,
-            onHeightDelta: state.setToolbarHeightDelta,
-            expanded: expanded
-        )
-        .animation(.snappy(duration: 0.24), value: forcedProgress)
+        TimelineView(.animation(paused: forcedProgress != nil || !state.isAnimating)) { context in
+            TopChromeLayout(
+                progress: forcedProgress ?? state.presentedProgress(at: context.date),
+                isCompactHeight: isCompactHeight,
+                onRestore: onRestore,
+                onHeightDelta: state.setToolbarHeightDelta,
+                expanded: expanded
+            )
+            .animation(.snappy(duration: 0.24), value: forcedProgress)
+        }
     }
 }
 

@@ -8,7 +8,8 @@
 //   · ios/chrome/browser/fullscreen/ui_bundled/legacy_fullscreen_mediator.mm（停止滚动时吸附、在文末重新拖动时展开）；
 //   · ios/chrome/browser/fullscreen/coordinator/fullscreen_mediator.mm（短内容只允许展开）。
 // 斟酌的顶栏叠在内容上面，滚动视图不改大小，对应 Chromium 的「平滑滚动」分支（IsFullscreenSmoothScrollingSupported）。
-// 没搬的：统计、功能开关（滚动阈值、变速）、缩放、强制全屏、「滚动时改滚动视图大小」那一路。
+// 没搬的：统计、变速、缩放、强制全屏、「滚动时改滚动视图大小」那一路。
+// 起始死区（collapseThreshold）按本项目的收起节奏启用：顶栏完全展开时，往下滚先吃掉死区再开始缩，往回滚展开不设死区。
 //
 // 以下是 Chromium 的版权声明与许可证（BSD-3-Clause），移植的部分照它分发；全文另见 THIRD-PARTY-NOTICES.md：
 //
@@ -72,14 +73,19 @@ public struct ScrollChromeModel: Sendable {
         case none, up, down
     }
 
-    /// 顶栏收完至少要滚这么远：Safari「底部」模式里地址栏收成小胶囊约滚 48pt（iOS 27.2 模拟器录屏，慢拖）。
-    /// 斟酌顶栏两种形态的高度差很小，按高度差算手指一动就收完。
-    public static let minimumCollapseDistance = 48.0
+    /// 顶栏收完至少要滚这么远（不含起始死区）。
+    /// 搭配默认 16pt 起始死区后，向下过半约 56pt、收完约 96pt，贴近 Safari 慢拖 30pt 仍展开、约 50pt 以上才收起的节奏；
+    /// 往回滚展开不设死区，80pt 完全展开。
+    public static let minimumCollapseDistance = 80.0
+    /// 顶栏完全展开时往下滚的默认起始死区（pt）：Safari 慢拖 16pt 时顶栏完全不动（iOS 27.2 模拟器实测）。
+    public static let defaultCollapseThreshold = 16.0
 
     /// 1 = 顶栏完全展开，0 = 完全收起（Chromium 的 progress_）。
     public private(set) var progress: Double = 1
     /// 顶栏从展开到完全收起所需的滚动距离（Chromium 的 get_toolbar_height_delta）。
     public var toolbarHeightDelta: Double
+    /// 顶栏完全展开时，往下滚先吃掉的起始死区（pt）；往回滚展开不设死区。
+    public var collapseThreshold: Double
     /// 内容顶部留白：滚到最顶时内容偏移是 -topInset（Chromium 的 top_inset_）。
     public var topInset: Double = 0
     /// 内容总高（Chromium 的 content_height_）。
@@ -97,8 +103,12 @@ public struct ScrollChromeModel: Sendable {
     /// 算进度的基准位移；nan 表示还没有（Chromium 的 base_offset_ = NAN）。
     private var baseOffset: Double = .nan
 
-    public init(toolbarHeightDelta: Double = minimumCollapseDistance) {
+    public init(
+        toolbarHeightDelta: Double = minimumCollapseDistance,
+        collapseThreshold: Double = defaultCollapseThreshold
+    ) {
         self.toolbarHeightDelta = toolbarHeightDelta
+        self.collapseThreshold = max(0, collapseThreshold)
     }
 
     /// 返回这次进度变化是否要播动画。并排时，从开始拖动到惯性停下，只用发起滚动的那侧坐标。
@@ -129,6 +139,11 @@ public struct ScrollChromeModel: Sendable {
             setScrolling(true)
             return opensAtBottom
         case .scrolled:
+            if let presentedProgress,
+               shouldAdoptPresentedProgress(presentedProgress, movingTo: sample.offsetY) {
+                progress = min(1, max(0, presentedProgress))
+                updateBaseOffset()
+            }
             setYContentOffset(sample.offsetY)
             if !isScrolling, sample.offsetY <= -sample.topInset + 1, progress < 1 {
                 resetForNavigation()
@@ -147,9 +162,9 @@ public struct ScrollChromeModel: Sendable {
         return false
     }
 
-    /// 可滚的距离足以收起顶栏。内容总高含底部留白，顶部留白另算。
+    /// 可滚的距离足以跨过起始死区并收起顶栏。内容总高含底部留白，顶部留白另算。
     public var canCollapseToolbar: Bool {
-        contentHeight + topInset - scrollViewHeight > toolbarHeightDelta
+        contentHeight + topInset - scrollViewHeight > toolbarHeightDelta + effectiveCollapseThreshold
     }
 
     /// 是否滚到了底（Chromium 平滑滚动分支的 is_scrolled_to_bottom，容差 1pt）。
@@ -163,13 +178,16 @@ public struct ScrollChromeModel: Sendable {
     public mutating func setYContentOffset(_ offset: Double) {
         let fromOffset = yContentOffset
         yContentOffset = offset
-        if yContentOffset == fromOffset {
-            // 偏移没变（比如已经到底）
-            setLastScrollDirection(.none)
+        let unchanged = yContentOffset == fromOffset
+        if unchanged {
+            // 偏移没变（比如已经到底或重复回调）：清掉方向，但不重置已消耗的起始死区
+            lastScrollDirection = .none
         }
         switch actionForScroll(from: fromOffset) {
         case .updateBaseOffset:
-            updateBaseOffset()
+            let preserveDeadzone = unchanged && isEnabled && isScrolling
+                && toolbarHeightDelta > 0 && canCollapseToolbar
+            updateBaseOffset(preservingDeadzone: preserveDeadzone)
         case .updateProgress:
             if yContentOffset > fromOffset {
                 setLastScrollDirection(.down)
@@ -258,18 +276,48 @@ public struct ScrollChromeModel: Sendable {
         return baseOffset.isNaN ? .updateBaseOffsetAndProgress : .updateProgress
     }
 
+    private var effectiveCollapseThreshold: Double {
+        max(0, collapseThreshold)
+    }
+
+    /// 手指仍在屏幕上时，若追赶动画与当前滚动方向相反，从屏幕上的实际进度接手，避免顶栏逆着手指走。
+    /// 惯性阶段（!isDragging）、顶底回弹区间与短页不接手，防止回弹打断收起或展开过渡。
+    private func shouldAdoptPresentedProgress(_ presented: Double, movingTo offset: Double) -> Bool {
+        guard isEnabled, isScrolling, isDragging, toolbarHeightDelta > 0 else { return false }
+        guard offset != yContentOffset else { return false }
+        let clamped = min(1, max(0, presented))
+        let scrollingDown = offset > yContentOffset
+        let reversesLag = (scrollingDown && clamped < progress) || (!scrollingDown && clamped > progress)
+        guard reversesLag else { return false }
+        let wasScrolledToBottom = yContentOffset + scrollViewHeight >= contentHeight
+        let willBeAtBottom = offset + scrollViewHeight >= contentHeight - 1
+        if wasScrolledToBottom && willBeAtBottom { return false }
+        if scrollingDown, offset <= -topInset || !canCollapseToolbar { return false }
+        return true
+    }
+
     /// FullscreenModel::SetLastScrollDirection：滚动方向一反转就从当前进度重新起算，往回滚顶栏立刻跟着出来。
     private mutating func setLastScrollDirection(_ direction: ScrollDirection) {
         guard direction != lastScrollDirection else { return }
-        if lastScrollDirection != .none {
+        let hadDirection = lastScrollDirection != .none
+        lastScrollDirection = direction
+        if hadDirection {
             updateBaseOffset()
         }
-        lastScrollDirection = direction
     }
 
-    /// FullscreenModel::UpdateBaseOffset（变速取 1）。
-    private mutating func updateBaseOffset() {
-        baseOffset = yContentOffset - (1 - progress) * toolbarHeightDelta
+    /// FullscreenModel::UpdateBaseOffset（变速取 1；展开态往下滚前加上起始死区）。
+    private mutating func updateBaseOffset(preservingDeadzone: Bool = false) {
+        if progress >= 1 && lastScrollDirection != .up {
+            let threshold = effectiveCollapseThreshold
+            if preservingDeadzone, !baseOffset.isNaN {
+                baseOffset = min(max(baseOffset, yContentOffset), yContentOffset + threshold)
+            } else {
+                baseOffset = yContentOffset + threshold
+            }
+        } else {
+            baseOffset = yContentOffset - (1 - progress) * toolbarHeightDelta
+        }
     }
 
     /// FullscreenModel::UpdateProgress。

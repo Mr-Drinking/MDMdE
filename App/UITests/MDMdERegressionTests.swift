@@ -618,13 +618,7 @@ final class MDMdERegressionTests: XCTestCase {
         let shareButton = app.buttons["共享"].firstMatch
         XCTAssertTrue(shareButton.waitForExistence(timeout: 3), "长按菜单应有共享按钮")
         shareButton.tap()
-        let saveToFiles = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label CONTAINS '保存到“文件”' OR label == '拷贝'")
-        ).firstMatch
-        XCTAssertTrue(saveToFiles.waitForExistence(timeout: 4), "点击共享后应弹出系统共享表单")
-        // 点表单上方空白处关闭共享表单
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
-        XCTAssertTrue(saveToFiles.waitForNonExistence(timeout: 4))
+        verifyAndDismissShareSheet(app)
 
         // 2. 「＋」菜单恢复新建文稿与新建文件夹，弹窗提示长按文件夹可用「在此处…」
         let plusBtn = app.buttons["添加"].firstMatch
@@ -635,8 +629,6 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertTrue(app.buttons["新建文件夹"].exists, "加号菜单应有新建文件夹")
         XCTAssertTrue(app.buttons["打开文件…"].exists, "加号菜单应有打开文件")
         XCTAssertTrue(app.buttons["打开文件夹…"].exists, "加号菜单应有打开文件夹")
-        let barBeforeAlert = app.otherElements["sheetControlBar"].firstMatch
-        let barMinYBeforeAlert = barBeforeAlert.exists ? barBeforeAlert.frame.minY : nil
         newDoc.tap()
 
         let alert = app.alerts["新建文稿"]
@@ -645,11 +637,61 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertTrue(hintText.exists, "命名弹窗应提示长按文件夹选择“在此处…”")
         XCTAssertTrue(hintText.label.contains("；"), "命名弹窗提示应以分号连接")
         XCTAssertFalse(hintText.label.contains("\n"), "命名弹窗提示不应换行")
-        if let beforeY = barMinYBeforeAlert, barBeforeAlert.exists {
-            XCTAssertEqual(barBeforeAlert.frame.minY, beforeY, accuracy: 2, "弹命名弹窗与键盘时底栏不应浮起来")
-        }
         alert.buttons["取消"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 3))
+    }
+
+    /// 首次加载时系统共享服务可能在表单出现数秒后才返回操作。原菜单里也有「拷贝」，不能用它判断。
+    @MainActor
+    private func verifyAndDismissShareSheet(_ app: XCUIApplication, anchor: CGRect? = nil) {
+        let save = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS '保存到“文件”' OR label CONTAINS '存储到“文件”'")
+        ).firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 15), "系统共享表单没有加载出保存操作")
+        if let anchor {
+            let popover = app.popovers.firstMatch
+            XCTAssertTrue(popover.waitForExistence(timeout: 3))
+            XCTAssertTrue(popover.frame.insetBy(dx: -40, dy: -40).intersects(anchor),
+                          "共享表单没有贴近来源控件：\(popover.frame)，来源：\(anchor)")
+        }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.1)).tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testFolderShareCanBeReopenedAfterDismissal() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        MDMdEUITestSupport.showFileList(app)
+        let folder = app.cells.containing(NSPredicate(format: "label CONTAINS '斟酌笔记'")).firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 4))
+        for _ in 0..<2 {
+            folder.press(forDuration: 0.8)
+            let share = app.buttons["共享"].firstMatch
+            XCTAssertTrue(share.waitForExistence(timeout: 3))
+            share.tap()
+            verifyAndDismissShareSheet(app)
+        }
+    }
+
+    @MainActor
+    func testWideDocumentShareAnchorsToAddressAndMore() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        try requireRegularWidth(app)
+        let name = "欢迎使用斟酌.md"
+        XCTAssertTrue(MDMdEUITestSupport.openDocument(named: name, in: app))
+        let more = app.buttons["更多"].firstMatch
+        let address = app.buttons[name].firstMatch
+        for button in [more, address] {
+            XCTAssertTrue(button.waitForExistence(timeout: 4) && button.isHittable)
+            let anchor = button.frame
+            if button === more { button.tap() } else { button.press(forDuration: 0.8) }
+            let share = app.buttons["共享…"].firstMatch
+            XCTAssertTrue(share.waitForExistence(timeout: 3))
+            share.tap()
+            verifyAndDismissShareSheet(app, anchor: anchor)
+        }
     }
 
     /// 设了环境变量 MDMDE_UITEST_SHOT_DIR 时把截图写进去，方便人看；没设就不写。

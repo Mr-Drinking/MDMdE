@@ -998,6 +998,15 @@ final class WorkspaceStore {
         urlByLogicalPath[logicalPath]
     }
 
+    /// 虚拟分组的目录 URL 不代表列表内容，不能把它当作整个分组拷贝或共享。
+    func transferURL(for path: String) -> URL? {
+        if let root = workspace(named: path) {
+            if root.origin == .appDocumentsLooseFiles { return nil }
+            if root.isExternalSingleFiles && children(of: path).contains(where: isStandaloneFile(at:)) { return nil }
+        }
+        return url(for: path)
+    }
+
     func workspace(named name: String) -> WorkspaceRecord? {
         workspaces.first { $0.name == name }
     }
@@ -1072,16 +1081,20 @@ final class WorkspaceStore {
     }
 
     func readTextFromDisk(at path: String) -> String? {
-        guard let url = urlByLogicalPath[path], let data = Self.readData(from: url) else { return nil }
+        // 只取已经落盘的版本。同步读取时让协调器再要求 UIDocument 回主线程保存会互相等待。
+        guard let url = urlByLogicalPath[path], let data = Self.readData(from: url, options: .withoutChanges)
+        else { return nil }
         return MarkdownDocument.decodeText(from: data).text
     }
 
-    nonisolated static func readData(from url: URL) -> Data? {
+    nonisolated static func readData(
+        from url: URL, options: NSFileCoordinator.ReadingOptions = []
+    ) -> Data? {
         let access = SecurityScopedFileAccess(url)
         defer { withExtendedLifetime(access) {} }
         var coordError: NSError?
         var data: Data?
-        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { coordinated in
+        NSFileCoordinator().coordinate(readingItemAt: url, options: options, error: &coordError) { coordinated in
             data = try? Data(contentsOf: coordinated)
         }
         return data
@@ -1426,7 +1439,7 @@ final class WorkspaceStore {
                     case .skip:
                         continue
                     case .replace:
-                        try await replaceItem(at: targetURL, from: srcURL, transfer: coordinatedCopyItem)
+                        try await replaceItem(at: targetURL, from: srcURL, transfer: copySavedItem)
                         replacedPaths.append("\(destFolder)/\(name)")
                         mapping[path] = "\(destFolder)/\(name)"
                         continue
@@ -1435,7 +1448,7 @@ final class WorkspaceStore {
                         targetURL = destURL.appending(path: targetName)
                     }
                 }
-                try coordinatedCopyItem(from: srcURL, to: targetURL)
+                try copySavedItem(from: srcURL, to: targetURL)
                 mapping[path] = "\(destFolder)/\(targetName)"
             } catch {
                 throw await stopBatch(
@@ -1465,7 +1478,7 @@ final class WorkspaceStore {
             let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
             let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
             let targetURL = destURL.appending(path: targetName)
-            try coordinatedCopyItem(from: srcURL, to: targetURL)
+            try copySavedItem(from: srcURL, to: targetURL)
             created.append("\(destFolder)/\(targetName)")
         }
         await rescanAllWorkspacesAsync()
@@ -1536,6 +1549,7 @@ final class WorkspaceStore {
     // MARK: - NSFileCoordinator 底层封装
 
     private func coordinatedCreateFile(_ data: Data, to url: URL) throws {
+        guard !FileManager.default.fileExists(atPath: url.path) else { throw CocoaError(.fileWriteFileExists) }
         var coordError: NSError?
         var writeError: Error?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordError) { coordinated in
@@ -1571,14 +1585,21 @@ final class WorkspaceStore {
         if let err = moveError ?? coordError { throw err }
     }
 
-    private func coordinatedCopyItem(from srcURL: URL, to dstURL: URL) throws {
+    /// 文件树拷贝前已等会话保存完毕，读取来源时不要再同步请求保存。外部导入仍用默认协调选项。
+    private func copySavedItem(from source: URL, to destination: URL) throws {
+        try coordinatedCopyItem(from: source, to: destination, readingOptions: .withoutChanges)
+    }
+
+    private func coordinatedCopyItem(
+        from srcURL: URL, to dstURL: URL, readingOptions: NSFileCoordinator.ReadingOptions = []
+    ) throws {
         let access = SecurityScopedFileAccess(srcURL)
         defer { withExtendedLifetime(access) {} }
         var coordError: NSError?
         var copyError: Error?
         NSFileCoordinator().coordinate(
             readingItemAt: srcURL,
-            options: [],
+            options: readingOptions,
             writingItemAt: dstURL,
             options: .forReplacing,
             error: &coordError

@@ -165,8 +165,8 @@ private struct AddressCapsule: View {
                 // 长按菜单挂在玻璃外面，预览是整颗胶囊。挂在里面时预览只有文字：贴着屏幕顶边的预览会被系统往下挪出边距，
                 // 玻璃留在原地，文字掉到胶囊下沿（iOS 27.2 模拟器：iPhone 竖屏约 16pt，iPad 全屏约 22pt、窗口化约 44pt）。
                 .contentShape(.contextMenuPreview, Capsule())
-                .contextMenu {
-                    if !isEditing && !isCollapsed { addressContextMenu }
+                .anchoredContextMenu { anchor in
+                    if !isEditing && !isCollapsed { addressContextMenu(anchor) }
                 }
                 // 图标和文字合成一个元素，VoiceOver 不再读两遍（审计第十节第 6 部分）
                 .accessibilityElement(children: .ignore)
@@ -347,13 +347,13 @@ private struct AddressCapsule: View {
     }
 
     @ViewBuilder
-    private var addressContextMenu: some View {
+    private func addressContextMenu(_ anchor: ShareAnchor) -> some View {
         if let doc = model.currentDocument {
             Section {
                 Button("文稿统计", systemImage: "chart.bar.doc.horizontal") {
                     model.activeSheet = .stats(doc)
                 }
-                DocumentShareMenuItems(path: doc)
+                DocumentShareMenuItems(path: doc, anchor: anchor)
                 Button("拷贝路径", systemImage: "link") {
                     UIPasteboard.general.string = WorkspacePath.relative(doc)
                 }

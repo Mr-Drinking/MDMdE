@@ -362,6 +362,8 @@ final class DocumentSession {
         guard !document.isWriteBlocked else { return false }
 
         let task = Task {
+            // 等待同一笔保存的调用者恢复时，必须已经能发起下一笔保存。
+            defer { self.savingTask = nil }
             self.checkDiskForChanges()
             guard !self.document.isWriteBlocked else { return false }
             guard self.hasPendingChanges else { return true }
@@ -372,11 +374,10 @@ final class DocumentSession {
             return saved
         }
         savingTask = task
-        defer { savingTask = nil }
         return await task.value
     }
 
-    private var hasPendingChanges: Bool {
+    fileprivate var hasPendingChanges: Bool {
         document.lastSavedContents.text.hasUnsavedChanges(
             in: latestTextSnapshot(), documentIsDirty: document.hasUnsavedChanges
         )
@@ -763,13 +764,16 @@ nonisolated enum FileOperationBlocked: LocalizedError {
     case busy(String)
     /// 文稿有改动存不进去（比如外部修改冲突期间），不能关掉它。
     case unsaved(String)
+    case changed(String)
 
     var errorDescription: String? {
         switch self {
         case .busy(let name):
             "“\(name)”正在进行另一项文件操作，请稍后再试。"
+        case .changed(let name):
+            "“\(name)”的位置已改变，请刷新文件列表后再试。"
         case .unsaved(let name):
-            "“\(name)”有改动存不进去，为免丢失改动，没有更改任何文件。请先处理好这篇文稿再试。"
+            "“\(name)”有改动存不进去。请先处理好这篇文稿再试。"
         }
     }
 }
@@ -865,11 +869,34 @@ final class DocumentSessionPool {
         }
     }
 
-    /// 共享或拷贝文件/文件夹前，先把该路径及其子路径下已打开的文稿落盘。
-    func flushSaves(under prefix: String) async {
-        for (path, session) in sessions where WorkspacePathMigration.matches(path, prefix: prefix) {
-            _ = await session.flushSaveIfNeeded()
+    /// 共享与拷贝都要覆盖子文稿。之前的保存可能已取过旧快照，等待后再补存一次。
+    func flushSaves(under prefix: String) async throws {
+        func matchingSessions() throws -> [DocumentSession] {
+            if busyPrefixes.contains(where: {
+                WorkspacePathMigration.matches(prefix, prefix: $0) || WorkspacePathMigration.matches($0, prefix: prefix)
+            }) { throw FileOperationBlocked.busy(WorkspacePath.name(of: prefix)) }
+            return try sessions.compactMap { path, session in
+                guard WorkspacePathMigration.matches(path, prefix: prefix) else { return nil }
+                guard let url = store?.url(for: path), session.matchesFile(at: url) else {
+                    throw FileOperationBlocked.changed(WorkspacePath.name(of: path))
+                }
+                return session
+            }
         }
+
+        for _ in 0..<2 {
+            for session in try matchingSessions() {
+                guard !session.hasExternalConflict, await session.flushSaveIfNeeded() else {
+                    throw FileOperationBlocked.unsaved(WorkspacePath.name(of: session.logicalPath))
+                }
+            }
+            // 保存后面的文稿时，另一窗口仍可编辑前面的文稿。持续变动时宁可让用户重试。
+            guard let dirty = try matchingSessions().first(where: {
+                $0.hasExternalConflict || ($0.isLoaded && $0.hasPendingChanges)
+            }) else { return }
+            if dirty.hasExternalConflict { throw FileOperationBlocked.unsaved(WorkspacePath.name(of: dirty.logicalPath)) }
+        }
+        throw FileOperationBlocked.busy(WorkspacePath.name(of: prefix))
     }
 
     func checkExternalModifications() async {

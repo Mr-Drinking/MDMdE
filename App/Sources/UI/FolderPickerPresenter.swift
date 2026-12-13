@@ -4,85 +4,118 @@
 
 // 系统共享表单辅助（不探测私有视图类名；文件夹与文件导入已改用 SwiftUI 原生 .fileImporter）。
 
+import SwiftUI
 import UIKit
+
+/// 菜单项在弹出时才创建。用按钮或行背后的视图定位，避免锚到正在退场的菜单。
+struct ShareAnchor: UIViewRepresentable {
+    private final class Reference {
+        weak var view: UIView?
+    }
+    private let reference = Reference()
+    var view: UIView? { reference.view }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        reference.view = view
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        reference.view = uiView
+    }
+}
+
+private struct AnchoredContextMenu<Items: View>: ViewModifier {
+    @State private var anchor = ShareAnchor()
+    let items: (ShareAnchor) -> Items
+
+    func body(content: Content) -> some View {
+        content
+            .background(anchor)
+            .contextMenu { items(anchor) }
+    }
+}
+
+extension View {
+    func anchoredContextMenu<Items: View>(@ViewBuilder items: @escaping (ShareAnchor) -> Items) -> some View {
+        modifier(AnchoredContextMenu(items: items))
+    }
+}
 
 @MainActor
 enum ShareSheetPresenter {
-    /// 弹出系统共享表单（在当前活跃场景最前端控制器呈现，iPad 上自动锚定 sourceRect）。
-    /// 若顶层控制器正在退场（例如刚收起长按菜单），等退场结束后再呈现。
-    static func present(
-        items: [Any],
-        in windowScene: UIWindowScene?,
-        sourceView: UIView? = nil,
-        onDismiss: (@MainActor () -> Void)? = nil
-    ) {
-        present(items: items, in: windowScene, sourceView: sourceView, remainingRetries: 10, onDismiss: onDismiss)
+    /// 长按菜单退场可能跨帧。只等发起操作的窗口，不把文稿交给另一个活跃窗口。
+    static func readyPresenter(in scene: UIWindowScene?) async -> UIViewController? {
+        guard let scene else { return nil }
+        for _ in 0..<20 {
+            guard !Task.isCancelled, scene.activationState == .foregroundActive,
+                  let window = scene.windows.first(where: \.isKeyWindow),
+                  var top = window.rootViewController else { return nil }
+            while let next = top.presentedViewController, !next.isBeingDismissed {
+                top = next
+            }
+            if canPresent(from: top) { return top }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return nil
     }
 
-    private static func present(
-        items: [Any],
-        in windowScene: UIWindowScene?,
-        sourceView: UIView?,
-        remainingRetries: Int,
-        onDismiss: (@MainActor () -> Void)?
+    private static func canPresent(from controller: UIViewController) -> Bool {
+        controller.viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive
+            && !controller.isBeingPresented && !controller.isBeingDismissed
+            && controller.presentedViewController == nil
+            && !(controller is UIAlertController) && !(controller is UIActivityViewController)
+    }
+
+    /// 交互关闭、活动完成和宿主被撤掉都要解锁面板，迟到的回调不能干扰下一次共享。
+    final class Completion: NSObject, UIAdaptivePresentationControllerDelegate {
+        private var onDismiss: (@MainActor () -> Void)?
+
+        init(_ onDismiss: @escaping @MainActor () -> Void) {
+            self.onDismiss = onDismiss
+        }
+
+        func finish() {
+            let callback = onDismiss
+            onDismiss = nil
+            callback?()
+        }
+
+        func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+            finish()
+        }
+
+        isolated deinit { onDismiss?() }
+    }
+
+    static func present(
+        url: URL, from presenter: UIViewController, sourceView: UIView?,
+        onDismiss: @escaping @MainActor () -> Void
     ) {
-        let targetScene = windowScene ?? UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive }
-        guard let window = targetScene?.windows.first(where: \.isKeyWindow) ?? targetScene?.windows.first,
-              let root = window.rootViewController
-        else {
-            onDismiss?()
+        guard canPresent(from: presenter) else {
+            onDismiss()
             return
         }
-
-        var top = root
-        while let presented = top.presentedViewController, !presented.isBeingDismissed {
-            top = presented
-        }
-
-        if let dismissing = top.presentedViewController, dismissing.isBeingDismissed {
-            guard remainingRetries > 0 else {
-                onDismiss?()
-                return
-            }
-            let retry: @MainActor () -> Void = {
-                present(
-                    items: items,
-                    in: windowScene,
-                    sourceView: sourceView,
-                    remainingRetries: remainingRetries - 1,
-                    onDismiss: onDismiss
-                )
-            }
-            if let coordinator = dismissing.transitionCoordinator {
-                coordinator.animate(alongsideTransition: nil) { _ in
-                    Task { @MainActor in retry() }
-                }
-            } else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    Task { @MainActor in retry() }
-                }
-            }
-            return
-        }
-
-        let activity = UIActivityViewController(activityItems: items, applicationActivities: nil)
-        let scopedFiles = items.compactMap { ($0 as? URL).map(SecurityScopedFileAccess.init) }
+        let completion = Completion(onDismiss)
+        let access = SecurityScopedFileAccess(url)
+        let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
         activity.completionWithItemsHandler = { _, _, _, _ in
-            withExtendedLifetime(scopedFiles) {}
-            Task { @MainActor in onDismiss?() }
+            withExtendedLifetime(access) {}
+            Task { @MainActor in completion.finish() }
         }
         if let popover = activity.popoverPresentationController {
-            if let sourceView, sourceView.window != nil {
+            if let sourceView, sourceView.window === presenter.view.window, !sourceView.bounds.isEmpty {
                 popover.sourceView = sourceView
                 popover.sourceRect = sourceView.bounds
             } else {
-                popover.sourceView = top.view
-                popover.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 1, height: 1)
+                popover.sourceView = presenter.view
+                popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
                 popover.permittedArrowDirections = []
             }
         }
-        top.present(activity, animated: true)
+        activity.presentationController?.delegate = completion
+        presenter.present(activity, animated: true)
     }
 }

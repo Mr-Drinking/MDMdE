@@ -221,8 +221,8 @@ private struct RootWorkspaceRow: View {
                         model.setExpanded(path, !model.expanded.contains(path))
                     }
                 }
-                .contextMenu {
-                    FolderContextMenuItems(path: path, workspace: workspace)
+                .anchoredContextMenu { anchor in
+                    FolderContextMenuItems(path: path, workspace: workspace, anchor: anchor)
                 }
             }
             .id(path)
@@ -275,8 +275,8 @@ private struct TreeRowsView: View {
                     model.setExpanded(path, !model.expanded.contains(path))
                 }
             }
-            .contextMenu {
-                FolderContextMenuItems(path: path, workspace: nil)
+            .anchoredContextMenu { anchor in
+                FolderContextMenuItems(path: path, workspace: nil, anchor: anchor)
             }
             .alignmentGuide(.listRowSeparatorLeading) { dimensions in
                 dimensions[.listRowSeparatorLeading] - CGFloat(outdent) * FileTreePanel.disclosureIndentStep
@@ -342,8 +342,8 @@ private struct TreeRowsView: View {
             }
             .tint(.orange)
         }
-        .contextMenu {
-            FileContextMenuItems(path: path)
+        .anchoredContextMenu { anchor in
+            FileContextMenuItems(path: path, anchor: anchor)
         }
     }
 }
@@ -355,15 +355,16 @@ private struct TreeRowsView: View {
 private struct FolderContextMenuItems: View {
     let path: String
     let workspace: WorkspaceRecord?
+    let anchor: ShareAnchor
     @Environment(WindowModel.self) private var model
 
     private var isRoot: Bool { workspace != nil }
-    private var isLooseFiles: Bool { workspace?.origin == .appDocumentsLooseFiles }
+    private var canTransfer: Bool { model.store.transferURL(for: path) != nil }
     private var canRename: Bool { workspace == nil || workspace?.isAppDocumentsFolder == true }
 
     var body: some View {
         ControlGroup {
-            if !isLooseFiles {
+            if canTransfer {
                 Button("拷贝", systemImage: "doc.on.doc") {
                     model.copyFileTreeItem(path)
                 }
@@ -373,9 +374,9 @@ private struct FolderContextMenuItems: View {
                     model.cutFileTreeItem(path)
                 }
             }
-            if !isLooseFiles, model.fileURL(for: path) != nil {
+            if canTransfer {
                 Button("共享", systemImage: "square.and.arrow.up") {
-                    model.shareFileTreeItem(path)
+                    model.shareFileTreeItem(path, sourceView: anchor.view)
                 }
             }
         }
@@ -447,6 +448,7 @@ private struct FolderContextMenuItems: View {
 
 private struct FileContextMenuItems: View {
     let path: String
+    let anchor: ShareAnchor
     @Environment(WindowModel.self) private var model
 
     private var parentFolder: String { WorkspacePath.parent(of: path) }
@@ -461,7 +463,7 @@ private struct FileContextMenuItems: View {
             }
             if model.fileURL(for: path) != nil {
                 Button("共享", systemImage: "square.and.arrow.up") {
-                    model.shareFileTreeItem(path)
+                    model.shareFileTreeItem(path, sourceView: anchor.view)
                 }
             }
         }

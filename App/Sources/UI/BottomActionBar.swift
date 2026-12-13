@@ -255,6 +255,7 @@ struct ForwardNavButton: View {
 
 /// 「更多」菜单：只放当前可用的项（不可用的隐藏，不是变灰），共享直接弹系统共享表单（审计第五节）。
 struct MoreMenuButton: View {
+    @State private var shareAnchor = ShareAnchor()
     var iconSize: CGFloat = 20
     @Environment(WindowModel.self) private var model
 
@@ -292,7 +293,7 @@ struct MoreMenuButton: View {
                     ) {
                         model.toggleFavorite(doc)
                     }
-                    DocumentShareMenuItems(path: doc)
+                    DocumentShareMenuItems(path: doc, anchor: shareAnchor)
                 }
             }
 
@@ -315,6 +316,7 @@ struct MoreMenuButton: View {
                 .contentShape(Rectangle())
         }
         .tint(.primary)
+        .background(shareAnchor)
         .accessibilityLabel("更多")
     }
 }
@@ -322,12 +324,13 @@ struct MoreMenuButton: View {
 /// 共享与导出：「共享…」直接弹系统共享表单，「导出」子菜单放两种拷贝（取代原来的「共享/导出」中间页）。
 struct DocumentShareMenuItems: View {
     let path: String
+    let anchor: ShareAnchor
     @Environment(WindowModel.self) private var model
 
     var body: some View {
         if model.fileURL(for: path) != nil {
             Button("共享…", systemImage: "square.and.arrow.up") {
-                model.shareFileTreeItem(path)
+                model.shareFileTreeItem(path, sourceView: anchor.view)
             }
         }
         Menu("导出", systemImage: "square.and.arrow.up.on.square") {

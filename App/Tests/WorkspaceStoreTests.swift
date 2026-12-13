@@ -287,6 +287,118 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: original.path))
     }
 
+    func testFolderTransferStopsOnConflictAndReleasesShareState() async throws {
+        let model = try makeWindow()
+        let store = model.store
+        let folder = try await store.createFolder(at: .appDocumentsRoot, named: "文件夹")
+        let path = try await store.createDocument(in: folder, named: "笔记")
+        let url = try XCTUnwrap(store.url(for: path))
+        let session = try await open(path, in: model)
+        session.applyExternalBatchReplacement("编辑器版本")
+        try Data("磁盘版本\n".utf8).write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(1)], ofItemAtPath: url.path)
+        model.shareFileTreeItem(folder)
+        model.shareFileTreeItem("不存在的路径")
+        XCTAssertTrue(model.isPresentingShareSheet)
+        XCTAssertNil(model.pendingErrorAlert)
+        for _ in 0..<150 where model.isPresentingShareSheet { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(model.isPresentingShareSheet)
+        XCTAssertTrue(session.hasExternalConflict)
+        XCTAssertTrue(model.pendingErrorAlert?.message.contains("笔记.md") == true)
+        XCTAssertEqual(session.currentText, "编辑器版本")
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "磁盘版本\n")
+        session.resolveConflictByReloadingDisk()
+        _ = await session.closeDocument()
+    }
+
+    func testFolderTransferFlushesDescendantsButNotSimilarlyNamedSiblings() async throws {
+        let model = try makeWindow()
+        let store = model.store
+        let root = try await store.createFolder(at: .appDocumentsRoot, named: "项目")
+        let other = try await store.createFolder(at: .appDocumentsRoot, named: "项目二")
+        let nested = try await store.createFolder(in: root, named: "子目录")
+        let path = try await store.createDocument(in: nested, named: "笔记")
+        let sibling = try await store.createDocument(in: other, named: "笔记")
+        let first = try await open(path, in: model)
+        let second = try await open(sibling, in: model)
+        first.applyExternalBatchReplacement("应保存")
+        second.applyExternalBatchReplacement("无关改动")
+        let url = try XCTUnwrap(store.transferURL(for: root))
+        try await model.prepareForTransfer(root, expectedURL: url)
+        XCTAssertEqual(store.readTextFromDisk(at: path), "应保存\n")
+        let siblingURL = try XCTUnwrap(store.url(for: sibling))
+        XCTAssertEqual(try String(contentsOf: siblingURL, encoding: .utf8), "# 笔记\n\n")
+        let target = try await store.createFolder(at: .appDocumentsRoot, named: "拷贝位置")
+        let result = try await store.copy(paths: [root], toFolder: target, conflictPolicy: .ask)
+        XCTAssertEqual(result.mapping[root], "\(target)/\(root)")
+        XCTAssertEqual(store.readTextFromDisk(at: "\(target)/\(path)"), "应保存\n")
+        _ = await first.closeDocument()
+        _ = await second.closeDocument()
+    }
+
+    func testTransferWaitsForEditsMadeDuringEarlierSave() async throws {
+        let model = try makeWindow()
+        let path = try await model.store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "保存")
+        let url = try XCTUnwrap(model.store.url(for: path))
+        let session = try await open(path, in: model)
+        session.applyExternalBatchReplacement("第一版")
+        let provider = try XCTUnwrap(session.document.textProvider)
+        var transfer: Task<Void, Error>?
+        session.document.textProvider = {
+            let snapshot = provider()
+            if transfer == nil {
+                transfer = Task { @MainActor in
+                    session.applyExternalBatchReplacement("第二版")
+                    try await model.prepareForTransfer(path, expectedURL: url)
+                }
+            }
+            return snapshot
+        }
+        let saved = await session.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        let task = try XCTUnwrap(transfer)
+        try await task.value
+        session.document.textProvider = provider
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "第二版\n")
+        _ = await session.closeDocument()
+    }
+
+    func testCombinedExternalDocumentsGroupCannotTransferOnlyItsCopies() async throws {
+        let model = try makeWindow()
+        let store = model.store
+        let root = WorkspaceStore.standaloneWorkspaceName
+        let folder = store.externalDocumentsFolderURL
+        let original = store.documentsDirectoryURL.deletingLastPathComponent().appending(path: "原件.md")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("副本".utf8).write(to: folder.appending(path: "副本.md"))
+        try Data("原件".utf8).write(to: original)
+        let path = await store.registerExternalSingleFile(url: original)
+        XCTAssertNil(store.transferURL(for: root))
+        XCTAssertNotNil(store.transferURL(for: path))
+        XCTAssertNotNil(store.transferURL(for: root + "/副本.md"))
+        let session = try await open(path, in: model)
+        session.applyExternalBatchReplacement("改动")
+        model.shareFileTreeItem(root)
+        XCTAssertFalse(model.isPresentingShareSheet)
+        XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "原件")
+        _ = await session.closeDocument()
+    }
+
+    func testShareDismissalIsIdempotentAndHandlesLostPresenter() {
+        var calls = 0
+        var completion: ShareSheetPresenter.Completion? = .init { calls += 1 }
+        completion?.finish()
+        completion?.finish()
+        completion = nil
+        XCTAssertEqual(calls, 1)
+        var dropped: ShareSheetPresenter.Completion? = .init { calls += 1 }
+        XCTAssertNotNil(dropped)
+        dropped = nil
+        XCTAssertEqual(calls, 2)
+        ShareSheetPresenter.present(url: .temporaryDirectory, from: UIViewController(), sourceView: nil) { calls += 1 }
+        XCTAssertEqual(calls, 3)
+    }
+
     private func makeConflict() throws -> (root: URL, source: URL, target: URL) {
         let root = URL.documentsDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }

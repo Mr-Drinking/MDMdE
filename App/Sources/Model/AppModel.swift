@@ -796,7 +796,8 @@ final class WindowModel {
     }
     @ObservationIgnored private var quickLookAccess: SecurityScopedFileAccess?
     /// 文件列表里拷贝、剪切的项目（在此处粘贴）
-    var fileClipboard: FileClipboardItem?
+    private(set) var fileClipboard: FileClipboardItem?
+    @ObservationIgnored private var pendingCopy: Task<Void, Never>?
     var toastMessage: String?
 
     /// 标签页总览的卡片缩略图（起始页、编辑器或预览的纯内容画面，裁掉了顶栏后面那一截，不含悬浮栏和总览本身）。
@@ -2163,21 +2164,26 @@ final class WindowModel {
 
     /// 文件树「拷贝」：先确保已打开会话内容落盘，再按系统「文件」习惯把文件 URL 写入剪贴板；同时记下来给「在此处粘贴」用。
     func copyFileTreeItem(_ path: String) {
-        if store.workspace(named: path)?.origin != .appDocumentsLooseFiles {
-            fileClipboard = FileClipboardItem(operation: .copy, path: path)
-        }
-        Task {
-            if let session = sessions.existingSession(for: path) {
-                _ = await session.flushSaveIfNeeded()
+        pendingCopy?.cancel()
+        guard let url = store.transferURL(for: path) else { return }
+        pendingCopy = Task {
+            do {
+                try await prepareForTransfer(path, expectedURL: url)
+                guard !Task.isCancelled else { return }
+                fileClipboard = FileClipboardItem(operation: .copy, path: path)
+                UIPasteboard.general.url = url
+            } catch {
+                if !Task.isCancelled && pendingErrorAlert == nil {
+                    showError(title: "拷贝失败", message: error.localizedDescription)
+                }
             }
-            guard let url = store.url(for: path) else { return }
-            UIPasteboard.general.url = url
         }
     }
 
     /// 文件树「剪切」：记下来，在别的文件夹「在此处粘贴」时移过去。根文件夹不能剪切。
     func cutFileTreeItem(_ path: String) {
         guard !store.isRootWorkspace(path) else { return }
+        pendingCopy?.cancel()
         fileClipboard = FileClipboardItem(operation: .cut, path: path)
     }
 
@@ -2220,15 +2226,12 @@ final class WindowModel {
 
     private func copyItems(_ paths: [String], toFolder dest: String, policy: MoveConflictPolicy) {
         Task {
-            for p in paths {
-                if let session = sessions.existingSession(for: p), !(await session.flushSaveIfNeeded()) {
-                    let blocked = FileOperationBlocked.unsaved(WorkspacePath.name(of: p))
-                    showError(title: "粘贴失败", message: blocked.localizedDescription)
-                    return
-                }
-            }
             let targets = replacementTargets(paths, in: dest, policy: policy)
             do {
+                for path in paths {
+                    guard let url = store.transferURL(for: path) else { throw CocoaError(.fileNoSuchFile) }
+                    try await prepareForTransfer(path, expectedURL: url)
+                }
                 let result = try await sessions.withClosedDocuments(at: targets) {
                     try await store.copy(paths: paths, toFolder: dest, conflictPolicy: policy)
                 }
@@ -2275,20 +2278,34 @@ final class WindowModel {
     }
 
     func shareFileTreeItem(_ path: String, sourceView: UIView? = nil) {
-        guard store.url(for: path) != nil else {
+        guard !hasAnyModalPresented else { return }
+        guard let url = store.transferURL(for: path) else {
             showError(title: "无法共享", message: "找不到该项目的本地文件位置。")
             return
         }
         isPresentingShareSheet = true
-        Task {
-            await prepareForSharing(path)
-            guard let url = store.url(for: path) else {
+        dismissKeyboard()
+        Task { [self] in
+            do {
+                let presenter = await ShareSheetPresenter.readyPresenter(in: windowScene)
+                try await prepareForTransfer(path, expectedURL: url)
+                guard !hasOtherModalPresented else {
+                    isPresentingShareSheet = false
+                    return
+                }
+                guard let presenter else {
+                    isPresentingShareSheet = false
+                    showError(title: "无法共享", message: "当前窗口暂时无法显示共享表单，请稍后再试。")
+                    return
+                }
+                ShareSheetPresenter.present(url: url, from: presenter, sourceView: sourceView) { [weak self] in
+                    self?.isPresentingShareSheet = false
+                }
+            } catch {
                 isPresentingShareSheet = false
-                showError(title: "无法共享", message: "找不到该项目的本地文件位置。")
-                return
-            }
-            ShareSheetPresenter.present(items: [url], in: windowScene, sourceView: sourceView) { [weak self] in
-                self?.isPresentingShareSheet = false
+                if pendingErrorAlert == nil {
+                    showError(title: "无法共享", message: error.localizedDescription)
+                }
             }
         }
     }
@@ -2578,7 +2595,9 @@ private struct EditorPreferencesCodable: Codable {
 
 extension WindowModel {
     /// 有弹窗、表单、全屏总览或文件选择器正在显示（常驻文件面板此时不随键盘与地址栏显隐，免得把它们一起带走）。
-    var hasAnyModalPresented: Bool {
+    var hasAnyModalPresented: Bool { isPresentingShareSheet || hasOtherModalPresented }
+
+    private var hasOtherModalPresented: Bool {
         showsOverview
             || activeSheet != nil
             || createItemRequest != nil
@@ -2593,7 +2612,6 @@ extension WindowModel {
             || pendingErrorAlert != nil
             || pendingUnsavedClose != nil
             || isSavingBeforeClose
-            || isPresentingShareSheet
             || fileImporterRequest != nil
             || quickLookURL != nil
     }
@@ -2662,8 +2680,13 @@ extension WindowModel {
         UIPasteboard.general.setItems([item], options: [:])
     }
 
-    /// 共享前先把该路径及其子路径下已打开的文稿存一次盘，共享出去的是最新内容。
-    func prepareForSharing(_ path: String) async {
-        await sessions.flushSaves(under: path)
+    /// 等待保存期间，别的窗口可能已经改名、移走文件或换了同名工作区。
+    func prepareForTransfer(_ path: String, expectedURL: URL) async throws {
+        guard store.transferURL(for: path) == expectedURL else {
+            throw FileOperationBlocked.changed(WorkspacePath.name(of: path))
+        }
+        try await sessions.flushSaves(under: path)
+        guard store.transferURL(for: path) == expectedURL, FileManager.default.fileExists(atPath: expectedURL.path)
+        else { throw FileOperationBlocked.changed(WorkspacePath.name(of: path)) }
     }
 }

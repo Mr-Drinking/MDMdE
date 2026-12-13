@@ -166,7 +166,7 @@ struct ProgressiveTopChrome<Expanded: View>: View {
 /// 顶栏此刻收到哪一步，由 `TopChromeLayout` 每帧放进环境，地址胶囊和两侧按钮据此变形。
 struct TopChromeMorph {
     /// 顶栏的坐标空间：地址胶囊在这里量自己的位置，再算往哪儿挪
-    static let space = "TopChromeMorph"
+    nonisolated static let space = "TopChromeMorph"
 
     /// 1 = 展开，0 = 收起（滚动模型给的进度，与滚动距离成正比）
     var progress: CGFloat

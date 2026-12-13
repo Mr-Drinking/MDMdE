@@ -549,15 +549,15 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertTrue(expandedBar.exists, "上拉后控制栏不见了")
         print("上拉后控制栏 \(expandedBar.frame)")
         XCTAssertGreaterThan(expandedBar.frame.minY, app.frame.height * 0.8, "上拉后控制栏不在底部：\(expandedBar.frame)")
-        // 贴近底边（同「查找」），但让开主屏指示条：离屏幕底边 16～24pt（原先约 42pt）
-        let bottomGap: CGFloat = app.frame.height - expandedBar.frame.maxY
-        XCTAssertTrue((16...24).contains(bottomGap), "上拉后控制栏离屏幕底边 \(bottomGap)pt，应在 16～24pt")
-        // 标题「文件」在系统标题的位置，左边距 16pt（0.1.7 作者要求从 0.1.6 往右挪的位置挪回来；0.1.9 起又是系统导航栏的行内大标题）
+        // ADR-006：全高底边至少 20pt；大圆角时随侧边一起内收（18 Pro Max 为 30pt）。
+        let bottomGap = app.frame.maxY - expandedBar.frame.maxY
+        let sideGap = expandedBar.frame.minX - app.frame.minX
+        XCTAssertEqual(bottomGap, max(20, sideGap), accuracy: 2, "全高底栏边距没有适配面板圆角")
+        // 系统导航栏的行内大标题靠左（13 mini 为 16pt，18 Pro Max 为 20pt），不能缩进到节标题的位置。
         let title = app.staticTexts["文件"].firstMatch
         XCTAssertTrue(title.exists, "找不到标题")
-        if title.exists {
-            XCTAssertLessThanOrEqual(abs(title.frame.minX - 16), 1.5, "标题不在左边距处：\(title.frame)")
-        }
+        let leading = title.frame.minX - app.frame.minX
+        XCTAssertLessThanOrEqual(min(abs(leading - 16), abs(leading - 20)), 1.5, "标题不在导航栏边距处：\(title.frame)")
         XCTAssertTrue(app.buttons["标签页"].firstMatch.isHittable, "上拉后「标签页」点不到")
     }
 
@@ -692,6 +692,52 @@ final class MDMdERegressionTests: XCTestCase {
             share.tap()
             verifyAndDismissShareSheet(app, anchor: anchor)
         }
+    }
+
+    @MainActor
+    func testNamingAlertWithSoftwareKeyboardAtMediumHeight() throws {
+        try verifyNamingAlert(large: false, title: "新建文件夹")
+    }
+
+    @MainActor
+    func testNamingAlertWithSoftwareKeyboardAtFullHeight() throws {
+        try verifyNamingAlert(large: true, title: "新建文稿")
+    }
+
+    @MainActor
+    private func verifyNamingAlert(large: Bool, title: String) throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        if app.buttons["隐藏边栏"].exists || app.buttons["显示边栏"].exists {
+            throw XCTSkip("只测窄屏常驻面板")
+        }
+        let handle = app.buttons["表单控制柄"].firstMatch
+        XCTAssertTrue(handle.waitForExistence(timeout: 4))
+        if large {
+            MDMdEUITestSupport.showFileList(app)
+        } else {
+            let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.5)
+        }
+        let add = app.buttons["添加"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 4) && add.isHittable)
+        let fraction = handle.frame.midY / app.frame.height
+        XCTAssertTrue(large ? fraction < 0.2 : (0.35...0.65).contains(fraction), "面板档位不对：\(fraction)")
+        let bar = app.otherElements["sheetControlBar"].firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 3))
+        let beforeY = bar.frame.minY
+        add.tap()
+        app.buttons[title].firstMatch.tap()
+        let alert = app.alerts[title]
+        XCTAssertTrue(alert.waitForExistence(timeout: 4))
+        defer { alert.buttons["取消"].tap() }
+        let keyboard = app.keyboards.firstMatch
+        try XCTSkipUnless(keyboard.waitForExistence(timeout: 4) && keyboard.frame.height > 100,
+                          "未显示软键盘，请断开模拟器硬件键盘后重跑")
+        XCTAssertTrue(bar.exists, "命名弹窗出现后找不到控制栏")
+        XCTAssertEqual(bar.frame.minY, beforeY, accuracy: 2, "唤起软键盘不应改变底栏位置")
+        XCTAssertTrue(add.exists, "键盘弹出后列表顶栏消失")
     }
 
     /// 设了环境变量 MDMDE_UITEST_SHOT_DIR 时把截图写进去，方便人看；没设就不写。

@@ -405,15 +405,16 @@ private struct PersistentFileSheet: View {
 
             controlBar
         }
-        .ignoresSafeArea([.container, .keyboard], edges: .bottom)
-        .background {
-            ContainerCornerRadiusReader(onAttach: { exit.surface = $0 }) { cornerRadius = $0 }
-                .ignoresSafeArea()
-        }
+        // 量忽略键盘安全区后的整块面板，避免弹窗输入改变列表显隐和底栏边距。
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.height
         } action: { height in
             liveHeight = height
+        }
+        .ignoresSafeArea([.container, .keyboard], edges: .bottom)
+        .background {
+            ContainerCornerRadiusReader(onAttach: { exit.surface = $0 }) { cornerRadius = $0 }
+                .ignoresSafeArea()
         }
         .presentationDetents([WindowModel.collapsedFileSheetDetent, .medium, .large], selection: $model.fileTreeDetent)
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))

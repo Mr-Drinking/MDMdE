@@ -20,7 +20,7 @@ import UniformTypeIdentifiers
 
 struct FileTreePanel: View {
     /// iOS `List(.sidebar)` 里 `DisclosureGroup` 每嵌套一层增加的缩进宽度（20pt，模拟器逐行实测）。
-    static let disclosureIndentStep: CGFloat = 20
+    nonisolated static let disclosureIndentStep: CGFloat = 20
 
     let isSheet: Bool
     /// 列表不铺底色，由外面画玻璃（横屏手机的浮层边栏）
@@ -66,14 +66,7 @@ struct FileTreePanel: View {
                                     Label("打开文件夹…", systemImage: "folder")
                                 }
                             } else {
-                                let reauthNames = Set(groupWorkspaces.filter(\.bookmarkNeedsReauth).map(\.name))
-                                let separatorOutdents = FileTreeSeparatorRules.outdentLevelsByPath(
-                                    roots: groupWorkspaces.map(\.name),
-                                    expanded: model.expanded,
-                                    isFolder: { model.store.isFolder($0) },
-                                    children: { model.store.children(of: $0) },
-                                    canExpandRoot: { !reauthNames.contains($0) }
-                                )
+                                let separatorOutdents = separatorOffsets(in: kind, workspaces: groupWorkspaces)
                                 ForEach(groupWorkspaces) { ws in
                                     RootWorkspaceRow(workspace: ws, separatorOutdents: separatorOutdents)
                                 }
@@ -100,6 +93,18 @@ struct FileTreePanel: View {
         .onDrop(of: [.folder, .fileURL], isTargeted: nil) { providers in
             handleDroppedFolders(providers)
         }
+    }
+
+    private func separatorOffsets(in kind: WorkspaceKind, workspaces: [WorkspaceRecord]) -> [String: Int] {
+        guard isSheet, model.isLocationSectionExpanded(kind) else { return [:] }
+        let reauthNames = Set(workspaces.filter(\.bookmarkNeedsReauth).map(\.name))
+        return FileTreeSeparatorRules.outdentLevelsByPath(
+            roots: workspaces.map(\.name),
+            expanded: model.expanded,
+            isFolder: { model.store.isFolder($0) },
+            children: { model.store.children(of: $0) },
+            canExpandRoot: { !reauthNames.contains($0) }
+        )
     }
 
     @ToolbarContentBuilder

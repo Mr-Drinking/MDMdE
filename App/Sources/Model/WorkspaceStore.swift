@@ -943,6 +943,15 @@ final class WorkspaceStore {
                 into: &snap
             )
         }
+        // 文件树和分隔线共用同一份排序结果。不要在每次视图重算时重复排序。
+        for (folder, children) in snap.childPaths {
+            snap.childPaths[folder] = children.sorted { a, b in
+                let aDir = snap.folders.contains(a)
+                let bDir = snap.folders.contains(b)
+                if aDir != bDir { return aDir }
+                return a.localizedStandardCompare(b) == .orderedAscending
+            }
+        }
         return snap
     }
 
@@ -1059,12 +1068,7 @@ final class WorkspaceStore {
     }
 
     func children(of folder: String) -> [String] {
-        (childPaths[folder] ?? []).sorted { a, b in
-            let aDir = folders.contains(a)
-            let bDir = folders.contains(b)
-            if aDir != bDir { return aDir }
-            return a.localizedStandardCompare(b) == .orderedAscending
-        }
+        childPaths[folder] ?? []
     }
 
     var allFilesSorted: [String] {

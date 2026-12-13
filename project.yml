@@ -35,7 +35,8 @@ targets:
         buildPhase: resources
       - path: TRADEMARKS.md
         buildPhase: resources
-      # 预览页前端产物（实验 02）：整目录打进包，运行时路径为 dist/index.html 等
+      # 预览页前端产物（实验 02）：整目录打进包，运行时路径为 dist/index.html 等；
+      # 实验演示与文档专用的冗余文件（samples、demo.html、THIRD-PARTY-NOTICES.md）在下方 postBuildScripts 剔除
       - path: spikes/02-preview-web/dist
         type: folder
         buildPhase: resources
@@ -45,6 +46,13 @@ targets:
         buildPhase: resources
     dependencies:
       - package: MarkdownCore
+    postBuildScripts:
+      - name: 精简预览资源
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          DIST_DIR="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/dist"
+          rm -rf "${DIST_DIR}/samples" "${DIST_DIR}/demo.html" "${DIST_DIR}/THIRD-PARTY-NOTICES.md"
     configFiles:
       Debug: Config/Signing.xcconfig
       Release: Config/Signing.xcconfig
@@ -96,8 +104,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.mr-drinking.mdmde
         PRODUCT_NAME: MDMdE
-        MARKETING_VERSION: "0.2.10"
-        CURRENT_PROJECT_VERSION: "27"
+        MARKETING_VERSION: "0.2.12"
+        CURRENT_PROJECT_VERSION: "29"
         SWIFT_VERSION: "6.0"
         SWIFT_APPROACHABLE_CONCURRENCY: YES
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor

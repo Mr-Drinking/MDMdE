@@ -111,15 +111,12 @@ public struct ScrollChromeModel: Sendable {
         self.collapseThreshold = max(0, collapseThreshold)
     }
 
-    /// 返回这次进度变化是否要播动画。并排时，从开始拖动到惯性停下，只用发起滚动的那侧坐标。
+    /// 返回这次进度变化是否要播动画。并排时由最近一次拖动的那侧控制顶栏，直到另一侧接手或切换页面。
     @discardableResult
     public mutating func handle(_ sample: ScrollChromeSample, presentedProgress: Double? = nil) -> Bool {
         if sample.phase != .dragBegan {
-            if let scrollSource {
-                guard sample.source == scrollSource else { return false }
-            } else {
-                guard sample.phase == .scrolled else { return false }
-            }
+            guard isScrolling || sample.phase == .scrolled else { return false }
+            if let scrollSource, sample.source != scrollSource { return false }
         }
 
         topInset = sample.topInset
@@ -152,7 +149,7 @@ public struct ScrollChromeModel: Sendable {
         case .dragEnded:
             setDragging(false)
         case .scrollEnded:
-            scrollSource = nil
+            // 停稳后仍保留来源，避免另一侧预览刚加载完、回报页首坐标时又把顶栏展开。
             setDragging(false)
             if let target = setScrolling(false) {
                 animationEnded(withProgress: target)

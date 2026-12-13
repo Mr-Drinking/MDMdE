@@ -277,6 +277,23 @@ final class ScrollChromeModelTests: XCTestCase {
         }
     }
 
+    func testLatePreviewLoadDoesNotExpandChromeAfterEditorStops() {
+        var model = ScrollChromeModel()
+        model.handle(editor(.dragBegan, -103))
+        model.handle(editor(.scrolled, 200))
+        model.handle(editor(.scrollEnded, 200))
+        XCTAssertEqual(model.progress, 0)
+
+        // 并排预览首次载入比编辑区的拖动晚，网页还停在顶部。
+        XCTAssertFalse(model.handle(preview(.scrolled, 0)))
+        XCTAssertEqual(model.progress, 0)
+        // 用户转到预览侧拖动后，由预览控制顶栏。
+        model.handle(preview(.dragBegan, 300))
+        model.handle(preview(.scrolled, 200))
+        model.handle(preview(.scrollEnded, 200))
+        XCTAssertEqual(model.progress, 1)
+    }
+
     func testPreviewCanTakeOverDuringEditorDecelerationAndScrollToTopLater() {
         var model = ScrollChromeModel(toolbarHeightDelta: 32, collapseThreshold: 0)
         model.handle(editor(.dragBegan, 2000))

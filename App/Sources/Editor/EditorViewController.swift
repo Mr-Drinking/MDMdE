@@ -51,8 +51,12 @@ final class EditorViewController: UIViewController,
     private var needsLineNumberRefreshAfterLayout = false
     private var lastForegroundInterfaceStyle: UIUserInterfaceStyle = .unspecified
 
-    /// 键盘占用的底部高度，用于更新滚动底部留白。
-    private var keyboardOverlapHeight: CGFloat = 0
+    /// 转屏换容器后，键盘通知可能只报格式条。按当前布局计算停靠键盘（含格式条）实际盖住编辑器的部分。
+    private var keyboardOverlapHeight: CGFloat {
+        view.bounds.intersection(view.keyboardLayoutGuide.layoutFrame).height
+    }
+    /// 钉在键盘上沿的隐藏零尺寸视图：键盘或格式条单独变高时也触发 viewDidLayoutSubviews，重算正文底部留白。
+    private let keyboardGuideTracker = UIView()
     /// 顶部与底部悬浮玻璃栏的额外留白（文字可流畅滚动到两道玻璃下方）。
     private var chromeTopInset: CGFloat = 0
     private var chromeBottomInset: CGFloat = 0
@@ -79,7 +83,6 @@ final class EditorViewController: UIViewController,
     var onUserInteraction: (() -> Void)?
     /// 滚动状态报给顶栏收起逻辑（ScrollChromeState，Chrome 式跟手收起）
     var onScrollChromeUpdate: ((ScrollChromeSample) -> Void)?
-    var onKeyboardVisibilityChanged: ((Bool) -> Void)?
     /// ⌘W：交给本窗口的 WindowModel 关标签页（由文稿页在接上编辑器时设置）。
     var onPerformClose: (() -> Void)? {
         didSet { textView.onPerformClose = onPerformClose }
@@ -105,7 +108,7 @@ final class EditorViewController: UIViewController,
         configureTextView()
         assembleModules()
         layoutViews()
-        observeKeyboardAndTraits()
+        observeTraitsAndActivation()
         lastForegroundInterfaceStyle = traitCollection.userInterfaceStyle
     }
 
@@ -125,22 +128,50 @@ final class EditorViewController: UIViewController,
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        // 行号栏宽度在改变它的地方已立即更新；这里兜底（比如行号字号随正文字号变了），最多晚一轮布局。
         updateGutterWidth()
-        updateReadingInsets()
+        let sidesChanged = updateReadingInsets()
 
         let currentWidth = textView.bounds.width
         guard currentWidth > 1 else { return }
+        let widthChanged = abs(currentWidth - lastLayoutWidth) > 1
 
         if needsLayoutSyncAfterLoad {
             needsLayoutSyncAfterLoad = false
             needsLineNumberRefreshAfterLayout = false
             lastLayoutWidth = currentWidth
             performRealWidthLayoutSync()
-        } else if abs(currentWidth - lastLayoutWidth) > 1 || needsLineNumberRefreshAfterLayout {
+            repairCollapsedLayoutIfNeeded()
+            return
+        }
+        if widthChanged || sidesChanged {
+            repairCollapsedLayoutIfNeeded()
+        }
+        if widthChanged || needsLineNumberRefreshAfterLayout {
             needsLineNumberRefreshAfterLayout = false
             lastLayoutWidth = currentWidth
             lineNumberModule.refreshFromCurrentViewport()
         }
+    }
+
+    /// iOS 27.2 TextKit 2 的已知问题（AGENTS.md）：容器宽度变化时，某些先后顺序会把末段坐标缓存成 0，
+    /// 内容高度只剩末段那么高，正文滚不动。触发的顺序不止一种（边栏收起加转屏、iPad 并排分隔条动画），
+    /// 而且跟布局时机有关、时有时无，所以不靠排好顺序躲，宽度或左右边距变过就查一次，卡死了让整篇重新排版。
+    /// 只让末段或视口重新排版救不回来，整篇失效才行（EditorInteractionTests 的边栏用例）。
+    private func repairCollapsedLayoutIfNeeded() {
+        guard let layoutManager = textView.textLayoutManager,
+              let contentManager = layoutManager.textContentManager
+        else { return }
+        textView.layoutIfNeeded()
+        let documentRange = contentManager.documentRange
+        guard let lastLocation = contentManager.location(documentRange.endLocation, offsetBy: -1),
+              let lastFragment = layoutManager.textLayoutFragment(for: lastLocation),
+              lastFragment.rangeInElement.location.compare(documentRange.location) == .orderedDescending,
+              lastFragment.layoutFragmentFrame.minY < 1
+        else { return }
+        layoutManager.invalidateLayout(for: layoutManager.documentRange)
+        textView.setNeedsLayout()
+        textView.layoutIfNeeded()
     }
 
     // MARK: - 视图配置与模块装配
@@ -223,9 +254,16 @@ final class EditorViewController: UIViewController,
         view.addSubview(textView)
         view.addSubview(gutter)
 
+        // 键盘收起或浮起时不把底部安全区计入遮挡，安全区已算在底栏留白里。
+        view.keyboardLayoutGuide.usesBottomSafeArea = false
+        keyboardGuideTracker.translatesAutoresizingMaskIntoConstraints = false
+        keyboardGuideTracker.isHidden = true
+        keyboardGuideTracker.isUserInteractionEnabled = false
+        view.addSubview(keyboardGuideTracker)
+
         let widthConstraint = gutter.widthAnchor.constraint(equalToConstant: lineNumberModule.preferredWidth)
         gutterWidthConstraint = widthConstraint
-        let gutterLeading = gutter.leadingAnchor.constraint(equalTo: view.leadingAnchor)
+        let gutterLeading = gutter.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: safeLeadingInset)
         gutterLeadingConstraint = gutterLeading
 
         NSLayoutConstraint.activate([
@@ -238,10 +276,15 @@ final class EditorViewController: UIViewController,
             textView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             textView.topAnchor.constraint(equalTo: view.topAnchor),
             textView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            keyboardGuideTracker.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            keyboardGuideTracker.topAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            keyboardGuideTracker.widthAnchor.constraint(equalToConstant: 0),
+            keyboardGuideTracker.heightAnchor.constraint(equalToConstant: 0),
         ])
     }
 
-    private func observeKeyboardAndTraits() {
+    private func observeTraitsAndActivation() {
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: EditorViewController, _) in
             self.updateContainerBackground()
             self.stylingModule.updateBackgroundColor()
@@ -255,22 +298,12 @@ final class EditorViewController: UIViewController,
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: EditorViewController, _) in
             self.stylingModule.contentSizeCategoryDidChange()
             self.lineNumberModule.refreshFromCurrentViewport()
+            // 行号字号跟着正文字号走，刷新后宽度可能变了
+            self.updateGutterWidth()
+            self.view.setNeedsLayout()
         }
 
-        let center = NotificationCenter.default
-        center.addObserver(
-            self,
-            selector: #selector(handleKeyboardWillChangeFrame(_:)),
-            name: UIResponder.keyboardWillChangeFrameNotification,
-            object: nil
-        )
-        center.addObserver(
-            self,
-            selector: #selector(handleKeyboardWillHide(_:)),
-            name: UIResponder.keyboardWillHideNotification,
-            object: nil
-        )
-        center.addObserver(
+        NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleAppDidBecomeActive(_:)),
             name: UIApplication.didBecomeActiveNotification,
@@ -291,49 +324,17 @@ final class EditorViewController: UIViewController,
         lineNumberModule.refreshFromCurrentViewport()
     }
 
-    @objc private func handleKeyboardWillChangeFrame(_ note: Notification) {
-        let endFrame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
-        updateKeyboardOverlap(endFrameInScreen: endFrame)
-    }
-
-    @objc private func handleKeyboardWillHide(_ note: Notification) {
-        applyKeyboardOverlap(0)
-    }
-
-    private func updateKeyboardOverlap(endFrameInScreen: CGRect?) {
-        guard let endFrame = endFrameInScreen, let window = view.window,
-              let screenSpace = window.windowScene?.screen.coordinateSpace
-        else {
-            applyKeyboardOverlap(0)
-            return
-        }
-        // 键盘的结束位置是屏幕坐标，不是窗口坐标：窗口没铺满屏幕（台前调度、窗口缩放）时按窗口换算会算错（审计第十节第 4 部分）
-        let localFrame = view.convert(endFrame, from: screenSpace)
-        let overlap = max(0, view.bounds.maxY - localFrame.minY)
-        applyKeyboardOverlap(overlap)
-    }
-
-    private func applyKeyboardOverlap(_ overlap: CGFloat) {
-        if abs(keyboardOverlapHeight - overlap) > 0.5 {
-            keyboardOverlapHeight = overlap
-            // 延后到 viewDidLayoutSubviews 与可能同时发生的转屏/换宽合并，避免先改底边距再改 frame 破坏 TextKit 2 估算
-            if isViewLoaded {
-                view.setNeedsLayout()
-            }
-        }
-        onKeyboardVisibilityChanged?(overlap > 60)
-    }
-
     private func updateContainerBackground() {
         view.backgroundColor = EditorPreferences.editorBackgroundColor(usesOLEDBlack: preferences.usesOLEDBlack)
     }
 
-    /// 宽屏行宽上限 + 顶部/底部悬浮玻璃栏穿透留白。
-    private func updateReadingInsets() {
+    /// 宽屏行宽上限 + 顶部/底部悬浮玻璃栏穿透留白。返回左右边距（也就是文本容器宽度）变没变。
+    @discardableResult
+    private func updateReadingInsets() -> Bool {
         let gutterWidth = gutterWidthConstraint?.constant ?? 0
         let leadingEdge = safeLeadingInset + gutterWidth
         let availableWidth = textView.bounds.width - leadingEdge - safeTrailingInset
-        guard availableWidth > 0 else { return }
+        guard availableWidth > 0 else { return false }
 
         // 顶部悬浮地址栏留白通过 contentInset.top 实现，确保第 1 行起于玻璃栏下方，滚动时平滑穿透到玻璃栏后方。
         // 必须在改动 textContainerInset 之前调整 contentOffset：改变左右 textContainerInset 会令 TextKit 2 布局失效，
@@ -366,13 +367,15 @@ final class EditorViewController: UIViewController,
             bottom: bottomPadding,
             right: safeTrailingInset + horizontalInset
         )
-        if textView.textContainerInset != targetInset {
+        let oldInset = textView.textContainerInset
+        if oldInset != targetInset {
             textView.textContainerInset = targetInset
         }
 
         applyScrollIndicatorInsets()
         findModule.viewportChanged(keyboardOverlap: keyboardOverlapHeight)
         lineNumberModule.scrollViewDidScroll()
+        return abs(oldInset.left - targetInset.left) > 0.5 || abs(oldInset.right - targetInset.right) > 0.5
     }
 
     private func applyScrollIndicatorInsets() {
@@ -482,6 +485,10 @@ final class EditorViewController: UIViewController,
         scrollIndicatorBottomInset = targetIndBottom
         guard isViewLoaded else { return }
 
+        if sidesChanged {
+            // 行号栏的约束要赶在本轮布局前更新，正文边距仍等新宽度就位。
+            updateGutterWidth()
+        }
         if sidesChanged || chromeChanged {
             needsLineNumberRefreshAfterLayout = true
             // SwiftUI 的 makeUIViewController / updateUIViewController 先传入新边距，UIKit 随后才更新 bounds；
@@ -589,7 +596,6 @@ final class EditorViewController: UIViewController,
         onTopLineChanged = nil
         onUserInteraction = nil
         onScrollChromeUpdate = nil
-        onKeyboardVisibilityChanged = nil
         onPerformClose = nil
         guard isViewLoaded else { return }
         if textView.isFirstResponder {
@@ -702,6 +708,7 @@ final class EditorViewController: UIViewController,
         for module in modules {
             module.preferencesDidChange(newPreferences)
         }
+        updateGutterWidth()
         needsLineNumberRefreshAfterLayout = true
         view.setNeedsLayout()
         textView.setNeedsDisplay()

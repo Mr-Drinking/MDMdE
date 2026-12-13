@@ -192,3 +192,13 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   随后再改 `frame` 宽度和左右边距，末段坐标会被缓存到 `y = 0`，`ui_contentSizeForLastContainerView` 从此只返回末段高度导致滚不动（纯原生 `UITextView` 模拟器实测）。
   不要在 `updateUIViewController` 或键盘通知里趁旧 `bounds` 同步改 `textContainerInset`，统一标 `setNeedsLayout()` 交由 `viewDidLayoutSubviews` 在最终 `bounds` 下一次性应用，
   且 `contentInset.top` / `setContentOffset` 写在 `textContainerInset` 之前（`EditorViewController`）。
+  排好顺序躲不全：宽度先变、边距后到也会卡死（那一轮 UIKit 按旧边距算容器宽度，956pt 转 440pt 带 320pt 边栏只剩 26pt 宽）；
+  iPad 横屏并排时分隔条动画只改宽度、不改边距，也时有时无地卡死（内容高度从约 3600pt 掉到 204pt），哪次卡跟布局时机有关，
+  改动一处无关的约束更新都会让它从不出现变成三四次出一次；长文先在零宽度下写入、接上窗口后再排版，内容高度卡在 180pt。
+  所以 `viewDidLayoutSubviews` 在宽度或左右边距变过之后查一次：末段不是首段、坐标却是 0，就让整篇 `invalidateLayout(for: documentRange)` 再排版
+  （`EditorViewController.repairCollapsedLayoutIfNeeded`，10万字长文上检查约 0.06ms）。只让末段或视口重新排版、`layoutViewport()` 都救不回来。
+  TextKit 2 的 `UITextView` 不认 `textContainer.widthTracksTextView = false`：设了以后改视图宽度，容器照样按「视图宽度减当前边距」变（iOS 27.2 模拟器日志）。
+- 转屏换容器之后，`keyboardWillChangeFrame` 有时只报格式条那 60pt，主键盘那一块只在 `keyboardDidChangeFrame` 里出现一次，随后又被只报格式条的通知盖掉
+  （iOS 27.2 模拟器，软键盘）；按通知算遮挡，转屏后文末会压在键盘下面。
+  遮挡高度直接取 `view.keyboardLayoutGuide.layoutFrame` 与 `view.bounds` 的交集；只读这个值的话，格式条单独变高时没有布局回调，
+  要放一块钉在键盘布局指南上沿的隐藏零尺寸视图，让它触发 `viewDidLayoutSubviews`（`EditorViewController.keyboardGuideTracker`）。

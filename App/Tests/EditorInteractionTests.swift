@@ -155,6 +155,74 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(editor.textView.contentInset.top, 58, accuracy: 0.5)
     }
 
+    func testGutterAndTextAlignOnFirstLayoutAfterSidebarAndPreferenceChanges() throws {
+        let editor = EditorViewController(preferences: EditorPreferences())
+        defer { editor.teardown() }
+        editor.view.frame = CGRect(x: 0, y: 0, width: 956, height: 440)
+        editor.loadDocumentText("第一行\n第二行", restoreCaret: 0, restoreScrollY: nil)
+        editor.view.layoutIfNeeded()
+        let gutter = try XCTUnwrap(editor.view.subviews.first { $0 is GutterCanvasView })
+        let textView = editor.textView
+        // layoutIfNeeded() 可能连做两轮布局，单看返回时的 frame 测不出约束晚一轮更新。
+        let width = try XCTUnwrap(gutter.constraints.first { $0.firstAttribute == .width })
+        let leading = try XCTUnwrap(editor.view.constraints.first {
+            $0.firstItem === gutter && $0.firstAttribute == .leading
+        })
+
+        editor.updatePreferences(EditorPreferences(showsLineNumbers: true))
+        XCTAssertGreaterThan(width.constant, 0)
+        editor.view.layoutIfNeeded()
+        XCTAssertEqual(textView.textContainerInset.left, gutter.frame.maxX + 8, accuracy: 0.5)
+
+        let oldInset = textView.textContainerInset
+        editor.updateChromeInsets(top: 58, bottom: 41, leading: 320, trailing: 62)
+        XCTAssertEqual(leading.constant, 320, accuracy: 0.5)
+        XCTAssertEqual(textView.textContainerInset, oldInset)
+        editor.view.layoutIfNeeded()
+        XCTAssertEqual(gutter.frame.minX, 320, accuracy: 0.5)
+        XCTAssertEqual(textView.textContainerInset.left, gutter.frame.maxX + 8, accuracy: 0.5)
+    }
+
+    /// 长文先在零宽度下写入、接上窗口后才排版（performRealWidthLayoutSync 那条路），修复前内容高度卡在 180pt，换宽也救不回来。
+    func testLongDocumentLoadedBeforeAttachKeepsContentHeight() throws {
+        let samples = try XCTUnwrap(Bundle.main.url(forResource: "samples", withExtension: nil))
+        let text = try String(contentsOf: samples.appending(path: "long-100k.md"), encoding: .utf8)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 956, height: 440)
+        let container = EditorContainerController()
+        window.rootViewController = container
+        window.makeKeyAndVisible()
+
+        let editor = EditorViewController(preferences: EditorPreferences())
+        defer {
+            container.releaseClaim()
+            editor.teardown()
+            window.isHidden = true
+        }
+        editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: nil)
+        container.claim(editor)
+        container.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+
+        let tv = editor.textView
+        let tlm = try XCTUnwrap(tv.textLayoutManager)
+        let cm = try XCTUnwrap(tlm.textContentManager)
+        func assertNotCollapsed(_ stage: String) throws {
+            let last = try XCTUnwrap(cm.location(cm.documentRange.endLocation, offsetBy: -1))
+            let fragment = try XCTUnwrap(tlm.textLayoutFragment(for: last))
+            XCTAssertGreaterThan(tv.contentSize.height, 20000, stage)
+            XCTAssertGreaterThan(fragment.layoutFragmentFrame.minY, 10000, stage)
+        }
+        try assertNotCollapsed("载入后")
+
+        window.frame = CGRect(x: 0, y: 0, width: 440, height: 956)
+        container.view.frame = window.bounds
+        container.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        try assertNotCollapsed("转竖屏后")
+    }
+
     func testContentSizeSurvivesSidebarLeadingAndResizeUpdates() throws {
         let longText = "# 边栏与宽度连续变化回归测试\n\n"
             + String(repeating: "在横屏打开边栏、收起边栏并切换到竖屏的连续布局变化中，内容高度不应崩塌。\n\n", count: 80)
@@ -173,25 +241,31 @@ final class EditorInteractionTests: XCTestCase {
             window.isHidden = true
         }
 
-        // 模拟横屏带边栏打开 -> 边栏收起 -> 转竖屏
+        // 横屏先打开边栏。两侧都是 62pt 时正文会居中，收起边栏再转屏就测不到左右边距的变化。
         editor.loadDocumentText(longText, restoreCaret: 0, restoreScrollY: nil)
         container.claim(editor)
+        editor.updateChromeInsets(top: 58, bottom: 41, leading: 62, trailing: 62)
+        container.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        let tv = editor.textView
+        XCTAssertEqual(tv.textContainerInset.left, 128, accuracy: 0.5)
         editor.updateChromeInsets(top: 58, bottom: 41, leading: 320, trailing: 62)
         container.view.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(tv.textContainerInset.left, 336, accuracy: 0.5)
+        XCTAssertEqual(tv.textContainerInset.bottom, 140, accuracy: 0.5)
 
-        editor.updateChromeInsets(top: 58, bottom: 20, leading: 62, trailing: 62)
-        container.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-
-        editor.updateChromeInsets(top: 106, bottom: 112, leading: 0, trailing: 0)
+        // 边栏随转屏一起收起，底部 114 + 28 超过最小留白。旧实现会在旧宽度下先改左右、再单改底边距。
+        let beforeResize = tv.textContainerInset
+        editor.updateChromeInsets(top: 106, bottom: 114, leading: 0, trailing: 0)
+        XCTAssertEqual(tv.textContainerInset, beforeResize, "换宽前不能提前改正文边距")
         window.frame = CGRect(x: 0, y: 0, width: 440, height: 956)
         container.view.frame = CGRect(x: 0, y: 0, width: 440, height: 956)
         container.view.setNeedsLayout()
         container.view.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
 
-        let tv = editor.textView
         let tlm = try XCTUnwrap(tv.textLayoutManager)
         let cm = try XCTUnwrap(tlm.textContentManager)
         let prevLoc = try XCTUnwrap(cm.location(cm.documentRange.endLocation, offsetBy: -1))
@@ -199,6 +273,6 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertGreaterThan(tv.contentSize.height, 2000)
         XCTAssertGreaterThan(lastFragment.layoutFragmentFrame.minY, 1500)
         XCTAssertEqual(tv.textContainerInset.left, 16, accuracy: 0.5)
-        XCTAssertEqual(tv.textContainerInset.bottom, 140, accuracy: 0.5)
+        XCTAssertEqual(tv.textContainerInset.bottom, 142, accuracy: 0.5)
     }
 }

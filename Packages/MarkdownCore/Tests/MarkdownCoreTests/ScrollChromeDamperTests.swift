@@ -39,6 +39,38 @@ final class ScrollChromeDamperTests: XCTestCase {
         }
     }
 
+    func testSteadyDragRespectsMaxRateAcrossSamples() {
+        // 上一帧的目标在两次回调之间就已追上，此时仍须把追赶的距离计入本帧。
+        for fps in [60.0, 120.0] {
+            for speed in [480.0, 540.0] {
+                var damper = ScrollChromeDamper()
+                damper.track(target: 1, animated: false, at: 0)
+                var previous = 1.0
+                var peak = 0.0
+                for frame in 1...Int(fps / 2) {
+                    let time = Double(frame) / fps
+                    let target = max(0, 1 - time * speed / ScrollChromeModel.minimumCollapseDistance)
+                    damper.track(target: target, animated: false, at: time)
+                    let current = damper.presentedProgress(at: time)
+                    peak = max(peak, (previous - current) * fps)
+                    previous = current
+                }
+                XCTAssertEqual(previous, 0, accuracy: 1e-6)
+                XCTAssertLessThanOrEqual(peak, damper.maxRate + 1e-6, "\(fps)Hz，\(speed)pt/s")
+            }
+        }
+    }
+
+    func testMultipleCallbacksWithinOneFrameShareTheSameLimit() {
+        var damper = ScrollChromeDamper()
+        damper.track(target: 1, animated: false, at: 0)
+        damper.track(target: 0.99, animated: false, at: 0.005)
+        damper.track(target: 0.98, animated: false, at: 0.005)
+        XCTAssertEqual(damper.presentedProgress(at: 0.005), 0.99, accuracy: 1e-6)
+        damper.track(target: 0, animated: false, at: 0.009)
+        XCTAssertEqual(damper.presentedProgress(at: 0.009), 0.99 - 0.004 * damper.maxRate, accuracy: 1e-6)
+    }
+
     func testFastFlickIsRateLimitedAndFinishesEvenIfFingerHoldsStill() {
         var damper = ScrollChromeDamper(maxRate: 3.6, snapDuration: 0.28)
         let dt = 1.0 / 60.0

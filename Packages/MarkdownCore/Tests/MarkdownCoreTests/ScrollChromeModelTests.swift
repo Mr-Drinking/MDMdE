@@ -78,6 +78,25 @@ final class ScrollChromeModelTests: XCTestCase {
         XCTAssertEqual(model.progress, 0.9, accuracy: 0.0001)
     }
 
+    func testDuplicateOffsetAtFullExpansionKeepsDeadzoneOnReversal() {
+        var model = ScrollChromeModel()
+        model.handle(editor(.dragBegan, 200))
+        model.handle(editor(.scrolled, 296))
+        XCTAssertEqual(model.progress, 0)
+        model.handle(editor(.scrolled, 292))
+        model.handle(editor(.scrolled, 212))
+        XCTAssertEqual(model.progress, 1)
+
+        // 刚好完全展开时收到重复回调。反向再滚 44pt，扣掉死区后还不到一半。
+        model.handle(editor(.scrolled, 212))
+        model.handle(editor(.scrolled, 216))
+        XCTAssertEqual(model.progress, 1)
+        model.handle(editor(.scrolled, 256))
+        XCTAssertEqual(model.progress, 0.7, accuracy: 1e-6)
+        model.handle(editor(.scrollEnded, 256))
+        XCTAssertEqual(model.progress, 1)
+    }
+
     func testMidDragReversalAdoptsPresentedProgressButBounceDoesNot() {
         var model = ScrollChromeModel(toolbarHeightDelta: 80, collapseThreshold: 16)
         model.handle(editor(.dragBegan, 200))

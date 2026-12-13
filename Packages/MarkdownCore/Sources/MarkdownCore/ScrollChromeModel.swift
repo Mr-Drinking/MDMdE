@@ -178,16 +178,16 @@ public struct ScrollChromeModel: Sendable {
     public mutating func setYContentOffset(_ offset: Double) {
         let fromOffset = yContentOffset
         yContentOffset = offset
-        let unchanged = yContentOffset == fromOffset
-        if unchanged {
-            // 偏移没变（比如已经到底或重复回调）：清掉方向，但不重置已消耗的起始死区
+        if yContentOffset == fromOffset {
+            // 同一轮滚动的重复回调保留方向和基准位移，反向时才会正确重算起始死区。
+            if isEnabled && isScrolling && toolbarHeightDelta > 0 && canCollapseToolbar && !baseOffset.isNaN {
+                return
+            }
             lastScrollDirection = .none
         }
         switch actionForScroll(from: fromOffset) {
         case .updateBaseOffset:
-            let preserveDeadzone = unchanged && isEnabled && isScrolling
-                && toolbarHeightDelta > 0 && canCollapseToolbar
-            updateBaseOffset(preservingDeadzone: preserveDeadzone)
+            updateBaseOffset()
         case .updateProgress:
             if yContentOffset > fromOffset {
                 setLastScrollDirection(.down)
@@ -307,14 +307,9 @@ public struct ScrollChromeModel: Sendable {
     }
 
     /// FullscreenModel::UpdateBaseOffset（变速取 1；展开态往下滚前加上起始死区）。
-    private mutating func updateBaseOffset(preservingDeadzone: Bool = false) {
+    private mutating func updateBaseOffset() {
         if progress >= 1 && lastScrollDirection != .up {
-            let threshold = effectiveCollapseThreshold
-            if preservingDeadzone, !baseOffset.isNaN {
-                baseOffset = min(max(baseOffset, yContentOffset), yContentOffset + threshold)
-            } else {
-                baseOffset = yContentOffset + threshold
-            }
+            baseOffset = yContentOffset + effectiveCollapseThreshold
         } else {
             baseOffset = yContentOffset - (1 - progress) * toolbarHeightDelta
         }

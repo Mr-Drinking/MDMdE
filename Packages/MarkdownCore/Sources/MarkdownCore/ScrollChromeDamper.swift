@@ -14,8 +14,7 @@ public struct ScrollChromeDamper: Sendable {
     /// 松手吸附与点击展开的标准过渡时长（秒）。
     public static let defaultSnapDuration = 0.28
 
-    /// 用于计算单帧直跟阈值的帧间隔边界（秒）。
-    private static let minFrameInterval = 1.0 / 120.0
+    /// 首次回调或长时间停顿后，最多直接推进一个普通帧的距离。
     private static let nominalFrameInterval = 1.0 / 60.0
     private static let maxContinuousInterval = 1.0 / 20.0
     /// CSS / CoreAnimation `easeOut` (0, 0, 0.58, 1) 在起点的斜率（6 / 3.48），用于衔接匀速追赶与减速吸附。
@@ -35,7 +34,7 @@ public struct ScrollChromeDamper: Sendable {
     public private(set) var target: Double
 
     private var mode: Mode = .idle
-    private var lastSampleTime: Double?
+    private var lastSample: (time: Double, progress: Double)?
 
     public init(
         initialProgress: Double = 1,
@@ -101,7 +100,7 @@ public struct ScrollChromeDamper: Sendable {
         let current = presentedProgress(at: time)
         target = current
         mode = .idle
-        lastSampleTime = time
+        lastSample = (time, current)
         return current
     }
 
@@ -113,11 +112,11 @@ public struct ScrollChromeDamper: Sendable {
     public mutating func track(target newTarget: Double, animated: Bool, at time: Double) {
         let clampedTarget = Self.clamp(newTarget)
         let current = presentedProgress(at: time)
+        // 记下本次回调处理后的显示进度，下次只扣除两次回调之间自动推进的距离。
+        defer { lastSample = (time, presentedProgress(at: time)) }
         if remainingDuration(at: time) <= 0 {
             mode = .idle
         }
-        let previousTime = lastSampleTime
-        lastSampleTime = time
 
         if animated {
             if case let .snap(_, to, _, _) = mode, abs(to - clampedTarget) <= 1e-6 {
@@ -155,28 +154,18 @@ public struct ScrollChromeDamper: Sendable {
             return
         }
 
-        switch mode {
-        case .idle, .snap:
-            let limit = stepLimit(since: previousTime, at: time)
-            if abs(remaining) <= limit {
-                mode = .idle
-            } else {
-                let firstStep = current + (remaining > 0 ? limit : -limit)
-                mode = .slew(from: firstStep, to: clampedTarget, start: time)
-            }
-        case let .slew(from, oldTo, start):
-            if (oldTo - from) * remaining > 0 {
-                // 同方向延伸或微调目标：保留起点和起始时刻，整段保持严格恒定斜率
-                mode = .slew(from: from, to: clampedTarget, start: start)
-            } else {
-                let limit = stepLimit(since: previousTime, at: time)
-                if abs(remaining) <= limit {
-                    mode = .idle
-                } else {
-                    let firstStep = current + (remaining > 0 ? limit : -limit)
-                    mode = .slew(from: firstStep, to: clampedTarget, start: time)
-                }
-            }
+        if case let .slew(from, oldTo, start) = mode, (oldTo - from) * remaining > 0 {
+            // 同方向延伸或微调目标：保留起点和起始时刻，整段保持严格恒定斜率
+            mode = .slew(from: from, to: clampedTarget, start: start)
+            return
+        }
+
+        let limit = stepLimit(at: time, current: current)
+        if abs(remaining) <= limit {
+            mode = .idle
+        } else {
+            let firstStep = current + (remaining > 0 ? limit : -limit)
+            mode = .slew(from: firstStep, to: clampedTarget, start: time)
         }
     }
 
@@ -192,22 +181,19 @@ public struct ScrollChromeDamper: Sendable {
     public mutating func reset(to value: Double) {
         target = Self.clamp(value)
         mode = .idle
-        lastSampleTime = nil
+        lastSample = nil
     }
 
     // MARK: - 内部
 
-    private func stepLimit(since previousTime: Double?, at time: Double) -> Double {
-        let dt: Double
-        if let previousTime, time > previousTime {
-            let raw = time - previousTime
-            dt = raw <= Self.maxContinuousInterval
-                ? max(Self.minFrameInterval, raw)
-                : Self.nominalFrameInterval
-        } else {
-            dt = Self.nominalFrameInterval
-        }
-        return dt * maxRate
+    private func stepLimit(at time: Double, current: Double) -> Double {
+        let nominalStep = Self.nominalFrameInterval * maxRate
+        guard let lastSample else { return nominalStep }
+        let elapsed = max(0, time - lastSample.time)
+        // 追赶即使刚好结束，也不能把这一段时间再用一次。同一时刻的多次回调没有额外行程。
+        let traveled = abs(current - lastSample.progress)
+        let available = max(0, elapsed * maxRate - traveled)
+        return elapsed > Self.maxContinuousInterval ? min(nominalStep, available) : available
     }
 
     private static func clamp(_ value: Double) -> Double {

@@ -394,9 +394,9 @@ private struct PersistentFileSheet: View {
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
-                    // 面板里不给主屏指示条留安全区，控制栏离面板底边多远全由 barInsets 定。
-                    // 要挂在导航栈里面、safeAreaBar 之后：挂在导航栈外面不起作用，导航栈照样把安全区传给里面（模拟器实测）
-                    .ignoresSafeArea(.container, edges: .bottom)
+                    // 面板里不给主屏指示条和键盘留安全区，控制栏离面板底边多远全由 barInsets 定；
+                    // 弹窗里输名字弹键盘时不能把列表或底栏顶起来。要挂在导航栈里面、safeAreaBar 之后（模拟器实测）
+                    .ignoresSafeArea([.container, .keyboard], edges: .bottom)
             }
             .opacity(reveal)
             .blur(radius: (1 - reveal) * 8)
@@ -405,7 +405,7 @@ private struct PersistentFileSheet: View {
 
             controlBar
         }
-        .ignoresSafeArea(.container, edges: .bottom)
+        .ignoresSafeArea([.container, .keyboard], edges: .bottom)
         .background {
             ContainerCornerRadiusReader(onAttach: { exit.surface = $0 }) { cornerRadius = $0 }
                 .ignoresSafeArea()
@@ -538,7 +538,11 @@ private struct WindowModals: ViewModifier {
                 }
             } message: {
                 if let req = model.createItemRequest {
-                    Text("在“\(WorkspacePath.name(of: req.folder))”中创建。不填名称则使用“\(req.defaultName)”。")
+                    Text(FileTreeCreateRules.promptMessage(
+                        destination: req.destination,
+                        defaultName: req.defaultName,
+                        showsLongPressHint: req.showsLongPressHint
+                    ))
                 }
             }
             .onChange(of: model.createItemRequest) { _, req in

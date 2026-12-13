@@ -852,6 +852,13 @@ final class DocumentSessionPool {
         }
     }
 
+    /// 共享或拷贝文件/文件夹前，先把该路径及其子路径下已打开的文稿落盘。
+    func flushSaves(under prefix: String) async {
+        for (path, session) in sessions where WorkspacePathMigration.matches(path, prefix: prefix) {
+            _ = await session.flushSaveIfNeeded()
+        }
+    }
+
     func checkExternalModifications() async {
         for session in sessions.values {
             await session.checkExternalModification()

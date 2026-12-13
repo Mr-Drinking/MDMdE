@@ -1078,30 +1078,101 @@ final class WorkspaceStore {
 
     // MARK: - 协调写盘与文件操作（全部走 NSFileCoordinator）
 
+    /// 默认工作区「斟酌笔记」（`Documents/斟酌笔记`）当前在磁盘上存在。
+    var hasDefaultWorkspace: Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: builtInRootURL.path, isDirectory: &isDir) && isDir.boolValue
+    }
+
     func suggestedNewDocumentName(in folder: String) -> String {
-        guard let folderURL = urlByLogicalPath[folder] else { return "未命名.md" }
+        guard let folderURL = resolvedFolderURL(for: folder) else { return "未命名.md" }
         return Self.uniqueFileName(in: folderURL, base: "未命名", ext: ".md")
     }
 
     func suggestedNewFolderName(in folder: String) -> String {
-        guard let folderURL = urlByLogicalPath[folder] else { return "未命名文件夹" }
+        guard let folderURL = resolvedFolderURL(for: folder) else { return "未命名文件夹" }
         return Self.uniqueFileName(in: folderURL, base: "未命名文件夹", ext: "")
     }
 
+    func suggestedNewDocumentName(at destination: CreateItemDestination) -> String {
+        switch destination {
+        case .folder(let folder):
+            return suggestedNewDocumentName(in: folder)
+        case .appDocumentsRoot:
+            return Self.uniqueFileName(in: documentsDirectoryURL, base: "未命名", ext: ".md")
+        }
+    }
+
+    func suggestedNewFolderName(at destination: CreateItemDestination) -> String {
+        switch destination {
+        case .folder(let folder):
+            return suggestedNewFolderName(in: folder)
+        case .appDocumentsRoot:
+            return Self.uniqueFileName(in: documentsDirectoryURL, base: "未命名文件夹", ext: "")
+        }
+    }
+
+    private func resolvedFolderURL(for folder: String) -> URL? {
+        if let mapped = urlByLogicalPath[folder] { return mapped }
+        if folder == Self.defaultWorkspaceName, hasDefaultWorkspace { return builtInRootURL }
+        return nil
+    }
+
+    private func resolvedNewDocumentName(
+        in folderURL: URL,
+        customName: String?,
+        disallowDotPrefix: Bool = false
+    ) throws -> String {
+        guard let customName, !customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return Self.uniqueFileName(in: folderURL, base: "未命名", ext: ".md")
+        }
+        let trimmed = customName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.contains("/"), !trimmed.contains(":"), !(disallowDotPrefix && trimmed.hasPrefix(".")) else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        return DocumentFileNaming.normalizedNewFileName(trimmed)
+    }
+
+    private func coordinatedCreateDirectory(at url: URL) throws {
+        var coordError: NSError?
+        var createError: Error?
+        NSFileCoordinator().coordinate(writingItemAt: url, options: .forMerging, error: &coordError) { coordinated in
+            do {
+                try FileManager.default.createDirectory(at: coordinated, withIntermediateDirectories: true)
+            } catch {
+                createError = error
+            }
+        }
+        if let err = createError ?? coordError { throw err }
+    }
+
+    func createDocument(at destination: CreateItemDestination, named customName: String? = nil) async throws -> String {
+        switch destination {
+        case .folder(let folder):
+            return try await createDocument(in: folder, named: customName)
+        case .appDocumentsRoot:
+            let docs = documentsDirectoryURL
+            try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+            let targetName = try resolvedNewDocumentName(in: docs, customName: customName, disallowDotPrefix: true)
+            let targetURL = docs.appending(path: targetName)
+            guard !FileManager.default.fileExists(atPath: targetURL.path) else {
+                throw CocoaError(.fileWriteFileExists)
+            }
+            let title = (targetName as NSString).deletingPathExtension
+            let data = TextNormalizer.encode("# \(title)\n\n")
+            try coordinatedWriteData(data, to: targetURL)
+            await rescanAllWorkspacesAsync()
+            let looseName = workspaces.first(where: { $0.origin == .appDocumentsLooseFiles })?.name
+                ?? Self.looseFilesWorkspaceName
+            return "\(looseName)/\(targetName)"
+        }
+    }
+
     func createDocument(in folder: String, named customName: String? = nil) async throws -> String {
-        guard let folderURL = urlByLogicalPath[folder] else {
+        guard let folderURL = resolvedFolderURL(for: folder) else {
             throw CocoaError(.fileNoSuchFile)
         }
-        let targetName: String
-        if let customName, !customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let trimmed = customName.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.contains("/") else {
-                throw CocoaError(.fileWriteInvalidFileName)
-            }
-            targetName = DocumentFileNaming.normalizedNewFileName(trimmed)
-        } else {
-            targetName = Self.uniqueFileName(in: folderURL, base: "未命名", ext: ".md")
-        }
+        let targetName = try resolvedNewDocumentName(in: folderURL, customName: customName)
 
         let targetURL = folderURL.appending(path: targetName)
         guard !FileManager.default.fileExists(atPath: targetURL.path) else {
@@ -1131,8 +1202,36 @@ final class WorkspaceStore {
         return fullPath
     }
 
+    func createFolder(at destination: CreateItemDestination, named customName: String? = nil) async throws -> String {
+        switch destination {
+        case .folder(let folder):
+            return try await createFolder(in: folder, named: customName)
+        case .appDocumentsRoot:
+            let docs = documentsDirectoryURL
+            try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+            let targetName: String
+            if let customName, !customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let trimmed = customName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard FileTreeCreateRules.isValidAppRootFolderName(trimmed) else {
+                    throw CocoaError(.fileWriteInvalidFileName)
+                }
+                targetName = trimmed
+            } else {
+                targetName = Self.uniqueFileName(in: docs, base: "未命名文件夹", ext: "")
+            }
+            let targetURL = docs.appending(path: targetName, directoryHint: .isDirectory)
+            guard !FileManager.default.fileExists(atPath: targetURL.path) else {
+                throw CocoaError(.fileWriteFileExists)
+            }
+            try coordinatedCreateDirectory(at: targetURL)
+            await rescanAllWorkspacesAsync()
+            let targetCanonical = canonicalURL(targetURL)
+            return workspaces.first(where: { $0.rootURL.map(canonicalURL) == targetCanonical })?.name ?? targetName
+        }
+    }
+
     func createFolder(in folder: String, named customName: String? = nil) async throws -> String {
-        guard let folderURL = urlByLogicalPath[folder] else {
+        guard let folderURL = resolvedFolderURL(for: folder) else {
             throw CocoaError(.fileNoSuchFile)
         }
         let targetName: String
@@ -1149,16 +1248,7 @@ final class WorkspaceStore {
         guard !FileManager.default.fileExists(atPath: targetURL.path) else {
             throw CocoaError(.fileWriteFileExists)
         }
-        var coordError: NSError?
-        var createError: Error?
-        NSFileCoordinator().coordinate(writingItemAt: targetURL, options: .forMerging, error: &coordError) { coordinated in
-            do {
-                try FileManager.default.createDirectory(at: coordinated, withIntermediateDirectories: true)
-            } catch {
-                createError = error
-            }
-        }
-        if let err = createError ?? coordError { throw err }
+        try coordinatedCreateDirectory(at: targetURL)
         await rescanAllWorkspacesAsync()
         return "\(folder)/\(targetName)"
     }

@@ -294,8 +294,10 @@ enum CreateItemKind: Equatable, Sendable {
 struct CreateItemRequest: Identifiable, Equatable {
     let id = UUID()
     let kind: CreateItemKind
-    let folder: String
+    let destination: CreateItemDestination
     let defaultName: String
+    /// 由文件面板「＋」触发时在命名弹窗里提示长按文件夹可用「在此处…」。
+    var showsLongPressHint: Bool = false
 }
 
 struct PendingMissingLink: Identifiable, Equatable {
@@ -783,6 +785,8 @@ final class WindowModel {
     var pendingUnsavedClose: PendingUnsavedClose?
     /// 关外部文稿的标签页前正在存盘：存不进时紧接着要问「改动存不进」，这段时间常驻文件面板不随键盘收起而弹出
     private(set) var isSavingBeforeClose = false
+    /// 系统共享表单正在准备或显示：钉住窄屏常驻文件面板，免得共享扩展里弹键盘把面板和共享表单一起带走。
+    private(set) var isPresentingShareSheet = false
     var fileImporterRequest: FileImporterRequest?
     /// 用系统快速查看打开的非文本文件（SVG、图片、PDF 等）。
     var quickLookURL: URL? {
@@ -909,16 +913,19 @@ final class WindowModel {
         fileTreeDetent != Self.collapsedFileSheetDetent
     }
 
-    var targetFolderForNewItem: String {
+    var targetDestinationForNewItem: CreateItemDestination {
         // 「外部文稿」只放外来的文稿，新建的文稿不放进去
         if let doc = currentDocument {
             let folder = WorkspacePath.parent(of: doc)
-            if store.isFolder(folder) && !store.isInExternalDocuments(folder) { return folder }
+            if store.isFolder(folder) && !store.isInExternalDocuments(folder) { return .folder(folder) }
         }
         if !lastOpenedFolder.isEmpty && store.isFolder(lastOpenedFolder) && !store.isInExternalDocuments(lastOpenedFolder) {
-            return lastOpenedFolder
+            return .folder(lastOpenedFolder)
         }
-        return defaultWorkspace
+        if let fallback = store.workspaces.first(where: { !$0.isExternalSingleFiles && !$0.bookmarkNeedsReauth }) {
+            return .folder(fallback.name)
+        }
+        return .appDocumentsRoot
     }
 
     var currentAddressDisplayText: String {
@@ -2039,18 +2046,40 @@ final class WindowModel {
         }
     }
 
+    /// 文件面板「＋」新建文稿/文件夹：「斟酌笔记」存在就建在其下，不在就建在根目录；弹窗附带长按「在此处…」提示。
+    func requestCreateFromFileTreeToolbar(_ kind: CreateItemKind) {
+        dismissKeyboard()
+        let destination = FileTreeCreateRules.toolbarDestination(
+            hasDefaultWorkspace: store.hasDefaultWorkspace,
+            defaultWorkspaceName: WorkspaceStore.defaultWorkspaceName
+        )
+        let suggestion: String
+        switch kind {
+        case .file:
+            suggestion = store.suggestedNewDocumentName(at: destination)
+        case .folder:
+            suggestion = store.suggestedNewFolderName(at: destination)
+        }
+        createItemRequest = CreateItemRequest(
+            kind: kind,
+            destination: destination,
+            defaultName: suggestion,
+            showsLongPressHint: true
+        )
+    }
+
     func requestCreateDocument(in folder: String? = nil) {
         dismissKeyboard()
-        let target = (folder?.isEmpty == false) ? folder! : targetFolderForNewItem
-        let suggestion = store.suggestedNewDocumentName(in: target)
-        createItemRequest = CreateItemRequest(kind: .file, folder: target, defaultName: suggestion)
+        let destination: CreateItemDestination = (folder?.isEmpty == false) ? .folder(folder!) : targetDestinationForNewItem
+        let suggestion = store.suggestedNewDocumentName(at: destination)
+        createItemRequest = CreateItemRequest(kind: .file, destination: destination, defaultName: suggestion)
     }
 
     func requestCreateFolder(in folder: String? = nil) {
         dismissKeyboard()
-        let target = (folder?.isEmpty == false) ? folder! : targetFolderForNewItem
-        let suggestion = store.suggestedNewFolderName(in: target)
-        createItemRequest = CreateItemRequest(kind: .folder, folder: target, defaultName: suggestion)
+        let destination: CreateItemDestination = (folder?.isEmpty == false) ? .folder(folder!) : targetDestinationForNewItem
+        let suggestion = store.suggestedNewFolderName(at: destination)
+        createItemRequest = CreateItemRequest(kind: .folder, destination: destination, defaultName: suggestion)
     }
 
     func confirmCreateItem(_ request: CreateItemRequest, inputName: String) {
@@ -2058,9 +2087,9 @@ final class WindowModel {
         let effectiveName = trimmed.isEmpty ? nil : trimmed
         switch request.kind {
         case .file:
-            createDocument(in: request.folder, named: effectiveName)
+            createDocument(at: request.destination, named: effectiveName)
         case .folder:
-            createFolder(in: request.folder, named: effectiveName)
+            createFolder(at: request.destination, named: effectiveName)
         }
     }
 
@@ -2083,11 +2112,20 @@ final class WindowModel {
     }
 
     func createDocument(in folder: String? = nil, named customName: String? = nil) {
-        let target = (folder?.isEmpty == false) ? folder! : targetFolderForNewItem
+        let destination: CreateItemDestination = (folder?.isEmpty == false) ? .folder(folder!) : targetDestinationForNewItem
+        createDocument(at: destination, named: customName)
+    }
+
+    func createDocument(at destination: CreateItemDestination, named customName: String? = nil) {
         Task {
             do {
-                let created = try await store.createDocument(in: target, named: customName)
-                setExpanded(target, true)
+                let created = try await store.createDocument(at: destination, named: customName)
+                let parent = WorkspacePath.parent(of: created)
+                let root = WorkspacePath.workspace(of: created)
+                if let kind = store.workspace(named: root)?.kind {
+                    setLocationSectionExpanded(kind, true)
+                }
+                if !parent.isEmpty { setExpanded(parent, true) }
                 openFileFromFileTree(created)
             } catch {
                 showError(title: "新建文稿失败", message: error.localizedDescription)
@@ -2107,11 +2145,20 @@ final class WindowModel {
     }
 
     func createFolder(in folder: String? = nil, named customName: String? = nil) {
-        let target = (folder?.isEmpty == false) ? folder! : targetFolderForNewItem
+        let destination: CreateItemDestination = (folder?.isEmpty == false) ? .folder(folder!) : targetDestinationForNewItem
+        createFolder(at: destination, named: customName)
+    }
+
+    func createFolder(at destination: CreateItemDestination, named customName: String? = nil) {
         Task {
             do {
-                let created = try await store.createFolder(in: target, named: customName)
-                setExpanded(target, true)
+                let created = try await store.createFolder(at: destination, named: customName)
+                let parent = WorkspacePath.parent(of: created)
+                let root = WorkspacePath.workspace(of: created)
+                if let kind = store.workspace(named: root)?.kind {
+                    setLocationSectionExpanded(kind, true)
+                }
+                if !parent.isEmpty { setExpanded(parent, true) }
                 setExpanded(created, true)
                 revealTarget = created
             } catch {
@@ -2234,11 +2281,22 @@ final class WindowModel {
     }
 
     func shareFileTreeItem(_ path: String, sourceView: UIView? = nil) {
-        guard let url = store.url(for: path) else {
+        guard store.url(for: path) != nil else {
             showError(title: "无法共享", message: "找不到该项目的本地文件位置。")
             return
         }
-        ShareSheetPresenter.present(items: [url], in: windowScene, sourceView: sourceView)
+        isPresentingShareSheet = true
+        Task {
+            await prepareForSharing(path)
+            guard let url = store.url(for: path) else {
+                isPresentingShareSheet = false
+                showError(title: "无法共享", message: "找不到该项目的本地文件位置。")
+                return
+            }
+            ShareSheetPresenter.present(items: [url], in: windowScene, sourceView: sourceView) { [weak self] in
+                self?.isPresentingShareSheet = false
+            }
+        }
     }
 
     func rename(path: String, to newName: String) {
@@ -2541,6 +2599,7 @@ extension WindowModel {
             || pendingErrorAlert != nil
             || pendingUnsavedClose != nil
             || isSavingBeforeClose
+            || isPresentingShareSheet
             || fileImporterRequest != nil
             || quickLookURL != nil
     }
@@ -2609,10 +2668,8 @@ extension WindowModel {
         UIPasteboard.general.setItems([item], options: [:])
     }
 
-    /// 共享前先把已打开文稿存一次盘，共享出去的是最新内容。
+    /// 共享前先把该路径及其子路径下已打开的文稿存一次盘，共享出去的是最新内容。
     func prepareForSharing(_ path: String) async {
-        if let session = sessions.existingSession(for: path) {
-            _ = await session.flushSaveIfNeeded()
-        }
+        await sessions.flushSaves(under: path)
     }
 }

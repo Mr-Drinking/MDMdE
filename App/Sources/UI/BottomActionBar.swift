@@ -325,9 +325,9 @@ struct DocumentShareMenuItems: View {
     @Environment(WindowModel.self) private var model
 
     var body: some View {
-        if let url = model.fileURL(for: path) {
-            ShareLink(item: url) {
-                Label("共享…", systemImage: "square.and.arrow.up")
+        if model.fileURL(for: path) != nil {
+            Button("共享…", systemImage: "square.and.arrow.up") {
+                model.shareFileTreeItem(path)
             }
         }
         Menu("导出", systemImage: "square.and.arrow.up.on.square") {

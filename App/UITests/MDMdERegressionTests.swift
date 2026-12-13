@@ -596,6 +596,62 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertTrue(app.textViews.firstMatch.exists && app.textViews.firstMatch.isHittable, "转回竖屏后正文不见了")
     }
 
+    /// 文件面板回归：长按文件/文件夹「共享」应弹出系统共享表单；「＋」含新建文稿与新建文件夹，弹窗提示长按可用「在此处…」。
+    @MainActor
+    func testFilePanelContextShareAndPlusMenuCreatePrompt() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        MDMdEUITestSupport.showFileList(app)
+
+        // 1. 长按文件「共享」应弹出系统共享表单（原 ShareLink 在 contextMenu 的 ControlGroup 里失灵）
+        var welcomeCell = app.cells.containing(NSPredicate(format: "label CONTAINS '欢迎使用斟酌.md'")).firstMatch
+        if !welcomeCell.waitForExistence(timeout: 2) {
+            let notesCell = app.cells.containing(NSPredicate(format: "label CONTAINS '斟酌笔记'")).firstMatch
+            if notesCell.waitForExistence(timeout: 3) {
+                notesCell.tap()
+                sleep(1)
+            }
+            welcomeCell = app.cells.containing(NSPredicate(format: "label CONTAINS '欢迎使用斟酌.md'")).firstMatch
+        }
+        XCTAssertTrue(welcomeCell.waitForExistence(timeout: 4), "文件列表里应有欢迎文稿")
+        welcomeCell.press(forDuration: 0.8)
+        let shareButton = app.buttons["共享"].firstMatch
+        XCTAssertTrue(shareButton.waitForExistence(timeout: 3), "长按菜单应有共享按钮")
+        shareButton.tap()
+        let saveToFiles = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS '保存到“文件”' OR label == '拷贝'")
+        ).firstMatch
+        XCTAssertTrue(saveToFiles.waitForExistence(timeout: 4), "点击共享后应弹出系统共享表单")
+        // 点表单上方空白处关闭共享表单
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
+        XCTAssertTrue(saveToFiles.waitForNonExistence(timeout: 4))
+
+        // 2. 「＋」菜单恢复新建文稿与新建文件夹，弹窗提示长按文件夹可用「在此处…」
+        let plusBtn = app.buttons["添加"].firstMatch
+        XCTAssertTrue(plusBtn.waitForExistence(timeout: 3), "文件面板应有加号菜单")
+        plusBtn.tap()
+        let newDoc = app.buttons["新建文稿"].firstMatch
+        XCTAssertTrue(newDoc.waitForExistence(timeout: 3), "加号菜单应有新建文稿")
+        XCTAssertTrue(app.buttons["新建文件夹"].exists, "加号菜单应有新建文件夹")
+        XCTAssertTrue(app.buttons["打开文件…"].exists, "加号菜单应有打开文件")
+        XCTAssertTrue(app.buttons["打开文件夹…"].exists, "加号菜单应有打开文件夹")
+        let barBeforeAlert = app.otherElements["sheetControlBar"].firstMatch
+        let barMinYBeforeAlert = barBeforeAlert.exists ? barBeforeAlert.frame.minY : nil
+        newDoc.tap()
+
+        let alert = app.alerts["新建文稿"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 3), "应弹出新建文稿命名弹窗")
+        let hintText = alert.staticTexts.matching(NSPredicate(format: "label CONTAINS '在此处…'")).firstMatch
+        XCTAssertTrue(hintText.exists, "命名弹窗应提示长按文件夹选择“在此处…”")
+        XCTAssertTrue(hintText.label.contains("；"), "命名弹窗提示应以分号连接")
+        XCTAssertFalse(hintText.label.contains("\n"), "命名弹窗提示不应换行")
+        if let beforeY = barMinYBeforeAlert, barBeforeAlert.exists {
+            XCTAssertEqual(barBeforeAlert.frame.minY, beforeY, accuracy: 2, "弹命名弹窗与键盘时底栏不应浮起来")
+        }
+        alert.buttons["取消"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 3))
+    }
+
     /// 设了环境变量 MDMDE_UITEST_SHOT_DIR 时把截图写进去，方便人看；没设就不写。
     @MainActor
     private func snap(_ name: String) {

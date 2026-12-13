@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
+import MarkdownCore
 import XCTest
 @testable import MDMdE
 
@@ -130,6 +131,39 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(confirmed.deletedPaths, paths)
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
         XCTAssertNil(store.url(for: paths[0]))
+    }
+
+    func testCreateDocumentAndFolderInAppDocumentsRoot() async throws {
+        let store = WorkspaceStore()
+        let stamp = UUID().uuidString.prefix(8)
+        let folderName = "根目录文件夹\(stamp)"
+        let fileStem = "根目录文稿\(stamp)"
+        let expectedFileURL = store.documentsDirectoryURL.appending(path: "\(fileStem).md")
+        let expectedFolderURL = store.documentsDirectoryURL.appending(path: folderName, directoryHint: .isDirectory)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: expectedFileURL)
+            try? FileManager.default.removeItem(at: expectedFolderURL)
+        }
+
+        let createdFolder = try await store.createFolder(at: .appDocumentsRoot, named: folderName)
+        XCTAssertEqual(createdFolder, folderName)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: expectedFolderURL.path))
+        XCTAssertEqual(store.workspace(named: folderName)?.origin, .appDocumentsFolder)
+
+        let createdDoc = try await store.createDocument(at: .appDocumentsRoot, named: fileStem)
+        XCTAssertTrue(createdDoc.hasSuffix("/\(fileStem).md"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: expectedFileURL.path))
+        XCTAssertTrue(store.isFile(createdDoc))
+        XCTAssertEqual(store.workspace(named: WorkspacePath.workspace(of: createdDoc))?.origin, .appDocumentsLooseFiles)
+
+        for invalid in ["Inbox", WorkspaceStore.standaloneWorkspaceName, ".hidden", "a/b"] {
+            do {
+                _ = try await store.createFolder(at: .appDocumentsRoot, named: invalid)
+                XCTFail("根目录不允许创建「\(invalid)」")
+            } catch {
+                // 预期拒绝非法或保留目录名
+            }
+        }
     }
 
     private func makeConflict() throws -> (root: URL, source: URL, target: URL) {

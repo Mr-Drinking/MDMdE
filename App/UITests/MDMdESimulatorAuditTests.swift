@@ -415,15 +415,17 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         sleep(1)
         snap("v_03_filetree_dragged_up")
 
-        // 验证顶栏右侧的「+」菜单只有「打开文件…」「打开文件夹…」，且无多选按钮（新建、导入在长按菜单里，2026-12-12）
+        // 验证顶栏右侧的「+」菜单含「新建文稿」「新建文件夹」「打开文件…」「打开文件夹…」，且无多选按钮
         XCTAssertFalse(app.buttons["选择文件"].exists, "文件树不再有多选按钮")
-        let plusBtn = app.buttons["打开"].firstMatch
+        let plusBtn = app.buttons["添加"].firstMatch
         XCTAssertTrue(plusBtn.waitForExistence(timeout: 3), "文件树顶栏应有加号按钮")
         plusBtn.tap()
         sleep(1)
         snap("v_04_filetree_plus_menu")
-        XCTAssertTrue(app.buttons["打开文件…"].waitForExistence(timeout: 2), "加号菜单应包含打开文件")
-        XCTAssertFalse(app.buttons["新建文稿"].exists, "加号菜单不再有新建文稿")
+        XCTAssertTrue(app.buttons["新建文稿"].waitForExistence(timeout: 2), "加号菜单应包含新建文稿")
+        XCTAssertTrue(app.buttons["新建文件夹"].exists, "加号菜单应包含新建文件夹")
+        XCTAssertTrue(app.buttons["打开文件…"].exists, "加号菜单应包含打开文件")
+        XCTAssertTrue(app.buttons["打开文件夹…"].exists, "加号菜单应包含打开文件夹")
         // 关闭加号菜单
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.52)).tap()
         sleep(1)

@@ -3,9 +3,11 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 文件面板（窄屏常驻文件面板与宽屏边栏共用，docs/safari-tabs.md）：
-//   · 标题「文件」用系统导航栏标题，「＋」是工具栏里的系统菜单（审计第二节第 4、6 条，第三节），只放「打开文件…」「打开文件夹…」；
-//     新建与导入挪到长按菜单的「在此处…」（文件夹）、「在此目录…」（文件）里（作者定，2026-12-12）。打开是原地读写，导入是拷进 App；
+//   · 标题「文件」用系统导航栏标题，「＋」是工具栏里的系统菜单（审计第二节第 4、6 条，第三节），含新建文稿/文件夹与打开文件/文件夹；
+//     「＋」新建时若「斟酌笔记」存在就建在其下，否则建在根目录，弹窗提示长按文件夹可用「在此处…」；
+//     指定文件夹的新建与导入仍在长按菜单的「在此处…」（文件夹）、「在此目录…」（文件）里。打开是原地读写，导入是拷进 App；
 //     窄屏常驻面板的标题是行内大标题，往下翻列表时整条导航栏收起、一往回翻就恢复（同「查找」，作者定，2026-12-10）；
+//   · 窄屏分组列表的行分隔线按相邻两行里较浅的层级对齐（MarkdownCore.FileTreeSeparatorRules）；
 //   · Git 仓库的图标照 0.1.3：实心、带齿轮、橙色；
 //   · 节标题用 Section(_:isExpanded:) 的系统样式；边栏不铺不透明底色，由系统画玻璃；
 //   · 长按菜单整体照 0.1.3（顶行拷贝、剪切、共享；在此处粘贴；打开时间线），用词按 Apple 的叫法，用不了的项隐藏而不是变灰；
@@ -17,6 +19,9 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct FileTreePanel: View {
+    /// iOS `List(.sidebar)` 里 `DisclosureGroup` 每嵌套一层增加的缩进宽度（20pt，模拟器逐行实测）。
+    static let disclosureIndentStep: CGFloat = 20
+
     let isSheet: Bool
     /// 列表不铺底色，由外面画玻璃（横屏手机的浮层边栏）
     var clearsBackground = false
@@ -61,8 +66,16 @@ struct FileTreePanel: View {
                                     Label("打开文件夹…", systemImage: "folder")
                                 }
                             } else {
+                                let reauthNames = Set(groupWorkspaces.filter(\.bookmarkNeedsReauth).map(\.name))
+                                let separatorOutdents = FileTreeSeparatorRules.outdentLevelsByPath(
+                                    roots: groupWorkspaces.map(\.name),
+                                    expanded: model.expanded,
+                                    isFolder: { model.store.isFolder($0) },
+                                    children: { model.store.children(of: $0) },
+                                    canExpandRoot: { !reauthNames.contains($0) }
+                                )
                                 ForEach(groupWorkspaces) { ws in
-                                    RootWorkspaceRow(workspace: ws)
+                                    RootWorkspaceRow(workspace: ws, separatorOutdents: separatorOutdents)
                                 }
                             }
                         }
@@ -93,15 +106,25 @@ struct FileTreePanel: View {
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
-                // 打开：原地读写原件，不拷进 App。打开的文稿列在「外部文稿」下
-                Button("打开文件…", systemImage: "doc") {
-                    model.requestOpenExternalFile()
+                Section {
+                    Button("新建文稿", systemImage: "square.and.pencil") {
+                        model.requestCreateFromFileTreeToolbar(.file)
+                    }
+                    Button("新建文件夹", systemImage: "folder.badge.plus") {
+                        model.requestCreateFromFileTreeToolbar(.folder)
+                    }
                 }
-                Button("打开文件夹…", systemImage: "folder") {
-                    model.requestOpenExternalFolder()
+                Section {
+                    // 打开：原地读写原件，不拷进 App。打开的文稿列在「外部文稿」下
+                    Button("打开文件…", systemImage: "doc") {
+                        model.requestOpenExternalFile()
+                    }
+                    Button("打开文件夹…", systemImage: "folder") {
+                        model.requestOpenExternalFolder()
+                    }
                 }
             } label: {
-                Label("打开", systemImage: "plus")
+                Label("添加", systemImage: "plus")
             }
         }
     }
@@ -143,6 +166,7 @@ struct FileTreePanel: View {
 
 private struct RootWorkspaceRow: View {
     let workspace: WorkspaceRecord
+    let separatorOutdents: [String: Int]
     @Environment(WindowModel.self) private var model
 
     var body: some View {
@@ -175,7 +199,7 @@ private struct RootWorkspaceRow: View {
                 get: { model.expanded.contains(path) },
                 set: { model.setExpanded(path, $0) }
             )) {
-                TreeRowsView(paths: model.store.children(of: path))
+                TreeRowsView(paths: model.store.children(of: path), separatorOutdents: separatorOutdents)
             } label: {
                 Label {
                     Text(workspace.name).lineLimit(1)
@@ -219,6 +243,7 @@ private struct RootWorkspaceRow: View {
 
 private struct TreeRowsView: View {
     let paths: [String]
+    let separatorOutdents: [String: Int]
     @Environment(WindowModel.self) private var model
 
     var body: some View {
@@ -232,11 +257,12 @@ private struct TreeRowsView: View {
     }
 
     private func folderRow(_ path: String) -> some View {
-        DisclosureGroup(isExpanded: Binding(
+        let outdent = separatorOutdents[path] ?? 0
+        return DisclosureGroup(isExpanded: Binding(
             get: { model.expanded.contains(path) },
             set: { model.setExpanded(path, $0) }
         )) {
-            TreeRowsView(paths: model.store.children(of: path))
+            TreeRowsView(paths: model.store.children(of: path), separatorOutdents: separatorOutdents)
         } label: {
             Label {
                 Text(WorkspacePath.name(of: path)).lineLimit(1)
@@ -251,6 +277,9 @@ private struct TreeRowsView: View {
             }
             .contextMenu {
                 FolderContextMenuItems(path: path, workspace: nil)
+            }
+            .alignmentGuide(.listRowSeparatorLeading) { dimensions in
+                dimensions[.listRowSeparatorLeading] - CGFloat(outdent) * FileTreePanel.disclosureIndentStep
             }
         }
         .id(path)
@@ -272,6 +301,7 @@ private struct TreeRowsView: View {
         let isCurrent = model.currentDocument == path
         let isFavorite = model.isFavorite(path)
         let isEditable = model.store.isEditableTextFile(path)
+        let outdent = separatorOutdents[path] ?? 0
 
         return Button {
             model.openFileFromFileTree(path)
@@ -292,6 +322,9 @@ private struct TreeRowsView: View {
             }
             .foregroundStyle(.primary)
             .fontWeight(isCurrent ? .semibold : .regular)
+        }
+        .alignmentGuide(.listRowSeparatorLeading) { dimensions in
+            dimensions[.listRowSeparatorLeading] - CGFloat(outdent) * FileTreePanel.disclosureIndentStep
         }
         // 选择绑定是 String?，标签也要是可选类型才对得上（系统边栏的选中高亮）
         .tag(Optional(path))
@@ -340,9 +373,9 @@ private struct FolderContextMenuItems: View {
                     model.cutFileTreeItem(path)
                 }
             }
-            if !isLooseFiles, let url = model.fileURL(for: path) {
-                ShareLink(item: url) {
-                    Label("共享", systemImage: "square.and.arrow.up")
+            if !isLooseFiles, model.fileURL(for: path) != nil {
+                Button("共享", systemImage: "square.and.arrow.up") {
+                    model.shareFileTreeItem(path)
                 }
             }
         }
@@ -426,9 +459,9 @@ private struct FileContextMenuItems: View {
             Button("剪切", systemImage: "scissors") {
                 model.cutFileTreeItem(path)
             }
-            if let url = model.fileURL(for: path) {
-                ShareLink(item: url) {
-                    Label("共享", systemImage: "square.and.arrow.up")
+            if model.fileURL(for: path) != nil {
+                Button("共享", systemImage: "square.and.arrow.up") {
+                    model.shareFileTreeItem(path)
                 }
             }
         }

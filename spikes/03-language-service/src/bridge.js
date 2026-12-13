@@ -1,3 +1,8 @@
+/*!
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (c) 2026 Mr. Drinking.
+ * Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+ */
 // 链接语言服务的桥接层：把 vscode-markdown-languageservice 包成一个不依赖 Node / 浏览器全局对象的脚本。
 // 宿主（Swift 的 JSContext、隐藏的 WKWebView，或测试脚本）只需提供 globalThis.MDLSHost 的四个同步函数：
 //   readFile(uri)          -> string | null

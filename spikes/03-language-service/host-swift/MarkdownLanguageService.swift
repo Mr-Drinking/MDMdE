@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
 // 在 App 里承载 dist/mdls.js 的宿主示例：一个串行队列上的 JSContext。
 // 2026-12-06 起由实验 06（spikes/06-device-bench）直接编译并在模拟器上跑通，真机待复核。
 // JS 侧的接口见 ../src/bridge.js；这里只做四件事：提供文件访问、初始化、转发调用、通知文件变化。

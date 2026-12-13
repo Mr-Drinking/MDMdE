@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
 // 在「裸」的 V8 上下文里运行打包结果：没有 console、setTimeout、URL、process、require。
 // 这模拟了 iOS 上 JSContext 的环境（除了引擎本身不同）。
 // 用法：node test/bare-vm.test.mjs [笔记数量，默认 1000]

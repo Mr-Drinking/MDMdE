@@ -21,13 +21,13 @@ other branding assets.
 - The official MDMdE app icon (in all sizes and variants) and other official
   branding assets (such as logos, wordmarks, and brand artwork) are
   © Mr. Drinking, all rights reserved. They are not licensed under the GPL.
-- Public repository builds are designed to use an open-source placeholder icon
-  so that the GPL source code can be copied, built, and redistributed cleanly
-  without proprietary assets. If any official branding asset is present in this
-  repository, you may clone or fork the repository and compile it locally for
-  personal testing or development only; you may not distribute builds, binaries,
-  or apps containing the official branding assets without prior written
-  permission.
+- Public repository builds do not include an app icon or other official
+  branding assets, so that the GPL source code can be copied, built, and
+  redistributed cleanly without proprietary assets. If any official branding
+  asset is present in this repository, you may clone or fork the repository and
+  compile it locally for personal testing or development only; you may not
+  distribute builds, binaries, or apps containing the official branding assets
+  without prior written permission.
 
 ## Rules for Distribution
 
@@ -66,10 +66,10 @@ GPL（`LICENSE`）管的是斟酌（MDMdE）的源代码，不管它的名称、
 
 - 官方的 MDMdE App 图标（各种尺寸和变体）及其他官方品牌素材（如徽标、字标、品牌
   视觉图）版权归 Mr. Drinking 所有，保留一切权利，不随 GPL 授权。
-- 公开仓库的默认构建使用开源占位图标，以便 GPL 源码可在不含专有素材的情况下自由复制、
-  构建和再分发。如果本仓库中包含任何官方品牌素材，你仅可出于个人测试或开发目的克隆、
-  Fork 及本地编译，未经事先书面许可，不得对外分发包含官方品牌素材的构建产物、二进制
-  文件或 App。
+- 公开仓库的默认构建不附带 App 图标及其他官方品牌素材，以便 GPL 源码可在不含专有素材的
+  情况下自由复制、构建和再分发。如果本仓库中包含任何官方品牌素材，你仅可出于个人测试或
+  开发目的克隆、Fork 及本地编译，未经事先书面许可，不得对外分发包含官方品牌素材的构建
+  产物、二进制文件或 App。
 
 ### 分发规则
 

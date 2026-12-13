@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
 // 生成一个内存里的测试工作区。普通脚本（不是模块），Node 的 vm 和 jsc 命令行都能直接加载。
 // makeWorkspace(n) 返回 { root, files, host, rename(oldUri, newUri) }
 

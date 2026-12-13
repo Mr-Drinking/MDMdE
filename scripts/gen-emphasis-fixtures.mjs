@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
 // 用 markdown-it（CommonMark 0.31 兼容）实际渲染一批「定界符 + 选区 + 定界符」的组合，
 // 把「是否真的变成了强调」记下来，作为 MarkdownCore 里定界规则的对照答案。
 // 用法：node scripts/gen-emphasis-fixtures.mjs   （依赖 spikes/02-preview-web 里装好的 markdown-it）

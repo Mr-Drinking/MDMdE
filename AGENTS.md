@@ -57,7 +57,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
    除此以外不引入第三方 GPL、LGPL、EPL 或仅 GPLv2 的代码（不把 bash、git 本体、GNU 工具或第三方 LGPL 库链接进 App）。
    每引入或升级一个依赖，在 `docs/decisions.md` 记一笔，并重新生成第三方声明 `THIRD-PARTY-NOTICES.md`（构建脚本会检查有没有漏）。
    App Store 上架只许官方 App；贡献者按 `CONTRIBUTING.md` 的贡献者条款（第 1.1 版）额外授权维护者，第三方代码不在其内。
-   名称、App 图标及其他品牌素材不随 GPL 授权（`TRADEMARKS.md`），不要当成 GPL 代码处理；公开仓库默认用开源占位图标保证可自由构建，正式品牌素材与源码隔离。
+   名称、App 图标及其他品牌素材不随 GPL 授权（`TRADEMARKS.md`），不要当成 GPL 代码处理；公开仓库默认不附带图标以保证可自由构建，正式品牌素材与源码隔离。
    正式工程的源文件头按 GPLv3 第 7 条加注 SPDX 标识（`GPL-3.0-only`）及指向 `LINKING-EXCEPTION.md`、`TRADEMARKS.md` 的说明。
 6. **文本文件一律 UTF-8、无 BOM、LF。**
 7. **最低系统是 iOS / iPadOS 27.2**（ADR-008）。不写向下兼容的分支，27.1、27.2 的接口直接用。用到 iOS 26、27 的新接口时先查官方文档，

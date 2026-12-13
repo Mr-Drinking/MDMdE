@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
 // 用 markdown-it（CommonMark 0.31 + strikethrough + html）生成行内扫描器的黄金对照用例，
 // 供 Packages/MarkdownCore 的 InlineParserTests 逐条校验，确保编辑器高亮与 GitHub / 预览保持一致。
 // 用法：node scripts/gen-inline-fixtures.mjs

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
 // 把桥接层和语言服务打成一个独立脚本 dist/mdls.js（IIFE，无外部依赖），同时生成第三方声明 dist/THIRD-PARTY-NOTICES.md。
 // 用法：node build.mjs [--minify]
 import { build } from 'esbuild';

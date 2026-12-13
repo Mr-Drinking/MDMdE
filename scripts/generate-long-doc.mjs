@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
 // 生成一份约 10 万汉字的 Markdown 长文，用来测编辑器内核和预览的长文性能。
 // 用法：node scripts/generate-long-doc.mjs [字数，默认 100000] > samples/long-100k.md
 const target = Number(process.argv[2] || 100000);

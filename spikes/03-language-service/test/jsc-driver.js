@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
 // 在真正的 JavaScriptCore 里运行同一个打包结果（Linux 上 WebKitGTK 的 jsc 命令行）。
 // 用法（在本目录下）：
 //   jsc test/jsc-driver.js                     默认开启 JIT

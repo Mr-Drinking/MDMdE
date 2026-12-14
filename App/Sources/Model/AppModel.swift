@@ -1592,16 +1592,6 @@ final class WindowModel {
     var currentDocument: String? { currentPage.documentPath }
     var currentDisplay: DocDisplay { currentTab.display }
 
-    /// 当前标签页路径上的全部文件树节点（当前文稿及其所有父目录/根工作区，不含分区标题），用于整条路径灰底高亮。
-    var activeTreePathSet: Set<String> {
-        guard let doc = currentDocument else { return [] }
-        var set: Set<String> = [doc]
-        for ancestor in WorkspacePath.ancestors(of: doc) {
-            set.insert(ancestor)
-        }
-        return set
-    }
-
     var isFileSheetExpanded: Bool {
         fileTreeDetent != Self.collapsedFileSheetDetent
     }

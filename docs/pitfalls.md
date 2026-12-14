@@ -93,8 +93,7 @@
   屏幕上的虚化还会闪一下（`TabContentSnapshotter`）。
 - SwiftUI 的 `reorderContainer(for: Item.self)` 按元素类型认条目：`.reorderable()` 所在的 `ForEach` 要直接遍历 `[Item]`。
   iOS 27.2 模拟器上，`LazyVGrid` 从前往后拖，松手时卡片会短暂消失，去掉 `.contextMenu` 也一样。
-  总览用非懒加载的 `TabOverviewGridLayout` 保留长按菜单和系统重排。`.contextMenuPreview` 要包含名称，`.dragPreview` 只包含圆角缩略图。
-  宽屏标签栏仍用 UIKit 的 `UICollectionView` 和可交互玻璃（见 `docs/decisions.md`）。
+  总览用非懒加载的 `TabOverviewGridLayout` 保留长按菜单和系统重排；宽屏标签栏改回纯 SwiftUI 非惰性 `HStack` 配合 `.reorderable()` 与静态玻璃 `.glassEffect(.regular, in: Capsule())`（按下不整条回弹，见 `docs/decisions.md`；真机拖拽手感与重排未验证）。`.contextMenuPreview` 要包含名称，`.dragPreview` 只包含圆角缩略图。
 - `.navigationTransition(.zoom)` 的起点只能在呈现方：被呈现的一层只能从起点视图里长出来、缩回起点视图。要「页面缩进卡片、卡片放大成页面」
   这种两头都对得上的效果，自己动截图：不带系统动画弹出透明的全屏层，在里面把截图从整页的位置挪到卡片的位置（`TabOverviewHost`）。
 
@@ -143,7 +142,7 @@
   按相邻两行里较浅的层级通过 `.alignmentGuide(.listRowSeparatorLeading)` 向左回退对应级数（每级 20pt，规则见 `MarkdownCore.FileTreeSeparatorRules`）。
 - SwiftUI 用 `.blendMode(.destinationOut)` + `.compositingGroup()` 做的镂空角标图标放进 iPad `NavigationSplitView` 液态玻璃侧边栏时，
   侧边栏 vibrancy 会把镂空缝隙糊淡；在 `.foregroundStyle` 之后加随动态字体缩放的留白包裹 `.padding(canvasPadding).drawingGroup().padding(-canvasPadding)` 先离屏栅格化再交给侧边栏着色即可保持锐利且在 AX3–AX5 大字号下不裁切；另外对非正方形图标（如 `icloud.fill`）不能用放大一份做镂空（横竖间距不等），须用等比例 12 方向径向偏移扩展保证四周间距一致（`ICloudFolderIcon`）。
-- SwiftUI `List(.sidebar)` 中，`DisclosureGroup` 的 `label:` 上挂 `.listRowBackground(...)` 会被系统忽略；必须挂在 `DisclosureGroup` 本身上，并在子行未高亮时显式恢复默认底色（窄屏分组卡片为 `Color(.secondarySystemGroupedBackground)`，宽屏边栏为 `Color.clear`），否则父级高亮会继承渗透给无关的兄弟子行（`FileTreeView.FileTreeHighlight`）。
+- SwiftUI `List(.sidebar)` 中，`DisclosureGroup` 的 `label:` 上挂 `.listRowBackground(...)` 会被系统忽略；必须挂在 `DisclosureGroup` 本身上，并在子行未高亮时显式恢复默认底色（窄屏分组卡片为 `Color(.secondarySystemGroupedBackground)`，宽屏边栏为 `Color.clear`），否则父级高亮会继承渗透给无关的兄弟子行（曾在 0.3.2 的路径高亮中实测，现已改回单行 `List(selection:)`，不再需要）。
 
 ## Swift 与系统接口
 

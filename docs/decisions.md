@@ -320,6 +320,13 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
   iPad Pro 11 英寸横屏用五个标签页检查了三列网格的跨行重排，重启后顺序和选中项保留。首次长按后有一次只收起菜单，按相同轨迹复测成功，原因未确认。
   正式版的真机手感与大量标签页时的性能未验证。
 
+**2026-12-15 补：宽屏标签栏改回纯 SwiftUI 原生玻璃。**
+- `TabStripView` 由 UIKit 横向 `UICollectionView` + 可交互玻璃（`UIGlassEffect.isInteractive`）改回纯 SwiftUI：
+  外框改用静态 `.glassEffect(.regular, in: Capsule())`（对照 Safari 单独标签栏，按下时不整条回弹）；选中态白色胶囊保持同心圆角、切换时原地交叉淡化（不滑槽）；
+  非惰性 `HStack` 直接遍历 `[BrowserTab]`，配合 `.reorderable()` 与 `.reorderContainer(for: BrowserTab.self)` 处理拖拽让位与落位；
+  点按切页改用 `.onTapGesture`（避开 `Button` / `simultaneousGesture` 截断重排与长按菜单），关闭按钮放在 `.overlay(alignment: .leading)` 里保留 44×44pt 点按区而不撑高 32/36pt 外框。
+- 已在 iPad Pro 13 英寸（M5，iOS 27.2 模拟器）通过编辑与并排标签页切换回归测试；标签栏真机触摸拖拽手感与多标签横向滚动重排未验证。
+
 **iPhone Duo（阶段 1 设计）。** iPhone Duo 展开态为 `regular × regular`，自动采用 iPad 分栏布局；iOS 27.1+ 竖排栏与自定义顶栏胶囊的配合还没有核验。
 2026-12-08 定 iPhone 先打磨、iPad 跟进，Duo 展开后的布局算在 iPhone 这边一起做。
 作者的验收设备里没有 Duo，阶段 1 在 Duo 模拟器上设计和核验。2027 年 4 月起上架必须附 Duo 截图（`docs/roadmap.md`）。

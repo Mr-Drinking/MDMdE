@@ -94,10 +94,8 @@ Git 以独立标签页承载，参考 VS Code 与 Xed-Editor。
   4. 右侧三键玻璃胶囊：`[ ≡  👁  ⧉ ]`（更多菜单、预览、切换标签页）。
 - **第二行：标签栏**（和顶栏一起放在详情栏的 `.safeAreaBar(edge: .top)` 里，滚动内容从下面经过时带系统的边缘虚化）：
   - 默认在打开 ≥ 2 个标签页时浮现（设置里可改为单标签也显示）。
-  - UIKit 写（`TabStripView.swift`）：整条是系统的可交互玻璃（`UIGlassEffect.isInteractive`），里面一个横向 `UICollectionView`。
-    按下标签栏，整条玻璃有系统的回弹；长按只有「关闭标签页」「关闭其他标签页」两项（都是红色）；拖动时其他标签让位，松手落回空位。
-  - 当前标签是一枚白色胶囊，比外框各缩进 2pt、两端是正半圆，和外框同心；左侧带 `×` 关闭按钮。
-    0.1.4 把 `×` 的点按区加到 44pt 时，SwiftUI 把胶囊也撑高到 44pt，被 36pt 的外框裁掉上下两头，两个标签相接处的圆角变形（作者指出，2026-12-10）。
+  - 纯 SwiftUI 写（`TabStripView.swift`）：整条是系统的静态液态玻璃（`.glassEffect(.regular, in: Capsule())`，对照 Safari 单独标签栏，按下时不整条回弹），里面用非惰性 `HStack` 配合 `.reorderable()` 与 `.reorderContainer(for: BrowserTab.self)`；长按只有「关闭标签页」「关闭其他标签页」两项（都是红色）；拖动时其他标签让位，松手落回空位。
+  - 当前标签是一枚白色胶囊，比外框各缩进 2pt、两端是正半圆，和外框同心，切换时原地交叉淡化；左侧 `×` 关闭按钮放在 `overlay` 里保留 44×44pt 点按区（避免像 0.1.4 那样直接放进布局撑高 32/36pt 胶囊、被外框裁掉上下两头）。
   - 分割线只画在两个未选中的标签之间，当前标签两侧和最后一个标签后面不画。
   - 标签少时等宽铺满；每个窄到 148pt 后不再压缩，改为横向滚动，切换时把当前标签滚到中间。
   - 因为原生放在 `NavigationSplitView` 的 `detail` 列内，**打开或收起 iPad 侧边栏时会自动按详情列剩余宽度重算并平滑缩放**，不会再出现旧版 UIKit 叠层保持旧宽度溢出的问题。
@@ -198,6 +196,6 @@ Git 不再挤在侧边栏狭小面板里，而是作为一等独立标签页提�
 
 ## 系统控件策略与 iPhone Duo
 
-- 全部采用公开的 SwiftUI + Liquid Glass 接口（`NavigationSplitView`、`GlassEffectContainer`、`.glassEffect`、`matchedGeometryEffect`、`ControlGroup(.palette)`、`Menu(..., primaryAction:)`）。标签栏用系统 `UICollectionView`，总览用 SwiftUI 重排，地址栏编辑态用 `UIViewRepresentable` 包装 `UITextField` 确保自动聚焦全选与中文输入法组字稳定。
+- 全部采用公开的 SwiftUI + Liquid Glass 接口（`NavigationSplitView`、`GlassEffectContainer`、`.glassEffect`、`ControlGroup(.palette)`、`Menu(..., primaryAction:)`）。标签栏（非惰性 `HStack`）与总览（自定义 `Layout`）均用 SwiftUI 原生 `.reorderable()` 重排，地址栏编辑态用 `UIViewRepresentable` 包装 `UITextField` 确保自动聚焦全选与中文输入法组字稳定。
 - 严格只按尺寸类（`horizontalSizeClass`、`verticalSizeClass`）与容器实际几何尺寸布局，不读取 `userInterfaceIdiom`、`UIDevice.orientation` 或 `UIScreen.main`。
 - iPhone Duo 展开态为 `regular × regular`，自动落入 iPad 分栏布局；iOS 27.1+ 竖排栏（`toolbarVerticalBehavior`）在 Duo 模拟器上的实际视觉细节待真机/Duo 专项复核。

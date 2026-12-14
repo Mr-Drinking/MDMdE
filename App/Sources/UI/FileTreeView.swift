@@ -10,7 +10,7 @@
 //   · 三个分区：本地工作区（Workspace/，含其中的本地 Git 仓库与根目录散文稿）、iCloud工作区（iCloud/，含根目录散文稿）、我的iPhone/我的iPad（iPhone/或iPad/，外部文件夹、外部 Git 与外部文稿）；
 //   · 窄屏分组列表的行分隔线按相邻两行里较浅的层级对齐（MarkdownCore.FileTreeSeparatorRules）；
 //   · 根文件夹图标：Git 仓库用橙色实心带齿轮文件夹，iCloud 用天蓝色实心带等距镂空云朵角标文件夹，外部文稿用 tray.full，普通文件夹用 folder；
-//   · 当前标签页路径上的全部节点（根工作区、各级父文件夹、当前文稿，不含分区标题）统一以浅灰行底高亮；
+//   · 当前打开的文稿行不加粗图标和文件名，仅靠系统原生单行选中颜色区分；
 //   · 节标题用 Section(_:isExpanded:) 的系统样式；边栏不铺不透明底色，由系统画玻璃；
 //   · 长按菜单整体照 0.1.3（顶行拷贝、剪切、共享；在此处粘贴；打开时间线），用词按 Apple 的叫法，用不了的项隐藏而不是变灰；
 //   · 向右滑出「收藏」，向左滑出「删除」「重新命名」。
@@ -50,7 +50,10 @@ struct FileTreePanel: View {
 
     private var fileList: some View {
         ScrollViewReader { proxy in
-            List {
+            List(selection: Binding<String?>(
+                get: { model.currentDocument },
+                set: { _ in }
+            )) {
                 ForEach(WorkspaceSection.allCases) { section in
                     let groupWorkspaces = model.store.workspaces(in: section)
                     let looseFiles = model.store.rootLooseFiles(in: section)
@@ -95,15 +98,12 @@ struct FileTreePanel: View {
                                 ForEach(groupWorkspaces) { ws in
                                     RootWorkspaceRow(
                                         workspace: ws,
-                                        isSheet: isSheet,
                                         separatorOutdents: separatorOutdents
                                     )
                                 }
                                 ForEach(looseFiles, id: \.self) { path in
                                     FileTreeFileRow(
                                         path: path,
-                                        isSheet: isSheet,
-                                        parentHighlighted: false,
                                         separatorOutdents: separatorOutdents
                                     )
                                 }
@@ -212,13 +212,11 @@ struct FileTreePanel: View {
 
 private struct RootWorkspaceRow: View {
     let workspace: WorkspaceRecord
-    let isSheet: Bool
     let separatorOutdents: [String: Int]
     @Environment(WindowModel.self) private var model
 
     var body: some View {
         let path = workspace.name
-        let isOnActivePath = model.activeTreePathSet.contains(path)
         let syncStatus = model.store.syncStatus(for: path)
 
         if workspace.bookmarkNeedsReauth {
@@ -236,7 +234,6 @@ private struct RootWorkspaceRow: View {
                 }
                 .buttonStyle(.bordered)
             }
-            .listRowBackground(FileTreeHighlight.rowBackground(isHighlighted: isOnActivePath, parentHighlighted: false, isSheet: isSheet))
             .swipeActions(edge: .trailing) {
                 if workspace.isExternalBookmark {
                     Button("移除", systemImage: "minus.circle", role: .destructive) {
@@ -251,8 +248,6 @@ private struct RootWorkspaceRow: View {
             )) {
                 TreeRowsView(
                     paths: model.store.children(of: path),
-                    isSheet: isSheet,
-                    parentHighlighted: isOnActivePath,
                     separatorOutdents: separatorOutdents
                 )
             } label: {
@@ -281,7 +276,6 @@ private struct RootWorkspaceRow: View {
                     FolderContextMenuItems(path: path, workspace: workspace, anchor: anchor)
                 }
             }
-            .listRowBackground(FileTreeHighlight.rowBackground(isHighlighted: isOnActivePath, parentHighlighted: false, isSheet: isSheet))
             .id(path)
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if workspace.isExternalBookmark {
@@ -298,30 +292,8 @@ private struct RootWorkspaceRow: View {
     }
 }
 
-private enum FileTreeHighlight {
-    /// 与系统列表选中态一致的浅灰行底，用于高亮当前标签页路径上的全部文件夹与文稿。
-    /// 窄屏分组卡片（`isSheet == true`）铺满单元格由分组圆角裁切；宽屏边栏（`isSheet == false`）用原生胶囊圆角与邻行轻留缝。
-    /// 当父级 `DisclosureGroup` 处于高亮态时，未命中的子行显式恢复默认底色，避免 SwiftUI 将外层 `.listRowBackground` 继承给无关兄弟行。
-    @ViewBuilder
-    static func rowBackground(isHighlighted: Bool, parentHighlighted: Bool, isSheet: Bool) -> some View {
-        if isHighlighted {
-            if isSheet {
-                Color(.secondarySystemFill)
-            } else {
-                Capsule(style: .continuous)
-                    .fill(Color(.secondarySystemFill))
-                    .padding(.vertical, 1.5)
-            }
-        } else if parentHighlighted {
-            isSheet ? Color(.secondarySystemGroupedBackground) : Color.clear
-        }
-    }
-}
-
 private struct TreeRowsView: View {
     let paths: [String]
-    let isSheet: Bool
-    let parentHighlighted: Bool
     let separatorOutdents: [String: Int]
     @Environment(WindowModel.self) private var model
 
@@ -332,8 +304,6 @@ private struct TreeRowsView: View {
             } else {
                 FileTreeFileRow(
                     path: path,
-                    isSheet: isSheet,
-                    parentHighlighted: parentHighlighted,
                     separatorOutdents: separatorOutdents
                 )
             }
@@ -342,15 +312,12 @@ private struct TreeRowsView: View {
 
     private func folderRow(_ path: String) -> some View {
         let outdent = separatorOutdents[path] ?? 0
-        let isOnActivePath = model.activeTreePathSet.contains(path)
         return DisclosureGroup(isExpanded: Binding(
             get: { model.expanded.contains(path) },
             set: { model.setExpanded(path, $0) }
         )) {
             TreeRowsView(
                 paths: model.store.children(of: path),
-                isSheet: isSheet,
-                parentHighlighted: isOnActivePath,
                 separatorOutdents: separatorOutdents
             )
         } label: {
@@ -376,7 +343,6 @@ private struct TreeRowsView: View {
                 dimensions[.listRowSeparatorLeading] - CGFloat(outdent) * FileTreePanel.disclosureIndentStep
             }
         }
-        .listRowBackground(FileTreeHighlight.rowBackground(isHighlighted: isOnActivePath, parentHighlighted: parentHighlighted, isSheet: isSheet))
         .id(path)
         .swipeActions(edge: .leading) {
             FavoriteSwipeButton(path: path)
@@ -395,14 +361,11 @@ private struct TreeRowsView: View {
 
 private struct FileTreeFileRow: View {
     let path: String
-    let isSheet: Bool
-    let parentHighlighted: Bool
     let separatorOutdents: [String: Int]
     @Environment(WindowModel.self) private var model
 
     var body: some View {
         let isCurrent = model.currentDocument == path
-        let isOnActivePath = model.activeTreePathSet.contains(path)
         let isFavorite = model.isFavorite(path)
         let isEditable = model.store.isEditableTextFile(path)
         let syncStatus = model.store.syncStatus(for: path)
@@ -431,7 +394,8 @@ private struct FileTreeFileRow: View {
         .alignmentGuide(.listRowSeparatorLeading) { dimensions in
             dimensions[.listRowSeparatorLeading] - CGFloat(outdent) * FileTreePanel.disclosureIndentStep
         }
-        .listRowBackground(FileTreeHighlight.rowBackground(isHighlighted: isOnActivePath, parentHighlighted: parentHighlighted, isSheet: isSheet))
+        // 选择绑定是 String?，标签也要是可选类型才对得上（系统边栏的选中高亮）
+        .tag(Optional(path))
         .id(path)
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .swipeActions(edge: .leading) {

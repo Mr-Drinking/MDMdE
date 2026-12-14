@@ -206,3 +206,8 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   文件面板与地址栏的共享改用普通 `Button` 调 `WindowModel.shareFileTreeItem(_:)`（先落盘再由 `ShareSheetPresenter` 呈现 `UIActivityViewController`，并算进 `hasAnyModalPresented` 钉住窄屏常驻面板）。
 - 窄屏 `List(.sidebar)` 里嵌套 `DisclosureGroup` 时，每行底部分隔线默认对齐该行自己的文字左缘，子目录末项下方接较浅层级行时细线会缩在右边错位；
   按相邻两行里较浅的层级通过 `.alignmentGuide(.listRowSeparatorLeading)` 向左回退对应级数（每级 20pt，规则见 `MarkdownCore.FileTreeSeparatorRules`）。
+- 跨转屏保留状态的二级弹窗（`ActiveSheet`：设置、大纲、统计、移动目标选择）不能重复挂在随宽窄屏显隐的 `PersistentFileSheet` 里：
+  否则 iPhone 竖屏转横屏时 `PersistentFileSheet` 卸载会连带关掉二级弹窗再由主视图重建（导航栈丢失）。统一只挂在主视图 `ZStack` 上（`ActiveSheetPresenter`），
+  从窄屏弹出前先收起 `PersistentFileSheet` 并在 `onDismiss` 经 `pendingActiveSheet` 呈现（`WorkspaceShell`、`AppModel`）。
+- SwiftUI 用 `.blendMode(.destinationOut)` + `.compositingGroup()` 做的镂空角标图标放进 iPad `NavigationSplitView` 液态玻璃侧边栏时，
+  侧边栏 vibrancy 会把镂空缝隙糊淡；在 `.foregroundStyle` 之后加留白包裹的 `.padding(6).drawingGroup().padding(-6)` 先离屏栅格化再交给侧边栏着色即可保持锐利（`ICloudFolderIcon`）。

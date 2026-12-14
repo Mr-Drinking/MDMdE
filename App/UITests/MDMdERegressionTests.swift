@@ -740,6 +740,91 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertTrue(add.exists, "键盘弹出后列表顶栏消失")
     }
 
+    /// 手机在设置里转屏（竖屏 ↔ 横屏）时，设置页不消失重现，且导航栈里已进入的子页（如「法律信息」）保持不变。
+    @MainActor
+    func testSettingsPreservesNavigationAcrossRotation() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        let bar = app.otherElements["sheetControlBar"].firstMatch
+        guard bar.waitForExistence(timeout: 3) else {
+            throw XCTSkip("这条用例需要手机的竖屏常驻底栏")
+        }
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        let more = app.buttons["更多"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 3))
+        more.tap()
+        let settingsButton = app.buttons["设置"].firstMatch
+        XCTAssertTrue(settingsButton.waitForExistence(timeout: 3))
+        settingsButton.tap()
+
+        let settingsNav = app.navigationBars["设置"]
+        XCTAssertTrue(settingsNav.waitForExistence(timeout: 4), "从底栏打开设置后应显示设置表单")
+
+        // 滚过「文件」分区确认无 iCloud 时「默认新建位置」禁用，并滚到底部进入「法律信息」子页：若转屏触发设置表单重建，导航栈会被重置回根页
+        let form = app.collectionViews.firstMatch
+        var checkedDefaultCreateDisabled = false
+        for _ in 0..<6 {
+            if !checkedDefaultCreateDisabled {
+                let picker = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "默认新建位置")).firstMatch
+                if picker.exists {
+                    XCTAssertFalse(picker.isEnabled, "没有 iCloud 时「默认新建位置」应处于禁用状态")
+                    snap("settings-file-section-disabled-icloud")
+                    checkedDefaultCreateDisabled = true
+                }
+            }
+            let legal = app.buttons["法律信息"].firstMatch
+            if legal.exists && legal.isHittable && checkedDefaultCreateDisabled { break }
+            form.swipeUp()
+        }
+        XCTAssertTrue(checkedDefaultCreateDisabled, "应在设置 › 文件分区找到「默认新建位置」控件并确认其已禁用")
+        let legalButton = app.buttons["法律信息"].firstMatch
+        XCTAssertTrue(legalButton.waitForExistence(timeout: 3))
+        legalButton.tap()
+        let legalNav = app.navigationBars["法律信息"]
+        XCTAssertTrue(legalNav.waitForExistence(timeout: 4))
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(1)
+        snap("settings-landscape")
+        XCTAssertTrue(legalNav.exists, "竖屏转横屏时设置页不应消失重现，应停留在法律信息子页")
+
+        XCUIDevice.shared.orientation = .portrait
+        sleep(1)
+        snap("settings-portrait-back")
+        XCTAssertTrue(legalNav.exists, "横屏转回竖屏时设置页不应消失重现，应仍停留在法律信息子页")
+
+        // 退回设置并关闭，常驻底栏应恢复
+        let back = legalNav.buttons.firstMatch
+        if back.exists { back.tap() }
+        XCTAssertTrue(settingsNav.waitForExistence(timeout: 3))
+        settingsNav.buttons.firstMatch.tap()
+        XCTAssertTrue(bar.waitForExistence(timeout: 4), "关闭设置后窄屏底栏应恢复显示")
+    }
+
+    /// 验证文件面板分区标题（「本地工作区」）、「＋」菜单不再含「在iCloud新建文件夹」，以及打开文稿后文件树选中状态。
+    @MainActor
+    func testFileTreeSectionsAndToolbarMenu() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        MDMdEUITestSupport.resetToStartPage(app)
+        XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "欢迎使用斟酌.md", in: app))
+        MDMdEUITestSupport.showFileList(app)
+        XCTAssertTrue(app.staticTexts["本地工作区"].waitForExistence(timeout: 4), "应显示「本地工作区」分区标题")
+        XCTAssertFalse(app.staticTexts["Git仓库"].exists, "不应再单独显示「Git仓库」分区")
+        snap("filetree-selected-file")
+
+        let add = app.buttons["添加"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 4) && add.isHittable)
+        add.tap()
+        XCTAssertTrue(app.buttons["新建文稿"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["新建文件夹"].exists)
+        XCTAssertTrue(app.buttons["打开文件…"].exists)
+        XCTAssertTrue(app.buttons["打开文件夹…"].exists)
+        XCTAssertFalse(app.buttons["在iCloud新建文件夹"].exists, "「＋」菜单不应再含「在iCloud新建文件夹」")
+        snap("filetree-plus-menu")
+    }
+
     /// 设了环境变量 MDMDE_UITEST_SHOT_DIR 时把截图写进去，方便人看；没设就不写。
     @MainActor
     private func snap(_ name: String) {

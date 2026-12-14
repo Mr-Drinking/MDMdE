@@ -16,7 +16,7 @@ final class DocumentSessionTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let store = WorkspaceStore(defaults: defaults)
-        let path = await store.registerExternalSingleFile(url: url)
+        let path = try await store.registerExternalSingleFile(url: url)
         let session = await openSession(url, path: path, standalone: true)
         session.applyExternalBatchReplacement("关页前的输入。\n\n")
 

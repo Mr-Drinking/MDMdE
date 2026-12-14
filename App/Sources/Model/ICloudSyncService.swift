@@ -110,8 +110,8 @@ final class ICloudSyncService {
     static let officialContainerIdentifier = "iCloud.io.github.mr-drinking.mdmde"
     static let userEnabledDefaultsKey = "mdmde_iCloudDriveEnabled_v1"
 
-    private(set) var state: ICloudAvailabilityState = .loading
-    /// 用户在 App 设置中是否开启「使用iCloud云盘」。
+    private(set) var state: ICloudAvailabilityState
+    /// 用户在 App 设置中是否开启「使用iCloud云盘」（默认关闭）。
     private(set) var isUserEnabled: Bool
     /// 当前元数据查询是否已完成首次收集（用于区分「云端文件仍在同步中」与「外部已删除」）。
     private(set) var hasFinishedInitialGathering = false
@@ -159,7 +159,9 @@ final class ICloudSyncService {
         self.explicitContainerIdentifier = containerIdentifier
         self.startsMetadataQuery = startsMetadataQuery
         self.defaults = defaults
-        self.isUserEnabled = defaults.object(forKey: Self.userEnabledDefaultsKey) as? Bool ?? true
+        let enabled = defaults.object(forKey: Self.userEnabledDefaultsKey) as? Bool ?? false
+        self.isUserEnabled = enabled
+        self.state = enabled ? .loading : .disabledByUser
         if let hasIdentityToken {
             self.identityTokenProvider = {
                 IdentityTokenBox(hasIdentityToken() ? NSString(string: "mock-token") : nil)

@@ -15,40 +15,53 @@ import MarkdownCore
 import Observation
 import UIKit
 
-nonisolated enum WorkspaceKind: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
-    case local
-    case git
+nonisolated enum WorkspaceSection: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+    /// App 内部本机工作区（`Documents/` 下的文件夹与根目录散文件，含其中的本地 Git 仓库，前缀 `Workspace/`）。
+    case workspace
+    /// 专属 iCloud 云盘容器工作区（`iCloud云盘 › 斟酌`，前缀 `iCloud/`）。
     case iCloud
+    /// 工作区外的本机文件夹与外部文稿（`打开文件夹…` 挂载的本机文件夹/外部 Git 仓库与 `外部文稿`，前缀 `iPhone/` 或 `iPad/`）。
+    case device
 
     var id: Self { self }
 
-    var displayTitle: String {
+    func sectionTitle(localDeviceName: String) -> String {
         switch self {
-        case .local: return "本机"
-        case .git: return "Git仓库"
-        case .iCloud: return "iCloud"
+        case .workspace: return "本地工作区"
+        case .iCloud: return "iCloud工作区"
+        case .device: return "我的\(localDeviceName)"
         }
     }
 
-    /// 界面路径展示使用的位置作用域：本机与 Git 仓库合并归属当前设备（`iPhone/` 或 `iPad/`），iCloud 归属 `iCloud/`。
+    /// 界面路径展示使用的位置作用域：`Workspace/`、`iCloud/` 与 `iPhone/`（iPad 上为 `iPad/`）。
     var displayScope: WorkspaceDisplayScope {
-        self == .iCloud ? .iCloud : .local
+        switch self {
+        case .workspace: return .workspace
+        case .iCloud: return .iCloud
+        case .device: return .device
+        }
     }
 
     init?(fromStored raw: String) {
         switch raw {
-        case "local", "本机": self = .local
-        case "git", "Git仓库": self = .git
-        case "iCloud": self = .iCloud
+        case "workspace", "工作区", "本地工作区", "local", "本机": self = .workspace
+        case "iCloud", "iCloud工作区": self = .iCloud
+        case "device", "外部", "我的iPhone", "我的iPad": self = .device
         default: return nil
         }
     }
+}
 
-    var symbol: String {
+nonisolated enum ExternalICloudNotAllowedError: LocalizedError, Equatable {
+    case folder
+    case file
+
+    var errorDescription: String? {
         switch self {
-        case .local: return "iphone"
-        case .git: return "arrow.triangle.branch"
-        case .iCloud: return "icloud"
+        case .folder:
+            "不支持直接打开外部iCloud文件夹。请将文件夹移入“iCloud云盘 › 斟酌”后编辑。"
+        case .file:
+            "不支持直接打开外部iCloud文稿。请将文稿移入“iCloud云盘 › 斟酌”后编辑。"
         }
     }
 }
@@ -66,15 +79,19 @@ nonisolated enum WorkspaceOrigin: Equatable, Hashable, Sendable {
 nonisolated struct WorkspaceRecord: Identifiable, Equatable, Hashable, Sendable {
     let id: UUID
     var name: String
-    var kind: WorkspaceKind
+    var section: WorkspaceSection
     var rootURL: URL?
     let origin: WorkspaceOrigin
     var bookmarkNeedsReauth: Bool
+    /// 该工作区是本地或外部本机 Git 仓库（目录内存在 `.git` 且不在 iCloud 内；文件树里用橙色齿轮实心文件夹图标区分）。
+    var isGitRepository: Bool = false
     /// 该工作区位于 iCloud 且目录内存在 `.git`（iCloud 与 Git 互斥，需提示风险并禁用 Git 入口）。
     var hasGitInsideICloudWarning: Bool = false
 
     /// 界面展示名称：自动剥除专属 iCloud 容器的内部 `iCloud:` 作用域前缀。
     var displayName: String { WorkspacePath.name(of: name) }
+    var displayScope: WorkspaceDisplayScope { section.displayScope }
+    var isICloud: Bool { section == .iCloud }
     var isBuiltIn: Bool { origin == .builtIn }
     var isExternalBookmark: Bool { origin == .externalBookmark }
     var isAppDocumentsFolder: Bool { origin == .appDocumentsFolder }
@@ -373,16 +390,30 @@ final class WorkspaceStore {
     // MARK: - 独立外部单文件接入（从「文件」App 用斟酌打开单个文稿）
 
     /// 系统交来的单个文稿（`onOpenURL`）：已在某个工作区里的直接打开；App 沙盒里的拷贝（别的 App「用斟酌打开」）是导入，
-    /// 挪进「外部文稿」文件夹；沙盒外的原件（从「文件」App 打开）是打开，只登记引用。返回逻辑路径。
+    /// 挪进「外部文稿」文件夹；沙盒外的原件（从「文件」App 打开）是打开，只登记引用（外部 iCloud 单文件拒绝）。返回逻辑路径。
     func receiveIncomingFile(url: URL) async throws -> String {
-        if let existing = existingLogicalPath(forFileURL: url) {
+        let access = SecurityScopedFileAccess(url)
+        defer { withExtendedLifetime(access) {} }
+        let logicalURL = ICloudPlaceholder.logicalURL(fromDiskURL: url)
+        if let existing = existingLogicalPath(forFileURL: logicalURL) {
             return existing
+        }
+        if let iCloudDocs = iCloudDocumentsDirectoryURL,
+           Self.isSameOrDescendant(canonicalURL(logicalURL), of: iCloudDocs)
+        {
+            await rescanAllWorkspacesAsync()
+            if let existing = existingLogicalPath(forFileURL: logicalURL) {
+                return existing
+            }
+        }
+        if isExternalICloudURL(url) {
+            throw ExternalICloudNotAllowedError.file
         }
         let containerPath = canonicalURL(URL(filePath: NSHomeDirectory(), directoryHint: .isDirectory)).path
         if ExternalDocumentRules.isCopyInsideContainer(filePath: canonicalURL(url).path, containerPath: containerPath) {
             return try await adoptHandedOverCopy(at: url)
         }
-        return await registerExternalSingleFile(url: url)
+        return try await registerExternalSingleFile(url: url)
     }
 
     /// 已经在某个工作区里（不算原地打开的外部文稿引用）的文件的逻辑路径。
@@ -473,14 +504,26 @@ final class WorkspaceStore {
         removeInboxIfEmpty()
     }
 
-    /// 原地打开一个外部文稿（「文件」App 里的原件、文件面板「打开文件…」）：只登记引用，列在「外部文稿」下。
-    func registerExternalSingleFile(url: URL) async -> String {
+    /// 原地打开一个外部文稿（「文件」App 里的原件、文件面板「打开文件…」）：只登记引用，列在「外部文稿」下；
+    /// 位于专属 iCloud 容器外的外部 iCloud 单文件一律拒绝并提示移入「iCloud云盘 › 斟酌」。
+    func registerExternalSingleFile(url: URL) async throws -> String {
         let access = SecurityScopedFileAccess(url)
         defer { withExtendedLifetime(access) {} }
         let logicalURL = ICloudPlaceholder.logicalURL(fromDiskURL: url)
         let canonicalPath = canonicalURL(logicalURL).path
         if let existing = existingLogicalPath(forFileURL: logicalURL) {
             return existing
+        }
+        if let iCloudDocs = iCloudDocumentsDirectoryURL,
+           Self.isSameOrDescendant(canonicalURL(logicalURL), of: iCloudDocs)
+        {
+            await rescanAllWorkspacesAsync()
+            if let existing = existingLogicalPath(forFileURL: logicalURL) {
+                return existing
+            }
+        }
+        if isExternalICloudURL(url) {
+            throw ExternalICloudNotAllowedError.file
         }
         let knownPath = standaloneBookmarks.first(where: {
             $0.value.lastKnownPath == canonicalPath
@@ -524,10 +567,13 @@ final class WorkspaceStore {
                 let access = SecurityScopedFileAccess(url)
                 defer { withExtendedLifetime(access) {} }
                 let logicalURL = ICloudPlaceholder.logicalURL(fromDiskURL: url)
+                // 旧版登记过的外部 iCloud 单文件不再支持，直接清理
+                if isExternalICloudURL(url) {
+                    standaloneBookmarks.removeValue(forKey: path)
+                    continue
+                }
                 standaloneBookmarks[path]?.lastKnownPath = canonicalURL(logicalURL).path
-                // 外部单文件若位于 iCloud 且已被系统释放本机缓存（dataless 或 `.icloud` 占位符），仍视为有效可按需下载
                 let accessible = FileManager.default.isReadableFile(atPath: logicalURL.path)
-                    || ICloudSyncService.hasAccessibleCloudBacking(forLogicalURL: logicalURL)
                 guard accessible else {
                     unavailableStandaloneFiles.insert(path)
                     continue
@@ -539,15 +585,15 @@ final class WorkspaceStore {
                 continue
             }
 
-            // 若文件已被回收成 `.文件名.icloud` 占位符，原路径的书签解析会因目标路径消失而失败；
-            // 若当前沙盒内可访问对应的占位符，仍按云端未下载文件保留并支持按需下载。
-            if !record.lastKnownPath.isEmpty {
-                let fallbackURL = URL(filePath: record.lastKnownPath)
-                let placeholder = ICloudPlaceholder.placeholderURL(forRealURL: fallbackURL)
-                if FileManager.default.fileExists(atPath: placeholder.path) {
-                    standaloneFileURLs[path] = fallbackURL
-                    continue
-                }
+            if !record.lastKnownPath.isEmpty,
+               ICloudWorkspaceRules.isExternalICloudPath(
+                   record.lastKnownPath,
+                   isUbiquitous: false,
+                   appICloudDocumentsPath: iCloudDocumentsDirectoryURL.map { canonicalURL($0).path }
+               )
+            {
+                standaloneBookmarks.removeValue(forKey: path)
+                continue
             }
             unavailableStandaloneFiles.insert(path)
         }
@@ -627,6 +673,7 @@ final class WorkspaceStore {
 
         var resolvedExternal: [WorkspaceRecord] = []
         var updatedBookmarks = savedBookmarks
+        var droppedBookmarkIDs: Set<UUID> = []
         var bookmarkDirty = false
 
         for idx in updatedBookmarks.indices {
@@ -640,6 +687,13 @@ final class WorkspaceStore {
                     bookmarkDataIsStale: &isStale
                 )
                 let accessed = url.startAccessingSecurityScopedResource()
+                // 旧版挂载的外部 iCloud 文件夹不再支持：停止作用域并从书签列表清理
+                if isExternalICloudURL(url) {
+                    if accessed { url.stopAccessingSecurityScopedResource() }
+                    droppedBookmarkIDs.insert(item.id)
+                    bookmarkDirty = true
+                    continue
+                }
                 let readable = isDirectoryReadable(at: url, hasSecurityScope: accessed)
                 if accessed {
                     scopedURLs[item.id] = url
@@ -650,21 +704,21 @@ final class WorkspaceStore {
                         bookmarkDirty = true
                     }
                 }
-                let classified = readable ? classifyWorkspace(at: url) : (kind: WorkspaceKind.local, hasGitInsideICloudWarning: false)
+                let isGit = readable ? hasGitDirectory(at: url) : false
                 resolvedExternal.append(WorkspaceRecord(
                     id: item.id,
                     name: item.displayName,
-                    kind: classified.kind,
+                    section: .device,
                     rootURL: readable ? url : nil,
                     origin: .externalBookmark,
                     bookmarkNeedsReauth: !readable,
-                    hasGitInsideICloudWarning: classified.hasGitInsideICloudWarning
+                    isGitRepository: isGit
                 ))
             } catch {
                 resolvedExternal.append(WorkspaceRecord(
                     id: item.id,
                     name: item.displayName,
-                    kind: .local,
+                    section: .device,
                     rootURL: nil,
                     origin: .externalBookmark,
                     bookmarkNeedsReauth: true
@@ -672,6 +726,9 @@ final class WorkspaceStore {
             }
         }
 
+        if !droppedBookmarkIDs.isEmpty {
+            updatedBookmarks.removeAll { droppedBookmarkIDs.contains($0.id) }
+        }
         if bookmarkDirty {
             savedBookmarks = updatedBookmarks
             persistBookmarks()
@@ -876,15 +933,14 @@ final class WorkspaceStore {
 
         if hasDefaultWorkspace {
             let stdBuiltIn = canonicalURL(builtInRootURL)
-            let classified = classifyWorkspace(at: builtInRootURL)
             list.append(WorkspaceRecord(
                 id: Self.builtInWorkspaceID,
                 name: Self.defaultWorkspaceName,
-                kind: classified.kind,
+                section: .workspace,
                 rootURL: builtInRootURL,
                 origin: .builtIn,
                 bookmarkNeedsReauth: false,
-                hasGitInsideICloudWarning: classified.hasGitInsideICloudWarning
+                isGitRepository: hasGitDirectory(at: builtInRootURL)
             ))
             usedNames.insert(Self.defaultWorkspaceName)
             knownURLs.append(stdBuiltIn)
@@ -916,15 +972,14 @@ final class WorkspaceStore {
                 return id
             }()
             let uniqueName = makeUniqueWorkspaceName(rawName, existing: &usedNames)
-            let classified = classifyWorkspace(at: dirURL)
             list.append(WorkspaceRecord(
                 id: stableID,
                 name: uniqueName,
-                kind: classified.kind,
+                section: .workspace,
                 rootURL: dirURL,
                 origin: .appDocumentsFolder,
                 bookmarkNeedsReauth: false,
-                hasGitInsideICloudWarning: classified.hasGitInsideICloudWarning
+                isGitRepository: hasGitDirectory(at: dirURL)
             ))
             knownURLs.append(canonicalURL(dirURL))
         }
@@ -934,7 +989,7 @@ final class WorkspaceStore {
             list.append(WorkspaceRecord(
                 id: Self.looseFilesWorkspaceID,
                 name: uniqueName,
-                kind: .local,
+                section: .workspace,
                 rootURL: docs,
                 origin: .appDocumentsLooseFiles,
                 bookmarkNeedsReauth: false
@@ -982,11 +1037,11 @@ final class WorkspaceStore {
                     return id
                 }()
                 let logicalName = WorkspacePath.iCloudLogicalRoot(forFolderName: rawName)
-                let hasGit = fm.fileExists(atPath: dirURL.appending(path: ".git").path)
+                let hasGit = hasGitDirectory(at: dirURL)
                 list.append(WorkspaceRecord(
                     id: stableID,
                     name: logicalName,
-                    kind: .iCloud,
+                    section: .iCloud,
                     rootURL: dirURL,
                     origin: .iCloudDocumentsFolder,
                     bookmarkNeedsReauth: false,
@@ -999,7 +1054,7 @@ final class WorkspaceStore {
                 list.append(WorkspaceRecord(
                     id: Self.iCloudLooseFilesWorkspaceID,
                     name: Self.iCloudLooseFilesWorkspaceName,
-                    kind: .iCloud,
+                    section: .iCloud,
                     rootURL: iCloudDocs,
                     origin: .iCloudDocumentsLooseFiles,
                     bookmarkNeedsReauth: false
@@ -1026,7 +1081,7 @@ final class WorkspaceStore {
             list.append(WorkspaceRecord(
                 id: Self.standaloneWorkspaceID,
                 name: Self.standaloneWorkspaceName,
-                kind: .local,
+                section: .device,
                 rootURL: externalFolderItems.isEmpty ? nil : externalFolder,
                 origin: .externalSingleFiles,
                 bookmarkNeedsReauth: false
@@ -1049,26 +1104,38 @@ final class WorkspaceStore {
         return candidate
     }
 
-    private func classifyWorkspace(at url: URL) -> (kind: WorkspaceKind, hasGitInsideICloudWarning: Bool) {
-        let fm = FileManager.default
-        let isInICloud: Bool = {
-            if fm.isUbiquitousItem(at: url) || ICloudWorkspaceRules.isMobileDocumentsPath(url.path) {
-                return true
-            }
-            if let iCloudDocs = iCloudDocumentsDirectoryURL, Self.isSameOrDescendant(url, of: iCloudDocs) {
-                return true
-            }
+    private func hasGitDirectory(at url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.appending(path: ".git").path)
+    }
+
+    /// 判断路径是否指向 App 专属 iCloud 容器之外的外部 iCloud 文件夹或文件（含 `.icloud` 占位符）。
+    func isExternalICloudURL(_ url: URL) -> Bool {
+        let logicalURL = ICloudPlaceholder.logicalURL(fromDiskURL: url)
+        let canonical = canonicalURL(logicalURL)
+        if let iCloudDocs = iCloudDocumentsDirectoryURL,
+           Self.isSameOrDescendant(canonical, of: iCloudDocs)
+        {
             return false
-        }()
-        let hasGit = fm.fileExists(atPath: url.appending(path: ".git").path)
-        if isInICloud {
-            // iCloud 与 Git 互斥（docs/scope.md、ADR-005）：位于 iCloud 内的目录始终归入 iCloud 分区并标记风险
-            return (.iCloud, ICloudWorkspaceRules.isGitInsideICloud(hasGitDirectory: hasGit, isInICloud: true))
         }
-        if hasGit {
-            return (.git, false)
+        if ICloudPlaceholder.realFileName(fromPlaceholderName: url.lastPathComponent) != nil {
+            return true
         }
-        return (.local, false)
+        let fm = FileManager.default
+        let isUbiquitous = fm.isUbiquitousItem(at: url)
+            || fm.isUbiquitousItem(at: logicalURL)
+            || ((try? url.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true)
+            || ((try? logicalURL.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true)
+        let appRootCanonical = iCloudDocumentsDirectoryURL.map { canonicalURL($0).path }
+        return ICloudWorkspaceRules.isExternalICloudPath(
+            canonical.path,
+            isUbiquitous: isUbiquitous,
+            appICloudDocumentsPath: appRootCanonical
+        )
+            || ICloudWorkspaceRules.isExternalICloudPath(
+                url.path,
+                isUbiquitous: isUbiquitous,
+                appICloudDocumentsPath: iCloudDocumentsDirectoryURL?.path
+            )
     }
 
     // MARK: - iCloud 容器状态、首次初始化、回收与实时同步状态
@@ -1260,10 +1327,11 @@ final class WorkspaceStore {
         return fileAvailability(for: logicalPath).isMissingLocalContent
     }
 
-    /// 判断路径是否位于任意 iCloud 工作区（含专属容器与挂载的外部 iCloud 文件夹）。
+    /// 判断路径是否位于专属 iCloud 工作区。
     func isInICloudWorkspace(_ logicalPath: String) -> Bool {
+        if WorkspacePath.isICloudContainerPath(logicalPath) { return true }
         let wsName = WorkspacePath.workspace(of: logicalPath)
-        return workspace(named: wsName)?.kind == .iCloud
+        return workspace(named: wsName)?.isICloud == true
     }
 
     /// 启动阶段专属 iCloud 容器仍在异步解析时，判断某条历史路径是否属于专属 iCloud 容器（防止过早清理收藏/最近/标签页）。
@@ -1271,30 +1339,34 @@ final class WorkspaceStore {
         isICloudContainerLoading && WorkspacePath.isICloudContainerPath(logicalPath)
     }
 
-    /// 供界面展示的路径位置作用域：本机与 Git 仓库合并归属当前设备（`iPhone`/`iPad`），iCloud 归属 `iCloud`。
+    /// 供界面展示的路径位置作用域：
+    /// - App 内部本机工作区（含其中的本地 Git）归属 `Workspace/`；
+    /// - 专属 iCloud 工作区归属 `iCloud/`；
+    /// - 工作区外的本机文件夹（含外部 Git）与外部文稿归属 `iPhone/`（iPad 上为 `iPad/`）。
     func displayScope(for logicalPath: String) -> WorkspaceDisplayScope {
         if WorkspacePath.isICloudContainerPath(logicalPath) { return .iCloud }
         let wsName = WorkspacePath.workspace(of: logicalPath)
-        if workspace(named: wsName)?.kind == .iCloud { return .iCloud }
-        return .local
+        if let ws = workspace(named: wsName) { return ws.displayScope }
+        if wsName == Self.standaloneWorkspaceName { return .device }
+        return .workspace
     }
 
     func displayScopePrefix(for logicalPath: String) -> String {
         displayScope(for: logicalPath).prefix(localDeviceName: localDevicePrefix)
     }
 
-    /// 供副标题、搜索结果、文稿统计与地址栏编辑态使用的统一展示路径（如 `iPhone/斟酌笔记/a.md`、`iCloud/斟酌笔记/a.md`）。
+    /// 供副标题、搜索结果、文稿统计与地址栏编辑态使用的统一展示路径（如 `Workspace/斟酌笔记/a.md`、`iCloud/斟酌笔记/a.md`、`iPhone/外部文件夹/a.md`）。
     func displayPath(of logicalPath: String) -> String {
         WorkspacePath.displayPath(of: logicalPath, scopePrefix: displayScopePrefix(for: logicalPath))
     }
 
-    /// 供副标题与文稿统计「位置」使用的父路径（根文件夹本身返回 `iPhone`/`iPad` 或 `iCloud`）。
+    /// 供副标题与文稿统计「位置」使用的父路径（根文件夹本身返回 `Workspace` / `iCloud` / `iPhone` / `iPad`）。
     func displayParent(of logicalPath: String) -> String {
         WorkspacePath.displayParent(of: logicalPath, scopePrefix: displayScopePrefix(for: logicalPath))
     }
 
     func workspaceDisplayScopes() -> [String: WorkspaceDisplayScope] {
-        Dictionary(uniqueKeysWithValues: workspaces.map { ($0.name, $0.kind.displayScope) })
+        Dictionary(uniqueKeysWithValues: workspaces.map { ($0.name, $0.displayScope) })
     }
 
     /// 在当前索引中按不区分大小写（精确优先）查找已存在的文件或文件夹路径，供远端 iCloud 收藏解析大小写有差异的子路径。
@@ -1548,12 +1620,20 @@ final class WorkspaceStore {
                     return firstICloud
                 }
             }
-            if Self.sameFile(canonical.deletingLastPathComponent(), iCloudDocs) {
+            if Self.isSameOrDescendant(canonical, of: iCloudDocs) {
                 await rescanAllWorkspacesAsync()
-                if let matched = workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, canonical) } == true }) {
+                if let matched = workspaces.first(where: {
+                    $0.isICloudContainerWorkspace && $0.rootURL.map { Self.isSameOrDescendant(canonical, of: $0) } == true
+                }) {
                     return matched
                 }
+                if let firstICloud = workspaces.first(where: { $0.isICloudContainerWorkspace }) {
+                    return firstICloud
+                }
             }
+        }
+        if isExternalICloudURL(url) {
+            throw ExternalICloudNotAllowedError.folder
         }
 
         let displayName = friendlyFolderName(for: url)
@@ -1593,10 +1673,10 @@ final class WorkspaceStore {
                     scopedURLs[targetID] = url
                     transferredScopeToStore = true
                 }
-                let classified = classifyWorkspace(at: url)
                 externalWorkspaces[extIdx].rootURL = url
-                externalWorkspaces[extIdx].kind = classified.kind
-                externalWorkspaces[extIdx].hasGitInsideICloudWarning = classified.hasGitInsideICloudWarning
+                externalWorkspaces[extIdx].section = .device
+                externalWorkspaces[extIdx].isGitRepository = hasGitDirectory(at: url)
+                externalWorkspaces[extIdx].hasGitInsideICloudWarning = false
                 externalWorkspaces[extIdx].bookmarkNeedsReauth = false
                 syncAppDocumentsAndCombineWorkspaces()
             }
@@ -1604,13 +1684,14 @@ final class WorkspaceStore {
             guard isDirectoryReadable(at: url, hasSecurityScope: accessed) else {
                 throw CocoaError(.fileReadNoPermission)
             }
-            let classified = classifyWorkspace(at: url)
+            let isGit = hasGitDirectory(at: url)
             if let existingIdx = externalWorkspaces.firstIndex(where: { $0.rootURL.map { Self.sameFile($0, canonical) } == true }) {
                 targetID = externalWorkspaces[existingIdx].id
                 externalWorkspaces[existingIdx].name = displayName
                 externalWorkspaces[existingIdx].rootURL = url
-                externalWorkspaces[existingIdx].kind = classified.kind
-                externalWorkspaces[existingIdx].hasGitInsideICloudWarning = classified.hasGitInsideICloudWarning
+                externalWorkspaces[existingIdx].section = .device
+                externalWorkspaces[existingIdx].isGitRepository = isGit
+                externalWorkspaces[existingIdx].hasGitInsideICloudWarning = false
                 externalWorkspaces[existingIdx].bookmarkNeedsReauth = false
             } else {
                 targetID = replacingWorkspaceID ?? UUID()
@@ -1618,11 +1699,11 @@ final class WorkspaceStore {
                 externalWorkspaces.append(WorkspaceRecord(
                     id: targetID,
                     name: displayName,
-                    kind: classified.kind,
+                    section: .device,
                     rootURL: url,
                     origin: .externalBookmark,
                     bookmarkNeedsReauth: false,
-                    hasGitInsideICloudWarning: classified.hasGitInsideICloudWarning
+                    isGitRepository: isGit
                 ))
             }
             if accessed {
@@ -1763,7 +1844,7 @@ final class WorkspaceStore {
                 at: rootURL,
                 logicalFolder: ws.name,
                 includeSubdirectories: !ws.isLooseFilesGroup,
-                isICloud: ws.kind == .iCloud,
+                isICloud: ws.isICloud,
                 into: &snap
             )
         }
@@ -1902,8 +1983,8 @@ final class WorkspaceStore {
         return workspace(named: wsName)?.bookmarkNeedsReauth == true
     }
 
-    func workspaces(of kind: WorkspaceKind) -> [WorkspaceRecord] {
-        workspaces.filter { $0.kind == kind }
+    func workspaces(in section: WorkspaceSection) -> [WorkspaceRecord] {
+        workspaces.filter { $0.section == section }
     }
 
     func isFolder(_ path: String) -> Bool {

@@ -351,7 +351,7 @@ private struct AddressCapsule: View {
         if let doc = model.currentDocument {
             Section {
                 Button("文稿统计", systemImage: "chart.bar.doc.horizontal") {
-                    model.activeSheet = .stats(doc)
+                    model.presentSheet(.stats(doc))
                 }
                 DocumentShareMenuItems(path: doc, anchor: anchor)
                 Button("拷贝路径", systemImage: "link") {

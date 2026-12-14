@@ -301,34 +301,36 @@ final class ICloudRulesTests: XCTestCase {
         XCTAssertEqual(WorkspacePath.name(of: "\(root)/今天.md"), "今天.md")
         XCTAssertEqual(WorkspacePath.displayPath(of: "\(root)/子目录"), "iCloud/斟酌笔记/子目录")
         XCTAssertEqual(WorkspacePath.displayPath(of: "iCloud:斟酌（根目录）/草稿.md", scopePrefix: "iCloud"), "iCloud/斟酌（根目录）/草稿.md")
-        XCTAssertEqual(WorkspacePath.displayPath(of: "斟酌笔记/本地.md", scopePrefix: "iPhone"), "iPhone/斟酌笔记/本地.md")
-        XCTAssertEqual(WorkspacePath.displayPath(of: "斟酌笔记/本地.md", scopePrefix: "iPad"), "iPad/斟酌笔记/本地.md")
+        XCTAssertEqual(WorkspacePath.displayPath(of: "斟酌笔记/本地.md", scopePrefix: "Workspace"), "Workspace/斟酌笔记/本地.md")
         XCTAssertEqual(WorkspacePath.displayPath(of: "MDMdE/README.md", scopePrefix: "iPhone"), "iPhone/MDMdE/README.md")
+        XCTAssertEqual(WorkspacePath.displayPath(of: "MDMdE/README.md", scopePrefix: "iPad"), "iPad/MDMdE/README.md")
         XCTAssertEqual(WorkspacePath.displayParent(of: "iCloud:斟酌笔记", scopePrefix: "iCloud"), "iCloud")
-        XCTAssertEqual(WorkspacePath.displayParent(of: "斟酌笔记/写作/大纲.md", scopePrefix: "iPhone"), "iPhone/斟酌笔记/写作")
-        XCTAssertEqual(WorkspacePath.copyablePath(of: "斟酌笔记/写作/大纲.md", scopePrefix: "iPhone", style: .relative), "写作/大纲.md")
-        XCTAssertEqual(WorkspacePath.copyablePath(of: "斟酌笔记/写作/大纲.md", scopePrefix: "iPhone", style: .absolute), "iPhone/斟酌笔记/写作/大纲.md")
+        XCTAssertEqual(WorkspacePath.displayParent(of: "斟酌笔记", scopePrefix: "Workspace"), "Workspace")
+        XCTAssertEqual(WorkspacePath.displayParent(of: "斟酌笔记/写作/大纲.md", scopePrefix: "Workspace"), "Workspace/斟酌笔记/写作")
+        XCTAssertEqual(WorkspacePath.copyablePath(of: "斟酌笔记/写作/大纲.md", scopePrefix: "Workspace", style: .relative), "写作/大纲.md")
+        XCTAssertEqual(WorkspacePath.copyablePath(of: "斟酌笔记/写作/大纲.md", scopePrefix: "Workspace", style: .absolute), "Workspace/斟酌笔记/写作/大纲.md")
+        XCTAssertEqual(WorkspacePath.copyablePath(of: "MDMdE/README.md", scopePrefix: "iPhone", style: .absolute), "iPhone/MDMdE/README.md")
         XCTAssertEqual(WorkspacePath.copyablePath(of: "iCloud:斟酌笔记/草稿.md", scopePrefix: "iCloud", style: .relative), "草稿.md")
         XCTAssertEqual(WorkspacePath.copyablePath(of: "iCloud:斟酌笔记/草稿.md", scopePrefix: "iCloud", style: .absolute), "iCloud/斟酌笔记/草稿.md")
         XCTAssertEqual(WorkspacePath.copyablePath(of: "iCloud:斟酌笔记", scopePrefix: "iCloud", style: .relative), "斟酌笔记")
         XCTAssertEqual(WorkspacePath.copyablePath(of: "iCloud:斟酌笔记", scopePrefix: "iCloud", style: .absolute), "iCloud/斟酌笔记")
 
-        // 地址栏支持用 iPhone/（iPad/，含 Git 仓库）与 iCloud/ 前缀或省略前缀命中作用域路径
+        // 地址栏支持用 Workspace/（本地工作区）、iCloud/（iCloud工作区）、iPhone/（iPad/，外部项目）前缀或省略前缀命中作用域路径
         let docs: Set<String> = ["斟酌笔记/同名.md", "iCloud:斟酌笔记/同名.md", "iCloud:日记/今天.md", "MDMdE/README.md"]
         let folders: Set<String> = ["斟酌笔记", "iCloud:斟酌笔记", "iCloud:日记", "MDMdE"]
         let wsNames = ["斟酌笔记", "iCloud:斟酌笔记", "iCloud:日记", "MDMdE"]
         let scopes: [String: WorkspaceDisplayScope] = [
-            "斟酌笔记": .local,
+            "斟酌笔记": .workspace,
             "iCloud:斟酌笔记": .iCloud,
             "iCloud:日记": .iCloud,
-            "MDMdE": .local,
+            "MDMdE": .device,
         ]
         XCTAssertEqual(
-            PathResolver.resolve("iPhone/斟酌笔记/同名", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: wsNames, documents: docs, folders: folders, workspaceScopes: scopes),
+            PathResolver.resolve("Workspace/斟酌笔记/同名", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: wsNames, documents: docs, folders: folders, workspaceScopes: scopes),
             .document("斟酌笔记/同名.md")
         )
         XCTAssertEqual(
-            PathResolver.resolve("iPad/斟酌笔记/同名.md", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: wsNames, documents: docs, folders: folders, workspaceScopes: scopes),
+            PathResolver.resolve("本地工作区/斟酌笔记/同名.md", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: wsNames, documents: docs, folders: folders, workspaceScopes: scopes),
             .document("斟酌笔记/同名.md")
         )
         XCTAssertEqual(
@@ -340,8 +342,16 @@ final class ICloudRulesTests: XCTestCase {
             .document("MDMdE/README.md")
         )
         XCTAssertEqual(
+            PathResolver.resolve("iPad/MDMdE/README.md", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: wsNames, documents: docs, folders: folders, workspaceScopes: scopes),
+            .document("MDMdE/README.md")
+        )
+        XCTAssertEqual(
             PathResolver.resolve("日记/今天.md", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: wsNames, documents: docs, folders: folders, workspaceScopes: scopes),
             .document("iCloud:日记/今天.md")
+        )
+        XCTAssertEqual(
+            PathResolver.suggestedNewDocumentPath(from: "Workspace/斟酌笔记/新建草稿", currentDocument: nil, defaultWorkspace: "斟酌笔记", workspaceNames: wsNames, documents: docs, folders: folders, workspaceScopes: scopes),
+            "斟酌笔记/新建草稿.md"
         )
         XCTAssertEqual(
             PathResolver.suggestedNewDocumentPath(from: "iCloud/斟酌笔记/新建草稿", currentDocument: nil, defaultWorkspace: "斟酌笔记", workspaceNames: wsNames, documents: docs, folders: folders, workspaceScopes: scopes),
@@ -458,5 +468,33 @@ final class ICloudRulesTests: XCTestCase {
         XCTAssertFalse(ICloudWorkspaceRules.isGitInsideICloud(hasGitDirectory: true, isInICloud: false))
         XCTAssertTrue(ICloudWorkspaceRules.isMobileDocumentsPath("/var/mobile/Library/Mobile Documents/iCloud~io~github~mr-drinking~mdmde/Documents"))
         XCTAssertFalse(ICloudWorkspaceRules.isMobileDocumentsPath("/var/mobile/Containers/Data/Application/Documents"))
+
+        // 外部 iCloud 路径判定：App 专属容器内放行，容器外的 iCloud 路径一律拦截
+        let appContainer = "/private/var/mobile/Library/Mobile Documents/iCloud~io~github~mr-drinking~mdmde/Documents"
+        XCTAssertFalse(ICloudWorkspaceRules.isExternalICloudPath(
+            "/var/mobile/Library/Mobile Documents/iCloud~io~github~mr-drinking~mdmde/Documents/斟酌笔记/今天.md",
+            isUbiquitous: true,
+            appICloudDocumentsPath: appContainer
+        ))
+        XCTAssertTrue(ICloudWorkspaceRules.isExternalICloudPath(
+            "/var/mobile/Library/Mobile Documents/com~apple~CloudDocs/文稿/外稿.md",
+            isUbiquitous: false,
+            appICloudDocumentsPath: appContainer
+        ))
+        XCTAssertTrue(ICloudWorkspaceRules.isExternalICloudPath(
+            "/var/mobile/Library/Mobile Documents/com~apple~CloudDocs/笔记",
+            isUbiquitous: true,
+            appICloudDocumentsPath: appContainer
+        ))
+        XCTAssertTrue(ICloudWorkspaceRules.isExternalICloudPath(
+            "/var/mobile/Library/Mobile Documents/iCloud~io~github~mr-drinking~mdmde/Documents/斟酌笔记",
+            isUbiquitous: true,
+            appICloudDocumentsPath: nil
+        ))
+        XCTAssertFalse(ICloudWorkspaceRules.isExternalICloudPath(
+            "/var/mobile/Containers/Data/Application/123/Documents/斟酌笔记",
+            isUbiquitous: false,
+            appICloudDocumentsPath: appContainer
+        ))
     }
 }

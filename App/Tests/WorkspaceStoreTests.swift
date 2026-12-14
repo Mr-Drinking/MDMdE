@@ -380,7 +380,7 @@ final class WorkspaceStoreTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("副本".utf8).write(to: folder.appending(path: "副本.md"))
         try Data("原件".utf8).write(to: original)
-        let path = await store.registerExternalSingleFile(url: original)
+        let path = try await store.registerExternalSingleFile(url: original)
         XCTAssertNil(store.transferURL(for: root))
         XCTAssertNotNil(store.transferURL(for: path))
         XCTAssertNotNil(store.transferURL(for: root + "/副本.md"))

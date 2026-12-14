@@ -69,14 +69,17 @@ struct WorkspaceShell: View {
                     )
                 }
             }
-            // 弹窗挂在当前可见的那一层：常驻面板在显示时从面板上弹出，否则从主界面弹出
-            .modifier(WindowModals(isActive: !sheetVisible))
+            // 顶层表单（设置、大纲、统计、移动）始终由主界面弹出，不挂在常驻面板上，转屏切换布局时不会先消失再重现；
+            // 其余弹窗（提示框、文件选择器、总览、快速查看）挂在当前可见的那一层
+            .modifier(WindowModals(isActive: !sheetVisible, handlesActiveSheet: true))
             // 单独挂在背景上，只关面板的退场动画，不影响地址栏、正文或其他弹窗。
             .background {
                 Color.clear
                     .sheet(isPresented: .constant(sheetVisible), onDismiss: {
+                        model.isPersistentSheetMounted = false
                         sheetExit.slideDown()
                         model.presentPendingFind()
+                        model.presentPendingSheet()
                     }) {
                         PersistentFileSheet(
                             windowHeight: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom,
@@ -85,7 +88,8 @@ struct WorkspaceShell: View {
                         .environment(model)
                         .scrollEdgeEffectStyle(.soft, for: .vertical)
                         .preferredColorScheme(model.editorPreferences.theme.colorScheme)
-                        .modifier(WindowModals(isActive: sheetVisible))
+                        .onAppear { model.isPersistentSheetMounted = true }
+                        .modifier(WindowModals(isActive: sheetVisible, handlesActiveSheet: false))
                     }
                     .transaction(value: sheetVisible) { transaction in
                         if !sheetVisible && !usesSidebar { transaction.disablesAnimations = true }
@@ -106,7 +110,7 @@ struct WorkspaceShell: View {
                     model.collapsePersistentFileSheet()
                 }
             }
-            .onChange(of: model.hasAnyModalPresented) { _, presented in
+            .onChange(of: model.pinsPersistentSheetVisibility) { _, presented in
                 pinnedSheetVisibility = presented ? sheetVisible : nil
             }
         }
@@ -161,10 +165,12 @@ struct WorkspaceShell: View {
         }
     }
 
-    /// 窄屏常驻文件面板此刻是否显示：编辑正文、编辑地址栏时收起，键盘和格式条完全退下后才出来；有弹窗时保持弹出那一刻的状态。
+    /// 窄屏常驻文件面板此刻是否显示：编辑正文、编辑地址栏或显示顶层表单（设置/大纲/统计/移动）时收起，
+    /// 键盘和格式条完全退下后才出来；有挂在面板上的弹窗时保持弹出那一刻的状态。
     /// 往下滚时不收，只收顶栏（作者定，2026-12-10）。
     private func persistentSheetVisible(usesSidebar: Bool) -> Bool {
         guard !usesSidebar else { return false }
+        guard model.activeSheet == nil, model.pendingActiveSheet == nil else { return false }
         if let pinned = pinnedSheetVisibility { return pinned }
         return model.pendingFindPath == nil && findingEditor == nil
             && !isEditorFocused && !isFormatBarOnScreen && !model.isAddressEditing
@@ -454,8 +460,29 @@ private struct PersistentFileSheet: View {
 
 // MARK: - 本窗口的弹窗、提示框、总览与文件选择器（挂在当前可见的那一层）
 
+private struct ActiveSheetPresenter: ViewModifier {
+    let isEnabled: Bool
+    @Environment(WindowModel.self) private var model
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            @Bindable var model = model
+            content
+                .sheet(item: $model.activeSheet) { sheet in
+                    SheetRouter(sheet: sheet)
+                        .environment(model)
+                        .scrollEdgeEffectStyle(.soft, for: .top)
+                        .preferredColorScheme(model.editorPreferences.theme.colorScheme)
+                }
+        } else {
+            content
+        }
+    }
+}
+
 private struct WindowModals: ViewModifier {
     let isActive: Bool
+    let handlesActiveSheet: Bool
 
     @Environment(WindowModel.self) private var model
     @State private var createNameText = ""
@@ -465,15 +492,7 @@ private struct WindowModals: ViewModifier {
     func body(content: Content) -> some View {
         @Bindable var model = model
         content
-            .sheet(item: Binding<ActiveSheet?>(
-                get: { isActive ? model.activeSheet : nil },
-                set: { if isActive { model.activeSheet = $0 } }
-            )) { sheet in
-                SheetRouter(sheet: sheet)
-                    .environment(model)
-                    .scrollEdgeEffectStyle(.soft, for: .top)
-                    .preferredColorScheme(model.editorPreferences.theme.colorScheme)
-            }
+            .modifier(ActiveSheetPresenter(isEnabled: handlesActiveSheet))
             // 标签页总览：不带系统动画弹出的透明全屏层，开合动画（当前页截图缩进卡片、卡片放大成页面）由 TabOverviewHost 自己做。
             // 用全屏层而不是同层覆盖层：窄屏的常驻文件面板是 sheet，同层的东西盖不住它
             .fullScreenCover(isPresented: Binding(

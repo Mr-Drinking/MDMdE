@@ -271,10 +271,10 @@ struct MoreMenuButton: View {
                         }
                     }
                     Button("大纲", systemImage: "list.bullet.indent") {
-                        model.activeSheet = .outline(doc)
+                        model.presentSheet(.outline(doc))
                     }
                     Button("文稿统计", systemImage: "chart.bar.doc.horizontal") {
-                        model.activeSheet = .stats(doc)
+                        model.presentSheet(.stats(doc))
                     }
                     if model.currentDisplay != .preview {
                         Button(

@@ -209,7 +209,7 @@ struct MovePickerSheet: View {
         NavigationStack {
             List {
                 if canMoveToICloudRoot {
-                    Section("iCloud") {
+                    Section("iCloud工作区") {
                         Button {
                             dismiss()
                             model.moveToICloudRoot(paths: request.paths)
@@ -223,7 +223,7 @@ struct MovePickerSheet: View {
                                         .foregroundStyle(.secondary)
                                 }
                             } icon: {
-                                Image(systemName: "icloud")
+                                ICloudFolderIcon()
                             }
                         }
                     }
@@ -249,7 +249,11 @@ struct MovePickerSheet: View {
                                     }
                                 }
                             } icon: {
-                                Image(systemName: model.store.isInICloudWorkspace(folder) && WorkspacePath.parent(of: folder).isEmpty ? "icloud" : "folder")
+                                if let rootWS = model.store.workspace(named: folder) {
+                                    WorkspaceFolderIcon(workspace: rootWS)
+                                } else {
+                                    Image(systemName: "folder")
+                                }
                             }
                         }
                     }
@@ -478,11 +482,18 @@ struct SettingsSheet: View {
                 }
 
                 Section {
-                    Picker("默认新建位置", selection: $model.defaultCreateLocation) {
+                    Picker("默认新建位置", selection: Binding(
+                        get: { model.effectiveDefaultCreateLocation },
+                        set: { location in
+                            guard location != .iCloud || model.canCreateInICloud else { return }
+                            model.defaultCreateLocation = location
+                        }
+                    )) {
                         ForEach(DefaultCreateLocation.allCases) { location in
                             Text(location.displayTitle).tag(location)
                         }
                     }
+                    .disabled(!model.canCreateInICloud)
                     Picker("拷贝路径", selection: $model.copyPathStyle) {
                         ForEach(CopyPathStyle.allCases) { style in
                             Text(style.displayTitle).tag(style)
@@ -491,7 +502,7 @@ struct SettingsSheet: View {
                 } header: {
                     Text("文件")
                 } footer: {
-                    Text("默认新建位置决定文件面板“＋”与起始页的新建落点，设为iCloud但iCloud不可用时会自动建在本地。拷贝路径选相对路径时从所属根文件夹开始，选绝对路径时带存储位置前缀（如\(model.store.localDevicePrefix)/或iCloud/）。")
+                    Text("默认新建位置决定文件面板“＋”与起始页的新建落点，开启iCloud云盘后可选iCloud。拷贝路径选相对路径时从所属根文件夹开始，选绝对路径时带存储位置前缀（如Workspace/、iCloud/或\(model.store.localDevicePrefix)/）。")
                 }
 
                 Section {
@@ -521,7 +532,7 @@ struct SettingsSheet: View {
                     if case .unavailable(let reason) = model.iCloudState {
                         Text(reason.detailMessage)
                     } else if case .disabledByUser = model.iCloudState {
-                        Text("已在这台设备上关闭iCloud云盘，云端和其他设备上的文件不受影响。重新打开后会自动准备“斟酌笔记”文件夹。")
+                        Text("已在这台设备上关闭iCloud云盘，云端和其他设备上的文件不受影响。开启后会自动准备“斟酌笔记”文件夹。")
                     } else {
                         Text("文稿保存在“文件”App的“iCloud云盘 › 斟酌”中，首次打开会自动新建“斟酌笔记”。iPhone设置仅与iPhone同步，iPad设置仅与iPad同步；iCloud文件夹中的个人收藏会在所有设备同步。iCloud工作区不提供Git。")
                     }
@@ -542,10 +553,10 @@ struct SettingsSheet: View {
                             LabeledContent {
                                 Text("\(setting.placement.displayTitle) · \(setting.folderName)")
                             } label: {
-                                if workspace.kind == .iCloud {
-                                    Label(workspace.displayName, systemImage: "icloud")
-                                } else {
+                                Label {
                                     Text(workspace.displayName)
+                                } icon: {
+                                    WorkspaceFolderIcon(workspace: workspace)
                                 }
                             }
                         }

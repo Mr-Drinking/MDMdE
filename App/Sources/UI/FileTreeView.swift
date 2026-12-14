@@ -3,12 +3,14 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 文件面板（窄屏常驻文件面板与宽屏边栏共用，docs/safari-tabs.md）：
-//   · 标题「文件」用系统导航栏标题，「＋」是工具栏里的系统菜单（审计第二节第 4、6 条，第三节），含新建文稿/文件夹与打开文件/文件夹；
-//     「＋」新建时若「斟酌笔记」存在就建在其下，否则建在根目录，弹窗提示长按文件夹可用「在此处…」；
+//   · 标题「文件」用系统导航栏标题，「＋」是工具栏里的系统菜单（审计第二节第 4、6 条，第三节），含新建文稿/文件夹（随默认新建位置设置变化）与打开文件/文件夹；
+//     「＋」新建时若对应位置的「斟酌笔记」存在就建在其下，否则建在根目录，弹窗提示长按文件夹可用「在此处…」；
 //     指定文件夹的新建与导入仍在长按菜单的「在此处…」（文件夹）、「在此目录…」（文件）里。打开是原地读写，导入是拷进 App；
 //     窄屏常驻面板的标题是行内大标题，往下翻列表时整条导航栏收起、一往回翻就恢复（同「查找」，作者定，2026-12-10）；
+//   · 三个分区：本地工作区（Workspace/，含其中的本地 Git 仓库）、iCloud工作区（iCloud/）、我的iPhone/我的iPad（iPhone/或iPad/，外部文件夹、外部 Git 与外部文稿）；
 //   · 窄屏分组列表的行分隔线按相邻两行里较浅的层级对齐（MarkdownCore.FileTreeSeparatorRules）；
-//   · Git 仓库的图标照 0.1.3：实心、带齿轮、橙色；
+//   · 根文件夹图标：Git 仓库用橙色实心带齿轮文件夹，iCloud 用青色实心带云朵角标文件夹，外部文稿用 tray.full，普通文件夹用 folder；
+//   · 当前打开的文件行不加粗图标和文件名，只靠系统选中颜色区分；
 //   · 节标题用 Section(_:isExpanded:) 的系统样式；边栏不铺不透明底色，由系统画玻璃；
 //   · 长按菜单整体照 0.1.3（顶行拷贝、剪切、共享；在此处粘贴；打开时间线），用词按 Apple 的叫法，用不了的项隐藏而不是变灰；
 //   · 向右滑出「收藏」，向左滑出「删除」「重新命名」。
@@ -52,16 +54,17 @@ struct FileTreePanel: View {
                 get: { model.currentDocument },
                 set: { _ in }
             )) {
-                ForEach(WorkspaceKind.allCases) { kind in
-                    let groupWorkspaces = model.store.workspaces(of: kind)
-                    let showsEmptyICloudSection = (kind == .iCloud && model.store.isICloudContainerAvailable)
-                    if kind == .local || !groupWorkspaces.isEmpty || showsEmptyICloudSection {
-                        Section(sectionTitle(kind), isExpanded: Binding(
-                            get: { model.isLocationSectionExpanded(kind) },
-                            set: { model.setLocationSectionExpanded(kind, $0) }
+                ForEach(WorkspaceSection.allCases) { section in
+                    let groupWorkspaces = model.store.workspaces(in: section)
+                    let showsEmptySection = section == .workspace
+                        || (section == .iCloud && model.store.isICloudContainerAvailable)
+                    if !groupWorkspaces.isEmpty || showsEmptySection {
+                        Section(sectionTitle(section), isExpanded: Binding(
+                            get: { model.isLocationSectionExpanded(section) },
+                            set: { model.setLocationSectionExpanded(section, $0) }
                         )) {
                             if groupWorkspaces.isEmpty {
-                                if kind == .iCloud {
+                                if section == .iCloud {
                                     Button {
                                         model.requestCreateInICloud(.folder)
                                     } label: {
@@ -72,15 +75,20 @@ struct FileTreePanel: View {
                                     } label: {
                                         Label("新建文稿", systemImage: "square.and.pencil")
                                     }
-                                } else {
+                                } else if section == .workspace {
                                     Button {
-                                        model.requestOpenExternalFolder()
+                                        model.requestCreateInLocalWorkspaceRoot(.folder)
                                     } label: {
-                                        Label("打开文件夹…", systemImage: "folder")
+                                        Label("新建文件夹", systemImage: "folder.badge.plus")
+                                    }
+                                    Button {
+                                        model.requestCreateInLocalWorkspaceRoot(.file)
+                                    } label: {
+                                        Label("新建文稿", systemImage: "square.and.pencil")
                                     }
                                 }
                             } else {
-                                let separatorOutdents = separatorOffsets(in: kind, workspaces: groupWorkspaces)
+                                let separatorOutdents = separatorOffsets(in: section, workspaces: groupWorkspaces)
                                 ForEach(groupWorkspaces) { ws in
                                     RootWorkspaceRow(workspace: ws, separatorOutdents: separatorOutdents)
                                 }
@@ -109,8 +117,8 @@ struct FileTreePanel: View {
         }
     }
 
-    private func separatorOffsets(in kind: WorkspaceKind, workspaces: [WorkspaceRecord]) -> [String: Int] {
-        guard isSheet, model.isLocationSectionExpanded(kind) else { return [:] }
+    private func separatorOffsets(in section: WorkspaceSection, workspaces: [WorkspaceRecord]) -> [String: Int] {
+        guard isSheet, model.isLocationSectionExpanded(section) else { return [:] }
         let reauthNames = Set(workspaces.filter(\.bookmarkNeedsReauth).map(\.name))
         return FileTreeSeparatorRules.outdentLevelsByPath(
             roots: workspaces.map(\.name),
@@ -132,11 +140,6 @@ struct FileTreePanel: View {
                     Button("新建文件夹", systemImage: "folder.badge.plus") {
                         model.requestCreateFromFileTreeToolbar(.folder)
                     }
-                    if model.store.isICloudContainerAvailable {
-                        Button("在iCloud新建文件夹", systemImage: "icloud") {
-                            model.requestCreateInICloud(.folder)
-                        }
-                    }
                 }
                 Section {
                     // 打开：原地读写原件，不拷进 App。打开的文稿列在「外部文稿」下
@@ -153,9 +156,9 @@ struct FileTreePanel: View {
         }
     }
 
-    /// 「本机」用 Apple 的叫法「我的iPhone」「我的iPad」（审计第五节用词表）。
-    private func sectionTitle(_ kind: WorkspaceKind) -> String {
-        kind == .local ? "我的\(UIDevice.current.model)" : kind.displayTitle
+    /// 三个分区标题：本地工作区、iCloud工作区、我的iPhone / 我的iPad（作者定，2026-12-14）。
+    private func sectionTitle(_ section: WorkspaceSection) -> String {
+        section.sectionTitle(localDeviceName: model.store.localDevicePrefix)
     }
 
     private func handleDroppedFolders(_ providers: [NSItemProvider]) -> Bool {
@@ -238,16 +241,7 @@ private struct RootWorkspaceRow: View {
                         }
                     }
                 } icon: {
-                    // Git 仓库用 0.1.3 的图标：实心、带齿轮、橙色（作者要求恢复，2026-12-10）；普通文件夹不动
-                    if workspace.kind == .git {
-                        Image(systemName: "folder.fill.badge.gearshape")
-                            .foregroundStyle(.orange)
-                    } else if workspace.isExternalSingleFiles {
-                        // 「外部文稿」不是一个真实的文件夹（原地打开的原件散在别处），不用文件夹图标（作者定，2026-12-12）
-                        Image(systemName: "tray.full")
-                    } else {
-                        Image(systemName: "folder")
-                    }
+                    WorkspaceFolderIcon(workspace: workspace)
                 }
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -361,7 +355,6 @@ private struct TreeRowsView: View {
                 Image(systemName: isEditable ? "doc.text" : "doc")
             }
             .foregroundStyle(.primary)
-            .fontWeight(isCurrent ? .semibold : .regular)
         }
         .alignmentGuide(.listRowSeparatorLeading) { dimensions in
             dimensions[.listRowSeparatorLeading] - CGFloat(outdent) * FileTreePanel.disclosureIndentStep
@@ -688,5 +681,60 @@ private struct FavoriteSwipeButton: View {
             model.toggleFavorite(path)
         }
         .tint(.yellow)
+    }
+}
+
+/// iCloud 文件夹组合图标：实心文件夹叠加右下角镂空云朵角标（与橙色齿轮 Git 文件夹风格统一，青色，作者定 2026-12-14）。
+struct ICloudFolderIcon: View {
+    var tint: Color = .cyan
+
+    var body: some View {
+        Image(systemName: "folder.fill")
+            .overlay {
+                GeometryReader { proxy in
+                    let dx = proxy.size.width * 0.22
+                    let dy = proxy.size.height * 0.18
+                    Image(systemName: "icloud.fill")
+                        .scaleEffect(0.62)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .offset(x: dx, y: dy)
+                        .blendMode(.destinationOut)
+                }
+            }
+            .compositingGroup()
+            .overlay {
+                GeometryReader { proxy in
+                    let dx = proxy.size.width * 0.22
+                    let dy = proxy.size.height * 0.18
+                    Image(systemName: "icloud.fill")
+                        .scaleEffect(0.46)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .offset(x: dx, y: dy)
+                }
+            }
+            .foregroundStyle(tint)
+            // 先离屏栅格化再交给侧边栏液态玻璃着色，确保镂空缝隙在 iPad 侧边栏里也清晰可见；四周留白防止角标被裁切
+            .padding(6)
+            .drawingGroup()
+            .padding(-6)
+    }
+}
+
+/// 根工作区文件夹图标：Git 仓库用橙色实心带齿轮文件夹，iCloud 用青色实心带云朵角标文件夹，外部文稿用 `tray.full`，其余用普通空心文件夹。
+struct WorkspaceFolderIcon: View {
+    let workspace: WorkspaceRecord
+
+    var body: some View {
+        if workspace.isGitRepository {
+            Image(systemName: "folder.fill.badge.gearshape")
+                .foregroundStyle(.orange)
+        } else if workspace.isICloud {
+            ICloudFolderIcon()
+        } else if workspace.isExternalSingleFiles {
+            // 「外部文稿」不是一个真实的文件夹（原地打开的原件散在别处），不用文件夹图标（作者定，2026-12-12）
+            Image(systemName: "tray.full")
+        } else {
+            Image(systemName: "folder")
+        }
     }
 }

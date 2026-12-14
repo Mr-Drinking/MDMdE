@@ -635,7 +635,7 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
     }
 }
 
-/// iCloud 工作区规则（与 Git 互斥、路径归属分类）。
+/// iCloud 工作区规则（与 Git 互斥、路径归属分类与外部 iCloud 禁止规则）。
 public enum ICloudWorkspaceRules {
     /// 当工作区位于 iCloud 且同时包含 `.git` 时，按约定视为 iCloud 工作区并禁止在此提供 Git，防止同步产生冲突副本损坏 `.git`。
     public static func isGitInsideICloud(hasGitDirectory: Bool, isInICloud: Bool) -> Bool {
@@ -645,5 +645,31 @@ public enum ICloudWorkspaceRules {
     /// 判断目录路径是否位于系统 iCloud 云盘路径（Mobile Documents）内。
     public static func isMobileDocumentsPath(_ path: String) -> Bool {
         path.contains("/Mobile Documents/") || path.hasSuffix("/Mobile Documents")
+    }
+
+    /// 判断磁盘路径是否位于 App 专属 iCloud 容器之外的外部 iCloud 位置（外部 iCloud 文件夹和单文件均禁止直接接入）。
+    public static func isExternalICloudPath(
+        _ candidatePath: String,
+        isUbiquitous: Bool,
+        appICloudDocumentsPath: String?
+    ) -> Bool {
+        let candidate = normalizeFilePath(candidatePath)
+        if let appRoot = appICloudDocumentsPath.map(normalizeFilePath), !appRoot.isEmpty {
+            if candidate == appRoot || candidate.hasPrefix(appRoot + "/") {
+                return false
+            }
+        }
+        return isUbiquitous || isMobileDocumentsPath(candidate)
+    }
+
+    private static func normalizeFilePath(_ path: String) -> String {
+        var result = path
+        while result.count > 1 && result.hasSuffix("/") {
+            result.removeLast()
+        }
+        if result.hasPrefix("/private/var/") || result == "/private/var" {
+            result.removeFirst("/private".count)
+        }
+        return result
     }
 }

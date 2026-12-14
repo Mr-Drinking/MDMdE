@@ -117,7 +117,7 @@ final class CloudPreferencesSync {
         self.cloudStore = cloudStore
         self.defaults = defaults
         self.deviceFamily = deviceFamily
-        self.isEnabled = defaults.object(forKey: Self.syncEnabledDefaultsKey) as? Bool ?? true
+        self.isEnabled = defaults.object(forKey: Self.syncEnabledDefaultsKey) as? Bool ?? false
     }
 
     isolated deinit {

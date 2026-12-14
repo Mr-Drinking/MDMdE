@@ -559,7 +559,7 @@ final class SharedAppStore {
     ) {
         self.defaults = defaults
         let isDefaultProductionSetup = (store == nil && iCloudSync == nil && preferencesSync == nil)
-        let userEnabledICloud = defaults.object(forKey: ICloudSyncService.userEnabledDefaultsKey) as? Bool ?? true
+        let userEnabledICloud = defaults.object(forKey: ICloudSyncService.userEnabledDefaultsKey) as? Bool ?? false
         let resolvedStore = store ?? WorkspaceStore(
             defaults: defaults,
             initialICloudState: isDefaultProductionSetup ? (userEnabledICloud ? .loading : .disabledByUser) : nil
@@ -571,15 +571,18 @@ final class SharedAppStore {
         self.iCloudSync = resolvedICloudSync
         self.preferencesSync = resolvedPrefSync
         self.syncsPreferencesWithICloud = resolvedPrefSync?.isEnabled
-            ?? (defaults.object(forKey: CloudPreferencesSync.syncEnabledDefaultsKey) as? Bool ?? true)
+            ?? (defaults.object(forKey: CloudPreferencesSync.syncEnabledDefaultsKey) as? Bool ?? false)
 
         expanded = Set(defaults.stringArray(forKey: Self.expandedKey) ?? [WorkspaceStore.defaultWorkspaceName])
 
-        // 迁移旧版中文分区折叠键（例如 loc:本机 -> loc:local）
+        // 迁移旧版分区折叠键（例如 loc:本机 / loc:local -> loc:workspace；移除已合并的 loc:git）
         let rawCollapsed = defaults.stringArray(forKey: Self.collapsedSectionsKey) ?? []
-        collapsedSections = Set(rawCollapsed.map { entry in
-            if entry.hasPrefix("loc:"), let kind = WorkspaceKind(fromStored: String(entry.dropFirst(4))) {
-                return "loc:\(kind.rawValue)"
+        collapsedSections = Set(rawCollapsed.compactMap { entry -> String? in
+            guard entry.hasPrefix("loc:") else { return entry }
+            let raw = String(entry.dropFirst(4))
+            if raw == "git" || raw == "Git仓库" { return nil }
+            if let section = WorkspaceSection(fromStored: raw) {
+                return "loc:\(section.rawValue)"
             }
             return entry
         })
@@ -762,7 +765,7 @@ final class SharedAppStore {
             await store.ensureICloudDefaultWorkspaceSeeded(at: docsURL, forceIfMissing: forceSeed)
         }
         await store.updateICloudState(state)
-        let newICloudWorkspaces = store.workspaces.filter { $0.kind == .iCloud && !oldNames.contains($0.name) }
+        let newICloudWorkspaces = store.workspaces.filter { $0.isICloud && !oldNames.contains($0.name) }
         if !newICloudWorkspaces.isEmpty {
             setLocationSectionExpanded(.iCloud, true)
             if newICloudWorkspaces.contains(where: { $0.name == WorkspaceStore.iCloudDefaultWorkspacePath }) {
@@ -1023,7 +1026,7 @@ final class SharedAppStore {
             await store.rescanAllWorkspacesAsync()
             let newWorkspaces = store.workspaces.filter { !oldWorkspaces.contains($0.name) }
             for ws in newWorkspaces {
-                setLocationSectionExpanded(ws.kind, true)
+                setLocationSectionExpanded(ws.section, true)
             }
             // 新同步下来的云端文件就位或初扫完成时，重新合并并清理已不存在的远端收藏
             if syncsPreferencesWithICloud,
@@ -1053,12 +1056,12 @@ final class SharedAppStore {
         }
     }
 
-    func isLocationSectionExpanded(_ kind: WorkspaceKind) -> Bool {
-        !collapsedSections.contains("loc:\(kind.rawValue)")
+    func isLocationSectionExpanded(_ section: WorkspaceSection) -> Bool {
+        !collapsedSections.contains("loc:\(section.rawValue)")
     }
 
-    func setLocationSectionExpanded(_ kind: WorkspaceKind, _ isExpanded: Bool) {
-        let key = "loc:\(kind.rawValue)"
+    func setLocationSectionExpanded(_ section: WorkspaceSection, _ isExpanded: Bool) {
+        let key = "loc:\(section.rawValue)"
         if isExpanded { collapsedSections.remove(key) } else { collapsedSections.insert(key) }
     }
 
@@ -1154,6 +1157,14 @@ final class WindowModel {
         get { shared.defaultCreateLocation }
         set { shared.defaultCreateLocation = newValue }
     }
+    /// 是否允许将默认新建位置设为 iCloud（仅在专属 iCloud 容器可用时开放）。
+    var canCreateInICloud: Bool {
+        store.isICloudContainerAvailable
+    }
+    /// 当前实际生效的默认新建位置：iCloud 不可用或已关闭时始终落回本地。
+    var effectiveDefaultCreateLocation: DefaultCreateLocation {
+        canCreateInICloud ? defaultCreateLocation : .local
+    }
     var copyPathStyle: CopyPathStyle {
         get { shared.copyPathStyle }
         set { shared.copyPathStyle = newValue }
@@ -1248,6 +1259,10 @@ final class WindowModel {
     }
 
     var activeSheet: ActiveSheet?
+    /// 窄屏常驻文件面板退场后再弹出的顶层表单（设置、大纲、统计、移动）：不挂在常驻面板上，转屏时不消失重现。
+    var pendingActiveSheet: ActiveSheet?
+    /// 窄屏常驻文件面板当前是否挂载在视图层级中（由 WorkspaceShell 维护）。
+    @ObservationIgnored var isPersistentSheetMounted = false
     var createItemRequest: CreateItemRequest?
     var renameRequest: RenameRequest?
     var pendingMoveConflict: PendingMoveConflict?
@@ -1395,7 +1410,9 @@ final class WindowModel {
                 return firstICloud.name
             }
         }
-        return store.workspaces.first?.name ?? WorkspaceStore.defaultWorkspaceName
+        return store.workspaces.first(where: { $0.section == .workspace })?.name
+            ?? store.workspaces.first?.name
+            ?? WorkspaceStore.defaultWorkspaceName
     }
     var currentIndex: Int { tabs.firstIndex { $0.id == selectedID } ?? 0 }
     var currentTab: BrowserTab { tabs.indices.contains(currentIndex) ? tabs[currentIndex] : BrowserTab() }
@@ -1465,12 +1482,12 @@ final class WindowModel {
 
     // MARK: 文件夹与收藏
 
-    func isLocationSectionExpanded(_ kind: WorkspaceKind) -> Bool {
-        shared.isLocationSectionExpanded(kind)
+    func isLocationSectionExpanded(_ section: WorkspaceSection) -> Bool {
+        shared.isLocationSectionExpanded(section)
     }
 
-    func setLocationSectionExpanded(_ kind: WorkspaceKind, _ isExpanded: Bool) {
-        shared.setLocationSectionExpanded(kind, isExpanded)
+    func setLocationSectionExpanded(_ section: WorkspaceSection, _ isExpanded: Bool) {
+        shared.setLocationSectionExpanded(section, isExpanded)
     }
 
     func setExpanded(_ folder: String, _ isExpanded: Bool) {
@@ -1489,8 +1506,8 @@ final class WindowModel {
 
     func revealInFileTree(_ path: String, usesSidebar: Bool, preferLarge: Bool = false) {
         let ws = WorkspacePath.workspace(of: path)
-        if let kind = store.workspace(named: ws)?.kind {
-            setLocationSectionExpanded(kind, true)
+        if let section = store.workspace(named: ws)?.section {
+            setLocationSectionExpanded(section, true)
         }
         var next = expanded
         if !ws.isEmpty { next.insert(ws) }
@@ -2513,12 +2530,16 @@ final class WindowModel {
         }
     }
 
-    /// 原地打开一个外部文稿（文件面板「打开文件…」）。已经在某个工作区里的直接打开。
+    /// 原地打开一个外部文稿（文件面板「打开文件…」）。已经在某个工作区里的直接打开；外部 iCloud 单文件拒绝并提示。
     private func openExternalFile(_ url: URL) {
         Task {
-            let path = await store.registerExternalSingleFile(url: url)
-            revealExternalDocument(path)
-            openFile(path, inNewTab: currentPage != .startPage && currentDocument != path)
+            do {
+                let path = try await store.registerExternalSingleFile(url: url)
+                revealExternalDocument(path)
+                openFile(path, inNewTab: currentPage != .startPage && currentDocument != path)
+            } catch {
+                showError(title: "无法打开文稿", message: error.localizedDescription)
+            }
         }
     }
 
@@ -2540,8 +2561,8 @@ final class WindowModel {
         guard store.isInExternalDocuments(path) else { return }
         let root = WorkspacePath.workspace(of: path)
         setExpanded(root, true)
-        if let kind = store.workspace(named: root)?.kind {
-            setLocationSectionExpanded(kind, true)
+        if let section = store.workspace(named: root)?.section {
+            setLocationSectionExpanded(section, true)
         }
     }
 
@@ -2550,7 +2571,7 @@ final class WindowModel {
             do {
                 let ws = try await store.mountExternalFolder(url: url, replacingWorkspaceID: replacingWorkspaceID)
                 setExpanded(ws.name, true)
-                setLocationSectionExpanded(ws.kind, true)
+                setLocationSectionExpanded(ws.section, true)
                 revealTarget = ws.name
                 if revealAfterMount && !isFileSheetExpanded {
                     revealImportedWorkspaceID += 1
@@ -2600,7 +2621,21 @@ final class WindowModel {
         )
     }
 
-    /// 在专属 iCloud 容器根目录创建顶级文件夹或文稿（用于空 iCloud 分区入口与「＋」菜单）。
+    /// 在本机工作区根目录创建顶级文件夹或文稿（用于空「本地工作区」分区入口）。
+    func requestCreateInLocalWorkspaceRoot(_ kind: CreateItemKind) {
+        dismissKeyboard()
+        let destination: CreateItemDestination = .appDocumentsRoot
+        let suggestion: String
+        switch kind {
+        case .file:
+            suggestion = store.suggestedNewDocumentName(at: destination)
+        case .folder:
+            suggestion = store.suggestedNewFolderName(at: destination)
+        }
+        createItemRequest = CreateItemRequest(kind: kind, destination: destination, defaultName: suggestion)
+    }
+
+    /// 在专属 iCloud 容器根目录创建顶级文件夹或文稿（用于空「iCloud工作区」分区入口）。
     func requestCreateInICloud(_ kind: CreateItemKind) {
         guard store.isICloudContainerAvailable else { return }
         dismissKeyboard()
@@ -2730,8 +2765,8 @@ final class WindowModel {
                 let created = try await store.createDocument(at: destination, named: customName)
                 let parent = WorkspacePath.parent(of: created)
                 let root = WorkspacePath.workspace(of: created)
-                if let kind = store.workspace(named: root)?.kind {
-                    setLocationSectionExpanded(kind, true)
+                if let section = store.workspace(named: root)?.section {
+                    setLocationSectionExpanded(section, true)
                 }
                 if !parent.isEmpty { setExpanded(parent, true) }
                 openFileFromFileTree(created)
@@ -2763,8 +2798,8 @@ final class WindowModel {
                 let created = try await store.createFolder(at: destination, named: customName)
                 let parent = WorkspacePath.parent(of: created)
                 let root = WorkspacePath.workspace(of: created)
-                if let kind = store.workspace(named: root)?.kind {
-                    setLocationSectionExpanded(kind, true)
+                if let section = store.workspace(named: root)?.section {
+                    setLocationSectionExpanded(section, true)
                 }
                 if !parent.isEmpty { setExpanded(parent, true) }
                 setExpanded(created, true)
@@ -2959,7 +2994,7 @@ final class WindowModel {
     }
 
     func requestMove(_ paths: [String]) {
-        activeSheet = .movePicker(MoveRequest(paths: paths))
+        presentSheet(.movePicker(MoveRequest(paths: paths)))
     }
 
     func moveToICloudRoot(paths: [String]) {
@@ -3273,12 +3308,21 @@ private struct EditorPreferencesCodable: Codable {
 // MARK: - 菜单命令、导出与界面状态辅助
 
 extension WindowModel {
-    /// 有弹窗、表单、全屏总览或文件选择器正在显示（常驻文件面板此时不随键盘与地址栏显隐，免得把它们一起带走）。
+    /// 有弹窗、表单、全屏总览或文件选择器正在显示（用于防止共享表单冲突以及键盘态判断）。
     var hasAnyModalPresented: Bool { isPresentingShareSheet || hasOtherModalPresented }
 
+    /// 需要把常驻文件面板钉在当前显隐态的弹窗（提示框、文件选择器、总览、快速查看、共享）：
+    /// 不含 `activeSheet` / `pendingActiveSheet`，因为顶层表单始终由主界面弹出、会先收起常驻面板，转屏时不重现。
+    var pinsPersistentSheetVisibility: Bool { isPresentingShareSheet || hasSheetPinnedModal }
+
     private var hasOtherModalPresented: Bool {
+        activeSheet != nil
+            || pendingActiveSheet != nil
+            || hasSheetPinnedModal
+    }
+
+    private var hasSheetPinnedModal: Bool {
         showsOverview
-            || activeSheet != nil
             || createItemRequest != nil
             || renameRequest != nil
             || pendingMoveConflict != nil
@@ -3300,9 +3344,24 @@ extension WindowModel {
         reopenClosedTab(first.id)
     }
 
-    func presentSettings() {
+    func presentSheet(_ sheet: ActiveSheet) {
         dismissKeyboard()
-        activeSheet = .settings
+        if isPersistentSheetMounted {
+            pendingActiveSheet = sheet
+        } else {
+            pendingActiveSheet = nil
+            activeSheet = sheet
+        }
+    }
+
+    func presentPendingSheet() {
+        guard let sheet = pendingActiveSheet else { return }
+        pendingActiveSheet = nil
+        activeSheet = sheet
+    }
+
+    func presentSettings() {
+        presentSheet(.settings)
     }
 
     /// ⌃Tab、⌃⇧Tab：循环切换相邻标签页。

@@ -9,7 +9,7 @@ import Foundation
 
 /// 「拷贝路径」写入剪贴板的路径格式（作者定，2026-12-14）：
 /// - `relative`：相对当前工作区根目录的路径（如 `写作/大纲.md`，适合写文稿内相对链接）；根工作区本身返回目录名；
-/// - `absolute`：带存储位置前缀的完整路径（如 `iPhone/斟酌笔记/写作/大纲.md`、`iCloud/斟酌笔记/写作/大纲.md`）。
+/// - `absolute`：带存储位置前缀的完整路径（如 `Workspace/斟酌笔记/写作/大纲.md`、`iCloud/斟酌笔记/写作/大纲.md`、`iPhone/外部文件夹/大纲.md`）。
 public enum CopyPathStyle: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
     case relative
     case absolute
@@ -25,15 +25,20 @@ public enum CopyPathStyle: String, CaseIterable, Identifiable, Codable, Hashable
     }
 }
 
-/// 界面展示路径与地址栏输入使用的存储位置前缀：`iPhone/`（iPad 上为 `iPad/`，含本机与 Git 仓库）和 `iCloud/`。
+/// 界面展示路径与地址栏输入使用的存储位置前缀：
+/// - `workspace`：App 内部本机工作区（`Workspace/`，含本机工作区里的 Git 仓库）；
+/// - `iCloud`：专属 iCloud 容器工作区（`iCloud/`）；
+/// - `device`：工作区外的本机文件夹与外部文稿（`iPhone/` 或 `iPad/`，含外部 Git 仓库）。
 public enum WorkspaceDisplayScope: String, Equatable, Hashable, Sendable {
-    case local
+    case workspace
     case iCloud
+    case device
 
     public func prefix(localDeviceName: String = "iPhone") -> String {
         switch self {
-        case .local: return localDeviceName
+        case .workspace: return "Workspace"
         case .iCloud: return "iCloud"
+        case .device: return localDeviceName
         }
     }
 }
@@ -72,7 +77,7 @@ public enum WorkspacePath {
         return path.contains("/") ? raw : stripScopePrefix(raw)
     }
 
-    /// 供副标题、统计页、搜索结果、地址栏编辑态展示的统一路径（如 `iPhone/斟酌笔记/a.md`、`iCloud/斟酌笔记/a.md`、`Git/仓库/a.md`）。
+    /// 供副标题、统计页、搜索结果、地址栏编辑态展示的统一路径（如 `Workspace/斟酌笔记/a.md`、`iCloud/斟酌笔记/a.md`、`iPhone/外部文件夹/a.md`）。
     public static func displayPath(of path: String, scopePrefix: String) -> String {
         guard !path.isEmpty else { return "" }
         let stripped = isICloudContainerPath(path) ? String(path.dropFirst(iCloudScopePrefix.count)) : path
@@ -86,7 +91,7 @@ public enum WorkspacePath {
         return "iCloud/\(path.dropFirst(iCloudScopePrefix.count))"
     }
 
-    /// 供副标题与「位置」展示的父路径：子项返回带分区前缀的父路径，根工作区本身返回分区前缀（如 `iPhone` / `iPad` / `iCloud`）。
+    /// 供副标题与「位置」展示的父路径：子项返回带分区前缀的父路径，根工作区本身返回分区前缀（如 `Workspace` / `iCloud` / `iPhone` / `iPad`）。
     public static func displayParent(of path: String, scopePrefix: String) -> String {
         let parentPath = parent(of: path)
         if parentPath.isEmpty {
@@ -378,17 +383,19 @@ public enum PathResolution: Equatable, Sendable {
 /// 地址栏路径直达解析器与模糊文件搜索（纯函数，无 UIKit/文件系统依赖）。
 public enum PathResolver {
 
-    /// 解析用户输入的路径前缀（`iPhone/`、`iPad/`、`本机/`、`我的iPhone/`、`我的iPad/`、`iCloud/`）。
+    /// 解析用户输入的路径前缀（`Workspace/`、`工作区/`、`本地工作区/`、`iCloud/`、`iCloud工作区/`、`iPhone/`、`iPad/`、`本机/`、`我的iPhone/`、`我的iPad/`、`外部/`）。
     private static func parseScopePrefix(_ cleaned: String) -> (scope: WorkspaceDisplayScope, rest: String)? {
         guard let slash = cleaned.firstIndex(of: "/") else { return nil }
         let prefix = String(cleaned[..<slash]).lowercased()
         let rest = String(cleaned[cleaned.index(after: slash)...])
         guard !rest.isEmpty else { return nil }
         switch prefix {
-        case "iphone", "ipad", "本机", "我的iphone", "我的ipad":
-            return (.local, rest)
-        case "icloud":
+        case "workspace", "工作区", "本地工作区":
+            return (.workspace, rest)
+        case "icloud", "icloud工作区":
             return (.iCloud, rest)
+        case "iphone", "ipad", "本机", "我的iphone", "我的ipad", "外部":
+            return (.device, rest)
         default:
             return nil
         }
@@ -406,7 +413,7 @@ public enum PathResolver {
         switch scope {
         case .iCloud:
             return WorkspacePath.isICloudContainerPath(ws)
-        case .local:
+        case .workspace, .device:
             return !WorkspacePath.isICloudContainerPath(ws)
         }
     }
@@ -465,7 +472,7 @@ public enum PathResolver {
         while cleaned.contains("//") { cleaned = cleaned.replacingOccurrences(of: "//", with: "/") }
         guard !cleaned.isEmpty else { return .notFound }
 
-        // 带分区前缀时（如 `iPhone/斟酌笔记/a.md`、`iCloud/斟酌笔记/a.md`、`Git/仓库/README.md`），优先在对应分区内匹配
+        // 带分区前缀时（如 `Workspace/斟酌笔记/a.md`、`iCloud/斟酌笔记/a.md`、`iPhone/外部文件夹/README.md`），优先在对应分区内匹配
         if let (scope, rest) = parseScopePrefix(cleaned) {
             let scopedDocs = documents.filter { matchesScope($0, scope: scope, workspaceScopes: workspaceScopes) }
             let scopedFolders = folders.filter { matchesScope($0, scope: scope, workspaceScopes: workspaceScopes) }

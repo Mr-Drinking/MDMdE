@@ -54,16 +54,30 @@ struct FileTreePanel: View {
             )) {
                 ForEach(WorkspaceKind.allCases) { kind in
                     let groupWorkspaces = model.store.workspaces(of: kind)
-                    if kind == .local || !groupWorkspaces.isEmpty {
+                    let showsEmptyICloudSection = (kind == .iCloud && model.store.isICloudContainerAvailable)
+                    if kind == .local || !groupWorkspaces.isEmpty || showsEmptyICloudSection {
                         Section(sectionTitle(kind), isExpanded: Binding(
                             get: { model.isLocationSectionExpanded(kind) },
                             set: { model.setLocationSectionExpanded(kind, $0) }
                         )) {
                             if groupWorkspaces.isEmpty {
-                                Button {
-                                    model.requestOpenExternalFolder()
-                                } label: {
-                                    Label("打开文件夹…", systemImage: "folder")
+                                if kind == .iCloud {
+                                    Button {
+                                        model.requestCreateInICloud(.folder)
+                                    } label: {
+                                        Label("新建文件夹", systemImage: "folder.badge.plus")
+                                    }
+                                    Button {
+                                        model.requestCreateInICloud(.file)
+                                    } label: {
+                                        Label("新建文稿", systemImage: "square.and.pencil")
+                                    }
+                                } else {
+                                    Button {
+                                        model.requestOpenExternalFolder()
+                                    } label: {
+                                        Label("打开文件夹…", systemImage: "folder")
+                                    }
                                 }
                             } else {
                                 let separatorOutdents = separatorOffsets(in: kind, workspaces: groupWorkspaces)
@@ -207,7 +221,16 @@ private struct RootWorkspaceRow: View {
                 TreeRowsView(paths: model.store.children(of: path), separatorOutdents: separatorOutdents)
             } label: {
                 Label {
-                    Text(workspace.name).lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(workspace.name).lineLimit(1)
+                        if workspace.hasGitInsideICloudWarning {
+                            Spacer(minLength: 4)
+                            Image(systemName: "exclamationmark.icloud")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .accessibilityLabel("包含Git仓库，在iCloud中同步可能导致损坏")
+                        }
+                    }
                 } icon: {
                     // Git 仓库用 0.1.3 的图标：实心、带齿轮、橙色（作者要求恢复，2026-12-10）；普通文件夹不动
                     if workspace.kind == .git {
@@ -236,7 +259,7 @@ private struct RootWorkspaceRow: View {
                     Button("移除", systemImage: "minus.circle", role: .destructive) {
                         model.pendingRemoveWorkspace = path
                     }
-                } else if workspace.isAppDocumentsFolder {
+                } else if workspace.isManagedRootFolder {
                     Button("删除", systemImage: "trash", role: .destructive) {
                         model.pendingDeleteAppFolder = path
                     }
@@ -306,6 +329,7 @@ private struct TreeRowsView: View {
         let isCurrent = model.currentDocument == path
         let isFavorite = model.isFavorite(path)
         let isEditable = model.store.isEditableTextFile(path)
+        let syncStatus = model.store.syncStatus(for: path)
         let outdent = separatorOutdents[path] ?? 0
 
         return Button {
@@ -315,6 +339,7 @@ private struct TreeRowsView: View {
                 HStack(spacing: 6) {
                     Text(WorkspacePath.name(of: path)).lineLimit(1)
                     Spacer(minLength: 4)
+                    iCloudStatusBadge(syncStatus)
                     if isFavorite {
                         Image(systemName: "star.fill")
                             .font(.caption)
@@ -351,6 +376,43 @@ private struct TreeRowsView: View {
             FileContextMenuItems(path: path, anchor: anchor)
         }
     }
+
+    @ViewBuilder
+    private func iCloudStatusBadge(_ status: ICloudItemSyncStatus) -> some View {
+        switch status {
+        case .current:
+            EmptyView()
+        case .notDownloaded:
+            Image(systemName: "icloud.and.arrow.down")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("尚未下载")
+        case .outdated:
+            Image(systemName: "icloud.and.arrow.down")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("云端有更新")
+        case .downloading:
+            ProgressView()
+                .controlSize(.mini)
+                .accessibilityLabel("正在下载")
+        case .uploading:
+            Image(systemName: "icloud.and.arrow.up")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("正在上传")
+        case .hasConflict:
+            Image(systemName: "exclamationmark.icloud.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .accessibilityLabel("存在冲突")
+        case .error:
+            Image(systemName: "icloud.slash")
+                .font(.caption)
+                .foregroundStyle(.red)
+                .accessibilityLabel("同步出错")
+        }
+    }
 }
 
 // MARK: - 文件夹长按菜单
@@ -365,7 +427,8 @@ private struct FolderContextMenuItems: View {
 
     private var isRoot: Bool { workspace != nil }
     private var canTransfer: Bool { model.store.transferURL(for: path) != nil }
-    private var canRename: Bool { workspace == nil || workspace?.isAppDocumentsFolder == true }
+    private var canRename: Bool { workspace == nil || workspace?.isManagedRootFolder == true }
+    private var isInICloud: Bool { model.store.isInICloudWorkspace(path) }
 
     var body: some View {
         ControlGroup {
@@ -404,14 +467,22 @@ private struct FolderContextMenuItems: View {
             FavoriteMenuButton(path: path)
         }
 
-        Section {
-            if isRoot {
-                Button("打开Git", systemImage: "arrow.triangle.branch") {
-                    model.openGitOrTimeline(for: path, isRoot: true)
+        if !isInICloud {
+            Section {
+                if isRoot {
+                    Button("打开Git", systemImage: "arrow.triangle.branch") {
+                        model.openGitOrTimeline(for: path, isRoot: true)
+                    }
+                } else {
+                    Button("打开时间线", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90") {
+                        model.openGitOrTimeline(for: path, isRoot: false)
+                    }
                 }
-            } else {
-                Button("打开时间线", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90") {
-                    model.openGitOrTimeline(for: path, isRoot: false)
+            }
+        } else if workspace?.hasGitInsideICloudWarning == true {
+            Section {
+                Button("为何不提供Git", systemImage: "exclamationmark.icloud") {
+                    model.openGitOrTimeline(for: path, isRoot: true)
                 }
             }
         }
@@ -433,7 +504,7 @@ private struct FolderContextMenuItems: View {
                     Button("从列表中移除", systemImage: "minus.circle", role: .destructive) {
                         model.pendingRemoveWorkspace = path
                     }
-                } else if workspace.isAppDocumentsFolder {
+                } else if workspace.isManagedRootFolder {
                     Button("删除", systemImage: "trash", role: .destructive) {
                         model.pendingDeleteAppFolder = path
                     }
@@ -474,6 +545,11 @@ private struct FileContextMenuItems: View {
         }
 
         Section {
+            if model.store.syncStatus(for: path).needsDownload {
+                Button("立即下载", systemImage: "icloud.and.arrow.down") {
+                    model.requestDownloadICloudItem(path)
+                }
+            }
             Button("在“文件”中显示", systemImage: "folder") {
                 model.revealInFilesApp(path)
             }
@@ -492,9 +568,11 @@ private struct FileContextMenuItems: View {
             AddItemsMenu(title: "在此目录…", folder: parentFolder)
         }
 
-        Section {
-            Button("打开时间线", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90") {
-                model.openGitOrTimeline(for: path, isRoot: false)
+        if !model.store.isInICloudWorkspace(path) {
+            Section {
+                Button("打开时间线", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90") {
+                    model.openGitOrTimeline(for: path, isRoot: false)
+                }
             }
         }
 

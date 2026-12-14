@@ -577,6 +577,14 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 - 选 PNG 或 HEIF 时只转换静态位图（ImageIO 后台转码，HEIF 存为 `.heic`，源图含 HDR GainMap 时保留）；动图（GIF / 多帧 APNG / 动图 WebP / HEICS）、矢量图（SVG）以及本来就是目标格式的图片保留原图不重复编码；转码后自动剥除原文件名里的旧图片扩展名（`AttachmentMarkup.fileName`），避免生成 `IMG_0001.HEIC.png`。预览白名单同步放行 `.heif`。
 - 粘贴或拖入图片后光标自动停在第一张图片 `![](…)` 的 `[]` 内（单张或多张均停在第一张图的 `[]` 内，规则在 `MarkdownCore.PasteContentRule.combinedPaste`；粘贴纯文本或非图片附件不挪动光标）。真机照片库拷贝、拖放及含 HDR GainMap 照片的转码表现未在真机验证。
 
+**2026-12-14 补：iCloud 同步（作者定）。**
+- **专属 iCloud 容器**：容器标识 `iCloud.io.github.mr-drinking.mdmde`（经核实允许连字符），`App/Resources/MDMdE.entitlements` 开通 `CloudDocuments` 与键值存储，`Info.plist` 配置 `NSUbiquitousContainers`（公开文档作用域、`Any` 层级，配合 `InfoPlist.strings` 本地化为中文「斟酌」/英文「MDMdE」）。`Config/Signing.xcconfig` 默认启用该 entitlements；公开仓库用免费个人团队在真机自构建时，可在不入库的 `Config/Signing.local.xcconfig` 写 `CODE_SIGN_ENTITLEMENTS =` 置空关闭，代码对无权限或未登录 iCloud 静默降级。
+- **平铺结构与新建落点（作者定）**：容器 `Documents/` 下的顶级文件夹平铺在文件树「iCloud」分区中（同「我的iPhone/我的iPad」，与本机文件夹重名时自动加序号），容器根散文件归入虚拟组「斟酌（iCloud根目录）」。容器为空时在「iCloud」分区提供「新建文件夹」「新建文稿」入口，移动选择器提供「iCloud云盘（斟酌）」根目标。默认新建位置仍保持本机「斟酌笔记」，在 iCloud 中新建通过长按文件夹「在此处…」。
+- **云端占位符、实时监听与按需下载**：后台异步解析 `url(forUbiquityContainerIdentifier:)`（启动加载期保护历史 iCloud 标签页、收藏与最近记录不被误删），并通过 `NSMetadataQuery` 同时监听专属容器与可访问的外部 iCloud 文件夹。iCloud 目录扫描保留并解析 `.文件名.icloud` 占位符及 File Provider dataless 文件（`MarkdownCore.ICloudPlaceholder`），展示云端状态徽标且不把未下载占位符读进全文搜索；打开文稿、QuickLook、拷贝/共享、改名/移动与预览相对媒体（`WorkspaceAssetSchemeHandler`）均按需触发 `startDownloadingUbiquitousItem(at:)`（支持任务取消）；打开或回到前台检测到 `.downloaded` 旧缓存时非阻塞催促拉取新版。
+- **与 Git 互斥**：目录判定先判 iCloud 再判 `.git`（`ICloudWorkspaceRules.isGitInsideICloud`）；含 `.git` 的 iCloud 文件夹仍归入 iCloud 分区、隐藏 Git 入口并显示风险警示。
+- **跨设备偏好与收藏同步（作者定）**：通过 `NSUbiquitousKeyValueStore`（`CloudPreferencesSync`）同步 12 项通用偏好与专属 iCloud 容器内的个人收藏（不包含设备专属书签、标签页与本机路径）。收藏按容器 `Documents/` 下的规范相对路径存储并在各设备还原为本地显示名（`MarkdownCore.ICloudFavoriteCodec`），不同设备上有无本机同名碰撞都能准确对齐。设置页新增「iCloud」分区（状态、同步开关、在「文件」中打开）。
+- **验证状态**：`MarkdownCore` 单元测试与模拟器 `MDMdEModelTests` 已通过；双真机文件同步、云端占位符按需下载、预览云端媒体、双端并发编辑冲突横幅、KVS 偏好与收藏跨设备同步以及「文件」App 内「iCloud云盘 › 斟酌」显示均**尚未在真机验收（未验证）**。
+
 ## ADR-008 最低系统：只支持 iOS / iPadOS 27.2 及以后（已定）
 
 **结论。** 部署目标是 iOS / iPadOS 27.2。2026-12-06 从 27.0 提上来，理由见下面「为什么是 27.2」。

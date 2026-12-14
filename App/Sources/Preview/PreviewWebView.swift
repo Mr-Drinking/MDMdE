@@ -173,12 +173,13 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         let flag = PreviewCancelFlag()
         active[id] = flag
 
-        guard let url = task.request.url, let file = resolveAsset(url) else {
+        guard let url = task.request.url, let resolved = resolveAssetLocation(url) else {
             PreviewSchemeSupport.finishError(task, id: id, status: 404, url: task.request.url, fallbackOrigin: Self.origin, active: &active)
             return
         }
         PreviewSchemeSupport.serveLocalFile(
-            file,
+            resolved.fileURL,
+            placeholderURL: resolved.placeholderURL,
             for: task,
             id: id,
             url: url,
@@ -199,7 +200,16 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         active.removeValue(forKey: ObjectIdentifier(task))?.set()
     }
 
+    struct ResolvedAsset {
+        let fileURL: URL
+        let placeholderURL: URL?
+    }
+
     func resolveAsset(_ url: URL) -> URL? {
+        resolveAssetLocation(url)?.fileURL
+    }
+
+    func resolveAssetLocation(_ url: URL) -> ResolvedAsset? {
         guard url.scheme == Self.scheme, url.host() == "ws" else { return nil }
         guard let root = workspaceRootURL ?? fallbackDocumentDirectoryURL else { return nil }
         let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL
@@ -219,8 +229,8 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         }
         guard !parts.isEmpty else { return nil }
 
-        // 逐段核对磁盘真实文件名大小写（在不区分大小写的卷上也按 GitHub 与真机 APFS 严格校验）
-        guard WorkspaceStore.hasExactCasePath(relativeComponents: parts, under: resolvedRoot) else { return nil }
+        // 逐段核对磁盘真实文件名大小写（允许末段是精确大小写的 iCloud 未下载占位符）
+        guard WorkspaceStore.hasExactCasePath(relativeComponents: parts, under: resolvedRoot, allowICloudPlaceholder: true) else { return nil }
 
         // 拼接后解析符号链接并标准化，严格校验必须在工作区根目录之内
         let rel = parts.joined(separator: "/")
@@ -232,10 +242,14 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         guard Self.allowedExtensions.contains(ext) else { return nil }
 
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir), !isDir.boolValue else {
-            return nil
+        if FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir), !isDir.boolValue {
+            return ResolvedAsset(fileURL: candidate, placeholderURL: nil)
         }
-        return candidate
+        let placeholder = ICloudPlaceholder.placeholderURL(forRealURL: candidate)
+        if FileManager.default.fileExists(atPath: placeholder.path, isDirectory: &isDir), !isDir.boolValue {
+            return ResolvedAsset(fileURL: candidate, placeholderURL: placeholder)
+        }
+        return nil
     }
 }
 
@@ -277,6 +291,7 @@ private enum PreviewSchemeSupport {
     @MainActor
     static func serveLocalFile(
         _ file: URL,
+        placeholderURL: URL? = nil,
         for task: WKURLSchemeTask,
         id: ObjectIdentifier,
         url: URL,
@@ -292,7 +307,33 @@ private enum PreviewSchemeSupport {
         let completionBox = SendableMainClosure(onComplete)
 
         ioQueue.async {
-            let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value
+            // 若媒体文件仍在 iCloud 云端未下载，后台触发下载并带取消检测等待就绪，不阻塞主线程
+            let fm = FileManager.default
+            let needsCloudDownload = placeholderURL != nil
+                || !fm.fileExists(atPath: file.path)
+                || ICloudSyncService.syncStatus(forDiskURL: file, isPlaceholder: false).isCloudOnly
+            if needsCloudDownload {
+                ICloudSyncService.triggerDownloadIfNeeded(at: file, placeholderURL: placeholderURL)
+                let deadline = Date().addingTimeInterval(25)
+                while Date() < deadline, !flag.isSet {
+                    if fm.fileExists(atPath: file.path),
+                       !ICloudSyncService.syncStatus(forDiskURL: file, isPlaceholder: false).isCloudOnly
+                    {
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+                if flag.isSet {
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated { completionBox.call() }
+                    }
+                    return
+                }
+            } else {
+                ICloudSyncService.triggerDownloadIfNeeded(at: file, placeholderURL: nil)
+            }
+
+            let size = (try? fm.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value
             guard let size else {
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {

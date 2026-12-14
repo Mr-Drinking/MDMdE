@@ -1,2 +1,3 @@
-/* Non-Chinese locales display short name (docs/naming.md) */
+/* Non-Chinese locales display short name and iCloud Drive folder name (docs/naming.md) */
 "CFBundleDisplayName" = "MDMdE";
+"NSUbiquitousContainerName" = "MDMdE";

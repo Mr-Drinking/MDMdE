@@ -106,6 +106,8 @@ public enum CreateItemDestination: Equatable, Sendable {
     case builtIn(String)
     /// App 文稿根目录（`Documents/`）：「斟酌笔记」不存在时，文件面板「＋」新建落到这里。
     case appDocumentsRoot
+    /// 专属 iCloud 容器文稿根目录（`iCloud Container/Documents/`）。
+    case iCloudDocumentsRoot
 }
 
 /// 文件面板「＋」新建文稿/文件夹的目标位置与弹窗提示规则。
@@ -127,7 +129,7 @@ public enum FileTreeCreateRules {
 
     public static func isValidAppRootFolderName(
         _ raw: String,
-        reservedNames: Set<String> = ["Inbox", "外部文稿", "斟酌（根目录）"]
+        reservedNames: Set<String> = ["Inbox", "外部文稿", "斟酌（根目录）", "斟酌（iCloud根目录）"]
     ) -> Bool {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return isValidItemName(name) && !reservedNames.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
@@ -156,6 +158,8 @@ public enum FileTreeCreateRules {
             locationPrefix = "在“\(WorkspacePath.name(of: folder))”中创建"
         case .appDocumentsRoot:
             locationPrefix = "在根目录中创建"
+        case .iCloudDocumentsRoot:
+            locationPrefix = "在iCloud根目录中创建"
         }
         guard showsLongPressHint else {
             return "\(locationPrefix)。不填名称则使用“\(defaultName)”。"

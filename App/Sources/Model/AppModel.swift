@@ -383,21 +383,50 @@ enum ActiveSheet: Identifiable, Equatable {
 final class SharedAppStore {
     let store: WorkspaceStore
     let sessions: DocumentSessionPool
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored let iCloudSync: ICloudSyncService?
+    @ObservationIgnored let preferencesSync: CloudPreferencesSync?
+    @ObservationIgnored private var isApplyingCloudChange = false
+    /// 防止 `@Observable` 属性在 `init` 期间触发 `didSet` 把尚未拉取云端的初始默认值反推覆盖云端。
+    @ObservationIgnored private var isInitialized = false
+
+    var iCloudState: ICloudAvailabilityState {
+        store.iCloudState
+    }
+
+    /// 是否通过 iCloud 键值存储同步通用偏好设置与专属 iCloud 文件夹中的个人收藏。
+    var syncsPreferencesWithICloud: Bool {
+        didSet {
+            defaults.set(syncsPreferencesWithICloud, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
+            guard oldValue != syncsPreferencesWithICloud else { return }
+            let canonicalFavs: [String]? = store.isICloudContainerAvailable
+                ? ICloudFavoriteCodec.extractCanonicalFavorites(from: favorites, roots: store.iCloudRootMappings())
+                : nil
+            preferencesSync?.setEnabled(
+                syncsPreferencesWithICloud,
+                currentLocalPreferences: { self.makeSyncedPreferencesPayload() },
+                currentCanonicalFavorites: canonicalFavs
+            )
+        }
+    }
 
     var expanded: Set<String> {
-        didSet { UserDefaults.standard.set(Array(expanded), forKey: Self.expandedKey) }
+        didSet { defaults.set(Array(expanded), forKey: Self.expandedKey) }
     }
 
     var collapsedSections: Set<String> {
-        didSet { UserDefaults.standard.set(Array(collapsedSections), forKey: Self.collapsedSectionsKey) }
+        didSet { defaults.set(Array(collapsedSections), forKey: Self.collapsedSectionsKey) }
     }
 
     var favorites: [String] = [] {
-        didSet { UserDefaults.standard.set(favorites, forKey: Self.favoritesKey) }
+        didSet {
+            defaults.set(favorites, forKey: Self.favoritesKey)
+            pushICloudFavoritesToCloudIfReady()
+        }
     }
 
     var recent: [String] = [] {
-        didSet { UserDefaults.standard.set(recent, forKey: Self.recentKey) }
+        didSet { defaults.set(recent, forKey: Self.recentKey) }
     }
 
     var editorPreferences: EditorPreferences {
@@ -412,33 +441,52 @@ final class SharedAppStore {
                     win.tabSnapshots.removeAll()
                 }
             }
+            pushPreferencesToCloudIfNeeded()
         }
     }
 
     var previewMode: PreviewMode {
-        didSet { UserDefaults.standard.set(previewMode.rawValue, forKey: Self.previewModeKey) }
+        didSet {
+            defaults.set(previewMode.rawValue, forKey: Self.previewModeKey)
+            pushPreferencesToCloudIfNeeded()
+        }
     }
 
     var navBehavior: NavButtonBehavior {
-        didSet { UserDefaults.standard.set(navBehavior.rawValue, forKey: Self.navBehaviorKey) }
+        didSet {
+            defaults.set(navBehavior.rawValue, forKey: Self.navBehaviorKey)
+            pushPreferencesToCloudIfNeeded()
+        }
     }
 
     var fileTreeOpenBehavior: FileTreeOpenBehavior {
-        didSet { UserDefaults.standard.set(fileTreeOpenBehavior.rawValue, forKey: Self.fileTreeOpenBehaviorKey) }
+        didSet {
+            defaults.set(fileTreeOpenBehavior.rawValue, forKey: Self.fileTreeOpenBehaviorKey)
+            pushPreferencesToCloudIfNeeded()
+        }
     }
 
     var alwaysShowTabStripOnWide: Bool {
-        didSet { UserDefaults.standard.set(alwaysShowTabStripOnWide, forKey: Self.alwaysShowStripKey) }
+        didSet {
+            defaults.set(alwaysShowTabStripOnWide, forKey: Self.alwaysShowStripKey)
+            pushPreferencesToCloudIfNeeded()
+        }
     }
 
     /// 点文稿里指向别的文稿的链接时在新标签页中打开（作者要求加的设置，2026-12-10；默认开，和原来的行为一样）
     var opensFileLinksInNewTab: Bool {
-        didSet { UserDefaults.standard.set(opensFileLinksInNewTab, forKey: Self.fileLinksNewTabKey) }
+        didSet {
+            defaults.set(opensFileLinksInNewTab, forKey: Self.fileLinksNewTabKey)
+            pushPreferencesToCloudIfNeeded()
+        }
     }
 
     /// 粘贴或拖入图片时保存的格式（作者定，2026-12-14：原图 / PNG / HEIF，默认原图）。
     var imagePasteFormat: ImagePasteFormat {
-        didSet { UserDefaults.standard.set(imagePasteFormat.rawValue, forKey: Self.imagePasteFormatKey) }
+        didSet {
+            defaults.set(imagePasteFormat.rawValue, forKey: Self.imagePasteFormatKey)
+            pushPreferencesToCloudIfNeeded()
+        }
     }
 
     private struct WeakWindow {
@@ -464,10 +512,27 @@ final class SharedAppStore {
     }
     private static let editorPrefsKey = "mdmde_editorPrefs_v1"
 
-    init(store: WorkspaceStore = WorkspaceStore()) {
-        self.store = store
-        self.sessions = DocumentSessionPool(store: store)
-        let defaults = UserDefaults.standard
+    init(
+        store: WorkspaceStore? = nil,
+        defaults: UserDefaults = .standard,
+        iCloudSync: ICloudSyncService? = nil,
+        preferencesSync: CloudPreferencesSync? = nil
+    ) {
+        self.defaults = defaults
+        let isDefaultProductionSetup = (store == nil && iCloudSync == nil && preferencesSync == nil)
+        let resolvedStore = store ?? WorkspaceStore(
+            defaults: defaults,
+            initialICloudState: isDefaultProductionSetup ? .loading : nil
+        )
+        self.store = resolvedStore
+        self.sessions = DocumentSessionPool(store: resolvedStore)
+        let resolvedICloudSync = iCloudSync ?? (isDefaultProductionSetup ? ICloudSyncService() : nil)
+        let resolvedPrefSync = preferencesSync ?? (isDefaultProductionSetup ? CloudPreferencesSync(defaults: defaults) : nil)
+        self.iCloudSync = resolvedICloudSync
+        self.preferencesSync = resolvedPrefSync
+        self.syncsPreferencesWithICloud = resolvedPrefSync?.isEnabled
+            ?? (defaults.object(forKey: CloudPreferencesSync.syncEnabledDefaultsKey) as? Bool ?? true)
+
         expanded = Set(defaults.stringArray(forKey: Self.expandedKey) ?? [WorkspaceStore.defaultWorkspaceName])
 
         // 迁移旧版中文分区折叠键（例如 loc:本机 -> loc:local）
@@ -495,20 +560,30 @@ final class SharedAppStore {
             editorPreferences = EditorPreferences()
         }
 
-        // 书签暂时失效时保留对应工作区里的收藏与最近记录，防止下次重授权限时丢失
+        // 书签暂时失效或 iCloud 容器仍在异步解析时保留对应工作区里的收藏与最近记录，防止过早误删
         favorites = (defaults.stringArray(forKey: Self.favoritesKey) ?? []).filter {
-            store.isFile($0) || store.isFolder($0) || store.workspaceNeedsReauth(forPath: $0) || store.standaloneFileNeedsReauth(at: $0)
+            resolvedStore.isFile($0)
+                || resolvedStore.isFolder($0)
+                || resolvedStore.workspaceNeedsReauth(forPath: $0)
+                || resolvedStore.standaloneFileNeedsReauth(at: $0)
+                || resolvedStore.isPossiblyPendingICloudPath($0)
         }
         recent = (defaults.stringArray(forKey: Self.recentKey) ?? []).filter {
-            store.isFile($0) || store.workspaceNeedsReauth(forPath: $0) || store.standaloneFileNeedsReauth(at: $0)
+            resolvedStore.isFile($0)
+                || resolvedStore.workspaceNeedsReauth(forPath: $0)
+                || resolvedStore.standaloneFileNeedsReauth(at: $0)
+                || resolvedStore.isPossiblyPendingICloudPath($0)
         }
 
         if recent.isEmpty {
             let welcome = "\(WorkspaceStore.defaultWorkspaceName)/欢迎使用斟酌.md"
-            if store.isFile(welcome) {
+            if resolvedStore.isFile(welcome) {
                 recent = [welcome]
             }
         }
+
+        isInitialized = true
+        wireCloudServices()
 
         NotificationCenter.default.addObserver(
             forName: UIApplication.willTerminateNotification,
@@ -529,6 +604,146 @@ final class SharedAppStore {
                 self?.handleMemoryWarning()
             }
         }
+    }
+
+    private func wireCloudServices() {
+        preferencesSync?.onRemotePreferencesReceived = { [weak self] payload in
+            self?.applySyncedPreferences(payload)
+        }
+        preferencesSync?.onRemoteFavoritesReceived = { [weak self] canonicalFavorites in
+            self?.mergeRemoteICloudFavorites(canonicalFavorites)
+        }
+        preferencesSync?.start(currentLocalPreferences: { self.makeSyncedPreferencesPayload() })
+
+        iCloudSync?.onStateChanged = { [weak self] state in
+            guard let self else { return }
+            Task { @MainActor [weak self] in
+                await self?.handleICloudStateChange(state)
+            }
+        }
+        iCloudSync?.onMetadataDidUpdate = { [weak self] statuses in
+            guard let self else { return }
+            self.store.applyMetadataSyncStatuses(statuses)
+            Task { @MainActor [weak self] in
+                await self?.rescanAndCheckExternalModifications()
+            }
+        }
+        iCloudSync?.start()
+    }
+
+    private func handleICloudStateChange(_ state: ICloudAvailabilityState) async {
+        let oldNames = Set(store.workspaces.map(\.name))
+        await store.updateICloudState(state)
+        let newICloudWorkspaces = store.workspaces.filter { $0.kind == .iCloud && !oldNames.contains($0.name) }
+        if !newICloudWorkspaces.isEmpty {
+            setLocationSectionExpanded(.iCloud, true)
+        }
+        if state.isAvailable {
+            if let remoteFavs = preferencesSync?.remoteCanonicalFavorites {
+                mergeRemoteICloudFavorites(remoteFavs)
+            } else {
+                pushICloudFavoritesToCloudIfReady()
+            }
+        }
+        await sessions.checkExternalModifications()
+    }
+
+    func makeSyncedPreferencesPayload() -> SyncedPreferencesPayload {
+        SyncedPreferencesPayload(
+            showsLineNumbers: editorPreferences.showsLineNumbers,
+            lineHeightMultiple: editorPreferences.lineHeightMultiple,
+            fontSizeOffset: editorPreferences.fontSizeOffset,
+            maxLineWidth: editorPreferences.maxLineWidth,
+            usesOLEDBlack: editorPreferences.usesOLEDBlack,
+            themeRaw: editorPreferences.theme.rawValue,
+            previewModeRaw: previewMode.rawValue,
+            navBehaviorRaw: navBehavior.rawValue,
+            fileTreeOpenBehaviorRaw: fileTreeOpenBehavior.rawValue,
+            opensFileLinksInNewTab: opensFileLinksInNewTab,
+            alwaysShowTabStripOnWide: alwaysShowTabStripOnWide,
+            imagePasteFormatRaw: imagePasteFormat.rawValue
+        )
+    }
+
+    private func applySyncedPreferences(_ payload: SyncedPreferencesPayload) {
+        isApplyingCloudChange = true
+        defer { isApplyingCloudChange = false }
+
+        let nextEditor = EditorPreferences(
+            showsLineNumbers: payload.showsLineNumbers,
+            lineHeightMultiple: payload.lineHeightMultiple,
+            fontSizeOffset: payload.fontSizeOffset,
+            maxLineWidth: payload.maxLineWidth,
+            usesOLEDBlack: payload.usesOLEDBlack,
+            theme: AppTheme(fromStored: payload.themeRaw)
+        )
+        if editorPreferences != nextEditor { editorPreferences = nextEditor }
+
+        let nextPreview = PreviewMode(fromStored: payload.previewModeRaw)
+        if previewMode != nextPreview { previewMode = nextPreview }
+
+        let nextNav = NavButtonBehavior(fromStored: payload.navBehaviorRaw)
+        if navBehavior != nextNav { navBehavior = nextNav }
+
+        let nextOpenBehavior = FileTreeOpenBehavior(fromStored: payload.fileTreeOpenBehaviorRaw)
+        if fileTreeOpenBehavior != nextOpenBehavior { fileTreeOpenBehavior = nextOpenBehavior }
+
+        if opensFileLinksInNewTab != payload.opensFileLinksInNewTab {
+            opensFileLinksInNewTab = payload.opensFileLinksInNewTab
+        }
+        if alwaysShowTabStripOnWide != payload.alwaysShowTabStripOnWide {
+            alwaysShowTabStripOnWide = payload.alwaysShowTabStripOnWide
+        }
+
+        let nextPasteFormat = ImagePasteFormat(fromStored: payload.imagePasteFormatRaw)
+        if imagePasteFormat != nextPasteFormat { imagePasteFormat = nextPasteFormat }
+    }
+
+    private func mergeRemoteICloudFavorites(_ remoteCanonicalFavorites: [String]) {
+        guard syncsPreferencesWithICloud else { return }
+        let merged = ICloudFavoriteCodec.mergeFavorites(
+            localFavorites: favorites,
+            remoteCanonicalFavorites: remoteCanonicalFavorites,
+            roots: store.iCloudRootMappings(),
+            isPendingICloudLoad: store.isICloudContainerLoading,
+            isExistingLocalPath: { [store] path in
+                store.isFile(path) || store.isFolder(path)
+            }
+        )
+        guard merged != favorites else { return }
+        isApplyingCloudChange = true
+        defer { isApplyingCloudChange = false }
+        favorites = merged
+    }
+
+    private func pushPreferencesToCloudIfNeeded() {
+        guard isInitialized, syncsPreferencesWithICloud, !isApplyingCloudChange else { return }
+        preferencesSync?.pushPreferencesIfNeeded(makeSyncedPreferencesPayload())
+    }
+
+    private func pushICloudFavoritesToCloudIfReady() {
+        guard isInitialized,
+              syncsPreferencesWithICloud,
+              !isApplyingCloudChange,
+              !store.isICloudContainerLoading,
+              store.isICloudContainerAvailable
+        else { return }
+        let canonical = ICloudFavoriteCodec.extractCanonicalFavorites(
+            from: favorites,
+            roots: store.iCloudRootMappings()
+        )
+        preferencesSync?.pushICloudFavoritesIfNeeded(canonical)
+    }
+
+    func handleAppDidBecomeActive() {
+        iCloudSync?.resumeMonitoring()
+        if syncsPreferencesWithICloud {
+            preferencesSync?.pullFromCloudOrSeed(currentLocalPreferences: { self.makeSyncedPreferencesPayload() })
+        }
+    }
+
+    func handleAppDidEnterBackground() {
+        iCloudSync?.pauseMonitoring()
     }
 
     var registeredWindows: [WindowModel] {
@@ -681,7 +896,7 @@ final class SharedAppStore {
     private func persistPreferences() {
         let box = EditorPreferencesCodable(from: editorPreferences)
         if let data = try? JSONEncoder().encode(box) {
-            UserDefaults.standard.set(data, forKey: Self.editorPrefsKey)
+            defaults.set(data, forKey: Self.editorPrefsKey)
         }
     }
 }
@@ -731,6 +946,13 @@ final class WindowModel {
     var imagePasteFormat: ImagePasteFormat {
         get { shared.imagePasteFormat }
         set { shared.imagePasteFormat = newValue }
+    }
+    var syncsPreferencesWithICloud: Bool {
+        get { shared.syncsPreferencesWithICloud }
+        set { shared.syncsPreferencesWithICloud = newValue }
+    }
+    var iCloudState: ICloudAvailabilityState {
+        shared.iCloudState
     }
     var expanded: Set<String> {
         get { shared.expanded }
@@ -872,6 +1094,7 @@ final class WindowModel {
     }
 
     func handleSceneDidBecomeActive() {
+        shared.handleAppDidBecomeActive()
         Task {
             await shared.rescanAndCheckExternalModifications()
         }
@@ -884,6 +1107,7 @@ final class WindowModel {
 
     func handleSceneDidEnterBackground() {
         saveTabs()
+        shared.handleAppDidEnterBackground()
         shared.flushAllSessionsWithBackgroundTask()
     }
 
@@ -1785,6 +2009,18 @@ final class WindowModel {
         guard store.isFile(path), let url = store.url(for: path) else { return }
         if !forcePlainText && !store.isEditableTextFile(path) {
             collapsePersistentFileSheet()
+            if store.isCloudOnlyFile(path) {
+                showToast("正在从iCloud下载“\(WorkspacePath.name(of: path))”…")
+                Task {
+                    do {
+                        let localURL = try await store.ensureDownloaded(path: path)
+                        quickLookURL = localURL
+                    } catch {
+                        showError(title: "无法下载文件", message: error.localizedDescription)
+                    }
+                }
+                return
+            }
             // 系统的全屏快速查看，自带「完成」；原来放在面板里，SVG 等文件看完关不掉（作者指出）
             quickLookURL = url
             return
@@ -1971,9 +2207,9 @@ final class WindowModel {
             && !store.isInExternalDocuments(folder) && !store.workspaceNeedsReauth(forPath: folder)
     }
 
-    /// 这个文件夹里能不能再放文件夹：「斟酌（根目录）」下的文件夹会变成单独的根文件夹，不在这里建。
+    /// 这个文件夹里能不能再放文件夹：根目录散文件虚拟组下的文件夹会变成单独的根文件夹，不在这里建。
     func canAddFolders(in folder: String) -> Bool {
-        store.workspace(named: folder)?.origin != .appDocumentsLooseFiles
+        store.workspace(named: folder)?.isLooseFilesGroup != true
     }
 
     func handleFileImporterResult(_ result: Result<[URL], Error>, request: FileImporterRequest) {
@@ -2082,6 +2318,47 @@ final class WindowModel {
             defaultName: suggestion,
             showsLongPressHint: true
         )
+    }
+
+    /// 在专属 iCloud 容器根目录创建首个顶级文件夹或文稿（用于空 iCloud 分区入口）。
+    func requestCreateInICloud(_ kind: CreateItemKind) {
+        guard store.isICloudContainerAvailable else { return }
+        dismissKeyboard()
+        let destination: CreateItemDestination = .iCloudDocumentsRoot
+        let suggestion: String
+        switch kind {
+        case .file:
+            suggestion = store.suggestedNewDocumentName(at: destination)
+        case .folder:
+            suggestion = store.suggestedNewFolderName(at: destination)
+        }
+        createItemRequest = CreateItemRequest(kind: kind, destination: destination, defaultName: suggestion)
+    }
+
+    /// 触发下载云端未下载的文稿或文件。
+    func requestDownloadICloudItem(_ path: String) {
+        Task {
+            do {
+                _ = try await store.ensureDownloaded(path: path)
+            } catch {
+                showError(title: "下载失败", message: error.localizedDescription)
+            }
+        }
+    }
+
+    /// 在系统「文件」App 中打开专属 iCloud 容器目录。
+    func revealICloudContainerInFilesApp() {
+        guard let url = store.iCloudDocumentsDirectoryURL,
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return }
+        components.scheme = "shareddocuments"
+        guard let filesURL = components.url else { return }
+        UIApplication.shared.open(filesURL) { [weak self] opened in
+            guard !opened else { return }
+            MainActor.assumeIsolated {
+                self?.showError(title: "无法在“文件”中显示", message: "“文件”App打不开这个位置。")
+            }
+        }
     }
 
     func requestCreateDocument(in folder: String? = nil) {
@@ -2215,8 +2492,8 @@ final class WindowModel {
               store.isFile(item.path) || store.isFolder(item.path)
         else { return false }
         if item.operation == .cut && store.isRootWorkspace(item.path) { return false }
-        if store.workspace(named: item.path)?.origin == .appDocumentsLooseFiles { return false }
-        if store.workspace(named: destFolder)?.origin == .appDocumentsLooseFiles, store.isFolder(item.path) {
+        if store.workspace(named: item.path)?.isLooseFilesGroup == true { return false }
+        if store.workspace(named: destFolder)?.isLooseFilesGroup == true, store.isFolder(item.path) {
             return false
         }
         // 「外部文稿」只放外来的文稿
@@ -2297,8 +2574,12 @@ final class WindowModel {
         }
     }
 
-    /// 打开时间线、打开 Git：阶段 2 随 Git 工作台（libgit2）一起接入，现在只说明还没有（作者要求菜单项留着，2026-12-10）。
+    /// 打开时间线、打开 Git：iCloud 工作区与 Git 互斥；其余阶段 2 随 Git 工作台（libgit2）一起接入。
     func openGitOrTimeline(for path: String, isRoot: Bool) {
+        if store.isInICloudWorkspace(path) {
+            showToast("iCloud工作区不支持Git，同步.git可能导致仓库损坏")
+            return
+        }
         showToast(isRoot ? "Git工作台尚未推出" : "时间线尚未推出")
     }
 
@@ -2364,6 +2645,27 @@ final class WindowModel {
 
     func requestMove(_ paths: [String]) {
         activeSheet = .movePicker(MoveRequest(paths: paths))
+    }
+
+    func moveToICloudRoot(paths: [String]) {
+        Task {
+            do {
+                let result = try await sessions.withClosedDocuments(at: paths) {
+                    try await store.moveToICloudDocumentsRoot(paths: paths)
+                }
+                for (old, new) in result.mapping {
+                    shared.broadcastPathRewrite(from: old, to: new)
+                }
+                setLocationSectionExpanded(.iCloud, true)
+                if let first = result.mapping.values.first {
+                    let root = WorkspacePath.workspace(of: first)
+                    if !root.isEmpty { setExpanded(root, true) }
+                    revealTarget = first
+                }
+            } catch {
+                showError(title: "移动失败", message: error.localizedDescription)
+            }
+        }
     }
 
     func move(paths: [String], toFolder dest: String, policy: MoveConflictPolicy = .ask) {
@@ -2545,7 +2847,7 @@ final class WindowModel {
                         standaloneReauthNames.insert(WorkspacePath.name(of: p))
                         return entry
                     }
-                    if store.isFile(p) || store.workspaceNeedsReauth(forPath: p) {
+                    if store.isFile(p) || store.workspaceNeedsReauth(forPath: p) || store.isPossiblyPendingICloudPath(p) {
                         return entry
                     }
                     missingNames.append(WorkspacePath.name(of: p))
@@ -2570,7 +2872,10 @@ final class WindowModel {
         if let closed = saved.recentlyClosed {
             recentlyClosed = closed.filter { tab in
                 guard let p = tab.documentPath else { return false }
-                return store.isFile(p) || store.workspaceNeedsReauth(forPath: p) || store.standaloneFileNeedsReauth(at: p)
+                return store.isFile(p)
+                    || store.workspaceNeedsReauth(forPath: p)
+                    || store.standaloneFileNeedsReauth(at: p)
+                    || store.isPossiblyPendingICloudPath(p)
             }
         }
 
@@ -2705,10 +3010,13 @@ extension WindowModel {
         UIPasteboard.general.setItems([item], options: [:])
     }
 
-    /// 等待保存期间，别的窗口可能已经改名、移走文件或换了同名工作区。
+    /// 等待保存期间，别的窗口可能已经改名、移走文件或换了同名工作区；若文件仅在云端则先下载到位。
     func prepareForTransfer(_ path: String, expectedURL: URL) async throws {
         guard store.transferURL(for: path) == expectedURL else {
             throw FileOperationBlocked.changed(WorkspacePath.name(of: path))
+        }
+        if store.isCloudOnlyFile(path) {
+            _ = try await store.ensureDownloaded(path: path)
         }
         try await sessions.flushSaves(under: path)
         guard store.transferURL(for: path) == expectedURL, FileManager.default.fileExists(atPath: expectedURL.path)

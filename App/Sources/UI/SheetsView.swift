@@ -187,7 +187,7 @@ struct MovePickerSheet: View {
 
     private var candidateFolders: [String] {
         model.store.allFoldersSorted.filter { folder in
-            if let ws = model.store.workspace(named: folder), ws.origin == .appDocumentsLooseFiles || ws.isExternalSingleFiles {
+            if let ws = model.store.workspace(named: folder), ws.isLooseFilesGroup || ws.isExternalSingleFiles {
                 return false
             }
             if model.store.workspaceNeedsReauth(forPath: folder) { return false }
@@ -197,33 +197,66 @@ struct MovePickerSheet: View {
         }
     }
 
+    private var canMoveToICloudRoot: Bool {
+        guard model.store.isICloudContainerAvailable else { return false }
+        return !request.paths.contains { moving in
+            model.store.workspace(named: WorkspacePath.workspace(of: moving))?.origin == .iCloudDocumentsLooseFiles
+                && WorkspacePath.parent(of: moving) == WorkspaceStore.iCloudLooseFilesWorkspaceName
+        }
+    }
+
     var body: some View {
         NavigationStack {
-            List(candidateFolders, id: \.self) { folder in
-                Button {
-                    dismiss()
-                    model.move(paths: request.paths, toFolder: folder)
-                } label: {
-                    Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(WorkspacePath.name(of: folder))
-                                .foregroundStyle(.primary)
-                            let parent = WorkspacePath.parent(of: folder)
-                            if !parent.isEmpty {
-                                Text(parent)
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.head)
+            List {
+                if canMoveToICloudRoot {
+                    Section("iCloud") {
+                        Button {
+                            dismiss()
+                            model.moveToICloudRoot(paths: request.paths)
+                        } label: {
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("iCloud云盘（斟酌）")
+                                        .foregroundStyle(.primary)
+                                    Text("移到iCloud根目录")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } icon: {
+                                Image(systemName: "icloud")
                             }
                         }
-                    } icon: {
-                        Image(systemName: "folder")
+                    }
+                }
+
+                Section {
+                    ForEach(candidateFolders, id: \.self) { folder in
+                        Button {
+                            dismiss()
+                            model.move(paths: request.paths, toFolder: folder)
+                        } label: {
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(WorkspacePath.name(of: folder))
+                                        .foregroundStyle(.primary)
+                                    let parent = WorkspacePath.parent(of: folder)
+                                    if !parent.isEmpty {
+                                        Text(parent)
+                                            .font(.footnote)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.head)
+                                    }
+                                }
+                            } icon: {
+                                Image(systemName: "folder")
+                            }
+                        }
                     }
                 }
             }
             .overlay {
-                if candidateFolders.isEmpty {
+                if candidateFolders.isEmpty && !canMoveToICloudRoot {
                     ContentUnavailableView("没有可移入的文件夹", systemImage: "folder")
                 }
             }
@@ -417,6 +450,24 @@ struct SettingsSheet: View {
                 }
 
                 Section {
+                    LabeledContent("状态", value: model.iCloudState.statusLabel)
+                    Toggle("同步设置与个人收藏", isOn: $model.syncsPreferencesWithICloud)
+                    if model.store.isICloudContainerAvailable {
+                        Button("在“文件”中打开iCloud文件夹") {
+                            model.revealICloudContainerInFilesApp()
+                        }
+                    }
+                } header: {
+                    Text("iCloud")
+                } footer: {
+                    if case .unavailable(let reason) = model.iCloudState {
+                        Text(reason.detailMessage)
+                    } else {
+                        Text("文稿保存在“文件”App的“iCloud云盘 › 斟酌”中，顶级文件夹平铺显示。开启同步后，通用设置与iCloud文件夹中的个人收藏会在设备间保持一致；iCloud工作区不提供Git。")
+                    }
+                }
+
+                Section {
                     Picker("图片格式", selection: $model.imagePasteFormat) {
                         ForEach(ImagePasteFormat.allCases) { format in
                             Text(format.displayTitle).tag(format)
@@ -428,7 +479,15 @@ struct SettingsSheet: View {
                         NavigationLink {
                             AssetFolderSettingView(workspace: workspace)
                         } label: {
-                            LabeledContent(workspace.name, value: "\(setting.placement.displayTitle) · \(setting.folderName)")
+                            LabeledContent {
+                                Text("\(setting.placement.displayTitle) · \(setting.folderName)")
+                            } label: {
+                                if workspace.kind == .iCloud {
+                                    Label(workspace.name, systemImage: "icloud")
+                                } else {
+                                    Text(workspace.name)
+                                }
+                            }
                         }
                     }
                 } header: {

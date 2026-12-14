@@ -1,2 +1,3 @@
-/* 中文系统下桌面图标名称（docs/naming.md） */
+/* 中文系统下桌面图标名称与 iCloud 云盘文件夹名称（docs/naming.md） */
 "CFBundleDisplayName" = "斟酌";
+"NSUbiquitousContainerName" = "斟酌";

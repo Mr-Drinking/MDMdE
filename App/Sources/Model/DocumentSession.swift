@@ -35,6 +35,7 @@ final class DocumentSession {
     }
 
     private(set) var isLoaded = false
+    private(set) var isDownloadingFromICloud = false
     private(set) var loadError: String?
     /// 供预览页、大纲、缩略图按需刷新，不把整篇大字符串塞进 SwiftUI 属性。
     private(set) var textRevision: Int = 0
@@ -90,10 +91,13 @@ final class DocumentSession {
     @ObservationIgnored private let imagePasteFormat: () -> ImagePasteFormat
     /// 往磁盘上加了文件（附件），文件列表要重新扫描。
     @ObservationIgnored private let onFilesChanged: () -> Void
+    /// 若打开时磁盘上仍是 `.文件名.icloud` 占位符，先触发下载再交给 UIDocument。
+    @ObservationIgnored private let initialPlaceholderURL: URL?
 
     init(
         logicalPath: String,
         fileURL: URL,
+        placeholderURL: URL? = nil,
         isStandaloneFile: Bool,
         preferences: EditorPreferences,
         onOpenLink: @escaping (String, Bool?) -> Void,
@@ -107,6 +111,7 @@ final class DocumentSession {
         self.isMarkdown = WorkspaceStore.isMarkdownFile(logicalPath)
         self.isStandaloneFile = isStandaloneFile
         self.document = MarkdownDocument(fileURL: fileURL)
+        self.initialPlaceholderURL = placeholderURL
         self.defaultPreferences = preferences
         self.onOpenLink = onOpenLink
         self.onShowToast = onShowToast
@@ -324,6 +329,25 @@ final class DocumentSession {
     private func openDocument(snapshot: SavedViewportSnapshot?) async {
         defer { openingTask = nil }
         pendingSnapshot = snapshot
+
+        let needsICloudDownload = initialPlaceholderURL != nil
+            || ICloudSyncService.syncStatus(forDiskURL: fileURL, isPlaceholder: false).isCloudOnly
+        if needsICloudDownload {
+            isDownloadingFromICloud = true
+            do {
+                _ = try await ICloudSyncService.ensureDownloaded(at: fileURL, placeholderURL: initialPlaceholderURL)
+                isDownloadingFromICloud = false
+                onFilesChanged()
+            } catch {
+                isDownloadingFromICloud = false
+                loadError = error.localizedDescription
+                return
+            }
+        } else {
+            // 若本地是旧版缓存（.downloaded），非阻塞催促系统拉取云端更新
+            ICloudSyncService.triggerDownloadIfNeeded(at: fileURL, placeholderURL: nil)
+        }
+
         knownDiskModificationDate = currentDiskModificationDate()
 
         let success = await document.open()
@@ -345,7 +369,7 @@ final class DocumentSession {
             isLoaded = true
             textRevision += 1
             knownDiskModificationDate = currentDiskModificationDate()
-            if document.documentState.contains(.inConflict) {
+            if document.documentState.contains(.inConflict) || !document.unresolvedConflictVersions().isEmpty {
                 refreshConflictState()
             }
         } else {
@@ -477,7 +501,8 @@ final class DocumentSession {
     /// 回到前台或文件提供器变更后调用：比对磁盘修改时间检测外部改动（ADR-007）。
     func checkExternalModification() async {
         guard isLoaded, !isClosed, savingTask == nil, closingTask == nil else { return }
-        if document.documentState.contains(.inConflict) {
+        ICloudSyncService.triggerDownloadIfNeeded(at: fileURL, placeholderURL: nil)
+        if document.documentState.contains(.inConflict) || !document.unresolvedConflictVersions().isEmpty {
             refreshConflictState()
             return
         }
@@ -861,6 +886,7 @@ final class DocumentSessionPool {
         let created = DocumentSession(
             logicalPath: path,
             fileURL: fileURL,
+            placeholderURL: store?.placeholderURL(for: path),
             isStandaloneFile: isStandaloneFile,
             preferences: preferences,
             onOpenLink: onOpenLink,

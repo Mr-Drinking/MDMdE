@@ -61,6 +61,8 @@ struct DocumentTabView: View {
             Group {
                 if model.sessions.isBusy(path) {
                     ProgressView("正在处理文稿…")
+                } else if model.store.isPossiblyPendingICloudPath(path) {
+                    ProgressView("正在连接iCloud…")
                 } else if model.store.standaloneFileNeedsReauth(at: path) {
                     ContentUnavailableView(
                         "无法访问外部文稿",
@@ -122,6 +124,9 @@ private struct DocumentSessionContentView: View {
             Group {
                 if let error = session.loadError {
                     ContentUnavailableView("无法打开", systemImage: "exclamationmark.triangle", description: Text(error))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if session.isDownloadingFromICloud {
+                    ProgressView("正在从iCloud下载…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if !session.isLoaded {
                     ProgressView("正在打开…")

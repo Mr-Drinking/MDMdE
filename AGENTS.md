@@ -14,6 +14,8 @@ MDMdE（Mr. Drinking's Markdown Editor，中文区叫「斟酌」）：iOS / iPa
 - `samples/`：测试文档。改了样例要重跑依赖它的测试。
 - `scripts/`：构建脚本共用的工具，比如第三方声明的生成器 `third-party-notices.mjs`；npm 包里没带许可证全文的，
   从上游取来放在 `scripts/third-party-licenses/<名称>@<版本>/`。
+  TestFlight 的构建状态、测试内容和测试员反馈用 `testflight.mjs` 查看和填写，走 App Store Connect API，密钥放在仓库外（见文件开头）。
+  `xcodebuild`、`altool` 都写不了测试内容。
 
 ## 常用命令
 

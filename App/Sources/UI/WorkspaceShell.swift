@@ -572,7 +572,7 @@ private struct WindowModals: ViewModifier {
                 }
             }
             .onChange(of: model.renameRequest) { _, req in
-                if let req { renameText = WorkspacePath.name(of: req.path) }
+                if let req { renameText = model.store.editableNameForRename(of: req.path) }
             }
             .alert(
                 deleteTitle,
@@ -723,7 +723,7 @@ private struct WindowModals: ViewModifier {
                 }
             }
             .alert(
-                "从列表中移除“\(model.pendingRemoveWorkspace ?? "")”？",
+                "从列表中移除“\(WorkspacePath.name(of: model.pendingRemoveWorkspace ?? ""))”？",
                 isPresented: Binding(
                     get: { isActive && model.pendingRemoveWorkspace != nil },
                     set: { if isActive && !$0 { model.pendingRemoveWorkspace = nil } }
@@ -740,7 +740,7 @@ private struct WindowModals: ViewModifier {
                 Text("只从斟酌的列表中移除，不会删除这个文件夹里的文件。")
             }
             .alert(
-                "删除文件夹“\(model.pendingDeleteAppFolder ?? "")”？",
+                "删除文件夹“\(WorkspacePath.name(of: model.pendingDeleteAppFolder ?? ""))”？",
                 isPresented: Binding(
                     get: { isActive && model.pendingDeleteAppFolder != nil },
                     set: { if isActive && !$0 { model.pendingDeleteAppFolder = nil } }

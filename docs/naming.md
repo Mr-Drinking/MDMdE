@@ -19,6 +19,6 @@
   `io.github.<用户名>` 对应的是 GitHub 用户名 `mr-drinking`，即 `mr-drinking.github.io` 倒过来写；改用户名之前要想到这一点。
 - **商店名称不能与已有 App 重名。** 目前确认没有重名（2026-12-05）。在 App Store Connect 新建 App 记录时还会再校验一次，建议尽早建好把名字占住。
 - **由包名派生的标识符**按同一个前缀起名：iCloud 容器 `iCloud.io.github.mr-drinking.mdmde`，App 组 `group.io.github.mr-drinking.mdmde`。
-  连字符在这两类标识符里是否允许没有核实过，建记录时确认。
+  iCloud 容器标识已核实允许连字符（遵循逆向域名规范）；App 组标识符待建记录时确认。
 - **代码里的标识符用小写的 `mdmde`**（模块名、URL 协议、文件名），避免大小写不一致。
   预览页与工作区文件的自定义协议可以叫 `mdmde-preview`、`mdmde-file`。

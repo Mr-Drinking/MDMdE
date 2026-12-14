@@ -22,8 +22,10 @@ targets:
         type: group
         includes: [AppIcon.icon]
         buildPhase: resources
-      - path: App/Resources/zh-Hans.lproj
-      - path: App/Resources/en.lproj
+      - path: App/Resources/zh-Hans.lproj/InfoPlist.strings
+        buildPhase: resources
+      - path: App/Resources/en.lproj/InfoPlist.strings
+        buildPhase: resources
       # 隐私清单：用到的需声明原因的接口（UserDefaults、文件时间戳）及原因代码，见 ADR-009
       - path: App/Resources/PrivacyInfo.xcprivacy
         buildPhase: resources
@@ -68,12 +70,11 @@ targets:
           - en
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
-        # 专属 iCloud 云盘容器（在「文件」App 的 iCloud 云盘里显示为「斟酌」/「MDMdE」）
+        # 专属 iCloud 云盘容器（省略 NSUbiquitousContainerName，由系统自动跟随本地化 CFBundleDisplayName 显示「斟酌」/「MDMdE」）
         NSUbiquitousContainers:
           iCloud.io.github.mr-drinking.mdmde:
             NSUbiquitousContainerIsDocumentScopePublic: true
             NSUbiquitousContainerSupportedFolderLevels: Any
-            NSUbiquitousContainerName: 斟酌
         # 出口合规：只用系统自带的加密，不含非豁免加密（ADR-009）。接入 libgit2 的 HTTPS、SSH 前要重新判断
         ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}

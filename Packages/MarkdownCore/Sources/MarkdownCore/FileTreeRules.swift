@@ -98,26 +98,63 @@ public enum FileTreeSeparatorRules {
     }
 }
 
+/// 工具栏「＋」新建文稿/文件夹的默认存放位置（设置 › iCloud）。
+public enum DefaultCreateLocation: String, CaseIterable, Identifiable, Codable, Sendable {
+    case local
+    case iCloud
+
+    public var id: Self { self }
+
+    public init(fromStored raw: String) {
+        switch raw {
+        case "iCloud", "icloud": self = .iCloud
+        default: self = .local
+        }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.init(fromStored: (try? container.decode(String.self)) ?? "local")
+    }
+}
+
 /// 新建文稿/文件夹的目标位置。
 public enum CreateItemDestination: Equatable, Sendable {
     /// 已存在的逻辑文件夹（例如「斟酌笔记」、子文件夹或外部文件夹）。
     case folder(String)
-    /// 工具栏指定的内置目录，不能按显示名查找同名的外部工作区。
+    /// 工具栏指定的本机内置目录，不能按显示名查找同名的外部工作区。
     case builtIn(String)
-    /// App 文稿根目录（`Documents/`）：「斟酌笔记」不存在时，文件面板「＋」新建落到这里。
+    /// 工具栏指定的 iCloud 内置目录（`iCloud Container/Documents/斟酌笔记`）。
+    case iCloudBuiltIn(String)
+    /// App 文稿根目录（`Documents/`）：本机「斟酌笔记」不存在时，文件面板「＋」新建落到这里。
     case appDocumentsRoot
-    /// 专属 iCloud 容器文稿根目录（`iCloud Container/Documents/`）。
+    /// 专属 iCloud 容器文稿根目录（`iCloud Container/Documents/`）：iCloud「斟酌笔记」不存在时落到这里。
     case iCloudDocumentsRoot
 }
 
 /// 文件面板「＋」新建文稿/文件夹的目标位置与弹窗提示规则。
 public enum FileTreeCreateRules {
-    /// 「斟酌笔记」存在就建在其下，不在就建在根目录。
+    /// 本机模式：「斟酌笔记」存在就建在其下，不在就建在根目录。
     public static func toolbarDestination(
         hasDefaultWorkspace: Bool,
         defaultWorkspaceName: String = "斟酌笔记"
     ) -> CreateItemDestination {
         hasDefaultWorkspace ? .builtIn(defaultWorkspaceName) : .appDocumentsRoot
+    }
+
+    /// 结合设置里的默认新建位置（本地 / iCloud）：两边规则完全对称，对应位置的「斟酌笔记」存在就建在其下，不在就建在对应根目录。
+    /// iCloud 不可用或已关闭时自动回落到本地。
+    public static func toolbarDestination(
+        defaultLocation: DefaultCreateLocation,
+        hasLocalDefaultWorkspace: Bool,
+        hasICloudDefaultWorkspace: Bool,
+        isICloudAvailable: Bool,
+        defaultWorkspaceName: String = "斟酌笔记"
+    ) -> CreateItemDestination {
+        if defaultLocation == .iCloud && isICloudAvailable {
+            return hasICloudDefaultWorkspace ? .iCloudBuiltIn(defaultWorkspaceName) : .iCloudDocumentsRoot
+        }
+        return hasLocalDefaultWorkspace ? .builtIn(defaultWorkspaceName) : .appDocumentsRoot
     }
 
     /// 各层目录的扫描都忽略隐藏项，不能创建无法从文件面板打开的项目。
@@ -154,8 +191,20 @@ public enum FileTreeCreateRules {
     ) -> String {
         let locationPrefix: String
         switch destination {
-        case .folder(let folder), .builtIn(let folder):
+        case .builtIn(let folder):
             locationPrefix = "在“\(WorkspacePath.name(of: folder))”中创建"
+        case .iCloudBuiltIn(let folder):
+            locationPrefix = "在iCloud的“\(WorkspacePath.name(of: folder))”中创建"
+        case .folder(let folder):
+            let displayName = WorkspacePath.name(of: folder)
+            if WorkspacePath.isICloudContainerPath(folder),
+               WorkspacePath.relative(folder).isEmpty,
+               !displayName.contains("iCloud")
+            {
+                locationPrefix = "在iCloud的“\(displayName)”中创建"
+            } else {
+                locationPrefix = "在“\(displayName)”中创建"
+            }
         case .appDocumentsRoot:
             locationPrefix = "在根目录中创建"
         case .iCloudDocumentsRoot:

@@ -2,19 +2,24 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 基于 NSUbiquitousKeyValueStore 的跨设备通用偏好与 iCloud 个人收藏同步：
-//   · 同步通用设置（编辑器排版、外观、预览、标签页与图片格式偏好）；
-//   · 同步专属 iCloud 容器内的个人收藏（存储容器规范相对路径，自动适配不同设备的平铺重名序号）；
-//   · 不跨设备同步设备专属状态（外部文件夹书签、打开的标签页、窗口分栏状态、本机目录收藏）。
+// 基于 NSUbiquitousKeyValueStore 的同类设备设置同步与跨设备 iCloud 个人收藏同步（作者定，2026-12-14）：
+//   · iPhone 设置只与 iPhone 同步，iPad 设置只与 iPad 同步（按 SyncDeviceFamily 分桶）；
+//   · 每个偏好字段独立占一个 KVS 键，且仅推送相对本机基线实际改动的键，避免多台设备改不同设置互相覆盖；
+//   · 专属 iCloud 容器内的个人收藏在所有设备间同步（存储容器规范相对路径）。
 
 import Foundation
 import MarkdownCore
+import UIKit
 
 /// 可测试的键值云存储抽象（正式环境包装 `NSUbiquitousKeyValueStore.default`，测试可注入内存实现）。
 protocol KeyValueCloudStoring: AnyObject {
-    func data(forKey key: String) -> Data?
+    func bool(forKey key: String) -> Bool?
+    func double(forKey key: String) -> Double?
+    func string(forKey key: String) -> String?
     func stringArray(forKey key: String) -> [String]?
-    func set(_ data: Data?, forKey key: String)
+    func set(_ value: Bool, forKey key: String)
+    func set(_ value: Double, forKey key: String)
+    func set(_ value: String, forKey key: String)
     func set(_ strings: [String]?, forKey key: String)
     @discardableResult func synchronize() -> Bool
     var notificationObject: AnyObject? { get }
@@ -27,16 +32,36 @@ final class SystemUbiquitousKeyValueStore: KeyValueCloudStoring {
         self.backing = backing
     }
 
-    func data(forKey key: String) -> Data? {
-        backing.data(forKey: key)
+    func bool(forKey key: String) -> Bool? {
+        guard let obj = backing.object(forKey: key) else { return nil }
+        if let value = obj as? Bool { return value }
+        return (obj as? NSNumber)?.boolValue
+    }
+
+    func double(forKey key: String) -> Double? {
+        guard let obj = backing.object(forKey: key) else { return nil }
+        if let value = obj as? Double { return value }
+        return (obj as? NSNumber)?.doubleValue
+    }
+
+    func string(forKey key: String) -> String? {
+        backing.string(forKey: key)
     }
 
     func stringArray(forKey key: String) -> [String]? {
         backing.array(forKey: key) as? [String]
     }
 
-    func set(_ data: Data?, forKey key: String) {
-        backing.set(data, forKey: key)
+    func set(_ value: Bool, forKey key: String) {
+        backing.set(value, forKey: key)
+    }
+
+    func set(_ value: Double, forKey key: String) {
+        backing.set(value, forKey: key)
+    }
+
+    func set(_ value: String, forKey key: String) {
+        backing.set(value, forKey: key)
     }
 
     func set(_ strings: [String]?, forKey key: String) {
@@ -51,21 +76,23 @@ final class SystemUbiquitousKeyValueStore: KeyValueCloudStoring {
     var notificationObject: AnyObject? { backing }
 }
 
-/// 负责通用偏好设置与专属 iCloud 容器收藏的双向键值同步，带回环防护。
+/// 负责同类设备偏好设置与全设备 iCloud 个人收藏的双向键值同步，带字段级差分与回环防护。
 final class CloudPreferencesSync {
-    static let preferencesKey = "mdmde_synced_preferences_v1"
     static let iCloudFavoritesKey = "mdmde_synced_icloud_favorites_v1"
     static let syncEnabledDefaultsKey = "mdmde_syncsPreferencesWithICloud_v1"
 
+    let deviceFamily: SyncDeviceFamily
     private let cloudStore: KeyValueCloudStoring
     private let defaults: UserDefaults
     private var observer: NSObjectProtocol?
 
     /// 正在把云端变更写回本机状态，期间禁止反向推回云端造成死循环。
     private(set) var isApplyingRemoteChange = false
-    /// 必须先完成首次 `start()` 拉取，才允许把本机变更推向云端，防止新设备启动初始化时用默认值抹掉云端数据。
+    /// 标记是否已完成 `start()` 监听挂载，避免 `SharedAppStore.init` 给属性赋初始值期间触发写入。
     private(set) var hasStarted = false
-    /// 最近一次从云端读到（或同步写出）的 iCloud 容器规范收藏路径列表。
+    /// 最近一次已知的本机偏好快照，用于差分只推用户真正修改过的字段。
+    private var baselinePreferences: SyncedPreferencesPayload?
+    /// 最近一次从云端读到（或本机用户主动同步写出）的 iCloud 容器规范收藏路径列表。
     private(set) var remoteCanonicalFavorites: [String]?
 
     var isEnabled: Bool {
@@ -74,15 +101,22 @@ final class CloudPreferencesSync {
         }
     }
 
-    var onRemotePreferencesReceived: ((SyncedPreferencesPayload) -> Void)?
+    var onRemotePreferenceOverridesReceived: (([SyncedPreferenceField: SyncedPreferenceValue]) -> Void)?
     var onRemoteFavoritesReceived: (([String]) -> Void)?
+    var onAccountDidChange: (() -> Void)?
+
+    static func currentDeviceFamily() -> SyncDeviceFamily {
+        UIDevice.current.userInterfaceIdiom == .pad ? .pad : .phone
+    }
 
     init(
         cloudStore: KeyValueCloudStoring = SystemUbiquitousKeyValueStore(),
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        deviceFamily: SyncDeviceFamily = CloudPreferencesSync.currentDeviceFamily()
     ) {
         self.cloudStore = cloudStore
         self.defaults = defaults
+        self.deviceFamily = deviceFamily
         self.isEnabled = defaults.object(forKey: Self.syncEnabledDefaultsKey) as? Bool ?? true
     }
 
@@ -92,8 +126,9 @@ final class CloudPreferencesSync {
         }
     }
 
-    /// 启动监听并执行首次拉取（云端已有值则回填本机，云端为空则上传当前本机值）。
-    func start(currentLocalPreferences: () -> SyncedPreferencesPayload) {
+    /// 启动监听并执行首次拉取（云端已有键则逐字段回填本机；读到 nil 时保持静默，不反推本机默认值覆盖云端）。
+    func start(initialLocalPreferences: SyncedPreferencesPayload) {
+        baselinePreferences = initialLocalPreferences
         if observer == nil {
             observer = NotificationCenter.default.addObserver(
                 forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
@@ -109,29 +144,32 @@ final class CloudPreferencesSync {
         }
         hasStarted = true
         guard isEnabled else { return }
-        pullFromCloudOrSeed(currentLocalPreferences: currentLocalPreferences)
+        pullFromCloud()
     }
 
-    /// 重新开启同步开关时立即同步一次。
-    func setEnabled(_ enabled: Bool, currentLocalPreferences: () -> SyncedPreferencesPayload, currentCanonicalFavorites: [String]?) {
+    /// 重新开启同步开关时立即从云端拉取一次（云端已有键优先回填；若本机已有非空 iCloud 收藏且云端尚无记录，补传一次）。
+    func setEnabled(
+        _ enabled: Bool,
+        currentLocalPreferences: SyncedPreferencesPayload,
+        currentCanonicalFavorites: [String]?
+    ) {
         isEnabled = enabled
+        baselinePreferences = currentLocalPreferences
         guard enabled else { return }
-        pullFromCloudOrSeed(currentLocalPreferences: currentLocalPreferences)
+        pullFromCloud()
         if remoteCanonicalFavorites == nil, let currentCanonicalFavorites, !currentCanonicalFavorites.isEmpty {
             pushICloudFavoritesIfNeeded(currentCanonicalFavorites)
         }
     }
 
-    func pullFromCloudOrSeed(currentLocalPreferences: () -> SyncedPreferencesPayload) {
+    /// 仅从云端拉取并应用当前设备类别桶内已有的键与收藏，绝不在读到 `nil` 时用默认值或空数组覆盖云端。
+    func pullFromCloud() {
         guard isEnabled else { return }
         _ = cloudStore.synchronize()
 
-        if let data = cloudStore.data(forKey: Self.preferencesKey),
-           let payload = SyncedPreferencesPayload.decode(from: data)
-        {
-            applyRemotePreferences(payload)
-        } else {
-            pushPreferencesIfNeeded(currentLocalPreferences())
+        let overrides = readRemotePreferenceOverrides(restrictingTo: nil)
+        if !overrides.isEmpty {
+            applyRemotePreferenceOverrides(overrides)
         }
 
         if let remoteFavs = cloudStore.stringArray(forKey: Self.iCloudFavoritesKey) {
@@ -140,12 +178,27 @@ final class CloudPreferencesSync {
         }
     }
 
+    /// 差分推送：仅把相对上次基线实际发生改动的字段写入当前设备类别对应的独立 KVS 键。
     func pushPreferencesIfNeeded(_ payload: SyncedPreferencesPayload) {
         guard hasStarted, isEnabled, !isApplyingRemoteChange else { return }
-        guard let encoded = payload.encodedData() else { return }
-        if cloudStore.data(forKey: Self.preferencesKey) == encoded { return }
-        cloudStore.set(encoded, forKey: Self.preferencesKey)
-        _ = cloudStore.synchronize()
+        let baseline = baselinePreferences
+        var wroteAny = false
+        for field in SyncedPreferenceField.allCases {
+            let newValue = payload.value(for: field)
+            if let baseline, baseline.value(for: field) == newValue {
+                continue
+            }
+            let key = field.kvsKey(for: deviceFamily)
+            if readFieldValue(field, forKey: key) == newValue {
+                continue
+            }
+            writeFieldValue(newValue, forKey: key)
+            wroteAny = true
+        }
+        baselinePreferences = payload
+        if wroteAny {
+            _ = cloudStore.synchronize()
+        }
     }
 
     func pushICloudFavoritesIfNeeded(_ canonicalFavorites: [String]) {
@@ -162,30 +215,69 @@ final class CloudPreferencesSync {
 
     /// 处理系统发来的 `NSUbiquitousKeyValueStore.didChangeExternallyNotification`（同时供单元测试直接驱动）。
     func handleExternalChange(reason: Int?, changedKeys: [String]?) {
+        if let reason, reason == NSUbiquitousKeyValueStoreAccountChange {
+            remoteCanonicalFavorites = nil
+            onAccountDidChange?()
+        }
         guard isEnabled else { return }
         if let reason, reason == NSUbiquitousKeyValueStoreQuotaViolationChange {
             return
         }
-        let keySet = changedKeys.map(Set.init)
-        let shouldCheckPrefs = keySet == nil || keySet?.contains(Self.preferencesKey) == true
-        let shouldCheckFavs = keySet == nil || keySet?.contains(Self.iCloudFavoritesKey) == true
 
-        if shouldCheckPrefs,
-           let data = cloudStore.data(forKey: Self.preferencesKey),
-           let payload = SyncedPreferencesPayload.decode(from: data)
-        {
-            applyRemotePreferences(payload)
+        let keySet = changedKeys.map(Set.init)
+        let overrides = readRemotePreferenceOverrides(restrictingTo: keySet)
+        if !overrides.isEmpty {
+            applyRemotePreferenceOverrides(overrides)
         }
+
+        let shouldCheckFavs = keySet == nil || keySet?.contains(Self.iCloudFavoritesKey) == true
         if shouldCheckFavs, let remoteFavs = cloudStore.stringArray(forKey: Self.iCloudFavoritesKey) {
             remoteCanonicalFavorites = remoteFavs
             applyRemoteFavorites(remoteFavs)
         }
     }
 
-    private func applyRemotePreferences(_ payload: SyncedPreferencesPayload) {
+    private func readRemotePreferenceOverrides(
+        restrictingTo keySet: Set<String>?
+    ) -> [SyncedPreferenceField: SyncedPreferenceValue] {
+        var result: [SyncedPreferenceField: SyncedPreferenceValue] = [:]
+        for field in SyncedPreferenceField.allCases {
+            let key = field.kvsKey(for: deviceFamily)
+            if let keySet, !keySet.contains(key) { continue }
+            if let value = readFieldValue(field, forKey: key) {
+                result[field] = value
+            }
+        }
+        return result
+    }
+
+    private func readFieldValue(_ field: SyncedPreferenceField, forKey key: String) -> SyncedPreferenceValue? {
+        switch field {
+        case .showsLineNumbers, .usesOLEDBlack, .opensFileLinksInNewTab, .alwaysShowTabStripOnWide:
+            return cloudStore.bool(forKey: key).map(SyncedPreferenceValue.bool)
+        case .lineHeightMultiple, .fontSizeOffset, .maxLineWidth:
+            return cloudStore.double(forKey: key).map(SyncedPreferenceValue.double)
+        case .themeRaw, .previewModeRaw, .navBehaviorRaw, .fileTreeOpenBehaviorRaw,
+             .imagePasteFormatRaw, .defaultCreateLocationRaw, .copyPathStyleRaw:
+            return cloudStore.string(forKey: key).map(SyncedPreferenceValue.string)
+        }
+    }
+
+    private func writeFieldValue(_ value: SyncedPreferenceValue, forKey key: String) {
+        switch value {
+        case .bool(let v): cloudStore.set(v, forKey: key)
+        case .double(let v): cloudStore.set(v, forKey: key)
+        case .string(let v): cloudStore.set(v, forKey: key)
+        }
+    }
+
+    private func applyRemotePreferenceOverrides(_ overrides: [SyncedPreferenceField: SyncedPreferenceValue]) {
         isApplyingRemoteChange = true
         defer { isApplyingRemoteChange = false }
-        onRemotePreferencesReceived?(payload)
+        if let baseline = baselinePreferences {
+            baselinePreferences = baseline.applying(overrides)
+        }
+        onRemotePreferenceOverridesReceived?(overrides)
     }
 
     private func applyRemoteFavorites(_ favorites: [String]) {

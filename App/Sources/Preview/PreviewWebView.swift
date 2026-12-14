@@ -134,7 +134,7 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
     static let origin = "mdmde-asset://ws/"
 
     private static let allowedExtensions: Set<String> = [
-        "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "bmp", "ico", "svg",
+        "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "bmp", "ico", "svg", "tif", "tiff",
         "mp4", "m4v", "mov", "webm", "mp3", "m4a", "wav", "ogg", "aac", "flac",
     ]
 
@@ -180,6 +180,7 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         PreviewSchemeSupport.serveLocalFile(
             resolved.fileURL,
             placeholderURL: resolved.placeholderURL,
+            checksICloud: true,
             for: task,
             id: id,
             url: url,
@@ -213,6 +214,8 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         guard url.scheme == Self.scheme, url.host() == "ws" else { return nil }
         guard let root = workspaceRootURL ?? fallbackDocumentDirectoryURL else { return nil }
         let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL
+        // 先把根目录规范到磁盘真实大小写，防止末段为未下载的 `.icloud` 占位符时 candidate 拿不到 canonicalPathKey 导致前缀比对误拒
+        let canonicalRoot = URL(fileURLWithPath: PreviewSchemeSupport.canonicalPath(of: resolvedRoot), isDirectory: true)
 
         let rawPath = url.path(percentEncoded: false)
         var parts: [String] = []
@@ -230,12 +233,12 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         guard !parts.isEmpty else { return nil }
 
         // 逐段核对磁盘真实文件名大小写（允许末段是精确大小写的 iCloud 未下载占位符）
-        guard WorkspaceStore.hasExactCasePath(relativeComponents: parts, under: resolvedRoot, allowICloudPlaceholder: true) else { return nil }
+        guard WorkspaceStore.hasExactCasePath(relativeComponents: parts, under: canonicalRoot, allowICloudPlaceholder: true) else { return nil }
 
         // 拼接后解析符号链接并标准化，严格校验必须在工作区根目录之内
         let rel = parts.joined(separator: "/")
-        let candidate = resolvedRoot.appending(path: rel).resolvingSymlinksInPath().standardizedFileURL
-        guard PreviewSchemeSupport.isPath(candidate, insideRoot: resolvedRoot) else { return nil }
+        let candidate = canonicalRoot.appending(path: rel).resolvingSymlinksInPath().standardizedFileURL
+        guard PreviewSchemeSupport.isPath(candidate, insideRoot: canonicalRoot) else { return nil }
 
         // 仅放行图片与音视频扩展名（拒绝 .html/.js/.plist/.md 等）
         let ext = candidate.pathExtension.lowercased()
@@ -246,7 +249,13 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
             return ResolvedAsset(fileURL: candidate, placeholderURL: nil)
         }
         let placeholder = ICloudPlaceholder.placeholderURL(forRealURL: candidate)
-        if FileManager.default.fileExists(atPath: placeholder.path, isDirectory: &isDir), !isDir.boolValue {
+        let placeholderValues = try? placeholder.resourceValues(forKeys: [.isSymbolicLinkKey])
+        let resolvedPlaceholder = placeholder.resolvingSymlinksInPath().standardizedFileURL
+        if placeholderValues?.isSymbolicLink != true,
+           PreviewSchemeSupport.isPath(resolvedPlaceholder, insideRoot: canonicalRoot),
+           FileManager.default.fileExists(atPath: placeholder.path, isDirectory: &isDir),
+           !isDir.boolValue
+        {
             return ResolvedAsset(fileURL: candidate, placeholderURL: placeholder)
         }
         return nil
@@ -292,6 +301,7 @@ private enum PreviewSchemeSupport {
     static func serveLocalFile(
         _ file: URL,
         placeholderURL: URL? = nil,
+        checksICloud: Bool = false,
         for task: WKURLSchemeTask,
         id: ObjectIdentifier,
         url: URL,
@@ -306,33 +316,94 @@ private enum PreviewSchemeSupport {
         let boxedTask = SendableSchemeTask(task: task)
         let completionBox = SendableMainClosure(onComplete)
 
-        ioQueue.async {
-            // 若媒体文件仍在 iCloud 云端未下载，后台触发下载并带取消检测等待就绪，不阻塞主线程
-            let fm = FileManager.default
-            let needsCloudDownload = placeholderURL != nil
-                || !fm.fileExists(atPath: file.path)
-                || ICloudSyncService.syncStatus(forDiskURL: file, isPlaceholder: false).isCloudOnly
-            if needsCloudDownload {
-                ICloudSyncService.triggerDownloadIfNeeded(at: file, placeholderURL: placeholderURL)
-                let deadline = Date().addingTimeInterval(25)
-                while Date() < deadline, !flag.isSet {
-                    if fm.fileExists(atPath: file.path),
-                       !ICloudSyncService.syncStatus(forDiskURL: file, isPlaceholder: false).isCloudOnly
-                    {
-                        break
+        if checksICloud {
+            // 把磁盘可用性探测与按需下载全部移出主线程，并按文件路径合并同一媒体的并发 Range 下载请求
+            let downloadTask = Task {
+                do {
+                    let availability = await Task.detached(priority: .userInitiated) {
+                        ICloudSyncService.diskAvailability(forLogicalURL: file, placeholderURL: placeholderURL)
+                    }.value
+                    guard !flag.isSet else {
+                        completionBox.call()
+                        return
                     }
-                    Thread.sleep(forTimeInterval: 0.1)
-                }
-                if flag.isSet {
-                    DispatchQueue.main.async {
-                        MainActor.assumeIsolated { completionBox.call() }
+                    let readyURL: URL
+                    if availability.isMissingLocalContent {
+                        readyURL = try await PreviewCloudDownloadCoordinator.shared.download(
+                            file: file,
+                            placeholderURL: placeholderURL
+                        )
+                    } else {
+                        if availability.canRequestDownload {
+                            Task.detached(priority: .utility) {
+                                ICloudSyncService.triggerDownloadIfNeeded(at: file, placeholderURL: nil)
+                            }
+                        }
+                        readyURL = file
                     }
-                    return
+                    guard !flag.isSet else {
+                        completionBox.call()
+                        return
+                    }
+                    streamReadyLocalFile(
+                        readyURL,
+                        mime: mime,
+                        boxedTask: boxedTask,
+                        url: url,
+                        rangeHeader: rangeHeader,
+                        extraHeaders: extraHeaders,
+                        flag: flag,
+                        ioQueue: ioQueue,
+                        completionBox: completionBox
+                    )
+                } catch {
+                    guard !flag.isSet else {
+                        completionBox.call()
+                        return
+                    }
+                    completionBox.call()
+                    let statusCode: Int = {
+                        if let dl = error as? ICloudDownloadError, case .timedOut = dl { return 504 }
+                        return 404
+                    }()
+                    boxedTask.task.didReceive(
+                        HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "0"])!
+                    )
+                    boxedTask.task.didFinish()
                 }
-            } else {
-                ICloudSyncService.triggerDownloadIfNeeded(at: file, placeholderURL: nil)
             }
+            flag.setCancelHandler {
+                downloadTask.cancel()
+            }
+            return
+        }
 
+        streamReadyLocalFile(
+            file,
+            mime: mime,
+            boxedTask: boxedTask,
+            url: url,
+            rangeHeader: rangeHeader,
+            extraHeaders: extraHeaders,
+            flag: flag,
+            ioQueue: ioQueue,
+            completionBox: completionBox
+        )
+    }
+
+    private static func streamReadyLocalFile(
+        _ file: URL,
+        mime: String,
+        boxedTask: SendableSchemeTask,
+        url: URL,
+        rangeHeader: String?,
+        extraHeaders: [String: String],
+        flag: PreviewCancelFlag,
+        ioQueue: DispatchQueue,
+        completionBox: SendableMainClosure
+    ) {
+        ioQueue.async {
+            let fm = FileManager.default
             let size = (try? fm.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value
             guard let size else {
                 DispatchQueue.main.async {
@@ -433,6 +504,8 @@ private enum PreviewSchemeSupport {
         "webp": "image/webp",
         "heic": "image/heic",
         "heif": "image/heif",
+        "tif": "image/tiff",
+        "tiff": "image/tiff",
         "woff2": "font/woff2",
         "mp4": "video/mp4",
         "m4v": "video/x-m4v",
@@ -460,9 +533,47 @@ private struct SendableMainClosure: @unchecked Sendable {
     }
 }
 
+/// 预览媒体按需下载去重器：同一云端音视频/图片的并发 Range 请求共享一次底层下载任务，单个 Range 取消不误伤同文件其余请求。
+private actor PreviewCloudDownloadCoordinator {
+    static let shared = PreviewCloudDownloadCoordinator()
+    private var inFlight: [String: Task<URL, Error>] = [:]
+
+    func download(file: URL, placeholderURL: URL?) async throws -> URL {
+        let key = ICloudSyncService.normalizedPathKey(for: file)
+        let sharedTask: Task<URL, Error>
+        if let existing = inFlight[key] {
+            sharedTask = existing
+        } else {
+            let task = Task<URL, Error> {
+                try await ICloudSyncService.ensureDownloaded(
+                    at: file,
+                    placeholderURL: placeholderURL,
+                    timeoutSeconds: 25
+                )
+            }
+            inFlight[key] = task
+            sharedTask = task
+            Task { [key] in
+                _ = try? await task.value
+                self.clearTask(forKey: key, matching: task)
+            }
+        }
+        return try await withTaskCancellationHandler {
+            try await sharedTask.value
+        } onCancel: {}
+    }
+
+    private func clearTask(forKey key: String, matching task: Task<URL, Error>) {
+        if inFlight[key] == task {
+            inFlight.removeValue(forKey: key)
+        }
+    }
+}
+
 private nonisolated final class PreviewCancelFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var flag = false
+    private var cancelHandler: (@Sendable () -> Void)?
 
     var isSet: Bool {
         lock.lock()
@@ -470,10 +581,29 @@ private nonisolated final class PreviewCancelFlag: @unchecked Sendable {
         return flag
     }
 
+    func setCancelHandler(_ handler: @escaping @Sendable () -> Void) {
+        let shouldRunNow: Bool
+        lock.lock()
+        if flag {
+            shouldRunNow = true
+        } else {
+            cancelHandler = handler
+            shouldRunNow = false
+        }
+        lock.unlock()
+        if shouldRunNow {
+            handler()
+        }
+    }
+
     func set() {
+        let handler: (@Sendable () -> Void)?
         lock.lock()
         flag = true
+        handler = cancelHandler
+        cancelHandler = nil
         lock.unlock()
+        handler?()
     }
 }
 

@@ -285,13 +285,14 @@ private struct StartPageDocumentRow: View {
     var iconColor: Color = .secondary
     var showsStar = false
     let action: () -> Void
+    @Environment(WindowModel.self) private var model
 
     var body: some View {
         Button(action: action) {
             StartPageRowLabel(
                 title: WorkspacePath.name(of: path),
                 subtitle: {
-                    let folder = WorkspacePath.parent(of: path)
+                    let folder = model.displayParent(of: path)
                     return folder.isEmpty ? nil : folder
                 }(),
                 iconName: iconName,
@@ -347,6 +348,7 @@ struct DocumentRow: View {
     let path: String
     var iconName: String = "doc.text"
     let action: () -> Void
+    @Environment(WindowModel.self) private var model
 
     var body: some View {
         Button(action: action) {
@@ -356,7 +358,7 @@ struct DocumentRow: View {
                     Text(WorkspacePath.name(of: path))
                         .foregroundStyle(Color.primary)
                         .lineLimit(1)
-                    let folder = WorkspacePath.parent(of: path)
+                    let folder = model.displayParent(of: path)
                     if !folder.isEmpty {
                         // 照「备忘录」列表：第二行是灰色的文件夹图标加所在文件夹
                         Label(folder, systemImage: "folder")

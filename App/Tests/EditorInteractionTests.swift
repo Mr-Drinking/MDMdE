@@ -353,6 +353,75 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(svgToHeif.url, svgURL)
     }
 
+    func testImageTranscodingPreservesAllMetadataAndLosslessPNG() async throws {
+        let dir = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 构造带 GPS 坐标与 EXIF Orientation=6（顺时针 90°）的 20×10 源图
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil, width: 20, height: 10, bitsPerComponent: 8, bytesPerRow: 0,
+            space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        ctx.setFillColor(red: 0.9, green: 0.2, blue: 0.3, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 20, height: 10))
+        let cg = try XCTUnwrap(ctx.makeImage())
+
+        let sourceURL = dir.appending(path: "gps-rotated.jpg")
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(sourceURL as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        let props: [CFString: Any] = [
+            kCGImagePropertyOrientation: 6,
+            kCGImagePropertyGPSDictionary: [
+                kCGImagePropertyGPSLatitude: 31.2304,
+                kCGImagePropertyGPSLatitudeRef: "N",
+                kCGImagePropertyGPSLongitude: 121.4737,
+                kCGImagePropertyGPSLongitudeRef: "E",
+            ],
+        ]
+        CGImageDestinationAddImage(dest, cg, props as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+
+        let origSrc = try XCTUnwrap(CGImageSourceCreateWithURL(sourceURL as CFURL, nil))
+        let origProps = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(origSrc, 0, nil) as? [CFString: Any])
+        XCTAssertNotNil(origProps[kCGImagePropertyGPSDictionary])
+        XCTAssertEqual(origProps[kCGImagePropertyOrientation] as? Int, 6)
+
+        // 转码为 HEIF：完整保留 GPS 等全部原始元数据
+        let heifOut = await ClipboardModule.transcodeImageIfNeeded(at: sourceURL, sourceType: .jpeg, format: .heif)
+        XCTAssertEqual(heifOut.type, .heic)
+        let heifSrc = try XCTUnwrap(CGImageSourceCreateWithURL(heifOut.url as CFURL, nil))
+        let heifProps = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(heifSrc, 0, nil) as? [CFString: Any])
+        XCTAssertNotNil(heifProps[kCGImagePropertyGPSDictionary], "转码 HEIF 时应保留 GPS 等全部元数据")
+
+        // 转码为 PNG：无损保留像素与 GPS/EXIF 等全部元数据，不借缩略图管线丢信息
+        let pngOut = await ClipboardModule.transcodeImageIfNeeded(at: sourceURL, sourceType: .jpeg, format: .png)
+        XCTAssertEqual(pngOut.type, .png)
+        let pngSrc = try XCTUnwrap(CGImageSourceCreateWithURL(pngOut.url as CFURL, nil))
+        let pngProps = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(pngSrc, 0, nil) as? [CFString: Any])
+        XCTAssertNotNil(pngProps[kCGImagePropertyGPSDictionary], "转码 PNG 时应保留 GPS 等全部元数据")
+        XCTAssertEqual(pngProps[kCGImagePropertyOrientation] as? Int, 6)
+    }
+
+    func testEditorDisablesSmartInsertDeleteAndPreviewAllowsTIFF() throws {
+        let editor = EditorViewController(preferences: EditorPreferences())
+        editor.loadViewIfNeeded()
+        defer { editor.teardown() }
+        XCTAssertEqual(editor.textView.smartQuotesType, .no)
+        XCTAssertEqual(editor.textView.smartDashesType, .no)
+        XCTAssertEqual(editor.textView.smartInsertDeleteType, .no)
+
+        let dir = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("tiff-bytes".utf8).write(to: dir.appending(path: "scan.tiff"))
+
+        let handler = WorkspaceAssetSchemeHandler()
+        handler.workspaceRootURL = dir
+        let tiffURL = try XCTUnwrap(URL(string: "mdmde-asset://ws/scan.tiff"))
+        XCTAssertEqual(handler.resolveAsset(tiffURL)?.lastPathComponent, "scan.tiff")
+    }
+
     func testPastingImagesPlacesCaretInsideFirstImageBracketsAndTranscodes() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
@@ -405,8 +474,10 @@ final class EditorInteractionTests: XCTestCase {
             [UTType.jpeg.identifier: jpgBytes],
         ], options: [:])
         tv.paste(nil)
-        try await waitUntil { tv.text.contains("img-3.png") }
-        XCTAssertEqual(tv.text, "![](assets/img-2.png)\n\n![](assets/img-3.png)")
+        try await waitUntil { tv.text.contains("img-2.png") && tv.text.contains("img-3.png") }
+        let twoImageParts = tv.text.components(separatedBy: "\n\n")
+        XCTAssertEqual(twoImageParts.count, 2)
+        XCTAssertEqual(Set(twoImageParts), ["![](assets/img-2.png)", "![](assets/img-3.png)"])
         XCTAssertEqual(tv.primarySelectedRange, NSRange(location: 2, length: 0), "粘贴多张图片后光标应停在第一张图的 [] 内")
 
         // 3. 粘贴纯文本（即使长得像图片语法）：光标保持在粘贴内容末尾，不挪进 []
@@ -450,8 +521,11 @@ final class EditorInteractionTests: XCTestCase {
             [UTType.jpeg.identifier: jpgBytes],
         ], options: [:])
         tv.paste(nil)
-        try await waitUntil { tv.text.contains("img-7.jpeg") }
-        XCTAssertEqual(tv.text, "[doc-6.pdf](assets/doc-6.pdf)\n\n![](assets/img-7.jpeg)")
+        try await waitUntil { tv.text.contains(".pdf)") && tv.text.contains("![](assets/img-") }
+        let mixedParts = tv.text.components(separatedBy: "\n\n")
+        XCTAssertEqual(mixedParts.count, 2)
+        XCTAssertTrue(mixedParts[0].hasPrefix("[doc-") && mixedParts[0].hasSuffix(".pdf)"), mixedParts[0])
+        XCTAssertTrue(mixedParts[1].hasPrefix("![](assets/img-") && mixedParts[1].hasSuffix(".jpeg)"), mixedParts[1])
         let imageCaret = (tv.text as NSString).range(of: "![](").location + 2
         XCTAssertEqual(tv.primarySelectedRange, NSRange(location: imageCaret, length: 0))
     }

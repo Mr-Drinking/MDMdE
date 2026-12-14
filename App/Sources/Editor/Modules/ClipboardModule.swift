@@ -16,7 +16,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 /// 存进附件文件夹的一个文件：插进文稿的相对路径和存下来的文件名。
-struct SavedAttachment {
+nonisolated struct SavedAttachment: Sendable {
     let linkPath: String
     let fileName: String
 }
@@ -27,7 +27,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
     private let onDidProgrammaticEdit: () -> Void
     private let onShowToast: ((String) -> Void)?
     /// 把临时目录里的原件挪进附件文件夹（参数：原件、原文件名、种类）。
-    private let onSaveAttachment: (URL, String?, AttachmentMarkup.Kind) -> SavedAttachment?
+    private let onSaveAttachment: (URL, String?, AttachmentMarkup.Kind) async -> SavedAttachment?
     /// 这篇文稿不能加图片和其他文件时的提示（外部文稿），能加时为 nil。在读内容之前先问，免得读不出来时给出不相干的提示。
     private let attachmentBlockedMessage: () -> String?
     /// 粘贴或拖入图片的保存格式（全局设置）。
@@ -41,7 +41,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         preferences: EditorPreferences,
         onDidProgrammaticEdit: @escaping () -> Void,
         onShowToast: ((String) -> Void)?,
-        onSaveAttachment: @escaping (URL, String?, AttachmentMarkup.Kind) -> SavedAttachment?,
+        onSaveAttachment: @escaping (URL, String?, AttachmentMarkup.Kind) async -> SavedAttachment?,
         attachmentBlockedMessage: @escaping () -> String?,
         imagePasteFormat: @escaping () -> ImagePasteFormat = { .original }
     ) {
@@ -145,7 +145,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
             }
             // 原文件名：拖放时提供方会带；经过剪贴板就没了，只剩文件地址里的名字（「文件」里拷贝的文件）
             let fileURLName = provider.suggestedName == nil && isFileReference ? await Self.loadFileURLName(from: provider) : nil
-            if let saved = self.onSaveAttachment(prepared.url, provider.suggestedName ?? fileURLName, kind) {
+            if let saved = await self.onSaveAttachment(prepared.url, provider.suggestedName ?? fileURLName, kind) {
                 let markup = AttachmentMarkup.markup(kind: kind, linkPath: saved.linkPath, fileName: saved.fileName)
                 if kind == .image, let caretOffset = AttachmentMarkup.imageAltCaretOffset(in: markup) {
                     let attributed = NSMutableAttributedString(string: markup, attributes: item.defaultAttributes)
@@ -193,6 +193,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         performPasteOf attributedString: NSAttributedString,
         to textRange: UITextRange
     ) -> UITextRange {
+        guard textView.isEditable else { return textRange }
         let plainText = attributedString.string
         guard !plainText.isEmpty else { return textRange }
 
@@ -278,12 +279,29 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         return .file
     }
 
-    /// 选原件的类型。提供方按保真度从高到低登记类型，第一个就是原件；图片里有 GIF 或 SVG 时优先选它们，免得挑成静态位图的转码版。
-    private static func originalType(in provider: NSItemProvider, wantsImage: Bool) -> UTType? {
+    /// 选原件的类型。提供方按保真度从高到低登记类型，第一个就是原件；图片里有 GIF 或 SVG 时优先选它们，
+    /// 若用户目标格式恰好在提供方声明的列表里（例如照片库同时提供 HEIC 与 JPEG），优先取对应格式减少无谓重编码。
+    private static func originalType(
+        in provider: NSItemProvider,
+        wantsImage: Bool,
+        imageFormat: ImagePasteFormat
+    ) -> UTType? {
         let types = provider.registeredContentTypes.filter { !$0.isDynamic }
         if wantsImage {
             if types.contains(.gif) { return .gif }
             if types.contains(.svg) { return .svg }
+            switch imageFormat {
+            case .heif:
+                if let heic = types.first(where: { $0.conforms(to: .heic) || $0.conforms(to: .heif) }) {
+                    return heic
+                }
+            case .png:
+                if let png = types.first(where: { $0.conforms(to: .png) }) {
+                    return png
+                }
+            case .original:
+                break
+            }
             return types.first { $0.conforms(to: .image) }
         }
         return types.first {
@@ -297,7 +315,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         wantsImage: Bool,
         imageFormat: ImagePasteFormat
     ) async -> (url: URL, type: UTType)? {
-        if let type = originalType(in: provider, wantsImage: wantsImage) {
+        if let type = originalType(in: provider, wantsImage: wantsImage, imageFormat: imageFormat) {
             let url: URL? = await withCheckedContinuation { continuation in
                 // 回调一结束系统就删掉这份临时文件，要在回调里拷走
                 _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
@@ -333,8 +351,34 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         return (url, type)
     }
 
-    /// 按设置把静态位图转成 PNG 或 HEIF（`.heic`）；动图、矢量图、已是目标格式或无法转码时保留原件。
-    /// 在后台线程执行 ImageIO 编解码，避免大图卡住主线程；产物写在同一个临时目录里，由调用方的 `defer` 一并清理。
+    /// 串行限制大图 ImageIO 转码并发度，避免一次拖入多张高像素照片在低内存设备上同时展开多幅位图触发 OOM。
+    private actor ImageTranscodeGate {
+        static let shared = ImageTranscodeGate()
+        private var isBusy = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
+        func run<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+            if isBusy {
+                await withCheckedContinuation { continuation in
+                    waiters.append(continuation)
+                }
+            } else {
+                isBusy = true
+            }
+            defer {
+                if !waiters.isEmpty {
+                    let next = waiters.removeFirst()
+                    next.resume()
+                } else {
+                    isBusy = false
+                }
+            }
+            return await Task.detached(priority: .userInitiated, operation: work).value
+        }
+    }
+
+    /// 按设置把静态位图转成 PNG（严格无损）或 HEIF（`.heic`，系统默认高质量）；始终保留全部原始元数据
+    /// （EXIF、GPS、XMP、DPI、ICC、方向、HDR GainMap 等），不移除任何信息。动图、矢量图、已是目标格式或无法转码时保留原件。
     nonisolated static func transcodeImageIfNeeded(
         at sourceURL: URL,
         sourceType: UTType,
@@ -352,9 +396,9 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
             return (sourceURL, sourceType)
         }
 
-        return await Task.detached(priority: .userInitiated) {
+        return await ImageTranscodeGate.shared.run {
             transcodeImageSynchronously(at: sourceURL, sourceType: sourceType, format: format)
-        }.value
+        }
     }
 
     nonisolated private static func matchesTargetFormat(type: UTType, target: ImagePasteFormat) -> Bool {
@@ -369,6 +413,45 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         }
     }
 
+    /// 判断多帧容器是否为动画（GIF / HEICS / APNG / 动画 WebP）或多尺寸图标（ICO）。
+    nonisolated private static func isAnimatedOrIconMultiFrame(
+        imageSource: CGImageSource,
+        detectedType: UTType,
+        frameCount: Int
+    ) -> Bool {
+        guard frameCount > 1 else { return false }
+        if detectedType.conforms(to: .gif)
+            || detectedType.conforms(to: .heics)
+            || detectedType.conforms(to: .ico)
+            || detectedType.conforms(to: .icns)
+        {
+            return true
+        }
+        let primaryIndex = CGImageSourceGetPrimaryImageIndex(imageSource)
+        guard let props = CGImageSourceCopyPropertiesAtIndex(imageSource, primaryIndex, nil) as? [CFString: Any] else {
+            return true
+        }
+        if let gif = props[kCGImagePropertyGIFDictionary] as? [CFString: Any],
+           gif[kCGImagePropertyGIFDelayTime] != nil || gif[kCGImagePropertyGIFUnclampedDelayTime] != nil
+        {
+            return true
+        }
+        if let png = props[kCGImagePropertyPNGDictionary] as? [CFString: Any],
+           png[kCGImagePropertyAPNGDelayTime] != nil || png[kCGImagePropertyAPNGUnclampedDelayTime] != nil
+        {
+            return true
+        }
+        if let webp = props[kCGImagePropertyWebPDictionary] as? [CFString: Any],
+           webp[kCGImagePropertyWebPDelayTime] != nil || webp[kCGImagePropertyWebPUnclampedDelayTime] != nil
+        {
+            return true
+        }
+        if props[kCGImagePropertyHEICSDictionary] != nil {
+            return true
+        }
+        return false
+    }
+
     nonisolated private static func transcodeImageSynchronously(
         at sourceURL: URL,
         sourceType: UTType,
@@ -379,11 +462,13 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         }
         let detectedType = (CGImageSourceGetType(imageSource) as String?).flatMap(UTType.init) ?? sourceType
         let frameCount = CGImageSourceGetCount(imageSource)
-        guard frameCount == 1 else {
-            // 0 帧（无法解码或矢量图）或多帧（动图 GIF / APNG / 动图 WebP / HEICS / 多尺寸 ICO）一律保留原件
+        guard frameCount >= 1 else {
+            // 0 帧（无法解码或矢量图）保留原件
             return (sourceURL, sourceType)
         }
-        let isAnimated = detectedType.conforms(to: .gif) || detectedType.conforms(to: .heics)
+        let isAnimated = detectedType.conforms(to: .gif)
+            || detectedType.conforms(to: .heics)
+            || isAnimatedOrIconMultiFrame(imageSource: imageSource, detectedType: detectedType, frameCount: frameCount)
         let isVector = detectedType.conforms(to: .svg) || detectedType.conforms(to: .pdf)
         let alreadyMatches = matchesTargetFormat(type: detectedType, target: format)
         guard let target = format.transcodeTarget(
@@ -414,14 +499,19 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
             return (sourceURL, sourceType)
         }
 
-        let hasGainMap = target == .heif && (
-            CGImageSourceCopyAuxiliaryDataInfoAtIndex(imageSource, 0, kCGImageAuxiliaryDataTypeHDRGainMap) != nil
-                || CGImageSourceCopyAuxiliaryDataInfoAtIndex(imageSource, 0, kCGImageAuxiliaryDataTypeISOGainMap) != nil
-        )
-        let options: CFDictionary? = hasGainMap
-            ? ([kCGImageDestinationPreserveGainMap: true] as CFDictionary)
-            : nil
-        CGImageDestinationAddImageFromSource(destination, imageSource, 0, options)
+        let primaryIndex = CGImageSourceGetPrimaryImageIndex(imageSource)
+        // 永远保留原图全部元数据（含 EXIF、GPS、XMP、DPI、ICC、方向；HEIF 另保留 HDR GainMap），不去除任何信息
+        if target == .png {
+            CGImageDestinationAddImageFromSource(destination, imageSource, primaryIndex, nil)
+        } else {
+            let hasGainMap =
+                CGImageSourceCopyAuxiliaryDataInfoAtIndex(imageSource, primaryIndex, kCGImageAuxiliaryDataTypeHDRGainMap) != nil
+                    || CGImageSourceCopyAuxiliaryDataInfoAtIndex(imageSource, primaryIndex, kCGImageAuxiliaryDataTypeISOGainMap) != nil
+            let options: CFDictionary? = hasGainMap
+                ? ([kCGImageDestinationPreserveGainMap: true] as CFDictionary)
+                : nil
+            CGImageDestinationAddImageFromSource(destination, imageSource, primaryIndex, options)
+        }
         guard CGImageDestinationFinalize(destination),
               let size = (try? destinationURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
               size > 0

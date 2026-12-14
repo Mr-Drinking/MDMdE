@@ -91,7 +91,7 @@ struct DocumentStatsSheet: View {
 
                 Section("文件") {
                     LabeledContent("名称", value: WorkspacePath.name(of: documentPath))
-                    LabeledContent("位置", value: WorkspacePath.parent(of: documentPath))
+                    LabeledContent("位置", value: model.displayParent(of: documentPath))
                     if let size = fileSizeText(for: fileURL) {
                         LabeledContent("大小", value: size)
                     }
@@ -217,7 +217,7 @@ struct MovePickerSheet: View {
                             Label {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("iCloud云盘（斟酌）")
-                                        .foregroundStyle(.primary)
+                                        .foregroundStyle(Color.primary)
                                     Text("移到iCloud根目录")
                                         .font(.footnote)
                                         .foregroundStyle(.secondary)
@@ -238,8 +238,8 @@ struct MovePickerSheet: View {
                             Label {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(WorkspacePath.name(of: folder))
-                                        .foregroundStyle(.primary)
-                                    let parent = WorkspacePath.parent(of: folder)
+                                        .foregroundStyle(Color.primary)
+                                    let parent = model.displayParent(of: folder)
                                     if !parent.isEmpty {
                                         Text(parent)
                                             .font(.footnote)
@@ -249,7 +249,7 @@ struct MovePickerSheet: View {
                                     }
                                 }
                             } icon: {
-                                Image(systemName: "folder")
+                                Image(systemName: model.store.isInICloudWorkspace(folder) && WorkspacePath.parent(of: folder).isEmpty ? "icloud" : "folder")
                             }
                         }
                     }
@@ -281,6 +281,24 @@ extension ImagePasteFormat {
         case .original: "原图"
         case .png: "PNG"
         case .heif: "HEIF"
+        }
+    }
+}
+
+extension DefaultCreateLocation {
+    var displayTitle: String {
+        switch self {
+        case .local: "本地"
+        case .iCloud: "iCloud"
+        }
+    }
+}
+
+extension CopyPathStyle {
+    var displayTitle: String {
+        switch self {
+        case .relative: "相对路径"
+        case .absolute: "绝对路径"
         }
     }
 }
@@ -349,7 +367,7 @@ struct AssetFolderSettingView: View {
                 }
             }
         }
-        .navigationTitle(workspace.name)
+        .navigationTitle(workspace.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { folderName = setting.folderName }
         .onChange(of: folderName) { _, newName in
@@ -366,6 +384,16 @@ struct AssetFolderSettingView: View {
 struct SettingsSheet: View {
     @Environment(WindowModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @State private var showsRevealICloudError = false
+    @State private var showsDisableICloudConfirmation = false
+    @State private var disableICloudErrorMessage: String?
+
+    private var canToggleICloudDrive: Bool {
+        if case .unavailable = model.iCloudState {
+            return false
+        }
+        return true
+    }
 
     var body: some View {
         @Bindable var model = model
@@ -450,11 +478,41 @@ struct SettingsSheet: View {
                 }
 
                 Section {
+                    Picker("默认新建位置", selection: $model.defaultCreateLocation) {
+                        ForEach(DefaultCreateLocation.allCases) { location in
+                            Text(location.displayTitle).tag(location)
+                        }
+                    }
+                    Picker("拷贝路径", selection: $model.copyPathStyle) {
+                        ForEach(CopyPathStyle.allCases) { style in
+                            Text(style.displayTitle).tag(style)
+                        }
+                    }
+                } header: {
+                    Text("文件")
+                } footer: {
+                    Text("默认新建位置决定文件面板“＋”与起始页的新建落点，设为iCloud但iCloud不可用时会自动建在本地。拷贝路径选相对路径时从所属根文件夹开始，选绝对路径时带存储位置前缀（如\(model.store.localDevicePrefix)/或iCloud/）。")
+                }
+
+                Section {
                     LabeledContent("状态", value: model.iCloudState.statusLabel)
+                    Toggle("使用iCloud云盘", isOn: Binding(
+                        get: { model.isICloudDriveEnabled && canToggleICloudDrive },
+                        set: { enabled in
+                            if enabled {
+                                model.enableICloudDrive()
+                            } else {
+                                showsDisableICloudConfirmation = true
+                            }
+                        }
+                    ))
+                    .disabled(!canToggleICloudDrive)
                     Toggle("同步设置与个人收藏", isOn: $model.syncsPreferencesWithICloud)
                     if model.store.isICloudContainerAvailable {
                         Button("在“文件”中打开iCloud文件夹") {
-                            model.revealICloudContainerInFilesApp()
+                            model.revealICloudContainerInFilesApp {
+                                showsRevealICloudError = true
+                            }
                         }
                     }
                 } header: {
@@ -462,8 +520,10 @@ struct SettingsSheet: View {
                 } footer: {
                     if case .unavailable(let reason) = model.iCloudState {
                         Text(reason.detailMessage)
+                    } else if case .disabledByUser = model.iCloudState {
+                        Text("已在这台设备上关闭iCloud云盘，云端和其他设备上的文件不受影响。重新打开后会自动准备“斟酌笔记”文件夹。")
                     } else {
-                        Text("文稿保存在“文件”App的“iCloud云盘 › 斟酌”中，顶级文件夹平铺显示。开启同步后，通用设置与iCloud文件夹中的个人收藏会在设备间保持一致；iCloud工作区不提供Git。")
+                        Text("文稿保存在“文件”App的“iCloud云盘 › 斟酌”中，首次打开会自动新建“斟酌笔记”。iPhone设置仅与iPhone同步，iPad设置仅与iPad同步；iCloud文件夹中的个人收藏会在所有设备同步。iCloud工作区不提供Git。")
                     }
                 }
 
@@ -483,9 +543,9 @@ struct SettingsSheet: View {
                                 Text("\(setting.placement.displayTitle) · \(setting.folderName)")
                             } label: {
                                 if workspace.kind == .iCloud {
-                                    Label(workspace.name, systemImage: "icloud")
+                                    Label(workspace.displayName, systemImage: "icloud")
                                 } else {
-                                    Text(workspace.name)
+                                    Text(workspace.displayName)
                                 }
                             }
                         }
@@ -493,7 +553,7 @@ struct SettingsSheet: View {
                 } header: {
                     Text("附件")
                 } footer: {
-                    Text("粘贴或拖进文稿的图片按所选格式保存，动图和SVG保留原图。附件存放位置按根文件夹各自设置；外部文稿不能添加附件。")
+                    Text("粘贴或拖进文稿的图片按所选格式保存，保留原图的全部元数据（含位置信息与HDR）；动图和SVG保留原图。PNG为无损保存；HEIF采用系统默认高质量有损压缩，体积较小，但部分浏览器与GitHub网页无法显示。附件存放位置按根文件夹各自设置；外部文稿不能添加附件。")
                 }
 
                 Section("关于斟酌") {
@@ -509,6 +569,36 @@ struct SettingsSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(role: .confirm) { dismiss() }
+                }
+            }
+            .alert("无法在“文件”中显示", isPresented: $showsRevealICloudError) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text("“文件”App打不开这个位置。")
+            }
+            .alert("关闭iCloud云盘？", isPresented: $showsDisableICloudConfirmation) {
+                Button("取消", role: .cancel) {}
+                Button("关闭并移除本地副本", role: .destructive) {
+                    Task {
+                        if let error = await model.disableICloudDrive() {
+                            disableICloudErrorMessage = error.localizedDescription
+                        }
+                    }
+                }
+            } message: {
+                Text("关闭后，已下载到这台设备上的iCloud文稿将被移除。云端和其他设备上的文件不会受到影响，你仍可在“文件”App中查看，随时可以重新打开。")
+            }
+            .alert(
+                "无法关闭iCloud云盘",
+                isPresented: Binding(
+                    get: { disableICloudErrorMessage != nil },
+                    set: { if !$0 { disableICloudErrorMessage = nil } }
+                )
+            ) {
+                Button("好", role: .cancel) { disableICloudErrorMessage = nil }
+            } message: {
+                if let msg = disableICloudErrorMessage {
+                    Text(msg)
                 }
             }
         }

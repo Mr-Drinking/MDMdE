@@ -355,7 +355,7 @@ private struct AddressCapsule: View {
                 }
                 DocumentShareMenuItems(path: doc, anchor: anchor)
                 Button("拷贝路径", systemImage: "link") {
-                    UIPasteboard.general.string = WorkspacePath.relative(doc)
+                    UIPasteboard.general.string = model.copyablePath(of: doc)
                 }
                 Button(
                     model.isFavorite(doc) ? "从个人收藏中移除" : "添加到个人收藏",
@@ -553,7 +553,7 @@ struct QuickOpenOverlay: View {
                                 Text("打开文稿：\(WorkspacePath.name(of: path))")
                                     .font(.body.weight(.semibold))
                                     .foregroundStyle(.primary)
-                                Text(path)
+                                Text(model.displayPath(of: path))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
@@ -583,7 +583,7 @@ struct QuickOpenOverlay: View {
                                 Text("在文件树中定位：\(WorkspacePath.name(of: folder))")
                                     .font(.body.weight(.semibold))
                                     .foregroundStyle(.primary)
-                                Text(folder)
+                                Text(model.displayPath(of: folder))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -610,7 +610,7 @@ struct QuickOpenOverlay: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("新建并打开“\(WorkspacePath.name(of: newPath))”")
                                         .font(.body.weight(.medium))
-                                    Text(newPath)
+                                    Text(model.displayPath(of: newPath))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -720,7 +720,7 @@ struct QuickOpenOverlay: View {
                                         .font(.subheadline)
                                         .foregroundStyle(.primary)
                                         .lineLimit(2)
-                                    Text("\(hit.path) · 第\(hit.lineNumber)行")
+                                    Text("\(model.displayPath(of: hit.path)) · 第\(hit.lineNumber)行")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)

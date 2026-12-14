@@ -75,7 +75,7 @@ final class EditorViewController: UIViewController,
     var onOpenLink: ((String, Bool?) -> Void)?
     var onShowToast: ((String) -> Void)?
     /// 把粘贴或拖入的原件挪进附件文件夹（参数：临时目录里的原件、原文件名、种类）
-    var onSaveAttachment: ((URL, String?, AttachmentMarkup.Kind) -> SavedAttachment?)?
+    var onSaveAttachment: ((URL, String?, AttachmentMarkup.Kind) async -> SavedAttachment?)?
     /// 这篇不能加图片和其他文件时的提示（外部文稿），能加时为 nil
     var attachmentBlockedMessage: (() -> String?)?
     /// 粘贴或拖入图片的保存格式（全局设置，默认原图）
@@ -183,9 +183,10 @@ final class EditorViewController: UIViewController,
         textView.keyboardDismissMode = .interactive
         textView.spellCheckingType = .yes
         textView.autocorrectionType = .default
-        // Markdown 源码不自动替换成弯引号和长破折号
+        // Markdown 源码不自动替换成弯引号和长破折号，也不自动插删空格（同 Runestone / iA Writer）
         textView.smartQuotesType = .no
         textView.smartDashesType = .no
+        textView.smartInsertDeleteType = .no
         textView.writingToolsBehavior = .complete
         // iOS 27.1+ 默认 layoutMargins 为 0（AGENTS.md 已知的坑）
         textView.preservesSuperviewLayoutMargins = false
@@ -219,7 +220,7 @@ final class EditorViewController: UIViewController,
             preferences: preferences,
             onDidProgrammaticEdit: { [weak self] in self?.handleTextDidChange() },
             onShowToast: { [weak self] msg in self?.onShowToast?(msg) },
-            onSaveAttachment: { [weak self] url, name, kind in self?.onSaveAttachment?(url, name, kind) },
+            onSaveAttachment: { [weak self] url, name, kind in await self?.onSaveAttachment?(url, name, kind) },
             attachmentBlockedMessage: { [weak self] in self?.attachmentBlockedMessage?() },
             imagePasteFormat: { [weak self] in self?.imagePasteFormat?() ?? .original }
         )

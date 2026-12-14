@@ -132,6 +132,11 @@ struct FileTreePanel: View {
                     Button("新建文件夹", systemImage: "folder.badge.plus") {
                         model.requestCreateFromFileTreeToolbar(.folder)
                     }
+                    if model.store.isICloudContainerAvailable {
+                        Button("在iCloud新建文件夹", systemImage: "icloud") {
+                            model.requestCreateInICloud(.folder)
+                        }
+                    }
                 }
                 Section {
                     // 打开：原地读写原件，不拷进 App。打开的文稿列在「外部文稿」下
@@ -195,7 +200,7 @@ private struct RootWorkspaceRow: View {
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(workspace.name).lineLimit(1)
+                    Text(workspace.displayName).lineLimit(1)
                     Text("暂时无法访问这个文件夹")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -222,9 +227,10 @@ private struct RootWorkspaceRow: View {
             } label: {
                 Label {
                     HStack(spacing: 6) {
-                        Text(workspace.name).lineLimit(1)
+                        Text(workspace.displayName).lineLimit(1)
+                        Spacer(minLength: 4)
+                        ICloudStatusBadgeView(status: model.store.syncStatus(for: path))
                         if workspace.hasGitInsideICloudWarning {
-                            Spacer(minLength: 4)
                             Image(systemName: "exclamationmark.icloud")
                                 .font(.caption)
                                 .foregroundStyle(.orange)
@@ -293,7 +299,11 @@ private struct TreeRowsView: View {
             TreeRowsView(paths: model.store.children(of: path), separatorOutdents: separatorOutdents)
         } label: {
             Label {
-                Text(WorkspacePath.name(of: path)).lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(WorkspacePath.name(of: path)).lineLimit(1)
+                    Spacer(minLength: 4)
+                    ICloudStatusBadgeView(status: model.store.syncStatus(for: path))
+                }
             } icon: {
                 Image(systemName: "folder")
             }
@@ -339,7 +349,7 @@ private struct TreeRowsView: View {
                 HStack(spacing: 6) {
                     Text(WorkspacePath.name(of: path)).lineLimit(1)
                     Spacer(minLength: 4)
-                    iCloudStatusBadge(syncStatus)
+                    ICloudStatusBadgeView(status: syncStatus)
                     if isFavorite {
                         Image(systemName: "star.fill")
                             .font(.caption)
@@ -377,8 +387,12 @@ private struct TreeRowsView: View {
         }
     }
 
-    @ViewBuilder
-    private func iCloudStatusBadge(_ status: ICloudItemSyncStatus) -> some View {
+}
+
+private struct ICloudStatusBadgeView: View {
+    let status: ICloudItemSyncStatus
+
+    var body: some View {
         switch status {
         case .current:
             EmptyView()
@@ -456,11 +470,19 @@ private struct FolderContextMenuItems: View {
                 }
             }
             if !isRoot {
+                Button("移动到…", systemImage: "folder") {
+                    model.requestMove([path])
+                }
                 Button("复制", systemImage: "plus.square.on.square") {
                     model.duplicate(path: path)
                 }
             }
             AddItemsMenu(title: "在此处…", folder: path)
+            if model.store.canRequestDownload(for: path) {
+                Button("立即下载", systemImage: "icloud.and.arrow.down") {
+                    model.requestDownloadICloudItem(path)
+                }
+            }
             Button("在“文件”中显示", systemImage: "folder") {
                 model.revealInFilesApp(path)
             }
@@ -489,7 +511,7 @@ private struct FolderContextMenuItems: View {
 
         Section {
             Button("拷贝路径", systemImage: "link") {
-                UIPasteboard.general.string = isRoot ? path : WorkspacePath.relative(path)
+                UIPasteboard.general.string = model.copyablePath(of: path)
             }
         }
 
@@ -528,14 +550,17 @@ private struct FileContextMenuItems: View {
     @Environment(WindowModel.self) private var model
 
     private var parentFolder: String { WorkspacePath.parent(of: path) }
+    private var isStandalone: Bool { model.store.isStandaloneFile(at: path) }
 
     var body: some View {
         ControlGroup {
             Button("拷贝", systemImage: "doc.on.doc") {
                 model.copyFileTreeItem(path)
             }
-            Button("剪切", systemImage: "scissors") {
-                model.cutFileTreeItem(path)
+            if !isStandalone {
+                Button("剪切", systemImage: "scissors") {
+                    model.cutFileTreeItem(path)
+                }
             }
             if model.fileURL(for: path) != nil {
                 Button("共享", systemImage: "square.and.arrow.up") {
@@ -545,7 +570,7 @@ private struct FileContextMenuItems: View {
         }
 
         Section {
-            if model.store.syncStatus(for: path).needsDownload {
+            if model.store.canRequestDownload(for: path) {
                 Button("立即下载", systemImage: "icloud.and.arrow.down") {
                     model.requestDownloadICloudItem(path)
                 }
@@ -560,6 +585,11 @@ private struct FileContextMenuItems: View {
             if model.canPasteFileTreeItem(intoFolder: parentFolder) {
                 Button("在此处粘贴", systemImage: "doc.on.clipboard") {
                     model.pasteFileTreeItem(intoFolder: parentFolder)
+                }
+            }
+            if !isStandalone {
+                Button("移动到…", systemImage: "folder") {
+                    model.requestMove([path])
                 }
             }
             Button("复制", systemImage: "plus.square.on.square") {
@@ -578,7 +608,7 @@ private struct FileContextMenuItems: View {
 
         Section {
             Button("拷贝路径", systemImage: "link") {
-                UIPasteboard.general.string = WorkspacePath.relative(path)
+                UIPasteboard.general.string = model.copyablePath(of: path)
             }
         }
 

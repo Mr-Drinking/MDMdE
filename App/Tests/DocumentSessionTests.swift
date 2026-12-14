@@ -123,8 +123,10 @@ final class DocumentSessionTests: XCTestCase {
         let editor = session.editorController(for: UUID(), preferences: EditorPreferences())
         let first = Data([0x47, 0x49, 0x46, 0x38, 0x39, 0x61])
         let second = first + Data([1])
-        let firstPath = try XCTUnwrap(editor.onSaveAttachment?(try staged(first, "gif"), nil, .image)?.linkPath)
-        let secondPath = try XCTUnwrap(editor.onSaveAttachment?(try staged(second, "gif"), nil, .image)?.linkPath)
+        let firstSaved = await editor.onSaveAttachment?(try staged(first, "gif"), nil, .image)
+        let secondSaved = await editor.onSaveAttachment?(try staged(second, "gif"), nil, .image)
+        let firstPath = try XCTUnwrap(firstSaved?.linkPath)
+        let secondPath = try XCTUnwrap(secondSaved?.linkPath)
 
         XCTAssertNotEqual(firstPath, secondPath)
         XCTAssertTrue(secondPath.hasSuffix(".gif"))
@@ -142,25 +144,31 @@ final class DocumentSessionTests: XCTestCase {
         let pdf = Data("%PDF-1.7\n".utf8)
         let source = try staged(pdf, "pdf")
 
-        let saved = try XCTUnwrap(editor.onSaveAttachment?(source, "合同 终版.pdf", .file))
+        let savedResult = await editor.onSaveAttachment?(source, "合同 终版.pdf", .file)
+        let saved = try XCTUnwrap(savedResult)
         XCTAssertEqual(saved.fileName, "合同 终版.pdf")
         XCTAssertEqual(saved.linkPath, "assets/合同%20终版.pdf")
         XCTAssertEqual(try Data(contentsOf: directory.appending(path: "assets/合同 终版.pdf")), pdf)
         // 原件是挪过去的，临时目录里不留
         XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
         // 重名加序号
-        let again = try XCTUnwrap(editor.onSaveAttachment?(try staged(pdf, "pdf"), "合同 终版", .file))
+        let againResult = await editor.onSaveAttachment?(try staged(pdf, "pdf"), "合同 终版", .file)
+        let again = try XCTUnwrap(againResult)
         XCTAssertEqual(again.fileName, "合同 终版-2.pdf")
         // 原名的扩展名写法不同但是同一种类型：沿用原名
-        let photo = try XCTUnwrap(editor.onSaveAttachment?(try staged(Data([0xFF, 0xD8, 0xFF]), "jpeg"), "photo.jpg", .image))
+        let photoResult = await editor.onSaveAttachment?(try staged(Data([0xFF, 0xD8, 0xFF]), "jpeg"), "photo.jpg", .image)
+        let photo = try XCTUnwrap(photoResult)
         XCTAssertEqual(photo.fileName, "photo.jpg")
         // 图片转码后剥掉旧图片扩展名，不留下 photo.jpg.heic / IMG_0001.HEIC.png
-        let transcodedPng = try XCTUnwrap(editor.onSaveAttachment?(try staged(Data([0x89, 0x50, 0x4E, 0x47]), "png"), "IMG_0001.HEIC", .image))
+        let transcodedPngResult = await editor.onSaveAttachment?(try staged(Data([0x89, 0x50, 0x4E, 0x47]), "png"), "IMG_0001.HEIC", .image)
+        let transcodedPng = try XCTUnwrap(transcodedPngResult)
         XCTAssertEqual(transcodedPng.fileName, "IMG_0001.png")
-        let transcodedHeic = try XCTUnwrap(editor.onSaveAttachment?(try staged(Data([0x00, 0x00, 0x00, 0x18]), "heic"), "photo.jpg", .image))
+        let transcodedHeicResult = await editor.onSaveAttachment?(try staged(Data([0x00, 0x00, 0x00, 0x18]), "heic"), "photo.jpg", .image)
+        let transcodedHeic = try XCTUnwrap(transcodedHeicResult)
         XCTAssertEqual(transcodedHeic.fileName, "photo.heic")
         // 原文件名没有图片扩展名（含点号版本号）时保留完整主名
-        let versioned = try XCTUnwrap(editor.onSaveAttachment?(try staged(Data([0x89, 0x50, 0x4E, 0x47]), "png"), "chart.v2", .image))
+        let versionedResult = await editor.onSaveAttachment?(try staged(Data([0x89, 0x50, 0x4E, 0x47]), "png"), "chart.v2", .image)
+        let versioned = try XCTUnwrap(versionedResult)
         XCTAssertEqual(versioned.fileName, "chart.v2.png")
         _ = await session.closeDocument()
     }
@@ -179,7 +187,8 @@ final class DocumentSessionTests: XCTestCase {
         let topmost = await openSession(url, path: "根/笔记/2026/周记.md",
                                         assetSetting: AssetFolderSetting(placement: .topmost, folderName: "图片"))
         let editor = topmost.editorController(for: UUID(), preferences: EditorPreferences())
-        let first = try XCTUnwrap(editor.onSaveAttachment?(try staged(gif, "gif"), nil, .image)?.linkPath)
+        let firstResult = await editor.onSaveAttachment?(try staged(gif, "gif"), nil, .image)
+        let first = try XCTUnwrap(firstResult?.linkPath)
         XCTAssertTrue(first.hasPrefix("../../图片/img-"), first)
         XCTAssertEqual(try Data(contentsOf: folder.appending(path: first)), gif)
         _ = await topmost.closeDocument()
@@ -188,10 +197,9 @@ final class DocumentSessionTests: XCTestCase {
         try FileManager.default.createDirectory(at: root.appending(path: "笔记/图片"), withIntermediateDirectories: true)
         let nearest = await openSession(url, path: "根/笔记/2026/周记.md",
                                         assetSetting: AssetFolderSetting(placement: .nearest, folderName: "图片"))
-        let second = try XCTUnwrap(
-            nearest.editorController(for: UUID(), preferences: EditorPreferences())
-                .onSaveAttachment?(try staged(gif, "gif"), nil, .image)?.linkPath
-        )
+        let nearestEditor = nearest.editorController(for: UUID(), preferences: EditorPreferences())
+        let secondResult = await nearestEditor.onSaveAttachment?(try staged(gif, "gif"), nil, .image)
+        let second = try XCTUnwrap(secondResult?.linkPath)
         XCTAssertTrue(second.hasPrefix("../图片/img-"), second)
         XCTAssertEqual(try Data(contentsOf: folder.appending(path: second)), gif)
         _ = await nearest.closeDocument()
@@ -214,12 +222,14 @@ final class DocumentSessionTests: XCTestCase {
         let editor = session.editorController(for: UUID(), preferences: EditorPreferences())
         let png = Data([0x89, 0x50, 0x4E, 0x47])
 
-        let first = try XCTUnwrap(editor.onSaveAttachment?(try staged(png, "png"), "Photo.png", .image))
+        let firstResult = await editor.onSaveAttachment?(try staged(png, "png"), "Photo.png", .image)
+        let first = try XCTUnwrap(firstResult)
         XCTAssertEqual(first.fileName, "Photo.png")
         XCTAssertEqual(first.linkPath, "Assets/Photo.png")
 
         // 同目录内附件文件名也不允许仅大小写冲突
-        let second = try XCTUnwrap(editor.onSaveAttachment?(try staged(png, "png"), "photo.png", .image))
+        let secondResult = await editor.onSaveAttachment?(try staged(png, "png"), "photo.png", .image)
+        let second = try XCTUnwrap(secondResult)
         XCTAssertEqual(second.fileName, "photo-2.png")
         XCTAssertEqual(second.linkPath, "Assets/photo-2.png")
 
@@ -234,9 +244,24 @@ final class DocumentSessionTests: XCTestCase {
         var toasts: [String] = []
         let session = await openSession(url, path: "外部文稿/审计.md", assetSetting: nil) { toasts.append($0) }
         let editor = session.editorController(for: UUID(), preferences: EditorPreferences())
-        XCTAssertNil(editor.onSaveAttachment?(try staged(Data([1, 2, 3]), "png"), nil, .image))
+        let saved = await editor.onSaveAttachment?(try staged(Data([1, 2, 3]), "png"), nil, .image)
+        XCTAssertNil(saved)
         XCTAssertEqual(toasts.count, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appending(path: "assets").path))
+        _ = await session.closeDocument()
+    }
+
+    func testAttachmentBlockedBySameNameFileShowsAccurateMessage() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data("occupied".utf8).write(to: directory.appending(path: "assets"))
+
+        var toasts: [String] = []
+        let session = await openSession(url) { toasts.append($0) }
+        let editor = session.editorController(for: UUID(), preferences: EditorPreferences())
+        let saved = await editor.onSaveAttachment?(try staged(Data([0x89, 0x50, 0x4E, 0x47]), "png"), "pic.png", .image)
+        XCTAssertNil(saved)
+        XCTAssertEqual(toasts.last, "无法创建附件文件夹“assets”，同目录下已有同名文件。")
         _ = await session.closeDocument()
     }
 
@@ -247,10 +272,25 @@ final class DocumentSessionTests: XCTestCase {
         session.applyExternalBatchReplacement("存不进原件的改动。\n\n")
         let folder = directory.appending(path: "外部文稿", directoryHint: .isDirectory)
 
-        let name = try XCTUnwrap(session.saveCopyOfCurrentText(into: folder))
+        let savedName = await session.saveCopyOfCurrentText(into: folder)
+        let name = try XCTUnwrap(savedName)
         XCTAssertTrue(name.hasPrefix("审计 (未保存的改动 "), name)
         XCTAssertTrue(name.hasSuffix(".md"), name)
         XCTAssertEqual(try String(contentsOf: folder.appending(path: name), encoding: .utf8), "存不进原件的改动。\n")
+        _ = await session.closeDocument()
+    }
+
+    func testFlushSaveUpdatesKnownModificationDateWithoutFalseExternalReload() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        session.applyExternalBatchReplacement("本机保存后的新正文。\n")
+        let saved = await session.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        let revBeforeCheck = session.textRevision
+        await session.checkExternalModification()
+        XCTAssertFalse(session.hasExternalConflict)
+        XCTAssertEqual(session.textRevision, revBeforeCheck, "自己刚保存的文件不应在外部修改检查时触发重读或误报冲突")
         _ = await session.closeDocument()
     }
 

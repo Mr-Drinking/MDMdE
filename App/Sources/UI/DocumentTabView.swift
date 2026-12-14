@@ -44,6 +44,7 @@ struct DocumentTabView: View {
     var body: some View {
         if let session = model.documentSession(for: path) {
             DocumentSessionContentView(
+                tabID: tabID,
                 session: session,
                 path: path,
                 display: display,
@@ -83,6 +84,7 @@ struct DocumentTabView: View {
 }
 
 private struct DocumentSessionContentView: View {
+    let tabID: UUID
     let session: DocumentSession
     let path: String
     let display: DocDisplay
@@ -123,11 +125,27 @@ private struct DocumentSessionContentView: View {
         ZStack(alignment: .top) {
             Group {
                 if let error = session.loadError {
-                    ContentUnavailableView("无法打开", systemImage: "exclamationmark.triangle", description: Text(error))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ContentUnavailableView {
+                        Label("无法打开", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(error)
+                    } actions: {
+                        Button("重试") {
+                            session.retryOpening()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if session.isDownloadingFromICloud {
-                    ProgressView("正在从iCloud下载…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Group {
+                        if let progress = model.store.downloadProgress(for: path) {
+                            ProgressView("正在从iCloud下载…", value: progress, total: 1.0)
+                                .frame(maxWidth: 220)
+                        } else {
+                            ProgressView("正在从iCloud下载…")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if !session.isLoaded {
                     ProgressView("正在打开…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -138,7 +156,9 @@ private struct DocumentSessionContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             VStack(spacing: 8) {
-                if session.hasExternalConflict {
+                if session.wasDeletedRemotely {
+                    deletedRemotelyBanner
+                } else if session.hasExternalConflict {
                     externalConflictBanner
                 } else if session.requiresUTF8Conversion {
                     legacyEncodingBanner
@@ -153,6 +173,7 @@ private struct DocumentSessionContentView: View {
             .padding(.horizontal, 12)
             .padding(.top, topSafeArea + chromeTopInset + 6)
             .animation(.snappy(duration: 0.24), value: session.hasExternalConflict)
+            .animation(.snappy(duration: 0.24), value: session.wasDeletedRemotely)
         }
         .background(surfaceBackground.ignoresSafeArea())
         .onAppear {
@@ -200,7 +221,9 @@ private struct DocumentSessionContentView: View {
         .alert("重新载入磁盘版本？", isPresented: $showsReloadConfirmation) {
             Button("取消", role: .cancel) {}
             Button("放弃改动并重新载入", role: .destructive) {
-                session.resolveConflictByReloadingDisk()
+                Task {
+                    await session.resolveConflictByReloadingDisk()
+                }
             }
         } message: {
             Text("这会丢弃在斟酌里尚未保存的改动。")
@@ -347,6 +370,36 @@ private struct DocumentSessionContentView: View {
 
     // MARK: 横幅
 
+    private var deletedRemotelyBanner: some View {
+        BannerCard(tint: .red, symbol: "trash.slash.fill") {
+            Text("这篇文稿已在别处被删除")
+                .font(.subheadline.weight(.semibold))
+            Text("自动保存已暂停，不会把已删除的文件重新写回磁盘。可以另存一份副本，或直接关闭标签页。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } actions: {
+            Button("另存副本") {
+                Task {
+                    let folder = model.store.externalDocumentsFolderURL
+                    if let name = await session.saveCopyOfCurrentText(into: folder) {
+                        await model.store.rescanAllWorkspacesAsync()
+                        model.showToast("已另存为“外部文稿”里的“\(name)”")
+                    } else {
+                        model.showError(title: "无法另存", message: "没能把文稿另存进“外部文稿”，请检查磁盘空间后再试。")
+                    }
+                }
+            }
+            .buttonStyle(.bordered)
+            Button("关闭标签页", role: .destructive) {
+                Task {
+                    await model.sessions.discardAndRemove(prefix: path)
+                    model.closeTab(tabID)
+                }
+            }
+            .buttonStyle(.borderedProminent)
+        }
+    }
+
     private var externalConflictBanner: some View {
         BannerCard(tint: .orange, symbol: "exclamationmark.triangle.fill") {
             Text("这篇文稿在别处被修改了")
@@ -359,7 +412,9 @@ private struct DocumentSessionContentView: View {
                 Menu("选择版本") {
                     ForEach(session.conflictVersions, id: \.url) { version in
                         Button(versionTitle(version)) {
-                            session.resolveConflict(using: version)
+                            Task {
+                                await session.resolveConflict(using: version)
+                            }
                         }
                     }
                 }

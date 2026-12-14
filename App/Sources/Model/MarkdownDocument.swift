@@ -89,6 +89,15 @@ final class MarkdownDocument: UIDocument {
     /// 前台期间 NSFilePresenter 检测到外部改动时回调。
     var onPresentedItemDidChange: (() -> Void)?
 
+    /// 另一台设备或「文件」App 移动/改名当前文稿时回调。
+    var onPresentedItemDidMove: ((URL) -> Void)?
+
+    /// 另一台设备或「文件」App 即将删除当前文稿时回调（写盘门闩已在协调队列同步锁死，杜绝把已删文稿重新写活）。
+    var onPresentedItemWillBeDeleted: (() -> Void)?
+
+    /// `UIDocument` 在 revert/close 等不安全窗口调用 `disableEditing()` / `enableEditing()` 时回调。
+    var onEditingDisabledChanged: ((Bool) -> Void)?
+
     /// 每次 UIDocument 成功写盘（含自动保存）后回调。
     var onDidSaveToDisk: (() -> Void)?
 
@@ -117,6 +126,34 @@ final class MarkdownDocument: UIDocument {
         Task { @MainActor in
             box.document?.onPresentedItemDidChange?()
         }
+    }
+
+    nonisolated override func presentedItemDidMove(to newURL: URL) {
+        super.presentedItemDidMove(to: newURL)
+        let box = WeakDocumentBox(self)
+        Task { @MainActor in
+            box.document?.onPresentedItemDidMove?(newURL)
+        }
+    }
+
+    nonisolated override func accommodatePresentedItemDeletion(completionHandler: @escaping (Error?) -> Void) {
+        // 先同步锁死写盘，防止回主线程前 2 秒自动保存把已删文稿重新写回 iCloud
+        writeState.setBlocked(true)
+        let box = WeakDocumentBox(self)
+        Task { @MainActor in
+            box.document?.onPresentedItemWillBeDeleted?()
+        }
+        super.accommodatePresentedItemDeletion(completionHandler: completionHandler)
+    }
+
+    override func disableEditing() {
+        super.disableEditing()
+        onEditingDisabledChanged?(true)
+    }
+
+    override func enableEditing() {
+        super.enableEditing()
+        onEditingDisabledChanged?(false)
     }
 
     /// 标记文稿已被用户修改，让 UIDocument 按系统节奏自动合并保存。
@@ -233,6 +270,16 @@ final class MarkdownDocument: UIDocument {
         for version in unresolvedConflictVersions() {
             version.isResolved = true
         }
+    }
+
+    /// 必须在 `NSFileCoordinator` 协调写块内调用：先逐个标 `isResolved = true`，再移除旧冲突版本文件避免滞留云端。
+    nonisolated static func markAndRemoveOtherVersions(at coordinatedURL: URL) {
+        if let versions = NSFileVersion.unresolvedConflictVersionsOfItem(at: coordinatedURL) {
+            for version in versions {
+                version.isResolved = true
+            }
+        }
+        try? NSFileVersion.removeOtherVersionsOfItem(at: coordinatedURL)
     }
 
     // MARK: - 严格无损解码：严格 UTF-8 优先，失败再按非有损 GB 18030 / Big5 / UTF-16 探测（ADR-007）

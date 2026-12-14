@@ -7,14 +7,24 @@ import XCTest
 @testable import MDMdE
 
 private final class InMemoryCloudKVStore: KeyValueCloudStoring {
-    var dataStorage: [String: Data] = [:]
+    var boolStorage: [String: Bool] = [:]
+    var doubleStorage: [String: Double] = [:]
+    var stringStorage: [String: String] = [:]
     var arrayStorage: [String: [String]] = [:]
     var synchronizeCount = 0
 
-    func data(forKey key: String) -> Data? { dataStorage[key] }
+    func bool(forKey key: String) -> Bool? { boolStorage[key] }
+    func double(forKey key: String) -> Double? { doubleStorage[key] }
+    func string(forKey key: String) -> String? { stringStorage[key] }
     func stringArray(forKey key: String) -> [String]? { arrayStorage[key] }
-    func set(_ data: Data?, forKey key: String) { dataStorage[key] = data }
+    func set(_ value: Bool, forKey key: String) { boolStorage[key] = value }
+    func set(_ value: Double, forKey key: String) { doubleStorage[key] = value }
+    func set(_ value: String, forKey key: String) { stringStorage[key] = value }
     func set(_ strings: [String]?, forKey key: String) { arrayStorage[key] = strings }
+
+    var isPreferencesEmpty: Bool {
+        boolStorage.isEmpty && doubleStorage.isEmpty && stringStorage.isEmpty
+    }
 
     @discardableResult
     func synchronize() -> Bool {
@@ -47,8 +57,10 @@ final class ICloudSyncTests: XCTestCase {
         let env = try makeIsolatedDirectories()
         let fm = FileManager.default
 
-        // 本机与 iCloud 同时存在「日记」文件夹
+        // 本机与 iCloud 同时存在「日记」文件夹，以及本机 Git 仓库「代码」
         try fm.createDirectory(at: env.localDocs.appending(path: "日记", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try fm.createDirectory(at: env.localDocs.appending(path: "代码/.git", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try Data("# README\n".utf8).write(to: env.localDocs.appending(path: "代码/README.md"))
         try fm.createDirectory(at: env.iCloudDocs.appending(path: "日记", directoryHint: .isDirectory), withIntermediateDirectories: true)
         try fm.createDirectory(at: env.iCloudDocs.appending(path: "项目", directoryHint: .isDirectory), withIntermediateDirectories: true)
         try Data("# 云端日记\n".utf8).write(to: env.iCloudDocs.appending(path: "日记/今天.md"))
@@ -57,35 +69,67 @@ final class ICloudSyncTests: XCTestCase {
         let store = WorkspaceStore(
             defaults: env.defaults,
             documentsDirectoryURL: env.localDocs,
-            iCloudDocumentsDirectoryURL: env.iCloudDocs
+            iCloudDocumentsDirectoryURL: env.iCloudDocs,
+            localDevicePrefix: "iPhone"
         )
 
         let localDiary = try XCTUnwrap(store.workspace(named: "日记"))
-        let iCloudDiary = try XCTUnwrap(store.workspace(named: "日记 2"))
-        let iCloudProject = try XCTUnwrap(store.workspace(named: "项目"))
+        let localGit = try XCTUnwrap(store.workspace(named: "代码"))
+        let iCloudDiary = try XCTUnwrap(store.workspace(named: "iCloud:日记"))
+        let iCloudProject = try XCTUnwrap(store.workspace(named: "iCloud:项目"))
         let iCloudLoose = try XCTUnwrap(store.workspace(named: WorkspaceStore.iCloudLooseFilesWorkspaceName))
 
         XCTAssertEqual(localDiary.kind, .local)
         XCTAssertEqual(localDiary.origin, .appDocumentsFolder)
+        XCTAssertEqual(localDiary.displayName, "日记")
+        XCTAssertEqual(localGit.kind, .git)
 
+        // iCloud 容器使用 `iCloud:` 内部作用域隔离，展示名不再追加「 2」
         XCTAssertEqual(iCloudDiary.kind, .iCloud)
         XCTAssertEqual(iCloudDiary.origin, .iCloudDocumentsFolder)
+        XCTAssertEqual(iCloudDiary.displayName, "日记")
         XCTAssertEqual(iCloudProject.kind, .iCloud)
+        XCTAssertEqual(iCloudProject.displayName, "项目")
         XCTAssertEqual(iCloudLoose.origin, .iCloudDocumentsLooseFiles)
+        XCTAssertEqual(iCloudLoose.displayName, "斟酌（根目录）")
         XCTAssertNil(store.transferURL(for: iCloudLoose.name))
 
-        XCTAssertTrue(store.isFile("日记 2/今天.md"))
+        XCTAssertTrue(store.isFile("iCloud:日记/今天.md"))
         XCTAssertTrue(store.isFile("\(WorkspaceStore.iCloudLooseFilesWorkspaceName)/草稿.md"))
 
-        // 本机「日记」与 iCloud「日记 2」的附件设置相互独立，且改名跟随
+        // 统一展示路径：本机与 Git 合并为 iPhone/（iPad 上为 iPad/），iCloud 为 iCloud/
+        XCTAssertEqual(store.displayPath(of: "日记"), "iPhone/日记")
+        XCTAssertEqual(store.displayPath(of: "代码/README.md"), "iPhone/代码/README.md")
+        XCTAssertEqual(store.displayPath(of: "iCloud:日记/今天.md"), "iCloud/日记/今天.md")
+        XCTAssertEqual(store.displayParent(of: "iCloud:日记/今天.md"), "iCloud/日记")
+        XCTAssertEqual(store.displayParent(of: "iCloud:日记"), "iCloud")
+
+        // 拷贝路径设置：相对路径 vs 绝对路径；地址栏胶囊显示相对路径，点进去编辑显示绝对路径
+        let shared = SharedAppStore(store: store, defaults: env.defaults)
+        let win = WindowModel(shared: shared)
+        win.openFile("iCloud:日记/今天.md")
+        XCTAssertEqual(win.currentAddressDisplayText, "今天.md")
+        XCTAssertEqual(win.currentEditableAddress, "iCloud/日记/今天.md")
+        win.openFile("代码/README.md")
+        XCTAssertEqual(win.currentAddressDisplayText, "README.md")
+        XCTAssertEqual(win.currentEditableAddress, "iPhone/代码/README.md")
+
+        win.copyPathStyle = .relative
+        XCTAssertEqual(win.copyablePath(of: "iCloud:日记/今天.md"), "今天.md")
+        XCTAssertEqual(win.copyablePath(of: "代码/README.md"), "README.md")
+        win.copyPathStyle = .absolute
+        XCTAssertEqual(win.copyablePath(of: "iCloud:日记/今天.md"), "iCloud/日记/今天.md")
+        XCTAssertEqual(win.copyablePath(of: "代码/README.md"), "iPhone/代码/README.md")
+
+        // 本机「日记」与 iCloud「iCloud:日记」的附件设置相互独立，且改名跟随
         store.setAssetFolderSetting(AssetFolderSetting(placement: .topmost, folderName: "local-assets"), for: localDiary)
         store.setAssetFolderSetting(AssetFolderSetting(placement: .nearest, folderName: "cloud-assets"), for: iCloudDiary)
         XCTAssertEqual(store.assetFolderSetting(for: localDiary).folderName, "local-assets")
         XCTAssertEqual(store.assetFolderSetting(for: iCloudDiary).folderName, "cloud-assets")
 
-        let renamed = try await store.rename(path: "日记 2", to: "云端日记")
-        XCTAssertEqual(renamed, "云端日记")
-        let renamedWS = try XCTUnwrap(store.workspace(named: "云端日记"))
+        let renamed = try await store.rename(path: "iCloud:日记", to: "云端日记")
+        XCTAssertEqual(renamed, "iCloud:云端日记")
+        let renamedWS = try XCTUnwrap(store.workspace(named: "iCloud:云端日记"))
         XCTAssertEqual(store.assetFolderSetting(for: renamedWS).folderName, "cloud-assets")
         XCTAssertEqual(store.assetFolderSetting(for: localDiary).folderName, "local-assets")
     }
@@ -108,31 +152,31 @@ final class ICloudSyncTests: XCTestCase {
             iCloudDocumentsDirectoryURL: env.iCloudDocs
         )
 
-        XCTAssertTrue(store.isFile("随笔/待下载.md"))
-        XCTAssertFalse(store.isFile("随笔/.DS_Store"))
-        XCTAssertFalse(store.isFile("随笔/.secret"))
-        XCTAssertEqual(store.syncStatus(for: "随笔/待下载.md"), .notDownloaded)
-        XCTAssertTrue(store.isCloudOnlyFile("随笔/待下载.md"))
-        XCTAssertEqual(store.placeholderURL(for: "随笔/待下载.md")?.lastPathComponent, ".待下载.md.icloud")
+        XCTAssertTrue(store.isFile("iCloud:随笔/待下载.md"))
+        XCTAssertFalse(store.isFile("iCloud:随笔/.DS_Store"))
+        XCTAssertFalse(store.isFile("iCloud:随笔/.secret"))
+        XCTAssertEqual(store.syncStatus(for: "iCloud:随笔/待下载.md"), .notDownloaded)
+        XCTAssertTrue(store.isCloudOnlyFile("iCloud:随笔/待下载.md"))
+        XCTAssertEqual(store.placeholderURL(for: "iCloud:随笔/待下载.md")?.lastPathComponent, ".待下载.md.icloud")
         // 未下载的占位符文件绝不能被当成普通文本读进全局搜索
-        XCTAssertNil(store.readTextFromDisk(at: "随笔/待下载.md"))
+        XCTAssertNil(store.readTextFromDisk(at: "iCloud:随笔/待下载.md"))
         // 同名校验必须识别占位符还原后的真实名字（不区分大小写）
-        XCTAssertEqual(store.conflictingChildName(for: "待下载.MD", inFolder: "随笔"), "待下载.md")
+        XCTAssertEqual(store.conflictingChildName(for: "待下载.MD", inFolder: "iCloud:随笔"), "待下载.md")
 
         // 当真实文件下载到位与占位符短暂共存时，真实文件优先且状态切回 current
         try Data("# 已下载正文\n".utf8).write(to: notesDir.appending(path: "待下载.md"))
         await store.rescanAllWorkspacesAsync()
-        XCTAssertNil(store.placeholderURL(for: "随笔/待下载.md"))
-        XCTAssertFalse(store.isCloudOnlyFile("随笔/待下载.md"))
-        XCTAssertEqual(store.readTextFromDisk(at: "随笔/待下载.md"), "# 已下载正文\n")
+        XCTAssertNil(store.placeholderURL(for: "iCloud:随笔/待下载.md"))
+        XCTAssertFalse(store.isCloudOnlyFile("iCloud:随笔/待下载.md"))
+        XCTAssertEqual(store.readTextFromDisk(at: "iCloud:随笔/待下载.md"), "# 已下载正文\n")
 
         // 直接删除占位符文件无需先下载
         let placeholder2 = notesDir.appending(path: ".未下载删除.md.icloud")
         try Data("placeholder".utf8).write(to: placeholder2)
         await store.rescanAllWorkspacesAsync()
-        XCTAssertTrue(store.isFile("随笔/未下载删除.md"))
-        let deleted = try await store.trashOrDelete(paths: ["随笔/未下载删除.md"], permanently: true)
-        XCTAssertEqual(deleted.deletedPaths, ["随笔/未下载删除.md"])
+        XCTAssertTrue(store.isFile("iCloud:随笔/未下载删除.md"))
+        let deleted = try await store.trashOrDelete(paths: ["iCloud:随笔/未下载删除.md"], permanently: true)
+        XCTAssertEqual(deleted.deletedPaths, ["iCloud:随笔/未下载删除.md"])
         XCTAssertFalse(fm.fileExists(atPath: placeholder2.path))
     }
 
@@ -149,13 +193,14 @@ final class ICloudSyncTests: XCTestCase {
         )
 
         // iCloud 与 Git 互斥：包含 .git 的 iCloud 文件夹仍归入 iCloud 并挂警示标记
-        let repoWS = try XCTUnwrap(store.workspace(named: "误放仓库"))
+        let repoWS = try XCTUnwrap(store.workspace(named: "iCloud:误放仓库"))
         XCTAssertEqual(repoWS.kind, .iCloud)
         XCTAssertTrue(repoWS.hasGitInsideICloudWarning)
 
-        // 在 iCloud 根目录创建与本机「斟酌笔记」同名的顶级文件夹，自动分配序号
+        // 在 iCloud 根目录创建与本机「斟酌笔记」同名的顶级文件夹：作用域隔离，逻辑根为 iCloud:斟酌笔记，展示名为「斟酌笔记」
         let createdFolder = try await store.createFolder(at: .iCloudDocumentsRoot, named: WorkspaceStore.defaultWorkspaceName)
-        XCTAssertEqual(createdFolder, "\(WorkspaceStore.defaultWorkspaceName) 2")
+        XCTAssertEqual(createdFolder, WorkspaceStore.iCloudDefaultWorkspacePath)
+        XCTAssertEqual(store.workspace(named: createdFolder)?.displayName, WorkspaceStore.defaultWorkspaceName)
         XCTAssertEqual(store.workspace(named: createdFolder)?.origin, .iCloudDocumentsFolder)
 
         // 在 iCloud 根目录直接新建散文稿
@@ -171,10 +216,10 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertFalse(store.isFile(localDoc))
     }
 
-    func testPreferencesAndICloudFavoritesSyncAcrossDevicesWithDifferentLocalCollisions() async throws {
+    func testPreferencesPerDeviceFamilyAndICloudFavoritesSyncAcrossDevices() async throws {
         let sharedCloudKV = InMemoryCloudKVStore()
 
-        // 设备 A：本机有「日记」，因此 iCloud 里的「日记」被命名为「日记 2」
+        // iPhone A：本机与 iCloud 均有「日记」
         let envA = try makeIsolatedDirectories()
         try FileManager.default.createDirectory(at: envA.localDocs.appending(path: "日记", directoryHint: .isDirectory), withIntermediateDirectories: true)
         try Data("本机私密".utf8).write(to: envA.localDocs.appending(path: "日记/私密.md"))
@@ -189,45 +234,65 @@ final class ICloudSyncTests: XCTestCase {
             documentsDirectoryURL: envA.localDocs,
             iCloudDocumentsDirectoryURL: sharedICloudDocs
         )
-        let prefSyncA = CloudPreferencesSync(cloudStore: sharedCloudKV, defaults: envA.defaults)
+        let prefSyncA = CloudPreferencesSync(cloudStore: sharedCloudKV, defaults: envA.defaults, deviceFamily: .phone)
         let sharedA = SharedAppStore(store: storeA, defaults: envA.defaults, preferencesSync: prefSyncA)
 
-        // 设备 A 修改通用偏好，并同时收藏本机文件与 iCloud 文件
+        // iPhone A 修改通用偏好，并同时收藏本机文件与 iCloud 文件
         sharedA.editorPreferences.showsLineNumbers = true
         sharedA.editorPreferences.theme = .dark
         sharedA.imagePasteFormat = .heif
-        sharedA.favorites = ["日记/私密.md", "日记 2/今天.md"]
+        sharedA.defaultCreateLocation = .iCloud
+        sharedA.copyPathStyle = .absolute
+        sharedA.favorites = ["日记/私密.md", "iCloud:日记/今天.md"]
 
-        // 设备 B：本机没有「日记」，因此同一份 iCloud 文件夹叫「日记」
+        // iPhone B（同类设备）：同步到 iPhone A 的偏好和 iCloud 收藏，不含本机私密文件
         let envB = try makeIsolatedDirectories()
         let storeB = WorkspaceStore(
             defaults: envB.defaults,
             documentsDirectoryURL: envB.localDocs,
             iCloudDocumentsDirectoryURL: sharedICloudDocs
         )
-        let prefSyncB = CloudPreferencesSync(cloudStore: sharedCloudKV, defaults: envB.defaults)
+        let prefSyncB = CloudPreferencesSync(cloudStore: sharedCloudKV, defaults: envB.defaults, deviceFamily: .phone)
         let sharedB = SharedAppStore(store: storeB, defaults: envB.defaults, preferencesSync: prefSyncB)
 
-        // 设备 B 同步到设备 A 的偏好，且 iCloud 收藏自动映射成设备 B 的「日记/今天.md」，不含设备 A 的本机私密文件
         XCTAssertTrue(sharedB.editorPreferences.showsLineNumbers)
         XCTAssertEqual(sharedB.editorPreferences.theme, .dark)
         XCTAssertEqual(sharedB.imagePasteFormat, .heif)
-        XCTAssertEqual(sharedB.favorites, ["日记/今天.md"])
+        XCTAssertEqual(sharedB.defaultCreateLocation, .iCloud)
+        XCTAssertEqual(sharedB.copyPathStyle, .absolute)
+        XCTAssertEqual(sharedB.favorites, ["iCloud:日记/今天.md"])
 
-        // 设备 B 修改设置并模拟推送通知回到设备 A
+        // iPad C（跨类别设备）：绝不拉取 iPhone 的设置，但照常同步 iCloud 个人收藏
+        let envC = try makeIsolatedDirectories()
+        let storeC = WorkspaceStore(
+            defaults: envC.defaults,
+            documentsDirectoryURL: envC.localDocs,
+            iCloudDocumentsDirectoryURL: sharedICloudDocs
+        )
+        let prefSyncC = CloudPreferencesSync(cloudStore: sharedCloudKV, defaults: envC.defaults, deviceFamily: .pad)
+        let sharedC = SharedAppStore(store: storeC, defaults: envC.defaults, preferencesSync: prefSyncC)
+
+        XCTAssertFalse(sharedC.editorPreferences.showsLineNumbers, "iPhone 的设置不应同步到 iPad")
+        XCTAssertEqual(sharedC.editorPreferences.theme, .system)
+        XCTAssertEqual(sharedC.imagePasteFormat, .original)
+        XCTAssertEqual(sharedC.favorites, ["iCloud:日记/今天.md"], "iCloud 个人收藏应在 iPhone 与 iPad 之间同步")
+
+        // 逐键独立同步：iPhone B 只改 previewMode，同时 iPhone A 只改 fontSizeOffset，两者互不覆盖
+        sharedA.editorPreferences.fontSizeOffset = 4
         sharedB.previewMode = .split
         prefSyncA.handleExternalChange(
             reason: NSUbiquitousKeyValueStoreServerChange,
-            changedKeys: [CloudPreferencesSync.preferencesKey]
+            changedKeys: [SyncedPreferenceField.previewModeRaw.kvsKey(for: .phone)]
         )
         XCTAssertEqual(sharedA.previewMode, .split)
+        XCTAssertEqual(sharedA.editorPreferences.fontSizeOffset, 4, "逐键合并时另一设备改别的字段不应覆盖本机字号")
 
-        // 设备 A 关闭同步后，云端变更不再覆盖设备 A
+        // iPhone A 关闭同步后，云端变更不再覆盖 iPhone A
         sharedA.syncsPreferencesWithICloud = false
         sharedB.previewMode = .inPlace
         prefSyncA.handleExternalChange(
             reason: NSUbiquitousKeyValueStoreServerChange,
-            changedKeys: [CloudPreferencesSync.preferencesKey]
+            changedKeys: [SyncedPreferenceField.previewModeRaw.kvsKey(for: .phone)]
         )
         XCTAssertEqual(sharedA.previewMode, .split)
     }
@@ -238,9 +303,8 @@ final class ICloudSyncTests: XCTestCase {
         try fm.createDirectory(at: env.iCloudDocs.appending(path: "随笔", directoryHint: .isDirectory), withIntermediateDirectories: true)
         try Data("内容".utf8).write(to: env.iCloudDocs.appending(path: "随笔/草稿.md"))
 
-        // 模拟上次启动已经记下 iCloud 顶级工作区名「随笔」与其中的收藏
-        env.defaults.set(["随笔"], forKey: "mdmde_lastKnownICloudWorkspaces_v1")
-        env.defaults.set(["随笔/草稿.md"], forKey: "mdmde_favorites_v1")
+        // 历史 iCloud 收藏带 `iCloud:` 前缀，无需依赖旧版 lastKnownICloudWorkspaces 列表即可识别
+        env.defaults.set(["iCloud:随笔/草稿.md"], forKey: "mdmde_favorites_v1")
 
         let loadingStore = WorkspaceStore(
             defaults: env.defaults,
@@ -255,28 +319,35 @@ final class ICloudSyncTests: XCTestCase {
 
         let resolverService = ICloudSyncService(
             startsMetadataQuery: false,
+            defaults: env.defaults,
             hasIdentityToken: { true },
             containerResolver: { _ in fakeContainer }
         )
         let shared = SharedAppStore(store: loadingStore, defaults: env.defaults, iCloudSync: resolverService)
 
         // 加载期绝不误删历史 iCloud 收藏
-        XCTAssertEqual(shared.favorites, ["随笔/草稿.md"])
+        XCTAssertEqual(shared.favorites, ["iCloud:随笔/草稿.md"])
 
         for _ in 0..<100 where loadingStore.isICloudContainerLoading {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertTrue(loadingStore.isICloudContainerAvailable)
-        XCTAssertTrue(loadingStore.isFile("随笔/草稿.md"))
-        XCTAssertEqual(shared.favorites, ["随笔/草稿.md"])
+        XCTAssertTrue(loadingStore.isFile("iCloud:随笔/草稿.md"))
+        XCTAssertEqual(shared.favorites, ["iCloud:随笔/草稿.md"])
     }
 
-    func testPreviewAssetResolverAcceptsExactCaseICloudPlaceholder() throws {
+    func testPreviewAssetResolverAcceptsExactCaseICloudPlaceholderAndRejectsSymlink() throws {
         let env = try makeIsolatedDirectories()
         let assetsDir = env.iCloudDocs.appending(path: "assets", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
         let placeholder = assetsDir.appending(path: ".Demo.png.icloud")
         try Data("placeholder".utf8).write(to: placeholder)
+
+        // 指向根目录外部文件的符号链接占位符必须被拦截
+        let secretOutside = env.root.appending(path: "secret.png")
+        try Data("secret".utf8).write(to: secretOutside)
+        let symlinkPlaceholder = assetsDir.appending(path: ".Leak.png.icloud")
+        try FileManager.default.createSymbolicLink(at: symlinkPlaceholder, withDestinationURL: secretOutside)
 
         let handler = WorkspaceAssetSchemeHandler()
         handler.workspaceRootURL = env.iCloudDocs
@@ -288,5 +359,619 @@ final class ICloudSyncTests: XCTestCase {
 
         let wrongCaseURL = try XCTUnwrap(URL(string: "mdmde-asset://ws/assets/demo.png"))
         XCTAssertNil(handler.resolveAssetLocation(wrongCaseURL))
+
+        let leakURL = try XCTUnwrap(URL(string: "mdmde-asset://ws/assets/Leak.png"))
+        XCTAssertNil(handler.resolveAssetLocation(leakURL), "指向外部路径的符号链接占位符绝不能被放行")
+    }
+
+    func testNewDeviceDoesNotOverwriteCloudPreferencesOrWipeUnsyncedRemoteFavorites() async throws {
+        // 1. 全新设备首次启动面对空 KVS（含同步尚未到达前）：不主动把本地默认值或空收藏列表写入云端
+        let emptyKV = InMemoryCloudKVStore()
+        let freshEnv = try makeIsolatedDirectories()
+        let freshStore = WorkspaceStore(
+            defaults: freshEnv.defaults,
+            documentsDirectoryURL: freshEnv.localDocs,
+            iCloudDocumentsDirectoryURL: freshEnv.iCloudDocs
+        )
+        let freshPrefSync = CloudPreferencesSync(cloudStore: emptyKV, defaults: freshEnv.defaults, deviceFamily: .phone)
+        let freshShared = SharedAppStore(store: freshStore, defaults: freshEnv.defaults, preferencesSync: freshPrefSync)
+        XCTAssertTrue(emptyKV.isPreferencesEmpty, "首次启动不应把默认偏好写回云端覆盖其他设备")
+        XCTAssertTrue(emptyKV.arrayStorage.isEmpty, "首次启动不应把空收藏列表写回云端")
+        // 即使本地触发重扫，云端尚无远端收藏且本地无 iCloud 收藏时仍不推空数组
+        await freshShared.rescanAndCheckExternalModifications()
+        XCTAssertTrue(emptyKV.arrayStorage.isEmpty)
+
+        // 2. 新设备拿到云端收藏时，部分云端文件还没同步落盘：修改本机收藏不应抹掉未同步的远端收藏，文件到达后自动浮现
+        let populatedKV = InMemoryCloudKVStore()
+        populatedKV.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey] = ["日记/今天.md", "待同步目录/远端文稿.md"]
+
+        let envB = try makeIsolatedDirectories()
+        let fm = FileManager.default
+        try fm.createDirectory(at: envB.localDocs.appending(path: "本地", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try Data("本地稿".utf8).write(to: envB.localDocs.appending(path: "本地/草稿.md"))
+        try fm.createDirectory(at: envB.iCloudDocs.appending(path: "日记", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try Data("云端稿".utf8).write(to: envB.iCloudDocs.appending(path: "日记/今天.md"))
+
+        let storeB = WorkspaceStore(
+            defaults: envB.defaults,
+            documentsDirectoryURL: envB.localDocs,
+            iCloudDocumentsDirectoryURL: envB.iCloudDocs
+        )
+        let prefSyncB = CloudPreferencesSync(cloudStore: populatedKV, defaults: envB.defaults, deviceFamily: .phone)
+        let sharedB = SharedAppStore(store: storeB, defaults: envB.defaults, preferencesSync: prefSyncB)
+        XCTAssertEqual(sharedB.favorites, ["iCloud:日记/今天.md"])
+
+        // 这台设备收藏一个本地文件：推送云端收藏时仍完整保留「待同步目录/远端文稿.md」
+        sharedB.favorites.append("本地/草稿.md")
+        XCTAssertEqual(
+            populatedKV.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey],
+            ["日记/今天.md", "待同步目录/远端文稿.md"]
+        )
+
+        // 随后「待同步目录/远端文稿.md」同步落盘并刷新索引：自动浮现到收藏列表
+        try fm.createDirectory(at: envB.iCloudDocs.appending(path: "待同步目录", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try Data("延迟到达".utf8).write(to: envB.iCloudDocs.appending(path: "待同步目录/远端文稿.md"))
+        await sharedB.rescanAndCheckExternalModifications()
+        XCTAssertTrue(sharedB.favorites.contains("iCloud:待同步目录/远端文稿.md"))
+        XCTAssertTrue(sharedB.favorites.contains("iCloud:日记/今天.md"))
+        XCTAssertTrue(sharedB.favorites.contains("本地/草稿.md"))
+    }
+
+    func testFreshURLCacheInvalidationAndEnsureDownloadedCancellation() async throws {
+        let env = try makeIsolatedDirectories()
+        let fileURL = env.localDocs.appending(path: "cache-test.md")
+        try Data("1234".utf8).write(to: fileURL)
+
+        // 通过 contentsOfDirectory 拿到预填充缓存的 URL，改写磁盘后再用 freshURL 应立刻读到新大小
+        let listed = try FileManager.default.contentsOfDirectory(
+            at: env.localDocs,
+            includingPropertiesForKeys: [.fileSizeKey]
+        )
+        let cachedURL = try XCTUnwrap(listed.first { $0.lastPathComponent == "cache-test.md" })
+        XCTAssertEqual(try cachedURL.resourceValues(forKeys: [.fileSizeKey]).fileSize, 4)
+
+        try Data("0123456789".utf8).write(to: fileURL)
+        XCTAssertEqual(try cachedURL.resourceValues(forKeys: [.fileSizeKey]).fileSize, 4, "未清缓存的 URL 会继续返回旧值")
+        XCTAssertEqual(
+            try ICloudSyncService.freshURL(cachedURL).resourceValues(forKeys: [.fileSizeKey]).fileSize,
+            10,
+            "freshURL 清缓存后必须读到最新文件状态"
+        )
+
+        // 已取消的下载任务应立即返回 cancelled
+        let placeholder = env.iCloudDocs.appending(path: ".取消测试.md.icloud")
+        let logical = env.iCloudDocs.appending(path: "取消测试.md")
+        try Data("placeholder".utf8).write(to: placeholder)
+
+        let cancelledTask = Task { () throws -> URL in
+            try await ICloudSyncService.ensureDownloaded(at: logical, placeholderURL: placeholder, timeoutSeconds: 10)
+        }
+        cancelledTask.cancel()
+        do {
+            _ = try await cancelledTask.value
+            XCTFail("已取消的下载不应成功返回")
+        } catch let error as ICloudDownloadError {
+            if case .cancelled = error {
+                // 符合预期
+            } else {
+                XCTFail("期望 ICloudDownloadError.cancelled，实际为 \(error)")
+            }
+        }
+    }
+
+    func testReplaceICloudPlaceholderRenamePrefillAndSearchSkipsCloudOnly() async throws {
+        let env = try makeIsolatedDirectories()
+        let fm = FileManager.default
+        try fm.createDirectory(at: env.localDocs.appending(path: "日记", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try fm.createDirectory(at: env.iCloudDocs.appending(path: "日记", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        let targetDir = env.iCloudDocs.appending(path: "目标", directoryHint: .isDirectory)
+        try fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+
+        // 目标目录里只有一个未下载的占位符文件，内容里故意放独特 token 检验全文搜索不会读取它
+        let placeholder = targetDir.appending(path: ".笔记.md.icloud")
+        try Data("cloud-placeholder-secret-token".utf8).write(to: placeholder)
+        // 本机目录放同名文稿
+        let localDir = env.localDocs.appending(path: WorkspaceStore.defaultWorkspaceName, directoryHint: .isDirectory)
+        try fm.createDirectory(at: localDir, withIntermediateDirectories: true)
+        try Data("本地正文-searchable-token".utf8).write(to: localDir.appending(path: "笔记.md"))
+
+        let trashedDir = env.root.appending(path: "Trashed", directoryHint: .isDirectory)
+        try fm.createDirectory(at: trashedDir, withIntermediateDirectories: true)
+
+        let store = WorkspaceStore(
+            defaults: env.defaults,
+            documentsDirectoryURL: env.localDocs,
+            iCloudDocumentsDirectoryURL: env.iCloudDocs,
+            trashItem: { url in
+                try FileManager.default.moveItem(at: url, to: trashedDir.appending(path: url.lastPathComponent))
+            }
+        )
+        // iCloud 的「日记」逻辑根为 `iCloud:日记`，重命名输入框默认应填真实磁盘名「日记」
+        XCTAssertEqual(store.editableNameForRename(of: "iCloud:日记"), "日记")
+        XCTAssertEqual(store.editableNameForRename(of: "iCloud:目标/笔记.md"), "笔记.md")
+
+        // 全文搜索与全局替换预览跳过未下载的云端占位符文件
+        let shared = SharedAppStore(store: store, defaults: env.defaults)
+        let window = WindowModel(shared: shared)
+        window.updateTextSearchQuery("cloud-placeholder-secret-token")
+        try await Task.sleep(for: .milliseconds(320))
+        XCTAssertTrue(window.searchHits.isEmpty, "未下载的云端文件不应被全文搜索读取")
+
+        window.updateTextSearchQuery("searchable-token")
+        try await Task.sleep(for: .milliseconds(320))
+        XCTAssertEqual(window.searchHits.map(\.path), ["\(WorkspaceStore.defaultWorkspaceName)/笔记.md"])
+
+        // 用本地「笔记.md」替换云端未下载的「iCloud:目标/笔记.md」（实际占位符为 .笔记.md.icloud）
+        let moved = try await store.move(
+            paths: ["\(WorkspaceStore.defaultWorkspaceName)/笔记.md"],
+            toFolder: "iCloud:目标",
+            conflictPolicy: .replace
+        )
+        XCTAssertEqual(moved.mapping["\(WorkspaceStore.defaultWorkspaceName)/笔记.md"], "iCloud:目标/笔记.md")
+        XCTAssertEqual(moved.replacedPaths, ["iCloud:目标/笔记.md"])
+        XCTAssertFalse(fm.fileExists(atPath: placeholder.path), "被替换的 .icloud 占位符应已被移走/移入废纸篓")
+        XCTAssertTrue(fm.fileExists(atPath: trashedDir.appending(path: ".笔记.md.icloud").path), "移入废纸篓的应是实际的 .icloud 占位符文件")
+        XCTAssertEqual(store.readTextFromDisk(at: "iCloud:目标/笔记.md"), "本地正文-searchable-token")
+    }
+
+    func testPendingICloudLoadPrunesStalePathsWhenICloudUnavailable() async throws {
+        let env = try makeIsolatedDirectories()
+        env.defaults.set(["iCloud:随笔/草稿.md"], forKey: "mdmde_favorites_v1")
+        env.defaults.set(["iCloud:随笔/草稿.md"], forKey: "mdmde_recentDocuments_v1")
+
+        let loadingStore = WorkspaceStore(
+            defaults: env.defaults,
+            documentsDirectoryURL: env.localDocs,
+            initialICloudState: .loading
+        )
+        let unavailableService = ICloudSyncService(
+            startsMetadataQuery: false,
+            defaults: env.defaults,
+            hasIdentityToken: { false }
+        )
+        let shared = SharedAppStore(store: loadingStore, defaults: env.defaults, iCloudSync: unavailableService)
+        // 加载期间暂不清理
+        XCTAssertEqual(shared.favorites, ["iCloud:随笔/草稿.md"])
+        XCTAssertEqual(shared.recent, ["iCloud:随笔/草稿.md"])
+
+        for _ in 0..<100 where loadingStore.isICloudContainerLoading {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertFalse(loadingStore.isICloudContainerAvailable)
+        XCTAssertTrue(shared.favorites.isEmpty, "iCloud 解析为不可用后应清理过期的待定云端收藏")
+        XCTAssertTrue(shared.recent.isEmpty, "iCloud 解析为不可用后应清理过期的待定最近打开记录")
+    }
+
+    func testFailedICloudDownloadCanRetryIsNotCachedAndAutoRecovers() async throws {
+        let env = try makeIsolatedDirectories()
+        let fm = FileManager.default
+        let notesDir = env.iCloudDocs.appending(path: "随笔", directoryHint: .isDirectory)
+        try fm.createDirectory(at: notesDir, withIntermediateDirectories: true)
+        let placeholder = notesDir.appending(path: ".云端稿.md.icloud")
+        try Data("placeholder".utf8).write(to: placeholder)
+
+        final class DownloadController: @unchecked Sendable {
+            private let lock = NSLock()
+            var attempt = 0
+            var shouldSucceed = false
+
+            func nextAttempt() -> (Int, Bool) {
+                lock.lock()
+                defer { lock.unlock() }
+                attempt += 1
+                return (attempt, shouldSucceed)
+            }
+
+            func setShouldSucceed(_ value: Bool) {
+                lock.lock()
+                shouldSucceed = value
+                lock.unlock()
+            }
+        }
+        let controller = DownloadController()
+
+        let store = WorkspaceStore(
+            defaults: env.defaults,
+            documentsDirectoryURL: env.localDocs,
+            iCloudDocumentsDirectoryURL: env.iCloudDocs,
+            downloadUbiquitousItem: { logicalURL, placeholderURL in
+                let (_, ok) = controller.nextAttempt()
+                if !ok {
+                    throw ICloudDownloadError.timedOut(logicalURL.lastPathComponent)
+                }
+                if let placeholderURL {
+                    try? FileManager.default.removeItem(at: placeholderURL)
+                }
+                try Data("# 云端恢复正文\n".utf8).write(to: logicalURL)
+                return logicalURL
+            }
+        )
+
+        let shared = SharedAppStore(store: store, defaults: env.defaults)
+        let window = WindowModel(shared: shared)
+        let path = "iCloud:随笔/云端稿.md"
+
+        // 1. 首次打开失败（超时）：停在错误页，但文件和父文件夹仍可重试「立即下载」
+        window.openFile(path)
+        let firstSession = try XCTUnwrap(window.documentSession(for: path))
+        for _ in 0..<100 where firstSession.loadError == nil && !firstSession.isLoaded {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNotNil(firstSession.loadError)
+        XCTAssertTrue(firstSession.failedDueToICloudDownload)
+        XCTAssertEqual(store.syncStatus(for: path), .error)
+        XCTAssertTrue(store.canRequestDownload(for: path))
+        XCTAssertTrue(store.canRequestDownload(for: "iCloud:随笔"))
+
+        // 2. 关掉失败标签页后，失败会话不应滞留在非活跃缓存池中
+        window.closeCurrentTab()
+        for _ in 0..<100 where shared.sessions.existingSession(for: path) != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(shared.sessions.existingSession(for: path), "加载失败的会话关闭标签页后应立即移出缓存池")
+
+        // 3. 再次在失败态打开，不关标签页，允许下载成功后直接点击「重试」恢复打开
+        window.openFile(path)
+        let retrySession = try XCTUnwrap(window.documentSession(for: path))
+        for _ in 0..<100 where retrySession.loadError == nil && !retrySession.isLoaded {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNotNil(retrySession.loadError)
+
+        controller.setShouldSucceed(true)
+        await retrySession.retryOpening()?.value
+        XCTAssertTrue(retrySession.isLoaded)
+        XCTAssertNil(retrySession.loadError)
+        XCTAssertEqual(retrySession.currentText, "# 云端恢复正文\n")
+        XCTAssertEqual(store.syncStatus(for: path), .current)
+        XCTAssertEqual(store.syncStatus(for: "iCloud:随笔"), .current)
+        XCTAssertFalse(store.canRequestDownload(for: "iCloud:随笔"))
+
+        // 4. 若停在下载失败页期间，文件在别处（或长按「立即下载」）落盘就位，重扫后应自动恢复打开
+        let placeholder2 = notesDir.appending(path: ".自动恢复.md.icloud")
+        let real2 = notesDir.appending(path: "自动恢复.md")
+        try Data("placeholder".utf8).write(to: placeholder2)
+        await store.rescanAllWorkspacesAsync()
+        controller.setShouldSucceed(false)
+        let path2 = "iCloud:随笔/自动恢复.md"
+        window.openFile(path2)
+        let session2 = try XCTUnwrap(window.documentSession(for: path2))
+        for _ in 0..<100 where session2.loadError == nil && !session2.isLoaded {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(session2.failedDueToICloudDownload)
+
+        try fm.removeItem(at: placeholder2)
+        try Data("# 外部下载到位\n".utf8).write(to: real2)
+        await shared.rescanAndCheckExternalModifications()
+        for _ in 0..<100 where !session2.isLoaded {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(session2.isLoaded)
+        XCTAssertEqual(session2.currentText, "# 外部下载到位\n")
+    }
+
+    func testSharedInFlightDownloadDeduplicatesAndCancellationPreservesOtherWaiter() async throws {
+        let env = try makeIsolatedDirectories()
+        let fm = FileManager.default
+        let notesDir = env.iCloudDocs.appending(path: "随笔", directoryHint: .isDirectory)
+        try fm.createDirectory(at: notesDir, withIntermediateDirectories: true)
+        let placeholder = notesDir.appending(path: ".并发测试.md.icloud")
+        try Data("placeholder".utf8).write(to: placeholder)
+
+        final class Gate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _callCount = 0
+            private var continuation: CheckedContinuation<Void, Error>?
+
+            var callCount: Int {
+                lock.withLock { _callCount }
+            }
+
+            private func recordCall() {
+                lock.withLock { _callCount += 1 }
+            }
+
+            private func storeContinuation(_ cont: CheckedContinuation<Void, Error>) {
+                lock.withLock { continuation = cont }
+            }
+
+            private func takeContinuation() -> CheckedContinuation<Void, Error>? {
+                lock.withLock {
+                    let cont = continuation
+                    continuation = nil
+                    return cont
+                }
+            }
+
+            func waitForRelease() async throws {
+                recordCall()
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { cont in
+                        storeContinuation(cont)
+                    }
+                } onCancel: {
+                    takeContinuation()?.resume(throwing: ICloudDownloadError.cancelled)
+                }
+            }
+
+            func release() {
+                takeContinuation()?.resume()
+            }
+        }
+        let gate = Gate()
+
+        let store = WorkspaceStore(
+            defaults: env.defaults,
+            documentsDirectoryURL: env.localDocs,
+            iCloudDocumentsDirectoryURL: env.iCloudDocs,
+            downloadUbiquitousItem: { logicalURL, placeholderURL in
+                try await gate.waitForRelease()
+                if let placeholderURL {
+                    try? FileManager.default.removeItem(at: placeholderURL)
+                }
+                try Data("# 共享下载完成\n".utf8).write(to: logicalURL)
+                return logicalURL
+            }
+        )
+
+        let path = "iCloud:随笔/并发测试.md"
+        // 即使此前元数据残留 .error，一旦开始下载也应显示 .downloading
+        let key = ICloudSyncService.normalizedPathKey(for: try XCTUnwrap(store.url(for: path)))
+        store.applyMetadataAvailability([
+            key: ICloudItemAvailability(syncStatus: .error, isMissingLocalContent: true, canRequestDownload: true),
+        ])
+        XCTAssertEqual(store.syncStatus(for: path), .error)
+
+        let waiterA = Task { try await store.ensureDownloaded(path: path) }
+        let waiterB = Task { try await store.ensureDownloaded(path: path) }
+
+        for _ in 0..<100 where store.syncStatus(for: path) != .downloading {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.syncStatus(for: path), .downloading)
+        XCTAssertEqual(store.syncStatus(for: "iCloud:随笔"), .downloading)
+        XCTAssertEqual(gate.callCount, 1, "同一路径并发下载应去重共享单个底层任务")
+
+        // 取消其中一个等待者，不应打断另一等待者
+        waiterA.cancel()
+        do {
+            _ = try await waiterA.value
+            XCTFail("被取消的等待者应抛出取消错误")
+        } catch let err as ICloudDownloadError {
+            if case .cancelled = err { } else { XCTFail("期望 cancelled，实际 \(err)") }
+        } catch is CancellationError {
+            // 符合预期
+        }
+
+        gate.release()
+        let readyURL = try await waiterB.value
+        XCTAssertEqual(readyURL.lastPathComponent, "并发测试.md")
+        XCTAssertEqual(store.syncStatus(for: path), .current)
+        XCTAssertEqual(store.syncStatus(for: "iCloud:随笔"), .current)
+        XCTAssertEqual(store.readTextFromDisk(at: path), "# 共享下载完成\n")
+    }
+
+    func testFolderSummaryBadgesRecursiveDownloadAndDatalessMetadata() async throws {
+        let env = try makeIsolatedDirectories()
+        let fm = FileManager.default
+        let subDir = env.iCloudDocs.appending(path: "随笔/归档", directoryHint: .isDirectory)
+        try fm.createDirectory(at: subDir, withIntermediateDirectories: true)
+        try Data("# 本地已有\n".utf8).write(to: subDir.appending(path: "已下载.md"))
+        try Data("p1".utf8).write(to: subDir.appending(path: ".甲.md.icloud"))
+        try Data("p2".utf8).write(to: subDir.appending(path: ".乙.md.icloud"))
+
+        let store = WorkspaceStore(
+            defaults: env.defaults,
+            documentsDirectoryURL: env.localDocs,
+            iCloudDocumentsDirectoryURL: env.iCloudDocs,
+            downloadUbiquitousItem: { logicalURL, placeholderURL in
+                if let placeholderURL {
+                    try? FileManager.default.removeItem(at: placeholderURL)
+                }
+                try Data("# \(logicalURL.lastPathComponent)\n".utf8).write(to: logicalURL)
+                return logicalURL
+            }
+        )
+
+        // 文件夹行应汇总子文件未下载状态并支持「立即下载」
+        XCTAssertEqual(store.syncStatus(for: "iCloud:随笔/归档"), .notDownloaded)
+        XCTAssertEqual(store.syncStatus(for: "iCloud:随笔"), .notDownloaded)
+        XCTAssertTrue(store.canRequestDownload(for: "iCloud:随笔/归档"))
+        XCTAssertTrue(store.canRequestDownload(for: "iCloud:随笔"))
+
+        let downloadedCount = try await store.downloadICloudItems(under: "iCloud:随笔/归档")
+        XCTAssertEqual(downloadedCount, 2)
+        XCTAssertEqual(store.syncStatus(for: "iCloud:随笔/归档"), .current)
+        XCTAssertEqual(store.syncStatus(for: "iCloud:随笔"), .current)
+        XCTAssertFalse(store.canRequestDownload(for: "iCloud:随笔/归档"))
+        XCTAssertEqual(store.readTextFromDisk(at: "iCloud:随笔/归档/甲.md"), "# 甲.md\n")
+        XCTAssertEqual(store.readTextFromDisk(at: "iCloud:随笔/归档/乙.md"), "# 乙.md\n")
+
+        // Dataless 文件在元数据处于 .downloading 或 .error 时，依然应判为缺本地内容（跳过全文搜索、允许重试下载）
+        let key = ICloudSyncService.normalizedPathKey(for: try XCTUnwrap(store.url(for: "iCloud:随笔/归档/已下载.md")))
+        store.applyMetadataAvailability([
+            key: ICloudItemAvailability.evaluate(
+                realFileExists: true,
+                placeholderExists: false,
+                downloadStage: .notDownloaded,
+                isDownloading: true,
+                hasDownloadingError: false,
+                isUploading: false,
+                hasUploadingError: false,
+                hasUnresolvedConflicts: false,
+                percentDownloaded: 60
+            ),
+        ])
+        XCTAssertEqual(store.syncStatus(for: "iCloud:随笔/归档/已下载.md"), .downloading)
+        XCTAssertEqual(store.downloadProgress(for: "iCloud:随笔/归档/已下载.md") ?? -1, 0.6, accuracy: 0.0001)
+        XCTAssertTrue(store.isCloudOnlyFile("iCloud:随笔/归档/已下载.md"))
+        XCTAssertNil(store.readTextFromDisk(at: "iCloud:随笔/归档/已下载.md"))
+        XCTAssertEqual(store.syncStatus(for: "iCloud:随笔/归档"), .downloading)
+
+        store.applyMetadataAvailability([
+            key: ICloudItemAvailability.evaluate(
+                realFileExists: true,
+                placeholderExists: false,
+                downloadStage: .notDownloaded,
+                isDownloading: false,
+                hasDownloadingError: true,
+                isUploading: false,
+                hasUploadingError: false,
+                hasUnresolvedConflicts: false
+            ),
+        ])
+        XCTAssertEqual(store.syncStatus(for: "iCloud:随笔/归档/已下载.md"), .error)
+        XCTAssertTrue(store.isCloudOnlyFile("iCloud:随笔/归档/已下载.md"))
+        XCTAssertTrue(store.canRequestDownload(for: "iCloud:随笔/归档/已下载.md"))
+        XCTAssertTrue(store.canRequestDownload(for: "iCloud:随笔/归档"))
+    }
+
+    func testEvictedStandaloneCloudFileSurvivesRestartAndImportDownloadsPlaceholders() async throws {
+        let env = try makeIsolatedDirectories()
+        let fm = FileManager.default
+        let externalDir = env.root.appending(path: "ExternalICloud", directoryHint: .isDirectory)
+        try fm.createDirectory(at: externalDir, withIntermediateDirectories: true)
+        let standaloneFile = externalDir.appending(path: "漫游稿.md")
+        try Data("# 外部原件\n".utf8).write(to: standaloneFile)
+
+        let store = WorkspaceStore(
+            defaults: env.defaults,
+            documentsDirectoryURL: env.localDocs,
+            iCloudDocumentsDirectoryURL: env.iCloudDocs,
+            downloadUbiquitousItem: { logicalURL, placeholderURL in
+                if let placeholderURL {
+                    try? FileManager.default.removeItem(at: placeholderURL)
+                }
+                try Data("# 从云端导入正文\n".utf8).write(to: logicalURL)
+                return logicalURL
+            }
+        )
+        let standalonePath = await store.registerExternalSingleFile(url: standaloneFile)
+        XCTAssertTrue(store.isFile(standalonePath))
+
+        // 模拟重启前系统清理了该外部 iCloud 单文件的本机缓存，仅留 `.漫游稿.md.icloud` 占位符
+        try fm.removeItem(at: standaloneFile)
+        let evictedPlaceholder = externalDir.appending(path: ".漫游稿.md.icloud")
+        try Data("placeholder".utf8).write(to: evictedPlaceholder)
+
+        let restartedStore = WorkspaceStore(
+            defaults: env.defaults,
+            documentsDirectoryURL: env.localDocs,
+            iCloudDocumentsDirectoryURL: env.iCloudDocs
+        )
+        XCTAssertFalse(restartedStore.standaloneFileNeedsReauth(at: standalonePath), "被回收成云端占位符的外部单文件不应被误判为无权限")
+        XCTAssertTrue(restartedStore.isFile(standalonePath))
+        XCTAssertTrue(restartedStore.isCloudOnlyFile(standalonePath))
+        XCTAssertEqual(restartedStore.syncStatus(for: standalonePath), .notDownloaded)
+        XCTAssertEqual(restartedStore.placeholderURL(for: standalonePath)?.lastPathComponent, ".漫游稿.md.icloud")
+
+        // 导入未下载的 `.icloud` 单文件与包含未下载占位符的文件夹，应先按需下载并还原真实文件名
+        let importSourceFile = externalDir.appending(path: ".导入单稿.md.icloud")
+        try Data("p".utf8).write(to: importSourceFile)
+        let importSourceDir = externalDir.appending(path: "云文件夹", directoryHint: .isDirectory)
+        try fm.createDirectory(at: importSourceDir, withIntermediateDirectories: true)
+        try Data("p".utf8).write(to: importSourceDir.appending(path: ".子文稿.md.icloud"))
+
+        XCTAssertTrue(WorkspaceStore.containsCloudOnlySource(in: [importSourceFile]))
+        XCTAssertTrue(WorkspaceStore.containsCloudOnlySource(in: [importSourceDir]))
+
+        let imported = try await store.importItems(
+            from: [importSourceFile, importSourceDir],
+            intoFolder: WorkspaceStore.defaultWorkspaceName
+        )
+        XCTAssertEqual(imported.count, 2)
+        XCTAssertTrue(imported.contains("\(WorkspaceStore.defaultWorkspaceName)/导入单稿.md"))
+        XCTAssertTrue(store.isFile("\(WorkspaceStore.defaultWorkspaceName)/云文件夹/子文稿.md"))
+        XCTAssertEqual(store.readTextFromDisk(at: "\(WorkspaceStore.defaultWorkspaceName)/导入单稿.md"), "# 从云端导入正文\n")
+        XCTAssertEqual(store.readTextFromDisk(at: "\(WorkspaceStore.defaultWorkspaceName)/云文件夹/子文稿.md"), "# 从云端导入正文\n")
+    }
+
+    func testICloudAutoSeedDisableEvictAndDefaultCreateLocation() async throws {
+        let env = try makeIsolatedDirectories()
+        let fm = FileManager.default
+        let fakeContainer = env.root.appending(path: "FakeSeedContainer", directoryHint: .isDirectory)
+        let fakeDocs = fakeContainer.appending(path: "Documents", directoryHint: .isDirectory)
+        try fm.createDirectory(at: fakeDocs, withIntermediateDirectories: true)
+
+        final class EvictRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            var evictedURLs: [URL] = []
+            func record(_ url: URL) { lock.withLock { evictedURLs.append(url) } }
+            var count: Int { lock.withLock { evictedURLs.count } }
+        }
+        let evictRecorder = EvictRecorder()
+
+        let kv = InMemoryCloudKVStore()
+        let loadingStore = WorkspaceStore(
+            defaults: env.defaults,
+            documentsDirectoryURL: env.localDocs,
+            initialICloudState: .loading,
+            evictICloudDirectory: { evictRecorder.record($0) }
+        )
+        let syncService = ICloudSyncService(
+            startsMetadataQuery: false,
+            defaults: env.defaults,
+            hasIdentityToken: { true },
+            containerResolver: { _ in fakeContainer }
+        )
+        let prefSync = CloudPreferencesSync(cloudStore: kv, defaults: env.defaults, deviceFamily: .phone)
+        let shared = SharedAppStore(store: loadingStore, defaults: env.defaults, iCloudSync: syncService, preferencesSync: prefSync)
+        let window = WindowModel(shared: shared)
+
+        // 1. 首次可用时自动在 iCloud 容器里新建「斟酌笔记」
+        for _ in 0..<100 where !loadingStore.isICloudContainerAvailable {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(loadingStore.hasICloudDefaultWorkspace)
+        XCTAssertNotNil(loadingStore.workspace(named: WorkspaceStore.iCloudDefaultWorkspacePath))
+
+        // 2. 默认新建位置设为 iCloud 后，工具栏「＋」与起始页新建均落进 iCloud 的「斟酌笔记」
+        window.defaultCreateLocation = .iCloud
+        XCTAssertEqual(window.defaultToolbarDestination, .iCloudBuiltIn(WorkspaceStore.defaultWorkspaceName))
+        let cloudDoc = try await loadingStore.createDocument(at: window.defaultToolbarDestination, named: "云端笔记")
+        XCTAssertEqual(cloudDoc, "\(WorkspaceStore.iCloudDefaultWorkspacePath)/云端笔记.md")
+        shared.favorites = [cloudDoc]
+        XCTAssertEqual(kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey], ["斟酌笔记/云端笔记.md"])
+
+        // 3. 在起始页打开云端文稿并产生未解决冲突时，关闭 iCloud 应中止且不回收、不隐藏
+        window.openFile(cloudDoc)
+        let session = try XCTUnwrap(window.documentSession(for: cloudDoc))
+        for _ in 0..<100 where !session.isLoaded {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        session.applyExternalBatchReplacement("未保存冲突稿")
+        let diskURL = try XCTUnwrap(loadingStore.url(for: cloudDoc))
+        try Data("云端另一版本\n".utf8).write(to: diskURL, options: .atomic)
+        try fm.setAttributes([.modificationDate: Date().addingTimeInterval(2)], ofItemAtPath: diskURL.path)
+        await session.checkExternalModification()
+        XCTAssertTrue(session.hasExternalConflict)
+
+        let blockedError = await window.disableICloudDrive()
+        XCTAssertNotNil(blockedError, "有未解决冲突的云端文稿时关闭 iCloud 应被拦截")
+        XCTAssertTrue(loadingStore.isICloudContainerAvailable)
+        XCTAssertEqual(evictRecorder.count, 0)
+
+        // 4. 解决冲突后关闭 iCloud 云盘：回收本机副本、隐藏 iCloud 工作区、默认新建自动回落本地、且绝不清空 KVS 里的远端收藏
+        await session.resolveConflictByReloadingDisk()
+        let disableError = await window.disableICloudDrive()
+        XCTAssertNil(disableError)
+        XCTAssertEqual(evictRecorder.count, 1)
+        XCTAssertEqual(loadingStore.iCloudState, .disabledByUser)
+        XCTAssertFalse(loadingStore.isICloudContainerAvailable)
+        XCTAssertEqual(window.defaultToolbarDestination, .builtIn(WorkspaceStore.defaultWorkspaceName))
+        XCTAssertEqual(
+            kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey],
+            ["斟酌笔记/云端笔记.md"],
+            "本机关闭 iCloud 云盘不应抹掉其他设备的云端收藏"
+        )
+
+        // 5. 删掉磁盘上的 iCloud「斟酌笔记」后重新开启 iCloud 开关，应自动补建「斟酌笔记」
+        try fm.removeItem(at: fakeDocs.appending(path: WorkspaceStore.defaultWorkspaceName))
+        window.enableICloudDrive()
+        for _ in 0..<100 where !loadingStore.isICloudContainerAvailable {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(loadingStore.hasICloudDefaultWorkspace, "重新打开 iCloud 开关后应自动补建「斟酌笔记」")
     }
 }

@@ -70,12 +70,12 @@ public enum ICloudItemSyncStatus: String, Equatable, Hashable, Sendable {
     /// 上传或下载出错。
     case error
 
-    /// 是否需要调用 `startDownloadingUbiquitousItem` 触发或刷新下载。
+    /// 是否需要或允许通过 `startDownloadingUbiquitousItem` 触发/重试下载。
     public var needsDownload: Bool {
-        self == .notDownloaded || self == .outdated
+        self == .notDownloaded || self == .outdated || self == .error
     }
 
-    /// 本地是否尚无可用文件内容（需要等待下载完成后才能读取）。
+    /// 仅从展示状态判断本地是否无可用文件内容；精确判断请使用 `ICloudItemAvailability.isMissingLocalContent`。
     public var isCloudOnly: Bool {
         self == .notDownloaded
     }
@@ -83,6 +83,11 @@ public enum ICloudItemSyncStatus: String, Equatable, Hashable, Sendable {
     /// 合并磁盘属性与实时元数据查询给出的两个状态，保留更紧急/明确的提示。
     public static func merged(_ lhs: ICloudItemSyncStatus, _ rhs: ICloudItemSyncStatus) -> ICloudItemSyncStatus {
         lhs.priority >= rhs.priority ? lhs : rhs
+    }
+
+    /// 汇总文件夹内全部子文件的同步状态（供文件树文件夹行展示云端徽标）。
+    public static func folderSummary<S: Sequence>(of childStatuses: S) -> ICloudItemSyncStatus where S.Element == ICloudItemSyncStatus {
+        childStatuses.reduce(.current, merged)
     }
 
     private var priority: Int {
@@ -95,6 +100,150 @@ public enum ICloudItemSyncStatus: String, Equatable, Hashable, Sendable {
         case .error: 5
         case .hasConflict: 6
         }
+    }
+}
+
+/// iCloud 文件在本地的下载阶段（对应系统 `URLUbiquitousItemDownloadingStatus` / `NSMetadataUbiquitousItemDownloadingStatusKey`）。
+public enum ICloudDownloadStage: Equatable, Hashable, Sendable {
+    /// 非 iCloud 文件，或系统未提供下载阶段。
+    case unknown
+    /// 仅存于云端，本地没有文件内容（`.notDownloaded`）。
+    case notDownloaded
+    /// 本地已有旧副本，云端存在更新版本（`.downloaded`）。
+    case downloaded
+    /// 本地已是云端已知最新版本（`.current`）。
+    case current
+}
+
+/// 单个 iCloud 条目的精确同步状态与本地内容可用性。
+/// 将界面展示徽标（`syncStatus`）与本地是否缺失实体内容（`isMissingLocalContent`）分开，
+/// 避免 File Provider dataless 文件在下载中或残留上次下载错误时被误判为本地可读。
+public struct ICloudItemAvailability: Equatable, Hashable, Sendable {
+    public let syncStatus: ICloudItemSyncStatus
+    /// 本地尚无可读内容（`.icloud` 占位符存在、真实文件不存在，或 `downloadStage == .notDownloaded`）。
+    public let isMissingLocalContent: Bool
+    /// 是否允许用户发起或重试「立即下载」（未下载、云端有更新或上次下载出错，且当前不在正常下载中）。
+    public let canRequestDownload: Bool
+    /// 下载进度（0...1），仅在正在下载且系统上报有效百分比时非 nil。
+    public let downloadProgress: Double?
+
+    public init(
+        syncStatus: ICloudItemSyncStatus,
+        isMissingLocalContent: Bool,
+        canRequestDownload: Bool,
+        downloadProgress: Double? = nil
+    ) {
+        self.syncStatus = syncStatus
+        self.isMissingLocalContent = isMissingLocalContent
+        self.canRequestDownload = canRequestDownload
+        self.downloadProgress = downloadProgress
+    }
+
+    public static let localCurrent = ICloudItemAvailability(
+        syncStatus: .current,
+        isMissingLocalContent: false,
+        canRequestDownload: false,
+        downloadProgress: nil
+    )
+
+    /// 从底层磁盘/元数据字段推导展示徽标与本地可用性。
+    public static func evaluate(
+        realFileExists: Bool,
+        placeholderExists: Bool,
+        downloadStage: ICloudDownloadStage,
+        isDownloading: Bool,
+        hasDownloadingError: Bool,
+        isUploading: Bool,
+        hasUploadingError: Bool,
+        hasUnresolvedConflicts: Bool,
+        percentDownloaded: Double? = nil
+    ) -> ICloudItemAvailability {
+        let isMissingLocalContent = placeholderExists || !realFileExists || downloadStage == .notDownloaded
+
+        let syncStatus: ICloudItemSyncStatus
+        if hasUnresolvedConflicts {
+            syncStatus = .hasConflict
+        } else if isDownloading {
+            // 正在下载优先于旧的下载出错标记，避免重试下载期间仍一直显示红色错误图标
+            syncStatus = .downloading
+        } else if hasDownloadingError || hasUploadingError {
+            syncStatus = .error
+        } else if isMissingLocalContent {
+            syncStatus = .notDownloaded
+        } else if downloadStage == .downloaded {
+            syncStatus = .outdated
+        } else if isUploading {
+            syncStatus = .uploading
+        } else {
+            syncStatus = .current
+        }
+
+        let canRequestDownload: Bool
+        if isDownloading {
+            canRequestDownload = false
+        } else {
+            canRequestDownload = isMissingLocalContent || downloadStage == .downloaded || hasDownloadingError
+        }
+
+        let normalizedProgress: Double?
+        if syncStatus == .downloading,
+           let percentDownloaded,
+           percentDownloaded.isFinite,
+           percentDownloaded > 0,
+           percentDownloaded < 100
+        {
+            normalizedProgress = percentDownloaded / 100.0
+        } else {
+            normalizedProgress = nil
+        }
+
+        return ICloudItemAvailability(
+            syncStatus: syncStatus,
+            isMissingLocalContent: isMissingLocalContent,
+            canRequestDownload: canRequestDownload,
+            downloadProgress: normalizedProgress
+        )
+    }
+
+    /// 合并磁盘扫描与实时 `NSMetadataQuery` 给出的两条可用性记录。
+    public static func merged(_ disk: ICloudItemAvailability, _ metadata: ICloudItemAvailability) -> ICloudItemAvailability {
+        let mergedStatus = ICloudItemSyncStatus.merged(disk.syncStatus, metadata.syncStatus)
+        let missingLocal = disk.isMissingLocalContent || metadata.isMissingLocalContent
+        let canDownload: Bool
+        if mergedStatus == .downloading {
+            canDownload = false
+        } else {
+            canDownload = disk.canRequestDownload || metadata.canRequestDownload || mergedStatus.needsDownload
+        }
+        let progress: Double? = mergedStatus == .downloading
+            ? (metadata.downloadProgress ?? disk.downloadProgress)
+            : nil
+        return ICloudItemAvailability(
+            syncStatus: mergedStatus,
+            isMissingLocalContent: missingLocal,
+            canRequestDownload: canDownload,
+            downloadProgress: progress
+        )
+    }
+}
+
+/// 轮询 iCloud 按需下载状态时，过滤重试启动前尚未被系统清除的陈旧 `ubiquitousItemDownloadingError`。
+public enum ICloudPollingErrorFilter {
+    /// 当系统正在下载，或在宽限期内仍只读到启动前完全相同的残留错误时，暂不判败。
+    public static func shouldIgnoreError(
+        currentErrorSignature: String,
+        initialErrorSignature: String?,
+        isDownloading: Bool,
+        elapsedSinceStart: TimeInterval,
+        gracePeriod: TimeInterval = 2.0
+    ) -> Bool {
+        if isDownloading {
+            return true
+        }
+        guard let initialErrorSignature, currentErrorSignature == initialErrorSignature else {
+            return false
+        }
+        return elapsedSinceStart < gracePeriod
     }
 }
 
@@ -159,10 +308,25 @@ public enum ICloudFavoriteCodec {
         return nil
     }
 
+    /// 合并云端收藏与本机收藏的完整结果：
+    /// 除本机应展示的收藏列表外，还保留尚未在本机磁盘出现的云端规范路径（当 `preservesUnresolved` 为 true 时），
+    /// 防止文件同步滞后期间在本机改动收藏时把云端未到达的收藏反推抹掉；当元数据初扫完成后可传 `false` 清理外部已删僵尸项。
+    public struct FavoriteMergeResult: Equatable, Sendable {
+        public let mergedFavorites: [String]
+        public let unresolvedRemoteCanonicalFavorites: [String]
+
+        public init(mergedFavorites: [String], unresolvedRemoteCanonicalFavorites: [String]) {
+            self.mergedFavorites = mergedFavorites
+            self.unresolvedRemoteCanonicalFavorites = unresolvedRemoteCanonicalFavorites
+        }
+    }
+
     /// 提取当前收藏列表中属于 iCloud 专属容器的规范相对路径（去重保序），供写入 KVS。
+    /// `preservingUnresolved` 可传入尚未同步到本机磁盘的远端规范收藏路径，避免在文件到达前误删它们。
     public static func extractCanonicalFavorites(
         from localFavorites: [String],
-        roots: [ICloudRootMapping]
+        roots: [ICloudRootMapping],
+        preservingUnresolved unresolved: [String] = []
     ) -> [String] {
         var result: [String] = []
         var seen: Set<String> = []
@@ -172,53 +336,161 @@ public enum ICloudFavoriteCodec {
                 result.append(canonical)
             }
         }
+        for canonical in unresolved {
+            let trimmed = canonical.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !trimmed.isEmpty else { continue }
+            if seen.insert(trimmed).inserted {
+                result.append(trimmed)
+            }
+        }
         return result
     }
 
-    /// 将云端权威的 iCloud 容器收藏合并进本机收藏列表：
+    /// 将云端权威的 iCloud 容器收藏合并进本机收藏列表，同时返回尚未在本机磁盘出现的远端项：
     ///   · iCloud 容器尚未完成异步加载时原样保留本地列表，避免误删；
-    ///   · 保留所有非专属容器（本机/外部书签）的本地收藏及其相对顺序；
-    ///   · 专属容器内的收藏以云端 `remoteCanonicalFavorites` 为准映射回本机逻辑路径（仅保留当前仍存在或允许保留的项）。
-    public static func mergeFavorites(
+    ///   · 保留所有非专属容器（本机/外部书签）与已有云端收藏的相对顺序，不每次强制把云端项顶到最前；
+    ///   · 专属容器内的收藏以云端 `remoteCanonicalFavorites` 为准映射回本机逻辑路径（支持子路径大小写变更后的精确路径回填）；
+    ///   · `preservesUnresolved` 为 true 时把尚未同步到的远端项暂存为挂起态，为 false 时丢弃已确认删除的僵尸项。
+    public static func mergeFavoritesDetailed(
         localFavorites: [String],
         remoteCanonicalFavorites: [String],
         roots: [ICloudRootMapping],
         isPendingICloudLoad: Bool,
-        isExistingLocalPath: (String) -> Bool
-    ) -> [String] {
-        guard !isPendingICloudLoad else { return localFavorites }
+        preservesUnresolved: Bool = true,
+        resolveExistingLocalPath: (String) -> String?
+    ) -> FavoriteMergeResult {
+        guard !isPendingICloudLoad else {
+            return FavoriteMergeResult(
+                mergedFavorites: localFavorites,
+                unresolvedRemoteCanonicalFavorites: remoteCanonicalFavorites
+            )
+        }
 
         let rootNames = Set(roots.map(\.workspaceName))
-        let nonContainerLocals = localFavorites.filter { path in
-            !rootNames.contains(WorkspacePath.workspace(of: path))
+        var resolvedRemotePaths: [String] = []
+        var resolvedRemoteSet: Set<String> = []
+        var unresolved: [String] = []
+        var seenUnresolved: Set<String> = []
+
+        for canonical in remoteCanonicalFavorites {
+            let trimmed = canonical.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !trimmed.isEmpty else { continue }
+            if let mapped = logicalPath(forCanonicalPath: trimmed, roots: roots),
+               let actual = resolveExistingLocalPath(mapped)
+            {
+                if resolvedRemoteSet.insert(actual).inserted {
+                    resolvedRemotePaths.append(actual)
+                }
+            } else if preservesUnresolved, seenUnresolved.insert(trimmed).inserted {
+                unresolved.append(trimmed)
+            }
         }
 
         var merged: [String] = []
         var seen: Set<String> = []
 
-        // 云端容器收藏映射回本机逻辑路径
-        for canonical in remoteCanonicalFavorites {
-            guard let mapped = logicalPath(forCanonicalPath: canonical, roots: roots),
-                  isExistingLocalPath(mapped)
-            else { continue }
-            if seen.insert(mapped).inserted {
-                merged.append(mapped)
-            }
-        }
-
-        // 追加本机与其他外部工作区的收藏
-        for path in nonContainerLocals {
-            if seen.insert(path).inserted {
+        // 1. 先按本机现有顺序保留「非专属容器收藏」和「仍在云端清单里的专属容器收藏」，不打乱用户排序
+        for path in localFavorites {
+            let isContainerItem = rootNames.contains(WorkspacePath.workspace(of: path))
+                || WorkspacePath.isICloudContainerPath(path)
+            if isContainerItem {
+                if resolvedRemoteSet.contains(path), seen.insert(path).inserted {
+                    merged.append(path)
+                }
+            } else if seen.insert(path).inserted {
                 merged.append(path)
             }
         }
-        return merged
+
+        // 2. 新到达的云端收藏插入到前面（与本机收藏置顶语义一致）
+        let newlyArrived = resolvedRemotePaths.filter { !seen.contains($0) }
+        if !newlyArrived.isEmpty {
+            merged.insert(contentsOf: newlyArrived, at: 0)
+        }
+
+        return FavoriteMergeResult(
+            mergedFavorites: merged,
+            unresolvedRemoteCanonicalFavorites: unresolved
+        )
+    }
+
+    public static func mergeFavoritesDetailed(
+        localFavorites: [String],
+        remoteCanonicalFavorites: [String],
+        roots: [ICloudRootMapping],
+        isPendingICloudLoad: Bool,
+        preservesUnresolved: Bool = true,
+        isExistingLocalPath: (String) -> Bool
+    ) -> FavoriteMergeResult {
+        mergeFavoritesDetailed(
+            localFavorites: localFavorites,
+            remoteCanonicalFavorites: remoteCanonicalFavorites,
+            roots: roots,
+            isPendingICloudLoad: isPendingICloudLoad,
+            preservesUnresolved: preservesUnresolved,
+            resolveExistingLocalPath: { isExistingLocalPath($0) ? $0 : nil }
+        )
+    }
+
+    /// 将云端权威的 iCloud 容器收藏合并进本机收藏列表（简化版，仅返回合并后的展示列表）。
+    public static func mergeFavorites(
+        localFavorites: [String],
+        remoteCanonicalFavorites: [String],
+        roots: [ICloudRootMapping],
+        isPendingICloudLoad: Bool,
+        preservesUnresolved: Bool = true,
+        isExistingLocalPath: (String) -> Bool
+    ) -> [String] {
+        mergeFavoritesDetailed(
+            localFavorites: localFavorites,
+            remoteCanonicalFavorites: remoteCanonicalFavorites,
+            roots: roots,
+            isPendingICloudLoad: isPendingICloudLoad,
+            preservesUnresolved: preservesUnresolved,
+            isExistingLocalPath: isExistingLocalPath
+        ).mergedFavorites
     }
 }
 
-/// 通过 `NSUbiquitousKeyValueStore` 跨设备同步的通用偏好设置（不含设备专属书签、标签页和窗口布局）。
+/// 偏好设置同步的设备类别桶（作者定，2026-12-14）：iPhone 设置只与 iPhone 同步，iPad 设置只与 iPad 同步。
+public enum SyncDeviceFamily: String, CaseIterable, Equatable, Hashable, Sendable {
+    case phone
+    case pad
+}
+
+/// 跨设备同步的单个偏好字段（逐字段独立写入 KVS，避免两台设备改不同设置互相覆盖）。
+public enum SyncedPreferenceField: String, CaseIterable, Equatable, Hashable, Sendable {
+    case showsLineNumbers
+    case lineHeightMultiple
+    case fontSizeOffset
+    case maxLineWidth
+    case usesOLEDBlack
+    case themeRaw
+    case previewModeRaw
+    case navBehaviorRaw
+    case fileTreeOpenBehaviorRaw
+    case opensFileLinksInNewTab
+    case alwaysShowTabStripOnWide
+    case imagePasteFormatRaw
+    case defaultCreateLocationRaw
+    case copyPathStyleRaw
+
+    /// 按设备类别隔离的 KVS 键名（长度均远小于 64 字节上限）。
+    public func kvsKey(for family: SyncDeviceFamily) -> String {
+        "mdmde_p_\(family.rawValue)_\(rawValue)"
+    }
+}
+
+/// 单个同步偏好字段的类型安全值（用于 Swift 6 严格并发隔离下的 KVS 读写与差分）。
+public enum SyncedPreferenceValue: Equatable, Sendable {
+    case bool(Bool)
+    case double(Double)
+    case string(String)
+}
+
+/// 通过 `NSUbiquitousKeyValueStore` 同类设备间同步的通用偏好设置（不含设备专属书签、标签页和窗口布局）。
 public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 1
+    public static let currentSchemaVersion = 2
 
     public var schemaVersion: Int
     public var showsLineNumbers: Bool
@@ -233,6 +505,8 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
     public var opensFileLinksInNewTab: Bool
     public var alwaysShowTabStripOnWide: Bool
     public var imagePasteFormatRaw: String
+    public var defaultCreateLocationRaw: String
+    public var copyPathStyleRaw: String
 
     public init(
         schemaVersion: Int = Self.currentSchemaVersion,
@@ -247,7 +521,9 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
         fileTreeOpenBehaviorRaw: String = "newTab",
         opensFileLinksInNewTab: Bool = true,
         alwaysShowTabStripOnWide: Bool = false,
-        imagePasteFormatRaw: String = "original"
+        imagePasteFormatRaw: String = "original",
+        defaultCreateLocationRaw: String = "local",
+        copyPathStyleRaw: String = "relative"
     ) {
         self.schemaVersion = schemaVersion
         self.showsLineNumbers = showsLineNumbers
@@ -262,6 +538,8 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
         self.opensFileLinksInNewTab = opensFileLinksInNewTab
         self.alwaysShowTabStripOnWide = alwaysShowTabStripOnWide
         self.imagePasteFormatRaw = imagePasteFormatRaw
+        self.defaultCreateLocationRaw = defaultCreateLocationRaw
+        self.copyPathStyleRaw = copyPathStyleRaw
     }
 
     public init(from decoder: Decoder) throws {
@@ -283,6 +561,69 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
         opensFileLinksInNewTab = (try? c.decode(Bool.self, forKey: .opensFileLinksInNewTab)) ?? defaults.opensFileLinksInNewTab
         alwaysShowTabStripOnWide = (try? c.decode(Bool.self, forKey: .alwaysShowTabStripOnWide)) ?? defaults.alwaysShowTabStripOnWide
         imagePasteFormatRaw = (try? c.decode(String.self, forKey: .imagePasteFormatRaw)) ?? defaults.imagePasteFormatRaw
+        let rawDefaultCreate = (try? c.decode(String.self, forKey: .defaultCreateLocationRaw)) ?? defaults.defaultCreateLocationRaw
+        defaultCreateLocationRaw = DefaultCreateLocation(fromStored: rawDefaultCreate).rawValue
+        let rawCopyPathStyle = (try? c.decode(String.self, forKey: .copyPathStyleRaw)) ?? defaults.copyPathStyleRaw
+        copyPathStyleRaw = CopyPathStyle(fromStored: rawCopyPathStyle).rawValue
+    }
+
+    public func value(for field: SyncedPreferenceField) -> SyncedPreferenceValue {
+        switch field {
+        case .showsLineNumbers: .bool(showsLineNumbers)
+        case .lineHeightMultiple: .double(lineHeightMultiple)
+        case .fontSizeOffset: .double(fontSizeOffset)
+        case .maxLineWidth: .double(maxLineWidth)
+        case .usesOLEDBlack: .bool(usesOLEDBlack)
+        case .themeRaw: .string(themeRaw)
+        case .previewModeRaw: .string(previewModeRaw)
+        case .navBehaviorRaw: .string(navBehaviorRaw)
+        case .fileTreeOpenBehaviorRaw: .string(fileTreeOpenBehaviorRaw)
+        case .opensFileLinksInNewTab: .bool(opensFileLinksInNewTab)
+        case .alwaysShowTabStripOnWide: .bool(alwaysShowTabStripOnWide)
+        case .imagePasteFormatRaw: .string(imagePasteFormatRaw)
+        case .defaultCreateLocationRaw: .string(defaultCreateLocationRaw)
+        case .copyPathStyleRaw: .string(copyPathStyleRaw)
+        }
+    }
+
+    /// 把从 KVS 读到的部分字段安全合入当前本机偏好（越界数值自动钳制回合法值）。
+    public func applying(_ overrides: [SyncedPreferenceField: SyncedPreferenceValue]) -> SyncedPreferencesPayload {
+        var copy = self
+        for (field, val) in overrides {
+            switch (field, val) {
+            case (.showsLineNumbers, .bool(let v)):
+                copy.showsLineNumbers = v
+            case (.lineHeightMultiple, .double(let v)):
+                if SemanticStyle.lineHeightChoices.contains(v) { copy.lineHeightMultiple = v }
+            case (.fontSizeOffset, .double(let v)):
+                if v.isFinite { copy.fontSizeOffset = min(8, max(-4, v.rounded())) }
+            case (.maxLineWidth, .double(let v)):
+                if [600.0, 700.0, 820.0, 2000.0].contains(v) { copy.maxLineWidth = v }
+            case (.usesOLEDBlack, .bool(let v)):
+                copy.usesOLEDBlack = v
+            case (.themeRaw, .string(let v)):
+                copy.themeRaw = v
+            case (.previewModeRaw, .string(let v)):
+                copy.previewModeRaw = v
+            case (.navBehaviorRaw, .string(let v)):
+                copy.navBehaviorRaw = v
+            case (.fileTreeOpenBehaviorRaw, .string(let v)):
+                copy.fileTreeOpenBehaviorRaw = v
+            case (.opensFileLinksInNewTab, .bool(let v)):
+                copy.opensFileLinksInNewTab = v
+            case (.alwaysShowTabStripOnWide, .bool(let v)):
+                copy.alwaysShowTabStripOnWide = v
+            case (.imagePasteFormatRaw, .string(let v)):
+                copy.imagePasteFormatRaw = v
+            case (.defaultCreateLocationRaw, .string(let v)):
+                copy.defaultCreateLocationRaw = DefaultCreateLocation(fromStored: v).rawValue
+            case (.copyPathStyleRaw, .string(let v)):
+                copy.copyPathStyleRaw = CopyPathStyle(fromStored: v).rawValue
+            default:
+                break
+            }
+        }
+        return copy
     }
 
     public func encodedData() -> Data? {

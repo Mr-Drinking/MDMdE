@@ -37,6 +37,8 @@ final class DocumentSession {
     private(set) var isLoaded = false
     private(set) var isDownloadingFromICloud = false
     private(set) var loadError: String?
+    /// 上一次打开失败是否源于 iCloud 按需下载失败（用于文件随后下载到位时自动恢复重开）。
+    private(set) var failedDueToICloudDownload = false
     /// 供预览页、大纲、缩略图按需刷新，不把整篇大字符串塞进 SwiftUI 属性。
     private(set) var textRevision: Int = 0
     /// 非 UTF-8 或解码存在替换字节时默认只读，需用户确认「转为 UTF-8 并编辑」。
@@ -46,6 +48,14 @@ final class DocumentSession {
     private(set) var legacyEncodingName: String?
     /// 外部磁盘已修改且本地存在未保存编辑时置为 true，由界面展示冲突横幅并禁止写盘。
     var hasExternalConflict = false {
+        didSet { updateWriteGateAndEditableState() }
+    }
+    /// 系统 UIDocument 处于 revert/close 等临时禁编窗口。
+    private var isSystemEditingDisabled = false {
+        didSet { updateWriteGateAndEditableState() }
+    }
+    /// 当前打开的文稿在别处被删除（例如另一台设备删除了云端文稿）。
+    private(set) var wasDeletedRemotely = false {
         didSet { updateWriteGateAndEditableState() }
     }
     private(set) var conflictVersions: [NSFileVersion] = []
@@ -74,6 +84,7 @@ final class DocumentSession {
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
     @ObservationIgnored private var autosaveTask: Task<Void, Never>?
     @ObservationIgnored private var openingTask: Task<Void, Never>?
+    @ObservationIgnored private var downloadTask: Task<URL, Error>?
     @ObservationIgnored private var savingTask: Task<Bool, Never>?
     @ObservationIgnored private var closingTask: Task<Bool, Never>?
     @ObservationIgnored private var fileAccess: SecurityScopedFileAccess?
@@ -91,13 +102,22 @@ final class DocumentSession {
     @ObservationIgnored private let imagePasteFormat: () -> ImagePasteFormat
     /// 往磁盘上加了文件（附件），文件列表要重新扫描。
     @ObservationIgnored private let onFilesChanged: () -> Void
-    /// 若打开时磁盘上仍是 `.文件名.icloud` 占位符，先触发下载再交给 UIDocument。
-    @ObservationIgnored private let initialPlaceholderURL: URL?
+    /// 动态读取当前磁盘上可能存在的 `.文件名.icloud` 占位符 URL（支持失败重试时拿最新状态）。
+    @ObservationIgnored private let currentPlaceholderURL: () -> URL?
+    /// 工作区索引层面是否判定该文件当前缺少本地内容（含实时 `NSMetadataQuery` 状态）。
+    @ObservationIgnored private let isCloudOnlyInStore: () -> Bool
+    /// 触发并等待 iCloud 按需下载到位（默认接入 `WorkspaceStore.ensureDownloaded` 以与文件树进度同步并去重）。
+    @ObservationIgnored private let downloadCloudFile: (() async throws -> URL)?
+    /// 串行化同一会话内的并发附件落盘（如同时粘贴多张截屏），避免同秒内竞态生成相同文件名或重复建目录。
+    @ObservationIgnored private var pendingAttachmentSave: Task<Void, Never>?
 
     init(
         logicalPath: String,
         fileURL: URL,
         placeholderURL: URL? = nil,
+        placeholderURLProvider: (() -> URL?)? = nil,
+        isCloudOnlyProvider: (() -> Bool)? = nil,
+        downloadCloudFile: (() async throws -> URL)? = nil,
         isStandaloneFile: Bool,
         preferences: EditorPreferences,
         onOpenLink: @escaping (String, Bool?) -> Void,
@@ -111,7 +131,9 @@ final class DocumentSession {
         self.isMarkdown = WorkspaceStore.isMarkdownFile(logicalPath)
         self.isStandaloneFile = isStandaloneFile
         self.document = MarkdownDocument(fileURL: fileURL)
-        self.initialPlaceholderURL = placeholderURL
+        self.currentPlaceholderURL = placeholderURLProvider ?? { placeholderURL }
+        self.isCloudOnlyInStore = isCloudOnlyProvider ?? { false }
+        self.downloadCloudFile = downloadCloudFile
         self.defaultPreferences = preferences
         self.onOpenLink = onOpenLink
         self.onShowToast = onShowToast
@@ -150,9 +172,28 @@ final class DocumentSession {
             }
         }
 
+        self.document.onPresentedItemDidMove = { [weak self] _ in
+            guard let self else { return }
+            self.knownDiskModificationDate = self.currentDiskModificationDate()
+            self.onFilesChanged()
+        }
+
+        self.document.onPresentedItemWillBeDeleted = { [weak self] in
+            guard let self else { return }
+            self.wasDeletedRemotely = true
+            self.autosaveTask?.cancel()
+            self.onFilesChanged()
+        }
+
+        self.document.onEditingDisabledChanged = { [weak self] disabled in
+            self?.isSystemEditingDisabled = disabled
+        }
+
         self.document.onDidSaveToDisk = { [weak self] in
             guard let self else { return }
             self.lastSaveError = nil
+            // 同步更新本地已知的落盘修改时间，避免下一次 2 秒自动保存误判磁盘变化而重复读盘
+            self.knownDiskModificationDate = self.currentDiskModificationDate()
         }
     }
 
@@ -214,7 +255,7 @@ final class DocumentSession {
             self?.onShowToast(msg)
         }
         controller.onSaveAttachment = { [weak self] source, suggestedName, kind in
-            self?.saveAttachment(fileAt: source, suggestedName: suggestedName, kind: kind)
+            await self?.saveAttachment(fileAt: source, suggestedName: suggestedName, kind: kind)
         }
         controller.attachmentBlockedMessage = { [weak self] in
             self?.attachmentBlockedMessage
@@ -306,10 +347,11 @@ final class DocumentSession {
 
     private var canEdit: Bool {
         !isClosed && closingTask == nil && !requiresUTF8Conversion && !hasExternalConflict
+            && !isSystemEditingDisabled && !wasDeletedRemotely
     }
 
     private func updateWriteGateAndEditableState() {
-        document.isWriteBlocked = isClosed || hasExternalConflict || requiresUTF8Conversion
+        document.isWriteBlocked = isClosed || hasExternalConflict || requiresUTF8Conversion || wasDeletedRemotely
         for controller in editorControllers.values {
             controller.setEditable(canEdit)
         }
@@ -326,24 +368,57 @@ final class DocumentSession {
         return task
     }
 
+    /// 打开或下载失败后重新发起按需下载与打开（供文稿页「重试」按钮、再次点击该文稿或云端文件就位后自动恢复）。
+    @discardableResult
+    func retryOpening() -> Task<Void, Never>? {
+        guard !isClosed, closingTask == nil, !isLoaded else { return nil }
+        if let openingTask { return openingTask }
+        return startOpening(snapshot: pendingSnapshot)
+    }
+
     private func openDocument(snapshot: SavedViewportSnapshot?) async {
         defer { openingTask = nil }
         pendingSnapshot = snapshot
+        loadError = nil
+        failedDueToICloudDownload = false
 
-        let needsICloudDownload = initialPlaceholderURL != nil
-            || ICloudSyncService.syncStatus(forDiskURL: fileURL, isPlaceholder: false).isCloudOnly
+        let placeholder = currentPlaceholderURL()
+        let diskAvailability = ICloudSyncService.diskAvailability(forLogicalURL: fileURL, placeholderURL: placeholder)
+        let needsICloudDownload = placeholder != nil
+            || diskAvailability.isMissingLocalContent
+            || isCloudOnlyInStore()
         if needsICloudDownload {
             isDownloadingFromICloud = true
+            let task = Task { [fileURL, placeholder, downloadCloudFile] in
+                if let downloadCloudFile {
+                    return try await downloadCloudFile()
+                }
+                return try await ICloudSyncService.ensureDownloaded(at: fileURL, placeholderURL: placeholder)
+            }
+            downloadTask = task
             do {
-                _ = try await ICloudSyncService.ensureDownloaded(at: fileURL, placeholderURL: initialPlaceholderURL)
+                _ = try await task.value
+                downloadTask = nil
                 isDownloadingFromICloud = false
-                onFilesChanged()
+                if downloadCloudFile == nil {
+                    onFilesChanged()
+                }
             } catch {
+                downloadTask = nil
                 isDownloadingFromICloud = false
-                loadError = error.localizedDescription
+                let isCancelled: Bool = {
+                    if error is CancellationError { return true }
+                    if let dl = error as? ICloudDownloadError, case .cancelled = dl { return true }
+                    return false
+                }()
+                if !(isCancelled && (isClosed || closingTask != nil)) {
+                    loadError = error.localizedDescription
+                    failedDueToICloudDownload = true
+                }
                 return
             }
-        } else {
+            guard !isClosed, closingTask == nil else { return }
+        } else if diskAvailability.canRequestDownload {
             // 若本地是旧版缓存（.downloaded），非阻塞催促系统拉取云端更新
             ICloudSyncService.triggerDownloadIfNeeded(at: fileURL, placeholderURL: nil)
         }
@@ -367,6 +442,8 @@ final class DocumentSession {
                 loadedControllerIDs.insert(windowID)
             }
             isLoaded = true
+            loadError = nil
+            failedDueToICloudDownload = false
             textRevision += 1
             knownDiskModificationDate = currentDiskModificationDate()
             if document.documentState.contains(.inConflict) || !document.unresolvedConflictVersions().isEmpty {
@@ -395,11 +472,13 @@ final class DocumentSession {
         let task = Task {
             // 等待同一笔保存的调用者恢复时，必须已经能发起下一笔保存。
             defer { self.savingTask = nil }
-            self.checkDiskForChanges()
+            await self.checkDiskForChanges()
             guard !self.document.isWriteBlocked else { return false }
             guard self.hasPendingChanges else { return true }
             let saved = await self.document.save(to: self.fileURL, for: .forOverwriting)
-            if !saved, !self.document.isWriteBlocked {
+            if saved {
+                self.knownDiskModificationDate = self.currentDiskModificationDate()
+            } else if !self.document.isWriteBlocked {
                 self.reportSaveError()
             }
             return saved
@@ -437,6 +516,7 @@ final class DocumentSession {
     }
 
     private func saveAndCloseDocument() async -> Bool {
+        downloadTask?.cancel()
         await openingTask?.value
         debounceTask?.cancel()
         autosaveTask?.cancel()
@@ -459,6 +539,7 @@ final class DocumentSession {
         if let closingTask { _ = await closingTask.value }
         guard !isClosed else { return }
         isClosed = true
+        downloadTask?.cancel()
         await openingTask?.value
         debounceTask?.cancel()
         autosaveTask?.cancel()
@@ -500,45 +581,49 @@ final class DocumentSession {
 
     /// 回到前台或文件提供器变更后调用：比对磁盘修改时间检测外部改动（ADR-007）。
     func checkExternalModification() async {
-        guard isLoaded, !isClosed, savingTask == nil, closingTask == nil else { return }
-        ICloudSyncService.triggerDownloadIfNeeded(at: fileURL, placeholderURL: nil)
+        guard isLoaded, !isClosed, !wasDeletedRemotely, savingTask == nil, closingTask == nil else { return }
+        let url = fileURL
+        Task.detached(priority: .utility) {
+            ICloudSyncService.triggerDownloadIfNeeded(at: url, placeholderURL: nil)
+        }
         if document.documentState.contains(.inConflict) || !document.unresolvedConflictVersions().isEmpty {
             refreshConflictState()
             return
         }
-        checkDiskForChanges()
+        await checkDiskForChanges()
     }
 
-    private func checkDiskForChanges() {
+    private func checkDiskForChanges() async {
         guard let diskDate = currentDiskModificationDate() else { return }
         guard let known = knownDiskModificationDate else {
             knownDiskModificationDate = diskDate
             return
         }
-        guard diskDate != known, let decoded = coordinatedDecodeDisk() else { return }
+        guard diskDate != known, let decoded = await coordinatedDecodeDisk() else { return }
         handleExternalReload(decoded)
         if !hasExternalConflict { knownDiskModificationDate = diskDate }
     }
 
-    /// 冲突处理：放弃当前未保存改动，走文件协调重新载入磁盘版本并清除脏标记。
-    func resolveConflictByReloadingDisk() {
+    /// 冲突处理：放弃当前未保存改动，在后台走文件协调重新载入磁盘版本并清理全部云端冲突副本。
+    func resolveConflictByReloadingDisk() async {
         guard hasExternalConflict else { return }
-        guard let decoded = coordinatedDecodeDisk() else {
+        guard let decoded = await coordinatedDecodeDisk() else {
             onShowToast("无法读取磁盘上的版本，请稍后重试。")
             return
         }
-        document.markAllConflictsResolved()
+        await removeOtherConflictVersionsOnBackground()
         conflictVersions = []
         applyReloadedContents(decoded)
         knownDiskModificationDate = currentDiskModificationDate()
         hasExternalConflict = false
+        onFilesChanged()
     }
 
-    /// 冲突处理：覆盖磁盘前先把外部磁盘版本另存为冲突副本，再保留本地编辑并落盘。
+    /// 冲突处理：覆盖磁盘前先把外部磁盘版本另存为冲突副本，再保留本地编辑并落盘、清理云端冲突版本。
     func resolveConflictByKeepingLocal() async {
         guard hasExternalConflict, !requiresUTF8Conversion, savingTask == nil else { return }
         let diskDate = currentDiskModificationDate()
-        guard saveConflictBackupCopy() else {
+        guard await saveConflictBackupCopy() else {
             onShowToast("无法保存冲突副本，请检查磁盘空间或权限后重试。")
             return
         }
@@ -546,23 +631,72 @@ final class DocumentSession {
         hasExternalConflict = false
         document.noteUserEdit()
         if await flushSaveIfNeeded() {
-            document.markAllConflictsResolved()
+            await removeOtherConflictVersionsOnBackground()
             conflictVersions = []
+            onFilesChanged()
         } else {
             hasExternalConflict = true
             refreshConflictState()
         }
     }
 
-    /// 冲突处理：选用某个 NSFileVersion 冲突版本。
-    func resolveConflict(using version: NSFileVersion) {
-        guard hasExternalConflict, let data = coordinatedReadData(at: version.url) else { return }
+    /// 冲突处理：选用某个 NSFileVersion 冲突版本并写回磁盘原件，随后标记已解决并清理旧冲突版本（全程在后台协调，不阻塞主线程）。
+    func resolveConflict(using version: NSFileVersion) async {
+        guard hasExternalConflict else { return }
+        guard let data = await coordinatedReadData(at: version.url) else {
+            onShowToast("无法读取所选冲突版本，请稍后重试。")
+            return
+        }
+        let targetURL = document.fileURL
+        let presenterBox = SendableBox(document)
+        let versionBox = SendableBox(version)
+        let replaced: Bool = await Task.detached(priority: .userInitiated) {
+            var coordError: NSError?
+            var wrote = false
+            NSFileCoordinator(filePresenter: presenterBox.value).coordinate(
+                writingItemAt: targetURL,
+                options: .forReplacing,
+                error: &coordError
+            ) { coordinated in
+                if (try? versionBox.value.replaceItem(at: coordinated, options: [])) != nil {
+                    wrote = true
+                } else if (try? data.write(to: coordinated, options: .atomic)) != nil {
+                    wrote = true
+                }
+                if wrote {
+                    MarkdownDocument.markAndRemoveOtherVersions(at: coordinated)
+                }
+            }
+            return wrote && coordError == nil
+        }.value
+
+        guard replaced else {
+            onShowToast("无法写入所选版本，请检查文件权限后重试。")
+            return
+        }
+
         let decoded = MarkdownDocument.decodeText(from: data)
-        document.markAllConflictsResolved()
         conflictVersions = []
         applyReloadedContents(decoded)
         knownDiskModificationDate = currentDiskModificationDate()
         hasExternalConflict = false
+        onFilesChanged()
+    }
+
+    private func removeOtherConflictVersionsOnBackground() async {
+        let targetURL = document.fileURL
+        let presenterBox = SendableBox(document)
+        await Task.detached(priority: .userInitiated) {
+            var coordError: NSError?
+            NSFileCoordinator(filePresenter: presenterBox.value).coordinate(
+                writingItemAt: targetURL,
+                options: .forReplacing,
+                error: &coordError
+            ) { coordinated in
+                MarkdownDocument.markAndRemoveOtherVersions(at: coordinated)
+            }
+        }.value
+        document.markAllConflictsResolved()
     }
 
     /// 应用全局替换后的新文本（保留撤销栈并标脏）。
@@ -654,58 +788,68 @@ final class DocumentSession {
         }
     }
 
-    private func coordinatedReadData(at url: URL? = nil) -> Data? {
+    private func coordinatedReadData(at url: URL? = nil) async -> Data? {
         let target = url ?? document.fileURL
-        var coordError: NSError?
-        var data: Data?
-        NSFileCoordinator(filePresenter: document).coordinate(readingItemAt: target, options: [], error: &coordError) { coordinated in
-            data = try? Data(contentsOf: coordinated)
-        }
-        return data
+        let presenterBox = SendableBox(document)
+        // 读取冲突版本 URL 时不能用 .withoutChanges（非本地版本可能需要协调器拉取）；读取当前文稿本体用 .withoutChanges 避免反触发自身保存
+        let options: NSFileCoordinator.ReadingOptions = (url == nil) ? .withoutChanges : []
+        return await Task.detached(priority: .userInitiated) {
+            var coordError: NSError?
+            var data: Data?
+            NSFileCoordinator(filePresenter: presenterBox.value).coordinate(readingItemAt: target, options: options, error: &coordError) { coordinated in
+                data = try? Data(contentsOf: coordinated)
+            }
+            return data
+        }.value
     }
 
-    private func coordinatedDecodeDisk() -> MarkdownDocument.DecodedTextResult? {
-        guard let data = coordinatedReadData() else { return nil }
+    private func coordinatedDecodeDisk() async -> MarkdownDocument.DecodedTextResult? {
+        guard let data = await coordinatedReadData() else { return nil }
         return MarkdownDocument.decodeText(from: data)
     }
 
-    private func saveConflictBackupCopy() -> Bool {
-        guard let diskData = coordinatedReadData() else { return false }
+    private func saveConflictBackupCopy() async -> Bool {
+        guard let diskData = await coordinatedReadData() else { return false }
         let url = document.fileURL
-        let dir: URL
-        if isStandaloneFile {
-            // 原地打开的原件没有所在文件夹的权限：副本放进「外部文稿」的真文件夹，和原件的引用列在一起（作者定，2026-12-12）
-            dir = URL.documentsDirectory.appending(path: WorkspaceStore.standaloneWorkspaceName, directoryHint: .isDirectory)
-            guard (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil else { return false }
-        } else {
-            dir = url.deletingLastPathComponent()
-        }
-        let stem = url.deletingPathExtension().lastPathComponent
-        let ext = url.pathExtension.isEmpty ? "" : ".\(url.pathExtension)"
-        let stamp = ISO8601DateFormatter.compactTimestamp(Date())
-        let backupURL = dir.appending(path: WorkspaceStore.uniqueFileName(in: dir, base: "\(stem) (冲突副本 \(stamp))", ext: ext))
-        var coordError: NSError?
-        var saved = false
-        NSFileCoordinator().coordinate(writingItemAt: backupURL, options: .forReplacing, error: &coordError) { coordinated in
-            saved = (try? diskData.write(to: coordinated, options: .withoutOverwriting)) != nil
-        }
-        return saved && coordError == nil
+        let isStandalone = isStandaloneFile
+        return await Task.detached(priority: .userInitiated) {
+            let dir: URL
+            if isStandalone {
+                // 原地打开的原件没有所在文件夹的权限：副本放进「外部文稿」的真文件夹，和原件的引用列在一起（作者定，2026-12-12）
+                dir = URL.documentsDirectory.appending(path: WorkspaceStore.standaloneWorkspaceName, directoryHint: .isDirectory)
+                guard (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil else { return false }
+            } else {
+                dir = url.deletingLastPathComponent()
+            }
+            let stem = url.deletingPathExtension().lastPathComponent
+            let ext = url.pathExtension.isEmpty ? "" : ".\(url.pathExtension)"
+            let stamp = ISO8601DateFormatter.compactTimestamp(Date())
+            let backupURL = dir.appending(path: WorkspaceStore.uniqueFileName(in: dir, base: "\(stem) (冲突副本 \(stamp))", ext: ext))
+            var coordError: NSError?
+            var saved = false
+            NSFileCoordinator().coordinate(writingItemAt: backupURL, options: .forReplacing, error: &coordError) { coordinated in
+                saved = (try? diskData.write(to: coordinated, options: .withoutOverwriting)) != nil
+            }
+            return saved && coordError == nil
+        }.value
     }
 
     /// 关标签页时改动存不进原件：把编辑器里现在的文字另存进 `folder`，返回存下的文件名，失败返回 nil。
-    func saveCopyOfCurrentText(into folder: URL) -> String? {
+    func saveCopyOfCurrentText(into folder: URL) async -> String? {
         let stem = fileURL.deletingPathExtension().lastPathComponent
         let ext = fileURL.pathExtension.isEmpty ? "" : ".\(fileURL.pathExtension)"
         let stamp = ISO8601DateFormatter.compactTimestamp(Date())
         let data = Data(DocumentSaveSnapshot(editorText: currentText, isMarkdown: isMarkdown).diskText.utf8)
-        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return nil }
-        let name = WorkspaceStore.uniqueFileName(in: folder, base: "\(stem) (未保存的改动 \(stamp))", ext: ext)
-        var coordError: NSError?
-        var saved = false
-        NSFileCoordinator().coordinate(writingItemAt: folder.appending(path: name), options: .forReplacing, error: &coordError) { url in
-            saved = (try? data.write(to: url, options: .withoutOverwriting)) != nil
-        }
-        return saved && coordError == nil ? name : nil
+        return await Task.detached(priority: .userInitiated) {
+            guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return nil }
+            let name = WorkspaceStore.uniqueFileName(in: folder, base: "\(stem) (未保存的改动 \(stamp))", ext: ext)
+            var coordError: NSError?
+            var saved = false
+            NSFileCoordinator().coordinate(writingItemAt: folder.appending(path: name), options: .forReplacing, error: &coordError) { url in
+                saved = (try? data.write(to: url, options: .withoutOverwriting)) != nil
+            }
+            return saved && coordError == nil ? name : nil
+        }.value
     }
 
     /// 这篇文稿不能加图片和其他文件时的提示，能加时为 nil。外部文稿不属于任何根文件夹，没有地方放附件。
@@ -717,7 +861,7 @@ final class DocumentSession {
     /// 把粘贴或拖入的原件（粘贴模块拷在临时目录里的那份）挪进附件文件夹，返回插进文稿的相对路径和存下来的文件名。
     /// 有原文件名就沿用，重名时加序号（`MarkdownCore.AttachmentMarkup.fileName`）。附件文件夹的位置和名字按所在根文件夹的设置
     /// （`MarkdownCore.AssetFolderRules`）：逻辑路径少一段，磁盘上就往上一级。
-    private func saveAttachment(fileAt source: URL, suggestedName: String?, kind: AttachmentMarkup.Kind) -> SavedAttachment? {
+    private func saveAttachment(fileAt source: URL, suggestedName: String?, kind: AttachmentMarkup.Kind) async -> SavedAttachment? {
         guard canEdit else { return nil }
         if let message = attachmentBlockedMessage {
             onShowToast(message)
@@ -726,27 +870,9 @@ final class DocumentSession {
         guard let setting = assetFolderSetting() else { return nil }
         let preferredFolderName = AssetFolderRules.validatedFolderName(setting.folderName) ?? AssetFolderRules.defaultFolderName
         let documentFolder = fileURL.deletingLastPathComponent()
-        func ancestorDirectory(levelsUp: Int) -> URL {
-            var folder = documentFolder
-            for _ in 0..<levelsUp { folder = folder.deletingLastPathComponent() }
-            return folder
-        }
-        let choice = AssetFolderRules.chooseFolder(
-            documentPath: logicalPath,
-            placement: setting.placement,
-            preferredName: preferredFolderName
-        ) { level in
-            WorkspaceStore.existingSubdirectoryName(in: ancestorDirectory(levelsUp: level), matching: preferredFolderName)
-        }
-        let parentDir = ancestorDirectory(levelsUp: choice.levelsUp)
-        if choice.needsCreate,
-           WorkspaceStore.conflictingEntryName(in: parentDir, matching: choice.folderName) != nil
-        {
-            onShowToast("无法存进附件文件夹，请检查它的权限和磁盘空间。")
-            return nil
-        }
-        let assetsDir = parentDir.appending(path: choice.folderName, directoryHint: .isDirectory)
+        let logicalPath = self.logicalPath
         let stamp = ISO8601DateFormatter.compactTimestamp(Date())
+
         // 原名的扩展名和内容是同一种类型（`photo.jpg` 与 `jpeg`）时沿用原名的写法，免得存成 `photo.jpg.jpeg`；
         // 图片转码后（例如 `IMG_0001.HEIC` 转为 `png`）剥掉旧的图片扩展名，免得存成 `IMG_0001.HEIC.png`。
         var fileExtension = source.pathExtension
@@ -771,31 +897,84 @@ final class DocumentSession {
             kind: kind,
             stamp: stamp
         )
-        var saved: SavedAttachment?
-        do {
-            try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
-            var coordError: NSError?
-            NSFileCoordinator().coordinate(writingItemAt: assetsDir, options: [], error: &coordError) { directory in
-                let fileName = WorkspaceStore.uniqueFileName(
-                    in: directory, base: name.base, ext: name.ext.isEmpty ? "" : ".\(name.ext)", separator: "-"
-                )
-                // 原件已经拷在 App 的临时目录里：挪过去，不再读一遍内容（视频可能很大）
-                if (try? FileManager.default.moveItem(at: source, to: directory.appending(path: fileName))) != nil {
-                    saved = SavedAttachment(
-                        linkPath: AssetFolderRules.linkPath(levelsUp: choice.levelsUp, folderName: choice.folderName, fileName: fileName),
-                        fileName: fileName
-                    )
-                }
-            }
-            if coordError == nil, let saved {
-                onFilesChanged()
-                return saved
-            }
-        } catch {
-            // 目录不可写时显示与写入失败相同的反馈。
+
+        enum AttachmentSaveOutcome: Sendable {
+            case saved(SavedAttachment)
+            case blockedBySameNameFile(String)
+            case failed
         }
-        onShowToast("无法存进附件文件夹，请检查它的权限和磁盘空间。")
-        return nil
+
+        let previousSave = pendingAttachmentSave
+        let saveTask = Task<AttachmentSaveOutcome, Never> {
+            await previousSave?.value
+            return await Task.detached(priority: .userInitiated) {
+                func ancestorDirectory(levelsUp: Int) -> URL {
+                    var folder = documentFolder
+                    for _ in 0..<levelsUp { folder = folder.deletingLastPathComponent() }
+                    return folder
+                }
+                let choice = AssetFolderRules.chooseFolder(
+                    documentPath: logicalPath,
+                    placement: setting.placement,
+                    preferredName: preferredFolderName
+                ) { level in
+                    WorkspaceStore.existingSubdirectoryName(in: ancestorDirectory(levelsUp: level), matching: preferredFolderName)
+                }
+                let parentDir = ancestorDirectory(levelsUp: choice.levelsUp)
+                if choice.needsCreate,
+                   WorkspaceStore.conflictingEntryName(in: parentDir, matching: choice.folderName) != nil
+                {
+                    return .blockedBySameNameFile(choice.folderName)
+                }
+                let assetsDir = parentDir.appending(path: choice.folderName, directoryHint: .isDirectory)
+                var saved: SavedAttachment?
+                var coordError: NSError?
+                // 统一在单次 NSFileCoordinator 写块内建目录、判重并写入：绝不在协调块内再嵌套调用 NSFileCoordinator 避免死锁
+                NSFileCoordinator().coordinate(writingItemAt: assetsDir, options: .forMerging, error: &coordError) { directory in
+                    let fm = FileManager.default
+                    if !fm.fileExists(atPath: directory.path) {
+                        guard (try? fm.createDirectory(at: directory, withIntermediateDirectories: true)) != nil else { return }
+                    }
+                    let fileName = WorkspaceStore.uniqueFileNameUnCoordinated(
+                        in: directory, base: name.base, ext: name.ext.isEmpty ? "" : ".\(name.ext)", separator: "-"
+                    )
+                    let destination = directory.appending(path: fileName)
+                    // 优先直接挪过去（视频可能很大）；跨卷、外接盘或第三方 FileProvider 拒绝 moveItem 时回退 copyItem
+                    let transferred: Bool
+                    if (try? fm.moveItem(at: source, to: destination)) != nil {
+                        transferred = true
+                    } else if (try? fm.copyItem(at: source, to: destination)) != nil {
+                        transferred = true
+                    } else {
+                        transferred = false
+                    }
+                    if transferred {
+                        saved = SavedAttachment(
+                            linkPath: AssetFolderRules.linkPath(levelsUp: choice.levelsUp, folderName: choice.folderName, fileName: fileName),
+                            fileName: fileName
+                        )
+                    }
+                }
+                if coordError == nil, let saved {
+                    return .saved(saved)
+                }
+                return .failed
+            }.value
+        }
+        pendingAttachmentSave = Task { _ = await saveTask.value }
+        let outcome = await saveTask.value
+
+        switch outcome {
+        case .saved(let saved):
+            onFilesChanged()
+            return saved
+        case .blockedBySameNameFile(let folderName):
+            onShowToast("无法创建附件文件夹“\(folderName)”，同目录下已有同名文件。")
+            return nil
+        case .failed:
+            onShowToast("无法存进附件文件夹，请检查它的权限和磁盘空间。")
+            return nil
+        }
     }
 
     private func currentDiskModificationDate() -> Date? {
@@ -804,7 +983,7 @@ final class DocumentSession {
 }
 
 private extension ISO8601DateFormatter {
-    static func compactTimestamp(_ date: Date) -> String {
+    nonisolated static func compactTimestamp(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -887,6 +1066,18 @@ final class DocumentSessionPool {
             logicalPath: path,
             fileURL: fileURL,
             placeholderURL: store?.placeholderURL(for: path),
+            placeholderURLProvider: { [weak store] in
+                store?.placeholderURL(for: path)
+            },
+            isCloudOnlyProvider: { [weak store] in
+                store?.isCloudOnlyFile(path) ?? false
+            },
+            downloadCloudFile: store.map { store in
+                { [weak store] in
+                    guard let store else { throw ICloudDownloadError.cancelled }
+                    return try await store.ensureDownloaded(path: path)
+                }
+            },
             isStandaloneFile: isStandaloneFile,
             preferences: preferences,
             onOpenLink: onOpenLink,
@@ -959,6 +1150,25 @@ final class DocumentSessionPool {
     func checkExternalModifications() async {
         for session in sessions.values {
             await session.checkExternalModification()
+        }
+    }
+
+    /// 此前因 iCloud 下载失败停在错误页的会话，若文件现已下载到位，自动重新打开。
+    func retryRecoveredCloudSessions() {
+        for (path, session) in sessions {
+            guard session.failedDueToICloudDownload,
+                  session.loadError != nil,
+                  !session.isClosed,
+                  !session.isLoaded
+            else { continue }
+            if let store, store.isCloudOnlyFile(path) { continue }
+            let diskAvail = ICloudSyncService.diskAvailability(
+                forLogicalURL: session.fileURL,
+                placeholderURL: store?.placeholderURL(for: path)
+            )
+            if !diskAvail.isMissingLocalContent {
+                session.retryOpening()
+            }
         }
     }
 
@@ -1052,9 +1262,16 @@ final class DocumentSessionPool {
         }
 
         let inactive = accessOrder.filter { !activePaths.contains($0) && sessions[$0] != nil }
-        let standalone = inactive.filter { sessions[$0]?.isStandaloneFile == true }
-        let cached = inactive.filter { sessions[$0]?.isStandaloneFile == false }
-        let toClose = standalone + cached.dropLast(Self.maxCachedInactiveSessions)
+        // 独立外部单文件、以及加载失败或尚未完成加载的会话绝不留在非活跃缓存里，关闭标签页后立刻清理便于下次重开重试
+        let immediateClose = inactive.filter {
+            guard let session = sessions[$0] else { return true }
+            return session.isStandaloneFile || session.loadError != nil || !session.isLoaded
+        }
+        let cached = inactive.filter {
+            guard let session = sessions[$0] else { return false }
+            return !session.isStandaloneFile && session.loadError == nil && session.isLoaded
+        }
+        let toClose = immediateClose + cached.dropLast(Self.maxCachedInactiveSessions)
         for path in toClose where closingInactivePaths.insert(path).inserted {
             Task {
                 defer { self.closingInactivePaths.remove(path) }
@@ -1097,4 +1314,9 @@ final class DocumentSessionPool {
             UserDefaults.standard.set(data, forKey: Self.snapshotsKey)
         }
     }
+}
+
+private nonisolated struct SendableBox<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
 }

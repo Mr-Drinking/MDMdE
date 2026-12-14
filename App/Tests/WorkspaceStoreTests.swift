@@ -315,7 +315,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertTrue(model.pendingErrorAlert?.message.contains("笔记.md") == true)
         XCTAssertEqual(session.currentText, "编辑器版本")
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "磁盘版本\n")
-        session.resolveConflictByReloadingDisk()
+        await session.resolveConflictByReloadingDisk()
         _ = await session.closeDocument()
     }
 

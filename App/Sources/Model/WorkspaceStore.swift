@@ -13,6 +13,7 @@
 import Foundation
 import MarkdownCore
 import Observation
+import UIKit
 
 nonisolated enum WorkspaceKind: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
     case local
@@ -27,6 +28,11 @@ nonisolated enum WorkspaceKind: String, CaseIterable, Identifiable, Codable, Has
         case .git: return "Git仓库"
         case .iCloud: return "iCloud"
         }
+    }
+
+    /// 界面路径展示使用的位置作用域：本机与 Git 仓库合并归属当前设备（`iPhone/` 或 `iPad/`），iCloud 归属 `iCloud/`。
+    var displayScope: WorkspaceDisplayScope {
+        self == .iCloud ? .iCloud : .local
     }
 
     init?(fromStored raw: String) {
@@ -67,6 +73,8 @@ nonisolated struct WorkspaceRecord: Identifiable, Equatable, Hashable, Sendable 
     /// 该工作区位于 iCloud 且目录内存在 `.git`（iCloud 与 Git 互斥，需提示风险并禁用 Git 入口）。
     var hasGitInsideICloudWarning: Bool = false
 
+    /// 界面展示名称：自动剥除专属 iCloud 容器的内部 `iCloud:` 作用域前缀。
+    var displayName: String { WorkspacePath.name(of: name) }
     var isBuiltIn: Bool { origin == .builtIn }
     var isExternalBookmark: Bool { origin == .externalBookmark }
     var isAppDocumentsFolder: Bool { origin == .appDocumentsFolder }
@@ -156,11 +164,22 @@ private nonisolated struct ScanSnapshot: Sendable {
     var childPaths: [String: [String]] = [:]
     var urlByLogicalPath: [String: URL] = [:]
     var placeholderURLByLogicalPath: [String: URL] = [:]
-    var syncStatusByLogicalPath: [String: ICloudItemSyncStatus] = [:]
+    var availabilityByLogicalPath: [String: ICloudItemAvailability] = [:]
+    var normalizedKeyByLogicalPath: [String: String] = [:]
 }
 
 @Observable
 final class WorkspaceStore {
+    private final class InFlightDownload {
+        let task: Task<URL, Error>
+        var waiters: [UUID: CheckedContinuation<URL, Error>] = [:]
+        var result: Result<URL, Error>?
+
+        init(task: Task<URL, Error>) {
+            self.task = task
+        }
+    }
+
     private let defaults: UserDefaults
     private(set) var workspaces: [WorkspaceRecord] = []
     private(set) var folders: Set<String> = []
@@ -168,9 +187,16 @@ final class WorkspaceStore {
     private(set) var childPaths: [String: [String]] = [:]
     private(set) var urlByLogicalPath: [String: URL] = [:]
     private(set) var placeholderURLByLogicalPath: [String: URL] = [:]
-    private(set) var diskSyncStatusByLogicalPath: [String: ICloudItemSyncStatus] = [:]
-    private(set) var metadataSyncStatusByPath: [String: ICloudItemSyncStatus] = [:]
+    private(set) var diskAvailabilityByLogicalPath: [String: ICloudItemAvailability] = [:]
+    private(set) var metadataAvailabilityByPath: [String: ICloudItemAvailability] = [:]
+    private(set) var activeDownloadPaths: Set<String> = []
+    private(set) var folderSyncStatusByPath: [String: ICloudItemSyncStatus] = [:]
+    private(set) var foldersWithDownloadableItems: Set<String> = []
     private(set) var iCloudState: ICloudAvailabilityState = .unavailable(.notSignedIn)
+    /// iCloud 工作区与独立外部单文件预计算好的规范化路径键，避免文件树每行渲染在主线程调 `resolvingSymlinksInPath()`。
+    @ObservationIgnored private var normalizedKeyByLogicalPath: [String: String] = [:]
+    /// 同一路径的并发下载去重表：共享底层下载任务，并在全部等待者都取消时才取消底层下载。
+    @ObservationIgnored private var inFlightDownloads: [String: InFlightDownload] = [:]
 
     /// 正在保持安全作用域访问权限的外部工作区根目录。
     @ObservationIgnored private var scopedURLs: [UUID: URL] = [:]
@@ -182,7 +208,6 @@ final class WorkspaceStore {
     @ObservationIgnored private var savedBookmarks: [SavedBookmark] = []
     @ObservationIgnored private var appDocumentsIDByName: [String: UUID] = [:]
     @ObservationIgnored private var iCloudDocumentsIDByName: [String: UUID] = [:]
-    @ObservationIgnored private var lastKnownICloudWorkspaceNames: Set<String> = []
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var needsScan = false
     /// 各根文件夹的附件设置，键见 `assetSettingsKey(for:)`。
@@ -191,16 +216,20 @@ final class WorkspaceStore {
     private static let bookmarksKey = "mdmde_mountedFolderBookmarks_v1"
     private static let standaloneBookmarksKey = "mdmde_standaloneFileBookmarks_v1"
     private static let assetFolderSettingsKey = "mdmde_assetFolderSettings_v1"
-    private static let lastKnownICloudWorkspacesKey = "mdmde_lastKnownICloudWorkspaces_v1"
     private static let seededKey = "mdmde_didSeedDefaultWorkspace_v1"
+    private static let iCloudSeededKey = "mdmde_didSeedICloudDefaultWorkspace_v1"
     private static let builtInWorkspaceID = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
     private static let looseFilesWorkspaceID = UUID(uuidString: "00000000-0000-4000-8000-000000000002")!
     private static let standaloneWorkspaceID = UUID(uuidString: "00000000-0000-4000-8000-000000000003")!
     private static let iCloudLooseFilesWorkspaceID = UUID(uuidString: "00000000-0000-4000-8000-000000000004")!
-    static let defaultWorkspaceName = "斟酌笔记"
-    static let looseFilesWorkspaceName = "斟酌（根目录）"
-    static let iCloudLooseFilesWorkspaceName = "斟酌（iCloud根目录）"
-    static let standaloneWorkspaceName = "外部文稿"
+    nonisolated static let defaultWorkspaceName = "斟酌笔记"
+    nonisolated static let iCloudDefaultWorkspacePath = WorkspacePath.iCloudLogicalRoot(forFolderName: defaultWorkspaceName)
+    nonisolated static let looseFilesWorkspaceName = "斟酌（根目录）"
+    nonisolated static let iCloudLooseFilesWorkspaceName = WorkspacePath.iCloudLogicalRoot(forFolderName: looseFilesWorkspaceName)
+    nonisolated static let standaloneWorkspaceName = "外部文稿"
+
+    /// 本机路径展示前缀（iPhone 上为 `iPhone`，iPad 上为 `iPad`）。
+    let localDevicePrefix: String
 
     var iCloudDocumentsDirectoryURL: URL? { iCloudState.documentsURL }
     var isICloudContainerAvailable: Bool { iCloudState.isAvailable }
@@ -217,17 +246,39 @@ final class WorkspaceStore {
     ]
 
     private let trashItem: @Sendable (URL) throws -> Void
+    private let downloadUbiquitousItem: @Sendable (URL, URL?, Bool) async throws -> URL
+    private let evictICloudDirectory: @Sendable (URL) -> Void
 
     init(
         defaults: UserDefaults = .standard,
         documentsDirectoryURL: URL = .documentsDirectory,
         iCloudDocumentsDirectoryURL: URL? = nil,
         initialICloudState: ICloudAvailabilityState? = nil,
+        localDevicePrefix: String? = nil,
         trashItem: @escaping @Sendable (URL) throws -> Void = {
             try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+        },
+        downloadUbiquitousItem: (@Sendable (URL, URL?) async throws -> URL)? = nil,
+        evictICloudDirectory: @escaping @Sendable (URL) -> Void = { directory in
+            ICloudSyncService.evictDownloadedItems(in: directory)
         }
     ) {
+        self.localDevicePrefix = localDevicePrefix ?? UIDevice.current.model
         self.trashItem = trashItem
+        if let downloadUbiquitousItem {
+            self.downloadUbiquitousItem = { logicalURL, placeholderURL, _ in
+                try await downloadUbiquitousItem(logicalURL, placeholderURL)
+            }
+        } else {
+            self.downloadUbiquitousItem = { logicalURL, placeholderURL, waitForCurrent in
+                try await ICloudSyncService.ensureDownloaded(
+                    at: logicalURL,
+                    placeholderURL: placeholderURL,
+                    waitForCurrent: waitForCurrent
+                )
+            }
+        }
+        self.evictICloudDirectory = evictICloudDirectory
         self.defaults = defaults
         self.documentsDirectoryURL = documentsDirectoryURL
         if let initialICloudState {
@@ -237,7 +288,6 @@ final class WorkspaceStore {
         } else {
             self.iCloudState = .unavailable(.notSignedIn)
         }
-        self.lastKnownICloudWorkspaceNames = Set(defaults.stringArray(forKey: Self.lastKnownICloudWorkspacesKey) ?? [])
         loadSavedBookmarks()
         loadStandaloneBookmarks()
         loadAssetFolderSettings()
@@ -343,12 +393,16 @@ final class WorkspaceStore {
         }) {
             return hit.key
         }
-        // 路径写法不同（`/private/var` 与 `/var`、符号链接）时再逐个解析比较
+        // 路径写法不同（`/private/var` 与 `/var`、符号链接）时再逐个解析比较；入参规范路径与文件标识提到循环外只查一次
         let target = canonicalURL(url).path
+        let targetID = Self.freshFileResourceIdentifier(for: url)
         return urlByLogicalPath.first(where: {
-            !isStandaloneFile(at: $0.key)
-                && isFile($0.key)
-                && (canonicalURL($0.value).path == target || Self.sameFile($0.value, url))
+            guard !isStandaloneFile(at: $0.key), isFile($0.key) else { return false }
+            if canonicalURL($0.value).path == target { return true }
+            if let targetID, let entryID = Self.freshFileResourceIdentifier(for: $0.value) {
+                return entryID.isEqual(targetID)
+            }
+            return false
         })?.key
     }
 
@@ -377,9 +431,9 @@ final class WorkspaceStore {
         let name = ExternalDocumentRules.uniqueName(for: url.lastPathComponent, taken: takenExternalDocumentNames())
         let destination = externalDocumentsFolderURL.appending(path: name)
         do {
-            try coordinatedMoveItem(from: url, to: destination)
+            try Self.coordinatedMoveItemSync(from: url, to: destination)
         } catch {
-            try coordinatedCopyItem(from: url, to: destination)
+            try Self.coordinatedCopyItemSync(from: url, to: destination)
             try? fm.removeItem(at: url)
         }
         removeInboxIfEmpty()
@@ -423,17 +477,18 @@ final class WorkspaceStore {
     func registerExternalSingleFile(url: URL) async -> String {
         let access = SecurityScopedFileAccess(url)
         defer { withExtendedLifetime(access) {} }
-        let canonicalPath = canonicalURL(url).path
-        if let existing = existingLogicalPath(forFileURL: url) {
+        let logicalURL = ICloudPlaceholder.logicalURL(fromDiskURL: url)
+        let canonicalPath = canonicalURL(logicalURL).path
+        if let existing = existingLogicalPath(forFileURL: logicalURL) {
             return existing
         }
         let knownPath = standaloneBookmarks.first(where: {
             $0.value.lastKnownPath == canonicalPath
-                || standaloneFileURLs[$0.key].map { Self.sameFile($0, url) } == true
+                || standaloneFileURLs[$0.key].map { Self.sameFile($0, logicalURL) } == true
         })?.key
-        let name = ExternalDocumentRules.uniqueName(for: url.lastPathComponent, taken: takenExternalDocumentNames())
+        let name = ExternalDocumentRules.uniqueName(for: logicalURL.lastPathComponent, taken: takenExternalDocumentNames())
         let candidate = knownPath ?? "\(Self.standaloneWorkspaceName)/\(name)"
-        standaloneFileURLs[candidate] = url
+        standaloneFileURLs[candidate] = logicalURL
         standaloneBookmarks[candidate] = SavedStandaloneFile(
             lastKnownPath: canonicalPath,
             bookmarkData: (try? url.bookmarkData(options: .minimalBookmark)) ?? standaloneBookmarks[candidate]?.bookmarkData
@@ -463,23 +518,38 @@ final class WorkspaceStore {
         standaloneBookmarks = saved
         for (path, record) in saved {
             var isStale = false
-            guard let bookmark = record.bookmarkData,
-                  let url = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &isStale)
-            else {
-                unavailableStandaloneFiles.insert(path)
+            if let bookmark = record.bookmarkData,
+               let url = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &isStale)
+            {
+                let access = SecurityScopedFileAccess(url)
+                defer { withExtendedLifetime(access) {} }
+                let logicalURL = ICloudPlaceholder.logicalURL(fromDiskURL: url)
+                standaloneBookmarks[path]?.lastKnownPath = canonicalURL(logicalURL).path
+                // 外部单文件若位于 iCloud 且已被系统释放本机缓存（dataless 或 `.icloud` 占位符），仍视为有效可按需下载
+                let accessible = FileManager.default.isReadableFile(atPath: logicalURL.path)
+                    || ICloudSyncService.hasAccessibleCloudBacking(forLogicalURL: logicalURL)
+                guard accessible else {
+                    unavailableStandaloneFiles.insert(path)
+                    continue
+                }
+                standaloneFileURLs[path] = logicalURL
+                if isStale, let renewed = try? url.bookmarkData(options: .minimalBookmark) {
+                    standaloneBookmarks[path]?.bookmarkData = renewed
+                }
                 continue
             }
-            let access = SecurityScopedFileAccess(url)
-            defer { withExtendedLifetime(access) {} }
-            standaloneBookmarks[path]?.lastKnownPath = canonicalURL(url).path
-            guard FileManager.default.isReadableFile(atPath: url.path) else {
-                unavailableStandaloneFiles.insert(path)
-                continue
+
+            // 若文件已被回收成 `.文件名.icloud` 占位符，原路径的书签解析会因目标路径消失而失败；
+            // 若当前沙盒内可访问对应的占位符，仍按云端未下载文件保留并支持按需下载。
+            if !record.lastKnownPath.isEmpty {
+                let fallbackURL = URL(filePath: record.lastKnownPath)
+                let placeholder = ICloudPlaceholder.placeholderURL(forRealURL: fallbackURL)
+                if FileManager.default.fileExists(atPath: placeholder.path) {
+                    standaloneFileURLs[path] = fallbackURL
+                    continue
+                }
             }
-            standaloneFileURLs[path] = url
-            if isStale, let renewed = try? url.bookmarkData(options: .minimalBookmark) {
-                standaloneBookmarks[path]?.bookmarkData = renewed
-            }
+            unavailableStandaloneFiles.insert(path)
         }
         persistStandaloneBookmarks()
     }
@@ -614,10 +684,16 @@ final class WorkspaceStore {
         url.resolvingSymlinksInPath().standardizedFileURL
     }
 
+    /// 读取磁盘最新的底层文件标识（先清 URL 缓存，防止原子写更换 inode 后命中陈旧值）。
+    nonisolated static func freshFileResourceIdentifier(for url: URL) -> NSObject? {
+        (try? ICloudSyncService.freshURL(url).resourceValues(forKeys: [.fileResourceIdentifierKey]))?
+            .fileResourceIdentifier as? NSObject
+    }
+
     /// 跨大小写敏感/不敏感卷与符号链接判断两个地址是否指向同一个底层文件或目录。
     nonisolated static func sameFile(_ lhs: URL, _ rhs: URL) -> Bool {
-        let lhsID = (try? lhs.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier as? NSObject
-        let rhsID = (try? rhs.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier as? NSObject
+        let lhsID = freshFileResourceIdentifier(for: lhs)
+        let rhsID = freshFileResourceIdentifier(for: rhs)
         if let lhsID, let rhsID {
             return lhsID.isEqual(rhsID)
         }
@@ -769,10 +845,23 @@ final class WorkspaceStore {
         }
     }
 
-    private func syncAppDocumentsAndCombineWorkspaces() {
+    nonisolated private static func listTopLevelItems(at directory: URL, keys: [URLResourceKey]) -> [URL] {
+        let fm = FileManager.default
+        if let items = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys, options: []) {
+            return items
+        }
+        var coordError: NSError?
+        var items: [URL]?
+        NSFileCoordinator().coordinate(readingItemAt: directory, options: [], error: &coordError) { coordinated in
+            items = try? fm.contentsOfDirectory(at: coordinated, includingPropertiesForKeys: keys, options: [])
+        }
+        return items ?? []
+    }
+
+    private func syncAppDocumentsAndCombineWorkspaces(prefetchedICloudTopItems: [URL]? = nil) {
         let fm = FileManager.default
         let docs = documentsDirectoryURL
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isHiddenKey, .isPackageKey]
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isHiddenKey, .isPackageKey, .isSymbolicLinkKey]
         let topLevelItems = (try? fm.contentsOfDirectory(
             at: docs,
             includingPropertiesForKeys: keys,
@@ -852,40 +941,31 @@ final class WorkspaceStore {
             ))
         }
 
-        // 即使暂时没有散文件，也不能让外部或 iCloud 工作区占用散文件虚拟分组的名字。
+        // 即使暂时没有散文件，也不能让本机或外部工作区占用散文件虚拟分组的名字。
         usedNames.insert(Self.looseFilesWorkspaceName)
-        usedNames.insert(Self.iCloudLooseFilesWorkspaceName)
 
-        // 专属 iCloud 容器（平铺容器 Documents/ 下的顶级文件夹；与本机重名时自动加序号）
+        // 专属 iCloud 容器（平铺容器 Documents/ 下的顶级文件夹；内部以 `iCloud:` 作用域前缀隔离，
+        // 与本机和外部书签天然不撞名、永不加序号漂移）
         if let iCloudDocs = iCloudDocumentsDirectoryURL {
-            var iCloudTopItems = try? fm.contentsOfDirectory(
-                at: iCloudDocs,
-                includingPropertiesForKeys: keys,
-                options: []
-            )
-            if iCloudTopItems == nil {
-                var coordError: NSError?
-                NSFileCoordinator().coordinate(readingItemAt: iCloudDocs, options: [], error: &coordError) { coordinated in
-                    iCloudTopItems = try? fm.contentsOfDirectory(
-                        at: coordinated,
-                        includingPropertiesForKeys: keys,
-                        options: []
-                    )
-                }
-            }
+            // 主线程同步路径绝不调 NSFileCoordinator；异步刷新已通过 prefetchedICloudTopItems 在后台协调列举
+            let iCloudTopItems = prefetchedICloudTopItems
+                ?? ((try? fm.contentsOfDirectory(at: iCloudDocs, includingPropertiesForKeys: keys, options: [])) ?? [])
 
             var iCloudDirs: [URL] = []
             var hasICloudLooseFiles = false
-            for item in iCloudTopItems ?? [] {
+            for item in iCloudTopItems {
                 let rawName = item.lastPathComponent
                 if rawName.hasPrefix(".") {
-                    if ICloudPlaceholder.realFileName(fromPlaceholderName: rawName) != nil {
+                    let values = try? item.resourceValues(forKeys: [.isSymbolicLinkKey])
+                    if values?.isSymbolicLink != true,
+                       ICloudPlaceholder.realFileName(fromPlaceholderName: rawName) != nil
+                    {
                         hasICloudLooseFiles = true
                     }
                     continue
                 }
                 let values = try? item.resourceValues(forKeys: Set(keys))
-                let isDir = (values?.isDirectory == true) && (values?.isPackage != true)
+                let isDir = (values?.isDirectory == true) && (values?.isPackage != true) && (values?.isSymbolicLink != true)
                 if isDir {
                     iCloudDirs.append(item)
                 } else {
@@ -894,7 +974,6 @@ final class WorkspaceStore {
             }
 
             iCloudDirs.sort { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            var currentICloudNames: Set<String> = []
             for dirURL in iCloudDirs {
                 let rawName = dirURL.lastPathComponent
                 let stableID = iCloudDocumentsIDByName[rawName] ?? {
@@ -902,18 +981,17 @@ final class WorkspaceStore {
                     iCloudDocumentsIDByName[rawName] = id
                     return id
                 }()
-                let uniqueName = makeUniqueWorkspaceName(rawName, existing: &usedNames)
+                let logicalName = WorkspacePath.iCloudLogicalRoot(forFolderName: rawName)
                 let hasGit = fm.fileExists(atPath: dirURL.appending(path: ".git").path)
                 list.append(WorkspaceRecord(
                     id: stableID,
-                    name: uniqueName,
+                    name: logicalName,
                     kind: .iCloud,
                     rootURL: dirURL,
                     origin: .iCloudDocumentsFolder,
                     bookmarkNeedsReauth: false,
                     hasGitInsideICloudWarning: hasGit
                 ))
-                currentICloudNames.insert(uniqueName)
                 knownURLs.append(canonicalURL(dirURL))
             }
 
@@ -926,12 +1004,6 @@ final class WorkspaceStore {
                     origin: .iCloudDocumentsLooseFiles,
                     bookmarkNeedsReauth: false
                 ))
-                currentICloudNames.insert(Self.iCloudLooseFilesWorkspaceName)
-            }
-
-            if currentICloudNames != lastKnownICloudWorkspaceNames {
-                lastKnownICloudWorkspaceNames = currentICloudNames
-                defaults.set(Array(currentICloudNames), forKey: Self.lastKnownICloudWorkspacesKey)
             }
         }
 
@@ -999,27 +1071,176 @@ final class WorkspaceStore {
         return (.local, false)
     }
 
-    // MARK: - iCloud 容器状态、实时同步状态与跨设备收藏路径映射
+    // MARK: - iCloud 容器状态、首次初始化、回收与实时同步状态
+
+    /// iCloud 容器可用时自动创建默认文件夹「斟酌笔记」（作者定，2026-12-14）：
+    /// - 首次打开且容器为空，或用户在设置里显式打开「使用iCloud云盘」且尚无「斟酌笔记」时创建；
+    /// - 若云端已有同名目录则不重复创建；若用户之后主动删掉且未重新开启开关，不再反复重建。
+    func ensureICloudDefaultWorkspaceSeeded(at iCloudDocs: URL, forceIfMissing: Bool) async {
+        let didSeedBefore = defaults.bool(forKey: Self.iCloudSeededKey)
+        if !forceIfMissing && didSeedBefore {
+            return
+        }
+        let defaultName = Self.defaultWorkspaceName
+        let didMarkSeeded = await Task.detached(priority: .userInitiated) { () -> Bool in
+            let fm = FileManager.default
+            try? fm.createDirectory(at: iCloudDocs, withIntermediateDirectories: true)
+            let existingTop = Self.listTopLevelItems(at: iCloudDocs, keys: [.isDirectoryKey, .isPackageKey])
+                .filter { item in
+                    let name = item.lastPathComponent
+                    if !name.hasPrefix(".") { return true }
+                    return ICloudPlaceholder.realFileName(fromPlaceholderName: name) != nil
+                }
+            if Self.conflictingEntryName(in: iCloudDocs, matching: defaultName) != nil {
+                return true
+            }
+            if !forceIfMissing && !existingTop.isEmpty {
+                return true
+            }
+            let targetURL = iCloudDocs.appending(path: defaultName, directoryHint: .isDirectory)
+            var coordError: NSError?
+            var created = false
+            NSFileCoordinator().coordinate(writingItemAt: targetURL, options: .forMerging, error: &coordError) { coordinated in
+                let parent = coordinated.deletingLastPathComponent()
+                if Self.uncoordinatedConflictingEntryName(in: parent, matching: coordinated.lastPathComponent) != nil {
+                    created = true
+                    return
+                }
+                if (try? fm.createDirectory(at: coordinated, withIntermediateDirectories: true)) != nil {
+                    created = true
+                }
+            }
+            return created && coordError == nil
+        }.value
+        if didMarkSeeded {
+            defaults.set(true, forKey: Self.iCloudSeededKey)
+        }
+    }
+
+    /// 关闭应用内 iCloud 开关前回收本机已下载的云端副本（仅清除本机缓存，云端与其他设备保留；须先关闭所有已打开的云端文稿）。
+    func evictLocalICloudCopies() async {
+        guard let iCloudDocs = iCloudDocumentsDirectoryURL else { return }
+        let evictor = evictICloudDirectory
+        await Task.detached(priority: .userInitiated) {
+            evictor(iCloudDocs)
+        }.value
+    }
 
     func updateICloudState(_ state: ICloudAvailabilityState) async {
         let changed = iCloudState != state
         iCloudState = state
+        if !state.isAvailable {
+            metadataAvailabilityByPath.removeAll()
+        }
         if changed || state.isAvailable {
             await rescanAllWorkspacesAsync()
         }
     }
 
-    func applyMetadataSyncStatuses(_ statuses: [String: ICloudItemSyncStatus]) {
-        metadataSyncStatusByPath = statuses
+    func applyMetadataAvailability(_ availabilities: [String: ICloudItemAvailability]) {
+        metadataAvailabilityByPath = availabilities
+        rebuildFolderDownloadSummary()
     }
 
-    /// 合并磁盘扫描与实时元数据查询得出的同步状态（普通本地文件返回 `.current`）。
+    private func fileAvailability(for logicalPath: String) -> ICloudItemAvailability {
+        let disk = diskAvailabilityByLogicalPath[logicalPath] ?? .localCurrent
+        var combined: ICloudItemAvailability
+        if let key = normalizedKeyByLogicalPath[logicalPath],
+           let meta = metadataAvailabilityByPath[key]
+        {
+            combined = ICloudItemAvailability.merged(disk, meta)
+        } else {
+            combined = disk
+        }
+        if activeDownloadPaths.contains(logicalPath) {
+            return ICloudItemAvailability(
+                syncStatus: .downloading,
+                isMissingLocalContent: combined.isMissingLocalContent || placeholderURLByLogicalPath[logicalPath] != nil,
+                canRequestDownload: false,
+                downloadProgress: combined.downloadProgress
+            )
+        }
+        return combined
+    }
+
+    /// 合并磁盘扫描、实时元数据查询与活跃下载任务得出的完整可用性（普通本地文件直接 O(1) 返回 `.localCurrent`）。
+    func availability(for logicalPath: String) -> ICloudItemAvailability {
+        if isFolder(logicalPath) {
+            let status = folderSyncStatusByPath[logicalPath] ?? .current
+            let canDownload = foldersWithDownloadableItems.contains(logicalPath)
+            return ICloudItemAvailability(
+                syncStatus: status,
+                isMissingLocalContent: false,
+                canRequestDownload: canDownload,
+                downloadProgress: nil
+            )
+        }
+        return fileAvailability(for: logicalPath)
+    }
+
+    /// 合并磁盘扫描、实时元数据与活跃下载得出的展示状态（支持文件与文件夹，O(1) 查询）。
     func syncStatus(for logicalPath: String) -> ICloudItemSyncStatus {
-        let diskStatus = diskSyncStatusByLogicalPath[logicalPath] ?? .current
-        guard let url = urlByLogicalPath[logicalPath] else { return diskStatus }
-        let key = ICloudSyncService.normalizedPathKey(for: url)
-        guard let metaStatus = metadataSyncStatusByPath[key] else { return diskStatus }
-        return ICloudItemSyncStatus.merged(diskStatus, metaStatus)
+        availability(for: logicalPath).syncStatus
+    }
+
+    /// 该文件或文件夹是否支持长按「立即下载」（含未下载、云端有更新、上次下载出错或文件夹含未下载子项）。
+    func canRequestDownload(for logicalPath: String) -> Bool {
+        availability(for: logicalPath).canRequestDownload
+    }
+
+    /// 若文件正在下载且系统上报了有效进度（0...1），返回进度值；否则返回 nil。
+    func downloadProgress(for logicalPath: String) -> Double? {
+        guard !isFolder(logicalPath) else { return nil }
+        return fileAvailability(for: logicalPath).downloadProgress
+    }
+
+    private func rebuildFolderDownloadSummary() {
+        var summaryByFolder: [String: ICloudItemSyncStatus] = [:]
+        var downloadableFolders: Set<String> = []
+
+        var candidatePaths = Set(diskAvailabilityByLogicalPath.keys)
+        candidatePaths.formUnion(activeDownloadPaths)
+        candidatePaths.formUnion(placeholderURLByLogicalPath.keys)
+        if !metadataAvailabilityByPath.isEmpty {
+            for (logicalPath, normalizedKey) in normalizedKeyByLogicalPath {
+                if let meta = metadataAvailabilityByPath[normalizedKey],
+                   meta.syncStatus != .current || meta.isMissingLocalContent || meta.canRequestDownload
+                {
+                    candidatePaths.insert(logicalPath)
+                }
+            }
+        }
+
+        for path in candidatePaths where files.contains(path) {
+            let avail = fileAvailability(for: path)
+            let status = avail.syncStatus
+            let canDownload = avail.canRequestDownload || avail.isMissingLocalContent
+            guard status != .current || canDownload else { continue }
+            for ancestor in WorkspacePath.ancestors(of: path) {
+                if status != .current {
+                    if let existing = summaryByFolder[ancestor] {
+                        summaryByFolder[ancestor] = ICloudItemSyncStatus.merged(existing, status)
+                    } else {
+                        summaryByFolder[ancestor] = status
+                    }
+                }
+                if canDownload && status != .downloading {
+                    downloadableFolders.insert(ancestor)
+                }
+            }
+        }
+
+        folderSyncStatusByPath = summaryByFolder
+        foldersWithDownloadableItems = downloadableFolders
+    }
+
+    /// 重命名输入框的默认展示名：托管根文件夹（含因与本机同名自动加序号的 iCloud 目录）返回磁盘真实文件夹名，
+    /// 避免用户未改名直接确认时把云端文件夹真实改名成带序号的名称。
+    func editableNameForRename(of logicalPath: String) -> String {
+        if let ws = workspace(named: logicalPath), ws.isManagedRootFolder, let rootURL = ws.rootURL {
+            return rootURL.lastPathComponent
+        }
+        return WorkspacePath.name(of: logicalPath)
     }
 
     /// 若文件在磁盘上仍是 `.文件名.icloud` 占位符，返回该占位符 URL；否则返回 nil。
@@ -1032,10 +1253,11 @@ final class WorkspaceStore {
         placeholderURLByLogicalPath[logicalPath] ?? urlByLogicalPath[logicalPath]
     }
 
-    /// 该文件当前是否仅存在于云端、需要下载后才能读取。
+    /// 该文件当前是否仅存在于云端（含正在下载中或上次下载出错但仍缺本地内容的 dataless / `.icloud` 文件）。
     func isCloudOnlyFile(_ logicalPath: String) -> Bool {
+        guard !isFolder(logicalPath) else { return false }
         if placeholderURLByLogicalPath[logicalPath] != nil { return true }
-        return syncStatus(for: logicalPath).isCloudOnly
+        return fileAvailability(for: logicalPath).isMissingLocalContent
     }
 
     /// 判断路径是否位于任意 iCloud 工作区（含专属容器与挂载的外部 iCloud 文件夹）。
@@ -1044,13 +1266,46 @@ final class WorkspaceStore {
         return workspace(named: wsName)?.kind == .iCloud
     }
 
-    /// 启动阶段专属 iCloud 容器仍在异步解析时，判断某条历史路径是否可能属于 iCloud 工作区（防止过早清理收藏/最近/标签页）。
+    /// 启动阶段专属 iCloud 容器仍在异步解析时，判断某条历史路径是否属于专属 iCloud 容器（防止过早清理收藏/最近/标签页）。
     func isPossiblyPendingICloudPath(_ logicalPath: String) -> Bool {
-        guard isICloudContainerLoading else { return false }
+        isICloudContainerLoading && WorkspacePath.isICloudContainerPath(logicalPath)
+    }
+
+    /// 供界面展示的路径位置作用域：本机与 Git 仓库合并归属当前设备（`iPhone`/`iPad`），iCloud 归属 `iCloud`。
+    func displayScope(for logicalPath: String) -> WorkspaceDisplayScope {
+        if WorkspacePath.isICloudContainerPath(logicalPath) { return .iCloud }
         let wsName = WorkspacePath.workspace(of: logicalPath)
-        guard !wsName.isEmpty else { return false }
-        if wsName == Self.iCloudLooseFilesWorkspaceName { return true }
-        return lastKnownICloudWorkspaceNames.contains(wsName)
+        if workspace(named: wsName)?.kind == .iCloud { return .iCloud }
+        return .local
+    }
+
+    func displayScopePrefix(for logicalPath: String) -> String {
+        displayScope(for: logicalPath).prefix(localDeviceName: localDevicePrefix)
+    }
+
+    /// 供副标题、搜索结果、文稿统计与地址栏编辑态使用的统一展示路径（如 `iPhone/斟酌笔记/a.md`、`iCloud/斟酌笔记/a.md`）。
+    func displayPath(of logicalPath: String) -> String {
+        WorkspacePath.displayPath(of: logicalPath, scopePrefix: displayScopePrefix(for: logicalPath))
+    }
+
+    /// 供副标题与文稿统计「位置」使用的父路径（根文件夹本身返回 `iPhone`/`iPad` 或 `iCloud`）。
+    func displayParent(of logicalPath: String) -> String {
+        WorkspacePath.displayParent(of: logicalPath, scopePrefix: displayScopePrefix(for: logicalPath))
+    }
+
+    func workspaceDisplayScopes() -> [String: WorkspaceDisplayScope] {
+        Dictionary(uniqueKeysWithValues: workspaces.map { ($0.name, $0.kind.displayScope) })
+    }
+
+    /// 在当前索引中按不区分大小写（精确优先）查找已存在的文件或文件夹路径，供远端 iCloud 收藏解析大小写有差异的子路径。
+    func existingPathMatchingCaseInsensitively(_ logicalPath: String) -> String? {
+        if isFile(logicalPath) || isFolder(logicalPath) {
+            return logicalPath
+        }
+        if let hit = files.first(where: { FileNameCollisionRules.equalsCaseInsensitively($0, logicalPath) }) {
+            return hit
+        }
+        return folders.first(where: { FileNameCollisionRules.equalsCaseInsensitively($0, logicalPath) })
     }
 
     /// 专属 iCloud 容器当前平铺根工作区的名称映射表（供跨设备同步个人收藏）。
@@ -1068,29 +1323,198 @@ final class WorkspaceStore {
         }
     }
 
-    /// 确保云端文件下载到位；下载完成后自动刷新本地索引，返回真实可读 URL。
+    /// 确保云端文件下载到位；同路径并发请求自动共享同一底层下载任务，单个调用取消不会误伤其他等待者。
+    /// `waitForCurrent` 为 true 时（如用户显式点「立即下载」），即使已有旧版本地副本（`.outdated`）也等待最新版到位。
     @discardableResult
-    func ensureDownloaded(path: String) async throws -> URL {
+    func ensureDownloaded(
+        path: String,
+        waitForCurrent: Bool = false,
+        rescanOnComplete: Bool = true
+    ) async throws -> URL {
         guard let logicalURL = urlByLogicalPath[path] else {
             throw CocoaError(.fileNoSuchFile)
         }
-        let placeholder = placeholderURLByLogicalPath[path]
-        let needsWait = placeholder != nil || syncStatus(for: path).isCloudOnly
-        if !needsWait {
-            if syncStatus(for: path) == .outdated {
-                ICloudSyncService.triggerDownloadIfNeeded(at: logicalURL, placeholderURL: nil)
+
+        let entry: InFlightDownload
+        if let existing = inFlightDownloads[path] {
+            entry = existing
+        } else {
+            let placeholder = placeholderURLByLogicalPath[path]
+            let cachedAvail = fileAvailability(for: path)
+            let diskAvail = ICloudSyncService.diskAvailability(forLogicalURL: logicalURL, placeholderURL: placeholder)
+            let isMissing = placeholder != nil || cachedAvail.isMissingLocalContent || diskAvail.isMissingLocalContent
+            let needsUpdate = waitForCurrent && (cachedAvail.canRequestDownload || diskAvail.canRequestDownload)
+            if !isMissing && !needsUpdate {
+                if cachedAvail.canRequestDownload || diskAvail.canRequestDownload {
+                    ICloudSyncService.triggerDownloadIfNeeded(at: logicalURL, placeholderURL: nil)
+                }
+                return logicalURL
             }
-            return logicalURL
+
+            let downloader = downloadUbiquitousItem
+            let sharedTask = Task { () throws -> URL in
+                try await downloader(logicalURL, placeholder, waitForCurrent)
+            }
+            let created = InFlightDownload(task: sharedTask)
+            inFlightDownloads[path] = created
+            activeDownloadPaths.insert(path)
+            rebuildFolderDownloadSummary()
+            entry = created
+
+            Task { @MainActor [weak self] in
+                let outcome: Result<URL, Error>
+                do {
+                    let readyURL = try await sharedTask.value
+                    if let self {
+                        self.markDownloadSucceeded(path: path)
+                        if rescanOnComplete {
+                            await self.rescanAllWorkspacesAsync()
+                        }
+                    }
+                    outcome = .success(readyURL)
+                } catch {
+                    if let self {
+                        self.markDownloadFailed(path: path, error: error)
+                    }
+                    outcome = .failure(error)
+                }
+                if let self, self.inFlightDownloads[path] === created {
+                    self.inFlightDownloads.removeValue(forKey: path)
+                    self.activeDownloadPaths.remove(path)
+                    self.rebuildFolderDownloadSummary()
+                }
+                created.result = outcome
+                let pending = created.waiters
+                created.waiters.removeAll()
+                for continuation in pending.values {
+                    continuation.resume(with: outcome)
+                }
+            }
         }
 
-        diskSyncStatusByLogicalPath[path] = .downloading
-        do {
-            let readyURL = try await ICloudSyncService.ensureDownloaded(at: logicalURL, placeholderURL: placeholder)
+        let waiterID = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if let settled = entry.result {
+                    continuation.resume(with: settled)
+                    return
+                }
+                if Task.isCancelled {
+                    continuation.resume(throwing: ICloudDownloadError.cancelled)
+                    cancelDownloadWaiter(path: path, entry: entry, waiterID: waiterID)
+                    return
+                }
+                entry.waiters[waiterID] = continuation
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancelDownloadWaiter(path: path, entry: entry, waiterID: waiterID)
+            }
+        }
+    }
+
+    private func cancelDownloadWaiter(path: String, entry: InFlightDownload, waiterID: UUID) {
+        if let continuation = entry.waiters.removeValue(forKey: waiterID) {
+            continuation.resume(throwing: ICloudDownloadError.cancelled)
+        }
+        if entry.waiters.isEmpty, entry.result == nil {
+            entry.task.cancel()
+        }
+    }
+
+    private func markDownloadSucceeded(path: String) {
+        diskAvailabilityByLogicalPath.removeValue(forKey: path)
+        // 立刻清除 NSMetadataQuery 尚未刷新前的旧未下载/下载中/出错记录，避免下载完短暂误报未下载
+        if let key = normalizedKeyByLogicalPath[path],
+           let oldMeta = metadataAvailabilityByPath[key],
+           oldMeta.isMissingLocalContent || oldMeta.syncStatus == .downloading || oldMeta.syncStatus == .error || oldMeta.syncStatus == .outdated
+        {
+            metadataAvailabilityByPath[key] = .localCurrent
+        }
+    }
+
+    private func markDownloadFailed(path: String, error: Error) {
+        let isCancelled: Bool = {
+            if error is CancellationError { return true }
+            if let dl = error as? ICloudDownloadError, case .cancelled = dl { return true }
+            return false
+        }()
+        let stillMissingLocal: Bool = {
+            if placeholderURLByLogicalPath[path] != nil { return true }
+            if let logicalURL = urlByLogicalPath[path] {
+                return ICloudSyncService.diskAvailability(forLogicalURL: logicalURL).isMissingLocalContent
+            }
+            return true
+        }()
+        diskAvailabilityByLogicalPath[path] = ICloudItemAvailability(
+            syncStatus: isCancelled ? (stillMissingLocal ? .notDownloaded : .current) : .error,
+            isMissingLocalContent: stillMissingLocal,
+            canRequestDownload: !isCancelled || stillMissingLocal,
+            downloadProgress: nil
+        )
+    }
+
+    /// 返回指定路径（文件或文件夹）下所有可发起「立即下载」的文件列表。
+    func downloadableFiles(under path: String) -> [String] {
+        if isFolder(path) {
+            let prefix = path + "/"
+            return files.filter { child in
+                guard child.hasPrefix(prefix) else { return false }
+                let avail = fileAvailability(for: child)
+                return avail.canRequestDownload || avail.isMissingLocalContent
+            }.sorted()
+        }
+        let avail = fileAvailability(for: path)
+        if avail.canRequestDownload || avail.isMissingLocalContent {
+            return [path]
+        }
+        return []
+    }
+
+    /// 供「立即下载」菜单项调用：支持单个文件或整个文件夹有限并发下载未下载与有更新的子项，全部完成后统一重扫一次。
+    @discardableResult
+    func downloadICloudItems(under path: String) async throws -> Int {
+        let targets = downloadableFiles(under: path)
+        guard !targets.isEmpty else { return 0 }
+        try await downloadPathsConcurrently(targets, waitForCurrent: true)
+        await rescanAllWorkspacesAsync()
+        return targets.count
+    }
+
+    /// 若 `path` 是文件夹且内部含未下载的云端文件，先按需并发下载到位（防止移动/拷贝文件夹把 `.icloud` 占位符当隐藏文件带走）。
+    private func ensureSubtreeDownloaded(under path: String) async throws {
+        if isFolder(path) {
+            let prefix = path + "/"
+            let cloudDescendants = files.filter { $0.hasPrefix(prefix) && isCloudOnlyFile($0) }.sorted()
+            guard !cloudDescendants.isEmpty else { return }
+            try await downloadPathsConcurrently(cloudDescendants, waitForCurrent: false)
             await rescanAllWorkspacesAsync()
-            return readyURL
-        } catch {
-            diskSyncStatusByLogicalPath[path] = .error
-            throw error
+        } else if isCloudOnlyFile(path) {
+            _ = try await ensureDownloaded(path: path)
+        }
+    }
+
+    private func downloadPathsConcurrently(_ paths: [String], waitForCurrent: Bool, maxConcurrency: Int = 4) async throws {
+        let store = self
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            var nextIndex = 0
+            let initial = min(maxConcurrency, paths.count)
+            for _ in 0..<initial {
+                let target = paths[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    _ = try await store.ensureDownloaded(path: target, waitForCurrent: waitForCurrent, rescanOnComplete: false)
+                }
+            }
+            while try await group.next() != nil {
+                if nextIndex < paths.count {
+                    let target = paths[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        _ = try await store.ensureDownloaded(path: target, waitForCurrent: waitForCurrent, rescanOnComplete: false)
+                    }
+                }
+            }
         }
     }
 
@@ -1259,7 +1683,20 @@ final class WorkspaceStore {
         // 若扫描时又发生文件操作，等待新的扫描结果；旧快照会把已删除、改名的路径写回索引。
         repeat {
             needsScan = false
-            syncAppDocumentsAndCombineWorkspaces()
+            // iCloud 容器顶级列举在后台执行，避免主线程同步调 NSFileCoordinator 阻塞或死锁
+            let iCloudDocs = iCloudDocumentsDirectoryURL
+            let prefetchedICloudTopItems: [URL]?
+            if let iCloudDocs {
+                prefetchedICloudTopItems = await Task.detached(priority: .userInitiated) {
+                    Self.listTopLevelItems(
+                        at: iCloudDocs,
+                        keys: [.isDirectoryKey, .isHiddenKey, .isPackageKey, .isSymbolicLinkKey]
+                    )
+                }.value
+            } else {
+                prefetchedICloudTopItems = nil
+            }
+            syncAppDocumentsAndCombineWorkspaces(prefetchedICloudTopItems: prefetchedICloudTopItems)
             let ws = workspaces
             let files = standaloneFileURLs
             let snapshot = await Task.detached(priority: .userInitiated) {
@@ -1275,7 +1712,9 @@ final class WorkspaceStore {
         childPaths = snapshot.childPaths
         urlByLogicalPath = snapshot.urlByLogicalPath
         placeholderURLByLogicalPath = snapshot.placeholderURLByLogicalPath
-        diskSyncStatusByLogicalPath = snapshot.syncStatusByLogicalPath
+        diskAvailabilityByLogicalPath = snapshot.availabilityByLogicalPath
+        normalizedKeyByLogicalPath = snapshot.normalizedKeyByLogicalPath
+        rebuildFolderDownloadSummary()
     }
 
     private nonisolated static func buildSnapshot(
@@ -1283,6 +1722,7 @@ final class WorkspaceStore {
         standaloneFiles: [String: URL]
     ) -> ScanSnapshot {
         var snap = ScanSnapshot()
+        let fm = FileManager.default
         for ws in workspaces {
             snap.folders.insert(ws.name)
             if ws.origin == .externalSingleFiles {
@@ -1293,14 +1733,24 @@ final class WorkspaceStore {
                 }
                 var children = snap.childPaths[ws.name] ?? []
                 for (path, url) in standaloneFiles.sorted(by: { $0.key < $1.key }) {
+                    let access = SecurityScopedFileAccess(url)
+                    defer { withExtendedLifetime(access) {} }
                     if !children.contains(path) { children.append(path) }
                     snap.folders.remove(path)
                     snap.files.insert(path)
                     snap.urlByLogicalPath[path] = url
-                    let status = ICloudSyncService.syncStatus(forDiskURL: url, isPlaceholder: false)
-                    if status != .current {
-                        snap.syncStatusByLogicalPath[path] = status
+                    let placeholder = ICloudPlaceholder.placeholderURL(forRealURL: url)
+                    let availability: ICloudItemAvailability
+                    if !fm.fileExists(atPath: url.path), fm.fileExists(atPath: placeholder.path) {
+                        snap.placeholderURLByLogicalPath[path] = placeholder
+                        availability = ICloudSyncService.availability(forDiskURL: placeholder, isPlaceholder: true)
+                    } else {
+                        availability = ICloudSyncService.availability(forDiskURL: url, isPlaceholder: false)
                     }
+                    if availability != .localCurrent {
+                        snap.availabilityByLogicalPath[path] = availability
+                    }
+                    snap.normalizedKeyByLogicalPath[path] = ICloudSyncService.normalizedPathKey(for: url)
                 }
                 snap.childPaths[ws.name] = children
                 continue
@@ -1369,16 +1819,20 @@ final class WorkspaceStore {
 
         var realItemsByPath: Set<String> = []
         var directChildren: [String] = []
-        var pendingPlaceholders: [(logicalPath: String, realURL: URL, placeholderURL: URL, status: ICloudItemSyncStatus)] = []
+        var pendingPlaceholders: [(logicalPath: String, realURL: URL, placeholderURL: URL, availability: ICloudItemAvailability)] = []
 
         for item in contents {
             let name = item.lastPathComponent
             if name.hasPrefix(".") {
-                if isICloud, let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: name) {
+                let values = try? item.resourceValues(forKeys: [.isSymbolicLinkKey])
+                if isICloud,
+                   values?.isSymbolicLink != true,
+                   let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: name)
+                {
                     let logicalPath = "\(logicalFolder)/\(realName)"
                     let realURL = item.deletingLastPathComponent().appending(path: realName)
-                    let status = ICloudSyncService.syncStatus(forDiskURL: item, isPlaceholder: true)
-                    pendingPlaceholders.append((logicalPath, realURL, item, status))
+                    let availability = ICloudSyncService.availability(forDiskURL: item, isPlaceholder: true, useCachedValues: true)
+                    pendingPlaceholders.append((logicalPath, realURL, item, availability))
                 }
                 continue
             }
@@ -1396,9 +1850,10 @@ final class WorkspaceStore {
             } else {
                 snap.files.insert(logicalPath)
                 if isICloud {
-                    let status = ICloudSyncService.syncStatus(forDiskURL: item, isPlaceholder: false)
-                    if status != .current {
-                        snap.syncStatusByLogicalPath[logicalPath] = status
+                    snap.normalizedKeyByLogicalPath[logicalPath] = ICloudSyncService.normalizedPathKey(for: item)
+                    let availability = ICloudSyncService.availability(forDiskURL: item, isPlaceholder: false, useCachedValues: true)
+                    if availability != .localCurrent {
+                        snap.availabilityByLogicalPath[logicalPath] = availability
                     }
                 }
             }
@@ -1410,7 +1865,8 @@ final class WorkspaceStore {
             snap.files.insert(entry.logicalPath)
             snap.urlByLogicalPath[entry.logicalPath] = entry.realURL
             snap.placeholderURLByLogicalPath[entry.logicalPath] = entry.placeholderURL
-            snap.syncStatusByLogicalPath[entry.logicalPath] = entry.status
+            snap.availabilityByLogicalPath[entry.logicalPath] = entry.availability
+            snap.normalizedKeyByLogicalPath[entry.logicalPath] = ICloudSyncService.normalizedPathKey(for: entry.realURL)
         }
         snap.childPaths[logicalFolder] = directChildren
     }
@@ -1528,6 +1984,17 @@ final class WorkspaceStore {
         return FileManager.default.fileExists(atPath: builtInRootURL.path, isDirectory: &isDir) && isDir.boolValue
     }
 
+    private var iCloudBuiltInRootURL: URL? {
+        iCloudDocumentsDirectoryURL?.appending(path: Self.defaultWorkspaceName, directoryHint: .isDirectory)
+    }
+
+    /// 专属 iCloud 容器里的默认工作区「斟酌笔记」（`iCloud Documents/斟酌笔记`）当前在磁盘上存在。
+    var hasICloudDefaultWorkspace: Bool {
+        guard let root = iCloudBuiltInRootURL else { return false }
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: root.path, isDirectory: &isDir) && isDir.boolValue
+    }
+
     private func creationFolderURL(_ destination: CreateItemDestination) -> URL? {
         switch destination {
         case .appDocumentsRoot:
@@ -1536,6 +2003,8 @@ final class WorkspaceStore {
             return iCloudDocumentsDirectoryURL
         case .builtIn:
             return hasDefaultWorkspace ? builtInRootURL : nil
+        case .iCloudBuiltIn:
+            return hasICloudDefaultWorkspace ? iCloudBuiltInRootURL : nil
         case .folder(let folder):
             guard isFolder(folder), !isInExternalDocuments(folder), !workspaceNeedsReauth(forPath: folder)
             else { return nil }
@@ -1549,24 +2018,32 @@ final class WorkspaceStore {
         return Self.conflictingEntryName(in: destURL, matching: name)
     }
 
+    private static let reservedRootFolderNames: Set<String> = [
+        "Inbox",
+        standaloneWorkspaceName,
+        looseFilesWorkspaceName,
+        "斟酌（iCloud根目录）",
+    ]
+
     private func validateRootFolderName(_ name: String, isICloudContainer: Bool = false, excludingWorkspaceID: UUID? = nil) throws {
         guard FileTreeCreateRules.isValidAppRootFolderName(
             name,
-            reservedNames: ["Inbox", Self.standaloneWorkspaceName, Self.looseFilesWorkspaceName, Self.iCloudLooseFilesWorkspaceName]
+            reservedNames: Self.reservedRootFolderNames
         ) else { throw CocoaError(.fileWriteInvalidFileName) }
         if isICloudContainer {
-            // iCloud 顶级文件夹允许与本机同名（平铺展示时自动加序号），只需防止挤占排在后面的外部书签工作区名。
-            if workspaces.contains(where: {
-                $0.id != excludingWorkspaceID
-                    && $0.isExternalBookmark
-                    && $0.name.caseInsensitiveCompare(name) == .orderedSame
-            }) {
+            // 专属 iCloud 容器逻辑根带 `iCloud:` 前缀，与本机及外部书签隔离，只检查 iCloud 容器内部重名。
+            let iCloudNames = workspaces
+                .filter { $0.id != excludingWorkspaceID && $0.isICloudDocumentsFolder }
+                .map(\.displayName)
+            if FileNameCollisionRules.containsCaseInsensitively(name, in: iCloudNames) {
                 throw CocoaError(.fileWriteFileExists)
             }
         } else {
-            // 本地目录会排在 iCloud 和外部书签前面。挤占旧逻辑名会使打开的标签指向另一个文件。
+            // 本机与外部书签共用非前缀逻辑根，防止挤占已有工作区。
             if workspaces.contains(where: {
-                $0.id != excludingWorkspaceID && $0.name.caseInsensitiveCompare(name) == .orderedSame
+                $0.id != excludingWorkspaceID
+                    && !$0.isICloudContainerWorkspace
+                    && $0.name.caseInsensitiveCompare(name) == .orderedSame
             }) {
                 throw CocoaError(.fileWriteFileExists)
             }
@@ -1581,24 +2058,38 @@ final class WorkspaceStore {
     func suggestedNewFolderName(at destination: CreateItemDestination) -> String {
         guard let url = creationFolderURL(destination) else { return "未命名文件夹" }
         let isLocalRoot = Self.sameFile(url, documentsDirectoryURL)
-        let taken = isLocalRoot ? Set(workspaces.map(\.name)) : []
+        let isICloudRoot = iCloudDocumentsDirectoryURL.map { Self.sameFile(url, $0) } == true
+        let taken: Set<String>
+        if isLocalRoot {
+            taken = Set(workspaces.filter { !$0.isICloudContainerWorkspace }.map(\.name))
+        } else if isICloudRoot {
+            taken = Self.reservedRootFolderNames.union(workspaces.filter(\.isICloudDocumentsFolder).map(\.displayName))
+        } else {
+            taken = []
+        }
         return Self.uniqueFileName(in: url, base: "未命名文件夹", ext: "", excluding: taken)
     }
 
     private func newItemName(_ raw: String?, fallback: @autoclosure () -> String) throws -> String {
-        let name = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = FileNameCollisionRules.normalizedNFC(raw ?? "")
         if name.isEmpty { return fallback() }
         guard FileTreeCreateRules.isValidItemName(name) else { throw CocoaError(.fileWriteInvalidFileName) }
         return name
     }
 
-    private func coordinatedCreateDirectory(at url: URL) throws {
-        guard Self.conflictingEntryName(in: url.deletingLastPathComponent(), matching: url.lastPathComponent) == nil,
+    @concurrent
+    private static func coordinatedCreateDirectory(at url: URL) async throws {
+        guard conflictingEntryName(in: url.deletingLastPathComponent(), matching: url.lastPathComponent) == nil,
               !FileManager.default.fileExists(atPath: url.path)
         else { throw CocoaError(.fileWriteFileExists) }
         var coordError: NSError?
         var createError: Error?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forMerging, error: &coordError) { coordinated in
+            let parent = coordinated.deletingLastPathComponent()
+            if uncoordinatedConflictingEntryName(in: parent, matching: coordinated.lastPathComponent) != nil {
+                createError = CocoaError(.fileWriteFileExists)
+                return
+            }
             do {
                 try FileManager.default.createDirectory(at: coordinated, withIntermediateDirectories: false)
             } catch {
@@ -1614,7 +2105,7 @@ final class WorkspaceStore {
         let targetName = DocumentFileNaming.normalizedNewFileName(name)
         let targetURL = folderURL.appending(path: targetName)
         let title = (targetName as NSString).deletingPathExtension
-        try coordinatedCreateFile(TextNormalizer.encode("# \(title)\n\n"), to: targetURL)
+        try await Self.coordinatedCreateFile(TextNormalizer.encode("# \(title)\n\n"), to: targetURL)
         await rescanAllWorkspacesAsync()
         let parent: String
         switch destination {
@@ -1628,6 +2119,8 @@ final class WorkspaceStore {
             parent = loose.name
         case .builtIn:
             parent = Self.defaultWorkspaceName
+        case .iCloudBuiltIn:
+            parent = Self.iCloudDefaultWorkspacePath
         case .folder(let folder):
             parent = folder
         }
@@ -1666,7 +2159,7 @@ final class WorkspaceStore {
                 resolvedParts.append(existing)
             } else {
                 let nextDir = currentDir.appending(path: segment, directoryHint: .isDirectory)
-                try coordinatedCreateDirectory(at: nextDir)
+                try await Self.coordinatedCreateDirectory(at: nextDir)
                 currentDir = nextDir
                 resolvedParts.append(segment)
             }
@@ -1685,7 +2178,7 @@ final class WorkspaceStore {
 
         let fileURL = currentDir.appending(path: fileName)
         let title = fileURL.deletingPathExtension().lastPathComponent
-        try coordinatedCreateFile(TextNormalizer.encode("# \(title)\n\n"), to: fileURL)
+        try await Self.coordinatedCreateFile(TextNormalizer.encode("# \(title)\n\n"), to: fileURL)
         await rescanAllWorkspacesAsync()
         return (resolvedParts + [fileName]).joined(separator: "/")
     }
@@ -1701,7 +2194,7 @@ final class WorkspaceStore {
             try validateRootFolderName(targetName, isICloudContainer: true)
         }
         let targetURL = folderURL.appending(path: targetName, directoryHint: .isDirectory)
-        try coordinatedCreateDirectory(at: targetURL)
+        try await Self.coordinatedCreateDirectory(at: targetURL)
         await rescanAllWorkspacesAsync()
         let path: String
         if atLocalRoot || atICloudRoot {
@@ -1712,6 +2205,7 @@ final class WorkspaceStore {
             switch destination {
             case .folder(let folder): path = "\(folder)/\(targetName)"
             case .builtIn: path = "\(Self.defaultWorkspaceName)/\(targetName)"
+            case .iCloudBuiltIn: path = "\(Self.iCloudDefaultWorkspacePath)/\(targetName)"
             case .appDocumentsRoot, .iCloudDocumentsRoot: throw CocoaError(.fileNoSuchFile)
             }
         }
@@ -1724,7 +2218,76 @@ final class WorkspaceStore {
         try await createFolder(at: .folder(folder), named: customName)
     }
 
-    /// 导入：把选中的文件或文件夹拷进 `destFolder`（原件不动），同名时自动改名。返回拷过来之后的逻辑路径。
+    /// 判断导入来源列表中是否包含尚未下载到本地的 iCloud 文件（含文件夹内未下载项，供界面先给下载提示）。
+    nonisolated static func containsCloudOnlySource(in sourceURLs: [URL]) -> Bool {
+        for sourceURL in sourceURLs {
+            let access = SecurityScopedFileAccess(sourceURL)
+            defer { withExtendedLifetime(access) {} }
+            if ICloudPlaceholder.realFileName(fromPlaceholderName: sourceURL.lastPathComponent) != nil {
+                return true
+            }
+            let values = try? sourceURL.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+            let isDir = values?.isDirectory == true && values?.isPackage != true
+            if isDir {
+                if !collectCloudOnlyFiles(inExternalDirectory: sourceURL).isEmpty {
+                    return true
+                }
+            } else if ICloudSyncService.diskAvailability(forLogicalURL: sourceURL).isMissingLocalContent {
+                return true
+            }
+        }
+        return false
+    }
+
+    nonisolated private static func collectCloudOnlyFiles(inExternalDirectory directory: URL) -> [(logicalURL: URL, placeholderURL: URL?)] {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [
+            .isDirectoryKey,
+            .isPackageKey,
+            .isSymbolicLinkKey,
+            .ubiquitousItemDownloadingStatusKey,
+            .ubiquitousItemIsDownloadingKey,
+            .ubiquitousItemDownloadingErrorKey,
+        ]
+        var contents = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys, options: [])
+        if contents == nil {
+            var coordError: NSError?
+            NSFileCoordinator().coordinate(readingItemAt: directory, options: [], error: &coordError) { coordinated in
+                contents = try? fm.contentsOfDirectory(at: coordinated, includingPropertiesForKeys: keys, options: [])
+            }
+        }
+        guard let contents else { return [] }
+
+        var pending: [(logicalURL: URL, placeholderURL: URL?)] = []
+        var realNames: Set<String> = []
+        var placeholders: [(name: String, logicalURL: URL, placeholderURL: URL)] = []
+
+        for item in contents {
+            let name = item.lastPathComponent
+            if name.hasPrefix(".") {
+                if let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: name) {
+                    let logical = item.deletingLastPathComponent().appending(path: realName)
+                    placeholders.append((realName, logical, item))
+                }
+                continue
+            }
+            realNames.insert(name)
+            let values = try? item.resourceValues(forKeys: Set(keys))
+            let isDir = values?.isDirectory == true && values?.isPackage != true && values?.isSymbolicLink != true
+            if isDir {
+                pending.append(contentsOf: collectCloudOnlyFiles(inExternalDirectory: item))
+            } else if ICloudSyncService.availability(forDiskURL: item, isPlaceholder: false, useCachedValues: true).isMissingLocalContent {
+                pending.append((item, nil))
+            }
+        }
+        for entry in placeholders where !realNames.contains(entry.name) {
+            pending.append((entry.logicalURL, entry.placeholderURL))
+        }
+        return pending
+    }
+
+    /// 导入：把选中的文件或文件夹拷进 `destFolder`（原件不动），同名时自动改名。
+    /// 若来源是尚未下载的 iCloud 文件或包含未下载云端文件的文件夹，先按需下载到位再拷贝。返回拷过来之后的逻辑路径。
     func importItems(from sourceURLs: [URL], intoFolder destFolder: String) async throws -> [String] {
         guard let destURL = urlByLogicalPath[destFolder] else {
             throw CocoaError(.fileNoSuchFile)
@@ -1734,19 +2297,35 @@ final class WorkspaceStore {
         for sourceURL in sourceURLs {
             let access = SecurityScopedFileAccess(sourceURL)
             defer { withExtendedLifetime(access) {} }
-            let values = try? sourceURL.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
-            let isDir = values?.isDirectory == true && values?.isPackage != true
+            let isPlaceholder = ICloudPlaceholder.realFileName(fromPlaceholderName: sourceURL.lastPathComponent) != nil
+            let logicalSource = ICloudPlaceholder.logicalURL(fromDiskURL: sourceURL)
+            let values = isPlaceholder ? nil : (try? sourceURL.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]))
+            let isDir = !isPlaceholder && values?.isDirectory == true && values?.isPackage != true
             // 不能把文件夹导入它自己或它的子文件夹
             if isDir && Self.isSameOrDescendant(destURL, of: sourceURL) {
                 failure = CocoaError(.fileWriteInvalidFileName)
                 break
             }
-            let ext = isDir || sourceURL.pathExtension.isEmpty ? "" : ".\(sourceURL.pathExtension)"
-            let stem = isDir ? sourceURL.lastPathComponent : sourceURL.deletingPathExtension().lastPathComponent
+            let ext = isDir || logicalSource.pathExtension.isEmpty ? "" : ".\(logicalSource.pathExtension)"
+            let stem = isDir ? logicalSource.lastPathComponent : logicalSource.deletingPathExtension().lastPathComponent
             let base = stem.isEmpty ? (isDir ? "导入的文件夹" : "导入的文件") : stem
             let targetName = Self.uniqueFileName(in: destURL, base: base, ext: ext)
             do {
-                try coordinatedCopyItem(from: sourceURL, to: destURL.appending(path: targetName))
+                let copySource: URL
+                if isDir {
+                    let cloudChildren = await Task.detached(priority: .userInitiated) {
+                        Self.collectCloudOnlyFiles(inExternalDirectory: sourceURL)
+                    }.value
+                    for child in cloudChildren {
+                        _ = try await downloadUbiquitousItem(child.logicalURL, child.placeholderURL, false)
+                    }
+                    copySource = sourceURL
+                } else if isPlaceholder || ICloudSyncService.diskAvailability(forLogicalURL: logicalSource).isMissingLocalContent {
+                    copySource = try await downloadUbiquitousItem(logicalSource, isPlaceholder ? sourceURL : nil, false)
+                } else {
+                    copySource = sourceURL
+                }
+                try await Self.coordinatedCopyItem(from: copySource, to: destURL.appending(path: targetName))
                 imported.append("\(destFolder)/\(targetName)")
             } catch {
                 failure = error
@@ -1761,7 +2340,7 @@ final class WorkspaceStore {
     }
 
     func rename(path: String, to newNameRaw: String) async throws -> String {
-        let newName = newNameRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newName = FileNameCollisionRules.normalizedNFC(newNameRaw)
         guard FileTreeCreateRules.isValidItemName(newName) else {
             throw CocoaError(.fileWriteInvalidFileName)
         }
@@ -1773,7 +2352,7 @@ final class WorkspaceStore {
                 throw CocoaError(.fileWriteFileExists)
             }
             let dstURL = parentDir.appending(path: newName)
-            try coordinatedRenameItem(from: srcURL, to: dstURL)
+            try await Self.coordinatedRenameItem(from: srcURL, to: dstURL)
             if ws.isAppDocumentsFolder {
                 if let existingID = appDocumentsIDByName.removeValue(forKey: srcURL.lastPathComponent) {
                     appDocumentsIDByName[newName] = existingID
@@ -1809,7 +2388,7 @@ final class WorkspaceStore {
             throw CocoaError(.fileWriteFileExists)
         }
         let dstURL = parentDir.appending(path: newName)
-        try coordinatedRenameItem(from: srcURL, to: dstURL)
+        try await Self.coordinatedRenameItem(from: srcURL, to: dstURL)
         await rescanAllWorkspacesAsync()
         let parent = WorkspacePath.parent(of: path)
         return "\(parent)/\(newName)"
@@ -1819,22 +2398,30 @@ final class WorkspaceStore {
         guard !isRootWorkspace(path) else {
             throw CocoaError(.fileNoSuchFile)
         }
-        let srcURL: URL
-        if isCloudOnlyFile(path) {
-            srcURL = try await ensureDownloaded(path: path)
-        } else {
-            guard let url = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
-            srcURL = url
-        }
+        try await ensureSubtreeDownloaded(under: path)
+        guard let srcURL = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
         let parentURL = srcURL.deletingLastPathComponent()
         let isDir = isFolder(path)
         let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
         let base = isDir ? "\(srcURL.lastPathComponent)副本" : "\(srcURL.deletingPathExtension().lastPathComponent)副本"
         let dstName = Self.uniqueFileName(in: parentURL, base: base, ext: ext)
         let dstURL = parentURL.appending(path: dstName)
-        try coordinatedCopyItem(from: srcURL, to: dstURL)
+        try await Self.coordinatedCopyItem(from: srcURL, to: dstURL)
         await rescanAllWorkspacesAsync()
         return "\(WorkspacePath.parent(of: path))/\(dstName)"
+    }
+
+    /// 冲突条目对应的实际磁盘 URL（若磁盘上是未下载的 `.文件名.icloud` 占位符，返回该占位符 URL 以便正常移入废纸篓）。
+    nonisolated private static func resolveDiskConflictURL(in directory: URL, existingName: String) -> URL {
+        let candidate = directory.appending(path: existingName)
+        if FileManager.default.fileExists(atPath: candidate.path) {
+            return candidate
+        }
+        let placeholder = ICloudPlaceholder.placeholderURL(forRealURL: candidate)
+        if FileManager.default.fileExists(atPath: placeholder.path) {
+            return placeholder
+        }
+        return candidate
     }
 
     func move(paths: [String], toFolder destFolder: String, conflictPolicy: MoveConflictPolicy = .ask) async throws -> MoveResult {
@@ -1853,7 +2440,9 @@ final class WorkspaceStore {
             else { continue }
             let srcURL: URL
             do {
-                srcURL = isCloudOnlyFile(path) ? try await ensureDownloaded(path: path) : urlByLogicalPath[path]!
+                try await ensureSubtreeDownloaded(under: path)
+                guard let resolved = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
+                srcURL = resolved
             } catch {
                 throw await stopBatch(
                     after: error, mapping: mapping, replacedPaths: replacedPaths, target: "\(destFolder)/\(WorkspacePath.name(of: path))"
@@ -1862,13 +2451,13 @@ final class WorkspaceStore {
             let name = srcURL.lastPathComponent
             let targetURL = destURL.appending(path: name)
             let existingName = Self.conflictingEntryName(in: destURL, matching: name)
-            let existingURL = existingName.map { destURL.appending(path: $0) }
+            let existingURL = existingName.map { Self.resolveDiskConflictURL(in: destURL, existingName: $0) }
             if let existingURL, Self.sameFile(srcURL, existingURL) { continue }
             if existingURL == nil, Self.sameFile(srcURL, targetURL) { continue }
 
             let conflictTargetPath = existingName.map { "\(destFolder)/\($0)" } ?? "\(destFolder)/\(name)"
             do {
-                if let existingURL {
+                if let existingURL, let existingName {
                     switch conflictPolicy {
                     case .ask:
                         conflicts.append(MoveConflict(
@@ -1880,7 +2469,13 @@ final class WorkspaceStore {
                     case .skip:
                         continue
                     case .replace:
-                        try await replaceItem(existing: existingURL, destination: targetURL, from: srcURL, transfer: coordinatedMoveItem)
+                        try await replaceItem(
+                            existing: existingURL,
+                            existingDisplayName: existingName,
+                            destination: targetURL,
+                            from: srcURL,
+                            transfer: Self.coordinatedMoveItem
+                        )
                         replacedPaths.append(conflictTargetPath)
                         mapping[path] = "\(destFolder)/\(name)"
                     case .keepBoth:
@@ -1889,11 +2484,11 @@ final class WorkspaceStore {
                         let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
                         let uniqueName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
                         let uniqueTarget = destURL.appending(path: uniqueName)
-                        try coordinatedMoveItem(from: srcURL, to: uniqueTarget)
+                        try await Self.coordinatedMoveItem(from: srcURL, to: uniqueTarget)
                         mapping[path] = "\(destFolder)/\(uniqueName)"
                     }
                 } else {
-                    try coordinatedMoveItem(from: srcURL, to: targetURL)
+                    try await Self.coordinatedMoveItem(from: srcURL, to: targetURL)
                     mapping[path] = "\(destFolder)/\(name)"
                 }
             } catch {
@@ -1941,7 +2536,9 @@ final class WorkspaceStore {
             else { continue }
             let srcURL: URL
             do {
-                srcURL = isCloudOnlyFile(path) ? try await ensureDownloaded(path: path) : urlByLogicalPath[path]!
+                try await ensureSubtreeDownloaded(under: path)
+                guard let resolved = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
+                srcURL = resolved
             } catch {
                 throw await stopBatch(
                     after: error, mapping: mapping, replacedPaths: replacedPaths, target: "\(destFolder)/\(WorkspacePath.name(of: path))"
@@ -1954,10 +2551,10 @@ final class WorkspaceStore {
             var targetURL = destURL.appending(path: name)
             var targetName = name
             let existingName = Self.conflictingEntryName(in: destURL, matching: name)
-            let existingURL = existingName.map { destURL.appending(path: $0) }
+            let existingURL = existingName.map { Self.resolveDiskConflictURL(in: destURL, existingName: $0) }
             let conflictTargetPath = existingName.map { "\(destFolder)/\($0)" } ?? "\(destFolder)/\(name)"
             do {
-                if let existingURL {
+                if let existingURL, let existingName {
                     let sameItem = Self.sameFile(srcURL, existingURL)
                     switch sameItem ? .keepBoth : conflictPolicy {
                     case .ask:
@@ -1970,7 +2567,13 @@ final class WorkspaceStore {
                     case .skip:
                         continue
                     case .replace:
-                        try await replaceItem(existing: existingURL, destination: targetURL, from: srcURL, transfer: copySavedItem)
+                        try await replaceItem(
+                            existing: existingURL,
+                            existingDisplayName: existingName,
+                            destination: targetURL,
+                            from: srcURL,
+                            transfer: Self.copySavedItem
+                        )
                         replacedPaths.append(conflictTargetPath)
                         mapping[path] = "\(destFolder)/\(name)"
                         continue
@@ -1979,7 +2582,7 @@ final class WorkspaceStore {
                         targetURL = destURL.appending(path: targetName)
                     }
                 }
-                try copySavedItem(from: srcURL, to: targetURL)
+                try await Self.copySavedItem(from: srcURL, to: targetURL)
                 mapping[path] = "\(destFolder)/\(targetName)"
             } catch {
                 throw await stopBatch(
@@ -2004,13 +2607,14 @@ final class WorkspaceStore {
                   !destFolder.hasPrefix(path + "/"),
                   urlByLogicalPath[path] != nil
             else { continue }
-            let srcURL = isCloudOnlyFile(path) ? try await ensureDownloaded(path: path) : urlByLogicalPath[path]!
+            try await ensureSubtreeDownloaded(under: path)
+            guard let srcURL = urlByLogicalPath[path] else { continue }
             let isDir = isFolder(path)
             let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
             let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
             let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
             let targetURL = destURL.appending(path: targetName)
-            try copySavedItem(from: srcURL, to: targetURL)
+            try await Self.copySavedItem(from: srcURL, to: targetURL)
             created.append("\(destFolder)/\(targetName)")
         }
         await rescanAllWorkspacesAsync()
@@ -2020,9 +2624,10 @@ final class WorkspaceStore {
     /// 同名替换只允许移到「最近删除」。原件还在时绝不能继续移动或拷贝。
     private func replaceItem(
         existing: URL,
+        existingDisplayName: String,
         destination: URL,
         from source: URL,
-        transfer: (URL, URL) throws -> Void
+        transfer: (URL, URL) async throws -> Void
     ) async throws {
         // 例如把 A/A 或 A/a 移到 A 的上一级，不能连来源一起移走。
         guard !Self.isSameOrDescendant(source, of: existing),
@@ -2033,13 +2638,13 @@ final class WorkspaceStore {
         do {
             try await moveToTrash(existing)
         } catch {
-            throw ReplacementError.cannotTrash(existing.lastPathComponent)
+            throw ReplacementError.cannotTrash(existingDisplayName)
         }
         do {
-            try transfer(source, destination)
+            try await transfer(source, destination)
         } catch {
             // 调用方（stopBatch）会重新扫描，并把原件当作已被替换交回界面。
-            throw ReplacementError.transferFailed(existing.lastPathComponent, error)
+            throw ReplacementError.transferFailed(existingDisplayName, error)
         }
     }
 
@@ -2050,26 +2655,35 @@ final class WorkspaceStore {
         }.value
     }
 
-    /// 将文稿或子文件夹移动到专属 iCloud 容器根目录（用于空 iCloud 容器时把本机项目直接挪上云盘）。
+    /// 将文稿或子文件夹移动到专属 iCloud 容器根目录（用于把本机或子目录项目直接挪上云盘）。
     func moveToICloudDocumentsRoot(paths: [String]) async throws -> MoveResult {
         guard let destURL = iCloudDocumentsDirectoryURL else {
             throw CocoaError(.fileNoSuchFile)
         }
         var movedURLs: [(oldPath: String, targetURL: URL, isDir: Bool)] = []
-        var mapping: [String: String] = [:]
+        var failure: Error?
+        let excludedDirNames = Self.reservedRootFolderNames
 
         for path in paths {
             guard !isRootWorkspace(path), urlByLogicalPath[path] != nil else { continue }
             let isDir = isFolder(path)
-            let srcURL = isCloudOnlyFile(path) ? try await ensureDownloaded(path: path) : urlByLogicalPath[path]!
-            let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
-            let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
-            let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
-            let targetURL = destURL.appending(path: targetName)
-            try coordinatedMoveItem(from: srcURL, to: targetURL)
-            movedURLs.append((path, targetURL, isDir))
+            do {
+                try await ensureSubtreeDownloaded(under: path)
+                guard let srcURL = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
+                let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
+                let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
+                let excluding = isDir ? excludedDirNames : []
+                let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext, excluding: excluding)
+                let targetURL = destURL.appending(path: targetName)
+                try await Self.coordinatedMoveItem(from: srcURL, to: targetURL)
+                movedURLs.append((path, targetURL, isDir))
+            } catch {
+                failure = error
+                break
+            }
         }
 
+        var mapping: [String: String] = [:]
         if !movedURLs.isEmpty {
             await rescanAllWorkspacesAsync()
             for moved in movedURLs {
@@ -2083,7 +2697,14 @@ final class WorkspaceStore {
                 }
             }
         }
-        return MoveResult(mapping: mapping, conflicts: [], replacedPaths: [])
+        let result = MoveResult(mapping: mapping, conflicts: [], replacedPaths: [])
+        if let failure {
+            if !mapping.isEmpty {
+                throw PartialFileOperationError(completed: result, underlying: failure)
+            }
+            throw failure
+        }
+        return result
     }
 
     func trashOrDelete(paths: [String], permanently: Bool = false) async throws -> DeleteResult {
@@ -2124,15 +2745,42 @@ final class WorkspaceStore {
         return result
     }
 
-    // MARK: - NSFileCoordinator 底层封装
+    // MARK: - NSFileCoordinator 底层封装（异步操作在后台协作队列执行，避免主线程与 iCloud / FileProvider 死锁）
 
-    private func coordinatedCreateFile(_ data: Data, to url: URL) throws {
-        guard Self.conflictingEntryName(in: url.deletingLastPathComponent(), matching: url.lastPathComponent) == nil,
+    /// 供已持有 NSFileCoordinator 锁的块内使用：只调用非协调 `contentsOfDirectory(atPath:)` 避免递归死锁。
+    nonisolated private static func uncoordinatedConflictingEntryName(
+        in directory: URL,
+        matching name: String,
+        excludingExact excludedName: String? = nil
+    ) -> String? {
+        guard let rawEntries = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else {
+            return nil
+        }
+        var logicalEntries: [String] = []
+        logicalEntries.reserveCapacity(rawEntries.count)
+        for entry in rawEntries {
+            if let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: entry) {
+                logicalEntries.append(realName)
+            } else {
+                logicalEntries.append(entry)
+            }
+        }
+        return FileNameCollisionRules.conflictingName(for: name, in: logicalEntries, excludingExact: excludedName)
+    }
+
+    @concurrent
+    private static func coordinatedCreateFile(_ data: Data, to url: URL) async throws {
+        guard conflictingEntryName(in: url.deletingLastPathComponent(), matching: url.lastPathComponent) == nil,
               !FileManager.default.fileExists(atPath: url.path)
         else { throw CocoaError(.fileWriteFileExists) }
         var coordError: NSError?
         var writeError: Error?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordError) { coordinated in
+            let parent = coordinated.deletingLastPathComponent()
+            if uncoordinatedConflictingEntryName(in: parent, matching: coordinated.lastPathComponent) != nil {
+                writeError = CocoaError(.fileWriteFileExists)
+                return
+            }
             do {
                 try data.write(to: coordinated, options: .withoutOverwriting)
             } catch {
@@ -2142,33 +2790,74 @@ final class WorkspaceStore {
         if let err = writeError ?? coordError { throw err }
     }
 
-    /// 重命名：优先原地移动；若外接盘或第三方提供器拒绝仅改大小写的原地移动，经临时名两步改名并失败回滚。
-    private func coordinatedRenameItem(from srcURL: URL, to dstURL: URL) throws {
+    /// 重命名：优先原地移动；若外接盘或第三方提供器拒绝仅改大小写的原地移动（Cocoa / POSIX / FileProvider 冲突错），经临时名两步改名并失败回滚。
+    @concurrent
+    private static func coordinatedRenameItem(from srcURL: URL, to dstURL: URL) async throws {
         do {
-            try coordinatedMoveItem(from: srcURL, to: dstURL)
-        } catch let error as CocoaError where error.code == .fileWriteFileExists
-            && FileNameCollisionRules.isCaseOnlyChange(from: srcURL.lastPathComponent, to: dstURL.lastPathComponent)
-        {
+            try coordinatedMoveItemSync(from: srcURL, to: dstURL)
+        } catch {
+            let srcName = srcURL.lastPathComponent
+            let dstName = dstURL.lastPathComponent
             let parent = srcURL.deletingLastPathComponent()
-            let tempName = Self.uniqueFileName(
+            guard FileNameCollisionRules.isCaseOnlyChange(from: srcName, to: dstName),
+                  isCaseOnlyRenameCollisionError(error),
+                  conflictingEntryName(in: parent, matching: dstName, excludingExact: srcName) == nil
+            else {
+                throw error
+            }
+            // 使用短临时名避免超长中文文件名触及 255 字节 NAME_MAX 限制
+            let tempName = uniqueFileName(
                 in: parent,
-                base: "\(dstURL.lastPathComponent)-rename-\(UUID().uuidString.prefix(8))",
+                base: "mdmde-tmp-\(UUID().uuidString.prefix(8))",
                 ext: ""
             )
             let tempURL = parent.appending(path: tempName)
-            try coordinatedMoveItem(from: srcURL, to: tempURL)
+            try coordinatedMoveItemSync(from: srcURL, to: tempURL)
             do {
-                try coordinatedMoveItem(from: tempURL, to: dstURL)
+                try coordinatedMoveItemSync(from: tempURL, to: dstURL)
             } catch {
-                try? coordinatedMoveItem(from: tempURL, to: srcURL)
+                try? coordinatedMoveItemSync(from: tempURL, to: srcURL)
                 throw error
             }
         }
     }
 
-    private func coordinatedMoveItem(from srcURL: URL, to dstURL: URL) throws {
+    nonisolated private static func isCaseOnlyRenameCollisionError(_ error: Error) -> Bool {
+        if let cocoa = error as? CocoaError, cocoa.code == .fileWriteFileExists {
+            return true
+        }
+        if let posix = error as? POSIXError, posix.code == .EEXIST {
+            return true
+        }
+        let ns = error as NSError
+        if ns.domain == NSPOSIXErrorDomain && ns.code == Int(EEXIST) {
+            return true
+        }
+        // NSFileProviderError.filenameCollision == -1001，避免把配额满/权限错误误当成大小写冲突
+        if ns.domain == "NSFileProviderErrorDomain" && ns.code == -1001 {
+            return true
+        }
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isCaseOnlyRenameCollisionError(underlying)
+        }
+        return false
+    }
+
+    @concurrent
+    private static func coordinatedMoveItem(from srcURL: URL, to dstURL: URL) async throws {
+        try coordinatedMoveItemSync(from: srcURL, to: dstURL)
+    }
+
+    nonisolated private static func coordinatedMoveItemSync(from srcURL: URL, to dstURL: URL) throws {
         let access = SecurityScopedFileAccess(srcURL)
         defer { withExtendedLifetime(access) {} }
+        let fm = FileManager.default
+        let dstParent = dstURL.deletingLastPathComponent()
+        // 非 iCloud 本地文件移入真实 iCloud 容器时，使用 Apple 推荐的 setUbiquitous（内部自行完成文件协调，绝不在外层再包 NSFileCoordinator）
+        if !fm.isUbiquitousItem(at: srcURL), fm.isUbiquitousItem(at: dstParent) {
+            try fm.setUbiquitous(true, itemAt: srcURL, destinationURL: dstURL)
+            return
+        }
         var coordError: NSError?
         var moveError: Error?
         let coordinator = NSFileCoordinator()
@@ -2180,7 +2869,7 @@ final class WorkspaceStore {
             error: &coordError
         ) { coordSrc, coordDst in
             do {
-                try FileManager.default.moveItem(at: coordSrc, to: coordDst)
+                try fm.moveItem(at: coordSrc, to: coordDst)
                 coordinator.item(at: coordSrc, didMoveTo: coordDst)
             } catch {
                 moveError = error
@@ -2190,11 +2879,19 @@ final class WorkspaceStore {
     }
 
     /// 文件树拷贝前已等会话保存完毕，读取来源时不要再同步请求保存。外部导入仍用默认协调选项。
-    private func copySavedItem(from source: URL, to destination: URL) throws {
-        try coordinatedCopyItem(from: source, to: destination, readingOptions: .withoutChanges)
+    @concurrent
+    private static func copySavedItem(from source: URL, to destination: URL) async throws {
+        try coordinatedCopyItemSync(from: source, to: destination, readingOptions: .withoutChanges)
     }
 
-    private func coordinatedCopyItem(
+    @concurrent
+    private static func coordinatedCopyItem(
+        from srcURL: URL, to dstURL: URL, readingOptions: NSFileCoordinator.ReadingOptions = []
+    ) async throws {
+        try coordinatedCopyItemSync(from: srcURL, to: dstURL, readingOptions: readingOptions)
+    }
+
+    nonisolated private static func coordinatedCopyItemSync(
         from srcURL: URL, to dstURL: URL, readingOptions: NSFileCoordinator.ReadingOptions = []
     ) throws {
         let access = SecurityScopedFileAccess(srcURL)
@@ -2235,7 +2932,20 @@ final class WorkspaceStore {
     nonisolated static func uniqueFileName(
         in directory: URL, base: String, ext: String, separator: String = " ", excluding: Set<String> = []
     ) -> String {
-        let rawEntries = directoryEntryNames(at: directory) ?? []
+        uniqueFileName(in: directory, rawEntries: directoryEntryNames(at: directory) ?? [], base: base, ext: ext, separator: separator, excluding: excluding)
+    }
+
+    /// 供已处于 NSFileCoordinator 写锁中的代码使用：不触发嵌套 NSFileCoordinator，避免死锁。
+    nonisolated static func uniqueFileNameUnCoordinated(
+        in directory: URL, base: String, ext: String, separator: String = " ", excluding: Set<String> = []
+    ) -> String {
+        let rawEntries = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        return uniqueFileName(in: directory, rawEntries: rawEntries, base: base, ext: ext, separator: separator, excluding: excluding)
+    }
+
+    nonisolated private static func uniqueFileName(
+        in directory: URL, rawEntries: [String], base: String, ext: String, separator: String, excluding: Set<String>
+    ) -> String {
         var taken = Set(rawEntries).union(excluding)
         for entry in rawEntries {
             if let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: entry) {

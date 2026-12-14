@@ -119,7 +119,8 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
         let rawPath = url.path(percentEncoded: false)
         let parts = rawPath.split(separator: "/").map(String.init)
         guard !parts.isEmpty, !parts.contains(".."), !parts.contains(".") else { return nil }
-        let candidate = distRoot.appending(path: parts.joined(separator: "/")).resolvingSymlinksInPath().standardizedFileURL
+        guard WorkspaceStore.hasExactCasePath(relativeComponents: parts, under: resolvedDistRoot) else { return nil }
+        let candidate = resolvedDistRoot.appending(path: parts.joined(separator: "/")).resolvingSymlinksInPath().standardizedFileURL
         guard PreviewSchemeSupport.isPath(candidate, insideRoot: resolvedDistRoot) else { return nil }
         return candidate
     }
@@ -153,11 +154,13 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         guard PreviewSchemeSupport.isPath(resolvedDoc, insideRoot: resolvedRoot) else {
             return Self.origin
         }
-        let rootPath = resolvedRoot.path.hasSuffix("/") ? resolvedRoot.path : resolvedRoot.path + "/"
-        if resolvedDoc.path == resolvedRoot.path || resolvedDoc.path + "/" == rootPath {
+        let canonicalRoot = PreviewSchemeSupport.canonicalPath(of: resolvedRoot)
+        let canonicalDoc = PreviewSchemeSupport.canonicalPath(of: resolvedDoc)
+        let rootPath = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
+        if canonicalDoc == canonicalRoot || canonicalDoc + "/" == rootPath {
             return Self.origin
         }
-        let rel = String(resolvedDoc.path.dropFirst(rootPath.count))
+        let rel = String(canonicalDoc.dropFirst(rootPath.count))
         let encoded = rel
             .split(separator: "/")
             .compactMap { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) }
@@ -196,14 +199,28 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         active.removeValue(forKey: ObjectIdentifier(task))?.set()
     }
 
-    private func resolveAsset(_ url: URL) -> URL? {
+    func resolveAsset(_ url: URL) -> URL? {
         guard url.scheme == Self.scheme, url.host() == "ws" else { return nil }
         guard let root = workspaceRootURL ?? fallbackDocumentDirectoryURL else { return nil }
         let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL
 
         let rawPath = url.path(percentEncoded: false)
-        let parts = rawPath.split(separator: "/").map(String.init)
+        var parts: [String] = []
+        for component in rawPath.split(separator: "/") {
+            switch component {
+            case ".":
+                continue
+            case "..":
+                guard !parts.isEmpty else { return nil }
+                parts.removeLast()
+            default:
+                parts.append(String(component))
+            }
+        }
         guard !parts.isEmpty else { return nil }
+
+        // 逐段核对磁盘真实文件名大小写（在不区分大小写的卷上也按 GitHub 与真机 APFS 严格校验）
+        guard WorkspaceStore.hasExactCasePath(relativeComponents: parts, under: resolvedRoot) else { return nil }
 
         // 拼接后解析符号链接并标准化，严格校验必须在工作区根目录之内
         let rel = parts.joined(separator: "/")
@@ -227,9 +244,13 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
 private enum PreviewSchemeSupport {
     nonisolated private static let chunkSize = 512 * 1024
 
+    static func canonicalPath(of url: URL) -> String {
+        (try? url.resourceValues(forKeys: [.canonicalPathKey]))?.canonicalPath ?? url.path
+    }
+
     static func isPath(_ candidate: URL, insideRoot root: URL) -> Bool {
-        let c = candidate.path
-        let r = root.path
+        let c = canonicalPath(of: candidate)
+        let r = canonicalPath(of: root)
         if c == r { return true }
         let prefix = r.hasSuffix("/") ? r : r + "/"
         return c.hasPrefix(prefix)

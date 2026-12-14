@@ -57,6 +57,11 @@ final class ExternalDocumentRulesTests: XCTestCase {
         XCTAssertEqual(ExternalDocumentRules.uniqueName(for: "笔记.md", taken: ["笔记.md"]), "笔记 2.md")
         XCTAssertEqual(ExternalDocumentRules.uniqueName(for: "笔记.md", taken: ["笔记.md", "笔记 2.md"]), "笔记 3.md")
         XCTAssertEqual(ExternalDocumentRules.uniqueName(for: "README", taken: ["README"]), "README 2")
+        XCTAssertEqual(ExternalDocumentRules.uniqueName(for: "readme.md", taken: ["README.md"]), "readme 2.md")
+        XCTAssertEqual(
+            ExternalDocumentRules.uniqueName(for: "README.md", taken: ["readme.md", "README 2.md"]),
+            "README 3.md"
+        )
     }
 
     func testUniqueNameForEmptyName() {

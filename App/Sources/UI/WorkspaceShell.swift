@@ -691,13 +691,22 @@ private struct WindowModals: ViewModifier {
                 }
             }
             .alert(
-                "找不到文稿",
+                model.pendingMissingLocalLink?.caseMismatchPath != nil ? "链接大小写不一致" : "找不到文稿",
                 isPresented: Binding(
                     get: { isActive && model.pendingMissingLocalLink != nil },
                     set: { if isActive && !$0 { model.pendingMissingLocalLink = nil } }
                 )
             ) {
-                if let suggested = model.pendingMissingLocalLink?.suggestedPath {
+                if let missing = model.pendingMissingLocalLink, let existing = missing.caseMismatchPath {
+                    Button("打开“\(WorkspacePath.name(of: existing))”") {
+                        model.pendingMissingLocalLink = nil
+                        model.openFile(
+                            existing,
+                            display: model.currentDisplay == .preview ? .preview : .edit,
+                            inNewTab: missing.openInNewTab
+                        )
+                    }
+                } else if let suggested = model.pendingMissingLocalLink?.suggestedPath {
                     Button("新建并打开") {
                         model.pendingMissingLocalLink = nil
                         model.createDocumentAtFullPath(suggested)
@@ -706,7 +715,11 @@ private struct WindowModals: ViewModifier {
                 Button("好", role: .cancel) { model.pendingMissingLocalLink = nil }
             } message: {
                 if let missing = model.pendingMissingLocalLink {
-                    Text("链接“\(missing.rawLink)”指向的文稿不存在或已被移动。")
+                    if let existing = missing.caseMismatchPath {
+                        Text("链接“\(missing.rawLink)”的大小写与文稿“\(WorkspacePath.relative(existing))”不一致，在GitHub等区分大小写的环境中会失效。")
+                    } else {
+                        Text("链接“\(missing.rawLink)”指向的文稿不存在或已被移动。")
+                    }
                 }
             }
             .alert(

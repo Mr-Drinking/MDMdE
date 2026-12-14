@@ -58,6 +58,24 @@ public enum AssetFolderRules {
         return (placement == .nearest ? 0 : top, true)
     }
 
+    /// 选附件文件夹并保留磁盘上已有目录的真实大小写（如设置 `assets` 命中已有的 `Assets`）。
+    /// 没有任何已有目录时返回配置的 `preferredName` 并标 `needsCreate = true`。
+    public static func chooseFolder(
+        documentPath: String,
+        placement: AssetPlacement,
+        preferredName: String,
+        existingFolderName: (_ levelsUp: Int) -> String?
+    ) -> (levelsUp: Int, folderName: String, needsCreate: Bool) {
+        let top = max(documentPath.split(separator: "/").count - 2, 0)
+        let order = placement == .nearest ? Array(0...top) : Array((0...top).reversed())
+        for level in order {
+            if let existing = existingFolderName(level) {
+                return (level, existing, false)
+            }
+        }
+        return (placement == .nearest ? 0 : top, preferredName, true)
+    }
+
     /// 插进文稿的相对链接：往上几级就加几个 `../`。空格、括号、尖括号、引号和 `%`、`#`、`?`、`&` 转成百分号编码，
     /// 免得链接在 Markdown 里断开或被当成锚点、查询串；汉字照原样写，GitHub 和预览都认。
     public static func linkPath(levelsUp: Int, folderName: String, fileName: String) -> String {

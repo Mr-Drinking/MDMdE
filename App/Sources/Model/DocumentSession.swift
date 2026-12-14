@@ -31,7 +31,7 @@ final class DocumentSession {
 
     fileprivate func matchesFile(at url: URL) -> Bool {
         if fileURL == url { return true }
-        return fileURL.resolvingSymlinksInPath().standardizedFileURL == url.resolvingSymlinksInPath().standardizedFileURL
+        return WorkspaceStore.sameFile(fileURL, url)
     }
 
     private(set) var isLoaded = false
@@ -692,19 +692,28 @@ final class DocumentSession {
             return nil
         }
         guard let setting = assetFolderSetting() else { return nil }
-        let folderName = AssetFolderRules.validatedFolderName(setting.folderName) ?? AssetFolderRules.defaultFolderName
+        let preferredFolderName = AssetFolderRules.validatedFolderName(setting.folderName) ?? AssetFolderRules.defaultFolderName
         let documentFolder = fileURL.deletingLastPathComponent()
-        func assetFolderURL(levelsUp: Int) -> URL {
+        func ancestorDirectory(levelsUp: Int) -> URL {
             var folder = documentFolder
             for _ in 0..<levelsUp { folder = folder.deletingLastPathComponent() }
-            return folder.appending(path: folderName, directoryHint: .isDirectory)
+            return folder
         }
-        let choice = AssetFolderRules.choose(documentPath: logicalPath, placement: setting.placement) { level in
-            var isDirectory: ObjCBool = false
-            return FileManager.default.fileExists(atPath: assetFolderURL(levelsUp: level).path, isDirectory: &isDirectory)
-                && isDirectory.boolValue
+        let choice = AssetFolderRules.chooseFolder(
+            documentPath: logicalPath,
+            placement: setting.placement,
+            preferredName: preferredFolderName
+        ) { level in
+            WorkspaceStore.existingSubdirectoryName(in: ancestorDirectory(levelsUp: level), matching: preferredFolderName)
         }
-        let assetsDir = assetFolderURL(levelsUp: choice.levelsUp)
+        let parentDir = ancestorDirectory(levelsUp: choice.levelsUp)
+        if choice.needsCreate,
+           WorkspaceStore.conflictingEntryName(in: parentDir, matching: choice.folderName) != nil
+        {
+            onShowToast("无法存进附件文件夹，请检查它的权限和磁盘空间。")
+            return nil
+        }
+        let assetsDir = parentDir.appending(path: choice.folderName, directoryHint: .isDirectory)
         let stamp = ISO8601DateFormatter.compactTimestamp(Date())
         // 原名的扩展名和内容是同一种类型（`photo.jpg` 与 `jpeg`）时沿用原名的写法，免得存成 `photo.jpg.jpeg`
         var fileExtension = source.pathExtension
@@ -728,7 +737,7 @@ final class DocumentSession {
                 // 原件已经拷在 App 的临时目录里：挪过去，不再读一遍内容（视频可能很大）
                 if (try? FileManager.default.moveItem(at: source, to: directory.appending(path: fileName))) != nil {
                     saved = SavedAttachment(
-                        linkPath: AssetFolderRules.linkPath(levelsUp: choice.levelsUp, folderName: folderName, fileName: fileName),
+                        linkPath: AssetFolderRules.linkPath(levelsUp: choice.levelsUp, folderName: choice.folderName, fileName: fileName),
                         fileName: fileName
                     )
                 }

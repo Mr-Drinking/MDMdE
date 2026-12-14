@@ -204,6 +204,94 @@ final class WorkspaceLogicTests: XCTestCase {
         XCTAssertNil(WorkspacePath.resolveLink("../../outside.md", from: "MDMdE/docs/scope.md"))
     }
 
+    func testFileNameCollisionRulesPreferExactMatchAndSupportCaseOnlyRename() {
+        // 外部 Git 仓库里可能已同时存在两个大小写不同的文件：精确匹配优先
+        XCTAssertEqual(
+            FileNameCollisionRules.conflictingName(for: "readme.md", in: ["README.md", "readme.md"]),
+            "readme.md"
+        )
+        XCTAssertEqual(
+            FileNameCollisionRules.conflictingName(for: "Readme.md", in: ["README.md", "notes.md"]),
+            "README.md"
+        )
+        // 纯改大小写时排除自身：没有别家撞名则允许
+        XCTAssertNil(
+            FileNameCollisionRules.conflictingName(for: "README.md", in: ["readme.md", "notes.md"], excludingExact: "readme.md")
+        )
+        // 如果磁盘上本来就有另一个 README.md，仍拦截，防止覆盖
+        XCTAssertEqual(
+            FileNameCollisionRules.conflictingName(for: "README.md", in: ["readme.md", "README.md"], excludingExact: "readme.md"),
+            "README.md"
+        )
+        XCTAssertTrue(FileNameCollisionRules.isCaseOnlyChange(from: "readme.md", to: "README.md"))
+        XCTAssertFalse(FileNameCollisionRules.isCaseOnlyChange(from: "README.md", to: "README.md"))
+        XCTAssertEqual(
+            FileNameCollisionRules.uniqueName(base: "photo", ext: ".png", separator: "-", taken: ["Photo.png", "PHOTO-2.png"]),
+            "photo-3.png"
+        )
+    }
+
+    func testLocalLinkMatchDistinguishesExactCaseMismatchAndMissing() {
+        let files: Set<String> = [
+            "MDMdE/README.md",
+            "MDMdE/Docs/Note.MD",
+            "MDMdE/Docs/Guide.md",
+        ]
+        let folders: Set<String> = [
+            "MDMdE",
+            "MDMdE/Docs",
+        ]
+
+        XCTAssertEqual(
+            LocalLinkMatch.resolve("README.md", from: "MDMdE/Docs/Guide.md", files: files, folders: folders),
+            .missing(suggestedPath: "MDMdE/Docs/README.md")
+        )
+        XCTAssertEqual(
+            LocalLinkMatch.resolve("../README.md", from: "MDMdE/Docs/Guide.md", files: files, folders: folders),
+            .exact("MDMdE/README.md")
+        )
+        XCTAssertEqual(
+            LocalLinkMatch.resolve("Guide", from: "MDMdE/Docs/Note.MD", files: files, folders: folders),
+            .exact("MDMdE/Docs/Guide.md")
+        )
+        // 仅大小写不同：报 caseMismatch 而不是静默打开或建议新建撞名文件
+        XCTAssertEqual(
+            LocalLinkMatch.resolve("../readme.md", from: "MDMdE/Docs/Guide.md", files: files, folders: folders),
+            .caseMismatch(actualPath: "MDMdE/README.md")
+        )
+        XCTAssertEqual(
+            LocalLinkMatch.resolve("docs/note", from: "MDMdE/README.md", files: files, folders: folders),
+            .caseMismatch(actualPath: "MDMdE/Docs/Note.MD")
+        )
+        // 真正不存在的新文稿：已有父目录规范到真实大小写，避免新建平行目录
+        XCTAssertEqual(
+            LocalLinkMatch.resolve("docs/new-note", from: "MDMdE/README.md", files: files, folders: folders),
+            .missing(suggestedPath: "MDMdE/Docs/new-note.md")
+        )
+        XCTAssertEqual(
+            LocalLinkMatch.resolve("../../outside.md", from: "MDMdE/Docs/Guide.md", files: files, folders: folders),
+            .missing(suggestedPath: nil)
+        )
+    }
+
+    func testSuggestedNewDocumentPathCanonicalizesExistingAncestorsAndUppercaseExtension() {
+        let workspaces = ["MDMdE"]
+        let docs: Set<String> = ["MDMdE/Docs/Scope.md"]
+        let folders: Set<String> = ["MDMdE", "MDMdE/Docs"]
+
+        XCTAssertEqual(
+            PathResolver.suggestedNewDocumentPath(
+                from: "mdmde/docs/Draft.MD",
+                currentDocument: nil,
+                defaultWorkspace: "MDMdE",
+                workspaceNames: workspaces,
+                documents: docs,
+                folders: folders
+            ),
+            "MDMdE/Docs/Draft.MD"
+        )
+    }
+
     func testTabHistoryNavigationAndCapacity() {
         var history = TabHistory<String>(initial: "start", capacity: 3)
         history.navigate(to: "a")

@@ -189,6 +189,37 @@ final class DocumentSessionTests: XCTestCase {
         _ = await nearest.closeDocument()
     }
 
+    func testAttachmentReusesCaseDifferentExistingFolderAndWritesRealDiskCaseLink() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let docs = root.appending(path: "Docs", directoryHint: .isDirectory)
+        let existingAssets = docs.appending(path: "Assets", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: existingAssets, withIntermediateDirectories: true)
+        let noteURL = docs.appending(path: "Note.md")
+        try Data("原文。\n".utf8).write(to: noteURL)
+
+        let session = await openSession(
+            noteURL,
+            path: "根/Docs/Note.md",
+            assetSetting: AssetFolderSetting(placement: .nearest, folderName: "assets")
+        )
+        let editor = session.editorController(for: UUID(), preferences: EditorPreferences())
+        let png = Data([0x89, 0x50, 0x4E, 0x47])
+
+        let first = try XCTUnwrap(editor.onSaveAttachment?(try staged(png, "png"), "Photo.png", .image))
+        XCTAssertEqual(first.fileName, "Photo.png")
+        XCTAssertEqual(first.linkPath, "Assets/Photo.png")
+
+        // 同目录内附件文件名也不允许仅大小写冲突
+        let second = try XCTUnwrap(editor.onSaveAttachment?(try staged(png, "png"), "photo.png", .image))
+        XCTAssertEqual(second.fileName, "photo-2.png")
+        XCTAssertEqual(second.linkPath, "Assets/photo-2.png")
+
+        let entries = try FileManager.default.contentsOfDirectory(atPath: docs.path).sorted()
+        XCTAssertEqual(entries, ["Assets", "Note.md"])
+        _ = await session.closeDocument()
+    }
+
     func testExternalDocumentsCannotAddImages() async throws {
         let (directory, url) = try makeDocument()
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -312,7 +312,9 @@ final class WorkspaceStore {
         // 路径写法不同（`/private/var` 与 `/var`、符号链接）时再逐个解析比较
         let target = canonicalURL(url).path
         return urlByLogicalPath.first(where: {
-            !isStandaloneFile(at: $0.key) && isFile($0.key) && canonicalURL($0.value).path == target
+            !isStandaloneFile(at: $0.key)
+                && isFile($0.key)
+                && (canonicalURL($0.value).path == target || Self.sameFile($0.value, url))
         })?.key
     }
 
@@ -392,7 +394,8 @@ final class WorkspaceStore {
             return existing
         }
         let knownPath = standaloneBookmarks.first(where: {
-            $0.value.lastKnownPath == canonicalPath || standaloneFileURLs[$0.key]?.path == url.path
+            $0.value.lastKnownPath == canonicalPath
+                || standaloneFileURLs[$0.key].map { Self.sameFile($0, url) } == true
         })?.key
         let name = ExternalDocumentRules.uniqueName(for: url.lastPathComponent, taken: takenExternalDocumentNames())
         let candidate = knownPath ?? "\(Self.standaloneWorkspaceName)/\(name)"
@@ -573,6 +576,99 @@ final class WorkspaceStore {
         url.resolvingSymlinksInPath().standardizedFileURL
     }
 
+    /// 跨大小写敏感/不敏感卷与符号链接判断两个地址是否指向同一个底层文件或目录。
+    nonisolated static func sameFile(_ lhs: URL, _ rhs: URL) -> Bool {
+        let lhsID = (try? lhs.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier as? NSObject
+        let rhsID = (try? rhs.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier as? NSObject
+        if let lhsID, let rhsID {
+            return lhsID.isEqual(rhsID)
+        }
+        return lhs.resolvingSymlinksInPath().standardizedFileURL == rhs.resolvingSymlinksInPath().standardizedFileURL
+    }
+
+    /// 判断 `candidate` 是否就是 `ancestor` 或位于其子树内（不依赖路径字符串大小写）。
+    nonisolated static func isSameOrDescendant(_ candidate: URL, of ancestor: URL) -> Bool {
+        let resolvedAncestor = ancestor.resolvingSymlinksInPath().standardizedFileURL
+        var current = candidate.resolvingSymlinksInPath().standardizedFileURL
+        while true {
+            if sameFile(current, resolvedAncestor) { return true }
+            if current.path == "/" || current.path.isEmpty { return false }
+            let parent = current.deletingLastPathComponent().standardizedFileURL
+            if parent.path == current.path { return false }
+            current = parent
+        }
+    }
+
+    nonisolated static func directoryEntryNames(at directory: URL) -> [String]? {
+        let fm = FileManager.default
+        if let names = try? fm.contentsOfDirectory(atPath: directory.path) {
+            return names
+        }
+        var coordError: NSError?
+        var names: [String]?
+        NSFileCoordinator().coordinate(readingItemAt: directory, options: [], error: &coordError) { coordinated in
+            names = try? fm.contentsOfDirectory(atPath: coordinated.path)
+        }
+        return names
+    }
+
+    /// 查找 `directory` 内与 `name` 冲突（精确优先，其次不区分大小写）的磁盘真实条目名；无冲突返回 nil。
+    nonisolated static func conflictingEntryName(
+        in directory: URL,
+        matching name: String,
+        excludingExact excludedName: String? = nil
+    ) -> String? {
+        if let entries = directoryEntryNames(at: directory) {
+            return FileNameCollisionRules.conflictingName(for: name, in: entries, excludingExact: excludedName)
+        }
+        let candidate = directory.appending(path: name)
+        guard FileManager.default.fileExists(atPath: candidate.path) else { return nil }
+        if let excludedName, sameFile(candidate, directory.appending(path: excludedName)) {
+            return nil
+        }
+        return (try? candidate.resourceValues(forKeys: [.nameKey]))?.name ?? name
+    }
+
+    /// 查找 `directory` 下名字匹配（精确优先，其次不区分大小写）的真实子目录名（排除文件与文件包）。
+    nonisolated static func existingSubdirectoryName(in directory: URL, matching preferredName: String) -> String? {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey]
+        var items = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles]
+        )
+        if items == nil {
+            var coordError: NSError?
+            NSFileCoordinator().coordinate(readingItemAt: directory, options: [], error: &coordError) { coordinated in
+                items = try? fm.contentsOfDirectory(
+                    at: coordinated,
+                    includingPropertiesForKeys: keys,
+                    options: [.skipsHiddenFiles]
+                )
+            }
+        }
+        guard let items else { return nil }
+        let directoryNames = items.compactMap { item -> String? in
+            let values = try? item.resourceValues(forKeys: Set(keys))
+            guard values?.isDirectory == true, values?.isPackage != true else { return nil }
+            return item.lastPathComponent
+        }
+        return FileNameCollisionRules.conflictingName(for: preferredName, in: directoryNames)
+    }
+
+    /// 逐段核对相对路径各段是否与磁盘上的真实文件名大小写完全一致（在不区分大小写卷上也能对齐 GitHub 与真机 APFS）。
+    nonisolated static func hasExactCasePath(relativeComponents: [String], under root: URL) -> Bool {
+        var current = root
+        for component in relativeComponents {
+            current = current.appending(path: component)
+            guard let actualName = (try? current.resourceValues(forKeys: [.nameKey]))?.name,
+                  actualName == component
+            else { return false }
+        }
+        return true
+    }
+
     private func friendlyFolderName(for url: URL) -> String {
         if let localized = (try? url.resourceValues(forKeys: [.localizedNameKey]))?.localizedName,
            !localized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -622,7 +718,7 @@ final class WorkspaceStore {
         var usedNames: Set<String> = []
         // 「外部文稿」的名字留给外部文稿（真文件夹与原地打开的引用合在一起），别的工作区重名时改叫「外部文稿 2」
         usedNames.insert(Self.standaloneWorkspaceName)
-        var knownURLs: Set<URL> = []
+        var knownURLs: [URL] = []
 
         if hasDefaultWorkspace {
             let stdBuiltIn = canonicalURL(builtInRootURL)
@@ -635,7 +731,7 @@ final class WorkspaceStore {
                 bookmarkNeedsReauth: false
             ))
             usedNames.insert(Self.defaultWorkspaceName)
-            knownURLs.insert(stdBuiltIn)
+            knownURLs.append(stdBuiltIn)
         }
 
         var extraDirs: [URL] = []
@@ -646,7 +742,7 @@ final class WorkspaceStore {
             let values = try? item.resourceValues(forKeys: Set(keys))
             let isDir = (values?.isDirectory == true) && (values?.isPackage != true)
             if isDir {
-                if canonicalURL(item) == canonicalURL(builtInRootURL) { continue }
+                if Self.sameFile(item, builtInRootURL) { continue }
                 // 别的 App 交来的拷贝已挪进「外部文稿」；「外部文稿」文件夹本身由下面的外部文稿工作区代表
                 if name == "Inbox" || name == Self.standaloneWorkspaceName { continue }
                 extraDirs.append(item)
@@ -672,7 +768,7 @@ final class WorkspaceStore {
                 origin: .appDocumentsFolder,
                 bookmarkNeedsReauth: false
             ))
-            knownURLs.insert(canonicalURL(dirURL))
+            knownURLs.append(canonicalURL(dirURL))
         }
 
         if hasLooseFiles {
@@ -690,14 +786,14 @@ final class WorkspaceStore {
         // 即使暂时没有散文件，也不能让外部工作区占用下次创建散文件时要用的名字。
         usedNames.insert(Self.looseFilesWorkspaceName)
         for ext in externalWorkspaces {
-            if let std = ext.rootURL.map(canonicalURL), knownURLs.contains(std) {
+            if let extRoot = ext.rootURL, knownURLs.contains(where: { Self.sameFile($0, extRoot) }) {
                 continue
             }
             var copy = ext
             copy.name = makeUniqueWorkspaceName(ext.name, existing: &usedNames)
             list.append(copy)
             if let std = copy.rootURL.map(canonicalURL) {
-                knownURLs.insert(std)
+                knownURLs.append(std)
             }
         }
 
@@ -720,12 +816,12 @@ final class WorkspaceStore {
 
     private func makeUniqueWorkspaceName(_ preferred: String, existing: inout Set<String>) -> String {
         let base = preferred.isEmpty ? "外部文件夹" : preferred
-        if !existing.contains(base) {
+        if !FileNameCollisionRules.containsCaseInsensitively(base, in: existing) {
             existing.insert(base)
             return base
         }
         var n = 2
-        while existing.contains("\(base) \(n)") { n += 1 }
+        while FileNameCollisionRules.containsCaseInsensitively("\(base) \(n)", in: existing) { n += 1 }
         let candidate = "\(base) \(n)"
         existing.insert(candidate)
         return candidate
@@ -756,17 +852,14 @@ final class WorkspaceStore {
         let canonical = canonicalURL(url)
         let docsCanonical = canonicalURL(documentsDirectoryURL)
 
-        if canonical == docsCanonical {
+        if Self.sameFile(canonical, docsCanonical) {
             await rescanAllWorkspacesAsync()
             if let first = workspaces.first { return first }
         }
-        if canonical.path.hasPrefix(docsCanonical.path + "/") {
-            let relative = String(canonical.path.dropFirst(docsCanonical.path.count + 1))
-            if !relative.contains("/") {
-                await rescanAllWorkspacesAsync()
-                if let matched = workspaces.first(where: { $0.rootURL.map(canonicalURL) == canonical }) {
-                    return matched
-                }
+        if Self.sameFile(canonical.deletingLastPathComponent(), docsCanonical) {
+            await rescanAllWorkspacesAsync()
+            if let matched = workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, canonical) } == true }) {
+                return matched
             }
         }
 
@@ -781,7 +874,7 @@ final class WorkspaceStore {
                 savedBookmarks[idx].displayName = displayName
                 savedBookmarks[idx].bookmarkData = data
                 targetID = replacingID
-            } else if let existing = externalWorkspaces.first(where: { $0.rootURL.map(canonicalURL) == canonical }),
+            } else if let existing = externalWorkspaces.first(where: { $0.rootURL.map { Self.sameFile($0, canonical) } == true }),
                       let idx = savedBookmarks.firstIndex(where: { $0.id == existing.id })
             {
                 savedBookmarks[idx].displayName = displayName
@@ -816,7 +909,7 @@ final class WorkspaceStore {
             guard isDirectoryReadable(at: url, hasSecurityScope: accessed) else {
                 throw CocoaError(.fileReadNoPermission)
             }
-            if let existingIdx = externalWorkspaces.firstIndex(where: { $0.rootURL.map(canonicalURL) == canonical }) {
+            if let existingIdx = externalWorkspaces.firstIndex(where: { $0.rootURL.map { Self.sameFile($0, canonical) } == true }) {
                 targetID = externalWorkspaces[existingIdx].id
                 externalWorkspaces[existingIdx].name = displayName
                 externalWorkspaces[existingIdx].rootURL = url
@@ -847,7 +940,7 @@ final class WorkspaceStore {
         await rescanAllWorkspacesAsync()
 
         if let record = workspaces.first(where: { $0.id == targetID })
-            ?? workspaces.first(where: { $0.rootURL.map(canonicalURL) == canonical })
+            ?? workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, canonical) } == true })
         {
             return record
         }
@@ -1125,12 +1218,20 @@ final class WorkspaceStore {
         }
     }
 
-    private func validateRootFolderName(_ name: String) throws {
+    /// 目标文件夹里和 `name` 冲突（精确或仅大小写不同）的磁盘真实名字；无冲突返回 nil。
+    func conflictingChildName(for name: String, inFolder destFolder: String) -> String? {
+        guard let destURL = urlByLogicalPath[destFolder] else { return nil }
+        return Self.conflictingEntryName(in: destURL, matching: name)
+    }
+
+    private func validateRootFolderName(_ name: String, excludingWorkspaceID: UUID? = nil) throws {
         guard FileTreeCreateRules.isValidAppRootFolderName(
             name, reservedNames: ["Inbox", Self.standaloneWorkspaceName, Self.looseFilesWorkspaceName]
         ) else { throw CocoaError(.fileWriteInvalidFileName) }
         // 本地目录会排在外部书签前面。挤占旧逻辑名会使打开的标签指向另一个文件。
-        if workspaces.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+        if workspaces.contains(where: {
+            $0.id != excludingWorkspaceID && $0.name.caseInsensitiveCompare(name) == .orderedSame
+        }) {
             throw CocoaError(.fileWriteFileExists)
         }
     }
@@ -1154,6 +1255,9 @@ final class WorkspaceStore {
     }
 
     private func coordinatedCreateDirectory(at url: URL) throws {
+        guard Self.conflictingEntryName(in: url.deletingLastPathComponent(), matching: url.lastPathComponent) == nil,
+              !FileManager.default.fileExists(atPath: url.path)
+        else { throw CocoaError(.fileWriteFileExists) }
         var coordError: NSError?
         var createError: Error?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forMerging, error: &coordError) { coordinated in
@@ -1186,7 +1290,7 @@ final class WorkspaceStore {
             parent = folder
         }
         let path = "\(parent)/\(targetName)"
-        guard url(for: path).map(canonicalURL) == canonicalURL(targetURL) else { throw CocoaError(.fileNoSuchFile) }
+        guard url(for: path).map({ Self.sameFile($0, targetURL) }) == true else { throw CocoaError(.fileNoSuchFile) }
         return path
     }
 
@@ -1201,25 +1305,53 @@ final class WorkspaceStore {
         }
         let rel = WorkspacePath.relative(fullPath)
         let parts = rel.components(separatedBy: "/")
-        guard parts.allSatisfy(FileTreeCreateRules.isValidItemName),
+        guard !parts.isEmpty,
+              parts.allSatisfy(FileTreeCreateRules.isValidItemName),
               !isInExternalDocuments(wsName),
               parts.count == 1 || workspace(named: wsName)?.origin != .appDocumentsLooseFiles
         else { throw CocoaError(.fileWriteInvalidFileName) }
-        let fileURL = wsRoot.appending(path: rel)
-        let parentURL = fileURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: parentURL, withIntermediateDirectories: true)
-        if !FileManager.default.fileExists(atPath: fileURL.path) {
-            let title = fileURL.deletingPathExtension().lastPathComponent
-            try coordinatedCreateFile(TextNormalizer.encode("# \(title)\n\n"), to: fileURL)
+
+        var currentDir = wsRoot
+        var resolvedParts = [wsName]
+        for segment in parts.dropLast() {
+            if let existing = Self.conflictingEntryName(in: currentDir, matching: segment) {
+                let existingURL = currentDir.appending(path: existing)
+                let values = try? existingURL.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+                guard values?.isDirectory == true, values?.isPackage != true else {
+                    throw CocoaError(.fileWriteFileExists)
+                }
+                currentDir = existingURL
+                resolvedParts.append(existing)
+            } else {
+                let nextDir = currentDir.appending(path: segment, directoryHint: .isDirectory)
+                try coordinatedCreateDirectory(at: nextDir)
+                currentDir = nextDir
+                resolvedParts.append(segment)
+            }
         }
+
+        let fileName = parts.last!
+        if let existing = Self.conflictingEntryName(in: currentDir, matching: fileName) {
+            let existingURL = currentDir.appending(path: existing)
+            let values = try? existingURL.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+            guard values?.isDirectory != true || values?.isPackage == true else {
+                throw CocoaError(.fileWriteFileExists)
+            }
+            await rescanAllWorkspacesAsync()
+            return (resolvedParts + [existing]).joined(separator: "/")
+        }
+
+        let fileURL = currentDir.appending(path: fileName)
+        let title = fileURL.deletingPathExtension().lastPathComponent
+        try coordinatedCreateFile(TextNormalizer.encode("# \(title)\n\n"), to: fileURL)
         await rescanAllWorkspacesAsync()
-        return fullPath
+        return (resolvedParts + [fileName]).joined(separator: "/")
     }
 
     func createFolder(at destination: CreateItemDestination, named customName: String? = nil) async throws -> String {
         guard let folderURL = creationFolderURL(destination) else { throw CocoaError(.fileNoSuchFile) }
         let targetName = try newItemName(customName, fallback: suggestedNewFolderName(at: destination))
-        let atRoot = canonicalURL(folderURL) == canonicalURL(documentsDirectoryURL)
+        let atRoot = Self.sameFile(folderURL, documentsDirectoryURL)
         if atRoot { try validateRootFolderName(targetName) }
         let targetURL = folderURL.appending(path: targetName, directoryHint: .isDirectory)
         try coordinatedCreateDirectory(at: targetURL)
@@ -1234,7 +1366,7 @@ final class WorkspaceStore {
             case .appDocumentsRoot: throw CocoaError(.fileNoSuchFile)
             }
         }
-        guard isFolder(path), url(for: path).map(canonicalURL) == canonicalURL(targetURL)
+        guard isFolder(path), url(for: path).map({ Self.sameFile($0, targetURL) }) == true
         else { throw CocoaError(.fileNoSuchFile) }
         return path
     }
@@ -1250,15 +1382,13 @@ final class WorkspaceStore {
         }
         var imported: [String] = []
         var failure: Error?
-        let destPath = canonicalURL(destURL).path
         for sourceURL in sourceURLs {
             let access = SecurityScopedFileAccess(sourceURL)
             defer { withExtendedLifetime(access) {} }
             let values = try? sourceURL.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
             let isDir = values?.isDirectory == true && values?.isPackage != true
             // 不能把文件夹导入它自己或它的子文件夹
-            let sourcePath = canonicalURL(sourceURL).path
-            if isDir && (destPath == sourcePath || destPath.hasPrefix(sourcePath + "/")) {
+            if isDir && Self.isSameOrDescendant(destURL, of: sourceURL) {
                 failure = CocoaError(.fileWriteInvalidFileName)
                 break
             }
@@ -1287,12 +1417,14 @@ final class WorkspaceStore {
             throw CocoaError(.fileWriteInvalidFileName)
         }
         if let ws = workspace(named: path), ws.isAppDocumentsFolder, let srcURL = ws.rootURL {
-            try validateRootFolderName(newName)
-            let dstURL = srcURL.deletingLastPathComponent().appending(path: newName)
-            guard !FileManager.default.fileExists(atPath: dstURL.path) else {
+            if srcURL.lastPathComponent == newName { return path }
+            try validateRootFolderName(newName, excludingWorkspaceID: ws.id)
+            let parentDir = srcURL.deletingLastPathComponent()
+            guard Self.conflictingEntryName(in: parentDir, matching: newName, excludingExact: srcURL.lastPathComponent) == nil else {
                 throw CocoaError(.fileWriteFileExists)
             }
-            try coordinatedMoveItem(from: srcURL, to: dstURL)
+            let dstURL = parentDir.appending(path: newName)
+            try coordinatedRenameItem(from: srcURL, to: dstURL)
             if let existingID = appDocumentsIDByName.removeValue(forKey: srcURL.lastPathComponent) {
                 appDocumentsIDByName[newName] = existingID
             }
@@ -1308,11 +1440,13 @@ final class WorkspaceStore {
               let srcURL = urlByLogicalPath[path]
         else { throw CocoaError(.fileNoSuchFile) }
 
-        let dstURL = srcURL.deletingLastPathComponent().appending(path: newName)
-        guard !FileManager.default.fileExists(atPath: dstURL.path) else {
+        if srcURL.lastPathComponent == newName { return path }
+        let parentDir = srcURL.deletingLastPathComponent()
+        guard Self.conflictingEntryName(in: parentDir, matching: newName, excludingExact: srcURL.lastPathComponent) == nil else {
             throw CocoaError(.fileWriteFileExists)
         }
-        try coordinatedMoveItem(from: srcURL, to: dstURL)
+        let dstURL = parentDir.appending(path: newName)
+        try coordinatedRenameItem(from: srcURL, to: dstURL)
         await rescanAllWorkspacesAsync()
         let parent = WorkspacePath.parent(of: path)
         return "\(parent)/\(newName)"
@@ -1349,23 +1483,27 @@ final class WorkspaceStore {
             else { continue }
             let name = srcURL.lastPathComponent
             let targetURL = destURL.appending(path: name)
-            guard canonicalURL(srcURL) != canonicalURL(targetURL) else { continue }
+            let existingName = Self.conflictingEntryName(in: destURL, matching: name)
+            let existingURL = existingName.map { destURL.appending(path: $0) }
+            if let existingURL, Self.sameFile(srcURL, existingURL) { continue }
+            if existingURL == nil, Self.sameFile(srcURL, targetURL) { continue }
 
+            let conflictTargetPath = existingName.map { "\(destFolder)/\($0)" } ?? "\(destFolder)/\(name)"
             do {
-                if FileManager.default.fileExists(atPath: targetURL.path) {
+                if let existingURL {
                     switch conflictPolicy {
                     case .ask:
                         conflicts.append(MoveConflict(
                             sourcePath: path,
                             destinationFolder: destFolder,
-                            existingPath: "\(destFolder)/\(name)"
+                            existingPath: conflictTargetPath
                         ))
                         continue
                     case .skip:
                         continue
                     case .replace:
-                        try await replaceItem(at: targetURL, from: srcURL, transfer: coordinatedMoveItem)
-                        replacedPaths.append("\(destFolder)/\(name)")
+                        try await replaceItem(existing: existingURL, destination: targetURL, from: srcURL, transfer: coordinatedMoveItem)
+                        replacedPaths.append(conflictTargetPath)
                         mapping[path] = "\(destFolder)/\(name)"
                     case .keepBoth:
                         let isDir = isFolder(path)
@@ -1382,7 +1520,7 @@ final class WorkspaceStore {
                 }
             } catch {
                 throw await stopBatch(
-                    after: error, mapping: mapping, replacedPaths: replacedPaths, target: "\(destFolder)/\(name)"
+                    after: error, mapping: mapping, replacedPaths: replacedPaths, target: conflictTargetPath
                 )
             }
         }
@@ -1429,22 +1567,25 @@ final class WorkspaceStore {
             let stem = isDir ? name : srcURL.deletingPathExtension().lastPathComponent
             var targetURL = destURL.appending(path: name)
             var targetName = name
+            let existingName = Self.conflictingEntryName(in: destURL, matching: name)
+            let existingURL = existingName.map { destURL.appending(path: $0) }
+            let conflictTargetPath = existingName.map { "\(destFolder)/\($0)" } ?? "\(destFolder)/\(name)"
             do {
-                if FileManager.default.fileExists(atPath: targetURL.path) {
-                    let sameItem = canonicalURL(srcURL) == canonicalURL(targetURL)
+                if let existingURL {
+                    let sameItem = Self.sameFile(srcURL, existingURL)
                     switch sameItem ? .keepBoth : conflictPolicy {
                     case .ask:
                         conflicts.append(MoveConflict(
                             sourcePath: path,
                             destinationFolder: destFolder,
-                            existingPath: "\(destFolder)/\(name)"
+                            existingPath: conflictTargetPath
                         ))
                         continue
                     case .skip:
                         continue
                     case .replace:
-                        try await replaceItem(at: targetURL, from: srcURL, transfer: copySavedItem)
-                        replacedPaths.append("\(destFolder)/\(name)")
+                        try await replaceItem(existing: existingURL, destination: targetURL, from: srcURL, transfer: copySavedItem)
+                        replacedPaths.append(conflictTargetPath)
                         mapping[path] = "\(destFolder)/\(name)"
                         continue
                     case .keepBoth:
@@ -1456,7 +1597,7 @@ final class WorkspaceStore {
                 mapping[path] = "\(destFolder)/\(targetName)"
             } catch {
                 throw await stopBatch(
-                    after: error, mapping: mapping, replacedPaths: replacedPaths, target: "\(destFolder)/\(name)"
+                    after: error, mapping: mapping, replacedPaths: replacedPaths, target: conflictTargetPath
                 )
             }
         }
@@ -1490,23 +1631,28 @@ final class WorkspaceStore {
     }
 
     /// 同名替换只允许移到「最近删除」。原件还在时绝不能继续移动或拷贝。
-    private func replaceItem(at target: URL, from source: URL, transfer: (URL, URL) throws -> Void) async throws {
-        // 例如把 A/A 移到 A 的上一级，不能连来源一起移走。
-        let sourcePath = canonicalURL(source).path
-        let targetPath = canonicalURL(target).path
-        guard sourcePath != targetPath, !sourcePath.hasPrefix(targetPath + "/") else {
+    private func replaceItem(
+        existing: URL,
+        destination: URL,
+        from source: URL,
+        transfer: (URL, URL) throws -> Void
+    ) async throws {
+        // 例如把 A/A 或 A/a 移到 A 的上一级，不能连来源一起移走。
+        guard !Self.isSameOrDescendant(source, of: existing),
+              !Self.isSameOrDescendant(source, of: destination)
+        else {
             throw CocoaError(.fileWriteInvalidFileName)
         }
         do {
-            try await moveToTrash(target)
+            try await moveToTrash(existing)
         } catch {
-            throw ReplacementError.cannotTrash(target.lastPathComponent)
+            throw ReplacementError.cannotTrash(existing.lastPathComponent)
         }
         do {
-            try transfer(source, target)
+            try transfer(source, destination)
         } catch {
             // 调用方（stopBatch）会重新扫描，并把原件当作已被替换交回界面。
-            throw ReplacementError.transferFailed(target.lastPathComponent, error)
+            throw ReplacementError.transferFailed(existing.lastPathComponent, error)
         }
     }
 
@@ -1553,7 +1699,9 @@ final class WorkspaceStore {
     // MARK: - NSFileCoordinator 底层封装
 
     private func coordinatedCreateFile(_ data: Data, to url: URL) throws {
-        guard !FileManager.default.fileExists(atPath: url.path) else { throw CocoaError(.fileWriteFileExists) }
+        guard Self.conflictingEntryName(in: url.deletingLastPathComponent(), matching: url.lastPathComponent) == nil,
+              !FileManager.default.fileExists(atPath: url.path)
+        else { throw CocoaError(.fileWriteFileExists) }
         var coordError: NSError?
         var writeError: Error?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordError) { coordinated in
@@ -1564,6 +1712,30 @@ final class WorkspaceStore {
             }
         }
         if let err = writeError ?? coordError { throw err }
+    }
+
+    /// 重命名：优先原地移动；若外接盘或第三方提供器拒绝仅改大小写的原地移动，经临时名两步改名并失败回滚。
+    private func coordinatedRenameItem(from srcURL: URL, to dstURL: URL) throws {
+        do {
+            try coordinatedMoveItem(from: srcURL, to: dstURL)
+        } catch let error as CocoaError where error.code == .fileWriteFileExists
+            && FileNameCollisionRules.isCaseOnlyChange(from: srcURL.lastPathComponent, to: dstURL.lastPathComponent)
+        {
+            let parent = srcURL.deletingLastPathComponent()
+            let tempName = Self.uniqueFileName(
+                in: parent,
+                base: "\(dstURL.lastPathComponent)-rename-\(UUID().uuidString.prefix(8))",
+                ext: ""
+            )
+            let tempURL = parent.appending(path: tempName)
+            try coordinatedMoveItem(from: srcURL, to: tempURL)
+            do {
+                try coordinatedMoveItem(from: tempURL, to: dstURL)
+            } catch {
+                try? coordinatedMoveItem(from: tempURL, to: srcURL)
+                throw error
+            }
+        }
     }
 
     private func coordinatedMoveItem(from srcURL: URL, to dstURL: URL) throws {
@@ -1635,10 +1807,13 @@ final class WorkspaceStore {
     nonisolated static func uniqueFileName(
         in directory: URL, base: String, ext: String, separator: String = " ", excluding: Set<String> = []
     ) -> String {
+        let taken = Set(directoryEntryNames(at: directory) ?? []).union(excluding)
         var n = 1
         while true {
             let name = n == 1 ? "\(base)\(ext)" : "\(base)\(separator)\(n)\(ext)"
-            if !excluding.contains(name), !FileManager.default.fileExists(atPath: directory.appending(path: name).path) {
+            if !FileNameCollisionRules.containsCaseInsensitively(name, in: taken),
+               !FileManager.default.fileExists(atPath: directory.appending(path: name).path)
+            {
                 return name
             }
             n += 1

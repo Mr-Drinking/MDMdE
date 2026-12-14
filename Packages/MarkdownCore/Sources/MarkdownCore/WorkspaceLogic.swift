@@ -86,6 +86,123 @@ public enum WorkspacePath {
         }
         return parts.first == workspace ? parts.joined(separator: "/") : nil
     }
+
+    /// 把逻辑路径中已存在的各级父文件夹规范成索引里真实的大小写，避免新建文稿时造出仅大小写不同的平行目录。
+    public static func canonicalizingExistingAncestors(of logicalPath: String, folders: Set<String>) -> String {
+        let parts = logicalPath.split(separator: "/").map(String.init)
+        guard parts.count >= 2 else { return logicalPath }
+        let sortedFolders = folders.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let rootFolders = sortedFolders.filter { !$0.contains("/") }
+        var resolved: [String] = [
+            FileNameCollisionRules.conflictingName(for: parts[0], in: rootFolders) ?? parts[0],
+        ]
+        for segment in parts.dropFirst().dropLast() {
+            let parentPrefix = resolved.joined(separator: "/") + "/"
+            let directChildNames = sortedFolders.compactMap { folder -> String? in
+                guard folder.hasPrefix(parentPrefix) else { return nil }
+                let rest = folder.dropFirst(parentPrefix.count)
+                return rest.contains("/") ? nil : String(rest)
+            }
+            let matched = FileNameCollisionRules.conflictingName(for: segment, in: directChildNames) ?? segment
+            resolved.append(matched)
+        }
+        resolved.append(parts.last!)
+        return resolved.joined(separator: "/")
+    }
+}
+
+/// 同目录文件名大小写规则（ADR-007）：保留大小写、写操作按不区分大小写防撞名、允许纯大小写改名。
+public enum FileNameCollisionRules {
+    public static func equalsCaseInsensitively(_ lhs: String, _ rhs: String) -> Bool {
+        lhs.caseInsensitiveCompare(rhs) == .orderedSame
+    }
+
+    /// 仅大小写不同（不算完全相同的字符串）。
+    public static func isCaseOnlyChange(from oldName: String, to newName: String) -> Bool {
+        oldName != newName && equalsCaseInsensitively(oldName, newName)
+    }
+
+    /// 在现有条目中找与 `candidate` 冲突的真实名字：精确匹配优先，其次不区分大小写匹配。
+    /// 外部目录若已同时存在 `README.md` 与 `readme.md`，精确项优先命中。
+    public static func conflictingName<S: Sequence>(
+        for candidate: String,
+        in existingNames: S,
+        excludingExact excludedName: String? = nil
+    ) -> String? where S.Element == String {
+        var caseInsensitiveMatches: [String] = []
+        for entry in existingNames {
+            if let excludedName, entry == excludedName { continue }
+            if entry == candidate { return entry }
+            if equalsCaseInsensitively(entry, candidate) {
+                caseInsensitiveMatches.append(entry)
+            }
+        }
+        return caseInsensitiveMatches.sorted { $0.localizedStandardCompare($1) == .orderedAscending }.first
+    }
+
+    public static func containsCaseInsensitively<S: Sequence>(
+        _ candidate: String,
+        in existingNames: S
+    ) -> Bool where S.Element == String {
+        conflictingName(for: candidate, in: existingNames) != nil
+    }
+
+    /// 生成不与 `taken` 冲突（不区分大小写）的名称。
+    public static func uniqueName<C: Collection>(
+        base: String,
+        ext: String,
+        separator: String = " ",
+        taken: C
+    ) -> String where C.Element == String {
+        var n = 1
+        while true {
+            let candidate = n == 1 ? "\(base)\(ext)" : "\(base)\(separator)\(n)\(ext)"
+            if !containsCaseInsensitively(candidate, in: taken) {
+                return candidate
+            }
+            n += 1
+        }
+    }
+}
+
+/// 文稿内本地相对链接的匹配结果：严格按精确大小写命中（与 GitHub 及真机 APFS 对齐）；
+/// 仅大小写不同时提示现有文稿，不静默跳转、也不引导新建撞名文件。
+public enum LocalLinkMatch: Equatable, Sendable {
+    case exact(String)
+    case caseMismatch(actualPath: String)
+    case missing(suggestedPath: String?)
+
+    public static func resolve(
+        _ link: String,
+        from sourcePath: String,
+        files: Set<String>,
+        folders: Set<String> = []
+    ) -> LocalLinkMatch {
+        guard let resolved = WorkspacePath.resolveLink(link, from: sourcePath) else {
+            return .missing(suggestedPath: nil)
+        }
+        if files.contains(resolved) {
+            return .exact(resolved)
+        }
+        if !resolved.hasSuffix(".md"), files.contains(resolved + ".md") {
+            return .exact(resolved + ".md")
+        }
+
+        let sortedFiles = files.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        var caseCandidates = [resolved]
+        if !resolved.lowercased().hasSuffix(".md") {
+            caseCandidates.append(resolved + ".md")
+        }
+        for candidate in caseCandidates {
+            if let hit = sortedFiles.first(where: { FileNameCollisionRules.equalsCaseInsensitively($0, candidate) }) {
+                return .caseMismatch(actualPath: hit)
+            }
+        }
+
+        let rawSuggested = (resolved as NSString).pathExtension.isEmpty ? "\(resolved).md" : resolved
+        let suggested = WorkspacePath.canonicalizingExistingAncestors(of: rawSuggested, folders: folders)
+        return .missing(suggestedPath: suggested)
+    }
 }
 
 /// 新建文稿默认扩展名判断（白名单制，避免「版本1.2」因含点号被误认为已有扩展名）。
@@ -270,7 +387,8 @@ public enum PathResolver {
         guard !cleaned.isEmpty, !cleaned.hasPrefix("/") else { return nil }
         let segments = cleaned.split(separator: "/", omittingEmptySubsequences: false)
         guard !segments.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
-        guard cleaned.contains("/") || cleaned.hasSuffix(".md") || cleaned.hasSuffix(".markdown") else { return nil }
+        let lowerCleaned = cleaned.lowercased()
+        guard cleaned.contains("/") || lowerCleaned.hasSuffix(".md") || lowerCleaned.hasSuffix(".markdown") else { return nil }
 
         guard resolve(
             cleaned,
@@ -281,15 +399,19 @@ public enum PathResolver {
             folders: folders
         ) == .notFound else { return nil }
 
-        let finalName = (cleaned.hasSuffix(".md") || cleaned.hasSuffix(".markdown")) ? cleaned : cleaned + ".md"
+        let finalName = (lowerCleaned.hasSuffix(".md") || lowerCleaned.hasSuffix(".markdown")) ? cleaned : cleaned + ".md"
         let firstSeg = WorkspacePath.workspace(of: finalName)
-        if workspaceNames.contains(firstSeg) {
-            return finalName
+        let candidatePath: String
+        if let matchedWorkspace = FileNameCollisionRules.conflictingName(for: firstSeg, in: workspaceNames) {
+            let suffix = WorkspacePath.relative(finalName)
+            candidatePath = suffix.isEmpty ? matchedWorkspace : "\(matchedWorkspace)/\(suffix)"
+        } else {
+            guard let base = currentDocument.map(WorkspacePath.workspace(of:)) ?? defaultWorkspace, !base.isEmpty else {
+                return nil
+            }
+            candidatePath = "\(base)/\(finalName)"
         }
-        guard let base = currentDocument.map(WorkspacePath.workspace(of:)) ?? defaultWorkspace, !base.isEmpty else {
-            return nil
-        }
-        return "\(base)/\(finalName)"
+        return WorkspacePath.canonicalizingExistingAncestors(of: candidatePath, folders: folders)
     }
 
     /// 子序列模糊打分（分值越小越靠前；不匹配返回 nil）。
@@ -441,19 +563,15 @@ public enum ExternalDocumentRules {
         return file.hasPrefix(container + "/")
     }
 
-    /// 放进同一个文件夹时不重名：同名就在扩展名前加「 2」「 3」…（同 `WorkspaceStore.uniqueFileName`）。
+    /// 放进同一个文件夹时不重名（不区分大小写）：同名就在扩展名前加「 2」「 3」…（同 `WorkspaceStore.uniqueFileName`）。
     public static func uniqueName(for name: String, taken: Set<String>) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = trimmed.isEmpty ? "外部文稿.md" : trimmed
-        guard taken.contains(base) else { return base }
+        guard FileNameCollisionRules.containsCaseInsensitively(base, in: taken) else { return base }
         let ext = (base as NSString).pathExtension
         let stem = ext.isEmpty ? base : (base as NSString).deletingPathExtension
         let suffix = ext.isEmpty ? "" : ".\(ext)"
-        var n = 2
-        while taken.contains("\(stem) \(n)\(suffix)") {
-            n += 1
-        }
-        return "\(stem) \(n)\(suffix)"
+        return FileNameCollisionRules.uniqueName(base: stem, ext: suffix, separator: " ", taken: taken)
     }
 
     private static func normalized(_ path: String) -> String {

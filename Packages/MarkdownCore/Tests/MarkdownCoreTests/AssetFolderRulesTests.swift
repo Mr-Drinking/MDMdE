@@ -74,4 +74,26 @@ final class AssetFolderRulesTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode([String: AssetFolderSetting].self, from: data)["id:1"], setting)
         XCTAssertEqual(AssetFolderSetting.standard, AssetFolderSetting(placement: .nearest, folderName: "assets"))
     }
+
+    func testChooseFolderPreservesExistingDiskCaseAndFallsBackToPreferredName() {
+        let hit = AssetFolderRules.chooseFolder(
+            documentPath: document,
+            placement: .nearest,
+            preferredName: "assets"
+        ) { level in
+            level == 1 ? "Assets" : nil
+        }
+        XCTAssertEqual(hit.levelsUp, 1)
+        XCTAssertEqual(hit.folderName, "Assets")
+        XCTAssertFalse(hit.needsCreate)
+
+        let missing = AssetFolderRules.chooseFolder(
+            documentPath: document,
+            placement: .topmost,
+            preferredName: "assets"
+        ) { _ in nil }
+        XCTAssertEqual(missing.levelsUp, 2)
+        XCTAssertEqual(missing.folderName, "assets")
+        XCTAssertTrue(missing.needsCreate)
+    }
 }

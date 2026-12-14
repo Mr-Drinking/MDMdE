@@ -304,6 +304,9 @@ struct PendingMissingLink: Identifiable, Equatable {
     let id = UUID()
     let rawLink: String
     let suggestedPath: String?
+    /// 精确路径不存在，但工作区里有仅大小写不同的现有文稿。
+    var caseMismatchPath: String? = nil
+    var openInNewTab: Bool = false
 }
 
 /// 关标签页时，原地打开的外部文稿的改动存不进原件（所在位置暂时用不了、在别处被改过）：问另存一份、放弃改动还是取消。
@@ -1832,20 +1835,24 @@ final class WindowModel {
             return
         }
 
-        if let resolved = WorkspacePath.resolveLink(trimmed, from: sourcePath) {
-            if store.isFile(resolved) {
-                openFile(resolved, display: currentDisplay == .preview ? .preview : .edit, inNewTab: newTab)
-                return
-            }
-            if !resolved.hasSuffix(".md"), store.isFile(resolved + ".md") {
-                openFile(resolved + ".md", display: currentDisplay == .preview ? .preview : .edit, inNewTab: newTab)
-                return
-            }
-            let suggested = (resolved as NSString).pathExtension.isEmpty ? "\(resolved).md" : resolved
-            pendingMissingLocalLink = PendingMissingLink(rawLink: trimmed, suggestedPath: suggested)
-            return
+        switch LocalLinkMatch.resolve(trimmed, from: sourcePath, files: store.files, folders: store.folders) {
+        case .exact(let matched):
+            openFile(matched, display: currentDisplay == .preview ? .preview : .edit, inNewTab: newTab)
+        case .caseMismatch(let actualPath):
+            pendingMissingLocalLink = PendingMissingLink(
+                rawLink: trimmed,
+                suggestedPath: nil,
+                caseMismatchPath: actualPath,
+                openInNewTab: newTab
+            )
+        case .missing(let suggested):
+            pendingMissingLocalLink = PendingMissingLink(
+                rawLink: trimmed,
+                suggestedPath: suggested,
+                caseMismatchPath: nil,
+                openInNewTab: newTab
+            )
         }
-        pendingMissingLocalLink = PendingMissingLink(rawLink: trimmed, suggestedPath: nil)
     }
 
     func confirmOpenExternalURL(_ url: URL) {
@@ -2221,7 +2228,11 @@ final class WindowModel {
 
     private func replacementTargets(_ paths: [String], in dest: String, policy: MoveConflictPolicy) -> [String] {
         guard policy == .replace else { return [] }
-        return paths.map { "\(dest)/\(WorkspacePath.name(of: $0))" }
+        return paths.map { path in
+            let name = WorkspacePath.name(of: path)
+            let existingName = store.conflictingChildName(for: name, inFolder: dest) ?? name
+            return "\(dest)/\(existingName)"
+        }
     }
 
     private func copyItems(_ paths: [String], toFolder dest: String, policy: MoveConflictPolicy) {

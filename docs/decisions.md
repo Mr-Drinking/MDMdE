@@ -564,6 +564,14 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 - 粘贴的内容里同时有文字和图片时文字优先（Numbers、Excel 拷单元格会附带一张图）；文字只是一个网址时仍存图（网页上拷图片会附带图片地址），规则在 `MarkdownCore.PasteContentRule`。
 别的 App 交来的文件是不是都在 `Documents/Inbox` 或沙盒的其他目录里，真机未验证。
 
+**2026-12-14 补：文件名大小写规则（作者定）。** iOS / iPadOS 真机内置 APFS 区分大小写，macOS 模拟器与多数外接盘/SMB 不区分大小写，iCloud 云盘在同步与 File Provider 冲突层按不区分大小写判重（但真机本地缓存仍在区分大小写的 APFS 上）。全 App 统一口径：**保留大小写、写操作按不区分大小写防撞名、允许纯大小写改名、读与引用严格对齐磁盘真实大小写**。
+- 新建、改名、导入、移动、粘贴、生成附件名均按同目录不区分大小写判重（`MarkdownCore.FileNameCollisionRules`、`ExternalDocumentRules.uniqueName`），避免在真机造出仅大小写不同的同名项导致跨端同步、iCloud 避让改名或 Git 冲突。
+- 仅改大小写的重命名（如 `readme.md` → `README.md`、根目录文件夹 `notes` → `Notes`）放行；若外接盘或第三方提供器拒绝原地改名，经临时名两步改名并失败回滚。iCloud 云盘在真机 iOS 27.2 上原地纯改大小写与两步改名的表现未验证。
+- 扫描索引、会话池与外部已有目录（如 Git 仓库里原本就并存 `README.md` 与 `readme.md`）按精确大小写保留，不统一转小写；判断两个 URL 是否指向同一文件或父子目录改用 `URLResourceKey.fileResourceIdentifierKey`；替换同名项按磁盘真实文件名关闭对应会话与标签页。
+- 预览媒体（`WorkspaceAssetSchemeHandler`）与文稿内链接跳转（`MarkdownCore.LocalLinkMatch`）严格按磁盘真实大小写校验，避免在模拟器或外接盘上掩盖会在真机和 GitHub 失效的断链；链接仅大小写写错时弹窗提示真实文稿并可直接打开，不引导新建撞名文件。地址栏与搜索仍保留先精确、后不区分大小写兜底。
+- 附件文件夹查找（`AssetFolderRules.chooseFolder`）按不区分大小写复用已有目录，并往文稿写入磁盘真实目录名（如配置 `assets` 命中 `Assets/` 时写 `Assets/...`）。
+- 后续接入链接语言服务时，宿主的 `stat` 须同样逐段核对磁盘真实大小写；接入 `libgit2` 时注意模拟器探测到的 `core.ignorecase = true` 与真机 `false` 相反，外接盘与跨端拷来的仓库也可能与当前卷不一致。
+
 ## ADR-008 最低系统：只支持 iOS / iPadOS 27.2 及以后（已定）
 
 **结论。** 部署目标是 iOS / iPadOS 27.2。2026-12-06 从 27.0 提上来，理由见下面「为什么是 27.2」。

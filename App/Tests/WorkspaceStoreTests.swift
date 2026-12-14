@@ -168,7 +168,11 @@ final class WorkspaceStoreTests: XCTestCase {
     }
 
     /// 每次用全新的文稿目录和书签，测试不移动或改写模拟器里用户的文稿。
-    private func makeWindow() throws -> WindowModel {
+    private func makeWindow(
+        trashItem: @escaping @Sendable (URL) throws -> Void = {
+            try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+        }
+    ) throws -> WindowModel {
         let suite = "mdmde.fileTree.\(UUID().uuidString)"
         let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -176,7 +180,11 @@ final class WorkspaceStoreTests: XCTestCase {
             try? FileManager.default.removeItem(at: root)
             UserDefaults.standard.removePersistentDomain(forName: suite)
         }
-        let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: root.appending(path: "Documents", directoryHint: .isDirectory))
+        let store = WorkspaceStore(
+            defaults: defaults,
+            documentsDirectoryURL: root.appending(path: "Documents", directoryHint: .isDirectory),
+            trashItem: trashItem
+        )
         return WindowModel(shared: SharedAppStore(store: store), isPrimaryWindow: false)
     }
 
@@ -397,6 +405,147 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(calls, 2)
         ShareSheetPresenter.present(url: .temporaryDirectory, from: UIViewController(), sourceView: nil) { calls += 1 }
         XCTAssertEqual(calls, 3)
+    }
+
+    func testCaseOnlyRenameAndCaseInsensitiveCreateCollision() async throws {
+        let store = try makeWindow().store
+        let root = try await store.createFolder(at: .appDocumentsRoot, named: "notes")
+        let rootRecord = try XCTUnwrap(store.workspace(named: root))
+        let customSetting = AssetFolderSetting(placement: .topmost, folderName: "img")
+        store.setAssetFolderSetting(customSetting, for: rootRecord)
+
+        let sub = try await store.createFolder(in: root, named: "sub")
+        let doc = try await store.createDocument(in: sub, named: "readme")
+        XCTAssertEqual(doc, "notes/sub/readme.md")
+
+        // 同目录不能新建仅大小写不同的文件或文件夹
+        do {
+            _ = try await store.createDocument(in: sub, named: "README")
+            XCTFail("不应允许新建仅大小写不同的文稿")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileWriteFileExists)
+        }
+        do {
+            _ = try await store.createFolder(in: root, named: "SUB")
+            XCTFail("不应允许新建仅大小写不同的文件夹")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileWriteFileExists)
+        }
+
+        // 允许纯改大小写：文件、子目录、根目录文件夹
+        let renamedDoc = try await store.rename(path: doc, to: "README.md")
+        XCTAssertEqual(renamedDoc, "notes/sub/README.md")
+        XCTAssertTrue(store.isFile("notes/sub/README.md"))
+        XCTAssertFalse(store.isFile("notes/sub/readme.md"))
+        let subURL = try XCTUnwrap(store.url(for: sub))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: subURL.path), ["README.md"])
+
+        let renamedSub = try await store.rename(path: sub, to: "Sub")
+        XCTAssertEqual(renamedSub, "notes/Sub")
+        XCTAssertTrue(store.isFile("notes/Sub/README.md"))
+
+        let renamedRoot = try await store.rename(path: root, to: "Notes")
+        XCTAssertEqual(renamedRoot, "Notes")
+        XCTAssertEqual(store.workspace(named: "Notes")?.id, rootRecord.id)
+        XCTAssertEqual(store.assetFolderSetting(forDocument: "Notes/Sub/README.md"), customSetting)
+
+        // 把别的文稿改名成仅大小写不同的已存在名称：拦截
+        let other = try await store.createDocument(in: "Notes/Sub", named: "other")
+        do {
+            _ = try await store.rename(path: other, to: "readme.md")
+            XCTFail("不能把别的文稿改名成与 README.md 仅大小写不同的名字")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileWriteFileExists)
+        }
+    }
+
+    func testMoveAndCopyCaseInsensitiveConflictClosesAndReplacesActualDiskPath() async throws {
+        let trashDir = URL.temporaryDirectory.appending(path: "mdmde.trash.\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: trashDir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: trashDir) }
+        let trashedURL = trashDir.appending(path: "trashed.md")
+
+        let model = try makeWindow(trashItem: { url in
+            if FileManager.default.fileExists(atPath: trashedURL.path) {
+                try FileManager.default.removeItem(at: trashedURL)
+            }
+            try FileManager.default.moveItem(at: url, to: trashedURL)
+        })
+        let store = model.store
+        let work = try await store.createFolder(at: .appDocumentsRoot, named: "work")
+        let folderA = try await store.createFolder(in: work, named: "A")
+        let folderB = try await store.createFolder(in: work, named: "B")
+        let sourcePath = try await store.createDocument(in: folderA, named: "readme")
+        let existingPath = try await store.createDocument(in: folderB, named: "README")
+        try Data("新稿\n".utf8).write(to: try XCTUnwrap(store.url(for: sourcePath)))
+        try Data("旧稿\n".utf8).write(to: try XCTUnwrap(store.url(for: existingPath)))
+
+        // 询问冲突时应报磁盘真实名字 B/README.md
+        let asked = try await store.move(paths: [sourcePath], toFolder: folderB, conflictPolicy: .ask)
+        XCTAssertEqual(asked.conflicts.count, 1)
+        XCTAssertEqual(asked.conflicts.first?.existingPath, existingPath)
+
+        // 保留两者时按不区分大小写自动加序号
+        let kept = try await store.copy(paths: [sourcePath], toFolder: folderB, conflictPolicy: .keepBoth)
+        XCTAssertEqual(kept.mapping[sourcePath], "\(folderB)/readme 2.md")
+        XCTAssertTrue(store.isFile("\(folderB)/readme 2.md"))
+
+        // 替换前先打开 B/README.md：替换时必须关闭其会话并清理旧标签页
+        model.openFile(existingPath)
+        _ = try await open(existingPath, in: model)
+        XCTAssertTrue(model.tabs.contains { $0.documentPath == existingPath })
+
+        model.move(paths: [sourcePath], toFolder: folderB, policy: .replace)
+        for _ in 0..<150 where store.isFile(sourcePath) { try await Task.sleep(for: .milliseconds(20)) }
+
+        XCTAssertNil(model.pendingErrorAlert)
+        XCTAssertNil(model.sessions.existingSession(for: existingPath))
+        XCTAssertFalse(model.tabs.contains { $0.documentPath == existingPath })
+        XCTAssertTrue(store.isFile("\(folderB)/readme.md"))
+        XCTAssertFalse(store.isFile(existingPath))
+        XCTAssertEqual(store.readTextFromDisk(at: "\(folderB)/readme.md"), "新稿\n")
+        XCTAssertEqual(try String(contentsOf: trashedURL, encoding: .utf8), "旧稿\n")
+    }
+
+    func testMarkdownLinkCaseMismatchAndCreateCanonicalizesExistingFolders() async throws {
+        let model = try makeWindow()
+        let store = model.store
+        let work = try await store.createFolder(at: .appDocumentsRoot, named: "work")
+        let docs = try await store.createFolder(in: work, named: "Docs")
+        let readme = try await store.createDocument(in: docs, named: "README")
+        let index = try await store.createDocument(in: work, named: "Index")
+
+        model.openMarkdownLink("docs/readme.md", fromDocument: index)
+        XCTAssertEqual(model.pendingMissingLocalLink?.caseMismatchPath, readme)
+        XCTAssertNil(model.pendingMissingLocalLink?.suggestedPath)
+
+        let created = try await store.createDocumentAtFullLogicalPath("work/docs/new.md")
+        XCTAssertEqual(created, "work/Docs/new.md")
+        XCTAssertTrue(store.isFile("work/Docs/new.md"))
+
+        let existing = try await store.createDocumentAtFullLogicalPath("work/docs/readme.md")
+        XCTAssertEqual(existing, readme)
+    }
+
+    func testPreviewAssetHandlerRequiresExactDiskCase() throws {
+        let root = URL.temporaryDirectory.appending(path: "mdmde.preview.\(UUID().uuidString)", directoryHint: .isDirectory)
+        let assets = root.appending(path: "Assets", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let photo = assets.appending(path: "Photo.PNG")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: photo)
+
+        let handler = WorkspaceAssetSchemeHandler()
+        handler.workspaceRootURL = root
+
+        let exact = handler.resolveAsset(try XCTUnwrap(URL(string: "mdmde-asset://ws/Assets/Photo.PNG")))
+        XCTAssertNotNil(exact)
+        XCTAssertTrue(exact.map { WorkspaceStore.sameFile($0, photo) } == true)
+
+        XCTAssertNil(handler.resolveAsset(try XCTUnwrap(URL(string: "mdmde-asset://ws/assets/photo.png"))))
+        XCTAssertNil(handler.resolveAsset(try XCTUnwrap(URL(string: "mdmde-asset://ws/Assets/photo.png"))))
+        XCTAssertNil(handler.resolveAsset(try XCTUnwrap(URL(string: "mdmde-asset://ws/assets/Photo.PNG"))))
+        XCTAssertEqual(handler.baseURL(for: assets), "mdmde-asset://ws/Assets/")
     }
 
     private func makeConflict() throws -> (root: URL, source: URL, target: URL) {

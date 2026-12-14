@@ -10,3 +10,4 @@ spikes/04-libgit2-build/out/
 *.local.xcconfig
 /Config/Branding/*.icon/
 /Config/Branding/previews/
+*.p8

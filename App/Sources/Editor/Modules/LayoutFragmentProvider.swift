@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 排版管理器代理转发层（AGENTS.md 已知的坑）：
+// 排版管理器代理转发层（docs/pitfalls.md）：
 // UITextView 自己已经是 NSTextLayoutManager 的代理（UIKit 内部类），绝不能直接覆盖。
 // 这里插一层转发：只在原代理返回普通 NSTextLayoutFragment 且段落含代码时替换为 CodeBackgroundLayoutFragment。
 

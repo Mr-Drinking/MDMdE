@@ -71,7 +71,7 @@ final class DocumentStructureModule: EditorModule {
     }
 
     /// 让内容存储丢弃指定范围内已生成的段落副本，重新向代理索取。
-    /// 只调用 invalidateLayout 不够，必须在编辑事务中标记 .editedAttributes（AGENTS.md 已知的坑）。
+    /// 只调用 invalidateLayout 不够，必须在编辑事务中标记 .editedAttributes（docs/pitfalls.md）。
     func restyle(_ range: NSRange) {
         guard let storage = contentStorage, let textStorage = storage.textStorage else { return }
         let clipped = NSIntersectionRange(range, NSRange(location: 0, length: textStorage.length))

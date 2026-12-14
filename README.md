@@ -76,7 +76,7 @@ cd spikes/03-language-service && npm ci && node build.mjs && node test/bare-vm.t
 ```
 MDMdE/
 ├── README.md                 本文件
-├── AGENTS.md                 给人和编码代理的工程约定与已知的坑
+├── AGENTS.md                 给人和编码代理的工程约定
 ├── LICENSE                   GPLv3 全文（项目限定仅第 3 版，GPL-3.0-only）
 ├── LINKING-EXCEPTION.md      GPLv3 第 7 条附加许可：允许与 libgit2 链接
 ├── APP_STORE.md              App Store 上架政策：只许官方 App，别人先来问
@@ -94,6 +94,7 @@ MDMdE/
 │   ├── naming.md             名称、副标题、包名的约定
 │   ├── scope.md              范围与 Xed-Editor 对照
 │   ├── decisions.md          十四项技术决策（ADR-001 至 ADR-014）
+│   ├── pitfalls.md           系统框架与依赖里踩过的坑，按区域分节
 │   ├── roadmap.md            三个阶段与上架计划
 │   ├── safari-tabs.md        主界面与 Safari 式标签页设计
 │   ├── feature-backlog.md    后续功能排期

@@ -35,6 +35,6 @@ cd spikes/08-bottom-bar && xcodegen generate && xcodebuild -scheme BottomBarTest
 
 作者看过测试包后选 **B**，并定最低一档 80pt（拖动条在胶囊上方，不压住它）。已在正式工程 0.1.5实现，记入 `docs/decisions.md` ADR-006 的补记。
 作者又定：收在最低一档时不再在面板里套第二层胶囊（两层圆角对不齐），面板本身就是那块胶囊，拖动条和按钮都在里面，上拉后控制栏才垫上自己的玻璃。
-搬进正式工程时又查出一个坑：`safeAreaBar` 挂在 sheet 的 `NavigationStack` 外面时，列表滚到底最后一行仍压在栏下面，要挂在导航栈里面的列表上（`AGENTS.md`「已知的坑」）。
+搬进正式工程时又查出一个坑：`safeAreaBar` 挂在 sheet 的 `NavigationStack` 外面时，列表滚到底最后一行仍压在栏下面，要挂在导航栈里面的列表上（`docs/pitfalls.md`）。
 
 实验到此冻结。

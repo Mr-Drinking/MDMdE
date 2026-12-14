@@ -41,7 +41,7 @@ final class StylingModule: EditorModule {
             let pointSize = preferences.resolvedBodyPointSize
 
             // 排版使用不带文字样式的系统字体：preferredFont(forTextStyle: .body) 自带约 1.72pt 行距，
-            // TextKit 2 会把它叠在固定行高之上，导致正文行比等宽代码行高（AGENTS.md 已知的坑）。
+            // TextKit 2 会把它叠在固定行高之上，导致正文行比等宽代码行高（docs/pitfalls.md）。
             let base: UIFont = style.showsLineNumbers
                 ? .monospacedSystemFont(ofSize: pointSize, weight: .regular)
                 : .systemFont(ofSize: pointSize, weight: .regular)

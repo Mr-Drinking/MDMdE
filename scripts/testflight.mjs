@@ -26,8 +26,8 @@ const USAGE = `用法：
       最近上传的构建：版本、构建号、处理和测试状态、各语言的测试内容填了没有
   node scripts/testflight.mjs notes <构建号> [--locale zh-Hans]
       查看某个构建的测试内容
-  node scripts/testflight.mjs notes <构建号> --set <文件|-> [--locale zh-Hans] [--wait]
-      填写测试内容（- 表示从标准输入读）；--wait 先等构建出现并处理完
+  node scripts/testflight.mjs notes <构建号> --set <文件|-> [--locale zh-Hans] [--wait] [--force] [--dry-run]
+      填写测试内容（- 表示从标准输入读）；--wait 先等构建出现并处理完；已有不同内容时需 --force 才覆盖；--dry-run 仅预览不提交
   node scripts/testflight.mjs feedback [--limit 20]
       测试员在 TestFlight 里提交的截图反馈和崩溃反馈
   node scripts/testflight.mjs crashlog <崩溃反馈 ID>
@@ -293,6 +293,18 @@ async function commandNotes(request, app, buildNumber, options) {
   }
 
   const existing = build.localizations.find((item) => item.locale === locale);
+  const existingText = existing?.whatsNew.replaceAll('\r\n', '\n').trimEnd() ?? '';
+  if (existing && existingText && existingText !== text && !options.force && !options['dry-run']) {
+    fail(
+      `${buildTitle(build)} 已有不同的 ${locale} 测试内容（${[...existingText].length} 字），已拒绝覆盖（加 --force 强制覆盖）：\n---\n${existingText}\n---`,
+    );
+  }
+  if (options['dry-run']) {
+    console.log(
+      `[dry-run] 将${existing ? '改写' : '填写'} ${buildTitle(build)} 的测试内容（${locale}，${length} 字）：\n---\n${text}\n---`,
+    );
+    return;
+  }
   if (existing) {
     await request('PATCH', `/v1/betaBuildLocalizations/${existing.id}`, {
       data: { type: 'betaBuildLocalizations', id: existing.id, attributes: { whatsNew: text } },
@@ -378,6 +390,8 @@ async function main() {
         locale: { type: 'string', default: DEFAULT_LOCALE },
         set: { type: 'string' },
         wait: { type: 'boolean', default: false },
+        force: { type: 'boolean', default: false },
+        'dry-run': { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },
       },
     });

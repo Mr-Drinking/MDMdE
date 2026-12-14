@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 粘贴、拖进文稿的文件（作者定，2026-12-12）：原样拷进附件文件夹，不转码；有原文件名就沿用。
-// 图片插 `![](…)`；视频、音频插 `<video>`、`<audio>`，预览里能直接播放；别的文件（PDF、压缩包……）插普通链接。
+// 粘贴、拖进文稿的文件（作者定，2026-12-12；2026-12-14 补：图片可按设置转 PNG / HEIF，粘贴后光标落在 [] 内）：
+// 有原文件名就沿用；图片插 `![](…)`，视频、音频插 `<video>`、`<audio>`，别的文件插普通链接。
 
 import Foundation
 
@@ -29,15 +29,31 @@ public enum AttachmentMarkup {
         }
     }
 
+    /// 图片标记 `![](…)` 里 `[]` 内部（`![` 之后）的 UTF-16 偏移；不是空 alt 图片标记时返回 `nil`。
+    public static func imageAltCaretOffset(in markup: String) -> Int? {
+        guard markup.hasPrefix("![](") else { return nil }
+        return 2
+    }
+
     /// 存进附件文件夹用的名字（不含扩展名）和扩展名（不带点）。
     /// - Parameters:
     ///   - suggestedName: 原文件名（「文件」里的文件、「照片」里的照片会带），可能带也可能不带扩展名；没有就是 nil。
     ///   - fileExtension: 实际内容的扩展名，比如 `heic`、`pdf`。
+    ///   - replacingExtension: 图片转码后需要从原文件名末尾剥掉的旧扩展名（例如 `IMG_0001.HEIC` 转成 `png` 时传入 `HEIC`）。
     ///   - stamp: 没有原文件名时用的时间戳，比如 `20261212-153000`。
-    public static func fileName(suggestedName: String?, fileExtension: String, kind: Kind, stamp: String) -> (base: String, ext: String) {
+    public static func fileName(
+        suggestedName: String?,
+        fileExtension: String,
+        replacingExtension: String? = nil,
+        kind: Kind,
+        stamp: String
+    ) -> (base: String, ext: String) {
         let ext = fileExtension.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
         var base = (suggestedName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !ext.isEmpty, base.lowercased().hasSuffix("." + ext.lowercased()) {
+        let stripExt = (replacingExtension ?? "").trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        if !stripExt.isEmpty, base.lowercased().hasSuffix("." + stripExt.lowercased()) {
+            base = String(base.dropLast(stripExt.count + 1))
+        } else if !ext.isEmpty, base.lowercased().hasSuffix("." + ext.lowercased()) {
             base = String(base.dropLast(ext.count + 1))
         }
         base = sanitized(base)

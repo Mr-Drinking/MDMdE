@@ -436,6 +436,11 @@ final class SharedAppStore {
         didSet { UserDefaults.standard.set(opensFileLinksInNewTab, forKey: Self.fileLinksNewTabKey) }
     }
 
+    /// 粘贴或拖入图片时保存的格式（作者定，2026-12-14：原图 / PNG / HEIF，默认原图）。
+    var imagePasteFormat: ImagePasteFormat {
+        didSet { UserDefaults.standard.set(imagePasteFormat.rawValue, forKey: Self.imagePasteFormatKey) }
+    }
+
     private struct WeakWindow {
         weak var value: WindowModel?
     }
@@ -451,6 +456,7 @@ final class SharedAppStore {
     private static let fileTreeOpenBehaviorKey = "mdmde_fileTreeOpenBehavior_v1"
     private static let alwaysShowStripKey = "mdmde_alwaysShowTabStrip_v1"
     private static let fileLinksNewTabKey = "mdmde_fileLinksNewTab_v1"
+    private static let imagePasteFormatKey = "mdmde_imagePasteFormat_v1"
 
     /// 文稿链接默认在新标签页中打开（编辑器、预览的链接长按菜单据此给出另一种打开方式）。
     static var opensFileLinksInNewTabSetting: Bool {
@@ -479,6 +485,7 @@ final class SharedAppStore {
             .map(FileTreeOpenBehavior.init(fromStored:)) ?? .newTab
         alwaysShowTabStripOnWide = defaults.object(forKey: Self.alwaysShowStripKey) as? Bool ?? false
         opensFileLinksInNewTab = defaults.object(forKey: Self.fileLinksNewTabKey) as? Bool ?? true
+        imagePasteFormat = defaults.string(forKey: Self.imagePasteFormatKey).map(ImagePasteFormat.init(fromStored:)) ?? .original
 
         if let data = defaults.data(forKey: Self.editorPrefsKey),
            let decoded = try? JSONDecoder().decode(EditorPreferencesCodable.self, from: data)
@@ -721,6 +728,10 @@ final class WindowModel {
         get { shared.alwaysShowTabStripOnWide }
         set { shared.alwaysShowTabStripOnWide = newValue }
     }
+    var imagePasteFormat: ImagePasteFormat {
+        get { shared.imagePasteFormat }
+        set { shared.imagePasteFormat = newValue }
+    }
     var expanded: Set<String> {
         get { shared.expanded }
         set { shared.expanded = newValue }
@@ -899,6 +910,9 @@ final class WindowModel {
             },
             assetFolderSetting: { [store] in
                 store.assetFolderSetting(forDocument: path)
+            },
+            imagePasteFormat: { [shared] in
+                shared.imagePasteFormat
             },
             onFilesChanged: { [store] in
                 Task { await store.rescanAllWorkspacesAsync() }

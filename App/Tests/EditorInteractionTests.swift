@@ -2,7 +2,10 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
+import ImageIO
+import MarkdownCore
 import UIKit
+import UniformTypeIdentifiers
 import XCTest
 @testable import MDMdE
 
@@ -285,5 +288,220 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertGreaterThan(lastFragment.layoutFragmentFrame.minY, 1500)
         XCTAssertEqual(tv.textContainerInset.left, 16, accuracy: 0.5)
         XCTAssertEqual(tv.textContainerInset.bottom, 142, accuracy: 0.5)
+    }
+
+    func testImageTranscodingRespectsSettingAndPreservesAnimatedAndVectorImages() async throws {
+        let dir = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let pngURL = dir.appending(path: "shot.png")
+        try makeRasterImageData(type: .png, withAlpha: true).write(to: pngURL)
+        let jpegURL = dir.appending(path: "photo.jpg")
+        try makeRasterImageData(type: .jpeg, withAlpha: false).write(to: jpegURL)
+        let gifURL = dir.appending(path: "anim.gif")
+        try makeAnimatedImageData(type: .gif).write(to: gifURL)
+        let apngURL = dir.appending(path: "anim.png")
+        try makeAnimatedImageData(type: .png).write(to: apngURL)
+        let svgURL = dir.appending(path: "icon.svg")
+        try Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"></svg>".utf8).write(to: svgURL)
+
+        // 原图：不转码
+        let orig = await ClipboardModule.transcodeImageIfNeeded(at: jpegURL, sourceType: .jpeg, format: .original)
+        XCTAssertEqual(orig.url, jpegURL)
+        XCTAssertEqual(orig.type, .jpeg)
+
+        // PNG -> HEIF：转为 HEIC 且保留透明通道
+        let pngToHeif = await ClipboardModule.transcodeImageIfNeeded(at: pngURL, sourceType: .png, format: .heif)
+        XCTAssertNotEqual(pngToHeif.url, pngURL)
+        XCTAssertEqual(pngToHeif.type, .heic)
+        XCTAssertEqual(pngToHeif.url.pathExtension.lowercased(), "heic")
+        let heicSource = try XCTUnwrap(CGImageSourceCreateWithURL(pngToHeif.url as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetType(heicSource) as String?, UTType.heic.identifier)
+        let heicProps = CGImageSourceCopyPropertiesAtIndex(heicSource, 0, nil) as? [CFString: Any]
+        XCTAssertEqual(heicProps?[kCGImagePropertyHasAlpha] as? Bool, true)
+
+        // HEIC -> PNG：转为 PNG
+        let heicToPng = await ClipboardModule.transcodeImageIfNeeded(at: pngToHeif.url, sourceType: .heic, format: .png)
+        XCTAssertNotEqual(heicToPng.url, pngToHeif.url)
+        XCTAssertEqual(heicToPng.type, .png)
+        let pngSource = try XCTUnwrap(CGImageSourceCreateWithURL(heicToPng.url as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetType(pngSource) as String?, UTType.png.identifier)
+
+        // JPEG -> PNG 与 HEIF
+        let jpegToPng = await ClipboardModule.transcodeImageIfNeeded(at: jpegURL, sourceType: .jpeg, format: .png)
+        XCTAssertEqual(jpegToPng.type, .png)
+        let jpegToHeif = await ClipboardModule.transcodeImageIfNeeded(at: jpegURL, sourceType: .jpeg, format: .heif)
+        XCTAssertEqual(jpegToHeif.type, .heic)
+
+        // 已是目标格式：不重编码（返回同一个文件）
+        let pngStay = await ClipboardModule.transcodeImageIfNeeded(at: pngURL, sourceType: .png, format: .png)
+        XCTAssertEqual(pngStay.url, pngURL)
+        let heicStay = await ClipboardModule.transcodeImageIfNeeded(at: pngToHeif.url, sourceType: .heic, format: .heif)
+        XCTAssertEqual(heicStay.url, pngToHeif.url)
+
+        // 动图 GIF、多帧 APNG、矢量图 SVG：保留原图
+        let gifToPng = await ClipboardModule.transcodeImageIfNeeded(at: gifURL, sourceType: .gif, format: .png)
+        XCTAssertEqual(gifToPng.url, gifURL)
+        let gifToHeif = await ClipboardModule.transcodeImageIfNeeded(at: gifURL, sourceType: .gif, format: .heif)
+        XCTAssertEqual(gifToHeif.url, gifURL)
+        let apngToHeif = await ClipboardModule.transcodeImageIfNeeded(at: apngURL, sourceType: .png, format: .heif)
+        XCTAssertEqual(apngToHeif.url, apngURL)
+        let svgToPng = await ClipboardModule.transcodeImageIfNeeded(at: svgURL, sourceType: .svg, format: .png)
+        XCTAssertEqual(svgToPng.url, svgURL)
+        let svgToHeif = await ClipboardModule.transcodeImageIfNeeded(at: svgURL, sourceType: .svg, format: .heif)
+        XCTAssertEqual(svgToHeif.url, svgURL)
+    }
+
+    func testPastingImagesPlacesCaretInsideFirstImageBracketsAndTranscodes() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        let editor = EditorViewController(preferences: EditorPreferences())
+        window.rootViewController = editor
+        window.makeKeyAndVisible()
+        defer {
+            editor.teardown()
+            window.isHidden = true
+        }
+
+        var currentFormat: ImagePasteFormat = .heif
+        var savedExts: [String] = []
+        var counter = 0
+        editor.imagePasteFormat = { currentFormat }
+        editor.onSaveAttachment = { url, _, kind in
+            counter += 1
+            let ext = url.pathExtension.isEmpty ? "bin" : url.pathExtension
+            savedExts.append(ext)
+            let name = kind == .image ? "img-\(counter).\(ext)" : "doc-\(counter).\(ext)"
+            return SavedAttachment(linkPath: "assets/\(name)", fileName: name)
+        }
+
+        let tv = editor.textView
+        let pngBytes = try makeRasterImageData(type: .png, withAlpha: false)
+
+        // 1. 粘贴单张 PNG，设置为 HEIF：转成 .heic，光标落在 [] 内，且支持一步撤销
+        editor.loadDocumentText("前文后文", restoreCaret: 2, restoreScrollY: nil)
+        tv.becomeFirstResponder()
+        UIPasteboard.general.setItems([[UTType.png.identifier: pngBytes]], options: [:])
+        tv.paste(nil)
+        try await waitUntil { tv.text.contains("![](assets/img-1.heic)") }
+        XCTAssertEqual(tv.text, "前文![](assets/img-1.heic)后文")
+        XCTAssertEqual(tv.primarySelectedRange, NSRange(location: 4, length: 0), "粘贴单张图片后光标应停在 [] 内")
+        XCTAssertEqual(savedExts, ["heic"])
+        // 在 [] 内直接输入替代文字，再测试撤销
+        tv.insertText("截图")
+        XCTAssertEqual(tv.text, "前文![截图](assets/img-1.heic)后文")
+        tv.undoManager?.undo()
+        tv.undoManager?.undo()
+        XCTAssertEqual(tv.text, "前文后文")
+
+        // 2. 粘贴两张图片（设置为 PNG，源为 JPEG）：都转为 .png，光标停在第一张图的 [] 内
+        currentFormat = .png
+        let jpgBytes = try makeRasterImageData(type: .jpeg, withAlpha: false)
+        editor.loadDocumentText("", restoreCaret: 0, restoreScrollY: nil)
+        tv.becomeFirstResponder()
+        UIPasteboard.general.setItems([
+            [UTType.jpeg.identifier: jpgBytes],
+            [UTType.jpeg.identifier: jpgBytes],
+        ], options: [:])
+        tv.paste(nil)
+        try await waitUntil { tv.text.contains("img-3.png") }
+        XCTAssertEqual(tv.text, "![](assets/img-2.png)\n\n![](assets/img-3.png)")
+        XCTAssertEqual(tv.primarySelectedRange, NSRange(location: 2, length: 0), "粘贴多张图片后光标应停在第一张图的 [] 内")
+
+        // 3. 粘贴纯文本（即使长得像图片语法）：光标保持在粘贴内容末尾，不挪进 []
+        editor.loadDocumentText("前缀：", restoreCaret: 3, restoreScrollY: nil)
+        tv.becomeFirstResponder()
+        UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: "![](assets/plain.png)"]], options: [:])
+        tv.paste(nil)
+        try await waitUntil { tv.text.contains("![](assets/plain.png)") }
+        XCTAssertEqual(tv.text, "前缀：![](assets/plain.png)")
+        XCTAssertEqual(
+            tv.primarySelectedRange,
+            NSRange(location: (tv.text as NSString).length, length: 0),
+            "粘贴纯文本不应把光标挪进 []"
+        )
+
+        // 4. 在英文单词后粘贴图片（即使系统智能插空格，光标仍准确落在 [] 内）
+        currentFormat = .original
+        editor.loadDocumentText("hello", restoreCaret: 5, restoreScrollY: nil)
+        tv.becomeFirstResponder()
+        UIPasteboard.general.setItems([[UTType.jpeg.identifier: jpgBytes]], options: [:])
+        tv.paste(nil)
+        try await waitUntil { tv.text.contains("![](assets/img-4.jpeg)") }
+        let expectedBracketCaret = (tv.text as NSString).range(of: "![](").location + 2
+        XCTAssertEqual(tv.primarySelectedRange, NSRange(location: expectedBracketCaret, length: 0))
+
+        // 5. 选中文字后粘贴图片：替换选区并把光标放进 [] 内
+        editor.loadDocumentText("甲[占位]乙", restoreCaret: 0, restoreScrollY: nil)
+        tv.primarySelectedRange = NSRange(location: 1, length: 4)
+        tv.becomeFirstResponder()
+        UIPasteboard.general.setItems([[UTType.jpeg.identifier: jpgBytes]], options: [:])
+        tv.paste(nil)
+        try await waitUntil { tv.text.contains("img-5.jpeg") }
+        XCTAssertEqual(tv.text, "甲![](assets/img-5.jpeg)乙")
+        XCTAssertEqual(tv.primarySelectedRange, NSRange(location: 3, length: 0))
+
+        // 6. 同时粘贴 PDF 和图片：光标落在第一张图片的 [] 内，不落在 PDF 的 [] 内
+        editor.loadDocumentText("", restoreCaret: 0, restoreScrollY: nil)
+        tv.becomeFirstResponder()
+        UIPasteboard.general.setItems([
+            [UTType.pdf.identifier: Data("%PDF-1.7\n".utf8)],
+            [UTType.jpeg.identifier: jpgBytes],
+        ], options: [:])
+        tv.paste(nil)
+        try await waitUntil { tv.text.contains("img-7.jpeg") }
+        XCTAssertEqual(tv.text, "[doc-6.pdf](assets/doc-6.pdf)\n\n![](assets/img-7.jpeg)")
+        let imageCaret = (tv.text as NSString).range(of: "![](").location + 2
+        XCTAssertEqual(tv.primarySelectedRange, NSRange(location: imageCaret, length: 0))
+    }
+
+    private func waitUntil(timeout: TimeInterval = 3, condition: @escaping () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            if Date() >= deadline {
+                XCTFail("等待异步粘贴完成超时")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        // 再让一轮运行循环跑完，确保 UIKit 粘贴收尾不会把光标改回末尾
+        try await Task.sleep(for: .milliseconds(80))
+    }
+
+    private func makeRasterImageData(type: UTType, withAlpha: Bool) throws -> Data {
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = withAlpha ? CGImageAlphaInfo.premultipliedLast.rawValue : CGImageAlphaInfo.noneSkipLast.rawValue
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil, width: 24, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
+            space: cs, bitmapInfo: bitmapInfo
+        ))
+        ctx.clear(CGRect(x: 0, y: 0, width: 24, height: 16))
+        ctx.setFillColor(red: 0.2, green: 0.6, blue: 0.9, alpha: withAlpha ? 0.5 : 1)
+        ctx.fill(CGRect(x: 4, y: 2, width: 16, height: 12))
+        let cg = try XCTUnwrap(ctx.makeImage())
+        let data = NSMutableData()
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, cg, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        return data as Data
+    }
+
+    private func makeAnimatedImageData(type: UTType) throws -> Data {
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let data = NSMutableData()
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithData(data, type.identifier as CFString, 2, nil))
+        for frame in 0..<2 {
+            let ctx = try XCTUnwrap(CGContext(
+                data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
+                space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            ctx.setFillColor(red: frame == 0 ? 1 : 0, green: 0, blue: frame == 0 ? 0 : 1, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+            let cg = try XCTUnwrap(ctx.makeImage())
+            CGImageDestinationAddImage(dest, cg, nil)
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        return data as Data
     }
 }

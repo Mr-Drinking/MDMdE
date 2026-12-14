@@ -86,6 +86,8 @@ final class DocumentSession {
     @ObservationIgnored private var onSaveError: (String) -> Void
     /// 所在根文件夹的附件设置；外部文稿不加附件，给 nil。
     @ObservationIgnored private let assetFolderSetting: () -> AssetFolderSetting?
+    /// 粘贴或拖入图片的保存格式（全局设置）。
+    @ObservationIgnored private let imagePasteFormat: () -> ImagePasteFormat
     /// 往磁盘上加了文件（附件），文件列表要重新扫描。
     @ObservationIgnored private let onFilesChanged: () -> Void
 
@@ -98,6 +100,7 @@ final class DocumentSession {
         onShowToast: @escaping (String) -> Void,
         onSaveError: @escaping (String) -> Void,
         assetFolderSetting: @escaping () -> AssetFolderSetting?,
+        imagePasteFormat: @escaping () -> ImagePasteFormat = { .original },
         onFilesChanged: @escaping () -> Void
     ) {
         self.logicalPath = logicalPath
@@ -109,6 +112,7 @@ final class DocumentSession {
         self.onShowToast = onShowToast
         self.onSaveError = onSaveError
         self.assetFolderSetting = assetFolderSetting
+        self.imagePasteFormat = imagePasteFormat
         self.onFilesChanged = onFilesChanged
         self.fileAccess = SecurityScopedFileAccess(fileURL)
         self.document.isMarkdown = isMarkdown
@@ -209,6 +213,9 @@ final class DocumentSession {
         }
         controller.attachmentBlockedMessage = { [weak self] in
             self?.attachmentBlockedMessage
+        }
+        controller.imagePasteFormat = { [weak self] in
+            self?.imagePasteFormat() ?? .original
         }
         controller.onTopLineChanged = { [weak self] line in
             guard let self else { return }
@@ -715,16 +722,29 @@ final class DocumentSession {
         }
         let assetsDir = parentDir.appending(path: choice.folderName, directoryHint: .isDirectory)
         let stamp = ISO8601DateFormatter.compactTimestamp(Date())
-        // 原名的扩展名和内容是同一种类型（`photo.jpg` 与 `jpeg`）时沿用原名的写法，免得存成 `photo.jpg.jpeg`
+        // 原名的扩展名和内容是同一种类型（`photo.jpg` 与 `jpeg`）时沿用原名的写法，免得存成 `photo.jpg.jpeg`；
+        // 图片转码后（例如 `IMG_0001.HEIC` 转为 `png`）剥掉旧的图片扩展名，免得存成 `IMG_0001.HEIC.png`。
         var fileExtension = source.pathExtension
+        var replacingExtension: String?
         if let suggestedName, let contentType = UTType(filenameExtension: fileExtension) {
             let originalExtension = (suggestedName as NSString).pathExtension
-            if !originalExtension.isEmpty, UTType(filenameExtension: originalExtension)?.conforms(to: contentType) == true {
-                fileExtension = originalExtension
+            if !originalExtension.isEmpty,
+               let originalType = UTType(filenameExtension: originalExtension),
+               !originalType.isDynamic
+            {
+                if originalType.conforms(to: contentType) {
+                    fileExtension = originalExtension
+                } else if kind == .image, originalType.conforms(to: .image) {
+                    replacingExtension = originalExtension
+                }
             }
         }
         let name = AttachmentMarkup.fileName(
-            suggestedName: suggestedName, fileExtension: fileExtension, kind: kind, stamp: stamp
+            suggestedName: suggestedName,
+            fileExtension: fileExtension,
+            replacingExtension: replacingExtension,
+            kind: kind,
+            stamp: stamp
         )
         var saved: SavedAttachment?
         do {
@@ -825,6 +845,7 @@ final class DocumentSessionPool {
         onShowToast: @escaping (String) -> Void,
         onSaveError: @escaping (String) -> Void,
         assetFolderSetting: @escaping () -> AssetFolderSetting?,
+        imagePasteFormat: @escaping () -> ImagePasteFormat = { .original },
         onFilesChanged: @escaping () -> Void
     ) -> DocumentSession? {
         // 关闭期间重新打开同一个文稿时，先用原来的会话，关闭完成后再重新加载。
@@ -846,6 +867,7 @@ final class DocumentSessionPool {
             onShowToast: onShowToast,
             onSaveError: onSaveError,
             assetFolderSetting: assetFolderSetting,
+            imagePasteFormat: imagePasteFormat,
             onFilesChanged: onFilesChanged
         )
         sessions[path] = created

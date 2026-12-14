@@ -47,6 +47,30 @@ public enum PasteContentRule {
         pieces.filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
+    /// 合并多段粘贴结果，并算出第一个需要把光标放进 `[]` 的 UTF-16 偏移（如有）。
+    /// - Parameter items: 每项的文本及它局部的光标偏移（图片为 `2`，其他内容为 `nil`）。
+    public static func combinedPaste(
+        _ items: [(text: String, caretOffset: Int?)]
+    ) -> (text: String, caretOffset: Int?) {
+        let separator = "\n\n"
+        let separatorLength = (separator as NSString).length
+        var result = ""
+        var totalLength = 0
+        var firstCaret: Int?
+        for item in items where !item.text.isEmpty {
+            if totalLength > 0 {
+                result += separator
+                totalLength += separatorLength
+            }
+            if firstCaret == nil, let localCaret = item.caretOffset {
+                firstCaret = totalLength + localCaret
+            }
+            result += item.text
+            totalLength += (item.text as NSString).length
+        }
+        return (result, firstCaret)
+    }
+
     /// 整段文字只是一个网址（没有空白，`http`、`https` 开头，带主机名）。
     static func isBareWebAddress(_ text: String) -> Bool {
         guard !text.contains(where: \.isWhitespace),

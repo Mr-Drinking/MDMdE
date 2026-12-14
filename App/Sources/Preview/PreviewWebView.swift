@@ -134,7 +134,7 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
     static let origin = "mdmde-asset://ws/"
 
     private static let allowedExtensions: Set<String> = [
-        "png", "jpg", "jpeg", "gif", "webp", "heic", "avif", "bmp", "ico", "svg",
+        "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "bmp", "ico", "svg",
         "mp4", "m4v", "mov", "webm", "mp3", "m4a", "wav", "ogg", "aac", "flac",
     ]
 
@@ -390,6 +390,8 @@ private enum PreviewSchemeSupport {
         "jpeg": "image/jpeg",
         "gif": "image/gif",
         "webp": "image/webp",
+        "heic": "image/heic",
+        "heif": "image/heif",
         "woff2": "font/woff2",
         "mp4": "video/mp4",
         "m4v": "video/x-m4v",

@@ -228,6 +228,94 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertEqual(PasteContentRule.joinedItems([]), "")
     }
 
+    func testImagePasteFormatTranscodeRulesAndStorageRoundTrip() throws {
+        // 原图不转码
+        XCTAssertNil(ImagePasteFormat.original.transcodeTarget(isAnimated: false, isVector: false, alreadyMatchesTarget: false))
+        // 静态位图且不是目标格式：转码
+        XCTAssertEqual(ImagePasteFormat.png.transcodeTarget(isAnimated: false, isVector: false, alreadyMatchesTarget: false), .png)
+        XCTAssertEqual(ImagePasteFormat.heif.transcodeTarget(isAnimated: false, isVector: false, alreadyMatchesTarget: false), .heif)
+        // 动图、矢量图、已是目标格式：保留原图
+        XCTAssertNil(ImagePasteFormat.png.transcodeTarget(isAnimated: true, isVector: false, alreadyMatchesTarget: false))
+        XCTAssertNil(ImagePasteFormat.heif.transcodeTarget(isAnimated: true, isVector: false, alreadyMatchesTarget: false))
+        XCTAssertNil(ImagePasteFormat.png.transcodeTarget(isAnimated: false, isVector: true, alreadyMatchesTarget: false))
+        XCTAssertNil(ImagePasteFormat.heif.transcodeTarget(isAnimated: false, isVector: true, alreadyMatchesTarget: false))
+        XCTAssertNil(ImagePasteFormat.png.transcodeTarget(isAnimated: false, isVector: false, alreadyMatchesTarget: true))
+        XCTAssertNil(ImagePasteFormat.heif.transcodeTarget(isAnimated: false, isVector: false, alreadyMatchesTarget: true))
+
+        // 存储值兼容与 JSON 编解码
+        XCTAssertEqual(ImagePasteFormat(fromStored: "png"), .png)
+        XCTAssertEqual(ImagePasteFormat(fromStored: "heif"), .heif)
+        XCTAssertEqual(ImagePasteFormat(fromStored: "heic"), .heif)
+        XCTAssertEqual(ImagePasteFormat(fromStored: "unknown"), .original)
+        for format in ImagePasteFormat.allCases {
+            let data = try JSONEncoder().encode(format)
+            XCTAssertEqual(try JSONDecoder().decode(ImagePasteFormat.self, from: data), format)
+        }
+    }
+
+    func testTranscodedImageFileNameReplacesPreviousExtension() {
+        typealias M = AttachmentMarkup
+        let heicToPng = M.fileName(
+            suggestedName: "IMG_0001.HEIC", fileExtension: "png", replacingExtension: "HEIC", kind: .image, stamp: "s"
+        )
+        XCTAssertEqual(heicToPng.base, "IMG_0001")
+        XCTAssertEqual(heicToPng.ext, "png")
+
+        let jpgToHeic = M.fileName(
+            suggestedName: "v1.2.jpg", fileExtension: "heic", replacingExtension: "jpg", kind: .image, stamp: "s"
+        )
+        XCTAssertEqual(jpgToHeic.base, "v1.2")
+        XCTAssertEqual(jpgToHeic.ext, "heic")
+
+        // 没有旧图片扩展名时保留点后的版本号
+        let noImageExt = M.fileName(
+            suggestedName: "v1.2", fileExtension: "heic", replacingExtension: nil, kind: .image, stamp: "s"
+        )
+        XCTAssertEqual(noImageExt.base, "v1.2")
+        XCTAssertEqual(noImageExt.ext, "heic")
+
+        // 只剩旧扩展名时退回时间戳
+        let onlyExt = M.fileName(
+            suggestedName: ".heic", fileExtension: "png", replacingExtension: "heic", kind: .image, stamp: "20261214"
+        )
+        XCTAssertEqual(onlyExt.base, "img-20261214")
+        XCTAssertEqual(onlyExt.ext, "png")
+    }
+
+    func testImagePasteCaretLandsInsideFirstImageBrackets() {
+        XCTAssertEqual(AttachmentMarkup.imageAltCaretOffset(in: "![](assets/a.png)"), 2)
+        XCTAssertNil(AttachmentMarkup.imageAltCaretOffset(in: "![alt](assets/a.png)"))
+        XCTAssertNil(AttachmentMarkup.imageAltCaretOffset(in: "[a.pdf](assets/a.pdf)"))
+
+        // 单张图片
+        let single = PasteContentRule.combinedPaste([("![](assets/a.png)", 2)])
+        XCTAssertEqual(single.text, "![](assets/a.png)")
+        XCTAssertEqual(single.caretOffset, 2)
+
+        // 多张图片：停在第一张图的 [] 内
+        let multi = PasteContentRule.combinedPaste([
+            ("![](assets/a.png)", 2),
+            ("![](assets/b.heic)", 2),
+        ])
+        XCTAssertEqual(multi.text, "![](assets/a.png)\n\n![](assets/b.heic)")
+        XCTAssertEqual(multi.caretOffset, 2)
+
+        // 前面有非图片附件（含表情符号测试 UTF-16 偏移），后面是图片：落在第一张图的 [] 内
+        let pdf = "[📄.pdf](assets/a.pdf)"
+        let mixed = PasteContentRule.combinedPaste([
+            ("", nil),
+            (pdf, nil),
+            ("![](assets/b.png)", 2),
+            ("![](assets/c.png)", 2),
+        ])
+        XCTAssertEqual(mixed.text, "\(pdf)\n\n![](assets/b.png)\n\n![](assets/c.png)")
+        XCTAssertEqual(mixed.caretOffset, (pdf as NSString).length + 2 + 2)
+
+        // 纯文字或非图片附件：不移动光标
+        let plain = PasteContentRule.combinedPaste([("![](assets/a.png)", nil)])
+        XCTAssertNil(plain.caretOffset)
+    }
+
     func testThematicBreakDoesNotContinueAList() {
         XCTAssertEqual(ListContinuation.action(forLine: "* * *"), .none)
         XCTAssertEqual(ListContinuation.action(forLine: "  - -\t- \r\n"), .none)

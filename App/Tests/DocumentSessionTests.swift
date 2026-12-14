@@ -154,6 +154,14 @@ final class DocumentSessionTests: XCTestCase {
         // 原名的扩展名写法不同但是同一种类型：沿用原名
         let photo = try XCTUnwrap(editor.onSaveAttachment?(try staged(Data([0xFF, 0xD8, 0xFF]), "jpeg"), "photo.jpg", .image))
         XCTAssertEqual(photo.fileName, "photo.jpg")
+        // 图片转码后剥掉旧图片扩展名，不留下 photo.jpg.heic / IMG_0001.HEIC.png
+        let transcodedPng = try XCTUnwrap(editor.onSaveAttachment?(try staged(Data([0x89, 0x50, 0x4E, 0x47]), "png"), "IMG_0001.HEIC", .image))
+        XCTAssertEqual(transcodedPng.fileName, "IMG_0001.png")
+        let transcodedHeic = try XCTUnwrap(editor.onSaveAttachment?(try staged(Data([0x00, 0x00, 0x00, 0x18]), "heic"), "photo.jpg", .image))
+        XCTAssertEqual(transcodedHeic.fileName, "photo.heic")
+        // 原文件名没有图片扩展名（含点号版本号）时保留完整主名
+        let versioned = try XCTUnwrap(editor.onSaveAttachment?(try staged(Data([0x89, 0x50, 0x4E, 0x47]), "png"), "chart.v2", .image))
+        XCTAssertEqual(versioned.fileName, "chart.v2.png")
         _ = await session.closeDocument()
     }
 

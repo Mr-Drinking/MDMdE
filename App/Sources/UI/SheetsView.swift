@@ -242,6 +242,16 @@ struct MovePickerSheet: View {
 
 // MARK: - 附件位置（每个根文件夹一页：位置和文件夹名，规则见 MarkdownCore.AssetFolderRules）
 
+extension ImagePasteFormat {
+    var displayTitle: String {
+        switch self {
+        case .original: "原图"
+        case .png: "PNG"
+        case .heif: "HEIF"
+        }
+    }
+}
+
 extension AssetPlacement {
     var displayTitle: String {
         switch self {
@@ -407,6 +417,12 @@ struct SettingsSheet: View {
                 }
 
                 Section {
+                    Picker("图片格式", selection: $model.imagePasteFormat) {
+                        ForEach(ImagePasteFormat.allCases) { format in
+                            Text(format.displayTitle).tag(format)
+                        }
+                    }
+
                     ForEach(model.store.workspaces.filter { !$0.isExternalSingleFiles }) { workspace in
                         let setting = model.store.assetFolderSetting(for: workspace)
                         NavigationLink {
@@ -418,7 +434,7 @@ struct SettingsSheet: View {
                 } header: {
                     Text("附件")
                 } footer: {
-                    Text("粘贴或拖进文稿的图片、视频和其他文件存放的位置，每个根文件夹各自设置。外部文稿不能添加这些文件。")
+                    Text("粘贴或拖进文稿的图片按所选格式保存，动图和SVG保留原图。附件存放位置按根文件夹各自设置；外部文稿不能添加附件。")
                 }
 
                 Section("关于斟酌") {

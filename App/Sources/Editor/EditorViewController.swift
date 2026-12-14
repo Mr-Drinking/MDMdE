@@ -78,6 +78,8 @@ final class EditorViewController: UIViewController,
     var onSaveAttachment: ((URL, String?, AttachmentMarkup.Kind) -> SavedAttachment?)?
     /// 这篇不能加图片和其他文件时的提示（外部文稿），能加时为 nil
     var attachmentBlockedMessage: (() -> String?)?
+    /// 粘贴或拖入图片的保存格式（全局设置，默认原图）
+    var imagePasteFormat: (() -> ImagePasteFormat)?
     var onTopLineChanged: ((Double) -> Void)?
     /// 用户在编辑区里动了（开始拖动、移动插入点）：并排时从这时起由编辑区带预览滚（ScrollSyncLogic）
     var onUserInteraction: (() -> Void)?
@@ -218,7 +220,8 @@ final class EditorViewController: UIViewController,
             onDidProgrammaticEdit: { [weak self] in self?.handleTextDidChange() },
             onShowToast: { [weak self] msg in self?.onShowToast?(msg) },
             onSaveAttachment: { [weak self] url, name, kind in self?.onSaveAttachment?(url, name, kind) },
-            attachmentBlockedMessage: { [weak self] in self?.attachmentBlockedMessage?() }
+            attachmentBlockedMessage: { [weak self] in self?.attachmentBlockedMessage?() },
+            imagePasteFormat: { [weak self] in self?.imagePasteFormat?() ?? .original }
         )
         linkActionModule = LinkActionModule(
             structure: structureModule,

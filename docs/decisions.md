@@ -572,6 +572,11 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 - 附件文件夹查找（`AssetFolderRules.chooseFolder`）按不区分大小写复用已有目录，并往文稿写入磁盘真实目录名（如配置 `assets` 命中 `Assets/` 时写 `Assets/...`）。
 - 后续接入链接语言服务时，宿主的 `stat` 须同样逐段核对磁盘真实大小写；接入 `libgit2` 时注意模拟器探测到的 `core.ignorecase = true` 与真机 `false` 相反，外接盘与跨端拷来的仓库也可能与当前卷不一致。
 
+**2026-12-14 补：图片粘贴格式与光标落位（作者定）。**
+- 全局设置「设置 › 附件 › 图片格式」可选 **原图**（默认）、**PNG** 或 **HEIF**（`MarkdownCore.ImagePasteFormat`），对所有工作区生效。
+- 选 PNG 或 HEIF 时只转换静态位图（ImageIO 后台转码，HEIF 存为 `.heic`，源图含 HDR GainMap 时保留）；动图（GIF / 多帧 APNG / 动图 WebP / HEICS）、矢量图（SVG）以及本来就是目标格式的图片保留原图不重复编码；转码后自动剥除原文件名里的旧图片扩展名（`AttachmentMarkup.fileName`），避免生成 `IMG_0001.HEIC.png`。预览白名单同步放行 `.heif`。
+- 粘贴或拖入图片后光标自动停在第一张图片 `![](…)` 的 `[]` 内（单张或多张均停在第一张图的 `[]` 内，规则在 `MarkdownCore.PasteContentRule.combinedPaste`；粘贴纯文本或非图片附件不挪动光标）。真机照片库拷贝、拖放及含 HDR GainMap 照片的转码表现未在真机验证。
+
 ## ADR-008 最低系统：只支持 iOS / iPadOS 27.2 及以后（已定）
 
 **结论。** 部署目标是 iOS / iPadOS 27.2。2026-12-06 从 27.0 提上来，理由见下面「为什么是 27.2」。

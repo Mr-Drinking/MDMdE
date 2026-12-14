@@ -7,8 +7,10 @@
 //     粘贴到系统备忘录、邮件、Pages、微信时呈现富文本，且公式保留干净源码不会出现 KaTeX 双重 DOM 炸裂；
 //   · 源码模式（打开行号）：直接接管系统「拷贝 / 剪切」，仅写入纯 Markdown 源码；
 //   · 不在编辑菜单里额外塞入「拷贝为富文本 / 拷贝Markdown源码」冗余按钮。
-//   · 粘贴、拖入的图片、视频和其他文件原样拷进附件文件夹，插入对应的链接（MarkdownCore.AttachmentMarkup）。
+//   · 粘贴、拖入的图片按设置保留原图或转为 PNG / HEIF（静态位图），视频和其他文件原样拷进附件文件夹，
+//     插入对应的链接（MarkdownCore.AttachmentMarkup）；粘贴图片后光标落在第一张图的 [] 内。
 
+import ImageIO
 import MarkdownCore
 import UIKit
 import UniformTypeIdentifiers
@@ -28,6 +30,11 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
     private let onSaveAttachment: (URL, String?, AttachmentMarkup.Kind) -> SavedAttachment?
     /// 这篇文稿不能加图片和其他文件时的提示（外部文稿），能加时为 nil。在读内容之前先问，免得读不出来时给出不相干的提示。
     private let attachmentBlockedMessage: () -> String?
+    /// 粘贴或拖入图片的保存格式（全局设置）。
+    private let imagePasteFormat: () -> ImagePasteFormat
+    /// 仅在 UITextPasteDelegate 内部流转的标记，挂在第一张图片 `![](…)` 的 `]` 字符（单字符范围，不在首尾）上。
+    /// 不挂在首字符可避免系统智能插空格时把标记复制到前置空格上；绝不写入文本存储。
+    private static let imageAltCaretMarkerKey = NSAttributedString.Key("mdmde.imageAltCaretMarker")
 
     init(
         textView: EditorTextView,
@@ -35,7 +42,8 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         onDidProgrammaticEdit: @escaping () -> Void,
         onShowToast: ((String) -> Void)?,
         onSaveAttachment: @escaping (URL, String?, AttachmentMarkup.Kind) -> SavedAttachment?,
-        attachmentBlockedMessage: @escaping () -> String?
+        attachmentBlockedMessage: @escaping () -> String?,
+        imagePasteFormat: @escaping () -> ImagePasteFormat = { .original }
     ) {
         self.textView = textView
         self.showsLineNumbers = preferences.showsLineNumbers
@@ -43,6 +51,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         self.onShowToast = onShowToast
         self.onSaveAttachment = onSaveAttachment
         self.attachmentBlockedMessage = attachmentBlockedMessage
+        self.imagePasteFormat = imagePasteFormat
         super.init()
     }
 
@@ -110,7 +119,12 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
                 item.setNoResult()
                 return
             }
-            guard let original = await Self.loadOriginal(from: provider, wantsImage: handling == .image) else {
+            let imageFormat = self.imagePasteFormat()
+            guard let original = await Self.loadOriginal(
+                from: provider,
+                wantsImage: handling == .image,
+                imageFormat: imageFormat
+            ) else {
                 self.onShowToast?(fromShortcutsBar
                     ? "键盘上的粘贴按钮粘不进图片和文件。请长按正文，在菜单里选“粘贴”，或者按⌘V。"
                     : (handling == .image ? "无法读取图片。" : "无法读取这个文件。"))
@@ -119,11 +133,34 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
             }
             defer { try? FileManager.default.removeItem(at: original.url.deletingLastPathComponent()) }
             let kind = Self.kind(of: original.type)
+            let prepared: (url: URL, type: UTType)
+            if kind == .image, imageFormat != .original {
+                prepared = await Self.transcodeImageIfNeeded(
+                    at: original.url,
+                    sourceType: original.type,
+                    format: imageFormat
+                )
+            } else {
+                prepared = original
+            }
             // 原文件名：拖放时提供方会带；经过剪贴板就没了，只剩文件地址里的名字（「文件」里拷贝的文件）
             let fileURLName = provider.suggestedName == nil && isFileReference ? await Self.loadFileURLName(from: provider) : nil
-            if let saved = self.onSaveAttachment(original.url, provider.suggestedName ?? fileURLName, kind) {
-                // UIKit 按实际的粘贴或拖放位置插入纯文本，并处理选区与撤销。
-                item.setResult(string: AttachmentMarkup.markup(kind: kind, linkPath: saved.linkPath, fileName: saved.fileName))
+            if let saved = self.onSaveAttachment(prepared.url, provider.suggestedName ?? fileURLName, kind) {
+                let markup = AttachmentMarkup.markup(kind: kind, linkPath: saved.linkPath, fileName: saved.fileName)
+                if kind == .image, let caretOffset = AttachmentMarkup.imageAltCaretOffset(in: markup) {
+                    let attributed = NSMutableAttributedString(string: markup, attributes: item.defaultAttributes)
+                    if caretOffset < attributed.length {
+                        attributed.addAttribute(
+                            Self.imageAltCaretMarkerKey,
+                            value: true,
+                            range: NSRange(location: caretOffset, length: 1)
+                        )
+                    }
+                    item.setResult(attributedString: attributed)
+                } else {
+                    // UIKit 按实际的粘贴或拖放位置插入纯文本，并处理选区与撤销。
+                    item.setResult(string: markup)
+                }
             } else {
                 item.setNoResult()
             }
@@ -137,10 +174,83 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         for textRange: UITextRange
     ) -> NSAttributedString {
         guard itemStrings.count > 1 else { return itemStrings.first ?? NSAttributedString() }
-        return NSAttributedString(
-            string: PasteContentRule.joinedItems(itemStrings.map(\.string)),
-            attributes: textView.typingAttributes
-        )
+        let items = itemStrings.map { ($0.string, Self.firstImageAltCaretOffset(in: $0)) }
+        let combined = PasteContentRule.combinedPaste(items)
+        let result = NSMutableAttributedString(string: combined.text, attributes: textView.typingAttributes)
+        if let caretOffset = combined.caretOffset, caretOffset < result.length {
+            result.addAttribute(
+                Self.imageAltCaretMarkerKey,
+                value: true,
+                range: NSRange(location: caretOffset, length: 1)
+            )
+        }
+        return result
+    }
+
+    /// 接管最终插入，以纯文本写入文本存储（规则 8）并在粘贴图片时把光标放进第一张图的 `[]` 内。
+    func textPasteConfigurationSupporting(
+        _ supporting: any UITextPasteConfigurationSupporting,
+        performPasteOf attributedString: NSAttributedString,
+        to textRange: UITextRange
+    ) -> UITextRange {
+        let plainText = attributedString.string
+        guard !plainText.isEmpty else { return textRange }
+
+        let beforeLength = textView.textStorage.length
+        let startOffset = textView.offset(from: textView.beginningOfDocument, to: textRange.start)
+        let endOffset = textView.offset(from: textView.beginningOfDocument, to: textRange.end)
+        let replacedLength = max(0, endOffset - startOffset)
+
+        textView.replace(textRange, withText: plainText)
+        onDidProgrammaticEdit()
+
+        let textLength = textView.textStorage.length
+        let clampedStart = min(max(0, startOffset), textLength)
+        let actualInsertedLength = max(0, textLength - (beforeLength - replacedLength))
+        let pastedEndOffset = min(clampedStart + actualInsertedLength, textLength)
+
+        if let localCaret = Self.firstImageAltCaretOffset(in: attributedString) {
+            // 系统智能插删空格（smartInsertDeleteType）可能在英文单词后自动在 plainText 前补一个空格；
+            // 在实际插入的片段内定位 plainText，保证光标始终精准落进 `[]` 内部。
+            let nsText = textView.textStorage.string as NSString
+            let exactRange = NSRange(location: clampedStart, length: min(actualInsertedLength, textLength - clampedStart))
+            var matched = nsText.range(of: plainText, options: [], range: exactRange)
+            if matched.location == NSNotFound, clampedStart > 0 {
+                let widenedStart = clampedStart - 1
+                let widenedLength = min(max(actualInsertedLength, (plainText as NSString).length) + 2, textLength - widenedStart)
+                matched = nsText.range(of: plainText, options: [], range: NSRange(location: widenedStart, length: widenedLength))
+            }
+            let insertionStart = matched.location != NSNotFound ? matched.location : clampedStart
+            let caretOffset = min(insertionStart + localCaret, textLength)
+            textView.primarySelectedRange = NSRange(location: caretOffset, length: 0)
+            if let pos = textView.position(from: textView.beginningOfDocument, offset: caretOffset),
+               let caretRange = textView.textRange(from: pos, to: pos)
+            {
+                return caretRange
+            }
+        }
+
+        if let start = textView.position(from: textView.beginningOfDocument, offset: clampedStart),
+           let end = textView.position(from: textView.beginningOfDocument, offset: pastedEndOffset),
+           let pastedRange = textView.textRange(from: start, to: end)
+        {
+            return pastedRange
+        }
+        return textRange
+    }
+
+    private static func firstImageAltCaretOffset(in attributed: NSAttributedString) -> Int? {
+        var found: Int?
+        attributed.enumerateAttribute(
+            imageAltCaretMarkerKey,
+            in: NSRange(location: 0, length: attributed.length)
+        ) { value, range, stop in
+            if (value as? Bool) == true {
+                found = range.location
+                stop.pointee = true
+            }
+        }
+        return found
     }
 
     private static func loadPlainText(from provider: NSItemProvider) async -> String? {
@@ -168,11 +278,12 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         return .file
     }
 
-    /// 选原件的类型。提供方按保真度从高到低登记类型，第一个就是原件；图片里有 GIF 时选 GIF，免得挑成静态的转码版。
+    /// 选原件的类型。提供方按保真度从高到低登记类型，第一个就是原件；图片里有 GIF 或 SVG 时优先选它们，免得挑成静态位图的转码版。
     private static func originalType(in provider: NSItemProvider, wantsImage: Bool) -> UTType? {
         let types = provider.registeredContentTypes.filter { !$0.isDynamic }
         if wantsImage {
             if types.contains(.gif) { return .gif }
+            if types.contains(.svg) { return .svg }
             return types.first { $0.conforms(to: .image) }
         }
         return types.first {
@@ -181,7 +292,11 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
     }
 
     /// 把原件原样拷进自己的临时目录（每次一个新文件夹，用完由调用方删掉），不转码。
-    private static func loadOriginal(from provider: NSItemProvider, wantsImage: Bool) async -> (url: URL, type: UTType)? {
+    private static func loadOriginal(
+        from provider: NSItemProvider,
+        wantsImage: Bool,
+        imageFormat: ImagePasteFormat
+    ) async -> (url: URL, type: UTType)? {
         if let type = originalType(in: provider, wantsImage: wantsImage) {
             let url: URL? = await withCheckedContinuation { continuation in
                 // 回调一结束系统就删掉这份临时文件，要在回调里拷走
@@ -197,15 +312,124 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
             }
             if let data, !data.isEmpty, let url = stage(data: data, type: type) { return (url, type) }
         }
-        // 最后的办法：只能拿到 UIImage 时存成 PNG（这时已经不是原件了）
+        // 最后的办法：只能拿到 UIImage 时按设置编码（默认 PNG；选 HEIF 时直接编成 HEIC）
         guard wantsImage, provider.canLoadObject(ofClass: UIImage.self) else { return nil }
-        let png: Data? = await withCheckedContinuation { continuation in
+        let encoded: (Data, UTType)? = await withCheckedContinuation { continuation in
             _ = provider.loadObject(ofClass: UIImage.self) { image, _ in
-                continuation.resume(returning: (image as? UIImage)?.pngData())
+                guard let uiImage = image as? UIImage else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                if imageFormat == .heif, let heic = uiImage.heicData() {
+                    continuation.resume(returning: (heic, .heic))
+                } else if let png = uiImage.pngData() {
+                    continuation.resume(returning: (png, .png))
+                } else {
+                    continuation.resume(returning: nil)
+                }
             }
         }
-        guard let png, let url = stage(data: png, type: .png) else { return nil }
-        return (url, .png)
+        guard let (data, type) = encoded, let url = stage(data: data, type: type) else { return nil }
+        return (url, type)
+    }
+
+    /// 按设置把静态位图转成 PNG 或 HEIF（`.heic`）；动图、矢量图、已是目标格式或无法转码时保留原件。
+    /// 在后台线程执行 ImageIO 编解码，避免大图卡住主线程；产物写在同一个临时目录里，由调用方的 `defer` 一并清理。
+    nonisolated static func transcodeImageIfNeeded(
+        at sourceURL: URL,
+        sourceType: UTType,
+        format: ImagePasteFormat
+    ) async -> (url: URL, type: UTType) {
+        guard format != .original else { return (sourceURL, sourceType) }
+        let quickAnimated = sourceType.conforms(to: .gif) || sourceType.conforms(to: .heics)
+        let quickVector = sourceType.conforms(to: .svg) || sourceType.conforms(to: .pdf)
+        let quickMatches = matchesTargetFormat(type: sourceType, target: format)
+        guard format.transcodeTarget(
+            isAnimated: quickAnimated,
+            isVector: quickVector,
+            alreadyMatchesTarget: quickMatches
+        ) != nil else {
+            return (sourceURL, sourceType)
+        }
+
+        return await Task.detached(priority: .userInitiated) {
+            transcodeImageSynchronously(at: sourceURL, sourceType: sourceType, format: format)
+        }.value
+    }
+
+    nonisolated private static func matchesTargetFormat(type: UTType, target: ImagePasteFormat) -> Bool {
+        switch target {
+        case .original:
+            return true
+        case .png:
+            return type.conforms(to: .png)
+        case .heif:
+            // 不检查 public.heif-standard：AVIF 和动图 HEICS 也遵从它，不能当成静态 HEIF 跳过。
+            return type.conforms(to: .heic) || type.conforms(to: .heif)
+        }
+    }
+
+    nonisolated private static func transcodeImageSynchronously(
+        at sourceURL: URL,
+        sourceType: UTType,
+        format: ImagePasteFormat
+    ) -> (url: URL, type: UTType) {
+        guard let imageSource = CGImageSourceCreateWithURL(sourceURL as CFURL, nil) else {
+            return (sourceURL, sourceType)
+        }
+        let detectedType = (CGImageSourceGetType(imageSource) as String?).flatMap(UTType.init) ?? sourceType
+        let frameCount = CGImageSourceGetCount(imageSource)
+        guard frameCount == 1 else {
+            // 0 帧（无法解码或矢量图）或多帧（动图 GIF / APNG / 动图 WebP / HEICS / 多尺寸 ICO）一律保留原件
+            return (sourceURL, sourceType)
+        }
+        let isAnimated = detectedType.conforms(to: .gif) || detectedType.conforms(to: .heics)
+        let isVector = detectedType.conforms(to: .svg) || detectedType.conforms(to: .pdf)
+        let alreadyMatches = matchesTargetFormat(type: detectedType, target: format)
+        guard let target = format.transcodeTarget(
+            isAnimated: isAnimated,
+            isVector: isVector,
+            alreadyMatchesTarget: alreadyMatches
+        ) else {
+            if UTType(filenameExtension: sourceURL.pathExtension)?.conforms(to: detectedType) != true {
+                let renamed = sourceURL.deletingLastPathComponent()
+                    .appending(path: stagedName(sourceURL.lastPathComponent, type: detectedType))
+                if (try? FileManager.default.moveItem(at: sourceURL, to: renamed)) != nil {
+                    return (renamed, detectedType)
+                }
+            }
+            return (sourceURL, detectedType)
+        }
+
+        let targetType: UTType = target == .png ? .png : .heic
+        let ext = targetType.preferredFilenameExtension ?? (target == .png ? "png" : "heic")
+        let destinationURL = sourceURL.deletingLastPathComponent()
+            .appending(path: "converted-\(UUID().uuidString).\(ext)")
+        guard let destination = CGImageDestinationCreateWithURL(
+            destinationURL as CFURL,
+            targetType.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return (sourceURL, sourceType)
+        }
+
+        let hasGainMap = target == .heif && (
+            CGImageSourceCopyAuxiliaryDataInfoAtIndex(imageSource, 0, kCGImageAuxiliaryDataTypeHDRGainMap) != nil
+                || CGImageSourceCopyAuxiliaryDataInfoAtIndex(imageSource, 0, kCGImageAuxiliaryDataTypeISOGainMap) != nil
+        )
+        let options: CFDictionary? = hasGainMap
+            ? ([kCGImageDestinationPreserveGainMap: true] as CFDictionary)
+            : nil
+        CGImageDestinationAddImageFromSource(destination, imageSource, 0, options)
+        guard CGImageDestinationFinalize(destination),
+              let size = (try? destinationURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+              size > 0
+        else {
+            try? FileManager.default.removeItem(at: destinationURL)
+            return (sourceURL, sourceType)
+        }
+        return (destinationURL, targetType)
     }
 
     nonisolated private static func stagingFolder() -> URL? {

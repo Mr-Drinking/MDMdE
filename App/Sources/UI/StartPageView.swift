@@ -124,6 +124,8 @@ struct StartPageView: View {
                                 ) {
                                     if isFolder {
                                         model.revealInFileTree(path, usesSidebar: usesSidebar)
+                                    } else if model.store.isPossiblyPendingICloudPath(path) {
+                                        model.showToast("正在连接iCloud，请稍候…")
                                     } else {
                                         model.openFile(path)
                                     }

@@ -394,13 +394,95 @@ final class EditorInteractionTests: XCTestCase {
         let heifProps = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(heifSrc, 0, nil) as? [CFString: Any])
         XCTAssertNotNil(heifProps[kCGImagePropertyGPSDictionary], "转码 HEIF 时应保留 GPS 等全部元数据")
 
-        // 转码为 PNG：无损保留像素与 GPS/EXIF 等全部元数据，不借缩略图管线丢信息
+        // 转码为 PNG：无损转正方向 6（20×10 变为 10×20，EXIF Orientation 归一为 1），完整保留 GPS 等元数据
         let pngOut = await ClipboardModule.transcodeImageIfNeeded(at: sourceURL, sourceType: .jpeg, format: .png)
         XCTAssertEqual(pngOut.type, .png)
         let pngSrc = try XCTUnwrap(CGImageSourceCreateWithURL(pngOut.url as CFURL, nil))
         let pngProps = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(pngSrc, 0, nil) as? [CFString: Any])
+        let pngImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(pngSrc, 0, nil))
+        XCTAssertEqual(pngImage.width, 10)
+        XCTAssertEqual(pngImage.height, 20)
         XCTAssertNotNil(pngProps[kCGImagePropertyGPSDictionary], "转码 PNG 时应保留 GPS 等全部元数据")
-        XCTAssertEqual(pngProps[kCGImagePropertyOrientation] as? Int, 6)
+        XCTAssertEqual(pngProps[kCGImagePropertyOrientation] as? Int ?? 1, 1)
+    }
+
+    func testPNGTranscodePreserves16BitDisplayP3AndKeepsMultiPageTIFFUntouched() async throws {
+        let dir = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. 16-bit Display P3 TIFF（带 Orientation=6 与 GPS）转 PNG：保留 16-bit、Display P3、GPS 且像素转正为 10×20
+        let p3 = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
+        let ctx16 = try XCTUnwrap(CGContext(
+            data: nil, width: 20, height: 10, bitsPerComponent: 16, bytesPerRow: 0,
+            space: p3,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder16Little.rawValue
+        ))
+        ctx16.setFillColor(red: 1, green: 0.1, blue: 0.2, alpha: 1)
+        ctx16.fill(CGRect(x: 0, y: 0, width: 20, height: 10))
+        let raw16 = try XCTUnwrap(ctx16.makeImage())
+
+        let tiff16URL = dir.appending(path: "wide16.tiff")
+        let tiffDest = try XCTUnwrap(CGImageDestinationCreateWithURL(tiff16URL as CFURL, UTType.tiff.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(tiffDest, raw16, [
+            kCGImagePropertyOrientation: 6,
+            kCGImagePropertyGPSDictionary: [
+                kCGImagePropertyGPSLatitude: 39.9042,
+                kCGImagePropertyGPSLatitudeRef: "N",
+            ],
+        ] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(tiffDest))
+
+        let png16Out = await ClipboardModule.transcodeImageIfNeeded(at: tiff16URL, sourceType: .tiff, format: .png)
+        XCTAssertEqual(png16Out.type, .png)
+        let png16Src = try XCTUnwrap(CGImageSourceCreateWithURL(png16Out.url as CFURL, nil))
+        let png16Img = try XCTUnwrap(CGImageSourceCreateImageAtIndex(png16Src, 0, nil))
+        let png16Props = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(png16Src, 0, nil) as? [CFString: Any])
+        XCTAssertEqual(png16Img.width, 10)
+        XCTAssertEqual(png16Img.height, 20)
+        XCTAssertEqual(png16Img.bitsPerComponent, 16)
+        XCTAssertEqual(png16Img.colorSpace?.name, CGColorSpace.displayP3)
+        XCTAssertEqual(png16Props[kCGImagePropertyOrientation] as? Int ?? 1, 1)
+        XCTAssertNotNil(png16Props[kCGImagePropertyGPSDictionary])
+
+        // 2. 多页 TIFF（2 页）在 PNG 与 HEIF 模式下都必须原样保留，绝不静默丢弃第二页
+        let multiTiffURL = dir.appending(path: "scan-2pages.tiff")
+        try makeAnimatedImageData(type: .tiff).write(to: multiTiffURL)
+        let tiffToPng = await ClipboardModule.transcodeImageIfNeeded(at: multiTiffURL, sourceType: .tiff, format: .png)
+        XCTAssertEqual(tiffToPng.url, multiTiffURL)
+        let tiffToHeif = await ClipboardModule.transcodeImageIfNeeded(at: multiTiffURL, sourceType: .tiff, format: .heif)
+        XCTAssertEqual(tiffToHeif.url, multiTiffURL)
+    }
+
+    func testFormatBarDoesNotHijackWebImagePasteWhenTextIsSelected() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        let editor = EditorViewController(preferences: EditorPreferences())
+        window.rootViewController = editor
+        window.makeKeyAndVisible()
+        defer {
+            editor.teardown()
+            window.isHidden = true
+        }
+        editor.imagePasteFormat = { .original }
+        editor.onSaveAttachment = { _, _, _ in
+            SavedAttachment(linkPath: "assets/web.png", fileName: "web.png")
+        }
+
+        let tv = editor.textView
+        let pngBytes = try makeRasterImageData(type: .png, withAlpha: false)
+        editor.loadDocumentText("甲[选中文字]乙", restoreCaret: 0, restoreScrollY: nil)
+        tv.primarySelectedRange = NSRange(location: 1, length: 6)
+        tv.becomeFirstResponder()
+
+        // 模拟网页拷贝图片：剪贴板同时带图片和图片地址字符串
+        UIPasteboard.general.setItems([[
+            UTType.png.identifier: pngBytes,
+            UTType.utf8PlainText.identifier: "https://example.com/pic.png",
+        ]], options: [:])
+        tv.paste(nil)
+        try await waitUntil { tv.text.contains("![](assets/web.png)") }
+        XCTAssertEqual(tv.text, "甲![](assets/web.png)乙")
     }
 
     func testEditorDisablesSmartInsertDeleteAndPreviewAllowsTIFF() throws {

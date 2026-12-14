@@ -388,6 +388,8 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
     // MARK: - 选中文字时将粘贴的网址转换为链接
 
     private func handleCustomPaste() -> Bool {
+        // 网页图片往往同时携带图片地址；剪贴板里有图片时交给 ClipboardModule 按图片处理（与 PasteContentRule 一致）
+        guard !UIPasteboard.general.hasImages else { return false }
         let selection = textView.primarySelectedRange
         guard selection.length > 0, let text = UIPasteboard.general.string,
               let edit = FormatToggle.pasteURL(text, replacing: selection, in: textView.textStorage.string)

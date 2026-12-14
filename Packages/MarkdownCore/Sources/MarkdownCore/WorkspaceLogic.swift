@@ -8,8 +8,8 @@
 import Foundation
 
 /// 「拷贝路径」写入剪贴板的路径格式（作者定，2026-12-14）：
-/// - `relative`：相对当前工作区根目录的路径（如 `写作/大纲.md`，适合写文稿内相对链接）；根工作区本身返回目录名；
-/// - `absolute`：带存储位置前缀的完整路径（如 `Workspace/斟酌笔记/写作/大纲.md`、`iCloud/斟酌笔记/写作/大纲.md`、`iPhone/外部文件夹/大纲.md`）。
+/// - `relative`：相对所属根文件夹内部的路径（不含根文件夹名，如 `写作/大纲.md`；根文件夹与根目录散文件本身返回名称）；
+/// - `absolute`：带存储位置前缀的展示路径（如 `Workspace/斟酌笔记/写作/大纲.md`、`Workspace/草稿.md`、`iCloud/斟酌笔记/写作/大纲.md`、`iPhone/外部文件夹/大纲.md`）。
 public enum CopyPathStyle: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
     case relative
     case absolute
@@ -43,32 +43,71 @@ public enum WorkspaceDisplayScope: String, Equatable, Hashable, Sendable {
     }
 }
 
-/// 内部统一逻辑路径工具（形式：`工作区名/子目录/文件名.md`；专属 iCloud 容器根以 `iCloud:` 作用域前缀隔离，
-/// 与本机和外部书签天然不撞名、不漂移，界面展示通过 `name(of:)` / `displayPath(of:scopePrefix:)` 输出统一分区前缀）。
+/// 内部统一逻辑路径工具：
+/// - 本地工作区（`Documents/`）：无前缀（根文件夹 `斟酌笔记`、子文稿 `斟酌笔记/a.md`、根目录散文件 `草稿.md`）；
+/// - 专属 iCloud 容器（`iCloud/Documents/`）：`iCloud:` 前缀（根文件夹 `iCloud:斟酌笔记`、子文稿 `iCloud:斟酌笔记/a.md`、根目录散文件 `iCloud:草稿.md`）；
+/// - 外部挂载目录与外部文稿（`我的iPhone` / `我的iPad`）：`Device:` 前缀（`Device:外部文件夹/a.md`、`Device:外部文稿/a.md`）。
+/// 三分区命名空间完全隔离、互不撞名也不漂移；界面展示统一通过 `name(of:)` / `displayPath(of:scopePrefix:)` 输出分区前缀。
 public enum WorkspacePath {
-    /// 专属 iCloud 容器顶级工作区的内部作用域前缀（文件名禁止含 `:`，不可能与任何磁盘目录名碰撞）。
+    /// 专属 iCloud 容器的内部作用域前缀。
     public static let iCloudScopePrefix = "iCloud:"
+    /// 外部挂载文件夹与外部文稿的内部作用域前缀。
+    public static let deviceScopePrefix = "Device:"
 
     public static func iCloudLogicalRoot(forFolderName name: String) -> String {
-        iCloudScopePrefix + name
+        name.hasPrefix(iCloudScopePrefix) ? name : iCloudScopePrefix + name
+    }
+
+    public static func deviceLogicalRoot(forFolderName name: String) -> String {
+        name.hasPrefix(deviceScopePrefix) ? name : deviceScopePrefix + name
     }
 
     public static func isICloudContainerPath(_ path: String) -> Bool {
         path.hasPrefix(iCloudScopePrefix)
     }
 
+    public static func isDeviceScopePath(_ path: String) -> Bool {
+        path.hasPrefix(deviceScopePrefix)
+    }
+
+    public static func displayScope(of path: String) -> WorkspaceDisplayScope {
+        if isICloudContainerPath(path) { return .iCloud }
+        if isDeviceScopePath(path) { return .device }
+        return .workspace
+    }
+
     public static func stripScopePrefix(_ segment: String) -> String {
         if segment.hasPrefix(iCloudScopePrefix) {
             return String(segment.dropFirst(iCloudScopePrefix.count))
         }
+        if segment.hasPrefix(deviceScopePrefix) {
+            return String(segment.dropFirst(deviceScopePrefix.count))
+        }
         return segment
+    }
+
+    /// 迁移旧版「斟酌（根目录）」虚拟文件夹路径至平铺根路径（如 `斟酌（根目录）/a.md` → `a.md`，`iCloud:斟酌（根目录）/a.md` → `iCloud:a.md`）。
+    /// 若输入本身就是已废弃的虚拟根文件夹名，返回空字符串。
+    public static func migratingLegacyLooseRootPath(_ path: String) -> String {
+        let legacyLocal = "斟酌（根目录）"
+        let legacyICloud = iCloudScopePrefix + legacyLocal
+        if path == legacyLocal || path == legacyICloud {
+            return ""
+        }
+        if path.hasPrefix(legacyLocal + "/") {
+            return String(path.dropFirst(legacyLocal.count + 1))
+        }
+        if path.hasPrefix(legacyICloud + "/") {
+            return iCloudScopePrefix + String(path.dropFirst(legacyICloud.count + 1))
+        }
+        return path
     }
 
     public static func workspace(of path: String) -> String {
         path.split(separator: "/").first.map(String.init) ?? ""
     }
 
-    /// 末段展示名：对根目录自动剥离内部 `iCloud:` 前缀，子项直接返回最后一段。
+    /// 末段展示名：对根目录与根散文件自动剥离内部作用域前缀，子项直接返回最后一段。
     public static func name(of path: String) -> String {
         guard let last = path.split(separator: "/").last else {
             return stripScopePrefix(path)
@@ -77,18 +116,23 @@ public enum WorkspacePath {
         return path.contains("/") ? raw : stripScopePrefix(raw)
     }
 
-    /// 供副标题、统计页、搜索结果、地址栏编辑态展示的统一路径（如 `Workspace/斟酌笔记/a.md`、`iCloud/斟酌笔记/a.md`、`iPhone/外部文件夹/a.md`）。
+    /// 供副标题、统计页、搜索结果、地址栏编辑态展示的统一路径（如 `Workspace/斟酌笔记/a.md`、`Workspace/草稿.md`、`iCloud/草稿.md`、`iPhone/外部文件夹/a.md`）。
     public static func displayPath(of path: String, scopePrefix: String) -> String {
         guard !path.isEmpty else { return "" }
-        let stripped = isICloudContainerPath(path) ? String(path.dropFirst(iCloudScopePrefix.count)) : path
+        let stripped = stripScopePrefix(path)
         guard !scopePrefix.isEmpty else { return stripped }
         return "\(scopePrefix)/\(stripped)"
     }
 
-    /// 无分区上下文时的兜底展示路径：仅把专属容器内部 `iCloud:` 转成 `iCloud/`。
+    /// 无分区上下文时的兜底展示路径：把内部 `iCloud:` 转成 `iCloud/`，剥离 `Device:`。
     public static func displayPath(of path: String) -> String {
-        guard isICloudContainerPath(path) else { return path }
-        return "iCloud/\(path.dropFirst(iCloudScopePrefix.count))"
+        if isICloudContainerPath(path) {
+            return "iCloud/\(path.dropFirst(iCloudScopePrefix.count))"
+        }
+        if isDeviceScopePath(path) {
+            return String(path.dropFirst(deviceScopePrefix.count))
+        }
+        return path
     }
 
     /// 供副标题与「位置」展示的父路径：子项返回带分区前缀的父路径，根工作区本身返回分区前缀（如 `Workspace` / `iCloud` / `iPhone` / `iPad`）。
@@ -161,7 +205,28 @@ public enum WorkspacePath {
         let decoded = trimmed.removingPercentEncoding ?? trimmed
         guard !decoded.isEmpty else { return nil }
 
-        let parentParts = parent(of: documentPath).split(separator: "/").map(String.init)
+        let parentPath = parent(of: documentPath)
+        if parentPath.isEmpty {
+            // 根目录散文件（本地 `草稿.md` 或 iCloud `iCloud:草稿.md`）
+            let scopePrefix = isICloudContainerPath(documentPath) ? iCloudScopePrefix : ""
+            var parts: [String] = []
+            for component in decoded.split(separator: "/") {
+                switch component {
+                case ".":
+                    continue
+                case "..":
+                    guard !parts.isEmpty else { return nil }
+                    parts.removeLast()
+                default:
+                    parts.append(String(component))
+                }
+            }
+            guard !parts.isEmpty else { return nil }
+            let joined = parts.joined(separator: "/")
+            return scopePrefix.isEmpty ? joined : (scopePrefix + joined)
+        }
+
+        let parentParts = parentPath.split(separator: "/").map(String.init)
         guard let workspace = parentParts.first else { return nil }
 
         // 以 `/` 开头视为相对工作区根目录，否则相对当前文稿所在目录
@@ -297,6 +362,18 @@ public enum LocalLinkMatch: Equatable, Sendable {
             }
         }
 
+        // 避免对目录本身、工作区根路径（如链接 `/` 或 `.`）或只读的「外部文稿」建议必败的新建路径
+        let resolvedWorkspace = WorkspacePath.workspace(of: resolved)
+        let isExternalDocs = WorkspacePath.stripScopePrefix(resolvedWorkspace) == "外部文稿"
+        let resolvedToFolderOrRoot = folders.contains(resolved)
+            || (!WorkspacePath.parent(of: sourcePath).isEmpty && !resolved.contains("/"))
+        if isExternalDocs || resolvedToFolderOrRoot {
+            return .missing(suggestedPath: nil)
+        }
+        let segments = resolved.split(separator: "/").map { WorkspacePath.stripScopePrefix(String($0)) }
+        guard !segments.isEmpty, segments.allSatisfy({ FileTreeCreateRules.isValidItemName($0) }) else {
+            return .missing(suggestedPath: nil)
+        }
         let rawSuggested = (resolved as NSString).pathExtension.isEmpty ? "\(resolved).md" : resolved
         let suggested = WorkspacePath.canonicalizingExistingAncestors(of: rawSuggested, folders: folders)
         return .missing(suggestedPath: suggested)
@@ -384,18 +461,24 @@ public enum PathResolution: Equatable, Sendable {
 public enum PathResolver {
 
     /// 解析用户输入的路径前缀（`Workspace/`、`工作区/`、`本地工作区/`、`iCloud/`、`iCloud工作区/`、`iPhone/`、`iPad/`、`本机/`、`我的iPhone/`、`我的iPad/`、`外部/`）。
-    private static func parseScopePrefix(_ cleaned: String) -> (scope: WorkspaceDisplayScope, rest: String)? {
+    private static func parseScopePrefix(_ cleaned: String) -> (scope: WorkspaceDisplayScope, rest: String, allowsWorkspaceFallback: Bool)? {
         guard let slash = cleaned.firstIndex(of: "/") else { return nil }
         let prefix = String(cleaned[..<slash]).lowercased()
         let rest = String(cleaned[cleaned.index(after: slash)...])
         guard !rest.isEmpty else { return nil }
         switch prefix {
         case "workspace", "工作区", "本地工作区":
-            return (.workspace, rest)
+            return (.workspace, rest, false)
         case "icloud", "icloud工作区":
-            return (.iCloud, rest)
-        case "iphone", "ipad", "本机", "我的iphone", "我的ipad", "外部":
-            return (.device, rest)
+            return (.iCloud, rest, false)
+        case "本机":
+            // 历史语义兼容：先查本地工作区，未命中再查外部分区
+            return (.workspace, rest, true)
+        case "iphone", "ipad", "我的iphone", "我的ipad":
+            // 0.3.0 曾把本地工作区也展示为 iPhone/iPad 前缀，未命中外部时回退本地工作区
+            return (.device, rest, true)
+        case "外部":
+            return (.device, rest, false)
         default:
             return nil
         }
@@ -410,12 +493,14 @@ public enum PathResolver {
         if let known = workspaceScopes[ws] {
             return known == scope
         }
-        switch scope {
-        case .iCloud:
-            return WorkspacePath.isICloudContainerPath(ws)
-        case .workspace, .device:
-            return !WorkspacePath.isICloudContainerPath(ws)
+        if WorkspacePath.isICloudContainerPath(logicalPath) {
+            return scope == .iCloud
         }
+        if WorkspacePath.isDeviceScopePath(logicalPath) {
+            return scope == .device
+        }
+        // 兼容未传 `workspaceScopes` 且尚未加 `Device:` 前缀的纯逻辑单测场景
+        return scope == .workspace || (workspaceScopes.isEmpty && scope == .device)
     }
 
     private static func resolveCandidates(
@@ -472,60 +557,94 @@ public enum PathResolver {
         while cleaned.contains("//") { cleaned = cleaned.replacingOccurrences(of: "//", with: "/") }
         guard !cleaned.isEmpty else { return .notFound }
 
-        // 带分区前缀时（如 `Workspace/斟酌笔记/a.md`、`iCloud/斟酌笔记/a.md`、`iPhone/外部文件夹/README.md`），优先在对应分区内匹配
-        if let (scope, rest) = parseScopePrefix(cleaned) {
-            let scopedDocs = documents.filter { matchesScope($0, scope: scope, workspaceScopes: workspaceScopes) }
-            let scopedFolders = folders.filter { matchesScope($0, scope: scope, workspaceScopes: workspaceScopes) }
-            let scopedWorkspaces = workspaceNames.filter { matchesScope($0, scope: scope, workspaceScopes: workspaceScopes) }
-            var scopedCandidates: [String] = []
-            if scope == .iCloud {
-                if !WorkspacePath.isICloudContainerPath(rest) {
-                    scopedCandidates.append(WorkspacePath.iCloudScopePrefix + rest)
-                }
-                scopedCandidates.append(rest)
-            } else {
-                scopedCandidates.append(rest)
-            }
-            for ws in scopedWorkspaces {
-                scopedCandidates.append("\(ws)/\(rest)")
-            }
-            let sortedScopedDocs = scopedDocs.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-            let sortedScopedFolders = scopedFolders.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-            let hit = resolveCandidates(
-                scopedCandidates,
-                documents: scopedDocs,
-                folders: scopedFolders,
-                sortedDocs: sortedScopedDocs,
-                sortedFolders: sortedScopedFolders
+        let sortedDocs = documents.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let sortedFolders = folders.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+
+        // 1. 先尝试当前文稿相对路径与当前工作区字面路径，防止同名子目录（如 `斟酌笔记/iCloud/x.md`）被分区前缀劫持
+        var contextCandidates: [String] = []
+        if let doc = currentDocument, let rel = WorkspacePath.resolveLink(cleaned, from: doc) {
+            contextCandidates.append(rel)
+        }
+        if let doc = currentDocument {
+            let parent = WorkspacePath.parent(of: doc)
+            let ws = parent.isEmpty ? "" : WorkspacePath.workspace(of: doc)
+            if !ws.isEmpty { contextCandidates.append("\(ws)/\(cleaned)") }
+        }
+        if !contextCandidates.isEmpty {
+            let contextHit = resolveCandidates(
+                contextCandidates,
+                documents: documents,
+                folders: folders,
+                sortedDocs: sortedDocs,
+                sortedFolders: sortedFolders
             )
-            if hit != .notFound {
-                return hit
+            if contextHit != .notFound {
+                return contextHit
+            }
+        }
+
+        // 2. 带分区前缀时（如 `Workspace/斟酌笔记/a.md`、`Workspace/草稿.md`、`iCloud/草稿.md`、`iPhone/外部文件夹/README.md`），在对应分区内匹配
+        if let (scope, rest, allowsCrossFallback) = parseScopePrefix(cleaned) {
+            func resolveInScope(_ targetScope: WorkspaceDisplayScope) -> PathResolution {
+                let scopedDocs = documents.filter { matchesScope($0, scope: targetScope, workspaceScopes: workspaceScopes) }
+                let scopedFolders = folders.filter { matchesScope($0, scope: targetScope, workspaceScopes: workspaceScopes) }
+                let scopedWorkspaces = workspaceNames.filter { matchesScope($0, scope: targetScope, workspaceScopes: workspaceScopes) }
+                var scopedCandidates: [String] = []
+                switch targetScope {
+                case .iCloud:
+                    if !WorkspacePath.isICloudContainerPath(rest) {
+                        scopedCandidates.append(WorkspacePath.iCloudScopePrefix + rest)
+                    }
+                    scopedCandidates.append(rest)
+                case .device:
+                    if !WorkspacePath.isDeviceScopePath(rest) {
+                        scopedCandidates.append(WorkspacePath.deviceScopePrefix + rest)
+                    }
+                    scopedCandidates.append(rest)
+                case .workspace:
+                    scopedCandidates.append(rest)
+                }
+                for ws in scopedWorkspaces {
+                    scopedCandidates.append("\(ws)/\(rest)")
+                }
+                let sortedScopedDocs = scopedDocs.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+                let sortedScopedFolders = scopedFolders.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+                return resolveCandidates(
+                    scopedCandidates,
+                    documents: scopedDocs,
+                    folders: scopedFolders,
+                    sortedDocs: sortedScopedDocs,
+                    sortedFolders: sortedScopedFolders
+                )
+            }
+            let primaryHit = resolveInScope(scope)
+            if primaryHit != .notFound {
+                return primaryHit
+            }
+            if allowsCrossFallback {
+                let fallbackScope: WorkspaceDisplayScope = (scope == .device) ? .workspace : .device
+                let fallbackHit = resolveInScope(fallbackScope)
+                if fallbackHit != .notFound {
+                    return fallbackHit
+                }
             }
         }
 
         var candidates: [String] = []
-        if let doc = currentDocument, let rel = WorkspacePath.resolveLink(cleaned, from: doc) {
-            candidates.append(rel)
-        }
-        if let doc = currentDocument {
-            let ws = WorkspacePath.workspace(of: doc)
-            if !ws.isEmpty { candidates.append("\(ws)/\(cleaned)") }
-        }
         if let last = lastOpenedFolder, !last.isEmpty {
             let ws = WorkspacePath.workspace(of: last)
             if !ws.isEmpty { candidates.append("\(ws)/\(cleaned)") }
         }
         candidates.append(cleaned)
-        // 支持省略前缀输入展示路径（如 `日记/a.md`）命中 `iCloud:日记/a.md`
-        if !WorkspacePath.isICloudContainerPath(cleaned) {
+        // 支持省略前缀输入展示路径（如 `日记/a.md`、`草稿.md`）命中 `iCloud:` 与 `Device:` 路径
+        if !WorkspacePath.isICloudContainerPath(cleaned) && !WorkspacePath.isDeviceScopePath(cleaned) {
             candidates.append(WorkspacePath.iCloudScopePrefix + cleaned)
+            candidates.append(WorkspacePath.deviceScopePrefix + cleaned)
         }
         for ws in workspaceNames {
             candidates.append("\(ws)/\(cleaned)")
         }
 
-        let sortedDocs = documents.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        let sortedFolders = folders.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         let direct = resolveCandidates(
             candidates,
             documents: documents,
@@ -578,6 +697,8 @@ public enum PathResolver {
         guard !cleaned.isEmpty, !cleaned.hasPrefix("/") else { return nil }
         let segments = cleaned.split(separator: "/", omittingEmptySubsequences: false)
         guard !segments.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
+        let segmentStrings = segments.map(String.init)
+        guard segmentStrings.allSatisfy({ FileTreeCreateRules.isValidItemName($0) }) else { return nil }
         let lowerCleaned = cleaned.lowercased()
         guard cleaned.contains("/") || lowerCleaned.hasSuffix(".md") || lowerCleaned.hasSuffix(".markdown") else { return nil }
 
@@ -593,30 +714,69 @@ public enum PathResolver {
 
         let finalName = (lowerCleaned.hasSuffix(".md") || lowerCleaned.hasSuffix(".markdown")) ? cleaned : cleaned + ".md"
         let firstSeg = WorkspacePath.workspace(of: finalName)
-        let candidatePath: String
-        if let (scope, rest) = parseScopePrefix(finalName) {
+
+        var resolvedCandidate: String?
+        if let (scope, rest, _) = parseScopePrefix(finalName) {
             let restFirst = WorkspacePath.workspace(of: rest)
             let suffix = WorkspacePath.relative(rest)
-            guard !suffix.isEmpty else { return nil }
             let scopedWorkspaces = workspaceNames.filter { matchesScope($0, scope: scope, workspaceScopes: workspaceScopes) }
-            let matchedWorkspace: String?
-            if scope == .iCloud {
-                let iCloudTarget = WorkspacePath.iCloudLogicalRoot(forFolderName: restFirst)
-                matchedWorkspace = FileNameCollisionRules.conflictingName(for: iCloudTarget, in: scopedWorkspaces)
-                    ?? FileNameCollisionRules.conflictingName(for: restFirst, in: scopedWorkspaces)
+            if suffix.isEmpty {
+                // `Workspace/草稿.md` 或 `iCloud/草稿.md` 直接建在对应根目录（仅当该分区允许根散文件）
+                if scope == .workspace {
+                    resolvedCandidate = restFirst
+                } else if scope == .iCloud, !scopedWorkspaces.isEmpty || workspaceScopes.values.contains(.iCloud) {
+                    resolvedCandidate = WorkspacePath.iCloudLogicalRoot(forFolderName: restFirst)
+                }
             } else {
-                matchedWorkspace = FileNameCollisionRules.conflictingName(for: restFirst, in: scopedWorkspaces)
+                let matchedWorkspace: String?
+                switch scope {
+                case .iCloud:
+                    let iCloudTarget = WorkspacePath.iCloudLogicalRoot(forFolderName: restFirst)
+                    matchedWorkspace = FileNameCollisionRules.conflictingName(for: iCloudTarget, in: scopedWorkspaces)
+                        ?? FileNameCollisionRules.conflictingName(for: restFirst, in: scopedWorkspaces)
+                case .device:
+                    let deviceTarget = WorkspacePath.deviceLogicalRoot(forFolderName: restFirst)
+                    matchedWorkspace = FileNameCollisionRules.conflictingName(for: deviceTarget, in: scopedWorkspaces)
+                        ?? FileNameCollisionRules.conflictingName(for: restFirst, in: scopedWorkspaces)
+                case .workspace:
+                    matchedWorkspace = FileNameCollisionRules.conflictingName(for: restFirst, in: scopedWorkspaces)
+                }
+                if let matchedWorkspace {
+                    resolvedCandidate = "\(matchedWorkspace)/\(suffix)"
+                }
             }
-            guard let matchedWorkspace else { return nil }
-            candidatePath = "\(matchedWorkspace)/\(suffix)"
-        } else if let matchedWorkspace = FileNameCollisionRules.conflictingName(for: firstSeg, in: workspaceNames) {
-            let suffix = WorkspacePath.relative(finalName)
-            candidatePath = suffix.isEmpty ? matchedWorkspace : "\(matchedWorkspace)/\(suffix)"
+        }
+
+        let candidatePath: String
+        if let resolvedCandidate {
+            candidatePath = resolvedCandidate
+        } else if let matchedWorkspace = FileNameCollisionRules.conflictingName(for: firstSeg, in: workspaceNames)
+            ?? FileNameCollisionRules.conflictingName(for: WorkspacePath.iCloudLogicalRoot(forFolderName: firstSeg), in: workspaceNames)
+            ?? FileNameCollisionRules.conflictingName(for: WorkspacePath.deviceLogicalRoot(forFolderName: firstSeg), in: workspaceNames),
+            !WorkspacePath.relative(finalName).isEmpty
+        {
+            candidatePath = "\(matchedWorkspace)/\(WorkspacePath.relative(finalName))"
+        } else if let doc = currentDocument {
+            let parent = WorkspacePath.parent(of: doc)
+            if parent.isEmpty {
+                // 当前文稿在根目录（本地或 iCloud），同级相对建在根目录
+                candidatePath = WorkspacePath.isICloudContainerPath(doc)
+                    ? WorkspacePath.iCloudScopePrefix + finalName
+                    : finalName
+            } else {
+                let base = WorkspacePath.workspace(of: doc)
+                guard !base.isEmpty else { return nil }
+                candidatePath = "\(base)/\(finalName)"
+            }
         } else {
-            guard let base = currentDocument.map(WorkspacePath.workspace(of:)) ?? defaultWorkspace, !base.isEmpty else {
-                return nil
-            }
+            guard let base = defaultWorkspace, !base.isEmpty else { return nil }
             candidatePath = "\(base)/\(finalName)"
+        }
+
+        // 「外部文稿」为只读收集区，绝不建议在其中新建文稿
+        let targetWorkspace = WorkspacePath.workspace(of: candidatePath)
+        if WorkspacePath.stripScopePrefix(targetWorkspace) == "外部文稿" {
+            return nil
         }
         return WorkspacePath.canonicalizingExistingAncestors(of: candidatePath, folders: folders)
     }
@@ -772,7 +932,7 @@ public enum ExternalDocumentRules {
 
     /// 放进同一个文件夹时不重名（不区分大小写）：同名就在扩展名前加「 2」「 3」…（同 `WorkspaceStore.uniqueFileName`）。
     public static func uniqueName(for name: String, taken: Set<String>) -> String {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = FileNameCollisionRules.normalizedNFC(name)
         let base = trimmed.isEmpty ? "外部文稿.md" : trimmed
         guard FileNameCollisionRules.containsCaseInsensitively(base, in: taken) else { return base }
         let ext = (base as NSString).pathExtension

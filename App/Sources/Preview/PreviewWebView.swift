@@ -140,6 +140,8 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
 
     var workspaceRootURL: URL?
     var fallbackDocumentDirectoryURL: URL?
+    /// 仅 iCloud 工作区或命中 `.icloud` 占位符时才触发云端状态探测与按需下载，避免本地/外部盘媒体多余开销。
+    var isICloudWorkspace = false
 
     private var active: [ObjectIdentifier: PreviewCancelFlag] = [:]
     private let ioQueue = DispatchQueue(label: "mdmde.preview.asset.io", qos: .userInitiated)
@@ -180,7 +182,8 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         PreviewSchemeSupport.serveLocalFile(
             resolved.fileURL,
             placeholderURL: resolved.placeholderURL,
-            checksICloud: true,
+            canonicalRoot: resolved.canonicalRoot,
+            checksICloud: isICloudWorkspace || resolved.placeholderURL != nil,
             for: task,
             id: id,
             url: url,
@@ -204,6 +207,7 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
     struct ResolvedAsset {
         let fileURL: URL
         let placeholderURL: URL?
+        let canonicalRoot: URL
     }
 
     func resolveAsset(_ url: URL) -> URL? {
@@ -246,7 +250,7 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
 
         var isDir: ObjCBool = false
         if FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir), !isDir.boolValue {
-            return ResolvedAsset(fileURL: candidate, placeholderURL: nil)
+            return ResolvedAsset(fileURL: candidate, placeholderURL: nil, canonicalRoot: canonicalRoot)
         }
         let placeholder = ICloudPlaceholder.placeholderURL(forRealURL: candidate)
         let placeholderValues = try? placeholder.resourceValues(forKeys: [.isSymbolicLinkKey])
@@ -256,7 +260,7 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
            FileManager.default.fileExists(atPath: placeholder.path, isDirectory: &isDir),
            !isDir.boolValue
         {
-            return ResolvedAsset(fileURL: candidate, placeholderURL: placeholder)
+            return ResolvedAsset(fileURL: candidate, placeholderURL: placeholder, canonicalRoot: canonicalRoot)
         }
         return nil
     }
@@ -301,6 +305,7 @@ private enum PreviewSchemeSupport {
     static func serveLocalFile(
         _ file: URL,
         placeholderURL: URL? = nil,
+        canonicalRoot: URL? = nil,
         checksICloud: Bool = false,
         for task: WKURLSchemeTask,
         id: ObjectIdentifier,
@@ -344,6 +349,18 @@ private enum PreviewSchemeSupport {
                     guard !flag.isSet else {
                         completionBox.call()
                         return
+                    }
+                    // 下载到位后再次复核真实路径（防止云端下载物化出指向工作区外的符号链接）
+                    if let canonicalRoot {
+                        let resolvedReady = readyURL.resolvingSymlinksInPath().standardizedFileURL
+                        guard isPath(resolvedReady, insideRoot: canonicalRoot) else {
+                            completionBox.call()
+                            boxedTask.task.didReceive(
+                                HTTPURLResponse(url: url, statusCode: 403, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "0"])!
+                            )
+                            boxedTask.task.didFinish()
+                            return
+                        }
                     }
                     streamReadyLocalFile(
                         readyURL,
@@ -403,9 +420,7 @@ private enum PreviewSchemeSupport {
         completionBox: SendableMainClosure
     ) {
         ioQueue.async {
-            let fm = FileManager.default
-            let size = (try? fm.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value
-            guard let size else {
+            func sendStatusAndFinish(_ statusCode: Int, headers: [String: String] = ["Content-Length": "0"]) {
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard !flag.isSet else {
@@ -413,10 +428,17 @@ private enum PreviewSchemeSupport {
                             return
                         }
                         completionBox.call()
-                        boxedTask.task.didReceive(HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "0"])!)
+                        boxedTask.task.didReceive(
+                            HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: "HTTP/1.1", headerFields: headers)!
+                        )
                         boxedTask.task.didFinish()
                     }
                 }
+            }
+
+            let fm = FileManager.default
+            guard let size = (try? fm.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value else {
+                sendStatusAndFinish(404)
                 return
             }
 
@@ -435,17 +457,7 @@ private enum PreviewSchemeSupport {
             case .unsatisfiable:
                 headers["Content-Range"] = "bytes */\(size)"
                 headers["Content-Length"] = "0"
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        guard !flag.isSet else {
-                            completionBox.call()
-                            return
-                        }
-                        completionBox.call()
-                        boxedTask.task.didReceive(HTTPURLResponse(url: url, statusCode: 416, httpVersion: "HTTP/1.1", headerFields: headers)!)
-                        boxedTask.task.didFinish()
-                    }
-                }
+                sendStatusAndFinish(416, headers: headers)
                 return
             case .bytes(let first, let last):
                 status = 206
@@ -454,8 +466,21 @@ private enum PreviewSchemeSupport {
                 headers["Content-Range"] = "bytes \(first)-\(last)/\(size)"
             }
             headers["Content-Length"] = String(length)
-            let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
 
+            // 在发 200/206 响应头前先打开并定位文件句柄，打不开或 seek 失败时干净返回错误码，避免发送虚假的 Content-Length
+            let handle: FileHandle
+            do {
+                handle = try FileHandle(forReadingFrom: file)
+                if startOffset > 0 {
+                    try handle.seek(toOffset: UInt64(startOffset))
+                }
+            } catch {
+                sendStatusAndFinish(fm.fileExists(atPath: file.path) ? 500 : 404)
+                return
+            }
+            defer { try? handle.close() }
+
+            let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
             var alive = DispatchQueue.main.sync {
                 MainActor.assumeIsolated { () -> Bool in
                     guard !flag.isSet else { return false }
@@ -464,13 +489,15 @@ private enum PreviewSchemeSupport {
                 }
             }
 
-            if alive, let handle = try? FileHandle(forReadingFrom: file) {
-                defer { try? handle.close() }
-                try? handle.seek(toOffset: UInt64(startOffset))
-                var remaining = length
-                while remaining > 0, alive, !flag.isSet {
-                    let count = Int(min(remaining, Int64(chunkSize)))
-                    guard let chunk = try? handle.read(upToCount: count), !chunk.isEmpty else { break }
+            var remaining = length
+            var streamError: Error?
+            while remaining > 0, alive, !flag.isSet {
+                let count = Int(min(remaining, Int64(chunkSize)))
+                do {
+                    guard let chunk = try handle.read(upToCount: count), !chunk.isEmpty else {
+                        streamError = CocoaError(.fileReadUnknown)
+                        break
+                    }
                     remaining -= Int64(chunk.count)
                     alive = DispatchQueue.main.sync {
                         MainActor.assumeIsolated { () -> Bool in
@@ -479,14 +506,22 @@ private enum PreviewSchemeSupport {
                             return true
                         }
                     }
+                } catch {
+                    streamError = error
+                    break
                 }
             }
 
+            let finalError = streamError
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     completionBox.call()
                     guard !flag.isSet else { return }
-                    boxedTask.task.didFinish()
+                    if let finalError {
+                        boxedTask.task.didFailWithError(finalError)
+                    } else {
+                        boxedTask.task.didFinish()
+                    }
                 }
             }
         }
@@ -533,40 +568,87 @@ private struct SendableMainClosure: @unchecked Sendable {
     }
 }
 
-/// 预览媒体按需下载去重器：同一云端音视频/图片的并发 Range 请求共享一次底层下载任务，单个 Range 取消不误伤同文件其余请求。
+/// 预览媒体按需下载去重器：同一云端音视频/图片的并发 Range 请求共享一次底层下载任务，
+/// 单个等待者取消时立刻解除自身挂起且不误伤其余请求；全部等待者均取消后才取消底层下载任务。
 private actor PreviewCloudDownloadCoordinator {
     static let shared = PreviewCloudDownloadCoordinator()
-    private var inFlight: [String: Task<URL, Error>] = [:]
+
+    private final class InFlightEntry {
+        let id = UUID()
+        let task: Task<URL, Error>
+        var waiters: [UUID: CheckedContinuation<URL, Error>] = [:]
+        init(task: Task<URL, Error>) { self.task = task }
+    }
+
+    private var inFlight: [String: InFlightEntry] = [:]
 
     func download(file: URL, placeholderURL: URL?) async throws -> URL {
+        if Task.isCancelled { throw ICloudDownloadError.cancelled }
         let key = ICloudSyncService.normalizedPathKey(for: file)
-        let sharedTask: Task<URL, Error>
+        let waiterID = UUID()
+        let entryID: UUID
         if let existing = inFlight[key] {
-            sharedTask = existing
+            entryID = existing.id
         } else {
             let task = Task<URL, Error> {
                 try await ICloudSyncService.ensureDownloaded(
                     at: file,
                     placeholderURL: placeholderURL,
-                    timeoutSeconds: 25
+                    timeoutSeconds: 25,
+                    maxTotalTimeoutSeconds: 60
                 )
             }
-            inFlight[key] = task
-            sharedTask = task
-            Task { [key] in
-                _ = try? await task.value
-                self.clearTask(forKey: key, matching: task)
+            let created = InFlightEntry(task: task)
+            inFlight[key] = created
+            entryID = created.id
+            Task { [key, entryID] in
+                let result: Result<URL, Error>
+                do {
+                    result = .success(try await task.value)
+                } catch {
+                    result = .failure(error)
+                }
+                self.finish(key: key, entryID: entryID, result: result)
             }
         }
+
         return try await withTaskCancellationHandler {
-            try await sharedTask.value
-        } onCancel: {}
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(throwing: ICloudDownloadError.cancelled)
+                    cancelIfUnused(key: key, entryID: entryID)
+                } else if let current = inFlight[key], current.id == entryID {
+                    current.waiters[waiterID] = continuation
+                } else {
+                    continuation.resume(throwing: ICloudDownloadError.cancelled)
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(waiterID, forKey: key, entryID: entryID) }
+        }
     }
 
-    private func clearTask(forKey key: String, matching task: Task<URL, Error>) {
-        if inFlight[key] == task {
-            inFlight.removeValue(forKey: key)
+    private func finish(key: String, entryID: UUID, result: Result<URL, Error>) {
+        guard let entry = inFlight[key], entry.id == entryID else { return }
+        inFlight.removeValue(forKey: key)
+        let waiters = entry.waiters.values
+        entry.waiters.removeAll()
+        for continuation in waiters {
+            continuation.resume(with: result)
         }
+    }
+
+    private func cancelWaiter(_ id: UUID, forKey key: String, entryID: UUID) {
+        guard let entry = inFlight[key], entry.id == entryID else { return }
+        guard let continuation = entry.waiters.removeValue(forKey: id) else { return }
+        continuation.resume(throwing: ICloudDownloadError.cancelled)
+        cancelIfUnused(key: key, entryID: entryID)
+    }
+
+    private func cancelIfUnused(key: String, entryID: UUID) {
+        guard let entry = inFlight[key], entry.id == entryID, entry.waiters.isEmpty else { return }
+        inFlight.removeValue(forKey: key)
+        entry.task.cancel()
     }
 }
 
@@ -642,6 +724,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
     let revision: Int
     let workspaceRootURL: URL?
     let documentDirectoryURL: URL?
+    var isICloudWorkspace: Bool = false
     let initialLine: Double
     let allowRemoteMedia: Bool
     let bodyFontSize: CGFloat
@@ -676,6 +759,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
         let assetHandler = WorkspaceAssetSchemeHandler()
         assetHandler.workspaceRootURL = workspaceRootURL
         assetHandler.fallbackDocumentDirectoryURL = documentDirectoryURL
+        assetHandler.isICloudWorkspace = isICloudWorkspace
         context.coordinator.schemeHandler = previewHandler
         context.coordinator.assetHandler = assetHandler
 
@@ -744,6 +828,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
         coord.parent = self
         coord.assetHandler?.workspaceRootURL = workspaceRootURL
         coord.assetHandler?.fallbackDocumentDirectoryURL = documentDirectoryURL
+        coord.assetHandler?.isICloudWorkspace = isICloudWorkspace
         webView.overrideUserInterfaceStyle = theme.uiStyle
 
         onRegisterSnapshotProvider? { [weak coord] quality in
@@ -1077,6 +1162,14 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 return
             }
             let href = linkURL.absoluteString
+            // 页内 #锚点 被 WebKit 按 <base href="mdmde-asset://ws/目录/"> 解析后不弹出「打开文稿 / 拷贝内部地址」菜单
+            if href.lowercased().hasPrefix(WorkspaceAssetSchemeHandler.origin),
+               let hashIdx = href.firstIndex(of: "#"),
+               href[..<hashIdx].hasSuffix("/")
+            {
+                completionHandler(nil)
+                return
+            }
             let config = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 let openAction = UIAction(title: "打开链接", image: UIImage(systemName: "arrow.up.right.square")) { _ in
                     self?.parent.onOpenLink(href, nil)

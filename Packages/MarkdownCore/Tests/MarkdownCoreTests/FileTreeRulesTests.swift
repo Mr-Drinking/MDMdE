@@ -132,10 +132,12 @@ final class FileTreeRulesTests: XCTestCase {
     }
 
     func testNamesAndReservedRootAliases() {
-        for name in ["inbox", "INBOX", "iNbOx", " Inbox ", "斟酌（根目录）"] {
+        for name in ["inbox", "INBOX", "iNbOx", " Inbox ", "外部文稿"] {
             XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName(name))
             XCTAssertTrue(FileTreeCreateRules.isValidItemName(name))
         }
+        // 去掉虚拟根目录分组后，普通文件夹可用任意非保留名
+        XCTAssertTrue(FileTreeCreateRules.isValidAppRootFolderName("斟酌（根目录）"))
         for name in [" ", "..", ".草稿", " .草稿.md", "a:b", "a/b", "a\0b"] {
             XCTAssertFalse(FileTreeCreateRules.isValidItemName(name))
         }

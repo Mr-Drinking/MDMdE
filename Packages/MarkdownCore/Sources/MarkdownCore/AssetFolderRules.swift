@@ -31,11 +31,26 @@ public struct AssetFolderSetting: Codable, Equatable, Sendable {
 public enum AssetFolderRules {
     public static let defaultFolderName = "assets"
 
-    /// 检查用户填的文件夹名，返回去掉首尾空白后的名字。空的、带「/」或「:」的不行；
+    /// 检查用户填的文件夹名，返回 NFC 规范化并去掉首尾空白后的名字。空的、带「/」「:」或 NUL 的不行；
     /// 以「.」开头的也不行：文件面板不显示点开头的文件夹，用户会找不到自己的附件。
-    public static func validatedFolderName(_ raw: String) -> String? {
-        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), !name.contains(":") else { return nil }
+    /// 若用于根目录散文件（`forbiddingReservedRootNames == true`），额外禁止与系统保留目录（`Inbox`、`外部文稿`）撞名。
+    public static func validatedFolderName(
+        _ raw: String,
+        forbiddingReservedRootNames: Bool = false
+    ) -> String? {
+        let name = FileNameCollisionRules.normalizedNFC(raw)
+        guard !name.isEmpty,
+              !name.hasPrefix("."),
+              !name.contains("/"),
+              !name.contains(":"),
+              !name.utf8.contains(0)
+        else { return nil }
+        if forbiddingReservedRootNames {
+            let reserved = ["Inbox", "外部文稿"]
+            if reserved.contains(where: { FileNameCollisionRules.equalsCaseInsensitively($0, name) }) {
+                return nil
+            }
+        }
         return name
     }
 

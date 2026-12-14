@@ -74,9 +74,9 @@ public enum AttachmentMarkup {
                 scalars.append(scalar)
             }
         }
-        var name = String(scalars).trimmingCharacters(in: .whitespaces)
+        var name = FileNameCollisionRules.normalizedNFC(String(scalars))
         while name.hasPrefix(".") { name.removeFirst() }
-        return name.trimmingCharacters(in: .whitespaces)
+        return FileNameCollisionRules.normalizedNFC(name)
     }
 
     /// 链接文字里的 `\`、`[`、`]` 要转义，否则链接在 Markdown 里断开。

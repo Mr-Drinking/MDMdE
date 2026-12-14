@@ -102,8 +102,6 @@ private struct DocumentSessionContentView: View {
     @State private var previewInitialLine: Double = 0
     @State private var previewCrashed = false
     @State private var previewActions = PreviewActions()
-    @State private var showsConvertConfirmation = false
-    @State private var showsReloadConfirmation = false
 
     // 网页视图建立时注册重载动作，注册本身无需触发页面更新。
     private final class PreviewActions {
@@ -206,28 +204,6 @@ private struct DocumentSessionContentView: View {
                 }
             }
         }
-        .confirmationDialog(
-            "转为UTF-8并编辑？",
-            isPresented: $showsConvertConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button("转为UTF-8并编辑") {
-                session.confirmConvertToUTF8AndEdit()
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("保存时会改用UTF-8编码写回这个文件。只用旧编码打开它的其他App可能显示乱码。")
-        }
-        .alert("重新载入磁盘版本？", isPresented: $showsReloadConfirmation) {
-            Button("取消", role: .cancel) {}
-            Button("放弃改动并重新载入", role: .destructive) {
-                Task {
-                    await session.resolveConflictByReloadingDisk()
-                }
-            }
-        } message: {
-            Text("这会丢弃在斟酌里尚未保存的改动。")
-        }
     }
 
     /// 进入并排：由编辑区领头；刚才在仅预览里滚过的话（竖屏看预览再转到横屏、长按改成并排），两边都对到预览正看着的那一行。
@@ -316,6 +292,7 @@ private struct DocumentSessionContentView: View {
             revision: session.textRevision,
             workspaceRootURL: model.store.workspaceRootURL(forDocumentPath: path),
             documentDirectoryURL: session.fileURL.deletingLastPathComponent(),
+            isICloudWorkspace: model.store.isInICloudWorkspace(path),
             initialLine: previewInitialLine,
             allowRemoteMedia: session.allowRemoteMedia,
             bodyFontSize: model.editorPreferences.resolvedBodyPointSize,
@@ -391,10 +368,7 @@ private struct DocumentSessionContentView: View {
             }
             .buttonStyle(.bordered)
             Button("关闭标签页", role: .destructive) {
-                Task {
-                    await model.sessions.discardAndRemove(prefix: path)
-                    model.closeTab(tabID)
-                }
+                model.closeDeletedDocumentTab(tabID)
             }
             .buttonStyle(.borderedProminent)
         }
@@ -404,7 +378,7 @@ private struct DocumentSessionContentView: View {
         BannerCard(tint: .orange, symbol: "exclamationmark.triangle.fill") {
             Text("这篇文稿在别处被修改了")
                 .font(.subheadline.weight(.semibold))
-            Text("解决冲突后可继续编辑。保留你的版本时，磁盘上的版本会存成“冲突副本”。")
+            Text("解决冲突后可继续编辑。未选中的不同版本会自动另存为“冲突副本”。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         } actions: {
@@ -414,6 +388,7 @@ private struct DocumentSessionContentView: View {
                         Button(versionTitle(version)) {
                             Task {
                                 await session.resolveConflict(using: version)
+                                await model.store.rescanAllWorkspacesAsync()
                             }
                         }
                     }
@@ -421,7 +396,7 @@ private struct DocumentSessionContentView: View {
                 .buttonStyle(.bordered)
             }
             Button("重新载入…") {
-                showsReloadConfirmation = true
+                model.pendingConflictReloadPath = path
             }
             .buttonStyle(.bordered)
             Button("保留我的版本") {
@@ -444,7 +419,7 @@ private struct DocumentSessionContentView: View {
                 .foregroundStyle(.secondary)
         } actions: {
             Button("转为UTF-8并编辑…") {
-                showsConvertConfirmation = true
+                model.pendingUTF8ConvertPath = path
             }
             .buttonStyle(.borderedProminent)
         }

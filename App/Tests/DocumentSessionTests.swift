@@ -107,7 +107,7 @@ final class DocumentSessionTests: XCTestCase {
 
         await session.resolveConflictByKeepingLocal()
         XCTAssertFalse(session.hasExternalConflict)
-        let folder = URL.documentsDirectory.appending(path: WorkspaceStore.standaloneWorkspaceName, directoryHint: .isDirectory)
+        let folder = URL.documentsDirectory.appending(path: WorkspaceStore.standaloneFolderName, directoryHint: .isDirectory)
         let backup = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
             .first { $0.lastPathComponent.hasPrefix("审计 (冲突副本") })
         defer { try? FileManager.default.removeItem(at: backup) }
@@ -294,6 +294,80 @@ final class DocumentSessionTests: XCTestCase {
         _ = await session.closeDocument()
     }
 
+    func testResolveConflictByReloadingDiskPreservesUnsavedLocalBackup() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        session.applyExternalBatchReplacement("尚未保存的本地草稿。\n")
+        try replaceDiskText("磁盘上的较新版本。\n", at: url)
+        await session.checkExternalModification()
+        XCTAssertTrue(session.hasExternalConflict)
+
+        await session.resolveConflictByReloadingDisk()
+        XCTAssertFalse(session.hasExternalConflict)
+        XCTAssertEqual(session.currentText, "磁盘上的较新版本。\n")
+
+        let backup = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.contains("冲突副本") })
+        XCTAssertEqual(try String(contentsOf: backup, encoding: .utf8), "尚未保存的本地草稿。\n")
+        _ = await session.closeDocument()
+    }
+
+    func testRemoteDeletionKeepsSessionMountedAndPreventsWriteBack() async throws {
+        let suite = "mdmde.remoteDelete.\(UUID().uuidString)"
+        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let docs = root.appending(path: "Documents", directoryHint: .isDirectory)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: docs)
+        let shared = SharedAppStore(store: store, defaults: defaults)
+        let win = WindowModel(shared: shared, isPrimaryWindow: false)
+
+        let path = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "远端删除测试")
+        let url = try XCTUnwrap(store.url(for: path))
+        win.openFile(path)
+        let session = try XCTUnwrap(win.documentSession(for: path))
+        for _ in 0..<150 where !session.isLoaded { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(session.isLoaded)
+
+        // 模拟本地已有未保存编辑后，远端/外部删除文件并触发重扫
+        session.applyExternalBatchReplacement("远端删除前尚未落盘的文字\n")
+        session.document.onPresentedItemWillBeDeleted?()
+        try FileManager.default.removeItem(at: url)
+        await store.rescanAllWorkspacesAsync()
+
+        XCTAssertTrue(session.wasDeletedRemotely)
+        XCTAssertFalse(store.isFile(path))
+        // 即使索引已无此路径，窗口仍能取回带 wasDeletedRemotely 标记的会话，供「已删除」横幅与「另存副本」停留显示
+        XCTAssertTrue(win.documentSession(for: path) === session)
+        let flushed = await session.flushSaveIfNeeded()
+        XCTAssertFalse(flushed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "已远端删除的文稿绝不能被自动保存复活")
+
+        // 关闭标签页后，若无其他窗口打开该文稿，会话应被清理出池
+        win.closeDeletedDocumentTab(win.selectedID)
+        for _ in 0..<150 where shared.sessions.existingSession(for: path) != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(shared.sessions.existingSession(for: path))
+    }
+
+    func testExternalMoveToTrashMarksSessionDeletedRemotely() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        let trashURL = directory.appending(path: ".Trash/审计.md")
+        session.document.onPresentedItemDidMove?(trashURL)
+        XCTAssertTrue(session.wasDeletedRemotely)
+        XCTAssertTrue(session.document.isWriteBlocked)
+        let saved = await session.flushSaveIfNeeded()
+        XCTAssertFalse(saved)
+        await session.discardAndCloseDocument()
+    }
+
     private func makeDocument() throws -> (directory: URL, url: URL) {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -311,9 +385,9 @@ final class DocumentSessionTests: XCTestCase {
     ) async -> DocumentSession {
         let session = DocumentSession(
             logicalPath: path, fileURL: url, isStandaloneFile: standalone,
-            preferences: EditorPreferences(), onOpenLink: { _, _ in }, onShowToast: onShowToast,
+            preferences: EditorPreferences(), onOpenLink: { _, _, _ in }, onShowToast: onShowToast,
             onSaveError: { XCTFail($0) },
-            assetFolderSetting: { assetSetting },
+            assetFolderSetting: { _ in assetSetting },
             onFilesChanged: {}
         )
         await session.startOpening(snapshot: nil).value

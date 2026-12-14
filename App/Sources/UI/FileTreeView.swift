@@ -7,10 +7,10 @@
 //     「＋」新建时若对应位置的「斟酌笔记」存在就建在其下，否则建在根目录，弹窗提示长按文件夹可用「在此处…」；
 //     指定文件夹的新建与导入仍在长按菜单的「在此处…」（文件夹）、「在此目录…」（文件）里。打开是原地读写，导入是拷进 App；
 //     窄屏常驻面板的标题是行内大标题，往下翻列表时整条导航栏收起、一往回翻就恢复（同「查找」，作者定，2026-12-10）；
-//   · 三个分区：本地工作区（Workspace/，含其中的本地 Git 仓库）、iCloud工作区（iCloud/）、我的iPhone/我的iPad（iPhone/或iPad/，外部文件夹、外部 Git 与外部文稿）；
+//   · 三个分区：本地工作区（Workspace/，含其中的本地 Git 仓库与根目录散文稿）、iCloud工作区（iCloud/，含根目录散文稿）、我的iPhone/我的iPad（iPhone/或iPad/，外部文件夹、外部 Git 与外部文稿）；
 //   · 窄屏分组列表的行分隔线按相邻两行里较浅的层级对齐（MarkdownCore.FileTreeSeparatorRules）；
-//   · 根文件夹图标：Git 仓库用橙色实心带齿轮文件夹，iCloud 用青色实心带云朵角标文件夹，外部文稿用 tray.full，普通文件夹用 folder；
-//   · 当前打开的文件行不加粗图标和文件名，只靠系统选中颜色区分；
+//   · 根文件夹图标：Git 仓库用橙色实心带齿轮文件夹，iCloud 用天蓝色实心带等距镂空云朵角标文件夹，外部文稿用 tray.full，普通文件夹用 folder；
+//   · 当前标签页路径上的全部节点（根工作区、各级父文件夹、当前文稿，不含分区标题）统一以浅灰行底高亮；
 //   · 节标题用 Section(_:isExpanded:) 的系统样式；边栏不铺不透明底色，由系统画玻璃；
 //   · 长按菜单整体照 0.1.3（顶行拷贝、剪切、共享；在此处粘贴；打开时间线），用词按 Apple 的叫法，用不了的项隐藏而不是变灰；
 //   · 向右滑出「收藏」，向左滑出「删除」「重新命名」。
@@ -50,20 +50,19 @@ struct FileTreePanel: View {
 
     private var fileList: some View {
         ScrollViewReader { proxy in
-            List(selection: Binding<String?>(
-                get: { model.currentDocument },
-                set: { _ in }
-            )) {
+            List {
                 ForEach(WorkspaceSection.allCases) { section in
                     let groupWorkspaces = model.store.workspaces(in: section)
+                    let looseFiles = model.store.rootLooseFiles(in: section)
+                    let isSectionEmpty = groupWorkspaces.isEmpty && looseFiles.isEmpty
                     let showsEmptySection = section == .workspace
                         || (section == .iCloud && model.store.isICloudContainerAvailable)
-                    if !groupWorkspaces.isEmpty || showsEmptySection {
+                    if !isSectionEmpty || showsEmptySection {
                         Section(sectionTitle(section), isExpanded: Binding(
                             get: { model.isLocationSectionExpanded(section) },
                             set: { model.setLocationSectionExpanded(section, $0) }
                         )) {
-                            if groupWorkspaces.isEmpty {
+                            if isSectionEmpty {
                                 if section == .iCloud {
                                     Button {
                                         model.requestCreateInICloud(.folder)
@@ -88,9 +87,25 @@ struct FileTreePanel: View {
                                     }
                                 }
                             } else {
-                                let separatorOutdents = separatorOffsets(in: section, workspaces: groupWorkspaces)
+                                let separatorOutdents = separatorOffsets(
+                                    in: section,
+                                    workspaces: groupWorkspaces,
+                                    looseFiles: looseFiles
+                                )
                                 ForEach(groupWorkspaces) { ws in
-                                    RootWorkspaceRow(workspace: ws, separatorOutdents: separatorOutdents)
+                                    RootWorkspaceRow(
+                                        workspace: ws,
+                                        isSheet: isSheet,
+                                        separatorOutdents: separatorOutdents
+                                    )
+                                }
+                                ForEach(looseFiles, id: \.self) { path in
+                                    FileTreeFileRow(
+                                        path: path,
+                                        isSheet: isSheet,
+                                        parentHighlighted: false,
+                                        separatorOutdents: separatorOutdents
+                                    )
                                 }
                             }
                         }
@@ -117,15 +132,19 @@ struct FileTreePanel: View {
         }
     }
 
-    private func separatorOffsets(in section: WorkspaceSection, workspaces: [WorkspaceRecord]) -> [String: Int] {
+    private func separatorOffsets(
+        in section: WorkspaceSection,
+        workspaces: [WorkspaceRecord],
+        looseFiles: [String]
+    ) -> [String: Int] {
         guard isSheet, model.isLocationSectionExpanded(section) else { return [:] }
         let reauthNames = Set(workspaces.filter(\.bookmarkNeedsReauth).map(\.name))
         return FileTreeSeparatorRules.outdentLevelsByPath(
-            roots: workspaces.map(\.name),
+            roots: workspaces.map(\.name) + looseFiles,
             expanded: model.expanded,
             isFolder: { model.store.isFolder($0) },
             children: { model.store.children(of: $0) },
-            canExpandRoot: { !reauthNames.contains($0) }
+            canExpandRoot: { model.store.isFolder($0) && !reauthNames.contains($0) }
         )
     }
 
@@ -193,11 +212,14 @@ struct FileTreePanel: View {
 
 private struct RootWorkspaceRow: View {
     let workspace: WorkspaceRecord
+    let isSheet: Bool
     let separatorOutdents: [String: Int]
     @Environment(WindowModel.self) private var model
 
     var body: some View {
         let path = workspace.name
+        let isOnActivePath = model.activeTreePathSet.contains(path)
+        let syncStatus = model.store.syncStatus(for: path)
 
         if workspace.bookmarkNeedsReauth {
             HStack(spacing: 10) {
@@ -214,6 +236,7 @@ private struct RootWorkspaceRow: View {
                 }
                 .buttonStyle(.bordered)
             }
+            .listRowBackground(FileTreeHighlight.rowBackground(isHighlighted: isOnActivePath, parentHighlighted: false, isSheet: isSheet))
             .swipeActions(edge: .trailing) {
                 if workspace.isExternalBookmark {
                     Button("移除", systemImage: "minus.circle", role: .destructive) {
@@ -226,14 +249,19 @@ private struct RootWorkspaceRow: View {
                 get: { model.expanded.contains(path) },
                 set: { model.setExpanded(path, $0) }
             )) {
-                TreeRowsView(paths: model.store.children(of: path), separatorOutdents: separatorOutdents)
+                TreeRowsView(
+                    paths: model.store.children(of: path),
+                    isSheet: isSheet,
+                    parentHighlighted: isOnActivePath,
+                    separatorOutdents: separatorOutdents
+                )
             } label: {
                 Label {
                     HStack(spacing: 6) {
                         Text(workspace.displayName).lineLimit(1)
                         Spacer(minLength: 4)
-                        ICloudStatusBadgeView(status: model.store.syncStatus(for: path))
-                        if workspace.hasGitInsideICloudWarning {
+                        ICloudStatusBadgeView(status: syncStatus)
+                        if workspace.hasGitInsideICloudWarning && syncStatus != .hasConflict {
                             Image(systemName: "exclamationmark.icloud")
                                 .font(.caption)
                                 .foregroundStyle(.orange)
@@ -253,6 +281,7 @@ private struct RootWorkspaceRow: View {
                     FolderContextMenuItems(path: path, workspace: workspace, anchor: anchor)
                 }
             }
+            .listRowBackground(FileTreeHighlight.rowBackground(isHighlighted: isOnActivePath, parentHighlighted: false, isSheet: isSheet))
             .id(path)
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if workspace.isExternalBookmark {
@@ -269,8 +298,30 @@ private struct RootWorkspaceRow: View {
     }
 }
 
+private enum FileTreeHighlight {
+    /// 与系统列表选中态一致的浅灰行底，用于高亮当前标签页路径上的全部文件夹与文稿。
+    /// 窄屏分组卡片（`isSheet == true`）铺满单元格由分组圆角裁切；宽屏边栏（`isSheet == false`）用原生胶囊圆角与邻行轻留缝。
+    /// 当父级 `DisclosureGroup` 处于高亮态时，未命中的子行显式恢复默认底色，避免 SwiftUI 将外层 `.listRowBackground` 继承给无关兄弟行。
+    @ViewBuilder
+    static func rowBackground(isHighlighted: Bool, parentHighlighted: Bool, isSheet: Bool) -> some View {
+        if isHighlighted {
+            if isSheet {
+                Color(.secondarySystemFill)
+            } else {
+                Capsule(style: .continuous)
+                    .fill(Color(.secondarySystemFill))
+                    .padding(.vertical, 1.5)
+            }
+        } else if parentHighlighted {
+            isSheet ? Color(.secondarySystemGroupedBackground) : Color.clear
+        }
+    }
+}
+
 private struct TreeRowsView: View {
     let paths: [String]
+    let isSheet: Bool
+    let parentHighlighted: Bool
     let separatorOutdents: [String: Int]
     @Environment(WindowModel.self) private var model
 
@@ -279,18 +330,29 @@ private struct TreeRowsView: View {
             if model.store.isFolder(path) {
                 folderRow(path)
             } else {
-                fileRow(path)
+                FileTreeFileRow(
+                    path: path,
+                    isSheet: isSheet,
+                    parentHighlighted: parentHighlighted,
+                    separatorOutdents: separatorOutdents
+                )
             }
         }
     }
 
     private func folderRow(_ path: String) -> some View {
         let outdent = separatorOutdents[path] ?? 0
+        let isOnActivePath = model.activeTreePathSet.contains(path)
         return DisclosureGroup(isExpanded: Binding(
             get: { model.expanded.contains(path) },
             set: { model.setExpanded(path, $0) }
         )) {
-            TreeRowsView(paths: model.store.children(of: path), separatorOutdents: separatorOutdents)
+            TreeRowsView(
+                paths: model.store.children(of: path),
+                isSheet: isSheet,
+                parentHighlighted: isOnActivePath,
+                separatorOutdents: separatorOutdents
+            )
         } label: {
             Label {
                 HStack(spacing: 6) {
@@ -314,6 +376,7 @@ private struct TreeRowsView: View {
                 dimensions[.listRowSeparatorLeading] - CGFloat(outdent) * FileTreePanel.disclosureIndentStep
             }
         }
+        .listRowBackground(FileTreeHighlight.rowBackground(isHighlighted: isOnActivePath, parentHighlighted: parentHighlighted, isSheet: isSheet))
         .id(path)
         .swipeActions(edge: .leading) {
             FavoriteSwipeButton(path: path)
@@ -328,15 +391,24 @@ private struct TreeRowsView: View {
             .tint(.orange)
         }
     }
+}
 
-    private func fileRow(_ path: String) -> some View {
+private struct FileTreeFileRow: View {
+    let path: String
+    let isSheet: Bool
+    let parentHighlighted: Bool
+    let separatorOutdents: [String: Int]
+    @Environment(WindowModel.self) private var model
+
+    var body: some View {
         let isCurrent = model.currentDocument == path
+        let isOnActivePath = model.activeTreePathSet.contains(path)
         let isFavorite = model.isFavorite(path)
         let isEditable = model.store.isEditableTextFile(path)
         let syncStatus = model.store.syncStatus(for: path)
         let outdent = separatorOutdents[path] ?? 0
 
-        return Button {
+        Button {
             model.openFileFromFileTree(path)
         } label: {
             Label {
@@ -359,8 +431,7 @@ private struct TreeRowsView: View {
         .alignmentGuide(.listRowSeparatorLeading) { dimensions in
             dimensions[.listRowSeparatorLeading] - CGFloat(outdent) * FileTreePanel.disclosureIndentStep
         }
-        // 选择绑定是 String?，标签也要是可选类型才对得上（系统边栏的选中高亮）
-        .tag(Optional(path))
+        .listRowBackground(FileTreeHighlight.rowBackground(isHighlighted: isOnActivePath, parentHighlighted: parentHighlighted, isSheet: isSheet))
         .id(path)
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .swipeActions(edge: .leading) {
@@ -379,7 +450,6 @@ private struct TreeRowsView: View {
             FileContextMenuItems(path: path, anchor: anchor)
         }
     }
-
 }
 
 private struct ICloudStatusBadgeView: View {
@@ -470,7 +540,7 @@ private struct FolderContextMenuItems: View {
                     model.duplicate(path: path)
                 }
             }
-            AddItemsMenu(title: "在此处…", folder: path)
+            AddItemsMenu(title: "在此处…", destination: .folder(path))
             if model.store.canRequestDownload(for: path) {
                 Button("立即下载", systemImage: "icloud.and.arrow.down") {
                     model.requestDownloadICloudItem(path)
@@ -544,6 +614,13 @@ private struct FileContextMenuItems: View {
 
     private var parentFolder: String { WorkspacePath.parent(of: path) }
     private var isStandalone: Bool { model.store.isStandaloneFile(at: path) }
+    private var addDestination: CreateItemDestination? {
+        if !parentFolder.isEmpty {
+            return .folder(parentFolder)
+        }
+        guard model.store.isRootLooseFile(path) else { return nil }
+        return WorkspacePath.isICloudContainerPath(path) ? .iCloudDocumentsRoot : .appDocumentsRoot
+    }
 
     var body: some View {
         ControlGroup {
@@ -575,7 +652,7 @@ private struct FileContextMenuItems: View {
         }
 
         Section {
-            if model.canPasteFileTreeItem(intoFolder: parentFolder) {
+            if !parentFolder.isEmpty, model.canPasteFileTreeItem(intoFolder: parentFolder) {
                 Button("在此处粘贴", systemImage: "doc.on.clipboard") {
                     model.pasteFileTreeItem(intoFolder: parentFolder)
                 }
@@ -584,11 +661,13 @@ private struct FileContextMenuItems: View {
                 Button("移动到…", systemImage: "folder") {
                     model.requestMove([path])
                 }
+                Button("复制", systemImage: "plus.square.on.square") {
+                    model.duplicate(path: path)
+                }
             }
-            Button("复制", systemImage: "plus.square.on.square") {
-                model.duplicate(path: path)
+            if let addDestination {
+                AddItemsMenu(title: "在此目录…", destination: addDestination)
             }
-            AddItemsMenu(title: "在此目录…", folder: parentFolder)
         }
 
         if !model.store.isInICloudWorkspace(path) {
@@ -616,35 +695,67 @@ private struct FileContextMenuItems: View {
     }
 }
 
-/// 长按菜单里的「在此处…」（文件夹）、「在此目录…」（文件所在的文件夹）：点进去新建或导入（作者定，2026-12-12）。
-/// 导入是拷进这个文件夹，原件不动。「外部文稿」里不显示；「斟酌（根目录）」下不建、不导入文件夹。
+/// 长按菜单里的「在此处…」（文件夹）、「在此目录…」（文件所在的文件夹或工作区根目录）：点进去新建或导入（作者定，2026-12-12）。
+/// 导入是拷进目标位置，原件不动。「外部文稿」里不显示。
 private struct AddItemsMenu: View {
     let title: String
-    let folder: String
+    let destination: CreateItemDestination
     @Environment(WindowModel.self) private var model
 
+    private var canAdd: Bool {
+        switch destination {
+        case .folder(let folder):
+            return model.canAddItems(in: folder)
+        case .builtIn(let name):
+            return model.canAddItems(in: name)
+        case .iCloudBuiltIn(let name):
+            return model.canAddItems(in: WorkspacePath.iCloudLogicalRoot(forFolderName: name))
+        case .appDocumentsRoot:
+            return true
+        case .iCloudDocumentsRoot:
+            return model.store.isICloudContainerAvailable
+        }
+    }
+
     var body: some View {
-        if model.canAddItems(in: folder) {
-            let allowsFolders = model.canAddFolders(in: folder)
+        if canAdd {
             Menu {
                 Section {
                     Button("新建文稿", systemImage: "square.and.pencil") {
-                        model.requestCreateDocument(in: folder)
+                        switch destination {
+                        case .folder(let folder):
+                            model.requestCreateDocument(in: folder)
+                        case .builtIn(let name):
+                            model.requestCreateDocument(in: name)
+                        case .iCloudBuiltIn(let name):
+                            model.requestCreateDocument(in: WorkspacePath.iCloudLogicalRoot(forFolderName: name))
+                        case .appDocumentsRoot:
+                            model.requestCreateInLocalWorkspaceRoot(.file)
+                        case .iCloudDocumentsRoot:
+                            model.requestCreateInICloud(.file)
+                        }
                     }
-                    if allowsFolders {
-                        Button("新建文件夹", systemImage: "folder.badge.plus") {
+                    Button("新建文件夹", systemImage: "folder.badge.plus") {
+                        switch destination {
+                        case .folder(let folder):
                             model.requestCreateFolder(in: folder)
+                        case .builtIn(let name):
+                            model.requestCreateFolder(in: name)
+                        case .iCloudBuiltIn(let name):
+                            model.requestCreateFolder(in: WorkspacePath.iCloudLogicalRoot(forFolderName: name))
+                        case .appDocumentsRoot:
+                            model.requestCreateInLocalWorkspaceRoot(.folder)
+                        case .iCloudDocumentsRoot:
+                            model.requestCreateInICloud(.folder)
                         }
                     }
                 }
                 Section {
                     Button("导入文件…", systemImage: "square.and.arrow.down") {
-                        model.requestImportFiles(into: folder)
+                        model.requestImportFiles(into: destination)
                     }
-                    if allowsFolders {
-                        Button("导入文件夹…", systemImage: "square.and.arrow.down.on.square") {
-                            model.requestImportFolder(into: folder)
-                        }
+                    Button("导入文件夹…", systemImage: "square.and.arrow.down.on.square") {
+                        model.requestImportFolder(into: destination)
                     }
                 }
             } label: {
@@ -684,9 +795,22 @@ private struct FavoriteSwipeButton: View {
     }
 }
 
-/// iCloud 文件夹组合图标：实心文件夹叠加右下角镂空云朵角标（与橙色齿轮 Git 文件夹风格统一，青色，作者定 2026-12-14）。
+/// iCloud 文件夹组合图标：实心文件夹叠加右下角等距镂空云朵角标（iCloud 天蓝色，12 方向各向同性径向扩展保证四周拼接间距严格一致）。
 struct ICloudFolderIcon: View {
-    var tint: Color = .cyan
+    /// 适配深浅色的 iCloud 云盘天蓝色（浅色 `#2B9BF0` / 深色 `#4AB3FF`）。
+    static let defaultTint = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0x4A / 255.0, green: 0xB3 / 255.0, blue: 1.0, alpha: 1.0)
+            : UIColor(red: 0x2B / 255.0, green: 0x9B / 255.0, blue: 0xF0 / 255.0, alpha: 1.0)
+    })
+
+    private static let cutoutDirections: [(cos: CGFloat, sin: CGFloat)] = (0..<12).map { index in
+        let angle = CGFloat(index) * (.pi * 2 / 12)
+        return (cos(angle), sin(angle))
+    }
+
+    var tint: Color = Self.defaultTint
+    @ScaledMetric(relativeTo: .body) private var canvasPadding: CGFloat = 8
 
     var body: some View {
         Image(systemName: "folder.fill")
@@ -694,11 +818,21 @@ struct ICloudFolderIcon: View {
                 GeometryReader { proxy in
                     let dx = proxy.size.width * 0.22
                     let dy = proxy.size.height * 0.18
-                    Image(systemName: "icloud.fill")
-                        .scaleEffect(0.62)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                        .offset(x: dx, y: dy)
-                        .blendMode(.destinationOut)
+                    let gap = max(1.3, min(proxy.size.width, proxy.size.height) * 0.088)
+                    ZStack {
+                        Image(systemName: "icloud.fill")
+                            .scaleEffect(0.46)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                            .offset(x: dx, y: dy)
+                        ForEach(0..<Self.cutoutDirections.count, id: \.self) { index in
+                            let dir = Self.cutoutDirections[index]
+                            Image(systemName: "icloud.fill")
+                                .scaleEffect(0.46)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                                .offset(x: dx + dir.cos * gap, y: dy + dir.sin * gap)
+                        }
+                    }
+                    .blendMode(.destinationOut)
                 }
             }
             .compositingGroup()
@@ -713,14 +847,15 @@ struct ICloudFolderIcon: View {
                 }
             }
             .foregroundStyle(tint)
-            // 先离屏栅格化再交给侧边栏液态玻璃着色，确保镂空缝隙在 iPad 侧边栏里也清晰可见；四周留白防止角标被裁切
-            .padding(6)
+            // 先离屏栅格化再交给侧边栏液态玻璃着色，确保等距镂空缝隙在侧边栏也清晰可见；留白随动态字体缩放，大字号不裁切
+            .padding(canvasPadding)
             .drawingGroup()
-            .padding(-6)
+            .padding(-canvasPadding)
+            .accessibilityHidden(true)
     }
 }
 
-/// 根工作区文件夹图标：Git 仓库用橙色实心带齿轮文件夹，iCloud 用青色实心带云朵角标文件夹，外部文稿用 `tray.full`，其余用普通空心文件夹。
+/// 根工作区文件夹图标：Git 仓库用橙色实心带齿轮文件夹，iCloud 用天蓝色实心带云朵角标文件夹，外部文稿用 `tray.full`，其余用普通空心文件夹。
 struct WorkspaceFolderIcon: View {
     let workspace: WorkspaceRecord
 

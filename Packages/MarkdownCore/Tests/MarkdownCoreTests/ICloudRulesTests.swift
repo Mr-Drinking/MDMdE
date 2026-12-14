@@ -462,14 +462,16 @@ final class ICloudRulesTests: XCTestCase {
             showsLongPressHint: false
         )
         XCTAssertEqual(prompt, "在iCloud根目录中创建。不填名称则使用“未命名文件夹”。")
-        XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName("斟酌（iCloud根目录）"))
+        XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName("Inbox"))
+        XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName("外部文稿"))
 
         XCTAssertTrue(ICloudWorkspaceRules.isGitInsideICloud(hasGitDirectory: true, isInICloud: true))
         XCTAssertFalse(ICloudWorkspaceRules.isGitInsideICloud(hasGitDirectory: true, isInICloud: false))
         XCTAssertTrue(ICloudWorkspaceRules.isMobileDocumentsPath("/var/mobile/Library/Mobile Documents/iCloud~io~github~mr-drinking~mdmde/Documents"))
         XCTAssertFalse(ICloudWorkspaceRules.isMobileDocumentsPath("/var/mobile/Containers/Data/Application/Documents"))
+        XCTAssertFalse(ICloudWorkspaceRules.isMobileDocumentsPath("/Volumes/USB/Mobile Documents/note.md"))
 
-        // 外部 iCloud 路径判定：App 专属容器内放行，容器外的 iCloud 路径一律拦截
+        // 外部云盘路径判定：App 专属容器（即便 appICloudDocumentsPath 尚未解析）准确识别为自家容器，外部 iCloud 与第三方云盘一律拦截
         let appContainer = "/private/var/mobile/Library/Mobile Documents/iCloud~io~github~mr-drinking~mdmde/Documents"
         XCTAssertFalse(ICloudWorkspaceRules.isExternalICloudPath(
             "/var/mobile/Library/Mobile Documents/iCloud~io~github~mr-drinking~mdmde/Documents/斟酌笔记/今天.md",
@@ -486,15 +488,128 @@ final class ICloudRulesTests: XCTestCase {
             isUbiquitous: true,
             appICloudDocumentsPath: appContainer
         ))
-        XCTAssertTrue(ICloudWorkspaceRules.isExternalICloudPath(
+        // 自家容器在未加载/关闭态下不被误判成外部云盘
+        XCTAssertTrue(ICloudWorkspaceRules.isOwnICloudContainerPath(
+            "/var/mobile/Library/Mobile Documents/iCloud~io~github~mr-drinking~mdmde/Documents/斟酌笔记",
+            containerIdentifier: "iCloud.io.github.mr-drinking.mdmde",
+            appICloudDocumentsPath: nil
+        ))
+        XCTAssertFalse(ICloudWorkspaceRules.isExternalICloudPath(
             "/var/mobile/Library/Mobile Documents/iCloud~io~github~mr-drinking~mdmde/Documents/斟酌笔记",
             isUbiquitous: true,
             appICloudDocumentsPath: nil
+        ))
+        // 第三方云盘（isUbiquitous == true 且不在自家容器）同样拦截
+        XCTAssertTrue(ICloudWorkspaceRules.isExternalICloudPath(
+            "/var/mobile/Containers/Shared/AppGroup/Dropbox/notes.md",
+            isUbiquitous: true,
+            appICloudDocumentsPath: appContainer
         ))
         XCTAssertFalse(ICloudWorkspaceRules.isExternalICloudPath(
             "/var/mobile/Containers/Data/Application/123/Documents/斟酌笔记",
             isUbiquitous: false,
             appICloudDocumentsPath: appContainer
         ))
+    }
+
+    func testAuditFixesMergedUploadErrorUnionFavoritesAndEnumValidation() {
+        // 1. 纯上传错误合并后不翻成可「立即下载」
+        let uploadErr = ICloudItemAvailability.evaluate(
+            realFileExists: true,
+            placeholderExists: false,
+            downloadStage: .current,
+            isDownloading: false,
+            hasDownloadingError: false,
+            isUploading: false,
+            hasUploadingError: true,
+            hasUnresolvedConflicts: false
+        )
+        XCTAssertEqual(uploadErr.syncStatus, .error)
+        XCTAssertFalse(uploadErr.canRequestDownload)
+        let merged = ICloudItemAvailability.merged(uploadErr, .localCurrent)
+        XCTAssertEqual(merged.syncStatus, .error)
+        XCTAssertFalse(merged.canRequestDownload)
+
+        // 2. 平铺 iCloud 根散文件编解码与首次开启收藏并集
+        let roots = [ICloudRootMapping(workspaceName: "iCloud:斟酌笔记", relativeRoot: "斟酌笔记")]
+        XCTAssertEqual(ICloudFavoriteCodec.canonicalPath(forLogicalPath: "iCloud:草稿.md", roots: roots), "草稿.md")
+        XCTAssertEqual(ICloudFavoriteCodec.logicalPath(forCanonicalPath: "草稿.md", roots: roots), "iCloud:草稿.md")
+
+        let union = ICloudFavoriteCodec.unionFavoritesForInitialEnable(
+            localFavorites: ["本地笔记/a.md", "iCloud:斟酌笔记/本地独有.md"],
+            remoteCanonicalFavorites: ["斟酌笔记/远端独有.md", "草稿.md"],
+            roots: roots,
+            isPendingICloudLoad: false,
+            resolveExistingLocalPath: { $0 }
+        )
+        XCTAssertTrue(union.mergedFavorites.contains("本地笔记/a.md"))
+        XCTAssertTrue(union.mergedFavorites.contains("iCloud:斟酌笔记/本地独有.md"))
+        XCTAssertTrue(union.mergedFavorites.contains("iCloud:斟酌笔记/远端独有.md"))
+        XCTAssertTrue(union.mergedFavorites.contains("iCloud:草稿.md"))
+        XCTAssertEqual(Set(union.mergedCanonicalFavorites), Set(["斟酌笔记/本地独有.md", "斟酌笔记/远端独有.md", "草稿.md"]))
+
+        // 3. 未知未来枚举值不污染 SyncedPreferencesPayload
+        let base = SyncedPreferencesPayload()
+        let applied = base.applying([
+            .themeRaw: .string("futureSepiaTheme"),
+            .previewModeRaw: .string("future3D"),
+            .showsLineNumbers: .bool(true),
+        ])
+        XCTAssertEqual(applied.themeRaw, "system")
+        XCTAssertEqual(applied.previewModeRaw, "auto")
+        XCTAssertTrue(applied.showsLineNumbers)
+        XCTAssertEqual(applied.nonDefaultFields(), [.showsLineNumbers])
+
+        // 4. Device 作用域前缀与旧虚拟根路径迁移
+        XCTAssertEqual(WorkspacePath.deviceLogicalRoot(forFolderName: "Notes"), "Device:Notes")
+        XCTAssertEqual(WorkspacePath.displayPath(of: "Device:Notes/a.md", scopePrefix: "iPhone"), "iPhone/Notes/a.md")
+        XCTAssertEqual(WorkspacePath.migratingLegacyLooseRootPath("斟酌（根目录）/草稿.md"), "草稿.md")
+        XCTAssertEqual(WorkspacePath.migratingLegacyLooseRootPath("iCloud:斟酌（根目录）/草稿.md"), "iCloud:草稿.md")
+        XCTAssertEqual(WorkspacePath.migratingLegacyLooseRootPath("斟酌（根目录）"), "")
+
+        // 5. 地址栏上下文路径优先于分区前缀（不被同名 `iCloud` 子文件夹劫持）
+        let docs: Set<String> = ["斟酌笔记/iCloud/x.md", "iCloud:工作/x.md", "草稿.md", "iCloud:云草稿.md"]
+        let folders: Set<String> = ["斟酌笔记", "斟酌笔记/iCloud", "iCloud:工作"]
+        let res = PathResolver.resolve(
+            "iCloud/x.md",
+            currentDocument: "斟酌笔记/首页.md",
+            lastOpenedFolder: nil,
+            workspaceNames: ["斟酌笔记", "iCloud:工作"],
+            documents: docs,
+            folders: folders,
+            workspaceScopes: ["斟酌笔记": .workspace, "iCloud:工作": .iCloud]
+        )
+        XCTAssertEqual(res, .document("斟酌笔记/iCloud/x.md"))
+
+        // 根目录散文件地址栏解析与链接解析
+        XCTAssertEqual(WorkspacePath.resolveLink("other.md", from: "iCloud:云草稿.md"), "iCloud:other.md")
+        XCTAssertEqual(
+            PathResolver.suggestedNewDocumentPath(
+                from: "iCloud/新草稿.md",
+                currentDocument: nil,
+                defaultWorkspace: "斟酌笔记",
+                workspaceNames: ["斟酌笔记", "iCloud:工作"],
+                documents: docs,
+                folders: folders,
+                workspaceScopes: ["斟酌笔记": .workspace, "iCloud:工作": .iCloud]
+            ),
+            "iCloud:新草稿.md"
+        )
+        // 外部文稿绝不建议新建
+        XCTAssertNil(
+            PathResolver.suggestedNewDocumentPath(
+                from: "new.md",
+                currentDocument: "Device:外部文稿/a.md",
+                defaultWorkspace: "斟酌笔记",
+                workspaceNames: ["斟酌笔记", "Device:外部文稿"],
+                documents: ["Device:外部文稿/a.md"],
+                folders: ["斟酌笔记", "Device:外部文稿"],
+                workspaceScopes: ["斟酌笔记": .workspace, "Device:外部文稿": .device]
+            )
+        )
+        // 根目录附件名禁用保留名与规范化 NFC
+        XCTAssertNil(AssetFolderRules.validatedFolderName("Inbox", forbiddingReservedRootNames: true))
+        XCTAssertNil(AssetFolderRules.validatedFolderName("外部文稿", forbiddingReservedRootNames: true))
+        XCTAssertEqual(AssetFolderRules.validatedFolderName("assets", forbiddingReservedRootNames: true), "assets")
     }
 }

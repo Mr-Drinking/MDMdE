@@ -155,7 +155,7 @@ final class EditorViewController: UIViewController,
         }
     }
 
-    /// iOS 27.2 TextKit 2 的已知问题（AGENTS.md）：容器宽度变化时，某些先后顺序会把末段坐标缓存成 0，
+    /// iOS 27.2 TextKit 2 的已知问题（docs/pitfalls.md）：容器宽度变化时，某些先后顺序会把末段坐标缓存成 0，
     /// 内容高度只剩末段那么高，正文滚不动。触发的顺序不止一种（边栏收起加转屏、iPad 并排分隔条动画），
     /// 而且跟布局时机有关、时有时无，所以不靠排好顺序躲，宽度或左右边距变过就查一次，卡死了让整篇重新排版。
     /// 只让末段或视口重新排版救不回来，整篇失效才行（EditorInteractionTests 的边栏用例）。
@@ -188,7 +188,7 @@ final class EditorViewController: UIViewController,
         textView.smartDashesType = .no
         textView.smartInsertDeleteType = .no
         textView.writingToolsBehavior = .complete
-        // iOS 27.1+ 默认 layoutMargins 为 0（AGENTS.md 已知的坑）
+        // iOS 27.1+ 默认 layoutMargins 为 0（docs/pitfalls.md）
         textView.preservesSuperviewLayoutMargins = false
         // 全屏穿透滚动：顶部与底部悬浮玻璃栏（含安全区）由 chromeTopInset / chromeBottomInset 精确控制，顶部启用原生柔和边缘虚化
         textView.contentInsetAdjustmentBehavior = .never
@@ -582,11 +582,12 @@ final class EditorViewController: UIViewController,
     }
 
     /// 非 UTF-8 文稿在确认转换前只读；正在关闭的会话不再接受输入。
-    func setEditable(_ editable: Bool) {
+    /// 仅在系统 `UIDocument.disableEditing()` 短暂回读期间传 `resignsFirstResponderIfDisabled: false`，避免每次 iCloud 同步都收起正在打字的键盘。
+    func setEditable(_ editable: Bool, resignsFirstResponderIfDisabled: Bool = true) {
         loadViewIfNeeded()
         let target = editable && !isTornDown
         guard textView.isEditable != target else { return }
-        if !target && textView.isFirstResponder {
+        if !target && resignsFirstResponderIfDisabled && textView.isFirstResponder {
             textView.resignFirstResponder()
         }
         textView.isEditable = target

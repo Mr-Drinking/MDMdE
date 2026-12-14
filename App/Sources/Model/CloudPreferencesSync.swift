@@ -94,6 +94,8 @@ final class CloudPreferencesSync {
     private var baselinePreferences: SyncedPreferencesPayload?
     /// 最近一次从云端读到（或本机用户主动同步写出）的 iCloud 容器规范收藏路径列表。
     private(set) var remoteCanonicalFavorites: [String]?
+    /// 标记是否已收到系统初次同步通知或成功读取过非空云端键，防止新设备在首次网络同步到位前误覆盖云端。
+    private(set) var hasReceivedInitialCloudState = false
 
     var isEnabled: Bool {
         didSet {
@@ -103,7 +105,10 @@ final class CloudPreferencesSync {
 
     var onRemotePreferenceOverridesReceived: (([SyncedPreferenceField: SyncedPreferenceValue]) -> Void)?
     var onRemoteFavoritesReceived: (([String]) -> Void)?
+    /// 首次开启同步或收到 `InitialSyncChange` 时执行收藏并集（本机 ∪ 云端），返回合并后的完整规范收藏列表供回推。
+    var onInitialEnableFavoritesUnion: (([String]) -> [String])?
     var onAccountDidChange: (() -> Void)?
+    var onQuotaViolation: (() -> Void)?
 
     static func currentDeviceFamily() -> SyncDeviceFamily {
         UIDevice.current.userInterfaceIdiom == .pad ? .pad : .phone
@@ -147,7 +152,9 @@ final class CloudPreferencesSync {
         pullFromCloud()
     }
 
-    /// 重新开启同步开关时立即从云端拉取一次（云端已有键优先回填；若本机已有非空 iCloud 收藏且云端尚无记录，补传一次）。
+    /// 重新开启同步开关时的双向对齐（作者定，2026-12-14）：
+    ///   · 偏好：先拉取云端已有键覆盖本机，对云端缺失但本机相对默认值有改动的字段补种推送（未改动过的默认字段不反推）；
+    ///   · 收藏：若云端已有记录则先做「本机 ∪ 云端」并集再回推，避免丢失第二台设备本机独有的 iCloud 收藏；若云端尚无记录且本机非空则补传。
     func setEnabled(
         _ enabled: Bool,
         currentLocalPreferences: SyncedPreferencesPayload,
@@ -156,8 +163,35 @@ final class CloudPreferencesSync {
         isEnabled = enabled
         baselinePreferences = currentLocalPreferences
         guard enabled else { return }
-        pullFromCloud()
-        if remoteCanonicalFavorites == nil, let currentCanonicalFavorites, !currentCanonicalFavorites.isEmpty {
+
+        _ = cloudStore.synchronize()
+        let overrides = readRemotePreferenceOverrides(restrictingTo: nil)
+        if !overrides.isEmpty {
+            hasReceivedInitialCloudState = true
+            applyRemotePreferenceOverrides(overrides)
+        }
+
+        // 补种云端缺失但本机相对默认值确实被用户修改过的偏好字段（全默认的新设备不会推送任何键）
+        let effectiveLocal = currentLocalPreferences.applying(overrides)
+        var seededAny = false
+        for field in effectiveLocal.nonDefaultFields() where overrides[field] == nil {
+            let key = field.kvsKey(for: deviceFamily)
+            if readFieldValue(field, forKey: key) == nil {
+                writeFieldValue(effectiveLocal.value(for: field), forKey: key)
+                seededAny = true
+            }
+        }
+        baselinePreferences = effectiveLocal
+        if seededAny {
+            _ = cloudStore.synchronize()
+        }
+
+        // 收藏：云端已有记录时先做「本机 ∪ 云端」并集再回推，避免删掉本机独有收藏
+        if let remoteFavs = cloudStore.stringArray(forKey: Self.iCloudFavoritesKey) {
+            hasReceivedInitialCloudState = true
+            remoteCanonicalFavorites = remoteFavs
+            applyInitialUnionFavorites(remoteFavs)
+        } else if let currentCanonicalFavorites, !currentCanonicalFavorites.isEmpty {
             pushICloudFavoritesIfNeeded(currentCanonicalFavorites)
         }
     }
@@ -169,10 +203,12 @@ final class CloudPreferencesSync {
 
         let overrides = readRemotePreferenceOverrides(restrictingTo: nil)
         if !overrides.isEmpty {
+            hasReceivedInitialCloudState = true
             applyRemotePreferenceOverrides(overrides)
         }
 
         if let remoteFavs = cloudStore.stringArray(forKey: Self.iCloudFavoritesKey) {
+            hasReceivedInitialCloudState = true
             remoteCanonicalFavorites = remoteFavs
             applyRemoteFavorites(remoteFavs)
         }
@@ -217,14 +253,20 @@ final class CloudPreferencesSync {
     func handleExternalChange(reason: Int?, changedKeys: [String]?) {
         if let reason, reason == NSUbiquitousKeyValueStoreAccountChange {
             remoteCanonicalFavorites = nil
+            hasReceivedInitialCloudState = false
             onAccountDidChange?()
+        }
+        if let reason, reason == NSUbiquitousKeyValueStoreInitialSyncChange {
+            hasReceivedInitialCloudState = true
         }
         guard isEnabled else { return }
         if let reason, reason == NSUbiquitousKeyValueStoreQuotaViolationChange {
+            onQuotaViolation?()
             return
         }
 
-        let keySet = changedKeys.map(Set.init)
+        // 空数组 `[]` 视为全量复查（例如 AccountChange 下部分系统版本传空数组）
+        let keySet: Set<String>? = changedKeys.flatMap { $0.isEmpty ? nil : Set($0) }
         let overrides = readRemotePreferenceOverrides(restrictingTo: keySet)
         if !overrides.isEmpty {
             applyRemotePreferenceOverrides(overrides)
@@ -233,7 +275,12 @@ final class CloudPreferencesSync {
         let shouldCheckFavs = keySet == nil || keySet?.contains(Self.iCloudFavoritesKey) == true
         if shouldCheckFavs, let remoteFavs = cloudStore.stringArray(forKey: Self.iCloudFavoritesKey) {
             remoteCanonicalFavorites = remoteFavs
-            applyRemoteFavorites(remoteFavs)
+            if reason == NSUbiquitousKeyValueStoreInitialSyncChange {
+                // 首次网络同步到达时做并集，防止开启同步后尚未拉取完毕期间本地新增的收藏或云端老收藏互相覆写
+                applyInitialUnionFavorites(remoteFavs)
+            } else {
+                applyRemoteFavorites(remoteFavs)
+            }
         }
     }
 
@@ -284,5 +331,21 @@ final class CloudPreferencesSync {
         isApplyingRemoteChange = true
         defer { isApplyingRemoteChange = false }
         onRemoteFavoritesReceived?(favorites)
+    }
+
+    private func applyInitialUnionFavorites(_ remoteFavorites: [String]) {
+        guard let unionHandler = onInitialEnableFavoritesUnion else {
+            applyRemoteFavorites(remoteFavorites)
+            return
+        }
+        let mergedCanonical: [String]
+        do {
+            isApplyingRemoteChange = true
+            defer { isApplyingRemoteChange = false }
+            mergedCanonical = unionHandler(remoteFavorites)
+        }
+        if mergedCanonical != remoteFavorites, !mergedCanonical.isEmpty {
+            pushICloudFavoritesIfNeeded(mergedCanonical)
+        }
     }
 }

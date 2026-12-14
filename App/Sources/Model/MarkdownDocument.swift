@@ -16,17 +16,26 @@ import UIKit
 private nonisolated final class DocumentWriteState: @unchecked Sendable {
     private let lock = NSLock()
     private var blocked = false
+    /// 一旦远端删除发生便不可逆置位，防止主线程任意状态刷新把写盘门闩误解锁。
+    private var deleted = false
     private var saved = (text: DocumentSaveSnapshot(loadedText: ""), legacyEncodingName: String?.none)
 
     var isBlocked: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return blocked
+        return blocked || deleted
     }
 
     func setBlocked(_ value: Bool) {
         lock.lock()
         blocked = value
+        lock.unlock()
+    }
+
+    func markDeleted() {
+        lock.lock()
+        deleted = true
+        blocked = true
         lock.unlock()
     }
 
@@ -98,8 +107,8 @@ final class MarkdownDocument: UIDocument {
     /// `UIDocument` 在 revert/close 等不安全窗口调用 `disableEditing()` / `enableEditing()` 时回调。
     var onEditingDisabledChanged: ((Bool) -> Void)?
 
-    /// 每次 UIDocument 成功写盘（含自动保存）后回调。
-    var onDidSaveToDisk: (() -> Void)?
+    /// 每次 UIDocument 成功写盘（含自动保存）后回调，并附带在写盘队列同步读到的修改时间。
+    var onDidSaveToDisk: ((Date?) -> Void)?
 
     override init(fileURL url: URL) {
         super.init(fileURL: url)
@@ -137,13 +146,18 @@ final class MarkdownDocument: UIDocument {
     }
 
     nonisolated override func accommodatePresentedItemDeletion(completionHandler: @escaping (Error?) -> Void) {
-        // 先同步锁死写盘，防止回主线程前 2 秒自动保存把已删文稿重新写回 iCloud
-        writeState.setBlocked(true)
+        // 先在协调队列同步置不可逆删除门闩，杜绝回主线程前自动保存或状态更新把已删文稿重新写回 iCloud
+        writeState.markDeleted()
         let box = WeakDocumentBox(self)
         Task { @MainActor in
             box.document?.onPresentedItemWillBeDeleted?()
         }
         super.accommodatePresentedItemDeletion(completionHandler: completionHandler)
+    }
+
+    /// 供会话层在检测到文稿被外部移进废纸篓（走 `presentedItemDidMove` 而非删除回调）时主动锁死写盘。
+    func markDeletedRemotely() {
+        writeState.markDeleted()
     }
 
     override func disableEditing() {
@@ -226,11 +240,14 @@ final class MarkdownDocument: UIDocument {
         guard let snapshot = contents as? DocumentSaveSnapshot else { throw CocoaError(.fileWriteUnknown) }
         let data = Data(snapshot.diskText.utf8)
         try super.writeContents(data, andAttributes: additionalFileAttributes, safelyTo: url, for: saveOperation)
-        // 在写盘的队列上记录真正写入的版本，失败时仍以先前的版本为准。
+        // 在写盘的队列上记录真正写入的版本，并当场读取修改时间，避免回主线程异步 stat 吞掉并发外部修改的时间戳
         writeState.recordSavedSnapshot(snapshot)
+        var freshURL = url
+        freshURL.removeAllCachedResourceValues()
+        let savedModDate = (try? freshURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         let box = WeakDocumentBox(self)
         Task { @MainActor in
-            box.document?.onDidSaveToDisk?()
+            box.document?.onDidSaveToDisk?(savedModDate)
         }
     }
 
@@ -272,14 +289,26 @@ final class MarkdownDocument: UIDocument {
         }
     }
 
-    /// 必须在 `NSFileCoordinator` 协调写块内调用：先逐个标 `isResolved = true`，再移除旧冲突版本文件避免滞留云端。
+    /// 必须在 `NSFileCoordinator` 协调写块内调用：仅标记并移除本次已经过检查/备份的指定冲突版本，
+    /// 避免误删用户在决策期间新到达的并发冲突版本。
+    nonisolated static func markAndRemoveVersions(_ versions: [NSFileVersion], at coordinatedURL: URL) {
+        let targetURLs = Set(versions.map { $0.url.standardizedFileURL })
+        guard !targetURLs.isEmpty else { return }
+        let currentUnresolved = NSFileVersion.unresolvedConflictVersionsOfItem(at: coordinatedURL) ?? []
+        for version in currentUnresolved where targetURLs.contains(version.url.standardizedFileURL) {
+            version.isResolved = true
+            try? version.remove()
+        }
+    }
+
+    /// 兼容调用：清理全部已解析过的旧冲突版本。
     nonisolated static func markAndRemoveOtherVersions(at coordinatedURL: URL) {
         if let versions = NSFileVersion.unresolvedConflictVersionsOfItem(at: coordinatedURL) {
             for version in versions {
                 version.isResolved = true
+                try? version.remove()
             }
         }
-        try? NSFileVersion.removeOtherVersionsOfItem(at: coordinatedURL)
     }
 
     // MARK: - 严格无损解码：严格 UTF-8 优先，失败再按非有损 GB 18030 / Big5 / UTF-16 探测（ADR-007）

@@ -185,82 +185,122 @@ struct MovePickerSheet: View {
     @Environment(WindowModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
+    private var movingContainsGit: Bool {
+        request.paths.contains { path in
+            guard model.store.isFolder(path), let url = model.store.url(for: path) else { return false }
+            return WorkspaceStore.containsGitDirectory(at: url)
+        }
+    }
+
     private var candidateFolders: [String] {
         model.store.allFoldersSorted.filter { folder in
-            if let ws = model.store.workspace(named: folder), ws.isLooseFilesGroup || ws.isExternalSingleFiles {
-                return false
-            }
+            if model.store.isInExternalDocuments(folder) { return false }
             if model.store.workspaceNeedsReauth(forPath: folder) { return false }
+            if movingContainsGit && model.store.isInICloudWorkspace(folder) { return false }
             return !request.paths.contains { moving in
                 folder == moving || folder.hasPrefix(moving + "/") || WorkspacePath.parent(of: moving) == folder
             }
         }
     }
 
+    private var localFolders: [String] {
+        candidateFolders.filter { folder in
+            let root = WorkspacePath.workspace(of: folder)
+            return model.store.workspace(named: root)?.section == .workspace
+        }
+    }
+
+    private var iCloudFolders: [String] {
+        candidateFolders.filter { model.store.isInICloudWorkspace($0) }
+    }
+
+    private var deviceFolders: [String] {
+        candidateFolders.filter { folder in
+            let root = WorkspacePath.workspace(of: folder)
+            return model.store.workspace(named: root)?.section == .device
+        }
+    }
+
+    private var canMoveToLocalRoot: Bool {
+        !request.paths.contains { moving in
+            !WorkspacePath.isICloudContainerPath(moving)
+                && !WorkspacePath.isDeviceScopePath(moving)
+                && WorkspacePath.parent(of: moving).isEmpty
+        }
+    }
+
     private var canMoveToICloudRoot: Bool {
-        guard model.store.isICloudContainerAvailable else { return false }
+        guard model.store.isICloudContainerAvailable, !movingContainsGit else { return false }
         return !request.paths.contains { moving in
-            model.store.workspace(named: WorkspacePath.workspace(of: moving))?.origin == .iCloudDocumentsLooseFiles
-                && WorkspacePath.parent(of: moving) == WorkspaceStore.iCloudLooseFilesWorkspaceName
+            WorkspacePath.isICloudContainerPath(moving) && WorkspacePath.parent(of: moving).isEmpty
         }
     }
 
     var body: some View {
         NavigationStack {
             List {
-                if canMoveToICloudRoot {
-                    Section("iCloud工作区") {
-                        Button {
-                            dismiss()
-                            model.moveToICloudRoot(paths: request.paths)
-                        } label: {
-                            Label {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("iCloud云盘（斟酌）")
-                                        .foregroundStyle(Color.primary)
-                                    Text("移到iCloud根目录")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
+                if canMoveToLocalRoot || !localFolders.isEmpty {
+                    Section("本地工作区") {
+                        if canMoveToLocalRoot {
+                            Button {
+                                dismiss()
+                                model.moveToLocalRoot(paths: request.paths)
+                            } label: {
+                                Label {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("本地工作区（根目录）")
+                                            .foregroundStyle(Color.primary)
+                                        Text("移到本机斟酌根目录")
+                                            .font(.footnote)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                } icon: {
+                                    Image(systemName: "folder")
                                 }
-                            } icon: {
-                                ICloudFolderIcon()
                             }
+                        }
+                        ForEach(localFolders, id: \.self) { folder in
+                            folderRow(folder)
                         }
                     }
                 }
 
-                Section {
-                    ForEach(candidateFolders, id: \.self) { folder in
-                        Button {
-                            dismiss()
-                            model.move(paths: request.paths, toFolder: folder)
-                        } label: {
-                            Label {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(WorkspacePath.name(of: folder))
-                                        .foregroundStyle(Color.primary)
-                                    let parent = model.displayParent(of: folder)
-                                    if !parent.isEmpty {
-                                        Text(parent)
+                if canMoveToICloudRoot || !iCloudFolders.isEmpty {
+                    Section("iCloud工作区") {
+                        if canMoveToICloudRoot {
+                            Button {
+                                dismiss()
+                                model.moveToICloudRoot(paths: request.paths)
+                            } label: {
+                                Label {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("iCloud工作区（根目录）")
+                                            .foregroundStyle(Color.primary)
+                                        Text("移到iCloud根目录")
                                             .font(.footnote)
                                             .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                            .truncationMode(.head)
                                     }
-                                }
-                            } icon: {
-                                if let rootWS = model.store.workspace(named: folder) {
-                                    WorkspaceFolderIcon(workspace: rootWS)
-                                } else {
-                                    Image(systemName: "folder")
+                                } icon: {
+                                    ICloudFolderIcon()
                                 }
                             }
+                        }
+                        ForEach(iCloudFolders, id: \.self) { folder in
+                            folderRow(folder)
+                        }
+                    }
+                }
+
+                if !deviceFolders.isEmpty {
+                    Section(model.store.localDevicePrefix) {
+                        ForEach(deviceFolders, id: \.self) { folder in
+                            folderRow(folder)
                         }
                     }
                 }
             }
             .overlay {
-                if candidateFolders.isEmpty && !canMoveToICloudRoot {
+                if candidateFolders.isEmpty && !canMoveToLocalRoot && !canMoveToICloudRoot {
                     ContentUnavailableView("没有可移入的文件夹", systemImage: "folder")
                 }
             }
@@ -269,6 +309,34 @@ struct MovePickerSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(role: .cancel) { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func folderRow(_ folder: String) -> some View {
+        Button {
+            dismiss()
+            model.move(paths: request.paths, toFolder: folder)
+        } label: {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(WorkspacePath.name(of: folder))
+                        .foregroundStyle(Color.primary)
+                    let parent = model.displayParent(of: folder)
+                    if !parent.isEmpty {
+                        Text(parent)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                    }
+                }
+            } icon: {
+                if let rootWS = model.store.workspace(named: folder) {
+                    WorkspaceFolderIcon(workspace: rootWS)
+                } else {
+                    Image(systemName: "folder")
                 }
             }
         }
@@ -323,21 +391,64 @@ extension AssetPlacement {
     }
 }
 
+enum AssetFolderSettingTarget: Hashable {
+    case workspace(WorkspaceRecord)
+    case localDocumentsRoot
+    case iCloudDocumentsRoot
+
+    var title: String {
+        switch self {
+        case .workspace(let ws): ws.displayName
+        case .localDocumentsRoot: "本地工作区根目录"
+        case .iCloudDocumentsRoot: "iCloud工作区根目录"
+        }
+    }
+
+    var forbidsReservedRootNames: Bool {
+        switch self {
+        case .workspace: false
+        case .localDocumentsRoot, .iCloudDocumentsRoot: true
+        }
+    }
+}
+
 struct AssetFolderSettingView: View {
     @Environment(WindowModel.self) private var model
-    let workspace: WorkspaceRecord
+    let target: AssetFolderSettingTarget
     @State private var folderName = ""
 
+    private var currentSetting: AssetFolderSetting {
+        switch target {
+        case .workspace(let workspace):
+            model.store.assetFolderSetting(for: workspace)
+        case .localDocumentsRoot:
+            model.store.rootLooseAssetFolderSetting(isICloud: false)
+        case .iCloudDocumentsRoot:
+            model.store.rootLooseAssetFolderSetting(isICloud: true)
+        }
+    }
+
+    private func saveSetting(_ setting: AssetFolderSetting) {
+        switch target {
+        case .workspace(let workspace):
+            model.store.setAssetFolderSetting(setting, for: workspace)
+        case .localDocumentsRoot:
+            model.store.setRootLooseAssetFolderSetting(setting, isICloud: false)
+        case .iCloudDocumentsRoot:
+            model.store.setRootLooseAssetFolderSetting(setting, isICloud: true)
+        }
+    }
+
     var body: some View {
-        let setting = model.store.assetFolderSetting(for: workspace)
+        let setting = currentSetting
         Form {
             Section {
                 Picker("位置", selection: Binding(
                     get: { setting.placement },
                     set: { placement in
-                        var updated = model.store.assetFolderSetting(for: workspace)
+                        var updated = currentSetting
                         updated.placement = placement
-                        model.store.setAssetFolderSetting(updated, for: workspace)
+                        saveSetting(updated)
                     }
                 )) {
                     ForEach(AssetPlacement.allCases, id: \.self) { placement in
@@ -363,24 +474,32 @@ struct AssetFolderSettingView: View {
             } header: {
                 Text("文件夹名")
             } footer: {
-                if AssetFolderRules.validatedFolderName(folderName) == nil {
-                    Text("文件夹名不能是空的，不能带“/”或“:”，也不能以“.”开头。")
+                if AssetFolderRules.validatedFolderName(
+                    folderName,
+                    forbiddingReservedRootNames: target.forbidsReservedRootNames
+                ) == nil {
+                    Text(target.forbidsReservedRootNames
+                        ? "文件夹名不能是空的，不能带“/”或“:”，不能以“.”开头，也不能使用系统保留名“Inbox”或“外部文稿”。"
+                        : "文件夹名不能是空的，不能带“/”或“:”，也不能以“.”开头。")
                         .foregroundStyle(.red)
                 } else {
                     Text("路径上已经有同名的文件夹时，直接放进去。")
                 }
             }
         }
-        .navigationTitle(workspace.displayName)
+        .navigationTitle(target.title)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { folderName = setting.folderName }
         .onChange(of: folderName) { _, newName in
             // 只存合规的名字；改到一半的空名字等不存，离开时仍是上次合规的那个
-            guard let valid = AssetFolderRules.validatedFolderName(newName) else { return }
-            var updated = model.store.assetFolderSetting(for: workspace)
+            guard let valid = AssetFolderRules.validatedFolderName(
+                newName,
+                forbiddingReservedRootNames: target.forbidsReservedRootNames
+            ) else { return }
+            var updated = currentSetting
             guard updated.folderName != valid else { return }
             updated.folderName = valid
-            model.store.setAssetFolderSetting(updated, for: workspace)
+            saveSetting(updated)
         }
     }
 }
@@ -391,8 +510,16 @@ struct SettingsSheet: View {
     @State private var showsRevealICloudError = false
     @State private var showsDisableICloudConfirmation = false
     @State private var disableICloudErrorMessage: String?
+    @State private var isSheetVisible = true
 
     private var canToggleICloudDrive: Bool {
+        if case .unavailable = model.iCloudState {
+            return false
+        }
+        return true
+    }
+
+    private var canToggleICloudPreferencesSync: Bool {
         if case .unavailable = model.iCloudState {
             return false
         }
@@ -502,11 +629,23 @@ struct SettingsSheet: View {
                 } header: {
                     Text("文件")
                 } footer: {
-                    Text("默认新建位置决定文件面板“＋”与起始页的新建落点，开启iCloud云盘后可选iCloud。拷贝路径选相对路径时从所属根文件夹开始，选绝对路径时带存储位置前缀（如Workspace/、iCloud/或\(model.store.localDevicePrefix)/）。")
+                    Text("默认新建位置决定文件面板“＋”与起始页的新建落点，开启iCloud云盘后可选iCloud。拷贝路径选相对路径时为所属根文件夹内的相对路径（不含根文件夹名），选绝对路径时为带存储位置前缀的应用内显示路径（如Workspace/、iCloud/或\(model.store.localDevicePrefix)/）。")
                 }
 
                 Section {
-                    LabeledContent("状态", value: model.iCloudState.statusLabel)
+                    LabeledContent("状态") {
+                        HStack(spacing: 6) {
+                            if model.isDisablingICloudDrive {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("正在移除本地副本…")
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text(model.iCloudState.statusLabel)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     Toggle("使用iCloud云盘", isOn: Binding(
                         get: { model.isICloudDriveEnabled && canToggleICloudDrive },
                         set: { enabled in
@@ -517,8 +656,9 @@ struct SettingsSheet: View {
                             }
                         }
                     ))
-                    .disabled(!canToggleICloudDrive)
+                    .disabled(!canToggleICloudDrive || model.isDisablingICloudDrive)
                     Toggle("同步设置与个人收藏", isOn: $model.syncsPreferencesWithICloud)
+                        .disabled(!canToggleICloudPreferencesSync)
                     if model.store.isICloudContainerAvailable {
                         Button("在“文件”中打开iCloud文件夹") {
                             model.revealICloudContainerInFilesApp {
@@ -532,9 +672,9 @@ struct SettingsSheet: View {
                     if case .unavailable(let reason) = model.iCloudState {
                         Text(reason.detailMessage)
                     } else if case .disabledByUser = model.iCloudState {
-                        Text("已在这台设备上关闭iCloud云盘，云端和其他设备上的文件不受影响。开启后会自动准备“斟酌笔记”文件夹。")
+                        Text("已在这台设备上关闭iCloud云盘，云端和其他设备上的文件不受影响。重新开启后会自动连接“iCloud云盘 › 斟酌”。")
                     } else {
-                        Text("文稿保存在“文件”App的“iCloud云盘 › 斟酌”中，首次打开会自动新建“斟酌笔记”。iPhone设置仅与iPhone同步，iPad设置仅与iPad同步；iCloud文件夹中的个人收藏会在所有设备同步。iCloud工作区不提供Git。")
+                        Text("文稿保存在“文件”App的“iCloud云盘 › 斟酌”中；首次安装时若云端已有文稿会自动开启。开启“同步设置与个人收藏”时，iPhone与iPad的界面设置各自同步（优先云端并保留本机非默认改动），iCloud个人收藏会跨设备合并。iCloud工作区不提供Git。")
                     }
                 }
 
@@ -545,10 +685,43 @@ struct SettingsSheet: View {
                         }
                     }
 
+                    if !model.store.rootLooseFiles(in: .workspace).isEmpty {
+                        let setting = model.store.rootLooseAssetFolderSetting(isICloud: false)
+                        NavigationLink {
+                            AssetFolderSettingView(target: .localDocumentsRoot)
+                        } label: {
+                            LabeledContent {
+                                Text("\(setting.placement.displayTitle) · \(setting.folderName)")
+                            } label: {
+                                Label("本地工作区根目录", systemImage: "folder")
+                            }
+                        }
+                    }
+
+                    if model.store.isICloudContainerAvailable,
+                       !model.store.rootLooseFiles(in: .iCloud).isEmpty
+                    {
+                        let setting = model.store.rootLooseAssetFolderSetting(isICloud: true)
+                        NavigationLink {
+                            AssetFolderSettingView(target: .iCloudDocumentsRoot)
+                        } label: {
+                            LabeledContent {
+                                Text("\(setting.placement.displayTitle) · \(setting.folderName)")
+                            } label: {
+                                Label {
+                                    Text("iCloud工作区根目录")
+                                } icon: {
+                                    ICloudFolderIcon()
+                                }
+                            }
+                        }
+                    }
+
                     ForEach(model.store.workspaces.filter { !$0.isExternalSingleFiles }) { workspace in
                         let setting = model.store.assetFolderSetting(for: workspace)
+                        let scopeTitle = workspace.section.sectionTitle(localDeviceName: model.store.localDevicePrefix)
                         NavigationLink {
-                            AssetFolderSettingView(workspace: workspace)
+                            AssetFolderSettingView(target: .workspace(workspace))
                         } label: {
                             LabeledContent {
                                 Text("\(setting.placement.displayTitle) · \(setting.folderName)")
@@ -560,11 +733,12 @@ struct SettingsSheet: View {
                                 }
                             }
                         }
+                        .accessibilityLabel("\(workspace.displayName)，\(scopeTitle)，\(setting.placement.displayTitle)，\(setting.folderName)")
                     }
                 } header: {
                     Text("附件")
                 } footer: {
-                    Text("粘贴或拖进文稿的图片按所选格式保存，保留原图的全部元数据（含位置信息与HDR）；动图和SVG保留原图。PNG为无损保存；HEIF采用系统默认高质量有损压缩，体积较小，但部分浏览器与GitHub网页无法显示。附件存放位置按根文件夹各自设置；外部文稿不能添加附件。")
+                    Text("粘贴或拖进文稿的图片按所选格式保存；动图、多帧图片和SVG保留原图。“原图”完整保留包括HDR增益图与人像深度在内的全部信息；“PNG”无损保存并自动转正方向，保留EXIF、GPS与色域（不含HDR增益图）；“HEIF”采用系统默认高质量有损压缩并保留HDR增益图与元数据，但部分浏览器与GitHub网页无法显示。附件存放位置按根文件夹各自设置；外部文稿不能添加附件。")
                 }
 
                 Section("关于斟酌") {
@@ -592,13 +766,19 @@ struct SettingsSheet: View {
                 Button("关闭并移除本地副本", role: .destructive) {
                     Task {
                         if let error = await model.disableICloudDrive() {
-                            disableICloudErrorMessage = error.localizedDescription
+                            if isSheetVisible {
+                                disableICloudErrorMessage = error.localizedDescription
+                            } else {
+                                model.showError(title: "无法关闭iCloud云盘", message: error.localizedDescription)
+                            }
                         }
                     }
                 }
             } message: {
                 Text("关闭后，已下载到这台设备上的iCloud文稿将被移除。云端和其他设备上的文件不会受到影响，你仍可在“文件”App中查看，随时可以重新打开。")
             }
+            .onAppear { isSheetVisible = true }
+            .onDisappear { isSheetVisible = false }
             .alert(
                 "无法关闭iCloud云盘",
                 isPresented: Binding(

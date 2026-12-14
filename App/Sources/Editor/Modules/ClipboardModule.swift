@@ -22,7 +22,7 @@ nonisolated struct SavedAttachment: Sendable {
 }
 
 final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
-    private unowned let textView: EditorTextView
+    private weak var textView: EditorTextView?
     private var showsLineNumbers: Bool
     private let onDidProgrammaticEdit: () -> Void
     private let onShowToast: ((String) -> Void)?
@@ -56,6 +56,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
     }
 
     func install() {
+        guard let textView else { return }
         textView.onCustomCopy = { [weak self] in
             self?.handleCopy(isCut: false) ?? false
         }
@@ -70,6 +71,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
     }
 
     func teardown() {
+        guard let textView else { return }
         textView.onCustomCopy = nil
         textView.onCustomCut = nil
         textView.pasteDelegate = nil
@@ -98,7 +100,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
             return
         }
 
-        let fromShortcutsBar = textView.lastShortcutsBarPasteDate.map { Date().timeIntervalSince($0) < 2 } ?? false
+        let fromShortcutsBar = textView?.lastShortcutsBarPasteDate.map { Date().timeIntervalSince($0) < 2 } ?? false
         Task { [weak self] in
             // 同时带文字时文字优先；网页图片附带的只是图片地址，照样存图（MarkdownCore.PasteContentRule）
             let text = hasImage && provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
@@ -110,7 +112,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
                 item.setDefaultResult()
                 return
             }
-            guard let self, self.textView.isEditable, self.textView.window != nil else {
+            guard let self, let tv = self.textView, tv.isEditable, tv.window != nil else {
                 item.setNoResult()
                 return
             }
@@ -145,6 +147,11 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
             }
             // 原文件名：拖放时提供方会带；经过剪贴板就没了，只剩文件地址里的名字（「文件」里拷贝的文件）
             let fileURLName = provider.suggestedName == nil && isFileReference ? await Self.loadFileURLName(from: provider) : nil
+            // 异步读盘与转码期间编辑器可能已经拆离窗口或切换为只读，落盘前再次复核防止写入孤立附件
+            guard let tvAfter = self.textView, tvAfter.isEditable, tvAfter.window != nil else {
+                item.setNoResult()
+                return
+            }
             if let saved = await self.onSaveAttachment(prepared.url, provider.suggestedName ?? fileURLName, kind) {
                 let markup = AttachmentMarkup.markup(kind: kind, linkPath: saved.linkPath, fileName: saved.fileName)
                 if kind == .image, let caretOffset = AttachmentMarkup.imageAltCaretOffset(in: markup) {
@@ -176,7 +183,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         guard itemStrings.count > 1 else { return itemStrings.first ?? NSAttributedString() }
         let items = itemStrings.map { ($0.string, Self.firstImageAltCaretOffset(in: $0)) }
         let combined = PasteContentRule.combinedPaste(items)
-        let result = NSMutableAttributedString(string: combined.text, attributes: textView.typingAttributes)
+        let result = NSMutableAttributedString(string: combined.text, attributes: textView?.typingAttributes ?? [:])
         if let caretOffset = combined.caretOffset, caretOffset < result.length {
             result.addAttribute(
                 Self.imageAltCaretMarkerKey,
@@ -193,7 +200,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         performPasteOf attributedString: NSAttributedString,
         to textRange: UITextRange
     ) -> UITextRange {
-        guard textView.isEditable else { return textRange }
+        guard let textView, textView.isEditable else { return textRange }
         let plainText = attributedString.string
         guard !plainText.isEmpty else { return textRange }
 
@@ -279,43 +286,50 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         return .file
     }
 
-    /// 选原件的类型。提供方按保真度从高到低登记类型，第一个就是原件；图片里有 GIF 或 SVG 时优先选它们，
-    /// 若用户目标格式恰好在提供方声明的列表里（例如照片库同时提供 HEIC 与 JPEG），优先取对应格式减少无谓重编码。
-    private static func originalType(
+    /// 按优先级排列候选类型。动图与矢量图（GIF / SVG / HEICS / WebP）优先保护；
+    /// 选 HEIF 时若提供方直接提供 HEIC/HEIF 则优先取用；选 PNG 时不优先抢系统为 HEIC/JPEG 合成的次级 PNG（以免丢失 EXIF/GPS，留给本地无损转码处理）。
+    private static func candidateTypes(
         in provider: NSItemProvider,
         wantsImage: Bool,
         imageFormat: ImagePasteFormat
-    ) -> UTType? {
+    ) -> [UTType] {
         let types = provider.registeredContentTypes.filter { !$0.isDynamic }
+        var ordered: [UTType] = []
+        func appendUnique(_ type: UTType) {
+            if !ordered.contains(type) { ordered.append(type) }
+        }
         if wantsImage {
-            if types.contains(.gif) { return .gif }
-            if types.contains(.svg) { return .svg }
-            switch imageFormat {
-            case .heif:
-                if let heic = types.first(where: { $0.conforms(to: .heic) || $0.conforms(to: .heif) }) {
-                    return heic
+            let imageTypes = types.filter { $0.conforms(to: .image) }
+            for protected in [UTType.gif, .svg, .heics, .webP] {
+                if let match = imageTypes.first(where: { $0.conforms(to: protected) }) {
+                    appendUnique(match)
                 }
-            case .png:
-                if let png = types.first(where: { $0.conforms(to: .png) }) {
-                    return png
-                }
-            case .original:
-                break
             }
-            return types.first { $0.conforms(to: .image) }
+            if imageFormat == .heif,
+               let heic = imageTypes.first(where: { $0.conforms(to: .heic) || $0.conforms(to: .heif) })
+            {
+                appendUnique(heic)
+            }
+            for type in imageTypes {
+                appendUnique(type)
+            }
+            return ordered
         }
-        return types.first {
-            ($0.conforms(to: .data) || $0.conforms(to: .package)) && !$0.conforms(to: .url) && !$0.conforms(to: .text)
+        for type in types where (type.conforms(to: .data) || type.conforms(to: .package))
+            && !type.conforms(to: .url) && !type.conforms(to: .text)
+        {
+            appendUnique(type)
         }
+        return ordered
     }
 
-    /// 把原件原样拷进自己的临时目录（每次一个新文件夹，用完由调用方删掉），不转码。
+    /// 把原件原样拷进自己的临时目录（每次一个新文件夹，用完由调用方删掉），不转码；首选类型读取失败时依次尝试其余已登记类型。
     private static func loadOriginal(
         from provider: NSItemProvider,
         wantsImage: Bool,
         imageFormat: ImagePasteFormat
     ) async -> (url: URL, type: UTType)? {
-        if let type = originalType(in: provider, wantsImage: wantsImage, imageFormat: imageFormat) {
+        for type in candidateTypes(in: provider, wantsImage: wantsImage, imageFormat: imageFormat) {
             let url: URL? = await withCheckedContinuation { continuation in
                 // 回调一结束系统就删掉这份临时文件，要在回调里拷走
                 _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
@@ -377,8 +391,8 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         }
     }
 
-    /// 按设置把静态位图转成 PNG（严格无损）或 HEIF（`.heic`，系统默认高质量）；始终保留全部原始元数据
-    /// （EXIF、GPS、XMP、DPI、ICC、方向、HDR GainMap 等），不移除任何信息。动图、矢量图、已是目标格式或无法转码时保留原件。
+    /// 按设置把静态单帧位图转成 PNG（无损，带 EXIF 旋转时自动无损转正像素并把方向置为 1）或 HEIF（`.heic`，系统默认高质量，保留 HDR GainMap）；
+    /// 保留 EXIF、GPS、XMP、DPI、ICC 等元数据。所有多帧容器（动图、多页 TIFF、多图 HEIC、ICO 等）、矢量图、已是目标格式或无法转码时保留原件。
     nonisolated static func transcodeImageIfNeeded(
         at sourceURL: URL,
         sourceType: UTType,
@@ -387,12 +401,8 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         guard format != .original else { return (sourceURL, sourceType) }
         let quickAnimated = sourceType.conforms(to: .gif) || sourceType.conforms(to: .heics)
         let quickVector = sourceType.conforms(to: .svg) || sourceType.conforms(to: .pdf)
-        let quickMatches = matchesTargetFormat(type: sourceType, target: format)
-        guard format.transcodeTarget(
-            isAnimated: quickAnimated,
-            isVector: quickVector,
-            alreadyMatchesTarget: quickMatches
-        ) != nil else {
+        // 不提前按扩展名/UTType 跳过已是目标格式的情况：交由 CGImageSource 按真实字节嗅探（防止改错扩展名的图片漏转或误判）
+        guard !quickAnimated, !quickVector else {
             return (sourceURL, sourceType)
         }
 
@@ -413,45 +423,6 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         }
     }
 
-    /// 判断多帧容器是否为动画（GIF / HEICS / APNG / 动画 WebP）或多尺寸图标（ICO）。
-    nonisolated private static func isAnimatedOrIconMultiFrame(
-        imageSource: CGImageSource,
-        detectedType: UTType,
-        frameCount: Int
-    ) -> Bool {
-        guard frameCount > 1 else { return false }
-        if detectedType.conforms(to: .gif)
-            || detectedType.conforms(to: .heics)
-            || detectedType.conforms(to: .ico)
-            || detectedType.conforms(to: .icns)
-        {
-            return true
-        }
-        let primaryIndex = CGImageSourceGetPrimaryImageIndex(imageSource)
-        guard let props = CGImageSourceCopyPropertiesAtIndex(imageSource, primaryIndex, nil) as? [CFString: Any] else {
-            return true
-        }
-        if let gif = props[kCGImagePropertyGIFDictionary] as? [CFString: Any],
-           gif[kCGImagePropertyGIFDelayTime] != nil || gif[kCGImagePropertyGIFUnclampedDelayTime] != nil
-        {
-            return true
-        }
-        if let png = props[kCGImagePropertyPNGDictionary] as? [CFString: Any],
-           png[kCGImagePropertyAPNGDelayTime] != nil || png[kCGImagePropertyAPNGUnclampedDelayTime] != nil
-        {
-            return true
-        }
-        if let webp = props[kCGImagePropertyWebPDictionary] as? [CFString: Any],
-           webp[kCGImagePropertyWebPDelayTime] != nil || webp[kCGImagePropertyWebPUnclampedDelayTime] != nil
-        {
-            return true
-        }
-        if props[kCGImagePropertyHEICSDictionary] != nil {
-            return true
-        }
-        return false
-    }
-
     nonisolated private static func transcodeImageSynchronously(
         at sourceURL: URL,
         sourceType: UTType,
@@ -466,13 +437,14 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
             // 0 帧（无法解码或矢量图）保留原件
             return (sourceURL, sourceType)
         }
-        let isAnimated = detectedType.conforms(to: .gif)
+        // 所有多帧容器（GIF / HEICS / APNG / 动图 WebP / 动图 AVIF / 多页 TIFF / 多图 HEIC / ICO）均原样保留，绝不丢弃其余帧/页
+        let isAnimatedOrMultiFrame = frameCount > 1
+            || detectedType.conforms(to: .gif)
             || detectedType.conforms(to: .heics)
-            || isAnimatedOrIconMultiFrame(imageSource: imageSource, detectedType: detectedType, frameCount: frameCount)
         let isVector = detectedType.conforms(to: .svg) || detectedType.conforms(to: .pdf)
         let alreadyMatches = matchesTargetFormat(type: detectedType, target: format)
         guard let target = format.transcodeTarget(
-            isAnimated: isAnimated,
+            isAnimated: isAnimatedOrMultiFrame,
             isVector: isVector,
             alreadyMatchesTarget: alreadyMatches
         ) else {
@@ -500,9 +472,50 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         }
 
         let primaryIndex = CGImageSourceGetPrimaryImageIndex(imageSource)
-        // 永远保留原图全部元数据（含 EXIF、GPS、XMP、DPI、ICC、方向；HEIF 另保留 HDR GainMap），不去除任何信息
         if target == .png {
-            CGImageDestinationAddImageFromSource(destination, imageSource, primaryIndex, nil)
+            let props = CGImageSourceCopyPropertiesAtIndex(imageSource, primaryIndex, nil) as? [CFString: Any]
+            let orientation = (props?[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value
+                ?? ((props?[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFOrientation] as? NSNumber)?.uint32Value
+                ?? 1
+            if (2...8).contains(orientation),
+               let rawImage = CGImageSourceCreateImageAtIndex(
+                   imageSource,
+                   primaryIndex,
+                   [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+               ),
+               let orientedImage = makeOrientedImage(from: rawImage, orientation: orientation)
+            {
+                // PNG 规范本身与许多查看器会忽略 eXIf 方向：将像素无损转正为方向 1，保留原位深、色域、透明通道及全部元数据
+                if let sourceMeta = CGImageSourceCopyMetadataAtIndex(imageSource, primaryIndex, nil),
+                   let mutableMeta = CGImageMetadataCreateMutableCopy(sourceMeta)
+                {
+                    CGImageMetadataSetValueWithPath(mutableMeta, nil, "tiff:Orientation" as CFString, "1" as CFString)
+                    if orientation >= 5 {
+                        CGImageMetadataSetValueWithPath(
+                            mutableMeta, nil, "exif:PixelXDimension" as CFString, String(orientedImage.width) as CFString
+                        )
+                        CGImageMetadataSetValueWithPath(
+                            mutableMeta, nil, "exif:PixelYDimension" as CFString, String(orientedImage.height) as CFString
+                        )
+                    }
+                    CGImageDestinationAddImageAndMetadata(destination, orientedImage, mutableMeta, nil)
+                } else {
+                    var updatedProps = props ?? [:]
+                    updatedProps[kCGImagePropertyOrientation] = 1
+                    if var tiff = updatedProps[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
+                        tiff[kCGImagePropertyTIFFOrientation] = 1
+                        updatedProps[kCGImagePropertyTIFFDictionary] = tiff
+                    }
+                    if orientation >= 5, var exif = updatedProps[kCGImagePropertyExifDictionary] as? [CFString: Any] {
+                        exif[kCGImagePropertyExifPixelXDimension] = orientedImage.width
+                        exif[kCGImagePropertyExifPixelYDimension] = orientedImage.height
+                        updatedProps[kCGImagePropertyExifDictionary] = exif
+                    }
+                    CGImageDestinationAddImage(destination, orientedImage, updatedProps as CFDictionary)
+                }
+            } else {
+                CGImageDestinationAddImageFromSource(destination, imageSource, primaryIndex, nil)
+            }
         } else {
             let hasGainMap =
                 CGImageSourceCopyAuxiliaryDataInfoAtIndex(imageSource, primaryIndex, kCGImageAuxiliaryDataTypeHDRGainMap) != nil
@@ -520,6 +533,116 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
             return (sourceURL, sourceType)
         }
         return (destinationURL, targetType)
+    }
+
+    /// 按 EXIF 方向（2–8）无损旋转/镜像像素，保持原始位深（含 16-bit）、色域（Display P3 / ICC）与透明通道。
+    nonisolated private static func makeOrientedImage(from cgImage: CGImage, orientation: UInt32) -> CGImage? {
+        let srcW = cgImage.width
+        let srcH = cgImage.height
+        guard srcW > 0, srcH > 0 else { return nil }
+        let swapsDimensions = orientation >= 5
+        let dstW = swapsDimensions ? srcH : srcW
+        let dstH = swapsDimensions ? srcW : srcH
+
+        let w = CGFloat(srcW)
+        let h = CGFloat(srcH)
+        let transform: CGAffineTransform
+        switch orientation {
+        case 2: // 水平镜像
+            transform = CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: w, ty: 0)
+        case 3: // 180°
+            transform = CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: w, ty: h)
+        case 4: // 垂直镜像
+            transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: h)
+        case 5: // 左镜像（转置）
+            transform = CGAffineTransform(a: 0, b: -1, c: -1, d: 0, tx: h, ty: w)
+        case 6: // 顺时针 90°（iPhone 竖拍常见）
+            transform = CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: w)
+        case 7: // 右镜像（反对角转置）
+            transform = CGAffineTransform(a: 0, b: 1, c: 1, d: 0, tx: 0, ty: 0)
+        case 8: // 逆时针 90°
+            transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: h, ty: 0)
+        default:
+            return cgImage
+        }
+
+        let hasAlpha: Bool = {
+            switch cgImage.alphaInfo {
+            case .first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly:
+                return true
+            default:
+                return false
+            }
+        }()
+        let sourceSpace = cgImage.colorSpace
+        let targetSpace: CGColorSpace = {
+            if let sourceSpace, sourceSpace.model == .rgb || (sourceSpace.model == .monochrome && !hasAlpha) {
+                return sourceSpace
+            }
+            return CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+        }()
+        let isFloat = cgImage.bitmapInfo.contains(.floatComponents)
+        let rawBpc = cgImage.bitsPerComponent
+
+        func buildContext(space: CGColorSpace, bpc: Int, bitmapInfo: UInt32) -> CGContext? {
+            CGContext(
+                data: nil,
+                width: dstW,
+                height: dstH,
+                bitsPerComponent: bpc,
+                bytesPerRow: 0,
+                space: space,
+                bitmapInfo: bitmapInfo
+            )
+        }
+
+        let context: CGContext? = {
+            if targetSpace.model == .monochrome && !hasAlpha {
+                let bpc = rawBpc >= 16 ? 16 : 8
+                let byteOrder: UInt32 = bpc == 16 ? CGBitmapInfo.byteOrder16Little.rawValue : 0
+                if let ctx = buildContext(space: targetSpace, bpc: bpc, bitmapInfo: CGImageAlphaInfo.none.rawValue | byteOrder) {
+                    return ctx
+                }
+            }
+            let alphaRaw = hasAlpha ? CGImageAlphaInfo.premultipliedLast.rawValue : CGImageAlphaInfo.noneSkipLast.rawValue
+            if isFloat && rawBpc == 32,
+               let ctx = buildContext(
+                   space: targetSpace,
+                   bpc: 32,
+                   bitmapInfo: alphaRaw | CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+               )
+            {
+                return ctx
+            }
+            if rawBpc >= 16 {
+                let floatFlag: UInt32 = isFloat ? CGBitmapInfo.floatComponents.rawValue : 0
+                if let ctx = buildContext(
+                    space: targetSpace,
+                    bpc: 16,
+                    bitmapInfo: alphaRaw | floatFlag | CGBitmapInfo.byteOrder16Little.rawValue
+                ) {
+                    return ctx
+                }
+                if let ctx = buildContext(
+                    space: targetSpace,
+                    bpc: 16,
+                    bitmapInfo: alphaRaw | CGBitmapInfo.byteOrder16Little.rawValue
+                ) {
+                    return ctx
+                }
+            }
+            if let ctx = buildContext(space: targetSpace, bpc: 8, bitmapInfo: alphaRaw) {
+                return ctx
+            }
+            let fallbackSpace = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+            return buildContext(space: fallbackSpace, bpc: 8, bitmapInfo: alphaRaw)
+        }()
+
+        guard let context else { return nil }
+        context.interpolationQuality = .none
+        context.concatenate(transform)
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return context.makeImage()
     }
 
     nonisolated private static func stagingFolder() -> URL? {
@@ -552,6 +675,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
     // MARK: - 内部实现
 
     private func handleCopy(isCut: Bool) -> Bool {
+        guard let textView else { return false }
         // 多段选区（iOS 26 起 selectedRanges 可能有多段）全部拷贝，段与段之间换行
         let ns = textView.textStorage.string as NSString
         let ranges = textView.selectedRanges
@@ -600,6 +724,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
     }
 
     private func selectedMarkdown(from ranges: [NSValue]) -> String? {
+        guard let textView else { return nil }
         let ns = textView.textStorage.string as NSString
         let pieces: [String] = ranges.compactMap { value in
             let r = value.rangeValue

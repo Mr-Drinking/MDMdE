@@ -70,8 +70,11 @@ struct WorkspaceShell: View {
                 }
             }
             // 顶层表单（设置、大纲、统计、移动）始终由主界面弹出，不挂在常驻面板上，转屏切换布局时不会先消失再重现；
-            // 其余弹窗（提示框、文件选择器、总览、快速查看）挂在当前可见的那一层
-            .modifier(WindowModals(isActive: !sheetVisible, handlesActiveSheet: true))
+            // 其余弹窗（提示框、文件选择器、总览、快速查看）挂在当前可见的那一层；若顶层表单正在展示则暂缓根层弹窗，待表单关上后呈现
+            .modifier(WindowModals(
+                isActive: !sheetVisible && model.activeSheet == nil && model.pendingActiveSheet == nil,
+                handlesActiveSheet: true
+            ))
             // 单独挂在背景上，只关面板的退场动画，不影响地址栏、正文或其他弹窗。
             .background {
                 Color.clear
@@ -170,8 +173,8 @@ struct WorkspaceShell: View {
     /// 往下滚时不收，只收顶栏（作者定，2026-12-10）。
     private func persistentSheetVisible(usesSidebar: Bool) -> Bool {
         guard !usesSidebar else { return false }
-        guard model.activeSheet == nil, model.pendingActiveSheet == nil else { return false }
         if let pinned = pinnedSheetVisibility { return pinned }
+        guard model.activeSheet == nil, model.pendingActiveSheet == nil else { return false }
         return model.pendingFindPath == nil && findingEditor == nil
             && !isEditorFocused && !isFormatBarOnScreen && !model.isAddressEditing
             && !(isSoftwareKeyboardShown && !model.hasAnyModalPresented)
@@ -411,6 +414,15 @@ private struct PersistentFileSheet: View {
 
             controlBar
         }
+        .overlay(alignment: .top) {
+            if let toast = model.toastMessage, model.fileTreeDetent == .large {
+                ToastPill(message: toast)
+                    .padding(.top, 20)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.snappy(duration: 0.24), value: model.toastMessage)
         // 量忽略键盘安全区后的整块面板，避免弹窗输入改变列表显隐和底栏边距。
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.height
@@ -607,10 +619,15 @@ private struct WindowModals: ViewModifier {
                     }
                 }
             } message: {
+                let hasICloud = model.pendingDeleteRequest?.paths.contains(where: { model.store.isInICloudWorkspace($0) }) == true
                 if model.pendingDeleteRequest?.isPermanentFallback == true {
-                    Text("无法移到“最近删除”。永久删除后不能恢复。")
+                    Text(hasICloud
+                        ? "无法移到“最近删除”。永久删除后会同时从iCloud云盘及所有设备移除，不能恢复。"
+                        : "无法移到“最近删除”。永久删除后不能恢复。")
                 } else {
-                    Text("项目会移到“最近删除”，可以在“文件”App中恢复。")
+                    Text(hasICloud
+                        ? "项目会移到“最近删除”，并从iCloud云盘及所有设备移除，可以在“文件”App中恢复。"
+                        : "项目会移到“最近删除”，可以在“文件”App中恢复。")
                 }
             }
             .alert(
@@ -690,6 +707,43 @@ private struct WindowModals: ViewModifier {
                     Text(message)
                 }
             }
+            .modifier(WindowSecondaryModals(isActive: isActive))
+    }
+
+    private var importerContentTypes: [UTType] {
+        switch importerRequest ?? model.fileImporterRequest {
+        case .externalFolder, .importFolder: [.folder]
+        // 打开：编辑器能读写的文本文稿（Markdown 归在纯文本下，ADR-007）
+        case .externalFile: [.text]
+        // 导入：什么文件都能拷进来（图片、PDF 等给文稿引用）
+        case .importFiles: [.item]
+        case nil: [.folder]
+        }
+    }
+
+    private var deleteTitle: String {
+        guard let req = model.pendingDeleteRequest else { return "" }
+        let name = req.paths.count == 1 ? "“\(WorkspacePath.name(of: req.paths[0]))”" : "\(req.paths.count)个项目"
+        return req.isPermanentFallback ? "永久删除\(name)？" : "删除\(name)？"
+    }
+
+    private var moveConflictTitle: String {
+        guard let pending = model.pendingMoveConflict else { return "" }
+        return "“\(WorkspacePath.name(of: pending.conflict.existingPath))”已存在"
+    }
+
+    private var globalReplaceTitle: String {
+        guard let pending = model.pendingGlobalReplace else { return "" }
+        return "替换\(pending.matchCount)处？"
+    }
+}
+
+private struct WindowSecondaryModals: ViewModifier {
+    let isActive: Bool
+    @Environment(WindowModel.self) private var model
+
+    func body(content: Content) -> some View {
+        content
             .alert(
                 "打开外部链接？",
                 isPresented: Binding(
@@ -773,35 +827,51 @@ private struct WindowModals: ViewModifier {
                     }
                 }
             } message: {
-                Text("文件夹及其中的项目会移到“最近删除”。")
+                let isICloud = model.pendingDeleteAppFolder.map { model.store.isInICloudWorkspace($0) } == true
+                Text(isICloud
+                    ? "文件夹及其中的项目会移到“最近删除”，并从iCloud云盘及所有设备移除。"
+                    : "文件夹及其中的项目会移到“最近删除”。")
             }
-    }
-
-    private var importerContentTypes: [UTType] {
-        switch importerRequest ?? model.fileImporterRequest {
-        case .externalFolder, .importFolder: [.folder]
-        // 打开：编辑器能读写的文本文稿（Markdown 归在纯文本下，ADR-007）
-        case .externalFile: [.text]
-        // 导入：什么文件都能拷进来（图片、PDF 等给文稿引用）
-        case .importFiles: [.item]
-        case nil: [.folder]
-        }
-    }
-
-    private var deleteTitle: String {
-        guard let req = model.pendingDeleteRequest else { return "" }
-        let name = req.paths.count == 1 ? "“\(WorkspacePath.name(of: req.paths[0]))”" : "\(req.paths.count)个项目"
-        return req.isPermanentFallback ? "永久删除\(name)？" : "删除\(name)？"
-    }
-
-    private var moveConflictTitle: String {
-        guard let pending = model.pendingMoveConflict else { return "" }
-        return "“\(WorkspacePath.name(of: pending.conflict.existingPath))”已存在"
-    }
-
-    private var globalReplaceTitle: String {
-        guard let pending = model.pendingGlobalReplace else { return "" }
-        return "替换\(pending.matchCount)处？"
+            .alert(
+                "重新载入磁盘版本？",
+                isPresented: Binding(
+                    get: { isActive && model.pendingConflictReloadPath != nil },
+                    set: { if isActive && !$0 { model.pendingConflictReloadPath = nil } }
+                )
+            ) {
+                Button("取消", role: .cancel) { model.pendingConflictReloadPath = nil }
+                Button("重新载入", role: .destructive) {
+                    if let target = model.pendingConflictReloadPath {
+                        model.pendingConflictReloadPath = nil
+                        Task {
+                            if let session = model.sessions.existingSession(for: target) {
+                                await session.resolveConflictByReloadingDisk()
+                                await model.store.rescanAllWorkspacesAsync()
+                            }
+                        }
+                    }
+                }
+            } message: {
+                Text("这会切换为磁盘上的版本，当前未保存的改动会自动另存为“冲突副本”。")
+            }
+            .confirmationDialog(
+                "转为UTF-8并编辑？",
+                isPresented: Binding(
+                    get: { isActive && model.pendingUTF8ConvertPath != nil },
+                    set: { if isActive && !$0 { model.pendingUTF8ConvertPath = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("转为UTF-8并编辑") {
+                    if let target = model.pendingUTF8ConvertPath {
+                        model.pendingUTF8ConvertPath = nil
+                        model.sessions.existingSession(for: target)?.confirmConvertToUTF8AndEdit()
+                    }
+                }
+                Button("取消", role: .cancel) { model.pendingUTF8ConvertPath = nil }
+            } message: {
+                Text("保存时会改用UTF-8编码写回这个文件。只用旧编码打开它的其他App可能显示乱码。")
+            }
     }
 }
 

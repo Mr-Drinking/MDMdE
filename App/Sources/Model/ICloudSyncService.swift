@@ -109,18 +109,25 @@ private nonisolated final class IdentityTokenBox: @unchecked Sendable {
 final class ICloudSyncService {
     static let officialContainerIdentifier = "iCloud.io.github.mr-drinking.mdmde"
     static let userEnabledDefaultsKey = "mdmde_iCloudDriveEnabled_v1"
+    static let lastIdentityTokenDefaultsKey = "mdmde_lastUbiquityIdentityToken_v1"
 
     private(set) var state: ICloudAvailabilityState
-    /// 用户在 App 设置中是否开启「使用iCloud云盘」（默认关闭）。
+    /// 用户在 App 设置中是否开启「使用iCloud云盘」（未手动配置过时按容器是否存在非空 `Documents/` 自动开启；手动关闭后持久记住）。
     private(set) var isUserEnabled: Bool
+    /// 是否已有明确的用户选择（开启或关闭）；为 false 时首次启动会只读探测已有容器目录，绝不主动建空目录。
+    private(set) var hasExplicitUserPreference: Bool
     /// 当前元数据查询是否已完成首次收集（用于区分「云端文件仍在同步中」与「外部已删除」）。
     private(set) var hasFinishedInitialGathering = false
+    /// 是否启用了后台 `NSMetadataQuery`（单测里可关闭以同步驱动）。
+    var monitorsMetadataQuery: Bool { startsMetadataQuery }
     /// 按规范化逻辑文件路径索引的实时同步可用性（由 `NSMetadataQuery` 维护，含展示状态、本地缺失判定与下载进度）。
     private(set) var metadataAvailabilityByPath: [String: ICloudItemAvailability] = [:]
 
     var onStateChanged: ((ICloudAvailabilityState) -> Void)?
     /// 检测到 Apple 账号切换时在状态更新前回调，便于上层先关闭旧账号的打开会话并清空挂起状态。
     var onIdentityDidChange: (() -> Void)?
+    /// `NSMetadataQuery` 首次收集完成后回调（便于安全判断云端是否已有「斟酌笔记」再决定是否自动建默认目录）。
+    var onInitialGatheringFinished: (() -> Void)?
     /// 云端文件元数据变化时防抖触发；`needsDiskRescan` 为 false 时表示仅进度/上传态变化，无需重扫磁盘。
     var onMetadataDidUpdate: (([String: ICloudItemAvailability], _ needsDiskRescan: Bool) -> Void)?
 
@@ -134,6 +141,7 @@ final class ICloudSyncService {
     private var resolveTask: Task<Void, Never>?
     private var debounceTask: Task<Void, Never>?
     private var pendingNeedsDiskRescan = false
+    private var deferredMetadataSnapshot: [String: ICloudItemAvailability]?
     private var metadataQuery: UncheckedQueryBox?
     private var identityObserver: NSObjectProtocol?
     private var queryObservers: [NSObjectProtocol] = []
@@ -159,9 +167,11 @@ final class ICloudSyncService {
         self.explicitContainerIdentifier = containerIdentifier
         self.startsMetadataQuery = startsMetadataQuery
         self.defaults = defaults
-        let enabled = defaults.object(forKey: Self.userEnabledDefaultsKey) as? Bool ?? false
-        self.isUserEnabled = enabled
-        self.state = enabled ? .loading : .disabledByUser
+        let storedPreference = defaults.object(forKey: Self.userEnabledDefaultsKey) as? Bool
+        self.hasExplicitUserPreference = (storedPreference != nil)
+        self.isUserEnabled = storedPreference ?? false
+        // 未手动关闭时启动先进入 `.loading`：已显式开启则连接容器，未配置则只读探测是否已有非空 iCloud 文件夹
+        self.state = (storedPreference == false) ? .disabledByUser : .loading
         if let hasIdentityToken {
             self.identityTokenProvider = {
                 IdentityTokenBox(hasIdentityToken() ? NSString(string: "mock-token") : nil)
@@ -191,7 +201,16 @@ final class ICloudSyncService {
     }
 
     func start() {
-        lastIdentityToken = identityTokenProvider()
+        let current = identityTokenProvider()
+        if let persistedData = defaults.data(forKey: Self.lastIdentityTokenDefaultsKey) {
+            let persistedBox = Self.decodeIdentityToken(from: persistedData)
+            if let persistedBox, !persistedBox.isEqual(to: current) {
+                onIdentityDidChange?()
+            }
+        }
+        lastIdentityToken = current
+        persistIdentityToken(current)
+
         if identityObserver == nil {
             identityObserver = NotificationCenter.default.addObserver(
                 forName: .NSUbiquityIdentityDidChange,
@@ -207,19 +226,101 @@ final class ICloudSyncService {
     }
 
     func setUserEnabled(_ enabled: Bool) {
+        hasExplicitUserPreference = true
         isUserEnabled = enabled
         defaults.set(enabled, forKey: Self.userEnabledDefaultsKey)
         refreshContainer()
+    }
+
+    /// 在驱逐本地副本前立即停止后台元数据查询，避免驱逐过程中持续触发重扫与状态竞态。
+    func stopMetadataQueryImmediately() {
+        stopMetadataQuery()
+    }
+
+    /// 仅只读解析容器 `Documents/` 地址（不创建目录，供 `.loading` 期关闭驱逐或冷启动打开自家容器文件使用）。
+    func resolveExistingContainerDocumentsURLReadOnly() async -> URL? {
+        if let current = state.documentsURL {
+            return current
+        }
+        let targetID = explicitContainerIdentifier ?? Self.defaultContainerIdentifier()
+        let customResolver = containerResolver
+        return await Task.detached(priority: .userInitiated) {
+            let containerURL: URL?
+            if let customResolver {
+                containerURL = customResolver(targetID)
+            } else {
+                containerURL = FileManager.default.url(forUbiquityContainerIdentifier: targetID)
+                    ?? FileManager.default.url(forUbiquityContainerIdentifier: nil)
+            }
+            guard let containerURL else { return nil }
+            let docsURL = containerURL.appending(path: "Documents", directoryHint: .isDirectory)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: docsURL.path, isDirectory: &isDir), isDir.boolValue else {
+                return nil
+            }
+            return docsURL
+        }.value
+    }
+
+    /// 判断目录是否存在且至少含有一个可见项或合法 `.icloud` 占位符（只读探测，绝不建目录）。
+    nonisolated static func hasNonEmptyICloudDocuments(at docsURL: URL) -> Bool {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: docsURL.path, isDirectory: &isDir), isDir.boolValue else {
+            return false
+        }
+        guard let entries = try? fm.contentsOfDirectory(
+            at: docsURL,
+            includingPropertiesForKeys: [.isSymbolicLinkKey],
+            options: []
+        ) else {
+            return false
+        }
+        for item in entries {
+            let name = item.lastPathComponent
+            if name.hasPrefix(".") {
+                let values = try? item.resourceValues(forKeys: [.isSymbolicLinkKey])
+                if values?.isSymbolicLink != true,
+                   ICloudPlaceholder.realFileName(fromPlaceholderName: name) != nil
+                {
+                    return true
+                }
+                continue
+            }
+            return true
+        }
+        return false
     }
 
     private func handleUbiquityIdentityDidChange() {
         let current = identityTokenProvider()
         let changed = !(lastIdentityToken?.isEqual(to: current) ?? (current.token == nil))
         lastIdentityToken = current
+        persistIdentityToken(current)
         if changed {
             onIdentityDidChange?()
         }
         refreshContainer()
+    }
+
+    private func persistIdentityToken(_ box: IdentityTokenBox) {
+        if let token = box.token,
+           let data = try? NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true)
+        {
+            defaults.set(data, forKey: Self.lastIdentityTokenDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: Self.lastIdentityTokenDefaultsKey)
+        }
+    }
+
+    private static func decodeIdentityToken(from data: Data) -> IdentityTokenBox? {
+        guard let unarchiver = try? NSKeyedUnarchiver(forReadingFrom: data) else { return nil }
+        unarchiver.requiresSecureCoding = false
+        defer { unarchiver.finishDecoding() }
+        guard let obj = unarchiver.decodeObject(forKey: NSKeyedArchiveRootObjectKey) as? (any NSCoding & NSCopying & NSObjectProtocol) else {
+            return nil
+        }
+        return IdentityTokenBox(obj)
     }
 
     func refreshContainer() {
@@ -231,6 +332,7 @@ final class ICloudSyncService {
         let currentToken = identityTokenProvider()
         if lastIdentityToken == nil {
             lastIdentityToken = currentToken
+            persistIdentityToken(currentToken)
         }
 
         if currentToken.token == nil {
@@ -238,17 +340,25 @@ final class ICloudSyncService {
             return
         }
 
-        if !isUserEnabled {
+        // 用户已在设置里手动关闭：绝不自动重新打开，也不触碰容器
+        if hasExplicitUserPreference && !isUserEnabled {
             updateState(.disabledByUser)
             return
         }
 
+        let isAutoDetectProbe = !hasExplicitUserPreference
         updateState(.loading)
         let targetID = explicitContainerIdentifier ?? Self.defaultContainerIdentifier()
         let customResolver = containerResolver
 
         resolveTask = Task { [weak self] in
-            let resolvedDocsURL: URL? = await Task.detached(priority: .userInitiated) {
+            enum ProbeResult: Sendable {
+                case available(URL)
+                case noExistingFolder
+                case containerUnavailable
+            }
+
+            let probeResult: ProbeResult = await Task.detached(priority: .userInitiated) {
                 let containerURL: URL?
                 if let customResolver {
                     containerURL = customResolver(targetID)
@@ -256,28 +366,42 @@ final class ICloudSyncService {
                     containerURL = FileManager.default.url(forUbiquityContainerIdentifier: targetID)
                         ?? FileManager.default.url(forUbiquityContainerIdentifier: nil)
                 }
-                guard let containerURL else { return nil }
+                guard let containerURL else { return .containerUnavailable }
                 let docsURL = containerURL.appending(path: "Documents", directoryHint: .isDirectory)
+                if isAutoDetectProbe {
+                    // 未手动配置过时仅只读探测：已有非空 iCloud 文件夹才自动开启，绝不提前创建空目录污染「文件」App
+                    return Self.hasNonEmptyICloudDocuments(at: docsURL) ? .available(docsURL) : .noExistingFolder
+                }
                 if !FileManager.default.fileExists(atPath: docsURL.path) {
                     var coordError: NSError?
                     NSFileCoordinator().coordinate(writingItemAt: docsURL, options: .forMerging, error: &coordError) { coordinated in
                         try? FileManager.default.createDirectory(at: coordinated, withIntermediateDirectories: true)
                     }
                 }
-                return docsURL
+                return .available(docsURL)
             }.value
 
             guard !Task.isCancelled, let self else { return }
-            guard self.isUserEnabled else {
+            if self.hasExplicitUserPreference && !self.isUserEnabled {
                 self.updateState(.disabledByUser)
                 return
             }
-            if let docsURL = resolvedDocsURL {
+            switch probeResult {
+            case .available(let docsURL):
+                if isAutoDetectProbe {
+                    // 探测到已有非空 iCloud 文件夹：自动开启并记住（用户日后可随时手动关闭）
+                    self.isUserEnabled = true
+                    self.hasExplicitUserPreference = true
+                    self.defaults.set(true, forKey: Self.userEnabledDefaultsKey)
+                }
                 self.updateState(.available(documentsURL: docsURL))
                 if self.startsMetadataQuery && !self.isMonitoringPaused {
                     self.startMetadataQueryIfNeeded()
                 }
-            } else {
+            case .noExistingFolder:
+                self.isUserEnabled = false
+                self.updateState(.disabledByUser)
+            case .containerUnavailable:
                 self.updateState(.unavailable(.containerUnavailable))
             }
         }
@@ -306,9 +430,19 @@ final class ICloudSyncService {
             } else if startsMetadataQuery {
                 startMetadataQueryIfNeeded()
             }
-        } else if !state.isLoading && !state.isDisabledByUser {
-            // 用户可能刚去系统设置里打开了 iCloud 开关，回到前台再试一次
+            if let deferred = deferredMetadataSnapshot {
+                deferredMetadataSnapshot = nil
+                let shouldRescan = pendingNeedsDiskRescan
+                pendingNeedsDiskRescan = false
+                metadataAvailabilityByPath = deferred
+                onMetadataDidUpdate?(deferred, shouldRescan)
+            }
+        } else if !state.isLoading && (!state.isDisabledByUser || !hasExplicitUserPreference) {
+            // 用户可能刚去系统设置里打开了 iCloud 开关，或在别的设备/「文件」App 新建了 iCloud 文件夹，回到前台再探一次
             refreshContainer()
+        } else if state.isDisabledByUser && identityTokenProvider().token == nil {
+            // 后台退出 Apple 账号且未收到通知时，及时反映为未登录
+            updateState(.unavailable(.notSignedIn))
         }
     }
 
@@ -332,10 +466,8 @@ final class ICloudSyncService {
         hasFinishedInitialGathering = false
         let query = NSMetadataQuery()
         query.operationQueue = queryQueue
-        query.searchScopes = [
-            NSMetadataQueryUbiquitousDocumentsScope,
-            NSMetadataQueryAccessibleUbiquitousExternalDocumentsScope,
-        ]
+        // 仅监听专属容器 Documents 作用域（外部云盘已明确禁止直接接入）
+        query.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope]
         query.predicate = NSPredicate(format: "%K LIKE '*'", NSMetadataItemFSNameKey)
         query.notificationBatchingInterval = 0.6
 
@@ -349,8 +481,7 @@ final class ICloudSyncService {
             let computed = Self.snapshotAvailabilityOnQueryQueue(from: box.query)
             Task { @MainActor [weak self] in
                 guard let self, self.metadataQuery === box else { return }
-                self.hasFinishedInitialGathering = true
-                self.scheduleMetadataDelivery(computed, needsDiskRescan: true)
+                self.scheduleMetadataDelivery(computed, needsDiskRescan: true, marksInitialGatheringFinished: true)
             }
         }
         let updateObs = nc.addObserver(
@@ -362,13 +493,19 @@ final class ICloudSyncService {
             let computed = Self.snapshotAvailabilityOnQueryQueue(from: box.query)
             Task { @MainActor [weak self] in
                 guard let self, self.metadataQuery === box else { return }
-                self.scheduleMetadataDelivery(computed, needsDiskRescan: needsRescan)
+                self.scheduleMetadataDelivery(computed, needsDiskRescan: needsRescan, marksInitialGatheringFinished: false)
             }
         }
         queryObservers = [finishObs, updateObs]
         metadataQuery = box
-        queryQueue.addOperation {
-            box.query.start()
+        queryQueue.addOperation { [weak self] in
+            let started = box.query.start()
+            if !started {
+                Task { @MainActor [weak self] in
+                    guard let self, self.metadataQuery === box else { return }
+                    self.stopMetadataQuery()
+                }
+            }
         }
     }
 
@@ -376,6 +513,7 @@ final class ICloudSyncService {
         debounceTask?.cancel()
         debounceTask = nil
         pendingNeedsDiskRescan = false
+        deferredMetadataSnapshot = nil
         hasFinishedInitialGathering = false
         for observer in queryObservers {
             NotificationCenter.default.removeObserver(observer)
@@ -392,17 +530,19 @@ final class ICloudSyncService {
 
     private func scheduleMetadataDelivery(
         _ computed: [String: ICloudItemAvailability],
-        needsDiskRescan: Bool
+        needsDiskRescan: Bool,
+        marksInitialGatheringFinished: Bool
     ) {
         let structuralOrCompletionChanged: Bool = {
             if needsDiskRescan { return true }
             if computed.count != metadataAvailabilityByPath.count { return true }
             for (key, next) in computed {
                 guard let old = metadataAvailabilityByPath[key] else { return true }
-                // 当缺失本地内容状态、冲突状态或下载完成状态发生跳变时触发一次重扫；纯上传/下载百分比推进只更新徽标
+                // 任何影响磁盘缓存合并的终态或关键状态跳变（上传完成、下载完成、错误恢复、冲突变化、本地缺失翻转）都触发重扫，
+                // 避免旧的 diskAvailability 压过最新元数据造成徽标卡死；纯百分比推进仍不触发全盘重扫
                 if old.isMissingLocalContent != next.isMissingLocalContent
                     || (old.syncStatus == .hasConflict) != (next.syncStatus == .hasConflict)
-                    || (old.syncStatus == .downloading && next.syncStatus == .current)
+                    || (old.syncStatus != next.syncStatus && (next.syncStatus == .current || old.syncStatus == .error || next.syncStatus == .error || old.syncStatus == .outdated || next.syncStatus == .outdated))
                 {
                     return true
                 }
@@ -416,10 +556,22 @@ final class ICloudSyncService {
         debounceTask?.cancel()
         debounceTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled, let self, !self.isMonitoringPaused else { return }
+            guard !Task.isCancelled, let self else { return }
+            if self.isMonitoringPaused {
+                self.deferredMetadataSnapshot = computed
+                if marksInitialGatheringFinished {
+                    self.hasFinishedInitialGathering = true
+                }
+                return
+            }
             let shouldRescan = self.pendingNeedsDiskRescan
             self.pendingNeedsDiskRescan = false
+            self.deferredMetadataSnapshot = nil
             self.metadataAvailabilityByPath = computed
+            if marksInitialGatheringFinished {
+                self.hasFinishedInitialGathering = true
+                self.onInitialGatheringFinished?()
+            }
             self.onMetadataDidUpdate?(computed, shouldRescan)
         }
     }
@@ -494,10 +646,14 @@ final class ICloudSyncService {
     }
 
     nonisolated static func normalizedPathKey(for url: URL) -> String {
-        url.resolvingSymlinksInPath().standardizedFileURL.path(percentEncoded: false)
+        // 统一剥离 Darwin `/private/var` 前缀：对尚未落盘的 `.icloud` 占位符，`resolvingSymlinksInPath()` 会保留 `/private/var`，
+        // 而已落盘文件会剥成 `/var`，必须归一化保证真机上的字典键始终一致
+        ICloudWorkspaceRules.normalizeFilePath(
+            url.resolvingSymlinksInPath().standardizedFileURL.path(percentEncoded: false)
+        )
     }
 
-    /// 仅清理已上传至云端的本机下载副本（`evictUbiquitousItem`），绝不删除云端文件，也不驱逐尚未上传完成的改动。
+    /// 仅清理已上传至云端的本机下载副本（`evictUbiquitousItem`），绝不删除云端文件，也不驱逐尚未上传完成、有冲突或上传出错的改动。
     /// 遵循苹果文档：调用 `evictUbiquitousItem` 不得包在外层 `NSFileCoordinator` 协调写块内。
     nonisolated static func evictDownloadedItems(in directory: URL) {
         let fm = FileManager.default
@@ -508,21 +664,29 @@ final class ICloudSyncService {
             .ubiquitousItemDownloadingStatusKey,
             .ubiquitousItemIsUploadedKey,
             .ubiquitousItemIsUploadingKey,
+            .ubiquitousItemHasUnresolvedConflictsKey,
+            .ubiquitousItemUploadingErrorKey,
         ]
         guard let enumerator = fm.enumerator(
             at: directory,
             includingPropertiesForKeys: keys,
-            options: [.skipsHiddenFiles]
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
         ) else { return }
 
         var targets: [URL] = []
         for case let itemURL as URL in enumerator {
             guard let values = try? freshURL(itemURL).resourceValues(forKeys: Set(keys)) else { continue }
             if values.isSymbolicLink == true { continue }
-            if values.isDirectory == true && values.isPackage != true { continue }
-            // 仅驱逐已安全上传且当前未在上传中的本地副本
+            if values.isPackage == true {
+                enumerator.skipDescendants()
+            } else if values.isDirectory == true {
+                continue
+            }
+            // 仅在明确确认已安全上传、未在上传、无冲突且无上传错时才驱逐本地副本（绝不把 nil 当成已上传）
+            guard values.ubiquitousItemIsUploaded == true else { continue }
             if values.ubiquitousItemIsUploading == true { continue }
-            if values.ubiquitousItemIsUploaded == false { continue }
+            if values.ubiquitousItemHasUnresolvedConflicts == true { continue }
+            if values.ubiquitousItemUploadingError != nil { continue }
             if values.ubiquitousItemDownloadingStatus == .notDownloaded { continue }
             targets.append(itemURL)
         }
@@ -577,7 +741,14 @@ final class ICloudSyncService {
         )
     }
 
-    /// 实时查询某个逻辑文件在磁盘上的可用性（同时检查真实路径与同目录 `.文件名.icloud` 占位符）。
+    nonisolated private static func isNonSymlinkExistingFile(_ url: URL) -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return false }
+        let values = try? freshURL(url).resourceValues(forKeys: [.isSymbolicLinkKey])
+        return values?.isSymbolicLink != true
+    }
+
+    /// 实时查询某个逻辑文件在磁盘上的可用性（同时检查真实路径与同目录 `.文件名.icloud` 非符号链接占位符）。
     nonisolated static func diskAvailability(
         forLogicalURL logicalURL: URL,
         placeholderURL: URL? = nil,
@@ -587,11 +758,11 @@ final class ICloudSyncService {
         if fm.fileExists(atPath: logicalURL.path) {
             return availability(forDiskURL: logicalURL, isPlaceholder: false, useCachedValues: useCachedValues)
         }
-        if let placeholderURL, fm.fileExists(atPath: placeholderURL.path) {
+        if let placeholderURL, isNonSymlinkExistingFile(placeholderURL) {
             return availability(forDiskURL: placeholderURL, isPlaceholder: true, useCachedValues: false)
         }
         let candidatePlaceholder = ICloudPlaceholder.placeholderURL(forRealURL: logicalURL)
-        if fm.fileExists(atPath: candidatePlaceholder.path) {
+        if isNonSymlinkExistingFile(candidatePlaceholder) {
             return availability(forDiskURL: candidatePlaceholder, isPlaceholder: true, useCachedValues: false)
         }
         return ICloudItemAvailability.evaluate(
@@ -614,27 +785,15 @@ final class ICloudSyncService {
         availability(forDiskURL: diskURL, isPlaceholder: isPlaceholder, useCachedValues: useCachedValues).syncStatus
     }
 
-    /// 判断书签还原的外部单文件是否虽未被本机缓存、但仍作为 iCloud 云端文件（dataless 或 `.icloud` 占位符）有效存在。
-    nonisolated static func hasAccessibleCloudBacking(forLogicalURL logicalURL: URL) -> Bool {
-        let fm = FileManager.default
-        if fm.fileExists(atPath: logicalURL.path) {
-            if fm.isUbiquitousItem(at: logicalURL) { return true }
-            let values = try? freshURL(logicalURL).resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
-            if values?.ubiquitousItemDownloadingStatus != nil { return true }
-        }
-        let placeholder = ICloudPlaceholder.placeholderURL(forRealURL: logicalURL)
-        return fm.fileExists(atPath: placeholder.path)
-    }
-
     /// 非阻塞触发下载（用于打开 `.downloaded` 过期文件、重试出错项或回到前台催促系统拉取云端更新）。
     nonisolated static func triggerDownloadIfNeeded(at logicalURL: URL, placeholderURL: URL? = nil) {
         let fm = FileManager.default
-        if let placeholderURL, fm.fileExists(atPath: placeholderURL.path) {
+        if let placeholderURL, isNonSymlinkExistingFile(placeholderURL) {
             try? fm.startDownloadingUbiquitousItem(at: placeholderURL)
             return
         }
         let detectedPlaceholder = ICloudPlaceholder.placeholderURL(forRealURL: logicalURL)
-        if !fm.fileExists(atPath: logicalURL.path), fm.fileExists(atPath: detectedPlaceholder.path) {
+        if !fm.fileExists(atPath: logicalURL.path), isNonSymlinkExistingFile(detectedPlaceholder) {
             try? fm.startDownloadingUbiquitousItem(at: detectedPlaceholder)
             return
         }
@@ -643,6 +802,11 @@ final class ICloudSyncService {
         if availability.canRequestDownload {
             try? fm.startDownloadingUbiquitousItem(at: logicalURL)
         }
+    }
+
+    nonisolated private static func isStaleDownloadedCopy(at url: URL) -> Bool {
+        let values = try? freshURL(url).resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
+        return values?.ubiquitousItemDownloadingStatus == .downloaded
     }
 
     nonisolated private static func errorSignature(for error: Error) -> String {
@@ -672,16 +836,17 @@ final class ICloudSyncService {
 
             let fm = FileManager.default
             let detectedPlaceholder: URL? = {
-                if let placeholderURL, fm.fileExists(atPath: placeholderURL.path) {
+                if let placeholderURL, isNonSymlinkExistingFile(placeholderURL) {
                     return placeholderURL
                 }
                 let candidate = ICloudPlaceholder.placeholderURL(forRealURL: logicalURL)
-                return fm.fileExists(atPath: candidate.path) ? candidate : nil
+                return isNonSymlinkExistingFile(candidate) ? candidate : nil
             }()
 
             let initialAvailability = diskAvailability(forLogicalURL: logicalURL, placeholderURL: detectedPlaceholder)
+            let isStaleCopy = fm.fileExists(atPath: logicalURL.path) && isStaleDownloadedCopy(at: logicalURL)
             if !initialAvailability.isMissingLocalContent {
-                if initialAvailability.syncStatus == .outdated {
+                if isStaleCopy || (waitForCurrent && initialAvailability.canRequestDownload) {
                     if !waitForCurrent {
                         try? fm.startDownloadingUbiquitousItem(at: logicalURL)
                         return logicalURL
@@ -708,9 +873,10 @@ final class ICloudSyncService {
                 do {
                     try fm.startDownloadingUbiquitousItem(at: downloadTarget)
                 } catch {
-                    // 若正好在触发瞬间已完成替换且本地已有实体内容，继续核对真实文件
+                    // 若正好在触发瞬间已完成替换且本地已有实体最新内容，继续核对真实文件
                     let recheck = diskAvailability(forLogicalURL: logicalURL, placeholderURL: detectedPlaceholder)
-                    if recheck.isMissingLocalContent || (waitForCurrent && recheck.syncStatus == .outdated) {
+                    let recheckStale = fm.fileExists(atPath: logicalURL.path) && isStaleDownloadedCopy(at: logicalURL)
+                    if recheck.isMissingLocalContent || (waitForCurrent && (recheckStale || recheck.canRequestDownload)) {
                         throw ICloudDownloadError.failed(error.localizedDescription)
                     }
                     return logicalURL
@@ -723,6 +889,7 @@ final class ICloudSyncService {
             var inactivityDeadline = startDate.addingTimeInterval(timeoutSeconds)
             let hardDeadline = startDate.addingTimeInterval(max(timeoutSeconds, maxTotalTimeoutSeconds))
             var lastObservedSize: Int?
+            var missingOnDiskSince: Date?
 
             while Date() < min(inactivityDeadline, hardDeadline) {
                 if Task.isCancelled {
@@ -731,6 +898,7 @@ final class ICloudSyncService {
                 let now = Date()
                 let elapsed = now.timeIntervalSince(startDate)
                 if fm.fileExists(atPath: logicalURL.path) {
+                    missingOnDiskSince = nil
                     // 每次轮询必须清除 URL 缓存；仅当 resourceValues 实际成功返回时才判断完成，避免瞬时 IPC 失败误判为已下载
                     if let values = try? freshURL(logicalURL).resourceValues(forKeys: pollKeys) {
                         let isDownloading = values.ubiquitousItemIsDownloading == true
@@ -740,7 +908,6 @@ final class ICloudSyncService {
                         }
                         if isDownloading {
                             initialErrorSignature = nil
-                            inactivityDeadline = now.addingTimeInterval(timeoutSeconds)
                         }
                         if let dlError = values.ubiquitousItemDownloadingError {
                             let sig = errorSignature(for: dlError)
@@ -763,12 +930,16 @@ final class ICloudSyncService {
                             return logicalURL
                         }
                     }
-                } else if let detectedPlaceholder, fm.fileExists(atPath: detectedPlaceholder.path) {
+                } else if let detectedPlaceholder, isNonSymlinkExistingFile(detectedPlaceholder) {
+                    missingOnDiskSince = nil
                     if let values = try? freshURL(detectedPlaceholder).resourceValues(forKeys: pollKeys) {
                         let isDownloading = values.ubiquitousItemIsDownloading == true
+                        if let size = values.fileSize, size != lastObservedSize {
+                            lastObservedSize = size
+                            inactivityDeadline = now.addingTimeInterval(timeoutSeconds)
+                        }
                         if isDownloading {
                             initialErrorSignature = nil
-                            inactivityDeadline = now.addingTimeInterval(timeoutSeconds)
                         }
                         if let dlError = values.ubiquitousItemDownloadingError {
                             let sig = errorSignature(for: dlError)
@@ -783,6 +954,15 @@ final class ICloudSyncService {
                         } else {
                             initialErrorSignature = nil
                         }
+                    }
+                } else {
+                    // 占位符与真实文件均不在磁盘上：给原子替换留 1.5 秒宽限，超时即快速报缺失不再空等 30 秒
+                    if let since = missingOnDiskSince {
+                        if now.timeIntervalSince(since) >= 1.5 {
+                            throw ICloudDownloadError.failed("文件在云端已被移动或删除")
+                        }
+                    } else {
+                        missingOnDiskSince = now
                     }
                 }
                 do {

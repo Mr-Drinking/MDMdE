@@ -329,17 +329,17 @@ enum FileImporterRequest: Identifiable, Equatable {
     case externalFolder(reauthWorkspaceID: UUID?)
     /// 打开文件（原地读写，列在「外部文稿」下）
     case externalFile
-    /// 导入文件（拷进这个文件夹，可多选）
-    case importFiles(targetFolder: String)
-    /// 导入文件夹（整个拷进这个文件夹）
-    case importFolder(targetFolder: String)
+    /// 导入文件（拷进目标位置，可多选）
+    case importFiles(destination: CreateItemDestination)
+    /// 导入文件夹（整个拷进目标位置）
+    case importFolder(destination: CreateItemDestination)
 
     var id: String {
         switch self {
         case .externalFolder(let w): return "folder:\(w?.uuidString ?? "new")"
         case .externalFile: return "open-file"
-        case .importFiles(let f): return "import-files:\(f)"
-        case .importFolder(let f): return "import-folder:\(f)"
+        case .importFiles(let d): return "import-files:\(d)"
+        case .importFolder(let d): return "import-folder:\(d)"
         }
     }
 
@@ -391,6 +391,10 @@ final class SharedAppStore {
     @ObservationIgnored private var isInitialized = false
     /// 尚未在本机磁盘出现的远端 iCloud 规范收藏路径：防止文件同步滞后期间在本机修改任意收藏时反推抹掉云端收藏。
     @ObservationIgnored private var unresolvedRemoteICloudFavorites: [String] = []
+    /// 记录每条未在本机出现的远端收藏首次收到的时间，给初扫后新到的云端文件留 5 分钟同步宽限期避免误删。
+    @ObservationIgnored private var unresolvedRemoteFirstSeen: [String: Date] = [:]
+    /// 正在异步关闭 iCloud 云盘并驱逐本地副本，阻止并发重入与中途开关回弹。
+    private(set) var isDisablingICloudDrive = false
 
     var iCloudState: ICloudAvailabilityState {
         store.iCloudState
@@ -529,8 +533,9 @@ final class SharedAppStore {
     @ObservationIgnored private var isRescanningAsync = false
     @ObservationIgnored private var needsRescanAsync = false
     @ObservationIgnored private var iCloudStateTask: Task<Void, Never>?
-    /// 用户显式打开「使用iCloud云盘」后，在容器就绪时若缺「斟酌笔记」则自动补建。
+    /// 用户显式打开「使用iCloud云盘」后，在容器就绪且元数据初扫完成后若缺「斟酌笔记」则自动补建。
     @ObservationIgnored private var shouldForceSeedICloudDefault = false
+    @ObservationIgnored private var pendingICloudSeedAfterGather: (docsURL: URL, forceIfMissing: Bool)?
 
     private static let expandedKey = "mdmde_expandedFolders_v1"
     private static let collapsedSectionsKey = "mdmde_collapsedSections_v1"
@@ -559,10 +564,10 @@ final class SharedAppStore {
     ) {
         self.defaults = defaults
         let isDefaultProductionSetup = (store == nil && iCloudSync == nil && preferencesSync == nil)
-        let userEnabledICloud = defaults.object(forKey: ICloudSyncService.userEnabledDefaultsKey) as? Bool ?? false
+        let storedICloudEnabled = defaults.object(forKey: ICloudSyncService.userEnabledDefaultsKey) as? Bool
         let resolvedStore = store ?? WorkspaceStore(
             defaults: defaults,
-            initialICloudState: isDefaultProductionSetup ? (userEnabledICloud ? .loading : .disabledByUser) : nil
+            initialICloudState: isDefaultProductionSetup ? (storedICloudEnabled == false ? .disabledByUser : .loading) : nil
         )
         self.store = resolvedStore
         self.sessions = DocumentSessionPool(store: resolvedStore)
@@ -573,7 +578,8 @@ final class SharedAppStore {
         self.syncsPreferencesWithICloud = resolvedPrefSync?.isEnabled
             ?? (defaults.object(forKey: CloudPreferencesSync.syncEnabledDefaultsKey) as? Bool ?? false)
 
-        expanded = Set(defaults.stringArray(forKey: Self.expandedKey) ?? [WorkspaceStore.defaultWorkspaceName])
+        let rawExpanded = defaults.stringArray(forKey: Self.expandedKey) ?? [WorkspaceStore.defaultWorkspaceName]
+        expanded = Set(rawExpanded.map(resolvedStore.migrateLegacyLogicalPath).filter { !$0.isEmpty })
 
         // 迁移旧版分区折叠键（例如 loc:本机 / loc:local -> loc:workspace；移除已合并的 loc:git）
         let rawCollapsed = defaults.stringArray(forKey: Self.collapsedSectionsKey) ?? []
@@ -607,19 +613,29 @@ final class SharedAppStore {
             editorPreferences = EditorPreferences()
         }
 
-        // 书签暂时失效或 iCloud 容器仍在异步解析时保留对应工作区里的收藏与最近记录，防止过早误删
-        favorites = (defaults.stringArray(forKey: Self.favoritesKey) ?? []).filter {
-            resolvedStore.isFile($0)
-                || resolvedStore.isFolder($0)
-                || resolvedStore.workspaceNeedsReauth(forPath: $0)
-                || resolvedStore.standaloneFileNeedsReauth(at: $0)
-                || resolvedStore.isPossiblyPendingICloudPath($0)
+        // 书签暂时失效或 iCloud 容器仍在异步解析时保留对应工作区里的收藏与最近记录，同时迁移旧版虚拟根与外部路径
+        let migratedFavorites = (defaults.stringArray(forKey: Self.favoritesKey) ?? [])
+            .map(resolvedStore.migrateLegacyLogicalPath)
+            .filter { !$0.isEmpty }
+        var seenFavs: Set<String> = []
+        favorites = migratedFavorites.filter { path in
+            guard seenFavs.insert(path).inserted else { return false }
+            return resolvedStore.isFile(path)
+                || resolvedStore.isFolder(path)
+                || resolvedStore.workspaceNeedsReauth(forPath: path)
+                || resolvedStore.standaloneFileNeedsReauth(at: path)
+                || resolvedStore.isPossiblyPendingICloudPath(path)
         }
-        recent = (defaults.stringArray(forKey: Self.recentKey) ?? []).filter {
-            resolvedStore.isFile($0)
-                || resolvedStore.workspaceNeedsReauth(forPath: $0)
-                || resolvedStore.standaloneFileNeedsReauth(at: $0)
-                || resolvedStore.isPossiblyPendingICloudPath($0)
+        let migratedRecent = (defaults.stringArray(forKey: Self.recentKey) ?? [])
+            .map(resolvedStore.migrateLegacyLogicalPath)
+            .filter { !$0.isEmpty }
+        var seenRecent: Set<String> = []
+        recent = migratedRecent.filter { path in
+            guard seenRecent.insert(path).inserted else { return false }
+            return resolvedStore.isFile(path)
+                || resolvedStore.workspaceNeedsReauth(forPath: path)
+                || resolvedStore.standaloneFileNeedsReauth(at: path)
+                || resolvedStore.isPossiblyPendingICloudPath(path)
         }
 
         if recent.isEmpty {
@@ -660,8 +676,15 @@ final class SharedAppStore {
         preferencesSync?.onRemoteFavoritesReceived = { [weak self] canonicalFavorites in
             self?.mergeRemoteICloudFavorites(canonicalFavorites)
         }
+        preferencesSync?.onInitialEnableFavoritesUnion = { [weak self] remoteFavorites in
+            self?.unionRemoteICloudFavoritesForInitialEnable(remoteFavorites) ?? remoteFavorites
+        }
         preferencesSync?.onAccountDidChange = { [weak self] in
             self?.unresolvedRemoteICloudFavorites.removeAll()
+            self?.unresolvedRemoteFirstSeen.removeAll()
+        }
+        preferencesSync?.onQuotaViolation = { [weak self] in
+            self?.registeredWindows.first?.showToast("iCloud设置与收藏同步空间已满，请精简个人收藏后重试。")
         }
         preferencesSync?.start(initialLocalPreferences: makeSyncedPreferencesPayload())
 
@@ -675,8 +698,19 @@ final class SharedAppStore {
         }
         iCloudSync?.onIdentityDidChange = { [weak self] in
             guard let self else { return }
-            Task { @MainActor [weak self] in
+            // 严格串行排入 iCloudStateTask，保证旧账号清理一定先于新账号容器加载完成
+            let previous = self.iCloudStateTask
+            self.iCloudStateTask = Task { @MainActor [weak self] in
+                await previous?.value
                 await self?.handleICloudIdentityChange()
+            }
+        }
+        iCloudSync?.onInitialGatheringFinished = { [weak self] in
+            guard let self else { return }
+            let previous = self.iCloudStateTask
+            self.iCloudStateTask = Task { @MainActor [weak self] in
+                await previous?.value
+                await self?.seedICloudDefaultIfPendingAfterGather()
             }
         }
         iCloudSync?.onMetadataDidUpdate = { [weak self] availabilities, needsDiskRescan in
@@ -690,8 +724,22 @@ final class SharedAppStore {
         iCloudSync?.start()
     }
 
-    /// 打开应用内 iCloud 云盘开关：触发容器解析并在就绪后自动创建「斟酌笔记」（若不存在）。
+    /// 等待启动期 iCloud 容器异步探测/连接完成（供冷启动从「文件」App 打开自家 iCloud 文稿时使用）。
+    func waitForICloudStateResolution() async {
+        guard store.isICloudContainerLoading else { return }
+        let deadline = Date().addingTimeInterval(5)
+        while store.isICloudContainerLoading, Date() < deadline {
+            if let task = iCloudStateTask {
+                await task.value
+            }
+            if !store.isICloudContainerLoading { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    /// 打开应用内 iCloud 云盘开关：触发容器解析并在就绪后自动准备「斟酌笔记」（若不存在）。
     func enableICloudDrive() {
+        guard !isDisablingICloudDrive else { return }
         shouldForceSeedICloudDefault = true
         if let iCloudSync {
             iCloudSync.setUserEnabled(true)
@@ -699,15 +747,33 @@ final class SharedAppStore {
     }
 
     /// 关闭应用内 iCloud 云盘开关：先保存并关闭全部已打开的云端容器文稿（若有未保存或冲突则中止并返回错误），
-    /// 随后回收本机已下载的云端副本、清理本机界面中的云端标签页与记录，但不修改云端收藏与文件。
+    /// 停掉后台元数据查询后回收本机已下载的云端副本、清理本机界面中的云端标签页与记录，但不修改云端收藏与文件。
     func disableICloudDrive() async -> Error? {
+        guard !isDisablingICloudDrive else {
+            return FileOperationBlocked.busy("iCloud云盘")
+        }
+        isDisablingICloudDrive = true
+        defer { isDisablingICloudDrive = false }
+
         let iCloudRoots = store.workspaces.filter(\.isICloudContainerWorkspace).map(\.name)
+            + store.rootLooseFiles(in: .iCloud)
         let activeICloudSessions = sessions.allSessionPaths().filter { WorkspacePath.isICloudContainerPath($0) }
         let pathsToClose = Array(Set(iCloudRoots + activeICloudSessions))
 
+        let evictTargetURL: URL?
+        if let current = store.iCloudDocumentsDirectoryURL {
+            evictTargetURL = current
+        } else if let iCloudSync {
+            evictTargetURL = await iCloudSync.resolveExistingContainerDocumentsURLReadOnly()
+        } else {
+            evictTargetURL = nil
+        }
+
         do {
             try await sessions.withClosedDocuments(at: pathsToClose) {
-                await store.evictLocalICloudCopies()
+                iCloudSync?.stopMetadataQueryImmediately()
+                pendingICloudSeedAfterGather = nil
+                await store.evictLocalICloudCopies(explicitDirectory: evictTargetURL)
                 clearLocalICloudContainerReferencesWithoutPushingFavorites(roots: pathsToClose)
                 if let iCloudSync {
                     iCloudSync.setUserEnabled(false)
@@ -724,16 +790,21 @@ final class SharedAppStore {
 
     private func handleICloudIdentityChange() async {
         unresolvedRemoteICloudFavorites.removeAll()
+        unresolvedRemoteFirstSeen.removeAll()
+        pendingICloudSeedAfterGather = nil
+        store.resetICloudSeededFlag()
         let iCloudRoots = store.workspaces.filter(\.isICloudContainerWorkspace).map(\.name)
+            + store.rootLooseFiles(in: .iCloud)
         let activeICloudSessions = sessions.allSessionPaths().filter { WorkspacePath.isICloudContainerPath($0) }
         let pathsToClose = Array(Set(iCloudRoots + activeICloudSessions))
-        _ = try? await sessions.withClosedDocuments(at: pathsToClose) {
-            clearLocalICloudContainerReferencesWithoutPushingFavorites(roots: pathsToClose)
-        }
+        // 换号后旧账号可能已无法写盘，强制关闭或放弃旧会话，绝不让旧会话滞留池中毒化新账号
+        await sessions.forceCloseOrDiscard(at: pathsToClose)
+        clearLocalICloudContainerReferencesWithoutPushingFavorites(roots: pathsToClose)
     }
 
     private func clearLocalICloudContainerReferencesWithoutPushingFavorites(roots: [String]) {
         unresolvedRemoteICloudFavorites.removeAll()
+        unresolvedRemoteFirstSeen.removeAll()
         let matchesICloud: (String) -> Bool = { path in
             WorkspacePath.isICloudContainerPath(path)
                 || roots.contains(where: { WorkspacePathMigration.matches(path, prefix: $0) })
@@ -762,7 +833,14 @@ final class SharedAppStore {
         if case .available(let docsURL) = state {
             let forceSeed = shouldForceSeedICloudDefault
             shouldForceSeedICloudDefault = false
-            await store.ensureICloudDefaultWorkspaceSeeded(at: docsURL, forceIfMissing: forceSeed)
+            // 若元数据查询已启用且尚未完成初扫，延后到初扫结束后再判是否新建「斟酌笔记」，避免二号设备抢建撞出「斟酌笔记 2」
+            if let sync = iCloudSync, sync.monitorsMetadataQuery, !sync.hasFinishedInitialGathering {
+                pendingICloudSeedAfterGather = (docsURL, forceSeed)
+            } else {
+                await store.ensureICloudDefaultWorkspaceSeeded(at: docsURL, forceIfMissing: forceSeed)
+            }
+        } else {
+            pendingICloudSeedAfterGather = nil
         }
         await store.updateICloudState(state)
         let newICloudWorkspaces = store.workspaces.filter { $0.isICloud && !oldNames.contains($0.name) }
@@ -778,8 +856,7 @@ final class SharedAppStore {
         if state.isAvailable {
             if let remoteFavs = preferencesSync?.remoteCanonicalFavorites {
                 mergeRemoteICloudFavorites(remoteFavs)
-            } else {
-                // 云端尚无收藏记录时，只有本机确实有非空 iCloud 收藏才补传，绝不把空数组推上去清空其他设备
+            } else if preferencesSync?.hasReceivedInitialCloudState == true {
                 pushICloudFavoritesToCloudIfReady()
             }
         }
@@ -787,7 +864,30 @@ final class SharedAppStore {
         sessions.retryRecoveredCloudSessions()
     }
 
-    /// iCloud 容器异步解析结束后，清理启动加载期暂保但实际已不存在（或 iCloud 不可用）的收藏、最近记录与最近关闭标签页。
+    private func seedICloudDefaultIfPendingAfterGather() async {
+        guard let pending = pendingICloudSeedAfterGather, store.isICloudContainerAvailable else { return }
+        pendingICloudSeedAfterGather = nil
+        await store.ensureICloudDefaultWorkspaceSeeded(at: pending.docsURL, forceIfMissing: pending.forceIfMissing)
+        await store.rescanAllWorkspacesAsync()
+        if store.hasICloudDefaultWorkspace {
+            setLocationSectionExpanded(.iCloud, true)
+            setExpanded(WorkspaceStore.iCloudDefaultWorkspacePath, true)
+        }
+    }
+
+    /// 另一台设备或「文件」App 在外部改名/移动已打开文稿时，重扫工作区并无损迁移会话、标签页与收藏路径，杜绝双 UIDocument 互写。
+    func handleExternalDocumentMove(oldPath: String, newURL: URL) async {
+        await store.rescanAllWorkspacesAsync()
+        if let newPath = store.existingLogicalPath(forFileURL: newURL) {
+            guard newPath != oldPath else { return }
+            sessions.migrateActiveSession(from: oldPath, to: newPath)
+            broadcastPathRewrite(from: oldPath, to: newPath)
+        } else if let session = sessions.existingSession(for: oldPath) {
+            session.document.markDeletedRemotely()
+        }
+    }
+
+    /// iCloud 容器异步解析结束后，清理启动加载期暂保但实际已不存在（或 iCloud 不可用）的收藏、最近记录、打开标签页与最近关闭标签页。
     private func pruneStalePathsAfterICloudResolution() {
         let validFavorites = favorites.filter {
             store.isFile($0)
@@ -809,6 +909,7 @@ final class SharedAppStore {
             recent = validRecent
         }
         for win in registeredWindows {
+            win.pruneStaleICloudTabs()
             win.pruneStaleRecentlyClosed()
         }
     }
@@ -877,20 +978,56 @@ final class SharedAppStore {
         if copyPathStyle != nextCopyStyle { copyPathStyle = nextCopyStyle }
     }
 
+    private func unionRemoteICloudFavoritesForInitialEnable(_ remoteCanonicalFavorites: [String]) -> [String] {
+        guard syncsPreferencesWithICloud else { return remoteCanonicalFavorites }
+        let result = ICloudFavoriteCodec.unionFavoritesForInitialEnable(
+            localFavorites: favorites,
+            remoteCanonicalFavorites: remoteCanonicalFavorites,
+            roots: store.iCloudRootMappings(),
+            isPendingICloudLoad: store.isICloudContainerLoading,
+            resolveExistingLocalPath: { [store] path in
+                store.existingPathMatchingCaseInsensitively(path)
+            }
+        )
+        let now = Date()
+        for item in result.unresolvedRemoteCanonicalFavorites where unresolvedRemoteFirstSeen[item] == nil {
+            unresolvedRemoteFirstSeen[item] = now
+        }
+        unresolvedRemoteICloudFavorites = result.unresolvedRemoteCanonicalFavorites
+        if result.mergedFavorites != favorites {
+            isApplyingCloudChange = true
+            defer { isApplyingCloudChange = false }
+            favorites = result.mergedFavorites
+        }
+        return result.mergedCanonicalFavorites
+    }
+
     private func mergeRemoteICloudFavorites(_ remoteCanonicalFavorites: [String]) {
         guard syncsPreferencesWithICloud else { return }
         let finishedInitialGather = iCloudSync?.hasFinishedInitialGathering ?? false
+        let now = Date()
         let result = ICloudFavoriteCodec.mergeFavoritesDetailed(
             localFavorites: favorites,
             remoteCanonicalFavorites: remoteCanonicalFavorites,
             roots: store.iCloudRootMappings(),
             isPendingICloudLoad: store.isICloudContainerLoading,
-            preservesUnresolved: !finishedInitialGather,
+            preservesUnresolved: true,
             resolveExistingLocalPath: { [store] path in
                 store.existingPathMatchingCaseInsensitively(path)
             }
         )
-        unresolvedRemoteICloudFavorites = result.unresolvedRemoteCanonicalFavorites
+        let graceSeconds: TimeInterval = 300
+        var keptUnresolved: [String] = []
+        let activeUnresolvedSet = Set(result.unresolvedRemoteCanonicalFavorites)
+        unresolvedRemoteFirstSeen = unresolvedRemoteFirstSeen.filter { activeUnresolvedSet.contains($0.key) }
+        for item in result.unresolvedRemoteCanonicalFavorites {
+            let firstSeen = unresolvedRemoteFirstSeen[item] ?? now
+            unresolvedRemoteFirstSeen[item] = firstSeen
+            if !finishedInitialGather || now.timeIntervalSince(firstSeen) < graceSeconds {
+                keptUnresolved.append(item)
+            }
+        }
+        unresolvedRemoteICloudFavorites = keptUnresolved
         guard result.mergedFavorites != favorites else { return }
         isApplyingCloudChange = true
         defer { isApplyingCloudChange = false }
@@ -1078,9 +1215,18 @@ final class SharedAppStore {
     }
 
     func broadcastPathRewrite(from oldPrefix: String, to newPrefix: String) {
-        favorites = WorkspacePathMigration.rewriteList(favorites, from: oldPrefix, to: newPrefix)
-        recent = WorkspacePathMigration.rewriteList(recent, from: oldPrefix, to: newPrefix)
-        expanded = WorkspacePathMigration.rewriteSet(expanded, from: oldPrefix, to: newPrefix)
+        let nextFavorites = WorkspacePathMigration.rewriteList(favorites, from: oldPrefix, to: newPrefix)
+        if nextFavorites != favorites {
+            favorites = nextFavorites
+        }
+        let nextRecent = WorkspacePathMigration.rewriteList(recent, from: oldPrefix, to: newPrefix)
+        if nextRecent != recent {
+            recent = nextRecent
+        }
+        let nextExpanded = WorkspacePathMigration.rewriteSet(expanded, from: oldPrefix, to: newPrefix)
+        if nextExpanded != expanded {
+            expanded = nextExpanded
+        }
         sessions.migrateSnapshots(from: oldPrefix, to: newPrefix)
         for win in registeredWindows {
             win.rewriteWindowReferences(from: oldPrefix, to: newPrefix)
@@ -1090,9 +1236,18 @@ final class SharedAppStore {
     func broadcastDeletedPrefix(_ prefix: String) {
         sessions.forgetSnapshots(under: prefix)
         let matches: (String) -> Bool = { WorkspacePathMigration.matches($0, prefix: prefix) }
-        favorites.removeAll(where: matches)
-        recent.removeAll(where: matches)
-        expanded = Set(expanded.filter { !matches($0) })
+        let nextFavorites = favorites.filter { !matches($0) }
+        if nextFavorites != favorites {
+            favorites = nextFavorites
+        }
+        let nextRecent = recent.filter { !matches($0) }
+        if nextRecent != recent {
+            recent = nextRecent
+        }
+        let nextExpanded = Set(expanded.filter { !matches($0) })
+        if nextExpanded != expanded {
+            expanded = nextExpanded
+        }
         for win in registeredWindows {
             win.cleanupWindowDeletedPrefix(prefix)
         }
@@ -1175,6 +1330,9 @@ final class WindowModel {
     }
     var isICloudDriveEnabled: Bool {
         shared.isICloudDriveEnabled
+    }
+    var isDisablingICloudDrive: Bool {
+        shared.isDisablingICloudDrive
     }
     var iCloudState: ICloudAvailabilityState {
         shared.iCloudState
@@ -1274,6 +1432,10 @@ final class WindowModel {
     var pendingGlobalReplace: PendingGlobalReplace?
     var pendingErrorAlert: PendingErrorAlert?
     var pendingUnsavedClose: PendingUnsavedClose?
+    /// 文稿内冲突「重新载入磁盘版本」确认弹窗目标路径（挂在 WindowModals，避免和窄屏常驻文件面板抢呈现层级）。
+    var pendingConflictReloadPath: String?
+    /// 文稿内非 UTF-8「转为 UTF-8 并编辑」确认弹窗目标路径（挂在 WindowModals）。
+    var pendingUTF8ConvertPath: String?
     /// 关外部文稿的标签页前正在存盘：存不进时紧接着要问「改动存不进」，这段时间常驻文件面板不随键盘收起而弹出
     private(set) var isSavingBeforeClose = false
     /// 系统共享表单正在准备或显示：钉住窄屏常驻文件面板，免得共享扩展里弹键盘把面板和共享表单一起带走。
@@ -1372,14 +1534,19 @@ final class WindowModel {
     }
 
     func documentSession(for path: String) -> DocumentSession? {
-        guard !sessions.isBusy(path), let url = store.url(for: path) else { return nil }
+        guard !sessions.isBusy(path) else { return nil }
+        // 远端删除后索引已移除该路径，但仍保留带 wasDeletedRemotely 的活跃会话以继续呈现「已删除」横幅与「另存副本」
+        if let existing = sessions.existingSession(for: path), existing.wasDeletedRemotely {
+            return existing
+        }
+        guard let url = store.url(for: path) else { return nil }
         return sessions.session(
             for: path,
             fileURL: url,
             isStandaloneFile: store.isStandaloneFile(at: path),
             preferences: editorPreferences,
-            onOpenLink: { [weak self] rawLink, inNewTab in
-                self?.openMarkdownLink(rawLink, fromDocument: path, inNewTab: inNewTab)
+            onOpenLink: { [weak self] rawLink, fromPath, inNewTab in
+                self?.openMarkdownLink(rawLink, fromDocument: fromPath, inNewTab: inNewTab)
             },
             onShowToast: { [weak self] msg in
                 self?.showToast(msg)
@@ -1387,14 +1554,19 @@ final class WindowModel {
             onSaveError: { [weak self] errMsg in
                 self?.pendingErrorAlert = PendingErrorAlert(title: "保存失败", message: errMsg)
             },
-            assetFolderSetting: { [store] in
-                store.assetFolderSetting(forDocument: path)
+            assetFolderSetting: { [store] currentPath in
+                store.assetFolderSetting(forDocument: currentPath)
             },
             imagePasteFormat: { [shared] in
                 shared.imagePasteFormat
             },
             onFilesChanged: { [store] in
                 Task { await store.rescanAllWorkspacesAsync() }
+            },
+            onDidMoveExternally: { [weak shared] oldPath, newURL in
+                Task { @MainActor in
+                    await shared?.handleExternalDocumentMove(oldPath: oldPath, newURL: newURL)
+                }
             }
         )
     }
@@ -1420,6 +1592,16 @@ final class WindowModel {
     var currentDocument: String? { currentPage.documentPath }
     var currentDisplay: DocDisplay { currentTab.display }
 
+    /// 当前标签页路径上的全部文件树节点（当前文稿及其所有父目录/根工作区，不含分区标题），用于整条路径灰底高亮。
+    var activeTreePathSet: Set<String> {
+        guard let doc = currentDocument else { return [] }
+        var set: Set<String> = [doc]
+        for ancestor in WorkspacePath.ancestors(of: doc) {
+            set.insert(ancestor)
+        }
+        return set
+    }
+
     var isFileSheetExpanded: Bool {
         fileTreeDetent != Self.collapsedFileSheetDetent
     }
@@ -1440,6 +1622,13 @@ final class WindowModel {
             if !parent.isEmpty && canAddItems(in: parent) {
                 return .folder(parent)
             }
+            if parent.isEmpty && store.isRootLooseFile(doc) {
+                if WorkspacePath.isICloudContainerPath(doc) {
+                    if store.isICloudContainerAvailable { return .iCloudDocumentsRoot }
+                } else {
+                    return .appDocumentsRoot
+                }
+            }
         }
         return defaultToolbarDestination
     }
@@ -1447,7 +1636,9 @@ final class WindowModel {
     var currentAddressDisplayText: String {
         switch currentPage {
         case .startPage: return ""
-        case .document(let path): return WorkspacePath.relative(path)
+        case .document(let path):
+            let rel = WorkspacePath.relative(path)
+            return rel.isEmpty ? WorkspacePath.name(of: path) : rel
         }
     }
 
@@ -1508,9 +1699,11 @@ final class WindowModel {
         let ws = WorkspacePath.workspace(of: path)
         if let section = store.workspace(named: ws)?.section {
             setLocationSectionExpanded(section, true)
+        } else if store.isRootLooseFile(path) {
+            setLocationSectionExpanded(WorkspacePath.isICloudContainerPath(path) ? .iCloud : .workspace, true)
         }
         var next = expanded
-        if !ws.isEmpty { next.insert(ws) }
+        if !ws.isEmpty && store.isFolder(ws) { next.insert(ws) }
         for ancestor in WorkspacePath.ancestors(of: path) { next.insert(ancestor) }
         if store.isFolder(path) { next.insert(path) }
         if next != expanded { expanded = next }
@@ -2074,12 +2267,19 @@ final class WindowModel {
         closeAfterSavingStandaloneTabs([id]) { self.finishClosingTab(id) }
     }
 
-    private func finishClosingTab(_ id: UUID) {
+    /// 关闭已被远端删除的文稿标签页：跳过存盘与历史记录，由会话池按多窗口引用计数仅在无其他标签页引用时清理会话。
+    func closeDeletedDocumentTab(_ id: UUID) {
+        finishClosingTab(id, recordInHistory: false)
+    }
+
+    private func finishClosingTab(_ id: UUID, recordInHistory: Bool = true) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         dismissKeyboard()
         let closing = tabs[index]
         tabSnapshots.removeValue(forKey: closing.id)
-        recordClosed(closing)
+        if recordInHistory {
+            recordClosed(closing)
+        }
 
         if tabs.count == 1 {
             let fresh = BrowserTab()
@@ -2317,6 +2517,7 @@ final class WindowModel {
         }
 
         collapsePersistentFileSheet()
+        pendingQuickLookTask?.cancel()
         overlayAutoDismissID += 1
         lastOpenedFolder = WorkspacePath.parent(of: path)
         shared.noteRecent(path)
@@ -2372,6 +2573,13 @@ final class WindowModel {
         let assetOrigin = WorkspaceAssetSchemeHandler.origin
         if trimmed.lowercased().hasPrefix(assetOrigin) {
             trimmed = "/" + trimmed.dropFirst(assetOrigin.count)
+            // 页内 #锚点 被 WebKit 按 <base href="mdmde-asset://ws/目录/"> 解析成了 "/目录/#锚点" 或 "/#锚点"，不误当外部文稿
+            if let hashIdx = trimmed.firstIndex(of: "#") {
+                let beforeHash = String(trimmed[..<hashIdx])
+                if beforeHash.hasSuffix("/") {
+                    return
+                }
+            }
         } else if trimmed.lowercased().hasPrefix(PreviewSchemeHandler.origin) {
             return
         }
@@ -2489,16 +2697,24 @@ final class WindowModel {
         fileImporterRequest = .externalFile
     }
 
-    /// 长按菜单「在此处…」「在此目录…」里的「导入文件…」：拷进这个文件夹。
+    /// 长按菜单「在此处…」「在此目录…」里的「导入文件…」：拷进目标目录。
     func requestImportFiles(into folder: String) {
-        dismissKeyboard()
-        fileImporterRequest = .importFiles(targetFolder: folder)
+        requestImportFiles(into: .folder(folder))
     }
 
-    /// 长按菜单「在此处…」「在此目录…」里的「导入文件夹…」：整个拷进这个文件夹。
-    func requestImportFolder(into folder: String) {
+    func requestImportFiles(into destination: CreateItemDestination) {
         dismissKeyboard()
-        fileImporterRequest = .importFolder(targetFolder: folder)
+        fileImporterRequest = .importFiles(destination: destination)
+    }
+
+    /// 长按菜单「在此处…」「在此目录…」里的「导入文件夹…」：整个拷进目标目录。
+    func requestImportFolder(into folder: String) {
+        requestImportFolder(into: .folder(folder))
+    }
+
+    func requestImportFolder(into destination: CreateItemDestination) {
+        dismissKeyboard()
+        fileImporterRequest = .importFolder(destination: destination)
     }
 
     /// 能不能在这个文件夹里新建、导入（长按菜单的「在此处…」「在此目录…」）。「外部文稿」只放外来的文稿。
@@ -2507,9 +2723,9 @@ final class WindowModel {
             && !store.isInExternalDocuments(folder) && !store.workspaceNeedsReauth(forPath: folder)
     }
 
-    /// 这个文件夹里能不能再放文件夹：根目录散文件虚拟组下的文件夹会变成单独的根文件夹，不在这里建。
+    /// 这个文件夹里能不能再放文件夹。
     func canAddFolders(in folder: String) -> Bool {
-        store.workspace(named: folder)?.isLooseFilesGroup != true
+        canAddItems(in: folder)
     }
 
     func handleFileImporterResult(_ result: Result<[URL], Error>, request: FileImporterRequest) {
@@ -2522,18 +2738,21 @@ final class WindowModel {
                 mountFolder(url: url, replacingWorkspaceID: reauthID, revealAfterMount: true)
             case .externalFile:
                 openExternalFile(url)
-            case .importFiles(let targetFolder), .importFolder(let targetFolder):
-                importItems(from: urls, into: targetFolder)
+            case .importFiles(let destination), .importFolder(let destination):
+                importItems(from: urls, into: destination)
             }
         case .failure(let error):
             showError(title: "无法打开项目", message: error.localizedDescription)
         }
     }
 
-    /// 原地打开一个外部文稿（文件面板「打开文件…」）。已经在某个工作区里的直接打开；外部 iCloud 单文件拒绝并提示。
+    /// 原地打开一个外部文稿（文件面板「打开文件…」）。已经在某个工作区里的直接打开；外部云盘单文件拒绝并提示。
     private func openExternalFile(_ url: URL) {
         Task {
             do {
+                if store.isICloudContainerLoading && store.isOwnICloudContainerURL(url) {
+                    await shared.waitForICloudStateResolution()
+                }
                 let path = try await store.registerExternalSingleFile(url: url)
                 revealExternalDocument(path)
                 openFile(path, inNewTab: currentPage != .startPage && currentDocument != path)
@@ -2547,6 +2766,9 @@ final class WindowModel {
     func openIncomingFile(_ url: URL) {
         Task {
             do {
+                if store.isICloudContainerLoading && store.isOwnICloudContainerURL(url) {
+                    await shared.waitForICloudStateResolution()
+                }
                 let path = try await store.receiveIncomingFile(url: url)
                 revealExternalDocument(path)
                 openFile(path, inNewTab: currentPage != .startPage && currentDocument != path)
@@ -2569,6 +2791,9 @@ final class WindowModel {
     func mountFolder(url: URL, replacingWorkspaceID: UUID?, revealAfterMount: Bool = false) {
         Task {
             do {
+                if store.isICloudContainerLoading && store.isOwnICloudContainerURL(url) {
+                    await shared.waitForICloudStateResolution()
+                }
                 let ws = try await store.mountExternalFolder(url: url, replacingWorkspaceID: replacingWorkspaceID)
                 setExpanded(ws.name, true)
                 setLocationSectionExpanded(ws.section, true)
@@ -2730,8 +2955,8 @@ final class WindowModel {
         }
     }
 
-    /// 导入：拷进 `folder`，原件不动。只导入了一篇文稿时直接打开它，其余情况在文件面板里展开并滚到第一项。
-    private func importItems(from sourceURLs: [URL], into folder: String) {
+    /// 导入：拷进 `destination`，原件不动。只导入了一篇文稿时直接打开它，其余情况在文件面板里展开并滚到第一项。
+    private func importItems(from sourceURLs: [URL], into destination: CreateItemDestination) {
         Task {
             do {
                 let hasCloudOnly = await Task.detached(priority: .userInitiated) {
@@ -2740,9 +2965,22 @@ final class WindowModel {
                 if hasCloudOnly {
                     showToast("正在从iCloud下载所选项目…")
                 }
-                let imported = try await store.importItems(from: sourceURLs, intoFolder: folder)
+                let imported = try await store.importItems(from: sourceURLs, into: destination)
                 guard let first = imported.first else { return }
-                setExpanded(folder, true)
+                switch destination {
+                case .folder(let folder):
+                    setExpanded(folder, true)
+                case .builtIn(let name):
+                    setLocationSectionExpanded(.workspace, true)
+                    setExpanded(name, true)
+                case .iCloudBuiltIn(let name):
+                    setLocationSectionExpanded(.iCloud, true)
+                    setExpanded(WorkspacePath.iCloudLogicalRoot(forFolderName: name), true)
+                case .appDocumentsRoot:
+                    setLocationSectionExpanded(.workspace, true)
+                case .iCloudDocumentsRoot:
+                    setLocationSectionExpanded(.iCloud, true)
+                }
                 if imported.count == 1, store.isFile(first), store.isEditableTextFile(first) {
                     openFileFromFileTree(first)
                 } else {
@@ -2767,6 +3005,8 @@ final class WindowModel {
                 let root = WorkspacePath.workspace(of: created)
                 if let section = store.workspace(named: root)?.section {
                     setLocationSectionExpanded(section, true)
+                } else if store.isRootLooseFile(created) {
+                    setLocationSectionExpanded(WorkspacePath.isICloudContainerPath(created) ? .iCloud : .workspace, true)
                 }
                 if !parent.isEmpty { setExpanded(parent, true) }
                 openFileFromFileTree(created)
@@ -2842,10 +3082,6 @@ final class WindowModel {
               store.isFile(item.path) || store.isFolder(item.path)
         else { return false }
         if item.operation == .cut && store.isRootWorkspace(item.path) { return false }
-        if store.workspace(named: item.path)?.isLooseFilesGroup == true { return false }
-        if store.workspace(named: destFolder)?.isLooseFilesGroup == true, store.isFolder(item.path) {
-            return false
-        }
         // 「外部文稿」只放外来的文稿
         if store.isInExternalDocuments(destFolder) { return false }
         if store.isFolder(item.path), destFolder == item.path || destFolder.hasPrefix(item.path + "/") {
@@ -2870,7 +3106,7 @@ final class WindowModel {
     private func replacementTargets(_ paths: [String], in dest: String, policy: MoveConflictPolicy) -> [String] {
         guard policy == .replace else { return [] }
         return paths.map { path in
-            let name = WorkspacePath.name(of: path)
+            let name = store.diskName(for: path)
             let existingName = store.conflictingChildName(for: name, inFolder: dest) ?? name
             return "\(dest)/\(existingName)"
         }
@@ -3022,7 +3258,37 @@ final class WindowModel {
         }
         if let first = result.mapping.values.first {
             let root = WorkspacePath.workspace(of: first)
-            if !root.isEmpty { setExpanded(root, true) }
+            if !root.isEmpty && store.isFolder(root) { setExpanded(root, true) }
+            revealTarget = first
+        }
+    }
+
+    func moveToLocalRoot(paths: [String]) {
+        Task {
+            do {
+                let result = try await sessions.withClosedDocuments(at: paths) {
+                    try await store.moveToLocalDocumentsRoot(paths: paths)
+                }
+                applyMovedToLocalRoot(result)
+            } catch let error as PartialFileOperationError<MoveResult> {
+                applyMovedToLocalRoot(error.completed)
+                showError(title: "移动失败", message: error.localizedDescription)
+            } catch {
+                showError(title: "移动失败", message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func applyMovedToLocalRoot(_ result: MoveResult) {
+        for (old, new) in result.mapping {
+            shared.broadcastPathRewrite(from: old, to: new)
+        }
+        if !result.mapping.isEmpty {
+            setLocationSectionExpanded(.workspace, true)
+        }
+        if let first = result.mapping.values.first {
+            let root = WorkspacePath.workspace(of: first)
+            if !root.isEmpty && store.isFolder(root) { setExpanded(root, true) }
             revealTarget = first
         }
     }
@@ -3150,6 +3416,9 @@ final class WindowModel {
                 }
                 return entry
             }
+            tabs[i].pathForwardStack = tabs[i].pathForwardStack.map { p in
+                WorkspacePathMigration.rewritten(p, from: oldPrefix, to: newPrefix) ?? p
+            }
         }
         for i in recentlyClosed.indices {
             recentlyClosed[i].historyEntries = recentlyClosed[i].historyEntries.map { entry in
@@ -3160,9 +3429,22 @@ final class WindowModel {
                 }
                 return entry
             }
+            recentlyClosed[i].pathForwardStack = recentlyClosed[i].pathForwardStack.map { p in
+                WorkspacePathMigration.rewritten(p, from: oldPrefix, to: newPrefix) ?? p
+            }
         }
         if let mappedLast = WorkspacePathMigration.rewritten(lastOpenedFolder, from: oldPrefix, to: newPrefix) {
             lastOpenedFolder = mappedLast
+        }
+        if let p = pendingConflictReloadPath,
+           let next = WorkspacePathMigration.rewritten(p, from: oldPrefix, to: newPrefix)
+        {
+            pendingConflictReloadPath = next
+        }
+        if let p = pendingUTF8ConvertPath,
+           let next = WorkspacePathMigration.rewritten(p, from: oldPrefix, to: newPrefix)
+        {
+            pendingUTF8ConvertPath = next
         }
     }
 
@@ -3175,14 +3457,39 @@ final class WindowModel {
                 }
                 return entry
             }
+            tabs[i].pathForwardStack.removeAll(where: matches)
         }
         recentlyClosed.removeAll { tab in
             if let p = tab.documentPath, matches(p) { return true }
             return false
         }
+        for i in recentlyClosed.indices {
+            recentlyClosed[i].historyEntries = recentlyClosed[i].historyEntries.map { entry in
+                if case .document(let p) = entry.page, matches(p) {
+                    return TabHistoryEntry(page: .startPage, display: .edit)
+                }
+                return entry
+            }
+            recentlyClosed[i].pathForwardStack.removeAll(where: matches)
+        }
+        if let p = pendingConflictReloadPath, matches(p) { pendingConflictReloadPath = nil }
+        if let p = pendingUTF8ConvertPath, matches(p) { pendingUTF8ConvertPath = nil }
     }
 
     func cleanupICloudContainerPaths() {
+        pendingQuickLookTask?.cancel()
+        if let sheet = activeSheet, sheetReferencesICloud(sheet) {
+            activeSheet = nil
+        }
+        if let sheet = pendingActiveSheet, sheetReferencesICloud(sheet) {
+            pendingActiveSheet = nil
+        }
+        if let p = pendingConflictReloadPath, WorkspacePath.isICloudContainerPath(p) {
+            pendingConflictReloadPath = nil
+        }
+        if let p = pendingUTF8ConvertPath, WorkspacePath.isICloudContainerPath(p) {
+            pendingUTF8ConvertPath = nil
+        }
         for i in tabs.indices {
             tabs[i].historyEntries = tabs[i].historyEntries.map { entry in
                 if case .document(let p) = entry.page, WorkspacePath.isICloudContainerPath(p) {
@@ -3190,13 +3497,66 @@ final class WindowModel {
                 }
                 return entry
             }
+            tabs[i].pathForwardStack.removeAll(where: WorkspacePath.isICloudContainerPath)
         }
         recentlyClosed.removeAll { tab in
             if let p = tab.documentPath, WorkspacePath.isICloudContainerPath(p) { return true }
             return false
         }
+        for i in recentlyClosed.indices {
+            recentlyClosed[i].historyEntries = recentlyClosed[i].historyEntries.map { entry in
+                if case .document(let p) = entry.page, WorkspacePath.isICloudContainerPath(p) {
+                    return TabHistoryEntry(page: .startPage, display: .edit)
+                }
+                return entry
+            }
+            recentlyClosed[i].pathForwardStack.removeAll(where: WorkspacePath.isICloudContainerPath)
+        }
         if WorkspacePath.isICloudContainerPath(lastOpenedFolder) {
             lastOpenedFolder = WorkspaceStore.defaultWorkspaceName
+        }
+    }
+
+    private func sheetReferencesICloud(_ sheet: ActiveSheet) -> Bool {
+        switch sheet {
+        case .settings:
+            return false
+        case .outline(let path), .stats(let path):
+            return WorkspacePath.isICloudContainerPath(path)
+        case .movePicker(let req):
+            return req.paths.contains(where: WorkspacePath.isICloudContainerPath)
+        }
+    }
+
+    /// iCloud 状态落定后清理冷启动期间暂留的失效 `iCloud:` 标签页与历史记录。
+    func pruneStaleICloudTabs() {
+        var changed = false
+        for i in tabs.indices {
+            let nextEntries = tabs[i].historyEntries.map { entry -> TabHistoryEntry in
+                if case .document(let p) = entry.page,
+                   WorkspacePath.isICloudContainerPath(p),
+                   !store.isFile(p),
+                   sessions.existingSession(for: p)?.wasDeletedRemotely != true
+                {
+                    changed = true
+                    return TabHistoryEntry(page: .startPage, display: .edit)
+                }
+                return entry
+            }
+            tabs[i].historyEntries = nextEntries
+            tabs[i].pathForwardStack.removeAll { p in
+                WorkspacePath.isICloudContainerPath(p) && !store.isFile(p) && !store.isFolder(p)
+            }
+        }
+        recentlyClosed.removeAll { tab in
+            guard let p = tab.documentPath, WorkspacePath.isICloudContainerPath(p) else { return false }
+            return !store.isFile(p)
+        }
+        if WorkspacePath.isICloudContainerPath(lastOpenedFolder), !store.isFolder(lastOpenedFolder) {
+            lastOpenedFolder = WorkspaceStore.defaultWorkspaceName
+        }
+        if changed {
+            shared.pruneAllUnusedSessions()
         }
     }
 
@@ -3226,19 +3586,22 @@ final class WindowModel {
         let cleaned = saved.tabs.map { tab -> BrowserTab in
             var copy = tab
             copy.historyEntries = copy.historyEntries.map { entry in
-                if case .document(let p) = entry.page {
+                if case .document(let rawPath) = entry.page {
+                    let p = store.migrateLegacyLogicalPath(rawPath)
+                    let migratedEntry = TabHistoryEntry(page: .document(p), display: entry.display)
                     if store.standaloneFileNeedsReauth(at: p) {
                         standaloneReauthNames.insert(WorkspacePath.name(of: p))
-                        return entry
+                        return migratedEntry
                     }
                     if store.isFile(p) || store.workspaceNeedsReauth(forPath: p) || store.isPossiblyPendingICloudPath(p) {
-                        return entry
+                        return migratedEntry
                     }
                     missingNames.append(WorkspacePath.name(of: p))
                     return TabHistoryEntry(page: .startPage, display: .edit)
                 }
                 return entry
             }
+            copy.pathForwardStack = copy.pathForwardStack.map { store.migrateLegacyLogicalPath($0) }
             if copy.historyEntries.isEmpty {
                 copy.historyEntries = [TabHistoryEntry(page: .startPage, display: .edit)]
             }
@@ -3254,12 +3617,21 @@ final class WindowModel {
         }
 
         if let closed = saved.recentlyClosed {
-            recentlyClosed = closed.filter { tab in
-                guard let p = tab.documentPath else { return false }
-                return store.isFile(p)
+            recentlyClosed = closed.compactMap { tab -> BrowserTab? in
+                var copy = tab
+                copy.historyEntries = copy.historyEntries.map { entry in
+                    if case .document(let rawPath) = entry.page {
+                        return TabHistoryEntry(page: .document(store.migrateLegacyLogicalPath(rawPath)), display: entry.display)
+                    }
+                    return entry
+                }
+                copy.pathForwardStack = copy.pathForwardStack.map { store.migrateLegacyLogicalPath($0) }
+                guard let p = copy.documentPath else { return nil }
+                let valid = store.isFile(p)
                     || store.workspaceNeedsReauth(forPath: p)
                     || store.standaloneFileNeedsReauth(at: p)
                     || store.isPossiblyPendingICloudPath(p)
+                return valid ? copy : nil
             }
         }
 
@@ -3334,6 +3706,8 @@ extension WindowModel {
             || pendingGlobalReplace != nil
             || pendingErrorAlert != nil
             || pendingUnsavedClose != nil
+            || pendingConflictReloadPath != nil
+            || pendingUTF8ConvertPath != nil
             || isSavingBeforeClose
             || fileImporterRequest != nil
             || quickLookURL != nil
@@ -3345,6 +3719,8 @@ extension WindowModel {
     }
 
     func presentSheet(_ sheet: ActiveSheet) {
+        guard !pinsPersistentSheetVisibility else { return }
+        pendingQuickLookTask?.cancel()
         dismissKeyboard()
         if isPersistentSheetMounted {
             pendingActiveSheet = sheet
@@ -3418,13 +3794,13 @@ extension WindowModel {
         UIPasteboard.general.setItems([item], options: [:])
     }
 
-    /// 等待保存期间，别的窗口可能已经改名、移走文件或换了同名工作区；若文件仅在云端则先下载到位。
+    /// 等待保存期间，别的窗口可能已经改名、移走文件或换了同名工作区；若文件或文件夹含仅在云端的文件则先下载到位。
     func prepareForTransfer(_ path: String, expectedURL: URL) async throws {
         guard store.transferURL(for: path) == expectedURL else {
             throw FileOperationBlocked.changed(WorkspacePath.name(of: path))
         }
-        if store.isCloudOnlyFile(path) {
-            _ = try await store.ensureDownloaded(path: path)
+        if store.isFolder(path) || store.isCloudOnlyFile(path) {
+            try await store.ensureSubtreeDownloaded(under: path)
         }
         try await sessions.flushSaves(under: path)
         guard store.transferURL(for: path) == expectedURL, FileManager.default.fileExists(atPath: expectedURL.path)

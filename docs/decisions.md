@@ -356,7 +356,7 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
   斟酌边栏的「文件」「＋」也在 54，自绘宽顶栏多下移了 4pt，去掉后对齐。
 - 横屏手机的浮层边栏原来是不透明的白板：列表和分栏容器去掉底色，铺系统玻璃（`.glassEffect(.regular)`），贴边、不内缩（系统分栏做不出「邮件」那种内缩圆角面板）。
   它的开合状态挪进 `WindowModel.compactHeightSidebarVisibility`，顶栏边栏按钮的朗读跟着它走（原来读 iPad 的状态，收着也读成「隐藏边栏」）。
-- iPhone 竖屏打字时转到横屏，正文整块空白（深色下全黑）：编辑器在新旧两个容器之间交接时被摘丢，见 `AGENTS.md`「已知的坑」。换容器前正在输入的，换完接着输入，转屏时键盘不收起。
+- iPhone 竖屏打字时转到横屏，正文整块空白（深色下全黑）：编辑器在新旧两个容器之间交接时被摘丢，见 `docs/pitfalls.md`。换容器前正在输入的，换完接着输入，转屏时键盘不收起。
 - 起始页的系统列表左右边距被设成 0，分组铺满整行、没有圆角；文件名被按钮染成蓝色。改为窄屏用系统默认边距，文件名黑色粗体、第二行是灰色的文件夹图标加文件夹名（作者给的参照是「备忘录」的列表）。
 - 回归测试：`MDMdERegressionTests` 加了两条（最低一档的 5 个按钮在面板里、打字时转屏正文还在）。
 
@@ -585,7 +585,15 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 - **云端占位符、实时监听、文件协调与按需下载**：后台异步解析 `url(forUbiquityContainerIdentifier:)`（启动加载期直接凭 `iCloud:` 前缀保护历史云端标签页、收藏与最近记录，解析结束后清理已失效项），`NSMetadataQuery` 运行在专用串行后台 `OperationQueue` 并做增量重扫过滤（纯进度变化只刷新状态徽标不触发全盘重扫，且重建前先停止旧 query 防止账户切换泄漏）。iCloud 目录扫描与预览资产解析均拦截符号链接伪造的 `.icloud` 占位符；新建与改名统一 NFC 规范化，协调建文件/目录在锁内复查大小写冲突消除 TOCTOU；本地文件移入真实 iCloud 容器优先走 `setUbiquitous`；大目录下载采用最多 4 路有限并发并合并一次重扫，预览同文件多 Range 请求共享单次下载并把磁盘可用性检查移出主线程。`DocumentSession` 落盘后更新 `knownDiskModificationDate` 避免 2 秒自动保存反复全文件重读；覆写 `presentedItemDidMove`、`accommodatePresentedItemDeletion`（同步闸门阻断写回复活已删文件并展示横幅）与 `disableEditing`/`enableEditing`；解决冲突时标记并清理全部旧 `NSFileVersion`，附件写入统一进单次 `NSFileCoordinator` 写块避免嵌套死锁。
 - **与 Git 互斥**：目录判定先判 iCloud 再判 `.git`（`ICloudWorkspaceRules.isGitInsideICloud`）；含 `.git` 的 iCloud 文件夹仍归入 iCloud工作区、隐藏 Git 入口并显示风险警示。
 - **按设备类别桶逐键同步偏好与跨设备收藏（作者定）**：通过 `NSUbiquitousKeyValueStore`（`CloudPreferencesSync`）同步 14 项通用偏好与专属 iCloud 容器内的个人收藏（默认关闭，需用户在设置中开启）。通用偏好按设备类别分桶隔离（**iPhone 仅与 iPhone 同步，iPad 仅与 iPad 同步**），且逐字段使用独立 KVS 键配合基线差分推送，两台设备并发修改不同设置互不覆盖；iCloud 文件夹中的个人收藏按容器规范相对路径在所有设备（iPhone ↔ iPad）间同步，初扫完成后自动清理已在别处删除的僵尸收藏，首次拉取读到 `nil` 不反推默认值或空数组覆盖云端。
-- **验证状态**：`MarkdownCore` 单元测试（199 项）、模拟器 `MDMdEModelTests` 与回归 UI 测试（设置转屏导航栈保留、文件树分区与「＋」菜单）均已通过，且已核验 `MDMdE.app` 内成功打包双语 `InfoPlist.strings`；双真机文件同步、File Provider dataless 与 `.icloud` 占位符按需下载、应用内开关 iCloud 与 `evictUbiquitousItem` 回收、系统「文件」选择器拦截外部 iCloud 文件夹/单文件、真机转屏动画与自定义 iCloud 图标在液态玻璃下的视觉表现、预览云端媒体与多 Range 播放、双端并发编辑冲突横幅、KVS 按设备类别同步以及「文件」App 内「iCloud云盘 › 斟酌 / MDMdE」本地化显示均**尚未在真机验收（未验证）**。
+- **验证状态**：`MarkdownCore` 单元测试（200 项）、模拟器 `MDMdEModelTests`（72 项）与回归 UI 测试（5 项：文件树分区与「＋」菜单、设置转屏导航栈保留、长按共享与命名弹窗等）均已通过；双真机文件同步、File Provider dataless 与 `.icloud` 占位符按需下载、自动检测已有 iCloud 文件夹开启、应用内关闭 iCloud 与 `evictUbiquitousItem` 回收、系统「文件」选择器拦截外部云盘文件夹/单文件、真机转屏动画与新 iCloud 图标在真机液态玻璃下的视觉表现、预览云端媒体与多 Range 播放、双端并发编辑冲突全版本备份与横幅、KVS 首次开启双向合并与跨设备同步、含 HDR GainMap 照片转码，以及「文件」App 内「iCloud云盘 › 斟酌 / MDMdE」本地化显示均**尚未在真机验收（未验证）**。
+
+**2026-12-14 补：v0.3.x 审计修复与体验定稿（作者定）。**
+- **根目录散文件扁平化（取消虚拟「斟酌（根目录）」文件夹）**：不再把 `Documents/` 或 `iCloud/Documents/` 下的根目录散文稿包进「斟酌（根目录）」虚拟组；散文稿直接平铺显示在「本地工作区」与「iCloud工作区」分区的顶级文件夹下方（逻辑路径直接为 `<文件名>` 与 `iCloud:<文件名>`，兼容启动迁移 0.3.0 旧路径），保留「本地工作区根目录」与「iCloud工作区根目录」附件文件夹设置（禁用系统保留名 `Inbox`、`外部文稿`）。
+- **外部工作区 `Device:` 作用域隔离与地址栏优先级**：挂载的外部文件夹与「外部文稿」内部逻辑根统一加 `Device:` 前缀（如 `Device:外部文稿`），彻底避免本机与外部同名目录撞名或路径漂移（兼容启动迁移 0.3.0 旧键与旧标签页）；「拷贝路径」相对路径口径确认从所属根文件夹内部开始（不含根文件夹名）；地址栏 `PathResolver.resolve` 优先匹配当前文稿所在上下文的相对路径，再按作用域前缀解析，防止用户名为 `iCloud`/`Workspace` 的普通文件夹被前缀劫持，并兼容旧 `iPhone/`/`本机/` 前缀。
+- **检测到非空 iCloud 文件夹自动开启**：从未手动配置过 `mdmde_iCloudDriveEnabled_v1` 时（新设备安装或 0.3.0 升级），后台只读探测容器 `Documents/`（不主动建空目录）；若目录已存在且非空则自动开启 iCloud 云盘，否则保持关闭；用户显式关闭（`false`）后永久尊重，不再自动开启。「同步设置与个人收藏」仍默认关闭；首次开启时采用双向合并——个人收藏取 `本地 iCloud 收藏 ∪ 云端收藏` 并推回，界面设置优先应用云端已有键，并用本机非默认改动补种云端缺失键（绝不反推默认值）；`InitialSyncChange` 同样做收藏并集防旧设备收藏被清空。
+- **冲突全版本备份与远端删除保活**：解决冲突时无论选择「保留我的版本」「重新载入磁盘版本」还是「选择版本」，在标记并仅移除本次检查过的 `NSFileVersion` 之前，先将与最终选定内容不同的每一个版本（磁盘正本、本机未保存改动、全部未选 `NSFileVersion`）逐一另存为「冲突副本」；选用 `NSFileVersion` 后调用 `document.revert` 刷新内部时间戳。远端删除（含外部移入 `.Trash`）保留会话供「已在别处被删除」横幅与「另存副本」停留显示，写盘闸门永久阻断复活，关闭标签页时按多窗口引用计数安全清理；外部改名/移动（`presentedItemDidMove`）实时迁移会话键、闭包路径、标签页与收藏。
+- **文件树路径全高亮与新 iCloud 图标**：当前标签页路径上的全部节点（根工作区、各级父文件夹与当前文稿，不含「本地工作区 / iCloud工作区 / 我的iPhone」等分区标题）统一以浅灰行底高亮（窄屏分组卡片铺满单元格，宽屏边栏使用原生胶囊圆角）；`ICloudFolderIcon` 改用深浅色自适应的 iCloud 天蓝色（浅色 `#2B9BF0` / 深色 `#4AB3FF`），镂空改用 12 方向各向同性径向偏移扩展保证四周间距一致，留白随动态字体缩放防止大字号裁切。
+- **图片粘贴格式与剪贴板/预览加固**：经实测 Apple ImageIO 的 `CGImageDestination` 写入 PNG 与 TIFF 均会静默丢弃 HDR GainMap，故不新增 TIFF 选项，维持「原图 / PNG / HEIF」三项并据实更新设置说明；转码 PNG 遇到 EXIF 方向 2–8 时按精确矩阵无损转正像素（保留原 8/16-bit 位深、Display P3/ICC 色域、透明通道及 EXIF/GPS/DPI/XMP 元数据并将方向归一为 1）；所有多帧容器（动图、多页 TIFF、多图 HEIC、ICO 等）原样保留。修复 `ClipboardModule` 异步粘贴 `unowned textView` 析构崩溃、`FormatBarModule` 选区粘贴网页图片误转链接、`PreviewCloudDownloadCoordinator` 取消不生效、`streamReadyLocalFile` 先发 200 头再打开文件及预览 `#锚点` 长按误报缺失文稿；禁止将含 `.git` 的文件夹移入、拷贝或导入 iCloud，拦截批处理 `.replace` 批内大小写撞名，并给 `scripts/testflight.mjs notes --set` 增加防误覆写保护（`--force` / `--dry-run`）。
 
 ## ADR-008 最低系统：只支持 iOS / iPadOS 27.2 及以后（已定）
 
@@ -644,7 +652,7 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
   都没写，未验证（`docs/scope.md`「拼写检查」一行）。
 - Markdown 的类型标识系统自带了（`UTType.markdown`），见 ADR-007。
 - iPhone Duo 与可改尺寸的 iPhone、栏随滚动收起、按钮放不下时的优先级、关窗口前的确认，见 `docs/safari-tabs.md`。
-- iOS 27.1 起 `UIView` 的默认布局边距是 0；`NSTextTable` 开放给了 UIKit，但编辑器里不用。都记在 `AGENTS.md` 已知的坑。
+- iOS 27.1 起 `UIView` 的默认布局边距是 0；`NSTextTable` 开放给了 UIKit，但编辑器里不用。都记在 `docs/pitfalls.md`。
 - iOS 27.0 弃用：`canOpenURL(_:)`、`BGTaskScheduler.submit(_:)`（见 ADR-005）、`UIScreen` 的 `displayLink`，
   以及应用代理里的 `supportedInterfaceOrientationsForWindow`（改由场景代理提供）。
 - 系统希望省电时（`systemPrefersReducedResourceUsage`，iOS 27，有对应的特征和通知），语言服务的重扫、预览的实时刷新可以放慢（还没设计）。

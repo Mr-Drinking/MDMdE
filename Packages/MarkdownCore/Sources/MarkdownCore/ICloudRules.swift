@@ -213,7 +213,8 @@ public struct ICloudItemAvailability: Equatable, Hashable, Sendable {
         if mergedStatus == .downloading {
             canDownload = false
         } else {
-            canDownload = disk.canRequestDownload || metadata.canRequestDownload || mergedStatus.needsDownload
+            // 不再凭 `mergedStatus.needsDownload` 放行，避免纯上传失败（`hasUploadingError`）被误判成可「立即下载」
+            canDownload = disk.canRequestDownload || metadata.canRequestDownload
         }
         let progress: Double? = mergedStatus == .downloading
             ? (metadata.downloadProgress ?? disk.downloadProgress)
@@ -269,18 +270,24 @@ public enum ICloudFavoriteCodec {
     /// 把本机逻辑路径转为 iCloud 容器规范相对路径；不属于专属容器的路径（本机、外部书签）返回 nil。
     public static func canonicalPath(forLogicalPath logicalPath: String, roots: [ICloudRootMapping]) -> String? {
         let wsName = WorkspacePath.workspace(of: logicalPath)
-        guard !wsName.isEmpty,
-              let root = roots.first(where: { $0.workspaceName == wsName })
-        else { return nil }
-
-        let rel = WorkspacePath.relative(logicalPath)
-        if let containerFolder = root.relativeRoot {
-            return rel.isEmpty ? containerFolder : "\(containerFolder)/\(rel)"
-        } else {
-            // 散文件虚拟组本身不是磁盘上的可收藏文件夹；它下面的直接文件在容器根下即相对路径本身。
-            guard !rel.isEmpty else { return nil }
-            return rel
+        guard !wsName.isEmpty else { return nil }
+        if let root = roots.first(where: { $0.workspaceName == wsName }) {
+            let rel = WorkspacePath.relative(logicalPath)
+            if let containerFolder = root.relativeRoot {
+                return rel.isEmpty ? containerFolder : "\(containerFolder)/\(rel)"
+            } else {
+                // 兼容历史虚拟根组：组本身不可收藏，组下文件直接取相对名
+                guard !rel.isEmpty else { return nil }
+                return rel
+            }
         }
+        // 平铺模式下的容器根目录散文件（如 `iCloud:草稿.md`）直接剥去 `iCloud:` 即为规范相对路径
+        if WorkspacePath.isICloudContainerPath(logicalPath), !logicalPath.contains("/") {
+            let stripped = WorkspacePath.stripScopePrefix(logicalPath)
+            guard !stripped.isEmpty else { return nil }
+            return stripped
+        }
+        return nil
     }
 
     /// 把云端规范相对路径还原为本机当前文件树里的逻辑路径；若对应顶层目录在本机尚未出现则返回 nil。
@@ -301,9 +308,12 @@ public enum ICloudFavoriteCodec {
             return "\(folderRoot.workspaceName)/\(parts.dropFirst().joined(separator: "/"))"
         }
 
-        // 单段路径匹配容器根目录散文件虚拟组
-        if parts.count == 1, let looseRoot = roots.first(where: { $0.relativeRoot == nil }) {
-            return "\(looseRoot.workspaceName)/\(first)"
+        // 单段路径：兼容旧版散文件虚拟组映射；平铺模式下直接还原为 `iCloud:<文件名>`
+        if parts.count == 1 {
+            if let looseRoot = roots.first(where: { $0.relativeRoot == nil }) {
+                return "\(looseRoot.workspaceName)/\(first)"
+            }
+            return WorkspacePath.iCloudLogicalRoot(forFolderName: first)
         }
         return nil
     }
@@ -430,6 +440,58 @@ public enum ICloudFavoriteCodec {
             preservesUnresolved: preservesUnresolved,
             resolveExistingLocalPath: { isExistingLocalPath($0) ? $0 : nil }
         )
+    }
+
+    /// 首次开启 KVS 同步时的并集合并（本机 iCloud 收藏 ∪ 云端收藏），避免第二台设备开启同步瞬间丢失本机独有的 iCloud 收藏。
+    public static func unionFavoritesForInitialEnable(
+        localFavorites: [String],
+        remoteCanonicalFavorites: [String],
+        roots: [ICloudRootMapping],
+        isPendingICloudLoad: Bool,
+        resolveExistingLocalPath: (String) -> String?
+    ) -> (mergedFavorites: [String], mergedCanonicalFavorites: [String], unresolvedRemoteCanonicalFavorites: [String]) {
+        guard !isPendingICloudLoad else {
+            let localCanonical = extractCanonicalFavorites(from: localFavorites, roots: roots)
+            var unionCanonical: [String] = []
+            var seen: Set<String> = []
+            for item in localCanonical + remoteCanonicalFavorites {
+                let trimmed = item.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                guard !trimmed.isEmpty else { continue }
+                if seen.insert(trimmed).inserted {
+                    unionCanonical.append(trimmed)
+                }
+            }
+            return (localFavorites, unionCanonical, remoteCanonicalFavorites)
+        }
+
+        var merged = localFavorites
+        var seenLocal = Set(localFavorites)
+        var newlyArrived: [String] = []
+        var unresolved: [String] = []
+        var seenUnresolved: Set<String> = []
+
+        for canonical in remoteCanonicalFavorites {
+            let trimmed = canonical.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !trimmed.isEmpty else { continue }
+            if let mapped = logicalPath(forCanonicalPath: trimmed, roots: roots),
+               let actual = resolveExistingLocalPath(mapped)
+            {
+                if seenLocal.insert(actual).inserted {
+                    newlyArrived.append(actual)
+                }
+            } else if seenUnresolved.insert(trimmed).inserted {
+                unresolved.append(trimmed)
+            }
+        }
+        if !newlyArrived.isEmpty {
+            merged.insert(contentsOf: newlyArrived, at: 0)
+        }
+        let mergedCanonical = extractCanonicalFavorites(
+            from: merged,
+            roots: roots,
+            preservingUnresolved: unresolved
+        )
+        return (merged, mergedCanonical, unresolved)
     }
 
     /// 将云端权威的 iCloud 容器收藏合并进本机收藏列表（简化版，仅返回合并后的展示列表）。
@@ -586,7 +648,7 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
         }
     }
 
-    /// 把从 KVS 读到的部分字段安全合入当前本机偏好（越界数值自动钳制回合法值）。
+    /// 把从 KVS 读到的部分字段安全合入当前本机偏好（越界数值与未知未来枚举均忽略，避免旧版 App 污染基线并覆写新版 KVS 键）。
     public func applying(_ overrides: [SyncedPreferenceField: SyncedPreferenceValue]) -> SyncedPreferencesPayload {
         var copy = self
         for (field, val) in overrides {
@@ -602,28 +664,96 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
             case (.usesOLEDBlack, .bool(let v)):
                 copy.usesOLEDBlack = v
             case (.themeRaw, .string(let v)):
-                copy.themeRaw = v
+                if let normalized = Self.canonicalThemeRaw(v) { copy.themeRaw = normalized }
             case (.previewModeRaw, .string(let v)):
-                copy.previewModeRaw = v
+                if let normalized = Self.canonicalPreviewModeRaw(v) { copy.previewModeRaw = normalized }
             case (.navBehaviorRaw, .string(let v)):
-                copy.navBehaviorRaw = v
+                if let normalized = Self.canonicalNavBehaviorRaw(v) { copy.navBehaviorRaw = normalized }
             case (.fileTreeOpenBehaviorRaw, .string(let v)):
-                copy.fileTreeOpenBehaviorRaw = v
+                if let normalized = Self.canonicalFileTreeOpenBehaviorRaw(v) { copy.fileTreeOpenBehaviorRaw = normalized }
             case (.opensFileLinksInNewTab, .bool(let v)):
                 copy.opensFileLinksInNewTab = v
             case (.alwaysShowTabStripOnWide, .bool(let v)):
                 copy.alwaysShowTabStripOnWide = v
             case (.imagePasteFormatRaw, .string(let v)):
-                copy.imagePasteFormatRaw = v
+                if let normalized = Self.canonicalImagePasteFormatRaw(v) { copy.imagePasteFormatRaw = normalized }
             case (.defaultCreateLocationRaw, .string(let v)):
-                copy.defaultCreateLocationRaw = DefaultCreateLocation(fromStored: v).rawValue
+                if let normalized = Self.canonicalDefaultCreateLocationRaw(v) { copy.defaultCreateLocationRaw = normalized }
             case (.copyPathStyleRaw, .string(let v)):
-                copy.copyPathStyleRaw = CopyPathStyle(fromStored: v).rawValue
+                if let normalized = Self.canonicalCopyPathStyleRaw(v) { copy.copyPathStyleRaw = normalized }
             default:
                 break
             }
         }
         return copy
+    }
+
+    /// 返回相对默认值被用户显式修改过的字段集合（用于首次开启 KVS 同步时补种云端缺失的键）。
+    public func nonDefaultFields(comparedTo defaults: SyncedPreferencesPayload = SyncedPreferencesPayload()) -> [SyncedPreferenceField] {
+        SyncedPreferenceField.allCases.filter { field in
+            value(for: field) != defaults.value(for: field)
+        }
+    }
+
+    private static func canonicalThemeRaw(_ raw: String) -> String? {
+        switch raw {
+        case "system", "跟随系统": "system"
+        case "light", "浅色": "light"
+        case "dark", "深色": "dark"
+        default: nil
+        }
+    }
+
+    private static func canonicalPreviewModeRaw(_ raw: String) -> String? {
+        switch raw {
+        case "auto", "自动": "auto"
+        case "inPlace", "在当前标签页预览": "inPlace"
+        case "split", "并排预览（宽屏）": "split"
+        case "newTab", "在新标签页预览": "newTab"
+        default: nil
+        }
+    }
+
+    private static func canonicalNavBehaviorRaw(_ raw: String) -> String? {
+        switch raw {
+        case "parentPath", "返回路径上一级": "parentPath"
+        case "previousFile", "返回上一个文件": "previousFile"
+        case "switchTab", "切换标签页": "switchTab"
+        default: nil
+        }
+    }
+
+    private static func canonicalFileTreeOpenBehaviorRaw(_ raw: String) -> String? {
+        switch raw {
+        case "newTab", "新建标签页": "newTab"
+        case "replaceCurrent", "替换当前标签页": "replaceCurrent"
+        default: nil
+        }
+    }
+
+    private static func canonicalImagePasteFormatRaw(_ raw: String) -> String? {
+        switch raw {
+        case "original", "原图": "original"
+        case "png", "PNG": "png"
+        case "heif", "heic", "HEIF", "HEIC": "heif"
+        default: nil
+        }
+    }
+
+    private static func canonicalDefaultCreateLocationRaw(_ raw: String) -> String? {
+        switch raw {
+        case "local", "本地": "local"
+        case "iCloud", "icloud": "iCloud"
+        default: nil
+        }
+    }
+
+    private static func canonicalCopyPathStyleRaw(_ raw: String) -> String? {
+        switch raw {
+        case "relative", "相对路径": "relative"
+        case "absolute", "绝对路径": "absolute"
+        default: nil
+        }
     }
 
     public func encodedData() -> Data? {
@@ -642,27 +772,49 @@ public enum ICloudWorkspaceRules {
         hasGitDirectory && isInICloud
     }
 
-    /// 判断目录路径是否位于系统 iCloud 云盘路径（Mobile Documents）内。
+    /// 判断目录路径是否位于系统 iCloud 云盘路径（Library/Mobile Documents）内。
     public static func isMobileDocumentsPath(_ path: String) -> Bool {
-        path.contains("/Mobile Documents/") || path.hasSuffix("/Mobile Documents")
+        path.contains("/Library/Mobile Documents/") || path.hasSuffix("/Library/Mobile Documents")
     }
 
-    /// 判断磁盘路径是否位于 App 专属 iCloud 容器之外的外部 iCloud 位置（外部 iCloud 文件夹和单文件均禁止直接接入）。
-    public static func isExternalICloudPath(
+    /// 判断磁盘路径是否位于 App 专属 iCloud 容器路径（即便容器 URL 尚未解析或用户关闭了开关，仍能按容器标识准确识别自家容器，
+    /// 避免把自家 `iCloud云盘 › 斟酌` 误判为外部云盘）。
+    public static func isOwnICloudContainerPath(
         _ candidatePath: String,
-        isUbiquitous: Bool,
+        containerIdentifier: String,
         appICloudDocumentsPath: String?
     ) -> Bool {
         let candidate = normalizeFilePath(candidatePath)
         if let appRoot = appICloudDocumentsPath.map(normalizeFilePath), !appRoot.isEmpty {
             if candidate == appRoot || candidate.hasPrefix(appRoot + "/") {
-                return false
+                return true
             }
         }
+        let mangled = containerIdentifier.replacingOccurrences(of: ".", with: "~")
+        let marker = "/Library/Mobile Documents/\(mangled)/Documents"
+        return candidate.hasSuffix(marker) || candidate.contains(marker + "/")
+    }
+
+    /// 判断磁盘路径是否位于 App 专属 iCloud 容器之外的外部云盘位置（外部 iCloud、Dropbox、OneDrive 等均禁止直接接入）。
+    public static func isExternalICloudPath(
+        _ candidatePath: String,
+        isUbiquitous: Bool,
+        appICloudDocumentsPath: String?,
+        ownContainerIdentifier: String = "iCloud.io.github.mr-drinking.mdmde"
+    ) -> Bool {
+        if isOwnICloudContainerPath(
+            candidatePath,
+            containerIdentifier: ownContainerIdentifier,
+            appICloudDocumentsPath: appICloudDocumentsPath
+        ) {
+            return false
+        }
+        let candidate = normalizeFilePath(candidatePath)
         return isUbiquitous || isMobileDocumentsPath(candidate)
     }
 
-    private static func normalizeFilePath(_ path: String) -> String {
+    /// 规范化文件路径（剥离末尾斜杠与 Darwin `/private/var` 前缀，统一真机 `/var/mobile` 与 `/private/var/mobile` 键名）。
+    public static func normalizeFilePath(_ path: String) -> String {
         var result = path
         while result.count > 1 && result.hasSuffix("/") {
             result.removeLast()

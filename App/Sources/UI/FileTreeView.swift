@@ -10,7 +10,7 @@
 //   · 三个分区：本地工作区（Workspace/，含其中的本地 Git 仓库与根目录散文稿）、iCloud工作区（iCloud/，含根目录散文稿）、我的iPhone/我的iPad（iPhone/或iPad/，外部文件夹、外部 Git 与外部文稿）；
 //   · 窄屏分组列表的行分隔线按相邻两行里较浅的层级对齐（MarkdownCore.FileTreeSeparatorRules）；
 //   · 根文件夹图标：Git 仓库用橙色实心带齿轮文件夹，iCloud 用天蓝色实心带等距镂空云朵角标文件夹，外部文稿用 tray.full，普通文件夹用 folder；
-//   · 当前打开的文稿行不加粗图标和文件名，仅靠系统原生单行选中颜色区分；
+//   · 当前打开的文稿行不加粗图标和文件名，仅靠系统原生单行选中颜色区分；文件夹行不可选，文稿行要显式打开（见 FileTreeFileRow）；
 //     外接键盘的上下方向键只移动这个高亮，按回车才打开（修复重构计划 2B，Q1），平时高亮就在当前文稿上；
 //   · 节标题用 Section(_:isExpanded:) 的系统样式；边栏不铺不透明底色，由系统画玻璃；
 //   · 长按菜单整体照 0.1.3（顶行拷贝、剪切、共享；在此处粘贴；打开时间线），用词按 Apple 的叫法，用不了的项隐藏而不是变灰；
@@ -426,6 +426,9 @@ private struct FileTreeFileRow: View {
         }
         // 选择绑定是 String?，标签也要是可选类型才对得上（系统边栏的选中高亮）
         .tag(Optional(path))
+        // 文件夹行（DisclosureGroup）上的 .selectionDisabled(true) 会连带它展开出来的子行：集合视图里选不中，
+        // 系统的选中底色画不出来，外接键盘的方向键也停不上去（iOS 27.3 模拟器实测）。文稿行在这里再打开，里层的生效
+        .selectionDisabled(false)
         .id(path)
         // 选中状态跟着高亮走（平时就是当前文稿）：方向键移开高亮时，不会有两行同时读成「已选中」
         .accessibilityAddTraits(isHighlighted ? .isSelected : [])

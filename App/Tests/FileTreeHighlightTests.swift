@@ -14,19 +14,29 @@ import XCTest
 /// 用 `UIFocusSystem.requestFocusUpdate(to:)` 在 iPad 上把焦点移到某一行，选中也不跟过去（iOS 27.3 模拟器）。
 /// 这里测方向键要用到的两头：列表的选中由高亮驱动（方向键改选中就是改高亮），回车的动作打开高亮的那一篇。
 /// 按键本身在真机清单里。
+///
+/// 文稿放在文件夹里：文件夹行上的 `.selectionDisabled(true)` 曾连带让里面的文稿行都选不中（集合视图不选中、
+/// 不画选中底色、方向键停不上去），文稿行要自己再打开（2B 收尾时查到）。
 @MainActor
 final class FileTreeHighlightTests: XCTestCase {
 
     func testListSelectionFollowsHighlightAndReturnOpensIt() async throws {
         let model = try makeWindow()
-        let docA = try await model.store.createDocument(at: .appDocumentsRoot, named: "a")
-        let docB = try await model.store.createDocument(at: .appDocumentsRoot, named: "b")
+        let folder = WorkspaceStore.defaultWorkspaceName
+        let docA = try await model.store.createDocument(in: folder, named: "a")
+        let docB = try await model.store.createDocument(in: folder, named: "b")
+        model.setExpanded(folder, true)
         model.openFile(docA)
         let window = try host(model)
         defer { window.isHidden = true }
         let collection = try await waitForList(in: window)
         try await waitUntil { model.fileTreeHighlight == docA }
-        let rowA = try XCTUnwrap(collection.indexPathsForSelectedItems?.first, "当前文稿那一行是选中的")
+        try await waitUntil { collection.indexPathsForSelectedItems?.isEmpty == false }
+        let rowA = try XCTUnwrap(collection.indexPathsForSelectedItems?.first, "文件夹里的当前文稿那一行是选中的")
+        XCTAssertEqual(
+            collection.delegate?.collectionView?(collection, shouldSelectItemAt: rowA), true,
+            "文件夹里的文稿行可以选中（方向键能停上去）"
+        )
 
         // 方向键往下：选中（高亮）移到 b，不打开、不开新标签页
         model.fileTreeHighlight = docB

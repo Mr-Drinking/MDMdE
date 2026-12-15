@@ -11,7 +11,7 @@
   - 静态推导复核（纯代码分析 + Node 局部实验）
   - 实测对照复核（iOS 27.2 模拟器构建 35 vs 构建 36 对照试验、Playwright WebKit 锚点实测与 4 条 iPhone UI 抽测）
 - 2026-12-15 补充核查的两条 2026-12-13（`508cd67`）历史界面回归遗留项：
-  - iPad 边栏 `testRenameRightAfterCreateKeepsLatestText` 的 `UICollectionView` 崩溃（**未解决**，2026-12-15 `v0.3.2 (35)` 在 `iPad Pro 13-inch (M5)` 仍复现，已纳入 **阶段 1E**）
+  - iPad 边栏 `testRenameRightAfterCreateKeepsLatestText` 的 `UICollectionView` 崩溃（当时未解决，2026-12-15 `v0.3.2 (35)` 在 `iPad Pro 13-inch (M5)` 仍复现，纳入 **阶段 1E**；已在 `934de77` 修复，根因见 1E 小节开头）
   - iPhone 顶栏收起态小胶囊下沿点按区 `testScrollChromeRestoresAfterRotationAndForeground`（竖屏已在 `13e922d` 修复；横屏按几何计算仍溢出 3pt 且构建 36 未重跑，已纳入 **阶段 2B**）
 - 2026-12-15 晚，1A–1D 落地后的一次外部审计（Gemini，只读核查，没有重跑测试；以 `76d5a0f` 为准）。它的结论已逐条对照源码核对过：
   - 对已完成的 1A–1C 指出的残留问题：属实的已先写用例复现、再修正（`049a75c`、`bd4c965`、`ff78a0d`），没改的写明了原因，见第三节总览表与 `docs/decisions.md` 三条「审计跟进」。
@@ -109,7 +109,7 @@
 | [x] | **1B** | 远端删除/移出离开保护与异步导航事务绑定（P0×1 + P1×1） | 1 | `866404b`（2026-12-15）。`MDMdEModelTests` 93/93（iPhone 13 mini，iOS 27.3 模拟器），整包构建零警告；新增 3 条回归用例在旧实现上全部失败。补救框的实际显示与真机项未验证。**审计跟进 `bd4c965`**：存盘刚落盘原件就被删时不误弹补救框、不误拦文件操作；离开途中标签页已被关掉不再弹框；关多页途中才被删的文稿不进「最近关闭」；后台标签页换页后清旧截图（新增 3 条用例，旧实现上全部失败，连跑 15 轮稳定） |
 | [x] | **1C** | `CloudPreferencesSync` 显式阶段枚举、差异选择与换号自动关闭（P1×1） | 1 | `cd1d32e`（2026-12-15）。`MarkdownCore` 219/219、`MDMdEModelTests` 97/97（iPhone 13 mini，iOS 27.3 模拟器），整包构建零警告。施工时定下、**待作者确认的 5 处**见 `docs/decisions.md`「2026-12-15 补：打开同步先确认云端」：云端完全为空时不弹框直接以本机开始；超时弹框提前带上「以本机开始同步」；已经在同步时才收到晚到的 `InitialSyncChange` 会重新比对、不一样照样弹框；旧版本开着同步升级上来的设备不重新比对；拿不到账号标识（没登录、iCloud 云盘整个关着）不当成换了号。弹框与转圈没有在界面上看过（模拟器未登录 Apple 账号），真机项未验证。**审计跟进 `ff78a0d`**：空的「已确认账号」标记在拿到账号标识后补记（新增 1 条用例，旧实现上失败）；`MDMdEModelTests` 现为 105/105 |
 | [x] | **1D** | 文件名、附件与备份名校验恢复 ZWJ/Cf 支持（P1/P2×1） | 1 | `357f8f7`（2026-12-15）。`MarkdownCore` 221/221、`MDMdEModelTests` 100/100（iPhone 13 mini，iOS 27.3 模拟器），整包构建零警告；新增 2 条规则用例和 3 条 App 侧用例在旧判定下全部失败。真机上用系统键盘输入这类名字未验证 |
-| [ ] | **1E** | iPad 边栏文件树改名与左滑删除 `UICollectionView` 崩溃（P0×1） | 1 | **排查中，未修复**（2026-12-15 晚）。现有用例在 iPad 上已经走不到「删除」那一步，所以「跑通、无新崩溃报告」不说明问题已解决；见 1E 小节末尾的排查记录 |
+| [x] | **1E** | iPad 边栏文件树改名与左滑删除 `UICollectionView` 崩溃（P0×1） | 1 | `934de77`（2026-12-15）。根因：左滑「删除」「移除」带 `role: .destructive`，SwiftUI 在调用按钮动作之前先把这一行从集合视图里删掉，而动作只是弹确认框、数据没变，集合视图少一行，确认后真的删掉就崩；改成普通按钮加 `.tint(.red)`。`iPad Pro 13-inch (M5)`（iOS 27.3 模拟器）`-test-iterations 5` 全过，每轮点两次「删除」，无新增 `MDMdE-*.ips`；`iPhone 13 mini` 2 轮全过；整包构建零警告。旧实现配修好的用例：3 轮都在新加的「确认框开着时行数不变」断言处失败，把这条断言改成只记录后 5 轮全崩。左滑按钮的样子、点「取消」后行数不变，在两台模拟器的横竖屏都看过。`MarkdownCore` 和 `MDMdEModelTests` 没有重跑（没改包和模型）。真机未验证 |
 | [ ] | **2A** | 预览标题锚点去重隔离与 Mermaid 主题切换并发修复 | 1 | — |
 | [ ] | **2B** | 编辑器/界面/文件入口 P2 残留与横屏小胶囊点按区修复 | 1 | Q1 已定 |
 | [ ] | **2C** | 脚手架脚本、Exhibit B 误报、`--check` 入口与测试有效性修复 | 1 | Q2/Q8 已定 |
@@ -226,6 +226,19 @@
 
 #### 1E. iPad 边栏文件树改名与左滑删除 `UICollectionView` 崩溃
 
+- **结论（2026-12-15 夜，已修复，`934de77`）**：下面「首要嫌疑」成立。
+  - **根因**：`.swipeActions` 里的按钮带 `role: .destructive` 时，SwiftUI 认定动作会当场删掉这一行的数据，在调用动作**之前**先对底下的 `UICollectionView` 做一次删行的批量更新（`UISwipeOccurrence` → `UIContextualAction` 的处理闭包 → `UICollectionViewListCoordinatorBase.destructiveAction(collectionView:indexPath:useOnDelete:)` → `performBatchUpdates`）。我们的动作只是弹确认框，数据没变，集合视图就比 SwiftUI 的数据少一行：确认框开着时同一节末尾那一行不见了；确认后真的删掉这一行，抛 `NSInternalInconsistencyException`（「更新前 6 行、更新后 6 行、删 1 行」）。详见 `docs/pitfalls.md`「导航栏、列表、菜单与玻璃」。
+  - **修复**：`FileTreeView.swift` 里六处左滑「删除」「移除」改用 `ConfirmedDeleteSwipeButton`（普通 `Button` 加 `.tint(.red)`，样子不变）。长按菜单里的 `.destructive` 只管颜色，没动。下面线索 2、3 提到的嵌套 `.id(path)` 和 `applyScanSnapshot` 的中间态都没有动：去掉角色后同样的结构 5 轮全过，这次崩溃不是它们引起的。
+  - **用例**：`testRenameRightAfterCreateKeepsLatestText` 按下面「建议的下一步顺序」第 1 条改完（清空输入框不靠光标落点、文件名断言用「等于」、收尾不再静默跳过、确认删除后等这一行消失），另加一条「确认框开着时列表行数不变」的断言。清空输入框没有用 `⌘A`：模拟器切到屏幕键盘以后带修饰键的按键到不了输入框（同一次连跑第 1 轮管用、后 4 轮不管用），改成点输入框最右边再连按删除键，读回来确认清空。
+  - **对照实验**（都在 `iPad Pro 13-inch (M5)`、iOS 27.3 模拟器，独立包标识；探针和临时副本没有入库）：
+    - 旧实现加日志探针（给 `performBatchUpdates`、`reloadData` 挂日志）：5 轮全崩，每轮都能看到动作之前那次删行，之后没有别的更新，确认时再删一行就抛异常。
+    - 同一个探针构建换成修复后的 `FileTreeView`：5 轮全过，动作之前那次删行没有了。
+    - 旧实现（无探针）配修好的用例：3 轮都在行数断言处失败，截图里末尾一行确实不见；把这条断言改成只记录后 5 轮全崩，每轮都点了两次「删除」。
+    - 修复后的仓库：iPad 5 轮全过、每轮点两次「删除」、无新增 `.ips`；`iPhone 13 mini` 2 轮全过。
+    - 另用一条不入库的临时用例看了左滑按钮在两台模拟器横竖屏的样子，并核对点「取消」后行数不变、被滑的那一行还在。
+  - **没查明的**：同一份旧代码配早先那版用例（滑动前、确认框开着时都不数行数）时，约 15 轮只崩 1 次，有几轮确认框弹出时行数又对上了，怎么对上的不知道。下面旧记录里两条没查明的也还是没查明：14:41–14:45 那 5 轮为什么走得到删除；`App animations complete notification not received` 在修好用例后的近 50 轮里没有再出现。iPhone 上旧实现会不会也少一行，没有单独查。
+  - **没有覆盖到的**：外部文件夹和单独打开的文件的「移除」、应用内根文件夹的「删除」没有单独点过（用的是同一个按钮）；iPhone Duo 没有看；真机未验证。
+  - 当晚新增的崩溃报告都来自旧实现或带探针的构建：`MDMdE-2026-12-15-191443.ips`、`194126`、`194212`、`194614`、`194700`、`194745`、`200700`、`200747`、`200833`（共 9 份）。修复后的构建从 20:11 起运行，之后没有新增。
 - **问题（P0，崩溃 `SIGABRT`，历史遗留未解决）**：iPad 模拟器运行 `MDMdEUITests/MDMdERegressionTests/testRenameRightAfterCreateKeepsLatestText` 时频繁崩溃（2026-12-13 `v0.2.11 (28)` 留有 4 份同类 `.ips`；2026-12-15 07:10 / 07:23 在 `v0.3.2 (35)` 的 `iPad Pro 13-inch (M5)` 上又发生 2 次；2026-12-15 升级 Xcode 27.3 后在 `iPad Pro 13-inch (M5)`（iOS 27.3 / 24C64）上连跑 5 轮 **5/5 必现崩溃**）。
   - 崩溃报告（本机）：`~/Library/Logs/DiagnosticReports/MDMdE-2026-12-13-180047.ips`、`182539.ips`、`182720.ips`、`182812.ips`（共 4 份，`v0.2.11 (28)`）、`MDMdE-2026-12-15-071011.ips`、`MDMdE-2026-12-15-072304.ips`（`v0.3.2 (35)`），以及 2026-12-15 iOS 27.3（24C64）的 `MDMdE-2026-12-15-144150.ips`–`144501.ips`（共 5 份，`v0.3.2 (36)`，独立包标识 `io.github.mr-drinking.mdmde.probe`）。
   - 调用栈：均在 `-[UICollectionView _Bug_Detected_In_Client_Of_UICollectionView_Invalid_Number_Of_Items_In_Section:]` ← `UpdateCoalescingCollectionView.performBatchUpdates` ← `UICollectionViewListCoordinatorBase.performUpdates` ← `UICollectionViewListCoordinatorBase.update(_:to:transaction:performDiff:)` 崩溃（外层入口分别为 `ViewGraphHostUpdate.dispatchImmediately` 或 `NSRunLoop.flushObservers()`，如 `182539`/`182812`/`071011`）。
@@ -240,7 +253,7 @@
   - 本机升级 Xcode 27.3 后仅保留 **iOS 27.3（24C64）** 运行时（原 iOS 27.2 运行时已移除；`xcrun simctl list devices available` 已包含 `iPad Pro 13-inch (M5)`、`iPad Pro 11-inch (M5)` 与 `iPhone 13 mini`；另存在 2 台重名 `iPhone 18 Pro Max`，若指定该机型建议改用 UDID）；测试时通过临时 `-xcconfig` 指定独立 `PRODUCT_BUNDLE_IDENTIFIER`（如 `PRODUCT_BUNDLE_IDENTIFIER = $(TEST_ID_$(TARGET_NAME))`，定义 `TEST_ID_MDMdE`、`TEST_ID_MDMdEUITests`、`TEST_ID_MDMdEModelTests`），避免覆盖模拟器上已安装的 App。
   - 修复后在 iPad 模拟器上对 `MDMdEUITests/MDMdERegressionTests/testRenameRightAfterCreateKeepsLatestText` 执行 **`-test-iterations 5`** 全部通过且无新增 `.ips` 崩溃报告，同时在 `iPhone 13 mini` 上也照常通过。
   - 根因确认后同步把系统/SwiftUI 坑位写入 `docs/pitfalls.md`「导航栏、列表、菜单与玻璃」一节。
-- **2026-12-15 晚排查记录（未完成，留给下一次）**：
+- **2026-12-15 晚排查记录（修复之前的过程，留作参考；结论见本小节开头）**：
   - **现象变了，但不是修好了。** 1A–1D 落地后在 `iPad Pro 13-inch (M5)`（iOS 27.3）上跑这条用例：单跑 1 轮、连跑的前 2 轮都通过，没有新的 `.ips`。看日志，这 3 轮都**没有走到「删除」**：收尾时 `cleanup.exists` 为真、`cleanup.isHittable` 为假，`app.swipeUp()` 六次后放弃，直接进了 `Tear Down`。崩溃原先出在两次点「删除」之后，所以现在只是没触发，不能当成已解决。
   - **为什么点不到**（前一半有证据，后一半是推测）：
     - 有证据的：用例里的 `clearAndType`（`MDMdERegressionTests.swift` 末尾）先 `tap()` 输入框、再按 `value.count` 次删除键。iPad 的改名弹框里，这一下把光标放在了「.」和「md」之间，删除键只删掉光标左边的字，剩下 `md`，新名字接在它前面：这 3 轮改出来的文件都叫 `改名回归NNNNN新.mdmd`（在模拟器里测试 App 的 `Documents/斟酌笔记/` 下看到的，已清掉）。断言写的是 `label CONTAINS "…新.md"`，照样匹配得上，用例自己发现不了。
@@ -504,7 +517,7 @@ xcodebuild -scheme MDMdE -xcconfig /path/to/Testing.xcconfig \
 
 - [ ] iPhone 竖屏编辑正文或开启查找栏期间边缘右滑返回、点链接、切页或 `⌘W` 关页（含键盘收起动画中途或查找未关闭时释放会话），确认底部常驻文件面板与 5 键控制栏正常回归；在标签页总览关闭未保存/锁定文稿，确认淡出后补救框正常弹出且不锁死设置/共享。
 - [ ] 无障碍超大字号（AX3–AX5）下下滑收起顶栏，确认高度严格变小；手机竖屏与横屏收起顶栏后，点小胶囊**上方与下方**留白（靠近顶栏上沿与底边）均可展开顶栏且不穿透给正文；浅色/深色切换检查已选标签胶囊边框与底色。
-- [ ] iPad 边栏展开状态下新建文稿后立即左滑「重新命名」，**随后左滑「删除」→ 弹窗确认**，连续多次操作确认列表更新流畅、不闪退。
+- [ ] iPad 边栏展开状态下新建文稿后立即左滑「重新命名」，**随后左滑「删除」→ 弹窗确认**，连续多次操作确认列表更新流畅、不闪退。另外左滑「删除」或「移除」后在确认框点「取消」，被滑的那一行和列表末尾一行都还在；左滑出来的红色按钮和改前一样（1E 起不带 destructive 角色，改用红色着色）。iPhone 的文件面板里同样看一遍。
 - [ ] iPad 宽屏与手机横屏标签栏：单起始页不显示 `×`、点左侧 `×` 不误触前标签、展开/收起边栏时当前标签自动居中；外接键盘在文件树中按方向键仅移动高亮、按回车打开。
 - [ ] iPad 双窗口同开一篇文稿，关闭窗口 1 后验证窗口 2 链接点击、Toast、保存失败提示与标签页重启恢复正常。
 - [ ] 归档正式 `.ipa`，解包确认不含 `samples/`、`demo.html`、`THIRD-PARTY-NOTICES.md`（阶段 4 后另确认 `dist/` 仅含白名单文件）。

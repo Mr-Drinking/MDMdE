@@ -165,6 +165,9 @@
   本机缓存里已有任何已知的键，或者这个账号以前确认过，都算确认；确认不了要有超时和出路（`CloudPreferencesSync`）。
 - `NSUbiquitousKeyValueStore` 换了 Apple 账号（`AccountChange`）以后，缓存里已经是另一个账号的数据：处理函数里必须立刻返回，
   不能接着往下读键或写键；差分用的基线也不能置空，否则下一次改动会把全部字段一次写进新账号。
+- 测试目标没开 Approachable Concurrency（`project.yml` 只给它设了 Swift 6）：在测试里写 `await session.document.revert(toContentsOf:)` 报
+  `sending value of non-Sendable type 'MarkdownDocument' risks causing data races`，同一句在 App 目标里能编译。
+  测试里用带完成回调的那个重载，外面包一层 `withCheckedContinuation`（`testDeletedDocumentIgnoresUTF8ConversionAndLaterDiskReloads`）。
 - `CharacterSet.controlCharacters` 不只是控制符：Foundation 把 Unicode 一般类别 Cc（控制符）和 Cf（格式字符）都算在里面。
   拿它过滤文件名，会把组合表情用的零宽连接符 U+200D（👨‍💻、🏳️‍🌈）、波斯文和印地文用的 U+200C、软连字符 U+00AD 一起拦掉或剥掉。
   只想拦控制符就按标量看 `properties.generalCategory == .control`，换行另外用 `CharacterSet.newlines`

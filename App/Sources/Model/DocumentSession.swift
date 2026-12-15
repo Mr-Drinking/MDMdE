@@ -1320,14 +1320,14 @@ final class DocumentSession {
         }.value
     }
 
-    /// 清理备份文件名中的路径分隔符与控制字符，并按字符边界截断至给定 UTF-8 字节上限。
-    nonisolated private static func sanitizedBackupComponent(_ raw: String, maxUTF8Bytes: Int) -> String {
+    /// 清理备份文件名中的路径分隔符、控制符与换行（设备名里组合表情的零宽连接符留着），并按字符边界截断至给定 UTF-8 字节上限。
+    nonisolated static func sanitizedBackupComponent(_ raw: String, maxUTF8Bytes: Int) -> String {
         var cleaned = String.UnicodeScalarView()
         for scalar in raw.unicodeScalars {
             switch scalar {
             case "/", ":": cleaned.append("-")
             default:
-                if CharacterSet.controlCharacters.contains(scalar) || CharacterSet.newlines.contains(scalar) {
+                if FileNameCollisionRules.isDisallowedControlScalar(scalar) {
                     continue
                 }
                 cleaned.append(scalar)

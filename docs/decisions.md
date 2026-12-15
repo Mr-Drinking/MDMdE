@@ -630,6 +630,17 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
   - 拿不到账号标识（没登录、iCloud 云盘整个关着）不当成换了号。
 - **验证状态**：`MarkdownCore` 单元测试（219 项）与 iOS 27.3 模拟器 `MDMdEModelTests`（97 项）通过；三条用旧接口写的临时用例先在旧实现上复现了问题（等待期改收藏被旧快照覆盖、清空后复活、换号后直接套用新账号的设置）。模拟器没有登录 Apple 账号，开关是禁用的：三个弹框和开关旁的转圈只通过了构建，**没有在界面上看过**；双真机上的首次开启、差异选择、超时与换号**尚未在真机验收（未验证）**。
 
+**2026-12-15 补：文件名里只拦控制符和换行，格式字符全部放行（作者定 Q7，修复重构计划 1D）。**
+- **规则**：文件和文件夹名、附件文件夹名、粘贴进来的附件名、冲突副本名里的设备名，不许出现的只有 Unicode 一般类别 Cc 的控制符
+  （U+0000–001F、U+007F–009F）和各种换行（含 U+2028、U+2029）；Cf 类格式字符全部放行，和 APFS、Finder 一致。
+  判断收在 `MarkdownCore.FileNameCollisionRules.isDisallowedControlScalar` 一处，四个地方都调它
+  （`FileTreeCreateRules.isValidItemName`、`AssetFolderRules.validatedFolderName`、`AttachmentMarkup.sanitized`、`DocumentSession.sanitizedBackupComponent`）。
+- **为什么**：原先用 `CharacterSet.controlCharacters`，它把 Cf 也算进去，带零宽连接符的组合表情（👨‍💻、🏳️‍🌈）、带 U+200C 的波斯文和印地文、
+  带软连字符的名字都建不了、改不了；已经设成这类名字的附件文件夹悄悄退回 `assets`；粘贴的附件名和冲突副本里的设备名被剥掉连接符，表情拆成两个。
+- **有意不拦的**：双向控制符（U+202E 这类，能让名字看起来和实际不一样）和只由零宽字符组成的名字。和 Finder 一致，不另外设防。
+- **验证状态**：`MarkdownCore` 单元测试（221 项）与 iOS 27.3 模拟器 `MDMdEModelTests`（100 项）通过，新加的用例在旧判定下全部失败。
+  在真机上用系统键盘输入这类名字、在「文件」App 里查看**尚未验收（未验证）**。
+
 ## ADR-008 最低系统：只支持 iOS / iPadOS 27.2 及以后（已定）
 
 **结论。** 部署目标是 iOS / iPadOS 27.2。2026-12-06 从 27.0 提上来，理由见下面「为什么是 27.2」。

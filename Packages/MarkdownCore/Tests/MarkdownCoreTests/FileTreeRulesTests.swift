@@ -189,4 +189,47 @@ final class FileTreeRulesTests: XCTestCase {
         XCTAssertTrue(contextMenuNoHint.contains("在“子目录”中创建"))
         XCTAssertFalse(contextMenuNoHint.contains("在此处…"))
     }
+
+    // MARK: 文件名里的格式字符与控制符（修复重构计划 1D）
+
+    /// 组合表情用的零宽连接符（U+200D）、波斯文和印地文用的 U+200C、软连字符这些 Cf 类格式字符可以出现在名字里，
+    /// 和 APFS、Finder 一致。`CharacterSet.controlCharacters` 把它们也算成控制符，不能拿来判断。
+    func testNamesAllowFormatCharactersLikeZeroWidthJoiner() {
+        let technologist = "\u{1F468}\u{200D}\u{1F4BB}"           // 👨‍💻
+        let rainbowFlag = "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}"   // 🏳️‍🌈
+        let persian = "می\u{200C}خواهم"                            // 带 U+200C 的波斯文
+        let softHyphen = "co\u{00AD}operate"
+
+        for name in ["\(technologist)周报.md", "\(rainbowFlag).md", "\(persian).md", "\(softHyphen).md", technologist] {
+            XCTAssertTrue(FileTreeCreateRules.isValidItemName(name), "应当允许：\(name.unicodeScalars.map { String($0.value, radix: 16) })")
+            XCTAssertTrue(FileTreeCreateRules.isValidAppRootFolderName(name))
+            XCTAssertEqual(AssetFolderRules.validatedFolderName(name), name)
+        }
+        XCTAssertEqual(AttachmentMarkup.sanitized("\(technologist).png"), "\(technologist).png")
+        XCTAssertEqual(AttachmentMarkup.sanitized("\(rainbowFlag) 截图"), "\(rainbowFlag) 截图")
+        XCTAssertEqual(AttachmentMarkup.sanitized(persian), persian)
+        let named = AttachmentMarkup.fileName(
+            suggestedName: "\(technologist).png", fileExtension: "png", replacingExtension: nil, kind: .image, stamp: "20261215-000000"
+        )
+        XCTAssertEqual(named.base, technologist)
+
+        for scalar in ["\u{200D}", "\u{200C}", "\u{00AD}", "\u{FEFF}", "\u{202E}"].compactMap(\.unicodeScalars.first) {
+            XCTAssertFalse(FileNameCollisionRules.isDisallowedControlScalar(scalar), "U+\(String(scalar.value, radix: 16)) 属于 Cf，放行")
+        }
+    }
+
+    /// Cc 类控制符和各种换行仍然不行。放在名字中间测：放在首尾会先被去空白那一步裁掉，测不出来。
+    func testNamesStillRejectControlCharactersAndNewlines() {
+        let disallowed: [Unicode.Scalar] = [
+            "\u{0000}", "\u{0007}", "\u{001F}", "\u{007F}", "\u{0085}", "\u{009F}", "\n", "\r", "\u{2028}", "\u{2029}",
+        ]
+        for scalar in disallowed {
+            let hex = String(scalar.value, radix: 16)
+            XCTAssertTrue(FileNameCollisionRules.isDisallowedControlScalar(scalar), "U+\(hex)")
+            let name = "a\(Character(scalar))b.md"
+            XCTAssertFalse(FileTreeCreateRules.isValidItemName(name), "U+\(hex) 不该出现在文件名里")
+            XCTAssertNil(AssetFolderRules.validatedFolderName("a\(Character(scalar))b"), "U+\(hex) 不该出现在附件文件夹名里")
+            XCTAssertEqual(AttachmentMarkup.sanitized(name), "ab.md", "附件名里的 U+\(hex) 直接去掉")
+        }
+    }
 }

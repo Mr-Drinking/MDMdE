@@ -164,9 +164,7 @@ public enum FileTreeCreateRules {
             && !name.hasPrefix(".")
             && !name.contains("/")
             && !name.contains(":")
-            && !name.unicodeScalars.contains(where: {
-                CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
-            })
+            && !name.unicodeScalars.contains(where: FileNameCollisionRules.isDisallowedControlScalar)
     }
 
     public static func isValidAppRootFolderName(

@@ -291,6 +291,15 @@ public enum FileNameCollisionRules {
         lhs.caseInsensitiveCompare(rhs) == .orderedSame
     }
 
+    /// 文件名、附件文件夹名、备份文件名里不许出现的 Unicode 标量：Cc 类控制符（U+0000–001F、U+007F–009F）和各种换行。
+    ///
+    /// 不能用 `CharacterSet.controlCharacters` 来判断：Foundation 里它把 Cf 类（格式字符）也算在内，
+    /// 组合表情用的零宽连接符 U+200D、波斯文和印地文用的 U+200C、软连字符 U+00AD 都会被一起拦掉。
+    /// Cf 一律放行，和 APFS、Finder 一致；双向控制符、只由零宽字符组成的名字有意不另外拦（作者定，2026-12-15）。
+    public static func isDisallowedControlScalar(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.generalCategory == .control || CharacterSet.newlines.contains(scalar)
+    }
+
     /// 仅大小写不同（不算完全相同的字符串）。
     public static func isCaseOnlyChange(from oldName: String, to newName: String) -> Bool {
         oldName != newName && equalsCaseInsensitively(oldName, newName)

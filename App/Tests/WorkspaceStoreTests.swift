@@ -283,6 +283,38 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: original.path))
     }
 
+    /// 修复重构计划 1D：名字里带零宽连接符（U+200D）的组合表情可以新建、改名，磁盘上的名字一个标量都不少；
+    /// Cc 类控制符照旧不行。
+    func testCreateAndRenameKeepZeroWidthJoinerInNames() async throws {
+        let store = try makeWindow().store
+        let technologist = "\u{1F468}\u{200D}\u{1F4BB}"            // 👨‍💻
+        let flag = "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}"          // 🏳️‍🌈
+        let persian = "می\u{200C}خواهم"                               // 带 U+200C 的波斯文
+
+        let folder = try await store.createFolder(at: .appDocumentsRoot, named: "\(technologist)项目")
+        XCTAssertEqual(Array(folder.unicodeScalars), Array("\(technologist)项目".unicodeScalars))
+        let document = try await store.createDocument(in: folder, named: "\(technologist)周报")
+        XCTAssertEqual(Array(document.unicodeScalars), Array("\(folder)/\(technologist)周报.md".unicodeScalars))
+        XCTAssertTrue(store.isFile(document))
+
+        let renamed = try await store.rename(path: document, to: "\(flag).md")
+        XCTAssertEqual(Array(renamed.unicodeScalars), Array("\(folder)/\(flag).md".unicodeScalars))
+        let subfolder = try await store.createFolder(in: folder, named: persian)
+        XCTAssertTrue(store.isFolder(subfolder))
+
+        let folderURL = store.documentsDirectoryURL.appending(path: folder, directoryHint: .isDirectory)
+        let onDisk = try FileManager.default.contentsOfDirectory(atPath: folderURL.path)
+        XCTAssertEqual(
+            Set(onDisk.map { Array($0.unicodeScalars) }),
+            [Array("\(flag).md".unicodeScalars), Array(persian.unicodeScalars)]
+        )
+
+        do {
+            _ = try await store.rename(path: renamed, to: "a\u{0007}b.md")
+            XCTFail("控制符不该出现在文件名里")
+        } catch let error as CocoaError { XCTAssertEqual(error.code, .fileWriteInvalidFileName) }
+    }
+
     func testFolderTransferStopsOnConflictAndReleasesShareState() async throws {
         let model = try makeWindow()
         let store = model.store

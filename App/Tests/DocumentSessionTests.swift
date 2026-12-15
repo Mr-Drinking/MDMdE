@@ -266,6 +266,44 @@ final class DocumentSessionTests: XCTestCase {
         _ = await session.closeDocument()
     }
 
+    /// 修复重构计划 1D：附件文件夹名和附件名里的组合表情带零宽连接符（U+200D，属于 Cf 类格式字符），
+    /// 要原样落到磁盘和链接里：文件夹名不能悄悄退回 `assets`，文件名里的连接符不能被剥掉。
+    func testAttachmentFolderAndFileNamesKeepZeroWidthJoiner() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let folderName = "\u{1F468}\u{200D}\u{1F4BB}附件"          // 👨‍💻附件
+        let flag = "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}"          // 🏳️‍🌈
+        let session = await openSession(url, assetSetting: AssetFolderSetting(placement: .nearest, folderName: folderName))
+        let editor = session.editorController(for: UUID(), preferences: EditorPreferences())
+        let png = Data([0x89, 0x50, 0x4E, 0x47])
+
+        let result = await editor.onSaveAttachment?(try staged(png, "png"), "\(flag).png", .image)
+        let saved = try XCTUnwrap(result)
+        XCTAssertEqual(Array(saved.fileName.unicodeScalars), Array("\(flag).png".unicodeScalars))
+        XCTAssertEqual(Array(saved.linkPath.unicodeScalars), Array("\(folderName)/\(flag).png".unicodeScalars))
+        XCTAssertEqual(try Data(contentsOf: directory.appending(path: "\(folderName)/\(flag).png")), png)
+
+        // 磁盘上的名字一个标量都不少（Swift 的字符串相等按规范等价比，这里逐个标量比）
+        let entries = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertEqual(
+            Set(entries.map { Array($0.unicodeScalars) }),
+            [Array("审计.md".unicodeScalars), Array(folderName.unicodeScalars)]
+        )
+        let inside = try FileManager.default.contentsOfDirectory(atPath: directory.appending(path: folderName).path)
+        XCTAssertEqual(inside.map { Array($0.unicodeScalars) }, [Array("\(flag).png".unicodeScalars)])
+        _ = await session.closeDocument()
+    }
+
+    /// 修复重构计划 1D：冲突副本文件名里的设备名留着零宽连接符，Cc 类控制符和换行去掉，「/」「:」换成「-」。
+    func testConflictBackupLabelKeepsZeroWidthJoinerAndDropsControlCharacters() {
+        let device = "\u{1F468}\u{200D}\u{1F4BB}的 iPad"
+        XCTAssertEqual(
+            Array(DocumentSession.sanitizedBackupComponent(device, maxUTF8Bytes: 48).unicodeScalars),
+            Array(device.unicodeScalars)
+        )
+        XCTAssertEqual(DocumentSession.sanitizedBackupComponent("a/b:c\u{0007}d\ne\u{0085}f", maxUTF8Bytes: 48), "a-b-cdef")
+    }
+
     func testUnsavedChangesCanBeSavedAsACopyWhenClosing() async throws {
         let (directory, url) = try makeDocument()
         defer { try? FileManager.default.removeItem(at: directory) }

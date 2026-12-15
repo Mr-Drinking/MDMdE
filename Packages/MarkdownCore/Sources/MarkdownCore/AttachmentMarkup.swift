@@ -63,14 +63,15 @@ public enum AttachmentMarkup {
         return (base, ext)
     }
 
-    /// 文件名里不能有「/」「:」和换行；去掉开头的「.」（文件面板不显示点开头的文件）和首尾空白。
+    /// 文件名里不能有「/」「:」、控制符和换行（组合表情里的零宽连接符这类格式字符留着）；
+    /// 去掉开头的「.」（文件面板不显示点开头的文件）和首尾空白。
     static func sanitized(_ raw: String) -> String {
         var scalars = String.UnicodeScalarView()
         for scalar in raw.unicodeScalars {
             switch scalar {
             case "/", ":": scalars.append("-")
             default:
-                if CharacterSet.controlCharacters.contains(scalar) || CharacterSet.newlines.contains(scalar) { continue }
+                if FileNameCollisionRules.isDisallowedControlScalar(scalar) { continue }
                 scalars.append(scalar)
             }
         }

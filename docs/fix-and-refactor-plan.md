@@ -1,6 +1,6 @@
 # 斟酌（MDMdE）审计汇总与分阶段修复重构计划
 
-2026-12-15。基线版本：`v0.3.2`（构建 36，提交 `09b1d1d`；源码与修复提交 `1ab628a` 相同）。
+2026-12-15。基线版本：`v0.3.2`（构建 36，提交 `09b1d1d`；源码与修复提交 `1ab628a` 相同；本文已于 2026-12-15 对照 `2f72ad8` 完成一次逐项源码审计修订，并固化 `Q4–Q9` 决策）。
 
 本文件把仓库既有的两份历史审计与两份外部独立交叉复核统合为单一行动清单，供后续新对话按阶段小步推进：
 
@@ -29,18 +29,18 @@
 
 对比当前仓库体量（`09b1d1d`）：
 
-- **编辑器层**（`App/Sources/Editor/`，按 ADR-012 模块化拆分）：13 个文件合计约 4,437 行，单模块大多 60–245 行。本轮修复后几乎未引入恶性回归。
+- **编辑器层**（`App/Sources/Editor/`，按 ADR-012 模块化拆分）：16 个文件（`Editor/` 4 个 + `Modules/` 12 个）合计 4,437 行（其中 8 个模块在 22–245 行，4 个文件在 472–948 行）。本轮修复后几乎未引入恶性回归。
 - **状态层**（`App/Sources/Model/`）：合计 11,393 行，三个文件占 84%：
   - `App/Sources/Model/AppModel.swift`：**4,126 行**（混合值类型、`SharedAppStore`、`WindowModel`、导航、搜索替换、弹窗互斥、外部移动恢复）
   - `App/Sources/Model/WorkspaceStore.swift`：**3,657 行**
   - `App/Sources/Model/DocumentSession.swift`：**1,831 行**（混合 `DocumentSession` 与 `DocumentSessionPool`）
   - 其余：`ICloudSyncService.swift`（1,004 行）、`CloudPreferencesSync.swift`（391 行）、`MarkdownDocument.swift`（384 行）
 
-本轮交叉复核抓出的 **7 项 P0/P1 中有 6 项在状态层**，根因排序如下：
+本轮交叉复核与历史回归核查抓出的 **8 项 P0/P1 中有 6 项在状态层**（1A×3 + 1B×2 + 1C×1；另 1D 在 `MarkdownCore`、1E 在界面层），根因排序如下：
 
 1. **主因：隐式状态机 + 超大文件耦合。** 多个松散的布尔位/可选属性共同表达生命周期（如 `hasExternalConflict`、`wasDeletedRemotely`、`savingTask`、`hasReceivedInitialCloudState`、`pendingInitialFavorites`），跨几百行靠副作用而非返回值或显式事务通信。修 A 处时极易漏看 B 处依赖的同一不变量。
 2. **重要放大因素：单次超大提交 + 缺少交错时序测试。** `1ab628a` 单次提交跨全栈修 40+ 项，条目间副作用互相撞击（如 P0-3 与 P0-4 合用丢稿、P0-2 补存与 `revert` 叠加放大）。原有 207 + 82 项单测全绿，但偏重单步正常路径，未覆盖「脏写时改时间戳」「保存中途切标签」「首轮同步前改收藏再换号」等交错状态转移。
-3. **次因（工程卫生债）：正式构建直接依赖冻结实验目录。** `project.yml:42-56` 将 `spikes/02-preview-web/dist` 整目录打进 App，再靠 `postBuildScripts` 黑名单 `rm -rf` 删掉 `samples`、`demo.html`、`THIRD-PARTY-NOTICES.md`。它不是本轮 6 项状态层 P0/P1 回归的主因，但会导致黑名单清理脆弱、源码与产物漂移、跨层联调割裂以及与 `AGENTS.md` 冻结约定冲突；必须在接入阶段 1 语言服务（实验 03）之前清理。
+3. **次因（工程卫生债）：正式构建直接依赖冻结实验目录。** `project.yml:42-60` 将 `spikes/02-preview-web/dist` 整目录打进 App，再靠 `postBuildScripts` 黑名单 `rm -rf`（第 57 行）删掉 `samples`、`demo.html`、`THIRD-PARTY-NOTICES.md`。它不是本轮 6 项状态层 P0/P1 回归的主因，但会导致黑名单清理脆弱、源码与产物漂移、跨层联调割裂以及与 `AGENTS.md` 冻结约定冲突；必须在接入阶段 1 语言服务（实验 03）之前清理。
 
 > **核心重构原则：显式状态机优先于拆文件。** 如果只是机械地用 `extension` 把 4,000 行拆成 10 个文件，却继续共享同一堆散落的布尔位和裸回调，回归不会减少反而更难看全。必须先收口状态枚举、返回值与事务边界，再拆文件。
 
@@ -68,7 +68,7 @@
 ## 二、执行纪律（给新对话）
 
 1. **开工前先读**：`AGENTS.md`、本文件，以及改动区域对应的 `docs/pitfalls.md` 章节与 `docs/decisions.md` 相关条目。
-2. **遵守已拍板决策**：Q1–Q3 已由作者于 2026-12-15 拍板（见下表），直接照做。后续**仅当**出现未拍板的可见尺寸/设计改动（例如阶段 2B 横屏顶栏收起态修复若无法靠不改视觉尺寸的热区夹紧解决，需要调高顶栏或移动胶囊）或阶段 1E 只能靠测试加等待绕开时，先回来向作者说明确认。
+2. **遵守已拍板决策**：Q1–Q9 已由作者于 2026-12-15 拍板（见下表），直接照做。后续**仅当**出现未拍板的可见尺寸/设计改动（例如阶段 2B 横屏顶栏收起态修复若无法靠不改视觉尺寸的热区夹紧解决，需要调高顶栏或移动胶囊）或阶段 1E 只能靠测试加等待绕开时，先回来向作者说明确认。
 3. **小步独立提交**：每次只做 **1 个子阶段**（如 `1A`、`1B`、`1C`），先补失败的回归测试再改实现，跑通该子阶段验收命令后立即做一次独立提交。**严禁**把多个子阶段打包成一个大提交。
 4. **严格遵守仓库规则**：
    - 不手改 `.xcodeproj`；增删 Swift 文件或改 `project.yml` 后必须运行 `xcodegen generate`。
@@ -86,6 +86,12 @@
 | Q1 | 阶段 2B | 外接键盘在文件树中按上下方向键 | **仅移动选中高亮，按回车打开**（不连开标签页、不误弹图片/PDF 全屏预览） |
 | Q2 | 阶段 2C | `scripts/third-party-notices.mjs` 的 `--check` | **补充真正的 `--check` 命令行入口**，允许独立校验已生成的声明文件（同时保留 `build.mjs` 调用并修正 Exhibit B 误杀） |
 | Q3 | 阶段 3C | `WorkspaceStore.swift`（3,657 行）拆分时机 | **立即拆**：完成 3A/3B 后紧接着执行 3C，按现有 `// MARK:` 边界拆完 |
+| Q4 | 阶段 1A | 有云端冲突但本机无未保存改动时关标签页/切文稿 | **统一阻断**：只要存在 `hasExternalConflict`，普通关页与切文稿同样拦下并弹补救框（同步按原因区分文案，避免误报「改动存不进」；注意不误拦无改动的只读非 UTF-8 文稿） |
+| Q5 | 阶段 1C | KVS 首次开启同步（空缓存等待与本机/云端差异） | **先确认云端再由用户决定**：等待云端确认期间严格不写盘；**拿到云端状态后若有差异，直接弹窗询问「以云端为准 / 以本机为准 / 取消」**（取代 `docs/decisions.md:600` 的自动合并，施工时同步更新 `docs/decisions.md`）；**云端超时则提示并回退开关为关闭，同时提供「重试」按钮**；按 Apple ID 持久化「已首同步」标记，避免后续冷启动重复拦截 |
+| Q6 | 阶段 1C | 切换 Apple ID（`AccountChange`）后的同步开关 | **自动关闭并提示一次**：若原先已开启，自动关闭同步开关（写回 `UserDefaults`）、清空旧暂存并把基线重设为当前本机值，记录一次性提示标记并在**下次打开 App（或当前已在前台）时提示一次**；若原先已关闭则保持关闭 |
+| Q7 | 阶段 1D | 文件名、附件目录与备份名的 Unicode `Cf` 放行范围 | **只拦 `Cc` 控制符与换行，放行全部 `Cf`**（与 APFS / Finder 一致，有意不额外拦截 Bidi 双向控制符与纯零宽名）；统一覆盖 `FileTreeRules`、`AssetFolderRules`、`AttachmentMarkup` 与冲突备份名 |
+| Q8 | 阶段 2C | `scripts/third-party-notices.mjs --check` 校验深度 | **轻量离线校验**：不依赖 `node_modules` 与 `esbuild`，默认校验已提交的声明文件（预览页 MD/JSON 与语言服务 MD）的格式、许可证白名单、无空全文及 MD/JSON 一致；漏依赖/产物漂移交给阶段 4 的 `build.mjs --check` |
+| Q9 | 阶段 4 | 迁移预览目录后 `spikes/06-device-bench` 的处理 | **同步更新引用**：改指 `../../Web/Preview/dist` 并单独打包 `../../samples`，微调 `PreviewBench.swift` 路径，保持可构建运行 |
 
 ---
 
@@ -93,18 +99,18 @@
 
 | 状态 | 阶段 | 目标 | 预计提交数 | 对应提交 / 验证备注 |
 | :---: | --- | --- | :---: | --- |
-| [ ] | **1A** | `DocumentSession` 重载判别、保存串行化与关闭冲突拦截（P0×1 + P1×2） | 1 | — |
+| [ ] | **1A** | `DocumentSession` 重载判别、保存串行化与关闭冲突拦截（P0×1 + P1×2） | 1 | Q4 已定 |
 | [ ] | **1B** | 远端删除/移出离开保护与异步导航事务绑定（P0×1 + P1×1） | 1 | — |
-| [ ] | **1C** | `CloudPreferencesSync` 显式阶段枚举与换号清理（P1×1） | 1 | — |
-| [ ] | **1D** | 文件名与附件文件夹校验恢复 ZWJ/Cf 支持（P1/P2×1） | 1 | — |
-| [ ] | **1E** | iPad 边栏文件树新建后改名 `UICollectionView` 崩溃（P0×1） | 1 | — |
+| [ ] | **1C** | `CloudPreferencesSync` 显式阶段枚举、差异选择与换号自动关闭（P1×1） | 1 | Q5–Q6 已定 |
+| [ ] | **1D** | 文件名、附件与备份名校验恢复 ZWJ/Cf 支持（P1/P2×1） | 1 | Q7 已定 |
+| [ ] | **1E** | iPad 边栏文件树改名与左滑删除 `UICollectionView` 崩溃（P0×1） | 1 | — |
 | [ ] | **2A** | 预览标题锚点去重隔离与 Mermaid 主题切换并发修复 | 1 | — |
 | [ ] | **2B** | 编辑器/界面/文件入口 P2 残留与横屏小胶囊点按区修复 | 1 | Q1 已定 |
-| [ ] | **2C** | 脚手架脚本、Exhibit B 误报、`--check` 入口与测试有效性修复 | 1 | Q2 已定 |
+| [ ] | **2C** | 脚手架脚本、Exhibit B 误报、`--check` 入口与测试有效性修复 | 1 | Q2/Q8 已定 |
 | [ ] | **3A** | 重构拆分 `DocumentSession.swift`（1,831 行） | 1 | — |
 | [ ] | **3B** | 重构拆分 `AppModel.swift`（4,126 行） | 1–2 | — |
 | [ ] | **3C** | 重构拆分 `WorkspaceStore.swift`（3,657 行） | 1 | Q3 已定：3B 后立即拆 |
-| [ ] | **4** | 将预览前端从 `spikes/02-preview-web` 迁入 `Web/Preview/` 并改白名单输出 | 1–2 | — |
+| [ ] | **4** | 将预览前端从 `spikes/02-preview-web` 迁入 `Web/Preview/` 并改白名单输出 | 1–2 | Q9 已定 |
 
 > **建议发布节奏**：完成 **阶段 1（1A–1E）** 后即可打包下一版 TestFlight（构建 37）止血；随后推进阶段 2–4。
 
@@ -117,26 +123,33 @@
 #### 1A. `DocumentSession`：重载判别、保存串行化与关闭冲突拦截
 
 - **问题 1（P0，新引入）**：外部仅修改文件时间戳、内容未变时，保存直接清掉用户输入并抹掉编辑器保留的尾空行。
-  - 位置：`App/Sources/Model/DocumentSession.swift:810-827`、`1054-1085`、`673-676`、`1404-1406`；`App/Sources/Model/MarkdownDocument.swift:245-251`。
-  - 根因：磁盘文本与编码等于 `document.lastSavedContents` 时，`handleExternalReload` 直接 `return`；外层 `checkDiskForChanges` 仅判断 `!hasExternalConflict` 就执行 `document.revert(toContentsOf:)` + `applyReloadedContents(decoded)`，清掉脏标记与未保存文字，`flushSaveIfNeeded` 随后返回 `true`。此外，落盘记录修改时间用 `resourceValues(.contentModificationDateKey)`，比较时用 `FileManager.attributesOfItem[.modificationDate]`，两处口径不一致（若真机精度有差会在每次自动保存触发）。
+  - 位置：`App/Sources/Model/DocumentSession.swift:673-676`、`797-827`、`1023-1086`、`1119-1122`、`1404-1406`；`App/Sources/Model/MarkdownDocument.swift:245-271`。
+  - 根因：磁盘文本与编码等于 `document.lastSavedContents` 时，`handleExternalReload` 直接 `return`；外层 `checkDiskForChanges` 仅判断 `!hasExternalConflict` 就执行 `document.revert(toContentsOf:)` + `applyReloadedContents(decoded)`，清掉脏标记与未保存文字，`flushSaveIfNeeded` 随后返回 `true`。此外：落盘记录修改时间用 `resourceValues(.contentModificationDateKey)`，比较时用 `FileManager.attributesOfItem[.modificationDate]`，两处口径不一致（且 `MarkdownDocument.writeContents` 通过非结构化 `Task { @MainActor in onDidSaveToDisk?(savedModDate) }` 回传，可能晚于 `document.save` 完成一拍）；`coordinatedDecodeDisk()` 丢弃了 `modDate`；`checkExternalModification()` 挂起在 `await checkDiskForChanges()` 期间 `savingTask` 仍为 `nil`，可能与 `flushSaveIfNeeded()` 或再次触发的 `presentedItemDidChange` 并发重叠。
   - 改法：
-    1. 让 `handleExternalReload` 返回显式枚举 `DiskReloadResult`（`.unchanged` / `.reloaded` / `.conflict`），不再靠副作用布尔位传意。
-    2. `checkDiskForChanges` 仅在 `.reloaded` 时同步刷新 `UIDocument`（调用 `revert` 并检查返回值），且异步返回后复核 `textRevision` 与 `isClosed` / `wasDeletedRemotely`，避免异步期间新打的字被旧快照盖掉。
-    3. `.unchanged` 时**严禁**调用 `revert` 或 `applyReloadedContents`，仅更新 `knownDiskModificationDate = diskDate`（必要且无未保存改动时才同步 `document.fileModificationDate`）。
-    4. 统一修改时间读取辅助函数（全部清缓存后读 `resourceValues(.contentModificationDateKey)`，或两者保持同一 API）。
+    1. 让 `handleExternalReload` 拆分为纯判定/显式枚举 `DiskReloadResult`（`.unchanged` / `.reloaded` / `.conflict`），不再靠副作用布尔位传意；将 `coordinatedDecodeDisk()` 改为基于 `coordinatedReadDataWithModDate()`，在同一次 `NSFileCoordinator` 读块内同时拿到 `(data, modDate)` 消除 TOCTOU。
+    2. 新增**同步递增**的 `mutationRevision`（在 `handleUserTextEdit`、`applyExternalBatchReplacement`、`confirmConvertToUTF8AndEdit` 入口立即 `+1`），**不要用 `textRevision`**（`handleUserTextEdit` 中 `textRevision` 有 260ms 防抖，会漏检 `await` 期间的新输入）。
+    3. `checkDiskForChanges` 仅在 `.reloaded` 时同步刷新 `UIDocument`（调用 `revert` 并检查返回值）。注意 `document.revert(toContentsOf:)` 会重入 `MarkdownDocument.load(fromContents:)` → `onExternalReload`：须先判别再 `revert`，避免 `revert` 返回后再次用陈旧 `decoded` 覆盖 `revert` 期间刚载入的新版磁盘内容或刚触发的冲突态；异步返回后同时复核 `mutationRevision`、`isClosed`、`wasDeletedRemotely`、`hasExternalConflict` 与 `hasPendingChanges`。
+    4. 对 `checkDiskForChanges()` 做串行化/合并（共享在途检查任务），防止 `checkExternalModification()` 与 `flushSaveIfNeeded()` 并发重叠。
+    5. `.unchanged` 时**严禁**调用 `revert` 或 `applyReloadedContents`，仅更新 `knownDiskModificationDate = diskDate`（必要且无未保存改动时才同步 `document.fileModificationDate`；并在模拟器单测中确认脏写态不更新 `document.fileModificationDate` 时后续 `autosave` 是否受影响）。
+    6. 统一修改时间读取辅助函数（全部清缓存后读 `resourceValues(.contentModificationDateKey)`）。
 - **问题 2（P1，新引入）**：`flushSaveIfNeeded` 多个等待者唤醒后会并发发起重复保存并提前清空 `savingTask`。
   - 位置：`App/Sources/Model/DocumentSession.swift:658-694`。
   - 根因：多个调用者在 `await existing.value` 同时恢复后，未重新检查 `savingTask`，各自创建新 `Task` 覆盖 `savingTask`，先完成者的 `defer { self.savingTask = nil }` 会在后一笔仍在写盘时把引用置空，导致依赖 `savingTask == nil` 的 `checkExternalModification` 误判。
-  - 改法：将 `if let existing = savingTask` 改为 `while let existing = savingTask`（附上限保护，例如最多等待/补存 8 轮防活锁），由单一循环串行发起补存；给每笔保存任务绑定唯一 `UUID`（或比较任务身份），`defer` 仅在仍是当前任务时清空 `savingTask`。
-- **问题 3（P1，违反 ADR）**：有未解决冲突但本机无未保存改动时，关闭 iCloud 云盘开关未被阻断。
-  - 位置：`App/Sources/Model/DocumentSession.swift:658-668`、`729-746`、`1691-1709`；约定见 `docs/decisions.md:590`。
-  - 根因：`flushSaveIfNeeded` 第 667 行 `guard isLoaded, !isClosed, hasPendingChanges else { return true }` 位于 `!document.isWriteBlocked` 检查之前，干净但 `hasExternalConflict == true` 的会话在 `saveAndCloseDocument()` 时直接返回 `true` 并关闭，导致 `disableICloudDrive` 继续回收本地副本。
-  - 改法：在 `saveAndCloseDocument()`（以及 `closeSessions(under:)` 视需要）中、进入 `document.close()` 之前显式检查 `!hasExternalConflict`（有未解决冲突返回 `false`）；注意确认不会影响显式放弃路径 `discardAndCloseDocument()`。
+  - 改法：将 `if let existing = savingTask` 改为 `while let existing = savingTask`，且将「等待已有在途保存」与「自己发起补存」的上限保护分开（例如最多补存 8 轮防活锁），避免命中上限时仍有 `savingTask` 在途却返回 `false`；确保 `while` 退出到写入 `savingTask = task` 之间**无任何 `await`**；给每笔保存任务绑定唯一 `UUID`（或比较任务身份），`defer` 仅在仍是当前任务时清空 `savingTask`。因 `savingTask`（`L196`）为 `private`，另提供内部只读 `isSaving: Bool` 供单测断言。
+- **问题 3（P1，违反 ADR，Q4 已定）**：有未解决冲突但本机无未保存改动时，关闭 iCloud 云盘开关、普通关页与切文稿均未被阻断。
+  - 位置：`App/Sources/Model/DocumentSession.swift:658-668`、`729-746`、`1432`、`1691-1709`、`1782`；`App/Sources/UI/WorkspaceShell.swift:724-744`；约定见 `docs/decisions.md:590`。
+  - 根因：`flushSaveIfNeeded` 第 667 行 `guard isLoaded, !isClosed, hasPendingChanges else { return true }` 位于 `!document.isWriteBlocked` 检查之前，干净但 `hasExternalConflict == true` 的会话在 `saveAndCloseDocument()`、`leaveCurrentDocumentIfNeeded()` 与 `closeAfterSavingStandaloneTabs()` 中均直接返回 `true`。若只拦截 `saveAndCloseDocument()` 而不改 `flushSaveIfNeeded()`，普通关页会放行而 `pruneUnused`（`L1782`）会静默忽略 `closeAndRemove` 返回的 `false`，导致已关标签页的冲突会话泄漏在池中。
+  - 改法（按 Q4 统一阻断）：
+    1. 在 `flushSaveIfNeeded()` 中、位于 `guard isLoaded, !isClosed, hasPendingChanges else { return true }` **之前**，显式前置 `guard !hasExternalConflict else { return false }` 与 `guard !wasDeletedRemotely else { return false }`。**严禁把整条 `guard !document.isWriteBlocked` 提前**，否则无改动的只读非 UTF-8 文稿（`requiresUTF8Conversion == true`）也会被误拦无法关闭。
+    2. 在 `saveAndCloseDocument()` 进入 `document.close()` 之前保留 `!hasExternalConflict` 兜底检查（防止冲突在 `openingTask` 或 `flushSaveIfNeeded` 期间到达），并确认不影响显式放弃路径 `discardAndCloseDocument()`。
+    3. 为 `PendingUnsavedClose` 增加原因字段（如 `.saveFailed` / `.conflict(hasLocalChanges: Bool)` / `.deletedRemotely`）并同步更新 `WorkspaceShell.swift:724-744` 文案（无本地改动的冲突不误写「改动存不进」，说明可直接关闭标签页、冲突版本保留在磁盘，或取消留在此页解决）；同步微调 `FileOperationBlocked.unsaved`（`L1432`）文案，避免把纯冲突笼统写成「有改动存不进去」。
 - **回归测试**（写入 `App/Tests/DocumentSessionTests.swift` 与 `App/Tests/ICloudSyncTests.swift`）：
   1. `testTouchWhileDirtyPreservesEdits`：打开文稿 → 编辑为 `"新输入。"` → `setAttributes([.modificationDate: Date().addingTimeInterval(5)])` → `flushSaveIfNeeded()` 返回 `true`、`currentText == "新输入。"`、磁盘内容为 `"新输入。\n"`。
   2. `testTouchWhileCleanPreservesTrailingBlankLine`：打开并保存后在编辑器保留文末双换行 → 外部仅更新 `modificationDate` → 检查外部修改/保存后编辑器尾空行仍在。
-  3. `testConcurrentFlushWhileSavingSerializesFollowUp`：编辑 `"第一版"` → 在 `document.textProvider` 首次取快照时改为 `"第二版"` 并记录快照序列 → 4 个并发 `Task { await session.flushSaveIfNeeded() }` 全部返回 `true` → 磁盘最终为 `"第二版\n"`，且快照序列为 `["第一版", "第二版"]`（无重复并发补存；若调度偶发，同时断言 `savingTask` 不会被提前置空）。
-  4. `testDisableICloudDriveBlockedByCleanConflict`：打开 `iCloud:笔记.md`（无本地未保存改动）→ 置 `session.hasExternalConflict = true` → `shared.disableICloudDrive()` 返回非空错误且 `session.isClosed == false`。
+  3. `testTypingDuringExternalReloadOrRevertNotOverwritten`：外部修改触发重载、`checkDiskForChanges` 在 `await` 期间（260ms 防抖内）同步发生新输入 → 确认 `mutationRevision` 拦截旧快照覆盖，新输入保留。
+  4. `testConcurrentFlushWhileSavingSerializesFollowUp`：编辑 `"第一版"` → 在 `document.textProvider` 首次取快照时改为 `"第二版"` 并记录快照序列 → 4 个并发 `Task { await session.flushSaveIfNeeded() }` 全部返回 `true` → 磁盘最终为 `"第二版\n"`，且快照序列为 `["第一版", "第二版"]`（无重复并发补存，并通过 `session.isSaving` 断言不会被提前置空）。
+  5. `testDisableICloudDriveBlockedByCleanConflict`：打开 `iCloud:笔记.md`（无本地未保存改动）→ 置 `session.hasExternalConflict = true` → `shared.disableICloudDrive()` 返回非空错误且 `session.isClosed == false`。
+  6. `testCloseCleanConflictTabPromptsAndCleanLegacyEncodingCloses`：无本地改动但 `hasExternalConflict == true` 时 `closeTab` / `openFile` 触发 `pendingUnsavedClose`（原因标记为无本地改动冲突）、不泄漏会话；无改动的 UTF-16 只读文稿（`requiresUTF8Conversion == true`）仍可直接关闭。
 
 #### 1B. `AppModel`：远端删除/移出离开保护与异步导航事务绑定
 
@@ -144,58 +157,81 @@
   - 位置：`App/Sources/Model/AppModel.swift:897-917`、`2460-2504`、`2534-2540`；`App/Sources/Model/DocumentSession.swift:1763-1799`。
   - 根因：`leaveCurrentDocumentIfNeeded` 与 `closeAfterSavingStandaloneTabs` 都因 `!session.wasDeletedRemotely` 直接放行；最后一个引用离开后 `pruneUnused` → `closeAndRemove` 看到 `wasDeletedRemotely` 立即调用 `discardAndCloseDocument()` 销毁会话。
   - 改法：
-    1. 在 `leaveCurrentDocumentIfNeeded` 与 `closeAfterSavingStandaloneTabs` 中，当最后一个引用即将离开且 `session.wasDeletedRemotely`：
-       - 若存在未保存改动（`hasPendingChanges`）：**不要跳过，也不要尝试写回旧路径**，直接弹出 `pendingUnsavedClose`（提供另存副本到「外部文稿」、明确放弃改动、取消），另存成功前保留会话。
+    1. 将 `DocumentSession.hasPendingChanges`（`L696`，当前 `fileprivate`）包装为同模块可读的 `hasUnsavedChanges`（`isLoaded && hasPendingChanges`，避免未加载会话误弹）。
+    2. 在 `leaveCurrentDocumentIfNeeded` 与 `closeAfterSavingStandaloneTabs` 中，当最后一个引用即将离开且 `session.wasDeletedRemotely`：
+       - 若存在未保存改动（`hasUnsavedChanges`）：**不要跳过，也不要尝试写回旧路径**，先置 `isSavingBeforeClose` / `pendingUnsavedClose`（原因 `.deletedRemotely`）再 `dismissKeyboard()`，并调用 `requestOverviewDismiss()`（`closeAfterSavingStandaloneTabs` 同时 `selectTab`），弹出 `pendingUnsavedClose`（提供另存副本到「外部文稿」、明确放弃改动、取消），另存成功前保留会话。
        - 若无未保存改动：直接放行并正常清理。
-    2. 保留删除横幅上显式点击「关闭」按钮的直接放弃语义（核对 `resolveUnsavedClose` 对 `wasDeletedRemotely` 的另存与放弃分支）。
-    3. 补查 `closeSessions(under:)`（`DocumentSession.swift:1699`）在移动/改名/关云盘时对 `wasDeletedRemotely && hasPendingChanges` 的处理是否同样应阻断或走另存提示。
-- **问题 2（P1，新引入）**：异步保存离开期间新开或切换标签页，保存完成后误改写新标签页。
-  - 位置：`App/Sources/Model/AppModel.swift:2193-2206`、`2227-2245`（及前进/返回全部调用点）、`2460-2490`、`2712-2722`。
-  - 根因：`leaveCurrentDocumentIfNeeded` 进入保存前记录了 `tabID`，但完成闭包 `navigate: () -> Void` 无参数，各调用点内部直接通过保存结束后的 `self.currentIndex` 改写标签页。
-  - 改法：收紧 `leaveCurrentDocumentIfNeeded` 签名，显式绑定 `(sourceTabID: UUID, expectedDocument: String)`；保存完成后（含 `retry`）通过 `tabs.firstIndex(where: { $0.id == sourceTabID })` 定位源标签页并核对 `tabs[idx].documentPath == expectedDocument`（以及 `sourceTabID` 未被关闭）；若来源已失效（用户已切走该标签内容或关掉该标签），直接取消导航；将 `idx`（或 `sourceTabID`）传给 `navigate` 闭包，彻底消除闭包内对 `self.currentIndex` 的直接写入。
+    3. 保留删除横幅上显式点击「关闭」按钮的直接放弃语义（核对 `resolveUnsavedClose` 对 `wasDeletedRemotely` 的另存与放弃分支）；通过 `closeTab` / `closeOtherTabs` / `closeAllTabs` 关闭已远端删除标签页（含无改动或点「放弃改动」后）时，向 `finishClosingTab` 传 `recordInHistory: false`，避免把已删文稿写入「最近关闭」。
+    4. **收紧 `closeSessions(under:)`（`DocumentSession.swift:1699-1703`）**：当 `session.wasDeletedRemotely && session.hasUnsavedChanges` 时返回 `path` 阻断，不再直接 `discardAndCloseDocument()`，防止停用 iCloud、移动/改名/卸载父目录时静默丢稿；仅无未保存改动时直接放弃关闭。
+    5. 顺带补齐 `AppModel.prepareGlobalReplace`（`L1878`）漏判的 `!session.wasDeletedRemotely`（与 `confirmGlobalReplace` `L1936` 对齐）。
+- **问题 2（P1，新引入）**：异步保存离开期间新开或切换标签页，保存完成后误改写新标签页；且 `pendingTabClosures` 检查位置过晚可能导致关页关错新文稿。
+  - 位置：`App/Sources/Model/AppModel.swift:2127`、`2131`、`2160`、`2164`、`2198`、`2233`、`2249`、`2264`、`2460-2531`、`2712-2722`（共 7 处外部调用点 + `L2477` 递归 `retry`）。
+  - 根因：`leaveCurrentDocumentIfNeeded` 进入保存前记录了 `tabID`，但完成闭包 `navigate: () -> Void` 无参数，各调用点内部直接通过保存结束后的 `self.currentIndex` 改写标签页；同时 `guard !pendingTabClosures.contains(selectedID)` 放在了 `else { navigate(); return }` 之后，若某干净独立外部文稿正处于关闭队列，此时 `openFile(B)` 会绕过守卫覆写该标签页并随即被 `finishClosingTab` 误关；另 `tapBack`（`L2131`）与 `tapForward`（`L2164`）闭包内调用 `captureCurrentTabSnapshot()` 会误拍当前激活标签页。
+  - 改法：
+    1. 将 `guard !pendingTabClosures.contains(selectedID) else { return }` 移至 `leaveCurrentDocumentIfNeeded` 最前面（早于 `else { navigate(); return }`）。
+    2. 收紧 `leaveCurrentDocumentIfNeeded` 签名，显式绑定 `(sourceTabID: UUID, expectedDocument: String)`；`retry` 闭包必须原样传回 `(sourceTabID, expectedDocument)` 而非重读 `selectedID` / `currentDocument`；保存完成后通过 `tabs.firstIndex(where: { $0.id == sourceTabID })` 定位源标签页并核对 `tabs[idx].documentPath == expectedDocument`（且未关闭）；若来源已失效，直接取消导航；将 `idx` 传给 `navigate` 闭包，彻底消除闭包内对 `self.currentIndex` 的直接写入。
+    3. `tapBack` 与 `tapForward` 仅在 `tabs[idx].id == selectedID` 时调用 `captureCurrentTabSnapshot()`；`leaveCurrentDocumentIfNeeded` 弹 `pendingUnsavedClose` 前同步调用 `requestOverviewDismiss()`（与 `closeAfterSavingStandaloneTabs` 一致）。
+    4. `closeAfterSavingStandaloneTabs` 在进入保存前同样记录每个 `tabID -> expectedDocument`，关闭前复核该标签页未被换稿。
 - **回归测试**（写入 `App/Tests/DocumentSessionTests.swift`）：
-  1. `testLeaveAfterMovingOutPromptsInsteadOfDiscarding`：打开 A、修改为 `"未保存的内容。"` → 外部将 A 移出工作区并调用 `handleExternalDocumentMove` → 同标签调用 `openFile(B)` → 等待后 `session.isClosed == false`、`currentDocument == A`、`pendingUnsavedClose != nil`，且旧路径未被写回复活；同时补测「无改动时可直接离开」与「普通关闭标签页 `closeTab` 同样拦截」。
-  2. `testSwitchTabDuringSaveDoesNotOverwriteNewTab`：打开 A、修改 `"新输入。"` → 调用 `openFile(B)`（触发异步保存）→ 立即 `newTab(page: .document(C), animated: false)` → 等 `isSavingBeforeClose` 结束 → 当前标签页仍为 C，第一个标签页更新为 B（A 不再覆写 C）。
+  1. `testLeaveAfterMovingOutPromptsInsteadOfDiscarding`：打开 A（调 `win.documentSession(for: A)` 并等 `isLoaded`）、修改为 `"未保存的内容。"` → 外部将 A 移出工作区并调用 `handleExternalDocumentMove` → 同标签调用 `openFile(B)` → 等待后 `session.isClosed == false`、`currentDocument == A`、`pendingUnsavedClose != nil`，且旧路径未被写回复活；同时补测「无改动时可直接离开」、「普通关闭标签页 `closeTab` 同样拦截且确认放弃后不进入 `recentlyClosed`」、以及「`closeSessions(under:)` 对脏的 `wasDeletedRemotely` 返回阻断路径」。
+  2. `testSwitchTabDuringSaveDoesNotOverwriteNewTab`：打开 A（取会话并等 `isLoaded`）、修改 `"新输入。"` → 调用 `openFile(B)`（触发异步保存）→ 立即 `newTab(page: .document(C), animated: false)` → 等 `isSavingBeforeClose` 结束 → 当前标签页仍为 C，第一个标签页更新为 B（A 不再覆写 C）；另补测「干净独立外部文稿正在 `closeTab` 期间调用 `openFile(B)` 不会覆写并误关 B」。
 
-#### 1C. `CloudPreferencesSync`：显式阶段枚举与换号清理
+#### 1C. `CloudPreferencesSync`：显式阶段枚举、差异选择与换号自动关闭（Q5–Q6 已定）
 
-- **问题（P1）**：首次同步等待期修改收藏会被旧快照覆写；切换 Apple ID 后旧账号待补种收藏会写入新账号。
-  - 位置：`App/Sources/Model/CloudPreferencesSync.swift:174-200`、`241-273`、`276-325`；`App/Sources/Model/AppModel.swift:442-447`、`1066-1088`。
+- **问题（P1）**：首次同步等待期修改或清空收藏会被旧快照覆写/复活；切换 Apple ID 后旧账号待补种数据可能写入新账号或把基线置空引发全量覆盖；空 KVS 首台设备与冷启动状态缺乏持久化确认。
+  - 位置：`App/Sources/Model/CloudPreferencesSync.swift:138-200`、`241-325`；`App/Sources/Model/AppModel.swift:404-421`、`442-447`、`579`、`706-714`、`875-879`、`1066-1088`、`1205`；设置页开关与提示弹窗。
   - 根因：
     1. 本地 KVS 缓存全空开启同步时，将当时收藏 A 存入 `pendingInitialFavorites`；首轮同步前用户改为 B，`pushICloudFavoritesIfNeeded` 未检查 `hasReceivedInitialCloudState`，直接写盘 B 却未更新 `pendingInitialFavorites`；随后收到只含偏好键的 `InitialSyncChange`（`changedKeys` 不含收藏键，`shouldCheckFavs == false` 导致 `remoteFavs == nil`），`else if` 分支又把旧快照 A 写回云端覆盖 B。
-    2. `handleExternalChange` 处理 `NSUbiquitousKeyValueStoreAccountChange` 时未清空 `pendingInitialFavorites` 与 `pendingInitialSeedPreferences`，随后新账号的 `InitialSyncChange` 会把旧账号暂存写入新账号。
-  - 改法：
-    1. 将 `isEnabled`、`hasReceivedInitialCloudState`、`pendingInitialSeedPreferences`、`pendingInitialFavorites`、`remoteCanonicalFavorites` 收敛为显式同步阶段枚举（例如 `.disabled` / `.awaitingInitialSync(pendingPreferences: SyncedPreferencesPayload?, pendingFavorites: [String]?)` / `.active(remoteCanonicalFavorites: [String]?)`）。
-    2. `.awaitingInitialSync` 期间：`pushPreferencesIfNeeded` 与 `pushICloudFavoritesIfNeeded` **不得提前写盘**，只更新待合并状态（保留最新本地改动）。
-    3. 收到 `InitialSyncChange` 时，不要因 `changedKeys` 未列出收藏键就把 `remoteFavs` 当成 `nil`——改为读取完整的 `cloudStore` 相关键（区分「通知未列出该键」与「云端确实无该键」），以云端值与当前最新本地收藏做并集，再切入 `.active` 并推送。
-    4. 收到 `AccountChange` 时，一键重置整个阶段（清空所有 `pending*`、基线与 `remoteCanonicalFavorites`，切回 `.awaitingInitialSync(nil, nil)` 或 `.disabled`），丢弃旧账号暂存。
-    5. 同步检查偏好推送在 `.awaitingInitialSync` 期间的同类问题（更新 `pendingPreferences` 并保留非默认改动）。
-- **回归测试**（写入 `App/Tests/ICloudSyncTests.swift`）：
-  1. `testEditFavoritesBeforeInitialSyncNotOverwritten`：空 `InMemoryCloudKVStore`、本地收藏 `[A]` 开启同步 → 改收藏为 `[B]`，断言 KVS 尚未提前写入（`nil`）→ 发送只含 `themeRaw` 键的 `InitialSyncChange` → 断言 KVS 最终为 `[B]`（未被旧快照 `[A]` 覆盖）。补测云端同时存在 `[C]` 时合并为 `[B, C]` 并集。
-  2. `testAccountChangeDropsPendingInitialSeed`：空 KVS 下 `setEnabled(true, ..., currentCanonicalFavorites: ["A/旧账号.md"])` → 发送 `AccountChange`（`changedKeys: []`）→ 再发送 `InitialSyncChange`（`changedKeys: []`）→ 断言 KVS 中收藏键仍为 `nil`（旧账号收藏与偏好均未写入新账号）。
+    2. 等待期内若用户取消全部收藏（`canonical.isEmpty`），`AppModel.swift:1084-1086` 因 `remoteCanonicalFavorites == nil` 直接 `return`，导致旧 `pendingInitialFavorites` 未清除并在首同步后复活。
+    3. `handleExternalChange` 处理 `AccountChange` 时未清空 `pending*` 且**未提前 `return`**，会直接落入下方拉取与补种逻辑；同时 `SharedAppStore.handleICloudIdentityChange()` 挂在 `iCloudStateTask` 异步执行，可能晚于 KVS 的 `AccountChange` / `InitialSyncChange`；另若 `baselinePreferences` 被直接置为 `nil`，`pushPreferencesIfNeeded`（`L247`）会在下次编辑时跳过差分、把全部 14 个字段一次性写入新账号。
+    4. 若等待期内先收到只含偏好键的 `ServerChange`，`hasReceivedInitialCloudState` 会提前置 `true` 却因 `remoteFavs == nil && reason != InitialSyncChange` 将 `pendingInitialFavorites` 永久孤立。
+  - 改法（按 Q5–Q6，施工时同步更新 `docs/decisions.md:600` 的首次开启规则）：
+    1. **显式阶段枚举**：将原有散落布尔位与可选属性收敛为 `.disabled` / `.awaitingInitialSync` / `.awaitingResolution(remotePreferences: [SyncedPreferenceField: SyncedPreferenceValue], remoteFavorites: [String]?)` / `.active(remoteCanonicalFavorites: [String]?)`。保留只读计算属性 `isEnabled`、`hasReceivedInitialCloudState`、`remoteCanonicalFavorites`（或同步更新 `AppModel.swift:404, 579, 875-879, 1205` 调用方）。
+    2. **持久化「已首同步」标记**：按当前 Apple ID identity token 持久化 `hasCompletedInitialSync`（换号时清除）；后续冷启动若开关已开且该 token 已完成首同步，直接进入 `.active`，避免全默认且零收藏的设备重启后卡死或反复弹窗。
+    3. **等待期（`.awaitingInitialSync`）**：严格不写盘，**不再缓存会过期的 `pendingInitialFavorites` / `pendingInitialSeedPreferences` 旧快照**。一旦收到云端状态（非空缓存、`InitialSyncChange` 或 `ServerChange` / `pullFromCloud` 读到非空键），忽略 `changedKeys` 过滤，读取完整 `cloudStore` 相关键（区分「通知未列出」与「云端确实无该键」），并与**当下最新本机快照**比对（根除改收藏覆写与清空收藏复活）。
+    4. **超时回退（Q5）**：若开启后在超时窗口内（如 8–10 秒）仍既无非空 KVS 也未收到 `InitialSyncChange`，将开关回退为 `.disabled`（不写入 KVS），提示无法确认云端状态并提供**「重试」**按钮。（注：须在真机用全新 Apple ID 核实 iOS 27 是否对真正空云端触发 `InitialSyncChange`；若确认不触发，再在同一超时提示中补充「云端为空，以本机开始同步」入口，避免全新空账号无法开启。）
+    5. **差异选择（`.awaitingResolution`，Q5）**：
+       - 云端与当前本机完全一致：记录当前 Apple ID 已完成首同步，直接切入 `.active`（不弹窗）。
+       - 存在差异：弹窗让用户选择「以云端为准」「以本机为准」或「取消」：
+         - **以本机为准**：将本机**全部 14 项**偏好字段（不能只写非默认项，否则本机默认值盖不掉云端非默认值）与当前本机规范 iCloud 收藏写入 KVS，重置 `baselinePreferences` 为当前本机快照，标记已首同步并进入 `.active`。
+         - **以云端为准**：用云端已有键覆盖本机偏好（云端缺失的键恢复默认值，避免残留旧非默认设置），用云端收藏替换本机 iCloud 收藏（保留本机/外部工作区收藏），更新 `baselinePreferences`，标记已首同步并进入 `.active`。
+         - **取消**：回退开关为 `.disabled`，不写入 KVS。
+    6. **换号自动关闭（Q6）**：收到 `AccountChange` 时，清除持久化的 `hasCompletedInitialSync` token、清空 `unresolvedRemoteICloudFavorites` / `unresolvedRemoteFirstSeen`，并将 `baselinePreferences` 重设为**当前本机快照（严禁置 `nil`）**。
+       - 若原先为 `.disabled`：保持 `.disabled` 并立即 `return`。
+       - 若原先已启用（`.awaitingInitialSync` / `.awaitingResolution` / `.active`）：自动切回 `.disabled`（写回 `UserDefaults`）、**立即 `return`**（绝不落入下方拉取/补种），并写入持久化一次性提示标记（如 `mdmde_pendingAccountChangedSyncNotice_v1`），在**下次打开 App（或当前已在前台）时提示一次**「检测到Apple账号已切换，已自动关闭设置与个人收藏同步。」后清除标记。
+- **回归测试**（写入 `App/Tests/ICloudSyncTests.swift`，**并同步更新既有 4 条依赖旧立即写入/自动合并语义的单测**：`testPreferencesPerDeviceFamilyAndICloudFavoritesSyncAcrossDevices` `L260-342`、`testICloudAutoSeedDisableEvictAndDefaultCreateLocation` `L963-1064`、`testFirstEnableKVSSyncUnionsFavoritesAndSeedsNonDefaultPreferences` `L1144-1182`、`testKVSSyncDefersInitialSeedWhenCloudCacheIsEmptyUntilInitialSyncChange` `L1257-1295`）：
+  1. `testEditOrClearFavoritesDuringAwaitUsesLatestLiveSnapshot`：空 `InMemoryCloudKVStore`、本地收藏 `[A]` 开启同步 → 先改为 `[B]`、再断言清空为 `[]` 时均未提前写入 KVS → 发送只含 `themeRaw` 键的 `InitialSyncChange` → 断言进入 `.awaitingResolution` 时的本地比对基线是最新值（不会被旧快照 `[A]` 覆盖或复活）。
+  2. `testInitialSyncTimeoutRollsBackToDisabled`：空 KVS 开启同步后触发超时 → 开关回退 `.disabled`、KVS 未被写入、暴露重试触发状态。
+  3. `testInitialSyncResolutionLocalCloudAndCancel`：分别验证「以本机为准」（含本机默认值覆盖云端非默认值）、「以云端为准」（含缺失键复位默认、保留本机工作区收藏）、「取消」（回退关闭且不写 KVS），以及已首同步 token 持久化后冷启动直接进入 `.active`。
+  4. `testAccountChangeAutoDisablesAndDoesNotLeakThroughSharedAppStore`：经 `SharedAppStore` 端到端构造（含旧账号 `favorites`），分别在 `.awaitingInitialSync` 与 `.active` 下发送 `AccountChange`（含空 `changedKeys` 与非空 `changedKeys`）→ 开关自动关闭、写入一次性提示标记、不落入下方写入、不泄漏旧收藏；在 `.disabled` 下收到 `AccountChange` 不产生误提示；重新开启后修改单个字段不会因基线为 `nil` 全量写入 14 个键。
 
-#### 1D. 文件名与附件文件夹校验恢复 ZWJ / Cf 支持
+#### 1D. 文件名、附件与备份名校验恢复 ZWJ / Cf 支持（Q7 已定）
 
-- **问题（P1/P2，新引入）**：`CharacterSet.controlCharacters` 在 Foundation 中包含 Unicode 一般类别 Cc **和 Cf**，误拦 `U+200D`（ZWJ）、`U+200C`（ZWNJ）、`U+00AD`（软连字符），导致含 `👨‍💻`、`🏳️‍🌈` 等组合表情或波斯文/印地文零宽字符的文件名/附件文件夹名被拒，已有此类附件目录配置静默退回 `assets`。
-- 位置：`Packages/MarkdownCore/Sources/MarkdownCore/FileTreeRules.swift:161-170`；`Packages/MarkdownCore/Sources/MarkdownCore/AssetFolderRules.swift:37-49`。
-- 改法：
-  1. 在 `MarkdownCore` 中抽一个内部小辅助（如 `containsDisallowedControlScalar`），仅拦截 Cc 控制字符（`scalar.value < 0x20 || (0x7F...0x9F).contains(scalar.value)`）以及 `CharacterSet.newlines`。
-  2. 同步核对全仓是否还有其他 `CharacterSet.controlCharacters` 用于文件名校验。
-- 回归测试（写入 `Packages/MarkdownCore/Tests/`）：覆盖 `👨‍💻周报.md`、`🏳️‍🌈.md`、含 `U+200C` 的名字与附件目录名通过；`\0`、`\u{0007}`、`\u{001F}`、`\u{007F}`、`\u{0085}`、`\u{009F}`、`\n`、`\r`、`\u{2028}` 仍被拒绝。
+- **问题（P1/P2，新引入）**：`CharacterSet.controlCharacters` 在 Foundation 中包含 Unicode 一般类别 Cc **和 Cf**，误拦 `U+200D`（ZWJ）、`U+200C`（ZWNJ）、`U+00AD`（软连字符），导致含 `👨‍💻`、`🏳️‍🌈` 等组合表情或波斯文/印地文零宽字符的文件名/附件文件夹名被拒，已有此类附件目录配置静默退回 `assets`，粘贴附件名与冲突备份设备名中的 ZWJ 也会被静默剥除。
+- **位置（全仓共 4 处）**：
+  - `Packages/MarkdownCore/Sources/MarkdownCore/FileTreeRules.swift:161-170`
+  - `Packages/MarkdownCore/Sources/MarkdownCore/AssetFolderRules.swift:37-49`
+  - `Packages/MarkdownCore/Sources/MarkdownCore/AttachmentMarkup.swift:73`
+  - `App/Sources/Model/DocumentSession.swift:1220`
+- **改法（按 Q7）**：
+  1. 在 `MarkdownCore` 中抽一个 **`public`** 辅助函数（如 `isDisallowedControlScalar`——必须为 `public` 才能供 `App` 侧 `DocumentSession` 调用），仅拦截 Cc 控制字符（`scalar.properties.generalCategory == .control`，等价于 `scalar.value < 0x20 || (0x7F...0x9F).contains(scalar.value)`）以及 `CharacterSet.newlines`，放行全部 `Cf`（与 APFS / Finder 一致，有意不额外拦截 Bidi 双向控制符与纯零宽名）。
+  2. 将上述 4 处统一改为调用该辅助函数。
+- **回归测试**（写入 `Packages/MarkdownCore/Tests/`）：覆盖 `👨‍💻周报.md`、`🏳️‍🌈.md`、含 `U+200C` 的文件名、附件目录名与 `AttachmentMarkup.sanitized("👨‍💻.png")` 通过；将 `\0`、`\u{0007}`、`\u{001F}`、`\u{007F}`、`\u{0085}`、`\u{009F}`、`\n`、`\r`、`\u{2028}` **置于文件名中间**（如 `"a\u{0085}b.md"`，避免被 `trimmingCharacters(in: .whitespacesAndNewlines)` 提前裁掉而掩盖测试）断言仍被拒绝。
 
-#### 1E. iPad 边栏文件树新建后改名 `UICollectionView` 崩溃
+#### 1E. iPad 边栏文件树改名与左滑删除 `UICollectionView` 崩溃
 
-- **问题（P0，崩溃 `SIGABRT`，历史遗留未解决）**：iPad 模拟器运行 `MDMdEUITests/MDMdERegressionTests/testRenameRightAfterCreateKeepsLatestText` 时频繁崩溃（`508cd67` 上 3 次崩 2 次；2026-12-15 07:10 / 07:23 在 `v0.3.2 (35)` 的 `iPad Pro 13-inch (M5)` 上又发生 2 次；2026-12-15 升级 Xcode 27.3 后在 `iPad Pro 13-inch (M5)`（iOS 27.3 / 24C64）上连跑 5 轮 **5/5 必现崩溃**）。
-  - 崩溃报告（本机）：`~/Library/Logs/DiagnosticReports/MDMdE-2026-12-13-180047.ips`、`MDMdE-2026-12-13-182812.ips`（`v0.2.11 (28)`）、`MDMdE-2026-12-15-071011.ips`、`MDMdE-2026-12-15-072304.ips`（`v0.3.2 (35)`），以及 2026-12-15 iOS 27.3（24C64）的 `MDMdE-2026-12-15-144150.ips`–`144501.ips`（共 5 份，独立包标识 `io.github.mr-drinking.mdmde.probe`）。
-  - 调用栈：`-[UICollectionView _Bug_Detected_In_Client_Of_UICollectionView_Invalid_Number_Of_Items_In_Section:]` ← `UpdateCoalescingCollectionView.performBatchUpdates` ← `UICollectionViewListCoordinatorBase.update(_:to:transaction:performDiff:)` ← `ViewGraphHostUpdate.dispatchImmediately`（27.3 复测 5 份报告前段调用栈一致）。
-  - 注：构建 35 → 36（`1ab628a`）未改动 `refreshFileIndex` / `applyScanSnapshot` 与列表树结构；此前 Codex 复核仅跑了 iPhone 13 mini，未覆盖 iPad。
+- **问题（P0，崩溃 `SIGABRT`，历史遗留未解决）**：iPad 模拟器运行 `MDMdEUITests/MDMdERegressionTests/testRenameRightAfterCreateKeepsLatestText` 时频繁崩溃（2026-12-13 `v0.2.11 (28)` 留有 4 份同类 `.ips`；2026-12-15 07:10 / 07:23 在 `v0.3.2 (35)` 的 `iPad Pro 13-inch (M5)` 上又发生 2 次；2026-12-15 升级 Xcode 27.3 后在 `iPad Pro 13-inch (M5)`（iOS 27.3 / 24C64）上连跑 5 轮 **5/5 必现崩溃**）。
+  - 崩溃报告（本机）：`~/Library/Logs/DiagnosticReports/MDMdE-2026-12-13-180047.ips`、`182539.ips`、`182720.ips`、`182812.ips`（共 4 份，`v0.2.11 (28)`）、`MDMdE-2026-12-15-071011.ips`、`MDMdE-2026-12-15-072304.ips`（`v0.3.2 (35)`），以及 2026-12-15 iOS 27.3（24C64）的 `MDMdE-2026-12-15-144150.ips`–`144501.ips`（共 5 份，`v0.3.2 (36)`，独立包标识 `io.github.mr-drinking.mdmde.probe`）。
+  - 调用栈：均在 `-[UICollectionView _Bug_Detected_In_Client_Of_UICollectionView_Invalid_Number_Of_Items_In_Section:]` ← `UpdateCoalescingCollectionView.performBatchUpdates` ← `UICollectionViewListCoordinatorBase.performUpdates` ← `UICollectionViewListCoordinatorBase.update(_:to:transaction:performDiff:)` 崩溃（外层入口分别为 `ViewGraphHostUpdate.dispatchImmediately` 或 `NSRunLoop.flushObservers()`，如 `182539`/`182812`/`071011`）。
+  - 注：构建 35 → 36（`1ab628a`）未改动 `refreshFileIndex` / `applyScanSnapshot` 与列表树结构；此前复核仅跑了 iPhone 13 mini，未覆盖 iPad。
   - **2026-12-15 iOS 27.3 实测线索**：5 轮崩溃的时间戳全部紧跟在用例末尾清理阶段**两次点击「删除」（左滑删除 → 弹窗确认）后约 0.6 秒的 `Tear Down` 处**，而非改名步骤本身；排查 1E 时需重点核查左滑删除的回调与批量更新路径。
 - **重点排查位置与代码线索（待结合上述删除触发点定位根因）**：
-  1. `App/Sources/UI/FileTreeView.swift:51-125`、`250-418`：`List(selection:)`（`.listStyle(.sidebar)`）下嵌套 `Section` → `ForEach` → `DisclosureGroup` → 递归 `TreeRowsView` → `ForEach`，且行视图又额外挂了 `.id(path)`（`RootWorkspaceRow` 外层 `ForEach` 用 `WorkspaceRecord.id`（`UUID`），内层又 `.id(path)`；`FileTreeFileRow` 同时挂了 `id: \.self`、`.tag(Optional(path))` 与 `.id(path)`）。
-  2. `App/Sources/Model/AppModel.swift:3440-3452` 与 `App/Sources/Model/WorkspaceStore.swift:2018-2073`：改名由左滑 `.swipeActions` 触发，完成后 `refreshFileIndex()` 在 `await Task.detached` 之前先调 `syncAppDocumentsAndCombineWorkspaces`（可能先改 `workspaces`），挂起后又在 `applyScanSnapshot` 中逐个写 8 个 `@Observable` 属性，紧接着 `broadcastPathRewrite` 再改 `currentDocument` / `favorites` / `recent` / `expanded`。iPad 侧边栏常驻可见时，这些变更与 swipe 菜单收起、Alert 关闭或 `List(selection:)` 更新叠加，易导致 `UpdateCoalescingCollectionView` diff 条目数错位。
-  3. 核查是否由极快连续操作（如新建后立即左滑改名）或 swipe 菜单收起叠加触发；若发现只能靠在测试里加 `sleep` 绕开，**先回来向作者说明，不要闷头补偿**。
+  1. **首要嫌疑 — `.swipeActions` 中的 `role: .destructive`**（`App/Sources/UI/FileTreeView.swift:254`、`298`、`302`、`368`、`424`、`428`）：`Button("删除", ..., role: .destructive)` 会让 UIKit 的 `UIContextualAction` 在弹窗确认**之前**就触发乐观删行动画，与随后 `confirmDelete` 异步真正删项（或用户取消）及 `.id(path)` 叠加时极易触发 `Invalid_Number_Of_Items_In_Section`。需要走确认弹窗的删除/移除按钮优先改为普通 `Button` + `.tint(.red)` 实测对比。
+  2. `App/Sources/UI/FileTreeView.swift:51-125`、`250-418`：`List(selection:)`（`.listStyle(.sidebar)`）下嵌套 `Section` → `ForEach` → `DisclosureGroup` → 递归 `TreeRowsView` → `ForEach`，且行视图又额外挂了 `.id(path)`（`RootWorkspaceRow` 外层 `ForEach` 用 `WorkspaceRecord.id`（`UUID`），内层又 `.id(path)`；`FileTreeFileRow` 同时挂了 `id: \.self`、`.tag(Optional(path))` 与 `.id(path)`）。
+  3. `App/Sources/Model/AppModel.swift:3440-3452`、`3577-3602` 与 `App/Sources/Model/WorkspaceStore.swift:2018-2073`：`applyScanSnapshot` 在同一同步主线程 turn 内写 7 个 `@Observable` 属性 + 1 个 `@ObservationIgnored`（`normalizedKeyByLogicalPath`，`L268`），`rebuildFolderDownloadSummary()` 另写 2 个，SwiftUI 本身会合并单 turn 事务；**真正的中间态分裂**是 `syncAppDocumentsAndCombineWorkspaces`（`L2047`）在 `await Task.detached` 之前先改 `workspaces`（此时 `files`/`childPaths` 仍是旧快照），以及 `confirmDelete` 跨越多次 `await` 后再由 `broadcastDeletedPrefix` 改 `currentDocument` / `favorites` / `recent` / `expanded`。
+  4. `App/UITests/MDMdERegressionTests.swift:488` 点完确认「删除」后未等 `cleanup.waitForNonExistence` 就立刻退出进入 `Tear Down`；修复时应补齐等待删除完成的断言（属于补全断言，并非 `sleep` 绕过）。若最终发现只能靠额外 `sleep` 绕开崩溃，**先回来向作者说明，不要闷头补偿**。
 - **排查与验收要求**：
-  - 本机升级 Xcode 27.3 后仅保留 **iOS 27.3（24C64）** 运行时（已含 `iPad Pro 13-inch (M5)`、`iPad Pro 11-inch (M5)` 与 `iPhone 18 Pro Max`，默认未建 `iPhone 13 mini`，原 iOS 27.2 运行时已移除）；测试时通过临时 `-xcconfig` 指定独立 `PRODUCT_BUNDLE_IDENTIFIER`（如 `PRODUCT_BUNDLE_IDENTIFIER = $(TEST_ID_$(TARGET_NAME))`），避免覆盖模拟器上已安装的 App。
+  - 本机升级 Xcode 27.3 后仅保留 **iOS 27.3（24C64）** 运行时（原 iOS 27.2 运行时已移除；`xcrun simctl list devices available` 已包含 `iPad Pro 13-inch (M5)`、`iPad Pro 11-inch (M5)` 与 `iPhone 13 mini`；另存在 2 台重名 `iPhone 18 Pro Max`，若指定该机型建议改用 UDID）；测试时通过临时 `-xcconfig` 指定独立 `PRODUCT_BUNDLE_IDENTIFIER`（如 `PRODUCT_BUNDLE_IDENTIFIER = $(TEST_ID_$(TARGET_NAME))`，定义 `TEST_ID_MDMdE`、`TEST_ID_MDMdEUITests`、`TEST_ID_MDMdEModelTests`），避免覆盖模拟器上已安装的 App。
   - 修复后在 iPad 模拟器上对 `MDMdEUITests/MDMdERegressionTests/testRenameRightAfterCreateKeepsLatestText` 执行 **`-test-iterations 5`** 全部通过且无新增 `.ips` 崩溃报告，同时在 `iPhone 13 mini` 上也照常通过。
   - 根因确认后同步把系统/SwiftUI 坑位写入 `docs/pitfalls.md`「导航栏、列表、菜单与玻璃」一节。
 
@@ -205,98 +241,109 @@
 
 #### 2A. 预览管线：标题锚点与 Mermaid 主题切换
 
-- **位置**：`spikes/02-preview-web/src/preview.js:289-313`、`646-710`（及 `public/index.html`、`test/verify.mjs`、App 侧锚点跳转桥接脚本）。
+- **位置**：`spikes/02-preview-web/src/preview.js:289-313`、`609-710`、`816-840`；`App/Sources/Preview/PreviewWebView.swift:968-989`（及 `public/index.html`、`test/verify.mjs`）。
 - **改动**：
   1. **标题锚点去重与命名空间隔离**：
-     - 改用 `usedIds = new Set()` 记录最终已分配 ID（预置页面内部保留 ID，如 `content`，或改用独立前缀配合 `scrollToAnchor` 跳转），避免 `# a`、`# a-1`、`# a` 生成两个 `a-1`，避免 `# content` 与 `<article id="content">` 撞名。
-     - 核对 DOMPurify 对 `Links`、`Images`、`Name` 等英文标题 `id` 的剥离（由 `SANITIZE_DOM` 防 DOM Clobbering 触发），采用 `user-content-` 前缀或专用跳转属性方案（参考 GitHub `user-content-<slug>` 约定），确保 `#links`、`#images`、`#name` 与 `#content` 点击均可正确滚到对应标题，同时不引入 DOM Clobbering 风险。
-     - 对齐 GitHub 常见 slugify 规则（「第一章 · 总论」「Q & A」、全角空格、带组合音标字符 `\p{M}`）。
-  2. **Mermaid 主题切换防缓存污染**：
-     - 将 `mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme })` 移入 `renderSingleMermaidBlock` 的串行渲染队列内部（每次 `mermaid.render` 前先检查 `gen === renderGeneration`，再按当前任务的 `theme` 初始化）；或确认每次切换主题时先递增 `renderGeneration` 再触发渲染。
+     - 改用 `usedIds = new Set()` 记录最终已分配 ID，采用 GitHub 的 `user-content-<slug>` 前缀方案，避免 `# a`、`# a-1`、`# a` 生成两个 `a-1`，避免 `# content` 与 `<article id="content">` 撞名，同时绕过 DOMPurify `SANITIZE_DOM` 对 `Links`、`Images`、`Name`、`content` 等 `id` 的剥离而不引入 DOM Clobbering 风险。
+     - **双 `click` 监听同步更新与去重**：`WKWebView` 内 `PreviewWebView.swift:968-989`（`.defaultClient` 捕获阶段）和 `preview.js:816-840`（`.page` 冒泡阶段）都会拦截 `#` 点击且未停止传播，两处必须同步更新（并在原生预览内避免重复调用 `window.scrollTo`）。
+     - 解析顺序：先查 `document.getElementById('user-content-' + id)`，再在 **`#content` 内部**回退查找 `[id]` / `[name]`，确保脚注（`fn1` / `fnref1`）与原始 HTML 锚点继续可用且 `#content` 绝不会命中 `<article id="content">`。在 `window.MDPreview` 上新增 `scrollToAnchor(rawId)` 供测试与桥接调用（目前无此接口）。
+     - 对齐 GitHub（`github-slugger`）常见 slugify 规则并写死用例期望：空格逐个替换为 `-` 而非合并（`# Q & A` → `q--a`、`# 第一章 · 总论` → `第一章--总论`），仅将 ASCII 空格转 `-`（注意 JS 的 `\s` 会匹配全角空格 `\u{3000}`），保留组合音标字符 `\p{M}`。
+  2. **Mermaid 主题切换防缓存污染与防打断公式**：
+     - **必须**同时做两件事（**不要**在 `darkSchemeQuery` 中递增 `renderGeneration`：它会中途取消 `renderMath()`、永久断开长文屏外公式的 `mathObserver`（`L534`），并导致 `render()` 返回 `null` 而漏发 `rendered` 消息与 `remoteMediaCount` / 首次 `scrollToLine`）：
+       - 引入独立的 `mermaidGeneration` 计数器（`render()` 与 `darkSchemeQuery` 均递增它）。
+       - 将 `mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme })` 移入 `enqueueMermaidRender` 的串行渲染队列内部（每次 `mermaid.render` 前先检查 `mmdGen === mermaidGeneration && gen === renderGeneration && block.isConnected`，再按当前任务的 `theme` 初始化）。
+     - 顺手在 `renderSingleMermaidBlock` 的 `catch` 分支（`L639-642`）补上代际校验、将 `mermaidObserver` 捕获为局部常量 `const observer = new IntersectionObserver(...)`（同 `mathObserver`），并在写入 DOM 前复核 `block.isConnected`。
   3. **重建与测试**：
      - 重新运行 `cd spikes/02-preview-web && node build.mjs`。
-     - 在 `test/verify.mjs` 补入回归断言：`# a` / `# a-1` / `# a` / `# content` / `# Links` / `# Images` / `# Name` / `# 中文` / `# 中文` 全部 `id` 唯一、不与 `<article id="content">` 撞名、且通过跳转接口能命中对应 `<h1>`；补充 Mermaid 渲染途中切换主题不产生串色缓存键的验证。
+     - 同步更新 `test/verify.mjs:336` 原有标题 ID 断言（匹配 `user-content-` 前缀），并补入回归断言：`# a` / `# a-1` / `# a` / `# content` / `# Links` / `# Images` / `# Name` / `# 中文` / `# 中文` 全部 `id` 唯一、不与 `<article id="content">` 撞名、且通过 `scrollToAnchor` 能命中对应 `<h1>`；验证脚注 `#fn1` / `#fnref1` 仍可跳转；补充 Mermaid 渲染途中切换主题不产生串色缓存键、且不断开 `mathObserver` 的验证。
 
 #### 2B. 编辑器、界面与文件入口小修
 
-- **外接键盘文件树方向键（Q1 已定）**：`App/Sources/UI/FileTreeView.swift:53-62`。改为**仅移动选中高亮，按回车打开**，避免按方向键连开新标签页或误弹图片/PDF 全屏预览（注意保持点击与 VoiceOver 打开正常）。
+- **外接键盘文件树方向键（Q1 已定）**：`App/Sources/UI/FileTreeView.swift:53-62`、`418`。改为**仅移动选中高亮，按回车打开**，避免按方向键连开新标签页或误弹图片/PDF 全屏预览（注意保持点击与 VoiceOver 打开正常）；拆分高亮路径与 `model.currentDocument` 后，需协调 `L418` `.accessibilityAddTraits(isCurrent ? .isSelected : [])` 的双重选中冲突，在切标签/改名/删除时同步高亮，并确保回车监听不拦截命名弹窗与地址栏输入（注意与阶段 1E 同改 `FileTreeView.swift`）。
 - **收起态顶栏小胶囊横屏点按区下沿溢出（残留，需重跑复核）**：
   - 现状：原 iPhone 13 mini 竖屏 `testScrollChromeRestoresAfterRotationAndForeground` 失败已在 `13e922d`（2026-12-13）修复（把 44pt 透明点按层与无障碍节点独立到 `.glassEffect` 与长按菜单外层；竖屏 `firstRowMidY = 22`、`collapsedHeight = 44`，点按区 `[0, 44]` 完全落在 `.safeAreaBar(edge: .top)` 内）。
-  - 残留（代码推导，未在模拟器实测）：`App/Sources/UI/WorkspaceShell.swift:1261` 横屏（`verticalSizeClass == .compact`）有 `.padding(.top, 10)` 且 `WideTopBar` `barHeight = 40`，故 `firstRowMidY = 30`；`App/Sources/UI/ScrollChrome.swift:257-263` 算出 `collapsedTop = 15`、`collapsedHeight = max(44, 15 + 30 + 4) = 49`（超大字号 `pillHeight = 34` 时 `51`）；而 `App/Sources/UI/AddressBarView.swift:181-190` 的 44pt 点按区以 `y = 30` 对称居中，落在 `[8, 52]`——**下沿超出顶栏 3pt**（大字号超出 1pt，`dy = 0.95` 落在 `49.8pt > 49pt`）。外层挂在 `.safeAreaBar(edge: .top)`（`WorkspaceShell.swift:1103`），超出部分可能穿透到底下正文。
-  - 改法原则：**优先不改变看得见的尺寸**（例如保持顶栏 49pt 与小胶囊居中 `y = 30` 不动，将透明 44pt 点按热区向上夹进顶栏范围 `[5, 49]`，横屏上方原本有 15pt 留白）；若必须调高 `collapsedHeight`（如 49 → 52pt）或移动胶囊等可见尺寸，**动前先向作者确认**。同时核查 `firstRowMidY == 0` 兜底分支并修正 `testScrollChromeRestoresAfterRotationAndForeground` 第 281 行「约 28pt」的过期注释。
-  - 验证：在 `iPhone 13 mini` 模拟器上重跑 `testScrollChromeRestoresAfterRotationAndForeground`（`13e922d` 之后未经构建 36 复跑），并补充横屏收起后点小胶囊下沿的断言；注：升级 Xcode 27.3 后本机已自带 `iPhone 18 Pro Max`（iOS 27.3），但 `iPhone 13 mini` 需先按需新建或在真机复核。
-- **收紧 `receiveIncomingFile` 接管范围**：`App/Sources/Model/WorkspaceStore.swift:489-500`。将条件从「沙盒内且不在 `Documents/` 或在 `Inbox`」收紧为明确仅接管 `Documents/Inbox` 与 `NSTemporaryDirectory()`（规范路径对比），不再把 `Library/Caches` 等无关目录文件挪进「外部文稿」。同步更新注释与测试（`testReceiveIncomingCacheFileIsNotMoved`：在 `URL.cachesDirectory` 建临时文件调用 `receiveIncomingFile`，断言原件仍在且按独立外部文件登记）。
-- **代码块尾部伸长刷新旧末行底圆角**：`Packages/MarkdownCore/Sources/MarkdownCore/CodeBlockMap.swift:400-416`。补齐 `newEnd > oldEnd` 方向（当 `oldEnd` 在编辑点之前或处时回退 1 码元重绘旧末行，去掉残留的下圆角），并补单测。
-- **切文稿首帧预览行号与外部改名**：`App/Sources/UI/DocumentTabView.swift:103`、`178-190`、`299`。消除 `previewInitialLine` 仅在 `.onChange(of: path)` 更新导致 `updateUIView` 首帧拿到「新 `path` + 上一篇行号」的问题（按 `session` 与 `model.windowID` 直接派生或绑定 path），并避免外部改名同一会话时误重置阅读位置。
-- **`FormatBarModule.teardown()` 补发收起状态**：`App/Sources/Editor/Modules/FormatBarModule.swift:126-133`。若会话在键盘收起动画结束前释放，确保通知外部 `onScreen = false`（防止窄屏底部常驻面板不回归）。
-- **`resolveConflict(using:)` 写块复核**：`App/Sources/Model/DocumentSession.swift:916-960`。在 `NSFileCoordinator` 写块内复核磁盘正本是否与备份时一致（若在备份读与覆盖写之间发生变化，中止覆盖并提示重试，或将备份读与覆盖写合并校验）。
+  - 残留（代码推导，未在模拟器实测）：`App/Sources/UI/WorkspaceShell.swift:1261` 横屏（`verticalSizeClass == .compact`）有 `.padding(.top, 10)` 且 `WideTopBar` `barHeight = 40`，故 `firstRowMidY = 30`；`App/Sources/UI/ScrollChrome.swift:257-263` 算出 `collapsedTop = 15`、`collapsedHeight = max(44, 15 + 30 + 4) = 49`（超大字号 `pillHeight = 34` 时 `51`）；而 `App/Sources/UI/AddressBarView.swift:181-190` 的 44pt 点按区以 `y = 30` 对称居中，落在 `[8, 52]`——**下沿超出顶栏 3pt**（大字号超出 1pt，`dy = 0.95` 落在 `49.8pt > 49pt`）。另 `CompactTopBar` 在紧凑高度且宽度 `< 560pt`（如窄窗/iPhone Duo）下 `firstRowMidY = 32`、`collapsedHeight = 51`，点按区 `[10, 54]` 同样溢出 3pt；`firstRowMidY == 0` 兜底分支在竖屏会向上溢出到 `[-5, 39]`（横屏 `[1, 45]`）。
+  - 改法原则：**优先不改变看得见的尺寸**——在 `TopChromeMorph`（`ScrollChrome.swift:177`，当前 `collapsedHeight` 传的是**胶囊高度** 30–34pt）新增 `collapsedBarHeight` 透传收起后顶栏高度（44–51pt），由 `AddressCapsule` 将 44pt 透明点按热区统一夹紧在 `[0, collapsedBarHeight]` 内（横屏变为 `[5, 49]`，同时修复 `CompactTopBar` 紧凑高度与 `firstRowMidY == 0` 兜底）。若夹紧后发现向上伸出的 5pt 被外层裁切或必须调高 `collapsedHeight`（如 49 → 52pt）等可见尺寸，**动前先向作者确认**。同步更新 `AddressBarView.swift:180` 与 `testScrollChromeRestoresAfterRotationAndForeground` 第 281 行「约 28pt」的过期注释。
+  - 验证：在 `iPhone 13 mini` 模拟器（本机 iOS 27.3 已存在）上重跑 `testScrollChromeRestoresAfterRotationAndForeground`（`13e922d` 之后未经构建 36 复跑），补充横屏收起后同时点小胶囊上沿（`dy = 0.05`）与下沿（`dy = 0.95`）的断言，并加 `defer { XCUIDevice.shared.orientation = .portrait }` 避免污染后续用例。
+- **收紧 `receiveIncomingFile` 接管范围**：`App/Sources/Model/WorkspaceStore.swift:489-500`。将条件从「沙盒内且不在 `Documents/` 或在 `Inbox`」收紧为 **`isInInbox || (isInTempDir && !isInsideKnownWorkspace)`**（仅接管 `Documents/Inbox` 与 `NSTemporaryDirectory()` 的规范路径；**必须保留 `!isInsideKnownWorkspace`**，否则 `WorkspaceStoreTests.swift:611-621` 等将 `documentsDirectoryURL` 建在 `URL.temporaryDirectory` 下的测试会把 `.gitignore` 误挪进「外部文稿」）。不再把 `Library/Caches` 等无关目录文件挪进「外部文稿」；核对 `ExternalDocumentRules.isCopyInsideContainer`（`WorkspaceLogic.swift:954`）是否保留复用或清理。同步更新注释与测试（`testReceiveIncomingCacheFileIsNotMoved`：使用隔离 `defaults`，在 `URL.cachesDirectory` 建临时文件调用 `receiveIncomingFile`，断言原件仍在且按独立外部文件登记，并在 `addTeardownBlock` 清理临时文件）。
+- **代码块尾部伸长刷新旧末行底圆角**：`Packages/MarkdownCore/Sources/MarkdownCore/CodeBlockMap.swift:400-416`。补齐 `newEnd > oldEnd` 方向（可与缩短方向合并为 `let boundary = min(oldEnd, newEnd)`，当 `boundary <= edit.range.location && boundary > mapped[head].location` 时回退 1 码元重绘旧末行，去掉残留的下圆角），并补单测。
+- **切文稿首帧预览行号与外部改名**：`App/Sources/UI/DocumentTabView.swift:103`、`178-208`、`299` 与 **`App/Sources/Preview/PreviewWebView.swift:880`、`1029-1039`、`1160-1166`**。消除 `previewInitialLine` 仅在 `.onChange(of: path)` 更新导致 `updateUIView` 首帧拿到「新 `path` + 上一篇行号」的问题（按 `session` 与 `model.windowID` 直接派生，避免调用带副作用的 `editorController` 计算属性），同时修复 `.edit -> .preview` 切换时同帧 `makeUIView` 早于 `.onChange(of: display)` 的滞后；在 `GFMPreviewWebView.Coordinator` 中改按 `ObjectIdentifier(session)`（而非 `documentPath` 字符串）判断文稿切换，避免外部改名同一会话时误清 `lastSyncedLine`、强制重载或误重置 `previewCrashed`（跨目录改名时仍须保持 `updateBaseIfNeeded()` 与回调 `registeredPath` 更新）。
+- **`FormatBarModule.teardown()` 与 `FindModule.teardown()` 补发收起状态**：`App/Sources/Editor/Modules/FormatBarModule.swift:126-133` 与 **`App/Sources/Editor/Modules/FindModule.swift:25-29`**。`FormatBarModule.teardown()` 在置空 `accessoryBar` 前清空 `accessoryBar?.onWindowChange = nil` 并补发 `onScreen = false`；`FindModule.teardown()` 因在 `dismissFindNavigator()` 后立刻将 `textView.findModule = nil` 会吞掉异步 `findInteraction(_:didEnd:)`，同样需补发 `sessionChanged(active: false)`（防止 `WorkspaceShell.findingEditor` 永久卡死导致窄屏底部常驻面板不回归）。
+- **`resolveConflict(using:)` 写块复核**：`App/Sources/Model/DocumentSession.swift:904-974`。在 `NSFileCoordinator` 写块内直接**比对磁盘正本原始字节**（`Data`，避免粗粒度时间戳精度丢失漏检），同时处理「此前不存在、现在出现」与读盘失败分支（中止覆盖并提示重试）；并补齐 `savingTask == nil`、`!isClosed`、`!wasDeletedRemotely`、`closingTask == nil` 守卫。顺带核查并注明 `resolveConflictByKeepingLocal`（`L864-900`）与 `resolveConflictByReloadingDisk`（`L830-860`，`revert` 后勿用旧 `decoded` 覆盖）的同类窗口。
 
 #### 2C. 脚手架脚本与测试有效性修复
 
-- **`scripts/third-party-notices.mjs:170-173`（Q2 已定）**：标准 MPL-2.0 正文本身就包含 Exhibit B 模板章节，当前正则 `/exhibit\s+b|incompatible\s+with\s+secondary\s+licenses/i` 会误杀所有附带标准 MPL-2.0 全文的包。修正为拦截真正宣告 Exhibit B 生效的标识/文本（如 SPDX `MPL-2.0-no-copyleft-exception`、声明中非模板的 `"This Source Code Form is “Incompatible With Secondary Licenses”"` 且排除位于 `Exhibit B - Incompatible With Secondary Licenses Notice` 附录模板内的情形，并考虑要求纯 MPL-2.0 依赖登记人工确认表）。**同时按 Q2 补充真正的 `--check` 命令行入口**，支持直接运行 `node scripts/third-party-notices.mjs --check` 独立校验已生成的第三方声明文件（保留现有 `build.mjs` 调用接口）。
+- **`scripts/third-party-notices.mjs:170-173`（Q2 / Q8 已定）**：标准 MPL-2.0 正文本身就包含 Exhibit B 模板章节，当前正则 `/exhibit\s+b|incompatible\s+with\s+secondary\s+licenses/i` 会误杀所有附带标准 MPL-2.0 全文的包。修正为拦截真正宣告 Exhibit B 生效的标识/文本：
+  - 拦截 SPDX `MPL-2.0-no-copyleft-exception` 与非模板的 `"This Source Code Form is \"Incompatible With Secondary Licenses\""` 声明（注意 MPL-2.0 正文使用**直引号 `"`** 而非弯引号，并兼容折行；扫描完整 MPL-2.0 全文时剥除末尾 `Exhibit B - "Incompatible With Secondary Licenses" Notice` 附录模板）；因仅扫 `LICENSE` 无法证明单个源码文件头不含 Exhibit B，配套增加 `APPROVED_MPL_NO_EXHIBIT_B` 人工确认白名单表。
+  - **按 Q2 / Q8 补充轻量离线 `--check` 命令行入口**：不依赖 `node_modules` 与 `esbuild`，无参运行 `node scripts/third-party-notices.mjs --check` 时默认校验仓库中已提交的两份声明产物（`spikes/02-preview-web/dist/THIRD-PARTY-NOTICES.md` + `third-party-notices.json`，以及 `spikes/03-language-service/dist/THIRD-PARTY-NOTICES.md`；阶段 4 迁移后同步更新预览路径）的格式、许可证白名单、无空全文及 MD/JSON 一致性；漏依赖与产物漂移校验交给阶段 4 的 `node build.mjs --check`。**CLI 入口必须用 `process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)` 守卫**，防止阶段 4 执行 `node build.mjs --check` 时一 `import` 就误触发。
+  - 新增 `scripts/third-party-notices.test.mjs`，覆盖标准 MPL-2.0 不误杀、真正 Exhibit B / `MPL-2.0-no-copyleft-exception` 被拦截、以及 `--check` 入口行为。
 - **`scripts/cla.test.mjs:253-258`**：移除第 12 个测试 mock 中的 `&& optional`（改为对 `git/ref/heads/cla-signatures` 恒在 `optional` 为真时返回 `null`、为假时抛 404 错误），验证它确实能拦住旧版 `f22f4d6:scripts/cla.mjs` 漏传 `optional` 的 bug。
 - **`scripts/bootstrap.sh:17-21`**：将 `cmake` 拆为 `optional` 提示（仅实验 04 需要），不再置位 `MISSING=1` 阻断常规检查。
 - **补强两处单测覆盖缺口**：
-  - `RichTextHTMLRenderer.isSafeHref` 直接测试含 Tab / C0 / DEL 控制字符的输入（不先被 `InlineParser` 拦掉）。
-  - `ClipboardModule` 补测真正决定行为的 `hasTextType` / `public.file-url` 门控路径。
+  - `RichTextHTMLRenderer.isSafeHref`（`RichTextHTMLRenderer.swift:392` 当前为 `private static func`，须改为 `internal static func` 供 `@testable import MarkdownCore` 直接调用）测试含 Tab / C0 / DEL 控制字符的输入（不先被 `InlineParser` 拦掉）。
+  - `ClipboardModule`（`App/Sources/Editor/Modules/ClipboardModule.swift:93-101`）抽取纯 `[UTType]` 判定辅助或在 `App/Tests/EditorInteractionTests.swift` 中通过 `UITextPasteItem` 桩对象补测 `hasTextType` / `public.file-url` 门控路径。
 
 ---
 
 ### 阶段 3：状态层结构重构（先契约、后拆分，不改外部行为）
 
 > **前置条件**：阶段 1 与阶段 2 全部通过；本阶段原则上不引入功能变更。
+> **可见性与封装提醒**：Swift 的 `private` / `fileprivate` 不跨文件，按 `extension` 拆分会把部分内部字段与辅助类型（如 `SendableBox`、`EditorPreferencesCodable`、`InFlightDownload`、`ScanSnapshot`、`WindowCallbacks`）放宽为 `internal`；阶段 3 的物理拆分仅作为阶段 1 收口显式状态机后的可读性整理，施工时避免把无关内部可变状态暴露给调用层。
 
 #### 3A. 拆分 `App/Sources/Model/DocumentSession.swift`（1,831 行）
 
-- `DocumentSession.swift`：核心状态、生命周期、读写与 `DiskReloadResult`、单步保存协调（或把串行保存队列独立为 `DocumentSaveCoordinator.swift`）。
-- `DocumentSessionPool.swift`：从 `L1440` 迁出 `DocumentSessionPool`（会话池、多窗口引用计数、空闲修剪、并发全量落盘）。
-- `DocumentSession+Conflict.swift`（或 `DocumentConflictResolver.swift`）：三个冲突解决入口与全版本备份逻辑（`L829-1019` 附近）。
+- `DocumentSession.swift`：核心状态、生命周期、读写与 `DiskReloadResult`、单步保存协调（或把串行保存队列独立为 `DocumentSaveCoordinator.swift`），以及 `applyExternalBatchReplacement`（`L999-1019`，不属于冲突逻辑）。
+- `DocumentSessionPool.swift`：从 `L1440` 迁出 `DocumentSessionPool`（连同 `FileOperationBlocked` `L1419-1436`；会话池、多窗口引用计数、空闲修剪、并发全量落盘）。
+- `DocumentSession+Conflict.swift`（或 `DocumentConflictResolver.swift`）：三个冲突解决入口、`refreshConflictState` 与全版本备份逻辑（实际区间为 `L829-997` + `L1088-1093` + `L1124-1191`；共享备份命名辅助 `L1213-1254` 同时供 `saveCopyOfCurrentText` `L1194-1211` 复用）。
 - 尽量将不依赖 `UIKit` 的纯判定逻辑（如 `DiskReloadResult` 判别、冲突备份文件名截断）下沉至 `Packages/MarkdownCore` 并配单元测试。
 
 #### 3B. 拆分 `App/Sources/Model/AppModel.swift`（4,126 行）
 
-- `AppModelTypes.swift`：纯值类型与请求模型（`DocDisplay`、`NavButtonBehavior`、`FileTreeOpenBehavior`、`QuickOpenMode`、`BrowserTab`、`Pending*`、`ActiveSheet`、`AppVersion` 等，`L19-382`）。
-- `SharedAppStore.swift`：跨窗口共享状态（`L383-1301`），可按需将 iCloud / 偏好同步桥接拆为独立协调方法或文件。
-- `WindowModel.swift`：单窗口核心状态与标签页列表。
-- 按高内聚职责抽离（每块控制在 ~400–700 行，避免再出现 4,000 行大文件）：
+- `AppModelTypes.swift`：纯值类型与请求模型（`DocDisplay`、`NavButtonBehavior`、`FileTreeOpenBehavior`、`QuickOpenMode`、`BrowserTab`、`Pending*`、`ActiveSheet`、`AppVersion` 等，`L19-379`）。
+- `SharedAppStore.swift`：跨窗口共享状态（`L380-1297`，连同 `L3968-3995` 的 `EditorPreferencesCodable`），可按需将 iCloud / 偏好同步桥接拆为独立协调方法或文件。
+- `WindowModel.swift`：单窗口核心状态与标签页列表（注意除下方 4 个扩展外，剩余区段 `L1301-1771`、`L2330-2459`、`L2555-2620`、`L2737-2862`、`L3604-3641`、`L3997-4126` 合计约 970 行；若需严格控制在 400–700 行，可额外拆出 `WindowModel+Tabs.swift` 与 `WindowModel+Commands.swift`）。
+- 按高内聚职责抽离（每块尽量控制在 ~400–700 行，避免再出现 4,000 行大文件）：
   - `WindowModel+Navigation.swift`（或独立 `TabNavigationCoordinator`）：统一承载带 `(sourceTabID, expectedDocument)` 事务绑定的 `leaveCurrentDocumentIfNeeded`、`closeAfterSavingStandaloneTabs`、前进/后退/历史跳转与 `openFile`。
   - `WindowModel+Search.swift`：路径直达、异步防抖全文搜索与全局替换。
-  - `WindowModel+FileOperations.swift`：协调文件操作与多窗口广播（`L2863-3603`）。
-  - `WindowModel+Persistence.swift`：跨窗口引用更新与持久化。
+  - `WindowModel+FileOperations.swift`：协调文件操作与多窗口广播（`L2863-3603`，约 740 行）。
+  - `WindowModel+Persistence.swift`：跨窗口引用更新与持久化（`L3642-3966`）。
 
 #### 3C. 拆分 `App/Sources/Model/WorkspaceStore.swift`（3,657 行，Q3 已定：3B 后立即拆）
 
 按其现有 `// MARK:` 边界拆分：
 
-- `WorkspaceStore.swift`：核心存储字段、默认工作区初始化、查询辅助与附件位置设置。
-- `WorkspaceStore+ExternalFiles.swift`：独立外部单文件接入与安全书签挂载（`L458-1305`）。
-- `WorkspaceStore+ICloud.swift`：iCloud 容器状态、首次初始化、回收与实时同步状态（`L1306-2015`）。
-- `WorkspaceStore+Scanning.swift`：目录树扫描与索引构建（`L2016-2317`）。
-- `WorkspaceStore+FileOperations.swift`：协调写盘与文件操作（`L2437-3420`）。
-- `WorkspaceStore+Coordinator.swift`：`NSFileCoordinator` 底层后台封装（`L3421-3657`）。
+- `WorkspaceStore.swift`：核心存储字段、默认工作区初始化（`L1-457`）、附件位置设置（`L737-800`）与查询辅助（`L2318-2436`），合计约 640 行。
+- `WorkspaceStore+ExternalFiles.swift`：独立外部单文件接入（`L458-736`）与安全书签加载/挂载外部文件夹（`L801-1305`），合计约 784 行（**排除 `L737-800` 附件位置**）。
+- `WorkspaceStore+ICloud.swift`：iCloud 容器状态、首次初始化、回收与实时同步状态（`L1306-2015`，约 710 行）。
+- `WorkspaceStore+Scanning.swift`：目录树扫描与索引构建（`L2016-2317`，约 302 行）。
+- `WorkspaceStore+FileOperations.swift`：协调写盘与文件操作（`L2437-3420`，约 984 行；若需进一步控制单文件体量，可再按「新建/改名/删除」与「导入/移动/拷贝」一分为二）。
+- `WorkspaceStore+Coordinator.swift`：`NSFileCoordinator` 底层后台封装（`L3421-3657`，约 237 行）。
 
 ---
 
 ### 阶段 4：将预览前端迁出实验目录至 `Web/Preview/`
 
-> 遵循 `docs/decisions.md:820` 既有约定；**必须在接入阶段 1 链接语言服务（`spikes/03-language-service`）之前完成**，后续语言服务照搬同一模式迁入 `Web/LanguageService/`。
+> 遵循 `docs/decisions.md:826-827` 既有约定；**必须在接入阶段 1 链接语言服务（`spikes/03-language-service`）之前完成**，后续语言服务照搬同一模式迁入 `Web/LanguageService/`（注：届时同步修正 `spikes/03-language-service/build.mjs:17` 的 `.pathname`）。
 
 1. **目录迁移**：
-   - 将 `spikes/02-preview-web/` 的生产源码（`src/`、`public/`、`package.json`、`package-lock.json`、`build.mjs`、`test/`）迁入 `Web/Preview/`。
-   - `spikes/02-preview-web/` 按冻结约定保留 `README.md` 注明已迁入正式目录 `Web/Preview/`，移除重复维护的生产构建产物（或按作者习惯精简，确保正式工程不再有任何指向 `spikes/` 的引用）。
+   - 将 `spikes/02-preview-web/` 的生产源码（`src/`、`public/`、`package.json`、`package-lock.json`、`build.mjs`、`test/`）迁入 `Web/Preview/`（与原目录同为二级深度，`../../samples` 与 `../../scripts/third-party-notices.mjs` 相对路径不变）。
+   - `spikes/02-preview-web/` 按冻结约定保留 `README.md` 注明已迁入正式目录 `Web/Preview/`，移除重复维护的生产构建产物（确保正式工程不再有任何指向 `spikes/` 的引用）。
 2. **改造构建与白名单输出**：
-   - `Web/Preview/build.mjs` 第 15 行改用 `fileURLToPath(new URL('.', import.meta.url))`（兼容含空格路径）。
-   - `Web/Preview/dist/` 改为**纯生产白名单输出**（`index.html`、`preview.js`、`preview.css`、`third-party-notices.json`、`vendor/`）；不再把 `demo.html`、`samples/`、`THIRD-PARTY-NOTICES.md` 混入 `dist/`（人类可读的 `THIRD-PARTY-NOTICES.md` 输出至 `Web/Preview/THIRD-PARTY-NOTICES.md`；测试/演示静态资源由 `test/verify.mjs` 直接映射仓库顶层 `samples/` 与 `public/demo.html`）。
-   - **GPLv3 第 6(d) 条约束（`docs/decisions.md:812`）**：继续将 `Web/Preview/dist/`、锁文件、源码与构建脚本提交入库，确保打标签后可完整复现。
-   - 新增产物一致性检查模式（如 `node build.mjs --check` 或 `scripts/check-web-dist.mjs`），在临时目录重建并与 `Web/Preview/dist/` 逐字节对比防漂移。
+   - `Web/Preview/build.mjs:15` 与 **`Web/Preview/test/verify.mjs:18`** 均改用 `fileURLToPath(new URL(..., import.meta.url))`（兼容含空格与非 ASCII 路径）。
+   - 同步更新 `Web/Preview/build.mjs:119-121` 中的 `what`、`whatEn`、`generator` 字符串为 `Web/Preview/dist` 与 `Web/Preview/build.mjs`；将 `L102` 整目录复制 `public/` 改为**仅白名单复制 `index.html`**（避免混入 `demo.html` 或 `.DS_Store`）。
+   - `Web/Preview/dist/` 改为**纯生产白名单输出**（`index.html`、`preview.js`、`preview.css`、`third-party-notices.json`、`vendor/`）；不再把 `demo.html`、`samples/`、`THIRD-PARTY-NOTICES.md` 混入 `dist/`（人类可读的 `THIRD-PARTY-NOTICES.md` 输出至 `Web/Preview/THIRD-PARTY-NOTICES.md`；测试静态资源由 `test/verify.mjs` 直接映射仓库顶层 `samples/` 与 `public/demo.html`，并为手动本地预览 `demo.html` 提供一个轻量脚本/参数或更新 README 说明）。
+   - **GPLv3 第 6(d) 条约束（`docs/decisions.md:818-819`）**：继续将 `Web/Preview/dist/`、`Web/Preview/THIRD-PARTY-NOTICES.md`、锁文件、源码与构建脚本提交入库，确保打标签后可完整复现。
+   - 新增产物一致性检查模式（`node build.mjs --check`），在临时目录重建并**同时**与 `Web/Preview/dist/` 及 **`Web/Preview/THIRD-PARTY-NOTICES.md`** 逐字节对比防漂移（失败时不覆盖现有产物）；注意 `build.mjs:71`（`elkInputs`）与 `L107`（`toDist`）改为基于实际 `outDir` 计算相对路径，不要硬编码 `'dist'`。
 3. **清理 `project.yml`**：
    - 资源路径由 `spikes/02-preview-web/dist` 改为 `Web/Preview/dist`（确认 App 侧运行时读取的相对路径 `dist/...` 不变）。
-   - 移除 `postBuildScripts` 中针对 `dist/samples`、`dist/demo.html`、`dist/THIRD-PARTY-NOTICES.md` 的黑名单 `rm -rf`（仅保留 Release 剔除顶层 `samples/`）。
+   - 移除 `postBuildScripts` 中针对 `dist/samples`、`dist/demo.html`、`dist/THIRD-PARTY-NOTICES.md` 的黑名单 `rm -rf`（仅保留 Release 剔除顶层 `samples/`，并更新脚本名称/注释）。
    - 重跑 `xcodegen generate` 并分别验证 Debug 与 Release 构建产物目录。
-4. **同步全仓库引用**：
-   - `Packages/MarkdownCore/Tests/MarkdownCoreTests/LegalNoticesTests.swift`（JSON 路径与 `notices.generator` 断言）
-   - `scripts/bootstrap.sh`、`scripts/gen-emphasis-fixtures.mjs`、`scripts/gen-inline-fixtures.mjs`
-   - `AGENTS.md`、`README.md`、`docs/decisions.md`、`docs/pitfalls.md`
+4. **同步全仓库引用（含 Q9）**：
+   - **`spikes/06-device-bench/`（Q9 已定）**：将 `spikes/06-device-bench/project.yml:25` 改为 `../../Web/Preview/dist` 并单独打包 `../../samples`，同步微调 `Sources/PreviewBench.swift:31`、`265` 路径与 `README.md:235`，重跑 `xcodegen generate` 并验证 `DeviceBench` 模拟器构建通过。
+   - **`scripts/third-party-notices.mjs`**：更新 `--check` 默认校验路径至 `Web/Preview/THIRD-PARTY-NOTICES.md` 与 `Web/Preview/dist/third-party-notices.json`。
+   - `Packages/MarkdownCore/Tests/MarkdownCoreTests/LegalNoticesTests.swift`（JSON 路径与 `notices.generator` 断言）。
+   - `scripts/bootstrap.sh`、`scripts/gen-emphasis-fixtures.mjs`、`scripts/gen-inline-fixtures.mjs`。
+   - `AGENTS.md`、`README.md`（含目录树索引）、`docs/decisions.md`、`docs/pitfalls.md`。
 
 ---
 
@@ -314,7 +361,7 @@
 - **P1-8 预览媒体 4 MiB 窗口**：仅对 `bytes=N-` 开放式请求生效，播放器若发送显式整段区间会绕过。
 - **P1-13 弹窗单一互斥槽**：异步错误弹窗会暂时关闭正在显示的 QuickLook 或文件选择器并在之后重开（丢失浏览位置）。
 - **P1-14 下载活跃期续期**：封顶 300 秒；若断网时系统持续报「正在下载」，打开文稿需等 5 分钟才超时（以前 30 秒），需飞行模式实测决定是否调低。
-- **P1-15 空云端首台设备**：全新 Apple ID 第一台设备且云端本来为空时，iOS 是否保证触发 `InitialSyncChange`（若不触发，待补种的本机非默认偏好与收藏需待下次通知或改动才上云），需真机核实。
+- **P1-15 空云端首台设备**：全新 Apple ID 第一台设备且云端本来为空时，iOS 27 是否保证触发 `InitialSyncChange` 尚未实测。按 Q5，若不触发则会走超时回退提示并提供「重试」；须在真机核实，若确认 iOS 不触发，则在超时提示中补充「云端为空，以本机开始同步」入口，避免全新空账号无法开启。
 - **P1-4 多类型剪贴板**：当前「凡带 `public.file-url` 就不当文字」，若某来源同时登记纯文字与文件 URL 会按附件插入。
 - **OLED 切换整篇重套**：避免长文代码块接缝的取舍，可能带回长文滚动跳动，暂不算缺陷。
 - **YAML 特殊标签**：显式 `!!set`、`!!omap` 渲染为空表，`!!binary` 按字节展开（旧小问题）。
@@ -324,33 +371,42 @@
 
 ## 五、统一自动化验收命令
 
-按改动范围运行对应命令（全部须通过且 Swift 6 零警告）。注：2026-12-15 升级 Xcode 27.3 后，部署目标仍为 `27.2`，日常模拟统一在 `OS=27.3`（24C64）上运行；默认未建 `iPhone 13 mini`，执行前需按需新建或换用已装机型：
+按改动范围运行对应命令（全部须通过且 Swift 6 零警告）。注：2026-12-15 升级 Xcode 27.3 后，部署目标仍为 `27.2`，日常模拟统一在 `OS=27.3`（24C64）上运行；本机 `xcrun simctl list devices available` 已包含 `iPhone 13 mini`（`21DBB9FB-...`）与 `iPad Pro 13-inch (M5)`，另存在 2 台重名 `iPhone 18 Pro Max`（指定该机型时建议用 UDID）。临时 `Testing.xcconfig` 须定义 `PRODUCT_BUNDLE_IDENTIFIER = $(TEST_ID_$(TARGET_NAME))` 及 `TEST_ID_MDMdE`、`TEST_ID_MDMdEUITests`、`TEST_ID_MDMdEModelTests`（勿提交入库），避免覆盖模拟器上已装 App：
 
 ```bash
 # 1. 纯逻辑包（无 UIKit 依赖）
-cd Packages/MarkdownCore && swift test
+(cd Packages/MarkdownCore && swift test)
 
-# 2. CLA 脚本测试与第三方声明校验（--check 入口在阶段 2C 补齐后启用）
+# 2. CLA 与第三方声明脚本测试/校验（third-party-notices 部分在阶段 2C 补齐后启用）
 node --test scripts/cla.test.mjs
+node --test scripts/third-party-notices.test.mjs
 node scripts/third-party-notices.mjs --check
 
-# 3. 预览管线（阶段 4 迁移后将路径改为 Web/Preview）
-cd spikes/02-preview-web && node build.mjs && node test/verify.mjs
+# 3. 预览管线（阶段 4 迁移后将路径改为 Web/Preview，并补跑 node build.mjs --check）
+(cd spikes/02-preview-web && node build.mjs && node test/verify.mjs)
 
-# 4. 链接语言服务（改动或迁移时）
-cd spikes/03-language-service && node build.mjs && node test/bare-vm.test.mjs 1000
+# 4. 链接语言服务（改动或迁移时；AGENTS.md 要求跑完两套测试含关 JIT）
+(cd spikes/03-language-service && node build.mjs \
+  && node test/bare-vm.test.mjs 1000 \
+  && node --jitless test/bare-vm.test.mjs 1000 \
+  && jsc --useJIT=false test/jsc-driver.js)
 
-# 5. 生成正式工程并运行模拟器模型单测（按本机已安装模拟器调整名称）
+# 5. 生成正式工程并运行模拟器模型单测（hosted test，须带 -xcconfig 避免覆盖已装 App）
 xcodegen generate
-xcodebuild -scheme MDMdE -destination 'platform=iOS Simulator,name=iPhone 13 mini,OS=27.3' \
+xcodebuild -scheme MDMdE -xcconfig /path/to/Testing.xcconfig \
+  -destination 'platform=iOS Simulator,name=iPhone 13 mini,OS=27.3' \
   -only-testing:MDMdEModelTests test
 
-# 6. 模拟器构建（含 UI 测试目标）与 Release samples 剥离抽查
+# 6. 模拟器构建（含 UI 测试目标）与 Release samples/白名单抽查
 xcodebuild -scheme MDMdE -destination 'generic/platform=iOS Simulator' build-for-testing
-xcodebuild -scheme MDMdE -configuration Release -destination 'generic/platform=iOS Simulator' build
+xcodebuild -scheme MDMdE -configuration Release -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath /tmp/mdmde-rel build
+APP=/tmp/mdmde-rel/Build/Products/Release-iphonesimulator/MDMdE.app
+test ! -e "$APP/samples" && test ! -e "$APP/dist/samples" && test ! -e "$APP/dist/demo.html" && test ! -e "$APP/dist/THIRD-PARTY-NOTICES.md"
+# 阶段 4 后另核对 ls "$APP/dist" 仅含 index.html preview.css preview.js third-party-notices.json vendor
 
 # 7. 专项 UI 回归（使用临时 -xcconfig 独立包标识，避免覆盖已装 App）
-# 阶段 1E：iPad 边栏改名稳定性（5 轮）+ iPhone
+# 阶段 1E：iPad 边栏改名与左滑删除稳定性（5 轮）+ iPhone
 xcodebuild -scheme MDMdE -xcconfig /path/to/Testing.xcconfig \
   -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=27.3' \
   -only-testing:MDMdEUITests/MDMdERegressionTests/testRenameRightAfterCreateKeepsLatestText \
@@ -363,6 +419,10 @@ xcodebuild -scheme MDMdE -xcconfig /path/to/Testing.xcconfig \
 xcodebuild -scheme MDMdE -xcconfig /path/to/Testing.xcconfig \
   -destination 'platform=iOS Simulator,name=iPhone 13 mini,OS=27.3' \
   -only-testing:MDMdEUITests/MDMdERegressionTests/testScrollChromeRestoresAfterRotationAndForeground test
+
+# 8. 阶段 4 后（Q9）：验证 DeviceBench 同步更新后仍可构建
+(cd spikes/06-device-bench && xcodegen generate \
+  && xcodebuild -scheme DeviceBench -destination 'generic/platform=iOS Simulator' build)
 ```
 
 ---
@@ -373,16 +433,19 @@ xcodebuild -scheme MDMdE -xcconfig /path/to/Testing.xcconfig \
 
 ### 数据安全与双真机 iCloud
 
-- [ ] **仅改时间戳不丢字**：另一台设备或电脑端保存相同内容（或只更新时间戳）后，在本机继续打字，停笔超过 2 秒后确认文字仍在、编辑器文末空行未被抹掉；顺便确认 `resourceValues` 与 `attributesOfItem` 修改时间精度一致。
-- [ ] **移出/删除后的离开保护**：从「文件」App 打开外部文稿或工作区文稿，编辑后在外部移出工作区或删入废纸篓；尝试普通返回、同标签切换文稿、关闭标签页，确认弹出另存副本/放弃/取消提示且不写回旧路径；双窗口共享时逐次关闭，确认仅在最后一个窗口离开时触发；删除横幅点显式关闭仍可直接放弃。
-- [ ] **单文件书签与重启恢复**：从「文件」App 单独打开未挂载文稿，输入后 1 秒内关闭最后一个标签页，检查「最近关闭」、重启恢复与书签失效后的重新授权提示。
-- [ ] **双真机真实 `NSFileVersion` 冲突**：冷启动不抢建「斟酌笔记 2」；制造真实冲突后依次测「保留我的版本」「重新载入磁盘版本」「选择历史版本」，确认不重锁死循环、不漏备并发版本；测试 75+ 汉字长文件名冲突备份落盘；无本机改动但有冲突时，关闭「使用iCloud云盘」应被中止。
-- [ ] **首次同步与换号隔离**：全新 Apple ID 第一台设备开启「同步设置与个人收藏」，确认偏好与收藏是否上云；空缓存首次同步期间修改收藏与偏好，再切换 Apple ID，确认旧账号路径不出现在新账号中。
+- [ ] **仅改时间戳与写盘中途持续输入**：另一台设备或电脑端保存相同内容（或只更新时间戳）后，在本机继续打字（含停笔 2 秒自动保存途中与刚触发外部重载 260ms 内继续打字），确认文字仍在、编辑器文末空行未被抹掉，且连续自动保存不触发误重载；在慢速/iCloud 文稿异步保存期间立即切换或新建标签页，确认不覆写新标签页。
+- [ ] **移出/删除后的离开保护**：从「文件」App 打开外部文稿或工作区文稿，编辑后在外部移出工作区或删入废纸篓；尝试普通返回、同标签切换文稿、关闭标签页，确认弹出另存副本/放弃/取消提示且不写回旧路径（放弃关闭后不进入「最近关闭」）；双窗口共享时逐次关闭，确认仅在最后一个窗口离开时触发；删除横幅点显式关闭仍可直接放弃。
+- [ ] **单文件书签与重启恢复**：从「文件」App 单独打开未挂载文稿，输入后 1 秒内关闭最后一个标签页，检查「最近关闭」、重启恢复与书签失效后的重新授权提示；打开未修改的 UTF-16/GB18030 只读文稿后直接关闭标签页，确认不被误拦。
+- [ ] **双真机真实 `NSFileVersion` 冲突**：冷启动不抢建「斟酌笔记 2」；制造真实冲突后依次测「保留我的版本」「重新载入磁盘版本」「选择历史版本」，确认不重锁死循环、不漏备并发版本；测试 75+ 汉字长文件名冲突备份落盘；无本机改动但有冲突时，直接关闭标签页/切文稿应弹出准确文案的补救框且不泄漏会话，关闭「使用iCloud云盘」应被中止。
+- [ ] **首次同步、差异选择、超时与换号隔离（Q5–Q6）**：
+  - 全新 Apple ID 第一台设备开启「同步设置与个人收藏」，核实 iOS 27 是否触发 `InitialSyncChange`；断网/超时场景确认提示并回退开关为关闭、提供「重试」按钮。
+  - 双设备存在差异时首次开启同步，分别验证「以云端为准」「以本机为准」（含本机默认值覆盖云端非默认值）与「取消」；完成首同步后（即便全默认且零收藏）冷重启 App，确认直接恢复同步、不重复弹窗。
+  - 切换 Apple ID 后，确认原本开启的同步开关自动关闭，并在下次打开 App（或当前前台）时提示一次，旧账号偏好与收藏不出现在新账号中。
 - [ ] **大文件下载与飞行模式**：大于 50 MB 云端音视频/长文按需下载超过 30 秒不提前超时；飞行模式下打开云端未下载文稿，确认超时等待时长是否可接受。
 
 ### 剪贴板、文件与外部集成
 
-- [ ] 从「文件」App 拷贝或拖入 `.json`、`.csv`、`.md`、`.swift` 等文本文件，确认按附件保存而非插入 `file://` 路径；拷贝/拖入 JPEG、HEIC、GIF 与含 HDR GainMap 照片，确认同秒连插不互相覆盖、原格式/动图/方向保留。
+- [ ] 从「文件」App 拷贝或拖入 `.json`、`.csv`、`.md`、`.swift` 等文本文件，确认按附件保存而非插入 `file://` 路径；拷贝/拖入 JPEG、HEIC、GIF 与含 HDR GainMap 照片，确认同秒连插不互相覆盖、原格式/动图/方向保留；新建/改名含 `👨‍💻`、`🏳️‍🌈` 等 ZWJ 字符的文稿与附件文件夹、粘贴含 ZWJ 的附件名，确认通过且 iCloud 同步正常。
 - [ ] 从「文件」App 打开 `Documents/` 下隐藏文件（如 `.gitignore`），确认原地登记不挪入「外部文稿」；独立外部单文件不显示「重新命名」，移除文案明确无损。
 - [ ] 挂载数千文件的文件夹，连续创建/改名并触发/取消全局替换统计，检查主线程流畅度。
 
@@ -391,13 +454,13 @@ xcodebuild -scheme MDMdE -xcconfig /path/to/Testing.xcconfig \
 - [ ] 文末无尾换行时点格式栏或按 `⌘B`/`⌘I`，标记插在文末不甩回行首；已闭合 YAML 头/代码块后回车的新空行可用格式栏；未闭合围栏内边写边换行，旧末行下圆角及时刷新；文末按两次回车切去别的 App 再回来，确认选区、撤销与空行保留。
 - [ ] 开行号检查文末空行行号、行首/行尾行内代码胶囊圆角不被裁；切换 OLED 纯黑模式滚到长文底部检查代码块接缝；中文拼音组字期间点地址栏 `×` 立即清空；实验 01 遗留真机项（第 7、13、14、16 题）与编辑菜单链接打开。
 - [ ] 预览点击中文、重名（`# a` / `# a-1` / `# a`）及特殊英文标题（`# content`、`# Links`、`# Images`、`# Name`）`#锚点` 与脚注链接，确认滚动精准且底部脚注不破坏并排滚动同步；浅色下打开 5 张以上 Mermaid 图的文稿，渲染途中切深色再切回浅色，确认无串色缓存且屏外图表正常重绘。
-- [ ] 长按工作区链接点「拷贝链接」确认无 `mdmde-asset://` 前缀；播放本地较大视频（含拖动进度条不阻塞同页图片）与预览音频。
+- [ ] 长按工作区链接点「拷贝链接」确认无 `mdmde-asset://` 前缀；播放本地较大视频（含拖动进度条不阻塞同页图片）与预览音频；在预览或并排模式下从外部改名/跨目录移动当前文稿，确认阅读位置不重置且相对路径图片仍正常加载。
 
 ### 界面、导航、键盘与打包
 
-- [ ] iPhone 竖屏编辑期间边缘右滑返回、点链接、切页或 `⌘W` 关页（含键盘收起动画中途释放会话），确认底部常驻文件面板与 5 键控制栏正常回归；在标签页总览关闭未保存/锁定文稿，确认淡出后补救框正常弹出且不锁死设置/共享。
-- [ ] 无障碍超大字号（AX3–AX5）下下滑收起顶栏，确认高度严格变小；手机竖屏与横屏收起顶栏后，点小胶囊下方留白（靠近顶栏底边）均可展开顶栏且不穿透给正文；浅色/深色切换检查已选标签胶囊边框与底色。
-- [ ] iPad 边栏展开状态下新建文稿后立即左滑「重新命名」，连续多次操作确认列表更新流畅、不闪退。
+- [ ] iPhone 竖屏编辑正文或开启查找栏期间边缘右滑返回、点链接、切页或 `⌘W` 关页（含键盘收起动画中途或查找未关闭时释放会话），确认底部常驻文件面板与 5 键控制栏正常回归；在标签页总览关闭未保存/锁定文稿，确认淡出后补救框正常弹出且不锁死设置/共享。
+- [ ] 无障碍超大字号（AX3–AX5）下下滑收起顶栏，确认高度严格变小；手机竖屏与横屏收起顶栏后，点小胶囊**上方与下方**留白（靠近顶栏上沿与底边）均可展开顶栏且不穿透给正文；浅色/深色切换检查已选标签胶囊边框与底色。
+- [ ] iPad 边栏展开状态下新建文稿后立即左滑「重新命名」，**随后左滑「删除」→ 弹窗确认**，连续多次操作确认列表更新流畅、不闪退。
 - [ ] iPad 宽屏与手机横屏标签栏：单起始页不显示 `×`、点左侧 `×` 不误触前标签、展开/收起边栏时当前标签自动居中；外接键盘在文件树中按方向键仅移动高亮、按回车打开。
 - [ ] iPad 双窗口同开一篇文稿，关闭窗口 1 后验证窗口 2 链接点击、Toast、保存失败提示与标签页重启恢复正常。
 - [ ] 归档正式 `.ipa`，解包确认不含 `samples/`、`demo.html`、`THIRD-PARTY-NOTICES.md`（阶段 4 后另确认 `dist/` 仅含白名单文件）。

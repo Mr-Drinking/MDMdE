@@ -581,7 +581,8 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertEqual(shared.favorites, ["iCloud:随笔/草稿.md"])
         XCTAssertEqual(shared.recent, ["iCloud:随笔/草稿.md"])
 
-        for _ in 0..<100 where loadingStore.isICloudContainerLoading {
+        // 状态落定后还要等一轮重新扫描才清理（`handleICloudStateChange`）：只等「不再加载」的话，可能正好赶在清理之前断言
+        for _ in 0..<100 where loadingStore.isICloudContainerLoading || !shared.favorites.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertFalse(loadingStore.isICloudContainerAvailable)
@@ -1227,8 +1228,11 @@ final class ICloudSyncTests: XCTestCase {
 
     func testOwnICloudContainerThrowsDisabledErrorInsteadOfExternalErrorWhenICloudOff() async throws {
         let env = try makeIsolatedDirectories()
+        // 自有容器按宿主 App 的包标识认（`WorkspaceStore.isOwnICloudContainerURL`）：用临时包标识跑测试时路径也要跟着变
+        let containerID = Bundle.main.bundleIdentifier.map { "iCloud.\($0)" } ?? ICloudSyncService.officialContainerIdentifier
+        let containerFolder = containerID.replacingOccurrences(of: ".", with: "~")
         let fakeOwnContainer = env.root.appending(
-            path: "Library/Mobile Documents/iCloud~io~github~mr-drinking~mdmde/Documents/笔记",
+            path: "Library/Mobile Documents/\(containerFolder)/Documents/笔记",
             directoryHint: .isDirectory
         )
         try FileManager.default.createDirectory(at: fakeOwnContainer, withIntermediateDirectories: true)

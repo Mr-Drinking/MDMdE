@@ -105,6 +105,9 @@
   总览用非懒加载的 `TabOverviewGridLayout` 保留长按菜单和系统重排；宽屏标签栏改回纯 SwiftUI 非惰性 `HStack` 配合 `.reorderable()` 与静态玻璃 `.glassEffect(.regular, in: Capsule())`（按下不整条回弹，见 `docs/decisions.md`；真机拖拽手感与重排未验证）。`.contextMenuPreview` 要包含名称，`.dragPreview` 只包含圆角缩略图。
 - `.navigationTransition(.zoom)` 的起点只能在呈现方：被呈现的一层只能从起点视图里长出来、缩回起点视图。要「页面缩进卡片、卡片放大成页面」
   这种两头都对得上的效果，自己动截图：不带系统动画弹出透明的全屏层，在里面把截图从整页的位置挪到卡片的位置（`TabOverviewHost`）。
+- 离开文稿前的存盘是异步的，回来以后不要再读 `currentIndex`、`selectedID`、`currentDocument`：这期间用户可能已经新开、切换或关掉了标签页，
+  导航会落到别的标签页上，或者把刚换了文稿的标签页当成原来那篇关掉（0.3.2 构建 36）。发起时记下「哪个标签页上的哪篇文稿」，
+  回来按标签页标识重新找，对不上就作废；收尾的闭包只用传给它的下标或标签页集合（`WindowModel.leaveDocument`、`closeTabs`）。
 
 ## sheet 与常驻文件面板
 

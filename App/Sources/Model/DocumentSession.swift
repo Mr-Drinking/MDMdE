@@ -740,6 +740,13 @@ final class DocumentSession {
         hasExternalConflict || savingTask != nil || hasUnsavedChanges
     }
 
+    /// 关标签页或同标签离开这篇文稿之前，要不要先存盘或让用户拿主意。
+    /// 原件已在别处被删时只有还留着没保存的改动才需要：没有改动就直接放行，会话照常清掉。
+    var needsAttentionBeforeLeaving: Bool {
+        if wasDeletedRemotely { return hasUnsavedChanges }
+        return hasUnsavedEditsOrConflict
+    }
+
     /// `flushSaveIfNeeded()` 返回 false 时这篇文稿离不开的原因，关页、切文稿的补救框按它给文案。
     var unsavedCloseReason: PendingUnsavedClose.Reason {
         if wasDeletedRemotely { return .deletedRemotely }
@@ -1791,7 +1798,7 @@ final class DocumentSessionPool {
     }
 
     /// 改名、移动或取消挂载外部工作区前，必须先等待受影响会话保存并关闭，杜绝写回旧路径复活文件。
-    /// 返回第一篇存不进去的文稿路径（比如外部修改冲突期间还有改动），全部关好时返回 nil。
+    /// 返回第一篇关不掉的文稿路径（改动存不进去、有冲突没处理、原件已被删但还有没保存的改动），全部关好时返回 nil。
     private func closeSessions(under prefix: String) async -> String? {
         let matching = sessions.keys.filter { WorkspacePathMigration.matches($0, prefix: prefix) }
         var closed: [(String, DocumentSession)] = []
@@ -1801,6 +1808,8 @@ final class DocumentSessionPool {
         for path in matching {
             guard let session = sessions[path] else { continue }
             if session.wasDeletedRemotely {
+                // 原件没了但还留着没保存的改动：不替用户放弃，挡住这次文件操作，让他先到那一页另存或放弃
+                guard !session.hasUnsavedChanges else { return path }
                 await session.discardAndCloseDocument()
                 closed.append((path, session))
                 continue

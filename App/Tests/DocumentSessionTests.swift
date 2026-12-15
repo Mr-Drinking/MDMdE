@@ -714,6 +714,205 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertTrue(standalone.isClosed)
     }
 
+    // MARK: - 修复重构计划 1B：原件被删或移走后的离开保护、保存期间的导航事务
+
+    func testLeaveAfterMovingOutPromptsInsteadOfDiscarding() async throws {
+        let env = try makeWindowEnvironment("leaveMovedOut")
+        let (store, shared, win) = (env.store, env.shared, env.win)
+        let pathA = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "甲")
+        let pathB = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "乙")
+        let urlA = try XCTUnwrap(store.url(for: pathA))
+        let originalA = try String(contentsOf: urlA, encoding: .utf8)
+
+        win.openFile(pathA)
+        let session = try XCTUnwrap(win.documentSession(for: pathA))
+        try await waitUntil { session.isLoaded }
+        session.applyExternalBatchReplacement("未保存的内容。")
+
+        // 外部把甲移出了工作区
+        let movedURL = env.outside.appending(path: "甲.md")
+        try FileManager.default.moveItem(at: urlA, to: movedURL)
+        await shared.handleExternalDocumentMove(oldPath: pathA, newURL: movedURL)
+        XCTAssertTrue(session.wasDeletedRemotely)
+
+        // 同标签换文稿：不能悄悄放弃，拦下问另存、放弃还是取消
+        win.openFile(pathB)
+        try await waitUntil { win.pendingUnsavedClose != nil }
+        XCTAssertEqual(win.pendingUnsavedClose?.path, pathA)
+        XCTAssertEqual(win.pendingUnsavedClose?.reason, .deletedRemotely)
+        XCTAssertEqual(win.currentDocument, pathA)
+        XCTAssertFalse(session.isClosed)
+        XCTAssertEqual(session.currentText, "未保存的内容。")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: urlA.path), "不能把改动写回旧路径，把移走的文稿重新写活")
+        XCTAssertEqual(try String(contentsOf: movedURL, encoding: .utf8), originalA)
+        win.pendingUnsavedClose = nil
+        try await waitUntil { !win.isSavingBeforeClose }
+
+        // 文件操作要关掉这篇时同样挡住，不替用户放弃
+        do {
+            try await shared.sessions.withClosedDocuments(at: [pathA]) {}
+            XCTFail("原件没了但还有没保存的改动，不能直接关掉会话")
+        } catch let error as FileOperationBlocked {
+            guard case .unsaved = error else { return XCTFail("应当报这篇文稿关不掉：\(error)") }
+        }
+        XCTAssertFalse(session.isClosed)
+
+        // 普通关标签页：同样拦下
+        let tabID = win.selectedID
+        win.closeTab(tabID)
+        try await waitUntil { win.pendingUnsavedClose != nil }
+        XCTAssertEqual(win.pendingUnsavedClose?.reason, .deletedRemotely)
+        XCTAssertTrue(win.tabs.contains { $0.id == tabID })
+        XCTAssertFalse(session.isClosed)
+
+        // 选另存一份：改动进「外部文稿」，标签页关掉，已经不在的文稿不进「最近关闭」
+        let request = try XCTUnwrap(win.pendingUnsavedClose)
+        win.resolveUnsavedClose(request, keepCopy: true)
+        try await waitUntil { !win.tabs.contains { $0.id == tabID } }
+        XCTAssertTrue(session.isClosed)
+        let copies = try FileManager.default.contentsOfDirectory(at: store.externalDocumentsFolderURL, includingPropertiesForKeys: nil)
+        let copy = try XCTUnwrap(copies.first { $0.lastPathComponent.hasPrefix("甲 (未保存的改动 ") })
+        XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "未保存的内容。\n")
+        XCTAssertFalse(win.recentlyClosed.contains { $0.documentPath == pathA })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: urlA.path))
+        XCTAssertEqual(try String(contentsOf: movedURL, encoding: .utf8), originalA)
+        try await waitUntil { shared.sessions.rawSession(for: pathA) == nil }
+    }
+
+    func testLeavingDeletedDocumentWithoutChangesOrAfterDiscard() async throws {
+        let env = try makeWindowEnvironment("leaveDeleted")
+        let (store, shared, win) = (env.store, env.shared, env.win)
+        let cleanPath = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "没改过")
+        let dirtyPath = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "改过")
+        let otherPath = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "另一篇")
+
+        // 没有改动：原件被删后直接离开，不弹框，会话照常清掉
+        win.openFile(cleanPath)
+        let clean = try XCTUnwrap(win.documentSession(for: cleanPath))
+        try await waitUntil { clean.isLoaded }
+        let cleanURL = try XCTUnwrap(store.url(for: cleanPath))
+        clean.document.onPresentedItemWillBeDeleted?()
+        try FileManager.default.removeItem(at: cleanURL)
+        await store.rescanAllWorkspacesAsync()
+        XCTAssertTrue(clean.wasDeletedRemotely)
+        win.openFile(otherPath)
+        try await waitUntil { win.currentDocument == otherPath }
+        XCTAssertNil(win.pendingUnsavedClose)
+        try await waitUntil { shared.sessions.rawSession(for: cleanPath) == nil }
+        XCTAssertTrue(clean.isClosed)
+        // 文件操作也不会被一篇没有改动的已删文稿挡住
+        try await shared.sessions.withClosedDocuments(at: [cleanPath]) {}
+
+        // 没有改动的已删文稿直接关标签页：不弹框，也不进「最近关闭」
+        let closedCleanPath = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "没改过二")
+        win.openFile(closedCleanPath, inNewTab: true)
+        let closedClean = try XCTUnwrap(win.documentSession(for: closedCleanPath))
+        try await waitUntil { closedClean.isLoaded }
+        closedClean.document.onPresentedItemWillBeDeleted?()
+        try FileManager.default.removeItem(at: try XCTUnwrap(store.url(for: closedCleanPath)))
+        await store.rescanAllWorkspacesAsync()
+        let closedCleanTab = win.selectedID
+        win.closeTab(closedCleanTab)
+        try await waitUntil { !win.tabs.contains { $0.id == closedCleanTab } }
+        XCTAssertNil(win.pendingUnsavedClose)
+        XCTAssertFalse(win.recentlyClosed.contains { $0.documentPath == closedCleanPath })
+        try await waitUntil { shared.sessions.rawSession(for: closedCleanPath) == nil }
+
+        // 有改动：关标签页被拦下；选放弃改动后关掉，不进「最近关闭」，也不留副本
+        win.openFile(dirtyPath, inNewTab: true)
+        let dirty = try XCTUnwrap(win.documentSession(for: dirtyPath))
+        try await waitUntil { dirty.isLoaded }
+        dirty.applyExternalBatchReplacement("删除前没保存的字。")
+        let dirtyURL = try XCTUnwrap(store.url(for: dirtyPath))
+        dirty.document.onPresentedItemWillBeDeleted?()
+        try FileManager.default.removeItem(at: dirtyURL)
+        await store.rescanAllWorkspacesAsync()
+        let dirtyTab = win.selectedID
+        XCTAssertEqual(win.currentDocument, dirtyPath)
+
+        win.closeAllTabs()
+        try await waitUntil { win.pendingUnsavedClose != nil }
+        XCTAssertEqual(win.pendingUnsavedClose?.path, dirtyPath)
+        XCTAssertEqual(win.pendingUnsavedClose?.reason, .deletedRemotely)
+        XCTAssertTrue(win.tabs.contains { $0.id == dirtyTab })
+        let request = try XCTUnwrap(win.pendingUnsavedClose)
+        win.resolveUnsavedClose(request, keepCopy: false)
+        try await waitUntil { !win.tabs.contains { $0.id == dirtyTab } }
+        XCTAssertTrue(dirty.isClosed)
+        XCTAssertFalse(win.recentlyClosed.contains { $0.documentPath == dirtyPath }, "已删的文稿不进「最近关闭」")
+        XCTAssertTrue(win.recentlyClosed.contains { $0.documentPath == otherPath }, "一起关掉的其他文稿照常记进「最近关闭」")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dirtyURL.path))
+        let externalFolder = store.externalDocumentsFolderURL
+        let copies = (try? FileManager.default.contentsOfDirectory(at: externalFolder, includingPropertiesForKeys: nil)) ?? []
+        XCTAssertFalse(copies.contains { $0.lastPathComponent.hasPrefix("改过 (未保存的改动 ") })
+    }
+
+    func testSwitchTabDuringSaveDoesNotOverwriteNewTab() async throws {
+        let env = try makeWindowEnvironment("switchDuringSave")
+        let (store, win) = (env.store, env.win)
+        let pathA = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "甲")
+        let pathB = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "乙")
+        let pathC = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "丙")
+        let pathD = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "丁")
+
+        win.openFile(pathA)
+        let sessionA = try XCTUnwrap(win.documentSession(for: pathA))
+        try await waitUntil { sessionA.isLoaded }
+        sessionA.applyExternalBatchReplacement("新输入。")
+        let firstTab = win.selectedID
+
+        // 同标签换到乙：甲要先存盘（异步）。存盘期间又新开了一个标签页
+        win.openFile(pathB)
+        XCTAssertTrue(win.isSavingBeforeClose)
+        win.newTab(page: .document(pathC), animated: false)
+        let secondTab = win.selectedID
+        try await waitUntil { !win.isSavingBeforeClose }
+
+        XCTAssertEqual(win.selectedID, secondTab)
+        XCTAssertEqual(win.currentDocument, pathC, "存盘回来不能把导航落到后来新开的标签页上")
+        XCTAssertEqual(win.tabs.first { $0.id == firstTab }?.documentPath, pathB, "导航落在发起它的那个标签页上")
+        XCTAssertEqual(win.tabs.count, 2)
+        XCTAssertEqual(try String(contentsOf: try XCTUnwrap(store.url(for: pathA)), encoding: .utf8), "新输入。\n")
+
+        // 原地打开的外部文稿关页前总要先存盘确认：标签页在待关队列里的这一拍，再往这个标签页里开别的文稿
+        let standaloneURL = env.outside.appending(path: "外部.md")
+        try Data("外部正文。\n".utf8).write(to: standaloneURL)
+        let standalonePath = try await store.registerExternalSingleFile(url: standaloneURL)
+        win.openFile(standalonePath, inNewTab: true)
+        let standalone = try XCTUnwrap(win.documentSession(for: standalonePath))
+        try await waitUntil { standalone.isLoaded }
+        let standaloneTab = win.selectedID
+        XCTAssertEqual(win.currentDocument, standalonePath)
+
+        win.closeTab(standaloneTab)
+        XCTAssertTrue(win.isSavingBeforeClose)
+        win.openFile(pathD)
+        try await waitUntil { !win.isSavingBeforeClose }
+        XCTAssertFalse(win.tabs.contains { $0.id == standaloneTab })
+        XCTAssertEqual(win.recentlyClosed.first?.documentPath, standalonePath, "关掉的是原来那篇外部文稿，不是后来点开的那篇")
+        XCTAssertFalse(win.recentlyClosed.contains { $0.documentPath == pathD })
+        XCTAssertFalse(win.tabs.contains { $0.documentPath == pathD })
+    }
+
+    private func makeWindowEnvironment(
+        _ label: String
+    ) throws -> (root: URL, outside: URL, store: WorkspaceStore, shared: SharedAppStore, win: WindowModel) {
+        let suite = "mdmde.\(label).\(UUID().uuidString)"
+        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let docs = root.appending(path: "Documents", directoryHint: .isDirectory)
+        let outside = root.appending(path: "Outside", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: docs)
+        let shared = SharedAppStore(store: store, defaults: defaults)
+        let win = WindowModel(shared: shared, isPrimaryWindow: false)
+        return (root, outside, store, shared, win)
+    }
+
     private func makeDocument() throws -> (directory: URL, url: URL) {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

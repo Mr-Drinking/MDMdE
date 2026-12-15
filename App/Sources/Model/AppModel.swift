@@ -1887,7 +1887,7 @@ final class WindowModel {
 
         for path in paths {
             if let session = sessions.existingSession(for: path), session.isLoaded {
-                guard !session.requiresUTF8Conversion, !session.hasExternalConflict else { continue }
+                guard !session.requiresUTF8Conversion, !session.hasExternalConflict, !session.wasDeletedRemotely else { continue }
                 openTexts[path] = session.currentText
             } else if !store.isCloudOnlyFile(path) {
                 diskURLs[path] = store.url(for: path)
@@ -2136,13 +2136,13 @@ final class WindowModel {
             guard tabs.indices.contains(currentIndex) else { return }
             var h = tabs[currentIndex].history
             guard h.goBack() else { return }
-            leaveCurrentDocumentIfNeeded {
-                guard self.tabs.indices.contains(self.currentIndex) else { return }
-                var liveHistory = self.tabs[self.currentIndex].history
+            leaveCurrentDocumentIfNeeded { tabIndex in
+                var liveHistory = self.tabs[tabIndex].history
                 if liveHistory.goBack() {
-                    self.captureCurrentTabSnapshot()
+                    // 存盘期间可能已经切到别的标签页：这时不拍照，拍到的会是别的页面
+                    if self.tabs[tabIndex].id == self.selectedID { self.captureCurrentTabSnapshot() }
                     withAnimation(.snappy(duration: 0.22)) {
-                        self.tabs[self.currentIndex].history = liveHistory
+                        self.tabs[tabIndex].history = liveHistory
                     }
                     self.shared.pruneAllUnusedSessions()
                 }
@@ -2169,13 +2169,12 @@ final class WindowModel {
             guard tabs.indices.contains(currentIndex) else { return }
             var h = tabs[currentIndex].history
             guard h.goForward() else { return }
-            leaveCurrentDocumentIfNeeded {
-                guard self.tabs.indices.contains(self.currentIndex) else { return }
-                var liveHistory = self.tabs[self.currentIndex].history
+            leaveCurrentDocumentIfNeeded { tabIndex in
+                var liveHistory = self.tabs[tabIndex].history
                 if liveHistory.goForward() {
-                    self.captureCurrentTabSnapshot()
+                    if self.tabs[tabIndex].id == self.selectedID { self.captureCurrentTabSnapshot() }
                     withAnimation(.snappy(duration: 0.22)) {
-                        self.tabs[self.currentIndex].history = liveHistory
+                        self.tabs[tabIndex].history = liveHistory
                     }
                     self.shared.pruneAllUnusedSessions()
                 }
@@ -2207,11 +2206,10 @@ final class WindowModel {
         dismissKeyboard()
         var h = tabs[currentIndex].history
         guard h.jump(to: index) else { return }
-        leaveCurrentDocumentIfNeeded {
-            guard self.tabs.indices.contains(self.currentIndex) else { return }
-            var liveHistory = self.tabs[self.currentIndex].history
+        leaveCurrentDocumentIfNeeded { tabIndex in
+            var liveHistory = self.tabs[tabIndex].history
             if liveHistory.jump(to: index) {
-                withAnimation(.snappy(duration: 0.2)) { self.tabs[self.currentIndex].history = liveHistory }
+                withAnimation(.snappy(duration: 0.2)) { self.tabs[tabIndex].history = liveHistory }
                 self.shared.pruneAllUnusedSessions()
             }
         }
@@ -2242,11 +2240,10 @@ final class WindowModel {
         if tabs.indices.contains(currentIndex) {
             var h = tabs[currentIndex].history
             if h.goBack() {
-                leaveCurrentDocumentIfNeeded {
-                    guard self.tabs.indices.contains(self.currentIndex) else { return }
-                    var liveHistory = self.tabs[self.currentIndex].history
+                leaveCurrentDocumentIfNeeded { tabIndex in
+                    var liveHistory = self.tabs[tabIndex].history
                     if liveHistory.goBack() {
-                        self.tabs[self.currentIndex].history = liveHistory
+                        self.tabs[tabIndex].history = liveHistory
                         self.shared.pruneAllUnusedSessions()
                     }
                 }
@@ -2258,11 +2255,11 @@ final class WindowModel {
             return
         }
         if tabs.indices.contains(currentIndex), currentPage != .startPage {
-            leaveCurrentDocumentIfNeeded {
-                guard self.tabs.indices.contains(self.currentIndex), self.currentPage != .startPage else { return }
-                var liveHistory = self.tabs[self.currentIndex].history
+            leaveCurrentDocumentIfNeeded { tabIndex in
+                guard self.tabs[tabIndex].currentPage != .startPage else { return }
+                var liveHistory = self.tabs[tabIndex].history
                 liveHistory.prependAndJumpToRoot(TabHistoryEntry(page: .startPage, display: .edit))
-                self.tabs[self.currentIndex].history = liveHistory
+                self.tabs[tabIndex].history = liveHistory
                 self.shared.pruneAllUnusedSessions()
             }
         }
@@ -2273,11 +2270,10 @@ final class WindowModel {
         dismissKeyboard()
         var h = tabs[currentIndex].history
         guard h.goForward() else { return }
-        leaveCurrentDocumentIfNeeded {
-            guard self.tabs.indices.contains(self.currentIndex) else { return }
-            var liveHistory = self.tabs[self.currentIndex].history
+        leaveCurrentDocumentIfNeeded { tabIndex in
+            var liveHistory = self.tabs[tabIndex].history
             if liveHistory.goForward() {
-                self.tabs[self.currentIndex].history = liveHistory
+                self.tabs[tabIndex].history = liveHistory
                 self.shared.pruneAllUnusedSessions()
             }
         }
@@ -2377,7 +2373,10 @@ final class WindowModel {
     }
 
     func closeTab(_ id: UUID) {
-        closeAfterSavingStandaloneTabs([id]) { self.finishClosingTab(id) }
+        closeAfterSavingStandaloneTabs([id]) { outcome in
+            guard outcome.tabIDs.contains(id), let tab = self.tabs.first(where: { $0.id == id }) else { return }
+            self.finishClosingTab(id, recordInHistory: outcome.recordsInHistory(tab))
+        }
     }
 
     /// 关闭已被远端删除的文稿标签页：跳过存盘与历史记录，由会话池按多窗口引用计数仅在无其他标签页引用时清理会话。
@@ -2431,13 +2430,14 @@ final class WindowModel {
     func closeOtherTabs(except keepID: UUID) {
         guard tabs.contains(where: { $0.id == keepID }) else { return }
         let ids = Set(tabs.map(\.id)).subtracting([keepID])
-        closeAfterSavingStandaloneTabs(ids) {
+        closeAfterSavingStandaloneTabs(ids) { outcome in
             guard self.tabs.contains(where: { $0.id == keepID }) else { return }
-            for tab in self.tabs where ids.contains(tab.id) {
+            let closing = outcome.tabIDs
+            for tab in self.tabs where closing.contains(tab.id) {
                 self.tabSnapshots.removeValue(forKey: tab.id)
-                self.recordClosed(tab)
+                if outcome.recordsInHistory(tab) { self.recordClosed(tab) }
             }
-            self.tabs.removeAll { ids.contains($0.id) }
+            self.tabs.removeAll { closing.contains($0.id) }
             self.selectedID = keepID
             self.shared.pruneAllUnusedSessions()
         }
@@ -2446,14 +2446,15 @@ final class WindowModel {
     func closeAllTabs() {
         dismissKeyboard()
         let ids = Set(tabs.map(\.id))
-        closeAfterSavingStandaloneTabs(ids) {
-            for tab in self.tabs.reversed() where ids.contains(tab.id) {
-                self.recordClosed(tab)
+        closeAfterSavingStandaloneTabs(ids) { outcome in
+            let closing = outcome.tabIDs
+            for tab in self.tabs.reversed() where closing.contains(tab.id) {
+                if outcome.recordsInHistory(tab) { self.recordClosed(tab) }
                 self.tabSnapshots.removeValue(forKey: tab.id)
             }
-            let remaining = self.tabs.filter { !ids.contains($0.id) }
+            let remaining = self.tabs.filter { !closing.contains($0.id) }
             self.tabs = remaining.isEmpty ? [BrowserTab()] : remaining
-            if ids.contains(self.selectedID) { self.selectedID = self.tabs[0].id }
+            if !self.tabs.contains(where: { $0.id == self.selectedID }) { self.selectedID = self.tabs[0].id }
             self.requestOverviewDismiss()
             self.shared.pruneAllUnusedSessions()
         }
@@ -2469,49 +2470,112 @@ final class WindowModel {
         return false
     }
 
-    private func leaveCurrentDocumentIfNeeded(before navigate: @escaping () -> Void) {
-        guard tabs.indices.contains(currentIndex),
-              let leavingDoc = currentDocument,
-              !isDocumentReferencedOutside(leavingDoc, excludingTabIDs: [selectedID]),
+    /// 同标签离开当前文稿（换文稿、前进、后退、回起始页）之前先把它安顿好：有改动先存盘，存不进、有冲突没处理、
+    /// 原件已在别处被删时拦下来问用户。安顿好之后才调用 `navigate`，传给它来源标签页此刻的下标。
+    ///
+    /// 这笔导航绑定的是「发起时的那个标签页上的那篇文稿」。存盘是异步的，回来时用户可能已经新开或切到了别的标签页，
+    /// 所以 `navigate` 里只能按传进去的下标改标签页，不能再读 `currentIndex`、`selectedID`。
+    private func leaveCurrentDocumentIfNeeded(before navigate: @escaping (_ tabIndex: Int) -> Void) {
+        guard tabs.indices.contains(currentIndex) else { return }
+        leaveDocument(currentDocument, inTab: selectedID, before: navigate)
+    }
+
+    /// - Parameters:
+    ///   - expectedDocument: 发起导航时来源标签页显示的文稿（起始页为 nil）。到执行时标签页已经不在这一页，导航就作废。
+    ///   - sourceTabID: 发起导航的标签页。重试（补救框处理完之后）原样带回这两个值，不重新读当前选中的标签页。
+    private func leaveDocument(
+        _ expectedDocument: String?,
+        inTab sourceTabID: UUID,
+        before navigate: @escaping (_ tabIndex: Int) -> Void
+    ) {
+        // 正在存盘或待关的标签页不接新的导航：否则它会先被改成别的文稿，再被当成原来那篇关掉
+        guard !pendingTabClosures.contains(sourceTabID) else { return }
+        guard let tabIndex = tabs.firstIndex(where: { $0.id == sourceTabID }),
+              tabs[tabIndex].documentPath == expectedDocument
+        else { return }
+        guard let leavingDoc = expectedDocument,
+              !isDocumentReferencedOutside(leavingDoc, excludingTabIDs: [sourceTabID]),
               let session = sessions.existingSession(for: leavingDoc),
-              !session.wasDeletedRemotely,
-              session.hasUnsavedEditsOrConflict
+              session.needsAttentionBeforeLeaving
         else {
-            navigate()
+            navigate(tabIndex)
             return
         }
-        guard !pendingTabClosures.contains(selectedID) else { return }
-        let tabID = selectedID
-        pendingTabClosures.insert(tabID)
+        pendingTabClosures.insert(sourceTabID)
         isSavingBeforeClose = true
         dismissKeyboard()
         let retry: () -> Void = { [weak self] in
-            self?.leaveCurrentDocumentIfNeeded(before: navigate)
+            self?.leaveDocument(expectedDocument, inTab: sourceTabID, before: navigate)
         }
         Task {
             defer {
-                pendingTabClosures.remove(tabID)
+                pendingTabClosures.remove(sourceTabID)
                 isSavingBeforeClose = !pendingTabClosures.isEmpty
             }
             if let liveSession = sessions.existingSession(for: leavingDoc), !(await liveSession.flushSaveIfNeeded()) {
+                // 原件已被删时 flushSaveIfNeeded 直接返回 false，不会往旧路径上写
+                if selectedID != sourceTabID, tabs.contains(where: { $0.id == sourceTabID }) { selectTab(sourceTabID) }
+                requestOverviewDismiss()
                 pendingUnsavedClose = PendingUnsavedClose(path: leavingDoc, reason: liveSession.unsavedCloseReason, retry: retry)
                 return
             }
-            navigate()
+            // 存盘期间标签页可能被关掉、挪了位置，或者已经不在那篇文稿上：按标识重新找，对不上就作废
+            guard let liveIndex = tabs.firstIndex(where: { $0.id == sourceTabID }),
+                  tabs[liveIndex].documentPath == expectedDocument
+            else { return }
+            navigate(liveIndex)
         }
     }
 
-    private func closeAfterSavingStandaloneTabs(_ ids: Set<UUID>, close: @escaping () -> Void) {
+    /// 关一批标签页这笔事务核对过的结果，交给收尾的闭包。
+    private struct TabCloseOutcome {
+        /// 还停在发起时那一页上、可以关掉的标签页。存盘期间换了文稿的不在里面。
+        let tabIDs: Set<UUID>
+        /// 原件已在别处被删或移走的文稿：关掉时不记进「最近关闭」（重新打开也打不开）。
+        let deletedDocuments: Set<String>
+
+        func recordsInHistory(_ tab: BrowserTab) -> Bool {
+            guard let path = tab.documentPath else { return true }
+            return !deletedDocuments.contains(path)
+        }
+    }
+
+    /// 关标签页之前先把里面的文稿安顿好（见 `leaveDocument`），然后调用 `close`。
+    private func closeAfterSavingStandaloneTabs(_ ids: Set<UUID>, close: @escaping (TabCloseOutcome) -> Void) {
+        // 这笔关闭绑定的是「哪个标签页上的哪一页」：存盘期间标签页换了文稿，就不再关它
+        let expectedPages = Dictionary(
+            tabs.filter { ids.contains($0.id) }.map { ($0.id, $0.currentPage) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        closeTabs(expecting: expectedPages, deletedDocuments: [], close: close)
+    }
+
+    private func closeTabs(
+        expecting expectedPages: [UUID: TabPage],
+        deletedDocuments knownDeleted: Set<String>,
+        close: @escaping (TabCloseOutcome) -> Void
+    ) {
+        let ids = Set(expectedPages.keys)
         guard pendingTabClosures.isDisjoint(with: ids) else { return }
-        let documents = Set(tabs.filter { ids.contains($0.id) }.compactMap(\.documentPath))
+        func stillOnExpectedPage(_ tab: BrowserTab) -> Bool { expectedPages[tab.id] == tab.currentPage }
+        let documents = Set(tabs.filter(stillOnExpectedPage).compactMap(\.documentPath))
+        // 会话一放弃就不在池子里了，所以哪些文稿的原件已被删要在这里记下，重试时接着带上
+        let deletedDocuments = knownDeleted.union(
+            documents.filter { sessions.existingSession(for: $0)?.wasDeletedRemotely == true }
+        )
+        func outcome() -> TabCloseOutcome {
+            TabCloseOutcome(tabIDs: Set(tabs.filter(stillOnExpectedPage).map(\.id)), deletedDocuments: deletedDocuments)
+        }
         let pathsToFlush = documents.filter { path in
             // 其他窗口或本窗口保留的标签页仍打开该文稿时，不提前关闭也不阻断当前标签关闭
             guard !isDocumentReferencedOutside(path, excludingTabIDs: ids) else { return false }
-            guard let session = sessions.existingSession(for: path), !session.wasDeletedRemotely else { return false }
-            return store.isStandaloneFile(at: path) || session.hasUnsavedEditsOrConflict
+            guard let session = sessions.existingSession(for: path) else { return false }
+            // 原件已被删：没有改动就直接关；还有没保存的改动要拦下来问
+            if session.wasDeletedRemotely { return session.needsAttentionBeforeLeaving }
+            return store.isStandaloneFile(at: path) || session.needsAttentionBeforeLeaving
         }.sorted()
         guard !pathsToFlush.isEmpty else {
-            close()
+            close(outcome())
             return
         }
 
@@ -2520,9 +2584,10 @@ final class WindowModel {
         // 弹框会挂到正在弹出的面板上，弹不出来，面板也跟着不见（0.2.3 验收 4.6，iPhone 竖屏）
         isSavingBeforeClose = true
         dismissKeyboard()
-        // 处理完存不进原件的那一篇后接着关（在 Task 外面建，免得弱引用和 Task 隐式持有的强引用混在一起）
+        // 处理完离不开的那一篇后接着关（在 Task 外面建，免得弱引用和 Task 隐式持有的强引用混在一起）。
+        // 重试原样带回发起时的标签页和页面，不重新读一遍
         let retry: () -> Void = { [weak self] in
-            self?.closeAfterSavingStandaloneTabs(ids, close: close)
+            self?.closeTabs(expecting: expectedPages, deletedDocuments: deletedDocuments, close: close)
         }
         Task {
             defer {
@@ -2538,7 +2603,7 @@ final class WindowModel {
                     return
                 }
             }
-            close()
+            close(outcome())
         }
     }
 
@@ -2722,12 +2787,10 @@ final class WindowModel {
             return
         }
 
-        leaveCurrentDocumentIfNeeded {
+        leaveCurrentDocumentIfNeeded { tabIndex in
             withAnimation(.snappy(duration: 0.22)) {
-                if self.tabs.indices.contains(self.currentIndex) {
-                    self.tabs[self.currentIndex].navigate(to: .document(path), display: display)
-                    self.tabs[self.currentIndex].pathForwardStack.removeAll()
-                }
+                self.tabs[tabIndex].navigate(to: .document(path), display: display)
+                self.tabs[tabIndex].pathForwardStack.removeAll()
             }
             self.retrySessionIfFailed(path)
             self.shared.pruneAllUnusedSessions()

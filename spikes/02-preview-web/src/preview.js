@@ -285,30 +285,37 @@ md.core.ruler.push('source_lines', (state) => {
   }
 });
 
-// GitHub 风格标题锚点 ID，让页内目录 `#标题` 链接可精准跳转（同名标题顺延 -1、-2）。
-function slugifyHeading(text) {
-  return String(text || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
-    .replace(/\s+/g, '-');
-}
+// 标题锚点，规则同 GitHub（github-slugger）：转小写；只留字母、组合附加符号、十进制数字、连接标点（如 _）、
+// 连字符和 ASCII 空格（全角空格、标点、表情都去掉）；空格逐个换成连字符，不合并、不去首尾。
+// 同名标题顺延 -1、-2；顺延出来的号和已有的撞了（# a、# a-1、# a）就接着往后数，保证不重复。
+// id 带 user-content- 前缀（同 GitHub）：不和外壳的 <article id="content"> 撞名，也不会被 DOMPurify 当成
+// DOM Clobbering 删掉（# Links、# Images、# Name 这类标题）。链接照常写不带前缀的 #slug，由 anchorTarget 解析。
+const HEADING_ID_PREFIX = 'user-content-';
+const SLUG_STRIP = /[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\- ]/gu;
+const slugifyHeading = (text) => String(text || '').toLowerCase().replace(SLUG_STRIP, '').replace(/ /g, '-');
+// 标题的纯文字：GitHub 取渲染后标题的文字内容，图片的替代文字不算，行内代码算。
+// 公式按源码算（GitHub 上未核对；语言服务不认公式语法，也是当成普通文字算的）
+const HEADING_TEXT_TOKENS = new Set(['text', 'code_inline', 'math_inline', 'math_inline_display']);
 md.core.ruler.push('heading_anchors', (state) => {
-  const seen = new Map();
+  const occurrences = new Map();
   const tokens = state.tokens;
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i].type !== 'heading_open' || tokens[i].attrGet('id')) continue;
     const inline = tokens[i + 1];
     if (!inline || inline.type !== 'inline') continue;
     const plain = (inline.children || [])
-      .filter((t) => t.type === 'text' || t.type === 'code_inline')
+      .filter((t) => HEADING_TEXT_TOKENS.has(t.type))
       .map((t) => t.content)
       .join('');
     const base = slugifyHeading(plain);
-    if (!base) continue;
-    const count = seen.get(base) || 0;
-    seen.set(base, count + 1);
-    tokens[i].attrSet('id', count === 0 ? base : `${base}-${count}`);
+    let slug = base;
+    while (occurrences.has(slug)) {
+      const n = occurrences.get(base) + 1;
+      occurrences.set(base, n);
+      slug = `${base}-${n}`;
+    }
+    occurrences.set(slug, 0);
+    if (slug) tokens[i].attrSet('id', HEADING_ID_PREFIX + slug);
   }
 });
 
@@ -606,44 +613,65 @@ function enqueueMermaidRender(task) {
   return next;
 }
 
-async function renderSingleMermaidBlock(mermaid, block, theme, gen) {
-  if (gen !== undefined && gen !== renderGeneration) return false;
+function showMermaidSvg(block, svg) {
+  block.innerHTML = svg;
+  block.classList.add('mermaid-done');
+  applyMermaidSvgSizing(block);
+}
+
+function showCachedMermaid(block, cacheKey) {
+  const cached = cacheGet(mermaidCache, cacheKey);
+  if (cached === undefined) return false;
+  showMermaidSvg(block, cached);
+  return true;
+}
+
+// 画一张图。isCurrent 判断这一轮还算不算数（见 startMermaidRender）。
+// mermaid.initialize 改的是全局配置，Mermaid 画图途中还会反复读它：initialize 必须和 render 放在同一个串行任务里，
+// 否则画到一半切了深浅色，排着队的图会按新主题画、却存进旧主题的缓存键，切回来就拿到颜色不对的图。
+function renderSingleMermaidBlock(mermaid, block, theme, isCurrent) {
+  const live = () => isCurrent() && block.isConnected;
+  if (!live()) return Promise.resolve(false);
   const pending = block.querySelector('pre.mermaid-pending');
   const source = pending ? pending.textContent : (block.__source || '');
   block.__source = source;
   const cacheKey = `${theme}:${source}`;
-  const cached = cacheGet(mermaidCache, cacheKey);
-  if (cached !== undefined) {
-    block.innerHTML = cached;
-    block.classList.add('mermaid-done');
-    applyMermaidSvgSizing(block);
-    return true;
-  }
+  if (showCachedMermaid(block, cacheKey)) return Promise.resolve(true);
   return enqueueMermaidRender(async () => {
-    if (gen !== undefined && gen !== renderGeneration) return false;
-    const rechecked = cacheGet(mermaidCache, cacheKey);
-    if (rechecked !== undefined) {
-      block.innerHTML = rechecked;
-      block.classList.add('mermaid-done');
-      applyMermaidSvgSizing(block);
-      return true;
-    }
+    if (!live()) return false;
+    if (showCachedMermaid(block, cacheKey)) return true;
+    let svg;
     try {
-      const { svg } = await mermaid.render('mmd-' + (mermaidSeq++), source);
-      if (gen !== undefined && gen !== renderGeneration) return false;
-      block.innerHTML = svg;
-      block.classList.add('mermaid-done');
-      applyMermaidSvgSizing(block);
-      cacheSet(mermaidCache, cacheKey, block.innerHTML, MAX_MERMAID_CACHE);
-      return true;
+      mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme });
+      ({ svg } = await mermaid.render('mmd-' + (mermaidSeq++), source));
     } catch (e) {
+      if (!live()) return false;
       block.innerHTML = `<pre class="mermaid-error">${escapeHtml(String((e && e.message) || e))}</pre>`;
       return false;
     }
+    // 按本任务的主题画的，缓存键和内容一致：这一轮已经作废也先存起来，切回这个主题时用得上
+    cacheSet(mermaidCache, cacheKey, svg, MAX_MERMAID_CACHE);
+    if (!live()) return false;
+    showMermaidSvg(block, svg);
+    return true;
   });
 }
 
-async function renderMermaid(root, gen) {
+// Mermaid 的渲染按「轮」算：render() 和切换深浅色各开一轮，新的一轮开始，没画完的旧一轮就作废。
+// 轮次单独计数，不动 renderGeneration：动了会打断正在进行的公式渲染、断开屏外公式的按需渲染，
+// render() 也会因此提前返回、漏发 rendered。
+let mermaidGeneration = 0;
+let latestMermaidRun = null; // 最近一轮的 Promise，render() 等它画完再上报、收尾
+
+function startMermaidRender(root, gen) {
+  const mmdGen = ++mermaidGeneration;
+  const run = renderMermaid(root, () => gen === renderGeneration && mmdGen === mermaidGeneration);
+  latestMermaidRun = run;
+  return run;
+}
+
+// 返回这一页的图数（上限以内）。屏外的图交给 IntersectionObserver，滚到附近再画
+async function renderMermaid(root, isCurrent) {
   if (mermaidObserver) {
     mermaidObserver.disconnect();
     mermaidObserver = null;
@@ -655,18 +683,13 @@ async function renderMermaid(root, gen) {
     allBlocks[k].innerHTML = '<pre class="mermaid-error">图表数量超出单页上限（40）</pre>';
   }
   const mermaid = await loadMermaid();
-  if (gen !== undefined && gen !== renderGeneration) return 0;
+  if (!isCurrent()) return blocks.length;
   const theme = isDark() ? 'dark' : 'default';
-  mermaid.initialize({
-    startOnLoad: false,
-    securityLevel: 'strict',
-    theme,
-  });
 
   if (blocks.length <= 4 || typeof IntersectionObserver !== 'function') {
     for (const block of blocks) {
-      await renderSingleMermaidBlock(mermaid, block, theme, gen);
-      if (gen !== undefined && gen !== renderGeneration) return 0;
+      await renderSingleMermaidBlock(mermaid, block, theme, isCurrent);
+      if (!isCurrent()) break;
     }
     return blocks.length;
   }
@@ -676,35 +699,37 @@ async function renderMermaid(root, gen) {
   for (const block of blocks) {
     const rect = block.getBoundingClientRect();
     if (rect.top < vh * 1.6 && rect.bottom > -vh * 0.5) {
-      await renderSingleMermaidBlock(mermaid, block, theme, gen);
+      await renderSingleMermaidBlock(mermaid, block, theme, isCurrent);
     } else {
       pending.push(block);
     }
-    if (gen !== undefined && gen !== renderGeneration) return 0;
+    if (!isCurrent()) return blocks.length;
   }
   if (pending.length) {
-    mermaidObserver = new IntersectionObserver((entries) => {
-      if (gen !== undefined && gen !== renderGeneration) {
-        mermaidObserver?.disconnect();
+    const observer = new IntersectionObserver((entries) => {
+      if (!isCurrent()) {
+        observer.disconnect();
         return;
       }
       for (const entry of entries) {
         if (!entry.isIntersecting) continue;
-        mermaidObserver?.unobserve(entry.target);
-        void renderSingleMermaidBlock(mermaid, entry.target, theme, gen);
+        observer.unobserve(entry.target);
+        void renderSingleMermaidBlock(mermaid, entry.target, theme, isCurrent);
       }
     }, { rootMargin: '800px 0px' });
-    for (const b of pending) mermaidObserver.observe(b);
+    mermaidObserver = observer;
+    for (const b of pending) observer.observe(b);
   }
   return blocks.length;
 }
 
+// 深浅色变了只重画 Mermaid：另开一轮，用新主题从视口附近画起，屏外的图滚到附近再画
 const darkSchemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
 if (darkSchemeQuery && typeof darkSchemeQuery.addEventListener === 'function') {
   darkSchemeQuery.addEventListener('change', () => {
     const root = document.getElementById('content');
     if (root && root.querySelector('.mermaid-block')) {
-      renderMermaid(root, renderGeneration);
+      startMermaidRender(root, renderGeneration).catch(() => {});
     }
   });
 }
@@ -812,6 +837,43 @@ if (hasDirectHandler || !isInNativeWebView) {
   }, { passive: true });
 }
 
+// ---- 页内锚点 ----
+
+// 页内锚点（不带 #，可以是百分号编码）→ 目标元素，找不到返回 null。
+// 先找带前缀的标题（大小写不同也算，标题的 id 全是小写），再在正文里找原样的 id、name：脚注（fn1、fnref1）
+// 和原始 HTML 的锚点不加前缀。只在 #content 里面找，#content 不会命中外壳的 <article>。
+function anchorTarget(rawId) {
+  const root = document.getElementById('content');
+  if (!root || typeof rawId !== 'string') return null;
+  let id = rawId;
+  try { id = decodeURIComponent(rawId); } catch (e) { /* 非法编码按原样找 */ }
+  if (!id) return null;
+  const inContent = (el) => (el && el !== root && root.contains(el) ? el : null);
+  const heading = inContent(document.getElementById(HEADING_ID_PREFIX + id))
+    || inContent(document.getElementById(HEADING_ID_PREFIX + id.toLowerCase()));
+  if (heading) return heading;
+  if (typeof CSS === 'undefined' || !CSS.escape) return null;
+  const value = CSS.escape(id);
+  return root.querySelector(`[id="${value}"]`) || root.querySelector(`[name="${value}"]`);
+}
+
+// 滚到页内锚点，目标贴到顶部避让处；behavior 原样交给 window.scrollTo，默认平滑。
+// 找不到目标时，空锚点和 #top 回到页首（同浏览器的默认行为），其余不动。返回滚没滚。
+function scrollToAnchor(rawId, options) {
+  const behavior = (options && options.behavior) || 'smooth';
+  const target = anchorTarget(rawId);
+  let top = 0;
+  if (target) {
+    top = Math.max(0, topOf(target) - scrollAnchorOffset);
+  } else {
+    let id = String(rawId || '');
+    try { id = decodeURIComponent(id); } catch (e) { /* 按原样比 */ }
+    if (id !== '' && id.toLowerCase() !== 'top') return false;
+  }
+  window.scrollTo({ top, behavior });
+  return true;
+}
+
 // 链接点按交给宿主决定：拦截 <a>、<area> 与 SVG xlink:href，页内 # 锚点由脚本接管滚动。
 document.addEventListener('click', (event) => {
   const targetEl = event.target && event.target.closest ? event.target.closest('a, area') : null;
@@ -821,17 +883,10 @@ document.addEventListener('click', (event) => {
     || targetEl.getAttribute('xlink:href');
   if (!href) return;
   event.preventDefault();
-  if (href.startsWith('#')) { // 页内锚点（脚注、标题）：设置了 <base> 后不能交给默认行为
-    let target = null;
-    try {
-      const id = decodeURIComponent(href.slice(1));
-      target = document.getElementById(id)
-        || (typeof CSS !== 'undefined' && CSS.escape ? document.querySelector(`[name="${CSS.escape(id)}"]`) : null);
-    } catch (e) { /* 忽略非法编码 */ }
-    if (target) {
-      const targetY = Math.max(0, topOf(target) - scrollAnchorOffset);
-      window.scrollTo({ top: targetY, behavior: 'smooth' });
-    }
+  if (href.startsWith('#')) {
+    // 页内锚点（标题、脚注）：设置了 <base> 后不能交给默认行为。App 里桥接脚本（PreviewWebView 的
+    // clientBridgeScript）对 # 链接只拦默认行为，解析和滚动都在这里做，两边不会抢同一段滚动
+    scrollToAnchor(href.slice(1));
     return;
   }
   if (hasDirectHandler || !isInNativeWebView) {
@@ -880,7 +935,13 @@ async function render(markdown, options) {
   const mathMs = performance.now() - tMath;
 
   const tMmd = performance.now();
-  const diagrams = await renderMermaid(root, gen);
+  let run = startMermaidRender(root, gen);
+  let diagrams = await run;
+  // 画图途中切了深浅色：另开的那一轮接手，等它画完再上报和收尾（第二次 scrollToLine 要等图的高度定下来）
+  while (gen === renderGeneration && latestMermaidRun !== run) {
+    run = latestMermaidRun;
+    diagrams = await run;
+  }
   if (gen !== renderGeneration) return null;
   const mermaidMs = performance.now() - tMmd;
 
@@ -905,6 +966,9 @@ window.MDPreview = {
   toRichTextHtml,
   scrollToLine,
   topLine,
+  // 页内锚点（不带 #）：anchorTarget 返回目标元素，scrollToAnchor 滚过去。只在 .page 世界里调得到
+  anchorTarget,
+  scrollToAnchor,
   // 文档所在目录的 URL，相对路径的图片、音视频据此解析
   setBase(url) {
     let base = document.querySelector('base');

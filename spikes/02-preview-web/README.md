@@ -53,6 +53,11 @@ npx --yes http-server dist -p 8123 -c-1
    扩展和字形都按需从 `dist/vendor/mathjax/` 加载，所以加载器的路径要按预览页自己的地址算（`<base>` 已经指向文稿）。
    同步的 `tex2svg` 遇到没加载的部分会抛出「重试」，要用 `tex2svgPromise`。v3 全扩展版里自带的 8 个扩展要预载，
    允许 `\require` 的扩展清单在 `src/mathjax.mjs`，构建脚本按同一份清单复制文件。`test/verify.mjs` 第 1c 节测这些。
+5. **标题 id 带 `user-content-` 前缀。**（2026-12-15，修复重构计划 2A）DOMPurify 会删掉和 `document` 属性同名的 `id`（`links`、`images` 等），
+   `# content` 又和外壳的 `<article id="content">` 撞名。规则同 GitHub 的 `github-slugger`，文稿里的链接照常写 `#slug`，
+   由 `MDPreview.anchorTarget` 解析（`test/verify.mjs` 第 8 节）。
+6. **`mermaid.initialize` 是全局配置。**（同上）要和 `mermaid.render` 放在同一个串行任务里，否则画到一半换深浅色，
+   排着队的图按新主题画、却存进旧主题的缓存键（`test/verify.mjs` 第 9 节）。
 
 ## 原生端怎么接
 
@@ -60,6 +65,8 @@ npx --yes http-server dist -p 8123 -c-1
 - 构建时按 esbuild 的 metafile 生成第三方声明：`dist/THIRD-PARTY-NOTICES.md` 给人看，`dist/third-party-notices.json` 给 App 的「法律信息」页。
   打进来的包许可证不在 `AGENTS.md` 第 5 条的白名单里、或者包里没有许可证文本，构建失败（生成器在 `scripts/third-party-notices.mjs`）。
 - 渲染：`MDPreview.render(markdown, { line })`；编辑器滚动时：`MDPreview.scrollToLine(line)`，`line` 可带小数。
+- 页内锚点：`MDPreview.scrollToAnchor(id)`（不带 `#`），`MDPreview.anchorTarget(id)` 只找不滚。点 `#` 链接时页面自己调它；
+  App 的桥接脚本在 `.defaultClient` 世界，调不到这两个，对 `#` 链接只拦默认行为。
 - 页面回传：`webkit.messageHandlers.preview` 收到 `{ type: 'scroll' | 'link' | 'rendered' | 'ready' }`。
 - 需求里的三个选项：打开预览时传一次 `line`，即「打开时同步进度」；双向持续传，即「进度一直绑定」；
   不传，即独立存在。

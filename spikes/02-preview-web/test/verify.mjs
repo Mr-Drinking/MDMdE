@@ -333,8 +333,188 @@ const auditDom = await page.evaluate(() => ({
 phase = '常规';
 report.auditRegression = { ...auditDom, remoteMediaCount: auditStats.remoteMediaCount };
 assert.ok(auditDom.frontmatterCells >= 1, '循环 YAML 别名不应栈溢出崩溃');
-assert.deepEqual(auditDom.headingIds, ['第一节', '同名标题', '同名标题-1'], '标题应生成唯一锚点 ID');
+assert.deepEqual(auditDom.headingIds, ['user-content-第一节', 'user-content-同名标题', 'user-content-同名标题-1'], '标题应生成唯一锚点 ID');
 assert.equal(auditStats.remoteMediaCount, 1, '应计入 <picture><source srcset="https://...">');
+
+// ---- 8. 标题锚点：同名去重、user-content- 前缀、链接解析（规则同 GitHub 用的 github-slugger） ----
+// 前缀是为了不和外壳的 <article id="content"> 撞名，也不被 DOMPurify 当成 DOM Clobbering 删掉（links、images、name 等）。
+await page.emulateMedia({ colorScheme: 'light' });
+await page.evaluate(() => window.MDPreview.setOLED(false));
+const anchorHeadings = [
+  ['a', 'a'],
+  ['a-1', 'a-1'],
+  ['a', 'a-2'], // 第二个 a 顺延到 -1 会和上一个标题撞号，要接着往后数
+  ['content', 'content'],
+  ['Links', 'links'],
+  ['Images', 'images'],
+  ['Name', 'name'],
+  ['中文', '中文'],
+  ['中文', '中文-1'],
+  ['Q & A', 'q--a'], // 空格逐个换成连字符，不合并
+  ['第一章 · 总论', '第一章--总论'],
+  ['全角　空格', '全角空格'], // 只有 ASCII 空格变连字符，全角空格去掉
+  ['Café', 'café'], // 组合附加符号保留
+  ['🚀 Features', '-features'], // 表情去掉，空格留下
+  ['<span></span> 前导', '-前导'], // 不去首尾空格（同 GitHub）
+  ['质能 $E=mc^2$', '质能-emc2'], // 公式按源码算
+];
+const anchorMd = [
+  ...anchorHeadings.flatMap(([text]) => [`# ${text}`, '']),
+  '正文引用脚注[^1]，[跳到第三个 a](#a-2)，[回到顶部](#top)。',
+  '',
+  '<a name="raw-anchor"></a>',
+  '',
+  '<div id="raw-id">原始 HTML 的 id</div>',
+  '',
+  '[^1]: 脚注内容。',
+  '',
+].join('\n');
+await page.evaluate((t) => window.MDPreview.render(t), anchorMd);
+const anchorQueries = [
+  'a', 'a-1', 'a-2', 'content', 'links', 'Links', 'images', 'name',
+  '中文', '中文-1', '%E4%B8%AD%E6%96%87-1', 'q--a', '第一章--总论', '全角空格', 'café', '-features', '-前导', '质能-emc2',
+  'fn1', 'fnref1', 'raw-anchor', 'raw-id', 'user-content-a', 'nonexistent', '',
+];
+const anchorDom = await page.evaluate((queries) => {
+  const headings = Array.from(document.querySelectorAll('#content h1'));
+  const allIds = Array.from(document.querySelectorAll('[id]')).map((el) => el.id);
+  const describe = (el) => {
+    if (!el) return null;
+    const h = headings.indexOf(el);
+    if (h >= 0) return `h1[${h}]`;
+    return `${el.tagName.toLowerCase()}#${el.id || el.getAttribute('name')}`;
+  };
+  return {
+    headingIds: headings.map((h) => h.id),
+    duplicateIds: allIds.filter((id, i) => allIds.indexOf(id) !== i),
+    contentElement: document.getElementById('content').tagName,
+    resolved: Object.fromEntries(queries.map((q) => [q, describe(window.MDPreview.anchorTarget(q))])),
+  };
+}, anchorQueries);
+report.anchors = anchorDom;
+assert.deepEqual(anchorDom.headingIds, anchorHeadings.map(([, slug]) => `user-content-${slug}`), '标题 ID 应同 GitHub：去重不撞号、带 user-content- 前缀');
+assert.deepEqual(anchorDom.duplicateIds, [], '整页不应有重复的 id');
+assert.equal(anchorDom.contentElement, 'ARTICLE', '#content 仍是外壳的 <article>');
+assert.deepEqual(anchorDom.resolved, {
+  'a': 'h1[0]',
+  'a-1': 'h1[1]',
+  'a-2': 'h1[2]',
+  'content': 'h1[3]',
+  'links': 'h1[4]',
+  'Links': 'h1[4]', // 大小写不同也找得到标题
+  'images': 'h1[5]',
+  'name': 'h1[6]',
+  '中文': 'h1[7]',
+  '中文-1': 'h1[8]',
+  '%E4%B8%AD%E6%96%87-1': 'h1[8]',
+  'q--a': 'h1[9]',
+  '第一章--总论': 'h1[10]',
+  '全角空格': 'h1[11]',
+  'café': 'h1[12]',
+  '-features': 'h1[13]',
+  '-前导': 'h1[14]',
+  '质能-emc2': 'h1[15]',
+  'fn1': 'li#fn1',
+  'fnref1': 'a#fnref1',
+  'raw-anchor': 'a#raw-anchor',
+  'raw-id': 'div#raw-id',
+  'user-content-a': 'h1[0]',
+  'nonexistent': null,
+  '': null,
+}, '锚点解析：先找带前缀的标题，再在正文里找 id、name');
+
+// 滚动：标题贴到锚点避让处；点页内链接（含脚注、#top）只滚动，不导航
+await page.evaluate(() => window.MDPreview.setContentInsets(40, 0, 40));
+const anchorScroll = await page.evaluate(() => {
+  window.scrollTo(0, 0);
+  const headings = document.querySelectorAll('#content h1');
+  const found = window.MDPreview.scrollToAnchor('a-2', { behavior: 'auto' });
+  const top = headings[2].getBoundingClientRect().top;
+  const missing = window.MDPreview.scrollToAnchor('nonexistent', { behavior: 'auto' });
+  return { found, top, missing, scrollYAfterMissing: window.scrollY };
+});
+assert.equal(anchorScroll.found, true);
+assert.ok(Math.abs(anchorScroll.top - 40) < 1.5, `scrollToAnchor 应让标题贴到避让处（实际 ${anchorScroll.top}）`);
+assert.equal(anchorScroll.missing, false, '找不到的锚点不滚动');
+assert.ok(anchorScroll.scrollYAfterMissing > 0, '找不到的锚点不应把页面滚回顶部');
+const urlBeforeAnchorClick = page.url();
+await page.evaluate(() => window.scrollTo(0, 0));
+await page.click('#content a[href="#a-2"]');
+await page.waitForFunction(() => Math.abs(document.querySelectorAll('#content h1')[2].getBoundingClientRect().top - 40) < 1.5, null, { timeout: 3000 });
+await page.click('#content sup a[href="#fn1"]');
+await page.waitForFunction(() => {
+  const r = document.getElementById('fn1').getBoundingClientRect();
+  return r.top >= 0 && r.bottom <= window.innerHeight && window.scrollY > 0;
+}, null, { timeout: 3000 });
+await page.click('#content a[href="#top"]');
+await page.waitForFunction(() => window.scrollY === 0, null, { timeout: 3000 });
+assert.equal(page.url(), urlBeforeAnchorClick, '点页内锚点不得导航');
+await page.evaluate(() => window.MDPreview.setContentInsets(0, 0, 0));
+
+// ---- 9. Mermaid 画到一半切换深浅色：收尾等最新一轮画完，缓存不串色，屏外公式照常按需渲染 ----
+// 切换前排着队的图如果按新主题画、却存进旧主题的缓存键，切回来就会拿到颜色不对的图。
+const svgThemes = () => Array.from(document.querySelectorAll('#content .mermaid-block')).map((block) => {
+  const svg = block.querySelector('svg');
+  if (!svg) return 'pending';
+  const style = Array.from(svg.querySelectorAll('style')).map((s) => s.textContent).join('\n');
+  if (/#ececff/i.test(style)) return 'light'; // default 主题的节点底色
+  if (/#1f2020/i.test(style)) return 'dark'; // dark 主题的节点底色
+  return 'unknown';
+});
+const themeTag = `t${Date.now().toString(36)}`; // 避开前面各节留下的缓存
+const diagramCount = 8; // 小图，全部落在视口附近，都在 render() 里排队画（不走屏外按需渲染）
+const formulaCount = 30; // 超过 24 个走 IntersectionObserver 按需渲染
+const themeMd = [
+  ...Array.from({ length: diagramCount }, (_, i) => [
+    '```mermaid', 'flowchart LR', `  ${themeTag}n${i}a[起点${i}] --> ${themeTag}n${i}b[终点${i}]`, '```', '',
+  ]).flat(),
+  ...Array.from({ length: 80 }, (_, i) => [`填充段落${i}，把下面的公式推到视口和预渲染范围以外。`, '']).flat(),
+  ...Array.from({ length: formulaCount }, (_, i) => [`公式 $y_{${i}} = ${themeTag.length}x^{${i}}$`, '']).flat(),
+].join('\n');
+await page.emulateMedia({ colorScheme: 'light' });
+await page.evaluate(() => window.MDPreview.render('```mermaid\nflowchart LR\n  x --> y\n```\n')); // 确保 Mermaid 已加载
+// 每张图的渲染前加 150ms 延迟，保证切换深浅色时后面的图还在排队（不依赖机器快慢）
+await page.evaluate(() => {
+  const m = window.mermaid;
+  window.__mermaidRender = m.render;
+  m.render = async (...args) => {
+    await new Promise((r) => setTimeout(r, 150));
+    return window.__mermaidRender.apply(m, args);
+  };
+});
+await page.evaluate(() => window.scrollTo(0, 0));
+await page.evaluate((t) => { window.__themeRender = window.MDPreview.render(t); }, themeMd);
+await page.waitForFunction(() => document.querySelector('#content .mermaid-block.mermaid-done'), null, { polling: 'raf', timeout: 20000 });
+const doneAtSwitch = await page.evaluate(() => document.querySelectorAll('#content .mermaid-block.mermaid-done').length);
+await page.emulateMedia({ colorScheme: 'dark' });
+const themeStats = await page.evaluate(() => window.__themeRender);
+const themesAfterSwitch = await page.evaluate(svgThemes);
+await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+const formulasRendered = await page.waitForFunction((n) => document.querySelectorAll('#content .math-inline.math-done mjx-container').length === n, formulaCount, { timeout: 15000 })
+  .then(() => true, () => false);
+await page.evaluate(() => window.scrollTo(0, 0));
+await page.emulateMedia({ colorScheme: 'light' });
+const themeStatsBack = await page.evaluate((t) => window.MDPreview.render(t), themeMd);
+const themesBack = await page.evaluate(svgThemes);
+await page.evaluate(() => {
+  window.mermaid.render = window.__mermaidRender;
+  delete window.__mermaidRender;
+});
+report.mermaidTheme = {
+  切换时已画好: doneAtSwitch,
+  图数: diagramCount,
+  切深色后: themesAfterSwitch.join(' '),
+  上报的图数: themeStats && themeStats.diagrams,
+  屏外公式按需渲染: formulasRendered,
+  切回浅色后: themesBack.join(' '),
+};
+assert.ok(doneAtSwitch < diagramCount, '切换时应当还有图在排队（否则没测到画到一半切换）');
+assert.ok(themeStats, '画到一半切换深浅色，render() 仍要上报 rendered');
+assert.equal(themeStats.diagrams, diagramCount);
+assert.deepEqual(themesAfterSwitch, Array(diagramCount).fill('dark'), 'render() 收尾时所有图都应是深色');
+assert.equal(formulasRendered, true, '切换深浅色不应打断公式的按需渲染');
+assert.equal(themeStatsBack.diagrams, diagramCount);
+assert.deepEqual(themesBack, Array(diagramCount).fill('light'), '切回浅色后不应拿到串色的缓存');
 
 report.过滤测试阶段的日志 = problems.filter((p) => p.phase === '过滤测试').map((p) => p.text.slice(0, 90));
 report.控制台错误 = problems.filter((p) => p.phase === '常规').map((p) => p.text);

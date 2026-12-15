@@ -166,6 +166,27 @@ iOS 27 对 http 页面停用 JIT 的规则在这种载入上没有生效，真�
 - 验证：这批改动由另一个代理（Antigravity）用 macOS 上的 WKWebView 跑过一组探针（导航拦截、桥接隔离、`style`、表单控件、`autoplay` 都通过），
   iOS 上没跑。`test/verify.mjs` 已改成 Playwright 的 WebKit、截图写到临时目录、补了安全用例，但本机没装 Playwright，**还没跑过（未验证）**。
 
+**2026-12-15 补：标题锚点同 GitHub，Mermaid 换深浅色不串色（修复重构计划 2A）。**
+- **标题 id**：规则按 GitHub 用的 `github-slugger`：转小写；只留字母（Unicode 的 Alphabetic）、组合附加符号、十进制数字、连接标点（如 `_`）、
+  连字符和 ASCII 空格；空格逐个换成连字符，不合并、不去首尾（`# Q & A` → `q--a`，`# 第一章 · 总论` → `第一章--总论`，`# 🚀 Features` → `-features`）。
+  同名标题顺延 `-1`、`-2`，顺延出来的号和已有的撞了（`# a`、`# a-1`、`# a`）就接着往后数（第三个是 `a-2`）。
+  id 加 `user-content-` 前缀（同 GitHub），文稿里的链接照常写 `#slug`。标题里的公式按源码算（`# 质能 $E=mc^2$` → `质能-emc2`），这是照 GitHub 推断的，没在 GitHub 上核对。
+- **为什么加前缀**：DOMPurify 默认删掉值和 `document`、`<form>` 的属性同名的 `id`、`name`（防 DOM Clobbering），`# Links`、`# Images`、`# Name`
+  这类标题原先没有 id，点目录链接没反应；`# content` 又和外壳的 `<article id="content">` 撞名，跳到页首。
+- **解析**：`MDPreview.anchorTarget(rawId)` 先找 `user-content-<id>`（大小写不同也算，标题 id 全是小写），再在 `#content` 里找原样的 `id`、`name`
+  （脚注 `fn1`、`fnref1` 和原始 HTML 的锚点不加前缀）；`scrollToAnchor` 滚过去，找不到时空锚点和 `#top` 回到页首（同浏览器）。
+- **App 里只滚一次**：原先桥接脚本（`.defaultClient`）和 `preview.js`（`.page`）都接管 `#` 链接、各滚一次。现在桥接脚本只拦默认行为，
+  解析和滚动只在 `preview.js` 做：桥接脚本拿不到 `.page` 世界的 `window.MDPreview`，规则也只维护一份。
+- **Mermaid 换深浅色**：`mermaid.initialize` 改的是全局配置，原先在串行队列外调用。画到一半切深浅色，排着队的图按新主题画、却存进旧主题的缓存键，
+  切回来拿到颜色不对的图。现在每张图在队列里先按自己的主题 `initialize` 再 `render`。Mermaid 另按「轮」计数：`render()` 和切深浅色各开一轮，
+  新一轮作废旧一轮；不动 `renderGeneration`（动了会打断公式渲染、断开屏外公式的按需渲染，`render()` 也会漏发 `rendered`）。
+  `render()` 等最新一轮画完再上报 `rendered` 和第二次 `scrollToLine`。
+- **和链接语言服务的差别（留到接入时处理）**：实验 03 用的 VS Code `githubSlugifier` 去首尾空格、同名顺延不查撞号、正则按较旧的 Unicode 版本，
+  取标题文字时还把图片的替代文字算进去。接入时给它传一个和预览一致的 slugifier；标题文字的取法在它内部，改不了，差别只能记在这里。
+- **验证状态**：`test/verify.mjs` 第 7 节改为带前缀，新加第 8 节（锚点）、第 9 节（Mermaid 换深浅色），Playwright WebKit 下连跑 3 轮通过。
+  第 9 节给 `mermaid.render` 加 150 ms 延迟，保证切换落在排队途中；旧实现上 3 轮都失败（切回浅色后 8 张图里 7 张是深色）。
+  iPhone 13 mini（iOS 27.3 模拟器）上用一条不入库的临时 UI 用例点「全特性样例.md」预览里的脚注引用和返回箭头，都滚到位、没有离开预览。真机未验证。
+
 ## ADR-004 链接语言服务的运行环境：JSContext（已验证，iPhone 真机已复核）
 
 **结论。** `vscode-markdown-languageservice` 打成一个脚本，放进后台队列上的 `JSContext`，由 Swift 提供文件访问。

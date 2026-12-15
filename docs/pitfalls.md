@@ -14,7 +14,13 @@
   `spikes/02-preview-web/src/mathjax.mjs` 的清单，否则不会打进包、也不放行。MathJax 文件里的字形按原字体的许可证另列（NewCM 是 GFL，
   部分符号取自 AMS msam10，是 OFL）；升级 MathJax 要先核对新版本的字形来源，再改 `scripts/third-party-notices.mjs` 的 `GLYPHS_IN`；
   还要查复制的文件里嵌了哪些别的 npm 包（找别人的版权注释，比如 mhchem 扩展里的 mhchemparser），再改 `EMBEDDED_IN`，不改就构建失败（ADR-009）。
-- 预览页设置 `<base>` 之后，`#锚点` 链接会解析到别处，要由脚本接管。
+- 预览页设置 `<base>` 之后，`#锚点` 链接会解析到别处，要由脚本接管。解析和滚动只在 `preview.js`（`anchorTarget`、`scrollToAnchor`）做；
+  App 里桥接脚本对 `#` 链接只拦默认行为，两边都滚会抢同一段平滑滚动。桥接脚本在 `.defaultClient` 世界，拿不到 `.page` 世界的 `window.MDPreview`。
+- DOMPurify 默认删掉值和 `document`、`<form>` 的属性同名的 `id`、`name`（`links`、`images`、`name`、`title` 等，防 DOM Clobbering）。
+  标题 id 因此加 `user-content-` 前缀（同 GitHub），也免得 `# content` 和外壳的 `<article id="content">` 撞名；链接里照常写不带前缀的 `#slug`。
+- `mermaid.initialize` 改的是全局配置，Mermaid 画图途中还会反复读它：`initialize` 要和 `render` 放在同一个串行任务里，
+  否则画到一半换深浅色，排着队的图会按新主题画、却存进旧主题的缓存键。换深浅色时不要递增 `renderGeneration`：
+  会打断正在进行的公式渲染、断开屏外公式的按需渲染，`render()` 也会提前返回、漏发 `rendered`。Mermaid 另按「轮」计数（`startMermaidRender`）。
 - App 里预览的滚动位置由 `PreviewWebView.swift` 注入 `.defaultClient` 世界的桥接脚本上报；`spikes/02-preview-web/src/preview.js` 自己的 `scroll` 监听在 App 里不装
   （页面世界拿不到原生的消息处理器，只给演示页用）。改上报逻辑改桥接脚本；两个世界共用 DOM，程序滚动的「不回报」窗口放在 `dataset.ignoreScrollUntil` 上。
 - 语言服务用的 Markdown 解析器必须识别 YAML 头，否则它会被当成二级标题。

@@ -915,6 +915,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
 
     /// 注入到 `WKContentWorld.defaultClient` 独立世界的桥接脚本：
     /// 滚动检测、链接/热区/SVG 点击拦截均在独立世界内完成；不向页面暴露原生处理器。
+    /// 页内 `#锚点` 例外：这里只拦默认行为，解析和滚动由页面世界的 `preview.js`（`scrollToAnchor`）做。
     private static let clientBridgeScript = """
     (() => {
       const handler = () => window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.preview;
@@ -973,18 +974,9 @@ struct GFMPreviewWebView: UIViewRepresentable {
           || target.getAttribute('xlink:href');
         if (!href) return;
         event.preventDefault();
-        if (href.startsWith('#')) {
-          let el = null;
-          try {
-            const id = decodeURIComponent(href.slice(1));
-            el = document.getElementById(id)
-              || (typeof CSS !== 'undefined' && CSS.escape ? document.querySelector(`[name="${CSS.escape(id)}"]`) : null);
-          } catch (e) {}
-          if (el) {
-            window.scrollTo({ top: Math.max(0, topOf(el) - anchorOffset()), behavior: 'smooth' });
-          }
-          return;
-        }
+        // 页内锚点（标题、脚注）只拦默认行为：同一次点击冒泡到 document 时，页面世界的 preview.js 解析并滚动
+        //（标题 id 带 user-content- 前缀，解析规则只在那边维护）。两边都滚会抢同一段平滑滚动
+        if (href.startsWith('#')) return;
         post({ type: 'link', href });
       }, true);
     })();

@@ -99,6 +99,16 @@ final class DocumentSession {
         previewScrolledLineByWindow[windowID]
     }
 
+    /// 预览新建或换到这篇文稿时从哪一行开始（修复重构计划 2B）：这个窗口刚才在仅预览里滚到的那一行；没有就按这个窗口
+    /// 编辑区此刻的顶行，编辑区还没建好或没排版时用它最近报过的顶行。只读：不新建编辑器、不改窗口的访问顺序。
+    func previewStartLine(for windowID: UUID) -> Double {
+        if let line = previewScrolledLineByWindow[windowID] { return line }
+        if let controller = editorControllers[windowID], controller.isViewLoaded, loadedControllerIDs.contains(windowID) {
+            return controller.currentTopLine
+        }
+        return liveTopLineByWindow[windowID] ?? 0
+    }
+
     func setPreviewScrolledLine(_ line: Double?, for windowID: UUID) {
         if let line {
             previewScrolledLineByWindow[windowID] = line
@@ -233,6 +243,10 @@ final class DocumentSession {
     @ObservationIgnored private var isResolvingConflict = false {
         didSet { updateWriteGateAndEditableState() }
     }
+    /// 冲突处理里调用 revert 期间为 true：UIDocument 重读到的内容记进 `revertReadContents`，由冲突处理自己决定怎么用。
+    /// 这时冲突标记还没清，照常交给 `handleExternalReload` 会被它的守卫挡掉（修复重构计划 2B）。
+    @ObservationIgnored private var isCapturingRevertRead = false
+    @ObservationIgnored private var revertReadContents: MarkdownDocument.DecodedTextResult?
     /// 文稿在外部（「文件」App 或另一台设备）被移动/改名时回调，供上层同步迁移会话键与标签页路径。
     @ObservationIgnored var onDidMoveExternally: ((_ oldPath: String, _ newURL: URL) -> Void)?
 
@@ -935,9 +949,35 @@ final class DocumentSession {
         }
     }
 
+    /// 三种冲突处理的入口条件：在冲突里，没有别的冲突处理或保存在跑，会话没关、也没在关，原件没在别处被删（修复重构计划 2B）。
+    /// 原件被删以后同一位置再出现的文件是另一个文件，这个会话只留着给用户另存或放弃（同 `handleExternalReload`）。
+    private var canStartConflictResolution: Bool {
+        hasExternalConflict && !isResolvingConflict && savingTask == nil
+            && !isClosed && closingTask == nil && !wasDeletedRemotely
+    }
+
+    /// 冲突处理中途等过读写以后再看一次：会话关了、正在关或原件在别处被删了，就不再写盘、不再改编辑器。
+    private var isStillResolvable: Bool {
+        !isClosed && closingTask == nil && !wasDeletedRemotely
+    }
+
+    /// 冲突处理写完以后让 UIDocument 重读原件（刷新它自己记的修改时间和冲突状态），返回它重读到的内容；没读成为 nil。
+    ///
+    /// revert 时冲突标记还没清（要到 `refreshRemainingConflictStateAfterResolution()`），读到的内容进不了
+    /// `handleExternalReload`，所以在这里截下来交给调用方。调用方用它，不用写之前读到的那一版：这期间磁盘可能又变了。
+    private func revertCapturingContents() async -> MarkdownDocument.DecodedTextResult? {
+        isCapturingRevertRead = true
+        revertReadContents = nil
+        _ = await document.revert(toContentsOf: document.fileURL)
+        let contents = revertReadContents
+        isCapturingRevertRead = false
+        revertReadContents = nil
+        return contents
+    }
+
     /// 冲突处理：放弃当前未保存改动，先将内容不同的全部冲突版本另存为冲突副本，再重新载入磁盘版本并清理本次已备份的旧版本。
     func resolveConflictByReloadingDisk() async {
-        guard hasExternalConflict, !isResolvingConflict else { return }
+        guard canStartConflictResolution else { return }
         isResolvingConflict = true
         defer { isResolvingConflict = false }
 
@@ -959,10 +999,14 @@ final class DocumentSession {
             notifyShowToast("无法保存冲突副本，请检查磁盘空间或权限后重试。")
             return
         }
+        guard isStillResolvable else { return }
         await removeConflictVersionsOnBackground(snapshotVersions)
-        // 通过 UIDocument.revert 同步刷新内部 fileModificationDate 与 .inConflict 状态
-        _ = await document.revert(toContentsOf: document.fileURL)
-        applyReloadedContents(decoded)
+        // 通过 UIDocument.revert 同步刷新内部 fileModificationDate 与 .inConflict 状态。编辑器换成 revert 读到的那一版：
+        // 备份之后磁盘又变了的话就是更新的那一版；没读成才用备份前读到的
+        let reread = await revertCapturingContents()
+        guard !isClosed, !wasDeletedRemotely else { return }
+        applyReloadedContents(reread ?? decoded)
+        // 修改时间仍记备份前读到的那次：revert 读到更新的版本时，下次比对会再读一次内容，按内容判定为没变
         knownDiskModificationDate = diskResult.modDate ?? currentDiskModificationDate()
         refreshRemainingConflictStateAfterResolution()
         onFilesChanged()
@@ -970,8 +1014,12 @@ final class DocumentSession {
 
     /// 冲突处理：先将磁盘正本（若与本地不同）以及所有内容不同的 `NSFileVersion` 冲突版本逐一另存为冲突副本，
     /// 再保留本地编辑并落盘、清理本次已备份的旧冲突版本（作者定，2026-12-14）。
+    ///
+    /// 备份之后、落盘之前磁盘又变了的窗口（修复重构计划 2B 核查）：落盘走 `flushSaveIfNeeded` → `performSave`，保存前的
+    /// `checkDiskForChanges()` 拿这里记下的修改时间比，变了就读内容判定，判成冲突就不写、回到冲突里。
+    /// 只按修改时间发现变化，同一个时间戳里的两次保存分不出来（APFS 精确到纳秒，FAT 一类的外接盘只到秒）。
     func resolveConflictByKeepingLocal() async {
-        guard hasExternalConflict, !isResolvingConflict, savingTask == nil else { return }
+        guard canStartConflictResolution else { return }
         if requiresUTF8Conversion {
             notifyShowToast("非UTF-8文稿在冲突期间不能直接覆盖，请先“重新载入”或选择其他版本。")
             return
@@ -995,6 +1043,7 @@ final class DocumentSession {
             notifyShowToast("无法保存冲突副本，请检查磁盘空间或权限后重试。")
             return
         }
+        guard isStillResolvable else { return }
         knownDiskModificationDate = diskResult?.modDate ?? currentDiskModificationDate()
         hasExternalConflict = false
         document.noteUserEdit()
@@ -1011,17 +1060,29 @@ final class DocumentSession {
     /// 冲突处理：选用某个 `NSFileVersion` 冲突版本前，先把与所选版本不同的磁盘正本、本地未保存编辑及其他冲突版本另存为冲突副本，
     /// 写回磁盘原件后同步刷新 `UIDocument` 状态并清理本次已处理的冲突版本。
     func resolveConflict(using version: NSFileVersion) async {
-        guard hasExternalConflict, !isResolvingConflict else { return }
+        let versionBox = SendableBox(version)
+        await resolveConflict(choosingVersionAt: version.url) { coordinated in
+            try versionBox.value.replaceItem(at: coordinated, options: [])
+        }
+    }
+
+    /// 选用冲突版本的实际流程。`replaceItem` 在协调写块里把所选版本换进原件（`NSFileVersion.replaceItem(at:options:)`），
+    /// 换不成就直接写所选版本的内容。单元测试里本地文件没有真的冲突版本，传一个直接写文件的闭包。
+    func resolveConflict(
+        choosingVersionAt versionURL: URL,
+        replaceItem: @escaping @Sendable (URL) throws -> Void
+    ) async {
+        guard canStartConflictResolution else { return }
         isResolvingConflict = true
         defer { isResolvingConflict = false }
 
-        guard let data = await coordinatedReadData(at: version.url) else {
+        guard let data = await coordinatedReadData(at: versionURL) else {
             notifyShowToast("无法读取所选冲突版本，请稍后重试。")
             return
         }
         let chosenDecoded = MarkdownDocument.decodeText(from: data)
         let snapshotVersions = document.unresolvedConflictVersions()
-        let otherVersions = snapshotVersions.filter { $0.url.standardizedFileURL != version.url.standardizedFileURL }
+        let otherVersions = snapshotVersions.filter { $0.url.standardizedFileURL != versionURL.standardizedFileURL }
         let diskResult = await coordinatedReadDataWithModDate()
         if diskResult == nil, FileManager.default.fileExists(atPath: document.fileURL.path) {
             notifyShowToast("无法读取磁盘上的版本，请稍后重试。")
@@ -1041,43 +1102,76 @@ final class DocumentSession {
             return
         }
 
+        guard isStillResolvable else { return }
         let targetURL = document.fileURL
         let presenterBox = SendableBox(document)
-        let versionBox = SendableBox(version)
         let versionsBox = SendableBox(snapshotVersions)
-        let replaceOutcome: (replaced: Bool, modDate: Date?) = await Task.detached(priority: .userInitiated) {
+        let backedUpDisk = diskResult?.data
+        let outcome: ConflictWriteOutcome = await Task.detached(priority: .userInitiated) {
             var coordError: NSError?
-            var wrote = false
-            var modDate: Date?
+            var outcome = ConflictWriteOutcome.failed
             NSFileCoordinator(filePresenter: presenterBox.value).coordinate(
                 writingItemAt: targetURL,
                 options: .forReplacing,
                 error: &coordError
             ) { coordinated in
-                if (try? versionBox.value.replaceItem(at: coordinated, options: [])) != nil {
-                    wrote = true
-                } else if (try? data.write(to: coordinated, options: .atomic)) != nil {
-                    wrote = true
+                // 备份到这里隔着好几次等待，另一台设备可能又存了一版，没备份过，覆盖就丢了（修复重构计划 2B）。
+                // 写块里别的写入者进不来，在这里按字节复核（规则与单元测试在 `ConflictOverwriteCheck`）
+                let exists = FileManager.default.fileExists(atPath: coordinated.path)
+                let current = exists ? try? Data(contentsOf: coordinated) : nil
+                switch ConflictOverwriteCheck.evaluate(backedUp: backedUpDisk, fileExists: exists, current: current) {
+                case .diskChanged:
+                    outcome = .diskChanged
+                    return
+                case .unreadable:
+                    outcome = .unreadable
+                    return
+                case .proceed:
+                    break
                 }
-                if wrote {
+                if (try? replaceItem(coordinated)) != nil || (try? data.write(to: coordinated, options: .atomic)) != nil {
                     MarkdownDocument.markAndRemoveVersions(versionsBox.value, at: coordinated)
-                    modDate = MarkdownDocument.contentModificationDate(of: coordinated)
+                    outcome = .written(modDate: MarkdownDocument.contentModificationDate(of: coordinated))
                 }
             }
-            return (wrote && coordError == nil, modDate)
+            return coordError == nil ? outcome : .failed
         }.value
 
-        guard replaceOutcome.replaced else {
+        let writtenModDate: Date?
+        switch outcome {
+        case .written(let modDate):
+            writtenModDate = modDate
+        case .diskChanged:
+            // 不是权限问题，不复用写入失败的提示。冲突副本已经留了，磁盘上的新版本没动，留在冲突里让用户重新选
+            notifyShowToast("磁盘上的文稿刚刚又被改过，没有覆盖，请重新选择要保留的版本。")
+            return
+        case .unreadable:
+            notifyShowToast("无法读取磁盘上的版本，请稍后重试。")
+            return
+        case .failed:
             notifyShowToast("无法写入所选版本，请检查文件权限后重试。")
             return
         }
 
-        // 通过 UIDocument.revert 同步刷新内部 fileModificationDate，避免下次编辑触发陈旧时间戳冲突
-        _ = await document.revert(toContentsOf: targetURL)
-        applyReloadedContents(chosenDecoded)
-        knownDiskModificationDate = replaceOutcome.modDate ?? currentDiskModificationDate()
+        // 通过 UIDocument.revert 同步刷新内部 fileModificationDate，避免下次编辑触发陈旧时间戳冲突。
+        // 编辑器换成 revert 读到的那一版（这期间磁盘又变了就是更新的那一版），没读成才用写进去的所选版本
+        let reread = await revertCapturingContents()
+        guard !isClosed, !wasDeletedRemotely else { return }
+        applyReloadedContents(reread ?? chosenDecoded)
+        knownDiskModificationDate = writtenModDate ?? currentDiskModificationDate()
         refreshRemainingConflictStateAfterResolution()
         onFilesChanged()
+    }
+
+    /// 选用冲突版本时协调写块的结果。
+    private nonisolated enum ConflictWriteOutcome: Sendable {
+        case written(modDate: Date?)
+        /// 备份之后磁盘正本又变了，没写。
+        case diskChanged
+        /// 磁盘正本在但读不出来，没写。
+        case unreadable
+        /// 协调失败或写不进去。
+        case failed
     }
 
     private func refreshRemainingConflictStateAfterResolution() {
@@ -1164,6 +1258,10 @@ final class DocumentSession {
     ///
     /// 原件已在别处被删或移走以后不再跟着换内容：同一位置后来出现的文件是另一个文件，这个会话只留着给用户另存或放弃。
     private func handleExternalReload(_ decoded: MarkdownDocument.DecodedTextResult) {
+        if isCapturingRevertRead {
+            revertReadContents = decoded
+            return
+        }
         guard isLoaded, !isClosed, !wasDeletedRemotely, !hasExternalConflict else { return }
         switch classifyDiskContents(decoded) {
         case .unchanged:

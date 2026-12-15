@@ -352,6 +352,107 @@ final class DocumentSessionTests: XCTestCase {
         _ = await session.closeDocument()
     }
 
+    /// 修复重构计划 2B：选用某个冲突版本写回原件之前，在协调写块里按字节复核磁盘正本。
+    /// 备份之后另一台设备又存了一版：这一版没有备份过，覆盖就丢了。不写，留在冲突里提示重新选。
+    func testResolveConflictUsingVersionKeepsDiskVersionWrittenAfterBackup() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let toasts = MessageRecorder()
+        let session = await openSession(url, onShowToast: { toasts.messages.append($0) })
+        try await enterConflict(session, url: url)
+        let chosen = try makeChosenVersionFile(in: directory, text: "所选的历史版本。\n")
+        let interloper = DiskInterloper(url: url, moment: .beforeWrite, text: "备份之后又存的一版。\n")
+        NSFileCoordinator.addFilePresenter(interloper)
+        defer { NSFileCoordinator.removeFilePresenter(interloper) }
+
+        await session.resolveConflict(choosingVersionAt: chosen, replaceItem: Self.copyContents(of: chosen))
+
+        XCTAssertTrue(interloper.didFire, "写回原件之前应先经过协调写入")
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "备份之后又存的一版。\n", "备份之后才到的那一版不能被覆盖")
+        XCTAssertTrue(session.hasExternalConflict, "没有写成，还在冲突里")
+        XCTAssertEqual(session.currentText, "本机未保存的改动。")
+        XCTAssertTrue(toasts.messages.contains { $0.contains("刚刚又") }, "\(toasts.messages)")
+        XCTAssertFalse(toasts.messages.contains { $0.contains("文件权限") }, "不是权限问题，不能复用写入失败的提示")
+        await session.discardAndCloseDocument()
+    }
+
+    /// 修复重构计划 2B：写回所选版本后 UIDocument 重读原件（revert）。revert 时冲突标记还没清，重读到的内容进不了编辑器；
+    /// 不能再拿写之前读到的所选版本盖回去，要用 revert 读到的那一版。这里让写入的闭包直接写成另一版，
+    /// 模拟「写完到 revert 读到之间，磁盘上已经不是所选的那一版」（另一台设备紧接着又存了一次）。
+    func testResolveConflictUsingVersionShowsWhatRevertRead() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        try await enterConflict(session, url: url)
+        let chosen = try makeChosenVersionFile(in: directory, text: "所选的历史版本。\n")
+
+        await session.resolveConflict(choosingVersionAt: chosen, replaceItem: Self.writing("写回之后又存的一版。\n"))
+
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "写回之后又存的一版。\n")
+        XCTAssertEqual(session.currentText, "写回之后又存的一版。\n", "编辑器跟磁盘上最新的一版一致")
+        XCTAssertFalse(session.hasExternalConflict)
+        _ = await session.closeDocument()
+    }
+
+    /// 同上，「重新载入磁盘版本」：revert 期间磁盘又变了，编辑器用 revert 读到的那一版，不用备份前读到的旧内容。
+    func testResolveConflictByReloadingDiskShowsWhatRevertRead() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        try await enterConflict(session, url: url)
+        let interloper = DiskInterloper(url: url, moment: .beforeReadAfterBackup, text: "重读时磁盘上最新的一版。\n")
+        NSFileCoordinator.addFilePresenter(interloper)
+        defer { NSFileCoordinator.removeFilePresenter(interloper) }
+
+        await session.resolveConflictByReloadingDisk()
+
+        XCTAssertTrue(interloper.didFire, "revert 应经过协调读取")
+        XCTAssertEqual(session.currentText, "重读时磁盘上最新的一版。\n")
+        XCTAssertFalse(session.hasExternalConflict)
+        _ = await session.closeDocument()
+    }
+
+    /// 写回所选版本的正常路径：磁盘和编辑器都换成所选版本，本机改动和磁盘版本各留一份冲突副本。
+    func testResolveConflictUsingVersionWritesChosenVersion() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        try await enterConflict(session, url: url)
+        let chosen = try makeChosenVersionFile(in: directory, text: "所选的历史版本。\n")
+
+        await session.resolveConflict(choosingVersionAt: chosen, replaceItem: Self.copyContents(of: chosen))
+
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "所选的历史版本。\n")
+        XCTAssertEqual(session.currentText, "所选的历史版本。\n")
+        XCTAssertFalse(session.hasExternalConflict)
+        let backups = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.contains("冲突副本") }
+            .map { try String(contentsOf: $0, encoding: .utf8) }
+        XCTAssertEqual(Set(backups), ["另一台设备的版本。\n", "本机未保存的改动。\n"])
+        _ = await session.closeDocument()
+    }
+
+    /// 原件已在别处被删以后，三种冲突处理都不再动磁盘和编辑器：同一位置后来的文件是另一个文件（1A 审计跟进的同一规则）。
+    func testConflictResolutionDoesNothingAfterRemoteDeletion() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        try await enterConflict(session, url: url)
+        let chosen = try makeChosenVersionFile(in: directory, text: "所选的历史版本。\n")
+        session.markDeletedRemotely()
+
+        await session.resolveConflict(choosingVersionAt: chosen, replaceItem: Self.copyContents(of: chosen))
+        await session.resolveConflictByReloadingDisk()
+        await session.resolveConflictByKeepingLocal()
+
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "另一台设备的版本。\n")
+        XCTAssertEqual(session.currentText, "本机未保存的改动。")
+        let backups = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.contains("冲突副本") }
+        XCTAssertTrue(backups.isEmpty, "没有处理就不该写冲突副本：\(backups.map(\.lastPathComponent))")
+        await session.discardAndCloseDocument()
+    }
+
     func testRemoteDeletionKeepsSessionMountedAndPreventsWriteBack() async throws {
         let suite = "mdmde.remoteDelete.\(UUID().uuidString)"
         let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
@@ -1157,6 +1258,34 @@ final class DocumentSessionTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(1)], ofItemAtPath: url.path)
     }
 
+    /// 本机有没保存的改动时，另一台设备存了不同的内容：进入冲突。
+    private func enterConflict(_ session: DocumentSession, url: URL) async throws {
+        session.applyExternalBatchReplacement("本机未保存的改动。")
+        try replaceDiskText("另一台设备的版本。\n", at: url)
+        await session.checkExternalModification()
+        XCTAssertTrue(session.hasExternalConflict)
+    }
+
+    /// 用户在冲突里选中的那个版本的内容。模拟器上本地文件没有真的冲突版本（拿当前版本充当的话，
+    /// `NSFileVersion.replaceItem` 直接抛 Objective-C 异常），所以放在一个普通文件里，用 `copyContents(of:)` 换进原件。
+    private func makeChosenVersionFile(in directory: URL, text: String) throws -> URL {
+        let folder = directory.appending(path: "版本", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "所选.md")
+        try Data(text.utf8).write(to: file)
+        return file
+    }
+
+    /// 代替 `NSFileVersion.replaceItem(at:options:)`：把所选版本的内容写进协调写块给的地址。
+    private nonisolated static func copyContents(of chosen: URL) -> @Sendable (URL) throws -> Void {
+        { target in try Data(contentsOf: chosen).write(to: target, options: .atomic) }
+    }
+
+    /// 同上，但写进去的是给定的文字（和所选版本的内容不同）。
+    private nonisolated static func writing(_ text: String) -> @Sendable (URL) throws -> Void {
+        { target in try Data(text.utf8).write(to: target, options: .atomic) }
+    }
+
     /// 粘贴模块交给会话的是拷在临时目录里的原件：这里照样放一份。
     private func staged(_ data: Data, _ ext: String) throws -> URL {
         let folder = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
@@ -1164,5 +1293,65 @@ final class DocumentSessionTests: XCTestCase {
         let url = folder.appending(path: "pasted.\(ext)")
         try data.write(to: url)
         return url
+    }
+}
+
+/// 记下会话弹给用户的提示。
+@MainActor
+private final class MessageRecorder {
+    var messages: [String] = []
+}
+
+/// 冲突处理途中「另一台设备」在关键的那一刻存了一版：作为文件呈现者登记在原件上，
+/// 在别的对象协调写入原件之前（`beforeWrite`），或冲突副本已经写出之后的第一次协调读取之前（`beforeReadAfterBackup`），
+/// 不经协调直接把原件换成 `text`。只动一次。
+private final class DiskInterloper: NSObject, NSFilePresenter, @unchecked Sendable {
+    enum Moment {
+        case beforeWrite
+        case beforeReadAfterBackup
+    }
+
+    let presentedItemURL: URL?
+    let presentedItemOperationQueue = OperationQueue()
+    private let moment: Moment
+    private let text: String
+    private let lock = NSLock()
+    private var fired = false
+
+    init(url: URL, moment: Moment, text: String) {
+        presentedItemURL = url
+        self.moment = moment
+        self.text = text
+        super.init()
+    }
+
+    var didFire: Bool {
+        lock.withLock { fired }
+    }
+
+    func relinquishPresentedItem(toWriter writer: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+        if moment == .beforeWrite { fire() }
+        writer(nil)
+    }
+
+    func relinquishPresentedItem(toReader reader: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+        if moment == .beforeReadAfterBackup, backupExists { fire() }
+        reader(nil)
+    }
+
+    private var backupExists: Bool {
+        guard let folder = presentedItemURL?.deletingLastPathComponent() else { return false }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.contains { $0.contains("冲突副本") }
+    }
+
+    private func fire() {
+        let first = lock.withLock { () -> Bool in
+            if fired { return false }
+            fired = true
+            return true
+        }
+        guard first, let url = presentedItemURL else { return }
+        try? Data(text.utf8).write(to: url, options: .atomic)
     }
 }

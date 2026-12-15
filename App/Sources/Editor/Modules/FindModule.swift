@@ -12,6 +12,8 @@ final class FindModule: EditorModule {
     private var result: UITextRange?
     private var keyboardOverlap: CGFloat = 0
     private var viewportSize: CGSize = .zero
+    /// 最近一次报告的查找会话状态（`sessionChanged(active:)`）。
+    private var isSessionActive = false
 
     init(textView: EditorTextView) {
         self.textView = textView
@@ -24,11 +26,15 @@ final class FindModule: EditorModule {
 
     func teardown() {
         textView.findInteraction?.dismissFindNavigator()
+        // 收起查找栏后系统异步回调 findInteraction(_:didEnd:)，那时 findModule 已经置空，「结束」就被吞了，
+        // WorkspaceShell 的 findingEditor 一直以为还在查找（修复重构计划 2B）。会话还开着就在这里先补发
+        if isSessionActive { sessionChanged(active: false) }
         textView.findModule = nil
         result = nil
     }
 
     func sessionChanged(active: Bool) {
+        isSessionActive = active
         result = nil
         NotificationCenter.default.post(name: Self.sessionDidChange, object: textView, userInfo: ["active": active])
     }

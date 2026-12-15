@@ -122,6 +122,38 @@ final class CodeBlockMapTests: XCTestCase {
         XCTAssertEqual(range, NSRange(location: at, length: length(text) - at))
     }
 
+    /// 修复重构计划 2B：文末未闭合的代码块往下伸长时，原来的末行不再是末行，要重套它去掉下圆角；
+    /// 只从改动处开始重套的话，旧末行的下圆角留在原地，代码块中间像断开一样。
+    func testExtendingAnUnclosedFenceRestylesTheOldLastLine() {
+        let open = "正文\n\n```\ncode\n"
+        let old = CodeBlockMap(text: open)
+        let (text, edit) = apply(open, replacing: NSRange(location: length(open), length: 0), with: "x")
+        let range = CodeBlockMap(text: text).restyleRange(comparedTo: old, edit: edit)
+        // 从旧末行 `code\n` 的最后一个码元起（碰到这一段就会重新生成，不必从代码块开头整块重套），一直到文末
+        XCTAssertEqual(range, NSRange(location: length(open) - 1, length: length(text) - (length(open) - 1)))
+    }
+
+    func testExtendingAnUnclosedMathBlockRestylesTheOldLastLine() {
+        let open = "$$\nE = mc^2\n"
+        let old = CodeBlockMap(text: open)
+        let (text, edit) = apply(open, replacing: NSRange(location: length(open), length: 0), with: "a")
+        let range = CodeBlockMap(text: text).restyleRange(comparedTo: old, edit: edit)
+        XCTAssertEqual(range, NSRange(location: length(open) - 1, length: length(text) - (length(open) - 1)))
+    }
+
+    /// 缩进代码块隔着空行接上下一段：中间的空行和旧末行都要重套（空行变成代码块里的一行、旧末行去掉下圆角）。
+    func testIndentedBlockGrowingAcrossABlankLineRestylesTheGap() {
+        let base = "    a\n\nb\n"
+        let old = CodeBlockMap(text: base)
+        let at = location(of: "b", in: base)
+        let (text, edit) = apply(base, replacing: NSRange(location: at, length: 0), with: "    ")
+        let map = CodeBlockMap(text: text)
+        XCTAssertEqual(map.ranges, [NSRange(location: 0, length: length(text))])
+        let range = map.restyleRange(comparedTo: old, edit: edit)
+        // 从旧末行 `    a\n` 的最后一个码元起，盖住中间的空行，一直到文末
+        XCTAssertEqual(range, NSRange(location: length("    a\n") - 1, length: length(text) - (length("    a\n") - 1)))
+    }
+
     func testRemovingTheFrontMatterRestylesFromTheTop() {
         let old = CodeBlockMap(text: doc)
         let (text, edit) = apply(doc, replacing: NSRange(location: 0, length: 4), with: "")

@@ -176,12 +176,14 @@ private struct AddressCapsule: View {
                 // 编辑态交给输入框，收起态交给下面 44pt 的小胶囊点按层
                 .accessibilityHidden(isEditing || isCollapsed)
 
-            // 收起后的小胶囊只有 30pt 高，在玻璃与菜单容器外单独放一层 44pt 点按与无障碍热区，
-            // 上下各补 7pt 仍完全落在顶栏 44pt 高度内，点胶囊下方空白也能展开、不穿透到正文。
+            // 收起后的小胶囊只有 30pt 高，在玻璃与菜单容器外单独放一层 44pt 点按与无障碍热区，点胶囊上下的空白也能展开。
+            // 按胶囊居中时，横屏（第一行中线 30pt、顶栏 49pt）下沿会伸出顶栏 3pt，点那一截穿到正文：
+            // 只把这层透明热区挪进顶栏，看得见的胶囊不动（修复重构计划 2B）
             if isCollapsed {
                 Color.primary.opacity(0.001)
                     .frame(width: frame?.size.width, height: hitHeight)
                     .contentShape(Rectangle())
+                    .offset(y: hitAreaShift(height: hitHeight ?? 44, offsetY: frame?.offset.height ?? 0))
                     .onTapGesture { morph?.restore() }
                     .accessibilityElement(children: .ignore)
                     .accessibilityAddTraits(.isButton)
@@ -199,6 +201,17 @@ private struct AddressCapsule: View {
         }
         .offset(frame?.offset ?? .zero)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+
+    /// 透明点按层要上下挪多少才整个落在顶栏里（规则与单元测试在 `MarkdownCore.TopChromeHitArea`）。
+    /// 点按层按胶囊居中，中线在顶栏坐标里是占位的中线加上胶囊此刻的位移；过渡帧按顶栏此刻的高度算。
+    private func hitAreaShift(height: CGFloat, offsetY: CGFloat) -> CGFloat {
+        guard let morph, slot.height > 0 else { return 0 }
+        return CGFloat(TopChromeHitArea.verticalShift(
+            center: Double(slot.midY + offsetY),
+            height: Double(height),
+            barHeight: Double(morph.barHeight)
+        ))
     }
 
     private struct VisualFrame {

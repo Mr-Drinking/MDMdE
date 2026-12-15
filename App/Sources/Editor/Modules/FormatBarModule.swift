@@ -61,12 +61,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         bar.overrideUserInterfaceStyle = theme.uiStyle
         accessoryBar = bar
         bar.onWindowChange = { [weak self] onScreen in
-            guard let self else { return }
-            NotificationCenter.default.post(
-                name: .editorFormatBarDidChangeVisibility,
-                object: self.textView,
-                userInfo: ["onScreen": onScreen]
-            )
+            self?.postVisibility(onScreen: onScreen)
         }
         textView.inputAccessoryView = bar
         textView.onCustomPaste = { [weak self] in
@@ -126,10 +121,25 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
     func teardown() {
         hardwareKeyboardObservers.forEach { NotificationCenter.default.removeObserver($0) }
         hardwareKeyboardObservers = []
+        // 拆除时格式栏可能还挂在键盘上面，它之后离开窗口的回调找不到已经释放的模块，「收起」就丢了，
+        // WorkspaceShell 的 formatBarEditor 一直留着，窄屏底部常驻面板回不来（修复重构计划 2B）。
+        // 先断开回调，还在屏幕上就当场补发一次「收起」
+        if let bar = accessoryBar {
+            bar.onWindowChange = nil
+            if bar.window != nil { postVisibility(onScreen: false) }
+        }
         textView.inputAccessoryView = nil
         textView.onCustomPaste = nil
         accessoryBar = nil
         formatButtons = []
+    }
+
+    private func postVisibility(onScreen: Bool) {
+        NotificationCenter.default.post(
+            name: .editorFormatBarDidChangeVisibility,
+            object: textView,
+            userInfo: ["onScreen": onScreen]
+        )
     }
 
     /// 撤销、重做与格式按钮的可用状态；只在状态真的变化时才重设按钮配置（每次击键都会调用）。

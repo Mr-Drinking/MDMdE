@@ -83,6 +83,68 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(view.contentOffset.y, 0)
     }
 
+    /// 修复重构计划 2B：格式条还在键盘窗口里时模块就被拆掉、释放（关页、切文稿），格式条随后离开窗口时已经没人发「收起」，
+    /// 窄屏常驻面板一直以为格式条还在、不再出来。拆除时自己补发一次。
+    func testFormatBarTeardownReportsBarGoneEvenIfModuleIsReleasedFirst() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let textView = EditorTextView(usingTextLayoutManager: true)
+        window.addSubview(textView)
+        let structure = DocumentStructureModule(textView: textView)
+        var module: FormatBarModule? = FormatBarModule(
+            textView: textView,
+            structure: structure,
+            preferences: EditorPreferences(),
+            onDidProgrammaticEdit: {},
+            onShowToast: nil
+        )
+        module?.install()
+        let bar = try XCTUnwrap(textView.inputAccessoryView)
+
+        let shown = expectation(forNotification: .editorFormatBarDidChangeVisibility, object: textView) { note in
+            note.userInfo?["onScreen"] as? Bool == true
+        }
+        window.addSubview(bar)   // 格式条随键盘进了窗口
+        wait(for: [shown], timeout: 1)
+
+        let gone = expectation(forNotification: .editorFormatBarDidChangeVisibility, object: textView) { note in
+            note.userInfo?["onScreen"] as? Bool == false
+        }
+        module?.teardown()
+        module = nil
+        bar.removeFromSuperview()   // 键盘收完、格式条离开窗口：这时模块早没了
+        wait(for: [gone], timeout: 1)
+    }
+
+    /// 修复重构计划 2B：查找开着时模块被拆掉，系统随后异步发来的「查找结束」因为 `findModule` 已经置空被吞掉，
+    /// 窄屏常驻面板一直以为还在查找。拆除时会话还开着就自己补发一次结束；没开过查找不发。
+    func testFindTeardownReportsSessionEnded() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let textView = EditorTextView(usingTextLayoutManager: true)
+        textView.text = "查找的内容"
+        window.addSubview(textView)
+        let module = FindModule(textView: textView)
+        module.install()
+        let interaction = try XCTUnwrap(textView.findInteraction)
+
+        let began = expectation(forNotification: FindModule.sessionDidChange, object: textView) { note in
+            note.userInfo?["active"] as? Bool == true
+        }
+        textView.findInteraction(interaction, didBegin: UITextSearchingFindSession(searchableObject: textView))
+        wait(for: [began], timeout: 1)
+
+        let ended = expectation(forNotification: FindModule.sessionDidChange, object: textView) { note in
+            note.userInfo?["active"] as? Bool == false
+        }
+        module.teardown()
+        wait(for: [ended], timeout: 1)
+    }
+
     func testContentSizeSurvivesRotationWithReparentAndPendingChromeInsets() throws {
         let longText = "# 横竖屏切换回归测试\n\n"
             + String(repeating: "这是一段用来验证 TextKit 2 在横竖屏切换与换容器后仍能维持完整滚动高度的示例正文。\n\n", count: 80)

@@ -11,6 +11,7 @@
 //   · 窄屏分组列表的行分隔线按相邻两行里较浅的层级对齐（MarkdownCore.FileTreeSeparatorRules）；
 //   · 根文件夹图标：Git 仓库用橙色实心带齿轮文件夹，iCloud 用天蓝色实心带等距镂空云朵角标文件夹，外部文稿用 tray.full，普通文件夹用 folder；
 //   · 当前打开的文稿行不加粗图标和文件名，仅靠系统原生单行选中颜色区分；
+//     外接键盘的上下方向键只移动这个高亮，按回车才打开（修复重构计划 2B，Q1），平时高亮就在当前文稿上；
 //   · 节标题用 Section(_:isExpanded:) 的系统样式；边栏不铺不透明底色，由系统画玻璃；
 //   · 长按菜单整体照 0.1.3（顶行拷贝、剪切、共享；在此处粘贴；打开时间线），用词按 Apple 的叫法，用不了的项隐藏而不是变灰；
 //   · 向右滑出「收藏」，向左滑出「删除」「重新命名」。
@@ -50,14 +51,14 @@ struct FileTreePanel: View {
 
     private var fileList: some View {
         ScrollViewReader { proxy in
+            // 列表的选中就是高亮（修复重构计划 2B，Q1）：外接键盘的上下方向键移动选中时只移动高亮，按回车才打开，
+            // 不再一按方向键就打开（连开标签页、误弹图片和 PDF 的全屏预览）。点按一行照旧由行里的按钮打开
             List(selection: Binding<String?>(
-                get: { model.currentDocument },
+                get: { model.fileTreeHighlight },
+                // 列表自己清空选中（比如高亮的那一行被删掉）时不跟着清：同改前，高亮等当前文稿变了再回来
                 set: { newPath in
-                    guard let newPath,
-                          newPath != model.currentDocument,
-                          model.store.isFile(newPath)
-                    else { return }
-                    model.openFileFromFileTree(newPath)
+                    guard let newPath else { return }
+                    model.fileTreeHighlight = newPath
                 }
             )) {
                 ForEach(WorkspaceSection.allCases) { section in
@@ -124,6 +125,15 @@ struct FileTreePanel: View {
             }
             .listStyle(.sidebar)
             .scrollContentBackground(isSheet || clearsBackground ? .hidden : .automatic)
+            // 焦点在列表里时（外接键盘按 Tab 移进来）回车打开高亮的那一篇。命名弹窗、地址栏的输入框不在列表里，回车到不了这里
+            .onKeyPress(.return) {
+                model.openFileTreeHighlight() ? .handled : .ignored
+            }
+            // 当前文稿变了（打开别的文稿、切标签页、改名、删除）高亮回到当前文稿。方向键移开以后焦点离开列表，高亮留在原处，
+            // 和「文件」App 的边栏一样；下次当前文稿变了再回来
+            .onChange(of: model.currentDocument, initial: true) { _, current in
+                model.fileTreeHighlight = current
+            }
             .refreshable {
                 await model.shared.rescanAndCheckExternalModifications()
             }
@@ -382,7 +392,7 @@ private struct FileTreeFileRow: View {
     @Environment(WindowModel.self) private var model
 
     var body: some View {
-        let isCurrent = model.currentDocument == path
+        let isHighlighted = model.fileTreeHighlight == path
         let isFavorite = model.isFavorite(path)
         let isEditable = model.store.isEditableTextFile(path)
         let syncStatus = model.store.syncStatus(for: path)
@@ -390,6 +400,8 @@ private struct FileTreeFileRow: View {
         let outdent = separatorOutdents[path] ?? 0
 
         Button {
+            // 图片、PDF 用快速查看打开，当前文稿不变：高亮要自己跟过来
+            model.fileTreeHighlight = path
             model.openFileFromFileTree(path)
         } label: {
             Label {
@@ -415,7 +427,8 @@ private struct FileTreeFileRow: View {
         // 选择绑定是 String?，标签也要是可选类型才对得上（系统边栏的选中高亮）
         .tag(Optional(path))
         .id(path)
-        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        // 选中状态跟着高亮走（平时就是当前文稿）：方向键移开高亮时，不会有两行同时读成「已选中」
+        .accessibilityAddTraits(isHighlighted ? .isSelected : [])
         .swipeActions(edge: .leading) {
             FavoriteSwipeButton(path: path)
         }

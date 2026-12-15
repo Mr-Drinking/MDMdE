@@ -247,10 +247,11 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertTrue(app.textViews.firstMatch.exists)
     }
 
-    /// 往下滚只收顶栏、底栏不动；转屏、回前台后顶栏展开；小胶囊下面的空白也能点开。
+    /// 往下滚只收顶栏、底栏不动；转屏、回前台后顶栏展开；小胶囊上下的空白也能点开（竖屏、横屏）。
     @MainActor
     func testScrollChromeRestoresAfterRotationAndForeground() throws {
         XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
         let app = launchApp()
         let bar = app.otherElements["sheetControlBar"].firstMatch
         guard bar.waitForExistence(timeout: 3) else {
@@ -278,12 +279,26 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertTrue(bar.waitForExistence(timeout: 5))
         XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: false, timeout: 4))
 
-        // 小胶囊的点按区（读到的 frame）有 44pt 高，看得见的胶囊只有约 28pt：点胶囊下面的空白也能展开
-        dragPage(in: app, x: 0.5, towardEnd: true)
-        XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: true, timeout: 4))
-        XCTAssertGreaterThanOrEqual(pill.frame.height, 44)
-        pill.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
-        XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: false, timeout: 4), "点胶囊下方的点按区应展开顶栏")
+        // 小胶囊的点按区（读到的 frame）有 44pt 高，看得见的胶囊只有 30pt：点胶囊上下的空白也能展开
+        for dy in [0.95, 0.05] as [CGFloat] {
+            dragPage(in: app, x: 0.5, towardEnd: true)
+            XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: true, timeout: 4))
+            XCTAssertGreaterThanOrEqual(pill.frame.height, 44)
+            pill.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: dy)).tap()
+            XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: false, timeout: 4), "竖屏点小胶囊的点按区（dy = \(dy)）应展开顶栏")
+        }
+
+        // 横屏（修复重构计划 2B）：顶栏第一行中线在 y = 30，收起后的顶栏 49pt 高。44pt 点按区要整个落在顶栏里，
+        // 按胶囊居中会伸出顶栏下沿 3pt，点那一截穿到正文
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(app.buttons["预览"].firstMatch.waitForExistence(timeout: 5))
+        for dy in [0.95, 0.05] as [CGFloat] {
+            dragPage(in: app, x: 0.75, towardEnd: true)
+            XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: true, timeout: 4))
+            XCTAssertGreaterThanOrEqual(pill.frame.height, 44)
+            pill.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: dy)).tap()
+            XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: false, timeout: 4), "横屏点小胶囊的点按区（dy = \(dy)）应展开顶栏")
+        }
     }
 
     @MainActor

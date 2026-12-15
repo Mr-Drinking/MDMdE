@@ -954,17 +954,33 @@ public struct TabHistory<Page: Equatable & Sendable>: Equatable, Sendable {
 }
 
 /// 「导入」与「打开」的区分（作者定，2026-12-12）：导入是拷贝进 App，打开只是原地读写原件。
-/// 别的 App 交来的文稿（微信、邮件里「用斟酌打开」）系统已经拷了一份放进 App 自己的沙盒（`Documents/Inbox` 等），算导入，
+/// 别的 App 交来的文稿（微信、邮件里「用斟酌打开」）系统已经拷了一份放进 App 自己的沙盒（`Documents/Inbox` 或临时目录），算导入，
 /// 挪进「外部文稿」文件夹；沙盒外的原件（从「文件」App 打开、文件面板「打开文件…」）只登记引用，也列在「外部文稿」下。
 public enum ExternalDocumentRules {
 
-    /// 系统交来的文件是不是 App 沙盒里的拷贝（在 `containerPath` 之下）。
-    /// 调用方先排除已经在某个工作区里的文件（那种直接打开）。`/private/var` 与 `/var` 视为同一处。
-    public static func isCopyInsideContainer(filePath: String, containerPath: String) -> Bool {
+    /// 系统交来的文件是不是要导入的拷贝（修复重构计划 2B）。系统只把拷贝放在两处：`Documents/Inbox`（`inboxPath`，没有这个文件夹时为 nil）
+    /// 和 App 的临时目录（`tmp/<包标识>-Inbox` 等）。沙盒里别的地方（`Library/Caches`、`Library/Application Support` …）的文件
+    /// 不是系统交来的拷贝，原地打开，不挪走。
+    ///
+    /// 临时目录里落在已知工作区（本地 `Documents/`、自家 iCloud 容器、挂载的文件夹）下的文件也不算：
+    /// 单元测试把 `Documents/` 建在临时目录里，没有这一条，工作区里没被索引的 `.gitignore` 会被挪进「外部文稿」。
+    /// 调用方先排除已经在某个工作区里登记过的文件（那种直接打开）。路径按规范路径传入，`/private/var` 与 `/var` 视为同一处。
+    public static func isHandedOverCopy(
+        filePath: String,
+        inboxPath: String?,
+        temporaryPath: String,
+        isInsideKnownWorkspace: Bool
+    ) -> Bool {
+        if let inboxPath, isStrictlyInside(filePath, folder: inboxPath) { return true }
+        return isStrictlyInside(filePath, folder: temporaryPath) && !isInsideKnownWorkspace
+    }
+
+    /// `filePath` 是否在 `folderPath` 下面（不含文件夹本身）。文件夹为空或是根目录时一律不算。
+    private static func isStrictlyInside(_ filePath: String, folder folderPath: String) -> Bool {
         let file = normalized(filePath)
-        let container = normalized(containerPath)
-        guard !container.isEmpty, container != "/" else { return false }
-        return file.hasPrefix(container + "/")
+        let folder = normalized(folderPath)
+        guard !folder.isEmpty, folder != "/" else { return false }
+        return file.hasPrefix(folder + "/")
     }
 
     /// 放进同一个文件夹时不重名（不区分大小写）：同名就在扩展名前加「 2」「 3」…（同 `WorkspaceStore.uniqueFileName`）。

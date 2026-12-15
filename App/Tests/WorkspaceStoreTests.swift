@@ -652,6 +652,46 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertTrue(store.isStandaloneFile(at: path))
     }
 
+    /// 修复重构计划 2B：系统交来的文件只有 `Documents/Inbox` 和临时目录里的拷贝才挪进「外部文稿」。
+    /// 沙盒里别的目录（`Library/Caches` 等）里的文件按原地打开登记，原件留在原处。
+    func testReceiveIncomingCacheFileIsNotMoved() async throws {
+        let store = try makeWindow().store
+        let fm = FileManager.default
+        let cacheFolder = URL.cachesDirectory.appending(path: "mdmde.incoming.\(UUID().uuidString)", directoryHint: .isDirectory)
+        let handOverFolder = URL.temporaryDirectory.appending(path: "mdmde.handover.\(UUID().uuidString)", directoryHint: .isDirectory)
+        try fm.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
+        try fm.createDirectory(at: handOverFolder, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: cacheFolder)
+            try? FileManager.default.removeItem(at: handOverFolder)
+        }
+
+        let cached = cacheFolder.appending(path: "缓存里的稿.md")
+        try Data("# 缓存\n".utf8).write(to: cached)
+        let cachedPath = try await store.receiveIncomingFile(url: cached)
+        XCTAssertTrue(fm.fileExists(atPath: cached.path), "Library/Caches 里的文件不是系统转交的拷贝，不能挪走")
+        XCTAssertTrue(store.isStandaloneFile(at: cachedPath), "按原地打开的外部文稿登记")
+        XCTAssertTrue(store.isInExternalDocuments(cachedPath))
+
+        // 临时目录里系统转交的拷贝（「用斟酌打开」）照旧挪进「外部文稿」
+        let handedOver = handOverFolder.appending(path: "交来的稿.md")
+        try Data("# 交来\n".utf8).write(to: handedOver)
+        let handedPath = try await store.receiveIncomingFile(url: handedOver)
+        XCTAssertFalse(fm.fileExists(atPath: handedOver.path), "临时目录里的拷贝要挪进「外部文稿」")
+        XCTAssertFalse(store.isStandaloneFile(at: handedPath))
+        XCTAssertTrue(store.isFile(handedPath))
+        XCTAssertEqual(handedPath, "\(WorkspaceStore.standaloneWorkspaceName)/交来的稿.md")
+
+        // Documents/Inbox 里的同样挪走
+        let inbox = store.documentsDirectoryURL.appending(path: "Inbox", directoryHint: .isDirectory)
+        try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let inboxCopy = inbox.appending(path: "收件箱的稿.md")
+        try Data("# 收件箱\n".utf8).write(to: inboxCopy)
+        let inboxPath = try await store.receiveIncomingFile(url: inboxCopy)
+        XCTAssertFalse(fm.fileExists(atPath: inboxCopy.path))
+        XCTAssertEqual(inboxPath, "\(WorkspaceStore.standaloneWorkspaceName)/收件箱的稿.md")
+    }
+
     func testStandaloneFileRenameIsRejectedAndReservedRootFileNamesAreBlocked() async throws {
         let store = try makeWindow().store
         let externalDir = URL.temporaryDirectory.appending(path: "mdmde.standalone.\(UUID().uuidString)", directoryHint: .isDirectory)

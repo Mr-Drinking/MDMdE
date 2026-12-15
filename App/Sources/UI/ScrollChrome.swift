@@ -175,6 +175,9 @@ struct TopChromeMorph {
     /// 收起后小胶囊的顶边、高度（顶栏坐标）
     var collapsedTop: CGFloat
     var collapsedHeight: CGFloat
+    /// 顶栏此刻的高度：展开时是展开高度，收起后是 `max(44, 留白 + 小胶囊 + 4)`，过渡帧在两者之间。
+    /// 顶栏外面点不到（底下是正文），小胶囊的点按区要整个落在 [0, barHeight] 里（`TopChromeHitArea`）
+    var barHeight: CGFloat
     /// 顶栏的宽度：小胶囊放在正中
     var chromeWidth: CGFloat
     /// 小胶囊能占的那一段（顶栏坐标的左右边界）：顶栏第一行让开窗口按钮（红绿灯）后剩下的部分。
@@ -265,12 +268,16 @@ private struct TopChromeLayout<Expanded: View>: View, Animatable {
     var body: some View {
         let progress = min(1, max(0, progress))
         let collapse = TopChromeMorph.collapse(forProgress: progress)
+        let barHeight: CGFloat? = expandedSize.height > 0
+            ? expandedSize.height - (expandedSize.height - collapsedHeight) * collapse
+            : nil
         expanded()
             .environment(\.topChromeMorph, TopChromeMorph(
                 progress: progress,
                 collapse: collapse,
                 collapsedTop: collapsedTop,
                 collapsedHeight: pillHeight,
+                barHeight: barHeight ?? collapsedHeight,
                 chromeWidth: expandedSize.width,
                 collapsedLane: lane,
                 restore: onRestore
@@ -280,12 +287,7 @@ private struct TopChromeLayout<Expanded: View>: View, Animatable {
                 updateDelta()
             }
             .onChange(of: collapsedHeight) { _, _ in updateDelta() }
-            .frame(
-                height: expandedSize.height > 0
-                    ? expandedSize.height - (expandedSize.height - collapsedHeight) * collapse
-                    : nil,
-                alignment: .top
-            )
+            .frame(height: barHeight, alignment: .top)
             .background(alignment: .top) {
                 // 量小胶囊那一行能用多宽：和顶栏第一行（`topBarMargins`）一样让开窗口按钮。
                 // 按整个顶栏居中时，窄窗口里或文件名长时小胶囊会压到红绿灯上

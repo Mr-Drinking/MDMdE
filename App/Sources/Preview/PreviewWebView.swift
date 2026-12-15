@@ -740,12 +740,17 @@ private nonisolated enum PreviewByteRange: Sendable {
 
 struct GFMPreviewWebView: UIViewRepresentable {
     let documentPath: String
+    /// 这篇文稿的会话（`ObjectIdentifier(session)`）。换没换文稿看它，不看路径：外部改名、移动时路径变了，
+    /// 会话还是同一个，阅读位置、崩溃状态都不能重置（修复重构计划 2B）。
+    let documentIdentity: ObjectIdentifier
     let markdown: String
     let revision: Int
     let workspaceRootURL: URL?
     let documentDirectoryURL: URL?
     var isICloudWorkspace: Bool = false
-    let initialLine: Double
+    /// 预览新建或换到这篇文稿时从哪一行开始。用到时才算（外壳加载好、换了文稿时），拿到的是那一刻的值：
+    /// 换文稿、从编辑切到预览的那一帧，SwiftUI 的 `onChange` 还没跑，提前算好的值是上一篇或上一个状态的（修复重构计划 2B）
+    let initialLine: () -> Double
     let allowRemoteMedia: Bool
     let bodyFontSize: CGFloat
     let topContentInset: CGFloat
@@ -830,13 +835,13 @@ struct GFMPreviewWebView: UIViewRepresentable {
         coord.webView = webView
         // 网页视图的滚动视图允许另设代理（WebKit 自己的代理另存一份），顶栏收起要知道按下、松手、停稳
         webView.scrollView.delegate = coord
-        let registeredPath = documentPath
+        let registeredIdentity = documentIdentity
         onRegisterSnapshotProvider? { [weak coord] quality in
-            guard let coord, coord.activeDocumentPath == registeredPath else { return nil }
+            guard let coord, coord.activeDocumentIdentity == registeredIdentity else { return nil }
             return coord.captureWebViewSnapshot(quality)
         }
         onRegisterScrollToLineHandler? { [weak coord] line in
-            guard let coord, coord.activeDocumentPath == registeredPath else { return }
+            guard let coord, coord.activeDocumentIdentity == registeredIdentity else { return }
             coord.scrollToLine(line)
         }
         onRegisterReloadHandler? { [weak coord] in
@@ -854,13 +859,13 @@ struct GFMPreviewWebView: UIViewRepresentable {
         coord.assetHandler?.isICloudWorkspace = isICloudWorkspace
         webView.overrideUserInterfaceStyle = theme.uiStyle
 
-        let registeredPath = documentPath
+        let registeredIdentity = documentIdentity
         onRegisterSnapshotProvider? { [weak coord] quality in
-            guard let coord, coord.activeDocumentPath == registeredPath else { return nil }
+            guard let coord, coord.activeDocumentIdentity == registeredIdentity else { return nil }
             return coord.captureWebViewSnapshot(quality)
         }
         onRegisterScrollToLineHandler? { [weak coord] line in
-            guard let coord, coord.activeDocumentPath == registeredPath else { return }
+            guard let coord, coord.activeDocumentIdentity == registeredIdentity else { return }
             coord.scrollToLine(line)
         }
 
@@ -877,7 +882,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
             webView.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: indTop, left: 0, bottom: indBottom, right: indRight)
         }
 
-        let switchedDocument = coord.handleDocumentSwitchIfNeeded(to: documentPath, initialLine: initialLine)
+        let switchedDocument = coord.handleDocumentSwitchIfNeeded(to: documentIdentity, path: documentPath)
         if coord.loadedRemoteMedia != allowRemoteMedia {
             if !switchedDocument {
                 coord.preserveScrollLineForShellReload()
@@ -890,9 +895,12 @@ struct GFMPreviewWebView: UIViewRepresentable {
             return
         }
 
-        coord.updateBaseIfNeeded()
+        if coord.updateBaseIfNeeded(), !switchedDocument {
+            // 同一篇文稿跨目录移动：只换 <base> 不会让 WebKit 重新请求已经解析过的图片和视频，保留阅读位置重新渲染一次
+            coord.invalidateRenderKeepingReadingPosition()
+        }
         coord.updateIfNeeded(
-            documentPath: documentPath,
+            documentIdentity: documentIdentity,
             markdown: markdown,
             revision: revision,
             bodyFontSize: bodyFontSize,
@@ -992,8 +1000,9 @@ struct GFMPreviewWebView: UIViewRepresentable {
         private var isPageReady = false
         private(set) var loadedRemoteMedia = false
         private(set) var activeDocumentPath: String
+        private(set) var activeDocumentIdentity: ObjectIdentifier
         private var lastBaseURL: String = ""
-        private var lastRenderedDocumentPath: String = ""
+        private var lastRenderedDocumentIdentity: ObjectIdentifier?
         private var lastRenderedRevision: Int = -1
         private var lastOLED: Bool?
         private var lastFontSize: CGFloat?
@@ -1013,16 +1022,19 @@ struct GFMPreviewWebView: UIViewRepresentable {
         init(_ parent: GFMPreviewWebView) {
             self.parent = parent
             self.activeDocumentPath = parent.documentPath
-            self.lastReportedTopLine = parent.initialLine
+            self.activeDocumentIdentity = parent.documentIdentity
+            self.lastReportedTopLine = parent.initialLine()
             self.loadedRemoteMedia = parent.allowRemoteMedia
         }
 
-        /// 切换文稿时复位上一篇留下的崩溃计数、目标同步行与滚动基线，避免串稿或熔断横幅卡死在新文稿上。
-        func handleDocumentSwitchIfNeeded(to nextPath: String, initialLine: Double) -> Bool {
-            guard activeDocumentPath != nextPath else { return false }
+        /// 换了文稿（会话不同）时复位上一篇留下的崩溃计数、目标同步行与滚动基线，避免串稿或熔断横幅卡死在新文稿上。
+        /// 同一篇文稿在外部改名、移动（会话不变、路径变了）只跟上新路径，阅读位置和崩溃状态都不动（修复重构计划 2B）。
+        func handleDocumentSwitchIfNeeded(to identity: ObjectIdentifier, path nextPath: String) -> Bool {
             activeDocumentPath = nextPath
+            guard activeDocumentIdentity != identity else { return false }
+            activeDocumentIdentity = identity
             lastSyncedLine = nil
-            lastReportedTopLine = initialLine
+            lastReportedTopLine = parent.initialLine()
             if consecutiveCrashCount > 0 {
                 consecutiveCrashCount = 0
                 parent.onCrashLimitReached?(false)
@@ -1033,6 +1045,12 @@ struct GFMPreviewWebView: UIViewRepresentable {
         /// 同文稿切换远程媒体放行开关重载外壳前，保留当前已读行号。
         func preserveScrollLineForShellReload() {
             lastSyncedLine = lastReportedTopLine
+        }
+
+        /// 下一次 `updateIfNeeded` 当作首次渲染，滚回现在读到的那一行。
+        func invalidateRenderKeepingReadingPosition() {
+            lastSyncedLine = lastReportedTopLine
+            lastRenderedRevision = -1
         }
 
         func cancelPendingRender() {
@@ -1046,7 +1064,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
             loadedRemoteMedia = allowRemoteMedia
             schemeHandler?.allowRemoteMedia = allowRemoteMedia
             lastBaseURL = ""
-            lastRenderedDocumentPath = ""
+            lastRenderedDocumentIdentity = nil
             lastRenderedRevision = -1
             lastOLED = nil
             lastFontSize = nil
@@ -1063,10 +1081,13 @@ struct GFMPreviewWebView: UIViewRepresentable {
             loadPreviewShell(allowRemoteMedia: parent.allowRemoteMedia)
         }
 
-        func updateBaseIfNeeded() {
-            guard isPageReady, let assetHandler, let webView else { return }
+        /// 返回基地址是不是从已经用过的值换成了别的（同一篇文稿跨目录移动）；外壳刚加载好时第一次设置不算。
+        @discardableResult
+        func updateBaseIfNeeded() -> Bool {
+            guard isPageReady, let assetHandler, let webView else { return false }
             let nextBase = assetHandler.baseURL(for: parent.documentDirectoryURL)
-            guard nextBase != lastBaseURL else { return }
+            guard nextBase != lastBaseURL else { return false }
+            let movedFromUsedBase = !lastBaseURL.isEmpty
             lastBaseURL = nextBase
             webView.callAsyncJavaScript(
                 "MDPreview.setBase(base); return 0;",
@@ -1075,6 +1096,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 in: .page,
                 completionHandler: nil
             )
+            return movedFromUsedBase
         }
 
         /// 滚到源码第 line 行（带小数）。并排时跟着编辑区滚走这里，和编辑区那一头（`EditorViewController.syncScroll`）
@@ -1108,7 +1130,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
         }
 
         func updateIfNeeded(
-            documentPath: String,
+            documentIdentity: ObjectIdentifier,
             markdown: String,
             revision: Int,
             bodyFontSize: CGFloat,
@@ -1149,11 +1171,11 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 webView.scrollView.verticalScrollIndicatorInsets.right = trailingInset
             }
 
-            if lastRenderedDocumentPath != documentPath || lastRenderedRevision != revision {
-                let firstRender = (lastRenderedRevision == -1 || lastRenderedDocumentPath != documentPath)
-                lastRenderedDocumentPath = documentPath
+            if lastRenderedDocumentIdentity != documentIdentity || lastRenderedRevision != revision {
+                let firstRender = (lastRenderedRevision == -1 || lastRenderedDocumentIdentity != documentIdentity)
+                lastRenderedDocumentIdentity = documentIdentity
                 lastRenderedRevision = revision
-                let targetLine = firstRender ? (lastSyncedLine ?? parent.initialLine) : nil
+                let targetLine = firstRender ? (lastSyncedLine ?? parent.initialLine()) : nil
                 renderMarkdown(markdown, line: targetLine)
             }
         }
@@ -1281,7 +1303,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 lastBaseURL = ""
                 updateBaseIfNeeded()
                 updateIfNeeded(
-                    documentPath: parent.documentPath,
+                    documentIdentity: parent.documentIdentity,
                     markdown: parent.markdown,
                     revision: parent.revision,
                     bodyFontSize: parent.bodyFontSize,

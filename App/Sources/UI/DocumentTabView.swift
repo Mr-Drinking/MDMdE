@@ -100,7 +100,6 @@ private struct DocumentSessionContentView: View {
 
     @Environment(WindowModel.self) private var model
     @Environment(\.displayScale) private var displayScale
-    @State private var previewInitialLine: Double = 0
     @State private var previewCrashed = false
     @State private var previewActions = PreviewActions()
 
@@ -177,21 +176,19 @@ private struct DocumentSessionContentView: View {
         .background(surfaceBackground.ignoresSafeArea())
         .onAppear {
             wireCloseCommand()
-            previewInitialLine = session.previewScrolledLine(for: model.windowID) ?? editorController.currentTopLine
             // 一出现就是并排（转到横屏、切到并排的标签页）：整页是新建的，预览从上面这一行开始
             if showsSplit {
                 alignForSplit()
             }
         }
-        .onChange(of: path) { _, _ in
+        // 换了文稿看会话，不看路径：外部改名、移动时路径变了、会话还是同一个，预览的熔断横幅不该复位（修复重构计划 2B）
+        .onChange(of: ObjectIdentifier(session)) { _, _ in
             wireCloseCommand()
             previewCrashed = false
-            previewInitialLine = session.previewScrolledLine(for: model.windowID) ?? session.liveTopLine(for: model.windowID)
         }
         .onChange(of: display) { oldDisplay, newDisplay in
             if oldDisplay == .edit && (newDisplay == .preview || newDisplay == .split) {
                 let currentLine = editorController.currentTopLine
-                previewInitialLine = currentLine
                 session.setLiveTopLine(currentLine, for: model.windowID)
                 session.setPreviewScrolledLine(nil, for: model.windowID)
                 // 从编辑区点开并排：由编辑区领头
@@ -289,14 +286,16 @@ private struct DocumentSessionContentView: View {
     }
 
     private func previewSurface(leading: CGFloat, trailing: CGFloat) -> some View {
+        let windowID = model.windowID
         var preview = GFMPreviewWebView(
             documentPath: path,
+            documentIdentity: ObjectIdentifier(session),
             markdown: session.currentText,
             revision: session.textRevision,
             workspaceRootURL: model.store.workspaceRootURL(forDocumentPath: path),
             documentDirectoryURL: session.fileURL.deletingLastPathComponent(),
             isICloudWorkspace: model.store.isInICloudWorkspace(path),
-            initialLine: previewInitialLine,
+            initialLine: { [session] in session.previewStartLine(for: windowID) },
             allowRemoteMedia: session.allowRemoteMedia,
             bodyFontSize: model.editorPreferences.resolvedBodyPointSize,
             topContentInset: topSafeArea + chromeTopInset + 4,

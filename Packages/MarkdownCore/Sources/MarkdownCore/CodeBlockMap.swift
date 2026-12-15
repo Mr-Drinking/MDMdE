@@ -394,8 +394,11 @@ public struct CodeBlockMap: Equatable, Sendable {
         if head <= currentTail { changed += currentRanges[head...currentTail] }
         guard let lowest = changed.map(\.location).min(), let highest = changed.map(NSMaxRange).max() else { return nil }
 
-        // 若变更首段是「起点未变、仅尾部伸长或缩短的同一个代码块」，改动之前的内容并未改变归属，
-        // 不必从块起点整块重套；若块缩短且新结尾恰好落在编辑位置之前/处，向前多退 1 码元以重绘新末行的下圆角。
+        // 若变更首段是「起点未变、仅尾部伸长或缩短的同一个代码块」，改动之前的内容并未改变归属，不必从块起点整块重套。
+        // 但新旧两个结尾里靠前的那一行要重绘，所以从它的最后一个码元起算（碰到这一段，内容存储就会重新生成它）：
+        //   · 缩短：新结尾落在编辑位置之前或正好在那里，新末行要加上下圆角；
+        //   · 伸长：旧末行完好（旧结尾不在改动范围里）时，它要去掉下圆角。缩进代码块隔着空行接上下一段时，
+        //     中间的空行也从这里起被盖住。旧末行本身被改掉（删掉闭合围栏）时不用，改动处起算就够了。
         // 若是整块新出现或消失（如闭合/破坏 YAML 头），必须从 lowest（含第 0 行）起全段重套。
         let lower: Int
         if head <= mappedTail,
@@ -403,10 +406,17 @@ public struct CodeBlockMap: Equatable, Sendable {
            mapped[head].location == currentRanges[head].location,
            mapped[head].location < edit.range.location
         {
-            let oldEnd = NSMaxRange(mapped[head])
+            let mappedEnd = NSMaxRange(mapped[head])
             let newEnd = NSMaxRange(currentRanges[head])
-            if newEnd < oldEnd, newEnd <= edit.range.location, newEnd > mapped[head].location {
-                lower = newEnd - 1
+            let previousEnd = NSMaxRange(previous.entries[head].range)
+            let boundary: Int?
+            if newEnd < mappedEnd {
+                boundary = newEnd <= edit.range.location ? newEnd : nil
+            } else {
+                boundary = previousEnd <= edit.range.location ? mappedEnd : nil
+            }
+            if let boundary, boundary > mapped[head].location {
+                lower = boundary - 1
             } else {
                 lower = max(lowest, edit.range.location)
             }

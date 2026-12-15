@@ -457,8 +457,9 @@ final class WorkspaceStore {
 
     // MARK: - 独立外部单文件接入（从「文件」App 用斟酌打开单个文稿）
 
-    /// 系统交来的单个文稿（`onOpenURL`）：已在某个工作区里的直接打开；App 沙盒里的拷贝（别的 App「用斟酌打开」）是导入，
-    /// 挪进「外部文稿」文件夹；沙盒外的原件（从「文件」App 打开）是打开，只登记引用（外部云盘单文件拒绝）。返回逻辑路径。
+    /// 系统交来的单个文稿（`onOpenURL`）：已在某个工作区里的直接打开；系统转交的拷贝（别的 App「用斟酌打开」，放在
+    /// `Documents/Inbox` 或临时目录）是导入，挪进「外部文稿」文件夹；其余的原件（从「文件」App 打开、沙盒里别的目录）是打开，
+    /// 只登记引用（外部云盘单文件拒绝）。返回逻辑路径。
     func receiveIncomingFile(url: URL) async throws -> String {
         let access = SecurityScopedFileAccess(url)
         defer { withExtendedLifetime(access) {} }
@@ -486,15 +487,16 @@ final class WorkspaceStore {
         if isExternalICloudURL(url) {
             throw ExternalICloudNotAllowedError.file
         }
-        let containerPath = canonicalURL(URL(filePath: NSHomeDirectory(), directoryHint: .isDirectory)).path
-        let canonicalIncoming = canonicalURL(url)
-        let isInsideLocalDocuments = Self.isSameOrDescendant(canonicalIncoming, of: documentsDirectoryURL)
-        let isInInbox = inboxURL.map { Self.isSameOrDescendant(canonicalIncoming, of: $0) } ?? false
-        // 仅对系统转交拷贝（Documents/Inbox 或沙盒 Documents/ 以外的临时目录）执行挪入「外部文稿」；
-        // 落在用户 Documents/ 下但未被文件树索引的文件（如 .gitignore、.git/config、包内文件）严禁挪走破坏原目录结构。
-        if ExternalDocumentRules.isCopyInsideContainer(filePath: canonicalIncoming.path, containerPath: containerPath),
-           (!isInsideLocalDocuments || isInInbox)
-        {
+        // 只把系统转交的拷贝（`Documents/Inbox`、临时目录）挪进「外部文稿」（修复重构计划 2B，规则与单元测试在
+        // `ExternalDocumentRules.isHandedOverCopy`）。沙盒里别的目录（`Library/Caches` 等）和落在用户 Documents/ 下
+        // 但未被文件树索引的文件（如 .gitignore、.git/config、包内文件）原地打开，不挪走，免得破坏原目录结构。
+        let temporaryURL = canonicalURL(URL(filePath: NSTemporaryDirectory(), directoryHint: .isDirectory))
+        if ExternalDocumentRules.isHandedOverCopy(
+            filePath: canonicalURL(url).path,
+            inboxPath: inboxURL.map { canonicalURL($0).path },
+            temporaryPath: temporaryURL.path,
+            isInsideKnownWorkspace: isInsideKnownWorkspace
+        ) {
             return try await adoptHandedOverCopy(at: url)
         }
         return try await registerExternalSingleFile(url: url)

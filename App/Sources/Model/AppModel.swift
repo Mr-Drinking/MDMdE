@@ -1534,7 +1534,18 @@ final class WindowModel {
     }
 
     var revealTarget: String?
+    /// 文件列表里高亮的那一行（修复重构计划 2B，Q1）。外接键盘的上下方向键只移动它，按回车才打开；
+    /// 点按某一行时跟到那一行，当前文稿变了（打开别的文稿、切标签页、改名、删除）时回到当前文稿（`FileTreePanel`）
+    var fileTreeHighlight: String?
     var lastOpenedFolder: String = ""
+
+    /// 焦点在文件列表里时按回车：打开高亮的那一篇（修复重构计划 2B，Q1）。没有高亮、高亮的已经不是文件时什么都不做，返回 false。
+    @discardableResult
+    func openFileTreeHighlight() -> Bool {
+        guard let path = fileTreeHighlight, store.isFile(path) else { return false }
+        openFileFromFileTree(path)
+        return true
+    }
 
     // MARK: 界面交互状态
 

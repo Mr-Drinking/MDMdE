@@ -112,7 +112,7 @@
 | [x] | **1E** | iPad 边栏文件树改名与左滑删除 `UICollectionView` 崩溃（P0×1） | 1 | `934de77`（2026-12-15）。根因：左滑「删除」「移除」带 `role: .destructive`，SwiftUI 在调用按钮动作之前先把这一行从集合视图里删掉，而动作只是弹确认框、数据没变，集合视图少一行，确认后真的删掉就崩；改成普通按钮加 `.tint(.red)`。`iPad Pro 13-inch (M5)`（iOS 27.3 模拟器）`-test-iterations 5` 全过，每轮点两次「删除」，无新增 `MDMdE-*.ips`；`iPhone 13 mini` 2 轮全过；整包构建零警告。旧实现配修好的用例：3 轮都在新加的「确认框开着时行数不变」断言处失败，把这条断言改成只记录后 5 轮全崩。左滑按钮的样子、点「取消」后行数不变，在两台模拟器的横竖屏都看过。`MarkdownCore` 和 `MDMdEModelTests` 没有重跑（没改包和模型）。真机未验证 |
 | [x] | **2A** | 预览标题锚点去重隔离与 Mermaid 主题切换并发修复 | 1 | `9524c4e`（2026-12-15）。`test/verify.mjs`（Playwright WebKit）连跑 3 轮全过：第 7 节改为带前缀，新加第 8 节（锚点）、第 9 节（Mermaid 换深浅色）；第 9 节在旧实现上 3 轮都失败（切回浅色后 8 张图里 7 张是深色）。整包构建（含 UI 测试目标）零警告。iPhone 13 mini（iOS 27.3 模拟器）上用不入库的临时 UI 用例点预览里的脚注引用和返回箭头，都滚到位。`MarkdownCore`、`MDMdEModelTests` 没有重跑（没改包和模型）。施工时补的几处见 2A 小节开头。真机未验证 |
 | [x] | **2B** | 编辑器/界面/文件入口 P2 残留与横屏小胶囊点按区修复 | 1 | `bf22e71`（2026-12-16）。`MarkdownCore` 242/242、`MDMdEModelTests` 117/117（iPhone 13 mini，iOS 27.3 模拟器），`testScrollChromeRestoresAfterRotationAndForeground` 通过（新加的横屏 `dy = 0.95` 在旧实现上失败），整包构建（含 UI 测试目标）零警告，Release 包抽查通过。新增用例在旧实现上失败的：代码块 3 条、冲突处理 3 条、拆除补发 2 条、系统交来的文件 1 条、预览换文稿 1 条。「选用版本后显示 revert 读到的内容」没有在旧实现上有效复现（最初的写法在旧实现上没走到协调读取，改成确定性写法后没再跑旧实现），外部改名的预览用例改写后也没在旧实现上重跑。方向键和回车在模拟器上测不了，`FileTreeHighlightTests` 只测两头，它在旧视图上失败是因为旧视图不维护高亮，不等于复现了「方向键连开标签页」。两台模拟器的横竖屏看过截图：横屏小胶囊的点按区量到 `[5, 49]`；文件夹里的当前文稿那一行没有选中底色：文件夹行上的 `.selectionDisabled(true)` 连带让里面的文稿行都选不中（`1ab628a` 加的这一句，2B 之前的版本截图一样），方向键也因此进不了文件夹；2B 收尾补修 `555b2bb`，给文稿行加 `.selectionDisabled(false)`，`FileTreeHighlightTests` 改用文件夹里的文稿（补修前失败），截图里有了底色。补修后整套 `MDMdEModelTests` 116/117：`ICloudSyncTests.testAutoDetectICloudDriveAutoEnablesOnlyWhenNonEmptyAndRespectsExplicitDisable` 偶发失败（只等加载完成、不等扫描完），和补修无关，单独重跑 5 次都过。焦点离开列表后高亮留在原处：施工时这样定，作者 2026-12-16 确认（同「文件」App）。真机未验证 |
-| [ ] | **2C** | 脚手架脚本、Exhibit B 误报、`--check` 入口与测试有效性修复 | 1 | Q2/Q8 已定 |
+| [x] | **2C** | 脚手架脚本、Exhibit B 误报、`--check` 入口与测试有效性修复 | 1 | `27dbb9d`（2026-12-16）。`MarkdownCore` 243/243、`MDMdEModelTests` 119/119（iPhone 13 mini，iOS 27.3 模拟器）、`cla.test.mjs` 12/12、`third-party-notices.test.mjs` 9/9，`node scripts/third-party-notices.mjs --check` 通过（预览页 82、语言服务 27 个组件），整包构建（含 UI 测试目标）零警告。两个 JS 构建按新生成器重跑，`dist/` 一字未变（`LC_ALL=da_DK.UTF-8` 下也一样）。新用例对照旧写法都失败：在新脚本上换回旧的 Exhibit B 正则、OFL-1.1 放回通用白名单、入口按 `path.resolve` 比、不带语言环境的 `localeCompare`、去掉人工确认表；`f22f4d6` 的 `cla.mjs` 配改后的用例在 `HTTP 404` 处失败（配原用例照样通过）；去掉 `isSafeHref` 的控制符检查、去掉粘贴门控的 `!isFileReference` 也都失败。没有界面改动；`verify.mjs` 和语言服务的两套测试没有重跑（没改 `src/`），Release 包没有抽查（没改工程和产物）。施工时和计划写法不同的几处见 2C 小节开头 |
 | [ ] | **3A** | 重构拆分 `DocumentSession.swift`（基线 1,831 行，`ff78a0d` 时 1,952 行） | 1 | — |
 | [ ] | **3B** | 重构拆分 `AppModel.swift`（基线 4,126 行，`ff78a0d` 时 4,328 行） | 1–2 | — |
 | [ ] | **3C** | 重构拆分 `WorkspaceStore.swift`（3,657 行） | 1 | Q3 已定：3B 后立即拆 |
@@ -332,6 +332,15 @@
 
 #### 2C. 脚手架脚本与测试有效性修复
 
+- **结论（2026-12-16，已完成，`27dbb9d`）**：下面几项都做了，详见 `docs/decisions.md` ADR-009「2026-12-16 补」和 `docs/pitfalls.md`「预览与语言服务」。施工时定下、和下文写法不同或多出来的几处：
+  - **Exhibit B 的模板**：不限「末尾」，一份文本里先去掉第一处「标题加那句话」，再出现一次就当声明（附在全文前面、后面都拦得下）。那句声明的词之间允许折行、缩进、弯引号、逗号写在引号里，以及源文件注释的前缀（`*`、`#`、`//`、`>`、`;`）。`MPL-2.0-no-copyleft-exception` 原先就因不在白名单里被拦，现在报错写明是带 Exhibit B。`APPROVED_MPL_NO_EXHIBIT_B` 目前是空的（没有选用 MPL-2.0 的包）。审计补充第 3 条说的 `readEmbedded` 也加了同样的检查。
+  - **`--check`**：Markdown 不按字段抽查，而是整份拆开、再按生成规则排一遍，要和文件一字不差（审计补充第 1 条：排版抽成 `renderMarkdown`、`renderJson`，生成和校验共用）；JSON 要和按 Markdown 排出来的单行 JSON 一字不差，对不上时报第一个不一样的组件和字段。另外查排序和重复。字体项按 `FONTS` 的名称认出来再核对许可证。可以指定文件（`--check 声明.md [声明.json] …`，JSON 跟在对应的 Markdown 后面）；有问题退出码 1，用法不对 2。入口守卫比的是真实路径（`fs.realpathSync`），不是下文写的 `path.resolve`：macOS 的 `/tmp` 是链接，按 `path.resolve` 比时入口悄悄不执行（`docs/pitfalls.md`）。
+  - **排序**（审计补充第 2 条）：固定用 `Intl.Collator('en')`，没有改成按码位比，已提交的两份声明不用动。
+  - **OFL-1.1**（审计补充第 3 条，核对属实）：从通用白名单挪到只对字体放行的那一组，`LegalNoticesTests` 同改。
+  - **测试**：`scripts/third-party-notices.test.mjs` 9 条，标准 MPL-2.0 全文的样本放在 `scripts/fixtures/MPL-2.0.txt`（原样取自 dompurify@3.5.1 的 `LICENSE-MPL`），不读 `node_modules`。
+  - **`isSafeHref`**：用例直接调用，另外过一遍整套渲染。`[文字](地址)` 里带 C0 控制符的，`InlineParser` 不当链接；DEL 和 GFM 自动链接里夹着的控制符（`https://example.com/\u{08}`）会走到 `isSafeHref`。只靠协议白名单也能拦下的 `java\tscript:` 测不出那道检查，用例里另放了协议合法、只多一个控制符的地址。
+  - **粘贴门控**：两种都做了：抽出纯 `[UTType]` 判定 `ClipboardModule.pasteTypes(of:)`，再用假的 `UITextPasteItem` 走一遍真实的粘贴代理（纯文字当场交给系统；「文件」里拷来的 `.json` 走附件那条路，这篇不让加附件时弹提示、不插内容）。
+  - **cla 测试、bootstrap**：照写。`AGENTS.md` 的常用命令加上了脚本测试和 `--check`。
 - **`scripts/third-party-notices.mjs:170-173`（Q2 / Q8 已定）**：标准 MPL-2.0 正文本身就包含 Exhibit B 模板章节，当前正则 `/exhibit\s+b|incompatible\s+with\s+secondary\s+licenses/i` 会误杀所有附带标准 MPL-2.0 全文的包。修正为拦截真正宣告 Exhibit B 生效的标识/文本：
   - 拦截 SPDX `MPL-2.0-no-copyleft-exception` 与非模板的 `"This Source Code Form is \"Incompatible With Secondary Licenses\""` 声明（注意 MPL-2.0 正文使用**直引号 `"`** 而非弯引号，并兼容折行；扫描完整 MPL-2.0 全文时剥除末尾 `Exhibit B - "Incompatible With Secondary Licenses" Notice` 附录模板）；因仅扫 `LICENSE` 无法证明单个源码文件头不含 Exhibit B，配套增加 `APPROVED_MPL_NO_EXHIBIT_B` 人工确认白名单表。
   - **按 Q2 / Q8 补充轻量离线 `--check` 命令行入口**：不依赖 `node_modules` 与 `esbuild`，无参运行 `node scripts/third-party-notices.mjs --check` 时默认校验仓库中已提交的两份声明产物（`spikes/02-preview-web/dist/THIRD-PARTY-NOTICES.md` + `third-party-notices.json`，以及 `spikes/03-language-service/dist/THIRD-PARTY-NOTICES.md`；阶段 4 迁移后同步更新预览路径）的格式、许可证白名单、无空全文及 MD/JSON 一致性；漏依赖与产物漂移校验交给阶段 4 的 `node build.mjs --check`。**CLI 入口必须用 `process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)` 守卫**，防止阶段 4 执行 `node build.mjs --check` 时一 `import` 就误触发。
@@ -447,7 +456,7 @@
 # 1. 纯逻辑包（无 UIKit 依赖）
 (cd Packages/MarkdownCore && swift test)
 
-# 2. CLA 与第三方声明脚本测试/校验（third-party-notices 部分在阶段 2C 补齐后启用）
+# 2. CLA 与第三方声明脚本测试/校验（third-party-notices 部分 2C 起可用）
 node --test scripts/cla.test.mjs
 node --test scripts/third-party-notices.test.mjs
 node scripts/third-party-notices.mjs --check

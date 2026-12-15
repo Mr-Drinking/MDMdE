@@ -19,7 +19,7 @@
 
 ### 环境要求
 
-- macOS 与带 iOS / iPadOS 27.2 SDK 的 Xcode
+- macOS 与带 iOS / iPadOS 27.2 及以上 SDK 的 Xcode（当前使用 Xcode 27.3）
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen)（`brew install xcodegen`）
 - Node.js（仅重新打包预览页或语言服务前端产物时需要）
 

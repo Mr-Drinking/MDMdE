@@ -42,7 +42,7 @@ WKWebView 里的 CodeMirror 6（不是原生文本视图，只作兜底）。
 **结论。**
 
 - 文本存储里只有纯文本。样式在 `NSTextContentStorageDelegate` 里按段落生成一份只用于显示的副本。
-- 引用段落里的组字串用 `setAttributedMarkedText` 临时着色。iOS 27.2 模拟器上，段落副本是灰色时，系统仍会把组字串画成黑色。
+- 引用段落里的组字串用 `setAttributedMarkedText` 临时着色。iOS 27.2 / 27.3 模拟器上，段落副本着色时系统仍会把组字串画成黑色（2026-12-15 27.3 探针以绿色段落副本像素实测仍复现）。
   改 `markedTextStyle` 没有效果，改 `typingAttributes` 会把颜色写进文本存储。用临时组字串时，选词前后颜色一致，存储没有引用样式。真机未验证。
 - 输入时只重算当前段落；围栏代码块、YAML 头这类跨段落的状态另行维护。
 - 全文结构（大纲、表格、链接）由后台的 cmark-gfm 或语言服务提供，不放在输入路径上。
@@ -243,7 +243,7 @@ Swift 里直接 `import Clibgit2`　克隆 GitHub：通过，`github/gitignore`�
 另外确认了：
 
 - 服务器要求认证时，GitHub、Gitee 都会调用凭据回调，允许的类型是用户名加密码，令牌登录就走这条路。证书回调拿到的是系统的校验结论。
-- Secure Transport 在 iOS 27.2 SDK 里仍可用：iOS 13 起弃用，没有标成不可用。libgit2 把 TLS 限定在 1.0 到 1.2，证书交给系统校验；
+- Secure Transport 在 iOS 27.2 / 27.3 SDK 里仍可用：iOS 13 起弃用，没有标成不可用。libgit2 把 TLS 限定在 1.0 到 1.2，证书交给系统校验；
   GitHub、Gitee 都接受。它不读系统的代理设置（按源码推断，未实测）。
 - Swift 调不了可变参数的 `git_libgit2_opts`，正式的封装要加一层 C。
 
@@ -538,7 +538,7 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
   关闭后的 `UIDocument` 锁死写盘，不会把内容写回旧路径。保存一律用 `document.fileURL`，保存失败弹警告框。
 - 删除先确认，再移到「最近删除」。只有单独确认永久删除后才可调用 `removeItem`。移动和粘贴遇到同名项目时询问替换、保留两者或跳过。
   替换前保存并关闭目标文稿，移入「最近删除」失败就停止替换，保留原件和标签页。
-- 2026-12-12 在 iOS 27.2 模拟器复现删除卡死。主线程持有 `.forDeleting` 等待 `trashItem`，系统在另一条队列协调移动，等待同一文件。
+- 2026-12-12 在 iOS 27.2 模拟器复现删除卡死。主线程持有 `.forDeleting` 等待 `trashItem`，系统在另一条队列协调移动，等待同一文件（2026-12-15 iOS 27.3 模拟器实测仍阻塞超 5 秒死锁，无协调器对照组正常）。
   改为在后台直接调用 `trashItem`，永久删除单独走 `.forDeleting`。本机文件已在模拟器复测，真机和第三方文件提供器未验证。
 - 删除、移动、拷贝替换、改名、生成副本、移除工作区都经 `DocumentSessionPool.withClosedDocuments`：被打开着的文稿挡住
   （改动存不进，比如外部修改冲突期间；或同一项目正在处理）时报错说明，不再什么都不做，此时还没动任何文件。
@@ -609,7 +609,8 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 **后果。**
 
 - 27.1、27.2 的接口直接用，不写 `if #available`。
-- 本机的 iOS 27.0 模拟器运行时跑不了正式工程，在 27.2 的运行时上测（iPhone 13 mini 要在 27.2 上新建一台）。
+- 本机升级 Xcode 27.3 后，日常在 iOS 27.3（24C64）模拟器运行时上测（部署目标仍为 27.2，接口可用性由编译器兜底；默认不含 `iPhone 13 mini`，需按需新建）。
+  勿因 27.3 上不再复现而删掉 `docs/pitfalls.md` 中的 27.2 绕过代码；修历史 27.2 缺陷时须先确认修前在 27.3 能否复现。仅在需要确认 27.2 专属修复、收到 27.2.x TestFlight 反馈或打算删除 27.2 兜底逻辑前临时下载 27.2 运行时。
   实验工程（`spikes/*/project.yml`）的部署目标仍是 27.0，用到 27.1 起的接口时再改。
 - 可以直接用 iOS 27 给 `UITextView` 开放的视口排版扩展点做行号与折叠，不必为 iOS 26 手写一套。
 - 可以用 Private Cloud Compute（32K 上下文）处理长稿的提交说明。前提是加入 App Store 小型企业计划、名下每个 App 首次下载
@@ -658,6 +659,11 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
   苹果把打字时的语法建议算作 Apple 智能，中国大陆暂不可用。默认开不开、查不查中文、会不会把 Markdown 标记当成错误，
   都没写，未验证（`docs/scope.md`「拼写检查」一行）。
 - Markdown 的类型标识系统自带了（`UTType.markdown`），见 ADR-007。
+
+**2026-12-15 用本机 27.3 SDK 复核**（Xcode 27.3 / 27C47，SDK 24C60）：
+
+- 项目导入的框架无 27.3 新增弃用或移除；上述 `API_TO_BE_DEPRECATED`、`SecureTransport` 仍可用、以及无公开文稿标签条控件和 CJK 自动间距开关的结论均不变。
+- 27.3 新增的公开接口（`UINavigationController.barContainerBehavior` / `toolbarContainerBehavior(.local)`、`scrollGestureAxisLock(_:)`、`draggable(_:containerNamespace:)`、`UIPasteboardOption.concealed`）当前非刚需，部署目标维持 27.2。
 - iPhone Duo 与可改尺寸的 iPhone、栏随滚动收起、按钮放不下时的优先级、关窗口前的确认，见 `docs/safari-tabs.md`。
 - iOS 27.1 起 `UIView` 的默认布局边距是 0；`NSTextTable` 开放给了 UIKit，但编辑器里不用。都记在 `docs/pitfalls.md`。
 - iOS 27.0 弃用：`canOpenURL(_:)`、`BGTaskScheduler.submit(_:)`（见 ADR-005）、`UIScreen` 的 `displayLink`，
@@ -960,7 +966,7 @@ issue 在 2026-12-11 关闭后又被重新打开，包里至今没有字体许�
 
 **结论。**
 
-- 正式工程和 `Packages/` 一律用 Swift 6 语言模式。编译器跟着 Xcode 走：2026-12-05 是 Xcode 27.2 带的 Swift 6.4.2，
+- 正式工程和 `Packages/` 一律用 Swift 6 语言模式。编译器跟着 Xcode 走：2026-12-05 是 Xcode 27.2 带的 Swift 6.4.2，2026-12-15 升级至 Xcode 27.3 带的 Swift 6.4.4；
   它接受的语言模式是 4、4.2、5、6，6 是最新的。
 - App 目标打开 Approachable Concurrency，默认隔离（Default Actor Isolation）设为 MainActor，代码默认在主线程运行。
   这两项是 Xcode 27.2 新建 App 模板的默认值；模板的语言模式仍是 5，我们改成 6。

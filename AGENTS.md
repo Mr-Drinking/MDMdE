@@ -106,7 +106,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 改哪里都会碰到的几条：
 
 - `textView(_:shouldChangeTextIn:replacementText:)`、`textView(_:editMenuForTextIn:suggestedActions:)` 和 `UITextView.selectedRange`
-  在 iOS 27.2 SDK 里标为将来弃用，用带 `Ranges` 的版本和 `selectedRanges`（iOS 26 起，参数是 `[NSValue]`，可能有多段）。
+  在 iOS 27.2 / 27.3 SDK 里标为将来弃用，用带 `Ranges` 的版本和 `selectedRanges`（iOS 26 起，参数是 `[NSValue]`，可能有多段）。
 - iOS 27.0 弃用、不要再用：`canOpenURL(_:)`（直接打开，再处理失败）、`BGTaskScheduler.submit(_:)`（改用 `submitTaskRequest(_:)`，
   不要在主线程调用）、`UIScreen` 的 `displayLink(withTarget:selector:)`（改用 `UIWindowScene` 的）。
 - Swift 里 `"\r\n"` 是一个 `Character`。处理换行符时按字节或按 Unicode 标量处理，不要按字符。

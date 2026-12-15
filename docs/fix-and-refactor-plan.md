@@ -185,16 +185,17 @@
 
 #### 1E. iPad 边栏文件树新建后改名 `UICollectionView` 崩溃
 
-- **问题（P0，崩溃 `SIGABRT`，历史遗留未解决）**：iPad 模拟器运行 `MDMdEUITests/MDMdERegressionTests/testRenameRightAfterCreateKeepsLatestText` 时频繁崩溃（`508cd67` 上 3 次崩 2 次；2026-12-15 07:10 / 07:23 在 `v0.3.2 (35)` 的 `iPad Pro 13-inch (M5)` 上又发生 2 次）。
-  - 崩溃报告（本机）：`~/Library/Logs/DiagnosticReports/MDMdE-2026-12-13-180047.ips`、`MDMdE-2026-12-13-182812.ips`（`v0.2.11 (28)`）以及 `MDMdE-2026-12-15-071011.ips`、`MDMdE-2026-12-15-072304.ips`（`v0.3.2 (35)`）。
-  - 调用栈：`-[UICollectionView _Bug_Detected_In_Client_Of_UICollectionView_Invalid_Number_Of_Items_In_Section:]` ← `UpdateCoalescingCollectionView.performBatchUpdates` ← `UICollectionViewListCoordinatorBase.update(_:to:transaction:performDiff:)` ← `ViewGraphHostUpdate.dispatchImmediately`。
+- **问题（P0，崩溃 `SIGABRT`，历史遗留未解决）**：iPad 模拟器运行 `MDMdEUITests/MDMdERegressionTests/testRenameRightAfterCreateKeepsLatestText` 时频繁崩溃（`508cd67` 上 3 次崩 2 次；2026-12-15 07:10 / 07:23 在 `v0.3.2 (35)` 的 `iPad Pro 13-inch (M5)` 上又发生 2 次；2026-12-15 升级 Xcode 27.3 后在 `iPad Pro 13-inch (M5)`（iOS 27.3 / 24C64）上连跑 5 轮 **5/5 必现崩溃**）。
+  - 崩溃报告（本机）：`~/Library/Logs/DiagnosticReports/MDMdE-2026-12-13-180047.ips`、`MDMdE-2026-12-13-182812.ips`（`v0.2.11 (28)`）、`MDMdE-2026-12-15-071011.ips`、`MDMdE-2026-12-15-072304.ips`（`v0.3.2 (35)`），以及 2026-12-15 iOS 27.3（24C64）的 `MDMdE-2026-12-15-144150.ips`–`144501.ips`（共 5 份，独立包标识 `io.github.mr-drinking.mdmde.probe`）。
+  - 调用栈：`-[UICollectionView _Bug_Detected_In_Client_Of_UICollectionView_Invalid_Number_Of_Items_In_Section:]` ← `UpdateCoalescingCollectionView.performBatchUpdates` ← `UICollectionViewListCoordinatorBase.update(_:to:transaction:performDiff:)` ← `ViewGraphHostUpdate.dispatchImmediately`（27.3 复测 5 份报告前段调用栈一致）。
   - 注：构建 35 → 36（`1ab628a`）未改动 `refreshFileIndex` / `applyScanSnapshot` 与列表树结构；此前 Codex 复核仅跑了 iPhone 13 mini，未覆盖 iPad。
-- **重点排查位置与代码线索（尚未在 iPad 模拟器实测验证）**：
+  - **2026-12-15 iOS 27.3 实测线索**：5 轮崩溃的时间戳全部紧跟在用例末尾清理阶段**两次点击「删除」（左滑删除 → 弹窗确认）后约 0.6 秒的 `Tear Down` 处**，而非改名步骤本身；排查 1E 时需重点核查左滑删除的回调与批量更新路径。
+- **重点排查位置与代码线索（待结合上述删除触发点定位根因）**：
   1. `App/Sources/UI/FileTreeView.swift:51-125`、`250-418`：`List(selection:)`（`.listStyle(.sidebar)`）下嵌套 `Section` → `ForEach` → `DisclosureGroup` → 递归 `TreeRowsView` → `ForEach`，且行视图又额外挂了 `.id(path)`（`RootWorkspaceRow` 外层 `ForEach` 用 `WorkspaceRecord.id`（`UUID`），内层又 `.id(path)`；`FileTreeFileRow` 同时挂了 `id: \.self`、`.tag(Optional(path))` 与 `.id(path)`）。
   2. `App/Sources/Model/AppModel.swift:3440-3452` 与 `App/Sources/Model/WorkspaceStore.swift:2018-2073`：改名由左滑 `.swipeActions` 触发，完成后 `refreshFileIndex()` 在 `await Task.detached` 之前先调 `syncAppDocumentsAndCombineWorkspaces`（可能先改 `workspaces`），挂起后又在 `applyScanSnapshot` 中逐个写 8 个 `@Observable` 属性，紧接着 `broadcastPathRewrite` 再改 `currentDocument` / `favorites` / `recent` / `expanded`。iPad 侧边栏常驻可见时，这些变更与 swipe 菜单收起、Alert 关闭或 `List(selection:)` 更新叠加，易导致 `UpdateCoalescingCollectionView` diff 条目数错位。
   3. 核查是否由极快连续操作（如新建后立即左滑改名）或 swipe 菜单收起叠加触发；若发现只能靠在测试里加 `sleep` 绕开，**先回来向作者说明，不要闷头补偿**。
 - **排查与验收要求**：
-  - 本机当前已安装的 iPad 模拟器为 **`iPad Pro 13-inch (M5)`（iOS 27.2）**（无 11-inch）；测试时通过临时 `-xcconfig` 指定独立 `PRODUCT_BUNDLE_IDENTIFIER`（如 `PRODUCT_BUNDLE_IDENTIFIER = $(TEST_ID_$(TARGET_NAME))`），避免覆盖模拟器上已安装的 App。
+  - 本机升级 Xcode 27.3 后仅保留 **iOS 27.3（24C64）** 运行时（已含 `iPad Pro 13-inch (M5)`、`iPad Pro 11-inch (M5)` 与 `iPhone 18 Pro Max`，默认未建 `iPhone 13 mini`，原 iOS 27.2 运行时已移除）；测试时通过临时 `-xcconfig` 指定独立 `PRODUCT_BUNDLE_IDENTIFIER`（如 `PRODUCT_BUNDLE_IDENTIFIER = $(TEST_ID_$(TARGET_NAME))`），避免覆盖模拟器上已安装的 App。
   - 修复后在 iPad 模拟器上对 `MDMdEUITests/MDMdERegressionTests/testRenameRightAfterCreateKeepsLatestText` 执行 **`-test-iterations 5`** 全部通过且无新增 `.ips` 崩溃报告，同时在 `iPhone 13 mini` 上也照常通过。
   - 根因确认后同步把系统/SwiftUI 坑位写入 `docs/pitfalls.md`「导航栏、列表、菜单与玻璃」一节。
 
@@ -223,7 +224,7 @@
   - 现状：原 iPhone 13 mini 竖屏 `testScrollChromeRestoresAfterRotationAndForeground` 失败已在 `13e922d`（2026-12-13）修复（把 44pt 透明点按层与无障碍节点独立到 `.glassEffect` 与长按菜单外层；竖屏 `firstRowMidY = 22`、`collapsedHeight = 44`，点按区 `[0, 44]` 完全落在 `.safeAreaBar(edge: .top)` 内）。
   - 残留（代码推导，未在模拟器实测）：`App/Sources/UI/WorkspaceShell.swift:1261` 横屏（`verticalSizeClass == .compact`）有 `.padding(.top, 10)` 且 `WideTopBar` `barHeight = 40`，故 `firstRowMidY = 30`；`App/Sources/UI/ScrollChrome.swift:257-263` 算出 `collapsedTop = 15`、`collapsedHeight = max(44, 15 + 30 + 4) = 49`（超大字号 `pillHeight = 34` 时 `51`）；而 `App/Sources/UI/AddressBarView.swift:181-190` 的 44pt 点按区以 `y = 30` 对称居中，落在 `[8, 52]`——**下沿超出顶栏 3pt**（大字号超出 1pt，`dy = 0.95` 落在 `49.8pt > 49pt`）。外层挂在 `.safeAreaBar(edge: .top)`（`WorkspaceShell.swift:1103`），超出部分可能穿透到底下正文。
   - 改法原则：**优先不改变看得见的尺寸**（例如保持顶栏 49pt 与小胶囊居中 `y = 30` 不动，将透明 44pt 点按热区向上夹进顶栏范围 `[5, 49]`，横屏上方原本有 15pt 留白）；若必须调高 `collapsedHeight`（如 49 → 52pt）或移动胶囊等可见尺寸，**动前先向作者确认**。同时核查 `firstRowMidY == 0` 兜底分支并修正 `testScrollChromeRestoresAfterRotationAndForeground` 第 281 行「约 28pt」的过期注释。
-  - 验证：在 `iPhone 13 mini` 模拟器上重跑 `testScrollChromeRestoresAfterRotationAndForeground`（`13e922d` 之后未经构建 36 复跑），并补充横屏收起后点小胶囊下沿的断言；注：本机当前未安装 `iPhone 18 Pro Max` 模拟器，若需覆盖大屏需先安装对应模拟器或在真机复核。
+  - 验证：在 `iPhone 13 mini` 模拟器上重跑 `testScrollChromeRestoresAfterRotationAndForeground`（`13e922d` 之后未经构建 36 复跑），并补充横屏收起后点小胶囊下沿的断言；注：升级 Xcode 27.3 后本机已自带 `iPhone 18 Pro Max`（iOS 27.3），但 `iPhone 13 mini` 需先按需新建或在真机复核。
 - **收紧 `receiveIncomingFile` 接管范围**：`App/Sources/Model/WorkspaceStore.swift:489-500`。将条件从「沙盒内且不在 `Documents/` 或在 `Inbox`」收紧为明确仅接管 `Documents/Inbox` 与 `NSTemporaryDirectory()`（规范路径对比），不再把 `Library/Caches` 等无关目录文件挪进「外部文稿」。同步更新注释与测试（`testReceiveIncomingCacheFileIsNotMoved`：在 `URL.cachesDirectory` 建临时文件调用 `receiveIncomingFile`，断言原件仍在且按独立外部文件登记）。
 - **代码块尾部伸长刷新旧末行底圆角**：`Packages/MarkdownCore/Sources/MarkdownCore/CodeBlockMap.swift:400-416`。补齐 `newEnd > oldEnd` 方向（当 `oldEnd` 在编辑点之前或处时回退 1 码元重绘旧末行，去掉残留的下圆角），并补单测。
 - **切文稿首帧预览行号与外部改名**：`App/Sources/UI/DocumentTabView.swift:103`、`178-190`、`299`。消除 `previewInitialLine` 仅在 `.onChange(of: path)` 更新导致 `updateUIView` 首帧拿到「新 `path` + 上一篇行号」的问题（按 `session` 与 `model.windowID` 直接派生或绑定 path），并避免外部改名同一会话时误重置阅读位置。
@@ -323,7 +324,7 @@
 
 ## 五、统一自动化验收命令
 
-按改动范围运行对应命令（全部须通过且 Swift 6 零警告）：
+按改动范围运行对应命令（全部须通过且 Swift 6 零警告）。注：2026-12-15 升级 Xcode 27.3 后，部署目标仍为 `27.2`，日常模拟统一在 `OS=27.3`（24C64）上运行；默认未建 `iPhone 13 mini`，执行前需按需新建或换用已装机型：
 
 ```bash
 # 1. 纯逻辑包（无 UIKit 依赖）
@@ -341,7 +342,7 @@ cd spikes/03-language-service && node build.mjs && node test/bare-vm.test.mjs 10
 
 # 5. 生成正式工程并运行模拟器模型单测（按本机已安装模拟器调整名称）
 xcodegen generate
-xcodebuild -scheme MDMdE -destination 'platform=iOS Simulator,name=iPhone 13 mini,OS=27.2' \
+xcodebuild -scheme MDMdE -destination 'platform=iOS Simulator,name=iPhone 13 mini,OS=27.3' \
   -only-testing:MDMdEModelTests test
 
 # 6. 模拟器构建（含 UI 测试目标）与 Release samples 剥离抽查
@@ -351,16 +352,16 @@ xcodebuild -scheme MDMdE -configuration Release -destination 'generic/platform=i
 # 7. 专项 UI 回归（使用临时 -xcconfig 独立包标识，避免覆盖已装 App）
 # 阶段 1E：iPad 边栏改名稳定性（5 轮）+ iPhone
 xcodebuild -scheme MDMdE -xcconfig /path/to/Testing.xcconfig \
-  -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=27.2' \
+  -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=27.3' \
   -only-testing:MDMdEUITests/MDMdERegressionTests/testRenameRightAfterCreateKeepsLatestText \
   -test-iterations 5 test
 xcodebuild -scheme MDMdE -xcconfig /path/to/Testing.xcconfig \
-  -destination 'platform=iOS Simulator,name=iPhone 13 mini,OS=27.2' \
+  -destination 'platform=iOS Simulator,name=iPhone 13 mini,OS=27.3' \
   -only-testing:MDMdEUITests/MDMdERegressionTests/testRenameRightAfterCreateKeepsLatestText test
 
 # 阶段 2B：顶栏收起态小胶囊点按区与恢复
 xcodebuild -scheme MDMdE -xcconfig /path/to/Testing.xcconfig \
-  -destination 'platform=iOS Simulator,name=iPhone 13 mini,OS=27.2' \
+  -destination 'platform=iOS Simulator,name=iPhone 13 mini,OS=27.3' \
   -only-testing:MDMdEUITests/MDMdERegressionTests/testScrollChromeRestoresAfterRotationAndForeground test
 ```
 

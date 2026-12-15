@@ -735,7 +735,8 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
 /// - 设置：按「云端这一类设备已有的键盖在默认值上」得到云端这边的整套设置，再和本机整套设置比。
 ///   云端没有的键按默认值算，所以选以云端为准时，本机上云端没有的那些改动也会回到默认值。
 /// - 收藏：只看有哪些，不看顺序（合并进来的收藏在各台设备上的排列本来就不一样）；云端没有收藏记录按空的算。
-///   本机的 iCloud 收藏算不出来（iCloud 云盘没开、容器不可用）时不比收藏，也不动两边的收藏。
+///   本机的 iCloud 收藏算不出来（iCloud 云盘没开、容器不可用）时不比收藏，选哪一边都不往云端写收藏。
+///   这时选以云端为准，云端的收藏只是先记着，等 iCloud 云盘打开、文件出现以后再并进本机，和平时同步收到云端收藏一样。
 public struct InitialSyncComparison: Equatable, Sendable {
     public let localPreferences: SyncedPreferencesPayload
     /// 本机的 iCloud 个人收藏（容器规范相对路径）；算不出来时为 nil。

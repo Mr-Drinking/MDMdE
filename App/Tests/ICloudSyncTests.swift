@@ -1723,6 +1723,34 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertNotNil(env.defaults.data(forKey: CloudPreferencesSync.confirmedAccountDefaultsKey))
     }
 
+    /// 审计跟进（1C）：旧版本开着同步升级上来时拿不到账号标识（没登录、iCloud 云盘整个关着），「已确认」标记只能先记成空的。
+    /// 以后哪次启动拿到标识了就补记上，这样再往后 App 没在运行时换了 Apple 账号，冷启动才认得出来。
+    func testEmptyConfirmedAccountMarkerIsFilledOnceIdentityIsKnown() throws {
+        let env = try makeIsolatedDirectories()
+        env.defaults.set(true, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
+        let accountA = Data("账号甲".utf8)
+        let accountB = Data("账号乙".utf8)
+        func coldStart(identity: Data?) -> CloudPreferencesSync {
+            CloudPreferencesSync(
+                cloudStore: InMemoryCloudKVStore(), defaults: env.defaults, deviceFamily: .phone, accountIdentity: { identity }
+            )
+        }
+
+        // 升级后第一次启动：拿不到标识，按一直在同步处理
+        XCTAssertTrue(coldStart(identity: nil).isActive)
+        XCTAssertEqual(env.defaults.data(forKey: CloudPreferencesSync.confirmedAccountDefaultsKey), Data())
+
+        // 之后某次启动拿到了：补记
+        XCTAssertTrue(coldStart(identity: accountA).isActive)
+        XCTAssertEqual(env.defaults.data(forKey: CloudPreferencesSync.confirmedAccountDefaultsKey), accountA)
+
+        // 再往后 App 没在运行时换了账号：冷启动自动关闭同步，并记下要提示一次
+        let switched = coldStart(identity: accountB)
+        XCTAssertFalse(switched.isEnabled)
+        XCTAssertTrue(switched.hasPendingAccountChangedNotice)
+        XCTAssertEqual(env.defaults.object(forKey: CloudPreferencesSync.syncEnabledDefaultsKey) as? Bool, false)
+    }
+
     func testColdStartIdentityChangeScrubsPersistedICloudTabsBeforeWindowMounts() async throws {
         let env = try makeIsolatedDirectories()
         let fm = FileManager.default

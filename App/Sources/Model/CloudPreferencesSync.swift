@@ -195,7 +195,13 @@ final class CloudPreferencesSync {
 
         guard defaults.object(forKey: Self.syncEnabledDefaultsKey) as? Bool == true else { return }
         if let confirmed = defaults.data(forKey: Self.confirmedAccountDefaultsKey) {
-            if Self.isSameAccount(confirmed: confirmed, current: accountIdentity()) {
+            let identity = accountIdentity()
+            if Self.isSameAccount(confirmed: confirmed, current: identity) {
+                // 记下的标识是空的（当时没登录、iCloud 云盘整个关着，拿不到）而现在拿到了：补记上。
+                // 不补的话标记一直是空的，以后 App 没在运行时换了账号，冷启动永远认不出来
+                if confirmed.isEmpty, let identity {
+                    defaults.set(identity, forKey: Self.confirmedAccountDefaultsKey)
+                }
                 phase = .active(remoteCanonicalFavorites: nil)
             } else {
                 // App 没在运行的时候换了 Apple 账号：和运行中收到 AccountChange 一样，关掉并记下要提示一次

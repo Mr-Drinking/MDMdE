@@ -653,7 +653,9 @@ final class DocumentSession {
     }
 
     func confirmConvertToUTF8AndEdit() {
-        guard isLoaded, requiresUTF8Conversion, !hasExternalConflict, closingTask == nil else { return }
+        // 原件已在别处被删或移走的会话停在用户最后看到的样子：这时放开编辑只会多出一笔存不进去的改动
+        guard isLoaded, !isClosed, !wasDeletedRemotely, requiresUTF8Conversion, !hasExternalConflict, closingTask == nil
+        else { return }
         mutationRevision += 1
         requiresUTF8Conversion = false
         legacyEncodingName = nil
@@ -1159,8 +1161,10 @@ final class DocumentSession {
     }
 
     /// UIDocument 自己重读了文件（系统收到文件变化后发起的，或这里调用的 revert）：按读到的内容判别，不看修改时间。
+    ///
+    /// 原件已在别处被删或移走以后不再跟着换内容：同一位置后来出现的文件是另一个文件，这个会话只留着给用户另存或放弃。
     private func handleExternalReload(_ decoded: MarkdownDocument.DecodedTextResult) {
-        guard isLoaded, !isClosed, !hasExternalConflict else { return }
+        guard isLoaded, !isClosed, !wasDeletedRemotely, !hasExternalConflict else { return }
         switch classifyDiskContents(decoded) {
         case .unchanged:
             break

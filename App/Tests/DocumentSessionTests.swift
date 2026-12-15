@@ -607,6 +607,40 @@ final class DocumentSessionTests: XCTestCase {
         _ = await session.closeDocument()
     }
 
+    /// 审计跟进（1A）：原件已在别处被删或移走以后，会话停在用户最后看到的样子。这时不接受「转成 UTF-8 再编辑」
+    /// （否则白白多出一笔存不进去的改动，离开时被拦着问），磁盘上同一位置再出现的文件也不往编辑器里载。
+    func testDeletedDocumentIgnoresUTF8ConversionAndLaterDiskReloads() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let legacyURL = directory.appending(path: "旧编码.md")
+        try XCTUnwrap("旧编码正文。\n".data(using: .utf16)).write(to: legacyURL)
+        let legacy = await openSession(legacyURL, path: "笔记/旧编码.md")
+        XCTAssertTrue(legacy.requiresUTF8Conversion)
+        legacy.markDeletedRemotely()
+        let revisionBefore = legacy.mutationRevision
+        legacy.confirmConvertToUTF8AndEdit()
+        XCTAssertTrue(legacy.requiresUTF8Conversion, "原件已经没了，不该再放开编辑")
+        XCTAssertEqual(legacy.mutationRevision, revisionBefore)
+        XCTAssertFalse(legacy.hasUnsavedChanges, "没有改动的已删文稿不该变成有改动")
+        await legacy.discardAndCloseDocument()
+
+        let url = directory.appending(path: "审计.md")
+        try Data("原文。\n".utf8).write(to: url)
+        let session = await openSession(url)
+        session.markDeletedRemotely()
+        // 同一位置后来又出现了文件（别处恢复、同名新建）：系统让 UIDocument 重读时，会话不跟着换内容
+        try replaceDiskText("别处后来写的内容。\n", at: url)
+        await withCheckedContinuation { continuation in
+            session.document.revert(toContentsOf: url) { _ in continuation.resume() }
+        }
+        XCTAssertEqual(session.currentText, "原文。\n")
+        XCTAssertFalse(session.hasExternalConflict)
+        XCTAssertTrue(session.wasDeletedRemotely)
+        await session.discardAndCloseDocument()
+    }
+
     func testConcurrentFlushWhileSavingSerializesFollowUp() async throws {
         let (directory, url) = try makeDocument()
         defer { try? FileManager.default.removeItem(at: directory) }

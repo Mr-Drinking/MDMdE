@@ -294,16 +294,6 @@ final class DocumentSessionTests: XCTestCase {
         _ = await session.closeDocument()
     }
 
-    /// 修复重构计划 1D：冲突副本文件名里的设备名留着零宽连接符，Cc 类控制符和换行去掉，「/」「:」换成「-」。
-    func testConflictBackupLabelKeepsZeroWidthJoinerAndDropsControlCharacters() {
-        let device = "\u{1F468}\u{200D}\u{1F4BB}的 iPad"
-        XCTAssertEqual(
-            Array(DocumentSession.sanitizedBackupComponent(device, maxUTF8Bytes: 48).unicodeScalars),
-            Array(device.unicodeScalars)
-        )
-        XCTAssertEqual(DocumentSession.sanitizedBackupComponent("a/b:c\u{0007}d\ne\u{0085}f", maxUTF8Bytes: 48), "a-b-cdef")
-    }
-
     func testUnsavedChangesCanBeSavedAsACopyWhenClosing() async throws {
         let (directory, url) = try makeDocument()
         defer { try? FileManager.default.removeItem(at: directory) }

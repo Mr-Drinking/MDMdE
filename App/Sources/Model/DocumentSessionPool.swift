@@ -1,0 +1,429 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+// 文稿会话的保活池（ADR-007 / ADR-012）：
+//   · 按逻辑路径唯一索引打开着的 DocumentSession，多个窗口共用同一个会话；
+//   · 改名、移动、删除等文件操作之前先把受影响的会话存好关掉，关不掉就挡住这次操作（FileOperationBlocked）；
+//   · 不再展示的会话留几个在缓存里，其余的存好关掉；切后台时各会话并发落盘；
+//   · 光标与滚动位置按路径存进 UserDefaults，重新打开时恢复。
+
+import Foundation
+import MarkdownCore
+import Observation
+
+/// 删除、移动、改名等文件操作被打开着的文稿挡住。抛出时还没动任何文件。
+nonisolated enum FileOperationBlocked: LocalizedError {
+    /// 同一项目正在进行另一项文件操作。
+    case busy(String)
+    /// 文稿关不掉：有改动存不进去，或者有冲突没处理、原件已在别处被删（这两种哪怕没有改动也算）。
+    case unsaved(String)
+    case changed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .busy(let name):
+            "“\(name)”正在进行另一项文件操作，请稍后再试。"
+        case .changed(let name):
+            "“\(name)”的位置已改变，请刷新文件列表后再试。"
+        case .unsaved(let name):
+            "“\(name)”有改动存不进去（原件可能已被删除或移走），或者有冲突还没处理。请先处理好这篇文稿再试。"
+        }
+    }
+}
+
+/// 管理所有已打开文稿的保活会话池，按文件路径唯一索引。
+@Observable
+final class DocumentSessionPool {
+    @ObservationIgnored private var sessions: [String: DocumentSession] = [:]
+    @ObservationIgnored private var snapshots: [String: SavedViewportSnapshot] = [:]
+    @ObservationIgnored private var accessOrder: [String] = []
+    @ObservationIgnored private var closingInactivePaths: Set<String> = []
+    private var closedSessionRevision = 0
+    private static let snapshotsKey = "mdmde_viewportSnapshots_v1"
+    private static let maxCachedInactiveSessions = 6
+
+    private let store: WorkspaceStore?
+
+    init(store: WorkspaceStore? = nil) {
+        self.store = store
+        loadSnapshots()
+    }
+
+    func existingSession(for path: String) -> DocumentSession? {
+        guard let session = sessions[path] else { return nil }
+        // 远端删除后索引可能已移除或指向别处，允许直接读取标记了 wasDeletedRemotely 的会话
+        if !session.wasDeletedRemotely, let url = store?.url(for: path), !session.matchesFile(at: url) { return nil }
+        return session
+    }
+
+    /// 供外部改名/移动回调按旧键直接取回活跃会话（此时 `store.url(for: oldPath)` 可能已失效或指向旧位置）。
+    func rawSession(for path: String) -> DocumentSession? {
+        sessions[path]
+    }
+
+    func allSessionPaths() -> [String] {
+        Array(sessions.keys)
+    }
+
+    func session(
+        for path: String,
+        windowID: UUID? = nil,
+        fileURL: URL,
+        isStandaloneFile: Bool,
+        preferences: EditorPreferences,
+        onOpenLink: @escaping (String, String, Bool?) -> Void,
+        onShowToast: @escaping (String) -> Void,
+        onSaveError: @escaping (String) -> Void,
+        assetFolderSetting: @escaping (String) -> AssetFolderSetting?,
+        imagePasteFormat: @escaping () -> ImagePasteFormat = { .original },
+        onFilesChanged: @escaping () -> Void,
+        onDidMoveExternally: ((_ oldPath: String, _ newURL: URL) -> Void)? = nil
+    ) -> DocumentSession? {
+        // 关闭期间重新打开同一个文稿时，先用原来的会话，关闭完成后再重新加载。
+        _ = closedSessionRevision
+        touchSessionOrder(path)
+        // 正在关闭（改名、移动、删除）中的会话仍留在池里，界面这时取到的是它，不会另开一个写回旧路径
+        if let existing = sessions[path] {
+            // 外部工作区被改名或重扫时，旧会话不能借给同逻辑路径的另一个原件。
+            guard existing.matchesFile(at: fileURL) else { return nil }
+            existing.updatePreferences(preferences)
+            if let windowID {
+                existing.registerWindowHandlers(
+                    for: windowID,
+                    onOpenLink: onOpenLink,
+                    onShowToast: onShowToast,
+                    onSaveError: onSaveError
+                )
+            }
+            return existing
+        }
+        let created = DocumentSession(
+            logicalPath: path,
+            fileURL: fileURL,
+            placeholderURL: store?.placeholderURL(for: path),
+            placeholderURLProvider: { [weak store] currentPath in
+                store?.placeholderURL(for: currentPath)
+            },
+            isCloudOnlyProvider: { [weak store] currentPath in
+                store?.isCloudOnlyFile(currentPath) ?? false
+            },
+            downloadCloudFile: store.map { store in
+                { [weak store] currentPath in
+                    guard let store else { throw ICloudDownloadError.cancelled }
+                    return try await store.ensureDownloaded(path: currentPath)
+                }
+            },
+            isStandaloneFile: isStandaloneFile,
+            preferences: preferences,
+            onOpenLink: onOpenLink,
+            onShowToast: onShowToast,
+            onSaveError: onSaveError,
+            assetFolderSetting: assetFolderSetting,
+            imagePasteFormat: imagePasteFormat,
+            onFilesChanged: onFilesChanged,
+            onDidMoveExternally: onDidMoveExternally
+        )
+        if let windowID {
+            created.registerWindowHandlers(
+                for: windowID,
+                onOpenLink: onOpenLink,
+                onShowToast: onShowToast,
+                onSaveError: onSaveError
+            )
+        }
+        sessions[path] = created
+        created.startOpening(snapshot: snapshots[path])
+        return created
+    }
+
+    /// 外部改名/移动时把仍在池里的活跃会话无损迁移到新逻辑路径，防止残留旧键和同文件双 `UIDocument`。
+    func migrateActiveSession(from oldPath: String, to newPath: String) {
+        guard oldPath != newPath, let session = sessions.removeValue(forKey: oldPath) else { return }
+        if let displaced = sessions.removeValue(forKey: newPath), displaced !== session {
+            Task { await displaced.discardAndCloseDocument() }
+        }
+        session.updateLogicalPath(newPath)
+        sessions[newPath] = session
+        accessOrder.removeAll { $0 == newPath }
+        accessOrder = accessOrder.map { $0 == oldPath ? newPath : $0 }
+        if let snap = snapshots.removeValue(forKey: oldPath) {
+            snapshots[newPath] = snap
+            saveSnapshots()
+        }
+        closedSessionRevision += 1
+    }
+
+    private func touchSessionOrder(_ path: String) {
+        accessOrder.removeAll { $0 == path }
+        accessOrder.append(path)
+    }
+
+    func updatePreferences(_ preferences: EditorPreferences) {
+        for session in sessions.values {
+            session.updatePreferences(preferences)
+        }
+    }
+
+    func snapshotAllAndPersist() {
+        for (path, session) in sessions where session.isLoaded {
+            snapshots[path] = session.viewportSnapshot()
+        }
+        saveSnapshots()
+    }
+
+    func flushAllSaves() async {
+        snapshotAllAndPersist()
+        let tasks = sessions.values.map { session in
+            Task { _ = await session.flushSaveIfNeeded() }
+        }
+        for task in tasks {
+            await task.value
+        }
+    }
+
+    /// 为未打开文稿的后台直接写盘（如全局替换）加锁 `busyPrefixes`，防止他窗并发打开同一文件。
+    func withBusyPaths<T>(_ paths: [String], perform: () async throws -> T) async rethrows -> T {
+        guard !paths.isEmpty else { return try await perform() }
+        busyPrefixes.formUnion(paths)
+        defer { busyPrefixes.subtract(paths) }
+        return try await perform()
+    }
+
+    func forgetSnapshots(matching predicate: (String) -> Bool) {
+        let next = snapshots.filter { !predicate($0.key) }
+        if next.count != snapshots.count {
+            snapshots = next
+            saveSnapshots()
+        }
+    }
+
+    /// 共享与拷贝都要覆盖子文稿。之前的保存可能已取过旧快照，等待后再补存一次。
+    func flushSaves(under prefix: String) async throws {
+        func matchingSessions() throws -> [DocumentSession] {
+            if busyPrefixes.contains(where: {
+                WorkspacePathMigration.matches(prefix, prefix: $0) || WorkspacePathMigration.matches($0, prefix: prefix)
+            }) { throw FileOperationBlocked.busy(WorkspacePath.name(of: prefix)) }
+            return try sessions.compactMap { path, session in
+                guard WorkspacePathMigration.matches(path, prefix: prefix) else { return nil }
+                guard let url = store?.url(for: path), session.matchesFile(at: url) else {
+                    throw FileOperationBlocked.changed(WorkspacePath.name(of: path))
+                }
+                return session
+            }
+        }
+
+        for _ in 0..<2 {
+            for session in try matchingSessions() {
+                guard !session.hasExternalConflict, await session.flushSaveIfNeeded() else {
+                    throw FileOperationBlocked.unsaved(WorkspacePath.name(of: session.logicalPath))
+                }
+            }
+            // 保存后面的文稿时，另一窗口仍可编辑前面的文稿。持续变动时宁可让用户重试。
+            guard let dirty = try matchingSessions().first(where: {
+                $0.hasExternalConflict || ($0.isLoaded && $0.hasPendingChanges)
+            }) else { return }
+            if dirty.hasExternalConflict { throw FileOperationBlocked.unsaved(WorkspacePath.name(of: dirty.logicalPath)) }
+        }
+        throw FileOperationBlocked.busy(WorkspacePath.name(of: prefix))
+    }
+
+    func checkExternalModifications() async {
+        for session in sessions.values {
+            await session.checkExternalModification()
+        }
+    }
+
+    /// 此前因 iCloud 下载失败停在错误页的会话，若文件现已下载到位，自动重新打开。
+    func retryRecoveredCloudSessions() {
+        for (path, session) in sessions {
+            guard session.failedDueToICloudDownload,
+                  session.loadError != nil,
+                  !session.isClosed,
+                  !session.isLoaded
+            else { continue }
+            if let store, store.isCloudOnlyFile(path) { continue }
+            let diskAvail = ICloudSyncService.diskAvailability(
+                forLogicalURL: session.fileURL,
+                placeholderURL: store?.placeholderURL(for: path)
+            )
+            if !diskAvail.isMissingLocalContent {
+                session.retryOpening()
+            }
+        }
+    }
+
+    /// 文件操作等系统返回期间，其他窗口也不能按旧索引重新打开将要删除或替换的文稿。
+    private var busyPrefixes: Set<String> = []
+
+    func isBusy(_ path: String) -> Bool {
+        busyPrefixes.contains { WorkspacePathMigration.matches(path, prefix: $0) }
+    }
+
+    /// 先保存并关闭这些路径下的文稿，再做文件操作。被挡住时抛 `FileOperationBlocked`，此时还没动任何文件。
+    func withClosedDocuments<T>(at paths: [String], perform: () async throws -> T) async throws -> T {
+        if paths.isEmpty { return try await perform() }
+        if let busy = paths.first(where: { path in
+            isBusy(path) || busyPrefixes.contains { WorkspacePathMigration.matches($0, prefix: path) }
+        }) {
+            throw FileOperationBlocked.busy(WorkspacePath.name(of: busy))
+        }
+        busyPrefixes.formUnion(paths)
+        defer { busyPrefixes.subtract(paths) }
+        for path in paths {
+            if let unsaved = await closeSessions(under: path) {
+                throw FileOperationBlocked.unsaved(WorkspacePath.name(of: unsaved))
+            }
+        }
+        return try await perform()
+    }
+
+    func forgetSnapshots(under prefix: String) {
+        snapshots = snapshots.filter { !WorkspacePathMigration.matches($0.key, prefix: prefix) }
+        saveSnapshots()
+    }
+
+    /// 改名、移动或取消挂载外部工作区前，必须先等待受影响会话保存并关闭，杜绝写回旧路径复活文件。
+    /// 返回第一篇关不掉的文稿路径（改动存不进去、有冲突没处理、原件已被删但还有没保存的改动），全部关好时返回 nil。
+    private func closeSessions(under prefix: String) async -> String? {
+        let matching = sessions.keys.filter { WorkspacePathMigration.matches($0, prefix: prefix) }
+        var closed: [(String, DocumentSession)] = []
+        defer {
+            for (path, session) in closed { removeClosedSession(session, at: path) }
+        }
+        for path in matching {
+            guard let session = sessions[path] else { continue }
+            if session.wasDeletedRemotely {
+                // 原件没了但还留着没保存的改动：不替用户放弃，挡住这次文件操作，让他先到那一页另存或放弃
+                guard !session.hasUnsavedChanges else { return path }
+                await session.discardAndCloseDocument()
+                closed.append((path, session))
+                continue
+            }
+            if session.isLoaded { snapshots[path] = session.viewportSnapshot() }
+            if !(await session.closeDocument()) {
+                // 关之前的那笔存盘刚落盘原件就被删了：没有剩下的改动，和上面一样直接放弃关闭，不挡这次文件操作
+                guard session.wasDeletedRemotely, !session.hasUnsavedChanges else { return path }
+                await session.discardAndCloseDocument()
+            }
+            closed.append((path, session))
+        }
+        return nil
+    }
+
+    /// 切换 Apple 账号等强制清理场景：先尽量保存关闭，保存失败时强制放弃并清理旧会话，绝不让已退出账号的旧会话滞留池中毒化新账号。
+    func forceCloseOrDiscard(at paths: [String]) async {
+        for prefix in paths {
+            let matching = sessions.keys.filter { WorkspacePathMigration.matches($0, prefix: prefix) }
+            for path in matching {
+                guard let session = sessions[path] else { continue }
+                let saved = await session.closeDocument()
+                if !saved {
+                    await session.discardAndCloseDocument()
+                }
+                removeClosedSession(session, at: path)
+            }
+        }
+    }
+
+    /// 关页时用户明确放弃了改动，移除会话和快照。
+    func discardAndRemove(prefix: String) async {
+        let matching = sessions.keys.filter { WorkspacePathMigration.matches($0, prefix: prefix) }
+        for path in matching {
+            snapshots.removeValue(forKey: path)
+            if let session = sessions[path] {
+                await session.discardAndCloseDocument()
+            }
+        }
+        for path in matching {
+            sessions.removeValue(forKey: path)
+            accessOrder.removeAll { $0 == path }
+        }
+        if !matching.isEmpty {
+            saveSnapshots()
+            closedSessionRevision += 1
+        }
+    }
+
+    /// 迁移本地视口快照键（改名/移动之后）。
+    func migrateSnapshots(from oldPrefix: String, to newPrefix: String) {
+        var changed = false
+        var updated = snapshots
+        for (key, snap) in snapshots {
+            if let nextKey = WorkspacePathMigration.rewritten(key, from: oldPrefix, to: newPrefix) {
+                updated.removeValue(forKey: key)
+                updated[nextKey] = snap
+                changed = true
+            }
+        }
+        if changed {
+            snapshots = updated
+            saveSnapshots()
+        }
+    }
+
+    /// 导航或关标签页后修剪不再展示的会话与非活跃窗口编辑器，限制内存上限。
+    func pruneUnused(keeping activePaths: Set<String>, activeWindowIDs: Set<UUID>, isStillUnused: @escaping (String) -> Bool) {
+        for session in sessions.values {
+            session.releaseEditorControllers(notIn: activeWindowIDs)
+        }
+
+        let inactive = accessOrder.filter { !activePaths.contains($0) && sessions[$0] != nil }
+        // 独立外部单文件、已被远端删除、以及加载失败或尚未完成加载的会话绝不留在非活跃缓存里
+        let immediateClose = inactive.filter {
+            guard let session = sessions[$0] else { return true }
+            return session.isStandaloneFile || session.wasDeletedRemotely || session.loadError != nil || !session.isLoaded
+        }
+        let cached = inactive.filter {
+            guard let session = sessions[$0] else { return false }
+            return !session.isStandaloneFile && !session.wasDeletedRemotely && session.loadError == nil && session.isLoaded
+        }
+        let toClose = immediateClose + cached.dropLast(Self.maxCachedInactiveSessions)
+        for path in toClose where closingInactivePaths.insert(path).inserted {
+            Task {
+                defer { self.closingInactivePaths.remove(path) }
+                if isStillUnused(path) { _ = await self.closeAndRemove(path: path) }
+            }
+        }
+    }
+
+    func releaseControllers(forClosedWindow windowID: UUID) {
+        for session in sessions.values {
+            session.releaseEditorController(for: windowID)
+        }
+    }
+
+    private func closeAndRemove(path: String) async -> Bool {
+        guard let session = sessions[path] else { return true }
+        if session.wasDeletedRemotely {
+            await session.discardAndCloseDocument()
+            removeClosedSession(session, at: path)
+            return true
+        }
+        if session.isLoaded { snapshots[path] = session.viewportSnapshot() }
+        guard await session.closeDocument() else { return false }
+        removeClosedSession(session, at: path)
+        return true
+    }
+
+    private func removeClosedSession(_ session: DocumentSession, at path: String) {
+        guard sessions[path] === session else { return }
+        sessions.removeValue(forKey: path)
+        accessOrder.removeAll { $0 == path }
+        saveSnapshots()
+        closedSessionRevision += 1
+    }
+
+    private func loadSnapshots() {
+        guard let data = UserDefaults.standard.data(forKey: Self.snapshotsKey),
+              let decoded = try? JSONDecoder().decode([String: SavedViewportSnapshot].self, from: data)
+        else { return }
+        snapshots = decoded
+    }
+
+    private func saveSnapshots() {
+        if let data = try? JSONEncoder().encode(snapshots) {
+            UserDefaults.standard.set(data, forKey: Self.snapshotsKey)
+        }
+    }
+}

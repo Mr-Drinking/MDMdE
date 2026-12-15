@@ -679,7 +679,7 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 - **规则**：文件和文件夹名、附件文件夹名、粘贴进来的附件名、冲突副本名里的设备名，不许出现的只有 Unicode 一般类别 Cc 的控制符
   （U+0000–001F、U+007F–009F）和各种换行（含 U+2028、U+2029）；Cf 类格式字符全部放行，和 APFS、Finder 一致。
   判断收在 `MarkdownCore.FileNameCollisionRules.isDisallowedControlScalar` 一处，四个地方都调它
-  （`FileTreeCreateRules.isValidItemName`、`AssetFolderRules.validatedFolderName`、`AttachmentMarkup.sanitized`、`DocumentSession.sanitizedBackupComponent`）。
+  （`FileTreeCreateRules.isValidItemName`、`AssetFolderRules.validatedFolderName`、`AttachmentMarkup.sanitized`、`BackupFileName.sanitizedComponent`，后者在修复重构计划 3A 之前是 `DocumentSession.sanitizedBackupComponent`）。
 - **为什么**：原先用 `CharacterSet.controlCharacters`，它把 Cf 也算进去，带零宽连接符的组合表情（👨‍💻、🏳️‍🌈）、带 U+200C 的波斯文和印地文、
   带软连字符的名字都建不了、改不了；已经设成这类名字的附件文件夹悄悄退回 `assets`；粘贴的附件名和冲突副本里的设备名被剥掉连接符，表情拆成两个。
 - **有意不拦的**：双向控制符（U+202E 这类，能让名字看起来和实际不一样）和只由零宽字符组成的名字。和 Finder 一致，不另外设防。

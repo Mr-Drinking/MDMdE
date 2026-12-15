@@ -966,6 +966,123 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertFalse(win.tabs.contains { $0.documentPath == pathD })
     }
 
+    // MARK: 审计跟进（1B）：存盘、删除与关页交错时的边界
+
+    /// 这笔存盘一落盘，就把 `deleted` 标成「原件已在别处被删」。
+    /// 标的是自己时：存盘成功、没有剩下的改动，但 `flushSaveIfNeeded()` 仍返回 false（原件没了）。
+    private func markDeletedWhenSaveLands(of saving: DocumentSession, deleted: DocumentSession) {
+        let original = saving.document.onDidSaveToDisk
+        saving.document.onDidSaveToDisk = {
+            original?()
+            deleted.markDeletedRemotely()
+        }
+    }
+
+    /// 离开或关页前的那笔存盘刚落盘，原件就在别处被删了：改动已经存好，不该再弹补救框，也不该挡住文件操作；
+    /// 关掉的标签页不进「最近关闭」（重新打开也打不开）。
+    func testDeletionRightAfterSaveLandsDoesNotPromptOrBlock() async throws {
+        let env = try makeWindowEnvironment("deletedAfterSave")
+        let (store, shared, win) = (env.store, env.shared, env.win)
+        let folder = WorkspaceStore.defaultWorkspaceName
+        let pathA = try await store.createDocument(in: folder, named: "甲")
+        let pathB = try await store.createDocument(in: folder, named: "乙")
+        let pathC = try await store.createDocument(in: folder, named: "丙")
+        let urlA = try XCTUnwrap(store.url(for: pathA))
+        let urlB = try XCTUnwrap(store.url(for: pathB))
+
+        // 同标签换文稿
+        win.openFile(pathA)
+        let sessionA = try XCTUnwrap(win.documentSession(for: pathA))
+        try await waitUntil { sessionA.isLoaded }
+        sessionA.applyExternalBatchReplacement("甲的新内容。")
+        markDeletedWhenSaveLands(of: sessionA, deleted: sessionA)
+        win.openFile(pathB)
+        try await waitUntil { !win.isSavingBeforeClose && sessionA.wasDeletedRemotely }
+        XCTAssertNil(win.pendingUnsavedClose, "改动已经存好了，不该再问")
+        XCTAssertEqual(win.currentDocument, pathB)
+        XCTAssertEqual(try String(contentsOf: urlA, encoding: .utf8), "甲的新内容。\n")
+
+        // 关标签页
+        let tabB = win.selectedID
+        let sessionB = try XCTUnwrap(win.documentSession(for: pathB))
+        try await waitUntil { sessionB.isLoaded }
+        sessionB.applyExternalBatchReplacement("乙的新内容。")
+        markDeletedWhenSaveLands(of: sessionB, deleted: sessionB)
+        win.closeTab(tabB)
+        try await waitUntil { !win.isSavingBeforeClose && sessionB.wasDeletedRemotely }
+        XCTAssertNil(win.pendingUnsavedClose, "改动已经存好了，不该再问")
+        XCTAssertFalse(win.tabs.contains { $0.id == tabB })
+        XCTAssertFalse(win.recentlyClosed.contains { $0.documentPath == pathB }, "原件已经没了的文稿不进「最近关闭」")
+        XCTAssertEqual(try String(contentsOf: urlB, encoding: .utf8), "乙的新内容。\n")
+
+        // 文件操作前关会话
+        win.openFile(pathC)
+        let sessionC = try XCTUnwrap(win.documentSession(for: pathC))
+        try await waitUntil { sessionC.isLoaded }
+        sessionC.applyExternalBatchReplacement("丙的新内容。")
+        markDeletedWhenSaveLands(of: sessionC, deleted: sessionC)
+        try await shared.sessions.withClosedDocuments(at: [pathC]) {}
+        XCTAssertTrue(sessionC.wasDeletedRemotely)
+        XCTAssertTrue(sessionC.isClosed, "没有剩下的改动，直接关掉会话，不挡文件操作")
+    }
+
+    /// 离开前要先问（原件已删、还有改动），问之前标签页已经被删除横幅上的「关闭标签页」关掉了：补救框没有对象，不该再弹。
+    func testNoPromptForTabClosedWhileLeaving() async throws {
+        let env = try makeWindowEnvironment("closedWhileLeaving")
+        let (store, win) = (env.store, env.win)
+        let folder = WorkspaceStore.defaultWorkspaceName
+        let pathA = try await store.createDocument(in: folder, named: "甲")
+        let pathB = try await store.createDocument(in: folder, named: "乙")
+
+        win.openFile(pathA)
+        let tabA = win.selectedID
+        let sessionA = try XCTUnwrap(win.documentSession(for: pathA))
+        try await waitUntil { sessionA.isLoaded }
+        sessionA.applyExternalBatchReplacement("没保存的内容。")
+        sessionA.markDeletedRemotely()
+
+        win.openFile(pathB)                  // 发起离开：存盘（这里是直接失败）是异步的
+        win.closeDeletedDocumentTab(tabA)    // 用户在横幅上明确放弃，标签页当场关掉
+        try await waitUntil { !win.isSavingBeforeClose }
+        try await waitUntil { sessionA.isClosed }
+        XCTAssertNil(win.pendingUnsavedClose, "标签页已经关了，不该再弹一个没有对象的补救框")
+        XCTAssertFalse(win.tabs.contains { $0.id == tabA })
+    }
+
+    /// 一次关好几个标签页：前一篇存盘期间，后一篇的原件被删了（它还有没保存的改动）。
+    /// 照样拦下来问；放弃之后这篇不进「最近关闭」，前一篇照常进。
+    func testDocumentDeletedWhileClosingOthersIsNotRecordedAsRecentlyClosed() async throws {
+        let env = try makeWindowEnvironment("deletedWhileClosing")
+        let (store, win) = (env.store, env.win)
+        let folder = WorkspaceStore.defaultWorkspaceName
+        // 存盘按路径排序依次进行：先存的那篇落盘时，后一篇的原件被删
+        let pathFirst = try await store.createDocument(in: folder, named: "a先存")
+        let pathSecond = try await store.createDocument(in: folder, named: "b后删")
+
+        win.openFile(pathFirst)
+        let first = try XCTUnwrap(win.documentSession(for: pathFirst))
+        try await waitUntil { first.isLoaded }
+        first.applyExternalBatchReplacement("先存的内容。")
+        win.newTab(page: .document(pathSecond), animated: false)
+        let second = try XCTUnwrap(win.documentSession(for: pathSecond))
+        try await waitUntil { second.isLoaded }
+        second.applyExternalBatchReplacement("没保存的内容。")
+        markDeletedWhenSaveLands(of: first, deleted: second)
+
+        win.closeAllTabs()
+        try await waitUntil { win.pendingUnsavedClose != nil }
+        let request = try XCTUnwrap(win.pendingUnsavedClose)
+        XCTAssertEqual(request.path, pathSecond)
+        XCTAssertEqual(request.reason, .deletedRemotely)
+        win.resolveUnsavedClose(request, keepCopy: false)
+        try await waitUntil { win.tabs.count == 1 && win.currentDocument == nil && !win.isSavingBeforeClose }
+        XCTAssertTrue(win.recentlyClosed.contains { $0.documentPath == pathFirst })
+        XCTAssertFalse(
+            win.recentlyClosed.contains { $0.documentPath == pathSecond },
+            "原件已经没了的文稿不进「最近关闭」"
+        )
+    }
+
     private func makeWindowEnvironment(
         _ label: String
     ) throws -> (root: URL, outside: URL, store: WorkspaceStore, shared: SharedAppStore, win: WindowModel) {

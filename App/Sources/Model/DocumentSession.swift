@@ -1545,7 +1545,7 @@ nonisolated enum FileOperationBlocked: LocalizedError {
         case .changed(let name):
             "“\(name)”的位置已改变，请刷新文件列表后再试。"
         case .unsaved(let name):
-            "“\(name)”有改动存不进去，或者有冲突还没处理。请先处理好这篇文稿再试。"
+            "“\(name)”有改动存不进去（原件可能已被删除或移走），或者有冲突还没处理。请先处理好这篇文稿再试。"
         }
     }
 }
@@ -1819,7 +1819,11 @@ final class DocumentSessionPool {
                 continue
             }
             if session.isLoaded { snapshots[path] = session.viewportSnapshot() }
-            guard await session.closeDocument() else { return path }
+            if !(await session.closeDocument()) {
+                // 关之前的那笔存盘刚落盘原件就被删了：没有剩下的改动，和上面一样直接放弃关闭，不挡这次文件操作
+                guard session.wasDeletedRemotely, !session.hasUnsavedChanges else { return path }
+                await session.discardAndCloseDocument()
+            }
             closed.append((path, session))
         }
         return nil

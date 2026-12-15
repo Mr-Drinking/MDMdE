@@ -2604,17 +2604,30 @@ final class WindowModel {
                 pendingTabClosures.remove(sourceTabID)
                 isSavingBeforeClose = !pendingTabClosures.isEmpty
             }
-            if let liveSession = sessions.existingSession(for: leavingDoc), !(await liveSession.flushSaveIfNeeded()) {
-                // 原件已被删时 flushSaveIfNeeded 直接返回 false，不会往旧路径上写
-                if selectedID != sourceTabID, tabs.contains(where: { $0.id == sourceTabID }) { selectTab(sourceTabID) }
-                requestOverviewDismiss()
-                pendingUnsavedClose = PendingUnsavedClose(path: leavingDoc, reason: liveSession.unsavedCloseReason, retry: retry)
-                return
+            // 原件已被删时 flushSaveIfNeeded 直接返回 false，不会往旧路径上写。
+            // 返回 false 以后再问一遍还要不要拦：存盘刚落盘原件就被删了的话，已经没有没保存的改动，照常离开
+            var blockedReason: PendingUnsavedClose.Reason?
+            if let liveSession = sessions.existingSession(for: leavingDoc),
+               !(await liveSession.flushSaveIfNeeded()),
+               liveSession.needsAttentionBeforeLeaving
+            {
+                blockedReason = liveSession.unsavedCloseReason
             }
-            // 存盘期间标签页可能被关掉、挪了位置，或者已经不在那篇文稿上：按标识重新找，对不上就作废
+            // 存盘期间标签页可能被关掉、挪了位置，或者已经不在那篇文稿上：按标识重新找，对不上就作废。
+            // 补救框也一样：标签页已经不在那一页，它就没有对象了
             guard let liveIndex = tabs.firstIndex(where: { $0.id == sourceTabID }),
                   tabs[liveIndex].documentPath == expectedDocument
             else { return }
+            if let blockedReason {
+                // 已经有一个补救框在等用户回答：这笔导航作废，不顶掉它
+                guard pendingUnsavedClose == nil else { return }
+                if selectedID != sourceTabID { selectTab(sourceTabID) }
+                requestOverviewDismiss()
+                pendingUnsavedClose = PendingUnsavedClose(path: leavingDoc, reason: blockedReason, retry: retry)
+                return
+            }
+            // 换页的是后台标签页：它的旧截图作废，免得标签页总览里还是原来那一页
+            if sourceTabID != selectedID { tabSnapshots.removeValue(forKey: sourceTabID) }
             navigate(liveIndex)
         }
     }
@@ -2651,12 +2664,13 @@ final class WindowModel {
         guard pendingTabClosures.isDisjoint(with: ids) else { return }
         func stillOnExpectedPage(_ tab: BrowserTab) -> Bool { expectedPages[tab.id] == tab.currentPage }
         let documents = Set(tabs.filter(stillOnExpectedPage).compactMap(\.documentPath))
-        // 会话一放弃就不在池子里了，所以哪些文稿的原件已被删要在这里记下，重试时接着带上
-        let deletedDocuments = knownDeleted.union(
-            documents.filter { sessions.existingSession(for: $0)?.wasDeletedRemotely == true }
-        )
+        // 会话一放弃就不在池子里了，所以哪些文稿的原件已被删要记下来，重试时接着带上。
+        // 存前几篇的时候才被删的也要算上，所以不只在开头查一遍：弹框前、收尾时各再查一次
+        func deletedDocumentsNow() -> Set<String> {
+            knownDeleted.union(documents.filter { sessions.existingSession(for: $0)?.wasDeletedRemotely == true })
+        }
         func outcome() -> TabCloseOutcome {
-            TabCloseOutcome(tabIDs: Set(tabs.filter(stillOnExpectedPage).map(\.id)), deletedDocuments: deletedDocuments)
+            TabCloseOutcome(tabIDs: Set(tabs.filter(stillOnExpectedPage).map(\.id)), deletedDocuments: deletedDocumentsNow())
         }
         let pathsToFlush = documents.filter { path in
             // 其他窗口或本窗口保留的标签页仍打开该文稿时，不提前关闭也不阻断当前标签关闭
@@ -2676,26 +2690,40 @@ final class WindowModel {
         // 弹框会挂到正在弹出的面板上，弹不出来，面板也跟着不见（0.2.3 验收 4.6，iPhone 竖屏）
         isSavingBeforeClose = true
         dismissKeyboard()
-        // 处理完离不开的那一篇后接着关（在 Task 外面建，免得弱引用和 Task 隐式持有的强引用混在一起）。
-        // 重试原样带回发起时的标签页和页面，不重新读一遍
-        let retry: () -> Void = { [weak self] in
-            self?.closeTabs(expecting: expectedPages, deletedDocuments: deletedDocuments, close: close)
-        }
         Task {
             defer {
                 pendingTabClosures.subtract(ids)
                 isSavingBeforeClose = !pendingTabClosures.isEmpty
             }
             for path in pathsToFlush {
-                if let session = sessions.existingSession(for: path), !(await session.flushSaveIfNeeded()) {
-                    if let tab = tab(showingDocument: path) { selectTab(tab.id) }
-                    requestOverviewDismiss()
-                    // 不再停在这里关不掉：问另存一份、放弃改动还是取消，处理完再接着关
-                    pendingUnsavedClose = PendingUnsavedClose(path: path, reason: session.unsavedCloseReason, retry: retry)
-                    return
-                }
+                guard let session = sessions.existingSession(for: path), !(await session.flushSaveIfNeeded()) else { continue }
+                // 存盘刚落盘原件就被删了（或者这篇没有改动的外部文稿是存前几篇时才被删的）：没有没保存的改动，照常关
+                guard session.needsAttentionBeforeLeaving else { continue }
+                // 已经有一个补救框在等用户回答：这笔关闭作废，不顶掉它
+                guard pendingUnsavedClose == nil else { return }
+                if let tab = tab(showingDocument: path) { selectTab(tab.id) }
+                requestOverviewDismiss()
+                // 不再停在这里关不掉：问另存一份、放弃改动还是取消，处理完再接着关
+                pendingUnsavedClose = PendingUnsavedClose(
+                    path: path,
+                    reason: session.unsavedCloseReason,
+                    retry: retryClosingTabs(expecting: expectedPages, deletedDocuments: deletedDocumentsNow(), close: close)
+                )
+                return
             }
             close(outcome())
+        }
+    }
+
+    /// 补救框处理完离不开的那一篇之后接着关。原样带回发起时的标签页和页面，不重新读一遍；
+    /// 弱引用的闭包单独建，不和 Task 隐式持有的强引用混在一起。
+    private func retryClosingTabs(
+        expecting expectedPages: [UUID: TabPage],
+        deletedDocuments: Set<String>,
+        close: @escaping (TabCloseOutcome) -> Void
+    ) -> () -> Void {
+        { [weak self] in
+            self?.closeTabs(expecting: expectedPages, deletedDocuments: deletedDocuments, close: close)
         }
     }
 
@@ -3810,6 +3838,11 @@ final class WindowModel {
     // MARK: 跨窗口引用更新与持久化
 
     func rewriteWindowReferences(from oldPrefix: String, to newPrefix: String) {
+        // 等用户回答的补救框绑着旧路径（重试也按旧路径核对）：文稿在别处被改名、挪了位置以后它就对不上了，收起来。
+        // 没保存的文字还在跟着换了路径的会话里，用户再关一次会按新路径重新问
+        if let pending = pendingUnsavedClose, WorkspacePathMigration.matches(pending.path, prefix: oldPrefix) {
+            pendingUnsavedClose = nil
+        }
         for i in tabs.indices {
             tabs[i].historyEntries = tabs[i].historyEntries.map { entry in
                 if case .document(let p) = entry.page,

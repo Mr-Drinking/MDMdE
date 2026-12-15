@@ -101,8 +101,7 @@ MDMdE/
 │   ├── safari-tabs.md        主界面与 Safari 式标签页设计
 │   ├── feature-backlog.md    后续功能排期
 │   ├── paper-lessons.md      参考文章要点
-│   ├── audit-v0.1.9.md       v0.1.9 审查清单
-│   ├── audit-v0.3.2-35.md    v0.3.2-35 审计与修复记录
+│   ├── fix-and-refactor-plan.md 审计汇总与分阶段修复重构计划
 │   └── research/             调研原始笔记（英文，含来源）
 ├── spikes/                   阶段 0 及界面对比实验（01–08，其中 02 预览管线产物暂由正式工程直接引用）
 ├── samples/                  测试文档：全特性样例、CJK 强调用例、10 万字长文

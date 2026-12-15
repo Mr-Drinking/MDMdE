@@ -24,6 +24,12 @@
 - App 里预览的滚动位置由 `PreviewWebView.swift` 注入 `.defaultClient` 世界的桥接脚本上报；`spikes/02-preview-web/src/preview.js` 自己的 `scroll` 监听在 App 里不装
   （页面世界拿不到原生的消息处理器，只给演示页用）。改上报逻辑改桥接脚本；两个世界共用 DOM，程序滚动的「不回报」窗口放在 `dataset.ignoreScrollUntil` 上。
 - 语言服务用的 Markdown 解析器必须识别 YAML 头，否则它会被当成二级标题。
+- 构建脚本里不带语言环境参数的 `localeCompare`（`Intl.Collator()` 同此）跟着 `LC_ALL`、`LANG` 走：丹麦语环境把 `aa` 排在 `z` 后面。
+  要在别的机器上重新生成也一字不差的文件（第三方声明），排序固定写 `'en'`（`scripts/third-party-notices.mjs` 的 `compareComponents`）。
+- 判断「是不是直接运行本文件」要比真实路径：主模块的 `import.meta.url` 是解析过链接的路径，`process.argv[1]` 没解析。macOS 的 `/tmp`、`/var` 本身是链接，
+  `node /tmp/x.mjs` 时 `path.resolve(process.argv[1])` 是 `/tmp/x.mjs`，`import.meta.url` 是 `/private/tmp/x.mjs`，两者对不上，入口就悄悄不执行
+  （Node 26 实测）。用 `fs.realpathSync(process.argv[1])` 去比（`scripts/third-party-notices.mjs` 的 `isMain`）。
+- MPL-2.0 标准全文自带 Exhibit B 的模板，正文好几处也写着「Incompatible With Secondary Licenses」：按关键词查 Exhibit B，凡附了标准全文的包都会被误拦（ADR-009「2026-12-16 补」）。
 
 ## 编辑器排版（TextKit 2）
 

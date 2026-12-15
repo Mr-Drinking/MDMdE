@@ -252,8 +252,13 @@ test('存档中已有不同的同版本条款，拒绝覆盖', async () => {
 
 test('存档分支尚未建立时打开 PR 正常记为待签署，不因 404 报错', async () => {
   const f = fixture();
+  // 分支不存在时照真实客户端回应：带 optional 才把 404 当成 null，否则抛错。
+  // 不带 optional 时不能转给 f.api，那里分支是存在的，f22f4d6 版漏传 optional 的读取就测不出来。
   const api = async (path, method = 'GET', body, optional) => {
-    if (path === 'git/ref/heads/cla-signatures' && optional) return null;
+    if (path === 'git/ref/heads/cla-signatures') {
+      if (optional) return null;
+      throw new Error(`${method} ${path}: HTTP 404`);
+    }
     return f.api(path, method, body, optional);
   };
   await f.send(prEvent, api);

@@ -841,6 +841,23 @@ mhchemparser 4.2.1（Martin Hensel，Apache-2.0；文件中段保留着它的文
 放在 `scripts/third-party-licenses/mhchemparser@4.2.1/`。复制的 MathJax 文件里，除了 MathJax 自己，只有这一处别人的版权注释（同日逐个文件查过）。
 产物末尾保留各包自带的许可注释（`legalComments: 'eof'`）。这个生成器只管 npm 包，阶段 2 接入 libgit2 时，它和 xdiff 等组件的声明要另外加进来。
 
+**2026-12-16 补（修复重构计划 2C）**：
+
+- **MPL-2.0 的 Exhibit B 判定改准。** 标准 MPL-2.0 全文自带 Exhibit B 的模板（末尾的标题和那句声明），1.5、3.3、10.4 节也提到
+  「Incompatible With Secondary Licenses」。原先按这两个词拦，凡是附了标准全文的包都会被拦下；当时附全文的只有 DOMPurify，它选的是 Apache-2.0，没走到这一步。
+  现在只拦两种：SPDX 标识写成 `MPL-2.0-no-copyleft-exception` 的；许可证文本里真的附了那句声明的（去掉正文末尾的一处模板再找，折行、缩进、弯引号、
+  源文件注释的前缀都认）。只看许可证文件证明不了源文件头里没附声明，所以选用 MPL-2.0 的包还要人工确认，按版本列进 `APPROVED_MPL_NO_EXHIBIT_B`，
+  没列的构建失败；目前没有选用 MPL-2.0 的包。嵌在别的包里的组件（`EMBEDDED`）也做同样的检查，原先漏了。
+- **OFL-1.1 只对字体放行。** `AGENTS.md` 第 5 条本来这么写，脚本的通用白名单和 `LegalNoticesTests` 却把它和 MIT 等放在一起：npm 包声明成 OFL-1.1 也能过。
+  现在它和 `LPPL-1.3c` 一样只用于 `FONTS` 里的字形，npm 包声明成这两种都构建失败。
+- **组件排序固定用英文的排序规则。** 不带参数的 `localeCompare` 跟着 `LC_ALL`、`LANG` 走（丹麦语把 `aa` 排在 `z` 后面），换个环境重新生成会和已提交的对不上。
+  两个构建按新规则重新生成，已提交的声明一字未变，`LC_ALL=da_DK.UTF-8` 下也一样。
+- **离线校验 `node scripts/third-party-notices.mjs --check`（Q2、Q8）。** 不用 `node_modules` 和 esbuild；不写文件时校验已提交的预览页 Markdown 与 JSON、
+  语言服务 Markdown，也可以指定文件（JSON 跟在对应的 Markdown 后面）。查格式（拆开再按生成规则排一遍，要一字不差，所以手改过就报）、
+  许可证白名单（字体项按 `FONTS` 核对）、许可证全文不为空、Markdown 与 JSON 一致；有问题退出码 1。漏了依赖、和产物对不上，要重新构建才查得出来，
+  交给阶段 4 的 `build.mjs --check`。只有直接运行本文件才执行，被构建脚本 import 时不执行；按真实路径比，从软链接运行也认。
+  测试在 `scripts/third-party-notices.test.mjs`，标准 MPL-2.0 全文的样本在 `scripts/fixtures/MPL-2.0.txt`（原样取自 npm 包 dompurify@3.5.1 的 `LICENSE-MPL`）。
+
 **App Store。** FSF 认为 App Store 的条款与 GPL 冲突。对你自己写的代码没有影响：你是版权人，
 可以用任何方式发行。有影响的是**别人以 GPL 贡献进来的代码**。两种常见做法：
 

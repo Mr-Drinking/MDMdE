@@ -88,11 +88,10 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         transform item: any UITextPasteItem
     ) {
         let provider = item.itemProvider
-        let types = provider.registeredContentTypes
-        // 「文件」里的文件除了 public.file-url 还登记一个 public.url；带本机文件地址（含 .json/.csv/.md/.html/.swift 等文本类文件）一律按附件保存，不当作纯文字/网址
-        let isFileReference = types.contains { $0.conforms(to: .fileURL) }
-        let hasTextType = !isFileReference && types.contains { $0.conforms(to: .text) || $0.conforms(to: .rtfd) || $0.conforms(to: .flatRTFD) }
-        let hasWebAddress = !isFileReference && types.contains { $0.conforms(to: .url) }
+        let types = Self.pasteTypes(of: provider.registeredContentTypes)
+        let isFileReference = types.isFileReference
+        let hasTextType = types.hasTextType
+        let hasWebAddress = types.hasWebAddress
         let hasImage = provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
         // 纯文字、网址直接交给系统，不读内容
         if !hasImage, hasTextType || hasWebAddress {
@@ -285,6 +284,27 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         if type.conforms(to: .movie) || type.conforms(to: .video) { return .video }
         if type.conforms(to: .audio) { return .audio }
         return .file
+    }
+
+    /// 粘贴、拖入的一项按登记的类型分流时要看的三件事。
+    nonisolated struct PasteTypes: Equatable, Sendable {
+        /// 带本机文件地址（public.file-url）
+        let isFileReference: Bool
+        /// 有文字类型（纯文字、富文本、HTML 等），本机文件不算
+        let hasTextType: Bool
+        /// 有网址类型，本机文件地址不算
+        let hasWebAddress: Bool
+    }
+
+    /// 「文件」里拷来的文件除了 public.file-url 还登记一个 public.url；带本机文件地址的（含 .json/.csv/.md/.html/.swift 等文本类文件）
+    /// 一律按附件保存，不当作纯文字或网址交给系统，免得插进一长串 file:// 路径。
+    nonisolated static func pasteTypes(of types: [UTType]) -> PasteTypes {
+        let isFileReference = types.contains { $0.conforms(to: .fileURL) }
+        return PasteTypes(
+            isFileReference: isFileReference,
+            hasTextType: !isFileReference && types.contains { $0.conforms(to: .text) || $0.conforms(to: .rtfd) || $0.conforms(to: .flatRTFD) },
+            hasWebAddress: !isFileReference && types.contains { $0.conforms(to: .url) }
+        )
     }
 
     /// 判断给定的 UTType 集合是否应作为附件（图片或文件）保存；供单测直接验证文本类文件（.json/.csv/.md 等）不会被当作 file:// 粘贴。

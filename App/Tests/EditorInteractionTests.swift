@@ -718,6 +718,63 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertTrue(plainTextNotFile.isEmpty)
     }
 
+    /// 粘贴、拖入的一项按登记的类型分流（P1-4）：「文件」里拷来的文件带 public.file-url 和 public.url，
+    /// 文本类的（.json、.csv、.md、.html、.swift）也当附件，不当文字或网址交给系统。上面那条测的是分流以后挑哪个类型存。
+    func testPasteTypesTreatFileReferencesAsAttachments() {
+        let file = ClipboardModule.PasteTypes(isFileReference: true, hasTextType: false, hasWebAddress: false)
+        for fileType in [UTType.json, .commaSeparatedText, .plainText, .html, .swiftSource, .png, .pdf] {
+            XCTAssertEqual(ClipboardModule.pasteTypes(of: [fileType, .fileURL, .url]), file, fileType.identifier)
+        }
+        XCTAssertEqual(ClipboardModule.pasteTypes(of: [.fileURL]), file)
+
+        // 纯文字、HTML、富文本交给系统按文字粘贴；网页上拷的链接是网址加文字
+        let text = ClipboardModule.PasteTypes(isFileReference: false, hasTextType: true, hasWebAddress: false)
+        XCTAssertEqual(ClipboardModule.pasteTypes(of: [.utf8PlainText]), text)
+        XCTAssertEqual(ClipboardModule.pasteTypes(of: [.html, .utf8PlainText]), text)
+        XCTAssertEqual(ClipboardModule.pasteTypes(of: [.rtfd]), text)
+        XCTAssertEqual(ClipboardModule.pasteTypes(of: [.flatRTFD]), text)
+        XCTAssertEqual(ClipboardModule.pasteTypes(of: [.url, .utf8PlainText]),
+                       .init(isFileReference: false, hasTextType: true, hasWebAddress: true))
+        XCTAssertEqual(ClipboardModule.pasteTypes(of: [.url]),
+                       .init(isFileReference: false, hasTextType: false, hasWebAddress: true))
+
+        // 视频、PDF 这类内容（不是本机文件地址）既不是文字也不是网址，也当附件
+        let content = ClipboardModule.PasteTypes(isFileReference: false, hasTextType: false, hasWebAddress: false)
+        XCTAssertEqual(ClipboardModule.pasteTypes(of: [.mpeg4Movie]), content)
+        XCTAssertEqual(ClipboardModule.pasteTypes(of: [.pdf]), content)
+    }
+
+    /// 粘贴代理本身照这个分流走：纯文字当场交给系统；「文件」里拷来的 .json 走附件那条路
+    /// （这篇文稿不让加附件，所以弹提示、不插内容），不当文字交给系统
+    func testPasteDelegateSendsTextFileFromFilesToAttachmentPath() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        let editor = EditorViewController(preferences: EditorPreferences())
+        window.rootViewController = editor
+        window.makeKeyAndVisible()
+        defer {
+            editor.teardown()
+            window.isHidden = true
+        }
+        var toasts: [String] = []
+        editor.onShowToast = { toasts.append($0) }
+        editor.attachmentBlockedMessage = { "这篇文稿不能加附件" }
+        let tv = editor.textView
+        XCTAssertTrue(tv.isEditable)
+        let clipboard = try XCTUnwrap(tv.pasteDelegate as? ClipboardModule)
+
+        let text = StubPasteItem(types: [.utf8PlainText])
+        clipboard.textPasteConfigurationSupporting(tv, transform: text)
+        XCTAssertEqual(text.results, [.default])
+
+        let json = StubPasteItem(types: [.json, .fileURL, .url])
+        clipboard.textPasteConfigurationSupporting(tv, transform: json)
+        XCTAssertEqual(json.results, [], "附件要先读内容，不会当场给结果")
+        try await waitUntil { !json.results.isEmpty }
+        XCTAssertEqual(json.results, [.none])
+        XCTAssertEqual(toasts, ["这篇文稿不能加附件"])
+    }
+
     private func waitUntil(timeout: TimeInterval = 3, condition: @escaping () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {
@@ -766,4 +823,33 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertTrue(CGImageDestinationFinalize(dest))
         return data as Data
     }
+}
+
+/// 测试用的粘贴项：按给定的类型登记空内容，记下粘贴代理给出的结果
+@MainActor
+private final class StubPasteItem: NSObject, UITextPasteItem {
+    enum Result: Equatable { case `default`, none, string, attributedString, attachment }
+
+    let itemProvider: NSItemProvider
+    let localObject: Any? = nil
+    let defaultAttributes: [NSAttributedString.Key: Any] = [:]
+    private(set) var results: [Result] = []
+
+    init(types: [UTType]) {
+        let provider = NSItemProvider()
+        for type in types {
+            provider.registerDataRepresentation(for: type, visibility: .all) { completion in
+                completion(Data(), nil)
+                return nil
+            }
+        }
+        itemProvider = provider
+        super.init()
+    }
+
+    func setResult(string: String) { results.append(.string) }
+    func setResult(attributedString: NSAttributedString) { results.append(.attributedString) }
+    func setResult(attachment: NSTextAttachment) { results.append(.attachment) }
+    func setNoResult() { results.append(.none) }
+    func setDefaultResult() { results.append(.default) }
 }

@@ -389,7 +389,8 @@ public enum RichTextHTMLRenderer {
         return html
     }
 
-    private static func isSafeHref(_ url: String) -> Bool {
+    /// 链接地址能不能写进 `href`。不是私有的：带控制符的地址经过 `InlineParser` 多半不成链接，整套渲染测不全这道检查，单测直接调用它。
+    static func isSafeHref(_ url: String) -> Bool {
         let trimmed = url.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return false }
         // 拒绝任何 ASCII 控制字符（含 \t、\n、\r、C0 与 DEL），防止 WHATWG URL 解析剥离后绕过协议检查

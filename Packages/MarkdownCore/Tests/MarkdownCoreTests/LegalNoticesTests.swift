@@ -206,10 +206,10 @@ final class LegalNoticesTests: XCTestCase {
         XCTAssertEqual(notices.generator, "spikes/02-preview-web/build.mjs")
         XCTAssertFalse(notices.components.isEmpty)
 
-        // AGENTS.md 第 5 条的白名单；LPPL-1.3c 是 GUST 字体许可证（GFL），只对字体放行（ADR-009）
+        // AGENTS.md 第 5 条的白名单；OFL-1.1 和 LPPL-1.3c（GUST 字体许可证，即 GFL）只对字体放行（ADR-009）
         let allowed: Set<String> = ["MIT", "ISC", "0BSD", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "BSL-1.0",
-                                    "Unlicense", "CC0-1.0", "PSF-2.0", "Apache-2.0", "MPL-2.0", "OFL-1.1"]
-        let fontsOnly: Set<String> = ["LPPL-1.3c"]
+                                    "Unlicense", "CC0-1.0", "PSF-2.0", "Apache-2.0", "MPL-2.0"]
+        let fontsOnly: Set<String> = ["OFL-1.1", "LPPL-1.3c"]
         var ids = Set<String>()
         for c in notices.components {
             XCTAssertTrue(ids.insert(c.id).inserted, "重复的组件 \(c.id)")

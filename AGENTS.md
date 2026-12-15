@@ -24,6 +24,10 @@ cd Packages/MarkdownCore && swift test
 ```
 
 ```bash
+node --test scripts/cla.test.mjs scripts/third-party-notices.test.mjs && node scripts/third-party-notices.mjs --check
+```
+
+```bash
 cd spikes/02-preview-web && npm install && node build.mjs && node test/verify.mjs
 ```
 

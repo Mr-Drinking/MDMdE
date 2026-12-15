@@ -80,6 +80,41 @@ final class RichTextAndStatsTests: XCTestCase {
         XCTAssertFalse(html.contains("javascript:"))
     }
 
+    /// 浏览器解析网址时会删掉其中的 Tab 和换行、首尾的 C0 控制符（WHATWG URL 规范），`isSafeHref` 见到任何 ASCII 控制符都不放行。
+    /// `[文字](地址)` 里带 C0 控制符的，`InlineParser` 不当链接，走不到 `isSafeHref`，所以直接测它；
+    /// DEL 和 GFM 自动链接里夹着的控制符走得到，整套渲染也测一遍。
+    /// 只多一个控制符的合法地址也要拦，不然只靠协议白名单也能拦下的 `java\tscript:` 测不出这道检查。
+    func testSafeHrefRejectsAnyASCIIControlCharacter() {
+        for unsafe in [
+            "java\tscript:alert(1)", "java\nscript:alert(1)", "java\rscript:alert(1)",
+            "\u{0001}javascript:alert(1)", "javascript\u{0000}:alert(1)", "jav\u{001F}ascript:alert(1)", "javascript\u{007F}:alert(1)",
+            "https://example.com/a\tb", "https://example.com/\u{0008}", "mailto:a@example.com\u{0000}",
+            "docs/a\u{007F}.md", "#标题\u{001B}",
+            "javascript:alert(1)", "JavaScript:alert(1)", " \tjavascript:alert(1)", "data:text/html,x", "vbscript:x",
+            "", " \t ",
+        ] {
+            XCTAssertFalse(RichTextHTMLRenderer.isSafeHref(unsafe), unsafe.debugDescription)
+            // 经过整套渲染：写出来的 href 里没有控制符、不是脚本协议（GFM 自动链接认出的 `https://example.com/a` 这类照常）
+            for markdown in ["[点我](\(unsafe))", "[点我](<\(unsafe)>)"] {
+                for href in hrefs(in: RichTextHTMLRenderer.renderBodyFragment(markdown)) {
+                    XCTAssertFalse(href.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }, markdown.debugDescription)
+                    XCTAssertFalse(["javascript:", "data:", "vbscript:"].contains { href.lowercased().hasPrefix($0) }, markdown.debugDescription)
+                }
+            }
+        }
+        for safe in [
+            "https://example.com/a?b=1#c", "http://example.com", "mailto:a@example.com", "tel:+86-10-1234",
+            "docs/a:b.md", "./图片/a.png", "#标题", "?q=1", " https://example.com ", "\thttps://example.com\t",
+        ] {
+            XCTAssertTrue(RichTextHTMLRenderer.isSafeHref(safe), safe.debugDescription)
+        }
+    }
+
+    /// 渲染结果里所有 `href` 的值
+    private func hrefs(in html: String) -> [String] {
+        html.components(separatedBy: "href=\"").dropFirst().map { String($0.prefix { $0 != "\"" }) }
+    }
+
     func testWordCounterLinesParagraphsAndReadingTime() {
         XCTAssertEqual(WordCounter.count(""), TextStatistics())
 

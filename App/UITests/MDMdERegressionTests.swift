@@ -6,7 +6,7 @@
 //   · iPad 横屏：弹键盘、开查找、再进并排预览不闪退；
 //   · 同一篇文稿一个编辑标签页、一个并排标签页来回切换不闪退；
 //   · iPad 竖屏轻点正文后正文还在；
-//   · 新建文稿后立刻改名：新名字的文稿里有刚输入的字，旧名字不会复活。
+//   · 新建文稿后立刻改名：新名字的文稿里有刚输入的字，旧名字不会复活；收尾左滑删除，确认框开着时列表不少行，确认后不闪退。
 // iPad 用例在 iPhone 上运行时跳过；改名用例两种设备都跑。
 
 import XCTest
@@ -426,9 +426,10 @@ final class MDMdERegressionTests: XCTestCase {
             }
         }
 
-        // 立刻在文件列表里改名（左滑「重新命名」）
+        // 立刻在文件列表里改名（左滑「重新命名」）。找单元格一律按名字「等于」：用「包含」的话，
+        // 改成「….mdmd」这样的错名字也对得上，用例自己发现不了
         MDMdEUITestSupport.showFileList(app)
-        let cell = app.cells.containing(NSPredicate(format: "label CONTAINS %@", "\(originalName).md")).firstMatch
+        let cell = app.cells.containing(NSPredicate(format: "label == %@", "\(originalName).md")).firstMatch
         // 新建的文稿放在最近打开的文件夹里（targetFolderForNewItem），可能在列表靠下、还没载入的地方：往上滑着找
         var found = cell.waitForExistence(timeout: 3)
         var swipes = 0
@@ -450,7 +451,8 @@ final class MDMdERegressionTests: XCTestCase {
         renameButton.tap()
         let renameField = app.alerts.textFields.firstMatch
         XCTAssertTrue(renameField.waitForExistence(timeout: 3))
-        renameField.clearAndType("\(renamed).md")
+        renameField.replaceText(with: "\(renamed).md")
+        XCTAssertEqual(renameField.value as? String, "\(renamed).md", "输入框里应正好是新名字")
         // iPad 上输完字软键盘才弹起，提示框跟着上移，马上按会按在旧位置上：等一下再按，没关掉就再按一次
         sleep(1)
         let confirm = app.alerts.buttons["好"].firstMatch
@@ -461,8 +463,8 @@ final class MDMdERegressionTests: XCTestCase {
         }
         sleep(3)
 
-        let renamedCell = app.cells.containing(NSPredicate(format: "label CONTAINS %@", "\(renamed).md")).firstMatch
-        XCTAssertTrue(renamedCell.waitForExistence(timeout: 4), "改名后的文稿应在列表里")
+        let renamedCell = app.cells.containing(NSPredicate(format: "label == %@", "\(renamed).md")).firstMatch
+        XCTAssertTrue(renamedCell.waitForExistence(timeout: 4), "改名后的文稿应在列表里，名字正好是新名字")
         let oldCell = app.cells.containing(NSPredicate(format: "label == %@", "\(originalName).md")).firstMatch
         XCTAssertFalse(oldCell.exists, "旧名字的文稿不应复活")
 
@@ -471,23 +473,37 @@ final class MDMdERegressionTests: XCTestCase {
         let value = app.textViews.firstMatch.value as? String ?? ""
         XCTAssertTrue(value.contains("RENAME_OK"), "改名后的文稿应保留刚输入的文字")
 
-        // 收尾：删掉测试文稿
+        // 收尾：左滑删掉测试文稿，在弹框里确认。这一段也是回归的一部分（iPad 边栏曾在确认删除后崩溃），
+        // 所以每一步都断言，不许悄悄跳过
         MDMdEUITestSupport.showFileList(app)
-        let cleanup = app.cells.containing(NSPredicate(format: "label CONTAINS %@", "\(renamed).md")).firstMatch
+        let cleanup = app.cells.containing(NSPredicate(format: "label == %@", "\(renamed).md")).firstMatch
         var cleanupSwipes = 0
         while !(cleanup.exists && cleanup.isHittable) && cleanupSwipes < 6 {
             app.swipeUp()
             cleanupSwipes += 1
         }
-        if cleanup.exists && cleanup.isHittable {
-            cleanup.swipeLeft()
-            let delete = app.buttons["删除"].firstMatch
-            if delete.waitForExistence(timeout: 2) {
-                delete.tap()
-                let confirm = app.alerts.buttons["删除"].firstMatch
-                if confirm.waitForExistence(timeout: 2) { confirm.tap() }
-            }
+        if !(cleanup.exists && cleanup.isHittable) {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "cleanup_cell_unreachable"
+            shot.lifetime = .keepAlways
+            add(shot)
         }
+        XCTAssertTrue(cleanup.exists && cleanup.isHittable, "改名后的文稿应在文件列表里点得到，才能左滑删除")
+        let rowsBeforeSwipe = app.cells.count
+        cleanup.swipeLeft()
+        let delete = app.buttons["删除"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 2), "左滑后应出现「删除」")
+        snap("rename_swipe_open")
+        delete.tap()
+        let confirmDelete = app.alerts.buttons["删除"].firstMatch
+        XCTAssertTrue(confirmDelete.waitForExistence(timeout: 3), "点「删除」后应弹出确认框")
+        snap("rename_delete_confirm")
+        // 还没确认，列表不能先少一行。左滑按钮带 .destructive 角色时，SwiftUI 在调用按钮动作之前就把这一行从集合视图里删掉，
+        // 数据却没变：屏幕上末尾那一行不见了，确认后真的删掉这一行就崩（docs/pitfalls.md「导航栏、列表、菜单与玻璃」）
+        XCTAssertEqual(app.cells.count, rowsBeforeSwipe, "确认框还开着的时候，文件列表不应少一行")
+        confirmDelete.tap()
+        XCTAssertTrue(cleanup.waitForNonExistence(timeout: 6), "确认删除后这一行应从列表里消失")
+        XCTAssertEqual(app.state, .runningForeground, "删除后 App 应仍在前台运行")
     }
 
     /// 0.1.4 真机反馈：窄屏常驻文件面板收在最低一档时，5 个按钮要在面板里看得见、点得到。
@@ -836,12 +852,20 @@ final class MDMdERegressionTests: XCTestCase {
 }
 
 private extension XCUIElement {
-    /// 清空输入框后输入新文字。
-    func clearAndType(_ text: String) {
-        tap()
-        if let current = value as? String, !current.isEmpty {
+    /// 把输入框里的字整个换成新的，不靠光标一开始落在哪：每一轮先点输入框最右边（光标到文末）、按现有字数连按删除键，
+    /// 读回来还有字就再来一轮，确认清空了才输入。
+    /// 原先是轻点输入框中间、连按一遍删除键：删除键只删光标左边的字，iPad 的改名弹框里轻点落在「.」和「md」之间，
+    /// 剩下的「md」接在新名字后面，文件被改成「….mdmd」。
+    /// 不用 ⌘A 全选：模拟器切到屏幕键盘以后，带修饰键的按键到不了输入框（iPad 上同一次连跑，第 1 轮管用、后 4 轮不管用）。
+    @MainActor
+    func replaceText(with text: String) {
+        for _ in 0..<4 {
+            guard let current = value as? String, !current.isEmpty, current != placeholderValue else { break }
+            coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
             typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
         }
+        let remaining = value as? String ?? ""
+        XCTAssertTrue(remaining.isEmpty || remaining == placeholderValue, "输入框应已清空，还剩「\(remaining)」")
         typeText(text)
     }
 }

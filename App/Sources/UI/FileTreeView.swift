@@ -251,7 +251,7 @@ private struct RootWorkspaceRow: View {
             .selectionDisabled(true)
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if workspace.isExternalBookmark {
-                    Button("移除", systemImage: "minus.circle", role: .destructive) {
+                    ConfirmedDeleteSwipeButton("移除", systemImage: "minus.circle") {
                         model.pendingRemoveWorkspace = path
                     }
                 }
@@ -295,11 +295,11 @@ private struct RootWorkspaceRow: View {
             .selectionDisabled(true)
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if workspace.isExternalBookmark {
-                    Button("移除", systemImage: "minus.circle", role: .destructive) {
+                    ConfirmedDeleteSwipeButton("移除", systemImage: "minus.circle") {
                         model.pendingRemoveWorkspace = path
                     }
                 } else if workspace.isManagedRootFolder {
-                    Button("删除", systemImage: "trash", role: .destructive) {
+                    ConfirmedDeleteSwipeButton("删除", systemImage: "trash") {
                         model.pendingDeleteAppFolder = path
                     }
                 }
@@ -365,7 +365,7 @@ private struct TreeRowsView: View {
             FavoriteSwipeButton(path: path)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button("删除", systemImage: "trash", role: .destructive) {
+            ConfirmedDeleteSwipeButton("删除", systemImage: "trash") {
                 model.requestDelete([path])
             }
             Button("重新命名", systemImage: "pencil") {
@@ -421,11 +421,11 @@ private struct FileTreeFileRow: View {
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if isStandalone {
-                Button("移除", systemImage: "minus.circle", role: .destructive) {
+                ConfirmedDeleteSwipeButton("移除", systemImage: "minus.circle") {
                     model.requestDelete([path])
                 }
             } else {
-                Button("删除", systemImage: "trash", role: .destructive) {
+                ConfirmedDeleteSwipeButton("删除", systemImage: "trash") {
                     model.requestDelete([path])
                 }
                 Button("重新命名", systemImage: "pencil") {
@@ -797,6 +797,28 @@ private struct FavoriteSwipeButton: View {
             model.toggleFavorite(path)
         }
         .tint(.yellow)
+    }
+}
+
+/// 向左滑出的「删除」「移除」。点了以后先弹确认框，删不删要等用户回答，所以**不给 `role: .destructive`**：
+/// 带这个角色时，SwiftUI 在调用按钮的动作之前先把这一行从列表里删掉（它认定动作会当场删数据），而数据这时没变，
+/// 列表和它底下的 `UICollectionView` 从此差一行：确认框开着的时候同一节末尾那一行看不见，确认后真的删掉这一行，
+/// 就崩在 `Invalid_Number_Of_Items_In_Section`（docs/pitfalls.md「导航栏、列表、菜单与玻璃」）。
+/// 红色改用 `.tint(.red)` 给，样子和带角色时一样。长按菜单里的删除项照旧用 `.destructive`：那里只管颜色。
+private struct ConfirmedDeleteSwipeButton: View {
+    let title: LocalizedStringKey
+    let systemImage: String
+    let action: () -> Void
+
+    init(_ title: LocalizedStringKey, systemImage: String, action: @escaping () -> Void) {
+        self.title = title
+        self.systemImage = systemImage
+        self.action = action
+    }
+
+    var body: some View {
+        Button(title, systemImage: systemImage, action: action)
+            .tint(.red)
     }
 }
 

@@ -41,18 +41,44 @@ final class LinkActionModule: EditorModule {
               !urlString.isEmpty
         else { return nil }
 
-        let isWebURL = urlString.hasPrefix("http://") || urlString.hasPrefix("https://") || urlString.hasPrefix("mailto:")
-        let subtitle: String? = isWebURL ? (URL(string: urlString)?.host() ?? urlString) : urlString
-        let symbol = isWebURL ? "safari" : "doc.text"
+        let lowered = urlString.lowercased()
+        let copyAction = UIAction(title: "拷贝链接", image: UIImage(systemName: "link")) { _ in
+            UIPasteboard.general.string = urlString
+        }
+        // 页内 #锚点 仅在预览中跳转，编辑器内不提供无响应的「打开链接」
+        if lowered.hasPrefix("#") {
+            return UIMenu(options: .displayInline, children: [copyAction])
+        }
+
+        let isWebURL = lowered.hasPrefix("http://") || lowered.hasPrefix("https://")
+        let isMailto = lowered.hasPrefix("mailto:")
+        let isTel = lowered.hasPrefix("tel:")
+        let isSMS = lowered.hasPrefix("sms:")
+        let isExternalScheme = isWebURL || isMailto || isTel || isSMS
+        let subtitle: String?
+        let symbol: String
+        if isWebURL {
+            subtitle = URL(string: urlString)?.host() ?? urlString
+            symbol = "safari"
+        } else if isMailto {
+            subtitle = urlString
+            symbol = "envelope"
+        } else if isTel {
+            subtitle = urlString
+            symbol = "phone"
+        } else if isSMS {
+            subtitle = urlString
+            symbol = "message"
+        } else {
+            subtitle = urlString
+            symbol = "doc.text"
+        }
 
         let openAction = UIAction(title: "打开链接", subtitle: subtitle, image: UIImage(systemName: symbol)) { [onOpenLink] _ in
             onOpenLink(urlString, nil)
         }
-        let copyAction = UIAction(title: "拷贝链接", image: UIImage(systemName: "link")) { _ in
-            UIPasteboard.general.string = urlString
-        }
         var children: [UIMenuElement] = [openAction]
-        if !isWebURL && !urlString.hasPrefix("tel:") && !urlString.hasPrefix("sms:") {
+        if !isExternalScheme {
             children.append(Self.alternateTabAction(for: urlString, onOpenLink: onOpenLink))
         }
         children.append(copyAction)

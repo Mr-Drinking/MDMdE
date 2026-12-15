@@ -88,8 +88,11 @@ nonisolated final class CodeBackgroundLayoutFragment: NSTextLayoutFragment {
     }
 
     override var renderingSurfaceBounds: CGRect {
-        guard let block = blockRect else { return super.renderingSurfaceBounds }
-        return super.renderingSurfaceBounds.union(block)
+        if let block = blockRect {
+            return super.renderingSurfaceBounds.union(block)
+        }
+        // 行内代码胶囊左右外扩 inlinePadding，避免行首/行尾胶囊圆角被渲染面裁掉
+        return super.renderingSurfaceBounds.insetBy(dx: -Self.inlinePadding.width, dy: -Self.inlinePadding.height)
     }
 
     override func draw(at point: CGPoint, in context: CGContext) {

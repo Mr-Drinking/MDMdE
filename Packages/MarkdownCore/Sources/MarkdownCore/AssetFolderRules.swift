@@ -43,7 +43,9 @@ public enum AssetFolderRules {
               !name.hasPrefix("."),
               !name.contains("/"),
               !name.contains(":"),
-              !name.utf8.contains(0)
+              !name.unicodeScalars.contains(where: {
+                  CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
+              })
         else { return nil }
         if forbiddingReservedRootNames {
             let reserved = ["Inbox", "外部文稿"]
@@ -109,7 +111,13 @@ public enum AssetFolderRules {
             // 视频、音频的链接写在 HTML 属性里
             case "\"": result += "%22"
             case "&": result += "%26"
-            default: result.unicodeScalars.append(scalar)
+            case "\\": result += "%5C"
+            default:
+                if scalar.value < 0x20 || scalar.value == 0x7F {
+                    result += String(format: "%%%02X", scalar.value)
+                } else {
+                    result.unicodeScalars.append(scalar)
+                }
             }
         }
         return result

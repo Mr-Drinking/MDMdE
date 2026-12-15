@@ -49,7 +49,9 @@ private struct WindowRootView: View {
             .focusedSceneValue(\.windowModel, window)
             .background {
                 WindowSceneReader { scene in
-                    window.windowScene = scene
+                    if let scene {
+                        window.windowScene = scene
+                    }
                 }
             }
             .onAppear {
@@ -59,6 +61,7 @@ private struct WindowRootView: View {
             // 那时注销会把本窗口的编辑器全部拆掉
             .onReceive(NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)) { note in
                 if let scene = note.object as? UIWindowScene, scene === window.windowScene {
+                    window.windowScene = nil
                     shared.unregisterWindow(window.windowID)
                 }
             }

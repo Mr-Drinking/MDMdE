@@ -368,6 +368,91 @@ final class DocumentSessionTests: XCTestCase {
         await session.discardAndCloseDocument()
     }
 
+    func testLongChineseFilenameConflictBackupAndCopyStayWithinUTF8ByteLimit() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        // 75 个汉字 = 225 UTF-8 字节，若不截断再拼「 (冲突副本 …).md」必然触发 APFS ENAMETOOLONG
+        let longStem = String(repeating: "斟", count: 75)
+        let url = directory.appending(path: "\(longStem).md")
+        try Data("原磁盘内容。\n".utf8).write(to: url)
+
+        let session = await openSession(url, path: "笔记/\(longStem).md")
+        session.applyExternalBatchReplacement("本地尚未落盘的长文件名改动。\n")
+        try replaceDiskText("另一台设备写入的版本。\n", at: url)
+        await session.checkExternalModification()
+        XCTAssertTrue(session.hasExternalConflict)
+
+        await session.resolveConflictByKeepingLocal()
+        XCTAssertFalse(session.hasExternalConflict, "长文件名冲突备份不应因 ENAMETOOLONG 锁死冲突横幅")
+
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let backup = try XCTUnwrap(files.first { $0.lastPathComponent.contains("冲突副本") })
+        XCTAssertLessThanOrEqual(backup.lastPathComponent.utf8.count, 255)
+        XCTAssertEqual(try String(contentsOf: backup, encoding: .utf8), "另一台设备写入的版本。\n")
+
+        let copyFolder = directory.appending(path: "外部文稿", directoryHint: .isDirectory)
+        let rawCopy = await session.saveCopyOfCurrentText(into: copyFolder)
+        let savedCopy = try XCTUnwrap(rawCopy)
+        XCTAssertLessThanOrEqual(savedCopy.utf8.count, 255)
+        _ = await session.closeDocument()
+    }
+
+    func testExternalMoveOutOfWorkspaceMarksSessionDeletedRemotelyAndKeepsBanner() async throws {
+        let suite = "mdmde.moveOut.\(UUID().uuidString)"
+        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let docs = root.appending(path: "Documents", directoryHint: .isDirectory)
+        let outside = root.appending(path: "Outside", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: docs)
+        let shared = SharedAppStore(store: store, defaults: defaults)
+        let win = WindowModel(shared: shared, isPrimaryWindow: false)
+
+        let path = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "外移测试")
+        let url = try XCTUnwrap(store.url(for: path))
+        win.openFile(path)
+        let session = try XCTUnwrap(win.documentSession(for: path))
+        for _ in 0..<150 where !session.isLoaded { try await Task.sleep(for: .milliseconds(20)) }
+        session.applyExternalBatchReplacement("移出工作区前的未保存内容\n")
+
+        let movedURL = outside.appending(path: "外移测试.md")
+        try FileManager.default.moveItem(at: url, to: movedURL)
+        await shared.handleExternalDocumentMove(oldPath: path, newURL: movedURL)
+
+        XCTAssertTrue(session.wasDeletedRemotely, "移出所有已挂载工作区后必须置 wasDeletedRemotely 以展示已删除横幅")
+        XCTAssertTrue(win.documentSession(for: path) === session, "移出后仍应保留活跃会话供用户另存副本")
+        let flushed = await session.flushSaveIfNeeded()
+        XCTAssertFalse(flushed)
+        await session.discardAndCloseDocument()
+    }
+
+    func testUnregisteringPrimaryWindowPromotesNextWindowToPersistTabs() throws {
+        let suite = "mdmde.primaryWindow.\(UUID().uuidString)"
+        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let docs = root.appending(path: "Documents", directoryHint: .isDirectory)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: docs)
+        let shared = SharedAppStore(store: store, defaults: defaults)
+        let win1 = WindowModel(shared: shared)
+        let win2 = WindowModel(shared: shared)
+
+        XCTAssertTrue(win1.isPrimaryTabPersistence)
+        XCTAssertFalse(win2.isPrimaryTabPersistence)
+
+        shared.unregisterWindow(win1.windowID)
+        XCTAssertTrue(win2.isPrimaryTabPersistence, "主窗口关闭后应顺延下一窗口负责持久化标签页")
+    }
+
     private func makeDocument() throws -> (directory: URL, url: URL) {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

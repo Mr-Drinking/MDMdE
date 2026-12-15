@@ -390,11 +390,24 @@ public enum RichTextHTMLRenderer {
     }
 
     private static func isSafeHref(_ url: String) -> Bool {
-        let low = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if low.hasPrefix("javascript:") || low.hasPrefix("data:") || low.hasPrefix("vbscript:") {
-            return false
+        let trimmed = url.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return false }
+        // 拒绝任何 ASCII 控制字符（含 \t、\n、\r、C0 与 DEL），防止 WHATWG URL 解析剥离后绕过协议检查
+        for scalar in trimmed.unicodeScalars {
+            if scalar.value <= 0x1F || scalar.value == 0x7F {
+                return false
+            }
         }
-        return !low.isEmpty
+        // 相对链接与页内锚点放行；带协议头的仅放行严格白名单
+        if let colonIdx = trimmed.firstIndex(of: ":") {
+            let prefix = trimmed[..<colonIdx]
+            let isRelativeBeforeColon = prefix.contains("/") || prefix.contains("?") || prefix.contains("#")
+            if !isRelativeBeforeColon {
+                let scheme = prefix.lowercased()
+                return scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "tel"
+            }
+        }
+        return true
     }
 
     private static func escapeHTML(_ text: String) -> String {

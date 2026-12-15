@@ -65,6 +65,8 @@ public struct CodeBlockMap: Equatable, Sendable {
     }
 
     public private(set) var entries: [Entry] = []
+    /// 文末是否存在未闭合的围栏代码块或 `$$` 公式块（用于区分文末空行是否仍在块内）。
+    public private(set) var isUnclosedAtEnd: Bool = false
     public var ranges: [NSRange] { entries.map(\.range) }
 
     public init(text: String) {
@@ -243,6 +245,7 @@ public struct CodeBlockMap: Equatable, Sendable {
         flushIndentedIfNeeded()
         // 未闭合的围栏（或 $$ 块）一直延伸到文末
         if let start = fenceStart {
+            isUnclosedAtEnd = true
             entries.append(Entry(range: NSRange(location: start, length: totalLength - start), kind: fenceKind))
         }
     }
@@ -391,7 +394,25 @@ public struct CodeBlockMap: Equatable, Sendable {
         if head <= currentTail { changed += currentRanges[head...currentTail] }
         guard let lowest = changed.map(\.location).min(), let highest = changed.map(NSMaxRange).max() else { return nil }
 
-        let lower = max(lowest, edit.range.location)
+        // 若变更首段是「起点未变、仅尾部伸长或缩短的同一个代码块」，改动之前的内容并未改变归属，
+        // 不必从块起点整块重套；若块缩短且新结尾恰好落在编辑位置之前/处，向前多退 1 码元以重绘新末行的下圆角。
+        // 若是整块新出现或消失（如闭合/破坏 YAML 头），必须从 lowest（含第 0 行）起全段重套。
+        let lower: Int
+        if head <= mappedTail,
+           head <= currentTail,
+           mapped[head].location == currentRanges[head].location,
+           mapped[head].location < edit.range.location
+        {
+            let oldEnd = NSMaxRange(mapped[head])
+            let newEnd = NSMaxRange(currentRanges[head])
+            if newEnd < oldEnd, newEnd <= edit.range.location, newEnd > mapped[head].location {
+                lower = newEnd - 1
+            } else {
+                lower = max(lowest, edit.range.location)
+            }
+        } else {
+            lower = lowest
+        }
         guard highest > lower else { return nil }
         return NSRange(location: lower, length: highest - lower)
     }

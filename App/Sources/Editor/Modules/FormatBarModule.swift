@@ -134,8 +134,9 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
 
     /// 撤销、重做与格式按钮的可用状态；只在状态真的变化时才重设按钮配置（每次击键都会调用）。
     func updateUndoRedoButtons() {
-        let canUndo = textView.undoManager?.canUndo ?? false
-        let canRedo = textView.undoManager?.canRedo ?? false
+        let canMutate = textView.isEditable && textView.markedTextRange == nil
+        let canUndo = canMutate && (textView.undoManager?.canUndo ?? false)
+        let canRedo = canMutate && (textView.undoManager?.canRedo ?? false)
         if lastUndoState.map({ $0 != (canUndo, canRedo) }) ?? true {
             lastUndoState = (canUndo, canRedo)
             applyEnabledAppearance(undoButton, enabled: canUndo)
@@ -151,11 +152,18 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
     }
 
     /// 组字中不动文本；光标在代码块或 YAML 头里时不套 Markdown 标记（审计第十节第 4 部分）。
-    private var isFormattingAllowed: Bool {
+    /// 文末已闭合块之后换行得到的新空行允许套格式，但未闭合的围栏/公式块仍保持禁用。
+    var isFormattingAllowed: Bool {
         guard textView.isEditable, textView.markedTextRange == nil else { return false }
         let location = textView.primarySelectedRange.location
         let length = textView.textStorage.length
         guard length > 0 else { return true }
+        if location >= length {
+            let lastUnit = (textView.textStorage.string as NSString).character(at: length - 1)
+            if lastUnit == 0x0A || lastUnit == 0x0D {
+                return !structure.index.codeBlocks.isUnclosedAtEnd
+            }
+        }
         let probe = min(location, length - 1)
         return !structure.index.codeBlocks.isCode(at: probe)
     }
@@ -172,14 +180,16 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
 
     private func buildAccessoryBar() -> FormatAccessoryBar {
         let undoBtn = makeBarButton(symbol: "arrow.uturn.backward", label: "撤销") { [weak self] in
-            self?.textView.undoManager?.undo()
-            self?.onDidProgrammaticEdit()
-            self?.updateUndoRedoButtons()
+            guard let self, self.textView.isEditable, self.textView.markedTextRange == nil else { return }
+            self.textView.undoManager?.undo()
+            self.onDidProgrammaticEdit()
+            self.updateUndoRedoButtons()
         }
         let redoBtn = makeBarButton(symbol: "arrow.uturn.forward", label: "重做") { [weak self] in
-            self?.textView.undoManager?.redo()
-            self?.onDidProgrammaticEdit()
-            self?.updateUndoRedoButtons()
+            guard let self, self.textView.isEditable, self.textView.markedTextRange == nil else { return }
+            self.textView.undoManager?.redo()
+            self.onDidProgrammaticEdit()
+            self.updateUndoRedoButtons()
         }
         undoButton = undoBtn
         redoButton = redoBtn
@@ -275,8 +285,12 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         let selection = textView.primarySelectedRange
         let fullText = textView.textStorage.string as NSString
         let paraRange = fullText.paragraphRange(for: NSRange(location: min(selection.location, fullText.length), length: 0))
-        let clippedSel = NSIntersectionRange(selection, paraRange)
-        let localSel = NSRange(location: max(0, clippedSel.location - paraRange.location), length: clippedSel.length)
+        // 不用 NSIntersectionRange：文末无尾换行且光标在 NSMaxRange(paraRange) 时，NSIntersectionRange 会返回 {0, 0} 把光标甩回行首
+        let paraStart = paraRange.location
+        let paraEnd = NSMaxRange(paraRange)
+        let clampedStart = min(max(selection.location, paraStart), paraEnd)
+        let clampedEnd = min(max(NSMaxRange(selection), clampedStart), paraEnd)
+        let localSel = NSRange(location: clampedStart - paraStart, length: clampedEnd - clampedStart)
         return (paraRange, fullText.substring(with: paraRange), localSel)
     }
 
@@ -327,7 +341,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         let picker = TablePickerViewController(
             canAlignCurrentTable: insideTable,
             onInsert: { [weak self] rows, cols in
-                guard let self else { return }
+                guard let self, self.isFormattingAllowed else { return }
                 let edit = FormatToggle.insertTable(
                     rows: rows,
                     columns: cols,
@@ -338,8 +352,9 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
                 self.textView.becomeFirstResponder()
             },
             onAlignCurrentTable: { [weak self] in
-                self?.alignTable()
-                self?.textView.becomeFirstResponder()
+                guard let self, self.isFormattingAllowed else { return }
+                self.alignTable()
+                self.textView.becomeFirstResponder()
             }
         )
         picker.modalPresentationStyle = .popover
@@ -388,6 +403,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
     // MARK: - 选中文字时将粘贴的网址转换为链接
 
     private func handleCustomPaste() -> Bool {
+        guard isFormattingAllowed, textView.selectedRanges.count == 1 else { return false }
         // 网页图片往往同时携带图片地址；剪贴板里有图片时交给 ClipboardModule 按图片处理（与 PasteContentRule 一致）
         guard !UIPasteboard.general.hasImages else { return false }
         let selection = textView.primarySelectedRange

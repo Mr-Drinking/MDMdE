@@ -31,14 +31,16 @@ struct TabStripView: View {
         let tabs = model.tabs
         let segmentHeight = barHeight - Self.inset * 2
         let nextTabByID = Dictionary(
-            uniqueKeysWithValues: zip(tabs, tabs.dropFirst()).map { ($0.id, $1) }
+            zip(tabs, tabs.dropFirst()).map { ($0.id, $1) },
+            uniquingKeysWith: { first, _ in first }
         )
 
         GeometryReader { geometry in
             let available = max(0, geometry.size.width)
             let innerWidth = max(0, available - Self.inset * 2)
             let count = CGFloat(max(tabs.count, 1))
-            let itemWidth = floor(max(min(Self.minimumItemWidth, innerWidth), innerWidth / count) * 2) / 2
+            let equalWidth = innerWidth / count
+            let itemWidth = equalWidth >= Self.minimumItemWidth ? equalWidth : min(Self.minimumItemWidth, max(innerWidth, Self.minimumItemWidth))
 
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
@@ -76,7 +78,10 @@ struct TabStripView: View {
                 .frame(width: available, height: barHeight)
                 .clipShape(Capsule())
                 .glassEffect(.regular, in: Capsule())
-                .onChange(of: model.selectedID, initial: true) { _, selected in
+                .onAppear {
+                    proxy.scrollTo(model.selectedID, anchor: .center)
+                }
+                .onChange(of: model.selectedID) { _, selected in
                     DispatchQueue.main.async {
                         withAnimation(.snappy(duration: 0.22)) {
                             proxy.scrollTo(selected, anchor: .center)
@@ -88,6 +93,11 @@ struct TabStripView: View {
                         withAnimation(.snappy(duration: 0.22)) {
                             proxy.scrollTo(model.selectedID, anchor: .center)
                         }
+                    }
+                }
+                .onChange(of: available) { _, _ in
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(model.selectedID, anchor: .center)
                     }
                 }
             }
@@ -112,8 +122,13 @@ private struct TabStripSegment: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
 
+    private var isClosable: Bool {
+        model.tabs.count > 1 || tab.currentPage != .startPage
+    }
+
     var body: some View {
         let isDark = colorScheme == .dark
+        let showsCloseButton = isSelected && isClosable
 
         ZStack {
             // 透明占位保证整格可靠命中轻点、长按与拖动
@@ -141,8 +156,8 @@ private struct TabStripSegment: View {
                     .foregroundStyle(isSelected ? .primary : .secondary)
                     .lineLimit(1)
             }
-            // 选中时给左边的关闭按钮让出位置
-            .padding(.horizontal, isSelected ? 32 : 10)
+            // 选中且可关闭时给左边的关闭按钮让出完整 32pt 空间，避免重叠或偏心
+            .padding(.horizontal, showsCloseButton ? 32 : 10)
         }
         .frame(width: width, height: height)
         .animation(.easeInOut(duration: 0.18), value: isSelected)
@@ -151,9 +166,9 @@ private struct TabStripSegment: View {
         .onTapGesture {
             model.selectTab(tab.id)
         }
-        // 关闭按钮放在 overlay 里，保证 44×44pt 点按区不撑高 32/36pt 选中胶囊与外框
+        // 关闭按钮严格收在本格 [0, 32] 左侧内，不越界侵入前一个标签也不盖住自身图标
         .overlay(alignment: .leading) {
-            if isSelected {
+            if showsCloseButton {
                 Button {
                     withAnimation(.snappy(duration: 0.22)) {
                         model.closeTab(tab.id)
@@ -162,12 +177,11 @@ private struct TabStripSegment: View {
                     Image(systemName: "xmark")
                         .font(.system(size: compact ? 10 : 11, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 44, height: 44)
+                        .frame(width: 32, height: height)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .offset(x: -5)
-                .accessibilityLabel("关闭标签页")
+                .accessibilityHidden(true)
             }
         }
         .overlay(alignment: .trailing) {
@@ -180,9 +194,11 @@ private struct TabStripSegment: View {
         .contentShape([.contextMenuPreview, .dragPreview], Capsule())
         // 长按菜单：只有「关闭标签页」「关闭其他标签页」（作者定，2026-12-09）
         .contextMenu {
-            Button("关闭标签页", systemImage: "xmark", role: .destructive) {
-                withAnimation(.snappy(duration: 0.22)) {
-                    model.closeTab(tab.id)
+            if isClosable {
+                Button("关闭标签页", systemImage: "xmark", role: .destructive) {
+                    withAnimation(.snappy(duration: 0.22)) {
+                        model.closeTab(tab.id)
+                    }
                 }
             }
             if model.tabs.count > 1 {
@@ -193,14 +209,20 @@ private struct TabStripSegment: View {
                 }
             }
         }
-        .accessibilityElement(children: .contain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(model.title(of: tab))
+        .accessibilityValue(model.kind(of: tab).label)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
         .accessibilityAction(.default) {
             model.selectTab(tab.id)
         }
-        .accessibilityAction(named: "关闭标签页") {
-            withAnimation(.snappy(duration: 0.22)) {
-                model.closeTab(tab.id)
+        .accessibilityActions {
+            if isClosable {
+                Button("关闭标签页") {
+                    withAnimation(.snappy(duration: 0.22)) {
+                        model.closeTab(tab.id)
+                    }
+                }
             }
         }
     }

@@ -139,11 +139,12 @@ final class StylingModule: EditorModule {
             prefixWidthCache.removeAll()
         }
         applyBaseTextViewProperties(updatingFont: layoutChanged)
-        if layoutChanged {
-            // 字号、行高、行号变了，排版要整篇重来；结构缓存（ParagraphIndex）完全复用，只重新生成显示副本
+        if layoutChanged || old.usesOLEDBlack != newPreferences.usesOLEDBlack {
+            // 字号、行高、行号或 OLED 纯黑底色变了，需要整篇重套显示属性（OLED 标记 .mdUsesOLEDBlack 存在各段显示副本里）；
+            // 结构缓存（ParagraphIndex）完全复用，只重新生成显示副本
             structure.restyleEntireDocument()
-        } else if old.usesOLEDBlack != newPreferences.usesOLEDBlack || old.theme != newPreferences.theme {
-            // 只换颜色时只重套视口附近：整篇重套会让 TextKit 2 重新估算视口外高度，长文滚动位置乱跳（审计第十节第 4 部分）
+        } else if old.theme != newPreferences.theme {
+            // 仅切换深浅色时颜色由系统动态解析，只重套视口附近，避免长文滚动位置乱跳（审计第十节第 4 部分）
             structure.restyleVisibleViewport()
         }
     }

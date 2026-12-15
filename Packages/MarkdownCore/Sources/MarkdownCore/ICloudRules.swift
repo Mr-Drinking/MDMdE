@@ -207,7 +207,14 @@ public struct ICloudItemAvailability: Equatable, Hashable, Sendable {
 
     /// 合并磁盘扫描与实时 `NSMetadataQuery` 给出的两条可用性记录。
     public static func merged(_ disk: ICloudItemAvailability, _ metadata: ICloudItemAvailability) -> ICloudItemAvailability {
-        let mergedStatus = ICloudItemSyncStatus.merged(disk.syncStatus, metadata.syncStatus)
+        // 与 evaluate 一致：实时元数据明确正在下载时，除非存在冲突，否则压过陈旧的磁盘 `.error` 标记，
+        // 保留下载进度并防止菜单仍误判为可重复触发下载
+        let mergedStatus: ICloudItemSyncStatus
+        if metadata.syncStatus == .downloading && disk.syncStatus != .hasConflict {
+            mergedStatus = .downloading
+        } else {
+            mergedStatus = ICloudItemSyncStatus.merged(disk.syncStatus, metadata.syncStatus)
+        }
         let missingLocal = disk.isMissingLocalContent || metadata.isMissingLocalContent
         let canDownload: Bool
         if mergedStatus == .downloading {
@@ -295,7 +302,9 @@ public enum ICloudFavoriteCodec {
         let trimmed = canonicalPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !trimmed.isEmpty else { return nil }
         let parts = trimmed.split(separator: "/").map(String.init)
-        guard let first = parts.first else { return nil }
+        guard let first = parts.first,
+              parts.allSatisfy({ $0 != "." && $0 != ".." && !$0.contains(":") })
+        else { return nil }
 
         // 先匹配容器内的顶级文件夹
         if let folderRoot = roots.first(where: {
@@ -616,13 +625,18 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
         let rawMaxWidth = (try? c.decode(Double.self, forKey: .maxLineWidth)) ?? defaults.maxLineWidth
         maxLineWidth = [600.0, 700.0, 820.0, 2000.0].contains(rawMaxWidth) ? rawMaxWidth : defaults.maxLineWidth
         usesOLEDBlack = (try? c.decode(Bool.self, forKey: .usesOLEDBlack)) ?? defaults.usesOLEDBlack
-        themeRaw = (try? c.decode(String.self, forKey: .themeRaw)) ?? defaults.themeRaw
-        previewModeRaw = (try? c.decode(String.self, forKey: .previewModeRaw)) ?? defaults.previewModeRaw
-        navBehaviorRaw = (try? c.decode(String.self, forKey: .navBehaviorRaw)) ?? defaults.navBehaviorRaw
-        fileTreeOpenBehaviorRaw = (try? c.decode(String.self, forKey: .fileTreeOpenBehaviorRaw)) ?? defaults.fileTreeOpenBehaviorRaw
+        let rawTheme = (try? c.decode(String.self, forKey: .themeRaw)) ?? defaults.themeRaw
+        themeRaw = Self.canonicalThemeRaw(rawTheme) ?? defaults.themeRaw
+        let rawPreviewMode = (try? c.decode(String.self, forKey: .previewModeRaw)) ?? defaults.previewModeRaw
+        previewModeRaw = Self.canonicalPreviewModeRaw(rawPreviewMode) ?? defaults.previewModeRaw
+        let rawNavBehavior = (try? c.decode(String.self, forKey: .navBehaviorRaw)) ?? defaults.navBehaviorRaw
+        navBehaviorRaw = Self.canonicalNavBehaviorRaw(rawNavBehavior) ?? defaults.navBehaviorRaw
+        let rawFileTreeOpen = (try? c.decode(String.self, forKey: .fileTreeOpenBehaviorRaw)) ?? defaults.fileTreeOpenBehaviorRaw
+        fileTreeOpenBehaviorRaw = Self.canonicalFileTreeOpenBehaviorRaw(rawFileTreeOpen) ?? defaults.fileTreeOpenBehaviorRaw
         opensFileLinksInNewTab = (try? c.decode(Bool.self, forKey: .opensFileLinksInNewTab)) ?? defaults.opensFileLinksInNewTab
         alwaysShowTabStripOnWide = (try? c.decode(Bool.self, forKey: .alwaysShowTabStripOnWide)) ?? defaults.alwaysShowTabStripOnWide
-        imagePasteFormatRaw = (try? c.decode(String.self, forKey: .imagePasteFormatRaw)) ?? defaults.imagePasteFormatRaw
+        let rawImageFormat = (try? c.decode(String.self, forKey: .imagePasteFormatRaw)) ?? defaults.imagePasteFormatRaw
+        imagePasteFormatRaw = Self.canonicalImagePasteFormatRaw(rawImageFormat) ?? defaults.imagePasteFormatRaw
         let rawDefaultCreate = (try? c.decode(String.self, forKey: .defaultCreateLocationRaw)) ?? defaults.defaultCreateLocationRaw
         defaultCreateLocationRaw = DefaultCreateLocation(fromStored: rawDefaultCreate).rawValue
         let rawCopyPathStyle = (try? c.decode(String.self, forKey: .copyPathStyleRaw)) ?? defaults.copyPathStyleRaw

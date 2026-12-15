@@ -87,12 +87,10 @@ final class LineNumberModule: EditorModule, EditorViewportObserver {
         var entries: [GutterEntry] = []
         let start = layoutManager.textViewportLayoutController.viewportRange?.location ?? layoutManager.documentRange.location
         let maxY = textView.contentOffset.y + textView.bounds.height + 160
-        layoutManager.enumerateTextLayoutFragments(from: start, options: []) { fragment in
+        layoutManager.enumerateTextLayoutFragments(from: start, options: [.ensuresExtraLineFragment]) { fragment in
             let frame = fragment.layoutFragmentFrame
             if frame.minY > maxY { return false }
-            let offset = contentManager.offset(from: layoutManager.documentRange.location, to: fragment.rangeInElement.location)
-            let lineNum = self.structure.lineIndex.oneBasedLine(atUTF16Offset: offset)
-            entries.append(self.makeEntry(lineNumber: lineNum, fragment: fragment))
+            self.appendEntries(for: fragment, layoutManager: layoutManager, contentManager: contentManager, into: &entries)
             return true
         }
         applyEntries(entries)
@@ -118,9 +116,36 @@ final class LineNumberModule: EditorModule, EditorViewportObserver {
               let layoutManager = textView.textLayoutManager,
               let contentManager = layoutManager.textContentManager
         else { return }
+        appendEntries(for: fragment, layoutManager: layoutManager, contentManager: contentManager, into: &collectedEntries)
+    }
+
+    private func appendEntries(
+        for fragment: NSTextLayoutFragment,
+        layoutManager: NSTextLayoutManager,
+        contentManager: NSTextContentManager,
+        into list: inout [GutterEntry]
+    ) {
         let offset = contentManager.offset(from: layoutManager.documentRange.location, to: fragment.rangeInElement.location)
         let lineNum = structure.lineIndex.oneBasedLine(atUTF16Offset: offset)
-        collectedEntries.append(makeEntry(lineNumber: lineNum, fragment: fragment))
+        if list.last?.lineNumber != lineNum {
+            list.append(makeEntry(lineNumber: lineNum, fragment: fragment))
+        }
+        // 文末带尾换行时，若 TextKit 2 将末尾空行合成在末段内作为额外行片段，一并补齐行号
+        if fragment.textLineFragments.count > 1,
+           let extraLine = fragment.textLineFragments.last,
+           extraLine.characterRange.length == 0
+        {
+            let nextLine = lineNum + 1
+            if nextLine <= structure.lineIndex.lineCount, list.last?.lineNumber != nextLine {
+                let frame = fragment.layoutFragmentFrame
+                let baselineY = frame.minY + extraLine.typographicBounds.minY + extraLine.glyphOrigin.y
+                list.append(GutterEntry(
+                    lineNumber: nextLine,
+                    firstLineBaselineY: baselineY,
+                    firstLineHeight: max(12, extraLine.typographicBounds.height)
+                ))
+            }
+        }
     }
 
     func viewportDidLayout(_ controller: NSTextViewportLayoutController) {

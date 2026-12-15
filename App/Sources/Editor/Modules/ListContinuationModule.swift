@@ -54,7 +54,7 @@ final class ListContinuationModule: EditorModule {
         case .none:
             return true
         case .insert(let insertion):
-            textView.insertText(insertion)
+            replaceTextViaTextInput(range, with: insertion)
             onDidProgrammaticEdit()
             return false
         case .endList:

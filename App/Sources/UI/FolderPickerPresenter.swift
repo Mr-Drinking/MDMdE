@@ -50,13 +50,15 @@ enum ShareSheetPresenter {
     static func readyPresenter(in scene: UIWindowScene?) async -> UIViewController? {
         guard let scene else { return nil }
         for _ in 0..<20 {
-            guard !Task.isCancelled, scene.activationState == .foregroundActive,
-                  let window = scene.windows.first(where: \.isKeyWindow),
-                  var top = window.rootViewController else { return nil }
-            while let next = top.presentedViewController, !next.isBeingDismissed {
-                top = next
+            guard !Task.isCancelled, scene.activationState == .foregroundActive else { return nil }
+            if let window = scene.windows.first(where: \.isKeyWindow) ?? scene.windows.first,
+               var top = window.rootViewController
+            {
+                while let next = top.presentedViewController, !next.isBeingDismissed {
+                    top = next
+                }
+                if canPresent(from: top) { return top }
             }
-            if canPresent(from: top) { return top }
             try? await Task.sleep(for: .milliseconds(50))
         }
         return nil

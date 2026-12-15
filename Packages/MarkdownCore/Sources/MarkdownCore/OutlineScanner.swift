@@ -41,12 +41,14 @@ public enum OutlineScanner {
 
         var result: [Heading] = []
         var pendingParagraphLines: [(line: Int, text: String)] = []
+        var inListContinuation = false
 
         for idx in 0..<lineCount {
             let start = lineIndex.lineStarts[idx]
             let end = idx + 1 < lineCount ? lineIndex.lineStarts[idx + 1] : ns.length
             if codeBlocks.isCode(at: start) {
                 pendingParagraphLines.removeAll(keepingCapacity: true)
+                inListContinuation = false
                 continue
             }
 
@@ -59,11 +61,12 @@ public enum OutlineScanner {
 
             if trimmedLeft.allSatisfy({ $0 == " " || $0 == "\t" }) {
                 pendingParagraphLines.removeAll(keepingCapacity: true)
+                inListContinuation = false
                 continue
             }
 
-            // Setext 标题下划线（仅对前序普通段落有效）
-            if !pendingParagraphLines.isEmpty, let setextLevel = InlineParser.setextUnderlineLevel(of: raw) {
+            // Setext 标题下划线（仅对前序普通段落有效；列表项懒续行后不得升格为 Setext 标题）
+            if !inListContinuation, !pendingParagraphLines.isEmpty, let setextLevel = InlineParser.setextUnderlineLevel(of: raw) {
                 let title = pendingParagraphLines
                     .map { $0.text.trimmingCharacters(in: .whitespaces) }
                     .joined(separator: " ")
@@ -88,16 +91,23 @@ public enum OutlineScanner {
                     }
                     result.append(Heading(level: level, title: String(title), line: idx))
                     pendingParagraphLines.removeAll(keepingCapacity: true)
+                    inListContinuation = false
                     continue
                 }
             }
 
-            // 检查是否可以作为 Setext 标题文本行累积
-            let parsed = InlineParser.parse(raw)
-            if case .paragraph = parsed.blockKind {
-                pendingParagraphLines.append((idx, raw))
-            } else {
+            // 检查是否可以作为 Setext 标题文本行累积（只做块级前缀检测，避免全行行内解析）
+            switch InlineParser.detectBlockKind(raw) {
+            case .paragraph:
+                if !inListContinuation {
+                    pendingParagraphLines.append((idx, raw))
+                }
+            case .listItem:
                 pendingParagraphLines.removeAll(keepingCapacity: true)
+                inListContinuation = true
+            default:
+                pendingParagraphLines.removeAll(keepingCapacity: true)
+                inListContinuation = false
             }
         }
         return result

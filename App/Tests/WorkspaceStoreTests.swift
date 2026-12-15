@@ -608,6 +608,80 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertNil(model.pendingMissingLocalLink)
     }
 
+    func testReceiveIncomingUnindexedDotfileInsideDocumentsDoesNotMoveOriginal() async throws {
+        let store = try makeWindow().store
+        let repoDir = store.documentsDirectoryURL.appending(path: "MyRepo", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        let gitignore = repoDir.appending(path: ".gitignore")
+        try Data("*.xcuserstate\n".utf8).write(to: gitignore)
+
+        let path = try await store.receiveIncomingFile(url: gitignore)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: gitignore.path), "Documents 内未被索引的隐藏文件绝不能被挪进外部文稿")
+        XCTAssertTrue(store.isStandaloneFile(at: path))
+    }
+
+    func testStandaloneFileRenameIsRejectedAndReservedRootFileNamesAreBlocked() async throws {
+        let store = try makeWindow().store
+        let externalDir = URL.temporaryDirectory.appending(path: "mdmde.standalone.\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: externalDir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: externalDir) }
+        let extFile = externalDir.appending(path: "note.md")
+        try Data("# 外部原件\n".utf8).write(to: extFile)
+
+        let standalonePath = try await store.registerExternalSingleFile(url: extFile)
+        XCTAssertTrue(store.isStandaloneFile(at: standalonePath))
+        do {
+            _ = try await store.rename(path: standalonePath, to: "renamed.md")
+            XCTFail("原地打开的外部单文件不允许在 App 内重命名")
+        } catch let err as CocoaError {
+            XCTAssertEqual(err.code, .fileWriteNoPermission)
+        }
+
+        // 根目录散文稿不得创建或改名为保留目录名（Inbox / 外部文稿）
+        for reserved in ["Inbox", "inbox", "外部文稿"] {
+            do {
+                _ = try await store.createDocumentAtFullLogicalPath(reserved)
+                XCTFail("根目录散文稿不应允许保留名 \(reserved)")
+            } catch let err as CocoaError {
+                XCTAssertEqual(err.code, .fileWriteInvalidFileName)
+            }
+        }
+        let loose = try await store.createDocument(at: .appDocumentsRoot, named: "散稿.md")
+        for reserved in ["Inbox", "外部文稿"] {
+            do {
+                _ = try await store.rename(path: loose, to: reserved)
+                XCTFail("根目录散文稿不应允许改名为保留名 \(reserved)")
+            } catch let err as CocoaError {
+                XCTAssertEqual(err.code, .fileWriteInvalidFileName)
+            }
+        }
+    }
+
+    func testUnmountingDuplicateExternalWorkspaceReportsShiftedWorkspaceName() async throws {
+        let store = try makeWindow().store
+        let base = URL.temporaryDirectory.appending(path: "mdmde.dupext.\(UUID().uuidString)", directoryHint: .isDirectory)
+        let dir1 = base.appending(path: "A/Notes", directoryHint: .isDirectory)
+        let dir2 = base.appending(path: "B/Notes", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
+        try Data("# 1\n".utf8).write(to: dir1.appending(path: "a.md"))
+        try Data("# 2\n".utf8).write(to: dir2.appending(path: "b.md"))
+        addTeardownBlock { try? FileManager.default.removeItem(at: base) }
+
+        let ws1 = try await store.mountExternalFolder(url: dir1)
+        let ws2 = try await store.mountExternalFolder(url: dir2)
+        XCTAssertNotEqual(ws1.name, ws2.name)
+        _ = store.consumeShiftedWorkspaceNames()
+
+        let unmounted = await store.unmountExternalWorkspace(named: ws1.name)
+        XCTAssertTrue(unmounted)
+        let shifted = store.consumeShiftedWorkspaceNames()
+        XCTAssertEqual(shifted.count, 1)
+        XCTAssertEqual(shifted.first?.old, ws2.name)
+        XCTAssertEqual(shifted.first?.new, ws1.name)
+        XCTAssertTrue(store.isFile("\(ws1.name)/b.md"))
+    }
+
     private func makeConflict() throws -> (root: URL, source: URL, target: URL) {
         let root = URL.documentsDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }

@@ -198,6 +198,7 @@ private struct AddressCapsule: View {
             }
         }
         .offset(frame?.offset ?? .zero)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     private struct VisualFrame {
@@ -314,8 +315,8 @@ private struct AddressCapsule: View {
             }
         case .document(let path):
             let rel = WorkspacePath.relative(path)
-            let folder = WorkspacePath.parent(of: rel)
-            let fileName = WorkspacePath.name(of: rel)
+            let folder = rel.isEmpty ? "" : WorkspacePath.parent(of: rel)
+            let fileName = WorkspacePath.name(of: path)
             HStack(spacing: 6) {
                 Image(systemName: model.currentDisplay == .preview ? "eye" : "doc.text")
                     .font(.system(size: 13, weight: .medium))
@@ -443,6 +444,10 @@ private struct AutoSelectTextField: UIViewRepresentable {
         field.onEscape = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onEscape()
         }
+        field.onMoveToWindow = { [weak coordinator = context.coordinator, weak field] in
+            guard let coordinator, let field else { return }
+            coordinator.focusIfNeeded(field)
+        }
         field.delegate = context.coordinator
         field.font = .preferredFont(forTextStyle: .subheadline)
         field.adjustsFontForContentSizeCategory = true
@@ -460,18 +465,16 @@ private struct AutoSelectTextField: UIViewRepresentable {
     func updateUIView(_ field: EscapableTextField, context: Context) {
         context.coordinator.parent = self
         if field.placeholder != placeholder { field.placeholder = placeholder }
-        if field.markedTextRange == nil && field.text != text {
+        if text.isEmpty && !(field.text ?? "").isEmpty {
+            // 用户点清除按钮时若处于中文输入法组字态，先取消组字再清空，避免拼音残留
+            if field.markedTextRange != nil {
+                field.unmarkText()
+            }
+            field.text = ""
+        } else if field.markedTextRange == nil && field.text != text {
             field.text = text
         }
-        if !context.coordinator.didFocus && field.window != nil {
-            context.coordinator.didFocus = true
-            DispatchQueue.main.async {
-                field.becomeFirstResponder()
-                if !(field.text ?? "").isEmpty {
-                    field.selectAll(nil)
-                }
-            }
-        }
+        context.coordinator.focusIfNeeded(field)
     }
 
     final class Coordinator: NSObject, UITextFieldDelegate {
@@ -479,6 +482,18 @@ private struct AutoSelectTextField: UIViewRepresentable {
         var didFocus = false
 
         init(_ parent: AutoSelectTextField) { self.parent = parent }
+
+        func focusIfNeeded(_ field: UITextField) {
+            guard !didFocus, field.window != nil else { return }
+            didFocus = true
+            DispatchQueue.main.async { [weak field] in
+                guard let field, field.window != nil else { return }
+                field.becomeFirstResponder()
+                if !(field.text ?? "").isEmpty {
+                    field.selectAll(nil)
+                }
+            }
+        }
 
         @objc func editingChanged(_ sender: UITextField) {
             let value = sender.text ?? ""
@@ -496,6 +511,14 @@ private struct AutoSelectTextField: UIViewRepresentable {
 /// 外接键盘按 Esc 退出地址栏（审计第十节第 7 部分）。
 final class EscapableTextField: UITextField {
     var onEscape: (() -> Void)?
+    var onMoveToWindow: (() -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            onMoveToWindow?()
+        }
+    }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if presses.contains(where: { $0.key?.keyCode == .keyboardEscape }) {
@@ -713,7 +736,7 @@ struct QuickOpenOverlay: View {
                         ForEach(hits) { hit in
                             Button {
                                 model.endAddressEditing()
-                                model.openFile(hit.path)
+                                model.openFile(hit.path, atOneBasedLine: hit.lineNumber)
                             } label: {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(hit.line)

@@ -96,6 +96,9 @@ final class CloudPreferencesSync {
     private(set) var remoteCanonicalFavorites: [String]?
     /// 标记是否已收到系统初次同步通知或成功读取过非空云端键，防止新设备在首次网络同步到位前误覆盖云端。
     private(set) var hasReceivedInitialCloudState = false
+    /// 开启同步时若尚未收到首次云端状态，暂存本机待补种偏好与收藏，待 `InitialSyncChange` 到位后再合并补种。
+    private var pendingInitialSeedPreferences: SyncedPreferencesPayload?
+    private var pendingInitialFavorites: [String]?
 
     var isEnabled: Bool {
         didSet {
@@ -162,19 +165,48 @@ final class CloudPreferencesSync {
     ) {
         isEnabled = enabled
         baselinePreferences = currentLocalPreferences
-        guard enabled else { return }
+        guard enabled else {
+            pendingInitialSeedPreferences = nil
+            pendingInitialFavorites = nil
+            return
+        }
 
         _ = cloudStore.synchronize()
         let overrides = readRemotePreferenceOverrides(restrictingTo: nil)
-        if !overrides.isEmpty {
+        let remoteFavs = cloudStore.stringArray(forKey: Self.iCloudFavoritesKey)
+        if !overrides.isEmpty || remoteFavs != nil {
             hasReceivedInitialCloudState = true
+        }
+        if !overrides.isEmpty {
             applyRemotePreferenceOverrides(overrides)
         }
 
+        // 若尚未确认首次云端同步到位（本地 KVS 缓存全空且未收到 InitialSyncChange），
+        // 绝不抢先写盘覆写其他设备云端键，暂存待 InitialSyncChange 到达后再安全补种/并集。
+        if hasReceivedInitialCloudState {
+            pendingInitialSeedPreferences = nil
+            pendingInitialFavorites = nil
+            seedMissingNonDefaultPreferences(from: currentLocalPreferences, remoteOverrides: overrides)
+            if let remoteFavs {
+                remoteCanonicalFavorites = remoteFavs
+                applyInitialUnionFavorites(remoteFavs)
+            } else if let currentCanonicalFavorites, !currentCanonicalFavorites.isEmpty {
+                pushICloudFavoritesIfNeeded(currentCanonicalFavorites)
+            }
+        } else {
+            pendingInitialSeedPreferences = currentLocalPreferences
+            pendingInitialFavorites = currentCanonicalFavorites
+        }
+    }
+
+    private func seedMissingNonDefaultPreferences(
+        from localPreferences: SyncedPreferencesPayload,
+        remoteOverrides: [SyncedPreferenceField: SyncedPreferenceValue]
+    ) {
         // 补种云端缺失但本机相对默认值确实被用户修改过的偏好字段（全默认的新设备不会推送任何键）
-        let effectiveLocal = currentLocalPreferences.applying(overrides)
+        let effectiveLocal = localPreferences.applying(remoteOverrides)
         var seededAny = false
-        for field in effectiveLocal.nonDefaultFields() where overrides[field] == nil {
+        for field in effectiveLocal.nonDefaultFields() where remoteOverrides[field] == nil {
             let key = field.kvsKey(for: deviceFamily)
             if readFieldValue(field, forKey: key) == nil {
                 writeFieldValue(effectiveLocal.value(for: field), forKey: key)
@@ -184,15 +216,6 @@ final class CloudPreferencesSync {
         baselinePreferences = effectiveLocal
         if seededAny {
             _ = cloudStore.synchronize()
-        }
-
-        // 收藏：云端已有记录时先做「本机 ∪ 云端」并集再回推，避免删掉本机独有收藏
-        if let remoteFavs = cloudStore.stringArray(forKey: Self.iCloudFavoritesKey) {
-            hasReceivedInitialCloudState = true
-            remoteCanonicalFavorites = remoteFavs
-            applyInitialUnionFavorites(remoteFavs)
-        } else if let currentCanonicalFavorites, !currentCanonicalFavorites.isEmpty {
-            pushICloudFavoritesIfNeeded(currentCanonicalFavorites)
         }
     }
 
@@ -269,18 +292,35 @@ final class CloudPreferencesSync {
         let keySet: Set<String>? = changedKeys.flatMap { $0.isEmpty ? nil : Set($0) }
         let overrides = readRemotePreferenceOverrides(restrictingTo: keySet)
         if !overrides.isEmpty {
+            hasReceivedInitialCloudState = true
             applyRemotePreferenceOverrides(overrides)
         }
 
         let shouldCheckFavs = keySet == nil || keySet?.contains(Self.iCloudFavoritesKey) == true
-        if shouldCheckFavs, let remoteFavs = cloudStore.stringArray(forKey: Self.iCloudFavoritesKey) {
+        let remoteFavs = shouldCheckFavs ? cloudStore.stringArray(forKey: Self.iCloudFavoritesKey) : nil
+        if let remoteFavs {
+            hasReceivedInitialCloudState = true
             remoteCanonicalFavorites = remoteFavs
-            if reason == NSUbiquitousKeyValueStoreInitialSyncChange {
+            if reason == NSUbiquitousKeyValueStoreInitialSyncChange || pendingInitialFavorites != nil {
+                pendingInitialFavorites = nil
                 // 首次网络同步到达时做并集，防止开启同步后尚未拉取完毕期间本地新增的收藏或云端老收藏互相覆写
                 applyInitialUnionFavorites(remoteFavs)
             } else {
                 applyRemoteFavorites(remoteFavs)
             }
+        } else if reason == NSUbiquitousKeyValueStoreInitialSyncChange,
+                  let pendingFavs = pendingInitialFavorites
+        {
+            pendingInitialFavorites = nil
+            if !pendingFavs.isEmpty {
+                pushICloudFavoritesIfNeeded(pendingFavs)
+            }
+        }
+
+        if hasReceivedInitialCloudState, let pendingPrefs = pendingInitialSeedPreferences {
+            pendingInitialSeedPreferences = nil
+            let allRemote = readRemotePreferenceOverrides(restrictingTo: nil)
+            seedMissingNonDefaultPreferences(from: pendingPrefs, remoteOverrides: allRemote)
         }
     }
 

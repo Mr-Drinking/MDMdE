@@ -99,6 +99,7 @@ private struct DocumentSessionContentView: View {
     let onScrollChromeUpdate: (ScrollChromeSample) -> Void
 
     @Environment(WindowModel.self) private var model
+    @Environment(\.displayScale) private var displayScale
     @State private var previewInitialLine: Double = 0
     @State private var previewCrashed = false
     @State private var previewActions = PreviewActions()
@@ -176,7 +177,7 @@ private struct DocumentSessionContentView: View {
         .background(surfaceBackground.ignoresSafeArea())
         .onAppear {
             wireCloseCommand()
-            previewInitialLine = session.previewScrolledLine ?? editorController.currentTopLine
+            previewInitialLine = session.previewScrolledLine(for: model.windowID) ?? editorController.currentTopLine
             // 一出现就是并排（转到横屏、切到并排的标签页）：整页是新建的，预览从上面这一行开始
             if showsSplit {
                 alignForSplit()
@@ -184,23 +185,24 @@ private struct DocumentSessionContentView: View {
         }
         .onChange(of: path) { _, _ in
             wireCloseCommand()
-            previewInitialLine = session.previewScrolledLine ?? session.liveTopLine
+            previewCrashed = false
+            previewInitialLine = session.previewScrolledLine(for: model.windowID) ?? session.liveTopLine(for: model.windowID)
         }
         .onChange(of: display) { oldDisplay, newDisplay in
             if oldDisplay == .edit && (newDisplay == .preview || newDisplay == .split) {
                 let currentLine = editorController.currentTopLine
                 previewInitialLine = currentLine
-                session.liveTopLine = currentLine
-                session.previewScrolledLine = nil
+                session.setLiveTopLine(currentLine, for: model.windowID)
+                session.setPreviewScrolledLine(nil, for: model.windowID)
                 // 从编辑区点开并排：由编辑区领头
-                session.resetScrollSync()
+                session.resetScrollSync(for: model.windowID)
             } else if oldDisplay == .preview && newDisplay == .split && allowsSplit {
                 // 仅预览时长按改成并排：两边对到预览正看着的地方
                 alignForSplit()
             } else if oldDisplay != .edit && newDisplay == .edit {
-                if let line = session.previewScrolledLine {
+                if let line = session.previewScrolledLine(for: model.windowID) {
                     editorController.scrollToZeroBasedLine(Int(line.rounded(.down)), animated: false)
-                    session.previewScrolledLine = nil
+                    session.setPreviewScrolledLine(nil, for: model.windowID)
                 }
             }
         }
@@ -209,15 +211,16 @@ private struct DocumentSessionContentView: View {
     /// 进入并排：由编辑区领头；刚才在仅预览里滚过的话（竖屏看预览再转到横屏、长按改成并排），两边都对到预览正看着的那一行。
     /// 等这一轮布局和换宽的动画过去再对：编辑区和预览都变成半宽，按旧宽度算的位置换行一变就不准了。
     private func alignForSplit() {
-        session.resetScrollSync()
-        guard let line = session.previewScrolledLine else { return }
-        session.previewScrolledLine = nil
-        session.liveTopLine = line
+        let winID = model.windowID
+        session.resetScrollSync(for: winID)
+        guard let line = session.previewScrolledLine(for: winID) else { return }
+        session.setPreviewScrolledLine(nil, for: winID)
+        session.setLiveTopLine(line, for: winID)
         let controller = editorController
         let session = session
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             controller.syncScroll(toTopLine: line)
-            session.previewScrollHandler?(line)
+            session.scrollPreview(toLine: line, windowID: winID)
         }
     }
 
@@ -260,7 +263,7 @@ private struct DocumentSessionContentView: View {
                 if showsSplit {
                     Rectangle()
                         .fill(Color(.separator))
-                        .frame(width: 1 / max(1, UITraitCollection.current.displayScale))
+                        .frame(width: 1 / max(1, displayScale))
                         .offset(x: editorWidth)
                         .ignoresSafeArea()
                         .allowsHitTesting(false)
@@ -311,12 +314,12 @@ private struct DocumentSessionContentView: View {
                 if showsSplit {
                     session.previewTopLineDidChange(line, windowID: model.windowID)
                 } else if showsPreviewOnly {
-                    session.previewScrolledLine = line
+                    session.setPreviewScrolledLine(line, for: model.windowID)
                 }
             }
         )
         preview.onUserBeganScrolling = {
-            session.previewUserDidInteract()
+            session.previewUserDidInteract(windowID: model.windowID)
         }
         preview.onScrollChromeUpdate = { sample in
             onScrollChromeUpdate(sample)
@@ -333,13 +336,13 @@ private struct DocumentSessionContentView: View {
         }
         preview.onRegisterScrollToLineHandler = { handler in
             // 编辑器滚动、大纲跳转时直接调用预览滚动，不经 SwiftUI 重算（审计第十节第 5 部分第 1 条）
-            session.previewScrollHandler = handler
+            session.setPreviewScrollHandler(handler, for: model.windowID)
         }
         preview.onRegisterReloadHandler = { handler in
             previewActions.reload = handler
         }
         preview.onRegisterSnapshotProvider = { provider in
-            session.previewSnapshotProvider = provider
+            session.setPreviewSnapshotProvider(provider, for: model.windowID)
         }
         return preview
             .ignoresSafeArea(.container)
@@ -482,9 +485,15 @@ private struct BannerCard<Content: View, Actions: View>: View {
                 }
                 Spacer(minLength: 0)
             }
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
-                actions
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    actions
+                }
+                VStack(alignment: .trailing, spacing: 8) {
+                    actions
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .controlSize(.small)
         }

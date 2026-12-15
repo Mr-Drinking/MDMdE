@@ -612,6 +612,50 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(tv.primarySelectedRange, NSRange(location: imageCaret, length: 0))
     }
 
+    func testFormatBarAtEndOfDocumentWithoutTrailingNewlineAndAfterClosedBlocks() throws {
+        let editor = EditorViewController(preferences: EditorPreferences())
+        editor.loadViewIfNeeded()
+        defer { editor.teardown() }
+        let tv = editor.textView
+
+        // 1. P1-1: 文末无尾换行且光标在末行末尾时，⌘B 必须插在文末而非行首
+        let noTrailing = "Line1\nHello"
+        editor.loadDocumentText(noTrailing, restoreCaret: (noTrailing as NSString).length, restoreScrollY: nil)
+        editor.toggleBoldfaceFromKeyboard()
+        XCTAssertEqual(tv.text, "Line1\nHello****")
+        XCTAssertEqual(tv.primarySelectedRange, NSRange(location: 13, length: 0))
+
+        // 2. P1-2: 已闭合 YAML 头后的文末新空行，格式栏与 ⌘B 必须可用
+        let closedFrontmatter = "---\ntitle: Note\n---\n"
+        editor.loadDocumentText(closedFrontmatter, restoreCaret: (closedFrontmatter as NSString).length, restoreScrollY: nil)
+        editor.toggleBoldfaceFromKeyboard()
+        XCTAssertEqual(tv.text, "---\ntitle: Note\n---\n****")
+
+        // 3. 未闭合的围栏代码块末尾空行仍处于代码块内，格式栏与 ⌘B 必须保持禁用
+        let unclosedFence = "```\ncode\n"
+        editor.loadDocumentText(unclosedFence, restoreCaret: (unclosedFence as NSString).length, restoreScrollY: nil)
+        editor.toggleBoldfaceFromKeyboard()
+        XCTAssertEqual(tv.text, unclosedFence)
+    }
+
+    func testClipboardTreatsTextConformingFileReferenceAsAttachment() {
+        let jsonFromFiles = ClipboardModule.candidateTypes(
+            for: [.json, .fileURL, .url],
+            wantsImage: false,
+            imageFormat: .original,
+            isFileReference: true
+        )
+        XCTAssertEqual(jsonFromFiles, [.json])
+
+        let plainTextNotFile = ClipboardModule.candidateTypes(
+            for: [.json, .utf8PlainText],
+            wantsImage: false,
+            imageFormat: .original,
+            isFileReference: false
+        )
+        XCTAssertTrue(plainTextNotFile.isEmpty)
+    }
+
     private func waitUntil(timeout: TimeInterval = 3, condition: @escaping () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {

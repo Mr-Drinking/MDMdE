@@ -277,6 +277,7 @@ final class WorkspaceStore {
     private var unavailableStandaloneFiles: Set<String> = []
     @ObservationIgnored private var externalWorkspaces: [WorkspaceRecord] = []
     @ObservationIgnored private var savedBookmarks: [SavedBookmark] = []
+    @ObservationIgnored private var lastShiftedWorkspaceNames: [(old: String, new: String)] = []
     @ObservationIgnored private var appDocumentsIDByName: [String: UUID] = [:]
     @ObservationIgnored private var iCloudDocumentsIDByName: [String: UUID] = [:]
     @ObservationIgnored private var scanTask: Task<Void, Never>?
@@ -374,7 +375,7 @@ final class WorkspaceStore {
                 workspaces: workspaces,
                 standaloneFiles: standaloneFileURLs,
                 documentsDirectoryURL: documentsDirectoryURL,
-                iCloudDocumentsDirectoryURL: iCloudDocumentsDirectoryURL
+                iCloudDocumentsDirectoryURL: self.iCloudDocumentsDirectoryURL
             )
         )
     }
@@ -427,7 +428,8 @@ final class WorkspaceStore {
             """
             try TextNormalizer.encode(welcome).write(to: root.appending(path: "欢迎使用斟酌.md"))
 
-            // 保留测试样例复制到默认工作区，便于真机直接验收全特性、CJK 强调与长文性能
+            #if DEBUG
+            // 调试版保留测试样例复制到默认工作区，便于开发与模拟器验收；Release 构建不打包也不写入用户工作区
             if let samplesDir = Bundle.main.url(forResource: "samples", withExtension: nil) {
                 let copyPairs: [(String, String)] = [
                     ("gfm-kitchen-sink.md", "全特性样例.md"),
@@ -447,6 +449,7 @@ final class WorkspaceStore {
                     try? fm.copyItem(at: srcAssets, to: dstAssets)
                 }
             }
+            #endif
         } catch {
             // 忽略首次初始化偶发失败
         }
@@ -484,7 +487,14 @@ final class WorkspaceStore {
             throw ExternalICloudNotAllowedError.file
         }
         let containerPath = canonicalURL(URL(filePath: NSHomeDirectory(), directoryHint: .isDirectory)).path
-        if ExternalDocumentRules.isCopyInsideContainer(filePath: canonicalURL(url).path, containerPath: containerPath) {
+        let canonicalIncoming = canonicalURL(url)
+        let isInsideLocalDocuments = Self.isSameOrDescendant(canonicalIncoming, of: documentsDirectoryURL)
+        let isInInbox = inboxURL.map { Self.isSameOrDescendant(canonicalIncoming, of: $0) } ?? false
+        // 仅对系统转交拷贝（Documents/Inbox 或沙盒 Documents/ 以外的临时目录）执行挪入「外部文稿」；
+        // 落在用户 Documents/ 下但未被文件树索引的文件（如 .gitignore、.git/config、包内文件）严禁挪走破坏原目录结构。
+        if ExternalDocumentRules.isCopyInsideContainer(filePath: canonicalIncoming.path, containerPath: containerPath),
+           (!isInsideLocalDocuments || isInInbox)
+        {
             return try await adoptHandedOverCopy(at: url)
         }
         return try await registerExternalSingleFile(url: url)
@@ -627,10 +637,48 @@ final class WorkspaceStore {
 
     func standaloneFileNeedsReauth(at path: String) -> Bool {
         if unavailableStandaloneFiles.contains(path) { return true }
-        // 旧版只存了标签页里的路径，外部文稿还需要重新从「文件」打开一次。
+        if standaloneBookmarks[path] != nil && !isFile(path) { return true }
+        // 兼容旧版未迁移的 `外部文稿/...` 标签路径；已导入到 `Documents/外部文稿/` 后在外部被删的普通拷贝不算失效书签
         let parent = WorkspacePath.parent(of: path)
-        return (parent == Self.standaloneWorkspaceName || parent == Self.standaloneFolderName) && !isFile(path)
-            && (workspace(named: Self.standaloneWorkspaceName)?.isExternalSingleFiles ?? true)
+        return parent == Self.standaloneFolderName && !isFile(path)
+    }
+
+    /// 原地打开的独立外部文稿在外部（「文件」App 等）被移动或改名时，同步迁移其 URL、书签与逻辑路径。
+    func migrateStandaloneExternalMove(from oldPath: String, to newURL: URL) async -> String? {
+        guard isStandaloneFile(at: oldPath) else { return nil }
+        let oldRecord = standaloneBookmarks.removeValue(forKey: oldPath)
+        standaloneFileURLs.removeValue(forKey: oldPath)
+        unavailableStandaloneFiles.remove(oldPath)
+
+        var taken = takenExternalDocumentNames()
+        taken.remove(WorkspacePath.name(of: oldPath))
+        let nextFileName = ExternalDocumentRules.uniqueName(for: newURL.lastPathComponent, taken: taken)
+        let newPath = "\(Self.standaloneWorkspaceName)/\(nextFileName)"
+
+        // 优先重解析旧书签以保留安全作用域权限（iOS 书签跟踪 inode/文件标识），否则退回传入的新 URL
+        var resolvedURL = newURL
+        if let oldData = oldRecord?.bookmarkData {
+            var isStale = false
+            if let restored = try? URL(
+                resolvingBookmarkData: oldData,
+                options: [],
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            ), Self.sameFile(restored, newURL) {
+                resolvedURL = restored
+            }
+        }
+        let access = SecurityScopedFileAccess(resolvedURL)
+        defer { withExtendedLifetime(access) {} }
+        let renewedBookmark = (try? resolvedURL.bookmarkData(options: .minimalBookmark)) ?? oldRecord?.bookmarkData
+        standaloneFileURLs[newPath] = resolvedURL
+        standaloneBookmarks[newPath] = SavedStandaloneFile(
+            lastKnownPath: canonicalURL(resolvedURL).path,
+            bookmarkData: renewedBookmark
+        )
+        persistStandaloneBookmarks()
+        await rescanAllWorkspacesAsync()
+        return newPath
     }
 
     private func loadStandaloneBookmarks() {
@@ -773,7 +821,6 @@ final class WorkspaceStore {
 
         var resolvedExternal: [WorkspaceRecord] = []
         var updatedBookmarks = savedBookmarks
-        var droppedBookmarkIDs: Set<UUID> = []
         var bookmarkDirty = false
 
         for idx in updatedBookmarks.indices {
@@ -819,9 +866,6 @@ final class WorkspaceStore {
             }
         }
 
-        if !droppedBookmarkIDs.isEmpty {
-            updatedBookmarks.removeAll { droppedBookmarkIDs.contains($0.id) }
-        }
         if bookmarkDirty {
             savedBookmarks = updatedBookmarks
             persistBookmarks()
@@ -1576,7 +1620,7 @@ final class WorkspaceStore {
                 let outcome: Result<URL, Error>
                 do {
                     let readyURL = try await sharedTask.value
-                    if let self {
+                    if let self, self.inFlightDownloads[path] === created {
                         self.markDownloadSucceeded(path: path)
                         if created.needsRescan {
                             await self.rescanAllWorkspacesAsync()
@@ -1584,7 +1628,7 @@ final class WorkspaceStore {
                     }
                     outcome = .success(readyURL)
                 } catch {
-                    if let self {
+                    if let self, self.inFlightDownloads[path] === created {
                         self.markDownloadFailed(path: path, error: error)
                     }
                     outcome = .failure(error)
@@ -1785,13 +1829,29 @@ final class WorkspaceStore {
             throw ExternalICloudNotAllowedError.folder
         }
 
+        let previousExternalNamesByID = Dictionary(
+            uniqueKeysWithValues: workspaces.filter(\.isExternalBookmark).map { ($0.id, $0.name) }
+        )
         let displayName = friendlyFolderName(for: url)
         let bookmarkData = try? createBookmarkData(for: url)
         let targetID: UUID
 
         if let data = bookmarkData {
-            if let replacingID = replacingWorkspaceID,
-               let idx = savedBookmarks.firstIndex(where: { $0.id == replacingID })
+            if let existing = externalWorkspaces.first(where: {
+                $0.id != replacingWorkspaceID && $0.rootURL.map { Self.sameFile($0, canonical) } == true
+            }), let existingIdx = savedBookmarks.firstIndex(where: { $0.id == existing.id }) {
+                // 重新授权时选中了另一已挂载的同目录：移除重复的失效书签，复用既有工作区 ID 避免双份挂载。
+                savedBookmarks[existingIdx].displayName = displayName
+                savedBookmarks[existingIdx].bookmarkData = data
+                if let replacingID = replacingWorkspaceID {
+                    if let old = scopedURLs.removeValue(forKey: replacingID) {
+                        old.stopAccessingSecurityScopedResource()
+                    }
+                    savedBookmarks.removeAll { $0.id == replacingID }
+                }
+                targetID = existing.id
+            } else if let replacingID = replacingWorkspaceID,
+                      let idx = savedBookmarks.firstIndex(where: { $0.id == replacingID })
             {
                 savedBookmarks[idx].displayName = displayName
                 savedBookmarks[idx].bookmarkData = data
@@ -1834,7 +1894,25 @@ final class WorkspaceStore {
                 throw CocoaError(.fileReadNoPermission)
             }
             let isGit = hasGitDirectory(at: url)
-            if let existingIdx = externalWorkspaces.firstIndex(where: { $0.rootURL.map { Self.sameFile($0, canonical) } == true }) {
+            if let existingIdx = externalWorkspaces.firstIndex(where: {
+                $0.id != replacingWorkspaceID && $0.rootURL.map { Self.sameFile($0, canonical) } == true
+            }) {
+                targetID = externalWorkspaces[existingIdx].id
+                externalWorkspaces[existingIdx].name = displayName
+                externalWorkspaces[existingIdx].rootURL = url
+                externalWorkspaces[existingIdx].section = .device
+                externalWorkspaces[existingIdx].isGitRepository = isGit
+                externalWorkspaces[existingIdx].hasGitInsideICloudWarning = false
+                externalWorkspaces[existingIdx].bookmarkNeedsReauth = false
+                if let replacingID = replacingWorkspaceID {
+                    if let old = scopedURLs.removeValue(forKey: replacingID) {
+                        old.stopAccessingSecurityScopedResource()
+                    }
+                    externalWorkspaces.removeAll { $0.id == replacingID }
+                    savedBookmarks.removeAll { $0.id == replacingID }
+                    persistBookmarks()
+                }
+            } else if let existingIdx = externalWorkspaces.firstIndex(where: { $0.rootURL.map { Self.sameFile($0, canonical) } == true }) {
                 targetID = externalWorkspaces[existingIdx].id
                 externalWorkspaces[existingIdx].name = displayName
                 externalWorkspaces[existingIdx].rootURL = url
@@ -1866,18 +1944,26 @@ final class WorkspaceStore {
         }
 
         await rescanAllWorkspacesAsync()
+        recordShiftedExternalWorkspaceNames(
+            previousNamesByID: previousExternalNamesByID,
+            mergedReplacedID: (replacingWorkspaceID != nil && replacingWorkspaceID != targetID) ? replacingWorkspaceID : nil,
+            mergedIntoID: targetID
+        )
 
         if let record = workspaces.first(where: { $0.id == targetID })
             ?? workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, canonical) } == true })
         {
             return record
         }
-        return workspaces.last!
+        throw CocoaError(.fileNoSuchFile)
     }
 
     /// 移除已挂载的外部工作区（调用方须先完成打开会话的保存与关闭，再调用本方法释放安全作用域）。
     func unmountExternalWorkspace(named name: String) async -> Bool {
         guard let ws = workspaces.first(where: { $0.name == name && $0.isExternalBookmark }) else { return false }
+        let previousExternalNamesByID = Dictionary(
+            uniqueKeysWithValues: workspaces.filter(\.isExternalBookmark).map { ($0.id, $0.name) }
+        )
         if let url = scopedURLs.removeValue(forKey: ws.id) {
             url.stopAccessingSecurityScopedResource()
         }
@@ -1888,7 +1974,36 @@ final class WorkspaceStore {
         }
         reloadWorkspaceList()
         await rescanAllWorkspacesAsync()
+        recordShiftedExternalWorkspaceNames(previousNamesByID: previousExternalNamesByID)
         return true
+    }
+
+    /// 取出最近一次挂载/重授权/卸载导致的外部工作区逻辑名变化，供上层同步迁移会话、标签页与收藏路径。
+    func consumeShiftedWorkspaceNames() -> [(old: String, new: String)] {
+        defer { lastShiftedWorkspaceNames.removeAll() }
+        return lastShiftedWorkspaceNames
+    }
+
+    private func recordShiftedExternalWorkspaceNames(
+        previousNamesByID: [UUID: String],
+        mergedReplacedID: UUID? = nil,
+        mergedIntoID: UUID? = nil
+    ) {
+        var shifted: [(old: String, new: String)] = []
+        for ws in workspaces where ws.isExternalBookmark {
+            if let oldName = previousNamesByID[ws.id], oldName != ws.name {
+                shifted.append((old: oldName, new: ws.name))
+            }
+        }
+        if let mergedReplacedID,
+           let oldReplacedName = previousNamesByID[mergedReplacedID],
+           let mergedIntoID,
+           let target = workspaces.first(where: { $0.id == mergedIntoID }),
+           oldReplacedName != target.name
+        {
+            shifted.append((old: oldReplacedName, new: target.name))
+        }
+        lastShiftedWorkspaceNames = shifted
     }
 
     private func removeStandaloneSingleFile(at logicalPath: String) {
@@ -1974,8 +2089,6 @@ final class WorkspaceStore {
                 }
                 var children = snap.childPaths[ws.name] ?? []
                 for (path, url) in standaloneFiles.sorted(by: { $0.key < $1.key }) {
-                    let access = SecurityScopedFileAccess(url)
-                    defer { withExtendedLifetime(access) {} }
                     if !children.contains(path) { children.append(path) }
                     snap.folders.remove(path)
                     snap.files.insert(path)
@@ -2450,6 +2563,11 @@ final class WorkspaceStore {
         guard let folderURL = creationFolderURL(destination) else { throw CocoaError(.fileNoSuchFile) }
         let name = try newItemName(customName, fallback: suggestedNewDocumentName(at: destination))
         let targetName = DocumentFileNaming.normalizedNewFileName(name)
+        if destination == .appDocumentsRoot || destination == .iCloudDocumentsRoot {
+            guard FileTreeCreateRules.isValidAppRootFolderName(targetName, reservedNames: Self.reservedRootFolderNames) else {
+                throw CocoaError(.fileWriteInvalidFileName)
+            }
+        }
         let targetURL = folderURL.appending(path: targetName)
         let title = (targetName as NSString).deletingPathExtension
         try await Self.coordinatedCreateFile(TextNormalizer.encode("# \(title)\n\n"), to: targetURL)
@@ -2484,7 +2602,7 @@ final class WorkspaceStore {
             let isICloud = WorkspacePath.isICloudContainerPath(normalizedFull)
             let rawFileName = WorkspacePath.stripScopePrefix(normalizedFull)
             let fileName = FileNameCollisionRules.normalizedNFC(rawFileName)
-            guard FileTreeCreateRules.isValidItemName(fileName) else {
+            guard FileTreeCreateRules.isValidAppRootFolderName(fileName, reservedNames: Self.reservedRootFolderNames) else {
                 throw CocoaError(.fileWriteInvalidFileName)
             }
             guard let rootDir = isICloud ? iCloudDocumentsDirectoryURL : documentsDirectoryURL else {
@@ -2705,7 +2823,14 @@ final class WorkspaceStore {
             while stem.hasPrefix(".") { stem.removeFirst() }
             stem = FileNameCollisionRules.normalizedNFC(stem)
             let base = stem.isEmpty ? (isDir ? "导入的文件夹" : "导入的文件") : stem
-            let targetName = Self.uniqueFileName(in: destURL, base: base, ext: ext)
+            let excluding: Set<String>
+            switch destination {
+            case .appDocumentsRoot, .iCloudDocumentsRoot:
+                excluding = Self.reservedRootFolderNames
+            default:
+                excluding = []
+            }
+            let targetName = Self.uniqueFileName(in: destURL, base: base, ext: ext, excluding: excluding)
             do {
                 let copySource: URL
                 if isDir {
@@ -2793,8 +2918,14 @@ final class WorkspaceStore {
             await rescanAllWorkspacesAsync()
             return workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, dstURL) } == true })?.name ?? newName
         }
-        guard !isRootWorkspace(path) else { throw CocoaError(.fileNoSuchFile) }
-        let isStandalone = isStandaloneFile(at: path)
+        guard !isRootWorkspace(path), !isStandaloneFile(at: path) else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        if WorkspacePath.parent(of: path).isEmpty {
+            guard FileTreeCreateRules.isValidAppRootFolderName(newName, reservedNames: Self.reservedRootFolderNames) else {
+                throw CocoaError(.fileWriteInvalidFileName)
+            }
+        }
         let srcURL: URL
         if isCloudOnlyFile(path) {
             srcURL = try await ensureDownloaded(path: path)
@@ -2807,13 +2938,6 @@ final class WorkspaceStore {
         let parentDir = srcURL.deletingLastPathComponent()
         guard Self.conflictingEntryName(in: parentDir, matching: newName, excludingExact: srcURL.lastPathComponent) == nil else {
             throw CocoaError(.fileWriteFileExists)
-        }
-        if isStandalone {
-            var taken = takenExternalDocumentNames()
-            taken.remove(WorkspacePath.name(of: path))
-            guard !FileNameCollisionRules.containsCaseInsensitively(newName, in: taken) else {
-                throw CocoaError(.fileWriteFileExists)
-            }
         }
         let dstURL = parentDir.appending(path: newName)
         do {
@@ -2833,19 +2957,6 @@ final class WorkspaceStore {
             newPath = "\(parent)/\(newName)"
         }
 
-        // 原地打开的外部单文件改名成功后必须同步迁移 standaloneFileURLs 与 standaloneBookmarks，否则标签页立刻断链
-        if isStandalone {
-            standaloneFileURLs.removeValue(forKey: path)
-            standaloneFileURLs[newPath] = dstURL
-            let oldRecord = standaloneBookmarks.removeValue(forKey: path)
-            let renewedBookmark = (try? dstURL.bookmarkData(options: .minimalBookmark)) ?? oldRecord?.bookmarkData
-            standaloneBookmarks[newPath] = SavedStandaloneFile(
-                lastKnownPath: canonicalURL(dstURL).path,
-                bookmarkData: renewedBookmark
-            )
-            unavailableStandaloneFiles.remove(path)
-            persistStandaloneBookmarks()
-        }
         await rescanAllWorkspacesAsync()
         return newPath
     }
@@ -3182,8 +3293,7 @@ final class WorkspaceStore {
                 }
                 let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
                 let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
-                let excluding = isDir ? excludedDirNames : []
-                let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext, excluding: excluding)
+                let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext, excluding: excludedDirNames)
                 let targetURL = destURL.appending(path: targetName)
                 try await Self.coordinatedMoveItem(from: srcURL, to: targetURL)
                 movedURLs.append((path, targetURL, isDir))
@@ -3231,8 +3341,7 @@ final class WorkspaceStore {
                 guard let srcURL = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
                 let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
                 let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
-                let excluding = isDir ? excludedDirNames : []
-                let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext, excluding: excluding)
+                let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext, excluding: excludedDirNames)
                 let targetURL = destURL.appending(path: targetName)
                 try await Self.coordinatedMoveItem(from: srcURL, to: targetURL)
                 movedURLs.append((path, targetURL, isDir))

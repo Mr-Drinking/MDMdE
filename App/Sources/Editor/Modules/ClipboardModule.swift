@@ -89,9 +89,9 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
     ) {
         let provider = item.itemProvider
         let types = provider.registeredContentTypes
-        let hasTextType = types.contains { $0.conforms(to: .text) || $0.conforms(to: .rtfd) || $0.conforms(to: .flatRTFD) }
-        // 「文件」里的文件除了 public.file-url 还登记一个 public.url，带本机文件地址的一律不算网址
+        // 「文件」里的文件除了 public.file-url 还登记一个 public.url；带本机文件地址（含 .json/.csv/.md/.html/.swift 等文本类文件）一律按附件保存，不当作纯文字/网址
         let isFileReference = types.contains { $0.conforms(to: .fileURL) }
+        let hasTextType = !isFileReference && types.contains { $0.conforms(to: .text) || $0.conforms(to: .rtfd) || $0.conforms(to: .flatRTFD) }
         let hasWebAddress = !isFileReference && types.contains { $0.conforms(to: .url) }
         let hasImage = provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
         // 纯文字、网址直接交给系统，不读内容
@@ -125,7 +125,8 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
             guard let original = await Self.loadOriginal(
                 from: provider,
                 wantsImage: handling == .image,
-                imageFormat: imageFormat
+                imageFormat: imageFormat,
+                isFileReference: isFileReference
             ) else {
                 self.onShowToast?(fromShortcutsBar
                     ? "键盘上的粘贴按钮粘不进图片和文件。请长按正文，在菜单里选“粘贴”，或者按⌘V。"
@@ -286,14 +287,14 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         return .file
     }
 
-    /// 按优先级排列候选类型。动图与矢量图（GIF / SVG / HEICS / WebP）优先保护；
-    /// 选 HEIF 时若提供方直接提供 HEIC/HEIF 则优先取用；选 PNG 时不优先抢系统为 HEIC/JPEG 合成的次级 PNG（以免丢失 EXIF/GPS，留给本地无损转码处理）。
-    private static func candidateTypes(
-        in provider: NSItemProvider,
+    /// 判断给定的 UTType 集合是否应作为附件（图片或文件）保存；供单测直接验证文本类文件（.json/.csv/.md 等）不会被当作 file:// 粘贴。
+    nonisolated static func candidateTypes(
+        for rawTypes: [UTType],
         wantsImage: Bool,
-        imageFormat: ImagePasteFormat
+        imageFormat: ImagePasteFormat,
+        isFileReference: Bool
     ) -> [UTType] {
-        let types = provider.registeredContentTypes.filter { !$0.isDynamic }
+        let types = rawTypes.filter { !$0.isDynamic }
         var ordered: [UTType] = []
         func appendUnique(_ type: UTType) {
             if !ordered.contains(type) { ordered.append(type) }
@@ -315,9 +316,17 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
             }
             return ordered
         }
-        for type in types where (type.conforms(to: .data) || type.conforms(to: .package))
-            && !type.conforms(to: .url) && !type.conforms(to: .text)
-        {
+        let matching = types.filter { type in
+            guard (type.conforms(to: .data) || type.conforms(to: .package)), !type.conforms(to: .url) else {
+                return false
+            }
+            return isFileReference || !type.conforms(to: .text)
+        }
+        // 具体文件类型（如 .json/.md/.pdf）排在泛化的 public.data / public.content 前面，确保暂存扩展名准确
+        for type in matching where type != .data && type != .item && type != .content {
+            appendUnique(type)
+        }
+        for type in matching {
             appendUnique(type)
         }
         return ordered
@@ -327,9 +336,15 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
     private static func loadOriginal(
         from provider: NSItemProvider,
         wantsImage: Bool,
-        imageFormat: ImagePasteFormat
+        imageFormat: ImagePasteFormat,
+        isFileReference: Bool
     ) async -> (url: URL, type: UTType)? {
-        for type in candidateTypes(in: provider, wantsImage: wantsImage, imageFormat: imageFormat) {
+        for type in candidateTypes(
+            for: provider.registeredContentTypes,
+            wantsImage: wantsImage,
+            imageFormat: imageFormat,
+            isFileReference: isFileReference
+        ) {
             let url: URL? = await withCheckedContinuation { continuation in
                 // 回调一结束系统就删掉这份临时文件，要在回调里拷走
                 _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
@@ -663,23 +678,36 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
     nonisolated private static func stage(copyOf source: URL, type: UTType) -> URL? {
         guard let folder = stagingFolder() else { return nil }
         let destination = folder.appending(path: stagedName(source.lastPathComponent, type: type))
-        return (try? FileManager.default.copyItem(at: source, to: destination)) != nil ? destination : nil
+        do {
+            try FileManager.default.copyItem(at: source, to: destination)
+            return destination
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            return nil
+        }
     }
 
     nonisolated private static func stage(data: Data, type: UTType) -> URL? {
         guard let folder = stagingFolder() else { return nil }
         let destination = folder.appending(path: stagedName("pasted", type: type))
-        return (try? data.write(to: destination)) != nil ? destination : nil
+        do {
+            try data.write(to: destination)
+            return destination
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            return nil
+        }
     }
 
     // MARK: - 内部实现
 
     private func handleCopy(isCut: Bool) -> Bool {
         guard let textView else { return false }
+        if isCut && !textView.isEditable { return false }
         // 多段选区（iOS 26 起 selectedRanges 可能有多段）全部拷贝，段与段之间换行
         let ns = textView.textStorage.string as NSString
         let ranges = textView.selectedRanges
-            .filter { $0.length > 0 && NSMaxRange($0) <= ns.length }
+            .filter { $0.location >= 0 && $0.length > 0 && NSMaxRange($0) <= ns.length }
             .sorted { $0.location < $1.location }
         guard !ranges.isEmpty,
               let selected = selectedMarkdown(from: ranges.map { NSValue(range: $0) })
@@ -692,6 +720,15 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         }
 
         if isCut {
+            let groupUndo = ranges.count > 1
+            if groupUndo {
+                textView.undoManager?.beginUndoGrouping()
+            }
+            defer {
+                if groupUndo {
+                    textView.undoManager?.endUndoGrouping()
+                }
+            }
             // 从后往前删，前面的位置不受影响；每段都走 UITextInput，自然进入撤销栈
             for sel in ranges.reversed() {
                 if let start = textView.position(from: textView.beginningOfDocument, offset: sel.location),

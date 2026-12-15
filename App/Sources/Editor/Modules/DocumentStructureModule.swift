@@ -67,6 +67,7 @@ final class DocumentStructureModule: EditorModule {
         if let dirtyRange = index.restyleRange(comparedTo: styledCodeBlocks, edit: edit) {
             restyle(dirtyRange)
         }
+        index.clearPendingRestyleHint()
         styledCodeBlocks = index.codeBlocks
     }
 

@@ -32,7 +32,7 @@ public struct SemanticStyle: Equatable, Sendable {
     /// 某一级标题相对正文的字号倍数。
     public func headingScale(level: Int) -> Double {
         if showsLineNumbers { return 1.0 }
-        guard level >= 1 else { return 1.0 }
+        guard level >= 1, !headingScales.isEmpty else { return 1.0 }
         return headingScales[min(level, headingScales.count) - 1]
     }
 

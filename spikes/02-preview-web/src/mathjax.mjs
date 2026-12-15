@@ -60,7 +60,8 @@ export function loadMathJax(scriptBase) {
       // 等安全扩展和排版器全部就绪，主脚本的 load 事件只表示入口执行完毕。
       const mj = window.MathJax;
       mj.startup.promise.then(() => {
-        if (!document.getElementById('MJX-SVG-styles')) document.head.appendChild(mj.svgStylesheet());
+        // 仅检查 <head>，避免正文恶意 <div id="MJX-SVG-styles"> 造成 DOM Clobbering 阻断样式注入
+        if (!document.head.querySelector('#MJX-SVG-styles')) document.head.appendChild(mj.svgStylesheet());
         resolve(mj);
       }).catch(reject);
     };

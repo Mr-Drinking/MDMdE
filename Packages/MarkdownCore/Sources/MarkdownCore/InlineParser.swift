@@ -217,6 +217,19 @@ public enum InlineParser {
         )
     }
 
+    /// 仅检测段落的块级类型（不运行行内扫描，供 ParagraphIndex 与 OutlineScanner 快速判断使用）。
+    public static func detectBlockKind(_ text: String) -> ParagraphBlockKind {
+        let table = ScalarTable(text)
+        var contentEnd = table.count
+        if contentEnd > 0 && table.scalars[contentEnd - 1] == "\n" {
+            contentEnd -= 1
+        }
+        if contentEnd > 0 && table.scalars[contentEnd - 1] == "\r" {
+            contentEnd -= 1
+        }
+        return detectBlockPrefix(in: table, limit: contentEnd).0
+    }
+
     /// 仅按给定起始行内偏移与跨度直接解析整段（允许内部含 `\n` 软换行，供跨行强调与 Setext 标题使用）。
     public static func parseInlineOnly(
         _ text: String,
@@ -820,12 +833,18 @@ public enum InlineParser {
             let nextIndex: Int
         }
 
-        private func parseHTMLTag(from index: Int) -> ParsedHTMLTag? {
+        private var noHTMLCommentCloseAfter: Int?
+        private var noCloseParenAfter: Int?
+
+        private mutating func parseHTMLTag(from index: Int) -> ParsedHTMLTag? {
             let s = table.scalars
             guard index + 2 < end, s[index] == "<" else { return nil }
 
-            // HTML 注释 `<!-- ... -->`
+            // HTML 注释 `<!-- ... -->`（若从更早位置扫到结尾仍未找到 `-->`，后续位置直接 O(1) 返回）
             if index + 6 < end, s[index + 1] == "!", s[index + 2] == "-", s[index + 3] == "-" {
+                if let failed = noHTMLCommentCloseAfter, index >= failed {
+                    return nil
+                }
                 var j = index + 4
                 while j + 2 < end {
                     if s[j] == "-" && s[j + 1] == "-" && s[j + 2] == ">" {
@@ -839,6 +858,7 @@ public enum InlineParser {
                     }
                     j += 1
                 }
+                noHTMLCommentCloseAfter = min(noHTMLCommentCloseAfter ?? index, index)
                 return nil
             }
 
@@ -1020,7 +1040,10 @@ public enum InlineParser {
             return closeEnd
         }
 
-        private func parseLinkDestination(from startIndex: Int) -> (url: String, closeParenIndex: Int)? {
+        private mutating func parseLinkDestination(from startIndex: Int) -> (url: String, closeParenIndex: Int)? {
+            if let noClose = noCloseParenAfter, startIndex >= noClose {
+                return nil
+            }
             let s = table.scalars
             var j = startIndex
             while j < end && (s[j] == " " || s[j] == "\t") { j += 1 }
@@ -1032,7 +1055,7 @@ public enum InlineParser {
             if j < end && s[j] == "<" {
                 j += 1
                 while j < end && s[j] != ">" {
-                    if s[j] == "<" || s[j] == "\n" || s[j] == "\r" { return nil }
+                    if s[j] == "<" || s[j].value < 0x20 || s[j].value == 0x7F { return nil }
                     if s[j] == "\\", j + 1 < end, isASCIIPunctuation(s[j + 1]) {
                         urlChars.append(s[j + 1])
                         j += 2
@@ -1072,7 +1095,12 @@ public enum InlineParser {
                     urlChars.append(c)
                     j += 1
                 }
-                if parenDepth != 0 { return nil }
+                if parenDepth != 0 {
+                    if j == end && parenDepth == 1 {
+                        // 走到段尾仍未闭合单个 `(`，这里不做全段无 `)` 断言（可能嵌套过深）
+                    }
+                    return nil
+                }
             }
 
             // 跳过可选空白与标题（"..." / '...' / (...)）
@@ -1088,7 +1116,21 @@ public enum InlineParser {
                 while j < end && (s[j] == " " || s[j] == "\t") { j += 1 }
             }
 
-            guard j < end && s[j] == ")" else { return nil }
+            guard j < end && s[j] == ")" else {
+                if j == end {
+                    // 只有从 startIndex 到段尾确实完全不含 `)` 时才缓存失败边界，避免大量无闭合 `[](` 退化为 O(N²)
+                    var hasLaterClose = false
+                    var k = startIndex
+                    while k < end {
+                        if s[k] == ")" { hasLaterClose = true; break }
+                        k += 1
+                    }
+                    if !hasLaterClose {
+                        noCloseParenAfter = min(noCloseParenAfter ?? startIndex, startIndex)
+                    }
+                }
+                return nil
+            }
             return (String(String.UnicodeScalarView(urlChars)), j)
         }
 
@@ -1150,9 +1192,17 @@ public enum InlineParser {
             return (span, j)
         }
 
+        private struct OpenerBottomKey: Hashable {
+            let scalar: UInt32
+            let mod3: Int
+            let canOpen: Bool
+        }
+
         private mutating func processEmphasis(from stackBottom: Int) {
             guard stackBottom < delimiters.count else { return }
 
+            // CommonMark 规范的 openers_bottom 剪枝表，防止无匹配闭合定界符退化为 O(N²)
+            var openersBottom: [OpenerBottomKey: Int] = [:]
             var closerIdx = stackBottom
             while closerIdx < delimiters.count {
                 guard delimiters[closerIdx].canClose && delimiters[closerIdx].remaining > 0 else {
@@ -1160,14 +1210,20 @@ public enum InlineParser {
                     continue
                 }
 
-                let closerChar = delimiters[closerIdx].scalar
+                let closer = delimiters[closerIdx]
+                let closerChar = closer.scalar
+                let bottomKey = OpenerBottomKey(
+                    scalar: closerChar.value,
+                    mod3: closer.originalCount % 3,
+                    canOpen: closer.canOpen
+                )
+                let minOpener = max(stackBottom, (openersBottom[bottomKey] ?? (stackBottom - 1)) + 1)
                 var openerIdx = closerIdx - 1
                 var foundOpener: Int?
 
-                while openerIdx >= stackBottom {
+                while openerIdx >= minOpener {
                     let opener = delimiters[openerIdx]
                     if opener.canOpen && opener.remaining > 0 && opener.scalar == closerChar {
-                        let closer = delimiters[closerIdx]
                         // CommonMark Rule of 3（* 与 _）
                         if closerChar != "~" {
                             let eitherBoth = (opener.canOpen && opener.canClose) || (closer.canOpen && closer.canClose)
@@ -1186,12 +1242,15 @@ public enum InlineParser {
                 }
 
                 guard let matchOpenerIdx = foundOpener else {
+                    openersBottom[bottomKey] = closerIdx - 1
+                    if !delimiters[closerIdx].canOpen {
+                        delimiters[closerIdx].end = delimiters[closerIdx].start
+                    }
                     closerIdx += 1
                     continue
                 }
 
                 let opener = delimiters[matchOpenerIdx]
-                let closer = delimiters[closerIdx]
                 let useCount: Int
                 let kind: InlineSpanKind
                 if closerChar == "~" {

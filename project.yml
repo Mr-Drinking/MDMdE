@@ -42,7 +42,7 @@ targets:
       - path: spikes/02-preview-web/dist
         type: folder
         buildPhase: resources
-      # 测试样例文档：首次启动自动复制到「斟酌笔记」真实工作区，方便直接编辑与验收
+      # 测试样例文档：仅 Debug 打包并在首次启动复制到「斟酌笔记」真实工作区；Release 在下方 postBuildScripts 剔除
       - path: samples
         type: folder
         buildPhase: resources
@@ -55,6 +55,9 @@ targets:
           set -e
           DIST_DIR="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/dist"
           rm -rf "${DIST_DIR}/samples" "${DIST_DIR}/demo.html" "${DIST_DIR}/THIRD-PARTY-NOTICES.md"
+          if [ "${CONFIGURATION}" = "Release" ]; then
+            rm -rf "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/samples"
+          fi
     configFiles:
       Debug: Config/Signing.xcconfig
       Release: Config/Signing.xcconfig

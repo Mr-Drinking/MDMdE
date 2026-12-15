@@ -216,9 +216,11 @@ struct TabOverviewHost: View {
 
     private func closeWithHero(showing tabID: UUID, pageIsLandscape: Bool) {
         guard phase == .open, let tab = model.tabs.first(where: { $0.id == tabID }) else { return }
-        // 过渡图的方向要和现在的页面一致，否则放大到整页时会被拉伸裁切；对不上就改用矢量预览
+        // 过渡图的方向兼容性与 usableTabSnapshot 保持一致：仅拒绝横屏截图放大到竖屏页，避免闪出矢量预览
         func matchesPage(_ image: UIImage) -> Bool {
-            (image.size.width > image.size.height) == pageIsLandscape
+            guard image.size.width > 1, image.size.height > 1 else { return false }
+            let snapIsLandscape = image.size.width > image.size.height
+            return !(snapIsLandscape && !pageIsLandscape)
         }
         let transition = model.overviewTransitionSnapshot
         var image: UIImage?

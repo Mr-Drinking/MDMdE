@@ -145,7 +145,7 @@ final class MarkdownDocument: UIDocument {
         }
     }
 
-    nonisolated override func accommodatePresentedItemDeletion(completionHandler: @escaping (Error?) -> Void) {
+    nonisolated override func accommodatePresentedItemDeletion(completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
         // 先在协调队列同步置不可逆删除门闩，杜绝回主线程前自动保存或状态更新把已删文稿重新写回 iCloud
         writeState.markDeleted()
         let box = WeakDocumentBox(self)

@@ -249,3 +249,15 @@ test('存档中已有不同的同版本条款，拒绝覆盖', async () => {
   await assert.rejects(run(f.api, 'push', { repository }, terms, revision), /拒绝覆盖/);
   assert.ok(f.calls.every(c => c.method === 'GET'));
 });
+
+test('存档分支尚未建立时打开 PR 正常记为待签署，不因 404 报错', async () => {
+  const f = fixture();
+  const api = async (path, method = 'GET', body, optional) => {
+    if (path === 'git/ref/heads/cla-signatures' && optional) return null;
+    return f.api(path, method, body, optional);
+  };
+  await f.send(prEvent, api);
+  assert.deepEqual(f.states, ['pending', 'failure']);
+  assert.equal(f.comments.length, 1);
+  assert.match(f.comments[0].body, /alice/);
+});

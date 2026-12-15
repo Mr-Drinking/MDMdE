@@ -155,7 +155,13 @@ function signature(event, pr, id, terms, revision) {
 
 async function hasSigned(api, id, terms, record) {
   const path = `v${terms.version}/${id}.json`;
-  const ref = (await api(`git/ref/heads/${ARCHIVE}`)).object.sha;
+  let refObj = await api(`git/ref/heads/${ARCHIVE}`, 'GET', undefined, true);
+  if (!refObj) {
+    if (!record) return false;
+    await ensureArchive(api, terms);
+    refObj = await api(`git/ref/heads/${ARCHIVE}`);
+  }
+  const ref = refObj.object.sha;
   const file = await api(`contents/${path}?ref=${ref}`, 'GET', undefined, true);
   if (file) {
     const saved = JSON.parse(Buffer.from(file.content, 'base64').toString('utf8'));

@@ -91,6 +91,9 @@ public struct ParagraphIndex: Sendable {
     private var utf16Units: [UInt16]
     private var cache: [Int: CacheEntry] = [:]
     private let maxCacheEntries: Int
+    /// 记录上一轮编辑前受多行段落/Setext 标题影响、经本次编辑坐标映射后的区间，
+    /// 防止删除 `===` 或拆开 `**a\nb**` 后因编辑后变成普通单行段而漏掉前置行重套。
+    private var pendingPreEditDirtyRange: NSRange?
 
     public init(text: String = "", punctuationRule: PunctuationRule = .spec031, maxCacheEntries: Int = 2000) {
         let units = Array(text.utf16)
@@ -108,11 +111,45 @@ public struct ParagraphIndex: Sendable {
         codeBlocks = CodeBlockMap(text: text)
         lineIndex = LineIndex(utf16Units: units)
         cache.removeAll(keepingCapacity: true)
+        pendingPreEditDirtyRange = nil
+    }
+
+    /// 重套样式完成后清空前序多行段落提示，避免后续无关单行输入重复重套。
+    public mutating func clearPendingRestyleHint() {
+        pendingPreEditDirtyRange = nil
     }
 
     /// 文本存储发生改动后同步更新索引，并平移或局部失效段落缓存。
     public mutating func update(after edit: TextEdit, newText: String) {
         let units = Array(newText.utf16)
+        let newLen = units.count
+
+        // 先在旧文本索引上捕获可能被本次编辑破坏的多行段落或 Setext 标题区间，再映射到新文本坐标
+        var mappedPending: NSRange?
+        if let existing = pendingPreEditDirtyRange {
+            let s = min(max(0, edit.mapStart(existing.location)), newLen)
+            let e = min(max(s, edit.mapEnd(NSMaxRange(existing))), newLen)
+            if e > s {
+                mappedPending = NSRange(location: s, length: e - s)
+            }
+        }
+        if !utf16Units.isEmpty {
+            let oldLen = utf16Units.count
+            let oldProbeStart = min(max(0, edit.range.location), oldLen - 1)
+            let oldProbeEnd = min(max(oldProbeStart, edit.oldEnd), oldLen - 1)
+            let oldStartLine = max(0, lineIndex.zeroBasedLine(atUTF16Offset: oldProbeStart) - 1)
+            let oldEndLine = min(lineIndex.lineCount - 1, lineIndex.zeroBasedLine(atUTF16Offset: oldProbeEnd) + 1)
+            if let oldSpan = adjacentMultiLineOrSetextRange(lines: oldStartLine...oldEndLine) {
+                let s = min(max(0, edit.mapStart(oldSpan.location)), newLen)
+                let e = min(max(s, edit.mapEnd(NSMaxRange(oldSpan))), newLen)
+                if e > s {
+                    let mapped = NSRange(location: s, length: e - s)
+                    mappedPending = mappedPending.map { NSUnionRange($0, mapped) } ?? mapped
+                }
+            }
+        }
+        pendingPreEditDirtyRange = mappedPending
+
         utf16Units = units
         codeBlocks = CodeBlockMap(text: newText)
         lineIndex = LineIndex(utf16Units: units)
@@ -144,15 +181,28 @@ public struct ParagraphIndex: Sendable {
 
         let totalLen = utf16Units.count
         guard totalLen > 0 else { return dirty }
+        if let pending = pendingPreEditDirtyRange {
+            let clipped = NSIntersectionRange(pending, NSRange(location: 0, length: totalLen))
+            if clipped.length > 0 {
+                dirty = dirty.map { NSUnionRange($0, clipped) } ?? clipped
+            }
+        }
         let probeStart = min(max(0, edit.range.location), totalLen - 1)
         let probeEnd = min(max(probeStart, NSMaxRange(edit.range)), totalLen - 1)
         let startLine = max(0, lineIndex.zeroBasedLine(atUTF16Offset: probeStart) - 1)
         let endLine = min(lineIndex.lineCount - 1, lineIndex.zeroBasedLine(atUTF16Offset: probeEnd) + 1)
 
+        if let groupDirty = adjacentMultiLineOrSetextRange(lines: startLine...endLine) {
+            dirty = dirty.map { NSUnionRange($0, groupDirty) } ?? groupDirty
+        }
+        return dirty
+    }
+
+    private func adjacentMultiLineOrSetextRange(lines: ClosedRange<Int>) -> NSRange? {
         var multiStart: Int?
         var multiEnd: Int?
-        var line = startLine
-        while line <= endLine {
+        var line = lines.lowerBound
+        while line <= lines.upperBound {
             if let ctx = paragraphContext(atLine: line) {
                 // 仅当涉及多行段落组、Setext 标题或 Setext 下划线时才需要重套相邻行
                 let touchesAdjacent = ctx.groupStartLine < ctx.groupEndLine
@@ -173,12 +223,10 @@ public struct ParagraphIndex: Sendable {
             }
             line += 1
         }
-
         if let s = multiStart, let e = multiEnd, e > s {
-            let groupDirty = NSRange(location: s, length: e - s)
-            dirty = dirty.map { NSUnionRange($0, groupDirty) } ?? groupDirty
+            return NSRange(location: s, length: e - s)
         }
-        return dirty
+        return nil
     }
 
     /// 计算某个段落在整篇代码块区间里的边缘标记；不在代码块里返回 nil。
@@ -262,8 +310,7 @@ public struct ParagraphIndex: Sendable {
         if codeBlocks.isCode(at: lineStart) { return false }
         if isLineBlank(text) { return false }
         if InlineParser.setextUnderlineLevel(of: text) != nil { return false }
-        let single = InlineParser.parse(text, codeBlockEdges: nil, rule: punctuationRule)
-        if case .paragraph = single.blockKind { return true }
+        if case .paragraph = InlineParser.detectBlockKind(text) { return true }
         return false
     }
 
@@ -271,12 +318,27 @@ public struct ParagraphIndex: Sendable {
         if codeBlocks.isCode(at: lineStart) { return (false, false) }
         if isLineBlank(text) { return (false, false) }
         if InlineParser.setextUnderlineLevel(of: text) != nil { return (false, false) }
-        let single = InlineParser.parse(text, codeBlockEdges: nil, rule: punctuationRule)
-        switch single.blockKind {
+        switch InlineParser.detectBlockKind(text) {
         case .paragraph: return (true, false)
         case .listItem: return (true, true)
         default: return (false, false)
         }
+    }
+
+    /// 检查给定普通段落行向上追溯是否归属于列表项懒续行（列表项及其续行不升级为 Setext 标题）。
+    private func isInsideListContinuation(atLine lineIdx: Int) -> Bool {
+        var cursor = lineIdx
+        let minLine = max(0, lineIdx - 24)
+        while cursor > minLine {
+            let prevLine = cursor - 1
+            let prevLoc = lineIndex.utf16Offset(forZeroBasedLine: prevLine)
+            let prevText = lineText(forZeroBasedLine: prevLine)
+            let prevKind = canStartGroup(prevText, at: prevLoc)
+            if !prevKind.allowed { return false }
+            if prevKind.isListItem { return true }
+            cursor = prevLine
+        }
+        return false
     }
 
     private func paragraphContext(atLocation location: Int, expectedLength: Int) -> ParagraphContext? {
@@ -294,11 +356,11 @@ public struct ParagraphIndex: Sendable {
         let currentText = lineText(forZeroBasedLine: lineIdx)
         guard !isLineBlank(currentText) else { return nil }
 
-        // 1. 当前行是否作为前一段落组的 Setext 下划线
+        // 1. 当前行是否作为前一段落组的 Setext 下划线（列表项懒续行后不视为 Setext 下划线）
         if let uLevel = InlineParser.setextUnderlineLevel(of: currentText), lineIdx > 0 {
             let prevLoc = lineIndex.utf16Offset(forZeroBasedLine: lineIdx - 1)
             let prevText = lineText(forZeroBasedLine: lineIdx - 1)
-            if isPlainParagraphText(prevText, at: prevLoc) {
+            if isPlainParagraphText(prevText, at: prevLoc), !isInsideListContinuation(atLine: lineIdx - 1) {
                 var hasher = Hasher()
                 hasher.combine(2)
                 hasher.combine(uLevel)

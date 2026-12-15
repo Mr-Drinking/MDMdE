@@ -25,8 +25,8 @@ struct WorkspaceShell: View {
 
     @State private var scrollChrome = ScrollChromeState()
     @State private var sheetExit = FileSheetExit()
-    /// 本窗口的编辑器正在输入（只认斟酌自己的文本视图，提示框里的输入框不算）。
-    @State private var isEditorFocused = false
+    /// 本窗口的编辑器正在输入（按对象标识追踪，避免切换/关页摘除视图后因 window 为 nil 卡死在 focused）。
+    @State private var focusedEditor: ObjectIdentifier?
     /// 焦点从正文交给系统查找框后，实体键盘下也要保持文件面板收起。
     @State private var findingEditor: ObjectIdentifier?
     /// 有弹窗显示时冻结常驻面板的显隐，免得面板收起时把从它上面弹出的东西一起带走。
@@ -38,9 +38,8 @@ struct WorkspaceShell: View {
     /// 地址栏的不算：结束编辑地址栏后键盘还要约 0.3 秒才收完，算进来的话顶栏会先收成小胶囊再展开
     @State private var isPageKeyboardShown = false
     @State private var keyboardHeight: CGFloat = 0
-    /// 编辑器的格式条还在屏幕上（收起动画放完才算退下）。接着实体键盘时系统不发键盘通知，结束编辑后格式条还没退完
-    /// 面板就弹上来，被顶高约 10pt 再落回（作者用实体键盘时指出，2026-12-10；模拟器关掉屏幕键盘后录屏复现）：等格式条退下再出来
-    @State private var isFormatBarOnScreen = false
+    /// 编辑器的格式条还在屏幕上（按对象标识追踪，避免切页摘除视图时漏清导致底部面板永久消失）。
+    @State private var formatBarEditor: ObjectIdentifier?
 
     var body: some View {
         GeometryReader { geometry in
@@ -114,7 +113,8 @@ struct WorkspaceShell: View {
                 }
             }
             .onChange(of: model.pinsPersistentSheetVisibility) { _, presented in
-                pinnedSheetVisibility = presented ? sheetVisible : nil
+                // 钉住弹窗发起那一刻面板真实挂载状态，避免本轮刚重算出的 sheetVisible 反向钉错状态
+                pinnedSheetVisibility = presented ? model.isPersistentSheetMounted : nil
             }
         }
         // 外层量到的尺寸不受键盘影响（审计第一节第 2 条的根因之一）
@@ -127,14 +127,16 @@ struct WorkspaceShell: View {
             if phase == .background { scrollChrome.restore(animated: false) }
         }
         .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidBeginEditingNotification)) { note in
-            if isOwnEditor(note.object) {
-                isEditorFocused = true
+            if let editor = note.object as? EditorTextView, isOwnEditor(editor) {
+                focusedEditor = ObjectIdentifier(editor)
                 // 面板在中等高度时直接点背后的正文：结束编辑后面板应回到最低一档，不要又弹回半屏
                 if model.isFileSheetExpanded { model.collapsePersistentFileSheet() }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidEndEditingNotification)) { note in
-            if isOwnEditor(note.object) { isEditorFocused = false }
+            if let editor = note.object as? EditorTextView, focusedEditor == ObjectIdentifier(editor) {
+                focusedEditor = nil
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: FindModule.sessionDidChange)) { note in
             guard let editor = note.object as? EditorTextView else { return }
@@ -145,8 +147,11 @@ struct WorkspaceShell: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .editorFormatBarDidChangeVisibility)) { note in
-            if isOwnEditor(note.object) {
-                isFormatBarOnScreen = note.userInfo?["onScreen"] as? Bool ?? false
+            guard let editor = note.object as? EditorTextView else { return }
+            if note.userInfo?["onScreen"] as? Bool == true {
+                if isOwnEditor(editor) { formatBarEditor = ObjectIdentifier(editor) }
+            } else if formatBarEditor == ObjectIdentifier(editor) {
+                formatBarEditor = nil
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
@@ -176,8 +181,8 @@ struct WorkspaceShell: View {
         if let pinned = pinnedSheetVisibility { return pinned }
         guard model.activeSheet == nil, model.pendingActiveSheet == nil else { return false }
         return model.pendingFindPath == nil && findingEditor == nil
-            && !isEditorFocused && !isFormatBarOnScreen && !model.isAddressEditing
-            && !(isSoftwareKeyboardShown && !model.hasAnyModalPresented)
+            && focusedEditor == nil && formatBarEditor == nil && !model.isAddressEditing
+            && !isSoftwareKeyboardShown
     }
 
     /// 本窗口（多窗口时每个窗口各算各的键盘遮挡）。
@@ -501,8 +506,48 @@ private struct WindowModals: ViewModifier {
     @State private var renameText = ""
     @State private var importerRequest: FileImporterRequest?
 
+    /// 单一互斥呈现槽：总览或共享表单展示时暂停一切弹窗/选择器，且同一时刻最多只呈一个弹窗，杜绝 UIKit 静默丢弃导致死锁。
+    enum ActiveModalSlot: Equatable {
+        case unsavedClose
+        case conflictReload
+        case utf8Convert
+        case createItem
+        case rename
+        case delete
+        case moveConflict
+        case globalReplace
+        case removeWorkspace
+        case deleteAppFolder
+        case externalURL
+        case missingLink
+        case error
+        case fileImporter
+        case quickLook
+    }
+
+    private var activeModalSlot: ActiveModalSlot? {
+        guard isActive, !model.showsOverview, !model.isPresentingShareSheet else { return nil }
+        if model.pendingUnsavedClose != nil { return .unsavedClose }
+        if model.pendingConflictReloadPath != nil { return .conflictReload }
+        if model.pendingUTF8ConvertPath != nil { return .utf8Convert }
+        if model.createItemRequest != nil { return .createItem }
+        if model.renameRequest != nil { return .rename }
+        if model.pendingDeleteRequest != nil { return .delete }
+        if model.pendingMoveConflict != nil { return .moveConflict }
+        if model.pendingGlobalReplace != nil { return .globalReplace }
+        if model.pendingRemoveWorkspace != nil { return .removeWorkspace }
+        if model.pendingDeleteAppFolder != nil { return .deleteAppFolder }
+        if model.pendingExternalURL != nil { return .externalURL }
+        if model.pendingMissingLocalLink != nil { return .missingLink }
+        if model.pendingErrorAlert != nil { return .error }
+        if model.fileImporterRequest != nil { return .fileImporter }
+        if model.quickLookURL != nil { return .quickLook }
+        return nil
+    }
+
     func body(content: Content) -> some View {
         @Bindable var model = model
+        let slot = activeModalSlot
         content
             .modifier(ActiveSheetPresenter(isEnabled: handlesActiveSheet))
             // 标签页总览：不带系统动画弹出的透明全屏层，开合动画（当前页截图缩进卡片、卡片放大成页面）由 TabOverviewHost 自己做。
@@ -519,13 +564,13 @@ private struct WindowModals: ViewModifier {
             }
             // 非文本文件（SVG、图片、PDF 等）：系统的全屏快速查看，自带「完成」（ADR-007）
             .quickLookPreview(Binding(
-                get: { isActive ? model.quickLookURL : nil },
-                set: { if isActive { model.quickLookURL = $0 } }
+                get: { slot == .quickLook ? model.quickLookURL : nil },
+                set: { if slot == .quickLook { model.quickLookURL = $0 } }
             ))
             .fileImporter(
                 isPresented: Binding(
-                    get: { isActive && model.fileImporterRequest != nil },
-                    set: { if isActive && !$0 { model.fileImporterRequest = nil } }
+                    get: { slot == .fileImporter },
+                    set: { if slot == .fileImporter && !$0 { model.fileImporterRequest = nil } }
                 ),
                 allowedContentTypes: importerContentTypes,
                 allowsMultipleSelection: (importerRequest ?? model.fileImporterRequest)?.allowsMultipleSelection ?? false
@@ -554,8 +599,8 @@ private struct WindowModals: ViewModifier {
             .alert(
                 model.createItemRequest?.kind == .folder ? "新建文件夹" : "新建文稿",
                 isPresented: Binding(
-                    get: { isActive && model.createItemRequest != nil },
-                    set: { if isActive && !$0 { model.createItemRequest = nil } }
+                    get: { slot == .createItem },
+                    set: { if slot == .createItem && !$0 { model.createItemRequest = nil } }
                 )
             ) {
                 TextField(model.createItemRequest?.defaultName ?? "名称", text: $createNameText)
@@ -583,8 +628,8 @@ private struct WindowModals: ViewModifier {
             .alert(
                 "重新命名",
                 isPresented: Binding(
-                    get: { isActive && model.renameRequest != nil },
-                    set: { if isActive && !$0 { model.renameRequest = nil } }
+                    get: { slot == .rename },
+                    set: { if slot == .rename && !$0 { model.renameRequest = nil } }
                 )
             ) {
                 TextField("名称", text: $renameText)
@@ -608,19 +653,22 @@ private struct WindowModals: ViewModifier {
             .alert(
                 deleteTitle,
                 isPresented: Binding(
-                    get: { isActive && model.pendingDeleteRequest != nil },
-                    set: { if isActive && !$0 { model.pendingDeleteRequest = nil } }
+                    get: { slot == .delete },
+                    set: { if slot == .delete && !$0 { model.pendingDeleteRequest = nil } }
                 )
             ) {
                 Button("取消", role: .cancel) { model.pendingDeleteRequest = nil }
-                Button(model.pendingDeleteRequest?.isPermanentFallback == true ? "永久删除" : "删除", role: .destructive) {
+                Button(deleteConfirmButtonTitle, role: .destructive) {
                     if let req = model.pendingDeleteRequest {
                         model.confirmDelete(req)
                     }
                 }
             } message: {
+                let isStandaloneOnly = isDeleteRequestStandaloneOnly
                 let hasICloud = model.pendingDeleteRequest?.paths.contains(where: { model.store.isInICloudWorkspace($0) }) == true
-                if model.pendingDeleteRequest?.isPermanentFallback == true {
+                if isStandaloneOnly {
+                    Text("只从斟酌的列表中移除，不会删除原文件。")
+                } else if model.pendingDeleteRequest?.isPermanentFallback == true {
                     Text(hasICloud
                         ? "无法移到“最近删除”。永久删除后会同时从iCloud云盘及所有设备移除，不能恢复。"
                         : "无法移到“最近删除”。永久删除后不能恢复。")
@@ -633,8 +681,8 @@ private struct WindowModals: ViewModifier {
             .alert(
                 moveConflictTitle,
                 isPresented: Binding(
-                    get: { isActive && model.pendingMoveConflict != nil },
-                    set: { if isActive && !$0 { model.pendingMoveConflict = nil } }
+                    get: { slot == .moveConflict },
+                    set: { if slot == .moveConflict && !$0 { model.pendingMoveConflict = nil } }
                 )
             ) {
                 Button("替换", role: .destructive) {
@@ -658,8 +706,8 @@ private struct WindowModals: ViewModifier {
             .alert(
                 globalReplaceTitle,
                 isPresented: Binding(
-                    get: { isActive && model.pendingGlobalReplace != nil },
-                    set: { if isActive && !$0 { model.pendingGlobalReplace = nil } }
+                    get: { slot == .globalReplace },
+                    set: { if slot == .globalReplace && !$0 { model.pendingGlobalReplace = nil } }
                 )
             ) {
                 Button("取消", role: .cancel) { model.pendingGlobalReplace = nil }
@@ -676,8 +724,8 @@ private struct WindowModals: ViewModifier {
             .alert(
                 "改动存不进“\(WorkspacePath.name(of: model.pendingUnsavedClose?.path ?? ""))”",
                 isPresented: Binding(
-                    get: { isActive && model.pendingUnsavedClose != nil },
-                    set: { if isActive && !$0 { model.pendingUnsavedClose = nil } }
+                    get: { slot == .unsavedClose },
+                    set: { if slot == .unsavedClose && !$0 { model.pendingUnsavedClose = nil } }
                 )
             ) {
                 Button("存一份到斟酌里") {
@@ -697,8 +745,8 @@ private struct WindowModals: ViewModifier {
             .alert(
                 model.pendingErrorAlert?.title ?? "",
                 isPresented: Binding(
-                    get: { isActive && model.pendingErrorAlert != nil },
-                    set: { if isActive && !$0 { model.pendingErrorAlert = nil } }
+                    get: { slot == .error },
+                    set: { if slot == .error && !$0 { model.pendingErrorAlert = nil } }
                 )
             ) {
                 Button("好", role: .cancel) { model.pendingErrorAlert = nil }
@@ -707,7 +755,7 @@ private struct WindowModals: ViewModifier {
                     Text(message)
                 }
             }
-            .modifier(WindowSecondaryModals(isActive: isActive))
+            .modifier(WindowSecondaryModals(activeSlot: slot))
     }
 
     private var importerContentTypes: [UTType] {
@@ -721,9 +769,22 @@ private struct WindowModals: ViewModifier {
         }
     }
 
+    private var isDeleteRequestStandaloneOnly: Bool {
+        guard let req = model.pendingDeleteRequest, !req.paths.isEmpty else { return false }
+        return req.paths.allSatisfy { model.store.isStandaloneFile(at: $0) }
+    }
+
+    private var deleteConfirmButtonTitle: String {
+        if isDeleteRequestStandaloneOnly { return "移除" }
+        return model.pendingDeleteRequest?.isPermanentFallback == true ? "永久删除" : "删除"
+    }
+
     private var deleteTitle: String {
         guard let req = model.pendingDeleteRequest else { return "" }
         let name = req.paths.count == 1 ? "“\(WorkspacePath.name(of: req.paths[0]))”" : "\(req.paths.count)个项目"
+        if isDeleteRequestStandaloneOnly {
+            return "从列表中移除\(name)？"
+        }
         return req.isPermanentFallback ? "永久删除\(name)？" : "删除\(name)？"
     }
 
@@ -739,7 +800,7 @@ private struct WindowModals: ViewModifier {
 }
 
 private struct WindowSecondaryModals: ViewModifier {
-    let isActive: Bool
+    let activeSlot: WindowModals.ActiveModalSlot?
     @Environment(WindowModel.self) private var model
 
     func body(content: Content) -> some View {
@@ -747,8 +808,8 @@ private struct WindowSecondaryModals: ViewModifier {
             .alert(
                 "打开外部链接？",
                 isPresented: Binding(
-                    get: { isActive && model.pendingExternalURL != nil },
-                    set: { if isActive && !$0 { model.pendingExternalURL = nil } }
+                    get: { activeSlot == .externalURL },
+                    set: { if activeSlot == .externalURL && !$0 { model.pendingExternalURL = nil } }
                 )
             ) {
                 Button("取消", role: .cancel) { model.pendingExternalURL = nil }
@@ -766,8 +827,8 @@ private struct WindowSecondaryModals: ViewModifier {
             .alert(
                 model.pendingMissingLocalLink?.caseMismatchPath != nil ? "链接大小写不一致" : "找不到文稿",
                 isPresented: Binding(
-                    get: { isActive && model.pendingMissingLocalLink != nil },
-                    set: { if isActive && !$0 { model.pendingMissingLocalLink = nil } }
+                    get: { activeSlot == .missingLink },
+                    set: { if activeSlot == .missingLink && !$0 { model.pendingMissingLocalLink = nil } }
                 )
             ) {
                 if let missing = model.pendingMissingLocalLink, let existing = missing.caseMismatchPath {
@@ -789,7 +850,9 @@ private struct WindowSecondaryModals: ViewModifier {
             } message: {
                 if let missing = model.pendingMissingLocalLink {
                     if let existing = missing.caseMismatchPath {
-                        Text("链接“\(missing.rawLink)”的大小写与文稿“\(WorkspacePath.relative(existing))”不一致，在GitHub等区分大小写的环境中会失效。")
+                        let rel = WorkspacePath.relative(existing)
+                        let shown = rel.isEmpty ? WorkspacePath.name(of: existing) : rel
+                        Text("链接“\(missing.rawLink)”的大小写与文稿“\(shown)”不一致，在GitHub等区分大小写的环境中会失效。")
                     } else {
                         Text("链接“\(missing.rawLink)”指向的文稿不存在或已被移动。")
                     }
@@ -798,8 +861,8 @@ private struct WindowSecondaryModals: ViewModifier {
             .alert(
                 "从列表中移除“\(WorkspacePath.name(of: model.pendingRemoveWorkspace ?? ""))”？",
                 isPresented: Binding(
-                    get: { isActive && model.pendingRemoveWorkspace != nil },
-                    set: { if isActive && !$0 { model.pendingRemoveWorkspace = nil } }
+                    get: { activeSlot == .removeWorkspace },
+                    set: { if activeSlot == .removeWorkspace && !$0 { model.pendingRemoveWorkspace = nil } }
                 )
             ) {
                 Button("取消", role: .cancel) { model.pendingRemoveWorkspace = nil }
@@ -815,8 +878,8 @@ private struct WindowSecondaryModals: ViewModifier {
             .alert(
                 "删除文件夹“\(WorkspacePath.name(of: model.pendingDeleteAppFolder ?? ""))”？",
                 isPresented: Binding(
-                    get: { isActive && model.pendingDeleteAppFolder != nil },
-                    set: { if isActive && !$0 { model.pendingDeleteAppFolder = nil } }
+                    get: { activeSlot == .deleteAppFolder },
+                    set: { if activeSlot == .deleteAppFolder && !$0 { model.pendingDeleteAppFolder = nil } }
                 )
             ) {
                 Button("取消", role: .cancel) { model.pendingDeleteAppFolder = nil }
@@ -835,8 +898,8 @@ private struct WindowSecondaryModals: ViewModifier {
             .alert(
                 "重新载入磁盘版本？",
                 isPresented: Binding(
-                    get: { isActive && model.pendingConflictReloadPath != nil },
-                    set: { if isActive && !$0 { model.pendingConflictReloadPath = nil } }
+                    get: { activeSlot == .conflictReload },
+                    set: { if activeSlot == .conflictReload && !$0 { model.pendingConflictReloadPath = nil } }
                 )
             ) {
                 Button("取消", role: .cancel) { model.pendingConflictReloadPath = nil }
@@ -857,8 +920,8 @@ private struct WindowSecondaryModals: ViewModifier {
             .confirmationDialog(
                 "转为UTF-8并编辑？",
                 isPresented: Binding(
-                    get: { isActive && model.pendingUTF8ConvertPath != nil },
-                    set: { if isActive && !$0 { model.pendingUTF8ConvertPath = nil } }
+                    get: { activeSlot == .utf8Convert },
+                    set: { if activeSlot == .utf8Convert && !$0 { model.pendingUTF8ConvertPath = nil } }
                 ),
                 titleVisibility: .visible
             ) {
@@ -893,6 +956,8 @@ private struct TabDetailWorkspace: View {
 
     @State private var edgeDragOffset: CGFloat = 0
     @State private var isEdgeDragging = false
+    /// 边缘拖动起手时一次性缓存前/后文稿摘要，避免 60–120fps 拖动期间逐帧在主线程读盘解码。
+    @State private var cachedTrailSnippets: [String: String] = [:]
     /// 缓存非键盘态的真实底部安全区高度，防止收起键盘过程中 safeAreaInsets.bottom 变动导致底栏跳动。
     @State private var stableBottomSafeArea: CGFloat = 0
 
@@ -1043,9 +1108,11 @@ private struct TabDetailWorkspace: View {
                 ScreenEdgeSwipeInstaller(
                     canSwipeBack: model.canGoBackAlongTrail && !model.showsOverview && !model.isFileSheetExpanded,
                     canSwipeForward: model.currentTab.canGoForwardInHistory && !model.isAddressEditing && !model.showsOverview && !model.isFileSheetExpanded,
+                    isEdgeBusy: isEdgeDragging,
                     onBegan: {
                         model.dismissKeyboard()
                         restoreChrome()
+                        prepareTrailSnippets()
                         isEdgeDragging = true
                     },
                     onChanged: { edgeDragOffset = $0 },
@@ -1110,6 +1177,19 @@ private struct TabDetailWorkspace: View {
         }
     }
 
+    private func prepareTrailSnippets() {
+        var snippets: [String: String] = [:]
+        for page in [model.previousTrailPage, model.nextTrailPage] {
+            guard case .document(let path) = page else { continue }
+            if let text = model.sessions.existingSession(for: path)?.currentText {
+                snippets[path] = String(text.prefix(1800))
+            } else if let text = model.store.readTextFromDisk(at: path) {
+                snippets[path] = String(text.prefix(1800))
+            }
+        }
+        cachedTrailSnippets = snippets
+    }
+
     private func handleEdgeSwipeEnd(translationX: CGFloat, velocityX: CGFloat, width: CGFloat) {
         let shouldCommitBack = translationX > 0 && (translationX > width * 0.26 || velocityX > 420)
         let shouldCommitForward = translationX < 0 && (-translationX > width * 0.26 || velocityX < -420)
@@ -1118,6 +1198,7 @@ private struct TabDetailWorkspace: View {
             if model.isAddressEditing {
                 isEdgeDragging = false
                 edgeDragOffset = 0
+                cachedTrailSnippets.removeAll()
                 model.endAddressEditing()
                 return
             }
@@ -1129,6 +1210,7 @@ private struct TabDetailWorkspace: View {
                     model.goBackAlongTrail()
                     edgeDragOffset = 0
                     isEdgeDragging = false
+                    cachedTrailSnippets.removeAll()
                 }
             }
         } else if shouldCommitForward && model.currentTab.canGoForwardInHistory {
@@ -1140,11 +1222,13 @@ private struct TabDetailWorkspace: View {
                     model.goForwardAlongTrail()
                     edgeDragOffset = 0
                     isEdgeDragging = false
+                    cachedTrailSnippets.removeAll()
                 }
             }
         } else {
             withAnimation(.snappy(duration: 0.24)) { edgeDragOffset = 0 }
             isEdgeDragging = false
+            cachedTrailSnippets.removeAll()
         }
     }
 
@@ -1246,9 +1330,11 @@ private struct TabDetailWorkspace: View {
                 bottomSafeArea: bottomSafeArea
             )
         case .document(let path):
-            let text = model.sessions.existingSession(for: path)?.currentText ?? model.store.readTextFromDisk(at: path) ?? ""
+            let snippet = cachedTrailSnippets[path]
+                ?? model.sessions.existingSession(for: path).map { String($0.currentText.prefix(1800)) }
+                ?? ""
             ScrollView {
-                Text(String(text.prefix(1800)))
+                Text(snippet)
                     .accessibilityHidden(true)
                     .font(.body)
                     .frame(maxWidth: 700, alignment: .leading)
@@ -1268,6 +1354,7 @@ private struct TabDetailWorkspace: View {
 private struct ScreenEdgeSwipeInstaller: UIViewRepresentable {
     let canSwipeBack: Bool
     let canSwipeForward: Bool
+    let isEdgeBusy: Bool
     let onBegan: () -> Void
     let onChanged: (CGFloat) -> Void
     let onEnded: (CGFloat, CGFloat) -> Void
@@ -1385,6 +1472,7 @@ private struct ScreenEdgeSwipeInstaller: UIViewRepresentable {
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard !parent.isEdgeBusy else { return false }
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else { return false }
             let v = pan.velocity(in: view)
             let t = pan.translation(in: view)
@@ -1415,8 +1503,13 @@ private struct ScreenEdgeSwipeInstaller: UIViewRepresentable {
             guard otherGestureRecognizer is UIPanGestureRecognizer || otherGestureRecognizer is UISwipeGestureRecognizer else {
                 return false
             }
+            if gestureRecognizer === detailLeadingPan {
+                // 只在详情列未贴屏幕左缘且起手落在最左侧 32pt 内才让其他滚动手势等待，避免全屏拖慢正常滚动
+                guard parent.canSwipeBack, let pan = detailLeadingPan, let view = pan.view else { return false }
+                let originInWindow = view.convert(CGPoint.zero, to: nil).x
+                return originInWindow > 20 && pan.location(in: view).x <= 32
+            }
             return (gestureRecognizer === leftEdge && parent.canSwipeBack)
-                || (gestureRecognizer === detailLeadingPan && parent.canSwipeBack)
                 || (gestureRecognizer === rightEdge && parent.canSwipeForward)
         }
 
@@ -1433,8 +1526,10 @@ private struct ScreenEdgeSwipeInstaller: UIViewRepresentable {
                 parent.onChanged(clamped)
             case .changed:
                 parent.onChanged(clamped)
-            case .ended, .cancelled, .failed:
+            case .ended:
                 parent.onEnded(clamped, vx)
+            case .cancelled, .failed:
+                parent.onEnded(0, 0)
             default:
                 break
             }

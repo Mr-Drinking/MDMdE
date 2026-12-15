@@ -75,7 +75,12 @@ public enum AttachmentMarkup {
             }
         }
         var name = FileNameCollisionRules.normalizedNFC(String(scalars))
-        while name.hasPrefix(".") { name.removeFirst() }
+        // 同一循环中剥除前导点号与空白，防止 `". .secret"` 剥完一个点后留出隐藏点文件 `".secret"`
+        while let first = name.unicodeScalars.first,
+              first == "." || CharacterSet.whitespacesAndNewlines.contains(first)
+        {
+            name.unicodeScalars.removeFirst()
+        }
         return FileNameCollisionRules.normalizedNFC(name)
     }
 

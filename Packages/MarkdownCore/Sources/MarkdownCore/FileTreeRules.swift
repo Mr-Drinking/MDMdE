@@ -160,8 +160,13 @@ public enum FileTreeCreateRules {
     /// 各层目录的扫描都忽略隐藏项，不能创建无法从文件面板打开的项目。
     public static func isValidItemName(_ raw: String) -> Bool {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !name.isEmpty && !name.hasPrefix(".") && !name.contains("/")
-            && !name.contains(":") && !name.utf8.contains(0)
+        return !name.isEmpty
+            && !name.hasPrefix(".")
+            && !name.contains("/")
+            && !name.contains(":")
+            && !name.unicodeScalars.contains(where: {
+                CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
+            })
     }
 
     public static func isValidAppRootFolderName(

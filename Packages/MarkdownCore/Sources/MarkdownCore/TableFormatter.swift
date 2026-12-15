@@ -57,7 +57,17 @@ public enum TableFormatter {
         var text = Substring(line).trimmingWhitespace()
         guard text.contains("|") else { return nil }
         if text.hasPrefix("|") { text = text.dropFirst() }
-        if text.hasSuffix("|") && !text.hasSuffix("\\|") { text = text.dropLast() }
+        if text.hasSuffix("|") {
+            // 数末尾竖线前连续反斜杠数量：偶数个（含 0）说明竖线未转义，可剥除；奇数个说明竖线被转义
+            let beforePipe = text.dropLast()
+            var backslashes = 0
+            for ch in beforePipe.reversed() {
+                if ch == "\\" { backslashes += 1 } else { break }
+            }
+            if backslashes % 2 == 0 {
+                text = beforePipe
+            }
+        }
         var result: [String] = []
         var current = ""
         var escaped = false
@@ -72,10 +82,12 @@ public enum TableFormatter {
     }
 
     static func alignment(of cell: String) -> Alignment? {
-        let left = cell.hasPrefix(":")
-        let right = cell.hasSuffix(":")
-        let dashes = cell.drop(while: { $0 == ":" }).reversed().drop(while: { $0 == ":" })
-        guard !dashes.isEmpty, dashes.allSatisfy({ $0 == "-" }) else { return nil }
+        var slice = Substring(cell)
+        let left = slice.hasPrefix(":")
+        if left { slice = slice.dropFirst() }
+        let right = slice.hasSuffix(":")
+        if right { slice = slice.dropLast() }
+        guard !slice.isEmpty, slice.allSatisfy({ $0 == "-" }) else { return nil }
         switch (left, right) {
         case (true, true): return .center
         case (true, false): return .left

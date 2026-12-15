@@ -53,12 +53,22 @@ final class FindModule: EditorModule {
         result = range
         let rect = textView.firstRect(for: range)
         guard !rect.isEmpty, !rect.isInfinite else { return false }
-        // 键盘通知包含输入附件（查找栏），接实体键盘只剩附件时也看布局指南。
+        // 键盘通知包含输入附件（查找栏），接实体键盘只剩附件时也看布局指南；同时扣除顶部悬浮玻璃栏安全距。
         let guide = textView.keyboardLayoutGuide.layoutFrame
         let covered = max(keyboardOverlap, textView.bounds.intersection(guide).height)
-        var target = rect.insetBy(dx: 0, dy: -8)
-        target.size.height += covered
-        textView.scrollRectToVisible(target, animated: false)
+        let topInset = max(0, textView.adjustedContentInset.top)
+        let bottomInset = max(covered, textView.adjustedContentInset.bottom)
+        let minY = -textView.adjustedContentInset.top
+        let maxY = max(minY, textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom)
+        let visibleTop = textView.contentOffset.y + topInset + 12
+        let visibleBottom = textView.contentOffset.y + textView.bounds.height - bottomInset - 12
+        if rect.minY < visibleTop {
+            let targetY = min(maxY, max(minY, rect.minY - topInset - 16))
+            textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: targetY), animated: false)
+        } else if rect.maxY > visibleBottom {
+            let targetY = min(maxY, max(minY, rect.maxY - (textView.bounds.height - bottomInset) + 16))
+            textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: targetY), animated: false)
+        }
         return true
     }
 }

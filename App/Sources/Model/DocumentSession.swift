@@ -71,16 +71,117 @@ final class DocumentSession {
     var remoteMediaCount = 0
     var lastSaveError: String?
 
-    /// 实时顶部源码行号（@ObservationIgnored 防止每帧滚动触发 SwiftUI 重算 body 导致长文掉帧）。
-    @ObservationIgnored var liveTopLine: Double = 0
-    /// 单独记录全屏预览滚动到的源码行号，退出预览回到编辑时精准跳回。
-    @ObservationIgnored var previewScrolledLine: Double?
-    /// 预览态时由 GFMPreviewWebView 注册的纯内容截图钩子（只截 WKWebView，绝不包含顶栏、底栏、总览）。
-    @ObservationIgnored var previewSnapshotProvider: ((TabSnapshotQuality) -> TabContentSnapshot?)?
-    /// 直接触发预览滚到指定源码行的轻量通道（绕开 SwiftUI 视图树 diff）。
-    @ObservationIgnored var previewScrollHandler: ((Double) -> Void)?
-    /// 并排时编辑区和预览谁带谁滚（两个方向同一套规则，见 MarkdownCore.ScrollSyncLogic）。
-    @ObservationIgnored var scrollSync = ScrollSyncLogic()
+    /// 按窗口隔离的实时顶部源码行号、全屏预览行号、截图与滚动通道（避免多窗口同开一篇文稿互相抢占）。
+    @ObservationIgnored private var liveTopLineByWindow: [UUID: Double] = [:]
+    @ObservationIgnored private var previewScrolledLineByWindow: [UUID: Double] = [:]
+    @ObservationIgnored private var previewSnapshotProviders: [UUID: (TabSnapshotQuality) -> TabContentSnapshot?] = [:]
+    @ObservationIgnored private var previewScrollHandlers: [UUID: (Double) -> Void] = [:]
+    @ObservationIgnored private var scrollSyncByWindow: [UUID: ScrollSyncLogic] = [:]
+    @ObservationIgnored private var pendingJumpLineByWindow: [UUID: Int] = [:]
+
+    /// 按窗口隔离的回调表（多窗口同开同一文稿时，关闭先开的窗口不影响其余窗口的链接、提示与保存错误通知）。
+    private struct WindowCallbacks {
+        let onOpenLink: (String, String, Bool?) -> Void
+        let onShowToast: (String) -> Void
+        let onSaveError: (String) -> Void
+    }
+    @ObservationIgnored private var windowCallbacks: [UUID: WindowCallbacks] = [:]
+
+    func liveTopLine(for windowID: UUID) -> Double {
+        liveTopLineByWindow[windowID] ?? 0
+    }
+
+    func setLiveTopLine(_ line: Double, for windowID: UUID) {
+        liveTopLineByWindow[windowID] = line
+    }
+
+    func previewScrolledLine(for windowID: UUID) -> Double? {
+        previewScrolledLineByWindow[windowID]
+    }
+
+    func setPreviewScrolledLine(_ line: Double?, for windowID: UUID) {
+        if let line {
+            previewScrolledLineByWindow[windowID] = line
+        } else {
+            previewScrolledLineByWindow.removeValue(forKey: windowID)
+        }
+    }
+
+    func setPreviewSnapshotProvider(
+        _ provider: ((TabSnapshotQuality) -> TabContentSnapshot?)?,
+        for windowID: UUID
+    ) {
+        if let provider {
+            previewSnapshotProviders[windowID] = provider
+        } else {
+            previewSnapshotProviders.removeValue(forKey: windowID)
+        }
+    }
+
+    func setPreviewScrollHandler(_ handler: ((Double) -> Void)?, for windowID: UUID) {
+        if let handler {
+            previewScrollHandlers[windowID] = handler
+        } else {
+            previewScrollHandlers.removeValue(forKey: windowID)
+        }
+    }
+
+    func registerWindowHandlers(
+        for windowID: UUID,
+        onOpenLink: @escaping (String, String, Bool?) -> Void,
+        onShowToast: @escaping (String) -> Void,
+        onSaveError: @escaping (String) -> Void
+    ) {
+        windowCallbacks[windowID] = WindowCallbacks(
+            onOpenLink: onOpenLink,
+            onShowToast: onShowToast,
+            onSaveError: onSaveError
+        )
+    }
+
+    private func notifyOpenLink(_ raw: String, from path: String, inNewTab: Bool?, preferredWindowID: UUID? = nil) {
+        if let preferredWindowID, let cb = windowCallbacks[preferredWindowID] {
+            cb.onOpenLink(raw, path, inNewTab)
+            return
+        }
+        if let topID = controllerAccessOrder.last, let cb = windowCallbacks[topID] {
+            cb.onOpenLink(raw, path, inNewTab)
+            return
+        }
+        if let any = windowCallbacks.values.first {
+            any.onOpenLink(raw, path, inNewTab)
+            return
+        }
+        onOpenLink(raw, path, inNewTab)
+    }
+
+    private func notifyShowToast(_ message: String, preferredWindowID: UUID? = nil) {
+        if let preferredWindowID, let cb = windowCallbacks[preferredWindowID] {
+            cb.onShowToast(message)
+            return
+        }
+        if let topID = controllerAccessOrder.last, let cb = windowCallbacks[topID] {
+            cb.onShowToast(message)
+            return
+        }
+        if let any = windowCallbacks.values.first {
+            any.onShowToast(message)
+            return
+        }
+        onShowToast(message)
+    }
+
+    private func notifySaveError(_ message: String) {
+        if let topID = controllerAccessOrder.last, let cb = windowCallbacks[topID] {
+            cb.onSaveError(message)
+            return
+        }
+        if let any = windowCallbacks.values.first {
+            any.onSaveError(message)
+            return
+        }
+        onSaveError(message)
+    }
 
     @ObservationIgnored private var editorControllers: [UUID: EditorViewController] = [:]
     @ObservationIgnored private var controllerAccessOrder: [UUID] = []
@@ -117,8 +218,10 @@ final class DocumentSession {
     @ObservationIgnored private let downloadCloudFile: ((String) async throws -> URL)?
     /// 串行化同一会话内的并发附件落盘（如同时粘贴多张截屏），避免同秒内竞态生成相同文件名或重复建目录。
     @ObservationIgnored private var pendingAttachmentSave: Task<Void, Never>?
-    /// 防止连点冲突横幅按钮并发重入冲突解决流程。
-    @ObservationIgnored private var isResolvingConflict = false
+    /// 防止连点冲突横幅按钮并发重入冲突解决流程；解决期间保持编辑器禁编，避免写盘中途被重锁或夹杂新输入。
+    @ObservationIgnored private var isResolvingConflict = false {
+        didSet { updateWriteGateAndEditableState() }
+    }
     /// 文稿在外部（「文件」App 或另一台设备）被移动/改名时回调，供上层同步迁移会话键与标签页路径。
     @ObservationIgnored var onDidMoveExternally: ((_ oldPath: String, _ newURL: URL) -> Void)?
 
@@ -171,7 +274,8 @@ final class DocumentSession {
         }
         self.document.onStateChanged = { [weak self] state in
             guard let self else { return }
-            if state.contains(.inConflict) {
+            // 正在执行冲突解决写盘期间（旧 NSFileVersion 尚未移除）忽略 .inConflict 状态抖动，防止中途重锁写盘闸门
+            if state.contains(.inConflict), !self.isResolvingConflict {
                 self.refreshConflictState()
             }
             if state.contains(.savingError), !self.document.isWriteBlocked, self.savingTask == nil {
@@ -188,11 +292,12 @@ final class DocumentSession {
         self.document.onPresentedItemDidMove = { [weak self] newURL in
             guard let self else { return }
             let pathComponents = newURL.pathComponents
-            if pathComponents.contains(".Trash") || pathComponents.contains("Recently Deleted") {
+            if pathComponents.contains(".Trash")
+                || pathComponents.contains(".Trashes")
+                || pathComponents.contains("Recently Deleted")
+            {
                 // 「文件」App 删文件经常走移入废纸篓（presentedItemDidMove）而非删除回调，按远端删除锁死写盘
-                self.document.markDeletedRemotely()
-                self.wasDeletedRemotely = true
-                self.autosaveTask?.cancel()
+                self.markDeletedRemotely()
                 self.onFilesChanged()
                 return
             }
@@ -207,9 +312,7 @@ final class DocumentSession {
 
         self.document.onPresentedItemWillBeDeleted = { [weak self] in
             guard let self else { return }
-            self.document.markDeletedRemotely()
-            self.wasDeletedRemotely = true
-            self.autosaveTask?.cancel()
+            self.markDeletedRemotely()
             self.onFilesChanged()
         }
 
@@ -254,14 +357,19 @@ final class DocumentSession {
             if let onScrollChromeUpdate {
                 existing.onScrollChromeUpdate = onScrollChromeUpdate
             }
-            if isLoaded && !loadedControllerIDs.contains(windowID) {
-                existing.loadDocumentText(
-                    activeText,
-                    restoreCaret: pendingSnapshot?.caretOffset,
-                    restoreScrollY: pendingSnapshot.map { CGFloat($0.scrollY) }
-                )
-                existing.setEditable(canEdit)
-                loadedControllerIDs.insert(windowID)
+            if isLoaded {
+                if !loadedControllerIDs.contains(windowID) {
+                    existing.loadDocumentText(
+                        activeText,
+                        restoreCaret: pendingSnapshot?.caretOffset,
+                        restoreScrollY: pendingSnapshot.map { CGFloat($0.scrollY) }
+                    )
+                    existing.setEditable(canEdit)
+                    loadedControllerIDs.insert(windowID)
+                }
+                if let jumpLine = pendingJumpLineByWindow.removeValue(forKey: windowID) {
+                    existing.scrollToZeroBasedLine(jumpLine, animated: false)
+                }
             }
             return existing
         }
@@ -270,21 +378,21 @@ final class DocumentSession {
         controller.onUserTextEdit = { [weak self, weak controller] in
             guard let self, let controller else { return }
             // 在编辑区打字：由编辑区带预览滚
-            self.scrollSync.userDidInteract(with: .editor)
+            self.scrollSyncByWindow[windowID, default: ScrollSyncLogic()].userDidInteract(with: .editor)
             self.handleUserTextEdit(from: windowID, controller: controller)
         }
         controller.onUserInteraction = { [weak self] in
-            self?.scrollSync.userDidInteract(with: .editor)
+            self?.scrollSyncByWindow[windowID, default: ScrollSyncLogic()].userDidInteract(with: .editor)
         }
         controller.onOpenLink = { [weak self] raw, inNewTab in
             guard let self else { return }
-            self.onOpenLink(raw, self.logicalPath, inNewTab)
+            self.notifyOpenLink(raw, from: self.logicalPath, inNewTab: inNewTab, preferredWindowID: windowID)
         }
         controller.onShowToast = { [weak self] msg in
-            self?.onShowToast(msg)
+            self?.notifyShowToast(msg, preferredWindowID: windowID)
         }
         controller.onSaveAttachment = { [weak self] source, suggestedName, kind in
-            await self?.saveAttachment(fileAt: source, suggestedName: suggestedName, kind: kind)
+            await self?.saveAttachment(fileAt: source, suggestedName: suggestedName, kind: kind, preferredWindowID: windowID)
         }
         controller.attachmentBlockedMessage = { [weak self] in
             self?.attachmentBlockedMessage
@@ -294,10 +402,13 @@ final class DocumentSession {
         }
         controller.onTopLineChanged = { [weak self] line in
             guard let self else { return }
-            self.liveTopLine = line
+            self.liveTopLineByWindow[windowID] = line
             // 编辑区领头时带预览走；编辑区是被预览带着滚的时候，这里不回传
-            if let target = self.scrollSync.topLineDidChange(line, on: .editor) {
-                self.previewScrollHandler?(target)
+            var sync = self.scrollSyncByWindow[windowID] ?? ScrollSyncLogic()
+            let target = sync.topLineDidChange(line, on: .editor)
+            self.scrollSyncByWindow[windowID] = sync
+            if let target {
+                self.previewScrollHandlers[windowID]?(target)
             }
         }
         controller.onScrollChromeUpdate = onScrollChromeUpdate
@@ -311,6 +422,9 @@ final class DocumentSession {
             )
             controller.setEditable(canEdit)
             loadedControllerIDs.insert(windowID)
+            if let jumpLine = pendingJumpLineByWindow.removeValue(forKey: windowID) {
+                controller.scrollToZeroBasedLine(jumpLine, animated: false)
+            }
         }
         return controller
     }
@@ -319,23 +433,38 @@ final class DocumentSession {
         editorControllers[windowID]
     }
 
-    // MARK: 并排时的双向滚动（和编辑区那一头对称：开始拖动的一边领头，被带着走的一边不回传）
+    // MARK: 并排时的双向滚动（按 windowID 隔离，避免多窗口同开一篇文稿互相抢滚）
 
     /// 用户开始拖动预览：从这时起由预览带编辑区滚。
-    func previewUserDidInteract() {
-        scrollSync.userDidInteract(with: .preview)
+    func previewUserDidInteract(windowID: UUID) {
+        var sync = scrollSyncByWindow[windowID] ?? ScrollSyncLogic()
+        sync.userDidInteract(with: .preview)
+        scrollSyncByWindow[windowID] = sync
     }
 
     /// 并排时预览报来它顶端的源码行号：预览领头就让这个窗口的编辑区跟过去。
     func previewTopLineDidChange(_ line: Double, windowID: UUID) {
-        guard let target = scrollSync.topLineDidChange(line, on: .preview) else { return }
-        liveTopLine = target
+        var sync = scrollSyncByWindow[windowID] ?? ScrollSyncLogic()
+        let target = sync.topLineDidChange(line, on: .preview)
+        scrollSyncByWindow[windowID] = sync
+        guard let target else { return }
+        liveTopLineByWindow[windowID] = target
         editorControllers[windowID]?.syncScroll(toTopLine: target)
     }
 
     /// 进入并排时由编辑区领头（人是从编辑区点开预览的）。
-    func resetScrollSync() {
-        scrollSync = ScrollSyncLogic()
+    func resetScrollSync(for windowID: UUID) {
+        scrollSyncByWindow[windowID] = ScrollSyncLogic()
+    }
+
+    /// 直接触发指定窗口的预览滚动（大纲跳转、并排对齐等）。
+    func scrollPreview(toLine line: Double, windowID: UUID) {
+        previewScrollHandlers[windowID]?(line)
+    }
+
+    func setPendingJumpLine(_ zeroBasedLine: Int, windowID: UUID) {
+        pendingJumpLineByWindow[windowID] = max(0, zeroBasedLine)
+        liveTopLineByWindow[windowID] = Double(max(0, zeroBasedLine))
     }
 
     func updatePreferences(_ preferences: EditorPreferences) {
@@ -351,10 +480,21 @@ final class DocumentSession {
         }
         loadedControllerIDs.remove(windowID)
         controllerAccessOrder.removeAll { $0 == windowID }
+        windowCallbacks.removeValue(forKey: windowID)
+        previewScrollHandlers.removeValue(forKey: windowID)
+        previewSnapshotProviders.removeValue(forKey: windowID)
+        scrollSyncByWindow.removeValue(forKey: windowID)
+        liveTopLineByWindow.removeValue(forKey: windowID)
+        previewScrolledLineByWindow.removeValue(forKey: windowID)
+        pendingJumpLineByWindow.removeValue(forKey: windowID)
     }
 
     func releaseEditorControllers(notIn activeWindowIDs: Set<UUID>) {
-        let stale = editorControllers.keys.filter { !activeWindowIDs.contains($0) }
+        let stale = Set(editorControllers.keys)
+            .union(windowCallbacks.keys)
+            .union(previewScrollHandlers.keys)
+            .union(previewSnapshotProviders.keys)
+            .filter { !activeWindowIDs.contains($0) }
         for id in stale {
             releaseEditorController(for: id)
         }
@@ -367,6 +507,13 @@ final class DocumentSession {
         editorControllers.removeAll()
         loadedControllerIDs.removeAll()
         controllerAccessOrder.removeAll()
+        windowCallbacks.removeAll()
+        previewScrollHandlers.removeAll()
+        previewSnapshotProviders.removeAll()
+        scrollSyncByWindow.removeAll()
+        liveTopLineByWindow.removeAll()
+        previewScrolledLineByWindow.removeAll()
+        pendingJumpLineByWindow.removeAll()
     }
 
     private func touchWindowAccess(_ windowID: UUID) {
@@ -374,14 +521,21 @@ final class DocumentSession {
         controllerAccessOrder.append(windowID)
     }
 
+    /// 远端或外部把文稿删除/移出工作区时调用：永久锁死写盘并置 `wasDeletedRemotely = true` 保留横幅与「另存副本」。
+    func markDeletedRemotely() {
+        document.markDeletedRemotely()
+        wasDeletedRemotely = true
+        autosaveTask?.cancel()
+    }
+
     private var canEdit: Bool {
         !isClosed && closingTask == nil && !requiresUTF8Conversion && !hasExternalConflict
-            && !isSystemEditingDisabled && !wasDeletedRemotely
+            && !isSystemEditingDisabled && !wasDeletedRemotely && !isResolvingConflict
     }
 
     private func updateWriteGateAndEditableState() {
         document.isWriteBlocked = isClosed || hasExternalConflict || requiresUTF8Conversion || wasDeletedRemotely
-        let resignKeyboard = isClosed || hasExternalConflict || requiresUTF8Conversion || wasDeletedRemotely || closingTask != nil
+        let resignKeyboard = isClosed || hasExternalConflict || requiresUTF8Conversion || wasDeletedRemotely || closingTask != nil || isResolvingConflict
         for controller in editorControllers.values {
             controller.setEditable(canEdit, resignsFirstResponderIfDisabled: resignKeyboard)
         }
@@ -457,6 +611,7 @@ final class DocumentSession {
         knownDiskModificationDate = currentDiskModificationDate()
 
         let success = await document.open()
+        guard !isClosed, closingTask == nil else { return }
         if success {
             let loaded = document.text
             activeText = loaded
@@ -471,6 +626,10 @@ final class DocumentSession {
                 )
                 controller.setEditable(canEdit)
                 loadedControllerIDs.insert(windowID)
+                if let jumpLine = pendingJumpLineByWindow.removeValue(forKey: windowID) {
+                    controller.scrollToZeroBasedLine(jumpLine, animated: false)
+                    previewScrollHandlers[windowID]?(Double(jumpLine))
+                }
             }
             isLoaded = true
             loadError = nil
@@ -494,29 +653,44 @@ final class DocumentSession {
     }
 
     /// 显式落盘保存（使用 document.fileURL，远端已删除、冲突或未确认转换的非 UTF-8 文件期间严禁写盘）。
+    /// 若等到的是先前发起的保存且期间用户继续输入了新内容，自动再补存一轮，避免切后台或关页漏掉最后几秒的输入。
     @discardableResult
     func flushSaveIfNeeded() async -> Bool {
-        if let savingTask { return await savingTask.value }
-        guard !wasDeletedRemotely else { return false }
-        guard isLoaded, !isClosed, hasPendingChanges else { return true }
-        guard !document.isWriteBlocked else { return false }
-
-        let task = Task {
-            // 等待同一笔保存的调用者恢复时，必须已经能发起下一笔保存。
-            defer { self.savingTask = nil }
-            await self.checkDiskForChanges()
-            guard !self.document.isWriteBlocked else { return false }
-            guard self.hasPendingChanges else { return true }
-            let saved = await self.document.save(to: self.fileURL, for: .forOverwriting)
-            if saved {
-                self.knownDiskModificationDate = self.currentDiskModificationDate()
-            } else if !self.document.isWriteBlocked {
-                self.reportSaveError()
+        for _ in 0..<2 {
+            if let existing = savingTask {
+                let firstSaved = await existing.value
+                guard firstSaved else { return false }
+                if isClosed || !hasPendingChanges { return true }
+                if wasDeletedRemotely || document.isWriteBlocked { return false }
             }
-            return saved
+            guard !wasDeletedRemotely else { return false }
+            guard isLoaded, !isClosed, hasPendingChanges else { return true }
+            guard !document.isWriteBlocked else { return false }
+
+            let task = Task {
+                // 等待同一笔保存的调用者恢复时，必须已经能发起下一笔保存。
+                defer { self.savingTask = nil }
+                await self.checkDiskForChanges()
+                guard !self.document.isWriteBlocked else { return false }
+                guard self.hasPendingChanges else { return true }
+                let saved = await self.document.save(to: self.fileURL, for: .forOverwriting)
+                if saved {
+                    // 优先保留写盘队列同步回传的 onDidSaveToDisk 时间戳，仅在缺失时兜底，避免主线程 stat 吞掉并发外部修改
+                    if self.knownDiskModificationDate == nil {
+                        self.knownDiskModificationDate = self.currentDiskModificationDate()
+                    }
+                } else if !self.document.isWriteBlocked {
+                    self.reportSaveError()
+                }
+                return saved
+            }
+            savingTask = task
+            let saved = await task.value
+            guard saved else { return false }
+            if isClosed || !hasPendingChanges { return true }
+            if wasDeletedRemotely || document.isWriteBlocked { return false }
         }
-        savingTask = task
-        return await task.value
+        return !hasPendingChanges
     }
 
     fileprivate var hasPendingChanges: Bool {
@@ -525,11 +699,16 @@ final class DocumentSession {
         )
     }
 
+    /// 供关闭标签页或同标签切换前判断是否需要先保存/拦截（含非独立只读或冲突文稿）。
+    var hasUnsavedEditsOrConflict: Bool {
+        hasExternalConflict || savingTask != nil || (isLoaded && hasPendingChanges)
+    }
+
     private func reportSaveError() {
         guard lastSaveError == nil else { return }
         let message = "无法保存“\(WorkspacePath.name(of: logicalPath))”，请检查磁盘空间或权限。"
         lastSaveError = message
-        onSaveError(message)
+        notifySaveError(message)
     }
 
     /// 保存或关闭失败时保留会话和访问权限，供用户解决冲突或重试。
@@ -587,14 +766,15 @@ final class DocumentSession {
     /// 抓取纯内容区域页面截图。
     func captureContentSnapshot(display: DocDisplay, windowID: UUID, quality: TabSnapshotQuality) -> TabContentSnapshot? {
         let controller = editorControllers[windowID] ?? controllerAccessOrder.last.flatMap { editorControllers[$0] }
+        let previewProvider = previewSnapshotProviders[windowID]
         switch display {
         case .preview:
-            return previewSnapshotProvider?(quality)
+            return previewProvider?(quality)
         case .edit:
             return controller?.capturePureContentSnapshot(quality)
         case .split:
             let editorShot = controller?.capturePureContentSnapshot(quality)
-            let previewShot = previewSnapshotProvider?(quality)
+            let previewShot = previewProvider?(quality)
             guard let left = editorShot, let right = previewShot else {
                 return editorShot ?? previewShot
             }
@@ -634,8 +814,16 @@ final class DocumentSession {
             return
         }
         guard diskDate != known, let decoded = await coordinatedDecodeDisk() else { return }
+        let hadConflictBefore = hasExternalConflict
         handleExternalReload(decoded)
-        if !hasExternalConflict { knownDiskModificationDate = diskDate }
+        if !hasExternalConflict {
+            // 无冲突重载后同步刷新 UIDocument 内部 fileModificationDate，避免下次编辑触发陈旧时间戳冲突
+            if !hadConflictBefore, !document.documentState.contains(.closed) {
+                _ = await document.revert(toContentsOf: document.fileURL)
+                applyReloadedContents(decoded)
+            }
+            knownDiskModificationDate = diskDate
+        }
     }
 
     /// 冲突处理：放弃当前未保存改动，先将内容不同的全部冲突版本另存为冲突副本，再重新载入磁盘版本并清理本次已备份的旧版本。
@@ -645,7 +833,7 @@ final class DocumentSession {
         defer { isResolvingConflict = false }
 
         guard let diskResult = await coordinatedReadDataWithModDate() else {
-            onShowToast("无法读取磁盘上的版本，请稍后重试。")
+            notifyShowToast("无法读取磁盘上的版本，请稍后重试。")
             return
         }
         let decoded = MarkdownDocument.decodeText(from: diskResult.data)
@@ -659,10 +847,12 @@ final class DocumentSession {
             extraDiskData: nil,
             extraLocalData: localUnsavedData
         ) else {
-            onShowToast("无法保存冲突副本，请检查磁盘空间或权限后重试。")
+            notifyShowToast("无法保存冲突副本，请检查磁盘空间或权限后重试。")
             return
         }
         await removeConflictVersionsOnBackground(snapshotVersions)
+        // 通过 UIDocument.revert 同步刷新内部 fileModificationDate 与 .inConflict 状态
+        _ = await document.revert(toContentsOf: document.fileURL)
         applyReloadedContents(decoded)
         knownDiskModificationDate = diskResult.modDate ?? currentDiskModificationDate()
         refreshRemainingConflictStateAfterResolution()
@@ -674,7 +864,7 @@ final class DocumentSession {
     func resolveConflictByKeepingLocal() async {
         guard hasExternalConflict, !isResolvingConflict, savingTask == nil else { return }
         if requiresUTF8Conversion {
-            onShowToast("非UTF-8文稿在冲突期间不能直接覆盖，请先“重新载入”或选择其他版本。")
+            notifyShowToast("非UTF-8文稿在冲突期间不能直接覆盖，请先“重新载入”或选择其他版本。")
             return
         }
         isResolvingConflict = true
@@ -682,13 +872,18 @@ final class DocumentSession {
 
         let localText = latestTextSnapshot()
         let diskResult = await coordinatedReadDataWithModDate()
+        // 若磁盘正本仍在但读取失败，绝不跳过备份直接覆盖
+        if diskResult == nil, FileManager.default.fileExists(atPath: document.fileURL.path) {
+            notifyShowToast("无法读取磁盘上的版本，请稍后重试。")
+            return
+        }
         let snapshotVersions = document.unresolvedConflictVersions()
         guard await saveConflictBackups(
             for: snapshotVersions,
             excludingContents: [localText],
             extraDiskData: diskResult?.data
         ) else {
-            onShowToast("无法保存冲突副本，请检查磁盘空间或权限后重试。")
+            notifyShowToast("无法保存冲突副本，请检查磁盘空间或权限后重试。")
             return
         }
         knownDiskModificationDate = diskResult?.modDate ?? currentDiskModificationDate()
@@ -712,13 +907,17 @@ final class DocumentSession {
         defer { isResolvingConflict = false }
 
         guard let data = await coordinatedReadData(at: version.url) else {
-            onShowToast("无法读取所选冲突版本，请稍后重试。")
+            notifyShowToast("无法读取所选冲突版本，请稍后重试。")
             return
         }
         let chosenDecoded = MarkdownDocument.decodeText(from: data)
         let snapshotVersions = document.unresolvedConflictVersions()
         let otherVersions = snapshotVersions.filter { $0.url.standardizedFileURL != version.url.standardizedFileURL }
         let diskResult = await coordinatedReadDataWithModDate()
+        if diskResult == nil, FileManager.default.fileExists(atPath: document.fileURL.path) {
+            notifyShowToast("无法读取磁盘上的版本，请稍后重试。")
+            return
+        }
         let localUnsavedData: Data? = hasPendingChanges
             ? Data(DocumentSaveSnapshot(editorText: latestTextSnapshot(), isMarkdown: isMarkdown).diskText.utf8)
             : nil
@@ -729,7 +928,7 @@ final class DocumentSession {
             extraDiskData: diskResult?.data,
             extraLocalData: localUnsavedData
         ) else {
-            onShowToast("无法保存冲突副本，请检查磁盘空间或权限后重试。")
+            notifyShowToast("无法保存冲突副本，请检查磁盘空间或权限后重试。")
             return
         }
 
@@ -762,7 +961,7 @@ final class DocumentSession {
         }.value
 
         guard replaceOutcome.replaced else {
-            onShowToast("无法写入所选版本，请检查文件权限后重试。")
+            notifyShowToast("无法写入所选版本，请检查文件权限后重试。")
             return
         }
 
@@ -797,19 +996,26 @@ final class DocumentSession {
         }.value
     }
 
-    /// 应用全局替换后的新文本（保留撤销栈并标脏）。
+    /// 应用全局替换后的新文本（保留撤销栈、标脏并调度 2 秒自动保存）。
     func applyExternalBatchReplacement(_ newText: String) {
         guard isLoaded, canEdit, newText != latestTextSnapshot() else { return }
         activeText = newText
-        for (idx, controller) in editorControllers.enumerated() {
-            if idx == 0 {
-                controller.value.applyBatchReplacementPreservingUndo(newText)
+        let primaryID = controllerAccessOrder.last(where: { editorControllers[$0] != nil }) ?? editorControllers.keys.first
+        for (windowID, controller) in editorControllers {
+            if windowID == primaryID {
+                controller.applyBatchReplacementPreservingUndo(newText)
             } else {
-                controller.value.syncTextFromPeerWindow(newText)
+                controller.syncTextFromPeerWindow(newText)
             }
         }
         document.noteUserEdit()
         textRevision += 1
+        autosaveTask?.cancel()
+        autosaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self, self.canEdit else { return }
+            _ = await self.flushSaveIfNeeded()
+        }
     }
 
     // MARK: - 内部处理
@@ -964,12 +1170,14 @@ final class DocumentSession {
             } else {
                 dir = url.deletingLastPathComponent()
             }
-            let stem = url.deletingPathExtension().lastPathComponent
+            let rawStem = url.deletingPathExtension().lastPathComponent
             let ext = url.pathExtension.isEmpty ? "" : ".\(url.pathExtension)"
             let stamp = ISO8601DateFormatter.compactTimestamp(Date())
             for item in items {
-                let sanitizedLabel = item.label.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
-                let baseName = "\(stem) (冲突副本 \(sanitizedLabel) \(stamp))"
+                let sanitizedLabel = Self.sanitizedBackupComponent(item.label, maxUTF8Bytes: 48)
+                let labelPart = sanitizedLabel.isEmpty ? "冲突版本" : sanitizedLabel
+                let suffix = " (冲突副本 \(labelPart) \(stamp))"
+                let baseName = Self.boundedBackupBaseName(stem: rawStem, suffix: suffix, ext: ext)
                 let backupURL = dir.appending(path: WorkspaceStore.uniqueFileName(in: dir, base: baseName, ext: ext))
                 var coordError: NSError?
                 var saved = false
@@ -984,13 +1192,15 @@ final class DocumentSession {
 
     /// 关标签页时改动存不进原件：把编辑器里现在的文字另存进 `folder`，返回存下的文件名，失败返回 nil。
     func saveCopyOfCurrentText(into folder: URL) async -> String? {
-        let stem = fileURL.deletingPathExtension().lastPathComponent
+        let rawStem = fileURL.deletingPathExtension().lastPathComponent
         let ext = fileURL.pathExtension.isEmpty ? "" : ".\(fileURL.pathExtension)"
         let stamp = ISO8601DateFormatter.compactTimestamp(Date())
         let data = Data(DocumentSaveSnapshot(editorText: currentText, isMarkdown: isMarkdown).diskText.utf8)
         return await Task.detached(priority: .userInitiated) {
             guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return nil }
-            let name = WorkspaceStore.uniqueFileName(in: folder, base: "\(stem) (未保存的改动 \(stamp))", ext: ext)
+            let suffix = " (未保存的改动 \(stamp))"
+            let baseName = Self.boundedBackupBaseName(stem: rawStem, suffix: suffix, ext: ext)
+            let name = WorkspaceStore.uniqueFileName(in: folder, base: baseName, ext: ext)
             var coordError: NSError?
             var saved = false
             NSFileCoordinator().coordinate(writingItemAt: folder.appending(path: name), options: .forReplacing, error: &coordError) { url in
@@ -998,6 +1208,49 @@ final class DocumentSession {
             }
             return saved && coordError == nil ? name : nil
         }.value
+    }
+
+    /// 清理备份文件名中的路径分隔符与控制字符，并按字符边界截断至给定 UTF-8 字节上限。
+    nonisolated private static func sanitizedBackupComponent(_ raw: String, maxUTF8Bytes: Int) -> String {
+        var cleaned = String.UnicodeScalarView()
+        for scalar in raw.unicodeScalars {
+            switch scalar {
+            case "/", ":": cleaned.append("-")
+            default:
+                if CharacterSet.controlCharacters.contains(scalar) || CharacterSet.newlines.contains(scalar) {
+                    continue
+                }
+                cleaned.append(scalar)
+            }
+        }
+        return truncatedUTF8(String(cleaned).trimmingCharacters(in: .whitespaces), maxBytes: maxUTF8Bytes)
+    }
+
+    /// 按 APFS 255 字节单段文件名上限截断 `stem`，预留重名序号（如 ` 999`）与扩展名空间，防止长中文名触发 `ENAMETOOLONG` 锁死冲突横幅。
+    nonisolated static func boundedBackupBaseName(stem: String, suffix: String, ext: String) -> String {
+        // 预留 8 字节给 uniqueFileName 的重名序号后缀（如 ` 999`）
+        let maxTotalBytes = 255 - 8
+        let fixedBytes = suffix.utf8.count + ext.utf8.count
+        let stemBudget = max(0, maxTotalBytes - fixedBytes)
+        let clippedStem = truncatedUTF8(stem, maxBytes: stemBudget)
+        if clippedStem.isEmpty {
+            return truncatedUTF8(suffix.trimmingCharacters(in: .whitespaces), maxBytes: max(1, maxTotalBytes - ext.utf8.count))
+        }
+        return clippedStem + suffix
+    }
+
+    nonisolated private static func truncatedUTF8(_ text: String, maxBytes: Int) -> String {
+        guard maxBytes > 0 else { return "" }
+        if text.utf8.count <= maxBytes { return text }
+        var result = ""
+        var used = 0
+        for ch in text {
+            let bytes = ch.utf8.count
+            if used + bytes > maxBytes { break }
+            result.append(ch)
+            used += bytes
+        }
+        return result.trimmingCharacters(in: .whitespaces)
     }
 
     /// 这篇文稿不能加图片和其他文件时的提示，能加时为 nil。外部文稿不属于任何根文件夹，没有地方放附件。
@@ -1009,10 +1262,15 @@ final class DocumentSession {
     /// 把粘贴或拖入的原件（粘贴模块拷在临时目录里的那份）挪进附件文件夹，返回插进文稿的相对路径和存下来的文件名。
     /// 有原文件名就沿用，重名时加序号（`MarkdownCore.AttachmentMarkup.fileName`）。附件文件夹的位置和名字按所在根文件夹的设置
     /// （`MarkdownCore.AssetFolderRules`）：逻辑路径少一段，磁盘上就往上一级。
-    private func saveAttachment(fileAt source: URL, suggestedName: String?, kind: AttachmentMarkup.Kind) async -> SavedAttachment? {
+    private func saveAttachment(
+        fileAt source: URL,
+        suggestedName: String?,
+        kind: AttachmentMarkup.Kind,
+        preferredWindowID: UUID? = nil
+    ) async -> SavedAttachment? {
         guard canEdit else { return nil }
         if let message = attachmentBlockedMessage {
-            onShowToast(message)
+            notifyShowToast(message, preferredWindowID: preferredWindowID)
             return nil
         }
         guard let setting = assetFolderSetting(logicalPath) else { return nil }
@@ -1135,10 +1393,10 @@ final class DocumentSession {
             onFilesChanged()
             return saved
         case .blockedBySameNameFile(let folderName):
-            onShowToast("无法创建附件文件夹“\(folderName)”，同目录下已有同名文件。")
+            notifyShowToast("无法创建附件文件夹“\(folderName)”，同目录下已有同名文件。", preferredWindowID: preferredWindowID)
             return nil
         case .failed:
-            onShowToast("无法存进附件文件夹，请检查它的权限和磁盘空间。")
+            notifyShowToast("无法存进附件文件夹，请检查它的权限和磁盘空间。", preferredWindowID: preferredWindowID)
             return nil
         }
     }
@@ -1197,9 +1455,14 @@ final class DocumentSessionPool {
 
     func existingSession(for path: String) -> DocumentSession? {
         guard let session = sessions[path] else { return nil }
-        // 搜索、全局替换和导出也不能取到另一个同名文件的正文。
-        if let url = store?.url(for: path), !session.matchesFile(at: url) { return nil }
+        // 远端删除后索引可能已移除或指向别处，允许直接读取标记了 wasDeletedRemotely 的会话
+        if !session.wasDeletedRemotely, let url = store?.url(for: path), !session.matchesFile(at: url) { return nil }
         return session
+    }
+
+    /// 供外部改名/移动回调按旧键直接取回活跃会话（此时 `store.url(for: oldPath)` 可能已失效或指向旧位置）。
+    func rawSession(for path: String) -> DocumentSession? {
+        sessions[path]
     }
 
     func allSessionPaths() -> [String] {
@@ -1208,6 +1471,7 @@ final class DocumentSessionPool {
 
     func session(
         for path: String,
+        windowID: UUID? = nil,
         fileURL: URL,
         isStandaloneFile: Bool,
         preferences: EditorPreferences,
@@ -1227,6 +1491,14 @@ final class DocumentSessionPool {
             // 外部工作区被改名或重扫时，旧会话不能借给同逻辑路径的另一个原件。
             guard existing.matchesFile(at: fileURL) else { return nil }
             existing.updatePreferences(preferences)
+            if let windowID {
+                existing.registerWindowHandlers(
+                    for: windowID,
+                    onOpenLink: onOpenLink,
+                    onShowToast: onShowToast,
+                    onSaveError: onSaveError
+                )
+            }
             return existing
         }
         let created = DocumentSession(
@@ -1255,6 +1527,14 @@ final class DocumentSessionPool {
             onFilesChanged: onFilesChanged,
             onDidMoveExternally: onDidMoveExternally
         )
+        if let windowID {
+            created.registerWindowHandlers(
+                for: windowID,
+                onOpenLink: onOpenLink,
+                onShowToast: onShowToast,
+                onSaveError: onSaveError
+            )
+        }
         sessions[path] = created
         created.startOpening(snapshot: snapshots[path])
         return created
@@ -1263,8 +1543,12 @@ final class DocumentSessionPool {
     /// 外部改名/移动时把仍在池里的活跃会话无损迁移到新逻辑路径，防止残留旧键和同文件双 `UIDocument`。
     func migrateActiveSession(from oldPath: String, to newPath: String) {
         guard oldPath != newPath, let session = sessions.removeValue(forKey: oldPath) else { return }
+        if let displaced = sessions.removeValue(forKey: newPath), displaced !== session {
+            Task { await displaced.discardAndCloseDocument() }
+        }
         session.updateLogicalPath(newPath)
         sessions[newPath] = session
+        accessOrder.removeAll { $0 == newPath }
         accessOrder = accessOrder.map { $0 == oldPath ? newPath : $0 }
         if let snap = snapshots.removeValue(forKey: oldPath) {
             snapshots[newPath] = snap
@@ -1293,8 +1577,27 @@ final class DocumentSessionPool {
 
     func flushAllSaves() async {
         snapshotAllAndPersist()
-        for session in sessions.values {
-            _ = await session.flushSaveIfNeeded()
+        let tasks = sessions.values.map { session in
+            Task { _ = await session.flushSaveIfNeeded() }
+        }
+        for task in tasks {
+            await task.value
+        }
+    }
+
+    /// 为未打开文稿的后台直接写盘（如全局替换）加锁 `busyPrefixes`，防止他窗并发打开同一文件。
+    func withBusyPaths<T>(_ paths: [String], perform: () async throws -> T) async rethrows -> T {
+        guard !paths.isEmpty else { return try await perform() }
+        busyPrefixes.formUnion(paths)
+        defer { busyPrefixes.subtract(paths) }
+        return try await perform()
+    }
+
+    func forgetSnapshots(matching predicate: (String) -> Bool) {
+        let next = snapshots.filter { !predicate($0.key) }
+        if next.count != snapshots.count {
+            snapshots = next
+            saveSnapshots()
         }
     }
 

@@ -285,6 +285,33 @@ md.core.ruler.push('source_lines', (state) => {
   }
 });
 
+// GitHub 风格标题锚点 ID，让页内目录 `#标题` 链接可精准跳转（同名标题顺延 -1、-2）。
+function slugifyHeading(text) {
+  return String(text || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+    .replace(/\s+/g, '-');
+}
+md.core.ruler.push('heading_anchors', (state) => {
+  const seen = new Map();
+  const tokens = state.tokens;
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].type !== 'heading_open' || tokens[i].attrGet('id')) continue;
+    const inline = tokens[i + 1];
+    if (!inline || inline.type !== 'inline') continue;
+    const plain = (inline.children || [])
+      .filter((t) => t.type === 'text' || t.type === 'code_inline')
+      .map((t) => t.content)
+      .join('');
+    const base = slugifyHeading(plain);
+    if (!base) continue;
+    const count = seen.get(base) || 0;
+    seen.set(base, count + 1);
+    tokens[i].attrSet('id', count === 0 ? base : `${base}-${count}`);
+  }
+});
+
 // 原始 HTML 块的渲染结果不带属性，在前面放一个零高度的行号标记。
 const marker = (token) => (token.map ? `<div class="code-line line-marker" data-line="${token.map[0]}"></div>` : '');
 {
@@ -311,33 +338,49 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
 };
 
 // YAML 头渲染成竖向双列键-值表，移动端与窄屏下避免多列挤成两字一行。
-function yamlValueToHtml(value) {
+// 限制最大嵌套深度并检测循环别名引用，防止恶意或手误循环锚点引发栈溢出。
+const MAX_YAML_DEPTH = 12;
+function yamlValueToHtml(value, ancestors = new WeakSet(), depth = 0) {
   if (value === null || value === undefined) return '';
-  if (Array.isArray(value)) {
-    if (value.every((v) => v === null || typeof v !== 'object')) return escapeHtml(value.join('、'));
-    return '<table><tbody>' + value.map((v) => `<tr><td>${yamlValueToHtml(v)}</td></tr>`).join('') + '</tbody></table>';
-  }
-  if (typeof value === 'object') {
-    const keys = Object.keys(value);
-    return '<table><tbody>'
-      + keys.map((k) => `<tr><th>${escapeHtml(k)}</th><td>${yamlValueToHtml(value[k])}</td></tr>`).join('')
-      + '</tbody></table>';
-  }
   if (value instanceof Date) return escapeHtml(value.toISOString().slice(0, 10));
+  if (typeof value === 'object') {
+    if (depth >= MAX_YAML_DEPTH || ancestors.has(value)) return '…';
+    ancestors.add(value);
+    try {
+      if (Array.isArray(value)) {
+        if (value.every((v) => v === null || typeof v !== 'object')) return escapeHtml(value.join('、'));
+        return '<table><tbody>'
+          + value.map((v) => `<tr><td>${yamlValueToHtml(v, ancestors, depth + 1)}</td></tr>`).join('')
+          + '</tbody></table>';
+      }
+      const keys = Object.keys(value);
+      return '<table><tbody>'
+        + keys.map((k) => `<tr><th>${escapeHtml(k)}</th><td>${yamlValueToHtml(value[k], ancestors, depth + 1)}</td></tr>`).join('')
+        + '</tbody></table>';
+    } finally {
+      ancestors.delete(value);
+    }
+  }
   return escapeHtml(String(value));
 }
 md.renderer.rules.front_matter = (tokens, idx) => {
   const raw = tokens[idx].meta || '';
+  const fallback = `<pre class="frontmatter code-line" data-line="0"><code>${escapeHtml(raw)}</code></pre>\n`;
   let data;
   try { data = parseYaml(raw); } catch (e) { data = null; }
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
-    return `<pre class="frontmatter code-line" data-line="0"><code>${escapeHtml(raw)}</code></pre>\n`;
+    return fallback;
   }
   const keys = Object.keys(data);
   if (!keys.length) return '';
-  return '<table class="frontmatter code-line" data-line="0"><tbody>'
-    + keys.map((k) => `<tr><th>${escapeHtml(k)}</th><td>${yamlValueToHtml(data[k])}</td></tr>`).join('')
-    + '</tbody></table>\n';
+  try {
+    const ancestors = new WeakSet([data]);
+    return '<table class="frontmatter code-line" data-line="0"><tbody>'
+      + keys.map((k) => `<tr><th>${escapeHtml(k)}</th><td>${yamlValueToHtml(data[k], ancestors, 1)}</td></tr>`).join('')
+      + '</tbody></table>\n';
+  } catch (e) {
+    return fallback;
+  }
 };
 
 // 过滤规则：在 GitHub 的白名单之外，额外放行本地音视频；禁用 style/autoplay 与伪装表单控件。
@@ -556,6 +599,13 @@ function applyMermaidSvgSizing(block) {
   }
 }
 
+let mermaidRenderQueue = Promise.resolve();
+function enqueueMermaidRender(task) {
+  const next = mermaidRenderQueue.then(task, task);
+  mermaidRenderQueue = next.catch(() => {});
+  return next;
+}
+
 async function renderSingleMermaidBlock(mermaid, block, theme, gen) {
   if (gen !== undefined && gen !== renderGeneration) return false;
   const pending = block.querySelector('pre.mermaid-pending');
@@ -569,18 +619,28 @@ async function renderSingleMermaidBlock(mermaid, block, theme, gen) {
     applyMermaidSvgSizing(block);
     return true;
   }
-  try {
-    const { svg } = await mermaid.render('mmd-' + (mermaidSeq++), source);
+  return enqueueMermaidRender(async () => {
     if (gen !== undefined && gen !== renderGeneration) return false;
-    block.innerHTML = svg;
-    block.classList.add('mermaid-done');
-    applyMermaidSvgSizing(block);
-    cacheSet(mermaidCache, cacheKey, block.innerHTML, MAX_MERMAID_CACHE);
-    return true;
-  } catch (e) {
-    block.innerHTML = `<pre class="mermaid-error">${escapeHtml(String((e && e.message) || e))}</pre>`;
-    return false;
-  }
+    const rechecked = cacheGet(mermaidCache, cacheKey);
+    if (rechecked !== undefined) {
+      block.innerHTML = rechecked;
+      block.classList.add('mermaid-done');
+      applyMermaidSvgSizing(block);
+      return true;
+    }
+    try {
+      const { svg } = await mermaid.render('mmd-' + (mermaidSeq++), source);
+      if (gen !== undefined && gen !== renderGeneration) return false;
+      block.innerHTML = svg;
+      block.classList.add('mermaid-done');
+      applyMermaidSvgSizing(block);
+      cacheSet(mermaidCache, cacheKey, block.innerHTML, MAX_MERMAID_CACHE);
+      return true;
+    } catch (e) {
+      block.innerHTML = `<pre class="mermaid-error">${escapeHtml(String((e && e.message) || e))}</pre>`;
+      return false;
+    }
+  });
 }
 
 async function renderMermaid(root, gen) {
@@ -624,7 +684,7 @@ async function renderMermaid(root, gen) {
   }
   if (pending.length) {
     mermaidObserver = new IntersectionObserver((entries) => {
-      if (gen !== renderGeneration) {
+      if (gen !== undefined && gen !== renderGeneration) {
         mermaidObserver?.disconnect();
         return;
       }
@@ -644,7 +704,7 @@ if (darkSchemeQuery && typeof darkSchemeQuery.addEventListener === 'function') {
   darkSchemeQuery.addEventListener('change', () => {
     const root = document.getElementById('content');
     if (root && root.querySelector('.mermaid-block')) {
-      renderMermaid(root);
+      renderMermaid(root, renderGeneration);
     }
   });
 }
@@ -670,6 +730,8 @@ function post(message) {
 function lineElements() {
   const out = [];
   for (const el of document.querySelectorAll('[data-line]')) {
+    // 脚注区被挪到文末，但其源码行号可能在文稿前部，跳过以保持行号单调递增
+    if (el.closest && el.closest('section.footnotes')) continue;
     const line = Number(el.getAttribute('data-line'));
     if (!Number.isNaN(line)) out.push({ el, line });
   }
@@ -761,7 +823,11 @@ document.addEventListener('click', (event) => {
   event.preventDefault();
   if (href.startsWith('#')) { // 页内锚点（脚注、标题）：设置了 <base> 后不能交给默认行为
     let target = null;
-    try { target = document.getElementById(decodeURIComponent(href.slice(1))); } catch (e) { /* 忽略非法编码 */ }
+    try {
+      const id = decodeURIComponent(href.slice(1));
+      target = document.getElementById(id)
+        || (typeof CSS !== 'undefined' && CSS.escape ? document.querySelector(`[name="${CSS.escape(id)}"]`) : null);
+    } catch (e) { /* 忽略非法编码 */ }
     if (target) {
       const targetY = Math.max(0, topOf(target) - scrollAnchorOffset);
       window.scrollTo({ top: targetY, behavior: 'smooth' });
@@ -776,16 +842,23 @@ document.addEventListener('click', (event) => {
 // ---------- 对外接口 ----------
 
 function countRemoteMedia(root) {
-  const isRemoteUrl = (raw) => /^https?:\/\//i.test((raw || '').trim());
+  // 与放行后的 CSP（仅允许 https:）保持一致，并覆盖 <picture><source srcset> 与 SVG image/feImage
+  const isRemoteHttpsUrl = (raw) => /^https:\/\//i.test((raw || '').trim());
   let count = 0;
   for (const el of root.querySelectorAll('img[src], video[src], video[poster], audio[src], source[src], track[src]')) {
-    if (isRemoteUrl(el.getAttribute('src')) || isRemoteUrl(el.getAttribute('poster'))) {
+    if (isRemoteHttpsUrl(el.getAttribute('src')) || isRemoteHttpsUrl(el.getAttribute('poster'))) {
       count += 1;
     }
   }
-  for (const img of root.querySelectorAll('img[srcset]')) {
-    const srcset = img.getAttribute('srcset') || '';
-    if (/https?:\/\//i.test(srcset)) count += 1;
+  for (const el of root.querySelectorAll('img[srcset], source[srcset]')) {
+    const srcset = el.getAttribute('srcset') || '';
+    if (/https:\/\//i.test(srcset)) count += 1;
+  }
+  for (const el of root.querySelectorAll('image, feImage')) {
+    const href = el.getAttribute('href')
+      || (el.getAttributeNS && el.getAttributeNS('http://www.w3.org/1999/xlink', 'href'))
+      || el.getAttribute('xlink:href');
+    if (isRemoteHttpsUrl(href)) count += 1;
   }
   return count;
 }

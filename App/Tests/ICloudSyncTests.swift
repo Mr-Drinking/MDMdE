@@ -1253,4 +1253,85 @@ final class ICloudSyncTests: XCTestCase {
             XCTAssertEqual(error, .file)
         }
     }
+
+    func testKVSSyncDefersInitialSeedWhenCloudCacheIsEmptyUntilInitialSyncChange() throws {
+        let env = try makeIsolatedDirectories()
+        let fm = FileManager.default
+        try fm.createDirectory(at: env.iCloudDocs.appending(path: "笔记", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try Data("A".utf8).write(to: env.iCloudDocs.appending(path: "笔记/本地.md"))
+        try Data("B".utf8).write(to: env.iCloudDocs.appending(path: "笔记/云端.md"))
+
+        // 模拟全新设备的空本地 KVS 缓存（尚未收到 InitialSyncChange）
+        let kv = InMemoryCloudKVStore()
+        let store = WorkspaceStore(
+            defaults: env.defaults,
+            documentsDirectoryURL: env.localDocs,
+            iCloudDocumentsDirectoryURL: env.iCloudDocs
+        )
+        let prefSync = CloudPreferencesSync(cloudStore: kv, defaults: env.defaults, deviceFamily: .phone)
+        let shared = SharedAppStore(store: store, defaults: env.defaults, preferencesSync: prefSync)
+
+        shared.editorPreferences.showsLineNumbers = true
+        shared.editorPreferences.theme = .light
+        shared.favorites = ["iCloud:笔记/本地.md"]
+        shared.syncsPreferencesWithICloud = true
+
+        // 收到 InitialSyncChange 之前，绝不得抢先写入本机非默认偏好或收藏覆盖旧设备云端数据
+        XCTAssertTrue(kv.isPreferencesEmpty, "KVS 初同步未到位前不得抢先补种偏好")
+        XCTAssertNil(kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey], "KVS 初同步未到位前不得抢先写收藏")
+
+        // 随后云端老数据到位并触发 InitialSyncChange：云端 theme=dark 胜出，缺失的 showsLineNumbers 被安全补种，收藏取并集
+        kv.stringStorage[SyncedPreferenceField.themeRaw.kvsKey(for: .phone)] = AppTheme.dark.rawValue
+        kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey] = ["笔记/云端.md"]
+        prefSync.handleExternalChange(
+            reason: NSUbiquitousKeyValueStoreInitialSyncChange,
+            changedKeys: [SyncedPreferenceField.themeRaw.kvsKey(for: .phone), CloudPreferencesSync.iCloudFavoritesKey]
+        )
+
+        XCTAssertEqual(shared.editorPreferences.theme, .dark)
+        XCTAssertTrue(shared.editorPreferences.showsLineNumbers)
+        XCTAssertEqual(kv.boolStorage[SyncedPreferenceField.showsLineNumbers.kvsKey(for: .phone)], true)
+        XCTAssertEqual(Set(shared.favorites), ["iCloud:笔记/本地.md", "iCloud:笔记/云端.md"])
+    }
+
+    func testColdStartIdentityChangeScrubsPersistedICloudTabsBeforeWindowMounts() async throws {
+        let env = try makeIsolatedDirectories()
+        let fm = FileManager.default
+        try fm.createDirectory(at: env.iCloudDocs.appending(path: "云笔记", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try Data("# 旧账号文稿\n".utf8).write(to: env.iCloudDocs.appending(path: "云笔记/旧.md"))
+
+        // 先用旧账号打开 iCloud 文稿并持久化标签页到 env.defaults
+        do {
+            let store1 = WorkspaceStore(
+                defaults: env.defaults,
+                documentsDirectoryURL: env.localDocs,
+                iCloudDocumentsDirectoryURL: env.iCloudDocs
+            )
+            let shared1 = SharedAppStore(store: store1, defaults: env.defaults)
+            let win1 = WindowModel(shared: shared1, isPrimaryWindow: true)
+            win1.openFile("iCloud:云笔记/旧.md")
+            XCTAssertEqual(win1.currentDocument, "iCloud:云笔记/旧.md")
+        }
+
+        // 冷启动时在 WindowModel 挂载前发生 Apple ID 切换：持久化标签页中的旧账号 iCloud 路径必须被清洗
+        let oldTokenData = try NSKeyedArchiver.archivedData(withRootObject: "account-A" as NSString, requiringSecureCoding: true)
+        env.defaults.set(oldTokenData, forKey: ICloudSyncService.lastIdentityTokenDefaultsKey)
+
+        let store2 = WorkspaceStore(
+            defaults: env.defaults,
+            documentsDirectoryURL: env.localDocs,
+            initialICloudState: .loading
+        )
+        let sync2 = ICloudSyncService(
+            startsMetadataQuery: false,
+            defaults: env.defaults,
+            hasIdentityToken: { true },
+            containerResolver: { _ in nil }
+        )
+        let shared2 = SharedAppStore(store: store2, defaults: env.defaults, iCloudSync: sync2)
+        try await Task.sleep(for: .milliseconds(120))
+
+        let win2 = WindowModel(shared: shared2, isPrimaryWindow: true)
+        XCTAssertEqual(win2.currentPage, TabPage.startPage, "冷启动切换 Apple ID 后持久化里的旧账号 iCloud 标签页应已被清洗为起始页")
+    }
 }

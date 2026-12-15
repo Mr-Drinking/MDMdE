@@ -309,6 +309,33 @@ const elk = await page.evaluate(() => ({
 report.elk回退 = elk;
 assert.deepEqual(elk, { 出图: elkCases.length, 报错: [] });
 
+// ---- 7. v0.3.2-35 审计回归（循环 YAML、标题锚点、picture srcset 远程检测） ----
+const auditMd = [
+  '---',
+  'a: &loop',
+  '  b: *loop',
+  '---',
+  '',
+  '# 第一节',
+  '',
+  '## 同名标题',
+  '',
+  '## 同名标题',
+  '',
+  '<picture><source srcset="https://cdn.example/banner.avif 1x"></picture>',
+].join('\n');
+phase = '过滤测试';
+const auditStats = await page.evaluate((t) => window.MDPreview.render(t), auditMd);
+const auditDom = await page.evaluate(() => ({
+  frontmatterCells: document.querySelectorAll('#content table.frontmatter td').length,
+  headingIds: Array.from(document.querySelectorAll('#content h1, #content h2')).map((el) => el.id),
+}));
+phase = '常规';
+report.auditRegression = { ...auditDom, remoteMediaCount: auditStats.remoteMediaCount };
+assert.ok(auditDom.frontmatterCells >= 1, '循环 YAML 别名不应栈溢出崩溃');
+assert.deepEqual(auditDom.headingIds, ['第一节', '同名标题', '同名标题-1'], '标题应生成唯一锚点 ID');
+assert.equal(auditStats.remoteMediaCount, 1, '应计入 <picture><source srcset="https://...">');
+
 report.过滤测试阶段的日志 = problems.filter((p) => p.phase === '过滤测试').map((p) => p.text.slice(0, 90));
 report.控制台错误 = problems.filter((p) => p.phase === '常规').map((p) => p.text);
 await browser.close();

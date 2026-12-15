@@ -240,8 +240,9 @@ private struct TopChromeLayout<Expanded: View>: View, Animatable {
     @State private var lane: ClosedRange<CGFloat> = 0...0
     /// 顶栏第一行的中线（地址胶囊报上来的），窗口按钮也在这条线上
     @State private var firstRowMidY: CGFloat = 0
-    /// 收起后小胶囊的高度，随动态字体变。照 Safari 收起后的小地址栏（约 30.3pt，iPhone 13 mini 模拟器量的）
-    @ScaledMetric(relativeTo: .caption) private var pillHeight: CGFloat = 30
+    /// 收起后小胶囊的高度，随动态字体变，并设上限确保超大无障碍字号下收起高度始终小于展开高度。
+    @ScaledMetric(relativeTo: .caption) private var scaledPillHeight: CGFloat = 30
+    private var pillHeight: CGFloat { min(scaledPillHeight, 34) }
 
     var animatableData: CGFloat {
         get { progress }

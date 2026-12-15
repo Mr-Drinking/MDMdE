@@ -10,6 +10,7 @@
 // 只用 Node 自带的模块，两个实验的构建脚本都能直接 import。
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // AGENTS.md 第 5 条的白名单（SPDX 标识）。双许可时按这个顺序选第一个允许的：先选宽松许可，再选 MPL。
 export const ALLOWED_LICENSES = [
@@ -35,7 +36,7 @@ const SUPPLIED_TEXTS = {
   '@vscode/l10n@0.0.18': { source: 'https://github.com/microsoft/vscode-l10n/blob/main/LICENSE', fetched: '2026-12-09' },
   'boolbase@1.0.0': { source: 'https://github.com/fb55/boolbase/blob/master/LICENSE', fetched: '2026-12-09' },
 };
-const SUPPLIED_DIR = new URL('third-party-licenses/', import.meta.url).pathname;
+const SUPPLIED_DIR = fileURLToPath(new URL('third-party-licenses/', import.meta.url));
 
 // AGENTS.md 第 5 条另外只对字体放行的许可证。GUST 字体许可证（GFL）在法律上就是 LPPL 1.3c 加一条不强制的改名请求，
 // SPDX 没有单独的标识，记作 LPPL-1.3c。只用于下面 FONTS 里的字形：npm 包声明成 LPPL 照样构建失败。
@@ -66,7 +67,7 @@ const FONTS = {
     ],
   },
 };
-const FONTS_DIR = new URL('third-party-licenses/fonts/', import.meta.url).pathname;
+const FONTS_DIR = fileURLToPath(new URL('third-party-licenses/fonts/', import.meta.url));
 
 // 哪些包的哪些产物文件含上面的字形。按版本列：mathjax 和 @mathjax/ 下的包没列就构建失败，
 // 升级后先核对新版本的字形来源（woff2 字体的 name 表、上游的说明），再改这里；不含字形的包写 fonts: []。
@@ -165,6 +166,10 @@ function readComponent(root, dir) {
   const chosen = chooseLicense(expr);
   if (!chosen) {
     throw new Error(`第三方声明：${id} 的许可证「${expr || '未声明'}」不在 AGENTS.md 第 5 条的白名单里`);
+  }
+  if (chosen.split(' AND ').includes('MPL-2.0')
+      && texts.some((t) => /exhibit\s+b|incompatible\s+with\s+secondary\s+licenses/i.test(t.text))) {
+    throw new Error(`第三方声明：${id} 的 MPL-2.0 文本包含 Exhibit B（与次级许可不兼容），违反 AGENTS.md 第 5 条`);
   }
   return {
     name: pkg.name,

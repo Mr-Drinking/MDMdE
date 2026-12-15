@@ -174,14 +174,17 @@ final class EditorTextView: UITextView {
         return super.canPerformAction(action, withSender: sender)
     }
 
-    /// 剪贴板里有没有图片、视频、PDF 这类文件内容（文字、网址不算）。
+    /// 剪贴板里有没有图片、视频、PDF 或来自「文件」App 的文件引用（纯文字、网址不算）。
     private static func pasteboardHasFileContent() -> Bool {
         let board = UIPasteboard.general
         if board.hasImages { return true }
+        let isFileReference = board.types.contains { UTType($0)?.conforms(to: .fileURL) == true }
         return board.types.contains { identifier in
             guard let type = UTType(identifier), !type.isDynamic else { return false }
-            return (type.conforms(to: .data) || type.conforms(to: .package))
-                && !type.conforms(to: .text) && !type.conforms(to: .url)
+            guard (type.conforms(to: .data) || type.conforms(to: .package)), !type.conforms(to: .url) else {
+                return false
+            }
+            return isFileReference || !type.conforms(to: .text)
         }
     }
 

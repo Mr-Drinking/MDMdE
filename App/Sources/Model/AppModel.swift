@@ -383,7 +383,7 @@ enum ActiveSheet: Identifiable, Equatable {
 final class SharedAppStore {
     let store: WorkspaceStore
     let sessions: DocumentSessionPool
-    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored let iCloudSync: ICloudSyncService?
     @ObservationIgnored let preferencesSync: CloudPreferencesSync?
     @ObservationIgnored private var isApplyingCloudChange = false
@@ -536,6 +536,7 @@ final class SharedAppStore {
     /// 用户显式打开「使用iCloud云盘」后，在容器就绪且元数据初扫完成后若缺「斟酌笔记」则自动补建。
     @ObservationIgnored private var shouldForceSeedICloudDefault = false
     @ObservationIgnored private var pendingICloudSeedAfterGather: (docsURL: URL, forceIfMissing: Bool)?
+    @ObservationIgnored private var notificationObservers: [NSObjectProtocol] = []
 
     private static let expandedKey = "mdmde_expandedFolders_v1"
     private static let collapsedSectionsKey = "mdmde_collapsedSections_v1"
@@ -648,7 +649,7 @@ final class SharedAppStore {
         isInitialized = true
         wireCloudServices()
 
-        NotificationCenter.default.addObserver(
+        notificationObservers.append(NotificationCenter.default.addObserver(
             forName: UIApplication.willTerminateNotification,
             object: nil,
             queue: .main
@@ -656,9 +657,9 @@ final class SharedAppStore {
             MainActor.assumeIsolated {
                 self?.flushAllSessionsWithBackgroundTask()
             }
-        }
+        })
 
-        NotificationCenter.default.addObserver(
+        notificationObservers.append(NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
             queue: .main
@@ -666,6 +667,12 @@ final class SharedAppStore {
             MainActor.assumeIsolated {
                 self?.handleMemoryWarning()
             }
+        })
+    }
+
+    isolated deinit {
+        for token in notificationObservers {
+            NotificationCenter.default.removeObserver(token)
         }
     }
 
@@ -755,10 +762,10 @@ final class SharedAppStore {
         isDisablingICloudDrive = true
         defer { isDisablingICloudDrive = false }
 
-        let iCloudRoots = store.workspaces.filter(\.isICloudContainerWorkspace).map(\.name)
-            + store.rootLooseFiles(in: .iCloud)
-        let activeICloudSessions = sessions.allSessionPaths().filter { WorkspacePath.isICloudContainerPath($0) }
-        let pathsToClose = Array(Set(iCloudRoots + activeICloudSessions))
+        let wasSyncRunning = iCloudSync?.isUserEnabled == true
+        // 先停掉启动/后台容器探测与元数据查询并等在途状态切换落定，防止关闭中途并发切回 `.available` 并打开云端会话
+        iCloudSync?.stopMetadataQueryImmediately()
+        await iCloudStateTask?.value
 
         let evictTargetURL: URL?
         if let current = store.iCloudDocumentsDirectoryURL {
@@ -768,6 +775,11 @@ final class SharedAppStore {
         } else {
             evictTargetURL = nil
         }
+
+        let iCloudRoots = store.workspaces.filter(\.isICloudContainerWorkspace).map(\.name)
+            + store.rootLooseFiles(in: .iCloud)
+        let activeICloudSessions = sessions.allSessionPaths().filter { WorkspacePath.isICloudContainerPath($0) }
+        let pathsToClose = Array(Set(iCloudRoots + activeICloudSessions))
 
         do {
             try await sessions.withClosedDocuments(at: pathsToClose) {
@@ -784,6 +796,9 @@ final class SharedAppStore {
             }
             return nil
         } catch {
+            if wasSyncRunning {
+                iCloudSync?.refreshContainer()
+            }
             return error
         }
     }
@@ -809,9 +824,7 @@ final class SharedAppStore {
             WorkspacePath.isICloudContainerPath(path)
                 || roots.contains(where: { WorkspacePathMigration.matches(path, prefix: $0) })
         }
-        for root in roots {
-            sessions.forgetSnapshots(under: root)
-        }
+        sessions.forgetSnapshots(matching: matchesICloud)
         // 只清除本机展示列表里的云端收藏，绝不借此把空数组反推到 KVS 清空其他设备
         isApplyingCloudChange = true
         favorites.removeAll(where: matchesICloud)
@@ -819,11 +832,16 @@ final class SharedAppStore {
 
         recent.removeAll(where: matchesICloud)
         expanded = Set(expanded.filter { !matchesICloud($0) })
-        for win in registeredWindows {
-            for root in roots {
-                win.cleanupWindowDeletedPrefix(root)
+        if registeredWindows.isEmpty {
+            // 冷启动即发生 Apple ID 切换时，WindowModel 尚未挂载，需直接清理持久化的旧账号 iCloud 标签页
+            WindowModel.scrubPersistedICloudTabs(in: defaults)
+        } else {
+            for win in registeredWindows {
+                for root in roots {
+                    win.cleanupWindowDeletedPrefix(root)
+                }
+                win.cleanupICloudContainerPaths()
             }
-            win.cleanupICloudContainerPaths()
         }
         pruneAllUnusedSessions()
     }
@@ -877,13 +895,24 @@ final class SharedAppStore {
 
     /// 另一台设备或「文件」App 在外部改名/移动已打开文稿时，重扫工作区并无损迁移会话、标签页与收藏路径，杜绝双 UIDocument 互写。
     func handleExternalDocumentMove(oldPath: String, newURL: URL) async {
+        if store.isStandaloneFile(at: oldPath) {
+            if let newPath = await store.migrateStandaloneExternalMove(from: oldPath, to: newURL) {
+                if newPath != oldPath {
+                    sessions.migrateActiveSession(from: oldPath, to: newPath)
+                    broadcastPathRewrite(from: oldPath, to: newPath)
+                }
+            } else if let session = sessions.rawSession(for: oldPath) {
+                session.markDeletedRemotely()
+            }
+            return
+        }
         await store.rescanAllWorkspacesAsync()
         if let newPath = store.existingLogicalPath(forFileURL: newURL) {
             guard newPath != oldPath else { return }
             sessions.migrateActiveSession(from: oldPath, to: newPath)
             broadcastPathRewrite(from: oldPath, to: newPath)
-        } else if let session = sessions.existingSession(for: oldPath) {
-            session.document.markDeletedRemotely()
+        } else if let session = sessions.rawSession(for: oldPath) {
+            session.markDeletedRemotely()
         }
     }
 
@@ -1090,8 +1119,13 @@ final class SharedAppStore {
     }
 
     func unregisterWindow(_ id: UUID) {
-        windows.removeValue(forKey: id)
+        let closingWindow = windows.removeValue(forKey: id)?.value
+        let wasPrimary = closingWindow?.isPrimaryTabPersistence == true
+        sessions.snapshotAllAndPersist()
         sessions.releaseControllers(forClosedWindow: id)
+        if wasPrimary, let successor = registeredWindows.first {
+            successor.promoteToPrimaryTabPersistence()
+        }
         pruneAllUnusedSessions()
     }
 
@@ -1272,7 +1306,14 @@ final class WindowModel {
 
     let windowID: UUID
     let shared: SharedAppStore
-    private let persistsPrimaryTabs: Bool
+    private var persistsPrimaryTabs: Bool
+
+    var isPrimaryTabPersistence: Bool { persistsPrimaryTabs }
+
+    func promoteToPrimaryTabPersistence() {
+        persistsPrimaryTabs = true
+        saveTabs()
+    }
 
     weak var windowScene: UIWindowScene?
 
@@ -1488,7 +1529,7 @@ final class WindowModel {
         self.tabs = [initialTab]
         self.lastOpenedFolder = shared.recent.first.map(WorkspacePath.parent) ?? WorkspaceStore.defaultWorkspaceName
 
-        let savedSidebarOpen = UserDefaults.standard.object(forKey: Self.sidebarKey) as? Bool ?? true
+        let savedSidebarOpen = shared.defaults.object(forKey: Self.sidebarKey) as? Bool ?? true
         self.columnVisibility = savedSidebarOpen ? .all : .detailOnly
 
         shared.registerWindow(self)
@@ -1530,18 +1571,31 @@ final class WindowModel {
 
     func persistSidebarVisibility(_ visibility: NavigationSplitViewVisibility) {
         columnVisibility = visibility
-        UserDefaults.standard.set(visibility == .all, forKey: Self.sidebarKey)
+        shared.defaults.set(visibility == .all, forKey: Self.sidebarKey)
     }
 
     func documentSession(for path: String) -> DocumentSession? {
         guard !sessions.isBusy(path) else { return nil }
         // 远端删除后索引已移除该路径，但仍保留带 wasDeletedRemotely 的活跃会话以继续呈现「已删除」横幅与「另存副本」
         if let existing = sessions.existingSession(for: path), existing.wasDeletedRemotely {
+            existing.registerWindowHandlers(
+                for: windowID,
+                onOpenLink: { [weak self] rawLink, fromPath, inNewTab in
+                    self?.openMarkdownLink(rawLink, fromDocument: fromPath, inNewTab: inNewTab)
+                },
+                onShowToast: { [weak self] msg in
+                    self?.showToast(msg)
+                },
+                onSaveError: { [weak self] errMsg in
+                    self?.pendingErrorAlert = PendingErrorAlert(title: "保存失败", message: errMsg)
+                }
+            )
             return existing
         }
         guard let url = store.url(for: path) else { return nil }
         return sessions.session(
             for: path,
+            windowID: windowID,
             fileURL: url,
             isStandaloneFile: store.isStandaloneFile(at: path),
             preferences: editorPreferences,
@@ -1557,8 +1611,8 @@ final class WindowModel {
             assetFolderSetting: { [store] currentPath in
                 store.assetFolderSetting(forDocument: currentPath)
             },
-            imagePasteFormat: { [shared] in
-                shared.imagePasteFormat
+            imagePasteFormat: { [weak shared] in
+                shared?.imagePasteFormat ?? .original
             },
             onFilesChanged: { [store] in
                 Task { await store.rescanAllWorkspacesAsync() }
@@ -1874,10 +1928,16 @@ final class WindowModel {
     func confirmGlobalReplace(_ pending: PendingGlobalReplace) {
         pendingGlobalReplace = nil
         var diskTargets: [(path: String, url: URL, isMarkdown: Bool)] = []
+        var memoryReplacedFiles = 0
+        var memoryReplacedMatches = 0
 
         for path in pending.filePaths {
-            if let session = sessions.existingSession(for: path), session.isLoaded {
-                guard !session.requiresUTF8Conversion, !session.hasExternalConflict else { continue }
+            if let session = sessions.rawSession(for: path) {
+                guard session.isLoaded, !session.requiresUTF8Conversion, !session.hasExternalConflict, !session.wasDeletedRemotely else {
+                    continue
+                }
+                let matches = Self.countCaseInsensitiveMatches(of: pending.needle, in: session.currentText)
+                guard matches > 0 else { continue }
                 let updated = session.currentText.replacingOccurrences(
                     of: pending.needle,
                     with: pending.replacement,
@@ -1885,6 +1945,8 @@ final class WindowModel {
                 )
                 if updated != session.currentText {
                     session.applyExternalBatchReplacement(updated)
+                    memoryReplacedFiles += 1
+                    memoryReplacedMatches += matches
                 }
             } else if !store.isCloudOnlyFile(path), let url = store.url(for: path) {
                 diskTargets.append((path, url, store.isMarkdownFile(path)))
@@ -1895,45 +1957,62 @@ final class WindowModel {
         let replacement = pending.replacement
         let targets = diskTargets
         Task { [weak self] in
-            let failedPaths = await Task.detached(priority: .userInitiated) { () -> [String] in
-                var failed: [String] = []
-                for item in targets {
-                    let access = SecurityScopedFileAccess(item.url)
-                    defer { withExtendedLifetime(access) {} }
-                    var coordError: NSError?
-                    var opError: Error?
-                    NSFileCoordinator().coordinate(writingItemAt: item.url, options: .forReplacing, error: &coordError) { coord in
-                        do {
-                            let data = try Data(contentsOf: coord)
-                            guard let decoded = TextNormalizer.decodeUTF8(data) else { return }
-                            let updated = decoded.text.replacingOccurrences(
-                                of: needle,
-                                with: replacement,
-                                options: .caseInsensitive
-                            )
-                            if updated != decoded.text {
-                                let snapshot = DocumentSaveSnapshot(editorText: updated, isMarkdown: item.isMarkdown)
-                                try Data(snapshot.diskText.utf8).write(to: coord, options: .atomic)
+            guard let self else { return }
+            let diskResult: (failed: [String], files: Int, matches: Int) = await self.sessions.withBusyPaths(targets.map(\.path)) {
+                await Task.detached(priority: .userInitiated) { () -> ([String], Int, Int) in
+                    var failed: [String] = []
+                    var replacedFiles = 0
+                    var replacedMatches = 0
+                    for item in targets {
+                        let access = SecurityScopedFileAccess(item.url)
+                        defer { withExtendedLifetime(access) {} }
+                        var coordError: NSError?
+                        var opError: Error?
+                        var didReplace = false
+                        var itemMatches = 0
+                        NSFileCoordinator().coordinate(writingItemAt: item.url, options: .forReplacing, error: &coordError) { coord in
+                            do {
+                                let data = try Data(contentsOf: coord)
+                                guard let decoded = TextNormalizer.decodeUTF8(data) else { return }
+                                let count = Self.countCaseInsensitiveMatches(of: needle, in: decoded.text)
+                                guard count > 0 else { return }
+                                let updated = decoded.text.replacingOccurrences(
+                                    of: needle,
+                                    with: replacement,
+                                    options: .caseInsensitive
+                                )
+                                if updated != decoded.text {
+                                    let snapshot = DocumentSaveSnapshot(editorText: updated, isMarkdown: item.isMarkdown)
+                                    try Data(snapshot.diskText.utf8).write(to: coord, options: .atomic)
+                                    didReplace = true
+                                    itemMatches = count
+                                }
+                            } catch {
+                                opError = error
                             }
-                        } catch {
-                            opError = error
+                        }
+                        if coordError != nil || opError != nil {
+                            failed.append(item.path)
+                        } else if didReplace {
+                            replacedFiles += 1
+                            replacedMatches += itemMatches
                         }
                     }
-                    if coordError != nil || opError != nil {
-                        failed.append(item.path)
-                    }
-                }
-                return failed
-            }.value
+                    return (failed, replacedFiles, replacedMatches)
+                }.value
+            }
 
-            guard let self else { return }
-            self.updateTextSearchQuery(pending.needle)
-            if failedPaths.isEmpty {
-                self.showToast("已替换\(pending.matchCount)处（共\(pending.filePaths.count)个文件）")
+            if self.isAddressEditing {
+                self.updateTextSearchQuery(pending.needle)
+            }
+            let totalFiles = memoryReplacedFiles + diskResult.files
+            let totalMatches = memoryReplacedMatches + diskResult.matches
+            if diskResult.failed.isEmpty {
+                self.showToast("已替换\(totalMatches)处（共\(totalFiles)个文件）")
             } else {
                 self.showError(
                     title: "部分文件替换失败",
-                    message: "以下\(failedPaths.count)个文件未能写入：\(failedPaths.map(WorkspacePath.name).joined(separator: "、"))"
+                    message: "以下\(diskResult.failed.count)个文件未能写入：\(diskResult.failed.map(WorkspacePath.name).joined(separator: "、"))"
                 )
             }
         }
@@ -1973,7 +2052,7 @@ final class WindowModel {
         if trimmed.hasPrefix("%") || quickOpenMode == .text {
             if let hit = searchHits.first {
                 endAddressEditing()
-                openFile(hit.path)
+                openFile(hit.path, atOneBasedLine: hit.lineNumber)
                 return true
             }
         } else if let first = searchFiles(trimmed).first {
@@ -2044,12 +2123,17 @@ final class WindowModel {
         case .previousFile:
             guard tabs.indices.contains(currentIndex) else { return }
             var h = tabs[currentIndex].history
-            if h.goBack() {
-                captureCurrentTabSnapshot()
-                withAnimation(.snappy(duration: 0.22)) {
-                    tabs[currentIndex].history = h
+            guard h.goBack() else { return }
+            leaveCurrentDocumentIfNeeded {
+                guard self.tabs.indices.contains(self.currentIndex) else { return }
+                var liveHistory = self.tabs[self.currentIndex].history
+                if liveHistory.goBack() {
+                    self.captureCurrentTabSnapshot()
+                    withAnimation(.snappy(duration: 0.22)) {
+                        self.tabs[self.currentIndex].history = liveHistory
+                    }
+                    self.shared.pruneAllUnusedSessions()
                 }
-                shared.pruneAllUnusedSessions()
             }
         case .switchTab:
             guard currentIndex > 0 else { return }
@@ -2072,12 +2156,17 @@ final class WindowModel {
         case .previousFile:
             guard tabs.indices.contains(currentIndex) else { return }
             var h = tabs[currentIndex].history
-            if h.goForward() {
-                captureCurrentTabSnapshot()
-                withAnimation(.snappy(duration: 0.22)) {
-                    tabs[currentIndex].history = h
+            guard h.goForward() else { return }
+            leaveCurrentDocumentIfNeeded {
+                guard self.tabs.indices.contains(self.currentIndex) else { return }
+                var liveHistory = self.tabs[self.currentIndex].history
+                if liveHistory.goForward() {
+                    self.captureCurrentTabSnapshot()
+                    withAnimation(.snappy(duration: 0.22)) {
+                        self.tabs[self.currentIndex].history = liveHistory
+                    }
+                    self.shared.pruneAllUnusedSessions()
                 }
-                shared.pruneAllUnusedSessions()
             }
         case .switchTab:
             if currentIndex + 1 < tabs.count {
@@ -2105,9 +2194,14 @@ final class WindowModel {
         guard tabs.indices.contains(currentIndex) else { return }
         dismissKeyboard()
         var h = tabs[currentIndex].history
-        if h.jump(to: index) {
-            withAnimation(.snappy(duration: 0.2)) { tabs[currentIndex].history = h }
-            shared.pruneAllUnusedSessions()
+        guard h.jump(to: index) else { return }
+        leaveCurrentDocumentIfNeeded {
+            guard self.tabs.indices.contains(self.currentIndex) else { return }
+            var liveHistory = self.tabs[self.currentIndex].history
+            if liveHistory.jump(to: index) {
+                withAnimation(.snappy(duration: 0.2)) { self.tabs[self.currentIndex].history = liveHistory }
+                self.shared.pruneAllUnusedSessions()
+            }
         }
     }
 
@@ -2136,8 +2230,14 @@ final class WindowModel {
         if tabs.indices.contains(currentIndex) {
             var h = tabs[currentIndex].history
             if h.goBack() {
-                tabs[currentIndex].history = h
-                shared.pruneAllUnusedSessions()
+                leaveCurrentDocumentIfNeeded {
+                    guard self.tabs.indices.contains(self.currentIndex) else { return }
+                    var liveHistory = self.tabs[self.currentIndex].history
+                    if liveHistory.goBack() {
+                        self.tabs[self.currentIndex].history = liveHistory
+                        self.shared.pruneAllUnusedSessions()
+                    }
+                }
                 return
             }
         }
@@ -2146,10 +2246,13 @@ final class WindowModel {
             return
         }
         if tabs.indices.contains(currentIndex), currentPage != .startPage {
-            var h = tabs[currentIndex].history
-            h.prependAndJumpToRoot(TabHistoryEntry(page: .startPage, display: .edit))
-            tabs[currentIndex].history = h
-            shared.pruneAllUnusedSessions()
+            leaveCurrentDocumentIfNeeded {
+                guard self.tabs.indices.contains(self.currentIndex), self.currentPage != .startPage else { return }
+                var liveHistory = self.tabs[self.currentIndex].history
+                liveHistory.prependAndJumpToRoot(TabHistoryEntry(page: .startPage, display: .edit))
+                self.tabs[self.currentIndex].history = liveHistory
+                self.shared.pruneAllUnusedSessions()
+            }
         }
     }
 
@@ -2157,9 +2260,14 @@ final class WindowModel {
         guard tabs.indices.contains(currentIndex) else { return }
         dismissKeyboard()
         var h = tabs[currentIndex].history
-        if h.goForward() {
-            tabs[currentIndex].history = h
-            shared.pruneAllUnusedSessions()
+        guard h.goForward() else { return }
+        leaveCurrentDocumentIfNeeded {
+            guard self.tabs.indices.contains(self.currentIndex) else { return }
+            var liveHistory = self.tabs[self.currentIndex].history
+            if liveHistory.goForward() {
+                self.tabs[self.currentIndex].history = liveHistory
+                self.shared.pruneAllUnusedSessions()
+            }
         }
     }
 
@@ -2189,6 +2297,8 @@ final class WindowModel {
     /// 总览是不带系统动画弹出的全屏层：开合动画全由 TabOverviewHost 自己做。
     func openTabOverview() {
         guard !showsOverview else { return }
+        pendingQuickLookTask?.cancel()
+        pendingQuickLookTask = nil
         endAddressEditing()
         let shot = captureCurrentTabSnapshot(.full)
         overviewTransitionSnapshot = shot.map { OverviewTransitionSnapshot(tabID: selectedID, snapshot: $0) }
@@ -2240,6 +2350,7 @@ final class WindowModel {
         captureCurrentTabSnapshot()
         dismissKeyboard()
         endAddressEditing()
+        collapsePersistentFileSheet()
         let tab = BrowserTab(page: page, display: display, openerID: openerID)
         let insertAt = min(currentIndex + 1, tabs.count)
         if animated {
@@ -2336,11 +2447,58 @@ final class WindowModel {
         }
     }
 
+    private func isDocumentReferencedOutside(_ path: String, excludingTabIDs: Set<UUID> = []) -> Bool {
+        for win in shared.registeredWindows {
+            for tab in win.tabs {
+                if win === self, excludingTabIDs.contains(tab.id) { continue }
+                if tab.documentPath == path { return true }
+            }
+        }
+        return false
+    }
+
+    private func leaveCurrentDocumentIfNeeded(before navigate: @escaping () -> Void) {
+        guard tabs.indices.contains(currentIndex),
+              let leavingDoc = currentDocument,
+              !isDocumentReferencedOutside(leavingDoc, excludingTabIDs: [selectedID]),
+              let session = sessions.existingSession(for: leavingDoc),
+              !session.wasDeletedRemotely,
+              session.hasUnsavedEditsOrConflict
+        else {
+            navigate()
+            return
+        }
+        guard !pendingTabClosures.contains(selectedID) else { return }
+        let tabID = selectedID
+        pendingTabClosures.insert(tabID)
+        isSavingBeforeClose = true
+        dismissKeyboard()
+        let retry: () -> Void = { [weak self] in
+            self?.leaveCurrentDocumentIfNeeded(before: navigate)
+        }
+        Task {
+            defer {
+                pendingTabClosures.remove(tabID)
+                isSavingBeforeClose = !pendingTabClosures.isEmpty
+            }
+            if let liveSession = sessions.existingSession(for: leavingDoc), !(await liveSession.flushSaveIfNeeded()) {
+                pendingUnsavedClose = PendingUnsavedClose(path: leavingDoc, retry: retry)
+                return
+            }
+            navigate()
+        }
+    }
+
     private func closeAfterSavingStandaloneTabs(_ ids: Set<UUID>, close: @escaping () -> Void) {
         guard pendingTabClosures.isDisjoint(with: ids) else { return }
-        let documents = tabs.filter { ids.contains($0.id) }.compactMap(\.documentPath)
-        let standalone = Set(documents.filter { store.isStandaloneFile(at: $0) })
-        guard !standalone.isEmpty else {
+        let documents = Set(tabs.filter { ids.contains($0.id) }.compactMap(\.documentPath))
+        let pathsToFlush = documents.filter { path in
+            // 其他窗口或本窗口保留的标签页仍打开该文稿时，不提前关闭也不阻断当前标签关闭
+            guard !isDocumentReferencedOutside(path, excludingTabIDs: ids) else { return false }
+            guard let session = sessions.existingSession(for: path), !session.wasDeletedRemotely else { return false }
+            return store.isStandaloneFile(at: path) || session.hasUnsavedEditsOrConflict
+        }.sorted()
+        guard !pathsToFlush.isEmpty else {
             close()
             return
         }
@@ -2359,7 +2517,7 @@ final class WindowModel {
                 pendingTabClosures.subtract(ids)
                 isSavingBeforeClose = !pendingTabClosures.isEmpty
             }
-            for path in standalone {
+            for path in pathsToFlush {
                 if let session = sessions.existingSession(for: path), !(await session.flushSaveIfNeeded()) {
                     if let tab = tab(showingDocument: path) { selectTab(tab.id) }
                     requestOverviewDismiss()
@@ -2372,7 +2530,7 @@ final class WindowModel {
         }
     }
 
-    /// 关标签页时改动存不进原件：`keepCopy` 为真时先把编辑器里的文字另存进「外部文稿」，然后放弃原件上的改动，接着关标签页。
+    /// 关标签页或切离文稿时改动存不进原件：`keepCopy` 为真时先把编辑器里的文字另存进「外部文稿」，然后放弃原件上的改动，接着执行原操作。
     func resolveUnsavedClose(_ request: PendingUnsavedClose, keepCopy: Bool) {
         pendingUnsavedClose = nil
         Task {
@@ -2384,7 +2542,12 @@ final class WindowModel {
                 await store.rescanAllWorkspacesAsync()
                 showToast("改动已另存为“外部文稿”里的“\(copyName)”")
             }
-            await sessions.discardAndRemove(prefix: request.path)
+            let usedByOtherWindow = shared.registeredWindows.contains { win in
+                win !== self && win.tabs.contains { $0.documentPath == request.path }
+            }
+            if !usedByOtherWindow {
+                await sessions.discardAndRemove(prefix: request.path)
+            }
             request.retry()
         }
     }
@@ -2537,14 +2700,32 @@ final class WindowModel {
             return
         }
 
-        withAnimation(.snappy(duration: 0.22)) {
+        if currentDocument == path {
             if tabs.indices.contains(currentIndex) {
-                tabs[currentIndex].navigate(to: .document(path), display: display)
+                tabs[currentIndex].display = display
                 tabs[currentIndex].pathForwardStack.removeAll()
             }
+            retrySessionIfFailed(path)
+            return
         }
-        retrySessionIfFailed(path)
-        shared.pruneAllUnusedSessions()
+
+        leaveCurrentDocumentIfNeeded {
+            withAnimation(.snappy(duration: 0.22)) {
+                if self.tabs.indices.contains(self.currentIndex) {
+                    self.tabs[self.currentIndex].navigate(to: .document(path), display: display)
+                    self.tabs[self.currentIndex].pathForwardStack.removeAll()
+                }
+            }
+            self.retrySessionIfFailed(path)
+            self.shared.pruneAllUnusedSessions()
+        }
+    }
+
+    /// 打开指定文稿并定位到 1 基行号（供全文搜索命中条目跳转使用）。
+    func openFile(_ path: String, atOneBasedLine oneBasedLine: Int) {
+        let zeroBased = max(0, oneBasedLine - 1)
+        openFile(path)
+        jumpToHeading(line: zeroBased, inDocument: path)
     }
 
     private func retrySessionIfFailed(_ path: String) {
@@ -2649,9 +2830,10 @@ final class WindowModel {
 
     func triggerFindInCurrentDocument() {
         guard let doc = currentDocument else { return }
+        collapsePersistentFileSheet()
         // 窄屏的「更多」在常驻面板上。面板退场会结束输入，等它完全消失再交给系统查找框。
         pendingFindPath = doc
-        if usesSidebarLayout { presentPendingFind() }
+        if !isPersistentSheetMounted { presentPendingFind() }
     }
 
     func presentPendingFind() {
@@ -2663,13 +2845,17 @@ final class WindowModel {
 
     func jumpToHeading(line: Int, inDocument path: String) {
         guard let session = documentSession(for: path) else { return }
-        session.liveTopLine = Double(line)
+        let clamped = max(0, line)
+        session.setLiveTopLine(Double(clamped), for: windowID)
+        if !session.isLoaded {
+            session.setPendingJumpLine(clamped, windowID: windowID)
+        }
         if currentDisplay == .preview {
-            session.previewScrollHandler?(Double(line))
+            session.scrollPreview(toLine: Double(clamped), windowID: windowID)
         } else {
-            session.editorController(for: windowID, preferences: editorPreferences).scrollToZeroBasedLine(line, animated: false)
+            session.editorController(for: windowID, preferences: editorPreferences).scrollToZeroBasedLine(clamped, animated: false)
             if currentDisplay == .split {
-                session.previewScrollHandler?(Double(line))
+                session.scrollPreview(toLine: Double(clamped), windowID: windowID)
             }
         }
     }
@@ -2778,6 +2964,18 @@ final class WindowModel {
         }
     }
 
+    private func applyShiftedExternalWorkspaceNames() {
+        let shifted = store.consumeShiftedWorkspaceNames()
+        for pair in shifted {
+            for sessionPath in sessions.allSessionPaths() where WorkspacePathMigration.matches(sessionPath, prefix: pair.old) {
+                if let nextPath = WorkspacePathMigration.rewritten(sessionPath, from: pair.old, to: pair.new) {
+                    sessions.migrateActiveSession(from: sessionPath, to: nextPath)
+                }
+            }
+            shared.broadcastPathRewrite(from: pair.old, to: pair.new)
+        }
+    }
+
     func mountFolder(url: URL, replacingWorkspaceID: UUID?, revealAfterMount: Bool = false) {
         Task {
             do {
@@ -2785,6 +2983,7 @@ final class WindowModel {
                     await shared.waitForICloudStateResolution()
                 }
                 let ws = try await store.mountExternalFolder(url: url, replacingWorkspaceID: replacingWorkspaceID)
+                applyShiftedExternalWorkspaceNames()
                 setExpanded(ws.name, true)
                 setLocationSectionExpanded(ws.section, true)
                 revealTarget = ws.name
@@ -2814,6 +3013,7 @@ final class WindowModel {
                 return
             }
             shared.broadcastDeletedPrefix(name)
+            applyShiftedExternalWorkspaceNames()
         }
     }
 
@@ -3081,6 +3281,50 @@ final class WindowModel {
         return true
     }
 
+    /// 能不能把拷贝或剪切的项目粘贴到本机或 iCloud 工作区根目录（用于根目录散文稿的「在此处粘贴」）。
+    func canPasteFileTreeItem(intoRootICloud isICloud: Bool) -> Bool {
+        guard let item = fileClipboard,
+              store.isFile(item.path) || store.isFolder(item.path)
+        else { return false }
+        if isICloud && !store.isICloudContainerAvailable { return false }
+        if item.operation == .cut {
+            if store.isRootWorkspace(item.path) { return false }
+            let alreadyInTargetRoot = WorkspacePath.parent(of: item.path).isEmpty
+                && WorkspacePath.isICloudContainerPath(item.path) == isICloud
+                && !WorkspacePath.isDeviceScopePath(item.path)
+            if alreadyInTargetRoot { return false }
+        }
+        return true
+    }
+
+    func pasteFileTreeItem(intoRootICloud isICloud: Bool) {
+        guard let item = fileClipboard, canPasteFileTreeItem(intoRootICloud: isICloud) else { return }
+        switch item.operation {
+        case .cut:
+            fileClipboard = nil
+            if isICloud {
+                moveToICloudRoot(paths: [item.path])
+            } else {
+                moveToLocalRoot(paths: [item.path])
+            }
+        case .copy:
+            guard let url = store.transferURL(for: item.path) else { return }
+            let destination: CreateItemDestination = isICloud ? .iCloudDocumentsRoot : .appDocumentsRoot
+            Task {
+                do {
+                    try await prepareForTransfer(item.path, expectedURL: url)
+                    let created = try await store.importItems(from: [url], into: destination)
+                    if let first = created.first {
+                        setLocationSectionExpanded(isICloud ? .iCloud : .workspace, true)
+                        revealTarget = first
+                    }
+                } catch {
+                    showError(title: "粘贴失败", message: error.localizedDescription)
+                }
+            }
+        }
+    }
+
     /// 在此处粘贴：剪切的移过来，拷贝的拷过来；同名时都先问（替换、保留两者、跳过，作者定）。
     func pasteFileTreeItem(intoFolder destFolder: String) {
         guard let item = fileClipboard, canPasteFileTreeItem(intoFolder: destFolder) else { return }
@@ -3169,8 +3413,9 @@ final class WindowModel {
         dismissKeyboard()
         Task { [self] in
             do {
-                let presenter = await ShareSheetPresenter.readyPresenter(in: windowScene)
+                // 先下载与落盘再获取当前顶层 presenter，避免长时间下载后旧 presenter 失效导致共享表单静默失败
                 try await prepareForTransfer(path, expectedURL: url)
+                let presenter = await ShareSheetPresenter.readyPresenter(in: windowScene)
                 guard !hasOtherModalPresented else {
                     isPresentingShareSheet = false
                     return
@@ -3436,11 +3681,48 @@ final class WindowModel {
         {
             pendingUTF8ConvertPath = next
         }
+        if let item = fileClipboard,
+           let next = WorkspacePathMigration.rewritten(item.path, from: oldPrefix, to: newPrefix)
+        {
+            fileClipboard = FileClipboardItem(operation: item.operation, path: next)
+        }
+        if let sheet = activeSheet {
+            activeSheet = rewrittenSheet(sheet, from: oldPrefix, to: newPrefix)
+        }
+        if let sheet = pendingActiveSheet {
+            pendingActiveSheet = rewrittenSheet(sheet, from: oldPrefix, to: newPrefix)
+        }
+    }
+
+    private func rewrittenSheet(_ sheet: ActiveSheet, from oldPrefix: String, to newPrefix: String) -> ActiveSheet {
+        switch sheet {
+        case .settings:
+            return .settings
+        case .outline(let path):
+            return .outline(WorkspacePathMigration.rewritten(path, from: oldPrefix, to: newPrefix) ?? path)
+        case .stats(let path):
+            return .stats(WorkspacePathMigration.rewritten(path, from: oldPrefix, to: newPrefix) ?? path)
+        case .movePicker(let req):
+            let mapped = req.paths.map { WorkspacePathMigration.rewritten($0, from: oldPrefix, to: newPrefix) ?? $0 }
+            return mapped == req.paths ? sheet : .movePicker(MoveRequest(paths: mapped))
+        }
+    }
+
+    private func sheetMatches(_ sheet: ActiveSheet, predicate: (String) -> Bool) -> Bool {
+        switch sheet {
+        case .settings:
+            return false
+        case .outline(let path), .stats(let path):
+            return predicate(path)
+        case .movePicker(let req):
+            return req.paths.contains(where: predicate)
+        }
     }
 
     func cleanupWindowDeletedPrefix(_ prefix: String) {
         let matches: (String) -> Bool = { WorkspacePathMigration.matches($0, prefix: prefix) }
         for i in tabs.indices {
+            let previousPage = tabs[i].currentPage
             tabs[i].historyEntries = tabs[i].historyEntries.map { entry in
                 if case .document(let p) = entry.page, matches(p) {
                     return TabHistoryEntry(page: .startPage, display: .edit)
@@ -3448,6 +3730,9 @@ final class WindowModel {
                 return entry
             }
             tabs[i].pathForwardStack.removeAll(where: matches)
+            if previousPage != tabs[i].currentPage {
+                tabSnapshots.removeValue(forKey: tabs[i].id)
+            }
         }
         recentlyClosed.removeAll { tab in
             if let p = tab.documentPath, matches(p) { return true }
@@ -3462,6 +3747,10 @@ final class WindowModel {
             }
             recentlyClosed[i].pathForwardStack.removeAll(where: matches)
         }
+        if let sheet = activeSheet, sheetMatches(sheet, predicate: matches) { activeSheet = nil }
+        if let sheet = pendingActiveSheet, sheetMatches(sheet, predicate: matches) { pendingActiveSheet = nil }
+        if let item = fileClipboard, matches(item.path) { fileClipboard = nil }
+        if matches(lastOpenedFolder) { lastOpenedFolder = WorkspaceStore.defaultWorkspaceName }
         if let p = pendingConflictReloadPath, matches(p) { pendingConflictReloadPath = nil }
         if let p = pendingUTF8ConvertPath, matches(p) { pendingUTF8ConvertPath = nil }
     }
@@ -3474,6 +3763,9 @@ final class WindowModel {
         if let sheet = pendingActiveSheet, sheetReferencesICloud(sheet) {
             pendingActiveSheet = nil
         }
+        if let item = fileClipboard, WorkspacePath.isICloudContainerPath(item.path) {
+            fileClipboard = nil
+        }
         if let p = pendingConflictReloadPath, WorkspacePath.isICloudContainerPath(p) {
             pendingConflictReloadPath = nil
         }
@@ -3481,6 +3773,7 @@ final class WindowModel {
             pendingUTF8ConvertPath = nil
         }
         for i in tabs.indices {
+            let previousPage = tabs[i].currentPage
             tabs[i].historyEntries = tabs[i].historyEntries.map { entry in
                 if case .document(let p) = entry.page, WorkspacePath.isICloudContainerPath(p) {
                     return TabHistoryEntry(page: .startPage, display: .edit)
@@ -3488,6 +3781,9 @@ final class WindowModel {
                 return entry
             }
             tabs[i].pathForwardStack.removeAll(where: WorkspacePath.isICloudContainerPath)
+            if previousPage != tabs[i].currentPage {
+                tabSnapshots.removeValue(forKey: tabs[i].id)
+            }
         }
         recentlyClosed.removeAll { tab in
             if let p = tab.documentPath, WorkspacePath.isICloudContainerPath(p) { return true }
@@ -3508,20 +3804,14 @@ final class WindowModel {
     }
 
     private func sheetReferencesICloud(_ sheet: ActiveSheet) -> Bool {
-        switch sheet {
-        case .settings:
-            return false
-        case .outline(let path), .stats(let path):
-            return WorkspacePath.isICloudContainerPath(path)
-        case .movePicker(let req):
-            return req.paths.contains(where: WorkspacePath.isICloudContainerPath)
-        }
+        sheetMatches(sheet, predicate: WorkspacePath.isICloudContainerPath)
     }
 
     /// iCloud 状态落定后清理冷启动期间暂留的失效 `iCloud:` 标签页与历史记录。
     func pruneStaleICloudTabs() {
         var changed = false
         for i in tabs.indices {
+            let previousPage = tabs[i].currentPage
             let nextEntries = tabs[i].historyEntries.map { entry -> TabHistoryEntry in
                 if case .document(let p) = entry.page,
                    WorkspacePath.isICloudContainerPath(p),
@@ -3536,6 +3826,9 @@ final class WindowModel {
             tabs[i].historyEntries = nextEntries
             tabs[i].pathForwardStack.removeAll { p in
                 WorkspacePath.isICloudContainerPath(p) && !store.isFile(p) && !store.isFolder(p)
+            }
+            if previousPage != tabs[i].currentPage {
+                tabSnapshots.removeValue(forKey: tabs[i].id)
             }
         }
         recentlyClosed.removeAll { tab in
@@ -3557,16 +3850,50 @@ final class WindowModel {
         }
     }
 
+    /// 供冷启动尚未创建 WindowModel 时（如切换 Apple ID）直接清洗持久化的旧账号 iCloud 标签页与最近关闭记录。
+    static func scrubPersistedICloudTabs(in defaults: UserDefaults) {
+        guard let data = defaults.data(forKey: tabsKey),
+              let saved = try? JSONDecoder().decode(SavedTabsPayload.self, from: data)
+        else { return }
+        let scrubbedTabs = saved.tabs.map { tab -> BrowserTab in
+            var copy = tab
+            copy.historyEntries = copy.historyEntries.map { entry in
+                if case .document(let p) = entry.page, WorkspacePath.isICloudContainerPath(p) {
+                    return TabHistoryEntry(page: .startPage, display: .edit)
+                }
+                return entry
+            }
+            copy.pathForwardStack.removeAll(where: WorkspacePath.isICloudContainerPath)
+            return copy
+        }
+        let scrubbedClosed = saved.recentlyClosed?.compactMap { tab -> BrowserTab? in
+            if let p = tab.documentPath, WorkspacePath.isICloudContainerPath(p) { return nil }
+            var copy = tab
+            copy.historyEntries = copy.historyEntries.map { entry in
+                if case .document(let p) = entry.page, WorkspacePath.isICloudContainerPath(p) {
+                    return TabHistoryEntry(page: .startPage, display: .edit)
+                }
+                return entry
+            }
+            copy.pathForwardStack.removeAll(where: WorkspacePath.isICloudContainerPath)
+            return copy
+        }
+        let payload = SavedTabsPayload(tabs: scrubbedTabs, selectedID: saved.selectedID, recentlyClosed: scrubbedClosed)
+        if let encoded = try? JSONEncoder().encode(payload) {
+            defaults.set(encoded, forKey: tabsKey)
+        }
+    }
+
     func saveTabs() {
         guard persistsPrimaryTabs else { return }
         let payload = SavedTabsPayload(tabs: tabs, selectedID: selectedID, recentlyClosed: recentlyClosed)
         if let data = try? JSONEncoder().encode(payload) {
-            UserDefaults.standard.set(data, forKey: Self.tabsKey)
+            shared.defaults.set(data, forKey: Self.tabsKey)
         }
     }
 
     private func restoreTabs() {
-        guard let data = UserDefaults.standard.data(forKey: Self.tabsKey),
+        guard let data = shared.defaults.data(forKey: Self.tabsKey),
               let saved = try? JSONDecoder().decode(SavedTabsPayload.self, from: data),
               !saved.tabs.isEmpty
         else { return }

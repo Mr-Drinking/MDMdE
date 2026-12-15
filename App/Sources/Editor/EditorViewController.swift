@@ -523,6 +523,10 @@ final class EditorViewController: UIViewController,
     private func replaceDifferingRange(with newText: String, registerUndo: Bool) -> Bool {
         loadViewIfNeeded()
         guard !isTornDown else { return false }
+        // 若正在输入法组字，先提交/取消临时态再替换，避免破坏 markedText 范围
+        if textView.markedTextRange != nil {
+            textView.unmarkText()
+        }
         let old = textView.textStorage.string as NSString
         let new = newText as NSString
         let oldLength = old.length
@@ -599,6 +603,11 @@ final class EditorViewController: UIViewController,
         isTornDown = true
         NotificationCenter.default.removeObserver(self)
         onUserTextEdit = nil
+        onOpenLink = nil
+        onShowToast = nil
+        onSaveAttachment = nil
+        attachmentBlockedMessage = nil
+        imagePasteFormat = nil
         onTopLineChanged = nil
         onUserInteraction = nil
         onScrollChromeUpdate = nil
@@ -691,8 +700,10 @@ final class EditorViewController: UIViewController,
         let maxY = max(minY, textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom)
         // currentTopLine 在可见区还没越过正文上边距时一律报 0，反过来第 0 行就是滚到最顶上
         if line <= 0 { return minY }
-        let baseLine = Int(line.rounded(.down))
-        let fraction = CGFloat(line - Double(baseLine))
+        let maxLine = max(0, structureModule.lineIndex.lineCount - 1)
+        let clampedLine = min(line, Double(maxLine))
+        let baseLine = max(0, min(Int(clampedLine.rounded(.down)), maxLine))
+        let fraction = CGFloat(max(0, clampedLine - Double(baseLine)))
         let offset = min(structureModule.lineIndex.utf16Offset(forZeroBasedLine: baseLine), textView.textStorage.length)
         guard let location = storage.location(storage.documentRange.location, offsetBy: offset),
               let fragment = layoutManager.textLayoutFragment(for: location)
@@ -724,10 +735,11 @@ final class EditorViewController: UIViewController,
     func loadDocumentText(_ text: String, restoreCaret: Int?, restoreScrollY: CGFloat?) {
         loadViewIfNeeded()
         isProgrammaticReload = true
-        // 先于 textView.text 赋值重建跨段代码块/公式块/YAML 索引，避免首屏段落首次生成时漏掉底色
+        // 先于 textView.text 赋值重建跨段代码块/公式块/YAML 索引，避免首屏段落首次生成时漏掉底色；
+        // 随后通知其余模块重载，避免 DocumentStructureModule 重复解析整篇文档
         structureModule.resetIndex(for: text)
         textView.text = text
-        for module in modules {
+        for module in modules where !(module is DocumentStructureModule) {
             module.documentDidReload()
         }
         textView.undoManager?.removeAllActions()

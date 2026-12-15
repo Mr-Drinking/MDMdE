@@ -217,8 +217,16 @@ async function findBuild(request, appId, buildNumber) {
   return builds[0];
 }
 
+function parsePositiveLimit(raw) {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) {
+    fail(`--limit 必须是正整数，收到：${raw}`);
+  }
+  return n;
+}
+
 async function commandBuilds(request, app, options) {
-  const builds = await listBuilds(request, app.id, { limit: Number(options.limit) });
+  const builds = await listBuilds(request, app.id, { limit: parsePositiveLimit(options.limit) });
   if (builds.length === 0) {
     console.log('还没有上传过构建。');
     return;
@@ -279,7 +287,7 @@ async function commandNotes(request, app, buildNumber, options) {
     return;
   }
 
-  const text = readText(options.set).replaceAll('\r\n', '\n').trimEnd();
+  const text = readText(options.set).replace(/\r\n?/g, '\n').trimEnd();
   if (!text) fail('测试内容是空的。');
   const length = [...text].length;
   if (length > WHATS_NEW_LIMIT) fail(`测试内容 ${length} 字，超过上限 ${WHATS_NEW_LIMIT} 字。`);
@@ -293,7 +301,7 @@ async function commandNotes(request, app, buildNumber, options) {
   }
 
   const existing = build.localizations.find((item) => item.locale === locale);
-  const existingText = existing?.whatsNew.replaceAll('\r\n', '\n').trimEnd() ?? '';
+  const existingText = existing?.whatsNew.replace(/\r\n?/g, '\n').trimEnd() ?? '';
   if (existing && existingText && existingText !== text && !options.force && !options['dry-run']) {
     fail(
       `${buildTitle(build)} 已有不同的 ${locale} 测试内容（${[...existingText].length} 字），已拒绝覆盖（加 --force 强制覆盖）：\n---\n${existingText}\n---`,
@@ -322,9 +330,10 @@ async function commandNotes(request, app, buildNumber, options) {
 }
 
 async function commandFeedback(request, app, options) {
+  const limit = parsePositiveLimit(options.limit);
   const params = (fields) =>
     query({
-      limit: Number(options.limit),
+      limit,
       sort: '-createdDate',
       include: 'build',
       'fields[builds]': 'version,preReleaseVersion',
@@ -349,7 +358,7 @@ async function commandFeedback(request, app, options) {
   const entries = [
     ...screenshots.data.map((item) => ({ kind: '截图反馈', item, related: resolver(screenshots.included) })),
     ...crashes.data.map((item) => ({ kind: '崩溃反馈', item, related: resolver(crashes.included) })),
-  ].sort((a, b) => b.item.attributes.createdDate.localeCompare(a.item.attributes.createdDate));
+  ].sort((a, b) => (b.item.attributes.createdDate ?? '').localeCompare(a.item.attributes.createdDate ?? ''));
 
   if (entries.length === 0) {
     console.log('还没有测试员反馈。');

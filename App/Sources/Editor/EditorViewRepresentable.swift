@@ -101,9 +101,10 @@ final class EditorContainerController: UIViewController {
         let remaining = Self.liveClaims(of: editor).filter { $0.container !== self }
         Self.claims[key] = remaining.isEmpty ? nil : remaining
         let wasShownHere = editor.parent === self
+        let wasEditing = wasShownHere && editor.textView.isFirstResponder
         detachCurrentIfOwned()
         if wasShownHere, let next = remaining.last?.container {
-            next.show(editor)
+            next.show(editor, restoreFocus: wasEditing)
         }
     }
 
@@ -124,11 +125,14 @@ final class EditorContainerController: UIViewController {
     /// 同一时刻只让一个容器持有编辑器（审计第一节第 1 条）。UIKit 只在一种情况下抛
     /// UIViewControllerHierarchyInconsistency：子控制器没有父控制器，视图却还挂在别处。
     /// 所以清理按视图实际挂在哪里来做，不只看 parent。
-    func show(_ child: EditorViewController) {
+    func show(_ child: EditorViewController, restoreFocus: Bool = false) {
         if currentChild === child, child.parent === self, child.viewIfLoaded?.superview === view {
+            if restoreFocus {
+                restoreFocusIfNeeded(child, wasEditing: true)
+            }
             return
         }
-        let wasEditing = child.textView.isFirstResponder
+        let wasEditing = restoreFocus || child.textView.isFirstResponder
         detachCurrentIfOwned()
 
         if let previousParent = child.parent, previousParent !== self {

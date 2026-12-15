@@ -141,6 +141,8 @@ final class ICloudSyncService {
     private var resolveTask: Task<Void, Never>?
     private var debounceTask: Task<Void, Never>?
     private var pendingNeedsDiskRescan = false
+    /// 锁存「首次元数据收集已完成」事件，避免 250ms 防抖被后续 DidUpdate 取消或后台暂停时吞掉 `onInitialGatheringFinished`。
+    private var pendingInitialGatheringFinished = false
     private var deferredMetadataSnapshot: [String: ICloudItemAvailability]?
     private var metadataQuery: UncheckedQueryBox?
     private var identityObserver: NSObjectProtocol?
@@ -232,8 +234,10 @@ final class ICloudSyncService {
         refreshContainer()
     }
 
-    /// 在驱逐本地副本前立即停止后台元数据查询，避免驱逐过程中持续触发重扫与状态竞态。
+    /// 在驱逐本地副本前立即取消容器探测并停止后台元数据查询，避免关闭过程中继续触发重扫或转成 `.available`。
     func stopMetadataQueryImmediately() {
+        resolveTask?.cancel()
+        resolveTask = nil
         stopMetadataQuery()
     }
 
@@ -434,8 +438,18 @@ final class ICloudSyncService {
                 deferredMetadataSnapshot = nil
                 let shouldRescan = pendingNeedsDiskRescan
                 pendingNeedsDiskRescan = false
+                let fireInitialGather = pendingInitialGatheringFinished
+                pendingInitialGatheringFinished = false
                 metadataAvailabilityByPath = deferred
+                if fireInitialGather {
+                    hasFinishedInitialGathering = true
+                    onInitialGatheringFinished?()
+                }
                 onMetadataDidUpdate?(deferred, shouldRescan)
+            } else if pendingInitialGatheringFinished {
+                pendingInitialGatheringFinished = false
+                hasFinishedInitialGathering = true
+                onInitialGatheringFinished?()
             }
         } else if !state.isLoading && (!state.isDisabledByUser || !hasExplicitUserPreference) {
             // 用户可能刚去系统设置里打开了 iCloud 开关，或在别的设备/「文件」App 新建了 iCloud 文件夹，回到前台再探一次
@@ -513,6 +527,7 @@ final class ICloudSyncService {
         debounceTask?.cancel()
         debounceTask = nil
         pendingNeedsDiskRescan = false
+        pendingInitialGatheringFinished = false
         deferredMetadataSnapshot = nil
         hasFinishedInitialGathering = false
         for observer in queryObservers {
@@ -553,22 +568,24 @@ final class ICloudSyncService {
         if structuralOrCompletionChanged {
             pendingNeedsDiskRescan = true
         }
+        if marksInitialGatheringFinished {
+            pendingInitialGatheringFinished = true
+        }
         debounceTask?.cancel()
         debounceTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, let self else { return }
             if self.isMonitoringPaused {
                 self.deferredMetadataSnapshot = computed
-                if marksInitialGatheringFinished {
-                    self.hasFinishedInitialGathering = true
-                }
                 return
             }
             let shouldRescan = self.pendingNeedsDiskRescan
             self.pendingNeedsDiskRescan = false
+            let fireInitialGather = self.pendingInitialGatheringFinished
+            self.pendingInitialGatheringFinished = false
             self.deferredMetadataSnapshot = nil
             self.metadataAvailabilityByPath = computed
-            if marksInitialGatheringFinished {
+            if fireInitialGather {
                 self.hasFinishedInitialGathering = true
                 self.onInitialGatheringFinished?()
             }
@@ -908,6 +925,8 @@ final class ICloudSyncService {
                         }
                         if isDownloading {
                             initialErrorSignature = nil
+                            // `.icloud` 占位符与 dataless 文件下载期间 fileSize 往往不变，系统报告仍在下载时按活跃窗口续期（受 hardDeadline 封顶）
+                            inactivityDeadline = now.addingTimeInterval(timeoutSeconds)
                         }
                         if let dlError = values.ubiquitousItemDownloadingError {
                             let sig = errorSignature(for: dlError)
@@ -940,6 +959,8 @@ final class ICloudSyncService {
                         }
                         if isDownloading {
                             initialErrorSignature = nil
+                            // `.icloud` 占位符与 dataless 文件下载期间 fileSize 往往不变，系统报告仍在下载时按活跃窗口续期（受 hardDeadline 封顶）
+                            inactivityDeadline = now.addingTimeInterval(timeoutSeconds)
                         }
                         if let dlError = values.ubiquitousItemDownloadingError {
                             let sig = errorSignature(for: dlError)

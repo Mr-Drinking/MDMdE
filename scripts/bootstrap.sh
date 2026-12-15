@@ -4,7 +4,7 @@
 # Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 #
 # 在 Mac 上的一键检查：核对工具、重跑逻辑包单元测试与预览/语言服务验证。
-set -uo pipefail
+set -euo pipefail
 cd "$(dirname "$0")/.."
 
 need() { command -v "$1" >/dev/null 2>&1 && echo "  有   $1" || { echo "  缺少 $1  →  $2"; MISSING=1; }; }
@@ -15,7 +15,10 @@ need xcodebuild "安装 Xcode"
 need xcodegen   "brew install xcodegen"
 need node       "brew install node"
 need cmake      "brew install cmake（只有实验 04 需要）"
-[ "$MISSING" = 1 ] && echo "先装好缺少的工具再继续。"
+if [ "$MISSING" = 1 ]; then
+  echo "先装好缺少的工具再继续。"
+  exit 1
+fi
 
 echo; echo "1/3 逻辑包单元测试（Packages/MarkdownCore）"
 (cd Packages/MarkdownCore && swift test 2>&1 | tail -5)

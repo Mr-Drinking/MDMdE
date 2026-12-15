@@ -154,7 +154,13 @@ struct StartPageView: View {
                     }) {
                         groupedCard {
                             ForEach(Array(model.recent.enumerated()), id: \.element) { index, path in
-                                StartPageDocumentRow(path: path) { model.openFile(path) }
+                                StartPageDocumentRow(path: path) {
+                                    if model.store.isPossiblyPendingICloudPath(path) {
+                                        model.showToast("正在连接iCloud，请稍候…")
+                                    } else {
+                                        model.openFile(path)
+                                    }
+                                }
                                     .contextMenu {
                                         Button("在新标签页中打开", systemImage: "plus.square.on.square") {
                                             model.openFile(path, inNewTab: true)

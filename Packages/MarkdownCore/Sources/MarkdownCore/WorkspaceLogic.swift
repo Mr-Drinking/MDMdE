@@ -185,25 +185,16 @@ public enum WorkspacePath {
         guard !trimmed.isEmpty else { return nil }
 
         // 拒绝带 scheme 的外部链接（如 https://、mailto:、tel:、sms:、javascript:）
-        if let colonIdx = trimmed.firstIndex(of: ":") {
-            let prefix = trimmed[..<colonIdx]
-            if !prefix.isEmpty,
-               !prefix.contains("/"),
-               let first = prefix.unicodeScalars.first,
-               (first.value >= 0x41 && first.value <= 0x5A) || (first.value >= 0x61 && first.value <= 0x7A),
-               prefix.unicodeScalars.allSatisfy({
-                   ($0.value >= 0x41 && $0.value <= 0x5A)
-                       || ($0.value >= 0x61 && $0.value <= 0x7A)
-                       || ($0.value >= 0x30 && $0.value <= 0x39)
-                       || $0 == "+" || $0 == "." || $0 == "-"
-               })
-            {
-                return nil
-            }
+        if Self.hasExternalURIScheme(trimmed) {
+            return nil
         }
 
         let decoded = trimmed.removingPercentEncoding ?? trimmed
         guard !decoded.isEmpty else { return nil }
+        // 解码后再校验一次协议头与非法冒号，防止 `iCloud%3A...` / `Device%3A...` 绕过跨作用域隔离
+        if Self.hasExternalURIScheme(decoded) {
+            return nil
+        }
 
         let parentPath = parent(of: documentPath)
         if parentPath.isEmpty {
@@ -218,7 +209,9 @@ public enum WorkspacePath {
                     guard !parts.isEmpty else { return nil }
                     parts.removeLast()
                 default:
-                    parts.append(String(component))
+                    let seg = String(component)
+                    guard !seg.contains(":") else { return nil }
+                    parts.append(seg)
                 }
             }
             guard !parts.isEmpty else { return nil }
@@ -239,10 +232,28 @@ public enum WorkspacePath {
                 guard parts.count > 1 else { return nil }
                 parts.removeLast()
             default:
-                parts.append(String(component))
+                let seg = String(component)
+                guard !seg.contains(":") else { return nil }
+                parts.append(seg)
             }
         }
         return parts.first == workspace ? parts.joined(separator: "/") : nil
+    }
+
+    private static func hasExternalURIScheme(_ text: String) -> Bool {
+        guard let colonIdx = text.firstIndex(of: ":") else { return false }
+        let prefix = text[..<colonIdx]
+        guard !prefix.isEmpty,
+              !prefix.contains("/"),
+              let first = prefix.unicodeScalars.first,
+              (first.value >= 0x41 && first.value <= 0x5A) || (first.value >= 0x61 && first.value <= 0x7A)
+        else { return false }
+        return prefix.unicodeScalars.allSatisfy {
+            ($0.value >= 0x41 && $0.value <= 0x5A)
+                || ($0.value >= 0x61 && $0.value <= 0x7A)
+                || ($0.value >= 0x30 && $0.value <= 0x39)
+                || $0 == "+" || $0 == "." || $0 == "-"
+        }
     }
 
     /// 把逻辑路径中已存在的各级父文件夹规范成索引里真实的大小写，避免新建文稿时造出仅大小写不同的平行目录。
@@ -365,16 +376,33 @@ public enum LocalLinkMatch: Equatable, Sendable {
         // 避免对目录本身、工作区根路径（如链接 `/` 或 `.`）或只读的「外部文稿」建议必败的新建路径
         let resolvedWorkspace = WorkspacePath.workspace(of: resolved)
         let isExternalDocs = WorkspacePath.stripScopePrefix(resolvedWorkspace) == "外部文稿"
-        let resolvedToFolderOrRoot = folders.contains(resolved)
+        let resolvedToFolderOrRoot = FileNameCollisionRules.containsCaseInsensitively(resolved, in: folders)
             || (!WorkspacePath.parent(of: sourcePath).isEmpty && !resolved.contains("/"))
         if isExternalDocs || resolvedToFolderOrRoot {
             return .missing(suggestedPath: nil)
         }
-        let segments = resolved.split(separator: "/").map { WorkspacePath.stripScopePrefix(String($0)) }
-        guard !segments.isEmpty, segments.allSatisfy({ FileTreeCreateRules.isValidItemName($0) }) else {
+        // 只对首段剥离与源文稿一致的作用域前缀，其余段严禁包含 `:`
+        let rawSegments = resolved.split(separator: "/").map(String.init)
+        guard !rawSegments.isEmpty else {
+            return .missing(suggestedPath: nil)
+        }
+        let sourceIsICloud = WorkspacePath.isICloudContainerPath(sourcePath)
+        let sourceIsDevice = WorkspacePath.isDeviceScopePath(sourcePath)
+        guard WorkspacePath.isICloudContainerPath(resolved) == sourceIsICloud,
+              WorkspacePath.isDeviceScopePath(resolved) == sourceIsDevice
+        else {
+            return .missing(suggestedPath: nil)
+        }
+        let segments: [String] = rawSegments.enumerated().map { idx, seg in
+            idx == 0 ? WorkspacePath.stripScopePrefix(seg) : seg
+        }
+        guard segments.allSatisfy({ FileTreeCreateRules.isValidItemName($0) }) else {
             return .missing(suggestedPath: nil)
         }
         let rawSuggested = (resolved as NSString).pathExtension.isEmpty ? "\(resolved).md" : resolved
+        if FileNameCollisionRules.containsCaseInsensitively(rawSuggested, in: folders) {
+            return .missing(suggestedPath: nil)
+        }
         let suggested = WorkspacePath.canonicalizingExistingAncestors(of: rawSuggested, folders: folders)
         return .missing(suggestedPath: suggested)
     }

@@ -26,7 +26,7 @@ final class WritingToolsModule: EditorModule {
             return overlap.length > 0 ? overlap : nil
         }
 
-        // 行内代码、公式、自动链接整段排除；Markdown 链接只排除 `](网址)` 部分，链接文字仍可改写
+        // 行内代码、公式、自动链接整段排除；Markdown 链接排除 `[`/`![` 与 `](网址)` 语法标记，链接文字仍可改写
         let ns = textView.textStorage.string as NSString
         var location = max(0, enclosingRange.location)
         let end = min(ns.length, NSMaxRange(enclosingRange))
@@ -36,19 +36,21 @@ final class WritingToolsModule: EditorModule {
             guard !structure.index.codeBlocks.isCode(at: paragraph.location) else { continue }
             let parsed = structure.parsedParagraph(text: ns.substring(with: paragraph), at: paragraph.location)
             for span in parsed.spans {
-                let local: NSRange
+                let locals: [NSRange]
                 switch span.kind {
                 case .codeSpan, .mathSpan, .htmlCode, .htmlKeyboard, .autolink:
-                    local = span.wholeRange
+                    locals = [span.wholeRange]
                 case .link:
-                    local = span.closeMarkerRange
+                    locals = [span.openMarkerRange, span.closeMarkerRange]
                 default:
                     continue
                 }
-                let absolute = NSRange(location: paragraph.location + local.location, length: local.length)
-                let overlap = NSIntersectionRange(absolute, enclosingRange)
-                if overlap.length > 0 {
-                    ranges.append(overlap)
+                for local in locals where local.length > 0 {
+                    let absolute = NSRange(location: paragraph.location + local.location, length: local.length)
+                    let overlap = NSIntersectionRange(absolute, enclosingRange)
+                    if overlap.length > 0 {
+                        ranges.append(overlap)
+                    }
                 }
             }
         }

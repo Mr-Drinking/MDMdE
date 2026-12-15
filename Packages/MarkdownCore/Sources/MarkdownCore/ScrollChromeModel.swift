@@ -11,7 +11,7 @@
 // 没搬的：统计、变速、缩放、强制全屏、「滚动时改滚动视图大小」那一路。
 // 起始死区（collapseThreshold）按本项目的收起节奏启用：顶栏完全展开时，往下滚先吃掉死区再开始缩，往回滚展开不设死区。
 //
-// 以下是 Chromium 的版权声明与许可证（BSD-3-Clause），移植的部分照它分发；全文另见 THIRD-PARTY-NOTICES.md：
+// 以下是 Chromium 的版权声明与许可证（BSD-3-Clause），移植的部分照它分发；App 内声明见 LegalInfoView.swift：
 //
 // Copyright 2015 The Chromium Authors
 //

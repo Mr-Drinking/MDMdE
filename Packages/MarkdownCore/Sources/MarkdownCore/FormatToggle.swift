@@ -85,10 +85,15 @@ public enum FormatToggle {
                 let start = max(existing.contentRange.location, safeSel.location) - openLen
                 let end = min(NSMaxRange(existing.contentRange), NSMaxRange(safeSel)) - openLen
                 let length = max(0, end - start)
-                newSel = NSRange(
-                    location: existing.wholeRange.location + max(0, start - existing.wholeRange.location),
-                    length: length == 0 ? existing.contentRange.length : length
-                )
+                if length == 0 {
+                    // 选区完全落在定界符上（如只选中闭合 `**`）：取消强调后选中整段去掉标记的正文
+                    newSel = NSRange(location: existing.wholeRange.location, length: existing.contentRange.length)
+                } else {
+                    newSel = NSRange(
+                        location: existing.wholeRange.location + max(0, start - existing.wholeRange.location),
+                        length: length
+                    )
+                }
             }
             return FormatEdit(replaceRange: existing.wholeRange, replacement: content, newSelection: newSel)
         }
@@ -217,7 +222,21 @@ public enum FormatToggle {
             return FormatEdit(replaceRange: safeSel, replacement: "``", newSelection: NSRange(location: safeSel.location + 1, length: 0))
         }
 
-        let inner = ns.substring(with: safeSel)
+        // 排除末尾换行符，避免跨段选区把 `\n`/`\r` 一起包进反引号
+        var wrapRange = safeSel
+        while wrapRange.length > 0 {
+            let lastUnit = ns.character(at: NSMaxRange(wrapRange) - 1)
+            if lastUnit == 0x0A || lastUnit == 0x0D {
+                wrapRange.length -= 1
+            } else {
+                break
+            }
+        }
+        guard wrapRange.length > 0 else {
+            return FormatEdit(replaceRange: safeSel, replacement: "``", newSelection: NSRange(location: safeSel.location + 1, length: 0))
+        }
+
+        let inner = ns.substring(with: wrapRange)
         // 如果内容包含反引号，自动选择比最长连续反引号多 1 个的定界符
         var maxRun = 0
         var run = 0
@@ -234,8 +253,8 @@ public enum FormatToggle {
         let open = needsSpacePad ? "\(ticks) " : ticks
         let close = needsSpacePad ? " \(ticks)" : ticks
         let replacement = open + inner + close
-        let newSel = NSRange(location: safeSel.location + (open as NSString).length, length: safeSel.length)
-        return FormatEdit(replaceRange: safeSel, replacement: replacement, newSelection: newSel)
+        let newSel = NSRange(location: wrapRange.location + (open as NSString).length, length: wrapRange.length)
+        return FormatEdit(replaceRange: wrapRange, replacement: replacement, newSelection: newSel)
     }
 
     // MARK: - 块级前缀切换（标题 / 引用 / 列表，互斥替换）
@@ -315,12 +334,13 @@ public enum FormatToggle {
         guard idx < ns.length else { return nil }
         let rest = ns.substring(from: idx)
 
-        // 标题 `# `..`###### `（允许多个空格或仅 `#`）
+        // 标题 `# `..`###### `（允许多个空格或仅 `#`；按标量检查换行，避开 Swift Character 把 `\r\n` 合并）
         if rest.hasPrefix("#") {
             let count = rest.prefix(while: { $0 == "#" }).count
             let afterHashes = rest.dropFirst(count)
+            let nextScalar = afterHashes.unicodeScalars.first
             if (1...6).contains(count),
-               (afterHashes.isEmpty || afterHashes.first == " " || afterHashes.first == "\t" || afterHashes.first == "\n" || afterHashes.first == "\r")
+               (nextScalar == nil || nextScalar == " " || nextScalar == "\t" || nextScalar == "\n" || nextScalar == "\r")
             {
                 let wsCount = afterHashes.prefix(while: { $0 == " " || $0 == "\t" }).count
                 return (.heading(count), NSRange(location: 0, length: idx + count + wsCount))
@@ -515,6 +535,13 @@ public enum FormatToggle {
         let ns = text as NSString
         guard ns.length > 0 else { return nil }
         let safeCaret = min(max(0, caretOffset), ns.length)
+        // 光标停在文末尾换行之后的全新空行上，不属于上方表格
+        if safeCaret == ns.length, ns.length > 0 {
+            let lastUnit = ns.character(at: ns.length - 1)
+            if lastUnit == 0x0A || lastUnit == 0x0D {
+                return nil
+            }
+        }
         let probeOffset = min(safeCaret, max(0, ns.length - 1))
 
         var tableRange = ns.lineRange(for: NSRange(location: probeOffset, length: 0))

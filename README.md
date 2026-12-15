@@ -2,7 +2,7 @@
 
 一个面向写作的、iOS / iPadOS 原生纯 Markdown 编辑器：工作区是普通文件夹，主界面参照 Safari 的标签页，支持 GFM 实时预览，并计划在后续阶段内置 Git（libgit2）。不做终端。
 
-当前处于**阶段 1（写作核心，v0.2.x）**，正式工程已可构建并已开始在 TestFlight 测试；完整路线图见 `docs/roadmap.md`，范围与对照见 `docs/scope.md`，技术决策见 `docs/decisions.md`，命名约定见 `docs/naming.md`。
+当前处于**阶段 1（写作核心，v0.3.x）**，正式工程已可构建并已开始在 TestFlight 测试；完整路线图见 `docs/roadmap.md`，范围与对照见 `docs/scope.md`，技术决策见 `docs/decisions.md`，命名约定见 `docs/naming.md`。
 
 ## 当前功能（阶段 1）
 
@@ -11,7 +11,9 @@
 - **Safari 式标签页与主界面**：常驻文件面板（窄屏）/ 系统侧边栏（宽屏）、顶栏随滚动连续收成小胶囊、标签页总览重排与截图开合过渡、起始页、大纲与字数统计。
 - **GFM 预览**：离线 `WKWebView` 管线（markdown-it、MathJax 4 + NewCM 字体、去掉 ELK 的 Mermaid、highlight.js、DOMPurify）；宽屏与横屏默认左右并排且双向滚动同步，竖屏同标签页切换。
 
-**阶段 2 计划**：链接语言服务（路径/锚点补全、改名同步引用、断链与反向链接）、内置 Git（libgit2，HTTPS 克隆/提交/推送/拉取/分支/储藏/逐块冲突解决/词级 Diff/SSH 签名）。
+**阶段 1 待补项**：链接语言服务（路径/锚点补全、改名同步引用、断链与反向链接）、iPhone Duo 适配与英文本地化。
+
+**阶段 2 计划**：内置 Git（libgit2，HTTPS 克隆/提交/推送/拉取/分支/储藏/逐块冲突解决/词级 Diff/SSH 签名）。
 
 ## 本地构建与测试
 
@@ -89,7 +91,7 @@ MDMdE/
 ├── Packages/
 │   └── MarkdownCore/         纯 Swift 逻辑包（无 UIKit 依赖）：强调规则、行内解析、格式切换、表格、
 │                             列表续行、字数统计、编码归一化、大纲、代码块范围、富文本复制、工作区路径、
-│                             附件规则、顶栏滚动模型与法律信息整理，带 170+ 项单元测试
+│                             附件规则、顶栏滚动模型与法律信息整理，带 200+ 项单元测试
 ├── docs/
 │   ├── naming.md             名称、副标题、包名的约定
 │   ├── scope.md              范围与 Xed-Editor 对照
@@ -100,6 +102,7 @@ MDMdE/
 │   ├── feature-backlog.md    后续功能排期
 │   ├── paper-lessons.md      参考文章要点
 │   ├── audit-v0.1.9.md       v0.1.9 审查清单
+│   ├── audit-v0.3.2-35.md    v0.3.2-35 审计与修复记录
 │   └── research/             调研原始笔记（英文，含来源）
 ├── spikes/                   阶段 0 及界面对比实验（01–08，其中 02 预览管线产物暂由正式工程直接引用）
 ├── samples/                  测试文档：全特性样例、CJK 强调用例、10 万字长文

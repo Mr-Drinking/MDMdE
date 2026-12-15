@@ -22,17 +22,16 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
     static let scheme = "mdmde-preview"
     static let origin = "mdmde-preview://app/"
 
-    let distRoot: URL
-    private let resolvedDistRoot: URL
+    let distRoot: URL?
+    private let resolvedDistRoot: URL?
+    var allowRemoteMedia = false
     private var active: [ObjectIdentifier: PreviewCancelFlag] = [:]
     private let ioQueue = DispatchQueue(label: "mdmde.preview.scheme.io", qos: .userInitiated)
 
     override init() {
-        guard let dist = Bundle.main.url(forResource: "dist", withExtension: nil) else {
-            fatalError("App包缺少dist预览资源目录")
-        }
+        let dist = Bundle.main.url(forResource: "dist", withExtension: nil)
         self.distRoot = dist
-        self.resolvedDistRoot = dist.resolvingSymlinksInPath().standardizedFileURL
+        self.resolvedDistRoot = dist?.resolvingSymlinksInPath().standardizedFileURL
         super.init()
     }
 
@@ -46,11 +45,12 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
 
-        // index.html 允许按当前文稿的「允许加载远程图片」开关动态放宽 img-src / media-src
+        // index.html 仅在宿主显式允许且请求带 ?remote=1 时放宽 img-src / media-src
         if file.lastPathComponent == "index.html",
            let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         {
-            let allowRemote = components.queryItems?.contains(where: { $0.name == "remote" && $0.value == "1" }) ?? false
+            let queryAllowsRemote = components.queryItems?.contains(where: { $0.name == "remote" && $0.value == "1" }) ?? false
+            let allowRemote = self.allowRemoteMedia && queryAllowsRemote
             serveIndexHTML(file: file, url: url, allowRemote: allowRemote, task: task, id: id)
             return
         }
@@ -115,13 +115,17 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     private func resolve(_ url: URL) -> URL? {
-        guard url.scheme == Self.scheme, url.host() == "app" else { return nil }
+        guard let resolvedDistRoot, url.scheme == Self.scheme, url.host() == "app" else { return nil }
         let rawPath = url.path(percentEncoded: false)
         let parts = rawPath.split(separator: "/").map(String.init)
         guard !parts.isEmpty, !parts.contains(".."), !parts.contains(".") else { return nil }
         guard WorkspaceStore.hasExactCasePath(relativeComponents: parts, under: resolvedDistRoot) else { return nil }
         let candidate = resolvedDistRoot.appending(path: parts.joined(separator: "/")).resolvingSymlinksInPath().standardizedFileURL
         guard PreviewSchemeSupport.isPath(candidate, insideRoot: resolvedDistRoot) else { return nil }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir), !isDir.boolValue else {
+            return nil
+        }
         return candidate
     }
 }
@@ -133,7 +137,7 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
     static let scheme = "mdmde-asset"
     static let origin = "mdmde-asset://ws/"
 
-    private static let allowedExtensions: Set<String> = [
+    nonisolated static let allowedExtensions: Set<String> = [
         "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "bmp", "ico", "svg", "tif", "tiff",
         "mp4", "m4v", "mov", "webm", "mp3", "m4a", "wav", "ogg", "aac", "flac",
     ]
@@ -144,7 +148,7 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
     var isICloudWorkspace = false
 
     private var active: [ObjectIdentifier: PreviewCancelFlag] = [:]
-    private let ioQueue = DispatchQueue(label: "mdmde.preview.asset.io", qos: .userInitiated)
+    private let ioQueue = DispatchQueue(label: "mdmde.preview.asset.io", qos: .userInitiated, attributes: .concurrent)
 
     func baseURL(for documentDirectoryURL: URL?) -> String {
         guard let root = workspaceRootURL ?? fallbackDocumentDirectoryURL else {
@@ -350,10 +354,15 @@ private enum PreviewSchemeSupport {
                         completionBox.call()
                         return
                     }
-                    // 下载到位后再次复核真实路径（防止云端下载物化出指向工作区外的符号链接）
+                    // 下载到位后再次复核真实路径、非常规目录与媒体扩展名白名单（防止云端下载物化出指向非媒体文件或工作区外的符号链接）
+                    let serveURL: URL
+                    let serveMime: String
                     if let canonicalRoot {
                         let resolvedReady = readyURL.resolvingSymlinksInPath().standardizedFileURL
-                        guard isPath(resolvedReady, insideRoot: canonicalRoot) else {
+                        var isDir: ObjCBool = false
+                        let existsAndNotDir = FileManager.default.fileExists(atPath: resolvedReady.path, isDirectory: &isDir) && !isDir.boolValue
+                        let allowedExt = WorkspaceAssetSchemeHandler.allowedExtensions.contains(resolvedReady.pathExtension.lowercased())
+                        guard isPath(resolvedReady, insideRoot: canonicalRoot), existsAndNotDir, allowedExt else {
                             completionBox.call()
                             boxedTask.task.didReceive(
                                 HTTPURLResponse(url: url, statusCode: 403, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "0"])!
@@ -361,10 +370,15 @@ private enum PreviewSchemeSupport {
                             boxedTask.task.didFinish()
                             return
                         }
+                        serveURL = resolvedReady
+                        serveMime = mimeType(for: resolvedReady.pathExtension)
+                    } else {
+                        serveURL = readyURL
+                        serveMime = mime
                     }
                     streamReadyLocalFile(
-                        readyURL,
-                        mime: mime,
+                        serveURL,
+                        mime: serveMime,
                         boxedTask: boxedTask,
                         url: url,
                         rangeHeader: rangeHeader,
@@ -694,6 +708,9 @@ private struct SendableSchemeTask: @unchecked Sendable {
 }
 
 private nonisolated enum PreviewByteRange: Sendable {
+    /// 开放式 Range 请求（`bytes=N-`）单次 206 响应窗口上限（4 MiB），避免大视频一次性灌爆 WebContent 进程内存并阻塞尾部 moov 探测。
+    private static let maxOpenEndedWindow: Int64 = 4 * 1024 * 1024
+
     case none
     case unsatisfiable
     case bytes(Int64, Int64)
@@ -710,7 +727,10 @@ private nonisolated enum PreviewByteRange: Sendable {
             return .bytes(max(0, size - suffix), size - 1)
         }
         guard let first = Int64(left), first < size else { return .unsatisfiable }
-        if right.isEmpty { return .bytes(first, size - 1) }
+        if right.isEmpty {
+            let cappedLast = min(size - 1, first + maxOpenEndedWindow - 1)
+            return .bytes(first, cappedLast)
+        }
         guard let last = Int64(right), last >= first else { return .unsatisfiable }
         return .bytes(first, min(last, size - 1))
     }
@@ -798,7 +818,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
             top: max(0, scrollIndicatorTopInset),
             left: 0,
             bottom: max(0, scrollIndicatorBottomInset),
-            right: 0
+            right: max(0, trailingContentInset)
         )
         webView.scrollView.bouncesZoom = false
         webView.scrollView.minimumZoomScale = 1.0
@@ -810,11 +830,14 @@ struct GFMPreviewWebView: UIViewRepresentable {
         coord.webView = webView
         // 网页视图的滚动视图允许另设代理（WebKit 自己的代理另存一份），顶栏收起要知道按下、松手、停稳
         webView.scrollView.delegate = coord
+        let registeredPath = documentPath
         onRegisterSnapshotProvider? { [weak coord] quality in
-            coord?.captureWebViewSnapshot(quality)
+            guard let coord, coord.activeDocumentPath == registeredPath else { return nil }
+            return coord.captureWebViewSnapshot(quality)
         }
         onRegisterScrollToLineHandler? { [weak coord] line in
-            coord?.scrollToLine(line)
+            guard let coord, coord.activeDocumentPath == registeredPath else { return }
+            coord.scrollToLine(line)
         }
         onRegisterReloadHandler? { [weak coord] in
             coord?.manualReloadAfterCrash()
@@ -831,11 +854,14 @@ struct GFMPreviewWebView: UIViewRepresentable {
         coord.assetHandler?.isICloudWorkspace = isICloudWorkspace
         webView.overrideUserInterfaceStyle = theme.uiStyle
 
+        let registeredPath = documentPath
         onRegisterSnapshotProvider? { [weak coord] quality in
-            coord?.captureWebViewSnapshot(quality)
+            guard let coord, coord.activeDocumentPath == registeredPath else { return nil }
+            return coord.captureWebViewSnapshot(quality)
         }
         onRegisterScrollToLineHandler? { [weak coord] line in
-            coord?.scrollToLine(line)
+            guard let coord, coord.activeDocumentPath == registeredPath else { return }
+            coord.scrollToLine(line)
         }
 
         let bg = EditorPreferences.previewBackgroundColor(usesOLEDBlack: usesOLEDBlack)
@@ -843,13 +869,23 @@ struct GFMPreviewWebView: UIViewRepresentable {
         webView.scrollView.backgroundColor = bg
         let indTop = max(0, scrollIndicatorTopInset)
         let indBottom = max(0, scrollIndicatorBottomInset)
+        let indRight = max(0, trailingContentInset)
         if abs(webView.scrollView.verticalScrollIndicatorInsets.top - indTop) > 0.5
             || abs(webView.scrollView.verticalScrollIndicatorInsets.bottom - indBottom) > 0.5
+            || abs(webView.scrollView.verticalScrollIndicatorInsets.right - indRight) > 0.5
         {
-            webView.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: indTop, left: 0, bottom: indBottom, right: 0)
+            webView.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: indTop, left: 0, bottom: indBottom, right: indRight)
         }
 
+        let switchedDocument = coord.handleDocumentSwitchIfNeeded(to: documentPath, initialLine: initialLine)
         if coord.loadedRemoteMedia != allowRemoteMedia {
+            if !switchedDocument {
+                coord.preserveScrollLineForShellReload()
+            }
+            coord.loadPreviewShell(allowRemoteMedia: allowRemoteMedia)
+            return
+        }
+        if switchedDocument && coord.needsShellReload {
             coord.loadPreviewShell(allowRemoteMedia: allowRemoteMedia)
             return
         }
@@ -870,6 +906,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         coordinator.cancelPendingRender()
+        webView.stopLoading()
+        webView.scrollView.delegate = nil
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "preview", contentWorld: .defaultClient)
@@ -889,6 +927,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
         const y = window.scrollY + anchorOffset();
         let prev = null, prevLine = 0, next = null, nextLine = 0;
         for (const el of els) {
+          if (el.closest && el.closest('section.footnotes')) continue;
           const line = Number(el.getAttribute('data-line'));
           if (Number.isNaN(line)) continue;
           if (topOf(el) <= y + 0.5) { prev = el; prevLine = line; }
@@ -936,7 +975,11 @@ struct GFMPreviewWebView: UIViewRepresentable {
         event.preventDefault();
         if (href.startsWith('#')) {
           let el = null;
-          try { el = document.getElementById(decodeURIComponent(href.slice(1))); } catch (e) {}
+          try {
+            const id = decodeURIComponent(href.slice(1));
+            el = document.getElementById(id)
+              || (typeof CSS !== 'undefined' && CSS.escape ? document.querySelector(`[name="${CSS.escape(id)}"]`) : null);
+          } catch (e) {}
           if (el) {
             window.scrollTo({ top: Math.max(0, topOf(el) - anchorOffset()), behavior: 'smooth' });
           }
@@ -956,6 +999,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
 
         private var isPageReady = false
         private(set) var loadedRemoteMedia = false
+        private(set) var activeDocumentPath: String
         private var lastBaseURL: String = ""
         private var lastRenderedDocumentPath: String = ""
         private var lastRenderedRevision: Int = -1
@@ -970,10 +1014,33 @@ struct GFMPreviewWebView: UIViewRepresentable {
         private var renderTask: Task<Void, Never>?
         private var consecutiveCrashCount = 0
 
+        var needsShellReload: Bool {
+            !isPageReady && webView?.isLoading != true
+        }
+
         init(_ parent: GFMPreviewWebView) {
             self.parent = parent
+            self.activeDocumentPath = parent.documentPath
             self.lastReportedTopLine = parent.initialLine
             self.loadedRemoteMedia = parent.allowRemoteMedia
+        }
+
+        /// 切换文稿时复位上一篇留下的崩溃计数、目标同步行与滚动基线，避免串稿或熔断横幅卡死在新文稿上。
+        func handleDocumentSwitchIfNeeded(to nextPath: String, initialLine: Double) -> Bool {
+            guard activeDocumentPath != nextPath else { return false }
+            activeDocumentPath = nextPath
+            lastSyncedLine = nil
+            lastReportedTopLine = initialLine
+            if consecutiveCrashCount > 0 {
+                consecutiveCrashCount = 0
+                parent.onCrashLimitReached?(false)
+            }
+            return true
+        }
+
+        /// 同文稿切换远程媒体放行开关重载外壳前，保留当前已读行号。
+        func preserveScrollLineForShellReload() {
+            lastSyncedLine = lastReportedTopLine
         }
 
         func cancelPendingRender() {
@@ -985,6 +1052,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
             cancelPendingRender()
             isPageReady = false
             loadedRemoteMedia = allowRemoteMedia
+            schemeHandler?.allowRemoteMedia = allowRemoteMedia
             lastBaseURL = ""
             lastRenderedDocumentPath = ""
             lastRenderedRevision = -1
@@ -1004,21 +1072,29 @@ struct GFMPreviewWebView: UIViewRepresentable {
         }
 
         func updateBaseIfNeeded() {
-            guard isPageReady, let assetHandler else { return }
+            guard isPageReady, let assetHandler, let webView else { return }
             let nextBase = assetHandler.baseURL(for: parent.documentDirectoryURL)
             guard nextBase != lastBaseURL else { return }
             lastBaseURL = nextBase
-            let escaped = nextBase
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "'", with: "\\'")
-            webView?.evaluateJavaScript("MDPreview.setBase('\(escaped)'); 0", in: nil, in: .page, completionHandler: nil)
+            webView.callAsyncJavaScript(
+                "MDPreview.setBase(base); return 0;",
+                arguments: ["base": nextBase],
+                in: nil,
+                in: .page,
+                completionHandler: nil
+            )
         }
 
         /// 滚到源码第 line 行（带小数）。并排时跟着编辑区滚走这里，和编辑区那一头（`EditorViewController.syncScroll`）
         /// 做的事一样：正在惯性滚动的先停下，再滚到位；页面上的程序滚动不回报位置（ignoreScrollUntil）。
         /// 发不发、多小的变化不发，由 ScrollSyncLogic 统一管，这里只略过完全相同的行号。
         func scrollToLine(_ line: Double) {
-            guard isPageReady, let webView, line.isFinite else { return }
+            guard line.isFinite else { return }
+            guard isPageReady, let webView else {
+                // 外壳尚未就绪时暂存目标行，待首次渲染到位后立即跳过去
+                lastSyncedLine = line
+                return
+            }
             if let lastSyncedLine, abs(lastSyncedLine - line) < 0.0005 { return }
             lastSyncedLine = line
             let scrollView = webView.scrollView
@@ -1124,6 +1200,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 return
             }
             if navigationAction.targetFrame?.isMainFrame == true,
+               navigationAction.navigationType == .other,
                url.scheme == PreviewSchemeHandler.scheme,
                url.host() == "app",
                url.path == "/index.html"
@@ -1174,8 +1251,15 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 let openAction = UIAction(title: "打开链接", image: UIImage(systemName: "arrow.up.right.square")) { _ in
                     self?.parent.onOpenLink(href, nil)
                 }
+                let copyText: String
+                if href.lowercased().hasPrefix(WorkspaceAssetSchemeHandler.origin) {
+                    let stripped = String(href.dropFirst(WorkspaceAssetSchemeHandler.origin.count))
+                    copyText = stripped.removingPercentEncoding ?? stripped
+                } else {
+                    copyText = href
+                }
                 let copyAction = UIAction(title: "拷贝链接", image: UIImage(systemName: "doc.on.doc")) { _ in
-                    UIPasteboard.general.string = href
+                    UIPasteboard.general.string = copyText
                 }
                 // 指向工作区里别的文稿的链接（经 <base> 解析成 mdmde-asset://）另给一种打开方式
                 var children: [UIMenuElement] = [openAction]
@@ -1222,6 +1306,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 parent.onRemoteMediaDetected?(remoteCount)
             case "scroll":
                 if let line = (dict["line"] as? NSNumber)?.doubleValue {
+                    lastSyncedLine = nil
                     lastReportedTopLine = line
                     parent.onScrollToLine?(line)
                 }
@@ -1241,6 +1326,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            lastSyncedLine = nil
             parent.onUserBeganScrolling?()
             parent.onScrollChromeUpdate?(ScrollChromeSample(.dragBegan, scrollView: scrollView))
         }

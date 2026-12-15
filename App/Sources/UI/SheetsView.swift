@@ -185,12 +185,7 @@ struct MovePickerSheet: View {
     @Environment(WindowModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
-    private var movingContainsGit: Bool {
-        request.paths.contains { path in
-            guard model.store.isFolder(path), let url = model.store.url(for: path) else { return false }
-            return WorkspaceStore.containsGitDirectory(at: url)
-        }
-    }
+    @State private var movingContainsGit = true
 
     private var candidateFolders: [String] {
         model.store.allFoldersSorted.filter { folder in
@@ -292,12 +287,25 @@ struct MovePickerSheet: View {
                 }
 
                 if !deviceFolders.isEmpty {
-                    Section(model.store.localDevicePrefix) {
+                    Section(WorkspaceSection.device.sectionTitle(localDeviceName: model.store.localDevicePrefix)) {
                         ForEach(deviceFolders, id: \.self) { folder in
                             folderRow(folder)
                         }
                     }
                 }
+            }
+            .task(id: request.id) {
+                let folderURLs = request.paths.compactMap { path -> URL? in
+                    guard model.store.isFolder(path) else { return nil }
+                    return model.store.url(for: path)
+                }
+                guard !folderURLs.isEmpty else {
+                    movingContainsGit = false
+                    return
+                }
+                movingContainsGit = await Task.detached(priority: .userInitiated) {
+                    folderURLs.contains { WorkspaceStore.containsGitDirectory(at: $0) }
+                }.value
             }
             .overlay {
                 if candidateFolders.isEmpty && !canMoveToLocalRoot && !canMoveToICloudRoot {
@@ -777,8 +785,6 @@ struct SettingsSheet: View {
             } message: {
                 Text("关闭后，已下载到这台设备上的iCloud文稿将被移除。云端和其他设备上的文件不会受到影响，你仍可在“文件”App中查看，随时可以重新打开。")
             }
-            .onAppear { isSheetVisible = true }
-            .onDisappear { isSheetVisible = false }
             .alert(
                 "无法关闭iCloud云盘",
                 isPresented: Binding(
@@ -793,6 +799,8 @@ struct SettingsSheet: View {
                 }
             }
         }
+        .onAppear { isSheetVisible = true }
+        .onDisappear { isSheetVisible = false }
     }
 
     private func fontSizeOffsetText(_ offset: Double) -> String {

@@ -711,6 +711,25 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
   见 `docs/pitfalls.md`「导航栏、列表、菜单与玻璃」），只测了「列表的选中跟着高亮走」「回车的动作打开高亮的那一篇」；外接键盘上的实际手感、
   双真机上的冲突复核**尚未在真机验收（未验证）**。
 
+**2026-12-16 补：同一篇文稿在各个窗口里的状态收成一个结构体（作者定做，修复重构计划 3A 补）。**
+- **做法**：`DocumentSession` 原来替每个窗口记的东西散在十个按 `windowID` 索引的集合里（编辑器、编辑器载入过文字没有、取编辑器的先后、回调、
+  预览的滚动通道和截图通道、滚动同步、编辑区顶行、仅预览时滚到的行、待跳转的行）。现在是一张表 `windows: [UUID: WindowState]`，
+  一个窗口一份 `WindowState`；窗口关了或不再开着，`releaseEditorController(for:)` 把整份丢掉。以后要新加按窗口记的东西，加成 `WindowState` 的一个属性。
+- **为什么**：原来两个释放函数各自手工清十个集合，`releaseEditorControllers(notIn:)` 找过期窗口时只看其中四个；加第十一个集合时漏清一处，编译器不会提醒。
+- **「最近用过的窗口」**：原来是一个按先后排的数组，现在是每个窗口身上的序号（`editorAccessStamp`，每取一次编辑器加一），最大的那个就是；
+  窗口整份丢掉时序号一起没了，不用另外维护。提示交给谁、会话认哪个编辑器里的文字、默认的光标位置和截图，规则都没变。
+- **唯一改了的行为**：只在这篇文稿上留下过滚动位置的窗口（没有编辑器、没登记回调、也没接预览）关掉以后，修剪时一样清掉；原来这一种留在会话里不清。
+  现有的调用点都先登记回调再写滚动位置，实际没有看到漏清的窗口，这一条是把口子堵上。
+- **改这张表时的规矩**：Swift 对类的属性做独占访问检查，一句话正在改 `windows`（比如 `windows[id]?.scrollSync.topLineDidChange(…)`）的时候，
+  不能在这句话里调编辑器的方法或任何回调：它们会回来读写同一张表。要调就先把编辑器或回调取到局部变量里（`scrollPreview(toLine:windowID:)`、
+  `existingEditorController(for:)` 都是先取再调）。整张表清空时先换成空表，旧表出了函数才销毁。会不会真的触发独占访问的运行时错误**没有实测**，是按语言规则预防的。
+- **验证状态**：先补了 11 条多窗口用例（`DocumentSessionWindowTests`，这部分原来没有测试）：旧实现上 10 条通过，「只留下滚动位置的窗口」那条失败；新实现上全过。
+  `MDMdEModelTests` 连跑 2 轮 258/258（每轮 129 条，iPhone 13 mini，iOS 27.3 模拟器）。界面回归用例挑了走这条路的五条：iPhone 13 mini 上
+  `testOverviewReordersAcrossRowsAndKeepsSelection`、`testRotateWhileTypingKeepsContent`，`iPad Air 13-inch (M4)` 上
+  `testSwitchingBetweenEditAndSplitTabsOfSameDocument`、`testBothPanesDriveChromeAndSplitIsOmittedFromWideMenu`、
+  `testIPadLandscapeSplitPreviewAfterKeyboardAndFindDoesNotCrash`，都通过（`iPad Pro 13-inch (M5)` 当时开着，没有动它）。Debug、Release 模拟器构建零警告。
+  iPad 上两个窗口同开一篇文稿只有模型层的用例，界面测试开不了第二个窗口，**没有在界面上看过**；真机**未验证**。
+
 ## ADR-008 最低系统：只支持 iOS / iPadOS 27.2 及以后（已定）
 
 **结论。** 部署目标是 iOS / iPadOS 27.2。2026-12-06 从 27.0 提上来，理由见下面「为什么是 27.2」。

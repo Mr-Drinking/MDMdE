@@ -76,49 +76,73 @@ final class DocumentSession {
     var remoteMediaCount = 0
     var lastSaveError: String?
 
-    /// 按窗口隔离的实时顶部源码行号、全屏预览行号、截图与滚动通道（避免多窗口同开一篇文稿互相抢占）。
-    @ObservationIgnored private var liveTopLineByWindow: [UUID: Double] = [:]
-    @ObservationIgnored private var previewScrolledLineByWindow: [UUID: Double] = [:]
-    @ObservationIgnored private var previewSnapshotProviders: [UUID: (TabSnapshotQuality) -> TabContentSnapshot?] = [:]
-    @ObservationIgnored private var previewScrollHandlers: [UUID: (Double) -> Void] = [:]
-    @ObservationIgnored private var scrollSyncByWindow: [UUID: ScrollSyncLogic] = [:]
-    @ObservationIgnored private var pendingJumpLineByWindow: [UUID: Int] = [:]
-
-    /// 按窗口隔离的回调表（多窗口同开同一文稿时，关闭先开的窗口不影响其余窗口的链接、提示与保存错误通知）。
+    /// 链接、提示、保存失败交给哪个窗口处理（多窗口同开同一文稿时，关闭先开的窗口不影响其余窗口的链接、提示与保存错误通知）。
     private struct WindowCallbacks {
         let onOpenLink: (String, String, Bool?) -> Void
         let onShowToast: (String) -> Void
         let onSaveError: (String) -> Void
     }
-    @ObservationIgnored private var windowCallbacks: [UUID: WindowCallbacks] = [:]
+
+    /// 一个窗口在这篇文稿上的全部状态。同一篇文稿在几个窗口里开着时各记各的，互不抢占；
+    /// 窗口关了或不再开着这篇文稿时整份一起丢掉（`releaseEditorController(for:)`），不会有哪一项漏清。
+    /// 要新加按窗口记的东西就加在这里，不要另开一个按 `windowID` 索引的集合。
+    ///
+    /// 改这张表的那一句里不要调编辑器的方法或任何回调：它们会回来读写同一张表，而同一时刻只能有一处在改它。
+    /// 要调就先把编辑器或回调取到局部变量里（`existingEditorController(for:)`、`scrollPreview(toLine:windowID:)` 都是先取再调）。
+    private struct WindowState {
+        /// 这个窗口自己保活的编辑器，取过（`editorController(for:preferences:onScrollChromeUpdate:)`）才有。
+        var editor: EditorViewController?
+        /// 编辑器已经载入过文稿的文字。文稿还没打开完就建好的编辑器，等打开完再载入。
+        var editorHasText = false
+        /// 这个窗口最近一次取编辑器是第几次；没取过为 nil。最大的那个窗口就是「最近用过的」（`mostRecentEditorWindowID`）。
+        var editorAccessStamp: Int?
+        /// 这个窗口登记的回调；没登记为 nil。
+        var callbacks: WindowCallbacks?
+        /// 让这个窗口的预览滚到某一行；预览接上才有。
+        var previewScrollHandler: ((Double) -> Void)?
+        /// 截这个窗口的预览画面；预览接上才有。
+        var previewSnapshotProvider: ((TabSnapshotQuality) -> TabContentSnapshot?)?
+        /// 并排时编辑区和预览谁带谁滚。
+        var scrollSync = ScrollSyncLogic()
+        /// 编辑区最近的顶行（0 基源码行号，带小数）。
+        var liveTopLine: Double = 0
+        /// 仅预览时预览自己滚到的行；没有为 nil。
+        var previewScrolledLine: Double?
+        /// 文稿载入完、编辑器接上以后要跳到的行，用过就清。
+        var pendingJumpLine: Int?
+    }
+    @ObservationIgnored private var windows: [UUID: WindowState] = [:]
+    /// 发给 `WindowState.editorAccessStamp` 的最后一个号，只增不减。
+    @ObservationIgnored private var lastEditorAccessStamp = 0
 
     func liveTopLine(for windowID: UUID) -> Double {
-        liveTopLineByWindow[windowID] ?? 0
+        windows[windowID]?.liveTopLine ?? 0
     }
 
     func setLiveTopLine(_ line: Double, for windowID: UUID) {
-        liveTopLineByWindow[windowID] = line
+        windows[windowID, default: WindowState()].liveTopLine = line
     }
 
     func previewScrolledLine(for windowID: UUID) -> Double? {
-        previewScrolledLineByWindow[windowID]
+        windows[windowID]?.previewScrolledLine
     }
 
     /// 预览新建或换到这篇文稿时从哪一行开始（修复重构计划 2B）：这个窗口刚才在仅预览里滚到的那一行；没有就按这个窗口
     /// 编辑区此刻的顶行，编辑区还没建好或没排版时用它最近报过的顶行。只读：不新建编辑器、不改窗口的访问顺序。
     func previewStartLine(for windowID: UUID) -> Double {
-        if let line = previewScrolledLineByWindow[windowID] { return line }
-        if let controller = editorControllers[windowID], controller.isViewLoaded, loadedControllerIDs.contains(windowID) {
+        guard let window = windows[windowID] else { return 0 }
+        if let line = window.previewScrolledLine { return line }
+        if let controller = window.editor, controller.isViewLoaded, window.editorHasText {
             return controller.currentTopLine
         }
-        return liveTopLineByWindow[windowID] ?? 0
+        return window.liveTopLine
     }
 
     func setPreviewScrolledLine(_ line: Double?, for windowID: UUID) {
         if let line {
-            previewScrolledLineByWindow[windowID] = line
+            windows[windowID, default: WindowState()].previewScrolledLine = line
         } else {
-            previewScrolledLineByWindow.removeValue(forKey: windowID)
+            windows[windowID]?.previewScrolledLine = nil
         }
     }
 
@@ -127,17 +151,17 @@ final class DocumentSession {
         for windowID: UUID
     ) {
         if let provider {
-            previewSnapshotProviders[windowID] = provider
+            windows[windowID, default: WindowState()].previewSnapshotProvider = provider
         } else {
-            previewSnapshotProviders.removeValue(forKey: windowID)
+            windows[windowID]?.previewSnapshotProvider = nil
         }
     }
 
     func setPreviewScrollHandler(_ handler: ((Double) -> Void)?, for windowID: UUID) {
         if let handler {
-            previewScrollHandlers[windowID] = handler
+            windows[windowID, default: WindowState()].previewScrollHandler = handler
         } else {
-            previewScrollHandlers.removeValue(forKey: windowID)
+            windows[windowID]?.previewScrollHandler = nil
         }
     }
 
@@ -147,60 +171,45 @@ final class DocumentSession {
         onShowToast: @escaping (String) -> Void,
         onSaveError: @escaping (String) -> Void
     ) {
-        windowCallbacks[windowID] = WindowCallbacks(
+        windows[windowID, default: WindowState()].callbacks = WindowCallbacks(
             onOpenLink: onOpenLink,
             onShowToast: onShowToast,
             onSaveError: onSaveError
         )
     }
 
+    /// 链接、提示、保存失败交给哪个窗口：指名的窗口登记过回调就给它；否则给最近取过编辑器的窗口；它也没登记，就随便给一个登记过的。
+    /// 一个都没有返回 nil，调用方改用建会话时给的那几个回调。
+    private func callbacks(preferring preferredWindowID: UUID?) -> WindowCallbacks? {
+        if let preferredWindowID, let callbacks = windows[preferredWindowID]?.callbacks { return callbacks }
+        if let topID = mostRecentEditorWindowID(), let callbacks = windows[topID]?.callbacks { return callbacks }
+        return windows.values.lazy.compactMap(\.callbacks).first
+    }
+
     private func notifyOpenLink(_ raw: String, from path: String, inNewTab: Bool?, preferredWindowID: UUID? = nil) {
-        if let preferredWindowID, let cb = windowCallbacks[preferredWindowID] {
-            cb.onOpenLink(raw, path, inNewTab)
-            return
+        if let callbacks = callbacks(preferring: preferredWindowID) {
+            callbacks.onOpenLink(raw, path, inNewTab)
+        } else {
+            onOpenLink(raw, path, inNewTab)
         }
-        if let topID = controllerAccessOrder.last, let cb = windowCallbacks[topID] {
-            cb.onOpenLink(raw, path, inNewTab)
-            return
-        }
-        if let any = windowCallbacks.values.first {
-            any.onOpenLink(raw, path, inNewTab)
-            return
-        }
-        onOpenLink(raw, path, inNewTab)
     }
 
     func notifyShowToast(_ message: String, preferredWindowID: UUID? = nil) {
-        if let preferredWindowID, let cb = windowCallbacks[preferredWindowID] {
-            cb.onShowToast(message)
-            return
+        if let callbacks = callbacks(preferring: preferredWindowID) {
+            callbacks.onShowToast(message)
+        } else {
+            onShowToast(message)
         }
-        if let topID = controllerAccessOrder.last, let cb = windowCallbacks[topID] {
-            cb.onShowToast(message)
-            return
-        }
-        if let any = windowCallbacks.values.first {
-            any.onShowToast(message)
-            return
-        }
-        onShowToast(message)
     }
 
     private func notifySaveError(_ message: String) {
-        if let topID = controllerAccessOrder.last, let cb = windowCallbacks[topID] {
-            cb.onSaveError(message)
-            return
+        if let callbacks = callbacks(preferring: nil) {
+            callbacks.onSaveError(message)
+        } else {
+            onSaveError(message)
         }
-        if let any = windowCallbacks.values.first {
-            any.onSaveError(message)
-            return
-        }
-        onSaveError(message)
     }
 
-    @ObservationIgnored private var editorControllers: [UUID: EditorViewController] = [:]
-    @ObservationIgnored private var controllerAccessOrder: [UUID] = []
-    @ObservationIgnored private var loadedControllerIDs: Set<UUID> = []
     @ObservationIgnored private var activeText: String = ""
     @ObservationIgnored private var isSyncingPeerController = false
     @ObservationIgnored private var knownDiskModificationDate: Date?
@@ -361,9 +370,10 @@ final class DocumentSession {
 
     /// 编辑器里此刻的文字：最近用过的那个窗口的编辑器建好了就从它那里取，顺手记进 `activeText`。
     func latestTextSnapshot() -> String {
-        if let topID = controllerAccessOrder.last,
-           let top = editorControllers[topID],
-           loadedControllerIDs.contains(topID),
+        if let topID = mostRecentEditorWindowID(),
+           let window = windows[topID],
+           let top = window.editor,
+           window.editorHasText,
            top.isViewLoaded
         {
             activeText = top.currentText
@@ -380,24 +390,24 @@ final class DocumentSession {
         onScrollChromeUpdate: ((ScrollChromeSample) -> Void)? = nil
     ) -> EditorViewController {
         defaultPreferences = preferences
-        touchWindowAccess(windowID)
+        noteEditorAccess(by: windowID)
 
-        if let existing = editorControllers[windowID] {
+        if let existing = existingEditorController(for: windowID) {
             existing.updatePreferences(preferences)
             if let onScrollChromeUpdate {
                 existing.onScrollChromeUpdate = onScrollChromeUpdate
             }
             if isLoaded {
-                if !loadedControllerIDs.contains(windowID) {
+                if windows[windowID]?.editorHasText != true {
                     existing.loadDocumentText(
                         activeText,
                         restoreCaret: pendingSnapshot?.caretOffset,
                         restoreScrollY: pendingSnapshot.map { CGFloat($0.scrollY) }
                     )
                     existing.setEditable(canEdit)
-                    loadedControllerIDs.insert(windowID)
+                    windows[windowID]?.editorHasText = true
                 }
-                if let jumpLine = pendingJumpLineByWindow.removeValue(forKey: windowID) {
+                if let jumpLine = takePendingJumpLine(for: windowID) {
                     existing.scrollToZeroBasedLine(jumpLine, animated: false)
                 }
             }
@@ -408,11 +418,11 @@ final class DocumentSession {
         controller.onUserTextEdit = { [weak self, weak controller] in
             guard let self, let controller else { return }
             // 在编辑区打字：由编辑区带预览滚
-            self.scrollSyncByWindow[windowID, default: ScrollSyncLogic()].userDidInteract(with: .editor)
+            self.windows[windowID]?.scrollSync.userDidInteract(with: .editor)
             self.handleUserTextEdit(from: windowID, controller: controller)
         }
         controller.onUserInteraction = { [weak self] in
-            self?.scrollSyncByWindow[windowID, default: ScrollSyncLogic()].userDidInteract(with: .editor)
+            self?.windows[windowID]?.scrollSync.userDidInteract(with: .editor)
         }
         controller.onOpenLink = { [weak self] raw, inNewTab in
             guard let self else { return }
@@ -432,18 +442,15 @@ final class DocumentSession {
         }
         controller.onTopLineChanged = { [weak self] line in
             guard let self else { return }
-            self.liveTopLineByWindow[windowID] = line
+            self.windows[windowID]?.liveTopLine = line
             // 编辑区领头时带预览走；编辑区是被预览带着滚的时候，这里不回传
-            var sync = self.scrollSyncByWindow[windowID] ?? ScrollSyncLogic()
-            let target = sync.topLineDidChange(line, on: .editor)
-            self.scrollSyncByWindow[windowID] = sync
-            if let target {
-                self.previewScrollHandlers[windowID]?(target)
+            if let target = self.windows[windowID]?.scrollSync.topLineDidChange(line, on: .editor) {
+                self.scrollPreview(toLine: target, windowID: windowID)
             }
         }
         controller.onScrollChromeUpdate = onScrollChromeUpdate
 
-        editorControllers[windowID] = controller
+        windows[windowID, default: WindowState()].editor = controller
         if isLoaded {
             controller.loadDocumentText(
                 activeText,
@@ -451,8 +458,8 @@ final class DocumentSession {
                 restoreScrollY: pendingSnapshot.map { CGFloat($0.scrollY) }
             )
             controller.setEditable(canEdit)
-            loadedControllerIDs.insert(windowID)
-            if let jumpLine = pendingJumpLineByWindow.removeValue(forKey: windowID) {
+            windows[windowID]?.editorHasText = true
+            if let jumpLine = takePendingJumpLine(for: windowID) {
                 controller.scrollToZeroBasedLine(jumpLine, animated: false)
             }
         }
@@ -460,95 +467,106 @@ final class DocumentSession {
     }
 
     func existingEditorController(for windowID: UUID) -> EditorViewController? {
-        editorControllers[windowID]
+        windows[windowID]?.editor
     }
 
     // MARK: 并排时的双向滚动（按 windowID 隔离，避免多窗口同开一篇文稿互相抢滚）
 
     /// 用户开始拖动预览：从这时起由预览带编辑区滚。
     func previewUserDidInteract(windowID: UUID) {
-        var sync = scrollSyncByWindow[windowID] ?? ScrollSyncLogic()
-        sync.userDidInteract(with: .preview)
-        scrollSyncByWindow[windowID] = sync
+        windows[windowID, default: WindowState()].scrollSync.userDidInteract(with: .preview)
     }
 
     /// 并排时预览报来它顶端的源码行号：预览领头就让这个窗口的编辑区跟过去。
     func previewTopLineDidChange(_ line: Double, windowID: UUID) {
-        var sync = scrollSyncByWindow[windowID] ?? ScrollSyncLogic()
-        let target = sync.topLineDidChange(line, on: .preview)
-        scrollSyncByWindow[windowID] = sync
+        let target = windows[windowID, default: WindowState()].scrollSync.topLineDidChange(line, on: .preview)
         guard let target else { return }
-        liveTopLineByWindow[windowID] = target
-        editorControllers[windowID]?.syncScroll(toTopLine: target)
+        windows[windowID]?.liveTopLine = target
+        existingEditorController(for: windowID)?.syncScroll(toTopLine: target)
     }
 
     /// 进入并排时由编辑区领头（人是从编辑区点开预览的）。
     func resetScrollSync(for windowID: UUID) {
-        scrollSyncByWindow[windowID] = ScrollSyncLogic()
+        windows[windowID, default: WindowState()].scrollSync = ScrollSyncLogic()
     }
 
     /// 直接触发指定窗口的预览滚动（大纲跳转、并排对齐等）。
     func scrollPreview(toLine line: Double, windowID: UUID) {
-        previewScrollHandlers[windowID]?(line)
+        // 先取出来再调：预览滚动以后会回报位置，那时还要读写这个窗口的状态
+        let handler = windows[windowID]?.previewScrollHandler
+        handler?(line)
     }
 
     func setPendingJumpLine(_ zeroBasedLine: Int, windowID: UUID) {
-        pendingJumpLineByWindow[windowID] = max(0, zeroBasedLine)
-        liveTopLineByWindow[windowID] = Double(max(0, zeroBasedLine))
+        let line = max(0, zeroBasedLine)
+        windows[windowID, default: WindowState()].pendingJumpLine = line
+        windows[windowID]?.liveTopLine = Double(line)
+    }
+
+    /// 取走这个窗口要跳到的行（只用一次）。
+    private func takePendingJumpLine(for windowID: UUID) -> Int? {
+        guard let line = windows[windowID]?.pendingJumpLine else { return nil }
+        windows[windowID]?.pendingJumpLine = nil
+        return line
     }
 
     func updatePreferences(_ preferences: EditorPreferences) {
         defaultPreferences = preferences
-        for controller in editorControllers.values {
+        for (_, controller) in windowEditors {
             controller.updatePreferences(preferences)
         }
     }
 
+    /// 这个窗口不再展示这篇文稿：拆掉它的编辑器，它在这篇文稿上记的东西整份丢掉。
     func releaseEditorController(for windowID: UUID) {
-        if let controller = editorControllers.removeValue(forKey: windowID) {
+        // 先只摘下编辑器再拆，拆完才丢其余的：和收成一个结构体之前的先后一样
+        if let controller = windows[windowID]?.editor {
+            windows[windowID]?.editor = nil
             controller.teardown()
         }
-        loadedControllerIDs.remove(windowID)
-        controllerAccessOrder.removeAll { $0 == windowID }
-        windowCallbacks.removeValue(forKey: windowID)
-        previewScrollHandlers.removeValue(forKey: windowID)
-        previewSnapshotProviders.removeValue(forKey: windowID)
-        scrollSyncByWindow.removeValue(forKey: windowID)
-        liveTopLineByWindow.removeValue(forKey: windowID)
-        previewScrolledLineByWindow.removeValue(forKey: windowID)
-        pendingJumpLineByWindow.removeValue(forKey: windowID)
+        windows.removeValue(forKey: windowID)
     }
 
+    /// 只留还开着的窗口，其余窗口在这篇文稿上的状态全部释放。
     func releaseEditorControllers(notIn activeWindowIDs: Set<UUID>) {
-        let stale = Set(editorControllers.keys)
-            .union(windowCallbacks.keys)
-            .union(previewScrollHandlers.keys)
-            .union(previewSnapshotProviders.keys)
-            .filter { !activeWindowIDs.contains($0) }
+        let stale = windows.keys.filter { !activeWindowIDs.contains($0) }
         for id in stale {
             releaseEditorController(for: id)
         }
     }
 
     func releaseAllEditorControllers() {
-        for controller in editorControllers.values {
+        for (_, controller) in windowEditors {
             controller.teardown()
         }
-        editorControllers.removeAll()
-        loadedControllerIDs.removeAll()
-        controllerAccessOrder.removeAll()
-        windowCallbacks.removeAll()
-        previewScrollHandlers.removeAll()
-        previewSnapshotProviders.removeAll()
-        scrollSyncByWindow.removeAll()
-        liveTopLineByWindow.removeAll()
-        previewScrolledLineByWindow.removeAll()
-        pendingJumpLineByWindow.removeAll()
+        // 先换成空表，旧表出了这个函数才销毁：编辑器和各个回调销毁的时候，这张表不在修改当中
+        let released = windows
+        windows = [:]
+        withExtendedLifetime(released) {}
     }
 
-    private func touchWindowAccess(_ windowID: UUID) {
-        controllerAccessOrder.removeAll { $0 == windowID }
-        controllerAccessOrder.append(windowID)
+    /// 记下这个窗口刚取了编辑器：它成为「最近用过的窗口」。
+    private func noteEditorAccess(by windowID: UUID) {
+        lastEditorAccessStamp += 1
+        windows[windowID, default: WindowState()].editorAccessStamp = lastEditorAccessStamp
+    }
+
+    /// 最近取过编辑器的窗口：没指名时提示交给它，会话认的「此刻的文字」、默认的光标位置和截图也取它的编辑器。
+    /// `havingEditor` 为真时只在编辑器还在的窗口里找（编辑器正在拆的那一刻，窗口还在、编辑器已经摘下）。
+    private func mostRecentEditorWindowID(havingEditor: Bool = false) -> UUID? {
+        var latest: (windowID: UUID, stamp: Int)?
+        for (windowID, state) in windows {
+            guard let stamp = state.editorAccessStamp, !havingEditor || state.editor != nil else { continue }
+            if latest.map({ stamp > $0.stamp }) ?? true {
+                latest = (windowID, stamp)
+            }
+        }
+        return latest?.windowID
+    }
+
+    /// 各窗口现有的编辑器。返回的是这一刻的一份：遍历途中编辑器回报位置、改这些窗口的状态，不影响遍历。
+    private var windowEditors: [(windowID: UUID, editor: EditorViewController)] {
+        windows.compactMap { windowID, state in state.editor.map { (windowID, $0) } }
     }
 
     // MARK: - 写盘闸门与能否编辑
@@ -568,7 +586,7 @@ final class DocumentSession {
     private func updateWriteGateAndEditableState() {
         document.isWriteBlocked = isClosed || hasExternalConflict || requiresUTF8Conversion || wasDeletedRemotely
         let resignKeyboard = isClosed || hasExternalConflict || requiresUTF8Conversion || wasDeletedRemotely || closingTask != nil || isResolvingConflict
-        for controller in editorControllers.values {
+        for (_, controller) in windowEditors {
             controller.setEditable(canEdit, resignsFirstResponderIfDisabled: resignKeyboard)
         }
     }
@@ -652,17 +670,17 @@ final class DocumentSession {
             legacyEncodingName = document.detectedLegacyEncodingName
             requiresUTF8Conversion = document.isLossyOrLegacy
 
-            for (windowID, controller) in editorControllers {
+            for (windowID, controller) in windowEditors {
                 controller.loadDocumentText(
                     loaded,
                     restoreCaret: snapshot?.caretOffset,
                     restoreScrollY: snapshot.map { CGFloat($0.scrollY) }
                 )
                 controller.setEditable(canEdit)
-                loadedControllerIDs.insert(windowID)
-                if let jumpLine = pendingJumpLineByWindow.removeValue(forKey: windowID) {
+                windows[windowID]?.editorHasText = true
+                if let jumpLine = takePendingJumpLine(for: windowID) {
                     controller.scrollToZeroBasedLine(jumpLine, animated: false)
-                    previewScrollHandlers[windowID]?(Double(jumpLine))
+                    scrollPreview(toLine: Double(jumpLine), windowID: windowID)
                 }
             }
             isLoaded = true
@@ -858,8 +876,9 @@ final class DocumentSession {
 
     /// 抓取纯内容区域页面截图。
     func captureContentSnapshot(display: DocDisplay, windowID: UUID, quality: TabSnapshotQuality) -> TabContentSnapshot? {
-        let controller = editorControllers[windowID] ?? controllerAccessOrder.last.flatMap { editorControllers[$0] }
-        let previewProvider = previewSnapshotProviders[windowID]
+        let controller = existingEditorController(for: windowID)
+            ?? mostRecentEditorWindowID().flatMap { existingEditorController(for: $0) }
+        let previewProvider = windows[windowID]?.previewSnapshotProvider
         switch display {
         case .preview:
             return previewProvider?(quality)
@@ -876,8 +895,8 @@ final class DocumentSession {
     }
 
     func viewportSnapshot(for windowID: UUID? = nil) -> SavedViewportSnapshot {
-        let targetID = windowID ?? controllerAccessOrder.last
-        guard let id = targetID, let controller = editorControllers[id] else {
+        let targetID = windowID ?? mostRecentEditorWindowID()
+        guard let id = targetID, let controller = existingEditorController(for: id) else {
             return pendingSnapshot ?? SavedViewportSnapshot(caretOffset: 0, scrollY: 0)
         }
         return SavedViewportSnapshot(
@@ -1062,8 +1081,9 @@ final class DocumentSession {
         guard isLoaded, canEdit, newText != latestTextSnapshot() else { return }
         mutationRevision += 1
         activeText = newText
-        let primaryID = controllerAccessOrder.last(where: { editorControllers[$0] != nil }) ?? editorControllers.keys.first
-        for (windowID, controller) in editorControllers {
+        let editors = windowEditors
+        let primaryID = mostRecentEditorWindowID(havingEditor: true) ?? editors.first?.windowID
+        for (windowID, controller) in editors {
             if windowID == primaryID {
                 controller.applyBatchReplacementPreservingUndo(newText)
             } else {
@@ -1090,9 +1110,10 @@ final class DocumentSession {
         document.noteUserEdit()
 
         // 同步到同一篇文稿在其他窗口里打开的编辑器
-        if editorControllers.count > 1 {
+        let editors = windowEditors
+        if editors.count > 1 {
             isSyncingPeerController = true
-            for (peerID, peer) in editorControllers where peerID != windowID {
+            for (peerID, peer) in editors where peerID != windowID {
                 peer.syncTextFromPeerWindow(latest)
             }
             isSyncingPeerController = false
@@ -1158,7 +1179,7 @@ final class DocumentSession {
         requiresUTF8Conversion = decoded.isLossyOrLegacy
         guard changed else { return }
         isSyncingPeerController = true
-        for controller in editorControllers.values {
+        for (_, controller) in windowEditors {
             controller.reloadExternalText(decoded.text)
             controller.setEditable(canEdit)
         }

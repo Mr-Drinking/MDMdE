@@ -77,6 +77,14 @@
 - iOS 26 起 `UIDocument` 存只读的原件时（锁定的文件与 POSIX `0444` 只读权限均在模拟器实测；真机与第三方提供器未验证），会由系统服务把原件「导入」App 的 Documents 根目录、改存那一份
   （系统日志「document is readonly and will be imported now」，`UIDocument.didMoveToWritableLocationNotification`；2026-12-15 iOS 27.3 模拟器复测 `Documents/` 子目录下 `.immutable` 与 `0444` 文件的 `autosave()` 均返回 `false`，并静默拷贝导入到 `Documents/` 根目录且触发该通知），改动从此不进原件。
   定时自动保存走的是内部路径，不经过 `save(to:for:)`：两处都要拦（`MarkdownDocument.isReadOnlyOriginal`）。
+- 文件的修改时间变了不等于内容变了：同步服务、别的设备存了同样的内容，都会只动时间戳。看到时间变了就 `revert` 再拿磁盘内容盖编辑器，
+  会抹掉没保存的输入和文末留着的空行（0.3.2 构建 36 丢稿的原因）。时间只当「该去读盘」的信号，读出来比内容（`MarkdownCore.DiskReloadResult`）。
+  读修改时间只用一个口径（先 `removeAllCachedResourceValues()` 再读 `contentModificationDateKey`），不要和 `attributesOfItem[.modificationDate]` 混着比。
+- `await UIDocument.revert(toContentsOf:)` 恢复执行的时候，系统早已调过 `enableEditing()`：放开编辑到调用方恢复之间用户已经能打字
+  （iOS 27.3 模拟器，`testTypingDuringExternalReloadOrRevertNotOverwritten`）。revert 之后不要再拿 revert 之前读到的内容去盖编辑器。
+  revert 还会重入 `load(fromContents:)`，要不要换成磁盘内容在那里按当时读到的内容判别。
+- 有未保存的改动时不去更新 `UIDocument.fileModificationDate`（磁盘上的时间已经比它新），随后的 `autosave` 和 `save(to:for:)` 照常成功，
+  不会因为时间戳陈旧被拒（iOS 27.3 模拟器，`testAutosaveStillSavesAfterTouchWhileDirty`；真机上的 iCloud 文稿未验证）。
 - Apple ImageIO 的 `CGImageDestination` 在写入 PNG 与 TIFF 时均会静默丢弃 `HDRGainMap` / `ISOGainMap` 辅助图（即便手动调用 `CGImageDestinationAddAuxiliaryDataInfo` 也无效，仅 HEIC / JPEG / AVIF 保留；2026-12-14 实测；2026-12-15 iOS 27.3 模拟器复测 `HDRGainMap` 仍被 PNG 与 TIFF 丢弃，`ISOGainMap` 因未合成有效源图、未在 27.3 复测）。需要完整保留 HDR GainMap 或人像深度时只能保留原图或存 HEIF；PNG 遇 EXIF Orientation 2–8 须手动按原位深/色域无损重绘转正并将 `tiff:Orientation` 置为 1（`ClipboardModule.makeOrientedImage`）。
 - Darwin 上 `URL.resolvingSymlinksInPath()` 仅对磁盘上**已存在**的路径剥除 `/private` 前缀，对不存在的路径（例如仅有 `.foo.md.icloud` 占位符时的逻辑路径 `foo.md`）会保留 `/private/var/...`，与 `NSMetadataQuery` 上报的 `/var/...` 键不匹配；比较或索引路径前须统一剥除 `/private` 前缀（`ICloudWorkspaceRules.normalizeFilePath`；iOS 27.3 模拟器仍复现）。
 

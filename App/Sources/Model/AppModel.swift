@@ -309,10 +309,22 @@ struct PendingMissingLink: Identifiable, Equatable {
     var openInNewTab: Bool = false
 }
 
-/// 关标签页时，原地打开的外部文稿的改动存不进原件（所在位置暂时用不了、在别处被改过）：问另存一份、放弃改动还是取消。
+/// 关标签页或切走文稿时这一篇离不开（改动存不进原件、有冲突没处理、原件已在别处被删）：
+/// 问另存一份、放弃改动（没有改动时是直接离开）还是取消。
 struct PendingUnsavedClose: Identifiable {
+    /// 离不开的原因，补救框按它给文案和按钮。
+    enum Reason: Equatable {
+        /// 改动存不进原件（原件暂时用不了、没有权限、磁盘满）。
+        case saveFailed
+        /// 这篇文稿有冲突还没处理。`hasLocalChanges` 为假时本机没有要保住的改动，可以直接离开，各个版本都留在磁盘上。
+        case conflict(hasLocalChanges: Bool)
+        /// 原件已在别处被删除或移出了工作区，改动存不回去。
+        case deletedRemotely
+    }
+
     let id = UUID()
     let path: String
+    var reason: Reason = .saveFailed
     /// 这一篇处理完后接着关标签页
     let retry: () -> Void
 }
@@ -2482,7 +2494,7 @@ final class WindowModel {
                 isSavingBeforeClose = !pendingTabClosures.isEmpty
             }
             if let liveSession = sessions.existingSession(for: leavingDoc), !(await liveSession.flushSaveIfNeeded()) {
-                pendingUnsavedClose = PendingUnsavedClose(path: leavingDoc, retry: retry)
+                pendingUnsavedClose = PendingUnsavedClose(path: leavingDoc, reason: liveSession.unsavedCloseReason, retry: retry)
                 return
             }
             navigate()
@@ -2522,7 +2534,7 @@ final class WindowModel {
                     if let tab = tab(showingDocument: path) { selectTab(tab.id) }
                     requestOverviewDismiss()
                     // 不再停在这里关不掉：问另存一份、放弃改动还是取消，处理完再接着关
-                    pendingUnsavedClose = PendingUnsavedClose(path: path, retry: retry)
+                    pendingUnsavedClose = PendingUnsavedClose(path: path, reason: session.unsavedCloseReason, retry: retry)
                     return
                 }
             }
@@ -2530,7 +2542,8 @@ final class WindowModel {
         }
     }
 
-    /// 关标签页或切离文稿时改动存不进原件：`keepCopy` 为真时先把编辑器里的文字另存进「外部文稿」，然后放弃原件上的改动，接着执行原操作。
+    /// 关标签页或切离文稿时这一篇离不开（改动存不进原件、有冲突没处理）：`keepCopy` 为真时先把编辑器里的文字另存进「外部文稿」，
+    /// 然后放弃原件上的改动（本机没有改动的冲突文稿只是关掉会话，各个版本留在磁盘上），接着执行原操作。
     func resolveUnsavedClose(_ request: PendingUnsavedClose, keepCopy: Bool) {
         pendingUnsavedClose = nil
         Task {

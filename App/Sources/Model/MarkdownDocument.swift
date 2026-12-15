@@ -19,6 +19,8 @@ private nonisolated final class DocumentWriteState: @unchecked Sendable {
     /// 一旦远端删除发生便不可逆置位，防止主线程任意状态刷新把写盘门闩误解锁。
     private var deleted = false
     private var saved = (text: DocumentSaveSnapshot(loadedText: ""), legacyEncodingName: String?.none)
+    /// 最近一次写盘后在写盘队列上当场读到的修改时间。
+    private var writtenModificationDate: Date?
 
     var isBlocked: Bool {
         lock.lock()
@@ -50,6 +52,20 @@ private nonisolated final class DocumentWriteState: @unchecked Sendable {
         saved = (snapshot, legacyEncodingName)
         lock.unlock()
     }
+
+    var lastWrittenModificationDate: Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return writtenModificationDate
+    }
+
+    /// 写盘和读修改时间在同一个队列上紧挨着做完，一起记下来。
+    func recordWrite(_ snapshot: DocumentSaveSnapshot, modificationDate: Date?) {
+        lock.lock()
+        saved = (snapshot, nil)
+        writtenModificationDate = modificationDate
+        lock.unlock()
+    }
 }
 
 /// 从后台回调回到主线程时用的弱引用盒子（只在主线程上解引用）。
@@ -79,6 +95,17 @@ final class MarkdownDocument: UIDocument {
 
     var lastSavedContents: (text: DocumentSaveSnapshot, legacyEncodingName: String?) { writeState.lastSavedContents }
 
+    /// 最近一次写盘完成时文件的修改时间（写盘队列上当场读的）。保存一返回就能同步取到，不必等 `onDidSaveToDisk` 回主线程。
+    var lastWrittenModificationDate: Date? { writeState.lastWrittenModificationDate }
+
+    /// 读文件的修改时间。全工程统一走这里：先清掉 URL 上缓存的资源值再读 `contentModificationDateKey`，
+    /// 免得一处用 `resourceValues`、一处用 `attributesOfItem`，同一个时间读出两个对不上的值。
+    nonisolated static func contentModificationDate(of url: URL) -> Date? {
+        var fresh = url
+        fresh.removeAllCachedResourceValues()
+        return (try? fresh.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+
     /// 供外部查询/控制写盘锁定（冲突期间或未确认转换的非 UTF-8 文件期间禁止写盘）。
     private nonisolated let writeState = DocumentWriteState()
     var isWriteBlocked: Bool {
@@ -107,8 +134,9 @@ final class MarkdownDocument: UIDocument {
     /// `UIDocument` 在 revert/close 等不安全窗口调用 `disableEditing()` / `enableEditing()` 时回调。
     var onEditingDisabledChanged: ((Bool) -> Void)?
 
-    /// 每次 UIDocument 成功写盘（含自动保存）后回调，并附带在写盘队列同步读到的修改时间。
-    var onDidSaveToDisk: ((Date?) -> Void)?
+    /// 每次 UIDocument 成功写盘（含自动保存）后回调。这次写出的修改时间从 `lastWrittenModificationDate` 取：
+    /// 回调是另起任务回主线程的，可能比保存返回晚一拍，时间不随回调传，免得晚到的回调带着旧值。
+    var onDidSaveToDisk: (() -> Void)?
 
     override init(fileURL url: URL) {
         super.init(fileURL: url)
@@ -241,13 +269,10 @@ final class MarkdownDocument: UIDocument {
         let data = Data(snapshot.diskText.utf8)
         try super.writeContents(data, andAttributes: additionalFileAttributes, safelyTo: url, for: saveOperation)
         // 在写盘的队列上记录真正写入的版本，并当场读取修改时间，避免回主线程异步 stat 吞掉并发外部修改的时间戳
-        writeState.recordSavedSnapshot(snapshot)
-        var freshURL = url
-        freshURL.removeAllCachedResourceValues()
-        let savedModDate = (try? freshURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        writeState.recordWrite(snapshot, modificationDate: Self.contentModificationDate(of: url))
         let box = WeakDocumentBox(self)
         Task { @MainActor in
-            box.document?.onDidSaveToDisk?(savedModDate)
+            box.document?.onDidSaveToDisk?()
         }
     }
 

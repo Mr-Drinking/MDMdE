@@ -602,6 +602,13 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 - **文件树路径全高亮与新 iCloud 图标**：当前标签页路径上的全部节点（根工作区、各级父文件夹与当前文稿，不含「本地工作区 / iCloud工作区 / 我的iPhone」等分区标题）统一以浅灰行底高亮（窄屏分组卡片铺满单元格，宽屏边栏使用原生胶囊圆角）；`ICloudFolderIcon` 改用深浅色自适应的 iCloud 天蓝色（浅色 `#2B9BF0` / 深色 `#4AB3FF`），镂空改用 12 方向各向同性径向偏移扩展保证四周间距一致，留白随动态字体缩放防止大字号裁切。
 - **图片粘贴格式与剪贴板/预览加固**：经实测 Apple ImageIO 的 `CGImageDestination` 写入 PNG 与 TIFF 均会静默丢弃 HDR GainMap，故不新增 TIFF 选项，维持「原图 / PNG / HEIF」三项并据实更新设置说明；转码 PNG 遇到 EXIF 方向 2–8 时按精确矩阵无损转正像素（保留原 8/16-bit 位深、Display P3/ICC 色域、透明通道及 EXIF/GPS/DPI/XMP 元数据并将方向归一为 1）；所有多帧容器（动图、多页 TIFF、多图 HEIC、ICO 等）原样保留。修复 `ClipboardModule` 异步粘贴 `unowned textView` 析构崩溃、`FormatBarModule` 选区粘贴网页图片误转链接、`PreviewCloudDownloadCoordinator` 取消不生效、`streamReadyLocalFile` 先发 200 头再打开文件及预览 `#锚点` 长按误报缺失文稿；禁止将含 `.git` 的文件夹移入、拷贝或导入 iCloud，拦截批处理 `.replace` 批内大小写撞名，并给 `scripts/testflight.mjs notes --set` 增加防误覆写保护（`--force` / `--dry-run`）。
 
+**2026-12-15 补：外部修改按内容判别、保存串行化与有冲突时的离开（作者定，修复重构计划 1A）。**
+- **按内容判别，不按修改时间**：文件的修改时间变了只是「该去读盘」的信号，是否重载拿内容来比（`MarkdownCore.DiskReloadResult`，有单元测试）。磁盘内容和上次读入或保存的一样（别处只动了时间戳、存了同样的内容）记为没变：编辑器里的文字、没保存的输入、文末留着的空行都不动，也不调用 `revert`。内容变了且本机没有未保存的改动才载入；内容变了且本机有改动报冲突。内容和修改时间在同一次协调读取里取；读修改时间全工程只用 `contentModificationDateKey` 一个口径（`MarkdownDocument.contentModificationDate(of:)`）。
+- **载入后不二次覆盖**：载入磁盘版本后调用 `UIDocument.revert` 只为刷新它自己记的修改时间和冲突状态，回来以后不再拿先前读到的内容覆盖编辑器。期间有没有新输入看同步递增的 `DocumentSession.mutationRevision`，不看有 260 毫秒防抖的 `textRevision`。
+- **保存与磁盘比对各自串行**：同一个会话同一时刻只有一笔保存、一轮磁盘比对。等同一笔保存的几个调用者恢复后合起来最多再补存一笔；每笔保存和每轮比对都带身份，收尾时只清自己登记的那一笔。
+- **有冲突就不能悄悄离开（Q4）**：只要 `hasExternalConflict` 为真，`flushSaveIfNeeded()` 就返回 false，关标签页、同标签切文稿、改名、移动、删除、关闭「使用iCloud云盘」一律拦下，哪怕本机没有未保存的改动。关页与切文稿弹补救框，文案按原因区分（`PendingUnsavedClose.Reason`）：本机没有改动的冲突只给「以后再处理」（关掉会话，各个版本留在磁盘上，下次打开再处理）和「取消」，不说成「改动存不进」；有改动的冲突、存不进原件照旧给「存一份到斟酌里」「放弃改动」「取消」。没有改动的非 UTF-8 只读文稿写盘一直是锁着的，仍然直接关，不拦。
+- **验证状态**：`MarkdownCore` 单元测试（214 项）与 iOS 27.3 模拟器 `MDMdEModelTests`（90 项）通过。双真机 iCloud 下真实的时间戳变化与 `NSFileVersion` 冲突、补救框在真机上的显示**尚未在真机验收（未验证）**。
+
 ## ADR-008 最低系统：只支持 iOS / iPadOS 27.2 及以后（已定）
 
 **结论。** 部署目标是 iOS / iPadOS 27.2。2026-12-06 从 27.0 提上来，理由见下面「为什么是 27.2」。

@@ -3,6 +3,7 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 import MarkdownCore
+import UIKit
 import XCTest
 @testable import MDMdE
 
@@ -453,12 +454,295 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertTrue(win2.isPrimaryTabPersistence, "主窗口关闭后应顺延下一窗口负责持久化标签页")
     }
 
+    // MARK: - 修复重构计划 1A：只改了修改时间、保存串行化、有冲突时关页
+
+    func testTouchWhileDirtyPreservesEdits() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        session.applyExternalBatchReplacement("新输入。")
+        // 别处只动了修改时间（同步服务、另一台设备存了同样的内容），内容没变
+        try touch(url, secondsAhead: 5)
+
+        let saved = await session.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertFalse(session.hasExternalConflict)
+        XCTAssertEqual(session.currentText, "新输入。", "磁盘内容没变时不能拿磁盘版本盖掉没保存的输入")
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "新输入。\n")
+        _ = await session.closeDocument()
+    }
+
+    /// 有没保存的输入时只改了修改时间：检查外部修改后不去动 UIDocument 的状态，接下来系统的自动保存照样存得进。
+    func testAutosaveStillSavesAfterTouchWhileDirty() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        session.applyExternalBatchReplacement("新输入。")
+        try touch(url, secondsAhead: 5)
+
+        await session.checkExternalModification()
+        XCTAssertFalse(session.hasExternalConflict)
+        XCTAssertEqual(session.currentText, "新输入。")
+
+        let autosaved = await withCheckedContinuation { continuation in
+            session.document.autosave { continuation.resume(returning: $0) }
+        }
+        XCTAssertTrue(autosaved)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "新输入。\n")
+
+        // 自己刚存的不算外部修改
+        let revision = session.textRevision
+        await session.checkExternalModification()
+        XCTAssertFalse(session.hasExternalConflict)
+        XCTAssertEqual(session.textRevision, revision)
+        XCTAssertEqual(session.currentText, "新输入。")
+        let closed = await session.closeDocument()
+        XCTAssertTrue(closed)
+    }
+
+    func testTouchWhileCleanPreservesTrailingBlankLine() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        session.applyExternalBatchReplacement("第一段。\n\n")
+        let saved = await session.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "第一段。\n")
+        let revision = session.textRevision
+
+        try touch(url, secondsAhead: 5)
+        await session.checkExternalModification()
+        XCTAssertEqual(session.currentText, "第一段。\n\n", "只改了修改时间时不能把编辑器里文末的空行抹掉")
+        XCTAssertEqual(session.textRevision, revision, "内容没变不该重载")
+        XCTAssertFalse(session.hasExternalConflict)
+
+        // 接着写下一段再保存：之前的时间戳变化不该让这次保存重载或报冲突
+        try touch(url, secondsAhead: 10)
+        session.applyExternalBatchReplacement("第一段。\n\n第二段。\n\n")
+        let savedAgain = await session.flushSaveIfNeeded()
+        XCTAssertTrue(savedAgain)
+        XCTAssertEqual(session.currentText, "第一段。\n\n第二段。\n\n")
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "第一段。\n\n第二段。\n")
+        _ = await session.closeDocument()
+    }
+
+    /// 磁盘版本载入后 UIDocument 还要 revert 一次：系统刚放开编辑、检查还没收尾的这一拍里键入的字不能被旧快照盖掉。
+    /// 键入走编辑器的真实路径（`handleUserTextEdit`），这条路上 `textRevision` 要等 260 毫秒防抖才变。
+    func testTypingDuringExternalReloadOrRevertNotOverwritten() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        let editor = session.editorController(for: UUID(), preferences: EditorPreferences())
+        window.rootViewController = editor
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        try replaceDiskText("磁盘更新。\n", at: url)
+
+        var typedText: String?
+        let forward = session.document.onEditingDisabledChanged
+        session.document.onEditingDisabledChanged = { disabled in
+            forward?(disabled)
+            guard !disabled, typedText == nil else { return }
+            editor.textView.insertText("重载期间的新输入。")
+            typedText = editor.textView.text
+        }
+        let revisionBefore = session.textRevision
+        await session.checkExternalModification()
+
+        let typed = try XCTUnwrap(typedText, "重载磁盘版本时应经过一次 UIDocument 的禁编与放开")
+        XCTAssertTrue(typed.contains("磁盘更新。"), typed)
+        XCTAssertTrue(typed.contains("重载期间的新输入。"), typed)
+        XCTAssertEqual(session.currentText, typed, "重载收尾时不能拿旧的磁盘快照盖掉期间键入的字")
+        XCTAssertEqual(editor.textView.text, typed)
+        XCTAssertFalse(session.hasExternalConflict)
+        XCTAssertLessThanOrEqual(session.textRevision, revisionBefore + 1, "键入之后不该再整篇重载一次")
+
+        let saved = await session.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(
+            try String(contentsOf: url, encoding: .utf8),
+            DocumentSaveSnapshot(editorText: typed, isMarkdown: true).diskText
+        )
+        _ = await session.closeDocument()
+    }
+
+    func testConcurrentFlushWhileSavingSerializesFollowUp() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        session.applyExternalBatchReplacement("第一版")
+
+        // 第一笔保存取快照的那一刻来了新输入：等这笔保存的几个调用者合起来只该再补存一笔
+        var snapshots: [String] = []
+        var savingWhileSnapshotting: [Bool] = []
+        let provider = try XCTUnwrap(session.document.textProvider)
+        session.document.textProvider = {
+            let text = provider()
+            snapshots.append(text)
+            savingWhileSnapshotting.append(session.isSaving)
+            if snapshots.count == 1 { session.applyExternalBatchReplacement("第二版") }
+            return text
+        }
+
+        let flushes = (0..<4).map { _ in Task { await session.flushSaveIfNeeded() } }
+        var results: [Bool] = []
+        for flush in flushes { results.append(await flush.value) }
+
+        XCTAssertEqual(results, [true, true, true, true])
+        XCTAssertEqual(snapshots, ["第一版", "第二版"], "补存不能重复并发")
+        XCTAssertEqual(savingWhileSnapshotting, [true, true], "在途的保存不能被别的调用者提前清掉")
+        XCTAssertFalse(session.isSaving)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "第二版\n")
+        _ = await session.closeDocument()
+    }
+
+    func testCleanConflictBlocksFlushAndCloseButNotDiscard() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        // 云端来了冲突版本，本机没有没保存的改动
+        session.hasExternalConflict = true
+
+        let flushed = await session.flushSaveIfNeeded()
+        XCTAssertFalse(flushed, "有冲突没处理时不能当作「没什么要存的」放行")
+        let closed = await session.closeDocument()
+        XCTAssertFalse(closed)
+        XCTAssertFalse(session.isClosed)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "原文。\n")
+
+        // 用户明确放弃时照样关得掉
+        await session.discardAndCloseDocument()
+        XCTAssertTrue(session.isClosed)
+        let flushedAfterClose = await session.flushSaveIfNeeded()
+        XCTAssertTrue(flushedAfterClose, "已经关掉的会话没有东西要存")
+    }
+
+    func testCloseCleanConflictTabPromptsAndCleanLegacyEncodingCloses() async throws {
+        let suite = "mdmde.cleanConflict.\(UUID().uuidString)"
+        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let docs = root.appending(path: "Documents", directoryHint: .isDirectory)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: docs)
+        let shared = SharedAppStore(store: store, defaults: defaults)
+        let win = WindowModel(shared: shared, isPrimaryWindow: false)
+
+        let conflictPath = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "有冲突")
+        let otherPath = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "另一篇")
+        win.openFile(conflictPath)
+        let session = try XCTUnwrap(win.documentSession(for: conflictPath))
+        try await waitUntil { session.isLoaded }
+        // 云端来了冲突版本，本机没有没保存的改动
+        session.hasExternalConflict = true
+
+        // 同标签换文稿：拦下，弹补救框，原因写明本机没有改动
+        win.openFile(otherPath)
+        try await waitUntil { win.pendingUnsavedClose != nil }
+        XCTAssertEqual(win.pendingUnsavedClose?.path, conflictPath)
+        XCTAssertEqual(win.pendingUnsavedClose?.reason, .conflict(hasLocalChanges: false))
+        XCTAssertEqual(win.currentDocument, conflictPath)
+        XCTAssertFalse(session.isClosed)
+        win.pendingUnsavedClose = nil
+        try await waitUntil { !win.isSavingBeforeClose }
+
+        // 关标签页：同样拦下，标签页和会话都还在
+        let tabID = win.selectedID
+        win.closeTab(tabID)
+        try await waitUntil { win.pendingUnsavedClose != nil }
+        XCTAssertEqual(win.pendingUnsavedClose?.reason, .conflict(hasLocalChanges: false))
+        XCTAssertTrue(win.tabs.contains { $0.id == tabID })
+        XCTAssertTrue(shared.sessions.existingSession(for: conflictPath) === session)
+        XCTAssertFalse(session.isClosed)
+
+        // 选直接关闭：标签页关掉，会话清出池子（不留一个关不掉的会话在里面）
+        let request = try XCTUnwrap(win.pendingUnsavedClose)
+        win.resolveUnsavedClose(request, keepCopy: false)
+        try await waitUntil { shared.sessions.rawSession(for: conflictPath) == nil }
+        XCTAssertTrue(session.isClosed)
+        XCTAssertFalse(win.tabs.contains { $0.id == tabID })
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(store.url(for: conflictPath)).path), "直接关闭不动磁盘上的文稿")
+
+        // 有改动又有冲突：原因写明本机有改动
+        win.openFile(otherPath)
+        let other = try XCTUnwrap(win.documentSession(for: otherPath))
+        try await waitUntil { other.isLoaded }
+        other.applyExternalBatchReplacement("没保存的改动。")
+        other.hasExternalConflict = true
+        win.closeTab(win.selectedID)
+        try await waitUntil { win.pendingUnsavedClose != nil }
+        XCTAssertEqual(win.pendingUnsavedClose?.reason, .conflict(hasLocalChanges: true))
+        let otherRequest = try XCTUnwrap(win.pendingUnsavedClose)
+        win.resolveUnsavedClose(otherRequest, keepCopy: false)
+        try await waitUntil { shared.sessions.rawSession(for: otherPath) == nil }
+
+        // 没改过的 UTF-16 只读文稿（写盘一直是锁着的）照样直接关：工作区里的和原地打开的外部文稿都一样
+        let legacyURL = try XCTUnwrap(store.url(for: otherPath)).deletingLastPathComponent().appending(path: "旧编码.md")
+        try XCTUnwrap("旧编码正文。\n".data(using: .utf16)).write(to: legacyURL)
+        await store.rescanAllWorkspacesAsync()
+        let legacyPath = "\(WorkspaceStore.defaultWorkspaceName)/旧编码.md"
+        win.openFile(legacyPath)
+        let legacy = try XCTUnwrap(win.documentSession(for: legacyPath))
+        try await waitUntil { legacy.isLoaded }
+        XCTAssertTrue(legacy.requiresUTF8Conversion)
+        let legacyFlushed = await legacy.flushSaveIfNeeded()
+        XCTAssertTrue(legacyFlushed)
+        let legacyTab = win.selectedID
+        win.closeTab(legacyTab)
+        try await waitUntil { !win.tabs.contains { $0.id == legacyTab } }
+        XCTAssertNil(win.pendingUnsavedClose)
+
+        let outside = root.appending(path: "Outside", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let standaloneURL = outside.appending(path: "外部旧编码.md")
+        try XCTUnwrap("外部旧编码正文。\n".data(using: .utf16)).write(to: standaloneURL)
+        let standalonePath = try await store.registerExternalSingleFile(url: standaloneURL)
+        win.openFile(standalonePath)
+        let standalone = try XCTUnwrap(win.documentSession(for: standalonePath))
+        try await waitUntil { standalone.isLoaded }
+        XCTAssertTrue(standalone.requiresUTF8Conversion)
+        let standaloneTab = win.selectedID
+        win.closeTab(standaloneTab)
+        try await waitUntil { !win.tabs.contains { $0.id == standaloneTab } }
+        XCTAssertNil(win.pendingUnsavedClose)
+        try await waitUntil { shared.sessions.rawSession(for: standalonePath) == nil }
+        XCTAssertTrue(standalone.isClosed)
+    }
+
     private func makeDocument() throws -> (directory: URL, url: URL) {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appending(path: "审计.md")
         try Data("原文。\n".utf8).write(to: url)
         return (directory, url)
+    }
+
+    /// 只把修改时间往后拨，内容不动。
+    private func touch(_ url: URL, secondsAhead: TimeInterval) throws {
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(secondsAhead)], ofItemAtPath: url.path
+        )
+    }
+
+    private func waitUntil(
+        timeout: TimeInterval = 5,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ condition: () -> Bool
+    ) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            if Date() > deadline {
+                XCTFail("等待超时", file: file, line: line)
+                throw CancellationError()
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     private func openSession(

@@ -1064,6 +1064,70 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertTrue(loadingStore.hasICloudDefaultWorkspace, "重新打开 iCloud 开关后应自动补建「斟酌笔记」")
     }
 
+    /// 修复重构计划 1A：云端文稿有冲突没处理时，即使本机没有未保存的改动，关闭 iCloud 云盘也要中止（ADR-007 的 iCloud 补充约定）。
+    func testDisableICloudDriveBlockedByCleanConflict() async throws {
+        let env = try makeIsolatedDirectories()
+        let fakeContainer = env.root.appending(path: "FakeConflictContainer", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: fakeContainer.appending(path: "Documents", directoryHint: .isDirectory),
+            withIntermediateDirectories: true
+        )
+
+        final class EvictCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func increment() { lock.withLock { value += 1 } }
+            var count: Int { lock.withLock { value } }
+        }
+        let evictCounter = EvictCounter()
+
+        let store = WorkspaceStore(
+            defaults: env.defaults,
+            documentsDirectoryURL: env.localDocs,
+            initialICloudState: .disabledByUser,
+            evictICloudDirectory: { _ in evictCounter.increment() }
+        )
+        let syncService = ICloudSyncService(
+            startsMetadataQuery: false,
+            defaults: env.defaults,
+            hasIdentityToken: { true },
+            containerResolver: { _ in fakeContainer }
+        )
+        let shared = SharedAppStore(store: store, defaults: env.defaults, iCloudSync: syncService)
+        let window = WindowModel(shared: shared)
+
+        window.enableICloudDrive()
+        for _ in 0..<100 where !store.isICloudContainerAvailable {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(store.hasICloudDefaultWorkspace)
+
+        let cloudDoc = try await store.createDocument(at: .iCloudBuiltIn(WorkspaceStore.defaultWorkspaceName), named: "笔记")
+        XCTAssertTrue(WorkspacePath.isICloudContainerPath(cloudDoc))
+        window.openFile(cloudDoc)
+        let session = try XCTUnwrap(window.documentSession(for: cloudDoc))
+        for _ in 0..<100 where !session.isLoaded {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(session.isLoaded)
+
+        // 云端来了冲突版本，本机没有未保存的改动
+        session.hasExternalConflict = true
+        let blockedError = await shared.disableICloudDrive()
+        XCTAssertNotNil(blockedError, "有冲突没处理的云端文稿应拦住关闭 iCloud 云盘，哪怕本机没有改动")
+        XCTAssertFalse(session.isClosed)
+        XCTAssertTrue(store.isICloudContainerAvailable)
+        XCTAssertEqual(evictCounter.count, 0)
+        XCTAssertEqual(window.currentDocument, cloudDoc)
+
+        // 冲突处理掉以后照常关闭
+        session.hasExternalConflict = false
+        let disableError = await shared.disableICloudDrive()
+        XCTAssertNil(disableError)
+        XCTAssertEqual(evictCounter.count, 1)
+        XCTAssertFalse(store.isICloudContainerAvailable)
+    }
+
     func testAutoDetectICloudDriveAutoEnablesOnlyWhenNonEmptyAndRespectsExplicitDisable() async throws {
         // 1. 全新安装/从未配置开关，且 iCloud Documents 为空 → 保持关闭，不自动开启
         let envEmpty = try makeIsolatedDirectories()

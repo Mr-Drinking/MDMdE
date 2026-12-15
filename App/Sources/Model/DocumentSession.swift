@@ -193,7 +193,18 @@ final class DocumentSession {
     @ObservationIgnored private var autosaveTask: Task<Void, Never>?
     @ObservationIgnored private var openingTask: Task<Void, Never>?
     @ObservationIgnored private var downloadTask: Task<URL, Error>?
-    @ObservationIgnored private var savingTask: Task<Bool, Never>?
+    /// 在途的异步任务和它的身份：任务收尾时只清自己登记的那一笔，不会把后来登记的清掉。
+    private struct InFlightTask<Value: Sendable> {
+        let id: UUID
+        let task: Task<Value, Never>
+    }
+    /// 正在进行的那一笔保存。同一时刻最多一笔（`flushSaveIfNeeded`）。
+    @ObservationIgnored private var savingTask: InFlightTask<Bool>?
+    /// 正在进行的那一轮磁盘比对。同一时刻最多一轮（`checkDiskForChanges`）。
+    @ObservationIgnored private var diskCheckTask: InFlightTask<Void>?
+    /// 文字每被改一次就同步加一（键入、全局替换、确认转成 UTF-8）。读盘、revert 这些异步操作回来后靠它看期间有没有新输入；
+    /// 不能用 `textRevision`：键入时它要等 260 毫秒防抖才变，这段时间里的输入会漏掉。
+    @ObservationIgnored private(set) var mutationRevision = 0
     @ObservationIgnored private var closingTask: Task<Bool, Never>?
     @ObservationIgnored private var fileAccess: SecurityScopedFileAccess?
     /// 已经关闭的会话不再写盘，也不再接受编辑（改名、移动、删除前关闭，防止写回旧路径）。
@@ -320,11 +331,8 @@ final class DocumentSession {
             self?.isSystemEditingDisabled = disabled
         }
 
-        self.document.onDidSaveToDisk = { [weak self] savedModDate in
-            guard let self else { return }
-            self.lastSaveError = nil
-            // 优先采用写盘队列同步读取到的修改时间，避免主线程异步 stat 吸收并发外部修改的时间戳
-            self.knownDiskModificationDate = savedModDate ?? self.currentDiskModificationDate()
+        self.document.onDidSaveToDisk = { [weak self] in
+            self?.noteDocumentDidSave()
         }
     }
 
@@ -646,51 +654,74 @@ final class DocumentSession {
 
     func confirmConvertToUTF8AndEdit() {
         guard isLoaded, requiresUTF8Conversion, !hasExternalConflict, closingTask == nil else { return }
+        mutationRevision += 1
         requiresUTF8Conversion = false
         legacyEncodingName = nil
         document.noteUserEdit()
         textRevision += 1
     }
 
-    /// 显式落盘保存（使用 document.fileURL，远端已删除、冲突或未确认转换的非 UTF-8 文件期间严禁写盘）。
-    /// 若等到的是先前发起的保存且期间用户继续输入了新内容，自动再补存一轮，避免切后台或关页漏掉最后几秒的输入。
+    /// 显式落盘保存（写到 `document.fileURL`）。返回 true 表示离开这篇文稿是安全的：没有要存的改动，或者已经存好。
+    ///
+    /// 有冲突没处理、原件已在别处被删时一律返回 false，哪怕本机没有未保存的改动：关页、切文稿、文件操作据此拦下，
+    /// 不会当成「没什么要存的」悄悄放过（作者定，2026-12-15）。未确认转换的非 UTF-8 文稿写盘一直是锁着的，
+    /// 但没有改动时照常返回 true，所以这里不能把「写盘是否锁着」提到「有没有改动」前面去判断。
+    ///
+    /// 同一时刻只有一笔保存：后来的调用者先等在途的那一笔，等完如果期间又有新输入，由其中一个再补存一笔，
+    /// 切后台或关页不漏最后几秒的输入。
     @discardableResult
     func flushSaveIfNeeded() async -> Bool {
-        for _ in 0..<2 {
-            if let existing = savingTask {
-                let firstSaved = await existing.value
-                guard firstSaved else { return false }
-                if isClosed || !hasPendingChanges { return true }
-                if wasDeletedRemotely || document.isWriteBlocked { return false }
+        var startedSaves = 0
+        while true {
+            // 等在途的保存。等别人的不算进自己发起的笔数：不能出现还有保存在途、这里却因为到了上限先返回的情况
+            while let inFlight = savingTask {
+                let saved = await inFlight.task.value
+                if savingTask?.id == inFlight.id { savingTask = nil }
+                guard saved else { return false }
             }
-            guard !wasDeletedRemotely else { return false }
-            guard isLoaded, !isClosed, hasPendingChanges else { return true }
+            // 从这里到登记 savingTask 之间不能有 await：几个等同一笔保存的调用者恢复后，
+            // 只有第一个走到这里的会发起下一笔，其余的回到上面那个循环去等它
+            guard !isClosed else { return true }
+            guard !hasExternalConflict, !wasDeletedRemotely else { return false }
+            guard isLoaded, hasPendingChanges else { return true }
             guard !document.isWriteBlocked else { return false }
-
-            let task = Task {
-                // 等待同一笔保存的调用者恢复时，必须已经能发起下一笔保存。
-                defer { self.savingTask = nil }
-                await self.checkDiskForChanges()
-                guard !self.document.isWriteBlocked else { return false }
-                guard self.hasPendingChanges else { return true }
-                let saved = await self.document.save(to: self.fileURL, for: .forOverwriting)
-                if saved {
-                    // 优先保留写盘队列同步回传的 onDidSaveToDisk 时间戳，仅在缺失时兜底，避免主线程 stat 吞掉并发外部修改
-                    if self.knownDiskModificationDate == nil {
-                        self.knownDiskModificationDate = self.currentDiskModificationDate()
-                    }
-                } else if !self.document.isWriteBlocked {
-                    self.reportSaveError()
-                }
-                return saved
-            }
-            savingTask = task
-            let saved = await task.value
-            guard saved else { return false }
-            if isClosed || !hasPendingChanges { return true }
-            if wasDeletedRemotely || document.isWriteBlocked { return false }
+            // 一直有新输入时不无休止地补存下去，剩下的留给下一次自动保存
+            guard startedSaves < Self.maxFollowUpSaves else { return false }
+            startedSaves += 1
+            let id = UUID()
+            let task = Task { await self.performSave(id: id) }
+            savingTask = InFlightTask(id: id, task: task)
+            guard await task.value else { return false }
         }
-        return !hasPendingChanges
+    }
+
+    private static let maxFollowUpSaves = 8
+
+    private func performSave(id: UUID) async -> Bool {
+        // 等这笔保存的调用者恢复执行时，必须已经能发起下一笔：在任务里收尾，并且只清自己登记的那一笔
+        defer {
+            if savingTask?.id == id { savingTask = nil }
+        }
+        await checkDiskForChanges()
+        guard !isClosed, !hasExternalConflict, !wasDeletedRemotely, !document.isWriteBlocked else { return false }
+        guard hasPendingChanges else { return true }
+        let saved = await document.save(to: fileURL, for: .forOverwriting)
+        if saved {
+            noteDocumentDidSave()
+        } else if !document.isWriteBlocked {
+            reportSaveError()
+        }
+        return saved
+    }
+
+    /// 每次落盘（这里发起的保存和 UIDocument 自己的自动保存）之后记下这次写出的修改时间。
+    /// 时间是写盘队列上紧跟着写入读的（`MarkdownDocument.writeContents`），不在主线程另外读一次：
+    /// 那样会把这期间别处的修改时间一起当成已知的。
+    private func noteDocumentDidSave() {
+        lastSaveError = nil
+        if let written = document.lastWrittenModificationDate {
+            knownDiskModificationDate = written
+        }
     }
 
     fileprivate var hasPendingChanges: Bool {
@@ -699,10 +730,25 @@ final class DocumentSession {
         )
     }
 
+    /// 编辑器里有还没存进磁盘的改动（没载入完的会话不算，免得还没打开就弹补救框）。
+    var hasUnsavedChanges: Bool {
+        isLoaded && hasPendingChanges
+    }
+
     /// 供关闭标签页或同标签切换前判断是否需要先保存/拦截（含非独立只读或冲突文稿）。
     var hasUnsavedEditsOrConflict: Bool {
-        hasExternalConflict || savingTask != nil || (isLoaded && hasPendingChanges)
+        hasExternalConflict || savingTask != nil || hasUnsavedChanges
     }
+
+    /// `flushSaveIfNeeded()` 返回 false 时这篇文稿离不开的原因，关页、切文稿的补救框按它给文案。
+    var unsavedCloseReason: PendingUnsavedClose.Reason {
+        if wasDeletedRemotely { return .deletedRemotely }
+        if hasExternalConflict { return .conflict(hasLocalChanges: hasUnsavedChanges) }
+        return .saveFailed
+    }
+
+    /// 有一笔保存正在进行（单元测试用它确认在途的保存不会被别的调用者提前清掉）。
+    var isSaving: Bool { savingTask != nil }
 
     private func reportSaveError() {
         guard lastSaveError == nil else { return }
@@ -735,6 +781,8 @@ final class DocumentSession {
         // 若等到的是关页前已经发起的保存，其快照可能还没有包含最后一次输入。
         guard await flushSaveIfNeeded() else { return false }
         if hasPendingChanges, !(await flushSaveIfNeeded()) { return false }
+        // 兜底：等打开、等保存的这段时间里才到的冲突不能接着关掉（用户明确放弃走 discardAndCloseDocument，不经过这里）
+        guard !hasExternalConflict else { return false }
         if !document.documentState.contains(.closed), !(await document.close()) {
             reportSaveError()
             return false
@@ -807,22 +855,74 @@ final class DocumentSession {
         await checkDiskForChanges()
     }
 
+    /// 比对磁盘上的版本（ADR-007）。同一时刻只跑一轮：保存前的检查和回前台、文件提供器通知触发的检查不会交叠，
+    /// 后来的调用先等在途的那一轮，再自己查一次。
     private func checkDiskForChanges() async {
-        guard let diskDate = currentDiskModificationDate() else { return }
+        while let inFlight = diskCheckTask {
+            await inFlight.task.value
+            if diskCheckTask?.id == inFlight.id { diskCheckTask = nil }
+        }
+        // 从这里到登记 diskCheckTask 之间不能有 await
+        let id = UUID()
+        let task = Task { await self.performDiskCheck(id: id) }
+        diskCheckTask = InFlightTask(id: id, task: task)
+        await task.value
+    }
+
+    private func performDiskCheck(id: UUID) async {
+        defer {
+            if diskCheckTask?.id == id { diskCheckTask = nil }
+        }
+        guard isLoaded, !isClosed, !wasDeletedRemotely, !hasExternalConflict else { return }
+        guard let statDate = currentDiskModificationDate() else { return }
         guard let known = knownDiskModificationDate else {
-            knownDiskModificationDate = diskDate
+            knownDiskModificationDate = statDate
             return
         }
-        guard diskDate != known, let decoded = await coordinatedDecodeDisk() else { return }
-        let hadConflictBefore = hasExternalConflict
-        handleExternalReload(decoded)
-        if !hasExternalConflict {
-            // 无冲突重载后同步刷新 UIDocument 内部 fileModificationDate，避免下次编辑触发陈旧时间戳冲突
-            if !hadConflictBefore, !document.documentState.contains(.closed) {
-                _ = await document.revert(toContentsOf: document.fileURL)
-                applyReloadedContents(decoded)
-            }
+        guard statDate != known else { return }
+        // 修改时间变了不等于内容变了，读出来比内容。内容和修改时间在同一次协调读取里拿：
+        // 分两次的话，读完内容再看时间时文件可能又被改了一次，没读到的那一版就被当成已知的了
+        guard let disk = await coordinatedReadDataWithModDate() else { return }
+        // 读盘期间会话可能关了、原件被删了，或者 UIDocument 自己先重读并报了冲突
+        guard isLoaded, !isClosed, !wasDeletedRemotely, !hasExternalConflict else { return }
+        let decoded = MarkdownDocument.decodeText(from: disk.data)
+        let diskDate = disk.modDate ?? statDate
+        // 判别用的是读完这一刻编辑器里的文字，读盘期间的新输入已经算在里面
+        switch classifyDiskContents(decoded) {
+        case .unchanged:
+            // 只是修改时间变了：编辑器里的文字、没保存的输入、文末留着的空行都不动，不 revert 也不重载
             knownDiskModificationDate = diskDate
+            // UIDocument 自己记的修改时间只在没有未保存改动时跟上；有改动时由接下来的保存更新
+            if !hasPendingChanges, !document.documentState.contains(.closed) {
+                document.fileModificationDate = diskDate
+            }
+        case .conflict:
+            hasExternalConflict = true
+            refreshConflictState()
+        case .reloaded:
+            // 判别和载入在同一拍里做完，中间没有 await，载入的一定是判别时看到的那个状态
+            applyReloadedContents(decoded)
+            knownDiskModificationDate = diskDate
+            await refreshDocumentAfterReload(diskDate: diskDate)
+        }
+    }
+
+    /// 载入磁盘版本之后让 UIDocument 也重读一次，刷新它自己记的修改时间和冲突状态，避免下次保存时拿陈旧的时间戳去比。
+    ///
+    /// revert 会重入 `load(fromContents:)` → `handleExternalReload`，那里按 UIDocument 当时读到的内容重新判别
+    /// （这期间磁盘又变了就载入更新的那一版或报冲突）。所以 revert 回来以后不再拿这一轮读到的内容覆盖一遍：
+    /// 系统放开编辑到这里恢复执行之间，用户可能已经又打了字。
+    private func refreshDocumentAfterReload(diskDate: Date) async {
+        guard !document.documentState.contains(.closed) else { return }
+        let revision = mutationRevision
+        let reverted = await document.revert(toContentsOf: document.fileURL)
+        guard !isClosed, !wasDeletedRemotely, !hasExternalConflict else { return }
+        if mutationRevision != revision {
+            // revert 期间有新输入：revert 收尾时会清掉 UIDocument 的改动标记，这里补标一次，系统自己的自动保存才会带上这些字
+            if hasPendingChanges { document.noteUserEdit() }
+        } else if !reverted, !hasPendingChanges, !document.documentState.contains(.closed) {
+            // UIDocument 没读成（文件一时读不了）：内容已经载入，只把它记的修改时间对上
+            document.fileModificationDate = diskDate
         }
     }
 
@@ -952,9 +1052,7 @@ final class DocumentSession {
                 }
                 if wrote {
                     MarkdownDocument.markAndRemoveVersions(versionsBox.value, at: coordinated)
-                    var fresh = coordinated
-                    fresh.removeAllCachedResourceValues()
-                    modDate = (try? fresh.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                    modDate = MarkdownDocument.contentModificationDate(of: coordinated)
                 }
             }
             return (wrote && coordError == nil, modDate)
@@ -999,6 +1097,7 @@ final class DocumentSession {
     /// 应用全局替换后的新文本（保留撤销栈、标脏并调度 2 秒自动保存）。
     func applyExternalBatchReplacement(_ newText: String) {
         guard isLoaded, canEdit, newText != latestTextSnapshot() else { return }
+        mutationRevision += 1
         activeText = newText
         let primaryID = controllerAccessOrder.last(where: { editorControllers[$0] != nil }) ?? editorControllers.keys.first
         for (windowID, controller) in editorControllers {
@@ -1022,6 +1121,7 @@ final class DocumentSession {
 
     private func handleUserTextEdit(from windowID: UUID, controller: EditorViewController) {
         guard !isSyncingPeerController, !isClosed else { return }
+        mutationRevision += 1
         let latest = controller.currentText
         activeText = latest
         document.noteUserEdit()
@@ -1051,21 +1151,31 @@ final class DocumentSession {
         }
     }
 
+    /// UIDocument 自己重读了文件（系统收到文件变化后发起的，或这里调用的 revert）：按读到的内容判别，不看修改时间。
     private func handleExternalReload(_ decoded: MarkdownDocument.DecodedTextResult) {
         guard isLoaded, !isClosed, !hasExternalConflict else { return }
-        let persisted = document.lastSavedContents
-        let sameEncoding = decoded.legacyEncodingName == persisted.legacyEncodingName
-        guard decoded.text != persisted.text.diskText || !sameEncoding else { return }
-
-        let latest = latestTextSnapshot()
-        if (decoded.text != latest || !sameEncoding),
-           persisted.text.hasUnsavedChanges(in: latest, documentIsDirty: document.hasUnsavedChanges)
-        {
+        switch classifyDiskContents(decoded) {
+        case .unchanged:
+            break
+        case .conflict:
             hasExternalConflict = true
             refreshConflictState()
-        } else {
+        case .reloaded:
             applyReloadedContents(decoded)
         }
+    }
+
+    /// 磁盘上读到的版本和会话此刻的状态比对（判定规则与单元测试在 `MarkdownCore.DiskReloadResult`）。只判定，不改任何状态。
+    private func classifyDiskContents(_ decoded: MarkdownDocument.DecodedTextResult) -> DiskReloadResult {
+        let persisted = document.lastSavedContents
+        return DiskReloadResult.classify(
+            diskText: decoded.text,
+            diskEncodingName: decoded.legacyEncodingName,
+            saved: persisted.text,
+            savedEncodingName: persisted.legacyEncodingName,
+            editorText: latestTextSnapshot(),
+            documentIsDirty: document.hasUnsavedChanges
+        )
     }
 
     private func applyReloadedContents(_ decoded: MarkdownDocument.DecodedTextResult) {
@@ -1103,9 +1213,7 @@ final class DocumentSession {
             var modDate: Date?
             NSFileCoordinator(filePresenter: presenterBox.value).coordinate(readingItemAt: target, options: options, error: &coordError) { coordinated in
                 data = try? Data(contentsOf: coordinated)
-                var fresh = coordinated
-                fresh.removeAllCachedResourceValues()
-                modDate = (try? fresh.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                modDate = MarkdownDocument.contentModificationDate(of: coordinated)
             }
             guard let data else { return nil }
             return (data, modDate)
@@ -1114,11 +1222,6 @@ final class DocumentSession {
 
     private func coordinatedReadData(at url: URL? = nil) async -> Data? {
         await coordinatedReadDataWithModDate(at: url)?.data
-    }
-
-    private func coordinatedDecodeDisk() async -> MarkdownDocument.DecodedTextResult? {
-        guard let data = await coordinatedReadData() else { return nil }
-        return MarkdownDocument.decodeText(from: data)
     }
 
     /// 删除任何冲突版本前，将与最终内容不同的磁盘正本、本地未保存版本及全部 `NSFileVersion` 逐个另存为冲突副本（同内容自动去重）。
@@ -1401,8 +1504,9 @@ final class DocumentSession {
         }
     }
 
+    /// 读修改时间统一走 `MarkdownDocument.contentModificationDate(of:)`，和写盘、协调读取时读到的是同一个口径。
     private func currentDiskModificationDate() -> Date? {
-        (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.modificationDate]) as? Date
+        MarkdownDocument.contentModificationDate(of: fileURL)
     }
 }
 
@@ -1419,7 +1523,7 @@ private extension ISO8601DateFormatter {
 nonisolated enum FileOperationBlocked: LocalizedError {
     /// 同一项目正在进行另一项文件操作。
     case busy(String)
-    /// 文稿有改动存不进去（比如外部修改冲突期间），不能关掉它。
+    /// 文稿关不掉：有改动存不进去，或者有冲突没处理、原件已在别处被删（这两种哪怕没有改动也算）。
     case unsaved(String)
     case changed(String)
 
@@ -1430,7 +1534,7 @@ nonisolated enum FileOperationBlocked: LocalizedError {
         case .changed(let name):
             "“\(name)”的位置已改变，请刷新文件列表后再试。"
         case .unsaved(let name):
-            "“\(name)”有改动存不进去。请先处理好这篇文稿再试。"
+            "“\(name)”有改动存不进去，或者有冲突还没处理。请先处理好这篇文稿再试。"
         }
     }
 }

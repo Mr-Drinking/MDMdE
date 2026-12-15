@@ -9,7 +9,10 @@
   - `docs/audit-v0.3.2-35.md`（2026-12-15，构建 35 `f22f4d6` → `1ab628a` 修复记录）
 - 2026-12-15 针对 `1ab628a` / `09b1d1d` 的两份独立交叉复核（已全部对照仓库源码逐项核实）：
   - 静态推导复核（纯代码分析 + Node 局部实验）
-  - 实测对照复核（iOS 27.2 模拟器构建 35 vs 构建 36 对照试验、Playwright WebKit 锚点实测与 4 条 UI 抽测）
+  - 实测对照复核（iOS 27.2 模拟器构建 35 vs 构建 36 对照试验、Playwright WebKit 锚点实测与 4 条 iPhone UI 抽测）
+- 2026-12-15 补充核查的两条 2026-12-13（`508cd67`）历史界面回归遗留项：
+  - iPad 边栏 `testRenameRightAfterCreateKeepsLatestText` 的 `UICollectionView` 崩溃（**未解决**，2026-12-15 `v0.3.2 (35)` 在 `iPad Pro 13-inch (M5)` 仍复现，已纳入 **阶段 1E**）
+  - iPhone 顶栏收起态小胶囊下沿点按区 `testScrollChromeRestoresAfterRotationAndForeground`（竖屏已在 `13e922d` 修复；横屏按几何计算仍溢出 3pt 且构建 36 未重跑，已纳入 **阶段 2B**）
 
 ---
 
@@ -17,7 +20,7 @@
 
 ### 1. 现状判定
 
-1. **撤回 `v0.3.2-35` 审计「P0（6/6）全部修复」的结论。** 构建 36 存在 **2 条会静默丢失未保存输入的 P0 路径** 与 **5 条实锤的 P1 并发/状态缺陷**（其中多数已在模拟器上通过对照用例稳定复现）。
+1. **撤回 `v0.3.2-35` 审计「P0（6/6）全部修复」的结论。** 当前存在 **3 项 P0 级问题**（构建 36 上 2 条静默丢失未保存输入的路径 + 1 条 iPad 边栏新建后改名的 `UICollectionView` 批量更新 `SIGABRT` 崩溃）与 **5 条实锤的 P1 并发/状态缺陷**（多数已在模拟器上通过对照用例或崩溃日志复现）。
 2. **不要整批回退 `1ab628a`。** 该提交里的大量修复确实有效，整批回退会重新引入已验证的旧问题（见下方「已确认有效的基线」）。
 3. **12-14 旧审计补丁无需再打。** `ICloudSyncService.swift:836` 起的 `ensureDownloaded` 已每次 `freshURL(...)` 清缓存；`AppModel.swift:1034` 起已保留未解析云端收藏并在初扫完成后给予 300 秒宽限。
 4. **文档勘误（原 `audit-v0.3.2-35.md:52`）。** `scripts/third-party-notices.mjs` 仅导出函数、未处理 `--check` 参数；实际校验是在 `spikes/02-preview-web/build.mjs` 中调用执行的（82 组件通过），12 项测试仅属于 `scripts/cla.test.mjs`。
@@ -65,7 +68,7 @@
 ## 二、执行纪律（给新对话）
 
 1. **开工前先读**：`AGENTS.md`、本文件，以及改动区域对应的 `docs/pitfalls.md` 章节与 `docs/decisions.md` 相关条目。
-2. **先确认待拍板项**：动到 **阶段 2B（文件树方向键）** 与 **阶段 2C（`third-party-notices.mjs --check`）** 前，先向作者确认选项，不要擅自假设。
+2. **遵守已拍板决策**：Q1–Q3 已由作者于 2026-12-15 拍板（见下表），直接照做。后续**仅当**出现未拍板的可见尺寸/设计改动（例如阶段 2B 横屏顶栏收起态修复若无法靠不改视觉尺寸的热区夹紧解决，需要调高顶栏或移动胶囊）或阶段 1E 只能靠测试加等待绕开时，先回来向作者说明确认。
 3. **小步独立提交**：每次只做 **1 个子阶段**（如 `1A`、`1B`、`1C`），先补失败的回归测试再改实现，跑通该子阶段验收命令后立即做一次独立提交。**严禁**把多个子阶段打包成一个大提交。
 4. **严格遵守仓库规则**：
    - 不手改 `.xcodeproj`；增删 Swift 文件或改 `project.yml` 后必须运行 `xcodegen generate`。
@@ -76,13 +79,13 @@
    - 未在真机验证的项目一律标「未验证」，不要声称已验证。
 5. **维护本文件进度**：每完成一个子阶段，在下方总览表勾选 `[x]` 并填上提交号与验证结果。
 
-### 待作者确认项
+### 已拍板决策（作者定，2026-12-15）
 
-| 编号 | 对应阶段 | 问题 | 备选方案 |
+| 编号 | 对应阶段 | 事项 | 结论 |
 | --- | --- | --- | --- |
-| Q1 | 阶段 2B | 外接键盘在文件树中按上下方向键时如何响应？ | A：仅移动选中高亮，按回车打开（符合文件树浏览直觉，避免误开标签页与全屏预览）；B：方向键浏览时强制在当前标签页原地切换（忽略「新标签页打开」默认设置，仅非文稿项不自动弹全屏预览） |
-| Q2 | 阶段 2C | `scripts/third-party-notices.mjs` 是否需要补一个真正的 `--check` CLI 入口，还是仅修正 MPL-2.0 Exhibit B 校验并保持由 `build.mjs` 调用？ | A：保持仅导出函数由 `build.mjs` 调用（不引入重复入口，文档统一口径）；B：补充 `--check` 校验当前已生成的声明文件 |
-| Q3 | 阶段 3C | `WorkspaceStore.swift`（3,657 行）是否在本轮一并按 `// MARK:` 拆分，还是先完成 3A/3B 后视测试稳定度再拆？ | A：完成 3A/3B 后立即按 3C 拆成高内聚文件；B：延期至阶段 4（或语言服务接入前）再拆 |
+| Q1 | 阶段 2B | 外接键盘在文件树中按上下方向键 | **仅移动选中高亮，按回车打开**（不连开标签页、不误弹图片/PDF 全屏预览） |
+| Q2 | 阶段 2C | `scripts/third-party-notices.mjs` 的 `--check` | **补充真正的 `--check` 命令行入口**，允许独立校验已生成的声明文件（同时保留 `build.mjs` 调用并修正 Exhibit B 误杀） |
+| Q3 | 阶段 3C | `WorkspaceStore.swift`（3,657 行）拆分时机 | **立即拆**：完成 3A/3B 后紧接着执行 3C，按现有 `// MARK:` 边界拆完 |
 
 ---
 
@@ -94,15 +97,16 @@
 | [ ] | **1B** | 远端删除/移出离开保护与异步导航事务绑定（P0×1 + P1×1） | 1 | — |
 | [ ] | **1C** | `CloudPreferencesSync` 显式阶段枚举与换号清理（P1×1） | 1 | — |
 | [ ] | **1D** | 文件名与附件文件夹校验恢复 ZWJ/Cf 支持（P1/P2×1） | 1 | — |
+| [ ] | **1E** | iPad 边栏文件树新建后改名 `UICollectionView` 崩溃（P0×1） | 1 | — |
 | [ ] | **2A** | 预览标题锚点去重隔离与 Mermaid 主题切换并发修复 | 1 | — |
-| [ ] | **2B** | 编辑器/界面/文件入口 P2 残留修复 | 1 | — |
-| [ ] | **2C** | 脚手架脚本、Exhibit B 误报与测试有效性修复 | 1 | — |
+| [ ] | **2B** | 编辑器/界面/文件入口 P2 残留与横屏小胶囊点按区修复 | 1 | Q1 已定 |
+| [ ] | **2C** | 脚手架脚本、Exhibit B 误报、`--check` 入口与测试有效性修复 | 1 | Q2 已定 |
 | [ ] | **3A** | 重构拆分 `DocumentSession.swift`（1,831 行） | 1 | — |
 | [ ] | **3B** | 重构拆分 `AppModel.swift`（4,126 行） | 1–2 | — |
-| [ ] | **3C** | 重构拆分 `WorkspaceStore.swift`（3,657 行） | 1 | 待 Q3 确认 |
+| [ ] | **3C** | 重构拆分 `WorkspaceStore.swift`（3,657 行） | 1 | Q3 已定：3B 后立即拆 |
 | [ ] | **4** | 将预览前端从 `spikes/02-preview-web` 迁入 `Web/Preview/` 并改白名单输出 | 1–2 | — |
 
-> **建议发布节奏**：完成 **阶段 1（1A–1D）** 后即可打包下一版 TestFlight（构建 37）止血；随后推进阶段 2–4。
+> **建议发布节奏**：完成 **阶段 1（1A–1E）** 后即可打包下一版 TestFlight（构建 37）止血；随后推进阶段 2–4。
 
 ---
 
@@ -179,6 +183,21 @@
   2. 同步核对全仓是否还有其他 `CharacterSet.controlCharacters` 用于文件名校验。
 - 回归测试（写入 `Packages/MarkdownCore/Tests/`）：覆盖 `👨‍💻周报.md`、`🏳️‍🌈.md`、含 `U+200C` 的名字与附件目录名通过；`\0`、`\u{0007}`、`\u{001F}`、`\u{007F}`、`\u{0085}`、`\u{009F}`、`\n`、`\r`、`\u{2028}` 仍被拒绝。
 
+#### 1E. iPad 边栏文件树新建后改名 `UICollectionView` 崩溃
+
+- **问题（P0，崩溃 `SIGABRT`，历史遗留未解决）**：iPad 模拟器运行 `MDMdEUITests/MDMdERegressionTests/testRenameRightAfterCreateKeepsLatestText` 时频繁崩溃（`508cd67` 上 3 次崩 2 次；2026-12-15 07:10 / 07:23 在 `v0.3.2 (35)` 的 `iPad Pro 13-inch (M5)` 上又发生 2 次）。
+  - 崩溃报告（本机）：`~/Library/Logs/DiagnosticReports/MDMdE-2026-12-13-180047.ips`、`MDMdE-2026-12-13-182812.ips`（`v0.2.11 (28)`）以及 `MDMdE-2026-12-15-071011.ips`、`MDMdE-2026-12-15-072304.ips`（`v0.3.2 (35)`）。
+  - 调用栈：`-[UICollectionView _Bug_Detected_In_Client_Of_UICollectionView_Invalid_Number_Of_Items_In_Section:]` ← `UpdateCoalescingCollectionView.performBatchUpdates` ← `UICollectionViewListCoordinatorBase.update(_:to:transaction:performDiff:)` ← `ViewGraphHostUpdate.dispatchImmediately`。
+  - 注：构建 35 → 36（`1ab628a`）未改动 `refreshFileIndex` / `applyScanSnapshot` 与列表树结构；此前 Codex 复核仅跑了 iPhone 13 mini，未覆盖 iPad。
+- **重点排查位置与代码线索（尚未在 iPad 模拟器实测验证）**：
+  1. `App/Sources/UI/FileTreeView.swift:51-125`、`250-418`：`List(selection:)`（`.listStyle(.sidebar)`）下嵌套 `Section` → `ForEach` → `DisclosureGroup` → 递归 `TreeRowsView` → `ForEach`，且行视图又额外挂了 `.id(path)`（`RootWorkspaceRow` 外层 `ForEach` 用 `WorkspaceRecord.id`（`UUID`），内层又 `.id(path)`；`FileTreeFileRow` 同时挂了 `id: \.self`、`.tag(Optional(path))` 与 `.id(path)`）。
+  2. `App/Sources/Model/AppModel.swift:3440-3452` 与 `App/Sources/Model/WorkspaceStore.swift:2018-2073`：改名由左滑 `.swipeActions` 触发，完成后 `refreshFileIndex()` 在 `await Task.detached` 之前先调 `syncAppDocumentsAndCombineWorkspaces`（可能先改 `workspaces`），挂起后又在 `applyScanSnapshot` 中逐个写 8 个 `@Observable` 属性，紧接着 `broadcastPathRewrite` 再改 `currentDocument` / `favorites` / `recent` / `expanded`。iPad 侧边栏常驻可见时，这些变更与 swipe 菜单收起、Alert 关闭或 `List(selection:)` 更新叠加，易导致 `UpdateCoalescingCollectionView` diff 条目数错位。
+  3. 核查是否由极快连续操作（如新建后立即左滑改名）或 swipe 菜单收起叠加触发；若发现只能靠在测试里加 `sleep` 绕开，**先回来向作者说明，不要闷头补偿**。
+- **排查与验收要求**：
+  - 本机当前已安装的 iPad 模拟器为 **`iPad Pro 13-inch (M5)`（iOS 27.2）**（无 11-inch）；测试时通过临时 `-xcconfig` 指定独立 `PRODUCT_BUNDLE_IDENTIFIER`（如 `PRODUCT_BUNDLE_IDENTIFIER = $(TEST_ID_$(TARGET_NAME))`），避免覆盖模拟器上已安装的 App。
+  - 修复后在 iPad 模拟器上对 `MDMdEUITests/MDMdERegressionTests/testRenameRightAfterCreateKeepsLatestText` 执行 **`-test-iterations 5`** 全部通过且无新增 `.ips` 崩溃报告，同时在 `iPhone 13 mini` 上也照常通过。
+  - 根因确认后同步把系统/SwiftUI 坑位写入 `docs/pitfalls.md`「导航栏、列表、菜单与玻璃」一节。
+
 ---
 
 ### 阶段 2：预览、交互、边界与工程脚本收尾（P2 / P3）
@@ -199,7 +218,12 @@
 
 #### 2B. 编辑器、界面与文件入口小修
 
-- **外接键盘文件树方向键**（**先确认 Q1**）：`App/Sources/UI/FileTreeView.swift:53-62`。按 Q1 结论调整 `List(selection:)` 响应方式，避免按方向键连开新标签页或误弹图片/PDF 全屏预览。
+- **外接键盘文件树方向键（Q1 已定）**：`App/Sources/UI/FileTreeView.swift:53-62`。改为**仅移动选中高亮，按回车打开**，避免按方向键连开新标签页或误弹图片/PDF 全屏预览（注意保持点击与 VoiceOver 打开正常）。
+- **收起态顶栏小胶囊横屏点按区下沿溢出（残留，需重跑复核）**：
+  - 现状：原 iPhone 13 mini 竖屏 `testScrollChromeRestoresAfterRotationAndForeground` 失败已在 `13e922d`（2026-12-13）修复（把 44pt 透明点按层与无障碍节点独立到 `.glassEffect` 与长按菜单外层；竖屏 `firstRowMidY = 22`、`collapsedHeight = 44`，点按区 `[0, 44]` 完全落在 `.safeAreaBar(edge: .top)` 内）。
+  - 残留（代码推导，未在模拟器实测）：`App/Sources/UI/WorkspaceShell.swift:1261` 横屏（`verticalSizeClass == .compact`）有 `.padding(.top, 10)` 且 `WideTopBar` `barHeight = 40`，故 `firstRowMidY = 30`；`App/Sources/UI/ScrollChrome.swift:257-263` 算出 `collapsedTop = 15`、`collapsedHeight = max(44, 15 + 30 + 4) = 49`（超大字号 `pillHeight = 34` 时 `51`）；而 `App/Sources/UI/AddressBarView.swift:181-190` 的 44pt 点按区以 `y = 30` 对称居中，落在 `[8, 52]`——**下沿超出顶栏 3pt**（大字号超出 1pt，`dy = 0.95` 落在 `49.8pt > 49pt`）。外层挂在 `.safeAreaBar(edge: .top)`（`WorkspaceShell.swift:1103`），超出部分可能穿透到底下正文。
+  - 改法原则：**优先不改变看得见的尺寸**（例如保持顶栏 49pt 与小胶囊居中 `y = 30` 不动，将透明 44pt 点按热区向上夹进顶栏范围 `[5, 49]`，横屏上方原本有 15pt 留白）；若必须调高 `collapsedHeight`（如 49 → 52pt）或移动胶囊等可见尺寸，**动前先向作者确认**。同时核查 `firstRowMidY == 0` 兜底分支并修正 `testScrollChromeRestoresAfterRotationAndForeground` 第 281 行「约 28pt」的过期注释。
+  - 验证：在 `iPhone 13 mini` 模拟器上重跑 `testScrollChromeRestoresAfterRotationAndForeground`（`13e922d` 之后未经构建 36 复跑），并补充横屏收起后点小胶囊下沿的断言；注：本机当前未安装 `iPhone 18 Pro Max` 模拟器，若需覆盖大屏需先安装对应模拟器或在真机复核。
 - **收紧 `receiveIncomingFile` 接管范围**：`App/Sources/Model/WorkspaceStore.swift:489-500`。将条件从「沙盒内且不在 `Documents/` 或在 `Inbox`」收紧为明确仅接管 `Documents/Inbox` 与 `NSTemporaryDirectory()`（规范路径对比），不再把 `Library/Caches` 等无关目录文件挪进「外部文稿」。同步更新注释与测试（`testReceiveIncomingCacheFileIsNotMoved`：在 `URL.cachesDirectory` 建临时文件调用 `receiveIncomingFile`，断言原件仍在且按独立外部文件登记）。
 - **代码块尾部伸长刷新旧末行底圆角**：`Packages/MarkdownCore/Sources/MarkdownCore/CodeBlockMap.swift:400-416`。补齐 `newEnd > oldEnd` 方向（当 `oldEnd` 在编辑点之前或处时回退 1 码元重绘旧末行，去掉残留的下圆角），并补单测。
 - **切文稿首帧预览行号与外部改名**：`App/Sources/UI/DocumentTabView.swift:103`、`178-190`、`299`。消除 `previewInitialLine` 仅在 `.onChange(of: path)` 更新导致 `updateUIView` 首帧拿到「新 `path` + 上一篇行号」的问题（按 `session` 与 `model.windowID` 直接派生或绑定 path），并避免外部改名同一会话时误重置阅读位置。
@@ -208,7 +232,7 @@
 
 #### 2C. 脚手架脚本与测试有效性修复
 
-- **`scripts/third-party-notices.mjs:170-173`**：标准 MPL-2.0 正文本身就包含 Exhibit B 模板章节，当前正则 `/exhibit\s+b|incompatible\s+with\s+secondary\s+licenses/i` 会误杀所有附带标准 MPL-2.0 全文的包。修正为拦截真正宣告 Exhibit B 生效的标识/文本（如 SPDX `MPL-2.0-no-copyleft-exception`、声明中非模板的 `"This Source Code Form is “Incompatible With Secondary Licenses”"` 且排除位于 `Exhibit B - Incompatible With Secondary Licenses Notice` 附录模板内的情形，并考虑要求纯 MPL-2.0 依赖登记人工确认表），并按 **Q2** 决定是否补充 `--check` 入口。
+- **`scripts/third-party-notices.mjs:170-173`（Q2 已定）**：标准 MPL-2.0 正文本身就包含 Exhibit B 模板章节，当前正则 `/exhibit\s+b|incompatible\s+with\s+secondary\s+licenses/i` 会误杀所有附带标准 MPL-2.0 全文的包。修正为拦截真正宣告 Exhibit B 生效的标识/文本（如 SPDX `MPL-2.0-no-copyleft-exception`、声明中非模板的 `"This Source Code Form is “Incompatible With Secondary Licenses”"` 且排除位于 `Exhibit B - Incompatible With Secondary Licenses Notice` 附录模板内的情形，并考虑要求纯 MPL-2.0 依赖登记人工确认表）。**同时按 Q2 补充真正的 `--check` 命令行入口**，支持直接运行 `node scripts/third-party-notices.mjs --check` 独立校验已生成的第三方声明文件（保留现有 `build.mjs` 调用接口）。
 - **`scripts/cla.test.mjs:253-258`**：移除第 12 个测试 mock 中的 `&& optional`（改为对 `git/ref/heads/cla-signatures` 恒在 `optional` 为真时返回 `null`、为假时抛 404 错误），验证它确实能拦住旧版 `f22f4d6:scripts/cla.mjs` 漏传 `optional` 的 bug。
 - **`scripts/bootstrap.sh:17-21`**：将 `cmake` 拆为 `optional` 提示（仅实验 04 需要），不再置位 `MISSING=1` 阻断常规检查。
 - **补强两处单测覆盖缺口**：
@@ -239,7 +263,7 @@
   - `WindowModel+FileOperations.swift`：协调文件操作与多窗口广播（`L2863-3603`）。
   - `WindowModel+Persistence.swift`：跨窗口引用更新与持久化。
 
-#### 3C. 拆分 `App/Sources/Model/WorkspaceStore.swift`（3,657 行，按 Q3 决定时机）
+#### 3C. 拆分 `App/Sources/Model/WorkspaceStore.swift`（3,657 行，Q3 已定：3B 后立即拆）
 
 按其现有 `// MARK:` 边界拆分：
 
@@ -293,7 +317,7 @@
 - **P1-4 多类型剪贴板**：当前「凡带 `public.file-url` 就不当文字」，若某来源同时登记纯文字与文件 URL 会按附件插入。
 - **OLED 切换整篇重套**：避免长文代码块接缝的取舍，可能带回长文滚动跳动，暂不算缺陷。
 - **YAML 特殊标签**：显式 `!!set`、`!!omap` 渲染为空表，`!!binary` 按字节展开（旧小问题）。
-- **UI 测试时序脆弱性**：`testCollapsedFileSheetShowsFiveButtons` 与 `testRenameRightAfterCreateKeepsLatestText` 在首次连跑时偶发失败、随后在构建 35/36 单独复测 4 次全通过，未判定为回归，后续如频繁抖动再补显式等待。
+- **UI 测试时序脆弱性**：iPhone 13 mini 上 `testCollapsedFileSheetShowsFiveButtons`（标题边距断言）与 `testRenameRightAfterCreateKeepsLatestText`（创建弹窗 Alert 未出现）在首轮连跑时偶发失败、随后在构建 35/36 单独复测 4 次全通过，未判定为回归（注意：与 iPad 上 `testRenameRightAfterCreateKeepsLatestText` 的 `UICollectionView` 崩溃不同，后者已在 **阶段 1E** 独立跟踪）。
 
 ---
 
@@ -305,8 +329,9 @@
 # 1. 纯逻辑包（无 UIKit 依赖）
 cd Packages/MarkdownCore && swift test
 
-# 2. CLA 脚本测试
+# 2. CLA 脚本测试与第三方声明校验（--check 入口在阶段 2C 补齐后启用）
 node --test scripts/cla.test.mjs
+node scripts/third-party-notices.mjs --check
 
 # 3. 预览管线（阶段 4 迁移后将路径改为 Web/Preview）
 cd spikes/02-preview-web && node build.mjs && node test/verify.mjs
@@ -322,6 +347,21 @@ xcodebuild -scheme MDMdE -destination 'platform=iOS Simulator,name=iPhone 13 min
 # 6. 模拟器构建（含 UI 测试目标）与 Release samples 剥离抽查
 xcodebuild -scheme MDMdE -destination 'generic/platform=iOS Simulator' build-for-testing
 xcodebuild -scheme MDMdE -configuration Release -destination 'generic/platform=iOS Simulator' build
+
+# 7. 专项 UI 回归（使用临时 -xcconfig 独立包标识，避免覆盖已装 App）
+# 阶段 1E：iPad 边栏改名稳定性（5 轮）+ iPhone
+xcodebuild -scheme MDMdE -xcconfig /path/to/Testing.xcconfig \
+  -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=27.2' \
+  -only-testing:MDMdEUITests/MDMdERegressionTests/testRenameRightAfterCreateKeepsLatestText \
+  -test-iterations 5 test
+xcodebuild -scheme MDMdE -xcconfig /path/to/Testing.xcconfig \
+  -destination 'platform=iOS Simulator,name=iPhone 13 mini,OS=27.2' \
+  -only-testing:MDMdEUITests/MDMdERegressionTests/testRenameRightAfterCreateKeepsLatestText test
+
+# 阶段 2B：顶栏收起态小胶囊点按区与恢复
+xcodebuild -scheme MDMdE -xcconfig /path/to/Testing.xcconfig \
+  -destination 'platform=iOS Simulator,name=iPhone 13 mini,OS=27.2' \
+  -only-testing:MDMdEUITests/MDMdERegressionTests/testScrollChromeRestoresAfterRotationAndForeground test
 ```
 
 ---
@@ -355,7 +395,8 @@ xcodebuild -scheme MDMdE -configuration Release -destination 'generic/platform=i
 ### 界面、导航、键盘与打包
 
 - [ ] iPhone 竖屏编辑期间边缘右滑返回、点链接、切页或 `⌘W` 关页（含键盘收起动画中途释放会话），确认底部常驻文件面板与 5 键控制栏正常回归；在标签页总览关闭未保存/锁定文稿，确认淡出后补救框正常弹出且不锁死设置/共享。
-- [ ] 无障碍超大字号（AX3–AX5）下下滑收起顶栏，确认高度严格变小；浅色/深色切换检查已选标签胶囊边框与底色。
-- [ ] iPad 宽屏与手机横屏标签栏：单起始页不显示 `×`、点左侧 `×` 不误触前标签、展开/收起边栏时当前标签自动居中；外接键盘在文件树中按方向键按 Q1 预期工作。
+- [ ] 无障碍超大字号（AX3–AX5）下下滑收起顶栏，确认高度严格变小；手机竖屏与横屏收起顶栏后，点小胶囊下方留白（靠近顶栏底边）均可展开顶栏且不穿透给正文；浅色/深色切换检查已选标签胶囊边框与底色。
+- [ ] iPad 边栏展开状态下新建文稿后立即左滑「重新命名」，连续多次操作确认列表更新流畅、不闪退。
+- [ ] iPad 宽屏与手机横屏标签栏：单起始页不显示 `×`、点左侧 `×` 不误触前标签、展开/收起边栏时当前标签自动居中；外接键盘在文件树中按方向键仅移动高亮、按回车打开。
 - [ ] iPad 双窗口同开一篇文稿，关闭窗口 1 后验证窗口 2 链接点击、Toast、保存失败提示与标签页重启恢复正常。
 - [ ] 归档正式 `.ipa`，解包确认不含 `samples/`、`demo.html`、`THIRD-PARTY-NOTICES.md`（阶段 4 后另确认 `dist/` 仅含白名单文件）。

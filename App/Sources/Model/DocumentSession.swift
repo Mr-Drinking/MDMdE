@@ -756,8 +756,9 @@ final class DocumentSession {
         }
     }
 
-    /// 编辑器里的文字和上次存进磁盘的不一样，或者 UIDocument 标着有改动。不看会话载入完没有（`hasUnsavedChanges` 看）。
-    var hasPendingChanges: Bool {
+    /// 编辑器里的文字和上次存进磁盘的不一样，或者 UIDocument 标着有改动。不看会话载入完没有，所以只在这个文件里用：
+    /// 别处一律问 `hasUnsavedChanges`，免得文稿还没打开就被当成有改动（修复重构计划 1B）。
+    private var hasPendingChanges: Bool {
         document.lastSavedContents.text.hasUnsavedChanges(
             in: latestTextSnapshot(), documentIsDirty: document.hasUnsavedChanges
         )
@@ -980,8 +981,9 @@ final class DocumentSession {
     // MARK: - 冲突处理用到的会话状态
     //
     // 三个冲突处理入口的流程在 DocumentSession+Conflict.swift 里。那边不直接改存储属性，只调这一节的方法，
-    // 再加上 `refreshConflictState()`、`applyReloadedContents(_:)`、`coordinatedReadDataWithModDate(at:)`、
-    // `flushSaveIfNeeded()` 和 `hasExternalConflict`：冲突标记、「正在处理冲突」、已知的磁盘修改时间怎么变，在这个文件里能看全。
+    // 再加上 `refreshConflictState()`、`coordinatedReadDataWithModDate(at:)`、`flushSaveIfNeeded()` 和 `hasExternalConflict`：
+    // 冲突标记、「正在处理冲突」、已知的磁盘修改时间怎么变，在这个文件里能看全。能把编辑器整篇换掉的
+    // `applyReloadedContents(_:)` 和 `revertCapturingContents()` 不放给别的文件，经 `finishConflictResolutionAdoptingDisk` 用。
 
     /// 三种冲突处理的入口条件：在冲突里，没有别的冲突处理或保存在跑，会话没关、也没在关，原件没在别处被删（修复重构计划 2B）。
     /// 原件被删以后同一位置再出现的文件是另一个文件，这个会话只留着给用户另存或放弃（同 `handleExternalReload`）。
@@ -1016,7 +1018,7 @@ final class DocumentSession {
     ///
     /// revert 时冲突标记还没清（要到 `refreshRemainingConflictStateAfterResolution()`），读到的内容进不了
     /// `handleExternalReload`，所以在这里截下来交给调用方。调用方用它，不用写之前读到的那一版：这期间磁盘可能又变了。
-    func revertCapturingContents() async -> MarkdownDocument.DecodedTextResult? {
+    private func revertCapturingContents() async -> MarkdownDocument.DecodedTextResult? {
         isCapturingRevertRead = true
         revertReadContents = nil
         _ = await document.revert(toContentsOf: document.fileURL)
@@ -1024,6 +1026,26 @@ final class DocumentSession {
         isCapturingRevertRead = false
         revertReadContents = nil
         return contents
+    }
+
+    /// 本机还没存进磁盘的改动，按存盘时的写法编成数据，留冲突副本用；没有改动为 nil。
+    var unsavedLocalDataForBackup: Data? {
+        hasPendingChanges
+            ? Data(DocumentSaveSnapshot(editorText: latestTextSnapshot(), isMarkdown: isMarkdown).diskText.utf8)
+            : nil
+    }
+
+    /// 冲突处理已经让磁盘上的原件成了要留的那一版之后收尾（「重新载入磁盘版本」「选用某个冲突版本」共用）：
+    /// 让 UIDocument 重读原件，编辑器换成它读到的那一版，没读成才用 `fallback`；再记下修改时间、看还剩不剩冲突版本、通知文件列表。
+    /// 重读期间会话关了，或者原件在别处被删了，就什么都不改。
+    /// - Parameter modDate: 记成已知的磁盘修改时间（调用方读到或写下原件的那一次）；nil 就现读一次。
+    func finishConflictResolutionAdoptingDisk(fallback: MarkdownDocument.DecodedTextResult, modDate: Date?) async {
+        let reread = await revertCapturingContents()
+        guard !isClosed, !wasDeletedRemotely else { return }
+        applyReloadedContents(reread ?? fallback)
+        noteKnownDiskModificationDate(modDate)
+        refreshRemainingConflictStateAfterResolution()
+        onFilesChanged()
     }
 
     /// 一次冲突处理做完以后：还有没处理的冲突版本就留在冲突里，没有了才清掉冲突标记。
@@ -1126,7 +1148,8 @@ final class DocumentSession {
     }
 
     /// 把磁盘上读到的这一版定为当前内容：UIDocument 记下它、清掉改动标记，各窗口的编辑器换成它。
-    func applyReloadedContents(_ decoded: MarkdownDocument.DecodedTextResult) {
+    /// 编辑器里没保存的输入会被它盖掉，调之前必须已经判定过可以换（`DiskReloadResult.reloaded`，或用户在冲突处理里选了这一版）。
+    private func applyReloadedContents(_ decoded: MarkdownDocument.DecodedTextResult) {
         let changed = decoded.text != latestTextSnapshot()
         document.acceptDiskContents(decoded)
         document.updateChangeCount(.cleared)

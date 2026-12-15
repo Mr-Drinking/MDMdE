@@ -221,7 +221,7 @@ final class DocumentSessionPool {
             }
             // 保存后面的文稿时，另一窗口仍可编辑前面的文稿。持续变动时宁可让用户重试。
             guard let dirty = try matchingSessions().first(where: {
-                $0.hasExternalConflict || ($0.isLoaded && $0.hasPendingChanges)
+                $0.hasExternalConflict || $0.hasUnsavedChanges
             }) else { return }
             if dirty.hasExternalConflict { throw FileOperationBlocked.unsaved(WorkspacePath.name(of: dirty.logicalPath)) }
         }

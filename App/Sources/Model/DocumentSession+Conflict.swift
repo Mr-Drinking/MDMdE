@@ -23,9 +23,7 @@ extension DocumentSession {
         }
         let decoded = MarkdownDocument.decodeText(from: diskResult.data)
         let snapshotVersions = document.unresolvedConflictVersions()
-        let localUnsavedData: Data? = hasPendingChanges
-            ? Data(DocumentSaveSnapshot(editorText: latestTextSnapshot(), isMarkdown: isMarkdown).diskText.utf8)
-            : nil
+        let localUnsavedData = unsavedLocalDataForBackup
         guard await saveConflictBackups(
             for: snapshotVersions,
             excludingContents: [decoded.text],
@@ -38,14 +36,9 @@ extension DocumentSession {
         guard isStillResolvable else { return }
         await removeConflictVersionsOnBackground(snapshotVersions)
         // 通过 UIDocument.revert 同步刷新内部 fileModificationDate 与 .inConflict 状态。编辑器换成 revert 读到的那一版：
-        // 备份之后磁盘又变了的话就是更新的那一版；没读成才用备份前读到的
-        let reread = await revertCapturingContents()
-        guard !isClosed, !wasDeletedRemotely else { return }
-        applyReloadedContents(reread ?? decoded)
+        // 备份之后磁盘又变了的话就是更新的那一版；没读成才用备份前读到的。
         // 修改时间仍记备份前读到的那次：revert 读到更新的版本时，下次比对会再读一次内容，按内容判定为没变
-        noteKnownDiskModificationDate(diskResult.modDate)
-        refreshRemainingConflictStateAfterResolution()
-        onFilesChanged()
+        await finishConflictResolutionAdoptingDisk(fallback: decoded, modDate: diskResult.modDate)
     }
 
     /// 冲突处理：先将磁盘正本（若与本地不同）以及所有内容不同的 `NSFileVersion` 冲突版本逐一另存为冲突副本，
@@ -123,9 +116,7 @@ extension DocumentSession {
             notifyShowToast("无法读取磁盘上的版本，请稍后重试。")
             return
         }
-        let localUnsavedData: Data? = hasPendingChanges
-            ? Data(DocumentSaveSnapshot(editorText: latestTextSnapshot(), isMarkdown: isMarkdown).diskText.utf8)
-            : nil
+        let localUnsavedData = unsavedLocalDataForBackup
 
         guard await saveConflictBackups(
             for: otherVersions,
@@ -190,12 +181,7 @@ extension DocumentSession {
 
         // 通过 UIDocument.revert 同步刷新内部 fileModificationDate，避免下次编辑触发陈旧时间戳冲突。
         // 编辑器换成 revert 读到的那一版（这期间磁盘又变了就是更新的那一版），没读成才用写进去的所选版本
-        let reread = await revertCapturingContents()
-        guard !isClosed, !wasDeletedRemotely else { return }
-        applyReloadedContents(reread ?? chosenDecoded)
-        noteKnownDiskModificationDate(writtenModDate)
-        refreshRemainingConflictStateAfterResolution()
-        onFilesChanged()
+        await finishConflictResolutionAdoptingDisk(fallback: chosenDecoded, modDate: writtenModDate)
     }
 
     /// 选用冲突版本时协调写块的结果。

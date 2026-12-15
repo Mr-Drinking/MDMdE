@@ -530,23 +530,10 @@ final class ICloudRulesTests: XCTestCase {
         XCTAssertEqual(merged.syncStatus, .error)
         XCTAssertFalse(merged.canRequestDownload)
 
-        // 2. 平铺 iCloud 根散文件编解码与首次开启收藏并集
+        // 2. 平铺 iCloud 根散文件编解码（首次开启时不再自动取并集，改为比对后由用户选，见 InitialSyncComparison）
         let roots = [ICloudRootMapping(workspaceName: "iCloud:斟酌笔记", relativeRoot: "斟酌笔记")]
         XCTAssertEqual(ICloudFavoriteCodec.canonicalPath(forLogicalPath: "iCloud:草稿.md", roots: roots), "草稿.md")
         XCTAssertEqual(ICloudFavoriteCodec.logicalPath(forCanonicalPath: "草稿.md", roots: roots), "iCloud:草稿.md")
-
-        let union = ICloudFavoriteCodec.unionFavoritesForInitialEnable(
-            localFavorites: ["本地笔记/a.md", "iCloud:斟酌笔记/本地独有.md"],
-            remoteCanonicalFavorites: ["斟酌笔记/远端独有.md", "草稿.md"],
-            roots: roots,
-            isPendingICloudLoad: false,
-            resolveExistingLocalPath: { $0 }
-        )
-        XCTAssertTrue(union.mergedFavorites.contains("本地笔记/a.md"))
-        XCTAssertTrue(union.mergedFavorites.contains("iCloud:斟酌笔记/本地独有.md"))
-        XCTAssertTrue(union.mergedFavorites.contains("iCloud:斟酌笔记/远端独有.md"))
-        XCTAssertTrue(union.mergedFavorites.contains("iCloud:草稿.md"))
-        XCTAssertEqual(Set(union.mergedCanonicalFavorites), Set(["斟酌笔记/本地独有.md", "斟酌笔记/远端独有.md", "草稿.md"]))
 
         // 3. 未知未来枚举值不污染 SyncedPreferencesPayload
         let base = SyncedPreferencesPayload()
@@ -611,5 +598,75 @@ final class ICloudRulesTests: XCTestCase {
         XCTAssertNil(AssetFolderRules.validatedFolderName("Inbox", forbiddingReservedRootNames: true))
         XCTAssertNil(AssetFolderRules.validatedFolderName("外部文稿", forbiddingReservedRootNames: true))
         XCTAssertEqual(AssetFolderRules.validatedFolderName("assets", forbiddingReservedRootNames: true), "assets")
+    }
+
+    // MARK: 打开同步时云端与本机的比对（修复重构计划 1C）
+
+    private func compare(
+        local: SyncedPreferencesPayload = SyncedPreferencesPayload(),
+        localFavorites: [String]? = [],
+        remote: [SyncedPreferenceField: SyncedPreferenceValue] = [:],
+        remoteFavorites: [String]? = nil
+    ) -> InitialSyncComparison {
+        InitialSyncComparison(
+            localPreferences: local,
+            localCanonicalFavorites: localFavorites,
+            remotePreferences: remote,
+            remoteCanonicalFavorites: remoteFavorites
+        )
+    }
+
+    func testInitialSyncComparisonIdenticalStates() {
+        // 两边都是默认值、都没有收藏
+        XCTAssertTrue(compare().isIdentical)
+        // 云端只存了和默认值不一样的键，本机整套设置正好对得上
+        let local = SyncedPreferencesPayload(showsLineNumbers: true, themeRaw: "dark")
+        let same = compare(
+            local: local,
+            localFavorites: ["笔记/甲.md"],
+            remote: [.showsLineNumbers: .bool(true), .themeRaw: .string("dark")],
+            remoteFavorites: ["笔记/甲.md"]
+        )
+        XCTAssertTrue(same.isIdentical)
+        XCTAssertEqual(same.cloudPreferences, local)
+    }
+
+    func testInitialSyncComparisonTreatsMissingCloudKeysAsDefaults() {
+        // 本机改过行号，云端没有这个键：算不一样；云端这边的整套设置里行号是默认值
+        let localOnly = compare(local: SyncedPreferencesPayload(showsLineNumbers: true), remote: [.themeRaw: .string("dark")])
+        XCTAssertTrue(localOnly.preferencesDiffer)
+        XCTAssertFalse(localOnly.cloudPreferences.showsLineNumbers)
+        XCTAssertEqual(localOnly.cloudPreferences.themeRaw, "dark")
+        // 本机是默认值，云端改过：同样算不一样（选以本机为准时默认值要盖得掉云端的改动）
+        let cloudOnly = compare(remote: [.fontSizeOffset: .double(2)])
+        XCTAssertTrue(cloudOnly.preferencesDiffer)
+        XCTAssertFalse(cloudOnly.favoritesDiffer)
+        XCTAssertFalse(cloudOnly.isIdentical)
+    }
+
+    func testInitialSyncComparisonIgnoresInvalidCloudValues() {
+        // 越界的字号、认不出的主题当作云端没有这个键
+        let invalid = compare(remote: [.maxLineWidth: .double(123), .themeRaw: .string("来自未来的主题")])
+        XCTAssertTrue(invalid.isIdentical)
+        XCTAssertEqual(invalid.cloudPreferences, SyncedPreferencesPayload())
+    }
+
+    func testInitialSyncComparisonFavoritesIgnoreOrderAndMissingRecord() {
+        // 只看有哪些收藏，不看顺序，也不看首尾的斜杠
+        XCTAssertFalse(compare(localFavorites: ["甲.md", "笔记/乙.md"], remoteFavorites: ["/笔记/乙.md", "甲.md"]).favoritesDiffer)
+        // 云端没有收藏记录按空的算
+        XCTAssertFalse(compare(localFavorites: [], remoteFavorites: nil).favoritesDiffer)
+        XCTAssertFalse(compare(localFavorites: [], remoteFavorites: []).favoritesDiffer)
+        XCTAssertTrue(compare(localFavorites: ["甲.md"], remoteFavorites: nil).favoritesDiffer)
+        XCTAssertTrue(compare(localFavorites: [], remoteFavorites: ["甲.md"]).favoritesDiffer)
+        XCTAssertTrue(compare(localFavorites: ["甲.md"], remoteFavorites: ["乙.md"]).favoritesDiffer)
+    }
+
+    func testInitialSyncComparisonSkipsFavoritesWhenLocalOnesAreUnknown() {
+        // iCloud 云盘没开时本机的 iCloud 收藏算不出来：不比收藏
+        let unknown = compare(localFavorites: nil, remoteFavorites: ["甲.md"])
+        XCTAssertFalse(unknown.favoritesDiffer)
+        XCTAssertTrue(unknown.isIdentical)
+        XCTAssertEqual(unknown.cloudCanonicalFavorites, ["甲.md"])
     }
 }

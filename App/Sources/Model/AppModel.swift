@@ -412,25 +412,39 @@ final class SharedAppStore {
         store.iCloudState
     }
 
-    /// 是否通过 iCloud 键值存储同步通用偏好设置（按设备类别桶隔离）与专属 iCloud 文件夹中的个人收藏。
+    /// 「同步设置与个人收藏」开关显示的状态：通过 iCloud 键值存储同步通用偏好设置（按设备类别桶隔离）与专属 iCloud 文件夹中的个人收藏。
+    /// 状态跟着同步对象的阶段走（`CloudPreferencesSync.Phase`）：等云端确认、等用户选以哪边为准的时候也显示成开着，
+    /// 超时、取消、换了 Apple 账号时由同步对象退回关闭。这里只在用户拨动开关时转告它。
     var syncsPreferencesWithICloud: Bool {
         didSet {
-            defaults.set(syncsPreferencesWithICloud, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
             guard oldValue != syncsPreferencesWithICloud else { return }
-            let canonicalFavs: [String]? = store.isICloudContainerAvailable
-                ? ICloudFavoriteCodec.extractCanonicalFavorites(
-                    from: favorites,
-                    roots: store.iCloudRootMappings(),
-                    preservingUnresolved: unresolvedRemoteICloudFavorites
-                )
-                : nil
-            preferencesSync?.setEnabled(
-                syncsPreferencesWithICloud,
-                currentLocalPreferences: makeSyncedPreferencesPayload(),
-                currentCanonicalFavorites: canonicalFavs
-            )
+            guard let preferencesSync else {
+                defaults.set(syncsPreferencesWithICloud, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
+                return
+            }
+            guard preferencesSync.isEnabled != syncsPreferencesWithICloud else { return }
+            if syncsPreferencesWithICloud {
+                preferencesSyncPrompt = nil
+                preferencesSync.enable()
+            } else {
+                preferencesSync.disable()
+            }
         }
     }
+
+    /// 偏好同步等用户拿主意的事，界面按它弹框（同一时刻最多一件）。
+    enum PreferencesSyncPrompt: Equatable {
+        /// 云端已有的设置或收藏和这台设备不一样：以云端为准、以本机为准还是取消。
+        case chooseSide
+        /// 等了一阵没能确认云端状态，开关已经退回关闭：重试、直接以本机开始，或者算了。
+        case timedOut
+        /// 换了 Apple 账号，同步已经自动关闭：提示一次。
+        case accountChanged
+    }
+
+    private(set) var preferencesSyncPrompt: PreferencesSyncPrompt?
+    /// 刚打开同步开关、正在确认云端已有的设置与收藏（设置页在开关旁边转圈）。
+    private(set) var isConfirmingPreferencesSync = false
 
     /// 应用内 iCloud 云盘开关状态（关闭后回收本机已下载副本并隐藏 iCloud 容器工作区，不删云端原件）。
     var isICloudDriveEnabled: Bool {
@@ -695,8 +709,18 @@ final class SharedAppStore {
         preferencesSync?.onRemoteFavoritesReceived = { [weak self] canonicalFavorites in
             self?.mergeRemoteICloudFavorites(canonicalFavorites)
         }
-        preferencesSync?.onInitialEnableFavoritesUnion = { [weak self] remoteFavorites in
-            self?.unionRemoteICloudFavoritesForInitialEnable(remoteFavorites) ?? remoteFavorites
+        preferencesSync?.localSnapshotProvider = { [weak self] in
+            self?.makePreferencesSyncLocalSnapshot()
+                ?? CloudPreferencesSync.LocalSnapshot(preferences: SyncedPreferencesPayload(), canonicalFavorites: nil)
+        }
+        preferencesSync?.onPhaseChanged = { [weak self] in
+            self?.preferencesSyncPhaseDidChange()
+        }
+        preferencesSync?.onAdoptCloudState = { [weak self] cloudPreferences, cloudFavorites in
+            self?.adoptCloudPreferencesAndFavorites(cloudPreferences, cloudFavorites)
+        }
+        preferencesSync?.onInitialSyncTimedOut = { [weak self] in
+            self?.preferencesSyncPrompt = .timedOut
         }
         preferencesSync?.onAccountDidChange = { [weak self] in
             self?.unresolvedRemoteICloudFavorites.removeAll()
@@ -706,6 +730,10 @@ final class SharedAppStore {
             self?.registeredWindows.first?.showToast("iCloud设置与收藏同步空间已满，请精简个人收藏后重试。")
         }
         preferencesSync?.start(initialLocalPreferences: makeSyncedPreferencesPayload())
+        // App 没在运行时换了 Apple 账号（或上次换号后没来得及提示）：这次打开提示一次
+        if preferencesSync?.hasPendingAccountChangedNotice == true {
+            preferencesSyncPrompt = .accountChanged
+        }
 
         iCloudSync?.onStateChanged = { [weak self] state in
             guard let self else { return }
@@ -1019,28 +1047,82 @@ final class SharedAppStore {
         if copyPathStyle != nextCopyStyle { copyPathStyle = nextCopyStyle }
     }
 
-    private func unionRemoteICloudFavoritesForInitialEnable(_ remoteCanonicalFavorites: [String]) -> [String] {
-        guard syncsPreferencesWithICloud else { return remoteCanonicalFavorites }
-        let result = ICloudFavoriteCodec.unionFavoritesForInitialEnable(
-            localFavorites: favorites,
-            remoteCanonicalFavorites: remoteCanonicalFavorites,
-            roots: store.iCloudRootMappings(),
-            isPendingICloudLoad: store.isICloudContainerLoading,
-            resolveExistingLocalPath: { [store] path in
-                store.existingPathMatchingCaseInsensitively(path)
-            }
+    /// 本机此刻的设置与 iCloud 个人收藏，给偏好同步在云端状态到达时拿来比（每次现取，不缓存）。
+    private func makePreferencesSyncLocalSnapshot() -> CloudPreferencesSync.LocalSnapshot {
+        let canonicalFavorites: [String]? = store.isICloudContainerAvailable
+            ? ICloudFavoriteCodec.extractCanonicalFavorites(
+                from: favorites,
+                roots: store.iCloudRootMappings(),
+                preservingUnresolved: unresolvedRemoteICloudFavorites
+            )
+            : nil
+        return CloudPreferencesSync.LocalSnapshot(
+            preferences: makeSyncedPreferencesPayload(),
+            canonicalFavorites: canonicalFavorites
         )
-        let now = Date()
-        for item in result.unresolvedRemoteCanonicalFavorites where unresolvedRemoteFirstSeen[item] == nil {
-            unresolvedRemoteFirstSeen[item] = now
+    }
+
+    /// 同步对象换了阶段：开关的显示状态和要不要弹框都跟着它走。
+    private func preferencesSyncPhaseDidChange() {
+        guard let preferencesSync else { return }
+        if syncsPreferencesWithICloud != preferencesSync.isEnabled {
+            syncsPreferencesWithICloud = preferencesSync.isEnabled
         }
-        unresolvedRemoteICloudFavorites = result.unresolvedRemoteCanonicalFavorites
-        if result.mergedFavorites != favorites {
-            isApplyingCloudChange = true
-            defer { isApplyingCloudChange = false }
-            favorites = result.mergedFavorites
+        if isConfirmingPreferencesSync != preferencesSync.isAwaitingInitialSync {
+            isConfirmingPreferencesSync = preferencesSync.isAwaitingInitialSync
         }
-        return result.mergedCanonicalFavorites
+        switch preferencesSync.phase {
+        case .awaitingResolution:
+            preferencesSyncPrompt = .chooseSide
+        case .awaitingInitialSync, .active:
+            preferencesSyncPrompt = nil
+        case .disabled:
+            // 还没落到本机磁盘的云端收藏只在同步期间有意义
+            unresolvedRemoteICloudFavorites.removeAll()
+            unresolvedRemoteFirstSeen.removeAll()
+            if preferencesSyncPrompt == .chooseSide { preferencesSyncPrompt = nil }
+            if preferencesSyncPrompt == nil, preferencesSync.hasPendingAccountChangedNotice {
+                preferencesSyncPrompt = .accountChanged
+            }
+        }
+    }
+
+    /// 用户选了以云端为准：云端的整套设置套到本机，云端的收藏换掉本机的 iCloud 收藏（本机工作区、外部文件夹里的收藏不动）。
+    private func adoptCloudPreferencesAndFavorites(_ cloudPreferences: SyncedPreferencesPayload, _ cloudFavorites: [String]?) {
+        applySyncedPreferences(cloudPreferences)
+        mergeRemoteICloudFavorites(cloudFavorites ?? [])
+    }
+
+    /// 差异选择弹框里的选择。
+    func resolvePreferencesSync(_ choice: CloudPreferencesSync.InitialSyncChoice) {
+        preferencesSync?.resolveInitialSync(choice)
+    }
+
+    /// 超时弹框里的「重试」。
+    func retryPreferencesSync() {
+        preferencesSyncPrompt = nil
+        syncsPreferencesWithICloud = true
+    }
+
+    /// 超时弹框里的「以本机开始同步」：云端状态没确认到，用户确定云端没有要留的东西。
+    func startPreferencesSyncFromLocal() {
+        preferencesSyncPrompt = nil
+        preferencesSync?.startFromLocalWithoutConfirmation()
+    }
+
+    /// 超时提示、换号提示看过了。只收起正在显示的那一种：收起旧弹框的回调来得晚时，不会把紧接着出现的另一个弹框一起收掉。
+    /// 差异选择不能这样收起，只能由它的三个按钮回答（`resolvePreferencesSync`）。
+    func acknowledgePreferencesSyncPrompt(_ prompt: PreferencesSyncPrompt) {
+        guard preferencesSyncPrompt == prompt else { return }
+        switch prompt {
+        case .chooseSide:
+            return
+        case .accountChanged:
+            preferencesSync?.clearAccountChangedNotice()
+        case .timedOut:
+            break
+        }
+        preferencesSyncPrompt = nil
     }
 
     private func mergeRemoteICloudFavorites(_ remoteCanonicalFavorites: [String]) {
@@ -1380,6 +1462,16 @@ final class WindowModel {
     var syncsPreferencesWithICloud: Bool {
         get { shared.syncsPreferencesWithICloud }
         set { shared.syncsPreferencesWithICloud = newValue }
+    }
+
+    /// 偏好同步等用户拿主意的事（差异选择、超时、换号提示）。设置面板开着时由它来弹，否则由主界面弹。
+    var preferencesSyncPrompt: SharedAppStore.PreferencesSyncPrompt? { shared.preferencesSyncPrompt }
+    var isConfirmingPreferencesSync: Bool { shared.isConfirmingPreferencesSync }
+    func resolvePreferencesSync(_ choice: CloudPreferencesSync.InitialSyncChoice) { shared.resolvePreferencesSync(choice) }
+    func retryPreferencesSync() { shared.retryPreferencesSync() }
+    func startPreferencesSyncFromLocal() { shared.startPreferencesSyncFromLocal() }
+    func acknowledgePreferencesSyncPrompt(_ prompt: SharedAppStore.PreferencesSyncPrompt) {
+        shared.acknowledgePreferencesSyncPrompt(prompt)
     }
     var isICloudDriveEnabled: Bool {
         shared.isICloudDriveEnabled
@@ -4098,6 +4190,7 @@ extension WindowModel {
             || pendingMissingLocalLink != nil
             || pendingGlobalReplace != nil
             || pendingErrorAlert != nil
+            || preferencesSyncPrompt != nil
             || pendingUnsavedClose != nil
             || pendingConflictReloadPath != nil
             || pendingUTF8ConvertPath != nil

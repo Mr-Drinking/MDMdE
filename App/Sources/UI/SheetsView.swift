@@ -665,8 +665,17 @@ struct SettingsSheet: View {
                         }
                     ))
                     .disabled(!canToggleICloudDrive || model.isDisablingICloudDrive)
-                    Toggle("同步设置与个人收藏", isOn: $model.syncsPreferencesWithICloud)
-                        .disabled(!canToggleICloudPreferencesSync)
+                    Toggle(isOn: $model.syncsPreferencesWithICloud) {
+                        HStack(spacing: 8) {
+                            Text("同步设置与个人收藏")
+                            // 刚打开时要先确认云端已有的内容，最多等几秒
+                            if model.isConfirmingPreferencesSync {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                        }
+                    }
+                    .disabled(!canToggleICloudPreferencesSync)
                     if model.store.isICloudContainerAvailable {
                         Button("在“文件”中打开iCloud文件夹") {
                             model.revealICloudContainerInFilesApp {
@@ -682,7 +691,7 @@ struct SettingsSheet: View {
                     } else if case .disabledByUser = model.iCloudState {
                         Text("已在这台设备上关闭iCloud云盘，云端和其他设备上的文件不受影响。重新开启后会自动连接“iCloud云盘 › 斟酌”。")
                     } else {
-                        Text("文稿保存在“文件”App的“iCloud云盘 › 斟酌”中；首次安装时若云端已有文稿会自动开启。开启“同步设置与个人收藏”时，iPhone与iPad的界面设置各自同步（优先云端并保留本机非默认改动），iCloud个人收藏会跨设备合并。iCloud工作区不提供Git。")
+                        Text("文稿保存在“文件”App的“iCloud云盘 › 斟酌”中；首次安装时若云端已有文稿会自动开启。开启“同步设置与个人收藏”后，iPhone与iPad的界面设置各自同步，iCloud个人收藏在所有设备间同步；开启时如果云端已有的内容和这台设备不一样，会先问以哪一边为准。iCloud工作区不提供Git。")
                     }
                 }
 
@@ -798,6 +807,8 @@ struct SettingsSheet: View {
                     Text(msg)
                 }
             }
+            // 设置面板开着时，同步的差异选择、超时和换号提示弹在面板上（主界面的弹窗槽这时是停用的）
+            .modifier(PreferencesSyncPromptAlert(isActive: isSheetVisible))
         }
         .onAppear { isSheetVisible = true }
         .onDisappear { isSheetVisible = false }
@@ -811,6 +822,67 @@ struct SettingsSheet: View {
 }
 
 // MARK: - 文稿大纲面板（基于 MarkdownCore.OutlineScanner，点击精准跳到对应源码行）
+
+/// 「同步设置与个人收藏」等用户拿主意的弹框：云端和这台设备不一样时选以哪边为准、没能确认云端状态、换了 Apple 账号。
+/// 设置面板开着时挂在面板上，否则挂在主界面的弹窗槽上，同一时刻只有一处在显示。
+struct PreferencesSyncPromptAlert: ViewModifier {
+    let isActive: Bool
+    @Environment(WindowModel.self) private var model
+
+    func body(content: Content) -> some View {
+        let prompt = isActive ? model.preferencesSyncPrompt : nil
+        content
+            .alert(
+                title(for: prompt),
+                isPresented: Binding(
+                    get: { prompt != nil },
+                    set: { presented in
+                        // 差异选择只由按钮回答；另外两种提示收起时只收自己这一种
+                        if !presented, let prompt { model.acknowledgePreferencesSyncPrompt(prompt) }
+                    }
+                )
+            ) {
+                switch prompt {
+                case .chooseSide:
+                    Button("以云端为准") { model.resolvePreferencesSync(.useCloud) }
+                    Button("以本机为准") { model.resolvePreferencesSync(.useLocal) }
+                    Button("取消", role: .cancel) { model.resolvePreferencesSync(.cancel) }
+                case .timedOut:
+                    Button("重试") { model.retryPreferencesSync() }
+                    Button("以本机开始同步") { model.startPreferencesSyncFromLocal() }
+                    Button("取消", role: .cancel) { model.acknowledgePreferencesSyncPrompt(.timedOut) }
+                case .accountChanged:
+                    Button("好", role: .cancel) { model.acknowledgePreferencesSyncPrompt(.accountChanged) }
+                case nil:
+                    Button("好", role: .cancel) {}
+                }
+            } message: {
+                Text(message(for: prompt))
+            }
+    }
+
+    private func title(for prompt: SharedAppStore.PreferencesSyncPrompt?) -> String {
+        switch prompt {
+        case .chooseSide: "以哪一边的设置与收藏为准？"
+        case .timedOut: "无法确认iCloud里的设置与收藏"
+        case .accountChanged: "已关闭设置与收藏同步"
+        case nil: ""
+        }
+    }
+
+    private func message(for prompt: SharedAppStore.PreferencesSyncPrompt?) -> String {
+        switch prompt {
+        case .chooseSide:
+            "iCloud里已有的设置或个人收藏和这台设备上的不一样。选“以云端为准”，这台设备改用云端的；选“以本机为准”，云端改成这台设备的，其他设备也会跟着变。"
+        case .timedOut:
+            "没能确认云端已有的内容，同步没有打开。可能是网络不通，也可能云端还没有数据。可以检查网络后重试；确定云端没有要保留的设置与收藏时，也可以直接以这台设备的开始同步。"
+        case .accountChanged:
+            "检测到Apple账号已切换，已自动关闭设置与个人收藏同步。"
+        case nil:
+            ""
+        }
+    }
+}
 
 struct OutlineSheet: View {
     let documentPath: String

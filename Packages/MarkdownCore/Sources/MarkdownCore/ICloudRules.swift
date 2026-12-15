@@ -451,58 +451,6 @@ public enum ICloudFavoriteCodec {
         )
     }
 
-    /// 首次开启 KVS 同步时的并集合并（本机 iCloud 收藏 ∪ 云端收藏），避免第二台设备开启同步瞬间丢失本机独有的 iCloud 收藏。
-    public static func unionFavoritesForInitialEnable(
-        localFavorites: [String],
-        remoteCanonicalFavorites: [String],
-        roots: [ICloudRootMapping],
-        isPendingICloudLoad: Bool,
-        resolveExistingLocalPath: (String) -> String?
-    ) -> (mergedFavorites: [String], mergedCanonicalFavorites: [String], unresolvedRemoteCanonicalFavorites: [String]) {
-        guard !isPendingICloudLoad else {
-            let localCanonical = extractCanonicalFavorites(from: localFavorites, roots: roots)
-            var unionCanonical: [String] = []
-            var seen: Set<String> = []
-            for item in localCanonical + remoteCanonicalFavorites {
-                let trimmed = item.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                guard !trimmed.isEmpty else { continue }
-                if seen.insert(trimmed).inserted {
-                    unionCanonical.append(trimmed)
-                }
-            }
-            return (localFavorites, unionCanonical, remoteCanonicalFavorites)
-        }
-
-        var merged = localFavorites
-        var seenLocal = Set(localFavorites)
-        var newlyArrived: [String] = []
-        var unresolved: [String] = []
-        var seenUnresolved: Set<String> = []
-
-        for canonical in remoteCanonicalFavorites {
-            let trimmed = canonical.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            guard !trimmed.isEmpty else { continue }
-            if let mapped = logicalPath(forCanonicalPath: trimmed, roots: roots),
-               let actual = resolveExistingLocalPath(mapped)
-            {
-                if seenLocal.insert(actual).inserted {
-                    newlyArrived.append(actual)
-                }
-            } else if seenUnresolved.insert(trimmed).inserted {
-                unresolved.append(trimmed)
-            }
-        }
-        if !newlyArrived.isEmpty {
-            merged.insert(contentsOf: newlyArrived, at: 0)
-        }
-        let mergedCanonical = extractCanonicalFavorites(
-            from: merged,
-            roots: roots,
-            preservingUnresolved: unresolved
-        )
-        return (merged, mergedCanonical, unresolved)
-    }
-
     /// 将云端权威的 iCloud 容器收藏合并进本机收藏列表（简化版，仅返回合并后的展示列表）。
     public static func mergeFavorites(
         localFavorites: [String],
@@ -776,6 +724,53 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
 
     public static func decode(from data: Data) -> SyncedPreferencesPayload? {
         try? JSONDecoder().decode(SyncedPreferencesPayload.self, from: data)
+    }
+}
+
+/// 打开「同步设置与个人收藏」时，把云端已有的状态和本机此刻的状态放在一起比（作者定，2026-12-15）。
+///
+/// 只判定，不带副作用。两边一样就直接开始同步；不一样时由用户选以云端为准还是以本机为准，
+/// 不再像以前那样自动合并（云端已有的键悄悄盖过本机、收藏取并集）。
+///
+/// - 设置：按「云端这一类设备已有的键盖在默认值上」得到云端这边的整套设置，再和本机整套设置比。
+///   云端没有的键按默认值算，所以选以云端为准时，本机上云端没有的那些改动也会回到默认值。
+/// - 收藏：只看有哪些，不看顺序（合并进来的收藏在各台设备上的排列本来就不一样）；云端没有收藏记录按空的算。
+///   本机的 iCloud 收藏算不出来（iCloud 云盘没开、容器不可用）时不比收藏，也不动两边的收藏。
+public struct InitialSyncComparison: Equatable, Sendable {
+    public let localPreferences: SyncedPreferencesPayload
+    /// 本机的 iCloud 个人收藏（容器规范相对路径）；算不出来时为 nil。
+    public let localCanonicalFavorites: [String]?
+    /// 云端这边的整套设置：已有的键盖在默认值上。越界的数值、认不出的枚举当作没有。
+    public let cloudPreferences: SyncedPreferencesPayload
+    /// 云端的收藏记录；没有记录时为 nil。
+    public let cloudCanonicalFavorites: [String]?
+
+    public init(
+        localPreferences: SyncedPreferencesPayload,
+        localCanonicalFavorites: [String]?,
+        remotePreferences: [SyncedPreferenceField: SyncedPreferenceValue],
+        remoteCanonicalFavorites: [String]?
+    ) {
+        self.localPreferences = localPreferences
+        self.localCanonicalFavorites = localCanonicalFavorites
+        self.cloudPreferences = SyncedPreferencesPayload().applying(remotePreferences)
+        self.cloudCanonicalFavorites = remoteCanonicalFavorites
+    }
+
+    public var preferencesDiffer: Bool {
+        SyncedPreferenceField.allCases.contains { localPreferences.value(for: $0) != cloudPreferences.value(for: $0) }
+    }
+
+    public var favoritesDiffer: Bool {
+        guard let localCanonicalFavorites else { return false }
+        return Self.normalizedSet(localCanonicalFavorites) != Self.normalizedSet(cloudCanonicalFavorites ?? [])
+    }
+
+    /// 两边完全一致：不用问，直接开始同步。
+    public var isIdentical: Bool { !preferencesDiffer && !favoritesDiffer }
+
+    private static func normalizedSet(_ favorites: [String]) -> Set<String> {
+        Set(favorites.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "/")) }.filter { !$0.isEmpty })
     }
 }
 

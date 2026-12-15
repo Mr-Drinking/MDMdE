@@ -521,6 +521,7 @@ private struct WindowModals: ViewModifier {
         case externalURL
         case missingLink
         case error
+        case preferencesSync
         case fileImporter
         case quickLook
     }
@@ -540,6 +541,7 @@ private struct WindowModals: ViewModifier {
         if model.pendingExternalURL != nil { return .externalURL }
         if model.pendingMissingLocalLink != nil { return .missingLink }
         if model.pendingErrorAlert != nil { return .error }
+        if model.preferencesSyncPrompt != nil { return .preferencesSync }
         if model.fileImporterRequest != nil { return .fileImporter }
         if model.quickLookURL != nil { return .quickLook }
         return nil
@@ -764,6 +766,7 @@ private struct WindowModals: ViewModifier {
                     Text(message)
                 }
             }
+            .modifier(PreferencesSyncPromptAlert(isActive: slot == .preferencesSync))
             .modifier(WindowSecondaryModals(activeSlot: slot))
     }
 

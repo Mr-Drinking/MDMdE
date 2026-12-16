@@ -114,7 +114,7 @@
 | [x] | **2B** | 编辑器/界面/文件入口 P2 残留与横屏小胶囊点按区修复 | 1 | `bf22e71`（2026-12-16）。`MarkdownCore` 242/242、`MDMdEModelTests` 117/117（iPhone 13 mini，iOS 27.3 模拟器），`testScrollChromeRestoresAfterRotationAndForeground` 通过（新加的横屏 `dy = 0.95` 在旧实现上失败），整包构建（含 UI 测试目标）零警告，Release 包抽查通过。新增用例在旧实现上失败的：代码块 3 条、冲突处理 3 条、拆除补发 2 条、系统交来的文件 1 条、预览换文稿 1 条。「选用版本后显示 revert 读到的内容」没有在旧实现上有效复现（最初的写法在旧实现上没走到协调读取，改成确定性写法后没再跑旧实现），外部改名的预览用例改写后也没在旧实现上重跑。方向键和回车在模拟器上测不了，`FileTreeHighlightTests` 只测两头，它在旧视图上失败是因为旧视图不维护高亮，不等于复现了「方向键连开标签页」。两台模拟器的横竖屏看过截图：横屏小胶囊的点按区量到 `[5, 49]`；文件夹里的当前文稿那一行没有选中底色：文件夹行上的 `.selectionDisabled(true)` 连带让里面的文稿行都选不中（`1ab628a` 加的这一句，2B 之前的版本截图一样），方向键也因此进不了文件夹；2B 收尾补修 `555b2bb`，给文稿行加 `.selectionDisabled(false)`，`FileTreeHighlightTests` 改用文件夹里的文稿（补修前失败），截图里有了底色。补修后整套 `MDMdEModelTests` 116/117：`ICloudSyncTests.testAutoDetectICloudDriveAutoEnablesOnlyWhenNonEmptyAndRespectsExplicitDisable` 偶发失败（只等加载完成、不等扫描完），和补修无关，单独重跑 5 次都过。焦点离开列表后高亮留在原处：施工时这样定，作者 2026-12-16 确认（同「文件」App）。真机未验证 |
 | [x] | **2C** | 脚手架脚本、Exhibit B 误报、`--check` 入口与测试有效性修复 | 1 | `27dbb9d`（2026-12-16）。`MarkdownCore` 243/243、`MDMdEModelTests` 119/119（iPhone 13 mini，iOS 27.3 模拟器）、`cla.test.mjs` 12/12、`third-party-notices.test.mjs` 9/9，`node scripts/third-party-notices.mjs --check` 通过（预览页 82、语言服务 27 个组件），整包构建（含 UI 测试目标）零警告。两个 JS 构建按新生成器重跑，`dist/` 一字未变（`LC_ALL=da_DK.UTF-8` 下也一样）。新用例对照旧写法都失败：在新脚本上换回旧的 Exhibit B 正则、OFL-1.1 放回通用白名单、入口按 `path.resolve` 比、不带语言环境的 `localeCompare`、去掉人工确认表；`f22f4d6` 的 `cla.mjs` 配改后的用例在 `HTTP 404` 处失败（配原用例照样通过）；去掉 `isSafeHref` 的控制符检查、去掉粘贴门控的 `!isFileReference` 也都失败。没有界面改动；`verify.mjs` 和语言服务的两套测试没有重跑（没改 `src/`），Release 包没有抽查（没改工程和产物）。施工时和计划写法不同的几处见 2C 小节开头 |
 | [x] | **3A** | 重构拆分 `DocumentSession.swift`（基线 1,831 行，`ff78a0d` 时 1,952 行） | 1 | `33a81c1`，补修 `63164ad`，各窗口状态收成结构体 `717116f`（2026-12-16）。拆之前 2,050 行，拆成 `DocumentSession.swift`（1,376 行，`717116f` 后 1,397 行）、`DocumentSession+Conflict.swift`（280 行）、`DocumentSessionPool.swift`（429 行），副本命名和文件名时间戳下沉到 `MarkdownCore`（`BackupFileName`、`FileNameTimestamp`）。`MarkdownCore` 259/259（新增 16 条）、`MDMdEModelTests` 连跑 3 轮 354/354（每轮 118 条，iPhone 13 mini，iOS 27.3 模拟器；比 2C 少的一条搬进了包里），整包构建（含 UI 测试目标）零警告，Release 配置的模拟器构建通过、零警告。不改外部行为：按原文顺序和缩进逐行比对过，会话池 429 行里 424 行、冲突文件 280 行里 261 行、核心文件 1,376 行里 1,287 行与拆之前逐字相同，其余是 3A 小节开头列的改动。补修 `63164ad` 把 `33a81c1` 里放宽过头的三个符号收回私有（见 3A 小节开头）。**`717116f`（作者定做）**：会话替每个窗口记的十个集合收成一张表 `windows: [UUID: WindowState]`，先补 11 条多窗口用例（旧实现上 10 条通过，「只留下滚动位置的窗口」那条失败，新实现上全过）；`MDMdEModelTests` 连跑 2 轮 258/258（每轮 129 条），界面回归用例五条通过（iPhone 13 mini 上 `testOverviewReordersAcrossRowsAndKeepsSelection`、`testRotateWhileTypingKeepsContent`，`iPad Air 13-inch (M4)` 上 `testSwitchingBetweenEditAndSplitTabsOfSameDocument`、`testBothPanesDriveChromeAndSplitIsOmittedFromWideMenu`、`testIPadLandscapeSplitPreviewAfterKeyboardAndFindDoesNotCrash`），Debug、Release 模拟器构建零警告；iPad 上两个窗口同开一篇文稿没有在界面上看过，记进第六节。没有界面改动；`verify.mjs`、语言服务的测试、UI 回归用例没有重跑（没改 `src/` 和界面），Release 包里的资源没有抽查（没改工程和产物）。没有新的真机项，第六节里双真机冲突那几项仍未验证。施工时和计划写法不同的几处见 3A 小节开头 |
-| [ ] | **3B** | 重构拆分 `AppModel.swift`（基线 4,126 行，`ff78a0d` 时 4,328 行） | 1–2 | — |
+| [x] | **3B** | 重构拆分 `AppModel.swift`（基线 4,126 行，`ff78a0d` 时 4,328 行） | 1–2 | `d467a11`（2026-12-16）。拆之前 4,339 行，拆成八个文件：`AppModelTypes.swift`（378 行）、`SharedAppStore.swift`（1,041 行）、`WindowModel.swift`（711 行）和它的五个扩展文件 `+Tabs`（290 行）、`+Navigation`（662 行）、`+Search`（330 行）、`+FileOperations`（720 行）、`+Persistence`（371 行）。`MDMdEModelTests` 137/137（新增 8 条 `WindowModelTests`，在拆之前的实现上全部通过；拆完当时另连跑过 2 轮 274/274），界面回归用例四条通过（`testOverviewReordersAcrossRowsAndKeepsSelection`、`testRenameRightAfterCreateKeepsLatestText`、`testFilePanelContextShareAndPlusMenuCreatePrompt`、`testFolderShareCanBeReopenedAfterDismissal`），都在 iPhone 13 mini（iOS 27.3 模拟器）上；Debug（含 UI 测试目标）、Release 模拟器构建从头构建，零警告。不改外部行为：按行比对，新文件合计 4,503 行里 4,332 行与拆之前逐字相同，其余是文件头、`import`、分节标记和 3B 小节开头列的改动。带不变量的窗口状态仍然私有，放宽成 `internal` 的只有四个后台任务的句柄和一个只读查询。`SharedAppStore.swift` 没有再拆（原因见 3B 小节）。没有界面改动；`MarkdownCore`、`verify.mjs`、语言服务的测试没有重跑（没改包和 `src/`），iPad 上没有跑，Release 包里的资源没有抽查（没改工程和产物）。改了写法的三处记进了第六节，真机未验证 |
 | [ ] | **3C** | 重构拆分 `WorkspaceStore.swift`（3,657 行） | 1 | Q3 已定：3B 后立即拆 |
 | [ ] | **4** | 将预览前端从 `spikes/02-preview-web` 迁入 `Web/Preview/` 并改白名单输出 | 1–2 | Q9 已定 |
 
@@ -382,6 +382,20 @@
 
 #### 3B. 拆分 `App/Sources/Model/AppModel.swift`（4,126 行）
 
+- **结论（2026-12-16，已完成，`d467a11`）**：`AppModel.swift`（拆之前 4,339 行）拆成下面八个文件，这个文件名不再有。外部行为没改。施工时定下、和下文写法不同或多出来的几处：
+  - **八个文件**：`AppModelTypes.swift`（378 行，值类型）、`SharedAppStore.swift`（1,041 行）、`WindowModel.swift`（711 行：存储属性、生命周期、当前标签页的派生属性、弹窗互斥、共享与导出）、`WindowModel+Tabs.swift`（290 行：选中、新建、复制、重排、重新打开标签页，总览用的截图，预览与查找，标签页的标题）、`WindowModel+Navigation.swift`（662 行：后退前进、打开文稿和链接，离开文稿和关标签页的事务）、`WindowModel+Search.swift`（330 行）、`WindowModel+FileOperations.swift`（720 行）、`WindowModel+Persistence.swift`（371 行：路径变了以后改本窗口里的引用，存取上次的标签页）。核心文件和文件操作比 400–700 行的目标略多。
+  - **带不变量的状态留在核心文件里，仍然私有**（照 3A 的做法）。扩展文件要改它们，调 `WindowModel.swift`「给扩展文件用的窗口状态」一节的方法：
+    - 哪些标签页正在存盘、等着关掉或换页（`pendingTabClosures`），和钉住常驻文件面板用的 `isSavingBeforeClose`。后者永远等于「前者不空」，原来在离开、关闭两处事务里各手工维护一遍，现在是 `isSettlingTabs(_:)`、`beginSettlingTabs(_:)`、`endSettlingTabs(_:)`。
+    - 文件列表里拷贝、剪切的项目（`fileClipboard`）：`setFileClipboard(_:path:)`、`clearFileClipboard()`。
+    - 共享表单是否在显示（`isPresentingShareSheet`）：`shareFileTreeItem` 没有搬去文件操作，留在核心文件的「共享与导出」一节，和弹窗互斥的几个判断在一个文件里，所以它和 `hasOtherModalPresented`、`hasSheetPinnedModal` 都还是私有的。
+    - 这个窗口是不是负责存标签页的主窗口（`persistsPrimaryTabs`）：`saveTabs()` 改问已有的只读属性 `isPrimaryTabPersistence`。
+  - **恢复上次的标签页改成先读出结果、再套到窗口上**（这一处是改写法，不是原样搬）：原来的 `restoreTabs()` 一边读存下来的记录一边改窗口，它由 `init` 调用，搬去别的文件就得放开成谁都能调，而第二个窗口调它会把自己的标签页换成主窗口的。现在读取和清理在 `WindowModel.savedTabs(in:store:)`（持久化文件；只读偏好和工作区，返回 `SavedTabs`），核心文件里私有的 `restoreTabs()` 按原来的顺序把结果赋给 `tabs`、`selectedID`、`recentlyClosed` 并弹提示。读取那一段的语句没有动，只把三处赋值换成了局部变量和返回值。
+  - **放宽成 `internal` 的**：四个后台任务的句柄 `textSearchTask`、`globalReplaceTask`、`pendingQuickLookTask`、`pendingCopy`（只能取消或换成新任务，没有要守的不变量，包一层方法也只是原样转手；声明处写了归哪个文件用）；只读的查询 `tab(showingDocument:)`。除此以外没有放开的。存标签页用的 `tabsKey`、`SavedTabsPayload` 跟着搬进持久化文件，`EditorPreferencesCodable` 跟着搬进 `SharedAppStore.swift`，都还是私有的。
+  - **关标签页放在导航文件里**（下文没有写放哪）：`closeTab`、`closeOtherTabs`、`closeAllTabs` 和离开文稿的事务在一个文件里，`leaveDocument`、`closeAfterSavingStandaloneTabs`、`closeTabs`、`TabCloseOutcome`、不存盘直接关的 `finishClosingTab`、`recordClosed` 就都还是私有的。标签页文件里是不用先存盘的那些操作。
+  - **没做的**：`SharedAppStore.swift` 没有再拆（下文写的是可按需）。1,041 行里 iCloud 云盘和偏好同步的桥接约 480 行，这两块共用十个私有状态：`isApplyingCloudChange`、`isInitialized`、还没落到本机磁盘的云端收藏和它们首次收到的时间、`preferencesSyncPrompt`、`isConfirmingPreferencesSync`、`isDisablingICloudDrive`、`iCloudStateTask`、补建「斟酌笔记」用的两个标记。拆出去要么把它们全放开，要么先把状态收拢、重新设计，不是只搬代码；要做的话是一次单独的改动，先补用例。
+  - 原文件开头的总说明分到了 `SharedAppStore.swift` 和 `WindowModel.swift` 的开头，后者列了各扩展文件放什么。各文件里的代码除上面列的改动外和拆之前逐字相同，标签页文件和导航文件里几段的先后顺序重排过。
+  - 先补了 8 条用例（`App/Tests/WindowModelTests.swift`）：恢复标签页 4 条、文件列表的拷贝剪切粘贴 3 条、快速查看 1 条。这几处原来没有直接的测试；8 条在拆之前的实现上全部通过，拆完也全部通过。存盘期间关标签页、换页的那一套原来就有用例（`DocumentSessionTests`）。
+
 - `AppModelTypes.swift`：纯值类型与请求模型（`DocDisplay`、`NavButtonBehavior`、`FileTreeOpenBehavior`、`QuickOpenMode`、`BrowserTab`、`Pending*`、`ActiveSheet`、`AppVersion` 等，`L19-379`）。
 - `SharedAppStore.swift`：跨窗口共享状态（`L380-1297`，连同 `L3968-3995` 的 `EditorPreferencesCodable`），可按需将 iCloud / 偏好同步桥接拆为独立协调方法或文件。
 - `WindowModel.swift`：单窗口核心状态与标签页列表（注意除下方 4 个扩展外，剩余区段 `L1301-1771`、`L2330-2459`、`L2555-2620`、`L2737-2862`、`L3604-3641`、`L3997-4126` 合计约 970 行；若需严格控制在 400–700 行，可额外拆出 `WindowModel+Tabs.swift` 与 `WindowModel+Commands.swift`）。
@@ -394,6 +408,8 @@
 #### 3C. 拆分 `App/Sources/Model/WorkspaceStore.swift`（3,657 行，Q3 已定：3B 后立即拆）
 
 按其现有 `// MARK:` 边界拆分：
+
+- **施工提示（3B 做完后补，2026-12-16）**：照 3A、3B 的做法。先把原文件按行号区间切到新文件（切之前核对每一行都搬到、只搬一次），再改可见性；带不变量的私有状态留在核心文件里，扩展文件经核心文件里起了名字的方法改，只放开不可变的、只读的和后台任务的句柄。由 `init` 调用、又会改状态的私有方法（3B 里的 `restoreTabs()`）不要直接放开，拆成「读出结果」和「套到对象上」两步。静态存储属性可以写在扩展里，跟着用它的代码走。改了写法的地方先补用例，在旧实现上跑通再拆。
 
 - `WorkspaceStore.swift`：核心存储字段、默认工作区初始化（`L1-457`）、附件位置设置（`L737-800`）与查询辅助（`L2318-2436`），合计约 640 行。
 - `WorkspaceStore+ExternalFiles.swift`：独立外部单文件接入（`L458-736`）与安全书签加载/挂载外部文件夹（`L801-1305`），合计约 784 行（**排除 `L737-800` 附件位置**）。
@@ -564,4 +580,8 @@ xcodebuild -scheme MDMdE -xcconfig /path/to/Testing.xcconfig \
   - 两个窗口都开并排：各自的编辑区和预览互相带着滚，拖一个窗口的预览不会让另一个窗口滚。
   - 一个窗口仅预览、另一个窗口编辑：预览跟着另一个窗口的输入更新，阅读位置不跳。
   - 关掉一个窗口以后，剩下那个窗口的滚动位置、光标、查找栏不受影响；标签页总览里两个窗口各自的缩略图是自己的画面。
+- [ ] 3B 拆文件时改了写法的三处（模拟器上有模型测试，真机上没看过，顺手看一遍）：
+  - 退出 App 再打开，标签页、选中的那一个、「最近关闭」都还在；期间在别处删掉其中一篇，那一页换成起始页并提示一次，再打开不重复提示。
+  - 文件列表里剪切后「在此处粘贴」只能粘一次，拷贝的可以连着粘；剪切的项目被改名后仍能粘贴，被删掉后「在此处粘贴」不再出现。
+  - 外部文稿有没保存的改动时连着关几个标签页，存盘期间常驻文件面板不弹出来，存不进时补救框照常弹。
 - [ ] 归档正式 `.ipa`，解包确认不含 `samples/`、`demo.html`、`THIRD-PARTY-NOTICES.md`（阶段 4 后另确认 `dist/` 仅含白名单文件）。

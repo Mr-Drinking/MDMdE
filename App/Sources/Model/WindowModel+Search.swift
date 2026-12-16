@@ -122,7 +122,6 @@ extension WindowModel {
             }
         }
 
-        isPreparingGlobalReplace = true
         let worker = Task.detached(priority: .userInitiated) { [openTexts, diskURLs] in
             var filePaths: [String] = []
             var matchCount = 0
@@ -140,15 +139,16 @@ extension WindowModel {
             }
             return (filePaths, matchCount)
         }
-        globalReplaceTask = Task { [weak self] in
+        // 统计中的标记和这个任务只经核心文件里的三个方法改（`beginGlobalReplacePreparation` 等，修复重构计划 3E-5）。
+        // 取消了的任务不再碰它们：作废时 `cancelGlobalReplacePreparation()` 已经清掉，这时可能已经开始了新的一次统计
+        let preparation = Task { [weak self] in
             let (filePaths, matchCount) = await withTaskCancellationHandler {
                 await worker.value
             } onCancel: {
                 worker.cancel()
             }
             guard !Task.isCancelled, let self else { return }
-            self.isPreparingGlobalReplace = false
-            self.globalReplaceTask = nil
+            self.endGlobalReplacePreparation()
             guard matchCount > 0 else {
                 self.showToast("没有找到可替换的UTF-8文稿内容")
                 return
@@ -157,12 +157,7 @@ extension WindowModel {
                 needle: trimmed, replacement: replacement, filePaths: filePaths, matchCount: matchCount
             )
         }
-    }
-
-    func cancelGlobalReplacePreparation() {
-        globalReplaceTask?.cancel()
-        globalReplaceTask = nil
-        isPreparingGlobalReplace = false
+        beginGlobalReplacePreparation(preparation)
     }
 
     func confirmGlobalReplace(_ pending: PendingGlobalReplace) {

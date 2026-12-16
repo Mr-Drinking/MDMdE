@@ -186,7 +186,8 @@ final class WindowModel {
     var addressOriginal = ""
     var searchHits: [TextHit] = []
     var isSearchingText = false
-    var isPreparingGlobalReplace = false
+    /// 正在统计全局替换的范围：统计的后台任务（`globalReplaceTask`）还在。地址栏据此让替换按钮不可用、显示转圈。
+    private(set) var isPreparingGlobalReplace = false
 
     /// 窄屏常驻文件底栏 sheet 及其当前高度档位；宽屏侧边栏可见性。
     var showsOverview = false {
@@ -256,14 +257,15 @@ final class WindowModel {
     var usesSidebarLayout = false
 
     @ObservationIgnored private var toastTask: Task<Void, Never>?
-    // 下面三个和上面的 `pendingCopy` 是后台任务的句柄：只能取消或换成新任务，没有要守的不变量。
+    // 下面两个和上面的 `pendingCopy` 是后台任务的句柄：只能取消或换成新任务，没有要守的不变量。
     // 用到它们的操作在扩展文件里，所以不是私有的（修复重构计划 3B）。
     /// 全文搜索的后台任务。只在 WindowModel+Search.swift 里读写。
     @ObservationIgnored var textSearchTask: Task<Void, Never>?
-    /// 全局替换统计的后台任务。只在 WindowModel+Search.swift 里读写。
-    @ObservationIgnored var globalReplaceTask: Task<Void, Never>?
     /// 仅在云端的文件要下载完再用快速查看打开，这是等着的那个任务。打开别的、弹别的之前取消。
     @ObservationIgnored var pendingQuickLookTask: Task<Void, Never>?
+    /// 全局替换统计的后台任务。不为 nil 时 `isPreparingGlobalReplace` 为真：两样只经「给扩展文件用的窗口状态」一节的方法一起改
+    /// （修复重构计划 3E-5，原来在 WindowModel+Search.swift 里三处各自手工保持一致）。
+    @ObservationIgnored private var globalReplaceTask: Task<Void, Never>?
     @ObservationIgnored private var pendingTabClosures: Set<UUID> = []
 
     private static let sidebarKey = "mdmde_sidebarExpanded_v1"
@@ -338,19 +340,23 @@ final class WindowModel {
 
     func documentSession(for path: String) -> DocumentSession? {
         guard !sessions.isBusy(path) else { return nil }
+        // 会话里点的链接、出的提示、保存失败交给这个窗口。下面两种取法都把这三个回调登记到会话上（修复重构计划 3E-5）
+        let onOpenLink: (String, String, Bool?) -> Void = { [weak self] rawLink, fromPath, inNewTab in
+            self?.openMarkdownLink(rawLink, fromDocument: fromPath, inNewTab: inNewTab)
+        }
+        let onShowToast: (String) -> Void = { [weak self] msg in
+            self?.showToast(msg)
+        }
+        let onSaveError: (String) -> Void = { [weak self] errMsg in
+            self?.pendingErrorAlert = PendingErrorAlert(title: "保存失败", message: errMsg)
+        }
         // 远端删除后索引已移除该路径，但仍保留带 wasDeletedRemotely 的活跃会话以继续呈现「已删除」横幅与「另存副本」
         if let existing = sessions.existingSession(for: path), existing.wasDeletedRemotely {
             existing.registerWindowHandlers(
                 for: windowID,
-                onOpenLink: { [weak self] rawLink, fromPath, inNewTab in
-                    self?.openMarkdownLink(rawLink, fromDocument: fromPath, inNewTab: inNewTab)
-                },
-                onShowToast: { [weak self] msg in
-                    self?.showToast(msg)
-                },
-                onSaveError: { [weak self] errMsg in
-                    self?.pendingErrorAlert = PendingErrorAlert(title: "保存失败", message: errMsg)
-                }
+                onOpenLink: onOpenLink,
+                onShowToast: onShowToast,
+                onSaveError: onSaveError
             )
             return existing
         }
@@ -361,15 +367,9 @@ final class WindowModel {
             fileURL: url,
             isStandaloneFile: store.isStandaloneFile(at: path),
             preferences: editorPreferences,
-            onOpenLink: { [weak self] rawLink, fromPath, inNewTab in
-                self?.openMarkdownLink(rawLink, fromDocument: fromPath, inNewTab: inNewTab)
-            },
-            onShowToast: { [weak self] msg in
-                self?.showToast(msg)
-            },
-            onSaveError: { [weak self] errMsg in
-                self?.pendingErrorAlert = PendingErrorAlert(title: "保存失败", message: errMsg)
-            },
+            onOpenLink: onOpenLink,
+            onShowToast: onShowToast,
+            onSaveError: onSaveError,
             assetFolderSetting: { [store] currentPath in
                 store.assetFolderSetting(forDocument: currentPath)
             },
@@ -551,6 +551,25 @@ final class WindowModel {
     func endSettlingTabs(_ ids: Set<UUID>) {
         pendingTabClosures.subtract(ids)
         isSavingBeforeClose = !pendingTabClosures.isEmpty
+    }
+
+    /// 开始统计全局替换的范围：记下统计的任务，`isPreparingGlobalReplace` 跟着为真。只给 WindowModel+Search.swift 的
+    /// `prepareGlobalReplace` 用；统计完由这个任务自己调 `endGlobalReplacePreparation()`，中途作废调 `cancelGlobalReplacePreparation()`。
+    func beginGlobalReplacePreparation(_ task: Task<Void, Never>) {
+        globalReplaceTask = task
+        isPreparingGlobalReplace = true
+    }
+
+    /// 统计完了，不再记着统计的任务。
+    func endGlobalReplacePreparation() {
+        globalReplaceTask = nil
+        isPreparingGlobalReplace = false
+    }
+
+    /// 统计作废（改了要找的字、收起替换栏、离开地址栏）：取消统计的任务，它不再交出结果。
+    func cancelGlobalReplacePreparation() {
+        globalReplaceTask?.cancel()
+        endGlobalReplacePreparation()
     }
 
     /// 文件列表的剪贴板记下这一项：拷贝、剪切，或者它被改名、移走以后换成新路径。

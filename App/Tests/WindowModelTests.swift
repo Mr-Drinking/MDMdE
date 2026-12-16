@@ -3,6 +3,7 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 import MarkdownCore
+import Observation
 import UIKit
 import XCTest
 @testable import MDMdE
@@ -12,6 +13,9 @@ import XCTest
 /// 这几处原来没有直接的测试，先在旧实现上跑通，再拆。
 ///
 /// 修复重构计划 3C：「跟着路径改标签页」一节是把那几处重复的循环收成 `BrowserTab` 上的方法之前补的，同样先在旧实现上跑通。
+///
+/// 修复重构计划 3E-5：「新建的入口」「挪到本机或 iCloud 根目录」「文稿会话交给窗口的回调」「全局替换的统计」四节，
+/// 是把这几处写了几遍的代码并成一份之前补的，原来都没有直接的测试，同样先在旧实现上跑通。
 @MainActor
 final class WindowModelTests: XCTestCase {
 
@@ -476,6 +480,272 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(app.win.activeSheet, .settings)
     }
 
+    // MARK: - 新建的入口
+
+    /// 文件面板「＋」、两个分区空着时的入口、长按菜单「在此处…」弹出的命名框：种类、目标位置、按种类和目标位置给的建议名字、
+    /// 要不要提示长按「在此处…」。各个位置先放上数目不同的同名项目，建议的名字才分得出是按哪里、按哪一种算的。
+    func testCreatePromptsCarryTheirDestinationSuggestedNameAndHint() async throws {
+        let app = try launchWithICloud(try makeEnvironment())
+        let sub = try await app.store.createFolder(in: folder, named: "子")
+        _ = try await app.store.createDocument(in: sub, named: "未命名")
+        _ = try await app.store.createDocument(at: .appDocumentsRoot, named: "未命名")
+        _ = try await app.store.createFolder(at: .appDocumentsRoot, named: "未命名文件夹")
+        _ = try await app.store.createFolder(at: .appDocumentsRoot, named: "未命名文件夹 2")
+        _ = try await app.store.createDocument(at: .iCloudDocumentsRoot, named: "未命名")
+        _ = try await app.store.createDocument(at: .iCloudDocumentsRoot, named: "未命名 2")
+
+        // 文件面板「＋」：默认新建位置是本机，「斟酌笔记」在，就建在它下面；提示长按
+        app.win.requestCreateFromFileTreeToolbar(.file)
+        try assertCreatePrompt(in: app.win, .file, at: .builtIn(folder), named: "未命名.md", hint: true)
+        app.win.requestCreateFromFileTreeToolbar(.folder)
+        try assertCreatePrompt(in: app.win, .folder, at: .builtIn(folder), named: "未命名文件夹", hint: true)
+
+        // 「本地工作区」分区空着时的入口：本机根目录
+        app.win.requestCreateInLocalWorkspaceRoot(.file)
+        try assertCreatePrompt(in: app.win, .file, at: .appDocumentsRoot, named: "未命名 2.md", hint: false)
+        app.win.requestCreateInLocalWorkspaceRoot(.folder)
+        try assertCreatePrompt(in: app.win, .folder, at: .appDocumentsRoot, named: "未命名文件夹 3", hint: false)
+
+        // 「iCloud工作区」分区空着时的入口：iCloud 根目录
+        app.win.requestCreateInICloud(.file)
+        try assertCreatePrompt(in: app.win, .file, at: .iCloudDocumentsRoot, named: "未命名 3.md", hint: false)
+        app.win.requestCreateInICloud(.folder)
+        try assertCreatePrompt(in: app.win, .folder, at: .iCloudDocumentsRoot, named: "未命名文件夹", hint: false)
+
+        // 长按菜单「在此处…」：建在那个文件夹里
+        app.win.requestCreateDocument(in: sub)
+        try assertCreatePrompt(in: app.win, .file, at: .folder(sub), named: "未命名 2.md", hint: false)
+        app.win.requestCreateFolder(in: sub)
+        try assertCreatePrompt(in: app.win, .folder, at: .folder(sub), named: "未命名文件夹", hint: false)
+
+        // 没说建在哪（或者给的是空的）：建在当前文稿所在的文件夹
+        let doc = try await app.store.createDocument(in: sub, named: "甲")
+        app.win.openFile(doc)
+        try await waitUntil { app.win.currentDocument == doc }
+        app.win.requestCreateDocument()
+        try assertCreatePrompt(in: app.win, .file, at: .folder(sub), named: "未命名 2.md", hint: false)
+        app.win.requestCreateFolder(in: "")
+        try assertCreatePrompt(in: app.win, .folder, at: .folder(sub), named: "未命名文件夹", hint: false)
+    }
+
+    /// iCloud 用不了的时候，「iCloud工作区」分区的入口不弹命名框；文件面板「＋」就算默认新建位置选的是 iCloud，也回落到本机。
+    func testICloudCreatePromptNeedsAnAvailableContainer() async throws {
+        let app = launch(try makeEnvironment(), primary: false)
+        XCTAssertFalse(app.store.isICloudContainerAvailable)
+        app.win.requestCreateInICloud(.file)
+        app.win.requestCreateInICloud(.folder)
+        XCTAssertNil(app.win.createItemRequest)
+
+        app.win.defaultCreateLocation = .iCloud
+        app.win.requestCreateFromFileTreeToolbar(.file)
+        try assertCreatePrompt(in: app.win, .file, at: .builtIn(folder), named: "未命名.md", hint: true)
+    }
+
+    // MARK: - 挪到本机或 iCloud 根目录
+
+    /// 挪到 iCloud 根目录、挪回本机根目录：开着的标签页跟到新路径，展开目标的那一个分区（另一个不动），滚到挪过去的那一项；
+    /// 挪的是文件夹，它成了一个根文件夹，也展开。
+    func testMovingToRootFollowsTabsAndRevealsTheMovedItemInItsSection() async throws {
+        let app = try launchWithICloud(try makeEnvironment())
+        let doc = try await app.store.createDocument(in: folder, named: "甲")
+        let toICloud = try await app.store.createFolder(in: folder, named: "资料")
+        let toLocal = try await app.store.createFolder(in: folder, named: "归档")
+        app.win.openFile(doc)
+        try await waitUntil { app.win.currentDocument == doc }
+        app.win.setLocationSectionExpanded(.workspace, false)
+        app.win.setLocationSectionExpanded(.iCloud, false)
+
+        app.win.moveToICloudRoot(paths: [doc])
+        let docInICloud = WorkspacePath.iCloudLogicalRoot(forFolderName: "甲.md")
+        try await waitUntil { app.win.currentDocument == docInICloud }
+        XCTAssertTrue(app.store.isFile(docInICloud))
+        XCTAssertTrue(app.win.isLocationSectionExpanded(.iCloud))
+        XCTAssertFalse(app.win.isLocationSectionExpanded(.workspace))
+        XCTAssertEqual(app.win.revealTarget, docInICloud)
+
+        app.win.moveToICloudRoot(paths: [toICloud])
+        let folderInICloud = WorkspacePath.iCloudLogicalRoot(forFolderName: "资料")
+        try await waitUntil { app.win.revealTarget == folderInICloud }
+        XCTAssertTrue(app.store.isFolder(folderInICloud))
+        XCTAssertTrue(app.win.expanded.contains(folderInICloud))
+
+        app.win.setLocationSectionExpanded(.iCloud, false)
+        app.win.moveToLocalRoot(paths: [docInICloud])
+        try await waitUntil { app.win.currentDocument == "甲.md" }
+        XCTAssertTrue(app.win.isLocationSectionExpanded(.workspace))
+        XCTAssertFalse(app.win.isLocationSectionExpanded(.iCloud))
+        XCTAssertEqual(app.win.revealTarget, "甲.md")
+
+        app.win.moveToLocalRoot(paths: [toLocal])
+        try await waitUntil { app.win.revealTarget == "归档" }
+        XCTAssertTrue(app.store.isFolder("归档"))
+        XCTAssertTrue(app.win.expanded.contains("归档"))
+        XCTAssertNil(app.win.pendingErrorAlert)
+    }
+
+    /// 挪了一半出错：挪过去的那些照样跟上、展开分区、滚到，再报错。
+    func testMovingToRootThatFailsHalfwayStillAppliesWhatMoved() async throws {
+        let app = try launchWithICloud(try makeEnvironment())
+        let docA = try await app.store.createDocument(in: folder, named: "甲")
+        let docB = try await app.store.createDocument(in: folder, named: "乙")
+        app.win.openFile(docA)
+        try await waitUntil { app.win.currentDocument == docA }
+        app.win.setLocationSectionExpanded(.workspace, false)
+        app.win.setLocationSectionExpanded(.iCloud, false)
+        // 乙在磁盘上没了、文件列表还记着（还没重新扫描）：挪到它时出错，这时甲已经挪过去了
+        try FileManager.default.removeItem(at: XCTUnwrap(app.store.url(for: docB)))
+
+        app.win.moveToICloudRoot(paths: [docA, docB])
+        try await waitUntil { app.win.pendingErrorAlert != nil }
+        let docInICloud = WorkspacePath.iCloudLogicalRoot(forFolderName: "甲.md")
+        XCTAssertEqual(app.win.pendingErrorAlert?.title, "移动失败")
+        XCTAssertEqual(app.win.currentDocument, docInICloud)
+        XCTAssertTrue(app.win.isLocationSectionExpanded(.iCloud))
+        XCTAssertFalse(app.win.isLocationSectionExpanded(.workspace))
+        XCTAssertEqual(app.win.revealTarget, docInICloud)
+
+        // 挪回本机根目录，同样挪了一半
+        app.win.pendingErrorAlert = nil
+        app.win.setLocationSectionExpanded(.iCloud, false)
+        let docC = try await app.store.createDocument(at: .iCloudDocumentsRoot, named: "丙")
+        try FileManager.default.removeItem(at: XCTUnwrap(app.store.url(for: docC)))
+        app.win.moveToLocalRoot(paths: [docInICloud, docC])
+        try await waitUntil { app.win.pendingErrorAlert != nil }
+        XCTAssertEqual(app.win.pendingErrorAlert?.title, "移动失败")
+        XCTAssertEqual(app.win.currentDocument, "甲.md")
+        XCTAssertTrue(app.win.isLocationSectionExpanded(.workspace))
+        XCTAssertFalse(app.win.isLocationSectionExpanded(.iCloud))
+        XCTAssertEqual(app.win.revealTarget, "甲.md")
+    }
+
+    // MARK: - 文稿会话交给窗口的回调
+
+    /// 窗口取文稿会话的时候把自己的三个回调交给会话：会话里出的提示、点的链接、保存失败交到这个窗口上，两个窗口开着同一篇时各归各的。
+    /// 原件已在别处被删、文件列表里没有了的会话也一样，这时才来取的窗口也交得上。
+    func testDocumentSessionHandsLinksToastsAndSaveErrorsToItsWindow() async throws {
+        let app = launch(try makeEnvironment(), primary: false)
+        let doc = try await app.store.createDocument(in: folder, named: "甲")
+        let winA = app.win
+        let winB = WindowModel(shared: app.shared, isPrimaryWindow: false)
+        winA.openFile(doc)
+        winB.openFile(doc)
+        let session = try XCTUnwrap(winA.documentSession(for: doc))
+        XCTAssertTrue(winB.documentSession(for: doc) === session, "第二个窗口取到的是同一个会话")
+        try await waitUntil { session.isLoaded }
+
+        // 提示交给指名的窗口
+        session.notifyShowToast("给甲", preferredWindowID: winA.windowID)
+        session.notifyShowToast("给乙", preferredWindowID: winB.windowID)
+        XCTAssertEqual(winA.toastMessage, "给甲")
+        XCTAssertEqual(winB.toastMessage, "给乙")
+
+        // 编辑器里点的链接交给编辑器所在的窗口：链接、出自哪一篇、开不开新标签页都带到
+        let editorA = session.editorController(for: winA.windowID, preferences: EditorPreferences())
+        editorA.onOpenLink?("不存在.md", false)
+        let missing = try XCTUnwrap(winA.pendingMissingLocalLink)
+        XCTAssertEqual(missing.rawLink, "不存在.md")
+        XCTAssertEqual(missing.suggestedPath, "\(folder)/不存在.md")
+        XCTAssertFalse(missing.openInNewTab, "设置里默认开新标签页，这里按链接自己说的")
+        XCTAssertNil(winB.pendingMissingLocalLink)
+
+        // 保存失败交给最近取过编辑器的窗口
+        _ = session.editorController(for: winB.windowID, preferences: EditorPreferences())
+        session.document.onSaveRefused?()
+        XCTAssertEqual(winB.pendingErrorAlert?.title, "保存失败")
+        XCTAssertEqual(winB.pendingErrorAlert?.message, try XCTUnwrap(session.lastSaveError))
+        XCTAssertNil(winA.pendingErrorAlert)
+
+        // 原件在别处被删、文件列表里没有了：第三个窗口这时才来取，取到的还是这个会话，回调也交给了它
+        session.markDeletedRemotely()
+        try FileManager.default.removeItem(at: XCTUnwrap(app.store.url(for: doc)))
+        await app.store.rescanAllWorkspacesAsync()
+        XCTAssertNil(app.store.url(for: doc))
+        let winC = WindowModel(shared: app.shared, isPrimaryWindow: false)
+        XCTAssertTrue(winC.documentSession(for: doc) === session)
+        session.notifyShowToast("给丙", preferredWindowID: winC.windowID)
+        XCTAssertEqual(winC.toastMessage, "给丙")
+        XCTAssertEqual(winB.toastMessage, "给乙")
+        let editorC = session.editorController(for: winC.windowID, preferences: EditorPreferences())
+        editorC.onOpenLink?("https://example.com/", nil)
+        XCTAssertEqual(winC.pendingExternalURL, URL(string: "https://example.com/"))
+        XCTAssertNil(winA.pendingExternalURL)
+        XCTAssertNil(winB.pendingExternalURL)
+        // 保存失败这一路这时走不到：原件被删以后不再写盘，`onSaveRefused` 先看写盘的闸门
+        await session.discardAndCloseDocument()
+    }
+
+    // MARK: - 全局替换的统计
+
+    /// 统计期间 `isPreparingGlobalReplace` 为真，界面看得到它变（替换按钮不可用、显示转圈靠它）；统计期间又点一次不另起。
+    /// 统计完交出确认框要的范围；一处也没找到就提示，不弹确认框。
+    func testGlobalReplacePreparationReportsProgressThenAsksToConfirm() async throws {
+        let app = launch(try makeEnvironment(), primary: false)
+        let win = app.win
+        let docA = try await app.store.createDocument(in: folder, named: "甲")
+        let docB = try await app.store.createDocument(in: folder, named: "乙")
+        let docC = try await app.store.createDocument(in: folder, named: "丙")
+        try write("替换目标，又一个替换目标。\n", to: docA, in: app.store)
+        try write("没有要找的字。\n", to: docB, in: app.store)
+        try write("替换目标\n", to: docC, in: app.store)
+
+        let started = expectChangeOfPreparingFlag(in: win, "开始统计")
+        win.prepareGlobalReplace(needle: " 替换目标 ", replacement: "乙")
+        XCTAssertTrue(win.isPreparingGlobalReplace)
+        await fulfillment(of: [started], timeout: 1)
+        let finished = expectChangeOfPreparingFlag(in: win, "统计完")
+        win.prepareGlobalReplace(needle: "替换目标", replacement: "丙")
+        try await waitUntil { !win.isPreparingGlobalReplace }
+        await fulfillment(of: [finished], timeout: 1)
+        let pending = try XCTUnwrap(win.pendingGlobalReplace)
+        XCTAssertEqual(pending.needle, "替换目标", "前后的空格去掉")
+        XCTAssertEqual(pending.replacement, "乙", "统计期间又点的那一次不算")
+        XCTAssertEqual(Set(pending.filePaths), [docA, docC])
+        XCTAssertEqual(pending.matchCount, 3)
+        XCTAssertNil(win.toastMessage)
+        win.pendingGlobalReplace = nil
+
+        win.prepareGlobalReplace(needle: "哪里都没有的字", replacement: "乙")
+        XCTAssertTrue(win.isPreparingGlobalReplace)
+        try await waitUntil { !win.isPreparingGlobalReplace }
+        XCTAssertEqual(win.toastMessage, "没有找到可替换的UTF-8文稿内容")
+        XCTAssertNil(win.pendingGlobalReplace)
+    }
+
+    /// 统计作废（收起替换栏、改了要找的字、离开地址栏）：马上不再显示在统计，作废的那一次统计完也不弹确认框；作废以后可以马上重新开始。
+    func testCancelledGlobalReplacePreparationLeavesNoResult() async throws {
+        let app = launch(try makeEnvironment(), primary: false)
+        let win = app.win
+        let doc = try await app.store.createDocument(in: folder, named: "甲")
+        try write("替换目标\n", to: doc, in: app.store)
+
+        // 收起替换栏，马上重新开始：只认后来的那一次
+        win.prepareGlobalReplace(needle: "替换目标", replacement: "乙")
+        win.cancelGlobalReplacePreparation()
+        XCTAssertFalse(win.isPreparingGlobalReplace)
+        win.prepareGlobalReplace(needle: "替换目标", replacement: "丙")
+        XCTAssertTrue(win.isPreparingGlobalReplace)
+        try await waitUntil { !win.isPreparingGlobalReplace }
+        XCTAssertEqual(win.pendingGlobalReplace?.replacement, "丙")
+        win.pendingGlobalReplace = nil
+
+        // 改了要找的字
+        win.prepareGlobalReplace(needle: "替换目标", replacement: "丁")
+        win.updateTextSearchQuery("别的字")
+        XCTAssertFalse(win.isPreparingGlobalReplace)
+
+        // 离开地址栏
+        win.beginAddressEditing(mode: .text)
+        win.prepareGlobalReplace(needle: "替换目标", replacement: "戊")
+        XCTAssertTrue(win.isPreparingGlobalReplace)
+        win.endAddressEditing()
+        XCTAssertFalse(win.isPreparingGlobalReplace)
+
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(win.isPreparingGlobalReplace)
+        XCTAssertNil(win.pendingGlobalReplace, "作废的统计不弹确认框")
+        XCTAssertNil(win.toastMessage)
+    }
+
     // MARK: - 工具
 
     private let folder = WorkspaceStore.defaultWorkspaceName
@@ -523,6 +793,48 @@ final class WindowModelTests: XCTestCase {
         let store = WorkspaceStore(defaults: env.defaults, documentsDirectoryURL: env.documents)
         let shared = SharedAppStore(store: store, defaults: env.defaults)
         return (store, shared, WindowModel(shared: shared, isPrimaryWindow: primary))
+    }
+
+    /// 同 `launch`，另外 iCloud 云盘开着（容器是临时目录里的假容器）。窗口不是主窗口。
+    private func launchWithICloud(_ env: Environment) throws -> (store: WorkspaceStore, shared: SharedAppStore, win: WindowModel) {
+        let iCloudDocs = env.documents.deletingLastPathComponent().appending(path: "ICloudDocuments", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: iCloudDocs, withIntermediateDirectories: true)
+        let store = WorkspaceStore(defaults: env.defaults, documentsDirectoryURL: env.documents, iCloudDocumentsDirectoryURL: iCloudDocs)
+        let shared = SharedAppStore(store: store, defaults: env.defaults)
+        return (store, shared, WindowModel(shared: shared, isPrimaryWindow: false))
+    }
+
+    /// 命名框弹出来了，种类、目标位置、建议的名字、长按提示都对。看完收起，下一个入口从没有命名框开始。
+    private func assertCreatePrompt(
+        in win: WindowModel,
+        _ kind: CreateItemKind,
+        at destination: CreateItemDestination,
+        named name: String,
+        hint: Bool,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let request = try XCTUnwrap(win.createItemRequest, "命名框没有弹出来", file: file, line: line)
+        XCTAssertEqual(request.kind, kind, file: file, line: line)
+        XCTAssertEqual(request.destination, destination, file: file, line: line)
+        XCTAssertEqual(request.defaultName, name, file: file, line: line)
+        XCTAssertEqual(request.showsLongPressHint, hint, file: file, line: line)
+        win.createItemRequest = nil
+    }
+
+    private func write(_ text: String, to path: String, in store: WorkspaceStore) throws {
+        try Data(text.utf8).write(to: XCTUnwrap(store.url(for: path)))
+    }
+
+    /// 像界面那样读一次 `isPreparingGlobalReplace`：它下一次变的时候，返回的期望满足。
+    private func expectChangeOfPreparingFlag(in win: WindowModel, _ description: String) -> XCTestExpectation {
+        let changed = expectation(description: description)
+        withObservationTracking {
+            _ = win.isPreparingGlobalReplace
+        } onChange: {
+            changed.fulfill()
+        }
+        return changed
     }
 
     private func save(_ payload: SavedTabsMirror, in env: Environment) throws {

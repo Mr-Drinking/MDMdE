@@ -170,50 +170,44 @@ extension WindowModel {
 
     /// 文件面板「＋」新建文稿/文件夹：遵循「默认新建位置」（本地 / iCloud），对应位置存在「斟酌笔记」就建在其下，否则建在根目录；弹窗附带长按「在此处…」提示。
     func requestCreateFromFileTreeToolbar(_ kind: CreateItemKind) {
-        dismissKeyboard()
-        let destination = defaultToolbarDestination
-        let suggestion: String
-        switch kind {
-        case .file:
-            suggestion = store.suggestedNewDocumentName(at: destination)
-        case .folder:
-            suggestion = store.suggestedNewFolderName(at: destination)
-        }
-        createItemRequest = CreateItemRequest(
-            kind: kind,
-            destination: destination,
-            defaultName: suggestion,
-            showsLongPressHint: true
-        )
+        requestCreate(kind, at: defaultToolbarDestination, showsLongPressHint: true)
     }
 
     /// 在本机工作区根目录创建顶级文件夹或文稿（用于空「本地工作区」分区入口）。
     func requestCreateInLocalWorkspaceRoot(_ kind: CreateItemKind) {
-        dismissKeyboard()
-        let destination: CreateItemDestination = .appDocumentsRoot
-        let suggestion: String
-        switch kind {
-        case .file:
-            suggestion = store.suggestedNewDocumentName(at: destination)
-        case .folder:
-            suggestion = store.suggestedNewFolderName(at: destination)
-        }
-        createItemRequest = CreateItemRequest(kind: kind, destination: destination, defaultName: suggestion)
+        requestCreate(kind, at: .appDocumentsRoot)
     }
 
     /// 在专属 iCloud 容器根目录创建顶级文件夹或文稿（用于空「iCloud工作区」分区入口）。
     func requestCreateInICloud(_ kind: CreateItemKind) {
         guard store.isICloudContainerAvailable else { return }
+        requestCreate(kind, at: .iCloudDocumentsRoot)
+    }
+
+    /// 长按菜单「在此处…」「在此目录…」里的「新建文稿」；不给文件夹就按当前文稿和默认新建位置定（`targetDestinationForNewItem`）。
+    func requestCreateDocument(in folder: String? = nil) {
+        requestCreate(.file, at: (folder?.isEmpty == false) ? .folder(folder!) : targetDestinationForNewItem)
+    }
+
+    /// 长按菜单「在此处…」「在此目录…」里的「新建文件夹」；不给文件夹的时候同上。
+    func requestCreateFolder(in folder: String? = nil) {
+        requestCreate(.folder, at: (folder?.isEmpty == false) ? .folder(folder!) : targetDestinationForNewItem)
+    }
+
+    /// 弹出新建的命名框，名字按种类和目标位置里已有的项目给一个不重名的建议。上面五个入口只差目标位置和要不要提示长按
+    /// （修复重构计划 3E-5）。
+    private func requestCreate(_ kind: CreateItemKind, at destination: CreateItemDestination, showsLongPressHint: Bool = false) {
         dismissKeyboard()
-        let destination: CreateItemDestination = .iCloudDocumentsRoot
-        let suggestion: String
-        switch kind {
-        case .file:
-            suggestion = store.suggestedNewDocumentName(at: destination)
-        case .folder:
-            suggestion = store.suggestedNewFolderName(at: destination)
+        let suggestion = switch kind {
+        case .file: store.suggestedNewDocumentName(at: destination)
+        case .folder: store.suggestedNewFolderName(at: destination)
         }
-        createItemRequest = CreateItemRequest(kind: kind, destination: destination, defaultName: suggestion)
+        createItemRequest = CreateItemRequest(
+            kind: kind,
+            destination: destination,
+            defaultName: suggestion,
+            showsLongPressHint: showsLongPressHint
+        )
     }
 
     /// 触发下载云端未下载的文件或文件夹（照搬系统「文件」App「立即下载」行为）。
@@ -269,20 +263,6 @@ extension WindowModel {
                 }
             }
         }
-    }
-
-    func requestCreateDocument(in folder: String? = nil) {
-        dismissKeyboard()
-        let destination: CreateItemDestination = (folder?.isEmpty == false) ? .folder(folder!) : targetDestinationForNewItem
-        let suggestion = store.suggestedNewDocumentName(at: destination)
-        createItemRequest = CreateItemRequest(kind: .file, destination: destination, defaultName: suggestion)
-    }
-
-    func requestCreateFolder(in folder: String? = nil) {
-        dismissKeyboard()
-        let destination: CreateItemDestination = (folder?.isEmpty == false) ? .folder(folder!) : targetDestinationForNewItem
-        let suggestion = store.suggestedNewFolderName(at: destination)
-        createItemRequest = CreateItemRequest(kind: .folder, destination: destination, defaultName: suggestion)
     }
 
     func confirmCreateItem(_ request: CreateItemRequest, inputName: String) {
@@ -591,27 +571,13 @@ extension WindowModel {
                 let result = try await sessions.withClosedDocuments(at: paths) {
                     try await store.moveToICloudDocumentsRoot(paths: paths)
                 }
-                applyMovedToICloudRoot(result)
+                applyMovedToRoot(result, in: .iCloud)
             } catch let error as PartialFileOperationError<MoveResult> {
-                applyMovedToICloudRoot(error.completed)
+                applyMovedToRoot(error.completed, in: .iCloud)
                 showError(title: "移动失败", message: error.localizedDescription)
             } catch {
                 showError(title: "移动失败", message: error.localizedDescription)
             }
-        }
-    }
-
-    private func applyMovedToICloudRoot(_ result: MoveResult) {
-        for (old, new) in result.mapping {
-            shared.broadcastPathRewrite(from: old, to: new)
-        }
-        if !result.mapping.isEmpty {
-            setLocationSectionExpanded(.iCloud, true)
-        }
-        if let first = result.mapping.values.first {
-            let root = WorkspacePath.workspace(of: first)
-            if !root.isEmpty && store.isFolder(root) { setExpanded(root, true) }
-            revealTarget = first
         }
     }
 
@@ -621,9 +587,9 @@ extension WindowModel {
                 let result = try await sessions.withClosedDocuments(at: paths) {
                     try await store.moveToLocalDocumentsRoot(paths: paths)
                 }
-                applyMovedToLocalRoot(result)
+                applyMovedToRoot(result, in: .workspace)
             } catch let error as PartialFileOperationError<MoveResult> {
-                applyMovedToLocalRoot(error.completed)
+                applyMovedToRoot(error.completed, in: .workspace)
                 showError(title: "移动失败", message: error.localizedDescription)
             } catch {
                 showError(title: "移动失败", message: error.localizedDescription)
@@ -631,12 +597,14 @@ extension WindowModel {
         }
     }
 
-    private func applyMovedToLocalRoot(_ result: MoveResult) {
+    /// 挪到 iCloud 或本机根目录以后（挪了一半出错时是挪过去的那些）：标签页、收藏改到新路径，展开目标那一个分区，
+    /// 滚到挪过去的第一项，它是根文件夹就把它展开。两个方向只差展开哪个分区（修复重构计划 3E-5）。
+    private func applyMovedToRoot(_ result: MoveResult, in section: WorkspaceSection) {
         for (old, new) in result.mapping {
             shared.broadcastPathRewrite(from: old, to: new)
         }
         if !result.mapping.isEmpty {
-            setLocationSectionExpanded(.workspace, true)
+            setLocationSectionExpanded(section, true)
         }
         if let first = result.mapping.values.first {
             let root = WorkspacePath.workspace(of: first)

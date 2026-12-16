@@ -16,7 +16,7 @@
 - 2026-12-15 晚，1A–1D 落地后的一次外部审计（Gemini，只读核查，没有重跑测试；以 `76d5a0f` 为准）。它的结论已逐条对照源码核对过：
   - 对已完成的 1A–1C 指出的残留问题：属实的已先写用例复现、再修正（`049a75c`、`bd4c965`、`ff78a0d`），没改的写明了原因，见第三节总览表与 `docs/decisions.md` 三条「审计跟进」。
   - 对待施工阶段（1E–4）与第五节验收命令的更正：并入了下文各小节的「审计补充」。标「已核对」的是这次对照源码确认过的事实，标「未核对」的只是转述，施工时要自己再看一眼。
-  - **第四节引用的行号是 `09b1d1d` 基线上的。** 1A–1D 及其跟进提交之后，`DocumentSession.swift`、`AppModel.swift`、`CloudPreferencesSync.swift`、`WorkspaceShell.swift`、`WorkspaceStoreTests.swift`、`WorkspaceLogic.swift`、`docs/decisions.md` 的行号都已后移（`WorkspaceStore.swift` 没动，3D（原 3C）的六段切分仍然准确；`bf22e71` 以后从第 460 行起后移 2 行，见 3D 小节「施工前核对」）。施工时按符号名找，不要按行号。
+  - **第四节引用的行号是 `09b1d1d` 基线上的。** 1A–1D 及其跟进提交之后，`DocumentSession.swift`、`AppModel.swift`、`CloudPreferencesSync.swift`、`WorkspaceShell.swift`、`WorkspaceStoreTests.swift`、`WorkspaceLogic.swift`、`docs/decisions.md` 的行号都已后移（`WorkspaceStore.swift` 没动，3D（原 3C）的六段切分仍然准确；`bf22e71` 以后从第 460 行起后移 2 行，见 3D 小节「施工前核对」；3D 做完以后这个文件已经拆成九个，本文里它的行号都是拆之前的）。施工时按符号名找，不要按行号。
 
 ---
 
@@ -116,8 +116,8 @@
 | [x] | **3A** | 重构拆分 `DocumentSession.swift`（基线 1,831 行，`ff78a0d` 时 1,952 行） | 1 | `33a81c1`，补修 `63164ad`，各窗口状态收成结构体 `717116f`（2026-12-16）。拆之前 2,050 行，拆成 `DocumentSession.swift`（1,376 行，`717116f` 后 1,397 行）、`DocumentSession+Conflict.swift`（280 行）、`DocumentSessionPool.swift`（429 行），副本命名和文件名时间戳下沉到 `MarkdownCore`（`BackupFileName`、`FileNameTimestamp`）。`MarkdownCore` 259/259（新增 16 条）、`MDMdEModelTests` 连跑 3 轮 354/354（每轮 118 条，iPhone 13 mini，iOS 27.3 模拟器；比 2C 少的一条搬进了包里），整包构建（含 UI 测试目标）零警告，Release 配置的模拟器构建通过、零警告。不改外部行为：按原文顺序和缩进逐行比对过，会话池 429 行里 424 行、冲突文件 280 行里 261 行、核心文件 1,376 行里 1,287 行与拆之前逐字相同，其余是 3A 小节开头列的改动。补修 `63164ad` 把 `33a81c1` 里放宽过头的三个符号收回私有（见 3A 小节开头）。**`717116f`（作者定做）**：会话替每个窗口记的十个集合收成一张表 `windows: [UUID: WindowState]`，先补 11 条多窗口用例（旧实现上 10 条通过，「只留下滚动位置的窗口」那条失败，新实现上全过）；`MDMdEModelTests` 连跑 2 轮 258/258（每轮 129 条），界面回归用例五条通过（iPhone 13 mini 上 `testOverviewReordersAcrossRowsAndKeepsSelection`、`testRotateWhileTypingKeepsContent`，`iPad Air 13-inch (M4)` 上 `testSwitchingBetweenEditAndSplitTabsOfSameDocument`、`testBothPanesDriveChromeAndSplitIsOmittedFromWideMenu`、`testIPadLandscapeSplitPreviewAfterKeyboardAndFindDoesNotCrash`），Debug、Release 模拟器构建零警告；iPad 上两个窗口同开一篇文稿没有在界面上看过，记进第六节。没有界面改动；`verify.mjs`、语言服务的测试、UI 回归用例没有重跑（没改 `src/` 和界面），Release 包里的资源没有抽查（没改工程和产物）。没有新的真机项，第六节里双真机冲突那几项仍未验证。施工时和计划写法不同的几处见 3A 小节开头 |
 | [x] | **3B** | 重构拆分 `AppModel.swift`（基线 4,126 行，`ff78a0d` 时 4,328 行） | 1–2 | `d467a11`（2026-12-16）。拆之前 4,339 行，拆成八个文件：`AppModelTypes.swift`（378 行）、`SharedAppStore.swift`（1,041 行）、`WindowModel.swift`（711 行）和它的五个扩展文件 `+Tabs`（290 行）、`+Navigation`（662 行）、`+Search`（330 行）、`+FileOperations`（720 行）、`+Persistence`（371 行）。`MDMdEModelTests` 137/137（新增 8 条 `WindowModelTests`，在拆之前的实现上全部通过；拆完当时另连跑过 2 轮 274/274），界面回归用例四条通过（`testOverviewReordersAcrossRowsAndKeepsSelection`、`testRenameRightAfterCreateKeepsLatestText`、`testFilePanelContextShareAndPlusMenuCreatePrompt`、`testFolderShareCanBeReopenedAfterDismissal`），都在 iPhone 13 mini（iOS 27.3 模拟器）上；Debug（含 UI 测试目标）、Release 模拟器构建从头构建，零警告。不改外部行为：按行比对，新文件合计 4,503 行里 4,332 行与拆之前逐字相同，其余是文件头、`import`、分节标记和 3B 小节开头列的改动。带不变量的窗口状态仍然私有，放宽成 `internal` 的只有四个后台任务的句柄和一个只读查询。`SharedAppStore.swift` 没有再拆（原因见 3B 小节）。没有界面改动；`MarkdownCore`、`verify.mjs`、语言服务的测试没有重跑（没改包和 `src/`），iPad 上没有跑，Release 包里的资源没有抽查（没改工程和产物）。改了写法的三处记进了第六节，真机未验证 |
 | [x] | **3C** | 查清各弹窗记的路径在改名、删除时怎么跟，跟着路径改标签页的重复循环收成 `BrowserTab` 上的方法（原 3D-1） | 1–2 | 修 `faaab84`，收方法 `18556df`（2026-12-16）。**查清**：补救框开着时文稿被删，改动没有丢（删除前会话已经存好关掉），但补救框不收，再点「存一份」什么都不做也不提示；另外复现了两处会做错对象的（删除确认框删掉替换进来的那一篇、移除确认框移掉顶了名字的另一个外部文件夹）。**修**：改名、删除、关 iCloud 广播进来时，问的是这些路径的确认框和补救框一起收起；每个字段怎么定的见 3C 小节的表。新增 7 条用例，旧实现上 6 条失败、「不管」的那一条通过。**收方法**：八处循环收成 `BrowserTab` 上的三个方法，`BrowserTab` 等四个类型下沉到 `MarkdownCore`，存取格式没变；先补 7 条用例，在收之前的实现上全部通过，包里另加 9 条。`MarkdownCore` 268/268、`MDMdEModelTests` 151/151（iPhone 13 mini，iOS 27.3 模拟器）；界面回归用例 `testRenameRightAfterCreateKeepsLatestText`（iPhone 13 mini 和 `iPad Air 13-inch (M4)`）、`testFilePanelContextShareAndPlusMenuCreatePrompt`、`testOverviewReordersAcrossRowsAndKeepsSelection`、`testNamingAlertWithSoftwareKeyboardAtMediumHeight`（iPhone 13 mini）通过；Debug（含 UI 测试目标）、Release 模拟器构建从头构建，零警告，Release 包抽查通过。没有界面改动；`verify.mjs`、语言服务的测试没有重跑（没改 `src/`）。两个窗口的情形只有模型层的用例，界面测试开不了第二个窗口，没有在界面上看过，记进第六节；真机未验证。看到但没有改的一处（`pruneStaleICloudTabs`，未验证）见 3C 小节 |
-| [ ] | **3D** | 重构拆分 `WorkspaceStore.swift`（3,657 行；原 3C） | 1 | Q3 已定立即拆；作者 2026-12-16 改到 3C 之后 |
-| [ ] | **3E** | 拆完以后的结构收尾（候选，3B 施工时记下；原 3D-2 和几处小的重复）：`SharedAppStore` 里云端桥接的状态 | 每项 1 | 作者未定做不做。建议 3E-1 单独立项，见 3E 小节 |
+| [x] | **3D** | 重构拆分 `WorkspaceStore.swift`（3,657 行；原 3C） | 1 | `386c5a4`（2026-12-16）。拆之前 3,659 行，拆成九个文件：`WorkspaceStoreTypes.swift`（190 行）、`WorkspaceStore.swift`（1,264 行）和它的七个扩展文件 `+Queries`（213 行）、`+ExternalFiles`（242 行）、`+ICloud`（271 行）、`+Scanning`（269 行）、`+FileOperations`（382 行）、`+MoveCopy`（606 行）、`+Coordinator`（419 行）。会改状态的函数都留在核心文件里，存储属性的写入仍然私有；放宽成 `internal` 的是不可变的、只读的和不碰状态的函数，另有四个起了名字、给扩展文件调的方法。改了写法的只有两处（原地打开的外部文稿的登记表、根文件夹改名和删除以后跟着改的 ID 和附件设置），先补 7 条用例（`WorkspaceStoreStateTests`），在拆之前的实现上全部通过。`MDMdEModelTests` 158 项（iPhone 13 mini，iOS 27.3 模拟器）：主检出里连跑 4 轮，后 3 轮 158/158，第 1 轮 157/158，失败的是 `ICloudSyncTests.testPendingICloudLoadPreservesSavedFavoritesUntilContainerResolves`（只等加载完成、不等扫描完）；这一条单独连跑 15 次，拆之前和拆之后的实现都是第 1 次失败、其后 14 次通过，和拆分无关。主检出当时带着另一处没提交的诊断日志改动（`DiagLog`，不在这次提交里），所以另在一份只放进这次文件的干净检出里从头构建跑了一轮，158/158。界面回归用例四条通过（`testRenameRightAfterCreateKeepsLatestText`、`testFilePanelContextShareAndPlusMenuCreatePrompt`、`testFolderShareCanBeReopenedAfterDismissal`、`testOverviewReordersAcrossRowsAndKeepsSelection`）；Debug（含 UI 测试目标）、Release 模拟器构建从头构建，零警告，Release 包抽查通过。不改外部行为：按行比对，原文 3,659 行里 3,578 行逐字留在新文件里，其余 81 行是 3D 小节开头列的改动。外部文件夹的挂载表和 iCloud 下载状态没有收成子对象（原因见 3D 小节，记为 3E-2、3E-3）。没有界面改动；`MarkdownCore`、`verify.mjs`、语言服务的测试没有重跑（没改包和 `src/`），iPad 上没有跑。改了写法的两处和模拟器上走不到的安全作用域记进了第六节，真机未验证 |
+| [ ] | **3E** | 拆完以后的结构收尾（候选，3B、3D 施工时记下；原 3D-2 和几处小的重复）：`SharedAppStore` 里云端桥接的状态，`WorkspaceStore` 里外部文件夹的挂载表和 iCloud 下载状态 | 每项 1 | 作者未定做不做。建议 3E-1 单独立项，见 3E 小节 |
 | [ ] | **4** | 将预览前端从 `spikes/02-preview-web` 迁入 `Web/Preview/` 并改白名单输出 | 1–2 | Q9 已定 |
 
 > **编号调整（2026-12-16）**：作者定把「跟着路径改标签页」提到拆 `WorkspaceStore` 之前，阶段 3 后半的编号跟着改：现在的 3C 是原 3D-1，3D 是原 3C（拆 `WorkspaceStore`），3E 是原 3D-2 和几处小的重复。`ecbac8f` 提交说明里的「3D」指现在的 3C 和 3E。
@@ -453,6 +453,28 @@
 
 #### 3D. 拆分 `App/Sources/Model/WorkspaceStore.swift`（3,657 行，原 3C；Q3 已定立即拆，作者 2026-12-16 改到 3C 之后）
 
+- **结论（2026-12-16，已完成，`386c5a4`）**：`WorkspaceStore.swift`（拆之前 3,659 行）拆成九个文件，外部行为没改。下面的切法写在 3A 之前，「施工前核对」里提的三件事都定了。施工时定下、和下文写法不同或多出来的几处：
+  - **九个文件**：`WorkspaceStoreTypes.swift`（190 行：分区、工作区记录、文件操作的结果和报给用户的错误）、`WorkspaceStore.swift`（1,264 行：存储属性、生命周期和所有会改状态的操作）、`WorkspaceStore+Queries.swift`（213 行：按逻辑路径的只读查询，展示用的路径和名字）、`WorkspaceStore+ExternalFiles.swift`（242 行：系统交来的单个文稿）、`WorkspaceStore+ICloud.swift`（271 行：容器的地址判断和首次初始化，同步状态的查询，批量下载）、`WorkspaceStore+Scanning.swift`（269 行：算快照的纯函数）、`WorkspaceStore+FileOperations.swift`（382 行：新建、重新命名、删除）、`WorkspaceStore+MoveCopy.swift`（606 行：导入、移动、拷贝、同名替换）、`WorkspaceStore+Coordinator.swift`（419 行：地址与目录的比较，`NSFileCoordinator` 封装，起不重名的名字）。下文写的是六个：值类型和查询辅助各单独成了一个文件，文件操作按下文的备选一分为二。
+  - **会改状态的函数都留在核心文件里，所以核心文件有 1,264 行，是下文估的两倍。** 存储属性的写入一律私有（`private` 或 `private(set)`），扩展文件只能读；每组状态怎么变，在核心文件对应的一节里能看全。「施工前核对」里列的各组：
+    - **扫描结果**：照建议做。调度（`rescanAllWorkspacesAsync`、`refreshFileIndex`、`scanTask`、`needsScan`）和 `applyScanSnapshot` 留在核心文件，算快照的三个静态函数和 `ScanSnapshot` 搬进 `+Scanning`。
+    - **iCloud 下载状态**：整组留在核心文件「iCloud 容器状态与按需下载」一节（236 行）：`updateICloudState`、`applyMetadataAvailability`、`rebuildFolderDownloadSummary`、`ensureDownloaded`、`cancelDownloadWaiter`、`markDownloadSucceeded`、`markDownloadFailed`，和它们都要用的只读查询 `fileAvailability`。别的只读查询、首次初始化和批量下载搬进 `+ICloud`。没有收成子对象。
+    - **外部文件夹（书签、挂载、卸载）**：「这组怎么收要单独想」的结论是这次不收，整组留在核心文件「外部文件夹的挂载表」一节（339 行）：`loadSavedBookmarks`、`persistBookmarks`、`reloadWorkspaceList`、`mountExternalFolder`、`unmountExternalWorkspace`、`consumeShiftedWorkspaceNames`、`recordShiftedExternalWorkspaceNames` 和三个只有它们用的小辅助。`mountExternalFolder` 175 行里对 `savedBookmarks`、`externalWorkspaces`、`scopedURLs` 的改动散在七个分支里，搬出去要么包一串原样转手的方法，要么把函数从中间切开，都是改写法；而安全作用域这一段现有的用例兜不住：测试里挂的是 App 自己临时目录下的文件夹，按文档 `startAccessingSecurityScopedResource()` 对这种地址返回 false，`scopedURLs` 里的配对走不到（这一点是按文档推的，**没有实测**）。所以 `+ExternalFiles` 里只有独立外部单文件的接入。
+    - **独立外部单文件**：登记表（`standaloneBookmarks`、`standaloneFileURLs`、`unavailableStandaloneFiles`）和它的读取、保存留在核心文件，三份记录放开成只读。改它的地方收成两个方法：`registerStandaloneFile(at:url:lastKnownPath:bookmarkData:replacing:)`（登记或更新一条；`replacing` 是原件在外面被移走以后旧的那一条，同一步里取下）和原有的 `removeStandaloneSingleFile(at:)`。接文稿的流程（`receiveIncomingFile`、`registerExternalSingleFile`、`migrateStandaloneExternalMove` 等）搬进 `+ExternalFiles`，改成调这两个方法。
+    - **根文件夹的 ID 和附件设置**：照建议包成 `managedRootFolderDidRename(_:from:to:)`、`managedRootFolderWasDeleted(_:folderName:)`，`rename`、`trashOrDelete` 改成调它们；设置键的拼法收到 `assetSettingsKey(origin:folderName:id:)` 一处（`rootLooseAssetFolderSetting` 里查旧版「斟酌（根目录）」的那一个键没动）。
+    - **`workspaces`**：`syncAppDocumentsAndCombineWorkspaces` 原样留在核心文件，没有拆成两步。
+  - **改了写法的只有两处**（登记表、根文件夹的身份），先补了 7 条用例（`App/Tests/WorkspaceStoreStateTests.swift`）：根文件夹改名以后 ID 和设置跟着走（本地、iCloud 各一个同名的，互不影响）、改成「斟酌笔记」以后设置跟到内置工作区上、删掉以后再建同名的是新的（没删成时设置还在）；原地打开的文稿登记一次、重复登记、同名的另一篇、原件没了又回来、在外面被改名和换文件夹、移除引用不动原件。每种情形都另建一个存储对象读回来，当作下次启动。7 条在拆之前的实现上全部通过，拆完也全部通过。「施工前核对」问的现有用例覆盖到哪几组：碰到这两组的只有改名跟着走的两处（`testCaseOnlyRenameAndCaseInsensitiveCreateCollision`、`testICloudContainerFlattensTopLevelFoldersAndDeduplicatesWithLocalNames`）和登记后读回来的一处（`testCloseSavesStandaloneDocumentAndRestoresBookmark`）；其余几组没有改写法，没有逐条核对。
+    - `migrateStandaloneExternalMove` 原来先取下旧的一条、再起新名字；现在先起名字、最后一步里新旧一起换。起名字时本来就把旧名字排除在外，结果一样，存进偏好的也还是一次。
+  - **放宽成 `internal` 的**（不可变的、只读的，或者不碰状态的）：
+    - 存储属性：`defaults`（`let`；各个键仍然私有，iCloud「建过默认文件夹」标记的键跟着用它的代码去了 `+ICloud`）、注入的三个磁盘操作 `trashItem`、`downloadUbiquitousItem`、`evictICloudDirectory`（`let`），登记表的三份记录（只读）和记录的类型 `SavedStandaloneFile`。
+    - 只读的：`builtInRootURL`、`iCloudBuiltInRootURL`、`fileAvailability(for:)`、`creationFolderURL(_:)`、`reservedRootFolderNames`、`ScanSnapshot`。
+    - 不碰状态的函数：`canonicalURL`、`listTopLevelItems`、`buildSnapshot`、`moveToTrash`，和 `+Coordinator` 里八个协调读写的封装（`coordinatedCreateFile`、`coordinatedRenameItem`、`coordinatedMoveItem`、`coordinatedMoveItemSync`、`copySavedItem`、`coordinatedCopyItem`、`coordinatedCopyItemSync`、`deletePermanently`）。
+    - 由 `init` 调用的 `adoptLeftoverInboxCopies()`：它只把 `Documents/Inbox` 里剩下的拷贝挪进「外部文稿」，不改存储的状态，再调一次也只是把新落进去的拷贝挪走，所以直接放开了，没有照施工提示拆成两步。
+    - 会改状态、给扩展文件调的只有四个起了名字的方法：`registerStandaloneFile`、`removeStandaloneSingleFile`、`managedRootFolderDidRename`、`managedRootFolderWasDeleted`。
+  - **仍然私有的**：所有存储属性的写入；`scopedURLs`、`externalWorkspaces`、`savedBookmarks`、`lastShiftedWorkspaceNames`、`appDocumentsIDByName`、`iCloudDocumentsIDByName`、`assetFolderSettings`、`normalizedKeyByLogicalPath`、`inFlightDownloads`、`scanTask`、`needsScan` 连读也没有放开。由 `init` 或扫描调用、会改状态的 `ensureDefaultWorkspaceSeeded`、`loadSavedBookmarks`、`loadStandaloneBookmarks`、`loadAssetFolderSettings`、`reloadWorkspaceList`、`applyScanSnapshot`、`syncAppDocumentsAndCombineWorkspaces` 留在核心文件里没动。
+  - **没做的**（记进 3E-2 到 3E-4）：外部文件夹的挂载表、iCloud 下载状态没有收成子对象；`syncAppDocumentsAndCombineWorkspaces` 没有拆成「算出列表」和「套上」。这三处都是改设计或改写法，不是搬代码。
+  - **怎么核对的**：用脚本按行号区间把原文切到九个文件，脚本核对过 3,659 行每一行都有去处、只搬一次，每个区间两头都以空行分界；然后才改可见性和那两处写法。按行比对，原文 3,659 行里 3,578 行逐字留在新文件里，其余 81 行是：放宽可见性的声明、两处改写换掉的语句、四个旧的分节标记。各节的先后重排过（比如挂载、卸载从 iCloud 那一节末尾挪到了挂载表一节），函数体除上面列的以外没有动。
+  - **看到但没有改的**：`ICloudSyncTests.testPendingICloudLoadPreservesSavedFavoritesUntilContainerResolves` 只等到容器不再是「加载中」就断言文件已经在索引里，而 `updateICloudState` 是先改状态、再等扫描套上，中间有一小段对不上；`testAutoDetectICloudDriveAutoEnablesOnlyWhenNonEmptyAndRespectsExplicitDisable`（2B 记过）是同一种写法。这次的情况见第三节总览表 3D 一行。要不要把这两条改成等扫描完，由作者定。
+
 按其现有 `// MARK:` 边界拆分（有一段不能照原样切，几组状态也要先定去向，见下面「施工前核对」）：
 
 - **施工提示（3B 做完后补，2026-12-16）**：照 3A、3B 的做法。先把原文件按行号区间切到新文件（切之前核对每一行都搬到、只搬一次），再改可见性；带不变量的私有状态留在核心文件里，扩展文件经核心文件里起了名字的方法改，只放开不可变的、只读的和后台任务的句柄。由 `init` 调用、又会改状态的私有方法（3B 里的 `restoreTabs()`）不要直接放开，拆成「读出结果」和「套到对象上」两步。静态存储属性可以写在扩展里，跟着用它的代码走。改了写法的地方先补用例，在旧实现上跑通再拆。
@@ -478,7 +500,7 @@
 
 > 2026-12-16，3B 施工时通读 `AppModel.swift` 记下的。都是结构上的，读代码时没有发现已经出错的地方；3B 不改外部行为，所以当时没动。原 3D-1 已提前成 3C。
 > 每一项都是改写法或改设计，不是搬代码：先补用例、在旧实现上跑通，再改，各做一个独立提交。
-> 建议 3E-1 单独立项。下面的函数名、行数以 `c34e5dd` 为准。
+> 建议 3E-1 单独立项。下面的函数名、行数以 `c34e5dd` 为准；3E-2 到 3E-4 是 3D 施工时通读 `WorkspaceStore.swift` 记下的，以 `386c5a4` 为准。
 
 - **3E-1：`SharedAppStore` 里 iCloud 云盘和偏好同步共用的状态收拢**（价值最大，改动也最大；改设计，作者定）。位置：`SharedAppStore.swift`，这两块约 480 行，共用十个私有状态（清单见 3B 小节开头「没做的」）。
   - **为什么**：这就是第一节说的那种散落的标记位。它们管的是「什么时候可以把本机的收藏推上云端」，判断错了会把别的设备上的收藏清空。
@@ -487,6 +509,13 @@
     - `isApplyingCloudChange`（套用云端来的改动时不反推回去）：四处置位，`applySyncedPreferences`、`mergeRemoteICloudFavorites` 用 `defer` 复位，`clearLocalICloudContainerReferencesWithoutPushingFavorites`、`pruneStalePathsAfterICloudResolution` 是手工置位再复位。可以收成一个带作用域的方法。
     - `shouldForceSeedICloudDefault` 和 `pendingICloudSeedAfterGather`（补建「斟酌笔记」用的两个标记）：看能不能并成一个状态。
   - 收完再定要不要把这两块拆成 `SharedAppStore+ICloudDrive.swift`、`SharedAppStore+PreferencesSync.swift`。
+- **3E-2：`WorkspaceStore` 里外部文件夹的挂载表收成一个子对象**（3D 施工时记下；改设计，作者定）。位置：`WorkspaceStore.swift`「外部文件夹的挂载表」一节，339 行。
+  - **现状（已核对）**：`savedBookmarks`（存进偏好的书签）、`externalWorkspaces`（解析出来的工作区记录）、`scopedURLs`（正占着安全作用域的根目录）三份由 `reloadWorkspaceList`、`mountExternalFolder`、`unmountExternalWorkspace` 改。`scopedURLs` 里每放进一项都配着一次 `startAccessingSecurityScopedResource()`，拿出来时调 stop：`reloadWorkspaceList` 里整表清掉重建，`mountExternalFolder` 里四处手工配对（两处取下被替换的、两处换成新的，另有函数开头的 start 和没交给存储对象时的 stop），`unmountExternalWorkspace` 一处，`deinit` 一处。读代码没有发现漏配的。
+  - **能先收的**：`scopedURLs` 收成一个小类型（放进、取下、全部取下三个操作，取下时一定 stop），开始和结束访问做成可以注入的，模拟器上才测得到配对；现在的用例走不到这一段（见 3D 小节）。`mountExternalFolder` 里决定用哪个 ID、更新书签和记录的七个分支，收之前要先有用例：新挂、重复挂同一个目录、重新授权、重新授权时选中了另一个已经挂着的目录、拿不到书签的情形。现有的只有 `testUnmountingDuplicateExternalWorkspaceReportsShiftedWorkspaceName`、`testMountExternalFolderHandlesNestedLocalDocumentsAndEmptyICloudContainer`，和别的用例里顺带挂载的几处（没有逐条读）。
+- **3E-3：`WorkspaceStore` 里 iCloud 下载状态收成一个子对象**（3D 施工时记下；改设计，作者定）。位置：`WorkspaceStore.swift`「iCloud 容器状态与按需下载」一节，236 行。
+  - **现状（已核对）**：`inFlightDownloads` 和 `activeDownloadPaths` 一起增减，每次变了要调 `rebuildFolderDownloadSummary()` 重算 `folderSyncStatusByPath`、`foldersWithDownloadableItems`，在 `ensureDownloaded` 里手工保持（新建下载时一处，下载结束的任务里一处）；`applyMetadataAvailability`、`applyScanSnapshot` 末尾也各调一次。下载成功、失败还要回头改扫描结果里的两张表（`placeholderURLByLogicalPath`、`diskAvailabilityByLogicalPath`）。
+  - 同一路径并发下载的去重（共享底层任务，等待的人全部取消才取消它）不依赖别的状态，可以先单独拆成一个类型，它和文件索引之间靠「成功」「失败」两个通知连着。现有用例覆盖到哪些，未核对。
+- **3E-4：`syncAppDocumentsAndCombineWorkspaces` 拆成「算出列表」和「套上」**（3D 施工时记下；改写法，改动小）。它在 `refreshFileIndex` 里先改了 `workspaces`，后台算完快照才套上文件索引，中间有一小段两边对不上（1E 小节记过的中间态）。拆成两步以后工作区列表可以和快照一起套上。它还顺手给没见过的文件夹名分配 ID（`appDocumentsIDByName`、`iCloudDocumentsIDByName`），拆的时候这一步归哪边要定。
 - **小的重复（可以不做）**，都已核对：
   - `WindowModel+FileOperations.swift`：`applyMovedToICloudRoot` 和 `applyMovedToLocalRoot` 只差展开哪个分区；`requestCreateFromFileTreeToolbar`、`requestCreateInLocalWorkspaceRoot`、`requestCreateInICloud` 三个入口只差目标位置。
   - `WindowModel.swift`：`documentSession(for:)` 里打开链接、轻提示、保存失败三个回调写了两遍。
@@ -664,4 +693,8 @@ xcodebuild -scheme MDMdE -xcconfig /path/to/Testing.xcconfig \
   - 确认框自己收起以后，窄屏的常驻文件面板、键盘和别的弹窗照常（不卡住、不留一层灰）。带输入框的「重新命名」收起时键盘跟着收。
   - 窗口一在一篇有冲突的文稿上换文稿，补救框先不答；到窗口二打开这一篇，处理掉冲突，再把它删掉。回到窗口一，补救框应当已经收起，这一页是起始页。
   - 「新建文稿」的命名框开着时，在窗口二把目标文件夹删掉：命名框不收（有意的），点「创建」报「新建文稿失败」，被删的文件夹没有被建回来。
+- [ ] 3D 拆文件时改了写法的两处，和只搬了位置但模拟器上走不到的一处（真机上没看过，顺手看一遍）：
+  - 给本地工作区和 iCloud 工作区里的根文件夹各设一个不一样的附件位置，改名以后设置还在；删掉这个文件夹再建一个同名的，设置回到默认。在「文件」App 里删掉「斟酌笔记」以后，把别的文件夹改名成「斟酌笔记」，它原来的设置还在。
+  - 从「文件」App 原地打开一篇外部文稿，再打开同一篇，「外部文稿」下只有一条；在「文件」App 里把它改名或移到别的文件夹，App 里这一条跟着改，还能编辑保存；在 App 里「移除」它，原件留在原处。退出 App 再打开，这几种情形下列表都和退出前一样。
+  - 挂载、重新授权、移除外部文件夹只搬了位置、没有改写法，但安全作用域在模拟器的用例里走不到：挂一个「文件」App 里别处的文件夹，退出 App 再打开，里面的文稿还能读写；让书签失效后重新授权，移除以后再挂回来，各看一遍。
 - [ ] 归档正式 `.ipa`，解包确认不含 `samples/`、`demo.html`、`THIRD-PARTY-NOTICES.md`（阶段 4 后另确认 `dist/` 仅含白名单文件）。

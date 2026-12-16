@@ -19,13 +19,13 @@ final class SharedAppStore {
     @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored let iCloudSync: ICloudSyncService?
     @ObservationIgnored let preferencesSync: CloudPreferencesSync?
-    @ObservationIgnored private var isApplyingCloudChange = false
+    /// 这一刻对收藏、设置的改动不往云端推。只由 `withoutPushingToCloud(_:)` 置位和复位。
+    @ObservationIgnored private var isPushingToCloudSuppressed = false
     /// 防止 `@Observable` 属性在 `init` 期间触发 `didSet` 误推变更。
     @ObservationIgnored private var isInitialized = false
-    /// 尚未在本机磁盘出现的远端 iCloud 规范收藏路径：防止文件同步滞后期间在本机修改任意收藏时反推抹掉云端收藏。
-    @ObservationIgnored private var unresolvedRemoteICloudFavorites: [String] = []
-    /// 记录每条未在本机出现的远端收藏首次收到的时间，给初扫后新到的云端文件留 5 分钟同步宽限期避免误删。
-    @ObservationIgnored private var unresolvedRemoteFirstSeen: [String: Date] = [:]
+    /// 云端收藏记录里有、本机磁盘上还没有的那几条：文件同步滞后期间在本机改收藏时一并带上，不把它们从云端抹掉。
+    /// 留多久（元数据初扫完成后再留 5 分钟）由这个类型自己管。
+    @ObservationIgnored private var unresolvedRemoteFavorites = UnresolvedRemoteFavorites()
     /// 正在异步关闭 iCloud 云盘并驱逐本地副本，阻止并发重入与中途开关回弹。
     private(set) var isDisablingICloudDrive = false
 
@@ -180,9 +180,8 @@ final class SharedAppStore {
     @ObservationIgnored private var isRescanningAsync = false
     @ObservationIgnored private var needsRescanAsync = false
     @ObservationIgnored private var iCloudStateTask: Task<Void, Never>?
-    /// 用户显式打开「使用iCloud云盘」后，在容器就绪且元数据初扫完成后若缺「斟酌笔记」则自动补建。
-    @ObservationIgnored private var shouldForceSeedICloudDefault = false
-    @ObservationIgnored private var pendingICloudSeedAfterGather: (docsURL: URL, forceIfMissing: Bool)?
+    /// 补建 iCloud「斟酌笔记」排在什么时候：用户显式打开「使用iCloud云盘」的请求，和等元数据初扫完成再做的那一次。
+    @ObservationIgnored private var iCloudSeedSchedule = ICloudSeedSchedule()
     @ObservationIgnored private var notificationObservers: [NSObjectProtocol] = []
 
     private static let expandedKey = "mdmde_expandedFolders_v1"
@@ -344,8 +343,7 @@ final class SharedAppStore {
             self?.preferencesSyncPrompt = .timedOut
         }
         preferencesSync?.onAccountDidChange = { [weak self] in
-            self?.unresolvedRemoteICloudFavorites.removeAll()
-            self?.unresolvedRemoteFirstSeen.removeAll()
+            self?.unresolvedRemoteFavorites.removeAll()
         }
         preferencesSync?.onQuotaViolation = { [weak self] in
             self?.registeredWindows.first?.showToast("iCloud设置与收藏同步空间已满，请精简个人收藏后重试。")
@@ -408,7 +406,7 @@ final class SharedAppStore {
     /// 打开应用内 iCloud 云盘开关：触发容器解析并在就绪后自动准备「斟酌笔记」（若不存在）。
     func enableICloudDrive() {
         guard !isDisablingICloudDrive else { return }
-        shouldForceSeedICloudDefault = true
+        iCloudSeedSchedule.userDidEnableDrive()
         if let iCloudSync {
             iCloudSync.setUserEnabled(true)
         }
@@ -445,7 +443,7 @@ final class SharedAppStore {
         do {
             try await sessions.withClosedDocuments(at: pathsToClose) {
                 iCloudSync?.stopMetadataQueryImmediately()
-                pendingICloudSeedAfterGather = nil
+                iCloudSeedSchedule.cancelDeferredRequest()
                 await store.evictLocalICloudCopies(explicitDirectory: evictTargetURL)
                 clearLocalICloudContainerReferencesWithoutPushingFavorites(roots: pathsToClose)
                 if let iCloudSync {
@@ -465,9 +463,8 @@ final class SharedAppStore {
     }
 
     private func handleICloudIdentityChange() async {
-        unresolvedRemoteICloudFavorites.removeAll()
-        unresolvedRemoteFirstSeen.removeAll()
-        pendingICloudSeedAfterGather = nil
+        unresolvedRemoteFavorites.removeAll()
+        iCloudSeedSchedule.cancelDeferredRequest()
         store.resetICloudSeededFlag()
         let iCloudRoots = store.workspaces.filter(\.isICloudContainerWorkspace).map(\.name)
             + store.rootLooseFiles(in: .iCloud)
@@ -479,17 +476,16 @@ final class SharedAppStore {
     }
 
     private func clearLocalICloudContainerReferencesWithoutPushingFavorites(roots: [String]) {
-        unresolvedRemoteICloudFavorites.removeAll()
-        unresolvedRemoteFirstSeen.removeAll()
+        unresolvedRemoteFavorites.removeAll()
         let matchesICloud: (String) -> Bool = { path in
             WorkspacePath.isICloudContainerPath(path)
                 || roots.contains(where: { WorkspacePathMigration.matches(path, prefix: $0) })
         }
         sessions.forgetSnapshots(matching: matchesICloud)
         // 只清除本机展示列表里的云端收藏，绝不借此把空数组反推到 KVS 清空其他设备
-        isApplyingCloudChange = true
-        favorites.removeAll(where: matchesICloud)
-        isApplyingCloudChange = false
+        withoutPushingToCloud {
+            favorites.removeAll(where: matchesICloud)
+        }
 
         recent.removeAll(where: matchesICloud)
         expanded = Set(expanded.filter { !matchesICloud($0) })
@@ -510,16 +506,16 @@ final class SharedAppStore {
     private func handleICloudStateChange(_ state: ICloudAvailabilityState) async {
         let oldNames = Set(store.workspaces.map(\.name))
         if case .available(let docsURL) = state {
-            let forceSeed = shouldForceSeedICloudDefault
-            shouldForceSeedICloudDefault = false
             // 若元数据查询已启用且尚未完成初扫，延后到初扫结束后再判是否新建「斟酌笔记」，避免二号设备抢建撞出「斟酌笔记 2」
-            if let sync = iCloudSync, sync.monitorsMetadataQuery, !sync.hasFinishedInitialGathering {
-                pendingICloudSeedAfterGather = (docsURL, forceSeed)
-            } else {
-                await store.ensureICloudDefaultWorkspaceSeeded(at: docsURL, forceIfMissing: forceSeed)
+            let awaitsInitialGather = iCloudSync.map { $0.monitorsMetadataQuery && !$0.hasFinishedInitialGathering } ?? false
+            if let request = iCloudSeedSchedule.containerDidBecomeAvailable(
+                at: docsURL,
+                awaitsInitialGather: awaitsInitialGather
+            ) {
+                await store.ensureICloudDefaultWorkspaceSeeded(at: request.documentsURL, forceIfMissing: request.forceIfMissing)
             }
         } else {
-            pendingICloudSeedAfterGather = nil
+            iCloudSeedSchedule.cancelDeferredRequest()
         }
         await store.updateICloudState(state)
         let newICloudWorkspaces = store.workspaces.filter { $0.isICloud && !oldNames.contains($0.name) }
@@ -544,9 +540,9 @@ final class SharedAppStore {
     }
 
     private func seedICloudDefaultIfPendingAfterGather() async {
-        guard let pending = pendingICloudSeedAfterGather, store.isICloudContainerAvailable else { return }
-        pendingICloudSeedAfterGather = nil
-        await store.ensureICloudDefaultWorkspaceSeeded(at: pending.docsURL, forceIfMissing: pending.forceIfMissing)
+        guard let request = iCloudSeedSchedule.initialGatherDidFinish(isContainerAvailable: store.isICloudContainerAvailable)
+        else { return }
+        await store.ensureICloudDefaultWorkspaceSeeded(at: request.documentsURL, forceIfMissing: request.forceIfMissing)
         await store.rescanAllWorkspacesAsync()
         if store.hasICloudDefaultWorkspace {
             setLocationSectionExpanded(.iCloud, true)
@@ -586,9 +582,9 @@ final class SharedAppStore {
                 || store.standaloneFileNeedsReauth(at: $0)
         }
         if validFavorites != favorites {
-            isApplyingCloudChange = true
-            favorites = validFavorites
-            isApplyingCloudChange = false
+            withoutPushingToCloud {
+                favorites = validFavorites
+            }
         }
         let validRecent = recent.filter {
             store.isFile($0)
@@ -629,43 +625,42 @@ final class SharedAppStore {
     }
 
     private func applySyncedPreferences(_ payload: SyncedPreferencesPayload) {
-        isApplyingCloudChange = true
-        defer { isApplyingCloudChange = false }
+        withoutPushingToCloud {
+            let nextEditor = EditorPreferences(
+                showsLineNumbers: payload.showsLineNumbers,
+                lineHeightMultiple: payload.lineHeightMultiple,
+                fontSizeOffset: payload.fontSizeOffset,
+                maxLineWidth: payload.maxLineWidth,
+                usesOLEDBlack: payload.usesOLEDBlack,
+                theme: AppTheme(fromStored: payload.themeRaw)
+            )
+            if editorPreferences != nextEditor { editorPreferences = nextEditor }
 
-        let nextEditor = EditorPreferences(
-            showsLineNumbers: payload.showsLineNumbers,
-            lineHeightMultiple: payload.lineHeightMultiple,
-            fontSizeOffset: payload.fontSizeOffset,
-            maxLineWidth: payload.maxLineWidth,
-            usesOLEDBlack: payload.usesOLEDBlack,
-            theme: AppTheme(fromStored: payload.themeRaw)
-        )
-        if editorPreferences != nextEditor { editorPreferences = nextEditor }
+            let nextPreview = PreviewMode(fromStored: payload.previewModeRaw)
+            if previewMode != nextPreview { previewMode = nextPreview }
 
-        let nextPreview = PreviewMode(fromStored: payload.previewModeRaw)
-        if previewMode != nextPreview { previewMode = nextPreview }
+            let nextNav = NavButtonBehavior(fromStored: payload.navBehaviorRaw)
+            if navBehavior != nextNav { navBehavior = nextNav }
 
-        let nextNav = NavButtonBehavior(fromStored: payload.navBehaviorRaw)
-        if navBehavior != nextNav { navBehavior = nextNav }
+            let nextOpenBehavior = FileTreeOpenBehavior(fromStored: payload.fileTreeOpenBehaviorRaw)
+            if fileTreeOpenBehavior != nextOpenBehavior { fileTreeOpenBehavior = nextOpenBehavior }
 
-        let nextOpenBehavior = FileTreeOpenBehavior(fromStored: payload.fileTreeOpenBehaviorRaw)
-        if fileTreeOpenBehavior != nextOpenBehavior { fileTreeOpenBehavior = nextOpenBehavior }
+            if opensFileLinksInNewTab != payload.opensFileLinksInNewTab {
+                opensFileLinksInNewTab = payload.opensFileLinksInNewTab
+            }
+            if alwaysShowTabStripOnWide != payload.alwaysShowTabStripOnWide {
+                alwaysShowTabStripOnWide = payload.alwaysShowTabStripOnWide
+            }
 
-        if opensFileLinksInNewTab != payload.opensFileLinksInNewTab {
-            opensFileLinksInNewTab = payload.opensFileLinksInNewTab
+            let nextPasteFormat = ImagePasteFormat(fromStored: payload.imagePasteFormatRaw)
+            if imagePasteFormat != nextPasteFormat { imagePasteFormat = nextPasteFormat }
+
+            let nextCreateLocation = DefaultCreateLocation(fromStored: payload.defaultCreateLocationRaw)
+            if defaultCreateLocation != nextCreateLocation { defaultCreateLocation = nextCreateLocation }
+
+            let nextCopyStyle = CopyPathStyle(fromStored: payload.copyPathStyleRaw)
+            if copyPathStyle != nextCopyStyle { copyPathStyle = nextCopyStyle }
         }
-        if alwaysShowTabStripOnWide != payload.alwaysShowTabStripOnWide {
-            alwaysShowTabStripOnWide = payload.alwaysShowTabStripOnWide
-        }
-
-        let nextPasteFormat = ImagePasteFormat(fromStored: payload.imagePasteFormatRaw)
-        if imagePasteFormat != nextPasteFormat { imagePasteFormat = nextPasteFormat }
-
-        let nextCreateLocation = DefaultCreateLocation(fromStored: payload.defaultCreateLocationRaw)
-        if defaultCreateLocation != nextCreateLocation { defaultCreateLocation = nextCreateLocation }
-
-        let nextCopyStyle = CopyPathStyle(fromStored: payload.copyPathStyleRaw)
-        if copyPathStyle != nextCopyStyle { copyPathStyle = nextCopyStyle }
     }
 
     /// 本机此刻的设置与 iCloud 个人收藏，给偏好同步在云端状态到达时拿来比（每次现取，不缓存）。
@@ -674,7 +669,7 @@ final class SharedAppStore {
             ? ICloudFavoriteCodec.extractCanonicalFavorites(
                 from: favorites,
                 roots: store.iCloudRootMappings(),
-                preservingUnresolved: unresolvedRemoteICloudFavorites
+                preservingUnresolved: unresolvedRemoteFavorites.preserved
             )
             : nil
         return CloudPreferencesSync.LocalSnapshot(
@@ -699,8 +694,7 @@ final class SharedAppStore {
             preferencesSyncPrompt = nil
         case .disabled:
             // 还没落到本机磁盘的云端收藏只在同步期间有意义
-            unresolvedRemoteICloudFavorites.removeAll()
-            unresolvedRemoteFirstSeen.removeAll()
+            unresolvedRemoteFavorites.removeAll()
             if preferencesSyncPrompt == .chooseSide { preferencesSyncPrompt = nil }
             if preferencesSyncPrompt == nil, preferencesSync.hasPendingAccountChangedNotice {
                 preferencesSyncPrompt = .accountChanged
@@ -748,8 +742,6 @@ final class SharedAppStore {
 
     private func mergeRemoteICloudFavorites(_ remoteCanonicalFavorites: [String]) {
         guard syncsPreferencesWithICloud else { return }
-        let finishedInitialGather = iCloudSync?.hasFinishedInitialGathering ?? false
-        let now = Date()
         let result = ICloudFavoriteCodec.mergeFavoritesDetailed(
             localFavorites: favorites,
             remoteCanonicalFavorites: remoteCanonicalFavorites,
@@ -760,40 +752,43 @@ final class SharedAppStore {
                 store.existingPathMatchingCaseInsensitively(path)
             }
         )
-        let graceSeconds: TimeInterval = 300
-        var keptUnresolved: [String] = []
-        let activeUnresolvedSet = Set(result.unresolvedRemoteCanonicalFavorites)
-        unresolvedRemoteFirstSeen = unresolvedRemoteFirstSeen.filter { activeUnresolvedSet.contains($0.key) }
-        for item in result.unresolvedRemoteCanonicalFavorites {
-            let firstSeen = unresolvedRemoteFirstSeen[item] ?? now
-            unresolvedRemoteFirstSeen[item] = firstSeen
-            if !finishedInitialGather || now.timeIntervalSince(firstSeen) < graceSeconds {
-                keptUnresolved.append(item)
-            }
-        }
-        unresolvedRemoteICloudFavorites = keptUnresolved
+        unresolvedRemoteFavorites.update(
+            with: result.unresolvedRemoteCanonicalFavorites,
+            finishedInitialGather: iCloudSync?.hasFinishedInitialGathering ?? false,
+            now: Date()
+        )
         guard result.mergedFavorites != favorites else { return }
-        isApplyingCloudChange = true
-        defer { isApplyingCloudChange = false }
-        favorites = result.mergedFavorites
+        withoutPushingToCloud {
+            favorites = result.mergedFavorites
+        }
+    }
+
+    /// 在 `body` 里改收藏、改设置不往云端推，出了 `body` 就恢复。用在两种地方：套用云端来的改动，不反推回去；
+    /// 只清本机展示的列表（关 iCloud 云盘、换账号、容器接好以后清失效的路径），不把清过的列表当成用户的改动推上去，
+    /// 抹掉别的设备上的收藏。
+    private func withoutPushingToCloud(_ body: () -> Void) {
+        let wasSuppressed = isPushingToCloudSuppressed
+        isPushingToCloudSuppressed = true
+        defer { isPushingToCloudSuppressed = wasSuppressed }
+        body()
     }
 
     private func pushPreferencesToCloudIfNeeded() {
-        guard isInitialized, syncsPreferencesWithICloud, !isApplyingCloudChange else { return }
+        guard isInitialized, syncsPreferencesWithICloud, !isPushingToCloudSuppressed else { return }
         preferencesSync?.pushPreferencesIfNeeded(makeSyncedPreferencesPayload())
     }
 
     private func pushICloudFavoritesToCloudIfReady() {
         guard isInitialized,
               syncsPreferencesWithICloud,
-              !isApplyingCloudChange,
+              !isPushingToCloudSuppressed,
               !store.isICloudContainerLoading,
               store.isICloudContainerAvailable
         else { return }
         let canonical = ICloudFavoriteCodec.extractCanonicalFavorites(
             from: favorites,
             roots: store.iCloudRootMappings(),
-            preservingUnresolved: unresolvedRemoteICloudFavorites
+            preservingUnresolved: unresolvedRemoteFavorites.preserved
         )
         // 云端尚未建立收藏记录时绝不把空数组推上去，防止新设备在首次拉取前或只改本机收藏时清空其他设备
         if canonical.isEmpty, preferencesSync?.remoteCanonicalFavorites == nil {
@@ -918,7 +913,7 @@ final class SharedAppStore {
             if syncsPreferencesWithICloud,
                store.isICloudContainerAvailable,
                let remoteFavs = preferencesSync?.remoteCanonicalFavorites,
-               (!unresolvedRemoteICloudFavorites.isEmpty || (iCloudSync?.hasFinishedInitialGathering == true))
+               (!unresolvedRemoteFavorites.isEmpty || (iCloudSync?.hasFinishedInitialGathering == true))
             {
                 mergeRemoteICloudFavorites(remoteFavs)
             }

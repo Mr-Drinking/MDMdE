@@ -6,7 +6,7 @@ import MarkdownCore
 import XCTest
 @testable import MDMdE
 
-private final class InMemoryCloudKVStore: KeyValueCloudStoring {
+final class InMemoryCloudKVStore: KeyValueCloudStoring {
     var boolStorage: [String: Bool] = [:]
     var doubleStorage: [String: Double] = [:]
     var stringStorage: [String: String] = [:]

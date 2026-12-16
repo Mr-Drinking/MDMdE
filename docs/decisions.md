@@ -758,6 +758,26 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 - **验证状态**：新增 7 条用例（`WindowPendingRequestTests`），旧实现上 6 条失败、「不管」的那一条通过；`MDMdEModelTests` 144 项通过（iPhone 13 mini，iOS 27.3 模拟器）。
   两个窗口的情形只有模型层的用例，界面测试开不了第二个窗口，**没有在界面上看过**；真机**未验证**。
 
+**2026-12-16 补：`WorkspaceStore` 拆成九个文件，状态只在核心文件里改（修复重构计划 3D）。**
+- **做法**：`WorkspaceStore.swift` 放存储属性、生命周期和所有会改这些状态的操作，其余按职责放在扩展文件里（清单在这个文件开头的说明里）。
+  存储属性的写入一律私有，扩展文件只能读（`private(set)`）或者根本看不到（`private`）。扩展文件要改状态，调核心文件里起了名字的方法：
+  原地打开的外部文稿的登记表是 `registerStandaloneFile`、`removeStandaloneSingleFile`，根文件夹的 ID 和附件设置是
+  `managedRootFolderDidRename`、`managedRootFolderWasDeleted`。文件索引只由 `applyScanSnapshot` 整份套上，改了磁盘的操作做完调 `rescanAllWorkspacesAsync()`。
+- **为什么**：原来一个文件 3,659 行，每组状态其实只在某一节里改，但从声明处看不出来，改一处时容易漏看另一处也在改同一组。
+  拆开以后靠访问控制守着：别的文件里写不了这些属性，编译器会拦。
+- **以后往里加东西**：
+  - 新的存储属性加在核心文件里，写入私有，改它的函数也写在核心文件对应的一节里。只读的查询、磁盘操作、流程写在扩展文件里。
+  - 不要为了让扩展文件能改而把属性的写入放开，包一个说得清用途的方法。不可变的（`let`）、只读的、不碰状态的函数可以直接放开。
+  - 存进偏好的键留在用它的代码旁边，保持私有。附件设置的键只在 `assetSettingsKey(origin:folderName:id:)` 里拼，改名、删除时不要就地再拼一份。
+- **没有收的两组**：外部文件夹的挂载表（`savedBookmarks`、`externalWorkspaces`、`scopedURLs`）和 iCloud 下载状态（`inFlightDownloads`、`activeDownloadPaths`
+  和文件夹的汇总）仍然是几份手工保持一致的记录，改它们的函数整组留在核心文件里，没有搬。放进 `scopedURLs` 的地址都已经
+  `startAccessingSecurityScopedResource()` 成功，拿出来时一定配一次 stop，这个配对现在散在加载、挂载、卸载和 `deinit` 里；
+  测试里挂的是 App 自己临时目录下的文件夹，按文档这种地址拿不到安全作用域，配对走不到（**没有实测**），所以这次没有动它的写法。收成子对象记在计划的 3E-2、3E-3。
+- **验证状态**：先补 7 条用例（`WorkspaceStoreStateTests`），钉住改了写法的两组状态（登记表、根文件夹的 ID 和附件设置），在拆之前的实现上全部通过。`MDMdEModelTests` 158 项（iPhone 13 mini，iOS 27.3 模拟器）：
+  主检出里连跑 4 轮，3 轮 158/158，1 轮 157/158，失败的 `ICloudSyncTests.testPendingICloudLoadPreservesSavedFavoritesUntilContainerResolves` 只等加载完成、不等扫描完，
+  拆之前的实现上单独连跑也是同样的结果（15 次里第 1 次失败）；另在一份不带别的改动的干净检出里从头构建跑了一轮，158/158。
+  界面回归用例四条通过，Debug、Release 模拟器构建从头构建，零警告。外部文件夹的安全作用域在模拟器的用例里走不到，真机**未验证**。
+
 ## ADR-008 最低系统：只支持 iOS / iPadOS 27.2 及以后（已定）
 
 **结论。** 部署目标是 iOS / iPadOS 27.2。2026-12-06 从 27.0 提上来，理由见下面「为什么是 27.2」。

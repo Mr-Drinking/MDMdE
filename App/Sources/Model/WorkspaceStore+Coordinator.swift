@@ -1,0 +1,419 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+// WorkspaceStore 里不碰存储状态的磁盘辅助（从 WorkspaceStore.swift 拆出，修复重构计划 3D）：
+//   · 两个地址是不是同一个文件、在不在某个目录底下，目录里有没有重名的（不区分大小写，认得 iCloud 占位符）；
+//   · NSFileCoordinator 的底层封装：协调着新建、改名、移动、拷贝、永久删除；
+//   · 起一个目录里还没有的名字。
+// 除了 `canonicalURL` 都是静态函数，只看传进来的地址和磁盘，哪个文件都可以直接用。
+
+import Foundation
+import MarkdownCore
+
+extension WorkspaceStore {
+    // MARK: - 地址与目录的比较
+
+    func canonicalURL(_ url: URL) -> URL {
+        url.resolvingSymlinksInPath().standardizedFileURL
+    }
+
+    /// 读取磁盘最新的底层文件标识（先清 URL 缓存，防止原子写更换 inode 后命中陈旧值）。
+    nonisolated static func freshFileResourceIdentifier(for url: URL) -> NSObject? {
+        (try? ICloudSyncService.freshURL(url).resourceValues(forKeys: [.fileResourceIdentifierKey]))?
+            .fileResourceIdentifier as? NSObject
+    }
+
+    /// 跨大小写敏感/不敏感卷与符号链接判断两个地址是否指向同一个底层文件或目录。
+    nonisolated static func sameFile(_ lhs: URL, _ rhs: URL) -> Bool {
+        let lhsID = freshFileResourceIdentifier(for: lhs)
+        let rhsID = freshFileResourceIdentifier(for: rhs)
+        if let lhsID, let rhsID {
+            return lhsID.isEqual(rhsID)
+        }
+        let lhsNorm = ICloudWorkspaceRules.normalizeFilePath(lhs.resolvingSymlinksInPath().standardizedFileURL.path(percentEncoded: false))
+        let rhsNorm = ICloudWorkspaceRules.normalizeFilePath(rhs.resolvingSymlinksInPath().standardizedFileURL.path(percentEncoded: false))
+        return lhsNorm == rhsNorm
+    }
+
+    /// 判断 `candidate` 是否就是 `ancestor` 或位于其子树内（不依赖路径字符串大小写）。
+    nonisolated static func isSameOrDescendant(_ candidate: URL, of ancestor: URL) -> Bool {
+        let resolvedAncestor = ancestor.resolvingSymlinksInPath().standardizedFileURL
+        var current = candidate.resolvingSymlinksInPath().standardizedFileURL
+        while true {
+            if sameFile(current, resolvedAncestor) { return true }
+            if current.path == "/" || current.path.isEmpty { return false }
+            let parent = current.deletingLastPathComponent().standardizedFileURL
+            if parent.path == current.path { return false }
+            current = parent
+        }
+    }
+
+    nonisolated static func directoryEntryNames(at directory: URL) -> [String]? {
+        let fm = FileManager.default
+        if let names = try? fm.contentsOfDirectory(atPath: directory.path) {
+            return names
+        }
+        var coordError: NSError?
+        var names: [String]?
+        NSFileCoordinator().coordinate(readingItemAt: directory, options: [], error: &coordError) { coordinated in
+            names = try? fm.contentsOfDirectory(atPath: coordinated.path)
+        }
+        return names
+    }
+
+    /// 查找 `directory` 内与 `name` 冲突（精确优先，其次不区分大小写）的磁盘真实条目名（含 iCloud 未下载占位符还原名）；无冲突返回 nil。
+    nonisolated static func conflictingEntryName(
+        in directory: URL,
+        matching name: String,
+        excludingExact excludedName: String? = nil
+    ) -> String? {
+        if let rawEntries = directoryEntryNames(at: directory) {
+            var logicalEntries: [String] = []
+            logicalEntries.reserveCapacity(rawEntries.count)
+            for entry in rawEntries {
+                if let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: entry) {
+                    logicalEntries.append(realName)
+                } else {
+                    logicalEntries.append(entry)
+                }
+            }
+            return FileNameCollisionRules.conflictingName(for: name, in: logicalEntries, excludingExact: excludedName)
+        }
+        let candidate = directory.appending(path: name)
+        guard FileManager.default.fileExists(atPath: candidate.path) else { return nil }
+        if let excludedName, sameFile(candidate, directory.appending(path: excludedName)) {
+            return nil
+        }
+        return (try? candidate.resourceValues(forKeys: [.nameKey]))?.name ?? name
+    }
+
+    /// 查找 `directory` 下名字匹配（精确优先，其次不区分大小写）的真实子目录名（排除文件与文件包）。
+    nonisolated static func existingSubdirectoryName(in directory: URL, matching preferredName: String) -> String? {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey]
+        var items = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles]
+        )
+        if items == nil {
+            var coordError: NSError?
+            NSFileCoordinator().coordinate(readingItemAt: directory, options: [], error: &coordError) { coordinated in
+                items = try? fm.contentsOfDirectory(
+                    at: coordinated,
+                    includingPropertiesForKeys: keys,
+                    options: [.skipsHiddenFiles]
+                )
+            }
+        }
+        guard let items else { return nil }
+        let directoryNames = items.compactMap { item -> String? in
+            let values = try? item.resourceValues(forKeys: Set(keys))
+            guard values?.isDirectory == true, values?.isPackage != true else { return nil }
+            return item.lastPathComponent
+        }
+        return FileNameCollisionRules.conflictingName(for: preferredName, in: directoryNames)
+    }
+
+    /// 逐段核对相对路径各段是否与磁盘上的真实文件名大小写完全一致（在不区分大小写卷上也能对齐 GitHub 与真机 APFS）。
+    /// `allowICloudPlaceholder` 为 true 时，末段允许匹配精确大小写的 `.文件名.icloud` 占位符。
+    nonisolated static func hasExactCasePath(
+        relativeComponents: [String],
+        under root: URL,
+        allowICloudPlaceholder: Bool = false
+    ) -> Bool {
+        var current = root
+        for (index, component) in relativeComponents.enumerated() {
+            let next = current.appending(path: component)
+            if let actualName = (try? next.resourceValues(forKeys: [.nameKey]))?.name,
+               actualName == component
+            {
+                current = next
+                continue
+            }
+            if allowICloudPlaceholder, index == relativeComponents.count - 1 {
+                let placeholderName = ICloudPlaceholder.placeholderName(forRealFileName: component)
+                let placeholderURL = current.appending(path: placeholderName)
+                if let actualName = (try? placeholderURL.resourceValues(forKeys: [.nameKey]))?.name,
+                   actualName == placeholderName
+                {
+                    return true
+                }
+            }
+            return false
+        }
+        return true
+    }
+
+    nonisolated static func listTopLevelItems(at directory: URL, keys: [URLResourceKey]) -> [URL] {
+        let fm = FileManager.default
+        if let items = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys, options: []) {
+            return items
+        }
+        var coordError: NSError?
+        var items: [URL]?
+        NSFileCoordinator().coordinate(readingItemAt: directory, options: [], error: &coordError) { coordinated in
+            items = try? fm.contentsOfDirectory(at: coordinated, includingPropertiesForKeys: keys, options: [])
+        }
+        return items ?? []
+    }
+
+    /// 递归检查目录本身或其子目录内是否包含 `.git`（用于拦截将含 Git 仓库的目录移入或拷入 iCloud 工作区）。
+    nonisolated static func containsGitDirectory(at url: URL) -> Bool {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { return false }
+        if fm.fileExists(atPath: url.appending(path: ".git").path) { return true }
+        guard let enumerator = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: [.skipsPackageDescendants]
+        ) else { return false }
+        for case let item as URL in enumerator {
+            if item.lastPathComponent == ".git" { return true }
+            let values = try? item.resourceValues(forKeys: [.isSymbolicLinkKey])
+            if values?.isSymbolicLink == true {
+                enumerator.skipDescendants()
+            }
+        }
+        return false
+    }
+
+    // MARK: - NSFileCoordinator 底层封装（异步操作在后台协作队列执行，避免主线程与 iCloud / FileProvider 死锁）
+
+    /// 供已持有 NSFileCoordinator 锁的块内使用：只调用非协调 `contentsOfDirectory(atPath:)` 避免递归死锁。
+    nonisolated static func uncoordinatedConflictingEntryName(
+        in directory: URL,
+        matching name: String,
+        excludingExact excludedName: String? = nil
+    ) -> String? {
+        guard let rawEntries = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else {
+            return nil
+        }
+        var logicalEntries: [String] = []
+        logicalEntries.reserveCapacity(rawEntries.count)
+        for entry in rawEntries {
+            if let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: entry) {
+                logicalEntries.append(realName)
+            } else {
+                logicalEntries.append(entry)
+            }
+        }
+        return FileNameCollisionRules.conflictingName(for: name, in: logicalEntries, excludingExact: excludedName)
+    }
+
+    @concurrent
+    static func coordinatedCreateFile(_ data: Data, to url: URL) async throws {
+        let parentURL = url.deletingLastPathComponent()
+        let name = url.lastPathComponent
+        guard conflictingEntryName(in: parentURL, matching: name) == nil,
+              !FileManager.default.fileExists(atPath: url.path)
+        else { throw CocoaError(.fileWriteFileExists) }
+        var coordError: NSError?
+        var writeError: Error?
+        // 协调父目录而非目标文件自身，严格序列化跨进程不同大小写的并发创建
+        NSFileCoordinator().coordinate(writingItemAt: parentURL, options: .forMerging, error: &coordError) { coordinatedParent in
+            if uncoordinatedConflictingEntryName(in: coordinatedParent, matching: name) != nil {
+                writeError = CocoaError(.fileWriteFileExists)
+                return
+            }
+            do {
+                try data.write(to: coordinatedParent.appending(path: name), options: .withoutOverwriting)
+            } catch {
+                writeError = error
+            }
+        }
+        if let err = writeError ?? coordError { throw err }
+    }
+
+    /// 重命名：优先原地移动；若外接盘或第三方提供器拒绝仅改大小写的原地移动（Cocoa / POSIX / FileProvider 冲突错），经临时名两步改名并失败回滚。
+    @concurrent
+    static func coordinatedRenameItem(from srcURL: URL, to dstURL: URL) async throws {
+        let isCaseOnly = FileNameCollisionRules.isCaseOnlyChange(
+            from: srcURL.lastPathComponent,
+            to: dstURL.lastPathComponent
+        )
+        do {
+            try coordinatedMoveItemSync(from: srcURL, to: dstURL, isCaseOnlyRename: isCaseOnly)
+        } catch {
+            let srcName = srcURL.lastPathComponent
+            let dstName = dstURL.lastPathComponent
+            let parent = srcURL.deletingLastPathComponent()
+            guard isCaseOnly,
+                  isCaseOnlyRenameCollisionError(error),
+                  conflictingEntryName(in: parent, matching: dstName, excludingExact: srcName) == nil
+            else {
+                throw error
+            }
+            // 使用短临时名避免超长中文文件名触及 255 字节 NAME_MAX 限制
+            let tempName = uniqueFileName(
+                in: parent,
+                base: "mdmde-tmp-\(UUID().uuidString.prefix(8))",
+                ext: ""
+            )
+            let tempURL = parent.appending(path: tempName)
+            try coordinatedMoveItemSync(from: srcURL, to: tempURL)
+            do {
+                try coordinatedMoveItemSync(from: tempURL, to: dstURL)
+            } catch {
+                try? coordinatedMoveItemSync(from: tempURL, to: srcURL)
+                throw error
+            }
+        }
+    }
+
+    nonisolated private static func isCaseOnlyRenameCollisionError(_ error: Error) -> Bool {
+        if let cocoa = error as? CocoaError, cocoa.code == .fileWriteFileExists {
+            return true
+        }
+        if let posix = error as? POSIXError, posix.code == .EEXIST {
+            return true
+        }
+        let ns = error as NSError
+        if ns.domain == NSPOSIXErrorDomain && ns.code == Int(EEXIST) {
+            return true
+        }
+        // NSFileProviderError.filenameCollision == -1001，避免把配额满/权限错误误当成大小写冲突
+        if ns.domain == "NSFileProviderErrorDomain" && ns.code == -1001 {
+            return true
+        }
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isCaseOnlyRenameCollisionError(underlying)
+        }
+        return false
+    }
+
+    @concurrent
+    static func coordinatedMoveItem(from srcURL: URL, to dstURL: URL) async throws {
+        try coordinatedMoveItemSync(from: srcURL, to: dstURL)
+    }
+
+    nonisolated static func coordinatedMoveItemSync(
+        from srcURL: URL,
+        to dstURL: URL,
+        isCaseOnlyRename: Bool = false
+    ) throws {
+        let access = SecurityScopedFileAccess(srcURL)
+        defer { withExtendedLifetime(access) {} }
+        let fm = FileManager.default
+        let dstParent = dstURL.deletingLastPathComponent()
+        let srcIsUbiquitous = fm.isUbiquitousItem(at: srcURL)
+        let dstIsUbiquitous = fm.isUbiquitousItem(at: dstParent)
+        // 跨本地 ↔ iCloud 移动优先使用 Apple 推荐的 setUbiquitous（内部自带文件协调，不得包在外层协调块内）
+        if !srcIsUbiquitous, dstIsUbiquitous {
+            try fm.setUbiquitous(true, itemAt: srcURL, destinationURL: dstURL)
+            return
+        }
+        if srcIsUbiquitous, !dstIsUbiquitous {
+            try fm.setUbiquitous(false, itemAt: srcURL, destinationURL: dstURL)
+            return
+        }
+        var coordError: NSError?
+        var moveError: Error?
+        let coordinator = NSFileCoordinator()
+        // 纯大小写改名不传 .forReplacing，避免在不区分大小写卷/提供器上向 NSFilePresenter 发出替换/删除信号
+        let dstOptions: NSFileCoordinator.WritingOptions = isCaseOnlyRename ? .forMoving : .forReplacing
+        coordinator.coordinate(
+            writingItemAt: srcURL,
+            options: .forMoving,
+            writingItemAt: dstURL,
+            options: dstOptions,
+            error: &coordError
+        ) { coordSrc, coordDst in
+            do {
+                try fm.moveItem(at: coordSrc, to: coordDst)
+                coordinator.item(at: coordSrc, didMoveTo: coordDst)
+            } catch {
+                moveError = error
+            }
+        }
+        if let err = moveError ?? coordError { throw err }
+    }
+
+    /// 文件树拷贝前已等会话保存完毕，读取来源时不要再同步请求保存。外部导入仍用默认协调选项。
+    @concurrent
+    static func copySavedItem(from source: URL, to destination: URL) async throws {
+        try coordinatedCopyItemSync(from: source, to: destination, readingOptions: .withoutChanges)
+    }
+
+    @concurrent
+    static func coordinatedCopyItem(
+        from srcURL: URL, to dstURL: URL, readingOptions: NSFileCoordinator.ReadingOptions = []
+    ) async throws {
+        try coordinatedCopyItemSync(from: srcURL, to: dstURL, readingOptions: readingOptions)
+    }
+
+    nonisolated static func coordinatedCopyItemSync(
+        from srcURL: URL, to dstURL: URL, readingOptions: NSFileCoordinator.ReadingOptions = []
+    ) throws {
+        let access = SecurityScopedFileAccess(srcURL)
+        defer { withExtendedLifetime(access) {} }
+        var coordError: NSError?
+        var copyError: Error?
+        NSFileCoordinator().coordinate(
+            readingItemAt: srcURL,
+            options: readingOptions,
+            writingItemAt: dstURL,
+            options: .forReplacing,
+            error: &coordError
+        ) { coordSrc, coordDst in
+            do {
+                try FileManager.default.copyItem(at: coordSrc, to: coordDst)
+            } catch {
+                copyError = error
+            }
+        }
+        if let err = copyError ?? coordError { throw err }
+    }
+
+    /// 仅供用户在第二次确认中明确选择「永久删除」后调用。
+    @concurrent
+    static func deletePermanently(_ url: URL) async throws {
+        var coordError: NSError?
+        var opError: Error?
+        NSFileCoordinator().coordinate(writingItemAt: url, options: .forDeleting, error: &coordError) { coordinated in
+            do {
+                try FileManager.default.removeItem(at: coordinated)
+            } catch {
+                opError = error
+            }
+        }
+        if let err = opError ?? coordError { throw err }
+    }
+
+    nonisolated static func uniqueFileName(
+        in directory: URL, base: String, ext: String, separator: String = " ", excluding: Set<String> = []
+    ) -> String {
+        uniqueFileName(in: directory, rawEntries: directoryEntryNames(at: directory) ?? [], base: base, ext: ext, separator: separator, excluding: excluding)
+    }
+
+    /// 供已处于 NSFileCoordinator 写锁中的代码使用：不触发嵌套 NSFileCoordinator，避免死锁。
+    nonisolated static func uniqueFileNameUnCoordinated(
+        in directory: URL, base: String, ext: String, separator: String = " ", excluding: Set<String> = []
+    ) -> String {
+        let rawEntries = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        return uniqueFileName(in: directory, rawEntries: rawEntries, base: base, ext: ext, separator: separator, excluding: excluding)
+    }
+
+    nonisolated private static func uniqueFileName(
+        in directory: URL, rawEntries: [String], base: String, ext: String, separator: String, excluding: Set<String>
+    ) -> String {
+        var taken = Set(rawEntries).union(excluding)
+        for entry in rawEntries {
+            if let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: entry) {
+                taken.insert(realName)
+            }
+        }
+        var n = 1
+        while true {
+            let name = n == 1 ? "\(base)\(ext)" : "\(base)\(separator)\(n)\(ext)"
+            if !FileNameCollisionRules.containsCaseInsensitively(name, in: taken),
+               !FileManager.default.fileExists(atPath: directory.appending(path: name).path)
+            {
+                return name
+            }
+            n += 1
+        }
+    }
+}

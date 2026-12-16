@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+// 工作区存储用到的值类型：分区、工作区记录、文件操作的结果和报给用户的错误（从 WorkspaceStore.swift 拆出，修复重构计划 3D）。
+
+import Foundation
+import MarkdownCore
+
+nonisolated enum WorkspaceSection: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+    /// App 内部本机工作区（`Documents/` 下的文件夹与根目录散文件，含其中的本地 Git 仓库，前缀 `Workspace/`）。
+    case workspace
+    /// 专属 iCloud 云盘容器工作区（`iCloud云盘 › 斟酌`，前缀 `iCloud/`）。
+    case iCloud
+    /// 工作区外的本机文件夹与外部文稿（`打开文件夹…` 挂载的本机文件夹/外部 Git 仓库与 `外部文稿`，前缀 `iPhone/` 或 `iPad/`）。
+    case device
+
+    var id: Self { self }
+
+    func sectionTitle(localDeviceName: String) -> String {
+        switch self {
+        case .workspace: return "本地工作区"
+        case .iCloud: return "iCloud工作区"
+        case .device: return "我的\(localDeviceName)"
+        }
+    }
+
+    /// 界面路径展示使用的位置作用域：`Workspace/`、`iCloud/` 与 `iPhone/`（iPad 上为 `iPad/`）。
+    var displayScope: WorkspaceDisplayScope {
+        switch self {
+        case .workspace: return .workspace
+        case .iCloud: return .iCloud
+        case .device: return .device
+        }
+    }
+
+    init?(fromStored raw: String) {
+        switch raw {
+        case "workspace", "工作区", "本地工作区", "local", "本机": self = .workspace
+        case "iCloud", "iCloud工作区": self = .iCloud
+        case "device", "外部", "我的iPhone", "我的iPad": self = .device
+        default: return nil
+        }
+    }
+}
+
+nonisolated enum ExternalICloudNotAllowedError: LocalizedError, Equatable {
+    case folder
+    case file
+
+    var errorDescription: String? {
+        switch self {
+        case .folder:
+            "不支持直接打开外部云盘文件夹。请将文件夹移入“iCloud云盘 › 斟酌”或本机后编辑。"
+        case .file:
+            "不支持直接打开外部云盘文稿。请将文稿移入“iCloud云盘 › 斟酌”或本机后编辑。"
+        }
+    }
+}
+
+nonisolated enum ICloudDriveDisabledError: LocalizedError, Equatable {
+    case folder
+    case file
+
+    var errorDescription: String? {
+        switch self {
+        case .folder:
+            "已在设置中关闭iCloud云盘。请先在“设置 › iCloud”中开启“使用iCloud云盘”后再打开此文件夹。"
+        case .file:
+            "已在设置中关闭iCloud云盘。请先在“设置 › iCloud”中开启“使用iCloud云盘”后再打开这篇文稿。"
+        }
+    }
+}
+
+nonisolated enum GitMoveIntoICloudNotAllowedError: LocalizedError, Equatable {
+    case containsGitRepository(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .containsGitRepository(let name):
+            "“\(name)”包含Git仓库，不能移入iCloud工作区，以防云端同步产生冲突副本损坏仓库。"
+        }
+    }
+}
+
+nonisolated enum IntraBatchCollisionError: LocalizedError, Equatable {
+    case duplicateName(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .duplicateName(let name):
+            "同一批项目中存在仅大小写不同或重名的“\(name)”，已取消操作以防互相覆盖。"
+        }
+    }
+}
+
+nonisolated enum BuiltInWorkspaceAlreadyManagedError: LocalizedError, Equatable {
+    case localDocumentsRoot
+    case iCloudDocumentsRoot
+
+    var errorDescription: String? {
+        switch self {
+        case .localDocumentsRoot:
+            "该目录已是斟酌的“本地工作区”，请直接在文件列表中查看或新建文稿。"
+        case .iCloudDocumentsRoot:
+            "该目录已是斟酌的“iCloud工作区”，请直接在文件列表中查看或新建文稿。"
+        }
+    }
+}
+
+nonisolated enum WorkspaceOrigin: Equatable, Hashable, Sendable {
+    case builtIn
+    case appDocumentsFolder
+    case iCloudDocumentsFolder
+    case externalBookmark
+    case externalSingleFiles
+}
+
+nonisolated struct WorkspaceRecord: Identifiable, Equatable, Hashable, Sendable {
+    let id: UUID
+    var name: String
+    var section: WorkspaceSection
+    var rootURL: URL?
+    let origin: WorkspaceOrigin
+    var bookmarkNeedsReauth: Bool
+    /// 该工作区是本地或外部本机 Git 仓库（目录内存在 `.git` 且不在 iCloud 内；文件树里用橙色齿轮实心文件夹图标区分）。
+    var isGitRepository: Bool = false
+    /// 该工作区位于 iCloud 且目录内存在 `.git`（iCloud 与 Git 互斥，需提示风险并禁用 Git 入口）。
+    var hasGitInsideICloudWarning: Bool = false
+
+    /// 界面展示名称：自动剥除内部 `iCloud:` / `Device:` 作用域前缀。
+    var displayName: String { WorkspacePath.name(of: name) }
+    var displayScope: WorkspaceDisplayScope { section.displayScope }
+    var isICloud: Bool { section == .iCloud }
+    var isBuiltIn: Bool { origin == .builtIn }
+    var isExternalBookmark: Bool { origin == .externalBookmark }
+    var isAppDocumentsFolder: Bool { origin == .appDocumentsFolder }
+    var isICloudDocumentsFolder: Bool { origin == .iCloudDocumentsFolder }
+    var isICloudContainerWorkspace: Bool { origin == .iCloudDocumentsFolder }
+    /// 本机或专属 iCloud 容器里的顶级文件夹（均可重命名与删除）。
+    var isManagedRootFolder: Bool { origin == .appDocumentsFolder || origin == .iCloudDocumentsFolder }
+    var isExternalSingleFiles: Bool { origin == .externalSingleFiles }
+}
+
+enum MoveConflictPolicy: Equatable, Sendable {
+    case ask
+    case replace
+    case keepBoth
+    case skip
+}
+
+struct MoveConflict: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let sourcePath: String
+    let destinationFolder: String
+    let existingPath: String
+}
+
+struct MoveResult: Sendable {
+    var mapping: [String: String]
+    var conflicts: [MoveConflict]
+    var replacedPaths: [String]
+}
+
+/// 一批文件操作做到一半出错：已经做完的部分照常交回界面（改标签页路径、关掉被替换或删除的），再报这个错。
+nonisolated struct PartialFileOperationError<Completed: Sendable>: LocalizedError {
+    var completed: Completed
+    var underlying: any Error
+
+    var errorDescription: String? { underlying.localizedDescription }
+}
+
+struct DeleteResult: Sendable {
+    var deletedPaths: [String]
+    var needsPermanentConfirmation: [String]
+}
+
+nonisolated final class SecurityScopedFileAccess: Sendable {
+    private let url: URL
+    private let didStart: Bool
+
+    init(_ url: URL) {
+        self.url = url
+        didStart = url.startAccessingSecurityScopedResource()
+    }
+
+    deinit {
+        if didStart { url.stopAccessingSecurityScopedResource() }
+    }
+}

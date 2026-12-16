@@ -16,7 +16,8 @@ import Observation
 nonisolated enum FileOperationBlocked: LocalizedError {
     /// 同一项目正在进行另一项文件操作。
     case busy(String)
-    /// 文稿关不掉：有改动存不进去，有冲突没处理（哪怕没有改动也算），或者和原件断开了（在别处被删、iCloud 用不了）还有没存的改动。
+    /// 文稿关不掉：有改动存不进去，有冲突没处理（哪怕没有改动也算），或者和原件断开了（在别处被删、iCloud 用不了）
+    /// 还有没留下的改动（`DocumentSession.hasUnkeptChanges`：另存成副本以后字没再变的不算）。
     /// 带着挡住的那一篇的逻辑路径（操作的是文件夹时，是里面的那一篇）和原因（`DocumentSession.unsavedCloseReason`）：
     /// 提示按原因各说一句，提示框上能直接打开它（修复重构计划 3E-6 第 2 件）。
     case unsaved(path: String, reason: PendingUnsavedClose.Reason)
@@ -41,6 +42,8 @@ nonisolated enum FileOperationBlocked: LocalizedError {
 
     /// 按原因各说一句。单纯的冲突不说成存不进去（修复重构计划 1A 问题 3 改法第 3 条）；iCloud 用不了的那一种，
     /// 断开以后 iCloud 恢复了也不再写回原文件，所以说的是当时没存回去，不说现在用不了。
+    /// 和原件断开的两种让用户到那一页用横幅上的两个按钮，和横幅说的一样（修复重构计划 3E-6 补）：
+    /// 「另存副本」成功以后这一篇就不再挡，「关闭标签页」直接放弃。
     private static func unsavedMessage(name: String, reason: PendingUnsavedClose.Reason) -> String {
         switch reason {
         case .saveFailed:
@@ -48,9 +51,9 @@ nonisolated enum FileOperationBlocked: LocalizedError {
         case .conflict:
             "“\(name)”在别处被修改了，冲突还没处理。请先处理好冲突再试。"
         case .deletedRemotely:
-            "“\(name)”已在别处被删除，里面还有没存的改动。请先把改动另存一份或者放弃，然后再试。"
+            "“\(name)”已在别处被删除，里面还有没存的改动。请先在那一页点“另存副本”或“关闭标签页”，然后再试。"
         case .iCloudUnavailable:
-            "“\(name)”里有iCloud用不了时没存回去的改动，这篇已经不再写回原文件。请先把改动另存一份或者放弃，然后再试。"
+            "“\(name)”里有iCloud用不了时没存回去的改动，这篇已经不再写回原文件。请先在那一页点“另存副本”或“关闭标签页”，然后再试。"
         }
     }
 }
@@ -217,6 +220,8 @@ final class DocumentSessionPool {
     }
 
     /// 共享与拷贝都要覆盖子文稿。之前的保存可能已取过旧快照，等待后再补存一次。
+    /// 和原件断开了、没有没留下的改动的会话（改动已经另存成副本，或者本来就没有改动）不管：原件上没有要存的，
+    /// 也不挡这次拷贝、共享（修复重构计划 3E-6 补）。
     func flushSaves(under prefix: String) async throws {
         func matchingSessions() throws -> [DocumentSession] {
             if busyPrefixes.contains(where: {
@@ -224,6 +229,7 @@ final class DocumentSessionPool {
             }) { throw FileOperationBlocked.busy(WorkspacePath.name(of: prefix)) }
             return try sessions.compactMap { path, session in
                 guard WorkspacePathMigration.matches(path, prefix: prefix) else { return nil }
+                if session.isDetached, !session.hasUnkeptChanges { return nil }
                 guard let url = store?.url(for: path), session.matchesFile(at: url) else {
                     throw FileOperationBlocked.changed(WorkspacePath.name(of: path))
                 }
@@ -305,8 +311,9 @@ final class DocumentSessionPool {
     }
 
     /// 改名、移动或取消挂载外部工作区前，必须先等待受影响会话保存并关闭，杜绝写回旧路径复活文件。
-    /// 返回第一篇关不掉的文稿路径和原因（改动存不进去、有冲突没处理、和原件断开了但还有没保存的改动；
+    /// 返回第一篇关不掉的文稿路径和原因（改动存不进去、有冲突没处理、和原件断开了但还有没留下的改动；
     /// 原因取 `DocumentSession.unsavedCloseReason`，同关页时的补救框），全部关好时返回 nil。
+    /// 和原件断开了、改动已经另存成副本（横幅上的「另存副本」）而字没再变的，和没有改动的一样直接放弃（修复重构计划 3E-6 补）。
     private func closeSessions(under prefix: String) async -> (path: String, reason: PendingUnsavedClose.Reason)? {
         let matching = sessions.keys.filter { WorkspacePathMigration.matches($0, prefix: prefix) }
         var closed: [(String, DocumentSession)] = []
@@ -316,8 +323,8 @@ final class DocumentSessionPool {
         for path in matching {
             guard let session = sessions[path] else { continue }
             if session.isDetached {
-                // 和原件断开了（原件没了、iCloud 用不了）但还留着没保存的改动：不替用户放弃，挡住这次文件操作，让他先到那一页另存或放弃
-                guard !session.hasUnsavedChanges else { return (path, session.unsavedCloseReason) }
+                // 和原件断开了（原件没了、iCloud 用不了）但还有没留下的改动：不替用户放弃，挡住这次文件操作，让他先到那一页另存或放弃
+                guard !session.hasUnkeptChanges else { return (path, session.unsavedCloseReason) }
                 await session.discardAndCloseDocument()
                 closed.append((path, session))
                 continue
@@ -325,7 +332,7 @@ final class DocumentSessionPool {
             if session.isLoaded { snapshots[path] = session.viewportSnapshot() }
             if !(await session.closeDocument()) {
                 // 关之前的那笔存盘刚落盘原件就被删了：没有剩下的改动，和上面一样直接放弃关闭，不挡这次文件操作
-                guard session.isDetached, !session.hasUnsavedChanges else { return (path, session.unsavedCloseReason) }
+                guard session.isDetached, !session.hasUnkeptChanges else { return (path, session.unsavedCloseReason) }
                 await session.discardAndCloseDocument()
             }
             closed.append((path, session))
@@ -353,17 +360,19 @@ final class DocumentSessionPool {
 
     /// 换了 Apple 账号：旧账号的会话一个都不留，绝不让它们滞留池中、按同一个逻辑路径借给新账号的文件。
     ///
-    /// 有没存改动的（包括原件已在别处被删、iCloud 用不了被锁住的）先把编辑器里的文字另存一份进 `folder`（本机「外部文稿」），
+    /// 有没留下的改动的（包括原件已在别处被删、iCloud 用不了被锁住的）先把编辑器里的文字另存一份进 `folder`（本机「外部文稿」），
     /// 再放弃，不按原路径写盘：换号以后容器在本机的路径可能还是同一个，原路径上的可能已经是新账号的文件
     /// （修复重构计划 3E-6 第 1 件）。另存之前先和原件断开，排着的自动保存、系统的自动保存都不再往原路径上写。
-    /// 没有改动的照旧存好关掉，关不掉就放弃。返回有改动的那几篇另存的结果，按路径排好。
+    /// 没有改动的照旧存好关掉，关不掉就放弃。和原件断开以后已经另存过副本、字没再变的不再另存一份
+    /// （`DocumentSession.hasUnkeptChanges`，修复重构计划 3E-6 补）：断开了的会话存不了盘，关不掉，直接放弃。
+    /// 返回这次另存了（或者没能另存）的那几篇的结果，按路径排好。
     func forceCloseOrDiscard(at paths: [String], keepingUnsavedCopiesIn folder: URL) async -> [UnsavedCopyResult] {
         var results: [UnsavedCopyResult] = []
         for prefix in paths {
             let matching = sessions.keys.filter { WorkspacePathMigration.matches($0, prefix: prefix) }
             for path in matching {
                 guard let session = sessions[path] else { continue }
-                if !session.isClosed, session.hasUnsavedChanges {
+                if !session.isClosed, session.hasUnkeptChanges {
                     session.detach(.iCloudUnavailable)
                     let copyName = await session.saveCopyOfCurrentText(into: folder)
                     results.append(UnsavedCopyResult(path: path, copyName: copyName))
@@ -446,7 +455,7 @@ final class DocumentSessionPool {
 
     private func closeAndRemove(path: String) async -> Bool {
         guard let session = sessions[path] else { return true }
-        // 和原件断开了：写不回原件，没有标签页指着就直接放弃（关标签页、换文稿时有没存改动的已经问过用户）
+        // 和原件断开了：写不回原件，没有标签页指着就直接放弃（关标签页、换文稿时有没留下的改动的已经问过用户）
         if session.isDetached {
             await session.discardAndCloseDocument()
             removeClosedSession(session, at: path)

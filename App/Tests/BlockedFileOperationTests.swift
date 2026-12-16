@@ -7,6 +7,7 @@ import XCTest
 @testable import MDMdE
 
 /// 文件操作被打开着的文稿挡下时，说清是哪一篇、为什么，提示框上能直接打开它（修复重构计划 3E-6 第 2 件）。
+/// 和原件断开的文稿另存副本以后不再挡（3E-6 补）。
 ///
 /// 挡住的原因（`PendingUnsavedClose.Reason`）：有冲突没处理、改动存不进原文件、原件在别处被删了还有没存的改动，
 /// 和 iCloud 用不了时锁住的。最后一种要 iCloud 的环境，在 `ICloudUnsavedChangesTests` 里。
@@ -280,9 +281,141 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertEqual(win.toastMessage, "找不到文稿“没有这篇.md”")
     }
 
+    // MARK: - 另存副本以后（修复重构计划 3E-6 补）
+
+    /// 原件已在别处被删、还有没存的字：横幅上的「另存副本」成功以后，改动算已经留下了（作者 2026-12-16 定）。
+    /// 拷贝、共享前的存盘和删它所在的文件夹都不再被它挡下，删文件夹时这一篇直接放弃；被删的原件始终没有被写回来。
+    /// 另存以后字又变了（不管从哪里来的）又算没留下：又挡下，提示让用户到那一页点「另存副本」或「关闭标签页」。
+    func testDeletedDocumentStopsBlockingFileOperationsOnceSavedAsACopy() async throws {
+        let app = try makeApp()
+        let (store, shared, win) = (app.store, app.shared, app.first)
+        let deletedFolder = try await store.createFolder(in: folder, named: "已删")
+        let doc = try await store.createDocument(in: deletedFolder, named: "甲")
+        let copies = store.externalDocumentsFolderURL
+
+        win.openFile(doc)
+        let session = try await loadedSession(doc, in: win)
+        let docTab = win.selectedID
+        let originalURL = session.fileURL
+        session.applyExternalBatchReplacement("甲没存的字。")
+        try await deleteBehind(session, store: store)
+        XCTAssertTrue(session.needsAttentionBeforeLeaving, "另存之前离开要问")
+
+        // 横幅上的「另存副本」（`DocumentTabView`）调的就是这一句
+        let firstName = await session.saveCopyOfCurrentText(into: copies)
+        let firstCopy = try XCTUnwrap(firstName)
+        XCTAssertEqual(try String(contentsOf: copies.appending(path: firstCopy), encoding: .utf8), "甲没存的字。\n")
+        XCTAssertEqual(session.detachment, .deletedRemotely, "横幅照样显示")
+        XCTAssertFalse(session.needsAttentionBeforeLeaving, "另存以后改动算已经留下了，离开不再问")
+        do {
+            try await shared.sessions.flushSaves(under: deletedFolder)
+        } catch {
+            XCTFail("另存以后拷贝、共享前的存盘不再被它挡下：\(error)")
+        }
+
+        // 字又变了（不经过键盘）：又算没留下，删它所在的文件夹又被挡下
+        appendTextWithoutKeyboard("又改的字。", to: session, in: win)
+        XCTAssertEqual(session.currentText, "甲没存的字。又改的字。")
+        XCTAssertTrue(session.needsAttentionBeforeLeaving, "另存以后字又变了，离开又要问")
+        win.confirmDelete(PendingDeleteRequest(paths: [deletedFolder], isPermanentFallback: true))
+        let blockedAlert = try await alert(titled: "删除失败", in: win)
+        XCTAssertEqual(blockedAlert.blockingDocument, doc)
+        XCTAssertTrue(blockedAlert.message.contains("“甲.md”已在别处被删除"), blockedAlert.message)
+        XCTAssertTrue(blockedAlert.message.contains("“另存副本”"), "提示让用户到那一页点横幅上的按钮：\(blockedAlert.message)")
+        XCTAssertTrue(blockedAlert.message.contains("“关闭标签页”"), blockedAlert.message)
+        XCTAssertTrue(store.isFolder(deletedFolder), "被挡下时还没动文件")
+        win.pendingErrorAlert = nil
+        _ = try await blockedError {
+            try await shared.sessions.flushSaves(under: deletedFolder)
+        }
+        // 没有排出往原件写的自动保存：等过自动保存的那 2 秒，被删的原件没有被写回来
+        try await Task.sleep(for: .milliseconds(2500))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: originalURL.path), "被删的原件不能被写回来")
+
+        // 再另存一次：又不挡了，删它所在的文件夹时这一篇直接放弃，两份副本都在
+        let secondName = await session.saveCopyOfCurrentText(into: copies)
+        let secondCopy = try XCTUnwrap(secondName)
+        XCTAssertEqual(try String(contentsOf: copies.appending(path: secondCopy), encoding: .utf8), "甲没存的字。又改的字。\n")
+        XCTAssertFalse(session.needsAttentionBeforeLeaving)
+        win.confirmDelete(PendingDeleteRequest(paths: [deletedFolder], isPermanentFallback: true))
+        try await waitUntil { !store.isFolder(deletedFolder) || win.pendingErrorAlert != nil }
+        XCTAssertNil(win.pendingErrorAlert?.message, "另存以后删它所在的文件夹不再被它挡下")
+        XCTAssertFalse(store.isFolder(deletedFolder))
+        XCTAssertTrue(session.isClosed, "这一篇直接放弃了")
+        XCTAssertNil(shared.sessions.rawSession(for: doc))
+        XCTAssertEqual(win.tabs.first { $0.id == docTab }?.currentPage, .startPage)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copies.appending(path: firstCopy).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copies.appending(path: secondCopy).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: originalURL.path))
+    }
+
+    /// 原件已在别处被删的文稿另存副本以后，从标签栏关它（标签页总览也是 `closeTab`）、同标签换文稿都不再弹补救框，
+    /// 直接放弃，不进「最近关闭」。另存以后字又变了：关它又问（原因是原件已删），再另存一次又不问了。
+    func testDeletedDocumentClosesWithoutAskingOnceSavedAsACopy() async throws {
+        let app = try makeApp()
+        let (store, shared, win) = (app.store, app.shared, app.first)
+        let closedDoc = try await store.createDocument(in: folder, named: "甲")
+        let switchedDoc = try await store.createDocument(in: folder, named: "乙")
+        let otherDoc = try await store.createDocument(in: folder, named: "丙")
+        let copies = store.externalDocumentsFolderURL
+
+        // 甲：另存以后从标签栏关它
+        win.openFile(closedDoc)
+        let closed = try await loadedSession(closedDoc, in: win)
+        let closedTab = win.selectedID
+        closed.applyExternalBatchReplacement("甲没存的字。")
+        try await deleteBehind(closed, store: store)
+        let closedCopy = await closed.saveCopyOfCurrentText(into: copies)
+        XCTAssertNotNil(closedCopy)
+        win.closeTab(closedTab)
+        try await waitUntil { !win.tabs.contains { $0.id == closedTab } || win.pendingUnsavedClose != nil }
+        XCTAssertNil(win.pendingUnsavedClose?.path, "另存以后关它不再问")
+        XCTAssertFalse(win.tabs.contains { $0.id == closedTab })
+        XCTAssertFalse(win.recentlyClosed.contains { $0.documentPath == closedDoc }, "已删的文稿不进「最近关闭」")
+        try await waitUntil { shared.sessions.rawSession(for: closedDoc) == nil }
+        XCTAssertTrue(closed.isClosed)
+
+        // 乙：另存以后字又变了，关它又问；再另存一次，同标签换文稿不问
+        win.openFile(switchedDoc, inNewTab: true)
+        let switched = try await loadedSession(switchedDoc, in: win)
+        let switchedTab = win.selectedID
+        switched.applyExternalBatchReplacement("乙没存的字。")
+        try await deleteBehind(switched, store: store)
+        let firstCopy = await switched.saveCopyOfCurrentText(into: copies)
+        XCTAssertNotNil(firstCopy)
+        appendTextWithoutKeyboard("又改的字。", to: switched, in: win)
+        win.closeTab(switchedTab)
+        try await waitUntil { win.pendingUnsavedClose != nil }
+        XCTAssertEqual(win.pendingUnsavedClose?.path, switchedDoc)
+        XCTAssertEqual(win.pendingUnsavedClose?.reason, .deletedRemotely)
+        win.pendingUnsavedClose = nil
+        try await waitUntil { !win.isSavingBeforeClose }
+        XCTAssertTrue(win.tabs.contains { $0.id == switchedTab })
+        XCTAssertFalse(switched.isClosed)
+
+        let secondName = await switched.saveCopyOfCurrentText(into: copies)
+        let secondCopy = try XCTUnwrap(secondName)
+        XCTAssertEqual(try String(contentsOf: copies.appending(path: secondCopy), encoding: .utf8), "乙没存的字。又改的字。\n")
+        win.openFile(otherDoc)
+        try await waitUntil { win.currentDocument == otherDoc || win.pendingUnsavedClose != nil }
+        XCTAssertNil(win.pendingUnsavedClose?.path, "另存以后同标签换文稿不再问")
+        XCTAssertEqual(win.selectedID, switchedTab)
+        XCTAssertEqual(win.currentDocument, otherDoc)
+        try await waitUntil { shared.sessions.rawSession(for: switchedDoc) == nil }
+        XCTAssertTrue(switched.isClosed)
+    }
+
     // MARK: - 工具
 
     private let folder = WorkspaceStore.defaultWorkspaceName
+
+    /// 往这个窗口的编辑器里加一段字，不经过键盘：直接改文本存储，写作工具、拖放、撤销改的也是这一层（规则 15）。
+    /// 和原件断开以后编辑区不能打字，这一层照样改得动。
+    private func appendTextWithoutKeyboard(_ text: String, to session: DocumentSession, in win: WindowModel) {
+        let editor = session.editorController(for: win.windowID, preferences: EditorPreferences())
+        let storage = editor.textView.textStorage
+        storage.replaceCharacters(in: NSRange(location: storage.length, length: 0), with: text)
+    }
 
     private struct App {
         /// 这份环境的临时目录，「斟酌」的文稿目录是它下面的 `Documents`。

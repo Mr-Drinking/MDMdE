@@ -97,6 +97,9 @@ final class DocumentSession {
     /// 这次移动处理完（迁到新路径、还在原路径、判成删除，`finishExternalMove()`）、和原件断开、关掉时清掉。
     /// 迁完之前又搬了一次的，留最早的那个：迁完之前逻辑路径一直是旧的，旧路径在索引里对着的就是它。
     private(set) var addressBeforeExternalMove: URL?
+    /// 最近一次另存成副本的字（`saveCopyOfCurrentText(into:)` 存下了才记），没另存过为 nil。和原件断开了的会话
+    /// 拿它判断改动留没留下（`hasUnkeptChanges`，修复重构计划 3E-6 补）。
+    @ObservationIgnored private var latestCopy: DocumentSaveSnapshot?
     private(set) var conflictVersions: [NSFileVersion] = []
     /// 当前文稿是否允许预览加载远程媒体（默认禁止）。
     var allowRemoteMedia = false
@@ -840,15 +843,29 @@ final class DocumentSession {
         isLoaded && hasPendingChanges
     }
 
+    /// 有没留下的改动：编辑器里的字既没存进原件，也没另存进副本（修复重构计划 3E-6 补，作者 2026-12-16 定）。
+    ///
+    /// 和原件断开了（在别处被删、iCloud 用不了）的会话写不回原件，横幅上的「另存副本」成功以后改动就算留下了：
+    /// 编辑器里的字和最近一次另存进副本的一样，就没有没留下的改动，不再挡文件操作，离开时也不再问。
+    /// 之后字又变了（打字、听写、粘贴、撤销，从哪里来的都一样），又算没留下：比的是字本身，不看改动是怎么来的。
+    /// 没断开的会话就是 `hasUnsavedChanges`：原件还写得回去，改动该存进原件，副本不算数。
+    var hasUnkeptChanges: Bool {
+        guard hasUnsavedChanges else { return false }
+        guard isDetached, let copy = latestCopy else { return true }
+        // 副本没有改动标记，只比字（和比原件时一样按字节比）
+        return copy.hasUnsavedChanges(in: latestTextSnapshot(), documentIsDirty: false)
+    }
+
     /// 供关闭标签页或同标签切换前判断是否需要先保存/拦截（含非独立只读或冲突文稿）。
     var hasUnsavedEditsOrConflict: Bool {
         hasExternalConflict || savingTask != nil || hasUnsavedChanges
     }
 
     /// 关标签页或同标签离开这篇文稿之前，要不要先存盘或让用户拿主意。
-    /// 和原件断开了（在别处被删、iCloud 用不了）时只有还留着没保存的改动才需要：没有改动就直接放行，会话照常清掉。
+    /// 和原件断开了（在别处被删、iCloud 用不了）时只有还有没留下的改动（`hasUnkeptChanges`）才需要：
+    /// 没有改动、改动已经另存成副本（横幅上的「另存副本」）都直接放行，会话照常清掉。
     var needsAttentionBeforeLeaving: Bool {
-        if isDetached { return hasUnsavedChanges }
+        if isDetached { return hasUnkeptChanges }
         return hasUnsavedEditsOrConflict
     }
 
@@ -1281,13 +1298,16 @@ final class DocumentSession {
 
     // MARK: - 另存副本
 
-    /// 关标签页时改动存不进原件：把编辑器里现在的文字另存进 `folder`，返回存下的文件名，失败返回 nil。
+    /// 把编辑器里现在的文字另存进 `folder`，返回存下的文件名，失败返回 nil。横幅上的「另存副本」、补救框里的
+    /// 「存一份到斟酌里」、换 Apple 账号时都用它。存下了就记下另存的是哪些字（`latestCopy`）：和原件断开了的会话，
+    /// 字没再变就算改动已经留下了（`hasUnkeptChanges`）。只记字，不动 UIDocument 的改动标记，不排自动保存。
     func saveCopyOfCurrentText(into folder: URL) async -> String? {
         let rawStem = fileURL.deletingPathExtension().lastPathComponent
         let ext = fileURL.pathExtension.isEmpty ? "" : ".\(fileURL.pathExtension)"
         let stamp = FileNameTimestamp.compact(Date())
-        let data = Data(DocumentSaveSnapshot(editorText: currentText, isMarkdown: isMarkdown).diskText.utf8)
-        return await Task.detached(priority: .userInitiated) {
+        let copy = DocumentSaveSnapshot(editorText: currentText, isMarkdown: isMarkdown)
+        let data = Data(copy.diskText.utf8)
+        let savedName: String? = await Task.detached(priority: .userInitiated) {
             guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return nil }
             let baseName = BackupFileName.unsavedCopy(stem: rawStem, stamp: stamp, ext: ext)
             let name = WorkspaceStore.uniqueFileName(in: folder, base: baseName, ext: ext)
@@ -1298,6 +1318,9 @@ final class DocumentSession {
             }
             return saved && coordError == nil ? name : nil
         }.value
+        // 副本里是开头那一刻的字：另存期间字又变了的话，后来的那些不在副本里，照样算没留下
+        if savedName != nil { latestCopy = copy }
+        return savedName
     }
 
     // MARK: - 附件

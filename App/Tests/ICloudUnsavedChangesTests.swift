@@ -7,6 +7,7 @@ import XCTest
 @testable import MDMdE
 
 /// iCloud 中途用不了、换 Apple 账号时，保住云端文稿里没存进去的字（修复重构计划 3E-6 第 1 件）。
+/// 锁住以后另存了副本、字没再变的，不再挡、不再问，换账号时也不再另存一份（3E-6 补）。
 ///
 /// 测试里没有真的 iCloud：容器是临时目录，「用不了」是让容器解析不出来再重新连接一次，
 /// 「换账号」是直接调同步服务交给上层的回调，和 `ICloudSyncService.handleUbiquityIdentityDidChange` 里一样，先回调、再重新连接容器。
@@ -110,6 +111,14 @@ final class ICloudUnsavedChangesTests: XCTestCase {
     private func switchAppleAccount(on device: Device) {
         device.iCloudSync.onIdentityDidChange?()
         device.iCloudSync.refreshContainer()
+    }
+
+    /// 往这个窗口的编辑器里加一段字，不经过键盘：直接改文本存储，写作工具、拖放、撤销改的也是这一层（规则 15）。
+    /// 和原件断开以后编辑区不能打字，这一层照样改得动。
+    private func appendTextWithoutKeyboard(_ text: String, to session: DocumentSession, in win: WindowModel) {
+        let editor = session.editorController(for: win.windowID, preferences: EditorPreferences())
+        let storage = editor.textView.textStorage
+        storage.replaceCharacters(in: NSRange(location: storage.length, length: 0), with: text)
     }
 
     private func waitUntil(
@@ -329,5 +338,227 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         let notice = try XCTUnwrap(win.pendingErrorAlert)
         XCTAssertTrue(notice.message.contains("“甲.md”"), notice.message)
         XCTAssertTrue(notice.message.contains("没能另存"), notice.message)
+    }
+
+    /// 换 Apple 账号：和原件断开以后已经另存过副本、字没再变的，不再另存一份，直接放弃；另存以后字又变了的，
+    /// 照样另存一份（修复重构计划 3E-6 补）。提示里只写这次另存了的那几篇。原件都不动。
+    func testAccountChangeDoesNotCopyAgainWhatWasAlreadySavedAsACopy() async throws {
+        let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n", "笔记/乙.md": "乙的原文\n"])
+        let (store, shared, win) = (device.store, device.shared, device.window)
+        let keptPath = "iCloud:笔记/甲.md"
+        let retypedPath = "iCloud:笔记/乙.md"
+        let keptURL = try XCTUnwrap(store.url(for: keptPath))
+        let retypedURL = try XCTUnwrap(store.url(for: retypedPath))
+        let sessions = try await open([keptPath, retypedPath], in: win)
+        let (kept, retyped) = (sessions[0], sessions[1])
+        kept.applyExternalBatchReplacement("甲没存的字。")
+        retyped.applyExternalBatchReplacement("乙没存的字。")
+        makeICloudUnavailable(on: device)
+        try await waitUntil { kept.detachment == .iCloudUnavailable && retyped.detachment == .iCloudUnavailable }
+
+        // 甲另存过、字没再变；乙另存以后字又变了（不经过键盘）
+        let keptCopy = await kept.saveCopyOfCurrentText(into: store.externalDocumentsFolderURL)
+        XCTAssertNotNil(keptCopy)
+        let retypedCopy = await retyped.saveCopyOfCurrentText(into: store.externalDocumentsFolderURL)
+        XCTAssertNotNil(retypedCopy)
+        appendTextWithoutKeyboard("又改的字。", to: retyped, in: win)
+
+        switchAppleAccount(on: device)
+        try await waitUntil {
+            shared.sessions.rawSession(for: keptPath) == nil && shared.sessions.rawSession(for: retypedPath) == nil
+        }
+        XCTAssertTrue(kept.isClosed)
+        XCTAssertTrue(retyped.isClosed)
+        XCTAssertEqual(unsavedCopies(of: "甲", in: store).count, 1, "另存过、字没再变的不再另存一份")
+        let retypedCopies = unsavedCopies(of: "乙", in: store)
+        XCTAssertEqual(retypedCopies.count, 2, "另存以后字又变了的照样另存一份")
+        let contents = Set(retypedCopies.compactMap { try? String(contentsOf: $0, encoding: .utf8) })
+        XCTAssertEqual(contents, ["乙没存的字。\n", "乙没存的字。又改的字。\n"])
+        XCTAssertEqual(try String(contentsOf: keptURL, encoding: .utf8), "甲的原文\n", "不按原路径写盘")
+        XCTAssertEqual(try String(contentsOf: retypedURL, encoding: .utf8), "乙的原文\n", "不按原路径写盘")
+
+        // 提示只写这次另存了的那一篇
+        try await waitUntil { win.pendingErrorAlert != nil }
+        let notice = try XCTUnwrap(win.pendingErrorAlert)
+        XCTAssertTrue(notice.message.contains("“乙.md”"), notice.message)
+        XCTAssertFalse(notice.message.contains("甲.md"), notice.message)
+    }
+
+    /// 副本只对和原件断开了的会话算数（修复重构计划 3E-6 补）。没断开的会话另存过副本（补救框里「存一份到斟酌里」时
+    /// 另一个窗口恰好也开着它，会话就留着），换 Apple 账号时照样先断开、再另存一份，不按原路径存。
+    func testAccountChangeStillCopiesAnUndetachedDocumentThatHasACopy() async throws {
+        let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n"])
+        let (store, shared, win) = (device.store, device.shared, device.window)
+        let path = "iCloud:笔记/甲.md"
+        let originalURL = try XCTUnwrap(store.url(for: path))
+        let session = try await open([path], in: win)[0]
+        // 原件存不进（只读）：改动一直留在编辑器里，补救框问的就是这种
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: originalURL.path)
+        addTeardownBlock {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: originalURL.path)
+        }
+        session.applyExternalBatchReplacement("甲存不进的字。")
+        let copyName = await session.saveCopyOfCurrentText(into: store.externalDocumentsFolderURL)
+        XCTAssertNotNil(copyName)
+        XCTAssertNil(session.detachment)
+        XCTAssertTrue(session.needsAttentionBeforeLeaving, "没断开的会话，副本不算数")
+
+        switchAppleAccount(on: device)
+        try await waitUntil { shared.sessions.rawSession(for: path) == nil }
+        XCTAssertTrue(session.isClosed)
+        XCTAssertEqual(session.detachment, .iCloudUnavailable, "照样先断开再另存")
+        let copies = unsavedCopies(of: "甲", in: store)
+        XCTAssertEqual(copies.count, 2, "照样另存一份")
+        XCTAssertEqual(
+            Set(copies.compactMap { try? String(contentsOf: $0, encoding: .utf8) }),
+            ["甲存不进的字。\n"]
+        )
+        XCTAssertEqual(try String(contentsOf: originalURL, encoding: .utf8), "甲的原文\n", "不按原路径写盘")
+        try await waitUntil { win.pendingErrorAlert?.title == "没存进去的改动已另存" }
+        let notice = try XCTUnwrap(win.pendingErrorAlert)
+        XCTAssertTrue(notice.message.contains("“甲.md”"), notice.message)
+    }
+
+    // MARK: - 另存副本以后（修复重构计划 3E-6 补）
+
+    /// iCloud 用不了时锁住、还有没存的字：横幅上的「另存副本」成功以后，改动算已经留下了（作者 2026-12-16 定）。
+    /// iCloud 恢复以后，拷贝、共享前的存盘和删它所在的文件夹都不再被它挡下，删文件夹时这一篇直接放弃。
+    /// 另存以后字又变了（不经过键盘）又算没留下：又挡下，原因是 iCloud 用不了，提示让用户到那一页点「另存副本」或「关闭标签页」。
+    /// 原件始终没有被写过。
+    func testLockedDocumentStopsBlockingFileOperationsOnceSavedAsACopy() async throws {
+        let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n"])
+        let (store, shared, win) = (device.store, device.shared, device.window)
+        let path = "iCloud:笔记/甲.md"
+        let folderPath = "iCloud:笔记"
+        let originalURL = try XCTUnwrap(store.url(for: path))
+        let copies = store.externalDocumentsFolderURL
+        let locked = try await open([path], in: win)[0]
+        let docTab = try tabID(showing: path, in: win)
+        locked.applyExternalBatchReplacement("iCloud断开前没存的字。")
+        makeICloudUnavailable(on: device)
+        try await waitUntil { locked.detachment == .iCloudUnavailable && !store.isFile(path) }
+
+        // 横幅上的「另存副本」（`DocumentTabView`）调的就是这一句
+        let firstName = await locked.saveCopyOfCurrentText(into: copies)
+        let firstCopy = try XCTUnwrap(firstName)
+        XCTAssertEqual(try String(contentsOf: copies.appending(path: firstCopy), encoding: .utf8), "iCloud断开前没存的字。\n")
+        XCTAssertFalse(locked.needsAttentionBeforeLeaving, "另存以后改动算已经留下了，离开不再问")
+
+        // iCloud 恢复：它所在的文件夹回到文件列表里，这一篇照旧锁着；拷贝、共享前的存盘不再被它挡下
+        device.containerBox.value = device.containerURL
+        device.iCloudSync.refreshContainer()
+        try await waitUntil { store.isFile(path) }
+        XCTAssertEqual(locked.detachment, .iCloudUnavailable)
+        do {
+            try await shared.sessions.flushSaves(under: folderPath)
+        } catch {
+            XCTFail("另存以后拷贝、共享前的存盘不再被它挡下：\(error)")
+        }
+
+        // 字又变了（不经过键盘）：又算没留下，又挡下
+        appendTextWithoutKeyboard("又改的字。", to: locked, in: win)
+        XCTAssertEqual(locked.currentText, "iCloud断开前没存的字。又改的字。")
+        XCTAssertTrue(locked.needsAttentionBeforeLeaving, "另存以后字又变了，离开又要问")
+        do {
+            try await shared.sessions.flushSaves(under: folderPath)
+            XCTFail("另存以后字又变了，拷贝、共享前的存盘又被它挡下")
+        } catch let error as FileOperationBlocked {
+            XCTAssertEqual(error.blockedBy?.path, path)
+            XCTAssertEqual(error.blockedBy?.reason, .iCloudUnavailable)
+        }
+        win.newTab(animated: false)
+        win.confirmDelete(PendingDeleteRequest(paths: [folderPath], isPermanentFallback: true))
+        try await waitUntil { win.pendingErrorAlert?.title == "删除失败" }
+        let alert = try XCTUnwrap(win.pendingErrorAlert)
+        XCTAssertEqual(alert.blockingDocument, path)
+        XCTAssertTrue(alert.message.contains("“甲.md”"), alert.message)
+        XCTAssertTrue(alert.message.contains("iCloud用不了"), alert.message)
+        XCTAssertTrue(alert.message.contains("“另存副本”"), "提示让用户到那一页点横幅上的按钮：\(alert.message)")
+        XCTAssertTrue(alert.message.contains("“关闭标签页”"), alert.message)
+        XCTAssertTrue(store.isFolder(folderPath), "被挡下时还没动文件")
+        win.pendingErrorAlert = nil
+        // 没有排出往原件写的自动保存：等过自动保存的那 2 秒，原件还是原来的
+        try await Task.sleep(for: .milliseconds(2500))
+        XCTAssertEqual(try String(contentsOf: originalURL, encoding: .utf8), "甲的原文\n")
+
+        // 再另存一次：又不挡了，删它所在的文件夹时这一篇直接放弃，两份副本都在
+        let secondName = await locked.saveCopyOfCurrentText(into: copies)
+        let secondCopy = try XCTUnwrap(secondName)
+        XCTAssertEqual(
+            try String(contentsOf: copies.appending(path: secondCopy), encoding: .utf8),
+            "iCloud断开前没存的字。又改的字。\n"
+        )
+        XCTAssertFalse(locked.needsAttentionBeforeLeaving)
+        win.confirmDelete(PendingDeleteRequest(paths: [folderPath], isPermanentFallback: true))
+        try await waitUntil { !store.isFolder(folderPath) || win.pendingErrorAlert != nil }
+        XCTAssertNil(win.pendingErrorAlert?.message, "另存以后删它所在的文件夹不再被它挡下")
+        XCTAssertFalse(store.isFolder(folderPath))
+        XCTAssertTrue(locked.isClosed, "这一篇直接放弃了")
+        XCTAssertNil(shared.sessions.rawSession(for: path))
+        XCTAssertNil(win.tabs.first { $0.id == docTab }?.documentPath)
+        XCTAssertEqual(unsavedCopies(of: "甲", in: store).count, 2)
+    }
+
+    /// iCloud 用不了时锁住的文稿另存副本以后，从标签栏关它（标签页总览也是 `closeTab`）不再弹补救框，直接放弃，
+    /// 不进「最近关闭」。另存以后字又变了：关它又问（原因是 iCloud 用不了）；再另存一次又不问了。原件都没有被写过。
+    func testLockedDocumentClosesWithoutAskingOnceSavedAsACopy() async throws {
+        let device = try await makeDevice(files: [
+            "笔记/甲.md": "甲的原文\n", "笔记/乙.md": "乙的原文\n", "笔记/丙.md": "丙的原文\n",
+        ])
+        let (store, shared, win) = (device.store, device.shared, device.window)
+        let cleanPath = "iCloud:笔记/丙.md"
+        let keptPath = "iCloud:笔记/甲.md"
+        let retypedPath = "iCloud:笔记/乙.md"
+        let keptURL = try XCTUnwrap(store.url(for: keptPath))
+        let retypedURL = try XCTUnwrap(store.url(for: retypedPath))
+        let sessions = try await open([cleanPath, keptPath, retypedPath], in: win)
+        let (kept, retyped) = (sessions[1], sessions[2])
+        let cleanTab = try tabID(showing: cleanPath, in: win)
+        let keptTab = try tabID(showing: keptPath, in: win)
+        let retypedTab = try tabID(showing: retypedPath, in: win)
+        kept.applyExternalBatchReplacement("甲没存的字。")
+        retyped.applyExternalBatchReplacement("乙没存的字。")
+        makeICloudUnavailable(on: device)
+        // 没有改动的那一页换成起始页，就是状态落定以后清理过一遍了
+        try await waitUntil { win.tabs.first { $0.id == cleanTab }?.currentPage == .startPage }
+        XCTAssertEqual(kept.detachment, .iCloudUnavailable)
+        XCTAssertEqual(retyped.detachment, .iCloudUnavailable)
+
+        // 甲：另存以后从标签栏关它，不问，直接放弃，不进「最近关闭」，关的时候也不再另存
+        let keptCopy = await kept.saveCopyOfCurrentText(into: store.externalDocumentsFolderURL)
+        XCTAssertNotNil(keptCopy)
+        win.closeTab(keptTab)
+        try await waitUntil { !win.tabs.contains { $0.id == keptTab } || win.pendingUnsavedClose != nil }
+        XCTAssertNil(win.pendingUnsavedClose?.path, "另存以后关它不再问")
+        XCTAssertFalse(win.tabs.contains { $0.id == keptTab })
+        XCTAssertFalse(win.recentlyClosed.contains { $0.documentPath == keptPath })
+        try await waitUntil { shared.sessions.rawSession(for: keptPath) == nil }
+        XCTAssertTrue(kept.isClosed)
+        XCTAssertEqual(unsavedCopies(of: "甲", in: store).count, 1)
+
+        // 乙：另存以后字又变了（不经过键盘），关它又问；再另存一次，关它不问
+        let firstCopy = await retyped.saveCopyOfCurrentText(into: store.externalDocumentsFolderURL)
+        XCTAssertNotNil(firstCopy)
+        appendTextWithoutKeyboard("又改的字。", to: retyped, in: win)
+        win.closeTab(retypedTab)
+        try await waitUntil { win.pendingUnsavedClose != nil }
+        XCTAssertEqual(win.pendingUnsavedClose?.path, retypedPath)
+        XCTAssertEqual(win.pendingUnsavedClose?.reason, .iCloudUnavailable)
+        win.pendingUnsavedClose = nil
+        try await waitUntil { !win.isSavingBeforeClose }
+        XCTAssertTrue(win.tabs.contains { $0.id == retypedTab })
+        XCTAssertFalse(retyped.isClosed)
+        let secondCopy = await retyped.saveCopyOfCurrentText(into: store.externalDocumentsFolderURL)
+        XCTAssertNotNil(secondCopy)
+        win.closeTab(retypedTab)
+        try await waitUntil { !win.tabs.contains { $0.id == retypedTab } || win.pendingUnsavedClose != nil }
+        XCTAssertNil(win.pendingUnsavedClose?.path, "再另存一次以后关它不再问")
+        try await waitUntil { shared.sessions.rawSession(for: retypedPath) == nil }
+        XCTAssertTrue(retyped.isClosed)
+        XCTAssertEqual(unsavedCopies(of: "乙", in: store).count, 2)
+
+        // 原件都没有被写过
+        XCTAssertEqual(try String(contentsOf: keptURL, encoding: .utf8), "甲的原文\n")
+        XCTAssertEqual(try String(contentsOf: retypedURL, encoding: .utf8), "乙的原文\n")
     }
 }

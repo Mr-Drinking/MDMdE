@@ -610,7 +610,7 @@ extension WindowModel {
             // 其他窗口或本窗口保留的标签页仍打开该文稿时，不提前关闭也不阻断当前标签关闭
             guard !isDocumentReferencedOutside(path, excludingTabIDs: ids) else { return false }
             guard let session = sessions.existingSession(for: path) else { return false }
-            // 和原件断开了（原件已被删、iCloud 用不了）：没有改动就直接关；还有没保存的改动要拦下来问
+            // 和原件断开了（原件已被删、iCloud 用不了）：没有改动、改动已经另存成副本的直接关；还有没留下的改动要拦下来问
             if session.isDetached { return session.needsAttentionBeforeLeaving }
             return store.isStandaloneFile(at: path) || session.needsAttentionBeforeLeaving
         }.sorted()

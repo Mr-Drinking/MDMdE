@@ -511,7 +511,8 @@ final class SharedAppStore {
         let activeICloudSessions = sessions.allSessionPaths().filter { WorkspacePath.isICloudContainerPath($0) }
         let pathsToClose = Array(Set(iCloudRoots + activeICloudSessions))
         // 旧账号的会话留不住：留在池里会按同一个逻辑路径借给新账号的文件。有没存改动的先另存一份进本机「外部文稿」再放弃，
-        // 不按原路径写盘（换号以后容器在本机的路径可能还是同一个）；没有改动的照旧关掉（修复重构计划 3E-6 第 1 件）
+        // 不按原路径写盘（换号以后容器在本机的路径可能还是同一个）；没有改动的照旧关掉（修复重构计划 3E-6 第 1 件）。
+        // 和原件断开以后已经另存过副本、字没再变的不再另存一份，直接放弃（3E-6 补）
         let copies = await sessions.forceCloseOrDiscard(
             at: pathsToClose,
             keepingUnsavedCopiesIn: store.externalDocumentsFolderURL

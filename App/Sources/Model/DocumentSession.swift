@@ -1301,8 +1301,8 @@ final class DocumentSession {
 
     // MARK: - 另存副本
 
-    /// 把编辑器里现在的文字另存进 `folder`，返回存下的文件名，失败返回 nil。横幅上的「另存副本」、补救框里的
-    /// 「存一份到斟酌里」、换 Apple 账号时都用它。存下了就记下另存的是哪些字（`latestCopy`）：和原件断开了的会话，
+    /// 把编辑器里现在的文字另存进 `folder`，返回存下的文件名，失败返回 nil。横幅和补救框上的「另存副本」、
+    /// 换 Apple 账号时都用它。存下了就记下另存的是哪些字（`latestCopy`）：和原件断开了的会话，
     /// 字没再变就算改动已经留下了（`hasUnkeptChanges`）。只记字，不动 UIDocument 的改动标记，不排自动保存。
     func saveCopyOfCurrentText(into folder: URL) async -> String? {
         let rawStem = fileURL.deletingPathExtension().lastPathComponent

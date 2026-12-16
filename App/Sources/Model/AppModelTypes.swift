@@ -178,7 +178,7 @@ struct PendingMissingLink: Identifiable, Equatable {
 }
 
 /// 关标签页或切走文稿时这一篇离不开（改动存不进原件、有冲突没处理、原件已在别处被删、iCloud 用不了）：
-/// 问另存一份、放弃改动（没有改动时是直接离开）还是取消。
+/// 问另存一份、放弃改动（没有改动时是直接离开）还是取消。补救框上的文字按原因取（`UnsavedCloseWording`）。
 struct PendingUnsavedClose: Identifiable {
     /// 离不开的原因，补救框按它给文案和按钮。文件操作被这篇文稿挡下时也带着它（`FileOperationBlocked.unsaved`，
     /// 修复重构计划 3E-6 第 2 件），所以不随 App 默认隔离在主线程上，哪个线程都能读。

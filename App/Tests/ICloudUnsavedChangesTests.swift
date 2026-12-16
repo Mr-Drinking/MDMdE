@@ -3,6 +3,7 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 import MarkdownCore
+import Observation
 import XCTest
 @testable import MDMdE
 
@@ -184,7 +185,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         XCTAssertTrue(win.tabs.contains { $0.id == dirtyTab })
         XCTAssertFalse(dirty.isClosed)
 
-        // 另存副本（iCloud 不可用这一种的补救框上叫「另存副本」，别的原因叫「存一份到斟酌里」）：改动进「外部文稿」，标签页关掉，会话拿掉，原件没动
+        // 另存副本（补救框上四种原因都叫「另存副本」）：改动进「外部文稿」，标签页关掉，会话拿掉，原件没动
         let request = try XCTUnwrap(win.pendingUnsavedClose)
         win.resolveUnsavedClose(request, keepCopy: true)
         try await waitUntil { !win.tabs.contains { $0.id == dirtyTab } }
@@ -272,6 +273,52 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         XCTAssertFalse(dirty.isClosed)
     }
 
+    /// iCloud 不可用时锁住的文稿，横幅和补救框的标题跟着 App 此刻的 iCloud 状态（作者 2026-12-17 定）：不可用时带「iCloud不可用，」；
+    /// iCloud 恢复以后这一篇照旧锁着、不写回，标题去掉前半句，横幅开着时跟着重画；又不可用了再带上。各种状态取什么字见
+    /// `UnsavedChangesWordingTests`。
+    func testLockedDocumentTitlesFollowTheCurrentICloudState() async throws {
+        let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n"])
+        let (store, win) = (device.store, device.window)
+        let path = "iCloud:笔记/甲.md"
+        let locked = try await open([path], in: win)[0]
+        let docTab = try tabID(showing: path, in: win)
+        locked.applyExternalBatchReplacement("iCloud断开前没存的字。")
+        makeICloudUnavailable(on: device)
+        try await waitUntil { locked.detachment == .iCloudUnavailable && !store.isFile(path) }
+        XCTAssertEqual(win.tabs.first { $0.id == docTab }?.documentPath, path, "这一页留在原页，横幅开着")
+
+        // 照横幅的做法盯着它的标题
+        let banner = DetachedBannerWatcher(win, session: locked)
+        XCTAssertEqual(banner.titles, ["iCloud不可用，无法保存更改"])
+
+        // iCloud 恢复：这一篇照旧锁着，横幅跟着重画，标题去掉前半句
+        device.containerBox.value = device.containerURL
+        device.iCloudSync.refreshContainer()
+        try await waitUntil { store.isFile(path) }
+        XCTAssertTrue(win.iCloudState.isAvailable)
+        XCTAssertEqual(locked.detachment, .iCloudUnavailable)
+        XCTAssertEqual(banner.titles.last, "无法保存更改", "横幅读到过的标题：\(banner.titles)")
+        XCTAssertFalse(banner.titles.contains(nil), "横幅一直开着：\(banner.titles)")
+
+        // 这时关标签页：补救框的标题同样不带
+        win.closeTab(docTab)
+        try await waitUntil { win.pendingUnsavedClose != nil }
+        let request = try XCTUnwrap(win.pendingUnsavedClose)
+        XCTAssertEqual(request.reason, .iCloudUnavailable)
+        XCTAssertEqual(UnsavedCloseWording(request: request, iCloudState: win.iCloudState).title, "无法保存“甲.md”")
+        // 取消，留在原页
+        win.pendingUnsavedClose = nil
+        try await waitUntil { !win.isSavingBeforeClose }
+        XCTAssertTrue(win.tabs.contains { $0.id == docTab })
+
+        // 又不可用了：标题再带上
+        makeICloudUnavailable(on: device)
+        try await waitUntil { !store.isFile(path) }
+        XCTAssertEqual(win.iCloudState, .unavailable(.containerUnavailable))
+        XCTAssertEqual(banner.titles.last, "iCloud不可用，无法保存更改", "横幅读到过的标题：\(banner.titles)")
+        XCTAssertEqual(UnsavedCloseWording(request: request, iCloudState: win.iCloudState).title, "iCloud不可用，无法保存“甲.md”")
+    }
+
     // MARK: - 换 Apple 账号
 
     /// 换账号：旧账号的会话一个不留。有改动的另存一份到本机「外部文稿」再放弃，原路径上的文件不动，提示一次；
@@ -336,6 +383,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: dirtyURL, encoding: .utf8), "甲的原文\n", "另存失败也不按原路径写盘")
         try await waitUntil { win.pendingErrorAlert != nil }
         let notice = try XCTUnwrap(win.pendingErrorAlert)
+        XCTAssertEqual(notice.title, "无法另存全部更改")
         XCTAssertTrue(notice.message.contains("“甲.md”"), notice.message)
         XCTAssertTrue(notice.message.contains("无法另存"), notice.message)
     }
@@ -384,7 +432,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         XCTAssertFalse(notice.message.contains("甲.md"), notice.message)
     }
 
-    /// 副本只对和原件断开了的会话算数（修复重构计划 3E-6 补）。没断开的会话另存过副本（补救框里「存一份到斟酌里」时
+    /// 副本只对和原件断开了的会话算数（修复重构计划 3E-6 补）。没断开的会话另存过副本（补救框里点「另存副本」时
     /// 另一个窗口恰好也开着它，会话就留着），换 Apple 账号时照样先断开、再另存一份，不按原路径存。
     func testAccountChangeStillCopiesAnUndetachedDocumentThatHasACopy() async throws {
         let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n"])
@@ -560,5 +608,44 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         // 原件都没有被写过
         XCTAssertEqual(try String(contentsOf: keptURL, encoding: .utf8), "甲的原文\n")
         XCTAssertEqual(try String(contentsOf: retypedURL, encoding: .utf8), "乙的原文\n")
+    }
+}
+
+/// 照文稿页横幅的做法（`DocumentTabView` 里的 `detachedBanner`）盯着一篇文稿：和原件断开了就有横幅，标题按断开的原因和
+/// App 此刻的 iCloud 状态取（`DocumentBannerWording`）。取的时候读到的被观察属性（会话断没断开、iCloud 状态）一变，
+/// 等改它的那段代码让出主线程就再取一遍，记下来；横幅就是在这些时候重画的。没有横幅记 nil。
+@MainActor
+private final class DetachedBannerWatcher {
+    private let model: WindowModel
+    private let session: DocumentSession
+    /// 依次取到的标题，第一个是开始盯着时的。
+    private(set) var titles: [String?] = []
+
+    init(_ model: WindowModel, session: DocumentSession) {
+        self.model = model
+        self.session = session
+        record()
+        watch()
+    }
+
+    private var title: String? {
+        session.detachment.map { DocumentBannerWording.detached($0, iCloudState: model.iCloudState).title }
+    }
+
+    private func watch() {
+        withObservationTracking {
+            _ = title
+        } onChange: { [weak self] in
+            // 这里是在属性改之前调的，新的值要等这一段同步代码跑完才读得到
+            Task { @MainActor in
+                guard let self else { return }
+                self.record()
+                self.watch()
+            }
+        }
+    }
+
+    private func record() {
+        titles.append(title)
     }
 }

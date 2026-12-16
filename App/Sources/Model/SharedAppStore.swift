@@ -542,7 +542,7 @@ final class SharedAppStore {
         if !failed.isEmpty {
             message += "\(quotedNames(failed))的更改无法另存，已丢失。"
         }
-        return (failed.isEmpty ? "已另存未保存的更改" : "某些更改已丢失", message)
+        return (failed.isEmpty ? "已另存未保存的更改" : "无法另存全部更改", message)
     }
 
     /// iCloud 用不了了（状态落定，不是可用）：标签页上开着、有没存改动的云端文稿先和原件断开（修复重构计划 3E-6 第 1 件），

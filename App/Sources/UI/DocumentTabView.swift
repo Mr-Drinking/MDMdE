@@ -349,23 +349,16 @@ private struct DocumentSessionContentView: View {
 
     // MARK: 横幅
 
-    /// 和原件断开了（修复重构计划 1B、3E-6 第 1 件）：说明按原因写，按钮一样。
+    /// 和原件断开了（修复重构计划 1B、3E-6 第 1 件）：标题和说明按原因取（`DocumentBannerWording`），按钮一样。
+    /// iCloud 不可用时锁住的那一种，标题跟着 App 此刻的 iCloud 状态：读的是被观察的状态，iCloud 恢复时横幅跟着重画。
     private func detachedBanner(_ detachment: DocumentSession.Detachment) -> some View {
-        BannerCard(tint: .red, symbol: detachment == .iCloudUnavailable ? "icloud.slash.fill" : "trash.slash.fill") {
-            switch detachment {
-            case .deletedRemotely:
-                Text("这篇文稿已在别处被删除")
-                    .font(.subheadline.weight(.semibold))
-                Text("自动保存已暂停，不会把已删除的文件重新写回磁盘。可以另存一份副本，或直接关闭标签页。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            case .iCloudUnavailable:
-                Text("iCloud不可用，无法保存更改")
-                    .font(.subheadline.weight(.semibold))
-                Text("自动保存已暂停。即使iCloud恢复，更改也不会写回原文件。可以另存副本，或关闭标签页。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
+        let wording = DocumentBannerWording.detached(detachment, iCloudState: model.iCloudState)
+        return BannerCard(tint: .red, symbol: detachment == .iCloudUnavailable ? "icloud.slash.fill" : "trash.slash.fill") {
+            Text(wording.title)
+                .font(.subheadline.weight(.semibold))
+            Text(wording.message)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         } actions: {
             Button("另存副本") {
                 Task {
@@ -387,10 +380,11 @@ private struct DocumentSessionContentView: View {
     }
 
     private var externalConflictBanner: some View {
-        BannerCard(tint: .orange, symbol: "exclamationmark.triangle.fill") {
-            Text("这篇文稿在别处被修改了")
+        let wording = DocumentBannerWording.externalConflict
+        return BannerCard(tint: .orange, symbol: "exclamationmark.triangle.fill") {
+            Text(wording.title)
                 .font(.subheadline.weight(.semibold))
-            Text("解决冲突后可继续编辑。未选中的不同版本会自动另存为“冲突副本”。")
+            Text(wording.message)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         } actions: {

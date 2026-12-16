@@ -706,34 +706,30 @@ private struct WindowModals: ViewModifier {
                 Text("目标文件夹里已有同名项目。替换会把原有项目移到“最近删除”。")
             }
             .alert(
-                unsavedCloseTitle,
+                unsavedCloseWording.title,
                 isPresented: Binding(
                     get: { slot == .unsavedClose },
                     set: { if slot == .unsavedClose && !$0 { model.pendingUnsavedClose = nil } }
                 )
             ) {
-                if model.pendingUnsavedClose?.reason == .conflict(hasLocalChanges: false) {
-                    // 本机没有要保住的改动：离开不丢东西，冲突留到下次打开再处理
-                    Button("以后再处理") {
-                        if let request = model.pendingUnsavedClose {
-                            model.resolveUnsavedClose(request, keepCopy: false)
-                        }
-                    }
-                } else {
-                    Button(unsavedCloseKeepCopyTitle) {
+                let wording = unsavedCloseWording
+                // 此设备上没有要保住的更改（没有更改的冲突）时没有另存的按钮
+                if let keepCopyButton = wording.keepCopyButton {
+                    Button(keepCopyButton) {
                         if let request = model.pendingUnsavedClose {
                             model.resolveUnsavedClose(request, keepCopy: true)
                         }
                     }
-                    Button("放弃更改", role: .destructive) {
-                        if let request = model.pendingUnsavedClose {
-                            model.resolveUnsavedClose(request, keepCopy: false)
-                        }
+                }
+                // 不另存、直接离开：放弃更改；没有更改的冲突离开不丢东西，留到下次打开再解决
+                Button(wording.leaveButton, role: wording.leaveDiscardsChanges ? .destructive : nil) {
+                    if let request = model.pendingUnsavedClose {
+                        model.resolveUnsavedClose(request, keepCopy: false)
                     }
                 }
                 Button("取消", role: .cancel) { model.pendingUnsavedClose = nil }
             } message: {
-                Text(unsavedCloseMessage)
+                Text(unsavedCloseWording.message)
             }
             .alert(
                 model.pendingErrorAlert?.title ?? "",
@@ -798,37 +794,10 @@ private struct WindowModals: ViewModifier {
         return "“\(WorkspacePath.name(of: pending.conflict.existingPath))”已存在"
     }
 
-    /// 关标签页或切走文稿时这一篇离不开：标题和说明按原因写，没有改动的冲突不说成「更改存不进」。
-    private var unsavedCloseTitle: String {
-        guard let pending = model.pendingUnsavedClose else { return "" }
-        let name = WorkspacePath.name(of: pending.path)
-        switch pending.reason {
-        case .saveFailed: return "更改存不进“\(name)”"
-        case .conflict: return "“\(name)”在别处被修改了"
-        case .deletedRemotely: return "“\(name)”已在别处被删除"
-        case .iCloudUnavailable: return "iCloud不可用，无法保存“\(name)”"
-        }
-    }
-
-    /// 另存一份再离开的那个按钮。iCloud 不可用时锁住的那一种和横幅上的「另存副本」同名（修复重构计划 3E-6，作者 2026-12-17 定的口吻）；
-    /// 别的原因照 1B 叫「存一份到斟酌里」。
-    private var unsavedCloseKeepCopyTitle: String {
-        model.pendingUnsavedClose?.reason == .iCloudUnavailable ? "另存副本" : "存一份到斟酌里"
-    }
-
-    private var unsavedCloseMessage: String {
-        switch model.pendingUnsavedClose?.reason {
-        case .saveFailed, nil:
-            "原文件可能暂时不可用，或者没有写入权限。可以把这次的更改另存一份放进“外部文稿”再离开。"
-        case .conflict(hasLocalChanges: true):
-            "冲突还没处理，这次的更改存不进原文件。可以把更改另存一份放进“外部文稿”再离开，也可以取消，留在这里处理冲突。"
-        case .conflict(hasLocalChanges: false):
-            "冲突还没处理。本机没有未保存的更改，可以先离开，各个版本都留在磁盘上，下次打开时再处理；也可以取消，留在这里处理冲突。"
-        case .deletedRemotely:
-            "原文件已经不在了，这次的更改存不回去。可以把更改另存一份放进“外部文稿”再离开。"
-        case .iCloudUnavailable:
-            "即使iCloud恢复，更改也不会写回原文件。可以将副本另存到“外部文稿”。"
-        }
+    /// 关标签页或切走文稿时这一篇离不开：标题、说明和按钮按原因取（`UnsavedCloseWording`，修复重构计划 3E-6）。
+    /// iCloud 不可用时锁住的那一种，标题跟着 App 此刻的 iCloud 状态。
+    private var unsavedCloseWording: UnsavedCloseWording {
+        UnsavedCloseWording(request: model.pendingUnsavedClose, iCloudState: model.iCloudState)
     }
 }
 

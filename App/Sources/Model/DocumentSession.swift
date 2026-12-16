@@ -94,6 +94,8 @@ final class DocumentSession {
     /// 迁移要等重新扫描完工作区（`SharedAppStore.handleExternalDocumentMove`），这一小段里标签页还按旧路径找会话：
     /// 会话池按这个地址接着认它（`matchesFileOrAddressBeforeMove(at:)`），重新扫描完、索引里已经没有旧路径时窗口也照样取回它
     /// （`WindowModel.documentSession(for:)`），文稿页不闪、预览不重建（修复重构计划 3E-6 第 3 件）。
+    /// 重新扫描完、文件列表里已经有新路径时，按新路径找也借出它（索引里新路径对着的就是它现在打开的文件），
+    /// 不另开一个会话（`DocumentSessionPool.existingSession(for:)`，3E-6 补）。
     /// 这次移动处理完（迁到新路径、还在原路径、判成删除，`finishExternalMove()`）、和原件断开、关掉时清掉。
     /// 迁完之前又搬了一次的，留最早的那个：迁完之前逻辑路径一直是旧的，旧路径在索引里对着的就是它。
     private(set) var addressBeforeExternalMove: URL?

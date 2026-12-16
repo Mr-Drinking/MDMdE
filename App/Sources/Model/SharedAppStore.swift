@@ -639,6 +639,7 @@ final class SharedAppStore {
     ///
     /// 重扫完之前标签页还按旧路径找会话：会话收到移动通知时记下了搬走之前的地址（`DocumentSession.addressBeforeExternalMove`），
     /// 这期间照样借得出去，文稿页不闪（修复重构计划 3E-6 第 3 件）。处理完（迁到新路径、还在原路径、判成删除）就清掉。
+    /// 重扫完、迁移之前在新路径上又打开这篇的，会话池借出的也是这个会话（3E-6 补），迁移时新路径上没有另开的会话要放弃。
     /// 重扫期间旧路径又被别的文件占了的情形不专门处理。
     func handleExternalDocumentMove(oldPath: String, newURL: URL) async {
         let moving = sessions.rawSession(for: oldPath)

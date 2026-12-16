@@ -77,13 +77,26 @@ final class DocumentSessionPool {
     }
 
     func existingSession(for path: String) -> DocumentSession? {
-        guard let session = sessions[path] else { return nil }
+        // 池里没有这个路径：可能是正在搬的会话的新路径（修复重构计划 3E-6 补）
+        guard let session = sessions[path] else { return movingSession(openingFileAt: path) }
         // 和原件断开以后（在别处被删、iCloud 用不了）索引可能已移除或指向别处，允许直接读取这样的会话。
         // 在「文件」App 里被改名、移走、还没迁到新路径的，按搬走之前的地址认（修复重构计划 3E-6 第 3 件）
         if !session.isDetached, let url = store?.url(for: path), !session.matchesFileOrAddressBeforeMove(at: url) {
             return nil
         }
         return session
+    }
+
+    /// 在「文件」App 里被改名、移走、还没迁到新路径的会话（记着搬走之前的地址，池里的键还是旧路径）里，
+    /// 现在打开的就是 `path` 在索引里对着的那个文件的那一个；没有为 nil。
+    ///
+    /// 重新扫描完、迁移之前，文件列表里已经有了新路径。这时在新路径上又打开这篇（文件列表、链接、最近项目、另一个窗口），
+    /// 借出的是这个会话，不另开一个：另开的话同一个文件有两个 UIDocument，迁移时新开的那个被放弃，里面打的字会丢
+    /// （修复重构计划 3E-6 补，作者 2026-12-17 定）。迁完以后它就在新路径上，标签页都改到新路径，还是这一个会话。
+    /// 只认它现在打开的那个文件，不认搬走之前的地址，也不认没在搬的会话：别的文件的路径借不到它。
+    private func movingSession(openingFileAt path: String) -> DocumentSession? {
+        guard let url = store?.url(for: path) else { return nil }
+        return sessions.values.first { $0.addressBeforeExternalMove != nil && $0.matchesFile(at: url) }
     }
 
     /// 供外部改名/移动回调按旧键直接取回活跃会话（此时 `store.url(for: oldPath)` 可能已失效或指向旧位置）。
@@ -169,6 +182,8 @@ final class DocumentSessionPool {
     /// 外部改名/移动时把仍在池里的活跃会话无损迁移到新逻辑路径，防止残留旧键和同文件双 `UIDocument`。
     func migrateActiveSession(from oldPath: String, to newPath: String) {
         guard oldPath != newPath, let session = sessions.removeValue(forKey: oldPath) else { return }
+        // 收到移动通知以后在新路径上打开的借的就是这个会话（`existingSession(for:)`），新路径上不会另有一份同一个文件的会话
+        // （修复重构计划 3E-6 补）；收到通知之前那一瞬另开的（会话还不知道自己被搬了）照旧放弃，没处理
         if let displaced = sessions.removeValue(forKey: newPath), displaced !== session {
             Task { await displaced.discardAndCloseDocument() }
         }

@@ -601,7 +601,13 @@ final class SharedAppStore {
     }
 
     /// 另一台设备或「文件」App 在外部改名/移动已打开文稿时，重扫工作区并无损迁移会话、标签页与收藏路径，杜绝双 UIDocument 互写。
+    ///
+    /// 重扫完之前标签页还按旧路径找会话：会话收到移动通知时记下了搬走之前的地址（`DocumentSession.addressBeforeExternalMove`），
+    /// 这期间照样借得出去，文稿页不闪（修复重构计划 3E-6 第 3 件）。处理完（迁到新路径、还在原路径、判成删除）就清掉。
+    /// 重扫期间旧路径又被别的文件占了的情形不专门处理。
     func handleExternalDocumentMove(oldPath: String, newURL: URL) async {
+        let moving = sessions.rawSession(for: oldPath)
+        defer { moving?.finishExternalMove() }
         if store.isStandaloneFile(at: oldPath) {
             if let newPath = await store.migrateStandaloneExternalMove(from: oldPath, to: newURL) {
                 if newPath != oldPath {

@@ -490,7 +490,7 @@ final class DocumentSessionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let session = await openSession(url)
         let trashURL = directory.appending(path: ".Trash/审计.md")
-        session.document.onPresentedItemDidMove?(trashURL)
+        session.document.onPresentedItemDidMove?(url, trashURL)
         XCTAssertEqual(session.detachment, .deletedRemotely)
         XCTAssertTrue(session.document.isWriteBlocked)
         let saved = await session.flushSaveIfNeeded()

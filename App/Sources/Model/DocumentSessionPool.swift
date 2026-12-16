@@ -75,8 +75,11 @@ final class DocumentSessionPool {
 
     func existingSession(for path: String) -> DocumentSession? {
         guard let session = sessions[path] else { return nil }
-        // 和原件断开以后（在别处被删、iCloud 用不了）索引可能已移除或指向别处，允许直接读取这样的会话
-        if !session.isDetached, let url = store?.url(for: path), !session.matchesFile(at: url) { return nil }
+        // 和原件断开以后（在别处被删、iCloud 用不了）索引可能已移除或指向别处，允许直接读取这样的会话。
+        // 在「文件」App 里被改名、移走、还没迁到新路径的，按搬走之前的地址认（修复重构计划 3E-6 第 3 件）
+        if !session.isDetached, let url = store?.url(for: path), !session.matchesFileOrAddressBeforeMove(at: url) {
+            return nil
+        }
         return session
     }
 

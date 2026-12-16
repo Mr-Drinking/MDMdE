@@ -10,7 +10,7 @@ import XCTest
 
 /// 修复重构计划 2B：文稿页的预览按会话认文稿，不按逻辑路径。
 ///   · 同一个标签页换到另一篇已经载入的文稿（它在别的窗口开着）：预览第一帧就按新文稿的行号排，不沿用上一篇的；
-///   · 同一个会话在外部改名、挪到别的文件夹：不算换了文稿，不跳回开头。
+///   · 同一个会话在外部改名、挪到别的文件夹：不算换了文稿，不跳回开头；3E-6 第 3 件起文稿页也不闪，还是那一个网页视图。
 @MainActor
 final class PreviewTabTests: XCTestCase {
     private struct Environment {
@@ -48,11 +48,13 @@ final class PreviewTabTests: XCTestCase {
         XCTAssertLessThan(startB, 100, "乙文在这个窗口没看过预览：从开头排，不能沿用甲文的第 120 行")
     }
 
-    /// 外部改名、跨目录移动（「文件」App 里做的）以后，预览留在刚才看的地方，相对路径按新目录解析。
+    /// 外部改名、跨目录移动（「文件」App 里做的）：文稿页不闪，预览还是原来那个网页视图、页面不重新加载，
+    /// 留在刚才看的地方；跨目录移动以后相对路径按新目录解析（修复重构计划 2B、3E-6 第 3 件）。
     ///
-    /// 改名到会话迁移完成之间（要等重扫工作区），旧路径已经取不到会话，标签页会闪一下、预览整个重建（2B 施工时查到，
-    /// 不在 2B 范围内，记为后续）。所以每一步都重新取当前的网页视图来量：重建的预览从会话记下的阅读位置开始；
-    /// 没重建时由协调器按会话判断不是换了文稿（`testPreviewCoordinatorKeepsDocumentOnRenameOfSameSession`）。
+    /// 从收到移动通知到会话迁到新路径（要等重新扫描完工作区），标签页还按旧路径找会话：文稿页每次重新读，
+    /// 都要按旧路径取得到同一个会话（`SessionLookupWatcher`）。改之前这一小段里取不到，文稿页闪一下、
+    /// 换了一个网页视图，靠会话记下的阅读位置接上（2B 施工时量到，记为后续）。
+    /// 截图、按行滚动的闭包是网页视图按会话登记的，换了路径照样用得上。
     func testExternalRenameAndMoveKeepPreviewReadingPosition() async throws {
         let env = try await makeEnvironment()
         env.first.openFile(env.docA, display: .preview)
@@ -71,14 +73,20 @@ final class PreviewTabTests: XCTestCase {
         try await waitUntil { (session.previewScrolledLine(for: env.first.windowID) ?? 0) > 20 }
         let before = try await settledScrollY(web)
         XCTAssertGreaterThan(before, 1500)
+        // 页面里做个记号：页面重新加载过、换了网页视图，记号就没了
+        _ = try await web.callAsyncJavaScript(
+            "window.__keptAcrossMove = 'kept'; return 0", arguments: [:], in: nil, contentWorld: .page
+        )
+        let lookups = SessionLookupWatcher(env.first, session: session)
 
-        // 「文件」App 里在同一个文件夹改名：还是这个会话
+        // 「文件」App 里在同一个文件夹改名：还是这个会话、这个网页视图
         let originalURL = try XCTUnwrap(env.store.url(for: env.docA))
         let renamedURL = originalURL.deletingLastPathComponent().appending(path: "甲文改名.md")
         try await coordinatedMove(originalURL, to: renamedURL)
         try await waitUntil { env.first.currentDocument?.hasSuffix("/甲文改名.md") == true }
         let renamedPath = try XCTUnwrap(env.first.currentDocument)
         XCTAssertTrue(env.first.documentSession(for: renamedPath) === session, "外部改名还是同一个会话")
+        await assertSamePage(web, in: window, after: "外部改名")
         let afterRename = try await waitForPreview(in: window, containing: "甲文第1段")
         let renamedY = try await settledScrollY(afterRename)
         XCTAssertEqual(renamedY, before, accuracy: 40, "外部改名不是换了文稿，预览不能跳回开头")
@@ -103,9 +111,30 @@ final class PreviewTabTests: XCTestCase {
             ) as? String
         }
         XCTAssertTrue(base?.removingPercentEncoding?.contains("/归档/") == true, "基地址跟着换到新目录：\(base ?? "nil")")
+        await assertSamePage(web, in: window, after: "跨目录移动")
         let moved = try XCTUnwrap(afterMove)
         let movedY = try await settledScrollY(moved)
         XCTAssertEqual(movedY, before, accuracy: 120, "跨目录移动后预览留在刚才看的地方")
+
+        // 两次都是：迁到新路径之前，文稿页按旧路径每次都取得到这个会话
+        await lookups.finish()
+        XCTAssertFalse(
+            lookups.samplesBeforeMigration(from: env.docA, movedTo: renamedURL).isEmpty,
+            "改名以后、迁到新路径之前文稿页重新读过（读的时机没盯上的话，下面的检查就落空了）"
+        )
+        XCTAssertFalse(
+            lookups.samplesBeforeMigration(from: renamedPath, movedTo: movedURL).isEmpty,
+            "移动以后、迁到新路径之前文稿页重新读过"
+        )
+        for sample in lookups.samples where sample.found !== session {
+            XCTFail("文稿页按「\(sample.path ?? "nil")」没有取到这个会话（文件这时在 \(sample.fileURL.path(percentEncoded: false))）")
+        }
+
+        // 截图、按行滚动的闭包是按会话登记的，换了路径照样用得上
+        XCTAssertNotNil(session.captureContentSnapshot(display: .preview, windowID: env.first.windowID, quality: .thumbnail))
+        session.scrollPreview(toLine: 0, windowID: env.first.windowID)
+        let scrolledBack = try await settledScrollY(moved)
+        XCTAssertLessThan(scrolledBack, 100, "按行滚动的闭包还接在这个预览上")
     }
 
     /// 修复重构计划 2B：预览的协调器按会话判断换没换文稿。同一个会话换了路径（外部改名、移动）只跟上新路径，
@@ -203,6 +232,22 @@ final class PreviewTabTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
         }
         return try XCTUnwrap(found, "预览没有排出「\(marker)」")
+    }
+
+    /// 文稿页没有闪：窗口里还是原来那个网页视图，页面也没有重新加载过（加载完以后做的记号还在）。
+    private func assertSamePage(
+        _ web: WKWebView,
+        in window: UIWindow,
+        after step: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        let current = Self.webView(in: window)
+        XCTAssertTrue(current === web, "\(step)以后文稿页换了一个网页视图（闪过一下）", file: file, line: line)
+        let mark = try? await current?.callAsyncJavaScript(
+            "return window.__keptAcrossMove || ''", arguments: [:], in: nil, contentWorld: .page
+        ) as? String
+        XCTAssertEqual(mark, "kept", "\(step)以后预览页面是重新加载的", file: file, line: line)
     }
 
     /// 滚动位置连续几次读数不变才算停稳（排版、按行号滚动都是异步的）。

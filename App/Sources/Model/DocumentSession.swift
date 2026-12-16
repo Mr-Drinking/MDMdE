@@ -46,6 +46,15 @@ final class DocumentSession {
         return WorkspaceStore.sameFile(fileURL, url)
     }
 
+    /// 会话池按逻辑路径找会话时认不认 `url`：打开的就是那个文件（`matchesFile(at:)`）；或者它刚在「文件」App 里被改名、
+    /// 移走，还没迁到新路径，`url` 是它搬走之前的地址（`addressBeforeExternalMove`，修复重构计划 3E-6 第 3 件）。
+    /// 这一小段里旧路径又被别的文件占了也认，不专门处理。
+    func matchesFileOrAddressBeforeMove(at url: URL) -> Bool {
+        if matchesFile(at: url) { return true }
+        guard let before = addressBeforeExternalMove else { return false }
+        return before == url || WorkspaceStore.sameFile(before, url)
+    }
+
     private(set) var isLoaded = false
     private(set) var isDownloadingFromICloud = false
     private(set) var loadError: String?
@@ -81,6 +90,13 @@ final class DocumentSession {
     }
     /// 和原件断开了（原件在别处被删、iCloud 用不了），见 `detachment`。
     var isDetached: Bool { detachment != nil }
+    /// 在「文件」App 里（或另一台设备上）被改名、移走以后、迁到新路径之前，它搬走之前的地址；别的时候为 nil。
+    /// 迁移要等重新扫描完工作区（`SharedAppStore.handleExternalDocumentMove`），这一小段里标签页还按旧路径找会话：
+    /// 会话池按这个地址接着认它（`matchesFileOrAddressBeforeMove(at:)`），重新扫描完、索引里已经没有旧路径时窗口也照样取回它
+    /// （`WindowModel.documentSession(for:)`），文稿页不闪、预览不重建（修复重构计划 3E-6 第 3 件）。
+    /// 这次移动处理完（迁到新路径、还在原路径、判成删除，`finishExternalMove()`）、和原件断开、关掉时清掉。
+    /// 迁完之前又搬了一次的，留最早的那个：迁完之前逻辑路径一直是旧的，旧路径在索引里对着的就是它。
+    private(set) var addressBeforeExternalMove: URL?
     private(set) var conflictVersions: [NSFileVersion] = []
     /// 当前文稿是否允许预览加载远程媒体（默认禁止）。
     var allowRemoteMedia = false
@@ -339,7 +355,7 @@ final class DocumentSession {
             }
         }
 
-        self.document.onPresentedItemDidMove = { [weak self] newURL in
+        self.document.onPresentedItemDidMove = { [weak self] oldURL, newURL in
             guard let self else { return }
             let pathComponents = newURL.pathComponents
             if pathComponents.contains(".Trash")
@@ -354,6 +370,8 @@ final class DocumentSession {
             self.fileAccess = SecurityScopedFileAccess(newURL)
             self.knownDiskModificationDate = self.currentDiskModificationDate()
             if let handler = self.onDidMoveExternally {
+                // 上层要等重新扫描完工作区才迁到新路径，这之前按旧路径也要找得到这个会话（修复重构计划 3E-6 第 3 件）
+                self.noteMovedExternally(from: oldURL)
                 handler(self.logicalPath, newURL)
             } else {
                 self.onFilesChanged()
@@ -589,11 +607,28 @@ final class DocumentSession {
         document.lockWritesPermanently()
         detachment = reason
         autosaveTask?.cancel()
+        // 断开了的会话按旧路径本来就认（`WindowModel.documentSession(for:)`），不再记着搬走之前的地址
+        finishExternalMove()
     }
 
     /// 远端或外部把文稿删除、移出工作区时调用。
     func markDeletedRemotely() {
         detach(.deletedRemotely)
+    }
+
+    // MARK: - 在「文件」App 里被改名、移走
+
+    /// 记下搬走之前的地址（见 `addressBeforeExternalMove`）。已经关掉、和原件断开了的不记：关掉的会话池不再借出去，
+    /// 断开了的按旧路径本来就认。迁完之前又搬了一次的，留着最早的那个。
+    private func noteMovedExternally(from oldURL: URL) {
+        guard !isClosed, !isDetached, addressBeforeExternalMove == nil else { return }
+        addressBeforeExternalMove = oldURL
+    }
+
+    /// 这次改名、移动处理完了（迁到了新路径、还在原路径，或者判成了删除；`SharedAppStore.handleExternalDocumentMove`）：
+    /// 不再按搬走之前的地址认旧路径（修复重构计划 3E-6 第 3 件）。
+    func finishExternalMove() {
+        if addressBeforeExternalMove != nil { addressBeforeExternalMove = nil }
     }
 
     private var canEdit: Bool {
@@ -873,6 +908,7 @@ final class DocumentSession {
         isClosed = true
         document.isWriteBlocked = true
         fileAccess = nil
+        finishExternalMove()
         releaseAllEditorControllers()
         return true
     }
@@ -882,6 +918,7 @@ final class DocumentSession {
         if let closingTask { _ = await closingTask.value }
         guard !isClosed else { return }
         isClosed = true
+        finishExternalMove()
         downloadTask?.cancel()
         await openingTask?.value
         await pendingAttachmentSave?.value

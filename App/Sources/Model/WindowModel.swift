@@ -343,8 +343,10 @@ final class WindowModel {
         let onSaveError: (String) -> Void = { [weak self] errMsg in
             self?.pendingErrorAlert = PendingErrorAlert(title: "保存失败", message: errMsg)
         }
-        // 和原件断开以后（在别处被删、iCloud 用不了）索引里已经没有这个路径，仍然取回这个会话，继续显示横幅和「另存副本」
-        if let existing = sessions.existingSession(for: path), existing.isDetached {
+        // 和原件断开以后（在别处被删、iCloud 用不了）索引里已经没有这个路径，仍然取回这个会话，继续显示横幅和「另存副本」。
+        // 在「文件」App 里被改名、移走、还没迁到新路径时也一样：重新扫描完到迁移之间索引里已经没有旧路径，
+        // 按旧路径照样取回它，文稿页不闪、预览不重建（修复重构计划 3E-6 第 3 件）
+        if let existing = sessions.existingSession(for: path), existing.isDetached || existing.addressBeforeExternalMove != nil {
             existing.registerWindowHandlers(
                 for: windowID,
                 onOpenLink: onOpenLink,

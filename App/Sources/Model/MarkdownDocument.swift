@@ -125,8 +125,8 @@ final class MarkdownDocument: UIDocument {
     /// 前台期间 NSFilePresenter 检测到外部改动时回调。
     var onPresentedItemDidChange: (() -> Void)?
 
-    /// 另一台设备或「文件」App 移动/改名当前文稿时回调。
-    var onPresentedItemDidMove: ((URL) -> Void)?
+    /// 另一台设备或「文件」App 移动/改名当前文稿时回调：搬走之前的地址、新地址。
+    var onPresentedItemDidMove: ((_ oldURL: URL, _ newURL: URL) -> Void)?
 
     /// 另一台设备或「文件」App 即将删除当前文稿时回调（写盘门闩已在协调队列同步锁死，杜绝把已删文稿重新写活）。
     var onPresentedItemWillBeDeleted: (() -> Void)?
@@ -166,10 +166,13 @@ final class MarkdownDocument: UIDocument {
     }
 
     nonisolated override func presentedItemDidMove(to newURL: URL) {
+        // 系统在 super 里把 fileURL 换成新地址，先记下搬走之前的：会话迁到新路径之前，要按它在旧路径上接着认这篇文稿
+        // （修复重构计划 3E-6 第 3 件）
+        let oldURL = fileURL
         super.presentedItemDidMove(to: newURL)
         let box = WeakDocumentBox(self)
         Task { @MainActor in
-            box.document?.onPresentedItemDidMove?(newURL)
+            box.document?.onPresentedItemDidMove?(oldURL, newURL)
         }
     }
 

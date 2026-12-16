@@ -55,6 +55,14 @@ final class ICloudSyncTests: XCTestCase {
         return (root, localDocs, iCloudDocs, defaults, suite)
     }
 
+    /// 等容器接好以后文件索引也跟上（最多约 2 秒）。`updateICloudState` 先改容器状态、再等扫描把索引套上，
+    /// 只等「不再是加载中」就去查索引，会卡在这两步之间，偶尔误报失败。
+    private func waitUntilIndexed(_ path: String, in store: WorkspaceStore) async throws {
+        for _ in 0..<100 where !store.isFile(path) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     func testICloudContainerFlattensTopLevelFoldersAndDeduplicatesWithLocalNames() async throws {
         let env = try makeIsolatedDirectories()
         let fm = FileManager.default
@@ -375,9 +383,9 @@ final class ICloudSyncTests: XCTestCase {
         // 加载期绝不误删历史 iCloud 收藏
         XCTAssertEqual(shared.favorites, ["iCloud:随笔/草稿.md"])
 
-        for _ in 0..<100 where loadingStore.isICloudContainerLoading {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntilIndexed("iCloud:随笔/草稿.md", in: loadingStore)
+        // 索引套上以后，同一次状态处理接着清理失效的收藏；让它跑完再看收藏还在不在
+        try await Task.sleep(for: .milliseconds(50))
         XCTAssertTrue(loadingStore.isICloudContainerAvailable)
         XCTAssertTrue(loadingStore.isFile("iCloud:随笔/草稿.md"))
         XCTAssertEqual(shared.favorites, ["iCloud:随笔/草稿.md"])
@@ -1182,9 +1190,7 @@ final class ICloudSyncTests: XCTestCase {
             containerResolver: { _ in populatedContainer }
         )
         let populatedShared = SharedAppStore(store: populatedStore, defaults: envPopulated.defaults, iCloudSync: populatedSync)
-        for _ in 0..<100 where populatedStore.isICloudContainerLoading {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntilIndexed("iCloud:已有.md", in: populatedStore)
         withExtendedLifetime(populatedShared) {
             XCTAssertTrue(populatedStore.isICloudContainerAvailable)
             XCTAssertTrue(populatedSync.isUserEnabled)

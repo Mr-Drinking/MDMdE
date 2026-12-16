@@ -111,6 +111,13 @@
   这一小段里按旧路径照样取得到（`DocumentSession.addressBeforeExternalMove`，修复重构计划 3E-6 第 3 件）。
   搬走之前的地址要在 `presentedItemDidMove(to:)` 里调 super 之前读 `fileURL`：super 一返回它就是新地址了
   （`MarkdownDocument`）。
+- `UIDocument` 把呈现着的文件让给别的写入方（协调移动、改名）以后，要过一会儿才收回来（iOS 27.3 模拟器上约 0.5 秒，这期间
+  `documentState` 带着 `.editingDisabled`）。收回来时文件不在它的地址上（这期间被不协调地直接删掉了），它当成被写入方删掉，
+  自己把内容存一份回去（系统日志「document deleted by writer, so initiating save」），文件又冒出来，没有未存的改动也一样。
+  修复重构计划 3E-6 补写用例时踩到：改名以后马上直接删掉文件，删早了就这样，测试里要等 `.editingDisabled` 放开再删
+  （`ExternalDocumentMoveTests.testMovedAndThenReallyGoneStillEndsAsDeleted`）。连着两次协调移动没有这样（第二次在它收回来之前，
+  中间的地址上没有冒出文件）。会话判成删除、锁住写盘以后它存不进去（`MarkdownDocument` 的 `contents(forType:)`、`writeContents`
+  在锁住时抛错，读代码推的）。真机、iCloud 文稿上未验证。
 - 有未保存的改动时不去更新 `UIDocument.fileModificationDate`（磁盘上的时间已经比它新），随后的 `autosave` 和 `save(to:for:)` 照常成功，
   不会因为时间戳陈旧被拒（iOS 27.3 模拟器，`testAutosaveStillSavesAfterTouchWhileDirty`；真机上的 iCloud 文稿未验证）。
 - Apple ImageIO 的 `CGImageDestination` 在写入 PNG 与 TIFF 时均会静默丢弃 `HDRGainMap` / `ISOGainMap` 辅助图（即便手动调用 `CGImageDestinationAddAuxiliaryDataInfo` 也无效，仅 HEIC / JPEG / AVIF 保留；2026-12-14 实测；2026-12-15 iOS 27.3 模拟器复测 `HDRGainMap` 仍被 PNG 与 TIFF 丢弃，`ISOGainMap` 因未合成有效源图、未在 27.3 复测）。需要完整保留 HDR GainMap 或人像深度时只能保留原图或存 HEIF；PNG 遇 EXIF Orientation 2–8 须手动按原位深/色域无损重绘转正并将 `tiff:Orientation` 置为 1（`ClipboardModule.makeOrientedImage`）。

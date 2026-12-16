@@ -159,6 +159,11 @@ extension WorkspaceStore {
         return items ?? []
     }
 
+    /// 这个目录本身是不是 Git 仓库（里面直接有 `.git`）。合成工作区列表和外部文件夹的挂载表都用它。
+    nonisolated static func hasGitDirectory(at url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.appending(path: ".git").path)
+    }
+
     /// 递归检查目录本身或其子目录内是否包含 `.git`（用于拦截将含 Git 仓库的目录移入或拷入 iCloud 工作区）。
     nonisolated static func containsGitDirectory(at url: URL) -> Bool {
         let fm = FileManager.default

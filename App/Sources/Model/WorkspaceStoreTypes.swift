@@ -175,16 +175,57 @@ struct DeleteResult: Sendable {
     var needsPermanentConfirmation: [String]
 }
 
+/// 安全作用域和书签的四个系统调用。正式运行用 `live`；测试里换成记账的：系统的开始、结束访问从外面数不出来，
+/// 配没配上看不到，也没法让书签按需要失效、过期、做不出来。
+nonisolated struct SecurityScopeSystem: Sendable {
+    /// 开始访问。返回 false 是这个地址不带安全作用域或者拿不到，这时不用、也不能配一次结束。
+    var startAccessing: @Sendable (URL) -> Bool
+    /// 结束访问，和成功的开始一一配对。
+    var stopAccessing: @Sendable (URL) -> Void
+    /// 给地址做书签，存下来下次启动接着用。要先开始访问。
+    var makeBookmark: @Sendable (URL) throws -> Data
+    /// 把书签解析回地址。`isStale` 是书签过期了，该重做一份存起来。
+    var resolveBookmark: @Sendable (Data) throws -> (url: URL, isStale: Bool)
+
+    static let live = SecurityScopeSystem(
+        startAccessing: { $0.startAccessingSecurityScopedResource() },
+        stopAccessing: { $0.stopAccessingSecurityScopedResource() },
+        makeBookmark: { url in
+            do {
+                return try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+            } catch {
+                return try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+            }
+        },
+        resolveBookmark: { data in
+            var isStale = false
+            let url = try URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale)
+            return (url, isStale)
+        }
+    )
+}
+
+/// 对一个地址的一次安全作用域访问：建的时候开始，释放的时候结束，开始和结束一定配得上，不用手工记。
+/// 临时用就留一个局部变量（`defer { withExtendedLifetime(access) {} }` 让它活到作用域末尾）；
+/// 要一直占着就把它存起来：外部文件夹的挂载表按工作区 ID 存着，取下就是结束访问（ExternalFolderMounts.swift）。
 nonisolated final class SecurityScopedFileAccess: Sendable {
     private let url: URL
-    private let didStart: Bool
+    /// 开始成功了没有。没成功的（这个地址不带安全作用域，或者拿不到）释放时不去结束。
+    let isActive: Bool
+    private let stopAccessing: @Sendable (URL) -> Void
 
-    init(_ url: URL) {
+    convenience init(_ url: URL) {
+        self.init(url, system: .live)
+    }
+
+    /// 系统调用可以换掉的那一个，挂载表用（测试里换成记账的）。
+    init(_ url: URL, system: SecurityScopeSystem) {
         self.url = url
-        didStart = url.startAccessingSecurityScopedResource()
+        isActive = system.startAccessing(url)
+        stopAccessing = system.stopAccessing
     }
 
     deinit {
-        if didStart { url.stopAccessingSecurityScopedResource() }
+        if isActive { stopAccessing(url) }
     }
 }

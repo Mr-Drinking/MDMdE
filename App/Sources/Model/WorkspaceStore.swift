@@ -10,7 +10,7 @@
 //   · 新建、改名、移动、拷贝和永久删除经 NSFileCoordinator；移入「最近删除」由系统自行协调；
 //   · 枚举与旧中文设置兼容迁移，且书签暂时失效时保留用户收藏/最近/标签页并引导重新授权。
 //
-// 这个文件放存储属性、生命周期，和所有会改这些状态的操作：扫描结果的套用、工作区列表的合成、外部文件夹的挂载表、
+// 这个文件放存储属性、生命周期，和所有会改这些状态的操作：扫描结果的套用、工作区列表的合成、外部文件夹的挂载与卸载、
 // 原地打开的外部文稿的登记表、附件设置与根文件夹的身份、iCloud 容器状态与按需下载。其余按职责放在扩展里（修复重构计划 3D）：
 //   · WorkspaceStoreTypes.swift：分区、工作区记录、文件操作的结果和报给用户的错误；
 //   · WorkspaceStore+Queries.swift：按逻辑路径查地址、类型、子项，展示用的路径和名字；
@@ -23,20 +23,15 @@
 // 扩展放在别的文件里，这里的存储属性它们只能读（`private(set)`）或者根本看不到（`private`）；要改就调这个文件里的方法。
 // 所以每组状态怎么变，在这个文件对应的一节里能看全。
 //
-// 有两组状态收成了自己的类型，各自保证内部对得上，这里只持有（修复重构计划 3E-3）：
+// 有三组状态收成了自己的类型，各自保证内部对得上，这里只持有（修复重构计划 3E-3、3E-4）：
 //   · iCloud 文件的同步状态和文件夹的汇总：`MarkdownCore.ICloudItemStatusTable`（值类型，`iCloudItems`）；
-//   · 同一路径的并发下载去重：InFlightDownloads.swift（`inFlightDownloads`）。
+//   · 同一路径的并发下载去重：InFlightDownloads.swift（`inFlightDownloads`）；
+//   · 外部文件夹的挂载表（书签、解析出来的记录、占着的安全作用域）：ExternalFolderMounts.swift（`externalMounts`）。
 
 import Foundation
 import MarkdownCore
 import Observation
 import UIKit
-
-private struct SavedBookmark: Codable {
-    let id: UUID
-    var displayName: String
-    var bookmarkData: Data
-}
 
 /// 原地打开的外部文稿在登记表里的一条。扩展文件只读（`WorkspaceStore.standaloneBookmarks`）。
 struct SavedStandaloneFile: Codable {
@@ -62,14 +57,13 @@ final class WorkspaceStore {
     /// 同一路径的并发下载去重：共用底层的下载任务，等待的人全部取消了才取消它。
     private let inFlightDownloads = InFlightDownloads()
 
-    /// 正在保持安全作用域访问权限的外部工作区根目录。
-    @ObservationIgnored private var scopedURLs: [UUID: URL] = [:]
+    /// 外部文件夹的挂载表：存下来的书签、解析出来的工作区记录、正占着的安全作用域。
+    /// 只在「外部文件夹的挂载与卸载」一节里改；合成工作区列表时读它的 `records`。
+    private let externalMounts: ExternalFolderMounts
     /// 通过系统「文件」App 直接打开的独立外部单文件（按逻辑路径索引）。这三份记录一起变，见「原地打开的外部文稿的登记表」一节。
     @ObservationIgnored private(set) var standaloneFileURLs: [String: URL] = [:]
     @ObservationIgnored private(set) var standaloneBookmarks: [String: SavedStandaloneFile] = [:]
     private(set) var unavailableStandaloneFiles: Set<String> = []
-    @ObservationIgnored private var externalWorkspaces: [WorkspaceRecord] = []
-    @ObservationIgnored private var savedBookmarks: [SavedBookmark] = []
     @ObservationIgnored private var lastShiftedWorkspaceNames: [(old: String, new: String)] = []
     @ObservationIgnored private var appDocumentsIDByName: [String: UUID] = [:]
     @ObservationIgnored private var iCloudDocumentsIDByName: [String: UUID] = [:]
@@ -78,7 +72,6 @@ final class WorkspaceStore {
     /// 各根文件夹与根目录散文件的附件设置，键见 `assetSettingsKey(for:)`。
     private var assetFolderSettings: [String: AssetFolderSetting] = [:]
 
-    private static let bookmarksKey = "mdmde_mountedFolderBookmarks_v1"
     private static let standaloneBookmarksKey = "mdmde_standaloneFileBookmarks_v1"
     private static let assetFolderSettingsKey = "mdmde_assetFolderSettings_v1"
     private static let seededKey = "mdmde_didSeedDefaultWorkspace_v1"
@@ -118,6 +111,7 @@ final class WorkspaceStore {
     let downloadUbiquitousItem: @Sendable (URL, URL?, Bool) async throws -> URL
     let evictICloudDirectory: @Sendable (URL) -> Void
 
+    /// `securityScope` 是挂载外部文件夹用的安全作用域和书签的系统调用，测试里换掉。
     init(
         defaults: UserDefaults = .standard,
         documentsDirectoryURL: URL = .documentsDirectory,
@@ -130,7 +124,8 @@ final class WorkspaceStore {
         downloadUbiquitousItem: (@Sendable (URL, URL?) async throws -> URL)? = nil,
         evictICloudDirectory: @escaping @Sendable (URL) -> Void = { directory in
             ICloudSyncService.evictDownloadedItems(in: directory)
-        }
+        },
+        securityScope: SecurityScopeSystem = .live
     ) {
         self.localDevicePrefix = localDevicePrefix ?? UIDevice.current.model
         self.trashItem = trashItem
@@ -149,6 +144,7 @@ final class WorkspaceStore {
         }
         self.evictICloudDirectory = evictICloudDirectory
         self.defaults = defaults
+        self.externalMounts = ExternalFolderMounts(defaults: defaults, system: securityScope)
         self.documentsDirectoryURL = documentsDirectoryURL
         if let initialICloudState {
             self.iCloudState = initialICloudState
@@ -157,12 +153,11 @@ final class WorkspaceStore {
         } else {
             self.iCloudState = .unavailable(.notSignedIn)
         }
-        loadSavedBookmarks()
         loadStandaloneBookmarks()
         loadAssetFolderSettings()
         ensureDefaultWorkspaceSeeded()
         adoptLeftoverInboxCopies()
-        reloadExternalWorkspaces()
+        externalMounts.reload()
         applyScanSnapshot(
             Self.buildSnapshot(
                 workspaces: makeWorkspaceList(),
@@ -171,12 +166,6 @@ final class WorkspaceStore {
                 iCloudDocumentsDirectoryURL: self.iCloudDocumentsDirectoryURL
             )
         )
-    }
-
-    deinit {
-        for url in scopedURLs.values {
-            url.stopAccessingSecurityScopedResource()
-        }
     }
 
     // MARK: - 默认工作区与首次初始化
@@ -326,7 +315,7 @@ final class WorkspaceStore {
     // MARK: - 工作区列表
     // 列表只在 `makeWorkspaceList` 里合成：文稿目录和 iCloud 容器里的顶级文件夹、挂载的外部文件夹、「外部文稿」。
     // 合成和换上是两步（修复重构计划 3E-2）：`makeWorkspaceList` 只算、不改 `workspaces`；换上有两处，
-    // `applyScanSnapshot`（和文件索引一起）和 `applyWorkspaceListThenRescan`（挂载表变了以后，先于文件索引）。
+    // `applyScanSnapshot`（和文件索引一起）和 `unmountExternalWorkspace`（卸载外部文件夹，先于文件索引，理由见那里）。
     //
     // 文稿目录和容器里的文件夹没有存下来的 ID，按磁盘上的文件夹名记在 `appDocumentsIDByName`、`iCloudDocumentsIDByName` 里，
     // 这次运行期间保持不变；改名、删除以后跟着改，见「附件位置与根文件夹的身份」一节。
@@ -359,7 +348,7 @@ final class WorkspaceStore {
                 rootURL: builtInRootURL,
                 origin: .builtIn,
                 bookmarkNeedsReauth: false,
-                isGitRepository: hasGitDirectory(at: builtInRootURL)
+                isGitRepository: Self.hasGitDirectory(at: builtInRootURL)
             ))
             localUsedNames.insert(Self.defaultWorkspaceName)
             knownURLs.append(stdBuiltIn)
@@ -394,7 +383,7 @@ final class WorkspaceStore {
                 rootURL: dirURL,
                 origin: .appDocumentsFolder,
                 bookmarkNeedsReauth: false,
-                isGitRepository: hasGitDirectory(at: dirURL)
+                isGitRepository: Self.hasGitDirectory(at: dirURL)
             ))
             knownURLs.append(canonicalURL(dirURL))
         }
@@ -427,7 +416,7 @@ final class WorkspaceStore {
                 }()
                 let uniqueFolderName = makeUniqueWorkspaceName(rawName, existing: &iCloudUsedNames)
                 let logicalName = WorkspacePath.iCloudLogicalRoot(forFolderName: uniqueFolderName)
-                let hasGit = hasGitDirectory(at: dirURL)
+                let hasGit = Self.hasGitDirectory(at: dirURL)
                 list.append(WorkspaceRecord(
                     id: stableID,
                     name: logicalName,
@@ -443,7 +432,7 @@ final class WorkspaceStore {
 
         // 外部挂载工作区与「外部文稿」使用独立的 `Device:` 内部作用域前缀，增删同名本地目录不会导致外部路径漂移
         var deviceUsedNames: Set<String> = [Self.standaloneFolderName]
-        for ext in externalWorkspaces {
+        for ext in externalMounts.records {
             if let extRoot = ext.rootURL, knownURLs.contains(where: { Self.sameFile($0, extRoot) }) {
                 continue
             }
@@ -473,14 +462,6 @@ final class WorkspaceStore {
         return list
     }
 
-    /// 挂载表变了以后（挂载、重新授权、卸载）：列表马上换上，文件索引等随后的重新扫描。
-    /// 这是 `workspaces` 唯一一处不跟文件索引一起换的地方，中间那一小段两边对不上：刚挂上的文件夹已经在列表里、
-    /// 索引里还没有，刚卸掉的反过来。3E-2 没有动这个先后：卸载时安全作用域已经放掉了，列表里不该还留着它。
-    private func applyWorkspaceListThenRescan() async {
-        workspaces = makeWorkspaceList()
-        await rescanAllWorkspacesAsync()
-    }
-
     private func makeUniqueWorkspaceName(_ preferred: String, existing: inout Set<String>) -> String {
         let base = preferred.isEmpty ? "外部文件夹" : preferred
         if !FileNameCollisionRules.containsCaseInsensitively(base, in: existing) {
@@ -494,135 +475,18 @@ final class WorkspaceStore {
         return candidate
     }
 
-    private func hasGitDirectory(at url: URL) -> Bool {
-        FileManager.default.fileExists(atPath: url.appending(path: ".git").path)
-    }
-
-    // MARK: - 外部文件夹的挂载表
-    // `savedBookmarks` 是存进偏好的书签，`externalWorkspaces` 是解析出来的工作区记录，`scopedURLs` 是正占着安全作用域的根目录：
-    // 放进 `scopedURLs` 的地址都已经 `startAccessingSecurityScopedResource()` 成功，拿出来时一定配一次 stop。
-    // 这三份只在这一节里改（加载、挂载、重新授权、卸载），所以挂载和卸载没有搬去扩展文件。
-    // 改完以后调 `applyWorkspaceListThenRescan()`，工作区列表和文件索引才跟上。
-
-    private func loadSavedBookmarks() {
-        guard let data = defaults.data(forKey: Self.bookmarksKey),
-              let decoded = try? JSONDecoder().decode([SavedBookmark].self, from: data)
-        else { return }
-        savedBookmarks = decoded
-    }
-
-    private func persistBookmarks() {
-        if let data = try? JSONEncoder().encode(savedBookmarks) {
-            defaults.set(data, forKey: Self.bookmarksKey)
-        }
-    }
-
-    /// 把存下来的书签重新解析一遍：`scopedURLs` 整表放掉重建，`externalWorkspaces` 换成新解析出来的。
-    /// 不动 `workspaces`，调用方接着合成列表（`init`）或者调 `applyWorkspaceListThenRescan()`（挂载、卸载）。
-    private func reloadExternalWorkspaces() {
-        for url in scopedURLs.values {
-            url.stopAccessingSecurityScopedResource()
-        }
-        scopedURLs.removeAll()
-
-        var resolvedExternal: [WorkspaceRecord] = []
-        var updatedBookmarks = savedBookmarks
-        var bookmarkDirty = false
-
-        for idx in updatedBookmarks.indices {
-            let item = updatedBookmarks[idx]
-            var isStale = false
-            do {
-                let url = try URL(
-                    resolvingBookmarkData: item.bookmarkData,
-                    options: [],
-                    relativeTo: nil,
-                    bookmarkDataIsStale: &isStale
-                )
-                let accessed = url.startAccessingSecurityScopedResource()
-                let readable = isDirectoryReadable(at: url, hasSecurityScope: accessed)
-                if accessed {
-                    scopedURLs[item.id] = url
-                }
-                if isStale && accessed {
-                    if let refreshed = try? createBookmarkData(for: url) {
-                        updatedBookmarks[idx].bookmarkData = refreshed
-                        bookmarkDirty = true
-                    }
-                }
-                let isGit = readable ? hasGitDirectory(at: url) : false
-                resolvedExternal.append(WorkspaceRecord(
-                    id: item.id,
-                    name: item.displayName,
-                    section: .device,
-                    rootURL: readable ? url : nil,
-                    origin: .externalBookmark,
-                    bookmarkNeedsReauth: !readable,
-                    isGitRepository: isGit
-                ))
-            } catch {
-                resolvedExternal.append(WorkspaceRecord(
-                    id: item.id,
-                    name: item.displayName,
-                    section: .device,
-                    rootURL: nil,
-                    origin: .externalBookmark,
-                    bookmarkNeedsReauth: true
-                ))
-            }
-        }
-
-        if bookmarkDirty {
-            savedBookmarks = updatedBookmarks
-            persistBookmarks()
-        }
-        externalWorkspaces = resolvedExternal
-    }
-
-    private func friendlyFolderName(for url: URL) -> String {
-        if let localized = (try? url.resourceValues(forKeys: [.localizedNameKey]))?.localizedName,
-           !localized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        {
-            if localized == "File Provider Storage" { return "本地文件" }
-            if localized == "com~apple~CloudDocs" { return "iCloud云盘" }
-            return localized
-        }
-        let raw = url.lastPathComponent
-        if raw == "File Provider Storage" { return "本地文件" }
-        if raw == "com~apple~CloudDocs" { return "iCloud云盘" }
-        return raw.isEmpty ? "外部文件夹" : raw
-    }
-
-    private func isDirectoryReadable(at url: URL, hasSecurityScope: Bool) -> Bool {
-        let fm = FileManager.default
-        if fm.isReadableFile(atPath: url.path) { return true }
-        if hasSecurityScope && fm.fileExists(atPath: url.path) { return true }
-        if (try? fm.contentsOfDirectory(atPath: url.path)) != nil { return true }
-        var coordError: NSError?
-        var readable = false
-        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { coordinated in
-            readable = (try? fm.contentsOfDirectory(atPath: coordinated.path)) != nil || fm.fileExists(atPath: coordinated.path)
-        }
-        return readable
-    }
-
-    private func createBookmarkData(for url: URL) throws -> Data {
-        do {
-            return try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
-        } catch {
-            return try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
-        }
-    }
+    // MARK: - 外部文件夹的挂载与卸载
+    // 挂载表本身（存下来的书签、解析出来的记录、占着的安全作用域）在 `externalMounts` 里，三样由它保证一起变
+    // （ExternalFolderMounts.swift，修复重构计划 3E-4）。这一节是用它的地方：这个地址能不能挂，表改完以后
+    // 工作区列表和文件索引怎么跟上，列表里的名字变了怎么报给上层。
+    //   · 挂载、重新授权：表改完以后只重新扫描，列表等扫描完和文件索引一起换上，新文件夹连同里面的文件一起出现；
+    //   · 卸载：列表马上换上，文件索引随后跟上。安全作用域在改表时已经放掉，列表里不该还留着一行读不了的文件夹。
 
     @discardableResult
     func mountExternalFolder(url: URL, replacingWorkspaceID: UUID? = nil) async throws -> WorkspaceRecord {
-        let accessed = url.startAccessingSecurityScopedResource()
-        var transferredScopeToStore = false
-        defer {
-            if accessed && !transferredScopeToStore {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
+        // 先开始访问，再看这个地址、给它做书签。这一次访问活到函数返回；挂载表要直接用这个地址时自己留一份
+        let access = externalMounts.beginAccess(to: url)
+        defer { withExtendedLifetime(access) {} }
 
         let canonical = canonicalURL(url)
         let docsCanonical = canonicalURL(documentsDirectoryURL)
@@ -665,116 +529,13 @@ final class WorkspaceStore {
         let previousExternalNamesByID = Dictionary(
             uniqueKeysWithValues: workspaces.filter(\.isExternalBookmark).map { ($0.id, $0.name) }
         )
-        let displayName = friendlyFolderName(for: url)
-        let bookmarkData = try? createBookmarkData(for: url)
-        let targetID: UUID
+        let targetID = try externalMounts.mount(
+            url, canonical: canonical, access: access, replacing: replacingWorkspaceID
+        )
 
-        if let data = bookmarkData {
-            if let existing = externalWorkspaces.first(where: {
-                $0.id != replacingWorkspaceID && $0.rootURL.map { Self.sameFile($0, canonical) } == true
-            }), let existingIdx = savedBookmarks.firstIndex(where: { $0.id == existing.id }) {
-                // 重新授权时选中了另一已挂载的同目录：移除重复的失效书签，复用既有工作区 ID 避免双份挂载。
-                savedBookmarks[existingIdx].displayName = displayName
-                savedBookmarks[existingIdx].bookmarkData = data
-                if let replacingID = replacingWorkspaceID {
-                    if let old = scopedURLs.removeValue(forKey: replacingID) {
-                        old.stopAccessingSecurityScopedResource()
-                    }
-                    savedBookmarks.removeAll { $0.id == replacingID }
-                }
-                targetID = existing.id
-            } else if let replacingID = replacingWorkspaceID,
-                      let idx = savedBookmarks.firstIndex(where: { $0.id == replacingID })
-            {
-                savedBookmarks[idx].displayName = displayName
-                savedBookmarks[idx].bookmarkData = data
-                targetID = replacingID
-            } else if let existing = externalWorkspaces.first(where: { $0.rootURL.map { Self.sameFile($0, canonical) } == true }),
-                      let idx = savedBookmarks.firstIndex(where: { $0.id == existing.id })
-            {
-                savedBookmarks[idx].displayName = displayName
-                savedBookmarks[idx].bookmarkData = data
-                targetID = existing.id
-            } else {
-                let newID = UUID()
-                savedBookmarks.append(SavedBookmark(id: newID, displayName: displayName, bookmarkData: data))
-                targetID = newID
-            }
-
-            persistBookmarks()
-            reloadExternalWorkspaces()
-
-            if let extIdx = externalWorkspaces.firstIndex(where: { $0.id == targetID }),
-               externalWorkspaces[extIdx].bookmarkNeedsReauth,
-               isDirectoryReadable(at: url, hasSecurityScope: accessed)
-            {
-                if accessed {
-                    if let old = scopedURLs.removeValue(forKey: targetID) {
-                        old.stopAccessingSecurityScopedResource()
-                    }
-                    scopedURLs[targetID] = url
-                    transferredScopeToStore = true
-                }
-                externalWorkspaces[extIdx].rootURL = url
-                externalWorkspaces[extIdx].section = .device
-                externalWorkspaces[extIdx].isGitRepository = hasGitDirectory(at: url)
-                externalWorkspaces[extIdx].hasGitInsideICloudWarning = false
-                externalWorkspaces[extIdx].bookmarkNeedsReauth = false
-            }
-        } else {
-            guard isDirectoryReadable(at: url, hasSecurityScope: accessed) else {
-                throw CocoaError(.fileReadNoPermission)
-            }
-            let isGit = hasGitDirectory(at: url)
-            if let existingIdx = externalWorkspaces.firstIndex(where: {
-                $0.id != replacingWorkspaceID && $0.rootURL.map { Self.sameFile($0, canonical) } == true
-            }) {
-                targetID = externalWorkspaces[existingIdx].id
-                externalWorkspaces[existingIdx].name = displayName
-                externalWorkspaces[existingIdx].rootURL = url
-                externalWorkspaces[existingIdx].section = .device
-                externalWorkspaces[existingIdx].isGitRepository = isGit
-                externalWorkspaces[existingIdx].hasGitInsideICloudWarning = false
-                externalWorkspaces[existingIdx].bookmarkNeedsReauth = false
-                if let replacingID = replacingWorkspaceID {
-                    if let old = scopedURLs.removeValue(forKey: replacingID) {
-                        old.stopAccessingSecurityScopedResource()
-                    }
-                    externalWorkspaces.removeAll { $0.id == replacingID }
-                    savedBookmarks.removeAll { $0.id == replacingID }
-                    persistBookmarks()
-                }
-            } else if let existingIdx = externalWorkspaces.firstIndex(where: { $0.rootURL.map { Self.sameFile($0, canonical) } == true }) {
-                targetID = externalWorkspaces[existingIdx].id
-                externalWorkspaces[existingIdx].name = displayName
-                externalWorkspaces[existingIdx].rootURL = url
-                externalWorkspaces[existingIdx].section = .device
-                externalWorkspaces[existingIdx].isGitRepository = isGit
-                externalWorkspaces[existingIdx].hasGitInsideICloudWarning = false
-                externalWorkspaces[existingIdx].bookmarkNeedsReauth = false
-            } else {
-                targetID = replacingWorkspaceID ?? UUID()
-                externalWorkspaces.removeAll { $0.id == targetID }
-                externalWorkspaces.append(WorkspaceRecord(
-                    id: targetID,
-                    name: displayName,
-                    section: .device,
-                    rootURL: url,
-                    origin: .externalBookmark,
-                    bookmarkNeedsReauth: false,
-                    isGitRepository: isGit
-                ))
-            }
-            if accessed {
-                if let old = scopedURLs.removeValue(forKey: targetID) {
-                    old.stopAccessingSecurityScopedResource()
-                }
-                scopedURLs[targetID] = url
-                transferredScopeToStore = true
-            }
-        }
-
-        await applyWorkspaceListThenRescan()
+        // 列表不先换，等扫描完和文件索引一起换上（作者 2026-12-16 定）。重新授权时并进了另一个工作区的那一行，
+        // 这中间还在列表里：它本来就是等重新授权的一行，没有占着安全作用域，多留一个扫描的时间没有妨碍
+        await rescanAllWorkspacesAsync()
         recordShiftedExternalWorkspaceNames(
             previousNamesByID: previousExternalNamesByID,
             mergedReplacedID: (replacingWorkspaceID != nil && replacingWorkspaceID != targetID) ? replacingWorkspaceID : nil,
@@ -795,16 +556,15 @@ final class WorkspaceStore {
         let previousExternalNamesByID = Dictionary(
             uniqueKeysWithValues: workspaces.filter(\.isExternalBookmark).map { ($0.id, $0.name) }
         )
-        if let url = scopedURLs.removeValue(forKey: ws.id) {
-            url.stopAccessingSecurityScopedResource()
-        }
-        savedBookmarks.removeAll { $0.id == ws.id }
-        persistBookmarks()
+        externalMounts.unmount(ws.id)
         if assetFolderSettings.removeValue(forKey: assetSettingsKey(for: ws)) != nil {
             persistAssetFolderSettings()
         }
-        reloadExternalWorkspaces()
-        await applyWorkspaceListThenRescan()
+        // 这是 `workspaces` 唯一一处不跟文件索引一起换的地方：卸掉的文件夹马上从列表里拿掉，索引等随后的扫描。
+        // 中间那一小段索引里还有它，列表里已经没有。不改成一起换（作者 2026-12-16 定）：安全作用域上面已经放掉了，
+        // 一起换的话它会带着失效的权限在列表里多留一个扫描的时间，点它只会报错
+        workspaces = makeWorkspaceList()
+        await rescanAllWorkspacesAsync()
         recordShiftedExternalWorkspaceNames(previousNamesByID: previousExternalNamesByID)
         return true
     }

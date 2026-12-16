@@ -6,6 +6,7 @@
 //   · 列表里有什么、按什么顺序，文稿目录和 iCloud 容器里的文件夹的 ID 在重新扫描之间不变，扫描进行中又来了改动时
 //     最后套上的是新的那一份：改之前就是这样，先钉住；
 //   · 重新扫描时列表和文件索引一起换上，中间没有只换了一边的时候：这是 3E-2 改的，改之前的实现上这一条不过。
+//     挂载外部文件夹（新挂、重新授权）是 3E-4 加进这一条的：3E-4 之前挂载时列表先换、索引等扫描。
 
 import MarkdownCore
 import Observation
@@ -194,10 +195,12 @@ final class WorkspaceListTests: XCTestCase {
 
     /// 重新扫描时工作区列表和文件索引一起换上：界面什么时候重新读，列表里的工作区和索引里的顶层文件夹都对得上。
     /// 改之前列表先换、索引要等后台扫完才换，中间那一段新文件夹已经在列表里、索引里还没有（修复重构计划 1E 记过）。
-    /// 挂载、卸载外部文件夹不在这一条里：那两处是先换列表、再等扫描，3E-2 没有动。
+    /// 挂载外部文件夹也在这一条里（3E-4 起挂载也等扫描完一起换）。卸载不在：它先放掉安全作用域、
+    /// 马上从列表里拿掉，索引随后跟上（作者 2026-12-16 定不改）。
     func testRescanSwapsListAndIndexTogether() async throws {
         let env = try makeEnvironment()
-        let store = makeStore(env)
+        let ledger = FolderAccessLedger()
+        let store = makeStore(env, ledger: ledger)
         let fm = FileManager.default
         let watcher = ListIndexWatcher(store)
 
@@ -238,8 +241,37 @@ final class WorkspaceListTests: XCTestCase {
         await store.updateICloudState(.available(documentsURL: env.iCloudDocuments))
         XCTAssertNotNil(store.workspace(named: cloudCreated))
 
+        // 挂载外部文件夹：新挂的连同里面的文件一起出现
+        let lost = try makeExternalFolder(in: env, "外面/一/资料")
+        let kept = try makeExternalFolder(in: env, "外面/二/资料")
+        let lostRecord = try await store.mountExternalFolder(url: lost)
+        let keptRecord = try await store.mountExternalFolder(url: kept)
+        XCTAssertTrue(store.isFile("\(lostRecord.name)/稿.md"))
+        XCTAssertTrue(store.isFile("\(keptRecord.name)/稿.md"))
+
+        // 「资料」的书签失效；再挂一个的时候整张表重新解析，它变成等重新授权的一行
+        ledger.revokeBookmarks(for: lost)
+        let third = try makeExternalFolder(in: env, "外面/笔记")
+        let thirdRecord = try await store.mountExternalFolder(url: third)
+        XCTAssertEqual(store.workspace(named: lostRecord.name)?.bookmarkNeedsReauth, true)
+
+        // 重新授权，选的是另一个文件夹：这一行换了名字和地址
+        let found = try makeExternalFolder(in: env, "外面/找回来的")
+        let foundRecord = try await store.mountExternalFolder(url: found, replacingWorkspaceID: lostRecord.id)
+        XCTAssertEqual(foundRecord.id, lostRecord.id)
+        XCTAssertTrue(store.isFile("\(foundRecord.name)/稿.md"))
+
+        // 「笔记」的书签也失效；重新授权时选中了另一个已经挂着的文件夹：两行并成一行
+        ledger.revokeBookmarks(for: third)
+        _ = try await store.mountExternalFolder(url: try makeExternalFolder(in: env, "外面/又一个"))
+        XCTAssertEqual(store.workspace(named: thirdRecord.name)?.bookmarkNeedsReauth, true)
+        let merged = try await store.mountExternalFolder(url: kept, replacingWorkspaceID: thirdRecord.id)
+        XCTAssertEqual(merged.id, keptRecord.id)
+        XCTAssertNil(store.workspace(named: thirdRecord.name))
+        XCTAssertEqual(ledger.violations, [])
+
         let mismatches = await watcher.finish()
-        XCTAssertGreaterThanOrEqual(watcher.checks, 10, "上面十次改动每次都该看到列表换了")
+        XCTAssertGreaterThanOrEqual(watcher.checks, 16, "上面十六次改动每次都该看到列表换了")
         XCTAssertEqual(mismatches, [])
     }
 
@@ -276,18 +308,27 @@ final class WorkspaceListTests: XCTestCase {
         return Environment(root: root, documents: documents, iCloudDocuments: iCloudDocuments, defaults: defaults)
     }
 
-    /// 同一个环境再建一个，相当于下次启动。
-    private func makeStore(_ env: Environment) -> WorkspaceStore {
+    /// 同一个环境再建一个，相当于下次启动。给了账本的话，安全作用域和书签走账本（能让书签失效）。
+    private func makeStore(_ env: Environment, ledger: FolderAccessLedger? = nil) -> WorkspaceStore {
         WorkspaceStore(
             defaults: env.defaults,
             documentsDirectoryURL: env.documents,
             iCloudDocumentsDirectoryURL: env.iCloudDocuments,
-            trashItem: { try FileManager.default.removeItem(at: $0) }
+            trashItem: { try FileManager.default.removeItem(at: $0) },
+            securityScope: ledger?.system ?? .live
         )
     }
 
     private func makeFolder(_ url: URL) throws {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    }
+
+    /// 文稿目录和云端目录以外的一个文件夹，里面有一篇文稿，当作「文件」App 里别处的文件夹。
+    private func makeExternalFolder(in env: Environment, _ path: String) throws -> URL {
+        let folder = env.root.appending(path: path, directoryHint: .isDirectory)
+        try makeFolder(folder)
+        try Data("# 稿\n".utf8).write(to: folder.appending(path: "稿.md"))
+        return folder
     }
 
     /// 文稿目录和云端目录以外的一个文件，当作「文件」App 里别处的原件。
@@ -301,7 +342,8 @@ final class WorkspaceListTests: XCTestCase {
 }
 
 /// 像界面那样看着工作区列表和文件索引：哪一个变了，就在改它的那段代码让出主线程以后重新读一遍，
-/// 记下列表和索引对不上的时候。
+/// 记下列表和索引对不上的时候。对得上是指：列表里的工作区和索引里的顶层文件夹是同一批；
+/// 列表里能用的工作区，索引里记着的根目录就是它的地址，等重新授权的那些索引里没有地址。
 @MainActor
 private final class ListIndexWatcher {
     private let store: WorkspaceStore
@@ -334,6 +376,12 @@ private final class ListIndexWatcher {
         let indexed = store.folders.filter { !$0.contains("/") }
         if listed != indexed {
             mismatches.append("第 \(checks) 次：列表 \(listed.sorted())，索引 \(indexed.sorted())")
+        }
+        for workspace in store.workspaces {
+            let listedRoot = workspace.bookmarkNeedsReauth ? nil : workspace.rootURL
+            if store.url(for: workspace.name) != listedRoot {
+                mismatches.append("第 \(checks) 次：\(workspace.name) 在列表里的地址和索引里的不一样")
+            }
         }
     }
 

@@ -110,6 +110,10 @@
 - 有未保存的改动时不去更新 `UIDocument.fileModificationDate`（磁盘上的时间已经比它新），随后的 `autosave` 和 `save(to:for:)` 照常成功，
   不会因为时间戳陈旧被拒（iOS 27.3 模拟器，`testAutosaveStillSavesAfterTouchWhileDirty`；真机上的 iCloud 文稿未验证）。
 - Apple ImageIO 的 `CGImageDestination` 在写入 PNG 与 TIFF 时均会静默丢弃 `HDRGainMap` / `ISOGainMap` 辅助图（即便手动调用 `CGImageDestinationAddAuxiliaryDataInfo` 也无效，仅 HEIC / JPEG / AVIF 保留；2026-12-14 实测；2026-12-15 iOS 27.3 模拟器复测 `HDRGainMap` 仍被 PNG 与 TIFF 丢弃，`ISOGainMap` 因未合成有效源图、未在 27.3 复测）。需要完整保留 HDR GainMap 或人像深度时只能保留原图或存 HEIF；PNG 遇 EXIF Orientation 2–8 须手动按原位深/色域无损重绘转正并将 `tiff:Orientation` 置为 1（`ClipboardModule.makeOrientedImage`）。
+- 模拟器里测不出安全作用域配没配上，也别照文档假设「App 自己目录里的地址开始不了访问」：iOS 27.3 模拟器上，App 临时目录下的文件夹
+  直接调 `startAccessingSecurityScopedResource()` 返回 true，做成书签再解析回来以后调也返回 true（真机上未验证）。开始、结束的次数从外面数不出来，
+  要核对配对就把这几个调用换成记账的（`SecurityScopeSystem`，测试里的 `FolderAccessLedger`；修复重构计划 3E-4）。
+  同一个文件夹先后做的书签逐字节一样，不能靠比较数据判断「存下来的是不是新做的那一份」；文件夹删掉以后书签解析报错。
 - Darwin 上 `URL.resolvingSymlinksInPath()` 仅对磁盘上**已存在**的路径剥除 `/private` 前缀，对不存在的路径（例如仅有 `.foo.md.icloud` 占位符时的逻辑路径 `foo.md`）会保留 `/private/var/...`，与 `NSMetadataQuery` 上报的 `/var/...` 键不匹配；比较或索引路径前须统一剥除 `/private` 前缀（`ICloudWorkspaceRules.normalizeFilePath`；iOS 27.3 模拟器仍复现）。
 
 ## 布局与尺寸

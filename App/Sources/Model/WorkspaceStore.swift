@@ -533,6 +533,7 @@ final class WorkspaceStore {
         let previousExternalNamesByID = Dictionary(
             uniqueKeysWithValues: workspaces.filter(\.isExternalBookmark).map { ($0.id, $0.name) }
         )
+        // 做不出书签的在这里抛错（修复重构计划 3E-6 第 6 件）：挂载表、列表、文件索引都不动，开头那一次访问随函数返回结束
         let targetID = try externalMounts.mount(
             url, canonical: canonical, access: access, replacing: replacingWorkspaceID
         )

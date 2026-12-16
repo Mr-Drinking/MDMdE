@@ -10,6 +10,8 @@
 //   · 正占着的安全作用域：解析出来的地址要一直开始访问着，里面的文件才读写得了。
 // 这个类型不知道工作区列表和文件索引。`WorkspaceStore` 合成列表时读 `records`，挂载、卸载时调这里的方法改表，
 // 然后自己去换列表、重新扫描。
+// 做不出书签的文件夹不挂（修复重构计划 3E-6 第 6 件）：表里每个文件夹都有存下来的书签，重开 App 要么能用，
+// 要么留一行等重新授权，不会悄悄没有。
 
 import Foundation
 
@@ -56,7 +58,8 @@ final class ExternalFolderMounts {
     // MARK: - 解析
 
     /// 把存下来的书签重新解析一遍：原来占着的安全作用域全部放掉，记录和作用域按解析的结果重建。
-    /// 做不出书签、只在这次运行里挂着的文件夹（见 `mountWithoutBookmark`）不在存下来的书签里，这一步以后就没有了。
+    /// 表里每个文件夹都有存下来的书签（做不出书签的不挂，见 `mount`），所以重新解析不会让哪一个从列表里掉：
+    /// 解析不回来、读不了的留成一行等重新授权。
     func reload() {
         scopes.removeAll()
 
@@ -99,7 +102,8 @@ final class ExternalFolderMounts {
     ///   · `canonical`：`url` 解开符号链接以后的地址，用来认出表里已经指着同一个目录的工作区；
     ///   · `access`：调用方对 `url` 已经开始的那一次访问（`beginAccess(to:)`）；
     ///   · `replacingID`：重新授权，用户是替表里这个工作区重新选的。
-    /// 做不出书签、文件夹又读不了的时候抛错，表不变。
+    /// 做不出书签就不挂（修复重构计划 3E-6 第 6 件）：表不变（新挂的不进表，已经挂着的照旧，等重新授权的那一行
+    /// 仍然等着），抛错。文件夹读不了的报读不了，读得了的报斟酌记不住这个位置（`ExternalFolderNotRememberableError`）。
     func mount(
         _ url: URL, canonical: URL, access: SecurityScopedFileAccess, replacing replacingID: UUID?
     ) throws -> UUID {
@@ -108,9 +112,10 @@ final class ExternalFolderMounts {
             record.rootURL.map { WorkspaceStore.sameFile($0, canonical) } == true
         }
         guard let bookmark = try? system.makeBookmark(url) else {
-            return try mountWithoutBookmark(
-                url, displayName: displayName, pointsHere: pointsHere, access: access, replacing: replacingID
-            )
+            guard Self.isDirectoryReadable(at: url, hasSecurityScope: access.isActive) else {
+                throw CocoaError(.fileReadNoPermission)
+            }
+            throw ExternalFolderNotRememberableError(folderName: displayName)
         }
 
         let targetID: UUID
@@ -147,44 +152,6 @@ final class ExternalFolderMounts {
                 scopes[targetID] = access
             }
             records[idx] = Self.record(id: targetID, name: records[idx].name, usableAt: url)
-        }
-        return targetID
-    }
-
-    /// 做不出书签：这次运行里直接用用户选的地址，存不下来，下次启动（和下一次 `reload()`）就没有它。
-    private func mountWithoutBookmark(
-        _ url: URL,
-        displayName: String,
-        pointsHere: (WorkspaceRecord) -> Bool,
-        access: SecurityScopedFileAccess,
-        replacing replacingID: UUID?
-    ) throws -> UUID {
-        guard Self.isDirectoryReadable(at: url, hasSecurityScope: access.isActive) else {
-            throw CocoaError(.fileReadNoPermission)
-        }
-
-        let targetID: UUID
-        // 表里已经指着这个目录的工作区：先找别的，没有再看是不是要重新授权的那一个自己
-        if let idx = records.firstIndex(where: { $0.id != replacingID && pointsHere($0) })
-            ?? records.firstIndex(where: pointsHere)
-        {
-            targetID = records[idx].id
-            records[idx] = Self.record(id: targetID, name: displayName, usableAt: url)
-            if let replacingID, replacingID != targetID {
-                // 重新授权时选中了另一个已经挂着的目录：等重新授权的那一个连书签一起取下
-                scopes[replacingID] = nil
-                records.removeAll { $0.id == replacingID }
-                saved.removeAll { $0.id == replacingID }
-                persist()
-            }
-        } else {
-            // 新挂的，或者替等重新授权的那一个选了新地址（它存下来的旧书签不动，记录排到最后）
-            targetID = replacingID ?? UUID()
-            records.removeAll { $0.id == targetID }
-            records.append(Self.record(id: targetID, name: displayName, usableAt: url))
-        }
-        if access.isActive {
-            scopes[targetID] = access
         }
         return targetID
     }

@@ -7,9 +7,11 @@
 //   · 名字变了以后报给上层的改名；
 //   · 安全作用域的开始和结束配没配上（系统调用换成记账的，见 FolderAccessLedger.swift；
 //     系统的那几个调用从外面数不出来，不换掉就看不到）。
-// 除了最后一条，都是收成子对象之前就有的行为：在旧实现上（只把系统调用换成可以注入的）全部通过，收完也全部通过。
+// 3E-4 收挂载表时补的用例钉的是收成子对象之前就有的行为：在旧实现上（只把系统调用换成可以注入的）全部通过，收完也全部通过。
 // 最后一条是 3E-4 改的（挂载时列表不先换，等扫描完和文件索引一起换上），旧实现上不过；
 // 「列表和索引什么时候一起换」的另一条在 WorkspaceListTests（`testRescanSwapsListAndIndexTogether`）。
+// 「做不出书签就不挂」一节是 3E-6 第 6 件改的：原来钉着「做不出书签只在这次运行里挂着」的三条，连同施工前在窗口上
+// 补钉的一条，改写成了现在的四条。
 
 import MarkdownCore
 import XCTest
@@ -189,7 +191,7 @@ final class ExternalFolderMountTests: XCTestCase {
         XCTAssertEqual(env.ledger.violations, [])
     }
 
-    // MARK: - 书签解析不回来、做不出书签
+    // MARK: - 书签解析不回来
 
     /// 书签做出来了，但马上解析不回来：这次运行直接用用户选的那个地址，函数开头那一次访问留给挂载表占着。
     /// 下次启动它等重新授权。
@@ -220,25 +222,32 @@ final class ExternalFolderMountTests: XCTestCase {
         XCTAssertEqual(env.ledger.violations, [])
     }
 
-    /// 做不出书签：这次运行里照样能用（直接占着用户选的那个地址），存不下来，下次启动没有它。
-    /// 做不出书签、又读不了的，报错，什么都不留下。
-    func testFolderWithoutABookmarkIsMountedForThisRunOnly() async throws {
+    // MARK: - 3E-6 第 6 件改的：做不出书签就不挂
+
+    /// 做不出书签就不挂：报斟酌记不住这个位置，挂载表、存进偏好的书签、工作区列表、文件索引都不变，
+    /// 开头那一次访问随挂载返回结束，不多占。做不出书签、又读不了的，照旧报读不了。
+    /// （原来这次运行里照样挂上、能用，存不下书签，下一次重新解析或者下次启动就悄悄没有了。）
+    func testFolderWithoutABookmarkIsNotMounted() async throws {
         let env = try makeEnvironment()
         let folder = try makeFolder(in: env, "外面/资料", files: ["稿.md"])
         env.ledger.failBookmarkCreation(for: folder)
         var store: WorkspaceStore? = makeStore(env)
+        let listBefore = try XCTUnwrap(store).workspaces
 
-        let mounted = try await XCTUnwrap(store).mountExternalFolder(url: folder)
-        XCTAssertEqual(mounted.name, deviceName("资料"))
-        XCTAssertFalse(mounted.bookmarkNeedsReauth)
-        XCTAssertEqual(store?.isFile("\(mounted.name)/稿.md"), true)
-        XCTAssertEqual(env.ledger.activeFolders, ["资料": 1])
-
-        // 再挂一次同一个：还是这一个工作区
-        let again = try await XCTUnwrap(store).mountExternalFolder(url: folder)
-        XCTAssertEqual(again.id, mounted.id)
-        XCTAssertEqual(externalWorkspaces(store).count, 1)
-        XCTAssertEqual(env.ledger.activeFolders, ["资料": 1])
+        // 挂两次（第二次是用户再选一遍同一个）：每次都报错，什么都不留下
+        for _ in 0..<2 {
+            do {
+                _ = try await XCTUnwrap(store).mountExternalFolder(url: folder)
+                XCTFail("做不出书签的文件夹不该挂上")
+            } catch let error as ExternalFolderNotRememberableError {
+                XCTAssertEqual(error.folderName, "资料")
+            }
+            XCTAssertEqual(store?.workspaces, listBefore)
+            XCTAssertEqual(store?.isFile("\(deviceName("资料"))/稿.md"), false)
+            XCTAssertNil(savedBookmarks(env), "不存进偏好")
+            XCTAssertEqual(store?.consumeShiftedWorkspaceNames().count, 0)
+            XCTAssertEqual(env.ledger.activeFolders, [:], "没挂上的那一次访问已经结束")
+        }
 
         let missing = env.root.appending(path: "外面/不存在", directoryHint: .isDirectory)
         do {
@@ -247,18 +256,63 @@ final class ExternalFolderMountTests: XCTestCase {
         } catch let error as CocoaError {
             XCTAssertEqual(error.code, .fileReadNoPermission)
         }
-        XCTAssertEqual(externalWorkspaces(store).map(\.id), [mounted.id])
-        XCTAssertEqual(env.ledger.activeFolders, ["资料": 1], "没挂上的那一次访问已经结束")
+        XCTAssertEqual(store?.workspaces, listBefore)
+        XCTAssertNil(savedBookmarks(env))
+        XCTAssertEqual(env.ledger.activeFolders, [:])
 
         try await relaunch(&store, env)
         XCTAssertEqual(externalWorkspaces(store).count, 0)
-        XCTAssertEqual(env.ledger.activeFolders, [:])
+
+        // 这个位置后来做得出书签了：照常挂上，存下书签，下次启动还在
+        env.ledger.failBookmarkCreation(for: folder, false)
+        let mounted = try await XCTUnwrap(store).mountExternalFolder(url: folder)
+        XCTAssertFalse(mounted.bookmarkNeedsReauth)
+        XCTAssertEqual(try savedBookmarkIDs(env), [mounted.id])
+        try await relaunch(&store, env)
+        XCTAssertEqual(externalWorkspaces(store).map(\.id), [mounted.id])
+        XCTAssertEqual(env.ledger.activeFolders, ["资料": 1])
         XCTAssertEqual(env.ledger.violations, [])
     }
 
-    /// 做不出书签的时候选中了已经在表里的工作区：已经挂着的照样只有一份；替等重新授权的那一行选的，
-    /// 这次运行里那一行能用，存下来的旧书签没变，下次启动它又等重新授权。
-    func testMountingWithoutABookmarkOntoWorkspacesAlreadyInTheTable() async throws {
+    /// 已经挂着的文件夹再挂一次（或者替它自己重新选一次），这回做不出书签：报错，它照旧挂着、能用，
+    /// 存下来的还是原来那份书签（下次启动照常解析），占着的仍是一次。
+    /// （原来同样还是这一个工作区；这一条的差别只在报不报错。）
+    func testMountingAMountedFolderAgainWithoutABookmarkChangesNothing() async throws {
+        let env = try makeEnvironment()
+        let kept = try makeFolder(in: env, "外面/笔记", files: ["稿.md"])
+        var store: WorkspaceStore? = makeStore(env)
+        let keptRecord = try await XCTUnwrap(store).mountExternalFolder(url: kept)
+        let listBefore = try XCTUnwrap(store).workspaces
+        let savedBefore = try XCTUnwrap(savedBookmarks(env))
+        env.ledger.failBookmarkCreation(for: kept)
+
+        for replacing in [nil, keptRecord.id] {
+            do {
+                _ = try await XCTUnwrap(store).mountExternalFolder(url: kept, replacingWorkspaceID: replacing)
+                XCTFail("做不出书签时不该当成挂上了")
+            } catch let error as ExternalFolderNotRememberableError {
+                XCTAssertEqual(error.folderName, "笔记")
+            }
+            XCTAssertEqual(store?.workspaces, listBefore)
+            XCTAssertEqual(store?.isFile("\(keptRecord.name)/稿.md"), true)
+            XCTAssertEqual(savedBookmarks(env), savedBefore, "存下来的书签不动")
+            XCTAssertEqual(store?.consumeShiftedWorkspaceNames().count, 0)
+            XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1], "不多占")
+        }
+        XCTAssertEqual(env.ledger.bookmarksMade(for: kept), 1)
+
+        try await relaunch(&store, env)
+        XCTAssertEqual(externalWorkspaces(store).map(\.id), [keptRecord.id])
+        XCTAssertEqual(externalWorkspaces(store).map(\.bookmarkNeedsReauth), [false])
+        XCTAssertEqual(env.ledger.lastResolvedBookmark(for: kept), 1, "还是第一次做的那一份")
+        XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1])
+        XCTAssertEqual(env.ledger.violations, [])
+    }
+
+    /// 重新授权时做不出书签：报错，那一行仍然等重新授权（不换成选的地址，选中已经挂着的目录也不并进去），
+    /// 存下来的书签不动，选的文件夹不占安全作用域；下次启动还是这样。之后做得出书签了，照常重新授权。
+    /// （原来这次运行里那一行指着选的地址、能用，或者并进已经挂着的那一个；下次启动又等重新授权。）
+    func testReauthorizingWithoutABookmarkKeepsTheRowWaiting() async throws {
         let env = try makeEnvironment()
         let kept = try makeFolder(in: env, "外面/笔记", files: ["稿.md"])
         let lost = try makeFolder(in: env, "外面/资料", files: ["旧.md"])
@@ -269,69 +323,87 @@ final class ExternalFolderMountTests: XCTestCase {
         env.ledger.revokeBookmarks(for: lost)
         try await relaunch(&store, env)
         XCTAssertEqual(externalWorkspaces(store).map(\.bookmarkNeedsReauth), [false, true])
-
-        // 已经挂着的目录再挂一次，这回做不出书签：还是原来那个工作区，占着的仍是一次
-        env.ledger.failBookmarkCreation(for: kept)
-        let again = try await XCTUnwrap(store).mountExternalFolder(url: kept)
-        XCTAssertEqual(again.id, keptRecord.id)
-        XCTAssertEqual(externalWorkspaces(store).map(\.id), [keptRecord.id, lostRecord.id])
-        XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1])
-        // 替它自己重新选一次（它本来就指着这个目录）也一样
-        let same = try await XCTUnwrap(store).mountExternalFolder(url: kept, replacingWorkspaceID: keptRecord.id)
-        XCTAssertEqual(same.id, keptRecord.id)
-        XCTAssertEqual(externalWorkspaces(store).map(\.id), [keptRecord.id, lostRecord.id])
-        XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1])
-        XCTAssertEqual(store?.consumeShiftedWorkspaceNames().count, 0)
-
-        // 替等重新授权的那一行选了一个新目录，做不出书签：这次运行里它指着新目录、能用，排到了最后
+        let listBefore = try XCTUnwrap(store).workspaces
+        let savedBefore = try XCTUnwrap(savedBookmarks(env))
         env.ledger.failBookmarkCreation(for: other)
-        let patched = try await XCTUnwrap(store).mountExternalFolder(url: other, replacingWorkspaceID: lostRecord.id)
-        XCTAssertEqual(patched.id, lostRecord.id)
-        XCTAssertEqual(patched.name, deviceName("别处"))
-        XCTAssertFalse(patched.bookmarkNeedsReauth)
-        XCTAssertEqual(store?.isFile("\(patched.name)/新.md"), true)
-        var shifted = try XCTUnwrap(store).consumeShiftedWorkspaceNames()
-        XCTAssertEqual(shifted.map(\.old), [lostRecord.name])
-        XCTAssertEqual(shifted.map(\.new), [patched.name])
-        XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1, "别处": 1])
+        env.ledger.failBookmarkCreation(for: kept)
 
-        // 下次启动：存下来的还是原来两份书签，「资料」又等重新授权
+        // 替等重新授权的「资料」选了一个新目录「别处」；再选已经挂着的「笔记」（做得出书签时会并成一行）
+        for (picked, name) in [(other, "别处"), (kept, "笔记")] {
+            do {
+                _ = try await XCTUnwrap(store).mountExternalFolder(url: picked, replacingWorkspaceID: lostRecord.id)
+                XCTFail("做不出书签时不该重新授权成功")
+            } catch let error as ExternalFolderNotRememberableError {
+                XCTAssertEqual(error.folderName, name)
+            }
+            let waiting = try XCTUnwrap(store?.workspace(named: lostRecord.name))
+            XCTAssertEqual(waiting.id, lostRecord.id)
+            XCTAssertTrue(waiting.bookmarkNeedsReauth)
+            XCTAssertNil(waiting.rootURL)
+            XCTAssertEqual(store?.workspaces, listBefore)
+            XCTAssertEqual(store?.isFile("\(deviceName("别处"))/新.md"), false)
+            XCTAssertEqual(store?.consumeShiftedWorkspaceNames().count, 0)
+            XCTAssertEqual(savedBookmarks(env), savedBefore, "存下来的书签不动")
+            XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1], "选的文件夹不占")
+        }
+
         try await relaunch(&store, env)
         XCTAssertEqual(externalWorkspaces(store).map(\.id), [keptRecord.id, lostRecord.id])
-        XCTAssertEqual(externalWorkspaces(store).map(\.name), [keptRecord.name, lostRecord.name])
         XCTAssertEqual(externalWorkspaces(store).map(\.bookmarkNeedsReauth), [false, true])
         XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1])
 
-        // 替等重新授权的那一行选中了已经挂着的「笔记」，做不出书签：并成一行，「资料」那一行连书签一起取下
-        let merged = try await XCTUnwrap(store).mountExternalFolder(url: kept, replacingWorkspaceID: lostRecord.id)
-        XCTAssertEqual(merged.id, keptRecord.id)
-        XCTAssertEqual(externalWorkspaces(store).map(\.id), [keptRecord.id])
-        shifted = try XCTUnwrap(store).consumeShiftedWorkspaceNames()
-        XCTAssertEqual(shifted.map(\.old), [lostRecord.name])
-        XCTAssertEqual(shifted.map(\.new), [keptRecord.name])
-        XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1])
-
-        try await relaunch(&store, env)
-        XCTAssertEqual(externalWorkspaces(store).map(\.id), [keptRecord.id])
-        XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1])
+        // 「别处」做得出书签了：照常重新授权，还是原来那个工作区
+        env.ledger.failBookmarkCreation(for: other, false)
+        let fixed = try await XCTUnwrap(store).mountExternalFolder(url: other, replacingWorkspaceID: lostRecord.id)
+        XCTAssertEqual(fixed.id, lostRecord.id)
+        XCTAssertFalse(fixed.bookmarkNeedsReauth)
+        XCTAssertEqual(store?.isFile("\(fixed.name)/新.md"), true)
+        XCTAssertEqual(try savedBookmarkIDs(env), [keptRecord.id, lostRecord.id])
+        XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1, "别处": 1])
         XCTAssertEqual(env.ledger.violations, [])
     }
 
-    /// 现在的行为（收成子对象之前就这样，没有改）：做不出书签、只在这次运行里挂着的文件夹，
-    /// 下一次挂载表重新解析书签的时候（再挂一个、卸掉一个）就从列表里掉了，占着的那一次访问跟着结束。
-    func testFolderMountedWithoutABookmarkIsDroppedWhenTheTableReloads() async throws {
+    /// 从窗口挂（「打开文件夹…」、文件夹行上的「重新选择…」、拖进文件面板、在「文件」App 里用斟酌打开，都走
+    /// `WindowModel.mountFolder`）做不出书签：弹「无法打开文件夹」，说明是斟酌记不住这个位置（用词待作者定）；
+    /// 文件面板不展开、不滚过去，等重新授权的那一行照旧等着。（原来照样挂上、不提示。）
+    func testWindowSaysTheFolderLocationCannotBeRemembered() async throws {
         let env = try makeEnvironment()
-        let sessionOnly = try makeFolder(in: env, "外面/资料", files: ["稿.md"])
-        let other = try makeFolder(in: env, "外面/笔记", files: ["稿.md"])
-        env.ledger.failBookmarkCreation(for: sessionOnly)
-        let store = makeStore(env)
-        _ = try await store.mountExternalFolder(url: sessionOnly)
-        XCTAssertEqual(env.ledger.activeFolders, ["资料": 1])
+        let lost = try makeFolder(in: env, "外面/笔记", files: ["旧.md"])
+        let folder = try makeFolder(in: env, "外面/资料", files: ["稿.md"])
+        let other = try makeFolder(in: env, "外面/别处", files: ["新.md"])
+        var store: WorkspaceStore? = makeStore(env)
+        let lostRecord = try await XCTUnwrap(store).mountExternalFolder(url: lost)
+        env.ledger.revokeBookmarks(for: lost)
+        try await relaunch(&store, env)
+        let live = try XCTUnwrap(store)
+        let win = WindowModel(shared: SharedAppStore(store: live, defaults: env.defaults), isPrimaryWindow: false)
+        env.ledger.failBookmarkCreation(for: folder)
+        env.ledger.failBookmarkCreation(for: other)
+        let listBefore = live.workspaces
 
-        let otherRecord = try await store.mountExternalFolder(url: other)
-        XCTAssertEqual(externalWorkspaces(store).map(\.id), [otherRecord.id])
-        XCTAssertFalse(store.isFile("\(deviceName("资料"))/稿.md"))
-        XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1])
+        win.mountFolder(url: folder, replacingWorkspaceID: nil, revealAfterMount: true)
+        try await waitUntil { win.pendingErrorAlert != nil }
+        var alert = try XCTUnwrap(win.pendingErrorAlert)
+        XCTAssertEqual(alert.title, "无法打开文件夹")
+        XCTAssertTrue(alert.message.contains("“资料”"), alert.message)
+        XCTAssertTrue(alert.message.contains("无法记住"), alert.message)
+        XCTAssertNil(alert.blockingDocument)
+        XCTAssertNil(win.revealTarget)
+        XCTAssertFalse(win.expanded.contains(deviceName("资料")))
+        XCTAssertEqual(live.workspaces, listBefore)
+        win.pendingErrorAlert = nil
+
+        // 文件夹行上的「重新选择…」：替等重新授权的「笔记」选了做不出书签的「别处」
+        win.mountFolder(url: other, replacingWorkspaceID: lostRecord.id, revealAfterMount: true)
+        try await waitUntil { win.pendingErrorAlert != nil }
+        alert = try XCTUnwrap(win.pendingErrorAlert)
+        XCTAssertEqual(alert.title, "无法打开文件夹")
+        XCTAssertTrue(alert.message.contains("“别处”"), alert.message)
+        XCTAssertTrue(alert.message.contains("无法记住"), alert.message)
+        XCTAssertNil(win.revealTarget)
+        XCTAssertEqual(live.workspace(named: lostRecord.name)?.bookmarkNeedsReauth, true)
+        XCTAssertEqual(live.workspaces, listBefore)
+        XCTAssertEqual(env.ledger.activeFolders, [:])
         XCTAssertEqual(env.ledger.violations, [])
     }
 
@@ -576,6 +648,34 @@ final class ExternalFolderMountTests: XCTestCase {
 
     private func externalWorkspaces(_ store: WorkspaceStore?) -> [WorkspaceRecord] {
         store?.workspaces.filter(\.isExternalBookmark) ?? []
+    }
+
+    /// 挂载表存进偏好的书签（原样的数据，比较前后变没变）。键和存法见 ExternalFolderMounts.swift。
+    private func savedBookmarks(_ env: Environment) -> Data? {
+        env.defaults.data(forKey: "mdmde_mountedFolderBookmarks_v1")
+    }
+
+    /// 存进偏好的书签各是哪个工作区的，按存的先后。
+    private func savedBookmarkIDs(_ env: Environment) throws -> [UUID] {
+        guard let data = savedBookmarks(env) else { return [] }
+        let entries = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        return try entries.map { try XCTUnwrap(($0["id"] as? String).flatMap(UUID.init(uuidString:))) }
+    }
+
+    private func waitUntil(
+        timeout: TimeInterval = 5,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ condition: () -> Bool
+    ) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            if Date() > deadline {
+                XCTFail("等待超时", file: file, line: line)
+                throw CancellationError()
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     private func deviceName(_ folderName: String) -> String {

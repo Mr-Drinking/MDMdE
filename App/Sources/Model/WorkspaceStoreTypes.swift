@@ -72,6 +72,17 @@ nonisolated enum ICloudDriveDisabledError: LocalizedError, Equatable {
     }
 }
 
+/// 用户选的文件夹做不出书签，不挂（修复重构计划 3E-6 第 6 件）。书签存不下来，斟酌下次就找不回这个文件夹；
+/// 原来这样的文件夹只在这次运行里挂着，之后会悄悄从列表里掉。文件夹读不了的不报这个，照旧报读不了。
+nonisolated struct ExternalFolderNotRememberableError: LocalizedError, Equatable {
+    /// 文件夹的显示名（和挂上以后列表里的名字同一个来源）。
+    let folderName: String
+
+    var errorDescription: String? {
+        "斟酌无法记住“\(folderName)”的位置。"
+    }
+}
+
 nonisolated enum GitMoveIntoICloudNotAllowedError: LocalizedError, Equatable {
     case containsGitRepository(String)
 

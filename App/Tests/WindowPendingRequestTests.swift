@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+import MarkdownCore
+import UIKit
+import XCTest
+@testable import MDMdE
+
+/// 修复重构计划 3C：窗口里各个等用户回答的请求都记着路径。它问的文稿、文件夹在别的窗口里被改名、移走、删掉，
+/// 或者 iCloud 云盘关掉以后，这个请求不能照旧路径做下去：要么落空，要么落到后来占了这个路径的另一个项目上。
+@MainActor
+final class WindowPendingRequestTests: XCTestCase {
+
+    // MARK: - 补救框
+
+    /// 补救框开着的时候，这篇文稿在另一个窗口里被删了。删之前会话已经存好关掉（存不进的话删除会被挡住），
+    /// 补救框没有对象了：收起来，不留一个点了「存一份」却什么都不做的框。
+    func testRemedyPromptClosesWhenItsDocumentIsDeletedInAnotherWindow() async throws {
+        let app = try makeApp()
+        let (store, first, second) = (app.store, app.first, app.second)
+        let doc = try await store.createDocument(in: folder, named: "甲")
+        let other = try await store.createDocument(in: folder, named: "乙")
+        let url = try XCTUnwrap(store.url(for: doc))
+
+        first.openFile(doc)
+        let session = try await loadedSession(doc, in: first)
+        session.applyExternalBatchReplacement("没保存的改动。")
+        try Data("别处的改动。\n".utf8).write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(1)], ofItemAtPath: url.path)
+
+        // 同标签换文稿：有冲突，离不开
+        first.openFile(other)
+        try await waitUntil { first.pendingUnsavedClose != nil }
+        XCTAssertEqual(first.pendingUnsavedClose?.path, doc)
+        XCTAssertEqual(first.pendingUnsavedClose?.reason, .conflict(hasLocalChanges: true))
+        try await waitUntil { !first.isSavingBeforeClose }
+
+        // 框还开着，用户到另一个窗口里处理了冲突（保留本机的版本，改动存进了原件），接着把这篇删了
+        await session.resolveConflictByKeepingLocal()
+        XCTAssertFalse(session.hasExternalConflict)
+        second.confirmDelete(PendingDeleteRequest(paths: [doc], isPermanentFallback: true))
+        try await waitUntil { !store.isFile(doc) && first.currentPage == .startPage }
+
+        XCTAssertTrue(session.isClosed, "删除之前会话已经存好关掉")
+        XCTAssertNil(first.pendingUnsavedClose, "它问的那篇文稿已经删了，补救框要收起")
+        XCTAssertNil(first.pendingErrorAlert)
+    }
+
+    /// 补救框回答的是「存一份」，会话却已经不在了：没有东西可以另存。要说清楚，不能什么都不做就接着关标签页，
+    /// 让用户以为存下了。
+    func testSavingACopyOfAClosedDocumentSaysSoInsteadOfPretending() async throws {
+        let app = try makeApp()
+        let (store, first) = (app.store, app.first)
+        let doc = try await store.createDocument(in: folder, named: "甲")
+        var retried = false
+        let stale = PendingUnsavedClose(path: doc, reason: .saveFailed, retry: { retried = true })
+
+        first.resolveUnsavedClose(stale, keepCopy: true)
+        try await waitUntil { first.pendingErrorAlert != nil }
+        XCTAssertEqual(first.pendingErrorAlert?.title, "无法另存")
+        XCTAssertNil(first.toastMessage, "没有另存，不能提示「已另存」")
+        XCTAssertFalse(retried, "没存成就不接着关标签页")
+        let copies = (try? FileManager.default.contentsOfDirectory(at: store.externalDocumentsFolderURL, includingPropertiesForKeys: nil)) ?? []
+        XCTAssertTrue(copies.isEmpty)
+
+        // 放弃改动不需要会话还在：照常接着做原来的事
+        first.pendingErrorAlert = nil
+        first.resolveUnsavedClose(stale, keepCopy: false)
+        try await waitUntil { retried }
+        XCTAssertNil(first.pendingErrorAlert)
+    }
+
+    // MARK: - 问的是一个现有项目的确认框
+
+    /// 删除确认框开着的时候，另一个窗口把一篇同名文稿移进来、替换掉了它问的那一篇。
+    /// 这个路径上现在是另一篇文稿，确认框再点「删除」删掉的就是刚移进来的那一篇。
+    func testDeleteConfirmationDoesNotFallOnTheDocumentThatReplacedIt() async throws {
+        let trash = URL.temporaryDirectory.appending(path: "mdmde.trash.\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: trash) }
+        let app = try makeApp(trashItem: { url in
+            try FileManager.default.moveItem(at: url, to: trash.appending(path: "\(UUID().uuidString)-\(url.lastPathComponent)"))
+        })
+        let (store, first, second) = (app.store, app.first, app.second)
+        let folderA = try await store.createFolder(in: folder, named: "来源")
+        let folderB = try await store.createFolder(in: folder, named: "目标")
+        let incoming = try await store.createDocument(in: folderA, named: "同名")
+        let existing = try await store.createDocument(in: folderB, named: "同名")
+        try Data("新稿\n".utf8).write(to: try XCTUnwrap(store.url(for: incoming)))
+        try Data("旧稿\n".utf8).write(to: try XCTUnwrap(store.url(for: existing)))
+
+        first.requestDelete([existing])
+        XCTAssertEqual(first.pendingDeleteRequest?.paths, [existing])
+
+        second.move(paths: [incoming], toFolder: folderB, policy: .replace)
+        try await waitUntil { !store.isFile(incoming) }
+        XCTAssertNil(second.pendingErrorAlert)
+        XCTAssertEqual(store.readTextFromDisk(at: existing), "新稿\n")
+
+        XCTAssertNil(first.pendingDeleteRequest, "它问的那一篇已经被替换掉了，确认框要收起")
+        // 确认框还在的话（旧实现），点「删除」
+        if let staleRequest = first.pendingDeleteRequest {
+            first.confirmDelete(staleRequest)
+            try await Task.sleep(for: .milliseconds(400))
+        }
+        XCTAssertEqual(store.readTextFromDisk(at: existing), "新稿\n", "刚移进来的那一篇不能被这个确认框删掉")
+    }
+
+    /// 两个外部文件夹同名，列表里是「笔记」和「笔记 2」。「移除笔记？」的确认框开着的时候，另一个窗口先把「笔记」移除了，
+    /// 「笔记 2」顶上来改叫「笔记」。确认框再点「移除」，移掉的就是另一个文件夹。
+    func testRemoveWorkspaceConfirmationDoesNotFallOnTheWorkspaceThatTookItsName() async throws {
+        let app = try makeApp()
+        let (store, first, second) = (app.store, app.first, app.second)
+        let base = URL.temporaryDirectory.appending(path: "mdmde.dupext.\(UUID().uuidString)", directoryHint: .isDirectory)
+        addTeardownBlock { try? FileManager.default.removeItem(at: base) }
+        let dir1 = base.appending(path: "A/笔记", directoryHint: .isDirectory)
+        let dir2 = base.appending(path: "B/笔记", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
+        try Data("# 1\n".utf8).write(to: dir1.appending(path: "a.md"))
+        try Data("# 2\n".utf8).write(to: dir2.appending(path: "b.md"))
+        let ws1 = try await store.mountExternalFolder(url: dir1)
+        let ws2 = try await store.mountExternalFolder(url: dir2)
+        _ = store.consumeShiftedWorkspaceNames()
+        XCTAssertNotEqual(ws1.name, ws2.name)
+
+        first.pendingRemoveWorkspace = ws1.name
+        second.removeWorkspace(named: ws1.name)
+        try await waitUntil { store.isFile("\(ws1.name)/b.md") }
+        XCTAssertNil(store.workspace(named: ws2.name), "剩下的那个文件夹顶上来，用了被移除的那个的名字")
+
+        XCTAssertNil(first.pendingRemoveWorkspace, "它问的那个文件夹已经移除了，确认框要收起")
+        // 确认框还在的话（旧实现），点「移除」
+        if let staleName = first.pendingRemoveWorkspace {
+            first.removeWorkspace(named: staleName)
+            try await Task.sleep(for: .milliseconds(400))
+        }
+        XCTAssertTrue(store.isFile("\(ws1.name)/b.md"), "另一个文件夹不能被这个确认框移除")
+    }
+
+    /// 改名、移动、删除广播过来时，哪些请求收起、哪些跟着改、哪些不动。
+    func testRequestsFollowOrCloseWhenTheirPathIsRenamedOrDeleted() async throws {
+        let app = try makeApp()
+        let (shared, win) = (app.shared, app.first)
+        let old = "\(folder)/旧"
+        let new = "\(folder)/新"
+        let inside = "\(old)/文稿.md"
+        let movedInside = "\(new)/文稿.md"
+        let unrelated = "\(folder)/别的.md"
+        let sibling = "\(folder)/旧的.md"   // 只是名字以「旧」开头，不在「旧」里面
+
+        // 问的是一个现有项目的确认框，和补救框：收起
+        func raiseClosingRequests(about path: String) {
+            win.pendingUnsavedClose = PendingUnsavedClose(path: path, retry: {})
+            win.renameRequest = RenameRequest(path: path, isFolder: false)
+            win.pendingDeleteRequest = PendingDeleteRequest(paths: [unrelated, path], isPermanentFallback: false)
+            win.pendingDeleteAppFolder = path
+            win.pendingRemoveWorkspace = path
+            win.pendingMoveConflict = PendingMoveConflict(
+                conflict: MoveConflict(sourcePath: unrelated, destinationFolder: folder, existingPath: unrelated),
+                remainingPaths: [path]
+            )
+        }
+        func assertClosingRequests(open: Bool, _ note: String, line: UInt = #line) {
+            XCTAssertEqual(win.pendingUnsavedClose != nil, open, "补救框：\(note)", line: line)
+            XCTAssertEqual(win.renameRequest != nil, open, "改名：\(note)", line: line)
+            XCTAssertEqual(win.pendingDeleteRequest != nil, open, "删除：\(note)", line: line)
+            XCTAssertEqual(win.pendingDeleteAppFolder != nil, open, "删除根文件夹：\(note)", line: line)
+            XCTAssertEqual(win.pendingRemoveWorkspace != nil, open, "移除外部文件夹：\(note)", line: line)
+            XCTAssertEqual(win.pendingMoveConflict != nil, open, "同名冲突：\(note)", line: line)
+        }
+
+        raiseClosingRequests(about: inside)
+        shared.broadcastPathRewrite(from: old, to: new)
+        assertClosingRequests(open: false, "所在的文件夹改了名")
+
+        raiseClosingRequests(about: inside)
+        shared.broadcastDeletedPrefix(old)
+        assertClosingRequests(open: false, "所在的文件夹删了")
+
+        raiseClosingRequests(about: sibling)
+        shared.broadcastPathRewrite(from: old, to: new)
+        shared.broadcastDeletedPrefix(old)
+        assertClosingRequests(open: true, "改的、删的是别的项目")
+
+        // 同名冲突：来源或者要移进去的文件夹变了就收起；目标里那个同名的没了不收，再回答时按当时的情况重新判断
+        win.pendingMoveConflict = PendingMoveConflict(
+            conflict: MoveConflict(sourcePath: inside, destinationFolder: folder, existingPath: unrelated), remainingPaths: []
+        )
+        shared.broadcastDeletedPrefix(old)
+        XCTAssertNil(win.pendingMoveConflict)
+        win.pendingMoveConflict = PendingMoveConflict(
+            conflict: MoveConflict(sourcePath: unrelated, destinationFolder: old, existingPath: inside), remainingPaths: []
+        )
+        shared.broadcastPathRewrite(from: old, to: new)
+        XCTAssertNil(win.pendingMoveConflict)
+        win.pendingMoveConflict = PendingMoveConflict(
+            conflict: MoveConflict(sourcePath: unrelated, destinationFolder: folder, existingPath: inside), remainingPaths: []
+        )
+        shared.broadcastDeletedPrefix(inside)
+        XCTAssertNotNil(win.pendingMoveConflict)
+        win.pendingMoveConflict = nil
+        win.pendingUnsavedClose = nil
+        win.renameRequest = nil
+        win.pendingDeleteRequest = nil
+        win.pendingDeleteAppFolder = nil
+        win.pendingRemoveWorkspace = nil
+
+        // 标题里不带名字、换个路径照样成立的：改名时跟着改，删除时收起
+        func raiseFollowingRequests() {
+            win.pendingConflictReloadPath = inside
+            win.pendingUTF8ConvertPath = inside
+            win.activeSheet = .outline(inside)
+            win.pendingActiveSheet = .stats(inside)
+            win.setFileClipboard(.cut, path: inside)
+            win.lastOpenedFolder = old
+        }
+        raiseFollowingRequests()
+        shared.broadcastPathRewrite(from: old, to: new)
+        XCTAssertEqual(win.pendingConflictReloadPath, movedInside)
+        XCTAssertEqual(win.pendingUTF8ConvertPath, movedInside)
+        XCTAssertEqual(win.activeSheet, .outline(movedInside))
+        XCTAssertEqual(win.pendingActiveSheet, .stats(movedInside))
+        XCTAssertEqual(win.fileClipboard, FileClipboardItem(operation: .cut, path: movedInside))
+        XCTAssertEqual(win.lastOpenedFolder, new)
+        let moveRequest = MoveRequest(paths: [movedInside, unrelated])
+        win.activeSheet = .movePicker(moveRequest)
+        shared.broadcastPathRewrite(from: new, to: old)
+        guard case .movePicker(let followed) = win.activeSheet else { return XCTFail("移动面板应当还开着") }
+        XCTAssertEqual(followed.paths, [inside, unrelated])
+
+        raiseFollowingRequests()
+        shared.broadcastDeletedPrefix(old)
+        XCTAssertNil(win.pendingConflictReloadPath)
+        XCTAssertNil(win.pendingUTF8ConvertPath)
+        XCTAssertNil(win.activeSheet)
+        XCTAssertNil(win.pendingActiveSheet)
+        XCTAssertNil(win.fileClipboard)
+        XCTAssertEqual(win.lastOpenedFolder, WorkspaceStore.defaultWorkspaceName)
+
+        // 新建到某个文件夹里、找不到的链接、全局替换：不动。回答的时候按当时的文件列表去找，文件夹没了就报错
+        let create = CreateItemRequest(kind: .file, destination: .folder(old), defaultName: "未命名.md")
+        let missing = PendingMissingLink(rawLink: "文稿.md", suggestedPath: inside)
+        let replace = PendingGlobalReplace(needle: "甲", replacement: "乙", filePaths: [inside], matchCount: 1)
+        win.createItemRequest = create
+        win.pendingMissingLocalLink = missing
+        win.pendingGlobalReplace = replace
+        shared.broadcastPathRewrite(from: old, to: new)
+        shared.broadcastDeletedPrefix(old)
+        XCTAssertEqual(win.createItemRequest, create)
+        XCTAssertEqual(win.pendingMissingLocalLink, missing)
+        XCTAssertEqual(win.pendingGlobalReplace, replace)
+    }
+
+    /// 上一条里「不动」的那几个，回答时确实只是报错或者落空，不会把删掉的文件夹建回来、也不会动别的文稿。
+    func testStaleCreateAndReplaceRequestsFailCleanly() async throws {
+        let app = try makeApp()
+        let (store, win) = (app.store, app.first)
+        let sub = try await store.createFolder(in: folder, named: "子文件夹")
+        let doc = try await store.createDocument(in: sub, named: "文稿")
+        let subURL = try XCTUnwrap(store.url(for: sub))
+        try Data("甲甲甲\n".utf8).write(to: try XCTUnwrap(store.url(for: doc)))
+        let create = CreateItemRequest(kind: .file, destination: .folder(sub), defaultName: "未命名.md")
+        let replace = PendingGlobalReplace(needle: "甲", replacement: "乙", filePaths: [doc], matchCount: 3)
+
+        app.second.confirmDelete(PendingDeleteRequest(paths: [sub], isPermanentFallback: true))
+        try await waitUntil { !store.isFolder(sub) }
+
+        win.confirmCreateItem(create, inputName: "新文稿")
+        try await waitUntil { win.pendingErrorAlert != nil }
+        XCTAssertEqual(win.pendingErrorAlert?.title, "新建文稿失败")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: subURL.path), "删掉的文件夹不能被建回来")
+        win.pendingErrorAlert = nil
+
+        win.confirmGlobalReplace(replace)
+        try await waitUntil { win.toastMessage != nil }
+        XCTAssertEqual(win.toastMessage, "已替换0处（共0个文件）")
+        XCTAssertNil(win.pendingErrorAlert)
+    }
+
+    // MARK: - 关掉 iCloud 云盘
+
+    func testTurningOffICloudDriveClosesRequestsAboutCloudItems() async throws {
+        let app = try await makeICloudApp()
+        let (store, shared, win) = (app.store, app.shared, app.win)
+        let cloudDoc = try await store.createDocument(at: .iCloudBuiltIn(WorkspaceStore.defaultWorkspaceName), named: "云端")
+        let localDoc = try await store.createDocument(at: .appDocumentsRoot, named: "本机")
+        XCTAssertTrue(WorkspacePath.isICloudContainerPath(cloudDoc))
+        XCTAssertFalse(WorkspacePath.isICloudContainerPath(localDoc))
+
+        // 云端文稿有冲突（本机没有改动），同标签换文稿时被拦下；随后冲突在别处处理掉了
+        win.openFile(cloudDoc)
+        let session = try await loadedSession(cloudDoc, in: win)
+        session.hasExternalConflict = true
+        win.openFile(localDoc)
+        try await waitUntil { win.pendingUnsavedClose != nil }
+        try await waitUntil { !win.isSavingBeforeClose }
+        session.hasExternalConflict = false
+        win.renameRequest = RenameRequest(path: cloudDoc, isFolder: false)
+        win.pendingDeleteAppFolder = WorkspaceStore.iCloudDefaultWorkspacePath
+
+        let error = await shared.disableICloudDrive()
+        XCTAssertNil(error)
+        XCTAssertFalse(store.isICloudContainerAvailable)
+        XCTAssertEqual(win.currentPage, .startPage)
+        XCTAssertNil(win.pendingUnsavedClose, "云端文稿的会话已经存好关掉，补救框要收起")
+        XCTAssertNil(win.renameRequest)
+        XCTAssertNil(win.pendingDeleteAppFolder)
+
+        // 本机项目的请求不受影响
+        win.renameRequest = RenameRequest(path: localDoc, isFolder: false)
+        win.pendingDeleteRequest = PendingDeleteRequest(paths: [localDoc], isPermanentFallback: false)
+        win.cleanupICloudContainerPaths()
+        XCTAssertEqual(win.renameRequest?.path, localDoc)
+        XCTAssertEqual(win.pendingDeleteRequest?.paths, [localDoc])
+    }
+
+    // MARK: - 工具
+
+    private let folder = WorkspaceStore.defaultWorkspaceName
+
+    private struct App {
+        let store: WorkspaceStore
+        let shared: SharedAppStore
+        let first: WindowModel
+        let second: WindowModel
+    }
+
+    /// 一份全新的磁盘和偏好，上面开两个窗口。
+    private func makeApp(
+        trashItem: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    ) throws -> App {
+        let suite = "mdmde.pendingRequests.\(UUID().uuidString)"
+        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let store = WorkspaceStore(
+            defaults: defaults,
+            documentsDirectoryURL: root.appending(path: "Documents", directoryHint: .isDirectory),
+            trashItem: trashItem
+        )
+        let shared = SharedAppStore(store: store, defaults: defaults)
+        return App(
+            store: store,
+            shared: shared,
+            first: WindowModel(shared: shared, isPrimaryWindow: false),
+            second: WindowModel(shared: shared, isPrimaryWindow: false)
+        )
+    }
+
+    /// iCloud 云盘开着的一份环境（容器是临时目录里的假容器），「斟酌笔记」已经建好。
+    private func makeICloudApp() async throws -> (store: WorkspaceStore, shared: SharedAppStore, win: WindowModel) {
+        let suite = "mdmde.pendingRequests.icloud.\(UUID().uuidString)"
+        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let container = root.appending(path: "Container", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: container.appending(path: "Documents", directoryHint: .isDirectory), withIntermediateDirectories: true
+        )
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let store = WorkspaceStore(
+            defaults: defaults,
+            documentsDirectoryURL: root.appending(path: "LocalDocuments", directoryHint: .isDirectory),
+            initialICloudState: .disabledByUser,
+            evictICloudDirectory: { _ in }
+        )
+        let sync = ICloudSyncService(
+            startsMetadataQuery: false,
+            defaults: defaults,
+            hasIdentityToken: { true },
+            containerResolver: { _ in container }
+        )
+        let shared = SharedAppStore(store: store, defaults: defaults, iCloudSync: sync)
+        let win = WindowModel(shared: shared, isPrimaryWindow: false)
+        win.enableICloudDrive()
+        try await waitUntil { store.isICloudContainerAvailable && store.hasICloudDefaultWorkspace }
+        return (store, shared, win)
+    }
+
+    private func loadedSession(_ path: String, in win: WindowModel) async throws -> DocumentSession {
+        let session = try XCTUnwrap(win.documentSession(for: path))
+        try await waitUntil { session.isLoaded }
+        return session
+    }
+
+    private func waitUntil(
+        timeout: TimeInterval = 5,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ condition: () -> Bool
+    ) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            if Date() > deadline {
+                XCTFail("等待超时", file: file, line: line)
+                throw CancellationError()
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+}

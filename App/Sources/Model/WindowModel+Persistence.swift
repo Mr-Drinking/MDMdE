@@ -19,12 +19,10 @@ private struct SavedTabsPayload: Codable {
 extension WindowModel {
     // MARK: 跨窗口引用更新
 
+    /// 文稿、文件夹被改名、移走以后（`SharedAppStore.broadcastPathRewrite`）改本窗口里记着的路径。
     func rewriteWindowReferences(from oldPrefix: String, to newPrefix: String) {
-        // 等用户回答的补救框绑着旧路径（重试也按旧路径核对）：文稿在别处被改名、挪了位置以后它就对不上了，收起来。
-        // 没保存的文字还在跟着换了路径的会话里，用户再关一次会按新路径重新问
-        if let pending = pendingUnsavedClose, WorkspacePathMigration.matches(pending.path, prefix: oldPrefix) {
-            pendingUnsavedClose = nil
-        }
+        // 补救框也在里面：它的重试按旧路径核对，对不上了。没保存的文字还在跟着换了路径的会话里，用户再关一次会按新路径重新问
+        dismissRequests(about: { WorkspacePathMigration.matches($0, prefix: oldPrefix) })
         for i in tabs.indices {
             tabs[i].historyEntries = tabs[i].historyEntries.map { entry in
                 if case .document(let p) = entry.page,
@@ -91,6 +89,33 @@ extension WindowModel {
         }
     }
 
+    /// 收起问的是这些路径的请求：改名、删除、移除外部文件夹、同名冲突的确认框，和离不开文稿时的补救框。
+    ///
+    /// 这几个问的都是一个现有的项目，标题或说明里写着它的名字。它被改名、移走、删掉以后，照旧路径做下去要么落空，
+    /// 要么落到后来占了这个路径的另一个项目上（替换进来的同名文稿、顶了名字的另一个外部文件夹），所以这次提问作废，
+    /// 用户在文件列表里看到变化以后再发起。
+    ///
+    /// 不在这里的（修复重构计划 3C 逐个定的）：
+    /// - 「重新载入磁盘版本」「转成 UTF-8」、大纲、统计、移动面板、文件列表的剪贴板：标题里不带名字，换个路径照样成立，
+    ///   改名时跟着改（`rewriteWindowReferences`），删除时各自收起；
+    /// - 新建、导入到某个文件夹，找不到的链接，全局替换：回答的时候按当时的文件列表去找，文件夹没了就报错，文稿没了就跳过，
+    ///   不会动到别的项目；
+    /// - `revealTarget`、`pendingFindPath`：只留一小会儿，用的时候核对过。
+    private func dismissRequests(about isAffected: (String) -> Bool) {
+        if let pending = pendingUnsavedClose, isAffected(pending.path) { pendingUnsavedClose = nil }
+        if let request = renameRequest, isAffected(request.path) { renameRequest = nil }
+        if let request = pendingDeleteRequest, request.paths.contains(where: isAffected) { pendingDeleteRequest = nil }
+        if let path = pendingDeleteAppFolder, isAffected(path) { pendingDeleteAppFolder = nil }
+        if let name = pendingRemoveWorkspace, isAffected(name) { pendingRemoveWorkspace = nil }
+        // 同名冲突：要移的项目、要移进去的文件夹变了才收。目标里那个同名的没了不收，回答时移动会按当时的情况重新判断
+        if let pending = pendingMoveConflict,
+           isAffected(pending.conflict.sourcePath) || isAffected(pending.conflict.destinationFolder)
+            || pending.remainingPaths.contains(where: isAffected)
+        {
+            pendingMoveConflict = nil
+        }
+    }
+
     private func sheetMatches(_ sheet: ActiveSheet, predicate: (String) -> Bool) -> Bool {
         switch sheet {
         case .settings:
@@ -102,8 +127,11 @@ extension WindowModel {
         }
     }
 
+    /// 文稿、文件夹被删掉、被替换掉，或者外部文件夹被移除以后（`SharedAppStore.broadcastDeletedPrefix`）清掉本窗口里指着它的引用。
+    /// 调用之前这些路径下的会话已经存好关掉（存不进的话那次文件操作会被挡住），所以补救框也没有对象了，一起收起。
     func cleanupWindowDeletedPrefix(_ prefix: String) {
         let matches: (String) -> Bool = { WorkspacePathMigration.matches($0, prefix: prefix) }
+        dismissRequests(about: matches)
         for i in tabs.indices {
             let previousPage = tabs[i].currentPage
             tabs[i].historyEntries = tabs[i].historyEntries.map { entry in
@@ -138,8 +166,10 @@ extension WindowModel {
         if let p = pendingUTF8ConvertPath, matches(p) { pendingUTF8ConvertPath = nil }
     }
 
+    /// iCloud 云盘关掉或者换了 Apple 账号以后清掉本窗口里指着云端项目的引用。云端文稿的会话这时已经关掉了。
     func cleanupICloudContainerPaths() {
         pendingQuickLookTask?.cancel()
+        dismissRequests(about: WorkspacePath.isICloudContainerPath)
         if let sheet = activeSheet, sheetReferencesICloud(sheet) {
             activeSheet = nil
         }

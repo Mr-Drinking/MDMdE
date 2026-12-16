@@ -629,7 +629,16 @@ extension WindowModel {
     func resolveUnsavedClose(_ request: PendingUnsavedClose, keepCopy: Bool) {
         pendingUnsavedClose = nil
         Task {
-            if keepCopy, let session = sessions.existingSession(for: request.path) {
+            if keepCopy {
+                // 会话已经不在了（文稿在别处被删、被移走，会话存好关掉了）：没有东西可以另存。说清楚，不接着往下做，
+                // 免得用户以为存下了。正常情况下走不到这里：这篇文稿被改名、删掉时补救框已经收起（WindowModel+Persistence.swift）
+                guard let session = sessions.existingSession(for: request.path) else {
+                    showError(
+                        title: "无法另存",
+                        message: "“\(WorkspacePath.name(of: request.path))”已经关闭，没有可以另存的改动。"
+                    )
+                    return
+                }
                 guard let copyName = await session.saveCopyOfCurrentText(into: store.externalDocumentsFolderURL) else {
                     showError(title: "无法另存", message: "没能把改动存进“外部文稿”，请检查磁盘空间后再试。标签页没有关。")
                     return

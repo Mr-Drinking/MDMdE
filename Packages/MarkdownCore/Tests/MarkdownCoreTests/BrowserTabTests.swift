@@ -40,6 +40,32 @@ final class BrowserTabTests: XCTestCase {
         XCTAssertEqual(TabHistoryEntry.startPage, entry(.startPage, .edit))
     }
 
+    // MARK: 空的起始页
+
+    /// 停在起始页、没有可以后退的记录才算空的（修复重构计划 3E-6 补：从文件列表打开和「打开这篇文稿」共用这一条）。
+    func testEmptyStartPageIsAStartPageWithNothingToGoBackTo() {
+        XCTAssertTrue(BrowserTab().isEmptyStartPage, "新开的标签页")
+        XCTAssertFalse(BrowserTab(page: .document("甲.md")).isEmptyStartPage, "停在文稿上的，没有可以后退的记录也不算")
+
+        // 开过的文稿被删了，那一页换成了起始页：停在起始页，但能后退，不算空的
+        var reverted = BrowserTab()
+        reverted.navigate(to: .document("甲.md"), display: .edit)
+        XCTAssertFalse(reverted.isEmptyStartPage)
+        reverted.removeDocuments { $0 == "甲.md" }
+        XCTAssertEqual(reverted.currentPage, .startPage)
+        XCTAssertTrue(reverted.canGoBackInHistory)
+        XCTAssertFalse(reverted.isEmptyStartPage)
+
+        // 后退回到最前面的起始页：只看能不能后退，前进的记录不算（从文件列表打开时原来就是这样判断的）
+        var wentBack = BrowserTab()
+        wentBack.navigate(to: .document("甲.md"), display: .preview)
+        var history = wentBack.history
+        XCTAssertTrue(history.goBack())
+        wentBack.history = history
+        XCTAssertTrue(wentBack.canGoForwardInHistory)
+        XCTAssertTrue(wentBack.isEmptyStartPage)
+    }
+
     // MARK: 按映射改路径
 
     func testRewriteChangesHistoryAndForwardStackButNothingElse() {

@@ -196,8 +196,8 @@ extension WindowModel {
     func openFileFromFileTree(_ path: String) {
         switch fileTreeOpenBehavior {
         case .newTab:
-            let canReuseEmptyStartPage = (currentPage == .startPage && !currentTab.canGoBackInHistory)
-            openFile(path, display: .edit, inNewTab: !canReuseEmptyStartPage)
+            // 当前页是空的起始页就用掉它（「打开这篇文稿」也用这一条判断）
+            openFile(path, display: .edit, inNewTab: !currentTab.isEmptyStartPage)
         case .replaceCurrent:
             openFile(path, display: .edit, inNewTab: false)
         }
@@ -306,10 +306,11 @@ extension WindowModel {
     }
 
     /// 文件操作被这篇文稿挡下以后，提示框上的「打开这篇文稿」（修复重构计划 3E-6 第 2 件）：本窗口已经有标签页开着它
-    /// 就切过去（它就在当前页就留在这里），没有就新开一个标签页，原来的当前页不动。
+    /// 就切过去（它就在当前页就留在这里）。没有的话，当前页是一张空的起始页就在这一页打开，和从文件列表打开时用掉它
+    /// 是同一条判断（`BrowserTab.isEmptyStartPage`，3E-6 补，作者 2026-12-17 定）；不是就新开一个标签页，原来的当前页不动。
     ///
     /// 挡住的会话可能开在别的窗口里，也可能已经不在任何标签页上、只是还留在会话池里（关不掉的会话不会被修剪掉）。
-    /// 新标签页显示的都是池里那个会话，带着没存的字、横幅和冲突提示，不从磁盘重新读一份（`documentSession(for:)` 取的就是它）。
+    /// 打开的都是池里那个会话，带着没存的字、横幅和冲突提示，不从磁盘重新读一份（`documentSession(for:)` 取的就是它）。
     /// 和原件断开了的（在别处被删、iCloud 用不了），文件列表里可能已经没有它，也照样打开，所以不走 `openFile` 的那些检查。
     /// 会话已经不在了（这期间在别处处理掉了）就按平常的打开走，文件也不在了就提示找不到。
     /// 在设置页里关 iCloud 云盘被挡下时，提示框挂在设置页上：先收起设置再打开。
@@ -324,11 +325,23 @@ extension WindowModel {
             selectTab(existing.id)
             return
         }
+        let usesCurrentTab = currentTab.isEmptyStartPage
         guard sessions.existingSession(for: path) != nil else {
             if store.isFile(path) {
-                openFile(path, inNewTab: true)
+                openFile(path, inNewTab: !usesCurrentTab)
             } else {
                 showToast("找不到文稿“\(WorkspacePath.name(of: path))”")
+            }
+            return
+        }
+        if usesCurrentTab {
+            // 和从文件列表在空的起始页上打开走同一笔导航：起始页上没有要先安顿的文稿，当场换页
+            collapsePersistentFileSheet()
+            leaveCurrentDocumentIfNeeded { tabIndex in
+                withAnimation(.snappy(duration: 0.22)) {
+                    self.tabs[tabIndex].navigate(to: .document(path), display: .edit)
+                    self.tabs[tabIndex].pathForwardStack.removeAll()
+                }
             }
             return
         }

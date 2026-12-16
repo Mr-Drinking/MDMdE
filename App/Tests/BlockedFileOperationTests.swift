@@ -7,7 +7,7 @@ import XCTest
 @testable import MDMdE
 
 /// 文件操作被打开着的文稿挡下时，说清是哪一篇、为什么，提示框上能直接打开它（修复重构计划 3E-6 第 2 件）。
-/// 和原件断开的文稿另存副本以后不再挡（3E-6 补）。
+/// 和原件断开的文稿另存副本以后不再挡；「打开这篇文稿」时当前页是空的起始页，就在这一页打开（都是 3E-6 补）。
 ///
 /// 挡住的原因（`PendingUnsavedClose.Reason`）：有冲突没处理、改动存不进原文件、原件在别处被删了还有没存的改动，
 /// 和 iCloud 用不了时锁住的。最后一种要 iCloud 的环境，在 `ICloudUnsavedChangesTests` 里。
@@ -137,8 +137,8 @@ final class BlockedFileOperationTests: XCTestCase {
     // MARK: - 打开这篇文稿
 
     /// 「打开这篇文稿」：本窗口已经有标签页开着它就切过去，不多开；它就在当前页就留在这里。
-    /// 没有标签页开着它（会话只留在池里）就新开一个标签页，原来的当前页不动；新标签页显示的是池里那个会话，
-    /// 带着冲突，不是从磁盘重新读一份。
+    /// 没有标签页开着它（会话只留在池里）、当前页又是别的文稿，就新开一个标签页，原来的当前页不动；新标签页显示的是池里那个会话，
+    /// 带着冲突，不是从磁盘重新读一份。当前页是空的起始页的见 `testOpenBlockingDocumentUsesAnEmptyStartPage`。
     func testOpenBlockingDocumentSwitchesToItsTabOrOpensANewOne() async throws {
         let app = try makeApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
@@ -200,7 +200,8 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertEqual(sessionC.currentText, textInSession, "不是从磁盘重新读的")
     }
 
-    /// 挡住的那篇开在另一个窗口里：在这个窗口新开一个标签页，显示的是同一个会话，带着没存的字和冲突，不从磁盘重新读。
+    /// 挡住的那篇开在另一个窗口里：在这个窗口打开，显示的是同一个会话，带着没存的字和冲突，不从磁盘重新读。
+    /// 这个窗口的当前页是空的起始页就在这一页打开（作者 2026-12-17 定），是别的页就新开一个标签页、原来那一页不动。
     /// 原件已在别处被删、文件列表里已经没有它的，也照样打开。
     func testOpenBlockingDocumentShownInAnotherWindow() async throws {
         let app = try makeApp()
@@ -221,30 +222,31 @@ final class BlockedFileOperationTests: XCTestCase {
         try await deleteBehind(deleted, store: store)
         let firstStartTab = first.selectedID
 
-        // 第一个窗口里删甲所在的文件夹：挡下，打开甲
+        // 第一个窗口里删甲所在的文件夹：挡下，打开甲。这个窗口只有一个空的起始页：就在这一页打开
         first.confirmDelete(PendingDeleteRequest(paths: [conflictFolder], isPermanentFallback: false))
         let deleteAlert = try await alert(titled: "删除失败", in: first)
         XCTAssertEqual(deleteAlert.blockingDocument, conflictDoc)
         first.pendingErrorAlert = nil
         first.openBlockingDocument(conflictDoc)
-        XCTAssertEqual(first.tabs.count, 2, "在这个窗口新开一个标签页")
+        XCTAssertEqual(first.tabs.count, 1, "用掉空的起始页，不另开")
+        XCTAssertEqual(first.selectedID, firstStartTab)
         XCTAssertEqual(first.currentDocument, conflictDoc)
-        XCTAssertEqual(first.tabs.first { $0.id == firstStartTab }?.currentPage, .startPage, "原来的当前页不动")
         XCTAssertTrue(first.documentSession(for: conflictDoc) === conflicted, "是第二个窗口里那个会话")
         XCTAssertEqual(conflicted.currentText, "第二个窗口里没存的字。")
         XCTAssertTrue(conflicted.hasExternalConflict)
         XCTAssertEqual(store.readTextFromDisk(at: conflictDoc), "别处的版本。\n", "磁盘上的没动")
         XCTAssertTrue(second.tabs.contains { $0.documentPath == conflictDoc }, "第二个窗口里照样开着")
 
-        // 第一个窗口里移动乙所在的文件夹：挡下；乙已经不在文件列表里了，照样打开
+        // 第一个窗口里移动乙所在的文件夹：挡下；乙已经不在文件列表里了，照样打开。当前页是甲：新开一个标签页
         first.move(paths: [deletedFolder], toFolder: target)
         let moveAlert = try await alert(titled: "移动失败", in: first)
         XCTAssertEqual(moveAlert.blockingDocument, deletedDoc)
         first.pendingErrorAlert = nil
         XCTAssertFalse(store.isFile(deletedDoc))
         first.openBlockingDocument(deletedDoc)
-        XCTAssertEqual(first.tabs.count, 3)
+        XCTAssertEqual(first.tabs.count, 2, "当前页不是空的起始页：新开一个标签页")
         XCTAssertEqual(first.currentDocument, deletedDoc)
+        XCTAssertEqual(first.tabs.first { $0.id == firstStartTab }?.documentPath, conflictDoc, "原来的当前页不动")
         XCTAssertTrue(first.documentSession(for: deletedDoc) === deleted, "是第二个窗口里那个会话")
         XCTAssertEqual(deleted.currentText, "删之前没存的字。")
         XCTAssertEqual(deleted.detachment, .deletedRemotely, "删除横幅照样显示")
@@ -279,6 +281,129 @@ final class BlockedFileOperationTests: XCTestCase {
         win.openBlockingDocument("\(folder)/没有这篇.md")
         XCTAssertEqual(win.tabs.count, tabCount, "找不到就不新开")
         XCTAssertEqual(win.toastMessage, "找不到文稿“没有这篇.md”")
+    }
+
+    /// 当前页是一张空的起始页（停在起始页、没有可以后退的记录，前进的记录不算；和从文件列表打开时用掉它是同一条判断）：
+    /// 「打开这篇文稿」就在这一页打开，不另开新标签页（作者 2026-12-17 定）。只留在池里的会话照样是池里那个，带着冲突，
+    /// 不从磁盘重新读；会话已经不在了、按平常的打开走的，也用掉这一页。和从文件列表打开时一样，路径「前进」栈清掉；
+    /// 设置页照样先收起，窄屏的文件面板照样收到最低一档。
+    func testOpenBlockingDocumentUsesAnEmptyStartPage() async throws {
+        let app = try makeApp()
+        let (store, shared, win) = (app.store, app.shared, app.first)
+        let docA = try await store.createDocument(in: folder, named: "甲")
+        let docB = try await store.createDocument(in: folder, named: "乙")
+        let docC = try await store.createDocument(in: folder, named: "丙")
+        let docD = try await store.createDocument(in: folder, named: "丁")
+
+        // 甲在第一个标签页上开过又换成乙：会话照规矩留在非活跃的缓存里，没有标签页指着它；之后来了冲突版本
+        win.openFile(docA)
+        let sessionA = try await loadedSession(docA, in: win)
+        let tabB = win.selectedID
+        win.openFile(docB)
+        try await waitUntil { win.currentDocument == docB }
+        XCTAssertTrue(shared.sessions.rawSession(for: docA) === sessionA, "会话还留在池里")
+        let textInSession = sessionA.currentText
+        sessionA.hasExternalConflict = true
+        // 磁盘上换成别的字（不通知会话）：要是从磁盘重新读一份，读到的就是这一句
+        try Data("磁盘上后来的字。\n".utf8).write(to: sessionA.fileURL, options: .atomic)
+
+        // 新开一个标签页，按钮是「返回路径上一级」（默认）：开过丙，点「<」退到丙所在的文件夹（窄屏的文件面板拉起来），
+        // 再从边缘侧滑回到起始页。这一页停在起始页、不能后退（还能前进），是空的起始页；路径「前进」栈里还留着丙
+        win.newTab(animated: false)
+        let startTab = win.selectedID
+        win.navBehavior = .parentPath
+        win.openFile(docC)
+        _ = try await loadedSession(docC, in: win)
+        win.tapBack(usesSidebar: false)
+        win.goBackAlongTrail()
+        XCTAssertEqual(win.currentPage, .startPage)
+        XCTAssertFalse(win.currentTab.canGoBackInHistory)
+        XCTAssertEqual(win.currentTab.pathForwardStack, [docC])
+        XCTAssertTrue(win.isFileSheetExpanded)
+
+        // 在这里删甲：挡下；设置页开着的时候点「打开这篇文稿」
+        win.confirmDelete(PendingDeleteRequest(paths: [docA], isPermanentFallback: false))
+        let deleteAlert = try await alert(titled: "删除失败", in: win)
+        XCTAssertEqual(deleteAlert.blockingDocument, docA)
+        win.pendingErrorAlert = nil
+        win.activeSheet = .settings
+        win.openBlockingDocument(docA)
+        XCTAssertEqual(win.tabs.count, 2, "就在空的起始页上打开，不另开")
+        XCTAssertEqual(win.selectedID, startTab, "还是原来的当前页")
+        XCTAssertEqual(win.currentDocument, docA)
+        XCTAssertTrue(win.documentSession(for: docA) === sessionA, "显示的是池里那个会话")
+        XCTAssertTrue(sessionA.hasExternalConflict, "冲突还在，横幅照样显示")
+        XCTAssertEqual(sessionA.currentText, textInSession, "不是从磁盘重新读的")
+        XCTAssertEqual(win.currentTab.pathForwardStack, [], "路径「前进」栈清掉，和从文件列表打开的一样")
+        XCTAssertNil(win.activeSheet, "设置页先收起")
+        XCTAssertFalse(win.isFileSheetExpanded, "窄屏的文件面板收到最低一档")
+        XCTAssertEqual(win.tabs.first { $0.id == tabB }?.documentPath, docB, "别的标签页不动")
+
+        // 会话已经不在了、文件还在（这期间在别处处理掉了）：按平常的打开走，同样用掉空的起始页
+        XCTAssertNil(shared.sessions.rawSession(for: docD))
+        win.newTab(animated: false)
+        let emptyTab = win.selectedID
+        win.openBlockingDocument(docD)
+        XCTAssertEqual(win.tabs.count, 3, "就在空的起始页上打开，不另开")
+        XCTAssertEqual(win.selectedID, emptyTab, "还是原来的当前页")
+        XCTAssertEqual(win.currentDocument, docD)
+        _ = try await loadedSession(docD, in: win)
+    }
+
+    /// 当前页不是空的起始页，就照旧新开一个标签页、原来那一页不动（改之前就是这样，钉住）：
+    /// 停在起始页、但能后退的（这一页开过的文稿被删了，那一页换成了起始页）不算空的，和从文件列表打开时的判断一样；
+    /// 当前页是文稿的，没有可以后退的记录也新开。
+    func testOpenBlockingDocumentOpensANewTabUnlessTheStartPageIsEmpty() async throws {
+        let app = try makeApp()
+        let (store, win) = (app.store, app.first)
+        let gone = try await store.createDocument(in: folder, named: "甲")
+        let docB = try await store.createDocument(in: folder, named: "乙")
+        let docC = try await store.createDocument(in: folder, named: "丙")
+
+        // 起始页上开过甲，甲被删了：这一页换回起始页，但能后退
+        win.openFile(gone)
+        _ = try await loadedSession(gone, in: win)
+        let startTab = win.selectedID
+        win.confirmDelete(PendingDeleteRequest(paths: [gone], isPermanentFallback: true))
+        try await waitUntil { !store.isFile(gone) && win.currentPage == .startPage }
+        XCTAssertTrue(win.currentTab.canGoBackInHistory)
+        win.openBlockingDocument(docB)
+        XCTAssertEqual(win.tabs.count, 2, "停在起始页但能后退的不算空的：新开一个标签页")
+        XCTAssertEqual(win.currentDocument, docB)
+        XCTAssertEqual(win.tabs.first { $0.id == startTab }?.currentPage, .startPage, "原来那一页不动")
+
+        // 当前页是乙（新开的标签页，没有可以后退的记录）：新开一个标签页
+        let tabB = win.selectedID
+        XCTAssertFalse(win.currentTab.canGoBackInHistory)
+        win.openBlockingDocument(docC)
+        XCTAssertEqual(win.tabs.count, 3, "当前页是文稿：新开一个标签页")
+        XCTAssertEqual(win.currentDocument, docC)
+        XCTAssertEqual(win.tabs.first { $0.id == tabB }?.documentPath, docB, "原来那一页不动")
+    }
+
+    /// 从文件列表打开（设成「新建标签页」时）和「打开这篇文稿」判断空的起始页用的是同一条（`BrowserTab.isEmptyStartPage`）：
+    /// 空的起始页用掉，停在起始页但能后退的新开一个标签页。从文件列表打开改之前就是这样，钉住。
+    func testOpeningFromTheFileListUsesTheSameEmptyStartPageRule() async throws {
+        let app = try makeApp()
+        let (store, win) = (app.store, app.first)
+        let gone = try await store.createDocument(in: folder, named: "甲")
+        let doc = try await store.createDocument(in: folder, named: "乙")
+        win.fileTreeOpenBehavior = .newTab
+        let startTab = win.selectedID
+
+        win.openFileFromFileTree(gone)
+        XCTAssertEqual(win.tabs.count, 1, "空的起始页用掉")
+        XCTAssertEqual(win.selectedID, startTab)
+        XCTAssertEqual(win.currentDocument, gone)
+        _ = try await loadedSession(gone, in: win)
+
+        // 甲被删了：这一页换回起始页，但能后退，不算空的
+        win.confirmDelete(PendingDeleteRequest(paths: [gone], isPermanentFallback: true))
+        try await waitUntil { !store.isFile(gone) && win.currentPage == .startPage }
+        win.openFileFromFileTree(doc)
+        XCTAssertEqual(win.tabs.count, 2, "停在起始页但能后退的不算空的：新开一个标签页")
+        XCTAssertEqual(win.currentDocument, doc)
+        XCTAssertEqual(win.tabs.first { $0.id == startTab }?.currentPage, .startPage, "原来那一页不动")
     }
 
     // MARK: - 另存副本以后（修复重构计划 3E-6 补）

@@ -1,0 +1,711 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+// 每个窗口自己的状态与操作（ADR-006 / ADR-007）：标签页列表、选中项、最近关闭、快速打开与全文搜索、面板/弹窗与轻提示状态，
+// 支持多窗口同时浏览不同文档。跨窗口共享的部分在 SharedAppStore.swift。
+//
+// 这个文件放存储属性、生命周期、当前标签页的派生属性、弹窗互斥和共享；其余操作按职责放在扩展里：
+//   · WindowModel+Tabs.swift：选中、新建、复制、重排、重新打开标签页，总览用的截图，预览与查找，标签页的标题；
+//   · WindowModel+Navigation.swift：后退前进、打开文稿和链接，离开文稿、关标签页之前先把文稿存好的事务；
+//   · WindowModel+Search.swift：路径直达、全文搜索、全局替换；
+//   · WindowModel+FileOperations.swift：新建、导入、拷贝剪切粘贴、改名、移动、删除；
+//   · WindowModel+Persistence.swift：路径变了以后改本窗口里的引用，存取上次的标签页。
+// 改名/移动/删除/卸载工作区前均先 await 会话保存与关闭，所有写盘走 NSFileCoordinator，绝不写回旧路径复活文件。
+
+import Foundation
+import MarkdownCore
+import Observation
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+// MARK: - 按窗口独立的状态与操作模型
+
+@Observable
+final class WindowModel {
+    /// 窄屏常驻文件面板最低一档的高度：只露出拖动条和底部的控制栏（实验 08，作者定 80pt）。
+    static let collapsedFileSheetHeight: CGFloat = 80
+    static let collapsedFileSheetDetent = PresentationDetent.height(collapsedFileSheetHeight)
+
+    let windowID: UUID
+    let shared: SharedAppStore
+    private var persistsPrimaryTabs: Bool
+
+    var isPrimaryTabPersistence: Bool { persistsPrimaryTabs }
+
+    func promoteToPrimaryTabPersistence() {
+        persistsPrimaryTabs = true
+        saveTabs()
+    }
+
+    weak var windowScene: UIWindowScene?
+
+    var store: WorkspaceStore { shared.store }
+    var sessions: DocumentSessionPool { shared.sessions }
+
+    var editorPreferences: EditorPreferences {
+        get { shared.editorPreferences }
+        set { shared.editorPreferences = newValue }
+    }
+    var previewMode: PreviewMode {
+        get { shared.previewMode }
+        set { shared.previewMode = newValue }
+    }
+    var navBehavior: NavButtonBehavior {
+        get { shared.navBehavior }
+        set { shared.navBehavior = newValue }
+    }
+    var fileTreeOpenBehavior: FileTreeOpenBehavior {
+        get { shared.fileTreeOpenBehavior }
+        set { shared.fileTreeOpenBehavior = newValue }
+    }
+    var opensFileLinksInNewTab: Bool {
+        get { shared.opensFileLinksInNewTab }
+        set { shared.opensFileLinksInNewTab = newValue }
+    }
+
+    var alwaysShowTabStripOnWide: Bool {
+        get { shared.alwaysShowTabStripOnWide }
+        set { shared.alwaysShowTabStripOnWide = newValue }
+    }
+    var imagePasteFormat: ImagePasteFormat {
+        get { shared.imagePasteFormat }
+        set { shared.imagePasteFormat = newValue }
+    }
+    var defaultCreateLocation: DefaultCreateLocation {
+        get { shared.defaultCreateLocation }
+        set { shared.defaultCreateLocation = newValue }
+    }
+    /// 是否允许将默认新建位置设为 iCloud（仅在专属 iCloud 容器可用时开放）。
+    var canCreateInICloud: Bool {
+        store.isICloudContainerAvailable
+    }
+    /// 当前实际生效的默认新建位置：iCloud 不可用或已关闭时始终落回本地。
+    var effectiveDefaultCreateLocation: DefaultCreateLocation {
+        canCreateInICloud ? defaultCreateLocation : .local
+    }
+    var copyPathStyle: CopyPathStyle {
+        get { shared.copyPathStyle }
+        set { shared.copyPathStyle = newValue }
+    }
+    var syncsPreferencesWithICloud: Bool {
+        get { shared.syncsPreferencesWithICloud }
+        set { shared.syncsPreferencesWithICloud = newValue }
+    }
+
+    /// 偏好同步等用户拿主意的事（差异选择、超时、换号提示）。设置面板开着时由它来弹，否则由主界面弹。
+    var preferencesSyncPrompt: SharedAppStore.PreferencesSyncPrompt? { shared.preferencesSyncPrompt }
+    var isConfirmingPreferencesSync: Bool { shared.isConfirmingPreferencesSync }
+    func resolvePreferencesSync(_ choice: CloudPreferencesSync.InitialSyncChoice) { shared.resolvePreferencesSync(choice) }
+    func retryPreferencesSync() { shared.retryPreferencesSync() }
+    func startPreferencesSyncFromLocal() { shared.startPreferencesSyncFromLocal() }
+    func acknowledgePreferencesSyncPrompt(_ prompt: SharedAppStore.PreferencesSyncPrompt) {
+        shared.acknowledgePreferencesSyncPrompt(prompt)
+    }
+    var isICloudDriveEnabled: Bool {
+        shared.isICloudDriveEnabled
+    }
+    var isDisablingICloudDrive: Bool {
+        shared.isDisablingICloudDrive
+    }
+    var iCloudState: ICloudAvailabilityState {
+        shared.iCloudState
+    }
+
+    func enableICloudDrive() {
+        shared.enableICloudDrive()
+    }
+
+    func disableICloudDrive() async -> Error? {
+        await shared.disableICloudDrive()
+    }
+
+    func displayPath(of path: String) -> String {
+        store.displayPath(of: path)
+    }
+
+    func displayParent(of path: String) -> String {
+        store.displayParent(of: path)
+    }
+
+    func copyablePath(of path: String) -> String {
+        WorkspacePath.copyablePath(
+            of: path,
+            scopePrefix: store.displayScopePrefix(for: path),
+            style: copyPathStyle
+        )
+    }
+    var expanded: Set<String> {
+        get { shared.expanded }
+        set { shared.expanded = newValue }
+    }
+    var favorites: [String] {
+        get { shared.favorites }
+        set { shared.favorites = newValue }
+    }
+    var recent: [String] {
+        get { shared.recent }
+        set { shared.recent = newValue }
+    }
+
+    // MARK: 本窗口标签页与历史（独立状态，支持多窗口同时浏览不同文档）
+
+    var tabs: [BrowserTab] = [] {
+        didSet { saveTabs() }
+    }
+
+    var selectedID: UUID {
+        didSet { saveTabs() }
+    }
+
+    var recentlyClosed: [BrowserTab] = [] {
+        didSet { saveTabs() }
+    }
+
+    var revealTarget: String?
+    /// 文件列表里高亮的那一行（修复重构计划 2B，Q1）。外接键盘的上下方向键只移动它，按回车才打开；
+    /// 点按某一行时跟到那一行，当前文稿变了（打开别的文稿、切标签页、改名、删除）时回到当前文稿（`FileTreePanel`）
+    var fileTreeHighlight: String?
+    var lastOpenedFolder: String = ""
+
+    /// 焦点在文件列表里时按回车：打开高亮的那一篇（修复重构计划 2B，Q1）。没有高亮、高亮的已经不是文件时什么都不做，返回 false。
+    @discardableResult
+    func openFileTreeHighlight() -> Bool {
+        guard let path = fileTreeHighlight, store.isFile(path) else { return false }
+        openFileFromFileTree(path)
+        return true
+    }
+
+    // MARK: 界面交互状态
+
+    var quickOpenMode: QuickOpenMode = .files
+    var isAddressEditing = false
+    var pendingFindPath: String?
+    var addressQuery = ""
+    var addressOriginal = ""
+    var searchHits: [TextHit] = []
+    var isSearchingText = false
+    var isPreparingGlobalReplace = false
+
+    /// 窄屏常驻文件底栏 sheet 及其当前高度档位；宽屏侧边栏可见性。
+    var showsOverview = false {
+        didSet { if showsOverview { dismissKeyboard() } }
+    }
+    var fileTreeDetent: PresentationDetent = WindowModel.collapsedFileSheetDetent
+    var columnVisibility: NavigationSplitViewVisibility
+    /// 横屏手机（紧凑高度）的浮层边栏开合，默认收起，不写进 iPad 的记忆。
+    var compactHeightSidebarVisibility: NavigationSplitViewVisibility = .detailOnly
+
+    /// 边栏此刻是否展开（顶栏边栏按钮的朗读用）：紧凑高度看浮层边栏，否则看 iPad 记住的状态。
+    func isSidebarShown(compactHeight: Bool) -> Bool {
+        (compactHeight ? compactHeightSidebarVisibility : columnVisibility) != .detailOnly
+    }
+
+    var activeSheet: ActiveSheet?
+    /// 窄屏常驻文件面板退场后再弹出的顶层表单（设置、大纲、统计、移动）：不挂在常驻面板上，转屏时不消失重现。
+    var pendingActiveSheet: ActiveSheet?
+    /// 窄屏常驻文件面板当前是否挂载在视图层级中（由 WorkspaceShell 维护）。
+    @ObservationIgnored var isPersistentSheetMounted = false
+    var createItemRequest: CreateItemRequest?
+    var renameRequest: RenameRequest?
+    var pendingMoveConflict: PendingMoveConflict?
+    var pendingDeleteRequest: PendingDeleteRequest?
+    var pendingRemoveWorkspace: String?
+    var pendingDeleteAppFolder: String?
+    var pendingExternalURL: URL?
+    var pendingMissingLocalLink: PendingMissingLink?
+    var pendingGlobalReplace: PendingGlobalReplace?
+    var pendingErrorAlert: PendingErrorAlert?
+    var pendingUnsavedClose: PendingUnsavedClose?
+    /// 文稿内冲突「重新载入磁盘版本」确认弹窗目标路径（挂在 WindowModals，避免和窄屏常驻文件面板抢呈现层级）。
+    var pendingConflictReloadPath: String?
+    /// 文稿内非 UTF-8「转为 UTF-8 并编辑」确认弹窗目标路径（挂在 WindowModals）。
+    var pendingUTF8ConvertPath: String?
+    /// 关外部文稿的标签页前正在存盘：存不进时紧接着要问「改动存不进」，这段时间常驻文件面板不随键盘收起而弹出
+    private(set) var isSavingBeforeClose = false
+    /// 系统共享表单正在准备或显示：钉住窄屏常驻文件面板，免得共享扩展里弹键盘把面板和共享表单一起带走。
+    private(set) var isPresentingShareSheet = false
+    var fileImporterRequest: FileImporterRequest?
+    /// 用系统快速查看打开的非文本文件（SVG、图片、PDF 等）。
+    var quickLookURL: URL? {
+        didSet { quickLookAccess = quickLookURL.map(SecurityScopedFileAccess.init) }
+    }
+    @ObservationIgnored private var quickLookAccess: SecurityScopedFileAccess?
+    /// 文件列表里拷贝、剪切的项目（在此处粘贴）
+    private(set) var fileClipboard: FileClipboardItem?
+    /// 文件树「拷贝」要先等存盘、下载，这是等着的那个任务。只在 WindowModel+FileOperations.swift 里读写。
+    @ObservationIgnored var pendingCopy: Task<Void, Never>?
+    var toastMessage: String?
+
+    /// 标签页总览的卡片缩略图（起始页、编辑器或预览的纯内容画面，裁掉了顶栏后面那一截，不含悬浮栏和总览本身）。
+    var tabSnapshots: [UUID: UIImage] = [:]
+    /// 起始页纯内容截图钩子（由 StartPageSnapshotHost 注册）。
+    @ObservationIgnored var startPageSnapshotProvider: ((TabSnapshotQuality) -> TabContentSnapshot?)?
+    /// 打开总览时拍下的当前页全分辨率截图，只给总览的开合过渡用；总览关上后释放（TabOverviewHost）。
+    @ObservationIgnored var overviewTransitionSnapshot: OverviewTransitionSnapshot?
+    /// 最近一次截图时内容区在窗口里的位置，没有过渡截图时拿它当整页的位置。
+    @ObservationIgnored var lastContentFrameInWindow: CGRect?
+    /// 别处要关掉总览（关掉最后一个标签页、关闭所有标签页）：总览先淡出再收起，不走系统的下滑动画。
+    var overviewDismissRequestID = 0
+
+    var revealImportedWorkspaceID = 0
+    var revealSidebarRequestID = 0
+    var overlayAutoDismissID = 0
+    /// 外壳当前是否用边栏布局（宽屏）；窄屏用常驻文件面板。由 WorkspaceShell 按尺寸类更新。
+    var usesSidebarLayout = false
+
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
+    // 下面三个和上面的 `pendingCopy` 是后台任务的句柄：只能取消或换成新任务，没有要守的不变量。
+    // 用到它们的操作在扩展文件里，所以不是私有的（修复重构计划 3B）。
+    /// 全文搜索的后台任务。只在 WindowModel+Search.swift 里读写。
+    @ObservationIgnored var textSearchTask: Task<Void, Never>?
+    /// 全局替换统计的后台任务。只在 WindowModel+Search.swift 里读写。
+    @ObservationIgnored var globalReplaceTask: Task<Void, Never>?
+    /// 仅在云端的文件要下载完再用快速查看打开，这是等着的那个任务。打开别的、弹别的之前取消。
+    @ObservationIgnored var pendingQuickLookTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingTabClosures: Set<UUID> = []
+
+    private static let sidebarKey = "mdmde_sidebarExpanded_v1"
+
+    init(shared: SharedAppStore, isPrimaryWindow: Bool? = nil) {
+        self.windowID = UUID()
+        self.shared = shared
+        let claimPrimary = isPrimaryWindow ?? shared.isPrimaryWindowUnclaimed
+        self.persistsPrimaryTabs = claimPrimary
+
+        let initialTab = BrowserTab()
+        self.selectedID = initialTab.id
+        self.tabs = [initialTab]
+        self.lastOpenedFolder = shared.recent.first.map(WorkspacePath.parent) ?? WorkspaceStore.defaultWorkspaceName
+
+        let savedSidebarOpen = shared.defaults.object(forKey: Self.sidebarKey) as? Bool ?? true
+        self.columnVisibility = savedSidebarOpen ? .all : .detailOnly
+
+        shared.registerWindow(self)
+        if claimPrimary {
+            restoreTabs()
+        }
+    }
+
+    deinit {
+        textSearchTask?.cancel()
+        globalReplaceTask?.cancel()
+        pendingQuickLookTask?.cancel()
+        toastTask?.cancel()
+    }
+
+    /// 上次退出时存下的标签页，只有主窗口恢复。读取和清理在 `savedTabs(in:store:)`（WindowModel+Persistence.swift），
+    /// 这里把结果套到窗口上。
+    private func restoreTabs() {
+        guard let saved = Self.savedTabs(in: shared.defaults, store: store) else { return }
+        tabs = saved.tabs
+        selectedID = saved.selectedID
+        if let closed = saved.recentlyClosed {
+            recentlyClosed = closed
+        }
+        if let notice = saved.notice { showToast(notice) }
+    }
+
+    // MARK: 生命周期钩子
+
+    func applyWindowInterfaceStyle() {
+        shared.applyAllWindowsInterfaceStyle()
+    }
+
+    func handleSceneDidBecomeActive() {
+        shared.handleAppDidBecomeActive()
+        Task {
+            await shared.rescanAndCheckExternalModifications()
+        }
+    }
+
+    func handleSceneWillResignInactive() {
+        saveTabs()
+        shared.flushAllSessionsWithBackgroundTask()
+    }
+
+    func handleSceneDidEnterBackground() {
+        saveTabs()
+        shared.handleSceneDidEnterBackground(leavingScene: windowScene)
+        shared.flushAllSessionsWithBackgroundTask()
+    }
+
+    func persistSidebarVisibility(_ visibility: NavigationSplitViewVisibility) {
+        columnVisibility = visibility
+        shared.defaults.set(visibility == .all, forKey: Self.sidebarKey)
+    }
+
+    func documentSession(for path: String) -> DocumentSession? {
+        guard !sessions.isBusy(path) else { return nil }
+        // 远端删除后索引已移除该路径，但仍保留带 wasDeletedRemotely 的活跃会话以继续呈现「已删除」横幅与「另存副本」
+        if let existing = sessions.existingSession(for: path), existing.wasDeletedRemotely {
+            existing.registerWindowHandlers(
+                for: windowID,
+                onOpenLink: { [weak self] rawLink, fromPath, inNewTab in
+                    self?.openMarkdownLink(rawLink, fromDocument: fromPath, inNewTab: inNewTab)
+                },
+                onShowToast: { [weak self] msg in
+                    self?.showToast(msg)
+                },
+                onSaveError: { [weak self] errMsg in
+                    self?.pendingErrorAlert = PendingErrorAlert(title: "保存失败", message: errMsg)
+                }
+            )
+            return existing
+        }
+        guard let url = store.url(for: path) else { return nil }
+        return sessions.session(
+            for: path,
+            windowID: windowID,
+            fileURL: url,
+            isStandaloneFile: store.isStandaloneFile(at: path),
+            preferences: editorPreferences,
+            onOpenLink: { [weak self] rawLink, fromPath, inNewTab in
+                self?.openMarkdownLink(rawLink, fromDocument: fromPath, inNewTab: inNewTab)
+            },
+            onShowToast: { [weak self] msg in
+                self?.showToast(msg)
+            },
+            onSaveError: { [weak self] errMsg in
+                self?.pendingErrorAlert = PendingErrorAlert(title: "保存失败", message: errMsg)
+            },
+            assetFolderSetting: { [store] currentPath in
+                store.assetFolderSetting(forDocument: currentPath)
+            },
+            imagePasteFormat: { [weak shared] in
+                shared?.imagePasteFormat ?? .original
+            },
+            onFilesChanged: { [store] in
+                Task { await store.rescanAllWorkspacesAsync() }
+            },
+            onDidMoveExternally: { [weak shared] oldPath, newURL in
+                Task { @MainActor in
+                    await shared?.handleExternalDocumentMove(oldPath: oldPath, newURL: newURL)
+                }
+            }
+        )
+    }
+
+    // MARK: 当前标签页派生属性
+
+    var defaultWorkspace: String {
+        if defaultCreateLocation == .iCloud, store.isICloudContainerAvailable {
+            if store.hasICloudDefaultWorkspace {
+                return WorkspaceStore.iCloudDefaultWorkspacePath
+            }
+            if let firstICloud = store.workspaces.first(where: \.isICloudContainerWorkspace) {
+                return firstICloud.name
+            }
+        }
+        return store.workspaces.first(where: { $0.section == .workspace })?.name
+            ?? store.workspaces.first?.name
+            ?? WorkspaceStore.defaultWorkspaceName
+    }
+    var currentIndex: Int { tabs.firstIndex { $0.id == selectedID } ?? 0 }
+    var currentTab: BrowserTab { tabs.indices.contains(currentIndex) ? tabs[currentIndex] : BrowserTab() }
+    var currentPage: TabPage { currentTab.currentPage }
+    var currentDocument: String? { currentPage.documentPath }
+    var currentDisplay: DocDisplay { currentTab.display }
+
+    var isFileSheetExpanded: Bool {
+        fileTreeDetent != Self.collapsedFileSheetDetent
+    }
+
+    var defaultToolbarDestination: CreateItemDestination {
+        FileTreeCreateRules.toolbarDestination(
+            defaultLocation: defaultCreateLocation,
+            hasLocalDefaultWorkspace: store.hasDefaultWorkspace,
+            hasICloudDefaultWorkspace: store.hasICloudDefaultWorkspace,
+            isICloudAvailable: store.isICloudContainerAvailable,
+            defaultWorkspaceName: WorkspaceStore.defaultWorkspaceName
+        )
+    }
+
+    var targetDestinationForNewItem: CreateItemDestination {
+        if let doc = currentDocument {
+            let parent = WorkspacePath.parent(of: doc)
+            if !parent.isEmpty && canAddItems(in: parent) {
+                return .folder(parent)
+            }
+            if parent.isEmpty && store.isRootLooseFile(doc) {
+                if WorkspacePath.isICloudContainerPath(doc) {
+                    if store.isICloudContainerAvailable { return .iCloudDocumentsRoot }
+                } else {
+                    return .appDocumentsRoot
+                }
+            }
+        }
+        return defaultToolbarDestination
+    }
+
+    var currentAddressDisplayText: String {
+        switch currentPage {
+        case .startPage: return ""
+        case .document(let path):
+            let rel = WorkspacePath.relative(path)
+            return rel.isEmpty ? WorkspacePath.name(of: path) : rel
+        }
+    }
+
+    var currentEditableAddress: String {
+        switch currentPage {
+        case .startPage: return ""
+        case .document(let path): return displayPath(of: path)
+        }
+    }
+
+    func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    func showToast(_ message: String) {
+        toastTask?.cancel()
+        withAnimation(.snappy(duration: 0.22)) {
+            toastMessage = message
+        }
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.2))
+            guard !Task.isCancelled, let self else { return }
+            withAnimation(.easeOut(duration: 0.22)) {
+                self.toastMessage = nil
+            }
+        }
+    }
+
+    func showError(title: String, message: String) {
+        pendingErrorAlert = PendingErrorAlert(title: title, message: message)
+    }
+
+    // MARK: 文件夹与收藏
+
+    func isLocationSectionExpanded(_ section: WorkspaceSection) -> Bool {
+        shared.isLocationSectionExpanded(section)
+    }
+
+    func setLocationSectionExpanded(_ section: WorkspaceSection, _ isExpanded: Bool) {
+        shared.setLocationSectionExpanded(section, isExpanded)
+    }
+
+    func setExpanded(_ folder: String, _ isExpanded: Bool) {
+        shared.setExpanded(folder, isExpanded)
+    }
+
+    func isFavorite(_ path: String) -> Bool { shared.isFavorite(path) }
+
+    func toggleFavorite(_ path: String) {
+        if let idx = favorites.firstIndex(of: path) {
+            favorites.remove(at: idx)
+        } else {
+            favorites.insert(path, at: 0)
+        }
+    }
+
+    func revealInFileTree(_ path: String, usesSidebar: Bool, preferLarge: Bool = false) {
+        let ws = WorkspacePath.workspace(of: path)
+        if let section = store.workspace(named: ws)?.section {
+            setLocationSectionExpanded(section, true)
+        } else if store.isRootLooseFile(path) {
+            setLocationSectionExpanded(WorkspacePath.isICloudContainerPath(path) ? .iCloud : .workspace, true)
+        }
+        var next = expanded
+        if !ws.isEmpty && store.isFolder(ws) { next.insert(ws) }
+        for ancestor in WorkspacePath.ancestors(of: path) { next.insert(ancestor) }
+        if store.isFolder(path) { next.insert(path) }
+        if next != expanded { expanded = next }
+        revealTarget = path
+
+        if usesSidebar {
+            revealSidebarRequestID += 1
+        } else {
+            dismissKeyboard()
+            withAnimation(.snappy(duration: 0.26)) {
+                fileTreeDetent = preferLarge ? .large : .medium
+            }
+        }
+    }
+
+    func collapsePersistentFileSheet() {
+        withAnimation(.snappy(duration: 0.24)) {
+            fileTreeDetent = Self.collapsedFileSheetDetent
+        }
+    }
+
+    // MARK: 给扩展文件用的窗口状态
+    // 扩展放在别的文件里，改不了上面的私有属性。带不变量的状态怎么变都写在这一节，扩展只调这里的方法（修复重构计划 3B）。
+
+    /// 这些标签页里有没有正在安顿的（见 `beginSettlingTabs`）。
+    func isSettlingTabs(_ ids: Set<UUID>) -> Bool {
+        !pendingTabClosures.isDisjoint(with: ids)
+    }
+
+    /// 离开或关掉这些标签页之前要先把里面的文稿存好：登记下来，存盘期间它们不接新的导航和关闭，
+    /// 常驻文件面板也钉在当前状态（`isSavingBeforeClose`）。只给 WindowModel+Navigation.swift 的离开、关闭事务用，
+    /// 和 `endSettlingTabs` 成对调用。
+    func beginSettlingTabs(_ ids: Set<UUID>) {
+        pendingTabClosures.formUnion(ids)
+        isSavingBeforeClose = true
+    }
+
+    /// 这些标签页安顿完了：存好了、弹了补救框，或者这笔事务作废。
+    func endSettlingTabs(_ ids: Set<UUID>) {
+        pendingTabClosures.subtract(ids)
+        isSavingBeforeClose = !pendingTabClosures.isEmpty
+    }
+
+    /// 文件列表的剪贴板记下这一项：拷贝、剪切，或者它被改名、移走以后换成新路径。
+    func setFileClipboard(_ operation: FileClipboardItem.Operation, path: String) {
+        fileClipboard = FileClipboardItem(operation: operation, path: path)
+    }
+
+    /// 清掉文件列表的剪贴板：剪切的项目粘贴完了，或者它已经被删掉、所在的位置用不了了。
+    func clearFileClipboard() {
+        fileClipboard = nil
+    }
+}
+
+// MARK: - 菜单命令、导出与界面状态辅助
+
+extension WindowModel {
+    /// 有弹窗、表单、全屏总览或文件选择器正在显示（用于防止共享表单冲突以及键盘态判断）。
+    var hasAnyModalPresented: Bool { isPresentingShareSheet || hasOtherModalPresented }
+
+    /// 需要把常驻文件面板钉在当前显隐态的弹窗（提示框、文件选择器、总览、快速查看、共享）：
+    /// 不含 `activeSheet` / `pendingActiveSheet`，因为顶层表单始终由主界面弹出、会先收起常驻面板，转屏时不重现。
+    var pinsPersistentSheetVisibility: Bool { isPresentingShareSheet || hasSheetPinnedModal }
+
+    private var hasOtherModalPresented: Bool {
+        activeSheet != nil
+            || pendingActiveSheet != nil
+            || hasSheetPinnedModal
+    }
+
+    private var hasSheetPinnedModal: Bool {
+        showsOverview
+            || createItemRequest != nil
+            || renameRequest != nil
+            || pendingMoveConflict != nil
+            || pendingDeleteRequest != nil
+            || pendingRemoveWorkspace != nil
+            || pendingDeleteAppFolder != nil
+            || pendingExternalURL != nil
+            || pendingMissingLocalLink != nil
+            || pendingGlobalReplace != nil
+            || pendingErrorAlert != nil
+            || preferencesSyncPrompt != nil
+            || pendingUnsavedClose != nil
+            || pendingConflictReloadPath != nil
+            || pendingUTF8ConvertPath != nil
+            || isSavingBeforeClose
+            || fileImporterRequest != nil
+            || quickLookURL != nil
+    }
+
+    func presentSheet(_ sheet: ActiveSheet) {
+        guard !pinsPersistentSheetVisibility else { return }
+        pendingQuickLookTask?.cancel()
+        dismissKeyboard()
+        if isPersistentSheetMounted {
+            pendingActiveSheet = sheet
+        } else {
+            pendingActiveSheet = nil
+            activeSheet = sheet
+        }
+    }
+
+    func presentPendingSheet() {
+        guard let sheet = pendingActiveSheet else { return }
+        pendingActiveSheet = nil
+        activeSheet = sheet
+    }
+
+    func presentSettings() {
+        presentSheet(.settings)
+    }
+
+    /// 宽屏开合边栏（顶栏的边栏按钮）；窄屏展开或收起文件面板（菜单「显示文件」）。宽屏的 ⌃⌘S 由系统分栏自己处理。
+    func toggleSidebarFromCommand() {
+        if usesSidebarLayout {
+            persistSidebarVisibility(columnVisibility == .detailOnly ? .all : .detailOnly)
+        } else if isFileSheetExpanded {
+            collapsePersistentFileSheet()
+        } else {
+            dismissKeyboard()
+            fileTreeDetent = .medium
+        }
+    }
+
+    // MARK: 共享与导出
+
+    func fileURL(for path: String) -> URL? {
+        store.url(for: path)
+    }
+
+    /// 已打开文稿取编辑器里的最新文字，没打开的从磁盘读。
+    func currentText(of path: String) -> String {
+        sessions.existingSession(for: path)?.currentText ?? store.readTextFromDisk(at: path) ?? ""
+    }
+
+    func copyMarkdownSource(of path: String) {
+        UIPasteboard.general.setItems([
+            [UTType.utf8PlainText.identifier: currentText(of: path)],
+        ], options: [:])
+    }
+
+    /// 拷贝为富文本：同时放 HTML 和纯文本，粘贴到「邮件」「备忘录」保留格式。
+    func copyRichText(of path: String) {
+        let markdown = currentText(of: path)
+        var item: [String: Any] = [UTType.utf8PlainText.identifier: markdown]
+        if let html = RichTextHTMLRenderer.renderDocument(markdown).data(using: .utf8) {
+            item[UTType.html.identifier] = html
+        }
+        UIPasteboard.general.setItems([item], options: [:])
+    }
+
+    func shareFileTreeItem(_ path: String, sourceView: UIView? = nil) {
+        guard !hasAnyModalPresented else { return }
+        guard let url = store.transferURL(for: path) else {
+            showError(title: "无法共享", message: "找不到该项目的本地文件位置。")
+            return
+        }
+        isPresentingShareSheet = true
+        dismissKeyboard()
+        Task { [self] in
+            do {
+                // 先下载与落盘再获取当前顶层 presenter，避免长时间下载后旧 presenter 失效导致共享表单静默失败
+                try await prepareForTransfer(path, expectedURL: url)
+                let presenter = await ShareSheetPresenter.readyPresenter(in: windowScene)
+                guard !hasOtherModalPresented else {
+                    isPresentingShareSheet = false
+                    return
+                }
+                guard let presenter else {
+                    isPresentingShareSheet = false
+                    showError(title: "无法共享", message: "当前窗口暂时无法显示共享表单，请稍后再试。")
+                    return
+                }
+                ShareSheetPresenter.present(url: url, from: presenter, sourceView: sourceView) { [weak self] in
+                    self?.isPresentingShareSheet = false
+                }
+            } catch {
+                isPresentingShareSheet = false
+                if pendingErrorAlert == nil {
+                    showError(title: "无法共享", message: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    /// 等待保存期间，别的窗口可能已经改名、移走文件或换了同名工作区；若文件或文件夹含仅在云端的文件则先下载到位。
+    func prepareForTransfer(_ path: String, expectedURL: URL) async throws {
+        guard store.transferURL(for: path) == expectedURL else {
+            throw FileOperationBlocked.changed(WorkspacePath.name(of: path))
+        }
+        if store.isFolder(path) || store.isCloudOnlyFile(path) {
+            try await store.ensureSubtreeDownloaded(under: path)
+        }
+        try await sessions.flushSaves(under: path)
+        guard store.transferURL(for: path) == expectedURL, FileManager.default.fileExists(atPath: expectedURL.path)
+        else { throw FileOperationBlocked.changed(WorkspacePath.name(of: path)) }
+    }
+}

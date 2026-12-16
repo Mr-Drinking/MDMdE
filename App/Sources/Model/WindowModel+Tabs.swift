@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+// WindowModel 的标签页操作：选中、新建、复制、重排、重新打开，标签页总览用的截图，当前标签页的预览与查找，标签页的标题。
+// 关标签页要先把里面的文稿存好，和离开文稿是同一套事务，在 WindowModel+Navigation.swift。
+
+import Foundation
+import MarkdownCore
+import SwiftUI
+import UIKit
+
+extension WindowModel {
+    // MARK: 选中、新建、复制与重排
+
+    func selectTab(_ id: UUID, animated: Bool = true) {
+        guard id != selectedID,
+              tabs.contains(where: { $0.id == id })
+        else { return }
+        captureCurrentTabSnapshot()
+        dismissKeyboard()
+        endAddressEditing()
+        sessions.snapshotAllAndPersist()
+        if animated {
+            withAnimation(.snappy(duration: 0.22)) {
+                selectedID = id
+            }
+        } else {
+            selectedID = id
+        }
+    }
+
+    func newTab(page: TabPage = .startPage, display: DocDisplay = .edit, openerID: UUID? = nil, animated: Bool = true) {
+        captureCurrentTabSnapshot()
+        dismissKeyboard()
+        endAddressEditing()
+        collapsePersistentFileSheet()
+        let tab = BrowserTab(page: page, display: display, openerID: openerID)
+        let insertAt = min(currentIndex + 1, tabs.count)
+        if animated {
+            withAnimation(.snappy(duration: 0.22)) {
+                tabs.insert(tab, at: insertAt)
+                selectedID = tab.id
+            }
+        } else {
+            tabs.insert(tab, at: insertAt)
+            selectedID = tab.id
+        }
+    }
+
+    /// 复制标签页：在原标签页右边插一个一模一样的（页面、显示方式、前进后退记录都带上），选中不变。
+    func duplicateTab(_ id: UUID) {
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        if id == selectedID {
+            captureCurrentTabSnapshot()
+        }
+        var copy = tabs[index]
+        copy.id = UUID()
+        copy.openerID = id
+        tabs.insert(copy, at: index + 1)
+        if let snapshot = tabSnapshots[id] {
+            tabSnapshots[copy.id] = snapshot
+        }
+    }
+
+    /// 拖动重排（标签条与总览共用）。新顺序由 MarkdownCore.TabListLogic 算出（有单元测试）。
+    func reorderTabs(sources: [UUID], before targetID: UUID?) {
+        let currentOrder = tabs.map(\.id)
+        let newOrder = TabListLogic.reordered(currentOrder, moving: sources, before: targetID)
+        guard newOrder != currentOrder else { return }
+        let tabByID = Dictionary(tabs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        tabs = newOrder.compactMap { tabByID[$0] }
+    }
+
+    /// ⌃Tab、⌃⇧Tab：循环切换相邻标签页。
+    func selectAdjacentTab(offset: Int) {
+        guard tabs.count > 1 else { return }
+        let next = ((currentIndex + offset) % tabs.count + tabs.count) % tabs.count
+        selectTab(tabs[next].id)
+    }
+
+    /// ⌘1–⌘9：与 Safari 一致，⌘9 总是最后一个标签页。
+    func selectTab(atPosition position: Int) {
+        guard !tabs.isEmpty else { return }
+        let index = position >= 9 ? tabs.count - 1 : position - 1
+        guard tabs.indices.contains(index) else { return }
+        selectTab(tabs[index].id)
+    }
+
+    // MARK: 重新打开关掉的标签页
+
+    func reopenClosedTab(_ id: UUID, animated: Bool = true) {
+        guard let index = recentlyClosed.firstIndex(where: { $0.id == id }) else { return }
+        dismissKeyboard()
+        if let path = recentlyClosed[index].documentPath, store.standaloneFileNeedsReauth(at: path) {
+            showToast("请从“文件”App重新打开“\(WorkspacePath.name(of: path))”以恢复访问权限。")
+            return
+        }
+        let restored = recentlyClosed.remove(at: index)
+        if let path = restored.documentPath, let existing = tab(showingDocument: path) {
+            selectTab(existing.id, animated: animated)
+            return
+        }
+        captureCurrentTabSnapshot()
+        var copy = restored
+        copy.id = UUID()
+        if let path = copy.documentPath, !store.isFile(path) {
+            showToast("文稿“\(WorkspacePath.name(of: path))”已不存在")
+            return
+        }
+        let insertAt = min(currentIndex + 1, tabs.count)
+        if animated {
+            withAnimation(.snappy(duration: 0.22)) {
+                tabs.insert(copy, at: insertAt)
+                selectedID = copy.id
+            }
+        } else {
+            tabs.insert(copy, at: insertAt)
+            selectedID = copy.id
+        }
+    }
+
+    func reopenMostRecentlyClosedTab() {
+        guard let first = recentlyClosed.first else { return }
+        reopenClosedTab(first.id)
+    }
+
+    /// 显示这篇文稿的标签页，有编辑、并排的优先，其次才是仅预览的。
+    func tab(showingDocument path: String) -> BrowserTab? {
+        tabs.first { $0.documentPath == path && $0.display != .preview } ?? tabs.first { $0.documentPath == path }
+    }
+
+    // MARK: 标签页总览与截图
+
+    /// 抓取当前页面的纯内容截图（起始页、编辑器或预览 WKWebView，裁掉顶栏后面那一截）：缩略图存给标签页总览的卡片，
+    /// 截到的原图返回给调用方。拍不到（视图不在屏幕上）时保留上一张缩略图，返回 nil。
+    @discardableResult
+    func captureCurrentTabSnapshot(_ quality: TabSnapshotQuality = .thumbnail) -> TabContentSnapshot? {
+        guard !showsOverview else { return nil }
+        let shot: TabContentSnapshot?
+        switch currentPage {
+        case .startPage:
+            shot = startPageSnapshotProvider?(quality)
+        case .document(let doc):
+            guard let session = sessions.existingSession(for: doc), session.isLoaded else {
+                tabSnapshots.removeValue(forKey: selectedID)
+                return nil
+            }
+            shot = session.captureContentSnapshot(display: currentDisplay, windowID: windowID, quality: quality)
+        }
+        guard let shot else { return nil }
+        tabSnapshots[selectedID] = quality == .full ? TabContentSnapshotter.thumbnail(from: shot) : shot.image
+        lastContentFrameInWindow = shot.frameInWindow
+        return shot
+    }
+
+    /// 打开标签页总览。先拍一张当前页的全分辨率截图，总览打开时由它从整页缩进自己的卡片（TabOverviewHost）。
+    /// 总览是不带系统动画弹出的全屏层：开合动画全由 TabOverviewHost 自己做。
+    func openTabOverview() {
+        guard !showsOverview else { return }
+        pendingQuickLookTask?.cancel()
+        pendingQuickLookTask = nil
+        endAddressEditing()
+        let shot = captureCurrentTabSnapshot(.full)
+        overviewTransitionSnapshot = shot.map { OverviewTransitionSnapshot(tabID: selectedID, snapshot: $0) }
+        dismissKeyboard()
+        collapsePersistentFileSheet()
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            showsOverview = true
+        }
+    }
+
+    /// 收起总览（由 TabOverviewHost 在开合动画做完后调用）：不带系统动画，下面已经是切好的页面。
+    func finishClosingOverview() {
+        overviewTransitionSnapshot = nil
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            showsOverview = false
+        }
+    }
+
+    // MARK: 预览与查找
+
+    func tapPreview(allowsSplit: Bool) {
+        guard currentDocument != nil, tabs.indices.contains(currentIndex) else { return }
+        if let doc = currentDocument, let session = sessions.existingSession(for: doc) {
+            session.existingEditorController(for: windowID)?.dismissFindNavigatorIfActive()
+        }
+        withAnimation(.snappy(duration: 0.22)) {
+            if tabs[currentIndex].display != .edit {
+                tabs[currentIndex].display = .edit
+            } else {
+                showPreview(previewMode, allowsSplit: allowsSplit)
+            }
+        }
+    }
+
+    /// allowsSplit：放不放得下左右并排，和边栏同一个条件（WorkspaceShell 的 usesSidebar），小手机横屏也算。
+    func showPreview(_ mode: PreviewMode, allowsSplit: Bool) {
+        guard let doc = currentDocument, tabs.indices.contains(currentIndex) else { return }
+        let effectiveMode = mode.resolved(allowsSplit: allowsSplit)
+        if let session = sessions.existingSession(for: doc) {
+            session.existingEditorController(for: windowID)?.dismissFindNavigatorIfActive()
+        }
+        if effectiveMode != .split { dismissKeyboard() }
+        withAnimation(.snappy(duration: 0.22)) {
+            switch effectiveMode {
+            case .auto, .inPlace:
+                tabs[currentIndex].display = .preview
+            case .split:
+                tabs[currentIndex].display = .split
+            case .newTab:
+                newTab(page: .document(doc), display: .preview, openerID: selectedID)
+            }
+        }
+    }
+
+    func triggerFindInCurrentDocument() {
+        guard let doc = currentDocument else { return }
+        collapsePersistentFileSheet()
+        // 窄屏的「更多」在常驻面板上。面板退场会结束输入，等它完全消失再交给系统查找框。
+        pendingFindPath = doc
+        if !isPersistentSheetMounted { presentPendingFind() }
+    }
+
+    func presentPendingFind() {
+        guard let doc = pendingFindPath else { return }
+        pendingFindPath = nil
+        guard currentDocument == doc, let session = documentSession(for: doc) else { return }
+        session.editorController(for: windowID, preferences: editorPreferences).presentFindNavigator()
+    }
+
+    func jumpToHeading(line: Int, inDocument path: String) {
+        guard let session = documentSession(for: path) else { return }
+        let clamped = max(0, line)
+        session.setLiveTopLine(Double(clamped), for: windowID)
+        if !session.isLoaded {
+            session.setPendingJumpLine(clamped, windowID: windowID)
+        }
+        if currentDisplay == .preview {
+            session.scrollPreview(toLine: Double(clamped), windowID: windowID)
+        } else {
+            session.editorController(for: windowID, preferences: editorPreferences).scrollToZeroBasedLine(clamped, animated: false)
+            if currentDisplay == .split {
+                session.scrollPreview(toLine: Double(clamped), windowID: windowID)
+            }
+        }
+    }
+
+    // MARK: 标题与元信息
+
+    func title(of page: TabPage) -> String {
+        switch page {
+        case .startPage: return "起始页"
+        case .document(let path): return WorkspacePath.name(of: path)
+        }
+    }
+
+    func title(of tab: BrowserTab) -> String { title(of: tab.currentPage) }
+
+    func subtitle(of tab: BrowserTab) -> String? {
+        switch tab.currentPage {
+        case .startPage: return nil
+        case .document(let path):
+            let parent = displayParent(of: path)
+            return parent.isEmpty ? nil : parent
+        }
+    }
+
+    func kind(of page: TabPage) -> TabKind {
+        switch page {
+        case .startPage: return TabKind(label: "起始页", symbol: "house")
+        case .document: return TabKind(label: "文稿", symbol: "doc.text")
+        }
+    }
+
+    func kind(of tab: BrowserTab) -> TabKind {
+        if case .document = tab.currentPage {
+            switch tab.display {
+            case .edit: return TabKind(label: "编辑", symbol: "doc.text")
+            case .preview: return TabKind(label: "预览", symbol: "eye")
+            case .split: return TabKind(label: "并排", symbol: "rectangle.split.2x1")
+            }
+        }
+        return kind(of: tab.currentPage)
+    }
+}

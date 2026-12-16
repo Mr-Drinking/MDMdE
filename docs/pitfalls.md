@@ -106,7 +106,7 @@
 - 「文件」App 改名、移动打开着的文稿以后，会话迁移到新路径要等重扫工作区；这期间标签页还用旧路径找会话，
   `documentSession(for:)` 因为会话的原件已经不在旧路径上而返回 nil，文稿页闪一下、预览整个重建
   （iOS 27.3 模拟器，`PreviewTabTests.testExternalRenameAndMoveKeepPreviewReadingPosition` 里量到网页视图换了一个）。
-  预览靠会话记下的阅读位置接上（`DocumentSession.previewStartLine(for:)`）；这个空档本身没有修（修复重构计划 2B 记为后续）。
+  预览靠会话记下的阅读位置接上（`DocumentSession.previewStartLine(for:)`）；这个空档本身没有修（修复重构计划 2B 记为后续，作者 2026-12-16 定在 3E-6 第 3 件里改）。
 - 有未保存的改动时不去更新 `UIDocument.fileModificationDate`（磁盘上的时间已经比它新），随后的 `autosave` 和 `save(to:for:)` 照常成功，
   不会因为时间戳陈旧被拒（iOS 27.3 模拟器，`testAutosaveStillSavesAfterTouchWhileDirty`；真机上的 iCloud 文稿未验证）。
 - Apple ImageIO 的 `CGImageDestination` 在写入 PNG 与 TIFF 时均会静默丢弃 `HDRGainMap` / `ISOGainMap` 辅助图（即便手动调用 `CGImageDestinationAddAuxiliaryDataInfo` 也无效，仅 HEIC / JPEG / AVIF 保留；2026-12-14 实测；2026-12-15 iOS 27.3 模拟器复测 `HDRGainMap` 仍被 PNG 与 TIFF 丢弃，`ISOGainMap` 因未合成有效源图、未在 27.3 复测）。需要完整保留 HDR GainMap 或人像深度时只能保留原图或存 HEIF；PNG 遇 EXIF Orientation 2–8 须手动按原位深/色域无损重绘转正并将 `tiff:Orientation` 置为 1（`ClipboardModule.makeOrientedImage`）。

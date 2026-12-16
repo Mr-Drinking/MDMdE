@@ -103,10 +103,14 @@
   （`DocumentSession.resolveConflict(choosingVersionAt:replaceItem:)`）。
 - `UIDocument` 呈现着的文件，不要在主线程上同步做协调写入或移动（`NSFileCoordinator.coordinate(writingItemAt:…)`）：
   `UIDocument` 让出文件时要回主线程，两边互相等，永远卡住（iOS 27.3 模拟器，单元测试里模拟「文件」App 改名时踩到）。放到后台线程做。
-- 「文件」App 改名、移动打开着的文稿以后，会话迁移到新路径要等重扫工作区；这期间标签页还用旧路径找会话，
-  `documentSession(for:)` 因为会话的原件已经不在旧路径上而返回 nil，文稿页闪一下、预览整个重建
-  （iOS 27.3 模拟器，`PreviewTabTests.testExternalRenameAndMoveKeepPreviewReadingPosition` 里量到网页视图换了一个）。
-  预览靠会话记下的阅读位置接上（`DocumentSession.previewStartLine(for:)`）；这个空档本身没有修（修复重构计划 2B 记为后续，作者 2026-12-16 定在 3E-6 第 3 件里改）。
+- 「文件」App 改名、移动打开着的文稿以后，会话迁移到新路径要等重扫工作区；这期间标签页还用旧路径找会话。
+  按「会话打开的就是索引里旧路径对着的那个文件」去认就认不出来：重扫完之前索引里旧路径对着搬走之前的地址，
+  会话的 `UIDocument.fileURL` 已经换成新地址；重扫完以后索引里干脆没有旧路径。`documentSession(for:)` 返回 nil，
+  文稿页闪一下、预览整个重建（iOS 27.3 模拟器，改之前 `PreviewTabTests.testExternalRenameAndMoveKeepPreviewReadingPosition`
+  连跑 6 次，改名 5 次、跨目录移动 6 次换了一个网页视图）。现在会话记下搬走之前的地址，迁完、判成删除、关掉时清掉，
+  这一小段里按旧路径照样取得到（`DocumentSession.addressBeforeExternalMove`，修复重构计划 3E-6 第 3 件）。
+  搬走之前的地址要在 `presentedItemDidMove(to:)` 里调 super 之前读 `fileURL`：super 一返回它就是新地址了
+  （`MarkdownDocument`）。
 - 有未保存的改动时不去更新 `UIDocument.fileModificationDate`（磁盘上的时间已经比它新），随后的 `autosave` 和 `save(to:for:)` 照常成功，
   不会因为时间戳陈旧被拒（iOS 27.3 模拟器，`testAutosaveStillSavesAfterTouchWhileDirty`；真机上的 iCloud 文稿未验证）。
 - Apple ImageIO 的 `CGImageDestination` 在写入 PNG 与 TIFF 时均会静默丢弃 `HDRGainMap` / `ISOGainMap` 辅助图（即便手动调用 `CGImageDestinationAddAuxiliaryDataInfo` 也无效，仅 HEIC / JPEG / AVIF 保留；2026-12-14 实测；2026-12-15 iOS 27.3 模拟器复测 `HDRGainMap` 仍被 PNG 与 TIFF 丢弃，`ISOGainMap` 因未合成有效源图、未在 27.3 复测）。需要完整保留 HDR GainMap 或人像深度时只能保留原图或存 HEIF；PNG 遇 EXIF Orientation 2–8 须手动按原位深/色域无损重绘转正并将 `tiff:Orientation` 置为 1（`ClipboardModule.makeOrientedImage`）。

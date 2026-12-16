@@ -739,7 +739,7 @@
 - **OLED 切换整篇重套**：避免长文代码块接缝的取舍，可能带回长文滚动跳动，暂不算缺陷。
 - **YAML 特殊标签**：显式 `!!set`、`!!omap` 渲染为空表，`!!binary` 按字节展开（旧小问题）。
 - **UI 测试时序脆弱性**：iPhone 13 mini 上 `testCollapsedFileSheetShowsFiveButtons`（标题边距断言）与 `testRenameRightAfterCreateKeepsLatestText`（创建弹窗 Alert 未出现）在首轮连跑时偶发失败、随后在构建 35/36 单独复测 4 次全通过，未判定为回归（注意：与 iPad 上 `testRenameRightAfterCreateKeepsLatestText` 的 `UICollectionView` 崩溃不同，后者已在 **阶段 1E** 独立跟踪）。
-- **外部文件夹的名字和整个「我的iPhone」（作者 2026-12-16 真机上看到；怎么处理待作者定）**：
+- **外部文件夹的名字和整个「我的iPhone」（作者 2026-12-16 真机上看到；作者同日定：3E-6 做完以后在同一个会话里接着查）**：
   - 用「打开文件夹…」挂「我的iPhone」里别的 App 的文件夹（例如 DJI Mimo），文件列表里这一项叫「Documents」，不是「文件」App 里显示的 App 名。`ExternalFolderMounts.friendlyFolderName` 已经先取系统给的显示名（`localizedName`），取到的就是「Documents」。读代码推的（未验证）：选到的是那个 App 容器里的 `Documents` 目录，App 名是「文件」App 自己套上的，公开接口不一定拿得到；拿不到的话，可能要让用户在斟酌里给这一项另起名字。
   - 挂整个「我的iPhone」，里面各个 App 的文件夹都不显示。读代码推的（未验证）：那些文件夹不在选中的目录里，是「文件」App 从各个 App 的容器拼起来显示的，斟酌逐个读目录读不到；可能只能提示用户把 App 的文件夹单独挂上。
 

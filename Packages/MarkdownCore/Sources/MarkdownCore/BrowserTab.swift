@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+// 一个标签页：前进后退记录（每一页带自己的显示方式）、路径「前进」栈、来源标签页。
+// 存进偏好的就是这几个类型，改字段、改名字之前先看 `init(from:)` 兼容的旧格式（App 侧有用例钉着这个格式）。
+// 文稿、文件夹被改名、移走、删掉以后，标签页里记的路径怎么跟着变，也在这里（修复重构计划 3C）。
+
+import Foundation
+
+/// 一页文稿的显示方式。
+public enum DocDisplay: String, Codable, Hashable, Sendable {
+    case edit, preview, split
+}
+
+public enum TabPage: Hashable, Codable, Sendable {
+    case startPage
+    case document(String)
+
+    public var documentPath: String? {
+        if case .document(let path) = self { return path }
+        return nil
+    }
+}
+
+public struct TabHistoryEntry: Codable, Hashable, Sendable {
+    public var page: TabPage
+    public var display: DocDisplay
+
+    public init(page: TabPage, display: DocDisplay) {
+        self.page = page
+        self.display = display
+    }
+
+    /// 文稿不在了的时候拿它顶替：起始页，显示方式回到编辑。
+    public static let startPage = TabHistoryEntry(page: .startPage, display: .edit)
+}
+
+public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
+    public var id = UUID()
+    /// 前进后退记录，至少有一页；`historyIndex` 总在范围里。只能经初始化器和下面的方法改。
+    public private(set) var historyEntries: [TabHistoryEntry]
+    public private(set) var historyIndex: Int
+    public var openerID: UUID?
+    /// 导航按钮设成「返回路径上一级」时，退出来的那几级，给「前进」用。里面是文稿或文件夹的路径。
+    public var pathForwardStack: [String]
+
+    public init(
+        id: UUID = UUID(),
+        historyEntries: [TabHistoryEntry] = [.startPage],
+        historyIndex: Int = 0,
+        openerID: UUID? = nil,
+        pathForwardStack: [String] = []
+    ) {
+        self.id = id
+        self.historyEntries = historyEntries.isEmpty ? [.startPage] : historyEntries
+        self.historyIndex = min(max(0, historyIndex), self.historyEntries.count - 1)
+        self.openerID = openerID
+        self.pathForwardStack = pathForwardStack
+    }
+
+    public init(page: TabPage, display: DocDisplay = .edit, openerID: UUID? = nil) {
+        self.init(
+            historyEntries: [TabHistoryEntry(page: page, display: display)],
+            historyIndex: 0,
+            openerID: openerID,
+            pathForwardStack: []
+        )
+    }
+
+    // 兼容旧版仅存 [TabPage] + display 的持久化格式
+    private enum CodingKeys: String, CodingKey {
+        case id, historyEntries, historyIndex, display, openerID, pathForwardStack
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        let openerID = try c.decodeIfPresent(UUID.self, forKey: .openerID)
+        let pathForwardStack = try c.decodeIfPresent([String].self, forKey: .pathForwardStack) ?? []
+        let idx = try c.decodeIfPresent(Int.self, forKey: .historyIndex) ?? 0
+
+        if let entries = try? c.decode([TabHistoryEntry].self, forKey: .historyEntries), !entries.isEmpty {
+            self.init(id: id, historyEntries: entries, historyIndex: idx, openerID: openerID, pathForwardStack: pathForwardStack)
+        } else if let legacyPages = try? c.decode([TabPage].self, forKey: .historyEntries), !legacyPages.isEmpty {
+            let legacyDisplay = (try? c.decode(DocDisplay.self, forKey: .display)) ?? .edit
+            let converted = legacyPages.enumerated().map { offset, page in
+                TabHistoryEntry(page: page, display: offset == idx ? legacyDisplay : .edit)
+            }
+            self.init(id: id, historyEntries: converted, historyIndex: idx, openerID: openerID, pathForwardStack: pathForwardStack)
+        } else {
+            self.init(id: id)
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(historyEntries, forKey: .historyEntries)
+        try c.encode(historyIndex, forKey: .historyIndex)
+        try c.encodeIfPresent(openerID, forKey: .openerID)
+        try c.encode(pathForwardStack, forKey: .pathForwardStack)
+    }
+
+    public var history: TabHistory<TabHistoryEntry> {
+        get { TabHistory(entries: historyEntries, currentIndex: historyIndex, fallback: .startPage) }
+        set {
+            historyEntries = newValue.entries
+            historyIndex = newValue.currentIndex
+        }
+    }
+
+    public var currentEntry: TabHistoryEntry { history.current }
+    public var currentPage: TabPage { currentEntry.page }
+    public var display: DocDisplay {
+        get { currentEntry.display }
+        set {
+            if historyEntries.indices.contains(historyIndex) {
+                historyEntries[historyIndex].display = newValue
+            }
+        }
+    }
+    public var documentPath: String? { currentPage.documentPath }
+    public var canGoBackInHistory: Bool { history.canGoBack }
+    public var canGoForwardInHistory: Bool { history.canGoForward }
+
+    public mutating func navigate(to page: TabPage, display: DocDisplay) {
+        var h = history
+        h.navigate(to: TabHistoryEntry(page: page, display: display))
+        history = h
+    }
+
+    // MARK: 跟着路径变
+
+    /// 按 `transform` 改这个标签页里记的路径：前进后退记录里的文稿和路径「前进」栈都改，显示方式、当前位置不动。
+    /// `transform` 返回 nil 表示这个路径不用改。文稿、文件夹改名或移走以后用，把旧版本存下的路径换成现在的写法也用它。
+    public mutating func rewriteDocumentPaths(_ transform: (String) -> String?) {
+        for index in historyEntries.indices {
+            if case .document(let path) = historyEntries[index].page, let next = transform(path) {
+                historyEntries[index].page = .document(next)
+            }
+        }
+        pathForwardStack = pathForwardStack.map { transform($0) ?? $0 }
+    }
+
+    /// 把前进后退记录里符合条件的文稿换成起始页（显示方式回到编辑），当前位置不动；返回有没有换掉的。
+    /// 路径「前进」栈不动。`isGone` 按记录的先后对每个文稿问一次。
+    @discardableResult
+    public mutating func replaceDocumentsWithStartPage(where isGone: (String) -> Bool) -> Bool {
+        var replaced = false
+        for index in historyEntries.indices {
+            if case .document(let path) = historyEntries[index].page, isGone(path) {
+                historyEntries[index] = .startPage
+                replaced = true
+            }
+        }
+        return replaced
+    }
+
+    /// 这些文稿、文件夹不在了（被删，或者所在的位置用不了了）：前进后退记录里的换成起始页，路径「前进」栈里的去掉。
+    /// 返回前进后退记录里有没有换掉的。
+    @discardableResult
+    public mutating func removeDocuments(where isGone: (String) -> Bool) -> Bool {
+        pathForwardStack.removeAll(where: isGone)
+        return replaceDocumentsWithStartPage(where: isGone)
+    }
+}

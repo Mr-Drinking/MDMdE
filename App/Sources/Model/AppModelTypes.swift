@@ -2,17 +2,13 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 状态模型用到的值类型：存进偏好里的枚举、标签页和它的前进后退记录、各种等用户回答的请求。
-// `SharedAppStore`、`WindowModel` 和界面共用。
+// 状态模型用到的值类型：存进偏好里的枚举、各种等用户回答的请求。
+// `SharedAppStore`、`WindowModel` 和界面共用。标签页和它的前进后退记录（`BrowserTab`）在 `MarkdownCore` 里。
 
 import Foundation
 import MarkdownCore
 
 // MARK: - 稳定编码枚举（存储键与显示文案分离，避免改文案重置设置）
-
-enum DocDisplay: String, Codable, Hashable, Sendable {
-    case edit, preview, split
-}
 
 extension PreviewMode {
     var displayTitle: String {
@@ -106,114 +102,6 @@ enum FileTreeOpenBehavior: String, CaseIterable, Identifiable, Codable, Sendable
 
 enum QuickOpenMode: Equatable, Hashable, Sendable {
     case files, text
-}
-
-nonisolated enum TabPage: Hashable, Codable, Sendable {
-    case startPage
-    case document(String)
-
-    var documentPath: String? {
-        if case .document(let path) = self { return path }
-        return nil
-    }
-}
-
-nonisolated struct TabHistoryEntry: Codable, Hashable, Sendable {
-    var page: TabPage
-    var display: DocDisplay
-}
-
-struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
-    var id = UUID()
-    var historyEntries: [TabHistoryEntry]
-    var historyIndex: Int
-    var openerID: UUID?
-    var pathForwardStack: [String]
-
-    init(
-        id: UUID = UUID(),
-        historyEntries: [TabHistoryEntry] = [TabHistoryEntry(page: .startPage, display: .edit)],
-        historyIndex: Int = 0,
-        openerID: UUID? = nil,
-        pathForwardStack: [String] = []
-    ) {
-        self.id = id
-        self.historyEntries = historyEntries.isEmpty ? [TabHistoryEntry(page: .startPage, display: .edit)] : historyEntries
-        self.historyIndex = min(max(0, historyIndex), self.historyEntries.count - 1)
-        self.openerID = openerID
-        self.pathForwardStack = pathForwardStack
-    }
-
-    init(page: TabPage, display: DocDisplay = .edit, openerID: UUID? = nil) {
-        self.init(
-            historyEntries: [TabHistoryEntry(page: page, display: display)],
-            historyIndex: 0,
-            openerID: openerID,
-            pathForwardStack: []
-        )
-    }
-
-    // 兼容旧版仅存 [TabPage] + display 的持久化格式
-    private enum CodingKeys: String, CodingKey {
-        case id, historyEntries, historyIndex, display, openerID, pathForwardStack
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-        let openerID = try c.decodeIfPresent(UUID.self, forKey: .openerID)
-        let pathForwardStack = try c.decodeIfPresent([String].self, forKey: .pathForwardStack) ?? []
-        let idx = try c.decodeIfPresent(Int.self, forKey: .historyIndex) ?? 0
-
-        if let entries = try? c.decode([TabHistoryEntry].self, forKey: .historyEntries), !entries.isEmpty {
-            self.init(id: id, historyEntries: entries, historyIndex: idx, openerID: openerID, pathForwardStack: pathForwardStack)
-        } else if let legacyPages = try? c.decode([TabPage].self, forKey: .historyEntries), !legacyPages.isEmpty {
-            let legacyDisplay = (try? c.decode(DocDisplay.self, forKey: .display)) ?? .edit
-            let converted = legacyPages.enumerated().map { offset, page in
-                TabHistoryEntry(page: page, display: offset == idx ? legacyDisplay : .edit)
-            }
-            self.init(id: id, historyEntries: converted, historyIndex: idx, openerID: openerID, pathForwardStack: pathForwardStack)
-        } else {
-            self.init(id: id)
-        }
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(id, forKey: .id)
-        try c.encode(historyEntries, forKey: .historyEntries)
-        try c.encode(historyIndex, forKey: .historyIndex)
-        try c.encodeIfPresent(openerID, forKey: .openerID)
-        try c.encode(pathForwardStack, forKey: .pathForwardStack)
-    }
-
-    var history: TabHistory<TabHistoryEntry> {
-        get { TabHistory(entries: historyEntries, currentIndex: historyIndex, fallback: TabHistoryEntry(page: .startPage, display: .edit)) }
-        set {
-            historyEntries = newValue.entries
-            historyIndex = newValue.currentIndex
-        }
-    }
-
-    var currentEntry: TabHistoryEntry { history.current }
-    var currentPage: TabPage { currentEntry.page }
-    var display: DocDisplay {
-        get { currentEntry.display }
-        set {
-            if historyEntries.indices.contains(historyIndex) {
-                historyEntries[historyIndex].display = newValue
-            }
-        }
-    }
-    var documentPath: String? { currentPage.documentPath }
-    var canGoBackInHistory: Bool { history.canGoBack }
-    var canGoForwardInHistory: Bool { history.canGoForward }
-
-    mutating func navigate(to page: TabPage, display: DocDisplay) {
-        var h = history
-        h.navigate(to: TabHistoryEntry(page: page, display: display))
-        history = h
-    }
 }
 
 struct UpLevel: Identifiable {

@@ -23,32 +23,9 @@ extension WindowModel {
     func rewriteWindowReferences(from oldPrefix: String, to newPrefix: String) {
         // 补救框也在里面：它的重试按旧路径核对，对不上了。没保存的文字还在跟着换了路径的会话里，用户再关一次会按新路径重新问
         dismissRequests(about: { WorkspacePathMigration.matches($0, prefix: oldPrefix) })
-        for i in tabs.indices {
-            tabs[i].historyEntries = tabs[i].historyEntries.map { entry in
-                if case .document(let p) = entry.page,
-                   let next = WorkspacePathMigration.rewritten(p, from: oldPrefix, to: newPrefix)
-                {
-                    return TabHistoryEntry(page: .document(next), display: entry.display)
-                }
-                return entry
-            }
-            tabs[i].pathForwardStack = tabs[i].pathForwardStack.map { p in
-                WorkspacePathMigration.rewritten(p, from: oldPrefix, to: newPrefix) ?? p
-            }
-        }
-        for i in recentlyClosed.indices {
-            recentlyClosed[i].historyEntries = recentlyClosed[i].historyEntries.map { entry in
-                if case .document(let p) = entry.page,
-                   let next = WorkspacePathMigration.rewritten(p, from: oldPrefix, to: newPrefix)
-                {
-                    return TabHistoryEntry(page: .document(next), display: entry.display)
-                }
-                return entry
-            }
-            recentlyClosed[i].pathForwardStack = recentlyClosed[i].pathForwardStack.map { p in
-                WorkspacePathMigration.rewritten(p, from: oldPrefix, to: newPrefix) ?? p
-            }
-        }
+        let rewritten: (String) -> String? = { WorkspacePathMigration.rewritten($0, from: oldPrefix, to: newPrefix) }
+        for i in tabs.indices { tabs[i].rewriteDocumentPaths(rewritten) }
+        for i in recentlyClosed.indices { recentlyClosed[i].rewriteDocumentPaths(rewritten) }
         if let mappedLast = WorkspacePathMigration.rewritten(lastOpenedFolder, from: oldPrefix, to: newPrefix) {
             lastOpenedFolder = mappedLast
         }
@@ -132,32 +109,8 @@ extension WindowModel {
     func cleanupWindowDeletedPrefix(_ prefix: String) {
         let matches: (String) -> Bool = { WorkspacePathMigration.matches($0, prefix: prefix) }
         dismissRequests(about: matches)
-        for i in tabs.indices {
-            let previousPage = tabs[i].currentPage
-            tabs[i].historyEntries = tabs[i].historyEntries.map { entry in
-                if case .document(let p) = entry.page, matches(p) {
-                    return TabHistoryEntry(page: .startPage, display: .edit)
-                }
-                return entry
-            }
-            tabs[i].pathForwardStack.removeAll(where: matches)
-            if previousPage != tabs[i].currentPage {
-                tabSnapshots.removeValue(forKey: tabs[i].id)
-            }
-        }
-        recentlyClosed.removeAll { tab in
-            if let p = tab.documentPath, matches(p) { return true }
-            return false
-        }
-        for i in recentlyClosed.indices {
-            recentlyClosed[i].historyEntries = recentlyClosed[i].historyEntries.map { entry in
-                if case .document(let p) = entry.page, matches(p) {
-                    return TabHistoryEntry(page: .startPage, display: .edit)
-                }
-                return entry
-            }
-            recentlyClosed[i].pathForwardStack.removeAll(where: matches)
-        }
+        removeDocumentsFromTabs(where: matches)
+        recentlyClosed = Self.closedTabs(recentlyClosed, removingDocumentsWhere: matches)
         if let sheet = activeSheet, sheetMatches(sheet, predicate: matches) { activeSheet = nil }
         if let sheet = pendingActiveSheet, sheetMatches(sheet, predicate: matches) { pendingActiveSheet = nil }
         if let item = fileClipboard, matches(item.path) { clearFileClipboard() }
@@ -185,32 +138,8 @@ extension WindowModel {
         if let p = pendingUTF8ConvertPath, WorkspacePath.isICloudContainerPath(p) {
             pendingUTF8ConvertPath = nil
         }
-        for i in tabs.indices {
-            let previousPage = tabs[i].currentPage
-            tabs[i].historyEntries = tabs[i].historyEntries.map { entry in
-                if case .document(let p) = entry.page, WorkspacePath.isICloudContainerPath(p) {
-                    return TabHistoryEntry(page: .startPage, display: .edit)
-                }
-                return entry
-            }
-            tabs[i].pathForwardStack.removeAll(where: WorkspacePath.isICloudContainerPath)
-            if previousPage != tabs[i].currentPage {
-                tabSnapshots.removeValue(forKey: tabs[i].id)
-            }
-        }
-        recentlyClosed.removeAll { tab in
-            if let p = tab.documentPath, WorkspacePath.isICloudContainerPath(p) { return true }
-            return false
-        }
-        for i in recentlyClosed.indices {
-            recentlyClosed[i].historyEntries = recentlyClosed[i].historyEntries.map { entry in
-                if case .document(let p) = entry.page, WorkspacePath.isICloudContainerPath(p) {
-                    return TabHistoryEntry(page: .startPage, display: .edit)
-                }
-                return entry
-            }
-            recentlyClosed[i].pathForwardStack.removeAll(where: WorkspacePath.isICloudContainerPath)
-        }
+        removeDocumentsFromTabs(where: WorkspacePath.isICloudContainerPath)
+        recentlyClosed = Self.closedTabs(recentlyClosed, removingDocumentsWhere: WorkspacePath.isICloudContainerPath)
         if WorkspacePath.isICloudContainerPath(lastOpenedFolder) {
             lastOpenedFolder = WorkspaceStore.defaultWorkspaceName
         }
@@ -220,23 +149,39 @@ extension WindowModel {
         sheetMatches(sheet, predicate: WorkspacePath.isICloudContainerPath)
     }
 
+    /// 把本窗口各标签页里的这些文稿拿掉（`BrowserTab.removeDocuments`）。当前页因此换成了起始页的标签页，旧截图作废。
+    private func removeDocumentsFromTabs(where isGone: (String) -> Bool) {
+        for i in tabs.indices {
+            let previousPage = tabs[i].currentPage
+            tabs[i].removeDocuments(where: isGone)
+            if previousPage != tabs[i].currentPage {
+                tabSnapshots.removeValue(forKey: tabs[i].id)
+            }
+        }
+    }
+
+    /// 「最近关闭」里停在这些文稿上的整条去掉（重新打开也打不开），其余的把记录里的这些文稿拿掉。
+    private static func closedTabs(_ closed: [BrowserTab], removingDocumentsWhere isGone: (String) -> Bool) -> [BrowserTab] {
+        closed.compactMap { tab in
+            if let path = tab.documentPath, isGone(path) { return nil }
+            var copy = tab
+            copy.removeDocuments(where: isGone)
+            return copy
+        }
+    }
+
     /// iCloud 状态落定后清理冷启动期间暂留的失效 `iCloud:` 标签页与历史记录。
     func pruneStaleICloudTabs() {
         var changed = false
         for i in tabs.indices {
             let previousPage = tabs[i].currentPage
-            let nextEntries = tabs[i].historyEntries.map { entry -> TabHistoryEntry in
-                if case .document(let p) = entry.page,
-                   WorkspacePath.isICloudContainerPath(p),
-                   !store.isFile(p),
-                   sessions.existingSession(for: p)?.wasDeletedRemotely != true
-                {
-                    changed = true
-                    return TabHistoryEntry(page: .startPage, display: .edit)
-                }
-                return entry
+            // 「前进」栈里还有文件夹，条件和记录里的文稿不一样，所以分开做，不用 removeDocuments
+            let replaced = tabs[i].replaceDocumentsWithStartPage { p in
+                WorkspacePath.isICloudContainerPath(p)
+                    && !store.isFile(p)
+                    && sessions.existingSession(for: p)?.wasDeletedRemotely != true
             }
-            tabs[i].historyEntries = nextEntries
+            if replaced { changed = true }
             tabs[i].pathForwardStack.removeAll { p in
                 WorkspacePath.isICloudContainerPath(p) && !store.isFile(p) && !store.isFolder(p)
             }
@@ -274,26 +219,11 @@ extension WindowModel {
         else { return }
         let scrubbedTabs = saved.tabs.map { tab -> BrowserTab in
             var copy = tab
-            copy.historyEntries = copy.historyEntries.map { entry in
-                if case .document(let p) = entry.page, WorkspacePath.isICloudContainerPath(p) {
-                    return TabHistoryEntry(page: .startPage, display: .edit)
-                }
-                return entry
-            }
-            copy.pathForwardStack.removeAll(where: WorkspacePath.isICloudContainerPath)
+            copy.removeDocuments(where: WorkspacePath.isICloudContainerPath)
             return copy
         }
-        let scrubbedClosed = saved.recentlyClosed?.compactMap { tab -> BrowserTab? in
-            if let p = tab.documentPath, WorkspacePath.isICloudContainerPath(p) { return nil }
-            var copy = tab
-            copy.historyEntries = copy.historyEntries.map { entry in
-                if case .document(let p) = entry.page, WorkspacePath.isICloudContainerPath(p) {
-                    return TabHistoryEntry(page: .startPage, display: .edit)
-                }
-                return entry
-            }
-            copy.pathForwardStack.removeAll(where: WorkspacePath.isICloudContainerPath)
-            return copy
+        let scrubbedClosed = saved.recentlyClosed.map {
+            closedTabs($0, removingDocumentsWhere: WorkspacePath.isICloudContainerPath)
         }
         let payload = SavedTabsPayload(tabs: scrubbedTabs, selectedID: saved.selectedID, recentlyClosed: scrubbedClosed)
         if let encoded = try? JSONEncoder().encode(payload) {
@@ -331,27 +261,19 @@ extension WindowModel {
         var standaloneReauthNames: Set<String> = []
         let cleaned = saved.tabs.map { tab -> BrowserTab in
             var copy = tab
-            copy.historyEntries = copy.historyEntries.map { entry in
-                if case .document(let rawPath) = entry.page {
-                    let p = store.migrateLegacyLogicalPath(rawPath)
-                    let migratedEntry = TabHistoryEntry(page: .document(p), display: entry.display)
-                    if store.standaloneFileNeedsReauth(at: p) {
-                        standaloneReauthNames.insert(WorkspacePath.name(of: p))
-                        return migratedEntry
-                    }
-                    if store.isFile(p) || store.workspaceNeedsReauth(forPath: p) || store.isPossiblyPendingICloudPath(p) {
-                        return migratedEntry
-                    }
-                    missingNames.append(WorkspacePath.name(of: p))
-                    return TabHistoryEntry(page: .startPage, display: .edit)
+            copy.rewriteDocumentPaths { store.migrateLegacyLogicalPath($0) }
+            // 「前进」栈只换写法，里面找不到的路径留着，到用的时候再看（`tapForward`）
+            copy.replaceDocumentsWithStartPage { p in
+                if store.standaloneFileNeedsReauth(at: p) {
+                    standaloneReauthNames.insert(WorkspacePath.name(of: p))
+                    return false
                 }
-                return entry
+                if store.isFile(p) || store.workspaceNeedsReauth(forPath: p) || store.isPossiblyPendingICloudPath(p) {
+                    return false
+                }
+                missingNames.append(WorkspacePath.name(of: p))
+                return true
             }
-            copy.pathForwardStack = copy.pathForwardStack.map { store.migrateLegacyLogicalPath($0) }
-            if copy.historyEntries.isEmpty {
-                copy.historyEntries = [TabHistoryEntry(page: .startPage, display: .edit)]
-            }
-            copy.historyIndex = min(max(0, copy.historyIndex), copy.historyEntries.count - 1)
             return copy
         }
 
@@ -366,13 +288,7 @@ extension WindowModel {
         if let closed = saved.recentlyClosed {
             recentlyClosed = closed.compactMap { tab -> BrowserTab? in
                 var copy = tab
-                copy.historyEntries = copy.historyEntries.map { entry in
-                    if case .document(let rawPath) = entry.page {
-                        return TabHistoryEntry(page: .document(store.migrateLegacyLogicalPath(rawPath)), display: entry.display)
-                    }
-                    return entry
-                }
-                copy.pathForwardStack = copy.pathForwardStack.map { store.migrateLegacyLogicalPath($0) }
+                copy.rewriteDocumentPaths { store.migrateLegacyLogicalPath($0) }
                 guard let p = copy.documentPath else { return nil }
                 let valid = store.isFile(p)
                     || store.workspaceNeedsReauth(forPath: p)

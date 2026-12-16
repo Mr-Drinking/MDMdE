@@ -100,11 +100,11 @@ final class SharedAppStore {
     /// 个人收藏（逻辑路径）。只在用户明确的操作里去掉：取消收藏，在 App 里删掉（`broadcastDeletedPrefix`），
     /// 关 iCloud 云盘、换账号时清本机列表里的 iCloud 收藏；在 App 里改名、移动跟着改（`broadcastPathRewrite`）。
     /// 目标找不到（在别处删了、还没同步下来、iCloud 用不了）的照样留着，起始页上显示成灰色（`WindowModel.favoriteStatus`），
-    /// 由用户自己移除（修复重构计划 3E-6 第 4 件）。
+    /// 由用户自己移除（修复重构计划 3E-6 第 4 件）。iCloud 用不了时移除的也推上云端（3E-6 补）。
     var favorites: [String] = [] {
         didSet {
             defaults.set(favorites, forKey: Self.favoritesKey)
-            pushICloudFavoritesToCloudIfReady()
+            pushICloudFavoritesToCloud(changedFrom: oldValue)
         }
     }
 
@@ -869,6 +869,17 @@ final class SharedAppStore {
         preferencesSync?.pushPreferencesIfNeeded(makeSyncedPreferencesPayload())
     }
 
+    /// 收藏改了以后推上云端（`favorites` 的 `didSet`）。iCloud 用不了的时候只推这一次的改动
+    /// （`pushICloudFavoriteChangesWhileICloudIsUnavailable`，修复重构计划 3E-6 补）；别的时候照旧整份推，容器接好才推，
+    /// 连接中、关着（`disabledByUser`）不推。
+    private func pushICloudFavoritesToCloud(changedFrom previousFavorites: [String]) {
+        if case .unavailable = store.iCloudState {
+            pushICloudFavoriteChangesWhileICloudIsUnavailable(from: previousFavorites)
+        } else {
+            pushICloudFavoritesToCloudIfReady()
+        }
+    }
+
     private func pushICloudFavoritesToCloudIfReady() {
         guard isInitialized,
               syncsPreferencesWithICloud,
@@ -883,6 +894,28 @@ final class SharedAppStore {
             return
         }
         preferencesSync?.pushICloudFavoritesIfNeeded(canonical)
+    }
+
+    /// iCloud 用不了时（容器接不上，映射表是空的）用户移除了 iCloud 收藏（起始页长按「从个人收藏中移除」等），也推上云端
+    /// （修复重构计划 3E-6 补，作者 2026-12-17 定）：不推的话，开着「同步设置与个人收藏」时 iCloud 恢复以后按云端记录又回来，
+    /// 要再移除一次。收藏回来的（开着的标签页上地址栏菜单里的「添加到个人收藏」）同样推上去。
+    /// 这时本机列表里的 iCloud 收藏没和云端记录并过（用不了的时候不并），整份推上去会盖掉别的设备这期间的改动，
+    /// 所以只把这一次的改动套到云端此刻的记录上（`ICloudFavoriteCodec.canonicalFavorites(applyingLocalChangesFrom:to:onto:roots:)`，
+    /// 不在映射表里的 `iCloud:` 路径去掉前缀换算）；只改了本机工作区、外部文件夹的收藏不写。
+    /// 关 iCloud 云盘、换账号时清本机列表照旧不推（`withoutPushingToCloud`），清过以后的改动也碰不到已经清掉的那几条；
+    /// 收藏同步关着时不推。
+    private func pushICloudFavoriteChangesWhileICloudIsUnavailable(from previousFavorites: [String]) {
+        guard isInitialized, syncsPreferencesWithICloud, !isPushingToCloudSuppressed, let preferencesSync else { return }
+        let currentFavorites = favorites
+        let roots = store.iCloudRootMappings()
+        preferencesSync.pushICloudFavoriteChanges { cloudRecord in
+            ICloudFavoriteCodec.canonicalFavorites(
+                applyingLocalChangesFrom: previousFavorites,
+                to: currentFavorites,
+                onto: cloudRecord,
+                roots: roots
+            )
+        }
     }
 
     func handleAppDidBecomeActive() {

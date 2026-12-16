@@ -132,6 +132,66 @@ final class ICloudFavoriteKeepingTests: XCTestCase {
     }
 }
 
+/// iCloud 用不了的时候（映射表是空的）这台设备上对 iCloud 收藏的改动怎么推上云端（修复重构计划 3E-6 补，作者 2026-12-17 定）：
+/// 只把这一次的改动套到云端此刻的记录上。这时本机列表没和云端记录并过，别的设备这期间的改动只在云端记录里，不能整份盖掉。
+final class ICloudFavoriteChangesWhileUnavailableTests: XCTestCase {
+
+    private func apply(from previous: [String], to local: [String], onto remote: [String]?, roots: [ICloudRootMapping] = []) -> [String]? {
+        ICloudFavoriteCodec.canonicalFavorites(applyingLocalChangesFrom: previous, to: local, onto: remote, roots: roots)
+    }
+
+    /// 移除的（文件夹里的文稿、容器根目录的散稿、文件夹本身）从云端记录里去掉，去前缀换算；云端记录里别的条目和先后不动，
+    /// 包括本机列表里还没有的（别的设备这期间收藏的丙）。别的设备这期间取消了的甲，不因为本机列表里还有它而回来。
+    func testRemovedEntriesLeaveTheCloudRecordAndOtherDevicesChangesStay() {
+        let previous = ["iCloud:笔记/甲.md", "iCloud:笔记/乙.md", "本地/草稿.md", "iCloud:散稿.md", "iCloud:笔记"]
+        let local = ["iCloud:笔记/甲.md", "本地/草稿.md"]
+        let remote = ["笔记/丙.md", "笔记/乙.md", "散稿.md", "笔记"]
+        XCTAssertEqual(apply(from: previous, to: local, onto: remote), ["笔记/丙.md"])
+    }
+
+    /// 只改了本机工作区、外部文件夹的收藏，iCloud 收藏没动（换了先后的也不算）：不用写，不拿本机列表盖云端记录。
+    func testChangesOutsideICloudLeaveTheCloudRecordAlone() {
+        let previous = ["iCloud:笔记/甲.md", "本地/草稿.md", "iCloud:笔记/乙.md"]
+        XCTAssertNil(apply(from: previous, to: ["Device:外部/丙.md", "iCloud:笔记/甲.md", "iCloud:笔记/乙.md"], onto: ["笔记/丁.md"]))
+        XCTAssertNil(apply(from: previous, to: ["iCloud:笔记/乙.md", "iCloud:笔记/甲.md"], onto: ["笔记/甲.md", "笔记/乙.md"]))
+        XCTAssertNil(apply(from: previous, to: previous, onto: nil))
+    }
+
+    /// 移除的在云端记录里已经没有了（别的设备先取消了）：不用写。云端还没有记录、移除以后也是空的：不写空数组。
+    func testNothingIsWrittenWhenTheCloudRecordWouldNotChange() {
+        XCTAssertNil(apply(from: ["iCloud:笔记/甲.md"], to: [], onto: ["笔记/丙.md"]))
+        XCTAssertNil(apply(from: ["iCloud:笔记/甲.md"], to: [], onto: []))
+        XCTAssertNil(apply(from: ["iCloud:笔记/甲.md"], to: [], onto: nil))
+        XCTAssertEqual(apply(from: ["iCloud:笔记/甲.md"], to: [], onto: ["笔记/甲.md"]), [])
+    }
+
+    /// 新收藏的插到云端记录最前面，几条按本机列表的先后；云端还没有记录时就是这几条；云端已经有的不重复加。
+    func testAddedEntriesGoToTheFrontOnce() {
+        XCTAssertEqual(
+            apply(from: ["iCloud:笔记/甲.md"], to: ["iCloud:笔记/乙.md", "iCloud:散稿.md", "iCloud:笔记/甲.md"], onto: ["笔记/丙.md", "笔记/甲.md"]),
+            ["笔记/乙.md", "散稿.md", "笔记/丙.md", "笔记/甲.md"]
+        )
+        XCTAssertEqual(apply(from: [], to: ["iCloud:笔记/乙.md"], onto: nil), ["笔记/乙.md"])
+        XCTAssertNil(apply(from: [], to: ["iCloud:笔记/乙.md"], onto: ["笔记/甲.md", "笔记/乙.md"]))
+    }
+
+    /// 大小写只差一点的算同一条：本机列表里已经换成本机文件写法的「README.md」，移除时去掉云端记录里的「Readme.md」
+    /// （不然恢复以后合并按本机的文件认回来）；收藏「readme.md」时云端记录里已经有「Readme.md」，不重复加。
+    func testCaseVariantsCountAsTheSameEntry() {
+        XCTAssertEqual(apply(from: ["iCloud:笔记/README.md"], to: [], onto: ["笔记/Readme.md", "笔记/甲.md"]), ["笔记/甲.md"])
+        XCTAssertNil(apply(from: [], to: ["iCloud:笔记/readme.md"], onto: ["笔记/Readme.md"]))
+    }
+
+    /// 映射表里有的顶级文件夹照表换算（本机的名字带序号的换回容器里的名字），和平时推云端一样。
+    func testMappedTopFoldersFollowTheMapping() {
+        let numbered = [ICloudRootMapping(workspaceName: "iCloud:笔记 2", relativeRoot: "笔记")]
+        XCTAssertEqual(
+            apply(from: ["iCloud:笔记 2/甲.md", "iCloud:笔记 2"], to: ["iCloud:笔记 2"], onto: ["笔记/甲.md", "笔记"], roots: numbered),
+            ["笔记"]
+        )
+    }
+}
+
 /// 起始页上一条收藏该怎么显示（修复重构计划 3E-6 第 4 件）。
 final class FavoriteStatusTests: XCTestCase {
 

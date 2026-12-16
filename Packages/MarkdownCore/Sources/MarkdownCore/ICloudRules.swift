@@ -350,6 +350,38 @@ public enum ICloudFavoriteCodec {
         return result
     }
 
+    /// iCloud 用不了的时候（容器接不上，映射表是空的），把这台设备上对 iCloud 收藏的一次改动套到云端此刻的记录上，
+    /// 交回要写上去的记录（修复重构计划 3E-6 补，作者 2026-12-17 定）。
+    ///
+    /// 用不了的时候本机列表里的 iCloud 收藏不和云端记录并（`mergeFavorites` 只在容器接好以后做），别的设备这期间收藏的、
+    /// 取消收藏的都只在云端记录里，整份换成本机的列表会把它们盖掉。所以只动从 `previousLocalFavorites` 到 `localFavorites`
+    /// 这一次改了的那几条：
+    ///   · 本机列表里去掉了的（用户移除）从云端记录里去掉。大小写不一样的也算同一条：iCloud 按不区分大小写判重，
+    ///     合并时也是不区分大小写地认本机的文件，本机列表里的那一条可能已经换成了本机文件的写法；
+    ///   · 本机列表里新加的（用户收藏）插到云端记录最前面（和新收藏置顶一致），云端记录里已经有的（不区分大小写）不重复加；
+    ///   · 云端记录里别的条目和它们的先后都不动。本机工作区、外部文件夹的收藏不在云端记录里，只改了它们不算改动。
+    /// 换算和平时推云端一样（`canonicalPath(forLogicalPath:roots:)`：不在映射表里的 `iCloud:` 路径去掉前缀）。
+    /// 云端记录不用改时交回 nil；云端还没有记录、套完也是空的，同样交回 nil（不写空数组）。
+    public static func canonicalFavorites(
+        applyingLocalChangesFrom previousLocalFavorites: [String],
+        to localFavorites: [String],
+        onto remoteCanonicalFavorites: [String]?,
+        roots: [ICloudRootMapping]
+    ) -> [String]? {
+        let before = extractCanonicalFavorites(from: previousLocalFavorites, roots: roots)
+        let after = extractCanonicalFavorites(from: localFavorites, roots: roots)
+        let removed = before.filter { !after.contains($0) }
+        let added = after.filter { !before.contains($0) }
+        guard !removed.isEmpty || !added.isEmpty else { return nil }
+
+        let current = remoteCanonicalFavorites ?? []
+        let isSameEntry = FileNameCollisionRules.equalsCaseInsensitively
+        var updated = current.filter { entry in !removed.contains { isSameEntry($0, entry) } }
+        let inserted = added.filter { entry in !updated.contains { isSameEntry($0, entry) } }
+        updated.insert(contentsOf: inserted, at: 0)
+        return updated == current ? nil : updated
+    }
+
     /// 把云端的收藏记录并进本机的收藏列表，云端记录是 iCloud 收藏的准：
     ///   · iCloud 容器还在连接时原样交回本机的列表；
     ///   · 本机的收藏（本机工作区、外部文件夹）都留着；iCloud 收藏只留云端记录里还有的（别的设备上取消了收藏、

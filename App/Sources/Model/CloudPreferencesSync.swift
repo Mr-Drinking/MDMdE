@@ -357,6 +357,16 @@ final class CloudPreferencesSync {
         setPhase(.active(remoteCanonicalFavorites: canonicalFavorites))
     }
 
+    /// iCloud 用不了时（本机列表里的 iCloud 收藏没和云端记录并过），把这台设备上的改动套到云端此刻的记录上再写回去，
+    /// 不整份盖掉别的设备这期间的改动（修复重构计划 3E-6 补）。`applyChanges` 拿到本机缓存里此刻的收藏记录（还没有记录为 nil），
+    /// 交回要写上去的记录，交回 nil 是不用写。照缓存此刻的值来套，不照 `remoteCanonicalFavorites`（最近一次处理过的通知）：
+    /// 写回去盖掉的就是缓存里这一份，别的设备的改动已经进了缓存、通知还没处理的，也不会被盖掉。
+    func pushICloudFavoriteChanges(_ applyChanges: ([String]?) -> [String]?) {
+        guard hasStarted, isActive, !isApplyingRemoteChange else { return }
+        guard let updated = applyChanges(cloudStore.stringArray(forKey: Self.iCloudFavoritesKey)) else { return }
+        pushICloudFavoritesIfNeeded(updated)
+    }
+
     /// 处理系统发来的 `NSUbiquitousKeyValueStore.didChangeExternallyNotification`（同时供单元测试直接驱动）。
     func handleExternalChange(reason: Int?, changedKeys: [String]?) {
         if reason == NSUbiquitousKeyValueStoreAccountChange {

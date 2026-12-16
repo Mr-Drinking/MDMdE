@@ -239,30 +239,25 @@ final class WindowPendingRequestTests: XCTestCase {
         XCTAssertNil(win.fileClipboard)
         XCTAssertEqual(win.lastOpenedFolder, WorkspaceStore.defaultWorkspaceName)
 
-        // 新建到某个文件夹里、找不到的链接、全局替换：不动。回答的时候按当时的文件列表去找，文件夹没了就报错
+        // 新建到某个文件夹里、找不到的链接：不动。回答的时候按当时的文件列表去找，文件夹没了就报错
         let create = CreateItemRequest(kind: .file, destination: .folder(old), defaultName: "未命名.md")
         let missing = PendingMissingLink(rawLink: "文稿.md", suggestedPath: inside)
-        let replace = PendingGlobalReplace(needle: "甲", replacement: "乙", filePaths: [inside], matchCount: 1)
         win.createItemRequest = create
         win.pendingMissingLocalLink = missing
-        win.pendingGlobalReplace = replace
         shared.broadcastPathRewrite(from: old, to: new)
         shared.broadcastDeletedPrefix(old)
         XCTAssertEqual(win.createItemRequest, create)
         XCTAssertEqual(win.pendingMissingLocalLink, missing)
-        XCTAssertEqual(win.pendingGlobalReplace, replace)
     }
 
-    /// 上一条里「不动」的那几个，回答时确实只是报错或者落空，不会把删掉的文件夹建回来、也不会动别的文稿。
-    func testStaleCreateAndReplaceRequestsFailCleanly() async throws {
+    /// 上一条里「不动」的新建请求，回答时确实只是报错，不会把删掉的文件夹建回来。
+    func testStaleCreateRequestFailsCleanly() async throws {
         let app = try makeApp()
         let (store, win) = (app.store, app.first)
         let sub = try await store.createFolder(in: folder, named: "子文件夹")
-        let doc = try await store.createDocument(in: sub, named: "文稿")
+        _ = try await store.createDocument(in: sub, named: "文稿")
         let subURL = try XCTUnwrap(store.url(for: sub))
-        try Data("甲甲甲\n".utf8).write(to: try XCTUnwrap(store.url(for: doc)))
         let create = CreateItemRequest(kind: .file, destination: .folder(sub), defaultName: "未命名.md")
-        let replace = PendingGlobalReplace(needle: "甲", replacement: "乙", filePaths: [doc], matchCount: 3)
 
         app.second.confirmDelete(PendingDeleteRequest(paths: [sub], isPermanentFallback: true))
         try await waitUntil { !store.isFolder(sub) }
@@ -271,12 +266,6 @@ final class WindowPendingRequestTests: XCTestCase {
         try await waitUntil { win.pendingErrorAlert != nil }
         XCTAssertEqual(win.pendingErrorAlert?.title, "新建文稿失败")
         XCTAssertFalse(FileManager.default.fileExists(atPath: subURL.path), "删掉的文件夹不能被建回来")
-        win.pendingErrorAlert = nil
-
-        win.confirmGlobalReplace(replace)
-        try await waitUntil { win.toastMessage != nil }
-        XCTAssertEqual(win.toastMessage, "已替换0处（共0个文件）")
-        XCTAssertNil(win.pendingErrorAlert)
     }
 
     // MARK: - 关掉 iCloud 云盘

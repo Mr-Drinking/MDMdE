@@ -2,14 +2,14 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// WindowModel 的地址栏：路径直达、文件名模糊匹配、异步防抖的全文搜索，以及先统计、确认后才动手的全局替换。
+// WindowModel 的地址栏：路径直达、文件名模糊匹配、异步防抖的全文搜索。
 
 import Foundation
 import MarkdownCore
 import SwiftUI
 
 extension WindowModel {
-    // MARK: 路径直达、异步防抖全文搜索与带确认的安全全局替换
+    // MARK: 路径直达与异步防抖全文搜索
 
     func resolvePath(_ raw: String) -> PathResolution {
         PathResolver.resolve(
@@ -52,7 +52,6 @@ extension WindowModel {
 
     func updateTextSearchQuery(_ query: String) {
         textSearchTask?.cancel()
-        cancelGlobalReplacePreparation()
         let needle = query.trimmingCharacters(in: .whitespaces)
         guard !needle.isEmpty else {
             searchHits = []
@@ -106,163 +105,6 @@ extension WindowModel {
         }
     }
 
-    func prepareGlobalReplace(needle: String, replacement: String) {
-        let trimmed = needle.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, !isPreparingGlobalReplace else { return }
-        var openTexts: [String: String] = [:]
-        var diskURLs: [String: URL] = [:]
-        let paths = store.allFilesSorted.filter { store.isEditableTextFile($0) }
-
-        for path in paths {
-            if let session = sessions.existingSession(for: path), session.isLoaded {
-                guard !session.requiresUTF8Conversion, !session.hasExternalConflict, !session.wasDeletedRemotely else { continue }
-                openTexts[path] = session.currentText
-            } else if !store.isCloudOnlyFile(path) {
-                diskURLs[path] = store.url(for: path)
-            }
-        }
-
-        let worker = Task.detached(priority: .userInitiated) { [openTexts, diskURLs] in
-            var filePaths: [String] = []
-            var matchCount = 0
-            for path in paths {
-                if Task.isCancelled { break }
-                let text = openTexts[path] ?? diskURLs[path]
-                    .flatMap { WorkspaceStore.readData(from: $0) }
-                    .flatMap { TextNormalizer.decodeUTF8($0)?.text }
-                guard let text else { continue }
-                let count = Self.countCaseInsensitiveMatches(of: trimmed, in: text)
-                if count > 0 {
-                    filePaths.append(path)
-                    matchCount += count
-                }
-            }
-            return (filePaths, matchCount)
-        }
-        // 统计中的标记和这个任务只经核心文件里的三个方法改（`beginGlobalReplacePreparation` 等，修复重构计划 3E-5）。
-        // 取消了的任务不再碰它们：作废时 `cancelGlobalReplacePreparation()` 已经清掉，这时可能已经开始了新的一次统计
-        let preparation = Task { [weak self] in
-            let (filePaths, matchCount) = await withTaskCancellationHandler {
-                await worker.value
-            } onCancel: {
-                worker.cancel()
-            }
-            guard !Task.isCancelled, let self else { return }
-            self.endGlobalReplacePreparation()
-            guard matchCount > 0 else {
-                self.showToast("没有找到可替换的UTF-8文稿内容")
-                return
-            }
-            self.pendingGlobalReplace = PendingGlobalReplace(
-                needle: trimmed, replacement: replacement, filePaths: filePaths, matchCount: matchCount
-            )
-        }
-        beginGlobalReplacePreparation(preparation)
-    }
-
-    func confirmGlobalReplace(_ pending: PendingGlobalReplace) {
-        pendingGlobalReplace = nil
-        var diskTargets: [(path: String, url: URL, isMarkdown: Bool)] = []
-        var memoryReplacedFiles = 0
-        var memoryReplacedMatches = 0
-
-        for path in pending.filePaths {
-            if let session = sessions.rawSession(for: path) {
-                guard session.isLoaded, !session.requiresUTF8Conversion, !session.hasExternalConflict, !session.wasDeletedRemotely else {
-                    continue
-                }
-                let matches = Self.countCaseInsensitiveMatches(of: pending.needle, in: session.currentText)
-                guard matches > 0 else { continue }
-                let updated = session.currentText.replacingOccurrences(
-                    of: pending.needle,
-                    with: pending.replacement,
-                    options: .caseInsensitive
-                )
-                if updated != session.currentText {
-                    session.applyExternalBatchReplacement(updated)
-                    memoryReplacedFiles += 1
-                    memoryReplacedMatches += matches
-                }
-            } else if !store.isCloudOnlyFile(path), let url = store.url(for: path) {
-                diskTargets.append((path, url, store.isMarkdownFile(path)))
-            }
-        }
-
-        let needle = pending.needle
-        let replacement = pending.replacement
-        let targets = diskTargets
-        Task { [weak self] in
-            guard let self else { return }
-            let diskResult: (failed: [String], files: Int, matches: Int) = await self.sessions.withBusyPaths(targets.map(\.path)) {
-                await Task.detached(priority: .userInitiated) { () -> ([String], Int, Int) in
-                    var failed: [String] = []
-                    var replacedFiles = 0
-                    var replacedMatches = 0
-                    for item in targets {
-                        let access = SecurityScopedFileAccess(item.url)
-                        defer { withExtendedLifetime(access) {} }
-                        var coordError: NSError?
-                        var opError: Error?
-                        var didReplace = false
-                        var itemMatches = 0
-                        NSFileCoordinator().coordinate(writingItemAt: item.url, options: .forReplacing, error: &coordError) { coord in
-                            do {
-                                let data = try Data(contentsOf: coord)
-                                guard let decoded = TextNormalizer.decodeUTF8(data) else { return }
-                                let count = Self.countCaseInsensitiveMatches(of: needle, in: decoded.text)
-                                guard count > 0 else { return }
-                                let updated = decoded.text.replacingOccurrences(
-                                    of: needle,
-                                    with: replacement,
-                                    options: .caseInsensitive
-                                )
-                                if updated != decoded.text {
-                                    let snapshot = DocumentSaveSnapshot(editorText: updated, isMarkdown: item.isMarkdown)
-                                    try Data(snapshot.diskText.utf8).write(to: coord, options: .atomic)
-                                    didReplace = true
-                                    itemMatches = count
-                                }
-                            } catch {
-                                opError = error
-                            }
-                        }
-                        if coordError != nil || opError != nil {
-                            failed.append(item.path)
-                        } else if didReplace {
-                            replacedFiles += 1
-                            replacedMatches += itemMatches
-                        }
-                    }
-                    return (failed, replacedFiles, replacedMatches)
-                }.value
-            }
-
-            if self.isAddressEditing {
-                self.updateTextSearchQuery(pending.needle)
-            }
-            let totalFiles = memoryReplacedFiles + diskResult.files
-            let totalMatches = memoryReplacedMatches + diskResult.matches
-            if diskResult.failed.isEmpty {
-                self.showToast("已替换\(totalMatches)处（共\(totalFiles)个文件）")
-            } else {
-                self.showError(
-                    title: "部分文件替换失败",
-                    message: "以下\(diskResult.failed.count)个文件未能写入：\(diskResult.failed.map(WorkspacePath.name).joined(separator: "、"))"
-                )
-            }
-        }
-    }
-
-    private nonisolated static func countCaseInsensitiveMatches(of needle: String, in text: String) -> Int {
-        var count = 0
-        var searchStart = text.startIndex
-        while let range = text.range(of: needle, options: .caseInsensitive, range: searchStart..<text.endIndex) {
-            count += 1
-            searchStart = range.upperBound
-        }
-        return count
-    }
-
     @discardableResult
     func submitAddress(_ raw: String, usesSidebar: Bool) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -312,7 +154,6 @@ extension WindowModel {
     func endAddressEditing() {
         guard isAddressEditing else { return }
         textSearchTask?.cancel()
-        cancelGlobalReplacePreparation()
         searchHits = []
         isSearchingText = false
         dismissKeyboard()

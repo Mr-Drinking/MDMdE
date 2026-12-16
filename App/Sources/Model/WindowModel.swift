@@ -8,7 +8,7 @@
 // 这个文件放存储属性、生命周期、当前标签页的派生属性、弹窗互斥和共享；其余操作按职责放在扩展里：
 //   · WindowModel+Tabs.swift：选中、新建、复制、重排、重新打开标签页，总览用的截图，预览与查找，标签页的标题；
 //   · WindowModel+Navigation.swift：后退前进、打开文稿和链接，离开文稿、关标签页之前先把文稿存好的事务；
-//   · WindowModel+Search.swift：路径直达、全文搜索、全局替换；
+//   · WindowModel+Search.swift：路径直达、全文搜索；
 //   · WindowModel+FileOperations.swift：新建、导入、拷贝剪切粘贴、改名、移动、删除；
 //   · WindowModel+Persistence.swift：路径变了以后改本窗口里的引用，存取上次的标签页。
 // 改名/移动/删除/卸载工作区前均先 await 会话保存与关闭，所有写盘走 NSFileCoordinator，绝不写回旧路径复活文件。
@@ -186,8 +186,6 @@ final class WindowModel {
     var addressOriginal = ""
     var searchHits: [TextHit] = []
     var isSearchingText = false
-    /// 正在统计全局替换的范围：统计的后台任务（`globalReplaceTask`）还在。地址栏据此让替换按钮不可用、显示转圈。
-    private(set) var isPreparingGlobalReplace = false
 
     /// 窄屏常驻文件底栏 sheet 及其当前高度档位；宽屏侧边栏可见性。
     var showsOverview = false {
@@ -216,7 +214,6 @@ final class WindowModel {
     var pendingDeleteAppFolder: String?
     var pendingExternalURL: URL?
     var pendingMissingLocalLink: PendingMissingLink?
-    var pendingGlobalReplace: PendingGlobalReplace?
     var pendingErrorAlert: PendingErrorAlert?
     var pendingUnsavedClose: PendingUnsavedClose?
     /// 文稿内冲突「重新载入磁盘版本」确认弹窗目标路径（挂在 WindowModals，避免和窄屏常驻文件面板抢呈现层级）。
@@ -263,9 +260,6 @@ final class WindowModel {
     @ObservationIgnored var textSearchTask: Task<Void, Never>?
     /// 仅在云端的文件要下载完再用快速查看打开，这是等着的那个任务。打开别的、弹别的之前取消。
     @ObservationIgnored var pendingQuickLookTask: Task<Void, Never>?
-    /// 全局替换统计的后台任务。不为 nil 时 `isPreparingGlobalReplace` 为真：两样只经「给扩展文件用的窗口状态」一节的方法一起改
-    /// （修复重构计划 3E-5，原来在 WindowModel+Search.swift 里三处各自手工保持一致）。
-    @ObservationIgnored private var globalReplaceTask: Task<Void, Never>?
     @ObservationIgnored private var pendingTabClosures: Set<UUID> = []
 
     private static let sidebarKey = "mdmde_sidebarExpanded_v1"
@@ -292,7 +286,6 @@ final class WindowModel {
 
     deinit {
         textSearchTask?.cancel()
-        globalReplaceTask?.cancel()
         pendingQuickLookTask?.cancel()
         toastTask?.cancel()
     }
@@ -553,25 +546,6 @@ final class WindowModel {
         isSavingBeforeClose = !pendingTabClosures.isEmpty
     }
 
-    /// 开始统计全局替换的范围：记下统计的任务，`isPreparingGlobalReplace` 跟着为真。只给 WindowModel+Search.swift 的
-    /// `prepareGlobalReplace` 用；统计完由这个任务自己调 `endGlobalReplacePreparation()`，中途作废调 `cancelGlobalReplacePreparation()`。
-    func beginGlobalReplacePreparation(_ task: Task<Void, Never>) {
-        globalReplaceTask = task
-        isPreparingGlobalReplace = true
-    }
-
-    /// 统计完了，不再记着统计的任务。
-    func endGlobalReplacePreparation() {
-        globalReplaceTask = nil
-        isPreparingGlobalReplace = false
-    }
-
-    /// 统计作废（改了要找的字、收起替换栏、离开地址栏）：取消统计的任务，它不再交出结果。
-    func cancelGlobalReplacePreparation() {
-        globalReplaceTask?.cancel()
-        endGlobalReplacePreparation()
-    }
-
     /// 文件列表的剪贴板记下这一项：拷贝、剪切，或者它被改名、移走以后换成新路径。
     func setFileClipboard(_ operation: FileClipboardItem.Operation, path: String) {
         fileClipboard = FileClipboardItem(operation: operation, path: path)
@@ -609,7 +583,6 @@ extension WindowModel {
             || pendingDeleteAppFolder != nil
             || pendingExternalURL != nil
             || pendingMissingLocalLink != nil
-            || pendingGlobalReplace != nil
             || pendingErrorAlert != nil
             || preferencesSyncPrompt != nil
             || pendingUnsavedClose != nil

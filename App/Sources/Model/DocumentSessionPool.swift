@@ -182,14 +182,6 @@ final class DocumentSessionPool {
         }
     }
 
-    /// 为未打开文稿的后台直接写盘（如全局替换）加锁 `busyPrefixes`，防止他窗并发打开同一文件。
-    func withBusyPaths<T>(_ paths: [String], perform: () async throws -> T) async rethrows -> T {
-        guard !paths.isEmpty else { return try await perform() }
-        busyPrefixes.formUnion(paths)
-        defer { busyPrefixes.subtract(paths) }
-        return try await perform()
-    }
-
     func forgetSnapshots(matching predicate: (String) -> Bool) {
         let next = snapshots.filter { !predicate($0.key) }
         if next.count != snapshots.count {

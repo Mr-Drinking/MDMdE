@@ -234,22 +234,22 @@ final class DocumentSessionWindowTests: XCTestCase {
         XCTAssertEqual(session.currentText, "甲改过。\n")
         XCTAssertTrue(session.hasUnsavedChanges)
 
-        // 全局替换：每个窗口的编辑器都换
-        session.applyExternalBatchReplacement("全局替换。\n")
-        XCTAssertEqual(editorA.currentText, "全局替换。\n")
-        XCTAssertEqual(editorB.currentText, "全局替换。\n")
+        // 会话整篇换文字：每个窗口的编辑器都换
+        session.applyExternalBatchReplacement("整篇换过。\n")
+        XCTAssertEqual(editorA.currentText, "整篇换过。\n")
+        XCTAssertEqual(editorB.currentText, "整篇换过。\n")
 
         // 两个编辑器里的文字不一样（正常不会出现，这里只为分清取的是哪一个）：会话取最近取过编辑器的窗口的
         editorA.syncTextFromPeerWindow("只在甲里。\n")
-        XCTAssertEqual(session.currentText, "全局替换。\n")
+        XCTAssertEqual(session.currentText, "整篇换过。\n")
         XCTAssertTrue(session.editorController(for: a, preferences: EditorPreferences()) === editorA)
         XCTAssertEqual(session.currentText, "只在甲里。\n")
         // 最近的那个窗口不在了，取剩下那个窗口的
         session.releaseEditorController(for: a)
-        XCTAssertEqual(session.currentText, "全局替换。\n")
+        XCTAssertEqual(session.currentText, "整篇换过。\n")
         // 编辑器都不在了，留着最后取到的
         session.releaseEditorController(for: b)
-        XCTAssertEqual(session.currentText, "全局替换。\n")
+        XCTAssertEqual(session.currentText, "整篇换过。\n")
         await session.discardAndCloseDocument()
     }
 

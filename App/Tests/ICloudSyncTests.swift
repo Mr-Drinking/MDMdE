@@ -547,7 +547,7 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertEqual(store.editableNameForRename(of: "iCloud:日记"), "日记")
         XCTAssertEqual(store.editableNameForRename(of: "iCloud:目标/笔记.md"), "笔记.md")
 
-        // 全文搜索与全局替换预览跳过未下载的云端占位符文件
+        // 全文搜索跳过未下载的云端占位符文件
         let shared = SharedAppStore(store: store, defaults: env.defaults)
         let window = WindowModel(shared: shared)
         window.updateTextSearchQuery("cloud-placeholder-secret-token")

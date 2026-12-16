@@ -515,7 +515,6 @@ private struct WindowModals: ViewModifier {
         case rename
         case delete
         case moveConflict
-        case globalReplace
         case removeWorkspace
         case deleteAppFolder
         case externalURL
@@ -535,7 +534,6 @@ private struct WindowModals: ViewModifier {
         if model.renameRequest != nil { return .rename }
         if model.pendingDeleteRequest != nil { return .delete }
         if model.pendingMoveConflict != nil { return .moveConflict }
-        if model.pendingGlobalReplace != nil { return .globalReplace }
         if model.pendingRemoveWorkspace != nil { return .removeWorkspace }
         if model.pendingDeleteAppFolder != nil { return .deleteAppFolder }
         if model.pendingExternalURL != nil { return .externalURL }
@@ -706,24 +704,6 @@ private struct WindowModals: ViewModifier {
                 Text("目标文件夹里已有同名项目。替换会把原有项目移到“最近删除”。")
             }
             .alert(
-                globalReplaceTitle,
-                isPresented: Binding(
-                    get: { slot == .globalReplace },
-                    set: { if slot == .globalReplace && !$0 { model.pendingGlobalReplace = nil } }
-                )
-            ) {
-                Button("取消", role: .cancel) { model.pendingGlobalReplace = nil }
-                Button("全部替换", role: .destructive) {
-                    if let pending = model.pendingGlobalReplace {
-                        model.confirmGlobalReplace(pending)
-                    }
-                }
-            } message: {
-                if let pending = model.pendingGlobalReplace {
-                    Text("在\(pending.filePaths.count)个文稿中把“\(pending.needle)”替换为“\(pending.replacement)”。已打开的文稿可以撤销，其余文稿会直接保存。只处理UTF-8文稿。")
-                }
-            }
-            .alert(
                 unsavedCloseTitle,
                 isPresented: Binding(
                     get: { slot == .unsavedClose },
@@ -803,11 +783,6 @@ private struct WindowModals: ViewModifier {
     private var moveConflictTitle: String {
         guard let pending = model.pendingMoveConflict else { return "" }
         return "“\(WorkspacePath.name(of: pending.conflict.existingPath))”已存在"
-    }
-
-    private var globalReplaceTitle: String {
-        guard let pending = model.pendingGlobalReplace else { return "" }
-        return "替换\(pending.matchCount)处？"
     }
 
     /// 关标签页或切走文稿时这一篇离不开：标题和说明按原因写，没有改动的冲突不说成「改动存不进」。

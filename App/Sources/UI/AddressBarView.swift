@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 顶栏、液态玻璃地址/搜索胶囊与快速打开/路径直达/全局替换浮层（docs/safari-tabs.md）。
+// 顶栏、液态玻璃地址/搜索胶囊与快速打开/路径直达/全文搜索浮层（docs/safari-tabs.md）。
 
 import MarkdownCore
 import SwiftUI
@@ -542,16 +542,13 @@ final class EscapableTextField: UITextField {
     }
 }
 
-// MARK: - 快速打开、路径直达与全局搜索替换浮层
+// MARK: - 快速打开、路径直达与全局搜索浮层
 
 struct QuickOpenOverlay: View {
     let usesSidebar: Bool
     /// 键盘高度：结果列表底部留出这么多，横屏时不被键盘整块挡住（审计第四节 P1）。
     var bottomKeyboardInset: CGFloat = 0
     @Environment(WindowModel.self) private var model
-
-    @State private var showsReplaceBar = false
-    @State private var replacementText = ""
 
     private var rawQuery: String { model.addressQuery }
     private var isUneditedOriginal: Bool { !model.addressOriginal.isEmpty && rawQuery == model.addressOriginal }
@@ -713,30 +710,6 @@ struct QuickOpenOverlay: View {
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
-                        Spacer()
-                        Button(showsReplaceBar ? "完成" : "替换…") {
-                            if showsReplaceBar { model.cancelGlobalReplacePreparation() }
-                            withAnimation(.snappy(duration: 0.2)) { showsReplaceBar.toggle() }
-                        }
-                        .font(.subheadline.weight(.medium))
-                    }
-                    if showsReplaceBar {
-                        HStack(spacing: 8) {
-                            TextField("替换为", text: $replacementText)
-                                .textFieldStyle(.roundedBorder)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .disabled(model.isPreparingGlobalReplace)
-                            // 先统计受影响的文稿和处数，确认后才替换（审计第十节第 3 部分）
-                            Button("全部替换…") {
-                                model.prepareGlobalReplace(needle: searchNeedle, replacement: replacementText)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(hits.isEmpty || model.isSearchingText || model.isPreparingGlobalReplace)
-                        }
-                        if model.isPreparingGlobalReplace {
-                            ProgressView("正在统计替换范围…")
-                        }
                     }
                 }
 
@@ -780,8 +753,6 @@ struct QuickOpenOverlay: View {
             // 正文搜索：防抖、后台读盘、新输入取消旧任务（AppModel.updateTextSearchQuery）
             if activeMode == .text {
                 model.updateTextSearchQuery(searchNeedle)
-            } else {
-                model.cancelGlobalReplacePreparation()
             }
         }
     }

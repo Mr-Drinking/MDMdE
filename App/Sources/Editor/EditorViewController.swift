@@ -36,7 +36,7 @@ final class EditorViewController: UIViewController,
 
     /// 避免重载文档文本时把初始化写入当成用户编辑。
     private var isProgrammaticReload = false
-    /// 会话发起的局部替换（尾空行归一化、全部替换、另一窗口同步）：照常更新结构索引，但不回报为用户编辑。
+    /// 会话发起的局部替换（尾空行归一化、整篇换文字、另一窗口同步）：照常更新结构索引，但不回报为用户编辑。
     private var isApplyingSessionEdit = false
     private var isTornDown = false
     /// 文本存储有改动、还没走过 handleTextDidChange（规则 15：写作工具、拖放等不一定发 textViewDidChange）。
@@ -505,7 +505,7 @@ final class EditorViewController: UIViewController,
         }
     }
 
-    /// 「全部替换」写进已打开的文稿：作为一次可撤销的编辑。
+    /// 会话整篇换文字（`DocumentSession.applyExternalBatchReplacement`）：作为一次可撤销的编辑。
     func applyBatchReplacementPreservingUndo(_ newText: String) {
         replaceDifferingRange(with: newText, registerUndo: true)
     }

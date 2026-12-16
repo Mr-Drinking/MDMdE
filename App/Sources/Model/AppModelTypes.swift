@@ -154,14 +154,6 @@ struct PendingDeleteRequest: Identifiable, Equatable {
     let isPermanentFallback: Bool
 }
 
-struct PendingGlobalReplace: Identifiable, Equatable {
-    let id = UUID()
-    let needle: String
-    let replacement: String
-    let filePaths: [String]
-    let matchCount: Int
-}
-
 enum CreateItemKind: Equatable, Sendable {
     case file
     case folder

@@ -226,7 +226,7 @@ final class DocumentSession {
     @ObservationIgnored private var savingTask: InFlightTask<Bool>?
     /// 正在进行的那一轮磁盘比对。同一时刻最多一轮（`checkDiskForChanges`）。
     @ObservationIgnored private var diskCheckTask: InFlightTask<Void>?
-    /// 文字每被改一次就同步加一（键入、全局替换、确认转成 UTF-8）。读盘、revert 这些异步操作回来后靠它看期间有没有新输入；
+    /// 文字每被改一次就同步加一（键入、整篇换文字、确认转成 UTF-8）。读盘、revert 这些异步操作回来后靠它看期间有没有新输入；
     /// 不能用 `textRevision`：键入时它要等 260 毫秒防抖才变，这段时间里的输入会漏掉。
     @ObservationIgnored private(set) var mutationRevision = 0
     @ObservationIgnored private var closingTask: Task<Bool, Never>?
@@ -1074,9 +1074,10 @@ final class DocumentSession {
         hasExternalConflict = !remaining.isEmpty
     }
 
-    // MARK: - 全局替换
+    // MARK: - 整篇换文字
 
-    /// 应用全局替换后的新文本（保留撤销栈、标脏并调度 2 秒自动保存）。
+    /// 把整篇文字换成新的：最近取过编辑器的那个窗口记进撤销栈，别的窗口跟着换；标脏，排 2 秒后自动保存。
+    /// 原来给全局替换用，全局替换 2026-12-16 去掉了（作者定）；现在只有测试拿它模拟一次编辑。
     func applyExternalBatchReplacement(_ newText: String) {
         guard isLoaded, canEdit, newText != latestTextSnapshot() else { return }
         mutationRevision += 1

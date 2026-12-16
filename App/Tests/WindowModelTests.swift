@@ -3,7 +3,6 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 import MarkdownCore
-import Observation
 import UIKit
 import XCTest
 @testable import MDMdE
@@ -14,7 +13,8 @@ import XCTest
 ///
 /// 修复重构计划 3C：「跟着路径改标签页」一节是把那几处重复的循环收成 `BrowserTab` 上的方法之前补的，同样先在旧实现上跑通。
 ///
-/// 修复重构计划 3E-5：「新建的入口」「挪到本机或 iCloud 根目录」「文稿会话交给窗口的回调」「全局替换的统计」四节，
+/// 修复重构计划 3E-5：「新建的入口」「挪到本机或 iCloud 根目录」「文稿会话交给窗口的回调」三节（原来还有「全局替换的统计」
+/// 一节，2026-12-16 随全局替换去掉了），
 /// 是把这几处写了几遍的代码并成一份之前补的，原来都没有直接的测试，同样先在旧实现上跑通。
 @MainActor
 final class WindowModelTests: XCTestCase {
@@ -674,78 +674,6 @@ final class WindowModelTests: XCTestCase {
         await session.discardAndCloseDocument()
     }
 
-    // MARK: - 全局替换的统计
-
-    /// 统计期间 `isPreparingGlobalReplace` 为真，界面看得到它变（替换按钮不可用、显示转圈靠它）；统计期间又点一次不另起。
-    /// 统计完交出确认框要的范围；一处也没找到就提示，不弹确认框。
-    func testGlobalReplacePreparationReportsProgressThenAsksToConfirm() async throws {
-        let app = launch(try makeEnvironment(), primary: false)
-        let win = app.win
-        let docA = try await app.store.createDocument(in: folder, named: "甲")
-        let docB = try await app.store.createDocument(in: folder, named: "乙")
-        let docC = try await app.store.createDocument(in: folder, named: "丙")
-        try write("替换目标，又一个替换目标。\n", to: docA, in: app.store)
-        try write("没有要找的字。\n", to: docB, in: app.store)
-        try write("替换目标\n", to: docC, in: app.store)
-
-        let started = expectChangeOfPreparingFlag(in: win, "开始统计")
-        win.prepareGlobalReplace(needle: " 替换目标 ", replacement: "乙")
-        XCTAssertTrue(win.isPreparingGlobalReplace)
-        await fulfillment(of: [started], timeout: 1)
-        let finished = expectChangeOfPreparingFlag(in: win, "统计完")
-        win.prepareGlobalReplace(needle: "替换目标", replacement: "丙")
-        try await waitUntil { !win.isPreparingGlobalReplace }
-        await fulfillment(of: [finished], timeout: 1)
-        let pending = try XCTUnwrap(win.pendingGlobalReplace)
-        XCTAssertEqual(pending.needle, "替换目标", "前后的空格去掉")
-        XCTAssertEqual(pending.replacement, "乙", "统计期间又点的那一次不算")
-        XCTAssertEqual(Set(pending.filePaths), [docA, docC])
-        XCTAssertEqual(pending.matchCount, 3)
-        XCTAssertNil(win.toastMessage)
-        win.pendingGlobalReplace = nil
-
-        win.prepareGlobalReplace(needle: "哪里都没有的字", replacement: "乙")
-        XCTAssertTrue(win.isPreparingGlobalReplace)
-        try await waitUntil { !win.isPreparingGlobalReplace }
-        XCTAssertEqual(win.toastMessage, "没有找到可替换的UTF-8文稿内容")
-        XCTAssertNil(win.pendingGlobalReplace)
-    }
-
-    /// 统计作废（收起替换栏、改了要找的字、离开地址栏）：马上不再显示在统计，作废的那一次统计完也不弹确认框；作废以后可以马上重新开始。
-    func testCancelledGlobalReplacePreparationLeavesNoResult() async throws {
-        let app = launch(try makeEnvironment(), primary: false)
-        let win = app.win
-        let doc = try await app.store.createDocument(in: folder, named: "甲")
-        try write("替换目标\n", to: doc, in: app.store)
-
-        // 收起替换栏，马上重新开始：只认后来的那一次
-        win.prepareGlobalReplace(needle: "替换目标", replacement: "乙")
-        win.cancelGlobalReplacePreparation()
-        XCTAssertFalse(win.isPreparingGlobalReplace)
-        win.prepareGlobalReplace(needle: "替换目标", replacement: "丙")
-        XCTAssertTrue(win.isPreparingGlobalReplace)
-        try await waitUntil { !win.isPreparingGlobalReplace }
-        XCTAssertEqual(win.pendingGlobalReplace?.replacement, "丙")
-        win.pendingGlobalReplace = nil
-
-        // 改了要找的字
-        win.prepareGlobalReplace(needle: "替换目标", replacement: "丁")
-        win.updateTextSearchQuery("别的字")
-        XCTAssertFalse(win.isPreparingGlobalReplace)
-
-        // 离开地址栏
-        win.beginAddressEditing(mode: .text)
-        win.prepareGlobalReplace(needle: "替换目标", replacement: "戊")
-        XCTAssertTrue(win.isPreparingGlobalReplace)
-        win.endAddressEditing()
-        XCTAssertFalse(win.isPreparingGlobalReplace)
-
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertFalse(win.isPreparingGlobalReplace)
-        XCTAssertNil(win.pendingGlobalReplace, "作废的统计不弹确认框")
-        XCTAssertNil(win.toastMessage)
-    }
-
     // MARK: - 工具
 
     private let folder = WorkspaceStore.defaultWorkspaceName
@@ -820,21 +748,6 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(request.defaultName, name, file: file, line: line)
         XCTAssertEqual(request.showsLongPressHint, hint, file: file, line: line)
         win.createItemRequest = nil
-    }
-
-    private func write(_ text: String, to path: String, in store: WorkspaceStore) throws {
-        try Data(text.utf8).write(to: XCTUnwrap(store.url(for: path)))
-    }
-
-    /// 像界面那样读一次 `isPreparingGlobalReplace`：它下一次变的时候，返回的期望满足。
-    private func expectChangeOfPreparingFlag(in win: WindowModel, _ description: String) -> XCTestExpectation {
-        let changed = expectation(description: description)
-        withObservationTracking {
-            _ = win.isPreparingGlobalReplace
-        } onChange: {
-            changed.fulfill()
-        }
-        return changed
     }
 
     private func save(_ payload: SavedTabsMirror, in env: Environment) throws {

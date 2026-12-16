@@ -75,8 +75,7 @@ extension WindowModel {
     /// 不在这里的（修复重构计划 3C 逐个定的）：
     /// - 「重新载入磁盘版本」「转成 UTF-8」、大纲、统计、移动面板、文件列表的剪贴板：标题里不带名字，换个路径照样成立，
     ///   改名时跟着改（`rewriteWindowReferences`），删除时各自收起；
-    /// - 新建、导入到某个文件夹，找不到的链接，全局替换：回答的时候按当时的文件列表去找，文件夹没了就报错，文稿没了就跳过，
-    ///   不会动到别的项目；
+    /// - 新建、导入到某个文件夹，找不到的链接：回答的时候按当时的文件列表去找，文件夹没了就报错，不会动到别的项目；
     /// - `revealTarget`、`pendingFindPath`：只留一小会儿，用的时候核对过。
     private func dismissRequests(about isAffected: (String) -> Bool) {
         if let pending = pendingUnsavedClose, isAffected(pending.path) { pendingUnsavedClose = nil }

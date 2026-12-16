@@ -126,6 +126,42 @@
   要核对配对就把这几个调用换成记账的（`SecurityScopeSystem`，测试里的 `FolderAccessLedger`；修复重构计划 3E-4）。
   同一个文件夹先后做的书签逐字节一样，不能靠比较数据判断「存下来的是不是新做的那一份」；文件夹删掉以后书签解析报错。
 - Darwin 上 `URL.resolvingSymlinksInPath()` 仅对磁盘上**已存在**的路径剥除 `/private` 前缀，对不存在的路径（例如仅有 `.foo.md.icloud` 占位符时的逻辑路径 `foo.md`）会保留 `/private/var/...`，与 `NSMetadataQuery` 上报的 `/var/...` 键不匹配；比较或索引路径前须统一剥除 `/private` 前缀（`ICloudWorkspaceRules.normalizeFilePath`；iOS 27.3 模拟器仍复现）。
+- 用「打开文件夹…」挂「我的iPhone」里别的 App 的文件夹（例如 DJI Mimo），文件列表里这一项叫「Documents」，不是「文件」App 里显示的 App 名
+  （作者 2026-12-16 iPhone 真机上看到）。选到的是那个 App 数据容器里的 `Documents` 目录，形如 `/private/var/mobile/Containers/Data/Application/<UUID>/Documents/`。
+  App 在 Info.plist 里打开 `UIFileSharingEnabled`（再加 `LSSupportsOpeningDocumentsInPlace`）以后，「文件」App 把它的 `Documents` 列在「我的iPhone」下面，
+  App 名和图标是「文件」App（系统的本机文件提供器）按 App 配上去的，磁盘上的目录就叫 `Documents`；斟酌自己的 `Documents` 在「文件」里也显示成「我的iPhone › 斟酌」。
+  第三方 App 拿不到这个 App 名，没有公开接口：`nameKey`、`localizedNameKey` 给的是目录名，上一级容器的名字是 UUID；`FileManager.displayName(atPath:)`、
+  `componentsToDisplay(forPath:)` 不换 UUID，`getFileProviderServicesForItem(at:)` 也给不出名字。本机 iOS 27.3 SDK 头文件里跟名字有关的资源键只有这两个、
+  只管 iCloud 容器的 `ubiquitousItemContainerDisplayNameKey` 和卷名，文档选择器的回调只交回 URL。
+  来源：Apple 开发者论坛 797469（2025 年 8 至 9 月，楼主在 iPhone 真机上实测了上面的路径和名字，iOS 版本没写；DTS 2025 年答复：这类信息不附在文件上，
+  接口没有为此接好，返回 App 名还有隐私方面的顾虑，请报缺陷，楼主报了 FB19995901）、700624（DTS 2022 年：不确定有好办法）、
+  722881（DTS 2023 年：「我的iPhone」是各个开了文件共享的 App 的 `Documents` 拼起来显示的）；本机 iOS 27.3 SDK 头文件。
+  对斟酌：`ExternalFolderMounts.friendlyFolderName` 先取 `localizedName`、再退回 `lastPathComponent`，得到的就是「Documents」，改它拿不到 App 名。
+  挂两个这样的文件夹，列表里是「Documents」和「Documents 2」（读代码看到的），只能展开看内容猜是哪个 App；外部文件夹的根现在也改不了名
+  （`FolderContextMenuItems.canRename` 只给 App 自己管的根）。要让列表里出现 App 名只能换设计（比如让用户自己起名），选项记在 `docs/decisions.md` ADR-007 末尾
+  「2026-12-17 补：外部文件夹挂载的两个问题查清是系统的限制，改法待作者定」，待作者定。iOS 27 真机上选到的确切路径和各个名字键的值没有亲眼看到，**未验证**；
+  核对步骤在修复重构计划阶段 5「已知观察项」。
+- 用「打开文件夹…」挂整个「我的iPhone」（选「我的iPhone」本身），「文件」App 在它下面列的各个 App 的文件夹，斟酌里一个都不显示
+  （作者 2026-12-16 iPhone 真机上看到）。「我的iPhone」不是磁盘上的一个目录，是「文件」App 把两样东西拼成的一节：一是系统本机文件提供器自己的存储目录，
+  形如 `/private/var/mobile/Containers/Shared/AppGroup/<UUID>/File Provider Storage/`（共享容器 `group.com.apple.FileProvider.LocalStorage`，第三方 App 加入不了），
+  放用户直接存在「我的iPhone」里的文件夹和文稿，外加一个隐藏的废纸篓目录 `.Trash`；二是每个开了文件共享的 App 的 `Documents`，以 App 名显示（上一条）。
+  选「我的iPhone」本身，App 拿到的只是前一个目录，安全作用域也只管它；各个 App 的文件夹在磁盘上不在它下面。第三方 App 没有公开接口把它们列出来：
+  `FileManager`、`URL` 只看磁盘；`NSFileProviderManager` 的域和条目接口只对调用方自己的提供器有效；`UIDocumentBrowserViewController` 显示得出同样的一节，
+  但只是系统界面，不把列表交给 App。
+  来源：Apple 开发者论坛 722881（DTS 2023 年 1 月的采纳答案：「我的iPhone」不是磁盘上的真实位置，是各个 App 的 `Documents` 拼起来显示的）、
+  797476（DTS 2025 年 9 月：选它时 App 只拿到根目录，只看得到直接建在里面的东西，系统应该处理得更好，请报缺陷，楼主报了 FB19995978；楼主读到的只有废纸篓目录）、
+  700624（2022 年，给出同样的路径和共享容器）；Stack Overflow 62873254（2020 年，同样的路径，`FileManager.displayName` 也只给「File Provider Storage」）；
+  本机 iOS 27.3 SDK 头文件；本机 iOS 27.3 模拟器的数据目录（只读看过，没有启动模拟器：这个共享容器下的 `File Provider Storage` 是空的，
+  开了文件共享的 App 的 `Documents` 在 `data/Containers/Data/Application/<UUID>/Documents`，不在它下面）。
+  对斟酌：`WorkspaceStore+Scanning.swift` 的 `scanDirectory` 按目录一层层读，只读得到这个目录里真有的东西，点开头的跳过（所以 `.Trash` 不显示）；
+  不是斟酌滤掉的，论坛楼主没有过滤也只读到废纸篓目录。补不出各个 App 的文件夹，只能照样挂上、给说明，选项记在 ADR-007 末尾同一条补记，待作者定。
+  `friendlyFolderName` 把「File Provider Storage」叫成「本地文件」，这一行在斟酌里多半就叫这个（推断，作者没说，**未验证**）；这个目录名也不是「我的iPhone」独有的，
+  SDK 头文件写着老式文件提供器（`NSFileProviderExtension`）的存储根也叫这个，单按目录名认会认错。
+  这一行是空的还可能是另外两种情况：一是 ADR-007 开头「已知问题」记的系统缺陷（论坛 807611，FB21290658；DTS 2026 年 1 月说看来是系统缺陷、原因不明，
+  之后修没修没查到）：存下来的「我的iPad」书签过一阵还解析得回来、不报过期，但开始访问返回 false，读出来是空的，重新选一次就好；
+  二是 DTS 在论坛 797469 提到的首次列目录偶尔为空（r.150542999），目录为空时可以重试一次，而斟酌读出空目录就当空，只在读失败时协调着再读一次。
+  iOS 27 真机上选「我的iPhone」拿到的是不是还是这个目录（给出路径的资料是 2020、2022 年的），作者看到的「不显示」里有没有掺着 FB21290658，
+  都**未验证**；核对步骤在修复重构计划阶段 5「已知观察项」。
 
 ## 布局与尺寸
 

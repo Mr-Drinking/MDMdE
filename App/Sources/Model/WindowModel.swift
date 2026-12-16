@@ -343,8 +343,8 @@ final class WindowModel {
         let onSaveError: (String) -> Void = { [weak self] errMsg in
             self?.pendingErrorAlert = PendingErrorAlert(title: "保存失败", message: errMsg)
         }
-        // 远端删除后索引已移除该路径，但仍保留带 wasDeletedRemotely 的活跃会话以继续呈现「已删除」横幅与「另存副本」
-        if let existing = sessions.existingSession(for: path), existing.wasDeletedRemotely {
+        // 和原件断开以后（在别处被删、iCloud 用不了）索引里已经没有这个路径，仍然取回这个会话，继续显示横幅和「另存副本」
+        if let existing = sessions.existingSession(for: path), existing.isDetached {
             existing.registerWindowHandlers(
                 for: windowID,
                 onOpenLink: onOpenLink,

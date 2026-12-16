@@ -170,6 +170,7 @@ extension WindowModel {
     }
 
     /// iCloud 状态落定后清理冷启动期间暂留的失效 `iCloud:` 标签页与历史记录。
+    /// 和原件断开了的会话（在别处被删，iCloud 用不了时有没存的改动）还开着的标签页留着，等用户另存或放弃。
     func pruneStaleICloudTabs() {
         var changed = false
         for i in tabs.indices {
@@ -178,7 +179,7 @@ extension WindowModel {
             let replaced = tabs[i].replaceDocumentsWithStartPage { p in
                 WorkspacePath.isICloudContainerPath(p)
                     && !store.isFile(p)
-                    && sessions.existingSession(for: p)?.wasDeletedRemotely != true
+                    && sessions.existingSession(for: p)?.isDetached != true
             }
             if replaced { changed = true }
             tabs[i].pathForwardStack.removeAll { p in

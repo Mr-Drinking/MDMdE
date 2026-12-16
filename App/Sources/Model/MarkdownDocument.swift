@@ -16,8 +16,8 @@ import UIKit
 private nonisolated final class DocumentWriteState: @unchecked Sendable {
     private let lock = NSLock()
     private var blocked = false
-    /// 一旦远端删除发生便不可逆置位，防止主线程任意状态刷新把写盘门闩误解锁。
-    private var deleted = false
+    /// 一旦和原件断开（远端删除、iCloud 用不了）便不可逆置位，防止主线程任意状态刷新把写盘门闩误解锁。
+    private var permanentlyLocked = false
     private var saved = (text: DocumentSaveSnapshot(loadedText: ""), legacyEncodingName: String?.none)
     /// 最近一次写盘后在写盘队列上当场读到的修改时间。
     private var writtenModificationDate: Date?
@@ -25,7 +25,7 @@ private nonisolated final class DocumentWriteState: @unchecked Sendable {
     var isBlocked: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return blocked || deleted
+        return blocked || permanentlyLocked
     }
 
     func setBlocked(_ value: Bool) {
@@ -34,9 +34,9 @@ private nonisolated final class DocumentWriteState: @unchecked Sendable {
         lock.unlock()
     }
 
-    func markDeleted() {
+    func lockPermanently() {
         lock.lock()
-        deleted = true
+        permanentlyLocked = true
         blocked = true
         lock.unlock()
     }
@@ -175,7 +175,7 @@ final class MarkdownDocument: UIDocument {
 
     nonisolated override func accommodatePresentedItemDeletion(completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
         // 先在协调队列同步置不可逆删除门闩，杜绝回主线程前自动保存或状态更新把已删文稿重新写回 iCloud
-        writeState.markDeleted()
+        writeState.lockPermanently()
         let box = WeakDocumentBox(self)
         Task { @MainActor in
             box.document?.onPresentedItemWillBeDeleted?()
@@ -183,9 +183,10 @@ final class MarkdownDocument: UIDocument {
         super.accommodatePresentedItemDeletion(completionHandler: completionHandler)
     }
 
-    /// 供会话层在检测到文稿被外部移进废纸篓（走 `presentedItemDidMove` 而非删除回调）时主动锁死写盘。
-    func markDeletedRemotely() {
-        writeState.markDeleted()
+    /// 供会话层和原件断开时永久锁死写盘：检测到文稿被外部移进废纸篓（走 `presentedItemDidMove` 而非删除回调）、
+    /// 移出了工作区，或者有没存的改动时 iCloud 用不了了（`DocumentSession.detach(_:)`）。
+    func lockWritesPermanently() {
+        writeState.lockPermanently()
     }
 
     override func disableEditing() {

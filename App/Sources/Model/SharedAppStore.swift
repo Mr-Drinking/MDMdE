@@ -470,9 +470,50 @@ final class SharedAppStore {
             + store.rootLooseFiles(in: .iCloud)
         let activeICloudSessions = sessions.allSessionPaths().filter { WorkspacePath.isICloudContainerPath($0) }
         let pathsToClose = Array(Set(iCloudRoots + activeICloudSessions))
-        // 换号后旧账号可能已无法写盘，强制关闭或放弃旧会话，绝不让旧会话滞留池中毒化新账号
-        await sessions.forceCloseOrDiscard(at: pathsToClose)
+        // 旧账号的会话留不住：留在池里会按同一个逻辑路径借给新账号的文件。有没存改动的先另存一份进本机「外部文稿」再放弃，
+        // 不按原路径写盘（换号以后容器在本机的路径可能还是同一个）；没有改动的照旧关掉（修复重构计划 3E-6 第 1 件）
+        let copies = await sessions.forceCloseOrDiscard(
+            at: pathsToClose,
+            keepingUnsavedCopiesIn: store.externalDocumentsFolderURL
+        )
         clearLocalICloudContainerReferencesWithoutPushingFavorites(roots: pathsToClose)
+        guard !copies.isEmpty else { return }
+        // 另存的那几份马上出现在文件列表的「外部文稿」里
+        await store.rescanAllWorkspacesAsync()
+        let notice = Self.accountChangeCopyNotice(copies)
+        activeWindowForIncomingURL()?.showError(title: notice.title, message: notice.message)
+    }
+
+    /// 换了 Apple 账号、旧账号的文稿里有没存的改动时提示一次（修复重构计划 3E-6 第 1 件）：
+    /// 哪几篇另存进了「外部文稿」，哪几篇没能另存。
+    static func accountChangeCopyNotice(
+        _ copies: [DocumentSessionPool.UnsavedCopyResult]
+    ) -> (title: String, message: String) {
+        func quotedNames(_ results: [DocumentSessionPool.UnsavedCopyResult]) -> String {
+            results.map { "“\(WorkspacePath.name(of: $0.path))”" }.joined()
+        }
+        let saved = copies.filter { $0.copyName != nil }
+        let failed = copies.filter { $0.copyName == nil }
+        var message = "检测到Apple账号有变化，原账号iCloud里的文稿都已关闭。"
+        if !saved.isEmpty {
+            message += "\(quotedNames(saved))里没存进去的改动，已另存一份放进“外部文稿”。"
+        }
+        if !failed.isEmpty {
+            message += "\(quotedNames(failed))没能另存，没存进去的改动没有保住。"
+        }
+        return (failed.isEmpty ? "没存进去的改动已另存" : "有改动没能保住", message)
+    }
+
+    /// iCloud 用不了了（状态落定，不是可用）：标签页上开着、有没存改动的云端文稿先和原件断开（修复重构计划 3E-6 第 1 件），
+    /// 标签页留着、不再自动保存，横幅说明，离开时问用户另存一份还是放弃，另存成功之前会话一直留着。
+    /// 随后换标签页（`WindowModel.pruneStaleICloudTabs`）、修剪会话时跳过它们。没有标签页指着的不锁：
+    /// 锁住的会话在修剪时会被直接放弃（`DocumentSessionPool.closeAndRemove`），没有地方给用户另存。
+    private func detachUnsavedICloudSessionsShownInTabs() {
+        let shownPaths = Set(registeredWindows.flatMap { $0.tabs.compactMap(\.documentPath) })
+        sessions.detachUnsavedSessions(
+            where: { WorkspacePath.isICloudContainerPath($0) && shownPaths.contains($0) },
+            because: .iCloudUnavailable
+        )
     }
 
     private func clearLocalICloudContainerReferencesWithoutPushingFavorites(roots: [String]) {
@@ -504,6 +545,11 @@ final class SharedAppStore {
     }
 
     private func handleICloudStateChange(_ state: ICloudAvailabilityState) async {
+        // iCloud 用不了了：有没存改动的云端文稿先锁住，自动保存马上停下，不等下面的重新扫描
+        let becameUnavailable = !state.isLoading && !state.isAvailable
+        if becameUnavailable {
+            detachUnsavedICloudSessionsShownInTabs()
+        }
         let oldNames = Set(store.workspaces.map(\.name))
         if case .available(let docsURL) = state {
             // 若元数据查询已启用且尚未完成初扫，延后到初扫结束后再判是否新建「斟酌笔记」，避免二号设备抢建撞出「斟酌笔记 2」
@@ -526,6 +572,10 @@ final class SharedAppStore {
             }
         }
         if !state.isLoading {
+            // 重新扫描期间才打了字的也锁上，再去换标签页、修剪会话
+            if becameUnavailable {
+                detachUnsavedICloudSessionsShownInTabs()
+            }
             pruneStalePathsAfterICloudResolution()
         }
         if state.isAvailable {
@@ -574,6 +624,7 @@ final class SharedAppStore {
     }
 
     /// iCloud 容器异步解析结束后，清理启动加载期暂保但实际已不存在（或 iCloud 不可用）的收藏、最近记录、打开标签页与最近关闭标签页。
+    /// 和原件断开了的会话（iCloud 用不了时有没存改动的，见 `detachUnsavedICloudSessionsShownInTabs()`）的标签页留着。
     private func pruneStalePathsAfterICloudResolution() {
         let validFavorites = favorites.filter {
             store.isFile($0)

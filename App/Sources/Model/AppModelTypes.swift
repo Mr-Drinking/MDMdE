@@ -177,7 +177,7 @@ struct PendingMissingLink: Identifiable, Equatable {
     var openInNewTab: Bool = false
 }
 
-/// 关标签页或切走文稿时这一篇离不开（改动存不进原件、有冲突没处理、原件已在别处被删）：
+/// 关标签页或切走文稿时这一篇离不开（改动存不进原件、有冲突没处理、原件已在别处被删、iCloud 用不了）：
 /// 问另存一份、放弃改动（没有改动时是直接离开）还是取消。
 struct PendingUnsavedClose: Identifiable {
     /// 离不开的原因，补救框按它给文案和按钮。
@@ -188,6 +188,8 @@ struct PendingUnsavedClose: Identifiable {
         case conflict(hasLocalChanges: Bool)
         /// 原件已在别处被删除或移出了工作区，改动存不回去。
         case deletedRemotely
+        /// 有没存的改动时 iCloud 用不了了，改动存不回去；之后 iCloud 恢复也不再写回原件（修复重构计划 3E-6 第 1 件）。
+        case iCloudUnavailable
     }
 
     let id = UUID()

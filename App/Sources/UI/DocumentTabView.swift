@@ -9,7 +9,7 @@
 //   · 编辑区在「仅编辑」「并排」「仅预览」三种方式里始终是同一个宿主、同一个视图身份，只在旁边增减预览
 //     （仅预览时编辑器留在下面不显示）。不再随显示方式换分支，两个容器不会同时去认领同一个编辑器（审计第一节第 1 条）；
 //   · 每个窗口有自己的编辑器控制器（DocumentSession 按 windowID 分开），多窗口开同一篇不互相抢；
-//   · 横幅：外部修改冲突（含 iCloud 冲突版本）、非 UTF-8 只读、已阻止远程图片、预览多次意外退出。
+//   · 横幅：和原件断开（在别处被删、iCloud 用不了）、外部修改冲突（含 iCloud 冲突版本）、非 UTF-8 只读、已阻止远程图片、预览多次意外退出。
 
 import MarkdownCore
 import SwiftUI
@@ -154,8 +154,8 @@ private struct DocumentSessionContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             VStack(spacing: 8) {
-                if session.wasDeletedRemotely {
-                    deletedRemotelyBanner
+                if let detachment = session.detachment {
+                    detachedBanner(detachment)
                 } else if session.hasExternalConflict {
                     externalConflictBanner
                 } else if session.requiresUTF8Conversion {
@@ -171,7 +171,7 @@ private struct DocumentSessionContentView: View {
             .padding(.horizontal, 12)
             .padding(.top, topSafeArea + chromeTopInset + 6)
             .animation(.snappy(duration: 0.24), value: session.hasExternalConflict)
-            .animation(.snappy(duration: 0.24), value: session.wasDeletedRemotely)
+            .animation(.snappy(duration: 0.24), value: session.detachment)
         }
         .background(surfaceBackground.ignoresSafeArea())
         .onAppear {
@@ -349,13 +349,23 @@ private struct DocumentSessionContentView: View {
 
     // MARK: 横幅
 
-    private var deletedRemotelyBanner: some View {
-        BannerCard(tint: .red, symbol: "trash.slash.fill") {
-            Text("这篇文稿已在别处被删除")
-                .font(.subheadline.weight(.semibold))
-            Text("自动保存已暂停，不会把已删除的文件重新写回磁盘。可以另存一份副本，或直接关闭标签页。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+    /// 和原件断开了（修复重构计划 1B、3E-6 第 1 件）：说明按原因写，按钮一样。
+    private func detachedBanner(_ detachment: DocumentSession.Detachment) -> some View {
+        BannerCard(tint: .red, symbol: detachment == .iCloudUnavailable ? "icloud.slash.fill" : "trash.slash.fill") {
+            switch detachment {
+            case .deletedRemotely:
+                Text("这篇文稿已在别处被删除")
+                    .font(.subheadline.weight(.semibold))
+                Text("自动保存已暂停，不会把已删除的文件重新写回磁盘。可以另存一份副本，或直接关闭标签页。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            case .iCloudUnavailable:
+                Text("iCloud用不了，改动存不回去")
+                    .font(.subheadline.weight(.semibold))
+                Text("自动保存已暂停，iCloud恢复以后这篇也不会再写回原文件。可以另存一份副本，或直接关闭标签页。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         } actions: {
             Button("另存副本") {
                 Task {
@@ -370,7 +380,7 @@ private struct DocumentSessionContentView: View {
             }
             .buttonStyle(.bordered)
             Button("关闭标签页", role: .destructive) {
-                model.closeDeletedDocumentTab(tabID)
+                model.closeDetachedDocumentTab(tabID)
             }
             .buttonStyle(.borderedProminent)
         }

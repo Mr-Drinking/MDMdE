@@ -793,6 +793,7 @@ private struct WindowModals: ViewModifier {
         case .saveFailed: return "改动存不进“\(name)”"
         case .conflict: return "“\(name)”在别处被修改了"
         case .deletedRemotely: return "“\(name)”已在别处被删除"
+        case .iCloudUnavailable: return "iCloud用不了，改动存不进“\(name)”"
         }
     }
 
@@ -806,6 +807,8 @@ private struct WindowModals: ViewModifier {
             "冲突还没处理。本机没有未保存的改动，可以先离开，各个版本都留在磁盘上，下次打开时再处理；也可以取消，留在这里处理冲突。"
         case .deletedRemotely:
             "原文件已经不在了，这次的改动存不回去。可以把改动另存一份放进“外部文稿”再离开。"
+        case .iCloudUnavailable:
+            "这次的改动存不回原文件，iCloud恢复以后也不会再写回去。可以把改动另存一份放进“外部文稿”再离开。"
         }
     }
 }

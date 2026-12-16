@@ -469,16 +469,16 @@ final class DocumentSessionTests: XCTestCase {
         try FileManager.default.removeItem(at: url)
         await store.rescanAllWorkspacesAsync()
 
-        XCTAssertTrue(session.wasDeletedRemotely)
+        XCTAssertEqual(session.detachment, .deletedRemotely)
         XCTAssertFalse(store.isFile(path))
-        // 即使索引已无此路径，窗口仍能取回带 wasDeletedRemotely 标记的会话，供「已删除」横幅与「另存副本」停留显示
+        // 即使索引已无此路径，窗口仍能取回这个和原件断开了的会话，供「已删除」横幅与「另存副本」停留显示
         XCTAssertTrue(win.documentSession(for: path) === session)
         let flushed = await session.flushSaveIfNeeded()
         XCTAssertFalse(flushed)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "已远端删除的文稿绝不能被自动保存复活")
 
         // 关闭标签页后，若无其他窗口打开该文稿，会话应被清理出池
-        win.closeDeletedDocumentTab(win.selectedID)
+        win.closeDetachedDocumentTab(win.selectedID)
         for _ in 0..<150 where shared.sessions.existingSession(for: path) != nil {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -491,7 +491,7 @@ final class DocumentSessionTests: XCTestCase {
         let session = await openSession(url)
         let trashURL = directory.appending(path: ".Trash/审计.md")
         session.document.onPresentedItemDidMove?(trashURL)
-        XCTAssertTrue(session.wasDeletedRemotely)
+        XCTAssertEqual(session.detachment, .deletedRemotely)
         XCTAssertTrue(session.document.isWriteBlocked)
         let saved = await session.flushSaveIfNeeded()
         XCTAssertFalse(saved)
@@ -555,7 +555,7 @@ final class DocumentSessionTests: XCTestCase {
         try FileManager.default.moveItem(at: url, to: movedURL)
         await shared.handleExternalDocumentMove(oldPath: path, newURL: movedURL)
 
-        XCTAssertTrue(session.wasDeletedRemotely, "移出所有已挂载工作区后必须置 wasDeletedRemotely 以展示已删除横幅")
+        XCTAssertEqual(session.detachment, .deletedRemotely, "移出所有已挂载工作区后必须记成在别处被删，以展示已删除横幅")
         XCTAssertTrue(win.documentSession(for: path) === session, "移出后仍应保留活跃会话供用户另存副本")
         let flushed = await session.flushSaveIfNeeded()
         XCTAssertFalse(flushed)
@@ -728,7 +728,7 @@ final class DocumentSessionTests: XCTestCase {
         }
         XCTAssertEqual(session.currentText, "原文。\n")
         XCTAssertFalse(session.hasExternalConflict)
-        XCTAssertTrue(session.wasDeletedRemotely)
+        XCTAssertEqual(session.detachment, .deletedRemotely)
         await session.discardAndCloseDocument()
     }
 
@@ -896,7 +896,7 @@ final class DocumentSessionTests: XCTestCase {
         let movedURL = env.outside.appending(path: "甲.md")
         try FileManager.default.moveItem(at: urlA, to: movedURL)
         await shared.handleExternalDocumentMove(oldPath: pathA, newURL: movedURL)
-        XCTAssertTrue(session.wasDeletedRemotely)
+        XCTAssertEqual(session.detachment, .deletedRemotely)
 
         // 同标签换文稿：不能悄悄放弃，拦下问另存、放弃还是取消
         win.openFile(pathB)
@@ -957,7 +957,7 @@ final class DocumentSessionTests: XCTestCase {
         clean.document.onPresentedItemWillBeDeleted?()
         try FileManager.default.removeItem(at: cleanURL)
         await store.rescanAllWorkspacesAsync()
-        XCTAssertTrue(clean.wasDeletedRemotely)
+        XCTAssertEqual(clean.detachment, .deletedRemotely)
         win.openFile(otherPath)
         try await waitUntil { win.currentDocument == otherPath }
         XCTAssertNil(win.pendingUnsavedClose)
@@ -1088,7 +1088,7 @@ final class DocumentSessionTests: XCTestCase {
         sessionA.applyExternalBatchReplacement("甲的新内容。")
         markDeletedWhenSaveLands(of: sessionA, deleted: sessionA)
         win.openFile(pathB)
-        try await waitUntil { !win.isSavingBeforeClose && sessionA.wasDeletedRemotely }
+        try await waitUntil { !win.isSavingBeforeClose && sessionA.detachment == .deletedRemotely }
         XCTAssertNil(win.pendingUnsavedClose, "改动已经存好了，不该再问")
         XCTAssertEqual(win.currentDocument, pathB)
         XCTAssertEqual(try String(contentsOf: urlA, encoding: .utf8), "甲的新内容。\n")
@@ -1100,7 +1100,7 @@ final class DocumentSessionTests: XCTestCase {
         sessionB.applyExternalBatchReplacement("乙的新内容。")
         markDeletedWhenSaveLands(of: sessionB, deleted: sessionB)
         win.closeTab(tabB)
-        try await waitUntil { !win.isSavingBeforeClose && sessionB.wasDeletedRemotely }
+        try await waitUntil { !win.isSavingBeforeClose && sessionB.detachment == .deletedRemotely }
         XCTAssertNil(win.pendingUnsavedClose, "改动已经存好了，不该再问")
         XCTAssertFalse(win.tabs.contains { $0.id == tabB })
         XCTAssertFalse(win.recentlyClosed.contains { $0.documentPath == pathB }, "原件已经没了的文稿不进「最近关闭」")
@@ -1113,7 +1113,7 @@ final class DocumentSessionTests: XCTestCase {
         sessionC.applyExternalBatchReplacement("丙的新内容。")
         markDeletedWhenSaveLands(of: sessionC, deleted: sessionC)
         try await shared.sessions.withClosedDocuments(at: [pathC]) {}
-        XCTAssertTrue(sessionC.wasDeletedRemotely)
+        XCTAssertEqual(sessionC.detachment, .deletedRemotely)
         XCTAssertTrue(sessionC.isClosed, "没有剩下的改动，直接关掉会话，不挡文件操作")
     }
 
@@ -1133,7 +1133,7 @@ final class DocumentSessionTests: XCTestCase {
         sessionA.markDeletedRemotely()
 
         win.openFile(pathB)                  // 发起离开：存盘（这里是直接失败）是异步的
-        win.closeDeletedDocumentTab(tabA)    // 用户在横幅上明确放弃，标签页当场关掉
+        win.closeDetachedDocumentTab(tabA)    // 用户在横幅上明确放弃，标签页当场关掉
         try await waitUntil { !win.isSavingBeforeClose }
         try await waitUntil { sessionA.isClosed }
         XCTAssertNil(win.pendingUnsavedClose, "标签页已经关了，不该再弹一个没有对象的补救框")

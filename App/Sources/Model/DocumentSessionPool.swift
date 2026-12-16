@@ -16,7 +16,7 @@ import Observation
 nonisolated enum FileOperationBlocked: LocalizedError {
     /// 同一项目正在进行另一项文件操作。
     case busy(String)
-    /// 文稿关不掉：有改动存不进去，或者有冲突没处理、原件已在别处被删（这两种哪怕没有改动也算）。
+    /// 文稿关不掉：有改动存不进去，有冲突没处理（哪怕没有改动也算），或者和原件断开了（在别处被删、iCloud 用不了）还有没存的改动。
     case unsaved(String)
     case changed(String)
 
@@ -52,8 +52,8 @@ final class DocumentSessionPool {
 
     func existingSession(for path: String) -> DocumentSession? {
         guard let session = sessions[path] else { return nil }
-        // 远端删除后索引可能已移除或指向别处，允许直接读取标记了 wasDeletedRemotely 的会话
-        if !session.wasDeletedRemotely, let url = store?.url(for: path), !session.matchesFile(at: url) { return nil }
+        // 和原件断开以后（在别处被删、iCloud 用不了）索引可能已移除或指向别处，允许直接读取这样的会话
+        if !session.isDetached, let url = store?.url(for: path), !session.matchesFile(at: url) { return nil }
         return session
     }
 
@@ -276,7 +276,7 @@ final class DocumentSessionPool {
     }
 
     /// 改名、移动或取消挂载外部工作区前，必须先等待受影响会话保存并关闭，杜绝写回旧路径复活文件。
-    /// 返回第一篇关不掉的文稿路径（改动存不进去、有冲突没处理、原件已被删但还有没保存的改动），全部关好时返回 nil。
+    /// 返回第一篇关不掉的文稿路径（改动存不进去、有冲突没处理、和原件断开了但还有没保存的改动），全部关好时返回 nil。
     private func closeSessions(under prefix: String) async -> String? {
         let matching = sessions.keys.filter { WorkspacePathMigration.matches($0, prefix: prefix) }
         var closed: [(String, DocumentSession)] = []
@@ -285,8 +285,8 @@ final class DocumentSessionPool {
         }
         for path in matching {
             guard let session = sessions[path] else { continue }
-            if session.wasDeletedRemotely {
-                // 原件没了但还留着没保存的改动：不替用户放弃，挡住这次文件操作，让他先到那一页另存或放弃
+            if session.isDetached {
+                // 和原件断开了（原件没了、iCloud 用不了）但还留着没保存的改动：不替用户放弃，挡住这次文件操作，让他先到那一页另存或放弃
                 guard !session.hasUnsavedChanges else { return path }
                 await session.discardAndCloseDocument()
                 closed.append((path, session))
@@ -295,7 +295,7 @@ final class DocumentSessionPool {
             if session.isLoaded { snapshots[path] = session.viewportSnapshot() }
             if !(await session.closeDocument()) {
                 // 关之前的那笔存盘刚落盘原件就被删了：没有剩下的改动，和上面一样直接放弃关闭，不挡这次文件操作
-                guard session.wasDeletedRemotely, !session.hasUnsavedChanges else { return path }
+                guard session.isDetached, !session.hasUnsavedChanges else { return path }
                 await session.discardAndCloseDocument()
             }
             closed.append((path, session))
@@ -303,19 +303,48 @@ final class DocumentSessionPool {
         return nil
     }
 
-    /// 切换 Apple 账号等强制清理场景：先尽量保存关闭，保存失败时强制放弃并清理旧会话，绝不让已退出账号的旧会话滞留池中毒化新账号。
-    func forceCloseOrDiscard(at paths: [String]) async {
+    /// iCloud 用不了以后（状态落定、不是可用），先把这些路径下还有没存改动的会话和原件断开（修复重构计划 3E-6 第 1 件）：
+    /// 停掉自动保存、写盘永久锁住，标签页留着，离开时问用户另存一份还是放弃，另存成功之前会话一直留着。
+    /// 随后换标签页、修剪会话时跳过它们。没有改动的、没载入完的不动，标签页照旧换成起始页；已经断开的不改原因。
+    func detachUnsavedSessions(where matches: (String) -> Bool, because reason: DocumentSession.Detachment) {
+        for (path, session) in sessions where matches(path) {
+            guard !session.isClosed, !session.isDetached, session.hasUnsavedChanges else { continue }
+            session.detach(reason)
+        }
+    }
+
+    /// 换了 Apple 账号时另存一篇的结果（`forceCloseOrDiscard(at:keepingUnsavedCopiesIn:)`）。
+    struct UnsavedCopyResult: Equatable {
+        /// 原来的逻辑路径。
+        let path: String
+        /// 另存的文件名；另存失败、改动没保住为 nil。
+        let copyName: String?
+    }
+
+    /// 换了 Apple 账号：旧账号的会话一个都不留，绝不让它们滞留池中、按同一个逻辑路径借给新账号的文件。
+    ///
+    /// 有没存改动的（包括原件已在别处被删、iCloud 用不了被锁住的）先把编辑器里的文字另存一份进 `folder`（本机「外部文稿」），
+    /// 再放弃，不按原路径写盘：换号以后容器在本机的路径可能还是同一个，原路径上的可能已经是新账号的文件
+    /// （修复重构计划 3E-6 第 1 件）。另存之前先和原件断开，排着的自动保存、系统的自动保存都不再往原路径上写。
+    /// 没有改动的照旧存好关掉，关不掉就放弃。返回有改动的那几篇另存的结果，按路径排好。
+    func forceCloseOrDiscard(at paths: [String], keepingUnsavedCopiesIn folder: URL) async -> [UnsavedCopyResult] {
+        var results: [UnsavedCopyResult] = []
         for prefix in paths {
             let matching = sessions.keys.filter { WorkspacePathMigration.matches($0, prefix: prefix) }
             for path in matching {
                 guard let session = sessions[path] else { continue }
-                let saved = await session.closeDocument()
-                if !saved {
+                if !session.isClosed, session.hasUnsavedChanges {
+                    session.detach(.iCloudUnavailable)
+                    let copyName = await session.saveCopyOfCurrentText(into: folder)
+                    results.append(UnsavedCopyResult(path: path, copyName: copyName))
+                    await session.discardAndCloseDocument()
+                } else if !(await session.closeDocument()) {
                     await session.discardAndCloseDocument()
                 }
                 removeClosedSession(session, at: path)
             }
         }
+        return results.sorted { $0.path < $1.path }
     }
 
     /// 关页时用户明确放弃了改动，移除会话和快照。
@@ -361,14 +390,14 @@ final class DocumentSessionPool {
         }
 
         let inactive = accessOrder.filter { !activePaths.contains($0) && sessions[$0] != nil }
-        // 独立外部单文件、已被远端删除、以及加载失败或尚未完成加载的会话绝不留在非活跃缓存里
+        // 独立外部单文件、和原件断开了的、以及加载失败或尚未完成加载的会话绝不留在非活跃缓存里
         let immediateClose = inactive.filter {
             guard let session = sessions[$0] else { return true }
-            return session.isStandaloneFile || session.wasDeletedRemotely || session.loadError != nil || !session.isLoaded
+            return session.isStandaloneFile || session.isDetached || session.loadError != nil || !session.isLoaded
         }
         let cached = inactive.filter {
             guard let session = sessions[$0] else { return false }
-            return !session.isStandaloneFile && !session.wasDeletedRemotely && session.loadError == nil && session.isLoaded
+            return !session.isStandaloneFile && !session.isDetached && session.loadError == nil && session.isLoaded
         }
         let toClose = immediateClose + cached.dropLast(Self.maxCachedInactiveSessions)
         for path in toClose where closingInactivePaths.insert(path).inserted {
@@ -387,7 +416,8 @@ final class DocumentSessionPool {
 
     private func closeAndRemove(path: String) async -> Bool {
         guard let session = sessions[path] else { return true }
-        if session.wasDeletedRemotely {
+        // 和原件断开了：写不回原件，没有标签页指着就直接放弃（关标签页、换文稿时有没存改动的已经问过用户）
+        if session.isDetached {
             await session.discardAndCloseDocument()
             removeClosedSession(session, at: path)
             return true

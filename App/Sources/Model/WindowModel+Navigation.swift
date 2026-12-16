@@ -415,7 +415,7 @@ extension WindowModel {
         }
         Task {
             defer { endSettlingTabs([sourceTabID]) }
-            // 原件已被删时 flushSaveIfNeeded 直接返回 false，不会往旧路径上写。
+            // 和原件断开了（原件已被删、iCloud 用不了）时 flushSaveIfNeeded 直接返回 false，不会往旧路径上写。
             // 返回 false 以后再问一遍还要不要拦：存盘刚落盘原件就被删了的话，已经没有没保存的改动，照常离开
             var blockedReason: PendingUnsavedClose.Reason?
             if let liveSession = sessions.existingSession(for: leavingDoc),
@@ -452,8 +452,9 @@ extension WindowModel {
         }
     }
 
-    /// 关闭已被远端删除的文稿标签页：跳过存盘与历史记录，由会话池按多窗口引用计数仅在无其他标签页引用时清理会话。
-    func closeDeletedDocumentTab(_ id: UUID) {
+    /// 横幅上的「关闭标签页」：关掉和原件断开了的文稿（在别处被删、iCloud 用不了）的标签页，是用户明确放弃改动。
+    /// 跳过存盘与历史记录，由会话池按多窗口引用计数仅在无其他标签页引用时清理会话。
+    func closeDetachedDocumentTab(_ id: UUID) {
         finishClosingTab(id, recordInHistory: false)
     }
 
@@ -537,7 +538,7 @@ extension WindowModel {
     private struct TabCloseOutcome {
         /// 还停在发起时那一页上、可以关掉的标签页。存盘期间换了文稿的不在里面。
         let tabIDs: Set<UUID>
-        /// 原件已在别处被删或移走的文稿：关掉时不记进「最近关闭」（重新打开也打不开）。
+        /// 和原件断开了的文稿（在别处被删或移走、iCloud 用不了）：关掉时不记进「最近关闭」（重新打开也打不开）。
         let deletedDocuments: Set<String>
 
         func recordsInHistory(_ tab: BrowserTab) -> Bool {
@@ -565,10 +566,10 @@ extension WindowModel {
         guard !isSettlingTabs(ids) else { return }
         func stillOnExpectedPage(_ tab: BrowserTab) -> Bool { expectedPages[tab.id] == tab.currentPage }
         let documents = Set(tabs.filter(stillOnExpectedPage).compactMap(\.documentPath))
-        // 会话一放弃就不在池子里了，所以哪些文稿的原件已被删要记下来，重试时接着带上。
+        // 会话一放弃就不在池子里了，所以哪些文稿和原件断开了（原件已被删、iCloud 用不了）要记下来，重试时接着带上。
         // 存前几篇的时候才被删的也要算上，所以不只在开头查一遍：弹框前、收尾时各再查一次
         func deletedDocumentsNow() -> Set<String> {
-            knownDeleted.union(documents.filter { sessions.existingSession(for: $0)?.wasDeletedRemotely == true })
+            knownDeleted.union(documents.filter { sessions.existingSession(for: $0)?.isDetached == true })
         }
         func outcome() -> TabCloseOutcome {
             TabCloseOutcome(tabIDs: Set(tabs.filter(stillOnExpectedPage).map(\.id)), deletedDocuments: deletedDocumentsNow())
@@ -577,8 +578,8 @@ extension WindowModel {
             // 其他窗口或本窗口保留的标签页仍打开该文稿时，不提前关闭也不阻断当前标签关闭
             guard !isDocumentReferencedOutside(path, excludingTabIDs: ids) else { return false }
             guard let session = sessions.existingSession(for: path) else { return false }
-            // 原件已被删：没有改动就直接关；还有没保存的改动要拦下来问
-            if session.wasDeletedRemotely { return session.needsAttentionBeforeLeaving }
+            // 和原件断开了（原件已被删、iCloud 用不了）：没有改动就直接关；还有没保存的改动要拦下来问
+            if session.isDetached { return session.needsAttentionBeforeLeaving }
             return store.isStandaloneFile(at: path) || session.needsAttentionBeforeLeaving
         }.sorted()
         guard !pathsToFlush.isEmpty else {

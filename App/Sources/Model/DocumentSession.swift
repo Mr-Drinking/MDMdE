@@ -66,10 +66,21 @@ final class DocumentSession {
     private var isSystemEditingDisabled = false {
         didSet { updateWriteGateAndEditableState() }
     }
-    /// 当前打开的文稿在别处被删除（例如另一台设备删除了云端文稿）。
-    private(set) var wasDeletedRemotely = false {
+    /// 会话和原件断开的原因：原件写不回去了，会话只留着给用户另存一份或放弃（修复重构计划 1B、3E-6 第 1 件）。
+    enum Detachment: Equatable {
+        /// 原件在别处被删除（例如另一台设备删除了云端文稿），或者被移出了工作区。
+        case deletedRemotely
+        /// 有没存的改动时 iCloud 用不了了（容器连不上）；换了 Apple 账号、另存一份之前也先这样锁上。
+        /// 之后 iCloud 恢复也不再接上：这期间原件可能已经被别的设备改过，接上就要和磁盘上的版本另判一次。
+        case iCloudUnavailable
+    }
+    /// 和原件断开的原因，没有断开为 nil。一旦断开就不再接上：写盘永久锁住、不再自动保存，
+    /// 编辑器停在用户最后看到的样子，离开时没存的改动由用户选另存或放弃（`detach(_:)`）。
+    private(set) var detachment: Detachment? {
         didSet { updateWriteGateAndEditableState() }
     }
+    /// 和原件断开了（原件在别处被删、iCloud 用不了），见 `detachment`。
+    var isDetached: Bool { detachment != nil }
     private(set) var conflictVersions: [NSFileVersion] = []
     /// 当前文稿是否允许预览加载远程媒体（默认禁止）。
     var allowRemoteMedia = false
@@ -571,21 +582,28 @@ final class DocumentSession {
 
     // MARK: - 写盘闸门与能否编辑
 
-    /// 远端或外部把文稿删除/移出工作区时调用：永久锁死写盘并置 `wasDeletedRemotely = true` 保留横幅与「另存副本」。
-    func markDeletedRemotely() {
-        document.markDeletedRemotely()
-        wasDeletedRemotely = true
+    /// 和原件断开：永久锁死写盘、停掉排着的自动保存，保留横幅与「另存副本」（见 `detachment`）。
+    /// 已经断开的不改原因，先到的为准。
+    func detach(_ reason: Detachment) {
+        guard detachment == nil else { return }
+        document.lockWritesPermanently()
+        detachment = reason
         autosaveTask?.cancel()
+    }
+
+    /// 远端或外部把文稿删除、移出工作区时调用。
+    func markDeletedRemotely() {
+        detach(.deletedRemotely)
     }
 
     private var canEdit: Bool {
         !isClosed && closingTask == nil && !requiresUTF8Conversion && !hasExternalConflict
-            && !isSystemEditingDisabled && !wasDeletedRemotely && !isResolvingConflict
+            && !isSystemEditingDisabled && !isDetached && !isResolvingConflict
     }
 
     private func updateWriteGateAndEditableState() {
-        document.isWriteBlocked = isClosed || hasExternalConflict || requiresUTF8Conversion || wasDeletedRemotely
-        let resignKeyboard = isClosed || hasExternalConflict || requiresUTF8Conversion || wasDeletedRemotely || closingTask != nil || isResolvingConflict
+        document.isWriteBlocked = isClosed || hasExternalConflict || requiresUTF8Conversion || isDetached
+        let resignKeyboard = isClosed || hasExternalConflict || requiresUTF8Conversion || isDetached || closingTask != nil || isResolvingConflict
         for (_, controller) in windowEditors {
             controller.setEditable(canEdit, resignsFirstResponderIfDisabled: resignKeyboard)
         }
@@ -699,8 +717,8 @@ final class DocumentSession {
     // MARK: - 非 UTF-8 文稿确认转换
 
     func confirmConvertToUTF8AndEdit() {
-        // 原件已在别处被删或移走的会话停在用户最后看到的样子：这时放开编辑只会多出一笔存不进去的改动
-        guard isLoaded, !isClosed, !wasDeletedRemotely, requiresUTF8Conversion, !hasExternalConflict, closingTask == nil
+        // 和原件断开（在别处被删或移走、iCloud 用不了）的会话停在用户最后看到的样子：这时放开编辑只会多出一笔存不进去的改动
+        guard isLoaded, !isClosed, !isDetached, requiresUTF8Conversion, !hasExternalConflict, closingTask == nil
         else { return }
         mutationRevision += 1
         requiresUTF8Conversion = false
@@ -713,7 +731,7 @@ final class DocumentSession {
 
     /// 显式落盘保存（写到 `document.fileURL`）。返回 true 表示离开这篇文稿是安全的：没有要存的改动，或者已经存好。
     ///
-    /// 有冲突没处理、原件已在别处被删时一律返回 false，哪怕本机没有未保存的改动：关页、切文稿、文件操作据此拦下，
+    /// 有冲突没处理、和原件断开了（在别处被删、iCloud 用不了）时一律返回 false，哪怕本机没有未保存的改动：关页、切文稿、文件操作据此拦下，
     /// 不会当成「没什么要存的」悄悄放过（作者定，2026-12-15）。未确认转换的非 UTF-8 文稿写盘一直是锁着的，
     /// 但没有改动时照常返回 true，所以这里不能把「写盘是否锁着」提到「有没有改动」前面去判断。
     ///
@@ -732,7 +750,7 @@ final class DocumentSession {
             // 从这里到登记 savingTask 之间不能有 await：几个等同一笔保存的调用者恢复后，
             // 只有第一个走到这里的会发起下一笔，其余的回到上面那个循环去等它
             guard !isClosed else { return true }
-            guard !hasExternalConflict, !wasDeletedRemotely else { return false }
+            guard !hasExternalConflict, !isDetached else { return false }
             guard isLoaded, hasPendingChanges else { return true }
             guard !document.isWriteBlocked else { return false }
             // 一直有新输入时不无休止地补存下去，剩下的留给下一次自动保存
@@ -753,7 +771,7 @@ final class DocumentSession {
             if savingTask?.id == id { savingTask = nil }
         }
         await checkDiskForChanges()
-        guard !isClosed, !hasExternalConflict, !wasDeletedRemotely, !document.isWriteBlocked else { return false }
+        guard !isClosed, !hasExternalConflict, !isDetached, !document.isWriteBlocked else { return false }
         guard hasPendingChanges else { return true }
         let saved = await document.save(to: fileURL, for: .forOverwriting)
         if saved {
@@ -793,15 +811,19 @@ final class DocumentSession {
     }
 
     /// 关标签页或同标签离开这篇文稿之前，要不要先存盘或让用户拿主意。
-    /// 原件已在别处被删时只有还留着没保存的改动才需要：没有改动就直接放行，会话照常清掉。
+    /// 和原件断开了（在别处被删、iCloud 用不了）时只有还留着没保存的改动才需要：没有改动就直接放行，会话照常清掉。
     var needsAttentionBeforeLeaving: Bool {
-        if wasDeletedRemotely { return hasUnsavedChanges }
+        if isDetached { return hasUnsavedChanges }
         return hasUnsavedEditsOrConflict
     }
 
     /// `flushSaveIfNeeded()` 返回 false 时这篇文稿离不开的原因，关页、切文稿的补救框按它给文案。
     var unsavedCloseReason: PendingUnsavedClose.Reason {
-        if wasDeletedRemotely { return .deletedRemotely }
+        switch detachment {
+        case .deletedRemotely: return .deletedRemotely
+        case .iCloudUnavailable: return .iCloudUnavailable
+        case nil: break
+        }
         if hasExternalConflict { return .conflict(hasLocalChanges: hasUnsavedChanges) }
         return .saveFailed
     }
@@ -909,7 +931,7 @@ final class DocumentSession {
 
     /// 回到前台或文件提供器变更后调用：比对磁盘修改时间检测外部改动（ADR-007）。
     func checkExternalModification() async {
-        guard isLoaded, !isClosed, !wasDeletedRemotely, savingTask == nil, closingTask == nil else { return }
+        guard isLoaded, !isClosed, !isDetached, savingTask == nil, closingTask == nil else { return }
         let url = fileURL
         Task.detached(priority: .utility) {
             ICloudSyncService.triggerDownloadIfNeeded(at: url, placeholderURL: nil)
@@ -939,7 +961,7 @@ final class DocumentSession {
         defer {
             if diskCheckTask?.id == id { diskCheckTask = nil }
         }
-        guard isLoaded, !isClosed, !wasDeletedRemotely, !hasExternalConflict else { return }
+        guard isLoaded, !isClosed, !isDetached, !hasExternalConflict else { return }
         guard let statDate = currentDiskModificationDate() else { return }
         guard let known = knownDiskModificationDate else {
             knownDiskModificationDate = statDate
@@ -949,8 +971,8 @@ final class DocumentSession {
         // 修改时间变了不等于内容变了，读出来比内容。内容和修改时间在同一次协调读取里拿：
         // 分两次的话，读完内容再看时间时文件可能又被改了一次，没读到的那一版就被当成已知的了
         guard let disk = await coordinatedReadDataWithModDate() else { return }
-        // 读盘期间会话可能关了、原件被删了，或者 UIDocument 自己先重读并报了冲突
-        guard isLoaded, !isClosed, !wasDeletedRemotely, !hasExternalConflict else { return }
+        // 读盘期间会话可能关了、和原件断开了，或者 UIDocument 自己先重读并报了冲突
+        guard isLoaded, !isClosed, !isDetached, !hasExternalConflict else { return }
         let decoded = MarkdownDocument.decodeText(from: disk.data)
         let diskDate = disk.modDate ?? statDate
         // 判别用的是读完这一刻编辑器里的文字，读盘期间的新输入已经算在里面
@@ -982,7 +1004,7 @@ final class DocumentSession {
         guard !document.documentState.contains(.closed) else { return }
         let revision = mutationRevision
         let reverted = await document.revert(toContentsOf: document.fileURL)
-        guard !isClosed, !wasDeletedRemotely, !hasExternalConflict else { return }
+        guard !isClosed, !isDetached, !hasExternalConflict else { return }
         if mutationRevision != revision {
             // revert 期间有新输入：revert 收尾时会清掉 UIDocument 的改动标记，这里补标一次，系统自己的自动保存才会带上这些字
             if hasPendingChanges { document.noteUserEdit() }
@@ -1004,11 +1026,11 @@ final class DocumentSession {
     // 冲突标记、「正在处理冲突」、已知的磁盘修改时间怎么变，在这个文件里能看全。能把编辑器整篇换掉的
     // `applyReloadedContents(_:)` 和 `revertCapturingContents()` 不放给别的文件，经 `finishConflictResolutionAdoptingDisk` 用。
 
-    /// 三种冲突处理的入口条件：在冲突里，没有别的冲突处理或保存在跑，会话没关、也没在关，原件没在别处被删（修复重构计划 2B）。
-    /// 原件被删以后同一位置再出现的文件是另一个文件，这个会话只留着给用户另存或放弃（同 `handleExternalReload`）。
+    /// 三种冲突处理的入口条件：在冲突里，没有别的冲突处理或保存在跑，会话没关、也没在关，没和原件断开（修复重构计划 2B）。
+    /// 原件被删以后同一位置再出现的文件是另一个文件，和原件断开的会话只留着给用户另存或放弃（同 `handleExternalReload`）。
     var canStartConflictResolution: Bool {
         hasExternalConflict && !isResolvingConflict && savingTask == nil
-            && !isClosed && closingTask == nil && !wasDeletedRemotely
+            && !isClosed && closingTask == nil && !isDetached
     }
 
     /// 开始一次冲突处理：满足入口条件就记下「正在处理冲突」（期间编辑器禁编、冲突状态的抖动不重锁写盘），返回 true；
@@ -1023,9 +1045,9 @@ final class DocumentSession {
         isResolvingConflict = false
     }
 
-    /// 冲突处理中途等过读写以后再看一次：会话关了、正在关或原件在别处被删了，就不再写盘、不再改编辑器。
+    /// 冲突处理中途等过读写以后再看一次：会话关了、正在关或和原件断开了，就不再写盘、不再改编辑器。
     var isStillResolvable: Bool {
-        !isClosed && closingTask == nil && !wasDeletedRemotely
+        !isClosed && closingTask == nil && !isDetached
     }
 
     /// 冲突处理定下以哪一版为准之后，记下这一版在磁盘上的修改时间，下次比对从它算起；没读到（nil）就现读一次。
@@ -1056,11 +1078,11 @@ final class DocumentSession {
 
     /// 冲突处理已经让磁盘上的原件成了要留的那一版之后收尾（「重新载入磁盘版本」「选用某个冲突版本」共用）：
     /// 让 UIDocument 重读原件，编辑器换成它读到的那一版，没读成才用 `fallback`；再记下修改时间、看还剩不剩冲突版本、通知文件列表。
-    /// 重读期间会话关了，或者原件在别处被删了，就什么都不改。
+    /// 重读期间会话关了，或者和原件断开了，就什么都不改。
     /// - Parameter modDate: 记成已知的磁盘修改时间（调用方读到或写下原件的那一次）；nil 就现读一次。
     func finishConflictResolutionAdoptingDisk(fallback: MarkdownDocument.DecodedTextResult, modDate: Date?) async {
         let reread = await revertCapturingContents()
-        guard !isClosed, !wasDeletedRemotely else { return }
+        guard !isClosed, !isDetached else { return }
         applyReloadedContents(reread ?? fallback)
         noteKnownDiskModificationDate(modDate)
         refreshRemainingConflictStateAfterResolution()
@@ -1138,13 +1160,14 @@ final class DocumentSession {
 
     /// UIDocument 自己重读了文件（系统收到文件变化后发起的，或这里调用的 revert）：按读到的内容判别，不看修改时间。
     ///
-    /// 原件已在别处被删或移走以后不再跟着换内容：同一位置后来出现的文件是另一个文件，这个会话只留着给用户另存或放弃。
+    /// 和原件断开以后（在别处被删或移走、iCloud 用不了）不再跟着换内容：同一位置后来出现的文件是另一个文件，
+    /// 或者是别的设备改过的版本，这个会话只留着给用户另存或放弃。
     private func handleExternalReload(_ decoded: MarkdownDocument.DecodedTextResult) {
         if isCapturingRevertRead {
             revertReadContents = decoded
             return
         }
-        guard isLoaded, !isClosed, !wasDeletedRemotely, !hasExternalConflict else { return }
+        guard isLoaded, !isClosed, !isDetached, !hasExternalConflict else { return }
         switch classifyDiskContents(decoded) {
         case .unchanged:
             break

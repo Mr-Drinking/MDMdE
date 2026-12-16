@@ -772,7 +772,7 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 - **没有收的两组**：外部文件夹的挂载表（`savedBookmarks`、`externalWorkspaces`、`scopedURLs`）和 iCloud 下载状态（`inFlightDownloads`、`activeDownloadPaths`
   和文件夹的汇总）仍然是几份手工保持一致的记录，改它们的函数整组留在核心文件里，没有搬。放进 `scopedURLs` 的地址都已经
   `startAccessingSecurityScopedResource()` 成功，拿出来时一定配一次 stop，这个配对现在散在加载、挂载、卸载和 `deinit` 里；
-  测试里挂的是 App 自己临时目录下的文件夹，按文档这种地址拿不到安全作用域，配对走不到（**没有实测**），所以这次没有动它的写法。收成子对象记在计划的 3E-2、3E-3。
+  测试里挂的是 App 自己临时目录下的文件夹，按文档这种地址拿不到安全作用域，配对走不到（**没有实测**），所以这次没有动它的写法。收成子对象记在计划的 3E-3、3E-4。
 - **验证状态**：先补 7 条用例（`WorkspaceStoreStateTests`），钉住改了写法的两组状态（登记表、根文件夹的 ID 和附件设置），在拆之前的实现上全部通过。`MDMdEModelTests` 158 项（iPhone 13 mini，iOS 27.3 模拟器）：
   主检出里连跑 4 轮，3 轮 158/158，1 轮 157/158，失败的 `ICloudSyncTests.testPendingICloudLoadPreservesSavedFavoritesUntilContainerResolves` 只等加载完成、不等扫描完，
   拆之前的实现上单独连跑也是同样的结果（15 次里第 1 次失败）；另在一份不带别的改动的干净检出里从头构建跑了一轮，158/158。

@@ -10,7 +10,7 @@
 //   · 新建、改名、移动、拷贝和永久删除经 NSFileCoordinator；移入「最近删除」由系统自行协调；
 //   · 枚举与旧中文设置兼容迁移，且书签暂时失效时保留用户收藏/最近/标签页并引导重新授权。
 //
-// 这个文件放存储属性、生命周期，和所有会改这些状态的操作：扫描结果的套用、工作区列表、外部文件夹的挂载表、
+// 这个文件放存储属性、生命周期，和所有会改这些状态的操作：扫描结果的套用、工作区列表的合成、外部文件夹的挂载表、
 // 原地打开的外部文稿的登记表、附件设置与根文件夹的身份、iCloud 容器状态与按需下载。其余按职责放在扩展里（修复重构计划 3D）：
 //   · WorkspaceStoreTypes.swift：分区、工作区记录、文件操作的结果和报给用户的错误；
 //   · WorkspaceStore+Queries.swift：按逻辑路径查地址、类型、子项，展示用的路径和名字；
@@ -177,10 +177,10 @@ final class WorkspaceStore {
         loadAssetFolderSettings()
         ensureDefaultWorkspaceSeeded()
         adoptLeftoverInboxCopies()
-        reloadWorkspaceList()
+        reloadExternalWorkspaces()
         applyScanSnapshot(
             Self.buildSnapshot(
-                workspaces: workspaces,
+                workspaces: makeWorkspaceList(),
                 standaloneFiles: standaloneFileURLs,
                 documentsDirectoryURL: documentsDirectoryURL,
                 iCloudDocumentsDirectoryURL: self.iCloudDocumentsDirectoryURL
@@ -270,8 +270,10 @@ final class WorkspaceStore {
     }
 
     // MARK: - 扫描与文件索引
-    // 文件索引（`folders`、`files`、`childPaths`、各张地址表）只在 `applyScanSnapshot` 里整份套上；改了磁盘的操作做完都调
-    // `rescanAllWorkspacesAsync()`。算快照的函数在 WorkspaceStore+Scanning.swift，不碰这里的状态。
+    // 工作区列表（`workspaces`）和文件索引（`folders`、`files`、`childPaths`、各张地址表）在 `applyScanSnapshot` 里一起整份套上；
+    // 改了磁盘的操作做完都调 `rescanAllWorkspacesAsync()`。一次扫描分三步：在主线程上算出现在该有的工作区列表
+    // （`makeWorkspaceList`，不换上），在后台按这份列表扫出快照（WorkspaceStore+Scanning.swift，不碰这里的状态），
+    // 回到主线程把两样一起套上。中间又来了改动，这一轮的列表和快照一起作废、重来。
 
     func rescanAllWorkspacesAsync() async {
         needsScan = true
@@ -302,8 +304,8 @@ final class WorkspaceStore {
             } else {
                 prefetchedICloudTopItems = nil
             }
-            syncAppDocumentsAndCombineWorkspaces(prefetchedICloudTopItems: prefetchedICloudTopItems)
-            let ws = workspaces
+            // 列表只算出来，不换上：`workspaces` 还是上一次套上的那份，和现在的文件索引对得上
+            let ws = makeWorkspaceList(prefetchedICloudTopItems: prefetchedICloudTopItems)
             let files = standaloneFileURLs
             let docsDir = documentsDirectoryURL
             let snapshot = await Task.detached(priority: .userInitiated) {
@@ -318,7 +320,10 @@ final class WorkspaceStore {
         } while needsScan
     }
 
+    /// 工作区列表和文件索引一起换上。两样出自同一份快照（快照带着它按着扫的那份列表），所以列表里有的工作区，
+    /// 索引里一定有它的名字和内容；界面不会读到只换了一边的时候。
     private func applyScanSnapshot(_ snapshot: ScanSnapshot) {
+        workspaces = snapshot.workspaces
         folders = snapshot.folders
         files = snapshot.files
         childPaths = snapshot.childPaths
@@ -331,11 +336,18 @@ final class WorkspaceStore {
     }
 
     // MARK: - 工作区列表
-    // `workspaces` 只在这里合成：文稿目录和 iCloud 容器里的顶级文件夹、挂载的外部文件夹、「外部文稿」。
+    // 列表只在 `makeWorkspaceList` 里合成：文稿目录和 iCloud 容器里的顶级文件夹、挂载的外部文件夹、「外部文稿」。
+    // 合成和换上是两步（修复重构计划 3E-2）：`makeWorkspaceList` 只算、不改 `workspaces`；换上有两处，
+    // `applyScanSnapshot`（和文件索引一起）和 `applyWorkspaceListThenRescan`（挂载表变了以后，先于文件索引）。
+    //
     // 文稿目录和容器里的文件夹没有存下来的 ID，按磁盘上的文件夹名记在 `appDocumentsIDByName`、`iCloudDocumentsIDByName` 里，
     // 这次运行期间保持不变；改名、删除以后跟着改，见「附件位置与根文件夹的身份」一节。
+    // 没见过的文件夹名在合成的时候就记下 ID，不等换上：同一个文件夹不管算了几遍、最后换上的是哪一遍，ID 都是同一个。
+    // 算出来又作废的那一遍只是把 ID 先占着，没有人看得到。
 
-    private func syncAppDocumentsAndCombineWorkspaces(prefetchedICloudTopItems: [URL]? = nil) {
+    /// 现在该有的工作区列表：读文稿目录和 iCloud 容器的顶层，加上挂载表和「外部文稿」。不改 `workspaces`。
+    /// 唯一的副作用是给没见过的文件夹名记下 ID（见上）。
+    private func makeWorkspaceList(prefetchedICloudTopItems: [URL]? = nil) -> [WorkspaceRecord] {
         let fm = FileManager.default
         let docs = documentsDirectoryURL
         let keys: [URLResourceKey] = [.isDirectoryKey, .isHiddenKey, .isPackageKey, .isSymbolicLinkKey]
@@ -470,7 +482,15 @@ final class WorkspaceStore {
             ))
         }
 
-        workspaces = list
+        return list
+    }
+
+    /// 挂载表变了以后（挂载、重新授权、卸载）：列表马上换上，文件索引等随后的重新扫描。
+    /// 这是 `workspaces` 唯一一处不跟文件索引一起换的地方，中间那一小段两边对不上：刚挂上的文件夹已经在列表里、
+    /// 索引里还没有，刚卸掉的反过来。3E-2 没有动这个先后：卸载时安全作用域已经放掉了，列表里不该还留着它。
+    private func applyWorkspaceListThenRescan() async {
+        workspaces = makeWorkspaceList()
+        await rescanAllWorkspacesAsync()
     }
 
     private func makeUniqueWorkspaceName(_ preferred: String, existing: inout Set<String>) -> String {
@@ -494,6 +514,7 @@ final class WorkspaceStore {
     // `savedBookmarks` 是存进偏好的书签，`externalWorkspaces` 是解析出来的工作区记录，`scopedURLs` 是正占着安全作用域的根目录：
     // 放进 `scopedURLs` 的地址都已经 `startAccessingSecurityScopedResource()` 成功，拿出来时一定配一次 stop。
     // 这三份只在这一节里改（加载、挂载、重新授权、卸载），所以挂载和卸载没有搬去扩展文件。
+    // 改完以后调 `applyWorkspaceListThenRescan()`，工作区列表和文件索引才跟上。
 
     private func loadSavedBookmarks() {
         guard let data = defaults.data(forKey: Self.bookmarksKey),
@@ -508,7 +529,9 @@ final class WorkspaceStore {
         }
     }
 
-    private func reloadWorkspaceList() {
+    /// 把存下来的书签重新解析一遍：`scopedURLs` 整表放掉重建，`externalWorkspaces` 换成新解析出来的。
+    /// 不动 `workspaces`，调用方接着合成列表（`init`）或者调 `applyWorkspaceListThenRescan()`（挂载、卸载）。
+    private func reloadExternalWorkspaces() {
         for url in scopedURLs.values {
             url.stopAccessingSecurityScopedResource()
         }
@@ -566,7 +589,6 @@ final class WorkspaceStore {
             persistBookmarks()
         }
         externalWorkspaces = resolvedExternal
-        syncAppDocumentsAndCombineWorkspaces()
     }
 
     private func friendlyFolderName(for url: URL) -> String {
@@ -692,7 +714,7 @@ final class WorkspaceStore {
             }
 
             persistBookmarks()
-            reloadWorkspaceList()
+            reloadExternalWorkspaces()
 
             if let extIdx = externalWorkspaces.firstIndex(where: { $0.id == targetID }),
                externalWorkspaces[extIdx].bookmarkNeedsReauth,
@@ -710,7 +732,6 @@ final class WorkspaceStore {
                 externalWorkspaces[extIdx].isGitRepository = hasGitDirectory(at: url)
                 externalWorkspaces[extIdx].hasGitInsideICloudWarning = false
                 externalWorkspaces[extIdx].bookmarkNeedsReauth = false
-                syncAppDocumentsAndCombineWorkspaces()
             }
         } else {
             guard isDirectoryReadable(at: url, hasSecurityScope: accessed) else {
@@ -763,10 +784,9 @@ final class WorkspaceStore {
                 scopedURLs[targetID] = url
                 transferredScopeToStore = true
             }
-            syncAppDocumentsAndCombineWorkspaces()
         }
 
-        await rescanAllWorkspacesAsync()
+        await applyWorkspaceListThenRescan()
         recordShiftedExternalWorkspaceNames(
             previousNamesByID: previousExternalNamesByID,
             mergedReplacedID: (replacingWorkspaceID != nil && replacingWorkspaceID != targetID) ? replacingWorkspaceID : nil,
@@ -795,8 +815,8 @@ final class WorkspaceStore {
         if assetFolderSettings.removeValue(forKey: assetSettingsKey(for: ws)) != nil {
             persistAssetFolderSettings()
         }
-        reloadWorkspaceList()
-        await rescanAllWorkspacesAsync()
+        reloadExternalWorkspaces()
+        await applyWorkspaceListThenRescan()
         recordShiftedExternalWorkspaceNames(previousNamesByID: previousExternalNamesByID)
         return true
     }

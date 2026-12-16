@@ -804,7 +804,7 @@ struct SettingsSheet: View {
             ) {
                 // 被打开着的文稿挡下：收起设置，打开挡住它的那一篇（`WindowModel.openBlockingDocument` 先收起设置）
                 if let path = disableICloudError?.blockingDocument {
-                    Button("打开这篇文稿") {
+                    Button("打开文稿") {
                         disableICloudError = nil
                         model.openBlockingDocument(path)
                     }
@@ -919,14 +919,14 @@ struct ICloudDefaultFolderPromptAlert: ViewModifier {
     func body(content: Content) -> some View {
         content
             .alert(
-                "iCloud云盘里还没有“斟酌笔记”",
+                "iCloud云盘中尚无“斟酌笔记”",
                 isPresented: Binding(
                     get: { isActive && model.isAskingAboutICloudDefaultFolder },
                     // 收起只经下面三个按钮：按钮的动作同步收起这个提示，这里不用再管
                     set: { _ in }
                 )
             ) {
-                Button("等云端同步过来") { model.answerICloudDefaultFolderQuestion(.waitForCloud) }
+                Button("等待同步") { model.answerICloudDefaultFolderQuestion(.waitForCloud) }
                 Button("新建“斟酌笔记”") { model.answerICloudDefaultFolderQuestion(.createFolder) }
                 Button("取消", role: .cancel) {
                     guard let closing = model.answerICloudDefaultFolderQuestion(.cancel) else { return }
@@ -937,7 +937,7 @@ struct ICloudDefaultFolderPromptAlert: ViewModifier {
                     }
                 }
             } message: {
-                Text("在别的设备上用过斟酌的话，等那边的文稿同步过来就行；第一次用就新建一个。")
+                Text("如果在其他设备上使用过斟酌，可等待文稿同步；首次使用可新建此文件夹。")
             }
     }
 }

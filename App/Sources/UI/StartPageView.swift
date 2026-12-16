@@ -115,12 +115,14 @@ struct StartPageView: View {
                     section(title: "个人收藏") {
                         groupedCard {
                             ForEach(Array(model.favorites.enumerated()), id: \.element) { index, path in
-                                // 找不到的、iCloud 用不了时的 iCloud 收藏灰着，点了轻提示；长按照常能移除（修复重构计划 3E-6 第 4 件）
+                                // 找不到的、iCloud 用不了时的 iCloud 收藏灰着，点了轻提示；长按照常能移除（修复重构计划 3E-6 第 4 件）。
+                                // 灰着的不另画图标，和找得到的一样按是不是文件夹画（作者 2026-12-17 定）：灰着的都不在文件索引里，
+                                // 判断不出是文件夹，画的是文稿的图标
                                 let status = model.favoriteStatus(of: path)
                                 let isFolder = model.store.isFolder(path)
                                 StartPageDocumentRow(
                                     path: path,
-                                    iconName: Self.favoriteIconName(status, isFolder: isFolder),
+                                    iconName: isFolder ? "folder.fill" : "doc.text",
                                     iconColor: isFolder && !status.isDimmed ? .accentColor : .secondary,
                                     showsStar: true,
                                     isDimmed: status.isDimmed
@@ -283,21 +285,11 @@ struct StartPageView: View {
         Divider().padding(.leading, 48)
     }
 
-    /// 收藏这一行的图标。找不到时分不清原来是文稿还是文件夹，画虚线框里的问号，不去猜；
-    /// iCloud 用不了时画带斜杠的云，原因一眼看得出来。
-    private static func favoriteIconName(_ status: FavoriteStatus, isFolder: Bool) -> String {
-        switch status {
-        case .missing: "questionmark.square.dashed"
-        case .iCloudUnavailable: "icloud.slash"
-        case .available, .connectingICloud: isFolder ? "folder.fill" : "doc.text"
-        }
-    }
-
     /// 灰着的那几行给旁白读出为什么。
     private static func favoriteAccessibilityValue(_ status: FavoriteStatus) -> String {
         switch status {
         case .missing: "找不到"
-        case .iCloudUnavailable: "iCloud用不了"
+        case .iCloudUnavailable: "iCloud不可用"
         case .available, .connectingICloud: ""
         }
     }

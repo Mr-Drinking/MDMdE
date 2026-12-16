@@ -125,7 +125,7 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
     public var canGoForwardInHistory: Bool { history.canGoForward }
 
     /// 一张空的起始页：停在起始页，没有可以后退的记录（前进的记录不算）。从文件列表打开文稿（设成「新建标签页」时）、
-    /// 文件操作被挡下以后的「打开这篇文稿」都用掉它，就在这一页打开，不另开新标签页（修复重构计划 3E-6 补）。
+    /// 文件操作被挡下以后的「打开文稿」都用掉它，就在这一页打开，不另开新标签页（修复重构计划 3E-6 补）。
     public var isEmptyStartPage: Bool { currentPage == .startPage && !canGoBackInHistory }
 
     public mutating func navigate(to page: TabPage, display: DocDisplay) {

@@ -535,14 +535,14 @@ final class SharedAppStore {
         }
         let saved = copies.filter { $0.copyName != nil }
         let failed = copies.filter { $0.copyName == nil }
-        var message = "检测到Apple账号有变化，原账号iCloud里的文稿都已关闭。"
+        var message = "检测到Apple账号已切换，原账号iCloud中的文稿已关闭。"
         if !saved.isEmpty {
-            message += "\(quotedNames(saved))里未保存的更改已另存一份放进“外部文稿”。"
+            message += "\(quotedNames(saved))的更改已另存到“外部文稿”。"
         }
         if !failed.isEmpty {
-            message += "\(quotedNames(failed))没能另存，未保存的更改没有保住。"
+            message += "\(quotedNames(failed))的更改无法另存，已丢失。"
         }
-        return (failed.isEmpty ? "未保存的更改已另存" : "有更改没能保住", message)
+        return (failed.isEmpty ? "已另存未保存的更改" : "某些更改已丢失", message)
     }
 
     /// iCloud 用不了了（状态落定，不是可用）：标签页上开着、有没存改动的云端文稿先和原件断开（修复重构计划 3E-6 第 1 件），

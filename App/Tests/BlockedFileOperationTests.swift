@@ -7,7 +7,7 @@ import XCTest
 @testable import MDMdE
 
 /// 文件操作被打开着的文稿挡下时，说清是哪一篇、为什么，提示框上能直接打开它（修复重构计划 3E-6 第 2 件）。
-/// 和原件断开的文稿另存副本以后不再挡；「打开这篇文稿」时当前页是空的起始页，就在这一页打开（都是 3E-6 补）。
+/// 和原件断开的文稿另存副本以后不再挡；「打开文稿」时当前页是空的起始页，就在这一页打开（都是 3E-6 补）。
 ///
 /// 挡住的原因（`PendingUnsavedClose.Reason`）：有冲突没处理、改动存不进原文件、原件在别处被删了还有没存的改动，
 /// 和 iCloud 用不了时锁住的。最后一种要 iCloud 的环境，在 `ICloudUnsavedChangesTests` 里。
@@ -17,7 +17,7 @@ final class BlockedFileOperationTests: XCTestCase {
     // MARK: - 说清是哪一篇、为什么
 
     /// 改名、删除、移动各被一种原因挡下：错误带着挡住它的那篇文稿（移动的是文件夹时，是里面的那一篇）和原因；
-    /// 窗口的提示框按原因说一句，单纯的冲突不说成存不进去；提示框记着那一篇，给「打开这篇文稿」用。
+    /// 窗口的提示框按原因说一句，单纯的冲突不说成存不进去；提示框记着那一篇，给「打开文稿」用。
     func testEachReasonIsReportedWithTheDocumentThatBlocks() async throws {
         let app = try makeApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
@@ -37,8 +37,8 @@ final class BlockedFileOperationTests: XCTestCase {
         let renameAlert = try await alert(titled: "重新命名失败", in: win)
         XCTAssertEqual(renameAlert.blockingDocument, conflictDoc)
         XCTAssertTrue(renameAlert.message.contains("“甲.md”"), renameAlert.message)
-        XCTAssertTrue(renameAlert.message.contains("冲突还没处理"), renameAlert.message)
-        XCTAssertFalse(renameAlert.message.contains("存不进"), "单纯的冲突不说成存不进去：\(renameAlert.message)")
+        XCTAssertTrue(renameAlert.message.contains("冲突尚未解决"), renameAlert.message)
+        XCTAssertFalse(renameAlert.message.contains("无法保存"), "单纯的冲突不说成无法保存：\(renameAlert.message)")
         XCTAssertTrue(store.isFile(conflictDoc), "被挡下时还没动文件")
         let conflictError = try await blockedError {
             try await shared.sessions.withClosedDocuments(at: [conflictFolder]) {}
@@ -57,7 +57,7 @@ final class BlockedFileOperationTests: XCTestCase {
         let deleteAlert = try await alert(titled: "删除失败", in: win)
         XCTAssertEqual(deleteAlert.blockingDocument, failingDoc)
         XCTAssertTrue(deleteAlert.message.contains("“乙.md”"), deleteAlert.message)
-        XCTAssertTrue(deleteAlert.message.contains("存不进原文件"), deleteAlert.message)
+        XCTAssertTrue(deleteAlert.message.contains("无法保存的更改"), deleteAlert.message)
         XCTAssertTrue(FileManager.default.fileExists(atPath: failingURL.path), "被挡下时还没动文件")
         let failedError = try await blockedError {
             try await shared.sessions.withClosedDocuments(at: [failingDoc]) {}
@@ -126,7 +126,7 @@ final class BlockedFileOperationTests: XCTestCase {
             entry.run()
             let shown = try await alert(titled: entry.title, in: win)
             XCTAssertEqual(shown.blockingDocument, doc, "第\(index + 1)个入口：\(entry.title)")
-            XCTAssertTrue(shown.message.contains("“外.md”在别处被修改了"), "第\(index + 1)个入口：\(shown.message)")
+            XCTAssertTrue(shown.message.contains("“外.md”已在别处被修改"), "第\(index + 1)个入口：\(shown.message)")
             win.pendingErrorAlert = nil
         }
         XCTAssertFalse(session.isClosed)
@@ -134,9 +134,9 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertTrue(store.isFile(doc), "文稿没有挪走")
     }
 
-    // MARK: - 打开这篇文稿
+    // MARK: - 打开文稿
 
-    /// 「打开这篇文稿」：本窗口已经有标签页开着它就切过去，不多开；它就在当前页就留在这里。
+    /// 「打开文稿」：本窗口已经有标签页开着它就切过去，不多开；它就在当前页就留在这里。
     /// 没有标签页开着它（会话只留在池里）、当前页又是别的文稿，就新开一个标签页，原来的当前页不动；新标签页显示的是池里那个会话，
     /// 带着冲突，不是从磁盘重新读一份。当前页是空的起始页的见 `testOpenBlockingDocumentUsesAnEmptyStartPage`。
     func testOpenBlockingDocumentSwitchesToItsTabOrOpensANewOne() async throws {
@@ -157,7 +157,7 @@ final class BlockedFileOperationTests: XCTestCase {
         win.rename(path: docA, to: "甲改")
         let renameAlert = try await alert(titled: "重新命名失败", in: win)
         XCTAssertEqual(renameAlert.blockingDocument, docA)
-        XCTAssertFalse(renameAlert.message.contains("存不进"), "本机没有改动的冲突不说成存不进去：\(renameAlert.message)")
+        XCTAssertFalse(renameAlert.message.contains("无法保存"), "本机没有改动的冲突不说成无法保存：\(renameAlert.message)")
         win.pendingErrorAlert = nil
         win.openBlockingDocument(docA)
         XCTAssertEqual(win.selectedID, tabA, "切到开着它的那个标签页")
@@ -252,7 +252,7 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertEqual(deleted.detachment, .deletedRemotely, "删除横幅照样显示")
     }
 
-    /// 提示框开着的时候，挡住的那篇在「文件」App 里被改了名：「打开这篇文稿」跟着改名以后的那一篇走。
+    /// 提示框开着的时候，挡住的那篇在「文件」App 里被改了名：「打开文稿」跟着改名以后的那一篇走。
     /// 已经找不到的（会话关了，文件也不在了）提示找不到，不新开标签页。
     func testOpenBlockingDocumentFollowsAnExternalRenameAndSaysWhenItIsGone() async throws {
         let app = try makeApp()
@@ -280,11 +280,11 @@ final class BlockedFileOperationTests: XCTestCase {
         let tabCount = win.tabs.count
         win.openBlockingDocument("\(folder)/没有这篇.md")
         XCTAssertEqual(win.tabs.count, tabCount, "找不到就不新开")
-        XCTAssertEqual(win.toastMessage, "找不到文稿“没有这篇.md”")
+        XCTAssertEqual(win.toastMessage, "找不到“没有这篇.md”。它可能已被移动或删除。")
     }
 
     /// 当前页是一张空的起始页（停在起始页、没有可以后退的记录，前进的记录不算；和从文件列表打开时用掉它是同一条判断）：
-    /// 「打开这篇文稿」就在这一页打开，不另开新标签页（作者 2026-12-17 定）。只留在池里的会话照样是池里那个，带着冲突，
+    /// 「打开文稿」就在这一页打开，不另开新标签页（作者 2026-12-17 定）。只留在池里的会话照样是池里那个，带着冲突，
     /// 不从磁盘重新读；会话已经不在了、按平常的打开走的，也用掉这一页。和从文件列表打开时一样，路径「前进」栈清掉；
     /// 设置页照样先收起，窄屏的文件面板照样收到最低一档。
     func testOpenBlockingDocumentUsesAnEmptyStartPage() async throws {
@@ -321,7 +321,7 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertEqual(win.currentTab.pathForwardStack, [docC])
         XCTAssertTrue(win.isFileSheetExpanded)
 
-        // 在这里删甲：挡下；设置页开着的时候点「打开这篇文稿」
+        // 在这里删甲：挡下；设置页开着的时候点「打开文稿」
         win.confirmDelete(PendingDeleteRequest(paths: [docA], isPermanentFallback: false))
         let deleteAlert = try await alert(titled: "删除失败", in: win)
         XCTAssertEqual(deleteAlert.blockingDocument, docA)
@@ -381,7 +381,7 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertEqual(win.tabs.first { $0.id == tabB }?.documentPath, docB, "原来那一页不动")
     }
 
-    /// 从文件列表打开（设成「新建标签页」时）和「打开这篇文稿」判断空的起始页用的是同一条（`BrowserTab.isEmptyStartPage`）：
+    /// 从文件列表打开（设成「新建标签页」时）和「打开文稿」判断空的起始页用的是同一条（`BrowserTab.isEmptyStartPage`）：
     /// 空的起始页用掉，停在起始页但能后退的新开一个标签页。从文件列表打开改之前就是这样，钉住。
     func testOpeningFromTheFileListUsesTheSameEmptyStartPageRule() async throws {
         let app = try makeApp()

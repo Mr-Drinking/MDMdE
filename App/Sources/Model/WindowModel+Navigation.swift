@@ -196,7 +196,7 @@ extension WindowModel {
     func openFileFromFileTree(_ path: String) {
         switch fileTreeOpenBehavior {
         case .newTab:
-            // 当前页是空的起始页就用掉它（「打开这篇文稿」也用这一条判断）
+            // 当前页是空的起始页就用掉它（「打开文稿」也用这一条判断）
             openFile(path, display: .edit, inNewTab: !currentTab.isEmptyStartPage)
         case .replaceCurrent:
             openFile(path, display: .edit, inNewTab: false)
@@ -305,7 +305,7 @@ extension WindowModel {
         }
     }
 
-    /// 文件操作被这篇文稿挡下以后，提示框上的「打开这篇文稿」（修复重构计划 3E-6 第 2 件）：本窗口已经有标签页开着它
+    /// 文件操作被这篇文稿挡下以后，提示框上的「打开文稿」（修复重构计划 3E-6 第 2 件）：本窗口已经有标签页开着它
     /// 就切过去（它就在当前页就留在这里）。没有的话，当前页是一张空的起始页就在这一页打开，和从文件列表打开时用掉它
     /// 是同一条判断（`BrowserTab.isEmptyStartPage`，3E-6 补，作者 2026-12-17 定）；不是就新开一个标签页，原来的当前页不动。
     ///
@@ -330,7 +330,7 @@ extension WindowModel {
             if store.isFile(path) {
                 openFile(path, inNewTab: !usesCurrentTab)
             } else {
-                showToast("找不到文稿“\(WorkspacePath.name(of: path))”")
+                showToast("找不到“\(WorkspacePath.name(of: path))”。它可能已被移动或删除。")
             }
             return
         }

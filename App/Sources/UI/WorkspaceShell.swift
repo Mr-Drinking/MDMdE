@@ -720,7 +720,7 @@ private struct WindowModals: ViewModifier {
                         }
                     }
                 } else {
-                    Button("存一份到斟酌里") {
+                    Button(unsavedCloseKeepCopyTitle) {
                         if let request = model.pendingUnsavedClose {
                             model.resolveUnsavedClose(request, keepCopy: true)
                         }
@@ -744,7 +744,7 @@ private struct WindowModals: ViewModifier {
             ) {
                 // 文件操作被打开着的文稿挡下：直接打开挡住它的那一篇（修复重构计划 3E-6 第 2 件）
                 if let path = model.pendingErrorAlert?.blockingDocument {
-                    Button("打开这篇文稿") {
+                    Button("打开文稿") {
                         model.pendingErrorAlert = nil
                         model.openBlockingDocument(path)
                     }
@@ -806,14 +806,20 @@ private struct WindowModals: ViewModifier {
         case .saveFailed: return "更改存不进“\(name)”"
         case .conflict: return "“\(name)”在别处被修改了"
         case .deletedRemotely: return "“\(name)”已在别处被删除"
-        case .iCloudUnavailable: return "iCloud用不了，更改存不进“\(name)”"
+        case .iCloudUnavailable: return "iCloud不可用，无法保存“\(name)”"
         }
+    }
+
+    /// 另存一份再离开的那个按钮。iCloud 不可用时锁住的那一种和横幅上的「另存副本」同名（修复重构计划 3E-6，作者 2026-12-17 定的口吻）；
+    /// 别的原因照 1B 叫「存一份到斟酌里」。
+    private var unsavedCloseKeepCopyTitle: String {
+        model.pendingUnsavedClose?.reason == .iCloudUnavailable ? "另存副本" : "存一份到斟酌里"
     }
 
     private var unsavedCloseMessage: String {
         switch model.pendingUnsavedClose?.reason {
         case .saveFailed, nil:
-            "原文件可能暂时用不了，或者没有写入权限。可以把这次的更改另存一份放进“外部文稿”再离开。"
+            "原文件可能暂时不可用，或者没有写入权限。可以把这次的更改另存一份放进“外部文稿”再离开。"
         case .conflict(hasLocalChanges: true):
             "冲突还没处理，这次的更改存不进原文件。可以把更改另存一份放进“外部文稿”再离开，也可以取消，留在这里处理冲突。"
         case .conflict(hasLocalChanges: false):
@@ -821,7 +827,7 @@ private struct WindowModals: ViewModifier {
         case .deletedRemotely:
             "原文件已经不在了，这次的更改存不回去。可以把更改另存一份放进“外部文稿”再离开。"
         case .iCloudUnavailable:
-            "这次的更改存不回原文件，iCloud恢复以后也不会再写回去。可以把更改另存一份放进“外部文稿”再离开。"
+            "即使iCloud恢复，更改也不会写回原文件。可以将副本另存到“外部文稿”。"
         }
     }
 }

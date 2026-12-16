@@ -42,7 +42,7 @@ final class BrowserTabTests: XCTestCase {
 
     // MARK: 空的起始页
 
-    /// 停在起始页、没有可以后退的记录才算空的（修复重构计划 3E-6 补：从文件列表打开和「打开这篇文稿」共用这一条）。
+    /// 停在起始页、没有可以后退的记录才算空的（修复重构计划 3E-6 补：从文件列表打开和「打开文稿」共用这一条）。
     func testEmptyStartPageIsAStartPageWithNothingToGoBackTo() {
         XCTAssertTrue(BrowserTab().isEmptyStartPage, "新开的标签页")
         XCTAssertFalse(BrowserTab(page: .document("甲.md")).isEmptyStartPage, "停在文稿上的，没有可以后退的记录也不算")

@@ -1081,7 +1081,7 @@ final class ICloudSyncTests: XCTestCase {
             "本机关闭 iCloud 云盘不应抹掉其他设备的云端收藏"
         )
 
-        // 5. 删掉磁盘上的 iCloud「斟酌笔记」后重新开启 iCloud 开关：再问一次，不自己补建。选「等云端同步过来」不建、开关开着，
+        // 5. 删掉磁盘上的 iCloud「斟酌笔记」后重新开启 iCloud 开关：再问一次，不自己补建。选「等待同步」不建、开关开着，
         //    默认新建位置仍是 iCloud，没有「斟酌笔记」时新文稿落在 iCloud 根目录
         try fm.removeItem(at: fakeDocs.appending(path: WorkspaceStore.defaultWorkspaceName))
         window.enableICloudDrive()
@@ -1091,7 +1091,7 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertTrue(loadingStore.isICloudContainerAvailable)
         XCTAssertTrue(window.isAskingAboutICloudDefaultFolder, "关掉开关再打开会再问")
         XCTAssertFalse(loadingStore.hasICloudDefaultWorkspace, "不自己补建")
-        XCTAssertNil(window.answerICloudDefaultFolderQuestion(.waitForCloud), "等云端同步过来：没有要接着做的")
+        XCTAssertNil(window.answerICloudDefaultFolderQuestion(.waitForCloud), "等待同步：没有要接着做的")
         XCTAssertFalse(window.isAskingAboutICloudDefaultFolder)
         XCTAssertTrue(syncService.isUserEnabled)
         XCTAssertTrue(window.isICloudDriveEnabled)

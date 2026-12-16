@@ -230,7 +230,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
     //
     // 原来是 App 自己猜着建：用户打开开关时容器里没有就建；以前就开着、容器又是空的，也建一次（记下建过）；
     // 开着元数据查询时等初扫完成再建。现在 App 不再自己建：用户打开开关、容器接好以后，容器里没有「斟酌笔记」就问一次，
-    // 选「新建“斟酌笔记”」才建，选「等云端同步过来」不建、开关开着，选「取消」开关退回关闭。
+    // 选「新建“斟酌笔记”」才建，选「等待同步」不建、开关开着，选「取消」开关退回关闭。
 
     private typealias DriveDevice = (store: WorkspaceStore, iCloudSync: ICloudSyncService, shared: SharedAppStore)
 
@@ -368,7 +368,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         XCTAssertEqual(try topLevelNames(in: env), ["已有.md", "斟酌笔记"])
     }
 
-    /// 选「等云端同步过来」：开关开着、容器接着，不建。别的设备上的「斟酌笔记」随后同步过来，不再问，也不多出「斟酌笔记 2」。
+    /// 选「等待同步」：开关开着、容器接着，不建。别的设备上的「斟酌笔记」随后同步过来，不再问，也不多出「斟酌笔记 2」。
     /// 原来：一打开就建，那边同步过来以后撞出「斟酌笔记 2」。
     func testWaitingForCloudKeepsDriveOnWithoutCreating() async throws {
         let env = try makeEnv()

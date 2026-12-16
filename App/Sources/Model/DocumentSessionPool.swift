@@ -47,13 +47,13 @@ nonisolated enum FileOperationBlocked: LocalizedError {
     private static func unsavedMessage(name: String, reason: PendingUnsavedClose.Reason) -> String {
         switch reason {
         case .saveFailed:
-            "“\(name)”有更改存不进原文件，原文件可能暂时用不了，或者没有写入权限。请先处理好这篇文稿里的更改再试。"
+            "“\(name)”中有无法保存的更改，原文件可能暂时不可用或没有写入权限。请打开文稿处理这些更改。"
         case .conflict:
-            "“\(name)”在别处被修改了，冲突还没处理。请先处理好冲突再试。"
+            "“\(name)”已在别处被修改，冲突尚未解决。请打开文稿解决冲突。"
         case .deletedRemotely:
-            "“\(name)”已在别处被删除，里面还有未保存的更改。请先在那一页点“另存副本”或“关闭标签页”，然后再试。"
+            "“\(name)”已在别处被删除，但仍有未保存的更改。请打开文稿，轻点“另存副本”或“关闭标签页”。"
         case .iCloudUnavailable:
-            "“\(name)”里有iCloud用不了时未保存的更改，这篇已经不再写回原文件。请先在那一页点“另存副本”或“关闭标签页”，然后再试。"
+            "“\(name)”中有iCloud不可用时未保存的更改。请打开文稿，轻点“另存副本”或“关闭标签页”。"
         }
     }
 }

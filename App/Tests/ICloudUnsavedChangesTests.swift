@@ -184,7 +184,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         XCTAssertTrue(win.tabs.contains { $0.id == dirtyTab })
         XCTAssertFalse(dirty.isClosed)
 
-        // 存一份到斟酌里：改动进「外部文稿」，标签页关掉，会话拿掉，原件没动
+        // 另存副本（iCloud 不可用这一种的补救框上叫「另存副本」，别的原因叫「存一份到斟酌里」）：改动进「外部文稿」，标签页关掉，会话拿掉，原件没动
         let request = try XCTUnwrap(win.pendingUnsavedClose)
         win.resolveUnsavedClose(request, keepCopy: true)
         try await waitUntil { !win.tabs.contains { $0.id == dirtyTab } }
@@ -228,7 +228,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
 
     /// iCloud 用不了时锁住的文稿挡住文件操作（修复重构计划 3E-6 第 2 件）：iCloud 恢复以后它照旧锁着，删它所在的文件夹、
     /// 关 iCloud 云盘都被挡下，原因是 iCloud 用不了，带着这一篇的路径；提示框的说明里有它的名字和 iCloud。
-    /// 在设置页里关 iCloud 云盘被挡下时，「打开这篇文稿」先收起设置，再切到开着它的标签页。
+    /// 在设置页里关 iCloud 云盘被挡下时，「打开文稿」先收起设置，再切到开着它的标签页。
     func testDocumentLockedWhileICloudWasUnavailableBlocksFileOperationsWithThatReason() async throws {
         let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n"])
         let (store, shared, win) = (device.store, device.shared, device.window)
@@ -252,7 +252,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         let alert = try XCTUnwrap(win.pendingErrorAlert)
         XCTAssertEqual(alert.blockingDocument, path)
         XCTAssertTrue(alert.message.contains("“甲.md”"), alert.message)
-        XCTAssertTrue(alert.message.contains("iCloud用不了"), alert.message)
+        XCTAssertTrue(alert.message.contains("iCloud不可用"), alert.message)
         XCTAssertTrue(store.isFile(path), "被挡下时还没动文件")
         win.pendingErrorAlert = nil
 
@@ -263,7 +263,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         XCTAssertEqual(blocked.blockedBy?.path, path)
         XCTAssertEqual(blocked.blockedBy?.reason, .iCloudUnavailable)
         XCTAssertTrue(store.isICloudContainerAvailable)
-        // 设置页提示框上的「打开这篇文稿」：先收起设置，再切到开着它的标签页
+        // 设置页提示框上的「打开文稿」：先收起设置，再切到开着它的标签页
         win.openBlockingDocument(path)
         XCTAssertNil(win.activeSheet, "设置页先收起")
         XCTAssertEqual(win.selectedID, dirtyTab)
@@ -337,7 +337,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         try await waitUntil { win.pendingErrorAlert != nil }
         let notice = try XCTUnwrap(win.pendingErrorAlert)
         XCTAssertTrue(notice.message.contains("“甲.md”"), notice.message)
-        XCTAssertTrue(notice.message.contains("没能另存"), notice.message)
+        XCTAssertTrue(notice.message.contains("无法另存"), notice.message)
     }
 
     /// 换 Apple 账号：和原件断开以后已经另存过副本、字没再变的，不再另存一份，直接放弃；另存以后字又变了的，
@@ -414,7 +414,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
             ["甲存不进的字。\n"]
         )
         XCTAssertEqual(try String(contentsOf: originalURL, encoding: .utf8), "甲的原文\n", "不按原路径写盘")
-        try await waitUntil { win.pendingErrorAlert?.title == "未保存的更改已另存" }
+        try await waitUntil { win.pendingErrorAlert?.title == "已另存未保存的更改" }
         let notice = try XCTUnwrap(win.pendingErrorAlert)
         XCTAssertTrue(notice.message.contains("“甲.md”"), notice.message)
     }
@@ -472,7 +472,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         let alert = try XCTUnwrap(win.pendingErrorAlert)
         XCTAssertEqual(alert.blockingDocument, path)
         XCTAssertTrue(alert.message.contains("“甲.md”"), alert.message)
-        XCTAssertTrue(alert.message.contains("iCloud用不了"), alert.message)
+        XCTAssertTrue(alert.message.contains("iCloud不可用"), alert.message)
         XCTAssertTrue(alert.message.contains("“另存副本”"), "提示让用户到那一页点横幅上的按钮：\(alert.message)")
         XCTAssertTrue(alert.message.contains("“关闭标签页”"), alert.message)
         XCTAssertTrue(store.isFolder(folderPath), "被挡下时还没动文件")

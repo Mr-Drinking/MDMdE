@@ -39,7 +39,7 @@ extension WindowModel {
         {
             pendingUTF8ConvertPath = next
         }
-        // 文件操作被挡下的提示框：「打开这篇文稿」跟着改名以后的那一篇走（提示框本身不收，说明里的名字是当时的）
+        // 文件操作被挡下的提示框：「打开文稿」跟着改名以后的那一篇走（提示框本身不收，说明里的名字是当时的）
         if let p = pendingErrorAlert?.blockingDocument,
            let next = WorkspacePathMigration.rewritten(p, from: oldPrefix, to: newPrefix)
         {
@@ -82,7 +82,7 @@ extension WindowModel {
     /// - 「重新载入磁盘版本」「转成 UTF-8」、大纲、统计、移动面板、文件列表的剪贴板：标题里不带名字，换个路径照样成立，
     ///   改名时跟着改（`rewriteWindowReferences`），删除时各自收起；
     /// - 新建、导入到某个文件夹，找不到的链接：回答的时候按当时的文件列表去找，文件夹没了就报错，不会动到别的项目；
-    /// - 文件操作被挡下的提示框（修复重构计划 3E-6 第 2 件）：说的是已经发生的事，不收；「打开这篇文稿」记着的那一篇
+    /// - 文件操作被挡下的提示框（修复重构计划 3E-6 第 2 件）：说的是已经发生的事，不收；「打开文稿」记着的那一篇
     ///   改名时跟着改，删除时不动，点的时候会话和文件都不在了就提示找不到（`openBlockingDocument`）；
     /// - `revealTarget`、`pendingFindPath`：只留一小会儿，用的时候核对过。
     private func dismissRequests(about isAffected: (String) -> Bool) {

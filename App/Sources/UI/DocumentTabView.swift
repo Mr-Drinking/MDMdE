@@ -360,9 +360,9 @@ private struct DocumentSessionContentView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             case .iCloudUnavailable:
-                Text("iCloud用不了，更改存不回去")
+                Text("iCloud不可用，无法保存更改")
                     .font(.subheadline.weight(.semibold))
-                Text("自动保存已暂停，iCloud恢复以后这篇也不会再写回原文件。可以另存一份副本，或直接关闭标签页。")
+                Text("自动保存已暂停。即使iCloud恢复，更改也不会写回原文件。可以另存副本，或关闭标签页。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

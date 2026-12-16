@@ -168,7 +168,7 @@ final class FavoriteKeepingTests: XCTestCase {
         XCTAssertEqual(device.window.favoriteStatus(of: "本地/早就没了.md"), .missing)
 
         // 点灰着的：提示找不到，不开标签页
-        XCTAssertEqual(tapFavorite("本地/乙.md", in: device.window), "找不到“乙.md”，可能已在别处删除或移走。")
+        XCTAssertEqual(tapFavorite("本地/乙.md", in: device.window), "找不到“乙.md”。它可能已被移动或删除。")
         XCTAssertEqual(device.window.currentPage, .startPage)
         XCTAssertEqual(device.window.tabs.count, 1)
         // 点找得到的：文件夹在文件列表里显示出来，文稿打开
@@ -208,7 +208,7 @@ final class FavoriteKeepingTests: XCTestCase {
         XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/甲.md"), .iCloudUnavailable)
         XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/乙.md"), .iCloudUnavailable)
         XCTAssertEqual(device.window.favoriteStatus(of: "本地/草稿.md"), .available)
-        XCTAssertEqual(tapFavorite("iCloud:笔记/甲.md", in: device.window), "iCloud用不了，打不开“甲.md”。")
+        XCTAssertEqual(tapFavorite("iCloud:笔记/甲.md", in: device.window), "iCloud不可用，无法打开“甲.md”。")
         XCTAssertEqual(device.window.currentPage, .startPage)
 
         container.value = env.container
@@ -219,7 +219,7 @@ final class FavoriteKeepingTests: XCTestCase {
         XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/乙.md"), .missing)
         XCTAssertEqual(
             tapFavorite("iCloud:笔记/乙.md", in: device.window),
-            "找不到“乙.md”，可能还没从iCloud同步下来，也可能已在别处删除。"
+            "找不到“乙.md”。它可能尚未从iCloud同步，或已被删除。"
         )
         XCTAssertEqual(device.window.currentPage, .startPage)
         XCTAssertNil(tapFavorite("iCloud:笔记/甲.md", in: device.window))

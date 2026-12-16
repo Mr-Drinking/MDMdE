@@ -64,6 +64,20 @@ final class SharedAppStore {
     /// 刚打开同步开关、正在确认云端已有的设置与收藏（设置页在开关旁边转圈）。
     private(set) var isConfirmingPreferencesSync = false
 
+    /// 打开「使用iCloud云盘」以后容器里没有「斟酌笔记」，问用户怎么办（修复重构计划 3E-6 第 5 件）。
+    enum ICloudDefaultFolderChoice {
+        /// 等云端同步过来：开关开着，不建。别的设备上的「斟酌笔记」等它同步过来。
+        case waitForCloud
+        /// 新建「斟酌笔记」：没有同名的就建一个空文件夹，展开 iCloud 那一节。不动云端已有的东西。
+        case createFolder
+        /// 取消：开关退回关闭，走关闭「使用iCloud云盘」的那一套。
+        case cancel
+    }
+
+    /// 正在问「斟酌笔记」怎么办（`ICloudDefaultFolderChoice`）。照偏好同步提示框的弹法：设置面板开着时弹在面板上，
+    /// 否则弹在主界面的弹窗槽上。只由三个按钮回答（`answerICloudDefaultFolderQuestion`）；没回答就退出 App，下次不再问。
+    private(set) var isAskingAboutICloudDefaultFolder = false
+
     /// 应用内 iCloud 云盘开关状态（关闭后回收本机已下载副本并隐藏 iCloud 容器工作区，不删云端原件）。
     var isICloudDriveEnabled: Bool {
         if let iCloudSync {
@@ -181,8 +195,9 @@ final class SharedAppStore {
     @ObservationIgnored private var isRescanningAsync = false
     @ObservationIgnored private var needsRescanAsync = false
     @ObservationIgnored private var iCloudStateTask: Task<Void, Never>?
-    /// 补建 iCloud「斟酌笔记」排在什么时候：用户显式打开「使用iCloud云盘」的请求，和等元数据初扫完成再做的那一次。
-    @ObservationIgnored private var iCloudSeedSchedule = ICloudSeedSchedule()
+    /// 用户刚打开「使用iCloud云盘」，还没问「斟酌笔记」：下一次容器接好时用掉（容器里没有就问），容器一时接不上就留着。
+    /// 只在内存里，App 不再自己建「斟酌笔记」（修复重构计划 3E-6 第 5 件）。
+    @ObservationIgnored private var asksAboutDefaultFolderOnNextConnection = false
     @ObservationIgnored private var notificationObservers: [NSObjectProtocol] = []
 
     private static let expandedKey = "mdmde_expandedFolders_v1"
@@ -363,14 +378,6 @@ final class SharedAppStore {
                 await self?.handleICloudIdentityChange()
             }
         }
-        iCloudSync?.onInitialGatheringFinished = { [weak self] in
-            guard let self else { return }
-            let previous = self.iCloudStateTask
-            self.iCloudStateTask = Task { @MainActor [weak self] in
-                await previous?.value
-                await self?.seedICloudDefaultIfPendingAfterGather()
-            }
-        }
         iCloudSync?.onMetadataDidUpdate = { [weak self] availabilities, needsDiskRescan in
             guard let self else { return }
             self.store.applyMetadataAvailability(availabilities)
@@ -395,12 +402,54 @@ final class SharedAppStore {
         }
     }
 
-    /// 打开应用内 iCloud 云盘开关：触发容器解析并在就绪后自动准备「斟酌笔记」（若不存在）。
+    /// 打开应用内 iCloud 云盘开关：连接容器，接好以后容器里没有「斟酌笔记」就问用户一次（修复重构计划 3E-6 第 5 件）。
+    /// 正在关闭云盘时不算数，也不留下要问的标记。
     func enableICloudDrive() {
         guard !isDisablingICloudDrive else { return }
-        iCloudSeedSchedule.userDidEnableDrive()
+        asksAboutDefaultFolderOnNextConnection = true
         if let iCloudSync {
             iCloudSync.setUserEnabled(true)
+        }
+    }
+
+    /// 用户回答了「iCloud云盘里还没有“斟酌笔记”」（修复重构计划 3E-6 第 5 件）。提示框马上收起（这一步是同步的，
+    /// 弹框的绑定不会再读到它），新建、关闭接着在后台做；返回做完的那一步，没有要等的返回 nil。
+    /// 选「取消」时开关退回关闭，走关闭「使用iCloud云盘」的那一套，关不掉（被打开着的文稿挡下）时交回错误，由界面提示。
+    @discardableResult
+    func answerICloudDefaultFolderQuestion(_ choice: ICloudDefaultFolderChoice) -> Task<Error?, Never>? {
+        guard isAskingAboutICloudDefaultFolder else { return nil }
+        isAskingAboutICloudDefaultFolder = false
+        switch choice {
+        case .waitForCloud:
+            return nil
+        case .createFolder:
+            // 和容器状态的处理排在同一条队上：不和它交错，关 iCloud 云盘也等它建完
+            let previous = iCloudStateTask
+            let creating = Task { @MainActor [weak self] in
+                await previous?.value
+                await self?.createICloudDefaultFolder()
+            }
+            iCloudStateTask = creating
+            return Task { @MainActor in
+                await creating.value
+                return nil
+            }
+        case .cancel:
+            return Task { @MainActor [weak self] in
+                await self?.disableICloudDrive()
+            }
+        }
+    }
+
+    /// 在容器里新建「斟酌笔记」（用户在提示框里选的）：已经有同名的就不建（`ensureICloudDefaultWorkspaceSeeded` 里查），
+    /// 然后展开 iCloud 那一节和这个文件夹。容器这时接不上就什么都不做。
+    private func createICloudDefaultFolder() async {
+        guard let docsURL = store.iCloudDocumentsDirectoryURL else { return }
+        await store.ensureICloudDefaultWorkspaceSeeded(at: docsURL)
+        await store.rescanAllWorkspacesAsync()
+        if store.hasICloudDefaultWorkspace {
+            setLocationSectionExpanded(.iCloud, true)
+            setExpanded(WorkspaceStore.iCloudDefaultWorkspacePath, true)
         }
     }
 
@@ -435,7 +484,9 @@ final class SharedAppStore {
         do {
             try await sessions.withClosedDocuments(at: pathsToClose) {
                 iCloudSync?.stopMetadataQueryImmediately()
-                iCloudSeedSchedule.cancelDeferredRequest()
+                // 开关关掉了：还没问的、正在问的「斟酌笔记」都不用问了（修复重构计划 3E-6 第 5 件）
+                asksAboutDefaultFolderOnNextConnection = false
+                isAskingAboutICloudDefaultFolder = false
                 await store.evictLocalICloudCopies(explicitDirectory: evictTargetURL)
                 clearLocalICloudContainerReferencesWithoutPushingFavorites(roots: pathsToClose)
                 if let iCloudSync {
@@ -455,8 +506,6 @@ final class SharedAppStore {
     }
 
     private func handleICloudIdentityChange() async {
-        iCloudSeedSchedule.cancelDeferredRequest()
-        store.resetICloudSeededFlag()
         let iCloudRoots = store.workspaces.filter(\.isICloudContainerWorkspace).map(\.name)
             + store.rootLooseFiles(in: .iCloud)
         let activeICloudSessions = sessions.allSessionPaths().filter { WorkspacePath.isICloudContainerPath($0) }
@@ -540,19 +589,13 @@ final class SharedAppStore {
         if becameUnavailable {
             detachUnsavedICloudSessionsShownInTabs()
         }
-        let oldNames = Set(store.workspaces.map(\.name))
-        if case .available(let docsURL) = state {
-            // 若元数据查询已启用且尚未完成初扫，延后到初扫结束后再判是否新建「斟酌笔记」，避免二号设备抢建撞出「斟酌笔记 2」
-            let awaitsInitialGather = iCloudSync.map { $0.monitorsMetadataQuery && !$0.hasFinishedInitialGathering } ?? false
-            if let request = iCloudSeedSchedule.containerDidBecomeAvailable(
-                at: docsURL,
-                awaitsInitialGather: awaitsInitialGather
-            ) {
-                await store.ensureICloudDefaultWorkspaceSeeded(at: request.documentsURL, forceIfMissing: request.forceIfMissing)
-            }
-        } else {
-            iCloudSeedSchedule.cancelDeferredRequest()
+        // 用户打开开关以后容器头一回接好：标记在这里用掉，套上容器以后看要不要问「斟酌笔记」（修复重构计划 3E-6 第 5 件）。
+        // App 不再自己建：自动接上的容器（同步服务探测到容器里本来就有东西）、以前就开着的，都不问也不建
+        let asksAboutDefaultFolder = state.isAvailable && asksAboutDefaultFolderOnNextConnection
+        if asksAboutDefaultFolder {
+            asksAboutDefaultFolderOnNextConnection = false
         }
+        let oldNames = Set(store.workspaces.map(\.name))
         await store.updateICloudState(state)
         let newICloudWorkspaces = store.workspaces.filter { $0.isICloud && !oldNames.contains($0.name) }
         if !newICloudWorkspaces.isEmpty {
@@ -560,6 +603,9 @@ final class SharedAppStore {
             if newICloudWorkspaces.contains(where: { $0.name == WorkspaceStore.iCloudDefaultWorkspacePath }) {
                 setExpanded(WorkspaceStore.iCloudDefaultWorkspacePath, true)
             }
+        }
+        if asksAboutDefaultFolder, let docsURL = state.documentsURL {
+            await askAboutDefaultFolderIfMissing(in: docsURL)
         }
         if !state.isLoading {
             // 重新扫描期间才打了字的也锁上，再去换标签页、修剪会话
@@ -579,15 +625,13 @@ final class SharedAppStore {
         sessions.retryRecoveredCloudSessions()
     }
 
-    private func seedICloudDefaultIfPendingAfterGather() async {
-        guard let request = iCloudSeedSchedule.initialGatherDidFinish(isContainerAvailable: store.isICloudContainerAvailable)
-        else { return }
-        await store.ensureICloudDefaultWorkspaceSeeded(at: request.documentsURL, forceIfMissing: request.forceIfMissing)
-        await store.rescanAllWorkspacesAsync()
-        if store.hasICloudDefaultWorkspace {
-            setLocationSectionExpanded(.iCloud, true)
-            setExpanded(WorkspaceStore.iCloudDefaultWorkspacePath, true)
-        }
+    /// 容器里没有「斟酌笔记」就问用户（修复重构计划 3E-6 第 5 件）。已经有同名的项目就不问：和新建时一样判重
+    /// （不区分大小写，算上没下载的占位符），问了点「新建」也不会建。看磁盘的这一会儿开始关 iCloud 云盘了，也不问。
+    /// 这台设备多半还看不到别的设备建的「斟酌笔记」，正因为看不到才问，不猜。
+    private func askAboutDefaultFolderIfMissing(in docsURL: URL) async {
+        let hasDefaultFolder = await store.hasICloudDefaultWorkspaceEntry(in: docsURL)
+        guard !hasDefaultFolder, !isDisablingICloudDrive, store.iCloudDocumentsDirectoryURL == docsURL else { return }
+        isAskingAboutICloudDefaultFolder = true
     }
 
     /// 另一台设备或「文件」App 在外部改名/移动已打开文稿时，重扫工作区并无损迁移会话、标签页与收藏路径，杜绝双 UIDocument 互写。

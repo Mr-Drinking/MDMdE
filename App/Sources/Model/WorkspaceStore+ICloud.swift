@@ -3,7 +3,7 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // WorkspaceStore 里和专属 iCloud 容器有关的部分（从 WorkspaceStore.swift 拆出，修复重构计划 3D）：
-//   · 一个地址是不是自家容器里的、是不是别的云盘上的，容器里的默认文件夹「斟酌笔记」的首次初始化，关掉开关前回收本机副本；
+//   · 一个地址是不是自家容器里的、是不是别的云盘上的，容器里的默认文件夹「斟酌笔记」（用户选了才建），关掉开关前回收本机副本；
 //   · 文件和文件夹的同步状态、能不能下载、是不是只在云端（只读查询）；
 //   · 整个文件夹的批量下载。
 // 容器状态（`iCloudState`）和文件的同步状态（`iCloudItems`，`MarkdownCore.ICloudItemStatusTable`）存在核心文件里，
@@ -13,9 +13,7 @@ import Foundation
 import MarkdownCore
 
 extension WorkspaceStore {
-    private static let iCloudSeededKey = "mdmde_didSeedICloudDefaultWorkspace_v1"
-
-    // MARK: - 专属 iCloud 容器：地址判断、首次初始化与回收
+    // MARK: - 专属 iCloud 容器：地址判断、默认文件夹与回收
 
     /// 判断路径是否指向 App 自己的专属 iCloud 容器（即便当前未加载或关闭了开关也能准确识别）。
     func isOwnICloudContainerURL(_ url: URL) -> Bool {
@@ -76,52 +74,36 @@ extension WorkspaceStore {
         return FileManager.default.fileExists(atPath: root.path, isDirectory: &isDir) && isDir.boolValue
     }
 
-    func resetICloudSeededFlag() {
-        defaults.removeObject(forKey: Self.iCloudSeededKey)
+    /// 容器的 `Documents/` 里已经有叫「斟酌笔记」的项目：和新建时一样判重（不区分大小写，算上没下载的 `.icloud` 占位符）。
+    /// 打开「使用iCloud云盘」以后据此决定问不问（修复重构计划 3E-6 第 5 件）。在后台线程上看磁盘。
+    func hasICloudDefaultWorkspaceEntry(in iCloudDocs: URL) async -> Bool {
+        let defaultName = Self.defaultWorkspaceName
+        return await Task.detached(priority: .userInitiated) {
+            Self.conflictingEntryName(in: iCloudDocs, matching: defaultName) != nil
+        }.value
     }
 
-    /// iCloud 容器可用时自动创建默认文件夹「斟酌笔记」（作者定，2026-12-14）：
-    /// - 首次打开且容器为空，或用户在设置里显式打开「使用iCloud云盘」且尚无「斟酌笔记」时创建；
-    /// - 若云端已有同名目录则不重复创建；若用户之后主动删掉且未重新开启开关，不再反复重建。
-    func ensureICloudDefaultWorkspaceSeeded(at iCloudDocs: URL, forceIfMissing: Bool) async {
-        let didSeedBefore = defaults.bool(forKey: Self.iCloudSeededKey)
-        if !forceIfMissing && didSeedBefore {
-            return
-        }
+    /// 在容器里新建默认文件夹「斟酌笔记」：只在用户打开「使用iCloud云盘」时、提示框里选了「新建“斟酌笔记”」才调
+    /// （修复重构计划 3E-6 第 5 件，作者 2026-12-16 定；原来是容器接好时 App 自己猜着建）。
+    /// 已经有同名的项目就什么都不做；只建一个空文件夹，不动云端已有的东西。
+    func ensureICloudDefaultWorkspaceSeeded(at iCloudDocs: URL) async {
         let defaultName = Self.defaultWorkspaceName
-        let didMarkSeeded = await Task.detached(priority: .userInitiated) { () -> Bool in
+        await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
             try? fm.createDirectory(at: iCloudDocs, withIntermediateDirectories: true)
-            let existingTop = Self.listTopLevelItems(at: iCloudDocs, keys: [.isDirectoryKey, .isPackageKey])
-                .filter { item in
-                    let name = item.lastPathComponent
-                    if !name.hasPrefix(".") { return true }
-                    return ICloudPlaceholder.realFileName(fromPlaceholderName: name) != nil
-                }
             if Self.conflictingEntryName(in: iCloudDocs, matching: defaultName) != nil {
-                return true
-            }
-            if !forceIfMissing && !existingTop.isEmpty {
-                return true
+                return
             }
             let targetURL = iCloudDocs.appending(path: defaultName, directoryHint: .isDirectory)
             var coordError: NSError?
-            var created = false
             NSFileCoordinator().coordinate(writingItemAt: targetURL, options: .forMerging, error: &coordError) { coordinated in
                 let parent = coordinated.deletingLastPathComponent()
                 if Self.uncoordinatedConflictingEntryName(in: parent, matching: coordinated.lastPathComponent) != nil {
-                    created = true
                     return
                 }
-                if (try? fm.createDirectory(at: coordinated, withIntermediateDirectories: true)) != nil {
-                    created = true
-                }
+                try? fm.createDirectory(at: coordinated, withIntermediateDirectories: true)
             }
-            return created && coordError == nil
         }.value
-        if didMarkSeeded {
-            defaults.set(true, forKey: Self.iCloudSeededKey)
-        }
     }
 
     /// 关闭应用内 iCloud 开关前回收本机已下载的云端副本（仅清除本机缓存，云端与其他设备保留；须先关闭所有已打开的云端文稿）。

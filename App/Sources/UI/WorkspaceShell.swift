@@ -521,6 +521,7 @@ private struct WindowModals: ViewModifier {
         case missingLink
         case error
         case preferencesSync
+        case iCloudDefaultFolder
         case fileImporter
         case quickLook
     }
@@ -540,6 +541,7 @@ private struct WindowModals: ViewModifier {
         if model.pendingMissingLocalLink != nil { return .missingLink }
         if model.pendingErrorAlert != nil { return .error }
         if model.preferencesSyncPrompt != nil { return .preferencesSync }
+        if model.isAskingAboutICloudDefaultFolder { return .iCloudDefaultFolder }
         if model.fileImporterRequest != nil { return .fileImporter }
         if model.quickLookURL != nil { return .quickLook }
         return nil
@@ -754,6 +756,10 @@ private struct WindowModals: ViewModifier {
                 }
             }
             .modifier(PreferencesSyncPromptAlert(isActive: slot == .preferencesSync))
+            .modifier(ICloudDefaultFolderPromptAlert(
+                isActive: slot == .iCloudDefaultFolder,
+                onCancelFailed: { model.showFileOperationError(title: "无法关闭iCloud云盘", $0) }
+            ))
             .modifier(WindowSecondaryModals(activeSlot: slot))
     }
 

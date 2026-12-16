@@ -975,7 +975,8 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertEqual(store.readTextFromDisk(at: "\(WorkspaceStore.defaultWorkspaceName)/云文件夹/子文稿.md"), "# 从云端导入正文\n")
     }
 
-    func testICloudAutoSeedDisableEvictAndDefaultCreateLocation() async throws {
+    /// 修复重构计划 3E-6 第 5 件改写：App 不再自己建「斟酌笔记」，打开开关、容器接好以后容器里没有就问一次（第 1、5 步原来是自动建）。
+    func testICloudDriveAsksForDefaultFolderDisableEvictAndDefaultCreateLocation() async throws {
         let env = try makeIsolatedDirectories()
         let fm = FileManager.default
         let fakeContainer = env.root.appending(path: "FakeSeedContainer", directoryHint: .isDirectory)
@@ -1016,7 +1017,7 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertFalse(window.canCreateInICloud, "无 iCloud 时应禁用默认新建到 iCloud")
         XCTAssertEqual(window.effectiveDefaultCreateLocation, .local)
 
-        // 1. 用户开启 iCloud 云盘和设置同步后，自动在 iCloud 容器里新建「斟酌笔记」
+        // 1. 用户开启 iCloud 云盘和设置同步。容器里没有「斟酌笔记」：容器接好以后问一次，选「新建“斟酌笔记”」才建
         //    设置同步要先确认云端有什么：这里云端是空的、本机也是默认值，首次同步的通知一到就开始同步
         window.syncsPreferencesWithICloud = true
         XCTAssertEqual(prefSync.phase, .awaitingInitialSync)
@@ -1024,9 +1025,15 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertTrue(prefSync.isActive)
         XCTAssertTrue(kv.writtenKeys.isEmpty, "两边都是默认值、都没有收藏时不用往云端写任何东西")
         window.enableICloudDrive()
-        for _ in 0..<100 where !loadingStore.isICloudContainerAvailable {
+        for _ in 0..<100 where !window.isAskingAboutICloudDefaultFolder {
             try await Task.sleep(for: .milliseconds(20))
         }
+        XCTAssertTrue(loadingStore.isICloudContainerAvailable)
+        XCTAssertTrue(window.isAskingAboutICloudDefaultFolder, "容器里没有「斟酌笔记」：问")
+        XCTAssertFalse(loadingStore.hasICloudDefaultWorkspace, "问之前不建")
+        let created = await window.answerICloudDefaultFolderQuestion(.createFolder)?.value
+        XCTAssertNil(created ?? nil)
+        XCTAssertFalse(window.isAskingAboutICloudDefaultFolder)
         XCTAssertTrue(loadingStore.hasICloudDefaultWorkspace)
         XCTAssertNotNil(loadingStore.workspace(named: WorkspaceStore.iCloudDefaultWorkspacePath))
 
@@ -1074,21 +1081,35 @@ final class ICloudSyncTests: XCTestCase {
             "本机关闭 iCloud 云盘不应抹掉其他设备的云端收藏"
         )
 
-        // 5. 删掉磁盘上的 iCloud「斟酌笔记」后重新开启 iCloud 开关，应自动补建「斟酌笔记」
+        // 5. 删掉磁盘上的 iCloud「斟酌笔记」后重新开启 iCloud 开关：再问一次，不自己补建。选「等云端同步过来」不建、开关开着，
+        //    默认新建位置仍是 iCloud，没有「斟酌笔记」时新文稿落在 iCloud 根目录
         try fm.removeItem(at: fakeDocs.appending(path: WorkspaceStore.defaultWorkspaceName))
         window.enableICloudDrive()
-        for _ in 0..<100 where !loadingStore.isICloudContainerAvailable {
+        for _ in 0..<100 where !window.isAskingAboutICloudDefaultFolder {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertTrue(loadingStore.hasICloudDefaultWorkspace, "重新打开 iCloud 开关后应自动补建「斟酌笔记」")
+        XCTAssertTrue(loadingStore.isICloudContainerAvailable)
+        XCTAssertTrue(window.isAskingAboutICloudDefaultFolder, "关掉开关再打开会再问")
+        XCTAssertFalse(loadingStore.hasICloudDefaultWorkspace, "不自己补建")
+        XCTAssertNil(window.answerICloudDefaultFolderQuestion(.waitForCloud), "等云端同步过来：没有要接着做的")
+        XCTAssertFalse(window.isAskingAboutICloudDefaultFolder)
+        XCTAssertTrue(syncService.isUserEnabled)
+        XCTAssertTrue(window.isICloudDriveEnabled)
+        XCTAssertFalse(loadingStore.hasICloudDefaultWorkspace)
+        XCTAssertEqual(window.effectiveDefaultCreateLocation, .iCloud)
+        XCTAssertEqual(window.defaultToolbarDestination, .iCloudDocumentsRoot)
+        let rootDoc = try await loadingStore.createDocument(at: window.defaultToolbarDestination, named: "根目录笔记")
+        XCTAssertEqual(rootDoc, "iCloud:根目录笔记.md")
+        XCTAssertTrue(loadingStore.isRootLooseFile(rootDoc))
     }
 
     /// 修复重构计划 1A：云端文稿有冲突没处理时，即使本机没有未保存的改动，关闭 iCloud 云盘也要中止（ADR-007 的 iCloud 补充约定）。
     func testDisableICloudDriveBlockedByCleanConflict() async throws {
         let env = try makeIsolatedDirectories()
         let fakeContainer = env.root.appending(path: "FakeConflictContainer", directoryHint: .isDirectory)
+        // 容器里已经有「斟酌笔记」：打开开关时不问（修复重构计划 3E-6 第 5 件起 App 不再自己建）
         try FileManager.default.createDirectory(
-            at: fakeContainer.appending(path: "Documents", directoryHint: .isDirectory),
+            at: fakeContainer.appending(path: "Documents/\(WorkspaceStore.defaultWorkspaceName)", directoryHint: .isDirectory),
             withIntermediateDirectories: true
         )
 
@@ -1116,9 +1137,10 @@ final class ICloudSyncTests: XCTestCase {
         let window = WindowModel(shared: shared)
 
         window.enableICloudDrive()
-        for _ in 0..<100 where !store.isICloudContainerAvailable {
+        for _ in 0..<100 where store.workspace(named: WorkspaceStore.iCloudDefaultWorkspacePath) == nil {
             try await Task.sleep(for: .milliseconds(20))
         }
+        XCTAssertTrue(store.isICloudContainerAvailable)
         XCTAssertTrue(store.hasICloudDefaultWorkspace)
 
         let cloudDoc = try await store.createDocument(at: .iCloudBuiltIn(WorkspaceStore.defaultWorkspaceName), named: "笔记")

@@ -341,13 +341,15 @@ final class WindowPendingRequestTests: XCTestCase {
         )
     }
 
-    /// iCloud 云盘开着的一份环境（容器是临时目录里的假容器），「斟酌笔记」已经建好。
+    /// iCloud 云盘开着的一份环境（容器是临时目录里的假容器），容器里已经有「斟酌笔记」
+    /// （打开开关时不问；修复重构计划 3E-6 第 5 件起 App 不再自己建）。
     private func makeICloudApp() async throws -> (store: WorkspaceStore, shared: SharedAppStore, win: WindowModel) {
         let suite = "mdmde.pendingRequests.icloud.\(UUID().uuidString)"
         let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
         let container = root.appending(path: "Container", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(
-            at: container.appending(path: "Documents", directoryHint: .isDirectory), withIntermediateDirectories: true
+            at: container.appending(path: "Documents/\(WorkspaceStore.defaultWorkspaceName)", directoryHint: .isDirectory),
+            withIntermediateDirectories: true
         )
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock {
@@ -369,7 +371,9 @@ final class WindowPendingRequestTests: XCTestCase {
         let shared = SharedAppStore(store: store, defaults: defaults, iCloudSync: sync)
         let win = WindowModel(shared: shared, isPrimaryWindow: false)
         win.enableICloudDrive()
-        try await waitUntil { store.isICloudContainerAvailable && store.hasICloudDefaultWorkspace }
+        try await waitUntil {
+            store.isICloudContainerAvailable && store.workspace(named: WorkspaceStore.iCloudDefaultWorkspacePath) != nil
+        }
         return (store, shared, win)
     }
 

@@ -12,7 +12,8 @@ import XCTest
 ///
 /// 收藏的几条 3E-6 第 4 件按新的规矩改写了：收藏不再因为找不到目标而清掉，云端来的、这台设备上还没有文件的收藏
 /// 直接进收藏列表（起始页上灰着），原来另外记着它们、初扫完成后再留 300 秒的那一组（`UnresolvedRemoteFavorites`）删了。
-/// 这里走不到的一处由 `MarkdownCore` 的单元测试管：等初扫完成再补建（测试里没有元数据查询，初扫永远不算完成）。
+/// 「斟酌笔记」的几条 3E-6 第 5 件改写了：App 不再自己建，用户打开「使用iCloud云盘」、容器接好以后容器里没有就问一次，
+/// 原来排补建时机的 `ICloudSeedSchedule`（等初扫完成再补建那一路只有它的单元测试）删了。
 @MainActor
 final class SharedAppStoreCloudStateTests: XCTestCase {
 
@@ -225,18 +226,32 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         XCTAssertEqual(kv.arrayStorage[Self.favoritesKey], ["笔记/甲.md"], "换号时清本机的列表，不清云端的记录")
     }
 
-    // MARK: - 补建 iCloud「斟酌笔记」的时机
+    // MARK: - 打开「使用iCloud云盘」时问一次「斟酌笔记」（修复重构计划 3E-6 第 5 件改写）
+    //
+    // 原来是 App 自己猜着建：用户打开开关时容器里没有就建；以前就开着、容器又是空的，也建一次（记下建过）；
+    // 开着元数据查询时等初扫完成再建。现在 App 不再自己建：用户打开开关、容器接好以后，容器里没有「斟酌笔记」就问一次，
+    // 选「新建“斟酌笔记”」才建，选「等云端同步过来」不建、开关开着，选「取消」开关退回关闭。
+
+    private typealias DriveDevice = (store: WorkspaceStore, iCloudSync: ICloudSyncService, shared: SharedAppStore)
+
+    private final class EvictCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        func increment() { lock.withLock { value += 1 } }
+        var count: Int { lock.withLock { value } }
+    }
 
     private func makeDriveDevice(
         env: Env,
         container: ContainerBox,
-        initialState: ICloudAvailabilityState
-    ) -> (store: WorkspaceStore, iCloudSync: ICloudSyncService, shared: SharedAppStore) {
+        initialState: ICloudAvailabilityState,
+        evict: @escaping @Sendable (URL) -> Void = { _ in }
+    ) -> DriveDevice {
         let store = WorkspaceStore(
             defaults: env.defaults,
             documentsDirectoryURL: env.localDocs,
             initialICloudState: initialState,
-            evictICloudDirectory: { _ in }
+            evictICloudDirectory: evict
         )
         let iCloudSync = ICloudSyncService(
             startsMetadataQuery: false,
@@ -248,68 +263,302 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         return (store, iCloudSync, shared)
     }
 
+    /// 一台还没打开「使用iCloud云盘」的设备（开关存着关），容器能接上。
+    private func makeDriveOffDevice(env: Env, evict: @escaping @Sendable (URL) -> Void = { _ in }) -> DriveDevice {
+        env.defaults.set(false, forKey: ICloudSyncService.userEnabledDefaultsKey)
+        return makeDriveDevice(
+            env: env,
+            container: ContainerBox(env.iCloudDocs.deletingLastPathComponent()),
+            initialState: .disabledByUser,
+            evict: evict
+        )
+    }
+
     private func defaultFolderExists(in env: Env) -> Bool {
         FileManager.default.fileExists(atPath: env.iCloudDocs.appending(path: WorkspaceStore.defaultWorkspaceName).path)
     }
 
-    /// 没拨过开关、容器里已经有别的文稿：自动接上，但不替用户建「斟酌笔记」；容器以后重新连接也不建。
-    func testAutoDetectedContainerWithContentNeverGetsDefaultFolder() async throws {
+    private static let missingRecent = "iCloud:不在了.md"
+
+    /// 等到条件成立，最多 5 秒；等不到就报错。
+    private func waitUntilOrFail(
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ condition: () -> Bool
+    ) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while !condition() {
+            if Date() > deadline {
+                XCTFail("等待超时", file: file, line: line)
+                throw CancellationError()
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// 做 `trigger`（拨开关、重新连接容器），等它引起的那一轮「容器接好」的处理做完：先在「最近项目」里放一条不存在的
+    /// iCloud 路径，容器接好以后的处理会把它清掉（`pruneStalePathsAfterICloudResolution`），清掉了就是这一轮做完了。
+    /// 问不问「斟酌笔记」排在清「最近项目」之前，等到了就知道问没问。
+    private func connect(
+        _ device: DriveDevice,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ trigger: () -> Void
+    ) async throws {
+        device.shared.recent = [Self.missingRecent]
+        trigger()
+        try await waitUntilOrFail(file: file, line: line) {
+            device.shared.recent.isEmpty && device.store.isICloudContainerAvailable
+        }
+    }
+
+    /// 重开 App：开关存着开，同一份偏好和容器再建一台设备，等容器接好以后的处理做完（「最近项目」里那一条不存在的被清掉）。
+    private func relaunch(env: Env, container: ContainerBox) async throws -> DriveDevice {
+        env.defaults.set([Self.missingRecent], forKey: "mdmde_recentDocuments_v1")
+        let device = makeDriveDevice(env: env, container: container, initialState: .loading)
+        XCTAssertEqual(device.shared.recent, [Self.missingRecent], "连接中留着，接好以后才清")
+        try await waitUntilOrFail { device.shared.recent.isEmpty && device.store.isICloudContainerAvailable }
+        return device
+    }
+
+    /// 回答「iCloud云盘里还没有“斟酌笔记”」，等回答引起的那一步（新建、关闭）做完；选「取消」而关不掉时带回错误。
+    private func answer(_ device: DriveDevice, _ choice: SharedAppStore.ICloudDefaultFolderChoice) async -> Error? {
+        guard let answering = device.shared.answerICloudDefaultFolderQuestion(choice) else { return nil }
+        return await answering.value
+    }
+
+    /// 容器 `Documents/` 下面一层的名字（排好序，不算隐藏的）。
+    private func topLevelNames(in env: Env) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: env.iCloudDocs.path).filter { !$0.hasPrefix(".") }.sorted()
+    }
+
+    private func defaultFolderContents(in env: Env) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: env.iCloudDocs.appending(path: WorkspaceStore.defaultWorkspaceName).path)
+            .filter { !$0.hasPrefix(".") }
+            .sorted()
+    }
+
+    /// 用户自己打开开关，容器里有别的文稿、没有「斟酌笔记」：容器接好以后问一次，问之前不建。选「新建“斟酌笔记”」才建，
+    /// 建的是空文件夹，容器里原有的东西不动，iCloud 那一节和这个文件夹展开。之后容器重新连接（回前台）不再问。
+    /// 原来：一打开就建，不问。
+    func testTurningDriveOnAsksAndCreatesOnlyWhenChosen() async throws {
         let env = try makeEnv()
         try write("# 已有\n", to: "已有.md", in: env.iCloudDocs)
+        let device = makeDriveOffDevice(env: env)
+        device.shared.setLocationSectionExpanded(.iCloud, false)
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
+
+        try await connect(device) { device.shared.enableICloudDrive() }
+        XCTAssertTrue(device.store.isFile("iCloud:已有.md"))
+        XCTAssertTrue(device.shared.isAskingAboutICloudDefaultFolder, "容器里没有「斟酌笔记」：问")
+        XCTAssertFalse(defaultFolderExists(in: env), "问之前不建")
+
+        let error = await answer(device, .createFolder)
+        XCTAssertNil(error)
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
+        XCTAssertTrue(defaultFolderExists(in: env))
+        XCTAssertEqual(try defaultFolderContents(in: env), [], "只建一个空文件夹")
+        XCTAssertEqual(try topLevelNames(in: env), ["已有.md", "斟酌笔记"], "原有的东西不动")
+        XCTAssertNotNil(device.store.workspace(named: WorkspaceStore.iCloudDefaultWorkspacePath))
+        XCTAssertTrue(device.shared.isLocationSectionExpanded(.iCloud), "展开 iCloud 那一节")
+        XCTAssertTrue(device.shared.expanded.contains(WorkspaceStore.iCloudDefaultWorkspacePath))
+
+        try await connect(device) { device.iCloudSync.refreshContainer() }
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder, "只问打开开关以后的那一次")
+        XCTAssertEqual(try topLevelNames(in: env), ["已有.md", "斟酌笔记"])
+    }
+
+    /// 选「等云端同步过来」：开关开着、容器接着，不建。别的设备上的「斟酌笔记」随后同步过来，不再问，也不多出「斟酌笔记 2」。
+    /// 原来：一打开就建，那边同步过来以后撞出「斟酌笔记 2」。
+    func testWaitingForCloudKeepsDriveOnWithoutCreating() async throws {
+        let env = try makeEnv()
+        let device = makeDriveOffDevice(env: env)
+
+        try await connect(device) { device.shared.enableICloudDrive() }
+        XCTAssertTrue(device.shared.isAskingAboutICloudDefaultFolder)
+        XCTAssertFalse(defaultFolderExists(in: env))
+
+        let error = await answer(device, .waitForCloud)
+        XCTAssertNil(error)
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
+        XCTAssertTrue(device.iCloudSync.isUserEnabled, "开关开着")
+        XCTAssertTrue(device.shared.isICloudDriveEnabled)
+        XCTAssertTrue(device.store.isICloudContainerAvailable)
+        XCTAssertFalse(defaultFolderExists(in: env), "不建")
+        XCTAssertEqual(try topLevelNames(in: env), [])
+
+        // 别的设备的「斟酌笔记」同步过来了
+        try write("# 别的设备\n", to: "斟酌笔记/别的设备.md", in: env.iCloudDocs)
+        await device.shared.rescanAndCheckExternalModifications()
+        XCTAssertTrue(device.store.isFile("iCloud:斟酌笔记/别的设备.md"))
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
+        XCTAssertEqual(try topLevelNames(in: env), ["斟酌笔记"])
+    }
+
+    /// 选「取消」：开关退回关闭，走关闭「使用iCloud云盘」的那一套（回收本机副本、不再接着容器），不建，云端已有的东西不动。
+    /// 原来：一打开就建，没有取消这一说。
+    func testCancelTurnsDriveBackOffWithoutCreating() async throws {
+        let env = try makeEnv()
+        try write("# 已有\n", to: "已有.md", in: env.iCloudDocs)
+        let evictions = EvictCounter()
+        let device = makeDriveOffDevice(env: env, evict: { _ in evictions.increment() })
+
+        try await connect(device) { device.shared.enableICloudDrive() }
+        XCTAssertTrue(device.shared.isAskingAboutICloudDefaultFolder)
+
+        let error = await answer(device, .cancel)
+        XCTAssertNil(error)
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
+        XCTAssertFalse(device.shared.isDisablingICloudDrive)
+        XCTAssertFalse(device.iCloudSync.isUserEnabled, "开关退回关闭")
+        XCTAssertFalse(device.shared.isICloudDriveEnabled)
+        XCTAssertEqual(env.defaults.object(forKey: ICloudSyncService.userEnabledDefaultsKey) as? Bool, false)
+        XCTAssertEqual(device.store.iCloudState, .disabledByUser)
+        XCTAssertEqual(evictions.count, 1, "回收了本机副本")
+        XCTAssertFalse(device.store.isFile("iCloud:已有.md"))
+        XCTAssertFalse(defaultFolderExists(in: env), "不建")
+        XCTAssertEqual(try topLevelNames(in: env), ["已有.md"], "云端已有的东西不动")
+    }
+
+    /// 选「取消」而关不掉（容器里一篇有冲突没处理的文稿开着）：错误交回界面去提示，开关还开着，提示框照样收起，不建。
+    func testCancelThatCannotTurnDriveOffHandsBackTheError() async throws {
+        let env = try makeEnv()
+        try write("# 已有\n", to: "已有.md", in: env.iCloudDocs)
+        let device = makeDriveOffDevice(env: env)
+        let window = WindowModel(shared: device.shared, isPrimaryWindow: false)
+
+        try await connect(device) { device.shared.enableICloudDrive() }
+        XCTAssertTrue(device.shared.isAskingAboutICloudDefaultFolder)
+        window.openFile("iCloud:已有.md")
+        let session = try XCTUnwrap(window.documentSession(for: "iCloud:已有.md"))
+        try await waitUntilOrFail { session.isLoaded }
+        session.hasExternalConflict = true
+
+        let error = await answer(device, .cancel)
+        XCTAssertEqual((error as? FileOperationBlocked)?.blockedBy?.path, "iCloud:已有.md")
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
+        XCTAssertTrue(device.iCloudSync.isUserEnabled, "关不掉，开关还开着")
+        XCTAssertFalse(session.isClosed)
+        XCTAssertFalse(defaultFolderExists(in: env))
+        session.hasExternalConflict = false
+    }
+
+    /// 容器里已经有「斟酌笔记」（别的设备建的，里面有文稿）：用户打开开关时不问，也不再建一个，里面的东西不动。
+    func testContainerAlreadyHoldingDefaultFolderIsNotAsked() async throws {
+        let env = try makeEnv()
+        try write("# 别的设备\n", to: "斟酌笔记/别的设备.md", in: env.iCloudDocs)
+        let device = makeDriveOffDevice(env: env)
+
+        try await connect(device) { device.shared.enableICloudDrive() }
+
+        XCTAssertTrue(device.store.isFile("iCloud:斟酌笔记/别的设备.md"))
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder, "已经有了，不问")
+        XCTAssertEqual(try topLevelNames(in: env), ["斟酌笔记"], "不多出「斟酌笔记 2」")
+        XCTAssertEqual(try defaultFolderContents(in: env), ["别的设备.md"])
+    }
+
+    /// 没拨过开关、容器里已经有别的文稿：同步服务探测到以后自动接上，既不问也不建；容器以后重新连接也一样。
+    func testAutoConnectedContainerIsNeitherAskedNorSeeded() async throws {
+        let env = try makeEnv()
+        try write("# 已有\n", to: "已有.md", in: env.iCloudDocs)
+        env.defaults.set([Self.missingRecent], forKey: "mdmde_recentDocuments_v1")
         let device = makeDriveDevice(
             env: env,
             container: ContainerBox(env.iCloudDocs.deletingLastPathComponent()),
             initialState: .loading
         )
-
-        try await waitUntil { device.store.isFile("iCloud:已有.md") }
-        XCTAssertTrue(device.store.isICloudContainerAvailable)
+        try await waitUntilOrFail { device.shared.recent.isEmpty && device.store.isICloudContainerAvailable }
+        XCTAssertTrue(device.iCloudSync.isUserEnabled, "探测到容器里有东西，自动打开")
+        XCTAssertTrue(device.store.isFile("iCloud:已有.md"))
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
         XCTAssertFalse(defaultFolderExists(in: env))
 
         // 容器重新连接一次（回到前台、网络恢复时会这样）
         try write("# 后来\n", to: "后来.md", in: env.iCloudDocs)
-        device.iCloudSync.refreshContainer()
-        try await waitUntil { device.store.isFile("iCloud:后来.md") }
-        XCTAssertTrue(device.store.isICloudContainerAvailable)
+        try await connect(device) { device.iCloudSync.refreshContainer() }
+        XCTAssertTrue(device.store.isFile("iCloud:后来.md"))
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
+        XCTAssertFalse(defaultFolderExists(in: env))
+    }
+
+    /// 开关是以前打开的（存着开），容器是空的：容器接好时既不问也不建（这次运行里用户没拨开关）；回前台、重开 App 也一样。
+    /// 原来：从没建过、容器又是空的，自动建一次。
+    func testDriveLeftOnFromEarlierIsNeitherAskedNorSeeded() async throws {
+        let env = try makeEnv()
+        env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
+        let container = ContainerBox(env.iCloudDocs.deletingLastPathComponent())
+        env.defaults.set([Self.missingRecent], forKey: "mdmde_recentDocuments_v1")
+        let device = makeDriveDevice(env: env, container: container, initialState: .loading)
+        try await waitUntilOrFail { device.shared.recent.isEmpty && device.store.isICloudContainerAvailable }
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
+        XCTAssertFalse(defaultFolderExists(in: env), "App 不再自己建")
+
+        try await connect(device) { device.iCloudSync.refreshContainer() }
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
+        XCTAssertFalse(defaultFolderExists(in: env))
+
+        let relaunched = try await relaunch(env: env, container: container)
+        XCTAssertFalse(relaunched.shared.isAskingAboutICloudDefaultFolder)
         XCTAssertFalse(defaultFolderExists(in: env))
         withExtendedLifetime(device.shared) {}
     }
 
-    /// 用户自己打开开关：容器里有别的文稿也补建「斟酌笔记」，但只在这一次。
-    /// 之后在「文件」App 里删掉它，容器重新连接不再补建；再拨一次开关才补建。
-    func testTurningDriveOnSeedsDefaultFolderOncePerRequest() async throws {
+    /// 打开开关、选了新建，之后在「文件」App 里删掉「斟酌笔记」：回前台（容器重新连接）、重开 App 都不会自己回来，也不再问。
+    func testDeletedDefaultFolderStaysGoneAfterForegroundAndRelaunch() async throws {
         let env = try makeEnv()
-        try write("# 已有\n", to: "已有.md", in: env.iCloudDocs)
-        env.defaults.set(false, forKey: ICloudSyncService.userEnabledDefaultsKey)
-        let device = makeDriveDevice(
-            env: env,
-            container: ContainerBox(env.iCloudDocs.deletingLastPathComponent()),
-            initialState: .disabledByUser
-        )
-        XCTAssertFalse(defaultFolderExists(in: env))
-
-        device.shared.enableICloudDrive()
-        try await waitUntil { device.store.isFile("iCloud:已有.md") }
-        XCTAssertTrue(device.store.isICloudContainerAvailable)
-        XCTAssertTrue(defaultFolderExists(in: env), "用户显式打开时，容器里有别的东西也补建")
-
-        // 在别处删掉，容器重新连接：不是用户拨的开关，不补建
-        try FileManager.default.removeItem(at: env.iCloudDocs.appending(path: WorkspaceStore.defaultWorkspaceName))
-        try write("# 后来\n", to: "后来.md", in: env.iCloudDocs)
-        device.iCloudSync.refreshContainer()
-        try await waitUntil { device.store.isFile("iCloud:后来.md") }
-        XCTAssertTrue(device.store.isICloudContainerAvailable)
-        XCTAssertFalse(defaultFolderExists(in: env), "补建的请求只管用户拨开关的那一次")
-
-        // 再拨一次开关
-        device.shared.enableICloudDrive()
-        try await waitUntil { defaultFolderExists(in: env) && device.store.isICloudContainerAvailable }
+        let device = makeDriveOffDevice(env: env)
+        try await connect(device) { device.shared.enableICloudDrive() }
+        let createFolderError = await answer(device, .createFolder)
+        XCTAssertNil(createFolderError)
         XCTAssertTrue(defaultFolderExists(in: env))
-        XCTAssertTrue(device.store.isICloudContainerAvailable)
+
+        try FileManager.default.removeItem(at: env.iCloudDocs.appending(path: WorkspaceStore.defaultWorkspaceName))
+        try await connect(device) { device.iCloudSync.refreshContainer() }
+        XCTAssertFalse(defaultFolderExists(in: env), "回前台不会自己回来")
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
+
+        let relaunched = try await relaunch(env: env, container: ContainerBox(env.iCloudDocs.deletingLastPathComponent()))
+        XCTAssertFalse(defaultFolderExists(in: env), "重开 App 也不会自己回来")
+        XCTAssertFalse(relaunched.shared.isAskingAboutICloudDefaultFolder)
+        withExtendedLifetime(device.shared) {}
     }
 
-    /// 用户打开开关时容器接不上：这次请求留着，等容器接上了照样补建。
-    func testSeedRequestSurvivesUntilContainerBecomesAvailable() async throws {
+    /// 提示框开着就退出 App：下次打开不再问，也不建（要问的标记只在内存里）。
+    func testUnansweredQuestionIsNotAskedAgainAfterRelaunch() async throws {
+        let env = try makeEnv()
+        let device = makeDriveOffDevice(env: env)
+        try await connect(device) { device.shared.enableICloudDrive() }
+        XCTAssertTrue(device.shared.isAskingAboutICloudDefaultFolder)
+
+        let relaunched = try await relaunch(env: env, container: ContainerBox(env.iCloudDocs.deletingLastPathComponent()))
+        XCTAssertTrue(relaunched.iCloudSync.isUserEnabled)
+        XCTAssertFalse(relaunched.shared.isAskingAboutICloudDefaultFolder, "下次不再问")
+        XCTAssertFalse(defaultFolderExists(in: env))
+        withExtendedLifetime(device.shared) {}
+    }
+
+    /// 关掉开关再打开会再问：提示框开着时关 iCloud 云盘，提示框跟着收起；再打开时容器里还是没有，再问一次。
+    func testTurningDriveOffAndOnAsksAgain() async throws {
+        let env = try makeEnv()
+        let device = makeDriveOffDevice(env: env)
+        try await connect(device) { device.shared.enableICloudDrive() }
+        XCTAssertTrue(device.shared.isAskingAboutICloudDefaultFolder)
+
+        let disableError = await device.shared.disableICloudDrive()
+        XCTAssertNil(disableError)
+        XCTAssertEqual(device.store.iCloudState, .disabledByUser)
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder, "开关关掉了，不用再问")
+
+        try await connect(device) { device.shared.enableICloudDrive() }
+        XCTAssertTrue(device.shared.isAskingAboutICloudDefaultFolder, "再打开会再问")
+        let waitForCloudError = await answer(device, .waitForCloud)
+        XCTAssertNil(waitForCloudError)
+        XCTAssertFalse(defaultFolderExists(in: env))
+    }
+
+    /// 用户打开开关时容器接不上：先不问，要问的标记留着；等容器接上了再问，选了才建。
+    /// 原来：容器接上时直接建。
+    func testQuestionWaitsUntilContainerBecomesAvailable() async throws {
         let env = try makeEnv()
         try write("# 已有\n", to: "已有.md", in: env.iCloudDocs)
         env.defaults.set(false, forKey: ICloudSyncService.userEnabledDefaultsKey)
@@ -317,28 +566,33 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         let device = makeDriveDevice(env: env, container: container, initialState: .disabledByUser)
 
         device.shared.enableICloudDrive()
-        try await waitUntil { device.store.iCloudState == .unavailable(.containerUnavailable) }
-        XCTAssertEqual(device.store.iCloudState, .unavailable(.containerUnavailable))
+        try await waitUntilOrFail { device.store.iCloudState == .unavailable(.containerUnavailable) }
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
         XCTAssertFalse(defaultFolderExists(in: env))
 
         container.value = env.iCloudDocs.deletingLastPathComponent()
-        device.iCloudSync.refreshContainer()
-        try await waitUntil { device.store.isFile("iCloud:已有.md") }
-        XCTAssertTrue(device.store.isICloudContainerAvailable)
-        XCTAssertTrue(defaultFolderExists(in: env), "容器当时接不上，补建的请求不丢")
+        try await connect(device) { device.iCloudSync.refreshContainer() }
+        XCTAssertTrue(device.store.isFile("iCloud:已有.md"))
+        XCTAssertTrue(device.shared.isAskingAboutICloudDefaultFolder, "容器当时接不上，要问的标记不丢")
+        XCTAssertFalse(defaultFolderExists(in: env), "问之前不建")
+        let createFolderError = await answer(device, .createFolder)
+        XCTAssertNil(createFolderError)
+        XCTAssertTrue(defaultFolderExists(in: env))
     }
 
-    /// 正在关闭 iCloud 云盘时拨开关不算数：不留下补建的请求，关完以后容器再接上也不补建。
+    /// 正在关闭 iCloud 云盘时拨开关不算数：不留下要问的标记，关完以后容器再接上也不问、不建。
     func testEnableIsIgnoredWhileDriveIsBeingDisabled() async throws {
         let env = try makeEnv()
         try write("# 已有\n", to: "已有.md", in: env.iCloudDocs)
         env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
+        env.defaults.set([Self.missingRecent], forKey: "mdmde_recentDocuments_v1")
         let device = makeDriveDevice(
             env: env,
             container: ContainerBox(env.iCloudDocs.deletingLastPathComponent()),
             initialState: .loading
         )
-        try await waitUntil { device.store.isFile("iCloud:已有.md") }
+        try await waitUntilOrFail { device.shared.recent.isEmpty && device.store.isFile("iCloud:已有.md") }
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
         XCTAssertFalse(defaultFolderExists(in: env))
 
         async let disabling = device.shared.disableICloudDrive()
@@ -356,10 +610,66 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         XCTAssertEqual(device.store.iCloudState, .disabledByUser)
         XCTAssertFalse(device.store.isFile("iCloud:已有.md"))
 
-        // 容器随后重新接上（不经过共享存储的开关）：刚才那一下没有留下补建的请求
-        device.iCloudSync.setUserEnabled(true)
-        try await waitUntil { device.store.isFile("iCloud:已有.md") }
-        XCTAssertTrue(device.store.isICloudContainerAvailable)
+        // 容器随后重新接上（不经过共享存储的开关）：刚才那一下没有留下要问的标记
+        try await connect(device) { device.iCloudSync.setUserEnabled(true) }
+        XCTAssertTrue(device.store.isFile("iCloud:已有.md"))
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
+        XCTAssertFalse(defaultFolderExists(in: env))
+    }
+
+    /// 正在关闭时拨的那一下，关闭又没关成（容器里一篇有冲突没处理的文稿开着）：同样不算数。容器照旧接着，不问。
+    func testEnableWhileDisablingIsIgnoredEvenIfDisablingFails() async throws {
+        let env = try makeEnv()
+        try write("# 已有\n", to: "已有.md", in: env.iCloudDocs)
+        env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
+        env.defaults.set([Self.missingRecent], forKey: "mdmde_recentDocuments_v1")
+        let device = makeDriveDevice(
+            env: env,
+            container: ContainerBox(env.iCloudDocs.deletingLastPathComponent()),
+            initialState: .loading
+        )
+        let window = WindowModel(shared: device.shared, isPrimaryWindow: false)
+        try await waitUntilOrFail { device.shared.recent.isEmpty && device.store.isFile("iCloud:已有.md") }
+        window.openFile("iCloud:已有.md")
+        let session = try XCTUnwrap(window.documentSession(for: "iCloud:已有.md"))
+        try await waitUntilOrFail { session.isLoaded }
+        session.hasExternalConflict = true
+
+        // 关不成以后会重新连接容器：等那一轮接好的处理做完
+        device.shared.recent = [Self.missingRecent]
+        async let disabling = device.shared.disableICloudDrive()
+        for _ in 0..<1000 where !device.shared.isDisablingICloudDrive {
+            await Task.yield()
+        }
+        XCTAssertTrue(device.shared.isDisablingICloudDrive)
+        device.shared.enableICloudDrive()
+        let error = await disabling
+        XCTAssertNotNil(error, "有冲突没处理的文稿挡住了关闭")
+        try await waitUntilOrFail { device.shared.recent.isEmpty && device.store.isICloudContainerAvailable }
+
+        XCTAssertTrue(device.iCloudSync.isUserEnabled)
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder, "关闭途中拨的那一下没有留下要问的标记")
+        XCTAssertFalse(defaultFolderExists(in: env))
+        session.hasExternalConflict = false
+    }
+
+    /// 打开开关时容器接不上（要问的标记留着），随后又把开关关掉：标记跟着丢掉。容器之后再接上（不经过共享存储的开关）也不问。
+    func testTurningDriveOffDropsTheQuestionNotYetAsked() async throws {
+        let env = try makeEnv()
+        env.defaults.set(false, forKey: ICloudSyncService.userEnabledDefaultsKey)
+        let container = ContainerBox(nil)
+        let device = makeDriveDevice(env: env, container: container, initialState: .disabledByUser)
+
+        device.shared.enableICloudDrive()
+        try await waitUntilOrFail { device.store.iCloudState == .unavailable(.containerUnavailable) }
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
+        let disableError = await device.shared.disableICloudDrive()
+        XCTAssertNil(disableError)
+        XCTAssertEqual(device.store.iCloudState, .disabledByUser)
+
+        container.value = env.iCloudDocs.deletingLastPathComponent()
+        try await connect(device) { device.iCloudSync.setUserEnabled(true) }
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder, "开关关过，还没问的不再问")
         XCTAssertFalse(defaultFolderExists(in: env))
     }
 }

@@ -4,7 +4,7 @@
 
 // iCloud 云盘容器解析、后台实时元数据监听（NSMetadataQuery）、按需下载与本机副本清理服务：
 //   · 严格在后台解析 `url(forUbiquityContainerIdentifier:)`，不阻塞主线程启动；
-//   · 支持 App 内「使用iCloud云盘」总开关（打开时自动建默认目录「斟酌笔记」，关闭前经确认对本机副本执行 evict）；
+//   · 支持 App 内「使用iCloud云盘」总开关（关闭前经确认对本机副本执行 evict；打开以后要不要建「斟酌笔记」由上层问用户）；
 //   · `NSMetadataQuery` 运行在独立串行后台 `OperationQueue`，按增量变更区分「仅进度变化」与「需要磁盘重扫」；
 //   · 兼容 File Provider dataless 文件与 `.文件名.icloud` 占位符，进度推进时自动续期下载超时；
 //   · 监听 `NSUbiquityIdentityDidChange`，切换账号或系统开关时重启元数据查询并通知上层清理旧会话。
@@ -126,7 +126,8 @@ final class ICloudSyncService {
     var onStateChanged: ((ICloudAvailabilityState) -> Void)?
     /// 检测到 Apple 账号切换时在状态更新前回调，便于上层先关闭旧账号的打开会话并清空挂起状态。
     var onIdentityDidChange: (() -> Void)?
-    /// `NSMetadataQuery` 首次收集完成后回调（便于安全判断云端是否已有「斟酌笔记」再决定是否自动建默认目录）。
+    /// `NSMetadataQuery` 首次收集完成后回调。修复重构计划 3E-6 第 5 件以后没有人接：原来用来等初扫完成再自动补建「斟酌笔记」，
+    /// 现在改成打开开关时问用户。
     var onInitialGatheringFinished: (() -> Void)?
     /// 云端文件元数据变化时防抖触发；`needsDiskRescan` 为 false 时表示仅进度/上传态变化，无需重扫磁盘。
     var onMetadataDidUpdate: (([String: ICloudItemAvailability], _ needsDiskRescan: Bool) -> Void)?

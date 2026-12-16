@@ -817,6 +817,22 @@ struct SettingsSheet: View {
             }
             // 设置面板开着时，同步的差异选择、超时和换号提示弹在面板上（主界面的弹窗槽这时是停用的）
             .modifier(PreferencesSyncPromptAlert(isActive: isSheetVisible))
+            // 打开「使用iCloud云盘」以后问「斟酌笔记」（修复重构计划 3E-6 第 5 件）：同样弹在面板上。面板上别的提示框开着时先等它收起，
+            // 同一时刻只弹一个（同时要弹两个时，后一个会被系统丢掉）
+            .modifier(ICloudDefaultFolderPromptAlert(
+                isActive: isSheetVisible
+                    && model.preferencesSyncPrompt == nil
+                    && !showsDisableICloudConfirmation
+                    && disableICloudError == nil
+                    && !showsRevealICloudError,
+                onCancelFailed: { error in
+                    if isSheetVisible {
+                        disableICloudError = PendingErrorAlert(title: "无法关闭iCloud云盘", fileOperationError: error)
+                    } else {
+                        model.showFileOperationError(title: "无法关闭iCloud云盘", error)
+                    }
+                }
+            ))
         }
         .onAppear { isSheetVisible = true }
         .onDisappear { isSheetVisible = false }
@@ -889,6 +905,40 @@ struct PreferencesSyncPromptAlert: ViewModifier {
         case nil:
             ""
         }
+    }
+}
+
+/// 打开「使用iCloud云盘」、容器接好以后容器里没有「斟酌笔记」，问一次怎么办（修复重构计划 3E-6 第 5 件，作者 2026-12-16 定）。
+/// 照上面偏好同步提示框的挂法：设置面板开着时挂在面板上，否则挂在主界面的弹窗槽上，同一时刻只有一处在显示。
+/// 按钮直接写会发生的事；只由按钮回答。选「取消」时开关退回关闭，关不掉（被打开着的文稿挡下）时交给 `onCancelFailed` 提示。
+struct ICloudDefaultFolderPromptAlert: ViewModifier {
+    let isActive: Bool
+    let onCancelFailed: (Error) -> Void
+    @Environment(WindowModel.self) private var model
+
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                "iCloud云盘里还没有“斟酌笔记”",
+                isPresented: Binding(
+                    get: { isActive && model.isAskingAboutICloudDefaultFolder },
+                    // 收起只经下面三个按钮：按钮的动作同步收起这个提示，这里不用再管
+                    set: { _ in }
+                )
+            ) {
+                Button("等云端同步过来") { model.answerICloudDefaultFolderQuestion(.waitForCloud) }
+                Button("新建“斟酌笔记”") { model.answerICloudDefaultFolderQuestion(.createFolder) }
+                Button("取消", role: .cancel) {
+                    guard let closing = model.answerICloudDefaultFolderQuestion(.cancel) else { return }
+                    Task {
+                        if let error = await closing.value {
+                            onCancelFailed(error)
+                        }
+                    }
+                }
+            } message: {
+                Text("在别的设备上用过斟酌的话，等那边的文稿同步过来就行；第一次用就新建一个。")
+            }
     }
 }
 

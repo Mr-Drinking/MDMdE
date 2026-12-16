@@ -103,6 +103,13 @@ final class WindowModel {
     func acknowledgePreferencesSyncPrompt(_ prompt: SharedAppStore.PreferencesSyncPrompt) {
         shared.acknowledgePreferencesSyncPrompt(prompt)
     }
+    /// 打开「使用iCloud云盘」以后容器里没有「斟酌笔记」，正在问用户（修复重构计划 3E-6 第 5 件）。
+    /// 和上面偏好同步的提示框一样，设置面板开着时由它来弹，否则由主界面弹。
+    var isAskingAboutICloudDefaultFolder: Bool { shared.isAskingAboutICloudDefaultFolder }
+    @discardableResult
+    func answerICloudDefaultFolderQuestion(_ choice: SharedAppStore.ICloudDefaultFolderChoice) -> Task<Error?, Never>? {
+        shared.answerICloudDefaultFolderQuestion(choice)
+    }
     var isICloudDriveEnabled: Bool {
         shared.isICloudDriveEnabled
     }
@@ -630,6 +637,7 @@ extension WindowModel {
             || pendingMissingLocalLink != nil
             || pendingErrorAlert != nil
             || preferencesSyncPrompt != nil
+            || isAskingAboutICloudDefaultFolder
             || pendingUnsavedClose != nil
             || pendingConflictReloadPath != nil
             || pendingUTF8ConvertPath != nil

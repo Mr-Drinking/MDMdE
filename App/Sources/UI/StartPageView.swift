@@ -115,23 +115,21 @@ struct StartPageView: View {
                     section(title: "个人收藏") {
                         groupedCard {
                             ForEach(Array(model.favorites.enumerated()), id: \.element) { index, path in
+                                // 找不到的、iCloud 用不了时的 iCloud 收藏灰着，点了轻提示；长按照常能移除（修复重构计划 3E-6 第 4 件）
+                                let status = model.favoriteStatus(of: path)
                                 let isFolder = model.store.isFolder(path)
                                 StartPageDocumentRow(
                                     path: path,
-                                    iconName: isFolder ? "folder.fill" : "doc.text",
-                                    iconColor: isFolder ? .accentColor : .secondary,
-                                    showsStar: true
+                                    iconName: Self.favoriteIconName(status, isFolder: isFolder),
+                                    iconColor: isFolder && !status.isDimmed ? .accentColor : .secondary,
+                                    showsStar: true,
+                                    isDimmed: status.isDimmed
                                 ) {
-                                    if isFolder {
-                                        model.revealInFileTree(path, usesSidebar: usesSidebar)
-                                    } else if model.store.isPossiblyPendingICloudPath(path) {
-                                        model.showToast("正在连接iCloud，请稍候…")
-                                    } else {
-                                        model.openFile(path)
-                                    }
+                                    model.openFavorite(path, usesSidebar: usesSidebar)
                                 }
+                                .accessibilityValue(Self.favoriteAccessibilityValue(status))
                                 .contextMenu {
-                                    if !isFolder {
+                                    if !isFolder && !status.isDimmed {
                                         Button("在新标签页中打开", systemImage: "plus.square.on.square") {
                                             model.openFile(path, inNewTab: true)
                                         }
@@ -284,6 +282,25 @@ struct StartPageView: View {
     private var rowDivider: some View {
         Divider().padding(.leading, 48)
     }
+
+    /// 收藏这一行的图标。找不到时分不清原来是文稿还是文件夹，画虚线框里的问号，不去猜；
+    /// iCloud 用不了时画带斜杠的云，原因一眼看得出来。
+    private static func favoriteIconName(_ status: FavoriteStatus, isFolder: Bool) -> String {
+        switch status {
+        case .missing: "questionmark.square.dashed"
+        case .iCloudUnavailable: "icloud.slash"
+        case .available, .connectingICloud: isFolder ? "folder.fill" : "doc.text"
+        }
+    }
+
+    /// 灰着的那几行给旁白读出为什么。
+    private static func favoriteAccessibilityValue(_ status: FavoriteStatus) -> String {
+        switch status {
+        case .missing: "找不到"
+        case .iCloudUnavailable: "iCloud用不了"
+        case .available, .connectingICloud: ""
+        }
+    }
 }
 
 /// 起始页卡片里的一行文稿（v0.1.3 的样子）：图标、名称，下面一行灰色的所在文件夹。
@@ -292,6 +309,8 @@ private struct StartPageDocumentRow: View {
     var iconName: String = "doc.text"
     var iconColor: Color = .secondary
     var showsStar = false
+    /// 名称和星标也用次要颜色（找不到的收藏）。
+    var isDimmed = false
     let action: () -> Void
     @Environment(WindowModel.self) private var model
 
@@ -305,7 +324,8 @@ private struct StartPageDocumentRow: View {
                 }(),
                 iconName: iconName,
                 iconColor: iconColor,
-                showsStar: showsStar
+                showsStar: showsStar,
+                isDimmed: isDimmed
             )
         }
         .buttonStyle(.plain)
@@ -318,6 +338,7 @@ private struct StartPageRowLabel: View {
     let iconName: String
     let iconColor: Color
     let showsStar: Bool
+    var isDimmed = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -327,7 +348,7 @@ private struct StartPageRowLabel: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.body)
-                    .foregroundStyle(Color.primary)
+                    .foregroundStyle(isDimmed ? Color.secondary : Color.primary)
                     .lineLimit(1)
                 if let subtitle {
                     Text(subtitle)
@@ -341,7 +362,7 @@ private struct StartPageRowLabel: View {
             if showsStar {
                 Image(systemName: "star.fill")
                     .font(.caption)
-                    .foregroundStyle(.yellow)
+                    .foregroundStyle(isDimmed ? Color.secondary : Color.yellow)
                     .accessibilityLabel("个人收藏")
             }
         }

@@ -502,6 +502,43 @@ final class WindowModel {
         }
     }
 
+    /// 起始页上这一条收藏现在该怎么显示（修复重构计划 3E-6 第 4 件）：找不到的、iCloud 用不了时的 iCloud 收藏显示成灰色；
+    /// iCloud 还在连接、刚接好而文件索引还没跟上时照常显示，不先闪一下灰。收藏只在起始页上成列显示，
+    /// 文件列表（iPad 边栏、文件面板）只在找得到的那一行上画星标。
+    func favoriteStatus(of path: String) -> FavoriteStatus {
+        FavoriteStatus.evaluate(
+            exists: store.isFile(path) || store.isFolder(path),
+            awaitsReauthorization: store.workspaceNeedsReauth(forPath: path) || store.standaloneFileNeedsReauth(at: path),
+            isInICloud: WorkspacePath.isICloudContainerPath(path),
+            iCloudIsConnecting: store.isICloudContainerLoading || store.isAwaitingICloudIndex,
+            iCloudIsAvailable: store.isICloudContainerAvailable
+        )
+    }
+
+    /// 点起始页上的一条收藏：文件夹在文件列表里显示出来，文稿打开（等重新授权的照 `openFile` 请用户授权）；
+    /// iCloud 还在连接、iCloud 用不了、找不到时轻提示，不动当前页。
+    func openFavorite(_ path: String, usesSidebar: Bool) {
+        let name = WorkspacePath.name(of: path)
+        switch favoriteStatus(of: path) {
+        case .available:
+            if store.isFolder(path) {
+                revealInFileTree(path, usesSidebar: usesSidebar)
+            } else {
+                openFile(path)
+            }
+        case .connectingICloud:
+            showToast("正在连接iCloud，请稍候…")
+        case .iCloudUnavailable:
+            showToast("iCloud用不了，打不开“\(name)”。")
+        case .missing:
+            if WorkspacePath.isICloudContainerPath(path) {
+                showToast("找不到“\(name)”，可能还没从iCloud同步下来，也可能已在别处删除。")
+            } else {
+                showToast("找不到“\(name)”，可能已在别处删除或移走。")
+            }
+        }
+    }
+
     func revealInFileTree(_ path: String, usesSidebar: Bool, preferLarge: Bool = false) {
         let ws = WorkspacePath.workspace(of: path)
         if let section = store.workspace(named: ws)?.section {

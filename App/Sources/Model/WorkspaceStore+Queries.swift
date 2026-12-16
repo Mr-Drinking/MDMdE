@@ -178,16 +178,17 @@ extension WorkspaceStore {
     }
 
     /// 在当前索引中按不区分大小写（精确优先）查找已存在的文件或文件夹路径，供远端 iCloud 收藏解析大小写有差异的子路径。
+    /// 同时对上好几个时取文件、按名字排在最前的那个。云端来的收藏找不到时每次重新扫描完都要查一遍
+    /// （修复重构计划 3E-6 第 4 件），所以只给对得上的那几个比先后，不把整个索引排一遍。
     func existingPathMatchingCaseInsensitively(_ logicalPath: String) -> String? {
         if isFile(logicalPath) || isFolder(logicalPath) {
             return logicalPath
         }
-        let sortedFiles = files.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        if let hit = sortedFiles.first(where: { FileNameCollisionRules.equalsCaseInsensitively($0, logicalPath) }) {
+        let inNameOrder: (String, String) -> Bool = { $0.localizedStandardCompare($1) == .orderedAscending }
+        if let hit = files.filter({ FileNameCollisionRules.equalsCaseInsensitively($0, logicalPath) }).min(by: inNameOrder) {
             return hit
         }
-        let sortedFolders = folders.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        return sortedFolders.first(where: { FileNameCollisionRules.equalsCaseInsensitively($0, logicalPath) })
+        return folders.filter { FileNameCollisionRules.equalsCaseInsensitively($0, logicalPath) }.min(by: inNameOrder)
     }
 
     /// 供旧持久化路径（未带 `Device:` 前缀的外部工作区路径或已废弃的 `斟酌（根目录）` 路径）无缝迁入当前命名空间。

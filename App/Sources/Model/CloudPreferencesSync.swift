@@ -167,7 +167,6 @@ final class CloudPreferencesSync {
     var onAdoptCloudState: ((SyncedPreferencesPayload, [String]?) -> Void)?
     /// 等了一阵没能确认云端状态，开关已经退回关闭。
     var onInitialSyncTimedOut: (() -> Void)?
-    var onAccountDidChange: (() -> Void)?
     var onQuotaViolation: (() -> Void)?
 
     static func currentDeviceFamily() -> SyncDeviceFamily {
@@ -494,7 +493,6 @@ final class CloudPreferencesSync {
         // 基线重设成本机此刻的状态，不置空
         baselinePreferences = currentLocalSnapshot().preferences
         let wasEnabled = isEnabled
-        onAccountDidChange?()
         guard wasEnabled else { return }
         defaults.set(true, forKey: Self.pendingAccountChangedNoticeDefaultsKey)
         setPhase(.disabled)

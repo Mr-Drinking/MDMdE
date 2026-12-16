@@ -7,11 +7,12 @@ import XCTest
 @testable import MDMdE
 
 /// `SharedAppStore` 里 iCloud 云盘和偏好同步共用的几组状态，从外面看得到的表现（修复重构计划 3E-1）：
-/// 还没落到本机磁盘的云端收藏、「这次改动不往云端推」、补建 iCloud「斟酌笔记」的时机。
+/// 云端来的、这台设备上还没有文件的收藏，「这次改动不往云端推」，补建 iCloud「斟酌笔记」的时机。
 /// 收拢这几组状态之前补的，在收之前的实现上全部通过。
 ///
-/// 这里走不到的两处由 `MarkdownCore` 的单元测试管：初扫完成后再留 300 秒的宽限期（测试里没有元数据查询，
-/// 初扫永远不算完成）、等初扫完成再补建（同一个原因）。
+/// 收藏的几条 3E-6 第 4 件按新的规矩改写了：收藏不再因为找不到目标而清掉，云端来的、这台设备上还没有文件的收藏
+/// 直接进收藏列表（起始页上灰着），原来另外记着它们、初扫完成后再留 300 秒的那一组（`UnresolvedRemoteFavorites`）删了。
+/// 这里走不到的一处由 `MarkdownCore` 的单元测试管：等初扫完成再补建（测试里没有元数据查询，初扫永远不算完成）。
 @MainActor
 final class SharedAppStoreCloudStateTests: XCTestCase {
 
@@ -77,62 +78,76 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         return (kv, prefSync, shared)
     }
 
-    // MARK: - 还没落到本机磁盘的云端收藏
+    // MARK: - 云端来的、这台设备上还没有文件的收藏（修复重构计划 3E-6 第 4 件改写）
 
-    /// 云端收藏里有一条的文件还没同步到这台设备。同步开始以后首次下载的通知才到，要重新比一次：
-    /// 那一条算在本机这边，两边一样，不弹框。
-    func testUnresolvedRemoteFavoritesCountAsLocalWhenCloudStateIsComparedAgain() throws {
+    /// 云端收藏里有一条的文件还没同步到这台设备：照样进收藏列表（起始页上灰着）。同步开始以后首次下载的通知才到，
+    /// 要重新比一次：那一条在本机的列表里，两边一样，不弹框。原来它不进列表，另外记着，比的时候也算在本机这边。
+    func testRemoteFavoriteWithoutLocalFileIsListedAndCountsAsLocal() throws {
         let env = try makeEnv()
         try write("甲", to: "笔记/甲.md", in: env.iCloudDocs)
         let device = makeSyncingDevice(env: env, cloudFavorites: ["笔记/甲.md", "待同步/远端.md"])
-        XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/甲.md"])
+        XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/甲.md", "iCloud:待同步/远端.md"])
+        let window = WindowModel(shared: device.shared, isPrimaryWindow: false)
+        XCTAssertEqual(window.favoriteStatus(of: "iCloud:待同步/远端.md"), .missing)
 
         device.prefSync.handleExternalChange(reason: NSUbiquitousKeyValueStoreInitialSyncChange, changedKeys: [])
 
         XCTAssertTrue(device.prefSync.isActive)
-        XCTAssertNil(device.shared.preferencesSyncPrompt, "还没落盘的云端收藏不算两边的差异")
+        XCTAssertNil(device.shared.preferencesSyncPrompt, "还没落盘的云端收藏在本机的列表里，两边一样")
         XCTAssertTrue(device.kv.writtenKeys.isEmpty)
         XCTAssertEqual(device.kv.arrayStorage[Self.favoritesKey], ["笔记/甲.md", "待同步/远端.md"])
     }
 
-    /// 同步关掉以后不再记着那几条：别的设备随后取消了那条收藏，再打开同步时两边一样，不弹框。
-    func testTurningSyncOffForgetsUnresolvedRemoteFavorites() throws {
+    /// 同步关掉以后那一条还在本机的收藏列表里（灰着，用户自己移除才去掉）。别的设备随后取消了那条收藏，
+    /// 再打开同步时两边不一样了，问用户以哪边为准；选以云端为准就跟着去掉，不往云端写。
+    /// 原来关同步时就忘了那一条，再打开时两边一样、不问。
+    func testTurningSyncOffKeepsRemoteFavoritesWithoutLocalFiles() throws {
         let env = try makeEnv()
         try write("甲", to: "笔记/甲.md", in: env.iCloudDocs)
         let device = makeSyncingDevice(env: env, cloudFavorites: ["笔记/甲.md", "待同步/远端.md"])
 
         device.shared.syncsPreferencesWithICloud = false
         XCTAssertEqual(device.prefSync.phase, .disabled)
+        XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/甲.md", "iCloud:待同步/远端.md"])
         device.kv.arrayStorage[Self.favoritesKey] = ["笔记/甲.md"]
         device.shared.syncsPreferencesWithICloud = true
 
-        XCTAssertTrue(device.prefSync.isActive, "关掉同步时记着的那一条已经清掉，这时两边都只有甲")
-        XCTAssertNil(device.shared.preferencesSyncPrompt)
+        XCTAssertEqual(device.shared.preferencesSyncPrompt, .chooseSide, "本机还收藏着那一条，云端已经没有了")
         XCTAssertTrue(device.kv.writtenKeys.isEmpty)
+        device.shared.resolvePreferencesSync(.useCloud)
+        XCTAssertTrue(device.prefSync.isActive)
         XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/甲.md"])
+        XCTAssertTrue(device.kv.writtenKeys.isEmpty)
     }
 
     // MARK: - 这次改动不往云端推
 
-    /// 文件同步下来以后，云端收藏并进本机的收藏列表。本机列表的顺序和云端记录不一样，也不把本机的顺序写回云端。
-    func testMergingArrivedRemoteFavoriteDoesNotWriteBackToCloud() async throws {
+    /// 云端记录变了（别的设备又收藏了一篇，这台设备上还没有它的文件）：并进本机的收藏列表，新的一条排在前面，
+    /// 本机列表的先后和云端记录不一样，也不把本机的列表写回云端。文件随后同步下来，列表不变，也不写。
+    func testMergingRemoteFavoritesDoesNotWriteBackToCloud() async throws {
         let env = try makeEnv()
         try write("甲", to: "笔记/甲.md", in: env.iCloudDocs)
-        let cloudFavorites = ["笔记/甲.md", "待同步/远端.md"]
-        let device = makeSyncingDevice(env: env, cloudFavorites: cloudFavorites)
+        let device = makeSyncingDevice(env: env, cloudFavorites: ["笔记/甲.md"])
         XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/甲.md"])
 
-        try write("远端", to: "待同步/远端.md", in: env.iCloudDocs)
-        await device.shared.rescanAndCheckExternalModifications()
-
-        // 新到的一条排在前面，和云端记录的顺序相反
+        let cloudFavorites = ["笔记/甲.md", "待同步/远端.md"]
+        device.kv.arrayStorage[Self.favoritesKey] = cloudFavorites
+        device.prefSync.handleExternalChange(reason: NSUbiquitousKeyValueStoreServerChange, changedKeys: [Self.favoritesKey])
+        // 新来的一条排在前面，和云端记录的顺序相反
         XCTAssertEqual(device.shared.favorites, ["iCloud:待同步/远端.md", "iCloud:笔记/甲.md"])
         XCTAssertTrue(device.kv.writtenKeys.isEmpty, "套用云端来的收藏不反推回去")
         XCTAssertEqual(device.kv.arrayStorage[Self.favoritesKey], cloudFavorites)
+
+        try write("远端", to: "待同步/远端.md", in: env.iCloudDocs)
+        await device.shared.rescanAndCheckExternalModifications()
+        XCTAssertEqual(device.shared.favorites, ["iCloud:待同步/远端.md", "iCloud:笔记/甲.md"])
+        XCTAssertTrue(device.kv.writtenKeys.isEmpty)
+        XCTAssertEqual(device.kv.arrayStorage[Self.favoritesKey], cloudFavorites)
     }
 
-    /// 启动时容器还在连接，存着的云端收藏先都留着。容器接好以后清掉已经不存在的那一条，这一步不往云端写。
-    func testPruningStaleFavoritesAfterContainerResolvesDoesNotWriteToCloud() async throws {
+    /// 启动时容器还在连接，存着的云端收藏都留着。容器接好以后，目标已经不在的那一条（在别处删掉了，没人取消收藏，
+    /// 云端记录里也还有）照样留着、灰着，什么都不往云端写。原来这一步清掉它（只清本机的列表，不写云端）。
+    func testMissingFavoritesStayAfterContainerResolvesAndNothingIsWritten() async throws {
         let env = try makeEnv()
         try write("甲", to: "笔记/甲.md", in: env.iCloudDocs)
         try write("乙", to: "笔记/乙.md", in: env.iCloudDocs)
@@ -140,11 +155,14 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
 
         let kv = InMemoryCloudKVStore()
         // 云端记录的顺序和本机存着的相反
-        let cloudFavorites = ["笔记/乙.md", "笔记/甲.md"]
+        let cloudFavorites = ["笔记/旧.md", "笔记/乙.md", "笔记/甲.md"]
         kv.arrayStorage[Self.favoritesKey] = cloudFavorites
         env.defaults.set(true, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
         env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
-        env.defaults.set(["iCloud:笔记/甲.md", "iCloud:笔记/乙.md", "iCloud:笔记/旧.md"], forKey: Self.savedFavoritesKey)
+        let saved = ["iCloud:笔记/甲.md", "iCloud:笔记/乙.md", "iCloud:笔记/旧.md"]
+        env.defaults.set(saved, forKey: Self.savedFavoritesKey)
+        // 「最近项目」照旧会清：拿它看容器接好以后的那一步跑完了没有
+        env.defaults.set(["iCloud:笔记/不在了.md"], forKey: "mdmde_recentDocuments_v1")
 
         let store = WorkspaceStore(defaults: env.defaults, documentsDirectoryURL: env.localDocs, initialICloudState: .loading)
         let iCloudSync = ICloudSyncService(
@@ -155,13 +173,17 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         )
         let prefSync = CloudPreferencesSync(cloudStore: kv, defaults: env.defaults, deviceFamily: .phone, accountIdentity: { nil })
         let shared = SharedAppStore(store: store, defaults: env.defaults, iCloudSync: iCloudSync, preferencesSync: prefSync)
-        XCTAssertEqual(shared.favorites.count, 3, "容器还在连接时一条都不删")
+        let window = WindowModel(shared: shared, isPrimaryWindow: false)
+        XCTAssertEqual(shared.favorites, saved, "容器还在连接时一条都不删")
+        XCTAssertEqual(window.favoriteStatus(of: "iCloud:笔记/旧.md"), .connectingICloud)
 
-        try await waitUntil { shared.favorites.count == 2 }
+        try await waitUntil { shared.recent.isEmpty }
 
         XCTAssertTrue(store.isICloudContainerAvailable)
-        XCTAssertEqual(shared.favorites, ["iCloud:笔记/甲.md", "iCloud:笔记/乙.md"])
-        XCTAssertTrue(kv.writtenKeys.isEmpty, "清掉失效的收藏只动本机的列表")
+        XCTAssertEqual(shared.favorites, saved)
+        XCTAssertEqual(window.favoriteStatus(of: "iCloud:笔记/甲.md"), .available)
+        XCTAssertEqual(window.favoriteStatus(of: "iCloud:笔记/旧.md"), .missing)
+        XCTAssertTrue(kv.writtenKeys.isEmpty)
         XCTAssertEqual(kv.arrayStorage[Self.favoritesKey], cloudFavorites)
     }
 

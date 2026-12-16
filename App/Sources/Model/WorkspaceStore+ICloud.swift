@@ -189,9 +189,16 @@ extension WorkspaceStore {
         return workspace(named: wsName)?.isICloud == true
     }
 
-    /// 启动阶段专属 iCloud 容器仍在异步解析时，判断某条历史路径是否属于专属 iCloud 容器（防止过早清理收藏/最近/标签页）。
+    /// 启动阶段专属 iCloud 容器仍在异步解析时，判断某条历史路径是否属于专属 iCloud 容器（防止过早清理最近项目、标签页）。
     func isPossiblyPendingICloudPath(_ logicalPath: String) -> Bool {
         isICloudContainerLoading && WorkspacePath.isICloudContainerPath(logicalPath)
+    }
+
+    /// iCloud 容器接好了，文件索引里却还没有它的内容：`updateICloudState` 先换状态、再等扫描，接好以后的第一轮扫描还没套上。
+    /// 这一小段里容器里的文件在索引里都查不到，不能当成找不到（起始页的收藏不先闪一下灰，修复重构计划 3E-6 第 4 件）。
+    var isAwaitingICloudIndex: Bool {
+        guard let docs = iCloudDocumentsDirectoryURL else { return false }
+        return indexedICloudDocumentsURL != docs
     }
 
     /// 专属 iCloud 容器当前平铺根工作区的名称映射表（供跨设备同步个人收藏；根散文件由 `ICloudFavoriteCodec` 直接按 `iCloud:<文件名>` 编解码）。

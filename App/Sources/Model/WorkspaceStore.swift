@@ -54,6 +54,9 @@ final class WorkspaceStore {
     /// 汇总由它自己跟着重算。只在 `applyScanSnapshot` 和「iCloud 容器状态与按需下载」一节里改，别处只读。
     private(set) var iCloudItems = ICloudItemStatusTable()
     private(set) var iCloudState: ICloudAvailabilityState = .unavailable(.notSignedIn)
+    /// 文件索引里的 iCloud 部分是按哪个容器地址扫的（扫的时候 iCloud 不可用为 nil），在 `applyScanSnapshot` 里和索引一起换上。
+    /// 容器刚接好、接好以后的第一轮扫描还没套上时，它和 `iCloudState` 里的地址对不上（`isAwaitingICloudIndex`）。
+    private(set) var indexedICloudDocumentsURL: URL?
     /// 同一路径的并发下载去重：共用底层的下载任务，等待的人全部取消了才取消它。
     private let inFlightDownloads = InFlightDownloads()
 
@@ -298,6 +301,7 @@ final class WorkspaceStore {
     /// 索引里一定有它的名字和内容；界面不会读到只换了一边的时候。
     private func applyScanSnapshot(_ snapshot: ScanSnapshot) {
         workspaces = snapshot.workspaces
+        indexedICloudDocumentsURL = snapshot.iCloudDocumentsDirectoryURL
         folders = snapshot.folders
         files = snapshot.files
         childPaths = snapshot.childPaths

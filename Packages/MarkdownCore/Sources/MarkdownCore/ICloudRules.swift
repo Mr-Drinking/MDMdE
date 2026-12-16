@@ -273,8 +273,14 @@ public struct ICloudRootMapping: Equatable, Hashable, Sendable {
 /// 在平铺模式下，容器里的顶级文件夹 `Documents/笔记` 在设备 A（本机也有 `笔记`）上逻辑名是 `笔记 2`，
 /// 在设备 B 上逻辑名是 `笔记`。跨设备同步收藏时统一存储容器 `Documents/` 下的规范相对路径
 /// （如 `笔记/日记.md`、顶级散文件 `草稿.md`），到达各设备后再按该设备的平铺映射还原为逻辑路径。
+///
+/// 收藏不因为找不到目标而去掉（修复重构计划 3E-6 第 4 件）：云端记录里的每一条都换算成逻辑路径放进本机的列表，
+/// 这台设备上还没有那个文件（还没同步下来，或者已经在别处删掉）也一样，起始页上显示成灰色，由用户自己移除；
+/// 推上云端时它们照原样带回去。所以两个方向的换算都不看这台设备上有没有那个顶级文件夹。
 public enum ICloudFavoriteCodec {
     /// 把本机逻辑路径转为 iCloud 容器规范相对路径；不属于专属容器的路径（本机、外部书签）返回 nil。
+    /// 顶级文件夹在映射表里就按表换算（本机的名字可能带序号）；不在表里的 `iCloud:` 路径（文件夹还没同步下来、
+    /// iCloud 用不了）直接去掉前缀，和它同步下来以后的逻辑名对得上。
     public static func canonicalPath(forLogicalPath logicalPath: String, roots: [ICloudRootMapping]) -> String? {
         let wsName = WorkspacePath.workspace(of: logicalPath)
         guard !wsName.isEmpty else { return nil }
@@ -288,8 +294,8 @@ public enum ICloudFavoriteCodec {
                 return rel
             }
         }
-        // 平铺模式下的容器根目录散文件（如 `iCloud:草稿.md`）直接剥去 `iCloud:` 即为规范相对路径
-        if WorkspacePath.isICloudContainerPath(logicalPath), !logicalPath.contains("/") {
+        // 容器根目录的散文件（如 `iCloud:草稿.md`），或者顶级文件夹不在映射表里：直接剥去 `iCloud:` 即为规范相对路径
+        if WorkspacePath.isICloudContainerPath(logicalPath) {
             let stripped = WorkspacePath.stripScopePrefix(logicalPath)
             guard !stripped.isEmpty else { return nil }
             return stripped
@@ -297,7 +303,9 @@ public enum ICloudFavoriteCodec {
         return nil
     }
 
-    /// 把云端规范相对路径还原为本机当前文件树里的逻辑路径；若对应顶层目录在本机尚未出现则返回 nil。
+    /// 把云端规范相对路径还原为本机的逻辑路径。顶级文件夹在映射表里就按表换算（不区分大小写地认文件夹名，用本机的写法）；
+    /// 不在表里（这台设备上还没有它）就按它同步下来以后会有的逻辑名 `iCloud:<文件夹名>` 换算。
+    /// 空的、带 `.`、`..` 或冒号的路径返回 nil。
     public static func logicalPath(forCanonicalPath canonicalPath: String, roots: [ICloudRootMapping]) -> String? {
         let trimmed = canonicalPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !trimmed.isEmpty else { return nil }
@@ -324,29 +332,13 @@ public enum ICloudFavoriteCodec {
             }
             return WorkspacePath.iCloudLogicalRoot(forFolderName: first)
         }
-        return nil
-    }
-
-    /// 合并云端收藏与本机收藏的完整结果：
-    /// 除本机应展示的收藏列表外，还保留尚未在本机磁盘出现的云端规范路径（当 `preservesUnresolved` 为 true 时），
-    /// 防止文件同步滞后期间在本机改动收藏时把云端未到达的收藏反推抹掉；当元数据初扫完成后可传 `false` 清理外部已删僵尸项。
-    public struct FavoriteMergeResult: Equatable, Sendable {
-        public let mergedFavorites: [String]
-        public let unresolvedRemoteCanonicalFavorites: [String]
-
-        public init(mergedFavorites: [String], unresolvedRemoteCanonicalFavorites: [String]) {
-            self.mergedFavorites = mergedFavorites
-            self.unresolvedRemoteCanonicalFavorites = unresolvedRemoteCanonicalFavorites
-        }
+        // 顶级文件夹这台设备上还没有：按它同步下来以后的逻辑名换算
+        return "\(WorkspacePath.iCloudLogicalRoot(forFolderName: first))/\(parts.dropFirst().joined(separator: "/"))"
     }
 
     /// 提取当前收藏列表中属于 iCloud 专属容器的规范相对路径（去重保序），供写入 KVS。
-    /// `preservingUnresolved` 可传入尚未同步到本机磁盘的远端规范收藏路径，避免在文件到达前误删它们。
-    public static func extractCanonicalFavorites(
-        from localFavorites: [String],
-        roots: [ICloudRootMapping],
-        preservingUnresolved unresolved: [String] = []
-    ) -> [String] {
+    /// 这台设备上还没有那个文件的收藏（还没同步下来、已经在别处删掉）也在列表里，照样换算、带上。
+    public static func extractCanonicalFavorites(from localFavorites: [String], roots: [ICloudRootMapping]) -> [String] {
         var result: [String] = []
         var seen: Set<String> = []
         for path in localFavorites {
@@ -355,119 +347,51 @@ public enum ICloudFavoriteCodec {
                 result.append(canonical)
             }
         }
-        for canonical in unresolved {
-            let trimmed = canonical.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            guard !trimmed.isEmpty else { continue }
-            if seen.insert(trimmed).inserted {
-                result.append(trimmed)
-            }
-        }
         return result
     }
 
-    /// 将云端权威的 iCloud 容器收藏合并进本机收藏列表，同时返回尚未在本机磁盘出现的远端项：
-    ///   · iCloud 容器尚未完成异步加载时原样保留本地列表，避免误删；
-    ///   · 保留所有非专属容器（本机/外部书签）与已有云端收藏的相对顺序，不每次强制把云端项顶到最前；
-    ///   · 专属容器内的收藏以云端 `remoteCanonicalFavorites` 为准映射回本机逻辑路径（支持子路径大小写变更后的精确路径回填）；
-    ///   · `preservesUnresolved` 为 true 时把尚未同步到的远端项暂存为挂起态，为 false 时丢弃已确认删除的僵尸项。
-    public static func mergeFavoritesDetailed(
-        localFavorites: [String],
-        remoteCanonicalFavorites: [String],
-        roots: [ICloudRootMapping],
-        isPendingICloudLoad: Bool,
-        preservesUnresolved: Bool = true,
-        resolveExistingLocalPath: (String) -> String?
-    ) -> FavoriteMergeResult {
-        guard !isPendingICloudLoad else {
-            return FavoriteMergeResult(
-                mergedFavorites: localFavorites,
-                unresolvedRemoteCanonicalFavorites: remoteCanonicalFavorites
-            )
-        }
-
-        let rootNames = Set(roots.map(\.workspaceName))
-        var resolvedRemotePaths: [String] = []
-        var resolvedRemoteSet: Set<String> = []
-        var unresolved: [String] = []
-        var seenUnresolved: Set<String> = []
-
-        for canonical in remoteCanonicalFavorites {
-            let trimmed = canonical.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            guard !trimmed.isEmpty else { continue }
-            if let mapped = logicalPath(forCanonicalPath: trimmed, roots: roots),
-               let actual = resolveExistingLocalPath(mapped)
-            {
-                if resolvedRemoteSet.insert(actual).inserted {
-                    resolvedRemotePaths.append(actual)
-                }
-            } else if preservesUnresolved, seenUnresolved.insert(trimmed).inserted {
-                unresolved.append(trimmed)
-            }
-        }
-
-        var merged: [String] = []
-        var seen: Set<String> = []
-
-        // 1. 先按本机现有顺序保留「非专属容器收藏」和「仍在云端清单里的专属容器收藏」，不打乱用户排序
-        for path in localFavorites {
-            let isContainerItem = rootNames.contains(WorkspacePath.workspace(of: path))
-                || WorkspacePath.isICloudContainerPath(path)
-            if isContainerItem {
-                if resolvedRemoteSet.contains(path), seen.insert(path).inserted {
-                    merged.append(path)
-                }
-            } else if seen.insert(path).inserted {
-                merged.append(path)
-            }
-        }
-
-        // 2. 新到达的云端收藏插入到前面（与本机收藏置顶语义一致）
-        let newlyArrived = resolvedRemotePaths.filter { !seen.contains($0) }
-        if !newlyArrived.isEmpty {
-            merged.insert(contentsOf: newlyArrived, at: 0)
-        }
-
-        return FavoriteMergeResult(
-            mergedFavorites: merged,
-            unresolvedRemoteCanonicalFavorites: unresolved
-        )
-    }
-
-    public static func mergeFavoritesDetailed(
-        localFavorites: [String],
-        remoteCanonicalFavorites: [String],
-        roots: [ICloudRootMapping],
-        isPendingICloudLoad: Bool,
-        preservesUnresolved: Bool = true,
-        isExistingLocalPath: (String) -> Bool
-    ) -> FavoriteMergeResult {
-        mergeFavoritesDetailed(
-            localFavorites: localFavorites,
-            remoteCanonicalFavorites: remoteCanonicalFavorites,
-            roots: roots,
-            isPendingICloudLoad: isPendingICloudLoad,
-            preservesUnresolved: preservesUnresolved,
-            resolveExistingLocalPath: { isExistingLocalPath($0) ? $0 : nil }
-        )
-    }
-
-    /// 将云端权威的 iCloud 容器收藏合并进本机收藏列表（简化版，仅返回合并后的展示列表）。
+    /// 把云端的收藏记录并进本机的收藏列表，云端记录是 iCloud 收藏的准：
+    ///   · iCloud 容器还在连接时原样交回本机的列表；
+    ///   · 本机的收藏（本机工作区、外部文件夹）都留着；iCloud 收藏只留云端记录里还有的（别的设备上取消了收藏、
+    ///     在 App 里删掉了，这里跟着去掉），都按本机原来的先后；
+    ///   · 云端记录里有、本机列表里没有的插到最前面（和本机新收藏的置顶一致），这台设备上有没有那个文件都一样；
+    ///   · 这台设备上已经有那个文件、只是大小写和云端的写法不一样时，用本机的写法（`resolveExistingLocalPath`，
+    ///     不区分大小写地在文件索引里找）。文件还没到时只能按云端的写法换算，到了以后再并一次就换成本机的写法。
     public static func mergeFavorites(
         localFavorites: [String],
         remoteCanonicalFavorites: [String],
         roots: [ICloudRootMapping],
         isPendingICloudLoad: Bool,
-        preservesUnresolved: Bool = true,
-        isExistingLocalPath: (String) -> Bool
+        resolveExistingLocalPath: (String) -> String? = { _ in nil }
     ) -> [String] {
-        mergeFavoritesDetailed(
-            localFavorites: localFavorites,
-            remoteCanonicalFavorites: remoteCanonicalFavorites,
-            roots: roots,
-            isPendingICloudLoad: isPendingICloudLoad,
-            preservesUnresolved: preservesUnresolved,
-            isExistingLocalPath: isExistingLocalPath
-        ).mergedFavorites
+        guard !isPendingICloudLoad else { return localFavorites }
+
+        let rootNames = Set(roots.map(\.workspaceName))
+        var remotePaths: [String] = []
+        var remoteSet: Set<String> = []
+        for canonical in remoteCanonicalFavorites {
+            let trimmed = canonical.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !trimmed.isEmpty, let mapped = logicalPath(forCanonicalPath: trimmed, roots: roots) else { continue }
+            let path = resolveExistingLocalPath(mapped) ?? mapped
+            if remoteSet.insert(path).inserted {
+                remotePaths.append(path)
+            }
+        }
+
+        var merged: [String] = []
+        var seen: Set<String> = []
+        // 1. 按本机现有顺序留下本机的收藏和云端记录里还有的 iCloud 收藏，不打乱用户排序
+        for path in localFavorites {
+            let isContainerItem = rootNames.contains(WorkspacePath.workspace(of: path))
+                || WorkspacePath.isICloudContainerPath(path)
+            if isContainerItem, !remoteSet.contains(path) { continue }
+            if seen.insert(path).inserted {
+                merged.append(path)
+            }
+        }
+        // 2. 本机列表里还没有的云端收藏插到前面
+        merged.insert(contentsOf: remotePaths.filter { !seen.contains($0) }, at: 0)
+        return merged
     }
 }
 
@@ -736,7 +660,8 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
 ///   云端没有的键按默认值算，所以选以云端为准时，本机上云端没有的那些改动也会回到默认值。
 /// - 收藏：只看有哪些，不看顺序（合并进来的收藏在各台设备上的排列本来就不一样）；云端没有收藏记录按空的算。
 ///   本机的 iCloud 收藏算不出来（iCloud 云盘没开、容器不可用）时不比收藏，选哪一边都不往云端写收藏。
-///   这时选以云端为准，云端的收藏只是先记着，等 iCloud 云盘打开、文件出现以后再并进本机，和平时同步收到云端收藏一样。
+///   这时选以云端为准，云端的收藏只是先记着，等 iCloud 容器接好以后再并进本机，和平时同步收到云端收藏一样
+///   （这台设备上还没有那个文件的也并进来，起始页上灰着；修复重构计划 3E-6 第 4 件）。
 public struct InitialSyncComparison: Equatable, Sendable {
     public let localPreferences: SyncedPreferencesPayload
     /// 本机的 iCloud 个人收藏（容器规范相对路径）；算不出来时为 nil。

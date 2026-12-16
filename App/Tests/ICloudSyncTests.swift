@@ -384,7 +384,7 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertEqual(shared.favorites, ["iCloud:随笔/草稿.md"])
 
         try await waitUntilIndexed("iCloud:随笔/草稿.md", in: loadingStore)
-        // 索引套上以后，同一次状态处理接着清理失效的收藏；让它跑完再看收藏还在不在
+        // 索引套上以后，同一次状态处理接着清「最近项目」里失效的记录（收藏 3E-6 第 4 件起不清了）；让它跑完再看收藏还在不在
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertTrue(loadingStore.isICloudContainerAvailable)
         XCTAssertTrue(loadingStore.isFile("iCloud:随笔/草稿.md"))
@@ -456,7 +456,8 @@ final class ICloudSyncTests: XCTestCase {
         )
         let prefSyncB = CloudPreferencesSync(cloudStore: populatedKV, defaults: envB.defaults, deviceFamily: .phone)
         let sharedB = SharedAppStore(store: storeB, defaults: envB.defaults, preferencesSync: prefSyncB)
-        XCTAssertEqual(sharedB.favorites, ["iCloud:日记/今天.md"])
+        // 还没同步下来的那一条也进收藏列表（起始页上灰着；修复重构计划 3E-6 第 4 件，原来它不进列表、另外记着）
+        XCTAssertEqual(sharedB.favorites, ["iCloud:日记/今天.md", "iCloud:待同步目录/远端文稿.md"])
 
         // 这台设备收藏一个本地文件：推送云端收藏时仍完整保留「待同步目录/远端文稿.md」
         sharedB.favorites.append("本地/草稿.md")
@@ -465,13 +466,11 @@ final class ICloudSyncTests: XCTestCase {
             ["日记/今天.md", "待同步目录/远端文稿.md"]
         )
 
-        // 随后「待同步目录/远端文稿.md」同步落盘并刷新索引：自动浮现到收藏列表
+        // 随后「待同步目录/远端文稿.md」同步落盘并刷新索引：还在收藏列表里，先后不变
         try fm.createDirectory(at: envB.iCloudDocs.appending(path: "待同步目录", directoryHint: .isDirectory), withIntermediateDirectories: true)
         try Data("延迟到达".utf8).write(to: envB.iCloudDocs.appending(path: "待同步目录/远端文稿.md"))
         await sharedB.rescanAndCheckExternalModifications()
-        XCTAssertTrue(sharedB.favorites.contains("iCloud:待同步目录/远端文稿.md"))
-        XCTAssertTrue(sharedB.favorites.contains("iCloud:日记/今天.md"))
-        XCTAssertTrue(sharedB.favorites.contains("本地/草稿.md"))
+        XCTAssertEqual(sharedB.favorites, ["iCloud:日记/今天.md", "iCloud:待同步目录/远端文稿.md", "本地/草稿.md"])
     }
 
     func testFreshURLCacheInvalidationAndEnsureDownloadedCancellation() async throws {
@@ -571,7 +570,9 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertEqual(store.readTextFromDisk(at: "iCloud:目标/笔记.md"), "本地正文-searchable-token")
     }
 
-    func testPendingICloudLoadPrunesStalePathsWhenICloudUnavailable() async throws {
+    /// iCloud 解析成用不了：「最近项目」里的云端记录清掉；收藏留着，起始页上灰着
+    /// （修复重构计划 3E-6 第 4 件；原来收藏也一起清掉）。
+    func testPendingICloudLoadKeepsFavoritesButPrunesRecentWhenICloudUnavailable() async throws {
         let env = try makeIsolatedDirectories()
         env.defaults.set(["iCloud:随笔/草稿.md"], forKey: "mdmde_favorites_v1")
         env.defaults.set(["iCloud:随笔/草稿.md"], forKey: "mdmde_recentDocuments_v1")
@@ -587,17 +588,20 @@ final class ICloudSyncTests: XCTestCase {
             hasIdentityToken: { false }
         )
         let shared = SharedAppStore(store: loadingStore, defaults: env.defaults, iCloudSync: unavailableService)
-        // 加载期间暂不清理
+        let window = WindowModel(shared: shared, isPrimaryWindow: false)
+        // 加载期间暂不清理，收藏照常显示
         XCTAssertEqual(shared.favorites, ["iCloud:随笔/草稿.md"])
         XCTAssertEqual(shared.recent, ["iCloud:随笔/草稿.md"])
+        XCTAssertEqual(window.favoriteStatus(of: "iCloud:随笔/草稿.md"), .connectingICloud)
 
-        // 状态落定后还要等一轮重新扫描才清理（`handleICloudStateChange`）：只等「不再加载」的话，可能正好赶在清理之前断言
-        for _ in 0..<100 where loadingStore.isICloudContainerLoading || !shared.favorites.isEmpty {
+        // 状态落定后还要等一轮重新扫描才清理（`handleICloudStateChange`）：等「最近项目」清掉，那一步就跑完了
+        for _ in 0..<100 where loadingStore.isICloudContainerLoading || !shared.recent.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertFalse(loadingStore.isICloudContainerAvailable)
-        XCTAssertTrue(shared.favorites.isEmpty, "iCloud 解析为不可用后应清理过期的待定云端收藏")
         XCTAssertTrue(shared.recent.isEmpty, "iCloud 解析为不可用后应清理过期的待定最近打开记录")
+        XCTAssertEqual(shared.favorites, ["iCloud:随笔/草稿.md"], "收藏不因为 iCloud 用不了而清掉")
+        XCTAssertEqual(window.favoriteStatus(of: "iCloud:随笔/草稿.md"), .iCloudUnavailable)
     }
 
     func testFailedICloudDownloadCanRetryIsNotCachedAndAutoRecovers() async throws {

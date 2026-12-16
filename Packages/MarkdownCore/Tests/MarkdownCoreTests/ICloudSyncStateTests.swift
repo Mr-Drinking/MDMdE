@@ -6,122 +6,181 @@ import Foundation
 import XCTest
 @testable import MarkdownCore
 
-/// 还没落到本机磁盘的云端收藏留多久（修复重构计划 3E-1）。
-/// App 侧的测试里没有元数据查询，初扫永远不算完成，宽限期只有这里测得到。
-final class UnresolvedRemoteFavoritesTests: XCTestCase {
+/// 云端来的收藏怎么进本机的列表、怎么推回去（修复重构计划 3E-6 第 4 件）。
+///
+/// 收藏不再因为找不到目标而去掉。原来这里测的是「还没落到本机的云端收藏」留多久（元数据初扫完成以后再留 300 秒），
+/// 那一组随 `UnresolvedRemoteFavorites` 一起删了：现在合并和推送都没有时间、初扫完成与否这样的输入，
+/// 找不到的收藏不会过一阵就被丢掉，只在用户明确的操作里去掉。
+final class ICloudFavoriteKeepingTests: XCTestCase {
 
-    private let start = Date(timeIntervalSinceReferenceDate: 1_000_000)
+    private let roots = [ICloudRootMapping(workspaceName: "iCloud:笔记", relativeRoot: "笔记")]
 
-    private func at(_ seconds: TimeInterval) -> Date {
-        start.addingTimeInterval(seconds)
+    /// 云端记录里有、这台设备上还没有文件的（顶级文件夹在不在都一样），照样换算成逻辑路径进列表，按云端记录的先后排在本机列表前面。
+    func testRemoteEntriesWithoutLocalFilesAreListed() {
+        let merged = ICloudFavoriteCodec.mergeFavorites(
+            localFavorites: ["本地/草稿.md"],
+            remoteCanonicalFavorites: ["笔记/甲.md", "未同步/子/乙.md", "散稿.md", "笔记", "未同步"],
+            roots: roots,
+            isPendingICloudLoad: false
+        )
+        XCTAssertEqual(
+            merged,
+            ["iCloud:笔记/甲.md", "iCloud:未同步/子/乙.md", "iCloud:散稿.md", "iCloud:笔记", "iCloud:未同步", "本地/草稿.md"]
+        )
     }
 
-    func testStartsEmpty() {
-        let favorites = UnresolvedRemoteFavorites()
-        XCTAssertTrue(favorites.isEmpty)
-        XCTAssertEqual(favorites.preserved, [])
+    /// 并多少次都还在，先后也不变：找不到的不会过一阵就被丢掉。iCloud 容器还在连接时原样交回本机的列表。
+    func testRepeatedMergesKeepEntriesThatNeverArrive() {
+        let remote = ["笔记/甲.md", "未同步/乙.md"]
+        var local = ["本地/草稿.md"]
+        for _ in 0..<5 {
+            local = ICloudFavoriteCodec.mergeFavorites(
+                localFavorites: local,
+                remoteCanonicalFavorites: remote,
+                roots: roots,
+                isPendingICloudLoad: false,
+                resolveExistingLocalPath: { _ in nil }
+            )
+        }
+        XCTAssertEqual(local, ["iCloud:笔记/甲.md", "iCloud:未同步/乙.md", "本地/草稿.md"])
+
+        let whileConnecting = ICloudFavoriteCodec.mergeFavorites(
+            localFavorites: local,
+            remoteCanonicalFavorites: [],
+            roots: [],
+            isPendingICloudLoad: true
+        )
+        XCTAssertEqual(whileConnecting, local)
     }
 
-    func testKeepsEverythingUntilInitialGatherFinishes() {
-        var favorites = UnresolvedRemoteFavorites()
-        favorites.update(with: ["笔记/甲.md", "笔记/乙.md"], finishedInitialGather: false, now: at(0))
-        XCTAssertEqual(favorites.preserved, ["笔记/甲.md", "笔记/乙.md"])
+    /// 推回云端时照原样带上：本机列表换算回去和云端记录一样，顶级文件夹在不在映射表里都一样
+    /// （iCloud 用不了时映射表是空的）。本机的名字带序号的，照映射表换算回去。
+    func testListedEntriesRoundTripToTheSameCloudRecord() {
+        let remote = ["笔记/甲.md", "未同步/子/乙.md", "散稿.md", "笔记", "未同步"]
+        let merged = ICloudFavoriteCodec.mergeFavorites(
+            localFavorites: ["本地/草稿.md", "Device:外部/丙.md"],
+            remoteCanonicalFavorites: remote,
+            roots: roots,
+            isPendingICloudLoad: false
+        )
+        XCTAssertEqual(ICloudFavoriteCodec.extractCanonicalFavorites(from: merged, roots: roots), remote)
+        XCTAssertEqual(ICloudFavoriteCodec.extractCanonicalFavorites(from: merged, roots: []), remote)
 
-        // 初扫没完成，过多久都留着
-        favorites.update(with: ["笔记/甲.md", "笔记/乙.md"], finishedInitialGather: false, now: at(86_400))
-        XCTAssertEqual(favorites.preserved, ["笔记/甲.md", "笔记/乙.md"])
-        XCTAssertFalse(favorites.isEmpty)
+        let numbered = [ICloudRootMapping(workspaceName: "iCloud:笔记 2", relativeRoot: "笔记")]
+        XCTAssertEqual(
+            ICloudFavoriteCodec.extractCanonicalFavorites(from: ["iCloud:笔记 2/甲.md", "iCloud:笔记 2"], roots: numbered),
+            ["笔记/甲.md", "笔记"]
+        )
     }
 
-    func testAfterInitialGatherKeepsEachItemForGracePeriodFromFirstSeen() {
-        var favorites = UnresolvedRemoteFavorites()
-        favorites.update(with: ["笔记/甲.md"], finishedInitialGather: true, now: at(0))
-        XCTAssertEqual(favorites.preserved, ["笔记/甲.md"], "初扫完成以后新收到的，先留着")
-
-        // 中途再合并不重新计时
-        favorites.update(with: ["笔记/甲.md"], finishedInitialGather: true, now: at(200))
-        XCTAssertEqual(favorites.preserved, ["笔记/甲.md"])
-        favorites.update(with: ["笔记/甲.md"], finishedInitialGather: true, now: at(299.9))
-        XCTAssertEqual(favorites.preserved, ["笔记/甲.md"])
-
-        favorites.update(with: ["笔记/甲.md"], finishedInitialGather: true, now: at(UnresolvedRemoteFavorites.gracePeriod))
-        XCTAssertEqual(favorites.preserved, [], "满 300 秒还没出现，当它已经在别处删了")
-        XCTAssertTrue(favorites.isEmpty)
+    /// 云端记录里没有了（别的设备上取消了收藏，或者在 App 里删掉了）：本机列表跟着去掉，这台设备上有没有那个文件都一样；
+    /// 本机工作区、外部文件夹里的收藏不动，先后不变。
+    func testEntriesDroppedFromTheCloudRecordLeaveTheList() {
+        let local = ["iCloud:笔记/甲.md", "本地/草稿.md", "iCloud:未同步/乙.md", "Device:外部/丙.md", "iCloud:笔记/丁.md"]
+        let merged = ICloudFavoriteCodec.mergeFavorites(
+            localFavorites: local,
+            remoteCanonicalFavorites: ["笔记/丁.md", "笔记/甲.md"],
+            roots: roots,
+            isPendingICloudLoad: false,
+            resolveExistingLocalPath: { $0 == "iCloud:笔记/甲.md" ? $0 : nil }
+        )
+        XCTAssertEqual(merged, ["iCloud:笔记/甲.md", "本地/草稿.md", "Device:外部/丙.md", "iCloud:笔记/丁.md"])
     }
 
-    func testEachItemHasItsOwnClock() {
-        var favorites = UnresolvedRemoteFavorites()
-        favorites.update(with: ["笔记/甲.md"], finishedInitialGather: true, now: at(0))
-        favorites.update(with: ["笔记/甲.md", "笔记/乙.md"], finishedInitialGather: true, now: at(250))
-        XCTAssertEqual(favorites.preserved, ["笔记/甲.md", "笔记/乙.md"])
+    /// 大小写：文件还没到时按云端的写法换算；到了以后再并一次，换成本机文件的写法（不会一直灰着）。
+    /// 顶级文件夹名不区分大小写地对映射表，用本机的写法。
+    func testSpellingFollowsTheLocalFileOnceItArrives() {
+        var existing: Set<String> = []
+        let resolve: (String) -> String? = { path in
+            existing.first { $0.caseInsensitiveCompare(path) == .orderedSame }
+        }
+        let remote = ["笔记/Readme.md"]
+        var local = ICloudFavoriteCodec.mergeFavorites(
+            localFavorites: [],
+            remoteCanonicalFavorites: remote,
+            roots: roots,
+            isPendingICloudLoad: false,
+            resolveExistingLocalPath: resolve
+        )
+        XCTAssertEqual(local, ["iCloud:笔记/Readme.md"])
 
-        favorites.update(with: ["笔记/甲.md", "笔记/乙.md"], finishedInitialGather: true, now: at(320))
-        XCTAssertEqual(favorites.preserved, ["笔记/乙.md"], "甲过了宽限期，乙才 70 秒")
+        existing = ["iCloud:笔记/README.md"]
+        local = ICloudFavoriteCodec.mergeFavorites(
+            localFavorites: local,
+            remoteCanonicalFavorites: remote,
+            roots: roots,
+            isPendingICloudLoad: false,
+            resolveExistingLocalPath: resolve
+        )
+        XCTAssertEqual(local, ["iCloud:笔记/README.md"])
 
-        favorites.update(with: ["笔记/甲.md", "笔记/乙.md"], finishedInitialGather: true, now: at(550))
-        XCTAssertEqual(favorites.preserved, [])
+        let localSpelling = [ICloudRootMapping(workspaceName: "iCloud:Notes", relativeRoot: "Notes")]
+        XCTAssertEqual(ICloudFavoriteCodec.logicalPath(forCanonicalPath: "notes/a.md", roots: localSpelling), "iCloud:Notes/a.md")
     }
 
-    /// 初扫完成之前就收到的，时间从收到那一刻算，不从初扫完成算。
-    func testItemsSeenBeforeGatherFinishedCountFromFirstSeen() {
-        var favorites = UnresolvedRemoteFavorites()
-        favorites.update(with: ["笔记/甲.md"], finishedInitialGather: false, now: at(0))
-        favorites.update(with: ["笔记/甲.md"], finishedInitialGather: false, now: at(400))
-        XCTAssertEqual(favorites.preserved, ["笔记/甲.md"])
+    /// 顶级文件夹不在映射表里时两个方向的换算；只有 `iCloud:` 路径算专属容器里的，不合法的云端路径不换算。
+    func testConversionWithoutTheTopFolderInTheMapping() {
+        XCTAssertEqual(ICloudFavoriteCodec.logicalPath(forCanonicalPath: "未同步/子/乙.md", roots: []), "iCloud:未同步/子/乙.md")
+        XCTAssertEqual(ICloudFavoriteCodec.logicalPath(forCanonicalPath: "/未同步/乙.md/", roots: []), "iCloud:未同步/乙.md")
+        XCTAssertEqual(ICloudFavoriteCodec.canonicalPath(forLogicalPath: "iCloud:未同步/子/乙.md", roots: []), "未同步/子/乙.md")
+        XCTAssertEqual(ICloudFavoriteCodec.canonicalPath(forLogicalPath: "iCloud:未同步", roots: []), "未同步")
+        XCTAssertNil(ICloudFavoriteCodec.canonicalPath(forLogicalPath: "本地/草稿.md", roots: []))
+        XCTAssertNil(ICloudFavoriteCodec.canonicalPath(forLogicalPath: "Device:外部/丙.md", roots: []))
+        XCTAssertNil(ICloudFavoriteCodec.logicalPath(forCanonicalPath: "未同步/../乙.md", roots: []))
+        XCTAssertNil(ICloudFavoriteCodec.logicalPath(forCanonicalPath: "未同步/a:b.md", roots: []))
+        XCTAssertNil(ICloudFavoriteCodec.logicalPath(forCanonicalPath: "/", roots: []))
+    }
+}
 
-        favorites.update(with: ["笔记/甲.md"], finishedInitialGather: true, now: at(401))
-        XCTAssertEqual(favorites.preserved, [])
+/// 起始页上一条收藏该怎么显示（修复重构计划 3E-6 第 4 件）。
+final class FavoriteStatusTests: XCTestCase {
+
+    private func status(
+        exists: Bool = false,
+        reauth: Bool = false,
+        iCloud: Bool = false,
+        connecting: Bool = false,
+        available: Bool = true
+    ) -> FavoriteStatus {
+        FavoriteStatus.evaluate(
+            exists: exists,
+            awaitsReauthorization: reauth,
+            isInICloud: iCloud,
+            iCloudIsConnecting: connecting,
+            iCloudIsAvailable: available
+        )
     }
 
-    /// 过了宽限期的那一条还在云端记录里：不重新计时；初扫重新开始（查询重启）以后又留着。
-    func testExpiredItemStaysExpiredUntilGatherRestarts() {
-        var favorites = UnresolvedRemoteFavorites()
-        favorites.update(with: ["笔记/甲.md"], finishedInitialGather: true, now: at(0))
-        favorites.update(with: ["笔记/甲.md"], finishedInitialGather: true, now: at(301))
-        XCTAssertEqual(favorites.preserved, [])
-
-        favorites.update(with: ["笔记/甲.md"], finishedInitialGather: true, now: at(302))
-        XCTAssertEqual(favorites.preserved, [], "过期的那一条没有被当成新收到的")
-
-        favorites.update(with: ["笔记/甲.md"], finishedInitialGather: false, now: at(303))
-        XCTAssertEqual(favorites.preserved, ["笔记/甲.md"])
+    /// 找得到的、等重新授权的照常显示，和 iCloud 的状态无关。
+    func testExistingAndReauthorizingFavoritesShowNormally() {
+        XCTAssertEqual(status(exists: true), .available)
+        XCTAssertEqual(status(exists: true, available: false), .available)
+        XCTAssertEqual(status(reauth: true, available: false), .available)
+        XCTAssertEqual(status(exists: true, iCloud: true), .available)
     }
 
-    /// 这次合并里已经没有的（落盘了，或者云端记录里删了），连时间一起忘掉；以后再出现算新收到的。
-    func testItemMissingFromAMergeIsForgottenAndRestartsItsClock() {
-        var favorites = UnresolvedRemoteFavorites()
-        favorites.update(with: ["笔记/甲.md", "笔记/乙.md"], finishedInitialGather: true, now: at(0))
-        favorites.update(with: ["笔记/乙.md"], finishedInitialGather: true, now: at(100))
-        XCTAssertEqual(favorites.preserved, ["笔记/乙.md"])
-
-        favorites.update(with: ["笔记/甲.md", "笔记/乙.md"], finishedInitialGather: true, now: at(350))
-        XCTAssertEqual(favorites.preserved, ["笔记/甲.md"], "甲从 350 秒重新算起，乙从 0 秒算起已经过期")
-
-        favorites.update(with: [], finishedInitialGather: true, now: at(360))
-        XCTAssertTrue(favorites.isEmpty)
+    /// iCloud 还在连接（或者接好了、索引还没跟上）：iCloud 收藏照常显示，不先闪一下灰；
+    /// 索引里还留着上一回的也算连接中。本机的收藏不受影响。
+    func testICloudFavoritesWhileConnectingShowNormally() {
+        XCTAssertEqual(status(iCloud: true, connecting: true, available: false), .connectingICloud)
+        XCTAssertEqual(status(iCloud: true, connecting: true, available: true), .connectingICloud)
+        XCTAssertEqual(status(exists: true, iCloud: true, connecting: true), .connectingICloud)
+        XCTAssertEqual(status(connecting: true), .missing)
+        XCTAssertEqual(status(exists: true, connecting: true), .available)
     }
 
-    func testRemoveAllForgetsItemsAndClocks() {
-        var favorites = UnresolvedRemoteFavorites()
-        favorites.update(with: ["笔记/甲.md"], finishedInitialGather: true, now: at(0))
-        favorites.removeAll()
-        XCTAssertTrue(favorites.isEmpty)
-        XCTAssertEqual(favorites, UnresolvedRemoteFavorites())
-
-        // 清掉以后再收到同一条：重新计时
-        favorites.update(with: ["笔记/甲.md"], finishedInitialGather: true, now: at(400))
-        XCTAssertEqual(favorites.preserved, ["笔记/甲.md"])
+    /// iCloud 用不了（不是连接中）：iCloud 收藏灰着，说的是 iCloud 用不了；接好了还找不到的才算找不到。
+    func testICloudFavoritesWhileUnavailableAreDimmed() {
+        XCTAssertEqual(status(iCloud: true, available: false), .iCloudUnavailable)
+        XCTAssertEqual(status(iCloud: true, available: true), .missing)
+        XCTAssertEqual(status(available: false), .missing)
     }
 
-    /// 顺序照合并给出的来；容器还在连接时合并原样交回云端记录，里面重复的、带斜杠的不在这里整理
-    /// （写云端时 `extractCanonicalFavorites` 会去重、去掉首尾的斜杠）。
-    func testPreservesOrderAndLeavesEntriesAsGiven() {
-        var favorites = UnresolvedRemoteFavorites()
-        favorites.update(with: ["乙.md", "/甲.md/", "乙.md"], finishedInitialGather: false, now: at(0))
-        XCTAssertEqual(favorites.preserved, ["乙.md", "/甲.md/", "乙.md"])
-
-        let canonical = ICloudFavoriteCodec.extractCanonicalFavorites(from: [], roots: [], preservingUnresolved: favorites.preserved)
-        XCTAssertEqual(canonical, ["乙.md", "甲.md"])
+    func testOnlyUnavailableAndMissingAreDimmed() {
+        XCTAssertFalse(FavoriteStatus.available.isDimmed)
+        XCTAssertFalse(FavoriteStatus.connectingICloud.isDimmed)
+        XCTAssertTrue(FavoriteStatus.iCloudUnavailable.isDimmed)
+        XCTAssertTrue(FavoriteStatus.missing.isDimmed)
     }
 }
 

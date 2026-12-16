@@ -13,6 +13,8 @@ import MarkdownCore
 nonisolated struct ScanSnapshot: Sendable {
     /// 这份快照是按哪份工作区列表扫的。带在快照里，和文件索引一起套上，不会拿错一份。
     var workspaces: [WorkspaceRecord] = []
+    /// 扫的是哪个 iCloud 容器的 `Documents/`（iCloud 不可用为 nil）。套上以后记在 `WorkspaceStore.indexedICloudDocumentsURL`。
+    var iCloudDocumentsDirectoryURL: URL?
     var folders: Set<String> = []
     var files: Set<String> = []
     var childPaths: [String: [String]] = [:]
@@ -38,6 +40,7 @@ extension WorkspaceStore {
     ) -> ScanSnapshot {
         var snap = ScanSnapshot()
         snap.workspaces = workspaces
+        snap.iCloudDocumentsDirectoryURL = iCloudDocumentsDirectoryURL
         for ws in workspaces {
             snap.folders.insert(ws.name)
             if ws.origin == .externalSingleFiles {

@@ -773,6 +773,7 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
   和文件夹的汇总）仍然是几份手工保持一致的记录，改它们的函数整组留在核心文件里，没有搬。放进 `scopedURLs` 的地址都已经
   `startAccessingSecurityScopedResource()` 成功，拿出来时一定配一次 stop，这个配对现在散在加载、挂载、卸载和 `deinit` 里；
   测试里挂的是 App 自己临时目录下的文件夹，按文档这种地址拿不到安全作用域，配对走不到（**没有实测**），所以这次没有动它的写法。收成子对象记在计划的 3E-3、3E-4。
+  （同日补：iCloud 下载状态 3E-3 收了，见下面「iCloud 文件的同步状态收成一个值」一条；挂载表仍然没收。）
 - **验证状态**：先补 7 条用例（`WorkspaceStoreStateTests`），钉住改了写法的两组状态（登记表、根文件夹的 ID 和附件设置），在拆之前的实现上全部通过。`MDMdEModelTests` 158 项（iPhone 13 mini，iOS 27.3 模拟器）：
   主检出里连跑 4 轮，3 轮 158/158，1 轮 157/158，失败的 `ICloudSyncTests.testPendingICloudLoadPreservesSavedFavoritesUntilContainerResolves` 只等加载完成、不等扫描完，
   拆之前的实现上单独连跑也是同样的结果（15 次里第 1 次失败）；另在一份不带别的改动的干净检出里从头构建跑了一轮，158/158。
@@ -849,6 +850,62 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
   卡住时这次测试还没做过文件操作。重启这台模拟器以后，没改的实现和改完的实现各连跑 3 轮都通过。
   是 1E 记过的同一个没查明的现象，没有迹象和这次改动有关。Debug（含 UI 测试目标）、Release 模拟器构建从头构建，
   零警告，Release 包抽查通过。真机未验证；外部文件夹的安全作用域在模拟器的用例里走不到。
+
+**2026-12-16 补：iCloud 文件的同步状态收成一个值，并发下载的去重单独成一个类型（修复重构计划 3E-3）。**
+- **做法**：原来 `WorkspaceStore` 上有七个存储属性记同步状态（占位文件的地址、磁盘属性给出的状态、实时元数据、
+  元数据的键、正在下载的路径、文件夹的徽标、文件夹里有没有可下载的），外加一张并发下载的去重表，由「iCloud 容器状态与按需下载」
+  一节的八个函数读写。现在是两个类型，`WorkspaceStore` 只持有它们，外部行为没变：
+  - **同步状态表**：`MarkdownCore.ICloudItemStatusTable`，值类型。七个属性收在里面，只经七个方法改：
+    `replaceScanResults`（扫描结果整份换上）、`replaceMetadata`、`removeAllMetadata`（实时元数据），
+    `downloadDidStart`、`downloadDidSucceed`、`downloadDidFail`、`downloadDidEnd`（App 自己发起的下载的经过）。
+    每个方法改完都在同一步里重算文件夹的汇总。查询三个：`fileAvailability`（磁盘、元数据、正在下载三样现合）、
+    `folderAvailability`（汇总）、`placeholderURL`。`WorkspaceStore` 用 `private(set) var iCloudItems` 持有：
+    值类型的修改方法要经属性的写入口，写入口私有，所以扩展文件和界面读得到、改不了。
+  - **并发下载的去重**：`InFlightDownloads`（`App/Sources/Model/InFlightDownloads.swift`），一个类。同一路径的请求
+    搭在正在进行的那一次上（`join`），搭不上才另开（`start`）；等待的人各自可以取消，一个不剩才取消底层的任务。
+    它不知道文件索引和同步状态，算数的那一次下载的经过经 `Observer` 的四个通知报给开它的人，先后固定：
+    `succeeded`（等待的人里有人要求的话接着等 `rescan`）或者 `failed`，然后 `ended`，最后等待的人才拿到结果。
+    被后来的一次顶掉的下载照常跑完、交结果，但不报。
+  - `WorkspaceStore.ensureDownloaded` 是把两样接起来的地方：搭不上的时候先看用不用下，要下就 `start`，
+    四个通知分别接到状态表的 `downloadDidSucceed`、重新扫描、`downloadDidFail`、`downloadDidEnd` 上。
+    这一节从 236 行到 81 行，剩 `updateICloudState`、`applyMetadataAvailability`、`ensureDownloaded` 和处理失败的一个私有函数。
+- **为什么**：文件夹的徽标是算出来存着的，原来靠四处记得在改完以后调 `rebuildFolderDownloadSummary()`（套上扫描结果、
+  收到元数据、下载开始、下载结束）；「正在下载的路径」和去重表是两份手工一起增减的记录；下载结束的那段代码里
+  「这一次还算不算数」判断了三遍，中间隔着一次重新扫描。漏掉一处，徽标就和文件的状态对不上，或者被顶掉的旧下载把新下载的状态冲掉。
+  读代码没有发现已经漏的。收进类型以后这几样写不错：汇总在每个修改方法里重算，去重表只对算数的那一次发通知。
+  另一个原因是测得到：本机有旧的一份、上传中、有冲突这几种磁盘状态，模拟器的临时目录造不出来（不是真的 iCloud 文件），
+  App 侧的用例只走得到「占位文件」和「出错」；规则下沉到包里以后每一种都有单元测试。
+- **状态表是值类型，去重是类**：状态表是几张表和合并的规则，没有任务、没有磁盘读写（下载失败时要现查的磁盘状态由调用方用闭包给），
+  放进 `MarkdownCore` 用 `swift test` 测。去重表持有任务和续体，是有身份的东西，留在 App 里（默认主线程隔离）。
+- **和原来不一样的地方**（界面上的表现没有变，逐条写明）：
+  - **观察的粒度变粗了。**`@Observable` 按属性记依赖：原来六个被观察的属性各记各的，现在是 `iCloudItems` 一个，
+    其中任何一样变了，读过任何一样的视图都重新求值。实际多出来的只有一种：文件树里不在 iCloud 上的文件行原来只依赖
+    「磁盘状态」和「正在下载的路径」，现在实时元数据每报一次（下载进度变化时会连着报）它们也重新求值；
+    iCloud 文件行和所有文件夹行原来就会。重新求值的只有屏幕上的行。**没有量过**，按读代码推的；真机上批量下载时文件面板卡的话，
+    先看这里（改法：状态表拆成两个属性，或者改成自己是 `@Observable` 的类）。
+  - 容器不可用、清实时元数据的那一步，汇总跟着重算；原来等随后的重新扫描。这中间文件的状态原来就已经不看元数据了，
+    只有文件夹的徽标晚一步；扫描回来以后 iCloud 的文件夹整个从列表里拿掉。
+  - 下载成功、失败的那一步也重算汇总，原来等撤下的时候一起算。这时文件还算在下载中，算出来的值一样（单元测试里每一步都核对），多算一遍。
+  - 等待的人取消时，原来经 `WorkspaceStore`（弱引用）转一道，现在直接找那一次下载。`WorkspaceStore` 已经释放的时候，
+    原来取消了的等待者要等底层下载结束才返回，现在马上返回。App 里 `WorkspaceStore` 活到进程结束，走不到。
+  - `fileAvailability(for:)` 从核心文件挪到了 `WorkspaceStore+ICloud.swift`，现在只是转给状态表的只读查询。
+- **以后往里加东西**：
+  - 又有一处消息会影响同步状态（比如上传的经过），给 `ICloudItemStatusTable` 加方法，末尾调 `rebuildFolderSummary()`，
+    并把它加进 `ICloudItemStatusTableTests.testSummaryMatchesFilesAfterAnySequenceOfChanges` 的随机操作里。不要在 `WorkspaceStore` 里另存一份表。
+  - 索引里的文件要按需下载，调 `WorkspaceStore.ensureDownloaded`，不要直接调注入的 `downloadUbiquitousItem`：
+    绕过去的下载状态表不知道，徽标不会变成下载中，两个人也不会共用一次。
+  - `Observer` 的通知只对算数的那一次发，接通知的代码不用、也不要再自己判断「是不是被顶掉了」。
+    要在下载结束时多做一件事，加在 `ensureDownloaded` 里接通知的那几个闭包上。
+- **验证状态**：先补 9 条用例（`ICloudDownloadStateTests`），钉住从 `WorkspaceStore` 外面看到的表现，在收之前的实现上全部通过
+  （另连跑 10 轮，90/90）。包里新增 13 条（`ICloudItemStatusTableTests`），其中一条把七种修改方法乱序调 3,000 步、每一步核对汇总；
+  去重表自己的约定 7 条（`InFlightDownloadsTests`）。`MarkdownCore` 299/299；`MDMdEModelTests` 187/187，连跑 3 轮
+  （iPhone 13 mini，iOS 27.3 模拟器）。反向核对：状态表里逐处改坏 19 处，每处都有单元测试报错；App 一侧
+  （`WorkspaceStore` 接通知的地方和去重表）逐处改坏 15 处，14 处有用例报错，剩下一处是把「撤下」和「把结果交给等待的人」对调：
+  这两步在同一段同步代码里，等待的人要等这一段跑完才轮得到，对调以后没有差别，不算漏测。
+  界面回归用例两条通过（`testFilePanelContextShareAndPlusMenuCreatePrompt`、`testRenameRightAfterCreateKeepsLatestText`，iPhone 13 mini）。
+  Debug（含 UI 测试目标）、Release 模拟器构建从头构建，零警告，Release 包抽查通过。
+  模拟器里没有真的 iCloud 文件：用例里的下载是注入的假下载，实时元数据是手工给的。真机上的下载、徽标，
+  和观察粒度变粗以后文件面板流不流畅，**未验证**。
 
 ## ADR-008 最低系统：只支持 iOS / iPadOS 27.2 及以后（已定）
 

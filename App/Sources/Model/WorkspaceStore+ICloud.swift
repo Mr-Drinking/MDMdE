@@ -6,8 +6,8 @@
 //   · 一个地址是不是自家容器里的、是不是别的云盘上的，容器里的默认文件夹「斟酌笔记」的首次初始化，关掉开关前回收本机副本；
 //   · 文件和文件夹的同步状态、能不能下载、是不是只在云端（只读查询）；
 //   · 整个文件夹的批量下载。
-// 容器状态和下载状态本身（`iCloudState`、各张可用性表、正在进行的下载）存在核心文件里，由那边「iCloud 容器状态与按需下载」
-// 一节的方法改；这个文件只读它们。
+// 容器状态（`iCloudState`）和文件的同步状态（`iCloudItems`，`MarkdownCore.ICloudItemStatusTable`）存在核心文件里，
+// 由那边「iCloud 容器状态与按需下载」一节的方法改；这个文件只读它们。
 
 import Foundation
 import MarkdownCore
@@ -136,18 +136,17 @@ extension WorkspaceStore {
     // MARK: - 同步状态的查询
 
     /// 合并磁盘扫描、实时元数据查询与活跃下载任务得出的完整可用性（普通本地文件直接 O(1) 返回 `.localCurrent`）。
+    /// 文件夹给的是它下面各级文件的汇总。
     func availability(for logicalPath: String) -> ICloudItemAvailability {
         if isFolder(logicalPath) {
-            let status = folderSyncStatusByPath[logicalPath] ?? .current
-            let canDownload = foldersWithDownloadableItems.contains(logicalPath)
-            return ICloudItemAvailability(
-                syncStatus: status,
-                isMissingLocalContent: false,
-                canRequestDownload: canDownload,
-                downloadProgress: nil
-            )
+            return iCloudItems.folderAvailability(for: logicalPath)
         }
         return fileAvailability(for: logicalPath)
+    }
+
+    /// 同上，已经知道是文件的时候用，省掉一次「是不是文件夹」。
+    func fileAvailability(for logicalPath: String) -> ICloudItemAvailability {
+        iCloudItems.fileAvailability(for: logicalPath)
     }
 
     /// 合并磁盘扫描、实时元数据与活跃下载得出的展示状态（支持文件与文件夹，O(1) 查询）。
@@ -168,18 +167,18 @@ extension WorkspaceStore {
 
     /// 若文件在磁盘上仍是 `.文件名.icloud` 占位符，返回该占位符 URL；否则返回 nil。
     func placeholderURL(for logicalPath: String) -> URL? {
-        placeholderURLByLogicalPath[logicalPath]
+        iCloudItems.placeholderURL(for: logicalPath)
     }
 
     /// 磁盘上实际存在的 URL（未下载占位符文件优先返回 `.icloud` 占位符 URL，供直接删除等操作）。
     func diskURL(for logicalPath: String) -> URL? {
-        placeholderURLByLogicalPath[logicalPath] ?? urlByLogicalPath[logicalPath]
+        iCloudItems.placeholderURL(for: logicalPath) ?? urlByLogicalPath[logicalPath]
     }
 
     /// 该文件当前是否仅存在于云端（含正在下载中或上次下载出错但仍缺本地内容的 dataless / `.icloud` 文件）。
     func isCloudOnlyFile(_ logicalPath: String) -> Bool {
         guard !isFolder(logicalPath) else { return false }
-        if placeholderURLByLogicalPath[logicalPath] != nil { return true }
+        if iCloudItems.placeholderURL(for: logicalPath) != nil { return true }
         return fileAvailability(for: logicalPath).isMissingLocalContent
     }
 

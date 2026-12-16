@@ -22,6 +22,10 @@
 //   · WorkspaceStore+Coordinator.swift：地址与目录的比较，NSFileCoordinator 底层封装，起不重名的名字。
 // 扩展放在别的文件里，这里的存储属性它们只能读（`private(set)`）或者根本看不到（`private`）；要改就调这个文件里的方法。
 // 所以每组状态怎么变，在这个文件对应的一节里能看全。
+//
+// 有两组状态收成了自己的类型，各自保证内部对得上，这里只持有（修复重构计划 3E-3）：
+//   · iCloud 文件的同步状态和文件夹的汇总：`MarkdownCore.ICloudItemStatusTable`（值类型，`iCloudItems`）；
+//   · 同一路径的并发下载去重：InFlightDownloads.swift（`inFlightDownloads`）。
 
 import Foundation
 import MarkdownCore
@@ -42,20 +46,6 @@ struct SavedStandaloneFile: Codable {
 
 @Observable
 final class WorkspaceStore {
-    private final class InFlightDownload {
-        let task: Task<URL, Error>
-        let waitForCurrent: Bool
-        var needsRescan: Bool
-        var waiters: [UUID: CheckedContinuation<URL, Error>] = [:]
-        var result: Result<URL, Error>?
-
-        init(task: Task<URL, Error>, waitForCurrent: Bool, needsRescan: Bool) {
-            self.task = task
-            self.waitForCurrent = waitForCurrent
-            self.needsRescan = needsRescan
-        }
-    }
-
     /// 存书签、附件设置和「建过默认文件夹」标记的偏好。各个键留在用它的代码旁边，都是私有的。
     let defaults: UserDefaults
     private(set) var workspaces: [WorkspaceRecord] = []
@@ -65,17 +55,12 @@ final class WorkspaceStore {
     /// 直接位于本地 `Documents/` 或专属 `iCloud/Documents/` 根目录下的平铺散文件（不包假文件夹，作者定 2026-12-14）。
     private(set) var rootLooseFilesBySection: [WorkspaceSection: [String]] = [:]
     private(set) var urlByLogicalPath: [String: URL] = [:]
-    private(set) var placeholderURLByLogicalPath: [String: URL] = [:]
-    private(set) var diskAvailabilityByLogicalPath: [String: ICloudItemAvailability] = [:]
-    private(set) var metadataAvailabilityByPath: [String: ICloudItemAvailability] = [:]
-    private(set) var activeDownloadPaths: Set<String> = []
-    private(set) var folderSyncStatusByPath: [String: ICloudItemSyncStatus] = [:]
-    private(set) var foldersWithDownloadableItems: Set<String> = []
+    /// iCloud 文件的同步状态：磁盘扫到的（含 `.名字.icloud` 占位）、实时元数据报的、正在进行的下载，和文件夹的汇总。
+    /// 汇总由它自己跟着重算。只在 `applyScanSnapshot` 和「iCloud 容器状态与按需下载」一节里改，别处只读。
+    private(set) var iCloudItems = ICloudItemStatusTable()
     private(set) var iCloudState: ICloudAvailabilityState = .unavailable(.notSignedIn)
-    /// iCloud 工作区与独立外部单文件预计算好的规范化路径键，避免文件树每行渲染在主线程调 `resolvingSymlinksInPath()`。
-    @ObservationIgnored private var normalizedKeyByLogicalPath: [String: String] = [:]
-    /// 同一路径的并发下载去重表：共享底层下载任务，并在全部等待者都取消时才取消底层下载。
-    @ObservationIgnored private var inFlightDownloads: [String: InFlightDownload] = [:]
+    /// 同一路径的并发下载去重：共用底层的下载任务，等待的人全部取消了才取消它。
+    private let inFlightDownloads = InFlightDownloads()
 
     /// 正在保持安全作用域访问权限的外部工作区根目录。
     @ObservationIgnored private var scopedURLs: [UUID: URL] = [:]
@@ -329,10 +314,13 @@ final class WorkspaceStore {
         childPaths = snapshot.childPaths
         rootLooseFilesBySection = snapshot.rootLooseFilesBySection
         urlByLogicalPath = snapshot.urlByLogicalPath
-        placeholderURLByLogicalPath = snapshot.placeholderURLByLogicalPath
-        diskAvailabilityByLogicalPath = snapshot.availabilityByLogicalPath
-        normalizedKeyByLogicalPath = snapshot.normalizedKeyByLogicalPath
-        rebuildFolderDownloadSummary()
+        // 同步状态表自己重算文件夹的汇总；正在进行的下载和实时元数据不是扫出来的，留着
+        iCloudItems.replaceScanResults(
+            files: snapshot.files,
+            placeholderURLs: snapshot.placeholderURLByLogicalPath,
+            diskAvailability: snapshot.availabilityByLogicalPath,
+            metadataKeys: snapshot.normalizedKeyByLogicalPath
+        )
     }
 
     // MARK: - 工作区列表
@@ -1046,14 +1034,16 @@ final class WorkspaceStore {
     }
 
     // MARK: - iCloud 容器状态与按需下载
-    // 容器状态、实时元数据、正在进行的下载和文件夹的汇总都在这一节里改；同步状态的只读查询在 WorkspaceStore+ICloud.swift。
-    // `activeDownloadPaths` 和 `inFlightDownloads` 一起增减，每次变了都重算文件夹的汇总（`rebuildFolderDownloadSummary`）。
+    // 容器状态（`iCloudState`）在这里改。文件的同步状态都在 `iCloudItems` 里，这一节把三处来的消息交给它：
+    // 实时元数据（`applyMetadataAvailability`，容器不可用时清空）、扫描结果（`applyScanSnapshot`）、
+    // App 自己发起的下载的经过（`ensureDownloaded`）。文件夹的汇总由它自己重算，这里不用管。
+    // 同步状态的只读查询在 WorkspaceStore+ICloud.swift。
 
     func updateICloudState(_ state: ICloudAvailabilityState) async {
         let changed = iCloudState != state
         iCloudState = state
         if !state.isAvailable {
-            metadataAvailabilityByPath.removeAll()
+            iCloudItems.removeAllMetadata()
         }
         if changed || state.isAvailable {
             await rescanAllWorkspacesAsync()
@@ -1061,80 +1051,7 @@ final class WorkspaceStore {
     }
 
     func applyMetadataAvailability(_ availabilities: [String: ICloudItemAvailability]) {
-        metadataAvailabilityByPath = availabilities
-        // 若实时元数据已明确回报 `.current` 且本地内容齐备，清掉陈旧的磁盘 `.uploading`/`.outdated`/`.error` 缓存，防止徽标卡死
-        for (logicalPath, diskAvail) in diskAvailabilityByLogicalPath {
-            guard diskAvail.syncStatus == .uploading || diskAvail.syncStatus == .outdated || diskAvail.syncStatus == .error,
-                  !diskAvail.isMissingLocalContent,
-                  let key = normalizedKeyByLogicalPath[logicalPath],
-                  let meta = availabilities[key],
-                  meta.syncStatus == .current,
-                  !meta.isMissingLocalContent
-            else { continue }
-            diskAvailabilityByLogicalPath.removeValue(forKey: logicalPath)
-        }
-        rebuildFolderDownloadSummary()
-    }
-
-    func fileAvailability(for logicalPath: String) -> ICloudItemAvailability {
-        let disk = diskAvailabilityByLogicalPath[logicalPath] ?? .localCurrent
-        var combined: ICloudItemAvailability
-        if let key = normalizedKeyByLogicalPath[logicalPath],
-           let meta = metadataAvailabilityByPath[key]
-        {
-            combined = ICloudItemAvailability.merged(disk, meta)
-        } else {
-            combined = disk
-        }
-        if activeDownloadPaths.contains(logicalPath) {
-            return ICloudItemAvailability(
-                syncStatus: .downloading,
-                isMissingLocalContent: combined.isMissingLocalContent || placeholderURLByLogicalPath[logicalPath] != nil,
-                canRequestDownload: false,
-                downloadProgress: combined.downloadProgress
-            )
-        }
-        return combined
-    }
-
-    private func rebuildFolderDownloadSummary() {
-        var summaryByFolder: [String: ICloudItemSyncStatus] = [:]
-        var downloadableFolders: Set<String> = []
-
-        var candidatePaths = Set(diskAvailabilityByLogicalPath.keys)
-        candidatePaths.formUnion(activeDownloadPaths)
-        candidatePaths.formUnion(placeholderURLByLogicalPath.keys)
-        if !metadataAvailabilityByPath.isEmpty {
-            for (logicalPath, normalizedKey) in normalizedKeyByLogicalPath {
-                if let meta = metadataAvailabilityByPath[normalizedKey],
-                   meta.syncStatus != .current || meta.isMissingLocalContent || meta.canRequestDownload
-                {
-                    candidatePaths.insert(logicalPath)
-                }
-            }
-        }
-
-        for path in candidatePaths where files.contains(path) {
-            let avail = fileAvailability(for: path)
-            let status = avail.syncStatus
-            let canDownload = avail.canRequestDownload || avail.isMissingLocalContent
-            guard status != .current || canDownload else { continue }
-            for ancestor in WorkspacePath.ancestors(of: path) {
-                if status != .current {
-                    if let existing = summaryByFolder[ancestor] {
-                        summaryByFolder[ancestor] = ICloudItemSyncStatus.merged(existing, status)
-                    } else {
-                        summaryByFolder[ancestor] = status
-                    }
-                }
-                if canDownload && status != .downloading {
-                    downloadableFolders.insert(ancestor)
-                }
-            }
-        }
-
-        folderSyncStatusByPath = summaryByFolder
-        foldersWithDownloadableItems = downloadableFolders
+        iCloudItems.replaceMetadata(availabilities)
     }
 
     /// 确保云端文件下载到位；同路径并发请求自动共享同一底层下载任务，单个调用取消不会误伤其他等待者。
@@ -1149,18 +1066,12 @@ final class WorkspaceStore {
             throw CocoaError(.fileNoSuchFile)
         }
 
-        let entry: InFlightDownload
-        if let existing = inFlightDownloads[path],
-           !existing.task.isCancelled,
-           (!waitForCurrent || existing.waitForCurrent)
-        {
-            if rescanOnComplete {
-                existing.needsRescan = true
-            }
-            entry = existing
+        let download: InFlightDownloads.Download
+        if let joined = inFlightDownloads.join(path: path, waitForCurrent: waitForCurrent, rescanOnComplete: rescanOnComplete) {
+            download = joined
         } else {
-            let placeholder = placeholderURLByLogicalPath[path]
-            let cachedAvail = fileAvailability(for: path)
+            let placeholder = iCloudItems.placeholderURL(for: path)
+            let cachedAvail = iCloudItems.fileAvailability(for: path)
             let diskAvail = ICloudSyncService.diskAvailability(forLogicalURL: logicalURL, placeholderURL: placeholder)
             let isMissing = placeholder != nil || cachedAvail.isMissingLocalContent || diskAvail.isMissingLocalContent
             let needsUpdate = waitForCurrent && (cachedAvail.canRequestDownload || diskAvail.canRequestDownload)
@@ -1171,114 +1082,36 @@ final class WorkspaceStore {
                 return logicalURL
             }
 
+            // 这一次下载的经过由去重表按固定的先后报回来（见 `InFlightDownloads.Observer`），等待的人拿到结果之前这里已经改完。
+            // 被后来的一次顶掉的下载不报，所以这几处不用再判断它还算不算数。
             let downloader = downloadUbiquitousItem
-            let sharedTask = Task { () throws -> URL in
-                try await downloader(logicalURL, placeholder, waitForCurrent)
-            }
-            let created = InFlightDownload(task: sharedTask, waitForCurrent: waitForCurrent, needsRescan: rescanOnComplete)
-            inFlightDownloads[path] = created
-            activeDownloadPaths.insert(path)
-            rebuildFolderDownloadSummary()
-            entry = created
-
-            Task { @MainActor [weak self] in
-                let outcome: Result<URL, Error>
-                do {
-                    let readyURL = try await sharedTask.value
-                    if let self, self.inFlightDownloads[path] === created {
-                        self.markDownloadSucceeded(path: path)
-                        if created.needsRescan {
-                            await self.rescanAllWorkspacesAsync()
-                        }
-                    }
-                    outcome = .success(readyURL)
-                } catch {
-                    if let self, self.inFlightDownloads[path] === created {
-                        self.markDownloadFailed(path: path, error: error)
-                    }
-                    outcome = .failure(error)
-                }
-                if let self, self.inFlightDownloads[path] === created {
-                    self.inFlightDownloads.removeValue(forKey: path)
-                    self.activeDownloadPaths.remove(path)
-                    self.rebuildFolderDownloadSummary()
-                }
-                created.result = outcome
-                let pending = created.waiters
-                created.waiters.removeAll()
-                for continuation in pending.values {
-                    continuation.resume(with: outcome)
-                }
-            }
+            download = inFlightDownloads.start(
+                path: path,
+                waitForCurrent: waitForCurrent,
+                rescanOnComplete: rescanOnComplete,
+                operation: { try await downloader(logicalURL, placeholder, waitForCurrent) },
+                observer: InFlightDownloads.Observer(
+                    succeeded: { [weak self] in self?.iCloudItems.downloadDidSucceed(at: path) },
+                    rescan: { [weak self] in await self?.rescanAllWorkspacesAsync() },
+                    failed: { [weak self] error in self?.downloadDidFail(at: path, error: error) },
+                    ended: { [weak self] in self?.iCloudItems.downloadDidEnd(at: path) }
+                )
+            )
+            iCloudItems.downloadDidStart(at: path)
         }
-
-        let waiterID = UUID()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                if let settled = entry.result {
-                    continuation.resume(with: settled)
-                    return
-                }
-                if Task.isCancelled {
-                    continuation.resume(throwing: ICloudDownloadError.cancelled)
-                    cancelDownloadWaiter(path: path, entry: entry, waiterID: waiterID)
-                    return
-                }
-                entry.waiters[waiterID] = continuation
-            }
-        } onCancel: {
-            Task { @MainActor [weak self] in
-                self?.cancelDownloadWaiter(path: path, entry: entry, waiterID: waiterID)
-            }
-        }
+        return try await download.wait()
     }
 
-    private func cancelDownloadWaiter(path: String, entry: InFlightDownload, waiterID: UUID) {
-        if let continuation = entry.waiters.removeValue(forKey: waiterID) {
-            continuation.resume(throwing: ICloudDownloadError.cancelled)
-        }
-        if entry.waiters.isEmpty, entry.result == nil {
-            entry.task.cancel()
-        }
-    }
-
-    private func markDownloadSucceeded(path: String) {
-        diskAvailabilityByLogicalPath.removeValue(forKey: path)
-        // 立刻移除旧 `.icloud` 占位符记录，避免合并下载完成前 `isCloudOnlyFile` 仍误判为云端文件
-        placeholderURLByLogicalPath.removeValue(forKey: path)
-        // 立刻清除 NSMetadataQuery 尚未刷新前的旧未下载/下载中/出错记录，避免下载完短暂误报未下载
-        if let key = normalizedKeyByLogicalPath[path],
-           let oldMeta = metadataAvailabilityByPath[key],
-           oldMeta.isMissingLocalContent || oldMeta.syncStatus == .downloading || oldMeta.syncStatus == .error || oldMeta.syncStatus == .outdated
-        {
-            metadataAvailabilityByPath[key] = .localCurrent
-        }
-    }
-
-    private func markDownloadFailed(path: String, error: Error) {
-        let isCancelled: Bool = {
+    private func downloadDidFail(at path: String, error: any Error) {
+        let wasCancelled: Bool = {
             if error is CancellationError { return true }
             if let dl = error as? ICloudDownloadError, case .cancelled = dl { return true }
             return false
         }()
-        let diskAvail: ICloudItemAvailability = {
-            if placeholderURLByLogicalPath[path] != nil {
-                return ICloudItemAvailability(syncStatus: .notDownloaded, isMissingLocalContent: true, canRequestDownload: true)
-            }
-            if let logicalURL = urlByLogicalPath[path] {
-                return ICloudSyncService.diskAvailability(forLogicalURL: logicalURL)
-            }
-            return ICloudItemAvailability(syncStatus: .notDownloaded, isMissingLocalContent: true, canRequestDownload: true)
-        }()
-        let stillMissingLocal = diskAvail.isMissingLocalContent
-        let cancelledStatus: ICloudItemSyncStatus = stillMissingLocal
-            ? .notDownloaded
-            : (diskAvail.syncStatus == .outdated ? .outdated : .current)
-        diskAvailabilityByLogicalPath[path] = ICloudItemAvailability(
-            syncStatus: isCancelled ? cancelledStatus : .error,
-            isMissingLocalContent: stillMissingLocal,
-            canRequestDownload: !isCancelled || stillMissingLocal || cancelledStatus == .outdated,
-            downloadProgress: nil
-        )
+        // 表里没记着占位文件的时候，它要现去磁盘上看一眼本机还有没有内容
+        let logicalURL = urlByLogicalPath[path]
+        iCloudItems.downloadDidFail(at: path, wasCancelled: wasCancelled) {
+            logicalURL.map { ICloudSyncService.diskAvailability(forLogicalURL: $0) }
+        }
     }
 }

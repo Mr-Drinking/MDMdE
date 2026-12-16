@@ -18,8 +18,12 @@ nonisolated struct ScanSnapshot: Sendable {
     var childPaths: [String: [String]] = [:]
     var rootLooseFilesBySection: [WorkspaceSection: [String]] = [:]
     var urlByLogicalPath: [String: URL] = [:]
+    // 下面三张连同 `files` 交给同步状态表（`WorkspaceStore.iCloudItems`）
     var placeholderURLByLogicalPath: [String: URL] = [:]
+    /// 磁盘属性给出的同步状态，只记不是「本机已是最新」的文件。
     var availabilityByLogicalPath: [String: ICloudItemAvailability] = [:]
+    /// iCloud 容器里的文件在实时元数据里的键（规范化的磁盘路径）。扫描时在后台算好，
+    /// 免得文件树每一行渲染的时候在主线程调 `resolvingSymlinksInPath()`。
     var normalizedKeyByLogicalPath: [String: String] = [:]
 }
 

@@ -509,7 +509,11 @@
     - `unresolvedRemoteICloudFavorites` 和 `unresolvedRemoteFirstSeen`（还没落到本机磁盘的云端收藏，和它们首次收到的时间）：四处一起清（换号的回调、`handleICloudIdentityChange`、`clearLocalICloudContainerReferencesWithoutPushingFavorites`、同步关掉时），`mergeRemoteICloudFavorites` 里一起改。可以收成一个值类型；里面「初扫完成后再留 300 秒」的判断是纯逻辑，下沉到 `MarkdownCore` 配单元测试。按关键字在 `ICloudSyncTests` 里没有找到直接测这个宽限期的用例（没有逐条读）。
     - `isApplyingCloudChange`（套用云端来的改动时不反推回去）：四处置位，`applySyncedPreferences`、`mergeRemoteICloudFavorites` 用 `defer` 复位，`clearLocalICloudContainerReferencesWithoutPushingFavorites`、`pruneStalePathsAfterICloudResolution` 是手工置位再复位。可以收成一个带作用域的方法。
     - `shouldForceSeedICloudDefault` 和 `pendingICloudSeedAfterGather`（补建「斟酌笔记」用的两个标记）：看能不能并成一个状态。
-  - 收完先报给作者，再定要不要把这两块拆成 `SharedAppStore+ICloudDrive.swift`、`SharedAppStore+PreferencesSync.swift`；要拆就另开一个会话，照 3B、3D 的做法逐行核对。
+  - **拆不拆文件**：收完以后照下面几条给出结论，报给作者确认；要拆就另开一个会话，照 3B、3D 的做法逐行核对。不为了拆文件扩大 3E-1 的范围。
+    - **硬条件：拆出去不放开状态。** `private`、`private(set)` 不跨文件，存储属性只能写在核心文件里，搬到别的文件的代码要改状态只有三条路：放开成 `internal`（不行）；核心文件里给每种改法包一个起了名字的方法（一两个可以，多了就是一串原样转手的方法，3D 因此没收挂载表）；把这一块的状态收成一个类型，和这块代码放在同一个文件里，核心文件只用 `let` 持有它。
+    - **两块共用的是收藏那一组**（现状已核对）：`isApplyingCloudChange` 两块都置位；还没落到本机磁盘的云端收藏两块都读写（iCloud 云盘那块换号、清引用时清空，偏好同步那块合并、做快照、阶段变化时读写）；`isInitialized` 两块都读，只在 `init` 里改，不算。只有一块用的：偏好同步的 `preferencesSyncPrompt`、`isConfirmingPreferencesSync`，iCloud 云盘的 `isDisablingICloudDrive`、`iCloudStateTask` 和两个补建标记。
+    - **拆成 `SharedAppStore+ICloudDrive.swift`、`SharedAppStore+PreferencesSync.swift` 两个文件的条件**：收藏那组收成一个自己保证「一起清、一起改」的对象，两块只调它的方法；两块各自的状态也都能走第二或第三条路。有一个状态得放开写入，或者得包一串转手的方法，就不拆。两块一起搬进一个文件也要过同一关。
+    - 不拆的代价小：这个文件 1,041 行，比留着没拆的 `WorkspaceStore.swift`（1,264 行）、`DocumentSession.swift`（1,397 行）还小。只收上面三样的话，两块各自的状态没动，搬出去估计要包七八个转手的方法，多半是不拆（2026-12-16 读代码估的，未核对）。
 - **3E-2：`syncAppDocumentsAndCombineWorkspaces` 拆成「算出列表」和「套上」**（改写法，改动小）。它在 `refreshFileIndex` 里先改了 `workspaces`，后台算完快照才套上文件索引，中间有一小段两边对不上（1E 小节记过的中间态）。拆成两步以后工作区列表可以和快照一起套上。它还顺手给没见过的文件夹名分配 ID（`appDocumentsIDByName`、`iCloudDocumentsIDByName`），拆的时候这一步归哪边要定。
   - 排在 3E-3、3E-4 前面：挂载（`mountExternalFolder`）和 `reloadWorkspaceList` 都调这个函数，`applyScanSnapshot` 末尾接着 3E-3 的下载状态汇总。先分成两步，后两项就在新写法上改，不用回头再动。
 - **3E-3：`WorkspaceStore` 里 iCloud 下载状态收成一个子对象**（改设计）。位置：`WorkspaceStore.swift`「iCloud 容器状态与按需下载」一节，236 行。

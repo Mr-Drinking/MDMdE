@@ -313,11 +313,6 @@ extension WindowModel {
         }
     }
 
-    func createDocument(in folder: String? = nil, named customName: String? = nil) {
-        let destination: CreateItemDestination = (folder?.isEmpty == false) ? .folder(folder!) : targetDestinationForNewItem
-        createDocument(at: destination, named: customName)
-    }
-
     func createDocument(at destination: CreateItemDestination, named customName: String? = nil) {
         Task {
             do {
@@ -346,11 +341,6 @@ extension WindowModel {
                 showError(title: "新建文稿失败", message: error.localizedDescription)
             }
         }
-    }
-
-    func createFolder(in folder: String? = nil, named customName: String? = nil) {
-        let destination: CreateItemDestination = (folder?.isEmpty == false) ? .folder(folder!) : targetDestinationForNewItem
-        createFolder(at: destination, named: customName)
     }
 
     func createFolder(at destination: CreateItemDestination, named customName: String? = nil) {

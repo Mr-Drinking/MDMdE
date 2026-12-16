@@ -98,6 +98,7 @@ final class DocumentSession {
     /// 不另开一个会话（`DocumentSessionPool.existingSession(for:)`，3E-6 补）。
     /// 这次移动处理完（迁到新路径、还在原路径、判成删除，`finishExternalMove()`）、和原件断开、关掉时清掉。
     /// 迁完之前又搬了一次的，留最早的那个：迁完之前逻辑路径一直是旧的，旧路径在索引里对着的就是它。
+    /// 这时前一次的处理交给后一次，不清，到后一次处理完才清（3E-6 补）。
     private(set) var addressBeforeExternalMove: URL?
     /// 最近一次另存成副本的字（`saveCopyOfCurrentText(into:)` 存下了才记），没另存过为 nil。和原件断开了的会话
     /// 拿它判断改动留没留下（`hasUnkeptChanges`，修复重构计划 3E-6 补）。
@@ -631,7 +632,7 @@ final class DocumentSession {
     }
 
     /// 这次改名、移动处理完了（迁到了新路径、还在原路径，或者判成了删除；`SharedAppStore.handleExternalDocumentMove`）：
-    /// 不再按搬走之前的地址认旧路径（修复重构计划 3E-6 第 3 件）。
+    /// 不再按搬走之前的地址认旧路径（修复重构计划 3E-6 第 3 件）。迁完之前又搬过一次、交给后一次处理的那一次不调（3E-6 补）。
     func finishExternalMove() {
         if addressBeforeExternalMove != nil { addressBeforeExternalMove = nil }
     }

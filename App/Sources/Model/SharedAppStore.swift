@@ -640,10 +640,15 @@ final class SharedAppStore {
     /// 重扫完之前标签页还按旧路径找会话：会话收到移动通知时记下了搬走之前的地址（`DocumentSession.addressBeforeExternalMove`），
     /// 这期间照样借得出去，文稿页不闪（修复重构计划 3E-6 第 3 件）。处理完（迁到新路径、还在原路径、判成删除）就清掉。
     /// 重扫完、迁移之前在新路径上又打开这篇的，会话池借出的也是这个会话（3E-6 补），迁移时新路径上没有另开的会话要放弃。
+    /// 迁完之前又被搬了一次的（改名以后马上又移动，这一次的重扫还没完），这一次不迁、不判删除，交给后一次的通知（3E-6 补）。
     /// 重扫期间旧路径又被别的文件占了的情形不专门处理。
     func handleExternalDocumentMove(oldPath: String, newURL: URL) async {
         let moving = sessions.rawSession(for: oldPath)
-        defer { moving?.finishExternalMove() }
+        // 交给后一次通知的那一次不清搬走之前的地址：两次处理之间旧路径还要认得这个会话，由后一次处理完再清
+        var handsOverToLaterMove = false
+        defer {
+            if !handsOverToLaterMove { moving?.finishExternalMove() }
+        }
         if store.isStandaloneFile(at: oldPath) {
             if let newPath = await store.migrateStandaloneExternalMove(from: oldPath, to: newURL) {
                 if newPath != oldPath {
@@ -656,6 +661,15 @@ final class SharedAppStore {
             return
         }
         await store.rescanAllWorkspacesAsync()
+        // 会话还在搬（记着搬走之前的地址），现在打开的却已经不是这一次的新地址：迁完之前它又被搬了一次，后面还有一次通知，
+        // 带着它现在的地址。按这一次的新地址在索引里找不到它（或者找到的是后来占了这个名字的别的文件），既不能判成
+        // 在别处被删除，也不能迁过去；交给后一次迁到最后的位置（修复重构计划 3E-6 补，作者 2026-12-17 定）。
+        // 真的没了的照旧判删除：后来挪出工作区的由后一次判，挪进废纸篓的收到那次通知时就判了，没有通知就没了的
+        // 会话还开着这一次的新地址，走下面那一支。没收到过移动通知的会话（不记着搬走之前的地址）照旧按这一次的新地址处理
+        if let moving, moving.addressBeforeExternalMove != nil, !moving.matchesFile(at: newURL) {
+            handsOverToLaterMove = true
+            return
+        }
         if let newPath = store.existingLogicalPath(forFileURL: newURL) {
             guard newPath != oldPath else { return }
             sessions.migrateActiveSession(from: oldPath, to: newPath)

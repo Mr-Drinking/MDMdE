@@ -517,7 +517,8 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showsRevealICloudError = false
     @State private var showsDisableICloudConfirmation = false
-    @State private var disableICloudErrorMessage: String?
+    /// 关 iCloud 云盘没关成。被打开着的文稿挡下时记着那一篇，提示框上能直接打开它（修复重构计划 3E-6 第 2 件）。
+    @State private var disableICloudError: PendingErrorAlert?
     @State private var isSheetVisible = true
 
     private var canToggleICloudDrive: Bool {
@@ -784,9 +785,9 @@ struct SettingsSheet: View {
                     Task {
                         if let error = await model.disableICloudDrive() {
                             if isSheetVisible {
-                                disableICloudErrorMessage = error.localizedDescription
+                                disableICloudError = PendingErrorAlert(title: "无法关闭iCloud云盘", fileOperationError: error)
                             } else {
-                                model.showError(title: "无法关闭iCloud云盘", message: error.localizedDescription)
+                                model.showFileOperationError(title: "无法关闭iCloud云盘", error)
                             }
                         }
                     }
@@ -797,14 +798,21 @@ struct SettingsSheet: View {
             .alert(
                 "无法关闭iCloud云盘",
                 isPresented: Binding(
-                    get: { disableICloudErrorMessage != nil },
-                    set: { if !$0 { disableICloudErrorMessage = nil } }
+                    get: { disableICloudError != nil },
+                    set: { if !$0 { disableICloudError = nil } }
                 )
             ) {
-                Button("好", role: .cancel) { disableICloudErrorMessage = nil }
+                // 被打开着的文稿挡下：收起设置，打开挡住它的那一篇（`WindowModel.openBlockingDocument` 先收起设置）
+                if let path = disableICloudError?.blockingDocument {
+                    Button("打开这篇文稿") {
+                        disableICloudError = nil
+                        model.openBlockingDocument(path)
+                    }
+                }
+                Button("好", role: .cancel) { disableICloudError = nil }
             } message: {
-                if let msg = disableICloudErrorMessage {
-                    Text(msg)
+                if let error = disableICloudError {
+                    Text(error.message)
                 }
             }
             // 设置面板开着时，同步的差异选择、超时和换号提示弹在面板上（主界面的弹窗槽这时是停用的）

@@ -740,6 +740,13 @@ private struct WindowModals: ViewModifier {
                     set: { if slot == .error && !$0 { model.pendingErrorAlert = nil } }
                 )
             ) {
+                // 文件操作被打开着的文稿挡下：直接打开挡住它的那一篇（修复重构计划 3E-6 第 2 件）
+                if let path = model.pendingErrorAlert?.blockingDocument {
+                    Button("打开这篇文稿") {
+                        model.pendingErrorAlert = nil
+                        model.openBlockingDocument(path)
+                    }
+                }
                 Button("好", role: .cancel) { model.pendingErrorAlert = nil }
             } message: {
                 if let message = model.pendingErrorAlert?.message {

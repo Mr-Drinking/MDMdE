@@ -156,7 +156,7 @@ extension WindowModel {
                     await store.unmountExternalWorkspace(named: name)
                 }
             } catch {
-                showError(title: "无法移除工作区", message: error.localizedDescription)
+                showFileOperationError(title: "无法移除工作区", error)
                 return
             }
             guard unmounted else {
@@ -373,7 +373,7 @@ extension WindowModel {
                 UIPasteboard.general.url = url
             } catch {
                 if !Task.isCancelled && pendingErrorAlert == nil {
-                    showError(title: "拷贝失败", message: error.localizedDescription)
+                    showFileOperationError(title: "拷贝失败", error)
                 }
             }
         }
@@ -440,7 +440,7 @@ extension WindowModel {
                         revealTarget = first
                     }
                 } catch {
-                    showError(title: "粘贴失败", message: error.localizedDescription)
+                    showFileOperationError(title: "粘贴失败", error)
                 }
             }
         }
@@ -483,7 +483,7 @@ extension WindowModel {
                 applyCopied(error.completed, into: dest)
                 showError(title: "粘贴失败", message: error.localizedDescription)
             } catch {
-                showError(title: "粘贴失败", message: error.localizedDescription)
+                showFileOperationError(title: "粘贴失败", error)
             }
         }
     }
@@ -533,7 +533,7 @@ extension WindowModel {
                 }
                 shared.broadcastPathRewrite(from: path, to: updated)
             } catch {
-                showError(title: "重新命名失败", message: error.localizedDescription)
+                showFileOperationError(title: "重新命名失败", error)
             }
         }
     }
@@ -546,7 +546,7 @@ extension WindowModel {
                 }
                 revealTarget = created
             } catch {
-                showError(title: "复制失败", message: error.localizedDescription)
+                showFileOperationError(title: "复制失败", error)
             }
         }
     }
@@ -566,7 +566,7 @@ extension WindowModel {
                 applyMovedToRoot(error.completed, in: .iCloud)
                 showError(title: "移动失败", message: error.localizedDescription)
             } catch {
-                showError(title: "移动失败", message: error.localizedDescription)
+                showFileOperationError(title: "移动失败", error)
             }
         }
     }
@@ -582,7 +582,7 @@ extension WindowModel {
                 applyMovedToRoot(error.completed, in: .workspace)
                 showError(title: "移动失败", message: error.localizedDescription)
             } catch {
-                showError(title: "移动失败", message: error.localizedDescription)
+                showFileOperationError(title: "移动失败", error)
             }
         }
     }
@@ -615,7 +615,7 @@ extension WindowModel {
                 applyMoved(error.completed, into: dest)
                 showError(title: "移动失败", message: error.localizedDescription)
             } catch {
-                showError(title: "移动失败", message: error.localizedDescription)
+                showFileOperationError(title: "移动失败", error)
             }
         }
     }
@@ -671,7 +671,7 @@ extension WindowModel {
                 }
                 showError(title: "删除失败", message: error.localizedDescription)
             } catch {
-                showError(title: "删除失败", message: error.localizedDescription)
+                showFileOperationError(title: "删除失败", error)
             }
         }
     }

@@ -17,8 +17,16 @@ nonisolated enum FileOperationBlocked: LocalizedError {
     /// 同一项目正在进行另一项文件操作。
     case busy(String)
     /// 文稿关不掉：有改动存不进去，有冲突没处理（哪怕没有改动也算），或者和原件断开了（在别处被删、iCloud 用不了）还有没存的改动。
-    case unsaved(String)
+    /// 带着挡住的那一篇的逻辑路径（操作的是文件夹时，是里面的那一篇）和原因（`DocumentSession.unsavedCloseReason`）：
+    /// 提示按原因各说一句，提示框上能直接打开它（修复重构计划 3E-6 第 2 件）。
+    case unsaved(path: String, reason: PendingUnsavedClose.Reason)
     case changed(String)
+
+    /// 挡住这次操作的那篇文稿和原因；不是被文稿挡住的为 nil。
+    var blockedBy: (path: String, reason: PendingUnsavedClose.Reason)? {
+        guard case .unsaved(let path, let reason) = self else { return nil }
+        return (path, reason)
+    }
 
     var errorDescription: String? {
         switch self {
@@ -26,8 +34,23 @@ nonisolated enum FileOperationBlocked: LocalizedError {
             "“\(name)”正在进行另一项文件操作，请稍后再试。"
         case .changed(let name):
             "“\(name)”的位置已改变，请刷新文件列表后再试。"
-        case .unsaved(let name):
-            "“\(name)”有改动存不进去（原件可能已被删除或移走），或者有冲突还没处理。请先处理好这篇文稿再试。"
+        case .unsaved(let path, let reason):
+            Self.unsavedMessage(name: WorkspacePath.name(of: path), reason: reason)
+        }
+    }
+
+    /// 按原因各说一句。单纯的冲突不说成存不进去（修复重构计划 1A 问题 3 改法第 3 条）；iCloud 用不了的那一种，
+    /// 断开以后 iCloud 恢复了也不再写回原文件，所以说的是当时没存回去，不说现在用不了。
+    private static func unsavedMessage(name: String, reason: PendingUnsavedClose.Reason) -> String {
+        switch reason {
+        case .saveFailed:
+            "“\(name)”有改动存不进原文件，原文件可能暂时用不了，或者没有写入权限。请先处理好这篇文稿里的改动再试。"
+        case .conflict:
+            "“\(name)”在别处被修改了，冲突还没处理。请先处理好冲突再试。"
+        case .deletedRemotely:
+            "“\(name)”已在别处被删除，里面还有没存的改动。请先把改动另存一份或者放弃，然后再试。"
+        case .iCloudUnavailable:
+            "“\(name)”里有iCloud用不了时没存回去的改动，这篇已经不再写回原文件。请先把改动另存一份或者放弃，然后再试。"
         }
     }
 }
@@ -208,14 +231,16 @@ final class DocumentSessionPool {
         for _ in 0..<2 {
             for session in try matchingSessions() {
                 guard !session.hasExternalConflict, await session.flushSaveIfNeeded() else {
-                    throw FileOperationBlocked.unsaved(WorkspacePath.name(of: session.logicalPath))
+                    throw FileOperationBlocked.unsaved(path: session.logicalPath, reason: session.unsavedCloseReason)
                 }
             }
             // 保存后面的文稿时，另一窗口仍可编辑前面的文稿。持续变动时宁可让用户重试。
             guard let dirty = try matchingSessions().first(where: {
                 $0.hasExternalConflict || $0.hasUnsavedChanges
             }) else { return }
-            if dirty.hasExternalConflict { throw FileOperationBlocked.unsaved(WorkspacePath.name(of: dirty.logicalPath)) }
+            if dirty.hasExternalConflict {
+                throw FileOperationBlocked.unsaved(path: dirty.logicalPath, reason: dirty.unsavedCloseReason)
+            }
         }
         throw FileOperationBlocked.busy(WorkspacePath.name(of: prefix))
     }
@@ -252,7 +277,8 @@ final class DocumentSessionPool {
         busyPrefixes.contains { WorkspacePathMigration.matches(path, prefix: $0) }
     }
 
-    /// 先保存并关闭这些路径下的文稿，再做文件操作。被挡住时抛 `FileOperationBlocked`，此时还没动任何文件。
+    /// 先保存并关闭这些路径下的文稿，再做文件操作。被挡住时抛 `FileOperationBlocked`，此时还没动任何文件；
+    /// 被某一篇关不掉的文稿挡住时，错误带着这一篇的路径和原因（修复重构计划 3E-6 第 2 件）。
     func withClosedDocuments<T>(at paths: [String], perform: () async throws -> T) async throws -> T {
         if paths.isEmpty { return try await perform() }
         if let busy = paths.first(where: { path in
@@ -263,8 +289,8 @@ final class DocumentSessionPool {
         busyPrefixes.formUnion(paths)
         defer { busyPrefixes.subtract(paths) }
         for path in paths {
-            if let unsaved = await closeSessions(under: path) {
-                throw FileOperationBlocked.unsaved(WorkspacePath.name(of: unsaved))
+            if let blocked = await closeSessions(under: path) {
+                throw FileOperationBlocked.unsaved(path: blocked.path, reason: blocked.reason)
             }
         }
         return try await perform()
@@ -276,8 +302,9 @@ final class DocumentSessionPool {
     }
 
     /// 改名、移动或取消挂载外部工作区前，必须先等待受影响会话保存并关闭，杜绝写回旧路径复活文件。
-    /// 返回第一篇关不掉的文稿路径（改动存不进去、有冲突没处理、和原件断开了但还有没保存的改动），全部关好时返回 nil。
-    private func closeSessions(under prefix: String) async -> String? {
+    /// 返回第一篇关不掉的文稿路径和原因（改动存不进去、有冲突没处理、和原件断开了但还有没保存的改动；
+    /// 原因取 `DocumentSession.unsavedCloseReason`，同关页时的补救框），全部关好时返回 nil。
+    private func closeSessions(under prefix: String) async -> (path: String, reason: PendingUnsavedClose.Reason)? {
         let matching = sessions.keys.filter { WorkspacePathMigration.matches($0, prefix: prefix) }
         var closed: [(String, DocumentSession)] = []
         defer {
@@ -287,7 +314,7 @@ final class DocumentSessionPool {
             guard let session = sessions[path] else { continue }
             if session.isDetached {
                 // 和原件断开了（原件没了、iCloud 用不了）但还留着没保存的改动：不替用户放弃，挡住这次文件操作，让他先到那一页另存或放弃
-                guard !session.hasUnsavedChanges else { return path }
+                guard !session.hasUnsavedChanges else { return (path, session.unsavedCloseReason) }
                 await session.discardAndCloseDocument()
                 closed.append((path, session))
                 continue
@@ -295,7 +322,7 @@ final class DocumentSessionPool {
             if session.isLoaded { snapshots[path] = session.viewportSnapshot() }
             if !(await session.closeDocument()) {
                 // 关之前的那笔存盘刚落盘原件就被删了：没有剩下的改动，和上面一样直接放弃关闭，不挡这次文件操作
-                guard session.isDetached, !session.hasUnsavedChanges else { return path }
+                guard session.isDetached, !session.hasUnsavedChanges else { return (path, session.unsavedCloseReason) }
                 await session.discardAndCloseDocument()
             }
             closed.append((path, session))

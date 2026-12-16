@@ -305,6 +305,38 @@ extension WindowModel {
         }
     }
 
+    /// 文件操作被这篇文稿挡下以后，提示框上的「打开这篇文稿」（修复重构计划 3E-6 第 2 件）：本窗口已经有标签页开着它
+    /// 就切过去（它就在当前页就留在这里），没有就新开一个标签页，原来的当前页不动。
+    ///
+    /// 挡住的会话可能开在别的窗口里，也可能已经不在任何标签页上、只是还留在会话池里（关不掉的会话不会被修剪掉）。
+    /// 新标签页显示的都是池里那个会话，带着没存的字、横幅和冲突提示，不从磁盘重新读一份（`documentSession(for:)` 取的就是它）。
+    /// 和原件断开了的（在别处被删、iCloud 用不了），文件列表里可能已经没有它，也照样打开，所以不走 `openFile` 的那些检查。
+    /// 会话已经不在了（这期间在别处处理掉了）就按平常的打开走，文件也不在了就提示找不到。
+    /// 在设置页里关 iCloud 云盘被挡下时，提示框挂在设置页上：先收起设置再打开。
+    func openBlockingDocument(_ path: String) {
+        if activeSheet == .settings { activeSheet = nil }
+        if currentDocument == path {
+            collapsePersistentFileSheet()
+            return
+        }
+        if let existing = tab(showingDocument: path) {
+            collapsePersistentFileSheet()
+            selectTab(existing.id)
+            return
+        }
+        guard sessions.existingSession(for: path) != nil else {
+            if store.isFile(path) {
+                openFile(path, inNewTab: true)
+            } else {
+                showToast("找不到文稿“\(WorkspacePath.name(of: path))”")
+            }
+            return
+        }
+        withAnimation(.snappy(duration: 0.22)) {
+            newTab(page: .document(path), display: .edit, openerID: selectedID)
+        }
+    }
+
     /// 打开文稿里的链接。指向别的文稿时按设置在新标签页或当前标签页打开；长按菜单里可以指定（inNewTab）。
     func openMarkdownLink(_ rawLink: String, fromDocument sourcePath: String, inNewTab: Bool? = nil) {
         let newTab = inNewTab ?? opensFileLinksInNewTab

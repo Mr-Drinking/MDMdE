@@ -217,6 +217,52 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         XCTAssertEqual(copied, "容器没了之前没存的字。\n")
     }
 
+    /// iCloud 用不了时锁住的文稿挡住文件操作（修复重构计划 3E-6 第 2 件）：iCloud 恢复以后它照旧锁着，删它所在的文件夹、
+    /// 关 iCloud 云盘都被挡下，原因是 iCloud 用不了，带着这一篇的路径；提示框的说明里有它的名字和 iCloud。
+    /// 在设置页里关 iCloud 云盘被挡下时，「打开这篇文稿」先收起设置，再切到开着它的标签页。
+    func testDocumentLockedWhileICloudWasUnavailableBlocksFileOperationsWithThatReason() async throws {
+        let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n"])
+        let (store, shared, win) = (device.store, device.shared, device.window)
+        let path = "iCloud:笔记/甲.md"
+        let dirty = try await open([path], in: win)[0]
+        let dirtyTab = try tabID(showing: path, in: win)
+        dirty.applyExternalBatchReplacement("iCloud断开前没存的字。")
+
+        makeICloudUnavailable(on: device)
+        try await waitUntil { dirty.detachment == .iCloudUnavailable && !store.isFile(path) }
+        // iCloud 恢复：文件列表里又有它了，这一篇照旧锁着（一旦断开就不再接上）
+        device.containerBox.value = device.containerURL
+        device.iCloudSync.refreshContainer()
+        try await waitUntil { store.isFile(path) }
+        XCTAssertEqual(dirty.detachment, .iCloudUnavailable)
+
+        // 删它所在的文件夹：挡下
+        win.newTab(animated: false)
+        win.confirmDelete(PendingDeleteRequest(paths: ["iCloud:笔记"], isPermanentFallback: false))
+        try await waitUntil { win.pendingErrorAlert?.title == "删除失败" }
+        let alert = try XCTUnwrap(win.pendingErrorAlert)
+        XCTAssertEqual(alert.blockingDocument, path)
+        XCTAssertTrue(alert.message.contains("“甲.md”"), alert.message)
+        XCTAssertTrue(alert.message.contains("iCloud用不了"), alert.message)
+        XCTAssertTrue(store.isFile(path), "被挡下时还没动文件")
+        win.pendingErrorAlert = nil
+
+        // 在设置页里关 iCloud 云盘：同样挡下，带着这一篇和原因
+        win.activeSheet = .settings
+        let error = await shared.disableICloudDrive()
+        let blocked = try XCTUnwrap(error as? FileOperationBlocked)
+        XCTAssertEqual(blocked.blockedBy?.path, path)
+        XCTAssertEqual(blocked.blockedBy?.reason, .iCloudUnavailable)
+        XCTAssertTrue(store.isICloudContainerAvailable)
+        // 设置页提示框上的「打开这篇文稿」：先收起设置，再切到开着它的标签页
+        win.openBlockingDocument(path)
+        XCTAssertNil(win.activeSheet, "设置页先收起")
+        XCTAssertEqual(win.selectedID, dirtyTab)
+        XCTAssertTrue(win.documentSession(for: path) === dirty)
+        XCTAssertEqual(dirty.currentText, "iCloud断开前没存的字。")
+        XCTAssertFalse(dirty.isClosed)
+    }
+
     // MARK: - 换 Apple 账号
 
     /// 换账号：旧账号的会话一个不留。有改动的另存一份到本机「外部文稿」再放弃，原路径上的文件不动，提示一次；

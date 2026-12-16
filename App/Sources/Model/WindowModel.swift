@@ -470,6 +470,12 @@ final class WindowModel {
         pendingErrorAlert = PendingErrorAlert(title: title, message: message)
     }
 
+    /// 文件操作出错时提示。被打开着的文稿挡下的（`FileOperationBlocked.unsaved`），说明按原因写，
+    /// 提示框记着挡住它的那一篇，多一个「打开这篇文稿」（`openBlockingDocument`，修复重构计划 3E-6 第 2 件）。
+    func showFileOperationError(title: String, _ error: Error) {
+        pendingErrorAlert = PendingErrorAlert(title: title, fileOperationError: error)
+    }
+
     // MARK: 文件夹与收藏
 
     func isLocationSectionExpanded(_ section: WorkspaceSection) -> Bool {
@@ -682,7 +688,7 @@ extension WindowModel {
             } catch {
                 isPresentingShareSheet = false
                 if pendingErrorAlert == nil {
-                    showError(title: "无法共享", message: error.localizedDescription)
+                    showFileOperationError(title: "无法共享", error)
                 }
             }
         }

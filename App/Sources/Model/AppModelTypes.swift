@@ -180,8 +180,9 @@ struct PendingMissingLink: Identifiable, Equatable {
 /// 关标签页或切走文稿时这一篇离不开（改动存不进原件、有冲突没处理、原件已在别处被删、iCloud 用不了）：
 /// 问另存一份、放弃改动（没有改动时是直接离开）还是取消。
 struct PendingUnsavedClose: Identifiable {
-    /// 离不开的原因，补救框按它给文案和按钮。
-    enum Reason: Equatable {
+    /// 离不开的原因，补救框按它给文案和按钮。文件操作被这篇文稿挡下时也带着它（`FileOperationBlocked.unsaved`，
+    /// 修复重构计划 3E-6 第 2 件），所以不随 App 默认隔离在主线程上，哪个线程都能读。
+    nonisolated enum Reason: Equatable, Sendable {
         /// 改动存不进原件（原件暂时用不了、没有权限、磁盘满）。
         case saveFailed
         /// 这篇文稿有冲突还没处理。`hasLocalChanges` 为假时本机没有要保住的改动，可以直接离开，各个版本都留在磁盘上。
@@ -203,6 +204,21 @@ struct PendingErrorAlert: Identifiable, Equatable {
     let id = UUID()
     let title: String
     let message: String
+    /// 文件操作被打开着的文稿挡下时，挡住它的那一篇（`FileOperationBlocked.unsaved`）：提示框上多一个「打开这篇文稿」
+    /// （`WindowModel.openBlockingDocument`，修复重构计划 3E-6 第 2 件）。它在别处被改名时跟着改（`rewriteWindowReferences`）。
+    var blockingDocument: String? = nil
+}
+
+extension PendingErrorAlert {
+    /// 文件操作出错的提示框，说明用错误自己的文字。被打开着的文稿挡下的（`FileOperationBlocked.unsaved`）说明按原因写，
+    /// 还记着挡住它的那一篇（主界面的提示框和设置页里关 iCloud 云盘的提示框共用，修复重构计划 3E-6 第 2 件）。
+    init(title: String, fileOperationError error: Error) {
+        self.init(
+            title: title,
+            message: error.localizedDescription,
+            blockingDocument: (error as? FileOperationBlocked)?.blockedBy?.path
+        )
+    }
 }
 
 /// 系统文件选择器的用途。打开是原地读写原件，导入是拷进 App（作者定，2026-12-12）。

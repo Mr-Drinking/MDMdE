@@ -751,6 +751,10 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 - **看到但没有改的**（读代码推出来的，**未验证**）：iCloud 在 App 运行中变成不可用（比如在「设置」里退出了 iCloud）时，
   `pruneStaleICloudTabs` 把索引里已经没有的云端文稿换成起始页，换之前不看会话有没有没保存的改动，换完以后这个会话没有标签页指着。
   这时开着的补救框不收，留着还能另存。真机上这种时候系统会不会直接结束 App 没有查过。
+- **标签页自己记的路径**（前进后退记录、路径「前进」栈）怎么跟着变，随后收成了 `MarkdownCore.BrowserTab` 上的三个方法（`18556df`）：
+  `rewriteDocumentPaths` 按映射改，`replaceDocumentsWithStartPage` 把不在了的文稿换成起始页，`removeDocuments` 再加上从「前进」栈里去掉。
+  `BrowserTab` 和它用到的三个类型一起从 App 搬进了包里，存进偏好的格式没变（`WindowModelTests.testSavedTabFormatStaysReadable` 钉着）。
+  以后标签页里再记别的路径，改这三个方法，不要回到 `WindowModel+Persistence.swift` 里逐处写循环。
 - **验证状态**：新增 7 条用例（`WindowPendingRequestTests`），旧实现上 6 条失败、「不管」的那一条通过；`MDMdEModelTests` 144 项通过（iPhone 13 mini，iOS 27.3 模拟器）。
   两个窗口的情形只有模型层的用例，界面测试开不了第二个窗口，**没有在界面上看过**；真机**未验证**。
 

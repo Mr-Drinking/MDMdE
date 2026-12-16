@@ -115,7 +115,7 @@
 | [x] | **2C** | 脚手架脚本、Exhibit B 误报、`--check` 入口与测试有效性修复 | 1 | `27dbb9d`（2026-12-16）。`MarkdownCore` 243/243、`MDMdEModelTests` 119/119（iPhone 13 mini，iOS 27.3 模拟器）、`cla.test.mjs` 12/12、`third-party-notices.test.mjs` 9/9，`node scripts/third-party-notices.mjs --check` 通过（预览页 82、语言服务 27 个组件），整包构建（含 UI 测试目标）零警告。两个 JS 构建按新生成器重跑，`dist/` 一字未变（`LC_ALL=da_DK.UTF-8` 下也一样）。新用例对照旧写法都失败：在新脚本上换回旧的 Exhibit B 正则、OFL-1.1 放回通用白名单、入口按 `path.resolve` 比、不带语言环境的 `localeCompare`、去掉人工确认表；`f22f4d6` 的 `cla.mjs` 配改后的用例在 `HTTP 404` 处失败（配原用例照样通过）；去掉 `isSafeHref` 的控制符检查、去掉粘贴门控的 `!isFileReference` 也都失败。没有界面改动；`verify.mjs` 和语言服务的两套测试没有重跑（没改 `src/`），Release 包没有抽查（没改工程和产物）。施工时和计划写法不同的几处见 2C 小节开头 |
 | [x] | **3A** | 重构拆分 `DocumentSession.swift`（基线 1,831 行，`ff78a0d` 时 1,952 行） | 1 | `33a81c1`，补修 `63164ad`，各窗口状态收成结构体 `717116f`（2026-12-16）。拆之前 2,050 行，拆成 `DocumentSession.swift`（1,376 行，`717116f` 后 1,397 行）、`DocumentSession+Conflict.swift`（280 行）、`DocumentSessionPool.swift`（429 行），副本命名和文件名时间戳下沉到 `MarkdownCore`（`BackupFileName`、`FileNameTimestamp`）。`MarkdownCore` 259/259（新增 16 条）、`MDMdEModelTests` 连跑 3 轮 354/354（每轮 118 条，iPhone 13 mini，iOS 27.3 模拟器；比 2C 少的一条搬进了包里），整包构建（含 UI 测试目标）零警告，Release 配置的模拟器构建通过、零警告。不改外部行为：按原文顺序和缩进逐行比对过，会话池 429 行里 424 行、冲突文件 280 行里 261 行、核心文件 1,376 行里 1,287 行与拆之前逐字相同，其余是 3A 小节开头列的改动。补修 `63164ad` 把 `33a81c1` 里放宽过头的三个符号收回私有（见 3A 小节开头）。**`717116f`（作者定做）**：会话替每个窗口记的十个集合收成一张表 `windows: [UUID: WindowState]`，先补 11 条多窗口用例（旧实现上 10 条通过，「只留下滚动位置的窗口」那条失败，新实现上全过）；`MDMdEModelTests` 连跑 2 轮 258/258（每轮 129 条），界面回归用例五条通过（iPhone 13 mini 上 `testOverviewReordersAcrossRowsAndKeepsSelection`、`testRotateWhileTypingKeepsContent`，`iPad Air 13-inch (M4)` 上 `testSwitchingBetweenEditAndSplitTabsOfSameDocument`、`testBothPanesDriveChromeAndSplitIsOmittedFromWideMenu`、`testIPadLandscapeSplitPreviewAfterKeyboardAndFindDoesNotCrash`），Debug、Release 模拟器构建零警告；iPad 上两个窗口同开一篇文稿没有在界面上看过，记进第六节。没有界面改动；`verify.mjs`、语言服务的测试、UI 回归用例没有重跑（没改 `src/` 和界面），Release 包里的资源没有抽查（没改工程和产物）。没有新的真机项，第六节里双真机冲突那几项仍未验证。施工时和计划写法不同的几处见 3A 小节开头 |
 | [x] | **3B** | 重构拆分 `AppModel.swift`（基线 4,126 行，`ff78a0d` 时 4,328 行） | 1–2 | `d467a11`（2026-12-16）。拆之前 4,339 行，拆成八个文件：`AppModelTypes.swift`（378 行）、`SharedAppStore.swift`（1,041 行）、`WindowModel.swift`（711 行）和它的五个扩展文件 `+Tabs`（290 行）、`+Navigation`（662 行）、`+Search`（330 行）、`+FileOperations`（720 行）、`+Persistence`（371 行）。`MDMdEModelTests` 137/137（新增 8 条 `WindowModelTests`，在拆之前的实现上全部通过；拆完当时另连跑过 2 轮 274/274），界面回归用例四条通过（`testOverviewReordersAcrossRowsAndKeepsSelection`、`testRenameRightAfterCreateKeepsLatestText`、`testFilePanelContextShareAndPlusMenuCreatePrompt`、`testFolderShareCanBeReopenedAfterDismissal`），都在 iPhone 13 mini（iOS 27.3 模拟器）上；Debug（含 UI 测试目标）、Release 模拟器构建从头构建，零警告。不改外部行为：按行比对，新文件合计 4,503 行里 4,332 行与拆之前逐字相同，其余是文件头、`import`、分节标记和 3B 小节开头列的改动。带不变量的窗口状态仍然私有，放宽成 `internal` 的只有四个后台任务的句柄和一个只读查询。`SharedAppStore.swift` 没有再拆（原因见 3B 小节）。没有界面改动；`MarkdownCore`、`verify.mjs`、语言服务的测试没有重跑（没改包和 `src/`），iPad 上没有跑，Release 包里的资源没有抽查（没改工程和产物）。改了写法的三处记进了第六节，真机未验证 |
-| [ ] | **3C** | 查清各弹窗记的路径在改名、删除时怎么跟，跟着路径改标签页的重复循环收成 `BrowserTab` 上的方法（原 3D-1） | 1–2 | 作者 2026-12-16 定：提到拆 `WorkspaceStore` 之前做。先查清，查出问题先写用例复现再修，修和收方法分开提交，见 3C 小节 |
+| [x] | **3C** | 查清各弹窗记的路径在改名、删除时怎么跟，跟着路径改标签页的重复循环收成 `BrowserTab` 上的方法（原 3D-1） | 1–2 | 修 `faaab84`，收方法 `18556df`（2026-12-16）。**查清**：补救框开着时文稿被删，改动没有丢（删除前会话已经存好关掉），但补救框不收，再点「存一份」什么都不做也不提示；另外复现了两处会做错对象的（删除确认框删掉替换进来的那一篇、移除确认框移掉顶了名字的另一个外部文件夹）。**修**：改名、删除、关 iCloud 广播进来时，问的是这些路径的确认框和补救框一起收起；每个字段怎么定的见 3C 小节的表。新增 7 条用例，旧实现上 6 条失败、「不管」的那一条通过。**收方法**：八处循环收成 `BrowserTab` 上的三个方法，`BrowserTab` 等四个类型下沉到 `MarkdownCore`，存取格式没变；先补 7 条用例，在收之前的实现上全部通过，包里另加 9 条。`MarkdownCore` 268/268、`MDMdEModelTests` 151/151（iPhone 13 mini，iOS 27.3 模拟器）；界面回归用例 `testRenameRightAfterCreateKeepsLatestText`（iPhone 13 mini 和 `iPad Air 13-inch (M4)`）、`testFilePanelContextShareAndPlusMenuCreatePrompt`、`testOverviewReordersAcrossRowsAndKeepsSelection`、`testNamingAlertWithSoftwareKeyboardAtMediumHeight`（iPhone 13 mini）通过；Debug（含 UI 测试目标）、Release 模拟器构建从头构建，零警告，Release 包抽查通过。没有界面改动；`verify.mjs`、语言服务的测试没有重跑（没改 `src/`）。两个窗口的情形只有模型层的用例，界面测试开不了第二个窗口，没有在界面上看过，记进第六节；真机未验证。看到但没有改的一处（`pruneStaleICloudTabs`，未验证）见 3C 小节 |
 | [ ] | **3D** | 重构拆分 `WorkspaceStore.swift`（3,657 行；原 3C） | 1 | Q3 已定立即拆；作者 2026-12-16 改到 3C 之后 |
 | [ ] | **3E** | 拆完以后的结构收尾（候选，3B 施工时记下；原 3D-2 和几处小的重复）：`SharedAppStore` 里云端桥接的状态 | 每项 1 | 作者未定做不做。建议 3E-1 单独立项，见 3E 小节 |
 | [ ] | **4** | 将预览前端从 `spikes/02-preview-web` 迁入 `Web/Preview/` 并改白名单输出 | 1–2 | Q9 已定 |
@@ -412,8 +412,33 @@
 #### 3C. 查清各弹窗记的路径，跟着路径改标签页的循环收成 `BrowserTab` 上的方法（原 3D-1）
 
 > 2026-12-16，3B 施工时通读 `AppModel.swift` 记下的，原是候选的 3D-1；作者同日定提到拆 `WorkspaceStore` 之前做。
-> 提前的理由：这一项和后面的 3D、3E 里，只有它可能查出用户看得见的问题，而且在 1B 管的离开保护旁边；拆 `WorkspaceStore` 只是为了好读，晚做没有代价。两者改的文件不重合（这里是 `WindowModel+Persistence.swift`、`AppModelTypes.swift`，3D 只改 `WorkspaceStore.swift`），先做哪个都不妨碍另一个。
+> 提前的理由：这一项和后面的 3D、3E 里，只有它可能查出用户看得见的问题，而且在 1B 管的离开保护旁边；拆 `WorkspaceStore` 只是为了好读，晚做没有代价。两者改的文件不重合（这里是 `WindowModel+Persistence.swift`、`AppModelTypes.swift`，3D 只改 `WorkspaceStore.swift`），先做哪个都不妨碍另一个。实际还改了 `WindowModel+Navigation.swift`（`resolveUnsavedClose`）和 `MarkdownCore`，`WorkspaceStore.swift` 没有碰。
 > 先查清、后收方法。查出真问题要改行为的，先写用例复现再修，和收方法分开提交；收方法是改写法，不是搬代码，先补用例、在旧实现上跑通再改。下面的函数名、行数以 `c34e5dd` 为准。
+
+- **结论（2026-12-16，已完成，修 `faaab84`，收方法 `18556df`）**：先查清，查出来三处会做错对象或让人误会，先写用例复现再修；然后把循环收成 `BrowserTab` 上的三个方法，类型连同方法下沉到 `MarkdownCore`。施工时定下、和下文写法不同或多出来的几处：
+  - **下面那个「可能出问题的例子」查清了，结果和推的不一样。** 补救框开着时文稿在另一个窗口里被删，会话不是被 `pruneAllUnusedSessions()` 修剪掉的：删除、替换、移除外部文件夹、关 iCloud 云盘都先经 `withClosedDocuments` 把会话存好关掉，存不进就挡住这次操作。所以走到 `broadcastDeletedPrefix` 时改动已经存进原件（原件随后进了「最近删除」），没有丢。留下的问题是补救框不收：再点「存一份到斟酌里」什么都不做也不提示。换 Apple 账号是例外，旧账号的会话存不进就直接放弃（`forceCloseOrDiscard`，原来就这样定的）。
+  - **用例另外复现了两处会做错对象的**：删除确认框开着，另一个窗口把同名文稿移进来替换掉它问的那一篇，再点「删除」删掉的是刚移进来的那一篇；两个同名的外部文件夹，「移除」确认框开着，另一个窗口先移除了它，剩下的顶了它的名字，再点「移除」移掉的是另一个文件夹。两处的共同点是旧路径马上被另一个项目占了。
+  - **每个字段怎么定的**（下文的清单漏了 `pendingRemoveWorkspace`、`pendingDeleteAppFolder`、`fileImporterRequest`、`quickLookURL`、`searchHits`，一并定了）：
+
+    | 字段 | 改名、移动 | 删除、被替换、关 iCloud | 理由 |
+    | --- | --- | --- | --- |
+    | `pendingUnsavedClose` | 收起（原有） | **收起（新）** | 重试按旧路径核对；删除前会话已经存好关掉，补救框没有对象了 |
+    | `renameRequest`、`pendingDeleteRequest`、`pendingDeleteAppFolder`、`pendingRemoveWorkspace` | **收起（新）** | **收起（新）** | 问的是一个现有的项目，标题或说明里写着名字；项目变了这次提问作废，不让它落到占了旧路径的别的项目上 |
+    | `pendingMoveConflict` | **收起（新）** | **收起（新）** | 只看要移的项目和要移进去的文件夹；目标里那个同名的没了不收，回答时移动会按当时的情况重新判断 |
+    | `pendingConflictReloadPath`、`pendingUTF8ConvertPath`、`activeSheet`、`pendingActiveSheet`、`fileClipboard`、`lastOpenedFolder` | 跟着改（原有） | 收起或清掉（原有） | 标题里不带名字，换个路径照样成立 |
+    | `createItemRequest`、`fileImporterRequest` | 不管 | 不管 | 回答时按当时的文件列表找目标文件夹，没了就报「新建文稿失败」「导入失败」，不会把删掉的文件夹建回来；系统的文件选择器也不由我们从底下收走 |
+    | `pendingMissingLocalLink`、`pendingGlobalReplace` | 不管 | 不管 | 链接：打开前核对文件还在，新建按完整路径建（本来就会补建中间的文件夹）。替换：确认时逐篇重新找、重新数，找不到的跳过 |
+    | `revealTarget`、`pendingFindPath`、`quickLookURL`、`searchHits`、`fileTreeHighlight` | 不管 | 不管 | 前两个只留一小会儿，用的时候核对过；快速查看拿的是文件地址，交给系统；搜索结果和高亮打开前核对文件还在 |
+
+    「收起」的实现是 `WindowModel+Persistence.swift` 的 `dismissRequests(about:)`，改名、删除、关 iCloud 三处广播进来时各调一次。规则也记在 `docs/decisions.md` ADR-007「2026-12-16 补：等用户回答的请求里记的路径」。
+  - **`resolveUnsavedClose` 选了另存却取不到会话时报「无法另存」并停下**，不再悄悄接着关标签页。按上表正常走不到这里，是堵口子。
+  - **收成三个方法**（`MarkdownCore/BrowserTab.swift`）：`rewriteDocumentPaths(_:)` 按映射改前进后退记录和「前进」栈里的路径；`replaceDocumentsWithStartPage(where:)` 把记录里符合条件的文稿换成起始页，返回有没有换掉的；`removeDocuments(where:)` 是前者再加上从「前进」栈里去掉。下文说的八处「换成起始页」和四处「改路径」都改成调它们；`pruneStaleICloudTabs` 对记录和「前进」栈用的条件不一样，`savedTabs(in:store:)` 不清「前进」栈，这两处用 `replaceDocumentsWithStartPage`。本窗口标签页的循环（顺带作废旧截图）和「最近关闭」的清理在 `WindowModel+Persistence.swift` 里各收成一个私有函数。这个文件从 401 行减到 317 行。
+  - **类型下沉了**：`DocDisplay`、`TabPage`、`TabHistoryEntry`、`BrowserTab` 从 `AppModelTypes.swift` 搬到 `Packages/MarkdownCore/Sources/MarkdownCore/BrowserTab.swift`，除了加 `public` 和下面两点，逐字照搬。存进偏好的格式没变，App 侧有用例钉着（`testSavedTabFormatStaysReadable`：现在的格式、更早只存页面的格式、读不出来的记录）。
+    - `historyEntries`、`historyIndex` 改成只读（`public private(set)`）：「至少有一页、位置在范围里」原来只靠初始化器保证，外面可以直接赋值；循环收走以后外面不用再赋值了。
+    - `savedTabs(in:store:)` 里「记录为空就补一个起始页」「把位置夹回范围」两句删了：解码出来的标签页都经过初始化器，这两句走不到。
+    - 多了一个常量 `TabHistoryEntry.startPage`（起始页、显示方式是编辑），顶替原来各处重复写的那一句。
+  - **看到但没有改的**（读代码推出来的，**未验证**）：iCloud 在 App 运行中变成不可用时，`pruneStaleICloudTabs` 把索引里已经没有的云端文稿换成起始页，换之前不看会话有没有没保存的改动，换完以后这个会话没有标签页指着；这时开着的补救框不收，留着还能另存。真机上这种时候系统会不会直接结束 App 没有查过。要不要处理由作者定。
+  - **用例**：修之前 7 条（`WindowPendingRequestTests`，旧实现上 6 条失败，「不管」的那一条通过）；收方法之前 7 条（`WindowModelTests`「跟着路径改标签页」一节：改名、删除、关 iCloud、状态落定后清理、冷启动清洗、恢复时换旧路径、存取格式，在收之前的实现上全部通过，收完也全部通过），包里 9 条（`BrowserTabTests`）。下文问的「关 iCloud、状态落定后清理对标签页和『最近关闭』的效果有没有用例」：原来没有，这次补了。
 
 - **先查清：各个等用户回答的请求里记的路径，改名和删除管的不是同一批**（现状已核对，是不是问题未核对）。
   - 改名（`rewriteWindowReferences`）管：标签页与「最近关闭」的记录和前进栈、`lastOpenedFolder`、`pendingUnsavedClose`（收起）、`pendingConflictReloadPath`、`pendingUTF8ConvertPath`、`fileClipboard`、`activeSheet`、`pendingActiveSheet`。
@@ -634,4 +659,9 @@ xcodebuild -scheme MDMdE -xcconfig /path/to/Testing.xcconfig \
   - 退出 App 再打开，标签页、选中的那一个、「最近关闭」都还在；期间在别处删掉其中一篇，那一页换成起始页并提示一次，再打开不重复提示。
   - 文件列表里剪切后「在此处粘贴」只能粘一次，拷贝的可以连着粘；剪切的项目被改名后仍能粘贴，被删掉后「在此处粘贴」不再出现。
   - 外部文稿有没保存的改动时连着关几个标签页，存盘期间常驻文件面板不弹出来，存不进时补救框照常弹。
+- [ ] 3C：iPad 上开两个窗口（模拟器上只有模型测试，界面测试开不了第二个窗口）：
+  - 窗口一长按一篇文稿点「删除」，确认框先不答；到窗口二把这篇改名，或者删掉，或者从别的文件夹移一篇同名的进来选「替换」。回到窗口一，确认框应当已经自己收起，文件列表是改过以后的样子。「重新命名」的输入框、「移除」外部文件夹的确认框、移动时「已存在」的询问框同样各看一遍。
+  - 确认框自己收起以后，窄屏的常驻文件面板、键盘和别的弹窗照常（不卡住、不留一层灰）。带输入框的「重新命名」收起时键盘跟着收。
+  - 窗口一在一篇有冲突的文稿上换文稿，补救框先不答；到窗口二打开这一篇，处理掉冲突，再把它删掉。回到窗口一，补救框应当已经收起，这一页是起始页。
+  - 「新建文稿」的命名框开着时，在窗口二把目标文件夹删掉：命名框不收（有意的），点「创建」报「新建文稿失败」，被删的文件夹没有被建回来。
 - [ ] 归档正式 `.ipa`，解包确认不含 `samples/`、`demo.html`、`THIRD-PARTY-NOTICES.md`（阶段 4 后另确认 `dist/` 仅含白名单文件）。

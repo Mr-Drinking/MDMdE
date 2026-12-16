@@ -94,11 +94,11 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         try XCTUnwrap(window.tabs.first { $0.documentPath == path }?.id)
     }
 
-    /// 「外部文稿」里另存的「原名 (未保存的改动 时间)」。
+    /// 「外部文稿」里另存的「原名 (未保存的更改 时间)」。
     private func unsavedCopies(of stem: String, in store: WorkspaceStore) -> [URL] {
         let folder = store.externalDocumentsFolderURL
         let items = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        return items.filter { $0.lastPathComponent.hasPrefix("\(stem) (未保存的改动 ") }
+        return items.filter { $0.lastPathComponent.hasPrefix("\(stem) (未保存的更改 ") }
     }
 
     /// 让容器解析不出来，再重新连接一次：iCloud 落定成用不了。
@@ -414,7 +414,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
             ["甲存不进的字。\n"]
         )
         XCTAssertEqual(try String(contentsOf: originalURL, encoding: .utf8), "甲的原文\n", "不按原路径写盘")
-        try await waitUntil { win.pendingErrorAlert?.title == "没存进去的改动已另存" }
+        try await waitUntil { win.pendingErrorAlert?.title == "未保存的更改已另存" }
         let notice = try XCTUnwrap(win.pendingErrorAlert)
         XCTAssertTrue(notice.message.contains("“甲.md”"), notice.message)
     }

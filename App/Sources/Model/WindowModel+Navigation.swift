@@ -632,7 +632,7 @@ extension WindowModel {
             return
         }
 
-        // 先把常驻文件面板钉在当前状态，再收键盘：收键盘会让面板弹出来，这时要问「改动存不进」，
+        // 先把常驻文件面板钉在当前状态，再收键盘：收键盘会让面板弹出来，这时要问「更改存不进」，
         // 弹框会挂到正在弹出的面板上，弹不出来，面板也跟着不见（0.2.3 验收 4.6，iPhone 竖屏）
         beginSettlingTabs(ids)
         dismissKeyboard()
@@ -681,16 +681,16 @@ extension WindowModel {
                 guard let session = sessions.existingSession(for: request.path) else {
                     showError(
                         title: "无法另存",
-                        message: "“\(WorkspacePath.name(of: request.path))”已经关闭，没有可以另存的改动。"
+                        message: "“\(WorkspacePath.name(of: request.path))”已经关闭，没有可以另存的更改。"
                     )
                     return
                 }
                 guard let copyName = await session.saveCopyOfCurrentText(into: store.externalDocumentsFolderURL) else {
-                    showError(title: "无法另存", message: "没能把改动存进“外部文稿”，请检查磁盘空间后再试。标签页没有关。")
+                    showError(title: "无法另存", message: "没能把更改存进“外部文稿”，请检查磁盘空间后再试。标签页没有关。")
                     return
                 }
                 await store.rescanAllWorkspacesAsync()
-                showToast("改动已另存为“外部文稿”里的“\(copyName)”")
+                showToast("更改已另存为“外部文稿”里的“\(copyName)”")
             }
             let usedByOtherWindow = shared.registeredWindows.contains { win in
                 win !== self && win.tabs.contains { $0.documentPath == request.path }

@@ -725,7 +725,7 @@ private struct WindowModals: ViewModifier {
                             model.resolveUnsavedClose(request, keepCopy: true)
                         }
                     }
-                    Button("放弃改动", role: .destructive) {
+                    Button("放弃更改", role: .destructive) {
                         if let request = model.pendingUnsavedClose {
                             model.resolveUnsavedClose(request, keepCopy: false)
                         }
@@ -798,30 +798,30 @@ private struct WindowModals: ViewModifier {
         return "“\(WorkspacePath.name(of: pending.conflict.existingPath))”已存在"
     }
 
-    /// 关标签页或切走文稿时这一篇离不开：标题和说明按原因写，没有改动的冲突不说成「改动存不进」。
+    /// 关标签页或切走文稿时这一篇离不开：标题和说明按原因写，没有改动的冲突不说成「更改存不进」。
     private var unsavedCloseTitle: String {
         guard let pending = model.pendingUnsavedClose else { return "" }
         let name = WorkspacePath.name(of: pending.path)
         switch pending.reason {
-        case .saveFailed: return "改动存不进“\(name)”"
+        case .saveFailed: return "更改存不进“\(name)”"
         case .conflict: return "“\(name)”在别处被修改了"
         case .deletedRemotely: return "“\(name)”已在别处被删除"
-        case .iCloudUnavailable: return "iCloud用不了，改动存不进“\(name)”"
+        case .iCloudUnavailable: return "iCloud用不了，更改存不进“\(name)”"
         }
     }
 
     private var unsavedCloseMessage: String {
         switch model.pendingUnsavedClose?.reason {
         case .saveFailed, nil:
-            "原文件可能暂时用不了，或者没有写入权限。可以把这次的改动另存一份放进“外部文稿”再离开。"
+            "原文件可能暂时用不了，或者没有写入权限。可以把这次的更改另存一份放进“外部文稿”再离开。"
         case .conflict(hasLocalChanges: true):
-            "冲突还没处理，这次的改动存不进原文件。可以把改动另存一份放进“外部文稿”再离开，也可以取消，留在这里处理冲突。"
+            "冲突还没处理，这次的更改存不进原文件。可以把更改另存一份放进“外部文稿”再离开，也可以取消，留在这里处理冲突。"
         case .conflict(hasLocalChanges: false):
-            "冲突还没处理。本机没有未保存的改动，可以先离开，各个版本都留在磁盘上，下次打开时再处理；也可以取消，留在这里处理冲突。"
+            "冲突还没处理。本机没有未保存的更改，可以先离开，各个版本都留在磁盘上，下次打开时再处理；也可以取消，留在这里处理冲突。"
         case .deletedRemotely:
-            "原文件已经不在了，这次的改动存不回去。可以把改动另存一份放进“外部文稿”再离开。"
+            "原文件已经不在了，这次的更改存不回去。可以把更改另存一份放进“外部文稿”再离开。"
         case .iCloudUnavailable:
-            "这次的改动存不回原文件，iCloud恢复以后也不会再写回去。可以把改动另存一份放进“外部文稿”再离开。"
+            "这次的更改存不回原文件，iCloud恢复以后也不会再写回去。可以把更改另存一份放进“外部文稿”再离开。"
         }
     }
 }
@@ -942,7 +942,7 @@ private struct WindowSecondaryModals: ViewModifier {
                     }
                 }
             } message: {
-                Text("这会切换为磁盘上的版本，当前未保存的改动会自动另存为“冲突副本”。")
+                Text("这会切换为磁盘上的版本，当前未保存的更改会自动另存为“冲突副本”。")
             }
             .confirmationDialog(
                 "转为UTF-8并编辑？",

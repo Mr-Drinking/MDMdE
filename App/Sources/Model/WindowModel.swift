@@ -227,7 +227,7 @@ final class WindowModel {
     var pendingConflictReloadPath: String?
     /// 文稿内非 UTF-8「转为 UTF-8 并编辑」确认弹窗目标路径（挂在 WindowModals）。
     var pendingUTF8ConvertPath: String?
-    /// 关外部文稿的标签页前正在存盘：存不进时紧接着要问「改动存不进」，这段时间常驻文件面板不随键盘收起而弹出
+    /// 关外部文稿的标签页前正在存盘：存不进时紧接着要问「更改存不进」，这段时间常驻文件面板不随键盘收起而弹出
     private(set) var isSavingBeforeClose = false
     /// 系统共享表单正在准备或显示：钉住窄屏常驻文件面板，免得共享扩展里弹键盘把面板和共享表单一起带走。
     private(set) var isPresentingShareSheet = false

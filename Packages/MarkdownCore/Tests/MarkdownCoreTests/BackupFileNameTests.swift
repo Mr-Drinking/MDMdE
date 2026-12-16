@@ -53,7 +53,7 @@ final class BackupFileNameTests: XCTestCase {
     func testUnsavedCopyName() {
         XCTAssertEqual(
             BackupFileName.unsavedCopy(stem: "审计", stamp: stamp, ext: ".md"),
-            "审计 (未保存的改动 20261216-093005)"
+            "审计 (未保存的更改 20261216-093005)"
         )
     }
 
@@ -125,8 +125,8 @@ final class BackupFileNameTests: XCTestCase {
     /// 原名是空的（比如只有扩展名的文件）：只用后缀，去掉开头的空格。
     func testEmptyStemUsesSuffixAlone() {
         XCTAssertEqual(
-            BackupFileName.boundedBaseName(stem: "", suffix: " (未保存的改动 \(stamp))", ext: ".md"),
-            "(未保存的改动 \(stamp))"
+            BackupFileName.boundedBaseName(stem: "", suffix: " (未保存的更改 \(stamp))", ext: ".md"),
+            "(未保存的更改 \(stamp))"
         )
     }
 

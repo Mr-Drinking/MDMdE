@@ -21,9 +21,9 @@ public enum BackupFileName {
         return boundedBaseName(stem: stem, suffix: " (冲突副本 \(labelPart) \(stamp))", ext: ext)
     }
 
-    /// 关页时改动存不进原件、另存的那一份：`<原名> (未保存的改动 <时间>)`。
+    /// 关页时改动存不进原件、另存的那一份：`<原名> (未保存的更改 <时间>)`。
     public static func unsavedCopy(stem: String, stamp: String, ext: String) -> String {
-        boundedBaseName(stem: stem, suffix: " (未保存的改动 \(stamp))", ext: ext)
+        boundedBaseName(stem: stem, suffix: " (未保存的更改 \(stamp))", ext: ext)
     }
 
     /// 清理备份文件名中的路径分隔符、控制符与换行（设备名里组合表情的零宽连接符留着），并按字符边界截断至给定 UTF-8 字节上限。

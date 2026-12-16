@@ -303,7 +303,7 @@ final class DocumentSessionTests: XCTestCase {
 
         let savedName = await session.saveCopyOfCurrentText(into: folder)
         let name = try XCTUnwrap(savedName)
-        XCTAssertTrue(name.hasPrefix("审计 (未保存的改动 "), name)
+        XCTAssertTrue(name.hasPrefix("审计 (未保存的更改 "), name)
         XCTAssertTrue(name.hasSuffix(".md"), name)
         XCTAssertEqual(try String(contentsOf: folder.appending(path: name), encoding: .utf8), "存不进原件的改动。\n")
         _ = await session.closeDocument()
@@ -934,7 +934,7 @@ final class DocumentSessionTests: XCTestCase {
         try await waitUntil { !win.tabs.contains { $0.id == tabID } }
         XCTAssertTrue(session.isClosed)
         let copies = try FileManager.default.contentsOfDirectory(at: store.externalDocumentsFolderURL, includingPropertiesForKeys: nil)
-        let copy = try XCTUnwrap(copies.first { $0.lastPathComponent.hasPrefix("甲 (未保存的改动 ") })
+        let copy = try XCTUnwrap(copies.first { $0.lastPathComponent.hasPrefix("甲 (未保存的更改 ") })
         XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "未保存的内容。\n")
         XCTAssertFalse(win.recentlyClosed.contains { $0.documentPath == pathA })
         XCTAssertFalse(FileManager.default.fileExists(atPath: urlA.path))
@@ -1007,7 +1007,7 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: dirtyURL.path))
         let externalFolder = store.externalDocumentsFolderURL
         let copies = (try? FileManager.default.contentsOfDirectory(at: externalFolder, includingPropertiesForKeys: nil)) ?? []
-        XCTAssertFalse(copies.contains { $0.lastPathComponent.hasPrefix("改过 (未保存的改动 ") })
+        XCTAssertFalse(copies.contains { $0.lastPathComponent.hasPrefix("改过 (未保存的更改 ") })
     }
 
     func testSwitchTabDuringSaveDoesNotOverwriteNewTab() async throws {

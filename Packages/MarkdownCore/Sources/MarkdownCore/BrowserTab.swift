@@ -138,11 +138,12 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
 
     /// 按 `transform` 改这个标签页里记的路径：前进后退记录里的文稿和路径「前进」栈都改，显示方式、当前位置不动。
     /// `transform` 返回 nil 表示这个路径不用改。文稿、文件夹改名或移走以后用，把旧版本存下的路径换成现在的写法也用它。
-    public mutating func rewriteDocumentPaths(_ transform: (String) -> String?) {
+    /// 当前页已绑定会话时，调用方可直接指定它随会话去往的路径，历史中同名条目仍按路径处理。
+    public mutating func rewriteDocumentPaths(currentDocument: String? = nil, _ transform: (String) -> String?) {
         for index in historyEntries.indices {
-            if case .document(let path) = historyEntries[index].page, let next = transform(path) {
-                historyEntries[index].page = .document(next)
-            }
+            guard case .document(let path) = historyEntries[index].page else { continue }
+            let next = index == historyIndex ? currentDocument ?? transform(path) : transform(path)
+            if let next { historyEntries[index].page = .document(next) }
         }
         pathForwardStack = pathForwardStack.map { transform($0) ?? $0 }
     }
@@ -150,9 +151,11 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
     /// 把前进后退记录里符合条件的文稿换成起始页（显示方式回到编辑），当前位置不动；返回有没有换掉的。
     /// 路径「前进」栈不动。`isGone` 按记录的先后对每个文稿问一次。
     @discardableResult
-    public mutating func replaceDocumentsWithStartPage(where isGone: (String) -> Bool) -> Bool {
+    public mutating func replaceDocumentsWithStartPage(
+        preservingCurrentPage: Bool = false, where isGone: (String) -> Bool
+    ) -> Bool {
         var replaced = false
-        for index in historyEntries.indices {
+        for index in historyEntries.indices where !preservingCurrentPage || index != historyIndex {
             if case .document(let path) = historyEntries[index].page, isGone(path) {
                 historyEntries[index] = .startPage
                 replaced = true
@@ -164,8 +167,8 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
     /// 这些文稿、文件夹不在了（被删，或者所在的位置用不了了）：前进后退记录里的换成起始页，路径「前进」栈里的去掉。
     /// 返回前进后退记录里有没有换掉的。
     @discardableResult
-    public mutating func removeDocuments(where isGone: (String) -> Bool) -> Bool {
+    public mutating func removeDocuments(preservingCurrentPage: Bool = false, where isGone: (String) -> Bool) -> Bool {
         pathForwardStack.removeAll(where: isGone)
-        return replaceDocumentsWithStartPage(where: isGone)
+        return replaceDocumentsWithStartPage(preservingCurrentPage: preservingCurrentPage, where: isGone)
     }
 }

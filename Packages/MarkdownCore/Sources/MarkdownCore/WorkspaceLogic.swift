@@ -472,6 +472,14 @@ public enum WorkspacePathMigration {
         return nil
     }
 
+    /// 按原路径中的最长匹配前缀只改一次：A→B、B→C 时，A 不能因中间名又变成 C。
+    public static func rewritten(_ candidate: String, using mappings: [String: String]) -> String? {
+        for prefix in [candidate] + WorkspacePath.ancestors(of: candidate) {
+            if let target = mappings[prefix] { return rewritten(candidate, from: prefix, to: target) }
+        }
+        return nil
+    }
+
     /// 给定当前全部打开的会话路径集合，返回改名/移动前必须先保存并迁移的映射表 `[旧路径: 新路径]`。
     public static func affectedSessionMappings(
         sessionPaths: [String],

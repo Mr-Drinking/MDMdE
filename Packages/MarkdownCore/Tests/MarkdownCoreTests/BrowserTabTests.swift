@@ -9,6 +9,40 @@ import XCTest
 /// 标签页里记的路径怎么跟着文稿、文件夹的改名、移动、删除变（修复重构计划 3C）。
 /// 存进偏好的格式由 App 侧的 `WindowModelTests.testSavedTabFormatStaysReadable` 钉着。
 final class BrowserTabTests: XCTestCase {
+    func testBatchRewritePreservesOnlyCurrentOccurrenceOfTheSamePath() {
+        let a = "Device:Notes/a.md"
+        let b = "Device:Notes 2/a.md"
+        let mappings = ["Device:Notes": "Device:Notes 2", "Device:Notes 2": "Device:Notes 3"]
+        var tab = BrowserTab(page: .document(a), display: .edit)
+        tab.navigate(to: .document(b), display: .preview)
+        tab.navigate(to: .document(a), display: .split)
+        tab.rewriteDocumentPaths(currentDocument: a) { WorkspacePathMigration.rewritten($0, using: mappings) }
+        XCTAssertEqual(tab.historyEntries.map(\.page), [.document(b), .document("Device:Notes 3/a.md"), .document(a)])
+        XCTAssertEqual(tab.display, .split)
+        tab.replaceDocumentsWithStartPage(preservingCurrentPage: true) { $0 == a || $0 == b }
+        XCTAssertEqual(tab.historyEntries.map(\.page), [.startPage, .document("Device:Notes 3/a.md"), .document(a)])
+    }
+
+    func testCurrentPageFollowsItsSessionEvenWhenOpenedAtAnIntermediatePath() {
+        var tab = BrowserTab(page: .document("乙.md"), display: .preview)
+        tab.pathForwardStack = ["甲.md", "乙.md"]
+        tab.rewriteDocumentPaths(currentDocument: "丙.md") {
+            WorkspacePathMigration.rewritten($0, using: ["甲.md": "丙.md"])
+        }
+        XCTAssertEqual(tab.documentPath, "丙.md")
+        XCTAssertEqual(tab.display, .preview)
+        XCTAssertEqual(tab.pathForwardStack, ["丙.md", "乙.md"])
+        tab.removeDocuments(preservingCurrentPage: true) { _ in true }
+        XCTAssertEqual(tab.documentPath, "丙.md")
+        XCTAssertTrue(tab.pathForwardStack.isEmpty)
+    }
+
+    func testLongestOriginalPrefixWinsWithoutChaining() {
+        let moves = ["笔记": "旧笔记", "笔记/日记": "归档", "归档": "其他"]
+        XCTAssertEqual(WorkspacePathMigration.rewritten("笔记/日记/一.md", using: moves), "归档/一.md")
+        XCTAssertEqual(WorkspacePathMigration.rewritten("笔记/日记本", using: moves), "旧笔记/日记本")
+        XCTAssertNil(WorkspacePathMigration.rewritten("笔记本", using: moves))
+    }
 
     private func entry(_ page: TabPage, _ display: DocDisplay = .edit) -> TabHistoryEntry {
         TabHistoryEntry(page: page, display: display)

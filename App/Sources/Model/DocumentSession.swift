@@ -11,7 +11,7 @@
 //
 // 会话的状态（存储属性）全部在这个文件里；除了冲突标记 `hasExternalConflict`，也只在这个文件里改。另外两个文件：
 //   · DocumentSession+Conflict.swift：三个冲突处理入口的流程和冲突副本的读写；
-//   · DocumentSessionPool.swift：按路径索引会话的保活池。
+//   · DocumentSessionPool.swift：按会话ID保活，路径只是索引。
 
 import Foundation
 import MarkdownCore
@@ -24,8 +24,20 @@ struct SavedViewportSnapshot: Codable, Equatable {
     var scrollY: Double
 }
 
+typealias SessionID = UUID
+
+/// 每次移动都有独立凭据。连移时，先结束的扫描不能替后一次判删除或清理状态。
+struct ExternalDocumentMove {
+    let id = UUID()
+    let sessionID: SessionID
+    let oldPath: String
+    let newURL: URL
+    let sequence: UInt64
+}
+
 @Observable
 final class DocumentSession {
+    let id = SessionID()
     private(set) var logicalPath: String
     private(set) var isMarkdown: Bool
     let document: MarkdownDocument
@@ -43,15 +55,6 @@ final class DocumentSession {
     func matchesFile(at url: URL) -> Bool {
         if fileURL == url { return true }
         return WorkspaceStore.sameFile(fileURL, url)
-    }
-
-    /// 会话池按逻辑路径找会话时认不认 `url`：打开的就是那个文件（`matchesFile(at:)`）；或者它刚在「文件」App 里被改名、
-    /// 移走，还没迁到新路径，`url` 是它搬走之前的地址（`addressBeforeExternalMove`，修复重构计划 3E-6 第 3 件）。
-    /// 这一小段里旧路径又被别的文件占了也认，不专门处理。
-    func matchesFileOrAddressBeforeMove(at url: URL) -> Bool {
-        if matchesFile(at: url) { return true }
-        guard let before = addressBeforeExternalMove else { return false }
-        return before == url || WorkspaceStore.sameFile(before, url)
     }
 
     private(set) var isLoaded = false
@@ -89,16 +92,9 @@ final class DocumentSession {
     }
     /// 和原件断开了（原件在别处被删、iCloud 用不了），见 `detachment`。
     var isDetached: Bool { detachment != nil }
-    /// 在「文件」App 里（或另一台设备上）被改名、移走以后、迁到新路径之前，它搬走之前的地址；别的时候为 nil。
-    /// 迁移要等重新扫描完工作区（`SharedAppStore.handleExternalDocumentMove`），这一小段里标签页还按旧路径找会话：
-    /// 会话池按这个地址接着认它（`matchesFileOrAddressBeforeMove(at:)`），重新扫描完、索引里已经没有旧路径时窗口也照样取回它
-    /// （`WindowModel.documentSession(for:)`），文稿页不闪、预览不重建（修复重构计划 3E-6 第 3 件）。
-    /// 重新扫描完、文件列表里已经有新路径时，按新路径找也借出它（索引里新路径对着的就是它现在打开的文件），
-    /// 不另开一个会话（`DocumentSessionPool.existingSession(for:)`，3E-6 补）。
-    /// 这次移动处理完（迁到新路径、还在原路径、判成删除，`finishExternalMove()`）、和原件断开、关掉时清掉。
-    /// 迁完之前又搬了一次的，留最早的那个：迁完之前逻辑路径一直是旧的，旧路径在索引里对着的就是它。
-    /// 这时前一次的处理交给后一次，不清，到后一次处理完才清（3E-6 补）。
-    private(set) var addressBeforeExternalMove: URL?
+    /// 只用这次通知的身份和实际打开的地址，不用搬走前的地址当作会话身份。
+    private(set) var pendingExternalMove: ExternalDocumentMove?
+    @ObservationIgnored var onDetach: ((DocumentSession) -> Void)?
     /// 最近一次另存成副本的字（`saveCopyOfCurrentText(into:)` 存下了才记），没另存过为 nil。和原件断开了的会话
     /// 拿它判断改动留没留下（`hasUnkeptChanges`，修复重构计划 3E-6 补）。
     @ObservationIgnored private var latestCopy: DocumentSaveSnapshot?
@@ -293,8 +289,8 @@ final class DocumentSession {
     /// 这时冲突标记还没清，照常交给 `handleExternalReload` 会被它的守卫挡掉（修复重构计划 2B）。
     @ObservationIgnored private var isCapturingRevertRead = false
     @ObservationIgnored private var revertReadContents: MarkdownDocument.DecodedTextResult?
-    /// 文稿在外部（「文件」App 或另一台设备）被移动/改名时回调，供上层同步迁移会话键与标签页路径。
-    @ObservationIgnored var onDidMoveExternally: ((_ oldPath: String, _ newURL: URL) -> Void)?
+    /// 文稿在外部（「文件」App 或另一台设备）被移动/改名时回调，供上层同步迁移路径索引与标签页。
+    @ObservationIgnored var onDidMoveExternally: ((ExternalDocumentMove) -> Void)?
 
     init(
         logicalPath: String,
@@ -310,7 +306,7 @@ final class DocumentSession {
         assetFolderSetting: @escaping (String) -> AssetFolderSetting?,
         imagePasteFormat: @escaping () -> ImagePasteFormat = { .original },
         onFilesChanged: @escaping () -> Void,
-        onDidMoveExternally: ((_ oldPath: String, _ newURL: URL) -> Void)? = nil
+        onDidMoveExternally: ((ExternalDocumentMove) -> Void)? = nil
     ) {
         self.logicalPath = logicalPath
         self.isMarkdown = WorkspaceStore.isMarkdownFile(logicalPath)
@@ -358,8 +354,8 @@ final class DocumentSession {
             }
         }
 
-        self.document.onPresentedItemDidMove = { [weak self] oldURL, newURL in
-            guard let self else { return }
+        self.document.onPresentedItemDidMove = { [weak self] newURL, sequence in
+            guard let self, !self.isClosed, !self.isDetached else { return }
             let pathComponents = newURL.pathComponents
             if pathComponents.contains(".Trash")
                 || pathComponents.contains(".Trashes")
@@ -373,9 +369,12 @@ final class DocumentSession {
             self.fileAccess = SecurityScopedFileAccess(newURL)
             self.knownDiskModificationDate = self.currentDiskModificationDate()
             if let handler = self.onDidMoveExternally {
-                // 上层要等重新扫描完工作区才迁到新路径，这之前按旧路径也要找得到这个会话（修复重构计划 3E-6 第 3 件）
-                self.noteMovedExternally(from: oldURL)
-                handler(self.logicalPath, newURL)
+                let move = ExternalDocumentMove(
+                    sessionID: self.id, oldPath: self.logicalPath, newURL: newURL,
+                    sequence: sequence
+                )
+                self.pendingExternalMove = move
+                handler(move)
             } else {
                 self.onFilesChanged()
             }
@@ -607,7 +606,7 @@ final class DocumentSession {
         document.lockWritesPermanently()
         detachment = reason
         autosaveTask?.cancel()
-        // 断开了的会话按旧路径本来就认（`WindowModel.documentSession(for:)`），不再记着搬走之前的地址
+        onDetach?(self)
         finishExternalMove()
     }
 
@@ -618,17 +617,8 @@ final class DocumentSession {
 
     // MARK: - 在「文件」App 里被改名、移走
 
-    /// 记下搬走之前的地址（见 `addressBeforeExternalMove`）。已经关掉、和原件断开了的不记：关掉的会话池不再借出去，
-    /// 断开了的按旧路径本来就认。迁完之前又搬了一次的，留着最早的那个。
-    private func noteMovedExternally(from oldURL: URL) {
-        guard !isClosed, !isDetached, addressBeforeExternalMove == nil else { return }
-        addressBeforeExternalMove = oldURL
-    }
-
-    /// 这次改名、移动处理完了（迁到了新路径、还在原路径，或者判成了删除；`SharedAppStore.handleExternalDocumentMove`）：
-    /// 不再按搬走之前的地址认旧路径（修复重构计划 3E-6 第 3 件）。迁完之前又搬过一次、交给后一次处理的那一次不调（3E-6 补）。
     func finishExternalMove() {
-        if addressBeforeExternalMove != nil { addressBeforeExternalMove = nil }
+        if pendingExternalMove != nil { pendingExternalMove = nil }
     }
 
     private var canEdit: Bool {

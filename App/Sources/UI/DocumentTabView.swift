@@ -42,7 +42,7 @@ struct DocumentTabView: View {
     }
 
     var body: some View {
-        if let session = model.documentSession(for: path) {
+        if let session = model.documentSession(for: path, tabID: tabID) {
             DocumentSessionContentView(
                 tabID: tabID,
                 session: session,
@@ -388,7 +388,9 @@ private struct DocumentSessionContentView: View {
                 .buttonStyle(.bordered)
             }
             Button("重新载入…") {
-                model.pendingConflictReloadPath = path
+                model.pendingConflictReload = PendingDocumentAction(
+                    path: path, sessionID: session.id, revision: session.mutationRevision
+                )
             }
             .buttonStyle(.bordered)
             Button("保留我的版本") {
@@ -411,7 +413,9 @@ private struct DocumentSessionContentView: View {
                 .foregroundStyle(.secondary)
         } actions: {
             Button("转为UTF-8并编辑…") {
-                model.pendingUTF8ConvertPath = path
+                model.pendingUTF8Convert = PendingDocumentAction(
+                    path: path, sessionID: session.id, revision: session.mutationRevision
+                )
             }
             .buttonStyle(.borderedProminent)
         }

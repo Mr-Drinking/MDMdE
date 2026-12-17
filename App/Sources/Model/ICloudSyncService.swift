@@ -205,9 +205,11 @@ final class ICloudSyncService {
 
     func start() {
         let current = identityTokenProvider()
+        var changedSinceLastLaunch = false
         if let persistedData = defaults.data(forKey: Self.lastIdentityTokenDefaultsKey) {
             let persistedBox = Self.decodeIdentityToken(from: persistedData)
             if let persistedBox, !persistedBox.isEqual(to: current) {
+                changedSinceLastLaunch = true
                 onIdentityDidChange?()
             }
         }
@@ -225,7 +227,7 @@ final class ICloudSyncService {
                 }
             }
         }
-        refreshContainer()
+        refreshContainer(reportUnchanged: changedSinceLastLaunch)
     }
 
     func setUserEnabled(_ enabled: Bool) {
@@ -305,7 +307,7 @@ final class ICloudSyncService {
         if changed {
             onIdentityDidChange?()
         }
-        refreshContainer()
+        refreshContainer(reportUnchanged: changed)
     }
 
     private func persistIdentityToken(_ box: IdentityTokenBox) {
@@ -328,7 +330,7 @@ final class ICloudSyncService {
         return IdentityTokenBox(obj)
     }
 
-    func refreshContainer() {
+    func refreshContainer(reportUnchanged: Bool = false) {
         resolveTask?.cancel()
         // 切换账号或重新连接时先彻底停掉旧 NSMetadataQuery，避免继续监听旧账号容器
         stopMetadataQuery()
@@ -341,13 +343,14 @@ final class ICloudSyncService {
         }
 
         if currentToken.token == nil {
-            updateState(.unavailable(.notSignedIn))
+            updateState(.unavailable(.notSignedIn), reportUnchanged: reportUnchanged)
             return
         }
 
-        // 用户已在设置里手动关闭：绝不自动重新打开，也不触碰容器
+        // 换号后即使仍是未登录或手动关闭，也要通知上层这次容器切换已经落定。
+        // 不自动打开，也不触碰容器。
         if hasExplicitUserPreference && !isUserEnabled {
-            updateState(.disabledByUser)
+            updateState(.disabledByUser, reportUnchanged: reportUnchanged)
             return
         }
 
@@ -461,8 +464,8 @@ final class ICloudSyncService {
         }
     }
 
-    private func updateState(_ newState: ICloudAvailabilityState) {
-        guard state != newState else { return }
+    private func updateState(_ newState: ICloudAvailabilityState, reportUnchanged: Bool = false) {
+        guard state != newState || reportUnchanged else { return }
         state = newState
         onStateChanged?(newState)
     }

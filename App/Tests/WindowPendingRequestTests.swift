@@ -54,8 +54,15 @@ final class WindowPendingRequestTests: XCTestCase {
         let (store, first) = (app.store, app.first)
         let doc = try await store.createDocument(in: folder, named: "甲")
         var retried = false
-        let stale = PendingUnsavedClose(path: doc, reason: .saveFailed, retry: { retried = true })
-
+        first.openFile(doc)
+        let tabID = first.selectedID
+        let session = try XCTUnwrap(first.documentSession(for: doc))
+        let stale = PendingUnsavedClose(
+            path: doc, sessionID: session.id, mutationRevision: 0, tabIDs: [tabID],
+            reason: .saveFailed, retry: { retried = true }
+        )
+        await first.sessions.discardAndRemove(id: session.id)
+        first.pendingUnsavedClose = stale
         first.resolveUnsavedClose(stale, keepCopy: true)
         try await waitUntil { first.pendingErrorAlert != nil }
         XCTAssertEqual(first.pendingErrorAlert?.title, "无法另存")
@@ -66,7 +73,10 @@ final class WindowPendingRequestTests: XCTestCase {
 
         // 放弃改动不需要会话还在：照常接着做原来的事
         first.pendingErrorAlert = nil
-        first.resolveUnsavedClose(stale, keepCopy: false)
+        first.pendingUnsavedClose = PendingUnsavedClose(
+            path: stale.path, sessionID: stale.sessionID, mutationRevision: 0, tabIDs: [tabID], retry: stale.retry
+        )
+        first.resolveUnsavedClose(try XCTUnwrap(first.pendingUnsavedClose), keepCopy: false)
         try await waitUntil { retried }
         XCTAssertNil(first.pendingErrorAlert)
     }
@@ -139,6 +149,43 @@ final class WindowPendingRequestTests: XCTestCase {
         XCTAssertTrue(store.isFile("\(ws1.name)/b.md"), "另一个文件夹不能被这个确认框移除")
     }
 
+    func testReauthorizingAnEarlierWorkspaceShiftsDuplicateNamesInOneBatch() async throws {
+        let app = try makeApp()
+        let (store, shared, first, second) = (app.store, app.shared, app.first, app.second)
+        let root = URL.temporaryDirectory.appending(path: "mdmde.shift.\(UUID().uuidString)", directoryHint: .isDirectory)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        var sources: [WorkspaceRecord] = []
+        for (index, relative) in ["A/Other", "B/Notes", "C/Notes"].enumerated() {
+            let url = root.appending(path: relative)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try Data("# \(index)\n".utf8).write(to: url.appending(path: "共同文件名.md"))
+            sources.append(try await store.mountExternalFolder(url: url))
+        }
+        let b = "\(sources[1].name)/共同文件名.md"
+        let c = "\(sources[2].name)/共同文件名.md"
+        first.openFile(b)
+        second.openFile(c)
+        let bSession = try XCTUnwrap(first.documentSession(for: b))
+        let cSession = try XCTUnwrap(second.documentSession(for: c))
+        try await waitUntil { bSession.isLoaded && cSession.isLoaded }
+        shared.favorites = [b, c]
+        let replacement = root.appending(path: "A/Notes")
+        try FileManager.default.createDirectory(at: replacement, withIntermediateDirectories: true)
+        first.mountFolder(url: replacement, replacingWorkspaceID: sources[0].id)
+        let bNew = c
+        let cNew = "\(WorkspacePath.deviceLogicalRoot(forFolderName: "Notes 3"))/共同文件名.md"
+        try await waitUntil { store.isFile(cNew) }
+        try await waitUntil { cSession.logicalPath == cNew || bSession.isDetached }
+        XCTAssertFalse(bSession.isDetached || cSession.isDetached)
+        XCTAssertEqual(first.currentDocument, bNew)
+        XCTAssertEqual(second.currentDocument, cNew)
+        XCTAssertTrue(first.documentSession(for: bNew) === bSession)
+        XCTAssertTrue(second.documentSession(for: cNew) === cSession)
+        XCTAssertEqual(shared.favorites, [bNew, cNew], "不能把已改过一次的路径接着改第二次")
+        XCTAssertEqual(bSession.currentText, "# 1\n")
+        XCTAssertEqual(cSession.currentText, "# 2\n")
+    }
+
     /// 改名、移动、删除广播过来时，哪些请求收起、哪些跟着改、哪些不动。
     func testRequestsFollowOrCloseWhenTheirPathIsRenamedOrDeleted() async throws {
         let app = try makeApp()
@@ -152,7 +199,7 @@ final class WindowPendingRequestTests: XCTestCase {
 
         // 问的是一个现有项目的确认框，和补救框：收起
         func raiseClosingRequests(about path: String) {
-            win.pendingUnsavedClose = PendingUnsavedClose(path: path, retry: {})
+            win.pendingUnsavedClose = PendingUnsavedClose(path: path, sessionID: UUID(), mutationRevision: 0, tabIDs: [], retry: {})
             win.renameRequest = RenameRequest(path: path, isFolder: false)
             win.pendingDeleteRequest = PendingDeleteRequest(paths: [unrelated, path], isPermanentFallback: false)
             win.pendingDeleteAppFolder = path
@@ -209,8 +256,8 @@ final class WindowPendingRequestTests: XCTestCase {
 
         // 标题里不带名字、换个路径照样成立的：改名时跟着改，删除时收起
         func raiseFollowingRequests() {
-            win.pendingConflictReloadPath = inside
-            win.pendingUTF8ConvertPath = inside
+            win.pendingConflictReload = PendingDocumentAction(path: inside, sessionID: UUID(), revision: 0)
+            win.pendingUTF8Convert = PendingDocumentAction(path: inside, sessionID: UUID(), revision: 0)
             win.activeSheet = .outline(inside)
             win.pendingActiveSheet = .stats(inside)
             win.setFileClipboard(.cut, path: inside)
@@ -218,8 +265,8 @@ final class WindowPendingRequestTests: XCTestCase {
         }
         raiseFollowingRequests()
         shared.broadcastPathRewrite(from: old, to: new)
-        XCTAssertEqual(win.pendingConflictReloadPath, movedInside)
-        XCTAssertEqual(win.pendingUTF8ConvertPath, movedInside)
+        XCTAssertEqual(win.pendingConflictReload?.path, movedInside)
+        XCTAssertEqual(win.pendingUTF8Convert?.path, movedInside)
         XCTAssertEqual(win.activeSheet, .outline(movedInside))
         XCTAssertEqual(win.pendingActiveSheet, .stats(movedInside))
         XCTAssertEqual(win.fileClipboard, FileClipboardItem(operation: .cut, path: movedInside))
@@ -232,8 +279,8 @@ final class WindowPendingRequestTests: XCTestCase {
 
         raiseFollowingRequests()
         shared.broadcastDeletedPrefix(old)
-        XCTAssertNil(win.pendingConflictReloadPath)
-        XCTAssertNil(win.pendingUTF8ConvertPath)
+        XCTAssertNil(win.pendingConflictReload)
+        XCTAssertNil(win.pendingUTF8Convert)
         XCTAssertNil(win.activeSheet)
         XCTAssertNil(win.pendingActiveSheet)
         XCTAssertNil(win.fileClipboard)

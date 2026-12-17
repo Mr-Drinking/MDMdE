@@ -10,7 +10,7 @@ import XCTest
 ///
 /// 收到移动通知以后，会话要等重新扫描完工作区才迁到新路径（`SharedAppStore.handleExternalDocumentMove`）。
 /// 这一小段里标签页还按旧路径找会话，要一直取得到同一个会话；迁完以后标签页跟着改到新路径，还是那个会话。
-/// 迁完、判成删除以后，会话不再按搬走之前的地址认旧路径（`DocumentSession.addressBeforeExternalMove`）。
+/// 迁完、判成删除以后，会话不再按搬走之前的地址认旧路径（`DocumentSession.pendingExternalMove`）。
 /// 这一小段里在新路径上又打开这篇，借出的也是这个会话，不另开一个（3E-6 补，作者 2026-12-17 定；
 /// 「在新路径上又打开」那一节，迁移由测试推后，见 `HeldMoves`）。
 /// 迁完之前又搬了一次（连着搬两次），前一次的处理交给后一次，不判成在别处被删除，最后迁到最后的位置
@@ -43,8 +43,8 @@ final class ExternalDocumentMoveTests: XCTestCase {
         XCTAssertTrue(first.documentSession(for: renamed) === session, "迁完还是同一个会话")
         XCTAssertTrue(second.documentSession(for: renamed) === session)
         XCTAssertEqual(session.logicalPath, renamed)
-        XCTAssertNil(shared.sessions.rawSession(for: doc), "会话池里旧路径不再指着它")
-        XCTAssertNil(session.addressBeforeExternalMove, "迁完以后不再按搬走之前的地址认它")
+        XCTAssertNil(shared.sessions.existingSession(for: doc), "会话池里旧路径不再指着它")
+        XCTAssertNil(session.pendingExternalMove, "迁完以后不再按搬走之前的地址认它")
 
         // 再挪进一个子文件夹（App 里建的）：上一次迁完清掉了旧地址，这一次按这一次搬走之前的地址认
         let subfolder = try await store.createFolder(in: folder, named: "归档")
@@ -54,8 +54,8 @@ final class ExternalDocumentMoveTests: XCTestCase {
         try await waitUntil { first.currentDocument == moved && second.currentDocument == moved }
         XCTAssertTrue(first.documentSession(for: moved) === session)
         XCTAssertTrue(second.documentSession(for: moved) === session)
-        XCTAssertNil(shared.sessions.rawSession(for: renamed))
-        XCTAssertNil(session.addressBeforeExternalMove)
+        XCTAssertNil(shared.sessions.existingSession(for: renamed))
+        XCTAssertNil(session.pendingExternalMove)
 
         for (name, lookups) in [("第一个窗口", firstLookups), ("第二个窗口", secondLookups)] {
             await lookups.finish()
@@ -93,7 +93,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         try await coordinatedMove(originalURL, to: movedURL)
         try await waitUntil { session.isDetached }
         XCTAssertEqual(session.detachment, .deletedRemotely)
-        XCTAssertNil(session.addressBeforeExternalMove, "判成删除以后不再按搬走之前的地址认它")
+        XCTAssertNil(session.pendingExternalMove, "判成删除以后不再按搬走之前的地址认它")
         XCTAssertEqual(first.currentDocument, doc, "标签页留在原页")
         XCTAssertTrue(first.documentSession(for: doc) === session, "照 1B 留着给用户另存或放弃")
         XCTAssertEqual(session.currentText, "挪走前打的字。\n")
@@ -107,10 +107,10 @@ final class ExternalDocumentMoveTests: XCTestCase {
         await session.discardAndCloseDocument()
     }
 
-    /// 会话记着的「搬走之前的地址」什么时候记、什么时候清（直接把移动通知交给会话，不真的搬文件）：
-    /// 收到通知、交给上层迁移之前记下；迁完之前又搬了一次，留最早的那个；这次移动处理完、和原件断开、关掉都清掉。
+    /// 会话何时接收和释放移动凭据（直接把移动通知交给会话，不真的搬文件）：
+    /// 收到通知、交给上层迁移之前记下；迁完之前又搬了一次，只有最后的凭据有效；这次移动处理完、和原件断开、关掉都清掉。
     /// 没有上层来迁的（没有移动回调）不记，照旧只通知文件列表；已经和原件断开的不记；挪进废纸篓的直接判成删除，不记。
-    func testAddressBeforeTheMoveIsKeptOnlyUntilTheMoveIsHandled() async throws {
+    func testOnlyTheLatestMoveTokenIsKeptUntilTheMoveIsHandled() async throws {
         let directory = URL.temporaryDirectory.appending(path: "mdmde.moveState.\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
@@ -125,7 +125,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
                 logicalPath: "笔记/丙.md", fileURL: original,
                 preferences: EditorPreferences(), onOpenLink: { _, _, _ in }, onShowToast: { _ in }, onSaveError: { _ in },
                 assetFolderSetting: { _ in nil }, onFilesChanged: { filesChanged += 1 },
-                onDidMoveExternally: handlesMoves ? { oldPath, _ in handled.append(oldPath) } : nil
+                onDidMoveExternally: handlesMoves ? { handled.append($0.oldPath) } : nil
             )
             await session.startOpening(snapshot: nil).value
             XCTAssertTrue(session.isLoaded)
@@ -133,51 +133,55 @@ final class ExternalDocumentMoveTests: XCTestCase {
         }
 
         let session = await makeSession(handlesMoves: true)
-        XCTAssertNil(session.addressBeforeExternalMove)
-        session.document.onPresentedItemDidMove?(original, renamed)
-        XCTAssertEqual(session.addressBeforeExternalMove, original, "交给上层迁移之前记下搬走之前的地址")
+        XCTAssertNil(session.pendingExternalMove)
+        session.document.deliverPresentedMove(to: renamed, sequence: session.document.issuePresentedMove())
+        let firstMove = try XCTUnwrap(session.pendingExternalMove)
+        XCTAssertEqual(firstMove.sessionID, session.id)
+        XCTAssertEqual(firstMove.newURL, renamed)
         XCTAssertEqual(handled, ["笔记/丙.md"])
-        session.document.onPresentedItemDidMove?(renamed, movedAgain)
-        XCTAssertEqual(session.addressBeforeExternalMove, original, "迁完之前又搬了一次：旧路径对着的还是最早那个地址")
+        session.document.deliverPresentedMove(to: movedAgain, sequence: session.document.issuePresentedMove())
+        XCTAssertNotEqual(session.pendingExternalMove?.id, firstMove.id)
+        XCTAssertEqual(session.pendingExternalMove?.newURL, movedAgain)
+        XCTAssertEqual(session.pendingExternalMove?.oldPath, firstMove.oldPath)
         session.finishExternalMove()
-        XCTAssertNil(session.addressBeforeExternalMove, "这次移动处理完就清掉")
+        XCTAssertNil(session.pendingExternalMove, "这次移动处理完就清掉")
 
         // 和原件断开（判成删除）时清掉；断开了以后再收到移动通知也不记
-        session.document.onPresentedItemDidMove?(original, renamed)
-        XCTAssertEqual(session.addressBeforeExternalMove, original)
+        session.document.deliverPresentedMove(to: renamed, sequence: session.document.issuePresentedMove())
+        XCTAssertEqual(session.pendingExternalMove?.newURL, renamed)
         session.markDeletedRemotely()
-        XCTAssertNil(session.addressBeforeExternalMove, "和原件断开时清掉")
-        session.document.onPresentedItemDidMove?(renamed, movedAgain)
-        XCTAssertNil(session.addressBeforeExternalMove, "断开了的按旧路径本来就认，不记")
+        XCTAssertNil(session.pendingExternalMove, "和原件断开时清掉")
+        session.document.deliverPresentedMove(to: movedAgain, sequence: session.document.issuePresentedMove())
+        XCTAssertNil(session.pendingExternalMove, "断开后不能再迁移")
         await session.discardAndCloseDocument()
 
         // 关掉时清掉：放弃改动关掉、存好关掉两条路
         let discarded = await makeSession(handlesMoves: true)
-        discarded.document.onPresentedItemDidMove?(original, renamed)
-        XCTAssertEqual(discarded.addressBeforeExternalMove, original)
+        discarded.document.deliverPresentedMove(to: renamed, sequence: discarded.document.issuePresentedMove())
+        XCTAssertEqual(discarded.pendingExternalMove?.newURL, renamed)
         await discarded.discardAndCloseDocument()
-        XCTAssertNil(discarded.addressBeforeExternalMove, "放弃改动关掉时清掉")
+        XCTAssertNil(discarded.pendingExternalMove, "放弃改动关掉时清掉")
         let closed = await makeSession(handlesMoves: true)
-        closed.document.onPresentedItemDidMove?(original, renamed)
-        XCTAssertEqual(closed.addressBeforeExternalMove, original)
+        closed.document.deliverPresentedMove(to: renamed, sequence: closed.document.issuePresentedMove())
+        XCTAssertEqual(closed.pendingExternalMove?.newURL, renamed)
         let didClose = await closed.closeDocument()
         XCTAssertTrue(didClose)
-        XCTAssertNil(closed.addressBeforeExternalMove, "存好关掉时清掉")
+        XCTAssertNil(closed.pendingExternalMove, "存好关掉时清掉")
 
         // 没有上层来迁的不记，照旧只通知文件列表重新扫描
         let unhandled = await makeSession(handlesMoves: false)
         let changesBefore = filesChanged
-        unhandled.document.onPresentedItemDidMove?(original, renamed)
-        XCTAssertNil(unhandled.addressBeforeExternalMove, "没有上层来迁，不记")
+        unhandled.document.deliverPresentedMove(to: renamed, sequence: unhandled.document.issuePresentedMove())
+        XCTAssertNil(unhandled.pendingExternalMove, "没有上层来迁，不记")
         XCTAssertEqual(filesChanged, changesBefore + 1)
         await unhandled.discardAndCloseDocument()
 
         // 挪进废纸篓：直接判成删除，不记，也不交给上层迁移
         let trashed = await makeSession(handlesMoves: true)
         let handledBefore = handled.count
-        trashed.document.onPresentedItemDidMove?(original, directory.appending(path: ".Trash/丙.md"))
+        trashed.document.deliverPresentedMove(to: directory.appending(path: ".Trash/丙.md"), sequence: trashed.document.issuePresentedMove())
         XCTAssertEqual(trashed.detachment, .deletedRemotely)
-        XCTAssertNil(trashed.addressBeforeExternalMove, "挪进废纸篓的不记")
+        XCTAssertNil(trashed.pendingExternalMove, "挪进废纸篓的不记")
         XCTAssertEqual(handled.count, handledBefore)
         await trashed.discardAndCloseDocument()
     }
@@ -198,10 +202,10 @@ final class ExternalDocumentMoveTests: XCTestCase {
         let oldTab = first.selectedID
         appendTextWithoutKeyboard("改名前打的字。\n", to: session, in: first)
 
-        // 改名；会话收到通知、记下搬走之前的地址，还没迁。重新扫描完，文件列表里有了新路径
+        // 改名；会话刚收到移动通知，还没迁。重新扫描完，文件列表里有了新路径
         let renamedURL = originalURL.deletingLastPathComponent().appending(path: "甲改名.md")
         try await coordinatedMove(originalURL, to: renamedURL)
-        try await waitUntil { moves.count == 1 && session.addressBeforeExternalMove != nil }
+        try await waitUntil { moves.count == 1 && session.pendingExternalMove != nil }
         await store.rescanAllWorkspacesAsync()
         let renamed = "\(folder)/甲改名.md"
         XCTAssertTrue(store.isFile(renamed), "重新扫描完，文件列表里已经有新路径")
@@ -226,7 +230,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         XCTAssertTrue(first.documentSession(for: renamed) === session, "还是这个会话")
         XCTAssertFalse(opened.isClosed, "在新路径上取到的那一份没有被放弃")
         XCTAssertFalse(session.isClosed)
-        XCTAssertNil(session.addressBeforeExternalMove)
+        XCTAssertNil(session.pendingExternalMove)
         XCTAssertEqual(session.currentText, expected, "两个标签页上打的字都在")
         XCTAssertEqual(shared.sessions.allSessionPaths(), [renamed], "会话池里只有这一个会话")
 
@@ -252,7 +256,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
 
         let renamedURL = originalURL.deletingLastPathComponent().appending(path: "甲改名.md")
         try await coordinatedMove(originalURL, to: renamedURL)
-        try await waitUntil { moves.count == 1 && session.addressBeforeExternalMove != nil }
+        try await waitUntil { moves.count == 1 && session.pendingExternalMove != nil }
         await store.rescanAllWorkspacesAsync()
         let renamed = "\(folder)/甲改名.md"
         XCTAssertTrue(store.isFile(renamed))
@@ -299,7 +303,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
 
         let movedURL = try XCTUnwrap(store.url(for: subfolder)).appending(path: "甲.md")
         try await coordinatedMove(originalURL, to: movedURL)
-        try await waitUntil { moves.count == 1 && session.addressBeforeExternalMove != nil }
+        try await waitUntil { moves.count == 1 && session.pendingExternalMove != nil }
         await store.rescanAllWorkspacesAsync()
         let moved = "\(subfolder)/甲.md"
         XCTAssertTrue(store.isFile(moved))
@@ -356,7 +360,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         try await coordinatedMove(jiaURL, to: jiaMovedURL)
         try await coordinatedMove(bingURL, to: bingMovedURL)
         try await waitUntil {
-            moves.count == 2 && jiaSession.addressBeforeExternalMove != nil && bingSession.addressBeforeExternalMove != nil
+            moves.count == 2 && jiaSession.pendingExternalMove != nil && bingSession.pendingExternalMove != nil
         }
         await store.rescanAllWorkspacesAsync()
         let jiaMoved = "\(folder)/甲改名.md"
@@ -368,7 +372,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         second.openFile(yi)
         let yiSession = try XCTUnwrap(second.documentSession(for: yi))
         XCTAssertFalse(yiSession === jiaSession || yiSession === bingSession, "乙不会借到正在搬的会话")
-        XCTAssertTrue(shared.sessions.rawSession(for: yi) === yiSession, "乙另开了自己的会话")
+        XCTAssertTrue(shared.sessions.existingSession(for: yi) === yiSession, "乙另开了自己的会话")
 
         // 两篇的新路径各自借出各自的会话
         second.openFile(jiaMoved, inNewTab: true)
@@ -395,7 +399,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
 
     /// 在「文件」App 里改名以后马上又挪进子文件夹，第一次的重新扫描还没完：两次移动通知都到了，一次都还没处理。
     /// 第一次的处理重新扫描完，按第一个新地址在索引里找不到它（文件已经又搬走了），会话现在打开的也已经不是那个地址：
-    /// 这一次不迁、不判成在别处被删除（不出横幅），交给第二次。两次处理之间旧路径照样认得这个会话（搬走之前的地址还留着），
+    /// 这一次不迁、不判成在别处被删除（不出横幅），交给第二次。两次处理之间旧路径照样认得这个会话（标签页仍引用同一会话），
     /// 按最后的路径借出的也是它。第二次迁到最后的位置：没断开，还是这个会话，前后打的字都在，存进最后的地址
     /// （作者 2026-12-17 定）。
     func testMovedTwiceBeforeTheFirstMoveIsHandledEndsAtTheLastPlace() async throws {
@@ -416,7 +420,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         let movedURL = try XCTUnwrap(store.url(for: subfolder)).appending(path: "甲改名.md")
         try await coordinatedMove(renamedURL, to: movedURL)
         try await waitUntil { moves.count == 2 }
-        XCTAssertEqual(session.addressBeforeExternalMove?.lastPathComponent, "甲.md", "留着最早的那个地址")
+        XCTAssertEqual(session.pendingExternalMove?.oldPath, doc, "连移时逻辑路径仍是出发点")
         let moved = "\(subfolder)/甲改名.md"
 
         // 第一次的处理：索引里没有第一个新地址，不迁、不判删除，交给第二次
@@ -425,7 +429,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         XCTAssertFalse(store.isFile("\(folder)/甲改名.md"))
         XCTAssertNil(session.detachment, "没有判成在别处被删除，不出横幅")
         XCTAssertEqual(session.logicalPath, doc, "第一次不迁")
-        XCTAssertNotNil(session.addressBeforeExternalMove, "搬走之前的地址留到第二次处理完")
+        XCTAssertNotNil(session.pendingExternalMove, "第二次的凭据仍然有效")
         XCTAssertEqual(first.currentDocument, doc)
         XCTAssertTrue(first.documentSession(for: doc) === session, "两次处理之间旧路径照样认得这个会话")
         XCTAssertTrue(shared.sessions.existingSession(for: moved) === session, "按最后的路径借出的也是它")
@@ -439,7 +443,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         XCTAssertTrue(first.documentSession(for: moved) === session, "还是这个会话")
         XCTAssertEqual(session.logicalPath, moved)
         XCTAssertNil(session.detachment, "没有和原件断开")
-        XCTAssertNil(session.addressBeforeExternalMove, "处理完不再记着搬走之前的地址")
+        XCTAssertNil(session.pendingExternalMove, "处理完不再保留移动凭据")
         XCTAssertFalse(session.isClosed)
         XCTAssertEqual(shared.sessions.allSessionPaths(), [moved], "会话池里只有这一个会话")
         XCTAssertEqual(session.currentText, expected, "前后打的字都在")
@@ -459,7 +463,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
 
     /// 改名以后马上又改回原来的名字（比如在「文件」App 里改完立刻撤销），第一次的重新扫描还没完。
     /// 第一次的处理按改过的名字找不到它，会话现在打开的又是原来的地址：不判删除，交给第二次；第二次看到它还在原路径上，不迁。
-    /// 会话一直在原路径上、没断开，处理完不再记着搬走之前的地址，字存进原来的文件。
+    /// 会话一直在原路径上、没断开，处理完不再保留移动凭据，字存进原来的文件。
     func testRenamedAndRenamedBackBeforeTheFirstMoveIsHandledStaysPut() async throws {
         let app = try makeApp()
         let (store, shared, first) = (app.store, app.shared, app.first)
@@ -484,7 +488,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         XCTAssertEqual(session.logicalPath, doc)
         XCTAssertTrue(first.documentSession(for: doc) === session)
         XCTAssertNil(session.detachment, "没有和原件断开")
-        XCTAssertNil(session.addressBeforeExternalMove, "处理完不再记着搬走之前的地址")
+        XCTAssertNil(session.pendingExternalMove, "处理完不再保留移动凭据")
         XCTAssertEqual(shared.sessions.allSessionPaths(), [doc])
 
         let saved = await session.flushSaveIfNeeded()
@@ -519,7 +523,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         await moves.migrateNext(in: shared)
         XCTAssertTrue(store.isFile(renamed) && store.isFile(moved))
         XCTAssertEqual(session.logicalPath, doc, "没有迁到占了名字的那一篇的路径上")
-        XCTAssertNil(shared.sessions.rawSession(for: renamed), "会话池里那个路径上没有它")
+        XCTAssertNil(shared.sessions.existingSession(for: renamed), "会话池里那个路径上没有它")
         await moves.migrate(in: shared)
         try await settle()
         XCTAssertEqual(first.currentDocument, moved, "迁到最后的位置")
@@ -588,13 +592,424 @@ final class ExternalDocumentMoveTests: XCTestCase {
             XCTAssertEqual(doc.session.logicalPath, doc.path, "\(name)没有迁走")
             XCTAssertTrue(first.documentSession(for: doc.path) === doc.session, "\(name)照 1B 留着给用户另存或放弃")
             XCTAssertEqual(doc.session.currentText, doc.text, "\(name)的字还在")
-            XCTAssertNil(doc.session.addressBeforeExternalMove, "\(name)不再记着搬走之前的地址")
+            XCTAssertNil(doc.session.pendingExternalMove, "\(name)不再保留移动凭据")
             XCTAssertFalse(FileManager.default.fileExists(atPath: doc.originalURL.path), "\(name)搬走之前的地址上没有冒出文件")
             XCTAssertFalse(FileManager.default.fileExists(atPath: doc.renamedURL.path), "\(name)第一个新地址上没有冒出文件")
         }
         for doc in docs {
             await doc.session.discardAndCloseDocument()
         }
+    }
+
+    // MARK: - 前置 B：同一个路径上的不同原件、同一会话的不同路径
+
+    /// 甲仍能在原页另存，乙接替其路径且能独立编辑。补救框不能放弃同路径上的乙。
+    func testReviewReusingMovedPath() async throws {
+        let app = try makeApp()
+        let (store, shared, win) = (app.store, app.shared, app.first)
+        let a = try await store.createDocument(in: folder, named: "甲")
+        let b = try await store.createDocument(in: folder, named: "乙")
+        let oldURL = try XCTUnwrap(store.url(for: a))
+        let outside = app.root.appending(path: "移出去.md")
+        win.openFile(a)
+        let old = try await loadedSession(a, in: win)
+        let oldTab = win.selectedID
+        win.openFile(b, inNewTab: true)
+        let incoming = try await loadedSession(b, in: win)
+        let incomingTab = win.selectedID
+        old.applyExternalBatchReplacement("甲的改动")
+        try await coordinatedMove(oldURL, to: outside)
+        try await waitUntil { old.isDetached }
+        XCTAssertNil(shared.sessions.existingSession(for: a), "断开的会话立刻退出路径槽位")
+        win.closeTab(oldTab)
+        try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
+        let prompt = try XCTUnwrap(win.pendingUnsavedClose)
+        try await coordinatedMove(incoming.fileURL, to: oldURL)
+        try await waitUntil { incoming.logicalPath == a }
+        try await settle()
+        win.selectTab(incomingTab, animated: false)
+        XCTAssertTrue(win.documentSession(for: a) === incoming)
+        XCTAssertEqual(incoming.currentText, "# 乙\n\n")
+        win.selectTab(oldTab, animated: false)
+        XCTAssertTrue(win.documentSession(for: a) === old)
+        XCTAssertEqual(old.currentText, "甲的改动")
+        XCTAssertFalse(old.isClosed)
+        XCTAssertTrue(old.document.isWriteBlocked)
+        guard !old.isClosed else { return }
+
+        win.resolveUnsavedClose(prompt, keepCopy: true)
+        try await waitUntil { !win.tabs.contains { $0.id == oldTab } }
+        XCTAssertTrue(old.isClosed)
+        XCTAssertFalse(incoming.isClosed)
+        XCTAssertTrue(win.documentSession(for: a) === incoming)
+        XCTAssertEqual(win.selectedID, incomingTab)
+        let copies = try FileManager.default.contentsOfDirectory(at: store.localCopyDestination.folder, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.contains("未保存的更改") }
+        XCTAssertEqual(try copies.map { try String(contentsOf: $0, encoding: .utf8) }, ["甲的改动\n"])
+        XCTAssertEqual(try String(contentsOf: oldURL, encoding: .utf8), "# 乙\n\n")
+        XCTAssertFalse(try String(contentsOf: outside, encoding: .utf8).contains("甲的改动"))
+    }
+
+    /// 原件的路径上直接新建同名文稿（没有乙的移动通知），在本窗口和另一窗口都应打开乙。
+    func testNewFileAtDetachedPathOpensIndependentlyAndPrunesByIdentity() async throws {
+        let app = try makeApp()
+        let (store, shared, first, second) = (app.store, app.shared, app.first, app.second)
+        let path = try await store.createDocument(in: folder, named: "旧稿")
+        first.openFile(path)
+        let old = try await loadedSession(path, in: first)
+        let oldTab = first.selectedID
+        old.applyExternalBatchReplacement("仅在旧会话中的文字")
+        old.markDeletedRemotely()
+        try Data("新原件\n".utf8).write(to: old.fileURL, options: .atomic)
+        await store.rescanAllWorkspacesAsync()
+        second.openFile(path)
+        let fresh = try await loadedSession(path, in: second)
+        XCTAssertFalse(fresh === old)
+        XCTAssertEqual(fresh.currentText, "新原件\n")
+        first.openFile(path, inNewTab: true)
+        XCTAssertNotEqual(first.selectedID, oldTab)
+        XCTAssertTrue(first.documentSession(for: path) === fresh)
+        guard fresh !== old else { return }
+        first.selectTab(oldTab, animated: false)
+        let previousIDs = Set(first.tabs.map(\.id))
+        first.duplicateTab(oldTab)
+        let copy = try XCTUnwrap(first.tabs.first { !previousIDs.contains($0.id) })
+        first.closeDetachedDocumentTab(oldTab)
+        first.selectTab(copy.id, animated: false)
+        try await settle()
+        XCTAssertTrue(first.documentSession(for: path) === old)
+        first.closeDetachedDocumentTab(copy.id)
+        try await waitUntil { old.isClosed }
+        XCTAssertFalse(fresh.isClosed)
+        XCTAssertTrue(shared.sessions.existingSession(for: path) === fresh)
+        XCTAssertEqual(try String(contentsOf: old.fileURL, encoding: .utf8), "新原件\n")
+    }
+
+    /// 模拟移动通知已到、扫描完成但会话尚未迁移。两个位置和两个父目录都必须经过同一套检查。
+    func testReviewMovingConflictProtectsNewPath() async throws {
+        let app = try makeApp()
+        let (store, shared, win) = (app.store, app.shared, app.first)
+        let from = try await store.createFolder(in: folder, named: "旧")
+        let to = try await store.createFolder(in: folder, named: "新")
+        let path = try await store.createDocument(in: from, named: "甲")
+        let next = "\(to)/乙.md"
+        let before = try XCTUnwrap(store.url(for: path))
+        let after = try XCTUnwrap(store.url(for: to)).appending(path: "乙.md")
+        let moves = HeldMoves()
+        let draft = try await openHoldingMoves(path, in: win, app: app, moves: moves)
+        try await coordinatedMove(before, to: after)
+        try await waitUntil { moves.count == 1 }
+        await store.rescanAllWorkspacesAsync()
+        XCTAssertTrue(win.documentSession(for: next) === draft)
+        draft.hasExternalConflict = true
+        do {
+            try await win.prepareForTransfer(next, expectedURL: after)
+            XCTFail("拷贝或共享按新路径跳过了冲突会话")
+        } catch let error as FileOperationBlocked {
+            XCTAssertEqual(error.blockedBy?.sessionID, draft.id)
+        }
+        for prefix in [path, next, from, to] {
+            do {
+                try await shared.sessions.flushSaves(under: prefix)
+                XCTFail("拷贝或共享跳过了冲突：\(prefix)")
+            } catch let error as FileOperationBlocked {
+                XCTAssertEqual(error.blockedBy?.reason, .conflict(hasLocalChanges: false), prefix)
+            }
+            do {
+                try await shared.sessions.withClosedDocuments(at: [prefix]) { XCTFail("提前放行：\(prefix)") }
+            } catch let error as FileOperationBlocked {
+                XCTAssertEqual(error.blockedBy?.reason, .conflict(hasLocalChanges: false), prefix)
+            }
+        }
+        draft.hasExternalConflict = false
+        appendTextWithoutKeyboard("移动中的新输入。", to: draft, in: win)
+        await letEditorReportEdits()
+        try await win.prepareForTransfer(next, expectedURL: after)
+        XCTAssertEqual(try String(contentsOf: after, encoding: .utf8), "# 甲\n\n移动中的新输入。\n")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: before.path))
+        await moves.migrate(in: shared)
+        XCTAssertTrue(win.documentSession(for: next) === draft)
+    }
+
+    /// 还没把旧页迁到新路径，原位置已经有人新建了文稿。重写路径不能带走新页或它的待办。
+    func testReoccupiedSourceDoesNotFollowTheMovingSession() async throws {
+        let app = try makeApp()
+        let (store, shared, win) = (app.store, app.shared, app.first)
+        let source = try await store.createDocument(in: folder, named: "甲")
+        let oldURL = try XCTUnwrap(store.url(for: source))
+        let next = "\(folder)/搬走.md"
+        let target = oldURL.deletingLastPathComponent().appending(path: "搬走.md")
+        let moves = HeldMoves()
+        let original = try await openHoldingMoves(source, in: win, app: app, moves: moves)
+        let originalTab = win.selectedID
+        try await coordinatedMove(oldURL, to: target)
+        try await waitUntil { moves.count == 1 }
+        try Data("同名的新文件。\n".utf8).write(to: oldURL)
+        await store.rescanAllWorkspacesAsync()
+        XCTAssertNil(shared.sessions.existingSession(for: source))
+        XCTAssertTrue(win.documentSession(for: source, tabID: originalTab) === original)
+        win.openFile(source)
+        XCTAssertNotEqual(win.selectedID, originalTab)
+        let fresh = try await loadedSession(source, in: win)
+        XCTAssertNotEqual(fresh.id, original.id)
+        XCTAssertEqual(fresh.currentText, "同名的新文件。\n")
+        win.pendingUTF8Convert = PendingDocumentAction(path: source, sessionID: fresh.id, revision: fresh.mutationRevision)
+        await moves.migrate(in: shared)
+        XCTAssertEqual(win.currentDocument, source)
+        XCTAssertEqual(win.pendingUTF8Convert?.path, source)
+        XCTAssertTrue(win.pendingUTF8Convert?.target(in: shared.sessions) === fresh)
+        XCTAssertTrue(win.documentSession(for: source) === fresh)
+        win.selectTab(originalTab, animated: false)
+        XCTAssertEqual(win.currentDocument, next)
+        XCTAssertTrue(win.documentSession(for: next) === original)
+        XCTAssertTrue(shared.sessions.existingSession(for: source) === fresh)
+        XCTAssertEqual(original.currentText, "# 甲\n\n")
+    }
+
+    /// 过期的移动、补救和重载确认不能按旧路径处理另一篇；文件操作的「打开文稿」则要能回到真正挡住它的那一篇。
+    func testStaleTransactionsNeverReachTheReplacement() async throws {
+        let app = try makeApp()
+        let (store, shared, win) = (app.store, app.shared, app.first)
+        let source = try await store.createDocument(in: folder, named: "甲")
+        let oldURL = try XCTUnwrap(store.url(for: source))
+        let moves = HeldMoves()
+        let original = try await openHoldingMoves(source, in: win, app: app, moves: moves)
+        let originalTab = win.selectedID
+        let request = PendingDocumentAction(path: source, sessionID: original.id, revision: original.mutationRevision)
+        original.applyExternalBatchReplacement("刚才的输入")
+        try await coordinatedMove(oldURL, to: app.root.appending(path: "甲.md"))
+        try await waitUntil { moves.count == 1 }
+        original.markDeletedRemotely()
+        win.closeTab(originalTab)
+        try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
+        let prompt = try XCTUnwrap(win.pendingUnsavedClose)
+        XCTAssertEqual(prompt.sessionID, original.id)
+        try Data("乙的原文。\n".utf8).write(to: oldURL)
+        await store.rescanAllWorkspacesAsync()
+        win.openFile(source, inNewTab: true)
+        let fresh = try await loadedSession(source, in: win)
+        let freshTab = win.selectedID
+        XCTAssertNil(request.target(in: shared.sessions))
+        XCTAssertTrue(shared.sessions.existingSession(for: source) === fresh)
+        do {
+            try await shared.sessions.withClosedDocuments(at: [source]) { XCTFail("未保存的甲应该挡住这次文件操作") }
+        } catch let blocked as FileOperationBlocked {
+            XCTAssertEqual(blocked.blockedBy?.sessionID, original.id)
+            win.openBlockingDocument(source, sessionID: blocked.blockedBy?.sessionID)
+            XCTAssertEqual(win.selectedID, originalTab)
+            XCTAssertTrue(win.documentSession(for: source) === original)
+        }
+        XCTAssertFalse(fresh.isClosed)
+        win.closeDetachedDocumentTab(originalTab)
+        try await waitUntil { original.isClosed }
+        win.selectTab(freshTab, animated: false)
+        await moves.migrate(in: shared)
+        win.resolveUnsavedClose(prompt, keepCopy: false)
+        try await settle()
+        XCTAssertTrue(win.documentSession(for: source) === fresh)
+        XCTAssertFalse(fresh.isDetached || fresh.isClosed)
+        XCTAssertEqual(fresh.currentText, "乙的原文。\n")
+        XCTAssertEqual(try String(contentsOf: oldURL, encoding: .utf8), "乙的原文。\n")
+    }
+
+    /// 确认框批准的是出现时的那一版，不能把之后输入的字一起放弃。
+    func testDiscardAsksAgainAfterANewerEdit() async throws {
+        let app = try makeApp()
+        let win = app.first
+        let path = try await app.store.createDocument(in: folder, named: "甲")
+        win.openFile(path)
+        let session = try await loadedSession(path, in: win)
+        session.applyExternalBatchReplacement("初稿")
+        session.markDeletedRemotely()
+        win.closeTab(win.selectedID)
+        try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
+        let first = try XCTUnwrap(win.pendingUnsavedClose)
+        appendTextWithoutKeyboard("后来改过的字", to: session, in: win)
+        await letEditorReportEdits()
+        win.resolveUnsavedClose(first, keepCopy: false)
+        try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
+        let next = try XCTUnwrap(win.pendingUnsavedClose)
+        XCTAssertEqual(next.sessionID, first.sessionID)
+        XCTAssertNotEqual(next.mutationRevision, first.mutationRevision)
+        XCTAssertEqual(session.currentText, "初稿后来改过的字")
+        XCTAssertFalse(session.isClosed)
+        win.resolveUnsavedClose(next, keepCopy: false)
+        try await waitUntil { session.isClosed }
+    }
+
+    func testSearchShareAndOpenBlockingTargetTheRightSameNamedPage() async throws {
+        let app = try makeApp()
+        let (store, shared, win) = (app.store, app.shared, app.first)
+        let a = try await store.createDocument(in: folder, named: "甲")
+        let b = try await store.createDocument(in: folder, named: "乙")
+        let source = try XCTUnwrap(store.url(for: a))
+        win.openFile(a)
+        let original = try await loadedSession(a, in: win)
+        let oldTabID = win.selectedID
+        original.applyExternalBatchReplacement("旧页的稿")
+        original.markDeletedRemotely()
+        let opener = win.currentTab
+        try Data("替代稿\n".utf8).write(to: source, options: .atomic)
+        await store.rescanAllWorkspacesAsync()
+        XCTAssertNil(win.shareableDocumentURL(for: a, tabID: oldTabID, sessionID: original.id))
+        win.openFile(b, inNewTab: true)
+        let bSession = try await loadedSession(b, in: win)
+        XCTAssertEqual(win.previousTrailOpener?.id, opener.id)
+        XCTAssertEqual(win.trailDocumentText(a, opener: opener), "旧页的稿")
+        bSession.hasExternalConflict = true
+        win.openFile(a, atOneBasedLine: 7)
+        try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
+        XCTAssertEqual(original.liveTopLine(for: win.windowID), 0, "切页尚未成功，不能把搜索定位交给同名旧页")
+        win.resolveUnsavedClose(try XCTUnwrap(win.pendingUnsavedClose), keepCopy: false)
+        try await waitUntil { win.currentDocument == a }
+        let replacement = try await loadedSession(a, in: win)
+        let newID = win.selectedID
+        XCTAssertNotEqual(replacement.id, original.id)
+        XCTAssertEqual(replacement.currentText, "替代稿\n")
+        XCTAssertEqual(replacement.liveTopLine(for: win.windowID), 6)
+        XCTAssertEqual(win.shareableDocumentURL(for: a, tabID: newID, sessionID: replacement.id), source)
+        win.closeDetachedDocumentTab(oldTabID)
+        try await waitUntil { shared.sessions.session(id: original.id) == nil }
+        win.newTab(animated: false)
+        win.openBlockingDocument(a, sessionID: original.id)
+        XCTAssertEqual(win.currentPage, .startPage, "明确指向旧会话的提示不得打开另一篇")
+        XCTAssertEqual(win.toastMessage, "挡住操作的文稿已经关闭。")
+    }
+
+    func testOutOfOrderPresenterDeliveryCannotOverwriteTheNewerMove() async throws {
+        let app = try makeApp()
+        let (store, shared, win) = (app.store, app.shared, app.first)
+        let path = try await store.createDocument(in: folder, named: "甲")
+        let moves = HeldMoves()
+        let session = try await openHoldingMoves(path, in: win, app: app, moves: moves)
+        let document = session.document
+        let older = document.issuePresentedMove()
+        let newer = document.issuePresentedMove()
+        // 模拟已经移回到原址，但最早的协调通知最后进入主线程。
+        document.deliverPresentedMove(to: document.fileURL, sequence: newer)
+        let latest = try XCTUnwrap(session.pendingExternalMove)
+        document.deliverPresentedMove(to: document.fileURL.deletingLastPathComponent().appending(path: "中间名.md"), sequence: older)
+        document.deliverPresentedMove(to: app.root.appending(path: ".Trash/甲.md"), sequence: older)
+        XCTAssertEqual(session.pendingExternalMove?.id, latest.id)
+        XCTAssertEqual(moves.count, 1)
+        XCTAssertFalse(session.isDetached)
+        await moves.migrate(in: shared)
+        XCTAssertNil(session.pendingExternalMove)
+        XCTAssertTrue(shared.sessions.existingSession(for: path) === session)
+    }
+
+    func testMovingBackReclaimsTheVacatedPathSlot() async throws {
+        let app = try makeApp()
+        let (store, shared, first, second) = (app.store, app.shared, app.first, app.second)
+        let path = try await store.createDocument(in: folder, named: "归来")
+        let source = try XCTUnwrap(store.url(for: path))
+        let away = source.deletingLastPathComponent().appending(path: "暂住.md")
+        let moves = HeldMoves()
+        let original = try await openHoldingMoves(path, in: first, app: app, moves: moves)
+        try await coordinatedMove(source, to: away)
+        try await waitUntil { moves.count == 1 }
+        try Data("短暂占用原址。\n".utf8).write(to: source)
+        await store.rescanAllWorkspacesAsync()
+        second.openFile(path)
+        let interim = try await loadedSession(path, in: second)
+        XCTAssertNotEqual(interim.id, original.id)
+        interim.markDeletedRemotely()
+        await shared.sessions.discardAndRemove(id: interim.id)
+        try FileManager.default.removeItem(at: source)
+        try await coordinatedMove(away, to: source)
+        try await waitUntil { moves.count == 2 }
+        await moves.migrate(in: shared)
+        XCTAssertFalse(original.isDetached)
+        XCTAssertNil(original.pendingExternalMove)
+        XCTAssertTrue(shared.sessions.existingSession(for: path) === original, "迁回原址也必须重新取得路径槽位")
+        second.newTab(page: .document(path), animated: false)
+        XCTAssertTrue(second.documentSession(for: path) === original, "原址不能再开一个UIDocument")
+    }
+
+    func testUnrenderedReplacementTabDoesNotFollowTheOriginal() async throws {
+        let app = try makeApp()
+        let (store, shared, first, second) = (app.store, app.shared, app.first, app.second)
+        let path = try await store.createDocument(in: folder, named: "甲")
+        let source = try XCTUnwrap(store.url(for: path))
+        let away = source.deletingLastPathComponent().appending(path: "已移动.md")
+        let moves = HeldMoves()
+        let original = try await openHoldingMoves(path, in: first, app: app, moves: moves)
+        try await coordinatedMove(source, to: away)
+        try await waitUntil { moves.count == 1 }
+        try Data("同名新稿。\n".utf8).write(to: source)
+        await store.rescanAllWorkspacesAsync()
+        second.openFile(path)
+        XCTAssertNil(second.sessionIDByTab[second.selectedID], "尚未渲染文稿页")
+        await moves.migrate(in: shared)
+        XCTAssertEqual(first.currentDocument, original.logicalPath)
+        XCTAssertEqual(second.currentDocument, path)
+        guard second.currentDocument == path else { return }
+        let fresh = try await loadedSession(path, in: second)
+        XCTAssertEqual(fresh.currentText, "同名新稿。\n")
+        XCTAssertNotEqual(original.id, fresh.id)
+    }
+
+    func testUnscannedRootAddressAndMoveDestinationAreProtected() async throws {
+        let app = try makeApp()
+        let (store, shared, win) = (app.store, app.shared, app.first)
+        let path = try await store.createDocument(in: folder, named: "甲")
+        let source = try XCTUnwrap(store.url(for: path))
+        let destination = store.documentsDirectoryURL.appending(path: "根散文件.md")
+        let moves = HeldMoves()
+        let session = try await openHoldingMoves(path, in: win, app: app, moves: moves)
+        try await coordinatedMove(source, to: destination)
+        try await waitUntil { moves.count == 1 }
+        XCTAssertNil(store.url(for: "根散文件.md"))
+        XCTAssertTrue(shared.sessions.existingSession(for: "根散文件.md") === session)
+        session.hasExternalConflict = true
+        do {
+            try await shared.sessions.flushSaves(under: "根散文件.md")
+            XCTFail("未索引的根散文件仍须经过冲突检查")
+        } catch let blocked as FileOperationBlocked {
+            XCTAssertEqual(blocked.blockedBy?.sessionID, session.id)
+        }
+        session.hasExternalConflict = false
+        try await shared.sessions.withClosedDocuments(at: [path]) {
+            await store.rescanAllWorkspacesAsync()
+            XCTAssertTrue(shared.sessions.isBusy("根散文件.md"), "在途关页事务持有新址，不能因重扫漏锁")
+            do {
+                try await shared.sessions.flushSaves(under: "根散文件.md")
+                XCTFail("共享不能抢占移动目标")
+            } catch FileOperationBlocked.busy {}
+        }
+    }
+
+    /// 用户在连移中途从已刷新的文件列表新开预览，第二次移动后中间名又被别的文件占用。
+    func testPreviewOpenedAtIntermediateNameFollowsTheSessionToItsFinalName() async throws {
+        let app = try makeApp()
+        let (store, first, preview) = (app.store, app.first, app.second)
+        let path = try await store.createDocument(in: folder, named: "起点")
+        let moves = HeldMoves()
+        let draft = try await openHoldingMoves(path, in: first, app: app, moves: moves)
+        let directory = draft.fileURL.deletingLastPathComponent()
+        let middleURL = directory.appending(path: "中间.md")
+        let finalURL = directory.appending(path: "终点.md")
+        let middle = "\(folder)/中间.md"
+        let final = "\(folder)/终点.md"
+        try await coordinatedMove(draft.fileURL, to: middleURL)
+        try await waitUntil { moves.count == 1 }
+        await store.rescanAllWorkspacesAsync()
+        preview.openFile(middle, display: .preview, inNewTab: true)
+        let tab = preview.selectedID
+        XCTAssertTrue(preview.documentSession(for: middle) === draft)
+        try await coordinatedMove(middleURL, to: finalURL)
+        try await waitUntil { moves.count == 2 }
+        try Data("新稿\n".utf8).write(to: middleURL)
+        await moves.migrate(in: app.shared)
+        XCTAssertEqual(first.currentDocument, final)
+        XCTAssertEqual(preview.currentDocument, final)
+        XCTAssertEqual(preview.selectedID, tab)
+        XCTAssertEqual(preview.currentDisplay, .preview)
+        XCTAssertTrue(preview.documentSession(for: final, tabID: tab) === draft)
+        preview.openFile(middle, inNewTab: true)
+        let other = try await loadedSession(middle, in: preview)
+        XCTAssertNotEqual(other.id, draft.id)
+        XCTAssertEqual(other.currentText, "新稿\n")
     }
 
     // MARK: - 工具
@@ -642,18 +1057,18 @@ final class ExternalDocumentMoveTests: XCTestCase {
     /// 就停在这一小段里。迁的时候调的和窗口交给的回调一样，按收到的先后迁。
     @MainActor
     private final class HeldMoves {
-        private var pending: [(oldPath: String, newURL: URL)] = []
+        private var pending: [ExternalDocumentMove] = []
         var count: Int { pending.count }
 
-        func hold(oldPath: String, newURL: URL) {
-            pending.append((oldPath, newURL))
+        func hold(_ move: ExternalDocumentMove) {
+            pending.append(move)
         }
 
         func migrate(in shared: SharedAppStore) async {
             let moves = pending
             pending.removeAll()
             for move in moves {
-                await shared.handleExternalDocumentMove(oldPath: move.oldPath, newURL: move.newURL)
+                await shared.handleExternalDocumentMove(move)
             }
         }
 
@@ -661,7 +1076,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         func migrateNext(in shared: SharedAppStore) async {
             guard !pending.isEmpty else { return }
             let move = pending.removeFirst()
-            await shared.handleExternalDocumentMove(oldPath: move.oldPath, newURL: move.newURL)
+            await shared.handleExternalDocumentMove(move)
         }
     }
 
@@ -686,7 +1101,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
             onSaveError: { _ in },
             assetFolderSetting: { _ in nil },
             onFilesChanged: { Task { await store.rescanAllWorkspacesAsync() } },
-            onDidMoveExternally: { oldPath, newURL in moves.hold(oldPath: oldPath, newURL: newURL) }
+            onDidMoveExternally: { moves.hold($0) }
         ))
         win.openFile(path, inNewTab: inNewTab)
         XCTAssertEqual(win.currentDocument, path)

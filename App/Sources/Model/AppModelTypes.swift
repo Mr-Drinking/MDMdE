@@ -195,9 +195,25 @@ struct PendingUnsavedClose: Identifiable {
 
     let id = UUID()
     let path: String
+    let sessionID: SessionID
+    let mutationRevision: Int
+    let tabIDs: Set<UUID>
     var reason: Reason = .saveFailed
     /// 这一篇处理完后接着关标签页
     let retry: () -> Void
+}
+
+/// 弹窗出现后，文稿可能已经换了位置或被另一篇同名文稿取代。名称可变，身份与批准的版本不变。
+struct PendingDocumentAction {
+    var path: String
+    let sessionID: SessionID
+    let revision: Int
+
+    func target(in pool: DocumentSessionPool) -> DocumentSession? {
+        guard let session = pool.session(id: sessionID), !session.isClosed, !session.isDetached,
+              session.mutationRevision == revision else { return nil }
+        return session
+    }
 }
 
 struct PendingErrorAlert: Identifiable, Equatable {
@@ -207,6 +223,7 @@ struct PendingErrorAlert: Identifiable, Equatable {
     /// 文件操作被打开着的文稿挡下时，挡住它的那一篇（`FileOperationBlocked.unsaved`）：提示框上多一个「打开文稿」
     /// （`WindowModel.openBlockingDocument`，修复重构计划 3E-6 第 2 件）。它在别处被改名时跟着改（`rewriteWindowReferences`）。
     var blockingDocument: String? = nil
+    var blockingSessionID: SessionID? = nil
 }
 
 extension PendingErrorAlert {
@@ -216,7 +233,8 @@ extension PendingErrorAlert {
         self.init(
             title: title,
             message: error.localizedDescription,
-            blockingDocument: (error as? FileOperationBlocked)?.blockedBy?.path
+            blockingDocument: (error as? FileOperationBlocked)?.blockedBy?.path,
+            blockingSessionID: (error as? FileOperationBlocked)?.blockedBy?.sessionID
         )
     }
 }

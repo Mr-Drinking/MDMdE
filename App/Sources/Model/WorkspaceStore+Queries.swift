@@ -17,6 +17,30 @@ extension WorkspaceStore {
         urlByLogicalPath[logicalPath]
     }
 
+    /// 移动通知可能早于目录重扫。这里只为会话匹配和文件操作保护推算地址，打开文件仍须查索引。
+    func candidateFileAddress(for path: String) -> URL? {
+        guard !path.isEmpty else { return nil }
+        if let indexed = url(for: path) { return indexed }
+        let name = WorkspacePath.workspace(of: path)
+        if let folder = workspace(named: name)?.rootURL {
+            let relative = WorkspacePath.relative(path)
+            return relative.isEmpty ? folder : folder.appending(path: relative)
+        }
+        // 根散文件、新出现的整个文件夹还不在工作区表里。失效的外部挂载不能回落到本地同名目录。
+        guard !WorkspacePath.isDeviceScopePath(path) else { return nil }
+        let root = WorkspacePath.isICloudContainerPath(path) ? iCloudDocumentsDirectoryURL : documentsDirectoryURL
+        return root?.appending(path: WorkspacePath.stripScopePrefix(path))
+    }
+
+    /// 重扫前也要识别原址上的新文件，包括尚未下载的云端占位符。
+    func hasPhysicalEntry(at path: String) -> Bool {
+        guard let url = candidateFileAddress(for: path) else { return false }
+        if FileManager.default.fileExists(atPath: url.path) { return true }
+        guard WorkspacePath.isICloudContainerPath(path) else { return false }
+        let placeholder = placeholderURL(for: path) ?? ICloudPlaceholder.placeholderURL(forRealURL: url)
+        return FileManager.default.fileExists(atPath: placeholder.path)
+    }
+
     func workspace(named name: String) -> WorkspaceRecord? {
         workspaces.first { $0.name == name }
     }

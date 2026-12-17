@@ -700,6 +700,10 @@ final class WorkspaceStore {
         return generation
     }
 
+    func isCurrentICloudImportGeneration(_ generation: UUID) -> Bool {
+        iCloudImportFence.generation == generation
+    }
+
     func suspendICloudImports(_ suspended: Bool) {
         iCloudImportsSuspended = suspended
         if suspended { iCloudImportFence.advance() }

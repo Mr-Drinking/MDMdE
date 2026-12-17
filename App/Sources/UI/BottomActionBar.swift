@@ -328,17 +328,21 @@ struct DocumentShareMenuItems: View {
     @Environment(WindowModel.self) private var model
 
     var body: some View {
-        if model.fileURL(for: path) != nil {
+        let tab = model.currentTab
+        if let session = model.existingSession(for: tab),
+           model.shareableDocumentURL(for: path, tabID: tab.id, sessionID: session.id) != nil {
             Button("共享…", systemImage: "square.and.arrow.up") {
-                model.shareFileTreeItem(path, sourceView: anchor.view)
+                model.shareCurrentDocument(path, tabID: tab.id, sessionID: session.id, sourceView: anchor.view)
             }
         }
-        Menu("导出", systemImage: "square.and.arrow.up.on.square") {
-            Button("拷贝Markdown源码", systemImage: "doc.on.doc") {
-                model.copyMarkdownSource(of: path)
-            }
-            Button("拷贝为富文本", systemImage: "doc.richtext") {
-                model.copyRichText(of: path)
+        if let sessionID = model.existingSession(for: tab)?.id {
+            Menu("导出", systemImage: "square.and.arrow.up.on.square") {
+                Button("拷贝Markdown源码", systemImage: "doc.on.doc") {
+                    model.copyMarkdownSource(from: sessionID)
+                }
+                Button("拷贝为富文本", systemImage: "doc.richtext") {
+                    model.copyRichText(from: sessionID)
+                }
             }
         }
     }

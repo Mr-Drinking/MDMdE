@@ -21,6 +21,20 @@ private nonisolated final class DocumentWriteState: @unchecked Sendable {
     private var saved = (text: DocumentSaveSnapshot(loadedText: ""), legacyEncodingName: String?.none)
     /// 最近一次写盘后在写盘队列上当场读到的修改时间。
     private var writtenModificationDate: Date?
+    private var moveSequence: UInt64 = 0
+
+    func recordMove() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        moveSequence &+= 1
+        return moveSequence
+    }
+
+    var latestMove: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return moveSequence
+    }
 
     var isBlocked: Bool {
         lock.lock()
@@ -125,8 +139,8 @@ final class MarkdownDocument: UIDocument {
     /// 前台期间 NSFilePresenter 检测到外部改动时回调。
     var onPresentedItemDidChange: (() -> Void)?
 
-    /// 另一台设备或「文件」App 移动/改名当前文稿时回调：搬走之前的地址、新地址。
-    var onPresentedItemDidMove: ((_ oldURL: URL, _ newURL: URL) -> Void)?
+    /// 另一台设备或「文件」App 移动/改名当前文稿时回调：系统更新后的地址。
+    var onPresentedItemDidMove: ((_ newURL: URL, _ sequence: UInt64) -> Void)?
 
     /// 另一台设备或「文件」App 即将删除当前文稿时回调（写盘门闩已在协调队列同步锁死，杜绝把已删文稿重新写活）。
     var onPresentedItemWillBeDeleted: (() -> Void)?
@@ -166,14 +180,22 @@ final class MarkdownDocument: UIDocument {
     }
 
     nonisolated override func presentedItemDidMove(to newURL: URL) {
-        // 系统在 super 里把 fileURL 换成新地址，先记下搬走之前的：会话迁到新路径之前，要按它在旧路径上接着认这篇文稿
-        // （修复重构计划 3E-6 第 3 件）
-        let oldURL = fileURL
+        let sequence = issuePresentedMove()
         super.presentedItemDidMove(to: newURL)
         let box = WeakDocumentBox(self)
         Task { @MainActor in
-            box.document?.onPresentedItemDidMove?(oldURL, newURL)
+            box.document?.deliverPresentedMove(to: newURL, sequence: sequence)
         }
+    }
+
+    nonisolated var latestPresentedMove: UInt64 { writeState.latestMove }
+
+    /// 在呈现者回调入口编号，而不是在主线程 Task 执行时编号。
+    nonisolated func issuePresentedMove() -> UInt64 { writeState.recordMove() }
+
+    func deliverPresentedMove(to newURL: URL, sequence: UInt64) {
+        guard sequence == latestPresentedMove else { return }
+        onPresentedItemDidMove?(newURL, sequence)
     }
 
     nonisolated override func accommodatePresentedItemDeletion(completionHandler: @escaping @Sendable ((any Error)?) -> Void) {

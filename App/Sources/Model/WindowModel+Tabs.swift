@@ -58,6 +58,7 @@ extension WindowModel {
         copy.id = UUID()
         copy.openerID = id
         tabs.insert(copy, at: index + 1)
+        sessionIDByTab[copy.id] = existingSession(for: tabs[index])?.id
         if let snapshot = tabSnapshots[id] {
             tabSnapshots[copy.id] = snapshot
         }
@@ -123,7 +124,13 @@ extension WindowModel {
 
     /// 显示这篇文稿的标签页，有编辑、并排的优先，其次才是仅预览的。
     func tab(showingDocument path: String) -> BrowserTab? {
-        tabs.first { $0.documentPath == path && $0.display != .preview } ?? tabs.first { $0.documentPath == path }
+        let owner = sessions.existingSession(for: path)
+        let matches = tabs.filter { tab in
+            guard tab.documentPath == path, discardedCloseBindings[tab.id] == nil else { return false }
+            guard let bound = existingSession(for: tab) else { return true }
+            return !bound.isDetached && bound === owner
+        }
+        return matches.first { $0.display != .preview } ?? matches.first
     }
 
     // MARK: 标签页总览与截图
@@ -137,8 +144,8 @@ extension WindowModel {
         switch currentPage {
         case .startPage:
             shot = startPageSnapshotProvider?(quality)
-        case .document(let doc):
-            guard let session = sessions.existingSession(for: doc), session.isLoaded else {
+        case .document:
+            guard let session = existingSession(for: currentTab), session.isLoaded else {
                 tabSnapshots.removeValue(forKey: selectedID)
                 return nil
             }
@@ -182,7 +189,7 @@ extension WindowModel {
 
     func tapPreview(allowsSplit: Bool) {
         guard currentDocument != nil, tabs.indices.contains(currentIndex) else { return }
-        if let doc = currentDocument, let session = sessions.existingSession(for: doc) {
+        if let session = existingSession(for: currentTab) {
             session.existingEditorController(for: windowID)?.dismissFindNavigatorIfActive()
         }
         withAnimation(.snappy(duration: 0.22)) {
@@ -198,7 +205,7 @@ extension WindowModel {
     func showPreview(_ mode: PreviewMode, allowsSplit: Bool) {
         guard let doc = currentDocument, tabs.indices.contains(currentIndex) else { return }
         let effectiveMode = mode.resolved(allowsSplit: allowsSplit)
-        if let session = sessions.existingSession(for: doc) {
+        if let session = existingSession(for: currentTab) {
             session.existingEditorController(for: windowID)?.dismissFindNavigatorIfActive()
         }
         if effectiveMode != .split { dismissKeyboard() }
@@ -209,38 +216,43 @@ extension WindowModel {
             case .split:
                 tabs[currentIndex].display = .split
             case .newTab:
+                let sourceID = existingSession(for: currentTab)?.id
                 newTab(page: .document(doc), display: .preview, openerID: selectedID)
+                sessionIDByTab[selectedID] = sourceID
             }
         }
     }
 
     func triggerFindInCurrentDocument() {
-        guard let doc = currentDocument else { return }
+        guard let doc = currentDocument, let session = documentSession(for: doc, tabID: selectedID) else { return }
         collapsePersistentFileSheet()
         // 窄屏的「更多」在常驻面板上。面板退场会结束输入，等它完全消失再交给系统查找框。
-        pendingFindPath = doc
+        pendingFind = (selectedID, session.id)
         if !isPersistentSheetMounted { presentPendingFind() }
     }
 
     func presentPendingFind() {
-        guard let doc = pendingFindPath else { return }
-        pendingFindPath = nil
-        guard currentDocument == doc, let session = documentSession(for: doc) else { return }
+        guard let request = pendingFind else { return }
+        pendingFind = nil
+        guard selectedID == request.tabID, let session = existingSession(for: currentTab),
+              session.id == request.sessionID, !session.isClosed else { return }
         session.editorController(for: windowID, preferences: editorPreferences).presentFindNavigator()
     }
 
-    func jumpToHeading(line: Int, inDocument path: String) {
-        guard let session = documentSession(for: path) else { return }
+    func jumpToHeading(line: Int, inDocument path: String, tabID: UUID? = nil) {
+        let id = tabID ?? selectedID
+        guard let tab = tabs.first(where: { $0.id == id && $0.documentPath == path }),
+              let session = documentSession(for: path, tabID: id) else { return }
         let clamped = max(0, line)
         session.setLiveTopLine(Double(clamped), for: windowID)
         if !session.isLoaded {
             session.setPendingJumpLine(clamped, windowID: windowID)
         }
-        if currentDisplay == .preview {
+        if tab.display == .preview {
             session.scrollPreview(toLine: Double(clamped), windowID: windowID)
         } else {
             session.editorController(for: windowID, preferences: editorPreferences).scrollToZeroBasedLine(clamped, animated: false)
-            if currentDisplay == .split {
+            if tab.display == .split {
                 session.scrollPreview(toLine: Double(clamped), windowID: windowID)
             }
         }

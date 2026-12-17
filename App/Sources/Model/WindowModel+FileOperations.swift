@@ -146,14 +146,9 @@ extension WindowModel {
 
     private func applyShiftedExternalWorkspaceNames() {
         let shifted = store.consumeShiftedWorkspaceNames()
-        for pair in shifted {
-            for sessionPath in sessions.allSessionPaths() where WorkspacePathMigration.matches(sessionPath, prefix: pair.old) {
-                if let nextPath = WorkspacePathMigration.rewritten(sessionPath, from: pair.old, to: pair.new) {
-                    sessions.migrateActiveSession(from: sessionPath, to: nextPath)
-                }
-            }
-            shared.broadcastPathRewrite(from: pair.old, to: pair.new)
-        }
+        let mappings = Dictionary(shifted.map { ($0.old, $0.new) }, uniquingKeysWith: { first, _ in first })
+        sessions.migrateActiveSessions(using: mappings)
+        shared.broadcastPathRewrites(mappings)
     }
 
     func mountFolder(url: URL, replacingWorkspaceID: UUID?, revealAfterMount: Bool = false) {

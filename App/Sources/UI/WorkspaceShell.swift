@@ -180,7 +180,7 @@ struct WorkspaceShell: View {
         guard !usesSidebar else { return false }
         if let pinned = pinnedSheetVisibility { return pinned }
         guard model.activeSheet == nil, model.pendingActiveSheet == nil else { return false }
-        return model.pendingFindPath == nil && findingEditor == nil
+        return model.pendingFind == nil && findingEditor == nil
             && focusedEditor == nil && formatBarEditor == nil && !model.isAddressEditing
             && !isSoftwareKeyboardShown
     }
@@ -529,8 +529,8 @@ private struct WindowModals: ViewModifier {
     private var activeModalSlot: ActiveModalSlot? {
         guard isActive, !model.showsOverview, !model.isPresentingShareSheet else { return nil }
         if model.pendingUnsavedClose != nil { return .unsavedClose }
-        if model.pendingConflictReloadPath != nil { return .conflictReload }
-        if model.pendingUTF8ConvertPath != nil { return .utf8Convert }
+        if model.pendingConflictReload != nil { return .conflictReload }
+        if model.pendingUTF8Convert != nil { return .utf8Convert }
         if model.createItemRequest != nil { return .createItem }
         if model.renameRequest != nil { return .rename }
         if model.pendingDeleteRequest != nil { return .delete }
@@ -706,7 +706,7 @@ private struct WindowModals: ViewModifier {
                 unsavedCloseWording.title,
                 isPresented: Binding(
                     get: { slot == .unsavedClose },
-                    set: { if slot == .unsavedClose && !$0 { model.pendingUnsavedClose = nil } }
+                    set: { if slot == .unsavedClose && !$0 { model.cancelUnsavedClose() } }
                 )
             ) {
                 let wording = unsavedCloseWording
@@ -724,7 +724,7 @@ private struct WindowModals: ViewModifier {
                         model.resolveUnsavedClose(request, keepCopy: false)
                     }
                 }
-                Button("取消", role: .cancel) { model.pendingUnsavedClose = nil }
+                Button("取消", role: .cancel) { model.cancelUnsavedClose() }
             } message: {
                 Text(unsavedCloseWording.message)
             }
@@ -736,10 +736,10 @@ private struct WindowModals: ViewModifier {
                 )
             ) {
                 // 文件操作被打开着的文稿挡下：直接打开挡住它的那一篇（修复重构计划 3E-6 第 2 件）
-                if let path = model.pendingErrorAlert?.blockingDocument {
+                if let alert = model.pendingErrorAlert, let path = alert.blockingDocument {
                     Button("打开文稿") {
                         model.pendingErrorAlert = nil
-                        model.openBlockingDocument(path)
+                        model.openBlockingDocument(path, sessionID: alert.blockingSessionID)
                     }
                 }
                 Button("好", role: .cancel) { model.pendingErrorAlert = nil }
@@ -891,15 +891,15 @@ private struct WindowSecondaryModals: ViewModifier {
                 "重新载入磁盘版本？",
                 isPresented: Binding(
                     get: { activeSlot == .conflictReload },
-                    set: { if activeSlot == .conflictReload && !$0 { model.pendingConflictReloadPath = nil } }
+                    set: { if activeSlot == .conflictReload && !$0 { model.pendingConflictReload = nil } }
                 )
             ) {
-                Button("取消", role: .cancel) { model.pendingConflictReloadPath = nil }
+                Button("取消", role: .cancel) { model.pendingConflictReload = nil }
                 Button("重新载入", role: .destructive) {
-                    if let target = model.pendingConflictReloadPath {
-                        model.pendingConflictReloadPath = nil
+                    if let request = model.pendingConflictReload {
+                        model.pendingConflictReload = nil
                         Task {
-                            if let session = model.sessions.existingSession(for: target) {
+                            if let session = request.target(in: model.sessions) {
                                 await session.resolveConflictByReloadingDisk()
                                 await model.store.rescanAllWorkspacesAsync()
                             }
@@ -913,17 +913,17 @@ private struct WindowSecondaryModals: ViewModifier {
                 "转为UTF-8并编辑？",
                 isPresented: Binding(
                     get: { activeSlot == .utf8Convert },
-                    set: { if activeSlot == .utf8Convert && !$0 { model.pendingUTF8ConvertPath = nil } }
+                    set: { if activeSlot == .utf8Convert && !$0 { model.pendingUTF8Convert = nil } }
                 ),
                 titleVisibility: .visible
             ) {
                 Button("转为UTF-8并编辑") {
-                    if let target = model.pendingUTF8ConvertPath {
-                        model.pendingUTF8ConvertPath = nil
-                        model.sessions.existingSession(for: target)?.confirmConvertToUTF8AndEdit()
+                    if let request = model.pendingUTF8Convert {
+                        model.pendingUTF8Convert = nil
+                        request.target(in: model.sessions)?.confirmConvertToUTF8AndEdit()
                     }
                 }
-                Button("取消", role: .cancel) { model.pendingUTF8ConvertPath = nil }
+                Button("取消", role: .cancel) { model.pendingUTF8Convert = nil }
             } message: {
                 Text("保存时会改用UTF-8编码写回这个文件。只用旧编码打开它的其他App可能显示乱码。")
             }
@@ -1022,6 +1022,7 @@ private struct TabDetailWorkspace: View {
                     if edgeDragOffset > 0, let prevPage = model.previousTrailPage {
                         trailPreviewView(
                             for: prevPage,
+                            opener: model.previousTrailOpener,
                             topInset: expandedTopChromeInset,
                             bottomInset: expandedBottomChromeInset,
                             topSafeArea: topSafe,
@@ -1171,13 +1172,10 @@ private struct TabDetailWorkspace: View {
 
     private func prepareTrailSnippets() {
         var snippets: [String: String] = [:]
-        for page in [model.previousTrailPage, model.nextTrailPage] {
-            guard case .document(let path) = page else { continue }
-            if let text = model.sessions.existingSession(for: path)?.currentText {
-                snippets[path] = String(text.prefix(1800))
-            } else if let text = model.store.readTextFromDisk(at: path) {
-                snippets[path] = String(text.prefix(1800))
-            }
+        let previousHistory = model.previousTrailOpener == nil ? model.previousTrailPage : nil
+        for page in [previousHistory, model.nextTrailPage] {
+            guard case .document(let path) = page, let text = model.trailDocumentText(path) else { continue }
+            snippets[path] = String(text.prefix(1800))
         }
         cachedTrailSnippets = snippets
     }
@@ -1306,6 +1304,7 @@ private struct TabDetailWorkspace: View {
     @ViewBuilder
     private func trailPreviewView(
         for page: TabPage,
+        opener: BrowserTab? = nil,
         topInset: CGFloat,
         bottomInset: CGFloat,
         topSafeArea: CGFloat,
@@ -1322,9 +1321,11 @@ private struct TabDetailWorkspace: View {
                 bottomSafeArea: bottomSafeArea
             )
         case .document(let path):
-            let snippet = cachedTrailSnippets[path]
-                ?? model.sessions.existingSession(for: path).map { String($0.currentText.prefix(1800)) }
-                ?? ""
+            let snippet = if let opener {
+                String((model.trailDocumentText(path, opener: opener) ?? "").prefix(1800))
+            } else {
+                cachedTrailSnippets[path] ?? model.sessions.existingSession(for: path).map { String($0.currentText.prefix(1800)) } ?? ""
+            }
             ScrollView {
                 Text(snippet)
                     .accessibilityHidden(true)

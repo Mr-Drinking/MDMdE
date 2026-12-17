@@ -370,20 +370,26 @@ final class SharedAppStore {
         iCloudSync?.onStateChanged = { [weak self] state in
             guard let self else { return }
             let generation = self.store.beginICloudImportTransition()
+            let identityFence = self.sessions.iCloudAccountFence
             let previous = self.iCloudStateTask
             self.iCloudStateTask = Task { @MainActor [weak self] in
                 await previous?.value
-                await self?.handleICloudStateChange(state, announcedGeneration: generation)
+                guard let self else { return }
+                await self.handleICloudStateChange(state, announcedGeneration: generation)
+                if !state.isLoading, let identityFence, self.store.isCurrentICloudImportGeneration(generation) {
+                    self.sessions.finishICloudAccountTransition(identityFence)
+                }
             }
         }
         iCloudSync?.onIdentityDidChange = { [weak self] in
             guard let self else { return }
             self.store.beginICloudImportTransition()
+            let rescue = self.sessions.beginICloudAccountTransition(oldRoot: self.store.iCloudDocumentsDirectoryURL)
             // 严格串行排入 iCloudStateTask，保证旧账号清理一定先于新账号容器加载完成
             let previous = self.iCloudStateTask
             self.iCloudStateTask = Task { @MainActor [weak self] in
                 await previous?.value
-                await self?.handleICloudIdentityChange()
+                await self?.handleICloudIdentityChange(rescue)
             }
         }
         iCloudSync?.onMetadataDidUpdate = { [weak self] availabilities, needsDiskRescan in
@@ -464,7 +470,7 @@ final class SharedAppStore {
     /// 关闭应用内 iCloud 云盘开关：先保存并关闭全部已打开的云端容器文稿（若有未保存或冲突则中止并返回错误），
     /// 停掉后台元数据查询后回收本机已下载的云端副本、清理本机界面中的云端标签页与记录，但不修改云端收藏与文件。
     func disableICloudDrive() async -> Error? {
-        guard !isDisablingICloudDrive else {
+        guard !isDisablingICloudDrive, sessions.iCloudAccountFence == nil else {
             return FileOperationBlocked.busy("iCloud云盘")
         }
         isDisablingICloudDrive = true
@@ -517,7 +523,7 @@ final class SharedAppStore {
         }
     }
 
-    private func handleICloudIdentityChange() async {
+    private func handleICloudIdentityChange(_ rescue: DocumentSessionPool.ICloudAccountRescue) async {
         let iCloudRoots = store.workspaces.filter(\.isICloudContainerWorkspace).map(\.name)
             + store.rootLooseFiles(in: .iCloud)
         let activeICloudSessions = sessions.allSessionPaths().filter { WorkspacePath.isICloudContainerPath($0) }
@@ -526,10 +532,8 @@ final class SharedAppStore {
         // 不按原路径写盘（换号以后容器在本机的路径可能还是同一个）；没有改动的照旧关掉（修复重构计划 3E-6 第 1 件）。
         // 和原件断开以后已经另存过副本、字没再变的不再另存一份，直接放弃（3E-6 补）
         let destination = store.localCopyDestination
-        let copies = await sessions.forceCloseOrDiscard(
-            at: pathsToClose,
-            keepingUnsavedCopiesIn: destination.folder
-        )
+        let copies = await sessions.forceCloseOrDiscard(rescue, keepingUnsavedCopiesIn: destination.folder)
+        for win in registeredWindows { win.cleanupClosedSessionTabs(rescue.ids) }
         clearLocalICloudContainerReferencesWithoutPushingFavorites(roots: pathsToClose)
         guard !copies.isEmpty else { return }
         // 另存的那几份马上出现在本地工作区里
@@ -561,13 +565,17 @@ final class SharedAppStore {
     /// iCloud 用不了了（状态落定，不是可用）：标签页上开着、有没存改动的云端文稿先和原件断开（修复重构计划 3E-6 第 1 件），
     /// 标签页留着、不再自动保存，横幅说明，离开时问用户另存一份还是放弃，另存成功之前会话一直留着。
     /// 随后换标签页（`WindowModel.pruneStaleICloudTabs`）、修剪会话时跳过它们。没有标签页指着的不锁：
-    /// 锁住的会话在修剪时会被直接放弃（`DocumentSessionPool.closeAndRemove`），没有地方给用户另存。
+    /// 锁住的会话在修剪时会被直接放弃，没有地方给用户另存。
     private func detachUnsavedICloudSessionsShownInTabs() {
-        let shownPaths = Set(registeredWindows.flatMap { $0.tabs.compactMap(\.documentPath) })
-        sessions.detachUnsavedSessions(
-            where: { WorkspacePath.isICloudContainerPath($0) && shownPaths.contains($0) },
-            because: .iCloudUnavailable
-        )
+        var shown: Set<SessionID> = []
+        for win in registeredWindows {
+            for tab in win.tabs {
+                if let session = win.existingSession(for: tab), WorkspacePath.isICloudContainerPath(session.logicalPath) {
+                    shown.insert(session.id)
+                }
+            }
+        }
+        sessions.detachUnsavedSessions(shown, because: .iCloudUnavailable)
     }
 
     private func clearLocalICloudContainerReferencesWithoutPushingFavorites(roots: [String]) {
@@ -648,37 +656,23 @@ final class SharedAppStore {
         isAskingAboutICloudDefaultFolder = true
     }
 
-    /// 另一台设备或「文件」App 在外部改名/移动已打开文稿时，重扫工作区并无损迁移会话、标签页与收藏路径，杜绝双 UIDocument 互写。
-    ///
-    /// 重扫完之前标签页还按旧路径找会话：会话收到移动通知时记下了搬走之前的地址（`DocumentSession.addressBeforeExternalMove`），
-    /// 这期间照样借得出去，文稿页不闪（修复重构计划 3E-6 第 3 件）。处理完（迁到新路径、还在原路径、判成删除）就清掉。
-    /// 重扫完、迁移之前在新路径上又打开这篇的，会话池借出的也是这个会话（3E-6 补），迁移时新路径上没有另开的会话要放弃。
-    /// 迁完之前又被搬了一次的（改名以后马上又移动，这一次的重扫还没完），这一次不迁、不判删除，交给后一次的通知（3E-6 补）。
-    /// 重扫期间旧路径又被别的文件占了的情形不专门处理。
-    func handleExternalDocumentMove(oldPath: String, newURL: URL) async {
-        let moving = sessions.rawSession(for: oldPath)
-        // 交给后一次通知的那一次不清搬走之前的地址：两次处理之间旧路径还要认得这个会话，由后一次处理完再清
-        var handsOverToLaterMove = false
-        defer {
-            if !handsOverToLaterMove { moving?.finishExternalMove() }
-        }
+    /// 重扫可能跨过又一次移动、断开、关页甚至旧路径被另一个文件占用。
+    /// 只处理发来通知的那一个会话的最后一次移动；先返回的扫描不能清掉后一次的凭据。
+    func handleExternalDocumentMove(_ move: ExternalDocumentMove) async {
+        guard let session = sessions.session(id: move.sessionID), session.pendingExternalMove != nil else { return }
         await store.rescanAllWorkspacesAsync()
-        // 会话还在搬（记着搬走之前的地址），现在打开的却已经不是这一次的新地址：迁完之前它又被搬了一次，后面还有一次通知，
-        // 带着它现在的地址。按这一次的新地址在索引里找不到它（或者找到的是后来占了这个名字的别的文件），既不能判成
-        // 在别处被删除，也不能迁过去；交给后一次迁到最后的位置（修复重构计划 3E-6 补，作者 2026-12-17 定）。
-        // 真的没了的照旧判删除：后来挪出工作区的由后一次判，挪进废纸篓的收到那次通知时就判了，没有通知就没了的
-        // 会话还开着这一次的新地址，走下面那一支。没收到过移动通知的会话（不记着搬走之前的地址）照旧按这一次的新地址处理
-        if let moving, moving.addressBeforeExternalMove != nil, !moving.matchesFile(at: newURL) {
-            handsOverToLaterMove = true
+        guard sessions.session(id: move.sessionID) === session,
+              session.pendingExternalMove?.id == move.id, session.document.latestPresentedMove == move.sequence,
+              session.matchesFile(at: move.newURL)
+        else { return }
+        defer { session.finishExternalMove() }
+        guard let newPath = store.existingLogicalPath(forFileURL: move.newURL) else {
+            session.markDeletedRemotely()
             return
         }
-        if let newPath = store.existingLogicalPath(forFileURL: newURL) {
-            guard newPath != oldPath else { return }
-            sessions.migrateActiveSession(from: oldPath, to: newPath)
-            broadcastPathRewrite(from: oldPath, to: newPath)
-        } else if let session = sessions.rawSession(for: oldPath) {
-            session.markDeletedRemotely()
-        }
+        let oldPath = session.logicalPath
+        guard sessions.migrateActiveSession(id: session.id, to: newPath) else { return }
+        broadcastPathRewrites([oldPath: newPath], moving: session)
     }
 
     /// iCloud 容器异步解析结束后，清理启动加载期暂保但实际已不存在（或 iCloud 不可用）的最近记录、打开标签页与最近关闭标签页。
@@ -1052,17 +1046,19 @@ final class SharedAppStore {
     }
 
     func pruneAllUnusedSessions() {
-        var activePaths: Set<String> = []
+        var activeIDs: Set<SessionID> = []
         var activeWindows: Set<UUID> = []
         for win in registeredWindows {
             activeWindows.insert(win.windowID)
             for tab in win.tabs {
-                if let p = tab.documentPath { activePaths.insert(p) }
+                if let session = win.existingSession(for: tab) { activeIDs.insert(session.id) }
             }
         }
-        sessions.pruneUnused(keeping: activePaths, activeWindowIDs: activeWindows) { [weak self] path in
+        sessions.pruneUnused(keeping: activeIDs, activeWindowIDs: activeWindows) { [weak self] id in
             guard let self else { return true }
-            return !self.registeredWindows.contains { $0.tabs.contains { $0.documentPath == path } }
+            return !self.registeredWindows.contains { win in
+                win.tabs.contains { win.existingSession(for: $0)?.id == id }
+            }
         }
     }
 
@@ -1088,21 +1084,28 @@ final class SharedAppStore {
     }
 
     func broadcastPathRewrite(from oldPrefix: String, to newPrefix: String) {
-        let nextFavorites = WorkspacePathMigration.rewriteList(favorites, from: oldPrefix, to: newPrefix)
-        if nextFavorites != favorites {
-            favorites = nextFavorites
+        broadcastPathRewrites([oldPrefix: newPrefix])
+    }
+
+    func broadcastPathRewrites(_ mappings: [String: String], moving: DocumentSession? = nil) {
+        guard !mappings.isEmpty else { return }
+        let sourceReoccupied = moving != nil && mappings.keys.contains { store.hasPhysicalEntry(at: $0) }
+        if !sourceReoccupied {
+            func rewrite(_ path: String) -> String { WorkspacePathMigration.rewritten(path, using: mappings) ?? path }
+            func rewriteList(_ paths: [String]) -> [String] {
+                var seen: Set<String> = []
+                return paths.map(rewrite).filter { seen.insert($0).inserted }
+            }
+            let nextFavorites = rewriteList(favorites)
+            if nextFavorites != favorites { favorites = nextFavorites }
+            let nextRecent = rewriteList(recent)
+            if nextRecent != recent { recent = nextRecent }
+            let nextExpanded = Set(expanded.map(rewrite))
+            if nextExpanded != expanded { expanded = nextExpanded }
         }
-        let nextRecent = WorkspacePathMigration.rewriteList(recent, from: oldPrefix, to: newPrefix)
-        if nextRecent != recent {
-            recent = nextRecent
-        }
-        let nextExpanded = WorkspacePathMigration.rewriteSet(expanded, from: oldPrefix, to: newPrefix)
-        if nextExpanded != expanded {
-            expanded = nextExpanded
-        }
-        sessions.migrateSnapshots(from: oldPrefix, to: newPrefix)
+        if moving == nil { sessions.migrateSnapshots(using: mappings) }
         for win in registeredWindows {
-            win.rewriteWindowReferences(from: oldPrefix, to: newPrefix)
+            win.rewriteWindowReferences(using: mappings, moving: moving, sourceReoccupied: sourceReoccupied)
         }
     }
 

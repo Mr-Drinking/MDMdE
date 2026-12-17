@@ -29,7 +29,7 @@ final class UnsavedChangesWordingTests: XCTestCase {
     /// 「笔记/年度计划.md」因为 `reason` 离不开时的补救框，App 此刻的 iCloud 状态是 `state`。
     private func alert(_ reason: PendingUnsavedClose.Reason, _ state: ICloudAvailabilityState) -> UnsavedCloseWording {
         UnsavedCloseWording(
-            request: PendingUnsavedClose(path: "笔记/年度计划.md", reason: reason, retry: {}),
+            request: PendingUnsavedClose(path: "笔记/年度计划.md", sessionID: UUID(), mutationRevision: 0, tabIDs: [], reason: reason, retry: {}),
             iCloudState: state, copyLocation: "斟酌笔记"
         )
     }

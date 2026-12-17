@@ -136,10 +136,18 @@ extension WindowModel {
 
     var previousTrailPage: TabPage? {
         if let prev = currentTab.history.previousPage { return prev.page }
-        if let opener = currentTab.openerID, let openerTab = tabs.first(where: { $0.id == opener }) {
-            return openerTab.currentPage
-        }
+        if let openerTab = previousTrailOpener { return openerTab.currentPage }
         return currentPage != .startPage ? .startPage : nil
+    }
+
+    var previousTrailOpener: BrowserTab? {
+        guard !currentTab.canGoBackInHistory, let opener = currentTab.openerID else { return nil }
+        return tabs.first { $0.id == opener }
+    }
+
+    func trailDocumentText(_ path: String, opener: BrowserTab? = nil) -> String? {
+        if let opener { return existingSession(for: opener)?.currentText }
+        return sessions.existingSession(for: path)?.currentText ?? store.readTextFromDisk(at: path)
     }
 
     var nextTrailPage: TabPage? {
@@ -203,14 +211,17 @@ extension WindowModel {
         }
     }
 
-    func openFile(_ path: String, display: DocDisplay = .edit, inNewTab: Bool = false, forcePlainText: Bool = false) {
+    func openFile(
+        _ path: String, display: DocDisplay = .edit, inNewTab: Bool = false, forcePlainText: Bool = false,
+        onOpened: ((UUID) -> Void)? = nil
+    ) {
         if store.workspaceNeedsReauth(forPath: path),
            let ws = store.workspace(named: WorkspacePath.workspace(of: path))
         {
             requestOpenExternalFolder(reauthWorkspaceID: ws.id)
             return
         }
-        guard store.isFile(path), let url = store.url(for: path) else { return }
+        guard !sessions.isBusy(path), store.isFile(path), let url = store.url(for: path) else { return }
         if !forcePlainText && !store.isEditableTextFile(path) {
             collapsePersistentFileSheet()
             pendingQuickLookTask?.cancel()
@@ -250,10 +261,14 @@ extension WindowModel {
                 tabs[idx].display = display
             }
             retrySessionIfFailed(path)
+            onOpened?(other.id)
             return
         }
 
-        if inNewTab {
+        // 当前页的旧会话已断开，或已搬往别处而旧路径有了新原件。两页应能并存。
+        let replaced = currentDocument == path && (discardedCloseBindings[selectedID] != nil
+            || existingSession(for: currentTab).map { $0.isDetached || $0 !== sessions.existingSession(for: path) } == true)
+        if inNewTab || replaced {
             if display != .preview, let existing = tab(showingDocument: path) {
                 selectTab(existing.id)
                 if let idx = tabs.firstIndex(where: { $0.id == existing.id }) {
@@ -266,6 +281,7 @@ extension WindowModel {
                 }
                 retrySessionIfFailed(path)
             }
+            onOpened?(selectedID)
             return
         }
 
@@ -275,6 +291,7 @@ extension WindowModel {
                 tabs[currentIndex].pathForwardStack.removeAll()
             }
             retrySessionIfFailed(path)
+            onOpened?(selectedID)
             return
         }
 
@@ -284,6 +301,7 @@ extension WindowModel {
                 self.tabs[tabIndex].pathForwardStack.removeAll()
             }
             self.retrySessionIfFailed(path)
+            onOpened?(self.tabs[tabIndex].id)
             self.shared.pruneAllUnusedSessions()
         }
     }
@@ -291,8 +309,9 @@ extension WindowModel {
     /// 打开指定文稿并定位到 1 基行号（供全文搜索命中条目跳转使用）。
     func openFile(_ path: String, atOneBasedLine oneBasedLine: Int) {
         let zeroBased = max(0, oneBasedLine - 1)
-        openFile(path)
-        jumpToHeading(line: zeroBased, inDocument: path)
+        openFile(path) { [weak self] tabID in
+            self?.jumpToHeading(line: zeroBased, inDocument: path, tabID: tabID)
+        }
     }
 
     private func retrySessionIfFailed(_ path: String) {
@@ -308,41 +327,41 @@ extension WindowModel {
     /// 挡住的会话可能开在别的窗口里，也可能已经不在任何标签页上、只是还留在会话池里（关不掉的会话不会被修剪掉）。
     /// 打开的都是池里那个会话，带着没存的字、横幅和冲突提示，不从磁盘重新读一份（`documentSession(for:)` 取的就是它）。
     /// 和原件断开了的（在别处被删、iCloud 用不了），文件列表里可能已经没有它，也照样打开，所以不走 `openFile` 的那些检查。
-    /// 会话已经不在了（这期间在别处处理掉了）就按平常的打开走，文件也不在了就提示找不到。
+    /// 指定的会话已关掉就说明，不默默打开后来占了这个路径的同名文稿。
     /// 在设置页里关 iCloud 云盘被挡下时，提示框挂在设置页上：先收起设置再打开。
-    func openBlockingDocument(_ path: String) {
+    func openBlockingDocument(_ path: String, sessionID: SessionID? = nil) {
         if activeSheet == .settings { activeSheet = nil }
-        if currentDocument == path {
-            collapsePersistentFileSheet()
-            return
-        }
-        if let existing = tab(showingDocument: path) {
-            collapsePersistentFileSheet()
-            selectTab(existing.id)
-            return
-        }
         let usesCurrentTab = currentTab.isEmptyStartPage
-        guard sessions.existingSession(for: path) != nil else {
-            if store.isFile(path) {
+        let target = if let sessionID { sessions.session(id: sessionID) } else { sessions.existingSession(for: path) }
+        guard let target, !target.isClosed else {
+            if sessionID != nil {
+                showToast("挡住操作的文稿已经关闭。")
+            } else if store.isFile(path) {
                 openFile(path, inNewTab: !usesCurrentTab)
             } else {
                 showToast("找不到“\(WorkspacePath.name(of: path))”。它可能已被移动或删除。")
             }
             return
         }
-        if usesCurrentTab {
-            // 和从文件列表在空的起始页上打开走同一笔导航：起始页上没有要先安顿的文稿，当场换页
-            collapsePersistentFileSheet()
-            leaveCurrentDocumentIfNeeded { tabIndex in
-                withAnimation(.snappy(duration: 0.22)) {
-                    self.tabs[tabIndex].navigate(to: .document(path), display: .edit)
-                    self.tabs[tabIndex].pathForwardStack.removeAll()
-                }
-            }
+        collapsePersistentFileSheet()
+        if existingSession(for: currentTab) === target { return }
+        if let existing = tabs.first(where: { existingSession(for: $0) === target }) {
+            selectTab(existing.id)
             return
         }
-        withAnimation(.snappy(duration: 0.22)) {
-            newTab(page: .document(path), display: .edit, openerID: selectedID)
+        if usesCurrentTab {
+            leaveCurrentDocumentIfNeeded { tabIndex in
+                withAnimation(.snappy(duration: 0.22)) {
+                    self.tabs[tabIndex].navigate(to: .document(target.logicalPath), display: .edit)
+                    self.tabs[tabIndex].pathForwardStack.removeAll()
+                    self.sessionIDByTab[self.tabs[tabIndex].id] = target.id
+                }
+            }
+        } else {
+            withAnimation(.snappy(duration: 0.22)) {
+                newTab(page: .document(target.logicalPath), display: .edit, openerID: selectedID)
+                sessionIDByTab[selectedID] = target.id
+            }
         }
     }
 
@@ -408,11 +427,11 @@ extension WindowModel {
 
     // MARK: 离开文稿之前先安顿好
 
-    private func isDocumentReferencedOutside(_ path: String, excludingTabIDs: Set<UUID> = []) -> Bool {
+    private func isDocumentReferencedOutside(_ id: SessionID, excludingTabIDs: Set<UUID> = []) -> Bool {
         for win in shared.registeredWindows {
             for tab in win.tabs {
                 if win === self, excludingTabIDs.contains(tab.id) { continue }
-                if tab.documentPath == path { return true }
+                if win.existingSession(for: tab)?.id == id { return true }
             }
         }
         return false
@@ -425,7 +444,10 @@ extension WindowModel {
     /// 所以 `navigate` 里只能按传进去的下标改标签页，不能再读 `currentIndex`、`selectedID`。
     private func leaveCurrentDocumentIfNeeded(before navigate: @escaping (_ tabIndex: Int) -> Void) {
         guard tabs.indices.contains(currentIndex) else { return }
-        leaveDocument(currentDocument, inTab: selectedID, before: navigate)
+        let source = currentTab
+        let id = sessionIDByTab[source.id] ?? existingSession(for: source)?.id
+        sessionIDByTab[source.id] = id
+        leaveDocument(source.documentPath, expectedSessionID: id, inTab: source.id, before: navigate)
     }
 
     /// - Parameters:
@@ -433,17 +455,18 @@ extension WindowModel {
     ///   - sourceTabID: 发起导航的标签页。重试（补救框处理完之后）原样带回这两个值，不重新读当前选中的标签页。
     private func leaveDocument(
         _ expectedDocument: String?,
+        expectedSessionID: SessionID?,
         inTab sourceTabID: UUID,
         before navigate: @escaping (_ tabIndex: Int) -> Void
     ) {
         // 正在存盘或待关的标签页不接新的导航：否则它会先被改成别的文稿，再被当成原来那篇关掉
         guard !isSettlingTabs([sourceTabID]) else { return }
         guard let tabIndex = tabs.firstIndex(where: { $0.id == sourceTabID }),
-              tabs[tabIndex].documentPath == expectedDocument
+              tabs[tabIndex].documentPath == expectedDocument, sessionIDByTab[sourceTabID] == expectedSessionID
         else { return }
         guard let leavingDoc = expectedDocument,
-              !isDocumentReferencedOutside(leavingDoc, excludingTabIDs: [sourceTabID]),
-              let session = sessions.existingSession(for: leavingDoc),
+              let id = expectedSessionID, let session = sessions.session(id: id),
+              !isDocumentReferencedOutside(session.id, excludingTabIDs: [sourceTabID]),
               session.needsAttentionBeforeLeaving
         else {
             navigate(tabIndex)
@@ -452,14 +475,14 @@ extension WindowModel {
         beginSettlingTabs([sourceTabID])
         dismissKeyboard()
         let retry: () -> Void = { [weak self] in
-            self?.leaveDocument(expectedDocument, inTab: sourceTabID, before: navigate)
+            self?.leaveDocument(expectedDocument, expectedSessionID: expectedSessionID, inTab: sourceTabID, before: navigate)
         }
         Task {
             defer { endSettlingTabs([sourceTabID]) }
             // 和原件断开了（原件已被删、iCloud 用不了）时 flushSaveIfNeeded 直接返回 false，不会往旧路径上写。
             // 返回 false 以后再问一遍还要不要拦：存盘刚落盘原件就被删了的话，已经没有没保存的改动，照常离开
             var blockedReason: PendingUnsavedClose.Reason?
-            if let liveSession = sessions.existingSession(for: leavingDoc),
+            if let liveSession = sessions.session(id: session.id),
                !(await liveSession.flushSaveIfNeeded()),
                liveSession.needsAttentionBeforeLeaving
             {
@@ -468,14 +491,17 @@ extension WindowModel {
             // 存盘期间标签页可能被关掉、挪了位置，或者已经不在那篇文稿上：按标识重新找，对不上就作废。
             // 补救框也一样：标签页已经不在那一页，它就没有对象了
             guard let liveIndex = tabs.firstIndex(where: { $0.id == sourceTabID }),
-                  tabs[liveIndex].documentPath == expectedDocument
+                  tabs[liveIndex].documentPath == expectedDocument, sessionIDByTab[sourceTabID] == id
             else { return }
             if let blockedReason {
                 // 已经有一个补救框在等用户回答：这笔导航作废，不顶掉它
                 guard pendingUnsavedClose == nil else { return }
                 if selectedID != sourceTabID { selectTab(sourceTabID) }
                 requestOverviewDismiss()
-                pendingUnsavedClose = PendingUnsavedClose(path: leavingDoc, reason: blockedReason, retry: retry)
+                pendingUnsavedClose = PendingUnsavedClose(
+                    path: leavingDoc, sessionID: session.id, mutationRevision: session.mutationRevision,
+                    tabIDs: [sourceTabID], reason: blockedReason, retry: retry
+                )
                 return
             }
             // 换页的是后台标签页：它的旧截图作废，免得标签页总览里还是原来那一页
@@ -496,6 +522,7 @@ extension WindowModel {
     /// 横幅上的「关闭标签页」：关掉和原件断开了的文稿（在别处被删、iCloud 用不了）的标签页，是用户明确放弃改动。
     /// 跳过存盘与历史记录，由会话池按多窗口引用计数仅在无其他标签页引用时清理会话。
     func closeDetachedDocumentTab(_ id: UUID) {
+        guard let tab = tabs.first(where: { $0.id == id }), existingSession(for: tab)?.isDetached == true else { return }
         finishClosingTab(id, recordInHistory: false)
     }
 
@@ -580,49 +607,48 @@ extension WindowModel {
         /// 还停在发起时那一页上、可以关掉的标签页。存盘期间换了文稿的不在里面。
         let tabIDs: Set<UUID>
         /// 和原件断开了的文稿（在别处被删或移走、iCloud 用不了）：关掉时不记进「最近关闭」（重新打开也打不开）。
-        let deletedDocuments: Set<String>
+        let detachedTabs: Set<UUID>
 
-        func recordsInHistory(_ tab: BrowserTab) -> Bool {
-            guard let path = tab.documentPath else { return true }
-            return !deletedDocuments.contains(path)
-        }
+        func recordsInHistory(_ tab: BrowserTab) -> Bool { !detachedTabs.contains(tab.id) }
     }
 
-    /// 关标签页之前先把里面的文稿安顿好（见 `leaveDocument`），然后调用 `close`。
+    private struct ClosingPage {
+        let page: TabPage
+        let sessionID: SessionID?
+    }
+
+    /// 绑定到发起时那一个标签页的那一个会话。两个页面的路径相同，不代表保存或放弃的是同一篇。
     private func closeAfterSavingTabs(_ ids: Set<UUID>, close: @escaping (TabCloseOutcome) -> Void) {
-        // 这笔关闭绑定的是「哪个标签页上的哪一页」：存盘期间标签页换了文稿，就不再关它
-        let expectedPages = Dictionary(
-            tabs.filter { ids.contains($0.id) }.map { ($0.id, $0.currentPage) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        closeTabs(expecting: expectedPages, deletedDocuments: [], close: close)
+        var expected: [UUID: ClosingPage] = [:]
+        for tab in tabs where ids.contains(tab.id) {
+            let id = sessionIDByTab[tab.id] ?? existingSession(for: tab)?.id
+            sessionIDByTab[tab.id] = id
+            expected[tab.id] = ClosingPage(page: tab.currentPage, sessionID: id)
+        }
+        closeTabs(expecting: expected, detachedTabs: [], close: close)
     }
 
     private func closeTabs(
-        expecting expectedPages: [UUID: TabPage],
-        deletedDocuments knownDeleted: Set<String>,
+        expecting expectedPages: [UUID: ClosingPage],
+        detachedTabs knownDetached: Set<UUID>,
         close: @escaping (TabCloseOutcome) -> Void
     ) {
         let ids = Set(expectedPages.keys)
         guard !isSettlingTabs(ids) else { return }
-        func stillOnExpectedPage(_ tab: BrowserTab) -> Bool { expectedPages[tab.id] == tab.currentPage }
-        let documents = Set(tabs.filter(stillOnExpectedPage).compactMap(\.documentPath))
-        // 会话一放弃就不在池子里了，所以哪些文稿和原件断开了（原件已被删、iCloud 用不了）要记下来，重试时接着带上。
-        // 存前几篇的时候才被删的也要算上，所以不只在开头查一遍：弹框前、收尾时各再查一次
-        func deletedDocumentsNow() -> Set<String> {
-            knownDeleted.union(documents.filter { sessions.existingSession(for: $0)?.isDetached == true })
+        func stillOnExpectedPage(_ tab: BrowserTab) -> Bool {
+            guard let expected = expectedPages[tab.id] else { return false }
+            return expected.page == tab.currentPage && expected.sessionID == sessionIDByTab[tab.id]
         }
         func outcome() -> TabCloseOutcome {
-            TabCloseOutcome(tabIDs: Set(tabs.filter(stillOnExpectedPage).map(\.id)), deletedDocuments: deletedDocumentsNow())
+            let current = tabs.filter(stillOnExpectedPage)
+            let detached = current.filter { existingSession(for: $0)?.isDetached == true }
+            return TabCloseOutcome(tabIDs: Set(current.map(\.id)), detachedTabs: knownDetached.union(detached.map(\.id)))
         }
-        let pathsToFlush = documents.filter { path in
-            // 其他窗口或本窗口保留的标签页仍打开该文稿时，不提前关闭也不阻断当前标签关闭
-            guard !isDocumentReferencedOutside(path, excludingTabIDs: ids) else { return false }
-            guard let session = sessions.existingSession(for: path) else { return false }
-            // 和原件断开了（原件已被删、iCloud 用不了）：没有改动、改动已经另存成副本的直接关；还有没留下的改动要拦下来问
-            return session.needsAttentionBeforeLeaving
-        }.sorted()
-        guard !pathsToFlush.isEmpty else {
+        let documents = Set(tabs.filter(stillOnExpectedPage).compactMap { existingSession(for: $0)?.id })
+        let toFlush = documents.compactMap { sessions.session(id: $0) }.filter { session in
+            !isDocumentReferencedOutside(session.id, excludingTabIDs: ids) && session.needsAttentionBeforeLeaving
+        }.sorted { $0.logicalPath < $1.logicalPath }
+        guard !toFlush.isEmpty else {
             close(outcome())
             return
         }
@@ -633,19 +659,21 @@ extension WindowModel {
         dismissKeyboard()
         Task {
             defer { endSettlingTabs(ids) }
-            for path in pathsToFlush {
-                guard let session = sessions.existingSession(for: path), !(await session.flushSaveIfNeeded()) else { continue }
+            for session in toFlush {
+                guard sessions.session(id: session.id) === session, !(await session.flushSaveIfNeeded()) else { continue }
                 // 存盘刚落盘原件就被删了（或者这篇没有改动的文稿是存前几篇时才被删的）：没有没保存的改动，照常关
                 guard session.needsAttentionBeforeLeaving else { continue }
                 // 已经有一个补救框在等用户回答：这笔关闭作废，不顶掉它
                 guard pendingUnsavedClose == nil else { return }
-                if let tab = tab(showingDocument: path) { selectTab(tab.id) }
+                guard let tab = tabs.first(where: { stillOnExpectedPage($0) && existingSession(for: $0) === session })
+                else { continue }
+                selectTab(tab.id)
                 requestOverviewDismiss()
                 // 不再停在这里关不掉：问另存一份、放弃改动还是取消，处理完再接着关
                 pendingUnsavedClose = PendingUnsavedClose(
-                    path: path,
-                    reason: session.unsavedCloseReason,
-                    retry: retryClosingTabs(expecting: expectedPages, deletedDocuments: deletedDocumentsNow(), close: close)
+                    path: session.logicalPath, sessionID: session.id, mutationRevision: session.mutationRevision,
+                    tabIDs: Set(ids.filter { expectedPages[$0]?.sessionID == session.id }), reason: session.unsavedCloseReason,
+                    retry: retryClosingTabs(expecting: expectedPages, detachedTabs: outcome().detachedTabs, close: close)
                 )
                 return
             }
@@ -656,12 +684,12 @@ extension WindowModel {
     /// 补救框处理完离不开的那一篇之后接着关。原样带回发起时的标签页和页面，不重新读一遍；
     /// 弱引用的闭包单独建，不和 Task 隐式持有的强引用混在一起。
     private func retryClosingTabs(
-        expecting expectedPages: [UUID: TabPage],
-        deletedDocuments: Set<String>,
+        expecting expectedPages: [UUID: ClosingPage],
+        detachedTabs: Set<UUID>,
         close: @escaping (TabCloseOutcome) -> Void
     ) -> () -> Void {
         { [weak self] in
-            self?.closeTabs(expecting: expectedPages, deletedDocuments: deletedDocuments, close: close)
+            self?.closeTabs(expecting: expectedPages, detachedTabs: detachedTabs, close: close)
         }
     }
 
@@ -681,31 +709,67 @@ extension WindowModel {
         return true
     }
 
+    func cancelUnsavedClose() {
+        guard pendingUnsavedClose != nil else { return }
+        pendingUnsavedClose = nil
+        finishDiscardedPages()
+    }
+
+    private func finishDiscardedPages() {
+        // 一批里面已明确放弃的页不能复活；只取消尚未处理的部分。
+        for id in Array(discardedCloseBindings.keys) where !isSettlingTabs([id]) {
+            finishClosingTab(id, recordInHistory: false)
+        }
+    }
+
     /// 关标签页或切离文稿时这一篇离不开（改动存不进原件、有冲突没处理）：选择另存时先在本机保存副本，
     /// 然后放弃原件上的改动（本机没有改动的冲突文稿只是关掉会话，各个版本留在磁盘上），接着执行原操作。
     func resolveUnsavedClose(_ request: PendingUnsavedClose, keepCopy: Bool) {
+        guard pendingUnsavedClose?.id == request.id else { return }
         pendingUnsavedClose = nil
+        let ids = request.tabIDs
+        guard !ids.isEmpty, !isSettlingTabs(ids) else { return }
+        beginSettlingTabs(ids)
         Task {
-            if keepCopy {
-                // 会话已经不在了（文稿在别处被删、被移走，会话存好关掉了）：没有东西可以另存。说清楚，不接着往下做，
-                // 免得用户以为存下了。正常情况下走不到这里：这篇文稿被改名、删掉时补救框已经收起（WindowModel+Persistence.swift）
-                guard let session = sessions.existingSession(for: request.path) else {
-                    showError(
-                        title: "无法另存",
-                        message: "“\(WorkspacePath.name(of: request.path))”已经关闭，没有可以另存的更改。"
-                    )
-                    return
-                }
-                guard await saveLocalCopy(of: session, beforeLeaving: true) else { return }
+            let id = request.sessionID
+            // bool 表示仍可继续原操作；先解除事务保护，再同步交给保存/关闭的下一段。
+            let retry: Bool
+            if let session = sessions.session(id: id) {
+                retry = await settleRemedy(request, session: session, keepCopy: keepCopy)
+            } else if keepCopy {
+                showError(
+                    title: "无法另存",
+                    message: "“\(WorkspacePath.name(of: request.path))”已经关闭，没有可以另存的更改。"
+                )
+                retry = false
+            } else {
+                retry = ids.contains { sessionIDByTab[$0] == id }
             }
-            let usedByOtherWindow = shared.registeredWindows.contains { win in
-                win !== self && win.tabs.contains { $0.documentPath == request.path }
-            }
-            if !usedByOtherWindow {
-                await sessions.discardAndRemove(prefix: request.path)
-            }
-            request.retry()
+            endSettlingTabs(ids)
+            if retry { request.retry() } else { finishDiscardedPages() }
         }
+    }
+
+    private func settleRemedy(_ request: PendingUnsavedClose, session: DocumentSession, keepCopy: Bool) async -> Bool {
+        let id = session.id
+        func stillRequested() -> Bool {
+            sessions.session(id: id) === session && tabs.contains {
+                request.tabIDs.contains($0.id) && $0.documentPath == request.path && sessionIDByTab[$0.id] == id
+            }
+        }
+        guard stillRequested() else { return false }
+        // 问完之后或副本写入期间又变过的字，不在这次放弃范围内，交给重试重新判断。
+        guard session.mutationRevision == request.mutationRevision else { return true }
+        if keepCopy, !(await saveLocalCopy(of: session, beforeLeaving: true)) { return false }
+        guard stillRequested() else { return false }
+        guard session.mutationRevision == request.mutationRevision else { return true }
+        if !isDocumentReferencedOutside(id, excludingTabIDs: request.tabIDs) {
+            for tabID in request.tabIDs where sessionIDByTab[tabID] == id {
+                discardedCloseBindings[tabID] = id
+            }
+            await sessions.discardAndRemove(id: id)
+        }
+        return true
     }
 
     private func recordClosed(_ tab: BrowserTab) {

@@ -174,7 +174,7 @@ final class BlockedFileOperationTests: XCTestCase {
         win.openFile(docB)
         try await waitUntil { win.currentDocument == docB }
         XCTAssertFalse(win.tabs.contains { $0.documentPath == docC })
-        XCTAssertTrue(shared.sessions.rawSession(for: docC) === sessionC, "会话还留在池里")
+        XCTAssertTrue(shared.sessions.session(id: sessionC.id) === sessionC, "会话还留在池里")
         let textInSession = sessionC.currentText
         sessionC.hasExternalConflict = true
         // 磁盘上换成别的字（不通知会话）：新标签页要是从磁盘重新读一份，读到的就是这一句
@@ -243,7 +243,7 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertEqual(moveAlert.blockingDocument, deletedDoc)
         first.pendingErrorAlert = nil
         XCTAssertFalse(store.isFile(deletedDoc))
-        first.openBlockingDocument(deletedDoc)
+        first.openBlockingDocument(deletedDoc, sessionID: moveAlert.blockingSessionID)
         XCTAssertEqual(first.tabs.count, 2, "当前页不是空的起始页：新开一个标签页")
         XCTAssertEqual(first.currentDocument, deletedDoc)
         XCTAssertEqual(first.tabs.first { $0.id == firstStartTab }?.documentPath, conflictDoc, "原来的当前页不动")
@@ -301,7 +301,7 @@ final class BlockedFileOperationTests: XCTestCase {
         let tabB = win.selectedID
         win.openFile(docB)
         try await waitUntil { win.currentDocument == docB }
-        XCTAssertTrue(shared.sessions.rawSession(for: docA) === sessionA, "会话还留在池里")
+        XCTAssertTrue(shared.sessions.session(id: sessionA.id) === sessionA, "会话还留在池里")
         let textInSession = sessionA.currentText
         sessionA.hasExternalConflict = true
         // 磁盘上换成别的字（不通知会话）：要是从磁盘重新读一份，读到的就是这一句
@@ -340,7 +340,7 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertEqual(win.tabs.first { $0.id == tabB }?.documentPath, docB, "别的标签页不动")
 
         // 会话已经不在了、文件还在（这期间在别处处理掉了）：按平常的打开走，同样用掉空的起始页
-        XCTAssertNil(shared.sessions.rawSession(for: docD))
+        XCTAssertNil(shared.sessions.existingSession(for: docD))
         win.newTab(animated: false)
         let emptyTab = win.selectedID
         win.openBlockingDocument(docD)
@@ -467,7 +467,7 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertNil(win.pendingErrorAlert?.message, "另存以后删它所在的文件夹不再被它挡下")
         XCTAssertFalse(store.isFolder(deletedFolder))
         XCTAssertTrue(session.isClosed, "这一篇直接放弃了")
-        XCTAssertNil(shared.sessions.rawSession(for: doc))
+        XCTAssertNil(shared.sessions.session(id: session.id))
         XCTAssertEqual(win.tabs.first { $0.id == docTab }?.currentPage, .startPage)
         XCTAssertTrue(FileManager.default.fileExists(atPath: copies.appending(path: firstCopy).path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: copies.appending(path: secondCopy).path))
@@ -497,7 +497,7 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertNil(win.pendingUnsavedClose?.path, "另存以后关它不再问")
         XCTAssertFalse(win.tabs.contains { $0.id == closedTab })
         XCTAssertFalse(win.recentlyClosed.contains { $0.documentPath == closedDoc }, "已删的文稿不进「最近关闭」")
-        try await waitUntil { shared.sessions.rawSession(for: closedDoc) == nil }
+        try await waitUntil { shared.sessions.session(id: closed.id) == nil }
         XCTAssertTrue(closed.isClosed)
 
         // 乙：另存以后字又变了，关它又问；再另存一次，同标签换文稿不问
@@ -526,7 +526,7 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertNil(win.pendingUnsavedClose?.path, "另存以后同标签换文稿不再问")
         XCTAssertEqual(win.selectedID, switchedTab)
         XCTAssertEqual(win.currentDocument, otherDoc)
-        try await waitUntil { shared.sessions.rawSession(for: switchedDoc) == nil }
+        try await waitUntil { shared.sessions.session(id: switched.id) == nil }
         XCTAssertTrue(switched.isClosed)
     }
 

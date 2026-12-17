@@ -461,7 +461,7 @@ final class DocumentSessionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let session = await openSession(url)
         let trashURL = directory.appending(path: ".Trash/审计.md")
-        session.document.onPresentedItemDidMove?(url, trashURL)
+        session.document.deliverPresentedMove(to: trashURL, sequence: session.document.issuePresentedMove())
         XCTAssertEqual(session.detachment, .deletedRemotely)
         XCTAssertTrue(session.document.isWriteBlocked)
         let saved = await session.flushSaveIfNeeded()
@@ -524,7 +524,8 @@ final class DocumentSessionTests: XCTestCase {
 
         let movedURL = outside.appending(path: "外移测试.md")
         try FileManager.default.moveItem(at: url, to: movedURL)
-        await shared.handleExternalDocumentMove(oldPath: path, newURL: movedURL)
+        session.document.presentedItemDidMove(to: movedURL)
+        try await waitUntil { session.isDetached }
 
         XCTAssertEqual(session.detachment, .deletedRemotely, "移出所有已挂载工作区后必须记成在别处被删，以展示已删除横幅")
         XCTAssertTrue(win.documentSession(for: path) === session, "移出后仍应保留活跃会话供用户另存副本")
@@ -797,7 +798,7 @@ final class DocumentSessionTests: XCTestCase {
         // 选直接关闭：标签页关掉，会话清出池子（不留一个关不掉的会话在里面）
         let request = try XCTUnwrap(win.pendingUnsavedClose)
         win.resolveUnsavedClose(request, keepCopy: false)
-        try await waitUntil { shared.sessions.rawSession(for: conflictPath) == nil }
+        try await waitUntil { shared.sessions.session(id: session.id) == nil }
         XCTAssertTrue(session.isClosed)
         XCTAssertFalse(win.tabs.contains { $0.id == tabID })
         XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(store.url(for: conflictPath)).path), "直接关闭不动磁盘上的文稿")
@@ -813,7 +814,7 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertEqual(win.pendingUnsavedClose?.reason, .conflict(hasLocalChanges: true))
         let otherRequest = try XCTUnwrap(win.pendingUnsavedClose)
         win.resolveUnsavedClose(otherRequest, keepCopy: false)
-        try await waitUntil { shared.sessions.rawSession(for: otherPath) == nil }
+        try await waitUntil { shared.sessions.session(id: other.id) == nil }
 
         // 没改过的 UTF-16 只读文稿（写盘一直是锁着的）照样直接关：工作区里的和刚导入的都一样
         let legacyURL = try XCTUnwrap(store.url(for: otherPath)).deletingLastPathComponent().appending(path: "旧编码.md")
@@ -865,7 +866,8 @@ final class DocumentSessionTests: XCTestCase {
         // 外部把甲移出了工作区
         let movedURL = env.outside.appending(path: "甲.md")
         try FileManager.default.moveItem(at: urlA, to: movedURL)
-        await shared.handleExternalDocumentMove(oldPath: pathA, newURL: movedURL)
+        session.document.presentedItemDidMove(to: movedURL)
+        try await waitUntil { session.isDetached }
         XCTAssertEqual(session.detachment, .deletedRemotely)
 
         // 同标签换文稿：不能悄悄放弃，拦下问另存、放弃还是取消
@@ -909,7 +911,7 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertFalse(win.recentlyClosed.contains { $0.documentPath == pathA })
         XCTAssertFalse(FileManager.default.fileExists(atPath: urlA.path))
         XCTAssertEqual(try String(contentsOf: movedURL, encoding: .utf8), originalA)
-        try await waitUntil { shared.sessions.rawSession(for: pathA) == nil }
+        try await waitUntil { shared.sessions.session(id: session.id) == nil }
     }
 
     func testLeavingDeletedDocumentWithoutChangesOrAfterDiscard() async throws {
@@ -931,7 +933,7 @@ final class DocumentSessionTests: XCTestCase {
         win.openFile(otherPath)
         try await waitUntil { win.currentDocument == otherPath }
         XCTAssertNil(win.pendingUnsavedClose)
-        try await waitUntil { shared.sessions.rawSession(for: cleanPath) == nil }
+        try await waitUntil { shared.sessions.session(id: clean.id) == nil }
         XCTAssertTrue(clean.isClosed)
         // 文件操作也不会被一篇没有改动的已删文稿挡住
         try await shared.sessions.withClosedDocuments(at: [cleanPath]) {}
@@ -949,7 +951,7 @@ final class DocumentSessionTests: XCTestCase {
         try await waitUntil { !win.tabs.contains { $0.id == closedCleanTab } }
         XCTAssertNil(win.pendingUnsavedClose)
         XCTAssertFalse(win.recentlyClosed.contains { $0.documentPath == closedCleanPath })
-        try await waitUntil { shared.sessions.rawSession(for: closedCleanPath) == nil }
+        try await waitUntil { shared.sessions.session(id: closedClean.id) == nil }
 
         // 有改动：关标签页被拦下；选放弃改动后关掉，不进「最近关闭」，也不留副本
         win.openFile(dirtyPath, inNewTab: true)
@@ -1143,6 +1145,78 @@ final class DocumentSessionTests: XCTestCase {
             win.recentlyClosed.contains { $0.documentPath == pathSecond },
             "原件已经没了的文稿不进「最近关闭」"
         )
+    }
+
+    /// 第一篇已放弃后 SwiftUI 重算页面时，不应从原址借一篇新稿给待关闭的页。
+    func testBatchCloseDoesNotReopenTheAlreadyDiscardedPage() async throws {
+        let (_, _, store, _, win) = try makeWindowEnvironment("closeTombstone")
+        let a = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "a甲")
+        let b = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "b乙")
+        win.openFile(a)
+        let first = try XCTUnwrap(win.documentSession(for: a))
+        let firstTab = win.selectedID
+        try await waitUntil { first.isLoaded }
+        first.hasExternalConflict = true
+        win.openFile(b, inNewTab: true)
+        let second = try XCTUnwrap(win.documentSession(for: b))
+        try await waitUntil { second.isLoaded }
+        second.hasExternalConflict = true
+        win.closeAllTabs()
+        try await waitUntil { win.pendingUnsavedClose?.sessionID == first.id && !win.isSavingBeforeClose }
+        win.resolveUnsavedClose(try XCTUnwrap(win.pendingUnsavedClose), keepCopy: false)
+        try await waitUntil { win.pendingUnsavedClose?.sessionID == second.id && !win.isSavingBeforeClose }
+        XCTAssertTrue(first.isClosed)
+        XCTAssertNil(win.documentSession(for: a, tabID: firstTab), "重算原来的标签页不应重新打开它")
+        XCTAssertEqual(win.sessionIDByTab[firstTab], first.id)
+        win.resolveUnsavedClose(try XCTUnwrap(win.pendingUnsavedClose), keepCopy: false)
+        try await waitUntil { win.tabs.count == 1 && win.currentDocument == nil && !win.isSavingBeforeClose }
+    }
+
+    /// 保存失败的文稿仍可编辑。弹框批准旧版本后，不得一并放弃新输入。
+    func testEditableSaveFailurePromptsAgainAfterNewInput() async throws {
+        let (_, _, store, _, win) = try makeWindowEnvironment("rescueAfterTyping")
+        let path = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "甲")
+        win.openFile(path)
+        let draft = try XCTUnwrap(win.documentSession(for: path))
+        try await waitUntil { draft.isLoaded }
+        draft.applyExternalBatchReplacement("最初的输入")
+        draft.document.isWriteBlocked = true
+        win.closeTab(win.selectedID)
+        try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
+        let initial = try XCTUnwrap(win.pendingUnsavedClose)
+        XCTAssertEqual(initial.reason, .saveFailed)
+        draft.applyExternalBatchReplacement("补救框出现后的输入")
+        win.resolveUnsavedClose(initial, keepCopy: false)
+        try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
+        let current = try XCTUnwrap(win.pendingUnsavedClose)
+        XCTAssertNotEqual(initial.mutationRevision, current.mutationRevision)
+        XCTAssertEqual(draft.currentText, "补救框出现后的输入")
+        XCTAssertFalse(draft.isClosed)
+        win.cancelUnsavedClose()
+        draft.document.isWriteBlocked = false
+        let saved = await draft.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+    }
+
+    /// 确认取消以后，从旧界面重送同一请求不可放弃原稿。
+    func testCancelledUnsavedCloseCannotBeConsumed() async throws {
+        let (_, _, store, _, win) = try makeWindowEnvironment("cancelRemedy")
+        let path = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "甲")
+        win.openFile(path)
+        let session = try XCTUnwrap(win.documentSession(for: path))
+        try await waitUntil { session.isLoaded }
+        session.hasExternalConflict = true
+        win.closeTab(win.selectedID)
+        try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
+        let stale = try XCTUnwrap(win.pendingUnsavedClose)
+        win.cancelUnsavedClose()
+        win.resolveUnsavedClose(stale, keepCopy: false)
+        // 排在补救任务之后，不用计时来碰等待窗口。
+        await Task.yield()
+        await Task.yield()
+        XCTAssertEqual(win.currentDocument, path)
+        XCTAssertFalse(session.isClosed)
+        XCTAssertNil(win.pendingUnsavedClose)
     }
 
     private func makeWindowEnvironment(

@@ -158,8 +158,24 @@ final class WindowModel {
 
     // MARK: 本窗口标签页与历史（独立状态，支持多窗口同时浏览不同文档）
 
+    /// 仅在本次运行内绑定正在显示的那一页，不把会话ID写进标签页历史。
+    @ObservationIgnored var sessionIDByTab: [UUID: SessionID] = [:]
+    /// 已明确放弃的页仍在批量关闭事务时，渲染不能按路径给它换一个会话。
+    var discardedCloseBindings: [UUID: SessionID] = [:]
     var tabs: [BrowserTab] = [] {
-        didSet { saveTabs() }
+        didSet {
+            let oldPages = Dictionary(oldValue.map { ($0.id, $0.currentPage) }, uniquingKeysWith: { first, _ in first })
+            let live = Set(tabs.map(\.id))
+            sessionIDByTab = sessionIDByTab.filter { live.contains($0.key) }
+            if discardedCloseBindings.keys.contains(where: { !live.contains($0) }) {
+                discardedCloseBindings = discardedCloseBindings.filter { live.contains($0.key) }
+            }
+            for tab in tabs where tab.currentPage != oldPages[tab.id] {
+                discardedCloseBindings.removeValue(forKey: tab.id)
+                sessionIDByTab[tab.id] = tab.documentPath.flatMap { sessions.existingSession(for: $0)?.id }
+            }
+            saveTabs()
+        }
     }
 
     var selectedID: UUID {
@@ -188,7 +204,7 @@ final class WindowModel {
 
     var quickOpenMode: QuickOpenMode = .files
     var isAddressEditing = false
-    var pendingFindPath: String?
+    var pendingFind: (tabID: UUID, sessionID: SessionID)?
     var addressQuery = ""
     var addressOriginal = ""
     var searchHits: [TextHit] = []
@@ -224,9 +240,9 @@ final class WindowModel {
     var pendingErrorAlert: PendingErrorAlert?
     var pendingUnsavedClose: PendingUnsavedClose?
     /// 文稿内冲突「重新载入磁盘版本」确认弹窗目标路径（挂在 WindowModals，避免和窄屏常驻文件面板抢呈现层级）。
-    var pendingConflictReloadPath: String?
+    var pendingConflictReload: PendingDocumentAction?
     /// 文稿内非 UTF-8「转为 UTF-8 并编辑」确认弹窗目标路径（挂在 WindowModals）。
-    var pendingUTF8ConvertPath: String?
+    var pendingUTF8Convert: PendingDocumentAction?
     /// 关文稿的标签页前正在存盘：存不进时紧接着要弹补救框（「无法保存“X”」），这段时间常驻文件面板不随键盘收起而弹出
     private(set) var isSavingBeforeClose = false
     /// 系统共享表单正在准备或显示：钉住窄屏常驻文件面板，免得共享扩展里弹键盘把面板和共享表单一起带走。
@@ -339,8 +355,21 @@ final class WindowModel {
         shared.defaults.set(visibility == .all, forKey: Self.sidebarKey)
     }
 
-    func documentSession(for path: String) -> DocumentSession? {
-        guard !sessions.isBusy(path) else { return nil }
+    /// 只有已经打开的页可以继续读到断开的会话。文件列表、链接和搜索只查池的原件索引。
+    func existingSession(for tab: BrowserTab) -> DocumentSession? {
+        guard let path = tab.documentPath else { return nil }
+        if let id = sessionIDByTab[tab.id] { return sessions.session(id: id) }
+        return sessions.existingSession(for: path)
+    }
+
+    func documentSession(for path: String, tabID: UUID? = nil) -> DocumentSession? {
+        if let tabID, !tabs.contains(where: { $0.id == tabID && $0.documentPath == path }) { return nil }
+        let source = tabID ?? (currentDocument == path ? selectedID : tabs.first { $0.documentPath == path }?.id)
+        let boundID = source.flatMap { sessionIDByTab[$0] }
+        if let source, discardedCloseBindings[source] != nil { return nil }
+        let bound = boundID.flatMap { sessions.session(id: $0) }
+        if let source, isSettlingTabs([source]), bound == nil || bound?.isClosed == true { return nil }
+        guard bound?.isDetached == true || !sessions.isBusy(path) else { return nil }
         // 会话里点的链接、出的提示、保存失败交给这个窗口。下面两种取法都把这三个回调登记到会话上（修复重构计划 3E-5）
         let onOpenLink: (String, String, Bool?) -> Void = { [weak self] rawLink, fromPath, inNewTab in
             self?.openMarkdownLink(rawLink, fromDocument: fromPath, inNewTab: inNewTab)
@@ -351,11 +380,10 @@ final class WindowModel {
         let onSaveError: (String) -> Void = { [weak self] errMsg in
             self?.pendingErrorAlert = PendingErrorAlert(title: "保存失败", message: errMsg)
         }
-        // 和原件断开以后（在别处被删、iCloud 用不了）索引里已经没有这个路径，仍然取回这个会话，继续显示横幅和「另存副本」。
-        // 在「文件」App 里被改名、移走、还没迁到新路径时也一样：重新扫描完到迁移之间索引里已经没有旧路径，
-        // 按旧路径照样取回它，文稿页不闪、预览不重建（修复重构计划 3E-6 第 3 件）；这时按新路径打开它，
-        // 会话池借出的也是它，不另开一个（3E-6 补）
-        if let existing = sessions.existingSession(for: path), existing.isDetached || existing.addressBeforeExternalMove != nil {
+        // 旧位置被占用、重扫尚未结束时，已显示的标签页仍借自己的会话。
+        if let existing = bound ?? sessions.existingSession(for: path),
+           existing.isDetached || existing.pendingExternalMove != nil {
+            if let source { sessionIDByTab[source] = existing.id }
             existing.registerWindowHandlers(
                 for: windowID,
                 onOpenLink: onOpenLink,
@@ -365,7 +393,7 @@ final class WindowModel {
             return existing
         }
         guard let url = store.url(for: path) else { return nil }
-        return sessions.session(
+        let session = sessions.session(
             for: path,
             windowID: windowID,
             fileURL: url,
@@ -382,12 +410,22 @@ final class WindowModel {
             onFilesChanged: { [store] in
                 Task { await store.rescanAllWorkspacesAsync() }
             },
-            onDidMoveExternally: { [weak shared] oldPath, newURL in
+            onDidMoveExternally: { [weak shared] move in
                 Task { @MainActor in
-                    await shared?.handleExternalDocumentMove(oldPath: oldPath, newURL: newURL)
+                    await shared?.handleExternalDocumentMove(move)
                 }
             }
         )
+        if let session, bound !== session {
+            if let source { sessionIDByTab[source] = session.id }
+            // 同一路径在别的窗口也可能已有未显示的标签页，如冷启动恢复的后台页。
+            for win in shared.registeredWindows {
+                for tab in win.tabs where tab.documentPath == path && win.sessionIDByTab[tab.id] == nil {
+                    win.sessionIDByTab[tab.id] = session.id
+                }
+            }
+        }
+        return session
     }
 
     // MARK: 当前标签页派生属性
@@ -634,8 +672,8 @@ extension WindowModel {
             || preferencesSyncPrompt != nil
             || isAskingAboutICloudDefaultFolder
             || pendingUnsavedClose != nil
-            || pendingConflictReloadPath != nil
-            || pendingUTF8ConvertPath != nil
+            || pendingConflictReload != nil
+            || pendingUTF8Convert != nil
             || isSavingBeforeClose
             || fileImporterRequest != nil
             || quickLookURL != nil
@@ -683,18 +721,20 @@ extension WindowModel {
 
     /// 已打开文稿取编辑器里的最新文字，没打开的从磁盘读。
     func currentText(of path: String) -> String {
-        sessions.existingSession(for: path)?.currentText ?? store.readTextFromDisk(at: path) ?? ""
+        let session = currentDocument == path ? existingSession(for: currentTab) : sessions.existingSession(for: path)
+        return session?.currentText ?? store.readTextFromDisk(at: path) ?? ""
     }
 
-    func copyMarkdownSource(of path: String) {
+    func copyMarkdownSource(from sessionID: SessionID) {
+        guard let text = sessions.session(id: sessionID)?.currentText else { return }
         UIPasteboard.general.setItems([
-            [UTType.utf8PlainText.identifier: currentText(of: path)],
+            [UTType.utf8PlainText.identifier: text],
         ], options: [:])
     }
 
     /// 拷贝为富文本：同时放 HTML 和纯文本，粘贴到「邮件」「备忘录」保留格式。
-    func copyRichText(of path: String) {
-        let markdown = currentText(of: path)
+    func copyRichText(from sessionID: SessionID) {
+        guard let markdown = sessions.session(id: sessionID)?.currentText else { return }
         var item: [String: Any] = [UTType.utf8PlainText.identifier: markdown]
         if let html = RichTextHTMLRenderer.renderDocument(markdown).data(using: .utf8) {
             item[UTType.html.identifier] = html
@@ -702,9 +742,27 @@ extension WindowModel {
         UIPasteboard.general.setItems([item], options: [:])
     }
 
-    func shareFileTreeItem(_ path: String, sourceView: UIView? = nil) {
+    /// 文稿页只能共享原件。断开稿可以复制当前文字，但不能用自己的路径共享同名新文件。
+    func shareableDocumentURL(for path: String, tabID: UUID, sessionID: SessionID) -> URL? {
+        guard let tab = tabs.first(where: { $0.id == tabID && $0.documentPath == path }),
+              let session = existingSession(for: tab), session.id == sessionID, !session.isDetached, !session.isClosed,
+              sessions.existingSession(for: path) === session,
+              let url = store.url(for: path), session.matchesFile(at: url) else { return nil }
+        return url
+    }
+
+    func shareCurrentDocument(_ path: String, tabID: UUID, sessionID: SessionID, sourceView: UIView? = nil) {
+        shareFileTreeItem(path, sourceView: sourceView) { [weak self] in
+            self?.shareableDocumentURL(for: path, tabID: tabID, sessionID: sessionID)
+        }
+    }
+
+    func shareFileTreeItem(
+        _ path: String, sourceView: UIView? = nil, documentURL: (() -> URL?)? = nil
+    ) {
         guard !hasAnyModalPresented else { return }
-        guard let url = store.url(for: path) else {
+        let selectedURL = if let documentURL { documentURL() } else { store.url(for: path) }
+        guard let url = selectedURL else {
             showError(title: "无法共享", message: "找不到该项目的本地文件位置。")
             return
         }
@@ -715,6 +773,9 @@ extension WindowModel {
                 // 先下载与落盘再获取当前顶层 presenter，避免长时间下载后旧 presenter 失效导致共享表单静默失败
                 try await prepareForTransfer(path, expectedURL: url)
                 let presenter = await ShareSheetPresenter.readyPresenter(in: windowScene)
+                if let documentURL, documentURL() != url {
+                    throw FileOperationBlocked.changed(WorkspacePath.name(of: path))
+                }
                 guard !hasOtherModalPresented else {
                     isPresentingShareSheet = false
                     return

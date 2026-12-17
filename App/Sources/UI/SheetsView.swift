@@ -802,10 +802,10 @@ struct SettingsSheet: View {
                 )
             ) {
                 // 被打开着的文稿挡下：收起设置，打开挡住它的那一篇（`WindowModel.openBlockingDocument` 先收起设置）
-                if let path = disableICloudError?.blockingDocument {
+                if let alert = disableICloudError, let path = alert.blockingDocument {
                     Button("打开文稿") {
                         disableICloudError = nil
-                        model.openBlockingDocument(path)
+                        model.openBlockingDocument(path, sessionID: alert.blockingSessionID)
                     }
                 }
                 Button("好", role: .cancel) { disableICloudError = nil }

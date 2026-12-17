@@ -382,7 +382,7 @@ final class WindowModel {
         }
         // 旧位置被占用、重扫尚未结束时，已显示的标签页仍借自己的会话。
         if let existing = bound ?? sessions.existingSession(for: path),
-           existing.isDetached || existing.pendingExternalMove != nil {
+           existing.isDetached || existing.isMovingExternally {
             if let source { sessionIDByTab[source] = existing.id }
             existing.registerWindowHandlers(
                 for: windowID,
@@ -409,11 +409,6 @@ final class WindowModel {
             },
             onFilesChanged: { [store] in
                 Task { await store.rescanAllWorkspacesAsync() }
-            },
-            onDidMoveExternally: { [weak shared] move in
-                Task { @MainActor in
-                    await shared?.handleExternalDocumentMove(move)
-                }
             }
         )
         if let session, bound !== session {

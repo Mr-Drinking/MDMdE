@@ -27,10 +27,8 @@ struct SavedViewportSnapshot: Codable, Equatable {
 typealias SessionID = UUID
 
 /// 每次移动都有独立凭据。连移时，先结束的扫描不能替后一次判删除或清理状态。
-struct ExternalDocumentMove {
-    let id = UUID()
+struct ExternalDocumentMove: Equatable {
     let sessionID: SessionID
-    let oldPath: String
     let newURL: URL
     let sequence: UInt64
 }
@@ -94,6 +92,13 @@ final class DocumentSession {
     var isDetached: Bool { detachment != nil }
     /// 只用这次通知的身份和实际打开的地址，不用搬走前的地址当作会话身份。
     private(set) var pendingExternalMove: ExternalDocumentMove?
+    @ObservationIgnored private var handledMoveSequence: UInt64 = 0
+
+    /// 系统先更新fileURL，再把通知交回主线程。间隔内原页和新地址也须共用同一会话。
+    var isMovingExternally: Bool {
+        !isClosed && !isDetached && (pendingExternalMove != nil || handledMoveSequence != document.latestPresentedMove)
+    }
+
     @ObservationIgnored var onDetach: ((DocumentSession) -> Void)?
     /// 最近一次另存成副本的字（`saveCopyOfCurrentText(into:)` 存下了才记），没另存过为 nil。和原件断开了的会话
     /// 拿它判断改动留没留下（`hasUnkeptChanges`，修复重构计划 3E-6 补）。
@@ -369,13 +374,11 @@ final class DocumentSession {
             self.fileAccess = SecurityScopedFileAccess(newURL)
             self.knownDiskModificationDate = self.currentDiskModificationDate()
             if let handler = self.onDidMoveExternally {
-                let move = ExternalDocumentMove(
-                    sessionID: self.id, oldPath: self.logicalPath, newURL: newURL,
-                    sequence: sequence
-                )
+                let move = ExternalDocumentMove(sessionID: self.id, newURL: newURL, sequence: sequence)
                 self.pendingExternalMove = move
                 handler(move)
             } else {
+                self.handledMoveSequence = sequence
                 self.onFilesChanged()
             }
         }
@@ -618,7 +621,9 @@ final class DocumentSession {
     // MARK: - 在「文件」App 里被改名、移走
 
     func finishExternalMove() {
-        if pendingExternalMove != nil { pendingExternalMove = nil }
+        guard let move = pendingExternalMove else { return }
+        handledMoveSequence = move.sequence
+        pendingExternalMove = nil
     }
 
     private var canEdit: Bool {

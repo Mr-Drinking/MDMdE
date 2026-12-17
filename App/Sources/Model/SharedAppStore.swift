@@ -309,6 +309,9 @@ final class SharedAppStore {
             defaults.set(recent, forKey: Self.recentKey)
         }
         isInitialized = true
+        sessions.settleExternalMove = { [weak self] move in
+            await self?.handleExternalDocumentMove(move)
+        }
         wireCloudServices()
 
         notificationObservers.append(NotificationCenter.default.addObserver(
@@ -662,7 +665,7 @@ final class SharedAppStore {
         guard let session = sessions.session(id: move.sessionID), session.pendingExternalMove != nil else { return }
         await store.rescanAllWorkspacesAsync()
         guard sessions.session(id: move.sessionID) === session,
-              session.pendingExternalMove?.id == move.id, session.document.latestPresentedMove == move.sequence,
+              session.pendingExternalMove == move, session.document.latestPresentedMove == move.sequence,
               session.matchesFile(at: move.newURL)
         else { return }
         defer { session.finishExternalMove() }

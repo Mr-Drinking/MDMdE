@@ -186,7 +186,8 @@ extension WindowModel {
     private func removeDocumentsFromTabs(where isGone: (String) -> Bool) {
         for i in tabs.indices {
             let previousPage = tabs[i].currentPage
-            tabs[i].removeDocuments(where: isGone)
+            let detached = existingSession(for: tabs[i])?.isDetached == true
+            tabs[i].removeDocuments(preservingCurrentPage: detached, where: isGone)
             if previousPage != tabs[i].currentPage {
                 tabSnapshots.removeValue(forKey: tabs[i].id)
             }

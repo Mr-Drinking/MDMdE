@@ -71,6 +71,8 @@ final class DocumentSessionPool {
     private static let maxCachedInactiveSessions = 6
 
     private let store: WorkspaceStore?
+    /// 文件操作若赶在移动通知的重扫之前，先走同一条迁移流程，避免关稿吞掉待更新的标签页。
+    @ObservationIgnored var settleExternalMove: ((ExternalDocumentMove) async -> Void)?
 
     init(store: WorkspaceStore? = nil) {
         self.store = store
@@ -92,23 +94,28 @@ final class DocumentSessionPool {
         _ = closedSessionRevision
         let indexed = sessionIDByPath[path].flatMap { sessions[$0] }
         let url = fileURL ?? store?.url(for: path)
-        if !underPrefix, let indexed, !indexed.isDetached, indexed.pendingExternalMove == nil {
+        if !underPrefix, let indexed, !indexed.isDetached, !indexed.isMovingExternally {
             if let url, !indexed.matchesFile(at: url) { return [] }
             return [indexed]
         }
         let target = url ?? store?.candidateFileAddress(for: path)
         if underPrefix {
             return sessions.values.filter { session in
-                if WorkspacePathMigration.matches(session.logicalPath, prefix: path) { return true }
+                if WorkspacePathMigration.matches(session.logicalPath, prefix: path) {
+                    // 有未保留的字仍须先补救。已经另存的旧页不能因为新原件改名、删除而被关掉。
+                    if session.detachment == .deletedRemotely, !session.hasUnkeptChanges,
+                       store?.hasPhysicalEntry(at: session.logicalPath) == true { return false }
+                    return true
+                }
                 guard !session.isDetached, let target else { return false }
                 return WorkspaceStore.isSameOrDescendant(session.fileURL, of: target)
             }
         }
         if let target, let live = sessions.values.first(where: {
-            $0.pendingExternalMove != nil && !$0.isDetached && $0.matchesFile(at: target)
+            $0.isMovingExternally && $0.matchesFile(at: target)
         }) { return [live] }
         // 搬离的旧路径在重扫前后都可用，但同名的新文件不能借走旧会话。
-        if let indexed, !indexed.isDetached, indexed.pendingExternalMove != nil,
+        if let indexed, indexed.isMovingExternally,
            !(store?.hasPhysicalEntry(at: path) ?? (target.map { FileManager.default.fileExists(atPath: $0.path) } ?? false)) {
             return [indexed]
         }
@@ -153,7 +160,7 @@ final class DocumentSessionPool {
             return existing
         }
         // 同名工作区已指向另一原件不能复用；只有正在搬离的会话可以让出旧路径。
-        if let id = sessionIDByPath[path], sessions[id]?.pendingExternalMove == nil { return nil }
+        if let id = sessionIDByPath[path], sessions[id]?.isMovingExternally != true { return nil }
         let created = DocumentSession(
             logicalPath: path,
             fileURL: fileURL,
@@ -177,7 +184,9 @@ final class DocumentSessionPool {
             assetFolderSetting: assetFolderSetting,
             imagePasteFormat: imagePasteFormat,
             onFilesChanged: onFilesChanged,
-            onDidMoveExternally: onDidMoveExternally
+            onDidMoveExternally: onDidMoveExternally ?? { [weak self] move in
+                Task { await self?.settleExternalMove?(move) }
+            }
         )
         if let windowID {
             created.registerWindowHandlers(
@@ -203,7 +212,7 @@ final class DocumentSessionPool {
         let oldPath = session.logicalPath
         if newPath == oldPath, sessionIDByPath[newPath] == id { return true }
         if let otherID = sessionIDByPath[newPath], otherID != id, let other = sessions[otherID],
-           other.pendingExternalMove == nil || other.matchesFile(at: session.fileURL) {
+           !other.isMovingExternally || other.matchesFile(at: session.fileURL) {
             session.markDeletedRemotely()
             return false
         }
@@ -283,7 +292,7 @@ final class DocumentSessionPool {
             if isBusy(prefix, includingAncestors: true) { throw FileOperationBlocked.busy(WorkspacePath.name(of: prefix)) }
             return try matches(prefix, underPrefix: true).filter { session in
                 if session.isDetached { return session.hasUnkeptChanges }
-                if session.pendingExternalMove != nil { return true }
+                if session.isMovingExternally { return true }
                 guard let url = store?.url(for: session.logicalPath), session.matchesFile(at: url) else {
                     throw FileOperationBlocked.changed(WorkspacePath.name(of: session.logicalPath))
                 }
@@ -404,7 +413,7 @@ final class DocumentSessionPool {
         // 能当场确定会挡下的先报告，不要先把同名的另一页关掉。
         for id in ids {
             guard let session = sessions[id] else { continue }
-            if session.isDetached, session.hasUnkeptChanges {
+            if session.isDetached ? session.hasUnkeptChanges : session.hasExternalConflict {
                 throw FileOperationBlocked.unsaved(
                     path: session.logicalPath, reason: session.unsavedCloseReason, sessionID: id
                 )
@@ -412,6 +421,13 @@ final class DocumentSessionPool {
         }
         for id in ids {
             guard let session = sessions[id] else { continue }
+            if let move = session.pendingExternalMove {
+                await settleExternalMove?(move)
+                guard sessions[id] === session else { continue }
+            }
+            guard !session.isMovingExternally else {
+                throw FileOperationBlocked.busy(WorkspacePath.name(of: session.logicalPath))
+            }
             if session.isLoaded, sessionIDByPath[session.logicalPath] == id {
                 snapshots[session.logicalPath] = session.viewportSnapshot()
             }

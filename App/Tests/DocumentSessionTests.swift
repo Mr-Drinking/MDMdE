@@ -448,12 +448,12 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertFalse(flushed)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "已远端删除的文稿绝不能被自动保存复活")
 
-        // 关闭标签页后，若无其他窗口打开该文稿，会话应被清理出池
-        win.closeDetachedDocumentTab(win.selectedID)
-        for _ in 0..<150 where shared.sessions.existingSession(for: path) != nil {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        // 先退出路径索引。最后一页明确放弃时才从池里移除。
         XCTAssertNil(shared.sessions.existingSession(for: path))
+        XCTAssertTrue(shared.sessions.session(id: session.id) === session)
+        win.closeDetachedDocumentTab(win.selectedID)
+        try await waitUntil { shared.sessions.session(id: session.id) == nil }
+        XCTAssertTrue(session.isClosed)
     }
 
     func testExternalMoveToTrashMarksSessionDeletedRemotely() async throws {

@@ -113,6 +113,8 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 
 改哪里都会碰到的几条：
 
+- 文件面板「导入文件…」和系统交来的单文件都走 `WorkspaceStore.receiveIncomingFile`。保留 `LSSupportsOpeningDocumentsInPlace = true`，
+  已索引的文稿原地打开，其余导入默认新建位置。救稿副本统一用 `localCopyDestination`，始终留在本地。详见 ADR-007。
 - `textView(_:shouldChangeTextIn:replacementText:)`、`textView(_:editMenuForTextIn:suggestedActions:)` 和 `UITextView.selectedRange`
   在 iOS 27.2 / 27.3 SDK 里标为将来弃用，用带 `Ranges` 的版本和 `selectedRanges`（iOS 26 起，参数是 `[NSValue]`，可能有多段）。
 - iOS 27.0 弃用、不要再用：`canOpenURL(_:)`（直接打开，再处理失败）、`BGTaskScheduler.submit(_:)`（改用 `submitTaskRequest(_:)`，

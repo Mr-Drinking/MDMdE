@@ -113,6 +113,8 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 
 改哪里都会碰到的几条：
 
+- 已打开的文稿按 `SessionID` 识别。标签页取会话时带上 `tabID`，补救、冲突和移动回调按原会话核对。
+  `detach` 立即解绑路径，文件操作用会话池统一查询新旧地址和父目录。不要按同名路径放弃或复用断开稿（ADR-007）。
 - 文件面板「导入文件…」和系统交来的单文件都走 `WorkspaceStore.receiveIncomingFile`。保留 `LSSupportsOpeningDocumentsInPlace = true`，
   已索引的文稿原地打开，其余导入默认新建位置。救稿副本统一用 `localCopyDestination`，始终留在本地。详见 ADR-007。
 - `textView(_:shouldChangeTextIn:replacementText:)`、`textView(_:editMenuForTextIn:suggestedActions:)` 和 `UITextView.selectedRange`

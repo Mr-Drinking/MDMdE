@@ -115,14 +115,14 @@
   （`DocumentSession.resolveConflict(choosingVersionAt:replaceItem:)`）。
 - `UIDocument` 呈现着的文件，不要在主线程上同步做协调写入或移动（`NSFileCoordinator.coordinate(writingItemAt:…)`）：
   `UIDocument` 让出文件时要回主线程，两边互相等，永远卡住（iOS 27.3 模拟器，单元测试里模拟「文件」App 改名时踩到）。放到后台线程做。
-- 「文件」App 改名、移动打开着的文稿以后，会话迁移到新路径要等重扫工作区；这期间标签页还用旧路径找会话。
-  按「会话打开的就是索引里旧路径对着的那个文件」去认就认不出来：重扫完之前索引里旧路径对着搬走之前的地址，
-  会话的 `UIDocument.fileURL` 已经换成新地址；重扫完以后索引里干脆没有旧路径。`documentSession(for:)` 返回 nil，
-  文稿页闪一下、预览整个重建（iOS 27.3 模拟器，改之前 `PreviewTabTests.testExternalRenameAndMoveKeepPreviewReadingPosition`
-  连跑 6 次，改名 5 次、跨目录移动 6 次换了一个网页视图）。现在会话记下搬走之前的地址，迁完、判成删除、关掉时清掉，
-  这一小段里按旧路径照样取得到（`DocumentSession.addressBeforeExternalMove`，修复重构计划 3E-6 第 3 件）。
-  搬走之前的地址要在 `presentedItemDidMove(to:)` 里调 super 之前读 `fileURL`：super 一返回它就是新地址了
-  （`MarkdownDocument`）。
+- `super.presentedItemDidMove(to:)` 返回时 `fileURL` 已换成新地址，主线程收到通知、文件树重扫和标签页迁移都可能还没发生。
+  在呈现者回调入口记录移动序号、暂停写入。主线程重扫后核对会话 ID、序号和现址。连移只认最后一次，旧回调不能解锁新一轮的写入。
+  iOS 27.3 模拟器上，故意延后重扫后按旧父目录存盘，修前会把输入写到已经移出工作区的文件（`testPendingMoveOutsideDoesNotFlushToTheRemovedOriginal`）。
+- 按原路径找页面容易漏掉中途从新名字打开的预览，也会把后来占了旧名的另一篇一起改名。
+  已打开的页按 `sessionIDByTab` 跟随自己的会话。应用内操作若需关稿，先完成这篇待处理的外移，再关稿，否则标签页会停在第一次移动前的名字
+  （`testPreviewOpenedAtIntermediateNameFollowsTheSessionToItsFinalName`、`testInternalRenameDuringExternalMoveKeepsTheTabOnTheDocument`）。
+- `detach` 当场退出路径索引。此后按路径查不到会话，无法据此断言已关稿。用 `session(id:)` 核对存活和释放，
+  再从原标签页核对输入和本地副本正文。尚有未留下的改动时，清理缓存不能代替用户放弃（`testPruningCannotDiscardAnUnclaimedDetachedDraft`）。
 - `UIDocument` 把呈现着的文件让给别的写入方（协调移动、改名）以后，要过一会儿才收回来（iOS 27.3 模拟器上约 0.5 秒，这期间
   `documentState` 带着 `.editingDisabled`）。收回来时文件不在它的地址上（这期间被不协调地直接删掉了），它当成被写入方删掉，
   自己把内容存一份回去（系统日志「document deleted by writer, so initiating save」），文件又冒出来，没有未存的改动也一样。
@@ -195,6 +195,10 @@
   （`MarkdownCore.TopChromeHitArea`，修复重构计划 2B）。
 
 ## 标签页与总览
+
+- 2026-12-18 在 iOS 27.3 模拟器运行专项界面测试，iPhone 17e 的 `testScrollChromeRestoresAfterRotationAndForeground` 多次等不到动画完成通知，
+  最终断言通过。iPad Pro 11 英寸（M5）的 `testWideDocumentShareAnchorsToAddressAndMore` 在长按地址栏时出现 `UIHostingController`
+  子视图层级警告，两个共享入口的断言通过。原因和真机表现均**未验证**。
 
 - 用 `drawHierarchy` 截滚动视图，会把系统的顶部边缘虚化一起截进去。要干净的图就裁掉顶栏后面那一截（虚化画在那里；
   渐隐会不会越过这一截未在真机验证），不要临时藏起虚化再 `afterScreenUpdates: true`：那样每次都要同步渲染一帧，

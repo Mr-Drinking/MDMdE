@@ -521,9 +521,15 @@ extension WindowModel {
 
     /// 横幅上的「关闭标签页」：关掉和原件断开了的文稿（在别处被删、iCloud 用不了）的标签页，是用户明确放弃改动。
     /// 跳过存盘与历史记录，由会话池按多窗口引用计数仅在无其他标签页引用时清理会话。
-    func closeDetachedDocumentTab(_ id: UUID) {
-        guard let tab = tabs.first(where: { $0.id == id }), existingSession(for: tab)?.isDetached == true else { return }
+    func closeDetachedDocumentTab(_ id: UUID, sessionID: SessionID) {
+        guard let tab = tabs.first(where: { $0.id == id }), let draft = existingSession(for: tab),
+              draft.id == sessionID, draft.isDetached else { return }
+        if pendingUnsavedClose?.sessionID == sessionID { cancelUnsavedClose() }
         finishClosingTab(id, recordInHistory: false)
+        Task {
+            guard !isDocumentReferencedOutside(sessionID) else { return }
+            await sessions.discardAndRemove(id: sessionID)
+        }
     }
 
     private func finishClosingTab(_ id: UUID, recordInHistory: Bool = true) {
@@ -709,9 +715,9 @@ extension WindowModel {
         return true
     }
 
-    func cancelUnsavedClose() {
-        guard pendingUnsavedClose != nil else { return }
-        pendingUnsavedClose = nil
+    func cancelUnsavedClose(matching id: UUID? = nil) {
+        guard let pendingUnsavedClose, id == nil || pendingUnsavedClose.id == id else { return }
+        self.pendingUnsavedClose = nil
         finishDiscardedPages()
     }
 
@@ -732,7 +738,7 @@ extension WindowModel {
         beginSettlingTabs(ids)
         Task {
             let id = request.sessionID
-            // bool 表示仍可继续原操作；先解除事务保护，再同步交给保存/关闭的下一段。
+            // 先解除这几页的保护，再同步继续原操作。
             let retry: Bool
             if let session = sessions.session(id: id) {
                 retry = await settleRemedy(request, session: session, keepCopy: keepCopy)
@@ -759,7 +765,8 @@ extension WindowModel {
         }
         guard stillRequested() else { return false }
         // 问完之后或副本写入期间又变过的字，不在这次放弃范围内，交给重试重新判断。
-        guard session.mutationRevision == request.mutationRevision else { return true }
+        guard session.mutationRevision == request.mutationRevision, session.needsAttentionBeforeLeaving,
+              session.unsavedCloseReason == request.reason else { return true }
         if keepCopy, !(await saveLocalCopy(of: session, beforeLeaving: true)) { return false }
         guard stillRequested() else { return false }
         guard session.mutationRevision == request.mutationRevision else { return true }

@@ -567,8 +567,7 @@ final class SharedAppStore {
 
     /// iCloud 用不了了（状态落定，不是可用）：标签页上开着、有没存改动的云端文稿先和原件断开（修复重构计划 3E-6 第 1 件），
     /// 标签页留着、不再自动保存，横幅说明，离开时问用户另存一份还是放弃，另存成功之前会话一直留着。
-    /// 随后换标签页（`WindowModel.pruneStaleICloudTabs`）、修剪会话时跳过它们。没有标签页指着的不锁：
-    /// 锁住的会话在修剪时会被直接放弃，没有地方给用户另存。
+    /// 随后清理失效标签页（`WindowModel.pruneStaleICloudTabs`）和修剪会话时保留这些页面。
     private func detachUnsavedICloudSessionsShownInTabs() {
         var shown: Set<SessionID> = []
         for win in registeredWindows {

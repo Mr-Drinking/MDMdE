@@ -451,7 +451,7 @@ final class DocumentSessionTests: XCTestCase {
         // 先退出路径索引。最后一页明确放弃时才从池里移除。
         XCTAssertNil(shared.sessions.existingSession(for: path))
         XCTAssertTrue(shared.sessions.session(id: session.id) === session)
-        win.closeDetachedDocumentTab(win.selectedID)
+        win.closeDetachedDocumentTab(win.selectedID, sessionID: session.id)
         try await waitUntil { shared.sessions.session(id: session.id) == nil }
         XCTAssertTrue(session.isClosed)
     }
@@ -1106,7 +1106,7 @@ final class DocumentSessionTests: XCTestCase {
         sessionA.markDeletedRemotely()
 
         win.openFile(pathB)                  // 发起离开：存盘（这里是直接失败）是异步的
-        win.closeDetachedDocumentTab(tabA)    // 用户在横幅上明确放弃，标签页当场关掉
+        win.closeDetachedDocumentTab(tabA, sessionID: sessionA.id)    // 用户在横幅上明确放弃，标签页当场关掉
         try await waitUntil { !win.isSavingBeforeClose }
         try await waitUntil { sessionA.isClosed }
         XCTAssertNil(win.pendingUnsavedClose, "标签页已经关了，不该再弹一个没有对象的补救框")
@@ -1192,6 +1192,9 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertNotEqual(initial.mutationRevision, current.mutationRevision)
         XCTAssertEqual(draft.currentText, "补救框出现后的输入")
         XCTAssertFalse(draft.isClosed)
+        win.cancelUnsavedClose(matching: initial.id)
+        win.resolveUnsavedClose(initial, keepCopy: false)
+        XCTAssertEqual(win.pendingUnsavedClose?.id, current.id, "旧弹窗的回调不能回答或收掉新弹窗")
         win.cancelUnsavedClose()
         draft.document.isWriteBlocked = false
         let saved = await draft.flushSaveIfNeeded()

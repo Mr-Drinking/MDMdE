@@ -550,6 +550,8 @@ private struct WindowModals: ViewModifier {
     func body(content: Content) -> some View {
         @Bindable var model = model
         let slot = activeModalSlot
+        // 按钮和系统收起回调都只回答当时展示的请求，不能读取下一张同名文稿的新问题。
+        let remedy = model.pendingUnsavedClose
         content
             .modifier(ActiveSheetPresenter(isEnabled: handlesActiveSheet))
             // 标签页总览：不带系统动画弹出的透明全屏层，开合动画（当前页截图缩进卡片、卡片放大成页面）由 TabOverviewHost 自己做。
@@ -706,25 +708,27 @@ private struct WindowModals: ViewModifier {
                 unsavedCloseWording.title,
                 isPresented: Binding(
                     get: { slot == .unsavedClose },
-                    set: { if slot == .unsavedClose && !$0 { model.cancelUnsavedClose() } }
+                    set: { if !$0, slot == .unsavedClose, let remedy { model.cancelUnsavedClose(matching: remedy.id) } }
                 )
             ) {
                 let wording = unsavedCloseWording
                 // 此设备上没有要保住的更改（没有更改的冲突）时没有另存的按钮
                 if let keepCopyButton = wording.keepCopyButton {
                     Button(keepCopyButton) {
-                        if let request = model.pendingUnsavedClose {
+                        if let request = remedy {
                             model.resolveUnsavedClose(request, keepCopy: true)
                         }
                     }
                 }
                 // 不另存、直接离开：放弃更改；没有更改的冲突离开不丢东西，留到下次打开再解决
                 Button(wording.leaveButton, role: wording.leaveDiscardsChanges ? .destructive : nil) {
-                    if let request = model.pendingUnsavedClose {
+                    if let request = remedy {
                         model.resolveUnsavedClose(request, keepCopy: false)
                     }
                 }
-                Button("取消", role: .cancel) { model.cancelUnsavedClose() }
+                Button("取消", role: .cancel) {
+                    if let remedy { model.cancelUnsavedClose(matching: remedy.id) }
+                }
             } message: {
                 Text(unsavedCloseWording.message)
             }
@@ -796,6 +800,8 @@ private struct WindowSecondaryModals: ViewModifier {
     @Environment(WindowModel.self) private var model
 
     func body(content: Content) -> some View {
+        let reload = model.pendingConflictReload
+        let convert = model.pendingUTF8Convert
         content
             .alert(
                 "打开外部链接？",
@@ -891,12 +897,18 @@ private struct WindowSecondaryModals: ViewModifier {
                 "重新载入磁盘版本？",
                 isPresented: Binding(
                     get: { activeSlot == .conflictReload },
-                    set: { if activeSlot == .conflictReload && !$0 { model.pendingConflictReload = nil } }
+                    set: { shown in
+                        if !shown, activeSlot == .conflictReload, model.pendingConflictReload?.id == reload?.id {
+                            model.pendingConflictReload = nil
+                        }
+                    }
                 )
             ) {
-                Button("取消", role: .cancel) { model.pendingConflictReload = nil }
+                Button("取消", role: .cancel) {
+                    if model.pendingConflictReload?.id == reload?.id { model.pendingConflictReload = nil }
+                }
                 Button("重新载入", role: .destructive) {
-                    if let request = model.pendingConflictReload {
+                    if let request = reload, model.pendingConflictReload?.id == request.id {
                         model.pendingConflictReload = nil
                         Task {
                             if let session = request.target(in: model.sessions) {
@@ -913,17 +925,23 @@ private struct WindowSecondaryModals: ViewModifier {
                 "转为UTF-8并编辑？",
                 isPresented: Binding(
                     get: { activeSlot == .utf8Convert },
-                    set: { if activeSlot == .utf8Convert && !$0 { model.pendingUTF8Convert = nil } }
+                    set: { shown in
+                        if !shown, activeSlot == .utf8Convert, model.pendingUTF8Convert?.id == convert?.id {
+                            model.pendingUTF8Convert = nil
+                        }
+                    }
                 ),
                 titleVisibility: .visible
             ) {
                 Button("转为UTF-8并编辑") {
-                    if let request = model.pendingUTF8Convert {
+                    if let request = convert, model.pendingUTF8Convert?.id == request.id {
                         model.pendingUTF8Convert = nil
                         request.target(in: model.sessions)?.confirmConvertToUTF8AndEdit()
                     }
                 }
-                Button("取消", role: .cancel) { model.pendingUTF8Convert = nil }
+                Button("取消", role: .cancel) {
+                    if model.pendingUTF8Convert?.id == convert?.id { model.pendingUTF8Convert = nil }
+                }
             } message: {
                 Text("保存时会改用UTF-8编码写回这个文件。只用旧编码打开它的其他App可能显示乱码。")
             }

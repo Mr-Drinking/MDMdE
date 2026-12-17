@@ -674,11 +674,13 @@ final class ExternalDocumentMoveTests: XCTestCase {
         let previousIDs = Set(first.tabs.map(\.id))
         first.duplicateTab(oldTab)
         let copy = try XCTUnwrap(first.tabs.first { !previousIDs.contains($0.id) })
-        first.closeDetachedDocumentTab(oldTab)
+        first.closeDetachedDocumentTab(oldTab, sessionID: fresh.id)
+        XCTAssertTrue(first.tabs.contains { $0.id == oldTab }, "同名新稿的回调不能关掉断开的旧页")
+        first.closeDetachedDocumentTab(oldTab, sessionID: old.id)
         first.selectTab(copy.id, animated: false)
         try await settle()
         XCTAssertTrue(first.documentSession(for: path) === old)
-        first.closeDetachedDocumentTab(copy.id)
+        first.closeDetachedDocumentTab(copy.id, sessionID: old.id)
         try await waitUntil { old.isClosed }
         XCTAssertFalse(fresh.isClosed)
         XCTAssertTrue(shared.sessions.existingSession(for: path) === fresh)
@@ -800,7 +802,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
             XCTAssertTrue(win.documentSession(for: source) === original)
         }
         XCTAssertFalse(fresh.isClosed)
-        win.closeDetachedDocumentTab(originalTab)
+        win.closeDetachedDocumentTab(originalTab, sessionID: original.id)
         try await waitUntil { original.isClosed }
         win.selectTab(freshTab, animated: false)
         await moves.migrate(in: shared)
@@ -868,7 +870,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         XCTAssertEqual(replacement.currentText, "替代稿\n")
         XCTAssertEqual(replacement.liveTopLine(for: win.windowID), 6)
         XCTAssertEqual(win.shareableDocumentURL(for: a, tabID: newID, sessionID: replacement.id), source)
-        win.closeDetachedDocumentTab(oldTabID)
+        win.closeDetachedDocumentTab(oldTabID, sessionID: original.id)
         try await waitUntil { shared.sessions.session(id: original.id) == nil }
         win.newTab(animated: false)
         win.openBlockingDocument(a, sessionID: original.id)
@@ -1107,6 +1109,23 @@ final class ExternalDocumentMoveTests: XCTestCase {
         XCTAssertEqual(draft.currentText, "只应保留在旧页")
         XCTAssertEqual(try String(contentsOf: outside, encoding: .utf8), "# 不写回\n\n")
         XCTAssertTrue(app.first.existingSession(for: app.first.currentTab) === draft)
+    }
+
+    func testPruningCannotDiscardAnUnclaimedDetachedDraft() async throws {
+        let app = try makeApp()
+        let (store, shared, win) = (app.store, app.shared, app.first)
+        let path = try await store.createDocument(in: folder, named: "缓存")
+        // 没有页面时留在池里的会话也会收到删除通知。修剪缓存没有用户放弃的授权。
+        let draft = try await loadedSession(path, in: win)
+        draft.applyExternalBatchReplacement("尚未另存")
+        draft.markDeletedRemotely()
+        shared.pruneAllUnusedSessions()
+        try await settle()
+        XCTAssertTrue(shared.sessions.session(id: draft.id) === draft)
+        XCTAssertNil(shared.sessions.existingSession(for: path))
+        win.openBlockingDocument(path, sessionID: draft.id)
+        XCTAssertTrue(win.existingSession(for: win.currentTab) === draft)
+        XCTAssertEqual(win.currentText(of: path), "尚未另存")
     }
 
     // MARK: - 工具

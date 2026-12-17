@@ -415,10 +415,11 @@ final class DocumentSessionPool {
 
     /// 改名、移动或取消挂载外部工作区前，必须先等待受影响会话保存并关闭，杜绝写回旧路径复活文件。
     private func closeSessions(_ ids: Set<SessionID>) async throws {
-        // 能当场确定会挡下的先报告，不要先把同名的另一页关掉。
+        // 先保护不能写回的旧页和还在移动的冲突稿，避免提前关闭同名新页或消费移动通知。
+        // 原址上的普通文稿仍走异步关闭，在等完在途保存后复查冲突。
         for id in ids {
             guard let session = sessions[id] else { continue }
-            if session.isDetached ? session.hasUnkeptChanges : session.hasExternalConflict {
+            if (session.isDetached && session.hasUnkeptChanges) || (session.isMovingExternally && session.hasExternalConflict) {
                 throw FileOperationBlocked.unsaved(
                     path: session.logicalPath, reason: session.unsavedCloseReason, sessionID: id
                 )
@@ -547,7 +548,7 @@ final class DocumentSessionPool {
         let inactive = accessOrder.filter {
             !activeIDs.contains($0) && !sessionsInAccountRescue.contains($0) && sessions[$0] != nil
         }
-        // 和原件断开了的、以及加载失败或尚未完成加载的会话绝不留在非活跃缓存里
+        // 断开稿不占非活跃缓存名额。有未留下的文字时只能由补救、抢救或用户明确放弃来结束。
         let immediateClose = inactive.filter {
             guard let session = sessions[$0] else { return true }
             return session.isDetached || session.loadError != nil || !session.isLoaded
@@ -563,6 +564,7 @@ final class DocumentSessionPool {
                 guard !self.sessionsInAccountRescue.contains(id), isStillUnused(id),
                       let session = self.sessions[id] else { return }
                 if session.isDetached {
+                    guard !session.hasUnkeptChanges else { return }
                     await self.discardAndRemove(id: id)
                 } else {
                     if session.isLoaded, self.sessionIDByPath[session.logicalPath] == id {

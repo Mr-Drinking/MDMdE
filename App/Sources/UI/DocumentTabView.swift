@@ -359,7 +359,7 @@ private struct DocumentSessionContentView: View {
             }
             .buttonStyle(.bordered)
             Button("关闭标签页", role: .destructive) {
-                model.closeDetachedDocumentTab(tabID)
+                model.closeDetachedDocumentTab(tabID, sessionID: session.id)
             }
             .buttonStyle(.borderedProminent)
         }

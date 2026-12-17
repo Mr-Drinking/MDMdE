@@ -204,7 +204,8 @@ struct PendingUnsavedClose: Identifiable {
 }
 
 /// 弹窗出现后，文稿可能已经换了位置或被另一篇同名文稿取代。名称可变，身份与批准的版本不变。
-struct PendingDocumentAction {
+struct PendingDocumentAction: Identifiable {
+    let id = UUID()
     var path: String
     let sessionID: SessionID
     let revision: Int
@@ -230,11 +231,12 @@ extension PendingErrorAlert {
     /// 文件操作出错的提示框，说明用错误自己的文字。被打开着的文稿挡下的（`FileOperationBlocked.unsaved`）说明按原因写，
     /// 还记着挡住它的那一篇（主界面的提示框和设置页里关 iCloud 云盘的提示框共用，修复重构计划 3E-6 第 2 件）。
     init(title: String, fileOperationError error: Error) {
+        let blocker = (error as? FileOperationBlocked)?.blockedBy
         self.init(
             title: title,
             message: error.localizedDescription,
-            blockingDocument: (error as? FileOperationBlocked)?.blockedBy?.path,
-            blockingSessionID: (error as? FileOperationBlocked)?.blockedBy?.sessionID
+            blockingDocument: blocker?.path,
+            blockingSessionID: blocker?.sessionID
         )
     }
 }

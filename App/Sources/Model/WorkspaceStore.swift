@@ -91,7 +91,8 @@ final class WorkspaceStore {
     /// 「外部文稿」在内部逻辑路径中的带作用域名称（`Device:外部文稿`）。
     nonisolated static let standaloneWorkspaceName = WorkspacePath.deviceLogicalRoot(forFolderName: standaloneFolderName)
 
-    /// 本机路径展示前缀（iPhone 上为 `iPhone`，iPad 上为 `iPad`）。
+    /// 本机路径展示前缀（iPhone 上为 `iPhone`，iPad 上为 `iPad`）。「我的iPhone」分区的标题、挂整个「我的iPhone」时
+    /// 那一行的名字也按它拼（`WorkspaceDisplayScope.sectionTitle`）。
     let localDevicePrefix: String
 
     var iCloudDocumentsDirectoryURL: URL? { iCloudState.documentsURL }
@@ -130,7 +131,8 @@ final class WorkspaceStore {
         },
         securityScope: SecurityScopeSystem = .live
     ) {
-        self.localDevicePrefix = localDevicePrefix ?? UIDevice.current.model
+        let localDeviceName = localDevicePrefix ?? UIDevice.current.model
+        self.localDevicePrefix = localDeviceName
         self.trashItem = trashItem
         if let downloadUbiquitousItem {
             self.downloadUbiquitousItem = { logicalURL, placeholderURL, _ in
@@ -147,7 +149,9 @@ final class WorkspaceStore {
         }
         self.evictICloudDirectory = evictICloudDirectory
         self.defaults = defaults
-        self.externalMounts = ExternalFolderMounts(defaults: defaults, system: securityScope)
+        self.externalMounts = ExternalFolderMounts(
+            defaults: defaults, system: securityScope, localDeviceName: localDeviceName
+        )
         self.documentsDirectoryURL = documentsDirectoryURL
         if let initialICloudState {
             self.iCloudState = initialICloudState

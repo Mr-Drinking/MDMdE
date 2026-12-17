@@ -12,12 +12,16 @@
 // 然后自己去换列表、重新扫描。
 // 做不出书签的文件夹不挂（修复重构计划 3E-6 第 6 件）：表里每个文件夹都有存下来的书签，重开 App 要么能用，
 // 要么留一行等重新授权，不会悄悄没有。
+// 列表里这一行的名字在挂上、重新选的那一下按 `MarkdownCore.ExternalFolderNaming` 取，和书签一起存进表里；重新解析用存下来的名字，
+// 取法改了，已经挂着的也不改名（修复重构计划 3E-6 补）。
 
 import Foundation
+import MarkdownCore
 
 final class ExternalFolderMounts {
     private struct SavedBookmark: Codable {
         let id: UUID
+        /// 列表里这一行的名字，也是逻辑路径 `Device:<名字>/…` 的第一段（去重前的）。只在挂上、重新选的时候写。
         var displayName: String
         var bookmarkData: Data
     }
@@ -26,6 +30,8 @@ final class ExternalFolderMounts {
 
     private let defaults: UserDefaults
     private let system: SecurityScopeSystem
+    /// 本机是 `iPhone` 还是 `iPad`（`WorkspaceStore.localDevicePrefix`），取名字用。
+    private let localDeviceName: String
 
     /// 存进偏好的书签，一个文件夹一份，按挂载的先后排。
     private var saved: [SavedBookmark]
@@ -37,9 +43,10 @@ final class ExternalFolderMounts {
     private var scopes: [UUID: SecurityScopedFileAccess] = [:]
 
     /// 只读出存下来的书签，不解析。调用方接着调 `reload()`。
-    init(defaults: UserDefaults, system: SecurityScopeSystem) {
+    init(defaults: UserDefaults, system: SecurityScopeSystem, localDeviceName: String) {
         self.defaults = defaults
         self.system = system
+        self.localDeviceName = localDeviceName
         if let data = defaults.data(forKey: Self.bookmarksKey),
            let decoded = try? JSONDecoder().decode([SavedBookmark].self, from: data)
         {
@@ -59,7 +66,7 @@ final class ExternalFolderMounts {
 
     /// 把存下来的书签重新解析一遍：原来占着的安全作用域全部放掉，记录和作用域按解析的结果重建。
     /// 表里每个文件夹都有存下来的书签（做不出书签的不挂，见 `mount`），所以重新解析不会让哪一个从列表里掉：
-    /// 解析不回来、读不了的留成一行等重新授权。
+    /// 解析不回来、读不了的留成一行等重新授权。名字用存下来的，不按现在的取法重取：旧版存成「本地文件」的照旧叫「本地文件」。
     func reload() {
         scopes.removeAll()
 
@@ -107,7 +114,7 @@ final class ExternalFolderMounts {
     func mount(
         _ url: URL, canonical: URL, access: SecurityScopedFileAccess, replacing replacingID: UUID?
     ) throws -> UUID {
-        let displayName = Self.friendlyFolderName(for: url)
+        let displayName = self.displayName(for: url)
         let pointsHere: (WorkspaceRecord) -> Bool = { record in
             record.rootURL.map { WorkspaceStore.sameFile($0, canonical) } == true
         }
@@ -123,7 +130,8 @@ final class ExternalFolderMounts {
            let idx = saved.firstIndex(where: { $0.id == mounted.id })
         {
             // 这个目录已经挂着（重复挂，或者重新授权时选中了另一个已经挂着的目录）：续上它的书签，不挂第二份；
-            // 等重新授权的那一个取下
+            // 等重新授权的那一个取下。名字照现在的取法重取（文件夹在外面改了名、取法改了，都在这时跟上），
+            // 变了由 `WorkspaceStore` 报给上层，标签页、收藏跟着改
             saved[idx].displayName = displayName
             saved[idx].bookmarkData = bookmark
             if let replacingID {
@@ -179,18 +187,14 @@ final class ExternalFolderMounts {
         )
     }
 
-    private static func friendlyFolderName(for url: URL) -> String {
-        if let localized = (try? url.resourceValues(forKeys: [.localizedNameKey]))?.localizedName,
-           !localized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        {
-            if localized == "File Provider Storage" { return "本地文件" }
-            if localized == "com~apple~CloudDocs" { return "iCloud云盘" }
-            return localized
-        }
-        let raw = url.lastPathComponent
-        if raw == "File Provider Storage" { return "本地文件" }
-        if raw == "com~apple~CloudDocs" { return "iCloud云盘" }
-        return raw.isEmpty ? "外部文件夹" : raw
+    /// 用户选的文件夹在列表里叫什么，取法在 `MarkdownCore.ExternalFolderNaming`。只在挂上、重新选的时候取（`mount`），
+    /// 重新解析（`reload`）用存下来的名字。
+    private func displayName(for url: URL) -> String {
+        ExternalFolderNaming.displayName(
+            localizedName: (try? url.resourceValues(forKeys: [.localizedNameKey]))?.localizedName,
+            lastPathComponent: url.lastPathComponent,
+            localDeviceName: localDeviceName
+        )
     }
 
     private static func isDirectoryReadable(at url: URL, hasSecurityScope: Bool) -> Bool {

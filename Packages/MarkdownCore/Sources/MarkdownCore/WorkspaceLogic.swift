@@ -41,6 +41,17 @@ public enum WorkspaceDisplayScope: String, Equatable, Hashable, Sendable {
         case .device: return localDeviceName
         }
     }
+
+    /// 文件面板里这一节的标题（作者定，2026-12-14）：本地工作区、iCloud工作区、我的iPhone（iPad 上为我的iPad，和「文件」App 一致）。
+    /// `localDeviceName` 是 `iPhone` 或 `iPad`（App 的 `WorkspaceStore.localDevicePrefix`）。
+    /// 「我的」加设备名只在这里拼：用「打开文件夹…」挂整个「我的iPhone」时那一行也叫这个名字（`ExternalFolderNaming`）。
+    public func sectionTitle(localDeviceName: String) -> String {
+        switch self {
+        case .workspace: return "本地工作区"
+        case .iCloud: return "iCloud工作区"
+        case .device: return "我的\(localDeviceName)"
+        }
+    }
 }
 
 /// 内部统一逻辑路径工具：

@@ -17,12 +17,10 @@ nonisolated enum WorkspaceSection: String, CaseIterable, Identifiable, Codable, 
 
     var id: Self { self }
 
+    /// 文件面板里这一节的标题：本地工作区、iCloud工作区、我的iPhone（iPad 上为我的iPad）。拼法在
+    /// `MarkdownCore.WorkspaceDisplayScope.sectionTitle`，挂整个「我的iPhone」时那一行的名字也用它。
     func sectionTitle(localDeviceName: String) -> String {
-        switch self {
-        case .workspace: return "本地工作区"
-        case .iCloud: return "iCloud工作区"
-        case .device: return "我的\(localDeviceName)"
-        }
+        displayScope.sectionTitle(localDeviceName: localDeviceName)
     }
 
     /// 界面路径展示使用的位置作用域：`Workspace/`、`iCloud/` 与 `iPhone/`（iPad 上为 `iPad/`）。

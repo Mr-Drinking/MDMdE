@@ -12,6 +12,8 @@
 // 「列表和索引什么时候一起换」的另一条在 WorkspaceListTests（`testRescanSwapsListAndIndexTogether`）。
 // 「做不出书签就不挂」一节是 3E-6 第 6 件改的：原来钉着「做不出书签只在这次运行里挂着」的三条，连同施工前在窗口上
 // 补钉的一条，改写成了现在的四条。
+// 「挂整个「我的iPhone」时那一行的名字」一节是 3E-6 补（作者 2026-12-17 早上定）加的：那一行叫「我的iPhone」「我的iPad」，
+// 不再叫「本地文件」；旧版存成「本地文件」的不改名（钉原来行为的那一条旧实现上也通过）。
 
 import MarkdownCore
 import XCTest
@@ -592,6 +594,164 @@ final class ExternalFolderMountTests: XCTestCase {
         XCTAssertEqual(env.ledger.violations, [])
     }
 
+    // MARK: - 3E-6 补：挂整个「我的iPhone」时那一行的名字（作者 2026-12-17 早上定）
+
+    /// 用「打开文件夹…」挂整个「我的iPhone」（磁盘上的目录名是「File Provider Storage」）：那一行叫「我的iPhone」，
+    /// iPad 上叫「我的iPad」，和文件面板这一节的标题一样（原来叫「本地文件」）；地址显示成「iPhone/我的iPhone/…」。
+    /// 同一个目录再挂一次还是这一行；另一个本来就叫「我的iPhone」的文件夹照列表的去重规则叫「我的iPhone 2」。退出 App 再打开，名字不变。
+    func testMountingTheWholeOnMyDeviceIsNamedAfterTheDevice() async throws {
+        for device in ["iPhone", "iPad"] {
+            let env = try makeEnvironment()
+            let root = try makeFolder(in: env, "AppGroup/File Provider Storage", files: ["稿.md"])
+            let namesake = try makeFolder(in: env, "外面/我的\(device)", files: ["别的.md"])
+            var store: WorkspaceStore? = makeStore(env, localDevicePrefix: device)
+            let title = WorkspaceSection.device.sectionTitle(localDeviceName: device)
+            XCTAssertEqual(title, "我的\(device)")
+
+            let mounted = try await XCTUnwrap(store).mountExternalFolder(url: root)
+            XCTAssertEqual(mounted.name, deviceName(title), device)
+            XCTAssertEqual(mounted.displayName, title, device)
+            XCTAssertEqual(store?.isFile("\(mounted.name)/稿.md"), true)
+            XCTAssertEqual(store?.displayPath(of: "\(mounted.name)/稿.md"), "\(device)/\(title)/稿.md")
+            XCTAssertEqual(store?.consumeShiftedWorkspaceNames().count, 0)
+            XCTAssertEqual(env.ledger.activeFolders, ["File Provider Storage": 1])
+
+            let again = try await XCTUnwrap(store).mountExternalFolder(url: root)
+            XCTAssertEqual(again.id, mounted.id)
+            XCTAssertEqual(again.name, mounted.name)
+            XCTAssertEqual(store?.consumeShiftedWorkspaceNames().count, 0)
+
+            let other = try await XCTUnwrap(store).mountExternalFolder(url: namesake)
+            XCTAssertEqual(other.name, deviceName("\(title) 2"), device)
+            XCTAssertEqual(store?.isFile("\(other.name)/别的.md"), true)
+            XCTAssertEqual(externalWorkspaces(store).map(\.name), [deviceName(title), deviceName("\(title) 2")])
+            XCTAssertEqual(store?.consumeShiftedWorkspaceNames().count, 0)
+
+            try await relaunch(&store, env)
+            XCTAssertEqual(externalWorkspaces(store).map(\.id), [mounted.id, other.id])
+            XCTAssertEqual(externalWorkspaces(store).map(\.name), [deviceName(title), deviceName("\(title) 2")])
+            XCTAssertEqual(try savedDisplayNames(env), [title, title], "存下来的是去重之前的名字")
+            XCTAssertEqual(env.ledger.violations, [])
+        }
+    }
+
+    /// 旧版挂整个「我的iPhone」时存成「本地文件」的那一行，名字照旧：退出 App 再打开、挂别的文件夹（整张表重新解析）、
+    /// 重新扫描、书签失效等重新授权，都还叫「本地文件」，ID 和里面的文稿不变。名字存在挂载表里，是逻辑路径 `Device:本地文件/…`
+    /// 的第一段，标签页、收藏、最近打开都记着它，取法改了不跟着改名。（钉的是原来就有的行为，旧实现上也通过。）
+    func testRowSavedAsLocalFilesKeepsItsName() async throws {
+        let env = try makeEnvironment()
+        let root = try makeFolder(in: env, "AppGroup/File Provider Storage", files: ["稿.md"])
+        let other = try makeFolder(in: env, "外面/资料", files: ["别的.md"])
+        var store: WorkspaceStore? = makeStore(env)
+        let mounted = try await XCTUnwrap(store).mountExternalFolder(url: root)
+        try setSavedDisplayName(env, of: mounted.id, to: "本地文件")
+        let legacy = deviceName("本地文件")
+
+        try await relaunch(&store, env)
+        let restored = try XCTUnwrap(store?.workspace(named: legacy))
+        XCTAssertEqual(restored.id, mounted.id)
+        XCTAssertFalse(restored.bookmarkNeedsReauth)
+        XCTAssertEqual(store?.isFile("\(legacy)/稿.md"), true)
+        XCTAssertEqual(store?.displayPath(of: "\(legacy)/稿.md"), "iPhone/本地文件/稿.md")
+
+        // 挂别的文件夹：整张表重新解析，名字照存下来的
+        let otherRecord = try await XCTUnwrap(store).mountExternalFolder(url: other)
+        XCTAssertEqual(externalWorkspaces(store).map(\.name), [legacy, otherRecord.name])
+        XCTAssertEqual(store?.consumeShiftedWorkspaceNames().count, 0)
+        await store?.rescanAllWorkspacesAsync()
+        XCTAssertEqual(externalWorkspaces(store).map(\.name), [legacy, otherRecord.name])
+        XCTAssertEqual(store?.isFile("\(legacy)/稿.md"), true)
+        XCTAssertEqual(try savedDisplayNames(env), ["本地文件", "资料"])
+
+        // 书签失效、等重新授权：还叫「本地文件」
+        env.ledger.revokeBookmarks(for: root)
+        try await relaunch(&store, env)
+        let waiting = try XCTUnwrap(store?.workspace(named: legacy))
+        XCTAssertEqual(waiting.id, mounted.id)
+        XCTAssertTrue(waiting.bookmarkNeedsReauth)
+        XCTAssertEqual(externalWorkspaces(store).map(\.name), [legacy, otherRecord.name])
+        XCTAssertEqual(try savedDisplayNames(env), ["本地文件", "资料"])
+        XCTAssertEqual(env.ledger.violations, [])
+    }
+
+    /// 旧版的「本地文件」那一行改叫「我的iPhone」的三条路：对着它再用「打开文件夹…」选一次「我的iPhone」（重复挂）、
+    /// 它等重新授权时替它选「我的iPhone」，都还是这一个工作区，名字照现在的取法改叫「我的iPhone」，和文件夹在外面改了名
+    /// 再选一次一样报给上层（标签页、收藏跟着改，见下一条）；移除以后重新打开，是一个新的工作区，叫「我的iPhone」。
+    /// 旧实现上三条路都还叫「本地文件」。
+    func testPickingTheWholeOnMyDeviceAgainTakesTheNewName() async throws {
+        let env = try makeEnvironment()
+        let root = try makeFolder(in: env, "AppGroup/File Provider Storage", files: ["稿.md"])
+        var store: WorkspaceStore? = makeStore(env)
+        let mounted = try await XCTUnwrap(store).mountExternalFolder(url: root)
+        let legacy = deviceName("本地文件")
+        let renamed = deviceName("我的iPhone")
+
+        // 重复挂
+        try setSavedDisplayName(env, of: mounted.id, to: "本地文件")
+        try await relaunch(&store, env)
+        XCTAssertEqual(externalWorkspaces(store).map(\.name), [legacy])
+        let again = try await XCTUnwrap(store).mountExternalFolder(url: root)
+        XCTAssertEqual(again.id, mounted.id)
+        XCTAssertEqual(again.name, renamed)
+        XCTAssertEqual(store?.isFile("\(renamed)/稿.md"), true)
+        var shifted = try XCTUnwrap(store).consumeShiftedWorkspaceNames()
+        XCTAssertEqual(shifted.map(\.old), [legacy])
+        XCTAssertEqual(shifted.map(\.new), [renamed])
+        XCTAssertEqual(try savedDisplayNames(env), ["我的iPhone"])
+
+        // 等重新授权时替它选
+        try setSavedDisplayName(env, of: mounted.id, to: "本地文件")
+        env.ledger.revokeBookmarks(for: root)
+        try await relaunch(&store, env)
+        XCTAssertEqual(store?.workspace(named: legacy)?.bookmarkNeedsReauth, true)
+        let fixed = try await XCTUnwrap(store).mountExternalFolder(url: root, replacingWorkspaceID: mounted.id)
+        XCTAssertEqual(fixed.id, mounted.id)
+        XCTAssertEqual(fixed.name, renamed)
+        XCTAssertFalse(fixed.bookmarkNeedsReauth)
+        shifted = try XCTUnwrap(store).consumeShiftedWorkspaceNames()
+        XCTAssertEqual(shifted.map(\.old), [legacy])
+        XCTAssertEqual(shifted.map(\.new), [renamed])
+
+        // 移除以后重新打开
+        try setSavedDisplayName(env, of: mounted.id, to: "本地文件")
+        try await relaunch(&store, env)
+        let removed = try await XCTUnwrap(store).unmountExternalWorkspace(named: legacy)
+        XCTAssertTrue(removed)
+        let remounted = try await XCTUnwrap(store).mountExternalFolder(url: root)
+        XCTAssertNotEqual(remounted.id, mounted.id)
+        XCTAssertEqual(remounted.name, renamed)
+        XCTAssertEqual(externalWorkspaces(store).map(\.name), [renamed])
+        XCTAssertEqual(env.ledger.activeFolders, ["File Provider Storage": 1])
+        XCTAssertEqual(env.ledger.violations, [])
+    }
+
+    /// 上一条的重复挂从窗口走（「打开文件夹…」都走 `WindowModel.mountFolder`）：开着的标签页、收藏跟着从「本地文件」
+    /// 改到「我的iPhone」上，不弹提示。
+    func testWindowCarriesTabsAndFavoritesWhenTheOldRowTakesTheNewName() async throws {
+        let env = try makeEnvironment()
+        let root = try makeFolder(in: env, "AppGroup/File Provider Storage", files: ["稿.md"])
+        var store: WorkspaceStore? = makeStore(env)
+        let mounted = try await XCTUnwrap(store).mountExternalFolder(url: root)
+        try setSavedDisplayName(env, of: mounted.id, to: "本地文件")
+        try await relaunch(&store, env)
+        let live = try XCTUnwrap(store)
+        let oldDoc = "\(deviceName("本地文件"))/稿.md"
+        let newDoc = "\(deviceName("我的iPhone"))/稿.md"
+        let win = WindowModel(shared: SharedAppStore(store: live, defaults: env.defaults), isPrimaryWindow: false)
+        win.openFile(oldDoc)
+        win.toggleFavorite(oldDoc)
+        XCTAssertEqual(win.currentDocument, oldDoc)
+        XCTAssertEqual(win.favorites, [oldDoc])
+
+        win.mountFolder(url: root, replacingWorkspaceID: nil)
+        try await waitUntil { win.currentDocument == newDoc }
+        XCTAssertEqual(win.favorites, [newDoc])
+        XCTAssertEqual(externalWorkspaces(live).map(\.id), [mounted.id])
+        XCTAssertTrue(live.isFile(newDoc))
+        XCTAssertNil(win.pendingErrorAlert)
+        XCTAssertEqual(env.ledger.violations, [])
+    }
+
     // MARK: - 辅助
 
     private struct Environment {
@@ -615,10 +775,12 @@ final class ExternalFolderMountTests: XCTestCase {
         return Environment(root: root, documents: documents, defaults: defaults, ledger: FolderAccessLedger())
     }
 
-    private func makeStore(_ env: Environment) -> WorkspaceStore {
+    /// 本机默认当 iPhone（不随跑测试的模拟器是 iPhone 还是 iPad 变）。
+    private func makeStore(_ env: Environment, localDevicePrefix: String = "iPhone") -> WorkspaceStore {
         WorkspaceStore(
             defaults: env.defaults,
             documentsDirectoryURL: env.documents,
+            localDevicePrefix: localDevicePrefix,
             trashItem: { try FileManager.default.removeItem(at: $0) },
             securityScope: env.ledger.system
         )
@@ -660,6 +822,24 @@ final class ExternalFolderMountTests: XCTestCase {
         guard let data = savedBookmarks(env) else { return [] }
         let entries = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
         return try entries.map { try XCTUnwrap(($0["id"] as? String).flatMap(UUID.init(uuidString:))) }
+    }
+
+    /// 存进偏好的各个文件夹的名字（去重之前的），按存的先后。
+    private func savedDisplayNames(_ env: Environment) throws -> [String] {
+        guard let data = savedBookmarks(env) else { return [] }
+        let entries = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        return try entries.map { try XCTUnwrap($0["displayName"] as? String) }
+    }
+
+    /// 把存进偏好的这个文件夹的名字改掉，当作旧版存下来的（旧版挂整个「我的iPhone」存的是「本地文件」）。
+    /// 存储对象手里还有一份，改完要接着退出 App 再打开才读得到。
+    private func setSavedDisplayName(_ env: Environment, of id: UUID, to name: String) throws {
+        let data = try XCTUnwrap(savedBookmarks(env))
+        var entries = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        let idx = try XCTUnwrap(entries.firstIndex { ($0["id"] as? String).flatMap(UUID.init(uuidString:)) == id })
+        entries[idx]["displayName"] = name
+        let encoded = try JSONSerialization.data(withJSONObject: entries)
+        env.defaults.set(encoded, forKey: "mdmde_mountedFolderBookmarks_v1")
     }
 
     private func waitUntil(

@@ -100,6 +100,7 @@ final class DocumentSession {
     }
 
     @ObservationIgnored var onDetach: ((DocumentSession) -> Void)?
+    @ObservationIgnored var canSaveDuringMove: ((ExternalDocumentMove) -> Bool)?
     /// 最近一次另存成副本的字（`saveCopyOfCurrentText(into:)` 存下了才记），没另存过为 nil。和原件断开了的会话
     /// 拿它判断改动留没留下（`hasUnkeptChanges`，修复重构计划 3E-6 补）。
     @ObservationIgnored private var latestCopy: DocumentSaveSnapshot?
@@ -379,6 +380,7 @@ final class DocumentSession {
                 handler(move)
             } else {
                 self.handledMoveSequence = sequence
+                self.document.confirmMove(sequence)
                 self.onFilesChanged()
             }
         }
@@ -623,6 +625,7 @@ final class DocumentSession {
     func finishExternalMove() {
         guard let move = pendingExternalMove else { return }
         handledMoveSequence = move.sequence
+        if !isDetached, !isClosed { document.confirmMove(move.sequence) }
         pendingExternalMove = nil
     }
 
@@ -782,6 +785,10 @@ final class DocumentSession {
             guard !isClosed else { return true }
             guard !hasExternalConflict, !isDetached else { return false }
             guard isLoaded, hasPendingChanges else { return true }
+            // 重扫完成到标签页迁移之间，可以在已确认归这个会话的新址落盘。
+            if let move = pendingExternalMove, canSaveDuringMove?(move) == true {
+                document.confirmMove(move.sequence)
+            }
             guard !document.isWriteBlocked else { return false }
             // 一直有新输入时不无休止地补存下去，剩下的留给下一次自动保存
             guard startedSaves < Self.maxFollowUpSaves else { return false }
@@ -1076,7 +1083,7 @@ final class DocumentSession {
     /// 原件被删以后同一位置再出现的文件是另一个文件，和原件断开的会话只留着给用户另存或放弃（同 `handleExternalReload`）。
     var canStartConflictResolution: Bool {
         hasExternalConflict && !isResolvingConflict && savingTask == nil
-            && !isClosed && closingTask == nil && !isDetached
+            && isStillResolvable
     }
 
     /// 开始一次冲突处理：满足入口条件就记下「正在处理冲突」（期间编辑器禁编、冲突状态的抖动不重锁写盘），返回 true；
@@ -1093,7 +1100,7 @@ final class DocumentSession {
 
     /// 冲突处理中途等过读写以后再看一次：会话关了、正在关或和原件断开了，就不再写盘、不再改编辑器。
     var isStillResolvable: Bool {
-        !isClosed && closingTask == nil && !isDetached
+        !isClosed && closingTask == nil && !isDetached && !isMovingExternally
     }
 
     /// 冲突处理定下以哪一版为准之后，记下这一版在磁盘上的修改时间，下次比对从它算起；没读到（nil）就现读一次。

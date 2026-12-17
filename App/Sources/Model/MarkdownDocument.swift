@@ -21,7 +21,9 @@ private nonisolated final class DocumentWriteState: @unchecked Sendable {
     private var saved = (text: DocumentSaveSnapshot(loadedText: ""), legacyEncodingName: String?.none)
     /// 最近一次写盘后在写盘队列上当场读到的修改时间。
     private var writtenModificationDate: Date?
+    // 移动回调先到协调队列。在主线程确认新位置之前，自动保存和在途的写入都不能跟着文件写到工作区外。
     private var moveSequence: UInt64 = 0
+    private var confirmedMove: UInt64 = 0
 
     func recordMove() -> UInt64 {
         lock.lock()
@@ -36,10 +38,16 @@ private nonisolated final class DocumentWriteState: @unchecked Sendable {
         return moveSequence
     }
 
+    func confirmMove(_ sequence: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        if moveSequence == sequence { confirmedMove = sequence }
+    }
+
     var isBlocked: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return blocked || permanentlyLocked
+        return blocked || permanentlyLocked || moveSequence != confirmedMove
     }
 
     func setBlocked(_ value: Bool) {
@@ -190,12 +198,20 @@ final class MarkdownDocument: UIDocument {
 
     nonisolated var latestPresentedMove: UInt64 { writeState.latestMove }
 
-    /// 在呈现者回调入口编号，而不是在主线程 Task 执行时编号。
+    /// 在协调队列上编号，主线程任务可能乱序到达。
     nonisolated func issuePresentedMove() -> UInt64 { writeState.recordMove() }
 
     func deliverPresentedMove(to newURL: URL, sequence: UInt64) {
         guard sequence == latestPresentedMove else { return }
-        onPresentedItemDidMove?(newURL, sequence)
+        if let onPresentedItemDidMove {
+            onPresentedItemDidMove(newURL, sequence)
+        } else {
+            confirmMove(sequence)
+        }
+    }
+
+    func confirmMove(_ sequence: UInt64) {
+        writeState.confirmMove(sequence)
     }
 
     nonisolated override func accommodatePresentedItemDeletion(completionHandler: @escaping @Sendable ((any Error)?) -> Void) {

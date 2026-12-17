@@ -197,6 +197,11 @@ final class DocumentSessionPool {
             )
         }
         created.onDetach = { [weak self] session in self?.unbind(session) }
+        created.canSaveDuringMove = { [weak self] move in
+            guard let self, let path = store?.existingLogicalPath(forFileURL: move.newURL),
+                  let owner = existingSession(for: path) else { return false }
+            return owner.id == move.sessionID && owner.matchesFile(at: move.newURL)
+        }
         sessions[created.id] = created
         sessionIDByPath[path] = created.id
         touchSessionOrder(created.id)

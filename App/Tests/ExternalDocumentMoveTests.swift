@@ -1087,6 +1087,28 @@ final class ExternalDocumentMoveTests: XCTestCase {
         XCTAssertEqual(fresh.currentText, "乙的原文\n")
     }
 
+    /// 在重扫完成前，旧父目录触发的存盘也不能把本地输入写到工作区外的文件上。
+    func testPendingMoveOutsideDoesNotFlushToTheRemovedOriginal() async throws {
+        let app = try makeApp()
+        let path = try await app.store.createDocument(in: folder, named: "不写回")
+        let moves = HeldMoves()
+        let draft = try await openHoldingMoves(path, in: app.first, app: app, moves: moves)
+        draft.applyExternalBatchReplacement("只应保留在旧页")
+        let outside = app.root.appending(path: "移走的文稿.md")
+        try await coordinatedMove(draft.fileURL, to: outside)
+        try await waitUntil { moves.count == 1 }
+        do {
+            try await app.shared.sessions.flushSaves(under: folder)
+            XCTFail("移动尚未确认，不能把未存输入写到工作区外")
+        } catch is FileOperationBlocked {}
+        await moves.migrate(in: app.shared)
+        XCTAssertTrue(draft.isDetached)
+        XCTAssertTrue(draft.hasUnkeptChanges)
+        XCTAssertEqual(draft.currentText, "只应保留在旧页")
+        XCTAssertEqual(try String(contentsOf: outside, encoding: .utf8), "# 不写回\n\n")
+        XCTAssertTrue(app.first.existingSession(for: app.first.currentTab) === draft)
+    }
+
     // MARK: - 工具
 
     private let folder = WorkspaceStore.defaultWorkspaceName

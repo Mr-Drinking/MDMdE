@@ -1412,6 +1412,35 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
   界面上没有看过（**未验证**，待截图）；真机上整个「我的iPhone」那一行叫什么、iOS 27 真机上选到的目录名是不是「File Provider Storage」都**未验证**，
   核对步骤在修复重构计划阶段 5「已知观察项」。
 
+**2026-12-17 补：待实施决定——合并单文件打开与导入、取消「外部文稿」、会话池改用 UUID 主键与三项小加固（作者定，代码尚未实施）。**
+本条取代本 ADR 此前关于「外部文稿」收集区与独立外部单文件原地打开的规定；`docs/scope.md`、`docs/safari-tabs.md` 等现状文档待对应代码实施后再同步更新。
+
+- **合并单文件打开与导入（仅限单个外部文件）**：
+  - 「打开文件夹…」保留原地挂载（含外部 Git 仓库与第三方文件提供器，`ExternalICloudNotAllowedError.folder` 保留）。
+  - 已在工作区内（本地 `Documents/`、已启用的专属 iCloud 容器、已挂载外部文件夹）的已索引文件仍原地打开，不重复复制。`Info.plist` 的 `LSSupportsOpeningDocumentsInPlace` 保持 `true`（否则从「文件」App 打开已在工作区内的文件也会被系统强制拷进 `Documents/Inbox`），由 `WorkspaceStore.receiveIncomingFile` 区分。
+  - 工作区外的单文件（含从「文件」App 打开、文件面板「＋」菜单改为「导入文件…」、别的 App 交来的拷贝及启动残余 `Documents/Inbox`）一律自动拷贝导入并打开，原件不动；**允许导入外部 iCloud 单文件拷贝**（取消 `ExternalICloudNotAllowedError.file`，未下载占位符先按需下载再拷）。
+  - 导入目标复用 `MarkdownCore.FileTreeCreateRules.toolbarDestination`：跟随设置里的「默认新建位置」（本地 / iCloud），对应位置的「斟酌笔记」存在则入内，不在则入对应根目录（不静默新建 iCloud「斟酌笔记」），iCloud 不可用时回落本地。
+- **彻底取消「外部文稿」特殊概念**：
+  - 移除独立外部单文件登记与书签（`standalone*`、`WorkspaceOrigin.externalSingleFiles`、`DocumentSession.isStandaloneFile`、`mdmde_standaloneFileBookmarks_v1`）、`Device:外部文稿` 虚拟分区、`外部文稿` 保留目录名（仅保留 `Inbox`）以及禁新建、禁导入、禁粘贴、禁加附件和 `tray.full` 图标等特判。
+  - 救稿「另存副本」（补救框、断开横幅、换 Apple 账号抢救及自动恢复副本）**强制保存进本地**：`store.hasDefaultWorkspace` 为真时落 `Documents/斟酌笔记`（提示写「斟酌笔记」），否则落本地 `Documents/` 根目录（提示写「本地工作区」），绝不落 iCloud。
+  - **旧数据无损迁移**：磁盘上既有的 `Documents/外部文稿/` 及其文件绝不删除，自动作为普通本地根文件夹显示；持久化记录里的 `Device:外部文稿/<子路径>` 若磁盘存在则重写为 `外部文稿/<子路径>`，不存在则按既有「找不到」规则处理（收藏灰显，最近项目与无效标签页清理）。
+  - **决定 21 / 22 最终文案**（位置为 `斟酌笔记` 或 `本地工作区`）：
+    - `无法将附件保存到文件夹，请检查写入权限和可用空间。`
+    - `无法将副本保存到“\(位置)”。标签页仍然打开，请检查可用空间后重试。`
+    - `无法将副本保存到“\(位置)”，请检查可用空间后重试。`
+    - `直接编辑可能导致部分文字丢失。`
+    - 成功提示统一为 `已将“X”保存到“\(位置)”。`。
+- **构建 39 审查与决定表其余拍板（待实施）**：
+  - 整体按建议做：同名替换目标被另一稿接替时作废旧确认并重问（审查 07）；连接中收藏增删确认同账号后合并、换号不带过去（决定 12）；断开原件保持只读、继续写时打开本地副本不自动跳转（决定 13）；「打开文稿」仅复用无后退记录起始页（决定 15）；移动途中从新地址打开优先切原页、显式新开预览照旧（决定 16）；默认文件夹取消保持一次确认、换号作废旧提示与旧回答（决定 17a/17b）；重选做不出书签报错并说明原位置保留（决定 18）；同账号重连期间暂留上次确定标题（决定 19）；已挂「本地文件」重启不变、主动重选改名（决定 20）。
+  - 原审查 13、14 因移除独立外部单文件而取消。
+  - 界面 A–E：不可用收藏深度维持现状与路径一致（A）；**记住收藏项是否为文件夹**，找不到或不可用时仍显示文件夹图标（B / 决定 14）；不缩短长文件名（C）；保留 `Workspace/` 等前缀（D）；「我的iPhone」节与根目录同名能分清（E，重选后标签页与收藏是否跟随仍待真机核对）。
+- **状态层治本与三项系统接口小加固（待实施）**：
+  - `DocumentSessionPool` 改用不透明 `UUID`（`SessionID`）作主键、逻辑路径作二级索引；`detach` 会话退出路径槽位，避免旧路径被新文件占用或移动期间竞态；异步回调与待办事务绑定 `sessionID`（可辅助参考 `URLResourceKey.documentIdentifierKey`，但不可单独依赖）；并精简 `addressBeforeExternalMove` 等过渡补丁。
+  - `MarkdownDocument.DocumentWriteState` 由 `NSLock` + `@unchecked Sendable` 改用 Swift 标准库 `Synchronization.Mutex`（iOS 18+，本机 `iPhoneOS27.3.sdk` 已核实）。
+  - `WorkspaceStore+Coordinator` 与 `WorkspaceStore+FileOperations.coordinatedCreateDirectory` 由 `@concurrent` 内阻塞同步协调改为 `NSFileCoordinator.coordinate(with:queue:byAccessor:)` 非阻塞封装（专用非主线程 `OperationQueue`），并补齐 `item(at:willMoveTo:)` 与 `didMoveTo` 成对调用（`trashItem` 与 `setUbiquitous` 仍不包外层协调器）。
+  - `ExternalFolderMounts` 的 `mount` / `unmount` 改为增量更新，不再调用全量 `reload()` 释放并重开其余外部文件夹的安全作用域。
+- **原计划文档归档**：`docs/fix-and-refactor-plan.md`（约 491 KB，阶段 1–3 已全部完成）按仓库既有惯例于同日删除（历史见 `git log -p -- docs/fix-and-refactor-plan.md`）；剩余的阶段 4（预览迁入 `Web/Preview/`）、阶段 5 后续与观察项、自动化验收命令与真机验收清单已整理至交接目录 `~/Downloads/MDMdE-39-修复交接/修复任务/` 随本轮一并推进（阶段 5 上架前主线事项不阻塞本轮）。
+
 ## ADR-008 最低系统：只支持 iOS / iPadOS 27.2 及以后（已定）
 
 **结论。** 部署目标是 iOS / iPadOS 27.2。2026-12-06 从 27.0 提上来，理由见下面「为什么是 27.2」。

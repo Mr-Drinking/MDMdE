@@ -175,8 +175,9 @@ extension WorkspaceStore {
     /// 供旧持久化路径（旧导入目录、外部工作区和虚拟根目录）无缝迁入当前命名空间。
     func migrateLegacyLogicalPath(_ rawPath: String) -> String {
         let path = WorkspacePath.migratingLegacyLooseRootPath(rawPath)
-        // 用户后来挂载的同名外部文件夹仍保留自己的作用域。
-        if isFile(path) || isFolder(path) { return path }
+        // 已挂载的外部根保留自己的作用域，即使子项暂时未索引（例如书签失效）。
+        if workspace(named: WorkspacePath.workspace(of: path))?.origin == .externalBookmark
+            || isFile(path) || isFolder(path) { return path }
         let looseMigrated = WorkspacePath.migratingLegacyImportedPath(path) { isFile($0) || isFolder($0) }
         guard !looseMigrated.isEmpty else { return "" }
         if WorkspacePath.isICloudContainerPath(looseMigrated) || WorkspacePath.isDeviceScopePath(looseMigrated) {

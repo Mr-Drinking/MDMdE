@@ -205,6 +205,154 @@ final class WorkspaceStoreStateTests: XCTestCase {
         XCTAssertFalse(store.hasDefaultWorkspace)
     }
 
+    func testOutsideSourceDoesNotOpenIndexedAliasInsideWorkspace() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        let original = try makeExternalFile(in: env, folder: "外面", name: "原稿.md")
+        let alias = store.builtInRootURL.appending(path: "链接.md")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: original)
+        await store.rescanAllWorkspacesAsync()
+        let aliasPath = "斟酌笔记/链接.md"
+        XCTAssertTrue(store.isFile(aliasPath))
+        let opened = try await store.receiveIncomingFile(url: alias)
+        XCTAssertEqual(opened, aliasPath, "明确点的是已索引的入口")
+        let imported = try await store.receiveIncomingFile(url: original)
+        XCTAssertEqual(imported, "斟酌笔记/原稿.md")
+        let copy = try XCTUnwrap(store.url(for: imported))
+        XCTAssertFalse(WorkspaceStore.sameFile(copy, original))
+        XCTAssertEqual(try Data(contentsOf: copy), try Data(contentsOf: original))
+    }
+
+    func testCloudDestinationChangeDuringDownloadDoesNotCopyOrOpenAnotherFile() async throws {
+        let env = try makeEnvironment()
+        let cloudB = env.root.appending(path: "容器乙", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: cloudB, withIntermediateDirectories: true)
+        let otherDraft = cloudB.appending(path: "慢稿.md")
+        try Data("乙账号自己的稿".utf8).write(to: otherDraft)
+        let source = try makeExternalFile(in: env, folder: "来源", name: ".慢稿.md.icloud")
+        let gate = ImportDownloadGate()
+        let store = WorkspaceStore(
+            defaults: env.defaults, documentsDirectoryURL: env.documents, iCloudDocumentsDirectoryURL: env.iCloudDocuments,
+            downloadUbiquitousItem: { logical, _ in
+                await gate.pause()
+                try Data("待导入正文".utf8).write(to: logical)
+                return logical
+            }
+        )
+        let shared = SharedAppStore(store: store, defaults: env.defaults)
+        shared.defaultCreateLocation = .iCloud
+        let window = WindowModel(shared: shared, isPrimaryWindow: false)
+        window.openIncomingFile(source)
+        let paused = try await waitForImportCondition { await gate.isPaused }
+        XCTAssertTrue(paused)
+        await store.updateICloudState(.available(documentsURL: cloudB))
+        await gate.resume()
+        let completed = try await waitForImportCondition { window.pendingErrorAlert != nil || window.currentDocument != nil }
+        XCTAssertTrue(completed)
+        XCTAssertNil(window.currentDocument)
+        XCTAssertEqual(window.pendingErrorAlert?.title, "无法导入文稿")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: env.iCloudDocuments.appending(path: "慢稿.md").path))
+        XCTAssertEqual(try String(contentsOf: otherDraft, encoding: .utf8), "乙账号自己的稿")
+    }
+
+    func testGenerationChangeAtSameCloudURLDoesNotPublishCopyOrConsumeInbox() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        let inbox = env.documents.appending(path: "Inbox", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let source = inbox.appending(path: "待打开.md")
+        try Data("已交付正文".utf8).write(to: source)
+        let prepared = try await store.prepareIncomingFile(url: source, defaultLocation: .iCloud)
+
+        let next = store.beginICloudImportTransition()
+        await store.updateICloudState(.available(documentsURL: env.iCloudDocuments), announcedGeneration: next)
+        try await assertCopyNotOpened(prepared, in: store, named: "待打开.md")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+        let relaunched = makeStore(env)
+        do {
+            _ = try await relaunched.receiveIncomingFile(url: source, defaultLocation: .iCloud)
+            XCTFail("重启时也不能对已落盘的同一交付盲目复制")
+        } catch let issue as FileImportIssue {
+            guard case .copiedButNotOpened("待打开.md") = issue else { return XCTFail("错误状态：\(issue)") }
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: env.iCloudDocuments.path), ["待打开.md"])
+    }
+
+    func testCopiedFileAtSamePathWithDifferentIdentityIsNotOpenedOrDeleted() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        let source = try makeExternalFile(in: env, folder: "外面", name: "稿.md")
+        let initial = try await store.prepareIncomingFile(url: source)
+        let destination = store.builtInRootURL.appending(path: "稿.md")
+        let renamed = store.builtInRootURL.appending(path: "实际副本.md")
+        try FileManager.default.moveItem(at: destination, to: renamed)
+        try Data("新同名稿，不能误开或误删".utf8).write(to: destination)
+        await store.rescanAllWorkspacesAsync()
+        try await assertCopyNotOpened(initial, in: store)
+        let retry = try await store.prepareIncomingFile(url: source)
+        try await assertCopyNotOpened(retry, in: store)
+        XCTAssertEqual(try Data(contentsOf: renamed), try Data(contentsOf: source))
+        XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "新同名稿，不能误开或误删")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.builtInRootURL.appending(path: "稿 2.md").path))
+    }
+
+    func testSuccessfulCopyDoesNotRemoveNewInboxDeliveryAtSamePath() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        let inbox = env.documents.appending(path: "Inbox", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let source = inbox.appending(path: "交付.md")
+        try Data("第一份".utf8).write(to: source)
+        let first = try await store.prepareIncomingFile(url: source)
+        try Data("第二份".utf8).write(to: source, options: .atomic)
+
+        let opened = try await store.completeIncomingFile(first)
+        XCTAssertEqual(opened.path, "斟酌笔记/交付.md")
+        XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "第二份")
+        let second = try await store.receiveIncomingFile(url: source)
+        XCTAssertEqual(second, "斟酌笔记/交付 2.md")
+        XCTAssertEqual(store.readTextFromDisk(at: "斟酌笔记/交付.md"), "第一份")
+        XCTAssertEqual(store.readTextFromDisk(at: second), "第二份")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    private func assertCopyNotOpened(
+        _ prepared: PreparedIncomingFile, in store: WorkspaceStore, named name: String = "稿.md",
+        file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        do {
+            _ = try await store.completeIncomingFile(prepared)
+            XCTFail("不应打开未经确认的副本", file: file, line: line)
+        } catch FileImportIssue.copiedButNotOpened(let copiedName) {
+            XCTAssertEqual(copiedName, name, file: file, line: line)
+        }
+    }
+
+    private actor ImportDownloadGate {
+        private var waiter: CheckedContinuation<Void, Never>?
+        private var released = false
+        var isPaused: Bool { waiter != nil }
+
+        func pause() async {
+            guard !released else { return }
+            await withCheckedContinuation { waiter = $0 }
+        }
+
+        func resume() {
+            released = true
+            waiter?.resume()
+            waiter = nil
+        }
+    }
+
+    private func waitForImportCondition(_ condition: () async -> Bool) async throws -> Bool {
+        for _ in 0..<200 {
+            if await condition() { return true }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return false
+    }
+
     // MARK: - 辅助
 
     private struct Environment {
@@ -250,5 +398,168 @@ final class WorkspaceStoreStateTests: XCTestCase {
         let url = directory.appending(path: name)
         try Data("# \(name)\n".utf8).write(to: url)
         return url
+    }
+}
+
+// MARK: - 复制和确认之间的变更
+
+extension WorkspaceStoreStateTests {
+    /// 故意还原时间戳，保证同样大小的原地改写只能靠正文区分。
+    func testInboxRewriteWithPreservedMetadataIsNeverConsumedAsTheFirstDelivery() async throws {
+        for changeSource in [true, false] {
+            let env = try makeEnvironment()
+            let store = makeStore(env)
+            let fm = FileManager.default
+            let inbox = env.documents.appending(path: "Inbox", directoryHint: .isDirectory)
+            try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+            let source = inbox.appending(path: "稿.md")
+            let copy = store.builtInRootURL.appending(path: "稿.md")
+            let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
+            try Data("甲".utf8).write(to: source)
+            try fm.setAttributes([.modificationDate: timestamp], ofItemAtPath: source.path)
+            let prepared = try await store.prepareIncomingFile(url: source)
+            let changed = changeSource ? source : copy
+            let before = try XCTUnwrap(ImportDiskIdentity(at: changed))
+            let writer = try FileHandle(forWritingTo: changed)
+            try writer.write(contentsOf: Data("乙".utf8))
+            try writer.close()
+            try fm.setAttributes([.modificationDate: timestamp], ofItemAtPath: changed.path)
+            XCTAssertEqual(ImportDiskIdentity(at: changed), before)
+            if changeSource {
+                _ = try await store.completeIncomingFile(prepared)
+                XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "乙")
+                // 再启动时不能被旧交付的去重记录挡住。
+                let relaunched = makeStore(env)
+                let second = try await relaunched.receiveIncomingFile(url: source)
+                XCTAssertEqual(second, "斟酌笔记/稿 2.md")
+                XCTAssertEqual(relaunched.readTextFromDisk(at: second), "乙")
+                XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "甲")
+                XCTAssertFalse(fm.fileExists(atPath: source.path))
+            } else {
+                try await assertCopyNotOpened(prepared, in: store)
+                XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "甲")
+                XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "乙")
+            }
+        }
+    }
+
+    func testPickerCanRetryAfterCopyMovedEvenIfOriginalAndDestinationAreUnchanged() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        let original = try makeExternalFile(in: env, folder: "外面", name: "稿.md")
+        let prepared = try await store.prepareIncomingFile(url: original)
+        let moved = store.builtInRootURL.appending(path: "移过的稿.md")
+        try FileManager.default.moveItem(at: store.builtInRootURL.appending(path: "稿.md"), to: moved)
+        try await assertCopyNotOpened(prepared, in: store)
+        let window = WindowModel(shared: SharedAppStore(store: store, defaults: env.defaults), isPrimaryWindow: false)
+        window.handleFileImporterResult(.success([original]), request: .importDocument)
+        let done = try await waitForImportCondition { window.currentDocument != nil || window.pendingErrorAlert != nil }
+        XCTAssertTrue(done)
+        XCTAssertNil(window.pendingErrorAlert)
+        XCTAssertEqual(window.currentDocument, "斟酌笔记/稿.md")
+        XCTAssertEqual(store.readTextFromDisk(at: "斟酌笔记/稿.md"), "# 稿.md\n")
+        XCTAssertEqual(try Data(contentsOf: moved), try Data(contentsOf: original))
+    }
+
+    func testCloudSourceChangeAfterLocalCopyDoesNotPublishStaleResult() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        let hidden = env.iCloudDocuments.appending(path: ".测试", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: true)
+        let source = hidden.appending(path: "稿.md")
+        try Data("甲".utf8).write(to: source)
+        let prepared = try await store.prepareIncomingFile(url: source)
+        await store.updateICloudState(.disabledByUser)
+        try await assertCopyNotOpened(prepared, in: store)
+        XCTAssertEqual(store.readTextFromDisk(at: "斟酌笔记/稿.md"), "甲")
+    }
+
+    func testReviewInboxInPlaceRewriteSurvivesCleanup() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        let inbox = env.documents.appending(path: "Inbox", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let source = inbox.appending(path: "稿.md")
+        try Data("第一份".utf8).write(to: source)
+        let prepared = try await store.prepareIncomingFile(url: source)
+        let writer = try FileHandle(forWritingTo: source)
+        try writer.write(contentsOf: Data("第二份".utf8))
+        try writer.close()
+        XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "第二份")
+        let opened = try await store.completeIncomingFile(prepared)
+        XCTAssertEqual(opened.path, "斟酌笔记/稿.md")
+        XCTAssertEqual(store.readTextFromDisk(at: "斟酌笔记/稿.md"), "第一份")
+        XCTAssertEqual(try? String(contentsOf: source, encoding: .utf8), "第二份", "还没导入的正文不能被第一份的清理删掉")
+    }
+
+    func testReviewCloudSourceSwitchDuringLocalImport() async throws {
+        let env = try makeEnvironment()
+        let hidden = env.iCloudDocuments.appending(path: ".测试", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: true)
+        let placeholder = hidden.appending(path: ".稿.md.icloud")
+        let logical = hidden.appending(path: "稿.md")
+        try Data().write(to: placeholder)
+        let gate = ImportDownloadGate()
+        let store = WorkspaceStore(
+            defaults: env.defaults, documentsDirectoryURL: env.documents, iCloudDocumentsDirectoryURL: env.iCloudDocuments,
+            downloadUbiquitousItem: { url, _ in
+                await gate.pause()
+                return url
+            }
+        )
+        XCTAssertTrue(store.isOwnICloudContainerURL(placeholder))
+        XCTAssertFalse(store.isFile("iCloud:.测试/稿.md"))
+        let shared = SharedAppStore(store: store, defaults: env.defaults)
+        shared.defaultCreateLocation = .local
+        let window = WindowModel(shared: shared, isPrimaryWindow: false)
+        window.openIncomingFile(placeholder)
+        let paused = try await waitForImportCondition { await gate.isPaused }
+        XCTAssertTrue(paused)
+        await store.updateICloudState(.loading)
+        try FileManager.default.removeItem(at: placeholder)
+        try Data("乙账号的正文".utf8).write(to: logical)
+        await store.updateICloudState(.available(documentsURL: env.iCloudDocuments))
+        await gate.resume()
+        let done = try await waitForImportCondition { window.currentDocument != nil || window.pendingErrorAlert != nil }
+        XCTAssertTrue(done)
+        XCTAssertEqual(window.pendingErrorAlert?.title, "无法导入文稿")
+        if let opened = window.currentDocument {
+            XCTFail("旧请求打开了 \(opened)，正文为 \(store.readTextFromDisk(at: opened) ?? "空")")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.builtInRootURL.appending(path: "稿.md").path))
+    }
+
+    func testReviewRetryNewDestinationAfterUnconfirmedCopy() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        let original = try makeExternalFile(in: env, folder: "外面", name: "稿.md")
+        let prepared = try await store.prepareIncomingFile(url: original, defaultLocation: .iCloud)
+        await store.updateICloudState(.disabledByUser)
+        try await assertCopyNotOpened(prepared, in: store)
+        try FileManager.default.removeItem(at: env.iCloudDocuments.appending(path: "稿.md"))
+        let writer = try FileHandle(forWritingTo: original)
+        try writer.truncate(atOffset: 0)
+        try writer.write(contentsOf: Data("修改后的原稿".utf8))
+        try writer.close()
+        let second = try await store.receiveIncomingFile(url: original, defaultLocation: .local)
+        XCTAssertEqual(second, "斟酌笔记/稿.md")
+        XCTAssertEqual(store.readTextFromDisk(at: second), "修改后的原稿")
+    }
+
+    func testReviewInboxCopyChangedInPlaceBeforeOpening() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        let inbox = env.documents.appending(path: "Inbox", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let source = inbox.appending(path: "稿.md")
+        try Data("原始稿".utf8).write(to: source)
+        let prepared = try await store.prepareIncomingFile(url: source)
+        let target = store.builtInRootURL.appending(path: "稿.md")
+        let writer = try FileHandle(forWritingTo: target)
+        try writer.write(contentsOf: Data("其他稿".utf8))
+        try writer.close()
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "其他稿")
+        try await assertCopyNotOpened(prepared, in: store)
+        XCTAssertEqual(try? String(contentsOf: source, encoding: .utf8), "原始稿", "不能删除仅存的原始稿")
     }
 }

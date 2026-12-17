@@ -81,6 +81,38 @@ final class ExternalFolderMountTests: XCTestCase {
         XCTAssertEqual(env.ledger.violations, [])
     }
 
+    func testCurrentExternalReferencesDoNotTurnIntoLocalCopiesWhenBookmarkExpires() async throws {
+        let env = try makeEnvironment()
+        let external = try makeFolder(in: env, "外面/外部文稿", files: ["稿.md"])
+        let local = try makeFolder(in: env, "Documents/外部文稿", files: ["稿.md"])
+        try Data("本机另一个文稿".utf8).write(to: local.appending(path: "稿.md"))
+        var store: WorkspaceStore? = makeStore(env)
+        let mounted = try await XCTUnwrap(store).mountExternalFolder(url: external)
+        let path = "Device:外部文稿/稿.md"
+        XCTAssertEqual(mounted.name, "Device:外部文稿")
+        do {
+            let win = WindowModel(
+                shared: SharedAppStore(store: try XCTUnwrap(store), defaults: env.defaults), isPrimaryWindow: true
+            )
+            win.openFile(path)
+            win.toggleFavorite(path)
+            win.saveTabs()
+            XCTAssertEqual(win.currentDocument, path)
+        }
+
+        env.ledger.revokeBookmarks(for: external)
+        try await relaunch(&store, env)
+        let relaunched = try XCTUnwrap(store)
+        let win = WindowModel(
+            shared: SharedAppStore(store: relaunched, defaults: env.defaults), isPrimaryWindow: true
+        )
+        XCTAssertTrue(relaunched.workspaceNeedsReauth(forPath: path))
+        XCTAssertTrue(relaunched.isFile("外部文稿/稿.md"))
+        XCTAssertEqual(win.currentDocument, path)
+        XCTAssertEqual(win.favorites, [path])
+        XCTAssertEqual(env.defaults.stringArray(forKey: "mdmde_favorites_v1"), [path])
+    }
+
     // MARK: - 重新授权
 
     /// 书签失效以后这一行留在列表里等重新授权。用户重新选了以后还是原来的工作区：ID 不变，按 ID 记的附件设置还在；

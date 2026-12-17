@@ -8,6 +8,8 @@
 //   · 起一个目录里还没有的名字。
 // 除了 `canonicalURL` 都是静态函数，只看传进来的地址和磁盘，哪个文件都可以直接用。
 
+import CryptoKit
+import Darwin
 import Foundation
 import MarkdownCore
 
@@ -370,6 +372,140 @@ extension WorkspaceStore {
             }
         }
         if let err = copyError ?? coordError { throw err }
+    }
+
+    /// 在目标目录的协调写入中取名并复制。只有明确撞名才有限重试，不覆盖、不因别的 I/O 错误重复复制。
+    @concurrent
+    static func coordinatedImportCopy(
+        from source: URL, sourceCloud: ICloudImportPermit?, named preferredName: String, isDirectory: Bool,
+        into target: ImportDestinationSnapshot, inbox: InboxDelivery?
+    ) async throws -> ImportedDiskItem {
+        guard sourceCloud?.isCurrent != false, target.permitsWrite(at: target.folder) else { throw FileImportIssue.destinationChanged }
+        let access = SecurityScopedFileAccess(source)
+        defer { withExtendedLifetime(access) {} }
+        let fm = FileManager.default
+        var coordinationError: NSError?
+        var copyError: (any Error)?
+        var copied: ImportedDiskItem?
+        NSFileCoordinator().coordinate(
+            readingItemAt: source, options: [],
+            writingItemAt: target.folder, options: .forMerging, error: &coordinationError
+        ) { coordinatedSource, coordinatedFolder in
+            var rejectedNames = target.excludedNames
+            for attempt in 0..<5 {
+                do {
+                    let names = try fm.contentsOfDirectory(atPath: coordinatedFolder.path)
+                    let taken = rejectedNames.union(names).union(names.compactMap { ICloudPlaceholder.realFileName(fromPlaceholderName: $0) })
+                    let name = ExternalDocumentRules.uniqueName(for: preferredName, taken: taken, isDirectory: isDirectory)
+                    let copy = coordinatedFolder.appending(path: name)
+                    // 等待下载、文件协调和目录列举期间，系统可能已换号或来了一份同名的新交付。
+                    if let inbox {
+                        guard inbox.isCurrent, ImportDiskIdentity(at: coordinatedSource) == inbox.identity,
+                              try Self.importDigest(at: coordinatedSource) == inbox.digest, inbox.isCurrent
+                        else { throw FileImportIssue.inboxReplaced }
+                    }
+                    guard target.permitsWrite(at: coordinatedFolder), sourceCloud?.isCurrent != false,
+                          target.cloud?.isCurrent != false
+                    else { throw FileImportIssue.destinationChanged }
+                    do {
+                        try fm.copyItem(at: coordinatedSource, to: copy)
+                    } catch where !isDirectory && attempt < 4 && Self.isImportNameConflict(error) {
+                        rejectedNames.insert(name)
+                        continue
+                    }
+                    copied = ImportedDiskItem(url: copy, identity: ImportDiskIdentity(at: copy), sourceCloud: sourceCloud)
+                    return
+                } catch {
+                    copyError = error
+                    return
+                }
+            }
+        }
+        // 已落盘时不能让协调结束的错误变成「可以再复制一次」。
+        if let copied { return copied }
+        if let error = copyError ?? coordinationError { throw error }
+        throw CocoaError(.fileWriteUnknown)
+    }
+
+    /// 在后台分块核对收件箱正文。即使提供器保留了大小和修改日期，也不能误删原地改写的下一份交付。
+    nonisolated private static func importDigest(at url: URL) throws -> Data {
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        var hash = SHA256()
+        while let data = try input.read(upToCount: 256 * 1024), !data.isEmpty {
+            try Task.checkCancellation()
+            hash.update(data: data)
+        }
+        return Data(hash.finalize())
+    }
+
+    @concurrent
+    static func readInboxDelivery(at url: URL, key: String) async throws -> InboxDelivery {
+        var error: NSError?
+        var result: Result<InboxDelivery, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { source in
+            result = Result {
+                let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isRegularFile == true, values.isSymbolicLink != true,
+                      let identity = ImportDiskIdentity(at: source)
+                else { throw CocoaError(.fileReadUnknown) }
+                return InboxDelivery(url: url, key: key, identity: identity, digest: try Self.importDigest(at: source))
+            }
+        }
+        if let error { throw error }
+        guard let result else { throw CocoaError(.fileReadUnknown) }
+        return try result.get()
+    }
+
+    /// 副本和交付一起协调。若同路径已换稿，只核验旧副本，下一份留给收件箱循环。
+    @concurrent
+    static func verifyInboxCopy(
+        _ item: ImportedDiskItem, from delivery: InboxDelivery, in target: ImportDestinationSnapshot
+    ) async -> Bool {
+        var error: NSError?
+        var verified = false
+        let coordinator = NSFileCoordinator()
+        func matchesCopy(_ url: URL) -> Bool {
+            guard let identity = item.identity, ImportDiskIdentity(at: url) == identity,
+                  (try? Self.importDigest(at: url)) == delivery.digest
+            else { return false }
+            return ImportDiskIdentity(at: item.url) == identity && target.permitsWrite(at: target.folder)
+        }
+        if !delivery.isCurrent {
+            coordinator.coordinate(readingItemAt: item.url, options: [], error: &error) { copy in
+                verified = matchesCopy(copy)
+            }
+        } else {
+            coordinator.coordinate(
+                readingItemAt: item.url, options: [],
+                writingItemAt: delivery.url, options: .forDeleting, error: &error
+            ) { copy, source in
+                let sameSource = ImportDiskIdentity(at: source) == delivery.identity
+                    && (try? Self.importDigest(at: source)) == delivery.digest
+                verified = matchesCopy(copy)
+                guard verified, sameSource, delivery.isCurrent,
+                      ImportDiskIdentity(at: source) == delivery.identity, target.cloud?.isCurrent != false
+                else { return }
+                // 只移除核对过的这一篇，不递归删除后来占用该路径的目录。
+                source.withUnsafeFileSystemRepresentation { path in
+                    if let path { _ = unlink(path) }
+                }
+            }
+        }
+        return verified && error == nil
+    }
+
+    nonisolated private static func isImportNameConflict(_ error: any Error) -> Bool {
+        let nsError = error as NSError
+        if (nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileWriteFileExists.rawValue)
+            || (nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(EEXIST))
+        {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
+            return underlying.domain == NSPOSIXErrorDomain && underlying.code == Int(EEXIST)
+        }
+        return false
     }
 
     /// 仅供用户在第二次确认中明确选择「永久删除」后调用。

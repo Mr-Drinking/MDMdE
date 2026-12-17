@@ -70,8 +70,8 @@ extension WorkspaceStore {
     /// 专属 iCloud 容器里的默认工作区「斟酌笔记」（`iCloud Documents/斟酌笔记`）当前在磁盘上存在。
     var hasICloudDefaultWorkspace: Bool {
         guard let root = iCloudBuiltInRootURL else { return false }
-        var isDir: ObjCBool = false
-        return FileManager.default.fileExists(atPath: root.path, isDirectory: &isDir) && isDir.boolValue
+        let values = try? root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        return values?.isDirectory == true && values?.isSymbolicLink != true
     }
 
     /// 容器的 `Documents/` 里已经有叫「斟酌笔记」的项目：和新建时一样判重（不区分大小写，算上没下载的 `.icloud` 占位符）。

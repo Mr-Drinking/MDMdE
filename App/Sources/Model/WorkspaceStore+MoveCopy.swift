@@ -104,88 +104,117 @@ extension WorkspaceStore {
         return pending
     }
 
-    /// 导入：把选中的文件或文件夹拷进目标位置（原件不动），同名时自动改名，NFC 规范化并去除前导点避免导入后消失。
-    /// 若来源是尚未下载的 iCloud 文件或包含未下载云端文件的文件夹，先按需下载到位再拷贝。返回拷过来之后的逻辑路径。
-    func importItems(from sourceURLs: [URL], into destination: CreateItemDestination) async throws -> [String] {
-        guard let destURL = creationFolderURL(destination) else {
-            throw CocoaError(.fileNoSuchFile)
+    /// 来源和目标分别记录。即使要导入到本地，下载中的自家云盘原稿也不能跨账号继续读取。
+    func iCloudImportPermit() throws -> ICloudImportPermit {
+        let generation = iCloudImportFence.generation
+        guard canUseICloudImportGeneration(generation), let root = iCloudDocumentsDirectoryURL,
+              let identity = ImportDiskIdentity(at: root)
+        else { throw FileImportIssue.destinationChanged }
+        return ICloudImportPermit(fence: iCloudImportFence, generation: generation, root: root, rootIdentity: identity)
+    }
+
+    func importDestinationSnapshot(_ destination: CreateItemDestination) throws -> ImportDestinationSnapshot {
+        guard let folder = creationFolderURL(destination) else { throw CocoaError(.fileNoSuchFile) }
+        let isCloud = switch destination {
+        case .iCloudDocumentsRoot, .iCloudBuiltIn: true
+        case .folder(let path): isInICloudWorkspace(path)
+        default: false
         }
-        let isDestinationICloud: Bool = {
-            switch destination {
-            case .iCloudDocumentsRoot, .iCloudBuiltIn: return true
-            case .folder(let f): return isInICloudWorkspace(f)
-            default: return false
+        let folderIdentity = ImportDiskIdentity(at: folder)
+        let cloud = isCloud ? try iCloudImportPermit() : nil
+        if let cloud {
+            guard !isAwaitingICloudIndex, folderIdentity != nil, Self.isSameOrDescendant(folder, of: cloud.root)
+            else { throw FileImportIssue.destinationChanged }
+        }
+        let excludedNames: Set<String> = switch destination {
+        case .appDocumentsRoot, .iCloudDocumentsRoot: Self.reservedRootFolderNames
+        default: []
+        }
+        return ImportDestinationSnapshot(
+            destination: destination, folder: folder, folderIdentity: folderIdentity,
+            cloud: cloud, excludedNames: excludedNames
+        )
+    }
+
+    /// 可等待下载，但不能在等待后改用另一套目标，也不跟随被替换的收件箱路径。
+    func copyItemForImport(
+        from source: URL, sourceCloud: ICloudImportPermit?, into target: ImportDestinationSnapshot, inbox: InboxDelivery? = nil
+    ) async throws -> ImportedDiskItem {
+        guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+        let access = SecurityScopedFileAccess(source)
+        defer { withExtendedLifetime(access) {} }
+        let isPlaceholder = ICloudPlaceholder.realFileName(fromPlaceholderName: source.lastPathComponent) != nil
+        let logicalSource = ICloudPlaceholder.logicalURL(fromDiskURL: source)
+        let values = isPlaceholder ? nil : (try? source.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]))
+        let isDirectory = !isPlaceholder && values?.isDirectory == true && values?.isPackage != true
+        if isDirectory && Self.isSameOrDescendant(target.folder, of: source) {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        if isDirectory && target.cloud != nil && Self.containsGitDirectory(at: source) {
+            throw GitMoveIntoICloudNotAllowedError.containsGitRepository(logicalSource.lastPathComponent)
+        }
+        let copySource: URL
+        if isDirectory {
+            let cloudChildren = await Task.detached(priority: .userInitiated) {
+                Self.collectCloudOnlyFiles(inExternalDirectory: source)
+            }.value
+            for child in cloudChildren {
+                guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+                _ = try await downloadUbiquitousItem(child.logicalURL, child.placeholderURL, false)
             }
-        }()
-        var imported: [String] = []
-        var failure: Error?
-        for sourceURL in sourceURLs {
-            let access = SecurityScopedFileAccess(sourceURL)
-            defer { withExtendedLifetime(access) {} }
-            let isPlaceholder = ICloudPlaceholder.realFileName(fromPlaceholderName: sourceURL.lastPathComponent) != nil
-            let logicalSource = ICloudPlaceholder.logicalURL(fromDiskURL: sourceURL)
-            let values = isPlaceholder ? nil : (try? sourceURL.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]))
-            let isDir = !isPlaceholder && values?.isDirectory == true && values?.isPackage != true
-            // 不能把文件夹导入它自己或它的子文件夹
-            if isDir && Self.isSameOrDescendant(destURL, of: sourceURL) {
-                failure = CocoaError(.fileWriteInvalidFileName)
-                break
-            }
-            if isDir && isDestinationICloud && Self.containsGitDirectory(at: sourceURL) {
-                failure = GitMoveIntoICloudNotAllowedError.containsGitRepository(logicalSource.lastPathComponent)
-                break
-            }
-            let excluding: Set<String>
-            switch destination {
-            case .appDocumentsRoot, .iCloudDocumentsRoot:
-                excluding = Self.reservedRootFolderNames
-            default:
-                excluding = []
-            }
+            copySource = source
+        } else if isPlaceholder || ICloudSyncService.diskAvailability(forLogicalURL: logicalSource).isMissingLocalContent {
+            copySource = try await downloadUbiquitousItem(logicalSource, isPlaceholder ? source : nil, false)
+        } else {
+            copySource = source
+        }
+        guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+        return try await Self.coordinatedImportCopy(
+            from: copySource, sourceCloud: sourceCloud, named: logicalSource.lastPathComponent,
+            isDirectory: isDirectory, into: target, inbox: inbox
+        )
+    }
+
+    /// 查到同名索引还不够：必须是这次协调复制实际创建的文件。绝不使用换号后另一个容器的同名稿。
+    func verifiedImportedPath(_ item: ImportedDiskItem, in target: ImportDestinationSnapshot) -> String? {
+        guard item.sourceCloud?.isCurrent != false else { return nil }
+        if let permit = target.cloud {
+            guard canUseICloudImportGeneration(permit.generation), permit.isCurrent,
+                  indexedICloudDocumentsURL == permit.root else { return nil }
+        }
+        let path = target.destination.logicalPath(for: item.url.lastPathComponent)
+        guard let indexedURL = url(for: path), let identity = item.identity,
+              ICloudSyncService.normalizedPathKey(for: indexedURL) == ICloudSyncService.normalizedPathKey(for: item.url),
+              ImportDiskIdentity(at: indexedURL) == identity
+        else { return nil }
+        return path
+    }
+
+    /// 显式指定目录的批量导入仍保留先前成功的项目。只返回能与落盘副本核对一致的项目。
+    func importItems(from sourceURLs: [URL], into destination: CreateItemDestination) async throws -> [String] {
+        let target = try importDestinationSnapshot(destination)
+        // 先固定整批来源，不能在等待第一项下载后才把第二项绑定到新账号。
+        let sources = try sourceURLs.map { url in
+            (url, isOwnICloudContainerURL(url) ? try iCloudImportPermit() : nil)
+        }
+        var copied: [ImportedDiskItem] = []
+        var failure: (any Error)?
+        for (source, sourceCloud) in sources {
             do {
-                let copySource: URL
-                if isDir {
-                    let cloudChildren = await Task.detached(priority: .userInitiated) {
-                        Self.collectCloudOnlyFiles(inExternalDirectory: sourceURL)
-                    }.value
-                    for child in cloudChildren {
-                        _ = try await downloadUbiquitousItem(child.logicalURL, child.placeholderURL, false)
-                    }
-                    copySource = sourceURL
-                } else if isPlaceholder || ICloudSyncService.diskAvailability(forLogicalURL: logicalSource).isMissingLocalContent {
-                    copySource = try await downloadUbiquitousItem(logicalSource, isPlaceholder ? sourceURL : nil, false)
-                } else {
-                    copySource = sourceURL
-                }
-                // 下载之后再取名，把还没下载的同名占位符也算进去。
-                let entries = Self.directoryEntryNames(at: destURL) ?? []
-                let names = entries.map { ICloudPlaceholder.realFileName(fromPlaceholderName: $0) ?? $0 }
-                let targetName = ExternalDocumentRules.uniqueName(
-                    for: logicalSource.lastPathComponent, taken: excluding.union(names), isDirectory: isDir
-                )
-                try await Self.coordinatedCopyItem(from: copySource, to: destURL.appending(path: targetName))
-                switch destination {
-                case .appDocumentsRoot:
-                    imported.append(targetName)
-                case .iCloudDocumentsRoot:
-                    imported.append(WorkspacePath.iCloudLogicalRoot(forFolderName: targetName))
-                case .builtIn:
-                    imported.append("\(Self.defaultWorkspaceName)/\(targetName)")
-                case .iCloudBuiltIn:
-                    imported.append("\(Self.iCloudDefaultWorkspacePath)/\(targetName)")
-                case .folder(let destFolder):
-                    imported.append("\(destFolder)/\(targetName)")
-                }
+                copied.append(try await copyItemForImport(from: source, sourceCloud: sourceCloud, into: target))
             } catch {
                 failure = error
                 break
             }
         }
-        if !imported.isEmpty {
-            await rescanAllWorkspacesAsync()
-        }
+        if !copied.isEmpty { await rescanAllWorkspacesAsync() }
         if let failure { throw failure }
-        return imported
+        return try copied.map { item in
+            guard let path = verifiedImportedPath(item, in: target) else {
+                throw FileImportIssue.copiedButNotOpened(item.url.lastPathComponent)
+            }
+            return path
+        }
     }
 
     func importItems(from sourceURLs: [URL], intoFolder destFolder: String) async throws -> [String] {

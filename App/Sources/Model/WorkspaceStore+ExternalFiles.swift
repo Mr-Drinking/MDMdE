@@ -6,6 +6,36 @@ import Darwin
 import Foundation
 import MarkdownCore
 
+struct PendingIncomingCopy {
+    let sourceKey: String
+    let sourceIdentity: ImportDiskIdentity?
+    let inbox: InboxDelivery?
+    let target: ImportDestinationSnapshot
+    let diskItem: ImportedDiskItem
+}
+
+enum PreparedIncomingFile {
+    case inPlace(path: String, cloud: ICloudImportPermit?)
+    case copy(PendingIncomingCopy)
+}
+
+enum IncomingFileReady {
+    case inPlace(String)
+    case imported(String)
+
+    var path: String {
+        switch self {
+        case .inPlace(let path), .imported(let path): path
+        }
+    }
+}
+
+private struct InboxCopyMarker: Codable {
+    let source: ImportDiskIdentity
+    let digest: Data
+    let copiedName: String
+}
+
 extension WorkspaceStore {
     /// 新建与自动导入共用落点，不会因导入而创建默认文件夹。
     func toolbarDestination(for location: DefaultCreateLocation) -> CreateItemDestination {
@@ -18,22 +48,67 @@ extension WorkspaceStore {
         )
     }
 
-    /// 文件面板和系统交来的单个文件走同一入口。保留选择器的授权直到下载、拷贝完成。
-    func receiveIncomingFile(url: URL, defaultLocation: DefaultCreateLocation = .local) async throws -> String {
+    /// 收件箱的正文核对在后台完成，最后一次检查与打开在主线程连续执行。
+    @discardableResult
+    func receiveIncomingFile(
+        url: URL, defaultLocation: DefaultCreateLocation = .local, inbox: InboxDelivery? = nil,
+        fromPicker: Bool = false, onReady: (IncomingFileReady) -> Void = { _ in }
+    ) async throws -> String {
+        let prepared = try await prepareIncomingFile(
+            url: url, defaultLocation: defaultLocation, inbox: inbox, fromPicker: fromPicker
+        )
+        return try await completeIncomingFile(prepared, onReady: onReady).path
+    }
+
+    func prepareIncomingFile(
+        url: URL, defaultLocation: DefaultCreateLocation = .local, inbox: InboxDelivery? = nil, fromPicker: Bool = false
+    ) async throws -> PreparedIncomingFile {
         let access = SecurityScopedFileAccess(url)
         defer { withExtendedLifetime(access) {} }
         let ownCloud = isOwnICloudContainerURL(url)
-        await rescanAllWorkspacesAsync()
-        if ownCloud && !isICloudContainerAvailable {
-            throw ICloudDriveDisabledError.file
+        if ownCloud && !isICloudContainerAvailable { throw ICloudDriveDisabledError.file }
+        let sourceCloud = ownCloud ? try iCloudImportPermit() : nil
+        let startingCloudGeneration = defaultLocation == .iCloud && isICloudContainerAvailable
+            ? iCloudImportFence.generation : nil
+        let sourceKey = Self.incomingPathKey(url)
+        var delivery = inbox
+        if delivery == nil && isInboxItem(url) {
+            delivery = try await Self.readInboxDelivery(at: url, key: sourceKey)
         }
+        await rescanAllWorkspacesAsync()
+        guard delivery?.isCurrent != false else { throw FileImportIssue.inboxReplaced }
+        guard sourceCloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
         let logicalURL = ICloudPlaceholder.logicalURL(fromDiskURL: url)
-        if let existing = existingLogicalPath(forFileURL: logicalURL) { return existing }
+        if delivery == nil, let path = existingLogicalPath(forFileURL: logicalURL, incoming: true) {
+            if sourceCloud == nil && WorkspacePath.isICloudContainerPath(path) {
+                return .inPlace(path: path, cloud: try iCloudImportPermit())
+            }
+            return .inPlace(path: path, cloud: sourceCloud)
+        }
+
+        if let generation = startingCloudGeneration, !canUseICloudImportGeneration(generation) {
+            throw FileImportIssue.destinationChanged
+        }
         let destination = toolbarDestination(for: defaultLocation)
-        // 只有系统 Inbox 的直属拷贝在成功导入后才清理。临时目录、缓存等来源一律保留原件。
-        let isInboxCopy = inboxURL.map { Self.sameFile(url.deletingLastPathComponent(), $0) } == true
-        let inboxID = isInboxCopy ? Self.freshFileResourceIdentifier(for: url) : nil
-        // 直接复制符号链接会让导入的稿件仍指向原件。只取它指向的普通文件，不通过链接导入目录。
+        let sourceIdentity = delivery?.identity ?? ImportDiskIdentity(at: url)
+        if let pending = pendingIncomingCopies[sourceKey] {
+            // 同一交付的回调可复用已复制的结果。选择器主动重试、来源改写或换了目标时重新导入。
+            if let delivery, delivery == pending.inbox { return .copy(pending) }
+            if delivery == nil, pending.inbox == nil, !fromPicker,
+               let sourceIdentity, sourceIdentity == pending.sourceIdentity,
+               pending.target.destination == destination, pending.target.cloud?.isCurrent != false,
+               pending.diskItem.sourceCloud?.isCurrent != false {
+                return .copy(pending)
+            }
+            pendingIncomingCopies.removeValue(forKey: sourceKey)
+        }
+        // 冷启动时不盲目重做上次已落盘但尚未确认打开的同一份 Inbox 交付。
+        if let delivery, let marker = inboxCopyMarkers[delivery.key],
+           marker.source == delivery.identity, marker.digest == delivery.digest {
+            throw FileImportIssue.copiedButNotOpened(marker.copiedName)
+        }
+        let target = try importDestinationSnapshot(destination)
+        // 直接复制符号链接会使稿件仍指向原件。对未索引的文件链接只取所指向的普通文件。
         let source: URL
         if (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true {
             source = url.resolvingSymlinksInPath()
@@ -43,36 +118,90 @@ extension WorkspaceStore {
         } else {
             source = url
         }
-        guard let path = try await importItems(from: [source], into: destination).first, isFile(path) else {
-            throw CocoaError(.fileNoSuchFile)
+        let copy = try await copyItemForImport(from: source, sourceCloud: sourceCloud, into: target, inbox: delivery)
+        let pending = PendingIncomingCopy(
+            sourceKey: sourceKey, sourceIdentity: sourceIdentity, inbox: delivery, target: target, diskItem: copy
+        )
+        pendingIncomingCopies[sourceKey] = pending
+        if let delivery {
+            var markers = inboxCopyMarkers
+            markers[delivery.key] = InboxCopyMarker(
+                source: delivery.identity, digest: delivery.digest, copiedName: copy.url.lastPathComponent
+            )
+            inboxCopyMarkers = markers
         }
-        // 等待下载、拷贝和重扫期间可能又收到了同名文件，只清理刚刚导入的那一份。
-        if let inboxID, let current = Self.freshFileResourceIdentifier(for: url), inboxID.isEqual(current) {
-            try? FileManager.default.removeItem(at: url)
-            removeInboxIfEmpty()
+        await rescanAllWorkspacesAsync()
+        return .copy(pending)
+    }
+
+    func completeIncomingFile(
+        _ prepared: PreparedIncomingFile, onReady: (IncomingFileReady) -> Void = { _ in }
+    ) async throws -> IncomingFileReady {
+        let ready: IncomingFileReady
+        switch prepared {
+        case .inPlace(let path, let cloud):
+            guard cloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+            guard isFile(path) else { throw CocoaError(.fileNoSuchFile) }
+            ready = .inPlace(path)
+        case .copy(let pending):
+            let item = pending.diskItem
+            let unconfirmed = FileImportIssue.copiedButNotOpened(item.url.lastPathComponent)
+            guard let path = verifiedImportedPath(item, in: pending.target), isFile(path) else { throw unconfirmed }
+            if let delivery = pending.inbox {
+                guard await Self.verifyInboxCopy(item, from: delivery, in: pending.target),
+                      verifiedImportedPath(item, in: pending.target) == path, isFile(path)
+                else { throw unconfirmed }
+                if !delivery.isCurrent {
+                    var markers = inboxCopyMarkers
+                    if markers[delivery.key]?.source == delivery.identity, markers[delivery.key]?.digest == delivery.digest {
+                        markers.removeValue(forKey: delivery.key)
+                        inboxCopyMarkers = markers
+                    }
+                    removeInboxIfEmpty()
+                }
+            }
+            // 不擦掉同路径上另一笔并发导入刚记下的副本。
+            if pending.inbox?.isCurrent != true,
+               let current = pendingIncomingCopies[pending.sourceKey],
+               current.diskItem.url == pending.diskItem.url, current.diskItem.identity == pending.diskItem.identity
+            {
+                pendingIncomingCopies.removeValue(forKey: pending.sourceKey)
+            }
+            ready = .imported(path)
         }
-        return path
+        onReady(ready)
+        return ready
     }
 
     /// 已在工作区索引中的文件，系统打开与文稿外部移动都用这个查询。
-    func existingLogicalPath(forFileURL url: URL) -> String? {
-        let standardized = url.standardizedFileURL.path
+    func existingLogicalPath(forFileURL url: URL, incoming: Bool = false) -> String? {
+        let standardized = Self.incomingPathKey(url)
         if let hit = urlByLogicalPath.first(where: {
-            isFile($0.key) && $0.value.standardizedFileURL.path == standardized
+            isFile($0.key) && Self.incomingPathKey($0.value) == standardized
         }) {
             return hit.key
         }
-        // 路径写法不同（`/private/var` 与 `/var`、符号链接）时再逐个解析比较；入参规范路径与文件标识提到循环外只查一次
-        let target = canonicalURL(url).path
+        let canonical = canonicalURL(url)
+        // 直接点选索引中的地址仍照常打开。只有通过别名或文件标识反查时，才限制实际源须在工作区内。
+        if incoming {
+            let roots = [documentsDirectoryURL] + workspaces.compactMap(\.rootURL)
+                + [iCloudDocumentsDirectoryURL].compactMap { $0 }
+            guard roots.contains(where: { Self.isSameOrDescendant(canonical, of: $0) }) else { return nil }
+        }
+        let target = ICloudSyncService.normalizedPathKey(for: canonical)
         let targetID = Self.freshFileResourceIdentifier(for: url)
         return urlByLogicalPath.first(where: {
             guard isFile($0.key) else { return false }
-            if canonicalURL($0.value).path == target { return true }
+            if ICloudSyncService.normalizedPathKey(for: $0.value) == target { return true }
             if let targetID, let entryID = Self.freshFileResourceIdentifier(for: $0.value) {
                 return entryID.isEqual(targetID)
             }
             return false
         })?.key
+    }
+
+    static func incomingPathKey(_ url: URL) -> String {
+        ICloudWorkspaceRules.normalizeFilePath(url.standardizedFileURL.path)
     }
 
     /// 只接管磁盘上确实叫 Inbox 的系统目录。旧版本可能创建过大小写不同的用户目录。
@@ -85,6 +214,26 @@ extension WorkspaceStore {
               let values = try? inbox.resourceValues(forKeys: keys),
               values.isDirectory == true, values.isSymbolicLink != true else { return nil }
         return inbox
+    }
+
+    func isInboxItem(_ url: URL) -> Bool {
+        inboxURL.map { Self.sameFile(url.deletingLastPathComponent(), $0) } == true
+    }
+
+    private static let inboxCopyMarkersKey = "mdmde_unconfirmedInboxCopies_v1"
+
+    private var inboxCopyMarkers: [String: InboxCopyMarker] {
+        get {
+            guard let data = defaults.data(forKey: Self.inboxCopyMarkersKey) else { return [:] }
+            return (try? JSONDecoder().decode([String: InboxCopyMarker].self, from: data)) ?? [:]
+        }
+        set {
+            if newValue.isEmpty {
+                defaults.removeObject(forKey: Self.inboxCopyMarkersKey)
+            } else if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: Self.inboxCopyMarkersKey)
+            }
+        }
     }
 
     /// 启动接管已经清理了收件箱，迟到的系统回调不用再导入。新交来的同名文件仍然处理。
@@ -109,13 +258,17 @@ extension WorkspaceStore {
     func leftoverInboxCopies() -> [URL] {
         guard let inboxURL else { return [] }
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
-        let items = (try? FileManager.default.contentsOfDirectory(
-            at: inboxURL, includingPropertiesForKeys: Array(keys)
-        )) ?? []
+        guard let items = try? FileManager.default.contentsOfDirectory(at: inboxURL, includingPropertiesForKeys: Array(keys))
+        else { return [] }
         if items.isEmpty { removeInboxIfEmpty() }
-        return items.filter {
-            let values = try? $0.resourceValues(forKeys: keys)
+        let deliveries = items.filter { url in
+            let values = try? url.resourceValues(forKeys: keys)
             return values?.isRegularFile == true && values?.isSymbolicLink != true
         }
+        let keysOnDisk = Set(items.map(Self.incomingPathKey))
+        let markers = inboxCopyMarkers
+        let kept = markers.filter { keysOnDisk.contains($0.key) }
+        if kept.count != markers.count { inboxCopyMarkers = kept }
+        return deliveries
     }
 }

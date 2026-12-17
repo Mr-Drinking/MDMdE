@@ -462,6 +462,63 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: cloud.appending(path: "交来的 2.md"), encoding: .utf8), "另一份")
     }
 
+    func testColdInboxProcessesReplacementWhileClaimIsStillInFlight() async throws {
+        let env = try makeEnvironment()
+        env.defaults.set(DefaultCreateLocation.iCloud.rawValue, forKey: "mdmde_defaultCreateLocation_v1")
+        let cloud = env.documents.deletingLastPathComponent().appending(path: "云", directoryHint: .isDirectory)
+        let inbox = env.documents.appending(path: "Inbox", directoryHint: .isDirectory)
+        let fm = FileManager.default
+        try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+        try fm.createDirectory(at: cloud, withIntermediateDirectories: true)
+        let item = inbox.appending(path: "交来的.md")
+        try Data("较早的交付".utf8).write(to: item)
+        let store = WorkspaceStore(defaults: env.defaults, documentsDirectoryURL: env.documents, initialICloudState: .loading)
+        let shared = SharedAppStore(store: store, defaults: env.defaults)
+        let win = WindowModel(shared: shared, isPrimaryWindow: true)
+        win.openIncomingFile(item)  // 与启动批次重叠的回调
+        await Task.yield()
+        try Data("同地址的新交付".utf8).write(to: item, options: .atomic)
+        win.openIncomingFile(item)
+        await store.updateICloudState(.available(documentsURL: cloud))
+        try await waitUntil { win.currentDocument == "iCloud:交来的.md" || win.pendingErrorAlert != nil }
+        XCTAssertNil(win.pendingErrorAlert)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: cloud.path), ["交来的.md"])
+        XCTAssertEqual(try String(contentsOf: cloud.appending(path: "交来的.md"), encoding: .utf8), "同地址的新交付")
+        XCTAssertFalse(fm.fileExists(atPath: item.path))
+    }
+
+    func testSimultaneousIncomingFilesUseSeparateNamesAndOnlyCopiesShowImportToast() async throws {
+        let env = try makeEnvironment()
+        let app = launch(env, primary: true)
+        let secondWindow = WindowModel(shared: app.shared, isPrimaryWindow: false)
+        let fm = FileManager.default
+        let firstFolder = env.documents.deletingLastPathComponent().appending(path: "来源甲", directoryHint: .isDirectory)
+        let secondFolder = env.documents.deletingLastPathComponent().appending(path: "来源乙", directoryHint: .isDirectory)
+        try fm.createDirectory(at: firstFolder, withIntermediateDirectories: true)
+        try fm.createDirectory(at: secondFolder, withIntermediateDirectories: true)
+        let first = firstFolder.appending(path: "同名.md")
+        let second = secondFolder.appending(path: "同名.md")
+        try Data("甲".utf8).write(to: first)
+        try Data("乙".utf8).write(to: second)
+        app.win.openIncomingFile(first)
+        secondWindow.openIncomingFile(second)
+        try await waitUntil { app.win.currentDocument != nil && secondWindow.currentDocument != nil }
+        let firstPath = try XCTUnwrap(app.win.currentDocument)
+        let secondPath = try XCTUnwrap(secondWindow.currentDocument)
+        XCTAssertEqual(Set([firstPath, secondPath]), ["斟酌笔记/同名.md", "斟酌笔记/同名 2.md"])
+        XCTAssertEqual(app.store.readTextFromDisk(at: firstPath), "甲")
+        XCTAssertEqual(app.store.readTextFromDisk(at: secondPath), "乙")
+        XCTAssertTrue(app.win.toastMessage?.contains("斟酌笔记") == true)
+        XCTAssertTrue(secondWindow.toastMessage?.contains("打开的是副本") == true)
+        XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "甲")
+        XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), "乙")
+
+        app.win.toastMessage = nil
+        app.win.openIncomingFile(try XCTUnwrap(app.store.url(for: secondPath)))
+        try await waitUntil { app.win.currentDocument == secondPath }
+        XCTAssertNil(app.win.toastMessage)
+    }
+
     func testSingleFileImportFollowsToolbarAndNeverMovesOriginal() async throws {
         let env = try makeEnvironment()
         let (store, shared, win) = try launchWithICloud(env)

@@ -64,7 +64,7 @@ extension WindowModel {
             case .externalFolder(let reauthID):
                 mountFolder(url: url, replacingWorkspaceID: reauthID, revealAfterMount: true)
             case .importDocument:
-                openIncomingFile(url)
+                openIncomingFile(url, fromPicker: true)
             case .importFiles(let destination), .importFolder(let destination):
                 importItems(from: urls, into: destination)
             }
@@ -73,36 +73,72 @@ extension WindowModel {
         }
     }
 
-    /// 冷启动的收件箱和系统打开回调有时指向同一份拷贝，先登记再等待云盘。
+    /// 冷启动先认领再异步处理；重复回调交给已经负责该路径的循环。
     func adoptLeftoverInboxCopies() {
-        let items = store.leftoverInboxCopies()
-        guard !items.isEmpty else { return }
-        shared.claimInboxCopies(items)
+        let urls = store.leftoverInboxCopies().filter { shared.claimInboxPath($0) }
+        guard !urls.isEmpty else { return }
         Task {
-            for url in items {
-                await importAndOpen(url)
-                shared.finishInboxCopy(url)
+            for url in urls { await processInbox(url) }
+        }
+    }
+
+    func openIncomingFile(_ url: URL, fromPicker: Bool = false) {
+        if store.isConsumedInboxCopy(url) { return }
+        if store.isInboxItem(url) {
+            guard shared.claimInboxPath(url) else { return }
+            Task { await processInbox(url) }
+        } else {
+            Task { await importAndOpen(url, fromPicker: fromPicker) }
+        }
+    }
+
+    private func processInbox(_ url: URL) async {
+        defer { shared.finishInboxPath(url) }
+        var previous: InboxDelivery?
+        do {
+            while store.isInboxItem(url), !store.isConsumedInboxCopy(url) {
+                let current = try await WorkspaceStore.readInboxDelivery(at: url, key: WorkspaceStore.incomingPathKey(url))
+                // 等待期间换了文件或正文就接着处理。同一份失败的交付不循环重试。
+                guard current != previous else { break }
+                previous = current
+                await importAndOpen(url, inbox: current)
+            }
+        } catch {
+            if !store.isConsumedInboxCopy(url) {
+                showError(title: "无法导入文稿", message: error.localizedDescription)
             }
         }
     }
 
-    func openIncomingFile(_ url: URL) {
-        guard !shared.isClaimedInboxCopy(url), !store.isConsumedInboxCopy(url) else { return }
-        Task { await importAndOpen(url) }
-    }
-
-    private func importAndOpen(_ url: URL) async {
+    private func importAndOpen(_ url: URL, inbox: InboxDelivery? = nil, fromPicker: Bool = false) async {
         do {
             if store.isICloudContainerLoading && (defaultCreateLocation == .iCloud || store.isOwnICloudContainerURL(url)) {
                 await shared.waitForICloudStateResolution()
             }
-            let path = try await store.receiveIncomingFile(url: url, defaultLocation: defaultCreateLocation)
-            let parent = WorkspacePath.parent(of: path)
-            if !parent.isEmpty { setExpanded(parent, true) }
-            let section = store.workspace(named: WorkspacePath.workspace(of: path))?.section
-                ?? (WorkspacePath.isICloudContainerPath(path) ? .iCloud : .workspace)
-            setLocationSectionExpanded(section, true)
-            openFile(path, inNewTab: currentPage != .startPage && currentDocument != path)
+            try await store.receiveIncomingFile(
+                url: url, defaultLocation: defaultCreateLocation, inbox: inbox, fromPicker: fromPicker
+            ) { ready in
+                let path = ready.path
+                let parent = WorkspacePath.parent(of: path)
+                if !parent.isEmpty { setExpanded(parent, true) }
+                let section = store.workspace(named: WorkspacePath.workspace(of: path))?.section
+                    ?? (WorkspacePath.isICloudContainerPath(path) ? .iCloud : .workspace)
+                setLocationSectionExpanded(section, true)
+                openFile(path, inNewTab: currentPage != .startPage && currentDocument != path)
+                if case .imported = ready {
+                    let root = section.sectionTitle(localDeviceName: store.localDevicePrefix)
+                    let folder = parent.isEmpty ? root : root + "/" + WorkspacePath.stripScopePrefix(parent)
+                    showToast("已导入到“\(folder)”，打开的是副本，原文件未修改。")
+                }
+            }
+        } catch let issue as FileImportIssue {
+            switch issue {
+            case .inboxReplaced: break // 同路径的新交付由负责这一路径的循环重新读取。
+            case .destinationChanged:
+                showError(title: "无法导入文稿", message: issue.localizedDescription)
+            case .copiedButNotOpened:
+                showError(title: "已导入，未打开", message: issue.localizedDescription)
+            }
         } catch {
             showError(title: "无法打开文稿", message: error.localizedDescription)
         }

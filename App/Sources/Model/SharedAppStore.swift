@@ -369,14 +369,16 @@ final class SharedAppStore {
 
         iCloudSync?.onStateChanged = { [weak self] state in
             guard let self else { return }
+            let generation = self.store.beginICloudImportTransition()
             let previous = self.iCloudStateTask
             self.iCloudStateTask = Task { @MainActor [weak self] in
                 await previous?.value
-                await self?.handleICloudStateChange(state)
+                await self?.handleICloudStateChange(state, announcedGeneration: generation)
             }
         }
         iCloudSync?.onIdentityDidChange = { [weak self] in
             guard let self else { return }
+            self.store.beginICloudImportTransition()
             // 严格串行排入 iCloudStateTask，保证旧账号清理一定先于新账号容器加载完成
             let previous = self.iCloudStateTask
             self.iCloudStateTask = Task { @MainActor [weak self] in
@@ -466,7 +468,11 @@ final class SharedAppStore {
             return FileOperationBlocked.busy("iCloud云盘")
         }
         isDisablingICloudDrive = true
-        defer { isDisablingICloudDrive = false }
+        store.suspendICloudImports(true)
+        defer {
+            store.suspendICloudImports(false)
+            isDisablingICloudDrive = false
+        }
 
         let wasSyncRunning = iCloudSync?.isUserEnabled == true
         // 先停掉启动/后台容器探测与元数据查询并等在途状态切换落定，防止关闭中途并发切回 `.available` 并打开云端会话
@@ -591,7 +597,7 @@ final class SharedAppStore {
         pruneAllUnusedSessions()
     }
 
-    private func handleICloudStateChange(_ state: ICloudAvailabilityState) async {
+    private func handleICloudStateChange(_ state: ICloudAvailabilityState, announcedGeneration: UUID) async {
         // iCloud 用不了了：有没存改动的云端文稿先锁住，自动保存马上停下，不等下面的重新扫描
         let becameUnavailable = !state.isLoading && !state.isAvailable
         if becameUnavailable {
@@ -604,7 +610,7 @@ final class SharedAppStore {
             asksAboutDefaultFolderOnNextConnection = false
         }
         let oldNames = Set(store.workspaces.map(\.name))
-        await store.updateICloudState(state)
+        await store.updateICloudState(state, announcedGeneration: announcedGeneration)
         let newICloudWorkspaces = store.workspaces.filter { $0.isICloud && !oldNames.contains($0.name) }
         if !newICloudWorkspaces.isEmpty {
             setLocationSectionExpanded(.iCloud, true)
@@ -939,19 +945,15 @@ final class SharedAppStore {
         registeredWindows.isEmpty
     }
 
-    /// 主窗口在恢复标签页时已接手的收件箱拷贝。只跟踪冷启动这一批，不保存到偏好。
-    @ObservationIgnored private var startupInboxCopies: Set<String> = []
+    /// 同一路径只由一个工作循环处理。循环用磁盘身份区分同一交付与等待期间新到的交付。
+    @ObservationIgnored private var runningInboxPaths: Set<String> = []
 
-    func claimInboxCopies(_ urls: [URL]) {
-        startupInboxCopies = Set(urls.map { ICloudWorkspaceRules.normalizeFilePath($0.path) })
+    func claimInboxPath(_ url: URL) -> Bool {
+        runningInboxPaths.insert(WorkspaceStore.incomingPathKey(url)).inserted
     }
 
-    func isClaimedInboxCopy(_ url: URL) -> Bool {
-        startupInboxCopies.contains(ICloudWorkspaceRules.normalizeFilePath(url.path))
-    }
-
-    func finishInboxCopy(_ url: URL) {
-        startupInboxCopies.remove(ICloudWorkspaceRules.normalizeFilePath(url.path))
+    func finishInboxPath(_ url: URL) {
+        runningInboxPaths.remove(WorkspaceStore.incomingPathKey(url))
     }
 
     func registerWindow(_ win: WindowModel) {

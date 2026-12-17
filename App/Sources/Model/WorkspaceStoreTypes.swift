@@ -5,6 +5,7 @@
 // 工作区存储用到的值类型：分区、工作区记录、文件操作的结果和报给用户的错误（从 WorkspaceStore.swift 拆出，修复重构计划 3D）。
 
 import Foundation
+import Synchronization
 import MarkdownCore
 
 nonisolated enum WorkspaceSection: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
@@ -228,5 +229,106 @@ nonisolated final class SecurityScopedFileAccess: Sendable {
 
     deinit {
         if isActive { stopAccessing(url) }
+    }
+}
+
+// MARK: - 导入事务
+
+/// 文件的身份与版本。修改时间和大小用于快速发现原地改写，清理收件箱前还要核对正文。
+nonisolated struct ImportDiskIdentity: Equatable, Codable, Sendable {
+    private let device: UInt64
+    private let inode: UInt64
+    private let creationDate: Date?
+    private let modified: Date?
+    private let size: UInt64?
+
+    init?(at url: URL) {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let device = attributes[.systemNumber] as? NSNumber,
+              let inode = attributes[.systemFileNumber] as? NSNumber, inode.uint64Value != 0
+        else { return nil }
+        self.device = device.uint64Value
+        self.inode = inode.uint64Value
+        // 有些提供器在目录成员变化时会更新返回的日期；不能让我们自己的复制使目录身份失效。
+        let kind = attributes[.type] as? FileAttributeType
+        self.creationDate = kind == .typeDirectory ? nil : attributes[.creationDate] as? Date
+        self.modified = kind == .typeRegular ? attributes[.modificationDate] as? Date : nil
+        self.size = kind == .typeRegular ? (attributes[.size] as? NSNumber)?.uint64Value : nil
+    }
+}
+
+/// 主线程收到切换通知时立即更新代号，协调复制在后台检查。锁只保护代号，不跨磁盘操作。
+nonisolated final class ICloudImportFence: Sendable {
+    private let value = Mutex(UUID())
+
+    var generation: UUID { value.withLock { $0 } }
+
+    @discardableResult
+    func advance() -> UUID {
+        value.withLock { current in
+            current = UUID()
+            return current
+        }
+    }
+}
+
+nonisolated struct ICloudImportPermit: Sendable {
+    let fence: ICloudImportFence
+    let generation: UUID
+    let root: URL
+    let rootIdentity: ImportDiskIdentity
+
+    var isCurrent: Bool {
+        ImportDiskIdentity(at: root) == rootIdentity && fence.generation == generation
+    }
+}
+
+nonisolated struct ImportDestinationSnapshot: Sendable {
+    let destination: CreateItemDestination
+    let folder: URL
+    let folderIdentity: ImportDiskIdentity?
+    let cloud: ICloudImportPermit?
+    let excludedNames: Set<String>
+
+    func permitsWrite(at coordinatedFolder: URL) -> Bool {
+        guard cloud?.isCurrent != false else { return false }
+        if let folderIdentity {
+            return ImportDiskIdentity(at: folder) == folderIdentity
+                && ImportDiskIdentity(at: coordinatedFolder) == folderIdentity
+        }
+        // 少数文件提供器不返回目录标识。非云端的指定目录仍可导入，但不跟随换址。
+        return cloud == nil && ICloudSyncService.normalizedPathKey(for: folder)
+            == ICloudSyncService.normalizedPathKey(for: coordinatedFolder)
+    }
+}
+
+/// 协调器实际给出的写入地址及当时的新文件标识，不将预选名称当作落盘证据。
+nonisolated struct ImportedDiskItem: Sendable {
+    let url: URL
+    let identity: ImportDiskIdentity?
+    let sourceCloud: ICloudImportPermit?
+}
+
+nonisolated struct InboxDelivery: Equatable, Sendable {
+    let url: URL
+    let key: String
+    let identity: ImportDiskIdentity
+    let digest: Data
+
+    var isCurrent: Bool { ImportDiskIdentity(at: url) == identity }
+}
+
+nonisolated enum FileImportIssue: LocalizedError {
+    case destinationChanged
+    case inboxReplaced
+    case copiedButNotOpened(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .destinationChanged: "来源或导入位置已变更或暂不可用。请确认位置后重试。"
+        case .inboxReplaced: "收件箱中的文件已变更。"
+        case .copiedButNotOpened(let name):
+            "已复制“\(name)”，但无法确认副本的位置或内容，未打开文稿。请先在“文件”App检查副本。"
+        }
     }
 }

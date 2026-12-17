@@ -46,6 +46,11 @@ final class WorkspaceStore {
     /// 汇总由它自己跟着重算。只在 `applyScanSnapshot` 和「iCloud 容器状态与按需下载」一节里改，别处只读。
     private(set) var iCloudItems = ICloudItemStatusTable()
     private(set) var iCloudState: ICloudAvailabilityState = .unavailable(.notSignedIn)
+    let iCloudImportFence = ICloudImportFence()
+    @ObservationIgnored private var pendingICloudImportGeneration: UUID?
+    @ObservationIgnored private var iCloudImportsSuspended = false
+    // 已复制但未确认打开的单文件。只在同一个源文件实例上复用，不与刻意重复导入混淆。
+    @ObservationIgnored var pendingIncomingCopies: [String: PendingIncomingCopy] = [:]
     /// 文件索引里的 iCloud 部分是按哪个容器地址扫的（扫的时候 iCloud 不可用为 nil），在 `applyScanSnapshot` 里和索引一起换上。
     /// 容器刚接好、接好以后的第一轮扫描还没套上时，它和 `iCloudState` 里的地址对不上（`isAwaitingICloudIndex`）。
     private(set) var indexedICloudDocumentsURL: URL?
@@ -687,9 +692,33 @@ final class WorkspaceStore {
     // App 自己发起的下载的经过（`ensureDownloaded`）。文件夹的汇总由它自己重算，这里不用管。
     // 同步状态的只读查询在 WorkspaceStore+ICloud.swift。
 
-    func updateICloudState(_ state: ICloudAvailabilityState) async {
+    /// 必须在收到系统通知时同步作废，而不是等异步会话清理结束。
+    @discardableResult
+    func beginICloudImportTransition() -> UUID {
+        let generation = iCloudImportFence.advance()
+        pendingICloudImportGeneration = generation
+        return generation
+    }
+
+    func suspendICloudImports(_ suspended: Bool) {
+        iCloudImportsSuspended = suspended
+        if suspended { iCloudImportFence.advance() }
+    }
+
+    func canUseICloudImportGeneration(_ generation: UUID) -> Bool {
+        isICloudContainerAvailable && pendingICloudImportGeneration == nil
+            && !iCloudImportsSuspended && iCloudImportFence.generation == generation
+    }
+
+    func updateICloudState(_ state: ICloudAvailabilityState, announcedGeneration: UUID? = nil) async {
         let changed = iCloudState != state
+        let generation = announcedGeneration ?? (changed ? beginICloudImportTransition() : nil)
         iCloudState = state
+        // 状态已经换上。导入也会等同一轮扫描，不能依赖两个等待者恢复的次序。
+        // 更新旧状态时仍要挡住已收到、尚未处理的新一代通知。
+        if let generation, pendingICloudImportGeneration == generation {
+            pendingICloudImportGeneration = nil
+        }
         if !state.isAvailable {
             iCloudItems.removeAllMetadata()
         }

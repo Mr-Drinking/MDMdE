@@ -7,6 +7,17 @@ import XCTest
 
 final class FileTreeRulesTests: XCTestCase {
 
+    func testImportedPathUsesActualNameAndPreservesDestinationScope() {
+        let name = "稿 2.md"
+        XCTAssertEqual(CreateItemDestination.appDocumentsRoot.logicalPath(for: name), "稿 2.md")
+        XCTAssertEqual(CreateItemDestination.iCloudDocumentsRoot.logicalPath(for: name), "iCloud:稿 2.md")
+        XCTAssertEqual(CreateItemDestination.builtIn("斟酌笔记").logicalPath(for: name), "斟酌笔记/稿 2.md")
+        XCTAssertEqual(CreateItemDestination.iCloudBuiltIn("斟酌笔记").logicalPath(for: name), "iCloud:斟酌笔记/稿 2.md")
+        for folder in ["项目/草稿", "Device:项目/草稿", "iCloud:项目/草稿"] {
+            XCTAssertEqual(CreateItemDestination.folder(folder).logicalPath(for: name), "\(folder)/稿 2.md")
+        }
+    }
+
     // MARK: 行分隔线按较浅层级对齐
 
     func testSeparatorAlignsToShallowerAdjacentDepthAcrossNestedFolders() {

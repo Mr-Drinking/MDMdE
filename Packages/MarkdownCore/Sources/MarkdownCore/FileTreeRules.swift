@@ -130,6 +130,16 @@ public enum CreateItemDestination: Equatable, Sendable {
     case appDocumentsRoot
     /// 专属 iCloud 容器文稿根目录（`iCloud Container/Documents/`）：iCloud「斟酌笔记」不存在时落到这里。
     case iCloudDocumentsRoot
+
+    /// 用实际落盘的名称构造索引路径。指定目录已包含作用域，内置目录只带名称。
+    public func logicalPath(for name: String) -> String {
+        switch self {
+        case .appDocumentsRoot: name
+        case .iCloudDocumentsRoot: WorkspacePath.iCloudLogicalRoot(forFolderName: name)
+        case .builtIn(let folder), .folder(let folder): "\(folder)/\(name)"
+        case .iCloudBuiltIn(let folder): "\(WorkspacePath.iCloudLogicalRoot(forFolderName: folder))/\(name)"
+        }
+    }
 }
 
 /// 文件面板「＋」新建文稿/文件夹的目标位置与弹窗提示规则。

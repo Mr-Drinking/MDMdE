@@ -28,7 +28,7 @@ public enum CopyPathStyle: String, CaseIterable, Identifiable, Codable, Hashable
 /// 界面展示路径与地址栏输入使用的存储位置前缀：
 /// - `workspace`：App 内部本机工作区（`Workspace/`，含本机工作区里的 Git 仓库）；
 /// - `iCloud`：专属 iCloud 容器工作区（`iCloud/`）；
-/// - `device`：工作区外的本机文件夹与外部文稿（`iPhone/` 或 `iPad/`，含外部 Git 仓库）。
+/// - `device`：工作区外的本机文件夹（`iPhone/` 或 `iPad/`，含外部 Git 仓库）。
 public enum WorkspaceDisplayScope: String, Equatable, Hashable, Sendable {
     case workspace
     case iCloud
@@ -57,12 +57,12 @@ public enum WorkspaceDisplayScope: String, Equatable, Hashable, Sendable {
 /// 内部统一逻辑路径工具：
 /// - 本地工作区（`Documents/`）：无前缀（根文件夹 `斟酌笔记`、子文稿 `斟酌笔记/a.md`、根目录散文件 `草稿.md`）；
 /// - 专属 iCloud 容器（`iCloud/Documents/`）：`iCloud:` 前缀（根文件夹 `iCloud:斟酌笔记`、子文稿 `iCloud:斟酌笔记/a.md`、根目录散文件 `iCloud:草稿.md`）；
-/// - 外部挂载目录与外部文稿（`我的iPhone` / `我的iPad`）：`Device:` 前缀（`Device:外部文件夹/a.md`、`Device:外部文稿/a.md`）。
+/// - 外部挂载目录（`我的iPhone` / `我的iPad`）：`Device:` 前缀（`Device:外部文件夹/a.md`）。
 /// 三分区命名空间完全隔离、互不撞名也不漂移；界面展示统一通过 `name(of:)` / `displayPath(of:scopePrefix:)` 输出分区前缀。
 public enum WorkspacePath {
     /// 专属 iCloud 容器的内部作用域前缀。
     public static let iCloudScopePrefix = "iCloud:"
-    /// 外部挂载文件夹与外部文稿的内部作用域前缀。
+    /// 外部挂载文件夹的内部作用域前缀。
     public static let deviceScopePrefix = "Device:"
 
     public static func iCloudLogicalRoot(forFolderName name: String) -> String {
@@ -95,6 +95,13 @@ public enum WorkspacePath {
             return String(segment.dropFirst(deviceScopePrefix.count))
         }
         return segment
+    }
+
+    /// 旧设备分区里既有本机拷贝也有外部引用。只迁移本机确实存在的项目，缺失引用保留原路径。
+    public static func migratingLegacyImportedPath(_ path: String, existsLocally: (String) -> Bool) -> String {
+        guard workspace(of: path) == deviceScopePrefix + "外部文稿" else { return path }
+        let local = String(path.dropFirst(deviceScopePrefix.count))
+        return existsLocally(local) ? local : path
     }
 
     /// 迁移旧版「斟酌（根目录）」虚拟文件夹路径至平铺根路径（如 `斟酌（根目录）/a.md` → `a.md`，`iCloud:斟酌（根目录）/a.md` → `iCloud:a.md`）。
@@ -393,12 +400,10 @@ public enum LocalLinkMatch: Equatable, Sendable {
             }
         }
 
-        // 避免对目录本身、工作区根路径（如链接 `/` 或 `.`）或只读的「外部文稿」建议必败的新建路径
-        let resolvedWorkspace = WorkspacePath.workspace(of: resolved)
-        let isExternalDocs = WorkspacePath.stripScopePrefix(resolvedWorkspace) == "外部文稿"
+        // 避免对目录本身、工作区根路径建议必败的新建路径
         let resolvedToFolderOrRoot = FileNameCollisionRules.containsCaseInsensitively(resolved, in: folders)
             || (!WorkspacePath.parent(of: sourcePath).isEmpty && !resolved.contains("/"))
-        if isExternalDocs || resolvedToFolderOrRoot {
+        if resolvedToFolderOrRoot {
             return .missing(suggestedPath: nil)
         }
         // 只对首段剥离与源文稿一致的作用域前缀，其余段严禁包含 `:`
@@ -821,11 +826,6 @@ public enum PathResolver {
             candidatePath = "\(base)/\(finalName)"
         }
 
-        // 「外部文稿」为只读收集区，绝不建议在其中新建文稿
-        let targetWorkspace = WorkspacePath.workspace(of: candidatePath)
-        if WorkspacePath.stripScopePrefix(targetWorkspace) == "外部文稿" {
-            return nil
-        }
         return WorkspacePath.canonicalizingExistingAncestors(of: candidatePath, folders: folders)
     }
 
@@ -965,54 +965,14 @@ public struct TabHistory<Page: Equatable & Sendable>: Equatable, Sendable {
 }
 
 /// 「导入」与「打开」的区分（作者定，2026-12-12）：导入是拷贝进 App，打开只是原地读写原件。
-/// 别的 App 交来的文稿（微信、邮件里「用斟酌打开」）系统已经拷了一份放进 App 自己的沙盒（`Documents/Inbox` 或临时目录），算导入，
-/// 挪进「外部文稿」文件夹；沙盒外的原件（从「文件」App 打开、文件面板「打开文件…」）只登记引用，也列在「外部文稿」下。
+/// 所有导入入口用同一套可见文件名。文件夹名称中的点不分隔扩展名。
 public enum ExternalDocumentRules {
-
-    /// 系统交来的文件是不是要导入的拷贝（修复重构计划 2B）。系统只把拷贝放在两处：`Documents/Inbox`（`inboxPath`，没有这个文件夹时为 nil）
-    /// 和 App 的临时目录（`tmp/<包标识>-Inbox` 等）。沙盒里别的地方（`Library/Caches`、`Library/Application Support` …）的文件
-    /// 不是系统交来的拷贝，原地打开，不挪走。
-    ///
-    /// 临时目录里落在已知工作区（本地 `Documents/`、自家 iCloud 容器、挂载的文件夹）下的文件也不算：
-    /// 单元测试把 `Documents/` 建在临时目录里，没有这一条，工作区里没被索引的 `.gitignore` 会被挪进「外部文稿」。
-    /// 调用方先排除已经在某个工作区里登记过的文件（那种直接打开）。路径按规范路径传入，`/private/var` 与 `/var` 视为同一处。
-    public static func isHandedOverCopy(
-        filePath: String,
-        inboxPath: String?,
-        temporaryPath: String,
-        isInsideKnownWorkspace: Bool
-    ) -> Bool {
-        if let inboxPath, isStrictlyInside(filePath, folder: inboxPath) { return true }
-        return isStrictlyInside(filePath, folder: temporaryPath) && !isInsideKnownWorkspace
-    }
-
-    /// `filePath` 是否在 `folderPath` 下面（不含文件夹本身）。文件夹为空或是根目录时一律不算。
-    private static func isStrictlyInside(_ filePath: String, folder folderPath: String) -> Bool {
-        let file = normalized(filePath)
-        let folder = normalized(folderPath)
-        guard !folder.isEmpty, folder != "/" else { return false }
-        return file.hasPrefix(folder + "/")
-    }
-
-    /// 放进同一个文件夹时不重名（不区分大小写）：同名就在扩展名前加「 2」「 3」…（同 `WorkspaceStore.uniqueFileName`）。
-    public static func uniqueName(for name: String, taken: Set<String>) -> String {
+    public static func uniqueName(for name: String, taken: Set<String>, isDirectory: Bool = false) -> String {
         let trimmed = FileNameCollisionRules.normalizedNFC(name)
-        let base = trimmed.isEmpty ? "外部文稿.md" : trimmed
-        guard FileNameCollisionRules.containsCaseInsensitively(base, in: taken) else { return base }
-        let ext = (base as NSString).pathExtension
+        let visible = String(trimmed.drop(while: { $0 == "." || $0.isWhitespace }))
+        let base = visible.isEmpty ? (isDirectory ? "导入的文件夹" : "导入的文件") : visible
+        let ext = isDirectory ? "" : (base as NSString).pathExtension
         let stem = ext.isEmpty ? base : (base as NSString).deletingPathExtension
-        let suffix = ext.isEmpty ? "" : ".\(ext)"
-        return FileNameCollisionRules.uniqueName(base: stem, ext: suffix, separator: " ", taken: taken)
-    }
-
-    private static func normalized(_ path: String) -> String {
-        var result = path
-        while result.count > 1 && result.hasSuffix("/") {
-            result.removeLast()
-        }
-        if result.hasPrefix("/private/var/") || result == "/private/var" {
-            result.removeFirst("/private".count)
-        }
-        return result
+        return FileNameCollisionRules.uniqueName(base: stem, ext: ext.isEmpty ? "" : ".\(ext)", taken: taken)
     }
 }

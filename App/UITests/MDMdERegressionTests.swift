@@ -658,7 +658,7 @@ final class MDMdERegressionTests: XCTestCase {
         let newDoc = app.buttons["新建文稿"].firstMatch
         XCTAssertTrue(newDoc.waitForExistence(timeout: 3), "加号菜单应有新建文稿")
         XCTAssertTrue(app.buttons["新建文件夹"].exists, "加号菜单应有新建文件夹")
-        XCTAssertTrue(app.buttons["打开文件…"].exists, "加号菜单应有打开文件")
+        XCTAssertTrue(app.buttons["导入文件…"].exists, "加号菜单应有导入文件")
         XCTAssertTrue(app.buttons["打开文件夹…"].exists, "加号菜单应有打开文件夹")
         newDoc.tap()
 
@@ -850,7 +850,7 @@ final class MDMdERegressionTests: XCTestCase {
         add.tap()
         XCTAssertTrue(app.buttons["新建文稿"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["新建文件夹"].exists)
-        XCTAssertTrue(app.buttons["打开文件…"].exists)
+        XCTAssertTrue(app.buttons["导入文件…"].exists)
         XCTAssertTrue(app.buttons["打开文件夹…"].exists)
         XCTAssertFalse(app.buttons["在iCloud新建文件夹"].exists, "「＋」菜单不应再含「在iCloud新建文件夹」")
         snap("filetree-plus-menu")

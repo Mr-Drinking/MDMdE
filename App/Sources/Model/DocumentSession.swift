@@ -28,7 +28,6 @@ struct SavedViewportSnapshot: Codable, Equatable {
 final class DocumentSession {
     private(set) var logicalPath: String
     private(set) var isMarkdown: Bool
-    let isStandaloneFile: Bool
     let document: MarkdownDocument
 
     var fileURL: URL { document.fileURL }
@@ -272,7 +271,7 @@ final class DocumentSession {
     @ObservationIgnored private var onOpenLink: (String, String, Bool?) -> Void
     @ObservationIgnored private var onShowToast: (String) -> Void
     @ObservationIgnored private var onSaveError: (String) -> Void
-    /// 所在根文件夹的附件设置（按当前逻辑路径动态查询）；外部文稿不加附件，给 nil。
+    /// 所在根文件夹的附件设置（按当前逻辑路径动态查询）。
     @ObservationIgnored private let assetFolderSetting: (String) -> AssetFolderSetting?
     /// 粘贴或拖入图片的保存格式（全局设置）。
     @ObservationIgnored private let imagePasteFormat: () -> ImagePasteFormat
@@ -304,7 +303,6 @@ final class DocumentSession {
         placeholderURLProvider: ((String) -> URL?)? = nil,
         isCloudOnlyProvider: ((String) -> Bool)? = nil,
         downloadCloudFile: ((String) async throws -> URL)? = nil,
-        isStandaloneFile: Bool,
         preferences: EditorPreferences,
         onOpenLink: @escaping (String, String, Bool?) -> Void,
         onShowToast: @escaping (String) -> Void,
@@ -316,7 +314,6 @@ final class DocumentSession {
     ) {
         self.logicalPath = logicalPath
         self.isMarkdown = WorkspaceStore.isMarkdownFile(logicalPath)
-        self.isStandaloneFile = isStandaloneFile
         self.document = MarkdownDocument(fileURL: fileURL)
         self.currentPlaceholderURL = placeholderURLProvider ?? { _ in placeholderURL }
         self.isCloudOnlyInStore = isCloudOnlyProvider ?? { _ in false }
@@ -468,9 +465,6 @@ final class DocumentSession {
         }
         controller.onSaveAttachment = { [weak self] source, suggestedName, kind in
             await self?.saveAttachment(fileAt: source, suggestedName: suggestedName, kind: kind, preferredWindowID: windowID)
-        }
-        controller.attachmentBlockedMessage = { [weak self] in
-            self?.attachmentBlockedMessage
         }
         controller.imagePasteFormat = { [weak self] in
             self?.imagePasteFormat() ?? .original
@@ -1328,12 +1322,6 @@ final class DocumentSession {
 
     // MARK: - 附件
 
-    /// 这篇文稿不能加图片和其他文件时的提示，能加时为 nil。外部文稿不属于任何根文件夹，没有地方放附件。
-    private var attachmentBlockedMessage: String? {
-        guard isStandaloneFile || assetFolderSetting(logicalPath) == nil else { return nil }
-        return "外部文稿不能添加图片和其他文件。把文稿放进文件列表里的文件夹后再添加。"
-    }
-
     /// 把粘贴或拖入的原件（粘贴模块拷在临时目录里的那份）挪进附件文件夹，返回插进文稿的相对路径和存下来的文件名。
     /// 有原文件名就沿用，重名时加序号（`MarkdownCore.AttachmentMarkup.fileName`）。附件文件夹的位置和名字按所在根文件夹的设置
     /// （`MarkdownCore.AssetFolderRules`）：逻辑路径少一段，磁盘上就往上一级。
@@ -1344,11 +1332,11 @@ final class DocumentSession {
         preferredWindowID: UUID? = nil
     ) async -> SavedAttachment? {
         guard canEdit else { return nil }
-        if let message = attachmentBlockedMessage {
-            notifyShowToast(message, preferredWindowID: preferredWindowID)
+        let failureMessage = "无法将附件保存到文件夹，请检查写入权限和可用空间。"
+        guard let setting = assetFolderSetting(logicalPath) else {
+            notifyShowToast(failureMessage, preferredWindowID: preferredWindowID)
             return nil
         }
-        guard let setting = assetFolderSetting(logicalPath) else { return nil }
         let isRootLooseDoc = WorkspacePath.parent(of: self.logicalPath).isEmpty
         let preferredFolderName = AssetFolderRules.validatedFolderName(
             setting.folderName,
@@ -1471,7 +1459,7 @@ final class DocumentSession {
             notifyShowToast("无法创建附件文件夹“\(folderName)”，同目录下已有同名文件。", preferredWindowID: preferredWindowID)
             return nil
         case .failed:
-            notifyShowToast("无法将附件保存到文件夹，请检查写入权限和可用空间。", preferredWindowID: preferredWindowID)
+            notifyShowToast(failureMessage, preferredWindowID: preferredWindowID)
             return nil
         }
     }

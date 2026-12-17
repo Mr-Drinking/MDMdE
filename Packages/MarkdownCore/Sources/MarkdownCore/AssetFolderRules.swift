@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 附件（粘贴、拖进文稿的图片、视频和其他文件）放在哪（作者定，2026-12-12）：每个根文件夹各自选位置和文件夹名，外部文稿不加附件。
+// 附件（粘贴、拖进文稿的图片、视频和其他文件）放在哪（作者定，2026-12-12）：每个根文件夹各自选位置和文件夹名。
 
 import Foundation
 
@@ -34,7 +34,7 @@ public enum AssetFolderRules {
     /// 检查用户填的文件夹名，返回 NFC 规范化并去掉首尾空白后的名字。空的、带「/」「:」、控制符或换行的不行
     /// （零宽连接符这类格式字符可以，见 `FileNameCollisionRules.isDisallowedControlScalar`）；
     /// 以「.」开头的也不行：文件面板不显示点开头的文件夹，用户会找不到自己的附件。
-    /// 若用于根目录散文件（`forbiddingReservedRootNames == true`），额外禁止与系统保留目录（`Inbox`、`外部文稿`）撞名。
+    /// 若用于根目录散文件（`forbiddingReservedRootNames == true`），额外禁止与系统保留目录（`Inbox`）撞名。
     public static func validatedFolderName(
         _ raw: String,
         forbiddingReservedRootNames: Bool = false
@@ -46,11 +46,8 @@ public enum AssetFolderRules {
               !name.contains(":"),
               !name.unicodeScalars.contains(where: FileNameCollisionRules.isDisallowedControlScalar)
         else { return nil }
-        if forbiddingReservedRootNames {
-            let reserved = ["Inbox", "外部文稿"]
-            if reserved.contains(where: { FileNameCollisionRules.equalsCaseInsensitively($0, name) }) {
-                return nil
-            }
+        if forbiddingReservedRootNames && !FileTreeCreateRules.isValidAppRootFolderName(name) {
+            return nil
         }
         return name
     }

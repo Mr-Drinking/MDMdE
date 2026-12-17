@@ -204,10 +204,6 @@ extension WindowModel {
     }
 
     func openFile(_ path: String, display: DocDisplay = .edit, inNewTab: Bool = false, forcePlainText: Bool = false) {
-        if store.standaloneFileNeedsReauth(at: path) {
-            showToast("请从“文件”App重新打开“\(WorkspacePath.name(of: path))”以恢复访问权限。")
-            return
-        }
         if store.workspaceNeedsReauth(forPath: path),
            let ws = store.workspace(named: WorkspacePath.workspace(of: path))
         {
@@ -360,7 +356,7 @@ extension WindowModel {
         let assetOrigin = WorkspaceAssetSchemeHandler.origin
         if trimmed.lowercased().hasPrefix(assetOrigin) {
             trimmed = "/" + trimmed.dropFirst(assetOrigin.count)
-            // 页内 #锚点 被 WebKit 按 <base href="mdmde-asset://ws/目录/"> 解析成了 "/目录/#锚点" 或 "/#锚点"，不误当外部文稿
+            // 页内 #锚点 被 WebKit 按 <base href="mdmde-asset://ws/目录/"> 解析成了 "/目录/#锚点" 或 "/#锚点"，不误当其他文稿
             if let hashIdx = trimmed.firstIndex(of: "#") {
                 let beforeHash = String(trimmed[..<hashIdx])
                 if beforeHash.hasSuffix("/") {
@@ -491,7 +487,7 @@ extension WindowModel {
     // MARK: 关标签页
 
     func closeTab(_ id: UUID) {
-        closeAfterSavingStandaloneTabs([id]) { outcome in
+        closeAfterSavingTabs([id]) { outcome in
             guard outcome.tabIDs.contains(id), let tab = self.tabs.first(where: { $0.id == id }) else { return }
             self.finishClosingTab(id, recordInHistory: outcome.recordsInHistory(tab))
         }
@@ -549,7 +545,7 @@ extension WindowModel {
     func closeOtherTabs(except keepID: UUID) {
         guard tabs.contains(where: { $0.id == keepID }) else { return }
         let ids = Set(tabs.map(\.id)).subtracting([keepID])
-        closeAfterSavingStandaloneTabs(ids) { outcome in
+        closeAfterSavingTabs(ids) { outcome in
             guard self.tabs.contains(where: { $0.id == keepID }) else { return }
             let closing = outcome.tabIDs
             for tab in self.tabs where closing.contains(tab.id) {
@@ -565,7 +561,7 @@ extension WindowModel {
     func closeAllTabs() {
         dismissKeyboard()
         let ids = Set(tabs.map(\.id))
-        closeAfterSavingStandaloneTabs(ids) { outcome in
+        closeAfterSavingTabs(ids) { outcome in
             let closing = outcome.tabIDs
             for tab in self.tabs.reversed() where closing.contains(tab.id) {
                 if outcome.recordsInHistory(tab) { self.recordClosed(tab) }
@@ -593,7 +589,7 @@ extension WindowModel {
     }
 
     /// 关标签页之前先把里面的文稿安顿好（见 `leaveDocument`），然后调用 `close`。
-    private func closeAfterSavingStandaloneTabs(_ ids: Set<UUID>, close: @escaping (TabCloseOutcome) -> Void) {
+    private func closeAfterSavingTabs(_ ids: Set<UUID>, close: @escaping (TabCloseOutcome) -> Void) {
         // 这笔关闭绑定的是「哪个标签页上的哪一页」：存盘期间标签页换了文稿，就不再关它
         let expectedPages = Dictionary(
             tabs.filter { ids.contains($0.id) }.map { ($0.id, $0.currentPage) },
@@ -624,8 +620,7 @@ extension WindowModel {
             guard !isDocumentReferencedOutside(path, excludingTabIDs: ids) else { return false }
             guard let session = sessions.existingSession(for: path) else { return false }
             // 和原件断开了（原件已被删、iCloud 用不了）：没有改动、改动已经另存成副本的直接关；还有没留下的改动要拦下来问
-            if session.isDetached { return session.needsAttentionBeforeLeaving }
-            return store.isStandaloneFile(at: path) || session.needsAttentionBeforeLeaving
+            return session.needsAttentionBeforeLeaving
         }.sorted()
         guard !pathsToFlush.isEmpty else {
             close(outcome())
@@ -640,7 +635,7 @@ extension WindowModel {
             defer { endSettlingTabs(ids) }
             for path in pathsToFlush {
                 guard let session = sessions.existingSession(for: path), !(await session.flushSaveIfNeeded()) else { continue }
-                // 存盘刚落盘原件就被删了（或者这篇没有改动的外部文稿是存前几篇时才被删的）：没有没保存的改动，照常关
+                // 存盘刚落盘原件就被删了（或者这篇没有改动的文稿是存前几篇时才被删的）：没有没保存的改动，照常关
                 guard session.needsAttentionBeforeLeaving else { continue }
                 // 已经有一个补救框在等用户回答：这笔关闭作废，不顶掉它
                 guard pendingUnsavedClose == nil else { return }

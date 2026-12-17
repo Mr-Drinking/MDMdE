@@ -227,7 +227,7 @@ final class WindowModel {
     var pendingConflictReloadPath: String?
     /// 文稿内非 UTF-8「转为 UTF-8 并编辑」确认弹窗目标路径（挂在 WindowModals）。
     var pendingUTF8ConvertPath: String?
-    /// 关外部文稿的标签页前正在存盘：存不进时紧接着要弹补救框（「无法保存“X”」），这段时间常驻文件面板不随键盘收起而弹出
+    /// 关文稿的标签页前正在存盘：存不进时紧接着要弹补救框（「无法保存“X”」），这段时间常驻文件面板不随键盘收起而弹出
     private(set) var isSavingBeforeClose = false
     /// 系统共享表单正在准备或显示：钉住窄屏常驻文件面板，免得共享扩展里弹键盘把面板和共享表单一起带走。
     private(set) var isPresentingShareSheet = false
@@ -288,6 +288,7 @@ final class WindowModel {
         shared.registerWindow(self)
         if claimPrimary {
             restoreTabs()
+            adoptLeftoverInboxCopies()
         }
     }
 
@@ -368,7 +369,6 @@ final class WindowModel {
             for: path,
             windowID: windowID,
             fileURL: url,
-            isStandaloneFile: store.isStandaloneFile(at: path),
             preferences: editorPreferences,
             onOpenLink: onOpenLink,
             onShowToast: onShowToast,
@@ -416,13 +416,7 @@ final class WindowModel {
     }
 
     var defaultToolbarDestination: CreateItemDestination {
-        FileTreeCreateRules.toolbarDestination(
-            defaultLocation: defaultCreateLocation,
-            hasLocalDefaultWorkspace: store.hasDefaultWorkspace,
-            hasICloudDefaultWorkspace: store.hasICloudDefaultWorkspace,
-            isICloudAvailable: store.isICloudContainerAvailable,
-            defaultWorkspaceName: WorkspaceStore.defaultWorkspaceName
-        )
+        store.toolbarDestination(for: defaultCreateLocation)
     }
 
     var targetDestinationForNewItem: CreateItemDestination {
@@ -516,7 +510,7 @@ final class WindowModel {
     func favoriteStatus(of path: String) -> FavoriteStatus {
         FavoriteStatus.evaluate(
             exists: store.isFile(path) || store.isFolder(path),
-            awaitsReauthorization: store.workspaceNeedsReauth(forPath: path) || store.standaloneFileNeedsReauth(at: path),
+            awaitsReauthorization: store.workspaceNeedsReauth(forPath: path),
             isInICloud: WorkspacePath.isICloudContainerPath(path),
             iCloudIsConnecting: store.isICloudContainerLoading || store.isAwaitingICloudIndex,
             iCloudIsAvailable: store.isICloudContainerAvailable
@@ -710,7 +704,7 @@ extension WindowModel {
 
     func shareFileTreeItem(_ path: String, sourceView: UIView? = nil) {
         guard !hasAnyModalPresented else { return }
-        guard let url = store.transferURL(for: path) else {
+        guard let url = store.url(for: path) else {
             showError(title: "无法共享", message: "找不到该项目的本地文件位置。")
             return
         }
@@ -744,14 +738,14 @@ extension WindowModel {
 
     /// 等待保存期间，别的窗口可能已经改名、移走文件或换了同名工作区；若文件或文件夹含仅在云端的文件则先下载到位。
     func prepareForTransfer(_ path: String, expectedURL: URL) async throws {
-        guard store.transferURL(for: path) == expectedURL else {
+        guard store.url(for: path) == expectedURL else {
             throw FileOperationBlocked.changed(WorkspacePath.name(of: path))
         }
         if store.isFolder(path) || store.isCloudOnlyFile(path) {
             try await store.ensureSubtreeDownloaded(under: path)
         }
         try await sessions.flushSaves(under: path)
-        guard store.transferURL(for: path) == expectedURL, FileManager.default.fileExists(atPath: expectedURL.path)
+        guard store.url(for: path) == expectedURL, FileManager.default.fileExists(atPath: expectedURL.path)
         else { throw FileOperationBlocked.changed(WorkspacePath.name(of: path)) }
     }
 }

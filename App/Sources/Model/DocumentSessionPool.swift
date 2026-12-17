@@ -112,7 +112,6 @@ final class DocumentSessionPool {
         for path: String,
         windowID: UUID? = nil,
         fileURL: URL,
-        isStandaloneFile: Bool,
         preferences: EditorPreferences,
         onOpenLink: @escaping (String, String, Bool?) -> Void,
         onShowToast: @escaping (String) -> Void,
@@ -156,7 +155,6 @@ final class DocumentSessionPool {
                     return try await store.ensureDownloaded(path: currentPath)
                 }
             },
-            isStandaloneFile: isStandaloneFile,
             preferences: preferences,
             onOpenLink: onOpenLink,
             onShowToast: onShowToast,
@@ -444,14 +442,14 @@ final class DocumentSessionPool {
         }
 
         let inactive = accessOrder.filter { !activePaths.contains($0) && sessions[$0] != nil }
-        // 独立外部单文件、和原件断开了的、以及加载失败或尚未完成加载的会话绝不留在非活跃缓存里
+        // 和原件断开了的、以及加载失败或尚未完成加载的会话绝不留在非活跃缓存里
         let immediateClose = inactive.filter {
             guard let session = sessions[$0] else { return true }
-            return session.isStandaloneFile || session.isDetached || session.loadError != nil || !session.isLoaded
+            return session.isDetached || session.loadError != nil || !session.isLoaded
         }
         let cached = inactive.filter {
             guard let session = sessions[$0] else { return false }
-            return !session.isStandaloneFile && !session.isDetached && session.loadError == nil && session.isLoaded
+            return !session.isDetached && session.loadError == nil && session.isLoaded
         }
         let toClose = immediateClose + cached.dropLast(Self.maxCachedInactiveSessions)
         for path in toClose where closingInactivePaths.insert(path).inserted {
@@ -491,15 +489,24 @@ final class DocumentSessionPool {
     }
 
     private func loadSnapshots() {
-        guard let data = UserDefaults.standard.data(forKey: Self.snapshotsKey),
+        guard let data = (store?.defaults ?? .standard).data(forKey: Self.snapshotsKey),
               let decoded = try? JSONDecoder().decode([String: SavedViewportSnapshot].self, from: data)
         else { return }
         snapshots = decoded
+        guard let store else { return }
+        for (path, value) in decoded {
+            let migrated = store.migrateLegacyLogicalPath(path)
+            guard migrated != path else { continue }
+            snapshots.removeValue(forKey: path)
+            // 新旧记录并存时保留已经按新路径保存的光标位置。
+            if !migrated.isEmpty, snapshots[migrated] == nil { snapshots[migrated] = value }
+        }
+        if snapshots != decoded { saveSnapshots() }
     }
 
     private func saveSnapshots() {
         if let data = try? JSONEncoder().encode(snapshots) {
-            UserDefaults.standard.set(data, forKey: Self.snapshotsKey)
+            (store?.defaults ?? .standard).set(data, forKey: Self.snapshotsKey)
         }
     }
 }

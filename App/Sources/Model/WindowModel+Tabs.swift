@@ -92,10 +92,6 @@ extension WindowModel {
     func reopenClosedTab(_ id: UUID, animated: Bool = true) {
         guard let index = recentlyClosed.firstIndex(where: { $0.id == id }) else { return }
         dismissKeyboard()
-        if let path = recentlyClosed[index].documentPath, store.standaloneFileNeedsReauth(at: path) {
-            showToast("请从“文件”App重新打开“\(WorkspacePath.name(of: path))”以恢复访问权限。")
-            return
-        }
         let restored = recentlyClosed.remove(at: index)
         if let path = restored.documentPath, let existing = tab(showingDocument: path) {
             selectTab(existing.id, animated: animated)

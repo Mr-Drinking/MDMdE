@@ -225,8 +225,8 @@ extension PendingErrorAlert {
 enum FileImporterRequest: Identifiable, Equatable {
     /// 打开文件夹（原地读写，保存书签）
     case externalFolder(reauthWorkspaceID: UUID?)
-    /// 打开文件（原地读写，列在「外部文稿」下）
-    case externalFile
+    /// 单文件导入并打开，已在工作区中的直接打开
+    case importDocument
     /// 导入文件（拷进目标位置，可多选）
     case importFiles(destination: CreateItemDestination)
     /// 导入文件夹（整个拷进目标位置）
@@ -235,7 +235,7 @@ enum FileImporterRequest: Identifiable, Equatable {
     var id: String {
         switch self {
         case .externalFolder(let w): return "folder:\(w?.uuidString ?? "new")"
-        case .externalFile: return "open-file"
+        case .importDocument: return "import-document"
         case .importFiles(let d): return "import-files:\(d)"
         case .importFolder(let d): return "import-folder:\(d)"
         }

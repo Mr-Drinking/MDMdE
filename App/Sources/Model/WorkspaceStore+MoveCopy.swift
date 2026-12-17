@@ -135,13 +135,6 @@ extension WorkspaceStore {
                 failure = GitMoveIntoICloudNotAllowedError.containsGitRepository(logicalSource.lastPathComponent)
                 break
             }
-            let ext = isDir || logicalSource.pathExtension.isEmpty ? "" : ".\(FileNameCollisionRules.normalizedNFC(logicalSource.pathExtension))"
-            var stem = FileNameCollisionRules.normalizedNFC(
-                isDir ? logicalSource.lastPathComponent : logicalSource.deletingPathExtension().lastPathComponent
-            )
-            while stem.hasPrefix(".") { stem.removeFirst() }
-            stem = FileNameCollisionRules.normalizedNFC(stem)
-            let base = stem.isEmpty ? (isDir ? "导入的文件夹" : "导入的文件") : stem
             let excluding: Set<String>
             switch destination {
             case .appDocumentsRoot, .iCloudDocumentsRoot:
@@ -149,7 +142,6 @@ extension WorkspaceStore {
             default:
                 excluding = []
             }
-            let targetName = Self.uniqueFileName(in: destURL, base: base, ext: ext, excluding: excluding)
             do {
                 let copySource: URL
                 if isDir {
@@ -165,6 +157,12 @@ extension WorkspaceStore {
                 } else {
                     copySource = sourceURL
                 }
+                // 下载之后再取名，把还没下载的同名占位符也算进去。
+                let entries = Self.directoryEntryNames(at: destURL) ?? []
+                let names = entries.map { ICloudPlaceholder.realFileName(fromPlaceholderName: $0) ?? $0 }
+                let targetName = ExternalDocumentRules.uniqueName(
+                    for: logicalSource.lastPathComponent, taken: excluding.union(names), isDirectory: isDir
+                )
                 try await Self.coordinatedCopyItem(from: copySource, to: destURL.appending(path: targetName))
                 switch destination {
                 case .appDocumentsRoot:
@@ -224,7 +222,7 @@ extension WorkspaceStore {
     }
 
     func move(paths: [String], toFolder destFolder: String, conflictPolicy: MoveConflictPolicy = .ask) async throws -> MoveResult {
-        guard let destURL = urlByLogicalPath[destFolder], !isInExternalDocuments(destFolder) else {
+        guard let destURL = urlByLogicalPath[destFolder] else {
             throw CocoaError(.fileNoSuchFile)
         }
         try validateNoIntraBatchCollisions(in: paths, conflictPolicy: conflictPolicy)
@@ -333,7 +331,7 @@ extension WorkspaceStore {
     /// 「在此处粘贴」拷贝过来的项目：同名时和移动一样先问（替换、保留两者、跳过），不再一律自动改名。
     /// 返回的 mapping 是原路径到新路径；粘贴回原文件夹时按「复制」处理，自动起一个不重名的名字。
     func copy(paths: [String], toFolder destFolder: String, conflictPolicy: MoveConflictPolicy) async throws -> MoveResult {
-        guard let destURL = urlByLogicalPath[destFolder], !isInExternalDocuments(destFolder) else {
+        guard let destURL = urlByLogicalPath[destFolder] else {
             throw CocoaError(.fileNoSuchFile)
         }
         try validateNoIntraBatchCollisions(in: paths, conflictPolicy: conflictPolicy)
@@ -419,7 +417,7 @@ extension WorkspaceStore {
     }
 
     func copy(paths: [String], toFolder destFolder: String) async throws -> [String] {
-        guard let destURL = urlByLogicalPath[destFolder], !isInExternalDocuments(destFolder) else {
+        guard let destURL = urlByLogicalPath[destFolder] else {
             throw CocoaError(.fileNoSuchFile)
         }
         let targetIsICloud = isInICloudWorkspace(destFolder)
@@ -474,7 +472,7 @@ extension WorkspaceStore {
     }
 
     func duplicate(path: String) async throws -> String {
-        guard !isRootWorkspace(path), !isStandaloneFile(at: path) else {
+        guard !isRootWorkspace(path) else {
             throw CocoaError(.fileWriteNoPermission)
         }
         try await ensureSubtreeDownloaded(under: path)

@@ -4,8 +4,8 @@
 
 // 文件列表里的新建、重新命名、删除（从 WorkspaceStore.swift 拆出，修复重构计划 3D）。全部走 NSFileCoordinator，
 // 底层封装在 WorkspaceStore+Coordinator.swift；导入、移动、拷贝在 WorkspaceStore+MoveCopy.swift。
-// 这里的操作改的是磁盘，做完重新扫描。要跟着改的存储状态（根文件夹的 ID 和附件设置、原地打开的文稿的登记）
-// 调核心文件里的方法：`managedRootFolderDidRename`、`managedRootFolderWasDeleted`、`removeStandaloneSingleFile`。
+// 这里的操作改的是磁盘，做完重新扫描。要跟着改的存储状态（根文件夹的 ID 和附件设置）
+// 调核心文件里的方法：`managedRootFolderDidRename`、`managedRootFolderWasDeleted`。
 
 import Foundation
 import MarkdownCore
@@ -24,7 +24,7 @@ extension WorkspaceStore {
         case .iCloudBuiltIn:
             return hasICloudDefaultWorkspace ? iCloudBuiltInRootURL : nil
         case .folder(let folder):
-            guard isFolder(folder), !isInExternalDocuments(folder), !workspaceNeedsReauth(forPath: folder)
+            guard isFolder(folder), !workspaceNeedsReauth(forPath: folder)
             else { return nil }
             return urlByLogicalPath[folder]
         }
@@ -36,10 +36,7 @@ extension WorkspaceStore {
         return Self.conflictingEntryName(in: destURL, matching: name)
     }
 
-    static let reservedRootFolderNames: Set<String> = [
-        "Inbox",
-        standaloneFolderName,
-    ]
+    static let reservedRootFolderNames = FileTreeCreateRules.reservedRootNames
 
     private func validateRootFolderName(_ name: String, isICloudContainer: Bool = false, excludingWorkspaceID: UUID? = nil) throws {
         guard FileTreeCreateRules.isValidAppRootFolderName(
@@ -191,8 +188,7 @@ extension WorkspaceStore {
         let rel = WorkspacePath.relative(normalizedFull)
         let parts = rel.components(separatedBy: "/").map(FileNameCollisionRules.normalizedNFC)
         guard !parts.isEmpty,
-              parts.allSatisfy(FileTreeCreateRules.isValidItemName),
-              !isInExternalDocuments(wsName)
+              parts.allSatisfy(FileTreeCreateRules.isValidItemName)
         else { throw CocoaError(.fileWriteInvalidFileName) }
 
         var currentDir = wsRoot
@@ -292,7 +288,7 @@ extension WorkspaceStore {
             await rescanAllWorkspacesAsync()
             return workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, dstURL) } == true })?.name ?? newName
         }
-        guard !isRootWorkspace(path), !isStandaloneFile(at: path) else {
+        guard !isRootWorkspace(path) else {
             throw CocoaError(.fileWriteNoPermission)
         }
         if WorkspacePath.parent(of: path).isEmpty {
@@ -350,10 +346,7 @@ extension WorkspaceStore {
             let rootWorkspace = workspace(named: path)
             let isManagedRoot = rootWorkspace?.isManagedRootFolder == true
             guard !isRootWorkspace(path) || isManagedRoot, let url = diskURL(for: path) else { continue }
-            if isStandaloneFile(at: path) {
-                // 原地打开的外部文稿只移除引用，永远不删原件。
-                removeStandaloneSingleFile(at: path)
-            } else if permanently {
+            if permanently {
                 do {
                     try await Self.deletePermanently(url)
                 } catch {

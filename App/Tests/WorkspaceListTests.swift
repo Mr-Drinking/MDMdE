@@ -22,7 +22,7 @@ final class WorkspaceListTests: XCTestCase {
         let fm = FileManager.default
         let defaultName = WorkspaceStore.defaultWorkspaceName
 
-        let localNames = ["乙", "甲", "10章", "2章"]
+        let localNames = ["乙", "甲", "10章", "2章", "外部文稿"]
         for name in localNames {
             try makeFolder(env.documents.appending(path: name, directoryHint: .isDirectory))
         }
@@ -42,10 +42,7 @@ final class WorkspaceListTests: XCTestCase {
         }
         try Data("# 云散\n".utf8).write(to: env.iCloudDocuments.appending(path: "云散.md"))
 
-        // 「外部文稿」文件夹里有别的 App 交来的拷贝
-        let externalDocuments = env.documents.appending(path: WorkspaceStore.standaloneFolderName, directoryHint: .isDirectory)
-        try makeFolder(externalDocuments)
-        try Data("# 交来的\n".utf8).write(to: externalDocuments.appending(path: "交来的.md"))
+        try Data("# 交来的\n".utf8).write(to: env.documents.appending(path: "外部文稿/交来的.md"))
 
         // 两个同名的外部文件夹
         let firstExternal = env.root.appending(path: "外面/一/资料", directoryHint: .isDirectory)
@@ -65,7 +62,6 @@ final class WorkspaceListTests: XCTestCase {
             + sortedLocal
             + sortedCloud.map { WorkspacePath.iCloudLogicalRoot(forFolderName: $0) }
             + externalNames
-            + [WorkspaceStore.standaloneWorkspaceName]
 
         XCTAssertEqual(store.workspaces.map(\.name), expectedNames)
         XCTAssertLessThan(
@@ -77,17 +73,17 @@ final class WorkspaceListTests: XCTestCase {
             [.builtIn]
                 + Array(repeating: .appDocumentsFolder, count: localNames.count)
                 + Array(repeating: .iCloudDocumentsFolder, count: cloudNames.count)
-                + [.externalBookmark, .externalBookmark, .externalSingleFiles]
+                + [.externalBookmark, .externalBookmark]
         )
         XCTAssertEqual(
             store.workspaces.map(\.section),
             Array(repeating: .workspace, count: 1 + localNames.count)
                 + Array(repeating: .iCloud, count: cloudNames.count)
-                + Array(repeating: .device, count: 3)
+                + Array(repeating: .device, count: 2)
         )
         XCTAssertEqual(
             store.workspaces.map { $0.rootURL?.lastPathComponent },
-            [defaultName] + sortedLocal + sortedCloud + ["资料", "资料", WorkspaceStore.standaloneFolderName]
+            [defaultName] + sortedLocal + sortedCloud + ["资料", "资料"]
         )
         XCTAssertEqual(Set(store.workspaces.map(\.id)).count, expectedNames.count, "每个工作区的 ID 都不一样")
         XCTAssertFalse(store.workspaces.contains(where: \.bookmarkNeedsReauth))
@@ -227,13 +223,13 @@ final class WorkspaceListTests: XCTestCase {
         XCTAssertEqual(deleted.deletedPaths, [renamed])
         let cloudCreated = try await store.createFolder(at: .iCloudDocumentsRoot, named: "云项目")
 
-        // 第一篇原地打开的外部文稿带出「外部文稿」这一组，移除以后这一组跟着没有
+        // 导入、删除单文件都同步刷新索引，工作区列表不增加分区。
         let original = try makeExternalFile(in: env, folder: "别处", name: "原件.md")
-        let reference = try await store.registerExternalSingleFile(url: original)
-        XCTAssertNotNil(store.workspace(named: WorkspaceStore.standaloneWorkspaceName))
-        let unregistered = try await store.trashOrDelete(paths: [reference])
-        XCTAssertEqual(unregistered.deletedPaths, [reference])
-        XCTAssertNil(store.workspace(named: WorkspaceStore.standaloneWorkspaceName))
+        let imported = try await store.receiveIncomingFile(url: original)
+        XCTAssertTrue(store.workspaces(in: .device).isEmpty)
+        let removed = try await store.trashOrDelete(paths: [imported])
+        XCTAssertEqual(removed.deletedPaths, [imported])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: original.path))
 
         // iCloud 云盘不可用、又可用：云端的工作区和它们在索引里的内容一起消失、一起回来
         await store.updateICloudState(.unavailable(.notSignedIn))
@@ -271,7 +267,7 @@ final class WorkspaceListTests: XCTestCase {
         XCTAssertEqual(ledger.violations, [])
 
         let mismatches = await watcher.finish()
-        XCTAssertGreaterThanOrEqual(watcher.checks, 16, "上面十六次改动每次都该看到列表换了")
+        XCTAssertGreaterThanOrEqual(watcher.checks, 16, "工作区变化和单文件导入、删除都应触发检查")
         XCTAssertEqual(mismatches, [])
     }
 
@@ -360,6 +356,7 @@ private final class ListIndexWatcher {
         withObservationTracking {
             _ = store.workspaces
             _ = store.folders
+            _ = store.files
         } onChange: { [weak self] in
             // 这里是在属性改之前调的，新的值要等这一段同步代码跑完才读得到
             Task { @MainActor in

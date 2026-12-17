@@ -666,11 +666,8 @@ private struct WindowModals: ViewModifier {
                     }
                 }
             } message: {
-                let isStandaloneOnly = isDeleteRequestStandaloneOnly
                 let hasICloud = model.pendingDeleteRequest?.paths.contains(where: { model.store.isInICloudWorkspace($0) }) == true
-                if isStandaloneOnly {
-                    Text("只从斟酌的列表中移除，不会删除原文件。")
-                } else if model.pendingDeleteRequest?.isPermanentFallback == true {
+                if model.pendingDeleteRequest?.isPermanentFallback == true {
                     Text(hasICloud
                         ? "无法移到“最近删除”。永久删除后会同时从iCloud云盘及所有设备移除，不能恢复。"
                         : "无法移到“最近删除”。永久删除后不能恢复。")
@@ -762,30 +759,20 @@ private struct WindowModals: ViewModifier {
     private var importerContentTypes: [UTType] {
         switch importerRequest ?? model.fileImporterRequest {
         case .externalFolder, .importFolder: [.folder]
-        // 打开：编辑器能读写的文本文稿（Markdown 归在纯文本下，ADR-007）
-        case .externalFile: [.text]
+        case .importDocument: [.data]
         // 导入：什么文件都能拷进来（图片、PDF 等给文稿引用）
         case .importFiles: [.item]
         case nil: [.folder]
         }
     }
 
-    private var isDeleteRequestStandaloneOnly: Bool {
-        guard let req = model.pendingDeleteRequest, !req.paths.isEmpty else { return false }
-        return req.paths.allSatisfy { model.store.isStandaloneFile(at: $0) }
-    }
-
     private var deleteConfirmButtonTitle: String {
-        if isDeleteRequestStandaloneOnly { return "移除" }
         return model.pendingDeleteRequest?.isPermanentFallback == true ? "永久删除" : "删除"
     }
 
     private var deleteTitle: String {
         guard let req = model.pendingDeleteRequest else { return "" }
         let name = req.paths.count == 1 ? "“\(WorkspacePath.name(of: req.paths[0]))”" : "\(req.paths.count)个项目"
-        if isDeleteRequestStandaloneOnly {
-            return "从列表中移除\(name)？"
-        }
         return req.isPermanentFallback ? "永久删除\(name)？" : "删除\(name)？"
     }
 

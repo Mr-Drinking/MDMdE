@@ -251,16 +251,8 @@ extension DocumentSession {
 
         let items = payloads.map { (label: $0.label, data: $0.data) }
         let url = document.fileURL
-        let isStandalone = isStandaloneFile
-        return await Task.detached(priority: .userInitiated) { [items, url, isStandalone] in
-            let dir: URL
-            if isStandalone {
-                // 原地打开的原件没有所在文件夹的权限：副本放进「外部文稿」的真文件夹，和原件的引用列在一起（作者定，2026-12-12）
-                dir = URL.documentsDirectory.appending(path: WorkspaceStore.standaloneFolderName, directoryHint: .isDirectory)
-                guard (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil else { return false }
-            } else {
-                dir = url.deletingLastPathComponent()
-            }
+        return await Task.detached(priority: .userInitiated) { [items, url] in
+            let dir = url.deletingLastPathComponent()
             let rawStem = url.deletingPathExtension().lastPathComponent
             let ext = url.pathExtension.isEmpty ? "" : ".\(url.pathExtension)"
             let stamp = FileNameTimestamp.compact(Date())

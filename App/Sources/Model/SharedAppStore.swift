@@ -291,7 +291,6 @@ final class SharedAppStore {
             guard seenRecent.insert(path).inserted else { return false }
             return resolvedStore.isFile(path)
                 || resolvedStore.workspaceNeedsReauth(forPath: path)
-                || resolvedStore.standaloneFileNeedsReauth(at: path)
                 || resolvedStore.isPossiblyPendingICloudPath(path)
         }
 
@@ -302,6 +301,13 @@ final class SharedAppStore {
             }
         }
 
+        // 只写回本机迁移结果，启动时不把路径改写当作一次用户收藏操作推给云端。
+        if let saved = defaults.stringArray(forKey: Self.favoritesKey), saved != favorites {
+            defaults.set(favorites, forKey: Self.favoritesKey)
+        }
+        if let saved = defaults.stringArray(forKey: Self.recentKey), saved != recent {
+            defaults.set(recent, forKey: Self.recentKey)
+        }
         isInitialized = true
         wireCloudServices()
 
@@ -650,17 +656,6 @@ final class SharedAppStore {
         defer {
             if !handsOverToLaterMove { moving?.finishExternalMove() }
         }
-        if store.isStandaloneFile(at: oldPath) {
-            if let newPath = await store.migrateStandaloneExternalMove(from: oldPath, to: newURL) {
-                if newPath != oldPath {
-                    sessions.migrateActiveSession(from: oldPath, to: newPath)
-                    broadcastPathRewrite(from: oldPath, to: newPath)
-                }
-            } else if let session = sessions.rawSession(for: oldPath) {
-                session.markDeletedRemotely()
-            }
-            return
-        }
         await store.rescanAllWorkspacesAsync()
         // 会话还在搬（记着搬走之前的地址），现在打开的却已经不是这一次的新地址：迁完之前它又被搬了一次，后面还有一次通知，
         // 带着它现在的地址。按这一次的新地址在索引里找不到它（或者找到的是后来占了这个名字的别的文件），既不能判成
@@ -688,7 +683,6 @@ final class SharedAppStore {
         let validRecent = recent.filter {
             store.isFile($0)
                 || store.workspaceNeedsReauth(forPath: $0)
-                || store.standaloneFileNeedsReauth(at: $0)
         }
         if validRecent != recent {
             recent = validRecent
@@ -943,6 +937,21 @@ final class SharedAppStore {
 
     var isPrimaryWindowUnclaimed: Bool {
         registeredWindows.isEmpty
+    }
+
+    /// 主窗口在恢复标签页时已接手的收件箱拷贝。只跟踪冷启动这一批，不保存到偏好。
+    @ObservationIgnored private var startupInboxCopies: Set<String> = []
+
+    func claimInboxCopies(_ urls: [URL]) {
+        startupInboxCopies = Set(urls.map { ICloudWorkspaceRules.normalizeFilePath($0.path) })
+    }
+
+    func isClaimedInboxCopy(_ url: URL) -> Bool {
+        startupInboxCopies.contains(ICloudWorkspaceRules.normalizeFilePath(url.path))
+    }
+
+    func finishInboxCopy(_ url: URL) {
+        startupInboxCopies.remove(ICloudWorkspaceRules.normalizeFilePath(url.path))
     }
 
     func registerWindow(_ win: WindowModel) {

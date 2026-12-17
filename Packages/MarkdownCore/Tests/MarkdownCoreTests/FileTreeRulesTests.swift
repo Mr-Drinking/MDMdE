@@ -128,11 +128,11 @@ final class FileTreeRulesTests: XCTestCase {
         XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName("a:b"))
         XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName(".hidden"))
         XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName("Inbox"))
-        XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName("外部文稿"))
+        XCTAssertTrue(FileTreeCreateRules.isValidAppRootFolderName("外部文稿"))
     }
 
     func testNamesAndReservedRootAliases() {
-        for name in ["inbox", "INBOX", "iNbOx", " Inbox ", "外部文稿"] {
+        for name in ["inbox", "INBOX", "iNbOx", " Inbox "] {
             XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName(name))
             XCTAssertTrue(FileTreeCreateRules.isValidItemName(name))
         }

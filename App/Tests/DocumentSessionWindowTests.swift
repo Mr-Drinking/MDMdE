@@ -447,7 +447,7 @@ final class DocumentSessionWindowTests: XCTestCase {
     /// 建一个还没开始打开的会话。`fallback` 记下没有窗口可交时落到会话自己那几个回调上的东西。
     private func makeSession(_ url: URL, fallback: WindowProbe? = nil) -> DocumentSession {
         DocumentSession(
-            logicalPath: "笔记/审计.md", fileURL: url, isStandaloneFile: false,
+            logicalPath: "笔记/审计.md", fileURL: url,
             preferences: EditorPreferences(),
             onOpenLink: { raw, path, _ in fallback?.links.append("\(raw)|\(path)") },
             onShowToast: { fallback?.toasts.append($0) },

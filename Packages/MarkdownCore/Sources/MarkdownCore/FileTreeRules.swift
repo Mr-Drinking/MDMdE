@@ -167,9 +167,11 @@ public enum FileTreeCreateRules {
             && !name.unicodeScalars.contains(where: FileNameCollisionRules.isDisallowedControlScalar)
     }
 
+    public static let reservedRootNames: Set<String> = ["Inbox"]
+
     public static func isValidAppRootFolderName(
         _ raw: String,
-        reservedNames: Set<String> = ["Inbox", "外部文稿"]
+        reservedNames: Set<String> = reservedRootNames
     ) -> Bool {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return isValidItemName(name) && !reservedNames.contains { $0.caseInsensitiveCompare(name) == .orderedSame }

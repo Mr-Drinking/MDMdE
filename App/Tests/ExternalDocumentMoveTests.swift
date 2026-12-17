@@ -107,51 +107,6 @@ final class ExternalDocumentMoveTests: XCTestCase {
         await session.discardAndCloseDocument()
     }
 
-    /// 原地打开的外部文稿（「文件」App 里的原件）在「文件」App 里改名：「外部文稿」下的这一条跟着改名，
-    /// 迁完之前按旧路径每次都取得到会话。再把它挪到别的文件夹、名字不变：逻辑路径不变，
-    /// 等重新扫描完换上新地址，这期间同样取得到；之后不再按搬走之前的地址认它。
-    func testStandaloneDocumentRenamedOrMovedInFilesKeepsItsSession() async throws {
-        let app = try makeApp()
-        let (store, first) = (app.store, app.first)
-        let outside = app.root.appending(path: "外面", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
-        let originalURL = outside.appending(path: "原件.md")
-        try Data("原件的内容。\n".utf8).write(to: originalURL)
-        let path = try await store.registerExternalSingleFile(url: originalURL)
-        XCTAssertTrue(store.isStandaloneFile(at: path))
-        first.openFile(path)
-        let session = try await loadedSession(path, in: first)
-        let lookups = SessionLookupWatcher(first, session: session)
-
-        let renamedURL = outside.appending(path: "原件改名.md")
-        try await coordinatedMove(originalURL, to: renamedURL)
-        let renamed = "\(WorkspaceStore.standaloneWorkspaceName)/原件改名.md"
-        try await waitUntil { first.currentDocument == renamed }
-        XCTAssertTrue(first.documentSession(for: renamed) === session)
-        XCTAssertTrue(store.isStandaloneFile(at: renamed))
-        XCTAssertNil(session.addressBeforeExternalMove)
-
-        // 挪到别的文件夹，名字不变：逻辑路径还是这一个，地址换成新的
-        let elsewhere = app.root.appending(path: "另一处", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
-        let movedURL = elsewhere.appending(path: "原件改名.md")
-        try await coordinatedMove(renamedURL, to: movedURL)
-        try await waitUntil {
-            store.url(for: renamed)?.standardizedFileURL.path(percentEncoded: false)
-                == movedURL.standardizedFileURL.path(percentEncoded: false)
-                && session.addressBeforeExternalMove == nil
-        }
-        XCTAssertEqual(first.currentDocument, renamed)
-        XCTAssertTrue(first.documentSession(for: renamed) === session)
-
-        await lookups.finish()
-        XCTAssertFalse(lookups.samplesBeforeMigration(from: path, movedTo: renamedURL).isEmpty, "改名以后、迁完之前重新读过")
-        XCTAssertFalse(lookups.samplesBeforeMigration(from: renamed, movedTo: movedURL).isEmpty, "移动以后、换上新地址之前重新读过")
-        for sample in lookups.samples where sample.found !== session {
-            XCTFail("按「\(sample.path ?? "nil")」没有取到这个会话（文件这时在 \(sample.fileURL.path(percentEncoded: false))）")
-        }
-    }
-
     /// 会话记着的「搬走之前的地址」什么时候记、什么时候清（直接把移动通知交给会话，不真的搬文件）：
     /// 收到通知、交给上层迁移之前记下；迁完之前又搬了一次，留最早的那个；这次移动处理完、和原件断开、关掉都清掉。
     /// 没有上层来迁的（没有移动回调）不记，照旧只通知文件列表；已经和原件断开的不记；挪进废纸篓的直接判成删除，不记。
@@ -167,7 +122,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         var filesChanged = 0
         func makeSession(handlesMoves: Bool) async -> DocumentSession {
             let session = DocumentSession(
-                logicalPath: "笔记/丙.md", fileURL: original, isStandaloneFile: false,
+                logicalPath: "笔记/丙.md", fileURL: original,
                 preferences: EditorPreferences(), onOpenLink: { _, _, _ in }, onShowToast: { _ in }, onSaveError: { _ in },
                 assetFolderSetting: { _ in nil }, onFilesChanged: { filesChanged += 1 },
                 onDidMoveExternally: handlesMoves ? { oldPath, _ in handled.append(oldPath) } : nil
@@ -725,7 +680,6 @@ final class ExternalDocumentMoveTests: XCTestCase {
             for: path,
             windowID: win.windowID,
             fileURL: url,
-            isStandaloneFile: false,
             preferences: EditorPreferences(),
             onOpenLink: { _, _, _ in },
             onShowToast: { _ in },

@@ -3,13 +3,13 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 文件面板（窄屏常驻文件面板与宽屏边栏共用，docs/safari-tabs.md）：
-//   · 标题「文件」用系统导航栏标题，「＋」是工具栏里的系统菜单（审计第二节第 4、6 条，第三节），含新建文稿/文件夹（随默认新建位置设置变化）与打开文件/文件夹；
+//   · 标题「文件」用系统导航栏标题，「＋」是工具栏里的系统菜单（审计第二节第 4、6 条，第三节），含新建文稿/文件夹（随默认新建位置设置变化）、导入文件与打开文件夹；
 //     「＋」新建时若对应位置的「斟酌笔记」存在就建在其下，否则建在根目录，弹窗提示长按文件夹可用「在此处…」；
-//     指定文件夹的新建与导入仍在长按菜单的「在此处…」（文件夹）、「在此目录…」（文件）里。打开是原地读写，导入是拷进 App；
+//     指定文件夹的新建与导入仍在长按菜单的「在此处…」（文件夹）、「在此目录…」（文件）里，拷入选定的目录；
 //     窄屏常驻面板的标题是行内大标题，往下翻列表时整条导航栏收起、一往回翻就恢复（同「查找」，作者定，2026-12-10）；
-//   · 三个分区：本地工作区（Workspace/，含其中的本地 Git 仓库与根目录散文稿）、iCloud工作区（iCloud/，含根目录散文稿）、我的iPhone/我的iPad（iPhone/或iPad/，外部文件夹、外部 Git 与外部文稿）；
+//   · 三个分区：本地工作区（Workspace/，含其中的本地 Git 仓库与根目录散文稿）、iCloud工作区（iCloud/，含根目录散文稿）、我的iPhone/我的iPad（iPhone/或iPad/，外部文件夹、外部 Git）；；
 //   · 窄屏分组列表的行分隔线按相邻两行里较浅的层级对齐（MarkdownCore.FileTreeSeparatorRules）；
-//   · 根文件夹图标：Git 仓库用橙色实心带齿轮文件夹，iCloud 用天蓝色实心带等距镂空云朵角标文件夹，外部文稿用 tray.full，普通文件夹用 folder；
+//   · 根文件夹图标：Git 仓库用橙色实心带齿轮文件夹，iCloud 用天蓝色实心带等距镂空云朵角标文件夹，普通文件夹用 folder；
 //   · 当前打开的文稿行不加粗图标和文件名，仅靠系统原生单行选中颜色区分；文件夹行不可选，文稿行要显式打开（见 FileTreeFileRow）；
 //     外接键盘的上下方向键只移动这个高亮，按回车才打开（修复重构计划 2B，Q1），平时高亮就在当前文稿上；
 //   · 节标题用 Section(_:isExpanded:) 的系统样式；边栏不铺不透明底色，由系统画玻璃；
@@ -183,9 +183,8 @@ struct FileTreePanel: View {
                     }
                 }
                 Section {
-                    // 打开：原地读写原件，不拷进 App。打开的文稿列在「外部文稿」下
-                    Button("打开文件…", systemImage: "doc") {
-                        model.requestOpenExternalFile()
+                    Button("导入文件…", systemImage: "square.and.arrow.down") {
+                        model.requestImportDocument()
                     }
                     Button("打开文件夹…", systemImage: "folder") {
                         model.requestOpenExternalFolder()
@@ -396,7 +395,6 @@ private struct FileTreeFileRow: View {
         let isFavorite = model.isFavorite(path)
         let isEditable = model.store.isEditableTextFile(path)
         let syncStatus = model.store.syncStatus(for: path)
-        let isStandalone = model.store.isStandaloneFile(at: path)
         let outdent = separatorOutdents[path] ?? 0
 
         Button {
@@ -436,19 +434,13 @@ private struct FileTreeFileRow: View {
             FavoriteSwipeButton(path: path)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if isStandalone {
-                ConfirmedDeleteSwipeButton("移除", systemImage: "minus.circle") {
-                    model.requestDelete([path])
-                }
-            } else {
-                ConfirmedDeleteSwipeButton("删除", systemImage: "trash") {
-                    model.requestDelete([path])
-                }
-                Button("重新命名", systemImage: "pencil") {
-                    model.renameRequest = RenameRequest(path: path, isFolder: false)
-                }
-                .tint(.orange)
+            ConfirmedDeleteSwipeButton("删除", systemImage: "trash") {
+                model.requestDelete([path])
             }
+            Button("重新命名", systemImage: "pencil") {
+                model.renameRequest = RenameRequest(path: path, isFolder: false)
+            }
+            .tint(.orange)
         }
         .anchoredContextMenu { anchor in
             FileContextMenuItems(path: path, anchor: anchor)
@@ -507,7 +499,7 @@ private struct FolderContextMenuItems: View {
     @Environment(WindowModel.self) private var model
 
     private var isRoot: Bool { workspace != nil }
-    private var canTransfer: Bool { model.store.transferURL(for: path) != nil }
+    private var canTransfer: Bool { model.store.url(for: path) != nil }
     private var canRename: Bool { workspace == nil || workspace?.isManagedRootFolder == true }
     private var isInICloud: Bool { model.store.isInICloudWorkspace(path) }
 
@@ -558,7 +550,7 @@ private struct FolderContextMenuItems: View {
             FavoriteMenuButton(path: path)
         }
 
-        if !isInICloud && workspace?.isExternalSingleFiles != true {
+        if !isInICloud {
             Section {
                 if isRoot {
                     Button("打开Git", systemImage: "arrow.triangle.branch") {
@@ -619,7 +611,6 @@ private struct FileContextMenuItems: View {
     @Environment(WindowModel.self) private var model
 
     private var parentFolder: String { WorkspacePath.parent(of: path) }
-    private var isStandalone: Bool { model.store.isStandaloneFile(at: path) }
     private var addDestination: CreateItemDestination? {
         if !parentFolder.isEmpty {
             return .folder(parentFolder)
@@ -633,10 +624,8 @@ private struct FileContextMenuItems: View {
             Button("拷贝", systemImage: "doc.on.doc") {
                 model.copyFileTreeItem(path)
             }
-            if !isStandalone {
-                Button("剪切", systemImage: "scissors") {
-                    model.cutFileTreeItem(path)
-                }
+            Button("剪切", systemImage: "scissors") {
+                model.cutFileTreeItem(path)
             }
             if model.fileURL(for: path) != nil {
                 Button("共享", systemImage: "square.and.arrow.up") {
@@ -672,13 +661,11 @@ private struct FileContextMenuItems: View {
                     model.pasteFileTreeItem(intoRootICloud: WorkspacePath.isICloudContainerPath(path))
                 }
             }
-            if !isStandalone {
-                Button("移动到…", systemImage: "folder") {
-                    model.requestMove([path])
-                }
-                Button("复制", systemImage: "plus.square.on.square") {
-                    model.duplicate(path: path)
-                }
+            Button("移动到…", systemImage: "folder") {
+                model.requestMove([path])
+            }
+            Button("复制", systemImage: "plus.square.on.square") {
+                model.duplicate(path: path)
             }
             if let addDestination {
                 AddItemsMenu(title: "在此目录…", destination: addDestination)
@@ -700,24 +687,18 @@ private struct FileContextMenuItems: View {
         }
 
         Section {
-            if !isStandalone {
-                Button("重新命名", systemImage: "pencil") {
-                    model.renameRequest = RenameRequest(path: path, isFolder: false)
-                }
-                Button("删除", systemImage: "trash", role: .destructive) {
-                    model.requestDelete([path])
-                }
-            } else {
-                Button("从列表中移除", systemImage: "minus.circle", role: .destructive) {
-                    model.requestDelete([path])
-                }
+            Button("重新命名", systemImage: "pencil") {
+                model.renameRequest = RenameRequest(path: path, isFolder: false)
+            }
+            Button("删除", systemImage: "trash", role: .destructive) {
+                model.requestDelete([path])
             }
         }
     }
 }
 
 /// 长按菜单里的「在此处…」（文件夹）、「在此目录…」（文件所在的文件夹或工作区根目录）：点进去新建或导入（作者定，2026-12-12）。
-/// 导入是拷进目标位置，原件不动。「外部文稿」里不显示。
+/// 导入是拷进目标位置，原件不动。
 private struct AddItemsMenu: View {
     let title: String
     let destination: CreateItemDestination
@@ -898,7 +879,7 @@ struct ICloudFolderIcon: View {
     }
 }
 
-/// 根工作区文件夹图标：Git 仓库用橙色实心带齿轮文件夹，iCloud 用天蓝色实心带云朵角标文件夹，外部文稿用 `tray.full`，其余用普通空心文件夹。
+/// 根工作区文件夹图标：Git 仓库用橙色实心带齿轮文件夹，iCloud 用天蓝色实心带云朵角标文件夹，其余用普通空心文件夹。
 struct WorkspaceFolderIcon: View {
     let workspace: WorkspaceRecord
 
@@ -908,9 +889,6 @@ struct WorkspaceFolderIcon: View {
                 .foregroundStyle(.orange)
         } else if workspace.isICloud {
             ICloudFolderIcon()
-        } else if workspace.isExternalSingleFiles {
-            // 「外部文稿」不是一个真实的文件夹（原地打开的原件散在别处），不用文件夹图标（作者定，2026-12-12）
-            Image(systemName: "tray.full")
         } else {
             Image(systemName: "folder")
         }

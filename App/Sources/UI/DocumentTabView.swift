@@ -64,12 +64,6 @@ struct DocumentTabView: View {
                     ProgressView("正在处理文稿…")
                 } else if model.store.isPossiblyPendingICloudPath(path) {
                     ProgressView("正在连接iCloud…")
-                } else if model.store.standaloneFileNeedsReauth(at: path) {
-                    ContentUnavailableView(
-                        "无法访问外部文稿",
-                        systemImage: "lock.doc",
-                        description: Text("请从“文件”App重新打开这篇文稿以恢复访问权限。")
-                    )
                 } else {
                     ContentUnavailableView(
                         "找不到文稿",

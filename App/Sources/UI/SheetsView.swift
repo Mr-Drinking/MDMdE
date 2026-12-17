@@ -189,7 +189,6 @@ struct MovePickerSheet: View {
 
     private var candidateFolders: [String] {
         model.store.allFoldersSorted.filter { folder in
-            if model.store.isInExternalDocuments(folder) { return false }
             if model.store.workspaceNeedsReauth(forPath: folder) { return false }
             if movingContainsGit && model.store.isInICloudWorkspace(folder) { return false }
             return !request.paths.contains { moving in
@@ -487,7 +486,7 @@ struct AssetFolderSettingView: View {
                     forbiddingReservedRootNames: target.forbidsReservedRootNames
                 ) == nil {
                     Text(target.forbidsReservedRootNames
-                        ? "文件夹名不能是空的，不能带“/”或“:”，不能以“.”开头，也不能使用系统保留名“Inbox”或“外部文稿”。"
+                        ? "文件夹名不能是空的，不能带“/”或“:”，不能以“.”开头，也不能使用系统保留名“Inbox”。"
                         : "文件夹名不能是空的，不能带“/”或“:”，也不能以“.”开头。")
                         .foregroundStyle(.red)
                 } else {
@@ -735,7 +734,7 @@ struct SettingsSheet: View {
                         }
                     }
 
-                    ForEach(model.store.workspaces.filter { !$0.isExternalSingleFiles }) { workspace in
+                    ForEach(model.store.workspaces) { workspace in
                         let setting = model.store.assetFolderSetting(for: workspace)
                         let scopeTitle = workspace.section.sectionTitle(localDeviceName: model.store.localDevicePrefix)
                         NavigationLink {
@@ -756,7 +755,7 @@ struct SettingsSheet: View {
                 } header: {
                     Text("附件")
                 } footer: {
-                    Text("粘贴或拖进文稿的图片按所选格式保存；动图、多帧图片和SVG保留原图。“原图”完整保留包括HDR增益图与人像深度在内的全部信息；“PNG”无损保存并自动转正方向，保留EXIF、GPS与色域（不含HDR增益图）；“HEIF”采用系统默认高质量有损压缩并保留HDR增益图与元数据，但部分浏览器与GitHub网页无法显示。附件存放位置按根文件夹各自设置；外部文稿不能添加附件。")
+                    Text("粘贴或拖进文稿的图片按所选格式保存；动图、多帧图片和SVG保留原图。“原图”完整保留包括HDR增益图与人像深度在内的全部信息；“PNG”无损保存并自动转正方向，保留EXIF、GPS与色域（不含HDR增益图）；“HEIF”采用系统默认高质量有损压缩并保留HDR增益图与元数据，但部分浏览器与GitHub网页无法显示。附件存放位置按根文件夹各自设置。")
                 }
 
                 Section("关于斟酌") {

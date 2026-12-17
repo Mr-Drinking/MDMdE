@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// WindowModel 的文件操作：打开外部文件夹和文稿、新建、导入、拷贝剪切粘贴、改名、移动、删除。
+// WindowModel 的文件操作：挂载外部文件夹、新建、导入、拷贝剪切粘贴、改名、移动、删除。
 // 改名/移动/删除/卸载工作区前均先 await 会话保存与关闭，所有写盘走 NSFileCoordinator，绝不写回旧路径复活文件；
 // 做完以后经 SharedAppStore 把路径的变化广播给所有窗口（各窗口怎么改自己的引用见 WindowModel+Persistence.swift）。
 
@@ -18,10 +18,10 @@ extension WindowModel {
         fileImporterRequest = .externalFolder(reauthWorkspaceID: reauthWorkspaceID)
     }
 
-    /// 文件面板「＋」里的「打开文件…」：原地读写选中的文稿，列在「外部文稿」下。
-    func requestOpenExternalFile() {
+    /// 文件面板「＋」里的「导入文件…」：跟随默认新建位置。
+    func requestImportDocument() {
         dismissKeyboard()
-        fileImporterRequest = .externalFile
+        fileImporterRequest = .importDocument
     }
 
     /// 长按菜单「在此处…」「在此目录…」里的「导入文件…」：拷进目标目录。
@@ -44,10 +44,10 @@ extension WindowModel {
         fileImporterRequest = .importFolder(destination: destination)
     }
 
-    /// 能不能在这个文件夹里新建、导入（长按菜单的「在此处…」「在此目录…」）。「外部文稿」只放外来的文稿。
+    /// 能不能在这个文件夹里新建、导入（长按菜单的「在此处…」「在此目录…」）。
     func canAddItems(in folder: String) -> Bool {
         store.isFolder(folder) && store.url(for: folder) != nil
-            && !store.isInExternalDocuments(folder) && !store.workspaceNeedsReauth(forPath: folder)
+            && !store.workspaceNeedsReauth(forPath: folder)
     }
 
     /// 这个文件夹里能不能再放文件夹。
@@ -63,8 +63,8 @@ extension WindowModel {
             switch request {
             case .externalFolder(let reauthID):
                 mountFolder(url: url, replacingWorkspaceID: reauthID, revealAfterMount: true)
-            case .externalFile:
-                openExternalFile(url)
+            case .importDocument:
+                openIncomingFile(url)
             case .importFiles(let destination), .importFolder(let destination):
                 importItems(from: urls, into: destination)
             }
@@ -73,45 +73,38 @@ extension WindowModel {
         }
     }
 
-    /// 原地打开一个外部文稿（文件面板「打开文件…」）。已经在某个工作区里的直接打开；外部云盘单文件拒绝并提示。
-    private func openExternalFile(_ url: URL) {
+    /// 冷启动的收件箱和系统打开回调有时指向同一份拷贝，先登记再等待云盘。
+    func adoptLeftoverInboxCopies() {
+        let items = store.leftoverInboxCopies()
+        guard !items.isEmpty else { return }
+        shared.claimInboxCopies(items)
         Task {
-            do {
-                if store.isICloudContainerLoading && store.isOwnICloudContainerURL(url) {
-                    await shared.waitForICloudStateResolution()
-                }
-                let path = try await store.registerExternalSingleFile(url: url)
-                revealExternalDocument(path)
-                openFile(path, inNewTab: currentPage != .startPage && currentDocument != path)
-            } catch {
-                showError(title: "无法打开文稿", message: error.localizedDescription)
+            for url in items {
+                await importAndOpen(url)
+                shared.finishInboxCopy(url)
             }
         }
     }
 
-    /// 系统交来的文稿（从「文件」App 或别的 App「用斟酌打开」）：拷贝挪进「外部文稿」文件夹，原件原地打开。
     func openIncomingFile(_ url: URL) {
-        Task {
-            do {
-                if store.isICloudContainerLoading && store.isOwnICloudContainerURL(url) {
-                    await shared.waitForICloudStateResolution()
-                }
-                let path = try await store.receiveIncomingFile(url: url)
-                revealExternalDocument(path)
-                openFile(path, inNewTab: currentPage != .startPage && currentDocument != path)
-            } catch {
-                showError(title: "无法打开文稿", message: error.localizedDescription)
-            }
-        }
+        guard !shared.isClaimedInboxCopy(url), !store.isConsumedInboxCopy(url) else { return }
+        Task { await importAndOpen(url) }
     }
 
-    /// 打开的是外部文稿时，文件面板里展开「外部文稿」，下次拉起面板就能看到它。
-    private func revealExternalDocument(_ path: String) {
-        guard store.isInExternalDocuments(path) else { return }
-        let root = WorkspacePath.workspace(of: path)
-        setExpanded(root, true)
-        if let section = store.workspace(named: root)?.section {
+    private func importAndOpen(_ url: URL) async {
+        do {
+            if store.isICloudContainerLoading && (defaultCreateLocation == .iCloud || store.isOwnICloudContainerURL(url)) {
+                await shared.waitForICloudStateResolution()
+            }
+            let path = try await store.receiveIncomingFile(url: url, defaultLocation: defaultCreateLocation)
+            let parent = WorkspacePath.parent(of: path)
+            if !parent.isEmpty { setExpanded(parent, true) }
+            let section = store.workspace(named: WorkspacePath.workspace(of: path))?.section
+                ?? (WorkspacePath.isICloudContainerPath(path) ? .iCloud : .workspace)
             setLocationSectionExpanded(section, true)
+            openFile(path, inNewTab: currentPage != .startPage && currentDocument != path)
+        } catch {
+            showError(title: "无法打开文稿", message: error.localizedDescription)
         }
     }
 
@@ -364,7 +357,7 @@ extension WindowModel {
     /// 文件树「拷贝」：先确保已打开会话内容落盘，再按系统「文件」习惯把文件 URL 写入剪贴板；同时记下来给「在此处粘贴」用。
     func copyFileTreeItem(_ path: String) {
         pendingCopy?.cancel()
-        guard let url = store.transferURL(for: path) else { return }
+        guard let url = store.url(for: path) else { return }
         pendingCopy = Task {
             do {
                 try await prepareForTransfer(path, expectedURL: url)
@@ -393,8 +386,6 @@ extension WindowModel {
               store.isFile(item.path) || store.isFolder(item.path)
         else { return false }
         if item.operation == .cut && store.isRootWorkspace(item.path) { return false }
-        // 「外部文稿」只放外来的文稿
-        if store.isInExternalDocuments(destFolder) { return false }
         if store.isFolder(item.path), destFolder == item.path || destFolder.hasPrefix(item.path + "/") {
             return false
         }
@@ -429,7 +420,7 @@ extension WindowModel {
                 moveToLocalRoot(paths: [item.path])
             }
         case .copy:
-            guard let url = store.transferURL(for: item.path) else { return }
+            guard let url = store.url(for: item.path) else { return }
             let destination: CreateItemDestination = isICloud ? .iCloudDocumentsRoot : .appDocumentsRoot
             Task {
                 do {
@@ -472,7 +463,7 @@ extension WindowModel {
             let targets = replacementTargets(paths, in: dest, policy: policy)
             do {
                 for path in paths {
-                    guard let url = store.transferURL(for: path) else { throw CocoaError(.fileNoSuchFile) }
+                    guard let url = store.url(for: path) else { throw CocoaError(.fileNoSuchFile) }
                     try await prepareForTransfer(path, expectedURL: url)
                 }
                 let result = try await sessions.withClosedDocuments(at: targets) {

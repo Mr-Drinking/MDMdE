@@ -95,8 +95,7 @@ private struct WindowRootView: View {
             window.mountFolder(url: url, replacingWorkspaceID: nil, revealAfterMount: true)
             return
         }
-        // 已在某个工作区里：直接打开。别的 App 交来的拷贝挪进「外部文稿」文件夹；「文件」App 里的原件只登记这一个文件
-        // （系统只授权了这个文件），不去挂载它的父文件夹（审计第一节），也列在「外部文稿」下
+        // 已索引的文稿原地打开，其余单文件导入默认新建位置，不挂载父目录。
         window.openIncomingFile(url)
     }
 }

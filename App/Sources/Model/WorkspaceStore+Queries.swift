@@ -17,24 +17,11 @@ extension WorkspaceStore {
         urlByLogicalPath[logicalPath]
     }
 
-    /// 「外部文稿」里有原地打开的引用时，目录 URL 不代表全部内容，不提供整组共享和拷贝。
-    func transferURL(for path: String) -> URL? {
-        if let root = workspace(named: path),
-           root.isExternalSingleFiles,
-           children(of: path).contains(where: isStandaloneFile(at:))
-        {
-            return nil
-        }
-        return url(for: path)
-    }
-
     func workspace(named name: String) -> WorkspaceRecord? {
         workspaces.first { $0.name == name }
     }
 
     func workspaceRootURL(forDocumentPath path: String) -> URL? {
-        // 原地打开的外部文稿不在「外部文稿」文件夹里，预览按文稿自己所在的目录找图片
-        if isStandaloneFile(at: path) { return nil }
         if WorkspacePath.parent(of: path).isEmpty {
             return WorkspacePath.isICloudContainerPath(path) ? iCloudDocumentsDirectoryURL : documentsDirectoryURL
         }
@@ -70,11 +57,6 @@ extension WorkspaceStore {
 
     func isRootWorkspace(_ path: String) -> Bool {
         workspaces.contains { $0.name == path }
-    }
-
-    /// 在「外部文稿」里（它本身或它下面的项目）：这里只放外来的文稿，不在此新建、导入或粘贴。
-    func isInExternalDocuments(_ path: String) -> Bool {
-        workspace(named: WorkspacePath.workspace(of: path))?.isExternalSingleFiles == true
     }
 
     static func isMarkdownFile(_ path: String) -> Bool {
@@ -144,13 +126,12 @@ extension WorkspaceStore {
     /// 供界面展示的路径位置作用域：
     /// - App 内部本机工作区（含其中的本地 Git）归属 `Workspace/`；
     /// - 专属 iCloud 工作区归属 `iCloud/`；
-    /// - 工作区外的本机文件夹（含外部 Git）与外部文稿归属 `iPhone/`（iPad 上为 `iPad/`）。
+    /// - 工作区外的本机文件夹（含外部 Git）归属 `iPhone/`（iPad 上为 `iPad/`）。
     func displayScope(for logicalPath: String) -> WorkspaceDisplayScope {
         if WorkspacePath.isICloudContainerPath(logicalPath) { return .iCloud }
         if WorkspacePath.isDeviceScopePath(logicalPath) { return .device }
         let wsName = WorkspacePath.workspace(of: logicalPath)
         if let ws = workspace(named: wsName) { return ws.displayScope }
-        if wsName == Self.standaloneWorkspaceName || wsName == Self.standaloneFolderName { return .device }
         return .workspace
     }
 
@@ -191,17 +172,17 @@ extension WorkspaceStore {
         return folders.filter { FileNameCollisionRules.equalsCaseInsensitively($0, logicalPath) }.min(by: inNameOrder)
     }
 
-    /// 供旧持久化路径（未带 `Device:` 前缀的外部工作区路径或已废弃的 `斟酌（根目录）` 路径）无缝迁入当前命名空间。
+    /// 供旧持久化路径（旧导入目录、外部工作区和虚拟根目录）无缝迁入当前命名空间。
     func migrateLegacyLogicalPath(_ rawPath: String) -> String {
-        let looseMigrated = WorkspacePath.migratingLegacyLooseRootPath(rawPath)
+        let path = WorkspacePath.migratingLegacyLooseRootPath(rawPath)
+        // 用户后来挂载的同名外部文件夹仍保留自己的作用域。
+        if isFile(path) || isFolder(path) { return path }
+        let looseMigrated = WorkspacePath.migratingLegacyImportedPath(path) { isFile($0) || isFolder($0) }
         guard !looseMigrated.isEmpty else { return "" }
         if WorkspacePath.isICloudContainerPath(looseMigrated) || WorkspacePath.isDeviceScopePath(looseMigrated) {
             return looseMigrated
         }
         let wsName = WorkspacePath.workspace(of: looseMigrated)
-        if wsName == Self.standaloneFolderName {
-            return WorkspacePath.deviceScopePrefix + looseMigrated
-        }
         // 若本地无该同名根工作区，而外部分区（Device:）存在同名工作区，迁为 Device: 前缀
         if workspace(named: wsName) == nil, !isFile(looseMigrated) {
             let deviceCandidate = WorkspacePath.deviceScopePrefix + looseMigrated

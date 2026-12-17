@@ -448,7 +448,7 @@ final class ICloudRulesTests: XCTestCase {
         )
         XCTAssertEqual(prompt, "在iCloud根目录中创建。不填名称则使用“未命名文件夹”。")
         XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName("Inbox"))
-        XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName("外部文稿"))
+        XCTAssertTrue(FileTreeCreateRules.isValidAppRootFolderName("外部文稿"))
 
         XCTAssertTrue(ICloudWorkspaceRules.isGitInsideICloud(hasGitDirectory: true, isInICloud: true))
         XCTAssertFalse(ICloudWorkspaceRules.isGitInsideICloud(hasGitDirectory: true, isInICloud: false))
@@ -567,8 +567,12 @@ final class ICloudRulesTests: XCTestCase {
             ),
             "iCloud:新草稿.md"
         )
-        // 外部文稿绝不建议新建
-        XCTAssertNil(
+        // 同名的普通本地文件夹和外部挂载目录都允许新建
+        XCTAssertEqual(
+            LocalLinkMatch.resolve("new.md", from: "外部文稿/a.md", files: [], folders: ["外部文稿"]),
+            .missing(suggestedPath: "外部文稿/new.md")
+        )
+        XCTAssertEqual(
             PathResolver.suggestedNewDocumentPath(
                 from: "new.md",
                 currentDocument: "Device:外部文稿/a.md",
@@ -577,11 +581,12 @@ final class ICloudRulesTests: XCTestCase {
                 documents: ["Device:外部文稿/a.md"],
                 folders: ["斟酌笔记", "Device:外部文稿"],
                 workspaceScopes: ["斟酌笔记": .workspace, "Device:外部文稿": .device]
-            )
+            ),
+            "Device:外部文稿/new.md"
         )
         // 根目录附件名禁用保留名与规范化 NFC
         XCTAssertNil(AssetFolderRules.validatedFolderName("Inbox", forbiddingReservedRootNames: true))
-        XCTAssertNil(AssetFolderRules.validatedFolderName("外部文稿", forbiddingReservedRootNames: true))
+        XCTAssertEqual(AssetFolderRules.validatedFolderName("外部文稿", forbiddingReservedRootNames: true), "外部文稿")
         XCTAssertEqual(AssetFolderRules.validatedFolderName("assets", forbiddingReservedRootNames: true), "assets")
     }
 

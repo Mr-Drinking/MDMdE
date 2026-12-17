@@ -744,8 +744,8 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(ClipboardModule.pasteTypes(of: [.pdf]), content)
     }
 
-    /// 粘贴代理本身照这个分流走：纯文字当场交给系统；「文件」里拷来的 .json 走附件那条路
-    /// （这篇文稿不让加附件，所以弹提示、不插内容），不当文字交给系统
+    /// 粘贴代理本身照这个分流走：纯文字当场交给系统；「文件」里拷来的 .json 走附件那条路，
+    /// 保存原始字节并返回链接，不当文字交给系统
     func testPasteDelegateSendsTextFileFromFilesToAttachmentPath() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
@@ -756,9 +756,12 @@ final class EditorInteractionTests: XCTestCase {
             editor.teardown()
             window.isHidden = true
         }
-        var toasts: [String] = []
-        editor.onShowToast = { toasts.append($0) }
-        editor.attachmentBlockedMessage = { "这篇文稿不能加附件" }
+        var savedData: Data?
+        editor.onSaveAttachment = { url, name, _ in
+            savedData = try? Data(contentsOf: url)
+            XCTAssertEqual(name, "例子.json")
+            return SavedAttachment(linkPath: "assets/例子.json", fileName: "例子.json")
+        }
         let tv = editor.textView
         XCTAssertTrue(tv.isEditable)
         let clipboard = try XCTUnwrap(tv.pasteDelegate as? ClipboardModule)
@@ -767,12 +770,14 @@ final class EditorInteractionTests: XCTestCase {
         clipboard.textPasteConfigurationSupporting(tv, transform: text)
         XCTAssertEqual(text.results, [.default])
 
-        let json = StubPasteItem(types: [.json, .fileURL, .url])
+        let payload = Data("{}".utf8)
+        let json = StubPasteItem(types: [.json, .fileURL, .url], data: payload)
+        json.itemProvider.suggestedName = "例子.json"
         clipboard.textPasteConfigurationSupporting(tv, transform: json)
         XCTAssertEqual(json.results, [], "附件要先读内容，不会当场给结果")
         try await waitUntil { !json.results.isEmpty }
-        XCTAssertEqual(json.results, [.none])
-        XCTAssertEqual(toasts, ["这篇文稿不能加附件"])
+        XCTAssertEqual(json.results, [.string])
+        XCTAssertEqual(savedData, payload)
     }
 
     private func waitUntil(timeout: TimeInterval = 3, condition: @escaping () -> Bool) async throws {
@@ -835,11 +840,11 @@ private final class StubPasteItem: NSObject, UITextPasteItem {
     let defaultAttributes: [NSAttributedString.Key: Any] = [:]
     private(set) var results: [Result] = []
 
-    init(types: [UTType]) {
+    init(types: [UTType], data: Data = Data()) {
         let provider = NSItemProvider()
         for type in types {
             provider.registerDataRepresentation(for: type, visibility: .all) { completion in
-                completion(Data(), nil)
+                completion(data, nil)
                 return nil
             }
         }

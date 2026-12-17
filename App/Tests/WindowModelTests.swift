@@ -152,7 +152,7 @@ final class WindowModelTests: XCTestCase {
         // 拷贝要先等存盘、下载，记进剪贴板是异步的
         app.win.copyFileTreeItem(doc)
         try await waitUntil { app.win.fileClipboard == FileClipboardItem(operation: .copy, path: doc) }
-        XCTAssertEqual(UIPasteboard.general.url, app.store.transferURL(for: doc), "同时按系统的习惯把文件地址放进系统剪贴板")
+        XCTAssertEqual(UIPasteboard.general.url, app.store.url(for: doc), "同时按系统的习惯把文件地址放进系统剪贴板")
 
         app.win.pasteFileTreeItem(intoFolder: dest)
         let copied = "\(dest)/\(WorkspacePath.name(of: doc))"
@@ -384,7 +384,105 @@ final class WindowModelTests: XCTestCase {
         XCTAssertNil(legacy.recentlyClosed)
     }
 
-    /// 旧版本存下的路径（「外部文稿」没有 `Device:` 前缀、根目录的文稿挂在「斟酌（根目录）」下面）恢复时换成现在的写法。
+    func testLegacyExternalCopiesMigrateTogetherAndMissingReferencesStayOnlyInFavorites() throws {
+        let env = try makeEnvironment()
+        let existing = "外部文稿/旧稿.md"
+        let legacy = "Device:" + existing
+        let missing = "Device:外部文稿/丢失.md"
+        let file = env.documents.appending(path: existing)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("旧稿正文".utf8).write(to: file)
+        // 上一版还保存着可以解析的单文件书签，升级时也不能重新打开工作区外的原件。
+        let outside = env.documents.deletingLastPathComponent().appending(path: "丢失.md")
+        try Data("外部原件".utf8).write(to: outside)
+        let bookmark = try outside.bookmarkData(options: .minimalBookmark)
+        let oldRecord = [missing: ["lastKnownPath": outside.path, "bookmarkData": bookmark.base64EncodedString()]]
+        env.defaults.set(try JSONEncoder().encode(oldRecord), forKey: "mdmde_standaloneFileBookmarks_v1")
+        let tab = BrowserTab(page: .document(legacy))
+        let gone = BrowserTab(page: .document(missing))
+        try save(SavedTabsMirror(tabs: [tab, gone], selectedID: tab.id, recentlyClosed: [tab, gone]), in: env)
+        env.defaults.set([legacy, missing, existing], forKey: "mdmde_favorites_v1")
+        env.defaults.set([legacy, missing], forKey: "mdmde_recentDocuments_v1")
+        let viewport = SavedViewportSnapshot(caretOffset: 2, scrollY: 42)
+        let key = "mdmde_viewportSnapshots_v1"
+        env.defaults.set(try JSONEncoder().encode([legacy: viewport]), forKey: key)
+
+        let app = launch(env, primary: true)
+        XCTAssertEqual(app.win.currentDocument, existing)
+        XCTAssertEqual(app.win.tabs.last?.currentPage, .startPage)
+        XCTAssertEqual(app.win.recentlyClosed.compactMap(\.documentPath), [existing])
+        XCTAssertEqual(app.shared.favorites, [existing, missing])
+        XCTAssertEqual(app.win.favoriteStatus(of: missing), .missing)
+        XCTAssertNil(app.store.url(for: missing))
+        XCTAssertEqual(try String(contentsOf: outside, encoding: .utf8), "外部原件")
+        XCTAssertEqual(app.shared.recent, [existing])
+        XCTAssertEqual(app.store.displayPath(of: existing), "Workspace/外部文稿/旧稿.md")
+        XCTAssertTrue(app.win.canAddItems(in: "外部文稿"))
+        XCTAssertNotNil(app.store.assetFolderSetting(forDocument: existing))
+        let data = try XCTUnwrap(env.defaults.data(forKey: key))
+        XCTAssertEqual(try JSONDecoder().decode([String: SavedViewportSnapshot].self, from: data), [existing: viewport])
+        XCTAssertEqual(try Data(contentsOf: file), Data("旧稿正文".utf8))
+        XCTAssertEqual(env.defaults.stringArray(forKey: "mdmde_favorites_v1"), [existing, missing])
+        XCTAssertEqual(env.defaults.stringArray(forKey: "mdmde_recentDocuments_v1"), [existing])
+    }
+
+    func testColdInboxAndOpenURLImportOnceIntoPreferredCloudRoot() async throws {
+        let env = try makeEnvironment()
+        env.defaults.set(DefaultCreateLocation.iCloud.rawValue, forKey: "mdmde_defaultCreateLocation_v1")
+        let cloud = env.documents.deletingLastPathComponent().appending(path: "云")
+        let inbox = env.documents.appending(path: "Inbox")
+        let fm = FileManager.default
+        try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+        try fm.createDirectory(at: cloud, withIntermediateDirectories: true)
+        let item = inbox.appending(path: "交来的.md")
+        try Data("交来的".utf8).write(to: item)
+        try Data("上次留下的".utf8).write(to: inbox.appending(path: "残留.md"))
+        let store = WorkspaceStore(defaults: env.defaults, documentsDirectoryURL: env.documents, iCloudDocumentsDirectoryURL: cloud)
+        let shared = SharedAppStore(store: store, defaults: env.defaults)
+        let win = WindowModel(shared: shared, isPrimaryWindow: true)
+        win.openIncomingFile(item)
+        try await waitUntil { win.tabs.compactMap(\.documentPath).count == 2 || win.pendingErrorAlert != nil }
+        XCTAssertNil(win.pendingErrorAlert)
+        XCTAssertEqual(Set(win.tabs.compactMap(\.documentPath)), ["iCloud:交来的.md", "iCloud:残留.md"])
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: cloud.path).sorted(), ["交来的.md", "残留.md"].sorted())
+        XCTAssertEqual(try String(contentsOf: cloud.appending(path: "交来的.md"), encoding: .utf8), "交来的")
+        XCTAssertFalse(fm.fileExists(atPath: inbox.path))
+
+        // 有时系统回调晚于启动接管。原路径已被清理时，不应再报一次打开失败。
+        win.openIncomingFile(item)
+        await store.rescanAllWorkspacesAsync()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(win.pendingErrorAlert)
+
+        // 同一路径又收到一份新拷贝，仍然要导入。
+        try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+        try Data("另一份".utf8).write(to: item)
+        win.openIncomingFile(item)
+        try await waitUntil { win.currentDocument == "iCloud:交来的 2.md" }
+        XCTAssertEqual(try String(contentsOf: cloud.appending(path: "交来的 2.md"), encoding: .utf8), "另一份")
+    }
+
+    func testSingleFileImportFollowsToolbarAndNeverMovesOriginal() async throws {
+        let env = try makeEnvironment()
+        let (store, shared, win) = try launchWithICloud(env)
+        let cloud = try XCTUnwrap(store.iCloudDocumentsDirectoryURL)
+        try FileManager.default.createDirectory(at: cloud.appending(path: folder), withIntermediateDirectories: true)
+        shared.defaultCreateLocation = .iCloud
+        let original = env.documents.deletingLastPathComponent().appending(path: ".稿.md")
+        try Data("外部原件".utf8).write(to: original)
+        win.requestImportDocument()
+        let request = try XCTUnwrap(win.fileImporterRequest)
+        XCTAssertFalse(request.allowsMultipleSelection)
+        win.handleFileImporterResult(.success([original]), request: request)
+        let path = "iCloud:斟酌笔记/稿.md"
+        try await waitUntil { win.currentDocument != nil || win.pendingErrorAlert != nil }
+        XCTAssertEqual(win.currentDocument, path)
+        XCTAssertTrue(store.isFile(path))
+        XCTAssertTrue(store.workspaces(in: .device).isEmpty)
+        XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "外部原件")
+    }
+
+    /// 旧根目录路径恢复时换成现在的写法，缺失的单文件引用按找不到处理。
     func testRestoreMigratesLegacyPathsInHistoryForwardStackAndRecentlyClosed() async throws {
         let env = try makeEnvironment()
         let seed = launch(env, primary: false)
@@ -392,8 +490,7 @@ final class WindowModelTests: XCTestCase {
         let inFolder = try await seed.store.createDocument(in: folder, named: "甲")
         XCTAssertEqual(loose, "散文稿.md")
         let legacyLoose = "斟酌（根目录）/散文稿.md"
-        let legacyExternal = "\(WorkspaceStore.standaloneFolderName)/不在了.md"
-        let migratedExternal = "\(WorkspaceStore.standaloneWorkspaceName)/不在了.md"
+        let legacyExternal = "Device:外部文稿/不在了.md"
 
         let tab = BrowserTab(
             historyEntries: [
@@ -413,9 +510,9 @@ final class WindowModelTests: XCTestCase {
         try save(SavedTabsMirror(tabs: [tab], selectedID: tab.id, recentlyClosed: [closedLoose, closedGone]), in: env)
 
         let restored = launch(env, primary: true)
-        let expectedTab = replacing(tab, entries: [entry(.document(loose), .preview), entry(.startPage), entry(.document(inFolder), .split)], forward: [loose, migratedExternal, inFolder])
+        let expectedTab = replacing(tab, entries: [entry(.document(loose), .preview), entry(.startPage), entry(.document(inFolder), .split)], forward: [loose, legacyExternal, inFolder])
         XCTAssertEqual(restored.win.tabs, [expectedTab], "记录里的路径换成现在的写法，找不到的文稿换成起始页；「前进」栈只换写法")
-        let expectedClosed = replacing(closedLoose, entries: [entry(.document(migratedExternal)), entry(.document(loose), .preview)], forward: [migratedExternal])
+        let expectedClosed = replacing(closedLoose, entries: [entry(.document(legacyExternal)), entry(.document(loose), .preview)], forward: [legacyExternal])
         XCTAssertEqual(restored.win.recentlyClosed, [expectedClosed], "「最近关闭」里的记录只换写法，停在找不到的文稿上的整条去掉")
         let toast = try XCTUnwrap(restored.win.toastMessage)
         XCTAssertTrue(toast.contains("不在了.md"), toast)

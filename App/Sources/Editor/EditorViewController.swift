@@ -76,8 +76,6 @@ final class EditorViewController: UIViewController,
     var onShowToast: ((String) -> Void)?
     /// 把粘贴或拖入的原件挪进附件文件夹（参数：临时目录里的原件、原文件名、种类）
     var onSaveAttachment: ((URL, String?, AttachmentMarkup.Kind) async -> SavedAttachment?)?
-    /// 这篇不能加图片和其他文件时的提示（外部文稿），能加时为 nil
-    var attachmentBlockedMessage: (() -> String?)?
     /// 粘贴或拖入图片的保存格式（全局设置，默认原图）
     var imagePasteFormat: (() -> ImagePasteFormat)?
     var onTopLineChanged: ((Double) -> Void)?
@@ -221,7 +219,6 @@ final class EditorViewController: UIViewController,
             onDidProgrammaticEdit: { [weak self] in self?.handleTextDidChange() },
             onShowToast: { [weak self] msg in self?.onShowToast?(msg) },
             onSaveAttachment: { [weak self] url, name, kind in await self?.onSaveAttachment?(url, name, kind) },
-            attachmentBlockedMessage: { [weak self] in self?.attachmentBlockedMessage?() },
             imagePasteFormat: { [weak self] in self?.imagePasteFormat?() ?? .original }
         )
         linkActionModule = LinkActionModule(
@@ -606,7 +603,6 @@ final class EditorViewController: UIViewController,
         onOpenLink = nil
         onShowToast = nil
         onSaveAttachment = nil
-        attachmentBlockedMessage = nil
         imagePasteFormat = nil
         onTopLineChanged = nil
         onUserInteraction = nil

@@ -34,7 +34,6 @@ extension WorkspaceStore {
 
     nonisolated static func buildSnapshot(
         workspaces: [WorkspaceRecord],
-        standaloneFiles: [String: URL],
         documentsDirectoryURL: URL,
         iCloudDocumentsDirectoryURL: URL?
     ) -> ScanSnapshot {
@@ -43,22 +42,6 @@ extension WorkspaceStore {
         snap.iCloudDocumentsDirectoryURL = iCloudDocumentsDirectoryURL
         for ws in workspaces {
             snap.folders.insert(ws.name)
-            if ws.origin == .externalSingleFiles {
-                // 真文件夹里的拷贝照常扫描，原地打开的引用并进同一层；同名时引用优先（登记引用时已避开重名）
-                if let rootURL = ws.rootURL {
-                    snap.urlByLogicalPath[ws.name] = rootURL
-                    scanDirectory(at: rootURL, logicalFolder: ws.name, includeSubdirectories: true, isICloud: false, into: &snap)
-                }
-                var children = snap.childPaths[ws.name] ?? []
-                for (path, url) in standaloneFiles.sorted(by: { $0.key < $1.key }) {
-                    if !children.contains(path) { children.append(path) }
-                    snap.folders.remove(path)
-                    snap.files.insert(path)
-                    snap.urlByLogicalPath[path] = url
-                }
-                snap.childPaths[ws.name] = children
-                continue
-            }
             guard let rootURL = ws.rootURL, !ws.bookmarkNeedsReauth else { continue }
             let access = SecurityScopedFileAccess(rootURL)
             defer { withExtendedLifetime(access) {} }

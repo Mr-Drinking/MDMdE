@@ -212,7 +212,7 @@ extension WindowModel {
     func pruneStaleRecentlyClosed() {
         recentlyClosed.removeAll { tab in
             guard let p = tab.documentPath else { return true }
-            return !(store.isFile(p) || store.workspaceNeedsReauth(forPath: p) || store.standaloneFileNeedsReauth(at: p))
+            return !(store.isFile(p) || store.workspaceNeedsReauth(forPath: p))
         }
     }
 
@@ -253,7 +253,7 @@ extension WindowModel {
         let selectedID: UUID
         /// nil：存下来的记录里没有这一项（旧版本存的），窗口里的「最近关闭」不动。
         let recentlyClosed: [BrowserTab]?
-        /// 有文稿找不到了、有外部文稿要重新授权时给用户看的提示。
+        /// 找不到文稿时给用户看的提示。
         let notice: String?
     }
 
@@ -266,16 +266,11 @@ extension WindowModel {
         else { return nil }
 
         var missingNames: [String] = []
-        var standaloneReauthNames: Set<String> = []
         let cleaned = saved.tabs.map { tab -> BrowserTab in
             var copy = tab
             copy.rewriteDocumentPaths { store.migrateLegacyLogicalPath($0) }
             // 「前进」栈只换写法，里面找不到的路径留着，到用的时候再看（`tapForward`）
             copy.replaceDocumentsWithStartPage { p in
-                if store.standaloneFileNeedsReauth(at: p) {
-                    standaloneReauthNames.insert(WorkspacePath.name(of: p))
-                    return false
-                }
                 if store.isFile(p) || store.workspaceNeedsReauth(forPath: p) || store.isPossiblyPendingICloudPath(p) {
                     return false
                 }
@@ -300,26 +295,21 @@ extension WindowModel {
                 guard let p = copy.documentPath else { return nil }
                 let valid = store.isFile(p)
                     || store.workspaceNeedsReauth(forPath: p)
-                    || store.standaloneFileNeedsReauth(at: p)
                     || store.isPossiblyPendingICloudPath(p)
                 return valid ? copy : nil
             }
         }
 
-        var messages: [String] = []
+        var notice: String?
         if !missingNames.isEmpty {
             let uniqueMissing = Array(Set(missingNames)).sorted()
-            messages.append("上次打开的文稿已移动或删除：\(uniqueMissing.prefix(2).joined(separator: "、"))。")
-        }
-        if !standaloneReauthNames.isEmpty {
-            let names = standaloneReauthNames.sorted().prefix(2).joined(separator: "、")
-            messages.append("请从“文件”App重新打开外部文稿：\(names)。")
+            notice = "上次打开的文稿已移动或删除：\(uniqueMissing.prefix(2).joined(separator: "、"))。"
         }
         return SavedTabs(
             tabs: cleaned,
             selectedID: selectedID,
             recentlyClosed: recentlyClosed,
-            notice: messages.isEmpty ? nil : messages.joined(separator: "\n")
+            notice: notice
         )
     }
 }

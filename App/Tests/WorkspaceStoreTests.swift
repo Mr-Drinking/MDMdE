@@ -158,7 +158,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertTrue(store.isRootLooseFile(createdDoc))
         XCTAssertTrue(store.rootLooseFiles(in: .workspace).contains(createdDoc))
 
-        for invalid in ["Inbox", WorkspaceStore.standaloneFolderName, ".hidden", "a/b"] {
+        for invalid in ["Inbox", ".hidden", "a/b"] {
             do {
                 _ = try await store.createFolder(at: .appDocumentsRoot, named: invalid)
                 XCTFail("根目录不允许创建「\(invalid)」")
@@ -266,7 +266,7 @@ final class WorkspaceStoreTests: XCTestCase {
                 } catch let error as CocoaError { XCTAssertEqual(error.code, .fileWriteInvalidFileName) }
             }
         }
-        for name in ["inbox", "INBOX", "外部文稿"] {
+        for name in ["inbox", "INBOX"] {
             do {
                 _ = try await store.createFolder(at: .appDocumentsRoot, named: name)
                 XCTFail("不能以保留名创建根文件夹：\(name)")
@@ -351,7 +351,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let second = try await open(sibling, in: model)
         first.applyExternalBatchReplacement("应保存")
         second.applyExternalBatchReplacement("无关改动")
-        let url = try XCTUnwrap(store.transferURL(for: root))
+        let url = try XCTUnwrap(store.url(for: root))
         try await model.prepareForTransfer(root, expectedURL: url)
         XCTAssertEqual(store.readTextFromDisk(at: path), "应保存\n")
         let siblingURL = try XCTUnwrap(store.url(for: sibling))
@@ -391,25 +391,18 @@ final class WorkspaceStoreTests: XCTestCase {
         _ = await session.closeDocument()
     }
 
-    func testCombinedExternalDocumentsGroupCannotTransferOnlyItsCopies() async throws {
+    func testFormerCollectionNameAllowsNormalFolderOperations() async throws {
         let model = try makeWindow()
         let store = model.store
-        let root = WorkspaceStore.standaloneWorkspaceName
-        let folder = store.externalDocumentsFolderURL
-        let original = store.documentsDirectoryURL.deletingLastPathComponent().appending(path: "原件.md")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try Data("副本".utf8).write(to: folder.appending(path: "副本.md"))
-        try Data("原件".utf8).write(to: original)
-        let path = try await store.registerExternalSingleFile(url: original)
-        XCTAssertNil(store.transferURL(for: root))
-        XCTAssertNotNil(store.transferURL(for: path))
-        XCTAssertNotNil(store.transferURL(for: root + "/副本.md"))
-        let session = try await open(path, in: model)
-        session.applyExternalBatchReplacement("改动")
-        model.shareFileTreeItem(root)
-        XCTAssertFalse(model.isPresentingShareSheet)
-        XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "原件")
-        _ = await session.closeDocument()
+        let root = try await store.createFolder(at: .appDocumentsRoot, named: "外部文稿")
+        XCTAssertTrue(model.canAddItems(in: root))
+        let doc = try await store.createDocument(in: root, named: "新稿")
+        XCTAssertEqual(doc, "外部文稿/新稿.md")
+        XCTAssertNotNil(store.url(for: root))
+        let moved = try await store.rename(path: root, to: "归档")
+        let restored = try await store.rename(path: moved, to: "外部文稿")
+        XCTAssertEqual(restored, root)
+        XCTAssertTrue(store.isFile(doc))
     }
 
     func testShareDismissalIsIdempotentAndHandlesLostPresenter() {
@@ -586,7 +579,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertTrue(store.isFile(docB))
     }
 
-    func testReceiveIncomingFileInsideLocalDocumentsDoesNotStealToExternalDocs() async throws {
+    func testReceiveIncomingFileInsideLocalDocumentsOpensInPlace() async throws {
         let store = try makeWindow().store
         let notesDir = store.documentsDirectoryURL.appending(path: WorkspaceStore.defaultWorkspaceName, directoryHint: .isDirectory)
         // 直接在磁盘新建（不先调用 rescan），模拟外部写入后立即传入 openURL
@@ -595,8 +588,8 @@ final class WorkspaceStoreTests: XCTestCase {
 
         let path = try await store.receiveIncomingFile(url: freshFile)
         XCTAssertEqual(path, "\(WorkspaceStore.defaultWorkspaceName)/未扫描新稿.md")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: freshFile.path), "原文件必须留在本地工作区，不得被挪进外部文稿")
-        XCTAssertFalse(store.isInExternalDocuments(path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: freshFile.path), "原文件必须留在本地工作区")
+        XCTAssertTrue(WorkspaceStore.sameFile(try XCTUnwrap(store.url(for: path)), freshFile))
     }
 
     func testMountExternalFolderHandlesNestedLocalDocumentsAndEmptyICloudContainer() async throws {
@@ -648,12 +641,12 @@ final class WorkspaceStoreTests: XCTestCase {
         try Data("*.xcuserstate\n".utf8).write(to: gitignore)
 
         let path = try await store.receiveIncomingFile(url: gitignore)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: gitignore.path), "Documents 内未被索引的隐藏文件绝不能被挪进外部文稿")
-        XCTAssertTrue(store.isStandaloneFile(at: path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: gitignore.path))
+        XCTAssertEqual(path, "斟酌笔记/gitignore")
+        XCTAssertTrue(store.isFile(path))
     }
 
-    /// 修复重构计划 2B：系统交来的文件只有 `Documents/Inbox` 和临时目录里的拷贝才挪进「外部文稿」。
-    /// 沙盒里别的目录（`Library/Caches` 等）里的文件按原地打开登记，原件留在原处。
+    /// 缓存、临时文件保留来源，只有系统收件箱里的拷贝成功后才移除。
     func testReceiveIncomingCacheFileIsNotMoved() async throws {
         let store = try makeWindow().store
         let fm = FileManager.default
@@ -670,17 +663,14 @@ final class WorkspaceStoreTests: XCTestCase {
         try Data("# 缓存\n".utf8).write(to: cached)
         let cachedPath = try await store.receiveIncomingFile(url: cached)
         XCTAssertTrue(fm.fileExists(atPath: cached.path), "Library/Caches 里的文件不是系统转交的拷贝，不能挪走")
-        XCTAssertTrue(store.isStandaloneFile(at: cachedPath), "按原地打开的外部文稿登记")
-        XCTAssertTrue(store.isInExternalDocuments(cachedPath))
+        XCTAssertEqual(cachedPath, "斟酌笔记/缓存里的稿.md")
 
-        // 临时目录里系统转交的拷贝（「用斟酌打开」）照旧挪进「外部文稿」
         let handedOver = handOverFolder.appending(path: "交来的稿.md")
         try Data("# 交来\n".utf8).write(to: handedOver)
         let handedPath = try await store.receiveIncomingFile(url: handedOver)
-        XCTAssertFalse(fm.fileExists(atPath: handedOver.path), "临时目录里的拷贝要挪进「外部文稿」")
-        XCTAssertFalse(store.isStandaloneFile(at: handedPath))
+        XCTAssertTrue(fm.fileExists(atPath: handedOver.path))
         XCTAssertTrue(store.isFile(handedPath))
-        XCTAssertEqual(handedPath, "\(WorkspaceStore.standaloneWorkspaceName)/交来的稿.md")
+        XCTAssertEqual(handedPath, "斟酌笔记/交来的稿.md")
 
         // Documents/Inbox 里的同样挪走
         let inbox = store.documentsDirectoryURL.appending(path: "Inbox", directoryHint: .isDirectory)
@@ -689,28 +679,13 @@ final class WorkspaceStoreTests: XCTestCase {
         try Data("# 收件箱\n".utf8).write(to: inboxCopy)
         let inboxPath = try await store.receiveIncomingFile(url: inboxCopy)
         XCTAssertFalse(fm.fileExists(atPath: inboxCopy.path))
-        XCTAssertEqual(inboxPath, "\(WorkspaceStore.standaloneWorkspaceName)/收件箱的稿.md")
+        XCTAssertEqual(inboxPath, "斟酌笔记/收件箱的稿.md")
+        XCTAssertFalse(fm.fileExists(atPath: inbox.path))
     }
 
-    func testStandaloneFileRenameIsRejectedAndReservedRootFileNamesAreBlocked() async throws {
+    func testReservedRootFileNamesAreBlocked() async throws {
         let store = try makeWindow().store
-        let externalDir = URL.temporaryDirectory.appending(path: "mdmde.standalone.\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: externalDir, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: externalDir) }
-        let extFile = externalDir.appending(path: "note.md")
-        try Data("# 外部原件\n".utf8).write(to: extFile)
-
-        let standalonePath = try await store.registerExternalSingleFile(url: extFile)
-        XCTAssertTrue(store.isStandaloneFile(at: standalonePath))
-        do {
-            _ = try await store.rename(path: standalonePath, to: "renamed.md")
-            XCTFail("原地打开的外部单文件不允许在 App 内重命名")
-        } catch let err as CocoaError {
-            XCTAssertEqual(err.code, .fileWriteNoPermission)
-        }
-
-        // 根目录散文稿不得创建或改名为保留目录名（Inbox / 外部文稿）
-        for reserved in ["Inbox", "inbox", "外部文稿"] {
+        for reserved in ["Inbox", "inbox"] {
             do {
                 _ = try await store.createDocumentAtFullLogicalPath(reserved)
                 XCTFail("根目录散文稿不应允许保留名 \(reserved)")
@@ -719,7 +694,7 @@ final class WorkspaceStoreTests: XCTestCase {
             }
         }
         let loose = try await store.createDocument(at: .appDocumentsRoot, named: "散稿.md")
-        for reserved in ["Inbox", "外部文稿"] {
+        for reserved in ["Inbox", "INBOX"] {
             do {
                 _ = try await store.rename(path: loose, to: reserved)
                 XCTFail("根目录散文稿不应允许改名为保留名 \(reserved)")

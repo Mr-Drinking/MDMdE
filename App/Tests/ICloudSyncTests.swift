@@ -109,7 +109,7 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertEqual(store.displayPath(of: "iCloud:草稿.md"), "iCloud/草稿.md")
         XCTAssertEqual(store.displayParent(of: "iCloud:草稿.md"), "iCloud")
 
-        // 挂载一个工作区外的本机 Git 文件夹和一个外部单文件：独立归属「我的iPhone」（内部作用域 Device:，显示前缀 iPhone/）
+        // 挂载一个工作区外的本机 Git 文件夹：独立归属「我的iPhone」（内部作用域 Device:，显示前缀 iPhone/）
         let externalRepo = env.root.appending(path: "ExternalRepo", directoryHint: .isDirectory)
         try fm.createDirectory(at: externalRepo.appending(path: ".git", directoryHint: .isDirectory), withIntermediateDirectories: true)
         try Data("# External\n".utf8).write(to: externalRepo.appending(path: "GUIDE.md"))
@@ -118,16 +118,10 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertTrue(WorkspacePath.isDeviceScopePath(mountedExternal.name))
         XCTAssertTrue(mountedExternal.isGitRepository)
 
-        let externalSingle = env.root.appending(path: "单稿.md")
-        try Data("# 单稿\n".utf8).write(to: externalSingle)
-        let standalonePath = try await store.registerExternalSingleFile(url: externalSingle)
-        let standaloneWS = try XCTUnwrap(store.workspace(named: WorkspaceStore.standaloneWorkspaceName))
-        XCTAssertEqual(standaloneWS.section, .device)
-
         XCTAssertTrue(store.isFile("iCloud:日记/今天.md"))
         XCTAssertTrue(store.isFile("iCloud:草稿.md"))
 
-        // 统一展示路径：本地工作区为 Workspace/，iCloud工作区为 iCloud/，外部文件夹与外部文稿为 iPhone/（iPad 上为 iPad/）
+        // 统一展示路径：本地工作区为 Workspace/，iCloud工作区为 iCloud/，外部文件夹为 iPhone/（iPad 上为 iPad/）
         XCTAssertEqual(store.displayPath(of: "日记"), "Workspace/日记")
         XCTAssertEqual(store.displayPath(of: "代码/README.md"), "Workspace/代码/README.md")
         XCTAssertEqual(store.displayPath(of: "iCloud:日记/今天.md"), "iCloud/日记/今天.md")
@@ -135,7 +129,6 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertEqual(store.displayParent(of: "iCloud:日记"), "iCloud")
         XCTAssertEqual(store.displayPath(of: "\(mountedExternal.name)/GUIDE.md"), "iPhone/ExternalRepo/GUIDE.md")
         XCTAssertEqual(store.displayParent(of: mountedExternal.name), "iPhone")
-        XCTAssertEqual(store.displayPath(of: standalonePath), "iPhone/外部文稿/单稿.md")
 
         // 拷贝路径设置：相对路径 vs 绝对路径；地址栏胶囊显示相对路径，点进去编辑显示绝对路径
         let shared = SharedAppStore(store: store, defaults: env.defaults)
@@ -889,7 +882,7 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertTrue(store.canRequestDownload(for: "iCloud:随笔/归档"))
     }
 
-    func testExternalICloudFolderAndSingleFileRejectedWhileImportDownloadsPlaceholders() async throws {
+    func testExternalICloudFolderRejectedWhileSingleFileImportDownloadsPlaceholders() async throws {
         let env = try makeIsolatedDirectories()
         let fm = FileManager.default
         let externalCloudDrive = env.root.appending(path: "Library/Mobile Documents/com~apple~CloudDocs/其他笔记", directoryHint: .isDirectory)
@@ -924,29 +917,16 @@ final class ICloudSyncTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("iCloud云盘 › 斟酌"))
         }
 
-        // 2. 原地打开外部 iCloud 单文件（含 `.icloud` 占位符）同样被拒绝
-        do {
-            _ = try await store.registerExternalSingleFile(url: externalCloudFile)
-            XCTFail("外部 iCloud 单文件不应允许原地打开")
-        } catch let error as ExternalICloudNotAllowedError {
-            XCTAssertEqual(error, .file)
-            XCTAssertTrue(error.localizedDescription.contains("iCloud云盘 › 斟酌"))
-        }
-        do {
-            _ = try await store.receiveIncomingFile(url: externalCloudFile)
-            XCTFail("通过系统传入的外部 iCloud 单文件不应允许接入")
-        } catch let error as ExternalICloudNotAllowedError {
-            XCTAssertEqual(error, .file)
-        }
-
-        let strayPlaceholder = env.root.appending(path: ".外部占位.md.icloud")
+        // 2. 外部单文件一律拷贝，只有占位符时先下载内容
+        let importedCloud = try await store.receiveIncomingFile(url: externalCloudFile)
+        XCTAssertEqual(importedCloud, "斟酌笔记/漫游稿.md")
+        XCTAssertEqual(try String(contentsOf: externalCloudFile, encoding: .utf8), "# 外部云原件\n")
+        let strayPlaceholder = externalCloudDrive.appending(path: ".外部占位.md.icloud")
         try Data("p".utf8).write(to: strayPlaceholder)
-        do {
-            _ = try await store.registerExternalSingleFile(url: strayPlaceholder)
-            XCTFail("外部 .icloud 占位符单文件不应允许接入")
-        } catch let error as ExternalICloudNotAllowedError {
-            XCTAssertEqual(error, .file)
-        }
+        let downloaded = try await store.receiveIncomingFile(url: strayPlaceholder)
+        XCTAssertEqual(downloaded, "斟酌笔记/外部占位.md")
+        let downloadedURL = try XCTUnwrap(store.url(for: downloaded))
+        XCTAssertEqual(try String(contentsOf: downloadedURL, encoding: .utf8), "# 从云端导入正文\n")
 
         // 3. App 自己的 iCloud 容器里的目录与文稿照常放行并映射到 iCloud工作区
         let ownMounted = try await store.mountExternalFolder(url: ownICloudSubDir)
@@ -1314,7 +1294,7 @@ final class ICloudSyncTests: XCTestCase {
             XCTAssertEqual(error, .folder)
         }
         do {
-            _ = try await store.registerExternalSingleFile(url: ownFile)
+            _ = try await store.receiveIncomingFile(url: ownFile)
             XCTFail("关闭 iCloud 时打开自有容器文件应报 ICloudDriveDisabledError")
         } catch let error as ICloudDriveDisabledError {
             XCTAssertEqual(error, .file)

@@ -28,8 +28,6 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
     private let onShowToast: ((String) -> Void)?
     /// 把临时目录里的原件挪进附件文件夹（参数：原件、原文件名、种类）。
     private let onSaveAttachment: (URL, String?, AttachmentMarkup.Kind) async -> SavedAttachment?
-    /// 这篇文稿不能加图片和其他文件时的提示（外部文稿），能加时为 nil。在读内容之前先问，免得读不出来时给出不相干的提示。
-    private let attachmentBlockedMessage: () -> String?
     /// 粘贴或拖入图片的保存格式（全局设置）。
     private let imagePasteFormat: () -> ImagePasteFormat
     /// 仅在 UITextPasteDelegate 内部流转的标记，挂在第一张图片 `![](…)` 的 `]` 字符（单字符范围，不在首尾）上。
@@ -42,7 +40,6 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         onDidProgrammaticEdit: @escaping () -> Void,
         onShowToast: ((String) -> Void)?,
         onSaveAttachment: @escaping (URL, String?, AttachmentMarkup.Kind) async -> SavedAttachment?,
-        attachmentBlockedMessage: @escaping () -> String?,
         imagePasteFormat: @escaping () -> ImagePasteFormat = { .original }
     ) {
         self.textView = textView
@@ -50,7 +47,6 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         self.onDidProgrammaticEdit = onDidProgrammaticEdit
         self.onShowToast = onShowToast
         self.onSaveAttachment = onSaveAttachment
-        self.attachmentBlockedMessage = attachmentBlockedMessage
         self.imagePasteFormat = imagePasteFormat
         super.init()
     }
@@ -112,11 +108,6 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
                 return
             }
             guard let self, let tv = self.textView, tv.isEditable, tv.window != nil else {
-                item.setNoResult()
-                return
-            }
-            if let message = self.attachmentBlockedMessage() {
-                self.onShowToast?(message)
                 item.setNoResult()
                 return
             }

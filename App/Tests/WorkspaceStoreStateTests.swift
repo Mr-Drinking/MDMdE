@@ -2,9 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 修复重构计划 3D：拆 `WorkspaceStore.swift` 时改了写法的两组状态，拆之前先钉住它们现在的行为。
-//   · 根文件夹的 ID 和附件设置：改名以后跟着走，删掉以后清掉；
-//   · 原地打开的外部文稿的登记表：登记、重新登记、在外面被移走、移除引用，以及下次启动读回来。
+// 根文件夹的身份和附件设置，以及导入、改名、删除后的磁盘与索引。
 
 import MarkdownCore
 import XCTest
@@ -119,145 +117,92 @@ final class WorkspaceStoreStateTests: XCTestCase {
         XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(named: "iCloud:临时"))), .standard)
     }
 
-    // MARK: - 原地打开的外部文稿的登记表
-
-    func testRegisteringExternalFilesKeepsOneEntryPerFile() async throws {
+    func testRepeatedImportsLeaveOriginalAloneAndCanBeRenamedAndDeleted() async throws {
         let env = try makeEnvironment()
         let store = makeStore(env)
-        let first = try makeExternalFile(in: env, folder: "甲", name: "note.md")
-        let second = try makeExternalFile(in: env, folder: "乙", name: "note.md")
-        let group = WorkspaceStore.standaloneWorkspaceName
-
-        let firstPath = try await store.registerExternalSingleFile(url: first)
-        XCTAssertEqual(firstPath, "\(group)/note.md")
-        XCTAssertTrue(store.isStandaloneFile(at: firstPath))
-        XCTAssertTrue(store.isFile(firstPath))
-        XCTAssertFalse(store.standaloneFileNeedsReauth(at: firstPath))
-
-        // 同一个文件再打开一次，不多登记一条
-        let firstAgain = try await store.registerExternalSingleFile(url: first)
-        XCTAssertEqual(firstAgain, firstPath)
-        XCTAssertEqual(store.children(of: group), [firstPath])
-
-        // 另一个文件夹里的同名文件是另一篇，名字后面加序号
-        let secondPath = try await store.registerExternalSingleFile(url: second)
-        XCTAssertEqual(secondPath, "\(group)/note 2.md")
-        XCTAssertEqual(Set(store.children(of: group)), [firstPath, secondPath])
-        XCTAssertTrue(WorkspaceStore.sameFile(try XCTUnwrap(store.url(for: firstPath)), first))
-        XCTAssertTrue(WorkspaceStore.sameFile(try XCTUnwrap(store.url(for: secondPath)), second))
-
+        let original = try makeExternalFile(in: env, folder: "外面", name: "原稿.md")
+        let first = try await store.receiveIncomingFile(url: original)
+        let second = try await store.receiveIncomingFile(url: original)
+        XCTAssertEqual(first, "斟酌笔记/原稿.md")
+        XCTAssertEqual(second, "斟酌笔记/原稿 2.md")
+        XCTAssertEqual(store.assetFolderSetting(forDocument: first), .standard)
+        let renamed = try await store.rename(path: first, to: "改名.md")
+        let deleted = try await store.trashOrDelete(paths: [second])
+        XCTAssertEqual(deleted.deletedPaths, [second])
         let relaunched = makeStore(env)
-        for (path, url) in [(firstPath, first), (secondPath, second)] {
-            XCTAssertTrue(relaunched.isStandaloneFile(at: path))
-            XCTAssertTrue(relaunched.isFile(path))
-            XCTAssertFalse(relaunched.standaloneFileNeedsReauth(at: path))
-            XCTAssertTrue(WorkspaceStore.sameFile(try XCTUnwrap(relaunched.url(for: path)), url))
-        }
+        XCTAssertTrue(relaunched.isFile(renamed))
+        XCTAssertFalse(relaunched.isFile(second))
+        XCTAssertTrue(relaunched.workspaces(in: .device).isEmpty)
+        XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "# 原稿.md\n")
     }
 
-    func testReRegisteringUnavailableExternalFileMakesItUsableAgain() async throws {
-        let env = try makeEnvironment()
-        let original = try makeExternalFile(in: env, folder: "甲", name: "稿.md")
-        let path = try await makeStore(env).registerExternalSingleFile(url: original)
-
-        // 原件没了：下次启动时这一条还在，只是打不开，等用户重新选
-        try FileManager.default.removeItem(at: original)
-        let store = makeStore(env)
-        XCTAssertTrue(store.isStandaloneFile(at: path))
-        XCTAssertTrue(store.standaloneFileNeedsReauth(at: path))
-        XCTAssertFalse(store.isFile(path))
-        XCTAssertNil(store.url(for: path))
-
-        // 原处又有了这个文件，重新选它：还是原来那一条，能打开了
-        try Data("# 回来了\n".utf8).write(to: original)
-        let again = try await store.registerExternalSingleFile(url: original)
-        XCTAssertEqual(again, path)
-        XCTAssertFalse(store.standaloneFileNeedsReauth(at: path))
-        XCTAssertTrue(store.isFile(path))
-        XCTAssertEqual(store.children(of: WorkspaceStore.standaloneWorkspaceName), [path])
-
-        let relaunched = makeStore(env)
-        XCTAssertFalse(relaunched.standaloneFileNeedsReauth(at: path))
-        XCTAssertTrue(relaunched.isFile(path))
-    }
-
-    func testExternalMoveOfStandaloneFileMovesItsEntry() async throws {
+    func testRecoveryCannotFollowLocalDefaultFolderSymlinkIntoCloud() throws {
         let env = try makeEnvironment()
         let store = makeStore(env)
         let fm = FileManager.default
-        let group = WorkspaceStore.standaloneWorkspaceName
-        let original = try makeExternalFile(in: env, folder: "甲", name: "note.md")
-        let oldPath = try await store.registerExternalSingleFile(url: original)
-
-        let missing = await store.migrateStandaloneExternalMove(from: "\(group)/没登记过.md", to: original)
-        XCTAssertNil(missing, "没登记过的路径不迁移")
-
-        // 在「文件」App 里改了名、换了文件夹
-        let movedFolder = env.root.appending(path: "乙", directoryHint: .isDirectory)
-        try fm.createDirectory(at: movedFolder, withIntermediateDirectories: true)
-        let moved = movedFolder.appending(path: "改过名.md")
-        try fm.moveItem(at: original, to: moved)
-        let migrated = await store.migrateStandaloneExternalMove(from: oldPath, to: moved)
-        let newPath = try XCTUnwrap(migrated)
-        XCTAssertEqual(newPath, "\(group)/改过名.md")
-        XCTAssertFalse(store.isStandaloneFile(at: oldPath))
-        XCTAssertFalse(store.isFile(oldPath))
-        XCTAssertTrue(store.isStandaloneFile(at: newPath))
-        XCTAssertTrue(store.isFile(newPath))
-        XCTAssertFalse(store.standaloneFileNeedsReauth(at: newPath))
-        XCTAssertEqual(store.children(of: group), [newPath])
-        XCTAssertTrue(WorkspaceStore.sameFile(try XCTUnwrap(store.url(for: newPath)), moved))
-
-        // 只换了文件夹、名字没变：路径不变，地址换成新的
-        let movedAgain = env.root.appending(path: "丙", directoryHint: .isDirectory).appending(path: "改过名.md")
-        try fm.createDirectory(at: movedAgain.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try fm.moveItem(at: moved, to: movedAgain)
-        let samePath = await store.migrateStandaloneExternalMove(from: newPath, to: movedAgain)
-        XCTAssertEqual(samePath, newPath)
-        XCTAssertTrue(store.isStandaloneFile(at: newPath))
-        XCTAssertEqual(store.children(of: group), [newPath])
-        XCTAssertTrue(WorkspaceStore.sameFile(try XCTUnwrap(store.url(for: newPath)), movedAgain))
-
-        let relaunched = makeStore(env)
-        XCTAssertFalse(relaunched.isStandaloneFile(at: oldPath))
-        XCTAssertTrue(relaunched.isStandaloneFile(at: newPath))
-        XCTAssertFalse(relaunched.standaloneFileNeedsReauth(at: newPath))
-        XCTAssertEqual(relaunched.children(of: group), [newPath])
-        XCTAssertTrue(WorkspaceStore.sameFile(try XCTUnwrap(relaunched.url(for: newPath)), movedAgain))
+        try fm.removeItem(at: store.builtInRootURL)
+        try fm.createSymbolicLink(at: store.builtInRootURL, withDestinationURL: env.iCloudDocuments)
+        XCTAssertEqual(store.localCopyDestination.folder, env.documents)
+        XCTAssertEqual(store.localCopyDestination.name, "本地工作区")
     }
 
-    func testRemovingStandaloneFileDropsItsEntryAndLeavesTheOriginal() async throws {
+    func testInboxSourceSurvivesFailedImport() async throws {
         let env = try makeEnvironment()
-        // 「移除」原地打开的文稿不该动磁盘：真去删就让用例失败
-        let store = makeStore(env, trashItem: { url in
-            XCTFail("原地打开的外部文稿不能移到「最近删除」：\(url.lastPathComponent)")
-        })
-        let group = WorkspaceStore.standaloneWorkspaceName
-        let kept = try makeExternalFile(in: env, folder: "甲", name: "留着.md")
-        let removed = try makeExternalFile(in: env, folder: "甲", name: "移除.md")
-        let keptPath = try await store.registerExternalSingleFile(url: kept)
-        let removedPath = try await store.registerExternalSingleFile(url: removed)
-        XCTAssertEqual(Set(store.children(of: group)), [removedPath, keptPath])
+        let store = makeStore(env)
+        let fm = FileManager.default
+        let inbox = env.documents.appending(path: "Inbox")
+        try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let source = inbox.appending(path: "待导入.md")
+        try Data("待处理".utf8).write(to: source)
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: store.builtInRootURL.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: store.builtInRootURL.path) }
+        do {
+            _ = try await store.receiveIncomingFile(url: source)
+            XCTFail("只读目的目录不能导入")
+        } catch {
+            XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "待处理")
+            XCTAssertFalse(store.isFile("斟酌笔记/待导入.md"))
+        }
+    }
 
-        let result = try await store.trashOrDelete(paths: [removedPath])
-        XCTAssertEqual(result.deletedPaths, [removedPath])
-        XCTAssertEqual(result.needsPermanentConfirmation, [])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: removed.path), "只移除引用，原件留在原处")
-        XCTAssertFalse(store.isStandaloneFile(at: removedPath))
-        XCTAssertFalse(store.isFile(removedPath))
-        XCTAssertFalse(store.standaloneFileNeedsReauth(at: removedPath))
-        XCTAssertEqual(store.children(of: group), [keptPath])
+    func testImportThroughSymlinkDoesNotKeepWritingToOriginal() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        let original = try makeExternalFile(in: env, folder: "外面", name: "稿.md")
+        let link = env.root.appending(path: "链接.md")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: original)
+        let path = try await store.receiveIncomingFile(url: link)
+        let copy = try XCTUnwrap(store.url(for: path))
+        XCTAssertNotEqual(copy.resolvingSymlinksInPath(), original.resolvingSymlinksInPath())
+        XCTAssertEqual(try Data(contentsOf: copy), try Data(contentsOf: original))
+        try Data("只修改导入稿".utf8).write(to: copy)
+        XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "# 稿.md\n")
+    }
 
-        // 永久删除也一样只移除引用；最后一条移走以后「外部文稿」这一组不再列出来
-        let last = try await store.trashOrDelete(paths: [keptPath], permanently: true)
-        XCTAssertEqual(last.deletedPaths, [keptPath])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path))
-        XCTAssertNil(store.workspace(named: group))
+    func testIncomingFileInMountedFolderIsOpenedAfterRescan() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        let mounted = try await store.mountExternalFolder(
+            url: try makeExternalFile(in: env, folder: "外面", name: "旧稿.md").deletingLastPathComponent()
+        )
+        let fresh = try makeExternalFile(in: env, folder: "外面", name: "新稿.md")
+        let path = try await store.receiveIncomingFile(url: fresh, defaultLocation: .iCloud)
+        XCTAssertEqual(path, mounted.name + "/新稿.md")
+        XCTAssertTrue(WorkspaceStore.sameFile(try XCTUnwrap(store.url(for: path)), fresh))
+        XCTAssertFalse(store.isFile("iCloud:新稿.md"))
+        XCTAssertFalse(store.isFile("斟酌笔记/新稿.md"))
+    }
 
-        let relaunched = makeStore(env)
-        XCTAssertFalse(relaunched.isStandaloneFile(at: removedPath))
-        XCTAssertFalse(relaunched.isStandaloneFile(at: keptPath))
-        XCTAssertNil(relaunched.workspace(named: group))
+    func testIncomingFileFallsBackToLocalRootWhenCloudUnavailable() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        try FileManager.default.removeItem(at: store.builtInRootURL)
+        await store.updateICloudState(.unavailable(.notSignedIn))
+        let original = try makeExternalFile(in: env, folder: "外面", name: "稿.md")
+        let path = try await store.receiveIncomingFile(url: original, defaultLocation: .iCloud)
+        XCTAssertEqual(path, "稿.md")
+        XCTAssertTrue(store.isRootLooseFile(path))
+        XCTAssertFalse(store.hasDefaultWorkspace)
     }
 
     // MARK: - 辅助

@@ -12,7 +12,7 @@ nonisolated enum WorkspaceSection: String, CaseIterable, Identifiable, Codable, 
     case workspace
     /// 专属 iCloud 云盘容器工作区（`iCloud云盘 › 斟酌`，前缀 `iCloud/`）。
     case iCloud
-    /// 工作区外的本机文件夹与外部文稿（`打开文件夹…` 挂载的本机文件夹/外部 Git 仓库与 `外部文稿`，前缀 `iPhone/` 或 `iPad/`）。
+    /// 工作区外的本机文件夹（`打开文件夹…` 挂载的本机文件夹/外部 Git 仓库，前缀 `iPhone/` 或 `iPad/`）。
     case device
 
     var id: Self { self }
@@ -44,15 +44,9 @@ nonisolated enum WorkspaceSection: String, CaseIterable, Identifiable, Codable, 
 
 nonisolated enum ExternalICloudNotAllowedError: LocalizedError, Equatable {
     case folder
-    case file
 
     var errorDescription: String? {
-        switch self {
-        case .folder:
-            "不支持直接打开外部云盘文件夹。请将文件夹移入“iCloud云盘 › 斟酌”或本机后编辑。"
-        case .file:
-            "不支持直接打开外部云盘文稿。请将文稿移入“iCloud云盘 › 斟酌”或本机后编辑。"
-        }
+        "不支持直接打开外部云盘文件夹。请将文件夹移入“iCloud云盘 › 斟酌”或本机后编辑。"
     }
 }
 
@@ -122,7 +116,6 @@ nonisolated enum WorkspaceOrigin: Equatable, Hashable, Sendable {
     case appDocumentsFolder
     case iCloudDocumentsFolder
     case externalBookmark
-    case externalSingleFiles
 }
 
 nonisolated struct WorkspaceRecord: Identifiable, Equatable, Hashable, Sendable {
@@ -148,7 +141,6 @@ nonisolated struct WorkspaceRecord: Identifiable, Equatable, Hashable, Sendable 
     var isICloudContainerWorkspace: Bool { origin == .iCloudDocumentsFolder }
     /// 本机或专属 iCloud 容器里的顶级文件夹（均可重命名与删除）。
     var isManagedRootFolder: Bool { origin == .appDocumentsFolder || origin == .iCloudDocumentsFolder }
-    var isExternalSingleFiles: Bool { origin == .externalSingleFiles }
 }
 
 enum MoveConflictPolicy: Equatable, Sendable {

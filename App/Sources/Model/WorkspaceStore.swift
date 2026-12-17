@@ -4,17 +4,15 @@
 
 // 真实文件夹工作区存储（ADR-007）：
 //   · 默认工作区放在 App 自己的文稿目录（Documents/斟酌笔记），在系统「文件」App 可直接看到；
-//   · 外部文件夹和独立打开的外部文稿保存安全书签；单文件的访问权限由各文稿会话持有；
-//   · 「外部文稿」把两种外来的文稿放在一起（作者定，2026-12-12）：别的 App 交来的拷贝（导入）挪进真文件夹 `Documents/外部文稿`，
-//     原地打开的原件（打开）只登记引用，两者列在同一个「外部文稿」下；
+//   · 外部文件夹用安全书签原地挂载，工作区以外的单个文件导入默认新建位置；
 //   · 新建、改名、移动、拷贝和永久删除经 NSFileCoordinator；移入「最近删除」由系统自行协调；
 //   · 枚举与旧中文设置兼容迁移，且书签暂时失效时保留用户收藏/最近/标签页并引导重新授权。
 //
 // 这个文件放存储属性、生命周期，和所有会改这些状态的操作：扫描结果的套用、工作区列表的合成、外部文件夹的挂载与卸载、
-// 原地打开的外部文稿的登记表、附件设置与根文件夹的身份、iCloud 容器状态与按需下载。其余按职责放在扩展里（修复重构计划 3D）：
+// 附件设置与根文件夹的身份、iCloud 容器状态与按需下载。其余按职责放在扩展里（修复重构计划 3D）：
 //   · WorkspaceStoreTypes.swift：分区、工作区记录、文件操作的结果和报给用户的错误；
 //   · WorkspaceStore+Queries.swift：按逻辑路径查地址、类型、子项，展示用的路径和名字；
-//   · WorkspaceStore+ExternalFiles.swift：系统交来的单个文稿（拷贝挪进「外部文稿」，原件原地登记）；
+//   · WorkspaceStore+ExternalFiles.swift：单文件导入与工作区内文件识别；
 //   · WorkspaceStore+ICloud.swift：专属 iCloud 容器的地址判断、首次初始化，同步状态的查询，批量下载；
 //   · WorkspaceStore+Scanning.swift：把磁盘扫成一份快照（后台线程上跑的纯函数）；
 //   · WorkspaceStore+FileOperations.swift：新建、重新命名、删除；
@@ -32,12 +30,6 @@ import Foundation
 import MarkdownCore
 import Observation
 import UIKit
-
-/// 原地打开的外部文稿在登记表里的一条。扩展文件只读（`WorkspaceStore.standaloneBookmarks`）。
-struct SavedStandaloneFile: Codable {
-    var lastKnownPath: String
-    var bookmarkData: Data?
-}
 
 @Observable
 final class WorkspaceStore {
@@ -63,10 +55,6 @@ final class WorkspaceStore {
     /// 外部文件夹的挂载表：存下来的书签、解析出来的工作区记录、正占着的安全作用域。
     /// 只在「外部文件夹的挂载与卸载」一节里改；合成工作区列表时读它的 `records`。
     private let externalMounts: ExternalFolderMounts
-    /// 通过系统「文件」App 直接打开的独立外部单文件（按逻辑路径索引）。这三份记录一起变，见「原地打开的外部文稿的登记表」一节。
-    @ObservationIgnored private(set) var standaloneFileURLs: [String: URL] = [:]
-    @ObservationIgnored private(set) var standaloneBookmarks: [String: SavedStandaloneFile] = [:]
-    private(set) var unavailableStandaloneFiles: Set<String> = []
     @ObservationIgnored private var lastShiftedWorkspaceNames: [(old: String, new: String)] = []
     @ObservationIgnored private var appDocumentsIDByName: [String: UUID] = [:]
     @ObservationIgnored private var iCloudDocumentsIDByName: [String: UUID] = [:]
@@ -75,21 +63,15 @@ final class WorkspaceStore {
     /// 各根文件夹与根目录散文件的附件设置，键见 `assetSettingsKey(for:)`。
     private var assetFolderSettings: [String: AssetFolderSetting] = [:]
 
-    private static let standaloneBookmarksKey = "mdmde_standaloneFileBookmarks_v1"
     private static let assetFolderSettingsKey = "mdmde_assetFolderSettings_v1"
     private static let seededKey = "mdmde_didSeedDefaultWorkspace_v1"
     private static let localRootAssetKey = "root:local"
     private static let iCloudRootAssetKey = "root:iCloud"
     private static let builtInWorkspaceID = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
     private static let legacyLooseFilesWorkspaceID = UUID(uuidString: "00000000-0000-4000-8000-000000000002")!
-    private static let standaloneWorkspaceID = UUID(uuidString: "00000000-0000-4000-8000-000000000003")!
     private static let legacyICloudLooseFilesWorkspaceID = UUID(uuidString: "00000000-0000-4000-8000-000000000004")!
     nonisolated static let defaultWorkspaceName = "斟酌笔记"
     nonisolated static let iCloudDefaultWorkspacePath = WorkspacePath.iCloudLogicalRoot(forFolderName: defaultWorkspaceName)
-    /// 「外部文稿」在 App `Documents/` 下的真实文件夹名。
-    nonisolated static let standaloneFolderName = "外部文稿"
-    /// 「外部文稿」在内部逻辑路径中的带作用域名称（`Device:外部文稿`）。
-    nonisolated static let standaloneWorkspaceName = WorkspacePath.deviceLogicalRoot(forFolderName: standaloneFolderName)
 
     /// 本机路径展示前缀（iPhone 上为 `iPhone`，iPad 上为 `iPad`）。「我的iPhone」分区的标题、挂整个「我的iPhone」时
     /// 那一行的名字也按它拼（`WorkspaceDisplayScope.sectionTitle`）。
@@ -98,11 +80,6 @@ final class WorkspaceStore {
     var iCloudDocumentsDirectoryURL: URL? { iCloudState.documentsURL }
     var isICloudContainerAvailable: Bool { iCloudState.isAvailable }
     var isICloudContainerLoading: Bool { iCloudState.isLoading }
-
-    /// 「外部文稿」的真文件夹：别的 App 交来的拷贝挪到这里，「文件」App 里也看得到。
-    var externalDocumentsFolderURL: URL {
-        documentsDirectoryURL.appending(path: Self.standaloneFolderName, directoryHint: .isDirectory)
-    }
 
     static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn"]
     static let plainTextExtensions: Set<String> = [
@@ -160,15 +137,12 @@ final class WorkspaceStore {
         } else {
             self.iCloudState = .unavailable(.notSignedIn)
         }
-        loadStandaloneBookmarks()
         loadAssetFolderSettings()
         ensureDefaultWorkspaceSeeded()
-        adoptLeftoverInboxCopies()
         externalMounts.reload()
         applyScanSnapshot(
             Self.buildSnapshot(
                 workspaces: makeWorkspaceList(),
-                standaloneFiles: standaloneFileURLs,
                 documentsDirectoryURL: documentsDirectoryURL,
                 iCloudDocumentsDirectoryURL: self.iCloudDocumentsDirectoryURL
             )
@@ -185,8 +159,9 @@ final class WorkspaceStore {
 
     /// 默认工作区「斟酌笔记」（`Documents/斟酌笔记`）当前在磁盘上存在。
     var hasDefaultWorkspace: Bool {
-        var isDir: ObjCBool = false
-        return FileManager.default.fileExists(atPath: builtInRootURL.path, isDirectory: &isDir) && isDir.boolValue
+        // 与其他根文件夹一样跳过符号链接，避免把本地救稿写到链接指向的云盘。
+        let values = try? builtInRootURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        return values?.isDirectory == true && values?.isSymbolicLink != true
     }
 
     /// 救稿始终写在本机。写入和成功提示使用同一次选择，避免等待期间目录变化造成误报。
@@ -292,12 +267,10 @@ final class WorkspaceStore {
             }
             // 列表只算出来，不换上：`workspaces` 还是上一次套上的那份，和现在的文件索引对得上
             let ws = makeWorkspaceList(prefetchedICloudTopItems: prefetchedICloudTopItems)
-            let files = standaloneFileURLs
             let docsDir = documentsDirectoryURL
             let snapshot = await Task.detached(priority: .userInitiated) {
                 Self.buildSnapshot(
                     workspaces: ws,
-                    standaloneFiles: files,
                     documentsDirectoryURL: docsDir,
                     iCloudDocumentsDirectoryURL: iCloudDocs
                 )
@@ -326,7 +299,7 @@ final class WorkspaceStore {
     }
 
     // MARK: - 工作区列表
-    // 列表只在 `makeWorkspaceList` 里合成：文稿目录和 iCloud 容器里的顶级文件夹、挂载的外部文件夹、「外部文稿」。
+    // 列表只在 `makeWorkspaceList` 里合成：文稿目录和 iCloud 容器里的顶级文件夹、挂载的外部文件夹。
     // 合成和换上是两步（修复重构计划 3E-2）：`makeWorkspaceList` 只算、不改 `workspaces`；换上有两处，
     // `applyScanSnapshot`（和文件索引一起）和 `unmountExternalWorkspace`（卸载外部文件夹，先于文件索引，理由见那里）。
     //
@@ -335,7 +308,7 @@ final class WorkspaceStore {
     // 没见过的文件夹名在合成的时候就记下 ID，不等换上：同一个文件夹不管算了几遍、最后换上的是哪一遍，ID 都是同一个。
     // 算出来又作废的那一遍只是把 ID 先占着，没有人看得到。
 
-    /// 现在该有的工作区列表：读文稿目录和 iCloud 容器的顶层，加上挂载表和「外部文稿」。不改 `workspaces`。
+    /// 现在该有的工作区列表：读文稿目录和 iCloud 容器的顶层，加上挂载表。不改 `workspaces`。
     /// 唯一的副作用是给没见过的文件夹名记下 ID（见上）。
     private func makeWorkspaceList(prefetchedICloudTopItems: [URL]? = nil) -> [WorkspaceRecord] {
         let fm = FileManager.default
@@ -349,7 +322,7 @@ final class WorkspaceStore {
 
         var list: [WorkspaceRecord] = []
         // 三分区各自维护独立的逻辑命名空间（本地无前缀、iCloud 带 `iCloud:`、外部带 `Device:`），互不撞名也不漂移
-        var localUsedNames: Set<String> = [Self.standaloneFolderName, "Inbox"]
+        var localUsedNames: Set<String> = Self.reservedRootFolderNames
         var knownURLs: [URL] = []
 
         if hasDefaultWorkspace {
@@ -375,7 +348,7 @@ final class WorkspaceStore {
             let isDir = (values?.isDirectory == true) && (values?.isPackage != true) && (values?.isSymbolicLink != true)
             if isDir {
                 if Self.sameFile(item, builtInRootURL) { continue }
-                if name == "Inbox" || name == Self.standaloneFolderName { continue }
+                if name == "Inbox" { continue }
                 extraDirs.append(item)
             }
         }
@@ -443,8 +416,8 @@ final class WorkspaceStore {
             }
         }
 
-        // 外部挂载工作区与「外部文稿」使用独立的 `Device:` 内部作用域前缀，增删同名本地目录不会导致外部路径漂移
-        var deviceUsedNames: Set<String> = [Self.standaloneFolderName]
+        // 外部挂载工作区使用独立的 `Device:` 内部作用域前缀，增删同名本地目录不会导致外部路径漂移
+        var deviceUsedNames: Set<String> = []
         for ext in externalMounts.records {
             if let extRoot = ext.rootURL, knownURLs.contains(where: { Self.sameFile($0, extRoot) }) {
                 continue
@@ -456,20 +429,6 @@ final class WorkspaceStore {
             if let std = copy.rootURL.map(canonicalURL) {
                 knownURLs.append(std)
             }
-        }
-
-        let externalFolder = externalDocumentsFolderURL
-        let externalFolderItems = (try? fm.contentsOfDirectory(atPath: externalFolder.path))?
-            .filter { !$0.hasPrefix(".") } ?? []
-        if !standaloneFileURLs.isEmpty || !externalFolderItems.isEmpty {
-            list.append(WorkspaceRecord(
-                id: Self.standaloneWorkspaceID,
-                name: Self.standaloneWorkspaceName,
-                section: .device,
-                rootURL: externalFolderItems.isEmpty ? nil : externalFolder,
-                origin: .externalSingleFiles,
-                bookmarkNeedsReauth: false
-            ))
         }
 
         return list
@@ -504,7 +463,7 @@ final class WorkspaceStore {
         let canonical = canonicalURL(url)
         let docsCanonical = canonicalURL(documentsDirectoryURL)
 
-        // 绝不允许把 App 自身 Documents/（含空目录、Inbox、外部文稿或任意多层子目录）挂载为外部书签，杜绝同文件双会话
+        // 绝不允许把 App 自身 Documents/（含空目录、Inbox 或任意多层子目录）挂载为外部书签，杜绝同文件双会话
         if Self.isSameOrDescendant(canonical, of: docsCanonical) {
             await rescanAllWorkspacesAsync()
             if let matched = workspaces.first(where: {
@@ -611,88 +570,6 @@ final class WorkspaceStore {
         lastShiftedWorkspaceNames = shifted
     }
 
-    // MARK: - 原地打开的外部文稿的登记表
-    // `standaloneBookmarks` 是登记表本身（存进偏好），`standaloneFileURLs` 是其中现在打得开的，
-    // `unavailableStandaloneFiles` 是其中打不开、等用户重新选的。三份一起变，只在这一节里改；
-    // 接文稿的流程在 WorkspaceStore+ExternalFiles.swift，那边只读它们。
-
-    private func loadStandaloneBookmarks() {
-        guard let data = defaults.data(forKey: Self.standaloneBookmarksKey),
-              let saved = try? JSONDecoder().decode([String: SavedStandaloneFile].self, from: data)
-        else { return }
-
-        var migrated: [String: SavedStandaloneFile] = [:]
-        var changed = false
-        for (rawPath, record) in saved {
-            // 迁移旧版无前缀键 `外部文稿/...` → `Device:外部文稿/...`
-            let path: String
-            if rawPath.hasPrefix(Self.standaloneFolderName + "/") {
-                path = Self.standaloneWorkspaceName + String(rawPath.dropFirst(Self.standaloneFolderName.count))
-                changed = true
-            } else {
-                path = rawPath
-            }
-            migrated[path] = record
-        }
-        standaloneBookmarks = migrated
-        for (path, record) in migrated {
-            var isStale = false
-            if let bookmark = record.bookmarkData,
-               let url = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &isStale)
-            {
-                let access = SecurityScopedFileAccess(url)
-                defer { withExtendedLifetime(access) {} }
-                let logicalURL = ICloudPlaceholder.logicalURL(fromDiskURL: url)
-                standaloneBookmarks[path]?.lastKnownPath = canonicalURL(logicalURL).path
-                let accessible = FileManager.default.isReadableFile(atPath: logicalURL.path)
-                guard accessible else {
-                    unavailableStandaloneFiles.insert(path)
-                    continue
-                }
-                standaloneFileURLs[path] = logicalURL
-                if isStale, let renewed = try? url.bookmarkData(options: .minimalBookmark) {
-                    standaloneBookmarks[path]?.bookmarkData = renewed
-                    changed = true
-                }
-                continue
-            }
-            unavailableStandaloneFiles.insert(path)
-        }
-        if changed {
-            persistStandaloneBookmarks()
-        }
-    }
-
-    private func persistStandaloneBookmarks() {
-        if let data = try? JSONEncoder().encode(standaloneBookmarks) {
-            defaults.set(data, forKey: Self.standaloneBookmarksKey)
-        }
-    }
-
-    /// 登记一篇原地打开的外部文稿，或者更新已经登记的这一条（重新选了原件、续了书签），存进偏好。
-    /// `oldPath` 是它原来登记的路径：原件在外面被改名、移走以后，旧的那一条在同一步里取下。调用方随后重新扫描。
-    func registerStandaloneFile(
-        at path: String, url: URL, lastKnownPath: String, bookmarkData: Data?, replacing oldPath: String? = nil
-    ) {
-        if let oldPath {
-            standaloneBookmarks.removeValue(forKey: oldPath)
-            standaloneFileURLs.removeValue(forKey: oldPath)
-            unavailableStandaloneFiles.remove(oldPath)
-        }
-        standaloneFileURLs[path] = url
-        standaloneBookmarks[path] = SavedStandaloneFile(lastKnownPath: lastKnownPath, bookmarkData: bookmarkData)
-        unavailableStandaloneFiles.remove(path)
-        persistStandaloneBookmarks()
-    }
-
-    /// 取下一条登记，存进偏好。只取下引用，原件不动。调用方随后重新扫描。
-    func removeStandaloneSingleFile(at logicalPath: String) {
-        standaloneBookmarks.removeValue(forKey: logicalPath)
-        standaloneFileURLs.removeValue(forKey: logicalPath)
-        unavailableStandaloneFiles.remove(logicalPath)
-        persistStandaloneBookmarks()
-    }
-
     // MARK: - 附件位置与根文件夹的身份（每个根文件夹各自设置，MarkdownCore.AssetFolderRules）
 
     /// 文档目录与 iCloud 容器里的文件夹每次启动都拿到新的 ID，按各自前缀加文件夹名记；别的根文件夹按 ID 记。
@@ -707,7 +584,7 @@ final class WorkspaceStore {
             if let folderName { return "folder:" + folderName }
         case .iCloudDocumentsFolder:
             if let folderName { return "icloud-folder:" + folderName }
-        case .builtIn, .externalBookmark, .externalSingleFiles:
+        case .builtIn, .externalBookmark:
             break
         }
         return "id:" + id.uuidString
@@ -782,15 +659,12 @@ final class WorkspaceStore {
         persistAssetFolderSettings()
     }
 
-    /// 文稿所在根文件夹或根目录的附件设置。外部文稿（原地打开的原件和别的 App 交来的拷贝）不加附件，返回 nil。
+    /// 文稿所在根文件夹或根目录的附件设置。
     func assetFolderSetting(forDocument path: String) -> AssetFolderSetting? {
-        if isStandaloneFile(at: path) { return nil }
         if WorkspacePath.parent(of: path).isEmpty {
             return rootLooseAssetFolderSetting(isICloud: WorkspacePath.isICloudContainerPath(path))
         }
-        guard let workspace = workspace(named: WorkspacePath.workspace(of: path)),
-              !workspace.isExternalSingleFiles
-        else { return nil }
+        guard let workspace = workspace(named: WorkspacePath.workspace(of: path)) else { return nil }
         return assetFolderSetting(for: workspace)
     }
 

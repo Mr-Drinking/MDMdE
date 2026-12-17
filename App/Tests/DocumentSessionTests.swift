@@ -9,33 +9,24 @@ import XCTest
 
 @MainActor
 final class DocumentSessionTests: XCTestCase {
-    func testCloseSavesStandaloneDocumentAndRestoresBookmark() async throws {
-        let (directory, url) = try makeDocument()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let suite = "mdmde.audit.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        let store = WorkspaceStore(defaults: defaults)
-        let path = try await store.registerExternalSingleFile(url: url)
-        let session = await openSession(url, path: path, standalone: true)
+    func testImportedDocumentSavesAndAddsAttachmentsWithoutChangingSource() async throws {
+        let env = try makeWindowEnvironment("imported")
+        let original = env.outside.appending(path: "外来.md")
+        try Data("原文。\n".utf8).write(to: original)
+        let path = try await env.store.receiveIncomingFile(url: original)
+        let copy = try XCTUnwrap(env.store.url(for: path))
+        let session = try XCTUnwrap(env.win.documentSession(for: path))
+        try await waitUntil { session.isLoaded }
+        let editor = session.editorController(for: env.win.windowID, preferences: EditorPreferences())
+        let bytes = Data([1, 2, 3])
+        let saved = await editor.onSaveAttachment?(try staged(bytes, "png"), "插图.png", .image)
+        let image = try XCTUnwrap(saved)
+        XCTAssertEqual(try Data(contentsOf: copy.deletingLastPathComponent().appending(path: image.linkPath)), bytes)
         session.applyExternalBatchReplacement("关页前的输入。\n\n")
-
         let closed = await session.closeDocument()
         XCTAssertTrue(closed)
-        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "关页前的输入。\n")
-
-        let restored = WorkspaceStore(defaults: defaults)
-        let restoredURL = try XCTUnwrap(restored.url(for: path))
-        let reopened = await openSession(restoredURL, path: path, standalone: true)
-        XCTAssertEqual(reopened.currentText, "关页前的输入。\n")
-        let closedAgain = await reopened.closeDocument()
-        XCTAssertTrue(closedAgain)
-
-        try FileManager.default.removeItem(at: url)
-        let unavailable = WorkspaceStore(defaults: defaults)
-        XCTAssertTrue(unavailable.standaloneFileNeedsReauth(at: path))
-        XCTAssertFalse(unavailable.isFile(path))
+        XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "关页前的输入。\n")
+        XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "原文。\n")
     }
 
     func testSavingPreservesEditorBlankLinesAndCleanSessionAcceptsExternalChanges() async throws {
@@ -94,26 +85,6 @@ final class DocumentSessionTests: XCTestCase {
         let backup = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .first { $0.lastPathComponent.contains("冲突副本") })
         XCTAssertEqual(try String(contentsOf: backup, encoding: .utf8), "另一处的输入。\n")
-        _ = await session.closeDocument()
-    }
-
-    func testStandaloneConflictCopyGoesIntoExternalDocumentsFolder() async throws {
-        let (directory, url) = try makeDocument()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let session = await openSession(url, path: "外部文稿/审计.md", standalone: true)
-        session.applyExternalBatchReplacement("未保存的输入。")
-        try replaceDiskText("另一处的输入。\n", at: url)
-        let closed = await session.closeDocument()
-        XCTAssertFalse(closed)
-
-        await session.resolveConflictByKeepingLocal()
-        XCTAssertFalse(session.hasExternalConflict)
-        let folder = URL.documentsDirectory.appending(path: WorkspaceStore.standaloneFolderName, directoryHint: .isDirectory)
-        let backup = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-            .first { $0.lastPathComponent.hasPrefix("审计 (冲突副本") })
-        defer { try? FileManager.default.removeItem(at: backup) }
-        XCTAssertEqual(try String(contentsOf: backup, encoding: .utf8), "另一处的输入。\n")
-        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "未保存的输入。\n")
         _ = await session.closeDocument()
     }
 
@@ -239,15 +210,15 @@ final class DocumentSessionTests: XCTestCase {
         _ = await session.closeDocument()
     }
 
-    func testExternalDocumentsCannotAddImages() async throws {
+    func testMissingAttachmentDestinationReportsWriteFailure() async throws {
         let (directory, url) = try makeDocument()
         defer { try? FileManager.default.removeItem(at: directory) }
         var toasts: [String] = []
-        let session = await openSession(url, path: "外部文稿/审计.md", assetSetting: nil) { toasts.append($0) }
+        let session = await openSession(url, path: "笔记/审计.md", assetSetting: nil) { toasts.append($0) }
         let editor = session.editorController(for: UUID(), preferences: EditorPreferences())
         let saved = await editor.onSaveAttachment?(try staged(Data([1, 2, 3]), "png"), nil, .image)
         XCTAssertNil(saved)
-        XCTAssertEqual(toasts.count, 1)
+        XCTAssertEqual(toasts, ["无法将附件保存到文件夹，请检查写入权限和可用空间。"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appending(path: "assets").path))
         _ = await session.closeDocument()
     }
@@ -299,7 +270,7 @@ final class DocumentSessionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let session = await openSession(url)
         session.applyExternalBatchReplacement("存不进原件的改动。\n\n")
-        let folder = directory.appending(path: "外部文稿", directoryHint: .isDirectory)
+        let folder = directory.appending(path: "斟酌笔记", directoryHint: .isDirectory)
 
         let savedName = await session.saveCopyOfCurrentText(into: folder)
         let name = try XCTUnwrap(savedName)
@@ -522,7 +493,7 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertLessThanOrEqual(backup.lastPathComponent.utf8.count, 255)
         XCTAssertEqual(try String(contentsOf: backup, encoding: .utf8), "另一台设备写入的版本。\n")
 
-        let copyFolder = directory.appending(path: "外部文稿", directoryHint: .isDirectory)
+        let copyFolder = directory.appending(path: "斟酌笔记", directoryHint: .isDirectory)
         let rawCopy = await session.saveCopyOfCurrentText(into: copyFolder)
         let savedCopy = try XCTUnwrap(rawCopy)
         XCTAssertLessThanOrEqual(savedCopy.utf8.count, 255)
@@ -844,7 +815,7 @@ final class DocumentSessionTests: XCTestCase {
         win.resolveUnsavedClose(otherRequest, keepCopy: false)
         try await waitUntil { shared.sessions.rawSession(for: otherPath) == nil }
 
-        // 没改过的 UTF-16 只读文稿（写盘一直是锁着的）照样直接关：工作区里的和原地打开的外部文稿都一样
+        // 没改过的 UTF-16 只读文稿（写盘一直是锁着的）照样直接关：工作区里的和刚导入的都一样
         let legacyURL = try XCTUnwrap(store.url(for: otherPath)).deletingLastPathComponent().appending(path: "旧编码.md")
         try XCTUnwrap("旧编码正文。\n".data(using: .utf16)).write(to: legacyURL)
         await store.rescanAllWorkspacesAsync()
@@ -862,19 +833,18 @@ final class DocumentSessionTests: XCTestCase {
 
         let outside = root.appending(path: "Outside", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
-        let standaloneURL = outside.appending(path: "外部旧编码.md")
-        try XCTUnwrap("外部旧编码正文。\n".data(using: .utf16)).write(to: standaloneURL)
-        let standalonePath = try await store.registerExternalSingleFile(url: standaloneURL)
-        win.openFile(standalonePath)
-        let standalone = try XCTUnwrap(win.documentSession(for: standalonePath))
-        try await waitUntil { standalone.isLoaded }
-        XCTAssertTrue(standalone.requiresUTF8Conversion)
-        let standaloneTab = win.selectedID
-        win.closeTab(standaloneTab)
-        try await waitUntil { !win.tabs.contains { $0.id == standaloneTab } }
+        let importedURL = outside.appending(path: "外部旧编码.md")
+        try XCTUnwrap("外部旧编码正文。\n".data(using: .utf16)).write(to: importedURL)
+        let importedPath = try await store.receiveIncomingFile(url: importedURL)
+        win.openFile(importedPath)
+        let imported = try XCTUnwrap(win.documentSession(for: importedPath))
+        try await waitUntil { imported.isLoaded }
+        XCTAssertTrue(imported.requiresUTF8Conversion)
+        let importedTab = win.selectedID
+        win.closeTab(importedTab)
+        try await waitUntil { !win.tabs.contains { $0.id == importedTab } }
         XCTAssertNil(win.pendingUnsavedClose)
-        try await waitUntil { shared.sessions.rawSession(for: standalonePath) == nil }
-        XCTAssertTrue(standalone.isClosed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: importedURL.path))
     }
 
     // MARK: - 修复重构计划 1B：原件被删或移走后的离开保护、保存期间的导航事务
@@ -1037,22 +1007,23 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertEqual(win.tabs.count, 2)
         XCTAssertEqual(try String(contentsOf: try XCTUnwrap(store.url(for: pathA)), encoding: .utf8), "新输入。\n")
 
-        // 原地打开的外部文稿关页前总要先存盘确认：标签页在待关队列里的这一拍，再往这个标签页里开别的文稿
-        let standaloneURL = env.outside.appending(path: "外部.md")
-        try Data("外部正文。\n".utf8).write(to: standaloneURL)
-        let standalonePath = try await store.registerExternalSingleFile(url: standaloneURL)
-        win.openFile(standalonePath, inNewTab: true)
-        let standalone = try XCTUnwrap(win.documentSession(for: standalonePath))
-        try await waitUntil { standalone.isLoaded }
-        let standaloneTab = win.selectedID
-        XCTAssertEqual(win.currentDocument, standalonePath)
+        // 导入的文稿有未保存输入时，关页前先存盘确认：标签页在待关队列里的这一拍，再往这个标签页里开别的文稿
+        let importedURL = env.outside.appending(path: "外部.md")
+        try Data("外部正文。\n".utf8).write(to: importedURL)
+        let importedPath = try await store.receiveIncomingFile(url: importedURL)
+        win.openFile(importedPath, inNewTab: true)
+        let imported = try XCTUnwrap(win.documentSession(for: importedPath))
+        try await waitUntil { imported.isLoaded }
+        let importedTab = win.selectedID
+        XCTAssertEqual(win.currentDocument, importedPath)
 
-        win.closeTab(standaloneTab)
+        imported.applyExternalBatchReplacement("关页前的输入。")
+        win.closeTab(importedTab)
         XCTAssertTrue(win.isSavingBeforeClose)
         win.openFile(pathD)
         try await waitUntil { !win.isSavingBeforeClose }
-        XCTAssertFalse(win.tabs.contains { $0.id == standaloneTab })
-        XCTAssertEqual(win.recentlyClosed.first?.documentPath, standalonePath, "关掉的是原来那篇外部文稿，不是后来点开的那篇")
+        XCTAssertFalse(win.tabs.contains { $0.id == importedTab })
+        XCTAssertEqual(win.recentlyClosed.first?.documentPath, importedPath, "关掉的是原来那篇导入的文稿，不是后来点开的那篇")
         XCTAssertFalse(win.recentlyClosed.contains { $0.documentPath == pathD })
         XCTAssertFalse(win.tabs.contains { $0.documentPath == pathD })
     }
@@ -1227,12 +1198,11 @@ final class DocumentSessionTests: XCTestCase {
     private func openSession(
         _ url: URL,
         path: String = "笔记/审计.md",
-        standalone: Bool = false,
         assetSetting: AssetFolderSetting? = .standard,
         onShowToast: @escaping (String) -> Void = { _ in }
     ) async -> DocumentSession {
         let session = DocumentSession(
-            logicalPath: path, fileURL: url, isStandaloneFile: standalone,
+            logicalPath: path, fileURL: url,
             preferences: EditorPreferences(), onOpenLink: { _, _, _ in }, onShowToast: onShowToast,
             onSaveError: { XCTFail($0) },
             assetFolderSetting: { _ in assetSetting },

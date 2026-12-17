@@ -416,7 +416,7 @@ final class BlockedFileOperationTests: XCTestCase {
         let (store, shared, win) = (app.store, app.shared, app.first)
         let deletedFolder = try await store.createFolder(in: folder, named: "已删")
         let doc = try await store.createDocument(in: deletedFolder, named: "甲")
-        let copies = store.externalDocumentsFolderURL
+        let copies = store.builtInRootURL
 
         win.openFile(doc)
         let session = try await loadedSession(doc, in: win)
@@ -482,7 +482,7 @@ final class BlockedFileOperationTests: XCTestCase {
         let closedDoc = try await store.createDocument(in: folder, named: "甲")
         let switchedDoc = try await store.createDocument(in: folder, named: "乙")
         let otherDoc = try await store.createDocument(in: folder, named: "丙")
-        let copies = store.externalDocumentsFolderURL
+        let copies = store.builtInRootURL
 
         // 甲：另存以后从标签栏关它
         win.openFile(closedDoc)

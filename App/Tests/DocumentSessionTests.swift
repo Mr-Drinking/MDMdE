@@ -928,12 +928,12 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertTrue(win.tabs.contains { $0.id == tabID })
         XCTAssertFalse(session.isClosed)
 
-        // 选另存一份：改动进「外部文稿」，标签页关掉，已经不在的文稿不进「最近关闭」
+        // 选另存一份：改动进「斟酌笔记」，标签页关掉，已经不在的文稿不进「最近关闭」
         let request = try XCTUnwrap(win.pendingUnsavedClose)
         win.resolveUnsavedClose(request, keepCopy: true)
         try await waitUntil { !win.tabs.contains { $0.id == tabID } }
         XCTAssertTrue(session.isClosed)
-        let copies = try FileManager.default.contentsOfDirectory(at: store.externalDocumentsFolderURL, includingPropertiesForKeys: nil)
+        let copies = try FileManager.default.contentsOfDirectory(at: store.builtInRootURL, includingPropertiesForKeys: nil)
         let copy = try XCTUnwrap(copies.first { $0.lastPathComponent.hasPrefix("甲 (未保存的更改 ") })
         XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "未保存的内容。\n")
         XCTAssertFalse(win.recentlyClosed.contains { $0.documentPath == pathA })
@@ -1005,7 +1005,7 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertFalse(win.recentlyClosed.contains { $0.documentPath == dirtyPath }, "已删的文稿不进「最近关闭」")
         XCTAssertTrue(win.recentlyClosed.contains { $0.documentPath == otherPath }, "一起关掉的其他文稿照常记进「最近关闭」")
         XCTAssertFalse(FileManager.default.fileExists(atPath: dirtyURL.path))
-        let externalFolder = store.externalDocumentsFolderURL
+        let externalFolder = store.builtInRootURL
         let copies = (try? FileManager.default.contentsOfDirectory(at: externalFolder, includingPropertiesForKeys: nil)) ?? []
         XCTAssertFalse(copies.contains { $0.lastPathComponent.hasPrefix("改过 (未保存的更改 ") })
     }

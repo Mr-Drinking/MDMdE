@@ -189,6 +189,11 @@ final class WorkspaceStore {
         return FileManager.default.fileExists(atPath: builtInRootURL.path, isDirectory: &isDir) && isDir.boolValue
     }
 
+    /// 救稿始终写在本机。写入和成功提示使用同一次选择，避免等待期间目录变化造成误报。
+    var localCopyDestination: (folder: URL, name: String) {
+        hasDefaultWorkspace ? (builtInRootURL, Self.defaultWorkspaceName) : (documentsDirectoryURL, "本地工作区")
+    }
+
     private func ensureDefaultWorkspaceSeeded() {
         let fm = FileManager.default
         let docs = documentsDirectoryURL

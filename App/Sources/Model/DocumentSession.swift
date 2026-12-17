@@ -1471,7 +1471,7 @@ final class DocumentSession {
             notifyShowToast("无法创建附件文件夹“\(folderName)”，同目录下已有同名文件。", preferredWindowID: preferredWindowID)
             return nil
         case .failed:
-            notifyShowToast("无法存进附件文件夹，请检查它的权限和磁盘空间。", preferredWindowID: preferredWindowID)
+            notifyShowToast("无法将附件保存到文件夹，请检查写入权限和可用空间。", preferredWindowID: preferredWindowID)
             return nil
         }
     }

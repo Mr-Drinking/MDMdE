@@ -52,10 +52,10 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
         addTeardownBlock {
-            // 「外部文稿」可能被改成了只读（另存失败那条），先改回来才删得掉
+            // 「斟酌笔记」可能被改成了只读（另存失败那条），先改回来才删得掉
             try? FileManager.default.setAttributes(
                 [.posixPermissions: 0o755],
-                ofItemAtPath: localDocs.appending(path: WorkspaceStore.standaloneFolderName).path
+                ofItemAtPath: localDocs.appending(path: WorkspaceStore.defaultWorkspaceName).path
             )
             try? FileManager.default.removeItem(at: root)
             UserDefaults.standard.removePersistentDomain(forName: suite)
@@ -95,9 +95,9 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         try XCTUnwrap(window.tabs.first { $0.documentPath == path }?.id)
     }
 
-    /// 「外部文稿」里另存的「原名 (未保存的更改 时间)」。
+    /// 「斟酌笔记」里另存的「原名 (未保存的更改 时间)」。
     private func unsavedCopies(of stem: String, in store: WorkspaceStore) -> [URL] {
-        let folder = store.externalDocumentsFolderURL
+        let folder = store.builtInRootURL
         let items = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         return items.filter { $0.lastPathComponent.hasPrefix("\(stem) (未保存的更改 ") }
     }
@@ -141,7 +141,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
     // MARK: - iCloud 用不了
 
     /// iCloud 在 App 运行中用不了了：有没存改动的云端文稿锁住，标签页留着、会话没关、不再自动保存，
-    /// 关标签页时弹补救框（原因是 iCloud 用不了），存一份以后「外部文稿」里有这段文字；没有改动的照旧换成起始页。
+    /// 关标签页时弹补救框（原因是 iCloud 用不了），存一份以后「斟酌笔记」里有这段文字；没有改动的照旧换成起始页。
     func testUnsavedCloudDocumentIsLockedInsteadOfDroppedWhenICloudBecomesUnavailable() async throws {
         let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n", "笔记/乙.md": "乙的原文\n"])
         let (store, shared, win) = (device.store, device.shared, device.window)
@@ -185,12 +185,13 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         XCTAssertTrue(win.tabs.contains { $0.id == dirtyTab })
         XCTAssertFalse(dirty.isClosed)
 
-        // 另存副本（补救框上四种原因都叫「另存副本」）：改动进「外部文稿」，标签页关掉，会话拿掉，原件没动
+        // 另存副本（补救框上四种原因都叫「另存副本」）：改动进「斟酌笔记」，标签页关掉，会话拿掉，原件没动
         let request = try XCTUnwrap(win.pendingUnsavedClose)
         win.resolveUnsavedClose(request, keepCopy: true)
         try await waitUntil { !win.tabs.contains { $0.id == dirtyTab } }
         XCTAssertTrue(dirty.isClosed)
         let copy = try XCTUnwrap(unsavedCopies(of: "甲", in: store).first)
+        XCTAssertEqual(win.toastMessage, "已将“\(copy.lastPathComponent)”保存到“斟酌笔记”。")
         XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "iCloud断开前没存的字。\n")
         XCTAssertEqual(try String(contentsOf: dirtyURL, encoding: .utf8), "甲的原文\n")
         try await waitUntil { shared.sessions.rawSession(for: dirtyPath) == nil }
@@ -221,9 +222,9 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         XCTAssertNil(win.pendingErrorAlert, "锁住以后不往原件存，不报保存失败")
 
         // 横幅上的「另存副本」（`DocumentTabView`）调的就是这一句
-        let name = await dirty.saveCopyOfCurrentText(into: store.externalDocumentsFolderURL)
+        let name = await dirty.saveCopyOfCurrentText(into: store.builtInRootURL)
         let copyName = try XCTUnwrap(name)
-        let copied = try String(contentsOf: store.externalDocumentsFolderURL.appending(path: copyName), encoding: .utf8)
+        let copied = try String(contentsOf: store.builtInRootURL.appending(path: copyName), encoding: .utf8)
         XCTAssertEqual(copied, "容器没了之前没存的字。\n")
     }
 
@@ -305,7 +306,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         try await waitUntil { win.pendingUnsavedClose != nil }
         let request = try XCTUnwrap(win.pendingUnsavedClose)
         XCTAssertEqual(request.reason, .iCloudUnavailable)
-        XCTAssertEqual(UnsavedCloseWording(request: request, iCloudState: win.iCloudState).title, "无法保存“甲.md”")
+        XCTAssertEqual(UnsavedCloseWording(request: request, iCloudState: win.iCloudState, copyLocation: store.localCopyDestination.name).title, "无法保存“甲.md”")
         // 取消，留在原页
         win.pendingUnsavedClose = nil
         try await waitUntil { !win.isSavingBeforeClose }
@@ -316,12 +317,12 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         try await waitUntil { !store.isFile(path) }
         XCTAssertEqual(win.iCloudState, .unavailable(.containerUnavailable))
         XCTAssertEqual(banner.titles.last, "iCloud不可用，无法保存更改", "横幅读到过的标题：\(banner.titles)")
-        XCTAssertEqual(UnsavedCloseWording(request: request, iCloudState: win.iCloudState).title, "iCloud不可用，无法保存“甲.md”")
+        XCTAssertEqual(UnsavedCloseWording(request: request, iCloudState: win.iCloudState, copyLocation: store.localCopyDestination.name).title, "iCloud不可用，无法保存“甲.md”")
     }
 
     // MARK: - 换 Apple 账号
 
-    /// 换账号：旧账号的会话一个不留。有改动的另存一份到本机「外部文稿」再放弃，原路径上的文件不动，提示一次；
+    /// 换账号：旧账号的会话一个不留。有改动的另存一份到本机「斟酌笔记」再放弃，原路径上的文件不动，提示一次；
     /// 没有改动的照旧关掉，不另存。
     func testAccountChangeSavesUnsavedCloudDocumentsAsCopiesWithoutWritingBack() async throws {
         let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n", "笔记/乙.md": "乙的原文\n"])
@@ -345,7 +346,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         XCTAssertNil(clean.detachment)
         XCTAssertFalse(win.tabs.contains { $0.documentPath.map(WorkspacePath.isICloudContainerPath) == true })
         let copies = unsavedCopies(of: "甲", in: store)
-        XCTAssertEqual(copies.count, 1, "有改动的另存一份到「外部文稿」")
+        XCTAssertEqual(copies.count, 1, "有改动的另存一份到「斟酌笔记」")
         if let copy = copies.first {
             XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "换账号前没存的字。\n")
         }
@@ -357,13 +358,59 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         let notice = try XCTUnwrap(win.pendingErrorAlert)
         XCTAssertTrue(notice.message.contains("“甲.md”"), notice.message)
         XCTAssertFalse(notice.message.contains("乙.md"), notice.message)
-        XCTAssertTrue(notice.message.contains("外部文稿"), notice.message)
+        XCTAssertTrue(notice.message.contains("斟酌笔记"), notice.message)
         // 另存的那一份在文件列表里看得到
         let copyName = try XCTUnwrap(copies.first?.lastPathComponent)
-        try await waitUntil { store.isFile("\(WorkspaceStore.standaloneWorkspaceName)/\(copyName)") }
+        try await waitUntil { store.isFile("\(WorkspaceStore.defaultWorkspaceName)/\(copyName)") }
     }
 
-    /// 换账号时另存失败（「外部文稿」写不进去）：会话照样不留，原路径上的文件仍然不动，提示里写明是哪一篇没能另存。
+    func testDetachedCopyReportsLocationAndKeepsOriginalLocked() async throws {
+        let device = try await makeDevice(files: ["甲.md": "原文\n"])
+        let (store, win) = (device.store, device.window)
+        let session = try await open(["iCloud:甲.md"], in: win)[0]
+        session.applyExternalBatchReplacement("本地输入。")
+        makeICloudUnavailable(on: device)
+        try await waitUntil { session.isDetached && !store.isFile("iCloud:甲.md") }
+        let fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: store.builtInRootURL.path)
+        await win.saveLocalCopy(of: session, beforeLeaving: false)
+        XCTAssertEqual(win.pendingErrorAlert?.message, "无法将副本保存到“斟酌笔记”，请检查可用空间后重试。")
+        win.pendingErrorAlert = nil
+        await win.saveLocalCopy(of: session, beforeLeaving: true)
+        XCTAssertEqual(win.pendingErrorAlert?.message, "无法将副本保存到“斟酌笔记”。标签页仍然打开，请检查可用空间后重试。")
+        XCTAssertTrue(session.hasUnkeptChanges)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: store.builtInRootURL.path)
+        try fm.removeItem(at: store.builtInRootURL)
+        win.pendingErrorAlert = nil
+        await win.saveLocalCopy(of: session, beforeLeaving: false)
+        let name = try XCTUnwrap(store.rootLooseFiles(in: .workspace).first { $0.hasPrefix("甲 (未保存的更改 ") })
+        XCTAssertEqual(win.toastMessage, "已将“\(name)”保存到“本地工作区”。")
+        XCTAssertEqual(win.currentDocument, "iCloud:甲.md")
+        XCTAssertTrue(session.isDetached)
+        XCTAssertFalse(session.hasUnkeptChanges)
+        XCTAssertEqual(try String(contentsOf: store.documentsDirectoryURL.appending(path: name), encoding: .utf8), "本地输入。\n")
+    }
+
+    func testAccountChangeUsesLocalRootWithoutDefaultFolderEvenWhenCreatingInCloud() async throws {
+        let device = try await makeDevice(files: ["斟酌笔记/甲.md": "原文\n"])
+        let (store, win) = (device.store, device.window)
+        device.shared.defaultCreateLocation = .iCloud
+        try FileManager.default.removeItem(at: store.builtInRootURL)
+        let dirty = try await open(["iCloud:斟酌笔记/甲.md"], in: win)[0]
+        dirty.applyExternalBatchReplacement("只在本地。")
+        switchAppleAccount(on: device)
+        try await waitUntil { win.pendingErrorAlert != nil }
+        XCTAssertTrue(win.pendingErrorAlert?.message.contains("已另存到“本地工作区”。") == true)
+        let copies = try FileManager.default.contentsOfDirectory(at: store.documentsDirectoryURL, includingPropertiesForKeys: nil)
+        let copy = try XCTUnwrap(copies.first { $0.lastPathComponent.hasPrefix("甲 (未保存的更改 ") })
+        XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "只在本地。\n")
+        XCTAssertTrue(store.isFile(copy.lastPathComponent))
+        XCTAssertFalse(store.hasDefaultWorkspace)
+        let cloud = device.containerURL.appending(path: "Documents/斟酌笔记")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: cloud.path), ["甲.md"])
+    }
+
+    /// 换账号时另存失败（「斟酌笔记」写不进去）：会话照样不留，原路径上的文件仍然不动，提示里写明是哪一篇没能另存。
     func testAccountChangeNamesDocumentsWhoseCopyFailed() async throws {
         let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n"])
         let (store, shared, win) = (device.store, device.shared, device.window)
@@ -371,7 +418,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         let dirtyURL = try XCTUnwrap(store.url(for: dirtyPath))
         let dirty = try await open([dirtyPath], in: win)[0]
         dirty.applyExternalBatchReplacement("没能另存的字。")
-        let folder = store.externalDocumentsFolderURL
+        let folder = store.builtInRootURL
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
 
@@ -405,9 +452,9 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         try await waitUntil { kept.detachment == .iCloudUnavailable && retyped.detachment == .iCloudUnavailable }
 
         // 甲另存过、字没再变；乙另存以后字又变了（不经过键盘）
-        let keptCopy = await kept.saveCopyOfCurrentText(into: store.externalDocumentsFolderURL)
+        let keptCopy = await kept.saveCopyOfCurrentText(into: store.builtInRootURL)
         XCTAssertNotNil(keptCopy)
-        let retypedCopy = await retyped.saveCopyOfCurrentText(into: store.externalDocumentsFolderURL)
+        let retypedCopy = await retyped.saveCopyOfCurrentText(into: store.builtInRootURL)
         XCTAssertNotNil(retypedCopy)
         appendTextWithoutKeyboard("又改的字。", to: retyped, in: win)
 
@@ -446,7 +493,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
             try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: originalURL.path)
         }
         session.applyExternalBatchReplacement("甲存不进的字。")
-        let copyName = await session.saveCopyOfCurrentText(into: store.externalDocumentsFolderURL)
+        let copyName = await session.saveCopyOfCurrentText(into: store.builtInRootURL)
         XCTAssertNotNil(copyName)
         XCTAssertNil(session.detachment)
         XCTAssertTrue(session.needsAttentionBeforeLeaving, "没断开的会话，副本不算数")
@@ -479,7 +526,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         let path = "iCloud:笔记/甲.md"
         let folderPath = "iCloud:笔记"
         let originalURL = try XCTUnwrap(store.url(for: path))
-        let copies = store.externalDocumentsFolderURL
+        let copies = store.builtInRootURL
         let locked = try await open([path], in: win)[0]
         let docTab = try tabID(showing: path, in: win)
         locked.applyExternalBatchReplacement("iCloud断开前没存的字。")
@@ -573,7 +620,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         XCTAssertEqual(retyped.detachment, .iCloudUnavailable)
 
         // 甲：另存以后从标签栏关它，不问，直接放弃，不进「最近关闭」，关的时候也不再另存
-        let keptCopy = await kept.saveCopyOfCurrentText(into: store.externalDocumentsFolderURL)
+        let keptCopy = await kept.saveCopyOfCurrentText(into: store.builtInRootURL)
         XCTAssertNotNil(keptCopy)
         win.closeTab(keptTab)
         try await waitUntil { !win.tabs.contains { $0.id == keptTab } || win.pendingUnsavedClose != nil }
@@ -585,7 +632,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         XCTAssertEqual(unsavedCopies(of: "甲", in: store).count, 1)
 
         // 乙：另存以后字又变了（不经过键盘），关它又问；再另存一次，关它不问
-        let firstCopy = await retyped.saveCopyOfCurrentText(into: store.externalDocumentsFolderURL)
+        let firstCopy = await retyped.saveCopyOfCurrentText(into: store.builtInRootURL)
         XCTAssertNotNil(firstCopy)
         appendTextWithoutKeyboard("又改的字。", to: retyped, in: win)
         win.closeTab(retypedTab)
@@ -596,7 +643,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         try await waitUntil { !win.isSavingBeforeClose }
         XCTAssertTrue(win.tabs.contains { $0.id == retypedTab })
         XCTAssertFalse(retyped.isClosed)
-        let secondCopy = await retyped.saveCopyOfCurrentText(into: store.externalDocumentsFolderURL)
+        let secondCopy = await retyped.saveCopyOfCurrentText(into: store.builtInRootURL)
         XCTAssertNotNil(secondCopy)
         win.closeTab(retypedTab)
         try await waitUntil { !win.tabs.contains { $0.id == retypedTab } || win.pendingUnsavedClose != nil }

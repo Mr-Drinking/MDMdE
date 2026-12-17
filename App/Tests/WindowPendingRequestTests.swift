@@ -61,8 +61,8 @@ final class WindowPendingRequestTests: XCTestCase {
         XCTAssertEqual(first.pendingErrorAlert?.title, "无法另存")
         XCTAssertNil(first.toastMessage, "没有另存，不能提示「已另存」")
         XCTAssertFalse(retried, "没存成就不接着关标签页")
-        let copies = (try? FileManager.default.contentsOfDirectory(at: store.externalDocumentsFolderURL, includingPropertiesForKeys: nil)) ?? []
-        XCTAssertTrue(copies.isEmpty)
+        let copies = (try? FileManager.default.contentsOfDirectory(at: store.builtInRootURL, includingPropertiesForKeys: nil)) ?? []
+        XCTAssertFalse(copies.contains { $0.lastPathComponent.contains(" (未保存的更改 ") })
 
         // 放弃改动不需要会话还在：照常接着做原来的事
         first.pendingErrorAlert = nil

@@ -361,15 +361,7 @@ private struct DocumentSessionContentView: View {
                 .foregroundStyle(.secondary)
         } actions: {
             Button("另存副本") {
-                Task {
-                    let folder = model.store.externalDocumentsFolderURL
-                    if let name = await session.saveCopyOfCurrentText(into: folder) {
-                        await model.store.rescanAllWorkspacesAsync()
-                        model.showToast("已另存为“外部文稿”里的“\(name)”")
-                    } else {
-                        model.showError(title: "无法另存", message: "没能把文稿另存进“外部文稿”，请检查磁盘空间后再试。")
-                    }
-                }
+                Task { await model.saveLocalCopy(of: session, beforeLeaving: false) }
             }
             .buttonStyle(.bordered)
             Button("关闭标签页", role: .destructive) {
@@ -420,7 +412,7 @@ private struct DocumentSessionContentView: View {
         BannerCard(tint: .blue, symbol: "lock.fill") {
             Text("以只读方式打开")
                 .font(.subheadline.weight(.semibold))
-            Text("这篇文稿不是UTF-8编码\(session.legacyEncodingName.map { "（检测为\($0)）" } ?? "")。直接编辑可能把它存坏。")
+            Text("这篇文稿不是UTF-8编码\(session.legacyEncodingName.map { "（检测为\($0)）" } ?? "")。直接编辑可能导致部分文字丢失。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         } actions: {

@@ -510,25 +510,26 @@ final class SharedAppStore {
             + store.rootLooseFiles(in: .iCloud)
         let activeICloudSessions = sessions.allSessionPaths().filter { WorkspacePath.isICloudContainerPath($0) }
         let pathsToClose = Array(Set(iCloudRoots + activeICloudSessions))
-        // 旧账号的会话留不住：留在池里会按同一个逻辑路径借给新账号的文件。有没存改动的先另存一份进本机「外部文稿」再放弃，
+        // 旧账号的会话留不住：留在池里会按同一个逻辑路径借给新账号的文件。有没存改动的先在本机另存一份再放弃，
         // 不按原路径写盘（换号以后容器在本机的路径可能还是同一个）；没有改动的照旧关掉（修复重构计划 3E-6 第 1 件）。
         // 和原件断开以后已经另存过副本、字没再变的不再另存一份，直接放弃（3E-6 补）
+        let destination = store.localCopyDestination
         let copies = await sessions.forceCloseOrDiscard(
             at: pathsToClose,
-            keepingUnsavedCopiesIn: store.externalDocumentsFolderURL
+            keepingUnsavedCopiesIn: destination.folder
         )
         clearLocalICloudContainerReferencesWithoutPushingFavorites(roots: pathsToClose)
         guard !copies.isEmpty else { return }
-        // 另存的那几份马上出现在文件列表的「外部文稿」里
+        // 另存的那几份马上出现在本地工作区里
         await store.rescanAllWorkspacesAsync()
-        let notice = Self.accountChangeCopyNotice(copies)
+        let notice = Self.accountChangeCopyNotice(copies, copyLocation: destination.name)
         activeWindowForIncomingURL()?.showError(title: notice.title, message: notice.message)
     }
 
     /// 换了 Apple 账号、旧账号的文稿里有没存的改动时提示一次（修复重构计划 3E-6 第 1 件）：
-    /// 哪几篇另存进了「外部文稿」，哪几篇没能另存。
+    /// 哪几篇另存到了本地，哪几篇没能另存。
     static func accountChangeCopyNotice(
-        _ copies: [DocumentSessionPool.UnsavedCopyResult]
+        _ copies: [DocumentSessionPool.UnsavedCopyResult], copyLocation: String
     ) -> (title: String, message: String) {
         func quotedNames(_ results: [DocumentSessionPool.UnsavedCopyResult]) -> String {
             results.map { "“\(WorkspacePath.name(of: $0.path))”" }.joined()
@@ -537,7 +538,7 @@ final class SharedAppStore {
         let failed = copies.filter { $0.copyName == nil }
         var message = "检测到Apple账号已切换，原账号iCloud中的文稿已关闭。"
         if !saved.isEmpty {
-            message += "\(quotedNames(saved))的更改已另存到“外部文稿”。"
+            message += "\(quotedNames(saved))的更改已另存到“\(copyLocation)”。"
         }
         if !failed.isEmpty {
             message += "\(quotedNames(failed))的更改无法另存，已丢失。"

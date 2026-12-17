@@ -24,12 +24,12 @@ struct UnsavedCloseWording: Equatable {
     let leaveDiscardsChanges: Bool
 
     /// 按离不开的原因取字。`request` 为 nil 是补救框正在收起（请求已经清掉）：标题空着，说明和按钮照存不进的那一种。
-    init(request: PendingUnsavedClose?, iCloudState: ICloudAvailabilityState) {
+    init(request: PendingUnsavedClose?, iCloudState: ICloudAvailabilityState, copyLocation: String) {
         let reason = request?.reason ?? .saveFailed
         title = request.map {
             Self.title(for: $0.reason, documentName: WorkspacePath.name(of: $0.path), iCloudState: iCloudState)
         } ?? ""
-        message = Self.message(for: reason)
+        message = Self.message(for: reason, copyLocation: copyLocation)
         if reason == .conflict(hasLocalChanges: false) {
             // 此设备上没有要保住的更改：离开不丢东西，冲突留到下次打开再解决
             keepCopyButton = nil
@@ -56,18 +56,18 @@ struct UnsavedCloseWording: Equatable {
         }
     }
 
-    private static func message(for reason: PendingUnsavedClose.Reason) -> String {
+    private static func message(for reason: PendingUnsavedClose.Reason, copyLocation: String) -> String {
         switch reason {
         case .saveFailed:
-            "原文件可能暂时不可用，或没有写入权限。可以将副本另存到“外部文稿”。"
+            "原文件可能暂时不可用，或没有写入权限。可以将副本另存到“\(copyLocation)”。"
         case .conflict(hasLocalChanges: true):
-            "冲突尚未解决，无法保存更改。可以将副本另存到“外部文稿”，或取消后解决冲突。"
+            "冲突尚未解决，无法保存更改。可以将副本另存到“\(copyLocation)”，或取消后解决冲突。"
         case .conflict(hasLocalChanges: false):
             "冲突尚未解决。此设备上没有未保存的更改，各个版本都会保留，可以下次打开时再解决。"
         case .deletedRemotely:
-            "更改无法写回已删除的原文件。可以将副本另存到“外部文稿”。"
+            "更改无法写回已删除的原文件。可以将副本另存到“\(copyLocation)”。"
         case .iCloudUnavailable:
-            "即使iCloud恢复，更改也不会写回原文件。可以将副本另存到“外部文稿”。"
+            "即使iCloud恢复，更改也不会写回原文件。可以将副本另存到“\(copyLocation)”。"
         }
     }
 }

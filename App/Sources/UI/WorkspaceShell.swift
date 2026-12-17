@@ -797,7 +797,10 @@ private struct WindowModals: ViewModifier {
     /// 关标签页或切走文稿时这一篇离不开：标题、说明和按钮按原因取（`UnsavedCloseWording`，修复重构计划 3E-6）。
     /// iCloud 不可用时锁住的那一种，标题跟着 App 此刻的 iCloud 状态。
     private var unsavedCloseWording: UnsavedCloseWording {
-        UnsavedCloseWording(request: model.pendingUnsavedClose, iCloudState: model.iCloudState)
+        UnsavedCloseWording(
+            request: model.pendingUnsavedClose, iCloudState: model.iCloudState,
+            copyLocation: model.store.localCopyDestination.name
+        )
     }
 }
 

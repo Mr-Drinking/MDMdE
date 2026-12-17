@@ -30,7 +30,7 @@ final class UnsavedChangesWordingTests: XCTestCase {
     private func alert(_ reason: PendingUnsavedClose.Reason, _ state: ICloudAvailabilityState) -> UnsavedCloseWording {
         UnsavedCloseWording(
             request: PendingUnsavedClose(path: "笔记/年度计划.md", reason: reason, retry: {}),
-            iCloudState: state
+            iCloudState: state, copyLocation: "斟酌笔记"
         )
     }
 
@@ -62,7 +62,7 @@ final class UnsavedChangesWordingTests: XCTestCase {
     func testAlertWhenChangesCannotBeSaved() {
         let wording = alertIgnoringICloudState(.saveFailed)
         XCTAssertEqual(wording.title, "无法保存“年度计划.md”")
-        XCTAssertEqual(wording.message, "原文件可能暂时不可用，或没有写入权限。可以将副本另存到“外部文稿”。")
+        XCTAssertEqual(wording.message, "原文件可能暂时不可用，或没有写入权限。可以将副本另存到“斟酌笔记”。")
         XCTAssertEqual(wording.keepCopyButton, "另存副本")
         XCTAssertEqual(wording.leaveButton, "放弃更改")
         XCTAssertTrue(wording.leaveDiscardsChanges)
@@ -72,7 +72,7 @@ final class UnsavedChangesWordingTests: XCTestCase {
     func testAlertForConflictWithChanges() {
         let wording = alertIgnoringICloudState(.conflict(hasLocalChanges: true))
         XCTAssertEqual(wording.title, "“年度计划.md”已在别处被修改")
-        XCTAssertEqual(wording.message, "冲突尚未解决，无法保存更改。可以将副本另存到“外部文稿”，或取消后解决冲突。")
+        XCTAssertEqual(wording.message, "冲突尚未解决，无法保存更改。可以将副本另存到“斟酌笔记”，或取消后解决冲突。")
         XCTAssertEqual(wording.keepCopyButton, "另存副本")
         XCTAssertEqual(wording.leaveButton, "放弃更改")
         XCTAssertTrue(wording.leaveDiscardsChanges)
@@ -92,7 +92,7 @@ final class UnsavedChangesWordingTests: XCTestCase {
     func testAlertForDeletedOriginal() {
         let wording = alertIgnoringICloudState(.deletedRemotely)
         XCTAssertEqual(wording.title, "“年度计划.md”已在别处被删除")
-        XCTAssertEqual(wording.message, "更改无法写回已删除的原文件。可以将副本另存到“外部文稿”。")
+        XCTAssertEqual(wording.message, "更改无法写回已删除的原文件。可以将副本另存到“斟酌笔记”。")
         XCTAssertEqual(wording.keepCopyButton, "另存副本")
         XCTAssertEqual(wording.leaveButton, "放弃更改")
         XCTAssertTrue(wording.leaveDiscardsChanges)
@@ -107,7 +107,7 @@ final class UnsavedChangesWordingTests: XCTestCase {
             XCTAssertEqual(alert(.iCloudUnavailable, state).title, "无法保存“年度计划.md”", "\(state)")
         }
         let messages = Set(allStates.map { alert(.iCloudUnavailable, $0).message })
-        XCTAssertEqual(messages, ["即使iCloud恢复，更改也不会写回原文件。可以将副本另存到“外部文稿”。"])
+        XCTAssertEqual(messages, ["即使iCloud恢复，更改也不会写回原文件。可以将副本另存到“斟酌笔记”。"])
         let wordings = allStates.map { alert(.iCloudUnavailable, $0) }
         XCTAssertTrue(wordings.allSatisfy { $0.keepCopyButton == "另存副本" })
         XCTAssertTrue(wordings.allSatisfy { $0.leaveButton == "放弃更改" && $0.leaveDiscardsChanges })
@@ -116,9 +116,9 @@ final class UnsavedChangesWordingTests: XCTestCase {
     /// 补救框收起的那一下，请求已经清掉：标题空着，说明和按钮照存不进的那一种。
     func testAlertWhileClosing() {
         for state in [ICloudAvailabilityState.unavailable(.containerUnavailable), .loading] {
-            let wording = UnsavedCloseWording(request: nil, iCloudState: state)
+            let wording = UnsavedCloseWording(request: nil, iCloudState: state, copyLocation: "斟酌笔记")
             XCTAssertEqual(wording.title, "", "\(state)")
-            XCTAssertEqual(wording.message, "原文件可能暂时不可用，或没有写入权限。可以将副本另存到“外部文稿”。", "\(state)")
+            XCTAssertEqual(wording.message, "原文件可能暂时不可用，或没有写入权限。可以将副本另存到“斟酌笔记”。", "\(state)")
             XCTAssertEqual(wording.keepCopyButton, "另存副本", "\(state)")
             XCTAssertEqual(wording.leaveButton, "放弃更改", "\(state)")
         }
@@ -167,21 +167,21 @@ final class UnsavedChangesWordingTests: XCTestCase {
         let second = DocumentSessionPool.UnsavedCopyResult(path: "iCloud:笔记/乙.md", copyName: "乙 (未保存的更改 20261217-080000).md")
         let failed = DocumentSessionPool.UnsavedCopyResult(path: "iCloud:丙.md", copyName: nil)
 
-        let allSaved = SharedAppStore.accountChangeCopyNotice([first, second])
+        let allSaved = SharedAppStore.accountChangeCopyNotice([first, second], copyLocation: "斟酌笔记")
         XCTAssertEqual(allSaved.title, "已另存未保存的更改")
         XCTAssertEqual(
             allSaved.message,
-            "检测到Apple账号已切换，原账号iCloud中的文稿已关闭。“甲.md”“乙.md”的更改已另存到“外部文稿”。"
+            "检测到Apple账号已切换，原账号iCloud中的文稿已关闭。“甲.md”“乙.md”的更改已另存到“斟酌笔记”。"
         )
 
-        let someFailed = SharedAppStore.accountChangeCopyNotice([first, second, failed])
+        let someFailed = SharedAppStore.accountChangeCopyNotice([first, second, failed], copyLocation: "斟酌笔记")
         XCTAssertEqual(someFailed.title, "无法另存全部更改")
         XCTAssertEqual(
             someFailed.message,
-            "检测到Apple账号已切换，原账号iCloud中的文稿已关闭。“甲.md”“乙.md”的更改已另存到“外部文稿”。“丙.md”的更改无法另存，已丢失。"
+            "检测到Apple账号已切换，原账号iCloud中的文稿已关闭。“甲.md”“乙.md”的更改已另存到“斟酌笔记”。“丙.md”的更改无法另存，已丢失。"
         )
 
-        let allFailed = SharedAppStore.accountChangeCopyNotice([failed])
+        let allFailed = SharedAppStore.accountChangeCopyNotice([failed], copyLocation: "本地工作区")
         XCTAssertEqual(allFailed.title, "无法另存全部更改")
         XCTAssertEqual(allFailed.message, "检测到Apple账号已切换，原账号iCloud中的文稿已关闭。“丙.md”的更改无法另存，已丢失。")
     }

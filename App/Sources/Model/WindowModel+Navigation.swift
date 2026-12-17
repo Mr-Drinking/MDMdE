@@ -670,7 +670,23 @@ extension WindowModel {
         }
     }
 
-    /// 关标签页或切离文稿时这一篇离不开（改动存不进原件、有冲突没处理）：`keepCopy` 为真时先把编辑器里的文字另存进「外部文稿」，
+    /// 横幅和补救框都保留原来的页面选择，只有补救框保存成功后才继续离开。
+    @discardableResult
+    func saveLocalCopy(of session: DocumentSession, beforeLeaving: Bool) async -> Bool {
+        let destination = store.localCopyDestination
+        guard let name = await session.saveCopyOfCurrentText(into: destination.folder) else {
+            let message = beforeLeaving
+                ? "无法将副本保存到“\(destination.name)”。标签页仍然打开，请检查可用空间后重试。"
+                : "无法将副本保存到“\(destination.name)”，请检查可用空间后重试。"
+            showError(title: "无法另存", message: message)
+            return false
+        }
+        await store.rescanAllWorkspacesAsync()
+        showToast("已将“\(name)”保存到“\(destination.name)”。")
+        return true
+    }
+
+    /// 关标签页或切离文稿时这一篇离不开（改动存不进原件、有冲突没处理）：选择另存时先在本机保存副本，
     /// 然后放弃原件上的改动（本机没有改动的冲突文稿只是关掉会话，各个版本留在磁盘上），接着执行原操作。
     func resolveUnsavedClose(_ request: PendingUnsavedClose, keepCopy: Bool) {
         pendingUnsavedClose = nil
@@ -685,12 +701,7 @@ extension WindowModel {
                     )
                     return
                 }
-                guard let copyName = await session.saveCopyOfCurrentText(into: store.externalDocumentsFolderURL) else {
-                    showError(title: "无法另存", message: "没能把更改存进“外部文稿”，请检查磁盘空间后再试。标签页没有关。")
-                    return
-                }
-                await store.rescanAllWorkspacesAsync()
-                showToast("更改已另存为“外部文稿”里的“\(copyName)”")
+                guard await saveLocalCopy(of: session, beforeLeaving: true) else { return }
             }
             let usedByOtherWindow = shared.registeredWindows.contains { win in
                 win !== self && win.tabs.contains { $0.documentPath == request.path }

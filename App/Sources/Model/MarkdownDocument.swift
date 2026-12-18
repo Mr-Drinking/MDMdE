@@ -50,6 +50,13 @@ private nonisolated final class DocumentWriteState: @unchecked Sendable {
         return blocked || permanentlyLocked || moveSequence != confirmedMove
     }
 
+    /// 只因外部移动还没确认而暂停写盘（没有冲突、没有断开、不是未转换的旧编码）。
+    var isBlockedOnlyByMove: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !blocked && !permanentlyLocked && moveSequence != confirmedMove
+    }
+
     func setBlocked(_ value: Bool) {
         lock.lock()
         blocked = value
@@ -210,9 +217,18 @@ final class MarkdownDocument: UIDocument {
         }
     }
 
+    /// 确认这一次移动的新位置，恢复写盘。移动期间暂停记下的改动标记（打字、转为UTF-8）这时补上，交给接下来的保存。
     func confirmMove(_ sequence: UInt64) {
         writeState.confirmMove(sequence)
+        if hasEditDeferredByMove, !isWriteBlocked {
+            hasEditDeferredByMove = false
+            updateChangeCount(.done)
+        }
     }
+
+    /// 移动没确认、写盘暂停期间有过改动。这时不能交给 UIDocument 记改动（它会去存），确认以后才补记。
+    /// 转为UTF-8这种字没变的改动只记在这里，会话判断有没有没存的改动时要算上它。
+    private(set) var hasEditDeferredByMove = false
 
     nonisolated override func accommodatePresentedItemDeletion(completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
         // 先在协调队列同步置不可逆删除门闩，杜绝回主线程前自动保存或状态更新把已删文稿重新写回 iCloud
@@ -242,7 +258,10 @@ final class MarkdownDocument: UIDocument {
 
     /// 标记文稿已被用户修改，让 UIDocument 按系统节奏自动合并保存。
     func noteUserEdit() {
-        guard !isWriteBlocked else { return }
+        guard !isWriteBlocked else {
+            if writeState.isBlockedOnlyByMove { hasEditDeferredByMove = true }
+            return
+        }
         updateChangeCount(.done)
     }
 

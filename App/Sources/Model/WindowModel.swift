@@ -414,8 +414,13 @@ final class WindowModel {
         if let session, bound !== session {
             if let source { sessionIDByTab[source] = session.id }
             // 同一路径在别的窗口也可能已有未显示的标签页，如冷启动恢复的后台页。
+            // 文件操作先关稿时（复制、失败的改名），开着这篇的其他页还记着已关掉的会话，也一起改认新会话。
+            // 用户已放弃、正在关的页不动。
             for win in shared.registeredWindows {
-                for tab in win.tabs where tab.documentPath == path && win.sessionIDByTab[tab.id] == nil {
+                for tab in win.tabs where tab.documentPath == path && win.discardedCloseBindings[tab.id] == nil
+                    && !win.isSettlingTabs([tab.id])
+                {
+                    if let id = win.sessionIDByTab[tab.id], sessions.session(id: id) != nil { continue }
                     win.sessionIDByTab[tab.id] = session.id
                 }
             }
@@ -718,6 +723,34 @@ extension WindowModel {
     func currentText(of path: String) -> String {
         let session = currentDocument == path ? existingSession(for: currentTab) : sessions.existingSession(for: path)
         return session?.currentText ?? store.readTextFromDisk(at: path) ?? ""
+    }
+
+    /// 「共享…」「导出」所在的菜单可能在这一页的会话建好之前求值，建会话不会让菜单刷新。
+    /// 所以菜单显示时只判断这一页能不能共享，轻点时再按标签页取会话。
+    func menuSession(for path: String, inTab tabID: UUID) -> DocumentSession? {
+        guard let tab = tabs.first(where: { $0.id == tabID && $0.documentPath == path }) else { return nil }
+        return existingSession(for: tab) ?? documentSession(for: path, tabID: tabID)
+    }
+
+    /// 还没有会话的页打开的就是这个路径上的原件；已有会话的，断开稿等不能共享的按 `shareableDocumentURL` 判断。
+    func canShareDocument(_ path: String, inTab tab: BrowserTab) -> Bool {
+        guard let session = existingSession(for: tab) else { return fileURL(for: path) != nil }
+        return shareableDocumentURL(for: path, tabID: tab.id, sessionID: session.id) != nil
+    }
+
+    func shareDocument(_ path: String, inTab tabID: UUID, sourceView: UIView? = nil) {
+        guard let session = menuSession(for: path, inTab: tabID) else { return }
+        shareCurrentDocument(path, tabID: tabID, sessionID: session.id, sourceView: sourceView)
+    }
+
+    func copyMarkdownSource(of path: String, inTab tabID: UUID) {
+        guard let session = menuSession(for: path, inTab: tabID), session.isLoaded else { return }
+        copyMarkdownSource(from: session.id)
+    }
+
+    func copyRichText(of path: String, inTab tabID: UUID) {
+        guard let session = menuSession(for: path, inTab: tabID), session.isLoaded else { return }
+        copyRichText(from: session.id)
     }
 
     func copyMarkdownSource(from sessionID: SessionID) {

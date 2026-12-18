@@ -482,17 +482,27 @@ extension WindowModel {
             // 和原件断开了（原件已被删、iCloud 用不了）时 flushSaveIfNeeded 直接返回 false，不会往旧路径上写。
             // 返回 false 以后再问一遍还要不要拦：存盘刚落盘原件就被删了的话，已经没有没保存的改动，照常离开
             var blockedReason: PendingUnsavedClose.Reason?
+            var isMoving = false
             if let liveSession = sessions.session(id: session.id),
                !(await liveSession.flushSaveIfNeeded()),
                liveSession.needsAttentionBeforeLeaving
             {
-                blockedReason = liveSession.unsavedCloseReason
+                // 正在被「文件」App 移动：确认新位置以前暂停写盘，不是存不进去。提示稍后再试，不弹补救框
+                if liveSession.isMovingExternally, !liveSession.hasExternalConflict {
+                    isMoving = true
+                } else {
+                    blockedReason = liveSession.unsavedCloseReason
+                }
             }
             // 存盘期间标签页可能被关掉、挪了位置，或者已经不在那篇文稿上：按标识重新找，对不上就作废。
             // 补救框也一样：标签页已经不在那一页，它就没有对象了
             guard let liveIndex = tabs.firstIndex(where: { $0.id == sourceTabID }),
                   tabs[liveIndex].documentPath == expectedDocument, sessionIDByTab[sourceTabID] == id
             else { return }
+            if isMoving {
+                showToast(FileOperationBlocked.movingMessage(name: WorkspacePath.name(of: session.logicalPath)))
+                return
+            }
             if let blockedReason {
                 // 已经有一个补救框在等用户回答：这笔导航作废，不顶掉它
                 guard pendingUnsavedClose == nil else { return }
@@ -664,11 +674,22 @@ extension WindowModel {
         beginSettlingTabs(ids)
         dismissKeyboard()
         Task {
-            defer { endSettlingTabs(ids) }
+            var stoppedByMove = false
+            defer {
+                endSettlingTabs(ids)
+                // 这一批里此前已明确放弃的页照常关掉，只留下正在移动的这一篇和还没处理的
+                if stoppedByMove { finishDiscardedPages() }
+            }
             for session in toFlush {
                 guard sessions.session(id: session.id) === session, !(await session.flushSaveIfNeeded()) else { continue }
                 // 存盘刚落盘原件就被删了（或者这篇没有改动的文稿是存前几篇时才被删的）：没有没保存的改动，照常关
                 guard session.needsAttentionBeforeLeaving else { continue }
+                // 正在被「文件」App 移动：确认新位置以前暂停写盘，不是存不进去。这笔关闭作废，提示稍后再试
+                if session.isMovingExternally, !session.hasExternalConflict {
+                    stoppedByMove = true
+                    showToast(FileOperationBlocked.movingMessage(name: WorkspacePath.name(of: session.logicalPath)))
+                    return
+                }
                 // 已经有一个补救框在等用户回答：这笔关闭作废，不顶掉它
                 guard pendingUnsavedClose == nil else { return }
                 guard let tab = tabs.first(where: { stillOnExpectedPage($0) && existingSession(for: $0) === session })

@@ -1128,6 +1128,124 @@ final class ExternalDocumentMoveTests: XCTestCase {
         XCTAssertEqual(win.currentText(of: path), "尚未另存")
     }
 
+    // MARK: - 2026-12-18 审计补的回归
+
+    /// 改名以后马上改回原名：路径没变，原址上的就是这一篇。这篇的文件列表剪贴板、大纲面板留着，
+    /// 不当成原址被另一篇占了（修之前两样都被清掉）。
+    func testRenamedBackKeepsTheClipboardAndSheetOfThatDocument() async throws {
+        let app = try makeApp()
+        let (store, shared, win) = (app.store, app.shared, app.first)
+        let doc = try await store.createDocument(in: folder, named: "甲")
+        let originalURL = try XCTUnwrap(store.url(for: doc))
+        let moves = HeldMoves()
+        _ = try await openHoldingMoves(doc, in: win, app: app, moves: moves)
+        win.setFileClipboard(.copy, path: doc)
+        win.activeSheet = .outline(doc)
+        let renamedURL = originalURL.deletingLastPathComponent().appending(path: "甲改名.md")
+        try await coordinatedMove(originalURL, to: renamedURL)
+        try await waitUntil { moves.count == 1 }
+        try await coordinatedMove(renamedURL, to: originalURL)
+        try await waitUntil { moves.count == 2 }
+        await moves.migrate(in: shared)
+        try await settle()
+        XCTAssertEqual(win.currentDocument, doc)
+        XCTAssertEqual(win.fileClipboard?.path, doc, "原地没动，剪贴板留着")
+        XCTAssertEqual(win.activeSheet, .outline(doc), "原地没动，大纲面板留着")
+    }
+
+    /// 同一篇开着编辑页和预览页，在文件列表里「复制」它（先存好关掉再复制）。前台页重开会话以后，
+    /// 后台的预览页也认这个新会话，不再记着已关掉的那一个；「共享…」「导出」轻点时按标签页取到的也是它。
+    func testDuplicatingAnOpenDocumentRebindsItsOtherTabs() async throws {
+        let app = try makeApp()
+        let (store, shared, win) = (app.store, app.shared, app.first)
+        let doc = try await store.createDocument(in: folder, named: "复制源")
+        win.openFile(doc)
+        let closed = try await loadedSession(doc, in: win)
+        let editTab = win.selectedID
+        win.showPreview(.newTab, allowsSplit: false)
+        let previewTab = win.selectedID
+        XCTAssertNotEqual(previewTab, editTab)
+        XCTAssertTrue(win.documentSession(for: doc, tabID: previewTab) === closed)
+        win.selectTab(editTab, animated: false)
+        win.duplicate(path: doc)
+        try await waitUntil { shared.sessions.session(id: closed.id) == nil }
+        let reopened = try XCTUnwrap(win.documentSession(for: doc, tabID: editTab))
+        XCTAssertNotEqual(reopened.id, closed.id)
+        let preview = try XCTUnwrap(win.tabs.first { $0.id == previewTab })
+        XCTAssertTrue(win.existingSession(for: preview) === reopened, "后台预览页认得新会话")
+        XCTAssertTrue(win.canShareDocument(doc, inTab: preview))
+        XCTAssertTrue(win.menuSession(for: doc, inTab: previewTab) === reopened)
+    }
+
+    /// 移动没确认时打的字：当时排的自动保存因为写盘暂停落空。迁完以后不等下一次输入，自己存进新地址。
+    func testEditsDuringAPendingMoveAreSavedOnceTheMoveIsConfirmed() async throws {
+        let app = try makeApp()
+        let doc = try await app.store.createDocument(in: folder, named: "途中")
+        let url = try XCTUnwrap(app.store.url(for: doc))
+        let moves = HeldMoves()
+        let session = try await openHoldingMoves(doc, in: app.first, app: app, moves: moves)
+        let renamedURL = url.deletingLastPathComponent().appending(path: "途中改名.md")
+        try await coordinatedMove(url, to: renamedURL)
+        try await waitUntil { moves.count == 1 }
+        appendTextWithoutKeyboard("移动途中打的字。\n", to: session, in: app.first)
+        await letEditorReportEdits()
+        // 等停笔两秒后的那一次自动保存因为写盘暂停落空
+        try await Task.sleep(for: .milliseconds(2300))
+        XCTAssertTrue(session.hasUnsavedChanges)
+        await moves.migrate(in: app.shared)
+        try await waitUntil { !session.hasUnsavedChanges }
+        XCTAssertEqual(try String(contentsOf: renamedURL, encoding: .utf8), "# 途中\n\n移动途中打的字。\n")
+    }
+
+    /// 移动没确认时确认「转为UTF-8并编辑」：字没变，只有改动标记，当时记不上。迁完以后照样用UTF-8写回新地址。
+    func testConvertingToUTF8DuringAPendingMoveIsWrittenAfterTheMove() async throws {
+        let app = try makeApp()
+        let doc = try await app.store.createDocument(in: folder, named: "旧编码")
+        let url = try XCTUnwrap(app.store.url(for: doc))
+        try XCTUnwrap("原文。\n".data(using: .utf16)).write(to: url)
+        let moves = HeldMoves()
+        let session = try await openHoldingMoves(doc, in: app.first, app: app, moves: moves)
+        XCTAssertTrue(session.requiresUTF8Conversion)
+        let renamedURL = url.deletingLastPathComponent().appending(path: "旧编码改名.md")
+        try await coordinatedMove(url, to: renamedURL)
+        try await waitUntil { moves.count == 1 }
+        session.confirmConvertToUTF8AndEdit()
+        XCTAssertFalse(session.requiresUTF8Conversion)
+        XCTAssertTrue(session.hasUnsavedChanges, "转换算一笔没存的改动")
+        await moves.migrate(in: app.shared)
+        try await waitUntil { (try? String(contentsOf: renamedURL, encoding: .utf8)) == "原文。\n" }
+    }
+
+    /// 移动没确认时关这一页：不是存不进去，不弹补救框问放弃，提示稍后再试，页和字都留着；共享也一样。
+    /// 迁完以后再关，照常存进新地址、关掉。
+    func testClosingDuringAPendingMoveAsksToRetryInsteadOfOfferingToDiscard() async throws {
+        let app = try makeApp()
+        let win = app.first
+        let doc = try await app.store.createDocument(in: folder, named: "关页")
+        let url = try XCTUnwrap(app.store.url(for: doc))
+        let moves = HeldMoves()
+        let session = try await openHoldingMoves(doc, in: win, app: app, moves: moves)
+        session.applyExternalBatchReplacement("没存的字。\n")
+        let renamedURL = url.deletingLastPathComponent().appending(path: "关页改名.md")
+        try await coordinatedMove(url, to: renamedURL)
+        try await waitUntil { moves.count == 1 }
+        let tabID = win.selectedID
+        win.closeTab(tabID)
+        try await waitUntil { win.toastMessage != nil }
+        XCTAssertEqual(win.toastMessage, "“关页.md”正在移动，请稍后再试。")
+        XCTAssertNil(win.pendingUnsavedClose, "不弹补救框")
+        XCTAssertTrue(win.tabs.contains { $0.id == tabID })
+        XCTAssertEqual(session.currentText, "没存的字。\n")
+        do {
+            try await app.shared.sessions.flushSaves(under: doc)
+            XCTFail("移动没确认，共享要等一等")
+        } catch FileOperationBlocked.moving {}
+        await moves.migrate(in: app.shared)
+        win.closeTab(tabID)
+        try await waitUntil { !win.tabs.contains { $0.id == tabID } }
+        XCTAssertEqual(try String(contentsOf: renamedURL, encoding: .utf8), "没存的字。\n")
+    }
+
     // MARK: - 工具
 
     private let folder = WorkspaceStore.defaultWorkspaceName

@@ -22,6 +22,8 @@ nonisolated enum FileOperationBlocked: LocalizedError {
     /// 提示按原因各说一句，提示框上能直接打开它（修复重构计划 3E-6 第 2 件）。
     case unsaved(path: String, reason: PendingUnsavedClose.Reason, sessionID: SessionID)
     case changed(String)
+    /// 文稿正在被「文件」App 或另一台设备移动，重新扫描完、确认新位置以前不写盘。不是存不进去，等一会儿就好。
+    case moving(String)
 
     /// 挡住这次操作的那篇文稿和原因；不是被文稿挡住的为 nil。
     var blockedBy: (path: String, reason: PendingUnsavedClose.Reason, sessionID: SessionID)? {
@@ -35,9 +37,16 @@ nonisolated enum FileOperationBlocked: LocalizedError {
             "“\(name)”正在进行另一项文件操作，请稍后再试。"
         case .changed(let name):
             "“\(name)”的位置已改变，请刷新文件列表后再试。"
+        case .moving(let name):
+            Self.movingMessage(name: name)
         case .unsaved(let path, let reason, _):
             Self.unsavedMessage(name: WorkspacePath.name(of: path), reason: reason)
         }
+    }
+
+    /// 关页、离开文稿、共享时这篇正在移动：提示稍后再试，不当成保存失败问用户放弃。
+    static func movingMessage(name: String) -> String {
+        "“\(name)”正在移动，请稍后再试。"
     }
 
     /// 按原因各说一句。单纯的冲突不说成存不进去（修复重构计划 1A 问题 3 改法第 3 条）；iCloud 用不了的那一种，
@@ -308,6 +317,9 @@ final class DocumentSessionPool {
         for _ in 0..<2 {
             for session in try matchingSessions() {
                 guard !session.hasExternalConflict, await session.flushSaveIfNeeded() else {
+                    if !session.hasExternalConflict, session.isMovingExternally {
+                        throw FileOperationBlocked.moving(WorkspacePath.name(of: session.logicalPath))
+                    }
                     throw FileOperationBlocked.unsaved(path: session.logicalPath, reason: session.unsavedCloseReason, sessionID: session.id)
                 }
             }
@@ -432,7 +444,7 @@ final class DocumentSessionPool {
                 guard sessions[id] === session else { continue }
             }
             guard !session.isMovingExternally else {
-                throw FileOperationBlocked.busy(WorkspacePath.name(of: session.logicalPath))
+                throw FileOperationBlocked.moving(WorkspacePath.name(of: session.logicalPath))
             }
             if session.isLoaded, sessionIDByPath[session.logicalPath] == id {
                 snapshots[session.logicalPath] = session.viewportSnapshot()

@@ -328,21 +328,19 @@ struct DocumentShareMenuItems: View {
     @Environment(WindowModel.self) private var model
 
     var body: some View {
+        // 菜单可能早于这一页的会话求值：显示只看能不能，轻点时再取会话（`WindowModel.menuSession`）
         let tab = model.currentTab
-        if let session = model.existingSession(for: tab),
-           model.shareableDocumentURL(for: path, tabID: tab.id, sessionID: session.id) != nil {
+        if model.canShareDocument(path, inTab: tab) {
             Button("共享…", systemImage: "square.and.arrow.up") {
-                model.shareCurrentDocument(path, tabID: tab.id, sessionID: session.id, sourceView: anchor.view)
+                model.shareDocument(path, inTab: tab.id, sourceView: anchor.view)
             }
         }
-        if let sessionID = model.existingSession(for: tab)?.id {
-            Menu("导出", systemImage: "square.and.arrow.up.on.square") {
-                Button("拷贝Markdown源码", systemImage: "doc.on.doc") {
-                    model.copyMarkdownSource(from: sessionID)
-                }
-                Button("拷贝为富文本", systemImage: "doc.richtext") {
-                    model.copyRichText(from: sessionID)
-                }
+        Menu("导出", systemImage: "square.and.arrow.up.on.square") {
+            Button("拷贝Markdown源码", systemImage: "doc.on.doc") {
+                model.copyMarkdownSource(of: path, inTab: tab.id)
+            }
+            Button("拷贝为富文本", systemImage: "doc.richtext") {
+                model.copyRichText(of: path, inTab: tab.id)
             }
         }
     }

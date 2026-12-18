@@ -380,7 +380,7 @@ final class DocumentSession {
                 handler(move)
             } else {
                 self.handledMoveSequence = sequence
-                self.document.confirmMove(sequence)
+                self.resumeSavingAfterMove(sequence)
                 self.onFilesChanged()
             }
         }
@@ -625,8 +625,15 @@ final class DocumentSession {
     func finishExternalMove() {
         guard let move = pendingExternalMove else { return }
         handledMoveSequence = move.sequence
-        if !isDetached, !isClosed { document.confirmMove(move.sequence) }
         pendingExternalMove = nil
+        if !isDetached, !isClosed { resumeSavingAfterMove(move.sequence) }
+    }
+
+    /// 移动确认以后恢复写盘。移动期间的输入当时排的自动保存已经因为写盘暂停落空，这里重排一次，
+    /// 不等下一次输入、切后台或关页（转为UTF-8这种字没变的改动也一样，见 `MarkdownDocument.confirmMove`）。
+    private func resumeSavingAfterMove(_ sequence: UInt64) {
+        document.confirmMove(sequence)
+        if isLoaded, hasPendingChanges { scheduleAutosave() }
     }
 
     private var canEdit: Bool {
@@ -833,7 +840,7 @@ final class DocumentSession {
     /// 别处一律问 `hasUnsavedChanges`，免得文稿还没打开就被当成有改动（修复重构计划 1B）。
     private var hasPendingChanges: Bool {
         document.lastSavedContents.text.hasUnsavedChanges(
-            in: latestTextSnapshot(), documentIsDirty: document.hasUnsavedChanges
+            in: latestTextSnapshot(), documentIsDirty: document.hasUnsavedChanges || document.hasEditDeferredByMove
         )
     }
 
@@ -1168,12 +1175,7 @@ final class DocumentSession {
         }
         document.noteUserEdit()
         textRevision += 1
-        autosaveTask?.cancel()
-        autosaveTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled, let self, self.canEdit else { return }
-            _ = await self.flushSaveIfNeeded()
-        }
+        scheduleAutosave()
     }
 
     // MARK: - 内部处理
@@ -1203,6 +1205,11 @@ final class DocumentSession {
         }
 
         // UIDocument 自己的自动保存间隔可能超过 10 秒；停笔两秒就存一次，切走或关窗口时丢字的窗口更小
+        scheduleAutosave()
+    }
+
+    /// 两秒后存一次，期间再有输入就重新计时。
+    private func scheduleAutosave() {
         autosaveTask?.cancel()
         autosaveTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))

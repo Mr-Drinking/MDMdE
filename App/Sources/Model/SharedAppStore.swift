@@ -674,6 +674,9 @@ final class SharedAppStore {
         }
         let oldPath = session.logicalPath
         guard sessions.migrateActiveSession(id: session.id, to: newPath) else { return }
+        // 移走又移回原址时，路径没变，原址上的文件就是这一篇：不能广播，否则会被当成原址被另一篇占用，
+        // 收起这篇的面板和提问、清掉文件列表的剪贴板。
+        guard newPath != oldPath else { return }
         broadcastPathRewrites([oldPath: newPath], moving: session)
     }
 

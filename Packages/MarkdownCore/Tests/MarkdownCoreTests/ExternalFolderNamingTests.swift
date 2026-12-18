@@ -104,6 +104,9 @@ final class ExternalFolderNamingTests: XCTestCase {
             XCTAssertEqual(WorkspacePath.copyablePath(of: doc, scopePrefix: device, style: .absolute), shown)
             XCTAssertEqual(WorkspacePath.displayPath(of: root, scopePrefix: device), "\(device)/\(rootName)")
 
+            // 短地址的第一段是分区，两个根都有同名文稿时会命中前一个。完整地址才能指明这个根。
+            XCTAssertEqual(resolve("\(rootName)/a.md"), .document(other))
+
             // 显示的路径、前缀写成「我的iPhone/」、前缀大小写不一样、省略扩展名：都落到这一篇
             for raw in [
                 shown, "\(rootName)/\(rootName)/a.md", "\(device.lowercased())/\(rootName)/a.md",

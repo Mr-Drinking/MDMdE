@@ -122,7 +122,8 @@ final class ExternalFolderMounts {
             guard Self.isDirectoryReadable(at: url, hasSecurityScope: access.isActive) else {
                 throw CocoaError(.fileReadNoPermission)
             }
-            throw ExternalFolderNotRememberableError(folderName: displayName)
+            let kept = records.contains { $0.id == replacingID || pointsHere($0) }
+            throw ExternalFolderNotRememberableError(folderName: displayName, keptExistingLocation: kept)
         }
 
         let targetID: UUID

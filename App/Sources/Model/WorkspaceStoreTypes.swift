@@ -70,9 +70,10 @@ nonisolated enum ICloudDriveDisabledError: LocalizedError, Equatable {
 nonisolated struct ExternalFolderNotRememberableError: LocalizedError, Equatable {
     /// 文件夹的显示名（和挂上以后列表里的名字同一个来源）。
     let folderName: String
+    let keptExistingLocation: Bool
 
     var errorDescription: String? {
-        "斟酌无法记住“\(folderName)”的位置。"
+        "斟酌无法记住“\(folderName)”的位置。" + (keptExistingLocation ? "原有位置仍保留。" : "")
     }
 }
 

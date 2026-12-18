@@ -326,6 +326,7 @@ final class ExternalFolderMountTests: XCTestCase {
                 XCTFail("做不出书签时不该当成挂上了")
             } catch let error as ExternalFolderNotRememberableError {
                 XCTAssertEqual(error.folderName, "笔记")
+                XCTAssertTrue(error.localizedDescription.contains("原有位置仍保留"))
             }
             XCTAssertEqual(store?.workspaces, listBefore)
             XCTAssertEqual(store?.isFile("\(keptRecord.name)/稿.md"), true)
@@ -421,6 +422,7 @@ final class ExternalFolderMountTests: XCTestCase {
         XCTAssertEqual(alert.title, "无法打开文件夹")
         XCTAssertTrue(alert.message.contains("“资料”"), alert.message)
         XCTAssertTrue(alert.message.contains("无法记住"), alert.message)
+        XCTAssertFalse(alert.message.contains("原有位置"))
         XCTAssertNil(alert.blockingDocument)
         XCTAssertNil(win.revealTarget)
         XCTAssertFalse(win.expanded.contains(deviceName("资料")))
@@ -434,6 +436,7 @@ final class ExternalFolderMountTests: XCTestCase {
         XCTAssertEqual(alert.title, "无法打开文件夹")
         XCTAssertTrue(alert.message.contains("“别处”"), alert.message)
         XCTAssertTrue(alert.message.contains("无法记住"), alert.message)
+        XCTAssertTrue(alert.message.contains("原有位置仍保留"))
         XCTAssertNil(win.revealTarget)
         XCTAssertEqual(live.workspace(named: lostRecord.name)?.bookmarkNeedsReauth, true)
         XCTAssertEqual(live.workspaces, listBefore)

@@ -153,6 +153,18 @@ final class CloudPreferencesSync {
         if case .active(let favorites) = phase { return favorites }
         return nil
     }
+    /// 延迟写入必须能认出操作时的账号。暂时取不到标识时等下一次连接，不把未知当作相同。
+    var favoriteAccount: Data? {
+        guard isActive else { return nil }
+        if let saved = defaults.data(forKey: Self.confirmedAccountDefaultsKey), !saved.isEmpty { return saved }
+        return accountIdentity()
+    }
+
+    func stillUsingFavoriteAccount(_ account: Data) -> Bool {
+        guard isActive, !account.isEmpty, let current = accountIdentity() else { return false }
+        return Self.isSameAccount(confirmed: account, current: current)
+    }
+
     /// 换号后同步被自动关闭，还没提示过用户。
     var hasPendingAccountChangedNotice: Bool {
         defaults.bool(forKey: Self.pendingAccountChangedNoticeDefaultsKey)
@@ -363,8 +375,13 @@ final class CloudPreferencesSync {
     /// 写回去盖掉的就是缓存里这一份，别的设备的改动已经进了缓存、通知还没处理的，也不会被盖掉。
     func pushICloudFavoriteChanges(_ applyChanges: ([String]?) -> [String]?) {
         guard hasStarted, isActive, !isApplyingRemoteChange else { return }
-        guard let updated = applyChanges(cloudStore.stringArray(forKey: Self.iCloudFavoritesKey)) else { return }
-        pushICloudFavoritesIfNeeded(updated)
+        let current = cloudStore.stringArray(forKey: Self.iCloudFavoritesKey)
+        if let updated = applyChanges(current) {
+            pushICloudFavoritesIfNeeded(updated)
+        } else {
+            // 本机要删的条目可能已在别处删掉。后续合并也要认这次读到的记录。
+            setPhase(.active(remoteCanonicalFavorites: current))
+        }
     }
 
     /// 处理系统发来的 `NSUbiquitousKeyValueStore.didChangeExternallyNotification`（同时供单元测试直接驱动）。

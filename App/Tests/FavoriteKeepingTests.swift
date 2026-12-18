@@ -101,7 +101,7 @@ final class FavoriteKeepingTests: XCTestCase {
         var prefSync: CloudPreferencesSync?
         if let kv {
             env.defaults.set(true, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
-            prefSync = CloudPreferencesSync(cloudStore: kv, defaults: env.defaults, deviceFamily: .phone, accountIdentity: { nil })
+            prefSync = CloudPreferencesSync(cloudStore: kv, defaults: env.defaults, deviceFamily: .phone, accountIdentity: { Data("甲账号".utf8) })
         }
         let shared = SharedAppStore(store: store, defaults: env.defaults, iCloudSync: iCloudSync, preferencesSync: prefSync)
         let window = WindowModel(shared: shared, isPrimaryWindow: false)
@@ -667,5 +667,69 @@ private final class FavoriteStatusWatcher {
         for _ in 0..<3 { await Task.yield() }
         record()
         isFinished = true
+    }
+}
+
+extension FavoriteKeepingTests {
+    /// 容器接好、还没并过云端记录的那一刻，本机的收藏操作不能覆盖云端。
+    func testReviewLocalFavoriteWhileAwaitingIndex() async throws {
+        let env = try makeEnv(local: ["本地/手记.md": "手记"], cloud: ["云端/乙.md": "乙"])
+        let kv = InMemoryCloudKVStore()
+        kv.arrayStorage[Self.cloudFavoritesKey] = ["云端/乙.md"]
+        env.defaults.set(["iCloud:云端/旧.md"], forKey: Self.savedFavoritesKey)
+        env.defaults.set(["iCloud:不在了.md"], forKey: Self.savedRecentKey)
+        let device = makeDevice(env: env, container: ContainerBox(env.container), kv: kv)
+        let probe = AwaitingICloudIndexProbe(store: device.store) {
+            device.window.toggleFavorite("本地/手记.md")
+        }
+        try await waitUntil { device.shared.recent.isEmpty }
+        XCTAssertTrue(probe.didFire)
+        XCTAssertTrue(device.shared.favorites.contains("本地/手记.md"))
+        XCTAssertTrue(kv.writtenKeys.isEmpty, "只改本地收藏不能改动其他设备的记录")
+        XCTAssertEqual(kv.arrayStorage[Self.cloudFavoritesKey], ["云端/乙.md"])
+        XCTAssertTrue(device.shared.favorites.contains("iCloud:云端/乙.md"))
+    }
+}
+
+extension FavoriteKeepingTests {
+    /// 连接中只记录这次增删，连上后只改云端对应的条目。
+    func testReviewRemovalWhileConnecting() async throws {
+        let env = try makeEnv(cloud: ["笔记/甲.md": "甲"])
+        let kv = InMemoryCloudKVStore()
+        kv.arrayStorage[Self.cloudFavoritesKey] = ["笔记/甲.md"]
+        let a = "iCloud:笔记/甲.md"
+        env.defaults.set([a], forKey: Self.savedFavoritesKey)
+        env.defaults.set(["iCloud:不在了.md"], forKey: Self.savedRecentKey)
+        let device = makeDevice(env: env, container: ContainerBox(env.container), kv: kv)
+        XCTAssertTrue(device.store.isICloudContainerLoading)
+        XCTAssertTrue(device.shared.favorites.contains(a))
+        device.window.toggleFavorite(a)
+        XCTAssertFalse(device.shared.favorites.contains(a))
+        device.window.toggleFavorite("iCloud:笔记/新.md")
+        XCTAssertTrue(kv.writtenKeys.isEmpty)
+        kv.arrayStorage[Self.cloudFavoritesKey] = ["笔记/丙.md", "笔记/甲.md", "笔记/乙.md"]
+        try await waitUntil { device.shared.recent.isEmpty }
+        XCTAssertEqual(kv.arrayStorage[Self.cloudFavoritesKey], ["笔记/新.md", "笔记/丙.md", "笔记/乙.md"])
+        XCTAssertFalse(device.shared.favorites.contains(a))
+        XCTAssertTrue(device.shared.favorites.contains("iCloud:笔记/新.md"))
+    }
+}
+
+extension FavoriteKeepingTests {
+    func testConnectingFavoriteEditsNeverCrossAccountChanges() async throws {
+        let env = try makeEnv(cloud: ["甲.md": "甲"])
+        let kv = InMemoryCloudKVStore()
+        kv.arrayStorage[Self.cloudFavoritesKey] = ["甲.md"]
+        env.defaults.set(["iCloud:甲.md"], forKey: Self.savedFavoritesKey)
+        let device = makeDevice(env: env, container: ContainerBox(env.container), kv: kv)
+        device.window.toggleFavorite("iCloud:甲.md")
+        device.window.toggleFavorite("iCloud:旧账号.md")
+        kv.arrayStorage[Self.cloudFavoritesKey] = ["甲.md", "乙.md"]
+        device.iCloudSync?.onIdentityDidChange?()
+        device.iCloudSync?.refreshContainer()
+        try await waitUntil { device.store.isFile("iCloud:甲.md") && !device.shared.sessions.isBusy("iCloud:甲.md") }
+        XCTAssertEqual(kv.arrayStorage[Self.cloudFavoritesKey], ["甲.md", "乙.md"])
+        XCTAssertTrue(kv.writtenKeys.isEmpty)
+        XCTAssertFalse(device.shared.favorites.contains("iCloud:旧账号.md"))
     }
 }

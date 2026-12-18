@@ -538,7 +538,12 @@ final class CloudPreferencesSync {
     }
 
     private func markCloudStateConfirmed() {
-        defaults.set(accountIdentity() ?? Data(), forKey: Self.confirmedAccountDefaultsKey)
+        // 初始同步只说明云端状态到了。身份暂时读不到时保留上次的标识，首次确认才写空标记。
+        if let identity = accountIdentity(), !identity.isEmpty {
+            defaults.set(identity, forKey: Self.confirmedAccountDefaultsKey)
+        } else if defaults.data(forKey: Self.confirmedAccountDefaultsKey) == nil {
+            defaults.set(Data(), forKey: Self.confirmedAccountDefaultsKey)
+        }
     }
 
     /// 记下的账号和现在的是不是同一个。两边有一边拿不到标识（没登录、iCloud 云盘整个关着）时不当成换了号：

@@ -1804,3 +1804,29 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertEqual(win2.currentPage, TabPage.startPage, "冷启动切换 Apple ID 后持久化里的旧账号 iCloud 标签页应已被清洗为起始页")
     }
 }
+
+extension ICloudSyncTests {
+    func testReviewLosingConfirmedAccount() throws {
+        let a = Data("账号甲".utf8)
+        let b = Data("账号乙".utf8)
+        let first = try makePreferencesSyncContext(accountIdentity: { a })
+        first.shared.syncsPreferencesWithICloud = true
+        first.prefSync.handleExternalChange(reason: NSUbiquitousKeyValueStoreInitialSyncChange, changedKeys: [])
+        XCTAssertEqual(first.env.defaults.data(forKey: CloudPreferencesSync.confirmedAccountDefaultsKey), a)
+        let middle = try makePreferencesSyncContext(env: first.env, kv: first.kv, accountIdentity: { nil })
+        XCTAssertTrue(middle.prefSync.isActive)
+        middle.prefSync.handleExternalChange(reason: NSUbiquitousKeyValueStoreInitialSyncChange, changedKeys: [])
+        XCTAssertEqual(first.env.defaults.data(forKey: CloudPreferencesSync.confirmedAccountDefaultsKey), a)
+        let latest = try makePreferencesSyncContext(env: first.env, kv: first.kv, accountIdentity: { b })
+        XCTAssertFalse(latest.prefSync.isEnabled)
+        XCTAssertEqual(latest.shared.preferencesSyncPrompt, .accountChanged)
+        first.kv.writtenKeys.removeAll()
+        latest.shared.editorPreferences.theme = .dark
+        latest.shared.favorites = ["iCloud:乙.md"]
+        XCTAssertTrue(first.kv.writtenKeys.isEmpty)
+        latest.shared.acknowledgePreferencesSyncPrompt(.accountChanged)
+        let reopened = try makePreferencesSyncContext(env: first.env, kv: first.kv, accountIdentity: { b })
+        XCTAssertNil(reopened.shared.preferencesSyncPrompt)
+        XCTAssertFalse(reopened.prefSync.isEnabled)
+    }
+}

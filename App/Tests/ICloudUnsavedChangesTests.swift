@@ -794,3 +794,64 @@ extension ICloudUnsavedChangesTests {
         }
     }
 }
+
+extension ICloudUnsavedChangesTests {
+    func testReviewUnregister() async throws {
+        let d = try await makeDevice(files: ["甲.md": "原本的字\n"])
+        let extra = WindowModel(shared: d.shared, isPrimaryWindow: false)
+        let path = "iCloud:甲.md"
+        let draft = try await open([path], in: extra)[0]
+        let original = draft.fileURL
+        draft.applyExternalBatchReplacement("没存的字")
+        makeICloudUnavailable(on: d)
+        try await waitUntil { draft.isDetached && !d.store.isFile(path) }
+        d.shared.unregisterWindow(extra.windowID)
+        try await waitUntil { self.unsavedCopies(of: "甲", in: d.store).count == 1 }
+        let copy = try XCTUnwrap(unsavedCopies(of: "甲", in: d.store).first)
+        let local = WorkspaceStore.defaultWorkspaceName + "/" + copy.lastPathComponent
+        try await waitUntil { d.store.isFile(local) && d.shared.sessions.session(id: draft.id) == nil }
+        XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "原本的字\n")
+        let reopened = try await open([local], in: d.window)[0]
+        XCTAssertEqual(reopened.currentText, "没存的字\n")
+        XCTAssertFalse(reopened.isDetached)
+    }
+
+    func testUnregisterWithoutSpaceLeavesDraftInNextWindow() async throws {
+        let d = try await makeDevice(files: ["甲.md": "原文\n"])
+        let draft = try await open(["iCloud:甲.md"], in: d.window)[0]
+        draft.applyExternalBatchReplacement("写不下的字")
+        makeICloudUnavailable(on: d)
+        try await waitUntil { draft.isDetached && !d.store.isFile("iCloud:甲.md") }
+        let root = d.store.builtInRootURL.path
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root) }
+        d.shared.unregisterWindow(d.window.windowID)
+        try await Task.sleep(for: .milliseconds(200))
+        let successor = WindowModel(shared: d.shared, isPrimaryWindow: true)
+        try await waitUntil { successor.existingSession(for: successor.currentTab) === draft }
+        XCTAssertEqual(successor.currentText(of: "iCloud:甲.md"), "写不下的字")
+        XCTAssertNotNil(successor.pendingErrorAlert)
+        XCTAssertTrue(draft.hasUnkeptChanges)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root)
+        await successor.saveLocalCopy(of: draft, beforeLeaving: false)
+        let copy = try XCTUnwrap(unsavedCopies(of: "甲", in: d.store).first)
+        XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "写不下的字\n")
+    }
+
+    func testUnregisterSkipsStillVisibleAndExplicitlyDiscardedDrafts() async throws {
+        let d = try await makeDevice(files: ["甲.md": "甲\n", "乙.md": "乙\n"])
+        let extra = WindowModel(shared: d.shared, isPrimaryWindow: false)
+        let drafts = try await open(["iCloud:甲.md", "iCloud:乙.md"], in: extra)
+        _ = try await open(["iCloud:甲.md"], in: d.window)
+        for draft in drafts { draft.applyExternalBatchReplacement("没存的字") }
+        makeICloudUnavailable(on: d)
+        try await waitUntil { drafts.allSatisfy(\.isDetached) }
+        extra.closeDetachedDocumentTab(extra.selectedID, sessionID: drafts[1].id)
+        d.shared.unregisterWindow(extra.windowID)
+        try await waitUntil { drafts[1].isClosed }
+        XCTAssertTrue(d.window.existingSession(for: d.window.currentTab) === drafts[0])
+        XCTAssertTrue(drafts[0].hasUnkeptChanges)
+        XCTAssertTrue(unsavedCopies(of: "甲", in: d.store).isEmpty)
+        XCTAssertTrue(unsavedCopies(of: "乙", in: d.store).isEmpty)
+    }
+}

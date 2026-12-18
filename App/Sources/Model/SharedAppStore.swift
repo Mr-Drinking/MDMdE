@@ -192,6 +192,8 @@ final class SharedAppStore {
         weak var value: WindowModel?
     }
     @ObservationIgnored private var windows: [UUID: WeakWindow] = [:]
+    @ObservationIgnored private var recoveringDrafts: Set<SessionID> = []
+    @ObservationIgnored private var draftsWaitingForWindow: Set<SessionID> = []
     @ObservationIgnored private var isRescanningAsync = false
     @ObservationIgnored private var needsRescanAsync = false
     @ObservationIgnored private var iCloudStateTask: Task<Void, Never>?
@@ -963,12 +965,54 @@ final class SharedAppStore {
     func unregisterWindow(_ id: UUID) {
         let closingWindow = windows.removeValue(forKey: id)?.value
         let wasPrimary = closingWindow?.isPrimaryTabPersistence == true
+        let leaving = closingWindow.map { win in
+            Set(win.tabs.compactMap { win.existingSession(for: $0)?.id })
+        } ?? []
         sessions.snapshotAllAndPersist()
         sessions.releaseControllers(forClosedWindow: id)
         if wasPrimary, let successor = registeredWindows.first {
             successor.promoteToPrimaryTabPersistence()
         }
+        for id in leaving where sessions.detachedDraftNeedingCopy(id) != nil && !isShowingDraft(id) {
+            guard recoveringDrafts.insert(id).inserted else { continue }
+            Task { await recoverDraftAfterDisconnect(id) }
+        }
         pruneAllUnusedSessions()
+    }
+
+    private func isShowingDraft(_ id: SessionID) -> Bool {
+        registeredWindows.contains { win in win.tabs.contains { win.existingSession(for: $0)?.id == id } }
+    }
+
+    /// 系统断开场景时已经不能在原窗口询问。先写本地，落盘失败或写入期间又有输入就保留原会话和入口。
+    private func recoverDraftAfterDisconnect(_ id: SessionID) async {
+        defer {
+            recoveringDrafts.remove(id)
+            pruneAllUnusedSessions()
+        }
+        guard let draft = sessions.detachedDraftNeedingCopy(id), !isShowingDraft(id) else { return }
+        let destination = store.localCopyDestination
+        if let name = await draft.saveCopyOfCurrentText(into: destination.folder) {
+            await store.rescanAllWorkspacesAsync()
+            activeWindowForIncomingURL()?.showToast("已将“\(name)”保存到“\(destination.name)”。")
+        }
+        guard sessions.detachedDraftNeedingCopy(id) != nil, !isShowingDraft(id) else { return }
+        draftsWaitingForWindow.insert(id)
+        if let win = activeWindowForIncomingURL() { restoreUncopiedDrafts(in: win) }
+    }
+
+    /// 在恢复历史标签页之后再打开，避免被恢复的页面覆盖。只按会话找，旧路径可能已被别的文件占用。
+    func restoreUncopiedDrafts(in win: WindowModel) {
+        var opened = false
+        for id in draftsWaitingForWindow {
+            guard let draft = sessions.detachedDraftNeedingCopy(id), !isShowingDraft(id) else { continue }
+            win.openBlockingDocument(draft.logicalPath, sessionID: id)
+            opened = true
+        }
+        draftsWaitingForWindow.removeAll()
+        if opened {
+            win.showError(title: "无法另存全部更改", message: "已重新打开未能完整保存的文稿，请检查可用空间后另存副本。")
+        }
     }
 
     func activeWindowForIncomingURL() -> WindowModel? {

@@ -588,6 +588,13 @@ final class DocumentSessionPool {
         }
     }
 
+    /// 换号已经接手的旧稿，由换号流程统一抢救和提示。
+    func detachedDraftNeedingCopy(_ id: SessionID) -> DocumentSession? {
+        guard !sessionsInAccountRescue.contains(id), let session = sessions[id],
+              !session.isClosed, session.isDetached, session.hasUnkeptChanges else { return nil }
+        return session
+    }
+
     func releaseControllers(forClosedWindow windowID: UUID) {
         for session in sessions.values {
             session.releaseEditorController(for: windowID)

@@ -306,6 +306,7 @@ final class WindowModel {
             restoreTabs()
             adoptLeftoverInboxCopies()
         }
+        shared.restoreUncopiedDrafts(in: self)
     }
 
     deinit {

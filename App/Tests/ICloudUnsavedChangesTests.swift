@@ -455,6 +455,10 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         XCTAssertEqual(win.currentDocument, "iCloud:甲.md")
         XCTAssertTrue(session.isDetached)
         XCTAssertFalse(session.hasUnkeptChanges)
+        XCTAssertTrue(session.document.isWriteBlocked)
+        session.applyExternalBatchReplacement("不能继续写旧稿")
+        XCTAssertEqual(session.currentText, "本地输入。")
+        XCTAssertTrue(win.existingSession(for: win.currentTab) === session)
         XCTAssertEqual(try String(contentsOf: store.documentsDirectoryURL.appending(path: name), encoding: .utf8), "本地输入。\n")
     }
 
@@ -761,5 +765,32 @@ private final class DetachedBannerWatcher {
 
     private func record() {
         titles.append(title)
+    }
+}
+
+extension ICloudUnsavedChangesTests {
+    func testReviewTwoDirty() async throws {
+        let device = try await makeDevice(files: ["甲.md": "甲的原文\n", "乙.md": "乙的原文\n"])
+        let drafts = try await open(["iCloud:甲.md", "iCloud:乙.md"], in: device.window)
+        let originals = drafts.map(\.fileURL)
+        let lock = try await holdCopyDirectory(device.store.localCopyDestination.folder)
+        defer { lock.signal() }
+        for (draft, name) in zip(drafts, ["甲", "乙"]) {
+            draft.applyExternalBatchReplacement(name + "的输入")
+        }
+        switchAppleAccount(on: device)
+        XCTAssertTrue(drafts.allSatisfy { $0.isDetached && $0.document.isWriteBlocked })
+        try await Task.sleep(for: .milliseconds(2400))
+        XCTAssertTrue(drafts.allSatisfy { !$0.isClosed })
+        lock.signal()
+        try await waitUntil { device.window.pendingErrorAlert != nil }
+        for (url, name) in zip(originals, ["甲", "乙"]) {
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), name + "的原文\n")
+            let copies = unsavedCopies(of: name, in: device.store)
+            XCTAssertEqual(copies.count, 1)
+            let copy = try XCTUnwrap(copies.first)
+            XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), name + "的输入\n")
+            XCTAssertTrue(device.window.pendingErrorAlert?.message.contains("“\(name).md”") == true)
+        }
     }
 }

@@ -601,3 +601,29 @@ extension WindowPendingRequestTests {
         XCTAssertNotNil(win.toastMessage)
     }
 }
+
+extension WindowPendingRequestTests {
+    func testBatchDoesNotCloseAPageThatAcquiredANewSessionDuringSave() async throws {
+        let app = try makeApp()
+        let win = app.first
+        let a = try await app.store.createDocument(in: folder, named: "甲")
+        let b = try await app.store.createDocument(in: folder, named: "乙")
+        win.openFile(a)
+        let saving = try await loadedSession(a, in: win)
+        saving.applyExternalBatchReplacement("等待保存")
+        win.newTab(page: .document(b), animated: false)
+        let page = win.selectedID
+        XCTAssertNil(win.sessionIDByTab[page])
+        let callback = saving.document.onDidSaveToDisk
+        saving.document.onDidSaveToDisk = {
+            callback?()
+            _ = app.second.documentSession(for: b)
+        }
+        win.closeAllTabs()
+        try await waitUntil { !win.isSavingBeforeClose }
+        saving.document.onDidSaveToDisk = callback
+        XCTAssertEqual(win.currentDocument, b)
+        XCTAssertEqual(win.selectedID, page)
+        XCTAssertNotNil(win.existingSession(for: win.currentTab))
+    }
+}

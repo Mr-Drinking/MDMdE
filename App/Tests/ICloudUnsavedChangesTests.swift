@@ -877,3 +877,25 @@ extension ICloudUnsavedChangesTests {
         XCTAssertTrue(draft.document.isWriteBlocked)
     }
 }
+
+extension ICloudUnsavedChangesTests {
+    func testFailedRecoveryDoesNotReuseAStartPageThatIsClosing() async throws {
+        let d = try await makeDevice(files: ["甲.md": "甲\n"])
+        let extra = WindowModel(shared: d.shared, isPrimaryWindow: false)
+        let draft = try await open(["iCloud:甲.md"], in: extra)[0]
+        draft.applyExternalBatchReplacement("窗口断开前")
+        makeICloudUnavailable(on: d)
+        try await waitUntil { draft.isDetached && !d.store.isFile("iCloud:甲.md") }
+        let start = d.window.selectedID
+        d.window.beginSettlingTabs([start])
+        defer { d.window.endSettlingTabs([start]) }
+        let root = d.store.builtInRootURL.path
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root) }
+        d.shared.unregisterWindow(extra.windowID)
+        try await waitUntil { d.window.pendingErrorAlert != nil }
+        XCTAssertNotEqual(d.window.selectedID, start)
+        XCTAssertTrue(d.window.existingSession(for: d.window.currentTab) === draft)
+        XCTAssertEqual(draft.currentText, "窗口断开前")
+    }
+}

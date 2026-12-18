@@ -332,7 +332,7 @@ extension WindowModel {
     /// 在设置页里关 iCloud 云盘被挡下时，提示框挂在设置页上：先收起设置再打开。
     func openBlockingDocument(_ path: String, sessionID: SessionID? = nil) {
         if activeSheet == .settings { activeSheet = nil }
-        let usesCurrentTab = currentTab.isEmptyStartPage
+        let usesCurrentTab = currentTab.isEmptyStartPage && !isSettlingTabs([selectedID])
         let target = if let sessionID { sessions.session(id: sessionID) } else { sessions.existingSession(for: path) }
         guard let target, !target.isClosed else {
             if sessionID != nil {
@@ -679,7 +679,9 @@ extension WindowModel {
         guard !isSettlingTabs(ids) else { return }
         func stillOnExpectedPage(_ tab: BrowserTab) -> Bool {
             guard let expected = expectedPages[tab.id] else { return false }
-            return expected.page == tab.currentPage && expected.sessionID == sessionIDByTab[tab.id]
+            // 发起时还没有会话的恢复页，等待中可能从另一窗口借到一篇。新会话不在原关闭范围。
+            let currentID = sessionIDByTab[tab.id] ?? existingSession(for: tab)?.id
+            return expected.page == tab.currentPage && expected.sessionID == currentID
         }
         func outcome() -> TabCloseOutcome {
             let current = tabs.filter(stillOnExpectedPage)

@@ -118,11 +118,17 @@
 - `super.presentedItemDidMove(to:)` 返回时 `fileURL` 已换成新地址，主线程收到通知、文件树重扫和标签页迁移都可能还没发生。
   在呈现者回调入口记录移动序号、暂停写入。主线程重扫后核对会话 ID、序号和现址。连移只认最后一次，旧回调不能解锁新一轮的写入。
   iOS 27.3 模拟器上，故意延后重扫后按旧父目录存盘，修前会把输入写到已经移出工作区的文件（`testPendingMoveOutsideDoesNotFlushToTheRemovedOriginal`）。
+- 写盘暂停期间不能把改动交给 `updateChangeCount`（`UIDocument` 会去存），但也不能丢：`noteUserEdit` 只因移动暂停时先记下，确认新位置后补记，
+  再重排一次自动保存。转为 UTF-8 这种字没变的改动只有这个标记，丢了文件就一直是旧编码；打字丢了标记，要等下一次输入才存
+  （iOS 27.3 模拟器，`testConvertingToUTF8DuringAPendingMoveIsWrittenAfterTheMove`）。
+- 移走又移回原址时新旧逻辑路径相同。这时不能按「原址上有文件」判断原址被另一篇占用：那个文件就是这一篇（`testRenamedBackKeepsTheClipboardAndSheetOfThatDocument`）。
 - 按原路径找页面容易漏掉中途从新名字打开的预览，也会把后来占了旧名的另一篇一起改名。
   已打开的页按 `sessionIDByTab` 跟随自己的会话。应用内操作若需关稿，先完成这篇待处理的外移，再关稿，否则标签页会停在第一次移动前的名字
   （`testPreviewOpenedAtIntermediateNameFollowsTheSessionToItsFinalName`、`testInternalRenameDuringExternalMoveKeepsTheTabOnTheDocument`）。
 - `detach` 当场退出路径索引。此后按路径查不到会话，无法据此断言已关稿。用 `session(id:)` 核对存活和释放，
   再从原标签页核对输入和本地副本正文。尚有未留下的改动时，清理缓存不能代替用户放弃（`testPruningCannotDiscardAnUnclaimedDetachedDraft`）。
+- 文件操作先关稿时标签页不变，开着这篇的各页都还记着已关掉的会话 ID。只改正在显示的那一页不够：后台页的 `existingSession(for:)` 一直是 nil，
+  判断别处是否还开着、修剪缓存和总览缩略图都会漏掉它。重开会话时把同一路径上记着已关会话的页一起改认（`testDuplicatingAnOpenDocumentRebindsItsOtherTabs`）。
 - `UIDocument` 把呈现着的文件让给别的写入方（协调移动、改名）以后，要过一会儿才收回来（iOS 27.3 模拟器上约 0.5 秒，这期间
   `documentState` 带着 `.editingDisabled`）。收回来时文件不在它的地址上（这期间被不协调地直接删掉了），它当成被写入方删掉，
   自己把内容存一份回去（系统日志「document deleted by writer, so initiating save」），文件又冒出来，没有未存的改动也一样。
@@ -240,6 +246,10 @@
   从窄屏弹出前先收起 `PersistentFileSheet` 并在 `onDismiss` 经 `pendingActiveSheet` 呈现（`WorkspaceShell`、`AppModel`）。
 
 ## 导航栏、列表、菜单与玻璃
+
+- 菜单项不要按「会话已经存在」决定显不显示。会话池的字典和标签页到会话的绑定都不参与观察，会话在文稿页求值时才建，
+  菜单可能先求值、看到没有会话就藏起项目，之后建好也不刷新。显示只判断能不能，轻点时再取会话（`DocumentShareMenuItems`、
+  `WindowModel.menuSession`）。界面上是否真会藏起**未复现**，由读代码确定。
 
 - `.contextMenu` 挂在 `glassEffect` 里面时，菜单预览只有里面的内容，没有玻璃。贴着屏幕顶边的预览会被系统往下挪出边距，
   玻璃留在原地，内容就和玻璃分开了（地址栏：iPhone 竖屏约 16pt，iPad 全屏约 22pt，iOS 27.2 模拟器）。菜单要挂在玻璃外面。

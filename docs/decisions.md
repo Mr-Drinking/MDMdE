@@ -1457,6 +1457,22 @@ Gitee 第一轮通过（镜像 132.8 秒），后两轮两个用例都在 TLS �
 - **会话 ID 只在进程内有效**。注销最后一个窗口后的恢复入口、移动中优先切回原页和后续审查项仍按交接清单单独验收。
   真机多窗口、真实 iCloud、第三方文件提供器、动画和共享菜单位置**未验证**。
 
+**2026-12-18 补 · 前置 B 审计后的四处修复。**
+
+两份审计（Claude Code、Antigravity）对照后，作者定先修下面四处，其余低危项暂不处理。
+
+- 外部移走又移回原址时，新旧逻辑路径相同，`handleExternalDocumentMove` 迁移后不再广播。修前会把原址上的这一篇当成被另一篇占用，
+  清掉文件列表剪贴板、收起这篇的大纲或统计面板和提问（`testRenamedBackKeepsTheClipboardAndSheetOfThatDocument`）。
+- 文件操作先关稿（复制、失败的改名）以后，前台页重开会话时，同一路径上还记着已关会话的其他页一起改认新会话，
+  用户已放弃或正在关的页除外（`testDuplicatingAnOpenDocumentRebindsItsOtherTabs`）。「共享…」「导出」所在的菜单可能早于会话求值，
+  建会话不会让菜单刷新，所以菜单只判断能不能共享，轻点时再按标签页取会话（`WindowModel.menuSession`）。
+- 移动未确认、写盘暂停期间的改动标记（打字、转为 UTF-8）先记在 `MarkdownDocument.hasEditDeferredByMove`，确认新位置后补记并重排一次自动保存，
+  不再等下一次输入、切后台或关页（`testEditsDuringAPendingMoveAreSavedOnceTheMoveIsConfirmed`、`testConvertingToUTF8DuringAPendingMoveIsWrittenAfterTheMove`）。
+- 移动未确认时关页、离开文稿或共享，提示「“X”正在移动，请稍后再试。」，不再按「保存失败」弹补救框给出「放弃更改」。
+  文件操作关稿时遇到同样情况也报这一句（`FileOperationBlocked.moving`，`testClosingDuringAPendingMoveAsksToRetryInsteadOfOfferingToDiscard`）。
+- iOS 27.3 模拟器 iPhone 17e、iPad Pro 11 英寸（M5）各通过 325 项模型测试（含新增 5 项），iPad 宽屏的共享入口界面测试通过。
+  MarkdownCore 未改动。共享菜单的刷新时机和移动中的提示在真机上**未验证**。
+
 **构建 39 其余待实施决定**
 
 - **审查与决定表**

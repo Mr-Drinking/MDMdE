@@ -1011,7 +1011,7 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertTrue(loadingStore.isICloudContainerAvailable)
         XCTAssertTrue(window.isAskingAboutICloudDefaultFolder, "容器里没有「斟酌笔记」：问")
         XCTAssertFalse(loadingStore.hasICloudDefaultWorkspace, "问之前不建")
-        let created = await window.answerICloudDefaultFolderQuestion(.createFolder)?.value
+        let created = await window.answerICloudDefaultFolderQuestion(.createFolder, id: window.shared.defaultFolderQuestionID)?.value
         XCTAssertNil(created ?? nil)
         XCTAssertFalse(window.isAskingAboutICloudDefaultFolder)
         XCTAssertTrue(loadingStore.hasICloudDefaultWorkspace)
@@ -1071,7 +1071,7 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertTrue(loadingStore.isICloudContainerAvailable)
         XCTAssertTrue(window.isAskingAboutICloudDefaultFolder, "关掉开关再打开会再问")
         XCTAssertFalse(loadingStore.hasICloudDefaultWorkspace, "不自己补建")
-        XCTAssertNil(window.answerICloudDefaultFolderQuestion(.waitForCloud), "等待同步：没有要接着做的")
+        XCTAssertNil(window.answerICloudDefaultFolderQuestion(.waitForCloud, id: window.shared.defaultFolderQuestionID), "等待同步：没有要接着做的")
         XCTAssertFalse(window.isAskingAboutICloudDefaultFolder)
         XCTAssertTrue(syncService.isUserEnabled)
         XCTAssertTrue(window.isICloudDriveEnabled)

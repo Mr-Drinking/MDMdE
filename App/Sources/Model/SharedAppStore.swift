@@ -84,7 +84,15 @@ final class SharedAppStore {
 
     /// 正在问「斟酌笔记」怎么办（`ICloudDefaultFolderChoice`）。照偏好同步提示框的弹法：设置面板开着时弹在面板上，
     /// 否则弹在主界面的弹窗槽上。只由三个按钮回答（`answerICloudDefaultFolderQuestion`）；没回答就退出 App，下次不再问。
-    private(set) var isAskingAboutICloudDefaultFolder = false
+    private(set) var defaultFolderQuestionID: UUID?
+    var isAskingAboutICloudDefaultFolder: Bool { defaultFolderQuestionID != nil }
+
+    private func invalidateDefaultFolderQuestion() {
+        if defaultFolderQuestionID != nil {
+            defaultFolderQuestionID = nil
+            asksAboutDefaultFolderOnNextConnection = true
+        }
+    }
 
     /// 应用内 iCloud 云盘开关状态（关闭后回收本机已下载副本并隐藏 iCloud 容器工作区，不删云端原件）。
     var isICloudDriveEnabled: Bool {
@@ -382,6 +390,7 @@ final class SharedAppStore {
 
         iCloudSync?.onStateChanged = { [weak self] state in
             guard let self else { return }
+            self.invalidateDefaultFolderQuestion()
             let generation = self.store.beginICloudImportTransition()
             let identityFence = self.sessions.iCloudAccountFence
             let previous = self.iCloudStateTask
@@ -396,6 +405,7 @@ final class SharedAppStore {
         }
         iCloudSync?.onIdentityDidChange = { [weak self] in
             guard let self else { return }
+            self.invalidateDefaultFolderQuestion()
             self.pendingFavoriteChanges.removeAll()
             self.store.beginICloudImportTransition()
             let rescue = self.sessions.beginICloudAccountTransition(oldRoot: self.store.iCloudDocumentsDirectoryURL)
@@ -444,40 +454,38 @@ final class SharedAppStore {
     /// 弹框的绑定不会再读到它），新建、关闭接着在后台做；返回做完的那一步，没有要等的返回 nil。
     /// 选「取消」时开关退回关闭，走关闭「使用iCloud云盘」的那一套，关不掉（被打开着的文稿挡下）时交回错误，由界面提示。
     @discardableResult
-    func answerICloudDefaultFolderQuestion(_ choice: ICloudDefaultFolderChoice) -> Task<Error?, Never>? {
-        guard isAskingAboutICloudDefaultFolder else { return nil }
-        isAskingAboutICloudDefaultFolder = false
+    func answerICloudDefaultFolderQuestion(_ choice: ICloudDefaultFolderChoice, id: UUID?) -> Task<Error?, Never>? {
+        guard let id, id == defaultFolderQuestionID, store.isCurrentICloudImportGeneration(id),
+              let directory = store.iCloudDocumentsDirectoryURL else { return nil }
+        defaultFolderQuestionID = nil
         switch choice {
         case .waitForCloud:
             return nil
         case .createFolder:
-            // 和容器状态的处理排在同一条队上：不和它交错，关 iCloud 云盘也等它建完
             let previous = iCloudStateTask
-            let creating = Task { @MainActor [weak self] in
+            let creating = Task<Error?, Never> { @MainActor [weak self] in
                 await previous?.value
-                await self?.createICloudDefaultFolder()
-            }
-            iCloudStateTask = creating
-            return Task { @MainActor in
-                await creating.value
+                guard let self, store.isCurrentICloudImportGeneration(id) else { return nil }
+                do {
+                    try await store.ensureICloudDefaultWorkspaceSeeded(at: directory, generation: id)
+                } catch {
+                    guard store.isCurrentICloudImportGeneration(id) else { return nil }
+                    return error
+                }
+                await store.rescanAllWorkspacesAsync()
+                if store.isCurrentICloudImportGeneration(id), store.hasICloudDefaultWorkspace {
+                    setLocationSectionExpanded(.iCloud, true)
+                    setExpanded(WorkspaceStore.iCloudDefaultWorkspacePath, true)
+                }
                 return nil
             }
+            iCloudStateTask = Task { _ = await creating.value }
+            return creating
         case .cancel:
             return Task { @MainActor [weak self] in
-                await self?.disableICloudDrive()
+                guard let self, store.isCurrentICloudImportGeneration(id) else { return nil }
+                return await disableICloudDrive()
             }
-        }
-    }
-
-    /// 在容器里新建「斟酌笔记」（用户在提示框里选的）：已经有同名的就不建（`ensureICloudDefaultWorkspaceSeeded` 里查），
-    /// 然后展开 iCloud 那一节和这个文件夹。容器这时接不上就什么都不做。
-    private func createICloudDefaultFolder() async {
-        guard let docsURL = store.iCloudDocumentsDirectoryURL else { return }
-        await store.ensureICloudDefaultWorkspaceSeeded(at: docsURL)
-        await store.rescanAllWorkspacesAsync()
-        if store.hasICloudDefaultWorkspace {
-            setLocationSectionExpanded(.iCloud, true)
-            setExpanded(WorkspaceStore.iCloudDefaultWorkspacePath, true)
         }
     }
 
@@ -489,6 +497,7 @@ final class SharedAppStore {
         }
         isDisablingICloudDrive = true
         store.suspendICloudImports(true)
+        let closingGeneration = store.iCloudImportFence.generation
         defer {
             store.suspendICloudImports(false)
             isDisablingICloudDrive = false
@@ -499,6 +508,7 @@ final class SharedAppStore {
         iCloudSync?.stopMetadataQueryImmediately()
         await iCloudStateTask?.value
 
+        guard store.isCurrentICloudImportGeneration(closingGeneration) else { return nil }
         let evictTargetURL: URL?
         if let current = store.iCloudDocumentsDirectoryURL {
             evictTargetURL = current
@@ -515,11 +525,13 @@ final class SharedAppStore {
 
         do {
             try await sessions.withClosedDocuments(at: pathsToClose) {
+                guard store.isCurrentICloudImportGeneration(closingGeneration) else { return }
                 iCloudSync?.stopMetadataQueryImmediately()
                 // 开关关掉了：还没问的、正在问的「斟酌笔记」都不用问了（修复重构计划 3E-6 第 5 件）
                 asksAboutDefaultFolderOnNextConnection = false
-                isAskingAboutICloudDefaultFolder = false
+                defaultFolderQuestionID = nil
                 await store.evictLocalICloudCopies(explicitDirectory: evictTargetURL)
+                guard store.isCurrentICloudImportGeneration(closingGeneration) else { return }
                 clearLocalICloudContainerReferencesWithoutPushingFavorites(roots: pathsToClose)
                 if let iCloudSync {
                     iCloudSync.setUserEnabled(false)
@@ -628,9 +640,6 @@ final class SharedAppStore {
         // 用户打开开关以后容器头一回接好：标记在这里用掉，套上容器以后看要不要问「斟酌笔记」（修复重构计划 3E-6 第 5 件）。
         // App 不再自己建：自动接上的容器（同步服务探测到容器里本来就有东西）、以前就开着的，都不问也不建
         let asksAboutDefaultFolder = state.isAvailable && asksAboutDefaultFolderOnNextConnection
-        if asksAboutDefaultFolder {
-            asksAboutDefaultFolderOnNextConnection = false
-        }
         let oldNames = Set(store.workspaces.map(\.name))
         await store.updateICloudState(state, announcedGeneration: announcedGeneration)
         let newICloudWorkspaces = store.workspaces.filter { $0.isICloud && !oldNames.contains($0.name) }
@@ -641,7 +650,7 @@ final class SharedAppStore {
             }
         }
         if asksAboutDefaultFolder, let docsURL = state.documentsURL {
-            await askAboutDefaultFolderIfMissing(in: docsURL)
+            await askAboutDefaultFolderIfMissing(in: docsURL, generation: announcedGeneration)
         }
         if !state.isLoading {
             // 重新扫描期间才打了字的也锁上，再去换标签页、修剪会话
@@ -667,10 +676,12 @@ final class SharedAppStore {
     /// 容器里没有「斟酌笔记」就问用户（修复重构计划 3E-6 第 5 件）。已经有同名的项目就不问：和新建时一样判重
     /// （不区分大小写，算上没下载的占位符），问了点「新建」也不会建。看磁盘的这一会儿开始关 iCloud 云盘了，也不问。
     /// 这台设备多半还看不到别的设备建的「斟酌笔记」，正因为看不到才问，不猜。
-    private func askAboutDefaultFolderIfMissing(in docsURL: URL) async {
+    private func askAboutDefaultFolderIfMissing(in docsURL: URL, generation: UUID) async {
         let hasDefaultFolder = await store.hasICloudDefaultWorkspaceEntry(in: docsURL)
-        guard !hasDefaultFolder, !isDisablingICloudDrive, store.iCloudDocumentsDirectoryURL == docsURL else { return }
-        isAskingAboutICloudDefaultFolder = true
+        guard !isDisablingICloudDrive, store.isCurrentICloudImportGeneration(generation),
+              store.iCloudDocumentsDirectoryURL == docsURL else { return }
+        asksAboutDefaultFolderOnNextConnection = false
+        if !hasDefaultFolder { defaultFolderQuestionID = generation }
     }
 
     /// 重扫可能跨过又一次移动、断开、关页甚至旧路径被另一个文件占用。

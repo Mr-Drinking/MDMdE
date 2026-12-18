@@ -323,7 +323,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
 
     /// 回答「iCloud云盘里还没有“斟酌笔记”」，等回答引起的那一步（新建、关闭）做完；选「取消」而关不掉时带回错误。
     private func answer(_ device: DriveDevice, _ choice: SharedAppStore.ICloudDefaultFolderChoice) async -> Error? {
-        guard let answering = device.shared.answerICloudDefaultFolderQuestion(choice) else { return nil }
+        guard let answering = device.shared.answerICloudDefaultFolderQuestion(choice, id: device.shared.defaultFolderQuestionID) else { return nil }
         return await answering.value
     }
 
@@ -670,6 +670,77 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         container.value = env.iCloudDocs.deletingLastPathComponent()
         try await connect(device) { device.iCloudSync.setUserEnabled(true) }
         XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder, "开关关过，还没问的不再问")
+        XCTAssertFalse(defaultFolderExists(in: env))
+    }
+}
+
+extension SharedAppStoreCloudStateTests {
+    /// 容器已经接好，用户明确点了新建，权限错误应交回界面。
+    func testReviewDefaultFolderCreationError() async throws {
+        let env = try makeEnv()
+        let device = makeDriveOffDevice(env: env)
+        try await connect(device) { device.shared.enableICloudDrive() }
+        XCTAssertTrue(device.shared.isAskingAboutICloudDefaultFolder)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: env.iCloudDocs.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: env.iCloudDocs.path)
+        }
+        let error = await answer(device, .createFolder)
+        XCTAssertFalse(defaultFolderExists(in: env))
+        XCTAssertNotNil(error, "没有创建目录，调用方却收不到错误")
+    }
+}
+
+extension SharedAppStoreCloudStateTests {
+    /// 先切换容器，再回答旧问题。换号时必须同步作废旧提问。
+    func testReviewQuestionFollowsCurrentContainer() async throws {
+        let a = try makeEnv()
+        let b = try makeEnv()
+        a.defaults.set(false, forKey: ICloudSyncService.userEnabledDefaultsKey)
+        let container = ContainerBox(a.iCloudDocs.deletingLastPathComponent())
+        let device = makeDriveDevice(env: a, container: container, initialState: .disabledByUser)
+        try await connect(device) { device.shared.enableICloudDrive() }
+        XCTAssertTrue(device.shared.isAskingAboutICloudDefaultFolder)
+        let old = try XCTUnwrap(device.shared.defaultFolderQuestionID)
+        container.value = b.iCloudDocs.deletingLastPathComponent()
+        device.iCloudSync.onIdentityDidChange?()
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
+        device.iCloudSync.refreshContainer()
+        try await waitUntilOrFail { device.store.iCloudDocumentsDirectoryURL == b.iCloudDocs && device.shared.isAskingAboutICloudDefaultFolder }
+        let fresh = try XCTUnwrap(device.shared.defaultFolderQuestionID)
+        XCTAssertNotEqual(old, fresh)
+        XCTAssertNil(device.shared.answerICloudDefaultFolderQuestion(.createFolder, id: old))
+        XCTAssertNil(device.shared.answerICloudDefaultFolderQuestion(.cancel, id: old))
+        XCTAssertEqual(device.shared.defaultFolderQuestionID, fresh)
+        XCTAssertNil(device.shared.answerICloudDefaultFolderQuestion(.waitForCloud, id: fresh))
+        XCTAssertNil(device.shared.answerICloudDefaultFolderQuestion(.createFolder, id: fresh))
+        XCTAssertTrue(device.iCloudSync.isUserEnabled)
+        XCTAssertFalse(defaultFolderExists(in: a))
+        XCTAssertFalse(defaultFolderExists(in: b))
+    }
+}
+
+extension SharedAppStoreCloudStateTests {
+    func testSameNameFileAppearingAfterQuestionIsPreserved() async throws {
+        let env = try makeEnv()
+        let device = makeDriveOffDevice(env: env)
+        try await connect(device) { device.shared.enableICloudDrive() }
+        let file = env.iCloudDocs.appending(path: WorkspaceStore.defaultWorkspaceName)
+        try Data("同名原件".utf8).write(to: file)
+        let error = await answer(device, .createFolder)
+        XCTAssertTrue(error?.localizedDescription.contains("已有") == true)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "同名原件")
+    }
+
+    func testAccountChangeInvalidatesQueuedFolderCreation() async throws {
+        let env = try makeEnv()
+        let device = makeDriveOffDevice(env: env)
+        try await connect(device) { device.shared.enableICloudDrive() }
+        let id = try XCTUnwrap(device.shared.defaultFolderQuestionID)
+        let creation = try XCTUnwrap(device.shared.answerICloudDefaultFolderQuestion(.createFolder, id: id))
+        device.iCloudSync.onIdentityDidChange?()
+        device.iCloudSync.refreshContainer()
+        _ = await creation.value
         XCTAssertFalse(defaultFolderExists(in: env))
     }
 }

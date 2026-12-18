@@ -90,7 +90,9 @@ extension WorkspaceStore {
     }
 
     @concurrent
-    private static func coordinatedCreateDirectory(at url: URL) async throws {
+    static func coordinatedCreateDirectory(
+        at url: URL, isCurrent: @Sendable () -> Bool = { true }
+    ) async throws {
         let parentURL = url.deletingLastPathComponent()
         let name = url.lastPathComponent
         guard conflictingEntryName(in: parentURL, matching: name) == nil,
@@ -102,6 +104,10 @@ extension WorkspaceStore {
         NSFileCoordinator().coordinate(writingItemAt: parentURL, options: .forMerging, error: &coordError) { coordinatedParent in
             if uncoordinatedConflictingEntryName(in: coordinatedParent, matching: name) != nil {
                 createError = CocoaError(.fileWriteFileExists)
+                return
+            }
+            guard isCurrent() else {
+                createError = CancellationError()
                 return
             }
             do {

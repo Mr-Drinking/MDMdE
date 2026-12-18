@@ -107,8 +107,8 @@ final class WindowModel {
     /// 和上面偏好同步的提示框一样，设置面板开着时由它来弹，否则由主界面弹。
     var isAskingAboutICloudDefaultFolder: Bool { shared.isAskingAboutICloudDefaultFolder }
     @discardableResult
-    func answerICloudDefaultFolderQuestion(_ choice: SharedAppStore.ICloudDefaultFolderChoice) -> Task<Error?, Never>? {
-        shared.answerICloudDefaultFolderQuestion(choice)
+    func answerICloudDefaultFolderQuestion(_ choice: SharedAppStore.ICloudDefaultFolderChoice, id: UUID?) -> Task<Error?, Never>? {
+        shared.answerICloudDefaultFolderQuestion(choice, id: id)
     }
     var isICloudDriveEnabled: Bool {
         shared.isICloudDriveEnabled

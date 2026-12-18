@@ -760,7 +760,7 @@ private struct WindowModals: ViewModifier {
             .modifier(PreferencesSyncPromptAlert(isActive: slot == .preferencesSync))
             .modifier(ICloudDefaultFolderPromptAlert(
                 isActive: slot == .iCloudDefaultFolder,
-                onCancelFailed: { model.showFileOperationError(title: "无法关闭iCloud云盘", $0) }
+                onFailure: { model.showFileOperationError(title: $0, $1) }
             ))
             .modifier(WindowSecondaryModals(activeSlot: slot))
     }

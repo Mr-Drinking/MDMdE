@@ -85,28 +85,35 @@ extension WorkspaceStore {
 
     /// 在容器里新建默认文件夹「斟酌笔记」：只在用户打开「使用iCloud云盘」时、提示框里选了「新建“斟酌笔记”」才调
     /// （修复重构计划 3E-6 第 5 件，作者 2026-12-16 定；原来是容器接好时 App 自己猜着建）。
-    /// 已经有同名的项目就什么都不做；只建一个空文件夹，不动云端已有的东西。
-    func ensureICloudDefaultWorkspaceSeeded(at iCloudDocs: URL) async {
-        let defaultName = Self.defaultWorkspaceName
-        await Task.detached(priority: .userInitiated) {
-            let fm = FileManager.default
-            try? fm.createDirectory(at: iCloudDocs, withIntermediateDirectories: true)
-            if Self.conflictingEntryName(in: iCloudDocs, matching: defaultName) != nil {
-                return
-            }
-            let targetURL = iCloudDocs.appending(path: defaultName, directoryHint: .isDirectory)
-            var coordError: NSError?
-            NSFileCoordinator().coordinate(writingItemAt: targetURL, options: .forMerging, error: &coordError) { coordinated in
-                let parent = coordinated.deletingLastPathComponent()
-                if Self.uncoordinatedConflictingEntryName(in: parent, matching: coordinated.lastPathComponent) != nil {
-                    return
-                }
-                try? fm.createDirectory(at: coordinated, withIntermediateDirectories: true)
-            }
-        }.value
+    /// 已同步到本机的文件夹直接使用。同名文件、占位符及协调失败要交回界面，不能静默吞掉。
+    func ensureICloudDefaultWorkspaceSeeded(at iCloudDocs: URL, generation: UUID) async throws {
+        let fence = iCloudImportFence
+        let target = iCloudDocs.appending(path: Self.defaultWorkspaceName, directoryHint: .isDirectory)
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                guard fence.generation == generation else { throw CancellationError() }
+                try FileManager.default.createDirectory(at: iCloudDocs, withIntermediateDirectories: true)
+            }.value
+            try await Self.coordinatedCreateDirectory(at: target) { fence.generation == generation }
+        } catch let error as CocoaError where error.code == .fileWriteFileExists {
+            if hasICloudDefaultWorkspace { return }
+            throw DefaultFolderError.occupied
+        } catch {
+            throw DefaultFolderError.creationFailed
+        }
     }
 
-    /// 关闭应用内 iCloud 开关前回收本机已下载的云端副本（仅清除本机缓存，云端与其他设备保留；须先关闭所有已打开的云端文稿）。
+    private nonisolated enum DefaultFolderError: LocalizedError {
+        case occupied, creationFailed
+
+        var errorDescription: String? {
+            switch self {
+            case .occupied: "iCloud云盘中已有名为“斟酌笔记”的项目，请检查该项目后重试。"
+            case .creationFailed: "无法在iCloud云盘中新建“斟酌笔记”，请检查网络连接、写入权限和可用空间后重试。"
+            }
+        }
+    }
+
     func evictLocalICloudCopies(explicitDirectory: URL? = nil) async {
         guard let iCloudDocs = explicitDirectory ?? iCloudDocumentsDirectoryURL else { return }
         let evictor = evictICloudDirectory

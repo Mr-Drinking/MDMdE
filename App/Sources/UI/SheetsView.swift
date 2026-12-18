@@ -517,7 +517,7 @@ struct SettingsSheet: View {
     @State private var showsRevealICloudError = false
     @State private var showsDisableICloudConfirmation = false
     /// 关 iCloud 云盘没关成。被打开着的文稿挡下时记着那一篇，提示框上能直接打开它（修复重构计划 3E-6 第 2 件）。
-    @State private var disableICloudError: PendingErrorAlert?
+    @State private var iCloudOperationError: PendingErrorAlert?
     @State private var isSheetVisible = true
 
     private var canToggleICloudDrive: Bool {
@@ -784,7 +784,7 @@ struct SettingsSheet: View {
                     Task {
                         if let error = await model.disableICloudDrive() {
                             if isSheetVisible {
-                                disableICloudError = PendingErrorAlert(title: "无法关闭iCloud云盘", fileOperationError: error)
+                                iCloudOperationError = PendingErrorAlert(title: "无法关闭iCloud云盘", fileOperationError: error)
                             } else {
                                 model.showFileOperationError(title: "无法关闭iCloud云盘", error)
                             }
@@ -795,22 +795,22 @@ struct SettingsSheet: View {
                 Text("关闭后，已下载到这台设备上的iCloud文稿将被移除。云端和其他设备上的文件不会受到影响，你仍可在“文件”App中查看，随时可以重新打开。")
             }
             .alert(
-                "无法关闭iCloud云盘",
+                iCloudOperationError?.title ?? "无法关闭iCloud云盘",
                 isPresented: Binding(
-                    get: { disableICloudError != nil },
-                    set: { if !$0 { disableICloudError = nil } }
+                    get: { iCloudOperationError != nil },
+                    set: { if !$0 { iCloudOperationError = nil } }
                 )
             ) {
                 // 被打开着的文稿挡下：收起设置，打开挡住它的那一篇（`WindowModel.openBlockingDocument` 先收起设置）
-                if let alert = disableICloudError, let path = alert.blockingDocument {
+                if let alert = iCloudOperationError, let path = alert.blockingDocument {
                     Button("打开文稿") {
-                        disableICloudError = nil
+                        iCloudOperationError = nil
                         model.openBlockingDocument(path, sessionID: alert.blockingSessionID)
                     }
                 }
-                Button("好", role: .cancel) { disableICloudError = nil }
+                Button("好", role: .cancel) { iCloudOperationError = nil }
             } message: {
-                if let error = disableICloudError {
+                if let error = iCloudOperationError {
                     Text(error.message)
                 }
             }
@@ -822,13 +822,13 @@ struct SettingsSheet: View {
                 isActive: isSheetVisible
                     && model.preferencesSyncPrompt == nil
                     && !showsDisableICloudConfirmation
-                    && disableICloudError == nil
+                    && iCloudOperationError == nil
                     && !showsRevealICloudError,
-                onCancelFailed: { error in
+                onFailure: { title, error in
                     if isSheetVisible {
-                        disableICloudError = PendingErrorAlert(title: "无法关闭iCloud云盘", fileOperationError: error)
+                        iCloudOperationError = PendingErrorAlert(title: title, fileOperationError: error)
                     } else {
-                        model.showFileOperationError(title: "无法关闭iCloud云盘", error)
+                        model.showFileOperationError(title: title, error)
                     }
                 }
             ))
@@ -909,32 +909,32 @@ struct PreferencesSyncPromptAlert: ViewModifier {
 
 /// 打开「使用iCloud云盘」、容器接好以后容器里没有「斟酌笔记」，问一次怎么办（修复重构计划 3E-6 第 5 件，作者 2026-12-16 定）。
 /// 照上面偏好同步提示框的挂法：设置面板开着时挂在面板上，否则挂在主界面的弹窗槽上，同一时刻只有一处在显示。
-/// 按钮直接写会发生的事；只由按钮回答。选「取消」时开关退回关闭，关不掉（被打开着的文稿挡下）时交给 `onCancelFailed` 提示。
+/// 按钮直接写会发生的事；只由按钮回答。选「取消」时开关退回关闭，关不掉（被打开着的文稿挡下）时和新建失败一样交给 `onFailure` 提示。
 struct ICloudDefaultFolderPromptAlert: ViewModifier {
     let isActive: Bool
-    let onCancelFailed: (Error) -> Void
+    let onFailure: (String, Error) -> Void
     @Environment(WindowModel.self) private var model
 
     func body(content: Content) -> some View {
-        content
+        let id = model.shared.defaultFolderQuestionID
+        func answer(_ choice: SharedAppStore.ICloudDefaultFolderChoice, title: String) {
+            guard let result = model.answerICloudDefaultFolderQuestion(choice, id: id) else { return }
+            Task {
+                if let error = await result.value { onFailure(title, error) }
+            }
+        }
+        return content
             .alert(
                 "iCloud云盘中尚无“斟酌笔记”",
                 isPresented: Binding(
-                    get: { isActive && model.isAskingAboutICloudDefaultFolder },
+                    get: { isActive && id != nil && model.shared.defaultFolderQuestionID == id },
                     // 收起只经下面三个按钮：按钮的动作同步收起这个提示，这里不用再管
                     set: { _ in }
                 )
             ) {
-                Button("等待同步") { model.answerICloudDefaultFolderQuestion(.waitForCloud) }
-                Button("新建“斟酌笔记”") { model.answerICloudDefaultFolderQuestion(.createFolder) }
-                Button("取消", role: .cancel) {
-                    guard let closing = model.answerICloudDefaultFolderQuestion(.cancel) else { return }
-                    Task {
-                        if let error = await closing.value {
-                            onCancelFailed(error)
-                        }
-                    }
-                }
+                Button("等待同步") { model.answerICloudDefaultFolderQuestion(.waitForCloud, id: id) }
+                Button("新建“斟酌笔记”") { answer(.createFolder, title: "无法新建文件夹") }
+                Button("取消", role: .cancel) { answer(.cancel, title: "无法关闭iCloud云盘") }
             } message: {
                 Text("如果在其他设备上使用过斟酌，可等待文稿同步；首次使用可新建此文件夹。")
             }

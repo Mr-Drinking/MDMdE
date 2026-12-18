@@ -5,7 +5,7 @@
 // iCloud 云盘同步相关的纯逻辑规则（无 UIKit 依赖，配单元测试，AGENTS.md 第 1 条）：
 //   · 云端未下载占位符（`.文件名.icloud`）的解析、还原与反向构造；
 //   · 单个条目的云端同步状态与下载触发判断；
-//   · 平铺 iCloud 容器工作区下，逻辑路径与跨设备规范相对路径的双向映射与收藏合并；
+//   · 平铺 iCloud 容器工作区下，逻辑路径与跨设备规范相对路径的双向映射；
 //   · 跨设备同步的通用偏好载荷编解码（容错兼容）；
 //   · iCloud 与 Git 互斥判定规则（docs/scope.md、ADR-005）。
 
@@ -268,15 +268,14 @@ public struct ICloudRootMapping: Equatable, Hashable, Sendable {
     }
 }
 
-/// 平铺 iCloud 容器工作区下，跨设备收藏路径的规范化编解码与合并规则。
+/// 平铺 iCloud 容器工作区下，收藏的逻辑路径与容器规范相对路径之间的换算。
 ///
 /// 在平铺模式下，容器里的顶级文件夹 `Documents/笔记` 在设备 A（本机也有 `笔记`）上逻辑名是 `笔记 2`，
-/// 在设备 B 上逻辑名是 `笔记`。跨设备同步收藏时统一存储容器 `Documents/` 下的规范相对路径
-/// （如 `笔记/日记.md`、顶级散文件 `草稿.md`），到达各设备后再按该设备的平铺映射还原为逻辑路径。
+/// 在设备 B 上逻辑名是 `笔记`。收藏的 iCloud 条目存容器 `Documents/` 下的规范相对路径
+/// （如 `笔记/日记.md`、顶级散文件 `草稿.md`），显示时再按这台设备的平铺映射还原为逻辑路径（`FavoriteEntries`）。
 ///
-/// 收藏不因为找不到目标而去掉（修复重构计划 3E-6 第 4 件）：云端记录里的每一条都换算成逻辑路径放进本机的列表，
-/// 这台设备上还没有那个文件（还没同步下来，或者已经在别处删掉）也一样，起始页上显示成灰色，由用户自己移除；
-/// 推上云端时它们照原样带回去。所以两个方向的换算都不看这台设备上有没有那个顶级文件夹。
+/// 收藏不因为找不到目标而去掉（修复重构计划 3E-6 第 4 件）：这台设备上还没有那个文件（还没同步下来，或者已经在别处删掉）
+/// 的条目也换算成逻辑路径放进列表，起始页上显示成灰色，由用户自己移除。所以两个方向的换算都不看这台设备上有没有那个顶级文件夹。
 public enum ICloudFavoriteCodec {
     /// 把本机逻辑路径转为 iCloud 容器规范相对路径；不属于专属容器的路径（本机、外部书签）返回 nil。
     /// 顶级文件夹在映射表里就按表换算（本机的名字可能带序号）；不在表里的 `iCloud:` 路径（文件夹还没同步下来、
@@ -335,6 +334,8 @@ public enum ICloudFavoriteCodec {
         // 顶级文件夹这台设备上还没有：按它同步下来以后的逻辑名换算
         return "\(WorkspacePath.iCloudLogicalRoot(forFolderName: first))/\(parts.dropFirst().joined(separator: "/"))"
     }
+
+    // R1 施工中暂留：App 还在用旧的整份收藏记录，切到条目以后删掉下面三个函数。
 
     /// 提取当前收藏列表中属于 iCloud 专属容器的规范相对路径（去重保序），供写入 KVS。
     /// 这台设备上还没有那个文件的收藏（还没同步下来、已经在别处删掉）也在列表里，照样换算、带上。
@@ -457,7 +458,7 @@ public enum SyncedPreferenceField: String, CaseIterable, Equatable, Hashable, Se
 }
 
 /// 单个同步偏好字段的类型安全值（用于 Swift 6 严格并发隔离下的 KVS 读写与差分）。
-public enum SyncedPreferenceValue: Equatable, Sendable {
+public enum SyncedPreferenceValue: Equatable, Codable, Sendable {
     case bool(Bool)
     case double(Double)
     case string(String)
@@ -569,41 +570,94 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
     /// 把从 KVS 读到的部分字段安全合入当前本机偏好（越界数值与未知未来枚举均忽略，避免旧版 App 污染基线并覆写新版 KVS 键）。
     public func applying(_ overrides: [SyncedPreferenceField: SyncedPreferenceValue]) -> SyncedPreferencesPayload {
         var copy = self
-        for (field, val) in overrides {
-            switch (field, val) {
-            case (.showsLineNumbers, .bool(let v)):
-                copy.showsLineNumbers = v
-            case (.lineHeightMultiple, .double(let v)):
-                if SemanticStyle.lineHeightChoices.contains(v) { copy.lineHeightMultiple = v }
-            case (.fontSizeOffset, .double(let v)):
-                if v.isFinite { copy.fontSizeOffset = min(8, max(-4, v.rounded())) }
-            case (.maxLineWidth, .double(let v)):
-                if [600.0, 700.0, 820.0, 2000.0].contains(v) { copy.maxLineWidth = v }
-            case (.usesOLEDBlack, .bool(let v)):
-                copy.usesOLEDBlack = v
-            case (.themeRaw, .string(let v)):
-                if let normalized = Self.canonicalThemeRaw(v) { copy.themeRaw = normalized }
-            case (.previewModeRaw, .string(let v)):
-                if let normalized = Self.canonicalPreviewModeRaw(v) { copy.previewModeRaw = normalized }
-            case (.navBehaviorRaw, .string(let v)):
-                if let normalized = Self.canonicalNavBehaviorRaw(v) { copy.navBehaviorRaw = normalized }
-            case (.fileTreeOpenBehaviorRaw, .string(let v)):
-                if let normalized = Self.canonicalFileTreeOpenBehaviorRaw(v) { copy.fileTreeOpenBehaviorRaw = normalized }
-            case (.opensFileLinksInNewTab, .bool(let v)):
-                copy.opensFileLinksInNewTab = v
-            case (.alwaysShowTabStripOnWide, .bool(let v)):
-                copy.alwaysShowTabStripOnWide = v
-            case (.imagePasteFormatRaw, .string(let v)):
-                if let normalized = Self.canonicalImagePasteFormatRaw(v) { copy.imagePasteFormatRaw = normalized }
-            case (.defaultCreateLocationRaw, .string(let v)):
-                if let normalized = Self.canonicalDefaultCreateLocationRaw(v) { copy.defaultCreateLocationRaw = normalized }
-            case (.copyPathStyleRaw, .string(let v)):
-                if let normalized = Self.canonicalCopyPathStyleRaw(v) { copy.copyPathStyleRaw = normalized }
-            default:
-                break
+        for (field, raw) in overrides {
+            guard let value = Self.normalizedValue(raw, for: field) else { continue }
+            switch (field, value) {
+            case (.showsLineNumbers, .bool(let v)): copy.showsLineNumbers = v
+            case (.lineHeightMultiple, .double(let v)): copy.lineHeightMultiple = v
+            case (.fontSizeOffset, .double(let v)): copy.fontSizeOffset = v
+            case (.maxLineWidth, .double(let v)): copy.maxLineWidth = v
+            case (.usesOLEDBlack, .bool(let v)): copy.usesOLEDBlack = v
+            case (.themeRaw, .string(let v)): copy.themeRaw = v
+            case (.previewModeRaw, .string(let v)): copy.previewModeRaw = v
+            case (.navBehaviorRaw, .string(let v)): copy.navBehaviorRaw = v
+            case (.fileTreeOpenBehaviorRaw, .string(let v)): copy.fileTreeOpenBehaviorRaw = v
+            case (.opensFileLinksInNewTab, .bool(let v)): copy.opensFileLinksInNewTab = v
+            case (.alwaysShowTabStripOnWide, .bool(let v)): copy.alwaysShowTabStripOnWide = v
+            case (.imagePasteFormatRaw, .string(let v)): copy.imagePasteFormatRaw = v
+            case (.defaultCreateLocationRaw, .string(let v)): copy.defaultCreateLocationRaw = v
+            case (.copyPathStyleRaw, .string(let v)): copy.copyPathStyleRaw = v
+            default: break
             }
         }
         return copy
+    }
+
+    /// 一个字段读到的值换成本机认得的写法：旧的中文写法换成现在的，字号取整并夹在范围内；
+    /// 类型不对、越界的数值、认不出的枚举（比如更新的版本写的）为 nil。
+    public static func normalizedValue(_ value: SyncedPreferenceValue, for field: SyncedPreferenceField) -> SyncedPreferenceValue? {
+        switch (field, value) {
+        case (.showsLineNumbers, .bool), (.usesOLEDBlack, .bool), (.opensFileLinksInNewTab, .bool), (.alwaysShowTabStripOnWide, .bool):
+            return value
+        case (.lineHeightMultiple, .double(let v)):
+            return SemanticStyle.lineHeightChoices.contains(v) ? value : nil
+        case (.fontSizeOffset, .double(let v)):
+            return v.isFinite ? .double(min(8, max(-4, v.rounded()))) : nil
+        case (.maxLineWidth, .double(let v)):
+            return [600.0, 700.0, 820.0, 2000.0].contains(v) ? value : nil
+        case (.themeRaw, .string(let v)):
+            return canonicalThemeRaw(v).map(SyncedPreferenceValue.string)
+        case (.previewModeRaw, .string(let v)):
+            return canonicalPreviewModeRaw(v).map(SyncedPreferenceValue.string)
+        case (.navBehaviorRaw, .string(let v)):
+            return canonicalNavBehaviorRaw(v).map(SyncedPreferenceValue.string)
+        case (.fileTreeOpenBehaviorRaw, .string(let v)):
+            return canonicalFileTreeOpenBehaviorRaw(v).map(SyncedPreferenceValue.string)
+        case (.imagePasteFormatRaw, .string(let v)):
+            return canonicalImagePasteFormatRaw(v).map(SyncedPreferenceValue.string)
+        case (.defaultCreateLocationRaw, .string(let v)):
+            return canonicalDefaultCreateLocationRaw(v).map(SyncedPreferenceValue.string)
+        case (.copyPathStyleRaw, .string(let v)):
+            return canonicalCopyPathStyleRaw(v).map(SyncedPreferenceValue.string)
+        default:
+            return nil
+        }
+    }
+
+    // MARK: 三方合并用的「键→值」（R1）
+
+    /// 同步时比的那一份：和默认值不一样的字段。云端没有的键按默认值算，所以和默认值一样的不列出来，
+    /// 两边、基线都用这个口径，「没有」和「默认值」不会被当成两样。
+    public var syncMap: [SyncedPreferenceField: SyncedPreferenceValue] {
+        let defaults = SyncedPreferencesPayload()
+        var map: [SyncedPreferenceField: SyncedPreferenceValue] = [:]
+        for field in SyncedPreferenceField.allCases where value(for: field) != defaults.value(for: field) {
+            map[field] = value(for: field)
+        }
+        return map
+    }
+
+    /// 由同步用的那一份还原整套设置：没列出的字段是默认值。
+    public init(syncMap: [SyncedPreferenceField: SyncedPreferenceValue]) {
+        self = SyncedPreferencesPayload().applying(syncMap)
+    }
+
+    /// 云端读到的键换成同步比较用的那一份：值换成认得的写法，和默认值一样的不列；
+    /// 认不出的值（更新的版本写的）当作没变，取基线里的，免得本机被改回默认值。
+    public static func syncMap(
+        fromRemote raw: [SyncedPreferenceField: SyncedPreferenceValue],
+        baseline: [SyncedPreferenceField: SyncedPreferenceValue]?
+    ) -> [SyncedPreferenceField: SyncedPreferenceValue] {
+        let defaults = SyncedPreferencesPayload()
+        var map: [SyncedPreferenceField: SyncedPreferenceValue] = [:]
+        for (field, value) in raw {
+            if let normalized = normalizedValue(value, for: field) {
+                if normalized != defaults.value(for: field) { map[field] = normalized }
+            } else if let kept = baseline?[field] {
+                map[field] = kept
+            }
+        }
+        return map
     }
 
     /// 返回相对默认值被用户显式修改过的字段集合（用于首次开启 KVS 同步时补种云端缺失的键）。
@@ -690,13 +744,11 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
 ///
 /// - 设置：按「云端这一类设备已有的键盖在默认值上」得到云端这边的整套设置，再和本机整套设置比。
 ///   云端没有的键按默认值算，所以选以云端为准时，本机上云端没有的那些改动也会回到默认值。
-/// - 收藏：只看有哪些，不看顺序（合并进来的收藏在各台设备上的排列本来就不一样）；云端没有收藏记录按空的算。
-///   本机的 iCloud 收藏算不出来（iCloud 云盘没开、容器不可用）时不比收藏，选哪一边都不往云端写收藏。
-///   这时选以云端为准，云端的收藏只是先记着，等 iCloud 容器接好以后再并进本机，和平时同步收到云端收藏一样
-///   （这台设备上还没有那个文件的也并进来，起始页上灰着；修复重构计划 3E-6 第 4 件）。
+/// - 收藏：只看有哪些，不看先后和收藏时间；按 KVS 键比，大小写不同的算同一条。云端没有收藏按空的算。
+///   R1 起本机的 iCloud 收藏存的就是规范路径，不等容器接上也算得出来；传 nil 表示不比收藏。
 public struct InitialSyncComparison: Equatable, Sendable {
     public let localPreferences: SyncedPreferencesPayload
-    /// 本机的 iCloud 个人收藏（容器规范相对路径）；算不出来时为 nil。
+    /// 本机的 iCloud 个人收藏（容器规范相对路径）；为 nil 时不比收藏。
     public let localCanonicalFavorites: [String]?
     /// 云端这边的整套设置：已有的键盖在默认值上。越界的数值、认不出的枚举当作没有。
     public let cloudPreferences: SyncedPreferencesPayload
@@ -727,8 +779,9 @@ public struct InitialSyncComparison: Equatable, Sendable {
     /// 两边完全一致：不用问，直接开始同步。
     public var isIdentical: Bool { !preferencesDiffer && !favoritesDiffer }
 
+    /// 按 KVS 键比：大小写、组合字符写法不同的算同一条（R1）。
     private static func normalizedSet(_ favorites: [String]) -> Set<String> {
-        Set(favorites.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "/")) }.filter { !$0.isEmpty })
+        Set(favorites.map(FavoriteSyncKey.identity(ofCanonicalPath:)).filter { !$0.isEmpty })
     }
 }
 

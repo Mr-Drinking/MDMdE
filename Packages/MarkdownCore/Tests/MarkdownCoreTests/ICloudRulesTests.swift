@@ -208,74 +208,70 @@ final class ICloudRulesTests: XCTestCase {
         XCTAssertNil(ICloudFavoriteCodec.canonicalPath(forLogicalPath: "斟酌（iCloud根目录）", roots: deviceARoots))
         XCTAssertNil(ICloudFavoriteCodec.canonicalPath(forLogicalPath: "斟酌笔记/本地.md", roots: deviceARoots))
 
-        // 从设备 A 同步到设备 B
-        let canonical = ICloudFavoriteCodec.extractCanonicalFavorites(
-            from: ["斟酌笔记/本地.md", "日记 2/2026/今天.md", "斟酌（iCloud根目录）/草稿.md", "日记 2/2026/今天.md"],
-            roots: deviceARoots
+        // 从设备 A 同步到设备 B：A 上的逻辑路径换成规范路径存成条目（本机工作区的不进同步记录，重复的只留一条）
+        let entriesOnA = FavoriteEntries.convertingLegacy(
+            paths: ["斟酌笔记/本地.md", "日记 2/2026/今天.md", "斟酌（iCloud根目录）/草稿.md", "日记 2/2026/今天.md"],
+            folders: [], roots: deviceARoots, now: 100, indexedIsFolder: { _ in false }
         )
-        XCTAssertEqual(canonical, ["日记/2026/今天.md", "草稿.md"])
+        let records = FavoriteEntries.syncRecords(entriesOnA)
+        XCTAssertEqual(Set(records.values.map(\.path)), ["日记/2026/今天.md", "草稿.md"])
 
-        let existingOnB: Set<String> = ["日记/2026/今天.md", "斟酌（iCloud根目录）/草稿.md", "本机文件夹/旧藏.md"]
-        let mergedOnB = ICloudFavoriteCodec.mergeFavorites(
-            localFavorites: ["本机文件夹/旧藏.md", "项目/已被另一台取消收藏.md"],
-            remoteCanonicalFavorites: canonical,
-            roots: deviceBRoots,
-            isPendingICloudLoad: false,
-            resolveExistingLocalPath: { existingOnB.contains($0) ? $0 : nil }
+        // B 上本机自己的收藏留着；别的设备取消收藏的（B 有基线、云端已经没有）跟着去掉
+        let gone = FavoriteSyncRecord(path: "项目/已被另一台取消收藏.md", isFolder: false, addedAt: 1)
+        let entriesOnB = [
+            FavoriteEntry(location: .workspace("本机文件夹/旧藏.md"), isFolder: false, addedAt: 2),
+            FavoriteEntry(record: gone),
+        ]
+        let result = ThreeWayMerge.merge(local: FavoriteEntries.syncRecords(entriesOnB), remote: records, baseline: [gone.key: gone])
+        let mergedOnB = FavoriteEntries.applying(result.local, to: entriesOnB)
+        XCTAssertEqual(
+            FavoriteEntries.displayList(mergedOnB, roots: deviceBRoots, showsICloud: true).map(\.path),
+            ["日记/2026/今天.md", "斟酌（iCloud根目录）/草稿.md", "本机文件夹/旧藏.md"]
         )
-        XCTAssertEqual(mergedOnB, ["日记/2026/今天.md", "斟酌（iCloud根目录）/草稿.md", "本机文件夹/旧藏.md"])
     }
 
+    /// iCloud 还在连接（映射表是空的）时，收藏照常显示、照常合并：R1 起合并只看规范路径，不等容器接上。
     func testFavoriteMergePreservesLocalWhileICloudStillLoading() {
-        let local = ["日记 2/今天.md", "斟酌笔记/本地.md"]
-        let merged = ICloudFavoriteCodec.mergeFavorites(
-            localFavorites: local,
-            remoteCanonicalFavorites: [],
-            roots: [],
-            isPendingICloudLoad: true
+        let entries = [
+            FavoriteEntry(location: .iCloud("日记/今天.md"), isFolder: false, addedAt: 2),
+            FavoriteEntry(location: .workspace("斟酌笔记/本地.md"), isFolder: false, addedAt: 1),
+        ]
+        XCTAssertEqual(
+            FavoriteEntries.displayList(entries, roots: [], showsICloud: true).map(\.path),
+            ["iCloud:日记/今天.md", "斟酌笔记/本地.md"]
         )
-        XCTAssertEqual(merged, local)
+        let local = FavoriteEntries.syncRecords(entries)
+        let result = ThreeWayMerge.merge(local: local, remote: [:], baseline: nil)
+        XCTAssertEqual(result.local, [:], "没有基线时什么都不删")
+        XCTAssertEqual(result.merged, local)
     }
 
     /// 新设备拿到云端的收藏记录时，大半文件还没同步下来：没下来的也换算成逻辑路径进列表（起始页上灰着），
-    /// 本机改收藏、推回云端时照原样带上；文件陆续下来以后列表和先后都不变（修复重构计划 3E-6 第 4 件，
-    /// 原来这里测的是没下来的先另外记着、初扫完成以后清掉）。
+    /// 本机改收藏时云端的记录不受影响；文件陆续下来以后列表和先后都不变（修复重构计划 3E-6 第 4 件）。
     func testFavoriteMergeListsRemoteEntriesBeforeTheirFilesArrive() {
         let deviceBRoots = [ICloudRootMapping(workspaceName: "iCloud:日记", relativeRoot: "日记")]
-        let remote = ["日记/今天.md", "未同步目录/明早.md", "新散稿.md"]
-        var existingOnB: Set<String> = ["本机文件夹/旧藏.md", "iCloud:日记/今天.md"]
-        let resolve: (String) -> String? = { existingOnB.contains($0) ? $0 : nil }
+        let remote = ["日记/今天.md", "未同步目录/明早.md", "新散稿.md"].enumerated().reduce(into: [String: FavoriteSyncRecord]()) {
+            let record = FavoriteSyncRecord(path: $1.element, isFolder: false, addedAt: Double(10 - $1.offset))
+            $0[record.key] = record
+        }
+        var entries = [FavoriteEntry(location: .workspace("本机文件夹/旧藏.md"), isFolder: false, addedAt: 1)]
+        let first = ThreeWayMerge.merge(local: FavoriteEntries.syncRecords(entries), remote: remote, baseline: nil)
+        entries = FavoriteEntries.applying(first.local, to: entries)
+        let firstList = FavoriteEntries.displayList(entries, roots: deviceBRoots, showsICloud: true).map(\.path)
+        XCTAssertEqual(firstList, ["iCloud:日记/今天.md", "iCloud:未同步目录/明早.md", "iCloud:新散稿.md", "本机文件夹/旧藏.md"])
 
-        let firstMerge = ICloudFavoriteCodec.mergeFavorites(
-            localFavorites: ["本机文件夹/旧藏.md"],
-            remoteCanonicalFavorites: remote,
-            roots: deviceBRoots,
-            isPendingICloudLoad: false,
-            resolveExistingLocalPath: resolve
-        )
-        XCTAssertEqual(
-            firstMerge,
-            ["iCloud:日记/今天.md", "iCloud:未同步目录/明早.md", "iCloud:新散稿.md", "本机文件夹/旧藏.md"]
-        )
+        // 这台设备收藏一个本地文件：同步记录不变，不会把别的设备上的收藏抹掉
+        entries.append(FavoriteEntry(location: .workspace("本机文件夹/新增本地.md"), isFolder: false, addedAt: 20))
+        let second = ThreeWayMerge.merge(local: FavoriteEntries.syncRecords(entries), remote: remote, baseline: first.merged)
+        XCTAssertEqual(second.remote, [:])
+        XCTAssertEqual(second.local, [:])
 
-        // 这台设备改动本机收藏后推回云端：还没同步下来的照原样带上，不会把别的设备上的收藏抹掉
-        let pushed = ICloudFavoriteCodec.extractCanonicalFavorites(
-            from: firstMerge + ["本机文件夹/新增本地.md"],
-            roots: deviceBRoots
-        )
-        XCTAssertEqual(pushed, remote)
-
-        // 「新散稿.md」和「未同步目录」陆续同步下来：再并一次，列表和先后都不变
-        existingOnB.formUnion(["iCloud:新散稿.md", "iCloud:未同步目录/明早.md"])
+        // 「未同步目录」陆续同步下来：列表和先后都不变
         let rootsAfterArrival = deviceBRoots + [ICloudRootMapping(workspaceName: "iCloud:未同步目录", relativeRoot: "未同步目录")]
-        let secondMerge = ICloudFavoriteCodec.mergeFavorites(
-            localFavorites: firstMerge,
-            remoteCanonicalFavorites: pushed,
-            roots: rootsAfterArrival,
-            isPendingICloudLoad: false,
-            resolveExistingLocalPath: resolve
+        XCTAssertEqual(
+            FavoriteEntries.displayList(entries, roots: rootsAfterArrival, showsICloud: true).map(\.path),
+            ["本机文件夹/新增本地.md"] + firstList
         )
-        XCTAssertEqual(secondMerge, firstMerge)
     }
 
     func testScopedICloudLogicalPathsAndToolbarDestinationRules() {

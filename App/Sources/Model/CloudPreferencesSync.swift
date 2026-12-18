@@ -81,6 +81,15 @@ final class SystemUbiquitousKeyValueStore: KeyValueCloudStoring {
 /// 负责同类设备偏好设置与全设备 iCloud 个人收藏的双向键值同步，带字段级差分与回环防护。
 final class CloudPreferencesSync {
     static let iCloudFavoritesKey = "mdmde_synced_icloud_favorites_v1"
+    /// 旧客户端只识别上面的路径数组。类型单独存，不能单凭它添加或恢复收藏。
+    static let favoriteFoldersKey = "mdmde_synced_icloud_favorite_folders_v1"
+    var favoriteIsFolder: ((String) -> Bool?)?
+
+    var remoteFavoriteFolders: [String] {
+        guard isActive else { return [] }
+        return cloudStore.stringArray(forKey: Self.favoriteFoldersKey) ?? []
+    }
+
     /// 开关是否开着。只在进入 `.active` 时写成 true：等云端、等用户选择期间 App 被关掉，下次启动开关是关着的。
     static let syncEnabledDefaultsKey = "mdmde_syncsPreferencesWithICloud_v1"
     /// 这台设备已经和哪个 Apple 账号确认过云端状态（`ubiquityIdentityToken` 归档后的数据；当时拿不到账号标识就存空数据）。
@@ -357,6 +366,15 @@ final class CloudPreferencesSync {
         }
     }
 
+    private func writeFavoriteRecord(_ paths: [String]) {
+        let knownFolders = cloudStore.stringArray(forKey: Self.favoriteFoldersKey) ?? []
+        let folders = paths.filter { path in
+            favoriteIsFolder?(path) ?? FileNameCollisionRules.containsCaseInsensitively(path, in: knownFolders)
+        }
+        if knownFolders != folders { cloudStore.set(folders, forKey: Self.favoriteFoldersKey) }
+        cloudStore.set(paths, forKey: Self.iCloudFavoritesKey)
+    }
+
     func pushICloudFavoritesIfNeeded(_ canonicalFavorites: [String]) {
         guard hasStarted, isActive, !isApplyingRemoteChange else { return }
         if remoteCanonicalFavorites == canonicalFavorites,
@@ -364,7 +382,7 @@ final class CloudPreferencesSync {
         {
             return
         }
-        cloudStore.set(canonicalFavorites, forKey: Self.iCloudFavoritesKey)
+        writeFavoriteRecord(canonicalFavorites)
         _ = cloudStore.synchronize()
         setPhase(.active(remoteCanonicalFavorites: canonicalFavorites))
     }
@@ -507,7 +525,7 @@ final class CloudPreferencesSync {
            remoteFavorites != favorites,
            !(favorites.isEmpty && remoteFavorites == nil)
         {
-            cloudStore.set(favorites, forKey: Self.iCloudFavoritesKey)
+            writeFavoriteRecord(favorites)
             remoteFavorites = favorites
         }
         _ = cloudStore.synchronize()
@@ -584,6 +602,7 @@ final class CloudPreferencesSync {
             applyRemotePreferenceOverrides(overrides)
         }
         let shouldCheckFavorites = keySet == nil || keySet?.contains(Self.iCloudFavoritesKey) == true
+            || keySet?.contains(Self.favoriteFoldersKey) == true
         if shouldCheckFavorites, let remoteFavorites = cloudStore.stringArray(forKey: Self.iCloudFavoritesKey) {
             setPhase(.active(remoteCanonicalFavorites: remoteFavorites))
             applyRemoteFavorites(remoteFavorites)

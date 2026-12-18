@@ -18,6 +18,16 @@ public enum FavoriteStatus: Equatable, Sendable {
     /// 找不到：灰着，点了提示找不到（可能还没同步下来，也可能已经在别处删掉）。
     case missing
 
+    /// 图标按当前索引优先。只有目标暂时不可见时才参考记忆，取消收藏同时忘记类型。
+    /// 旧收藏从未出现在索引里时不猜类型，尤其不能靠扩展名识别文件夹。
+    public static func rememberedFolders(
+        favorites: [String], folders: Set<String>, files: Set<String>, previous: Set<String>
+    ) -> Set<String> {
+        Set(favorites.filter { path in
+            folders.contains(path) || (!files.contains(path) && previous.contains(path))
+        })
+    }
+
     /// 显示成灰色。
     public var isDimmed: Bool {
         self == .iCloudUnavailable || self == .missing

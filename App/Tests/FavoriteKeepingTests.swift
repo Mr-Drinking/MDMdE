@@ -733,3 +733,67 @@ extension FavoriteKeepingTests {
         XCTAssertFalse(device.shared.favorites.contains("iCloud:旧账号.md"))
     }
 }
+
+extension FavoriteKeepingTests {
+    /// 旧版只有路径。能读到时补记，丢失、重启、改名、被文件接替或主动移除时分别处理。
+    func testRememberedFolderSurvivesMissingAndRelaunchButYieldsToFile() async throws {
+        let env = try makeEnv(local: ["目录/归档/甲.md": "甲"])
+        let path = "目录/归档"
+        let url = env.localDocs.appending(path: path)
+        env.defaults.set([path, "目录/从未见过"], forKey: Self.savedFavoritesKey)
+        var d = makeDevice(env: env)
+        XCTAssertTrue(d.shared.isFavoriteFolder(path))
+        XCTAssertFalse(d.shared.isFavoriteFolder("目录/从未见过"))
+        try FileManager.default.removeItem(at: url)
+        await d.store.rescanAllWorkspacesAsync()
+        XCTAssertEqual(d.window.favoriteStatus(of: path), .missing)
+        XCTAssertTrue(d.shared.isFavoriteFolder(path))
+        d = makeDevice(env: env)
+        XCTAssertTrue(d.shared.isFavoriteFolder(path))
+        try Data("同名文件".utf8).write(to: url)
+        await d.store.rescanAllWorkspacesAsync()
+        XCTAssertTrue(d.store.isFile(path))
+        XCTAssertFalse(d.shared.isFavoriteFolder(path))
+        try FileManager.default.removeItem(at: url)
+        await d.store.rescanAllWorkspacesAsync()
+        XCTAssertFalse(d.shared.isFavoriteFolder(path))
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        await d.store.rescanAllWorkspacesAsync()
+        d.window.rename(path: path, to: "新名字")
+        let renamed = "目录/新名字"
+        try await waitUntil { d.shared.favorites.contains(renamed) }
+        try FileManager.default.removeItem(at: env.localDocs.appending(path: renamed))
+        await d.store.rescanAllWorkspacesAsync()
+        XCTAssertTrue(d.shared.isFavoriteFolder(renamed))
+        d.window.toggleFavorite(renamed)
+        d.window.toggleFavorite(renamed)
+        XCTAssertFalse(d.shared.isFavoriteFolder(renamed))
+    }
+
+    func testCloudFolderHintSurvivesDisconnectionAndOldPathRecords() async throws {
+        let env = try makeEnv(cloud: ["笔记/甲.md": "甲"])
+        let kv = InMemoryCloudKVStore()
+        let (d, container) = try await makeConnectedSyncingDevice(env: env, kv: kv)
+        let folder = "iCloud:笔记"
+        d.window.toggleFavorite(folder)
+        XCTAssertEqual(kv.arrayStorage[Self.cloudFavoritesKey], ["笔记"])
+        try await reconnect(d, container, to: nil)
+        XCTAssertEqual(d.window.favoriteStatus(of: folder), .iCloudUnavailable)
+        XCTAssertTrue(d.shared.isFavoriteFolder(folder))
+
+        // 新设备连目录都还没有。旧版仍然只看和写原来的路径数组。
+        let other = try makeEnv()
+        kv.writtenKeys.removeAll()
+        let d2 = makeDevice(env: other, kv: kv)
+        XCTAssertEqual(d2.shared.favorites, [folder])
+        XCTAssertTrue(d2.shared.isFavoriteFolder(folder))
+        kv.arrayStorage[Self.cloudFavoritesKey] = ["旧版.md", "笔记"]
+        d2.prefSync?.handleExternalChange(reason: NSUbiquitousKeyValueStoreServerChange, changedKeys: [Self.cloudFavoritesKey])
+        XCTAssertFalse(d2.shared.isFavoriteFolder("iCloud:旧版.md"))
+        XCTAssertTrue(d2.shared.isFavoriteFolder(folder))
+        XCTAssertTrue(kv.writtenKeys.isEmpty)
+        d.window.toggleFavorite(folder)
+        XCTAssertEqual(kv.arrayStorage[Self.cloudFavoritesKey], ["旧版.md"])
+        XCTAssertFalse(d.shared.isFavoriteFolder(folder))
+    }
+}

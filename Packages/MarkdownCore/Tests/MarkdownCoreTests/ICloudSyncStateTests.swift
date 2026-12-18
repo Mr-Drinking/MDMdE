@@ -194,6 +194,15 @@ final class ICloudFavoriteChangesWhileUnavailableTests: XCTestCase {
 
 /// 起始页上一条收藏该怎么显示（修复重构计划 3E-6 第 4 件）。
 final class FavoriteStatusTests: XCTestCase {
+    func testFolderMemoryFollowsIndexAndForgetsRemovedFavorites() {
+        let folders = FavoriteStatus.rememberedFolders(
+            favorites: ["目录.md", "已变成文件", "暂时失联", "旧收藏"],
+            folders: ["目录.md", "未收藏"], files: ["已变成文件"],
+            previous: ["暂时失联", "已变成文件", "已移除"]
+        )
+        XCTAssertEqual(folders, ["目录.md", "暂时失联"])
+    }
+
 
     private func status(
         exists: Bool = false,

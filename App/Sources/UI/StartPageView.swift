@@ -116,10 +116,9 @@ struct StartPageView: View {
                         groupedCard {
                             ForEach(Array(model.favorites.enumerated()), id: \.element) { index, path in
                                 // 找不到的、iCloud 用不了时的 iCloud 收藏灰着，点了轻提示；长按照常能移除（修复重构计划 3E-6 第 4 件）。
-                                // 灰着的不另画图标，和找得到的一样按是不是文件夹画（作者 2026-12-17 定）：灰着的都不在文件索引里，
-                                // 判断不出是文件夹，画的是文稿的图标
+                                // 文件暂时不在索引里时仍按上次确认的类型画图标，点击行为照旧看可用性。
                                 let status = model.favoriteStatus(of: path)
-                                let isFolder = model.store.isFolder(path)
+                                let isFolder = model.shared.isFavoriteFolder(path)
                                 StartPageDocumentRow(
                                     path: path,
                                     iconName: isFolder ? "folder.fill" : "doc.text",

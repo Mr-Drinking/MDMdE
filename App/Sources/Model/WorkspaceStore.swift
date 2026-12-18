@@ -36,6 +36,8 @@ final class WorkspaceStore {
     /// 存书签、附件设置和「建过默认文件夹」标记的偏好。各个键留在用它的代码旁边，都是私有的。
     let defaults: UserDefaults
     private(set) var workspaces: [WorkspaceRecord] = []
+    /// 完整换上索引后通知收藏列表补记类型，不在视图求值时写偏好。
+    @ObservationIgnored var onIndexApplied: (() -> Void)?
     private(set) var folders: Set<String> = []
     private(set) var files: Set<String> = []
     private(set) var childPaths: [String: [String]] = [:]
@@ -301,6 +303,7 @@ final class WorkspaceStore {
             diskAvailability: snapshot.availabilityByLogicalPath,
             metadataKeys: snapshot.normalizedKeyByLogicalPath
         )
+        onIndexApplied?()
     }
 
     // MARK: - 工作区列表

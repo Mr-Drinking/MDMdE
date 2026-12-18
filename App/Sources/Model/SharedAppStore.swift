@@ -120,9 +120,11 @@ final class SharedAppStore {
     /// 关 iCloud 云盘、换账号时清本机列表里的 iCloud 收藏；在 App 里改名、移动跟着改（`broadcastPathRewrite`）。
     /// 目标找不到（在别处删了、还没同步下来、iCloud 用不了）的照样留着，起始页上显示成灰色（`WindowModel.favoriteStatus`），
     /// 由用户自己移除（修复重构计划 3E-6 第 4 件）。iCloud 用不了时移除的也推上云端（3E-6 补）。
+    private var favoriteFolders: Set<String> = []
     var favorites: [String] = [] {
         didSet {
             defaults.set(favorites, forKey: Self.favoritesKey)
+            rememberFavoriteFolders()
             pushICloudFavoritesToCloud(changedFrom: oldValue)
         }
     }
@@ -225,6 +227,7 @@ final class SharedAppStore {
     private static let collapsedSectionsKey = "mdmde_collapsedSections_v1"
     private static let recentKey = "mdmde_recentDocuments_v1"
     private static let favoritesKey = "mdmde_favorites_v1"
+    private static let favoriteFoldersKey = "mdmde_favorite_folders_v1"
     private static let previewModeKey = "mdmde_previewMode_v1"
     private static let navBehaviorKey = "mdmde_navBehavior_v1"
     private static let fileTreeOpenBehaviorKey = "mdmde_fileTreeOpenBehavior_v1"
@@ -331,6 +334,9 @@ final class SharedAppStore {
             defaults.set(recent, forKey: Self.recentKey)
         }
         isInitialized = true
+        favoriteFolders = Set((defaults.stringArray(forKey: Self.favoriteFoldersKey) ?? []).map(resolvedStore.migrateLegacyLogicalPath))
+        rememberFavoriteFolders()
+        resolvedStore.onIndexApplied = { [weak self] in self?.rememberFavoriteFolders() }
         sessions.settleExternalMove = { [weak self] move in
             await self?.handleExternalDocumentMove(move)
         }
@@ -364,6 +370,14 @@ final class SharedAppStore {
     }
 
     private func wireCloudServices() {
+        preferencesSync?.favoriteIsFolder = { [weak self] canonical in
+            guard let self, let logical = ICloudFavoriteCodec.logicalPath(
+                forCanonicalPath: canonical, roots: store.iCloudRootMappings()
+            ) else { return nil }
+            let path = store.existingPathMatchingCaseInsensitively(logical) ?? logical
+            if store.isFile(path) { return false }
+            return isFavoriteFolder(path) ? true : nil
+        }
         preferencesSync?.onRemotePreferenceOverridesReceived = { [weak self] overrides in
             self?.applySyncedPreferencesOverrides(overrides)
         }
@@ -885,10 +899,16 @@ final class SharedAppStore {
                 store.existingPathMatchingCaseInsensitively(path)
             }
         )
-        guard merged != favorites else { return }
-        withoutPushingToCloud {
-            favorites = merged
+        if merged != favorites {
+            withoutPushingToCloud { favorites = merged }
         }
+        // 两个键的通知可能分开到。只认仍在收藏列表里的路径，文件索引始终优先。
+        let roots = store.iCloudRootMappings()
+        let hints = (preferencesSync?.remoteFavoriteFolders ?? []).compactMap { canonical -> String? in
+            guard let logical = ICloudFavoriteCodec.logicalPath(forCanonicalPath: canonical, roots: roots) else { return nil }
+            return store.existingPathMatchingCaseInsensitively(logical) ?? logical
+        }
+        rememberFavoriteFolders(adding: Set(hints))
     }
 
     /// 在 `body` 里改收藏、改设置不往云端推，出了 `body` 就恢复。用在两种地方：套用云端来的改动，不反推回去；
@@ -1188,6 +1208,19 @@ final class SharedAppStore {
         if isExpanded { expanded.insert(folder) } else { expanded.remove(folder) }
     }
 
+    private func rememberFavoriteFolders(adding hints: Set<String> = []) {
+        let next = FavoriteStatus.rememberedFolders(
+            favorites: favorites, folders: store.folders, files: store.files, previous: favoriteFolders.union(hints)
+        )
+        guard next != favoriteFolders else { return }
+        favoriteFolders = next
+        defaults.set(next.sorted(), forKey: Self.favoriteFoldersKey)
+    }
+
+    func isFavoriteFolder(_ path: String) -> Bool {
+        store.isFolder(path) || (!store.isFile(path) && favoriteFolders.contains(path))
+    }
+
     func isFavorite(_ path: String) -> Bool { favorites.contains(path) }
 
     func noteRecent(_ path: String) {
@@ -1210,7 +1243,11 @@ final class SharedAppStore {
                 return paths.map(rewrite).filter { seen.insert($0).inserted }
             }
             let nextFavorites = rewriteList(favorites)
-            if nextFavorites != favorites { favorites = nextFavorites }
+            if nextFavorites != favorites {
+                let renamedFolders = Set(favoriteFolders.map(rewrite))
+                favorites = nextFavorites
+                rememberFavoriteFolders(adding: renamedFolders)
+            }
             let nextRecent = rewriteList(recent)
             if nextRecent != recent { recent = nextRecent }
             let nextExpanded = Set(expanded.map(rewrite))

@@ -1518,9 +1518,9 @@ iPad Pro 11 英寸（M5）和 iPad（A16）各连续通过五轮新建、输入�
   - `MarkdownDocument.DocumentWriteState` 由 `NSLock` + `@unchecked Sendable` 改用 Swift 标准库 `Synchronization.Mutex`（iOS 18+，本机 `iPhoneOS27.3.sdk` 已核实）。
   - `WorkspaceStore+Coordinator` 与 `WorkspaceStore+FileOperations.coordinatedCreateDirectory` 由 `@concurrent` 内阻塞同步协调改为 `NSFileCoordinator.coordinate(with:queue:byAccessor:)` 非阻塞封装（专用非主线程 `OperationQueue`），并补齐 `item(at:willMoveTo:)` 与 `didMoveTo` 成对调用（`trashItem` 与 `setUbiquitous` 仍不包外层协调器）。
   - `ExternalFolderMounts` 的 `mount` / `unmount` 改为增量更新，不再调用全量 `reload()` 释放并重开其余外部文件夹的安全作用域。
-- **原计划文档归档**：`docs/fix-and-refactor-plan.md`（约 491 KB，阶段 1–3 已全部完成）按仓库既有惯例于同日删除（历史见 `git log -p -- docs/fix-and-refactor-plan.md`）；剩余的阶段 4（预览迁入 `Web/Preview/`）、阶段 5 后续与观察项、自动化验收命令与真机验收清单已整理至交接目录 `~/Downloads/MDMdE-39-修复交接/修复任务/` 随本轮一并推进（阶段 5 上架前主线事项不阻塞本轮）。
+- **原计划文档归档**：`docs/fix-and-refactor-plan.md`（约 491 KB，阶段 1–3 已全部完成）按仓库既有惯例于同日删除（历史见 `git log -p -- docs/fix-and-refactor-plan.md`）；剩余的阶段 4（预览迁入 `Web/Preview/`）、阶段 5 后续与观察项、自动化验收命令与真机验收清单已整理至交接目录（2026-12-18 起为 `~/Downloads/MDMdE-重构交接/` 的 `施工细则.md`、`验收.md` 和 `后续与观察项.md`）随本轮一并推进（阶段 5 上架前主线事项不阻塞本轮）。
 
-**2026-12-18 补 · 借鉴 VS Code 的重构（作者定，待实施）。** 构建 39 审查的 5 项 P0 都是同一种形状：某条流程在等待期间状态变了，而安全网恰好靠这条流程做对。作者定改结构，借鉴 VS Code 的文稿模型（对照其 `main` 分支当日源码，只借设计、不搬代码）。细则、被取代的旧决定和施工顺序见交接目录 `~/Downloads/MDMdE-39-修复交接/` 的 `02-借鉴VS Code的重构决定.md`、`README.md` 第三节和 `修复任务/清单.md`（R1–R10）。要点：
+**2026-12-18 补 · 借鉴 VS Code 的重构（作者定，待实施）。** 构建 39 审查的 5 项 P0 都是同一种形状：某条流程在等待期间状态变了，而安全网恰好靠这条流程做对。作者定改结构，借鉴 VS Code 的文稿模型（对照其 `main` 分支当日源码，只借设计、不搬代码）。现行决定、施工细则和顺序见交接目录 `~/Downloads/MDMdE-重构交接/` 的 `决定.md`、`施工细则.md` 和 `进度.md`（R1–R10）。要点：
 
 - **本地备份（热退出）**：有改动的文稿停笔约 1 秒后把全文写进 `Library/Application Support/Backups/`（按会话 ID 命名，不进 iCloud），保存成功或明确放弃才删；下次打开自动恢复到原标签页，横幅说明。换号、断开、注销最后窗口、旧路径被占等自动场景不再写救稿副本；手动「另存副本」照旧强制存本地，决定 21、22 的文案只用于手动。
 - **会话去留的不变量**：有未留下改动的会话只经「保存成功」「另存成功且版本未变」「明确放弃」离开会话池；关页、关窗口、清缓存、批量关闭只放掉引用。`DocumentSession` 的分散标记收成一个状态值；每篇文稿一条操作队列。

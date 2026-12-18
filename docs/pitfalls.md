@@ -85,8 +85,9 @@
   `testReviewEditsWhileSavingCopyOnClose` 在解除阻塞前先确认第二行真的进入会话。
 - 批量关闭中每一次等待都能改变别处的引用和本页要保留的内容。最后一个窗口被系统注销后，只保留池内 ID 不够，
   恢复稿写不进去还要给用户一个能打开的页面。正在关闭的空起始页也不能复用。
-- iCloud 发出连接通知后，主线程的工作区状态可能还是上一次的。索引更新后也要等本次连接落定才合并收藏。
-  `testChangesAfterReconnectNotificationWaitForConfirmation` 在通知后立即取消收藏，验证其他设备的新增条目仍在。
+- iCloud 发出连接通知后，主线程的工作区状态可能还是上一次的。R1 起收藏存规范路径、三方合并，不看文件索引，
+  所以不用再等连接落定；显示路径（大小写、带序号的顶级文件夹名）由条目现算。
+  `testChangesAfterReconnectNotificationWaitForConfirmation` 在通知后立即取消收藏，验证只删这一条、其他设备的新增条目仍在。
 - 拷贝、共享先存盘，系统的保存失败回调可能先到。操作错误只接替同一会话的保存失败提示，保留原会话的「打开文稿」入口。
 
 - 冷启动时，主窗口恢复收件箱和系统 `onOpenURL` 可能处理同一路径。模拟器模型测试里把回调放在导入完成之后，旧路径已经清掉，
@@ -309,7 +310,11 @@
   不要把「没收到它」等同于「云端状态未知」一直等下去：云端为空、本机又没写过任何键时可能根本不发（**未在真机验证**），关掉再打开同步时也不会再来。
   本机缓存里已有任何已知的键，或者这个账号以前确认过，都算确认；确认不了要有超时和出路（`CloudPreferencesSync`）。
 - `NSUbiquitousKeyValueStore` 换了 Apple 账号（`AccountChange`）以后，缓存里已经是另一个账号的数据：处理函数里必须立刻返回，
-  不能接着往下读键或写键；差分用的基线也不能置空，否则下一次改动会把全部字段一次写进新账号。
+  不能接着往下读键或写键。三方合并的基线这时要清掉（R1），本机旧账号的 iCloud 收藏也一起清掉，两样要一起清：
+  只清基线、留着旧条目，下一次合并按并集会把旧账号的收藏写进新账号；只清条目、留着基线，会被当成删除写上去。
+  iCloud 云盘的身份变化（`NSUbiquityIdentityDidChange`）和 KVS 的 `AccountChange` 先后不定，两边都清。
+- `NSUbiquitousKeyValueStore` 用 `removeObject(forKey:)` 删掉的键，离线过的设备回来能不能收到：头文件只说值变了会通知、
+  带上变了的键，没写删除（**未在真机验证**，收藏取消收藏靠它）。不可靠就改成删除标记：值里写 `removed`，过一段时间再清。
 - 测试目标没开 Approachable Concurrency（`project.yml` 只给它设了 Swift 6）：在测试里写 `await session.document.revert(toContentsOf:)` 报
   `sending value of non-Sendable type 'MarkdownDocument' risks causing data races`，同一句在 App 目标里能编译。
   测试里用带完成回调的那个重载，外面包一层 `withCheckedContinuation`（`testDeletedDocumentIgnoresUTF8ConversionAndLaterDiskReloads`）。

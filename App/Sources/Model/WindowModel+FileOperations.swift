@@ -489,7 +489,10 @@ extension WindowModel {
         }
     }
 
-    private func copyItems(_ paths: [String], toFolder dest: String, policy: MoveConflictPolicy) {
+    private func copyItems(
+        _ paths: [String], toFolder dest: String, policy: MoveConflictPolicy,
+        confirmedTargets: [String: ImportDiskIdentity]? = nil
+    ) {
         Task {
             let targets = replacementTargets(paths, in: dest, policy: policy)
             do {
@@ -498,7 +501,7 @@ extension WindowModel {
                     try await prepareForTransfer(path, expectedURL: url)
                 }
                 let result = try await sessions.withClosedDocuments(at: targets) {
-                    try await store.copy(paths: paths, toFolder: dest, conflictPolicy: policy)
+                    try await store.copy(paths: paths, toFolder: dest, conflictPolicy: policy, confirmedTargets: confirmedTargets)
                 }
                 applyCopied(result, into: dest)
             } catch let error as PartialFileOperationError<MoveResult> {
@@ -516,9 +519,8 @@ extension WindowModel {
             setExpanded(dest, true)
             revealTarget = created
         }
-        if let firstConflict = result.conflicts.first {
-            let rest = Array(result.conflicts.dropFirst().map(\.sourcePath))
-            pendingMoveConflict = PendingMoveConflict(conflict: firstConflict, remainingPaths: rest, isCopy: true)
+        if let pending = PendingMoveConflict(conflicts: result.conflicts, isCopy: true) {
+            pendingMoveConflict = pending
         }
     }
 
@@ -625,12 +627,15 @@ extension WindowModel {
         }
     }
 
-    func move(paths: [String], toFolder dest: String, policy: MoveConflictPolicy = .ask) {
+    func move(
+        paths: [String], toFolder dest: String, policy: MoveConflictPolicy = .ask,
+        confirmedTargets: [String: ImportDiskIdentity]? = nil
+    ) {
         Task {
             let targets = replacementTargets(paths, in: dest, policy: policy)
             do {
                 let result = try await sessions.withClosedDocuments(at: paths + targets) {
-                    try await store.move(paths: paths, toFolder: dest, conflictPolicy: policy)
+                    try await store.move(paths: paths, toFolder: dest, conflictPolicy: policy, confirmedTargets: confirmedTargets)
                 }
                 applyMoved(result, into: dest)
             } catch let error as PartialFileOperationError<MoveResult> {
@@ -651,19 +656,19 @@ extension WindowModel {
         if !result.mapping.isEmpty {
             setExpanded(dest, true)
         }
-        if let firstConflict = result.conflicts.first {
-            let rest = Array(result.conflicts.dropFirst().map(\.sourcePath))
-            pendingMoveConflict = PendingMoveConflict(conflict: firstConflict, remainingPaths: rest)
+        if let pending = PendingMoveConflict(conflicts: result.conflicts, isCopy: false) {
+            pendingMoveConflict = pending
         }
     }
 
-    func resolveMoveConflict(_ pending: PendingMoveConflict, policy: MoveConflictPolicy) {
+    func resolveMoveConflict(_ request: PendingMoveConflict, policy: MoveConflictPolicy) {
+        guard let pending = pendingMoveConflict, pending.id == request.id else { return }
         pendingMoveConflict = nil
         let targets = [pending.conflict.sourcePath] + pending.remainingPaths
         if pending.isCopy {
-            copyItems(targets, toFolder: pending.conflict.destinationFolder, policy: policy)
+            copyItems(targets, toFolder: pending.conflict.destinationFolder, policy: policy, confirmedTargets: pending.replacementIdentities)
         } else {
-            move(paths: targets, toFolder: pending.conflict.destinationFolder, policy: policy)
+            move(paths: targets, toFolder: pending.conflict.destinationFolder, policy: policy, confirmedTargets: pending.replacementIdentities)
         }
     }
 

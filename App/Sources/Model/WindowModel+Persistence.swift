@@ -108,12 +108,16 @@ extension WindowModel {
         if let request = pendingDeleteRequest, request.paths.contains(where: isAffected) { pendingDeleteRequest = nil }
         if let path = pendingDeleteAppFolder, isAffected(path) { pendingDeleteAppFolder = nil }
         if let name = pendingRemoveWorkspace, isAffected(name) { pendingRemoveWorkspace = nil }
-        // 同名冲突：要移的项目、要移进去的文件夹变了才收。目标里那个同名的没了不收，回答时移动会按当时的情况重新判断
+        // 来源或目标目录变了就取消。仅同名项消失时撤销对它的替换许可，回答时若仍空缺就正常转移。
         if let pending = pendingMoveConflict,
            isAffected(pending.conflict.sourcePath) || isAffected(pending.conflict.destinationFolder)
             || pending.remainingPaths.contains(where: isAffected)
         {
             pendingMoveConflict = nil
+        } else if let pending = pendingMoveConflict {
+            for path in pending.replacementIdentities.keys where isAffected(path) {
+                pendingMoveConflict?.replacementIdentities.removeValue(forKey: path)
+            }
         }
     }
 

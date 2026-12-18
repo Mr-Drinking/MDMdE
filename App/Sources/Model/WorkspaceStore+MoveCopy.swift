@@ -236,6 +236,15 @@ extension WorkspaceStore {
         return candidate
     }
 
+    /// 等完关稿、下载和同批前几项后逐个核对。目标已空缺时调用方直接走普通移动或拷贝。
+    private static func recheckedPolicy(
+        _ policy: MoveConflictPolicy, for path: String, at url: URL, confirmed: [String: ImportDiskIdentity]?
+    ) -> MoveConflictPolicy {
+        guard policy == .replace, let confirmed else { return policy }
+        guard let expected = confirmed[path], ImportDiskIdentity(at: url) == expected else { return .ask }
+        return .replace
+    }
+
     /// 批量移入/拷入前的同批重名预检（不区分大小写），防止 `[A/readme.md, B/README.md]` 选「替换」时连锁把同批前一项移进废纸篓。
     private func validateNoIntraBatchCollisions(in paths: [String], conflictPolicy: MoveConflictPolicy) throws {
         guard conflictPolicy != .keepBoth else { return }
@@ -250,7 +259,10 @@ extension WorkspaceStore {
         }
     }
 
-    func move(paths: [String], toFolder destFolder: String, conflictPolicy: MoveConflictPolicy = .ask) async throws -> MoveResult {
+    func move(
+        paths: [String], toFolder destFolder: String, conflictPolicy: MoveConflictPolicy = .ask,
+        confirmedTargets: [String: ImportDiskIdentity]? = nil
+    ) async throws -> MoveResult {
         guard let destURL = urlByLogicalPath[destFolder] else {
             throw CocoaError(.fileNoSuchFile)
         }
@@ -296,12 +308,13 @@ extension WorkspaceStore {
             let conflictTargetPath = existingName.map { "\(destFolder)/\($0)" } ?? "\(destFolder)/\(name)"
             do {
                 if let existingURL, let existingName {
-                    switch conflictPolicy {
+                    let policy = Self.recheckedPolicy(conflictPolicy, for: conflictTargetPath, at: existingURL, confirmed: confirmedTargets)
+                    switch policy {
                     case .ask:
                         conflicts.append(MoveConflict(
                             sourcePath: path,
                             destinationFolder: destFolder,
-                            existingPath: conflictTargetPath
+                            existingPath: conflictTargetPath, existingIdentity: ImportDiskIdentity(at: existingURL)
                         ))
                         continue
                     case .skip:
@@ -359,7 +372,10 @@ extension WorkspaceStore {
 
     /// 「在此处粘贴」拷贝过来的项目：同名时和移动一样先问（替换、保留两者、跳过），不再一律自动改名。
     /// 返回的 mapping 是原路径到新路径；粘贴回原文件夹时按「复制」处理，自动起一个不重名的名字。
-    func copy(paths: [String], toFolder destFolder: String, conflictPolicy: MoveConflictPolicy) async throws -> MoveResult {
+    func copy(
+        paths: [String], toFolder destFolder: String, conflictPolicy: MoveConflictPolicy,
+        confirmedTargets: [String: ImportDiskIdentity]? = nil
+    ) async throws -> MoveResult {
         guard let destURL = urlByLogicalPath[destFolder] else {
             throw CocoaError(.fileNoSuchFile)
         }
@@ -405,12 +421,13 @@ extension WorkspaceStore {
             do {
                 if let existingURL, let existingName {
                     let sameItem = Self.sameFile(srcURL, existingURL)
-                    switch sameItem ? .keepBoth : conflictPolicy {
+                    let policy = Self.recheckedPolicy(conflictPolicy, for: conflictTargetPath, at: existingURL, confirmed: confirmedTargets)
+                    switch sameItem ? .keepBoth : policy {
                     case .ask:
                         conflicts.append(MoveConflict(
                             sourcePath: path,
                             destinationFolder: destFolder,
-                            existingPath: conflictTargetPath
+                            existingPath: conflictTargetPath, existingIdentity: ImportDiskIdentity(at: existingURL)
                         ))
                         continue
                     case .skip:

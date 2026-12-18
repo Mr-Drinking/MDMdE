@@ -552,6 +552,7 @@ private struct WindowModals: ViewModifier {
         let slot = activeModalSlot
         // 按钮和系统收起回调都只回答当时展示的请求，不能读取下一张同名文稿的新问题。
         let remedy = model.pendingUnsavedClose
+        let moveRequest = model.pendingMoveConflict
         content
             .modifier(ActiveSheetPresenter(isEnabled: handlesActiveSheet))
             // 标签页总览：不带系统动画弹出的透明全屏层，开合动画（当前页截图缩进卡片、卡片放大成页面）由 TabOverviewHost 自己做。
@@ -683,21 +684,25 @@ private struct WindowModals: ViewModifier {
                 moveConflictTitle,
                 isPresented: Binding(
                     get: { slot == .moveConflict },
-                    set: { if slot == .moveConflict && !$0 { model.pendingMoveConflict = nil } }
+                    set: { presented in
+                        if slot == .moveConflict, !presented, model.pendingMoveConflict?.id == moveRequest?.id {
+                            model.pendingMoveConflict = nil
+                        }
+                    }
                 )
             ) {
                 Button("替换", role: .destructive) {
-                    if let pending = model.pendingMoveConflict {
+                    if let pending = moveRequest {
                         model.resolveMoveConflict(pending, policy: .replace)
                     }
                 }
                 Button("保留两者") {
-                    if let pending = model.pendingMoveConflict {
+                    if let pending = moveRequest {
                         model.resolveMoveConflict(pending, policy: .keepBoth)
                     }
                 }
                 Button("跳过", role: .cancel) {
-                    if let pending = model.pendingMoveConflict {
+                    if let pending = moveRequest {
                         model.resolveMoveConflict(pending, policy: .skip)
                     }
                 }

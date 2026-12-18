@@ -231,7 +231,7 @@ final class WindowPendingRequestTests: XCTestCase {
         shared.broadcastDeletedPrefix(old)
         assertClosingRequests(open: true, "改的、删的是别的项目")
 
-        // 同名冲突：来源或者要移进去的文件夹变了就收起；目标里那个同名的没了不收，再回答时按当时的情况重新判断
+        // 同名冲突：来源或者要移进去的文件夹变了就收起；只有同名项没了则撤销替换许可，空位仍可使用
         win.pendingMoveConflict = PendingMoveConflict(
             conflict: MoveConflict(sourcePath: inside, destinationFolder: folder, existingPath: unrelated), remainingPaths: []
         )
@@ -245,8 +245,10 @@ final class WindowPendingRequestTests: XCTestCase {
         win.pendingMoveConflict = PendingMoveConflict(
             conflict: MoveConflict(sourcePath: unrelated, destinationFolder: folder, existingPath: inside), remainingPaths: []
         )
+        let identity = try XCTUnwrap(ImportDiskIdentity(at: app.store.builtInRootURL))
+        win.pendingMoveConflict?.replacementIdentities = [inside: identity, sibling: identity]
         shared.broadcastDeletedPrefix(inside)
-        XCTAssertNotNil(win.pendingMoveConflict)
+        XCTAssertEqual(win.pendingMoveConflict?.replacementIdentities, [sibling: identity])
         win.pendingMoveConflict = nil
         win.pendingUnsavedClose = nil
         win.renameRequest = nil
@@ -470,5 +472,86 @@ extension WindowPendingRequestTests {
         XCTAssertTrue([first, second].contains { $0.tabs.contains { $0.documentPath == detached } })
         XCTAssertFalse(b.isClosed)
         XCTAssertTrue(app.shared.sessions.session(id: b.id) === b)
+    }
+}
+
+extension WindowPendingRequestTests {
+    func testReviewReplaceTwice() async throws {
+        let trash = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: trash) }
+        let app = try makeApp(trashItem: { url in
+            try FileManager.default.moveItem(at: url, to: trash.appending(path: UUID().uuidString))
+        })
+        let (store, first, second) = (app.store, app.first, app.second)
+        var paths: [String] = []
+        for name in ["甲", "乙", "目标"] {
+            let parent = try await store.createFolder(in: folder, named: name)
+            let doc = try await store.createDocument(in: parent, named: "同名")
+            try Data(name.utf8).write(to: try XCTUnwrap(store.url(for: doc)))
+            paths.append(doc)
+        }
+        let target = WorkspacePath.parent(of: paths[2])
+        first.move(paths: [paths[0]], toFolder: target)
+        try await waitUntil { first.pendingMoveConflict != nil }
+        let stale = try XCTUnwrap(first.pendingMoveConflict)
+        second.move(paths: [paths[1]], toFolder: target, policy: .replace)
+        try await waitUntil { !store.isFile(paths[1]) }
+        XCTAssertEqual(store.readTextFromDisk(at: paths[2]), "乙")
+        first.resolveMoveConflict(stale, policy: .replace)
+        try await waitUntil { first.pendingMoveConflict != nil || !store.isFile(paths[0]) }
+        XCTAssertEqual(store.readTextFromDisk(at: paths[2]), "乙")
+        let fresh = try XCTUnwrap(first.pendingMoveConflict)
+        XCTAssertNotEqual(fresh.id, stale.id)
+        first.resolveMoveConflict(stale, policy: .replace)
+        XCTAssertEqual(first.pendingMoveConflict?.id, fresh.id)
+        first.resolveMoveConflict(fresh, policy: .replace)
+        try await waitUntil { !store.isFile(paths[0]) }
+        XCTAssertEqual(store.readTextFromDisk(at: paths[2]), "甲")
+    }
+}
+
+extension WindowPendingRequestTests {
+    func testCopyRechecksReplacedItemAndUsesVacantDestination() async throws {
+        let app = try makeApp(trashItem: { try FileManager.default.removeItem(at: $0) })
+        let (store, win) = (app.store, app.first)
+        let dest = try await store.createFolder(in: folder, named: "目标")
+        let src = try await store.createDocument(in: folder, named: "甲")
+        let dst = try await store.createDocument(in: dest, named: "甲")
+        let url = try XCTUnwrap(store.url(for: dst))
+        win.setFileClipboard(.copy, path: src)
+        win.pasteFileTreeItem(intoFolder: dest)
+        try await waitUntil { win.pendingMoveConflict != nil }
+        let stale = try XCTUnwrap(win.pendingMoveConflict)
+        try Data("换了原件".utf8).write(to: url, options: .atomic)
+        win.resolveMoveConflict(stale, policy: .replace)
+        try await waitUntil { win.pendingMoveConflict != nil || store.readTextFromDisk(at: dst) != "换了原件" }
+        XCTAssertEqual(store.readTextFromDisk(at: dst), "换了原件")
+        let fresh = try XCTUnwrap(win.pendingMoveConflict)
+        try FileManager.default.removeItem(at: url)
+        win.resolveMoveConflict(fresh, policy: .replace)
+        try await waitUntil { FileManager.default.fileExists(atPath: url.path) }
+        XCTAssertEqual(store.readTextFromDisk(at: dst), store.readTextFromDisk(at: src))
+        XCTAssertTrue(store.isFile(src))
+        XCTAssertNil(win.pendingMoveConflict)
+    }
+
+    func testBatchMoveRechecksEveryReplacement() async throws {
+        let app = try makeApp(trashItem: { try FileManager.default.removeItem(at: $0) })
+        let (store, win) = (app.store, app.first)
+        let dest = try await store.createFolder(in: folder, named: "目标")
+        let a = try await store.createDocument(in: folder, named: "甲")
+        let b = try await store.createDocument(in: folder, named: "乙")
+        _ = try await store.createDocument(in: dest, named: "甲")
+        let target = try await store.createDocument(in: dest, named: "乙")
+        win.move(paths: [a, b], toFolder: dest)
+        try await waitUntil { win.pendingMoveConflict != nil }
+        let stale = try XCTUnwrap(win.pendingMoveConflict)
+        try Data("后来放进来的乙".utf8).write(to: try XCTUnwrap(store.url(for: target)), options: .atomic)
+        win.resolveMoveConflict(stale, policy: .replace)
+        try await waitUntil { !store.isFile(a) }
+        XCTAssertTrue(store.isFile(b))
+        XCTAssertEqual(store.readTextFromDisk(at: target), "后来放进来的乙")
+        XCTAssertEqual(win.pendingMoveConflict?.conflict.sourcePath, b)
     }
 }

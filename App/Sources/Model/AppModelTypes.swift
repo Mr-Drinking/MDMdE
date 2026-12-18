@@ -139,6 +139,16 @@ struct PendingMoveConflict: Identifiable, Equatable {
     let remainingPaths: [String]
     /// 是拷贝过来（在此处粘贴拷贝的项目）而不是移动
     var isCopy = false
+    /// 每一项各自核对，不能把第一项的同意用于后来才出现的同名文件。
+    var replacementIdentities: [String: ImportDiskIdentity] = [:]
+}
+
+extension PendingMoveConflict {
+    init?(conflicts: [MoveConflict], isCopy: Bool) {
+        guard let first = conflicts.first else { return nil }
+        self.init(conflict: first, remainingPaths: conflicts.dropFirst().map(\.sourcePath), isCopy: isCopy)
+        for item in conflicts { replacementIdentities[item.existingPath] = item.existingIdentity }
+    }
 }
 
 /// 文件列表里「拷贝」「剪切」的项目，给「在此处粘贴」用（剪切只能在斟酌里粘贴，系统剪贴板表达不了剪切）。

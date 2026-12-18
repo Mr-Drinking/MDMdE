@@ -156,6 +156,8 @@ struct MoveConflict: Identifiable, Equatable, Sendable {
     let sourcePath: String
     let destinationFolder: String
     let existingPath: String
+    /// 提问时见到的磁盘项。回答前换过原件或无法核实身份时不能沿用这次同意。
+    var existingIdentity: ImportDiskIdentity? = nil
 }
 
 struct MoveResult: Sendable {

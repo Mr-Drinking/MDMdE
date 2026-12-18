@@ -78,6 +78,7 @@ final class InFlightDownloads {
 
         /// 结果出来了：记下，交给所有等着的人。以后再来等的直接拿到它。
         fileprivate func settle(_ outcome: Result<URL, any Error>) {
+            guard result == nil else { return }
             result = outcome
             let pending = waiters
             waiters.removeAll()
@@ -89,6 +90,17 @@ final class InFlightDownloads {
 
     /// 每个路径现在算数的那一次下载。
     private var current: [String: Download] = [:]
+
+    /// 先从表里撤下，再取消，避免底层在取消后才返回的结果改动新容器的状态。
+    func invalidate(where matches: (String) -> Bool) -> [String] {
+        let paths = current.keys.filter(matches)
+        for path in paths {
+            guard let old = current.removeValue(forKey: path) else { continue }
+            old.task.cancel()
+            old.settle(.failure(ICloudDownloadError.cancelled))
+        }
+        return paths
+    }
 
     /// 搭上这个路径正在进行的那一次下载；搭不上（没有、已经被取消，或者这次要等最新版而它不等）时返回 nil，
     /// 调用方看要不要用 `start` 另开。`rescanOnComplete` 为 true 时，这一次下载成功以后会先重新扫描。

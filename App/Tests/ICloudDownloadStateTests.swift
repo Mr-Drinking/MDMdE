@@ -477,3 +477,34 @@ final class ICloudDownloadStateTests: XCTestCase {
         )
     }
 }
+
+extension ICloudDownloadStateTests {
+    func testReviewDownloadAfterContainerSwitch() async throws {
+        let old = try makeEnvironment()
+        let new = try makeEnvironment()
+        try writePlaceholder(for: "云端稿.pdf", in: old)
+        try writePlaceholder(for: "云端稿.pdf", in: new)
+        let gate = DownloadGate()
+        gate.endsWhenCancelled = false
+        let store = makeStore(old, gate: gate)
+        let path = "\(folder)/云端稿.pdf"
+        let first = Task { try await store.ensureDownloaded(path: path) }
+        try await waitUntil("开始下载") { gate.callCount == 1 }
+        await store.updateICloudState(.loading)
+        await store.updateICloudState(.available(documentsURL: new.iCloudDocuments))
+        let currentURL = try XCTUnwrap(store.url(for: path))
+        XCTAssertTrue(currentURL.path.contains(new.root.lastPathComponent))
+        let second = Task { try await store.ensureDownloaded(path: path) }
+        try await settle()
+        gate.succeed(0)
+        await assertCancelled(first)
+        try await settle()
+        XCTAssertEqual(store.syncStatus(for: path), .downloading, "旧下载的完成不能撤下新下载")
+        XCTAssertTrue(store.isCloudOnlyFile(path))
+        gate.succeed(1)
+        let received = try await second.value
+        XCTAssertEqual(received, currentURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: currentURL.path))
+        XCTAssertEqual(gate.callCount, 2)
+    }
+}

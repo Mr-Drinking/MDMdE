@@ -697,6 +697,11 @@ final class WorkspaceStore {
     func beginICloudImportTransition() -> UUID {
         let generation = iCloudImportFence.advance()
         pendingICloudImportGeneration = generation
+        // 即使换号前后容器 URL 相同，通知到达时也要切断旧下载。外部挂载不受影响。
+        for path in inFlightDownloads.invalidate(where: WorkspacePath.isICloudContainerPath) {
+            iCloudItems.downloadDidEnd(at: path)
+        }
+        iCloudItems.removeAllMetadata()
         return generation
     }
 
@@ -723,9 +728,6 @@ final class WorkspaceStore {
         if let generation, pendingICloudImportGeneration == generation {
             pendingICloudImportGeneration = nil
         }
-        if !state.isAvailable {
-            iCloudItems.removeAllMetadata()
-        }
         if changed || state.isAvailable {
             await rescanAllWorkspacesAsync()
         }
@@ -747,6 +749,10 @@ final class WorkspaceStore {
             throw CocoaError(.fileNoSuchFile)
         }
 
+        let generation = WorkspacePath.isICloudContainerPath(path) ? iCloudImportFence.generation : nil
+        if generation != nil, pendingICloudImportGeneration != nil || !isICloudContainerAvailable || isAwaitingICloudIndex {
+            throw ICloudDownloadError.cancelled
+        }
         let download: InFlightDownloads.Download
         if let joined = inFlightDownloads.join(path: path, waitForCurrent: waitForCurrent, rescanOnComplete: rescanOnComplete) {
             download = joined
@@ -780,7 +786,10 @@ final class WorkspaceStore {
             )
             iCloudItems.downloadDidStart(at: path)
         }
-        return try await download.wait()
+        let ready = try await download.wait()
+        // 结果刚交给等待者、等待者尚未恢复时也可能换号。
+        if let generation, !isCurrentICloudImportGeneration(generation) { throw ICloudDownloadError.cancelled }
+        return ready
     }
 
     private func downloadDidFail(at path: String, error: any Error) {

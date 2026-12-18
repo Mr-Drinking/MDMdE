@@ -671,3 +671,91 @@ final class BlockedFileOperationTests: XCTestCase {
         }
     }
 }
+
+extension BlockedFileOperationTests {
+    /// 原文件只读，补救框选择另存。用协调写让副本落盘慢一点，期间在仍能编辑的会话中输入一段文字。
+    func testReviewEditsWhileSavingCopyOnClose() async throws {
+        let app = try makeApp()
+        let win = app.first
+        // 原件放在目标目录外。协调整个父目录会连同原件一起暂停编辑。
+        let path = "慢存.md"
+        try Data("原文\n".utf8).write(to: app.store.documentsDirectoryURL.appending(path: path))
+        await app.store.rescanAllWorkspacesAsync()
+        win.openFile(path)
+        let draft = try await loadedSession(path, in: win)
+        let original = draft.fileURL
+        draft.applyExternalBatchReplacement("第一行")
+        try makeReadOnly(original)
+        win.closeCurrentTab()
+        try await waitUntil { win.pendingUnsavedClose != nil }
+        let request = try XCTUnwrap(win.pendingUnsavedClose)
+        XCTAssertEqual(request.reason, .saveFailed)
+        let directory = app.store.localCopyDestination.folder
+        let lock = try await holdCopyDirectory(directory)
+        defer { lock.signal() }
+        win.pendingErrorAlert = nil
+        win.resolveUnsavedClose(request, keepCopy: true)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertFalse(draft.isClosed)
+        XCTAssertTrue(win.isSavingBeforeClose)
+        let latest = "第一行\n另存期间的更改"
+        draft.applyExternalBatchReplacement(latest)
+        XCTAssertEqual(draft.currentText, latest)
+        lock.signal()
+        try await waitUntil { !win.isSavingBeforeClose && (draft.isClosed || win.pendingUnsavedClose != nil) }
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let copy = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix("慢存 (") })
+        XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "第一行\n")
+        XCTAssertTrue(app.shared.sessions.session(id: draft.id) === draft)
+        XCTAssertTrue(win.existingSession(for: win.currentTab) === draft)
+        XCTAssertEqual(win.pendingUnsavedClose?.mutationRevision, draft.mutationRevision)
+        win.cancelUnsavedClose()
+        XCTAssertEqual(draft.currentText, latest)
+        XCTAssertFalse(draft.isClosed)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: original.path)
+        win.closeCurrentTab()
+        try await waitUntil { win.currentDocument == nil }
+        XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), latest + "\n")
+    }
+
+    func testReviewCopyOnCloseWhileOtherWindowReopens() async throws {
+        let app = try makeApp()
+        let path = try await app.store.createDocument(in: folder, named: "两窗")
+        app.first.openFile(path)
+        let draft = try await loadedSession(path, in: app.first)
+        draft.applyExternalBatchReplacement("两窗共享的字")
+        try makeReadOnly(draft.fileURL)
+        app.first.closeCurrentTab()
+        try await waitUntil { app.first.pendingUnsavedClose != nil && !app.first.isSavingBeforeClose }
+        let request = try XCTUnwrap(app.first.pendingUnsavedClose)
+        app.second.openFile(path)
+        app.first.resolveUnsavedClose(request, keepCopy: true)
+        try await waitUntil { app.first.currentDocument == nil }
+        XCTAssertTrue(app.second.existingSession(for: app.second.currentTab) === draft)
+        XCTAssertFalse(draft.isClosed)
+        XCTAssertEqual(draft.currentText, "两窗共享的字")
+        await draft.discardAndCloseDocument()
+    }
+}
+
+/// 从后台协调目标目录，让另存确实跨过一次编辑或自动保存。超时只用来防止测试挂住。
+@MainActor
+func holdCopyDirectory(_ directory: URL) async throws -> DispatchSemaphore {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let release = DispatchSemaphore(value: 0)
+    let ready = DispatchSemaphore(value: 0)
+    DispatchQueue.global(qos: .userInitiated).async {
+        var error: NSError?
+        NSFileCoordinator().coordinate(writingItemAt: directory, options: .forReplacing, error: &error) { _ in
+            ready.signal()
+            _ = release.wait(timeout: .now() + 10)
+        }
+    }
+    let held = await withCheckedContinuation { continuation in
+        DispatchQueue.global(qos: .userInitiated).async {
+            continuation.resume(returning: ready.wait(timeout: .now() + 3) == .success)
+        }
+    }
+    XCTAssertTrue(held)
+    return release
+}

@@ -37,6 +37,9 @@ final class SharedAppStore {
         store.iCloudState
     }
 
+    /// 仅给断开文稿的标题使用。重连时保留同一账号上次确定的状态，不影响读写和连接进度。
+    private(set) var documentTitleCloudState: ICloudAvailabilityState
+
     /// 「同步设置与个人收藏」开关显示的状态：通过 iCloud 键值存储同步通用偏好设置（按设备类别桶隔离）与专属 iCloud 文件夹中的个人收藏。
     /// 状态跟着同步对象的阶段走（`CloudPreferencesSync.Phase`）：等云端确认、等用户选以哪边为准的时候也显示成开着，
     /// 超时、取消、换了 Apple 账号时由同步对象退回关闭。这里只在用户拨动开关时转告它。
@@ -251,6 +254,7 @@ final class SharedAppStore {
             initialICloudState: isDefaultProductionSetup ? (storedICloudEnabled == false ? .disabledByUser : .loading) : nil
         )
         self.store = resolvedStore
+        self.documentTitleCloudState = resolvedStore.iCloudState
         self.sessions = DocumentSessionPool(store: resolvedStore)
         let resolvedICloudSync = iCloudSync ?? (isDefaultProductionSetup ? ICloudSyncService(defaults: defaults) : nil)
         let resolvedPrefSync = preferencesSync ?? (isDefaultProductionSetup ? CloudPreferencesSync(defaults: defaults) : nil)
@@ -406,6 +410,7 @@ final class SharedAppStore {
         iCloudSync?.onIdentityDidChange = { [weak self] in
             guard let self else { return }
             self.invalidateDefaultFolderQuestion()
+            self.documentTitleCloudState = .loading
             self.pendingFavoriteChanges.removeAll()
             self.store.beginICloudImportTransition()
             let rescue = self.sessions.beginICloudAccountTransition(oldRoot: self.store.iCloudDocumentsDirectoryURL)
@@ -632,6 +637,9 @@ final class SharedAppStore {
     }
 
     private func handleICloudStateChange(_ state: ICloudAvailabilityState, announcedGeneration: UUID) async {
+        if !state.isLoading, store.isCurrentICloudImportGeneration(announcedGeneration) {
+            documentTitleCloudState = state
+        }
         // iCloud 用不了了：有没存改动的云端文稿先锁住，自动保存马上停下，不等下面的重新扫描
         let becameUnavailable = !state.isLoading && !state.isAvailable
         if becameUnavailable {

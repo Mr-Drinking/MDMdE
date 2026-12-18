@@ -794,7 +794,7 @@ private struct WindowModals: ViewModifier {
     /// iCloud 不可用时锁住的那一种，标题跟着 App 此刻的 iCloud 状态。
     private var unsavedCloseWording: UnsavedCloseWording {
         UnsavedCloseWording(
-            request: model.pendingUnsavedClose, iCloudState: model.iCloudState,
+            request: model.pendingUnsavedClose, iCloudState: model.shared.documentTitleCloudState,
             copyLocation: model.store.localCopyDestination.name
         )
     }

@@ -373,7 +373,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         try await waitUntil { win.pendingUnsavedClose != nil }
         let request = try XCTUnwrap(win.pendingUnsavedClose)
         XCTAssertEqual(request.reason, .iCloudUnavailable)
-        XCTAssertEqual(UnsavedCloseWording(request: request, iCloudState: win.iCloudState, copyLocation: store.localCopyDestination.name).title, "无法保存“甲.md”")
+        XCTAssertEqual(UnsavedCloseWording(request: request, iCloudState: win.shared.documentTitleCloudState, copyLocation: store.localCopyDestination.name).title, "无法保存“甲.md”")
         // 取消，留在原页
         win.pendingUnsavedClose = nil
         try await waitUntil { !win.isSavingBeforeClose }
@@ -384,7 +384,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         try await waitUntil { !store.isFile(path) }
         XCTAssertEqual(win.iCloudState, .unavailable(.containerUnavailable))
         XCTAssertEqual(banner.titles.last, "iCloud不可用，无法保存更改", "横幅读到过的标题：\(banner.titles)")
-        XCTAssertEqual(UnsavedCloseWording(request: request, iCloudState: win.iCloudState, copyLocation: store.localCopyDestination.name).title, "iCloud不可用，无法保存“甲.md”")
+        XCTAssertEqual(UnsavedCloseWording(request: request, iCloudState: win.shared.documentTitleCloudState, copyLocation: store.localCopyDestination.name).title, "iCloud不可用，无法保存“甲.md”")
     }
 
     // MARK: - 换 Apple 账号
@@ -747,7 +747,7 @@ private final class DetachedBannerWatcher {
     }
 
     private var title: String? {
-        session.detachment.map { DocumentBannerWording.detached($0, iCloudState: model.iCloudState).title }
+        session.detachment.map { DocumentBannerWording.detached($0, iCloudState: model.shared.documentTitleCloudState).title }
     }
 
     private func watch() {
@@ -853,5 +853,27 @@ extension ICloudUnsavedChangesTests {
         XCTAssertTrue(drafts[0].hasUnkeptChanges)
         XCTAssertTrue(unsavedCopies(of: "甲", in: d.store).isEmpty)
         XCTAssertTrue(unsavedCopies(of: "乙", in: d.store).isEmpty)
+    }
+}
+
+extension ICloudUnsavedChangesTests {
+    func testLockedTitlesStayUnavailableWhileSameAccountReconnects() async throws {
+        let d = try await makeDevice(files: ["甲.md": "原文\n"])
+        let draft = try await open(["iCloud:甲.md"], in: d.window)[0]
+        draft.applyExternalBatchReplacement("没有写回的字")
+        makeICloudUnavailable(on: d)
+        try await waitUntil { draft.isDetached && !d.store.isFile("iCloud:甲.md") }
+        let banner = DetachedBannerWatcher(d.window, session: draft)
+        d.iCloudSync.onStateChanged?(.loading)
+        try await waitUntil { d.window.iCloudState.isLoading }
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertTrue(banner.titles.allSatisfy { $0 == "iCloud不可用，无法保存更改" })
+        d.iCloudSync.onStateChanged?(.unavailable(.containerUnavailable))
+        try await waitUntil { !d.window.iCloudState.isLoading }
+        XCTAssertTrue(banner.titles.allSatisfy { $0 == "iCloud不可用，无法保存更改" })
+        XCTAssertTrue(draft.document.isWriteBlocked)
+        d.iCloudSync.onIdentityDidChange?()
+        XCTAssertEqual(d.shared.documentTitleCloudState, .loading, "换号不能沿用上个账号的标题")
+        XCTAssertTrue(draft.document.isWriteBlocked)
     }
 }

@@ -346,7 +346,7 @@ private struct DocumentSessionContentView: View {
     /// 和原件断开了（修复重构计划 1B、3E-6 第 1 件）：标题和说明按原因取（`DocumentBannerWording`），按钮一样。
     /// iCloud 不可用时锁住的那一种，标题跟着 App 此刻的 iCloud 状态：读的是被观察的状态，iCloud 恢复时横幅跟着重画。
     private func detachedBanner(_ detachment: DocumentSession.Detachment) -> some View {
-        let wording = DocumentBannerWording.detached(detachment, iCloudState: model.iCloudState)
+        let wording = DocumentBannerWording.detached(detachment, iCloudState: model.shared.documentTitleCloudState)
         return BannerCard(tint: .red, symbol: detachment == .iCloudUnavailable ? "icloud.slash.fill" : "trash.slash.fill") {
             Text(wording.title)
                 .font(.subheadline.weight(.semibold))

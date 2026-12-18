@@ -106,8 +106,8 @@ struct DocumentBannerWording: Equatable {
 extension ICloudAvailabilityState {
     /// iCloud 不可用时锁住的文稿（`DocumentSession.Detachment.iCloudUnavailable`），横幅和补救框标题的前半句（作者 2026-12-17 定）。
     /// 断开是永久的，iCloud 恢复以后也不写回，所以看 App 此刻的状态，不看断开那时的：此刻不可用（`.unavailable`：没登录
-    /// Apple 账号或没给斟酌开 iCloud 云盘、容器接不上）才带「iCloud不可用，」；连接中（`.loading`）、已接好（`.available`）、
-    /// 在斟酌设置里关了 iCloud 云盘（`.disabledByUser`）都不带。界面读的状态是被观察的，状态一变标题跟着变。
+    /// Apple 账号或没给斟酌开 iCloud 云盘、容器接不上）才带「iCloud不可用，」；首次连接和换号（`.loading`）、已接好（`.available`）、
+    /// 在斟酌设置里关了 iCloud 云盘（`.disabledByUser`）都不带。同一账号重连时传入上次已确定的状态。
     var lockedDocumentTitlePrefix: String {
         if case .unavailable = self { return "iCloud不可用，" }
         return ""

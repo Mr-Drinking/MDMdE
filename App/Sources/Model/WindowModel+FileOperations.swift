@@ -396,9 +396,7 @@ extension WindowModel {
                 setFileClipboard(.copy, path: path)
                 UIPasteboard.general.url = url
             } catch {
-                if !Task.isCancelled && pendingErrorAlert == nil {
-                    showFileOperationError(title: "拷贝失败", error)
-                }
+                if !Task.isCancelled { showTransferError(title: "拷贝失败", error) }
             }
         }
     }

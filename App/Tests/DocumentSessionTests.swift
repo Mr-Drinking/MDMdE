@@ -1281,7 +1281,7 @@ final class DocumentSessionTests: XCTestCase {
         let session = DocumentSession(
             logicalPath: path, fileURL: url,
             preferences: EditorPreferences(), onOpenLink: { _, _, _ in }, onShowToast: onShowToast,
-            onSaveError: { XCTFail($0) },
+            onSaveError: { XCTFail($0.message) },
             assetFolderSetting: { _ in assetSetting },
             onFilesChanged: {}
         )

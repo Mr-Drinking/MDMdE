@@ -148,7 +148,7 @@ final class DocumentSessionPool {
         preferences: EditorPreferences,
         onOpenLink: @escaping (String, String, Bool?) -> Void,
         onShowToast: @escaping (String) -> Void,
-        onSaveError: @escaping (String) -> Void,
+        onSaveError: @escaping (DocumentSession.SaveFailure) -> Void,
         assetFolderSetting: @escaping (String) -> AssetFolderSetting?,
         imagePasteFormat: @escaping () -> ImagePasteFormat = { .original },
         onFilesChanged: @escaping () -> Void,

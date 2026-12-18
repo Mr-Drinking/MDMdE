@@ -111,10 +111,16 @@ final class DocumentSession {
     var lastSaveError: String?
 
     /// 链接、提示、保存失败交给哪个窗口处理（多窗口同开同一文稿时，关闭先开的窗口不影响其余窗口的链接、提示与保存错误通知）。
+    struct SaveFailure {
+        let path: String
+        let sessionID: SessionID
+        let message: String
+    }
+
     private struct WindowCallbacks {
         let onOpenLink: (String, String, Bool?) -> Void
         let onShowToast: (String) -> Void
-        let onSaveError: (String) -> Void
+        let onSaveError: (SaveFailure) -> Void
     }
 
     /// 一个窗口在这篇文稿上的全部状态。同一篇文稿在几个窗口里开着时各记各的，互不抢占；
@@ -203,7 +209,7 @@ final class DocumentSession {
         for windowID: UUID,
         onOpenLink: @escaping (String, String, Bool?) -> Void,
         onShowToast: @escaping (String) -> Void,
-        onSaveError: @escaping (String) -> Void
+        onSaveError: @escaping (SaveFailure) -> Void
     ) {
         windows[windowID, default: WindowState()].callbacks = WindowCallbacks(
             onOpenLink: onOpenLink,
@@ -237,11 +243,8 @@ final class DocumentSession {
     }
 
     private func notifySaveError(_ message: String) {
-        if let callbacks = callbacks(preferring: nil) {
-            callbacks.onSaveError(message)
-        } else {
-            onSaveError(message)
-        }
+        let failure = SaveFailure(path: logicalPath, sessionID: id, message: message)
+        (callbacks(preferring: nil)?.onSaveError ?? onSaveError)(failure)
     }
 
     @ObservationIgnored private var activeText: String = ""
@@ -272,7 +275,7 @@ final class DocumentSession {
     /// 打开链接：第二个参数是当前文稿最新逻辑路径，第三个参数指定在不在新标签页打开（nil 按设置）
     @ObservationIgnored private var onOpenLink: (String, String, Bool?) -> Void
     @ObservationIgnored private var onShowToast: (String) -> Void
-    @ObservationIgnored private var onSaveError: (String) -> Void
+    @ObservationIgnored private var onSaveError: (SaveFailure) -> Void
     /// 所在根文件夹的附件设置（按当前逻辑路径动态查询）。
     @ObservationIgnored private let assetFolderSetting: (String) -> AssetFolderSetting?
     /// 粘贴或拖入图片的保存格式（全局设置）。
@@ -308,7 +311,7 @@ final class DocumentSession {
         preferences: EditorPreferences,
         onOpenLink: @escaping (String, String, Bool?) -> Void,
         onShowToast: @escaping (String) -> Void,
-        onSaveError: @escaping (String) -> Void,
+        onSaveError: @escaping (SaveFailure) -> Void,
         assetFolderSetting: @escaping (String) -> AssetFolderSetting?,
         imagePasteFormat: @escaping () -> ImagePasteFormat = { .original },
         onFilesChanged: @escaping () -> Void,

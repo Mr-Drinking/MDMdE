@@ -378,8 +378,12 @@ final class WindowModel {
         let onShowToast: (String) -> Void = { [weak self] msg in
             self?.showToast(msg)
         }
-        let onSaveError: (String) -> Void = { [weak self] errMsg in
-            self?.pendingErrorAlert = PendingErrorAlert(title: "保存失败", message: errMsg)
+        let onSaveError: (DocumentSession.SaveFailure) -> Void = { [weak self] failure in
+            guard let self, pendingErrorAlert == nil else { return }
+            pendingErrorAlert = PendingErrorAlert(
+                title: "保存失败", message: failure.message, blockingDocument: failure.path,
+                blockingSessionID: failure.sessionID, isSaveFailure: true
+            )
         }
         // 旧位置被占用、重扫尚未结束时，已显示的标签页仍借自己的会话。
         if let existing = bound ?? sessions.existingSession(for: path),
@@ -517,6 +521,14 @@ final class WindowModel {
     /// 提示框记着挡住它的那一篇，多一个「打开文稿」（`openBlockingDocument`，修复重构计划 3E-6 第 2 件）。
     func showFileOperationError(title: String, _ error: Error) {
         pendingErrorAlert = PendingErrorAlert(title: title, fileOperationError: error)
+    }
+
+    func showTransferError(title: String, _ error: Error) {
+        if let other = pendingErrorAlert {
+            guard other.isSaveFailure, let blocker = (error as? FileOperationBlocked)?.blockedBy,
+                  other.blockingSessionID == blocker.sessionID else { return }
+        }
+        showFileOperationError(title: title, error)
     }
 
     // MARK: 文件夹与收藏
@@ -819,9 +831,7 @@ extension WindowModel {
                 }
             } catch {
                 isPresentingShareSheet = false
-                if pendingErrorAlert == nil {
-                    showFileOperationError(title: "无法共享", error)
-                }
+                showTransferError(title: "无法共享", error)
             }
         }
     }

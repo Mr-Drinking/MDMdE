@@ -244,6 +244,8 @@ struct PendingErrorAlert: Identifiable, Equatable {
     /// （`WindowModel.openBlockingDocument`，修复重构计划 3E-6 第 2 件）。它在别处被改名时跟着改（`rewriteWindowReferences`）。
     var blockingDocument: String? = nil
     var blockingSessionID: SessionID? = nil
+    /// 保存失败回调可能先于发起拷贝、共享的任务返回。只有同一会话的这条提示可以补成操作失败提示。
+    var isSaveFailure = false
 }
 
 extension PendingErrorAlert {

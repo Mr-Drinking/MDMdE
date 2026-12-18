@@ -166,7 +166,7 @@ final class DocumentSessionWindowTests: XCTestCase {
             for: c,
             onOpenLink: { raw, path, _ in probeC.links.append("\(raw)|\(path)") },
             onShowToast: { probeC.toasts.append($0) },
-            onSaveError: { probeC.saveErrors.append($0) }
+            onSaveError: { probeC.saveErrors.append($0.message) }
         )
 
         // 编辑器里出的提示、点的链接，交给它所在的窗口，哪怕它不是最近用过的
@@ -451,7 +451,7 @@ final class DocumentSessionWindowTests: XCTestCase {
             preferences: EditorPreferences(),
             onOpenLink: { raw, path, _ in fallback?.links.append("\(raw)|\(path)") },
             onShowToast: { fallback?.toasts.append($0) },
-            onSaveError: { fallback?.saveErrors.append($0) },
+            onSaveError: { fallback?.saveErrors.append($0.message) },
             assetFolderSetting: { _ in .standard },
             onFilesChanged: {}
         )
@@ -464,7 +464,7 @@ final class DocumentSessionWindowTests: XCTestCase {
             for: windowID,
             onOpenLink: { raw, path, _ in probe.links.append("\(raw)|\(path)") },
             onShowToast: { probe.toasts.append($0) },
-            onSaveError: { probe.saveErrors.append($0) }
+            onSaveError: { probe.saveErrors.append($0.message) }
         )
         session.setPreviewScrollHandler({ probe.previewScrolls.append($0) }, for: windowID)
         session.setPreviewSnapshotProvider({ _ in

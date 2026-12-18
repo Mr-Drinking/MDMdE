@@ -759,3 +759,49 @@ func holdCopyDirectory(_ directory: URL) async throws -> DispatchSemaphore {
     XCTAssertTrue(held)
     return release
 }
+
+extension BlockedFileOperationTests {
+    func testReviewCopyAndShareReadOnly() async throws {
+        for copy in [true, false] {
+            let app = try makeApp()
+            let win = app.first
+            let path = try await app.store.createDocument(in: folder, named: "甲")
+            win.openFile(path)
+            let session = try await loadedSession(path, in: win)
+            session.applyExternalBatchReplacement("写不进")
+            try makeReadOnly(session.fileURL)
+            win.newTab(animated: false)
+            if copy { win.copyFileTreeItem(path) } else { win.shareFileTreeItem(path) }
+            try await waitUntil { win.pendingErrorAlert != nil }
+            try await Task.sleep(for: .milliseconds(120))
+            let alert = try XCTUnwrap(win.pendingErrorAlert)
+            XCTAssertEqual(alert.title, copy ? "拷贝失败" : "无法共享")
+            XCTAssertEqual(alert.blockingDocument, path)
+            XCTAssertEqual(alert.blockingSessionID, session.id)
+            XCTAssertTrue(alert.message.contains("无法保存的更改"))
+            win.pendingErrorAlert = nil
+            win.openBlockingDocument(path, sessionID: alert.blockingSessionID)
+            XCTAssertTrue(win.existingSession(for: win.currentTab) === session)
+            XCTAssertEqual(session.currentText, "写不进")
+            await session.discardAndCloseDocument()
+        }
+    }
+}
+
+extension BlockedFileOperationTests {
+    func testCopyFailureDoesNotDismissAnIndependentError() async throws {
+        let app = try makeApp()
+        let path = try await app.store.createDocument(in: folder, named: "甲")
+        let win = app.first
+        win.openFile(path)
+        let session = try await loadedSession(path, in: win)
+        session.applyExternalBatchReplacement("写不进")
+        try makeReadOnly(session.fileURL)
+        let unrelated = PendingErrorAlert(title: "导入失败", message: "另一项操作失败")
+        win.pendingErrorAlert = unrelated
+        win.copyFileTreeItem(path)
+        try await waitUntil { session.lastSaveError != nil }
+        XCTAssertEqual(win.pendingErrorAlert, unrelated)
+        await session.discardAndCloseDocument()
+    }
+}

@@ -110,7 +110,7 @@ final class ExternalFolderMountTests: XCTestCase {
         XCTAssertTrue(relaunched.isFile("外部文稿/稿.md"))
         XCTAssertEqual(win.currentDocument, path)
         XCTAssertEqual(win.favorites, [path])
-        XCTAssertEqual(env.defaults.stringArray(forKey: "mdmde_favorites_v1"), [path])
+        XCTAssertNil(env.defaults.object(forKey: "mdmde_favorites_v1"), "收藏存成条目（R1），旧的路径数组不再写")
     }
 
     // MARK: - 重新授权

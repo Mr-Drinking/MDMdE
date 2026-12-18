@@ -168,7 +168,7 @@ final class WindowPendingRequestTests: XCTestCase {
         let bSession = try XCTUnwrap(first.documentSession(for: b))
         let cSession = try XCTUnwrap(second.documentSession(for: c))
         try await waitUntil { bSession.isLoaded && cSession.isLoaded }
-        shared.favorites = [b, c]
+        shared.replaceFavorites([b, c])
         let replacement = root.appending(path: "A/Notes")
         try FileManager.default.createDirectory(at: replacement, withIntermediateDirectories: true)
         first.mountFolder(url: replacement, replacingWorkspaceID: sources[0].id)

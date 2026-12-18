@@ -11,22 +11,61 @@ final class InMemoryCloudKVStore: KeyValueCloudStoring {
     var doubleStorage: [String: Double] = [:]
     var stringStorage: [String: String] = [:]
     var arrayStorage: [String: [String]] = [:]
+    var dictionaryStorage: [String: [String: Any]] = [:]
     var synchronizeCount = 0
-    /// 经 `set` 写过的键，按先后记下（测试直接改上面几个字典来模拟云端来的数据，不记在这里）。
+    /// 经 `set`、`removeObject` 写过的键，按先后记下（测试直接改上面几个字典来模拟云端来的数据，不记在这里）。
     var writtenKeys: [String] = []
 
     func bool(forKey key: String) -> Bool? { boolStorage[key] }
     func double(forKey key: String) -> Double? { doubleStorage[key] }
     func string(forKey key: String) -> String? { stringStorage[key] }
     func stringArray(forKey key: String) -> [String]? { arrayStorage[key] }
+    func dictionary(forKey key: String) -> [String: Any]? { dictionaryStorage[key] }
     func set(_ value: Bool, forKey key: String) { boolStorage[key] = value; writtenKeys.append(key) }
     func set(_ value: Double, forKey key: String) { doubleStorage[key] = value; writtenKeys.append(key) }
     func set(_ value: String, forKey key: String) { stringStorage[key] = value; writtenKeys.append(key) }
     func set(_ strings: [String]?, forKey key: String) { arrayStorage[key] = strings; writtenKeys.append(key) }
+    func set(_ dictionary: [String: Any], forKey key: String) { dictionaryStorage[key] = dictionary; writtenKeys.append(key) }
+    func removeObject(forKey key: String) {
+        boolStorage[key] = nil
+        doubleStorage[key] = nil
+        stringStorage[key] = nil
+        arrayStorage[key] = nil
+        dictionaryStorage[key] = nil
+        writtenKeys.append(key)
+    }
+    var allKeys: [String] {
+        Array(Set(boolStorage.keys).union(doubleStorage.keys).union(stringStorage.keys).union(arrayStorage.keys).union(dictionaryStorage.keys))
+    }
 
     var isPreferencesEmpty: Bool {
         boolStorage.isEmpty && doubleStorage.isEmpty && stringStorage.isEmpty
     }
+
+    // MARK: 收藏（R1：每条一个键）
+
+    /// 模拟别的设备写进云端的收藏（不记在 `writtenKeys`）：第一条最新，收藏时间从 `newest` 起每条早一秒。
+    func putFavorites(_ paths: [String], folders: Set<String> = [], newest: Double = 1_000) {
+        for (i, path) in paths.enumerated() {
+            let record = FavoriteSyncRecord(path: path, isFolder: folders.contains(path), addedAt: newest - Double(i))
+            dictionaryStorage[record.key] = record.propertyList
+        }
+    }
+
+    /// 模拟别的设备取消收藏。
+    func dropFavorites(_ paths: [String]) {
+        for path in paths { dictionaryStorage[FavoriteSyncKey.key(forCanonicalPath: path)] = nil }
+    }
+
+    /// 云端的收藏记录，按收藏时间从新到旧。
+    var favoriteRecords: [FavoriteSyncRecord] {
+        dictionaryStorage.filter { FavoriteSyncKey.isFavoriteKey($0.key) }
+            .compactMap { FavoriteSyncRecord(propertyList: $0.value) }
+            .sorted { $0.addedAt != $1.addedAt ? $0.addedAt > $1.addedAt : $0.path < $1.path }
+    }
+
+    /// 云端收藏的规范路径，按收藏时间从新到旧。
+    var favoritePaths: [String] { favoriteRecords.map(\.path) }
 
     @discardableResult
     func synchronize() -> Bool {
@@ -35,6 +74,14 @@ final class InMemoryCloudKVStore: KeyValueCloudStoring {
     }
 
     var notificationObject: AnyObject? { nil }
+}
+
+extension SharedAppStore {
+    /// 测试用：把收藏换成这几条，第一条最新（先依次取消原有的，再倒着收藏）。
+    func replaceFavorites(_ paths: [String]) {
+        for path in favorites { toggleFavorite(path) }
+        for path in paths.reversed() { toggleFavorite(path) }
+    }
 }
 
 @MainActor
@@ -288,7 +335,7 @@ final class ICloudSyncTests: XCTestCase {
         sharedA.imagePasteFormat = .heif
         sharedA.defaultCreateLocation = .iCloud
         sharedA.copyPathStyle = .absolute
-        sharedA.favorites = ["日记/私密.md", "iCloud:日记/今天.md"]
+        sharedA.replaceFavorites(["日记/私密.md", "iCloud:日记/今天.md"])
 
         // iPhone B（同类设备）：开启同步后同步到 iPhone A 的偏好和 iCloud 收藏，不含本机私密文件
         let envB = try makeIsolatedDirectories()
@@ -425,14 +472,14 @@ final class ICloudSyncTests: XCTestCase {
         let freshPrefSync = CloudPreferencesSync(cloudStore: emptyKV, defaults: freshEnv.defaults, deviceFamily: .phone)
         let freshShared = SharedAppStore(store: freshStore, defaults: freshEnv.defaults, preferencesSync: freshPrefSync)
         XCTAssertTrue(emptyKV.isPreferencesEmpty, "首次启动不应把默认偏好写回云端覆盖其他设备")
-        XCTAssertTrue(emptyKV.arrayStorage.isEmpty, "首次启动不应把空收藏列表写回云端")
-        // 即使本地触发重扫，云端尚无远端收藏且本地无 iCloud 收藏时仍不推空数组
+        XCTAssertTrue(emptyKV.writtenKeys.isEmpty, "首次启动什么都不写")
+        // 本地触发重扫也一样
         await freshShared.rescanAndCheckExternalModifications()
-        XCTAssertTrue(emptyKV.arrayStorage.isEmpty)
+        XCTAssertTrue(emptyKV.writtenKeys.isEmpty)
 
         // 2. 新设备拿到云端收藏时，部分云端文件还没同步落盘：修改本机收藏不应抹掉未同步的远端收藏，文件到达后自动浮现
         let populatedKV = InMemoryCloudKVStore()
-        populatedKV.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey] = ["日记/今天.md", "待同步目录/远端文稿.md"]
+        populatedKV.putFavorites(["日记/今天.md", "待同步目录/远端文稿.md"])
 
         let envB = try makeIsolatedDirectories()
         envB.defaults.set(true, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
@@ -452,18 +499,16 @@ final class ICloudSyncTests: XCTestCase {
         // 还没同步下来的那一条也进收藏列表（起始页上灰着；修复重构计划 3E-6 第 4 件，原来它不进列表、另外记着）
         XCTAssertEqual(sharedB.favorites, ["iCloud:日记/今天.md", "iCloud:待同步目录/远端文稿.md"])
 
-        // 这台设备收藏一个本地文件：推送云端收藏时仍完整保留「待同步目录/远端文稿.md」
-        sharedB.favorites.append("本地/草稿.md")
-        XCTAssertEqual(
-            populatedKV.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey],
-            ["日记/今天.md", "待同步目录/远端文稿.md"]
-        )
+        // 这台设备收藏一个本地文件：云端的收藏完整保留「待同步目录/远端文稿.md」，什么都不写
+        sharedB.toggleFavorite("本地/草稿.md")
+        XCTAssertEqual(populatedKV.favoritePaths, ["日记/今天.md", "待同步目录/远端文稿.md"])
+        XCTAssertTrue(populatedKV.writtenKeys.isEmpty)
 
         // 随后「待同步目录/远端文稿.md」同步落盘并刷新索引：还在收藏列表里，先后不变
         try fm.createDirectory(at: envB.iCloudDocs.appending(path: "待同步目录", directoryHint: .isDirectory), withIntermediateDirectories: true)
         try Data("延迟到达".utf8).write(to: envB.iCloudDocs.appending(path: "待同步目录/远端文稿.md"))
         await sharedB.rescanAndCheckExternalModifications()
-        XCTAssertEqual(sharedB.favorites, ["iCloud:日记/今天.md", "iCloud:待同步目录/远端文稿.md", "本地/草稿.md"])
+        XCTAssertEqual(sharedB.favorites, ["本地/草稿.md", "iCloud:日记/今天.md", "iCloud:待同步目录/远端文稿.md"])
     }
 
     func testFreshURLCacheInvalidationAndEnsureDownloadedCancellation() async throws {
@@ -1024,8 +1069,8 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertEqual(window.defaultToolbarDestination, .iCloudBuiltIn(WorkspaceStore.defaultWorkspaceName))
         let cloudDoc = try await loadingStore.createDocument(at: window.defaultToolbarDestination, named: "云端笔记")
         XCTAssertEqual(cloudDoc, "\(WorkspaceStore.iCloudDefaultWorkspacePath)/云端笔记.md")
-        shared.favorites = [cloudDoc]
-        XCTAssertEqual(kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey], ["斟酌笔记/云端笔记.md"])
+        shared.replaceFavorites([cloudDoc])
+        XCTAssertEqual(kv.favoritePaths, ["斟酌笔记/云端笔记.md"])
 
         // 3. 在起始页打开云端文稿并产生未解决冲突时，关闭 iCloud 应中止且不回收、不隐藏
         window.openFile(cloudDoc)
@@ -1055,11 +1100,7 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertFalse(window.canCreateInICloud, "关闭 iCloud 后应禁用默认新建到 iCloud")
         XCTAssertEqual(window.effectiveDefaultCreateLocation, .local, "关闭 iCloud 后实际生效的默认新建位置应立即回落本地")
         XCTAssertEqual(window.defaultToolbarDestination, .builtIn(WorkspaceStore.defaultWorkspaceName))
-        XCTAssertEqual(
-            kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey],
-            ["斟酌笔记/云端笔记.md"],
-            "本机关闭 iCloud 云盘不应抹掉其他设备的云端收藏"
-        )
+        XCTAssertEqual(kv.favoritePaths, ["斟酌笔记/云端笔记.md"], "本机关闭 iCloud 云盘不应抹掉其他设备的云端收藏")
 
         // 5. 删掉磁盘上的 iCloud「斟酌笔记」后重新开启 iCloud 开关：再问一次，不自己补建。选「等待同步」不建、开关开着，
         //    默认新建位置仍是 iCloud，没有「斟酌笔记」时新文稿落在 iCloud 根目录
@@ -1349,25 +1390,22 @@ final class ICloudSyncTests: XCTestCase {
         do {
             let ctx = try makePreferencesSyncContext()
             let (kv, prefSync, shared) = (ctx.kv, ctx.prefSync, ctx.shared)
-            shared.favorites = ["iCloud:笔记/甲.md"]
+            shared.replaceFavorites(["iCloud:笔记/甲.md"])
             shared.syncsPreferencesWithICloud = true
             XCTAssertEqual(prefSync.phase, .awaitingInitialSync)
             XCTAssertTrue(shared.syncsPreferencesWithICloud, "等云端确认期间开关显示成开着")
             XCTAssertNotEqual(ctx.env.defaults.object(forKey: CloudPreferencesSync.syncEnabledDefaultsKey) as? Bool, true)
 
             // 等的这段时间里改收藏、改设置：一个键都不往 KVS 写
-            shared.favorites = ["iCloud:笔记/乙.md"]
+            shared.replaceFavorites(["iCloud:笔记/乙.md"])
             shared.editorPreferences.showsLineNumbers = true
-            shared.favorites = []
+            shared.replaceFavorites([])
             XCTAssertTrue(kv.writtenKeys.isEmpty, "云端状态确认之前严格不写")
 
             // 云端状态到了：通知里只列了主题一个键
             kv.stringStorage[Self.themeKey] = AppTheme.dark.rawValue
             prefSync.handleExternalChange(reason: NSUbiquitousKeyValueStoreInitialSyncChange, changedKeys: [Self.themeKey])
-            XCTAssertEqual(
-                prefSync.phase,
-                .awaitingResolution(remotePreferences: [.themeRaw: .string(AppTheme.dark.rawValue)], remoteFavorites: nil)
-            )
+            XCTAssertEqual(prefSync.phase, .awaitingResolution)
             XCTAssertEqual(shared.preferencesSyncPrompt, .chooseSide)
             XCTAssertTrue(kv.writtenKeys.isEmpty, "等用户选以哪边为准的时候仍然不写")
             XCTAssertEqual(shared.editorPreferences.theme, .system, "没选之前云端的设置也不套到本机")
@@ -1376,7 +1414,7 @@ final class ICloudSyncTests: XCTestCase {
             shared.resolvePreferencesSync(.useLocal)
             XCTAssertTrue(prefSync.isActive)
             XCTAssertNil(shared.preferencesSyncPrompt)
-            XCTAssertNil(kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey], "已经取消的收藏不能在首次同步后复活")
+            XCTAssertTrue(kv.favoriteRecords.isEmpty, "已经取消的收藏不能在首次同步后复活")
             XCTAssertEqual(kv.boolStorage[Self.lineNumbersKey], true)
             XCTAssertEqual(kv.stringStorage[Self.themeKey], AppTheme.system.rawValue)
             XCTAssertEqual(shared.favorites, [])
@@ -1386,16 +1424,16 @@ final class ICloudSyncTests: XCTestCase {
         do {
             let ctx = try makePreferencesSyncContext()
             let (kv, prefSync, shared) = (ctx.kv, ctx.prefSync, ctx.shared)
-            shared.favorites = ["iCloud:笔记/甲.md"]
+            shared.replaceFavorites(["iCloud:笔记/甲.md"])
             shared.syncsPreferencesWithICloud = true
-            shared.favorites = ["iCloud:笔记/乙.md"]
+            shared.replaceFavorites(["iCloud:笔记/乙.md"])
             XCTAssertTrue(kv.writtenKeys.isEmpty)
 
             kv.stringStorage[Self.themeKey] = AppTheme.dark.rawValue
             prefSync.handleExternalChange(reason: NSUbiquitousKeyValueStoreInitialSyncChange, changedKeys: [Self.themeKey])
             XCTAssertEqual(shared.preferencesSyncPrompt, .chooseSide)
             shared.resolvePreferencesSync(.useLocal)
-            XCTAssertEqual(kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey], ["笔记/乙.md"])
+            XCTAssertEqual(kv.favoritePaths, ["笔记/乙.md"])
             XCTAssertEqual(shared.favorites, ["iCloud:笔记/乙.md"])
         }
     }
@@ -1404,7 +1442,7 @@ final class ICloudSyncTests: XCTestCase {
         let ctx = try makePreferencesSyncContext()
         let (kv, prefSync, shared) = (ctx.kv, ctx.prefSync, ctx.shared)
         shared.editorPreferences.showsLineNumbers = true
-        shared.favorites = ["iCloud:笔记/甲.md"]
+        shared.replaceFavorites(["iCloud:笔记/甲.md"])
         shared.syncsPreferencesWithICloud = true
         XCTAssertEqual(prefSync.phase, .awaitingInitialSync)
 
@@ -1431,16 +1469,16 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertNil(shared.preferencesSyncPrompt)
         XCTAssertEqual(kv.boolStorage[Self.lineNumbersKey], true)
         XCTAssertNil(kv.stringStorage[Self.themeKey], "和默认值一样的键不用写")
-        XCTAssertEqual(kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey], ["笔记/甲.md"])
+        XCTAssertEqual(kv.favoritePaths, ["笔记/甲.md"])
 
         // 这之后首次下载才到、而且之前写的被系统丢掉了（云端还是空的）：重新写一遍，不弹框
         kv.boolStorage[Self.lineNumbersKey] = nil
-        kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey] = nil
+        kv.dictionaryStorage.removeAll()
         prefSync.handleExternalChange(reason: NSUbiquitousKeyValueStoreInitialSyncChange, changedKeys: [])
         XCTAssertTrue(prefSync.isActive)
         XCTAssertNil(shared.preferencesSyncPrompt)
         XCTAssertEqual(kv.boolStorage[Self.lineNumbersKey], true)
-        XCTAssertEqual(kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey], ["笔记/甲.md"])
+        XCTAssertEqual(kv.favoritePaths, ["笔记/甲.md"])
 
         // 真的定时器走的是同一条路
         let timed = try makePreferencesSyncContext(initialSyncTimeout: .milliseconds(60))
@@ -1470,10 +1508,10 @@ final class ICloudSyncTests: XCTestCase {
             let kv = InMemoryCloudKVStore()
             kv.stringStorage[Self.themeKey] = AppTheme.dark.rawValue
             kv.doubleStorage[Self.fontSizeKey] = 2
-            kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey] = ["笔记/云端.md"]
+            kv.putFavorites(["笔记/云端.md"])
             let ctx = try makePreferencesSyncContext(kv: kv)
             ctx.shared.editorPreferences.showsLineNumbers = true
-            ctx.shared.favorites = ["本地/草稿.md", "iCloud:笔记/本地.md"]
+            ctx.shared.replaceFavorites(["本地/草稿.md", "iCloud:笔记/本地.md"])
             XCTAssertTrue(kv.writtenKeys.isEmpty)
             // 本机缓存里已经有云端数据：不用等通知，马上比出不一样
             ctx.shared.syncsPreferencesWithICloud = true
@@ -1510,7 +1548,7 @@ final class ICloudSyncTests: XCTestCase {
             XCTAssertFalse(ctx.shared.editorPreferences.showsLineNumbers, "云端没有的键回到默认值，不留下本机以前的改动")
             XCTAssertEqual(Set(ctx.shared.favorites), ["本地/草稿.md", "iCloud:笔记/云端.md"])
             XCTAssertTrue(ctx.kv.writtenKeys.isEmpty, "以云端为准不往云端写")
-            XCTAssertEqual(ctx.kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey], ["笔记/云端.md"])
+            XCTAssertEqual(ctx.kv.favoritePaths, ["笔记/云端.md"])
             XCTAssertEqual(ctx.env.defaults.object(forKey: CloudPreferencesSync.syncEnabledDefaultsKey) as? Bool, true)
 
             // 之后只改一项设置，只写这一个键
@@ -1541,7 +1579,7 @@ final class ICloudSyncTests: XCTestCase {
                     "以本机为准时 \(field.rawValue) 也要写上云端"
                 )
             }
-            XCTAssertEqual(ctx.kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey], ["笔记/本地.md"])
+            XCTAssertEqual(ctx.kv.favoritePaths, ["笔记/本地.md"], "云端有、本机没有的收藏删掉")
             XCTAssertEqual(ctx.shared.editorPreferences.theme, .system)
             XCTAssertTrue(ctx.shared.editorPreferences.showsLineNumbers)
             XCTAssertEqual(ctx.shared.favorites, ["本地/草稿.md", "iCloud:笔记/本地.md"])
@@ -1551,10 +1589,10 @@ final class ICloudSyncTests: XCTestCase {
         do {
             let kv = InMemoryCloudKVStore()
             kv.boolStorage[Self.lineNumbersKey] = true
-            kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey] = ["笔记/乙.md", "笔记/甲.md"]
+            kv.putFavorites(["笔记/乙.md", "笔记/甲.md"])
             let ctx = try makePreferencesSyncContext(kv: kv)
             ctx.shared.editorPreferences.showsLineNumbers = true
-            ctx.shared.favorites = ["iCloud:笔记/甲.md", "本地/草稿.md", "iCloud:笔记/乙.md"]
+            ctx.shared.replaceFavorites(["iCloud:笔记/甲.md", "本地/草稿.md", "iCloud:笔记/乙.md"])
             ctx.shared.syncsPreferencesWithICloud = true
             XCTAssertTrue(ctx.prefSync.isActive)
             XCTAssertNil(ctx.shared.preferencesSyncPrompt)
@@ -1589,16 +1627,17 @@ final class ICloudSyncTests: XCTestCase {
         do {
             let ctx = try makePreferencesSyncContext()
             let (kv, prefSync, shared) = (ctx.kv, ctx.prefSync, ctx.shared)
-            shared.favorites = ["iCloud:笔记/甲.md"]
+            shared.replaceFavorites(["iCloud:笔记/甲.md", "本地/草稿.md"])
             shared.syncsPreferencesWithICloud = true
             prefSync.handleExternalChange(reason: NSUbiquitousKeyValueStoreInitialSyncChange, changedKeys: [])
             XCTAssertTrue(prefSync.isActive)
-            XCTAssertEqual(kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey], ["笔记/甲.md"])
+            XCTAssertEqual(kv.favoritePaths, ["笔记/甲.md"])
 
             // 换号：KVS 里现在是新账号的数据
             kv.writtenKeys.removeAll()
             kv.stringStorage[Self.themeKey] = AppTheme.dark.rawValue
-            kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey] = ["别人的/收藏.md"]
+            kv.dictionaryStorage.removeAll()
+            kv.putFavorites(["别人的/收藏.md"])
             prefSync.handleExternalChange(reason: NSUbiquitousKeyValueStoreAccountChange, changedKeys: [])
 
             XCTAssertEqual(prefSync.phase, .disabled)
@@ -1607,15 +1646,14 @@ final class ICloudSyncTests: XCTestCase {
             XCTAssertTrue(ctx.env.defaults.bool(forKey: noticeKey))
             XCTAssertEqual(shared.preferencesSyncPrompt, .accountChanged)
             XCTAssertTrue(kv.writtenKeys.isEmpty, "旧账号的设置和收藏不能写进新账号")
-            XCTAssertEqual(kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey], ["别人的/收藏.md"])
+            XCTAssertEqual(kv.favoritePaths, ["别人的/收藏.md"])
             XCTAssertEqual(shared.editorPreferences.theme, .system, "新账号的设置不直接套到这台设备上")
-            XCTAssertEqual(shared.favorites, ["iCloud:笔记/甲.md"])
+            XCTAssertEqual(shared.favorites, ["本地/草稿.md"], "旧账号的 iCloud 收藏从本机清掉，本机工作区的留着（R1）")
+            XCTAssertNil(ctx.env.defaults.object(forKey: CloudPreferencesSync.favoritesBaselineDefaultsKey))
+            XCTAssertNil(ctx.env.defaults.object(forKey: CloudPreferencesSync.preferencesBaselineDefaultsKey))
 
             // 新账号的首次同步随后到达：开关已经关了，不读也不写
-            prefSync.handleExternalChange(
-                reason: NSUbiquitousKeyValueStoreInitialSyncChange,
-                changedKeys: [Self.themeKey, CloudPreferencesSync.iCloudFavoritesKey]
-            )
+            prefSync.handleExternalChange(reason: NSUbiquitousKeyValueStoreInitialSyncChange, changedKeys: [Self.themeKey])
             XCTAssertEqual(prefSync.phase, .disabled)
             XCTAssertTrue(kv.writtenKeys.isEmpty)
             XCTAssertEqual(shared.editorPreferences.theme, .system)
@@ -1634,7 +1672,7 @@ final class ICloudSyncTests: XCTestCase {
             let ctx = try makePreferencesSyncContext()
             let (kv, prefSync, shared) = (ctx.kv, ctx.prefSync, ctx.shared)
             shared.editorPreferences.showsLineNumbers = true
-            shared.favorites = ["iCloud:笔记/甲.md"]
+            shared.replaceFavorites(["iCloud:笔记/甲.md"])
             shared.syncsPreferencesWithICloud = true
             XCTAssertEqual(prefSync.phase, .awaitingInitialSync)
 
@@ -1674,7 +1712,7 @@ final class ICloudSyncTests: XCTestCase {
         // 四、App 没在运行的时候换了号：下次启动发现账号标识对不上，同样自动关闭并提示一次
         do {
             let first = try makePreferencesSyncContext(accountIdentity: { Data("账号甲".utf8) })
-            first.shared.favorites = ["iCloud:笔记/甲.md"]
+            first.shared.replaceFavorites(["iCloud:笔记/甲.md"])
             first.shared.syncsPreferencesWithICloud = true
             first.prefSync.handleExternalChange(reason: NSUbiquitousKeyValueStoreInitialSyncChange, changedKeys: [])
             XCTAssertTrue(first.prefSync.isActive)
@@ -1712,10 +1750,12 @@ final class ICloudSyncTests: XCTestCase {
     }
 
     /// 0.3.2 及更早的版本开着同步升级上来：没有「已确认」标记，按一直在同步处理，不弹框也不重新比对。
+    /// 旧版的整份收藏数组不再读（R1）：只认每条一个键的收藏。
     func testLegacyEnabledDeviceKeepsSyncingAfterUpgrade() throws {
         let kv = InMemoryCloudKVStore()
         kv.stringStorage[Self.themeKey] = AppTheme.dark.rawValue
-        kv.arrayStorage[CloudPreferencesSync.iCloudFavoritesKey] = ["笔记/云端.md"]
+        kv.putFavorites(["笔记/云端.md"])
+        kv.arrayStorage["mdmde_synced_icloud_favorites_v1"] = ["笔记/旧版.md"]
         let env = try makeIsolatedDirectories()
         env.defaults.set(true, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
         let fm = FileManager.default
@@ -1822,7 +1862,7 @@ extension ICloudSyncTests {
         XCTAssertEqual(latest.shared.preferencesSyncPrompt, .accountChanged)
         first.kv.writtenKeys.removeAll()
         latest.shared.editorPreferences.theme = .dark
-        latest.shared.favorites = ["iCloud:乙.md"]
+        latest.shared.replaceFavorites(["iCloud:乙.md"])
         XCTAssertTrue(first.kv.writtenKeys.isEmpty)
         latest.shared.acknowledgePreferencesSyncPrompt(.accountChanged)
         let reopened = try makePreferencesSyncContext(env: first.env, kv: first.kv, accountIdentity: { b })

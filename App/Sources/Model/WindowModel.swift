@@ -147,10 +147,7 @@ final class WindowModel {
         get { shared.expanded }
         set { shared.expanded = newValue }
     }
-    var favorites: [String] {
-        get { shared.favorites }
-        set { shared.favorites = newValue }
-    }
+    var favorites: [String] { shared.favorites }
     var recent: [String] {
         get { shared.recent }
         set { shared.recent = newValue }
@@ -547,13 +544,7 @@ final class WindowModel {
 
     func isFavorite(_ path: String) -> Bool { shared.isFavorite(path) }
 
-    func toggleFavorite(_ path: String) {
-        if let idx = favorites.firstIndex(of: path) {
-            favorites.remove(at: idx)
-        } else {
-            favorites.insert(path, at: 0)
-        }
-    }
+    func toggleFavorite(_ path: String) { shared.toggleFavorite(path) }
 
     /// 起始页上这一条收藏现在该怎么显示（修复重构计划 3E-6 第 4 件）：找不到的、iCloud 用不了时的 iCloud 收藏显示成灰色；
     /// iCloud 还在连接、刚接好而文件索引还没跟上时照常显示，不先闪一下灰。收藏只在起始页上成列显示，

@@ -19,20 +19,8 @@ final class SharedAppStore {
     @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored let iCloudSync: ICloudSyncService?
     @ObservationIgnored let preferencesSync: CloudPreferencesSync?
-    /// 这一刻对收藏、设置的改动不往云端推。只由 `withoutPushingToCloud(_:)` 置位和复位。
-    @ObservationIgnored private var isPushingToCloudSuppressed = false
-    /// 连接中只记用户实际增删的云端项，不能把上次运行留下的整份列表推到云端。
-    private struct FavoriteChange {
-        let account: Data
-        let removed: [String]
-        let added: [String]
-    }
-    @ObservationIgnored private var pendingFavoriteChanges: [FavoriteChange] = []
-    /// 从收到连接通知到新索引和云端记录都就绪，不能拿旧列表整份覆盖云端。
-    @ObservationIgnored private var resolvingFavorites = false
-    private var waitsForFavoriteIndex: Bool {
-        resolvingFavorites || store.isICloudContainerLoading || store.isAwaitingICloudIndex
-    }
+    /// 换号时只在本机清掉旧账号的 iCloud 收藏，这一下不触发同步合并（`forgetICloudFavorites`）。
+    @ObservationIgnored private var isChangingFavoritesLocallyOnly = false
     /// 防止 `@Observable` 属性在 `init` 期间触发 `didSet` 误推变更。
     @ObservationIgnored private var isInitialized = false
     /// 正在异步关闭 iCloud 云盘并驱逐本地副本，阻止并发重入与中途开关回弹。
@@ -51,7 +39,6 @@ final class SharedAppStore {
     var syncsPreferencesWithICloud: Bool {
         didSet {
             guard oldValue != syncsPreferencesWithICloud else { return }
-            if !syncsPreferencesWithICloud { pendingFavoriteChanges.removeAll() }
             guard let preferencesSync else {
                 defaults.set(syncsPreferencesWithICloud, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
                 return
@@ -121,18 +108,28 @@ final class SharedAppStore {
         didSet { defaults.set(Array(collapsedSections), forKey: Self.collapsedSectionsKey) }
     }
 
-    /// 个人收藏（逻辑路径）。只在用户明确的操作里去掉：取消收藏，在 App 里删掉（`broadcastDeletedPrefix`），
-    /// 关 iCloud 云盘、换账号时清本机列表里的 iCloud 收藏；在 App 里改名、移动跟着改（`broadcastPathRewrite`）。
-    /// 目标找不到（在别处删了、还没同步下来、iCloud 用不了）的照样留着，起始页上显示成灰色（`WindowModel.favoriteStatus`），
-    /// 由用户自己移除（修复重构计划 3E-6 第 4 件）。iCloud 用不了时移除的也推上云端（3E-6 补）。
-    private var favoriteFolders: Set<String> = []
-    var favorites: [String] = [] {
+    /// 个人收藏的条目（R1）：在哪（本机逻辑路径，或专属 iCloud 容器里的规范路径）、是不是文件夹、收藏时间。
+    /// 只在用户明确的操作里去掉：取消收藏，在 App 里删掉（`broadcastDeletedPrefix`），换 Apple 账号时去掉旧账号的 iCloud 条目；
+    /// 在 App 里改名、移动跟着改（`broadcastPathRewrites`）；同步合并得出的改动套上来。目标找不到（在别处删了、还没同步下来、
+    /// iCloud 不可用）的照样留着，起始页上显示成灰色（修复重构计划 3E-6 第 4 件）。关「使用iCloud云盘」只是不显示 iCloud 条目，不改记录。
+    /// 改了就合并一次（不等文件索引、不等容器接上），iCloud 不可用时移除的也照样合并上去。
+    @ObservationIgnored private var favoriteEntries: [FavoriteEntry] = [] {
         didSet {
-            defaults.set(favorites, forKey: Self.favoritesKey)
-            rememberFavoriteFolders()
-            pushICloudFavoritesToCloud(changedFrom: oldValue)
+            guard favoriteEntries != oldValue else { return }
+            persistFavoriteEntries()
+            refreshFavoriteList()
+            if isInitialized, !isChangingFavoritesLocallyOnly {
+                preferencesSync?.localStateDidChange()
+            }
         }
     }
+
+    /// 起始页上的个人收藏（逻辑路径，按收藏时间从新到旧），由条目换算（`FavoriteEntries.displayList`）。
+    /// 条目、文件索引、iCloud 状态变了时重算（`refreshFavoriteList`）。
+    private(set) var favorites: [String] = []
+    /// 显示路径 → 条目；条目身份 → 显示路径。
+    @ObservationIgnored private var favoriteEntryByPath: [String: FavoriteEntry] = [:]
+    @ObservationIgnored private var favoritePathByIdentity: [String: String] = [:]
 
     var recent: [String] = [] {
         didSet { defaults.set(recent, forKey: Self.recentKey) }
@@ -231,8 +228,11 @@ final class SharedAppStore {
     private static let expandedKey = "mdmde_expandedFolders_v1"
     private static let collapsedSectionsKey = "mdmde_collapsedSections_v1"
     private static let recentKey = "mdmde_recentDocuments_v1"
-    private static let favoritesKey = "mdmde_favorites_v1"
-    private static let favoriteFoldersKey = "mdmde_favorite_folders_v1"
+    /// 收藏条目（R1）。
+    private static let favoriteEntriesKey = "mdmde_favoriteEntries_v2"
+    /// 旧版的本机收藏：路径数组和文件夹类型表。启动时转成条目一次，转完删掉。
+    private static let legacyFavoritesKey = "mdmde_favorites_v1"
+    private static let legacyFavoriteFoldersKey = "mdmde_favorite_folders_v1"
     private static let previewModeKey = "mdmde_previewMode_v1"
     private static let navBehaviorKey = "mdmde_navBehavior_v1"
     private static let fileTreeOpenBehaviorKey = "mdmde_fileTreeOpenBehavior_v1"
@@ -306,12 +306,7 @@ final class SharedAppStore {
             editorPreferences = EditorPreferences()
         }
 
-        // 迁移旧版虚拟根与外部路径的写法。收藏找不到目标也照样留着（修复重构计划 3E-6 第 4 件），只去掉重复的
-        let migratedFavorites = (defaults.stringArray(forKey: Self.favoritesKey) ?? [])
-            .map(resolvedStore.migrateLegacyLogicalPath)
-            .filter { !$0.isEmpty }
-        var seenFavs: Set<String> = []
-        favorites = migratedFavorites.filter { seenFavs.insert($0).inserted }
+        favoriteEntries = Self.loadFavoriteEntries(defaults: defaults, store: resolvedStore)
         // 书签暂时失效或 iCloud 容器仍在异步解析时保留对应工作区里的最近记录
         let migratedRecent = (defaults.stringArray(forKey: Self.recentKey) ?? [])
             .map(resolvedStore.migrateLegacyLogicalPath)
@@ -331,17 +326,13 @@ final class SharedAppStore {
             }
         }
 
-        // 只写回本机迁移结果，启动时不把路径改写当作一次用户收藏操作推给云端。
-        if let saved = defaults.stringArray(forKey: Self.favoritesKey), saved != favorites {
-            defaults.set(favorites, forKey: Self.favoritesKey)
-        }
         if let saved = defaults.stringArray(forKey: Self.recentKey), saved != recent {
             defaults.set(recent, forKey: Self.recentKey)
         }
+        persistFavoriteEntries()
+        refreshFavoriteList()
         isInitialized = true
-        favoriteFolders = Set((defaults.stringArray(forKey: Self.favoriteFoldersKey) ?? []).map(resolvedStore.migrateLegacyLogicalPath))
-        rememberFavoriteFolders()
-        resolvedStore.onIndexApplied = { [weak self] in self?.rememberFavoriteFolders() }
+        resolvedStore.onIndexApplied = { [weak self] in self?.favoriteIndexDidChange() }
         sessions.settleExternalMove = { [weak self] move in
             await self?.handleExternalDocumentMove(move)
         }
@@ -375,23 +366,22 @@ final class SharedAppStore {
     }
 
     private func wireCloudServices() {
-        preferencesSync?.favoriteIsFolder = { [weak self] canonical in
-            guard let self, let logical = ICloudFavoriteCodec.logicalPath(
-                forCanonicalPath: canonical, roots: store.iCloudRootMappings()
-            ) else { return nil }
-            let path = store.existingPathMatchingCaseInsensitively(logical) ?? logical
-            if store.isFile(path) { return false }
-            return isFavoriteFolder(path) ? true : nil
+        preferencesSync?.onApplyRemotePreferences = { [weak self] payload in
+            self?.applySyncedPreferences(payload)
         }
-        preferencesSync?.onRemotePreferenceOverridesReceived = { [weak self] overrides in
-            self?.applySyncedPreferencesOverrides(overrides)
-        }
-        preferencesSync?.onRemoteFavoritesReceived = { [weak self] canonicalFavorites in
-            self?.mergeRemoteICloudFavorites(canonicalFavorites)
+        preferencesSync?.onApplyRemoteFavorites = { [weak self] changes in
+            guard let self else { return }
+            favoriteEntries = FavoriteEntries.applying(changes, to: favoriteEntries)
         }
         preferencesSync?.localSnapshotProvider = { [weak self] in
             self?.makePreferencesSyncLocalSnapshot()
-                ?? CloudPreferencesSync.LocalSnapshot(preferences: SyncedPreferencesPayload(), canonicalFavorites: nil)
+                ?? CloudPreferencesSync.LocalSnapshot(preferences: SyncedPreferencesPayload(), favorites: [:])
+        }
+        preferencesSync?.onAccountChanged = { [weak self] in
+            self?.forgetICloudFavorites()
+        }
+        preferencesSync?.onFavoriteLimitExceeded = { [weak self] in
+            self?.registeredWindows.first?.showToast("iCloud个人收藏最多同步800条，超出的只保存在这台设备上。")
         }
         preferencesSync?.onPhaseChanged = { [weak self] in
             self?.preferencesSyncPhaseDidChange()
@@ -405,7 +395,7 @@ final class SharedAppStore {
         preferencesSync?.onQuotaViolation = { [weak self] in
             self?.registeredWindows.first?.showToast("iCloud设置与收藏同步空间已满，请精简个人收藏后重试。")
         }
-        preferencesSync?.start(initialLocalPreferences: makeSyncedPreferencesPayload())
+        preferencesSync?.start()
         // App 没在运行时换了 Apple 账号（或上次换号后没来得及提示）：这次打开提示一次
         if preferencesSync?.hasPendingAccountChangedNotice == true {
             preferencesSyncPrompt = .accountChanged
@@ -414,7 +404,6 @@ final class SharedAppStore {
         iCloudSync?.onStateChanged = { [weak self] state in
             guard let self else { return }
             self.invalidateDefaultFolderQuestion()
-            self.resolvingFavorites = true
             let generation = self.store.beginICloudImportTransition()
             let identityFence = self.sessions.iCloudAccountFence
             let previous = self.iCloudStateTask
@@ -431,7 +420,8 @@ final class SharedAppStore {
             guard let self else { return }
             self.invalidateDefaultFolderQuestion()
             self.documentTitleCloudState = .loading
-            self.pendingFavoriteChanges.removeAll()
+            // 旧账号的 iCloud 收藏马上从本机去掉，不往云端写；收藏的基线跟着清，下一次合并按并集，不把这次清理当成删除
+            self.forgetICloudFavorites()
             self.store.beginICloudImportTransition()
             let rescue = self.sessions.beginICloudAccountTransition(oldRoot: self.store.iCloudDocumentsDirectoryURL)
             // 严格串行排入 iCloudStateTask，保证旧账号清理一定先于新账号容器加载完成
@@ -557,7 +547,7 @@ final class SharedAppStore {
                 defaultFolderQuestionID = nil
                 await store.evictLocalICloudCopies(explicitDirectory: evictTargetURL)
                 guard store.isCurrentICloudImportGeneration(closingGeneration) else { return }
-                clearLocalICloudContainerReferencesWithoutPushingFavorites(roots: pathsToClose)
+                clearLocalICloudContainerReferences(roots: pathsToClose)
                 if let iCloudSync {
                     iCloudSync.setUserEnabled(false)
                     await iCloudStateTask?.value
@@ -585,7 +575,7 @@ final class SharedAppStore {
         let destination = store.localCopyDestination
         let copies = await sessions.forceCloseOrDiscard(rescue, keepingUnsavedCopiesIn: destination.folder)
         for win in registeredWindows { win.cleanupClosedSessionTabs(rescue.ids) }
-        clearLocalICloudContainerReferencesWithoutPushingFavorites(roots: pathsToClose)
+        clearLocalICloudContainerReferences(roots: pathsToClose)
         guard !copies.isEmpty else { return }
         // 另存的那几份马上出现在本地工作区里
         await store.rescanAllWorkspacesAsync()
@@ -628,17 +618,14 @@ final class SharedAppStore {
         sessions.detachUnsavedSessions(shown, because: .iCloudUnavailable)
     }
 
-    private func clearLocalICloudContainerReferencesWithoutPushingFavorites(roots: [String]) {
-        pendingFavoriteChanges.removeAll()
+    /// 关 iCloud 云盘、换账号时清掉本机记着的 iCloud 路径（快照、最近项目、展开状态、标签页）。
+    /// 收藏不在这里清：关 iCloud 云盘只是不显示（R1），换账号另由 `forgetICloudFavorites` 清。
+    private func clearLocalICloudContainerReferences(roots: [String]) {
         let matchesICloud: (String) -> Bool = { path in
             WorkspacePath.isICloudContainerPath(path)
                 || roots.contains(where: { WorkspacePathMigration.matches(path, prefix: $0) })
         }
         sessions.forgetSnapshots(matching: matchesICloud)
-        // 只清除本机展示列表里的云端收藏，绝不借此把空数组反推到 KVS 清空其他设备
-        withoutPushingToCloud {
-            favorites.removeAll(where: matchesICloud)
-        }
 
         recent.removeAll(where: matchesICloud)
         expanded = Set(expanded.filter { !matchesICloud($0) })
@@ -687,17 +674,8 @@ final class SharedAppStore {
             }
             pruneStalePathsAfterICloudResolution()
         }
-        if !state.isLoading, store.isCurrentICloudImportGeneration(announcedGeneration) {
-            resolvingFavorites = false
-            applyPendingFavoriteChanges()
-        }
-        if state.isAvailable {
-            if let remoteFavs = preferencesSync?.remoteCanonicalFavorites {
-                mergeRemoteICloudFavorites(remoteFavs)
-            } else if preferencesSync?.hasReceivedInitialCloudState == true {
-                pushICloudFavoritesToCloudIfReady()
-            }
-        }
+        // 映射表、「使用iCloud云盘」开关可能变了：收藏重新换算显示路径（不改条目，不合并）
+        refreshFavoriteList()
         await sessions.checkExternalModifications()
         sessions.retryRecoveredCloudSessions()
     }
@@ -772,13 +750,9 @@ final class SharedAppStore {
         )
     }
 
-    private func applySyncedPreferencesOverrides(_ overrides: [SyncedPreferenceField: SyncedPreferenceValue]) {
-        let merged = makeSyncedPreferencesPayload().applying(overrides)
-        applySyncedPreferences(merged)
-    }
-
+    /// 套用同步来的整套设置。只在同步的回调里调用：同步对象这时不让本机的改动再触发合并。
     private func applySyncedPreferences(_ payload: SyncedPreferencesPayload) {
-        withoutPushingToCloud {
+        do {
             let nextEditor = EditorPreferences(
                 showsLineNumbers: payload.showsLineNumbers,
                 lineHeightMultiple: payload.lineHeightMultiple,
@@ -816,16 +790,12 @@ final class SharedAppStore {
         }
     }
 
-    /// 本机此刻的设置与 iCloud 个人收藏，给偏好同步在云端状态到达时拿来比（每次现取，不缓存）。
-    /// 云端来的、这台设备上还没有文件的收藏也在列表里，算在本机这一边。
+    /// 本机此刻的设置与 iCloud 个人收藏，给同步合并、比对用（每次现取，不缓存）。iCloud 收藏直接取条目里的规范路径：
+    /// 这台设备上还没有文件的、关了「使用iCloud云盘」不显示的也算，不等容器接上。
     private func makePreferencesSyncLocalSnapshot() -> CloudPreferencesSync.LocalSnapshot {
-        let canonicalFavorites: [String]? = store.isICloudContainerAvailable && !waitsForFavoriteIndex
-            && sessions.iCloudAccountFence == nil && pendingFavoriteChanges.isEmpty
-            ? ICloudFavoriteCodec.extractCanonicalFavorites(from: favorites, roots: store.iCloudRootMappings())
-            : nil
-        return CloudPreferencesSync.LocalSnapshot(
+        CloudPreferencesSync.LocalSnapshot(
             preferences: makeSyncedPreferencesPayload(),
-            canonicalFavorites: canonicalFavorites
+            favorites: FavoriteEntries.syncRecords(favoriteEntries)
         )
     }
 
@@ -852,9 +822,11 @@ final class SharedAppStore {
     }
 
     /// 用户选了以云端为准：云端的整套设置套到本机，云端的收藏换掉本机的 iCloud 收藏（本机工作区、外部文件夹里的收藏不动）。
-    private func adoptCloudPreferencesAndFavorites(_ cloudPreferences: SyncedPreferencesPayload, _ cloudFavorites: [String]?) {
+    private func adoptCloudPreferencesAndFavorites(
+        _ cloudPreferences: SyncedPreferencesPayload, _ cloudFavorites: [String: FavoriteSyncRecord]
+    ) {
         applySyncedPreferences(cloudPreferences)
-        mergeRemoteICloudFavorites(cloudFavorites ?? [])
+        favoriteEntries = FavoriteEntries.replacingICloudEntries(of: favoriteEntries, with: cloudFavorites)
     }
 
     /// 差异选择弹框里的选择。
@@ -889,130 +861,15 @@ final class SharedAppStore {
         preferencesSyncPrompt = nil
     }
 
-    /// 把云端的收藏记录并进本机的收藏列表（`ICloudFavoriteCodec.mergeFavorites`），不反推回去（修复重构计划 3E-6 第 4 件）：
-    /// 云端记录里这台设备上还没有文件的也并进来，起始页上灰着；文件到了、大小写和云端的写法不一样的，下一次并的时候换成本机的写法。
-    /// 只在 iCloud 容器接好、文件索引也跟上了的时候并：连接中换算不了；用不了、关着的时候本机列表里的 iCloud 收藏不动
-    /// （关 iCloud 云盘时清掉的不该被并回来）。容器接好以后（`handleICloudStateChange`）、每次重新扫描完
-    /// （`rescanAndCheckExternalModifications`）都按最近一次读到的云端记录再并一次。
-    private func mergeRemoteICloudFavorites(_ remoteCanonicalFavorites: [String]) {
-        guard syncsPreferencesWithICloud, store.isICloudContainerAvailable, !waitsForFavoriteIndex,
-              pendingFavoriteChanges.isEmpty else { return }
-        let merged = ICloudFavoriteCodec.mergeFavorites(
-            localFavorites: favorites,
-            remoteCanonicalFavorites: remoteCanonicalFavorites,
-            roots: store.iCloudRootMappings(),
-            isPendingICloudLoad: store.isICloudContainerLoading,
-            resolveExistingLocalPath: { [store] path in
-                store.existingPathMatchingCaseInsensitively(path)
-            }
-        )
-        if merged != favorites {
-            withoutPushingToCloud { favorites = merged }
-        }
-        // 两个键的通知可能分开到。只认仍在收藏列表里的路径，文件索引始终优先。
-        let roots = store.iCloudRootMappings()
-        let hints = (preferencesSync?.remoteFavoriteFolders ?? []).compactMap { canonical -> String? in
-            guard let logical = ICloudFavoriteCodec.logicalPath(forCanonicalPath: canonical, roots: roots) else { return nil }
-            return store.existingPathMatchingCaseInsensitively(logical) ?? logical
-        }
-        rememberFavoriteFolders(adding: Set(hints))
-    }
-
-    /// 在 `body` 里改收藏、改设置不往云端推，出了 `body` 就恢复。用在两种地方：套用云端来的改动，不反推回去；
-    /// 只清本机展示的列表（关 iCloud 云盘、换账号），不把清过的列表当成用户的改动推上去，抹掉别的设备上的收藏。
-    private func withoutPushingToCloud(_ body: () -> Void) {
-        let wasSuppressed = isPushingToCloudSuppressed
-        isPushingToCloudSuppressed = true
-        defer { isPushingToCloudSuppressed = wasSuppressed }
-        body()
-    }
-
+    /// 本机改了设置：合并一次。同步关着、正在套用同步来的设置时，同步对象自己不动。
     private func pushPreferencesToCloudIfNeeded() {
-        guard isInitialized, syncsPreferencesWithICloud, !isPushingToCloudSuppressed else { return }
-        preferencesSync?.pushPreferencesIfNeeded(makeSyncedPreferencesPayload())
-    }
-
-    private func pushICloudFavoritesToCloud(changedFrom previousFavorites: [String]) {
-        guard isInitialized, syncsPreferencesWithICloud, !isPushingToCloudSuppressed,
-              sessions.iCloudAccountFence == nil else { return }
-        if waitsForFavoriteIndex || !pendingFavoriteChanges.isEmpty {
-            guard let account = preferencesSync?.favoriteAccount else { return }
-            let before = Set(previousFavorites)
-            let after = Set(favorites)
-            let removed = previousFavorites.filter { !after.contains($0) && WorkspacePath.isICloudContainerPath($0) }
-            let added = favorites.filter { !before.contains($0) && WorkspacePath.isICloudContainerPath($0) }
-            if !removed.isEmpty || !added.isEmpty {
-                pendingFavoriteChanges.append(FavoriteChange(account: account, removed: removed, added: added))
-            }
-            applyPendingFavoriteChanges()
-        } else if case .unavailable = store.iCloudState {
-            pushICloudFavoriteChangesWhileICloudIsUnavailable(from: previousFavorites)
-        } else {
-            guard previousFavorites.filter(WorkspacePath.isICloudContainerPath) != favorites.filter(WorkspacePath.isICloudContainerPath)
-            else { return }
-            pushICloudFavoritesToCloudIfReady()
-        }
-    }
-
-    private func applyPendingFavoriteChanges() {
-        guard !pendingFavoriteChanges.isEmpty, !waitsForFavoriteIndex,
-              sessions.iCloudAccountFence == nil, !isDisablingICloudDrive, let preferencesSync,
-              pendingFavoriteChanges.allSatisfy({ preferencesSync.stillUsingFavoriteAccount($0.account) }) else { return }
-        let changes = pendingFavoriteChanges
-        pendingFavoriteChanges.removeAll()
-        let roots = store.iCloudRootMappings()
-        preferencesSync.pushICloudFavoriteChanges { current in
-            var next = current
-            for change in changes {
-                next = ICloudFavoriteCodec.canonicalFavorites(
-                    applyingLocalChangesFrom: change.removed, to: change.added, onto: next, roots: roots
-                ) ?? next
-            }
-            return next == current ? nil : next
-        }
-    }
-
-    private func pushICloudFavoritesToCloudIfReady() {
-        guard isInitialized,
-              syncsPreferencesWithICloud,
-              !isPushingToCloudSuppressed,
-              !waitsForFavoriteIndex, pendingFavoriteChanges.isEmpty, sessions.iCloudAccountFence == nil, store.isICloudContainerAvailable
-        else { return }
-        // 这台设备上还没有文件的 iCloud 收藏也在列表里，照原样带上
-        let canonical = ICloudFavoriteCodec.extractCanonicalFavorites(from: favorites, roots: store.iCloudRootMappings())
-        // 云端尚未建立收藏记录时绝不把空数组推上去，防止新设备在首次拉取前或只改本机收藏时清空其他设备
-        if canonical.isEmpty, preferencesSync?.remoteCanonicalFavorites == nil {
-            return
-        }
-        preferencesSync?.pushICloudFavoritesIfNeeded(canonical)
-    }
-
-    /// iCloud 用不了时（容器接不上，映射表是空的）用户移除了 iCloud 收藏（起始页长按「从个人收藏中移除」等），也推上云端
-    /// （修复重构计划 3E-6 补，作者 2026-12-17 定）：不推的话，开着「同步设置与个人收藏」时 iCloud 恢复以后按云端记录又回来，
-    /// 要再移除一次。收藏回来的（开着的标签页上地址栏菜单里的「添加到个人收藏」）同样推上去。
-    /// 这时本机列表里的 iCloud 收藏没和云端记录并过（用不了的时候不并），整份推上去会盖掉别的设备这期间的改动，
-    /// 所以只把这一次的改动套到云端此刻的记录上（`ICloudFavoriteCodec.canonicalFavorites(applyingLocalChangesFrom:to:onto:roots:)`，
-    /// 不在映射表里的 `iCloud:` 路径去掉前缀换算）；只改了本机工作区、外部文件夹的收藏不写。
-    /// 关 iCloud 云盘、换账号时清本机列表照旧不推（`withoutPushingToCloud`），清过以后的改动也碰不到已经清掉的那几条；
-    /// 收藏同步关着时不推。
-    private func pushICloudFavoriteChangesWhileICloudIsUnavailable(from previousFavorites: [String]) {
-        guard isInitialized, syncsPreferencesWithICloud, !isPushingToCloudSuppressed, let preferencesSync else { return }
-        let currentFavorites = favorites
-        let roots = store.iCloudRootMappings()
-        preferencesSync.pushICloudFavoriteChanges { cloudRecord in
-            ICloudFavoriteCodec.canonicalFavorites(
-                applyingLocalChangesFrom: previousFavorites,
-                to: currentFavorites,
-                onto: cloudRecord,
-                roots: roots
-            )
-        }
+        guard isInitialized else { return }
+        preferencesSync?.localStateDidChange()
     }
 
     func handleAppDidBecomeActive() {
         iCloudSync?.resumeMonitoring()
         if syncsPreferencesWithICloud {
-            applyPendingFavoriteChanges()
             preferencesSync?.pullFromCloud()
         }
     }
@@ -1175,10 +1032,6 @@ final class SharedAppStore {
             for ws in newWorkspaces {
                 setLocationSectionExpanded(ws.section, true)
             }
-            // 云端收藏再并一次：新同步下来的文件和云端记录的大小写不一样的，换成本机的写法（修复重构计划 3E-6 第 4 件）
-            if let remoteFavs = preferencesSync?.remoteCanonicalFavorites {
-                mergeRemoteICloudFavorites(remoteFavs)
-            }
             await sessions.checkExternalModifications()
             sessions.retryRecoveredCloudSessions()
         } while needsRescanAsync
@@ -1214,20 +1067,130 @@ final class SharedAppStore {
         if isExpanded { expanded.insert(folder) } else { expanded.remove(folder) }
     }
 
-    private func rememberFavoriteFolders(adding hints: Set<String> = []) {
-        let next = FavoriteStatus.rememberedFolders(
-            favorites: favorites, folders: store.folders, files: store.files, previous: favoriteFolders.union(hints)
+    // MARK: - 个人收藏（R1：条目）
+
+    /// 读出收藏条目。旧版的路径数组和文件夹类型表还在就转成条目（按原先后补收藏时间，类型以索引为准），转完删掉旧的两个键。
+    private static func loadFavoriteEntries(defaults: UserDefaults, store: WorkspaceStore) -> [FavoriteEntry] {
+        defer {
+            defaults.removeObject(forKey: legacyFavoritesKey)
+            defaults.removeObject(forKey: legacyFavoriteFoldersKey)
+        }
+        if let data = defaults.data(forKey: favoriteEntriesKey),
+           let entries = try? JSONDecoder().decode([FavoriteEntry].self, from: data)
+        {
+            return entries
+        }
+        let legacyPaths = (defaults.stringArray(forKey: legacyFavoritesKey) ?? [])
+            .map(store.migrateLegacyLogicalPath)
+        let legacyFolders = Set((defaults.stringArray(forKey: legacyFavoriteFoldersKey) ?? []).map(store.migrateLegacyLogicalPath))
+        return FavoriteEntries.convertingLegacy(
+            paths: legacyPaths,
+            folders: legacyFolders,
+            roots: store.iCloudRootMappings(),
+            now: Date().timeIntervalSince1970,
+            indexedIsFolder: { path in store.isFolder(path) ? true : store.isFile(path) ? false : nil }
         )
-        guard next != favoriteFolders else { return }
-        favoriteFolders = next
-        defaults.set(next.sorted(), forKey: Self.favoriteFoldersKey)
+    }
+
+    private func persistFavoriteEntries() {
+        if let data = try? JSONEncoder().encode(favoriteEntries) {
+            defaults.set(data, forKey: Self.favoriteEntriesKey)
+        }
+    }
+
+    /// 关了「使用iCloud云盘」时 iCloud 收藏不显示（记录不动）。只看用户明确关掉的状态：没开过、不可用、连接中照常显示（灰着或连接中）。
+    private var showsICloudFavorites: Bool {
+        store.iCloudState != .disabledByUser
+    }
+
+    /// 由条目重算起始页上的列表：iCloud 条目按此刻的映射表换算，这台设备上已有、只是大小写不同的用本机的写法。
+    private func refreshFavoriteList() {
+        let items = FavoriteEntries.displayList(
+            favoriteEntries,
+            roots: store.iCloudRootMappings(),
+            showsICloud: showsICloudFavorites,
+            resolveExistingLocalPath: { [store] path in store.existingPathMatchingCaseInsensitively(path) }
+        )
+        var byPath: [String: FavoriteEntry] = [:]
+        var byIdentity: [String: String] = [:]
+        for item in items {
+            byPath[item.path] = item.entry
+            byIdentity[item.entry.location.identity] = item.path
+        }
+        favoriteEntryByPath = byPath
+        favoritePathByIdentity = byIdentity
+        let paths = items.map(\.path)
+        if paths != favorites { favorites = paths }
+    }
+
+    /// 文件索引换了：重算显示路径；看得到的收藏按索引记下是不是文件夹（变了就合并上去）。
+    private func favoriteIndexDidChange() {
+        refreshFavoriteList()
+        let items = favorites.compactMap { path in favoriteEntryByPath[path].map { FavoriteListItem(path: path, entry: $0) } }
+        let updated = FavoriteEntries.updatingFolderFlags(favoriteEntries, listed: items) { [store] path in
+            store.isFolder(path) ? true : store.isFile(path) ? false : nil
+        }
+        if updated != favoriteEntries { favoriteEntries = updated }
+    }
+
+    /// 换 Apple 账号：本机去掉旧账号的 iCloud 收藏，不往云端写；收藏的基线跟着清，以后的合并不把这次清理当成删除。
+    private func forgetICloudFavorites() {
+        preferencesSync?.forgetFavoritesBaseline()
+        let remaining = favoriteEntries.filter { $0.syncRecord == nil }
+        guard remaining != favoriteEntries else { return }
+        isChangingFavoritesLocallyOnly = true
+        defer { isChangingFavoritesLocallyOnly = false }
+        favoriteEntries = remaining
     }
 
     func isFavoriteFolder(_ path: String) -> Bool {
-        store.isFolder(path) || (!store.isFile(path) && favoriteFolders.contains(path))
+        store.isFolder(path) || (!store.isFile(path) && favoriteEntryByPath[path]?.isFolder == true)
     }
 
-    func isFavorite(_ path: String) -> Bool { favorites.contains(path) }
+    func isFavorite(_ path: String) -> Bool { favoriteEntryByPath[path] != nil }
+
+    /// 收藏或取消收藏。新收藏、重新收藏排在最前面；专属 iCloud 容器里的存规范路径。
+    func toggleFavorite(_ path: String) {
+        if let entry = favoriteEntryByPath[path] {
+            favoriteEntries = FavoriteEntries.removing(entry.location, from: favoriteEntries)
+            return
+        }
+        let entry = FavoriteEntry(
+            location: FavoriteLocation.forLogicalPath(path, roots: store.iCloudRootMappings()),
+            isFolder: store.isFolder(path),
+            addedAt: FavoriteEntries.nextAddedAt(now: Date().timeIntervalSince1970, entries: favoriteEntries)
+        )
+        favoriteEntries = FavoriteEntries.adding(entry, to: favoriteEntries)
+    }
+
+    /// 在 App 里改名、移动：显示路径被改写的条目换到新位置，收藏时间和类型不变。iCloud 里改名换了键，合并时删旧键、写新键。
+    private func rewriteFavorites(_ rewrite: (String) -> String?) {
+        let roots = store.iCloudRootMappings()
+        var result: [FavoriteEntry] = []
+        var moved: [FavoriteEntry] = []
+        for entry in favoriteEntries {
+            guard let path = favoritePathByIdentity[entry.location.identity],
+                  let newPath = rewrite(path), newPath != path
+            else {
+                result.append(entry)
+                continue
+            }
+            var updated = entry
+            updated.location = FavoriteLocation.forLogicalPath(newPath, roots: roots)
+            moved.append(updated)
+        }
+        for entry in moved { result = FavoriteEntries.adding(entry, to: result) }
+        if result != favoriteEntries { favoriteEntries = result }
+    }
+
+    /// 在 App 里删掉：显示路径在这一项下面的收藏去掉。
+    private func removeFavorites(where matches: (String) -> Bool) {
+        let remaining = favoriteEntries.filter { entry in
+            guard let path = favoritePathByIdentity[entry.location.identity] else { return true }
+            return !matches(path)
+        }
+        if remaining != favoriteEntries { favoriteEntries = remaining }
+    }
 
     func noteRecent(_ path: String) {
         recent.removeAll { $0 == path }
@@ -1248,12 +1211,7 @@ final class SharedAppStore {
                 var seen: Set<String> = []
                 return paths.map(rewrite).filter { seen.insert($0).inserted }
             }
-            let nextFavorites = rewriteList(favorites)
-            if nextFavorites != favorites {
-                let renamedFolders = Set(favoriteFolders.map(rewrite))
-                favorites = nextFavorites
-                rememberFavoriteFolders(adding: renamedFolders)
-            }
+            rewriteFavorites { WorkspacePathMigration.rewritten($0, using: mappings) }
             let nextRecent = rewriteList(recent)
             if nextRecent != recent { recent = nextRecent }
             let nextExpanded = Set(expanded.map(rewrite))
@@ -1268,10 +1226,7 @@ final class SharedAppStore {
     func broadcastDeletedPrefix(_ prefix: String) {
         sessions.forgetSnapshots(under: prefix)
         let matches: (String) -> Bool = { WorkspacePathMigration.matches($0, prefix: prefix) }
-        let nextFavorites = favorites.filter { !matches($0) }
-        if nextFavorites != favorites {
-            favorites = nextFavorites
-        }
+        removeFavorites(where: matches)
         let nextRecent = recent.filter { !matches($0) }
         if nextRecent != recent {
             recent = nextRecent

@@ -422,7 +422,7 @@ final class WindowModelTests: XCTestCase {
         let data = try XCTUnwrap(env.defaults.data(forKey: key))
         XCTAssertEqual(try JSONDecoder().decode([String: SavedViewportSnapshot].self, from: data), [existing: viewport])
         XCTAssertEqual(try Data(contentsOf: file), Data("旧稿正文".utf8))
-        XCTAssertEqual(env.defaults.stringArray(forKey: "mdmde_favorites_v1"), [existing, missing])
+        XCTAssertNil(env.defaults.object(forKey: "mdmde_favorites_v1"), "旧的收藏路径数组转成条目以后删掉（R1）")
         XCTAssertEqual(env.defaults.stringArray(forKey: "mdmde_recentDocuments_v1"), [existing])
     }
 

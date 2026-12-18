@@ -660,11 +660,17 @@ extension WindowModel {
             let detached = current.filter { existingSession(for: $0)?.isDetached == true }
             return TabCloseOutcome(tabIDs: Set(current.map(\.id)), detachedTabs: knownDetached.union(detached.map(\.id)))
         }
-        let documents = Set(tabs.filter(stillOnExpectedPage).compactMap { existingSession(for: $0)?.id })
-        let toFlush = documents.compactMap { sessions.session(id: $0) }.filter { session in
-            !isDocumentReferencedOutside(session.id, excludingTabIDs: ids) && session.needsAttentionBeforeLeaving
-        }.sorted { $0.logicalPath < $1.logicalPath }
-        guard !toFlush.isEmpty else {
+        // 每次等待后再判断。其他窗口可能刚关了最后一页，或者前面存好的一篇又有了新输入。
+        // 只排除仍属于这笔关闭的页，最后一次检查和移除标签页之间不能让出主线程。
+        func nextToFlush() -> DocumentSession? {
+            let closing = outcome().tabIDs
+            let documents = Set(tabs.filter { closing.contains($0.id) }.compactMap { existingSession(for: $0)?.id })
+            return documents.compactMap { sessions.session(id: $0) }.filter { session in
+                !session.isClosed && session.needsAttentionBeforeLeaving
+                    && !isDocumentReferencedOutside(session.id, excludingTabIDs: closing)
+            }.min { $0.logicalPath < $1.logicalPath }
+        }
+        guard nextToFlush() != nil else {
             close(outcome())
             return
         }
@@ -680,10 +686,13 @@ extension WindowModel {
                 // 这一批里此前已明确放弃的页照常关掉，只留下正在移动的这一篇和还没处理的
                 if stoppedByMove { finishDiscardedPages() }
             }
-            for session in toFlush {
-                guard sessions.session(id: session.id) === session, !(await session.flushSaveIfNeeded()) else { continue }
-                // 存盘刚落盘原件就被删了（或者这篇没有改动的文稿是存前几篇时才被删的）：没有没保存的改动，照常关
-                guard session.needsAttentionBeforeLeaving else { continue }
+            while let session = nextToFlush() {
+                guard !(await session.flushSaveIfNeeded()), sessions.session(id: session.id) === session,
+                      !session.isClosed, session.needsAttentionBeforeLeaving else { continue }
+                let current = outcome()
+                let affected = current.tabIDs.filter { expectedPages[$0]?.sessionID == session.id }
+                guard !affected.isEmpty, !isDocumentReferencedOutside(session.id, excludingTabIDs: current.tabIDs)
+                else { continue }
                 // 正在被「文件」App 移动：确认新位置以前暂停写盘，不是存不进去。这笔关闭作废，提示稍后再试
                 if session.isMovingExternally, !session.hasExternalConflict {
                     stoppedByMove = true
@@ -699,8 +708,8 @@ extension WindowModel {
                 // 不再停在这里关不掉：问另存一份、放弃改动还是取消，处理完再接着关
                 pendingUnsavedClose = PendingUnsavedClose(
                     path: session.logicalPath, sessionID: session.id, mutationRevision: session.mutationRevision,
-                    tabIDs: Set(ids.filter { expectedPages[$0]?.sessionID == session.id }), reason: session.unsavedCloseReason,
-                    retry: retryClosingTabs(expecting: expectedPages, detachedTabs: outcome().detachedTabs, close: close)
+                    tabIDs: affected, reason: session.unsavedCloseReason,
+                    retry: retryClosingTabs(expecting: expectedPages, detachedTabs: current.detachedTabs, close: close)
                 )
                 return
             }

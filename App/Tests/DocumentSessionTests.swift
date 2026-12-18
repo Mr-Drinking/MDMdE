@@ -1392,3 +1392,60 @@ private final class DiskInterloper: NSObject, NSFilePresenter, @unchecked Sendab
         try? Data(text.utf8).write(to: url, options: .atomic)
     }
 }
+
+extension DocumentSessionTests {
+    func testReviewBatchConflict() async throws {
+        let env = try makeWindowEnvironment("batchConflict")
+        let (store, win) = (env.store, env.win)
+        let pathA = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "甲")
+        let pathB = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "乙")
+        win.openFile(pathA)
+        let first = try XCTUnwrap(win.documentSession(for: pathA))
+        win.newTab(page: .document(pathB), animated: false)
+        let second = try XCTUnwrap(win.documentSession(for: pathB))
+        try await waitUntil { first.isLoaded && second.isLoaded }
+        first.applyExternalBatchReplacement("另一篇在存盘")
+        let original = first.document.onDidSaveToDisk
+        first.document.onDidSaveToDisk = {
+            original?()
+            second.hasExternalConflict = true
+            win.newTab(animated: false)
+        }
+        win.closeAllTabs()
+        try await waitUntil { !win.isSavingBeforeClose && second.hasExternalConflict }
+        XCTAssertEqual(win.pendingUnsavedClose?.path, pathB)
+        XCTAssertTrue(win.tabs.contains { $0.documentPath == pathB })
+        let fresh = try XCTUnwrap(win.tabs.first { $0.currentPage == .startPage })
+        win.resolveUnsavedClose(try XCTUnwrap(win.pendingUnsavedClose), keepCopy: false)
+        try await waitUntil { !win.isSavingBeforeClose && win.tabs.count == 1 }
+        XCTAssertEqual(win.selectedID, fresh.id)
+    }
+}
+
+extension DocumentSessionTests {
+    func testReviewBatchLostText() async throws {
+        let env = try makeWindowEnvironment("batchLostText")
+        let (store, win) = (env.store, env.win)
+        let pathA = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "甲")
+        let pathB = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "乙")
+        win.openFile(pathA)
+        let first = try XCTUnwrap(win.documentSession(for: pathA))
+        win.newTab(page: .document(pathB), animated: false)
+        let second = try XCTUnwrap(win.documentSession(for: pathB))
+        try await waitUntil { first.isLoaded && second.isLoaded }
+        first.applyExternalBatchReplacement("另一篇在存盘")
+        let original = first.document.onDidSaveToDisk
+        first.document.onDidSaveToDisk = {
+            original?()
+            second.applyExternalBatchReplacement("在另一篇存盘期间输入的文字")
+            second.markDeletedRemotely()
+        }
+        win.closeAllTabs()
+        try await waitUntil { !win.isSavingBeforeClose && second.isDetached }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(second.hasUnsavedChanges)
+        XCTAssertEqual(win.pendingUnsavedClose?.path, pathB)
+        XCTAssertTrue(win.tabs.contains { $0.documentPath == pathB })
+        XCTAssertFalse(second.isClosed)
+    }
+}

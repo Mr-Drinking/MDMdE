@@ -446,3 +446,29 @@ final class WindowPendingRequestTests: XCTestCase {
         }
     }
 }
+
+extension WindowPendingRequestTests {
+    func testReviewConcurrentWindowClose() async throws {
+        let app = try makeApp()
+        let (store, first, second) = (app.store, app.first, app.second)
+        let saving = try await store.createDocument(in: folder, named: "待存")
+        let detached = try await store.createDocument(in: folder, named: "断开")
+        first.openFile(saving)
+        let a = try await loadedSession(saving, in: first)
+        first.openFile(detached, inNewTab: true)
+        second.openFile(detached)
+        let b = try await loadedSession(detached, in: second)
+        a.applyExternalBatchReplacement("改动一")
+        b.applyExternalBatchReplacement("改动二")
+        b.markDeletedRemotely()
+        first.closeAllTabs()
+        XCTAssertTrue(first.isSavingBeforeClose)
+        second.closeCurrentTab()
+        try await waitUntil { !first.isSavingBeforeClose && !second.isSavingBeforeClose }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(first.pendingUnsavedClose?.path == detached || second.pendingUnsavedClose?.path == detached)
+        XCTAssertTrue([first, second].contains { $0.tabs.contains { $0.documentPath == detached } })
+        XCTAssertFalse(b.isClosed)
+        XCTAssertTrue(app.shared.sessions.session(id: b.id) === b)
+    }
+}

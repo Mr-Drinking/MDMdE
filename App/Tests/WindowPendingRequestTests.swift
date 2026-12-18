@@ -555,3 +555,49 @@ extension WindowPendingRequestTests {
         XCTAssertEqual(win.pendingMoveConflict?.conflict.sourcePath, b)
     }
 }
+
+extension WindowPendingRequestTests {
+    func testReviewTargetRenamedDuringPrompt() async throws {
+        let app = try makeApp()
+        let (store, first, second) = (app.store, app.first, app.second)
+        let a = try await store.createDocument(in: folder, named: "甲")
+        let b = try await store.createDocument(in: folder, named: "乙")
+        first.openFile(a)
+        let doc = try await loadedSession(a, in: first)
+        doc.applyExternalBatchReplacement("甲的改动")
+        doc.hasExternalConflict = true
+        first.openFile(b)
+        try await waitUntil { first.pendingUnsavedClose != nil }
+        second.rename(path: b, to: "丙")
+        try await waitUntil { !store.isFile(b) }
+        if let request = first.pendingUnsavedClose {
+            first.resolveUnsavedClose(request, keepCopy: false)
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertNotEqual(first.currentDocument, b)
+    }
+}
+
+extension WindowPendingRequestTests {
+    func testOpenRechecksTargetBeforeDiscardingSourceWithoutNotification() async throws {
+        let app = try makeApp()
+        let win = app.first
+        let a = try await app.store.createDocument(in: folder, named: "来源")
+        let b = try await app.store.createDocument(in: folder, named: "目标")
+        win.openFile(a)
+        let draft = try await loadedSession(a, in: win)
+        draft.applyExternalBatchReplacement("等着离开的输入")
+        draft.hasExternalConflict = true
+        win.openFile(b)
+        try await waitUntil { win.pendingUnsavedClose != nil }
+        let request = try XCTUnwrap(win.pendingUnsavedClose)
+        try Data("新原件".utf8).write(to: try XCTUnwrap(app.store.url(for: b)), options: .atomic)
+        win.resolveUnsavedClose(request, keepCopy: false)
+        try await waitUntil { !win.isSavingBeforeClose }
+        XCTAssertEqual(win.currentDocument, a)
+        XCTAssertTrue(win.existingSession(for: win.currentTab) === draft)
+        XCTAssertEqual(draft.currentText, "等着离开的输入")
+        XCTAssertFalse(draft.isClosed)
+        XCTAssertNotNil(win.toastMessage)
+    }
+}

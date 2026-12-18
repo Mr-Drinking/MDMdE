@@ -296,7 +296,7 @@ extension WindowModel {
             return
         }
 
-        leaveCurrentDocumentIfNeeded { tabIndex in
+        leaveCurrentDocumentIfNeeded(opening: path) { tabIndex in
             withAnimation(.snappy(duration: 0.22)) {
                 self.tabs[tabIndex].navigate(to: .document(path), display: display)
                 self.tabs[tabIndex].pathForwardStack.removeAll()
@@ -438,17 +438,40 @@ extension WindowModel {
         return false
     }
 
+    private func canContinueOpening(_ destination: NavigationDestination?) -> Bool {
+        guard let destination else { return true }
+        guard store.isFile(destination.path), store.diskURL(for: destination.path) == destination.url,
+              !sessions.isBusy(destination.path),
+              destination.cloudGeneration.map({ store.isCurrentICloudImportGeneration($0) }) ?? true,
+              ImportDiskIdentity(at: destination.url) == destination.identity else {
+            showToast("目标文稿已更改或移动，请重新打开。")
+            return false
+        }
+        return true
+    }
+
     /// 同标签离开当前文稿（换文稿、前进、后退、回起始页）之前先把它安顿好：有改动先存盘，存不进、有冲突没处理、
     /// 原件已在别处被删时拦下来问用户。安顿好之后才调用 `navigate`，传给它来源标签页此刻的下标。
     ///
     /// 这笔导航绑定的是「发起时的那个标签页上的那篇文稿」。存盘是异步的，回来时用户可能已经新开或切到了别的标签页，
     /// 所以 `navigate` 里只能按传进去的下标改标签页，不能再读 `currentIndex`、`selectedID`。
-    private func leaveCurrentDocumentIfNeeded(before navigate: @escaping (_ tabIndex: Int) -> Void) {
+    private func leaveCurrentDocumentIfNeeded(opening path: String? = nil, before navigate: @escaping (_ tabIndex: Int) -> Void) {
         guard tabs.indices.contains(currentIndex) else { return }
         let source = currentTab
         let id = sessionIDByTab[source.id] ?? existingSession(for: source)?.id
         sessionIDByTab[source.id] = id
-        leaveDocument(source.documentPath, expectedSessionID: id, inTab: source.id, before: navigate)
+        var destination: NavigationDestination?
+        if let path, let id, sessions.session(id: id)?.needsAttentionBeforeLeaving == true {
+            guard let url = store.diskURL(for: path), let identity = ImportDiskIdentity(at: url) else {
+                showToast("无法确认目标文稿的位置，请重新打开。")
+                return
+            }
+            destination = NavigationDestination(
+                path: path, url: url, identity: identity,
+                cloudGeneration: WorkspacePath.isICloudContainerPath(path) ? store.iCloudImportFence.generation : nil
+            )
+        }
+        leaveDocument(source.documentPath, expectedSessionID: id, inTab: source.id, destination: destination, before: navigate)
     }
 
     /// - Parameters:
@@ -458,10 +481,11 @@ extension WindowModel {
         _ expectedDocument: String?,
         expectedSessionID: SessionID?,
         inTab sourceTabID: UUID,
+        destination: NavigationDestination?,
         before navigate: @escaping (_ tabIndex: Int) -> Void
     ) {
         // 正在存盘或待关的标签页不接新的导航：否则它会先被改成别的文稿，再被当成原来那篇关掉
-        guard !isSettlingTabs([sourceTabID]) else { return }
+        guard !isSettlingTabs([sourceTabID]), canContinueOpening(destination) else { return }
         guard let tabIndex = tabs.firstIndex(where: { $0.id == sourceTabID }),
               tabs[tabIndex].documentPath == expectedDocument, sessionIDByTab[sourceTabID] == expectedSessionID
         else { return }
@@ -476,7 +500,7 @@ extension WindowModel {
         beginSettlingTabs([sourceTabID])
         dismissKeyboard()
         let retry: () -> Void = { [weak self] in
-            self?.leaveDocument(expectedDocument, expectedSessionID: expectedSessionID, inTab: sourceTabID, before: navigate)
+            self?.leaveDocument(expectedDocument, expectedSessionID: expectedSessionID, inTab: sourceTabID, destination: destination, before: navigate)
         }
         Task {
             defer { endSettlingTabs([sourceTabID]) }
@@ -500,6 +524,7 @@ extension WindowModel {
             guard let liveIndex = tabs.firstIndex(where: { $0.id == sourceTabID }),
                   tabs[liveIndex].documentPath == expectedDocument, sessionIDByTab[sourceTabID] == id
             else { return }
+            guard canContinueOpening(destination) else { return }
             if isMoving {
                 showToast(FileOperationBlocked.movingMessage(name: WorkspacePath.name(of: session.logicalPath)))
                 return
@@ -511,7 +536,7 @@ extension WindowModel {
                 requestOverviewDismiss()
                 pendingUnsavedClose = PendingUnsavedClose(
                     path: leavingDoc, sessionID: session.id, mutationRevision: session.mutationRevision,
-                    tabIDs: [sourceTabID], reason: blockedReason, retry: retry
+                    tabIDs: [sourceTabID], reason: blockedReason, destination: destination, retry: retry
                 )
                 return
             }
@@ -790,7 +815,7 @@ extension WindowModel {
     private func settleRemedy(_ request: PendingUnsavedClose, session: DocumentSession, keepCopy: Bool) async -> Bool {
         let id = session.id
         func stillRequested() -> Bool {
-            sessions.session(id: id) === session && tabs.contains {
+            canContinueOpening(request.destination) && sessions.session(id: id) === session && tabs.contains {
                 request.tabIDs.contains($0.id) && $0.documentPath == request.path && sessionIDByTab[$0.id] == id
             }
         }

@@ -101,8 +101,12 @@ extension WindowModel {
     /// - `revealTarget`、`pendingFind`：只留一小会儿，用的时候核对过。
     private func dismissRequests(about isAffected: (String) -> Bool, moving: SessionID? = nil) {
         if let pending = pendingUnsavedClose,
-           moving.map({ $0 == pending.sessionID }) ?? isAffected(pending.path) {
+           pending.destination.map({ isAffected($0.path) }) == true
+            || (moving.map({ $0 == pending.sessionID }) ?? isAffected(pending.path)) {
             cancelUnsavedClose()
+            if pending.destination.map({ isAffected($0.path) }) == true {
+                showToast("目标文稿已更改或移动，请重新打开。")
+            }
         }
         if let request = renameRequest, isAffected(request.path) { renameRequest = nil }
         if let request = pendingDeleteRequest, request.paths.contains(where: isAffected) { pendingDeleteRequest = nil }

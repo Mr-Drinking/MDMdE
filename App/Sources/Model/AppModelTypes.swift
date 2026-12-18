@@ -209,8 +209,17 @@ struct PendingUnsavedClose: Identifiable {
     let mutationRevision: Int
     let tabIDs: Set<UUID>
     var reason: Reason = .saveFailed
-    /// 这一篇处理完后接着关标签页
+    /// 同页打开另一篇时，放弃前也要确认要去的仍是原来的文稿。
+    var destination: NavigationDestination? = nil
     let retry: () -> Void
+}
+
+/// 打开文稿的等待只跨一次导航，不能把同名新文件当成用户点过的那一篇。
+struct NavigationDestination {
+    let path: String
+    let url: URL
+    let identity: ImportDiskIdentity
+    let cloudGeneration: UUID?
 }
 
 /// 弹窗出现后，文稿可能已经换了位置或被另一篇同名文稿取代。名称可变，身份与批准的版本不变。

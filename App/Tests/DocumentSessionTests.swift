@@ -1449,3 +1449,24 @@ extension DocumentSessionTests {
         XCTAssertFalse(second.isClosed)
     }
 }
+
+extension DocumentSessionTests {
+    func testReviewUnicodeDisk() async throws {
+        let (dir, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let before = "\u{00E9}\n"
+        let after = "e\u{301}\n"
+        try Data(before.utf8).write(to: url)
+        let session = await openSession(url)
+        let editor = session.editorController(for: UUID(), preferences: EditorPreferences())
+        editor.loadViewIfNeeded()
+        XCTAssertEqual(Array(editor.currentText.utf8), Array(before.utf8))
+        XCTAssertFalse(session.hasUnsavedChanges)
+        try replaceDiskText(after, at: url)
+        await session.checkExternalModification()
+        XCTAssertEqual(Array(editor.currentText.utf8), Array(after.utf8))
+        XCTAssertFalse(session.hasUnsavedChanges)
+        _ = await session.closeDocument()
+        XCTAssertEqual(Array(try Data(contentsOf: url)), Array(after.utf8))
+    }
+}

@@ -31,11 +31,11 @@ public enum DiskReloadResult: Sendable, Equatable {
         documentIsDirty: Bool
     ) -> DiskReloadResult {
         let sameEncoding = diskEncodingName == savedEncodingName
-        if sameEncoding, diskText.utf8.elementsEqual(saved.diskText.utf8) {
+        if sameEncoding, DocumentSaveSnapshot.sameText(diskText, saved.diskText) {
             return .unchanged
         }
         // 本机改成的正好就是磁盘上这一版时不算冲突，直接认磁盘版本
-        let editorMatchesDisk = sameEncoding && diskText.utf8.elementsEqual(editorText.utf8)
+        let editorMatchesDisk = sameEncoding && DocumentSaveSnapshot.sameText(diskText, editorText)
         if !editorMatchesDisk, saved.hasUnsavedChanges(in: editorText, documentIsDirty: documentIsDirty) {
             return .conflict
         }

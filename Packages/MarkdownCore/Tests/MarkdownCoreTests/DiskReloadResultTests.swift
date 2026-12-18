@@ -92,6 +92,8 @@ final class DiskReloadResultTests: XCTestCase {
         let precomposed = "caf\u{00E9}\n"
         let decomposed = "cafe\u{0301}\n"
         XCTAssertEqual(precomposed, decomposed)
+        XCTAssertFalse(DocumentSaveSnapshot.sameText(precomposed, decomposed))
+        XCTAssertTrue(DocumentSaveSnapshot.sameText(decomposed, decomposed))
         let saved = DocumentSaveSnapshot(loadedText: precomposed)
         XCTAssertEqual(classify(disk: decomposed, saved: saved, editor: precomposed), .reloaded)
         XCTAssertEqual(classify(disk: decomposed, saved: saved, editor: precomposed + "x", dirty: true), .conflict)

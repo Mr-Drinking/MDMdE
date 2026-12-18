@@ -1161,7 +1161,7 @@ final class DocumentSession {
     /// 把整篇文字换成新的：最近取过编辑器的那个窗口记进撤销栈，别的窗口跟着换；标脏，排 2 秒后自动保存。
     /// 原来给全局替换用，全局替换 2026-12-16 去掉了（作者定）；现在只有测试拿它模拟一次编辑。
     func applyExternalBatchReplacement(_ newText: String) {
-        guard isLoaded, canEdit, newText != latestTextSnapshot() else { return }
+        guard isLoaded, canEdit, !DocumentSaveSnapshot.sameText(newText, latestTextSnapshot()) else { return }
         mutationRevision += 1
         activeText = newText
         let editors = windowEditors
@@ -1255,7 +1255,7 @@ final class DocumentSession {
     /// 把磁盘上读到的这一版定为当前内容：UIDocument 记下它、清掉改动标记，各窗口的编辑器换成它。
     /// 编辑器里没保存的输入会被它盖掉，调之前必须已经判定过可以换（`DiskReloadResult.reloaded`，或用户在冲突处理里选了这一版）。
     private func applyReloadedContents(_ decoded: MarkdownDocument.DecodedTextResult) {
-        let changed = decoded.text != latestTextSnapshot()
+        let changed = !DocumentSaveSnapshot.sameText(decoded.text, latestTextSnapshot())
         document.acceptDiskContents(decoded)
         document.updateChangeCount(.cleared)
         activeText = decoded.text

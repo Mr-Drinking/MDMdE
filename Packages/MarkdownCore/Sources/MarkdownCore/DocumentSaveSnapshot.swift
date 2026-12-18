@@ -20,8 +20,13 @@ public struct DocumentSaveSnapshot: Sendable {
         }
     }
 
+    /// 比较原文用同一套字节规则。Swift 的字符串相等还包括规范等价但编码不同的写法。
+    public static func sameText(_ lhs: String, _ rhs: String) -> Bool {
+        lhs.utf8.elementsEqual(rhs.utf8)
+    }
+
     /// 尾空行只在磁盘上归一化。有无未保存的输入要拿编辑器里保存时的原文来比较。
     public func hasUnsavedChanges(in text: String, documentIsDirty: Bool) -> Bool {
-        documentIsDirty || !text.utf8.elementsEqual(editorText.utf8)
+        documentIsDirty || !Self.sameText(text, editorText)
     }
 }

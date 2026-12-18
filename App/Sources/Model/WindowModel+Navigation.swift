@@ -255,9 +255,10 @@ extension WindowModel {
         lastOpenedFolder = WorkspacePath.parent(of: path)
         shared.noteRecent(path)
 
-        if !inNewTab, let other = tab(showingDocument: path), other.id != selectedID {
-            selectTab(other.id)
-            if display != .edit, let idx = tabs.firstIndex(where: { $0.id == other.id }) {
+        if !inNewTab, let other = tab(showingDocument: path), other.id != selectedID || other.documentPath != path {
+            let alreadySelected = other.id == selectedID
+            if !alreadySelected { selectTab(other.id) }
+            if display != .edit || alreadySelected, let idx = tabs.firstIndex(where: { $0.id == other.id }) {
                 tabs[idx].display = display
             }
             retrySessionIfFailed(path)

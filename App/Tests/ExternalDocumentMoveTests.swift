@@ -188,10 +188,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
 
     // MARK: - 迁完之前在新路径上又打开（3E-6 补）
 
-    /// 在「文件」App 里改名以后、迁到新路径之前：重新扫描完，文件列表里已经有新路径，在同一个窗口里从文件列表打开它
-    /// （默认开一个新标签页）。借出的是正在搬的这个会话，不另开一个（同一个文件两个 UIDocument，迁移时新开的那个
-    /// 被放弃，里面打的字会丢）。新标签页里打的字迁完以后还在；两个标签页都在新路径上、还是这个会话，会话池里只有它一个，
-    /// 字存进新地址（作者 2026-12-17 定）。
+    /// 移动尚未处理完时，从文件列表切回原来的编辑页。明确新开预览才增加一页，两页共用一个会话。
     func testOpeningTheNewPathBeforeTheMoveIsHandledBorrowsTheMovingSession() async throws {
         let app = try makeApp()
         let (store, shared, first) = (app.store, app.shared, app.first)
@@ -213,12 +210,18 @@ final class ExternalDocumentMoveTests: XCTestCase {
         XCTAssertEqual(session.logicalPath, doc, "会话还没迁")
         XCTAssertTrue(first.documentSession(for: doc) === session, "旧路径上的标签页照样取得到（第 3 件）")
 
-        // 从文件列表打开新路径：开了一个新标签页，取到的是正在搬的这个会话
+        first.newTab(animated: false)
+        let blank = first.selectedID
         first.openFileFromFileTree(renamed)
-        XCTAssertNotEqual(first.selectedID, oldTab, "从文件列表打开，开了一个新标签页")
-        XCTAssertEqual(first.currentDocument, renamed)
+        XCTAssertEqual(first.selectedID, oldTab)
+        XCTAssertEqual(first.tabs.count, 2)
+        XCTAssertEqual(first.currentDocument, doc, "路径由移动通知统一迁移")
+        first.closeTab(blank)
+        first.openFile(renamed, display: .preview, inNewTab: true)
+        XCTAssertNotEqual(first.selectedID, oldTab)
+        XCTAssertEqual(first.currentDisplay, .preview)
         let opened = try XCTUnwrap(first.documentSession(for: renamed))
-        XCTAssertTrue(opened === session, "按新路径借出的是正在搬的这个会话，不另开一个")
+        XCTAssertTrue(opened === session)
         XCTAssertTrue(shared.sessions.existingSession(for: renamed) === session)
         try await waitUntil { opened.isLoaded }
         appendTextWithoutKeyboard("新路径上打的字。\n", to: opened, in: first)
@@ -240,9 +243,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: originalURL.path), "搬走之前的地址上没有冒出文件")
     }
 
-    /// 同一个标签页换过去：「从文件列表打开文稿时」设成「替换当前标签页」，开着旧路径的那一页从文件列表打开新路径。
-    /// 离开旧路径时先把没存的字存进去（存进的是新地址）；换过去以后旧路径不再有标签页指着这个会话（它留在会话池的非活跃缓存里），
-    /// 按新路径借出的还是它。在新路径上接着打的字迁完以后还在，还是这一个标签页、在新路径上，会话池里只有它一个。
+    /// 设成「替换当前标签页」也不必离开原页或新增历史。
     func testReplacingTheOldPathTabWithTheNewPathKeepsTheMovingSession() async throws {
         let app = try makeApp()
         let (store, shared, first) = (app.store, app.shared, app.first)
@@ -261,15 +262,14 @@ final class ExternalDocumentMoveTests: XCTestCase {
         let renamed = "\(folder)/甲改名.md"
         XCTAssertTrue(store.isFile(renamed))
 
+        let historyCount = first.backHistoryEntries().count
         first.openFileFromFileTree(renamed)
-        try await waitUntil { first.currentDocument == renamed }
-        XCTAssertEqual(first.selectedID, tab, "还是这一个标签页")
+        XCTAssertEqual(first.selectedID, tab)
         XCTAssertEqual(first.tabs.count, 1)
-        XCTAssertEqual(try String(contentsOf: renamedURL, encoding: .utf8), "# 甲\n\n改名前打的字。\n", "离开旧路径时存进了新地址")
-        let opened = try XCTUnwrap(first.documentSession(for: renamed))
-        XCTAssertTrue(opened === session, "旧路径不再有标签页指着它，按新路径借出的还是这个会话")
-        try await settle()
-        XCTAssertFalse(session.isClosed, "留在会话池里，没有被修剪掉")
+        XCTAssertEqual(first.backHistoryEntries().count, historyCount)
+        XCTAssertEqual(first.currentDocument, doc)
+        let opened = try XCTUnwrap(first.documentSession(for: doc))
+        XCTAssertTrue(opened === session)
         try await waitUntil { opened.isLoaded }
         appendTextWithoutKeyboard("新路径上打的字。\n", to: opened, in: first)
 

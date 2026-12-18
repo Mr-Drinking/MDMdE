@@ -126,7 +126,10 @@ extension WindowModel {
     func tab(showingDocument path: String) -> BrowserTab? {
         let owner = sessions.existingSession(for: path)
         let matches = tabs.filter { tab in
-            guard tab.documentPath == path, discardedCloseBindings[tab.id] == nil else { return false }
+            guard discardedCloseBindings[tab.id] == nil else { return false }
+            // 文件列表已换到新地址，页面还在等迁移通知。这里只认已绑定的原件，不能带走后来占旧址的文稿。
+            if let owner, owner.isMovingExternally, sessionIDByTab[tab.id] == owner.id { return true }
+            guard tab.documentPath == path else { return false }
             guard let bound = existingSession(for: tab) else { return true }
             return !bound.isDetached && bound === owner
         }

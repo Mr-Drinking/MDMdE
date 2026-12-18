@@ -28,6 +28,11 @@ final class SharedAppStore {
         let added: [String]
     }
     @ObservationIgnored private var pendingFavoriteChanges: [FavoriteChange] = []
+    /// 从收到连接通知到新索引和云端记录都就绪，不能拿旧列表整份覆盖云端。
+    @ObservationIgnored private var resolvingFavorites = false
+    private var waitsForFavoriteIndex: Bool {
+        resolvingFavorites || store.isICloudContainerLoading || store.isAwaitingICloudIndex
+    }
     /// 防止 `@Observable` 属性在 `init` 期间触发 `didSet` 误推变更。
     @ObservationIgnored private var isInitialized = false
     /// 正在异步关闭 iCloud 云盘并驱逐本地副本，阻止并发重入与中途开关回弹。
@@ -409,6 +414,7 @@ final class SharedAppStore {
         iCloudSync?.onStateChanged = { [weak self] state in
             guard let self else { return }
             self.invalidateDefaultFolderQuestion()
+            self.resolvingFavorites = true
             let generation = self.store.beginICloudImportTransition()
             let identityFence = self.sessions.iCloudAccountFence
             let previous = self.iCloudStateTask
@@ -682,6 +688,7 @@ final class SharedAppStore {
             pruneStalePathsAfterICloudResolution()
         }
         if !state.isLoading, store.isCurrentICloudImportGeneration(announcedGeneration) {
+            resolvingFavorites = false
             applyPendingFavoriteChanges()
         }
         if state.isAvailable {
@@ -812,7 +819,7 @@ final class SharedAppStore {
     /// 本机此刻的设置与 iCloud 个人收藏，给偏好同步在云端状态到达时拿来比（每次现取，不缓存）。
     /// 云端来的、这台设备上还没有文件的收藏也在列表里，算在本机这一边。
     private func makePreferencesSyncLocalSnapshot() -> CloudPreferencesSync.LocalSnapshot {
-        let canonicalFavorites: [String]? = store.isICloudContainerAvailable && !store.isAwaitingICloudIndex
+        let canonicalFavorites: [String]? = store.isICloudContainerAvailable && !waitsForFavoriteIndex
             && sessions.iCloudAccountFence == nil && pendingFavoriteChanges.isEmpty
             ? ICloudFavoriteCodec.extractCanonicalFavorites(from: favorites, roots: store.iCloudRootMappings())
             : nil
@@ -888,7 +895,7 @@ final class SharedAppStore {
     /// （关 iCloud 云盘时清掉的不该被并回来）。容器接好以后（`handleICloudStateChange`）、每次重新扫描完
     /// （`rescanAndCheckExternalModifications`）都按最近一次读到的云端记录再并一次。
     private func mergeRemoteICloudFavorites(_ remoteCanonicalFavorites: [String]) {
-        guard syncsPreferencesWithICloud, store.isICloudContainerAvailable, !store.isAwaitingICloudIndex,
+        guard syncsPreferencesWithICloud, store.isICloudContainerAvailable, !waitsForFavoriteIndex,
               pendingFavoriteChanges.isEmpty else { return }
         let merged = ICloudFavoriteCodec.mergeFavorites(
             localFavorites: favorites,
@@ -928,7 +935,7 @@ final class SharedAppStore {
     private func pushICloudFavoritesToCloud(changedFrom previousFavorites: [String]) {
         guard isInitialized, syncsPreferencesWithICloud, !isPushingToCloudSuppressed,
               sessions.iCloudAccountFence == nil else { return }
-        if store.isICloudContainerLoading || store.isAwaitingICloudIndex || !pendingFavoriteChanges.isEmpty {
+        if waitsForFavoriteIndex || !pendingFavoriteChanges.isEmpty {
             guard let account = preferencesSync?.favoriteAccount else { return }
             let before = Set(previousFavorites)
             let after = Set(favorites)
@@ -948,7 +955,7 @@ final class SharedAppStore {
     }
 
     private func applyPendingFavoriteChanges() {
-        guard !pendingFavoriteChanges.isEmpty, !store.isICloudContainerLoading, !store.isAwaitingICloudIndex,
+        guard !pendingFavoriteChanges.isEmpty, !waitsForFavoriteIndex,
               sessions.iCloudAccountFence == nil, !isDisablingICloudDrive, let preferencesSync,
               pendingFavoriteChanges.allSatisfy({ preferencesSync.stillUsingFavoriteAccount($0.account) }) else { return }
         let changes = pendingFavoriteChanges
@@ -969,8 +976,7 @@ final class SharedAppStore {
         guard isInitialized,
               syncsPreferencesWithICloud,
               !isPushingToCloudSuppressed,
-              !store.isICloudContainerLoading, !store.isAwaitingICloudIndex,
-              pendingFavoriteChanges.isEmpty, sessions.iCloudAccountFence == nil, store.isICloudContainerAvailable
+              !waitsForFavoriteIndex, pendingFavoriteChanges.isEmpty, sessions.iCloudAccountFence == nil, store.isICloudContainerAvailable
         else { return }
         // 这台设备上还没有文件的 iCloud 收藏也在列表里，照原样带上
         let canonical = ICloudFavoriteCodec.extractCanonicalFavorites(from: favorites, roots: store.iCloudRootMappings())

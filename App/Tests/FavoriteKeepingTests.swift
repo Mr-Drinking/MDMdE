@@ -72,7 +72,10 @@ final class FavoriteKeepingTests: XCTestCase {
     /// - `container` 给了就带 iCloud 同步服务（打开了「使用iCloud云盘」，容器从它解析，启动时先是连接中）；
     ///   不给就直接接好 `env.containerDocs`，没有同步服务。
     /// - `kv` 给了就开着「同步设置与个人收藏」（按一直在同步处理）。
-    private func makeDevice(env: Env, container: ContainerBox? = nil, kv: InMemoryCloudKVStore? = nil) -> Device {
+    private func makeDevice(
+        env: Env, container: ContainerBox? = nil, kv: InMemoryCloudKVStore? = nil,
+        identity: @escaping () -> Data? = { nil }
+    ) -> Device {
         let store: WorkspaceStore
         var iCloudSync: ICloudSyncService?
         if let container {
@@ -101,7 +104,7 @@ final class FavoriteKeepingTests: XCTestCase {
         var prefSync: CloudPreferencesSync?
         if let kv {
             env.defaults.set(true, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
-            prefSync = CloudPreferencesSync(cloudStore: kv, defaults: env.defaults, deviceFamily: .phone, accountIdentity: { Data("甲账号".utf8) })
+            prefSync = CloudPreferencesSync(cloudStore: kv, defaults: env.defaults, deviceFamily: .phone, accountIdentity: identity)
         }
         let shared = SharedAppStore(store: store, defaults: env.defaults, iCloudSync: iCloudSync, preferencesSync: prefSync)
         let window = WindowModel(shared: shared, isPrimaryWindow: false)
@@ -700,7 +703,7 @@ extension FavoriteKeepingTests {
         let a = "iCloud:笔记/甲.md"
         env.defaults.set([a], forKey: Self.savedFavoritesKey)
         env.defaults.set(["iCloud:不在了.md"], forKey: Self.savedRecentKey)
-        let device = makeDevice(env: env, container: ContainerBox(env.container), kv: kv)
+        let device = makeDevice(env: env, container: ContainerBox(env.container), kv: kv, identity: { Data("甲账号".utf8) })
         XCTAssertTrue(device.store.isICloudContainerLoading)
         XCTAssertTrue(device.shared.favorites.contains(a))
         device.window.toggleFavorite(a)
@@ -721,7 +724,7 @@ extension FavoriteKeepingTests {
         let kv = InMemoryCloudKVStore()
         kv.arrayStorage[Self.cloudFavoritesKey] = ["甲.md"]
         env.defaults.set(["iCloud:甲.md"], forKey: Self.savedFavoritesKey)
-        let device = makeDevice(env: env, container: ContainerBox(env.container), kv: kv)
+        let device = makeDevice(env: env, container: ContainerBox(env.container), kv: kv, identity: { Data("甲账号".utf8) })
         device.window.toggleFavorite("iCloud:甲.md")
         device.window.toggleFavorite("iCloud:旧账号.md")
         kv.arrayStorage[Self.cloudFavoritesKey] = ["甲.md", "乙.md"]
@@ -795,5 +798,44 @@ extension FavoriteKeepingTests {
         d.window.toggleFavorite(folder)
         XCTAssertEqual(kv.arrayStorage[Self.cloudFavoritesKey], ["旧版.md"])
         XCTAssertFalse(d.shared.isFavoriteFolder(folder))
+    }
+}
+
+extension FavoriteKeepingTests {
+    func testChangesAfterReconnectNotificationWaitForConfirmation() async throws {
+        let env = try makeEnv(cloud: ["甲.md": "甲"])
+        let kv = InMemoryCloudKVStore()
+        kv.arrayStorage[Self.cloudFavoritesKey] = ["甲.md"]
+        let device = makeDevice(env: env, container: ContainerBox(env.container), kv: kv, identity: { Data("甲".utf8) })
+        try await waitUntil { device.shared.favorites.contains("iCloud:甲.md") }
+        kv.arrayStorage[Self.cloudFavoritesKey] = ["新收藏.md", "甲.md"]
+        // 连接通知到了，但主线程还没把工作区换成「连接中」。
+        device.iCloudSync?.onStateChanged?(.loading)
+        device.window.toggleFavorite("iCloud:甲.md")
+        XCTAssertTrue(kv.writtenKeys.isEmpty)
+        device.iCloudSync?.onStateChanged?(.available(documentsURL: env.containerDocs))
+        try await waitUntil { !device.store.isICloudContainerLoading && device.shared.favorites.contains("iCloud:新收藏.md") }
+        XCTAssertEqual(kv.arrayStorage[Self.cloudFavoritesKey], ["新收藏.md"])
+        XCTAssertFalse(device.shared.favorites.contains("iCloud:甲.md"))
+    }
+
+    func testConnectingEditsWaitOutAnUnavailableAccountToken() async throws {
+        let env = try makeEnv(cloud: ["甲.md": "甲"])
+        let kv = InMemoryCloudKVStore()
+        let token = Data("甲".utf8)
+        env.defaults.set(token, forKey: CloudPreferencesSync.confirmedAccountDefaultsKey)
+        env.defaults.set(["iCloud:甲.md"], forKey: Self.savedFavoritesKey)
+        kv.arrayStorage[Self.cloudFavoritesKey] = ["甲.md", "乙.md"]
+        final class Identity { var token: Data? }
+        let identity = Identity()
+        let device = makeDevice(env: env, container: ContainerBox(env.container), kv: kv, identity: { identity.token })
+        device.window.toggleFavorite("iCloud:甲.md")
+        try await waitUntil { device.store.isFile("iCloud:甲.md") }
+        XCTAssertTrue(kv.writtenKeys.isEmpty)
+        XCTAssertFalse(device.shared.favorites.contains("iCloud:甲.md"))
+        identity.token = token
+        device.iCloudSync?.refreshContainer()
+        try await waitUntil { device.shared.favorites.contains("iCloud:乙.md") }
+        XCTAssertEqual(kv.arrayStorage[Self.cloudFavoritesKey], ["乙.md"])
     }
 }

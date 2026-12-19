@@ -4,7 +4,7 @@
 
 // 同步的多设备假环境（R1b）：每个 Apple 账号一台「服务器」，每台设备一份 KVS 本机缓存加待上传队列。
 // 能注入延迟和乱序（上传、下载、通知分开由测试驱动）、超限（服务器和本机缓存都按键数拒新增）、换账号、缓存未加载、存储不可用。
-// 设备这一层照 App 的接线写（`SharedAppStore` 里同样调用 `FavoriteEntries` 的这几个函数），R2 以后并入统一的假实现。
+// 设备这一层照 App 的接线写（`SharedAppStore` 里同样调用 `FavoriteEntries` 的这几个函数）。
 
 import Foundation
 @testable import MarkdownCore
@@ -291,19 +291,6 @@ final class FakeDevice {
         let first = kvs.download()
         if refused { engine.handleExternalChange(.quotaViolation) }
         engine.handleExternalChange(first ? .initialSync : .serverChange)
-    }
-}
-
-/// 固定种子的随机数（SplitMix64），失败时打印种子能单独重放。
-struct SeededGenerator: RandomNumberGenerator {
-    private var state: UInt64
-    init(seed: UInt64) { state = seed }
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var z = state
-        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-        return z ^ (z >> 31)
     }
 }
 

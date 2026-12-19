@@ -443,14 +443,9 @@ final class PreferencesSyncRandomSequenceTests: XCTestCase {
 
     /// 默认跑 1000 组；`MDMDE_SYNC_SEQUENCES=n` 改组数，`MDMDE_SYNC_SEED=种子` 只重放这一组并打印每一步。
     func testRandomSequencesKeepTheInvariants() {
-        let environment = ProcessInfo.processInfo.environment
-        if let raw = environment["MDMDE_SYNC_SEED"], let seed = UInt64(raw) {
-            if let failure = Self.run(seed: seed, steps: 40, verbose: true) { XCTFail(failure) }
-            return
-        }
-        let count = Int(environment["MDMDE_SYNC_SEQUENCES"] ?? "") ?? 1000
-        for seed in 1...UInt64(max(1, count)) {
-            if let failure = Self.run(seed: seed, steps: 40) {
+        let seeds = SequenceRun.seeds("SYNC")
+        for seed in seeds {
+            if let failure = Self.run(seed: seed, steps: 40, verbose: seeds.lowerBound == seeds.upperBound) {
                 XCTFail(failure)
                 return
             }
@@ -468,7 +463,6 @@ final class PreferencesSyncRandomSequenceTests: XCTestCase {
         var userDeleted: [String: Set<String>] = [:]
         /// 这一步注入的故障直接毁掉了本机数据的位置（写坏本机收藏）：这一步不按第 1 条比它自己，云端和别的设备照样比。
         var resetLocations: Set<String> = []
-        var log: [String] = []
 
         func identity(_ account: String) -> Data { archivedIdentity(account) }
     }
@@ -490,18 +484,15 @@ final class PreferencesSyncRandomSequenceTests: XCTestCase {
             device.launch()
         }
 
+        let trace = SequenceRun(seed: seed, verbose: verbose)
         var previous = snapshot(world)
-        for step in 0..<steps {
-            let action = performRandomAction(world, rng: &rng)
-            world.log.append("\(step): \(action)")
-            if verbose { print("种子 \(seed) 第 \(step) 步：\(action)") }
-            if let violation = check(world, previous: previous) {
-                return "种子 \(seed) 第 \(step) 步违反不变量：\(violation)\n步骤：\n" + world.log.joined(separator: "\n")
-            }
+        for _ in 0..<steps {
+            trace.record(performRandomAction(world, rng: &rng))
+            if let violation = check(world, previous: previous) { return trace.failure(violation) }
             previous = snapshot(world)
         }
         if let violation = healAndCheckConvergence(world, previous: &previous) {
-            return "种子 \(seed) 收尾违反不变量：\(violation)\n步骤：\n" + world.log.joined(separator: "\n")
+            return trace.failure("收尾：" + violation)
         }
         return nil
     }

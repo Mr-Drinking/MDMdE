@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+import Foundation
+@testable import MarkdownCore
+
+/// 用整数毫秒排序。同一时刻按登记顺序，包括回调再登记的任务。
+@MainActor
+final class ManualSessionClock: SessionClock {
+    private struct Job {
+        let time: Int
+        let id: Int
+        let action: @MainActor () async -> Void
+    }
+
+    private var elapsed = 0
+    private var lastID = 0
+    private var jobs: [Job] = []
+    var now: Date { Date(timeIntervalSince1970: Double(elapsed) / 1000) }
+
+    func schedule(afterMilliseconds delay: Int, _ action: @escaping @MainActor () async -> Void) -> SessionTimer {
+        precondition(delay >= 0)
+        lastID += 1
+        let id = lastID
+        jobs.append(Job(time: elapsed + delay, id: id, action: action))
+        jobs.sort { ($0.time, $0.id) < ($1.time, $1.id) }
+        return SessionTimer { [weak self] in self?.jobs.removeAll { $0.id == id } }
+    }
+
+    func advance(by milliseconds: Int) async {
+        precondition(milliseconds >= 0)
+        let limit = elapsed + milliseconds
+        while let first = jobs.first, first.time <= limit {
+            jobs.removeFirst()
+            elapsed = first.time
+            await first.action()
+        }
+        elapsed = limit
+    }
+}
+
+/// 模拟协调器不回调。测试等到确实进了协调区再继续，不猜测任务何时开始。
+@MainActor
+final class CoordinationBarrier {
+    private var arrived = false
+    private var released = false
+    private var observers: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func waitForArrival() async {
+        if !arrived { await withCheckedContinuation { observers.append($0) } }
+    }
+
+    func enter() async {
+        arrived = true
+        observers.forEach { $0.resume() }
+        observers.removeAll()
+        if !released { await withCheckedContinuation { waiting.append($0) } }
+    }
+
+    func release() {
+        released = true
+        waiting.forEach { $0.resume() }
+        waiting.removeAll()
+    }
+}
+
+@MainActor
+final class MemoryFileSystem: SessionFileSystem {
+    enum Failure: Error {
+        case noSpace, permissionDenied, interrupted, missing, exists, cloudUnavailable, notDownloaded, nameTooLong
+    }
+
+    private struct Entry {
+        let data: Data
+        let date: Date
+        let placeholder: Bool
+    }
+
+    let clock: ManualSessionClock
+    private let caseSensitive: Bool
+    private var entries: [String: Entry] = [:]
+    private var barrier: CoordinationBarrier?
+    private var revision = 0
+    var cloudAvailable = true
+    var writeFailure: Failure?
+    var moveFailure: Failure?
+    var readFailure: Failure?
+    private(set) var interruptedBytes: Data?
+    private(set) var copies: [URL] = []
+    /// 每个事件一组送达时间，空组丢失，多个时间重复，跨组可乱序。
+    var deliveryDelays: [[Int]] = []
+    var onMove: ((URL, URL) -> Void)?
+    var onChange: ((URL) -> Void)?
+
+    init(caseSensitive: Bool = true, clock: ManualSessionClock = ManualSessionClock()) {
+        self.caseSensitive = caseSensitive
+        self.clock = clock
+    }
+
+    func suspendCoordination() -> CoordinationBarrier {
+        let next = CoordinationBarrier()
+        barrier = next
+        return next
+    }
+
+    func enqueueEvent(_ action: @escaping @MainActor () -> Void) {
+        let times = deliveryDelays.isEmpty ? [0] : deliveryDelays.removeFirst()
+        for delay in times { _ = clock.schedule(afterMilliseconds: delay) { action() } }
+    }
+
+    private func key(_ url: URL) -> String {
+        let path = url.standardizedFileURL.path.precomposedStringWithCanonicalMapping
+        return caseSensitive ? path : path.lowercased()
+    }
+
+    func sameFile(_ lhs: URL, _ rhs: URL) -> Bool { key(lhs) == key(rhs) }
+    func isSameOrDescendant(_ candidate: URL, of ancestor: URL) -> Bool {
+        sameFile(candidate, ancestor) || key(candidate).hasPrefix(key(ancestor) + "/")
+    }
+
+    func fileExists(at url: URL) -> Bool { entries[key(url)] != nil }
+    func text(at url: URL) -> String? { entries[key(url)].flatMap { String(data: $0.data, encoding: .utf8) } }
+
+    private func checkAccess(_ url: URL) throws {
+        if !cloudAvailable, key(url).hasPrefix("/cloud/") { throw Failure.cloudUnavailable }
+    }
+
+    private func entry(at url: URL) throws -> Entry {
+        try checkAccess(url)
+        if let readFailure { throw readFailure }
+        guard let entry = entries[key(url)] else { throw Failure.missing }
+        return entry
+    }
+
+    func modificationDate(at url: URL) -> Date? { try? entry(at: url).date }
+
+    func info(at url: URL) async throws -> SessionFileInfo {
+        await barrier?.enter()
+        let entry = try entry(at: url)
+        // 内存里直接比全部字节，不需要为测试引入摘要库。
+        return SessionFileInfo(modificationDate: entry.date, fingerprint: entry.placeholder ? nil : entry.data,
+                               isPlaceholder: entry.placeholder)
+    }
+
+    func read(at url: URL, version: Bool = false) async throws -> SessionFileContents {
+        await barrier?.enter()
+        let entry = try entry(at: url)
+        guard !entry.placeholder else { throw Failure.notDownloaded }
+        return SessionFileContents(data: entry.data, modDate: entry.date)
+    }
+
+    func install(_ text: String, at url: URL, placeholder: Bool = false) {
+        commit(Data(text.utf8), at: url, placeholder: placeholder)
+    }
+
+    private func commit(_ data: Data, at url: URL, placeholder: Bool = false) {
+        revision += 1
+        entries[key(url)] = Entry(data: data, date: Date(timeIntervalSince1970: Double(revision)), placeholder: placeholder)
+    }
+
+    private func checkWrite(_ data: Data, at url: URL) throws {
+        try checkAccess(url)
+        guard url.lastPathComponent.utf8.count <= 255 else { throw Failure.nameTooLong }
+        if let writeFailure {
+            if writeFailure == .interrupted { interruptedBytes = data.prefix(data.count / 2) }
+            throw writeFailure
+        }
+    }
+
+    func replace(_ data: Data, at url: URL, canWrite: () -> Bool = { true }) async throws {
+        await barrier?.enter()
+        guard canWrite() else { throw Failure.permissionDenied }
+        try checkWrite(data, at: url)
+        commit(data, at: url)
+        onChange?(url)
+    }
+
+    func writeCopy(_ data: Data, in folder: URL, base: String, ext: String, createDirectory: Bool) async throws -> String {
+        var name = base + ext
+        var suffix = 2
+        while entries.keys.contains(where: { $0.lowercased() == key(folder.appendingPathComponent(name)).lowercased() }) {
+            name = "\(base) \(suffix)\(ext)"
+            suffix += 1
+        }
+        let target = folder.appendingPathComponent(name)
+        await barrier?.enter()
+        guard !fileExists(at: target) else { throw Failure.exists }
+        try checkWrite(data, at: target)
+        commit(data, at: target)
+        copies.append(target)
+        return name
+    }
+
+    func move(from source: URL, to target: URL) async throws {
+        await barrier?.enter()
+        try checkAccess(source)
+        try checkAccess(target)
+        if let moveFailure { throw moveFailure }
+        guard let item = entries[key(source)] else { throw Failure.missing }
+        guard sameFile(source, target) || !fileExists(at: target) else { throw Failure.exists }
+        entries.removeValue(forKey: key(source))
+        entries[key(target)] = item
+        onMove?(source, target)
+    }
+}

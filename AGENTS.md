@@ -8,7 +8,7 @@ MDMdE（Mr. Drinking's Markdown Editor，中文区叫「斟酌」）：iOS / iPa
 ## 目录约定
 
 - `Packages/`：不依赖 UIKit 的纯逻辑，每个包都能用 `swift test` 在命令行验证。
-- `spikes/`：技术实验。每个实验的 README 开头是「要回答的问题」，做完把结论写进 `docs/decisions.md`。
+- `spikes/`：技术实验。每个实验的 README 开头是「要回答的问题」，做完把结论写进对应的 ADR（`docs/decisions/`，目录在 `docs/decisions.md`）。
   结论写完的实验就冻结（比如实验 05、07），不再修原型里的问题；正式工程另写，只挑能用的代码搬过去。
 - `docs/research/`：调研原始笔记，只读，查事实和来源用。
 - `samples/`：测试文档。改了样例要重跑依赖它的测试。
@@ -61,7 +61,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
    （GFL，法律上就是 LPPL 1.3c，声明里记作 `LPPL-1.3c`；2026-12-13 起，只限字体）。双许可的依赖选其中一项，在 ADR-009 写明选了哪项。
    `libgit2` 通过 `LINKING-EXCEPTION.md` 接入；它内含的 xdiff（`LGPL-2.1-or-later`）是唯一的 LGPL 例外，条件见 ADR-009。
    除此以外不引入第三方 GPL、LGPL、EPL 或仅 GPLv2 的代码（不把 bash、git 本体、GNU 工具或第三方 LGPL 库链接进 App）。
-   每引入或升级一个依赖，在 `docs/decisions.md` 记一笔，并重新生成第三方声明 `THIRD-PARTY-NOTICES.md`（构建脚本会检查有没有漏）。
+   每引入或升级一个依赖，在 ADR-009（`docs/decisions/009-license.md`）记一笔，并重新生成第三方声明 `THIRD-PARTY-NOTICES.md`（构建脚本会检查有没有漏）。
    App Store 上架只许官方 App；贡献者按 `CONTRIBUTING.md` 的贡献者条款（第 1.1 版）额外授权维护者，第三方代码不在其内。
    名称、App 图标及其他品牌素材不随 GPL 授权（`TRADEMARKS.md`），不要当成 GPL 代码处理；公开仓库默认不附带图标以保证可自由构建，正式品牌素材与源码隔离。
    正式工程的源文件头按 GPLv3 第 7 条加注 SPDX 标识（`GPL-3.0-only`）及指向 `LINKING-EXCEPTION.md`、`TRADEMARKS.md` 的说明。
@@ -83,6 +83,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
     改了 `spikes/03-language-service/src` 要重跑两套测试。
 11. **不确定就写下来。** 没验证过的东西标「未验证」，不要写成事实；实验结论和踩到的坑写回对应的 README。
 12. **界面文字用简体中文，代码注释用中文，标识符用英文。**界面文字不加中西文、数字之间的手动空格（盘古之白），间距交给系统排版。
+    口吻照系统 App：句子短，说「无法」「不可用」，说「更改」不说「改动」（ADR-007「界面用词」）。
 13. **优先用系统控件。** 系统更新时它们会自己变好；自绘的只有标签页。没有合适的系统控件时，先问这个功能是不是非做不可。
 14. **编辑器的功能按模块组织**（ADR-012）。一个功能一个模块，有明确的建立与拆除时机；文本视图、代理和控制器只做转发，
     模块之间直接调用方法。实验 01 把功能写在一个控制器里，那是原型的写法，不是范例。
@@ -94,6 +95,9 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
     （`git tag -a --cleanup=verbatim`），不用轻量标签；标签说明首行为版本摘要（如 `0.3.4（39）：发布 TestFlight`），
     空一行后同步写入该构建在 `scripts/testflight.mjs` 中对应的 `zh-Hans` 测试内容（加 `--cleanup=verbatim`
     防止 `# 更新说明` 等行被 `git tag` 当作注释删掉），再推送到远端。
+18. **文档只写现在有效的规则。** 改决定就改原文，被取代的当场删掉，不追加带日期的「补」；为什么改、改了哪些代码、
+    怎么验证的写进提交说明，历史靠 `git log -p`，不另建归档。同一个决定只存一处。一个文件要能一次读完（约一万五千字以内），
+    超过就按主题拆。写法见 `docs/decisions.md` 开头。
 
 ## 已知的坑
 

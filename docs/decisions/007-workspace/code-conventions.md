@@ -1,0 +1,40 @@
+# ADR-007 · 代码约定
+
+[返回ADR-007](README.md)
+
+这些是写法上的规矩，防的是「几份记录要手工保持一致、漏改一处编译器不提醒」。每个类型开头的注释里有更细的说明，以代码为准。
+
+## WorkspaceStore
+
+- 拆成核心文件加若干扩展文件（清单在`WorkspaceStore.swift`开头）。存储属性和所有会改状态的操作都在核心文件里，写入一律私有；扩展文件只读（`private(set)`）或看不到。
+- 扩展文件要改状态，调核心文件里起了名字的方法（如`managedRootFolderDidRename`、`managedRootFolderWasDeleted`）。不要为了让扩展文件能改而放开属性的写入；不可变的、只读的、不碰状态的函数可以放开。
+- 存进偏好的键留在用它的代码旁边，保持私有。附件设置的键只在`assetSettingsKey(origin:folderName:id:)`里拼。
+- **工作区列表和文件索引一起换**：`makeWorkspaceList`只算不改，新文件夹名在合成时就分配ID（`appDocumentsIDByName`、`iCloudDocumentsIDByName`），同一个文件夹算几遍都是同一个ID；后台扫描按这份列表出快照（`ScanSnapshot.workspaces`），`applyScanSnapshot`把列表和索引一起套上，中途又有改动这一轮作废。不要在别处给`workspaces`赋值；影响列表的东西变了，调`rescanAllWorkspacesAsync()`，等它回来再读。唯一的例外是卸载外部文件夹（安全作用域已放掉，马上从列表拿掉），理由写在那个函数里。
+- `SharedAppStore`不再拆（作者定）：iCloud云盘和偏好同步的函数几乎都改状态，搬到扩展文件就得放开成`internal`。
+
+## 外部文件夹的挂载表
+
+- `ExternalFolderMounts`私有地持有三份记录（存下来的书签、解析出的工作区记录、占着的安全作用域），入口只有`reload()`、`mount(…)`、`unmount(_:)`和交出一次访问的`beginAccess(to:)`。它不知道工作区列表和文件索引。`WorkspaceStore`里别处要影响它就加方法，不放开记录。
+- 安全作用域靠凭据配对：要长期占着一个地址就存`SecurityScopedFileAccess`，建的时候开始访问、释放的时候结束，不自己调开始和结束。系统调用经`SecurityScopeSystem`注入，正式用`.live`，测试用记账的`App/Tests/FolderAccessLedger.swift`。
+- 给挂载加分支，先在`ExternalFolderMountTests`里加用例，断言带上`ledger.activeFolders`和`ledger.violations`。
+- 挂载表里每一行都要有存下来的书签（见[open-and-workspaces.md](open-and-workspaces.md)）。
+- **未验证**：`reload()`在主线程逐个解析书签，外部文件夹多或在慢提供器上时挂载那一下会不会卡；每次重新解析都把所有外部文件夹的访问放掉再开，中间有一小段没占着。
+
+## iCloud的同步状态
+
+- `MarkdownCore.ICloudItemStatusTable`（值类型）收着扫描给的磁盘状态、实时元数据、正在下载的路径和文件夹的汇总，只经七个修改方法改，每个方法在同一步里重算汇总。`WorkspaceStore`用`private(set) var iCloudItems`持有。
+- 又有一种消息会影响同步状态（比如上传的经过），给状态表加方法，末尾调`rebuildFolderSummary()`，并加进`ICloudItemStatusTableTests.testSummaryMatchesFilesAfterAnySequenceOfChanges`的随机操作里。不要在`WorkspaceStore`里另存一份表。
+- 并发下载的去重是`InFlightDownloads`（类，留在App里）：同一路径的请求搭在进行中的那一次上，等待的人各自可取消，一个不剩才取消底层任务。`Observer`只对算数的那一次按固定先后发通知（成功或失败，然后结束），接通知的代码不要自己判断是不是被顶掉了。
+- 索引里的文件要按需下载，调`WorkspaceStore.ensureDownloaded`，不直接调注入的`downloadUbiquitousItem`：绕过去的下载状态表不知道，徽标不变，两个人也不会共用一次。
+- **未验证**：`iCloudItems`是一个被观察的属性，实时元数据每报一次，读过它的文件行都会重新求值。真机批量下载时文件面板卡的话先看这里（改法：拆成两个属性，或者让状态表自己是`@Observable`的类）。
+
+## 会话按窗口的状态
+
+- `DocumentSession`替每个窗口记的东西在一张表`windows: [UUID: WindowState]`里，一个窗口一份；窗口关了`releaseEditorController(for:)`整份丢掉。新加按窗口记的东西，加成`WindowState`的属性，不另开按`windowID`索引的集合。
+- 「最近用过的窗口」看`WindowState.editorAccessStamp`（每取一次编辑器加一），最大的那个就是。
+- Swift对类的属性做独占访问检查：一句话正在改`windows`时，不在这句话里调编辑器的方法或任何回调（它们会回来读写同一张表），先取到局部变量再调。整张表清空时先换成空表，旧表出了函数再销毁。会不会真的触发运行时错误没有实测，是按语言规则预防。
+
+## 其他
+
+- 被开着的文稿挡下时的错误类型是`FileOperationBlocked`（`.unsaved(path:reason:)`、`.moving`），原因复用`PendingUnsavedClose.Reason`，因此它不随App默认隔离（`nonisolated`）。
+- 等回答的请求、标签页里记的路径怎么跟着变，见[sessions-and-saving.md](sessions-and-saving.md)「等用户回答的请求」。

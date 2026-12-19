@@ -121,8 +121,9 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   `detach` 立即解绑路径，文件操作用会话池统一查询新旧地址和父目录。不要按同名路径放弃或复用断开稿（ADR-007）。
 - 关页时每次等待后复核会话、最新输入和各窗口的引用。注销窗口不能代替用户放弃断开稿。
   有同名替换或新建云端默认文件夹的提问时，按钮捕获当次请求，操作前复核目标身份或连接代次。
-- 文稿重载与脏状态统一用 `DocumentSaveSnapshot.sameText` 按 UTF-8 字节比较。个人收藏存成条目（位置、是不是文件夹、收藏时间，`MarkdownCore.FavoriteEntry`），
-  按收藏时间排；设置与收藏同步每项一个 KVS 键、基线存本机，共用 `MarkdownCore.ThreeWayMerge`，合并不等文件索引、不等容器接上（R1）。
+- 文稿重载与脏状态统一用 `DocumentSaveSnapshot.sameText` 按 UTF-8 字节比较。个人收藏存成条目（位置、是不是文件夹、收藏时间，iCloud 条目另记账号，
+  `MarkdownCore.FavoriteEntry`），按收藏时间排；设置与收藏同步每项一个 KVS 键，编排在 `MarkdownCore.PreferencesSyncEngine`，App 只做接线。
+  合并前查前提（账号、云端标记、本机读得出），基线只记读回一致的，先删后加、按全部键数核对上限；读不出不当成空（R1、R1b）。
 - 文件面板「导入文件…」和系统交来的单文件都走 `WorkspaceStore.receiveIncomingFile`。保留 `LSSupportsOpeningDocumentsInPlace = true`，
   已索引的文稿原地打开，其余导入默认新建位置。救稿副本统一用 `localCopyDestination`，始终留在本地。详见 ADR-007。
 - `textView(_:shouldChangeTextIn:replacementText:)`、`textView(_:editMenuForTextIn:suggestedActions:)` 和 `UITextView.selectedRange`

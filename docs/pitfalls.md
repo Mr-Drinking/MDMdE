@@ -309,9 +309,12 @@
   不要把「没收到它」等同于「云端状态未知」一直等下去：云端为空、本机又没写过任何键时可能根本不发（**未在真机验证**），关掉再打开同步时也不会再来。
   本机缓存里已有任何已知的键，或者这个账号以前确认过，都算确认；确认不了要有超时和出路（`CloudPreferencesSync`）。
 - `NSUbiquitousKeyValueStore` 换了 Apple 账号（`AccountChange`）以后，缓存里已经是另一个账号的数据：处理函数里必须立刻返回，
-  不能接着往下读键或写键。三方合并的基线这时要清掉（R1），本机旧账号的 iCloud 收藏也一起清掉，两样要一起清：
-  只清基线、留着旧条目，下一次合并按并集会把旧账号的收藏写进新账号；只清条目、留着基线，会被当成删除写上去。
-  iCloud 云盘的身份变化（`NSUbiquityIdentityDidChange`）和 KVS 的 `AccountChange` 先后不定，两边都清。
+  不能接着往下读键或写键。iCloud 云盘的身份变化（`NSUbiquityIdentityDidChange`）和 KVS 的 `AccountChange` 先后不定，
+  App 也可能是在没运行时换的号：不能靠信号先后，也不能靠「清掉基线就安全」（R1 这样做，清了基线以后的那次合并按并集，
+  把旧账号的收藏写进了新账号）。R1b 的做法是每次合并前核对账号标识和 KVS 里的云端标记，条目记所属账号，启动时先认账号再合并。
+- `NSUbiquitousKeyValueStore` 读不到某个键，可能是缓存还没加载、同步失败，也可能是写入超额被拒，不一定是别的设备删了。
+  三方合并里「基线有、云端没有」就是删除，所以基线只记写完读回一致的键；读不到云端标记时不合并（R1b）。
+  超额按头文件说是 `set` 时就不加入存储（**未在真机验证**），服务器那头拒了以后本机缓存还留不留那个键也没验证。
 - `NSUbiquitousKeyValueStore` 用 `removeObject(forKey:)` 删掉的键，离线过的设备回来能不能收到：头文件只说值变了会通知、
   带上变了的键，没写删除（**未在真机验证**，收藏取消收藏靠它）。不可靠就改成删除标记：值里写 `removed`，过一段时间再清。
 - 测试目标没开 Approachable Concurrency（`project.yml` 只给它设了 Swift 6）：在测试里写 `await session.document.revert(toContentsOf:)` 报

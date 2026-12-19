@@ -693,10 +693,7 @@ extension WindowModel {
         func nextToFlush() -> DocumentSession? {
             let closing = outcome().tabIDs
             let documents = Set(tabs.filter { closing.contains($0.id) }.compactMap { existingSession(for: $0)?.id })
-            return documents.compactMap { sessions.session(id: $0) }.filter { session in
-                !session.isClosed && session.needsAttentionBeforeLeaving
-                    && !isDocumentReferencedOutside(session.id, excludingTabIDs: closing)
-            }.min { $0.logicalPath < $1.logicalPath }
+            return sessions.nextToFlush(documents) { isDocumentReferencedOutside($0, excludingTabIDs: closing) }
         }
         guard nextToFlush() != nil else {
             close(outcome())
@@ -816,25 +813,21 @@ extension WindowModel {
 
     private func settleRemedy(_ request: PendingUnsavedClose, session: DocumentSession, keepCopy: Bool) async -> Bool {
         let id = session.id
-        func stillRequested() -> Bool {
-            canContinueOpening(request.destination) && sessions.session(id: id) === session && tabs.contains {
-                request.tabIDs.contains($0.id) && $0.documentPath == request.path && sessionIDByTab[$0.id] == id
+        return await sessions.settleRemedy(
+            session, revision: request.mutationRevision, reason: request.reason, keepCopy: keepCopy,
+            stillRequested: {
+                canContinueOpening(request.destination) && tabs.contains {
+                    request.tabIDs.contains($0.id) && $0.documentPath == request.path && sessionIDByTab[$0.id] == id
+                }
+            },
+            saveCopy: { await saveLocalCopy(of: session, beforeLeaving: true) },
+            referencedOutside: { isDocumentReferencedOutside(id, excludingTabIDs: request.tabIDs) },
+            willDiscard: {
+                for tabID in request.tabIDs where sessionIDByTab[tabID] == id {
+                    discardedCloseBindings[tabID] = id
+                }
             }
-        }
-        guard stillRequested() else { return false }
-        // 问完之后或副本写入期间又变过的字，不在这次放弃范围内，交给重试重新判断。
-        guard session.mutationRevision == request.mutationRevision, session.needsAttentionBeforeLeaving,
-              session.unsavedCloseReason == request.reason else { return true }
-        if keepCopy, !(await saveLocalCopy(of: session, beforeLeaving: true)) { return false }
-        guard stillRequested() else { return false }
-        guard session.mutationRevision == request.mutationRevision else { return true }
-        if !isDocumentReferencedOutside(id, excludingTabIDs: request.tabIDs) {
-            for tabID in request.tabIDs where sessionIDByTab[tabID] == id {
-                discardedCloseBindings[tabID] = id
-            }
-            await sessions.discardAndRemove(id: id)
-        }
-        return true
+        )
     }
 
     private func recordClosed(_ tab: BrowserTab) {

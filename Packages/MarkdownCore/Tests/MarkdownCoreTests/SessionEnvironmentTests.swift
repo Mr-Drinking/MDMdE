@@ -27,8 +27,7 @@ final class SessionEnvironmentTests: XCTestCase {
         XCTAssertEqual(files.interruptedBytes, Data("新版本".utf8).prefix(4))
         files.writeFailure = nil
         let barrier = files.suspendCoordination()
-        let task = Task { try await files.replace(Data("新版本".utf8), at: url) }
-        await barrier.waitForArrival()
+        let task = try await barrier.start { try await files.replace(Data("新版本".utf8), at: self.url) }
         XCTAssertEqual(files.text(at: url), "上一版")
         barrier.release()
         try await task.value
@@ -121,5 +120,17 @@ final class SessionEnvironmentTests: XCTestCase {
         XCTAssertTrue(message.contains("0: 甲\n1: 乙"))
         XCTAssertEqual(SequenceRun.seeds("SESSION", environment: ["MDMDE_SESSION_SEED": "123"]), 123...123)
         XCTAssertEqual(SequenceRun.seeds("SESSION", environment: [:]), 1...1000)
+    }
+}
+
+extension SessionEnvironmentTests {
+    func testSkippedCoordinationFailsWithoutWaitingForever() async {
+        let barrier = MemoryFileSystem().suspendCoordination()
+        do {
+            _ = try await barrier.start { false }
+            XCTFail("没有进协调区的操作不能当成已挂起")
+        } catch {
+            XCTAssertTrue(error is CoordinationBarrier.NotReached)
+        }
     }
 }

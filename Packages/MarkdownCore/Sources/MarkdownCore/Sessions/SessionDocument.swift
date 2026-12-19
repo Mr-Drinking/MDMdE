@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+import Foundation
+
+public typealias SessionID = UUID
+
+public struct SavedViewportSnapshot: Codable, Equatable, Sendable {
+    public var caretOffset: Int
+    public var scrollY: Double
+
+    public init(caretOffset: Int, scrollY: Double) {
+        self.caretOffset = caretOffset
+        self.scrollY = scrollY
+    }
+}
+
+public struct ExternalDocumentMove: Equatable, Sendable {
+    public let sessionID: SessionID
+    public let newURL: URL
+    public let sequence: UInt64
+
+    public init(sessionID: SessionID, newURL: URL, sequence: UInt64) {
+        self.sessionID = sessionID
+        self.newURL = newURL
+        self.sequence = sequence
+    }
+}
+
+public struct DecodedDocumentText: Sendable {
+    public let text: String
+    public let report: NormalizationReport
+    public let legacyEncodingName: String?
+    public let isLossyOrLegacy: Bool
+
+    public init(text: String, report: NormalizationReport, legacyEncodingName: String?, isLossyOrLegacy: Bool) {
+        self.text = text
+        self.report = report
+        self.legacyEncodingName = legacyEncodingName
+        self.isLossyOrLegacy = isLossyOrLegacy
+    }
+}
+
+public enum UnsavedCloseReason: Equatable, Sendable {
+    /// 改动存不进原件（原件暂时用不了、没有权限、磁盘满）。
+    case saveFailed
+    /// 这篇文稿有冲突还没处理。`hasLocalChanges` 为假时本机没有要保住的改动，可以直接离开，各个版本都留在磁盘上。
+    case conflict(hasLocalChanges: Bool)
+    /// 原件已在别处被删除或移出了工作区，改动存不回去。
+    case deletedRemotely
+    /// 有没存的改动时 iCloud 用不了了，改动存不回去；之后 iCloud 恢复也不再写回原件（修复重构计划 3E-6 第 1 件）。
+    case iCloudUnavailable
+}
+
+/// 每篇原件独有的读写、改动标记和呈现者回调。保存仍由系统文稿控制快照和落盘时机。
+@MainActor
+public protocol SessionDocument: SessionFileEvents {
+    var fileURL: URL { get }
+    var text: String { get }
+    var isMarkdown: Bool { get set }
+    var isWriteBlocked: Bool { get set }
+    var hasEditDeferredByMove: Bool { get }
+    var hasUnsavedChanges: Bool { get }
+    var isOriginalClosed: Bool { get }
+    var inConflict: Bool { get }
+    var hasConflictVersions: Bool { get }
+    var isLossyOrLegacy: Bool { get }
+    var detectedLegacyEncodingName: String? { get }
+    var fileModificationDate: Date? { get set }
+    var lastWrittenModificationDate: Date? { get }
+    var lastSavedContents: (text: DocumentSaveSnapshot, legacyEncodingName: String?) { get }
+    var textProvider: (() -> String)? { get set }
+    var onExternalReload: ((DecodedDocumentText) -> Void)? { get set }
+    var onSaveRefused: (() -> Void)? { get set }
+    var onEditingDisabledChanged: ((Bool) -> Void)? { get set }
+    var onDidSaveToDisk: (() -> Void)? { get set }
+    func noteUserEdit()
+    func lockWritesPermanently()
+    func clearChanges()
+    func decode(_ data: Data) -> DecodedDocumentText
+    func acceptDiskContents(_ decoded: DecodedDocumentText)
+    func openOriginal() async -> Bool
+    func saveOriginal() async -> Bool
+    func revertOriginal() async -> Bool
+    func closeOriginal() async -> Bool
+}

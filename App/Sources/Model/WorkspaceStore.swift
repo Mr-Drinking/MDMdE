@@ -88,13 +88,14 @@ final class WorkspaceStore {
     var isICloudContainerAvailable: Bool { iCloudState.isAvailable }
     var isICloudContainerLoading: Bool { iCloudState.isLoading }
 
-    static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn"]
+    static let markdownExtensions = DocumentSessionCore.markdownExtensions
     static let plainTextExtensions: Set<String> = [
         "txt", "text", "json", "yaml", "yml", "toml", "xml", "html", "htm", "css", "js", "ts",
         "swift", "py", "sh", "zsh", "csv", "tsv", "tex", "org", "rst",
     ]
 
-    /// 注入的三个磁盘操作（移到「最近删除」、下载云端文件、回收本机副本），测试里换掉。
+    /// 注入的磁盘操作，测试里换掉。
+    let sessionFiles: any SessionFileSystem
     let trashItem: @Sendable (URL) throws -> Void
     let downloadUbiquitousItem: @Sendable (URL, URL?, Bool) async throws -> URL
     let evictICloudDirectory: @Sendable (URL) -> Void
@@ -113,10 +114,12 @@ final class WorkspaceStore {
         evictICloudDirectory: @escaping @Sendable (URL) -> Void = { directory in
             ICloudSyncService.evictDownloadedItems(in: directory)
         },
+        sessionFiles: any SessionFileSystem = CoordinatedSessionFiles(),
         securityScope: SecurityScopeSystem = .live
     ) {
         let localDeviceName = localDevicePrefix ?? UIDevice.current.model
         self.localDevicePrefix = localDeviceName
+        self.sessionFiles = sessionFiles
         self.trashItem = trashItem
         if let downloadUbiquitousItem {
             self.downloadUbiquitousItem = { logicalURL, placeholderURL, _ in

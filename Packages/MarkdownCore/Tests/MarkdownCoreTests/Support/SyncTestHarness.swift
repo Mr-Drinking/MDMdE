@@ -145,6 +145,8 @@ final class FakeDevice {
     static let lastIdentityKey = "test.lastIdentity"
 
     let name: String
+    /// 同一设备的文件系统和假时钟供跨服务时序测试使用，纯同步测试按需创建。
+    @MainActor lazy var files = MemoryFileSystem()
     let defaults = MemoryDefaults()
     let kvs: FakeKVS
     let limits: PreferencesSyncEngine.Limits

@@ -43,26 +43,34 @@ final class ManualSessionClock: SessionClock {
 /// 模拟协调器不回调。测试等到确实进了协调区再继续，不猜测任务何时开始。
 @MainActor
 final class CoordinationBarrier {
-    private var arrived = false
-    private var released = false
-    private var observers: [CheckedContinuation<Void, Never>] = []
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    struct NotReached: Error {}
 
-    func waitForArrival() async {
-        if !arrived { await withCheckedContinuation { observers.append($0) } }
+    private var observer: CheckedContinuation<Void, Error>?
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    /// 只挂起下一次协调，别的文稿仍能写。若回归使流程提前返回，测试直接报错。
+    func start<T: Sendable>(_ action: @escaping @MainActor () async throws -> T) async throws -> Task<T, Error> {
+        let task = Task {
+            defer {
+                observer?.resume(throwing: NotReached())
+                observer = nil
+            }
+            return try await action()
+        }
+        try await withCheckedThrowingContinuation { observer = $0 }
+        return task
     }
 
     func enter() async {
-        arrived = true
-        observers.forEach { $0.resume() }
-        observers.removeAll()
-        if !released { await withCheckedContinuation { waiting.append($0) } }
+        guard let observer else { return }
+        self.observer = nil
+        observer.resume()
+        await withCheckedContinuation { waiting = $0 }
     }
 
     func release() {
-        released = true
-        waiting.forEach { $0.resume() }
-        waiting.removeAll()
+        waiting?.resume()
+        waiting = nil
     }
 }
 
@@ -91,8 +99,9 @@ final class MemoryFileSystem: SessionFileSystem {
     private(set) var copies: [URL] = []
     /// 每个事件一组送达时间，空组丢失，多个时间重复，跨组可乱序。
     var deliveryDelays: [[Int]] = []
-    var onMove: ((URL, URL) -> Void)?
-    var onChange: ((URL) -> Void)?
+    var moveObservers: [(URL, URL) -> Void] = []
+    var changeObservers: [(URL) -> Void] = []
+    var deletionObservers: [(URL) -> Void] = []
 
     init(caseSensitive: Bool = true, clock: ManualSessionClock = ManualSessionClock()) {
         self.caseSensitive = caseSensitive
@@ -174,7 +183,7 @@ final class MemoryFileSystem: SessionFileSystem {
         guard canWrite() else { throw Failure.permissionDenied }
         try checkWrite(data, at: url)
         commit(data, at: url)
-        onChange?(url)
+        for observer in changeObservers { observer(url) }
     }
 
     func writeCopy(_ data: Data, in folder: URL, base: String, ext: String, createDirectory: Bool) async throws -> String {
@@ -193,6 +202,12 @@ final class MemoryFileSystem: SessionFileSystem {
         return name
     }
 
+    func deleteExternally(at url: URL) throws {
+        try checkAccess(url)
+        guard entries.removeValue(forKey: key(url)) != nil else { throw Failure.missing }
+        for observer in deletionObservers { observer(url) }
+    }
+
     func move(from source: URL, to target: URL) async throws {
         await barrier?.enter()
         try checkAccess(source)
@@ -202,6 +217,28 @@ final class MemoryFileSystem: SessionFileSystem {
         guard sameFile(source, target) || !fileExists(at: target) else { throw Failure.exists }
         entries.removeValue(forKey: key(source))
         entries[key(target)] = item
-        onMove?(source, target)
+        for observer in moveObservers { observer(source, target) }
+    }
+}
+
+/// 给会话池提供与App相同的两类查询。重扫之前，目标即使还不在索引里也能推得物理地址。
+extension MemoryFileSystem: SessionWorkspace {
+    func candidateFileAddress(for path: String) -> URL? {
+        if path.hasPrefix("iCloud:") { return URL(fileURLWithPath: "/cloud/" + path.dropFirst(7)) }
+        return URL(fileURLWithPath: "/local/" + path)
+    }
+
+    func url(for path: String) -> URL? {
+        guard let address = candidateFileAddress(for: path), fileExists(at: address) else { return nil }
+        return address
+    }
+
+    func hasPhysicalEntry(at path: String) -> Bool { url(for: path) != nil }
+
+    func existingLogicalPath(forFileURL url: URL, incoming: Bool) -> String? {
+        guard fileExists(at: url) else { return nil }
+        if url.path.hasPrefix("/local/") { return String(url.path.dropFirst(7)) }
+        if url.path.hasPrefix("/cloud/") { return "iCloud:" + url.path.dropFirst(7) }
+        return nil
     }
 }

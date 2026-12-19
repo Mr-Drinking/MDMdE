@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+import Foundation
+@testable import MarkdownCore
+
+/// 代替系统文稿，只实现读写、改动标记、呈现者回调。协调等待期间允许新的输入。
+@MainActor
+final class MemoryDocument: SessionDocument {
+    let files: MemoryFileSystem
+    private(set) var fileURL: URL
+    var text = ""
+    var isMarkdown = false
+    var isOriginalClosed = true
+    var inConflict = false
+    var hasConflictVersions = false
+    var isLossyOrLegacy = false
+    var detectedLegacyEncodingName: String?
+    var fileModificationDate: Date?
+    var lastWrittenModificationDate: Date?
+    var lastSavedContents = (text: DocumentSaveSnapshot(loadedText: ""), legacyEncodingName: String?.none)
+    var textProvider: (() -> String)?
+    var onExternalReload: ((DecodedDocumentText) -> Void)?
+    var onSaveRefused: (() -> Void)?
+    var onEditingDisabledChanged: ((Bool) -> Void)?
+    var onDidSaveToDisk: (() -> Void)?
+    var onPresentedItemDidChange: (() -> Void)?
+    var onPresentedItemDidMove: ((URL, UInt64) -> Void)?
+    var onPresentedItemWillBeDeleted: (() -> Void)?
+    var latestPresentedMove: UInt64 = 0
+    private var confirmed: UInt64 = 0
+    private var permanent = false
+    private var blocked = false
+    private var edits = 0
+    private var savedEdits = 0
+    var hasUnsavedChanges: Bool { edits != savedEdits }
+    var hasEditDeferredByMove = false
+    var isWriteBlocked: Bool {
+        get { permanent || blocked || latestPresentedMove != confirmed }
+        set { blocked = newValue }
+    }
+
+    init(fileURL: URL, files: MemoryFileSystem) {
+        self.fileURL = fileURL
+        self.files = files
+        files.moveObservers.append { [weak self] source, target in
+            guard let self, !isOriginalClosed, self.files.sameFile(self.fileURL, source) else { return }
+            latestPresentedMove += 1
+            self.fileURL = target
+            let sequence = latestPresentedMove
+            self.files.enqueueEvent { [weak self] in
+                guard let self, self.latestPresentedMove == sequence else { return }
+                self.onPresentedItemDidMove?(target, sequence)
+            }
+        }
+        files.deletionObservers.append { [weak self] url in
+            guard let self, !isOriginalClosed, self.files.sameFile(self.fileURL, url) else { return }
+            lockWritesPermanently()
+            self.files.enqueueEvent { [weak self] in self?.onPresentedItemWillBeDeleted?() }
+        }
+        files.changeObservers.append { [weak self] url in
+            guard let self, !isOriginalClosed, self.files.sameFile(self.fileURL, url) else { return }
+            self.files.enqueueEvent { [weak self] in self?.onPresentedItemDidChange?() }
+        }
+    }
+
+    func confirmMove(_ sequence: UInt64) {
+        if sequence == latestPresentedMove { confirmed = sequence }
+        if hasEditDeferredByMove && !isWriteBlocked {
+            hasEditDeferredByMove = false
+            noteUserEdit()
+        }
+    }
+
+    func noteUserEdit() {
+        if !isWriteBlocked { edits += 1 }
+        else if !permanent && !blocked { hasEditDeferredByMove = true }
+    }
+
+    func lockWritesPermanently() { permanent = true }
+    func clearChanges() { savedEdits = edits }
+
+    func decode(_ data: Data) -> DecodedDocumentText {
+        let value = TextNormalizer.decodeUTF8(data)
+        return DecodedDocumentText(
+            text: value?.text ?? String(decoding: data, as: UTF8.self), report: value?.report ?? NormalizationReport(),
+            legacyEncodingName: value == nil ? "未知" : nil, isLossyOrLegacy: value == nil
+        )
+    }
+
+    func acceptDiskContents(_ decoded: DecodedDocumentText) {
+        text = decoded.text
+        isLossyOrLegacy = decoded.isLossyOrLegacy
+        detectedLegacyEncodingName = decoded.legacyEncodingName
+        lastSavedContents = (DocumentSaveSnapshot(loadedText: decoded.text), detectedLegacyEncodingName)
+    }
+
+    func openOriginal() async -> Bool {
+        guard let disk = try? await files.read(at: fileURL) else { return false }
+        isOriginalClosed = false
+        fileModificationDate = disk.modDate
+        acceptDiskContents(decode(disk.data))
+        return true
+    }
+
+    func saveOriginal() async -> Bool {
+        guard !isOriginalClosed, !isWriteBlocked, let text = textProvider?() else { return false }
+        let copy = DocumentSaveSnapshot(editorText: text, isMarkdown: isMarkdown)
+        let revision = edits
+        do {
+            try await files.replace(Data(copy.diskText.utf8), at: fileURL) { !self.isWriteBlocked && !self.isOriginalClosed }
+        } catch { return false }
+        savedEdits = revision
+        lastSavedContents = (copy, nil)
+        lastWrittenModificationDate = files.modificationDate(at: fileURL)
+        onDidSaveToDisk?()
+        return true
+    }
+
+    func revertOriginal() async -> Bool {
+        guard let disk = try? await files.read(at: fileURL) else { return false }
+        onExternalReload?(decode(disk.data))
+        return true
+    }
+
+    func closeOriginal() async -> Bool {
+        isOriginalClosed = true
+        return true
+    }
+}

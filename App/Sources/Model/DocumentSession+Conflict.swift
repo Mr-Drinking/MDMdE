@@ -5,8 +5,7 @@
 // 文稿会话的冲突处理（ADR-007）：
 //   · 三个入口：重新载入磁盘版本、保留本机版本、选用某个冲突版本；
 //   · 动任何一版之前，先把会被盖掉的版本（磁盘正本、本机没保存的改动、其他冲突版本）另存成冲突副本；
-//   · 这里只有流程和读写文件。会话的状态都存在 DocumentSession.swift 里，由那边「冲突处理用到的会话状态」一节的方法改；
-//     这个文件直接写的存储属性只有冲突标记 `hasExternalConflict`（保留本机版本时先放开写盘，存不进去再锁回去）。
+//   · 会话状态和冲突副本的选择、去重、保存由MarkdownCore.DocumentSessionCore负责。这里接入系统版本和协调替换。
 
 import Foundation
 import MarkdownCore
@@ -25,7 +24,7 @@ extension DocumentSession {
         let snapshotVersions = document.unresolvedConflictVersions()
         let localUnsavedData = unsavedLocalDataForBackup
         guard await saveConflictBackups(
-            for: snapshotVersions,
+            for: copySources(snapshotVersions),
             excludingContents: [decoded.text],
             extraDiskData: nil,
             extraLocalData: localUnsavedData
@@ -59,13 +58,13 @@ extension DocumentSession {
         let localText = latestTextSnapshot()
         let diskResult = await coordinatedReadDataWithModDate()
         // 若磁盘正本仍在但读取失败，绝不跳过备份直接覆盖
-        if diskResult == nil, FileManager.default.fileExists(atPath: document.fileURL.path) {
+        if diskResult == nil, files.fileExists(at: document.fileURL) {
             notifyShowToast("无法读取磁盘上的版本，请稍后重试。")
             return
         }
         let snapshotVersions = document.unresolvedConflictVersions()
         guard await saveConflictBackups(
-            for: snapshotVersions,
+            for: copySources(snapshotVersions),
             excludingContents: [localText],
             extraDiskData: diskResult?.data
         ) else {
@@ -112,14 +111,14 @@ extension DocumentSession {
         let snapshotVersions = document.unresolvedConflictVersions()
         let otherVersions = snapshotVersions.filter { $0.url.standardizedFileURL != versionURL.standardizedFileURL }
         let diskResult = await coordinatedReadDataWithModDate()
-        if diskResult == nil, FileManager.default.fileExists(atPath: document.fileURL.path) {
+        if diskResult == nil, files.fileExists(at: document.fileURL) {
             notifyShowToast("无法读取磁盘上的版本，请稍后重试。")
             return
         }
         let localUnsavedData = unsavedLocalDataForBackup
 
         guard await saveConflictBackups(
-            for: otherVersions,
+            for: copySources(otherVersions),
             excludingContents: [chosenDecoded.text],
             extraDiskData: diskResult?.data,
             extraLocalData: localUnsavedData
@@ -212,61 +211,7 @@ extension DocumentSession {
         }.value
     }
 
-    /// 删除任何冲突版本前，将与最终内容不同的磁盘正本、本地未保存版本及全部 `NSFileVersion` 逐个另存为冲突副本（同内容自动去重）。
-    private func saveConflictBackups(
-        for versions: [NSFileVersion],
-        excludingContents winningTexts: Set<String>,
-        extraDiskData: Data?,
-        extraLocalData: Data? = nil
-    ) async -> Bool {
-        struct BackupPayload: Sendable {
-            let label: String
-            let data: Data
-        }
-        var seenTexts = winningTexts
-        var payloads: [BackupPayload] = []
-
-        func appendIfDistinct(data: Data, label: String) {
-            let decodedText = MarkdownDocument.decodeText(from: data).text
-            guard seenTexts.insert(decodedText).inserted else { return }
-            payloads.append(BackupPayload(label: label, data: data))
-        }
-
-        if let extraDiskData {
-            appendIfDistinct(data: extraDiskData, label: "磁盘版本")
-        }
-        if let extraLocalData {
-            appendIfDistinct(data: extraLocalData, label: "本机未保存")
-        }
-        for version in versions {
-            guard let data = await coordinatedReadData(at: version.url) else {
-                return false
-            }
-            let device = version.localizedNameOfSavingComputer?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let label = (device?.isEmpty == false) ? device! : "冲突版本"
-            appendIfDistinct(data: data, label: label)
-        }
-
-        guard !payloads.isEmpty else { return true }
-
-        let items = payloads.map { (label: $0.label, data: $0.data) }
-        let url = document.fileURL
-        return await Task.detached(priority: .userInitiated) { [items, url] in
-            let dir = url.deletingLastPathComponent()
-            let rawStem = url.deletingPathExtension().lastPathComponent
-            let ext = url.pathExtension.isEmpty ? "" : ".\(url.pathExtension)"
-            let stamp = FileNameTimestamp.compact(Date())
-            for item in items {
-                let baseName = BackupFileName.conflictCopy(stem: rawStem, label: item.label, stamp: stamp, ext: ext)
-                let backupURL = dir.appending(path: WorkspaceStore.uniqueFileName(in: dir, base: baseName, ext: ext))
-                var coordError: NSError?
-                var saved = false
-                NSFileCoordinator().coordinate(writingItemAt: backupURL, options: .forReplacing, error: &coordError) { coordinated in
-                    saved = (try? item.data.write(to: coordinated, options: .withoutOverwriting)) != nil
-                }
-                guard saved && coordError == nil else { return false }
-            }
-            return true
-        }.value
+    private func copySources(_ versions: [NSFileVersion]) -> [ConflictCopySource] {
+        versions.map { ConflictCopySource(url: $0.url, device: $0.localizedNameOfSavingComputer) }
     }
 }

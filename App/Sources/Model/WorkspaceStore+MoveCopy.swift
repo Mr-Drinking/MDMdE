@@ -325,7 +325,7 @@ extension WorkspaceStore {
                             existingDisplayName: existingName,
                             destination: targetURL,
                             from: srcURL,
-                            transfer: Self.coordinatedMoveItem
+                            transfer: sessionFiles.move
                         )
                         replacedPaths.append(conflictTargetPath)
                         mapping[path] = "\(destFolder)/\(name)"
@@ -335,11 +335,11 @@ extension WorkspaceStore {
                         let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
                         let uniqueName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
                         let uniqueTarget = destURL.appending(path: uniqueName)
-                        try await Self.coordinatedMoveItem(from: srcURL, to: uniqueTarget)
+                        try await sessionFiles.move(from: srcURL, to: uniqueTarget)
                         mapping[path] = "\(destFolder)/\(uniqueName)"
                     }
                 } else {
-                    try await Self.coordinatedMoveItem(from: srcURL, to: targetURL)
+                    try await sessionFiles.move(from: srcURL, to: targetURL)
                     mapping[path] = "\(destFolder)/\(name)"
                 }
             } catch {
@@ -569,7 +569,7 @@ extension WorkspaceStore {
                 let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
                 let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext, excluding: excludedDirNames)
                 let targetURL = destURL.appending(path: targetName)
-                try await Self.coordinatedMoveItem(from: srcURL, to: targetURL)
+                try await sessionFiles.move(from: srcURL, to: targetURL)
                 movedURLs.append((path, targetURL, isDir))
             } catch {
                 failure = error
@@ -617,7 +617,7 @@ extension WorkspaceStore {
                 let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
                 let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext, excluding: excludedDirNames)
                 let targetURL = destURL.appending(path: targetName)
-                try await Self.coordinatedMoveItem(from: srcURL, to: targetURL)
+                try await sessionFiles.move(from: srcURL, to: targetURL)
                 movedURLs.append((path, targetURL, isDir))
             } catch {
                 failure = error

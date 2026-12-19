@@ -84,8 +84,7 @@ extension WorkspaceStore {
     }
 
     static func isMarkdownFile(_ path: String) -> Bool {
-        let ext = (WorkspacePath.name(of: path) as NSString).pathExtension.lowercased()
-        return markdownExtensions.contains(ext)
+        DocumentSessionCore.isMarkdownFile(path)
     }
 
     func isMarkdownFile(_ path: String) -> Bool {

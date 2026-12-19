@@ -1006,13 +1006,14 @@ final class SharedAppStore {
             recoveringDrafts.remove(id)
             pruneAllUnusedSessions()
         }
-        guard let draft = sessions.detachedDraftNeedingCopy(id), !isShowingDraft(id) else { return }
         let destination = store.localCopyDestination
-        if let name = await draft.saveCopyOfCurrentText(into: destination.folder) {
+        let needsWindow = await sessions.recoverDraftAfterDisconnect(
+            id, into: destination.folder, isShowing: { isShowingDraft(id) }
+        ) { name in
             await store.rescanAllWorkspacesAsync()
             activeWindowForIncomingURL()?.showToast("已将“\(name)”保存到“\(destination.name)”。")
         }
-        guard sessions.detachedDraftNeedingCopy(id) != nil, !isShowingDraft(id) else { return }
+        guard needsWindow else { return }
         draftsWaitingForWindow.insert(id)
         if let win = activeWindowForIncomingURL() { restoreUncopiedDrafts(in: win) }
     }

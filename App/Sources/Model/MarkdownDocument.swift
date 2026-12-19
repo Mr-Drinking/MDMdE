@@ -399,12 +399,7 @@ final class MarkdownDocument: UIDocument {
 
     // MARK: - 严格无损解码：严格 UTF-8 优先，失败再按非有损 GB 18030 / Big5 / UTF-16 探测（ADR-007）
 
-    nonisolated struct DecodedTextResult: Sendable {
-        let text: String
-        let report: NormalizationReport
-        let legacyEncodingName: String?
-        let isLossyOrLegacy: Bool
-    }
+    typealias DecodedTextResult = DecodedDocumentText
 
     /// 纯函数，任何线程都能调用（全文搜索在后台任务里用它解码磁盘上的文稿）。
     nonisolated static func decodeText(from data: Data) -> DecodedTextResult {
@@ -467,4 +462,16 @@ final class MarkdownDocument: UIDocument {
         }
         return (raw, NormalizationReport())
     }
+}
+
+extension MarkdownDocument: SessionDocument {
+    var isOriginalClosed: Bool { documentState.contains(.closed) }
+    var inConflict: Bool { documentState.contains(.inConflict) }
+    var hasConflictVersions: Bool { !unresolvedConflictVersions().isEmpty }
+    func clearChanges() { updateChangeCount(.cleared) }
+    func decode(_ data: Data) -> DecodedDocumentText { Self.decodeText(from: data) }
+    func openOriginal() async -> Bool { await open() }
+    func saveOriginal() async -> Bool { await save(to: fileURL, for: .forOverwriting) }
+    func revertOriginal() async -> Bool { await revert(toContentsOf: fileURL) }
+    func closeOriginal() async -> Bool { await close() }
 }

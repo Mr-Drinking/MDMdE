@@ -190,18 +190,7 @@ struct PendingMissingLink: Identifiable, Equatable {
 /// 关标签页或切走文稿时这一篇离不开（改动存不进原件、有冲突没处理、原件已在别处被删、iCloud 用不了）：
 /// 问另存一份、放弃改动（没有改动时是直接离开）还是取消。补救框上的文字按原因取（`UnsavedCloseWording`）。
 struct PendingUnsavedClose: Identifiable {
-    /// 离不开的原因，补救框按它给文案和按钮。文件操作被这篇文稿挡下时也带着它（`FileOperationBlocked.unsaved`，
-    /// 修复重构计划 3E-6 第 2 件），所以不随 App 默认隔离在主线程上，哪个线程都能读。
-    nonisolated enum Reason: Equatable, Sendable {
-        /// 改动存不进原件（原件暂时用不了、没有权限、磁盘满）。
-        case saveFailed
-        /// 这篇文稿有冲突还没处理。`hasLocalChanges` 为假时本机没有要保住的改动，可以直接离开，各个版本都留在磁盘上。
-        case conflict(hasLocalChanges: Bool)
-        /// 原件已在别处被删除或移出了工作区，改动存不回去。
-        case deletedRemotely
-        /// 有没存的改动时 iCloud 用不了了，改动存不回去；之后 iCloud 恢复也不再写回原件（修复重构计划 3E-6 第 1 件）。
-        case iCloudUnavailable
-    }
+    typealias Reason = UnsavedCloseReason
 
     let id = UUID()
     let path: String

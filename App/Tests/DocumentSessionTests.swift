@@ -1470,3 +1470,26 @@ extension DocumentSessionTests {
         XCTAssertEqual(Array(try Data(contentsOf: url)), Array(after.utf8))
     }
 }
+
+extension DocumentSessionTests {
+    func testSessionFileInfoFollowsContentAndMove() async throws {
+        let (folder, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files: any SessionFileSystem = CoordinatedSessionFiles()
+        try Data("甲".utf8).write(to: url)
+        let first = try await files.info(at: url)
+        XCTAssertFalse(first.isPlaceholder)
+        XCTAssertNotNil(first.fingerprint)
+        let renamed = folder.appending(path: "新名字.md")
+        try await files.move(from: url, to: renamed)
+        let second = try await files.info(at: renamed)
+        XCTAssertEqual(first.fingerprint, second.fingerprint)
+        XCTAssertFalse(files.fileExists(at: url))
+        try Data("乙".utf8).write(to: renamed)
+        let third = try await files.info(at: renamed)
+        XCTAssertNotEqual(second.fingerprint, third.fingerprint)
+        let read = try await files.read(at: renamed, version: false)
+        XCTAssertEqual(read.data, Data("乙".utf8))
+        XCTAssertEqual(third.modificationDate, read.modDate)
+    }
+}

@@ -119,7 +119,7 @@
   （iOS 27.3 模拟器，`testTypingDuringExternalReloadOrRevertNotOverwritten`）。revert 之后不要再拿 revert 之前读到的内容去盖编辑器。
   revert 还会重入 `load(fromContents:)`，要不要换成磁盘内容在那里按当时读到的内容判别。
   冲突处理里调用 revert 时冲突标记还没清，`handleExternalReload` 的守卫会把读到的内容挡掉：要用就自己截下来
-  （`DocumentSession.revertCapturingContents()`，修复重构计划 2B）。
+  （`DocumentSession.revertCapturingContents()`）。
 - 拿 `NSFileVersion.currentVersionOfItem(at:)` 当成要选用的版本去 `replaceItem(at:options:)`，抛 Objective-C 异常
   （`NSGenericException`，「You can't use it with current versions」），Swift 里接不住，进程直接退出（iOS 27.3 模拟器）。
   模拟器上本地文件也拿不到真的冲突版本：测「选用某个版本」时把版本内容放在普通文件里，换进原件的动作由调用方传
@@ -143,7 +143,7 @@
 - `UIDocument` 把呈现着的文件让给别的写入方（协调移动、改名）以后，要过一会儿才收回来（iOS 27.3 模拟器上约 0.5 秒，这期间
   `documentState` 带着 `.editingDisabled`）。收回来时文件不在它的地址上（这期间被不协调地直接删掉了），它当成被写入方删掉，
   自己把内容存一份回去（系统日志「document deleted by writer, so initiating save」），文件又冒出来，没有未存的改动也一样。
-  修复重构计划 3E-6 补写用例时踩到：改名以后马上直接删掉文件，删早了就这样，测试里要等 `.editingDisabled` 放开再删
+  补写用例时踩到：改名以后马上直接删掉文件，删早了就这样，测试里要等 `.editingDisabled` 放开再删
   （`ExternalDocumentMoveTests.testMovedAndThenReallyGoneStillEndsAsDeleted`）。连着两次协调移动没有这样（第二次在它收回来之前，
   中间的地址上没有冒出文件）。会话判成删除、锁住写盘以后它存不进去（`MarkdownDocument` 的 `contents(forType:)`、`writeContents`
   在锁住时抛错，读代码推的）。真机、iCloud 文稿上未验证。
@@ -152,7 +152,7 @@
 - Apple ImageIO 的 `CGImageDestination` 在写入 PNG 与 TIFF 时均会静默丢弃 `HDRGainMap` / `ISOGainMap` 辅助图（即便手动调用 `CGImageDestinationAddAuxiliaryDataInfo` 也无效，仅 HEIC / JPEG / AVIF 保留；2026-12-14 实测；2026-12-15 iOS 27.3 模拟器复测 `HDRGainMap` 仍被 PNG 与 TIFF 丢弃，`ISOGainMap` 因未合成有效源图、未在 27.3 复测）。需要完整保留 HDR GainMap 或人像深度时只能保留原图或存 HEIF；PNG 遇 EXIF Orientation 2–8 须手动按原位深/色域无损重绘转正并将 `tiff:Orientation` 置为 1（`ClipboardModule.makeOrientedImage`）。
 - 模拟器里测不出安全作用域配没配上，也别照文档假设「App 自己目录里的地址开始不了访问」：iOS 27.3 模拟器上，App 临时目录下的文件夹
   直接调 `startAccessingSecurityScopedResource()` 返回 true，做成书签再解析回来以后调也返回 true（真机上未验证）。开始、结束的次数从外面数不出来，
-  要核对配对就把这几个调用换成记账的（`SecurityScopeSystem`，测试里的 `FolderAccessLedger`；修复重构计划 3E-4）。
+  要核对配对就把这几个调用换成记账的（`SecurityScopeSystem`，测试里的 `FolderAccessLedger`）。
   同一个文件夹先后做的书签逐字节一样，不能靠比较数据判断「存下来的是不是新做的那一份」；文件夹删掉以后书签解析报错。
 - Darwin 上 `URL.resolvingSymlinksInPath()` 仅对磁盘上**已存在**的路径剥除 `/private` 前缀，对不存在的路径（例如仅有 `.foo.md.icloud` 占位符时的逻辑路径 `foo.md`）会保留 `/private/var/...`，与 `NSMetadataQuery` 上报的 `/var/...` 键不匹配；比较或索引路径前须统一剥除 `/private` 前缀（`ICloudWorkspaceRules.normalizeFilePath`；iOS 27.3 模拟器仍复现）。
 - 用「打开文件夹…」挂「我的iPhone」里别的 App 的文件夹（例如 DJI Mimo），文件列表里这一项叫「Documents」，不是「文件」App 里显示的 App 名
@@ -170,7 +170,7 @@
   挂两个这样的文件夹，列表里是「Documents」和「Documents 2」（读代码看到的），只能展开看内容猜是哪个 App；外部文件夹的根现在也改不了名
   （`FolderContextMenuItems.canRename` 只给 App 自己管的根）。要让列表里出现 App 名只能换设计（比如让用户自己起名），作者 2026-12-17 早上定照现状：仍显示「Documents」，不做改名，挂上时也不问名字
   （`docs/decisions/007-workspace/open-and-workspaces.md`「外部文件夹」）。iOS 27 真机上选到的确切路径和各个名字键的值没有亲眼看到，**未验证**；
-  核对步骤在修复重构计划阶段 5「已知观察项」。
+  核对步骤在交接目录 `验收.md`「外部文件夹」。
 - 用「打开文件夹…」挂整个「我的iPhone」（选「我的iPhone」本身），「文件」App 在它下面列的各个 App 的文件夹，斟酌里一个都不显示
   （作者 2026-12-16 iPhone 真机上看到）。「我的iPhone」不是磁盘上的一个目录，是「文件」App 把两样东西拼成的一节：一是系统本机文件提供器自己的存储目录，
   形如 `/private/var/mobile/Containers/Shared/AppGroup/<UUID>/File Provider Storage/`（共享容器 `group.com.apple.FileProvider.LocalStorage`，第三方 App 加入不了），
@@ -197,7 +197,7 @@
   之后修没修没查到）：存下来的「我的iPad」书签过一阵还解析得回来、不报过期，但开始访问返回 false，读出来是空的，重新选一次就好；
   二是 DTS 在论坛 797469 提到的首次列目录偶尔为空（r.150542999），目录为空时可以重试一次，而斟酌读出空目录就当空，只在读失败时协调着再读一次。
   iOS 27 真机上选「我的iPhone」拿到的是不是还是这个目录（给出路径的资料是 2020、2022 年的），作者看到的「不显示」里有没有掺着 FB21290658，
-  都**未验证**；核对步骤在修复重构计划阶段 5「已知观察项」。
+  都**未验证**；核对步骤在交接目录 `验收.md`「外部文件夹」。
 
 ## 布局与尺寸
 
@@ -208,7 +208,7 @@
 - `safeAreaBar` 里的视图伸出栏外的那一截点不到，触摸落到下面的滚动视图上。收起后顶栏的小胶囊 44pt 点按区按胶囊居中，
   横屏（第一行中线 30pt、收起后顶栏 49pt）下沿伸出 3pt，iPhone 13 mini 横屏点点按区 `dy = 0.95` 处没反应（iOS 27.3 模拟器，
   `testScrollChromeRestoresAfterRotationAndForeground`）。只把透明点按层用 `.offset(y:)` 挪进栏里，看得见的胶囊不动
-  （`MarkdownCore.TopChromeHitArea`，修复重构计划 2B）。
+  （`MarkdownCore.TopChromeHitArea`）。
 
 ## 标签页与总览
 
@@ -291,11 +291,11 @@
   外接键盘的方向键在边栏列表里移动选中，UI 测试做不出来：第一下 Tab 就把焦点给了编辑区（之后的 Tab 插进正文），
   Shift、Control、Option 加 Tab 和 Esc 都进不了边栏。托管列表后手动调集合视图的 `didSelectItemAt`，SwiftUI 的选中绑定不跟；
   `UIFocusSystem.requestFocusUpdate(to:)` 在 iPad 上能把焦点移到某一行，集合视图的 `selectionFollowsFocus` 也是真，选中却不跟过去
-  （iPhone 竖屏没有焦点系统，`UIFocusSystem.focusSystem(for:)` 是 nil）。这类按键只能在真机上验（修复重构计划 2B，`FileTreeHighlightTests`）。
+  （iPhone 竖屏没有焦点系统，`UIFocusSystem.focusSystem(for:)` 是 nil）。这类按键只能在真机上验（模型层见 `FileTreeHighlightTests`）。
 - `.selectionDisabled(true)` 挂在 `DisclosureGroup` 上会连带它展开出来的子行：子行在集合视图里选不中（`shouldSelectItemAt` 为 false），
   `List(selection:)` 绑定的值指着它也不选中、不画选中底色，外接键盘的方向键也停不上去。子行自己再挂 `.selectionDisabled(false)` 就好，里层的生效；
   没有标签的文件夹行本来就选不中（iOS 27.3 模拟器，托管列表对照实测）。文件树的文件夹行在 `1ab628a`（v0.3.2-35 审计修复）加上这一句以后，
-  文件夹里的当前文稿就没有选中底色了（修复重构计划 2B 收尾时查到；2B 之前的 `e0c679f` 在 iPhone、iPad 上截图确认过）。
+  文件夹里的当前文稿就没有选中底色了（`e0c679f` 在 iPhone、iPad 上截图确认过）。
 - `List` 的 `.swipeActions` 里，点了以后还要弹确认框、不一定真删的按钮，不能给 `role: .destructive`。带这个角色时，SwiftUI 认定按钮的动作会当场删掉这一行的数据：它在调用动作**之前**先对底下的 `UICollectionView` 做一次删行的批量更新（调用栈里是 `UISwipeOccurrence` → `UIContextualAction` 的处理闭包 → `UICollectionViewListCoordinatorBase.destructiveAction(collectionView:indexPath:useOnDelete:)` → `performBatchUpdates`）。数据没变，集合视图就比 SwiftUI 的数据少一行：确认框开着的时候，同一节末尾的那一行不见了；确认后真的删掉这一行，就抛 `NSInternalInconsistencyException`，崩在 `-[UICollectionView _Bug_Detected_In_Client_Of_UICollectionView_Invalid_Number_Of_Items_In_Section:]`（「更新前 6 行、更新后 6 行、删 1 行」）。在 iPad 边栏的文件列表上查实（iOS 27.3 模拟器，`testRenameRightAfterCreateKeepsLatestText`）：带角色的构建 5 轮全崩，给 `performBatchUpdates` 挂日志探针能看到动作之前那次删行；去掉角色后 5 轮全过，那次删行也没有了。崩不崩还看时序：同一份带角色的代码配早先那版用例，约 15 轮只崩 1 次，有几轮确认框弹出时行数又对上了，怎么对上的没查明。iPhone 上没崩过，没单独查；真机未验证。要红色就用 `.tint(.red)`（`FileTreeView.swift` 里的 `ConfirmedDeleteSwipeButton`）。长按菜单里的 `.destructive` 只管颜色，不受影响。
 
 ## Swift 与系统接口
@@ -304,7 +304,7 @@
 - 系统框架的行为看不懂时，在自己的代码里下断点看调用栈里的方法名，或者对框架方法下符号断点。
 - SwiftUI 的 `.onChange` 在这一轮 `body` 算完、`UIViewRepresentable.updateUIView` 已经拿到新属性之后才跑：在 `onChange` 里改的
   `@State` 要到下一轮才进得了 `updateUIView`。同一个标签页换文稿那一帧，预览拿到的是「新文稿 + 上一篇的行号」，已经加载好的页面当场就按它排了。
-  要么按模型直接算出来，要么传闭包、用到时再取（`GFMPreviewWebView.initialLine`，修复重构计划 2B）。
+  要么按模型直接算出来，要么传闭包、用到时再取（`GFMPreviewWebView.initialLine`）。
 - `NSUbiquitousKeyValueStore` 的 `InitialSyncChange` 按文档是「首次从 iCloud 下载之前的本地写入被丢弃了」才发的，每个账号在一台设备上只来一次。
   不要把「没收到它」等同于「云端状态未知」一直等下去：云端为空、本机又没写过任何键时可能根本不发（**未在真机验证**），关掉再打开同步时也不会再来。
   本机缓存里已有任何已知的键，或者这个账号以前确认过，都算确认；确认不了要有超时和出路（`CloudPreferencesSync`）。

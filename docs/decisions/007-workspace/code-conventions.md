@@ -18,7 +18,7 @@
 - 安全作用域靠凭据配对：要长期占着一个地址就存`SecurityScopedFileAccess`，建的时候开始访问、释放的时候结束，不自己调开始和结束。系统调用经`SecurityScopeSystem`注入，正式用`.live`，测试用记账的`App/Tests/FolderAccessLedger.swift`。
 - 给挂载加分支，先在`ExternalFolderMountTests`里加用例，断言带上`ledger.activeFolders`和`ledger.violations`。
 - 挂载表里每一行都要有存下来的书签（见[open-and-workspaces.md](open-and-workspaces.md)）。
-- **未验证**：`reload()`在主线程逐个解析书签，外部文件夹多或在慢提供器上时挂载那一下会不会卡；每次重新解析都把所有外部文件夹的访问放掉再开，中间有一小段没占着。
+- **未验证**：`reload()`在主线程逐个解析书签，外部文件夹多或在慢提供器上时挂载那一下会不会卡；每次重新解析都把所有外部文件夹的访问放掉再开，中间有一小段没占着（将被G3取代）。
 
 ## iCloud的同步状态
 
@@ -31,7 +31,7 @@
 ## 会话和会话池
 
 - `MarkdownCore/Sessions/`里的`DocumentSessionCore`管正文、编辑版本、保存、重载、冲突副本、断开和关闭。`SessionPool`管会话身份、路径索引、缓存、文件操作保护和换号。两者显式隔离在主线程，包不依赖UIKit。
-- App的`DocumentSession`接编辑器、窗口回调、系统冲突版本和安全作用域。`DocumentSessionPool`负责创建会话、读写视口偏好和重试云端下载。`WindowModel`按当前页面和窗口提供引用，关页和补救每次等待后都要重新取。
+- App的`DocumentSession`接编辑器、窗口回调、系统冲突版本和安全作用域。`DocumentSessionPool`负责创建会话、读写视口偏好和重试云端下载。`WindowModel`按当前页面和窗口提供引用，关页和补救每次等待后都要重新取（将被R4、R5取代）。
 - `MarkdownDocument`实现`SessionDocument`和`SessionFileEvents`，原件仍由`UIDocument`打开、保存和关闭。移动编号和删除锁在呈现者回调入口生效。`CoordinatedSessionFiles`实现`SessionFileSystem`，负责协调读取、文件信息与指纹、新建副本和移动。`SessionWorkspace`提供工作区的地址查询。定时保存、预览刷新和副本时间戳用`SessionClock`。
 - 时序回归用`SessionTimingTests`，在`MarkdownCoreTests/Support/`用`MemoryDocument`、`MemoryFileSystem`和`ManualSessionClock`控制读写和通知顺序。多设备同步用`FakeDevice`，随机序列共用`SequenceRun`和`SeededGenerator`。协调器、编辑器与系统文稿的配合另在模拟器跑`MDMdEModelTests`。
 

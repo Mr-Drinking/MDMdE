@@ -28,6 +28,13 @@
 - 索引里的文件要按需下载，调`WorkspaceStore.ensureDownloaded`，不直接调注入的`downloadUbiquitousItem`：绕过去的下载状态表不知道，徽标不变，两个人也不会共用一次。
 - **未验证**：`iCloudItems`是一个被观察的属性，实时元数据每报一次，读过它的文件行都会重新求值。真机批量下载时文件面板卡的话先看这里（改法：拆成两个属性，或者让状态表自己是`@Observable`的类）。
 
+## 会话和会话池
+
+- `MarkdownCore/Sessions/`里的`DocumentSessionCore`管正文、编辑版本、保存、重载、冲突副本、断开和关闭。`SessionPool`管会话身份、路径索引、缓存、文件操作保护和换号。两者显式隔离在主线程，包不依赖UIKit。
+- App的`DocumentSession`接编辑器、窗口回调、系统冲突版本和安全作用域。`DocumentSessionPool`负责创建会话、读写视口偏好和重试云端下载。`WindowModel`按当前页面和窗口提供引用，关页和补救每次等待后都要重新取。
+- `MarkdownDocument`实现`SessionDocument`和`SessionFileEvents`，原件仍由`UIDocument`打开、保存和关闭。移动编号和删除锁在呈现者回调入口生效。`CoordinatedSessionFiles`实现`SessionFileSystem`，负责协调读取、文件信息与指纹、新建副本和移动。`SessionWorkspace`提供工作区的地址查询。定时保存、预览刷新和副本时间戳用`SessionClock`。
+- 时序回归用`SessionTimingTests`，在`MarkdownCoreTests/Support/`用`MemoryDocument`、`MemoryFileSystem`和`ManualSessionClock`控制读写和通知顺序。多设备同步用`FakeDevice`，随机序列共用`SequenceRun`和`SeededGenerator`。协调器、编辑器与系统文稿的配合另在模拟器跑`MDMdEModelTests`。
+
 ## 会话按窗口的状态
 
 - `DocumentSession`替每个窗口记的东西在一张表`windows: [UUID: WindowState]`里，一个窗口一份；窗口关了`releaseEditorController(for:)`整份丢掉。新加按窗口记的东西，加成`WindowState`的属性，不另开按`windowID`索引的集合。
@@ -36,5 +43,5 @@
 
 ## 其他
 
-- 被开着的文稿挡下时的错误类型是`FileOperationBlocked`（`.unsaved(path:reason:)`、`.moving`），原因复用`PendingUnsavedClose.Reason`，因此它不随App默认隔离（`nonisolated`）。
+- 文件操作被文稿挡下时抛出`MarkdownCore.FileOperationBlocked`。`.unsaved(path:reason:sessionID:)`和补救框的`PendingUnsavedClose.Reason`共用`UnsavedCloseReason`。
 - 等回答的请求、标签页里记的路径怎么跟着变，见[sessions-and-saving.md](sessions-and-saving.md)「等用户回答的请求」。

@@ -119,7 +119,7 @@
   （iOS 27.3 模拟器，`testTypingDuringExternalReloadOrRevertNotOverwritten`）。revert 之后不要再拿 revert 之前读到的内容去盖编辑器。
   revert 还会重入 `load(fromContents:)`，要不要换成磁盘内容在那里按当时读到的内容判别。
   冲突处理里调用 revert 时冲突标记还没清，`handleExternalReload` 的守卫会把读到的内容挡掉：要用就自己截下来
-  （`DocumentSession.revertCapturingContents()`）。
+  （`DocumentSessionCore.revertCapturingContents()`）。
 - 拿 `NSFileVersion.currentVersionOfItem(at:)` 当成要选用的版本去 `replaceItem(at:options:)`，抛 Objective-C 异常
   （`NSGenericException`，「You can't use it with current versions」），Swift 里接不住，进程直接退出（iOS 27.3 模拟器）。
   模拟器上本地文件也拿不到真的冲突版本：测「选用某个版本」时把版本内容放在普通文件里，换进原件的动作由调用方传

@@ -117,6 +117,8 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 
 改哪里都会碰到的几条：
 
+- 会话和会话池的规则在 `Packages/MarkdownCore/Sources/MarkdownCore/Sessions/`。时序用例写在包里的 `SessionTimingTests`，
+  用 `Support/` 下的内存文件系统和假时钟控制先后，系统接线另跑模拟器模型测试（ADR-007「代码约定」）。
 - 已打开的文稿按 `SessionID` 识别。标签页取会话时带上 `tabID`，补救、冲突和移动回调按原会话核对。
   `detach` 立即解绑路径，文件操作用会话池统一查询新旧地址和父目录。不要按同名路径放弃或复用断开稿（ADR-007）。
 - 关页时每次等待后复核会话、最新输入和各窗口的引用。注销窗口不能代替用户放弃断开稿。

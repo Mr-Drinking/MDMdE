@@ -4,7 +4,7 @@
 
 ## 会话
 
-- 每篇打开的文稿是一个`UIDocument`（`MarkdownDocument`），外面包一层`DocumentSession`：自动保存、安全写入、别处修改后重新载入。
+- 每篇打开的文稿有一个`DocumentSession`，持有一个`MarkdownDocument`（`UIDocument`）。会话和会话池的分工见[代码约定](code-conventions.md#会话和会话池)。
 - 会话按`SessionID`（UUID，创建后不变，只在进程内有效）识别。`DocumentSessionPool`的会话、缓存顺序、待关集合都按ID管；`sessionIDByPath`只用来查还连着原件的会话。窗口运行中按标签页ID绑定会话，历史和偏好里存路径。
 - 关页、补救框、冲突重载、转UTF-8、「打开文稿」都认原会话；确认类操作回来时还核对编辑版本。原会话已关时，指向它的提示不转给同名的新稿。
 - 文件操作先关稿以后前台页重开会话：同一路径上还记着已关会话的其他页一起改认新会话（用户已放弃或正在关的页除外）。
@@ -80,8 +80,8 @@
 
 ## 换Apple账号（将被R3、R11取代）
 
-- 在第一次等待之前同步锁住全部旧账号的会话（断开、锁写），再逐篇把有没留下更改的另存到`localCopyDestination`，然后放弃；没有更改的存好关掉，关不掉就放弃。按原路径存可能把旧账号的字写进新账号的同名文件，所以不按原路径存。
-- 有另存的就重新扫描一次，在`activeWindowForIncomingURL()`那个窗口提示一次（`accountChangeCopyNotice`），写明哪几篇没能另存。
+- 在第一次等待之前同步锁住全部旧账号的会话（断开、锁写），再逐篇把还没留下的更改另存到`localCopyDestination`，然后关闭旧会话。没有更改的直接关闭。旧账号的原路径可能已指向新账号的同名文件，关闭时一律不写回原路径。
+- 本地副本写入失败也会放弃旧会话，未保存的输入会丢失。尝试过另存就重新扫描一次，在`activeWindowForIncomingURL()`那个窗口提示一次（`accountChangeCopyNotice`），写明哪几篇没能另存。
 - 等新容器状态落定期间，不借旧索引重开文稿。
 
 ## iCloud中途不可用（将被R11取代）

@@ -306,9 +306,15 @@ final class EditorInteractionTests: XCTestCase {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 956, height: 440)
-        let container = EditorContainerController()
-        window.rootViewController = container
+        // 系统会把根控制器调回场景大小。用子控制器固定测试区域，逐次模拟真实的布局尺寸。
+        let host = UIViewController()
+        window.rootViewController = host
         window.makeKeyAndVisible()
+        let container = EditorContainerController()
+        host.addChild(container)
+        host.view.addSubview(container.view)
+        container.view.frame = CGRect(x: 0, y: 0, width: 956, height: 440)
+        container.didMove(toParent: host)
 
         let editor = EditorViewController(preferences: EditorPreferences())
         defer {

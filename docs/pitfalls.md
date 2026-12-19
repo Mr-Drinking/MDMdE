@@ -201,6 +201,10 @@
 
 ## 布局与尺寸
 
+- 测固定宽度下的正文边距时，把编辑器放进指定大小的子控制器。只设测试窗口的 `frame`、用编辑器容器做根控制器，
+  iOS 27.3 模拟器 iPhone 18 Pro Max 上 956pt 宽的居中用例读到左边距 78pt，换成子控制器后与 iPad 一致为 128pt
+  （`testContentSizeSurvivesSidebarLeadingAndResizeUpdates`）。
+
 - iOS 27.1 起 `UIView` 的默认布局边距是 0（27.2 发布说明；iOS 27.3 模拟器复测仍如此）。视图控制器的根视图仍有系统给的最小边距，
   子视图要沿用就设 `preservesSuperviewLayoutMargins = true`。
 - `GeometryReader` 量到的宽度是去掉左右安全区后的那一段；里面的视图忽略左右安全区铺满时，实际宽度是 `leading + width + trailing`。

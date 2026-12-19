@@ -887,7 +887,6 @@ struct PreferencesSyncPromptAlert: ViewModifier {
     private func title(for prompt: SharedAppStore.PreferencesSyncPrompt?) -> String {
         switch prompt {
         case .chooseSide: "以哪一边的设置与收藏为准？"
-        // 拟稿（决定六 13、九 5），待作者定
         case .largeDifference: "iCloud上的个人收藏和这台设备差别很大"
         case .timedOut: "无法确认iCloud里的设置与收藏"
         case .accountChanged: "已关闭设置与收藏同步"

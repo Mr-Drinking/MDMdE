@@ -438,7 +438,6 @@ final class SharedAppStore {
             preferencesSyncPrompt = .accountChanged
         }
         if wasUnreadable {
-            // 拟稿（决定九 5），待作者定
             enqueueSyncNotice(isLocalSyncDataUnreadable
                 ? "个人收藏或设置无法读取，原有数据已另外保存。"
                 : "个人收藏或设置无法读取，已按iCloud里的内容恢复。原有数据已另外保存。", notice: nil)

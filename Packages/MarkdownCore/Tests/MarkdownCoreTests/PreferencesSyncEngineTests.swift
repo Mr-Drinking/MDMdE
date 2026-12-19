@@ -255,6 +255,40 @@ final class PreferencesSyncEngineTests: XCTestCase {
         XCTAssertEqual(d.favoritePaths, ["甲.md"])
     }
 
+    func testUnreadableBaselineIsNotTreatedAsNoBaseline() {
+        let server = FakeServer(name: "甲", hardLimit: 1024)
+        server.putFavorites(["甲.md"])
+        let d = device("机", server: server, identity: accountA)
+        d.launch()
+        d.defaults.set(Data("坏了".utf8), forKey: PreferencesSyncEngine.favoritesBaselineDefaultsKey)
+        server.putFavorites(["别的.md"])
+        d.kvs.download()
+        d.engine.handleExternalChange(.serverChange)
+        XCTAssertEqual(d.engine.phase, .awaitingResolution, "读不出的基线不当成没有基线去取并集")
+        XCTAssertEqual(d.favoritePaths, ["甲.md"])
+    }
+
+    /// 一条条取消收藏照常同步；本机一下子变成有效的空列表（比如数据被换掉），删光两条以上先停下问。
+    func testUserRemovalsSyncButSuddenEmptyListStops() {
+        let server = FakeServer(name: "甲", hardLimit: 1024)
+        server.putFavorites(["一.md", "二.md", "三.md"])
+        let d = device("机", server: server, identity: accountA)
+        d.launch()
+        d.toggleFavorite("一.md")
+        d.toggleFavorite("二.md")
+        d.kvs.upload()
+        XCTAssertEqual(server.favoritePaths, ["三.md"])
+        server.putFavorites(["四.md"])
+        d.kvs.download()
+        d.engine.handleExternalChange(.serverChange)
+        XCTAssertEqual(d.favoritePaths, ["三.md", "四.md"])
+        d.defaults.set(FavoriteEntryStorage.encode([]), forKey: FakeDevice.entriesKey)
+        d.launch()
+        d.kvs.upload()
+        XCTAssertEqual(d.engine.phase, .awaitingResolution)
+        XCTAssertEqual(server.favoritePaths, ["三.md", "四.md"])
+    }
+
     // MARK: 第 6 行：默认值也是值
 
     func testUpgradeRespectsExplicitCloudDefault() {

@@ -146,6 +146,23 @@ final class R1AuditTests: XCTestCase {
         XCTAssertEqual(next.favorites.count, 2)
     }
 
+    /// R1b 核对代码时补的一项：编辑器设置解码失败不能退回默认值再推上去，改掉别的设备的设置。
+    func testUnreadableEditorPreferencesDoNotOverwriteTheCloud() throws {
+        let d = try Device(test: self)
+        d.enable()
+        let key = SyncedPreferenceField.showsLineNumbers.kvsKey(for: .phone)
+        let s = d.launch()
+        s.editorPreferences.showsLineNumbers = true
+        XCTAssertEqual(d.cloud.kv.boolStorage[key], true)
+        d.defaults.set(Data("坏了".utf8), forKey: "mdmde_editorPrefs_v1")
+        d.cloud.kv.writtenKeys.removeAll()
+        let next = d.launch()
+        XCTAssertTrue(next.editorPreferences.showsLineNumbers, "以云端为准套用一次")
+        XCTAssertEqual(d.cloud.kv.boolStorage[key], true)
+        XCTAssertTrue(d.cloud.kv.writtenDataKeys.isEmpty)
+        XCTAssertEqual((d.defaults.array(forKey: "mdmde_unreadableEditorPrefs_v1") as? [Data])?.first, Data("坏了".utf8))
+    }
+
     func testUnavailableStoreIsNotRemoteDeletion() throws {
         let d = try Device(test: self)
         d.enable()

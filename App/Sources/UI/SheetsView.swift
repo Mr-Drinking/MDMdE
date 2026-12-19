@@ -866,7 +866,7 @@ struct PreferencesSyncPromptAlert: ViewModifier {
                 )
             ) {
                 switch prompt {
-                case .chooseSide:
+                case .chooseSide, .largeDifference:
                     Button("以云端为准") { model.resolvePreferencesSync(.useCloud) }
                     Button("以本机为准") { model.resolvePreferencesSync(.useLocal) }
                     Button("取消", role: .cancel) { model.resolvePreferencesSync(.cancel) }
@@ -887,6 +887,8 @@ struct PreferencesSyncPromptAlert: ViewModifier {
     private func title(for prompt: SharedAppStore.PreferencesSyncPrompt?) -> String {
         switch prompt {
         case .chooseSide: "以哪一边的设置与收藏为准？"
+        // 拟稿（决定六 13、九 5），待作者定
+        case .largeDifference: "iCloud上的个人收藏和这台设备差别很大"
         case .timedOut: "无法确认iCloud里的设置与收藏"
         case .accountChanged: "已关闭设置与收藏同步"
         case nil: ""
@@ -897,6 +899,8 @@ struct PreferencesSyncPromptAlert: ViewModifier {
         switch prompt {
         case .chooseSide:
             "iCloud里已有的设置或个人收藏和这台设备上的不一样。选“以云端为准”，这台设备改用云端的；选“以本机为准”，云端改成这台设备的，其他设备也会跟着变。"
+        case .largeDifference:
+            "这次同步会删除较多的个人收藏，已暂停同步。选“以云端为准”，这台设备改用云端的；选“以本机为准”，云端改成这台设备的，其他设备也会跟着变。"
         case .timedOut:
             "没能确认云端已有的内容，同步没有打开。可能是网络不通，也可能云端还没有数据。可以检查网络后重试；确定云端没有要保留的设置与收藏时，也可以直接以这台设备的开始同步。"
         case .accountChanged:

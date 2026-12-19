@@ -95,7 +95,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
 
         XCTAssertTrue(device.prefSync.isActive)
         XCTAssertNil(device.shared.preferencesSyncPrompt, "还没落盘的云端收藏在本机的列表里，两边一样")
-        XCTAssertTrue(device.kv.writtenKeys.isEmpty)
+        XCTAssertTrue(device.kv.writtenDataKeys.isEmpty)
         XCTAssertEqual(device.kv.favoritePaths, ["笔记/甲.md", "待同步/远端.md"])
     }
 
@@ -114,11 +114,11 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         device.shared.syncsPreferencesWithICloud = true
 
         XCTAssertEqual(device.shared.preferencesSyncPrompt, .chooseSide, "本机还收藏着那一条，云端已经没有了")
-        XCTAssertTrue(device.kv.writtenKeys.isEmpty)
+        XCTAssertTrue(device.kv.writtenDataKeys.isEmpty)
         device.shared.resolvePreferencesSync(.useCloud)
         XCTAssertTrue(device.prefSync.isActive)
         XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/甲.md"])
-        XCTAssertTrue(device.kv.writtenKeys.isEmpty)
+        XCTAssertTrue(device.kv.writtenDataKeys.isEmpty)
     }
 
     // MARK: - 这次改动不往云端推
@@ -135,14 +135,14 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         device.prefSync.handleExternalChange(reason: NSUbiquitousKeyValueStoreServerChange, changedKeys: [])
         // 新来的一条收藏时间新，排在前面
         XCTAssertEqual(device.shared.favorites, ["iCloud:待同步/远端.md", "iCloud:笔记/甲.md"])
-        XCTAssertTrue(device.kv.writtenKeys.isEmpty, "套用云端来的收藏不反推回去")
+        XCTAssertTrue(device.kv.writtenDataKeys.isEmpty, "套用云端来的收藏不反推回去")
         let cloudFavorites = ["待同步/远端.md", "笔记/甲.md"]
         XCTAssertEqual(device.kv.favoritePaths, cloudFavorites)
 
         try write("远端", to: "待同步/远端.md", in: env.iCloudDocs)
         await device.shared.rescanAndCheckExternalModifications()
         XCTAssertEqual(device.shared.favorites, ["iCloud:待同步/远端.md", "iCloud:笔记/甲.md"])
-        XCTAssertTrue(device.kv.writtenKeys.isEmpty)
+        XCTAssertTrue(device.kv.writtenDataKeys.isEmpty)
         XCTAssertEqual(device.kv.favoritePaths, cloudFavorites)
     }
 
@@ -186,7 +186,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         XCTAssertEqual(shared.favorites, cloudOrder)
         XCTAssertEqual(window.favoriteStatus(of: "iCloud:笔记/甲.md"), .available)
         XCTAssertEqual(window.favoriteStatus(of: "iCloud:笔记/旧.md"), .missing)
-        XCTAssertTrue(kv.writtenKeys.isEmpty)
+        XCTAssertTrue(kv.writtenDataKeys.isEmpty)
         XCTAssertEqual(kv.favoritePaths, cloudFavorites)
     }
 
@@ -217,7 +217,9 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
             hasIdentityToken: { true },
             containerResolver: { _ in nil }
         )
-        let prefSync = CloudPreferencesSync(cloudStore: kv, defaults: env.defaults, deviceFamily: .phone, accountIdentity: { nil })
+        // 同步读的账号标识和 iCloud 云盘读的是同一个（正式环境都来自 ubiquityIdentityToken）
+        let newAccount = try NSKeyedArchiver.archivedData(withRootObject: "mock-token" as NSString, requiringSecureCoding: true)
+        let prefSync = CloudPreferencesSync(cloudStore: kv, defaults: env.defaults, deviceFamily: .phone, accountIdentity: { newAccount })
         let shared = SharedAppStore(store: store, defaults: env.defaults, iCloudSync: iCloudSync, preferencesSync: prefSync)
         XCTAssertEqual(shared.favorites, ["本地/草稿.md"], "启动时一发现换号就清")
 
@@ -228,7 +230,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         XCTAssertEqual(shared.favorites, ["本地/草稿.md"])
         XCTAssertFalse(store.isICloudContainerAvailable)
         XCTAssertFalse(prefSync.isEnabled)
-        XCTAssertTrue(kv.writtenKeys.isEmpty)
+        XCTAssertTrue(kv.writtenDataKeys.isEmpty)
         XCTAssertEqual(kv.favoritePaths, ["笔记/甲.md"], "换号时清本机的收藏，不清云端的")
     }
 

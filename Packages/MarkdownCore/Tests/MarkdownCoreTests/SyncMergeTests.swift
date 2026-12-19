@@ -347,17 +347,19 @@ final class FavoriteSyncTests: XCTestCase {
     }
 }
 
-/// 设置走同一个合并函数时用的口径（R1）：和默认值一样的不列出，云端没有的键按默认值算。
+/// 设置走同一个合并函数时用的口径（R1b，决定第六节第 16 条）：全部 14 项都列出，默认值也是值；
+/// 云端没有的键、认不出的值当作没变，取基线里的。
 final class SyncedPreferencesSyncMapTests: XCTestCase {
-    func testSyncMapListsOnlyNonDefaultFields() {
+    func testFullMapListsAllFieldsIncludingDefaults() {
         let payload = SyncedPreferencesPayload(showsLineNumbers: true, themeRaw: "dark")
-        XCTAssertEqual(payload.syncMap, [.showsLineNumbers: .bool(true), .themeRaw: .string("dark")])
-        XCTAssertEqual(SyncedPreferencesPayload(syncMap: payload.syncMap), payload)
-        XCTAssertEqual(SyncedPreferencesPayload().syncMap, [:])
+        XCTAssertEqual(payload.fullMap.count, SyncedPreferenceField.allCases.count)
+        XCTAssertEqual(payload.fullMap[.showsLineNumbers], .bool(true))
+        XCTAssertEqual(payload.fullMap[.usesOLEDBlack], .bool(false))
+        XCTAssertEqual(SyncedPreferencesPayload(syncMap: payload.fullMap), payload)
     }
 
-    /// 云端读到的键：旧写法换成现在的，和默认值一样的不列，认不出的当作没变（取基线里的）。
-    func testRemoteValuesAreNormalized() {
+    /// 云端读到的键：旧写法换成现在的，默认值照样列出；认不出的、云端没有的取基线里的，没有基线就不列。
+    func testRemoteValuesAreNormalizedAndMissingKeysKeepTheBaseline() {
         let raw: [SyncedPreferenceField: SyncedPreferenceValue] = [
             .themeRaw: .string("深色"),
             .previewModeRaw: .string("auto"),
@@ -366,24 +368,39 @@ final class SyncedPreferencesSyncMapTests: XCTestCase {
             .fontSizeOffset: .double(2.4),
             .maxLineWidth: .bool(true),
         ]
-        let map = SyncedPreferencesPayload.syncMap(fromRemote: raw, baseline: [.navBehaviorRaw: .string("switchTab")])
-        XCTAssertEqual(map, [.themeRaw: .string("dark"), .navBehaviorRaw: .string("switchTab"), .fontSizeOffset: .double(2)])
+        let baseline: [SyncedPreferenceField: SyncedPreferenceValue] = [
+            .navBehaviorRaw: .string("switchTab"), .showsLineNumbers: .bool(true),
+        ]
+        let map = SyncedPreferencesPayload.fullMap(fromRemote: raw, baseline: baseline)
+        XCTAssertEqual(map, [
+            .themeRaw: .string("dark"), .previewModeRaw: .string("auto"), .fontSizeOffset: .double(2),
+            .navBehaviorRaw: .string("switchTab"), .showsLineNumbers: .bool(true),
+        ])
+        XCTAssertEqual(SyncedPreferencesPayload.fullMap(fromRemote: raw, baseline: nil).count, 3)
         XCTAssertNil(SyncedPreferencesPayload.normalizedValue(.double(1), for: .showsLineNumbers))
         XCTAssertEqual(SyncedPreferencesPayload.normalizedValue(.double(20), for: .fontSizeOffset), .double(8))
     }
 
-    /// 两台同类设备同时改不同的设置：都保留；一台改回默认值，另一台也回到默认值。
+    /// 两台同类设备同时改不同的设置：都保留；一台改回默认值，另一台也回到默认值（写的是默认值，不是删键）。
     func testSettingsMergeKeepsChangesFromBothDevices() {
-        let base = SyncedPreferencesPayload(themeRaw: "dark").syncMap
-        let local = SyncedPreferencesPayload(fontSizeOffset: 2, themeRaw: "dark").syncMap
-        let remote = SyncedPreferencesPayload(themeRaw: "dark", previewModeRaw: "split").syncMap
+        let base = SyncedPreferencesPayload(themeRaw: "dark").fullMap
+        let local = SyncedPreferencesPayload(fontSizeOffset: 2, themeRaw: "dark").fullMap
+        let remote = SyncedPreferencesPayload(themeRaw: "dark", previewModeRaw: "split").fullMap
         let result = ThreeWayMerge.merge(local: local, remote: remote, baseline: base)
         XCTAssertEqual(
             SyncedPreferencesPayload(syncMap: result.merged),
             SyncedPreferencesPayload(fontSizeOffset: 2, themeRaw: "dark", previewModeRaw: "split")
         )
-        let reset = ThreeWayMerge.merge(local: SyncedPreferencesPayload().syncMap, remote: base, baseline: base)
-        XCTAssertEqual(reset.remote, [.themeRaw: .remove])
-        XCTAssertEqual(reset.merged, [:])
+        let reset = ThreeWayMerge.merge(local: SyncedPreferencesPayload().fullMap, remote: base, baseline: base)
+        XCTAssertEqual(reset.remote, [.themeRaw: .set(.string("system"))])
+    }
+
+    /// 升级后第一次合并（没有基线）：云端明确写了默认值，同一项以云端为准（审查 P1·5）。
+    func testExplicitCloudDefaultWinsWithoutBaseline() {
+        let local = SyncedPreferencesPayload(showsLineNumbers: true).fullMap
+        let remote = SyncedPreferencesPayload.fullMap(fromRemote: [.showsLineNumbers: .bool(false)], baseline: nil)
+        let result = ThreeWayMerge.merge(local: local, remote: remote, baseline: nil)
+        XCTAssertEqual(result.local[.showsLineNumbers], .set(.bool(false)))
+        XCTAssertNil(result.remote[.showsLineNumbers])
     }
 }

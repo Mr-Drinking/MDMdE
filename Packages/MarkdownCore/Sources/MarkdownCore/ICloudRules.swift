@@ -533,35 +533,28 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
         }
     }
 
-    // MARK: 三方合并用的「键→值」（R1）
+    // MARK: 三方合并用的「键→值」（R1b）
 
-    /// 同步时比的那一份：和默认值不一样的字段。云端没有的键按默认值算，所以和默认值一样的不列出来，
-    /// 两边、基线都用这个口径，「没有」和「默认值」不会被当成两样。
-    public var syncMap: [SyncedPreferenceField: SyncedPreferenceValue] {
-        let defaults = SyncedPreferencesPayload()
-        var map: [SyncedPreferenceField: SyncedPreferenceValue] = [:]
-        for field in SyncedPreferenceField.allCases where value(for: field) != defaults.value(for: field) {
-            map[field] = value(for: field)
-        }
-        return map
+    /// 同步时比的那一份：全部 14 项。默认值也是值（决定第六节第 16 条）：云端明确写了默认值，和「没有这个键」不是一回事。
+    public var fullMap: [SyncedPreferenceField: SyncedPreferenceValue] {
+        Dictionary(uniqueKeysWithValues: SyncedPreferenceField.allCases.map { ($0, value(for: $0)) })
     }
 
-    /// 由同步用的那一份还原整套设置：没列出的字段是默认值。
+    /// 由合并用的那一份还原整套设置：没列出的字段是默认值。
     public init(syncMap: [SyncedPreferenceField: SyncedPreferenceValue]) {
         self = SyncedPreferencesPayload().applying(syncMap)
     }
 
-    /// 云端读到的键换成同步比较用的那一份：值换成认得的写法，和默认值一样的不列；
-    /// 认不出的值（更新的版本写的）当作没变，取基线里的，免得本机被改回默认值。
-    public static func syncMap(
+    /// 云端读到的键换成合并用的那一份：值换成认得的写法，默认值照样列出。认不出的值（更新的版本写的）和云端没有的键
+    /// 当作没变，取基线里的：斟酌从不删设置键，云端缺了只可能是缓存没到或云端被清空，这时不能把本机改回默认值。
+    public static func fullMap(
         fromRemote raw: [SyncedPreferenceField: SyncedPreferenceValue],
         baseline: [SyncedPreferenceField: SyncedPreferenceValue]?
     ) -> [SyncedPreferenceField: SyncedPreferenceValue] {
-        let defaults = SyncedPreferencesPayload()
         var map: [SyncedPreferenceField: SyncedPreferenceValue] = [:]
-        for (field, value) in raw {
-            if let normalized = normalizedValue(value, for: field) {
-                if normalized != defaults.value(for: field) { map[field] = normalized }
+        for field in SyncedPreferenceField.allCases {
+            if let value = raw[field], let normalized = normalizedValue(value, for: field) {
+                map[field] = normalized
             } else if let kept = baseline?[field] {
                 map[field] = kept
             }

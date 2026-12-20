@@ -704,6 +704,34 @@ final class DocumentSessionTests: XCTestCase {
         await session.discardAndCloseDocument()
     }
 
+    /// 保存前的比对已完成，系统取快照时外面又写了同时间戳的新版本。
+    func testCoordinatedSaveRejectsChangedBytesWithSameTimestamp() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        session.applyExternalBatchReplacement("本机的输入")
+        let originalDate = try XCTUnwrap(MarkdownDocument.contentModificationDate(of: url))
+        let provider = try XCTUnwrap(session.document.textProvider)
+        session.document.textProvider = {
+            session.document.textProvider = provider
+            do {
+                try Data("外部。\n".utf8).write(to: url)
+                try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: url.path)
+            } catch { XCTFail(error.localizedDescription) }
+            return provider()
+        }
+        let saved = await session.flushSaveIfNeeded()
+        XCTAssertFalse(saved)
+        XCTAssertTrue(session.hasExternalConflict)
+        XCTAssertNil(session.lastSaveError)
+        XCTAssertEqual(session.currentText, "本机的输入")
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "外部。\n")
+        await session.resolveConflictByKeepingLocal()
+        XCTAssertFalse(session.hasExternalConflict)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "本机的输入\n")
+        _ = await session.closeDocument()
+    }
+
     func testConcurrentFlushWhileSavingSerializesFollowUp() async throws {
         let (directory, url) = try makeDocument()
         defer { try? FileManager.default.removeItem(at: directory) }

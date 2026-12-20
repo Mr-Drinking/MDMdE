@@ -241,7 +241,7 @@ extension SessionBackupTests {
         let doc = try await d.open(url)
         doc.applyExternalBatchReplacement("一")
         let block = d.files.suspendCoordination()
-        let task = try await block.start { await doc.backing.saveOriginal() }
+        let task = try await block.start { await doc.backing.saveOriginal(overwriting: doc.backing.lastSavedContents.text.fingerprint) }
         doc.applyExternalBatchReplacement("二")
         await d.files.clock.advance(by: 1000)
         block.release()

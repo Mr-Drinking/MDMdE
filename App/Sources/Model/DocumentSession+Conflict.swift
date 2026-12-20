@@ -43,9 +43,7 @@ extension DocumentSession {
     /// 冲突处理：先将磁盘正本（若与本地不同）以及所有内容不同的 `NSFileVersion` 冲突版本逐一另存为冲突副本，
     /// 再保留本地编辑并落盘、清理本次已备份的旧冲突版本（作者定，2026-12-14）。
     ///
-    /// 备份之后、落盘之前磁盘又变了的窗口（修复重构计划 2B 核查）：落盘走 `flushSaveIfNeeded` → `performSave`，保存前的
-    /// `checkDiskForChanges()` 拿这里记下的修改时间比，变了就读内容判定，判成冲突就不写、回到冲突里。
-    /// 只按修改时间发现变化，同一个时间戳里的两次保存分不出来（APFS 精确到纳秒，FAT 一类的外接盘只到秒）。
+    /// 只允许覆盖留过冲突副本的那一版。写入时还要在协调区内按原始字节指纹比一次。
     func resolveConflictByKeepingLocal() async {
         guard canStartConflictResolution else { return }
         if requiresUTF8Conversion {
@@ -75,7 +73,7 @@ extension DocumentSession {
         noteKnownDiskModificationDate(diskResult?.modDate)
         hasExternalConflict = false
         document.noteUserEdit()
-        if await flushSaveIfNeeded() {
+        if await flushSaveIfNeeded(overwriting: diskResult.map { SessionBackup.digest($0.data) }) {
             await removeConflictVersionsOnBackground(snapshotVersions)
             refreshRemainingConflictStateAfterResolution()
             onFilesChanged()

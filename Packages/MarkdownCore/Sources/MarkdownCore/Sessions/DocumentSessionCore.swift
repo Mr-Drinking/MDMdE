@@ -510,7 +510,7 @@ open class DocumentSessionCore {
     /// 同一时刻只有一笔保存：后来的调用者先等在途的那一笔，等完如果期间又有新输入，由其中一个再补存一笔，
     /// 切后台或关页不漏最后几秒的输入。
     @discardableResult
-    public func flushSaveIfNeeded() async -> Bool {
+    public func flushSaveIfNeeded(overwriting backedUp: Data? = nil) async -> Bool {
         if pendingRecovery != nil { await waitForOpening() }
         var startedSaves = 0
         while true {
@@ -540,7 +540,8 @@ open class DocumentSessionCore {
             }
             startedSaves += 1
             let id = UUID()
-            let task = Task { await self.performSave(id: id) }
+            let expected = startedSaves == 1 ? backedUp : nil
+            let task = Task { await self.performSave(id: id, backedUp: expected) }
             state.saving = InFlightTask(id: id, task: task)
             guard await task.value else { return false }
         }
@@ -548,7 +549,7 @@ open class DocumentSessionCore {
 
     private static let maxFollowUpSaves = 8
 
-    private func performSave(id: UUID) async -> Bool {
+    private func performSave(id: UUID, backedUp: Data?) async -> Bool {
         // 等这笔保存的调用者恢复执行时，必须已经能发起下一笔：在任务里收尾，并且只清自己登记的那一笔
         defer {
             if state.saving?.id == id { state.saving = nil }
@@ -560,13 +561,23 @@ open class DocumentSessionCore {
             return false
         }
         guard hasPendingChanges else { return true }
-        let saved = await backing.saveOriginal()
-        if saved {
+        let expected = backedUp ?? backing.lastSavedContents.text.fingerprint
+        switch await backing.saveOriginal(overwriting: expected) {
+        case .saved:
             noteDocumentDidSave()
-        } else if !backing.isWriteBlocked {
-            reportSaveError()
+            return true
+        case .diskChanged:
+            // 协调区内读到的字节已不是核准覆盖的版本。即使时间戳相同也要重新读取。
+            await checkDiskForChanges(force: true)
+            if !isClosed, !isDetached, hasPendingChanges {
+                hasExternalConflict = true
+                backUpNow()
+            }
+            return false
+        case .failed:
+            if !backing.isWriteBlocked, !Task.isCancelled { reportSaveError() }
+            return false
         }
-        return saved
     }
 
     /// 每次落盘（这里发起的保存和 UIDocument 自己的自动保存）之后记下这次写出的修改时间。
@@ -806,19 +817,19 @@ open class DocumentSessionCore {
 
     /// 比对磁盘上的版本（ADR-007）。同一时刻只跑一轮：保存前的检查和回前台、文件提供器通知触发的检查不会交叠，
     /// 后来的调用先等在途的那一轮，再自己查一次。
-    private func checkDiskForChanges() async {
+    private func checkDiskForChanges(force: Bool = false) async {
         while let inFlight = diskCheckTask {
             await inFlight.task.value
             if diskCheckTask?.id == inFlight.id { diskCheckTask = nil }
         }
         // 从这里到登记 diskCheckTask 之间不能有 await
         let id = UUID()
-        let task = Task { await self.performDiskCheck(id: id) }
+        let task = Task { await self.performDiskCheck(id: id, force: force) }
         diskCheckTask = InFlightTask(id: id, task: task)
         await task.value
     }
 
-    private func performDiskCheck(id: UUID) async {
+    private func performDiskCheck(id: UUID, force: Bool) async {
         defer {
             if diskCheckTask?.id == id { diskCheckTask = nil }
         }
@@ -828,7 +839,7 @@ open class DocumentSessionCore {
             knownDiskModificationDate = statDate
             return
         }
-        guard statDate != known else { return }
+        guard force || statDate != known else { return }
         // 修改时间变了不等于内容变了，读出来比内容。内容和修改时间在同一次协调读取里拿：
         // 分两次的话，读完内容再看时间时文件可能又被改了一次，没读到的那一版就被当成已知的了
         guard let disk = await coordinatedReadDataWithModDate() else { return }

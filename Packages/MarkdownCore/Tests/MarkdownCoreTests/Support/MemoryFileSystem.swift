@@ -86,7 +86,7 @@ final class CoordinationBarrier {
 @MainActor
 final class MemoryFileSystem: SessionFileSystem {
     enum Failure: Error {
-        case noSpace, permissionDenied, interrupted, missing, exists, cloudUnavailable, notDownloaded, nameTooLong
+        case noSpace, permissionDenied, interrupted, missing, changed, exists, cloudUnavailable, notDownloaded, nameTooLong
     }
 
     private struct Entry {
@@ -226,9 +226,14 @@ final class MemoryFileSystem: SessionFileSystem {
         }
     }
 
-    func replace(_ data: Data, at url: URL, canWrite: () -> Bool = { true }) async throws {
+    func replace(_ data: Data, at url: URL, expecting fingerprint: Data? = nil, canWrite: () -> Bool = { true }) async throws {
         await coordinate()
-        guard canWrite() else { throw Failure.permissionDenied }
+        if let fingerprint {
+            let original = try entry(at: url)
+            guard !original.placeholder else { throw Failure.notDownloaded }
+            guard SessionBackup.digest(original.data) == fingerprint else { throw Failure.changed }
+        }
+        guard !Task.isCancelled, canWrite() else { throw Failure.permissionDenied }
         try checkWrite(data, at: url)
         commit(data, at: url)
         histories[key(url), default: []].append(.session(String(decoding: data, as: UTF8.self)))

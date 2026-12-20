@@ -58,10 +58,6 @@ extension SessionTimingTests {
                 case 8:
                     trace.record("放开协调")
                     w.files.releaseCoordination()
-                case 9 where draft.isSaving:
-                    // 已知问题留给R5：保存比对磁盘后、写入前的外部修改会被盖掉
-                    // （testExternalChangeWhileSaveWaitsForCoordinationIsNotOverwritten）。这里先不在保存途中改原件。
-                    trace.record("空转")
                 case 9:
                     let text = "外部\(step)"
                     trace.record(text)

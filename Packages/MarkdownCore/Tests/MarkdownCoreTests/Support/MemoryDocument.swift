@@ -114,18 +114,21 @@ final class MemoryDocument: SessionDocument {
         return true
     }
 
-    func saveOriginal() async -> Bool {
-        guard !isOriginalClosed, !isWriteBlocked, let text = textProvider?() else { return false }
+    func saveOriginal(overwriting fingerprint: Data) async -> SessionSaveResult {
+        guard !isOriginalClosed, !isWriteBlocked, let text = textProvider?() else { return .failed }
         let copy = DocumentSaveSnapshot(editorText: text, isMarkdown: isMarkdown, revision: revisionProvider?())
         let revision = edits
         do {
-            try await files.replace(Data(copy.diskText.utf8), at: fileURL) { !self.isWriteBlocked && !self.isOriginalClosed }
-        } catch { return false }
+            try await files.replace(Data(copy.diskText.utf8), at: fileURL, expecting: fingerprint) {
+                !self.isWriteBlocked && !self.isOriginalClosed
+            }
+        } catch MemoryFileSystem.Failure.changed { return .diskChanged }
+        catch { return .failed }
         savedEdits = revision
         lastSavedContents = (copy, nil)
         lastWrittenModificationDate = files.modificationDate(at: fileURL)
         onDidSaveToDisk?()
-        return true
+        return .saved
     }
 
     func revertOriginal() async -> Bool {

@@ -55,6 +55,11 @@ public enum UnsavedCloseReason: Equatable, Sendable {
     case iCloudUnavailable
 }
 
+/// 协调区里的原件已经变了要回到冲突处理，不能当作普通写入错误。
+public enum SessionSaveResult: Sendable {
+    case saved, diskChanged, failed
+}
+
 /// 每篇原件独有的读写、改动标记和呈现者回调。保存仍由系统文稿控制快照和落盘时机。
 @MainActor
 public protocol SessionDocument: SessionFileEvents {
@@ -84,7 +89,7 @@ public protocol SessionDocument: SessionFileEvents {
     func decode(_ data: Data) -> DecodedDocumentText
     func acceptDiskContents(_ decoded: DecodedDocumentText)
     func openOriginal() async -> Bool
-    func saveOriginal() async -> Bool
+    func saveOriginal(overwriting fingerprint: Data) async -> SessionSaveResult
     func revertOriginal() async -> Bool
     func closeOriginal() async -> Bool
 }

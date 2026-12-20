@@ -95,8 +95,22 @@ extension SessionTimingTests {
         XCTAssertEqual(w.files.text(at: inside.fileURL), "甲的改动\n")
     }
 
-    /// 已知问题（留给R5）：保存比对过磁盘、还在等协调时，别处改了原件；写入前不再核对，那次修改被盖掉，也不进冲突。
-    /// 修好以后这里会报「预期的失败没有发生」，届时去掉`XCTExpectFailure`。
+    func testUnreadableOriginalAtWrite() async throws {
+        let w = World()
+        let draft = try await w.open("读不出")
+        draft.applyExternalBatchReplacement("本机的输入")
+        let barrier = w.files.suspendCoordination()
+        let save = try await barrier.start { await draft.flushSaveIfNeeded() }
+        w.files.readFailure = .permissionDenied
+        barrier.release()
+        let saved = try await save.value
+        XCTAssertFalse(saved)
+        XCTAssertTrue(draft.hasUnsavedChanges)
+        XCTAssertEqual(w.files.text(at: draft.fileURL), "原文\n")
+        XCTAssertNil(draft.backing.lastSavedContents.text.revision)
+    }
+
+    /// 原件在保存前比对之后、真正取得写入权之前又变了。
     func testExternalChangeWhileSaveWaitsForCoordinationIsNotOverwritten() async throws {
         let w = World()
         let draft = try await w.open("等协调时被改")
@@ -108,12 +122,9 @@ extension SessionTimingTests {
         w.files.releaseCoordination()
         let saved = await save.value
         XCTAssertEqual(draft.currentText, "本机的输入")
-        #if canImport(ObjectiveC)
-        XCTExpectFailure("R5：写入前没有核对磁盘，等协调期间的外部修改被盖掉")
         XCTAssertEqual(w.files.text(at: draft.fileURL), "另一处的修改")
         XCTAssertFalse(saved)
         XCTAssertTrue(draft.hasExternalConflict)
-        #endif
     }
 
     // MARK: - 失败情况表里只靠测试替身自测的几行，在会话上再测一遍

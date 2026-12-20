@@ -11,90 +11,79 @@
 
 import Foundation
 import MarkdownCore
+import Synchronization
 import UIKit
 
-private nonisolated final class DocumentWriteState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var blocked = false
-    /// 一旦和原件断开（远端删除、iCloud 用不了）便不可逆置位，防止主线程任意状态刷新把写盘门闩误解锁。
-    private var permanentlyLocked = false
-    private var saved = (text: DocumentSaveSnapshot(loadedText: ""), legacyEncodingName: String?.none)
-    /// 最近一次写盘后在写盘队列上当场读到的修改时间。
-    private var writtenModificationDate: Date?
-    // 移动回调先到协调队列。在主线程确认新位置之前，自动保存和在途的写入都不能跟着文件写到工作区外。
-    private var moveSequence: UInt64 = 0
-    private var confirmedMove: UInt64 = 0
+private nonisolated final class DocumentWriteState: Sendable {
+    private struct State: Sendable {
+        var blocked = false
+        var permanentlyLocked = false
+        var moveSequence: UInt64 = 0
+        var confirmedMove: UInt64 = 0
+        var saved = (text: DocumentSaveSnapshot(loadedText: ""), legacyEncodingName: String?.none)
+        var writtenModificationDate: Date?
+    }
+
+    private let state = Mutex(State())
 
     func recordMove() -> UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
-        moveSequence &+= 1
-        return moveSequence
+        state.withLock {
+            $0.moveSequence &+= 1
+            return $0.moveSequence
+        }
     }
 
-    var latestMove: UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
-        return moveSequence
-    }
+    var latestMove: UInt64 { state.withLock { $0.moveSequence } }
 
     func confirmMove(_ sequence: UInt64) {
-        lock.lock()
-        defer { lock.unlock() }
-        if moveSequence == sequence { confirmedMove = sequence }
+        state.withLock {
+            if $0.moveSequence == sequence { $0.confirmedMove = sequence }
+        }
     }
 
     var isBlocked: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return blocked || permanentlyLocked || moveSequence != confirmedMove
+        state.withLock { $0.blocked || $0.permanentlyLocked || $0.moveSequence != $0.confirmedMove }
     }
 
-    /// 只因外部移动还没确认而暂停写盘（没有冲突、没有断开、不是未转换的旧编码）。
     var isBlockedOnlyByMove: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return !blocked && !permanentlyLocked && moveSequence != confirmedMove
+        state.withLock { !$0.blocked && !$0.permanentlyLocked && $0.moveSequence != $0.confirmedMove }
     }
 
-    func setBlocked(_ value: Bool) {
-        lock.lock()
-        blocked = value
-        lock.unlock()
-    }
-
-    func lockPermanently() {
-        lock.lock()
-        permanentlyLocked = true
-        blocked = true
-        lock.unlock()
-    }
+    func setBlocked(_ value: Bool) { state.withLock { $0.blocked = value } }
+    func lockPermanently() { state.withLock { $0.permanentlyLocked = true } }
 
     var lastSavedContents: (text: DocumentSaveSnapshot, legacyEncodingName: String?) {
-        lock.lock()
-        defer { lock.unlock() }
-        return saved
+        state.withLock { $0.saved }
     }
 
-    func recordSavedSnapshot(_ snapshot: DocumentSaveSnapshot, legacyEncodingName: String? = nil) {
-        lock.lock()
-        saved = (snapshot, legacyEncodingName)
-        lock.unlock()
+    func recordSavedSnapshot(_ snapshot: DocumentSaveSnapshot, legacyEncodingName: String?) {
+        state.withLock {
+            $0.saved = (snapshot, legacyEncodingName)
+            $0.writtenModificationDate = nil
+        }
     }
 
-    var lastWrittenModificationDate: Date? {
-        lock.lock()
-        defer { lock.unlock() }
-        return writtenModificationDate
-    }
+    var lastWrittenModificationDate: Date? { state.withLock { $0.writtenModificationDate } }
 
-    /// 写盘和读修改时间在同一个队列上紧挨着做完，一起记下来。
     func recordWrite(_ snapshot: DocumentSaveSnapshot, modificationDate: Date?) {
-        lock.lock()
-        saved = (snapshot, nil)
-        writtenModificationDate = modificationDate
-        lock.unlock()
+        state.withLock {
+            $0.saved = (snapshot, nil)
+            $0.writtenModificationDate = modificationDate
+        }
     }
+}
+
+/// 每次保存独有。系统取快照后，写盘队列只用这一笔核准的指纹，不能取后来才读到的版本。
+private nonisolated final class WriteAttempt: Sendable {
+    let expected: Data
+    let cancelled = Mutex(false)
+    let diskChanged = Mutex(false)
+    init(expected: Data) { self.expected = expected }
+}
+
+private nonisolated struct DocumentWrite: Sendable {
+    let snapshot: DocumentSaveSnapshot
+    let attempt: WriteAttempt
 }
 
 /// 从后台回调回到主线程时用的弱引用盒子（只在主线程上解引用）。
@@ -182,8 +171,15 @@ final class MarkdownDocument: UIDocument {
         NotificationCenter.default.removeObserver(self)
     }
 
+    private var hadSavingError = false
+
     @objc private func handleDocumentStateChanged(_ notification: Notification) {
-        onStateChanged?(documentState)
+        // 其他状态改变时旧的savingError可能还在。一次拒写只交给那次保存处理。
+        var state = documentState
+        let newError = state.contains(.savingError)
+        if hadSavingError || saving != nil { state.remove(.savingError) }
+        hadSavingError = newError
+        onStateChanged?(state)
     }
 
     nonisolated override func presentedItemDidChange() {
@@ -311,11 +307,16 @@ final class MarkdownDocument: UIDocument {
         }
     }
 
+    private var saving: WriteAttempt?
+
     override func contents(forType typeName: String) throws -> Any {
         if writeState.isBlocked {
             throw CocoaError(.fileWriteNoPermission)
         }
-        return DocumentSaveSnapshot(editorText: textProvider?() ?? text, isMarkdown: isMarkdown, revision: revisionProvider?())
+        let attempt = saving ?? WriteAttempt(expected: lastSavedContents.text.fingerprint)
+        let revision = revisionProvider?()
+        let snapshot = DocumentSaveSnapshot(editorText: textProvider?() ?? text, isMarkdown: isMarkdown, revision: revision)
+        return DocumentWrite(snapshot: snapshot, attempt: attempt)
     }
 
     nonisolated override func writeContents(
@@ -327,8 +328,20 @@ final class MarkdownDocument: UIDocument {
         if writeState.isBlocked {
             throw CocoaError(.fileWriteNoPermission)
         }
-        guard let snapshot = contents as? DocumentSaveSnapshot else { throw CocoaError(.fileWriteUnknown) }
+        guard let write = contents as? DocumentWrite else { throw CocoaError(.fileWriteUnknown) }
+        let snapshot = write.snapshot
         let data = Data(snapshot.diskText.utf8)
+        // 这里已经持有UIDocument的写协调。原件读不出就让保存失败，不能把它当空文件。
+        if saveOperation == .forOverwriting {
+            let original = try Data(contentsOf: url)
+            guard SessionBackup.digest(original) == write.attempt.expected else {
+                write.attempt.diskChanged.withLock { $0 = true }
+                throw CocoaError(.fileWriteFileExists)
+            }
+        }
+        guard !writeState.isBlocked, !write.attempt.cancelled.withLock({ $0 }) else {
+            throw CocoaError(.userCancelled)
+        }
         try super.writeContents(data, andAttributes: additionalFileAttributes, safelyTo: url, for: saveOperation)
         // 在写盘的队列上记录真正写入的版本，并当场读取修改时间，避免回主线程异步 stat 吞掉并发外部修改的时间戳
         writeState.recordWrite(snapshot, modificationDate: Self.contentModificationDate(of: url))
@@ -472,7 +485,18 @@ extension MarkdownDocument: SessionDocument {
     func clearChanges() { updateChangeCount(.cleared) }
     func decode(_ data: Data) -> DecodedDocumentText { Self.decodeText(from: data) }
     func openOriginal() async -> Bool { await open() }
-    func saveOriginal() async -> Bool { await save(to: fileURL, for: .forOverwriting) }
+    func saveOriginal(overwriting fingerprint: Data) async -> SessionSaveResult {
+        let attempt = WriteAttempt(expected: fingerprint)
+        saving = attempt
+        defer { saving = nil }
+        let success = await withTaskCancellationHandler {
+            await save(to: fileURL, for: .forOverwriting)
+        } onCancel: {
+            attempt.cancelled.withLock { $0 = true }
+        }
+        if attempt.diskChanged.withLock({ $0 }) { return .diskChanged }
+        return success ? .saved : .failed
+    }
     func revertOriginal() async -> Bool { await revert(toContentsOf: fileURL) }
     func closeOriginal() async -> Bool { await close() }
 }

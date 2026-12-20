@@ -128,7 +128,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   `MarkdownCore.FavoriteEntry`），按收藏时间排；设置与收藏同步每项一个 KVS 键，编排在 `MarkdownCore.PreferencesSyncEngine`，App 只做接线。
   合并前查前提（账号、云端标记、本机读得出），基线只记读回一致的，先删后加、按全部键数核对上限；读不出不当成空（R1、R1b）。
 - 文件面板「导入文件…」和系统交来的单文件都走 `WorkspaceStore.receiveIncomingFile`。保留 `LSSupportsOpeningDocumentsInPlace = true`，
-  已索引的文稿原地打开，其余导入默认新建位置。救稿副本统一用 `localCopyDestination`，始终留在本地。详见 ADR-007。
+  已索引的文稿原地打开，其余导入默认新建位置。手动「另存副本」用 `localCopyDestination`。自动备份用 `SessionBackups`，按会话和实际保存的版本清理，恢复先核对原件、账号和容器代次。详见 ADR-007。
 - `textView(_:shouldChangeTextIn:replacementText:)`、`textView(_:editMenuForTextIn:suggestedActions:)` 和 `UITextView.selectedRange`
   在 iOS 27.2 / 27.3 SDK 里标为将来弃用，用带 `Ranges` 的版本和 `selectedRanges`（iOS 26 起，参数是 `[NSValue]`，可能有多段）。
 - iOS 27.0 弃用、不要再用：`canOpenURL(_:)`（直接打开，再处理失败）、`BGTaskScheduler.submit(_:)`（改用 `submitTaskRequest(_:)`，

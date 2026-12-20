@@ -32,12 +32,13 @@
 
 - `MarkdownCore/Sessions/`里的`DocumentSessionCore`管正文、编辑版本、保存、重载、冲突副本、断开和关闭。`SessionPool`管会话身份、路径索引、缓存、文件操作保护和换号。两者显式隔离在主线程，包不依赖UIKit。
 - App的`DocumentSession`接编辑器、窗口回调、系统冲突版本和安全作用域。`DocumentSessionPool`负责创建会话、读写视口偏好和重试云端下载。`WindowModel`提供本批要关的页和其他页仍引用的会话。会话状态与关闭条件见[会话去留](sessions-and-saving.md#会话去留)。
-- `MarkdownDocument`实现`SessionDocument`和`SessionFileEvents`，原件仍由`UIDocument`打开、保存和关闭。移动编号和删除锁在呈现者回调入口生效。`CoordinatedSessionFiles`实现`SessionFileSystem`，负责协调读取、文件信息与指纹、新建副本和移动。`SessionWorkspace`提供工作区的地址查询。定时保存、备份延时、预览刷新和副本时间戳用`SessionClock`。
+- `MarkdownDocument`实现`SessionDocument`和`SessionFileEvents`，原件仍由`UIDocument`打开、保存和关闭。`DocumentWriteState`用`Synchronization.Mutex`保护写盘开关、移动序号和已保存快照。移动编号和删除锁在呈现者回调入口生效，锁内不做文件读写。`CoordinatedSessionFiles`实现`SessionFileSystem`，负责协调读取、文件信息与指纹、新建副本和移动。`SessionWorkspace`提供工作区的地址查询。定时保存、备份延时、预览刷新和副本时间戳用`SessionClock`。
 - `SessionBackups`按取快照顺序安排读写，`BackupDirectory`负责应用私有目录，`SharedAppStore+Backups`提供来源、窗口与提示。备份时序和模拟重启用`SessionBackupTests`，系统接线用`BackupRecoveryTests`。
 - 时序回归用`SessionTimingTests`，在`MarkdownCoreTests/Support/`用`MemoryDocument`、`MemoryFileSystem`和`ManualSessionClock`控制读写和通知顺序。多设备同步用`FakeDevice`，随机序列共用`SequenceRun`和`SeededGenerator`。协调器、编辑器与系统文稿的配合另在模拟器跑`MDMdEModelTests`。
 - 随机序列不能每步都等上一步做完：用`holdCoordination()`把读写挂在协调区外、`advance(by:waiting: false)`推进时钟，在等待中途插入输入、外部修改和故障（`testRandomInterleavedSessionSequences`）。`MemoryFileSystem.history(at:)`按先后记着谁写了什么、会话读进了什么，用来检查有没有盖掉没读到的修改。
 - `SessionRetentionTests.swift`覆盖状态转换、缓存、关页和换号。`testRandomRetentionSequences`按原件、副本正文和放弃操作独立检查会话去留，用`MDMDE_RETENTION_SEED`重放。
-- 等待后的复核（保存前比对磁盘、关页时等到的冲突、文件操作关完后再查）由`SessionGuardTests.swift`里的用例守着，删改复核代码前先看它们。
+- 每个会话持有`SessionOperationQueue`。队列按顺序唤醒原任务，用任务局部值识别并拒绝等待自身的调用。关稿或冲突处理中的保存直接用队列内的方法。输入、窗口和外部文件变化不受队列约束，保留版本、页面、引用和文件身份检查（`SessionGuardTests.swift`）。
+- `SessionQueueTests.swift`覆盖排队、取消、嵌套等待、通知和跨文稿独立性。`testRandomQueuedSessionSequences`检查同篇进入写入的峰值和实际落盘版本，用`MDMDE_QUEUE_SEED`重放。
 
 ## 会话按窗口的状态
 

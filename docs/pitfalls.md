@@ -83,6 +83,10 @@
 
 - 组合重音和预组合字符在 Swift 中可能相等。磁盘判定用字节、更新编辑器却用字符串相等，会让关闭时写回旧字节。
   `testReviewUnicodeDisk` 同时检查编辑器、脏状态和关稿后的磁盘字节。
+- `UIDocument`获取写协调前，文件呈现者仍可能改写原件。用`testPresenterChangingDiskDuringCoordinationBlocksSave`在让出写权限时改写，用`testCoordinatedSaveRejectsChangedBytesWithSameTimestamp`在取快照时保留原时间戳改写。保存前单看修改时间会漏掉这两种情况。
+- 系统自动保存也会在另存等待期间进来，须接回会话队列（`testSystemAutosaveWaitsForCopyAndUsesLatestText`）。`UIDocument.close`也会请求自动保存，不能让它等排在关闭后面的保存。拒绝一次写入后，后续状态通知还可能带上旧的`.savingError`，处理冲突时不要再报一次权限错误。
+- `Task {}`会继承任务局部值。取快照时同步回调另起的共享任务，若继承队列占用标记，会被误当成队列在等自己。只在取快照的同步回调里清掉标记。用`testIndependentRequestFromSnapshotCallback`、`testTransferWaitsForEditsMadeDuringEarlierSave`和`testNestedSessionOperation`一起核对。
+- 关稿发现冲突时可以同步返回，`Task.yield()`不保证能看到正在关闭的状态。验证关闭云盘期间再开开关时，先挂住同篇另存的目标目录，等关稿占用路径再拨开关（`SharedAppStoreCloudStateTests.enableDuringDisable`）。
 - 测试慢速另存时，将原件放在救稿目录之外。协调写整个目录时，里面打开的原件也会暂停编辑。
   `testReviewEditsWhileSavingCopyOnClose` 在解除阻塞前先确认第二行真的进入会话。
 - 批量关闭中，前面存好的文稿还能收到输入。关页前按整批核对，见 `testReleaseRevisitsEditsToAlreadySavedDocument`。最后一个窗口被系统注销后，只保留池内 ID 不够，

@@ -128,6 +128,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 
 - 会话和会话池的规则在 `Packages/MarkdownCore/Sources/MarkdownCore/Sessions/`。时序用例写在包里的 `SessionTimingTests`，
   用 `Support/` 下的内存文件系统和假时钟控制先后，系统接线另跑模拟器模型测试（ADR-007「代码约定」）。
+- 同一会话保存、另存、重载、冲突处理和关闭共用`SessionOperationQueue`，操作内部不排队等自己。原件写协调区内核对指纹。排队不能替代对编辑版本、页面、引用和外部变化的复核。
 - 已打开的文稿按 `SessionID` 识别。标签页取会话时带上 `tabID`，补救、冲突和移动回调按原会话核对。
   `detach` 立即解绑路径，文件操作用会话池统一查询新旧地址（外部移动这部分将被R6取代）和父目录。不要按同名路径放弃或复用断开稿（ADR-007）。
 - 关页和注销窗口只释放引用。有改动的会话只有保存成功、同版本另存成功或用户明确放弃才能离池。备份成功也要保留原会话。

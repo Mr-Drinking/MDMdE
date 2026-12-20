@@ -94,7 +94,7 @@ private struct DocumentSessionContentView: View {
 
     @Environment(WindowModel.self) private var model
     @Environment(\.displayScale) private var displayScale
-    @State private var bannerHeight: CGFloat = 0
+    @State private var recoveryHeight: CGFloat = 0
     @State private var slowSaveID: SessionID?
 
     private var savingID: SessionID? {
@@ -157,15 +157,25 @@ private struct DocumentSessionContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             VStack(spacing: 8) {
-                if let detachment = session.detachment {
-                    detachedBanner(detachment)
-                } else if session.hasExternalConflict {
-                    externalConflictBanner
-                } else if session.requiresUTF8Conversion {
-                    legacyEncodingBanner
-                } else if session.showsRecoveryNotice {
-                    recoveryBanner
+                VStack(spacing: 8) {
+                    if let detachment = session.detachment {
+                        detachedBanner(detachment)
+                    } else if session.hasExternalConflict {
+                        externalConflictBanner
+                    } else if session.requiresUTF8Conversion {
+                        legacyEncodingBanner
+                    } else if session.showsRecoveryNotice {
+                        recoveryBanner
+                    }
+                    if showsPreview && session.remoteMediaCount > 0 && !session.allowRemoteMedia {
+                        remoteMediaBanner
+                    }
+                    if showsPreview && previewCrashed {
+                        previewCrashedBanner
+                    }
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { recoveryHeight = $0 }
+                // 浮层显示，不挤开正文和预览；已有横幅时排在下方，不拦截点按。
                 if showsProgress {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
@@ -173,18 +183,12 @@ private struct DocumentSessionContentView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .background(.regularMaterial, in: Capsule())
+                    .glassEffect(.regular, in: Capsule())
+                    .accessibilityElement(children: .combine)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .allowsHitTesting(false)
                 }
-                if showsPreview && session.remoteMediaCount > 0 && !session.allowRemoteMedia {
-                    remoteMediaBanner
-                }
-                if showsPreview && previewCrashed {
-                    previewCrashedBanner
-                }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
             .padding(.horizontal, 12)
             .padding(.top, topSafeArea + chromeTopInset + 6)
             .animation(.snappy(duration: 0.24), value: session.hasExternalConflict)
@@ -294,13 +298,13 @@ private struct DocumentSessionContentView: View {
         }
     }
 
-    private var bannerInset: CGFloat { session.showsRecoveryNotice || showsProgress ? bannerHeight + 8 : 0 }
+    private var recoveryInset: CGFloat { session.showsRecoveryNotice ? recoveryHeight + 8 : 0 }
 
     private func editorSurface(leading: CGFloat, trailing: CGFloat) -> some View {
         EditorHostView(
             editorController: editorController,
             preferences: model.editorPreferences,
-            chromeTopInset: topSafeArea + chromeTopInset + bannerInset,
+            chromeTopInset: topSafeArea + chromeTopInset + recoveryInset,
             chromeBottomInset: bottomSafeArea + chromeBottomInset,
             scrollIndicatorTopInset: scrollIndicatorTopInset,
             scrollIndicatorBottomInset: scrollIndicatorBottomInset,
@@ -324,7 +328,7 @@ private struct DocumentSessionContentView: View {
             initialLine: { [session] in session.previewStartLine(for: windowID) },
             allowRemoteMedia: session.allowRemoteMedia,
             bodyFontSize: model.editorPreferences.resolvedBodyPointSize,
-            topContentInset: topSafeArea + chromeTopInset + bannerInset + 4,
+            topContentInset: topSafeArea + chromeTopInset + recoveryInset + 4,
             bottomContentInset: bottomSafeArea + chromeBottomInset,
             leadingContentInset: leading,
             trailingContentInset: trailing,

@@ -184,7 +184,7 @@ public enum FileTreeCreateRules {
         reservedNames: Set<String> = reservedRootNames
     ) -> Bool {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return isValidItemName(name) && !reservedNames.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+        return isValidItemName(name) && !reservedNames.contains { PathIdentity.equals($0, name, caseSensitive: false) }
     }
 
     /// 当前文稿与上次访问的目录都可能已失去授权。

@@ -735,15 +735,8 @@ public enum ICloudWorkspaceRules {
         return isUbiquitous || isMobileDocumentsPath(candidate)
     }
 
-    /// 规范化文件路径（剥离末尾斜杠与 Darwin `/private/var` 前缀，统一真机 `/var/mobile` 与 `/private/var/mobile` 键名）。
+    /// 规范化文件路径（委托给 `PathIdentity.normalizeFilePath`）。
     public static func normalizeFilePath(_ path: String) -> String {
-        var result = path
-        while result.count > 1 && result.hasSuffix("/") {
-            result.removeLast()
-        }
-        if result.hasPrefix("/private/var/") || result == "/private/var" {
-            result.removeFirst("/private".count)
-        }
-        return result
+        PathIdentity.normalizeFilePath(path)
     }
 }

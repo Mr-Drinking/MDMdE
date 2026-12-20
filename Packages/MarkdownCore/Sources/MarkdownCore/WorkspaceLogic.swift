@@ -302,11 +302,11 @@ public enum WorkspacePath {
 public enum FileNameCollisionRules {
     /// 去除首尾空白并规范化为 NFC，避免 macOS/iCloud（NFD）与真机 APFS/Git（NFC）混出肉眼同名双文件。
     public static func normalizedNFC(_ raw: String) -> String {
-        raw.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        PathIdentity.nfc(raw.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     public static func equalsCaseInsensitively(_ lhs: String, _ rhs: String) -> Bool {
-        lhs.caseInsensitiveCompare(rhs) == .orderedSame
+        PathIdentity.equals(lhs, rhs, caseSensitive: false)
     }
 
     /// 文件名、附件文件夹名、备份文件名里不许出现的 Unicode 标量：Cc 类控制符（U+0000–001F、U+007F–009F）和各种换行。
@@ -458,26 +458,17 @@ public enum WorkspacePathMigration {
 
     /// 判断 `candidate` 是否等于 `prefix` 或位于 `prefix/` 之下。
     public static func matches(_ candidate: String, prefix: String) -> Bool {
-        candidate == prefix || candidate.hasPrefix(prefix + "/")
+        PathIdentity.matches(candidate, prefix: prefix, caseSensitive: true)
     }
 
     /// 将 `candidate` 中的 `oldPrefix` 迁移为 `newPrefix`；不匹配时原样返回 nil。
     public static func rewritten(_ candidate: String, from oldPrefix: String, to newPrefix: String) -> String? {
-        if candidate == oldPrefix {
-            return newPrefix
-        }
-        if candidate.hasPrefix(oldPrefix + "/") {
-            return newPrefix + candidate.dropFirst(oldPrefix.count)
-        }
-        return nil
+        PathIdentity.rewritten(candidate, from: oldPrefix, to: newPrefix, caseSensitive: true)
     }
 
     /// 按原路径中的最长匹配前缀只改一次：A→B、B→C 时，A 不能因中间名又变成 C。
     public static func rewritten(_ candidate: String, using mappings: [String: String]) -> String? {
-        for prefix in [candidate] + WorkspacePath.ancestors(of: candidate) {
-            if let target = mappings[prefix] { return rewritten(candidate, from: prefix, to: target) }
-        }
-        return nil
+        PathIdentity.rewritten(candidate, using: mappings, caseSensitive: true)
     }
 
     /// 给定当前全部打开的会话路径集合，返回改名/移动前必须先保存并迁移的映射表 `[旧路径: 新路径]`。
@@ -999,7 +990,7 @@ public enum ExternalDocumentRules {
         let parts = normalizedComponents(for: name, isDirectory: false)
         var matches: [(number: Int, name: String)] = []
         for entry in existingNames {
-            let normalizedEntry = entry.precomposedStringWithCanonicalMapping
+            let normalizedEntry = PathIdentity.nfc(entry)
             let entryStem: String
             if parts.ext.isEmpty {
                 entryStem = normalizedEntry

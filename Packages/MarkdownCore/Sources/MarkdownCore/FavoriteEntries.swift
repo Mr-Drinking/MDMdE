@@ -20,10 +20,7 @@ public enum FavoriteSyncKey {
     /// 规范路径的身份：去掉首尾斜杠，NFC，再按不区分大小写归一（与 `FileNameCollisionRules.equalsCaseInsensitively`
     /// 同一口径）。归一会拆开部分预组合字符，最后再做一次 NFC。
     public static func identity(ofCanonicalPath path: String) -> String {
-        path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .precomposedStringWithCanonicalMapping
-            .folding(options: [.caseInsensitive], locale: nil)
-            .precomposedStringWithCanonicalMapping
+        PathIdentity.canonicalKeyTrimmingSlashes(path)
     }
 
     public static func key(forCanonicalPath path: String) -> String {

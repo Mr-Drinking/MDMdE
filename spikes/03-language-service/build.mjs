@@ -9,12 +9,14 @@ import { statSync, mkdirSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { writeThirdPartyNotices } from '../../scripts/third-party-notices.mjs';
 
 const minify = process.argv.includes('--minify');
 mkdirSync(new URL('./dist/', import.meta.url), { recursive: true });
 
-const root = new URL('.', import.meta.url).pathname;
+// 模块URL里的空格和中文是转义过的，转回文件路径再交给esbuild。
+const root = fileURLToPath(new URL('.', import.meta.url));
 const result = await build({
   absWorkingDir: root,
   entryPoints: ['src/bridge.js'],

@@ -94,7 +94,15 @@ private struct DocumentSessionContentView: View {
 
     @Environment(WindowModel.self) private var model
     @Environment(\.displayScale) private var displayScale
-    @State private var recoveryHeight: CGFloat = 0
+    @State private var bannerHeight: CGFloat = 0
+    @State private var slowSaveID: SessionID?
+
+    private var savingID: SessionID? {
+        !session.isClosed && (session.isSaving || session.isSavingCopy) ? session.id : nil
+    }
+
+    private var showsProgress: Bool { slowSaveID != nil && slowSaveID == savingID }
+
     @State private var previewCrashed = false
     @State private var previewActions = PreviewActions()
 
@@ -158,6 +166,17 @@ private struct DocumentSessionContentView: View {
                 } else if session.showsRecoveryNotice {
                     recoveryBanner
                 }
+                if showsProgress {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("正在保存…").font(.footnote)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(.regularMaterial, in: Capsule())
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .allowsHitTesting(false)
+                }
                 if showsPreview && session.remoteMediaCount > 0 && !session.allowRemoteMedia {
                     remoteMediaBanner
                 }
@@ -165,13 +184,20 @@ private struct DocumentSessionContentView: View {
                     previewCrashedBanner
                 }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { recoveryHeight = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
             .padding(.horizontal, 12)
             .padding(.top, topSafeArea + chromeTopInset + 6)
             .animation(.snappy(duration: 0.24), value: session.hasExternalConflict)
             .animation(.snappy(duration: 0.24), value: session.detachment)
         }
         .background(surfaceBackground.ignoresSafeArea())
+        // 快速保存不闪提示。延时只影响显示，不能取消正在协调的保存。
+        .task(id: savingID) {
+            slowSaveID = nil
+            guard let savingID else { return }
+            try? await Task.sleep(for: .milliseconds(500))
+            if !Task.isCancelled { slowSaveID = savingID }
+        }
         .onAppear {
             wireCloseCommand()
             // 一出现就是并排（转到横屏、切到并排的标签页）：整页是新建的，预览从上面这一行开始
@@ -268,13 +294,13 @@ private struct DocumentSessionContentView: View {
         }
     }
 
-    private var recoveryInset: CGFloat { session.showsRecoveryNotice ? recoveryHeight + 8 : 0 }
+    private var bannerInset: CGFloat { session.showsRecoveryNotice || showsProgress ? bannerHeight + 8 : 0 }
 
     private func editorSurface(leading: CGFloat, trailing: CGFloat) -> some View {
         EditorHostView(
             editorController: editorController,
             preferences: model.editorPreferences,
-            chromeTopInset: topSafeArea + chromeTopInset + recoveryInset,
+            chromeTopInset: topSafeArea + chromeTopInset + bannerInset,
             chromeBottomInset: bottomSafeArea + chromeBottomInset,
             scrollIndicatorTopInset: scrollIndicatorTopInset,
             scrollIndicatorBottomInset: scrollIndicatorBottomInset,
@@ -298,7 +324,7 @@ private struct DocumentSessionContentView: View {
             initialLine: { [session] in session.previewStartLine(for: windowID) },
             allowRemoteMedia: session.allowRemoteMedia,
             bodyFontSize: model.editorPreferences.resolvedBodyPointSize,
-            topContentInset: topSafeArea + chromeTopInset + recoveryInset + 4,
+            topContentInset: topSafeArea + chromeTopInset + bannerInset + 4,
             bottomContentInset: bottomSafeArea + chromeBottomInset,
             leadingContentInset: leading,
             trailingContentInset: trailing,

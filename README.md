@@ -47,13 +47,13 @@ DEVELOPMENT_TEAM = 你的团队ID
 
 ```bash
 # 纯逻辑包单元测试（不依赖 UIKit，macOS / Linux 均可运行）
-cd Packages/MarkdownCore && swift test
+(cd Packages/MarkdownCore && swift test)
 
-# 预览页构建与 WebKit 自动验证（需 Playwright WebKit）
-cd spikes/02-preview-web && npm ci && node build.mjs && node test/verify.mjs
+# 预览页构建与WebKit自动验证。首次运行需在安装依赖后执行npx playwright install webkit
+(cd Web/Preview && npm ci && node build.mjs && node build.mjs --check && npm test)
 
 # 链接语言服务构建与测试（V8 无宿主环境 + macOS JavaScriptCore 关 JIT）
-cd spikes/03-language-service && npm ci && node build.mjs && node test/bare-vm.test.mjs 1000
+(cd spikes/03-language-service && npm ci && node build.mjs && node test/bare-vm.test.mjs 1000)
 ```
 
 也可以运行 `./scripts/bootstrap.sh` 检查本地工具并一次性跑完核心测试。
@@ -103,7 +103,8 @@ MDMdE/
 │   ├── feature-backlog.md    后续功能排期
 │   ├── paper-lessons.md      参考文章要点
 │   └── research/             调研原始笔记（英文，含来源）
-├── spikes/                   阶段 0 及界面对比实验（01–08，其中 02 预览管线产物暂由正式工程直接引用）
+├── Web/Preview/              正式预览前端、构建脚本、测试、第三方声明和可直接打包的dist/
+├── spikes/                   阶段0及界面对比实验（01–08，实验02仅保留迁移说明）
 ├── samples/                  测试文档：全特性样例、CJK 强调用例、10 万字长文
 └── scripts/                  工具脚本、第三方声明生成器与上游补齐的许可证全文
 ```

@@ -45,6 +45,12 @@
 - 「最近用过的窗口」看`WindowState.editorAccessStamp`（每取一次编辑器加一），最大的那个就是。
 - Swift对类的属性做独占访问检查：一句话正在改`windows`时，不在这句话里调编辑器的方法或任何回调（它们会回来读写同一张表），先取到局部变量再调。整张表清空时先换成空表，旧表出了函数再销毁。会不会真的触发运行时错误没有实测，是按语言规则预防。
 
+## 预览前端
+
+- 正式工程直接打包`Web/Preview/dist/`。前端按白名单生成`index.html`、`preview.js`、`preview.css`、`third-party-notices.json`和`vendor/`。演示页和供人阅读的声明放在包外。声明的生成与核对见[ADR-009](../009-license.md)。
+- 仓库顶层的`samples/`单独打包给Debug和DeviceBench，正式工程只在Release移除它。测试服务器和DeviceBench把`/samples/`映射到各自的样例目录，文稿里的相对路径随文稿解析。
+- `node Web/Preview/build.mjs --check`在临时目录重建，逐字节核对整个`dist/`与同级的`THIRD-PARTY-NOTICES.md`，遇到差异返回失败并保留原产物。
+
 ## 其他
 
 - 文件操作被文稿挡下时抛出`MarkdownCore.FileOperationBlocked`。`.unsaved(path:reason:sessionID:)`和补救框的`PendingUnsavedClose.Reason`共用`UnsavedCloseReason`。

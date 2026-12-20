@@ -8,6 +8,7 @@ MDMdE（Mr. Drinking's Markdown Editor，中文区叫「斟酌」）：iOS / iPa
 ## 目录约定
 
 - `Packages/`：不依赖 UIKit 的纯逻辑，每个包都能用 `swift test` 在命令行验证。
+- `Web/Preview/`是正式预览前端。源码、锁文件、构建脚本、`dist/`和同级的`THIRD-PARTY-NOTICES.md`一起提交。
 - `spikes/`：技术实验。每个实验的 README 开头是「要回答的问题」，做完把结论写进对应的 ADR（`docs/decisions/`，目录在 `docs/decisions.md`）。
   结论写完的实验就冻结（比如实验 05、07），不再修原型里的问题；正式工程另写，只挑能用的代码搬过去。
 - `docs/research/`：调研原始笔记，只读，查事实和来源用。
@@ -28,7 +29,7 @@ node --test scripts/cla.test.mjs scripts/third-party-notices.test.mjs && node sc
 ```
 
 ```bash
-cd spikes/02-preview-web && npm install && node build.mjs && node test/verify.mjs
+cd Web/Preview && npm install && node build.mjs && node build.mjs --check && npm test
 ```
 
 ```bash
@@ -79,7 +80,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
    GitHub 不会渲染成粗体的文字，编辑器里也不显示成粗体，格式栏改插 HTML 标签。
    反过来，`<strong>`、`<em>`、`<del>` 这类 GitHub 会渲染的标签，编辑器里也显示出对应的样式，标签本身变淡。
    这条管的是标记是否生效，不管字形：中文不做斜体是有意的差异。
-10. **预览与语言服务是 JavaScript。** 改了 `spikes/02-preview-web/src` 要重跑 `node test/verify.mjs`；
+10. **预览与语言服务是 JavaScript。** 改了`Web/Preview/`的源码、页面或构建脚本，要重新构建，跑`node build.mjs --check`和`npm test`（含`node test/verify.mjs`）；
     改了 `spikes/03-language-service/src` 要重跑两套测试。
 11. **不确定就写下来。** 没验证过的东西标「未验证」，不要写成事实；实验结论和踩到的坑写回对应的 README。
 12. **界面文字用简体中文，代码注释用中文，标识符用英文。**界面文字不加中西文、数字之间的手动空格（盘古之白），间距交给系统排版。

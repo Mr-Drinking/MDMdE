@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | libgit2 | GPLv2-only 加链接例外 | 可以，**须配合 `LINKING-EXCEPTION.md`**（libgit2 自身的链接例外避免它传染宿主，但 GPLv3 第 5(c)/6 条反过来要求对应源码整体按 GPLv3 授权，因此 MDMdE 一侧须按 GPLv3 第 7 条加链接例外；2026-12-08 照自由软件基金会的范本补上「或该库的修改版」） |
 | libgit2 内含的 xdiff | `LGPL-2.1-or-later`（其中 `xhistogram.c` 是 BSD-3-Clause，据 Debian 的逐文件清单） | 可以，**唯一的 LGPL 例外**（2026-12-08）。LGPL-2.1 第 3 条允许改按 GPL 使用；第 6 条的重新链接按 6(a) 满足：每个版本公开完整对应源码（含所用 libgit2 的源码和构建脚本）。不改 xdiff，要改就公开改动；第三方声明里放 LGPL-2.1 全文。阶段 2 接入时按 libgit2 1.9.7 源码包的许可说明和 `deps/` 逐个核对 |
-| 预览页（`spikes/02-preview-web/dist`）：markdown-it 及插件、highlight.js、github-markdown-css、Mermaid 及其依赖（d3、cytoscape、dagre-d3-es、KaTeX、lodash-es、marked、roughjs、dayjs、chevrotain 等） | MIT、ISC、BSD-2-Clause、BSD-3-Clause、Apache-2.0 | 可以。2026-12-13 的构建打进 79 个组件：ISC 32、MIT 31、Apache-2.0 9、BSD-3-Clause 6、BSD-2-Clause 1；同日把 MathJax 的字形另列成两项，共 81 项，多了 LPPL-1.3c（GFL）1、OFL-1.1 1；同日晚些时候把嵌在 MathJax 的 mhchem 扩展里的 mhchemparser（Apache-2.0）单列，共 82 项，Apache-2.0 变成 10。逐个列在 `dist/THIRD-PARTY-NOTICES.md` |
+| 预览页（`Web/Preview/dist`）：markdown-it 及插件、highlight.js、github-markdown-css、Mermaid 及其依赖（d3、cytoscape、dagre-d3-es、KaTeX、lodash-es、marked、roughjs、dayjs、chevrotain 等） | MIT、ISC、BSD-2-Clause、BSD-3-Clause、Apache-2.0 | 可以。2026-12-13 的构建打进 79 个组件：ISC 32、MIT 31、Apache-2.0 9、BSD-3-Clause 6、BSD-2-Clause 1；同日把 MathJax 的字形另列成两项，共 81 项，多了 LPPL-1.3c（GFL）1、OFL-1.1 1；同日晚些时候把嵌在 MathJax 的 mhchem 扩展里的 mhchemparser（Apache-2.0）单列，共 82 项，Apache-2.0 变成 10。逐个列在`Web/Preview/THIRD-PARTY-NOTICES.md` |
 | Eclipse ELK（`elkjs`，Mermaid 的可选排版引擎） | EPL-2.0 OR GPL-3.0-or-later | **不打进 App**（2026-12-08 定，12-09 做完），理由见表下 |
 | MathJax（`mathjax@4.1.3`、`@mathjax/mathjax-newcm-font@4.1.3`、`@mathjax/mathjax-mhchem-font-extension@4.1.3`） | 代码 Apache-2.0；字形是 New Computer Modern（GFL，即 LPPL 1.3c），其中部分符号取自 AMS msam10（OFL-1.1） | 可以。GFL 只对字体放行（2026-12-13），字形单独列进第三方声明，见表下 |
 | DOMPurify | MPL-2.0 或 Apache-2.0 | 可以（选用 Apache-2.0，避免 MPL 文件级 copyleft 义务） |
@@ -33,14 +33,15 @@
 **为什么不带 ELK**（2026-12-08 定）。Mermaid 12 把 ELK 当作可选的排版引擎一起打包，许可证是 `EPL-2.0 OR GPL-3.0-or-later`，审计前没有记录。
 按 GPL 那一项用，就是把别人的 GPL 代码放上 App Store，正是本项目另向贡献者要授权才避开的冲突；按 EPL-2.0 用，第 3.2(b) 条要求分发所用的协议
 代表 ELK 的全体贡献者排除担保和责任，苹果的标准最终用户许可协议只替开发者免责（推断）。所以不带：预览页从 Mermaid 的 ESM 入口自己打包，
-打包时删掉 ELK 排版器的注册（`spikes/02-preview-web/build.mjs` 的 `noElk`；Mermaid 改了写法，构建就失败）。图里写了 `layout: elk`、
+打包时删掉 ELK 排版器的注册（`Web/Preview/build.mjs` 的 `noElk`；Mermaid 改了写法，构建就失败）。图里写了 `layout: elk`、
 `flowchart-elk` 时，Mermaid 回退到默认的 dagre，照样出图，只是排版不同（`test/verify.mjs` 第 6 节）。`mermaid.min.js` 由 5.6 MB 降到 3.9 MB
 （gzip 1.6 MB → 1.1 MB）。GitHub 网页支不支持 ELK 排版，没查到官方说法（未验证）。
 
 **双许可的依赖**选其中一项并写在这里：DOMPurify 选 Apache-2.0。
 
-**第三方声明**（2026-12-09）。两个 JS 构建都按 esbuild 的 metafile 列出真正打进产物的 npm 包，收集包里自带的许可证全文，生成
-`dist/THIRD-PARTY-NOTICES.md`；预览页另生成 `dist/third-party-notices.json`，App 的「设置 → 关于 → 法律信息」读它。打进来的包许可证不在白名单里、
+**第三方声明**（2026-12-09）。两个 JS 构建都按 esbuild 的 metafile 列出真正打进产物的 npm 包，收集包里自带的许可证全文，生成供人阅读的声明。
+预览页写入`Web/Preview/THIRD-PARTY-NOTICES.md`，语言服务写入自身的`dist/THIRD-PARTY-NOTICES.md`。
+App的「设置 → 关于 → 法律信息」读取随包分发的`Web/Preview/dist/third-party-notices.json`。打进来的包许可证不在白名单里、
 或者包里找不到全文，构建失败（`scripts/third-party-notices.mjs`）。整文件复制的（MathJax、GitHub 样式、highlight.js 的配色）在构建脚本里手工列；
 MathJax 文件里的字形另按原字体的许可证列成组件（`FONTS`、`GLYPHS_IN`，见下面「MathJax 字形的许可证」）；
 MathJax 预先打进自己文件里的别的 npm 包也单独列（`EMBEDDED`、`EMBEDDED_IN`）：`mathjax@4.1.3` 的 `input/tex/extensions/mhchem.js` 里嵌着
@@ -62,7 +63,7 @@ mhchemparser 4.2.1（Martin Hensel，Apache-2.0；文件中段保留着它的文
 - **离线校验 `node scripts/third-party-notices.mjs --check`（Q2、Q8）。** 不用 `node_modules` 和 esbuild；不写文件时校验已提交的预览页 Markdown 与 JSON、
   语言服务 Markdown，也可以指定文件（JSON 跟在对应的 Markdown 后面）。查格式（拆开再按生成规则排一遍，要一字不差，所以手改过就报）、
   许可证白名单（字体项按 `FONTS` 核对）、许可证全文不为空、Markdown 与 JSON 一致；有问题退出码 1。漏了依赖、和产物对不上，要重新构建才查得出来，
-  交给阶段 4 的 `build.mjs --check`。只有直接运行本文件才执行，被构建脚本 import 时不执行；按真实路径比，从软链接运行也认。
+  预览页用`node Web/Preview/build.mjs --check`核对。只有直接运行声明脚本才执行离线校验，被构建脚本 import 时不执行；按真实路径比，从软链接运行也认。
   测试在 `scripts/third-party-notices.test.mjs`，标准 MPL-2.0 全文的样本在 `scripts/fixtures/MPL-2.0.txt`（原样取自 npm 包 dompurify@3.5.1 的 `LICENSE-MPL`）。
 
 **App Store。** FSF 认为 App Store 的条款与 GPL 冲突。对你自己写的代码没有影响：你是版权人，
@@ -139,7 +140,7 @@ GPL、「只许官方 App 上架」和版权投诉都以著作权为前提，所
 
 - 已完成（2026-12-08、09）：
   - 源文件头加注 `SPDX-License-Identifier: GPL-3.0-only` 及指向 `LINKING-EXCEPTION.md` 和 `TRADEMARKS.md` 的声明（正式工程、`Packages/`、预览页源码）；
-    实验 02、03 的 `package.json` 改为 `GPL-3.0-only` 并加 `"private": true`。
+    预览页和语言服务的`package.json` 改为 `GPL-3.0-only` 并加 `"private": true`。
   - 构建时生成第三方声明，去掉 ELK（见上）。
   - App 里的「设置 → 关于 → 法律信息」：版权、GPL 声明与不提供担保、GPL 全文、两份附加条款、源代码地址、第三方组件及其许可证全文
     （GPLv3 第 5(d) 条）。0.1.4 起随每版编进 App，但 UI 测试 `testLegalInformationPage` 没跑过，页面还没人验收（2026-12-10 查）。
@@ -148,7 +149,7 @@ GPL、「只许官方 App 上架」和版权投诉都以著作权为前提，所
     首发上欧盟区，法国对加密产品另有申报要求，到时一起看（未核实）。苹果文档还提醒，用豁免加密的可能要向美国政府交年度自我分类报告，
     适不适用也到时确认（未验证）。2026-12-10 按 v0.1.9 的代码重扫，要声明原因的接口仍只有 UserDefaults 和文件时间戳，隐私清单不用改。
 - 上架前要做：
-  - 仓库公开；每次上传 App Store Connect 都打标签（如 `v0.1.3-4`），标签里要有构建脚本、`project.yml`、锁文件、前端源码和 `dist/`
+  - 仓库公开；每次上传 App Store Connect 都打标签（如 `v0.1.3-4`），标签里要有构建脚本、`project.yml`、锁文件、前端源码、`dist/`和`Web/Preview/THIRD-PARTY-NOTICES.md`
     （GPLv3 第 6(d) 条）。法律信息页的源码链接现在指向仓库首页，打标签后可以改成指向对应版本。阶段 2 起把 libgit2 源码包的 SHA-256 写进构建脚本，
     源码包挂在对应的 GitHub Release 上。
   - 公开仓库不附带图标，官方图标与品牌素材放在独立路径并在发布构建时注入（审计建议集中到 `Config/Branding.xcconfig` 加一张字符串表）。
@@ -156,8 +157,6 @@ GPL、「只许官方 App 上架」和版权投诉都以著作权为前提，所
     2026-12-11 起正式图标用 Icon Composer 做，放在不入库的 `Config/Branding/`。2026-12-12（作者定）：图标内容缩到 97%（图层的 `position.scale`；先试过 93%，当天改回比原来小 3%）；
     默认图标 `AppIcon.icon` 一直是黑色，样子与原来深色外观下的一样；原来跟随深浅外观切换的那套改名 `AppIcon-Adaptive.icon`，作为备选图标
     在设置 › 外观里切换。同日（作者定）去掉这个开关，不再打备选图标；随后默认改回白色：跟随深浅外观的那套改回 `AppIcon.icon`（浅色主屏白底黑字，深色主屏黑底白字），一直黑色的那套已删除。图标带玻璃、中性阴影（50%）和半透明（30%）三项特效，两个图层相同。2026-12-13（作者定）：公开仓库不配置开源占位图标，保持 `AppIcon.appiconset` 为空即可，正式图标继续放在不入库的 `Config/Branding/`。
-  - 预览页仍从冻结的实验目录打进 App（`project.yml` 引用 `spikes/02-preview-web/dist`）。阶段 1 后期搬到正式目录（比如 `Web/Preview/`），
-    第三方声明的生成跟着搬（审计第 9 条）。
   - 商标：在国家知识产权局的商标网查「斟酌」「MDMdE」在第 9 类（软件）、第 42 类有没有在先注册，能注册就申请；「斟酌」是常用词，
     能否核准问代理机构。2026-12-13 作者已检索，几个待选商标目前均未被注册。图标定稿后做作品登记；可以考虑计算机软件著作权登记，申请时如实说明开发方式。
   - 隐私政策网址：文稿只在本机和用户选的位置；预览遇到文档里的网络图片、音视频会直接连那些服务器；阶段 2 起 Git 只连用户配置的远端。
@@ -193,7 +192,7 @@ GPL、「只许官方 App 上架」和版权投诉都以著作权为前提，所
 **提醒。** 开源后别人可以拿源码自己构建、修改、分发，GPL 保证他们也得开源。App Store 上只许官方 App（见上）；在 App Store 以外的渠道，
 GPL 不阻止他们发布，名称与品牌素材（`TRADEMARKS.md`）是主要的保护。
 
-**2026-12-09 依赖：Playwright（Apache-2.0，只用于测试）。** 实验 02 的 `test/verify.mjs` 改用 Playwright 的 WebKit 测预览页（v0.1.3 代码审计第十节第 2 部分），
+**2026-12-09 依赖：Playwright（Apache-2.0，只用于测试）。** `Web/Preview/test/verify.mjs`使用 Playwright 的 WebKit 测预览页（v0.1.3 代码审计第十节第 2 部分），
 `package.json` 的 `devDependencies` 加了 `playwright`。它不进 App 包，也不进 `dist/`，第三方声明里不列。2026-12-11 补锁文件，锁定 Playwright 1.66.0。验证命令为 `npm ci`、`npx playwright install webkit`、`node build.mjs` 和 `node test/verify.mjs`。重新生成的预览第三方声明与提交中的文件一致。MathJax 的 `ui/safe` 扩展随 MathJax（Apache-2.0）一起复制进 `dist/vendor/mathjax-safe.js`（2026-12-13 升到 v4 后在 `dist/vendor/mathjax/ui/safe.js`）。
 
 **2026-12-13 依赖：MathJax 3.2.2 → 4.1.3，字体 NewCM。** 做法见 ADR-003。两个字体包的 npm 元数据写 Apache-2.0，但包里没带许可证全文；
@@ -225,6 +224,6 @@ issue 在 2026-12-11 关闭后又被重新打开，包里至今没有字体许�
   CTAN、tug.org 在云端环境里打不开，以后有机会和原文对一下。
 - 字形和 mathjax、`@mathjax/` 各包的版本挂钩：升级后没改 `GLYPHS_IN`，构建失败，先核对新版本的字形来源再放行。
 
-这次在云端改的：当时没跑 `npm ci` 和 `node build.mjs`，`dist/` 里的两份声明是用已提交的清单搭假的 `node_modules`
+这次在云端改的：当时没跑 `npm ci` 和 `node build.mjs`，预览页的两份声明是用已提交的清单搭假的 `node_modules`
 重新生成的。2026-12-13 已在 Mac 上实跑 `node build.mjs`（含之后单列的 `mhchemparser`，共 82 个组件）、`node test/verify.mjs`
 与 `Packages/MarkdownCore` 的 `swift test`（173 项），生成结果与提交里的声明逐字节一致，测试全部通过。

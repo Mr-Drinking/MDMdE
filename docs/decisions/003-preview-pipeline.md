@@ -5,6 +5,8 @@
 **结论。** 预览是一个随包分发的网页：markdown-it 加插件、MathJax（`mathjax@4.1.3`，代码 Apache-2.0，字形许可证见 ADR-009）、Mermaid、highlight.js、DOMPurify、
 github-markdown-css。滚动同步用「块级元素带源码行号、相邻标记之间插值」的做法。
 
+**预览资源。** 前端在`Web/Preview/`，App从包内的`dist/index.html`加载页面。构建和样例目录的约定见[ADR-007](007-workspace/code-conventions.md#预览前端)。
+
 **数学公式引擎变更（2026-12-08：KaTeX → MathJax）。** 真机实测发现 `@vscode/markdown-it-katex` + KaTeX 对复杂 LaTeX 环境、化学式（`\ce`）、无空行紧接段落的 `$$` 块、`\(...\)`/`\[...\]` 及部分中文紧邻公式兼容性不佳。改用单文件离线全扩展的 `mathjax@3.2.2`（`es5/tex-svg-full.js`，Apache-2.0，无外部字体请求），并与 Mermaid 一样按需懒加载（无公式文档零开销）；TeX 源码先写入 DOMPurify 过滤后的文本节点再由 MathJax 本地转成 SVG，避免属性过滤风险；Mermaid 恢复自然比例卡片展示（取消强制放大，保留 `min(100%, naturalWidth)`，不叠加按钮交互）。
 
 **升级到 MathJax 4（2026-12-13）。** `mathjax@4.1.3`，字体跟上游默认用 NewCM（`@mathjax/mathjax-newcm-font`），化学式另带
@@ -22,7 +24,7 @@ github-markdown-css。滚动同步用「块级元素带源码行号、相邻标�
   扩展和字形都从包内取到、不向外请求；`\require{setoptions}` 要报错且不发请求。iOS 27.2 模拟器构建通过；真机上的外观、长文里视口外公式的补渲染、
   VoiceOver 朗读还没看（未验证）。
 
-**已验证。** 见 `spikes/02-preview-web/README.md`：需求里的每种语法都渲染成功；同步误差小于一个像素；
+**已验证。** 见[预览前端的验证记录](../../Web/Preview/README.md)：需求里的每种语法都渲染成功；同步误差小于一个像素；
 恶意 HTML 没有执行；10 万字文档生成 HTML 约 35 到 70 毫秒。
 
 **中西文间距。** 不做「自动加空格」：编辑器里由系统排版处理，预览页在样式表里打开 `text-autospace`，都不改动源文件。
@@ -61,7 +63,7 @@ iOS 27 对 http 页面停用 JIT 的规则在这种载入上没有生效，真�
 - DOMPurify 禁用 `style` 属性、`autoplay`，去掉表单控件和非任务列表的 `<input>`；MathJax 载入 `safe` 扩展，`\require` 只放行随包分发的扩展（2026-12-13）。
 - 公式和 Mermaid 按源码缓存、单页设上限、只渲染视口附近；网页进程连续崩溃两次就停止自动重载，提示用户手动重新载入。
 - 验证：这批改动由另一个代理（Antigravity）用 macOS 上的 WKWebView 跑过一组探针（导航拦截、桥接隔离、`style`、表单控件、`autoplay` 都通过），
-  iOS 上没跑。`test/verify.mjs` 已改成 Playwright 的 WebKit、截图写到临时目录、补了安全用例，但本机没装 Playwright，**还没跑过（未验证）**。
+  `Web/Preview/test/verify.mjs`的过滤和内容安全策略回归已在Playwright WebKit通过。iOS真机上的这组探针未验证。
 
 **2026-12-15 补：标题锚点同 GitHub，Mermaid 换深浅色不串色（修复重构计划 2A）。**
 - **标题 id**：规则按 GitHub 用的 `github-slugger`：转小写；只留字母（Unicode 的 Alphabetic）、组合附加符号、十进制数字、连接标点（如 `_`）、

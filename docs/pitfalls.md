@@ -6,12 +6,13 @@
 
 ## 预览与语言服务（JavaScript）
 
+- Node的模块URL里空格和中文会转义，构建与验证脚本定位目录要用`fileURLToPath`。esbuild的`metafile.outputs`以`absWorkingDir`为基准，临时重建时要先还原为绝对路径，再相对当次输出目录生成声明里的文件名（`Web/Preview/build.mjs`，Node 26、macOS）。不区分大小写的卷上，只改文件名大小写仍能按原路径打开。`--check`要比对目录项的实际拼写。
 - DOMPurify 会删掉值里含 `-->` 的 HTML 属性：Mermaid 源码不能放进属性。
 - DOMPurify 也会删掉自定义协议的绝对地址（`<img src="mdpreview://…">` 等）：预览里的图片、音视频用相对路径，靠 `<base>` 解析。
 - Mermaid 自带的 `mermaid.min.js` 打包了 Eclipse ELK（EPL），不要直接复制进 `dist/`。预览页从 ESM 入口自己打包并去掉 ELK
-  （`spikes/02-preview-web/build.mjs` 的 `noElk`）；升级 Mermaid 后构建报这一步的错，是它注册排版器的写法变了。
+  （`Web/Preview/build.mjs` 的 `noElk`）；升级 Mermaid 后构建报这一步的错，是它注册排版器的写法变了。
 - MathJax 4 的字形和扩展按需加载：用 `tex2svgPromise`，同步的 `tex2svg` 遇到没加载的部分会抛出「重试」。新加 TeX 扩展要同时进
-  `spikes/02-preview-web/src/mathjax.mjs` 的清单，否则不会打进包、也不放行。MathJax 文件里的字形按原字体的许可证另列（NewCM 是 GFL，
+  `Web/Preview/src/mathjax.mjs` 的清单，否则不会打进包、也不放行。MathJax 文件里的字形按原字体的许可证另列（NewCM 是 GFL，
   部分符号取自 AMS msam10，是 OFL）；升级 MathJax 要先核对新版本的字形来源，再改 `scripts/third-party-notices.mjs` 的 `GLYPHS_IN`；
   还要查复制的文件里嵌了哪些别的 npm 包（找别人的版权注释，比如 mhchem 扩展里的 mhchemparser），再改 `EMBEDDED_IN`，不改就构建失败（ADR-009）。
 - 预览页设置 `<base>` 之后，`#锚点` 链接会解析到别处，要由脚本接管。解析和滚动只在 `preview.js`（`anchorTarget`、`scrollToAnchor`）做；
@@ -21,7 +22,7 @@
 - `mermaid.initialize` 改的是全局配置，Mermaid 画图途中还会反复读它：`initialize` 要和 `render` 放在同一个串行任务里，
   否则画到一半换深浅色，排着队的图会按新主题画、却存进旧主题的缓存键。换深浅色时不要递增 `renderGeneration`：
   会打断正在进行的公式渲染、断开屏外公式的按需渲染，`render()` 也会提前返回、漏发 `rendered`。Mermaid 另按「轮」计数（`startMermaidRender`）。
-- App 里预览的滚动位置由 `PreviewWebView.swift` 注入 `.defaultClient` 世界的桥接脚本上报；`spikes/02-preview-web/src/preview.js` 自己的 `scroll` 监听在 App 里不装
+- App 里预览的滚动位置由 `PreviewWebView.swift` 注入 `.defaultClient` 世界的桥接脚本上报；`Web/Preview/src/preview.js` 自己的 `scroll` 监听在 App 里不装
   （页面世界拿不到原生的消息处理器，只给演示页用）。改上报逻辑改桥接脚本；两个世界共用 DOM，程序滚动的「不回报」窗口放在 `dataset.ignoreScrollUntil` 上。
 - 语言服务用的 Markdown 解析器必须识别 YAML 头，否则它会被当成二级标题。
 - 构建脚本里不带语言环境参数的 `localeCompare`（`Intl.Collator()` 同此）跟着 `LC_ALL`、`LANG` 走：丹麦语环境把 `aa` 排在 `z` 后面。
@@ -245,6 +246,8 @@
 
 ## sheet 与常驻文件面板
 
+- iOS 27.3的iPhone模拟器打开样例后，无障碍树里可能同时有两个`sheetControlBar`，都带「更多」。界面测试用`app.buttons["更多"].firstMatch`进入设置，直接按标签点会报匹配到多个按钮（`testLegalInformationPage`）。真机未验证。
+
 - 常驻 sheet 的内容比当前档位高时，SwiftUI 会把整块内容居中，顶部的按钮被挤到 sheet 可见区域外面
   （`.frame(maxHeight: .infinity, alignment: .top)` 拦不住：子视图比提议的高时，框跟着变高）。要把内容钉在顶上，用 `GeometryReader` 包一层，
   多出来的部分往下溢出、被 sheet 裁掉（0.1.4（5）的常驻文件面板这样做过；0.1.5起按钮改用 `safeAreaBar` 放在面板底部，不再需要）。
@@ -306,6 +309,8 @@
 - `List` 的 `.swipeActions` 里，点了以后还要弹确认框、不一定真删的按钮，不能给 `role: .destructive`。带这个角色时，SwiftUI 认定按钮的动作会当场删掉这一行的数据：它在调用动作**之前**先对底下的 `UICollectionView` 做一次删行的批量更新（调用栈里是 `UISwipeOccurrence` → `UIContextualAction` 的处理闭包 → `UICollectionViewListCoordinatorBase.destructiveAction(collectionView:indexPath:useOnDelete:)` → `performBatchUpdates`）。数据没变，集合视图就比 SwiftUI 的数据少一行：确认框开着的时候，同一节末尾的那一行不见了；确认后真的删掉这一行，就抛 `NSInternalInconsistencyException`，崩在 `-[UICollectionView _Bug_Detected_In_Client_Of_UICollectionView_Invalid_Number_Of_Items_In_Section:]`（「更新前 6 行、更新后 6 行、删 1 行」）。在 iPad 边栏的文件列表上查实（iOS 27.3 模拟器，`testRenameRightAfterCreateKeepsLatestText`）：带角色的构建 5 轮全崩，给 `performBatchUpdates` 挂日志探针能看到动作之前那次删行；去掉角色后 5 轮全过，那次删行也没有了。崩不崩还看时序：同一份带角色的代码配早先那版用例，约 15 轮只崩 1 次，有几轮确认框弹出时行数又对上了，怎么对上的没查明。iPhone 上没崩过，没单独查；真机未验证。要红色就用 `.tint(.red)`（`FileTreeView.swift` 里的 `ConfirmedDeleteSwipeButton`）。长按菜单里的 `.destructive` 只管颜色，不受影响。
 
 ## Swift 与系统接口
+
+- Xcode 27.3在通用模拟器构建界面测试包时也运行App Intents元数据提取。若只在`MDMdEUITests`看到`Metadata extraction skipped, no AppIntents.framework dependency found`，核对该测试目标的系统框架依赖（`project.yml`）。正式App无需为此加依赖。
 
 - Swift 调不了 C 的可变参数函数，比如 libgit2 的 `git_libgit2_opts`：要在 C 里包一层不带可变参数的函数。
 - 系统框架的行为看不懂时，在自己的代码里下断点看调用栈里的方法名，或者对框架方法下符号断点。

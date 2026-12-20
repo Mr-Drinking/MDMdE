@@ -22,6 +22,7 @@
 - 停笔两秒请`UIDocument`自动保存一次（系统自己的间隔可能超过十秒）。
 - 保存一律用`document.fileURL`；保存失败弹警告（将被R8取代）。关闭后的`UIDocument`锁死写盘，不会写回旧路径。
 - 同一个会话同一时刻只有一笔保存、一轮磁盘比对（将被R5取代）。等同一笔保存的几个调用者恢复后合起来最多再补存一笔；每笔保存和每轮比对都带身份，收尾只清自己登记的那一笔。
+- 每笔保存先比对磁盘再写，写入时（`MarkdownDocument.writeContents`）不再核对（将被R5取代）。已知问题：比对之后、拿到文件协调之前别处改了原件，这笔保存会盖掉那次修改，不进冲突。包里的`testExternalChangeWhileSaveWaitsForCoordinationIsNotOverwritten`复现它，标为预期失败。
 
 ## 外部修改
 

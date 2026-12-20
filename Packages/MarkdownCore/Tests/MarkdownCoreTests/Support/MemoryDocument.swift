@@ -94,6 +94,7 @@ final class MemoryDocument: SessionDocument {
         isLossyOrLegacy = decoded.isLossyOrLegacy
         detectedLegacyEncodingName = decoded.legacyEncodingName
         lastSavedContents = (DocumentSaveSnapshot(loadedText: decoded.text), detectedLegacyEncodingName)
+        files.noteAdopted(decoded.text, at: fileURL)
     }
 
     func openOriginal() async -> Bool {

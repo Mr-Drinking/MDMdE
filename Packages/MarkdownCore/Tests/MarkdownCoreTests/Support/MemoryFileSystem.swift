@@ -28,13 +28,22 @@ final class ManualSessionClock: SessionClock {
         return SessionTimer { [weak self] in self?.jobs.removeAll { $0.id == id } }
     }
 
-    func advance(by milliseconds: Int) async {
+    /// 到点的任务另起，不等它做完（协调被挂住时任务会一直等）。随机序列收尾时等它们结束。
+    private(set) var startedActions: [Task<Void, Never>] = []
+
+    /// `waiting` 为假时到点的任务各自另起：任务可能停在被挂住的协调上，推进时钟不能跟着卡住。
+    func advance(by milliseconds: Int, waiting: Bool = true) async {
         precondition(milliseconds >= 0)
         let limit = elapsed + milliseconds
         while let first = jobs.first, first.time <= limit {
             jobs.removeFirst()
             elapsed = first.time
-            await first.action()
+            if waiting {
+                await first.action()
+            } else {
+                startedActions.append(Task { await first.action() })
+                await Task.yield()
+            }
         }
         elapsed = limit
     }
@@ -86,10 +95,20 @@ final class MemoryFileSystem: SessionFileSystem {
         let placeholder: Bool
     }
 
+    /// 同一地址上谁写了什么、会话读进了什么，按发生先后记。随机序列据此检查会话有没有盖掉没读到的外部修改。
+    enum HistoryEntry: Equatable {
+        case external(String)
+        case session(String)
+        case adopted(String)
+    }
+
     let clock: ManualSessionClock
     private let caseSensitive: Bool
     private var entries: [String: Entry] = [:]
     private var barrier: CoordinationBarrier?
+    private var holding = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+    private var histories: [String: [HistoryEntry]] = [:]
     private var revision = 0
     var cloudAvailable = true
     var writeFailure: Failure?
@@ -112,6 +131,34 @@ final class MemoryFileSystem: SessionFileSystem {
         let next = CoordinationBarrier()
         barrier = next
         return next
+    }
+
+    /// 之后所有协调读写都停在协调区外，直到放开。用来在等待期间插入别的操作，可以连续挂住多笔。
+    func holdCoordination() { holding = true }
+
+    func releaseCoordination() {
+        holding = false
+        let waiting = held
+        held = []
+        for continuation in waiting { continuation.resume() }
+    }
+
+    var heldCount: Int { held.count }
+
+    private func coordinate() async {
+        await barrier?.enter()
+        if holding { await withCheckedContinuation { held.append($0) } }
+    }
+
+    func history(at url: URL) -> [HistoryEntry] { histories[key(url)] ?? [] }
+
+    func noteAdopted(_ text: String, at url: URL) { histories[key(url), default: []].append(.adopted(text)) }
+
+    /// 别的程序或设备写进同一地址：立刻生效，再发文件变化通知。
+    func writeExternally(_ text: String, at url: URL) {
+        commit(Data(text.utf8), at: url)
+        histories[key(url), default: []].append(.external(text))
+        for observer in changeObservers { observer(url) }
     }
 
     func enqueueEvent(_ action: @escaping @MainActor () -> Void) {
@@ -146,7 +193,7 @@ final class MemoryFileSystem: SessionFileSystem {
     func modificationDate(at url: URL) -> Date? { try? entry(at: url).date }
 
     func info(at url: URL) async throws -> SessionFileInfo {
-        await barrier?.enter()
+        await coordinate()
         let entry = try entry(at: url)
         // 内存里直接比全部字节，不需要为测试引入摘要库。
         return SessionFileInfo(modificationDate: entry.date, fingerprint: entry.placeholder ? nil : entry.data,
@@ -154,7 +201,7 @@ final class MemoryFileSystem: SessionFileSystem {
     }
 
     func read(at url: URL, version: Bool = false) async throws -> SessionFileContents {
-        await barrier?.enter()
+        await coordinate()
         let entry = try entry(at: url)
         guard !entry.placeholder else { throw Failure.notDownloaded }
         return SessionFileContents(data: entry.data, modDate: entry.date)
@@ -162,6 +209,7 @@ final class MemoryFileSystem: SessionFileSystem {
 
     func install(_ text: String, at url: URL, placeholder: Bool = false) {
         commit(Data(text.utf8), at: url, placeholder: placeholder)
+        histories[key(url), default: []].append(.external(text))
     }
 
     private func commit(_ data: Data, at url: URL, placeholder: Bool = false) {
@@ -179,10 +227,11 @@ final class MemoryFileSystem: SessionFileSystem {
     }
 
     func replace(_ data: Data, at url: URL, canWrite: () -> Bool = { true }) async throws {
-        await barrier?.enter()
+        await coordinate()
         guard canWrite() else { throw Failure.permissionDenied }
         try checkWrite(data, at: url)
         commit(data, at: url)
+        histories[key(url), default: []].append(.session(String(decoding: data, as: UTF8.self)))
         for observer in changeObservers { observer(url) }
     }
 
@@ -194,7 +243,7 @@ final class MemoryFileSystem: SessionFileSystem {
             suffix += 1
         }
         let target = folder.appendingPathComponent(name)
-        await barrier?.enter()
+        await coordinate()
         guard !fileExists(at: target) else { throw Failure.exists }
         try checkWrite(data, at: target)
         commit(data, at: target)
@@ -209,7 +258,7 @@ final class MemoryFileSystem: SessionFileSystem {
     }
 
     func move(from source: URL, to target: URL) async throws {
-        await barrier?.enter()
+        await coordinate()
         try checkAccess(source)
         try checkAccess(target)
         if let moveFailure { throw moveFailure }

@@ -34,6 +34,8 @@
 - App的`DocumentSession`接编辑器、窗口回调、系统冲突版本和安全作用域。`DocumentSessionPool`负责创建会话、读写视口偏好和重试云端下载。`WindowModel`按当前页面和窗口提供引用，关页和补救每次等待后都要重新取（将被R4、R5取代）。
 - `MarkdownDocument`实现`SessionDocument`和`SessionFileEvents`，原件仍由`UIDocument`打开、保存和关闭。移动编号和删除锁在呈现者回调入口生效。`CoordinatedSessionFiles`实现`SessionFileSystem`，负责协调读取、文件信息与指纹、新建副本和移动。`SessionWorkspace`提供工作区的地址查询。定时保存、预览刷新和副本时间戳用`SessionClock`。
 - 时序回归用`SessionTimingTests`，在`MarkdownCoreTests/Support/`用`MemoryDocument`、`MemoryFileSystem`和`ManualSessionClock`控制读写和通知顺序。多设备同步用`FakeDevice`，随机序列共用`SequenceRun`和`SeededGenerator`。协调器、编辑器与系统文稿的配合另在模拟器跑`MDMdEModelTests`。
+- 随机序列不能每步都等上一步做完：用`holdCoordination()`把读写挂在协调区外、`advance(by:waiting: false)`推进时钟，在等待中途插入输入、外部修改和故障（`testRandomInterleavedSessionSequences`）。`MemoryFileSystem.history(at:)`按先后记着谁写了什么、会话读进了什么，用来检查有没有盖掉没读到的修改。
+- 等待后的复核（保存前比对磁盘、关页时等到的冲突、文件操作关完后再查）由`SessionGuardTests.swift`里的用例守着，删改复核代码前先看它们。
 
 ## 会话按窗口的状态
 

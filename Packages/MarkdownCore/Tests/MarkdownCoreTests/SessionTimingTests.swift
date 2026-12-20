@@ -10,10 +10,10 @@ import XCTest
 @available(macOS 14, iOS 17, *)
 @MainActor
 final class SessionTimingTests: XCTestCase {
-    private let copies = URL(fileURLWithPath: "/copies")
+    let copies = URL(fileURLWithPath: "/copies")
 
     @MainActor
-    private final class World {
+    final class World {
         let files: MemoryFileSystem
 
         init(files: MemoryFileSystem = MemoryFileSystem()) { self.files = files }

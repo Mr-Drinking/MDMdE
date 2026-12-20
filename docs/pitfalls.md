@@ -6,7 +6,8 @@
 
 ## 预览与语言服务（JavaScript）
 
-- Node的模块URL里空格和中文会转义，构建与验证脚本定位目录要用`fileURLToPath`。esbuild的`metafile.outputs`以`absWorkingDir`为基准，临时重建时要先还原为绝对路径，再相对当次输出目录生成声明里的文件名（`Web/Preview/build.mjs`，Node 26、macOS）。不区分大小写的卷上，只改文件名大小写仍能按原路径打开。`--check`要比对目录项的实际拼写。
+- Node的模块URL里空格和中文会转义，构建与验证脚本定位目录要用`fileURLToPath`。esbuild的`metafile.outputs`以`absWorkingDir`为基准，临时重建时要先把工作目录和临时目录都解析为真实绝对路径，再按工作目录还原输出键、相对当次输出目录生成声明里的文件名（`Web/Preview/build.mjs`，Node 26、macOS）。不区分大小写的卷上，只改文件名大小写仍能按原路径打开。`--check`要比对目录项的实际拼写。
+- Node 26在macOS上会照原样返回相对的`TMPDIR`。若把相对的输出路径交给esbuild，它按工作目录写，Node却按启动目录读和清理。带`--preserve-symlinks-main`启动时，入口路径也可能保留软链接。测试服务要用解析后的资源根目录核对请求边界。
 - DOMPurify 会删掉值里含 `-->` 的 HTML 属性：Mermaid 源码不能放进属性。
 - DOMPurify 也会删掉自定义协议的绝对地址（`<img src="mdpreview://…">` 等）：预览里的图片、音视频用相对路径，靠 `<base>` 解析。
 - Mermaid 自带的 `mermaid.min.js` 打包了 Eclipse ELK（EPL），不要直接复制进 `dist/`。预览页从 ESM 入口自己打包并去掉 ELK
@@ -246,7 +247,7 @@
 
 ## sheet 与常驻文件面板
 
-- iOS 27.3的iPhone模拟器打开样例后，无障碍树里可能同时有两个`sheetControlBar`，都带「更多」。界面测试用`app.buttons["更多"].firstMatch`进入设置，直接按标签点会报匹配到多个按钮（`testLegalInformationPage`）。真机未验证。
+- iOS 27.3的iPhone模拟器打开样例后，无障碍树里可能同时有两个`sheetControlBar`，都带「更多」。直接按标签点会报匹配到多个按钮。审计测试统一用`openMoreMenu`取首个匹配项，编辑中先用格式栏的「隐藏键盘」或「完成」结束编辑。真机未验证。
 
 - 常驻 sheet 的内容比当前档位高时，SwiftUI 会把整块内容居中，顶部的按钮被挤到 sheet 可见区域外面
   （`.frame(maxHeight: .infinity, alignment: .top)` 拦不住：子视图比提议的高时，框跟着变高）。要把内容钉在顶上，用 `GeometryReader` 包一层，

@@ -11,7 +11,7 @@
 **依赖是否兼容（同时满足 GPL-3.0-only 与 App Store 上架）。**
 
 白名单（SPDX 标识，2026-12-08 按审计放宽并写成标识，`AGENTS.md` 第 5 条）：`MIT`、`ISC`、`BSD-2-Clause`、`BSD-3-Clause`、`Apache-2.0`、`Zlib`、
-`BSL-1.0`、`0BSD`、`Unlicense`、`CC0-1.0`、`PSF-2.0`、不带 Exhibit B 的 `MPL-2.0`；字体另可用 `OFL-1.1`。下表按 2026-12-09 的锁文件和构建产物重列。
+`BSL-1.0`、`0BSD`、`Unlicense`、`CC0-1.0`、`PSF-2.0`、不带 Exhibit B 的 `MPL-2.0`；字体另可用`OFL-1.1`和GUST字体许可证（GFL，声明记作`LPPL-1.3c`）。
 
 | 依赖 | 许可证 | 能否并入 |
 | --- | --- | --- |
@@ -40,6 +40,7 @@
 **双许可的依赖**选其中一项并写在这里：DOMPurify 选 Apache-2.0。
 
 **第三方声明**（2026-12-09）。两个 JS 构建都按 esbuild 的 metafile 列出真正打进产物的 npm 包，收集包里自带的许可证全文，生成供人阅读的声明。
+包目录按解析软链接后的真实路径归并，保留同一个包在各个产物里的用途。写入前核对组件标识唯一、许可证和声明格式。
 预览页写入`Web/Preview/THIRD-PARTY-NOTICES.md`，语言服务写入自身的`dist/THIRD-PARTY-NOTICES.md`。
 App的「设置 → 关于 → 法律信息」读取随包分发的`Web/Preview/dist/third-party-notices.json`。打进来的包许可证不在白名单里、
 或者包里找不到全文，构建失败（`scripts/third-party-notices.mjs`）。整文件复制的（MathJax、GitHub 样式、highlight.js 的配色）在构建脚本里手工列；
@@ -143,7 +144,7 @@ GPL、「只许官方 App 上架」和版权投诉都以著作权为前提，所
     预览页和语言服务的`package.json` 改为 `GPL-3.0-only` 并加 `"private": true`。
   - 构建时生成第三方声明，去掉 ELK（见上）。
   - App 里的「设置 → 关于 → 法律信息」：版权、GPL 声明与不提供担保、GPL 全文、两份附加条款、源代码地址、第三方组件及其许可证全文
-    （GPLv3 第 5(d) 条）。0.1.4 起随每版编进 App，但 UI 测试 `testLegalInformationPage` 没跑过，页面还没人验收（2026-12-10 查）。
+    （GPLv3 第 5(d) 条）。`testLegalInformationPage`已在iOS 27.3的iPhone模拟器通过，真机和人工验收未验证。
   - 隐私清单（`App/Resources/PrivacyInfo.xcprivacy`：UserDefaults 原因 `CA92.1`，文件时间戳原因 `C617.1`、`3B52.1`、`DDA9.1`，不追踪、不收集）
     和出口合规键 `ITSAppUsesNonExemptEncryption: false`。阶段 2 接入 libgit2 的 HTTPS、SSH 和 CryptoKit 签名后重新判断出口合规；
     首发上欧盟区，法国对加密产品另有申报要求，到时一起看（未核实）。苹果文档还提醒，用豁免加密的可能要向美国政府交年度自我分类报告，

@@ -127,6 +127,8 @@ targets:
       - path: App/UITests
     dependencies:
       - target: MDMdE
+      # Xcode在界面测试包上也会提取App Intents元数据，缺少此框架会报告跳过提取
+      - sdk: AppIntents.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.mr-drinking.mdmde.uitests

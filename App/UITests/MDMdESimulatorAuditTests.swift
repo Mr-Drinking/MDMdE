@@ -739,7 +739,8 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         sleep(2)
         openSampleDocumentIfNeeded(app)
 
-        let moreBtn = app.buttons["更多"]
+        // 常驻面板和底栏可能同时暴露「更多」按钮。
+        let moreBtn = app.buttons["更多"].firstMatch
         XCTAssertTrue(moreBtn.waitForExistence(timeout: 3))
         moreBtn.tap()
         let settingsBtn = app.buttons["设置"]

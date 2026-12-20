@@ -333,6 +333,8 @@ nonisolated enum FileImportIssue: LocalizedError {
     case destinationChanged
     case inboxReplaced
     case copiedButNotOpened(String)
+    /// 找到了内容一致的现有副本，但打开前核对不上。没有新建任何文件。
+    case reusedButNotOpened(String)
 
     var errorDescription: String? {
         switch self {
@@ -340,6 +342,8 @@ nonisolated enum FileImportIssue: LocalizedError {
         case .inboxReplaced: "收件箱中的文件已变更。"
         case .copiedButNotOpened(let name):
             "已复制“\(name)”，但无法确认副本的位置或内容，未打开文稿。请先在“文件”App检查副本。"
+        case .reusedButNotOpened(let name):
+            "无法确认现有副本“\(name)”的位置或内容，未打开文稿。没有新建副本，原文件未修改。"
         }
     }
 }

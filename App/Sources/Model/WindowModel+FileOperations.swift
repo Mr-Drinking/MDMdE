@@ -125,17 +125,13 @@ extension WindowModel {
                     ?? (WorkspacePath.isICloudContainerPath(path) ? .iCloud : .workspace)
                 setLocationSectionExpanded(section, true)
                 openFile(path, inNewTab: currentPage != .startPage && currentDocument != path)
-                switch ready {
-                case .inPlace:
-                    break
-                case .imported:
-                    let root = section.sectionTitle(localDeviceName: store.localDevicePrefix)
-                    let folder = parent.isEmpty ? root : root + "/" + WorkspacePath.stripScopePrefix(parent)
-                    showToast("已导入到“\(folder)”，打开的是副本，原文件未修改。")
-                case .reused:
-                    let root = section.sectionTitle(localDeviceName: store.localDevicePrefix)
-                    let folder = parent.isEmpty ? root : root + "/" + WorkspacePath.stripScopePrefix(parent)
+                if case .inPlace = ready { return }
+                let root = section.sectionTitle(localDeviceName: store.localDevicePrefix)
+                let folder = parent.isEmpty ? root : root + "/" + WorkspacePath.stripScopePrefix(parent)
+                if case .reused = ready {
                     showToast("已打开“\(folder)”中的现有副本，原文件未修改。")
+                } else {
+                    showToast("已导入到“\(folder)”，打开的是副本，原文件未修改。")
                 }
             }
         } catch let issue as FileImportIssue {
@@ -145,6 +141,8 @@ extension WindowModel {
                 showError(title: "无法导入文稿", message: issue.localizedDescription)
             case .copiedButNotOpened:
                 showError(title: "已导入，未打开", message: issue.localizedDescription)
+            case .reusedButNotOpened:
+                showError(title: "无法打开现有副本", message: issue.localizedDescription)
             }
         } catch {
             showError(title: "无法打开文稿", message: error.localizedDescription)

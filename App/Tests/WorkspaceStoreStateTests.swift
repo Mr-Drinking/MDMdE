@@ -182,6 +182,30 @@ final class WorkspaceStoreStateTests: XCTestCase {
         XCTAssertEqual(reused, "斟酌笔记/稿 4.md")
     }
 
+    func testIncomingReuseSkipsCopiesWithUnsavedChanges() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        let original = try makeExternalFile(in: env, folder: "外面", name: "稿.md")
+        let first = try await store.receiveIncomingFile(url: original)
+        XCTAssertEqual(first, "斟酌笔记/稿.md")
+
+        // 磁盘上一致、但打开着且有未保存更改的副本不复用，免得结果取决于自动保存赶没赶上
+        var unsaved: Set<String> = [first]
+        store.unsavedDocumentPaths = { unsaved }
+        let second = try await store.receiveIncomingFile(url: original)
+        XCTAssertEqual(second, "斟酌笔记/稿 2.md")
+        // 大小写不同的同一文件名也算
+        unsaved = ["斟酌笔记/稿.MD", second]
+        let third = try await store.receiveIncomingFile(url: original)
+        XCTAssertEqual(third, "斟酌笔记/稿 3.md")
+
+        // 别的目录里同名的未保存文稿不影响这里的复用
+        unsaved = ["别处/稿.md"]
+        let fourth = try await store.receiveIncomingFile(url: original)
+        XCTAssertEqual(fourth, first, "更改保存或放弃以后照常复用编号最小的一份")
+        XCTAssertEqual(store.readTextFromDisk(at: first), "# 稿.md\n")
+    }
+
     func testIncomingEmptyFileReusesExistingEmptyCopy() async throws {
         let env = try makeEnvironment()
         let store = makeStore(env)
@@ -223,8 +247,16 @@ final class WorkspaceStoreStateTests: XCTestCase {
         try writer.close()
         try fm.setAttributes([.modificationDate: timestamp], ofItemAtPath: existing.path)
         XCTAssertEqual(ImportDiskIdentity(at: existing), before)
-        try await assertCopyNotOpened(prepared, in: store)
+        try await assertCopyNotOpened(prepared, in: store, reused: true)
         XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "甲")
+        XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "乙")
+
+        // 复用没有写入文件，不留「已复制未确认」的标记：重启后重新核对，现有副本已不一致就正常导入新副本并清掉 Inbox
+        let relaunched = makeStore(env)
+        let retried = try await relaunched.receiveIncomingFile(url: source)
+        XCTAssertEqual(retried, "斟酌笔记/稿 2.md")
+        XCTAssertEqual(relaunched.readTextFromDisk(at: retried), "甲")
+        XCTAssertFalse(fm.fileExists(atPath: source.path))
         XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "乙")
 
         // 复用候选在打开前被换成另一份不同身份的文件：不打开、不删除新文件
@@ -241,7 +273,7 @@ final class WorkspaceStoreStateTests: XCTestCase {
         try fm.moveItem(at: target, to: moved)
         try Data("新同名稿".utf8).write(to: target)
         await store.rescanAllWorkspacesAsync()
-        try await assertCopyNotOpened(reusedPrepared, in: store, named: "替换.md")
+        try await assertCopyNotOpened(reusedPrepared, in: store, named: "替换.md", reused: true)
         XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "新同名稿")
         XCTAssertEqual(try String(contentsOf: moved, encoding: .utf8), "# 替换.md\n")
     }
@@ -262,7 +294,7 @@ final class WorkspaceStoreStateTests: XCTestCase {
         XCTAssertTrue(pending.diskItem.reused)
         let next = store.beginICloudImportTransition()
         await store.updateICloudState(.available(documentsURL: env.iCloudDocuments), announcedGeneration: next)
-        try await assertCopyNotOpened(prepared, in: store, named: "云稿.md")
+        try await assertCopyNotOpened(prepared, in: store, named: "云稿.md", reused: true)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: env.iCloudDocuments.path), ["云稿.md"])
     }
 
@@ -420,7 +452,8 @@ final class WorkspaceStoreStateTests: XCTestCase {
         await store.rescanAllWorkspacesAsync()
         try await assertCopyNotOpened(initial, in: store)
         let retry = try await store.prepareIncomingFile(url: source)
-        try await assertCopyNotOpened(retry, in: store)
+        // 重试沿用上一次复制的结果，这一次没有新建文件，按「现有副本」报
+        try await assertCopyNotOpened(retry, in: store, reused: true)
         XCTAssertEqual(try Data(contentsOf: renamed), try Data(contentsOf: source))
         XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "新同名稿，不能误开或误删")
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.builtInRootURL.appending(path: "稿 2.md").path))
@@ -447,14 +480,18 @@ final class WorkspaceStoreStateTests: XCTestCase {
     }
 
     private func assertCopyNotOpened(
-        _ prepared: PreparedIncomingFile, in store: WorkspaceStore, named name: String = "稿.md",
+        _ prepared: PreparedIncomingFile, in store: WorkspaceStore, named name: String = "稿.md", reused: Bool = false,
         file: StaticString = #filePath, line: UInt = #line
     ) async throws {
         do {
             _ = try await store.completeIncomingFile(prepared)
             XCTFail("不应打开未经确认的副本", file: file, line: line)
         } catch FileImportIssue.copiedButNotOpened(let copiedName) {
+            XCTAssertFalse(reused, "复用现有副本时不应说成「已复制」", file: file, line: line)
             XCTAssertEqual(copiedName, name, file: file, line: line)
+        } catch FileImportIssue.reusedButNotOpened(let reusedName) {
+            XCTAssertTrue(reused, "新复制的副本不应说成「现有副本」", file: file, line: line)
+            XCTAssertEqual(reusedName, name, file: file, line: line)
         }
     }
 

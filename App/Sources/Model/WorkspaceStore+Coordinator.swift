@@ -375,11 +375,13 @@ extension WorkspaceStore {
     }
 
     /// 在目标目录的协调写入中取名并复制。只有明确撞名才有限重试，不覆盖、不因别的 I/O 错误重复复制。
-    /// `allowReuseExisting` 为真时，若目标目录已有同名（或编号）且内容完全一致的普通文件，则直接复用不复制。
+    /// `allowReuseExisting` 为真时，若目标目录已有同名（或编号）且内容完全一致的普通文件，则直接复用不复制；
+    /// `skippingReuseOf` 里的文件（有未保存更改的文稿）不参与复用。
     @concurrent
     static func coordinatedImportCopy(
         from source: URL, sourceCloud: ICloudImportPermit?, named preferredName: String, isDirectory: Bool,
-        into target: ImportDestinationSnapshot, inbox: InboxDelivery?, allowReuseExisting: Bool = false
+        into target: ImportDestinationSnapshot, inbox: InboxDelivery?, allowReuseExisting: Bool = false,
+        skippingReuseOf unsavedNames: Set<String> = []
     ) async throws -> ImportedDiskItem {
         guard sourceCloud?.isCurrent != false, target.permitsWrite(at: target.folder) else { throw FileImportIssue.destinationChanged }
         let access = SecurityScopedFileAccess(source)
@@ -409,12 +411,12 @@ extension WorkspaceStore {
                           target.cloud?.isCurrent != false
                     else { throw FileImportIssue.destinationChanged }
                     if attempt == 0, !isDirectory, allowReuseExisting,
-                       let reused = Self.findIdenticalExistingCopy(
+                       let reused = try Self.findIdenticalExistingCopy(
                            for: coordinatedSource,
                            preferredName: preferredName,
                            in: coordinatedFolder,
                            existingNames: names,
-                           excludedNames: target.excludedNames,
+                           excludedNames: target.excludedNames.union(unsavedNames),
                            sourceCloud: sourceCloud,
                            target: target,
                            inbox: inbox,
@@ -453,6 +455,7 @@ extension WorkspaceStore {
     }
 
     /// 在目标目录协调区内寻找与来源字节完全一致的现有副本；读不出、占位符或符号链接一律跳过，绝不删改。
+    /// 任务被取消时照常抛出，不当成「没找到」再去复制。
     nonisolated private static func findIdenticalExistingCopy(
         for source: URL,
         preferredName: String,
@@ -463,7 +466,7 @@ extension WorkspaceStore {
         target: ImportDestinationSnapshot,
         inbox: InboxDelivery?,
         knownSourceDigest: Data?
-    ) -> ImportedDiskItem? {
+    ) throws -> ImportedDiskItem? {
         guard let sourceValues = try? source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
               sourceValues.isRegularFile == true, sourceValues.isSymbolicLink != true,
               let sourceIdentity = ImportDiskIdentity(at: source),
@@ -489,14 +492,22 @@ extension WorkspaceStore {
                 candidateDigest = try Self.importDigest(at: candidate)
                 guard ImportDiskIdentity(at: candidate) == identity else { continue }
                 candidateIdentity = identity
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 // 候选文件读不出、权限不足或中途消失时不当成内容相同，跳过并继续。
                 continue
             }
             if cachedSourceDigest == nil {
-                guard let digest = try? Self.importDigest(at: source),
-                      ImportDiskIdentity(at: source) == sourceIdentity
-                else { return nil }
+                let digest: Data
+                do {
+                    digest = try Self.importDigest(at: source)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    return nil
+                }
+                guard ImportDiskIdentity(at: source) == sourceIdentity else { return nil }
                 cachedSourceDigest = digest
             }
             guard candidateDigest == cachedSourceDigest else { continue }

@@ -38,6 +38,9 @@ final class WorkspaceStore {
     private(set) var workspaces: [WorkspaceRecord] = []
     /// 完整换上索引后通知收藏列表补记类型，不在视图求值时写偏好。
     @ObservationIgnored var onIndexApplied: (() -> Void)?
+    /// 会话池里还有未保存更改的文稿的逻辑路径，由共享状态接线。导入不复用这些文稿：
+    /// 磁盘上的字节虽与来源一致，打开时借出的却是带更改的会话。
+    @ObservationIgnored var unsavedDocumentPaths: () -> Set<String> = { [] }
     private(set) var folders: Set<String> = []
     private(set) var files: Set<String> = []
     private(set) var childPaths: [String: [String]] = [:]

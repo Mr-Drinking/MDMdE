@@ -562,6 +562,27 @@ final class WindowModelTests: XCTestCase {
         )
     }
 
+    /// 导入复用前要知道哪些文稿还有未保存的更改：会话池接到存储上，存好以后就不再算。
+    func testUnsavedSessionsAreReportedToImportReuse() async throws {
+        let env = try makeEnvironment()
+        let app = launch(env, primary: true)
+        let doc = try await app.store.createDocument(in: "斟酌笔记", named: "在改")
+        XCTAssertTrue(app.store.unsavedDocumentPaths().isEmpty)
+        app.win.openFile(doc)
+        let session = try XCTUnwrap(app.win.documentSession(for: doc))
+        try await waitUntil { session.isLoaded }
+        XCTAssertTrue(app.store.unsavedDocumentPaths().isEmpty, "只是打开不算更改")
+
+        let editor = session.editorController(for: app.win.windowID, preferences: EditorPreferences())
+        let storage = editor.textView.textStorage
+        storage.replaceCharacters(in: NSRange(location: storage.length, length: 0), with: "没存的字。\n")
+        try await waitUntil { session.hasUnsavedChanges }
+        XCTAssertEqual(app.store.unsavedDocumentPaths(), [doc])
+
+        try await waitUntil(timeout: 8) { !session.hasUnsavedChanges }
+        XCTAssertTrue(app.store.unsavedDocumentPaths().isEmpty, "自动保存以后不再排除")
+    }
+
     func testSingleFileImportFollowsToolbarAndNeverMovesOriginal() async throws {
         let env = try makeEnvironment()
         let (store, shared, win) = try launchWithICloud(env)

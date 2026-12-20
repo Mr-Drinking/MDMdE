@@ -141,7 +141,8 @@ extension WorkspaceStore {
             sourceKey: sourceKey, sourceIdentity: sourceIdentity, inbox: delivery, target: target, diskItem: copy
         )
         pendingIncomingCopies[sourceKey] = pending
-        if let delivery {
+        // 复用时没有写入任何文件，重启后重新核对即可，不记成「已复制未确认」。
+        if let delivery, !copy.reused {
             var markers = inboxCopyMarkers
             markers[delivery.key] = InboxCopyMarker(
                 source: delivery.identity, digest: delivery.digest, copiedName: copy.url.lastPathComponent
@@ -163,7 +164,9 @@ extension WorkspaceStore {
             ready = .inPlace(path)
         case .copy(let pending):
             let item = pending.diskItem
-            let unconfirmed = FileImportIssue.copiedButNotOpened(item.url.lastPathComponent)
+            let unconfirmed = item.reused
+                ? FileImportIssue.reusedButNotOpened(item.url.lastPathComponent)
+                : FileImportIssue.copiedButNotOpened(item.url.lastPathComponent)
             guard let path = verifiedImportedPath(item, in: pending.target), isFile(path) else { throw unconfirmed }
             if let delivery = pending.inbox {
                 guard await Self.verifyInboxCopy(item, from: delivery, in: pending.target),

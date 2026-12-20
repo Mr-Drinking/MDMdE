@@ -361,6 +361,11 @@ final class SharedAppStore {
         refreshFavoriteList()
         isInitialized = true
         resolvedStore.onIndexApplied = { [weak self] in self?.favoriteIndexDidChange() }
+        resolvedStore.unsavedDocumentPaths = { [weak self] in
+            var paths: Set<String> = []
+            self?.sessions.forEachSession { if $0.hasUnsavedChanges { paths.insert($0.logicalPath) } }
+            return paths
+        }
         sessions.settleExternalMove = { [weak self] move in
             await self?.handleExternalDocumentMove(move)
         }

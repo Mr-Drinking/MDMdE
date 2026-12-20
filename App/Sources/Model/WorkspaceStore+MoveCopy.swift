@@ -170,9 +170,17 @@ extension WorkspaceStore {
             copySource = source
         }
         guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+        // 等完下载再取，尽量贴近协调复制时的会话状态。
+        let unsavedNames: Set<String> = allowReuseExisting
+            ? Set(unsavedDocumentPaths().compactMap { path in
+                let name = WorkspacePath.name(of: path)
+                return target.destination.logicalPath(for: name) == path ? name : nil
+            })
+            : []
         return try await Self.coordinatedImportCopy(
             from: copySource, sourceCloud: sourceCloud, named: logicalSource.lastPathComponent,
-            isDirectory: isDirectory, into: target, inbox: inbox, allowReuseExisting: allowReuseExisting
+            isDirectory: isDirectory, into: target, inbox: inbox, allowReuseExisting: allowReuseExisting,
+            skippingReuseOf: unsavedNames
         )
     }
 

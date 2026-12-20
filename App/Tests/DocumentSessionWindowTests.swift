@@ -490,4 +490,28 @@ extension DocumentSessionWindowTests {
         XCTAssertTrue(session.hasUnkeptChanges)
         await session.discardAndCloseDocument()
     }
+
+    /// 两个窗口开着同一篇。写作工具、拖放改了先打开的那个窗口，变化通知要等下一轮运行循环；
+    /// 这时注销它，会话取正文默认取最近取用的另一个窗口。拆之前要把这个窗口的新字交给会话、同步过去并补写备份。
+    func testReleasingOlderWindowKeepsItsUnnotifiedText() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = makeSession(url)
+        await session.startOpening(snapshot: nil).value
+        let olderID = UUID()
+        let older = attach(WindowProbe(), to: session, windowID: olderID)
+        let newer = attach(WindowProbe(), to: session, windowID: UUID())
+        older.loadViewIfNeeded()
+        newer.loadViewIfNeeded()
+        let storage = older.textView.textStorage
+        storage.replaceCharacters(in: NSRange(location: storage.length, length: 0), with: "拖进来的字")
+        let expected = "第一行。\n第二行。\n拖进来的字"
+        let revision = session.mutationRevision
+        session.releaseEditorController(for: olderID)
+        XCTAssertEqual(session.currentText, expected)
+        XCTAssertGreaterThan(session.mutationRevision, revision)
+        XCTAssertEqual(newer.currentText, expected)
+        XCTAssertTrue(session.hasUnkeptChanges)
+        await session.discardAndCloseDocument()
+    }
 }

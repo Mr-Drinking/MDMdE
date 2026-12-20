@@ -166,7 +166,7 @@ final class UnsavedChangesWordingTests: XCTestCase {
         let failed = DocumentSessionPool.AccountBackup(id: UUID(), path: "iCloud:丙.md", saved: false)
         let saved = SharedAppStore.accountChangeNotice([first, second])
         XCTAssertEqual(saved.title, "Apple账号已切换")
-        XCTAssertEqual(saved.message, "“甲.md”“乙.md”的更改已备份到本机。下次打开斟酌时将恢复这些更改。")
+        XCTAssertEqual(saved.message, "“甲.md”“乙.md”的更改已备份到本机，标签页仍然打开，可以另存副本。")
         let partial = SharedAppStore.accountChangeNotice([first, second, failed])
         XCTAssertEqual(partial.title, "部分更改无法备份")
         XCTAssertEqual(partial.message, saved.message + "“丙.md”仍然打开，请在退出前另存副本。")

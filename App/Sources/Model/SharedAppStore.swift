@@ -1088,7 +1088,11 @@ final class SharedAppStore {
                 if let session = win.existingSession(for: tab) { activeIDs.insert(session.id) }
             }
         }
-        sessions.pruneUnused(keeping: activeIDs, activeWindowIDs: activeWindows)
+        // 关到一半时窗口又显示了它（不经借出直接绑定的也算），这次修剪作废。
+        sessions.pruneUnused(keeping: activeIDs, activeWindowIDs: activeWindows) { [weak self] id in
+            guard let self else { return false }
+            return !registeredWindows.contains { win in win.tabs.contains { win.existingSession(for: $0)?.id == id } }
+        }
     }
 
     func isLocationSectionExpanded(_ section: WorkspaceSection) -> Bool {

@@ -112,7 +112,7 @@ extension SharedAppStore {
     static func accountChangeNotice(_ results: [DocumentSessionPool.AccountBackup]) -> PendingErrorAlert {
         let saved = results.filter(\.saved).map { "“\(WorkspacePath.name(of: $0.path))”" }.joined()
         let failed = results.filter { !$0.saved }.map { "“\(WorkspacePath.name(of: $0.path))”" }.joined()
-        var message = saved.isEmpty ? "Apple账号已切换。" : "\(saved)的更改已备份到本机。下次打开斟酌时将恢复这些更改。"
+        var message = saved.isEmpty ? "Apple账号已切换。" : "\(saved)的更改已备份到本机，标签页仍然打开，可以另存副本。"
         if !failed.isEmpty { message += "\(failed)仍然打开，请在退出前另存副本。" }
         return PendingErrorAlert(title: failed.isEmpty ? "Apple账号已切换" : "部分更改无法备份", message: message)
     }

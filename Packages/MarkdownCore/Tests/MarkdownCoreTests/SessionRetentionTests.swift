@@ -119,6 +119,167 @@ extension SessionTimingTests {
         XCTAssertTrue(draft.hasUnkeptChanges)
         await w.backups.drain()
         XCTAssertEqual(w.disk.drafts[draft.id]?.text, "关闭途中才收到的输入")
+        // 系统文稿已经关上：重新打开原件，之后照常保存，不卡在关闭的文稿上。
+        XCTAssertFalse(doc.isOriginalClosed)
+        doc.beforeClose = nil
+        let saved = await draft.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(w.files.text(at: draft.fileURL), "关闭途中才收到的输入\n")
+        await w.backups.drain()
+        XCTAssertNil(w.disk.drafts[draft.id])
+    }
+
+    /// 关闭途中原件在别处被改过：重开时进冲突，不拿本机的字盖掉。
+    func testLateEditDuringCloseWithOutsideChangeBecomesConflict() async throws {
+        let w = World()
+        let draft = try await w.open("关闭时别处也改了")
+        let doc = try XCTUnwrap(draft.backing as? MemoryDocument)
+        doc.beforeClose = { [weak draft, weak w] in
+            guard let draft, let w else { return }
+            draft.userEdited("本机晚到的字") {}
+            w.files.writeExternally("别处改的\n", at: draft.fileURL)
+        }
+        _ = await draft.closeDocument()
+        doc.beforeClose = nil
+        XCTAssertFalse(draft.isClosed)
+        XCTAssertFalse(doc.isOriginalClosed)
+        XCTAssertTrue(draft.hasExternalConflict)
+        XCTAssertEqual(draft.currentText, "本机晚到的字")
+        let saved = await draft.flushSaveIfNeeded()
+        XCTAssertFalse(saved)
+        XCTAssertEqual(w.files.text(at: draft.fileURL), "别处改的\n")
+    }
+
+    /// 修剪关到一半时又被借出（按路径打开），或者窗口不经借出直接显示它：关闭作废，原件重新打开，照常编辑保存。
+    func testPruneAbortsWhenSessionIsUsedAgainWhileClosing() async throws {
+        for viaWindow in [false, true] {
+            let w = World()
+            let draft = try await w.open(viaWindow ? "窗口又显示" : "又被借走")
+            let doc = try XCTUnwrap(draft.backing as? MemoryDocument)
+            var shown = false
+            doc.beforeClose = { [weak draft, weak w] in
+                guard let draft, let w else { return }
+                if viaWindow {
+                    shown = true
+                } else {
+                    _ = w.pool.obtain(path: draft.logicalPath, fileURL: draft.fileURL, reuse: { _ in }) {
+                        XCTFail("应复用原会话")
+                        return draft
+                    }
+                }
+            }
+            await w.pool.closeUnusedSession(draft.id) { _ in !shown }
+            doc.beforeClose = nil
+            XCTAssertTrue(w.pool.session(id: draft.id) === draft)
+            XCTAssertFalse(draft.isClosed)
+            XCTAssertFalse(doc.isOriginalClosed)
+            XCTAssertTrue(draft.canEdit)
+            draft.applyExternalBatchReplacement("借走以后照常编辑")
+            let saved = await draft.flushSaveIfNeeded()
+            XCTAssertTrue(saved)
+            XCTAssertEqual(w.files.text(at: draft.fileURL), "借走以后照常编辑\n")
+        }
+    }
+
+    @MainActor private final class SlowDownload: DocumentSessionCore {
+        var downloads = 0
+        var onWaitingForAttachments: () -> Void = {}
+        override func downloadBeforeOpening() -> Task<URL, Error>? {
+            downloads += 1
+            guard downloads == 1 else { return nil }
+            let url = fileURL
+            return Task {
+                try await Task.sleep(for: .seconds(60))
+                return url
+            }
+        }
+        override func waitForAttachments() async { onWaitingForAttachments() }
+    }
+
+    /// 修剪取消了下载，会话却又被借走：重新发起打开，不停在载入中。
+    func testPruneThatCancelledDownloadReopensWhenUsedAgain() async throws {
+        let w = World()
+        let url = URL(fileURLWithPath: "/cloud/下载中.md")
+        w.files.install("云端原文", at: url)
+        let draft = SlowDownload(logicalPath: "iCloud:下载中.md", document: MemoryDocument(fileURL: url, files: w.files),
+                                 files: w.files, clock: w.files.clock)
+        _ = w.pool.obtain(path: draft.logicalPath, fileURL: url, reuse: { _ in }, create: { draft })
+        for _ in 0..<100 where !draft.isDownloadingFromICloud { await Task.yield() }
+        XCTAssertTrue(draft.isDownloadingFromICloud)
+        var shown = false
+        draft.onWaitingForAttachments = { shown = true }
+        await w.pool.closeUnusedSession(draft.id) { _ in !shown }
+        XCTAssertTrue(w.pool.session(id: draft.id) === draft)
+        await draft.waitForOpening()
+        XCTAssertTrue(draft.isLoaded)
+        XCTAssertNil(draft.loadError)
+        XCTAssertEqual(draft.currentText, "云端原文")
+    }
+
+    @MainActor private final class FailingDownload: DocumentSessionCore {
+        override func downloadBeforeOpening() -> Task<URL, Error>? {
+            Task {
+                try? await Task.sleep(for: .seconds(60))
+                throw URLError(.timedOut)
+            }
+        }
+    }
+
+    /// 放弃以后下载才报错（不是取消）：已关闭的会话不再记成打开失败。
+    func testDownloadErrorAfterDiscardLeavesClosedSessionAlone() async throws {
+        let w = World()
+        let url = URL(fileURLWithPath: "/cloud/放弃时还在下载.md")
+        w.files.install("云端原文", at: url)
+        let draft = FailingDownload(logicalPath: "iCloud:放弃时还在下载.md", document: MemoryDocument(fileURL: url, files: w.files),
+                                    files: w.files, clock: w.files.clock)
+        _ = w.pool.obtain(path: draft.logicalPath, fileURL: url, reuse: { _ in }, create: { draft })
+        for _ in 0..<100 where !draft.isDownloadingFromICloud { await Task.yield() }
+        XCTAssertTrue(draft.isDownloadingFromICloud)
+        await w.pool.discardAndRemove(id: draft.id, revision: draft.mutationRevision)
+        XCTAssertTrue(draft.isClosed)
+        XCTAssertNil(w.pool.session(id: draft.id))
+        XCTAssertNil(draft.loadError)
+        XCTAssertFalse(draft.failedDueToICloudDownload)
+        XCTAssertEqual(draft.phase, .closed)
+    }
+
+    /// 保存失败以后采用磁盘版本，正文已和原件一致：之前的失败不再算数，状态回到已保存。
+    func testAdoptingDiskVersionClearsEarlierSaveFailure() async throws {
+        let w = World()
+        let draft = try await w.open("先失败后采用磁盘")
+        draft.applyExternalBatchReplacement("存不进去")
+        w.files.writeFailure = .noSpace
+        let saved = await draft.flushSaveIfNeeded()
+        XCTAssertFalse(saved)
+        XCTAssertEqual(draft.phase, .failed)
+        w.files.writeFailure = nil
+        draft.hasExternalConflict = true
+        XCTAssertTrue(draft.beginConflictResolution())
+        await draft.finishConflictResolutionAdoptingDisk(fallback: draft.backing.decode(Data("原文\n".utf8)), modDate: nil)
+        draft.endConflictResolution()
+        XCTAssertEqual(draft.currentText, "原文\n")
+        XCTAssertNil(draft.lastSaveError)
+        XCTAssertEqual(draft.phase, .saved)
+    }
+
+    /// 连着原件时另存过同一版，之后断开、自动关掉：备份一并清理，下次启动不再弹恢复页。
+    func testCopyBeforeDetachRetiresBackupWhenClosed() async throws {
+        let w = World()
+        let draft = try await w.open("先另存后断开")
+        draft.applyExternalBatchReplacement("另存过的字")
+        draft.backUpNow()
+        await w.backups.drain()
+        XCTAssertNotNil(w.disk.drafts[draft.id])
+        let copied = await draft.saveCopyOfCurrentText(into: copies)
+        XCTAssertNotNil(copied)
+        await w.backups.drain()
+        XCTAssertNotNil(w.disk.drafts[draft.id], "连着原件时副本不代替备份")
+        draft.markDeletedRemotely()
+        XCTAssertFalse(draft.hasUnkeptChanges)
+        await w.pool.closeUnusedSession(draft.id)
+        XCTAssertNil(w.pool.session(id: draft.id))
+        await w.backups.drain()
+        XCTAssertNil(w.disk.drafts[draft.id])
     }
 }
 
@@ -358,6 +519,89 @@ extension SessionTimingTests {
         XCTAssertTrue(draft.hasUnkeptChanges)
         XCTAssertTrue(w.pool.session(id: draft.id) === draft)
         XCTAssertEqual(Array(draft.currentText.utf8), Array("e\u{301}".utf8))
+    }
+
+    /// 放弃只认提问时用户看到的正文。编辑器里另有还没通知会话的字（听写、输入法）时，补救框和横幅都不放弃。
+    func testDiscardRefusesTextTheUserHasNotSeen() async throws {
+        let w = World()
+        let url = URL(fileURLWithPath: "/local/没看到.md")
+        w.files.install("原文", at: url)
+        let draft = LateEditor(logicalPath: "没看到.md", document: MemoryDocument(fileURL: url, files: w.files),
+                               files: w.files, clock: w.files.clock)
+        _ = w.pool.obtain(path: draft.logicalPath, fileURL: url, reuse: { _ in }, create: { draft })
+        await draft.waitForOpening()
+        draft.applyExternalBatchReplacement("提问时的字")
+        draft.markDeletedRemotely()
+        let revision = draft.mutationRevision
+        let asked = draft.currentText
+        draft.displayedText = "提问时的字，又听写进来一句"
+        let result = await w.pool.settleRemedy(
+            draft, revision: revision, text: asked, reason: .deletedRemotely, keepCopy: false,
+            stillRequested: { true }, saveCopy: { false }, referencedOutside: { false },
+            willDiscard: { XCTFail("用户没看到的字不能一起放弃") }
+        )
+        XCTAssertFalse(result)
+        XCTAssertFalse(w.pool.discardNow(id: draft.id, revision: revision, text: asked) { XCTFail("横幅同样不能放弃") })
+        XCTAssertTrue(w.pool.session(id: draft.id) === draft)
+        XCTAssertFalse(draft.isClosed)
+        XCTAssertEqual(draft.currentText, "提问时的字，又听写进来一句")
+    }
+
+    /// 横幅上的放弃要当场核准：还在恢复、别处正在关它时交回false，什么都不动（App改走关页流程等完再问）。
+    func testDiscardNowWaitsForRecoveryAndOtherClosers() async throws {
+        let w = World()
+        let url = URL(fileURLWithPath: "/local/恢复中.md")
+        let backup = SessionBackup(
+            id: UUID(), revision: 3, text: "恢复出来的字", logicalPath: "恢复中.md",
+            origin: BackupOrigin(url: url, fileID: url.path), fingerprint: SessionBackup.digest(Data()),
+            legacyEncoding: nil, detached: true, tabIDs: []
+        )
+        let restored = try XCTUnwrap(w.pool.restore(backup, at: nil) {
+            DocumentSessionCore(id: backup.id, logicalPath: backup.logicalPath, document: MemoryDocument(fileURL: url, files: w.files),
+                                files: w.files, clock: w.files.clock)
+        })
+        XCTAssertTrue(restored.isDetached)
+        XCTAssertFalse(w.pool.discardNow(id: restored.id, revision: restored.mutationRevision, text: restored.currentText) {
+            XCTFail("恢复完之前不能放弃")
+        })
+        await restored.waitForOpening()
+        XCTAssertTrue(w.pool.session(id: restored.id) === restored)
+        XCTAssertEqual(restored.currentText, "恢复出来的字")
+        var tabClosed = false
+        XCTAssertTrue(w.pool.discardNow(id: restored.id, revision: restored.mutationRevision, text: restored.currentText) {
+            tabClosed = true
+        })
+        XCTAssertTrue(tabClosed)
+        for _ in 0..<100 where w.pool.session(id: restored.id) != nil { await Task.yield() }
+        XCTAssertNil(w.pool.session(id: restored.id))
+        await w.backups.drain()
+        XCTAssertNil(w.disk.drafts[restored.id])
+
+        let other = World()
+        let fileURL = URL(fileURLWithPath: "/local/正在关.md")
+        other.files.install("原件", at: fileURL)
+        let closing = GatedAttachments(logicalPath: "正在关.md", document: MemoryDocument(fileURL: fileURL, files: other.files),
+                                       files: other.files, clock: other.files.clock)
+        closing.holds = false
+        _ = other.pool.obtain(path: closing.logicalPath, fileURL: fileURL, reuse: { _ in }, create: { closing })
+        await closing.waitForOpening()
+        closing.applyExternalBatchReplacement("文件操作关它时断开")
+        closing.holds = true
+        let operation = Task { try await other.pool.withClosedDocuments(at: [closing.logicalPath]) {} }
+        for _ in 0..<100 where closing.waiting.isEmpty { await Task.yield() }
+        closing.markDeletedRemotely()
+        XCTAssertFalse(other.pool.discardNow(id: closing.id, revision: closing.mutationRevision, text: closing.currentText) {
+            XCTFail("别处正在关时不能当场放弃")
+        })
+        closing.finishAttachments()
+        do {
+            try await operation.value
+            XCTFail("断开稿还有未保存的更改")
+        } catch let blocked as FileOperationBlocked {
+            XCTAssertEqual(blocked.blockedBy?.sessionID, closing.id)
+        }
+        XCTAssertTrue(other.pool.session(id: closing.id) === closing)
+        XCTAssertTrue(closing.hasUnkeptChanges)
     }
 
     func testStaleDiscardAndDuplicateIDKeepNewInput() async throws {

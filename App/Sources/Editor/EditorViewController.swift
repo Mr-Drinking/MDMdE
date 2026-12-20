@@ -41,6 +41,8 @@ final class EditorViewController: UIViewController,
     private var isTornDown = false
     /// 文本存储有改动、还没走过 handleTextDidChange（规则 15：写作工具、拖放等不一定发 textViewDidChange）。
     private var changeNeedsHandling = false
+    /// 排着的那次变化要不要通知会话（会话自己同步过来的不通知）。
+    private var pendingChangeNotifiesSession = true
     /// 避免大纲跳转或状态恢复的编程滚动误触 Safari 收起逻辑。
     private var isProgrammaticScroll = false
     /// 若文档在零宽离屏状态载入（例如十万字长文还在加载页），首次获得真实宽度时同步 TextKit 2 布局。
@@ -864,11 +866,18 @@ final class EditorViewController: UIViewController,
         // 平常打字时 textViewDidChange 会先处理掉，这里就什么也不做；写作工具、拖放等不发那个回调的路径由这里兜底。
         guard editedMask.contains(.editedCharacters), !changeNeedsHandling else { return }
         changeNeedsHandling = true
-        let notifySession = !isApplyingSessionEdit
+        pendingChangeNotifiesSession = !isApplyingSessionEdit
         DispatchQueue.main.async { [weak self] in
             guard let self, self.changeNeedsHandling, !self.isTornDown else { return }
-            self.handleTextDidChange(notifySession: notifySession)
+            self.handleTextDidChange(notifySession: self.pendingChangeNotifiesSession)
         }
+    }
+
+    /// 拆除前把还排着的变化当场交给会话：写作工具、拖放这些不发 `textViewDidChange` 的改动要等下一轮运行循环才通知，
+    /// 编辑器一拆就没人通知了（会话取正文时还可能取的是另一个窗口的编辑器）。
+    func flushPendingTextChange() {
+        guard changeNeedsHandling, !isTornDown else { return }
+        handleTextDidChange(notifySession: pendingChangeNotifiesSession)
     }
 
     // MARK: - 薄事件转发：UITextViewDelegate

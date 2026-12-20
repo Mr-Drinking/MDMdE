@@ -79,6 +79,8 @@ open class SessionPool<Session: DocumentSessionCore> {
     @ObservationIgnored private var snapshots: [String: SavedViewportSnapshot] = [:]
     @ObservationIgnored private var accessOrder: [SessionID] = []
     @ObservationIgnored private var closingInactiveIDs: Set<SessionID> = []
+    /// 每借出一次加一。修剪关到一半时比一下，就知道期间有没有被借走。
+    @ObservationIgnored private var borrowMarks: [SessionID: Int] = [:]
     private var closedSessionRevision = 0
     private var maxCachedInactiveSessions: Int { 6 }
     private let store: (any SessionWorkspace)?
@@ -263,6 +265,7 @@ open class SessionPool<Session: DocumentSessionCore> {
 
     private func touchSessionOrder(_ id: SessionID) {
         closingInactiveIDs.remove(id)
+        borrowMarks[id, default: 0] += 1
         accessOrder.removeAll { $0 == id }
         accessOrder.append(id)
     }
@@ -507,8 +510,8 @@ open class SessionPool<Session: DocumentSessionCore> {
                         && DocumentSaveSnapshot.sameText(write.text, session.currentText)
                 }
                 var confirmed = await write?.task?.value == true
-                // 编辑器的文本可能先于变化通知到达。仅补写一次，再有输入就把活会话留给用户。
-                if !isCurrent() {
+                // 编辑器的文本可能先于变化通知到达，恢复中的稿当时也排不进备份。仅补写一次，再有输入就把活会话留给用户。
+                if write?.task == nil || !isCurrent() {
                     write = (session.mutationRevision, session.currentText, session.backUpNow(forAccountChange: true))
                     confirmed = await write?.task?.value == true
                 }
@@ -521,26 +524,47 @@ open class SessionPool<Session: DocumentSessionCore> {
     }
 
     /// 用户明确放弃的只有这一份，不能影响后来占用同名路径的会话和快照。
-    public func discardAndRemove(id: SessionID, revision: Int) async {
+    /// `text` 是用户回答时看到的正文；编辑器里另有还没通知会话的字时不放弃。
+    public func discardAndRemove(id: SessionID, revision: Int, text: String? = nil) async {
         guard let session = sessions[id] else { return }
-        _ = await release(session, by: .discard(revision: revision), willClose: {})
+        _ = await release(session, by: .discard(revision: revision, text: text), willClose: {})
+    }
+
+    /// 横幅上的「关闭标签页」：同一拍核准放弃，核准了才调用 `willClose` 并交回true，其余收尾在后台完成。
+    /// 还在恢复、别处正在关闭或正在换号时交回false，什么都不动，调用方改走关页流程等完再问。
+    @discardableResult
+    public func discardNow(id: SessionID, revision: Int, text: String, willClose: () -> Void) -> Bool {
+        guard let session = sessions[id],
+              beginRelease(session, by: .discard(revision: revision, text: text), willClose: willClose) else { return false }
+        Task { await self.completeRelease(session) }
+        return true
     }
 
     private func release(
         _ session: Session, by decision: DocumentSessionCore.Release, willClose: () -> Void
     ) async -> Bool {
+        guard beginRelease(session, by: decision, willClose: willClose) else { return false }
+        await completeRelease(session)
+        return true
+    }
+
+    private func beginRelease(
+        _ session: Session, by decision: DocumentSessionCore.Release, willClose: () -> Void
+    ) -> Bool {
         let id = session.id
         guard !sessionsInAccountRescue.contains(id), sessions[id] === session else { return false }
-        let closed = await session.closeWithoutSaving(decision) {
+        return session.beginClosingWithoutSaving(decision) {
             willClose()
             if sessionIDByPath[session.logicalPath] == id {
                 snapshots.removeValue(forKey: session.logicalPath)
             }
             session.retireBackup(through: session.mutationRevision)
         }
-        guard closed else { return false }
+    }
+
+    private func completeRelease(_ session: Session) async {
+        await session.completeClosingWithoutSaving()
         removeClosedSession(session)
-        return true
     }
 
     /// 迁移本地视口快照键（改名/移动之后）。
@@ -557,8 +581,12 @@ open class SessionPool<Session: DocumentSessionCore> {
         }
     }
 
-    /// 引用只决定哪些会话进入缓存。重新借出或再次显示时撤销尚未开始的清理。
-    public func pruneUnused(keeping activeIDs: Set<SessionID>, activeWindowIDs: Set<UUID>) {
+    /// 引用只决定哪些会话进入缓存。重新借出或再次显示时撤销尚未开始的清理；关到一半时又被借走或显示，
+    /// 关闭作废（`isStillUnused` 由App按此刻各窗口的标签页回答，不经借出直接绑定的也算）。
+    public func pruneUnused(
+        keeping activeIDs: Set<SessionID>, activeWindowIDs: Set<UUID>,
+        isStillUnused: @escaping (SessionID) -> Bool = { _ in true }
+    ) {
         closingInactiveIDs.subtract(activeIDs)
         for session in sessions.values {
             session.releaseEditorControllers(notIn: activeWindowIDs)
@@ -576,19 +604,25 @@ open class SessionPool<Session: DocumentSessionCore> {
             guard closingInactiveIDs.insert(id).inserted else { continue }
             Task {
                 guard self.closingInactiveIDs.remove(id) != nil else { return }
-                await self.closeUnusedSession(id)
+                await self.closeUnusedSession(id, isStillUnused: isStillUnused)
             }
         }
     }
 
-    func closeUnusedSession(_ id: SessionID) async {
-        guard !sessionsInAccountRescue.contains(id), let session = sessions[id], session.canPrune else { return }
+    func closeUnusedSession(_ id: SessionID, isStillUnused: @escaping (SessionID) -> Bool = { _ in true }) async {
+        guard !sessionsInAccountRescue.contains(id), let session = sessions[id], session.canPrune,
+              isStillUnused(id) else { return }
+        let mark = borrowMarks[id]
+        let stillUnused = { [weak self] () -> Bool in
+            guard let self else { return false }
+            return borrowMarks[id] == mark && !sessionsInAccountRescue.contains(id) && isStillUnused(id)
+        }
         if session.isLoaded, sessionIDByPath[session.logicalPath] == id {
             snapshots[session.logicalPath] = session.viewportSnapshot()
         }
         if session.isDetached {
-            if await session.closeWithoutSaving(.automatic) { removeClosedSession(session) }
-        } else if await session.closeDocument(pruning: true) {
+            if await session.closeWithoutSaving(.automatic, stillAllowed: stillUnused) { removeClosedSession(session) }
+        } else if await session.closeDocument(pruning: true, stillUnused: stillUnused) {
             removeClosedSession(session)
         }
     }
@@ -610,8 +644,9 @@ open class SessionPool<Session: DocumentSessionCore> {
     }
 
     /// 只允许放弃提问时那一版。另存和重扫期间页面可能换了、别的窗口可能重新打开。
+    /// `text` 是提问时编辑器里的正文，放弃时核对字节（另存由副本本身核对）。
     public func settleRemedy(
-        _ session: Session, revision: Int, reason: UnsavedCloseReason, keepCopy: Bool,
+        _ session: Session, revision: Int, text: String? = nil, reason: UnsavedCloseReason, keepCopy: Bool,
         stillRequested: () -> Bool, saveCopy: () async -> Bool,
         referencedOutside: () -> Bool, willDiscard: () -> Void
     ) async -> Bool {
@@ -623,7 +658,8 @@ open class SessionPool<Session: DocumentSessionCore> {
         guard valid() else { return false }
         guard session.mutationRevision == revision else { return true }
         guard !referencedOutside() else { return true }
-        let decision: DocumentSessionCore.Release = keepCopy ? .copy(revision: revision) : .discard(revision: revision)
+        let decision: DocumentSessionCore.Release = keepCopy
+            ? .copy(revision: revision) : .discard(revision: revision, text: text)
         return await release(session, by: decision, willClose: willDiscard)
     }
 
@@ -645,6 +681,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         guard session.isClosed, sessions[session.id] === session else { return }
         sessions.removeValue(forKey: session.id)
         closingInactiveIDs.remove(session.id)
+        borrowMarks.removeValue(forKey: session.id)
         for operation in Array(fileOperations.keys) where fileOperations[operation]?.ids.contains(session.id) == true {
             if !session.isDetached { fileOperations[operation]?.addresses.insert(session.fileURL) }
         }

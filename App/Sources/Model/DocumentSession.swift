@@ -473,8 +473,14 @@ final class DocumentSession: DocumentSessionCore {
     /// 这个窗口不再展示这篇文稿：拆掉它的编辑器，它在这篇文稿上记的东西整份丢掉。
     override func releaseEditorController(for windowID: UUID) {
         if let controller = windows[windowID]?.editor {
-            // 正文可能先于变化通知到达。即使备份目录不可用，也要在拆掉编辑器前取到最后的输入。
-            if isLoaded, !isClosed { _ = latestTextSnapshot() }
+            // 正文可能先于变化通知到达。拆之前先让这个编辑器把排着的变化交给会话（记版本、同步其他窗口），
+            // 再取最后的输入；有新版本就立即补写备份，窗口注销前写下的那份可能还是旧文。
+            if isLoaded, !isClosed {
+                let revision = mutationRevision
+                controller.flushPendingTextChange()
+                _ = latestTextSnapshot()
+                if mutationRevision != revision { backUpNow() }
+            }
             windows[windowID]?.editor = nil
             controller.teardown()
         }

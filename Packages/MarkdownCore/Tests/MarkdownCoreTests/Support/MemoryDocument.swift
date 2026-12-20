@@ -98,11 +98,19 @@ final class MemoryDocument: SessionDocument {
         files.noteAdopted(decoded.text, at: fileURL)
     }
 
+    /// 和App的`MarkdownDocument.load`一样：第一次打开直接采用，关过再开把读到的内容交给会话判别。
+    private var hasOpened = false
+
     func openOriginal() async -> Bool {
         guard let disk = try? await files.read(at: fileURL) else { return false }
         isOriginalClosed = false
         fileModificationDate = disk.modDate
-        acceptDiskContents(decode(disk.data))
+        if hasOpened {
+            onExternalReload?(decode(disk.data))
+        } else {
+            hasOpened = true
+            acceptDiskContents(decode(disk.data))
+        }
         return true
     }
 

@@ -536,7 +536,8 @@ extension WindowModel {
                 requestOverviewDismiss()
                 pendingUnsavedClose = PendingUnsavedClose(
                     path: leavingDoc, sessionID: session.id, mutationRevision: session.mutationRevision,
-                    tabIDs: [sourceTabID], reason: blockedReason, destination: destination, retry: retry
+                    tabIDs: [sourceTabID], reason: blockedReason, editorText: session.currentText,
+                    destination: destination, retry: retry
                 )
                 return
             }
@@ -556,7 +557,7 @@ extension WindowModel {
     }
 
     /// 横幅上的「关闭标签页」：关掉和原件断开了的文稿（在别处被删、iCloud 用不了）的标签页，是用户明确放弃改动。
-    /// 跳过存盘与历史记录，由会话池按多窗口引用计数仅在无其他标签页引用时清理会话。
+    /// 跳过存盘与历史记录。别的标签页还在用这篇时只关这一页，会话留给它们。
     /// 重启后恢复出来、还没另存的字可能是唯一一份，照关标签页的流程先弹补救框。
     func closeDetachedDocumentTab(_ id: UUID, sessionID: SessionID) {
         guard let tab = tabs.first(where: { $0.id == id }), let draft = existingSession(for: tab),
@@ -566,12 +567,16 @@ extension WindowModel {
             return
         }
         if pendingUnsavedClose?.sessionID == sessionID { cancelUnsavedClose() }
-        let revision = draft.mutationRevision
-        finishClosingTab(id, recordInHistory: false)
-        Task {
-            guard !isDocumentReferencedOutside(sessionID), sessions.session(id: sessionID) === draft else { return }
-            await sessions.discardAndRemove(id: sessionID, revision: revision)
+        if isDocumentReferencedOutside(sessionID, excludingTabIDs: [id]) {
+            finishClosingTab(id, recordInHistory: false)
+            return
         }
+        // 放弃当场核准了才关页，不留下没有标签页的稿。还在恢复、别处正在关它或正在换号时不能当场放弃，
+        // 改走关标签页的流程：等完再存，存不了就问。
+        let approved = sessions.discardNow(id: sessionID, revision: draft.mutationRevision, text: draft.currentText) {
+            finishClosingTab(id, recordInHistory: false)
+        }
+        if !approved { closeTab(id) }
     }
 
     private func finishClosingTab(_ id: UUID, recordInHistory: Bool = true) {
@@ -696,6 +701,8 @@ extension WindowModel {
             var detached = knownDetached
             var documents = Set<SessionID>()
             for tab in current {
+                // 明确放弃过的页和断开稿一样不记进「最近关闭」。
+                if discardedCloseBindings[tab.id] != nil { detached.insert(tab.id) }
                 guard let session = existingSession(for: tab) else { continue }
                 documents.insert(session.id)
                 if session.isDetached { detached.insert(tab.id) }
@@ -721,11 +728,11 @@ extension WindowModel {
         beginSettlingTabs(ids)
         dismissKeyboard()
         Task {
-            var stoppedByMove = false
+            var abandoned = false
             defer {
                 endSettlingTabs(ids)
-                // 这一批里此前已明确放弃的页照常关掉，只留下正在移动的这一篇和还没处理的
-                if stoppedByMove { finishDiscardedPages() }
+                // 这笔关闭作废时，这一批里此前已明确放弃的页照常关掉，只留下还没处理的
+                if abandoned { finishDiscardedPages() }
             }
             var batch = initial
             while !batch.pending.isEmpty {
@@ -737,12 +744,15 @@ extension WindowModel {
                 let affected = current.tabIDs.filter { expectedPages[$0]?.sessionID == session.id }
                 // 正在被「文件」App 移动：确认新位置以前暂停写盘，不是存不进去。这笔关闭作废，提示稍后再试
                 if session.isMovingExternally, !session.hasExternalConflict {
-                    stoppedByMove = true
+                    abandoned = true
                     showToast(FileOperationBlocked.movingMessage(name: WorkspacePath.name(of: session.logicalPath)))
                     return
                 }
                 // 已经有一个补救框在等用户回答：这笔关闭作废，不顶掉它
-                guard pendingUnsavedClose == nil else { return }
+                guard pendingUnsavedClose == nil else {
+                    abandoned = true
+                    return
+                }
                 guard let tab = tabs.first(where: { stillOnExpectedPage($0) && existingSession(for: $0) === session })
                 else { continue }
                 selectTab(tab.id)
@@ -750,7 +760,7 @@ extension WindowModel {
                 // 不再停在这里关不掉：问另存一份、放弃改动还是取消，处理完再接着关
                 pendingUnsavedClose = PendingUnsavedClose(
                     path: session.logicalPath, sessionID: session.id, mutationRevision: session.mutationRevision,
-                    tabIDs: affected, reason: session.unsavedCloseReason,
+                    tabIDs: affected, reason: session.unsavedCloseReason, editorText: session.currentText,
                     retry: retryClosingTabs(expecting: expectedPages, detachedTabs: current.detachedTabs, close: close)
                 )
                 return
@@ -831,7 +841,7 @@ extension WindowModel {
     private func settleRemedy(_ request: PendingUnsavedClose, session: DocumentSession, keepCopy: Bool) async -> Bool {
         let id = session.id
         return await sessions.settleRemedy(
-            session, revision: request.mutationRevision, reason: request.reason, keepCopy: keepCopy,
+            session, revision: request.mutationRevision, text: request.editorText, reason: request.reason, keepCopy: keepCopy,
             stillRequested: {
                 canContinueOpening(request.destination) && tabs.contains {
                     request.tabIDs.contains($0.id) && $0.documentPath == request.path && sessionIDByTab[$0.id] == id

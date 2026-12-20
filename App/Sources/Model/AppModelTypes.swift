@@ -198,6 +198,8 @@ struct PendingUnsavedClose: Identifiable {
     let mutationRevision: Int
     let tabIDs: Set<UUID>
     var reason: Reason = .saveFailed
+    /// 提问时编辑器里的正文。放弃时核对字节，编辑器里另有还没通知会话的字就不放弃。
+    var editorText: String? = nil
     /// 同页打开另一篇时，放弃前也要确认要去的仍是原来的文稿。
     var destination: NavigationDestination? = nil
     let retry: () -> Void

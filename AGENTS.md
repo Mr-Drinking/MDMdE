@@ -122,7 +122,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   用 `Support/` 下的内存文件系统和假时钟控制先后，系统接线另跑模拟器模型测试（ADR-007「代码约定」）。
 - 已打开的文稿按 `SessionID` 识别。标签页取会话时带上 `tabID`，补救、冲突和移动回调按原会话核对。
   `detach` 立即解绑路径，文件操作用会话池统一查询新旧地址（外部移动这部分将被R6取代）和父目录。不要按同名路径放弃或复用断开稿（ADR-007）。
-- 关页时每次等待后复核会话、最新输入和各窗口的引用（将被R4、R5取代）。注销窗口不能代替用户放弃断开稿。
+- 关页和注销窗口只释放引用。有改动的会话只有保存成功、同版本另存成功或用户明确放弃才能离池。备份成功也要保留原会话。
   有同名替换或新建云端默认文件夹的提问时，按钮捕获当次请求，操作前复核目标身份或连接代次。
 - 文稿重载与脏状态统一用 `DocumentSaveSnapshot.sameText` 按 UTF-8 字节比较。个人收藏存成条目（位置、是不是文件夹、收藏时间，iCloud 条目另记账号，
   `MarkdownCore.FavoriteEntry`），按收藏时间排；设置与收藏同步每项一个 KVS 键，编排在 `MarkdownCore.PreferencesSyncEngine`，App 只做接线。

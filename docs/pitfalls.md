@@ -83,9 +83,10 @@
   `testReviewUnicodeDisk` 同时检查编辑器、脏状态和关稿后的磁盘字节。
 - 测试慢速另存时，将原件放在救稿目录之外。协调写整个目录时，里面打开的原件也会暂停编辑。
   `testReviewEditsWhileSavingCopyOnClose` 在解除阻塞前先确认第二行真的进入会话。
-- 批量关闭中每一次等待都能改变别处的引用和本页要保留的内容。最后一个窗口被系统注销后，只保留池内 ID 不够，
+- 批量关闭中，前面存好的文稿还能收到输入。关页前按整批核对，见 `testReleaseRevisitsEditsToAlreadySavedDocument`。最后一个窗口被系统注销后，只保留池内 ID 不够，
   备份写不进去还要给用户一个能打开的页面。正在关闭的空起始页也不能复用。
-- 编辑器正文可能比变化通知早到。模拟器上直接改文本存储后立刻换号，备份完成时编辑版本已变。换号关闭前要同时比版本和全文，必要时补写（`testAccountChangeDoesNotCopyAgainWhatWasAlreadySavedAsACopy`）。
+- 编辑器正文可能比变化通知早到。拆掉最后一个编辑器前要取当前文本，即使没有备份目录也要保留在会话里（`testReleasingLastEditorKeepsTextBeforeNotification`）。
+  模拟器上直接改文本存储后立刻换号，备份完成时编辑版本已变。换号确认备份前要同时比版本和全文，必要时补写（`testAccountChangeDoesNotCopyAgainWhatWasAlreadySavedAsACopy`）。
 - 等实际显示的窗口接收备份。原文件不在时，历史页会先换成起始页，需要按原标签页ID绑回只读稿。用`testRestoreWaitsForPresentedWindow`检查未显示的窗口不能消费恢复清单。
 - iCloud 发出连接通知后，主线程的工作区状态可能还是上一次的。R1 起收藏存规范路径、三方合并，不看文件索引，
   所以不用再等连接落定；显示路径（大小写、带序号的顶级文件夹名）由条目现算。

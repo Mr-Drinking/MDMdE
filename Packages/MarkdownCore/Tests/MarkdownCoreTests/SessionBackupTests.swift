@@ -230,7 +230,7 @@ extension SessionBackupTests {
         let new = try await d.restart(XCTUnwrap(d.disk.drafts[second.id]), at: url)
         XCTAssertTrue(new.canEdit)
         XCTAssertEqual(new.currentText, "新稿")
-        await d.pool.discardAndRemove(id: first.id)
+        await d.pool.discardAndRemove(id: first.id, revision: first.mutationRevision)
         await d.backups.drain()
         XCTAssertNil(d.disk.drafts[first.id])
         XCTAssertNotNil(d.disk.drafts[second.id])

@@ -126,7 +126,10 @@ final class MemoryDocument: SessionDocument {
         return true
     }
 
+    var beforeClose: (() -> Void)?
+
     func closeOriginal() async -> Bool {
+        beforeClose?()
         isOriginalClosed = true
         return true
     }

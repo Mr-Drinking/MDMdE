@@ -1414,11 +1414,14 @@ extension DocumentSessionTests {
         win.closeAllTabs()
         try await waitUntil { !win.isSavingBeforeClose && second.hasExternalConflict }
         XCTAssertEqual(win.pendingUnsavedClose?.path, pathB)
+        XCTAssertEqual(win.pendingUnsavedClose?.sessionID, second.id)
+        XCTAssertTrue(win.sessions.session(id: second.id) === second)
         XCTAssertTrue(win.tabs.contains { $0.documentPath == pathB })
         let fresh = try XCTUnwrap(win.tabs.first { $0.currentPage == .startPage })
         win.resolveUnsavedClose(try XCTUnwrap(win.pendingUnsavedClose), keepCopy: false)
         try await waitUntil { !win.isSavingBeforeClose && win.tabs.count == 1 }
         XCTAssertEqual(win.selectedID, fresh.id)
+        XCTAssertNil(win.sessions.session(id: second.id))
     }
 }
 
@@ -1442,9 +1445,12 @@ extension DocumentSessionTests {
         }
         win.closeAllTabs()
         try await waitUntil { !win.isSavingBeforeClose && second.isDetached }
-        try await Task.sleep(for: .milliseconds(150))
+        win.shared.handleMemoryWarning()
+        XCTAssertEqual(second.currentText, "在另一篇存盘期间输入的文字")
         XCTAssertTrue(second.hasUnsavedChanges)
         XCTAssertEqual(win.pendingUnsavedClose?.path, pathB)
+        XCTAssertEqual(win.pendingUnsavedClose?.sessionID, second.id)
+        XCTAssertTrue(win.sessions.session(id: second.id) === second)
         XCTAssertTrue(win.tabs.contains { $0.documentPath == pathB })
         XCTAssertFalse(second.isClosed)
     }

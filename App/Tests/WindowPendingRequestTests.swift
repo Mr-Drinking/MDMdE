@@ -61,7 +61,7 @@ final class WindowPendingRequestTests: XCTestCase {
             path: doc, sessionID: session.id, mutationRevision: 0, tabIDs: [tabID],
             reason: .saveFailed, retry: { retried = true }
         )
-        await first.sessions.discardAndRemove(id: session.id)
+        await first.sessions.discardAndRemove(id: session.id, revision: session.mutationRevision)
         first.pendingUnsavedClose = stale
         first.resolveUnsavedClose(stale, keepCopy: true)
         try await waitUntil { first.pendingErrorAlert != nil }
@@ -467,8 +467,11 @@ extension WindowPendingRequestTests {
         XCTAssertTrue(first.isSavingBeforeClose)
         second.closeCurrentTab()
         try await waitUntil { !first.isSavingBeforeClose && !second.isSavingBeforeClose }
-        try await Task.sleep(for: .milliseconds(200))
-        XCTAssertTrue(first.pendingUnsavedClose?.path == detached || second.pendingUnsavedClose?.path == detached)
+        let requests = [first, second].compactMap(\.pendingUnsavedClose)
+        XCTAssertEqual(requests.map(\.sessionID), [b.id])
+        XCTAssertEqual(requests.first?.path, detached)
+        app.shared.handleMemoryWarning()
+        XCTAssertEqual(b.currentText, "改动二")
         XCTAssertTrue([first, second].contains { $0.tabs.contains { $0.documentPath == detached } })
         XCTAssertFalse(b.isClosed)
         XCTAssertTrue(app.shared.sessions.session(id: b.id) === b)
@@ -625,5 +628,37 @@ extension WindowPendingRequestTests {
         XCTAssertEqual(win.currentDocument, b)
         XCTAssertEqual(win.selectedID, page)
         XCTAssertNotNil(win.existingSession(for: win.currentTab))
+    }
+}
+
+extension WindowPendingRequestTests {
+    func testStaleDiscardNeverAppliesToTheNextRequestOrSession() async throws {
+        let app = try makeApp()
+        let win = app.first
+        let path = try await app.store.createDocument(in: folder, named: "同名")
+        win.openFile(path)
+        let old = try await loadedSession(path, in: win)
+        old.applyExternalBatchReplacement("原稿")
+        old.markDeletedRemotely()
+        win.closeCurrentTab()
+        try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
+        let first = try XCTUnwrap(win.pendingUnsavedClose)
+        win.cancelUnsavedClose()
+        win.closeCurrentTab()
+        try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
+        let next = try XCTUnwrap(win.pendingUnsavedClose)
+        win.resolveUnsavedClose(first, keepCopy: false)
+        XCTAssertEqual(win.pendingUnsavedClose?.id, next.id)
+        app.second.openFile(path)
+        let replacement = try await loadedSession(path, in: app.second)
+        XCTAssertNotEqual(old.id, replacement.id)
+        replacement.applyExternalBatchReplacement("新稿")
+        win.sessionIDByTab[win.selectedID] = replacement.id
+        win.resolveUnsavedClose(next, keepCopy: false)
+        try await waitUntil { !win.isSavingBeforeClose }
+        XCTAssertTrue(app.shared.sessions.session(id: old.id) === old)
+        XCTAssertTrue(app.shared.sessions.session(id: replacement.id) === replacement)
+        XCTAssertEqual(old.currentText, "原稿")
+        XCTAssertEqual(replacement.currentText, "新稿")
     }
 }

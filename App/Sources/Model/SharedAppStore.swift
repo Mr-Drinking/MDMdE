@@ -634,7 +634,7 @@ final class SharedAppStore {
         for win in registeredWindows { win.cleanupClosedSessionTabs(closed) }
         clearLocalICloudContainerReferences(roots: pathsToClose)
         guard !results.isEmpty else { return }
-        for result in results where !result.saved && !isShowingDraft(result.id) {
+        for result in results where !isShowingDraft(result.id) {
             draftsWaitingForWindow.insert(result.id)
         }
         if let win = backupWindow { restoreUncopiedDrafts(in: win) }
@@ -1088,12 +1088,7 @@ final class SharedAppStore {
                 if let session = win.existingSession(for: tab) { activeIDs.insert(session.id) }
             }
         }
-        sessions.pruneUnused(keeping: activeIDs, activeWindowIDs: activeWindows) { [weak self] id in
-            guard let self else { return true }
-            return !self.registeredWindows.contains { win in
-                win.tabs.contains { win.existingSession(for: $0)?.id == id }
-            }
-        }
+        sessions.pruneUnused(keeping: activeIDs, activeWindowIDs: activeWindows)
     }
 
     func isLocationSectionExpanded(_ section: WorkspaceSection) -> Bool {

@@ -6,7 +6,7 @@ import Foundation
 import XCTest
 @testable import MarkdownCore
 
-/// 等待之后的复核和失败路径，跑的是App使用的会话和会话池。R4、R5删改复核代码之前，这些用例必须照样通过。
+/// 等待之后的复核和失败路径，跑的是App使用的会话和会话池。改动保存或关闭的顺序后，这些用例必须照样通过。
 @available(macOS 14, iOS 17, *)
 extension SessionTimingTests {
     @MainActor
@@ -45,7 +45,7 @@ extension SessionTimingTests {
         XCTAssertEqual(draft.currentText, "本机的输入")
     }
 
-    /// 关页等保存时才到的冲突挡下关闭。保存的循环和关闭前各查一次，删掉其中一处仍能挡住，两处都删才会关掉。
+    /// 关页等保存时才到的冲突挡下关闭。由保存循环拦下，不需要在调用方重查。
     func testConflictArrivingWhileCloseWaitsForSaveKeepsSession() async throws {
         let w = World()
         let draft = try await w.open("关页时冲突")

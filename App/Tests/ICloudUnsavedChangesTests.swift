@@ -145,7 +145,8 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         device.iCloudSync.refreshContainer()
         try await waitUntil { !shared.sessions.isBusy(a) && store.isFile(a) }
         XCTAssertNil(shared.sessions.session(id: clean.id))
-        XCTAssertNil(shared.sessions.session(id: original.id))
+        XCTAssertTrue(shared.sessions.session(id: original.id) === original)
+        XCTAssertTrue(original.isDetached && original.hasUnkeptChanges)
         XCTAssertEqual(try String(contentsOf: cleanURL, encoding: .utf8), "旧账号乙。\n")
         XCTAssertTrue(unsavedCopies(of: "甲", in: store).isEmpty)
         XCTAssertTrue(unsavedCopies(of: "移进云盘", in: store).isEmpty)
@@ -416,15 +417,17 @@ final class ICloudUnsavedChangesTests: XCTestCase {
 
         switchAppleAccount(on: device)
         try await waitUntil {
-            shared.sessions.session(id: dirty.id) == nil && shared.sessions.session(id: clean.id) == nil
+            win.pendingErrorAlert != nil && shared.sessions.session(id: clean.id) == nil
         }
 
-        XCTAssertTrue(dirty.isClosed)
+        XCTAssertTrue(shared.sessions.session(id: dirty.id) === dirty)
+        XCTAssertFalse(dirty.isClosed)
         XCTAssertTrue(clean.isClosed)
         // 必须在等待备份之前断开全部旧原件。
         XCTAssertEqual(dirty.detachment, .iCloudUnavailable)
         XCTAssertEqual(clean.detachment, .iCloudUnavailable)
-        XCTAssertFalse(win.tabs.contains { $0.documentPath.map(WorkspacePath.isICloudContainerPath) == true })
+        XCTAssertTrue(win.tabs.contains { win.existingSession(for: $0) === dirty })
+        XCTAssertFalse(win.tabs.contains { $0.documentPath == cleanPath })
         let copies = unsavedCopies(of: "甲", in: store)
         XCTAssertTrue(copies.isEmpty)
         let reopened = try await reopen(device, id: dirty.id)
@@ -503,9 +506,10 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
 
         switchAppleAccount(on: device)
-        try await waitUntil { shared.sessions.session(id: dirty.id) == nil }
+        try await waitUntil { win.pendingErrorAlert != nil }
 
-        XCTAssertTrue(dirty.isClosed)
+        XCTAssertTrue(shared.sessions.session(id: dirty.id) === dirty)
+        XCTAssertFalse(dirty.isClosed)
         XCTAssertTrue(unsavedCopies(of: "甲", in: store).isEmpty)
         XCTAssertEqual(try String(contentsOf: dirtyURL, encoding: .utf8), "甲的原文\n", "另存失败也不按原路径写盘")
         try await waitUntil { win.pendingErrorAlert != nil }
@@ -557,10 +561,11 @@ final class ICloudUnsavedChangesTests: XCTestCase {
 
         switchAppleAccount(on: device)
         try await waitUntil {
-            shared.sessions.session(id: kept.id) == nil && shared.sessions.session(id: retyped.id) == nil
+            shared.sessions.session(id: kept.id) == nil && win.pendingErrorAlert != nil
         }
         XCTAssertTrue(kept.isClosed)
-        XCTAssertTrue(retyped.isClosed)
+        XCTAssertTrue(shared.sessions.session(id: retyped.id) === retyped)
+        XCTAssertFalse(retyped.isClosed)
         XCTAssertEqual(unsavedCopies(of: "甲", in: store).count, 1, "另存过、字没再变的不再另存一份")
         let retypedCopies = unsavedCopies(of: "乙", in: store)
         XCTAssertEqual(retypedCopies.count, 1)
@@ -809,7 +814,8 @@ extension ICloudUnsavedChangesTests {
         switchAppleAccount(on: device)
         XCTAssertTrue(drafts.allSatisfy { $0.isDetached && $0.document.isWriteBlocked })
         try await Task.sleep(for: .milliseconds(2400))
-        XCTAssertTrue(drafts.allSatisfy { $0.isClosed }, "不再等待副本目录的协调")
+        XCTAssertTrue(drafts.allSatisfy { device.shared.sessions.session(id: $0.id) === $0 && !$0.isClosed })
+        XCTAssertNotNil(device.window.pendingErrorAlert, "不等待副本目录的协调")
         lock.signal()
         try await waitUntil { device.window.pendingErrorAlert != nil }
         for (i, name) in ["甲", "乙"].enumerated() {
@@ -833,6 +839,11 @@ extension ICloudUnsavedChangesTests {
         makeICloudUnavailable(on: d)
         try await waitUntil { draft.isDetached && !d.store.isFile(path) }
         d.shared.unregisterWindow(extra.windowID)
+        d.shared.handleMemoryWarning()
+        await d.shared.sessions.backups?.drain()
+        XCTAssertTrue(d.shared.sessions.session(id: draft.id) === draft)
+        XCTAssertTrue(d.window.tabs.contains { d.window.existingSession(for: $0) === draft })
+        XCTAssertFalse(draft.isClosed)
         let reopened = try await reopen(d, id: draft.id)
         XCTAssertTrue(unsavedCopies(of: "甲", in: d.store).isEmpty)
         XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "原本的字\n")

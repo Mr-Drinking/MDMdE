@@ -566,10 +566,11 @@ extension WindowModel {
             return
         }
         if pendingUnsavedClose?.sessionID == sessionID { cancelUnsavedClose() }
+        let revision = draft.mutationRevision
         finishClosingTab(id, recordInHistory: false)
         Task {
-            guard !isDocumentReferencedOutside(sessionID) else { return }
-            await sessions.discardAndRemove(id: sessionID)
+            guard !isDocumentReferencedOutside(sessionID), sessions.session(id: sessionID) === draft else { return }
+            await sessions.discardAndRemove(id: sessionID, revision: revision)
         }
     }
 
@@ -688,20 +689,30 @@ extension WindowModel {
             let currentID = sessionIDByTab[tab.id] ?? existingSession(for: tab)?.id
             return expected.page == tab.currentPage && expected.sessionID == currentID
         }
-        func outcome() -> TabCloseOutcome {
+        // 一次收集整批要放掉和仍被引用的会话。只有真正移除标签页时，才需要分清最后一个引用。
+        func plan() -> (outcome: TabCloseOutcome, pending: [DocumentSession]) {
             let current = tabs.filter(stillOnExpectedPage)
-            let detached = current.filter { existingSession(for: $0)?.isDetached == true }
-            return TabCloseOutcome(tabIDs: Set(current.map(\.id)), detachedTabs: knownDetached.union(detached.map(\.id)))
+            let closing = Set(current.map(\.id))
+            var detached = knownDetached
+            var documents = Set<SessionID>()
+            for tab in current {
+                guard let session = existingSession(for: tab) else { continue }
+                documents.insert(session.id)
+                if session.isDetached { detached.insert(tab.id) }
+            }
+            let outcome = TabCloseOutcome(tabIDs: closing, detachedTabs: detached)
+            guard !documents.isEmpty else { return (outcome, []) }
+            var retained = Set<SessionID>()
+            for win in shared.registeredWindows {
+                for tab in win.tabs where win !== self || !closing.contains(tab.id) {
+                    if let session = win.existingSession(for: tab) { retained.insert(session.id) }
+                }
+            }
+            return (outcome, sessions.pendingRelease(documents, keeping: retained))
         }
-        // 每次等待后再判断。其他窗口可能刚关了最后一页，或者前面存好的一篇又有了新输入。
-        // 只排除仍属于这笔关闭的页，最后一次检查和移除标签页之间不能让出主线程。
-        func nextToFlush() -> DocumentSession? {
-            let closing = outcome().tabIDs
-            let documents = Set(tabs.filter { closing.contains($0.id) }.compactMap { existingSession(for: $0)?.id })
-            return sessions.nextToFlush(documents) { isDocumentReferencedOutside($0, excludingTabIDs: closing) }
-        }
-        guard nextToFlush() != nil else {
-            close(outcome())
+        let initial = plan()
+        guard !initial.pending.isEmpty else {
+            close(initial.outcome)
             return
         }
 
@@ -716,13 +727,14 @@ extension WindowModel {
                 // 这一批里此前已明确放弃的页照常关掉，只留下正在移动的这一篇和还没处理的
                 if stoppedByMove { finishDiscardedPages() }
             }
-            while let session = nextToFlush() {
-                guard !(await session.flushSaveIfNeeded()), sessions.session(id: session.id) === session,
-                      !session.isClosed, session.needsAttentionBeforeLeaving else { continue }
-                let current = outcome()
+            var batch = initial
+            while !batch.pending.isEmpty {
+                let failed = await sessions.flushBeforeRelease(batch.pending)
+                // 整批存完或有一篇存不进时才回到这里。检查和移除标签页之间不让出主线程。
+                batch = plan()
+                guard let session = failed, batch.pending.contains(where: { $0 === session }) else { continue }
+                let current = batch.outcome
                 let affected = current.tabIDs.filter { expectedPages[$0]?.sessionID == session.id }
-                guard !affected.isEmpty, !isDocumentReferencedOutside(session.id, excludingTabIDs: current.tabIDs)
-                else { continue }
                 // 正在被「文件」App 移动：确认新位置以前暂停写盘，不是存不进去。这笔关闭作废，提示稍后再试
                 if session.isMovingExternally, !session.hasExternalConflict {
                     stoppedByMove = true
@@ -743,7 +755,7 @@ extension WindowModel {
                 )
                 return
             }
-            close(outcome())
+            close(batch.outcome)
         }
     }
 

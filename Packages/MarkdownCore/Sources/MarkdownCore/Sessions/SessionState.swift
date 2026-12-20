@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+import Foundation
+
+@available(macOS 14, iOS 17, *)
+extension DocumentSessionCore {
+    public enum Phase: Equatable, Sendable {
+        case opening, saved, modified, saving, conflict, detached, failed, closed
+    }
+
+    /// 保存可以和移动、关闭重叠，恢复只读稿时也可以先断开再载入。
+    /// 正文和系统文稿的改动标记随时能变，只在查询时判断，不缓存第二份脏状态。
+    struct State {
+        enum Load {
+            case opening, loaded, failed(String, download: Bool)
+        }
+
+        enum Connection: Equatable {
+            case attached, conflict, detached(Detachment)
+        }
+
+        enum Exit {
+            case saved, copied, discarded
+        }
+
+        var load = Load.opening
+        var saveError: String?
+        private(set) var connection = Connection.attached
+        var move: ExternalDocumentMove?
+        var saving: InFlightTask<Bool>?
+        var closing: Task<Bool, Never>?
+        var resolving = false
+        var copy: DocumentSaveSnapshot?
+        private(set) var exit: Exit?
+
+        var detachment: Detachment? {
+            if case .detached(let reason) = connection { return reason }
+            return nil
+        }
+
+        func phase(dirty: @autoclosure () -> Bool) -> Phase {
+            if exit != nil { return .closed }
+            switch connection {
+            case .detached: return .detached
+            case .conflict: return .conflict
+            case .attached: break
+            }
+            switch load {
+            case .opening: return .opening
+            case .failed: return .failed
+            case .loaded:
+                if saving != nil { return .saving }
+                if saveError != nil { return .failed }
+                return dirty() ? .modified : .saved
+            }
+        }
+
+        /// 连接中可以进入或解决冲突，两者都可断开。断开后只可关闭，晚到的通知不能接回原件。
+        mutating func changeConnection(to next: Connection) -> Bool {
+            guard exit == nil, detachment == nil, connection != next else { return false }
+            connection = next
+            return true
+        }
+
+        func hasCopy(revision: Int, text: @autoclosure () -> String) -> Bool {
+            guard let copy, copy.revision == revision else { return false }
+            return DocumentSaveSnapshot.sameText(copy.editorText, text())
+        }
+
+        /// 只有这三种依据可以结束会话。备份和窗口引用都不参与判断。
+        mutating func finish(_ reason: Exit) {
+            precondition(exit == nil)
+            exit = reason
+        }
+    }
+}

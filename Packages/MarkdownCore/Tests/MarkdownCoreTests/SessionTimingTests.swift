@@ -66,7 +66,9 @@ final class SessionTimingTests: XCTestCase {
             XCTAssertTrue(reopened.isDetached)
             XCTAssertEqual(reopened.currentText, draft.logicalPath)
             XCTAssertEqual(w.files.text(at: draft.fileURL), "原文\n")
-            XCTAssertNil(w.pool.session(id: draft.id))
+            XCTAssertTrue(w.pool.session(id: draft.id) === draft)
+            XCTAssertTrue(draft.isDetached && draft.hasUnkeptChanges)
+            XCTAssertFalse(draft.isClosed)
         }
         _ = w.pool.beginICloudAccountTransition(oldRoot: nil)
         w.pool.finishICloudAccountTransition(fence)
@@ -86,8 +88,9 @@ final class SessionTimingTests: XCTestCase {
         w.disk.failure = nil
         w.pool.backUpAll()
         await w.backups.drain()
-        await w.pool.closeUnusedSession(draft.id, isStillUnused: { _ in true })
+        await w.pool.closeUnusedSession(draft.id)
         XCTAssertTrue(w.pool.detachedDraft(draft.id) === draft)
+        XCTAssertFalse(draft.isClosed)
         XCTAssertTrue(w.files.copies.isEmpty)
         let backup = try XCTUnwrap(w.disk.drafts[draft.id])
         let restored = try await SessionBackupTests.Device().restart(backup, at: nil)
@@ -103,23 +106,24 @@ final class SessionTimingTests: XCTestCase {
         let b = try await w.open("B")
         a.applyExternalBatchReplacement("修改")
         var referenced: Set<SessionID> = [b.id]
-        func next() -> DocumentSessionCore? {
-            w.pool.nextToFlush([a.id, b.id], referencedOutside: { referenced.contains($0) })
-        }
-        XCTAssertTrue(next() === a)
+        let batch = w.pool.pendingRelease([a.id, b.id], keeping: referenced)
+        XCTAssertEqual(batch.map(\.id), [a.id])
         let barrier = w.files.suspendCoordination()
-        let task = try await barrier.start { await a.flushSaveIfNeeded() }
+        let task = try await barrier.start { await w.pool.flushBeforeRelease(batch) }
         b.hasExternalConflict = true
-        XCTAssertNil(w.pool.nextToFlush([b.id], referencedOutside: { referenced.contains($0) }))
+        XCTAssertTrue(w.pool.pendingRelease([b.id], keeping: referenced).isEmpty)
         referenced.removeAll()
         barrier.release()
-        let saved = try await task.value
-        XCTAssertTrue(saved)
-        XCTAssertTrue(next() === b)
-        let canLeave = await b.flushSaveIfNeeded()
-        XCTAssertFalse(canLeave)
+        let failed = try await task.value
+        XCTAssertNil(failed)
+        let remaining = w.pool.pendingRelease([a.id, b.id], keeping: referenced)
+        XCTAssertEqual(remaining.map(\.id), [b.id])
+        let blocked = await w.pool.flushBeforeRelease(remaining)
+        XCTAssertTrue(blocked === b)
         XCTAssertEqual(b.unsavedCloseReason, .conflict(hasLocalChanges: false))
         XCTAssertFalse(b.isClosed)
+        XCTAssertTrue(w.pool.session(id: b.id) === b)
+        XCTAssertEqual(w.files.text(at: a.fileURL), "修改\n")
     }
 
     // 审查04：在旧页补救框停留期间，乙搬到了甲的原路径。
@@ -182,7 +186,9 @@ final class SessionTimingTests: XCTestCase {
         XCTAssertTrue(w.pool.session(id: draft.id) === draft)
         XCTAssertTrue(draft.needsAttentionBeforeLeaving)
         XCTAssertNotEqual(draft.mutationRevision, revision)
+        XCTAssertTrue(draft.hasUnkeptChanges)
         await w.files.clock.advance(by: 1999)
+        XCTAssertEqual(w.disk.drafts[draft.id]?.text, draft.currentText)
         XCTAssertEqual(w.files.text(at: draft.fileURL), "原文\n")
         await w.files.clock.advance(by: 1)
         XCTAssertEqual(w.files.text(at: draft.fileURL), "第一行\n第二行\n")
@@ -348,7 +354,7 @@ extension SessionTimingTests {
                     detached = true
                 case 8:
                     trace.record(prefix + "检查最后引用")
-                    let next = w.pool.nextToFlush([draft.id]) { _ in visible[1 - window] }
+                    let next = w.pool.pendingRelease([draft.id], keeping: visible[1 - window] ? [draft.id] : []).first
                     let expected = dirty && !(detached && copied == editor) && !visible[1 - window]
                     if (next === draft) != expected { violation = "关页漏查或误拦最后引用" }
                 default:

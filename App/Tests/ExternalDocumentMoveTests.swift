@@ -916,7 +916,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         let interim = try await loadedSession(path, in: second)
         XCTAssertNotEqual(interim.id, original.id)
         interim.markDeletedRemotely()
-        await shared.sessions.discardAndRemove(id: interim.id)
+        await shared.sessions.discardAndRemove(id: interim.id, revision: interim.mutationRevision)
         try FileManager.default.removeItem(at: source)
         try await coordinatedMove(away, to: source)
         try await waitUntil { moves.count == 2 }

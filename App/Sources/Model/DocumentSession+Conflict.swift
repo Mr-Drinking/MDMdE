@@ -71,11 +71,15 @@ extension DocumentSession {
         }
         guard isStillResolvable else { return }
         noteKnownDiskModificationDate(diskResult.modDate)
-        if await saveLocalConflictVersion(overwriting: SessionBackup.digest(diskResult.data)) {
+        switch await saveLocalConflictVersion(overwriting: SessionBackup.digest(diskResult.data)) {
+        case .saved:
             await removeConflictVersionsOnBackground(snapshotVersions)
             refreshRemainingConflictStateAfterResolution()
             onFilesChanged()
-        } else {
+        case .diskChanged:
+            refreshConflictState()
+            notifyShowToast("磁盘上的文稿刚刚又被改过，没有覆盖，请重新选择要保留的版本。")
+        case .failed:
             refreshConflictState()
         }
     }

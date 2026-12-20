@@ -31,6 +31,7 @@ extension DocumentSessionCore {
         var move: ExternalDocumentMove?
         var saveRequests = 0
         var copyRequests = 0
+        var writingOriginal = false
         var closing = false
         var resolving = false
         var copy: DocumentSaveSnapshot?
@@ -52,9 +53,10 @@ extension DocumentSessionCore {
             case .opening: return .opening
             case .failed: return .failed
             case .loaded:
-                if saveRequests > 0 { return .saving }
+                let isDirty = dirty()
+                if writingOriginal || (saveRequests > 0 && isDirty) { return .saving }
                 if saveError != nil { return .failed }
-                return dirty() ? .modified : .saved
+                return isDirty ? .modified : .saved
             }
         }
 

@@ -63,6 +63,13 @@ private nonisolated final class DocumentWriteState: Sendable {
         }
     }
 
+    func recordDiskFingerprint(_ fingerprint: Data?) {
+        guard let fingerprint else { return }
+        state.withLock {
+            $0.saved.text = $0.saved.text.updatingFingerprint(fingerprint)
+        }
+    }
+
     var lastWrittenModificationDate: Date? { state.withLock { $0.writtenModificationDate } }
 
     func recordWrite(_ snapshot: DocumentSaveSnapshot, modificationDate: Date?) {
@@ -172,12 +179,17 @@ final class MarkdownDocument: UIDocument {
     }
 
     private var hadSavingError = false
+    /// 上一次由本会话主动中止的写入（指纹变化或取消）可能让系统晚一拍发出 .savingError，不把它误报成权限错误。
+    private var lastAttemptSuppressedError = false
 
     @objc private func handleDocumentStateChanged(_ notification: Notification) {
         // 其他状态改变时旧的savingError可能还在。一次拒写只交给那次保存处理。
         var state = documentState
         let newError = state.contains(.savingError)
-        if hadSavingError || saving != nil { state.remove(.savingError) }
+        if hadSavingError || saving != nil || lastAttemptSuppressedError {
+            state.remove(.savingError)
+        }
+        if !newError { lastAttemptSuppressedError = false }
         hadSavingError = newError
         onStateChanged?(state)
     }
@@ -293,9 +305,10 @@ final class MarkdownDocument: UIDocument {
         // UIDocument关闭时也会来问。关稿已经存完，晚到的输入让关闭失败，不能等自己。
         guard hasUnsavedChanges else { completionHandler?(true); return }
         guard !writeState.isBlocked, !closingOriginal else { completionHandler?(false); return }
-        if let onAutosave {
-            Task { @MainActor in
-                let saved = await onAutosave()
+        if onAutosave != nil {
+            let box = WeakDocumentBox(self)
+            Task.detached {
+                let saved = await Self.runAutosave(box)
                 completionHandler?(saved)
             }
             return
@@ -306,6 +319,10 @@ final class MarkdownDocument: UIDocument {
             return
         }
         super.autosave(completionHandler: completionHandler)
+    }
+
+    private static func runAutosave(_ box: WeakDocumentBox) async -> Bool {
+        await box.document?.onAutosave?() ?? false
     }
 
     nonisolated private func refuseSave(completionHandler: (@Sendable (Bool) -> Void)?) {
@@ -386,6 +403,10 @@ final class MarkdownDocument: UIDocument {
         isLossyOrLegacy = decoded.isLossyOrLegacy
         text = decoded.text
         writeState.recordSavedSnapshot(DocumentSaveSnapshot(loadedText: decoded.text, fingerprint: decoded.fingerprint), legacyEncodingName: decoded.legacyEncodingName)
+    }
+
+    func recordDiskFingerprint(_ fingerprint: Data?) {
+        writeState.recordDiskFingerprint(fingerprint)
     }
 
     /// 返回当前未解决的 NSFileVersion 冲突版本列表。
@@ -497,6 +518,7 @@ extension MarkdownDocument: SessionDocument {
     func openOriginal() async -> Bool { await open() }
     func saveOriginal(overwriting fingerprint: Data) async -> SessionSaveResult {
         let attempt = WriteAttempt(expected: fingerprint)
+        lastAttemptSuppressedError = false
         saving = attempt
         defer { saving = nil }
         let success = await withTaskCancellationHandler {
@@ -504,7 +526,12 @@ extension MarkdownDocument: SessionDocument {
         } onCancel: {
             attempt.cancelled.withLock { $0 = true }
         }
-        if attempt.diskChanged.withLock({ $0 }) { return .diskChanged }
+        let diskChanged = attempt.diskChanged.withLock { $0 }
+        let cancelled = attempt.cancelled.withLock { $0 }
+        if diskChanged || (!success && cancelled) {
+            lastAttemptSuppressedError = true
+        }
+        if diskChanged { return .diskChanged }
         return success ? .saved : .failed
     }
     func revertOriginal() async -> Bool { await revert(toContentsOf: fileURL) }

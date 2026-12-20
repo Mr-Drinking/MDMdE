@@ -508,16 +508,28 @@ extension WindowModel {
             // 返回 false 以后再问一遍还要不要拦：存盘刚落盘原件就被删了的话，已经没有没保存的改动，照常离开
             var blockedReason: PendingUnsavedClose.Reason?
             var isMoving = false
-            if let liveSession = sessions.session(id: session.id),
-               !(await liveSession.flushSaveIfNeeded()),
-               liveSession.needsAttentionBeforeLeaving
+            var attempts = 0
+            while let liveSession = sessions.session(id: session.id),
+                  !isDocumentReferencedOutside(session.id, excludingTabIDs: [sourceTabID]),
+                  liveSession.needsAttentionBeforeLeaving
             {
-                // 正在被「文件」App 移动：确认新位置以前暂停写盘，不是存不进去。提示稍后再试，不弹补救框
-                if liveSession.isMovingExternally, !liveSession.hasExternalConflict {
-                    isMoving = true
-                } else {
-                    blockedReason = liveSession.unsavedCloseReason
+                let saved = await liveSession.flushSaveIfNeeded()
+                // 存盘期间标签页可能被关掉、挪了位置，或者已经不在那篇文稿上：按标识重新找，对不上就作废。
+                guard let currentIndex = tabs.firstIndex(where: { $0.id == sourceTabID }),
+                      tabs[currentIndex].documentPath == expectedDocument, sessionIDByTab[sourceTabID] == id
+                else { return }
+                guard !isDocumentReferencedOutside(session.id, excludingTabIDs: [sourceTabID]) else { break }
+                if !liveSession.needsAttentionBeforeLeaving { break }
+                if !saved || attempts >= 2 {
+                    // 正在被「文件」App 移动：确认新位置以前暂停写盘，不是存不进去。提示稍后再试，不弹补救框
+                    if liveSession.isMovingExternally, !liveSession.hasExternalConflict {
+                        isMoving = true
+                    } else {
+                        blockedReason = liveSession.unsavedCloseReason
+                    }
+                    break
                 }
+                attempts += 1
             }
             // 存盘期间标签页可能被关掉、挪了位置，或者已经不在那篇文稿上：按标识重新找，对不上就作废。
             // 补救框也一样：标签页已经不在那一页，它就没有对象了

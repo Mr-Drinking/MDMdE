@@ -88,6 +88,7 @@ public protocol SessionDocument: SessionFileEvents {
     func clearChanges()
     func decode(_ data: Data) -> DecodedDocumentText
     func acceptDiskContents(_ decoded: DecodedDocumentText)
+    func recordDiskFingerprint(_ fingerprint: Data?)
     func openOriginal() async -> Bool
     func saveOriginal(overwriting fingerprint: Data) async -> SessionSaveResult
     func revertOriginal() async -> Bool

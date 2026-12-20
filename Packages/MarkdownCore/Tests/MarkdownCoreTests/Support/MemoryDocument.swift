@@ -98,6 +98,10 @@ final class MemoryDocument: SessionDocument {
         files.noteAdopted(decoded.text, at: fileURL)
     }
 
+    func recordDiskFingerprint(_ fingerprint: Data?) {
+        lastSavedContents.text = lastSavedContents.text.updatingFingerprint(fingerprint)
+    }
+
     /// 和App的`MarkdownDocument.load`一样：第一次打开直接采用，关过再开把读到的内容交给会话判别。
     private var hasOpened = false
 
@@ -140,10 +144,11 @@ final class MemoryDocument: SessionDocument {
     }
 
     var beforeClose: (() -> Void)?
+    var closeSucceeds = true
 
     func closeOriginal() async -> Bool {
         beforeClose?()
         isOriginalClosed = true
-        return true
+        return closeSucceeds
     }
 }

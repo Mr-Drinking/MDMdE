@@ -9,12 +9,14 @@ public struct DocumentSaveSnapshot: Sendable {
     public let diskText: String
 
     public let revision: Int?
+    public let writeID: UUID?
     private let loadedFingerprint: Data?
     public var fingerprint: Data { loadedFingerprint ?? SessionBackup.digest(Data(diskText.utf8)) }
 
     public init(loadedText: String, fingerprint: Data? = nil) {
         loadedFingerprint = fingerprint
         revision = nil
+        writeID = nil
         editorText = loadedText
         diskText = loadedText
     }
@@ -29,6 +31,7 @@ public struct DocumentSaveSnapshot: Sendable {
 
     public init(editorText: String, isMarkdown: Bool, revision: Int? = nil) {
         self.revision = revision
+        writeID = UUID()
         loadedFingerprint = nil
         self.editorText = editorText
         if isMarkdown {
@@ -36,6 +39,23 @@ public struct DocumentSaveSnapshot: Sendable {
         } else {
             diskText = String(decoding: TextNormalizer.encode(editorText), as: UTF8.self)
         }
+    }
+
+    private init(editorText: String, diskText: String, revision: Int?, writeID: UUID?, loadedFingerprint: Data?) {
+        self.editorText = editorText
+        self.diskText = diskText
+        self.revision = revision
+        self.writeID = writeID
+        self.loadedFingerprint = loadedFingerprint
+    }
+
+    /// 外部仅改了BOM或换行符但归一化后正文不变时，保留编辑器基线与版本，只同步原始字节指纹。
+    public func updatingFingerprint(_ fingerprint: Data?) -> DocumentSaveSnapshot {
+        guard let fingerprint else { return self }
+        return DocumentSaveSnapshot(
+            editorText: editorText, diskText: diskText, revision: revision,
+            writeID: writeID, loadedFingerprint: fingerprint
+        )
     }
 
     /// 比较原文用同一套字节规则。Swift 的字符串相等还包括规范等价但编码不同的写法。

@@ -1573,4 +1573,108 @@ extension DocumentSessionTests {
         XCTAssertEqual(read.data, Data("乙".utf8))
         XCTAssertEqual(third.modificationDate, read.modDate)
     }
+
+    /// R5审计：外部仅改CRLF或加UTF-8 BOM时判为无变化，后续真实UIDocument协调保存不应触发假冲突。
+    func testCoordinatedSaveAfterExternalCRLFChangeSucceedsWithoutFalseConflict() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data("第一行\n".utf8).write(to: url)
+        let session = await openSession(url)
+        try replaceDiskText("第一行\r\n", at: url)
+        await session.checkExternalModification()
+        XCTAssertFalse(session.hasExternalConflict)
+        session.applyExternalBatchReplacement("第一行\n第二行")
+        let saved = await session.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertFalse(session.hasExternalConflict)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "第一行\n第二行\n")
+
+        // 同时间戳且无通知的BOM变化：协调区指纹不同，重读判无变化后自动同步指纹完成保存。
+        session.applyExternalBatchReplacement("第三版")
+        let originalDate = try XCTUnwrap(MarkdownDocument.contentModificationDate(of: url))
+        try Data("\u{FEFF}第一行\n第二行\n".utf8).write(to: url)
+        try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: url.path)
+        let savedAfterBOM = await session.flushSaveIfNeeded()
+        XCTAssertTrue(savedAfterBOM)
+        XCTAssertFalse(session.hasExternalConflict)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "第三版\n")
+        _ = await session.closeDocument()
+    }
+
+    /// R5审计：保留我的版本在协调写入前若磁盘再次变化，应不覆盖外部版本并弹轻提示。
+    func testKeepLocalShowsToastWhenDiskChangesDuringCoordinatedWrite() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var toasts: [String] = []
+        let session = DocumentSession(
+            logicalPath: "测试.md",
+            fileURL: url,
+            preferences: EditorPreferences(),
+            onOpenLink: { _, _, _ in },
+            onShowToast: { toasts.append($0) },
+            onSaveError: { _ in },
+            assetFolderSetting: { _ in nil },
+            onFilesChanged: {}
+        )
+        await session.startOpening(snapshot: nil).value
+        session.applyExternalBatchReplacement("本机版本")
+        try replaceDiskText("外部一\n", at: url)
+        await session.checkExternalModification()
+        XCTAssertTrue(session.hasExternalConflict)
+
+        let originalDate = try XCTUnwrap(MarkdownDocument.contentModificationDate(of: url))
+        let provider = try XCTUnwrap(session.document.textProvider)
+        session.document.textProvider = {
+            session.document.textProvider = provider
+            do {
+                try Data("外部二\n".utf8).write(to: url)
+                try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: url.path)
+            } catch { XCTFail(error.localizedDescription) }
+            return provider()
+        }
+        await session.resolveConflictByKeepingLocal()
+        XCTAssertTrue(session.hasExternalConflict)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "外部二\n")
+        XCTAssertTrue(
+            toasts.contains("磁盘上的文稿刚刚又被改过，没有覆盖，请重新选择要保留的版本。"),
+            "保留我的版本撞上外部更新时应给轻提示，实际：\(toasts)"
+        )
+        await session.discardAndCloseDocument()
+    }
+
+    /// R5审计：同时间戳外部改写使磁盘内容恰好与本机一致（判reloaded未进冲突）时，晚到的.savingError通知不应误报权限错。
+    func testLateSavingErrorNotificationAfterSuppressedWriteIsIgnored() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var saveErrors: [String] = []
+        let session = DocumentSession(
+            logicalPath: "测试.md",
+            fileURL: url,
+            preferences: EditorPreferences(),
+            onOpenLink: { _, _, _ in },
+            onShowToast: { _ in },
+            onSaveError: { saveErrors.append($0.message) },
+            assetFolderSetting: { _ in nil },
+            onFilesChanged: {}
+        )
+        await session.startOpening(snapshot: nil).value
+        session.applyExternalBatchReplacement("同步一致\n")
+        let originalDate = try XCTUnwrap(MarkdownDocument.contentModificationDate(of: url))
+        let provider = try XCTUnwrap(session.document.textProvider)
+        session.document.textProvider = {
+            session.document.textProvider = provider
+            do {
+                try Data("同步一致\n".utf8).write(to: url)
+                try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: url.path)
+            } catch { XCTFail(error.localizedDescription) }
+            return provider()
+        }
+        _ = await session.flushSaveIfNeeded()
+        // 模拟UIDocument在save返回后才发出的状态通知（此前保存因diskChanged主动抛错）。
+        NotificationCenter.default.post(name: UIDocument.stateChangedNotification, object: session.document)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(session.lastSaveError)
+        XCTAssertTrue(saveErrors.isEmpty, "主动中止写入后的晚到.savingError不应误报权限错")
+        _ = await session.closeDocument()
+    }
 }

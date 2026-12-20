@@ -169,6 +169,13 @@ final class MemoryFileSystem: SessionFileSystem {
         for observer in changeObservers { observer(url) }
     }
 
+    /// 模拟保留原修改时间（同时间戳）的外部改写，不主动发通知。
+    func writeExternallyPreservingTimestamp(_ text: String, at url: URL) {
+        let existingDate = entries[key(url)]?.date ?? Date(timeIntervalSince1970: Double(revision))
+        entries[key(url)] = Entry(data: Data(text.utf8), date: existingDate, placeholder: false)
+        histories[key(url), default: []].append(.external(text))
+    }
+
     func enqueueEvent(_ action: @escaping @MainActor () -> Void) {
         let times = deliveryDelays.isEmpty ? [0] : deliveryDelays.removeFirst()
         for delay in times { _ = clock.schedule(afterMilliseconds: delay) { action() } }

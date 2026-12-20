@@ -313,7 +313,19 @@ open class SessionPool<Session: DocumentSessionCore> {
 
         for _ in 0..<2 {
             for session in try matchingSessions() {
+                if session.isClosed {
+                    if isBusy(prefix, includingAncestors: true) {
+                        throw FileOperationBlocked.busy(WorkspacePath.name(of: session.logicalPath))
+                    }
+                    continue
+                }
                 guard !session.hasExternalConflict, await session.flushSaveIfNeeded() else {
+                    if session.isClosed {
+                        if isBusy(prefix, includingAncestors: true) {
+                            throw FileOperationBlocked.busy(WorkspacePath.name(of: session.logicalPath))
+                        }
+                        continue
+                    }
                     if !session.hasExternalConflict, session.isMovingExternally {
                         throw FileOperationBlocked.moving(WorkspacePath.name(of: session.logicalPath))
                     }
@@ -353,14 +365,15 @@ open class SessionPool<Session: DocumentSessionCore> {
     public func isBusy(_ path: String, includingAncestors: Bool = false) -> Bool {
         // 明确放弃在主线程当场核准。等旧UIDocument真正关闭前，既不借出它也不新开同址原件。
         _ = closedSessionRevision
+        let target = store?.candidateFileAddress(for: path)
         if let id = sessionIDByPath[path], sessions[id]?.isClosed == true { return true }
+        if includingAncestors, hasClosingBoundSession(matching: path, target: target) { return true }
         if iCloudAccountFence != nil {
             if WorkspacePath.isICloudContainerPath(path) { return true }
-            if let oldICloudRoot, let target = store?.candidateFileAddress(for: path),
+            if let oldICloudRoot, let target,
                files.isSameOrDescendant(target, of: oldICloudRoot) { return true }
         }
         guard !fileOperations.isEmpty else { return false }
-        let target = store?.candidateFileAddress(for: path)
         return fileOperations.values.contains { operation in
             if operation.paths.contains(where: {
                 WorkspacePathMigration.matches(path, prefix: $0)
@@ -372,6 +385,17 @@ open class SessionPool<Session: DocumentSessionCore> {
                 files.isSameOrDescendant(target, of: $0)
                     || (includingAncestors && files.isSameOrDescendant($0, of: target))
             }
+        }
+    }
+
+    private func hasClosingBoundSession(matching path: String, target: URL?) -> Bool {
+        sessionIDByPath.contains { boundPath, id in
+            guard let session = sessions[id], session.isClosed else { return false }
+            if WorkspacePathMigration.matches(boundPath, prefix: path)
+                || WorkspacePathMigration.matches(path, prefix: boundPath) { return true }
+            guard let target, !session.isDetached else { return false }
+            return files.isSameOrDescendant(session.fileURL, of: target)
+                || files.isSameOrDescendant(target, of: session.fileURL)
         }
     }
 

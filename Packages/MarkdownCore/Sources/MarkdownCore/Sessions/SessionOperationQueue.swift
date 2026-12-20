@@ -14,15 +14,21 @@ final class SessionOperationQueue {
         $held.withValue([], operation: body)
     }
 
+    private struct Waiter {
+        let id: UUID
+        let continuation: CheckedContinuation<Bool, Never>
+    }
+
     private var owner: UUID?
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [Waiter] = []
 
     var isBusy: Bool { owner != nil }
     var isReentrant: Bool { owner.map(Self.held.contains) ?? false }
 
-    /// 相邻且还没开始的保存共用一次结果（包括失败）。中间有别的操作时不能越过它合并。
+    /// 相邻且还没开始的保存共用一次失败结果；成功时不跳过后续等待者的状态复核，
+    /// 避免交接间隙的新输入、冲突或断开被过时的true掩盖。中间有别的操作时不越过它合并。
     private final class Batch {
-        var result: Bool?
+        var failed = false
     }
     private var pending: Batch?
 
@@ -30,34 +36,68 @@ final class SessionOperationQueue {
         guard !isReentrant, !Task.isCancelled else { return false }
         let batch = pending ?? Batch()
         pending = batch
-        return await takeTurn {
+        return await takeTurn(cancellable: true, cancelledValue: { false }) {
             if pending === batch { pending = nil }
             guard !Task.isCancelled else { return false }
-            if let result = batch.result { return result }
+            if batch.failed { return false }
             let result = await action()
-            // 发起人取消不等于其他窗口也取消了。
-            if !Task.isCancelled { batch.result = result }
+            // 发起人取消不等于其他窗口也取消了；只共享未取消的失败结果。
+            if !result, !Task.isCancelled { batch.failed = true }
             return result
         }
     }
 
-    func run<T: Sendable>(rejectingWith fallback: T, _ action: @MainActor () async -> T) async -> T {
+    func run<T: Sendable>(
+        cancellable: Bool = false, rejectingWith fallback: T, _ action: @MainActor () async -> T
+    ) async -> T {
         guard !isReentrant else { return fallback }
+        if cancellable, Task.isCancelled { return fallback }
         pending = nil
-        return await takeTurn(action)
+        return await takeTurn(cancellable: cancellable, cancelledValue: { fallback }, action)
     }
 
-    private func takeTurn<T: Sendable>(_ action: @MainActor () async -> T) async -> T {
+    private func takeTurn<T: Sendable>(
+        cancellable: Bool = false,
+        cancelledValue: (() -> T)? = nil,
+        _ action: @MainActor () async -> T
+    ) async -> T {
         if isBusy {
-            await withCheckedContinuation { waiting.append($0) }
+            if cancellable {
+                guard !Task.isCancelled else { return cancelledValue!() }
+                let waiterID = UUID()
+                let granted = await withTaskCancellationHandler {
+                    await withCheckedContinuation { continuation in
+                        if Task.isCancelled {
+                            continuation.resume(returning: false)
+                        } else {
+                            waiting.append(Waiter(id: waiterID, continuation: continuation))
+                        }
+                    }
+                } onCancel: {
+                    Task.detached { @MainActor [weak self] in
+                        self?.cancelWaiter(id: waiterID)
+                    }
+                }
+                guard granted else { return cancelledValue!() }
+            } else {
+                _ = await withCheckedContinuation { continuation in
+                    waiting.append(Waiter(id: UUID(), continuation: continuation))
+                }
+            }
         }
         let token = UUID()
         owner = token
         defer {
             // 交接期间也占着位置，新请求不能抢在被唤醒的等待者前面。
             if waiting.isEmpty { owner = nil }
-            else { waiting.removeFirst().resume() }
+            else { waiting.removeFirst().continuation.resume(returning: true) }
         }
         return await Self.$held.withValue(Self.held.union([token])) { await action() }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = waiting.remove(at: index)
+        waiter.continuation.resume(returning: false)
     }
 }

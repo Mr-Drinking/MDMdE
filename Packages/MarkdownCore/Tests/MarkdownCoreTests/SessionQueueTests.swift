@@ -209,7 +209,7 @@ extension SessionTimingTests {
             for step in 0..<12 {
                 let window = Int.random(in: 0...1, using: &rng)
                 let session = windows[window]
-                let action = Int.random(in: 0...8, using: &rng)
+                let action = Int.random(in: 0...9, using: &rng)
                 if step == 8 {
                     trace.record("恢复协调")
                     w.files.releaseCoordination()
@@ -242,6 +242,17 @@ extension SessionTimingTests {
                     case 7:
                         trace.record("窗口\(window)关稿")
                         jobs.append(Task { _ = await session.closeDocument() })
+                    case 8 where session.hasExternalConflict:
+                        trace.record("窗口\(window)保留本机解决冲突")
+                        jobs.append(Task {
+                            await session.resolveConflictInQueue {
+                                guard let disk = await session.coordinatedReadDataWithModDate() else { return }
+                                session.noteKnownDiskModificationDate(disk.modDate)
+                                let backedUp = String(decoding: disk.data, as: UTF8.self)
+                                let result = await session.saveLocalConflictVersion(overwriting: SessionBackup.digest(disk.data))
+                                if result == .saved, outside == backedUp { outside = nil }
+                            }
+                        })
                     default:
                         trace.record("推进时钟")
                         await w.files.clock.advance(by: 2100, waiting: false)
@@ -253,6 +264,9 @@ extension SessionTimingTests {
             for job in jobs + w.files.clock.startedActions { await job.value }
             await draft.checkExternalModification()
             if let message = violation() { return XCTFail(trace.failure(message)) }
+            if draft.isSaving || draft.isSavingCopy {
+                return XCTFail(trace.failure("全部操作结束后仍有保存状态残留"))
+            }
         }
     }
 }
@@ -323,5 +337,282 @@ extension SessionTimingTests {
         let second = await next?.value
         XCTAssertEqual(second, true)
         XCTAssertEqual(w.files.text(at: draft.fileURL), "第二版\n")
+    }
+}
+
+@available(macOS 14, iOS 17, *)
+extension SessionTimingTests {
+    /// P1-1：排在冲突处理后面的保存不能拉高写盘状态把冲突处理中止；干净文稿排队不误入saving。
+    func testConflictResolutionNotBlockedByQueuedSave() async throws {
+        let w = World()
+        let draft = try await w.open("冲突排队")
+        draft.applyExternalBatchReplacement("待解决")
+        let barrier = w.files.suspendCoordination()
+        let copy = try await barrier.start { await draft.saveCopyOfCurrentText(into: self.copies) }
+        draft.hasExternalConflict = true
+        var resolved = false
+        let resolution = Task {
+            await draft.resolveConflictInQueue {
+                resolved = true
+                draft.hasExternalConflict = false
+            }
+        }
+        for _ in 0..<20 { await Task.yield() }
+        let trailingSave = Task { await draft.flushSaveIfNeeded() }
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertFalse(draft.isSaving, "冲突文稿排队等待时不应显示正在保存")
+        barrier.release()
+        _ = try await copy.value
+        await resolution.value
+        _ = await trailingSave.value
+        XCTAssertTrue(resolved, "排在后面的保存不能中止冲突处理")
+        XCTAssertFalse(draft.hasExternalConflict)
+
+        // 干净文稿在慢检查期间被调用flushSaveIfNeeded，不应变成saving态。
+        let clean = try await w.open("干净")
+        w.files.deliveryDelays = [[]]
+        w.files.writeExternally("原文\n", at: clean.fileURL)
+        let readBarrier = w.files.suspendCoordination()
+        let check = try await readBarrier.start { await clean.checkExternalModification() }
+        let cleanSave = Task { await clean.flushSaveIfNeeded() }
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(clean.phase, .saved)
+        XCTAssertFalse(clean.isSaving)
+        XCTAssertFalse(clean.needsAttentionBeforeLeaving)
+        readBarrier.release()
+        _ = try await check.value
+        let saved = await cleanSave.value
+        XCTAssertTrue(saved)
+    }
+
+    /// P1-2：相邻合并的保存成功后，交接间隙的新输入、冲突或断开不能被过时的true掩盖。
+    func testQueuedSaveBatchDoesNotReuseStaleSuccessAcrossNewEditsOrDetachment() async throws {
+        let w = World()
+        let draft = try await w.open("同批交接")
+        draft.applyExternalBatchReplacement("第一版")
+        let barrier = w.files.suspendCoordination()
+        let copy = try await barrier.start { await draft.saveCopyOfCurrentText(into: self.copies) }
+        let firstSave = Task { await draft.flushSaveIfNeeded() }
+        let secondSave = Task { await draft.flushSaveIfNeeded() }
+        for _ in 0..<30 { await Task.yield() }
+
+        // 第一笔保存刚写完、还未轮到同批第二个等待者时，插入新输入。
+        var injected = false
+        w.files.changeObservers.append { [weak draft] url in
+            guard let draft, !injected, url == draft.fileURL,
+                  w.files.text(at: url) == "第一版\n" else { return }
+            injected = true
+            Task { @MainActor in
+                draft.applyExternalBatchReplacement("间隙输入")
+            }
+        }
+        barrier.release()
+        _ = try await copy.value
+        let r1 = await firstSave.value
+        let r2 = await secondSave.value
+        XCTAssertTrue(r1)
+        XCTAssertTrue(r2)
+        XCTAssertEqual(w.files.text(at: draft.fileURL), "间隙输入\n")
+        XCTAssertFalse(draft.hasUnsavedChanges)
+
+        // 同批第一笔写完后、第二笔恢复前发生断开，第二笔必须返回false。
+        let draft2 = try await w.open("同批断开")
+        draft2.applyExternalBatchReplacement("先写")
+        let barrier2 = w.files.suspendCoordination()
+        let copy2 = try await barrier2.start { await draft2.saveCopyOfCurrentText(into: self.copies) }
+        let s1 = Task { await draft2.flushSaveIfNeeded() }
+        let s2 = Task { await draft2.flushSaveIfNeeded() }
+        for _ in 0..<30 { await Task.yield() }
+        var detached = false
+        w.files.changeObservers.append { [weak draft2] url in
+            guard let draft2, !detached, url == draft2.fileURL,
+                  w.files.text(at: url) == "先写\n" else { return }
+            detached = true
+            Task { @MainActor in
+                draft2.markDeletedRemotely()
+            }
+        }
+        barrier2.release()
+        _ = try await copy2.value
+        _ = await s1.value
+        let secondResult = await s2.value
+        XCTAssertFalse(secondResult, "交接间隙已断开，同批后续保存不能返回过时的true")
+    }
+
+    /// P1-3：外部仅改CRLF或增删UTF-8 BOM判为unchanged后，基线指纹须同步，后续保存不能进假冲突。
+    func testUnchangedCRLFOrBOMDoesNotCauseFalseConflictOnNextSave() async throws {
+        let w = World()
+        let draft = try await w.open("换行", text: "第一行\n")
+        w.files.writeExternally("第一行\r\n", at: draft.fileURL)
+        await draft.checkExternalModification()
+        XCTAssertFalse(draft.hasExternalConflict)
+        draft.applyExternalBatchReplacement("第一行\n第二行")
+        let saved = await draft.flushSaveIfNeeded()
+        XCTAssertTrue(saved, "纯CRLF外部变化判为无变化后，后续保存应成功")
+        XCTAssertFalse(draft.hasExternalConflict)
+        XCTAssertEqual(w.files.text(at: draft.fileURL), "第一行\n第二行\n")
+
+        // 同时间戳且无通知的BOM变化：写入时发现指纹不同，复查判无变化后刷新指纹并完成保存。
+        let bomDraft = try await w.open("炸弹", text: "正文\n")
+        bomDraft.applyExternalBatchReplacement("改后")
+        w.files.writeExternallyPreservingTimestamp("\u{FEFF}正文\n", at: bomDraft.fileURL)
+        let savedAfterBOM = await bomDraft.flushSaveIfNeeded()
+        XCTAssertTrue(savedAfterBOM, "同时间戳纯BOM变化不应导致假冲突")
+        XCTAssertFalse(bomDraft.hasExternalConflict)
+        XCTAssertEqual(w.files.text(at: bomDraft.fileURL), "改后\n")
+    }
+
+    /// P1-4：共享/拷贝目录时，等待期间已关闭的会话不误报无权限；正在收尾的已放弃子文稿须阻塞父目录。
+    func testFlushSavesUnderPrefixHandlesClosedAndClosingBoundSessions() async throws {
+        let w = World()
+        let draft = try await w.open("目录/甲")
+        draft.applyExternalBatchReplacement("改动")
+        let barrier = w.files.suspendCoordination()
+        let copy = try await barrier.start { await draft.saveCopyOfCurrentText(into: self.copies) }
+        let share = Task { try await w.pool.flushSaves(under: "目录") }
+        for _ in 0..<30 { await Task.yield() }
+        XCTAssertTrue(w.pool.discardNow(id: draft.id, revision: draft.mutationRevision, text: draft.currentText) {})
+        XCTAssertTrue(w.pool.isBusy("目录", includingAncestors: true), "子文稿尚在队列收尾时，父目录必须报告忙")
+
+        // 父目录新的共享请求在旧文稿关完前必须被.busy挡下，不能跳过收尾中的UIDocument。
+        do {
+            try await w.pool.flushSaves(under: "目录")
+            XCTFail("子文稿正在收尾，父目录共享应报忙")
+        } catch let blocked as FileOperationBlocked {
+            guard case .busy = blocked else { return XCTFail("应报.busy而非\(blocked)") }
+        }
+
+        barrier.release()
+        _ = try await copy.value
+        for _ in 0..<1000 where w.pool.session(id: draft.id) != nil { await Task.yield() }
+        do {
+            try await share.value
+        } catch let blocked as FileOperationBlocked {
+            guard case .busy = blocked else {
+                return XCTFail("已放弃并关闭的文稿不应误报.unsaved：\(blocked)")
+            }
+        }
+    }
+
+    /// P2-1：排队等待中的保存被取消后，应立即退出队列并释放isSaving，不必等到前面慢操作结束。
+    func testCancelledQueuedSaveReleasesSavingStateImmediately() async throws {
+        let w = World()
+        let draft = try await w.open("取消排队")
+        draft.applyExternalBatchReplacement("待存")
+        let barrier = w.files.suspendCoordination()
+        let copy = try await barrier.start { await draft.saveCopyOfCurrentText(into: self.copies) }
+        let queued = Task { await draft.flushSaveIfNeeded() }
+        for _ in 0..<100 where !draft.isSaving { await Task.yield() }
+        XCTAssertTrue(draft.isSaving)
+        queued.cancel()
+        for _ in 0..<200 where draft.isSaving { await Task.yield() }
+        XCTAssertFalse(draft.isSaving, "取消后应立即释放保存中状态，不等前面慢另存完成")
+        barrier.release()
+        let saved = await queued.value
+        XCTAssertFalse(saved)
+        _ = try await copy.value
+    }
+
+    /// P2-2：系统关闭途中若有晚到输入导致closeOriginal返回false，应重开原件、补备份且不误报权限错。
+    func testFailedCloseWithLateInputReopensOriginalWithoutSaveError() async throws {
+        let w = World()
+        let draft = try await w.open("关途输入")
+        let doc = try XCTUnwrap(draft.backing as? MemoryDocument)
+        doc.closeSucceeds = false
+        doc.beforeClose = {
+            draft.userEdited("关闭途中才到", synchronizeEditors: {})
+        }
+        let closed = await draft.closeDocument()
+        XCTAssertFalse(closed)
+        XCTAssertFalse(draft.isClosed)
+        XCTAssertFalse(doc.isOriginalClosed, "系统文稿被关上后应重新打开")
+        XCTAssertNil(draft.lastSaveError, "关闭途中的晚到输入不应误报磁盘权限或空间错")
+        await w.backups.drain()
+        XCTAssertEqual(w.disk.drafts[draft.id]?.text, "关闭途中才到")
+    }
+
+    /// P2-3：同一编辑版本再次落盘成功（如冲突保留本机版本）也必须刷新backupOrigin的文件标识。
+    func testSameRevisionSaveRefreshesBackupFileIdentity() async throws {
+        let w = World()
+        let draft = try await w.open("同版换号")
+        var currentFileID = "id-1"
+        draft.currentOrigin = {
+            BackupOrigin(url: draft.fileURL, fileID: currentFileID, account: nil, generation: nil)
+        }
+        draft.backupOrigin = draft.currentOrigin?()
+        draft.applyExternalBatchReplacement("已存版")
+        let first = await draft.flushSaveIfNeeded()
+        XCTAssertTrue(first)
+        XCTAssertEqual(draft.backupOrigin?.fileID, "id-1")
+
+        // 外部覆盖生成新fileID，用户未输入新字（mutationRevision不变），冲突中保留本机版本落盘。
+        w.files.writeExternally("外部版", at: draft.fileURL)
+        currentFileID = "id-2"
+        draft.hasExternalConflict = true
+        draft.noteKnownDiskModificationDate(w.files.modificationDate(at: draft.fileURL))
+        let diskBytes = Data("外部版".utf8)
+        await draft.resolveConflictInQueue {
+            let saved = await draft.saveLocalConflictVersion(overwriting: SessionBackup.digest(diskBytes))
+            XCTAssertEqual(saved, .saved)
+        }
+        XCTAssertEqual(draft.backupOrigin?.fileID, "id-2", "同版本再次写盘成功也须更新文件标识")
+    }
+
+    /// P2-7：同步核准放弃关闭的那一拍就应通知编辑器禁用编辑、收起键盘，不等排队收尾完成。
+    @MainActor private final class TrackingSession: DocumentSessionCore {
+        var editorUpdateCalls: [Bool] = []
+        override func updateEditors(resignKeyboard: Bool) {
+            editorUpdateCalls.append(resignKeyboard)
+        }
+    }
+
+    func testFinishClosingDisablesEditorsImmediately() async throws {
+        let w = World()
+        let url = URL(fileURLWithPath: "/local/禁编.md")
+        w.files.install("原文\n", at: url)
+        let draft = TrackingSession(
+            logicalPath: "禁编.md", document: MemoryDocument(fileURL: url, files: w.files),
+            files: w.files, clock: w.files.clock
+        )
+        await draft.startOpening(snapshot: nil).value
+        draft.applyExternalBatchReplacement("改动")
+        let barrier = w.files.suspendCoordination()
+        let saving = try await barrier.start { await draft.flushSaveIfNeeded() }
+        draft.editorUpdateCalls = []
+        let discard = Task { await draft.discardAndCloseDocument() }
+        for _ in 0..<100 where !draft.isClosed { await Task.yield() }
+        XCTAssertEqual(draft.editorUpdateCalls.last, true, "核准关闭的同一拍应通知编辑器禁编并收键盘")
+        barrier.release()
+        _ = try await saving.value
+        await discard.value
+    }
+
+    /// P2-8：回前台常规巡检在修改时间未变时跳过协调读取，文件变化通知仍强制读取。
+    func testRegularExternalCheckSkipsUnchangedTimestampWhileNotificationForcesRead() async throws {
+        let w = World()
+        let draft = try await w.open("巡检", text: "原文\n")
+        w.files.holdCoordination()
+        defer { w.files.releaseCoordination() }
+
+        // 修改时间未变：常规巡检不进协调区
+        let regular = Task { await draft.checkExternalModification() }
+        for _ in 0..<30 { await Task.yield() }
+        XCTAssertEqual(w.files.heldCount, 0, "时间戳未变时常规巡检不应强制协调读取")
+        if w.files.heldCount > 0 {
+            w.files.releaseCoordination()
+            await regular.value
+            w.files.holdCoordination()
+        } else {
+            await regular.value
+        }
+
+        // 收到系统文件变化通知（即便同时间戳改写）：必须强制进协调区读盘
+        w.files.writeExternallyPreservingTimestamp("同时间戳外改\n", at: draft.fileURL)
+        draft.backing.onPresentedItemDidChange?()
+        for _ in 0..<100 where w.files.heldCount == 0 { await Task.yield() }
+        XCTAssertEqual(w.files.heldCount, 1, "文件变化通知必须强制协调读取")
+        w.files.releaseCoordination()
+        for _ in 0..<1000 where draft.currentText != "同时间戳外改\n" { await Task.yield() }
+        XCTAssertEqual(draft.currentText, "同时间戳外改\n")
     }
 }

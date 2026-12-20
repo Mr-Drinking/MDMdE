@@ -219,6 +219,7 @@ open class DocumentSessionCore {
     static let backupDelay = 1000
     static let backupMaxWait = 10_000
     @ObservationIgnored private var lastRecordedSave = -1
+    @ObservationIgnored private var lastRecordedWriteID: UUID?
     @ObservationIgnored private var recoveredChanges = false
     @ObservationIgnored private var backupRequested = false
     @ObservationIgnored private var savedTabIDs: [UUID] = []
@@ -345,7 +346,7 @@ open class DocumentSessionCore {
 
     public func documentStateChanged(inConflict: Bool, savingError: Bool) {
         if inConflict, !state.resolving { refreshConflictState() }
-        if savingError, !backing.isWriteBlocked, !isSaving { reportSaveError() }
+        if savingError, !backing.isWriteBlocked, !state.writingOriginal { reportSaveError() }
     }
 
     // MARK: - 写盘闸门与能否编辑
@@ -511,62 +512,85 @@ open class DocumentSessionCore {
     public func flushSaveIfNeeded() async -> Bool {
         if isClosed { return true }
         guard !operations.isReentrant, !Task.isCancelled else { return false }
-        state.saveRequests += 1
-        defer { state.saveRequests -= 1 }
+        let countsAsSaving = !isDetached && !hasExternalConflict
+            && (pendingRecovery != nil || hasUnsavedChanges || state.writingOriginal)
+        if countsAsSaving { state.saveRequests += 1 }
+        defer { if countsAsSaving { state.saveRequests -= 1 } }
         return await operations.save { await flushInQueue() }
     }
 
     /// 关闭、保留本机版本已经占有队列，必须直接调用这里，不能排在自己后面。
     private func flushInQueue(overwriting backedUp: Data? = nil) async -> Bool {
+        await flushInQueueResult(overwriting: backedUp) == .saved
+    }
+
+    private func flushInQueueResult(overwriting backedUp: Data? = nil) async -> SessionSaveResult {
         if pendingRecovery != nil { await waitForOpening() }
         var startedSaves = 0
         while true {
-            guard !isClosed, !isDetached, !Task.isCancelled else { return false }
+            guard !isClosed, !isDetached, !Task.isCancelled else { return .failed }
             guard !hasExternalConflict else {
                 backUpNow()
-                return false
+                return .failed
             }
-            guard isLoaded, hasPendingChanges else { return true }
+            guard isLoaded, hasPendingChanges else { return .saved }
             if let move = pendingExternalMove, canSaveDuringMove?(move) == true {
                 backing.confirmMove(move.sequence)
             }
             guard !backing.isWriteBlocked, startedSaves < Self.maxFollowUpSaves else {
                 backUpNow()
-                return false
+                return .failed
             }
             startedSaves += 1
-            guard await performSave(backedUp: startedSaves == 1 ? backedUp : nil) else { return false }
+            let result = await performSave(backedUp: startedSaves == 1 ? backedUp : nil)
+            if result != .saved { return result }
         }
     }
 
     private static let maxFollowUpSaves = 8
 
-    private func performSave(backedUp: Data?) async -> Bool {
+    private func performSave(backedUp: Data?) async -> SessionSaveResult {
+        state.writingOriginal = true
         state.saveRequests += 1
-        defer { state.saveRequests -= 1 }
-        await checkDiskForChanges()
-        guard !isClosed, !isDetached, !Task.isCancelled else { return false }
+        defer {
+            state.writingOriginal = false
+            state.saveRequests -= 1
+        }
+        _ = await checkDiskForChanges()
+        guard !isClosed, !isDetached, !Task.isCancelled else { return .failed }
         guard !hasExternalConflict, !backing.isWriteBlocked else {
             backUpNow()
-            return false
+            return .failed
         }
-        guard hasPendingChanges else { return true }
-        let expected = backedUp ?? backing.lastSavedContents.text.fingerprint
-        switch await backing.saveOriginal(overwriting: expected) {
-        case .saved:
-            noteDocumentDidSave()
-            return true
-        case .diskChanged:
-            // 协调区内读到的字节已不是核准覆盖的版本。即使时间戳相同也要重新读取。
-            await checkDiskForChanges(force: true)
-            if !isClosed, !isDetached, hasPendingChanges {
-                hasExternalConflict = true
-                backUpNow()
+        guard hasPendingChanges else { return .saved }
+        var retriedUnchanged = false
+        while true {
+            let expected = backedUp ?? backing.lastSavedContents.text.fingerprint
+            switch await backing.saveOriginal(overwriting: expected) {
+            case .saved:
+                noteDocumentDidSave()
+                return .saved
+            case .diskChanged:
+                // 协调区内读到的字节已不是核准覆盖的版本。即使时间戳相同也要重新读取。
+                let check = await checkDiskForChanges(force: true)
+                // 外部仅改了BOM或换行符但归一化后正文一致：基线指纹刚已同步，普通保存重试一次，不误进冲突。
+                if backedUp == nil, !retriedUnchanged, check == .unchanged,
+                   !isClosed, !isDetached, !Task.isCancelled, !hasExternalConflict, !backing.isWriteBlocked,
+                   backing.lastSavedContents.text.fingerprint != expected
+                {
+                    retriedUnchanged = true
+                    guard hasPendingChanges else { return .saved }
+                    continue
+                }
+                if !isClosed, !isDetached, hasPendingChanges {
+                    hasExternalConflict = true
+                    backUpNow()
+                }
+                return .diskChanged
+            case .failed:
+                if !backing.isWriteBlocked, !Task.isCancelled { reportSaveError() }
+                return .failed
             }
-            return false
-        case .failed:
-            if !backing.isWriteBlocked, !Task.isCancelled { reportSaveError() }
-            return false
         }
     }
 
@@ -577,8 +601,11 @@ open class DocumentSessionCore {
         guard !isClosed, !isDetached else { return }
         lastSaveError = nil
         let saved = backing.lastSavedContents.text
-        if let version = saved.revision, version > lastRecordedSave {
-            lastRecordedSave = version
+        if let version = saved.revision,
+           saved.writeID != nil ? saved.writeID != lastRecordedWriteID : version > lastRecordedSave
+        {
+            lastRecordedWriteID = saved.writeID
+            lastRecordedSave = max(lastRecordedSave, version)
             recoveryBase = nil
             recoveredChanges = false
             refreshFileIdentity()
@@ -621,9 +648,9 @@ open class DocumentSessionCore {
 
     public var hasUnkeptChanges: Bool { automaticExit == nil }
 
-    /// 修剪不能促成保存、跳过恢复、打断冲突处理或未确认的移动。
+    /// 修剪不能促成保存、跳过恢复、打断冲突处理、另存或未确认的移动。
     var canPrune: Bool {
-        !isClosed && !state.closing && !state.resolving && !isSaving && !isMovingExternally
+        !isClosed && !state.closing && !state.resolving && !isSaving && !isSavingCopy && !isMovingExternally
             && !hasExternalConflict && !hasUnkeptChanges
     }
 
@@ -649,7 +676,7 @@ open class DocumentSessionCore {
     }
 
     /// 保存排队和执行期间均为真，供文稿页显示进度。
-    public var isSaving: Bool { state.saveRequests > 0 }
+    public var isSaving: Bool { state.writingOriginal || state.saveRequests > 0 }
     public var isSavingCopy: Bool { state.copyRequests > 0 }
 
     private func reportSaveError() {
@@ -672,7 +699,7 @@ open class DocumentSessionCore {
 
     /// `stillUnused`：修剪用，会话又被窗口借走时为false。
     func closeDocument(pruning: Bool, stillUnused: @escaping () -> Bool = { true }) async -> Bool {
-        await operations.run(rejectingWith: false) {
+        await operations.run(cancellable: true, rejectingWith: false) {
             if isClosed {
                 await closeOriginalWithoutSaving()
                 return true
@@ -702,7 +729,14 @@ open class DocumentSessionCore {
         // 文件操作要主动存好再关。保存循环已经等完在途保存、补存新输入并核对冲突。
         if !pruning, !(await flushInQueue()) { return false }
         if !backing.isOriginalClosed, !(await backing.closeOriginal()) {
-            reportSaveError()
+            // 系统关闭途中若有晚到输入（听写、写作工具），autosave被拦下返回false；
+            // 若系统文稿已被关上须重开并补备份，且不把晚到输入误报成磁盘权限或空间错。
+            await reopenOriginalAfterRefusedClose()
+            if hasPendingChanges {
+                backUpNow()
+            } else {
+                reportSaveError()
+            }
             return false
         }
         // 系统关闭本身也会让出主线程。晚到的输入必须留给用户补救，修剪期间又被借走的也留下：
@@ -758,7 +792,7 @@ open class DocumentSessionCore {
         // 自动关闭的依据成立，备份就没用了（含连着原件时另存、之后断开再关掉的那份）。
         // 另存和放弃由会话池在用户回答以后清理；直接调用的放弃（测试模拟进程结束）不清理。
         if case .automatic = release { retireBackup(through: mutationRevision) }
-        backing.isWriteBlocked = true
+        updateWriteGateAndEditableState()
         finishExternalMove()
         return true
     }
@@ -809,41 +843,48 @@ open class DocumentSessionCore {
 
     // MARK: - 比对磁盘上的版本
 
+    private enum DiskCheckOutcome {
+        case skipped, readFailed, unchanged, conflict, reloaded
+    }
+
     /// 通知不等待当前操作。即使从保存回调发出，也要作为独立事件排在后面。
     private func enqueueDiskCheck() {
         Task.detached { [weak self] in
-            await self?.checkExternalModification()
+            await self?.checkExternalModification(force: true)
         }
     }
 
-    public func checkExternalModification() async {
-        await operations.run(rejectingWith: ()) {
+    public func checkExternalModification(force: Bool = false) async {
+        await operations.run(cancellable: true, rejectingWith: ()) {
             guard isLoaded, !isClosed, !isDetached, !Task.isCancelled else { return }
             requestCloudUpdate()
             if backing.inConflict || backing.hasConflictVersions {
                 refreshConflictState()
                 return
             }
-            // 通知可能晚到，也可能碰上同一时间戳。以协调读取的正文为准。
-            await checkDiskForChanges(force: true)
+            // 文件变化通知可能晚到或碰上同一时间戳，强制协调读取；常规巡检先按修改时间短路，写入前仍有指纹核对兜底。
+            _ = await checkDiskForChanges(force: force)
         }
     }
 
-    private func checkDiskForChanges(force: Bool = false) async {
-        guard isLoaded, !isClosed, !isDetached, !hasExternalConflict else { return }
+    @discardableResult
+    private func checkDiskForChanges(force: Bool = false) async -> DiskCheckOutcome {
+        guard isLoaded, !isClosed, !isDetached, !hasExternalConflict else { return .skipped }
         let statDate = currentDiskModificationDate()
-        guard force || statDate != knownDiskModificationDate else { return }
+        guard force || statDate != knownDiskModificationDate else { return .skipped }
         // 修改时间变了不等于内容变了，读出来比内容。内容和修改时间在同一次协调读取里拿：
         // 分两次的话，读完内容再看时间时文件可能又被改了一次，没读到的那一版就被当成已知的了
-        guard let disk = await coordinatedReadDataWithModDate() else { return }
+        guard let disk = await coordinatedReadDataWithModDate() else { return .readFailed }
         // 读盘期间会话可能关了、和原件断开了，或者 UIDocument 自己先重读并报了冲突
-        guard isLoaded, !isClosed, !isDetached, !hasExternalConflict else { return }
+        guard isLoaded, !isClosed, !isDetached, !hasExternalConflict else { return .skipped }
         let decoded = backing.decode(disk.data)
         let diskDate = disk.modDate
         // 判别用的是读完这一刻编辑器里的文字，读盘期间的新输入已经算在里面
         switch classifyDiskContents(decoded) {
         case .unchanged:
-            // 只是修改时间变了：编辑器里的文字、没保存的输入、文末留着的空行都不动，不 revert 也不重载
+            // 只是修改时间变了（或仅BOM/换行符差异）：编辑器里的文字、没保存的输入、文末留着的空行都不动，不 revert 也不重载，
+            // 但须同步当前磁盘的原始字节指纹，免得下次保存协调核对误判外部修改。
+            backing.recordDiskFingerprint(decoded.fingerprint)
             knownDiskModificationDate = diskDate
             // 同样的内容可能被整份换过（iCloud 重新下载、别的 App 原样写回），备份跟上现在的文件标识
             refreshFileIdentity()
@@ -851,14 +892,17 @@ open class DocumentSessionCore {
             if !hasPendingChanges, !backing.isOriginalClosed {
                 backing.fileModificationDate = diskDate
             }
+            return .unchanged
         case .conflict:
             hasExternalConflict = true
             refreshConflictState()
+            return .conflict
         case .reloaded:
             // 判别和载入在同一拍里做完，中间没有 await，载入的一定是判别时看到的那个状态
             applyReloadedContents(decoded)
             knownDiskModificationDate = diskDate
             await refreshDocumentAfterReload(diskDate: diskDate)
+            return .reloaded
         }
     }
 
@@ -890,36 +934,35 @@ open class DocumentSessionCore {
 
     // MARK: - 冲突处理
 
-    /// 三种冲突处理的入口条件：在冲突里，没有别的冲突处理或保存在跑，会话没关、也没在关，没和原件断开（修复重构计划 2B）。
-    /// 原件被删以后同一位置再出现的文件是另一个文件，和原件断开的会话只留着给用户另存或放弃（同 `handleExternalReload`）。
+    /// 三种冲突处理的入口条件：在冲突里，没有别的冲突处理在跑，会话没关、也没在关，没和原件断开。
+    /// 保存与冲突处理已共用同一条会话队列，等待中的保存不再阻拦发起冲突处理。
     public var canStartConflictResolution: Bool {
-        hasExternalConflict && !state.resolving && !isSaving
-            && isStillResolvable
+        hasExternalConflict && !state.resolving && isStillResolvable
     }
 
     /// 备份、替换、重载或保留本机版本是一次操作，不能让另一次保存或关闭插在中间。
     public func resolveConflictInQueue(_ action: @MainActor () async -> Void) async {
         guard canStartConflictResolution else { return }
-        await operations.run(rejectingWith: ()) {
+        await operations.run(cancellable: true, rejectingWith: ()) {
             guard !Task.isCancelled, beginConflictResolution() else { return }
             defer { endConflictResolution() }
             await action()
         }
     }
 
-    public func saveLocalConflictVersion(overwriting fingerprint: Data) async -> Bool {
-        guard state.resolving, operations.isReentrant, isStillResolvable else { return false }
+    public func saveLocalConflictVersion(overwriting fingerprint: Data) async -> SessionSaveResult {
+        guard state.resolving, operations.isReentrant, isStillResolvable else { return .failed }
         hasExternalConflict = false
         backing.noteUserEdit()
-        let saved = await flushInQueue(overwriting: fingerprint)
-        if !saved { hasExternalConflict = true }
-        return saved
+        let result = await flushInQueueResult(overwriting: fingerprint)
+        if result != .saved { hasExternalConflict = true }
+        return result
     }
 
     /// 开始一次冲突处理：满足入口条件就记下「正在处理冲突」（期间编辑器禁编、冲突状态的抖动不重锁写盘），返回 true；
     /// 不满足返回 false，什么都不改。返回 true 以后必须配一次 `endConflictResolution()`（用 `defer`）。
     func beginConflictResolution() -> Bool {
-        guard canStartConflictResolution else { return false }
+        guard canStartConflictResolution, !state.writingOriginal else { return false }
         state.resolving = true
         updateWriteGateAndEditableState()
         return true
@@ -1032,7 +1075,7 @@ open class DocumentSessionCore {
         guard isLoaded, !isClosed, !isDetached, !hasExternalConflict else { return }
         switch classifyDiskContents(decoded) {
         case .unchanged:
-            break
+            backing.recordDiskFingerprint(decoded.fingerprint)
         case .conflict:
             hasExternalConflict = true
             refreshConflictState()
@@ -1096,7 +1139,7 @@ open class DocumentSessionCore {
         let copy = DocumentSaveSnapshot(editorText: currentText, isMarkdown: isMarkdown, revision: mutationRevision)
         state.copyRequests += 1
         defer { state.copyRequests -= 1 }
-        return await operations.run(rejectingWith: nil) {
+        return await operations.run(cancellable: true, rejectingWith: nil) {
             guard !isClosed, !Task.isCancelled else { return nil }
             return await saveCopyInQueue(copy, into: folder)
         }

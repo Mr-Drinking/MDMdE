@@ -142,6 +142,58 @@ final class BackupRecoveryTests: XCTestCase {
         XCTAssertNil(second.pendingErrorAlert)
         XCTAssertEqual(try Data(contentsOf: damaged), Data([0]))
     }
+
+    /// 认不出的备份原样留着，但提示过的同一份下次启动不再提示；新出现的另提示一次。
+    func testUnreadableNoticeShowsOncePerRecord() async throws {
+        let env = try makeFixture()
+        try FileManager.default.createDirectory(at: env.folder, withIntermediateDirectories: true)
+        let damaged = env.folder.appending(path: UUID().uuidString + ".json")
+        try Data([0]).write(to: damaged)
+        func launchAndScan() async throws -> (SharedAppStore, WindowModel) {
+            let app = env.launch()
+            try await wait { !app.scanningBackups }
+            return (app, WindowModel(shared: app))
+        }
+        let (_, first) = try await launchAndScan()
+        XCTAssertEqual(first.pendingErrorAlert?.title, "无法读取备份")
+        // 没点掉就结束，下次照样提示
+        let (_, again) = try await launchAndScan()
+        XCTAssertEqual(again.pendingErrorAlert?.title, "无法读取备份")
+        again.pendingErrorAlert = nil
+        let (_, quiet) = try await launchAndScan()
+        XCTAssertNil(quiet.pendingErrorAlert)
+        try Data([1]).write(to: env.folder.appending(path: UUID().uuidString + ".json"))
+        let (_, fresh) = try await launchAndScan()
+        XCTAssertEqual(fresh.pendingErrorAlert?.title, "无法读取备份")
+        XCTAssertEqual(try Data(contentsOf: damaged), Data([0]))
+    }
+
+    /// 恢复出来的只读页上点「关闭标签页」先问；另存过副本以后直接关。
+    func testClosingRecoveredReadOnlyPageAsksFirst() async throws {
+        let env = try makeFixture()
+        let (id, tab) = try await stage(env)
+        try FileManager.default.removeItem(at: env.url)
+        let app = env.launch()
+        let win = WindowModel(shared: app)
+        try await wait { app.sessions.session(id: id)?.isLoaded == true }
+        let session = try XCTUnwrap(win.existingSession(for: win.currentTab))
+        XCTAssertTrue(session.isDetached && session.hasRecoveredChanges)
+        win.closeDetachedDocumentTab(tab, sessionID: id)
+        try await wait { win.pendingUnsavedClose != nil }
+        XCTAssertEqual(win.pendingUnsavedClose?.reason, .deletedRemotely)
+        win.cancelUnsavedClose()
+        XCTAssertTrue(win.tabs.contains { $0.id == tab })
+        let kept = await app.sessions.backups?.list()
+        XCTAssertEqual(kept?.map(\.id), [id])
+
+        let copied = await win.saveLocalCopy(of: session, beforeLeaving: false)
+        XCTAssertTrue(copied)
+        win.closeDetachedDocumentTab(tab, sessionID: id)
+        XCTAssertNil(win.pendingUnsavedClose)
+        try await wait { app.sessions.session(id: id) == nil }
+        let remaining = await app.sessions.backups?.list()
+        XCTAssertTrue(remaining?.isEmpty == true)
+    }
 }
 
 extension BackupRecoveryTests {
@@ -225,10 +277,38 @@ extension BackupRecoveryTests {
         XCTAssertEqual(window.documentSession(for: "手稿.md", tabID: newTab)?.currentText, "新稿")
         XCTAssertEqual(next.sessions.existingSession(for: "手稿.md")?.id, second.id)
         next.handleMemoryWarning()
+        // 恢复出来的字可能是唯一一份：横幅上的「关闭标签页」先弹补救框，选「放弃更改」才删备份。
         window.closeDetachedDocumentTab(oldTab, sessionID: first.id)
+        try await wait { window.pendingUnsavedClose != nil }
+        XCTAssertNotNil(next.sessions.session(id: first.id))
+        let request = try XCTUnwrap(window.pendingUnsavedClose)
+        XCTAssertEqual(request.sessionID, first.id)
+        window.resolveUnsavedClose(request, keepCopy: false)
         try await wait { next.sessions.session(id: first.id) == nil }
         let remaining = await next.sessions.backups?.list()
         XCTAssertEqual(remaining?.map(\.id), [second.id])
         _ = await next.sessions.session(id: second.id)?.closeDocument()
+    }
+
+    /// 恢复成冲突后选「保留我的版本」：原件写入恢复稿，别处的版本留成冲突副本，保存后备份清除。
+    func testKeepingRecoveredTextResolvesConflictAndKeepsOtherVersion() async throws {
+        let env = try makeFixture()
+        let (id, _) = try await stage(env)
+        try Data("别处的输入".utf8).write(to: env.url)
+        let app = env.launch()
+        let win = WindowModel(shared: app)
+        try await wait { app.sessions.session(id: id)?.isLoaded == true }
+        let session = try XCTUnwrap(win.existingSession(for: win.currentTab))
+        XCTAssertTrue(session.hasExternalConflict)
+        await session.resolveConflictByKeepingLocal()
+        XCTAssertFalse(session.hasExternalConflict)
+        XCTAssertEqual(try Data(contentsOf: env.url), Data("新字e\u{301}\n".utf8))
+        let copy = try XCTUnwrap(FileManager.default.contentsOfDirectory(
+            at: env.url.deletingLastPathComponent(), includingPropertiesForKeys: nil
+        ).first { $0.lastPathComponent.contains("冲突副本") })
+        XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "别处的输入")
+        let remaining = await app.sessions.backups?.list()
+        XCTAssertTrue(remaining?.isEmpty == true)
+        _ = await session.closeDocument()
     }
 }

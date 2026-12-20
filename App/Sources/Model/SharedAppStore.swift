@@ -232,6 +232,7 @@ final class SharedAppStore {
     @ObservationIgnored var backupGeneration = UUID()
     var waitingBackups: [SessionBackup] = []
     @ObservationIgnored var backupNotices: [PendingErrorAlert] = []
+    @ObservationIgnored var unreadableBackupNoticeID: UUID?
     var scanningBackups = false
     @ObservationIgnored private var draftsWaitingForWindow: Set<SessionID> = []
     @ObservationIgnored private var isRescanningAsync = false

@@ -75,7 +75,8 @@ public struct SessionBackup: Codable, Sendable {
 
 public struct BackupInventory: Sendable {
     var drafts: [SessionBackup] = []
-    var unreadable = false
+    /// 认不出的记录，按文件名和内容摘要区分：同一份不重复提示，换了内容或新出现的另算。
+    var unreadable: Set<String> = []
 }
 
 public protocol SessionBackupStorage: Sendable {
@@ -88,8 +89,19 @@ public protocol SessionBackupStorage: Sendable {
 public actor BackupDirectory: SessionBackupStorage {
     private let directory: URL
     private let manager = FileManager.default
+    /// 目录建好并标了排除系统备份以后，后续写入不再重复设置；写入失败时下次重新检查。
+    private var prepared = false
+    /// 本进程写过或读到的正式记录版本。每次停笔都写，不为比较版本重读、重解码整份旧记录。
+    /// 列举时认不出的那份不进这里，写同一ID时仍去读它，读不出就不覆盖。
+    private var revisions: [UUID: Int] = [:]
 
     public init(_ directory: URL) { self.directory = directory }
+
+    private func prepareOnce() throws {
+        guard !prepared else { return }
+        try prepare()
+        prepared = true
+    }
 
     private func prepare() throws {
         try manager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -132,10 +144,12 @@ public actor BackupDirectory: SessionBackupStorage {
 
     public func list() throws -> BackupInventory {
         try prepare()
+        prepared = true
+        revisions = [:]
         var result = BackupInventory()
         for name in try manager.contentsOfDirectory(atPath: directory.path).sorted() {
             guard let id = UUID(uuidString: (name as NSString).deletingPathExtension) else {
-                result.unreadable = true
+                result.unreadable.insert(signature(of: name))
                 continue
             }
             if name == file(id, ext: "tmp").lastPathComponent {
@@ -146,11 +160,20 @@ public actor BackupDirectory: SessionBackupStorage {
                 }
             } else if name == file(id).lastPathComponent, let draft = try? read(file(id), id: id) {
                 result.drafts.append(draft)
+                revisions[id] = draft.revision
             } else {
-                result.unreadable = true
+                result.unreadable.insert(signature(of: name))
             }
         }
         return result
+    }
+
+    /// 读不出内容的（目录、没有权限）只按名字区分。
+    private func signature(of name: String) -> String {
+        let url = directory.appendingPathComponent(name)
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              let data = try? Data(contentsOf: url) else { return name }
+        return name + ":" + SessionBackup.digest(data).map { String(format: "%02x", $0) }.joined()
     }
 
     private func existing(_ id: UUID) throws -> SessionBackup? {
@@ -158,9 +181,22 @@ public actor BackupDirectory: SessionBackupStorage {
         catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return nil }
     }
 
+    private func savedRevision(_ id: UUID) throws -> Int? {
+        if let known = revisions[id] { return known }
+        return try existing(id)?.revision
+    }
+
     public func write(_ backup: SessionBackup) throws {
-        try prepare()
-        if let old = try existing(backup.id), old.revision > backup.revision { throw CocoaError(.fileWriteUnknown) }
+        do { try writeRecord(backup) } catch {
+            prepared = false
+            throw error
+        }
+        revisions[backup.id] = backup.revision
+    }
+
+    private func writeRecord(_ backup: SessionBackup) throws {
+        try prepareOnce()
+        if let old = try savedRevision(backup.id), old > backup.revision { throw CocoaError(.fileWriteUnknown) }
         let record = Record(version: 1, backup: backup, checksum: try checksum(backup))
         let data = try JSONEncoder().encode(record)
         let temp = file(backup.id, ext: "tmp")
@@ -176,9 +212,14 @@ public actor BackupDirectory: SessionBackupStorage {
     }
 
     public func remove(_ id: UUID, through revision: Int) throws {
-        try prepare()
-        guard let saved = try existing(id), saved.revision <= revision else { return }
-        try manager.removeItem(at: file(id))
+        try prepareOnce()
+        guard let saved = try savedRevision(id), saved <= revision else { return }
+        do {
+            try manager.removeItem(at: file(id))
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            // 记着的版本已经不在磁盘上，没有要删的。
+        }
+        revisions[id] = nil
     }
 }
 
@@ -197,11 +238,17 @@ public final class SessionBackups {
         if reported.insert(issue).inserted { onIssue?(issue) }
     }
 
+    /// 已经在窗口里提示过的认不出的记录（由App跨启动保存）。全在里面就不再提示。
+    public var acknowledgedUnreadable: Set<String> = []
+    /// 最近一次列举时认不出的记录。提示显示过以后，App把它存成新的已提示集合。
+    public private(set) var unreadable: Set<String> = []
+
     public func list() async -> [SessionBackup] {
         await drain()
         do {
             let inventory = try await storage.list()
-            if inventory.unreadable { report(.unreadable) }
+            unreadable = inventory.unreadable
+            if !inventory.unreadable.isSubset(of: acknowledgedUnreadable) { report(.unreadable) }
             return inventory.drafts
         } catch {
             report(.unreadable)

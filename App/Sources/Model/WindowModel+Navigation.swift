@@ -557,9 +557,14 @@ extension WindowModel {
 
     /// 横幅上的「关闭标签页」：关掉和原件断开了的文稿（在别处被删、iCloud 用不了）的标签页，是用户明确放弃改动。
     /// 跳过存盘与历史记录，由会话池按多窗口引用计数仅在无其他标签页引用时清理会话。
+    /// 重启后恢复出来、还没另存的字可能是唯一一份，照关标签页的流程先弹补救框。
     func closeDetachedDocumentTab(_ id: UUID, sessionID: SessionID) {
         guard let tab = tabs.first(where: { $0.id == id }), let draft = existingSession(for: tab),
               draft.id == sessionID, draft.isDetached else { return }
+        if draft.hasRecoveredChanges && draft.hasUnkeptChanges {
+            closeTab(id)
+            return
+        }
         if pendingUnsavedClose?.sessionID == sessionID { cancelUnsavedClose() }
         finishClosingTab(id, recordInHistory: false)
         Task {

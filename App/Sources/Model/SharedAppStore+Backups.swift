@@ -8,6 +8,8 @@ import MarkdownCore
 extension SharedAppStore {
     /// 导入所用的代次每次启动都不同。备份的代次须跨启动保留，换号、断连或根目录改变才作废。
     private static let generationKey = "mdmde_backupContainerGeneration_v1"
+    /// 已在窗口里提示过、用户点掉了的认不出的备份（文件名和内容摘要）。记录本身留在备份目录里。
+    private static let acknowledgedUnreadableKey = "mdmde_acknowledgedUnreadableBackups_v1"
 
     func advanceBackupGeneration() {
         backupGeneration = UUID()
@@ -35,7 +37,13 @@ extension SharedAppStore {
                 win.tabs.filter { win.existingSession(for: $0)?.id == id }.map(\.id)
             } ?? []
         }
-        backups.onIssue = { [weak self] issue in self?.enqueueBackupNotice(Self.backupNotice(issue)) }
+        backups.acknowledgedUnreadable = Set(defaults.stringArray(forKey: Self.acknowledgedUnreadableKey) ?? [])
+        backups.onIssue = { [weak self] issue in
+            guard let self else { return }
+            let notice = Self.backupNotice(issue)
+            if issue == .unreadable { unreadableBackupNoticeID = notice.id }
+            enqueueBackupNotice(notice)
+        }
         do {
             _ = try FileManager.default.attributesOfItem(atPath: folder.path)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
@@ -124,6 +132,12 @@ extension SharedAppStore {
     }
 
     func didDismissAlert(_ alert: PendingErrorAlert) {
+        if alert.id == unreadableBackupNoticeID, let backups = sessions.backups {
+            // 用户看过了：这几份以后不再提示，除非内容变了或又多了认不出的。
+            unreadableBackupNoticeID = nil
+            backups.acknowledgedUnreadable.formUnion(backups.unreadable)
+            defaults.set(backups.acknowledgedUnreadable.sorted(), forKey: Self.acknowledgedUnreadableKey)
+        }
         if alert.id == backupNotices.first?.id { backupNotices.removeFirst() }
         if !backupNotices.isEmpty { Task { [weak self] in self?.deliverBackupNotice() } }
     }

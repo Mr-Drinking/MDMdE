@@ -210,12 +210,18 @@ open class DocumentSessionCore {
     @ObservationIgnored var backupTabs: (() -> [UUID])?
     @ObservationIgnored var pendingRecovery: SessionBackup?
     @ObservationIgnored private var backupTimer: SessionTimer?
+    /// 第一笔还没备份的输入之后，最迟这时补一次：一直输入不停笔也不会无限往后推。
+    @ObservationIgnored private var backupDeadline: Date?
+    static let backupDelay = 1000
+    static let backupMaxWait = 10_000
     @ObservationIgnored private var lastRecordedSave = -1
     @ObservationIgnored private var recoveredChanges = false
     @ObservationIgnored private var backupRequested = false
     @ObservationIgnored private var savedTabIDs: [UUID] = []
     public private(set) var showsRecoveryNotice = false
     public func dismissRecoveryNotice() { showsRecoveryNotice = false }
+    /// 编辑器里是重启后恢复出来、还没存进原件的字。断开的页上它可能是唯一一份，关页前要先问。
+    public var hasRecoveredChanges: Bool { recoveredChanges }
 
     private func refreshFileIdentity() {
         guard let original = backupOrigin, let current = currentOrigin?(), original.sameLocation(current) else { return }
@@ -225,7 +231,11 @@ open class DocumentSessionCore {
     private func scheduleBackup() {
         guard backups != nil else { return }
         backupTimer?.cancel()
-        backupTimer = clock.schedule(afterMilliseconds: 1000) { [weak self] in
+        let now = clock.now
+        let deadline = backupDeadline ?? now.addingTimeInterval(Double(Self.backupMaxWait) / 1000)
+        backupDeadline = deadline
+        let remaining = Int((deadline.timeIntervalSince(now) * 1000).rounded(.down))
+        backupTimer = clock.schedule(afterMilliseconds: max(0, min(Self.backupDelay, remaining))) { [weak self] in
             _ = await self?.backUpNow()?.value
         }
     }
@@ -237,6 +247,8 @@ open class DocumentSessionCore {
     }
 
     func backUpNow(forAccountChange: Bool) -> Task<Bool, Never>? {
+        // 这一刻的全文已经取走，或者没什么要备份的：之后的输入重新计最迟期限。
+        backupDeadline = nil
         guard let backups, let origin = backupOrigin, !isClosed, pendingRecovery == nil,
               forAccountChange ? hasUnsavedChanges : hasUnkeptChanges else { return nil }
         let ids = backupTabs?() ?? []
@@ -254,6 +266,7 @@ open class DocumentSessionCore {
 
     func retireBackup(through version: Int) {
         backupTimer?.cancel()
+        backupDeadline = nil
         recoveryBase = nil
         guard backupRequested else { return }
         backupRequested = false
@@ -734,6 +747,8 @@ open class DocumentSessionCore {
         case .unchanged:
             // 只是修改时间变了：编辑器里的文字、没保存的输入、文末留着的空行都不动，不 revert 也不重载
             knownDiskModificationDate = diskDate
+            // 同样的内容可能被整份换过（iCloud 重新下载、别的 App 原样写回），备份跟上现在的文件标识
+            refreshFileIdentity()
             // UIDocument 自己记的修改时间只在没有未保存改动时跟上；有改动时由接下来的保存更新
             if !hasPendingChanges, !backing.isOriginalClosed {
                 backing.fileModificationDate = diskDate

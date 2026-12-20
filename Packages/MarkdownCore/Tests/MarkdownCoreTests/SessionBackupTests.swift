@@ -60,6 +60,30 @@ final class SessionBackupTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), bad)
     }
 
+    /// 坏记录原样留着。提示过的同一份不再提示，内容变了再提示。
+    func testUnreadableIsReportedOncePerRecord() async throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent(id.uuidString + ".json")
+        try Data("损坏".utf8).write(to: file)
+        var errors: [SessionBackups.Issue] = []
+        func launch(acknowledging known: Set<String>) async -> SessionBackups {
+            let backups = SessionBackups(storage: BackupDirectory(directory))
+            backups.acknowledgedUnreadable = known
+            backups.onIssue = { errors.append($0) }
+            _ = await backups.list()
+            return backups
+        }
+        let first = await launch(acknowledging: [])
+        XCTAssertEqual(errors, [.unreadable])
+        XCTAssertEqual(first.unreadable.count, 1)
+        _ = await launch(acknowledging: first.unreadable)
+        XCTAssertEqual(errors, [.unreadable])
+        try Data("又坏了".utf8).write(to: file)
+        _ = await launch(acknowledging: first.unreadable)
+        XCTAssertEqual(errors, [.unreadable, .unreadable])
+        XCTAssertEqual(try Data(contentsOf: file), Data("又坏了".utf8))
+    }
+
     func testNewerRevision() async throws {
         _ = store.write(sample())
         _ = store.write(sample(3, text: "新字"))
@@ -360,6 +384,48 @@ extension SessionBackupTests {
         let recovered = try await d.restart(draft, at: url)
         XCTAssertEqual(recovered.currentText, "一行\n\n\n")
         XCTAssertTrue(recovered.showsRecoveryNotice)
+    }
+
+    /// 一直输入不停笔时，备份不会无限往后推：从第一笔起最迟十秒补一次，之后重新计时。
+    func testContinuousTypingStillBacksUpWithinMaxWait() async throws {
+        let d = Device()
+        let doc = try await d.open(url)
+        var text = "原文"
+        func type(_ steps: Int) async {
+            for _ in 0..<steps {
+                text += "字"
+                doc.userEdited(text) {}
+                await d.files.clock.advance(by: 500)
+                await d.backups.drain()
+            }
+        }
+        await type(19)
+        XCTAssertNil(d.disk.drafts[doc.id], "停笔前一秒的防抖仍然有效")
+        await type(1)
+        XCTAssertEqual(d.disk.drafts[doc.id]?.text, text)
+        let first = try XCTUnwrap(d.disk.drafts[doc.id]?.revision)
+        await type(19)
+        XCTAssertEqual(d.disk.drafts[doc.id]?.revision, first)
+        await type(1)
+        XCTAssertEqual(d.disk.drafts[doc.id]?.text, text)
+    }
+
+    /// 内容没变、文件被整份换过（重新下载、别的 App 原样写回）：比对磁盘时跟上新的文件标识，重启后仍能接着编辑。
+    func testSameContentReplacementKeepsRecoveryEditable() async throws {
+        let d = Device()
+        let doc = try await d.open(url)
+        d.fileID = "2"
+        d.files.install("原文", at: url)
+        await doc.checkExternalModification()
+        doc.userEdited("接着写") {}
+        await d.files.clock.advance(by: 1000)
+        await d.backups.drain()
+        let draft = try XCTUnwrap(d.disk.drafts[doc.id])
+        XCTAssertEqual(draft.origin.fileID, "2")
+        let restored = try await d.restart(draft, at: url)
+        XCTAssertFalse(restored.isDetached)
+        XCTAssertTrue(restored.canEdit)
+        XCTAssertEqual(restored.currentText, "接着写")
     }
 
     func testReadonlyRestartPreservesOriginalFingerprint() async throws {

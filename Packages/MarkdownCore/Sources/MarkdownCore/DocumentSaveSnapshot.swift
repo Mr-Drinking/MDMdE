@@ -2,16 +2,26 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
+import Foundation
+
 public struct DocumentSaveSnapshot: Sendable {
     public let editorText: String
     public let diskText: String
 
-    public init(loadedText: String) {
+    public let revision: Int?
+    private let loadedFingerprint: Data?
+    public var fingerprint: Data { loadedFingerprint ?? SessionBackup.digest(Data(diskText.utf8)) }
+
+    public init(loadedText: String, fingerprint: Data? = nil) {
+        loadedFingerprint = fingerprint
+        revision = nil
         editorText = loadedText
         diskText = loadedText
     }
 
-    public init(editorText: String, isMarkdown: Bool) {
+    public init(editorText: String, isMarkdown: Bool, revision: Int? = nil) {
+        self.revision = revision
+        loadedFingerprint = nil
         self.editorText = editorText
         if isMarkdown {
             diskText = TextNormalizer.normalizeMarkdownTrailingNewline(editorText)

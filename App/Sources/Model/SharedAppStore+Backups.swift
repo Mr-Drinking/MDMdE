@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+import Foundation
+import MarkdownCore
+
+extension SharedAppStore {
+    /// 导入所用的代次每次启动都不同。备份的代次须跨启动保留，换号、断连或根目录改变才作废。
+    private static let generationKey = "mdmde_backupContainerGeneration_v1"
+
+    func advanceBackupGeneration() {
+        backupGeneration = UUID()
+        defaults.set(backupGeneration.uuidString, forKey: Self.generationKey)
+    }
+
+    func configureBackups(in folder: URL) {
+        guard let backups = sessions.backups else { return }
+        if let value = defaults.string(forKey: Self.generationKey), let generation = UUID(uuidString: value) {
+            backupGeneration = generation
+        } else {
+            advanceBackupGeneration()
+        }
+        sessions.backupOrigin = { [weak self] path, url in
+            guard let self else { return nil }
+            let info = try? FileManager.default.attributesOfItem(atPath: url.path)
+            let fileID = (info?[.systemFileNumber] as? NSNumber)?.stringValue
+            let cloud = WorkspacePath.isICloudContainerPath(path) || store.isOwnICloudContainerURL(url)
+            return BackupOrigin(url: url, fileID: fileID,
+                                account: cloud ? iCloudSync?.connectedAccount : nil,
+                                generation: cloud ? backupGeneration : nil)
+        }
+        sessions.backupTabIDs = { [weak self] id in
+            self?.registeredWindows.flatMap { win in
+                win.tabs.filter { win.existingSession(for: $0)?.id == id }.map(\.id)
+            } ?? []
+        }
+        backups.onIssue = { [weak self] issue in self?.enqueueBackupNotice(Self.backupNotice(issue)) }
+        do {
+            _ = try FileManager.default.attributesOfItem(atPath: folder.path)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return
+        } catch {
+            enqueueBackupNotice(Self.backupNotice(.unreadable))
+            return
+        }
+        scanningBackups = true
+        Task { [weak self] in
+            let drafts = await backups.list()
+            guard let self else { return }
+            waitingBackups = drafts
+            restoreWaitingBackups()
+            scanningBackups = false
+        }
+    }
+
+    var backupWindow: WindowModel? {
+        let ready = registeredWindows.filter(\.acceptsBackups)
+        return ready.first(where: \.isPrimaryTabPersistence) ?? ready.first
+    }
+
+    func waitingForBackup(of path: String) -> Bool {
+        scanningBackups || waitingBackups.contains { $0.logicalPath == path }
+    }
+
+    /// 本机文稿不等云盘。没有窗口时不消费清单，容器尚未接好时不借旧索引。
+    func restoreWaitingBackups() {
+        guard !waitingBackups.isEmpty, let win = backupWindow else { return }
+        let pending = waitingBackups
+        waitingBackups = []
+        for draft in pending {
+            let path = draft.logicalPath
+            if WorkspacePath.isICloudContainerPath(path),
+               store.isICloudContainerLoading || store.isAwaitingICloudIndex || sessions.iCloudAccountFence != nil {
+                waitingBackups.append(draft)
+                continue
+            }
+            guard sessions.session(id: draft.id) == nil else { continue }
+            let url = store.url(for: path) ?? draft.origin.url
+            guard let session = sessions.session(
+                for: path, restoring: draft, fileURL: url, preferences: editorPreferences,
+                onOpenLink: { [weak win] in win?.openMarkdownLink($0, fromDocument: $1, inNewTab: $2) },
+                onShowToast: { [weak win] in win?.showToast($0) },
+                onSaveError: { [weak win] in win?.showError(title: "保存失败", message: $0.message) },
+                assetFolderSetting: { [store] in store.assetFolderSetting(forDocument: $0) },
+                imagePasteFormat: { [weak self] in self?.imagePasteFormat ?? .original },
+                onFilesChanged: { [store] in Task { await store.rescanAllWorkspacesAsync() } }
+            ) else { continue }
+            win.bindRecoveredSession(session, originalTabs: draft.tabIDs)
+        }
+    }
+
+    static func backupNotice(_ issue: SessionBackups.Issue) -> PendingErrorAlert {
+        switch issue {
+        case .writeFailed:
+            PendingErrorAlert(title: "无法备份更改", message: "请检查本机可用空间。退出斟酌前，请保存文稿或另存副本。")
+        case .unreadable:
+            PendingErrorAlert(title: "无法读取备份", message: "部分未保存的更改无法恢复。原备份已保留在本机。")
+        case .removalFailed:
+            PendingErrorAlert(title: "无法移除备份", message: "下次打开斟酌时，可能会再次显示这份备份。")
+        }
+    }
+
+    static func accountChangeNotice(_ results: [DocumentSessionPool.AccountBackup]) -> PendingErrorAlert {
+        let saved = results.filter(\.saved).map { "“\(WorkspacePath.name(of: $0.path))”" }.joined()
+        let failed = results.filter { !$0.saved }.map { "“\(WorkspacePath.name(of: $0.path))”" }.joined()
+        var message = saved.isEmpty ? "Apple账号已切换。" : "\(saved)的更改已备份到本机。下次打开斟酌时将恢复这些更改。"
+        if !failed.isEmpty { message += "\(failed)仍然打开，请在退出前另存副本。" }
+        return PendingErrorAlert(title: failed.isEmpty ? "Apple账号已切换" : "部分更改无法备份", message: message)
+    }
+
+    /// 窗口真正处理了提示才出队，未显示就注销时仍可交给别的窗口。
+    func enqueueBackupNotice(_ notice: PendingErrorAlert) {
+        backupNotices.append(notice)
+        deliverBackupNotice()
+    }
+
+    func deliverBackupNotice() {
+        guard let notice = backupNotices.first,
+              !registeredWindows.contains(where: { $0.pendingErrorAlert?.id == notice.id }),
+              let win = registeredWindows.first(where: { $0.acceptsBackups && $0.windowScene?.activationState == .foregroundActive }) ?? backupWindow,
+              win.pendingErrorAlert == nil else { return }
+        win.pendingErrorAlert = notice
+    }
+
+    func didDismissAlert(_ alert: PendingErrorAlert) {
+        if alert.id == backupNotices.first?.id { backupNotices.removeFirst() }
+        if !backupNotices.isEmpty { Task { [weak self] in self?.deliverBackupNotice() } }
+    }
+}
+
+extension WindowModel {
+    /// 优先原标签页。原页已换成另一篇时另开一页，不能按路径合并同名的两个会话。
+    func bindRecoveredSession(_ session: DocumentSession, originalTabs: [UUID]) {
+        let path = session.logicalPath
+        var found = false
+        for index in tabs.indices {
+            let tab = tabs[index]
+            guard originalTabs.contains(tab.id), !isSettlingTabs([tab.id]),
+                  tab.documentPath == path || tab.documentPath == nil,
+                  sessionIDByTab[tab.id].flatMap({ sessions.session(id: $0) }) == nil else { continue }
+            if tab.documentPath == nil { tabs[index].navigate(to: .document(path), display: .edit) }
+            sessionIDByTab[tab.id] = session.id
+            found = true
+        }
+        if found { return }
+        var tab = BrowserTab(page: .document(path))
+        if let id = originalTabs.first(where: { id in !tabs.contains { $0.id == id } }) { tab.id = id }
+        let replace = tabs.count == 1 && currentTab.isEmptyStartPage && !isSettlingTabs([selectedID])
+        if replace { tabs = [tab] } else { tabs.append(tab) }
+        sessionIDByTab[tab.id] = session.id
+        if replace || currentTab.isEmptyStartPage { selectedID = tab.id }
+    }
+}

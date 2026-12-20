@@ -39,7 +39,7 @@ private struct WindowRootView: View {
 
     init(shared: SharedAppStore) {
         self.shared = shared
-        _window = State(initialValue: WindowModel(shared: shared))
+        _window = State(initialValue: WindowModel(shared: shared, waitsForPresentation: true))
     }
 
     var body: some View {
@@ -55,6 +55,7 @@ private struct WindowRootView: View {
                 }
             }
             .onAppear {
+                window.presentRecoveredDrafts()
                 window.applyWindowInterfaceStyle()
             }
             // 只在窗口的场景真正断开时注销。不用 onDisappear：全屏弹出标签页总览时根视图也会收到它，

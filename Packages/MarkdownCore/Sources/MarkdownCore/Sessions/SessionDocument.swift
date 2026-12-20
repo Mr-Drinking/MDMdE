@@ -33,8 +33,10 @@ public struct DecodedDocumentText: Sendable {
     public let report: NormalizationReport
     public let legacyEncodingName: String?
     public let isLossyOrLegacy: Bool
+    public let fingerprint: Data?
 
-    public init(text: String, report: NormalizationReport, legacyEncodingName: String?, isLossyOrLegacy: Bool) {
+    public init(text: String, report: NormalizationReport, legacyEncodingName: String?, isLossyOrLegacy: Bool, fingerprint: Data? = nil) {
+        self.fingerprint = fingerprint
         self.text = text
         self.report = report
         self.legacyEncodingName = legacyEncodingName
@@ -70,6 +72,7 @@ public protocol SessionDocument: SessionFileEvents {
     var fileModificationDate: Date? { get set }
     var lastWrittenModificationDate: Date? { get }
     var lastSavedContents: (text: DocumentSaveSnapshot, legacyEncodingName: String?) { get }
+    var revisionProvider: (() -> Int)? { get set }
     var textProvider: (() -> String)? { get set }
     var onExternalReload: ((DecodedDocumentText) -> Void)? { get set }
     var onSaveRefused: (() -> Void)? { get set }

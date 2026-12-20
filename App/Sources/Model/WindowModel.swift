@@ -234,7 +234,12 @@ final class WindowModel {
     var pendingDeleteAppFolder: String?
     var pendingExternalURL: URL?
     var pendingMissingLocalLink: PendingMissingLink?
-    var pendingErrorAlert: PendingErrorAlert?
+    var pendingErrorAlert: PendingErrorAlert? {
+        didSet {
+            guard let oldValue, pendingErrorAlert == nil else { return }
+            shared.didDismissAlert(oldValue)
+        }
+    }
     var pendingUnsavedClose: PendingUnsavedClose?
     /// 文稿内冲突「重新载入磁盘版本」确认弹窗目标路径（挂在 WindowModals，避免和窄屏常驻文件面板抢呈现层级）。
     var pendingConflictReload: PendingDocumentAction?
@@ -284,7 +289,9 @@ final class WindowModel {
 
     private static let sidebarKey = "mdmde_sidebarExpanded_v1"
 
-    init(shared: SharedAppStore, isPrimaryWindow: Bool? = nil) {
+    private(set) var acceptsBackups = false
+
+    init(shared: SharedAppStore, isPrimaryWindow: Bool? = nil, waitsForPresentation: Bool = false) {
         self.windowID = UUID()
         self.shared = shared
         let claimPrimary = isPrimaryWindow ?? shared.isPrimaryWindowUnclaimed
@@ -303,7 +310,15 @@ final class WindowModel {
             restoreTabs()
             adoptLeftoverInboxCopies()
         }
+        if !waitsForPresentation { presentRecoveredDrafts() }
+    }
+
+    /// SwiftUI可能先建出未挂到场景的窗口模型，它不能领走启动时的恢复稿和错误提示。
+    func presentRecoveredDrafts() {
+        acceptsBackups = true
         shared.restoreUncopiedDrafts(in: self)
+        shared.restoreWaitingBackups()
+        shared.deliverBackupNotice()
     }
 
     deinit {
@@ -361,6 +376,7 @@ final class WindowModel {
     }
 
     func documentSession(for path: String, tabID: UUID? = nil) -> DocumentSession? {
+        guard !shared.waitingForBackup(of: path) else { return nil }
         if let tabID, !tabs.contains(where: { $0.id == tabID && $0.documentPath == path }) { return nil }
         let source = tabID ?? (currentDocument == path ? selectedID : tabs.first { $0.documentPath == path }?.id)
         let boundID = source.flatMap { sessionIDByTab[$0] }

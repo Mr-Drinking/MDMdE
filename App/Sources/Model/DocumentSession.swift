@@ -175,6 +175,7 @@ final class DocumentSession: DocumentSessionCore {
     @ObservationIgnored private var pendingAttachmentSave: Task<Void, Never>?
 
     init(
+        id: SessionID = SessionID(),
         logicalPath: String,
         fileURL: URL,
         placeholderURL: URL? = nil,
@@ -202,7 +203,7 @@ final class DocumentSession: DocumentSessionCore {
         self.imagePasteFormat = imagePasteFormat
         self.fileAccess = SecurityScopedFileAccess(fileURL)
         super.init(
-            logicalPath: logicalPath, document: document, files: CoordinatedSessionFiles(presenter: document),
+            id: id, logicalPath: logicalPath, document: document, files: CoordinatedSessionFiles(presenter: document),
             onFilesChanged: onFilesChanged, onDidMoveExternally: onDidMoveExternally
         )
         document.onStateChanged = { [weak self] state in

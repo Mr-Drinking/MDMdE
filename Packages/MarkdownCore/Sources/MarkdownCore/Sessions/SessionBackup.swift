@@ -65,11 +65,11 @@ public struct SessionBackup: Codable, Sendable {
     @MainActor
     func recovery(fingerprint current: Data?) -> Recovery {
         guard !detached, let current else { return .readOnly }
+        if current == Self.digest(Data(text.utf8)) { return .alreadySaved }
+        // 原件仍是旧版时，单独增加的尾空行也属于未存输入。
+        if current == fingerprint { return .resume }
         let written = DocumentSaveSnapshot(editorText: text, isMarkdown: DocumentSessionCore.isMarkdownFile(logicalPath))
-        if current == Self.digest(Data(written.diskText.utf8)) || current == Self.digest(Data(text.utf8)) {
-            return .alreadySaved
-        }
-        return current == fingerprint ? .resume : .conflict
+        return current == Self.digest(Data(written.diskText.utf8)) ? .alreadySaved : .conflict
     }
 }
 
@@ -165,8 +165,12 @@ public actor BackupDirectory: SessionBackupStorage {
         let data = try JSONEncoder().encode(record)
         let temp = file(backup.id, ext: "tmp")
         let target = file(backup.id)
+        defer {
+            if (try? temp.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                try? manager.removeItem(at: temp)
+            }
+        }
         try data.write(to: temp, options: .withoutOverwriting)
-        defer { try? manager.removeItem(at: temp) }
         guard try Data(contentsOf: temp) == data else { throw CocoaError(.fileWriteUnknown) }
         guard rename(temp.path, target.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
@@ -206,14 +210,14 @@ public final class SessionBackups {
     }
 
     @discardableResult
-    func write(_ backup: SessionBackup) -> Task<Bool, Never> {
+    func write(_ backup: SessionBackup, reporting: Bool = true) -> Task<Bool, Never> {
         let write = Task { [tail] in
             await tail?.value
             do {
                 try await storage.write(backup)
                 return true
             } catch {
-                report(.writeFailed)
+                if reporting { report(.writeFailed) }
                 return false
             }
         }

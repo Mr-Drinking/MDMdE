@@ -143,6 +143,7 @@ final class MarkdownDocument: UIDocument {
     }
 
     /// 供 UIDocument 在保存时直接向保活的编辑器索取最新纯文本。
+    var revisionProvider: (() -> Int)?
     var textProvider: (() -> String)?
 
     /// 先将读到的外部版本交给会话判断，再决定是否替换当前文本及保存基准。
@@ -314,7 +315,7 @@ final class MarkdownDocument: UIDocument {
         if writeState.isBlocked {
             throw CocoaError(.fileWriteNoPermission)
         }
-        return DocumentSaveSnapshot(editorText: textProvider?() ?? text, isMarkdown: isMarkdown)
+        return DocumentSaveSnapshot(editorText: textProvider?() ?? text, isMarkdown: isMarkdown, revision: revisionProvider?())
     }
 
     nonisolated override func writeContents(
@@ -361,7 +362,7 @@ final class MarkdownDocument: UIDocument {
         detectedLegacyEncodingName = decoded.legacyEncodingName
         isLossyOrLegacy = decoded.isLossyOrLegacy
         text = decoded.text
-        writeState.recordSavedSnapshot(DocumentSaveSnapshot(loadedText: decoded.text), legacyEncodingName: decoded.legacyEncodingName)
+        writeState.recordSavedSnapshot(DocumentSaveSnapshot(loadedText: decoded.text, fingerprint: decoded.fingerprint), legacyEncodingName: decoded.legacyEncodingName)
     }
 
     /// 返回当前未解决的 NSFileVersion 冲突版本列表。
@@ -404,7 +405,7 @@ final class MarkdownDocument: UIDocument {
     /// 纯函数，任何线程都能调用（全文搜索在后台任务里用它解码磁盘上的文稿）。
     nonisolated static func decodeText(from data: Data) -> DecodedTextResult {
         if let utf8 = TextNormalizer.decodeUTF8(data) {
-            return DecodedTextResult(text: utf8.text, report: utf8.report, legacyEncodingName: nil, isLossyOrLegacy: false)
+            return DecodedTextResult(text: utf8.text, report: utf8.report, legacyEncodingName: nil, isLossyOrLegacy: false, fingerprint: SessionBackup.digest(data))
         }
 
         // 非 UTF-8 候选编码（禁用有损转换，去掉无条件匹配任意字节的 ISO-8859-1）
@@ -434,13 +435,13 @@ final class MarkdownDocument: UIDocument {
         if let converted, !usedLossy.boolValue {
             let normalized = normalizeNewlinesOnly(converted as String)
             let name = candidates.first(where: { $0.0.rawValue == suggestedRaw })?.1 ?? "传统编码"
-            return DecodedTextResult(text: normalized.text, report: normalized.report, legacyEncodingName: name, isLossyOrLegacy: true)
+            return DecodedTextResult(text: normalized.text, report: normalized.report, legacyEncodingName: name, isLossyOrLegacy: true, fingerprint: SessionBackup.digest(data))
         }
 
         for (encoding, name) in candidates {
             if let str = String(data: data, encoding: encoding) {
                 let normalized = normalizeNewlinesOnly(str)
-                return DecodedTextResult(text: normalized.text, report: normalized.report, legacyEncodingName: name, isLossyOrLegacy: true)
+                return DecodedTextResult(text: normalized.text, report: normalized.report, legacyEncodingName: name, isLossyOrLegacy: true, fingerprint: SessionBackup.digest(data))
             }
         }
 
@@ -451,7 +452,7 @@ final class MarkdownDocument: UIDocument {
             text: normalized.text,
             report: normalized.report,
             legacyEncodingName: "包含无法识别字节的编码",
-            isLossyOrLegacy: true
+            isLossyOrLegacy: true, fingerprint: SessionBackup.digest(data)
         )
     }
 

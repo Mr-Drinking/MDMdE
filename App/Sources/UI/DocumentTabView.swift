@@ -60,7 +60,7 @@ struct DocumentTabView: View {
             )
         } else {
             Group {
-                if model.sessions.isBusy(path) {
+                if model.shared.waitingForBackup(of: path) || model.sessions.isBusy(path) {
                     ProgressView("正在处理文稿…")
                 } else if model.store.isPossiblyPendingICloudPath(path) {
                     ProgressView("正在连接iCloud…")
@@ -94,6 +94,7 @@ private struct DocumentSessionContentView: View {
 
     @Environment(WindowModel.self) private var model
     @Environment(\.displayScale) private var displayScale
+    @State private var recoveryHeight: CGFloat = 0
     @State private var previewCrashed = false
     @State private var previewActions = PreviewActions()
 
@@ -154,6 +155,8 @@ private struct DocumentSessionContentView: View {
                     externalConflictBanner
                 } else if session.requiresUTF8Conversion {
                     legacyEncodingBanner
+                } else if session.showsRecoveryNotice {
+                    recoveryBanner
                 }
                 if showsPreview && session.remoteMediaCount > 0 && !session.allowRemoteMedia {
                     remoteMediaBanner
@@ -162,6 +165,7 @@ private struct DocumentSessionContentView: View {
                     previewCrashedBanner
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { recoveryHeight = $0 }
             .padding(.horizontal, 12)
             .padding(.top, topSafeArea + chromeTopInset + 6)
             .animation(.snappy(duration: 0.24), value: session.hasExternalConflict)
@@ -264,11 +268,13 @@ private struct DocumentSessionContentView: View {
         }
     }
 
+    private var recoveryInset: CGFloat { session.showsRecoveryNotice ? recoveryHeight + 8 : 0 }
+
     private func editorSurface(leading: CGFloat, trailing: CGFloat) -> some View {
         EditorHostView(
             editorController: editorController,
             preferences: model.editorPreferences,
-            chromeTopInset: topSafeArea + chromeTopInset,
+            chromeTopInset: topSafeArea + chromeTopInset + recoveryInset,
             chromeBottomInset: bottomSafeArea + chromeBottomInset,
             scrollIndicatorTopInset: scrollIndicatorTopInset,
             scrollIndicatorBottomInset: scrollIndicatorBottomInset,
@@ -292,7 +298,7 @@ private struct DocumentSessionContentView: View {
             initialLine: { [session] in session.previewStartLine(for: windowID) },
             allowRemoteMedia: session.allowRemoteMedia,
             bodyFontSize: model.editorPreferences.resolvedBodyPointSize,
-            topContentInset: topSafeArea + chromeTopInset + 4,
+            topContentInset: topSafeArea + chromeTopInset + recoveryInset + 4,
             bottomContentInset: bottomSafeArea + chromeBottomInset,
             leadingContentInset: leading,
             trailingContentInset: trailing,
@@ -343,14 +349,33 @@ private struct DocumentSessionContentView: View {
 
     // MARK: 横幅
 
+    private var recoveryBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.counterclockwise.circle.fill")
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+            Text("恢复了未保存的更改")
+                .font(.subheadline.weight(.semibold))
+            Spacer(minLength: 0)
+            Button("关闭提示", systemImage: "xmark") { session.dismissRecoveryNotice() }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 640)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
     /// 和原件断开了（修复重构计划 1B、3E-6 第 1 件）：标题和说明按原因取（`DocumentBannerWording`），按钮一样。
     /// iCloud 不可用时锁住的那一种，标题跟着 App 此刻的 iCloud 状态：读的是被观察的状态，iCloud 恢复时横幅跟着重画。
     private func detachedBanner(_ detachment: DocumentSession.Detachment) -> some View {
         let wording = DocumentBannerWording.detached(detachment, iCloudState: model.shared.documentTitleCloudState)
-        return BannerCard(tint: .red, symbol: detachment == .iCloudUnavailable ? "icloud.slash.fill" : "trash.slash.fill") {
-            Text(wording.title)
+        return BannerCard(tint: .red, symbol: detachment == .iCloudUnavailable ? "icloud.slash.fill" : "doc.badge.ellipsis") {
+            Text(session.showsRecoveryNotice ? "恢复了未保存的更改" : wording.title)
                 .font(.subheadline.weight(.semibold))
-            Text(wording.message)
+            Text(session.showsRecoveryNotice ? "原文件不可用。请另存副本，或关闭标签页放弃更改。" : wording.message)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         } actions: {
@@ -368,9 +393,9 @@ private struct DocumentSessionContentView: View {
     private var externalConflictBanner: some View {
         let wording = DocumentBannerWording.externalConflict
         return BannerCard(tint: .orange, symbol: "exclamationmark.triangle.fill") {
-            Text(wording.title)
+            Text(session.showsRecoveryNotice ? "恢复了未保存的更改" : wording.title)
                 .font(.subheadline.weight(.semibold))
-            Text(wording.message)
+            Text(session.showsRecoveryNotice ? "原文件已在别处更改。解决冲突后可继续编辑。" : wording.message)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         } actions: {

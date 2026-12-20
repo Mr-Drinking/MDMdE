@@ -5,7 +5,7 @@
 // 更改写不回原文件时的几处界面文字（修复重构计划 3E-6，用词是作者 2026-12-17 早上定的）：
 //   · 关标签页、切走文稿时这一篇离不开，弹的补救框（`WorkspaceShell`）：四种原因各自的标题、说明和按钮；
 //   · 文稿页顶部的横幅（`DocumentTabView`）：和原件断开（已在别处被删除、iCloud 不可用时锁住）、有冲突没解决。
-// 界面只取用，模型测试逐字钉住（`UnsavedChangesWordingTests`）。换 Apple 账号时的提示在 `SharedAppStore.accountChangeCopyNotice`，
+// 界面只取用，模型测试逐字钉住（`UnsavedChangesWordingTests`）。换 Apple 账号时的提示在 `SharedAppStore.accountChangeNotice`，
 // 文件操作被挡下时的说明在 `FileOperationBlocked`。
 
 import Foundation
@@ -51,7 +51,7 @@ struct UnsavedCloseWording: Equatable {
         switch reason {
         case .saveFailed: "无法保存“\(name)”"
         case .conflict: "“\(name)”已在别处被修改"
-        case .deletedRemotely: "“\(name)”已在别处被删除"
+        case .deletedRemotely: "“\(name)”的原文件不可用"
         case .iCloudUnavailable: iCloudState.lockedDocumentTitlePrefix + "无法保存“\(name)”"
         }
     }
@@ -65,7 +65,7 @@ struct UnsavedCloseWording: Equatable {
         case .conflict(hasLocalChanges: false):
             "冲突尚未解决。此设备上没有未保存的更改，各个版本都会保留，可以下次打开时再解决。"
         case .deletedRemotely:
-            "更改无法写回已删除的原文件。可以将副本另存到“\(copyLocation)”。"
+            "更改无法写回原文件。可以将副本另存到“\(copyLocation)”。"
         case .iCloudUnavailable:
             "即使iCloud恢复，更改也不会写回原文件。可以将副本另存到“\(copyLocation)”。"
         }
@@ -85,8 +85,8 @@ struct DocumentBannerWording: Equatable {
         switch detachment {
         case .deletedRemotely:
             DocumentBannerWording(
-                title: "这篇文稿已在别处被删除",
-                message: "自动保存已暂停，更改不会写回已删除的文件。可以另存副本，或关闭标签页。"
+                title: "原文件不可用",
+                message: "更改不会写回原文件。请另存副本，或关闭标签页放弃更改。"
             )
         case .iCloudUnavailable:
             DocumentBannerWording(

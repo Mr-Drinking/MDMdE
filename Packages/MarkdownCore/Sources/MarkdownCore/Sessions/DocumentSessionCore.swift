@@ -20,7 +20,7 @@ open class DocumentSessionCore {
         markdownExtensions.contains((WorkspacePath.name(of: path) as NSString).pathExtension.lowercased())
     }
 
-    public let id = SessionID()
+    public let id: SessionID
     public private(set) var logicalPath: String
     public private(set) var isMarkdown: Bool
 
@@ -31,6 +31,8 @@ open class DocumentSessionCore {
         let markdown = Self.isMarkdownFile(newPath)
         isMarkdown = markdown
         backing.isMarkdown = markdown
+        backupOrigin = currentOrigin?()
+        backUpNow()
     }
 
     /// 这个会话打开的是不是 `url` 那个文件（会话池用：同一个逻辑路径后来指向了别的原件时，旧会话不能借出去）。
@@ -63,7 +65,7 @@ open class DocumentSessionCore {
     public enum Detachment: Equatable {
         /// 原件在别处被删除（例如另一台设备删除了云端文稿），或者被移出了工作区。
         case deletedRemotely
-        /// 有没存的改动时 iCloud 用不了了（容器连不上）；换了 Apple 账号、另存一份之前也先这样锁上。
+        /// 有没存的改动时 iCloud 用不了了（容器连不上）；换号时在备份前也先这样锁上。
         /// 之后 iCloud 恢复也不再接上：这期间原件可能已经被别的设备改过，接上就要和磁盘上的版本另判一次。
         case iCloudUnavailable
     }
@@ -123,6 +125,7 @@ open class DocumentSessionCore {
     @ObservationIgnored public var onDidMoveExternally: ((ExternalDocumentMove) -> Void)?
 
     public init(
+        id: SessionID = SessionID(),
         logicalPath: String,
         document: any SessionDocument,
         files: any SessionFileSystem,
@@ -130,6 +133,7 @@ open class DocumentSessionCore {
         onFilesChanged: @escaping () -> Void = {},
         onDidMoveExternally: ((ExternalDocumentMove) -> Void)? = nil
     ) {
+        self.id = id
         self.logicalPath = logicalPath
         self.isMarkdown = Self.isMarkdownFile(logicalPath)
         self.backing = document
@@ -139,6 +143,7 @@ open class DocumentSessionCore {
         self.onDidMoveExternally = onDidMoveExternally
         self.backing.isMarkdown = isMarkdown
 
+        self.backing.revisionProvider = { [weak self] in self?.mutationRevision ?? 0 }
         self.backing.textProvider = { [weak self] in
             self?.latestTextSnapshot() ?? ""
         }
@@ -197,6 +202,102 @@ open class DocumentSessionCore {
         }
     }
 
+    // MARK: 本地备份
+
+    @ObservationIgnored var backups: SessionBackups?
+    @ObservationIgnored var backupOrigin: BackupOrigin?
+    @ObservationIgnored var currentOrigin: (() -> BackupOrigin?)?
+    @ObservationIgnored var backupTabs: (() -> [UUID])?
+    @ObservationIgnored var pendingRecovery: SessionBackup?
+    @ObservationIgnored private var backupTimer: SessionTimer?
+    @ObservationIgnored private var lastRecordedSave = -1
+    @ObservationIgnored private var recoveredChanges = false
+    @ObservationIgnored private var backupRequested = false
+    @ObservationIgnored private var savedTabIDs: [UUID] = []
+    public private(set) var showsRecoveryNotice = false
+    public func dismissRecoveryNotice() { showsRecoveryNotice = false }
+
+    private func refreshFileIdentity() {
+        guard let original = backupOrigin, let current = currentOrigin?(), original.sameLocation(current) else { return }
+        backupOrigin = current
+    }
+
+    private func scheduleBackup() {
+        guard backups != nil else { return }
+        backupTimer?.cancel()
+        backupTimer = clock.schedule(afterMilliseconds: 1000) { [weak self] in
+            _ = await self?.backUpNow()?.value
+        }
+    }
+
+    /// 立即取全文和版本，之后的异步写入不再从编辑器取字。
+    @discardableResult
+    public func backUpNow() -> Task<Bool, Never>? {
+        backUpNow(forAccountChange: false)
+    }
+
+    func backUpNow(forAccountChange: Bool) -> Task<Bool, Never>? {
+        guard let backups, let origin = backupOrigin, !isClosed, pendingRecovery == nil,
+              forAccountChange ? hasUnsavedChanges : hasUnkeptChanges else { return nil }
+        let ids = backupTabs?() ?? []
+        if !ids.isEmpty { savedTabIDs = ids }
+        let base = backing.lastSavedContents
+        let draft = SessionBackup(
+            id: id, revision: mutationRevision, text: latestTextSnapshot(), logicalPath: logicalPath,
+            origin: origin, fingerprint: recoveryBase?.fingerprint ?? base.text.fingerprint,
+            legacyEncoding: recoveryBase?.legacyEncoding ?? base.legacyEncodingName,
+            detached: isDetached || isMovingExternally, tabIDs: savedTabIDs
+        )
+        backupRequested = true
+        return backups.write(draft, reporting: !forAccountChange)
+    }
+
+    func retireBackup(through version: Int) {
+        backupTimer?.cancel()
+        recoveryBase = nil
+        guard backupRequested else { return }
+        backupRequested = false
+        backups?.remove(id, through: version)
+    }
+
+    // 冲突、只读稿再次退出时保留原指纹和编码，不能把外部版本或空文稿当成本机基线。
+    @ObservationIgnored private var recoveryBase: SessionBackup?
+
+    private func finishRecovery(_ draft: SessionBackup) {
+        pendingRecovery = nil
+        savedTabIDs = draft.tabIDs
+        mutationRevision = draft.revision
+        backupRequested = true
+        let current = currentOrigin?()
+        var decision: SessionBackup.Recovery = .readOnly
+        if isLoaded, !isDetached, !isMovingExternally, draft.origin.sameLocation(current) {
+            decision = draft.recovery(fingerprint: backing.lastSavedContents.text.fingerprint)
+            if decision == .resume && !draft.origin.matches(current) { decision = .readOnly }
+        }
+        if decision == .alreadySaved {
+            refreshFileIdentity()
+            retireBackup(through: draft.revision)
+        } else {
+            if decision == .readOnly { detach(.deletedRemotely) }
+            if decision == .conflict { hasExternalConflict = true }
+            if decision == .readOnly || decision == .conflict { recoveryBase = draft }
+            activeText = draft.text
+            recoveredChanges = true
+            requiresUTF8Conversion = false
+            legacyEncodingName = nil
+            loadError = nil
+            failedDueToICloudDownload = false
+            isLoaded = true
+            showsRecoveryNotice = true
+            if !isDetached && !hasExternalConflict {
+                backing.noteUserEdit()
+                scheduleAutosave()
+            }
+        }
+        loadEditors(activeText, snapshot: pendingSnapshot)
+        textRevision += 1
+    }
+
     public var currentText: String {
         isLoaded ? latestTextSnapshot() : backing.text
     }
@@ -237,12 +338,18 @@ open class DocumentSessionCore {
     /// 和原件断开：永久锁死写盘、停掉排着的自动保存，保留横幅与「另存副本」（见 `detachment`）。
     /// 已经断开的不改原因，先到的为准。
     public func detach(_ reason: Detachment) {
+        detach(reason, backupImmediately: true)
+    }
+
+    func detach(_ reason: Detachment, backupImmediately: Bool) {
         guard detachment == nil else { return }
         backing.lockWritesPermanently()
         detachment = reason
         autosaveTask?.cancel()
         onDetach?(self)
         finishExternalMove()
+        // 断开时的提前补写可能失败，原定的一秒备份仍要执行。
+        if backupImmediately { backUpNow() }
     }
 
     /// 远端或外部把文稿删除、移出工作区时调用。
@@ -263,7 +370,10 @@ open class DocumentSessionCore {
     /// 不等下一次输入、切后台或关页（转为UTF-8这种字没变的改动也一样，见 `MarkdownDocument.confirmMove`）。
     private func resumeSavingAfterMove(_ sequence: UInt64) {
         backing.confirmMove(sequence)
-        if isLoaded, hasPendingChanges { scheduleAutosave() }
+        if isLoaded, hasPendingChanges {
+            backUpNow()
+            scheduleAutosave()
+        }
     }
 
     public var canEdit: Bool {
@@ -301,11 +411,17 @@ open class DocumentSessionCore {
     }
 
     private func openDocument(snapshot: SavedViewportSnapshot?) async {
-        defer { openingTask = nil }
+        defer {
+            openingTask = nil
+            if let recovery = pendingRecovery, !isClosed {
+                finishRecovery(recovery)
+            }
+        }
         pendingSnapshot = snapshot
         loadError = nil
         failedDueToICloudDownload = false
 
+        if pendingRecovery != nil && isDetached { return }
         if let task = downloadBeforeOpening() {
             isDownloadingFromICloud = true
             downloadTask = task
@@ -337,7 +453,10 @@ open class DocumentSessionCore {
             legacyEncodingName = backing.detectedLegacyEncodingName
             requiresUTF8Conversion = backing.isLossyOrLegacy
 
-            loadEditors(loaded, snapshot: snapshot)
+            if pendingRecovery == nil {
+                refreshFileIdentity()
+                loadEditors(loaded, snapshot: snapshot)
+            }
             isLoaded = true
             loadError = nil
             failedDueToICloudDownload = false
@@ -361,6 +480,7 @@ open class DocumentSessionCore {
         requiresUTF8Conversion = false
         legacyEncodingName = nil
         backing.noteUserEdit()
+        scheduleBackup()
         textRevision += 1
     }
 
@@ -428,6 +548,19 @@ open class DocumentSessionCore {
     /// 那样会把这期间别处的修改时间一起当成已知的。
     private func noteDocumentDidSave() {
         lastSaveError = nil
+        let saved = backing.lastSavedContents.text
+        if !isClosed, !isDetached, let version = saved.revision, version > lastRecordedSave {
+            lastRecordedSave = version
+            recoveryBase = nil
+            recoveredChanges = false
+            refreshFileIdentity()
+            if version == mutationRevision, DocumentSaveSnapshot.sameText(saved.editorText, latestTextSnapshot()) {
+                retireBackup(through: version)
+            } else if version < mutationRevision {
+                // 较早的写入刚刚落盘，新稿要以这版原件为基线。替换失败仍能从旧备份进入冲突。
+                backUpNow()
+            }
+        }
         if let written = backing.lastWrittenModificationDate {
             knownDiskModificationDate = written
         }
@@ -436,7 +569,7 @@ open class DocumentSessionCore {
     /// 编辑器里的文字和上次存进磁盘的不一样，或者 UIDocument 标着有改动。不看会话载入完没有，所以只在这个文件里用：
     /// 别处一律问 `hasUnsavedChanges`，免得文稿还没打开就被当成有改动（修复重构计划 1B）。
     private var hasPendingChanges: Bool {
-        backing.lastSavedContents.text.hasUnsavedChanges(
+        recoveredChanges || backing.lastSavedContents.text.hasUnsavedChanges(
             in: latestTextSnapshot(), documentIsDirty: backing.hasUnsavedChanges || backing.hasEditDeferredByMove
         )
     }
@@ -525,6 +658,7 @@ open class DocumentSessionCore {
             reportSaveError()
             return false
         }
+        backupTimer?.cancel()
         isClosed = true
         backing.isWriteBlocked = true
         finishExternalMove()
@@ -536,6 +670,7 @@ open class DocumentSessionCore {
     public func discardAndCloseDocument() async {
         if let closingTask { _ = await closingTask.value }
         guard !isClosed else { return }
+        backupTimer?.cancel()
         isClosed = true
         finishExternalMove()
         downloadTask?.cancel()
@@ -697,6 +832,7 @@ open class DocumentSessionCore {
     public func finishConflictResolutionAdoptingDisk(fallback: DecodedDocumentText, modDate: Date?) async {
         let reread = await revertCapturingContents()
         guard !isClosed, !isDetached else { return }
+        retireBackup(through: mutationRevision)
         applyReloadedContents(reread ?? fallback)
         noteKnownDiskModificationDate(modDate)
         refreshRemainingConflictStateAfterResolution()
@@ -719,6 +855,7 @@ open class DocumentSessionCore {
         replaceInEditors(newText)
         backing.noteUserEdit()
         textRevision += 1
+        scheduleBackup()
         scheduleAutosave()
     }
 
@@ -729,6 +866,7 @@ open class DocumentSessionCore {
         activeText = latest
         backing.noteUserEdit()
         synchronizeEditors()
+        scheduleBackup()
         debounceTask?.cancel()
         debounceTask = clock.schedule(afterMilliseconds: 260) { [weak self] in
             self?.textRevision += 1
@@ -783,7 +921,9 @@ open class DocumentSessionCore {
     /// 编辑器里没保存的输入会被它盖掉，调之前必须已经判定过可以换（`DiskReloadResult.reloaded`，或用户在冲突处理里选了这一版）。
     private func applyReloadedContents(_ decoded: DecodedDocumentText) {
         let changed = !DocumentSaveSnapshot.sameText(decoded.text, latestTextSnapshot())
+        recoveredChanges = false
         backing.acceptDiskContents(decoded)
+        refreshFileIdentity()
         backing.clearChanges()
         activeText = decoded.text
         legacyEncodingName = decoded.legacyEncodingName
@@ -809,19 +949,22 @@ open class DocumentSessionCore {
 
     // MARK: - 另存副本
 
-    /// 把编辑器里现在的文字另存进 `folder`，返回存下的文件名，失败返回 nil。横幅和补救框上的「另存副本」、
-    /// 换 Apple 账号时都用它。存下了就记下另存的是哪些字（`latestCopy`）：和原件断开了的会话，
+    /// 把编辑器里现在的文字另存进 `folder`，返回存下的文件名，失败返回 nil。横幅和补救框上的「另存副本」都用它。
+    /// 存下了就记下另存的是哪些字（`latestCopy`）：和原件断开了的会话，
     /// 字没再变就算改动已经留下了（`hasUnkeptChanges`）。只记字，不动 UIDocument 的改动标记，不排自动保存。
     public func saveCopyOfCurrentText(into folder: URL) async -> String? {
         let rawStem = fileURL.deletingPathExtension().lastPathComponent
         let ext = fileURL.pathExtension.isEmpty ? "" : ".\(fileURL.pathExtension)"
         let stamp = FileNameTimestamp.compact(clock.now)
-        let copy = DocumentSaveSnapshot(editorText: currentText, isMarkdown: isMarkdown)
+        let copy = DocumentSaveSnapshot(editorText: currentText, isMarkdown: isMarkdown, revision: mutationRevision)
         let data = Data(copy.diskText.utf8)
         let base = BackupFileName.unsavedCopy(stem: rawStem, stamp: stamp, ext: ext)
         let savedName = try? await files.writeCopy(data, in: folder, base: base, ext: ext, createDirectory: true)
         // 副本里是开头那一刻的字：另存期间字又变了的话，后来的那些不在副本里，照样算没留下
-        if savedName != nil { latestCopy = copy }
+        if savedName != nil {
+            latestCopy = copy
+            if isDetached, mutationRevision == copy.revision, !hasUnkeptChanges { retireBackup(through: mutationRevision) }
+        }
         return savedName
     }
 }

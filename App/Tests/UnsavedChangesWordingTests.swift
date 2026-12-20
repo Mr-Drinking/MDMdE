@@ -8,7 +8,7 @@ import XCTest
 
 /// 更改写不回原文件时的界面文字，逐字钉住（修复重构计划 3E-6，作者 2026-12-17 早上定的用词）：关标签页、切走文稿时的补救框
 /// （`UnsavedCloseWording`，四种原因），文稿页上和原件断开、有冲突的横幅（`DocumentBannerWording`），换 Apple 账号时的提示
-/// （`SharedAppStore.accountChangeCopyNotice`）。
+/// （`SharedAppStore.accountChangeNotice`）。
 ///
 /// iCloud 不可用时锁住的那一种，标题只在 App 此刻的 iCloud 状态是不可用（`.unavailable`）时才带「iCloud不可用，」：
 /// App 的 iCloud 状态（`ICloudAvailabilityState`）五种逐一看过。别的文字不随 iCloud 状态变。
@@ -88,11 +88,11 @@ final class UnsavedChangesWordingTests: XCTestCase {
         XCTAssertFalse(wording.leaveDiscardsChanges)
     }
 
-    /// 原件已在别处被删除（或移出了工作区）：标题不变。
+    /// 原件被删除、移走或恢复时无法确认。
     func testAlertForDeletedOriginal() {
         let wording = alertIgnoringICloudState(.deletedRemotely)
-        XCTAssertEqual(wording.title, "“年度计划.md”已在别处被删除")
-        XCTAssertEqual(wording.message, "更改无法写回已删除的原文件。可以将副本另存到“斟酌笔记”。")
+        XCTAssertEqual(wording.title, "“年度计划.md”的原文件不可用")
+        XCTAssertEqual(wording.message, "更改无法写回原文件。可以将副本另存到“斟酌笔记”。")
         XCTAssertEqual(wording.keepCopyButton, "另存副本")
         XCTAssertEqual(wording.leaveButton, "放弃更改")
         XCTAssertTrue(wording.leaveDiscardsChanges)
@@ -126,11 +126,11 @@ final class UnsavedChangesWordingTests: XCTestCase {
 
     // MARK: - 横幅
 
-    /// 已在别处被删除：标题不变。
+    /// 原文件不可用时保留另存入口。
     func testBannerForDeletedOriginal() {
         let wording = bannerIgnoringICloudState(.deletedRemotely)
-        XCTAssertEqual(wording.title, "这篇文稿已在别处被删除")
-        XCTAssertEqual(wording.message, "自动保存已暂停，更改不会写回已删除的文件。可以另存副本，或关闭标签页。")
+        XCTAssertEqual(wording.title, "原文件不可用")
+        XCTAssertEqual(wording.message, "更改不会写回原文件。请另存副本，或关闭标签页放弃更改。")
     }
 
     /// iCloud 不可用时锁住的：标题和补救框同一条规则，说明不变。
@@ -160,29 +160,18 @@ final class UnsavedChangesWordingTests: XCTestCase {
 
     // MARK: - 换 Apple 账号
 
-    /// 换 Apple 账号、旧账号的文稿里有未保存的更改时的提示（修复重构计划 3E-6 第 1 件）：全都另存了，标题「已另存未保存的更改」；
-    /// 有没能另存的（全都没能另存也一样），标题「无法另存全部更改」。说明不变。
     func testAccountChangeNotice() {
-        let first = DocumentSessionPool.UnsavedCopyResult(path: "iCloud:笔记/甲.md", copyName: "甲 (未保存的更改 20261217-080000).md")
-        let second = DocumentSessionPool.UnsavedCopyResult(path: "iCloud:笔记/乙.md", copyName: "乙 (未保存的更改 20261217-080000).md")
-        let failed = DocumentSessionPool.UnsavedCopyResult(path: "iCloud:丙.md", copyName: nil)
-
-        let allSaved = SharedAppStore.accountChangeCopyNotice([first, second], copyLocation: "斟酌笔记")
-        XCTAssertEqual(allSaved.title, "已另存未保存的更改")
-        XCTAssertEqual(
-            allSaved.message,
-            "检测到Apple账号已切换，原账号iCloud中的文稿已关闭。“甲.md”“乙.md”的更改已另存到“斟酌笔记”。"
-        )
-
-        let someFailed = SharedAppStore.accountChangeCopyNotice([first, second, failed], copyLocation: "斟酌笔记")
-        XCTAssertEqual(someFailed.title, "无法另存全部更改")
-        XCTAssertEqual(
-            someFailed.message,
-            "检测到Apple账号已切换，原账号iCloud中的文稿已关闭。“甲.md”“乙.md”的更改已另存到“斟酌笔记”。“丙.md”的更改无法另存，已丢失。"
-        )
-
-        let allFailed = SharedAppStore.accountChangeCopyNotice([failed], copyLocation: "本地工作区")
-        XCTAssertEqual(allFailed.title, "无法另存全部更改")
-        XCTAssertEqual(allFailed.message, "检测到Apple账号已切换，原账号iCloud中的文稿已关闭。“丙.md”的更改无法另存，已丢失。")
+        let first = DocumentSessionPool.AccountBackup(id: UUID(), path: "iCloud:笔记/甲.md", saved: true)
+        let second = DocumentSessionPool.AccountBackup(id: UUID(), path: "iCloud:笔记/乙.md", saved: true)
+        let failed = DocumentSessionPool.AccountBackup(id: UUID(), path: "iCloud:丙.md", saved: false)
+        let saved = SharedAppStore.accountChangeNotice([first, second])
+        XCTAssertEqual(saved.title, "Apple账号已切换")
+        XCTAssertEqual(saved.message, "“甲.md”“乙.md”的更改已备份到本机。下次打开斟酌时将恢复这些更改。")
+        let partial = SharedAppStore.accountChangeNotice([first, second, failed])
+        XCTAssertEqual(partial.title, "部分更改无法备份")
+        XCTAssertEqual(partial.message, saved.message + "“丙.md”仍然打开，请在退出前另存副本。")
+        let failure = SharedAppStore.accountChangeNotice([failed])
+        XCTAssertEqual(failure.title, "部分更改无法备份")
+        XCTAssertEqual(failure.message, "Apple账号已切换。“丙.md”仍然打开，请在退出前另存副本。")
     }
 }

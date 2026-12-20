@@ -310,6 +310,13 @@ final class ICloudSyncService {
         refreshContainer(reportUnchanged: changed)
     }
 
+    /// 恢复备份须同时认得当前账号和已连接的账号，不能仅凭上次存下的标识。
+    var connectedAccount: Data? {
+        let live = identityTokenProvider()
+        guard live.token != nil, live.isEqual(to: lastIdentityToken) else { return nil }
+        return defaults.data(forKey: Self.lastIdentityTokenDefaultsKey)
+    }
+
     private func persistIdentityToken(_ box: IdentityTokenBox) {
         if let token = box.token,
            let data = try? NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true)

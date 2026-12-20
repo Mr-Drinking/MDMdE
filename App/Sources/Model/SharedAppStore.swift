@@ -229,7 +229,10 @@ final class SharedAppStore {
         weak var value: WindowModel?
     }
     @ObservationIgnored private var windows: [UUID: WeakWindow] = [:]
-    @ObservationIgnored private var recoveringDrafts: Set<SessionID> = []
+    @ObservationIgnored var backupGeneration = UUID()
+    var waitingBackups: [SessionBackup] = []
+    @ObservationIgnored var backupNotices: [PendingErrorAlert] = []
+    var scanningBackups = false
     @ObservationIgnored private var draftsWaitingForWindow: Set<SessionID> = []
     @ObservationIgnored private var isRescanningAsync = false
     @ObservationIgnored private var needsRescanAsync = false
@@ -270,7 +273,8 @@ final class SharedAppStore {
         store: WorkspaceStore? = nil,
         defaults: UserDefaults = .standard,
         iCloudSync: ICloudSyncService? = nil,
-        preferencesSync: CloudPreferencesSync? = nil
+        preferencesSync: CloudPreferencesSync? = nil,
+        backupDirectory: URL? = nil
     ) {
         self.defaults = defaults
         let isDefaultProductionSetup = (store == nil && iCloudSync == nil && preferencesSync == nil)
@@ -281,7 +285,8 @@ final class SharedAppStore {
         )
         self.store = resolvedStore
         self.documentTitleCloudState = resolvedStore.iCloudState
-        self.sessions = DocumentSessionPool(store: resolvedStore)
+        let folder = backupDirectory ?? (isDefaultProductionSetup ? URL.applicationSupportDirectory.appending(path: "Backups") : nil)
+        self.sessions = DocumentSessionPool(store: resolvedStore, backups: folder.map { SessionBackups(storage: BackupDirectory($0)) })
         let resolvedICloudSync = iCloudSync ?? (isDefaultProductionSetup ? ICloudSyncService(defaults: defaults) : nil)
         let resolvedPrefSync = preferencesSync ?? (isDefaultProductionSetup ? CloudPreferencesSync(defaults: defaults) : nil)
         self.iCloudSync = resolvedICloudSync
@@ -358,6 +363,7 @@ final class SharedAppStore {
         sessions.settleExternalMove = { [weak self] move in
             await self?.handleExternalDocumentMove(move)
         }
+        if let folder { configureBackups(in: folder) }
         wireCloudServices()
 
         notificationObservers.append(NotificationCenter.default.addObserver(
@@ -446,6 +452,9 @@ final class SharedAppStore {
         iCloudSync?.onStateChanged = { [weak self] state in
             guard let self else { return }
             self.invalidateDefaultFolderQuestion()
+            if let old = self.store.iCloudDocumentsDirectoryURL, old != state.documentsURL {
+                self.advanceBackupGeneration()
+            }
             let generation = self.store.beginICloudImportTransition()
             let identityFence = self.sessions.iCloudAccountFence
             let previous = self.iCloudStateTask
@@ -456,12 +465,14 @@ final class SharedAppStore {
                 if !state.isLoading, let identityFence, self.store.isCurrentICloudImportGeneration(generation) {
                     self.sessions.finishICloudAccountTransition(identityFence)
                 }
+                if self.store.isCurrentICloudImportGeneration(generation) { self.restoreWaitingBackups() }
             }
         }
         iCloudSync?.onIdentityDidChange = { [weak self] in
             guard let self else { return }
             self.invalidateDefaultFolderQuestion()
             self.documentTitleCloudState = .loading
+            self.advanceBackupGeneration()
             // 认得出新账号、和记下的不一样就是换了号：同步关掉、清基线，旧账号的 iCloud 收藏从本机去掉，不往云端写。
             // 认不出（没登录、iCloud 云盘关着）不算换号，收藏留着；合并前同步对象照样核对云端标记（决定第六节第 6、11 条）
             if let preferencesSync = self.preferencesSync {
@@ -617,38 +628,16 @@ final class SharedAppStore {
             + store.rootLooseFiles(in: .iCloud)
         let activeICloudSessions = sessions.allSessionPaths().filter { WorkspacePath.isICloudContainerPath($0) }
         let pathsToClose = Array(Set(iCloudRoots + activeICloudSessions))
-        // 旧账号的会话留不住：留在池里会按同一个逻辑路径借给新账号的文件。有没存改动的先在本机另存一份再放弃，
-        // 不按原路径写盘（换号以后容器在本机的路径可能还是同一个）；没有改动的照旧关掉（修复重构计划 3E-6 第 1 件）。
-        // 和原件断开以后已经另存过副本、字没再变的不再另存一份，直接放弃（3E-6 补）
-        let destination = store.localCopyDestination
-        let copies = await sessions.forceCloseOrDiscard(rescue, keepingUnsavedCopiesIn: destination.folder)
-        for win in registeredWindows { win.cleanupClosedSessionTabs(rescue.ids) }
+        let results = await sessions.closeAfterAccountChange(rescue)
+        let closed = rescue.ids.filter { sessions.session(id: $0) == nil }
+        for win in registeredWindows { win.cleanupClosedSessionTabs(closed) }
         clearLocalICloudContainerReferences(roots: pathsToClose)
-        guard !copies.isEmpty else { return }
-        // 另存的那几份马上出现在本地工作区里
-        await store.rescanAllWorkspacesAsync()
-        let notice = Self.accountChangeCopyNotice(copies, copyLocation: destination.name)
-        activeWindowForIncomingURL()?.showError(title: notice.title, message: notice.message)
-    }
-
-    /// 换了 Apple 账号、旧账号的文稿里有没存的改动时提示一次（修复重构计划 3E-6 第 1 件）：
-    /// 哪几篇另存到了本地，哪几篇没能另存。
-    static func accountChangeCopyNotice(
-        _ copies: [DocumentSessionPool.UnsavedCopyResult], copyLocation: String
-    ) -> (title: String, message: String) {
-        func quotedNames(_ results: [DocumentSessionPool.UnsavedCopyResult]) -> String {
-            results.map { "“\(WorkspacePath.name(of: $0.path))”" }.joined()
+        guard !results.isEmpty else { return }
+        for result in results where !result.saved && !isShowingDraft(result.id) {
+            draftsWaitingForWindow.insert(result.id)
         }
-        let saved = copies.filter { $0.copyName != nil }
-        let failed = copies.filter { $0.copyName == nil }
-        var message = "检测到Apple账号已切换，原账号iCloud中的文稿已关闭。"
-        if !saved.isEmpty {
-            message += "\(quotedNames(saved))的更改已另存到“\(copyLocation)”。"
-        }
-        if !failed.isEmpty {
-            message += "\(quotedNames(failed))的更改无法另存，已丢失。"
-        }
-        return (failed.isEmpty ? "已另存未保存的更改" : "无法另存全部更改", message)
+        if let win = backupWindow { restoreUncopiedDrafts(in: win) }
+        enqueueBackupNotice(Self.accountChangeNotice(results))
     }
 
     /// iCloud 用不了了（状态落定，不是可用）：标签页上开着、有没存改动的云端文稿先和原件断开（修复重构计划 3E-6 第 1 件），
@@ -978,20 +967,24 @@ final class SharedAppStore {
     }
 
     func unregisterWindow(_ id: UUID) {
-        let closingWindow = windows.removeValue(forKey: id)?.value
+        let closingWindow = windows[id]?.value
         let wasPrimary = closingWindow?.isPrimaryTabPersistence == true
         let leaving = closingWindow.map { win in
             Set(win.tabs.compactMap { win.existingSession(for: $0)?.id })
         } ?? []
+        // 先取编辑器全文和原标签页ID，再拆窗口。写盘不等工作区的协调器。
+        for id in leaving { sessions.session(id: id)?.backUpNow() }
+        windows.removeValue(forKey: id)
         sessions.snapshotAllAndPersist()
         sessions.releaseControllers(forClosedWindow: id)
         if wasPrimary, let successor = registeredWindows.first {
             successor.promoteToPrimaryTabPersistence()
         }
-        for id in leaving where sessions.detachedDraftNeedingCopy(id) != nil && !isShowingDraft(id) {
-            guard recoveringDrafts.insert(id).inserted else { continue }
-            Task { await recoverDraftAfterDisconnect(id) }
+        for id in leaving where sessions.detachedDraft(id) != nil && !isShowingDraft(id) {
+            draftsWaitingForWindow.insert(id)
         }
+        if let win = backupWindow { restoreUncopiedDrafts(in: win) }
+        deliverBackupNotice()
         pruneAllUnusedSessions()
     }
 
@@ -999,36 +992,13 @@ final class SharedAppStore {
         registeredWindows.contains { win in win.tabs.contains { win.existingSession(for: $0)?.id == id } }
     }
 
-    /// 系统断开场景时已经不能在原窗口询问。先写本地，落盘失败或写入期间又有输入就保留原会话和入口。
-    private func recoverDraftAfterDisconnect(_ id: SessionID) async {
-        defer {
-            recoveringDrafts.remove(id)
-            pruneAllUnusedSessions()
-        }
-        let destination = store.localCopyDestination
-        let needsWindow = await sessions.recoverDraftAfterDisconnect(
-            id, into: destination.folder, isShowing: { isShowingDraft(id) }
-        ) { name in
-            await store.rescanAllWorkspacesAsync()
-            activeWindowForIncomingURL()?.showToast("已将“\(name)”保存到“\(destination.name)”。")
-        }
-        guard needsWindow else { return }
-        draftsWaitingForWindow.insert(id)
-        if let win = activeWindowForIncomingURL() { restoreUncopiedDrafts(in: win) }
-    }
-
-    /// 在恢复历史标签页之后再打开，避免被恢复的页面覆盖。只按会话找，旧路径可能已被别的文件占用。
+    /// 同一进程内优先把原会话交给仍在的窗口，或下一个注册的窗口。
     func restoreUncopiedDrafts(in win: WindowModel) {
-        var opened = false
         for id in draftsWaitingForWindow {
-            guard let draft = sessions.detachedDraftNeedingCopy(id), !isShowingDraft(id) else { continue }
+            guard let draft = sessions.detachedDraft(id), !isShowingDraft(id) else { continue }
             win.openBlockingDocument(draft.logicalPath, sessionID: id)
-            opened = true
         }
         draftsWaitingForWindow.removeAll()
-        if opened {
-            win.showError(title: "无法另存全部更改", message: "已重新打开未能完整保存的文稿，请检查可用空间后另存副本。")
-        }
     }
 
     func activeWindowForIncomingURL() -> WindowModel? {
@@ -1066,6 +1036,7 @@ final class SharedAppStore {
     }
 
     func flushAllSessionsWithBackgroundTask() {
+        sessions.backUpAll()
         for win in registeredWindows {
             win.saveTabs()
         }
@@ -1079,6 +1050,7 @@ final class SharedAppStore {
         Task { @MainActor [weak self] in
             if let self {
                 await self.sessions.flushAllSaves()
+                await self.sessions.backups?.drain()
             }
             if bgTaskID != .invalid {
                 UIApplication.shared.endBackgroundTask(bgTaskID)

@@ -12,7 +12,7 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
     private let store: WorkspaceStore?
     private static let snapshotsKey = "mdmde_viewportSnapshots_v1"
 
-    init(store: WorkspaceStore? = nil) {
+    init(store: WorkspaceStore? = nil, backups: SessionBackups? = nil) {
         self.store = store
         let defaults = store?.defaults ?? .standard
         let key = Self.snapshotsKey
@@ -34,11 +34,12 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
                 if snapshots != decoded { save(snapshots) }
             }
         }
-        super.init(workspace: store, files: store?.sessionFiles ?? CoordinatedSessionFiles(), snapshots: snapshots, persist: save)
+        super.init(workspace: store, files: store?.sessionFiles ?? CoordinatedSessionFiles(), backups: backups, snapshots: snapshots, persist: save)
     }
 
     func session(
         for path: String,
+        restoring draft: SessionBackup? = nil,
         windowID: UUID? = nil,
         fileURL: URL,
         preferences: EditorPreferences,
@@ -60,11 +61,9 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
                 )
             }
         }
-        return obtain(path: path, fileURL: fileURL, reuse: { existing in
-            existing.updatePreferences(preferences)
-            register(existing)
-        }) {
+        func create() -> DocumentSession {
             let created = DocumentSession(
+                id: draft?.id ?? SessionID(),
                 logicalPath: path,
                 fileURL: fileURL,
                 placeholderURL: store?.placeholderURL(for: path),
@@ -94,6 +93,11 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
             register(created)
             return created
         }
+        if let draft { return restore(draft, at: store?.url(for: path), create: create) }
+        return obtain(path: path, fileURL: fileURL, reuse: { existing in
+            existing.updatePreferences(preferences)
+            register(existing)
+        }, create: create)
     }
 
     func updatePreferences(_ preferences: EditorPreferences) {

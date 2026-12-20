@@ -18,7 +18,13 @@ final class SessionTimingTests: XCTestCase {
 
         init(files: MemoryFileSystem = MemoryFileSystem()) { self.files = files }
 
-        lazy var pool = SessionPool<DocumentSessionCore>(workspace: files, files: files)
+        let disk = MemoryBackups()
+        lazy var backups = SessionBackups(storage: disk)
+        lazy var pool: SessionPool<DocumentSessionCore> = {
+            let pool = SessionPool<DocumentSessionCore>(workspace: files, files: files, backups: backups)
+            pool.backupOrigin = { _, url in BackupOrigin(url: url, fileID: url.path) }
+            return pool
+        }()
 
         func open(_ name: String, cloud: Bool = false, text: String = "原文\n") async throws -> DocumentSessionCore {
             let path = (cloud ? "iCloud:" : "") + name + ".md"
@@ -34,7 +40,7 @@ final class SessionTimingTests: XCTestCase {
         }
     }
 
-    // 审查01：第一份副本仍在等协调，第二篇的自动保存时间已到。
+    // 审查01：旧账号清理还在等待时，第二篇的自动保存时间已到。
     func testReviewTwoDirty() async throws {
         let w = World()
         let a = try await w.open("甲", cloud: true)
@@ -42,22 +48,23 @@ final class SessionTimingTests: XCTestCase {
         let local = try await w.open("本地")
         local.applyExternalBatchReplacement("本地的输入")
         for draft in [a, b] { draft.applyExternalBatchReplacement(draft.logicalPath) }
-        let barrier = w.files.suspendCoordination()
         let rescue = w.pool.beginICloudAccountTransition(oldRoot: URL(fileURLWithPath: "/cloud"))
         let fence = try XCTUnwrap(w.pool.iCloudAccountFence)
         XCTAssertTrue([a, b].allSatisfy { $0.isDetached && $0.backing.isWriteBlocked })
         XCTAssertFalse(local.isDetached)
-        let task = try await barrier.start { await w.pool.forceCloseOrDiscard(rescue, keepingUnsavedCopiesIn: self.copies) }
         await w.files.clock.advance(by: 2400)
         XCTAssertEqual(w.files.text(at: local.fileURL), "本地的输入\n")
         XCTAssertFalse(a.isClosed || b.isClosed)
-        barrier.release()
-        let results = try await task.value
+        let results = await w.pool.closeAfterAccountChange(rescue)
+        XCTAssertTrue(w.files.copies.isEmpty)
         XCTAssertEqual(results.map(\.path), [a.logicalPath, b.logicalPath].sorted())
         for draft in [a, b] {
             let result = try XCTUnwrap(results.first { $0.path == draft.logicalPath })
-            let copy = copies.appendingPathComponent(try XCTUnwrap(result.copyName))
-            XCTAssertEqual(w.files.text(at: copy), draft.logicalPath + "\n")
+            XCTAssertTrue(result.saved)
+            let backup = try XCTUnwrap(w.disk.drafts[draft.id])
+            let reopened = try await SessionBackupTests.Device().restart(backup, at: draft.fileURL)
+            XCTAssertTrue(reopened.isDetached)
+            XCTAssertEqual(reopened.currentText, draft.logicalPath)
             XCTAssertEqual(w.files.text(at: draft.fileURL), "原文\n")
             XCTAssertNil(w.pool.session(id: draft.id))
         }
@@ -66,32 +73,27 @@ final class SessionTimingTests: XCTestCase {
         XCTAssertTrue(w.pool.isBusy(a.logicalPath))
     }
 
-    // 审查02：最后一个窗口消失，另存失败仍能找回原稿。另一个窗口在显示它时不抢救。
+    // 审查02：没有最后一个窗口也不能自动生成副本或丢掉原稿。
     func testReviewUnregister() async throws {
         let w = World()
         let draft = try await w.open("甲", cloud: true)
         draft.applyExternalBatchReplacement("留住我")
+        w.disk.failure = .noSpace
         w.pool.detachUnsavedSessions([draft.id], because: .iCloudUnavailable)
-        var visible = true
-        func recover() async -> Bool {
-            await w.pool.recoverDraftAfterDisconnect(draft.id, into: copies, isShowing: { visible }, didSave: { _ in })
-        }
-        let skipped = await recover()
-        XCTAssertFalse(skipped)
-        XCTAssertTrue(w.files.copies.isEmpty)
-        visible = false
-        w.files.writeFailure = .noSpace
-        let needsWindow = await recover()
-        XCTAssertTrue(needsWindow)
-        XCTAssertTrue(w.pool.detachedDraftNeedingCopy(draft.id) === draft)
-        w.files.writeFailure = nil
-        let restored = await recover()
-        XCTAssertFalse(restored)
-        XCTAssertNil(w.pool.detachedDraftNeedingCopy(draft.id))
-        XCTAssertEqual(w.files.text(at: try XCTUnwrap(w.files.copies.first)), "留住我\n")
-        XCTAssertEqual(w.files.text(at: draft.fileURL), "原文\n")
+        await w.backups.drain()
+        XCTAssertTrue(w.pool.detachedDraft(draft.id) === draft)
+        XCTAssertNil(w.disk.drafts[draft.id])
+        w.disk.failure = nil
+        w.pool.backUpAll()
+        await w.backups.drain()
         await w.pool.closeUnusedSession(draft.id, isStillUnused: { _ in true })
-        XCTAssertNil(w.pool.session(id: draft.id))
+        XCTAssertTrue(w.pool.detachedDraft(draft.id) === draft)
+        XCTAssertTrue(w.files.copies.isEmpty)
+        let backup = try XCTUnwrap(w.disk.drafts[draft.id])
+        let restored = try await SessionBackupTests.Device().restart(backup, at: nil)
+        XCTAssertTrue(restored.isDetached)
+        XCTAssertEqual(restored.currentText, "留住我")
+        XCTAssertEqual(w.files.text(at: draft.fileURL), "原文\n")
     }
 
     // 审查03：保存甲时，乙从另一窗口的最后引用变成这批要处理的冲突稿。
@@ -283,10 +285,11 @@ extension SessionTimingTests {
         }
         defer { timer.cancel() }
         await w.files.clock.advance(by: 2300)
-        _ = await w.pool.forceCloseOrDiscard(rescue, keepingUnsavedCopiesIn: copies)
+        _ = await w.pool.closeAfterAccountChange(rescue)
+        XCTAssertTrue(w.files.copies.isEmpty)
         XCTAssertEqual(new.favoritePaths, ["新稿.md"])
         XCTAssertEqual(w.files.text(at: draft.fileURL), "原文\n")
-        XCTAssertEqual(w.files.text(at: try XCTUnwrap(w.files.copies.first)), "旧账号的输入\n")
+        XCTAssertEqual(w.disk.drafts[draft.id]?.text, "旧账号的输入")
     }
 
     /// 两个窗口轮流输入、释放或取回引用。每步对照独立记录的编辑器正文、磁盘正文和副本。
@@ -351,12 +354,10 @@ extension SessionTimingTests {
                 default:
                     trace.record(prefix + "注销并检查是否需要恢复")
                     visible[window] = false
-                    let needsCopy = detached && dirty && copied != editor && !visible.contains(true)
-                    let needsWindow = await w.pool.recoverDraftAfterDisconnect(
-                        draft.id, into: copies, isShowing: { visible.contains(true) }, didSave: { _ in }
-                    )
-                    if needsCopy && fault == nil { copied = editor }
-                    if needsWindow != (needsCopy && fault != nil) { violation = "注销丢失恢复入口" }
+                    let needsWindow = detached && dirty && copied != editor && !visible.contains(true)
+                    if !visible.contains(true) { draft.backUpNow() }
+                    let canRestore = w.pool.detachedDraft(draft.id) != nil && !visible.contains(true)
+                    if canRestore != needsWindow || w.files.copies.count != count { violation = "注销丢失恢复入口或自动另存" }
                 }
                 if draft.currentText != editor || w.files.text(at: draft.fileURL) != disk { violation = "正文不符" }
                 if draft.hasUnsavedChanges != dirty || draft.hasUnkeptChanges != (dirty && !(detached && copied == editor)) {

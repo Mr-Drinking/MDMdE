@@ -20,6 +20,7 @@ final class MemoryDocument: SessionDocument {
     var fileModificationDate: Date?
     var lastWrittenModificationDate: Date?
     var lastSavedContents = (text: DocumentSaveSnapshot(loadedText: ""), legacyEncodingName: String?.none)
+    var revisionProvider: (() -> Int)?
     var textProvider: (() -> String)?
     var onExternalReload: ((DecodedDocumentText) -> Void)?
     var onSaveRefused: (() -> Void)?
@@ -85,7 +86,7 @@ final class MemoryDocument: SessionDocument {
         let value = TextNormalizer.decodeUTF8(data)
         return DecodedDocumentText(
             text: value?.text ?? String(decoding: data, as: UTF8.self), report: value?.report ?? NormalizationReport(),
-            legacyEncodingName: value == nil ? "未知" : nil, isLossyOrLegacy: value == nil
+            legacyEncodingName: value == nil ? "未知" : nil, isLossyOrLegacy: value == nil, fingerprint: SessionBackup.digest(data)
         )
     }
 
@@ -93,7 +94,7 @@ final class MemoryDocument: SessionDocument {
         text = decoded.text
         isLossyOrLegacy = decoded.isLossyOrLegacy
         detectedLegacyEncodingName = decoded.legacyEncodingName
-        lastSavedContents = (DocumentSaveSnapshot(loadedText: decoded.text), detectedLegacyEncodingName)
+        lastSavedContents = (DocumentSaveSnapshot(loadedText: decoded.text, fingerprint: decoded.fingerprint), detectedLegacyEncodingName)
         files.noteAdopted(decoded.text, at: fileURL)
     }
 
@@ -107,7 +108,7 @@ final class MemoryDocument: SessionDocument {
 
     func saveOriginal() async -> Bool {
         guard !isOriginalClosed, !isWriteBlocked, let text = textProvider?() else { return false }
-        let copy = DocumentSaveSnapshot(editorText: text, isMarkdown: isMarkdown)
+        let copy = DocumentSaveSnapshot(editorText: text, isMarkdown: isMarkdown, revision: revisionProvider?())
         let revision = edits
         do {
             try await files.replace(Data(copy.diskText.utf8), at: fileURL) { !self.isWriteBlocked && !self.isOriginalClosed }

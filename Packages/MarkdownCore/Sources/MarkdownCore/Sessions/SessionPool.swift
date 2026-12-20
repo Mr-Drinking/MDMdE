@@ -83,15 +83,19 @@ open class SessionPool<Session: DocumentSessionCore> {
     private var maxCachedInactiveSessions: Int { 6 }
     private let store: (any SessionWorkspace)?
     private let files: any SessionFileSystem
+    public let backups: SessionBackups?
+    @ObservationIgnored public var backupOrigin: ((String, URL) -> BackupOrigin?)?
+    @ObservationIgnored public var backupTabIDs: ((SessionID) -> [UUID])?
     private let persist: ([String: SavedViewportSnapshot]) -> Void
     /// 文件操作若赶在移动通知的重扫之前，先走同一条迁移流程，避免关稿吞掉待更新的标签页。
     @ObservationIgnored public var settleExternalMove: ((ExternalDocumentMove) async -> Void)?
 
     public init(
         workspace: (any SessionWorkspace)? = nil, files: any SessionFileSystem,
-        snapshots: [String: SavedViewportSnapshot] = [:],
+        backups: SessionBackups? = nil, snapshots: [String: SavedViewportSnapshot] = [:],
         persist: @escaping ([String: SavedViewportSnapshot]) -> Void = { _ in }
     ) {
+        self.backups = backups
         store = workspace
         self.files = files
         self.snapshots = snapshots
@@ -168,6 +172,34 @@ open class SessionPool<Session: DocumentSessionCore> {
         // 同名工作区已指向另一原件不能复用；只有正在搬离的会话可以让出旧路径。
         if let id = sessionIDByPath[path], sessions[id]?.isMovingExternally != true { return nil }
         let created = create()
+        register(created, path: path)
+        return created
+    }
+
+    /// 已经打开的会话优先。断开的旧稿只进ID表，绝不抢同一路径的新稿。
+    public func restore(_ draft: SessionBackup, at url: URL?, create: () -> Session) -> Session? {
+        guard sessions[draft.id] == nil else { return nil }
+        let path = draft.logicalPath
+        let current = url.flatMap { backupOrigin?(path, $0) }
+        let attach = !draft.detached && draft.origin.sameLocation(current)
+            && !isBusy(path) && sessionIDByPath[path] == nil && existingSession(for: path) == nil
+        let created = create()
+        guard created.id == draft.id, created.logicalPath == path else { return nil }
+        created.pendingRecovery = draft
+        if !attach { created.detach(.deletedRemotely) }
+        register(created, path: path)
+        return created
+    }
+
+    private func register(_ created: Session, path: String) {
+        created.backups = backups
+        created.currentOrigin = { [weak self, weak created] in
+            guard let created else { return nil }
+            return self?.backupOrigin?(created.logicalPath, created.fileURL)
+        }
+        created.backupOrigin = created.pendingRecovery?.origin ?? created.currentOrigin?()
+        let id = created.id
+        created.backupTabs = { [weak self] in self?.backupTabIDs?(id) ?? [] }
         created.onDetach = { [weak self] session in self?.unbind(session) }
         created.canSaveDuringMove = { [weak self] move in
             guard let self, let path = store?.existingLogicalPath(forFileURL: move.newURL, incoming: false),
@@ -175,10 +207,13 @@ open class SessionPool<Session: DocumentSessionCore> {
             return owner.id == move.sessionID && owner.matchesFile(at: move.newURL)
         }
         sessions[created.id] = created
-        sessionIDByPath[path] = created.id
+        if !created.isDetached { sessionIDByPath[path] = created.id }
         touchSessionOrder(created.id)
         created.startOpening(snapshot: snapshots[path])
-        return created
+    }
+
+    public func backUpAll() {
+        for session in sessions.values { session.backUpNow() }
     }
 
     /// 迁移只换路径索引。若通知到达前目标已另开，不放弃任何一方的编辑内容：
@@ -412,24 +447,24 @@ open class SessionPool<Session: DocumentSessionCore> {
         }
     }
 
-    public struct UnsavedCopyResult: Equatable, Sendable {
+    public struct AccountBackup: Sendable {
+        public let id: SessionID
         public let path: String
-        /// 另存失败、改动没保住为 nil。
-        public let copyName: String?
+        public let saved: Bool
 
-        public init(path: String, copyName: String?) {
+        public init(id: SessionID, path: String, saved: Bool) {
+            self.id = id
             self.path = path
-            self.copyName = copyName
+            self.saved = saved
         }
     }
 
     public struct ICloudAccountRescue: Sendable {
         public let ids: Set<SessionID>
-        let copyIDs: Set<SessionID>
+        let writes: [SessionID: (revision: Int, text: String, task: Task<Bool, Never>?)]
     }
 
-    /// 在收到换号通知时同步建屏障、记下哪些文稿需要另存，再永久锁住所有旧账号会话。
-    /// 已经搬进旧容器的会话，即使重扫前仍是本地逻辑路径，也要被纳入。
+    /// 换号通知返回前，先把所有旧原件锁住，再给需要保留的会话排入备份。
     public func beginICloudAccountTransition(oldRoot: URL?) -> ICloudAccountRescue {
         iCloudAccountFence = UUID()
         oldICloudRoot = oldRoot
@@ -439,11 +474,13 @@ open class SessionPool<Session: DocumentSessionCore> {
                 || oldRoot.map { files.isSameOrDescendant(session.fileURL, of: $0) } == true
         }
         let ids = Set(originals.map(\.id))
-        let copyIDs = Set(originals.filter(\.hasUnkeptChanges).map(\.id))
+        let unkept = originals.filter(\.hasUnkeptChanges)
         sessionsInAccountRescue.formUnion(ids)
-        // 锁写前取 copyIDs：已另存一份的文稿在断开前后对此的定义不同。
-        for session in originals { session.detach(.iCloudUnavailable) }
-        return ICloudAccountRescue(ids: ids, copyIDs: copyIDs)
+        for session in originals { session.detach(.iCloudUnavailable, backupImmediately: false) }
+        let writes = Dictionary(uniqueKeysWithValues: unkept.map {
+            ($0.id, ($0.mutationRevision, $0.currentText, $0.backUpNow(forAccountChange: true)))
+        })
+        return ICloudAccountRescue(ids: ids, writes: writes)
     }
 
     /// 保持屏障直到与这次换号相对应的容器索引落定。过期扫描不能替更新的换号解锁。
@@ -453,16 +490,30 @@ open class SessionPool<Session: DocumentSessionCore> {
         iCloudAccountFence = nil
     }
 
-    public func forceCloseOrDiscard(_ rescue: ICloudAccountRescue, keepingUnsavedCopiesIn folder: URL) async -> [UnsavedCopyResult] {
-        var results: [UnsavedCopyResult] = []
+    /// 旧稿已解绑。只关已确认有备份的那一版，备份失败或有新输入的原页仍可另存。
+    public func closeAfterAccountChange(_ rescue: ICloudAccountRescue) async -> [AccountBackup] {
+        var results: [AccountBackup] = []
         defer { sessionsInAccountRescue.subtract(rescue.ids) }
         for id in rescue.ids {
             guard let session = sessions[id] else { continue }
-            if !session.isClosed, rescue.copyIDs.contains(id) || session.hasUnkeptChanges {
-                let copyName = await session.saveCopyOfCurrentText(into: folder)
-                results.append(UnsavedCopyResult(path: session.logicalPath, copyName: copyName))
+            if session.pendingRecovery != nil { await session.waitForOpening() }
+            var write = rescue.writes[id]
+            if write != nil || session.hasUnkeptChanges {
+                func isCurrent() -> Bool {
+                    guard let write else { return false }
+                    return write.revision == session.mutationRevision
+                        && DocumentSaveSnapshot.sameText(write.text, session.currentText)
+                }
+                var confirmed = await write?.task?.value == true
+                // 编辑器的文本可能先于变化通知到达。仅补写一次，再有输入就把活会话留给用户。
+                if !isCurrent() {
+                    write = (session.mutationRevision, session.currentText, session.backUpNow(forAccountChange: true))
+                    confirmed = await write?.task?.value == true
+                }
+                let saved = confirmed && isCurrent()
+                results.append(AccountBackup(id: id, path: session.logicalPath, saved: saved))
+                guard saved else { continue }
             }
-            // 干净旧稿也不走可能触发写盘的保存再关闭入口。
             await session.discardAndCloseDocument()
             removeClosedSession(session)
         }
@@ -475,6 +526,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         if sessionIDByPath[session.logicalPath] == id {
             snapshots.removeValue(forKey: session.logicalPath)
         }
+        session.retireBackup(through: session.mutationRevision)
         await session.discardAndCloseDocument()
         removeClosedSession(session)
     }
@@ -525,7 +577,8 @@ open class SessionPool<Session: DocumentSessionCore> {
               let session = self.sessions[id] else { return }
         if session.isDetached {
             guard !session.hasUnkeptChanges else { return }
-            await self.discardAndRemove(id: id)
+            await session.discardAndCloseDocument()
+            removeClosedSession(session)
         } else {
             if session.isLoaded, self.sessionIDByPath[session.logicalPath] == id {
                 self.snapshots[session.logicalPath] = session.viewportSnapshot()
@@ -561,17 +614,8 @@ open class SessionPool<Session: DocumentSessionCore> {
         return true
     }
 
-    /// 注销窗口后尝试留下断开稿。返回是否仍需在可用窗口重新打开原会话。
-    public func recoverDraftAfterDisconnect(
-        _ id: SessionID, into folder: URL, isShowing: () -> Bool, didSave: (String) async -> Void
-    ) async -> Bool {
-        guard let draft = detachedDraftNeedingCopy(id), !isShowing() else { return false }
-        if let name = await draft.saveCopyOfCurrentText(into: folder) { await didSave(name) }
-        return detachedDraftNeedingCopy(id) != nil && !isShowing()
-    }
-
-    /// 换号已经接手的旧稿，由换号流程统一抢救和提示。
-    public func detachedDraftNeedingCopy(_ id: SessionID) -> Session? {
+    /// 窗口注销不能代替用户放弃。断开的原稿仍可从同进程的其他窗口找回。
+    public func detachedDraft(_ id: SessionID) -> Session? {
         guard !sessionsInAccountRescue.contains(id), let session = sessions[id],
               !session.isClosed, session.isDetached, session.hasUnkeptChanges else { return nil }
         return session

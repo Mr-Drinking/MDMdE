@@ -207,8 +207,7 @@ function repoUrl(pkg) {
   return u;
 }
 
-function readComponent(root, dir) {
-  const abs = path.join(root, dir);
+function readComponent(abs) {
   const pkg = JSON.parse(fs.readFileSync(path.join(abs, 'package.json'), 'utf8'));
   const id = `${pkg.name}@${pkg.version}`;
   const read = readText;
@@ -375,8 +374,10 @@ export function writeThirdPartyNotices(o) {
   const fonts = new Map();
   const embedded = new Map();
   const use = (dir, file) => {
-    if (!byDir.has(dir)) byDir.set(dir, readComponent(o.root, dir));
-    const c = byDir.get(dir);
+    // esbuild会展开软链接，整文件复制则保留原路径。两者按同一实际包目录归并。
+    const realDir = fs.realpathSync(path.resolve(o.root, dir));
+    if (!byDir.has(realDir)) byDir.set(realDir, readComponent(realDir));
+    const c = byDir.get(realDir);
     if (!c.files.includes(file)) c.files.push(file);
     for (const key of glyphFontsOf(c, file)) {
       if (!fonts.has(key)) fonts.set(key, readFont(key));
@@ -393,18 +394,24 @@ export function writeThirdPartyNotices(o) {
     for (const [output, info] of Object.entries(metafile.outputs)) {
       if (output.endsWith('.map')) continue;
       const file = label ? label(output) : path.basename(output);
+      const dirs = new Set();
       for (const [input, { bytesInOutput }] of Object.entries(info.inputs)) {
         // 被摇树摇掉的模块不占产物字节，不算分发
         const dir = bytesInOutput > 0 ? packageDirOf(input) : null;
-        if (dir) use(dir, file);
+        if (dir) dirs.add(dir);
       }
+      for (const dir of dirs) use(dir, file);
     }
   }
   for (const { dir, file } of o.copied || []) use(dir, file);
 
   const comps = [...byDir.values(), ...fonts.values(), ...embedded.values()].sort(compareComponents);
-  fs.writeFileSync(o.outMarkdown, renderMarkdown({ what: o.what, whatEn: o.whatEn, generator: o.generator }, comps));
-  if (o.outJson) fs.writeFileSync(o.outJson, renderJson(o.generator, comps));
+  const markdown = renderMarkdown(o, comps);
+  const json = o.outJson ? renderJson(o.generator, comps) : undefined;
+  const { problems } = checkNoticesText(markdown, json);
+  if (problems.length) throw new Error(`第三方声明校验失败：${problems.join('、')}`);
+  fs.writeFileSync(o.outMarkdown, markdown);
+  if (o.outJson) fs.writeFileSync(o.outJson, json);
   return comps;
 }
 

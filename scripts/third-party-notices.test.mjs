@@ -118,6 +118,35 @@ test('生成声明：npm 包声明成只对字体放行的 OFL-1.1、LPPL-1.3c �
   }
 });
 
+test('生成声明：同一个包的真实路径和软链接共用一项，保留两处用途', (t) => {
+  const root = tempDir(t);
+  const modules = path.join(root, 'shared/node_modules');
+  const pkg = path.join(modules, 'example');
+  fs.mkdirSync(pkg, { recursive: true });
+  fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'example', version: '1.0.0', license: 'MIT' }));
+  fs.writeFileSync(path.join(pkg, 'LICENSE'), 'MIT License');
+  const link = path.join(root, 'node_modules');
+  fs.symlinkSync(modules, link, 'dir');
+
+  const inputs = { 'shared/node_modules/example/index.js': { bytesInOutput: 1 } };
+  const options = {
+    root,
+    bundles: [{ metafile: { outputs: { 'dist/preview.js': { inputs } } } }],
+    copied: [{ dir: 'node_modules/example', file: 'preview.css' }],
+    what: '测试产物', whatEn: 'the test output', generator: 'test',
+    outMarkdown: path.join(root, 'NOTICES.md'),
+  };
+  const components = writeThirdPartyNotices(options);
+  assert.deepEqual(components.map((c) => c.files), [['preview.js', 'preview.css']]);
+
+  // 换成另一份同名同版本的包，不能跳过独立核对或写出重复的组件标识。
+  const original = fs.readFileSync(options.outMarkdown);
+  fs.unlinkSync(link);
+  fs.cpSync(modules, link, { recursive: true });
+  assert.throws(() => writeThirdPartyNotices(options), /example@1\.0\.0 列了两次/);
+  assert.deepEqual(fs.readFileSync(options.outMarkdown), original);
+});
+
 test('生成声明：组件排序不跟着系统语言环境变（丹麦语环境下 aa 照样排在 b 前面）', (t) => {
   const root = tempDir(t);
   for (const name of ['b-pkg', 'aa-pkg']) {

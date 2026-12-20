@@ -27,8 +27,8 @@ enum PreviewSample: String, CaseIterable, Identifiable {
         }
     }
 
-    func text(in dist: URL) throws -> String {
-        try String(contentsOf: dist.appending(path: "samples/\(fileName)"), encoding: .utf8)
+    func text(in samplesRoot: URL) throws -> String {
+        try String(contentsOf: samplesRoot.appending(path: fileName), encoding: .utf8)
     }
 }
 
@@ -359,7 +359,7 @@ final class PreviewBench: NSObject {
     func benchmark(_ sample: PreviewSample, warmRuns: Int = 3) async throws {
         status = "\(sample.title)（\(configurationName)）：载入预览页…"
         let ready = try await freshPage()
-        let text = try sample.text(in: schemeHandler.distRoot)
+        let text = try sample.text(in: schemeHandler.samplesRoot)
         status = "\(sample.title)（\(configurationName)）：首次渲染…"
         let cold = try await render(text)
         var warm: [RenderStats] = []
@@ -373,7 +373,7 @@ final class PreviewBench: NSObject {
 
     func show(_ sample: PreviewSample) async throws {
         try await freshPage()
-        _ = try await render(try sample.text(in: schemeHandler.distRoot))
+        _ = try await render(try sample.text(in: schemeHandler.samplesRoot))
     }
 
     // MARK: - JIT 判断
@@ -651,7 +651,7 @@ final class PreviewBench: NSObject {
     /// 长文渲染并滚到中间，返回页面回传的顶部行号。
     private func prepareForTermination() async throws -> Double {
         try await freshPage()
-        _ = try await render(try PreviewSample.long.text(in: schemeHandler.distRoot), line: 1500.5)
+        _ = try await render(try PreviewSample.long.text(in: schemeHandler.samplesRoot), line: 1500.5)
         try await Task.sleep(for: .milliseconds(300))
         // 程序滚动之后 200 毫秒内页面不回传位置（防止来回同步）；再像用户那样滚一个像素，让页面回传
         _ = try await webView.evaluateJavaScript("window.scrollBy(0, 1); 0", contentWorld: .page)
@@ -712,7 +712,7 @@ final class PreviewBench: NSObject {
     func runScrollSyncTest() async throws {
         status = "滚动同步：准备长文…"
         try await freshPage()
-        _ = try await render(try PreviewSample.long.text(in: schemeHandler.distRoot))
+        _ = try await render(try PreviewSample.long.text(in: schemeHandler.samplesRoot))
         try await Task.sleep(for: .milliseconds(800))
         var report = ScrollSyncReport()
         // 目标行按页面能滚到的最远处折算：视口越高，最后一屏的顶部行号越小

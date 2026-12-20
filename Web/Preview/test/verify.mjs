@@ -3,21 +3,23 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 用无头 WebKit 实测预览页：功能覆盖、HTML/MathJax 安全过滤、内容安全策略、滚动同步精度、长文耗时。
-// 用法：node test/verify.mjs      （先执行 node build.mjs）
+// 用法：node test/verify.mjs（先执行node build.mjs），加--serve只启动本地演示。
 // 需要 Playwright WebKit。结果打印到终端，截图存到系统临时目录（不写入仓库）。
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 
-const require = createRequire(import.meta.url);
-const { webkit } = require('playwright');
-
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 const dist = path.join(root, 'dist');
-const shots = fs.mkdtempSync(path.join(os.tmpdir(), 'mdmde-preview-shots-'));
+const samples = path.resolve(root, '../../samples');
+const demo = path.join(root, 'public/demo.html');
+assert.deepEqual(fs.readdirSync(dist).sort(),
+  ['index.html', 'preview.css', 'preview.js', 'third-party-notices.json', 'vendor'],
+  'dist/只放App运行时需要的文件');
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -28,15 +30,35 @@ const TYPES = {
   '.woff2': 'font/woff2',
   '.png': 'image/png',
 };
+// 演示页与样例只在测试服务器上可用。解码并解析符号链接后再核对目录边界。
+function resolveFile(url) {
+  const pathname = decodeURIComponent(new URL(url, 'http://127.0.0.1').pathname);
+  if (pathname === '/demo.html') return fs.realpathSync(demo) === demo ? demo : null;
+  const sample = pathname.startsWith('/samples/');
+  const base = sample ? samples : dist;
+  const name = sample ? pathname.slice('/samples/'.length) : pathname.slice(1);
+  const file = fs.realpathSync(path.join(base, name));
+  return file.startsWith(base + path.sep) && fs.statSync(file).isFile() ? file : null;
+}
+
 const server = http.createServer((req, res) => {
-  const file = path.join(dist, decodeURIComponent(new URL(req.url, 'http://x').pathname));
-  if (!file.startsWith(dist) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404).end(); return; }
+  let file;
+  try { file = resolveFile(req.url); } catch { res.writeHead(404).end(); return; }
+  if (!file) { res.writeHead(404).end(); return; }
   res.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream' });
-  fs.createReadStream(file).pipe(res);
+  fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
+if (process.argv.includes('--serve')) {
+  console.log(`演示页：${origin}/demo.html（按Ctrl+C结束）`);
+  await once(server, 'close');
+  process.exit(0);
+}
+
+const shots = fs.mkdtempSync(path.join(os.tmpdir(), 'mdmde-preview-shots-'));
+const { webkit } = await import('playwright');
 const browser = await webkit.launch();
 const page = await browser.newPage({ viewport: { width: 900, height: 1100 } });
 const problems = [];
@@ -44,11 +66,13 @@ let phase = '常规';
 page.on('console', (m) => { if (m.type() === 'error') problems.push({ phase, text: m.text() }); });
 page.on('pageerror', (e) => problems.push({ phase, text: String(e) }));
 
+const sample = fs.readFileSync(path.join(samples, 'gfm-kitchen-sink.md'), 'utf8');
+await page.goto(`${origin}/demo.html`);
+await page.waitForFunction(() => document.querySelector('#stats').textContent.length > 0);
+assert.equal(await page.inputValue('#source'), sample, '演示页应载入仓库里的样例并完成预览');
 await page.goto(`${origin}/index.html`);
 await page.waitForFunction(() => !!window.MDPreview);
 await page.evaluate((base) => window.MDPreview.setBase(base), `${origin}/samples/`);
-
-const sample = fs.readFileSync(path.join(dist, 'samples/gfm-kitchen-sink.md'), 'utf8');
 const lines = sample.split('\n');
 const lineOf = (text) => lines.findIndex((l) => l === text);
 const report = { 截图目录: shots };
@@ -279,7 +303,7 @@ assert.equal(page.url(), urlBeforeClick, '点击 <area> 或 SVG <a> 不得触发
 phase = '常规';
 
 // ---- 4. 长文耗时 ----
-const long = fs.readFileSync(path.join(dist, 'samples/long-100k.md'), 'utf8');
+const long = fs.readFileSync(path.join(samples, 'long-100k.md'), 'utf8');
 const runs = [];
 for (let i = 0; i < 3; i++) runs.push((await page.evaluate((t) => window.MDPreview.render(t), long)).htmlMs);
 report.longDoc = { 字符数: long.length, 三次渲染毫秒: runs };

@@ -7,13 +7,13 @@
 // 许可证不在 AGENTS.md 第 5 条的白名单里，或者包里找不到许可证文本，就抛错让构建失败。
 // MathJax 文件里的字形另按原字体的许可证单独列成组件（见 FONTS、GLYPHS_IN）；
 // MathJax 预先构建时打进自己文件里的别的 npm 包也单独列（见 EMBEDDED、EMBEDDED_IN）。
-// 只用 Node 自带的模块，两个实验的构建脚本都能直接 import。
+// 只用 Node 自带的模块，预览和语言服务的构建脚本都能直接 import。
 //
 // 直接运行时离线校验已经生成的声明，不用 node_modules，也不用 esbuild：
 //   node scripts/third-party-notices.mjs --check                        校验仓库里已提交的（DEFAULT_CHECK_TARGETS）
 //   node scripts/third-party-notices.mjs --check 声明.md [声明.json] …   校验指定的文件，JSON 跟在它对应的 Markdown 后面
 // 查的是：格式（按生成规则重新排一遍要一字不差）、许可证白名单、许可证全文不为空、Markdown 和 JSON 一致。
-// 漏了依赖、和产物对不上，要重新构建才查得出来，交给修复重构计划阶段 4 的 build.mjs --check。
+// 漏了依赖、和产物对不上，要重新构建才查得出来，预览页用node Web/Preview/build.mjs --check。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -410,9 +410,9 @@ export function writeThirdPartyNotices(o) {
 
 // MARK: - 离线校验（--check）
 
-// 仓库里已提交的声明，路径相对仓库根目录。阶段 4 把预览页迁到 Web/Preview/ 以后改这里。
+// 仓库里已提交的声明，路径相对仓库根目录。
 export const DEFAULT_CHECK_TARGETS = [
-  { markdown: 'spikes/02-preview-web/dist/THIRD-PARTY-NOTICES.md', json: 'spikes/02-preview-web/dist/third-party-notices.json' },
+  { markdown: 'Web/Preview/THIRD-PARTY-NOTICES.md', json: 'Web/Preview/dist/third-party-notices.json' },
   { markdown: 'spikes/03-language-service/dist/THIRD-PARTY-NOTICES.md' },
 ];
 const REPO_ROOT = fileURLToPath(new URL('../', import.meta.url));

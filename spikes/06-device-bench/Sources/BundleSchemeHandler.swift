@@ -1,5 +1,6 @@
 // 预览页的自定义协议 mdpreview://app/路径。
-// - 默认对应 App 包里的 dist/ 目录（实验 02 的构建结果）：预览页、脚本、样式、字体、样例文档。
+// - 默认读取包里的dist/，包括预览页、脚本、样式和字体。
+// - samples/下的文档与附件从包里独立的样例目录读取。
 // - media/ 下的路径对应缓存目录里现场生成的测试视频。
 // 按 HTTP 的规矩回应分段请求（Range）：206、Content-Range、Accept-Ranges。视频拖动靠它。
 import Foundation
@@ -25,7 +26,8 @@ final class BundleSchemeHandler: NSObject, WKURLSchemeHandler {
 
     var onRequest: ((Record) -> Void)?
 
-    let distRoot: URL
+    private let distRoot: URL
+    let samplesRoot: URL
     let mediaRoot: URL
 
     /// 正在处理的请求。只有还在表里的请求才能回调；WebKit 叫停之后再回调会抛异常。
@@ -35,9 +37,13 @@ final class BundleSchemeHandler: NSObject, WKURLSchemeHandler {
 
     override init() {
         guard let dist = Bundle.main.url(forResource: "dist", withExtension: nil) else {
-            fatalError("App 包里没有 dist 目录：检查 project.yml 里实验 02 的资源")
+            fatalError("App包里没有dist目录，请检查project.yml中的预览资源")
+        }
+        guard let samples = Bundle.main.url(forResource: "samples", withExtension: nil) else {
+            fatalError("App包里没有samples目录，请检查project.yml中的样例资源")
         }
         distRoot = dist
+        samplesRoot = samples
         mediaRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         super.init()
     }
@@ -161,9 +167,10 @@ final class BundleSchemeHandler: NSObject, WKURLSchemeHandler {
         guard url.scheme == Self.scheme, url.host() == "app" else { return nil }
         let parts = url.path(percentEncoded: false).split(separator: "/").map(String.init)
         guard !parts.isEmpty, !parts.contains(".."), !parts.contains(".") else { return nil }
-        if parts[0] == "media" {
+        if parts[0] == "samples" || parts[0] == "media" {
             guard parts.count > 1 else { return nil }
-            return mediaRoot.appending(path: parts.dropFirst().joined(separator: "/"))
+            let root = parts[0] == "samples" ? samplesRoot : mediaRoot
+            return root.appending(path: parts.dropFirst().joined(separator: "/"))
         }
         return distRoot.appending(path: parts.joined(separator: "/"))
     }

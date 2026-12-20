@@ -8,7 +8,7 @@
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 
-const require = createRequire(new URL('../spikes/02-preview-web/package.json', import.meta.url));
+const require = createRequire(new URL('../Web/Preview/package.json', import.meta.url));
 const MarkdownIt = require('markdown-it');
 const md = new MarkdownIt({ html: true, linkify: true }).enable('strikethrough');
 

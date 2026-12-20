@@ -1,5 +1,5 @@
 {
-  "name": "02-preview-web",
+  "name": "mdmde-preview",
   "version": "1.0.0",
   "private": true,
   "description": "",
@@ -8,7 +8,7 @@
     "test": "test"
   },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test test/build.test.mjs && node test/verify.mjs"
   },
   "keywords": [],
   "author": "Mr. Drinking",

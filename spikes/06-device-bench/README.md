@@ -1,6 +1,6 @@
 # 实验 06：真机复核宿主（预览管线与链接语言服务）
 
-一个能装到 iPad、iPhone 上的 App，把实验 02（预览页）和实验 03（链接语言服务）放进真正的原生宿主里跑，数字直接显示在界面上。
+一个能装到 iPad、iPhone 上的 App，把[预览页](../../Web/Preview/README.md)和实验03（链接语言服务）放进真正的原生宿主里跑，数字直接显示在界面上。
 
 ## 要回答的问题（结论写进 `docs/decisions.md` 的 ADR-003、ADR-004）
 
@@ -180,8 +180,8 @@ WebKit 在这里的 `performance.now()` 只精确到 1 毫秒，个位数的数�
 
 ## 做法
 
-- **页面怎么来的。** 实验 02 的 `dist/` 整个目录作为资源打进 App 包（`project.yml` 里直接引用原目录，不复制），
-  由 `BundleSchemeHandler` 以 `mdpreview://app/…` 提供；`media/…` 对应缓存目录里生成的视频。分段请求按 HTTP 的规矩回应
+- **页面怎么来的。** `project.yml`分别打包`Web/Preview/dist/`和仓库顶层的`samples/`。预览页和脚本由`BundleSchemeHandler`从包内`dist/`读取。
+  `mdpreview://app/samples/…`从独立的样例目录取文稿与附件，`media/…`对应缓存目录里生成的视频。分段请求按 HTTP 的规矩回应
   （206、`Content-Range`、`Accept-Ranges`），文件分 512 KB 一块送出，WebKit 叫停（`stop`）之后不再回调。
 - **JIT 怎么判断。** JavaScript 没有查询 JIT 的接口，只能比速度：`Resources/jit-probe.js` 里有五段小基准（整数循环、浮点与 Math、
   对象属性、正则、字符串）。对照组用 iOS 26.4 起的 `WKWebpagePreferences.securityRestrictionMode = .maximizeCompatibility`，
@@ -232,5 +232,5 @@ WebKit 在这里的 `performance.now()` 只精确到 1 毫秒，个位数的数�
 - `Sources/TestVideoMaker.swift`：现场生成测试视频。
 - `Sources/LanguageServiceBench.swift`、`LanguageServiceBenchView.swift`：工作区生成、两种语言服务宿主、计时与内存。
 - `Sources/DeviceInfo.swift`：设备信息、`phys_footprint`、结果文件。
-- 引用的外部文件：`../02-preview-web/dist/`、`../03-language-service/dist/mdls.js`、`../03-language-service/test/make-workspace.js`、
+- 引用的外部文件：`../../Web/Preview/dist/`、`../../samples/`、`../03-language-service/dist/mdls.js`、`../03-language-service/test/make-workspace.js`、
   `../03-language-service/host-swift/MarkdownLanguageService.swift`。

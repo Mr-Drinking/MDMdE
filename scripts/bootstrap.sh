@@ -25,8 +25,8 @@ fi
 echo; echo "1/3 逻辑包单元测试（Packages/MarkdownCore）"
 (cd Packages/MarkdownCore && swift test 2>&1 | tail -5)
 
-echo; echo "2/3 预览管线（spikes/02-preview-web）"
-(cd spikes/02-preview-web && npm ci --silent && node build.mjs && echo "构建完成。自动验证：cd spikes/02-preview-web && npx playwright install webkit && node test/verify.mjs")
+echo; echo "2/3 预览管线（Web/Preview）"
+(cd Web/Preview && npm ci --silent && node build.mjs && node build.mjs --check && echo "核对完成。自动验证：cd Web/Preview && npx playwright install webkit && npm test")
 
 echo; echo "3/3 链接语言服务（spikes/03-language-service）"
 (cd spikes/03-language-service && npm ci --silent && node build.mjs && node test/bare-vm.test.mjs 1000 | tail -9)

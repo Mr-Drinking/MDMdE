@@ -218,7 +218,7 @@ test('--check 的参数和退出码：JSON 跟在对应的 Markdown 后面，有
 
 test('只有直接运行才执行 --check：被 import 时不执行，从软链接运行照样执行', (t) => {
   const dir = tempDir(t);
-  // 构建脚本 import 它、自己带着 --check（阶段 4 的 node build.mjs --check）
+  // 构建脚本 import 它、自己带着 --check（node Web/Preview/build.mjs --check）
   const importer = path.join(dir, 'build.mjs');
   fs.writeFileSync(importer, `import ${JSON.stringify(pathToFileURL(script).href)};\nconsole.log('imported');\n`);
   const imported = run([importer, '--check'], dir);

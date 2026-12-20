@@ -37,24 +37,21 @@ targets:
         buildPhase: resources
       - path: TRADEMARKS.md
         buildPhase: resources
-      # 预览页前端产物（实验 02）：整目录打进包，运行时路径为 dist/index.html 等；
-      # 实验演示与文档专用的冗余文件（samples、demo.html、THIRD-PARTY-NOTICES.md）在下方 postBuildScripts 剔除
-      - path: spikes/02-preview-web/dist
+      # 前端构建只输出运行时资源，保留包内dist/index.html等路径
+      - path: Web/Preview/dist
         type: folder
         buildPhase: resources
-      # 测试样例文档：仅 Debug 打包并在首次启动复制到「斟酌笔记」真实工作区；Release 在下方 postBuildScripts 剔除
+      # Debug首次启动时复制到「斟酌笔记」，Release构建时剔除整个样例目录
       - path: samples
         type: folder
         buildPhase: resources
     dependencies:
       - package: MarkdownCore
     postBuildScripts:
-      - name: 精简预览资源
+      - name: 移除Release包中的样例文档
         basedOnDependencyAnalysis: false
         script: |
           set -e
-          DIST_DIR="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/dist"
-          rm -rf "${DIST_DIR}/samples" "${DIST_DIR}/demo.html" "${DIST_DIR}/THIRD-PARTY-NOTICES.md"
           if [ "${CONFIGURATION}" = "Release" ]; then
             rm -rf "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/samples"
           fi

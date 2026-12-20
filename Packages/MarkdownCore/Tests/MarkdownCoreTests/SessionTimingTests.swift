@@ -126,7 +126,7 @@ final class SessionTimingTests: XCTestCase {
         XCTAssertEqual(w.files.text(at: a.fileURL), "修改\n")
     }
 
-    // 审查04：在旧页补救框停留期间，乙搬到了甲的原路径。
+    // 审查04：在旧页补救框停留期间，乙在外部被搬到了甲的原路径。甲保持断开只读，乙按新文件独立打开、互不影响。
     func testReviewReusingMovedPath() async throws {
         let w = World()
         let old = try await w.open("甲")
@@ -134,18 +134,20 @@ final class SessionTimingTests: XCTestCase {
         let previous = old.fileURL
         let outside = URL(fileURLWithPath: "/outside/甲.md")
         old.applyExternalBatchReplacement("甲的改动")
-        old.onDidMoveExternally = { [weak old] _ in old?.markDeletedRemotely() }
         try await w.files.move(from: previous, to: outside)
-        await w.files.clock.advance(by: 0)
+        await w.files.clock.advance(by: 150)
+        XCTAssertEqual(old.detachment, .deletedRemotely)
         XCTAssertNil(w.pool.existingSession(for: old.logicalPath))
         let revision = old.mutationRevision
-        incoming.onDidMoveExternally = { [weak incoming, weak w] move in
-            _ = w?.pool.migrateActiveSession(id: move.sessionID, to: "甲.md")
-            incoming?.finishExternalMove()
-        }
         try await w.files.move(from: incoming.fileURL, to: previous)
-        await w.files.clock.advance(by: 0)
-        XCTAssertTrue(w.pool.existingSession(for: "甲.md") === incoming)
+        await w.files.clock.advance(by: 150)
+        XCTAssertEqual(incoming.detachment, .deletedRemotely)
+        XCTAssertEqual(incoming.movedToURL, previous)
+        XCTAssertNil(w.pool.existingSession(for: "甲.md"))
+        let replacement = try await w.open("甲", text: "乙\n")
+        XCTAssertNotEqual(replacement.id, old.id)
+        XCTAssertNotEqual(replacement.id, incoming.id)
+        XCTAssertTrue(w.pool.existingSession(for: "甲.md") === replacement)
         XCTAssertTrue(w.pool.session(id: old.id) === old)
         let retry = await w.pool.settleRemedy(
             old, revision: revision, reason: .deletedRemotely, keepCopy: true,
@@ -154,7 +156,8 @@ final class SessionTimingTests: XCTestCase {
         )
         XCTAssertTrue(retry)
         XCTAssertTrue(old.isClosed)
-        XCTAssertTrue(w.pool.existingSession(for: "甲.md") === incoming)
+        XCTAssertFalse(replacement.isClosed)
+        XCTAssertTrue(w.pool.existingSession(for: "甲.md") === replacement)
         XCTAssertEqual(w.files.text(at: previous), "乙\n")
         XCTAssertEqual(w.files.text(at: outside), "原文\n")
         XCTAssertEqual(w.files.text(at: try XCTUnwrap(w.files.copies.first)), "甲的改动\n")
@@ -233,21 +236,18 @@ extension SessionTimingTests {
         let draft = try await w.open("甲")
         let middle = URL(fileURLWithPath: "/local/乙.md")
         let final = URL(fileURLWithPath: "/local/丙.md")
-        var seen: [UInt64] = []
-        draft.onDidMoveExternally = { seen.append($0.sequence) }
         w.files.deliveryDelays = [[20, 40], [10]]
         try await w.files.move(from: draft.fileURL, to: middle)
         try await w.files.move(from: middle, to: final)
         await w.files.clock.advance(by: 10)
-        draft.backing.confirmMove(1)
+        draft.backing.confirmTemporaryPause(1)
+        XCTAssertTrue(draft.backing.isWriteBlocked, "永久锁写后过期确认不得解锁")
+        await w.files.clock.advance(by: 150)
+        XCTAssertEqual(draft.detachment, .deletedRemotely)
+        XCTAssertEqual(draft.movedToURL, final, "连移保留最终的新地址")
         XCTAssertTrue(draft.backing.isWriteBlocked)
-        await w.files.clock.advance(by: 50)
-        XCTAssertEqual(seen, [2])
-        XCTAssertEqual(draft.pendingExternalMove?.newURL, final)
-        XCTAssertTrue(w.pool.migrateActiveSession(id: draft.id, to: "丙.md"))
-        draft.finishExternalMove()
-        XCTAssertFalse(draft.backing.isWriteBlocked)
-        XCTAssertTrue(w.pool.existingSession(for: "丙.md") === draft)
+        XCTAssertNil(w.pool.existingSession(for: "丙.md"))
+        XCTAssertNil(w.pool.existingSession(for: "甲.md"))
     }
 
     func testUnreadableReloadKeepsEditorAndRechecksConflict() async throws {
@@ -386,6 +386,7 @@ extension SessionTimingTests {
 }
 
 extension SessionTimingTests {
+    // 审查12（R6重写）：外部移动不再把冲突稿迁到新路径；原路径受保护直到100ms落定，新路径完全独立可操作。
     func testParentOperationTracksBothEndsOfMove() async throws {
         let w = World()
         let draft = try await w.open("原目录/甲")
@@ -393,17 +394,26 @@ extension SessionTimingTests {
         draft.hasExternalConflict = true
         w.files.deliveryDelays = [[100]]
         try await w.files.move(from: draft.fileURL, to: target)
-        for path in ["原目录", "新目录", "新目录/乙.md"] {
-            do {
-                try await w.pool.withClosedDocuments(at: [path]) { XCTFail("不能动正在迁移的冲突稿") }
-                XCTFail("应被冲突挡住")
-            } catch let blocked as FileOperationBlocked {
-                XCTAssertEqual(blocked.blockedBy?.sessionID, draft.id)
-                XCTAssertEqual(blocked.blockedBy?.reason, .conflict(hasLocalChanges: false))
-            }
+        XCTAssertTrue(draft.backing.isWriteBlocked, "外移入口必须在回主线程前同步锁写")
+        do {
+            try await w.pool.withClosedDocuments(at: ["原目录"]) { XCTFail("原目录里的冲突稿还没落定，不能放行") }
+            XCTFail("应被原目录冲突稿挡住")
+        } catch let blocked as FileOperationBlocked {
+            XCTAssertEqual(blocked.blockedBy?.sessionID, draft.id)
+            XCTAssertEqual(blocked.blockedBy?.reason, .conflict(hasLocalChanges: false))
+        }
+        // 新目录与新文件不受旧会话牵制
+        for path in ["新目录", "新目录/乙.md"] {
+            var entered = false
+            try await w.pool.withClosedDocuments(at: [path]) { entered = true }
+            XCTAssertTrue(entered, "外部移动不跟随，\(path)不应被旧会话锁住")
             XCTAssertFalse(w.pool.isBusy(path))
         }
-        XCTAssertTrue(w.pool.existingSession(for: "新目录/乙.md") === draft)
+        await w.files.clock.advance(by: 250)
+        XCTAssertEqual(draft.detachment, .deletedRemotely)
+        XCTAssertEqual(draft.movedToURL, target)
+        XCTAssertNil(w.pool.existingSession(for: "新目录/乙.md"))
+        XCTAssertNil(w.pool.existingSession(for: "原目录/甲.md"))
         XCTAssertTrue(w.pool.session(id: draft.id) === draft)
     }
 
@@ -429,6 +439,7 @@ extension SessionTimingTests {
         await w.files.clock.advance(by: 2000)
         XCTAssertFalse(w.files.fileExists(at: draft.fileURL))
         await w.files.clock.advance(by: 1000)
+        await w.files.clock.advance(by: 150)
         XCTAssertEqual(draft.detachment, .deletedRemotely)
         XCTAssertEqual(draft.currentText, "三")
         XCTAssertTrue(draft.hasUnkeptChanges)

@@ -27,38 +27,45 @@ final class MemoryDocument: SessionDocument {
     var onEditingDisabledChanged: ((Bool) -> Void)?
     var onDidSaveToDisk: (() -> Void)?
     var onPresentedItemDidChange: (() -> Void)?
-    var onPresentedItemDidMove: ((URL, UInt64) -> Void)?
-    var onPresentedItemWillBeDeleted: (() -> Void)?
-    var latestPresentedMove: UInt64 = 0
+    var onPresentedItemDidMove: ((URL, URL, UInt64) -> Void)?
+    var onPresentedItemWillBeDeleted: ((UInt64) -> Void)?
+    var latestPresentedEvent: UInt64 = 0
     private var confirmed: UInt64 = 0
     private var permanent = false
     private var blocked = false
     private var edits = 0
     private var savedEdits = 0
     var hasUnsavedChanges: Bool { edits != savedEdits }
-    var hasEditDeferredByMove = false
+    var hasEditDeferredByPause = false
     var isWriteBlocked: Bool {
-        get { permanent || blocked || latestPresentedMove != confirmed }
+        get { permanent || blocked || latestPresentedEvent != confirmed }
         set { blocked = newValue }
     }
+    var isWriteLockedPermanently: Bool { permanent }
 
     init(fileURL: URL, files: MemoryFileSystem) {
         self.fileURL = fileURL
         self.files = files
         files.moveObservers.append { [weak self] source, target in
             guard let self, !isOriginalClosed, self.files.sameFile(self.fileURL, source) else { return }
-            latestPresentedMove += 1
+            let oldURL = self.fileURL
+            latestPresentedEvent += 1
+            let sequence = latestPresentedEvent
+            let isCaseOrNFC = PathIdentity.isCaseOrNFCOnlyChange(from: oldURL, to: target)
+            if !isCaseOrNFC {
+                lockWritesPermanently()
+            }
             self.fileURL = target
-            let sequence = latestPresentedMove
             self.files.enqueueEvent { [weak self] in
-                guard let self, self.latestPresentedMove == sequence else { return }
-                self.onPresentedItemDidMove?(target, sequence)
+                guard let self, self.latestPresentedEvent == sequence else { return }
+                self.onPresentedItemDidMove?(oldURL, target, sequence)
             }
         }
         files.deletionObservers.append { [weak self] url in
             guard let self, !isOriginalClosed, self.files.sameFile(self.fileURL, url) else { return }
-            lockWritesPermanently()
-            self.files.enqueueEvent { [weak self] in self?.onPresentedItemWillBeDeleted?() }
+            latestPresentedEvent += 1
+            let sequence = latestPresentedEvent
+            self.files.enqueueEvent { [weak self] in self?.onPresentedItemWillBeDeleted?(sequence) }
         }
         files.changeObservers.append { [weak self] url in
             guard let self, !isOriginalClosed, self.files.sameFile(self.fileURL, url) else { return }
@@ -66,17 +73,18 @@ final class MemoryDocument: SessionDocument {
         }
     }
 
-    func confirmMove(_ sequence: UInt64) {
-        if sequence == latestPresentedMove { confirmed = sequence }
-        if hasEditDeferredByMove && !isWriteBlocked {
-            hasEditDeferredByMove = false
+    func confirmTemporaryPause(_ sequence: UInt64) {
+        guard !permanent else { return }
+        if sequence == latestPresentedEvent { confirmed = sequence }
+        if hasEditDeferredByPause && !isWriteBlocked {
+            hasEditDeferredByPause = false
             noteUserEdit()
         }
     }
 
     func noteUserEdit() {
         if !isWriteBlocked { edits += 1 }
-        else if !permanent && !blocked { hasEditDeferredByMove = true }
+        else if !permanent && !blocked { hasEditDeferredByPause = true }
     }
 
     func lockWritesPermanently() { permanent = true }

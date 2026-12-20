@@ -191,7 +191,17 @@ final class MemoryFileSystem: SessionFileSystem {
         sameFile(candidate, ancestor) || key(candidate).hasPrefix(key(ancestor) + "/")
     }
 
+    var inaccessibleParentURLs: Set<URL> = []
+
     func fileExists(at url: URL) -> Bool { entries[key(url)] != nil }
+    func isPlaceholder(at url: URL) -> Bool { entries[key(url)]?.placeholder == true }
+    func isParentAccessible(for url: URL) -> Bool {
+        let parent = key(url.deletingLastPathComponent())
+        return !inaccessibleParentURLs.contains { key($0) == parent }
+    }
+    func isCloudUnavailable(at url: URL) -> Bool {
+        !cloudAvailable && key(url).hasPrefix("/cloud/")
+    }
     func text(at url: URL) -> String? { entries[key(url)].flatMap { String(data: $0.data, encoding: .utf8) } }
 
     private func checkAccess(_ url: URL) throws {
@@ -274,6 +284,10 @@ final class MemoryFileSystem: SessionFileSystem {
         commit(data, at: target)
         copies.append(target)
         return name
+    }
+
+    func removeSilently(at url: URL) {
+        entries.removeValue(forKey: key(url))
     }
 
     func deleteExternally(at url: URL) throws {

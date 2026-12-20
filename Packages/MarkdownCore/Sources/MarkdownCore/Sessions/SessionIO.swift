@@ -39,16 +39,28 @@ public protocol SessionFileSystem {
     func sameFile(_ lhs: URL, _ rhs: URL) -> Bool
     func isSameOrDescendant(_ candidate: URL, of ancestor: URL) -> Bool
     func fileExists(at url: URL) -> Bool
+    func isPlaceholder(at url: URL) -> Bool
+    func isParentAccessible(for url: URL) -> Bool
+    func isCloudUnavailable(at url: URL) -> Bool
+    func supportsCaseSensitiveNames(at url: URL) -> Bool?
 }
 
-/// 文件呈现者在发出移动通知前已经暂停写盘、递增序号。只有当前移动能解除暂停。
+public extension SessionFileSystem {
+    func isPlaceholder(at url: URL) -> Bool { false }
+    func isParentAccessible(for url: URL) -> Bool { true }
+    func isCloudUnavailable(at url: URL) -> Bool { false }
+    func supportsCaseSensitiveNames(at url: URL) -> Bool? { nil }
+}
+
+/// 文件呈现者在回调入口已同步递增序号并暂停或永久锁死写盘；
+/// 仅临时暂停（仅大小写/NFC 改动、原子写入删除核对）可通过 `confirmTemporaryPause` 解除。
 @MainActor
 public protocol SessionFileEvents: AnyObject {
-    var latestPresentedMove: UInt64 { get }
+    var latestPresentedEvent: UInt64 { get }
     var onPresentedItemDidChange: (() -> Void)? { get set }
-    var onPresentedItemDidMove: ((URL, UInt64) -> Void)? { get set }
-    var onPresentedItemWillBeDeleted: (() -> Void)? { get set }
-    func confirmMove(_ sequence: UInt64)
+    var onPresentedItemDidMove: ((_ oldURL: URL, _ newURL: URL, _ sequence: UInt64) -> Void)? { get set }
+    var onPresentedItemWillBeDeleted: ((_ sequence: UInt64) -> Void)? { get set }
+    func confirmTemporaryPause(_ sequence: UInt64)
 }
 
 @MainActor

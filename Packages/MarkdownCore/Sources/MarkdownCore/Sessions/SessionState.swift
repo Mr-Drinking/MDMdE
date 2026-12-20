@@ -28,7 +28,12 @@ extension DocumentSessionCore {
         var load = Load.opening
         var saveError: String?
         private(set) var connection = Connection.attached
-        var move: ExternalDocumentMove?
+        /// 外部移动通知给出的新地址（仅用于横幅「打开新位置」，不跟随移动）。
+        var movedToURL: URL?
+        /// 正在等待 100ms 核对外部删除/移动（期间暂停写盘且禁止修剪）。
+        var checkingRemoval = false
+        /// 已收到真实外部移动回调（已永久锁写），等待 100ms 落定断开的序号。
+        var pendingMoveSequence: UInt64?
         var saveRequests = 0
         var copyRequests = 0
         var writingOriginal = false

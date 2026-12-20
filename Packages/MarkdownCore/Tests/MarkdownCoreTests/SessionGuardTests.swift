@@ -67,32 +67,35 @@ extension SessionTimingTests {
         XCTAssertEqual(draft.currentText, "关页前的输入")
     }
 
-    /// 文件操作关完受影响的文稿以后再查一次：等保存期间被移进来的文稿还开着，就不执行。
+    /// R6：文件操作关闭目录内文稿期间，乙在外部被移进这个目录。乙不跟随外部移动，
+    /// 而是永久锁写并进入已移走状态；乙绝不会写入目录内的新地址，目录操作不再被乙的旧会话挡住。
     func testFileOperationRechecksDocumentsThatMovedInWhileClosing() async throws {
         let w = World()
         let inside = try await w.open("目录/甲")
         let outside = try await w.open("乙", text: "乙\n")
         inside.applyExternalBatchReplacement("甲的改动")
+        outside.applyExternalBatchReplacement("乙的未存改动")
         let performed = Flag()
         let barrier = w.files.suspendCoordination()
         let operation = try await barrier.start {
             try await w.pool.withClosedDocuments(at: ["目录"]) { performed.raised = true }
         }
-        // 甲的保存停在协调区外时，乙在「文件」App里被移进这个文件夹，移动通知还没到
-        try await w.files.move(from: outside.fileURL, to: URL(fileURLWithPath: "/local/目录/乙.md"))
-        XCTAssertTrue(outside.isMovingExternally)
+        // 甲的保存停在协调区外时，乙在「文件」App里被移进这个文件夹
+        let movedIntoFolder = URL(fileURLWithPath: "/local/目录/乙.md")
+        try await w.files.move(from: outside.fileURL, to: movedIntoFolder)
+        await w.files.clock.advance(by: 0)
+        XCTAssertTrue(outside.backing.isWriteBlocked)
+        XCTAssertNil(w.pool.existingSession(for: "乙.md"))
         barrier.release()
-        do {
-            try await operation.value
-            XCTFail("新移进来的文稿还开着，不能执行文件操作")
-        } catch let blocked as FileOperationBlocked {
-            guard case .busy = blocked else { return XCTFail("应提示稍后再试：\(blocked)") }
-        }
-        XCTAssertFalse(performed.raised)
-        XCTAssertTrue(w.pool.session(id: outside.id) === outside)
-        XCTAssertFalse(outside.isClosed)
+        try await operation.value
+        XCTAssertTrue(performed.raised)
         XCTAssertTrue(inside.isClosed)
         XCTAssertEqual(w.files.text(at: inside.fileURL), "甲的改动\n")
+        await w.files.clock.advance(by: 150)
+        XCTAssertEqual(outside.detachment, .deletedRemotely)
+        XCTAssertEqual(outside.movedToURL, movedIntoFolder)
+        XCTAssertEqual(outside.currentText, "乙的未存改动")
+        XCTAssertEqual(w.files.text(at: movedIntoFolder), "乙\n", "乙的旧会话绝不往新地址写入")
     }
 
     func testUnreadableOriginalAtWrite() async throws {

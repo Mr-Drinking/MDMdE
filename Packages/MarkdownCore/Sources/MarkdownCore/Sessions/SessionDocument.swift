@@ -16,18 +16,6 @@ public struct SavedViewportSnapshot: Codable, Equatable, Sendable {
     }
 }
 
-public struct ExternalDocumentMove: Equatable, Sendable {
-    public let sessionID: SessionID
-    public let newURL: URL
-    public let sequence: UInt64
-
-    public init(sessionID: SessionID, newURL: URL, sequence: UInt64) {
-        self.sessionID = sessionID
-        self.newURL = newURL
-        self.sequence = sequence
-    }
-}
-
 public struct DecodedDocumentText: Sendable {
     public let text: String
     public let report: NormalizationReport
@@ -67,7 +55,9 @@ public protocol SessionDocument: SessionFileEvents {
     var text: String { get }
     var isMarkdown: Bool { get set }
     var isWriteBlocked: Bool { get set }
-    var hasEditDeferredByMove: Bool { get }
+    /// 协调队列已收到真实外部移动或已与原件断开，写盘被永久锁住（即使主线程通知尚未到达）。
+    var isWriteLockedPermanently: Bool { get }
+    var hasEditDeferredByPause: Bool { get }
     var hasUnsavedChanges: Bool { get }
     var isOriginalClosed: Bool { get }
     var inConflict: Bool { get }

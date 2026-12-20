@@ -26,6 +26,18 @@ open class DocumentSessionCore {
 
     public var fileURL: URL { backing.fileURL }
 
+    /// 更新仅大小写或 NFC/NFD 写法变化后的显示路径（不断开、不重建预览）。
+    public func refreshPathSpelling(_ newPath: String) {
+        guard !isClosed, newPath != logicalPath else { return }
+        logicalPath = newPath
+        let markdown = Self.isMarkdownFile(newPath)
+        isMarkdown = markdown
+        backing.isMarkdown = markdown
+        backupOrigin = currentOrigin?()
+        backUpNow()
+    }
+
+    /// 供应用内重编号外挂工作区时迁移逻辑路径。
     public func updateLogicalPath(_ newPath: String) {
         logicalPath = newPath
         let markdown = Self.isMarkdownFile(newPath)
@@ -89,17 +101,26 @@ open class DocumentSessionCore {
     public var detachment: Detachment? { state.detachment }
     /// 和原件断开了（原件在别处被删、iCloud 用不了），见 `detachment`。
     public var isDetached: Bool { detachment != nil }
-    /// 只用这次通知的身份和实际打开的地址，不用搬走前的地址当作会话身份。
-    public var pendingExternalMove: ExternalDocumentMove? { state.move }
-    @ObservationIgnored private var handledMoveSequence: UInt64 = 0
+    /// 判定外部删除/移动前等待一小段（与 VS Code 一致，100ms），防止原子写入误报。
+    public static let externalRemovalCheckDelay = 100
 
-    /// 系统先更新fileURL，再把通知交回主线程。间隔内原页和新地址也须共用同一会话。
-    public var isMovingExternally: Bool {
-        !isClosed && !isDetached && (pendingExternalMove != nil || handledMoveSequence != backing.latestPresentedMove)
-    }
+    /// 外部移动通知给出的新地址（仅用于横幅「打开新位置」，绝不往此地址写旧会话内容）。
+    public var movedToURL: URL? { state.movedToURL }
+    /// 是否正在 100ms 核对外部删除或移动。
+    public var isCheckingExternalRemoval: Bool { state.checkingRemoval }
+    /// 已收到真实外部移动回调、已永久锁写、正等 100ms 完成断开。
+    public var isPendingExternalMoveDetach: Bool { state.pendingMoveSequence != nil && !isDetached }
 
+    @ObservationIgnored private var latestHandledEventSequence: UInt64 = 0
+    @ObservationIgnored private var pendingDeletionSequence: UInt64?
+    @ObservationIgnored private var pendingMovedToURL: URL?
+    @ObservationIgnored private var externalCheckTimer: SessionTimer?
     @ObservationIgnored var onDetach: ((DocumentSessionCore) -> Void)?
-    @ObservationIgnored var canSaveDuringMove: ((ExternalDocumentMove) -> Bool)?
+    @ObservationIgnored var onWillUnbindPath: ((DocumentSessionCore) -> Void)?
+    /// 统一文件变化通道出口（由会话池接入；独立使用会话时为空，直接落到本会话处理）。
+    @ObservationIgnored var onFileChange: ((FileChange) -> Void)?
+    @ObservationIgnored var isCloudUnavailableForSession: (() -> Bool)?
+    @ObservationIgnored var isWorkspaceInaccessible: ((String) -> Bool)?
     public var lastSaveError: String? {
         get { state.saveError }
         set { state.saveError = newValue }
@@ -121,17 +142,14 @@ open class DocumentSessionCore {
     /// 这时冲突标记还没清，照常交给 `handleExternalReload` 会被它的守卫挡掉（修复重构计划 2B）。
     @ObservationIgnored private var isCapturingRevertRead = false
     @ObservationIgnored private var revertReadContents: DecodedDocumentText?
-    /// 文稿在外部（「文件」App 或另一台设备）被移动/改名时回调，供上层同步迁移路径索引与标签页。
-    @ObservationIgnored public var onDidMoveExternally: ((ExternalDocumentMove) -> Void)?
-
+    /// 供测试或上层观察的回调占位已移除：所有外部文件变化均经统一通道（`FileChangeChannel`）分发。
     public init(
         id: SessionID = SessionID(),
         logicalPath: String,
         document: any SessionDocument,
         files: any SessionFileSystem,
         clock: any SessionClock = SystemSessionClock(),
-        onFilesChanged: @escaping () -> Void = {},
-        onDidMoveExternally: ((ExternalDocumentMove) -> Void)? = nil
+        onFilesChanged: @escaping () -> Void = {}
     ) {
         self.id = id
         self.logicalPath = logicalPath
@@ -140,7 +158,6 @@ open class DocumentSessionCore {
         self.files = files
         self.clock = clock
         self.onFilesChanged = onFilesChanged
-        self.onDidMoveExternally = onDidMoveExternally
         self.backing.isMarkdown = isMarkdown
 
         self.backing.revisionProvider = { [weak self] in self?.mutationRevision ?? 0 }
@@ -163,38 +180,16 @@ open class DocumentSessionCore {
             self.reportSaveError()
         }
         self.backing.onPresentedItemDidChange = { [weak self] in
-            self?.scheduleExternalModificationCheck(force: true)
-        }
-
-        self.backing.onPresentedItemDidMove = { [weak self] newURL, sequence in
-            guard let self, !self.isClosed, !self.isDetached else { return }
-            let pathComponents = newURL.pathComponents
-            if pathComponents.contains(".Trash")
-                || pathComponents.contains(".Trashes")
-                || pathComponents.contains("Recently Deleted")
-            {
-                // 「文件」App 删文件经常走移入废纸篓（presentedItemDidMove）而非删除回调，按远端删除锁死写盘
-                self.markDeletedRemotely()
-                self.onFilesChanged()
-                return
-            }
-            self.moveAccess(to: newURL)
-            self.knownDiskModificationDate = self.currentDiskModificationDate()
-            if let handler = self.onDidMoveExternally {
-                let move = ExternalDocumentMove(sessionID: self.id, newURL: newURL, sequence: sequence)
-                self.state.move = move
-                handler(move)
-            } else {
-                self.handledMoveSequence = sequence
-                self.resumeSavingAfterMove(sequence)
-                self.onFilesChanged()
-            }
-        }
-
-        self.backing.onPresentedItemWillBeDeleted = { [weak self] in
             guard let self else { return }
-            self.markDeletedRemotely()
-            self.onFilesChanged()
+            self.emitFileChange(FileChange(path: self.logicalPath, kind: .updated, sourceSessionID: self.id, forceDiskCheck: true))
+        }
+
+        self.backing.onPresentedItemDidMove = { [weak self] oldURL, newURL, sequence in
+            self?.handlePresentedMove(from: oldURL, to: newURL, sequence: sequence)
+        }
+
+        self.backing.onPresentedItemWillBeDeleted = { [weak self] sequence in
+            self?.handlePresentedDeletion(sequence: sequence)
         }
 
         self.backing.onEditingDisabledChanged = { [weak self] disabled in
@@ -263,7 +258,7 @@ open class DocumentSessionCore {
             id: id, revision: mutationRevision, text: latestTextSnapshot(), logicalPath: logicalPath,
             origin: origin, fingerprint: recoveryBase?.fingerprint ?? base.text.fingerprint,
             legacyEncoding: recoveryBase?.legacyEncoding ?? base.legacyEncodingName,
-            detached: isDetached || isMovingExternally, tabIDs: savedTabIDs
+            detached: isDetached || state.checkingRemoval, tabIDs: savedTabIDs
         )
         backupRequested = true
         return backups.write(draft, reporting: !forAccountChange)
@@ -288,7 +283,7 @@ open class DocumentSessionCore {
         backupRequested = true
         let current = currentOrigin?()
         var decision: SessionBackup.Recovery = .readOnly
-        if isLoaded, !isDetached, !isMovingExternally, draft.origin.sameLocation(current) {
+        if isLoaded, !isDetached, !state.checkingRemoval, draft.origin.sameLocation(current) {
             decision = draft.recovery(fingerprint: backing.lastSavedContents.text.fingerprint)
             if decision == .resume && !draft.origin.matches(current) { decision = .readOnly }
         }
@@ -353,54 +348,221 @@ open class DocumentSessionCore {
 
     /// 和原件断开：永久锁死写盘、停掉排着的自动保存，保留横幅与「另存副本」（见 `detachment`）。
     /// 已经断开的不改原因，先到的为准。
-    public func detach(_ reason: Detachment) {
-        detach(reason, backupImmediately: true)
+    public func detach(_ reason: Detachment, movedToURL: URL? = nil) {
+        detach(reason, movedToURL: movedToURL, backupImmediately: true)
     }
 
-    func detach(_ reason: Detachment, backupImmediately: Bool) {
+    func detach(_ reason: Detachment, movedToURL: URL? = nil, backupImmediately: Bool) {
         guard !isClosed, !isDetached else { return }
+        externalCheckTimer?.cancel()
+        externalCheckTimer = nil
+        pendingDeletionSequence = nil
+        state.checkingRemoval = false
+        state.pendingMoveSequence = nil
+        state.movedToURL = (reason == .deletedRemotely ? movedToURL : nil)
+        pendingMovedToURL = nil
         backing.lockWritesPermanently()
         guard state.changeConnection(to: .detached(reason)) else { return }
         updateWriteGateAndEditableState()
         autosaveTask?.cancel()
         onDetach?(self)
-        finishExternalMove()
         // 断开时的提前补写可能失败，原定的一秒备份仍要执行。
         if backupImmediately { backUpNow() }
     }
 
     /// 远端或外部把文稿删除、移出工作区时调用。
-    public func markDeletedRemotely() {
-        detach(.deletedRemotely)
+    public func markDeletedRemotely(movedToURL: URL? = nil) {
+        detach(.deletedRemotely, movedToURL: movedToURL)
     }
 
-    // MARK: - 在「文件」App 里被改名、移走
+    // MARK: - 外部移动与删除（R6：不跟随，先等 100ms 核对）
 
-    public func finishExternalMove() {
-        guard let move = pendingExternalMove else { return }
-        handledMoveSequence = move.sequence
-        state.move = nil
-        if !isDetached, !isClosed { resumeSavingAfterMove(move.sequence) }
-    }
-
-    /// 移动确认以后恢复写盘。移动期间的输入当时排的自动保存已经因为写盘暂停落空，这里重排一次，
-    /// 不等下一次输入、切后台或关页（转为UTF-8这种字没变的改动也一样，见 `MarkdownDocument.confirmMove`）。
-    private func resumeSavingAfterMove(_ sequence: UInt64) {
-        backing.confirmMove(sequence)
-        if isLoaded, hasPendingChanges {
-            backUpNow()
-            scheduleAutosave()
+    private func emitFileChange(_ event: FileChange) {
+        if let onFileChange {
+            onFileChange(event)
+            return
         }
+        switch event.kind {
+        case .added:
+            break
+        case .updated:
+            scheduleExternalModificationCheck(force: event.forceDiskCheck)
+        case .deleted:
+            detach(.deletedRemotely, movedToURL: event.movedToURL)
+            onFilesChanged()
+        }
+    }
+
+    private static func isTrashURL(_ url: URL) -> Bool {
+        let components = url.pathComponents
+        return components.contains(".Trash")
+            || components.contains(".Trashes")
+            || components.contains("Recently Deleted")
+    }
+
+    private static func isExactPlaceholderChange(from oldURL: URL, to newURL: URL) -> Bool {
+        guard let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: newURL.lastPathComponent) else { return false }
+        let logicalNew = newURL.deletingLastPathComponent().appendingPathComponent(realName)
+        return PathIdentity.isCaseOrNFCOnlyChange(from: oldURL, to: logicalNew)
+    }
+
+    private func handlePresentedMove(from oldURL: URL, to newURL: URL, sequence: UInt64) {
+        guard !isClosed, !isDetached else { return }
+        // 乱序迟到的旧事件不得覆盖更新序号或误解锁
+        guard sequence >= latestHandledEventSequence else { return }
+        latestHandledEventSequence = sequence
+
+        if Self.isTrashURL(newURL) {
+            backing.lockWritesPermanently()
+            onWillUnbindPath?(self)
+            emitFileChange(FileChange(path: logicalPath, kind: .deleted, isDirectory: false, movedToURL: nil, sourceSessionID: id))
+            onFilesChanged()
+            return
+        }
+
+        // 已进入真实外部移动核对后，就算随后移回原址或仅改大小写，也不再重新接回原件。
+        if state.pendingMoveSequence == nil {
+            if Self.isExactPlaceholderChange(from: oldURL, to: newURL) {
+                backing.confirmTemporaryPause(sequence)
+                emitFileChange(FileChange(path: logicalPath, kind: .updated, sourceSessionID: id, forceDiskCheck: false))
+                return
+            }
+            if PathIdentity.isCaseOrNFCOnlyChange(from: oldURL, to: newURL) {
+                moveAccess(to: newURL)
+                backing.confirmTemporaryPause(sequence)
+                knownDiskModificationDate = currentDiskModificationDate()
+                let parent = WorkspacePath.parent(of: logicalPath)
+                let updatedName = newURL.lastPathComponent
+                let updatedPath: String
+                if parent.isEmpty {
+                    updatedPath = WorkspacePath.isICloudContainerPath(logicalPath)
+                        ? WorkspacePath.iCloudLogicalRoot(forFolderName: updatedName)
+                        : (WorkspacePath.isDeviceScopePath(logicalPath) ? WorkspacePath.deviceLogicalRoot(forFolderName: updatedName) : updatedName)
+                } else {
+                    updatedPath = "\(parent)/\(updatedName)"
+                }
+                refreshPathSpelling(updatedPath)
+                if isLoaded, hasPendingChanges {
+                    backUpNow()
+                    scheduleAutosave()
+                }
+                emitFileChange(FileChange(path: logicalPath, kind: .updated, sourceSessionID: id, forceDiskCheck: false))
+                onFilesChanged()
+                return
+            }
+        }
+
+        // 真实外部移动：入口已永久锁写；立刻解绑旧路径槽位并停自动保存，等 100ms 落定「已移走」状态。
+        backing.lockWritesPermanently()
+        autosaveTask?.cancel()
+        pendingDeletionSequence = nil
+        state.pendingMoveSequence = sequence
+        state.checkingRemoval = true
+        pendingMovedToURL = newURL
+        onWillUnbindPath?(self)
+        updateWriteGateAndEditableState()
+        backUpNow()
+        externalCheckTimer?.cancel()
+        externalCheckTimer = clock.schedule(afterMilliseconds: Self.externalRemovalCheckDelay) { [weak self] in
+            self?.completePendingExternalMove(sequence: sequence, oldURL: oldURL, newURL: newURL)
+        }
+    }
+
+    private func completePendingExternalMove(sequence: UInt64, oldURL: URL, newURL: URL) {
+        guard !isClosed, !isDetached, state.pendingMoveSequence == sequence else { return }
+        externalCheckTimer = nil
+        state.checkingRemoval = false
+        state.pendingMoveSequence = nil
+        if isCloudUnavailable() || isWorkspaceInaccessible?(logicalPath) == true {
+            pendingMovedToURL = nil
+            return
+        }
+        // 原子交换若把旧文件搬到临时地址并随即删掉临时地址，不展示失效的新位置按钮；但旧会话仍保持永久锁写。
+        let advertisedURL: URL?
+        if !files.fileExists(at: newURL), files.fileExists(at: oldURL) {
+            advertisedURL = nil
+        } else {
+            advertisedURL = pendingMovedToURL ?? newURL
+        }
+        pendingMovedToURL = nil
+        emitFileChange(FileChange(path: logicalPath, kind: .deleted, isDirectory: false, movedToURL: advertisedURL, sourceSessionID: id))
+        onFilesChanged()
+    }
+
+    private func handlePresentedDeletion(sequence: UInt64) {
+        guard !isClosed, !isDetached, state.pendingMoveSequence == nil else { return }
+        guard sequence >= latestHandledEventSequence else { return }
+        latestHandledEventSequence = sequence
+        pendingDeletionSequence = sequence
+        state.checkingRemoval = true
+        autosaveTask?.cancel()
+        updateWriteGateAndEditableState()
+        backUpNow()
+        externalCheckTimer?.cancel()
+        externalCheckTimer = clock.schedule(afterMilliseconds: Self.externalRemovalCheckDelay) { [weak self] in
+            self?.completePendingAbsenceCheck(sequence: sequence, isPresenterDeletion: true)
+        }
+    }
+
+    /// 重扫差分发现文件或所在文件夹在外部消失时调用：同样暂停写入并等 100ms 复核，防原子写入与占位符误报。
+    public func scheduleExternalAbsenceVerification() {
+        guard !isClosed, !isDetached, state.pendingMoveSequence == nil else { return }
+        guard !state.checkingRemoval else { return }
+        state.checkingRemoval = true
+        autosaveTask?.cancel()
+        updateWriteGateAndEditableState()
+        backUpNow()
+        let token = latestHandledEventSequence &+ 1
+        latestHandledEventSequence = token
+        pendingDeletionSequence = token
+        externalCheckTimer?.cancel()
+        externalCheckTimer = clock.schedule(afterMilliseconds: Self.externalRemovalCheckDelay) { [weak self] in
+            self?.completePendingAbsenceCheck(sequence: token, isPresenterDeletion: false)
+        }
+    }
+
+    private func isCloudUnavailable() -> Bool {
+        if isCloudUnavailableForSession?() == true { return true }
+        return files.isCloudUnavailable(at: fileURL)
+    }
+
+    private func completePendingAbsenceCheck(sequence: UInt64, isPresenterDeletion: Bool) {
+        guard !isClosed, !isDetached, state.pendingMoveSequence == nil, pendingDeletionSequence == sequence else { return }
+        externalCheckTimer = nil
+        pendingDeletionSequence = nil
+        state.checkingRemoval = false
+        if isCloudUnavailable() || isWorkspaceInaccessible?(logicalPath) == true || !files.isParentAccessible(for: fileURL) {
+            // 不可达或 iCloud 不可用不等于删除（决定第一节第 5 条）；待恢复后由重扫再核对。
+            return
+        }
+        if files.isPlaceholder(at: fileURL) {
+            if isPresenterDeletion { backing.confirmTemporaryPause(sequence) }
+            updateWriteGateAndEditableState()
+            if isLoaded, hasPendingChanges {
+                backUpNow()
+                scheduleAutosave()
+            }
+            return
+        }
+        if files.fileExists(at: fileURL) {
+            if isPresenterDeletion { backing.confirmTemporaryPause(sequence) }
+            updateWriteGateAndEditableState()
+            emitFileChange(FileChange(path: logicalPath, kind: .updated, sourceSessionID: id, forceDiskCheck: true))
+            return
+        }
+        emitFileChange(FileChange(path: logicalPath, kind: .deleted, isDirectory: false, movedToURL: nil, sourceSessionID: id))
+        onFilesChanged()
     }
 
     public var canEdit: Bool {
         !isClosed && !state.closing && !requiresUTF8Conversion && !hasExternalConflict
-            && !isSystemEditingDisabled && !isDetached && !state.resolving
+            && !isSystemEditingDisabled && !isDetached && !state.resolving && state.pendingMoveSequence == nil
+            && !backing.isWriteLockedPermanently
     }
 
     private func updateWriteGateAndEditableState() {
-        backing.isWriteBlocked = isClosed || hasExternalConflict || requiresUTF8Conversion || isDetached
-        let resignKeyboard = isClosed || hasExternalConflict || requiresUTF8Conversion || isDetached || state.closing || state.resolving
+        backing.isWriteBlocked = isClosed || hasExternalConflict || requiresUTF8Conversion || isDetached || state.checkingRemoval
+        let resignKeyboard = isClosed || hasExternalConflict || requiresUTF8Conversion || isDetached || state.closing || state.resolving || state.pendingMoveSequence != nil
         updateEditors(resignKeyboard: resignKeyboard)
     }
 
@@ -528,15 +690,15 @@ open class DocumentSessionCore {
         if pendingRecovery != nil { await waitForOpening() }
         var startedSaves = 0
         while true {
-            guard !isClosed, !isDetached, !Task.isCancelled else { return .failed }
+            guard !isClosed, !isDetached, state.pendingMoveSequence == nil, !state.checkingRemoval, !Task.isCancelled else {
+                if state.pendingMoveSequence != nil || state.checkingRemoval { backUpNow() }
+                return .failed
+            }
             guard !hasExternalConflict else {
                 backUpNow()
                 return .failed
             }
             guard isLoaded, hasPendingChanges else { return .saved }
-            if let move = pendingExternalMove, canSaveDuringMove?(move) == true {
-                backing.confirmMove(move.sequence)
-            }
             guard !backing.isWriteBlocked, startedSaves < Self.maxFollowUpSaves else {
                 backUpNow()
                 return .failed
@@ -625,7 +787,7 @@ open class DocumentSessionCore {
     /// 别处一律问 `hasUnsavedChanges`，免得文稿还没打开就被当成有改动（修复重构计划 1B）。
     private var hasPendingChanges: Bool {
         recoveredChanges || backing.lastSavedContents.text.hasUnsavedChanges(
-            in: latestTextSnapshot(), documentIsDirty: backing.hasUnsavedChanges || backing.hasEditDeferredByMove
+            in: latestTextSnapshot(), documentIsDirty: backing.hasUnsavedChanges || backing.hasEditDeferredByPause
         )
     }
 
@@ -648,9 +810,9 @@ open class DocumentSessionCore {
 
     public var hasUnkeptChanges: Bool { automaticExit == nil }
 
-    /// 修剪不能促成保存、跳过恢复、打断冲突处理、另存或未确认的移动。
+    /// 修剪不能促成保存、跳过恢复、打断冲突处理、另存或外部删除/移动核对。
     var canPrune: Bool {
-        !isClosed && !state.closing && !state.resolving && !isSaving && !isSavingCopy && !isMovingExternally
+        !isClosed && !state.closing && !state.resolving && !isSaving && !isSavingCopy && !state.checkingRemoval
             && !hasExternalConflict && !hasUnkeptChanges
     }
 
@@ -671,6 +833,7 @@ open class DocumentSessionCore {
         case .iCloudUnavailable: return .iCloudUnavailable
         case nil: break
         }
+        if state.pendingMoveSequence != nil { return .deletedRemotely }
         if hasExternalConflict { return .conflict(hasLocalChanges: hasUnsavedChanges) }
         return .saveFailed
     }
@@ -723,7 +886,7 @@ open class DocumentSessionCore {
         await openingTask?.value
         await waitForAttachments()
         // 等待附件时可能又插入了链接，或者又被窗口借走。修剪到此为止，保留新输入排好的备份和自动保存。
-        if pruning && (needsAttentionBeforeLeaving || isMovingExternally || !stillUnused()) { return false }
+        if pruning && (needsAttentionBeforeLeaving || state.checkingRemoval || !stillUnused()) { return false }
         debounceTask?.cancel()
         autosaveTask?.cancel()
         // 文件操作要主动存好再关。保存循环已经等完在途保存、补存新输入并核对冲突。
@@ -788,12 +951,15 @@ open class DocumentSessionCore {
                   text.map({ DocumentSaveSnapshot.sameText($0, latestTextSnapshot()) }) ?? true else { return false }
             state.finish(.discarded)
         }
+        externalCheckTimer?.cancel()
+        externalCheckTimer = nil
+        state.checkingRemoval = false
+        state.pendingMoveSequence = nil
         backupTimer?.cancel()
         // 自动关闭的依据成立，备份就没用了（含连着原件时另存、之后断开再关掉的那份）。
         // 另存和放弃由会话池在用户回答以后清理；直接调用的放弃（测试模拟进程结束）不清理。
         if case .automatic = release { retireBackup(through: mutationRevision) }
         updateWriteGateAndEditableState()
-        finishExternalMove()
         return true
     }
 
@@ -882,7 +1048,8 @@ open class DocumentSessionCore {
     }
 
     private func checkInQueue(force: Bool) async {
-        guard isLoaded, !isClosed, !isDetached, !Task.isCancelled else { return }
+        guard isLoaded, !isClosed, !isDetached, !backing.isWriteLockedPermanently,
+              state.pendingMoveSequence == nil, !state.checkingRemoval, !Task.isCancelled else { return }
         requestCloudUpdate()
         if backing.inConflict || backing.hasConflictVersions {
             refreshConflictState()
@@ -902,14 +1069,16 @@ open class DocumentSessionCore {
 
     @discardableResult
     private func checkDiskForChanges(force: Bool = false) async -> DiskCheckOutcome {
-        guard isLoaded, !isClosed, !isDetached, !hasExternalConflict else { return .skipped }
+        guard isLoaded, !isClosed, !isDetached, !backing.isWriteLockedPermanently,
+              state.pendingMoveSequence == nil, !state.checkingRemoval, !hasExternalConflict else { return .skipped }
         let statDate = currentDiskModificationDate()
         guard force || statDate != knownDiskModificationDate else { return .skipped }
         // 修改时间变了不等于内容变了，读出来比内容。内容和修改时间在同一次协调读取里拿：
         // 分两次的话，读完内容再看时间时文件可能又被改了一次，没读到的那一版就被当成已知的了
         guard let disk = await coordinatedReadDataWithModDate() else { return .readFailed }
         // 读盘期间会话可能关了、和原件断开了，或者 UIDocument 自己先重读并报了冲突
-        guard isLoaded, !isClosed, !isDetached, !hasExternalConflict else { return .skipped }
+        guard isLoaded, !isClosed, !isDetached, !backing.isWriteLockedPermanently,
+              state.pendingMoveSequence == nil, !state.checkingRemoval, !hasExternalConflict else { return .skipped }
         let decoded = backing.decode(disk.data)
         let diskDate = disk.modDate
         // 判别用的是读完这一刻编辑器里的文字，读盘期间的新输入已经算在里面
@@ -951,7 +1120,8 @@ open class DocumentSessionCore {
         readingOriginal = true
         defer { readingOriginal = false }
         let reverted = await backing.revertOriginal()
-        guard !isClosed, !isDetached, !hasExternalConflict else { return }
+        guard !isClosed, !isDetached, !backing.isWriteLockedPermanently,
+              state.pendingMoveSequence == nil, !state.checkingRemoval, !hasExternalConflict else { return }
         if mutationRevision != revision {
             // revert 期间有新输入：revert 收尾时会清掉 UIDocument 的改动标记，这里补标一次，系统自己的自动保存才会带上这些字
             if hasPendingChanges { backing.noteUserEdit() }
@@ -1009,7 +1179,7 @@ open class DocumentSessionCore {
 
     /// 冲突处理中途等过读写以后再看一次：会话关了、正在关或和原件断开了，就不再写盘、不再改编辑器。
     public var isStillResolvable: Bool {
-        !isClosed && !state.closing && !isDetached && !isMovingExternally
+        !isClosed && !state.closing && !isDetached && !state.checkingRemoval && state.pendingMoveSequence == nil
     }
 
     /// 冲突处理定下以哪一版为准之后，记下这一版在磁盘上的修改时间，下次比对从它算起；没读到（nil）就现读一次。
@@ -1106,7 +1276,8 @@ open class DocumentSessionCore {
             revertReadContents = decoded
             return
         }
-        guard isLoaded, !isClosed, !isDetached, !hasExternalConflict else { return }
+        guard isLoaded, !isClosed, !isDetached, !backing.isWriteLockedPermanently,
+              state.pendingMoveSequence == nil, !state.checkingRemoval, !hasExternalConflict else { return }
         switch classifyDiskContents(decoded) {
         case .unchanged:
             if adoptDiskFingerprint(decoded.fingerprint) { backUpNow() }

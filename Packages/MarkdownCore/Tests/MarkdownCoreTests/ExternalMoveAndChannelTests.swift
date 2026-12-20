@@ -1,0 +1,465 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+import Foundation
+import XCTest
+@testable import MarkdownCore
+
+@available(macOS 14, iOS 17, *)
+@MainActor
+final class ExternalMoveAndChannelTests: XCTestCase {
+    private let copies = URL(fileURLWithPath: "/copies")
+
+    @MainActor
+    private final class World {
+        let clock: ManualSessionClock
+        let files: MemoryFileSystem
+        let channel: FileChangeChannel
+        let pool: SessionPool<DocumentSessionCore>
+        var persistedSnapshots: [String: SavedViewportSnapshot] = [:]
+        var cloudUnavailable = false
+        var inaccessibleWorkspaces: Set<String> = []
+        var rescanCount = 0
+
+        init(caseSensitive: Bool = true, snapshots: [String: SavedViewportSnapshot] = [:]) {
+            clock = ManualSessionClock()
+            files = MemoryFileSystem(caseSensitive: caseSensitive, clock: clock)
+            channel = FileChangeChannel()
+            var onPersist: (([String: SavedViewportSnapshot]) -> Void)?
+            pool = SessionPool(workspace: files, files: files, snapshots: snapshots, fileChanges: channel) { next in
+                onPersist?(next)
+            }
+            persistedSnapshots = snapshots
+            onPersist = { [weak self] next in self?.persistedSnapshots = next }
+            pool.isCloudUnavailableForSession = { [weak self] path in
+                (self?.cloudUnavailable ?? false) && WorkspacePath.isICloudContainerPath(path)
+            }
+            pool.isWorkspaceInaccessible = { [weak self] path in
+                guard let self else { return false }
+                return inaccessibleWorkspaces.contains(WorkspacePath.workspace(of: path))
+            }
+        }
+
+        func open(_ name: String, text: String = "原文\n", cloud: Bool = false) async throws -> DocumentSessionCore {
+            let path = cloud ? "iCloud:\(name).md" : "\(name).md"
+            let url = try XCTUnwrap(files.candidateFileAddress(for: path))
+            if !files.fileExists(at: url) { files.install(text, at: url) }
+            let session = try XCTUnwrap(pool.obtain(path: path, fileURL: url, reuse: { _ in }) {
+                DocumentSessionCore(
+                    logicalPath: path,
+                    document: MemoryDocument(fileURL: url, files: files),
+                    files: files,
+                    clock: clock,
+                    onFilesChanged: { [weak self] in self?.rescanCount += 1 }
+                )
+            })
+            await session.waitForOpening()
+            XCTAssertTrue(session.isLoaded)
+            return session
+        }
+
+        func openExact(_ path: String, text: String = "原文\n") async throws -> DocumentSessionCore {
+            let url = try XCTUnwrap(files.candidateFileAddress(for: path))
+            if !files.fileExists(at: url) { files.install(text, at: url) }
+            let session = try XCTUnwrap(pool.obtain(path: path, fileURL: url, reuse: { _ in }) {
+                DocumentSessionCore(
+                    logicalPath: path,
+                    document: MemoryDocument(fileURL: url, files: files),
+                    files: files,
+                    clock: clock,
+                    onFilesChanged: { [weak self] in self?.rescanCount += 1 }
+                )
+            })
+            await session.waitForOpening()
+            XCTAssertTrue(session.isLoaded)
+            return session
+        }
+    }
+
+    // MARK: - 失败情况专项
+
+    func testAtomicDeleteAndRecreateSameAndDifferentBytesDoNotDetach() async throws {
+        // 相同字节：恢复编辑、不进入冲突、不断开
+        let w1 = World()
+        let same = try await w1.open("原子同")
+        same.applyExternalBatchReplacement("本机草稿")
+        try w1.files.deleteExternally(at: same.fileURL)
+        await w1.clock.advance(by: 30)
+        XCTAssertTrue(same.backing.isWriteBlocked, "判定期间必须暂停写盘，防止写回已删文件")
+        XCTAssertFalse(same.isDetached)
+        w1.files.install("原文\n", at: same.fileURL)
+        await w1.clock.advance(by: 100)
+        XCTAssertFalse(same.isDetached, "100ms内文件回来了，不算已移走或已删除")
+        XCTAssertFalse(same.hasExternalConflict)
+        XCTAssertFalse(same.backing.isWriteBlocked)
+        let saved = await same.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(w1.files.text(at: same.fileURL), "本机草稿\n")
+
+        // 不同字节且有未存改动：不覆盖、不断开、进冲突
+        let w2 = World()
+        let dirty = try await w2.open("原子异")
+        dirty.applyExternalBatchReplacement("本机修改")
+        try w2.files.deleteExternally(at: dirty.fileURL)
+        await w2.clock.advance(by: 20)
+        w2.files.install("外部新内容\n", at: dirty.fileURL)
+        await w2.clock.advance(by: 100)
+        await dirty.checkExternalModification(force: true)
+        XCTAssertFalse(dirty.isDetached)
+        XCTAssertTrue(dirty.hasExternalConflict)
+        XCTAssertEqual(w2.files.text(at: dirty.fileURL), "外部新内容\n")
+        XCTAssertEqual(dirty.currentText, "本机修改")
+
+        // 不同字节且无未存改动：自动重载
+        let w3 = World()
+        let clean = try await w3.open("原子净")
+        try w3.files.deleteExternally(at: clean.fileURL)
+        await w3.clock.advance(by: 20)
+        w3.files.install("外部新版\n", at: clean.fileURL)
+        await w3.clock.advance(by: 100)
+        await clean.checkExternalModification(force: true)
+        XCTAssertFalse(clean.isDetached)
+        XCTAssertEqual(clean.currentText, "外部新版\n")
+    }
+
+    func testICloudPlaceholderEvictionIsNotDeletion() async throws {
+        let w = World()
+        let draft = try await w.open("云稿", cloud: true)
+        let url = draft.fileURL
+        try w.files.deleteExternally(at: url)
+        w.files.install("", at: url, placeholder: true)
+        await w.clock.advance(by: 150)
+        XCTAssertFalse(draft.isDetached, "iCloud回收本地副本变占位符不算删除")
+        XCTAssertFalse(draft.backing.isWriteBlocked)
+        XCTAssertTrue(w.pool.existingSession(for: draft.logicalPath) === draft)
+    }
+
+    func testICloudUnavailableAndInaccessibleParentDoNotMarkDeleted() async throws {
+        let w = World()
+        let cloud = try await w.open("云端", cloud: true)
+        w.cloudUnavailable = true
+        w.files.cloudAvailable = false
+        w.channel.publish(FileChangeBatch(changes: [
+            FileChange(path: cloud.logicalPath, kind: .deleted, isDirectory: false),
+        ]))
+        await w.clock.advance(by: 150)
+        XCTAssertFalse(cloud.isDetached, "iCloud不可用不算已移走")
+
+        let w2 = World()
+        let ext = try await w2.openExact("Device:外接/甲.md")
+        w2.inaccessibleWorkspaces.insert("Device:外接")
+        try w2.files.deleteExternally(at: ext.fileURL)
+        await w2.clock.advance(by: 150)
+        XCTAssertFalse(ext.isDetached, "父目录不可访问或书签失效时不算已删除")
+    }
+
+    func testCaseOnlyAndNFCOnlyMovesKeepSessionAttached() async throws {
+        let w = World()
+        let doc = try await w.openExact("笔记/cafe\u{0301}.md")
+        doc.applyExternalBatchReplacement("持续编辑")
+        let nfcURL = URL(fileURLWithPath: "/local/笔记/café.md")
+        try await w.files.move(from: doc.fileURL, to: nfcURL)
+        await w.clock.advance(by: 150)
+        XCTAssertFalse(doc.isDetached, "仅NFC/NFD变化不算移动")
+        XCTAssertFalse(doc.backing.isWriteBlocked)
+        XCTAssertEqual(doc.logicalPath, "笔记/café.md")
+
+        let upperURL = URL(fileURLWithPath: "/local/笔记/CAFÉ.md")
+        try await w.files.move(from: nfcURL, to: upperURL)
+        await w.clock.advance(by: 150)
+        XCTAssertFalse(doc.isDetached, "仅大小写变化不算移动")
+        XCTAssertFalse(doc.backing.isWriteBlocked)
+        XCTAssertEqual(doc.logicalPath, "笔记/CAFÉ.md")
+        let saved = await doc.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(w.files.text(at: upperURL), "持续编辑\n")
+    }
+
+    func testFolderDeletionViaChannelDetachesEveryChildAfterDelay() async throws {
+        let w = World()
+        let a = try await w.openExact("文件夹/甲.md")
+        let b = try await w.openExact("文件夹/子/乙.md")
+        let sibling = try await w.openExact("文件夹别的/丙.md")
+        a.applyExternalBatchReplacement("甲的未存")
+        w.files.removeSilently(at: a.fileURL)
+        w.files.removeSilently(at: b.fileURL)
+        w.channel.publish(FileChangeBatch(changes: [
+            FileChange(path: "文件夹/甲.md", kind: .deleted),
+            FileChange(path: "文件夹", kind: .deleted, isDirectory: true),
+            FileChange(path: "文件夹/子/乙.md", kind: .deleted),
+        ]))
+        await w.clock.advance(by: 50)
+        XCTAssertFalse(a.isDetached)
+        XCTAssertFalse(b.isDetached)
+        XCTAssertTrue(a.backing.isWriteBlocked)
+        XCTAssertTrue(b.backing.isWriteBlocked)
+        await w.clock.advance(by: 100)
+        XCTAssertEqual(a.detachment, .deletedRemotely)
+        XCTAssertEqual(b.detachment, .deletedRemotely)
+        XCTAssertFalse(sibling.isDetached, "同名不同目录的兄弟不受影响")
+        XCTAssertEqual(a.currentText, "甲的未存")
+        let savedA = await a.flushSaveIfNeeded()
+        XCTAssertFalse(savedA)
+    }
+
+    func testMoveAwayAndMoveBackNeverReattaches() async throws {
+        let w = World()
+        let doc = try await w.open("往返")
+        let originalURL = doc.fileURL
+        let away = URL(fileURLWithPath: "/local/暂走.md")
+        doc.applyExternalBatchReplacement("旧稿文字")
+        try await w.files.move(from: originalURL, to: away)
+        try await w.files.move(from: away, to: originalURL)
+        await w.clock.advance(by: 200)
+        XCTAssertEqual(doc.detachment, .deletedRemotely, "移走再移回原址仍保持断开")
+        XCTAssertTrue(doc.backing.isWriteBlocked)
+        XCTAssertNil(w.pool.existingSession(for: "往返.md"), "旧会话已让出路径")
+
+        let fresh = try await w.open("往返")
+        XCTAssertNotEqual(fresh.id, doc.id)
+        XCTAssertEqual(fresh.currentText, "原文\n")
+        XCTAssertEqual(doc.currentText, "旧稿文字")
+        let savedOld = await doc.flushSaveIfNeeded()
+        XCTAssertFalse(savedOld)
+        XCTAssertEqual(w.files.text(at: originalURL), "原文\n")
+    }
+
+    func testCaseSensitivePoolKeepsDistinctCasedDocumentsSeparate() async throws {
+        let w = World(caseSensitive: true)
+        let upper = try await w.openExact("笔记/README.md", text: "大写\n")
+        let lower = try await w.openExact("笔记/readme.md", text: "小写\n")
+        XCTAssertNotEqual(upper.id, lower.id)
+        XCTAssertTrue(w.pool.existingSession(for: "笔记/README.md") === upper)
+        XCTAssertTrue(w.pool.existingSession(for: "笔记/readme.md") === lower)
+        XCTAssertTrue(w.pool.existingSession(for: "笔记/cafe\u{0301}.md") == nil)
+        let nfc = try await w.openExact("笔记/café.md", text: "咖啡\n")
+        XCTAssertTrue(w.pool.existingSession(for: "笔记/cafe\u{0301}.md") === nfc, "NFC/NFD在池内命中同一会话")
+    }
+
+    func testSaveCloseAndPruneBlockedDuringRemovalCheckWindow() async throws {
+        let w = World()
+        let doc = try await w.open("核对中")
+        doc.applyExternalBatchReplacement("不要丢失")
+        let away = URL(fileURLWithPath: "/local/新位置.md")
+        try await w.files.move(from: doc.fileURL, to: away)
+        await w.clock.advance(by: 0)
+        XCTAssertTrue(doc.backing.isWriteBlocked)
+        XCTAssertTrue(doc.isCheckingExternalRemoval)
+        XCTAssertFalse(doc.canPrune)
+        XCTAssertNil(w.pool.existingSession(for: "核对中.md"), "真实外移当即解绑旧路径")
+        let savedBefore = await doc.flushSaveIfNeeded()
+        XCTAssertFalse(savedBefore)
+        XCTAssertEqual(w.files.text(at: away), "原文\n")
+        await w.clock.advance(by: 120)
+        XCTAssertEqual(doc.detachment, .deletedRemotely)
+        XCTAssertEqual(doc.movedToURL, away)
+        XCTAssertEqual(doc.currentText, "不要丢失")
+        let savedAfter = await doc.flushSaveIfNeeded()
+        XCTAssertFalse(savedAfter)
+        XCTAssertEqual(w.files.text(at: away), "原文\n")
+    }
+
+    func testTrashMoveDetachesImmediatelyWithoutNewLocation() async throws {
+        let w = World()
+        let doc = try await w.open("废纸篓")
+        let trash = URL(fileURLWithPath: "/local/.Trash/废纸篓.md")
+        doc.applyExternalBatchReplacement("未存")
+        try await w.files.move(from: doc.fileURL, to: trash)
+        await w.clock.advance(by: 0)
+        XCTAssertEqual(doc.detachment, .deletedRemotely)
+        XCTAssertNil(doc.movedToURL)
+        XCTAssertTrue(doc.backing.isWriteBlocked)
+        XCTAssertEqual(doc.currentText, "未存")
+    }
+
+    func testInternalRenameUpdatesSnapshotsWithoutDetaching() async throws {
+        let old = "笔记/旧.md"
+        let new = "笔记/新.md"
+        let saved = SavedViewportSnapshot(caretOffset: 12, scrollY: 88)
+        let w = World(snapshots: [old: saved])
+        let session = try await w.openExact(old)
+        let opID = UUID()
+        w.channel.publish(FileChangeBatch(
+            changes: [
+                FileChange(path: old, kind: .deleted, operationID: opID),
+                FileChange(path: new, kind: .added, operationID: opID),
+            ],
+            internalRewrites: [old: new],
+            operationID: opID
+        ))
+        XCTAssertFalse(session.isDetached)
+        XCTAssertNil(w.persistedSnapshots[old])
+        XCTAssertEqual(w.persistedSnapshots[new], saved)
+    }
+
+    // MARK: - 随机交错不变量测试
+
+    func testRandomExternalMoveAndDeleteSequences() async throws {
+        let count = Int(ProcessInfo.processInfo.environment["MDMDE_EXTERNAL_MOVE_SEQUENCES"] ?? "") ?? 1000
+        let replay = ProcessInfo.processInfo.environment["MDMDE_EXTERNAL_MOVE_SEED"].flatMap(UInt64.init)
+        let seeds: [UInt64] = replay.map { [$0] } ?? (1...UInt64(count)).map { $0 }
+
+        for seed in seeds {
+            var rng = SeededGenerator(seed: seed)
+            var log: [String] = []
+            let w = World()
+            let doc = try await w.open("主稿", text: "初始\n")
+            let originalURL = doc.fileURL
+            var currentLocation = originalURL
+            var externallyMovedOrDeleted = false
+            var movedURLs: Set<URL> = []
+            var externalWriteCountAfterMove = 0
+            var expectedText = "初始\n"
+            var moveIndex = 0
+            var deletedAt: Date?
+            var knownHistoryCounts: [URL: Int] = [:]
+
+            func snapshotHistories() {
+                for url in [originalURL] + Array(movedURLs) {
+                    knownHistoryCounts[url] = w.files.history(at: url).count
+                }
+            }
+
+            func checkInvariants(_ step: String) {
+                if !externallyMovedOrDeleted, let delTime = deletedAt,
+                   w.clock.now.timeIntervalSince(delTime) >= Double(DocumentSessionCore.externalRemovalCheckDelay) / 1000.0
+                {
+                    externallyMovedOrDeleted = true
+                    expectedText = doc.currentText
+                    snapshotHistories()
+                }
+                if !externallyMovedOrDeleted, doc.isDetached || doc.isPendingExternalMoveDetach {
+                    externallyMovedOrDeleted = true
+                    expectedText = doc.currentText
+                    snapshotHistories()
+                }
+                if externallyMovedOrDeleted {
+                    for url in [originalURL] + Array(movedURLs) {
+                        let history = w.files.history(at: url)
+                        let start = knownHistoryCounts[url] ?? 0
+                        let newSessionWrites = history.dropFirst(start).filter {
+                            if case .session = $0 { return true }
+                            return false
+                        }
+                        if !newSessionWrites.isEmpty {
+                            externalWriteCountAfterMove += newSessionWrites.count
+                            XCTFail("seed=\(seed) step=\(step) steps=\(log) 外部移动/删除后仍向 \(url.path) 写入：\(newSessionWrites)")
+                        }
+                    }
+                    XCTAssertEqual(doc.currentText, expectedText, "seed=\(seed) step=\(step) steps=\(log) 旧页文字丢失或被篡改")
+                }
+            }
+
+            for step in 0..<20 {
+                let op = Int.random(in: 0..<10, using: &rng)
+                switch op {
+                case 0:
+                    let addition = "e\(step)"
+                    if doc.canEdit {
+                        expectedText = doc.currentText + addition
+                        doc.applyExternalBatchReplacement(expectedText)
+                    } else {
+                        // 断开、核对或已锁写期间仍可能调用批量替换，验证不会篡改旧页正文
+                        let before = doc.currentText
+                        doc.applyExternalBatchReplacement(before + addition)
+                        expectedText = before
+                    }
+                    log.append("edit")
+                case 1:
+                    if Int.random(in: 0..<2, using: &rng) == 0 {
+                        w.files.holdCoordination()
+                        log.append("hold")
+                    }
+                    let saveTask = Task { _ = await doc.flushSaveIfNeeded() }
+                    await Task.yield()
+                    w.files.releaseCoordination()
+                    await saveTask.value
+                    log.append("save")
+                case 2:
+                    if w.files.fileExists(at: currentLocation) {
+                        moveIndex += 1
+                        let dest = URL(fileURLWithPath: "/local/外移\(moveIndex).md")
+                        try? await w.files.move(from: currentLocation, to: dest)
+                        currentLocation = dest
+                        movedURLs.insert(dest)
+                        if !externallyMovedOrDeleted {
+                            externallyMovedOrDeleted = true
+                            expectedText = doc.currentText
+                            snapshotHistories()
+                        }
+                        log.append("move(\(moveIndex))")
+                    }
+                case 3:
+                    if w.files.fileExists(at: currentLocation) && currentLocation != originalURL {
+                        try? await w.files.move(from: currentLocation, to: originalURL)
+                        currentLocation = originalURL
+                        log.append("moveBack")
+                    }
+                case 4:
+                    if w.files.fileExists(at: currentLocation) {
+                        try? w.files.deleteExternally(at: currentLocation)
+                        if !externallyMovedOrDeleted {
+                            // 模拟 100ms 内的原子写重建 vs 持续缺失
+                            if Int.random(in: 0..<2, using: &rng) == 0 {
+                                await w.clock.advance(by: 20, waiting: false)
+                                w.files.install("原子重建\(step)\n", at: currentLocation)
+                                deletedAt = nil
+                                log.append("atomicRecreate")
+                            } else {
+                                deletedAt = w.clock.now
+                                log.append("delete")
+                            }
+                        } else {
+                            log.append("deleteAfter")
+                        }
+                    }
+                case 5:
+                    if !w.files.fileExists(at: originalURL) {
+                        w.files.install("占位新稿\(step)\n", at: originalURL)
+                        if !externallyMovedOrDeleted, let delTime = deletedAt,
+                           w.clock.now.timeIntervalSince(delTime) < Double(DocumentSessionCore.externalRemovalCheckDelay) / 1000.0
+                        {
+                            // 在 100ms 窗口内原路径重新出现，按规格等同于原子重建
+                            deletedAt = nil
+                            log.append("reoccupyWithinWindow")
+                        } else {
+                            log.append("reoccupy")
+                        }
+                    }
+                case 6:
+                    await w.clock.advance(by: [0, 30, 100, 200].randomElement(using: &rng)!, waiting: false)
+                    log.append("tick")
+                case 7:
+                    if !w.files.fileExists(at: currentLocation) {
+                        let cased = URL(fileURLWithPath: "/local/MAIN.md")
+                        w.files.install("他稿\n", at: cased)
+                        log.append("other")
+                    } else {
+                        let caseTarget = currentLocation.deletingLastPathComponent().appendingPathComponent(
+                            currentLocation.lastPathComponent == "主稿.md" ? "主稿.MD" : "主稿.md"
+                        )
+                        try? await w.files.move(from: currentLocation, to: caseTarget)
+                        currentLocation = caseTarget
+                        log.append("case")
+                    }
+                case 8:
+                    w.channel.publish(FileChangeBatch(
+                        changes: [FileChange(path: doc.logicalPath, kind: .updated, forceDiskCheck: true)],
+                        isRescan: true
+                    ))
+                    log.append("rescan")
+                default:
+                    _ = await doc.saveCopyOfCurrentText(into: copies)
+                    log.append("copy")
+                }
+                checkInvariants("op\(step)")
+            }
+            w.files.releaseCoordination()
+            await w.clock.advance(by: 500)
+            for action in w.clock.startedActions { await action.value }
+            checkInvariants("final")
+            XCTAssertEqual(externalWriteCountAfterMove, 0, "seed=\(seed) steps=\(log)")
+        }
+    }
+}

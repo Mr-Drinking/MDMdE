@@ -448,3 +448,19 @@ extension SessionTimingTests {
         }
     }
 }
+
+@available(macOS 14, iOS 17, *)
+extension SessionTimingTests {
+    func testBlockedSaveKeepsBackup() async throws {
+        let w = World()
+        let draft = try await w.open("写入前受阻")
+        draft.applyExternalBatchReplacement("不能等下一次定时器")
+        draft.backing.isWriteBlocked = true
+        let saved = await draft.flushSaveIfNeeded()
+        XCTAssertFalse(saved)
+        await w.backups.drain()
+        XCTAssertEqual(w.disk.drafts[draft.id]?.text, draft.currentText)
+        XCTAssertTrue(w.pool.session(id: draft.id) === draft)
+        XCTAssertEqual(w.files.text(at: draft.fileURL), "原文\n")
+    }
+}

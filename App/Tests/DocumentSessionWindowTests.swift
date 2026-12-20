@@ -474,3 +474,20 @@ final class DocumentSessionWindowTests: XCTestCase {
         return session.editorController(for: windowID, preferences: EditorPreferences())
     }
 }
+
+extension DocumentSessionWindowTests {
+    /// 最后一个窗口先被拆除，编辑器已经接到输入，会话还没收到文本变化通知。
+    func testReleasingLastEditorKeepsTextBeforeNotification() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = makeSession(url)
+        await session.startOpening(snapshot: nil).value
+        let windowID = UUID()
+        let editor = session.editorController(for: windowID, preferences: EditorPreferences())
+        editor.applyBatchReplacementPreservingUndo("变化通知还没到")
+        session.releaseEditorControllers(notIn: [])
+        XCTAssertEqual(session.currentText, "变化通知还没到")
+        XCTAssertTrue(session.hasUnkeptChanges)
+        await session.discardAndCloseDocument()
+    }
+}

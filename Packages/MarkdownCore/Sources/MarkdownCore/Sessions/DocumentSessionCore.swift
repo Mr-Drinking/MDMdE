@@ -523,15 +523,21 @@ open class DocumentSessionCore {
             // 从这里到登记 state.saving 之间不能有 await：几个等同一笔保存的调用者恢复后，
             // 只有第一个走到这里的会发起下一笔，其余的回到上面那个循环去等它
             guard !isClosed else { return true }
-            guard !hasExternalConflict, !isDetached else { return false }
+            guard !isDetached else { return false }
+            guard !hasExternalConflict else {
+                backUpNow()
+                return false
+            }
             guard isLoaded, hasPendingChanges else { return true }
             // 重扫完成到标签页迁移之间，可以在已确认归这个会话的新址落盘。
             if let move = pendingExternalMove, canSaveDuringMove?(move) == true {
                 backing.confirmMove(move.sequence)
             }
-            guard !backing.isWriteBlocked else { return false }
-            // 一直有新输入时不无休止地补存下去，剩下的留给下一次自动保存
-            guard startedSaves < Self.maxFollowUpSaves else { return false }
+            // 暂停写盘或连续输入达到补存上限时，先把最新一版交给备份。
+            guard !backing.isWriteBlocked, startedSaves < Self.maxFollowUpSaves else {
+                backUpNow()
+                return false
+            }
             startedSaves += 1
             let id = UUID()
             let task = Task { await self.performSave(id: id) }
@@ -548,7 +554,11 @@ open class DocumentSessionCore {
             if state.saving?.id == id { state.saving = nil }
         }
         await checkDiskForChanges()
-        guard !isClosed, !hasExternalConflict, !isDetached, !backing.isWriteBlocked else { return false }
+        guard !isClosed, !isDetached else { return false }
+        guard !hasExternalConflict, !backing.isWriteBlocked else {
+            backUpNow()
+            return false
+        }
         guard hasPendingChanges else { return true }
         let saved = await backing.saveOriginal()
         if saved {

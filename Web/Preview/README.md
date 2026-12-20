@@ -4,16 +4,16 @@ App和DeviceBench都直接打包本目录下的`dist/`。构建App不需要安�
 
 ## 构建与验证
 
-在`Web/Preview/`下运行以下命令。第一次跑WebKit测试时，先用`npx playwright install webkit`安装浏览器。
+在`Web/Preview/`下核对仓库里的产物。第一次跑WebKit测试时，在`npm ci`之后用`npx playwright install webkit`安装浏览器。
 
 ```bash
 npm ci
-node build.mjs
 node build.mjs --check
 npm test
 ```
 
-- 只核对仓库里的产物时，装好依赖后直接运行`node build.mjs --check`。它在临时目录重建，逐字节核对`dist/`和`THIRD-PARTY-NOTICES.md`。缺少、多出或内容不同都会报错，保留现场。
+- `node build.mjs --check`在系统临时目录重建，逐字节核对`dist/`和`THIRD-PARTY-NOTICES.md`。缺少、多出或内容不同都会报错。检查结束后清理临时目录，保留原产物。
+- 修改前端源码或依赖后，运行`node build.mjs`更新产物，再执行上面的核对和测试。构建在同一卷的临时目录中完成，通过校验后再替换原产物。
 - `npm test`先用`node --test test/build.test.mjs`验证构建，再用`node test/verify.mjs`跑WebKit回归。新截图写到系统临时目录。
 - 手动试滚动同步时运行`node test/verify.mjs --serve`，打开终端打印的本机网址。左侧文本框模拟编辑器，右侧显示预览。按Ctrl+C结束。演示页来自`public/demo.html`，样例来自仓库顶层的`samples/`，两者都不进`dist/`。
 

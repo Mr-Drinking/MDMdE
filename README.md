@@ -49,14 +49,14 @@ DEVELOPMENT_TEAM = 你的团队ID
 # 纯逻辑包单元测试（不依赖 UIKit，macOS / Linux 均可运行）
 (cd Packages/MarkdownCore && swift test)
 
-# 预览页构建与WebKit自动验证。首次运行需在安装依赖后执行npx playwright install webkit
-(cd Web/Preview && npm ci && node build.mjs && node build.mjs --check && npm test)
+# 核对预览产物并跑WebKit回归。首次运行需在安装依赖后执行npx playwright install webkit
+(cd Web/Preview && npm ci && node build.mjs --check && npm test)
 
 # 链接语言服务构建与测试（V8 无宿主环境 + macOS JavaScriptCore 关 JIT）
 (cd spikes/03-language-service && npm ci && node build.mjs && node test/bare-vm.test.mjs 1000)
 ```
 
-也可以运行 `./scripts/bootstrap.sh` 检查本地工具并一次性跑完核心测试。
+更新预览产物的步骤见[预览前端](Web/Preview/README.md)。`./scripts/bootstrap.sh`检查工具、运行逻辑包和语言服务测试，并核对第三方声明与预览产物。WebKit回归单独运行。
 
 ## 关键设计决定
 

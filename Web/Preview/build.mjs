@@ -14,7 +14,7 @@ import { gzipSync } from 'node:zlib';
 import { writeThirdPartyNotices } from '../../scripts/third-party-notices.mjs';
 import { texExtensions } from './src/mathjax.mjs';
 
-const root = fileURLToPath(new URL('.', import.meta.url));
+const root = fs.realpathSync(fileURLToPath(new URL('.', import.meta.url)));
 const notices = 'THIRD-PARTY-NOTICES.md';
 const nm = (p) => path.join(root, 'node_modules', p);
 
@@ -75,8 +75,10 @@ async function buildPreview(outputRoot) {
   });
   // esbuild的输出键相对absWorkingDir，临时目录可能在仓库外。
   const mermaidKey = path.relative(root, mermaidFile).split(path.sep).join('/');
+  const mermaidOutput = mermaidBuild.metafile.outputs[mermaidKey];
+  if (!mermaidOutput) throw new Error(`esbuild的输出清单里找不到${mermaidKey}，无法核对ELK`);
   const mermaidOut = fs.readFileSync(mermaidFile, 'utf8');
-  const elkInputs = Object.entries(mermaidBuild.metafile.outputs[mermaidKey].inputs)
+  const elkInputs = Object.entries(mermaidOutput.inputs)
     .filter(([input, { bytesInOutput }]) => bytesInOutput > 0 && /elkjs|[\\/]elk-[^\\/]*\.mjs$/.test(input));
   if (elkPatched !== 1 || elkInputs.length > 0 || mermaidOut.includes('org.eclipse.elk')) {
     throw new Error(`ELK 没去干净：改了 ${elkPatched} 处注册，产物里还有 ${elkInputs.map(([i]) => i).join('、') || '（无输入）'}`);
@@ -171,19 +173,41 @@ function compareOutput(outputRoot, dir = '') {
   }
 }
 
-const args = process.argv.slice(2);
-if (args.length === 0) {
-  fs.rmSync(path.join(root, 'dist'), { recursive: true, force: true });
-  await buildPreview(root);
-} else if (args.length === 1 && args[0] === '--check') {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mdmde-preview-'));
+// 两份产物都生成并校验后才替换。旧目录放在临时目录旁，回滚失败时仍能取回。
+function installOutput(tmp) {
+  const current = path.join(root, 'dist');
+  const next = path.join(tmp, 'dist');
+  const previous = tmp + '-previous';
+  const hasPrevious = fs.lstatSync(current, { throwIfNoEntry: false }) !== undefined;
+  if (hasPrevious) fs.renameSync(current, previous);
+  let installed = false;
   try {
-    await buildPreview(tmp);
+    fs.renameSync(next, current);
+    installed = true;
+    fs.renameSync(path.join(tmp, notices), path.join(root, notices));
+  } catch (error) {
+    if (installed) fs.renameSync(current, next);
+    if (hasPrevious) fs.renameSync(previous, current);
+    throw error;
+  }
+  if (hasPrevious) fs.rmSync(previous, { recursive: true });
+}
+
+const args = process.argv.slice(2);
+const check = args.length === 1 && args[0] === '--check';
+if (args.length && !check) throw new Error('用法：node build.mjs [--check]');
+
+// 普通构建在同一卷内改名。核对用系统临时目录，先把相对TMPDIR和软链接解析成绝对路径。
+const base = check ? fs.realpathSync(os.tmpdir()) : root;
+const tmp = fs.mkdtempSync(path.join(base, '.mdmde-preview-'));
+try {
+  await buildPreview(tmp);
+  if (check) {
     compareOutput(tmp);
     if (!process.exitCode) console.log('预览产物与第三方声明一致');
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+  } else {
+    installOutput(tmp);
   }
-} else {
-  throw new Error('用法：node build.mjs [--check]');
+} finally {
+  fs.rmSync(tmp, { recursive: true, force: true });
 }

@@ -13,9 +13,9 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const dist = path.join(root, 'dist');
-const samples = path.resolve(root, '../../samples');
+const root = fs.realpathSync(fileURLToPath(new URL('..', import.meta.url)));
+const dist = fs.realpathSync(path.join(root, 'dist'));
+const samples = fs.realpathSync(path.resolve(root, '../../samples'));
 const demo = path.join(root, 'public/demo.html');
 assert.deepEqual(fs.readdirSync(dist).sort(),
   ['index.html', 'preview.css', 'preview.js', 'third-party-notices.json', 'vendor'],

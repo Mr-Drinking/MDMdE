@@ -16,6 +16,7 @@ need swift      "安装 Xcode"
 need xcodebuild "安装 Xcode"
 need xcodegen   "brew install xcodegen"
 need node       "brew install node"
+need npm        "brew install node"
 optional cmake  "brew install cmake（只有实验 04 编译 libgit2 时需要）"
 if [ "$MISSING" = 1 ]; then
   echo "先装好缺少的工具再继续。"
@@ -26,7 +27,10 @@ echo; echo "1/3 逻辑包单元测试（Packages/MarkdownCore）"
 (cd Packages/MarkdownCore && swift test 2>&1 | tail -5)
 
 echo; echo "2/3 预览管线（Web/Preview）"
-(cd Web/Preview && npm ci --silent && node build.mjs && node build.mjs --check && echo "核对完成。自动验证：cd Web/Preview && npx playwright install webkit && npm test")
+# 直接核对工作树里的产物，先重建会掩盖漏提交的更改。
+node scripts/third-party-notices.mjs --check
+(cd Web/Preview && npm ci --silent && node build.mjs --check && node --test test/build.test.mjs)
+echo "WebKit回归：cd Web/Preview && npx playwright install webkit && node test/verify.mjs"
 
 echo; echo "3/3 链接语言服务（spikes/03-language-service）"
 (cd spikes/03-language-service && npm ci --silent && node build.mjs && node test/bare-vm.test.mjs 1000 | tail -9)

@@ -7,6 +7,7 @@
 // 用法：node scripts/gen-inline-fixtures.mjs
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(new URL('../Web/Preview/package.json', import.meta.url));
 const MarkdownIt = require('markdown-it');
@@ -78,4 +79,4 @@ const cases = samples.map((input) => {
 
 const out = new URL('../Packages/MarkdownCore/Tests/MarkdownCoreTests/Fixtures/inline-cases.json', import.meta.url);
 fs.writeFileSync(out, JSON.stringify(cases, null, 2) + '\n');
-console.log(`已生成 ${cases.length} 条行内扫描对照用例 → ${out.pathname}`);
+console.log(`已生成 ${cases.length} 条行内扫描对照用例 → ${fileURLToPath(out)}`);

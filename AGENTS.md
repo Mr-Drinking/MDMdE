@@ -107,29 +107,34 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 19. **修审计问题连同类一起修，测试按用途定预期。** 修一处问题时搜同类调用点，包括文档和脚本里的命令。
     回归测试从使用方的要求推导预期，比如与仓库里已提交的产物比对，不能只让同一套实现生成两次再互比。
     改了测试共用的操作，重跑用到它的全部用例，核对实际执行的结果。
+    改了函数在某种状态下的返回值，查遍调用方。同一件事有几处在判断（比如原件变没变：读盘比对、写入核对、重启恢复），
+    口径要一致，改一处就核对其余几处。
+20. **排队等待不等于正在执行。** 在队列里等着的请求，可以算进界面上的进度，但能不能开始别的操作只看正在执行的。
+    能取消的等待，取消时要立刻出队。几个请求合并时只共享对每一个都成立的结果（比如失败），成功后各自再复核。
+    全局流程（重扫、状态处理）只把请求排进各自的队列，不等它们轮到：一条队列卡住，不能拖住全部。
+    会话队列的具体规则见 ADR-007「代码约定」。
 
 ## 已知的坑
 
-框架和工具的坑按区域记在 `docs/pitfalls.md`。改到下面这些地方之前，先读对应的一节；踩到新坑也写进那里。
+框架和工具的坑按区域分篇记在 `docs/pitfalls/`（目录在 `docs/pitfalls.md`）。改到下面这些地方之前，先读对应的一篇；踩到新坑也写进那里。
 
-| 要改的地方 | 读哪节 |
+| 要改的地方 | 读哪篇 |
 | --- | --- |
-| 预览页、Mermaid、MathJax、DOMPurify、语言服务 | 预览与语言服务 |
-| 编辑器的样式、行高、链接、排版、`textContainerInset`、换容器 | 编辑器排版 |
-| 键盘显隐与遮挡、格式条、实体键盘 | 键盘 |
-| 粘贴、拖放、`UIDocument`、只读文件 | 剪贴板、拖放与文件 |
-| 布局边距、安全区、`GeometryReader`、iPad 边栏 | 布局与尺寸 |
-| 标签页总览、截图、缩放过渡、拖动重排 | 标签页与总览 |
-| sheet、常驻文件面板、弹窗 | sheet 与常驻文件面板 |
-| 导航栏、列表、`contextMenu`、液态玻璃、图标 | 导航栏、列表、菜单与玻璃 |
-| libgit2 等 C 接口、看不懂的系统行为 | Swift 与系统接口 |
+| 预览页、Mermaid、MathJax、DOMPurify、语言服务 | [预览与语言服务](docs/pitfalls/preview-and-language-service.md) |
+| 编辑器的样式、行高、链接、排版、`textContainerInset`、换容器 | [编辑器排版](docs/pitfalls/editor-layout.md) |
+| 键盘显隐与遮挡、格式条、实体键盘 | [键盘](docs/pitfalls/keyboard.md) |
+| 粘贴、拖放、`UIDocument`、只读文件 | [剪贴板、拖放与文件](docs/pitfalls/clipboard-drag-and-files.md) |
+| 布局边距、安全区、`GeometryReader`、iPad 边栏 | [布局与尺寸](docs/pitfalls/layout-and-sizing.md) |
+| 标签页总览、截图、缩放过渡、拖动重排 | [标签页与总览](docs/pitfalls/tabs-and-overview.md) |
+| sheet、常驻文件面板、弹窗 | [sheet 与常驻文件面板](docs/pitfalls/sheets-and-file-panel.md) |
+| 导航栏、列表、`contextMenu`、液态玻璃、图标 | [导航栏、列表、菜单与玻璃](docs/pitfalls/navigation-lists-menus-glass.md) |
+| libgit2 等 C 接口、看不懂的系统行为 | [Swift 与系统接口](docs/pitfalls/swift-and-system-apis.md) |
 
 改哪里都会碰到的几条：
 
 - 会话和会话池的规则在 `Packages/MarkdownCore/Sources/MarkdownCore/Sessions/`。时序用例写在包里的 `SessionTimingTests`，
   用 `Support/` 下的内存文件系统和假时钟控制先后，系统接线另跑模拟器模型测试（ADR-007「代码约定」）。
-- 同一会话保存、另存、重载、冲突处理和关闭共用`SessionOperationQueue`，操作内部不排队等自己，队列内写盘态与等待提示计数分开。
-  批合并只共享失败结果、不缓存成功跳过复核，可取消等待须立即退队。原件写协调区内核对指纹，判无变化时同步刷新基线指纹。排队不能替代对编辑版本、页面、引用和外部变化的复核。
+- 同一会话保存、另存、重载、冲突处理和关闭共用`SessionOperationQueue`，操作内部不排队等自己（规则20）。原件写协调区内核对指纹。排队不能替代对编辑版本、页面、引用和外部变化的复核。
 - 已打开的文稿按 `SessionID` 识别。标签页取会话时带上 `tabID`，补救、冲突和移动回调按原会话核对。
   `detach` 立即解绑路径，文件操作用会话池统一查询新旧地址（外部移动这部分将被R6取代）和父目录。不要按同名路径放弃或复用断开稿（ADR-007）。
 - 关页和注销窗口只释放引用。有改动的会话只有保存成功、同版本另存成功或用户明确放弃才能离池。备份成功也要保留原会话。

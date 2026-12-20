@@ -1,0 +1,30 @@
+# 已知的坑 · 预览与语言服务（JavaScript）
+
+[返回目录](../pitfalls.md)
+
+- Node的模块URL里空格和中文会转义，构建与验证脚本定位目录要用`fileURLToPath`。esbuild的`metafile.outputs`以`absWorkingDir`为基准，临时重建时要先把工作目录和临时目录都解析为真实绝对路径，再按工作目录还原输出键、相对当次输出目录生成声明里的文件名（`Web/Preview/build.mjs`，Node 26、macOS）。不区分大小写的卷上，只改文件名大小写仍能按原路径打开。`--check`要比对目录项的实际拼写。
+- Node 26在macOS上会照原样返回相对的`TMPDIR`。若把相对的输出路径交给esbuild，它按工作目录写，Node却按启动目录读和清理。带`--preserve-symlinks-main`启动时，入口路径也可能保留软链接。测试服务要用解析后的资源根目录核对请求边界。
+- DOMPurify 会删掉值里含 `-->` 的 HTML 属性：Mermaid 源码不能放进属性。
+- DOMPurify 也会删掉自定义协议的绝对地址（`<img src="mdpreview://…">` 等）：预览里的图片、音视频用相对路径，靠 `<base>` 解析。
+- Mermaid 自带的 `mermaid.min.js` 打包了 Eclipse ELK（EPL），不要直接复制进 `dist/`。预览页从 ESM 入口自己打包并去掉 ELK
+  （`Web/Preview/build.mjs` 的 `noElk`）；升级 Mermaid 后构建报这一步的错，是它注册排版器的写法变了。
+- MathJax 4 的字形和扩展按需加载：用 `tex2svgPromise`，同步的 `tex2svg` 遇到没加载的部分会抛出「重试」。新加 TeX 扩展要同时进
+  `Web/Preview/src/mathjax.mjs` 的清单，否则不会打进包、也不放行。MathJax 文件里的字形按原字体的许可证另列（NewCM 是 GFL，
+  部分符号取自 AMS msam10，是 OFL）；升级 MathJax 要先核对新版本的字形来源，再改 `scripts/third-party-notices.mjs` 的 `GLYPHS_IN`；
+  还要查复制的文件里嵌了哪些别的 npm 包（找别人的版权注释，比如 mhchem 扩展里的 mhchemparser），再改 `EMBEDDED_IN`，不改就构建失败（ADR-009）。
+- 预览页设置 `<base>` 之后，`#锚点` 链接会解析到别处，要由脚本接管。解析和滚动只在 `preview.js`（`anchorTarget`、`scrollToAnchor`）做；
+  App 里桥接脚本对 `#` 链接只拦默认行为，两边都滚会抢同一段平滑滚动。桥接脚本在 `.defaultClient` 世界，拿不到 `.page` 世界的 `window.MDPreview`。
+- DOMPurify 默认删掉值和 `document`、`<form>` 的属性同名的 `id`、`name`（`links`、`images`、`name`、`title` 等，防 DOM Clobbering）。
+  标题 id 因此加 `user-content-` 前缀（同 GitHub），也免得 `# content` 和外壳的 `<article id="content">` 撞名；链接里照常写不带前缀的 `#slug`。
+- `mermaid.initialize` 改的是全局配置，Mermaid 画图途中还会反复读它：`initialize` 要和 `render` 放在同一个串行任务里，
+  否则画到一半换深浅色，排着队的图会按新主题画、却存进旧主题的缓存键。换深浅色时不要递增 `renderGeneration`：
+  会打断正在进行的公式渲染、断开屏外公式的按需渲染，`render()` 也会提前返回、漏发 `rendered`。Mermaid 另按「轮」计数（`startMermaidRender`）。
+- App 里预览的滚动位置由 `PreviewWebView.swift` 注入 `.defaultClient` 世界的桥接脚本上报；`Web/Preview/src/preview.js` 自己的 `scroll` 监听在 App 里不装
+  （页面世界拿不到原生的消息处理器，只给演示页用）。改上报逻辑改桥接脚本；两个世界共用 DOM，程序滚动的「不回报」窗口放在 `dataset.ignoreScrollUntil` 上。
+- 语言服务用的 Markdown 解析器必须识别 YAML 头，否则它会被当成二级标题。
+- 构建脚本里不带语言环境参数的 `localeCompare`（`Intl.Collator()` 同此）跟着 `LC_ALL`、`LANG` 走：丹麦语环境把 `aa` 排在 `z` 后面。
+  要在别的机器上重新生成也一字不差的文件（第三方声明），排序固定写 `'en'`（`scripts/third-party-notices.mjs` 的 `compareComponents`）。
+- 判断「是不是直接运行本文件」要比真实路径：主模块的 `import.meta.url` 是解析过链接的路径，`process.argv[1]` 没解析。macOS 的 `/tmp`、`/var` 本身是链接，
+  `node /tmp/x.mjs` 时 `path.resolve(process.argv[1])` 是 `/tmp/x.mjs`，`import.meta.url` 是 `/private/tmp/x.mjs`，两者对不上，入口就悄悄不执行
+  （Node 26 实测）。用 `fs.realpathSync(process.argv[1])` 去比（`scripts/third-party-notices.mjs` 的 `isMain`）。
+- MPL-2.0 标准全文自带 Exhibit B 的模板，正文好几处也写着「Incompatible With Secondary Licenses」：按关键词查 Exhibit B，凡附了标准全文的包都会被误拦（ADR-009「2026-12-16 补」）。

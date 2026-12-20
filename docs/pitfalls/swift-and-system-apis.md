@@ -1,0 +1,34 @@
+# 已知的坑 · Swift 与系统接口
+
+[返回目录](../pitfalls.md)
+
+- Xcode 27.3在通用模拟器构建界面测试包时也运行App Intents元数据提取。若只在`MDMdEUITests`看到`Metadata extraction skipped, no AppIntents.framework dependency found`，核对该测试目标的系统框架依赖（`project.yml`）。正式App无需为此加依赖。
+
+- Swift 调不了 C 的可变参数函数，比如 libgit2 的 `git_libgit2_opts`：要在 C 里包一层不带可变参数的函数。
+- 系统框架的行为看不懂时，在自己的代码里下断点看调用栈里的方法名，或者对框架方法下符号断点。
+- SwiftUI 的 `.onChange` 在这一轮 `body` 算完、`UIViewRepresentable.updateUIView` 已经拿到新属性之后才跑：在 `onChange` 里改的
+  `@State` 要到下一轮才进得了 `updateUIView`。同一个标签页换文稿那一帧，预览拿到的是「新文稿 + 上一篇的行号」，已经加载好的页面当场就按它排了。
+  要么按模型直接算出来，要么传闭包、用到时再取（`GFMPreviewWebView.initialLine`）。
+- `NSUbiquitousKeyValueStore` 的 `InitialSyncChange` 按文档是「首次从 iCloud 下载之前的本地写入被丢弃了」才发的，每个账号在一台设备上只来一次。
+  不要把「没收到它」等同于「云端状态未知」一直等下去：云端为空、本机又没写过任何键时可能根本不发（**未在真机验证**），关掉再打开同步时也不会再来。
+  本机缓存里已有任何已知的键，或者这个账号以前确认过，都算确认；确认不了要有超时和出路（`CloudPreferencesSync`）。
+- `NSUbiquitousKeyValueStore` 换了 Apple 账号（`AccountChange`）以后，缓存里已经是另一个账号的数据：处理函数里必须立刻返回，
+  不能接着往下读键或写键。iCloud 云盘的身份变化（`NSUbiquityIdentityDidChange`）和 KVS 的 `AccountChange` 先后不定，
+  App 也可能是在没运行时换的号：不能靠信号先后，也不能靠「清掉基线就安全」（R1 这样做，清了基线以后的那次合并按并集，
+  把旧账号的收藏写进了新账号）。R1b 的做法是每次合并前核对账号标识和 KVS 里的云端标记，条目记所属账号，启动时先认账号再合并。
+- `NSUbiquitousKeyValueStore` 读不到某个键，可能是缓存还没加载、同步失败，也可能是写入超额被拒，不一定是别的设备删了。
+  三方合并里「基线有、云端没有」就是删除，所以基线只记写完读回一致的键；读不到云端标记时不合并（R1b）。
+  超额按头文件说是 `set` 时就不加入存储（**未在真机验证**），服务器那头拒了以后本机缓存还留不留那个键也没验证。
+- `NSUbiquitousKeyValueStore` 用 `removeObject(forKey:)` 删掉的键，离线过的设备回来能不能收到：头文件只说值变了会通知、
+  带上变了的键，没写删除（**未在真机验证**，收藏取消收藏靠它）。不可靠就改成删除标记：值里写 `removed`，过一段时间再清。
+- App目标打开Approachable Concurrency且默认隔离为`MainActor`时，`Task.detached { @MainActor in ... }`捕获`@Sendable`完成回调，Xcode 27.3报隔离检查器内部错误（`pattern that the region-based isolation checker does not understand how to check`）。把主线程逻辑拆成`@MainActor`静态辅助方法供纯`Task.detached`调用即可（`MarkdownDocument.autosave`）。升级Xcode后可以再试原写法。
+- `withCheckedContinuation`不响应任务取消：挂在上面的等待要等到有人`resume`才回来。要能取消，外面包一层`withTaskCancellationHandler`，取消时把自己从等待表里摘掉再`resume`。
+  `onCancel`可能在任意线程调用，摘除要回到主线程做（`SessionOperationQueue`，`testCancelledQueuedSaveReleasesSavingStateImmediately`）。
+- 测试目标没开 Approachable Concurrency（`project.yml` 只给它设了 Swift 6）：在测试里写 `await session.document.revert(toContentsOf:)` 报
+  `sending value of non-Sendable type 'MarkdownDocument' risks causing data races`，同一句在 App 目标里能编译。
+  测试里用带完成回调的那个重载，外面包一层 `withCheckedContinuation`（`testDeletedDocumentIgnoresUTF8ConversionAndLaterDiskReloads`）。
+- `CharacterSet.controlCharacters` 不只是控制符：Foundation 把 Unicode 一般类别 Cc（控制符）和 Cf（格式字符）都算在里面。
+  拿它过滤文件名，会把组合表情用的零宽连接符 U+200D（👨‍💻、🏳️‍🌈）、波斯文和印地文用的 U+200C、软连字符 U+00AD 一起拦掉或剥掉。
+  只想拦控制符就按标量看 `properties.generalCategory == .control`，换行另外用 `CharacterSet.newlines`
+  （`MarkdownCore.FileNameCollisionRules.isDisallowedControlScalar`）。测这类规则时把字符放在名字中间：放在首尾会先被去空白那一步裁掉；
+  比较结果按标量逐个比：Swift 的字符串相等按规范等价算，文件系统还回来的名字换了规范化形式也看不出来。

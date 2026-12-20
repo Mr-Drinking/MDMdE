@@ -97,7 +97,8 @@ MDMdE/
 │   ├── naming.md             名称、副标题、包名的约定
 │   ├── scope.md              范围与 Xed-Editor 对照
 │   ├── decisions.md          技术决策目录与写法（每项一个文件，在 decisions/ 里）
-│   ├── pitfalls.md           系统框架与依赖里踩过的坑，按区域分节
+│   ├── pitfalls.md           系统框架与依赖里踩过的坑的目录
+│   ├── pitfalls/             按区域分篇的坑（编辑器排版、键盘、文件、Swift 与系统接口等）
 │   ├── roadmap.md            三个阶段与上架计划
 │   ├── safari-tabs.md        主界面与 Safari 式标签页设计
 │   ├── feature-backlog.md    后续功能排期

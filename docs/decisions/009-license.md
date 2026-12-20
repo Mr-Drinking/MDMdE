@@ -40,7 +40,8 @@
 **双许可的依赖**选其中一项并写在这里：DOMPurify 选 Apache-2.0。
 
 **第三方声明**（2026-12-09）。两个 JS 构建都按 esbuild 的 metafile 列出真正打进产物的 npm 包，收集包里自带的许可证全文，生成供人阅读的声明。
-包目录按解析软链接后的真实路径归并，保留同一个包在各个产物里的用途。写入前核对组件标识唯一、许可证和声明格式。
+包目录按解析软链接后的真实路径归并。同一份`highlight.js`既参与打包又提供配色，清单里只列一项，所在文件同时包含`preview.js`和`preview.css`。
+不同实际目录里的包各自核对许可。若仍有重复的`名称@版本`，生成失败，保留原声明。写入前还要核对许可证全文与声明格式。
 预览页写入`Web/Preview/THIRD-PARTY-NOTICES.md`，语言服务写入自身的`dist/THIRD-PARTY-NOTICES.md`。
 App的「设置 → 关于 → 法律信息」读取随包分发的`Web/Preview/dist/third-party-notices.json`。打进来的包许可证不在白名单里、
 或者包里找不到全文，构建失败（`scripts/third-party-notices.mjs`）。整文件复制的（MathJax、GitHub 样式、highlight.js 的配色）在构建脚本里手工列；
@@ -61,10 +62,9 @@ mhchemparser 4.2.1（Martin Hensel，Apache-2.0；文件中段保留着它的文
   现在它和 `LPPL-1.3c` 一样只用于 `FONTS` 里的字形，npm 包声明成这两种都构建失败。
 - **组件排序固定用英文的排序规则。** 不带参数的 `localeCompare` 跟着 `LC_ALL`、`LANG` 走（丹麦语把 `aa` 排在 `z` 后面），换个环境重新生成会和已提交的对不上。
   两个构建按新规则重新生成，已提交的声明一字未变，`LC_ALL=da_DK.UTF-8` 下也一样。
-- **离线校验 `node scripts/third-party-notices.mjs --check`（Q2、Q8）。** 不用 `node_modules` 和 esbuild；不写文件时校验已提交的预览页 Markdown 与 JSON、
-  语言服务 Markdown，也可以指定文件（JSON 跟在对应的 Markdown 后面）。查格式（拆开再按生成规则排一遍，要一字不差，所以手改过就报）、
-  许可证白名单（字体项按 `FONTS` 核对）、许可证全文不为空、Markdown 与 JSON 一致；有问题退出码 1。漏了依赖、和产物对不上，要重新构建才查得出来，
-  预览页用`node Web/Preview/build.mjs --check`核对。只有直接运行声明脚本才执行离线校验，被构建脚本 import 时不执行；按真实路径比，从软链接运行也认。
+- **离线校验 `node scripts/third-party-notices.mjs --check`（Q2、Q8）。** 无需安装依赖。默认读取工作树里的预览页Markdown与JSON、语言服务Markdown，也可以指定文件，JSON跟在对应的Markdown后面。
+  检查组件标识唯一、排序和格式、许可证白名单（字体项按`FONTS`核对）、全文非空及两种格式内容一致。有问题退出码为1。
+  单看声明无法发现整项遗漏。预览页还要按[构建与验证](../../Web/Preview/README.md#构建与验证)从源码重建比对。
   测试在 `scripts/third-party-notices.test.mjs`，标准 MPL-2.0 全文的样本在 `scripts/fixtures/MPL-2.0.txt`（原样取自 npm 包 dompurify@3.5.1 的 `LICENSE-MPL`）。
 
 **App Store。** FSF 认为 App Store 的条款与 GPL 冲突。对你自己写的代码没有影响：你是版权人，
@@ -193,8 +193,7 @@ GPL、「只许官方 App 上架」和版权投诉都以著作权为前提，所
 **提醒。** 开源后别人可以拿源码自己构建、修改、分发，GPL 保证他们也得开源。App Store 上只许官方 App（见上）；在 App Store 以外的渠道，
 GPL 不阻止他们发布，名称与品牌素材（`TRADEMARKS.md`）是主要的保护。
 
-**2026-12-09 依赖：Playwright（Apache-2.0，只用于测试）。** `Web/Preview/test/verify.mjs`使用 Playwright 的 WebKit 测预览页（v0.1.3 代码审计第十节第 2 部分），
-`package.json` 的 `devDependencies` 加了 `playwright`。它不进 App 包，也不进 `dist/`，第三方声明里不列。2026-12-11 补锁文件，锁定 Playwright 1.66.0。验证命令为 `npm ci`、`npx playwright install webkit`、`node build.mjs` 和 `node test/verify.mjs`。重新生成的预览第三方声明与提交中的文件一致。MathJax 的 `ui/safe` 扩展随 MathJax（Apache-2.0）一起复制进 `dist/vendor/mathjax-safe.js`（2026-12-13 升到 v4 后在 `dist/vendor/mathjax/ui/safe.js`）。
+**2026-12-09 依赖：Playwright（Apache-2.0，只用于测试）。** `Web/Preview/test/verify.mjs`使用Playwright的WebKit测预览页。`playwright`列在`devDependencies`里，锁文件固定为1.66.0。它不随App分发，第三方声明里不列。
 
 **2026-12-13 依赖：MathJax 3.2.2 → 4.1.3，字体 NewCM。** 做法见 ADR-003。两个字体包的 npm 元数据写 Apache-2.0，但包里没带许可证全文；
 `package.json` 指向的 `mathjax/MathJax-fonts` 仓库公开访问不到，全文取自 MathJax 4.1.3 主仓库的 `LICENSE`（与 `mathjax` 包自带的逐字节相同），

@@ -34,5 +34,11 @@ echo "WebKit回归：cd Web/Preview && npx playwright install webkit && node tes
 
 echo; echo "3/3 链接语言服务（spikes/03-language-service）"
 (cd spikes/03-language-service && npm ci --silent && node build.mjs && node test/bare-vm.test.mjs 1000 | tail -9)
+# 语言服务没有--check，构建直接覆盖已提交的产物，再和提交的版本比对。不是git仓库时跳过。
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+    && ! git diff --exit-code --stat -- spikes/03-language-service/dist; then
+  echo "语言服务产物与已提交的不同，用git diff -- spikes/03-language-service/dist查看。"
+  exit 1
+fi
 
 echo; echo "构建正式工程（模拟器）：xcodegen generate && xcodebuild -scheme MDMdE -destination 'generic/platform=iOS Simulator' build"

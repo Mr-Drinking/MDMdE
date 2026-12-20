@@ -4,7 +4,7 @@ App和DeviceBench都直接打包本目录下的`dist/`。构建App不需要安�
 
 ## 构建与验证
 
-在`Web/Preview/`下核对仓库里的产物。第一次跑WebKit测试时，在`npm ci`之后用`npx playwright install webkit`安装浏览器。
+**验收已有产物。** 在`Web/Preview/`下运行。第一次跑WebKit测试时，在`npm ci`之后用`npx playwright install webkit`安装浏览器。
 
 ```bash
 npm ci
@@ -12,10 +12,17 @@ node build.mjs --check
 npm test
 ```
 
-- `node build.mjs --check`在系统临时目录重建，逐字节核对`dist/`和`THIRD-PARTY-NOTICES.md`。缺少、多出或内容不同都会报错。检查结束后清理临时目录，保留原产物。
-- 修改前端源码或依赖后，运行`node build.mjs`更新产物，再执行上面的核对和测试。构建在同一卷的临时目录中完成，通过校验后再替换原产物。
-- `npm test`先用`node --test test/build.test.mjs`验证构建，再用`node test/verify.mjs`跑WebKit回归。新截图写到系统临时目录。
-- 手动试滚动同步时运行`node test/verify.mjs --serve`，打开终端打印的本机网址。左侧文本框模拟编辑器，右侧显示预览。按Ctrl+C结束。演示页来自`public/demo.html`，样例来自仓库顶层的`samples/`，两者都不进`dist/`。
+`--check`比对的是当前工作树。验收某个提交或标签时，在该版本的干净副本中执行，避免本机尚未提交的文件掩盖遗漏。若发现差异，先核对报出的路径和内容，再决定是否更新。
+
+**更新产物。** 修改源码、依赖或构建脚本后，用`node build.mjs`生成产物，再运行`node build.mjs --check && npm test`。提交前用`git status --short`检查新增和删除的文件，将源码、锁文件和相应产物一起提交。替换失败时的处理见[ADR-007](../../docs/decisions/007-workspace/code-conventions.md#预览前端)。
+
+**检查构建脚本。** `npm test`先跑[构建测试](test/build.test.mjs)，再用`node test/verify.mjs`跑WebKit回归。只跑构建测试可用`node --test test/build.test.mjs`。改动构建流程时，保留以下三类断言。
+
+- **内容正确。** 在软链接依赖的副本中生成声明，校验组件和许可证，逐个确认列出的产物存在，再与仓库里的两份声明比对。
+- **路径变化不影响结果。** 从其他目录经软链接启动，覆盖中文、空格和相对`TMPDIR`。演示服务能读取页面与样例，越界请求仍返回404。
+- **失败不覆盖原件。** 在临时副本里改坏产物，检查命令要指出差异并保留改坏的文件。再分别让构建中途失败、声明替换失败，核对旧资源仍完整。
+
+**手动试滚动同步。** 运行`node test/verify.mjs --serve`，打开终端打印的本机网址。左侧文本框模拟编辑器，右侧显示预览。按Ctrl+C结束。演示页来自`public/demo.html`，样例来自仓库顶层的`samples/`，两者都不进`dist/`。
 
 ## 维护注意事项
 

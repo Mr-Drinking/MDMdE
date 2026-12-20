@@ -28,8 +28,10 @@ cd Packages/MarkdownCore && swift test
 node --test scripts/cla.test.mjs scripts/third-party-notices.test.mjs && node scripts/third-party-notices.mjs --check
 ```
 
+核对现有预览产物（首次安装WebKit和更新产物见[预览前端](Web/Preview/README.md#构建与验证)）。
+
 ```bash
-cd Web/Preview && npm install && node build.mjs && node build.mjs --check && npm test
+(cd Web/Preview && npm ci && node build.mjs --check && npm test)
 ```
 
 ```bash
@@ -80,8 +82,10 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
    GitHub 不会渲染成粗体的文字，编辑器里也不显示成粗体，格式栏改插 HTML 标签。
    反过来，`<strong>`、`<em>`、`<del>` 这类 GitHub 会渲染的标签，编辑器里也显示出对应的样式，标签本身变淡。
    这条管的是标记是否生效，不管字形：中文不做斜体是有意的差异。
-10. **预览与语言服务是 JavaScript。** 改了`Web/Preview/`的源码、页面或构建脚本，要重新构建，跑`node build.mjs --check`和`npm test`（含`node test/verify.mjs`）；
-    改了 `spikes/03-language-service/src` 要重跑两套测试。
+10. **预览与语言服务是 JavaScript。** 审计预览时保留原产物，先运行`--check`。先覆盖再比对会漏掉过期或漏提交的文件。
+    改了`Web/Preview/`的源码、页面或构建脚本，重新生成产物后跑上面的核对和测试。改了`spikes/03-language-service/src`要重跑两套测试。
+    改了共享声明生成器，还要跑声明脚本测试，并重新构建预览页和语言服务，核对两份声明。
+    语言服务没有`--check`，构建直接覆盖已提交的`dist/`：在没有未提交更改的工作树里构建，再用`git diff --exit-code`比对。
 11. **不确定就写下来。** 没验证过的东西标「未验证」，不要写成事实；实验结论和踩到的坑写回对应的 README。
 12. **界面文字用简体中文，代码注释用中文，标识符用英文。**界面文字不加中西文、数字之间的手动空格（盘古之白），间距交给系统排版。
     口吻照系统 App：句子短，说「无法」「不可用」，说「更改」不说「改动」（ADR-007「界面用词」）。
@@ -100,6 +104,9 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 18. **文档只写现在有效的规则。** 改决定就改原文，被取代的当场删掉，不追加带日期的「补」；为什么改、改了哪些代码、
     怎么验证的写进提交说明，历史靠 `git log -p`，不另建归档。同一个决定只存一处。一个文件要能一次读完（约一万五千字以内），
     超过就按主题拆。写法见 `docs/decisions.md` 开头。
+19. **修审计问题连同类一起修，测试按用途定预期。** 修一处问题时搜同类调用点，包括文档和脚本里的命令。
+    回归测试从使用方的要求推导预期，比如与仓库里已提交的产物比对，不能只让同一套实现生成两次再互比。
+    改了测试共用的操作，重跑用到它的全部用例，核对实际执行的结果。
 
 ## 已知的坑
 

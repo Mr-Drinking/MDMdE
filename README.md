@@ -56,7 +56,7 @@ DEVELOPMENT_TEAM = 你的团队ID
 (cd spikes/03-language-service && npm ci && node build.mjs && node test/bare-vm.test.mjs 1000)
 ```
 
-更新预览产物的步骤见[预览前端](Web/Preview/README.md)。`./scripts/bootstrap.sh`检查工具、运行逻辑包和语言服务测试，并核对第三方声明与预览产物。WebKit回归单独运行。
+更新预览产物的步骤见[预览前端](Web/Preview/README.md)。`./scripts/bootstrap.sh`检查工具、运行逻辑包和语言服务测试，并核对第三方声明、预览产物和语言服务产物。WebKit回归单独运行。
 
 ## 关键设计决定
 

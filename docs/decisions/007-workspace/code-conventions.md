@@ -49,7 +49,9 @@
 
 - 正式工程直接打包`Web/Preview/dist/`。前端按白名单生成`index.html`、`preview.js`、`preview.css`、`third-party-notices.json`和`vendor/`。演示页和供人阅读的声明放在包外。声明的生成与核对见[ADR-009](../009-license.md)。
 - 仓库顶层的`samples/`单独打包给Debug和DeviceBench，正式工程只在Release移除它。测试服务器和DeviceBench把`/samples/`映射到各自的样例目录，文稿里的相对路径随文稿解析。
-- `node Web/Preview/build.mjs --check`在临时目录重建，逐字节核对整个`dist/`与同级的`THIRD-PARTY-NOTICES.md`，遇到差异返回失败并保留原产物。
+- `node Web/Preview/build.mjs --check`在系统临时目录重建，逐项核对整个`dist/`和同级的`THIRD-PARTY-NOTICES.md`，包括名称、类型和文件字节。检查结束后清理临时目录，遇到差异返回失败并保留原产物。
+- 普通构建在`Web/Preview/`下的临时目录中生成并校验全部产物，再依次替换`dist/`和声明文件。声明替换失败时还原旧资源目录。
+  进程在构建或替换途中被强制终止时，`Web/Preview/`下会留下`.mdmde-preview-*`目录；停在替换途中的，`dist/`可能缺失或与声明不属于同一次构建。删掉残留目录，重新构建并核对后再打包。
 
 ## 其他
 

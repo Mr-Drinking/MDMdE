@@ -84,7 +84,12 @@
 - 组合重音和预组合字符在 Swift 中可能相等。磁盘判定用字节、更新编辑器却用字符串相等，会让关闭时写回旧字节。
   `testReviewUnicodeDisk` 同时检查编辑器、脏状态和关稿后的磁盘字节。
 - `UIDocument`获取写协调前，文件呈现者仍可能改写原件。用`testPresenterChangingDiskDuringCoordinationBlocksSave`在让出写权限时改写，用`testCoordinatedSaveRejectsChangedBytesWithSameTimestamp`在取快照时保留原时间戳改写。保存前单看修改时间会漏掉这两种情况。
-- 系统自动保存也会在另存等待期间进来，须接回会话队列（`testSystemAutosaveWaitsForCopyAndUsesLatestText`）。`UIDocument.close`也会请求自动保存，不能让它等排在关闭后面的保存。拒绝一次写入后，后续状态通知还可能带上旧的`.savingError`，处理冲突时不要再报一次权限错误。
+- 系统自动保存也会在另存等待期间进来，须接回会话队列（`testSystemAutosaveWaitsForCopyAndUsesLatestText`）。`UIDocument.close`也会请求自动保存，不能让它等排在关闭后面的保存；关闭途中因晚到输入返回失败时须兜底重开原件并补备份，不误报权限错（`testFailedCloseWithLateInputReopensOriginalWithoutSaveError`）。主动中止一次写入（指纹变化或取消）后，系统状态通知可能晚一拍带上`.savingError`，不要再报一次权限错误（`testLateSavingErrorNotificationAfterSuppressedWriteIsIgnored`）。
+- 队列等待计数与实际写盘状态必须分开：排队等待中的保存如果共用「正在写盘」标记，会把排在它前面的冲突处理中止，也会让无改动的文稿误入`.saving`（`testConflictResolutionNotBlockedByQueuedSave`）。可取消的队列等待要用`withTaskCancellationHandler`立即退队，不能只靠`withCheckedContinuation`拖到前序慢操作结束（`testCancelledQueuedSaveReleasesSavingStateImmediately`）。
+- 相邻合并的保存只能共享未取消的失败结果，不能盲目缓存成功：`continuation.resume()`到下一个等待者恢复之间，主线程仍可能到达新输入、冲突或断开，成功时必须让后续等待者做零I/O复核；调用方离开文稿回来也要复查`needsAttentionBeforeLeaving`（`testQueuedSaveBatchDoesNotReuseStaleSuccessAcrossNewEditsOrDetachment`）。
+- 磁盘比对口径与协调写入指纹核对必须一致：外部仅改CRLF或增删UTF-8 BOM判为`.unchanged`时，须同步刷新基线记录的原始字节指纹，否则后续保存会在协调区反复撞`.diskChanged`进入假冲突（`testUnchangedCRLFOrBOMDoesNotCauseFalseConflictOnNextSave`、`testCoordinatedSaveAfterExternalCRLFChangeSucceedsWithoutFalseConflict`）。每次落盘用写入标识而非严格递增版本号去重，免得同版本再次写盘（如「保留我的版本」）漏刷备份的`fileID`（`testSameRevisionSaveRefreshesBackupFileIdentity`）。
+- 改内部函数在关闭态的返回值（如`flushInQueue`在`isClosed`时由`true`改`false`）要同步巡检所有调用方；已放弃会话尚在队列收尾时，父目录的`isBusy(_:includingAncestors:)`和共享/拷贝前落盘都要把子路径算进忙态（`testFlushSavesUnderPrefixHandlesClosedAndClosingBoundSessions`）。
+- 文稿页右上角的「正在保存…」用浮层显示、独立于主横幅测高，不计入编辑器和预览的顶部留白，避免文首编辑、并排预览或与断开/冲突横幅共存时正文反复跳动（`DocumentTabView`）。
 - `Task {}`会继承任务局部值。取快照时同步回调另起的共享任务，若继承队列占用标记，会被误当成队列在等自己。只在取快照的同步回调里清掉标记。用`testIndependentRequestFromSnapshotCallback`、`testTransferWaitsForEditsMadeDuringEarlierSave`和`testNestedSessionOperation`一起核对。
 - 关稿发现冲突时可以同步返回，`Task.yield()`不保证能看到正在关闭的状态。验证关闭云盘期间再开开关时，先挂住同篇另存的目标目录，等关稿占用路径再拨开关（`SharedAppStoreCloudStateTests.enableDuringDisable`）。
 - 测试慢速另存时，将原件放在救稿目录之外。协调写整个目录时，里面打开的原件也会暂停编辑。
@@ -334,6 +339,7 @@
   超额按头文件说是 `set` 时就不加入存储（**未在真机验证**），服务器那头拒了以后本机缓存还留不留那个键也没验证。
 - `NSUbiquitousKeyValueStore` 用 `removeObject(forKey:)` 删掉的键，离线过的设备回来能不能收到：头文件只说值变了会通知、
   带上变了的键，没写删除（**未在真机验证**，收藏取消收藏靠它）。不可靠就改成删除标记：值里写 `removed`，过一段时间再清。
+- App目标打开Approachable Concurrency且默认隔离为`MainActor`时，`Task.detached { @MainActor in ... }`捕获`@Sendable`完成回调可能触发Swift 6隔离检查器内部错误（`pattern that the region-based isolation checker does not understand how to check`）。把主线程逻辑拆成`@MainActor`静态辅助方法供纯`Task.detached`调用即可（`MarkdownDocument.autosave`）。
 - 测试目标没开 Approachable Concurrency（`project.yml` 只给它设了 Swift 6）：在测试里写 `await session.document.revert(toContentsOf:)` 报
   `sending value of non-Sendable type 'MarkdownDocument' risks causing data races`，同一句在 App 目标里能编译。
   测试里用带完成回调的那个重载，外面包一层 `withCheckedContinuation`（`testDeletedDocumentIgnoresUTF8ConversionAndLaterDiskReloads`）。

@@ -138,7 +138,8 @@ extension WorkspaceStore {
 
     /// 可等待下载，但不能在等待后改用另一套目标，也不跟随被替换的收件箱路径。
     func copyItemForImport(
-        from source: URL, sourceCloud: ICloudImportPermit?, into target: ImportDestinationSnapshot, inbox: InboxDelivery? = nil
+        from source: URL, sourceCloud: ICloudImportPermit?, into target: ImportDestinationSnapshot,
+        inbox: InboxDelivery? = nil, allowReuseExisting: Bool = false
     ) async throws -> ImportedDiskItem {
         guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
         let access = SecurityScopedFileAccess(source)
@@ -171,7 +172,7 @@ extension WorkspaceStore {
         guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
         return try await Self.coordinatedImportCopy(
             from: copySource, sourceCloud: sourceCloud, named: logicalSource.lastPathComponent,
-            isDirectory: isDirectory, into: target, inbox: inbox
+            isDirectory: isDirectory, into: target, inbox: inbox, allowReuseExisting: allowReuseExisting
         )
     }
 

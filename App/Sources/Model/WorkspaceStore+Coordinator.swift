@@ -375,10 +375,11 @@ extension WorkspaceStore {
     }
 
     /// 在目标目录的协调写入中取名并复制。只有明确撞名才有限重试，不覆盖、不因别的 I/O 错误重复复制。
+    /// `allowReuseExisting` 为真时，若目标目录已有同名（或编号）且内容完全一致的普通文件，则直接复用不复制。
     @concurrent
     static func coordinatedImportCopy(
         from source: URL, sourceCloud: ICloudImportPermit?, named preferredName: String, isDirectory: Bool,
-        into target: ImportDestinationSnapshot, inbox: InboxDelivery?
+        into target: ImportDestinationSnapshot, inbox: InboxDelivery?, allowReuseExisting: Bool = false
     ) async throws -> ImportedDiskItem {
         guard sourceCloud?.isCurrent != false, target.permitsWrite(at: target.folder) else { throw FileImportIssue.destinationChanged }
         let access = SecurityScopedFileAccess(source)
@@ -395,18 +396,42 @@ extension WorkspaceStore {
             for attempt in 0..<5 {
                 do {
                     let names = try fm.contentsOfDirectory(atPath: coordinatedFolder.path)
-                    let taken = rejectedNames.union(names).union(names.compactMap { ICloudPlaceholder.realFileName(fromPlaceholderName: $0) })
-                    let name = ExternalDocumentRules.uniqueName(for: preferredName, taken: taken, isDirectory: isDirectory)
-                    let copy = coordinatedFolder.appending(path: name)
                     // 等待下载、文件协调和目录列举期间，系统可能已换号或来了一份同名的新交付。
+                    var verifiedInboxDigest: Data?
                     if let inbox {
+                        let digest = try Self.importDigest(at: coordinatedSource)
                         guard inbox.isCurrent, ImportDiskIdentity(at: coordinatedSource) == inbox.identity,
-                              try Self.importDigest(at: coordinatedSource) == inbox.digest, inbox.isCurrent
+                              digest == inbox.digest, inbox.isCurrent
                         else { throw FileImportIssue.inboxReplaced }
+                        verifiedInboxDigest = digest
                     }
                     guard target.permitsWrite(at: coordinatedFolder), sourceCloud?.isCurrent != false,
                           target.cloud?.isCurrent != false
                     else { throw FileImportIssue.destinationChanged }
+                    if attempt == 0, !isDirectory, allowReuseExisting,
+                       let reused = Self.findIdenticalExistingCopy(
+                           for: coordinatedSource,
+                           preferredName: preferredName,
+                           in: coordinatedFolder,
+                           existingNames: names,
+                           excludedNames: target.excludedNames,
+                           sourceCloud: sourceCloud,
+                           target: target,
+                           inbox: inbox,
+                           knownSourceDigest: verifiedInboxDigest
+                       )
+                    {
+                        copied = reused
+                        return
+                    }
+                    let taken = rejectedNames.union(names).union(names.compactMap { ICloudPlaceholder.realFileName(fromPlaceholderName: $0) })
+                    let name = ExternalDocumentRules.uniqueName(for: preferredName, taken: taken, isDirectory: isDirectory)
+                    let copy = coordinatedFolder.appending(path: name)
+                    guard target.permitsWrite(at: coordinatedFolder), sourceCloud?.isCurrent != false,
+                          target.cloud?.isCurrent != false, inbox?.isCurrent != false
+                    else {
+                        throw inbox?.isCurrent == false ? FileImportIssue.inboxReplaced : FileImportIssue.destinationChanged
+                    }
                     do {
                         try fm.copyItem(at: coordinatedSource, to: copy)
                     } catch where !isDirectory && attempt < 4 && Self.isImportNameConflict(error) {
@@ -425,6 +450,63 @@ extension WorkspaceStore {
         if let copied { return copied }
         if let error = copyError ?? coordinationError { throw error }
         throw CocoaError(.fileWriteUnknown)
+    }
+
+    /// 在目标目录协调区内寻找与来源字节完全一致的现有副本；读不出、占位符或符号链接一律跳过，绝不删改。
+    nonisolated private static func findIdenticalExistingCopy(
+        for source: URL,
+        preferredName: String,
+        in folder: URL,
+        existingNames: [String],
+        excludedNames: Set<String>,
+        sourceCloud: ICloudImportPermit?,
+        target: ImportDestinationSnapshot,
+        inbox: InboxDelivery?,
+        knownSourceDigest: Data?
+    ) -> ImportedDiskItem? {
+        guard let sourceValues = try? source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              sourceValues.isRegularFile == true, sourceValues.isSymbolicLink != true,
+              let sourceIdentity = ImportDiskIdentity(at: source),
+              let sourceSize = sourceIdentity.size
+        else { return nil }
+        let candidates = ExternalDocumentRules.matchingCopyCandidates(for: preferredName, in: existingNames).filter { name in
+            guard ICloudPlaceholder.realFileName(fromPlaceholderName: name) == nil else { return false }
+            return !FileNameCollisionRules.containsCaseInsensitively(name, in: excludedNames)
+        }
+        guard !candidates.isEmpty else { return nil }
+        var cachedSourceDigest = knownSourceDigest
+        for name in candidates {
+            let candidate = folder.appending(path: name)
+            let candidateIdentity: ImportDiskIdentity
+            let candidateDigest: Data
+            do {
+                let values = try candidate.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isRegularFile == true, values.isSymbolicLink != true,
+                      !ICloudSyncService.diskAvailability(forLogicalURL: candidate).isMissingLocalContent,
+                      let identity = ImportDiskIdentity(at: candidate),
+                      identity.size == sourceSize
+                else { continue }
+                candidateDigest = try Self.importDigest(at: candidate)
+                guard ImportDiskIdentity(at: candidate) == identity else { continue }
+                candidateIdentity = identity
+            } catch {
+                // 候选文件读不出、权限不足或中途消失时不当成内容相同，跳过并继续。
+                continue
+            }
+            if cachedSourceDigest == nil {
+                guard let digest = try? Self.importDigest(at: source),
+                      ImportDiskIdentity(at: source) == sourceIdentity
+                else { return nil }
+                cachedSourceDigest = digest
+            }
+            guard candidateDigest == cachedSourceDigest else { continue }
+            guard target.permitsWrite(at: folder), sourceCloud?.isCurrent != false,
+                  target.cloud?.isCurrent != false, inbox?.isCurrent != false,
+                  ImportDiskIdentity(at: source) == sourceIdentity
+            else { return nil }
+            return ImportedDiskItem(url: candidate, identity: candidateIdentity, sourceCloud: sourceCloud, reused: true)
+        }
+        return nil
     }
 
     /// 在后台分块核对收件箱正文。即使提供器保留了大小和修改日期，也不能误删原地改写的下一份交付。

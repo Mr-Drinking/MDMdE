@@ -12,6 +12,21 @@ struct PendingIncomingCopy {
     let inbox: InboxDelivery?
     let target: ImportDestinationSnapshot
     let diskItem: ImportedDiskItem
+
+    func asReused() -> PendingIncomingCopy {
+        PendingIncomingCopy(
+            sourceKey: sourceKey,
+            sourceIdentity: sourceIdentity,
+            inbox: inbox,
+            target: target,
+            diskItem: ImportedDiskItem(
+                url: diskItem.url,
+                identity: diskItem.identity,
+                sourceCloud: diskItem.sourceCloud,
+                reused: true
+            )
+        )
+    }
 }
 
 enum PreparedIncomingFile {
@@ -22,10 +37,11 @@ enum PreparedIncomingFile {
 enum IncomingFileReady {
     case inPlace(String)
     case imported(String)
+    case reused(String)
 
     var path: String {
         switch self {
-        case .inPlace(let path), .imported(let path): path
+        case .inPlace(let path), .imported(let path), .reused(let path): path
         }
     }
 }
@@ -98,7 +114,7 @@ extension WorkspaceStore {
                let sourceIdentity, sourceIdentity == pending.sourceIdentity,
                pending.target.destination == destination, pending.target.cloud?.isCurrent != false,
                pending.diskItem.sourceCloud?.isCurrent != false {
-                return .copy(pending)
+                return .copy(pending.asReused())
             }
             pendingIncomingCopies.removeValue(forKey: sourceKey)
         }
@@ -118,7 +134,9 @@ extension WorkspaceStore {
         } else {
             source = url
         }
-        let copy = try await copyItemForImport(from: source, sourceCloud: sourceCloud, into: target, inbox: delivery)
+        let copy = try await copyItemForImport(
+            from: source, sourceCloud: sourceCloud, into: target, inbox: delivery, allowReuseExisting: !fromPicker
+        )
         let pending = PendingIncomingCopy(
             sourceKey: sourceKey, sourceIdentity: sourceIdentity, inbox: delivery, target: target, diskItem: copy
         )
@@ -167,7 +185,7 @@ extension WorkspaceStore {
             {
                 pendingIncomingCopies.removeValue(forKey: pending.sourceKey)
             }
-            ready = .imported(path)
+            ready = item.reused ? .reused(path) : .imported(path)
         }
         onReady(ready)
         return ready

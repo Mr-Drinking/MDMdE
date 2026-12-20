@@ -40,4 +40,46 @@ final class ExternalDocumentRulesTests: XCTestCase {
     func testUniqueNameForEmptyName() {
         XCTAssertEqual(ExternalDocumentRules.uniqueName(for: "  ", taken: []), "导入的文件")
     }
+
+    func testMatchingCopyCandidatesRespectNormalizationCaseAndOrdering() {
+        let entries = [
+            "原稿 10.md",
+            "原稿 2.MD",
+            "原稿.md",
+            "原稿 1.md",
+            "原稿 02.md",
+            "原稿 2 副本.md",
+            "原稿 2.txt",
+            " 原稿.md",
+            "原稿.md ",
+            "原稿 999999999999999999999999999.md",
+            "原稿 ２.md",
+            "别的.md",
+        ]
+        XCTAssertEqual(
+            ExternalDocumentRules.matchingCopyCandidates(for: "原稿.md", in: entries),
+            ["原稿.md", "原稿 2.MD", "原稿 10.md"]
+        )
+        XCTAssertEqual(
+            ExternalDocumentRules.matchingCopyCandidates(for: " .. .cafe\u{301}.md ", in: ["Café 2.md", "cafe\u{301}.MD", "cafe.md"]),
+            ["cafe\u{301}.MD", "Café 2.md"]
+        )
+        XCTAssertEqual(
+            ExternalDocumentRules.matchingCopyCandidates(for: "原稿 2.md", in: ["原稿.md", "原稿 2.md", "原稿 2 2.md", "原稿 3.md"]),
+            ["原稿 2.md", "原稿 2 2.md"]
+        )
+        XCTAssertEqual(
+            ExternalDocumentRules.matchingCopyCandidates(for: "README", in: ["README.md", "readme 2", "README"]),
+            ["README", "readme 2"]
+        )
+        XCTAssertEqual(
+            ExternalDocumentRules.matchingCopyCandidates(for: "  ", in: ["导入的文件 2", "导入的文件", "导入的文件.md"]),
+            ["导入的文件", "导入的文件 2"]
+        )
+        // 带相同编号的两种大小写按本地化标准序稳定排序
+        XCTAssertEqual(
+            ExternalDocumentRules.matchingCopyCandidates(for: "note.md", in: ["NOTE.md", "note.md"]),
+            ["note.md", "NOTE.md"]
+        )
+    }
 }

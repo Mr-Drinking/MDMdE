@@ -519,6 +519,49 @@ final class WindowModelTests: XCTestCase {
         XCTAssertNil(app.win.toastMessage)
     }
 
+    func testReopeningIdenticalExternalFileReusesExistingCopyWithToastAndConcurrentOpenCreatesOneCopy() async throws {
+        let env = try makeEnvironment()
+        let app = launch(env, primary: true)
+        let secondWindow = WindowModel(shared: app.shared, isPrimaryWindow: false)
+        let folder = env.documents.deletingLastPathComponent().appending(path: "外部", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let original = folder.appending(path: "双击.md")
+        try Data("正文".utf8).write(to: original)
+
+        // 两个窗口几乎同时打开同一份未修改的外部文件，只生成一份副本
+        app.win.openIncomingFile(original)
+        secondWindow.openIncomingFile(original)
+        try await waitUntil {
+            app.win.currentDocument == "斟酌笔记/双击.md"
+                && secondWindow.currentDocument == "斟酌笔记/双击.md"
+                && app.win.toastMessage != nil
+                && secondWindow.toastMessage != nil
+        }
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: app.store.builtInRootURL.path).filter { $0.hasPrefix("双击") },
+            ["双击.md"]
+        )
+        let toasts = Set([app.win.toastMessage, secondWindow.toastMessage].compactMap { $0 })
+        XCTAssertEqual(
+            toasts,
+            [
+                "已导入到“本地工作区/斟酌笔记”，打开的是副本，原文件未修改。",
+                "已打开“本地工作区/斟酌笔记”中的现有副本，原文件未修改。",
+            ]
+        )
+
+        // 再次单独打开时仍复用同一份副本并提示现有副本
+        app.win.toastMessage = nil
+        app.win.openIncomingFile(original)
+        try await waitUntil { app.win.toastMessage != nil }
+        XCTAssertEqual(app.win.currentDocument, "斟酌笔记/双击.md")
+        XCTAssertEqual(app.win.toastMessage, "已打开“本地工作区/斟酌笔记”中的现有副本，原文件未修改。")
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: app.store.builtInRootURL.path).filter { $0.hasPrefix("双击") },
+            ["双击.md"]
+        )
+    }
+
     func testSingleFileImportFollowsToolbarAndNeverMovesOriginal() async throws {
         let env = try makeEnvironment()
         let (store, shared, win) = try launchWithICloud(env)

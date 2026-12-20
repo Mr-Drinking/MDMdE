@@ -117,23 +117,153 @@ final class WorkspaceStoreStateTests: XCTestCase {
         XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(named: "iCloud:临时"))), .standard)
     }
 
-    func testRepeatedImportsLeaveOriginalAloneAndCanBeRenamedAndDeleted() async throws {
+    func testRepeatedImportsReuseIdenticalCopyWhilePickerCreatesNewCopy() async throws {
         let env = try makeEnvironment()
         let store = makeStore(env)
         let original = try makeExternalFile(in: env, folder: "外面", name: "原稿.md")
         let first = try await store.receiveIncomingFile(url: original)
         let second = try await store.receiveIncomingFile(url: original)
+        let picked = try await store.receiveIncomingFile(url: original, fromPicker: true)
         XCTAssertEqual(first, "斟酌笔记/原稿.md")
-        XCTAssertEqual(second, "斟酌笔记/原稿 2.md")
+        XCTAssertEqual(second, "斟酌笔记/原稿.md", "再次打开未修改的原件应复用已有副本")
+        XCTAssertEqual(picked, "斟酌笔记/原稿 2.md", "通过选择器主动导入仍创建新副本")
         XCTAssertEqual(store.assetFolderSetting(forDocument: first), .standard)
         let renamed = try await store.rename(path: first, to: "改名.md")
-        let deleted = try await store.trashOrDelete(paths: [second])
-        XCTAssertEqual(deleted.deletedPaths, [second])
+        let deleted = try await store.trashOrDelete(paths: [picked])
+        XCTAssertEqual(deleted.deletedPaths, [picked])
         let relaunched = makeStore(env)
         XCTAssertTrue(relaunched.isFile(renamed))
-        XCTAssertFalse(relaunched.isFile(second))
+        XCTAssertFalse(relaunched.isFile(picked))
         XCTAssertTrue(relaunched.workspaces(in: .device).isEmpty)
         XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "# 原稿.md\n")
+    }
+
+    func testModifiedOriginalOrCopyCreatesNewNumberedCopyThenReusesIt() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        let original = try makeExternalFile(in: env, folder: "外面", name: "稿.md")
+        let first = try await store.receiveIncomingFile(url: original)
+        XCTAssertEqual(first, "斟酌笔记/稿.md")
+        // 与原件字节数相同但内容不同时，不能误复用
+        let firstURL = try XCTUnwrap(store.url(for: first))
+        try Data("# 变.md\n".utf8).write(to: firstURL)
+        let second = try await store.receiveIncomingFile(url: original)
+        XCTAssertEqual(second, "斟酌笔记/稿 2.md")
+        let third = try await store.receiveIncomingFile(url: original)
+        XCTAssertEqual(third, "斟酌笔记/稿 2.md")
+        XCTAssertEqual(store.readTextFromDisk(at: first), "# 变.md\n")
+        XCTAssertEqual(store.readTextFromDisk(at: second), "# 稿.md\n")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.builtInRootURL.appending(path: "稿 3.md").path))
+    }
+
+    func testIncomingDedupSkipsSymlinkUnreadableAndPlaceholderCandidates() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        let fm = FileManager.default
+        let original = try makeExternalFile(in: env, folder: "外面", name: "稿.md")
+
+        // 1. 同名符号链接指向原件也不能误复用
+        let symlink = store.builtInRootURL.appending(path: "稿.md")
+        try fm.createSymbolicLink(at: symlink, withDestinationURL: original)
+        // 2. 同名占位符跳过（仍占掉编号 2）
+        let placeholder = store.builtInRootURL.appending(path: ".稿 2.md.icloud")
+        try Data("占位符".utf8).write(to: placeholder)
+        // 3. 不可读的普通文件跳过（仍占掉编号 3）
+        let unreadable = store.builtInRootURL.appending(path: "稿 3.md")
+        try Data("# 稿.md\n".utf8).write(to: unreadable)
+        try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: unreadable.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: unreadable.path) }
+
+        let imported = try await store.receiveIncomingFile(url: original)
+        XCTAssertEqual(imported, "斟酌笔记/稿 4.md")
+        let importedURL = try XCTUnwrap(store.url(for: imported))
+        XCTAssertNotEqual(importedURL.resolvingSymlinksInPath(), original.resolvingSymlinksInPath())
+        let reused = try await store.receiveIncomingFile(url: original)
+        XCTAssertEqual(reused, "斟酌笔记/稿 4.md")
+    }
+
+    func testIncomingEmptyFileReusesExistingEmptyCopy() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        let original = env.root.appending(path: "空稿.md")
+        try Data().write(to: original)
+        let first = try await store.receiveIncomingFile(url: original)
+        let second = try await store.receiveIncomingFile(url: original)
+        XCTAssertEqual(first, "斟酌笔记/空稿.md")
+        XCTAssertEqual(second, "斟酌笔记/空稿.md")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.builtInRootURL.appending(path: "空稿 2.md").path))
+    }
+
+    func testReusedInboxCopyChecksDiskAndPreservesInboxOnMismatchOrIdentityChange() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        let fm = FileManager.default
+        let existing = store.builtInRootURL.appending(path: "稿.md")
+        let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
+        try Data("甲".utf8).write(to: existing)
+        try fm.setAttributes([.modificationDate: timestamp], ofItemAtPath: existing.path)
+        let inbox = env.documents.appending(path: "Inbox", directoryHint: .isDirectory)
+        try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let source = inbox.appending(path: "稿.md")
+        try Data("甲".utf8).write(to: source)
+
+        // 正常复用并清理 Inbox
+        let path = try await store.receiveIncomingFile(url: source)
+        XCTAssertEqual(path, "斟酌笔记/稿.md")
+        XCTAssertFalse(fm.fileExists(atPath: source.path))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: store.builtInRootURL.path).filter { $0.hasPrefix("稿") }, ["稿.md"])
+
+        // 复核前现有副本被原地等长改写：必须报错并保留 Inbox 来源和修改后的副本
+        try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+        try Data("甲".utf8).write(to: source)
+        let prepared = try await store.prepareIncomingFile(url: source)
+        let before = try XCTUnwrap(ImportDiskIdentity(at: existing))
+        let writer = try FileHandle(forWritingTo: existing)
+        try writer.write(contentsOf: Data("乙".utf8))
+        try writer.close()
+        try fm.setAttributes([.modificationDate: timestamp], ofItemAtPath: existing.path)
+        XCTAssertEqual(ImportDiskIdentity(at: existing), before)
+        try await assertCopyNotOpened(prepared, in: store)
+        XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "甲")
+        XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "乙")
+
+        // 复用候选在打开前被换成另一份不同身份的文件：不打开、不删除新文件
+        let another = try makeExternalFile(in: env, folder: "外面", name: "替换.md")
+        let target = store.builtInRootURL.appending(path: "替换.md")
+        try Data("# 替换.md\n".utf8).write(to: target)
+        await store.rescanAllWorkspacesAsync()
+        let reusedPrepared = try await store.prepareIncomingFile(url: another)
+        guard case .copy(let reusedPending) = reusedPrepared else {
+            return XCTFail("应走复用副本路径：\(reusedPrepared)")
+        }
+        XCTAssertTrue(reusedPending.diskItem.reused)
+        let moved = store.builtInRootURL.appending(path: "原副本.md")
+        try fm.moveItem(at: target, to: moved)
+        try Data("新同名稿".utf8).write(to: target)
+        await store.rescanAllWorkspacesAsync()
+        try await assertCopyNotOpened(reusedPrepared, in: store, named: "替换.md")
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "新同名稿")
+        XCTAssertEqual(try String(contentsOf: moved, encoding: .utf8), "# 替换.md\n")
+    }
+
+    func testReusedICloudCopyRejectsGenerationChangeBeforeOpening() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        let existing = env.iCloudDocuments.appending(path: "云稿.md")
+        try Data("一致正文".utf8).write(to: existing)
+        let source = try makeExternalFile(in: env, folder: "外面", name: "云稿.md")
+        try Data("一致正文".utf8).write(to: source)
+        await store.rescanAllWorkspacesAsync()
+
+        let prepared = try await store.prepareIncomingFile(url: source, defaultLocation: .iCloud)
+        guard case .copy(let pending) = prepared else {
+            return XCTFail("应走复用副本路径：\(prepared)")
+        }
+        XCTAssertTrue(pending.diskItem.reused)
+        let next = store.beginICloudImportTransition()
+        await store.updateICloudState(.available(documentsURL: env.iCloudDocuments), announcedGeneration: next)
+        try await assertCopyNotOpened(prepared, in: store, named: "云稿.md")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: env.iCloudDocuments.path), ["云稿.md"])
     }
 
     func testRecoveryCannotFollowLocalDefaultFolderSymlinkIntoCloud() throws {

@@ -125,10 +125,17 @@ extension WindowModel {
                     ?? (WorkspacePath.isICloudContainerPath(path) ? .iCloud : .workspace)
                 setLocationSectionExpanded(section, true)
                 openFile(path, inNewTab: currentPage != .startPage && currentDocument != path)
-                if case .imported = ready {
+                switch ready {
+                case .inPlace:
+                    break
+                case .imported:
                     let root = section.sectionTitle(localDeviceName: store.localDevicePrefix)
                     let folder = parent.isEmpty ? root : root + "/" + WorkspacePath.stripScopePrefix(parent)
                     showToast("已导入到“\(folder)”，打开的是副本，原文件未修改。")
+                case .reused:
+                    let root = section.sectionTitle(localDeviceName: store.localDevicePrefix)
+                    let folder = parent.isEmpty ? root : root + "/" + WorkspacePath.stripScopePrefix(parent)
+                    showToast("已打开“\(folder)”中的现有副本，原文件未修改。")
                 }
             }
         } catch let issue as FileImportIssue {

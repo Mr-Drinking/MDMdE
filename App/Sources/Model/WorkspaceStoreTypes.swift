@@ -243,7 +243,7 @@ nonisolated struct ImportDiskIdentity: Equatable, Codable, Sendable {
     private let inode: UInt64
     private let creationDate: Date?
     private let modified: Date?
-    private let size: UInt64?
+    let size: UInt64?
 
     init?(at url: URL) {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
@@ -310,6 +310,14 @@ nonisolated struct ImportedDiskItem: Sendable {
     let url: URL
     let identity: ImportDiskIdentity?
     let sourceCloud: ICloudImportPermit?
+    let reused: Bool
+
+    init(url: URL, identity: ImportDiskIdentity?, sourceCloud: ICloudImportPermit?, reused: Bool = false) {
+        self.url = url
+        self.identity = identity
+        self.sourceCloud = sourceCloud
+        self.reused = reused
+    }
 }
 
 nonisolated struct InboxDelivery: Equatable, Sendable {

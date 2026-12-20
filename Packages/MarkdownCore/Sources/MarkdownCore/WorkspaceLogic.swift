@@ -975,12 +975,57 @@ public struct TabHistory<Page: Equatable & Sendable>: Equatable, Sendable {
 /// 「导入」与「打开」的区分（作者定，2026-12-12）：导入是拷贝进 App，打开只是原地读写原件。
 /// 所有导入入口用同一套可见文件名。文件夹名称中的点不分隔扩展名。
 public enum ExternalDocumentRules {
-    public static func uniqueName(for name: String, taken: Set<String>, isDirectory: Bool = false) -> String {
+    /// 规范化导入文件名（NFC、去掉前导点与首尾空白、空名回落）并拆成基名与带点扩展名。
+    static func normalizedComponents(for name: String, isDirectory: Bool = false) -> (stem: String, ext: String) {
         let trimmed = FileNameCollisionRules.normalizedNFC(name)
         let visible = String(trimmed.drop(while: { $0 == "." || $0.isWhitespace }))
         let base = visible.isEmpty ? (isDirectory ? "导入的文件夹" : "导入的文件") : visible
         let ext = isDirectory ? "" : (base as NSString).pathExtension
         let stem = ext.isEmpty ? base : (base as NSString).deletingPathExtension
-        return FileNameCollisionRules.uniqueName(base: stem, ext: ext.isEmpty ? "" : ".\(ext)", taken: taken)
+        return (stem, ext.isEmpty ? "" : ".\(ext)")
+    }
+
+    public static func uniqueName(for name: String, taken: Set<String>, isDirectory: Bool = false) -> String {
+        let parts = normalizedComponents(for: name, isDirectory: isDirectory)
+        return FileNameCollisionRules.uniqueName(base: parts.stem, ext: parts.ext, taken: taken)
+    }
+
+    /// 返回目录内符合单文件导入命名规则（`stem.ext` 及 `stem 2.ext`、`stem 3.ext`…，NFC 且不区分大小写）的候选，
+    /// 按编号从小到大排列（无编号记作 1），同编号按 `localizedStandardCompare` 排序。
+    public static func matchingCopyCandidates<S: Sequence>(
+        for name: String,
+        in existingNames: S
+    ) -> [String] where S.Element == String {
+        let parts = normalizedComponents(for: name, isDirectory: false)
+        var matches: [(number: Int, name: String)] = []
+        for entry in existingNames {
+            let normalizedEntry = entry.precomposedStringWithCanonicalMapping
+            let entryStem: String
+            if parts.ext.isEmpty {
+                entryStem = normalizedEntry
+            } else {
+                guard let extRange = normalizedEntry.range(
+                    of: parts.ext,
+                    options: [.caseInsensitive, .anchored, .backwards]
+                ) else { continue }
+                entryStem = String(normalizedEntry[..<extRange.lowerBound])
+            }
+            if FileNameCollisionRules.equalsCaseInsensitively(entryStem, parts.stem) {
+                matches.append((1, entry))
+                continue
+            }
+            guard let spaceIndex = entryStem.lastIndex(of: " ") else { continue }
+            let suffix = entryStem[entryStem.index(after: spaceIndex)...]
+            guard !suffix.isEmpty, suffix.first != "0",
+                  suffix.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let number = Int(suffix), number >= 2,
+                  FileNameCollisionRules.equalsCaseInsensitively(String(entryStem[..<spaceIndex]), parts.stem)
+            else { continue }
+            matches.append((number, entry))
+        }
+        return matches.sorted {
+            if $0.number != $1.number { return $0.number < $1.number }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }.map(\.name)
     }
 }

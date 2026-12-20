@@ -734,6 +734,12 @@ open class DocumentSessionCore {
     }
 
     func closeWithoutSaving(_ release: Release, onClosing: () -> Void = {}) async -> Bool {
+        // 自动关闭等附件落定再核对依据：等待中插入的链接是新输入，要留给用户补救。
+        // 另存和放弃按用户回答时那一版核准，不等。
+        if case .automatic = release {
+            guard state.closing == nil, !isClosed else { return false }
+            await waitForAttachments()
+        }
         guard state.closing == nil, finish(release) else { return false }
         onClosing()
         downloadTask?.cancel()

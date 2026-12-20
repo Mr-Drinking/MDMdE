@@ -124,7 +124,7 @@ extension SessionTimingTests {
 
 @available(macOS 14, iOS 17, *)
 extension SessionTimingTests {
-    /// 两窗共享一稿。协调确实挂起后再插入输入、换号、注销、备份及存盘故障。
+    /// 两窗共享一稿。协调确实挂起后再插入输入、换号、注销、清缓存、过时的补救框、备份及存盘故障。
     /// 用各次输入的唯一正文在磁盘和副本中找证据，不能用会话自己的判定替它证明安全。
     func testRandomRetentionSequences() async throws {
         let seeds = SequenceRun.seeds("RETENTION")
@@ -137,6 +137,7 @@ extension SessionTimingTests {
             var latest = "初稿"
             draft.applyExternalBatchReplacement(latest)
             var discarded = false
+            var prompt: (revision: Int, reason: UnsavedCloseReason)?
             let copying = Bool.random(using: &rng)
             trace.record(copying ? "挂起另存" : "挂起保存")
             w.files.holdCoordination()
@@ -165,7 +166,7 @@ extension SessionTimingTests {
                     _ = await pending.value
                     for action in w.files.clock.startedActions { await action.value }
                 } else if !draft.isClosed {
-                    switch Int.random(in: 0..<8, using: &rng) {
+                    switch Int.random(in: 0..<10, using: &rng) {
                     case 0, 1:
                         visible[window] = true
                         trace.record("窗口\(window)输入\(step)")
@@ -192,6 +193,34 @@ extension SessionTimingTests {
                         trace.record("最后一窗明确放弃")
                         discarded = true
                         await w.pool.discardAndRemove(id: draft.id, revision: draft.mutationRevision)
+                    case 8:
+                        trace.record("清缓存，仍显示\(visible)")
+                        w.pool.pruneUnused(keeping: visible.contains(true) ? [draft.id] : [], activeWindowIDs: [])
+                        for _ in 0..<20 { await Task.yield() }
+                    case 9 where step > 6 && prompt != nil:
+                        // 弹框以后可能又有输入。另存或放弃都只能按弹框时那一版核准。
+                        let asked = prompt!
+                        prompt = nil
+                        let answer = Int.random(in: 0..<3, using: &rng)
+                        let legit = answer != 0 && asked.revision == draft.mutationRevision
+                        trace.record("窗口\(window)按第\(asked.revision)版\(["另存", "放弃", "关闭横幅"][answer])")
+                        if answer == 2 {
+                            // 横幅上的「关闭标签页」不经补救框，只带轻点时的版本。
+                            if !visible[1 - window] {
+                                await w.pool.discardAndRemove(id: draft.id, revision: asked.revision)
+                            }
+                        } else {
+                            _ = await w.pool.settleRemedy(
+                                draft, revision: asked.revision, reason: asked.reason, keepCopy: answer == 0,
+                                stillRequested: { true },
+                                saveCopy: { await draft.saveCopyOfCurrentText(into: self.copies) != nil },
+                                referencedOutside: { visible[1 - window] }, willDiscard: {}
+                            )
+                        }
+                        if legit && draft.isClosed { discarded = true }
+                    case 9:
+                        trace.record("窗口\(window)弹出第\(draft.mutationRevision)版补救框")
+                        prompt = (draft.mutationRevision, draft.unsavedCloseReason)
                     default:
                         trace.record("注销窗口\(window)")
                         visible[window] = false
@@ -423,6 +452,67 @@ extension SessionTimingTests {
         XCTAssertEqual(w.disk.drafts[draft.id]?.text, "附件插入的链接")
         await w.files.clock.advance(by: 1000)
         XCTAssertEqual(w.files.text(at: url), "附件插入的链接\n")
+    }
+
+    /// 断开稿、换号和文件操作都走不保存的自动关闭。等附件时插入的链接同样要拦下关闭。
+    func testDetachedAutomaticCloseKeepsLinkInsertedWhileWaiting() async throws {
+        let w = World()
+        let url = URL(fileURLWithPath: "/local/断开附件.md")
+        w.files.install("原件", at: url)
+        let draft = AttachingSession(logicalPath: "断开附件.md", document: MemoryDocument(fileURL: url, files: w.files),
+                                     files: w.files, clock: w.files.clock)
+        _ = w.pool.obtain(path: draft.logicalPath, fileURL: url, reuse: { _ in }, create: { draft })
+        await draft.waitForOpening()
+        draft.markDeletedRemotely()
+        XCTAssertFalse(draft.hasUnkeptChanges)
+        await w.pool.closeUnusedSession(draft.id)
+        XCTAssertTrue(w.pool.session(id: draft.id) === draft)
+        XCTAssertFalse(draft.isClosed)
+        XCTAssertEqual(draft.currentText, "附件插入的链接")
+        XCTAssertTrue(draft.hasUnkeptChanges)
+        await w.files.clock.advance(by: 1000)
+        await w.backups.drain()
+        XCTAssertEqual(w.disk.drafts[draft.id]?.text, "附件插入的链接")
+        XCTAssertEqual(w.files.text(at: url), "原件")
+    }
+
+    @MainActor private final class GatedAttachments: DocumentSessionCore {
+        var waiting: [CheckedContinuation<Void, Never>] = []
+        var holds = true
+        override func waitForAttachments() async {
+            guard holds else { return }
+            await withCheckedContinuation { waiting.append($0) }
+        }
+        func finishAttachments() {
+            holds = false
+            for waiter in waiting { waiter.resume() }
+            waiting = []
+        }
+    }
+
+    /// 修剪和文件操作同时关同一篇断开稿。先关掉的一方移除会话，另一方不能误报有未保存的更改。
+    func testFileOperationProceedsWhenDetachedDraftClosedConcurrently() async throws {
+        let w = World()
+        let url = URL(fileURLWithPath: "/local/并发.md")
+        w.files.install("原件", at: url)
+        let draft = GatedAttachments(logicalPath: "并发.md", document: MemoryDocument(fileURL: url, files: w.files),
+                                     files: w.files, clock: w.files.clock)
+        _ = w.pool.obtain(path: draft.logicalPath, fileURL: url, reuse: { _ in }, create: { draft })
+        await draft.waitForOpening()
+        try w.files.deleteExternally(at: url)
+        draft.markDeletedRemotely()
+        XCTAssertFalse(draft.hasUnkeptChanges)
+        let prune = Task { await w.pool.closeUnusedSession(draft.id) }
+        for _ in 0..<100 where draft.waiting.isEmpty { await Task.yield() }
+        let operation = Task { try await w.pool.withClosedDocuments(at: [draft.logicalPath]) { "已执行" } }
+        for _ in 0..<100 where draft.waiting.count < 2 { await Task.yield() }
+        XCTAssertEqual(draft.waiting.count, 2)
+        draft.finishAttachments()
+        await prune.value
+        let result = try await operation.value
+        XCTAssertEqual(result, "已执行")
+        XCTAssertTrue(draft.isClosed)
+        XCTAssertNil(w.pool.session(id: draft.id))
     }
 
     func testOnlyAllowedConnectionTransitionsAreAccepted() {

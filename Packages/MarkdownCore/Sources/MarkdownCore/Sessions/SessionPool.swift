@@ -427,8 +427,9 @@ open class SessionPool<Session: DocumentSessionCore> {
                 removeClosedSession(session)
                 continue
             }
-            // 正在关闭时原件也可能被删除。已断开的会话只凭保存或同版本副本放行。
-            guard session.isDetached, await session.closeWithoutSaving(.automatic) else {
+            // 正在关闭时原件也可能被删除。已断开的会话只凭保存或同版本副本放行；
+            // 等附件期间被修剪或用户放弃先关掉的，照常移除，不误报有未保存的更改。
+            guard session.isDetached, await session.closeWithoutSaving(.automatic) || session.isClosed else {
                 throw FileOperationBlocked.unsaved(
                     path: session.logicalPath, reason: session.unsavedCloseReason, sessionID: id
                 )

@@ -16,11 +16,12 @@
   它解决 TLS 1.3 和弃用，代理照样不通，最后还是得写 URLSession 的传输。
 - 提交签名用 SSH 签名格式，密钥由 CryptoKit 生成和保管（可放进安全隔区）。**签名不依赖 SSH 传输**，
   所以首版就可以做。
-- `.git` 目录放在 App 容器里，工作树在容器里或用户选定的文件夹。iCloud 工作区不提供 Git。
+- `.git` 目录放在 App 容器里，工作树在容器里或用户选定的文件夹。iCloud 工作区不提供 Git（本机影子仓库列在 `docs/feature-backlog.md`「iCloud 工作区的本地历史」）。
 - 耗时操作用 `BGContinuedProcessingTask`，并把服务器的进度消息也计入进度。提交任务用 iOS 27 的 `submitTaskRequest(_:)`
   （异步，头文件要求不在主线程调用）；旧的 `submit(_:)` 在 iOS 27.0 弃用。
 - 提交说明生成用 Foundation Models，做成可缺省。作者的两台设备都用不了 Apple 智能（2026-12-08 确认），这一项排到 Git 功能的最后。
 - **交互形态（已定，2026-12-07）**：Git 作为**独立标签页**承载（同一仓库去重，入口在文件树底栏 Git 按钮、根文件夹长按菜单、欢迎页与 `≡` 菜单），界面参考 VS Code Source Control 与 Xed-Editor，提供更改/暂存/逐块冲突解决/提交、分支轨道提交图与单文件时间线、分支与 HTTPS 远程管理、储藏（Stash）及面向 Markdown 写作的词级自动换行 Diff 视图（原型 UI 已在实验 05 第四轮跑通，正式工程再接入 libgit2 底层）。
+- Diff 视图要能直接比两段文字（`git_diff_buffers`），不只比仓库里的版本：保存冲突时的「比较」也用它，iCloud 工作区和不是仓库的文件夹里的文稿同样能用（ADR-007「会话与保存」的冲突一节）。
 
 **依据。** Working Copy、Code App、GitSync 都用 libgit2 上架；现有的 Swift 封装都不完整
 （SwiftGitX 没有凭据回调，swift-libgit2 停在 1.9.1）。

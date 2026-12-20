@@ -38,7 +38,7 @@
 ## 与Git互斥
 
 - 目录判定先判iCloud再判`.git`（`ICloudWorkspaceRules.isGitInsideICloud`）：iCloud里含`.git`的文件夹仍归iCloud工作区，隐藏Git入口并显示风险警示。
-- 不许把含`.git`的文件夹移入、拷贝或导入iCloud。iCloud工作区没有Git，保存冲突照旧靠冲突副本。
+- 不许把含`.git`的文件夹移入、拷贝或导入iCloud。iCloud工作区没有Git；这不影响保存冲突时比较两版，见[会话与保存](sessions-and-saving.md#冲突)。仓库目录放本机、iCloud文件夹当工作树的做法列在`docs/feature-backlog.md`「iCloud 工作区的本地历史」。
 
 ## 设置与收藏同步
 

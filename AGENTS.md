@@ -90,7 +90,8 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 15. **不要假设文字只从键盘进来。** 听写、随手写、扫描文本、拖放、粘贴、自动改正、写作工具都会改文本。
     样式和结构的更新挂在文本的变化上，不挂在按键上。
 16. **Swift 6 语言模式**（ADR-014）。正式工程和 `Packages/` 用 Swift 6 模式；App 目标打开 Approachable Concurrency，
-    默认隔离设为 MainActor；`Packages/` 不设默认隔离，任何线程都能调用。实验保持 Swift 5。
+    默认隔离设为 MainActor；`Packages/` 不设默认隔离，纯逻辑任何线程都能调用，要在主线程的类型（文稿会话、会话池）
+    显式标 `@MainActor`。实验保持 Swift 5。
 17. **发布标签用附注标签并与 TestFlight 说明同步。** 打版本 tag（如 `v0.3.4-39`）一律用附注标签
     （`git tag -a --cleanup=verbatim`），不用轻量标签；标签说明首行为版本摘要（如 `0.3.4（39）：发布 TestFlight`），
     空一行后同步写入该构建在 `scripts/testflight.mjs` 中对应的 `zh-Hans` 测试内容（加 `--cleanup=verbatim`

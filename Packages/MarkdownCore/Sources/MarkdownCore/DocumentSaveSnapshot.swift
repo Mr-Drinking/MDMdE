@@ -19,6 +19,14 @@ public struct DocumentSaveSnapshot: Sendable {
         diskText = loadedText
     }
 
+    /// 先取版本号，避免取正文的同步回调带来新输入，把旧正文误记成新版本。
+    public init(isMarkdown: Bool, revisionProvider: (() -> Int)?, textProvider: () -> String) {
+        self = SessionOperationQueue.inSynchronousCallback {
+            let revision = revisionProvider?()
+            return DocumentSaveSnapshot(editorText: textProvider(), isMarkdown: isMarkdown, revision: revision)
+        }
+    }
+
     public init(editorText: String, isMarkdown: Bool, revision: Int? = nil) {
         self.revision = revision
         loadedFingerprint = nil

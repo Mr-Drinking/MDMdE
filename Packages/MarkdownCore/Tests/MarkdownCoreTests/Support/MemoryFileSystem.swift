@@ -115,6 +115,14 @@ final class MemoryFileSystem: SessionFileSystem {
     var moveFailure: Failure?
     var readFailure: Failure?
     private(set) var interruptedBytes: Data?
+    private var activeWrites = 0
+    private(set) var peakWrites = 0
+    private(set) var originalAttempts = 0
+
+    private func startWrite() {
+        activeWrites += 1
+        peakWrites = max(peakWrites, activeWrites)
+    }
     private(set) var copies: [URL] = []
     /// 每个事件一组送达时间，空组丢失，多个时间重复，跨组可乱序。
     var deliveryDelays: [[Int]] = []
@@ -227,6 +235,9 @@ final class MemoryFileSystem: SessionFileSystem {
     }
 
     func replace(_ data: Data, at url: URL, expecting fingerprint: Data? = nil, canWrite: () -> Bool = { true }) async throws {
+        originalAttempts += 1
+        startWrite()
+        defer { activeWrites -= 1 }
         await coordinate()
         if let fingerprint {
             let original = try entry(at: url)
@@ -241,6 +252,8 @@ final class MemoryFileSystem: SessionFileSystem {
     }
 
     func writeCopy(_ data: Data, in folder: URL, base: String, ext: String, createDirectory: Bool) async throws -> String {
+        startWrite()
+        defer { activeWrites -= 1 }
         var name = base + ext
         var suffix = 2
         while entries.keys.contains(where: { $0.lowercased() == key(folder.appendingPathComponent(name)).lowercased() }) {

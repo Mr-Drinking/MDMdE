@@ -206,6 +206,10 @@ final class DocumentSession: DocumentSessionCore {
             id: id, logicalPath: logicalPath, document: document, files: CoordinatedSessionFiles(presenter: document),
             onFilesChanged: onFilesChanged, onDidMoveExternally: onDidMoveExternally
         )
+        document.onAutosave = { [weak self] in
+            guard let self, !isClosed else { return false }
+            return await flushSaveIfNeeded()
+        }
         document.onStateChanged = { [weak self] state in
             self?.documentStateChanged(inConflict: state.contains(.inConflict), savingError: state.contains(.savingError))
         }

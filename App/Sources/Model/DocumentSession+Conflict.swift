@@ -13,9 +13,10 @@ import MarkdownCore
 extension DocumentSession {
     /// 冲突处理：放弃当前未保存改动，先将内容不同的全部冲突版本另存为冲突副本，再重新载入磁盘版本并清理本次已备份的旧版本。
     func resolveConflictByReloadingDisk() async {
-        guard beginConflictResolution() else { return }
-        defer { endConflictResolution() }
+        await resolveConflictInQueue { await reloadDisk() }
+    }
 
+    private func reloadDisk() async {
         guard let diskResult = await coordinatedReadDataWithModDate() else {
             notifyShowToast("无法读取磁盘上的版本，请稍后重试。")
             return
@@ -50,13 +51,12 @@ extension DocumentSession {
             notifyShowToast("非UTF-8文稿在冲突期间不能直接覆盖，请先“重新载入”或选择其他版本。")
             return
         }
-        guard beginConflictResolution() else { return }
-        defer { endConflictResolution() }
+        await resolveConflictInQueue { await keepLocal() }
+    }
 
+    private func keepLocal() async {
         let localText = latestTextSnapshot()
-        let diskResult = await coordinatedReadDataWithModDate()
-        // 若磁盘正本仍在但读取失败，绝不跳过备份直接覆盖
-        if diskResult == nil, files.fileExists(at: document.fileURL) {
+        guard let diskResult = await coordinatedReadDataWithModDate() else {
             notifyShowToast("无法读取磁盘上的版本，请稍后重试。")
             return
         }
@@ -64,21 +64,18 @@ extension DocumentSession {
         guard await saveConflictBackups(
             for: copySources(snapshotVersions),
             excludingContents: [localText],
-            extraDiskData: diskResult?.data
+            extraDiskData: diskResult.data
         ) else {
             notifyShowToast("无法保存冲突副本，请检查磁盘空间或权限后重试。")
             return
         }
         guard isStillResolvable else { return }
-        noteKnownDiskModificationDate(diskResult?.modDate)
-        hasExternalConflict = false
-        document.noteUserEdit()
-        if await flushSaveIfNeeded(overwriting: diskResult.map { SessionBackup.digest($0.data) }) {
+        noteKnownDiskModificationDate(diskResult.modDate)
+        if await saveLocalConflictVersion(overwriting: SessionBackup.digest(diskResult.data)) {
             await removeConflictVersionsOnBackground(snapshotVersions)
             refreshRemainingConflictStateAfterResolution()
             onFilesChanged()
         } else {
-            hasExternalConflict = true
             refreshConflictState()
         }
     }
@@ -98,9 +95,10 @@ extension DocumentSession {
         choosingVersionAt versionURL: URL,
         replaceItem: @escaping @Sendable (URL) throws -> Void
     ) async {
-        guard beginConflictResolution() else { return }
-        defer { endConflictResolution() }
+        await resolveConflictInQueue { await chooseVersion(at: versionURL, replaceItem: replaceItem) }
+    }
 
+    private func chooseVersion(at versionURL: URL, replaceItem: @escaping @Sendable (URL) throws -> Void) async {
         guard let data = await coordinatedReadData(at: versionURL) else {
             notifyShowToast("无法读取所选冲突版本，请稍后重试。")
             return

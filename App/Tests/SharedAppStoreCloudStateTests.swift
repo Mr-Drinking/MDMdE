@@ -588,6 +588,22 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         XCTAssertTrue(defaultFolderExists(in: env))
     }
 
+    /// 让关稿确实排在同篇的另存后面。冲突可以同步挡下关闭，单靠让出主线程可能错过整个过程。
+    private func enableDuringDisable(_ device: DriveDevice, session: DocumentSession, folder: URL) async throws -> Error? {
+        let lock = try await holdCopyDirectory(folder)
+        defer { lock.signal() }
+        let copy = Task { await session.saveCopyOfCurrentText(into: folder) }
+        try await waitUntilOrFail { session.isSavingCopy }
+        async let disabling = device.shared.disableICloudDrive()
+        try await waitUntilOrFail { device.shared.sessions.isBusy(session.logicalPath) }
+        XCTAssertTrue(device.shared.isDisablingICloudDrive)
+        device.shared.enableICloudDrive()
+        lock.signal()
+        let name = await copy.value
+        XCTAssertNotNil(name)
+        return await disabling
+    }
+
     /// 正在关闭 iCloud 云盘时拨开关不算数：不留下要问的标记，关完以后容器再接上也不问、不建。
     func testEnableIsIgnoredWhileDriveIsBeingDisabled() async throws {
         let env = try makeEnv()
@@ -603,14 +619,11 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
         XCTAssertFalse(defaultFolderExists(in: env))
 
-        async let disabling = device.shared.disableICloudDrive()
-        // 让关闭先跑到它的第一个挂起点
-        for _ in 0..<1000 where !device.shared.isDisablingICloudDrive {
-            await Task.yield()
-        }
-        XCTAssertTrue(device.shared.isDisablingICloudDrive)
-        device.shared.enableICloudDrive()
-        let error = await disabling
+        let window = WindowModel(shared: device.shared, isPrimaryWindow: false)
+        window.openFile("iCloud:已有.md")
+        let session = try XCTUnwrap(window.documentSession(for: "iCloud:已有.md"))
+        try await waitUntilOrFail { session.isLoaded }
+        let error = try await enableDuringDisable(device, session: session, folder: env.localDocs)
 
         XCTAssertNil(error)
         XCTAssertFalse(device.shared.isDisablingICloudDrive)
@@ -645,13 +658,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
 
         // 关不成以后会重新连接容器：等那一轮接好的处理做完
         device.shared.recent = [Self.missingRecent]
-        async let disabling = device.shared.disableICloudDrive()
-        for _ in 0..<1000 where !device.shared.isDisablingICloudDrive {
-            await Task.yield()
-        }
-        XCTAssertTrue(device.shared.isDisablingICloudDrive)
-        device.shared.enableICloudDrive()
-        let error = await disabling
+        let error = try await enableDuringDisable(device, session: session, folder: env.localDocs)
         XCTAssertNotNil(error, "有冲突没处理的文稿挡住了关闭")
         try await waitUntilOrFail { device.shared.recent.isEmpty && device.store.isICloudContainerAvailable }
 

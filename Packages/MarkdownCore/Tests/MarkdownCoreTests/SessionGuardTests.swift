@@ -19,7 +19,7 @@ extension SessionTimingTests {
         XCTAssertEqual(files.heldCount, count, "操作没有走到协调区")
     }
 
-    private func obtain(_ w: World, path: String, url: URL) throws -> DocumentSessionCore {
+    func obtain(_ w: World, path: String, url: URL) throws -> DocumentSessionCore {
         try XCTUnwrap(w.pool.obtain(path: path, fileURL: url, reuse: { _ in }) {
             DocumentSessionCore(
                 logicalPath: path, document: MemoryDocument(fileURL: url, files: w.files), files: w.files,

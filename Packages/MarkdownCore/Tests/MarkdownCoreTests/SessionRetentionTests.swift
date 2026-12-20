@@ -479,12 +479,15 @@ extension SessionTimingTests {
         draft.applyExternalBatchReplacement("第二版")
         draft.markDeletedRemotely()
         let other = URL(fileURLWithPath: "/other")
-        let second = await draft.saveCopyOfCurrentText(into: other)
-        XCTAssertNotNil(second)
+        let next = Task { await draft.saveCopyOfCurrentText(into: other) }
+        for _ in 0..<30 { await Task.yield() }
+        XCTAssertTrue(w.files.copies.isEmpty)
         barrier.release()
         let old = try await first.value
+        let second = await next.value
+        XCTAssertNotNil(second)
         XCTAssertNotNil(old)
-        XCTAssertEqual(w.files.copies.compactMap(w.files.text(at:)), ["第二版\n", "第一版\n"])
+        XCTAssertEqual(w.files.copies.compactMap(w.files.text(at:)), ["第一版\n", "第二版\n"])
         XCTAssertFalse(draft.hasUnkeptChanges)
         await w.pool.closeUnusedSession(draft.id)
         XCTAssertNil(w.pool.session(id: draft.id))
@@ -749,8 +752,9 @@ extension SessionTimingTests {
         let prune = Task { await w.pool.closeUnusedSession(draft.id) }
         for _ in 0..<100 where draft.waiting.isEmpty { await Task.yield() }
         let operation = Task { try await w.pool.withClosedDocuments(at: [draft.logicalPath]) { "已执行" } }
-        for _ in 0..<100 where draft.waiting.count < 2 { await Task.yield() }
-        XCTAssertEqual(draft.waiting.count, 2)
+        for _ in 0..<100 where !w.pool.isBusy(draft.logicalPath) { await Task.yield() }
+        XCTAssertTrue(w.pool.isBusy(draft.logicalPath))
+        XCTAssertEqual(draft.waiting.count, 1, "关稿排队，后到的不能再进附件等待")
         draft.finishAttachments()
         await prune.value
         let result = try await operation.value

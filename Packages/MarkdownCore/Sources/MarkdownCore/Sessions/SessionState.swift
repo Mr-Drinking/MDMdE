@@ -29,8 +29,9 @@ extension DocumentSessionCore {
         var saveError: String?
         private(set) var connection = Connection.attached
         var move: ExternalDocumentMove?
-        var saving: InFlightTask<Bool>?
-        var closing: Task<Bool, Never>?
+        var saveRequests = 0
+        var copyRequests = 0
+        var closing = false
         var resolving = false
         var copy: DocumentSaveSnapshot?
         private(set) var exit: Exit?
@@ -51,7 +52,7 @@ extension DocumentSessionCore {
             case .opening: return .opening
             case .failed: return .failed
             case .loaded:
-                if saving != nil { return .saving }
+                if saveRequests > 0 { return .saving }
                 if saveError != nil { return .failed }
                 return dirty() ? .modified : .saved
             }

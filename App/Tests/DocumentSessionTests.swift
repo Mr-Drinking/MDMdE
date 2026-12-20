@@ -732,6 +732,53 @@ final class DocumentSessionTests: XCTestCase {
         _ = await session.closeDocument()
     }
 
+    /// 系统向呈现者要写权限时才换掉原件，验证最后一道比对在协调区里面。
+    func testPresenterChangingDiskDuringCoordinationBlocksSave() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        session.applyExternalBatchReplacement("本机")
+        let interloper = DiskInterloper(url: url, moment: .beforeWrite, text: "外部")
+        NSFileCoordinator.addFilePresenter(interloper)
+        let saved = await session.flushSaveIfNeeded()
+        NSFileCoordinator.removeFilePresenter(interloper)
+        XCTAssertTrue(interloper.didFire)
+        XCTAssertFalse(saved)
+        XCTAssertTrue(session.hasExternalConflict)
+        XCTAssertEqual(session.currentText, "本机")
+        XCTAssertEqual(try Data(contentsOf: url), Data("外部".utf8))
+        await session.discardAndCloseDocument()
+    }
+
+    func testSystemAutosaveWaitsForCopyAndUsesLatestText() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        session.applyExternalBatchReplacement("第一版")
+        let folder = directory.appending(path: "副本", directoryHint: .isDirectory)
+        let lock = try await holdCopyDirectory(folder)
+        defer { lock.signal() }
+        let copy = Task { await session.saveCopyOfCurrentText(into: folder) }
+        try await waitUntil { session.isSavingCopy }
+        let saving = Task {
+            await withCheckedContinuation { continuation in
+                session.document.autosave { continuation.resume(returning: $0) }
+            }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(session.isSaving)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "原文。\n")
+        session.applyExternalBatchReplacement("最后一版")
+        lock.signal()
+        let name = await copy.value
+        let saved = await saving.value
+        XCTAssertTrue(saved)
+        XCTAssertEqual(try Data(contentsOf: folder.appending(path: XCTUnwrap(name))), Data("第一版\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: url), Data("最后一版\n".utf8))
+        XCTAssertFalse(session.hasUnsavedChanges)
+        _ = await session.closeDocument()
+    }
+
     func testConcurrentFlushWhileSavingSerializesFollowUp() async throws {
         let (directory, url) = try makeDocument()
         defer { try? FileManager.default.removeItem(at: directory) }

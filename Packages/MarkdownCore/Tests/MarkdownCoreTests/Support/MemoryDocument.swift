@@ -115,9 +115,11 @@ final class MemoryDocument: SessionDocument {
     }
 
     func saveOriginal(overwriting fingerprint: Data) async -> SessionSaveResult {
-        guard !isOriginalClosed, !isWriteBlocked, let text = textProvider?() else { return .failed }
-        let copy = DocumentSaveSnapshot(editorText: text, isMarkdown: isMarkdown, revision: revisionProvider?())
+        guard !isOriginalClosed, !isWriteBlocked else { return .failed }
         let revision = edits
+        let copy = DocumentSaveSnapshot(isMarkdown: isMarkdown, revisionProvider: revisionProvider) {
+            textProvider?() ?? text
+        }
         do {
             try await files.replace(Data(copy.diskText.utf8), at: fileURL, expecting: fingerprint) {
                 !self.isWriteBlocked && !self.isOriginalClosed

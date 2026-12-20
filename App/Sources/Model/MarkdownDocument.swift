@@ -286,13 +286,22 @@ final class MarkdownDocument: UIDocument {
         super.save(to: url, for: saveOperation, completionHandler: completionHandler)
     }
 
+    var onAutosave: (@MainActor () async -> Bool)?
+    private var closingOriginal = false
+
     override func autosave(completionHandler: (@Sendable (Bool) -> Void)? = nil) {
-        if writeState.isBlocked {
-            completionHandler?(!hasUnsavedChanges)
+        // UIDocument关闭时也会来问。关稿已经存完，晚到的输入让关闭失败，不能等自己。
+        guard hasUnsavedChanges else { completionHandler?(true); return }
+        guard !writeState.isBlocked, !closingOriginal else { completionHandler?(false); return }
+        if let onAutosave {
+            Task { @MainActor in
+                let saved = await onAutosave()
+                completionHandler?(saved)
+            }
             return
         }
-        // 定时自动保存不经过 save(to:for:)，导入也是在这条路上发生的
-        if hasUnsavedChanges, Self.isReadOnlyOriginal(fileURL) {
+        // 独立使用、没有会话的系统文稿仍须拦住只读原件。
+        if Self.isReadOnlyOriginal(fileURL) {
             refuseSave(completionHandler: completionHandler)
             return
         }
@@ -314,8 +323,9 @@ final class MarkdownDocument: UIDocument {
             throw CocoaError(.fileWriteNoPermission)
         }
         let attempt = saving ?? WriteAttempt(expected: lastSavedContents.text.fingerprint)
-        let revision = revisionProvider?()
-        let snapshot = DocumentSaveSnapshot(editorText: textProvider?() ?? text, isMarkdown: isMarkdown, revision: revision)
+        let snapshot = DocumentSaveSnapshot(isMarkdown: isMarkdown, revisionProvider: revisionProvider) {
+            textProvider?() ?? text
+        }
         return DocumentWrite(snapshot: snapshot, attempt: attempt)
     }
 
@@ -498,5 +508,9 @@ extension MarkdownDocument: SessionDocument {
         return success ? .saved : .failed
     }
     func revertOriginal() async -> Bool { await revert(toContentsOf: fileURL) }
-    func closeOriginal() async -> Bool { await close() }
+    func closeOriginal() async -> Bool {
+        closingOriginal = true
+        defer { closingOriginal = false }
+        return await close()
+    }
 }

@@ -125,7 +125,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         _ = closedSessionRevision
         let indexed = sessionIDByPath[path].flatMap { sessions[$0] }
         let url = fileURL ?? store?.url(for: path)
-        if !underPrefix, let indexed, !indexed.isDetached, !indexed.isMovingExternally {
+        if !underPrefix, let indexed, !indexed.isClosed, !indexed.isDetached, !indexed.isMovingExternally {
             if let url, !indexed.matchesFile(at: url) { return [] }
             return [indexed]
         }
@@ -332,9 +332,10 @@ open class SessionPool<Session: DocumentSessionCore> {
     }
 
     public func checkExternalModifications() async {
-        for session in sessions.values {
-            await session.checkExternalModification()
+        let checks = sessions.values.map { session in
+            Task { await session.checkExternalModification() }
         }
+        for check in checks { await check.value }
     }
 
     /// 同时锁逻辑路径和物理地址，后者即使索引尚未扫描也能挡下。会话再次移动时追加当前地址。
@@ -350,6 +351,9 @@ open class SessionPool<Session: DocumentSessionCore> {
     @ObservationIgnored private var sessionsInAccountRescue: Set<SessionID> = []
 
     public func isBusy(_ path: String, includingAncestors: Bool = false) -> Bool {
+        // 明确放弃在主线程当场核准。等旧UIDocument真正关闭前，既不借出它也不新开同址原件。
+        _ = closedSessionRevision
+        if let id = sessionIDByPath[path], sessions[id]?.isClosed == true { return true }
         if iCloudAccountFence != nil {
             if WorkspacePath.isICloudContainerPath(path) { return true }
             if let oldICloudRoot, let target = store?.candidateFileAddress(for: path),
@@ -432,7 +436,7 @@ open class SessionPool<Session: DocumentSessionCore> {
             }
             // 正在关闭时原件也可能被删除。已断开的会话只凭保存或同版本副本放行；
             // 等附件期间被修剪或用户放弃先关掉的，照常移除，不误报有未保存的更改。
-            guard session.isDetached, await session.closeWithoutSaving(.automatic) || session.isClosed else {
+            guard session.isDetached, await session.closeIfKept() else {
                 throw FileOperationBlocked.unsaved(
                     path: session.logicalPath, reason: session.unsavedCloseReason, sessionID: id
                 )
@@ -518,7 +522,7 @@ open class SessionPool<Session: DocumentSessionCore> {
                 let saved = confirmed && isCurrent()
                 results.append(AccountBackup(id: id, path: session.logicalPath, saved: saved))
             }
-            if await session.closeWithoutSaving(.automatic) { removeClosedSession(session) }
+            if await session.closeIfKept() { removeClosedSession(session) }
         }
         return results.sorted { $0.path < $1.path }
     }
@@ -621,7 +625,7 @@ open class SessionPool<Session: DocumentSessionCore> {
             snapshots[session.logicalPath] = session.viewportSnapshot()
         }
         if session.isDetached {
-            if await session.closeWithoutSaving(.automatic, stillAllowed: stillUnused) { removeClosedSession(session) }
+            if await session.closeIfKept(stillAllowed: stillUnused) { removeClosedSession(session) }
         } else if await session.closeDocument(pruning: true, stillUnused: stillUnused) {
             removeClosedSession(session)
         }

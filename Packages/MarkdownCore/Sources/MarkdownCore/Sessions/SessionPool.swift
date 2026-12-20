@@ -343,11 +343,14 @@ open class SessionPool<Session: DocumentSessionCore> {
         throw FileOperationBlocked.busy(WorkspacePath.name(of: prefix))
     }
 
-    public func checkExternalModifications() async {
-        let checks = sessions.values.map { session in
-            Task { await session.checkExternalModification() }
+    /// 回前台、重扫后巡检所有会话。只排进各篇自己的队列，发起方不等：一篇停在协调上，不能拖住重扫、下拉刷新和iCloud状态处理。
+    /// 返回的任务在这一轮全部检查做完时结束，供测试等待。
+    @discardableResult
+    public func checkExternalModifications() -> Task<Void, Never> {
+        let checks = sessions.values.map { $0.scheduleExternalModificationCheck() }
+        return Task {
+            for check in checks { await check.value }
         }
-        for check in checks { await check.value }
     }
 
     /// 同时锁逻辑路径和物理地址，后者即使索引尚未扫描也能挡下。会话再次移动时追加当前地址。

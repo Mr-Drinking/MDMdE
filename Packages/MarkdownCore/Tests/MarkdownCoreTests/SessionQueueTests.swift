@@ -616,3 +616,62 @@ extension SessionTimingTests {
         XCTAssertEqual(draft.currentText, "同时间戳外改\n")
     }
 }
+
+@available(macOS 14, iOS 17, *)
+extension SessionTimingTests {
+    /// 一篇停在协调上时，全局巡检不等它：别的文稿照常重读，这一篇的检查只排一轮，排在保存之后再查。
+    func testPoolCheckDoesNotWaitForDocumentStuckInCoordination() async throws {
+        let w = World()
+        let stuck = try await w.open("卡住")
+        let other = try await w.open("别篇")
+        stuck.applyExternalBatchReplacement("等协调")
+        let barrier = w.files.suspendCoordination()
+        let saving = try await barrier.start { await stuck.flushSaveIfNeeded() }
+        w.files.writeExternally("别处改了", at: other.fileURL)
+
+        let round = w.pool.checkExternalModifications()
+        for _ in 0..<1000 where other.currentText != "别处改了" { await Task.yield() }
+        XCTAssertEqual(other.currentText, "别处改了", "别的文稿不等卡住的那篇")
+        XCTAssertTrue(stuck.isSaving)
+
+        // 再巡检、再来文件通知，卡住的那篇仍只排着一轮检查，不在队列里越积越多。
+        let again = w.pool.checkExternalModifications()
+        let notified = stuck.scheduleExternalModificationCheck(force: true)
+        XCTAssertEqual(stuck.scheduleExternalModificationCheck(), notified)
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertTrue(stuck.isSaving)
+
+        barrier.release()
+        let saved = try await saving.value
+        XCTAssertTrue(saved)
+        await round.value
+        await again.value
+        await notified.value
+        XCTAssertFalse(stuck.hasExternalConflict)
+        XCTAssertEqual(w.files.text(at: stuck.fileURL), "等协调\n")
+        XCTAssertEqual(w.files.history(at: stuck.fileURL).filter {
+            if case .session = $0 { return true }
+            return false
+        }.count, 1)
+    }
+
+    /// 外部只改换行符、正文判为没变时，备份里记的原件指纹也跟上磁盘：重启恢复接着编辑，不误进冲突。
+    func testUnchangedCRLFRefreshesBackupFingerprintForRestart() async throws {
+        let w = World()
+        let draft = try await w.open("换行备份", text: "第一行\n")
+        draft.applyExternalBatchReplacement("第一行\n本机输入")
+        draft.backUpNow()
+        await w.backups.drain()
+        let before = try XCTUnwrap(w.disk.drafts[draft.id])
+        w.files.writeExternally("第一行\r\n", at: draft.fileURL)
+        await draft.checkExternalModification()
+        XCTAssertFalse(draft.hasExternalConflict)
+        await w.backups.drain()
+        let after = try XCTUnwrap(w.disk.drafts[draft.id])
+        let disk = Data("第一行\r\n".utf8)
+        XCTAssertEqual(before.recovery(disk: disk), .conflict, "旧指纹在重启时会误判")
+        XCTAssertEqual(after.fingerprint, SessionBackup.digest(disk))
+        XCTAssertEqual(after.recovery(disk: disk), .resume)
+        XCTAssertEqual(after.text, "第一行\n本机输入")
+    }
+}

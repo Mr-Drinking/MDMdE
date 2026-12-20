@@ -154,7 +154,7 @@ open class DocumentSessionCore {
                 handleExternalReload(decoded)
             } else {
                 // 系统在本篇操作期间自行重读。轮到时以磁盘为准，不能回放可能已经过期的正文。
-                enqueueDiskCheck()
+                scheduleExternalModificationCheck(force: true)
             }
         }
 
@@ -163,7 +163,7 @@ open class DocumentSessionCore {
             self.reportSaveError()
         }
         self.backing.onPresentedItemDidChange = { [weak self] in
-            self?.enqueueDiskCheck()
+            self?.scheduleExternalModificationCheck(force: true)
         }
 
         self.backing.onPresentedItemDidMove = { [weak self] newURL, sequence in
@@ -847,24 +847,57 @@ open class DocumentSessionCore {
         case skipped, readFailed, unchanged, conflict, reloaded
     }
 
-    /// 通知不等待当前操作。即使从保存回调发出，也要作为独立事件排在后面。
-    private func enqueueDiskCheck() {
-        Task.detached { [weak self] in
-            await self?.checkExternalModification(force: true)
+    /// 排进本篇队列、不等它轮到。最多排一轮还没开始的检查，后到的并进去，要强制读盘的把那一轮升成强制。
+    @ObservationIgnored private var scheduledCheck: Task<Void, Never>?
+    @ObservationIgnored private var scheduledCheckForces = false
+
+    /// 文件通知和全局巡检用：发起方不等。本篇停在协调上时，重扫、iCloud状态处理和别的文稿照常往下走。
+    /// 返回的任务在这一轮检查做完时结束，供测试等待。
+    @discardableResult
+    public func scheduleExternalModificationCheck(force: Bool = false) -> Task<Void, Never> {
+        if force { scheduledCheckForces = true }
+        if let scheduledCheck { return scheduledCheck }
+        // 脱离发起方的任务局部值：即使从保存回调发出，也作为独立操作排在后面。
+        let task = Task<Void, Never>.detached { [weak self] in
+            await self?.runScheduledCheck()
+        }
+        scheduledCheck = task
+        return task
+    }
+
+    private func runScheduledCheck() async {
+        await operations.run(rejectingWith: ()) {
+            // 开始以后到的请求要另排一轮：这一轮可能已经读过盘。
+            scheduledCheck = nil
+            let force = scheduledCheckForces
+            scheduledCheckForces = false
+            await checkInQueue(force: force)
         }
     }
 
     public func checkExternalModification(force: Bool = false) async {
         await operations.run(cancellable: true, rejectingWith: ()) {
-            guard isLoaded, !isClosed, !isDetached, !Task.isCancelled else { return }
-            requestCloudUpdate()
-            if backing.inConflict || backing.hasConflictVersions {
-                refreshConflictState()
-                return
-            }
-            // 文件变化通知可能晚到或碰上同一时间戳，强制协调读取；常规巡检先按修改时间短路，写入前仍有指纹核对兜底。
-            _ = await checkDiskForChanges(force: force)
+            await checkInQueue(force: force)
         }
+    }
+
+    private func checkInQueue(force: Bool) async {
+        guard isLoaded, !isClosed, !isDetached, !Task.isCancelled else { return }
+        requestCloudUpdate()
+        if backing.inConflict || backing.hasConflictVersions {
+            refreshConflictState()
+            return
+        }
+        // 文件变化通知可能晚到或碰上同一时间戳，强制协调读取；常规巡检先按修改时间短路，写入前仍有指纹核对兜底。
+        _ = await checkDiskForChanges(force: force)
+    }
+
+    /// 外部只改了换行符或BOM，正文判为没变：基线换成磁盘当前的字节，返回指纹变没变。
+    /// 变了的话调用方要补写备份：重启恢复按原始字节比，备份里还记着旧指纹就会误进冲突（备份没什么要留时不写）。
+    private func adoptDiskFingerprint(_ fingerprint: Data?) -> Bool {
+        guard let fingerprint, fingerprint != backing.lastSavedContents.text.fingerprint else { return false }
+        backing.recordDiskFingerprint(fingerprint)
+        return true
     }
 
     @discardableResult
@@ -884,10 +917,11 @@ open class DocumentSessionCore {
         case .unchanged:
             // 只是修改时间变了（或仅BOM/换行符差异）：编辑器里的文字、没保存的输入、文末留着的空行都不动，不 revert 也不重载，
             // 但须同步当前磁盘的原始字节指纹，免得下次保存协调核对误判外部修改。
-            backing.recordDiskFingerprint(decoded.fingerprint)
+            let fingerprintChanged = adoptDiskFingerprint(decoded.fingerprint)
             knownDiskModificationDate = diskDate
             // 同样的内容可能被整份换过（iCloud 重新下载、别的 App 原样写回），备份跟上现在的文件标识
             refreshFileIdentity()
+            if fingerprintChanged { backUpNow() }
             // UIDocument 自己记的修改时间只在没有未保存改动时跟上；有改动时由接下来的保存更新
             if !hasPendingChanges, !backing.isOriginalClosed {
                 backing.fileModificationDate = diskDate
@@ -1075,7 +1109,7 @@ open class DocumentSessionCore {
         guard isLoaded, !isClosed, !isDetached, !hasExternalConflict else { return }
         switch classifyDiskContents(decoded) {
         case .unchanged:
-            backing.recordDiskFingerprint(decoded.fingerprint)
+            if adoptDiskFingerprint(decoded.fingerprint) { backUpNow() }
         case .conflict:
             hasExternalConflict = true
             refreshConflictState()

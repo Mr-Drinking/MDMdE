@@ -639,6 +639,45 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
     }
 
     /// 正在关闭时拨的那一下，关闭又没关成（容器里一篇有冲突没处理的文稿开着）：同样不算数。容器照旧接着，不问。
+    /// 一篇的另存停在协调上时，重扫照常结束：外部修改检查只排进那篇自己的队列，等另存做完再查。
+    /// 下拉刷新、回前台和iCloud状态处理都等着重扫，不能被一篇拖住。
+    func testRescanDoesNotWaitForDocumentStuckInCoordination() async throws {
+        let env = try makeEnv()
+        try write("# 已有\n", to: "已有.md", in: env.iCloudDocs)
+        env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
+        let device = makeDriveDevice(
+            env: env,
+            container: ContainerBox(env.iCloudDocs.deletingLastPathComponent()),
+            initialState: .loading
+        )
+        let shared = device.shared
+        let window = WindowModel(shared: shared, isPrimaryWindow: false)
+        try await waitUntilOrFail { device.store.isFile("iCloud:已有.md") }
+        window.openFile("iCloud:已有.md")
+        let session = try XCTUnwrap(window.documentSession(for: "iCloud:已有.md"))
+        try await waitUntilOrFail { session.isLoaded }
+
+        let lock = try await holdCopyDirectory(env.localDocs)
+        defer { lock.signal() }
+        let copy = Task { await session.saveCopyOfCurrentText(into: env.localDocs) }
+        try await waitUntilOrFail { session.isSavingCopy }
+        let rescanned = RescanFlag()
+        let rescan = Task {
+            await shared.rescanAndCheckExternalModifications()
+            rescanned.done = true
+        }
+        try await waitUntilOrFail { rescanned.done }
+        XCTAssertTrue(session.isSavingCopy, "另存仍停在协调上，重扫没有等它")
+        lock.signal()
+        let name = await copy.value
+        XCTAssertNotNil(name)
+        await rescan.value
+    }
+
+    @MainActor private final class RescanFlag {
+        var done = false
+    }
+
     func testEnableWhileDisablingIsIgnoredEvenIfDisablingFails() async throws {
         let env = try makeEnv()
         try write("# 已有\n", to: "已有.md", in: env.iCloudDocs)

@@ -719,7 +719,8 @@ final class SharedAppStore {
         }
         // 映射表、「使用iCloud云盘」开关可能变了：收藏重新换算显示路径（不改条目，不合并）
         refreshFavoriteList()
-        await sessions.checkExternalModifications()
+        // 只排进各篇的队列、不等：一篇停在协调上时，后面的换号处理还要接着走。
+        sessions.checkExternalModifications()
         sessions.retryRecoveredCloudSessions()
     }
 
@@ -1079,7 +1080,7 @@ final class SharedAppStore {
             for ws in newWorkspaces {
                 setLocationSectionExpanded(ws.section, true)
             }
-            await sessions.checkExternalModifications()
+            sessions.checkExternalModifications()
             sessions.retryRecoveredCloudSessions()
         } while needsRescanAsync
     }

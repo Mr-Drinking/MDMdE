@@ -60,7 +60,36 @@ struct DocumentTabView: View {
             )
         } else {
             Group {
-                if model.shared.waitingForBackup(of: path) || model.sessions.isBusy(path) {
+                if model.shared.waitingForBackup(of: path) || model.shared.isReloadingFrozenICloud {
+                    ProgressView("正在处理文稿…")
+                } else if model.store.isFrozenICloudPath(path) {
+                    if model.shared.isICloudRecoveredAwaitingReload {
+                        ContentUnavailableView {
+                            Label("iCloud已恢复", systemImage: "arrow.clockwise.icloud")
+                        } description: {
+                            Text(
+                                model.shared.iCloudRecoveryKind == .accountChanged
+                                    ? "Apple账号已切换。轻点“重新载入”以打开当前账号的文稿。"
+                                    : "轻点“重新载入”以打开这篇文稿。"
+                            )
+                        } actions: {
+                            Button("重新载入") {
+                                Task { await model.shared.reloadFrozenICloudSessions() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(model.shared.isReloadingFrozenICloud)
+                        }
+                        .onAppear { model.shared.markICloudRecoveryBannerDisplayed(in: model) }
+                    } else {
+                        ContentUnavailableView(
+                            "iCloud不可用",
+                            systemImage: "icloud.slash",
+                            description: Text("当前无法访问iCloud文稿。等待iCloud恢复后可重新载入。")
+                        )
+                    }
+                } else if WorkspacePath.isICloudContainerPath(path) && model.shared.isICloudColdStartConnecting {
+                    ProgressView("正在连接iCloud…")
+                } else if model.sessions.isBusy(path) {
                     ProgressView("正在处理文稿…")
                 } else if model.store.isPossiblyPendingICloudPath(path) {
                     ProgressView("正在连接iCloud…")
@@ -158,7 +187,9 @@ private struct DocumentSessionContentView: View {
 
             VStack(spacing: 8) {
                 VStack(spacing: 8) {
-                    if let detachment = session.detachment {
+                    if session.isFrozen {
+                        frozenBanner
+                    } else if let detachment = session.detachment {
                         detachedBanner(detachment)
                     } else if session.hasExternalConflict {
                         externalConflictBanner
@@ -193,6 +224,8 @@ private struct DocumentSessionContentView: View {
             .padding(.top, topSafeArea + chromeTopInset + 6)
             .animation(.snappy(duration: 0.24), value: session.hasExternalConflict)
             .animation(.snappy(duration: 0.24), value: session.detachment)
+            .animation(.snappy(duration: 0.24), value: session.isFrozen)
+            .animation(.snappy(duration: 0.24), value: model.shared.isICloudRecoveredAwaitingReload)
         }
         .background(surfaceBackground.ignoresSafeArea())
         // 快速保存不闪提示。延时只影响显示，不能取消正在协调的保存。
@@ -298,7 +331,7 @@ private struct DocumentSessionContentView: View {
         }
     }
 
-    private var recoveryInset: CGFloat { session.showsRecoveryNotice ? recoveryHeight + 8 : 0 }
+    private var recoveryInset: CGFloat { (session.showsRecoveryNotice || session.isFrozen) ? recoveryHeight + 8 : 0 }
 
     private func editorSurface(leading: CGFloat, trailing: CGFloat) -> some View {
         EditorHostView(
@@ -398,21 +431,65 @@ private struct DocumentSessionContentView: View {
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
-    /// 和原件断开了（修复重构计划 1B、3E-6 第 1 件、R6）：标题和说明按原因取（`DocumentBannerWording`）。
+    /// iCloud 整块冻结横幅（R11 拟稿，待作者按九1确认）：
+    /// 不正常时提示 iCloud 不可用（有改动可另存副本）；恢复后切换为「iCloud已恢复」并提供「重新载入」。
+    private var frozenBanner: some View {
+        let isRecovered = model.shared.isICloudRecoveredAwaitingReload
+        let isReloading = model.shared.isReloadingFrozenICloud
+        let wording = DocumentBannerWording.frozen(
+            hasUnsavedChanges: session.hasUnsavedChanges,
+            isRecovered: isRecovered,
+            recoveryKind: model.shared.iCloudRecoveryKind,
+            showsRecoveryNotice: session.showsRecoveryNotice
+        )
+        let tint: Color = isRecovered ? .blue : .orange
+        let symbol = isRecovered ? "arrow.clockwise.icloud.fill" : "icloud.slash.fill"
+        return BannerCard(tint: tint, symbol: symbol) {
+            Text(wording.title)
+                .font(.subheadline.weight(.semibold))
+            Text(wording.message)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } actions: {
+            if session.hasUnsavedChanges {
+                Button("另存副本") {
+                    Task { await model.saveLocalCopy(of: session, beforeLeaving: false) }
+                }
+                .buttonStyle(.bordered)
+            }
+            if isRecovered {
+                Button {
+                    Task { await model.shared.reloadFrozenICloudSessions() }
+                } label: {
+                    if isReloading {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Text("重新载入")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isReloading)
+            }
+        }
+        .onAppear {
+            if isRecovered { model.shared.markICloudRecoveryBannerDisplayed(in: model) }
+        }
+        .onChange(of: isRecovered) { _, recovered in
+            if recovered { model.shared.markICloudRecoveryBannerDisplayed(in: model) }
+        }
+    }
+
+    /// 和原件断开了（修复重构计划 1B、R6）：标题和说明按原因取（`DocumentBannerWording`）。
     /// 若外部移动给出且在工作区索引内仍可找到新位置，额外显示「打开新位置」。
-    /// iCloud 不可用时锁住的那一种，标题跟着 App 此刻的 iCloud 状态：读的是被观察的状态，iCloud 恢复时横幅跟着重画。
     private func detachedBanner(_ detachment: DocumentSession.Detachment) -> some View {
         let isMoved = detachment == .deletedRemotely && session.movedToURL != nil
         let canOpenNew = isMoved && model.movedLocationPath(for: session) != nil
         let wording = DocumentBannerWording.detached(
             detachment,
-            iCloudState: model.shared.documentTitleCloudState,
             movedToNewLocation: isMoved,
             canOpenNewLocation: canOpenNew
         )
-        let symbol = detachment == .iCloudUnavailable
-            ? "icloud.slash.fill"
-            : (isMoved ? "folder.badge.questionmark" : "doc.badge.ellipsis")
+        let symbol = isMoved ? "folder.badge.questionmark" : "doc.badge.ellipsis"
         return BannerCard(tint: .red, symbol: symbol) {
             Text(session.showsRecoveryNotice ? "恢复了未保存的更改" : wording.title)
                 .font(.subheadline.weight(.semibold))
@@ -533,7 +610,7 @@ private struct DocumentSessionContentView: View {
 }
 
 /// 文稿页顶部的提示卡片：标题、说明、操作按钮。
-private struct BannerCard<Content: View, Actions: View>: View {
+struct BannerCard<Content: View, Actions: View>: View {
     let tint: Color
     let symbol: String
     @ViewBuilder let content: Content

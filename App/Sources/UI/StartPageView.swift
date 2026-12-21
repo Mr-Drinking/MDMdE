@@ -153,14 +153,17 @@ struct StartPageView: View {
                     }) {
                         groupedCard {
                             ForEach(Array(model.recent.enumerated()), id: \.element) { index, path in
-                                StartPageDocumentRow(path: path) {
+                                let isDimmed = model.isICloudItemDimmed(path)
+                                StartPageDocumentRow(path: path, isDimmed: isDimmed) {
                                     if model.store.isPossiblyPendingICloudPath(path) {
                                         model.showToast("正在连接iCloud，请稍候…")
                                     } else {
                                         model.openFile(path)
                                     }
                                 }
-                                    .contextMenu {
+                                .accessibilityValue(isDimmed ? "iCloud不可用" : "")
+                                .contextMenu {
+                                    if !isDimmed {
                                         Button("在新标签页中打开", systemImage: "plus.square.on.square") {
                                             model.openFile(path, inNewTab: true)
                                         }
@@ -173,7 +176,12 @@ struct StartPageView: View {
                                         ) {
                                             model.toggleFavorite(path)
                                         }
+                                    } else if model.isFavorite(path) {
+                                        Button("从个人收藏中移除", systemImage: "star.slash") {
+                                            model.toggleFavorite(path)
+                                        }
                                     }
+                                }
                                 if index + 1 < model.recent.count {
                                     rowDivider
                                 }
@@ -189,6 +197,7 @@ struct StartPageView: View {
                     }) {
                         groupedCard {
                             ForEach(Array(closed.enumerated()), id: \.element.id) { index, tab in
+                                let isDimmed = tab.documentPath.map(model.isICloudItemDimmed) == true
                                 Button {
                                     withAnimation(.snappy(duration: 0.22)) { model.reopenClosedTab(tab.id) }
                                 } label: {
@@ -197,10 +206,12 @@ struct StartPageView: View {
                                         subtitle: model.subtitle(of: tab),
                                         iconName: model.kind(of: tab).symbol,
                                         iconColor: .secondary,
-                                        showsStar: false
+                                        showsStar: false,
+                                        isDimmed: isDimmed
                                     )
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityValue(isDimmed ? "iCloud不可用" : "")
                                 if index + 1 < closed.count {
                                     rowDivider
                                 }

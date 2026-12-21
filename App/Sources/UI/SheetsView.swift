@@ -648,11 +648,28 @@ struct SettingsSheet: View {
                                     .controlSize(.small)
                                 Text("正在移除本地副本…")
                                     .foregroundStyle(.secondary)
+                            } else if model.shared.isReloadingFrozenICloud {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("正在重新载入…")
+                                    .foregroundStyle(.secondary)
+                            } else if model.shared.isICloudRecoveredAwaitingReload {
+                                Text("已恢复，待重新载入")
+                                    .foregroundStyle(.secondary)
+                            } else if model.shared.isICloudFrozen {
+                                Text("不可用（已冻结）")
+                                    .foregroundStyle(.secondary)
                             } else {
                                 Text(model.iCloudState.statusLabel)
                                     .foregroundStyle(.secondary)
                             }
                         }
+                    }
+                    if model.shared.isICloudRecoveredAwaitingReload {
+                        Button("重新载入iCloud") {
+                            Task { await model.shared.reloadFrozenICloudSessions() }
+                        }
+                        .disabled(model.shared.isReloadingFrozenICloud)
                     }
                     Toggle("使用iCloud云盘", isOn: Binding(
                         get: { model.isICloudDriveEnabled && canToggleICloudDrive },
@@ -664,7 +681,7 @@ struct SettingsSheet: View {
                             }
                         }
                     ))
-                    .disabled(!canToggleICloudDrive || model.isDisablingICloudDrive)
+                    .disabled(!canToggleICloudDrive || model.isDisablingICloudDrive || model.shared.isReloadingFrozenICloud)
                     Toggle(isOn: $model.syncsPreferencesWithICloud) {
                         HStack(spacing: 8) {
                             Text("同步设置与个人收藏")

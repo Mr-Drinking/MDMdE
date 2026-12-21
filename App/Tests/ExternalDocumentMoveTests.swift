@@ -278,7 +278,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         await session.discardAndCloseDocument()
     }
 
-    func testInternalRenameUsesRegistryAndDoesNotTriggerDetachedBanner() async throws {
+    func testInternalRenameClosesOriginalAndDoesNotTriggerDetachedBanner() async throws {
         let app = try makeApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let doc = try await store.createDocument(in: folder, named: "内部改名")
@@ -636,5 +636,118 @@ final class ExternalDocumentMoveTests: XCTestCase {
             }
             try await Task.sleep(for: .milliseconds(20))
         }
+    }
+}
+
+extension ExternalDocumentMoveTests {
+    // 先由应用内改名，重新打开新地址，再让另一个协调器立即移走文件。
+    func testR6AuditRegistryGraceMustNotLetOldDraftWriteAtExternalDestination() async throws {
+        let app = try makeApp()
+        let (store, win) = (app.store, app.first)
+        let a = try await store.createDocument(in: folder, named: "最初")
+        let b = try await app.shared.sessions.withClosedDocuments(at: [a]) {
+            try await store.rename(path: a, to: "中间.md")
+        }
+        app.shared.publishInternalRewrites([a: b])
+        win.openFile(b)
+        let session = try await loadedSession(b, in: win)
+        let url = session.fileURL
+        let target = url.deletingLastPathComponent().appending(path: "外部终点.md")
+        let original = try Data(contentsOf: url)
+        session.applyExternalBatchReplacement("不应外写的草稿\n")
+        XCTAssertTrue(session.hasUnsavedChanges)
+        try await coordinatedMove(url, to: target)
+        try await waitUntil { session.fileURL.standardizedFileURL == target.standardizedFileURL }
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertTrue(session.document.isWriteLockedPermanently)
+        XCTAssertTrue(session.isDetached)
+        let saved = await session.flushSaveIfNeeded()
+        XCTAssertFalse(saved)
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), String(decoding: original, as: UTF8.self))
+        await session.discardAndCloseDocument()
+    }
+
+    func testR6AuditConflictChoiceHonorsPermanentLock() async throws {
+        let app = try makeApp()
+        let (store, win) = (app.store, app.first)
+        let path = try await store.createDocument(in: folder, named: "冲突")
+        win.openFile(path)
+        let session = try await loadedSession(path, in: win)
+        let before = try String(contentsOf: session.fileURL, encoding: .utf8)
+        session.applyExternalBatchReplacement("未保存的输入\n")
+        session.hasExternalConflict = true
+        let alternative = app.root.appending(path: "所选版本.md")
+        try Data("所选冲突版本\n".utf8).write(to: alternative)
+        // 注入从呈现者已永久锁写到主线程处理之间的状态。
+        session.document.lockWritesPermanently()
+        XCTAssertFalse(session.canStartConflictResolution)
+        await session.resolveConflict(choosingVersionAt: alternative) { target in
+            try Data(contentsOf: alternative).write(to: target)
+        }
+        XCTAssertEqual(try String(contentsOf: session.fileURL, encoding: .utf8), before)
+        XCTAssertEqual(session.currentText, "未保存的输入\n")
+        await session.discardAndCloseDocument()
+    }
+}
+
+extension ExternalDocumentMoveTests {
+    func testR6AuditRealMoveAfterRepeatedTransientGapsCannotWriteChosenVersion() async throws {
+        let app = try makeApp()
+        let (store, win) = (app.store, app.first)
+        let path = try await store.createDocument(in: folder, named: "先重扫")
+        win.openFile(path)
+        let session = try await loadedSession(path, in: win)
+        let url = session.fileURL
+        let sub = try await store.createFolder(in: folder, named: "新目录")
+        let parent = try XCTUnwrap(store.url(for: sub))
+        let target = parent.appending(path: "目标.md")
+        let before = try String(contentsOf: url, encoding: .utf8)
+        session.applyExternalBatchReplacement("不应进入新目录的输入\n")
+        session.hasExternalConflict = true
+        // 注入两次索引短时缺项，文件在100ms核对时已经可见。
+        for _ in 0..<2 {
+            app.shared.fileChanges.publish(.init(changes: [.init(path: path, kind: .deleted)], isRescan: true))
+            try await waitUntil { !session.isCheckingExternalRemoval }
+            app.shared.fileChanges.publish(.init(changes: [.init(path: path, kind: .added)], isRescan: true))
+        }
+        XCTAssertEqual(session.document.latestPresentedEvent, 0)
+        let alternative = app.root.appending(path: "所选.md")
+        try Data("所选版本\n".utf8).write(to: alternative)
+        try await coordinatedMove(url, to: target)
+        try await waitUntil { session.fileURL.standardizedFileURL == target.standardizedFileURL }
+        try await Task.sleep(for: .milliseconds(220))
+        XCTAssertTrue(session.document.isWriteLockedPermanently)
+        XCTAssertTrue(session.isDetached)
+        XCTAssertFalse(session.canStartConflictResolution)
+        await session.resolveConflict(choosingVersionAt: alternative) { target in
+            try Data(contentsOf: alternative).write(to: target)
+        }
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), before)
+        XCTAssertEqual(session.currentText, "不应进入新目录的输入\n")
+        let files = try FileManager.default.contentsOfDirectory(atPath: parent.path)
+        XCTAssertEqual(files, ["目标.md"], "不能在新目录生成冲突副本")
+        await session.discardAndCloseDocument()
+    }
+
+    func testR6AuditLocalHiddenFileIsNotCloudEviction() async throws {
+        let app = try makeApp()
+        let (store, win) = (app.store, app.first)
+        let path = try await store.createDocument(in: folder, named: "本机")
+        win.openFile(path)
+        let session = try await loadedSession(path, in: win)
+        let url = session.fileURL
+        let target = url.deletingLastPathComponent().appending(path: ".本机.md.icloud")
+        let before = try String(contentsOf: url, encoding: .utf8)
+        session.applyExternalBatchReplacement("不可写进隐藏文件\n")
+        try await coordinatedMove(url, to: target)
+        try await waitUntil { session.fileURL.standardizedFileURL == target.standardizedFileURL }
+        await store.rescanAllWorkspacesAsync()
+        try await Task.sleep(for: .milliseconds(240))
+        XCTAssertTrue(session.isDetached)
+        XCTAssertTrue(session.document.isWriteLockedPermanently)
+        let saved = await session.flushSaveIfNeeded()
+        XCTAssertFalse(saved)
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), before)
+        await session.discardAndCloseDocument()
     }
 }

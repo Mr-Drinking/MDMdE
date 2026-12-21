@@ -22,6 +22,7 @@ extension DocumentSession {
             return
         }
         let decoded = MarkdownDocument.decodeText(from: diskResult.data)
+        guard isStillResolvable else { return }
         let snapshotVersions = document.unresolvedConflictVersions()
         let localUnsavedData = unsavedLocalDataForBackup
         guard await saveConflictBackups(
@@ -60,6 +61,7 @@ extension DocumentSession {
             notifyShowToast("无法读取磁盘上的版本，请稍后重试。")
             return
         }
+        guard isStillResolvable else { return }
         let snapshotVersions = document.unresolvedConflictVersions()
         guard await saveConflictBackups(
             for: copySources(snapshotVersions),
@@ -74,6 +76,7 @@ extension DocumentSession {
         switch await saveLocalConflictVersion(overwriting: SessionBackup.digest(diskResult.data)) {
         case .saved:
             await removeConflictVersionsOnBackground(snapshotVersions)
+            guard isStillResolvable else { return }
             refreshRemainingConflictStateAfterResolution()
             onFilesChanged()
         case .diskChanged:
@@ -108,9 +111,11 @@ extension DocumentSession {
             return
         }
         let chosenDecoded = MarkdownDocument.decodeText(from: data)
+        guard isStillResolvable else { return }
         let snapshotVersions = document.unresolvedConflictVersions()
         let otherVersions = snapshotVersions.filter { $0.url.standardizedFileURL != versionURL.standardizedFileURL }
         let diskResult = await coordinatedReadDataWithModDate()
+        guard isStillResolvable else { return }
         if diskResult == nil, files.fileExists(at: document.fileURL) {
             notifyShowToast("无法读取磁盘上的版本，请稍后重试。")
             return
@@ -128,7 +133,9 @@ extension DocumentSession {
         }
 
         guard isStillResolvable else { return }
-        let targetURL = document.fileURL
+        guard let target = conflictTarget, target.isCurrent else { return }
+        let targetURL = target.url
+        let allowed = document.conflictWriteCheck(target)
         let presenterBox = SendableBox(document)
         let versionsBox = SendableBox(snapshotVersions)
         let backedUpDisk = diskResult?.data
@@ -140,6 +147,7 @@ extension DocumentSession {
                 options: .forReplacing,
                 error: &coordError
             ) { coordinated in
+                guard allowed(coordinated) else { return }
                 // 备份到这里隔着好几次等待，另一台设备可能又存了一版，没备份过，覆盖就丢了（修复重构计划 2B）。
                 // 写块里别的写入者进不来，在这里按字节复核（规则与单元测试在 `ConflictOverwriteCheck`）
                 let exists = FileManager.default.fileExists(atPath: coordinated.path)
@@ -154,14 +162,19 @@ extension DocumentSession {
                 case .proceed:
                     break
                 }
-                if (try? replaceItem(coordinated)) != nil || (try? data.write(to: coordinated, options: .atomic)) != nil {
-                    MarkdownDocument.markAndRemoveVersions(versionsBox.value, at: coordinated)
-                    outcome = .written(modDate: MarkdownDocument.contentModificationDate(of: coordinated))
+                guard allowed(coordinated) else { return }
+                do {
+                    try replaceItem(coordinated)
+                } catch {
+                    guard allowed(coordinated), (try? data.write(to: coordinated, options: .atomic)) != nil else { return }
                 }
+                MarkdownDocument.markAndRemoveVersions(versionsBox.value, at: coordinated, whileAllowed: allowed)
+                outcome = .written(modDate: MarkdownDocument.contentModificationDate(of: coordinated))
             }
             return coordError == nil ? outcome : .failed
         }.value
 
+        guard isStillResolvable else { return }
         let writtenModDate: Date?
         switch outcome {
         case .written(let modDate):
@@ -196,7 +209,9 @@ extension DocumentSession {
 
     private func removeConflictVersionsOnBackground(_ versions: [NSFileVersion]) async {
         guard !versions.isEmpty else { return }
-        let targetURL = document.fileURL
+        guard let target = conflictTarget, target.isCurrent else { return }
+        let targetURL = target.url
+        let allowed = document.conflictWriteCheck(target)
         let presenterBox = SendableBox(document)
         let versionsBox = SendableBox(versions)
         await Task.detached(priority: .userInitiated) {
@@ -206,7 +221,8 @@ extension DocumentSession {
                 options: .forReplacing,
                 error: &coordError
             ) { coordinated in
-                MarkdownDocument.markAndRemoveVersions(versionsBox.value, at: coordinated)
+                guard allowed(coordinated) else { return }
+                MarkdownDocument.markAndRemoveVersions(versionsBox.value, at: coordinated, whileAllowed: allowed)
             }
         }.value
     }

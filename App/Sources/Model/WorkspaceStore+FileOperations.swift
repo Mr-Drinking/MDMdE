@@ -287,7 +287,7 @@ extension WorkspaceStore {
             let newLogicalName = ws.isICloudDocumentsFolder ? WorkspacePath.iCloudLogicalRoot(forFolderName: newName) : newName
             return try await withSuppressedDiff(prefixes: [path, newLogicalName]) {
                 do {
-                    try await Self.coordinatedRenameItem(from: srcURL, to: dstURL, internalOperations: internalOperations)
+                    try await Self.coordinatedRenameItem(from: srcURL, to: dstURL)
                 } catch {
                     await rescanAllWorkspacesAsync()
                     throw error
@@ -330,7 +330,7 @@ extension WorkspaceStore {
         }
         return try await withSuppressedDiff(prefixes: [path, newPath]) {
             do {
-                try await Self.coordinatedRenameItem(from: srcURL, to: dstURL, internalOperations: internalOperations)
+                try await Self.coordinatedRenameItem(from: srcURL, to: dstURL)
             } catch {
                 await rescanAllWorkspacesAsync()
                 throw error
@@ -358,9 +358,7 @@ extension WorkspaceStore {
                 guard !isRootWorkspace(path) || isManagedRoot, let url = diskURL(for: path) else { continue }
                 if permanently {
                     do {
-                        try await internalOperations.withOperation(urls: [url]) {
-                            try await Self.deletePermanently(url)
-                        }
+                        try await Self.deletePermanently(url)
                     } catch {
                         // 前面已经删掉的照常交回界面关标签页
                         if !result.deletedPaths.isEmpty { await rescanAllWorkspacesAsync() }
@@ -368,9 +366,7 @@ extension WorkspaceStore {
                     }
                 } else {
                     do {
-                        try await internalOperations.withOperation(urls: [url]) {
-                            try await moveToTrash(url)
-                        }
+                        try await moveToTrash(url)
                     } catch {
                         result.needsPermanentConfirmation.append(path)
                         continue

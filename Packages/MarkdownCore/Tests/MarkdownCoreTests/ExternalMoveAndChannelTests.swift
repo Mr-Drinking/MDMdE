@@ -463,3 +463,272 @@ final class ExternalMoveAndChannelTests: XCTestCase {
         }
     }
 }
+
+extension ExternalMoveAndChannelTests {
+    func testR6AuditRepeatedRescansMustNotSwallowMove() async throws {
+        let w = World()
+        let doc = try await w.open("初稿")
+        doc.userEdited("本机输入") {}
+        let old = doc.fileURL
+        for _ in 0..<2 {
+            w.files.removeSilently(at: old)
+            w.channel.publish(.init(changes: [.init(path: doc.logicalPath, kind: .deleted)], isRescan: true))
+            await w.clock.advance(by: 20)
+            w.files.install("原文\n", at: old)
+            w.channel.publish(.init(changes: [.init(path: doc.logicalPath, kind: .added)], isRescan: true))
+            await w.clock.advance(by: 100)
+            await doc.checkExternalModification(force: true)
+            XCTAssertFalse(doc.isDetached)
+            XCTAssertFalse(doc.backing.isWriteBlocked)
+        }
+        let target = old.deletingLastPathComponent().appendingPathComponent("移走.md")
+        try await w.files.move(from: old, to: target)
+        await w.clock.advance(by: 150)
+        XCTAssertEqual(doc.backing.latestPresentedEvent, 1)
+        XCTAssertTrue(doc.backing.isWriteLockedPermanently)
+        XCTAssertTrue(doc.isDetached)
+        XCTAssertEqual(doc.movedToURL, target)
+        XCTAssertEqual(doc.currentText, "本机输入")
+    }
+
+    func testR6AuditRetryAfterParentRecovers() async throws {
+        let w = World()
+        let doc = try await w.openExact("目录/还在.md")
+        let url = doc.fileURL
+        doc.userEdited("可保存") {}
+        w.files.inaccessibleParentURLs.insert(url.deletingLastPathComponent())
+        try w.files.deleteExternally(at: url)
+        await w.clock.advance(by: 150)
+        XCTAssertFalse(doc.isDetached)
+        w.files.inaccessibleParentURLs.removeAll()
+        w.files.install("原文\n", at: url)
+        w.channel.publish(.init(changes: [.init(path: doc.logicalPath, kind: .added)], isRescan: true))
+        await w.pool.checkExternalModifications().value
+        await w.clock.advance(by: 2500)
+        XCTAssertFalse(doc.isDetached)
+        XCTAssertFalse(doc.backing.isWriteBlocked)
+        let saved = await doc.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(w.files.text(at: url), "可保存\n")
+    }
+
+    func testR6AuditAtomicRecreationRestartsAutosave() async throws {
+        let w = World()
+        let doc = try await w.open("原子")
+        doc.userEdited("应自动保存") {}
+        let original = doc.fileURL
+        try w.files.deleteExternally(at: original)
+        await w.clock.advance(by: 30)
+        w.files.install("原文\n", at: original)
+        await w.clock.advance(by: 100)
+        await doc.checkExternalModification(force: true)
+        XCTAssertTrue(doc.canEdit)
+        XCTAssertFalse(doc.backing.isWriteBlocked)
+        await w.clock.advance(by: 5000)
+        XCTAssertEqual(w.files.text(at: original), "应自动保存\n")
+        XCTAssertFalse(doc.hasUnsavedChanges)
+    }
+
+    func testR6AuditDeferredEditDoesNotLeaveSessionPermanentlyDirty() async throws {
+        let w = World()
+        let doc = try await w.open("核对")
+        let url = doc.fileURL
+        w.files.deliveryDelays = [[30]]
+        try w.files.deleteExternally(at: url)
+        doc.userEdited("回调送达前的字") {}
+        XCTAssertTrue(doc.backing.hasEditDeferredByPause)
+        await w.clock.advance(by: 35)
+        w.files.install("原文\n", at: url)
+        await w.clock.advance(by: 120)
+        await doc.checkExternalModification(force: true)
+        XCTAssertFalse(doc.backing.isWriteBlocked)
+        XCTAssertFalse(doc.backing.hasEditDeferredByPause)
+        let saved = await doc.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertFalse(doc.hasUnsavedChanges)
+        XCTAssertEqual(w.files.originalAttempts, 1)
+        XCTAssertEqual(w.files.text(at: url), "回调送达前的字\n")
+    }
+
+    func testR6AuditUnrelatedDeleteDoesNotSkipRescan() async throws {
+        let w = World()
+        let doc = try await w.open("乙")
+        w.files.install("外部新版\n", at: doc.fileURL)
+        w.channel.publish(.init(changes: [.init(path: "甲.md", kind: .deleted)], isRescan: true))
+        for _ in 0..<100 where doc.currentText != "外部新版\n" {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertEqual(doc.currentText, "外部新版\n", "同轮重扫必须巡检乙")
+        // 阳性对照。相同磁盘状态下只发无删除的重扫。
+        w.channel.publish(.init(isRescan: true))
+        for _ in 0..<100 where doc.currentText != "外部新版\n" {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertEqual(doc.currentText, "外部新版\n")
+    }
+
+    func testR6AuditCaseRenameAndOldNameReoccupation() async throws {
+        let w = World(caseSensitive: true)
+        let a = "目录/a.md", b = "目录/A.md"
+        let doc = try await w.openExact(a)
+        let old = doc.fileURL
+        let target = try XCTUnwrap(w.files.candidateFileAddress(for: b))
+        try await w.files.move(from: old, to: target)
+        w.files.install("新文稿\n", at: old)
+        await w.clock.advance(by: 150)
+        let diff = FileChangeCoalescer.diff(oldFiles: [a], oldFolders: ["目录"], newFiles: [a, b], newFolders: ["目录"])
+        w.channel.publish(.init(changes: diff.changes, caseOrNFCRenames: diff.caseOrNFCRenames, isRescan: true))
+        XCTAssertEqual(doc.logicalPath, b)
+        XCTAssertFalse(doc.isDetached)
+        XCTAssertTrue(w.pool.existingSession(for: b) === doc)
+        let other = w.pool.obtain(path: a, fileURL: old, reuse: { _ in }) {
+            DocumentSessionCore(logicalPath: a, document: MemoryDocument(fileURL: old, files: w.files),
+                                files: w.files, clock: w.clock, onFilesChanged: {})
+        }
+        XCTAssertNotNil(other, "已腾出的原名应能打开独立新稿")
+        let reopened = try await w.openExact(b)
+        XCTAssertTrue(reopened === doc, "新名不可再建立第二个可写会话")
+    }
+
+    func testR6AuditConflictRevertCannotReplaceMovedDraft() async throws {
+        let w = World()
+        let doc = try await w.open("冲突")
+        doc.userEdited("本机输入") {}
+        doc.hasExternalConflict = true
+        let old = doc.fileURL
+        let chosen = doc.backing.decode(Data("选择版本\n".utf8))
+        let barrier = w.files.suspendCoordination()
+        let task = try await barrier.start {
+            await doc.resolveConflictInQueue {
+                await doc.finishConflictResolutionAdoptingDisk(fallback: chosen, modDate: nil)
+            }
+        }
+        try await w.files.move(from: old, to: URL(fileURLWithPath: "/local/移走.md"))
+        await w.clock.advance(by: 0)
+        XCTAssertTrue(doc.isPendingExternalMoveDetach)
+        barrier.release()
+        try await task.value
+        await w.clock.advance(by: 150)
+        XCTAssertTrue(doc.isDetached)
+        XCTAssertEqual(doc.currentText, "本机输入")
+        XCTAssertTrue(doc.hasUnkeptChanges)
+    }
+}
+
+extension ExternalMoveAndChannelTests {
+    func testR6AuditConfirmedPresenceRestoresRecoverableBackup() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let w = World()
+        let store = SessionBackups(storage: BackupDirectory(folder))
+        let doc = try await w.open("原件仍在")
+        doc.backups = store
+        doc.backupOrigin = BackupOrigin(url: doc.fileURL, fileID: "1")
+        doc.currentOrigin = { [url = doc.fileURL] in BackupOrigin(url: url, fileID: "1") }
+        doc.userEdited("恢复用草稿") {}
+        await w.clock.advance(by: 1300)
+        let saved = await store.list()
+        XCTAssertEqual(saved.first?.detached, false)
+        w.channel.publish(.init(changes: [.init(path: doc.logicalPath, kind: .deleted)], isRescan: true))
+        await w.clock.advance(by: 150)
+        await doc.checkExternalModification(force: true)
+        XCTAssertFalse(doc.isDetached)
+        XCTAssertTrue(doc.hasUnsavedChanges)
+        XCTAssertFalse(doc.backing.isWriteBlocked)
+        let persisted = await store.list()
+        let draft = try XCTUnwrap(persisted.first)
+        XCTAssertEqual(draft.text, "恢复用草稿")
+        XCTAssertEqual(draft.detached, false)
+        XCTAssertEqual(draft.recovery(disk: Data("原文\n".utf8)), .resume)
+    }
+}
+
+extension ExternalMoveAndChannelTests {
+    func testR6AuditLastCaseChangeDoesNotHideRealMove() async throws {
+        let w = World()
+        let doc = try await w.open("起点")
+        let from = doc.fileURL
+        let interim = URL(fileURLWithPath: "/local/end.md")
+        let final = URL(fileURLWithPath: "/local/END.md")
+        doc.userEdited("移动前正文") {}
+        w.files.deliveryDelays = [[35], [5]]
+        try await w.files.move(from: from, to: interim)
+        try await w.files.move(from: interim, to: final)
+        await w.clock.advance(by: 160)
+        XCTAssertTrue(doc.backing.isWriteLockedPermanently)
+        XCTAssertTrue(doc.isDetached)
+        XCTAssertEqual(doc.logicalPath, "起点.md")
+        XCTAssertEqual(doc.movedToURL, final)
+        XCTAssertEqual(doc.currentText, "移动前正文")
+    }
+}
+
+extension ExternalMoveAndChannelTests {
+    func testR6AuditNFCSpellingUsesActualDiskBytes() async throws {
+        let w = World()
+        let old = "目录/cafe\u{0301}.md"
+        let new = "目录/café.md"
+        let doc = try await w.openExact(old)
+        let diff = FileChangeCoalescer.diff(oldFiles: [old], oldFolders: ["目录"], newFiles: [new], newFolders: ["目录"])
+        XCTAssertEqual(Array(try XCTUnwrap(diff.caseOrNFCRenames[old]).utf8), Array(new.utf8))
+        w.channel.publish(.init(changes: diff.changes, caseOrNFCRenames: diff.caseOrNFCRenames, isRescan: true))
+        XCTAssertFalse(doc.isDetached)
+        XCTAssertTrue(w.pool.existingSession(for: new) === doc)
+        XCTAssertEqual(Array(doc.logicalPath.utf8), Array(new.utf8))
+    }
+}
+
+extension ExternalMoveAndChannelTests {
+    func testMoveWhileConflictCopyWaitsCancelsWrite() async throws {
+        let w = World()
+        let doc = try await w.open("副本")
+        doc.userEdited("还在编辑") {}
+        doc.hasExternalConflict = true
+        let barrier = w.files.suspendCoordination()
+        let task = try await barrier.start {
+            await doc.resolveConflictInQueue {
+                let copied = await doc.saveConflictBackups(
+                    for: [], excludingContents: [], extraDiskData: nil, extraLocalData: doc.unsavedLocalDataForBackup
+                )
+                XCTAssertFalse(copied)
+            }
+        }
+        try await w.files.move(from: doc.fileURL, to: URL(fileURLWithPath: "/outside/原件.md"))
+        barrier.release()
+        try await task.value
+        XCTAssertTrue(w.files.copies.isEmpty)
+        await w.clock.advance(by: 150)
+        XCTAssertTrue(doc.isDetached)
+        XCTAssertEqual(doc.currentText, "还在编辑")
+    }
+
+    func testVerificationRetriesAfterUnavailableWorkspace() async throws {
+        let w = World()
+        let doc = try await w.openExact("Device:外接/文稿.md")
+        w.inaccessibleWorkspaces.insert("Device:外接")
+        try w.files.deleteExternally(at: doc.fileURL)
+        await w.clock.advance(by: 110)
+        XCTAssertTrue(doc.isCheckingExternalRemoval)
+        XCTAssertFalse(doc.canEdit)
+        w.inaccessibleWorkspaces.removeAll()
+        await w.pool.checkExternalModifications().value
+        await w.clock.advance(by: 110)
+        XCTAssertTrue(doc.isDetached)
+    }
+
+    func testLockedMoveWaitsForWorkspaceWithoutReconnecting() async throws {
+        let w = World()
+        let doc = try await w.openExact("Device:外接/文稿.md")
+        let target = doc.fileURL.deletingLastPathComponent().appendingPathComponent("新.md")
+        w.inaccessibleWorkspaces.insert("Device:外接")
+        try await w.files.move(from: doc.fileURL, to: target)
+        await w.clock.advance(by: 110)
+        XCTAssertTrue(doc.isCheckingExternalRemoval)
+        XCTAssertFalse(doc.isDetached)
+        w.inaccessibleWorkspaces.removeAll()
+        await w.pool.checkExternalModifications().value
+        await w.clock.advance(by: 110)
+        XCTAssertTrue(doc.isDetached)
+        XCTAssertEqual(doc.movedToURL, target)
+    }
+}

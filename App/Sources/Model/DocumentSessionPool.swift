@@ -91,7 +91,6 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
                 onSaveError: onSaveError,
                 assetFolderSetting: assetFolderSetting,
                 imagePasteFormat: imagePasteFormat,
-                internalOperations: store?.internalOperations ?? InternalFileOperationRegistry(),
                 onFilesChanged: onFilesChanged
             )
             register(created)

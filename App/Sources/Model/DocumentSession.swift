@@ -188,10 +188,9 @@ final class DocumentSession: DocumentSessionCore {
         onSaveError: @escaping (SaveFailure) -> Void,
         assetFolderSetting: @escaping (String) -> AssetFolderSetting?,
         imagePasteFormat: @escaping () -> ImagePasteFormat = { .original },
-        internalOperations: InternalFileOperationRegistry = InternalFileOperationRegistry(),
         onFilesChanged: @escaping () -> Void
     ) {
-        self.document = MarkdownDocument(fileURL: fileURL, internalOperations: internalOperations)
+        self.document = MarkdownDocument(fileURL: fileURL, cloudDocument: WorkspacePath.isICloudContainerPath(logicalPath))
         self.currentPlaceholderURL = placeholderURLProvider ?? { _ in placeholderURL }
         self.isCloudOnlyInStore = isCloudOnlyProvider ?? { _ in false }
         self.downloadCloudFile = downloadCloudFile

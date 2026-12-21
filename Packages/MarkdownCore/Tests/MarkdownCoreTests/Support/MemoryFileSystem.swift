@@ -268,7 +268,7 @@ final class MemoryFileSystem: SessionFileSystem {
         for observer in changeObservers { observer(url) }
     }
 
-    func writeCopy(_ data: Data, in folder: URL, base: String, ext: String, createDirectory: Bool) async throws -> String {
+    func writeCopy(_ data: Data, in folder: URL, base: String, ext: String, createDirectory: Bool, guarding targetGuard: ConflictTarget?) async throws -> String {
         startWrite()
         defer { activeWrites -= 1 }
         var name = base + ext
@@ -279,6 +279,7 @@ final class MemoryFileSystem: SessionFileSystem {
         }
         let target = folder.appendingPathComponent(name)
         await coordinate()
+        guard targetGuard?.isCurrent != false else { throw Failure.changed }
         guard !fileExists(at: target) else { throw Failure.exists }
         try checkWrite(data, at: target)
         commit(data, at: target)

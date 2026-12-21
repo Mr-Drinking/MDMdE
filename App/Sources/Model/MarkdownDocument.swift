@@ -53,6 +53,10 @@ private nonisolated final class DocumentWriteState: Sendable {
         state.withLock { !$0.blocked && !$0.permanentlyLocked && $0.eventSequence != $0.confirmedEvent }
     }
 
+    func permitsConflictWrite(event: UInt64) -> Bool {
+        state.withLock { !$0.permanentlyLocked && $0.eventSequence == event && $0.confirmedEvent == event }
+    }
+
     func setBlocked(_ value: Bool) { state.withLock { $0.blocked = value } }
     func lockPermanently() { state.withLock { $0.permanentlyLocked = true } }
 
@@ -137,7 +141,8 @@ final class MarkdownDocument: UIDocument {
 
     /// 供外部查询/控制写盘锁定（冲突期间或未确认转换的非 UTF-8 文件期间禁止写盘）。
     private nonisolated let writeState = DocumentWriteState()
-    private nonisolated let internalOperations: InternalFileOperationRegistry
+    private nonisolated let originalURL: URL
+    nonisolated let cloudDocument: Bool
     var isWriteBlocked: Bool {
         get { writeState.isBlocked }
         set { writeState.setBlocked(newValue) }
@@ -170,8 +175,9 @@ final class MarkdownDocument: UIDocument {
     /// 回调是另起任务回主线程的，可能比保存返回晚一拍，时间不随回调传，免得晚到的回调带着旧值。
     var onDidSaveToDisk: (() -> Void)?
 
-    init(fileURL url: URL, internalOperations: InternalFileOperationRegistry = InternalFileOperationRegistry()) {
-        self.internalOperations = internalOperations
+    init(fileURL url: URL, cloudDocument: Bool = false) {
+        self.originalURL = url
+        self.cloudDocument = cloudDocument || FileManager.default.isUbiquitousItem(at: url)
         super.init(fileURL: url)
         NotificationCenter.default.addObserver(
             self,
@@ -210,21 +216,12 @@ final class MarkdownDocument: UIDocument {
         }
     }
 
-    nonisolated private static func isPlaceholderMove(from oldURL: URL, to newURL: URL) -> Bool {
-        guard let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: newURL.lastPathComponent) else { return false }
-        let logicalNew = newURL.deletingLastPathComponent().appendingPathComponent(realName)
-        return PathIdentity.isCaseOrNFCOnlyChange(from: oldURL, to: logicalNew)
-    }
-
+    /// 应用内移动先关稿。仍在呈现的文稿一律按外部变化处理，不能凭某次操作用过这个地址就放行。
     nonisolated override func presentedItemDidMove(to newURL: URL) {
         let oldURL = fileURL
-        if internalOperations.contains(oldURL) || internalOperations.contains(newURL) {
-            super.presentedItemDidMove(to: newURL)
-            return
-        }
         let sequence = issuePresentedEvent()
-        let keepsSameIdentity = Self.isPlaceholderMove(from: oldURL, to: newURL)
-            || PathIdentity.isCaseOrNFCOnlyChange(from: oldURL, to: newURL)
+        let keepsSameIdentity = PathIdentity.isCaseOrNFCOnlyChange(from: originalURL, to: newURL)
+            || (cloudDocument && PathIdentity.equalsDiskURL(newURL, ICloudPlaceholder.placeholderURL(forRealURL: originalURL)))
         // super.presentedItemDidMove 会直接改写 fileURL 且无公开接口还原；真实外部移动必须在此之前永久锁写。
         if !keepsSameIdentity {
             writeState.lockPermanently()
@@ -237,6 +234,16 @@ final class MarkdownDocument: UIDocument {
     }
 
     nonisolated var latestPresentedEvent: UInt64 { writeState.latestEvent }
+
+    /// 解决冲突本身要求普通写盘被挡下，只能按这次获准的地址和呈现者序号检查。
+    @MainActor func conflictWriteCheck(_ target: ConflictTarget) -> @Sendable (URL) -> Bool {
+        let url = target.url
+        let event = target.event
+        return { [writeState] coordinated in
+            PathIdentity.equalsDiskURL(url, coordinated, caseSensitive: true)
+                && writeState.permitsConflictWrite(event: event)
+        }
+    }
 
     /// 在协调队列上编号，主线程任务可能乱序到达。
     nonisolated func issuePresentedEvent() -> UInt64 { writeState.recordEvent() }
@@ -271,11 +278,6 @@ final class MarkdownDocument: UIDocument {
     private(set) var hasEditDeferredByPause = false
 
     nonisolated override func accommodatePresentedItemDeletion(completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
-        let oldURL = fileURL
-        if internalOperations.contains(oldURL) {
-            super.accommodatePresentedItemDeletion(completionHandler: completionHandler)
-            return
-        }
         // 删除回调保留 fileURL == 原址：这里只暂停写盘等 100ms 核对，避免原子写入误触发永久断开。
         let sequence = issuePresentedEvent()
         let box = WeakDocumentBox(self)
@@ -458,11 +460,14 @@ final class MarkdownDocument: UIDocument {
 
     /// 必须在 `NSFileCoordinator` 协调写块内调用：仅标记并移除本次已经过检查/备份的指定冲突版本，
     /// 避免误删用户在决策期间新到达的并发冲突版本。
-    nonisolated static func markAndRemoveVersions(_ versions: [NSFileVersion], at coordinatedURL: URL) {
+    nonisolated static func markAndRemoveVersions(
+        _ versions: [NSFileVersion], at coordinatedURL: URL, whileAllowed: (URL) -> Bool
+    ) {
         let targetURLs = Set(versions.map { $0.url.standardizedFileURL })
         guard !targetURLs.isEmpty else { return }
         let currentUnresolved = NSFileVersion.unresolvedConflictVersionsOfItem(at: coordinatedURL) ?? []
         for version in currentUnresolved where targetURLs.contains(version.url.standardizedFileURL) {
+            guard whileAllowed(coordinatedURL) else { return }
             version.isResolved = true
             try? version.remove()
         }

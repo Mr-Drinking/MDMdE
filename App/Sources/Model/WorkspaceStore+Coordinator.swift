@@ -245,11 +245,8 @@ extension WorkspaceStore {
     @concurrent
     static func coordinatedRenameItem(
         from srcURL: URL,
-        to dstURL: URL,
-        internalOperations: InternalFileOperationRegistry? = nil
+        to dstURL: URL
     ) async throws {
-        let opToken = internalOperations?.begin(urls: [srcURL, dstURL])
-        defer { if let opToken { internalOperations?.end(opToken) } }
         let isCaseOnly = FileNameCollisionRules.isCaseOnlyChange(
             from: srcURL.lastPathComponent,
             to: dstURL.lastPathComponent
@@ -273,7 +270,6 @@ extension WorkspaceStore {
                 ext: ""
             )
             let tempURL = parent.appending(path: tempName)
-            if let opToken { internalOperations?.add(urls: [tempURL], to: opToken) }
             try coordinatedMoveItemSync(from: srcURL, to: tempURL)
             do {
                 try coordinatedMoveItemSync(from: tempURL, to: dstURL)

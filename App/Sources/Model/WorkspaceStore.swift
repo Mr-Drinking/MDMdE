@@ -40,8 +40,6 @@ final class WorkspaceStore {
     @ObservationIgnored var onIndexApplied: (() -> Void)?
     /// 统一文件变化通道出口：每次 `applyScanSnapshot` 计算差分后上报（内部操作通过 `withSuppressedDiff` 过滤自己覆盖的路径）。
     @ObservationIgnored var onFileChanges: ((FileChangeBatch) -> Void)?
-    /// 登记本 App 正在执行的文件操作 URL，供协调队列上的 `MarkdownDocument` 回调区分内部操作与外部变化。
-    let internalOperations = InternalFileOperationRegistry()
     @ObservationIgnored private var suppressedDiffTokens: [UUID: Set<String>] = [:]
     @ObservationIgnored private var suppressesAllICloudDiffTokens: Set<UUID> = []
     /// 会话池里还有未保存更改的文稿的逻辑路径，由共享状态接线。导入不复用这些文稿：

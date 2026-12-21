@@ -288,10 +288,8 @@ extension WorkspaceStore {
         var conflicts: [MoveConflict] = []
         var replacedPaths: [String] = []
         let suppressedPrefixes = paths + [destFolder]
-        let moveTransfer: (URL, URL) async throws -> Void = { [internalOperations, sessionFiles] src, dst in
-            try await internalOperations.withOperation(urls: [src, dst]) {
-                try await sessionFiles.move(from: src, to: dst)
-            }
+        let moveTransfer: (URL, URL) async throws -> Void = { [sessionFiles] src, dst in
+            try await sessionFiles.move(from: src, to: dst)
         }
 
         return try await withSuppressedDiff(prefixes: suppressedPrefixes) {
@@ -524,9 +522,7 @@ extension WorkspaceStore {
             throw CocoaError(.fileWriteInvalidFileName)
         }
         do {
-            try await internalOperations.withOperation(urls: [existing]) {
-                try await moveToTrash(existing)
-            }
+            try await moveToTrash(existing)
         } catch {
             throw ReplacementError.cannotTrash(existingDisplayName)
         }
@@ -591,9 +587,7 @@ extension WorkspaceStore {
                     let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
                     let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext, excluding: excludedDirNames)
                     let targetURL = destURL.appending(path: targetName)
-                    try await internalOperations.withOperation(urls: [srcURL, targetURL]) {
-                        try await sessionFiles.move(from: srcURL, to: targetURL)
-                    }
+                    try await sessionFiles.move(from: srcURL, to: targetURL)
                     movedURLs.append((path, targetURL, isDir))
                 } catch {
                     failure = error
@@ -643,9 +637,7 @@ extension WorkspaceStore {
                     let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
                     let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext, excluding: excludedDirNames)
                     let targetURL = destURL.appending(path: targetName)
-                    try await internalOperations.withOperation(urls: [srcURL, targetURL]) {
-                        try await sessionFiles.move(from: srcURL, to: targetURL)
-                    }
+                    try await sessionFiles.move(from: srcURL, to: targetURL)
                     movedURLs.append((path, targetURL, isDir))
                 } catch {
                     failure = error

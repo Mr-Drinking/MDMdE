@@ -34,7 +34,8 @@ public protocol SessionFileSystem {
     func modificationDate(at url: URL) -> Date?
     func info(at url: URL) async throws -> SessionFileInfo
     func read(at url: URL, version: Bool) async throws -> SessionFileContents
-    func writeCopy(_ data: Data, in folder: URL, base: String, ext: String, createDirectory: Bool) async throws -> String
+    @available(macOS 14, iOS 17, *)
+    func writeCopy(_ data: Data, in folder: URL, base: String, ext: String, createDirectory: Bool, guarding targetGuard: ConflictTarget?) async throws -> String
     func move(from source: URL, to target: URL) async throws
     func sameFile(_ lhs: URL, _ rhs: URL) -> Bool
     func isSameOrDescendant(_ candidate: URL, of ancestor: URL) -> Bool

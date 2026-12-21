@@ -23,6 +23,7 @@ struct CoordinatedSessionFiles: SessionFileSystem {
 
     func isPlaceholder(at url: URL) -> Bool {
         let fm = FileManager.default
+        guard presenter?.cloudDocument == true || fm.isUbiquitousItem(at: url) else { return false }
         if fm.fileExists(atPath: url.path) {
             return ICloudSyncService.diskAvailability(forLogicalURL: url).isMissingLocalContent
         }
@@ -57,7 +58,7 @@ struct CoordinatedSessionFiles: SessionFileSystem {
     }
 
     func info(at url: URL) async throws -> SessionFileInfo {
-        if ICloudSyncService.diskAvailability(forLogicalURL: url).isMissingLocalContent {
+        if isPlaceholder(at: url) {
             return SessionFileInfo(modificationDate: modificationDate(at: url), fingerprint: nil, isPlaceholder: true)
         }
         let contents = try await read(at: url, version: false)
@@ -86,8 +87,11 @@ struct CoordinatedSessionFiles: SessionFileSystem {
         }.value
     }
 
-    func writeCopy(_ data: Data, in folder: URL, base: String, ext: String, createDirectory: Bool) async throws -> String {
-        try await Task.detached(priority: .userInitiated) {
+    func writeCopy(_ data: Data, in folder: URL, base: String, ext: String, createDirectory: Bool, guarding targetGuard: ConflictTarget?) async throws -> String {
+        let check = targetGuard.flatMap { presenter?.conflictWriteCheck($0) }
+        let original = targetGuard?.url
+        if let targetGuard, !targetGuard.isCurrent || check == nil { throw CocoaError(.userCancelled) }
+        return try await Task.detached(priority: .userInitiated) {
             if createDirectory {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             }
@@ -97,7 +101,14 @@ struct CoordinatedSessionFiles: SessionFileSystem {
             NSFileCoordinator().coordinate(
                 writingItemAt: folder.appending(path: name), options: .forReplacing, error: &error
             ) { target in
-                result = Result { try data.write(to: target, options: .withoutOverwriting) }
+                result = Result {
+                    if let original {
+                        guard check?(original) == true,
+                              PathIdentity.equalsDiskURL(target.deletingLastPathComponent(), folder, caseSensitive: true)
+                        else { throw CocoaError(.userCancelled) }
+                    }
+                    try data.write(to: target, options: .withoutOverwriting)
+                }
             }
             if let error { throw error }
             guard let result else { throw CocoaError(.fileWriteUnknown) }

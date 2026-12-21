@@ -4,6 +4,29 @@
 
 import Foundation
 
+/// 排队前捕获。主线程核对会话与正文，协调块用同一地址和呈现者序号复核。
+@available(macOS 14, iOS 17, *)
+@MainActor
+public struct ConflictTarget {
+    private let session: DocumentSessionCore
+    private let revision: Int
+    public let url: URL
+    public let event: UInt64
+
+    init(_ session: DocumentSessionCore) {
+        self.session = session
+        revision = session.mutationRevision
+        url = session.fileURL
+        event = session.backing.latestPresentedEvent
+    }
+
+    public var isCurrent: Bool {
+        !session.isClosed && !session.isDetached && !session.isCheckingExternalRemoval
+            && !session.backing.isWriteLockedPermanently && session.backing.latestPresentedEvent == event
+            && session.fileURL == url && session.mutationRevision == revision
+    }
+}
+
 /// 系统冲突版本只交给包地址和设备名。标记、替换和移除系统版本仍用App抓取的原对象。
 public struct ConflictCopySource: Sendable {
     public let url: URL
@@ -24,6 +47,8 @@ extension DocumentSessionCore {
         extraDiskData: Data?,
         extraLocalData: Data? = nil
     ) async -> Bool {
+        guard isStillResolvable else { return false }
+        let target = conflictTarget ?? ConflictTarget(self)
         var seen = winningTexts
         var copies: [(label: String, data: Data)] = []
 
@@ -35,12 +60,13 @@ extension DocumentSessionCore {
         if let extraDiskData { append(extraDiskData, label: "磁盘版本") }
         if let extraLocalData { append(extraLocalData, label: "本机未保存") }
         for version in versions {
-            guard let data = await coordinatedReadData(at: version.url) else { return false }
+            guard let data = await coordinatedReadData(at: version.url), target.isCurrent else { return false }
             let device = version.device?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             append(data, label: device.isEmpty ? "冲突版本" : device)
         }
         guard !copies.isEmpty else { return true }
 
+        let fileURL = target.url
         let folder = fileURL.deletingLastPathComponent()
         let stem = fileURL.deletingPathExtension().lastPathComponent
         let ext = fileURL.pathExtension.isEmpty ? "" : ".\(fileURL.pathExtension)"
@@ -48,7 +74,9 @@ extension DocumentSessionCore {
         do {
             for copy in copies {
                 let base = BackupFileName.conflictCopy(stem: stem, label: copy.label, stamp: stamp, ext: ext)
-                _ = try await files.writeCopy(copy.data, in: folder, base: base, ext: ext, createDirectory: false)
+                guard target.isCurrent else { return false }
+                _ = try await files.writeCopy(copy.data, in: folder, base: base, ext: ext, createDirectory: false, guarding: target)
+                guard target.isCurrent else { return false }
             }
             return true
         } catch {

@@ -138,6 +138,8 @@ open class SessionPool<Session: DocumentSessionCore> {
                 let oldKey = Self.pathKey(oldPath)
                 let newKey = Self.pathKey(newPath)
                 if let id = sessionIDByPath[oldKey], let session = sessions[id], !session.isClosed, !session.isDetached {
+                    guard !session.backing.isWriteLockedPermanently,
+                          sessionIDByPath[newKey] == nil || sessionIDByPath[newKey] == id else { continue }
                     sessionIDByPath.removeValue(forKey: oldKey)
                     sessionIDByPath[newKey] = id
                     session.refreshPathSpelling(newPath)
@@ -149,12 +151,11 @@ open class SessionPool<Session: DocumentSessionCore> {
             }
             saveSnapshots()
         }
-        var shouldRunGlobalCheck = batch.isRescan
         for event in batch.changes {
             if event.operationID != nil { continue }
             switch event.kind {
             case .added:
-                continue
+                if let id = sessionIDByPath[Self.pathKey(event.path)] { sessions[id]?.retryRemovalCheck() }
             case .updated:
                 if let sourceID = event.sourceSessionID, let session = sessions[sourceID], !session.isClosed, !session.isDetached {
                     session.scheduleExternalModificationCheck(force: event.forceDiskCheck)
@@ -175,10 +176,9 @@ open class SessionPool<Session: DocumentSessionCore> {
                         }
                     }
                 }
-                shouldRunGlobalCheck = false
             }
         }
-        if shouldRunGlobalCheck {
+        if batch.isRescan {
             checkExternalModifications()
         }
     }
@@ -268,6 +268,15 @@ open class SessionPool<Session: DocumentSessionCore> {
         created.backupTabs = { [weak self] in self?.backupTabIDs?(id) ?? [] }
         created.onDetach = { [weak self] session in self?.unbind(session) }
         created.onWillUnbindPath = { [weak self] session in self?.unbind(session) }
+        created.onSpellingChange = { [weak self, weak created] newPath in
+            guard let self, let created, sessionIDByPath[Self.pathKey(created.logicalPath)] == id,
+                  sessionIDByPath[Self.pathKey(newPath)] == nil || sessionIDByPath[Self.pathKey(newPath)] == id
+            else { return false }
+            if !created.logicalPath.utf8.elementsEqual(newPath.utf8) {
+                fileChanges.publish(FileChangeBatch(caseOrNFCRenames: [created.logicalPath: newPath]))
+            }
+            return sessionIDByPath[Self.pathKey(newPath)] == id
+        }
         created.onFileChange = { [weak self] event in
             self?.fileChanges.publish(FileChangeBatch(changes: [event]))
         }

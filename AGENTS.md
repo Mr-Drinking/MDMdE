@@ -108,7 +108,8 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
     回归测试从使用方的要求推导预期，比如与仓库里已提交的产物比对，不能只让同一套实现生成两次再互比。
     改了测试共用的操作，重跑用到它的全部用例，核对实际执行的结果。
     改了函数在某种状态下的返回值，查遍调用方。同一件事有几处在判断（比如原件变没变：读盘比对、写入核对、重启恢复），
-    口径要一致，改一处就核对其余几处。
+    口径要一致，改一处就核对其余几处。同类调用点按写入点找：同一份数据从几个入口写（工具栏和长按菜单的导入、普通保存和冲突写入），
+    每个入口都要守住。加拦截的修复同时测放行方向：条件恢复以后照常能走通，否则「一直拦着」也能通过全部测试。
 20. **排队等待不等于正在执行。** 在队列里等着的请求，可以算进界面上的进度，但能不能开始别的操作只看正在执行的。
     能取消的等待，取消时要立刻出队。几个请求合并时只共享对每一个都成立的结果（比如失败），成功后各自再复核。
     全局流程（重扫、状态处理）只把请求排进各自的队列，不等它们轮到：一条队列卡住，不能拖住全部。
@@ -142,6 +143,8 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   有删除、同名替换或新建云端默认文件夹的提问时，按钮捕获当次请求，操作前复核目标身份或连接代次。
 - iCloud异常（未登录、系统关云盘、换号、账号标识读不出、容器不可用）走`MarkdownCore.ICloudFreezeMachine`与`SessionPool.freezeICloudSessions`同步整块冻结：
   在第一次`await`之前永久锁死旧`UIDocument`、解绑路径、保留所有iCloud页只读、撤下「斟酌笔记」询问并改由`WorkspaceStore.frozenICloudTree`灰显文件树；恢复后不自动解冻，等用户点「重新载入」统一换用全新`UIDocument`按R3核对（ADR-007「iCloud整块冻结与恢复」）。
+  冻结代次和`iCloudImportFence`要等通知到了才推进，身份可能先变：iCloud里每个写入点在写之前另外核对实时身份（`ICloudAccountCheck`），
+  按钮和选择器在发起时绑定许可。
 - 文稿重载与脏状态统一用 `DocumentSaveSnapshot.sameText` 按 UTF-8 字节比较。个人收藏存成条目（位置、是不是文件夹、收藏时间，iCloud 条目另记账号，
   `MarkdownCore.FavoriteEntry`），按收藏时间排；设置与收藏同步每项一个 KVS 键，编排在 `MarkdownCore.PreferencesSyncEngine`，App 只做接线。
   合并前查前提（账号、云端标记、本机读得出），基线只记读回一致的，先删后加、按全部键数核对上限；读不出不当成空（R1、R1b）。

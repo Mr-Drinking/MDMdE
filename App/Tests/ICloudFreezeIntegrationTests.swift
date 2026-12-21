@@ -23,6 +23,50 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
         }
     }
 
+    /// 单文件导入定了云端落点以后iCloud冻结：选中已在工作区里的本地文稿仍原地打开，不报导入失败。
+    func testDefaultPickerStillOpensIndexedLocalFileAfterFreeze() async throws {
+        let d = try await auditDevice()
+        let local = d.env.localDocs.appending(path: "本机稿.md")
+        try Data("本机\n".utf8).write(to: local)
+        await d.store.rescanAllWorkspacesAsync()
+        let path = try XCTUnwrap(d.store.existingLogicalPath(forFileURL: local, incoming: true))
+        d.shared.defaultCreateLocation = .iCloud
+        d.win.requestImportDocument()
+        let request = try XCTUnwrap(d.win.fileImporterRequest)
+        XCTAssertTrue(request.targetsICloud)
+        try await auditFreeze(d)
+        d.win.handleFileImporterResult(.success([local]), request: request)
+        try await waitUntil { d.win.currentDocument == path || d.win.pendingErrorAlert != nil }
+        XCTAssertNil(d.win.pendingErrorAlert)
+        XCTAssertEqual(d.win.currentDocument, path)
+    }
+
+    /// 身份已变、通知未到：指向现有文稿的链接照常打开；要新建的链接不弹询问，弹出过的旧按钮也不建稿。
+    func testLinksDuringIdentityDriftOpenExistingButRefuseCreating() async throws {
+        let d = try await auditDevice()
+        try Data("[甲](甲.md) [新](新.md)".utf8).write(to: d.env.docsA.appending(path: "索引.md"))
+        await d.store.rescanAllWorkspacesAsync()
+        let index = "iCloud:索引.md"
+        _ = try await open(index, in: d.win)
+        d.win.openMarkdownLink("新.md", fromDocument: index)
+        let stale = try XCTUnwrap(d.win.pendingMissingLocalLink)
+        XCTAssertNotNil(stale.cloudPermit)
+        d.win.pendingMissingLocalLink = nil
+
+        d.token.value = Data("account-B".utf8)
+        d.win.openMarkdownLink("甲.md", fromDocument: index)
+        try await waitUntil { d.win.currentDocument == "iCloud:甲.md" }
+
+        d.win.toastMessage = nil
+        d.win.openMarkdownLink("另.md", fromDocument: index)
+        XCTAssertNil(d.win.pendingMissingLocalLink)
+        XCTAssertEqual(d.win.toastMessage, "iCloud不可用，无法打开链接。")
+
+        d.win.confirmMissingLink(stale)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: d.env.docsA.appending(path: "新.md").path))
+    }
+
     private struct Env {
         let root: URL
         let localDocs: URL
@@ -1215,6 +1259,25 @@ extension ICloudFreezeIntegrationTests {
         NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
         try await waitUntil { d.shared.isICloudRecoveredAwaitingReload && d.store.iCloudDocumentsDirectoryURL == d.env.docsB }
         XCTAssertEqual(d.shared.iCloudFreeze.freezeGeneration, gen)
+    }
+
+    /// 06修复的放行方向：只来KVS一条通知、身份始终是原账号时，等满时限要能重新载入；
+    /// 仍按换号处理，有改动的页成只读页，原件不被写。
+    func testKVSOnlyWithUnchangedAccountRecoversAfterWaitAsAccountChange() async throws {
+        let d = try await auditDevice()
+        d.shared.accountDepartureWait = .milliseconds(300)
+        let s = try await open("iCloud:甲.md", in: d.win)
+        s.applyExternalBatchReplacement("本机未存")
+        d.prefs.handleExternalChange(reason: NSUbiquitousKeyValueStoreAccountChange, changedKeys: [])
+        XCTAssertTrue(s.isFrozen)
+        XCTAssertFalse(d.shared.isICloudRecoveredAwaitingReload)
+        try await waitUntil { d.shared.isICloudRecoveredAwaitingReload }
+        await d.shared.reloadFrozenICloudSessions()
+        XCTAssertTrue(s.isDetached, "账号无法确认没变，有改动的页只读")
+        XCTAssertEqual(s.latestTextSnapshot(), "本机未存")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(try String(contentsOf: d.env.docsA.appending(path: "甲.md"), encoding: .utf8), "原文\n")
+        XCTAssertFalse(d.shared.isICloudFrozen)
     }
 
     func testR11SecondInaccessibleParentIsNotDeletion() async throws {

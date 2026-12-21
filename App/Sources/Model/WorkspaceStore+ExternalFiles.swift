@@ -85,9 +85,6 @@ extension WorkspaceStore {
         let ownCloud = isOwnICloudContainerURL(url)
         if ownCloud && !isICloudContainerAvailable { throw ICloudDriveDisabledError.file }
         let sourceCloud = ownCloud ? try iCloudImportPermit() : nil
-        if let cloud = pickerTarget?.cloud, !cloud.isCurrent || !canUseICloudImportGeneration(cloud.generation) {
-            throw FileImportIssue.destinationChanged
-        }
         let startingCloudGeneration = pickerTarget == nil && defaultLocation == .iCloud && isICloudContainerAvailable
             ? iCloudImportFence.generation : nil
         let sourceKey = Self.incomingPathKey(url)
@@ -97,7 +94,7 @@ extension WorkspaceStore {
         }
         await rescanAllWorkspacesAsync()
         guard delivery?.isCurrent != false else { throw FileImportIssue.inboxReplaced }
-        guard sourceCloud?.isCurrent != false, pickerTarget?.cloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+        guard sourceCloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
         let logicalURL = ICloudPlaceholder.logicalURL(fromDiskURL: url)
         if delivery == nil, let path = existingLogicalPath(forFileURL: logicalURL, incoming: true) {
             if sourceCloud == nil && WorkspacePath.isICloudContainerPath(path) {
@@ -107,6 +104,10 @@ extension WorkspaceStore {
         }
 
         if let generation = startingCloudGeneration, !canUseICloudImportGeneration(generation) {
+            throw FileImportIssue.destinationChanged
+        }
+        // 选择器发起时定下的云端落点：换号或冻结以后不再拷进去。已在工作区里的文稿上面已经原地打开。
+        if let cloud = pickerTarget?.cloud, !cloud.isCurrent || !canUseICloudImportGeneration(cloud.generation) {
             throw FileImportIssue.destinationChanged
         }
         let destination = pickerTarget?.destination ?? toolbarDestination(for: defaultLocation)

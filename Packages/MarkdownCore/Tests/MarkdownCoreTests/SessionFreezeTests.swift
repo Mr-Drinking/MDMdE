@@ -508,7 +508,11 @@ final class SessionFreezeTests: XCTestCase {
             var checkedWriteIndex = 0
             var pendingTasks: [Task<Void, Never>] = []
             var pendingLateKVSAccount: Data?
+            // 出现过误报的KVS以后，后面的KVS和哪次身份变化配对就说不准了，多冻结一次是允许的保守结果。
+            var kvsPairingAmbiguous = false
             var backupHadFault = false
+            // 备份故障期间有过改动、之后还没重新写过备份的会话：只对这些暂缓即时核对，别的会话照常核对。
+            var backupFaultedSessions: Set<SessionID> = []
             var coordinationHeld = false
             var hadLateTimerOnlyEdit = false
 
@@ -561,14 +565,14 @@ final class SessionFreezeTests: XCTestCase {
                     }
                 }
                 // 不变量 2：冻结期间，屏幕上和备份里的字不丢（无故障且未挂起时实时排空核对，不靠收尾 backUpAll 遮掩）
-                if verifyBackups, !backupHadFault, w.disk.failure == nil, !hadLateTimerOnlyEdit {
+                if verifyBackups, w.disk.failure == nil, !hadLateTimerOnlyEdit {
                     await w.backups.drain()
                 }
                 for s in sessions where !s.isClosed && s.isFrozen && s.hasUnkeptChanges {
                     if s.currentText.isEmpty && frozenScreenExpectations[s.id]?.isEmpty == false {
                         return "\(stepLabel): 冻结期间屏幕文字变空"
                     }
-                    if verifyBackups, !backupHadFault, w.disk.failure == nil, !hadLateTimerOnlyEdit {
+                    if verifyBackups, !backupFaultedSessions.contains(s.id), w.disk.failure == nil, !hadLateTimerOnlyEdit {
                         guard let backup = w.disk.drafts[s.id] else {
                             return "\(stepLabel): 冻结脏稿 \(s.logicalPath) 缺少即时备份"
                         }
@@ -592,7 +596,7 @@ final class SessionFreezeTests: XCTestCase {
             }
 
             for step in 0..<28 {
-                let op = Int.random(in: 0..<17, using: &rng)
+                let op = Int.random(in: 0..<18, using: &rng)
                 switch op {
                 case 0, 1:
                     // 编辑云端文稿（挂起协调或正常状态下）
@@ -603,6 +607,7 @@ final class SessionFreezeTests: XCTestCase {
                     if target.canEdit {
                         target.applyExternalBatchReplacement(tag)
                         textsByEpoch[accountEpoch, default: []].insert(tag)
+                        if w.disk.failure == nil { backupFaultedSessions.remove(target.id) }
                     }
                 case 2:
                     // 挂起协调并异步发起保存（验证冻结打断在途保存）
@@ -619,12 +624,19 @@ final class SessionFreezeTests: XCTestCase {
                     trace.record("步\(step) 推进时钟 \(ms)ms")
                     await w.files.clock.advance(by: ms, waiting: false)
                     if ms >= 1100 { hadLateTimerOnlyEdit = false }
+                    if ms >= 2100, machine.isAwaitingAccountDeparture {
+                        trace.record("步\(step) 换号等待到时限")
+                        syncFreezeIfNeeded(machine.apply(.accountDepartureWaitElapsed, hasFrozenItems: w.pool.hasFrozenSessions))
+                    }
                 case 4:
                     // 注入/解除磁盘或备份故障
                     let faults: [MemoryFileSystem.Failure?] = [nil, nil, .noSpace, .permissionDenied]
                     w.files.writeFailure = faults.randomElement(using: &rng)!
                     w.disk.failure = faults.randomElement(using: &rng)!
-                    if w.disk.failure != nil { backupHadFault = true }
+                    if w.disk.failure != nil {
+                        backupHadFault = true
+                        backupFaultedSessions.formUnion(sessions.map(\.id))
+                    }
                     trace.record("步\(step) 故障 盘:\(String(describing: w.files.writeFailure)) 备:\(String(describing: w.disk.failure))")
                 case 5:
                     // 放开协调并等已排队的异步任务完成
@@ -634,9 +646,7 @@ final class SessionFreezeTests: XCTestCase {
                     let tasks = pendingTasks
                     pendingTasks = []
                     for task in tasks { await task.value }
-                    for s in sessions where !s.isClosed && s.isFrozen {
-                        frozenScreenExpectations[s.id] = s.currentText
-                    }
+                    // 不拿当前正文覆盖预期：没解冻的会话正文只能来自记下的输入，改写了就是丢字。
                 case 6:
                     // iCloud 异常冻结（随机原因，含重载途中再次失联）
                     let reason: ICloudAbnormalReason = [.notSignedIn, .driveDisabledInSystem, .identityUnreadable, .containerUnavailable].randomElement(using: &rng)!
@@ -735,9 +745,11 @@ final class SessionFreezeTests: XCTestCase {
                     if let delayedAccount = pendingLateKVSAccount {
                         pendingLateKVSAccount = nil
                         trace.record("步\(step) 晚到KVS(cur=\(String(describing: w.currentAccount)))")
+                        let wasUsable = machine.isUsable
                         let tr = machine.apply(.kvsAccountChanged(currentAccount: w.currentAccount), hasFrozenItems: w.pool.hasFrozenSessions || sessions.contains { !$0.isClosed })
-                        if SyncAccountIdentity.isSame(delayedAccount, w.currentAccount ?? Data()),
-                           machine.isUsable,
+                        if !kvsPairingAmbiguous,
+                           SyncAccountIdentity.isSame(delayedAccount, w.currentAccount ?? Data()),
+                           wasUsable,
                            tr.shouldFreezeNow {
                             w.files.releaseCoordination()
                             return XCTFail(trace.failure("步\(step): 同一轮换号晚到的 KVS 误冻结了已恢复的新账号"))
@@ -783,6 +795,13 @@ final class SessionFreezeTests: XCTestCase {
                         let tr = machine.apply(.unavailable(.containerUnavailable), hasFrozenItems: true)
                         syncFreezeIfNeeded(tr)
                     }
+                case 16 where pendingLateKVSAccount == nil:
+                    // 只来KVS一条换号通知，账号其实没变（误报或退出后用同一账号登回）。
+                    // 有晚到的配对KVS待发时不插：两条同账号的KVS分不出哪条是配对的，第二条按规则冻结。
+                    trace.record("步\(step) KVS误报(cur=\(String(describing: w.currentAccount)))")
+                    kvsPairingAmbiguous = true
+                    let tr = machine.apply(.kvsAccountChanged(currentAccount: w.currentAccount), hasFrozenItems: w.pool.hasFrozenSessions || sessions.contains { !$0.isClosed })
+                    syncFreezeIfNeeded(tr)
                 default:
                     // 非冻结波动（断网/空间满/占位符）
                     trace.record("步\(step) 非冻结波动")
@@ -829,6 +848,40 @@ final class SessionFreezeTests: XCTestCase {
                 }
             }
             if let msg = await checkInvariants(stepLabel: "收尾", verifyBackups: false) {
+                return XCTFail(trace.failure(msg))
+            }
+
+            // 不变量 4（能恢复）：信号停下、iCloud正常且身份稳定以后，必须能重新载入并解除冻结。
+            // 只查安全的测试会放过「一直冻结」：拦得越多越容易通过。
+            w.files.writeFailure = nil
+            if machine.isAwaitingAccountDeparture {
+                syncFreezeIfNeeded(machine.apply(.accountDepartureWaitElapsed, hasFrozenItems: w.pool.hasFrozenSessions))
+            }
+            let settle = machine.apply(.connected(account: w.currentAccount, containerPath: w.cloudRoot.path), hasFrozenItems: w.pool.hasFrozenSessions)
+            syncFreezeIfNeeded(settle)
+            if settle.didBecomeUsable { w.pool.clearICloudFreezeIfNoFrozenSessions() }
+            if machine.isFrozen {
+                guard let ticket = machine.beginReload() else {
+                    return XCTFail(trace.failure("收尾：iCloud已正常、身份稳定，冻结后却无法重新载入"))
+                }
+                let expectedGen = ticket.generation
+                _ = await w.pool.reloadFrozenICloudSessions(
+                    expectedGeneration: expectedGen, accountChanged: ticket.accountChanged,
+                    resolveTarget: { s in w.files.fileExists(at: s.originalURL) ? s.originalURL : nil },
+                    isStillNormal: { machine.canReload && machine.freezeGeneration == expectedGen },
+                    makeFreshDocument: { _, url in w.makeFresh(url) }
+                )
+                guard machine.finishReload(ticket: ticket) else {
+                    return XCTFail(trace.failure("收尾：重新载入没有完成"))
+                }
+            }
+            if let stuck = sessions.first(where: { !$0.isClosed && $0.isFrozen }) {
+                return XCTFail(trace.failure("收尾：重新载入后 \(stuck.logicalPath) 仍冻结"))
+            }
+            if !machine.isUsable || w.pool.isICloudFrozen {
+                return XCTFail(trace.failure("收尾：重新载入后iCloud仍不可用"))
+            }
+            if let msg = await checkInvariants(stepLabel: "收尾重载后", verifyBackups: false) {
                 return XCTFail(trace.failure(msg))
             }
         }

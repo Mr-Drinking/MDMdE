@@ -406,30 +406,26 @@ extension WindowModel {
             return
         }
 
-        let cloud = WorkspacePath.isICloudContainerPath(sourcePath)
-        let permit = cloud ? try? store.iCloudImportPermit() : nil
-        guard !cloud || permit != nil else {
-            showToast("iCloud不可用，无法打开链接。")
-            return
-        }
+        var request: PendingMissingLink
         switch LocalLinkMatch.resolve(trimmed, from: sourcePath, files: store.files, folders: store.folders) {
         case .exact(let matched):
+            // 打开现有文稿由会话池按冻结状态把关，不需要云端许可。
             openFile(matched, display: currentDisplay == .preview ? .preview : .edit, inNewTab: newTab)
+            return
         case .caseMismatch(let actualPath):
-            pendingMissingLocalLink = PendingMissingLink(
-                rawLink: trimmed,
-                suggestedPath: nil,
-                caseMismatchPath: actualPath,
-                openInNewTab: newTab, cloudPermit: permit
-            )
+            request = PendingMissingLink(rawLink: trimmed, suggestedPath: nil, caseMismatchPath: actualPath, openInNewTab: newTab)
         case .missing(let suggested):
-            pendingMissingLocalLink = PendingMissingLink(
-                rawLink: trimmed,
-                suggestedPath: suggested,
-                caseMismatchPath: nil,
-                openInNewTab: newTab, cloudPermit: permit
-            )
+            request = PendingMissingLink(rawLink: trimmed, suggestedPath: suggested, caseMismatchPath: nil, openInNewTab: newTab)
         }
+        // 询问里的按钮要在iCloud里新建或改开文稿：弹出时签发许可，换号以后按钮不改用新账号的位置。
+        if request.targetsICloud {
+            guard let permit = try? store.iCloudImportPermit() else {
+                showToast("iCloud不可用，无法打开链接。")
+                return
+            }
+            request.cloudPermit = permit
+        }
+        pendingMissingLocalLink = request
     }
 
     /// 按钮保留弹出时的请求。即使旧回调晚于窗口撤下提示，也不能改用新账号的位置。
@@ -438,7 +434,10 @@ extension WindowModel {
         pendingMissingLocalLink = nil
         if request.targetsICloud {
             guard let permit = request.cloudPermit, permit.isCurrent,
-                  store.canUseICloudImportGeneration(permit.generation) else { return }
+                  store.canUseICloudImportGeneration(permit.generation) else {
+                showToast("iCloud不可用，无法打开链接。")
+                return
+            }
         }
         if let existing = request.caseMismatchPath {
             openFile(existing, display: currentDisplay == .preview ? .preview : .edit, inNewTab: request.openInNewTab)

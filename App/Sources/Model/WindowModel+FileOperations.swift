@@ -21,12 +21,12 @@ extension WindowModel {
     /// 文件面板「＋」里的「导入文件…」：跟随默认新建位置。
     func requestImportDocument() {
         dismissKeyboard()
-        // 在选择器出现前固定默认落点。冻结时新发起的请求即使稍后恢复，也只导入本机。
-        do {
-            fileImporterRequest = .importDocument(target: try store.importDestinationSnapshot(defaultToolbarDestination))
-        } catch {
-            showError(title: "导入失败", message: error.localizedDescription)
-        }
+        // 在选择器出现前定下默认落点和账号。冻结时新发起的请求即使稍后恢复，也只导入本机。
+        // iCloud 还在连接时定不下来，交回后等连接结果再定；签不出许可时同样留到交回再判断。
+        let connecting = defaultCreateLocation == .iCloud
+            && (shared.isICloudColdStartConnecting || store.isICloudContainerLoading)
+        let target = connecting ? nil : try? store.importDestinationSnapshot(defaultToolbarDestination)
+        fileImporterRequest = .importDocument(target: target)
     }
 
     /// 长按菜单「在此处…」「在此目录…」里的「导入文件…」：拷进目标目录。
@@ -89,10 +89,7 @@ extension WindowModel {
             case .externalFolder(let reauthID):
                 mountFolder(url: url, replacingWorkspaceID: reauthID, revealAfterMount: true)
             case .importDocument(let target):
-                guard target.cloud?.isCurrent != false else {
-                    showError(title: "导入失败", message: FileImportIssue.destinationChanged.localizedDescription)
-                    return
-                }
+                // 选中的若已在工作区里就原地打开，只有需要拷贝时才核对发起时的落点。
                 openIncomingFile(url, pickerTarget: target)
             case .importFiles(let destination, let targetSnapshot), .importFolder(let destination, let targetSnapshot):
                 if store.isICloudDestination(destination) {

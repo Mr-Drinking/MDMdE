@@ -284,7 +284,8 @@ enum FileImporterRequest: Identifiable, Equatable {
     /// 打开文件夹（原地读写，保存书签）
     case externalFolder(reauthWorkspaceID: UUID?)
     /// 单文件导入并打开，已在工作区中的直接打开
-    case importDocument(target: ImportDestinationSnapshot)
+    /// `target` 是发起时按默认位置定下的落点；iCloud 还在连接时为 nil，交回后再定。
+    case importDocument(target: ImportDestinationSnapshot?)
     /// 导入文件（拷进目标位置，可多选）；云端目标在发起选择时即绑定目的地许可。
     case importFiles(destination: CreateItemDestination, targetSnapshot: ImportDestinationSnapshot? = nil)
     /// 导入文件夹（整个拷进目标位置）；云端目标在发起选择时即绑定目的地许可。
@@ -293,7 +294,7 @@ enum FileImporterRequest: Identifiable, Equatable {
     var id: String {
         switch self {
         case .externalFolder(let w): return "folder:\(w?.uuidString ?? "new")"
-        case .importDocument(let target): return "import-document:\(target.cloud?.generation.uuidString ?? "local")"
+        case .importDocument(let target): return "import-document:\(target?.cloud?.generation.uuidString ?? "local")"
         case .importFiles(let d, let snap): return "import-files:\(d):\(snap?.cloud?.generation.uuidString ?? "local")"
         case .importFolder(let d, let snap): return "import-folder:\(d):\(snap?.cloud?.generation.uuidString ?? "local")"
         }
@@ -302,7 +303,7 @@ enum FileImporterRequest: Identifiable, Equatable {
     var targetsICloud: Bool {
         switch self {
         case .externalFolder: return false
-        case .importDocument(let target): return target.cloud != nil
+        case .importDocument(let target): return target?.cloud != nil
         case .importFiles(let d, _), .importFolder(let d, _):
             switch d {
             case .iCloudDocumentsRoot, .iCloudBuiltIn: return true

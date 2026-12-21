@@ -51,6 +51,8 @@ public enum ICloudFreezeSignal: Equatable, Sendable {
     case identityChanged(currentAccount: Data?)
     /// `NSUbiquitousKeyValueStore` 报 `AccountChange`。
     case kvsAccountChanged(currentAccount: Data?)
+    /// KVS 报换号后等满时限，云盘身份仍未变成别的账号。之后读到原账号就按换号恢复，不再一直等配对通知。
+    case accountDepartureWaitElapsed
     /// 用户在 App 设置里主动关掉了「使用iCloud云盘」（照旧走关闭流程，不进冻结）。
     case disabledByUser
     /// 尚未做过用户选择且只读探测未发现现有云端文稿：静默待命，不视作显式关闭，后续自动开启可直接转入正常态。
@@ -126,8 +128,13 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
     private var receivedKVSSignalForCurrentSwitch = false
     /// 同一轮换号中 Identity 先到、尚未收到配对 KVS 通知时的目标账号（跨连接完成与手动重载保留去重）。
     private var pendingLateKVSMatchingAccount: Data?
-    /// KVS先报换号时，云盘标识可能仍属于原账号。原账号的解析成功不能作为换号完成的证据。
+    /// KVS先报换号时，云盘标识可能仍属于原账号。等待时限内，原账号的解析成功不能作为换号完成的证据。
     private var awaitingDepartureFrom: Data?
+    /// 等待时限已过：原账号可以按换号恢复，但晚到的配对身份通知仍去重。
+    private var departureWaitElapsed = false
+
+    /// KVS 报了换号，云盘身份还停在原账号或读不出。App 据此安排等待时限（`accountDepartureWaitElapsed`）。
+    public var isAwaitingAccountDeparture: Bool { awaitingDepartureFrom != nil && !departureWaitElapsed }
 
     private func stillPreviousAccount(_ current: Data?) -> Bool {
         guard let previous = awaitingDepartureFrom else { return false }
@@ -197,6 +204,14 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
         switch signal {
         case .nonFreezingCondition:
             return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
+
+        case .accountDepartureWaitElapsed:
+            // 只有KVS一条通知、账号其实没变时，不能一直冻结。恢复仍按换号处理：有改动的页重新载入后只读。
+            guard isAwaitingAccountDeparture else {
+                return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
+            }
+            departureWaitElapsed = true
+            return ICloudFreezeTransition(ignored: false, generation: freezeGeneration)
 
         case .disabledByUser:
             awaitingDepartureFrom = nil
@@ -376,6 +391,7 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
             }
             pendingLateKVSMatchingAccount = nil
             awaitingDepartureFrom = sameAsConfirmedForCurrentFreeze ? confirmedAccount : nil
+            departureWaitElapsed = false
             if let current { confirmedAccount = current }
             receivedKVSSignalForCurrentSwitch = true
             receivedIdentitySignalForCurrentSwitch = false
@@ -420,11 +436,12 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
                 // 决定五7：即使容器地址存在，只要身份标识读不出就仍处于冻结。
                 return enterAbnormal(.identityUnreadable)
             }
-            if stillPreviousAccount(current) {
+            if stillPreviousAccount(current) && !departureWaitElapsed {
                 health = .abnormal(.accountChanged)
                 return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
             }
             awaitingDepartureFrom = nil
+            departureWaitElapsed = false
             var switched = accountChangedSinceFreeze
             if let current {
                 if let confirmed = confirmedAccount, !SyncAccountIdentity.isSame(confirmed, current) {

@@ -37,6 +37,9 @@ final class SharedAppStore {
     /// 正在执行用户触发的「重新载入」（防止重复点击或中途关闭 iCloud 云盘）。
     private(set) var isReloadingFrozenICloud = false
     @ObservationIgnored private var activeReloadTask: Task<Void, Never>?
+    /// KVS 报换号后等云盘身份变化的时限。到点仍是原账号就按换号恢复，避免只来一条通知时一直冻结。
+    @ObservationIgnored var accountDepartureWait: Duration = .seconds(10)
+    @ObservationIgnored private var accountDepartureTask: Task<Void, Never>?
 
     var isICloudFrozen: Bool { iCloudFreeze.isFrozen }
     var isICloudColdStartConnecting: Bool { iCloudFreeze.isColdStartConnecting }
@@ -639,8 +642,9 @@ final class SharedAppStore {
         }
         let transition = applyICloudFreezeSignal(signal)
         if source == .kvs, transition.shouldFreezeNow {
-            // KVS 触发冻结时主动重新核实容器与身份，避免归属不确定或系统未再发下一条通知时永久卡在冻结态。
+            // 立即重探只能发现已经换好的身份。读到原账号要等满时限，再按换号恢复。
             iCloudSync?.refreshContainer(reportUnchanged: true)
+            scheduleAccountDepartureWait()
         }
         if source == .ubiquityIdentity {
             if let preferencesSync {
@@ -648,6 +652,19 @@ final class SharedAppStore {
                 reconcileFavoriteAccount(accountChanged: false)
             } else if transition.accountOrContainerChanged {
                 reconcileFavoriteAccount(accountChanged: true)
+            }
+        }
+    }
+
+    private func scheduleAccountDepartureWait() {
+        accountDepartureTask?.cancel()
+        guard iCloudFreeze.isAwaitingAccountDeparture else { return }
+        let wait = accountDepartureWait
+        accountDepartureTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled, let self, self.iCloudFreeze.isAwaitingAccountDeparture else { return }
+            if !self.applyICloudFreezeSignal(.accountDepartureWaitElapsed).ignored {
+                self.iCloudSync?.refreshContainer(reportUnchanged: true)
             }
         }
     }

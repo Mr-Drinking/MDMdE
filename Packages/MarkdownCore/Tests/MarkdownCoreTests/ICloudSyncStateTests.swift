@@ -225,9 +225,10 @@ final class FavoriteStatusTests: XCTestCase {
         XCTAssertEqual(status(exists: true, connecting: true), .available)
     }
 
-    /// iCloud 用不了（不是连接中）：iCloud 收藏灰着，说的是 iCloud 用不了；接好了还找不到的才算找不到。
+    /// iCloud 用不了（不是连接中）：iCloud 收藏灰着，说的是 iCloud 用不了（哪怕旧索引里还留着它）；接好了还找不到的才算找不到。
     func testICloudFavoritesWhileUnavailableAreDimmed() {
         XCTAssertEqual(status(iCloud: true, available: false), .iCloudUnavailable)
+        XCTAssertEqual(status(exists: true, iCloud: true, available: false), .iCloudUnavailable)
         XCTAssertEqual(status(iCloud: true, available: true), .missing)
         XCTAssertEqual(status(available: false), .missing)
     }

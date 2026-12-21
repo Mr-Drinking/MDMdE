@@ -39,8 +39,8 @@ public enum UnsavedCloseReason: Equatable, Sendable {
     case conflict(hasLocalChanges: Bool)
     /// 原件已在别处被删除或移出了工作区，改动存不回去。
     case deletedRemotely
-    /// 有没存的改动时 iCloud 用不了了，改动存不回去；之后 iCloud 恢复也不再写回原件（修复重构计划 3E-6 第 1 件）。
-    case iCloudUnavailable
+    /// iCloud 处于冻结状态，更改暂无法写回原件。
+    case iCloudFrozen
 }
 
 /// 协调区里的原件已经变了要回到冲突处理，不能当作普通写入错误。

@@ -39,8 +39,9 @@ public enum FavoriteStatus: Equatable, Sendable {
         if awaitsReauthorization { return .available }
         // 连接中的 iCloud 收藏一律算连接中：这时文件索引里的 iCloud 部分不是最新的
         if isInICloud, iCloudIsConnecting { return .connectingICloud }
-        if exists { return .available }
+        // iCloud 冻结或不可用时，即使旧索引里曾有记录也一律灰显（R11）
         if isInICloud, !iCloudIsAvailable { return .iCloudUnavailable }
+        if exists { return .available }
         return .missing
     }
 }

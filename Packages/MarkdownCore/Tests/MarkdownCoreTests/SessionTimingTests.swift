@@ -40,49 +40,80 @@ final class SessionTimingTests: XCTestCase {
         }
     }
 
-    // 审查01：旧账号清理还在等待时，第二篇的自动保存时间已到。
+    // 审查01（R11 改写）：换号同步冻结两篇有改动的云端稿，自动保存到点不写原址，本机文稿照常写盘；
+    // 换号后重载核对账号不符转 R6 只读断开页，字在备份与屏幕上完整保留。
     func testReviewTwoDirty() async throws {
         let w = World()
+        let accountA = Data("account-A".utf8)
+        let accountB = Data("account-B".utf8)
+        var currentAccount = accountA
+        var generation = UUID()
+        w.pool.backupOrigin = { path, url in
+            let cloud = WorkspacePath.isICloudContainerPath(path)
+            return BackupOrigin(url: url, fileID: url.path, account: cloud ? currentAccount : nil, generation: cloud ? generation : nil)
+        }
         let a = try await w.open("甲", cloud: true)
         let b = try await w.open("乙", cloud: true)
         let local = try await w.open("本地")
         local.applyExternalBatchReplacement("本地的输入")
         for draft in [a, b] { draft.applyExternalBatchReplacement(draft.logicalPath) }
-        let rescue = w.pool.beginICloudAccountTransition(oldRoot: URL(fileURLWithPath: "/cloud"))
-        let fence = try XCTUnwrap(w.pool.iCloudAccountFence)
-        XCTAssertTrue([a, b].allSatisfy { $0.isDetached && $0.backing.isWriteBlocked })
-        XCTAssertFalse(local.isDetached)
+
+        let frozen = w.pool.freezeICloudSessions(
+            generation: 1,
+            oldRoot: URL(fileURLWithPath: "/cloud"),
+            activeTabSessionIDs: [a.id, b.id]
+        )
+        XCTAssertEqual(frozen, [a.id, b.id])
+        XCTAssertTrue([a, b].allSatisfy { $0.isFrozen && !$0.isDetached && $0.backing.isWriteBlocked && $0.backing.isWriteLockedPermanently })
+        XCTAssertFalse(local.isFrozen || local.isDetached)
+        XCTAssertTrue(w.pool.isBusy(a.logicalPath))
+
         await w.files.clock.advance(by: 2400)
         XCTAssertEqual(w.files.text(at: local.fileURL), "本地的输入\n")
         XCTAssertFalse(a.isClosed || b.isClosed)
-        let results = await w.pool.closeAfterAccountChange(rescue)
+        await w.backups.drain()
         XCTAssertTrue(w.files.copies.isEmpty)
-        XCTAssertEqual(results.map(\.path), [a.logicalPath, b.logicalPath].sorted())
+
         for draft in [a, b] {
-            let result = try XCTUnwrap(results.first { $0.path == draft.logicalPath })
-            XCTAssertTrue(result.saved)
             let backup = try XCTUnwrap(w.disk.drafts[draft.id])
-            let reopened = try await SessionBackupTests.Device().restart(backup, at: draft.fileURL)
-            XCTAssertTrue(reopened.isDetached)
-            XCTAssertEqual(reopened.currentText, draft.logicalPath)
-            XCTAssertEqual(w.files.text(at: draft.fileURL), "原文\n")
+            XCTAssertFalse(backup.detached)
+            XCTAssertEqual(backup.text, draft.logicalPath)
+            XCTAssertEqual(w.files.text(at: draft.originalURL), "原文\n")
             XCTAssertTrue(w.pool.session(id: draft.id) === draft)
-            XCTAssertTrue(draft.isDetached && draft.hasUnkeptChanges)
+            XCTAssertTrue(draft.isFrozen && draft.hasUnkeptChanges)
             XCTAssertFalse(draft.isClosed)
         }
-        _ = w.pool.beginICloudAccountTransition(oldRoot: nil)
-        w.pool.finishICloudAccountTransition(fence)
-        XCTAssertTrue(w.pool.isBusy(a.logicalPath))
+
+        // 切到新账号并点击重新载入：两篇有改动的旧账号稿转 R6 只读页，绝不写进新账号原址
+        currentAccount = accountB
+        generation = UUID()
+        let outcomes = await w.pool.reloadFrozenICloudSessions(
+            expectedGeneration: 1,
+            accountChanged: true,
+            resolveTarget: { $0.originalURL },
+            isStillNormal: { true },
+            makeFreshDocument: { _, url in (MemoryDocument(fileURL: url, files: w.files), w.files) }
+        )
+        for draft in [a, b] {
+            XCTAssertEqual(outcomes[draft.id], .detachedReadOnly)
+            XCTAssertEqual(draft.detachment, .deletedRemotely)
+            XCTAssertEqual(w.files.text(at: draft.originalURL), "原文\n")
+            let backup = try XCTUnwrap(w.disk.drafts[draft.id])
+            let reopened = try await SessionBackupTests.Device().restart(backup, at: draft.originalURL)
+            XCTAssertTrue(reopened.isDetached)
+            XCTAssertEqual(reopened.currentText, draft.logicalPath)
+        }
     }
 
-    // 审查02：没有最后一个窗口也不能自动生成副本或丢掉原稿。
+    // 审查02（R11 改写）：冻结且无窗口显示、备份失败时也不能自动生成副本或丢掉原稿。
     func testReviewUnregister() async throws {
         let w = World()
         let draft = try await w.open("甲", cloud: true)
         draft.applyExternalBatchReplacement("留住我")
         w.disk.failure = .noSpace
-        w.pool.detachUnsavedSessions([draft.id], because: .iCloudUnavailable)
+        w.pool.freezeICloudSessions(generation: 1, oldRoot: URL(fileURLWithPath: "/cloud"), activeTabSessionIDs: [draft.id])
         await w.backups.drain()
+        XCTAssertTrue(draft.isFrozen)
         XCTAssertTrue(w.pool.detachedDraft(draft.id) === draft)
         XCTAssertNil(w.disk.drafts[draft.id])
         w.disk.failure = nil
@@ -96,7 +127,7 @@ final class SessionTimingTests: XCTestCase {
         let restored = try await SessionBackupTests.Device().restart(backup, at: nil)
         XCTAssertTrue(restored.isDetached)
         XCTAssertEqual(restored.currentText, "留住我")
-        XCTAssertEqual(w.files.text(at: draft.fileURL), "原文\n")
+        XCTAssertEqual(w.files.text(at: draft.originalURL), "原文\n")
     }
 
     // 审查03：保存甲时，乙从另一窗口的最后引用变成这批要处理的冲突稿。
@@ -272,29 +303,41 @@ extension SessionTimingTests {
         let new = FakeServer(name: "新", hardLimit: 1024)
         old.putFavorites(["旧稿.md"])
         new.putFavorites(["新稿.md"])
-        let device = FakeDevice(name: "手机", server: old, identity: archivedIdentity(old.name),
+        let oldID = archivedIdentity(old.name)
+        let newID = archivedIdentity(new.name)
+        let device = FakeDevice(name: "手机", server: old, identity: oldID,
                                 limits: .init(), localLimit: 1024)
         device.defaults.set(true, forKey: PreferencesSyncEngine.syncEnabledDefaultsKey)
         device.kvs.download()
         device.launch()
         let w = World(files: device.files)
+        var freeze = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: oldID, lastContainerPath: "/cloud")
         let draft = try await w.open("旧稿", cloud: true)
         draft.applyExternalBatchReplacement("旧账号的输入")
-        device.identity = archivedIdentity(new.name)
+
+        device.identity = newID
         device.engine.identityDidChange()
-        let rescue = w.pool.beginICloudAccountTransition(oldRoot: nil)
+        let first = freeze.apply(.identityChanged(currentAccount: newID), hasFrozenItems: true)
+        XCTAssertTrue(first.shouldFreezeNow)
+        w.pool.freezeICloudSessions(generation: first.generation, oldRoot: nil, activeTabSessionIDs: [draft.id])
+
         device.kvs.switchAccount(to: new)
         device.kvs.download()
+        var duplicateFreeze = false
         let timer = device.files.clock.schedule(afterMilliseconds: 2100) {
             device.engine.handleExternalChange(.accountChange)
+            let second = freeze.apply(.kvsAccountChanged(currentAccount: newID), hasFrozenItems: true)
+            if second.shouldFreezeNow { duplicateFreeze = true }
             device.kvs.upload()
         }
         defer { timer.cancel() }
         await w.files.clock.advance(by: 2300)
-        _ = await w.pool.closeAfterAccountChange(rescue)
+        await w.backups.drain()
+        XCTAssertFalse(duplicateFreeze, "后到的 KVS 换号信号不重复冻结")
+        XCTAssertTrue(draft.isFrozen)
         XCTAssertTrue(w.files.copies.isEmpty)
         XCTAssertEqual(new.favoritePaths, ["新稿.md"])
-        XCTAssertEqual(w.files.text(at: draft.fileURL), "原文\n")
+        XCTAssertEqual(w.files.text(at: draft.originalURL), "原文\n")
         XCTAssertEqual(w.disk.drafts[draft.id]?.text, "旧账号的输入")
     }
 

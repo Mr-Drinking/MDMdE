@@ -7,7 +7,7 @@ import Foundation
 @available(macOS 14, iOS 17, *)
 extension DocumentSessionCore {
     public enum Phase: Equatable, Sendable {
-        case opening, saved, modified, saving, conflict, detached, failed, closed
+        case opening, saved, modified, saving, conflict, frozen, detached, failed, closed
     }
 
     /// 保存可以和移动、关闭重叠，恢复只读稿时也可以先断开再载入。
@@ -18,7 +18,7 @@ extension DocumentSessionCore {
         }
 
         enum Connection: Equatable {
-            case attached, conflict, detached(Detachment)
+            case attached, conflict, frozen(generation: UInt64), detached(Detachment)
         }
 
         enum Exit {
@@ -51,6 +51,7 @@ extension DocumentSessionCore {
             if exit != nil { return .closed }
             switch connection {
             case .detached: return .detached
+            case .frozen: return .frozen
             case .conflict: return .conflict
             case .attached: break
             }
@@ -65,9 +66,13 @@ extension DocumentSessionCore {
             }
         }
 
-        /// 连接中可以进入或解决冲突，两者都可断开。断开后只可关闭，晚到的通知不能接回原件。
+        /// 连接中可以进入或解决冲突、进入冻结；冻结可推进到更新代次，或核对后恢复、进冲突或永久断开。
+        /// 永久断开后只可关闭，晚到的通知不能接回原件。
         mutating func changeConnection(to next: Connection) -> Bool {
             guard exit == nil, detachment == nil, connection != next else { return false }
+            if case (.frozen(let oldGen), .frozen(let newGen)) = (connection, next), newGen <= oldGen {
+                return false
+            }
             connection = next
             return true
         }

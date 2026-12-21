@@ -42,10 +42,8 @@ public enum FileOperationBlocked: LocalizedError {
         }
     }
 
-    /// 按原因各说一句。单纯的冲突不说成存不进去（修复重构计划 1A 问题 3 改法第 3 条）；iCloud 用不了的那一种，
-    /// 断开以后 iCloud 恢复了也不再写回原文件，所以说的是当时没存回去，不说现在用不了。
-    /// 和原件断开的两种让用户到那一页用横幅上的两个按钮，和横幅说的一样（修复重构计划 3E-6 补）：
-    /// 「另存副本」成功以后这一篇就不再挡，「关闭标签页」直接放弃。
+    /// 按原因各说一句。单纯的冲突不说成存不进去；iCloud 冻结时让用户打开文稿另存副本、放弃或等待恢复后重新载入。
+    /// 和原件断开的让用户到那一页用横幅上的两个按钮：另存副本成功以后这一篇就不再挡，关闭标签页直接放弃。
     private static func unsavedMessage(name: String, reason: UnsavedCloseReason) -> String {
         switch reason {
         case .saveFailed:
@@ -54,8 +52,8 @@ public enum FileOperationBlocked: LocalizedError {
             "“\(name)”已在别处被修改，冲突尚未解决。请打开文稿解决冲突。"
         case .deletedRemotely:
             "“\(name)”已在别处被删除，但仍有未保存的更改。请打开文稿，轻点“另存副本”或“关闭标签页”。"
-        case .iCloudUnavailable:
-            "“\(name)”中有iCloud不可用时未保存的更改。请打开文稿，轻点“另存副本”或“关闭标签页”。"
+        case .iCloudFrozen:
+            "“\(name)”中有iCloud不可用时未保存的更改。请打开文稿处理这些更改。"
         }
     }
 }
@@ -137,7 +135,7 @@ open class SessionPool<Session: DocumentSessionCore> {
             for (oldPath, newPath) in batch.caseOrNFCRenames.sorted(by: { $0.key < $1.key }) {
                 let oldKey = Self.pathKey(oldPath)
                 let newKey = Self.pathKey(newPath)
-                if let id = sessionIDByPath[oldKey], let session = sessions[id], !session.isClosed, !session.isDetached {
+                if let id = sessionIDByPath[oldKey], let session = sessions[id], !session.isClosed, !session.isDetached, !session.isFrozen {
                     guard !session.backing.isWriteLockedPermanently,
                           sessionIDByPath[newKey] == nil || sessionIDByPath[newKey] == id else { continue }
                     sessionIDByPath.removeValue(forKey: oldKey)
@@ -157,17 +155,17 @@ open class SessionPool<Session: DocumentSessionCore> {
             case .added:
                 if let id = sessionIDByPath[Self.pathKey(event.path)] { sessions[id]?.retryRemovalCheck() }
             case .updated:
-                if let sourceID = event.sourceSessionID, let session = sessions[sourceID], !session.isClosed, !session.isDetached {
+                if let sourceID = event.sourceSessionID, let session = sessions[sourceID], !session.isClosed, !session.isDetached, !session.isFrozen {
                     session.scheduleExternalModificationCheck(force: event.forceDiskCheck)
                 } else if let id = sessionIDByPath[Self.pathKey(event.path)], let session = sessions[id],
-                          !session.isClosed, !session.isDetached {
+                          !session.isClosed, !session.isDetached, !session.isFrozen {
                     session.scheduleExternalModificationCheck(force: event.forceDiskCheck)
                 }
             case .deleted:
-                if let sourceID = event.sourceSessionID, let session = sessions[sourceID], !session.isClosed {
+                if let sourceID = event.sourceSessionID, let session = sessions[sourceID], !session.isClosed, !session.isFrozen {
                     session.detach(.deletedRemotely, movedToURL: event.movedToURL)
                 } else {
-                    for session in sessions.values where !session.isClosed && !session.isDetached {
+                    for session in sessions.values where !session.isClosed && !session.isDetached && !session.isFrozen {
                         let affected = event.isDirectory
                             ? PathIdentity.matches(session.logicalPath, prefix: event.path, caseSensitive: true)
                             : PathIdentity(session.logicalPath, caseSensitive: true) == Self.pathKey(event.path)
@@ -180,7 +178,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         }
         if batch.isRescan {
             // 两次扫描之间的缺项可能已被过滤。仍连接的会话要能独立发现原件消失。
-            for session in Array(sessions.values) where session.isLoaded && !session.isClosed && !session.isDetached {
+            for session in Array(sessions.values) where session.isLoaded && !session.isClosed && !session.isDetached && !session.isFrozen {
                 session.reconcilePresentation()
                 let path = session.logicalPath
                 if let store, store.url(for: path) == nil, !session.isCheckingExternalRemoval,
@@ -212,7 +210,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         let indexed = sessionIDByPath[Self.pathKey(path)].flatMap { sessions[$0] }
         let url = fileURL ?? store?.url(for: path)
         if !underPrefix {
-            guard let indexed, !indexed.isClosed, !indexed.isDetached else { return [] }
+            guard let indexed, !indexed.isClosed, !indexed.isDetached, !indexed.isFrozen else { return [] }
             if let url, !indexed.matchesFile(at: url) { return [] }
             return [indexed]
         }
@@ -243,7 +241,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         if let indexed = sessionIDByPath[Self.pathKey(path)].flatMap({ sessions[$0] }) {
             indexed.reconcilePresentation()
         } else {
-            for session in Array(sessions.values) where !session.isClosed && !session.isDetached
+            for session in Array(sessions.values) where !session.isClosed && !session.isDetached && !session.isFrozen
                 && PathIdentity.equals(path, session.logicalPath) {
                 session.reconcilePresentation()
             }
@@ -261,17 +259,22 @@ open class SessionPool<Session: DocumentSessionCore> {
         return created
     }
 
-    /// 已经打开的会话优先。断开的旧稿只进ID表，绝不抢同一路径的新稿。
+    /// 已经打开的会话优先。断开或冻结的旧稿只进ID表，绝不抢同一路径的新稿。
     public func restore(_ draft: SessionBackup, at url: URL?, create: () -> Session) -> Session? {
         guard sessions[draft.id] == nil else { return nil }
         let path = draft.logicalPath
+        let shouldRestoreFrozen = !draft.detached && WorkspacePath.isICloudContainerPath(path) && isICloudFrozen
         let current = url.flatMap { backupOrigin?(path, $0) }
-        let attach = !draft.detached && draft.origin.sameLocation(current)
+        let attach = !shouldRestoreFrozen && !draft.detached && draft.origin.sameLocation(current)
             && !isBusy(path) && sessionIDByPath[Self.pathKey(path)] == nil && existingSession(for: path) == nil
         let created = create()
         guard created.id == draft.id, created.logicalPath == path else { return nil }
         created.pendingRecovery = draft
-        if !attach { created.detach(.deletedRemotely) }
+        if shouldRestoreFrozen {
+            created.freeze(generation: max(freezeGeneration, 1))
+        } else if !attach {
+            created.detach(.deletedRemotely)
+        }
         register(created, path: path)
         return created
     }
@@ -307,7 +310,7 @@ open class SessionPool<Session: DocumentSessionCore> {
             self?.isWorkspaceInaccessible?(targetPath) ?? false
         }
         sessions[created.id] = created
-        if !created.isDetached { sessionIDByPath[Self.pathKey(path)] = created.id }
+        if !created.isDetached && !created.isFrozen { sessionIDByPath[Self.pathKey(path)] = created.id }
         touchSessionOrder(created.id)
         created.startOpening(snapshot: snapshots[Self.pathKey(path)]?.snapshot)
     }
@@ -319,7 +322,7 @@ open class SessionPool<Session: DocumentSessionCore> {
     /// 仅用于应用内重编号外挂工作区或迁移路径索引。若目标已被另一会话占用，让冲突的旧页进入只读补救状态。
     @discardableResult
     public func migrateActiveSession(id: SessionID, to newPath: String) -> Bool {
-        guard let session = sessions[id], !session.isClosed, !session.isDetached else { return false }
+        guard let session = sessions[id], !session.isClosed, !session.isDetached, !session.isFrozen else { return false }
         let oldPath = session.logicalPath
         let oldKey = Self.pathKey(oldPath)
         let newKey = Self.pathKey(newPath)
@@ -345,7 +348,7 @@ open class SessionPool<Session: DocumentSessionCore> {
     /// 外部工作区可能一批顺移。先一次性腾出参与者自己占的槽，再按原映射分配，不在遍历中级联。
     public func migrateActiveSessions(using mappings: [String: String]) {
         let moves = sessions.values.compactMap { session -> (Session, String)? in
-            guard !session.isClosed, !session.isDetached,
+            guard !session.isClosed, !session.isDetached, !session.isFrozen,
                   let next = WorkspacePathMigration.rewritten(session.logicalPath, using: mappings)
             else { return nil }
             return (session, next)
@@ -403,7 +406,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         func matchingSessions() throws -> [Session] {
             if isBusy(prefix, includingAncestors: true) { throw FileOperationBlocked.busy(WorkspacePath.name(of: prefix)) }
             return try matches(prefix, underPrefix: true).filter { session in
-                if session.isDetached { return session.hasUnkeptChanges }
+                if session.isDetached || session.isFrozen { return session.hasUnkeptChanges }
                 if session.isPendingExternalMoveDetach { return session.hasUnkeptChanges }
                 guard let url = store?.url(for: session.logicalPath), session.matchesFile(at: url) else {
                     throw FileOperationBlocked.changed(WorkspacePath.name(of: session.logicalPath))
@@ -459,20 +462,168 @@ open class SessionPool<Session: DocumentSessionCore> {
     }
 
     private var fileOperations: [UUID: FileOperationProtection] = [:]
-    public private(set) var iCloudAccountFence: UUID?
-    private var oldICloudRoot: URL?
-    @ObservationIgnored private var sessionsInAccountRescue: Set<SessionID> = []
+    public private(set) var isICloudFrozen = false
+    public private(set) var isICloudColdStartConnecting = false
+    public private(set) var freezeGeneration: UInt64 = 0
+    private var frozenICloudRoot: URL?
+    @ObservationIgnored private var activeFrozenReload: (generation: UInt64, task: Task<[SessionID: DocumentSessionCore.ReloadFrozenOutcome], Never>)?
+    public var isReloadingFrozenICloud: Bool { activeFrozenReload != nil }
+    public var hasFrozenSessions: Bool { sessions.values.contains { !$0.isClosed && $0.isFrozen } }
+    public func frozenSessionIDs() -> Set<SessionID> { Set(sessions.values.filter { !$0.isClosed && $0.isFrozen }.map(\.id)) }
 
-    public func isBusy(_ path: String, includingAncestors: Bool = false) -> Bool {
+    public func setICloudColdStartConnecting(_ connecting: Bool) {
+        isICloudColdStartConnecting = connecting
+    }
+
+    public func clearICloudFreezeIfNoFrozenSessions() {
+        guard !hasFrozenSessions, activeFrozenReload == nil else { return }
+        isICloudFrozen = false
+        frozenICloudRoot = nil
+    }
+
+    /// 同步冻结全部 iCloud 会话：写盘立刻锁死、从路径槽位解绑、有改动者立即写本地备份；
+    /// 没有标签页指着也没有改动的干净会话随后关闭，有改动的留在会话池里。
+    @discardableResult
+    public func freezeICloudSessions(
+        generation: UInt64,
+        oldRoot: URL?,
+        activeTabSessionIDs: Set<SessionID> = []
+    ) -> Set<SessionID> {
+        isICloudFrozen = true
+        isICloudColdStartConnecting = false
+        if generation > freezeGeneration {
+            freezeGeneration = generation
+        }
+        if let oldRoot {
+            frozenICloudRoot = oldRoot
+        }
+        let effectiveGeneration = max(freezeGeneration, 1)
+        var frozenIDs: Set<SessionID> = []
+        var unreferencedCleanIDs: [SessionID] = []
+        for session in Array(sessions.values) {
+            guard !session.isClosed, !session.isDetached else { continue }
+            let isICloud = WorkspacePath.isICloudContainerPath(session.logicalPath)
+                || oldRoot.map { files.isSameOrDescendant(session.originalURL, of: $0) } == true
+                || frozenICloudRoot.map { files.isSameOrDescendant(session.originalURL, of: $0) } == true
+            guard isICloud else { continue }
+            let didFreeze = session.freeze(generation: effectiveGeneration)
+            unbind(session)
+            guard didFreeze else { continue }
+            frozenIDs.insert(session.id)
+            if !activeTabSessionIDs.contains(session.id), !session.hasUnkeptChanges, !session.hasUnsavedChanges, session.pendingRecovery == nil {
+                unreferencedCleanIDs.append(session.id)
+            }
+        }
+        for id in unreferencedCleanIDs {
+            guard closingInactiveIDs.insert(id).inserted else { continue }
+            Task {
+                guard self.closingInactiveIDs.remove(id) != nil else { return }
+                await self.closeUnusedSession(id)
+            }
+        }
+        return frozenIDs
+    }
+
+    /// 用户点「重新载入」后一次性处理所有冻结的 iCloud 会话（多窗口并发触发共享同一次重载，每篇只处理一次）。
+    @discardableResult
+    public func reloadFrozenICloudSessions(
+        expectedGeneration: UInt64,
+        accountChanged: Bool,
+        resolveTarget: @escaping (Session) -> URL?,
+        isStillNormal: @escaping () -> Bool,
+        makeFreshDocument: ((Session, URL) -> (document: any SessionDocument, files: any SessionFileSystem))? = nil
+    ) async -> [SessionID: DocumentSessionCore.ReloadFrozenOutcome] {
+        if let active = activeFrozenReload, active.generation == expectedGeneration {
+            return await active.task.value
+        }
+        let task = Task<[SessionID: DocumentSessionCore.ReloadFrozenOutcome], Never> { [weak self] in
+            guard let self else { return [:] }
+            return await self.performReloadFrozenICloudSessions(
+                expectedGeneration: expectedGeneration,
+                accountChanged: accountChanged,
+                resolveTarget: resolveTarget,
+                isStillNormal: isStillNormal,
+                makeFreshDocument: makeFreshDocument
+            )
+        }
+        activeFrozenReload = (expectedGeneration, task)
+        let result = await task.value
+        if activeFrozenReload?.generation == expectedGeneration {
+            activeFrozenReload = nil
+        }
+        return result
+    }
+
+    private func performReloadFrozenICloudSessions(
+        expectedGeneration: UInt64,
+        accountChanged: Bool,
+        resolveTarget: (Session) -> URL?,
+        isStillNormal: @escaping () -> Bool,
+        makeFreshDocument: ((Session, URL) -> (document: any SessionDocument, files: any SessionFileSystem))?
+    ) async -> [SessionID: DocumentSessionCore.ReloadFrozenOutcome] {
+        let frozenSessions = sessions.values
+            .filter { !$0.isClosed && $0.isFrozen && $0.frozenGeneration == expectedGeneration }
+            .sorted { $0.logicalPath < $1.logicalPath }
+        var outcomes: [SessionID: DocumentSessionCore.ReloadFrozenOutcome] = [:]
+        for session in frozenSessions {
+            guard isStillNormal(), freezeGeneration == expectedGeneration else {
+                outcomes[session.id] = .stayedFrozen
+                continue
+            }
+            let targetURL = resolveTarget(session)
+            let currentOrigin = targetURL.flatMap { backupOrigin?(session.logicalPath, $0) }
+            let outcome = await session.unfreezeAndReload(
+                expectedGeneration: expectedGeneration,
+                targetURL: targetURL,
+                currentOrigin: currentOrigin,
+                accountChanged: accountChanged,
+                isStillNormal: { [weak self] in
+                    guard let self else { return false }
+                    return isStillNormal() && self.freezeGeneration == expectedGeneration
+                },
+                makeFreshDocument: makeFreshDocument.map { factory in
+                    { url in factory(session, url) }
+                }
+            )
+            outcomes[session.id] = outcome
+            switch outcome {
+            case .resumedDirty, .alreadySaved, .reloadedClean, .enteredConflict:
+                guard sessions[session.id] === session, !session.isClosed, !session.isDetached, !session.isFrozen else { continue }
+                let key = Self.pathKey(session.logicalPath)
+                if sessionIDByPath[key] == nil || sessionIDByPath[key] == session.id {
+                    sessionIDByPath[key] = session.id
+                    closedSessionRevision += 1
+                } else {
+                    session.detach(.deletedRemotely)
+                    outcomes[session.id] = .detachedReadOnly
+                }
+            case .detachedReadOnly:
+                unbind(session)
+                closedSessionRevision += 1
+            case .cleanOriginalMissing:
+                removeClosedSession(session)
+            case .stayedFrozen, .skipped:
+                break
+            }
+        }
+        if isStillNormal(), freezeGeneration == expectedGeneration, !hasFrozenSessions {
+            isICloudFrozen = false
+            frozenICloudRoot = nil
+        }
+        return outcomes
+    }
+
+    public func isBusy(_ path: String, includingAncestors: Bool = false, allowingFrozenICloud: Bool = false) -> Bool {
         // 明确放弃在主线程当场核准。等旧UIDocument真正关闭前，既不借出它也不新开同址原件。
         _ = closedSessionRevision
         let target = store?.candidateFileAddress(for: path)
         if let id = sessionIDByPath[Self.pathKey(path)], sessions[id]?.isClosed == true { return true }
         if includingAncestors, hasClosingBoundSession(matching: path, target: target) { return true }
-        if iCloudAccountFence != nil {
+        let blockICloud = isICloudColdStartConnecting || activeFrozenReload != nil || (isICloudFrozen && !allowingFrozenICloud)
+        if blockICloud {
             if WorkspacePath.isICloudContainerPath(path) { return true }
-            if let oldICloudRoot, let target,
-               files.isSameOrDescendant(target, of: oldICloudRoot) { return true }
+            if let frozenICloudRoot, let target,
+               files.isSameOrDescendant(target, of: frozenICloudRoot) { return true }
         }
         guard !fileOperations.isEmpty else { return false }
         return fileOperations.values.contains { operation in
@@ -481,7 +632,7 @@ open class SessionPool<Session: DocumentSessionCore> {
                     || (includingAncestors && WorkspacePathMigration.matches($0, prefix: path))
             }) { return true }
             guard let target else { return false }
-            let addresses = operation.addresses.union(operation.ids.compactMap { sessions[$0].flatMap { $0.isDetached ? nil : $0.fileURL } })
+            let addresses = operation.addresses.union(operation.ids.compactMap { sessions[$0].flatMap { ($0.isDetached || $0.isFrozen) ? nil : $0.fileURL } })
             return addresses.contains {
                 files.isSameOrDescendant(target, of: $0)
                     || (includingAncestors && files.isSameOrDescendant($0, of: target))
@@ -503,7 +654,11 @@ open class SessionPool<Session: DocumentSessionCore> {
     }
 
     /// 先存好关掉受影响的文稿。已打开的会话、要操作的位置与文稿的实际地址一直保护到事务返回。
-    public func withClosedDocuments<T>(at paths: [String], perform: @MainActor () async throws -> T) async throws -> T {
+    public func withClosedDocuments<T>(
+        at paths: [String],
+        allowingFrozenICloud: Bool = false,
+        perform: @MainActor () async throws -> T
+    ) async throws -> T {
         if paths.isEmpty { return try await perform() }
         var protected = Set(paths)
         let affected = Set(paths.flatMap { matches($0, underPrefix: true).map(\.id) })
@@ -511,10 +666,10 @@ open class SessionPool<Session: DocumentSessionCore> {
         for id in affected {
             guard let session = sessions[id] else { continue }
             protected.insert(session.logicalPath)
-            if !session.isDetached { addresses.insert(session.fileURL) }
+            if !session.isDetached && !session.isFrozen { addresses.insert(session.fileURL) }
             if let target = store?.existingLogicalPath(forFileURL: session.fileURL, incoming: false) { protected.insert(target) }
         }
-        if let busy = protected.first(where: { isBusy($0, includingAncestors: true) }) {
+        if let busy = protected.first(where: { isBusy($0, includingAncestors: true, allowingFrozenICloud: allowingFrozenICloud) }) {
             throw FileOperationBlocked.busy(WorkspacePath.name(of: busy))
         }
         let operation = UUID()
@@ -535,10 +690,10 @@ open class SessionPool<Session: DocumentSessionCore> {
 
     /// 改名、移动或取消挂载外部工作区前，必须先等待受影响会话保存并关闭，杜绝写回旧路径复活文件。
     private func closeSessions(_ ids: Set<SessionID>) async throws {
-        // 先保护不能写回的旧页和已收到外部移动回调的稿，避免提前关闭同名新页。
+        // 先保护不能写回的旧页、冻结中的脏页和已收到外部移动回调的稿，避免提前关闭同名新页。
         for id in ids {
             guard let session = sessions[id] else { continue }
-            if (session.isDetached || session.isPendingExternalMoveDetach) && session.hasUnkeptChanges {
+            if (session.isDetached || session.isFrozen || session.isPendingExternalMoveDetach) && session.hasUnkeptChanges {
                 throw FileOperationBlocked.unsaved(
                     path: session.logicalPath, reason: session.unsavedCloseReason, sessionID: id
                 )
@@ -549,101 +704,19 @@ open class SessionPool<Session: DocumentSessionCore> {
             if session.isLoaded, sessionIDByPath[Self.pathKey(session.logicalPath)] == id {
                 snapshots[Self.pathKey(session.logicalPath)] = (session.logicalPath, session.viewportSnapshot())
             }
-            if !session.isDetached, await session.closeDocument() {
+            if !session.isDetached && !session.isFrozen, await session.closeDocument() {
                 removeClosedSession(session)
                 continue
             }
-            // 正在关闭时原件也可能被删除。已断开的会话只凭保存或同版本副本放行；
+            // 正在关闭时原件也可能被删除或冻结。已断开/冻结的会话只凭无改动或同版本副本放行；
             // 等附件期间被修剪或用户放弃先关掉的，照常移除，不误报有未保存的更改。
-            guard session.isDetached, await session.closeIfKept() else {
+            guard (session.isDetached || session.isFrozen), await session.closeIfKept() else {
                 throw FileOperationBlocked.unsaved(
                     path: session.logicalPath, reason: session.unsavedCloseReason, sessionID: id
                 )
             }
             removeClosedSession(session)
         }
-    }
-
-    /// iCloud 用不了以后（状态落定、不是可用），先把这些路径下还有没存改动的会话和原件断开（修复重构计划 3E-6 第 1 件）：
-    /// 停掉自动保存、写盘永久锁住，标签页留着，离开时问用户另存一份还是放弃，另存成功之前会话一直留着。
-    /// 随后换标签页、修剪会话时跳过它们。没有改动的、没载入完的不动，标签页照旧换成起始页；已经断开的不改原因。
-    public func detachUnsavedSessions(_ ids: Set<SessionID>, because reason: DocumentSessionCore.Detachment) {
-        for id in ids {
-            guard let session = sessions[id] else { continue }
-            guard !session.isClosed, !session.isDetached, session.hasUnsavedChanges else { continue }
-            session.detach(reason)
-        }
-    }
-
-    public struct AccountBackup: Sendable {
-        public let id: SessionID
-        public let path: String
-        public let saved: Bool
-
-        public init(id: SessionID, path: String, saved: Bool) {
-            self.id = id
-            self.path = path
-            self.saved = saved
-        }
-    }
-
-    public struct ICloudAccountRescue: Sendable {
-        public let ids: Set<SessionID>
-        let writes: [SessionID: (revision: Int, text: String, task: Task<Bool, Never>?)]
-    }
-
-    /// 换号通知返回前，先把所有旧原件锁住，再给需要保留的会话排入备份。
-    public func beginICloudAccountTransition(oldRoot: URL?) -> ICloudAccountRescue {
-        iCloudAccountFence = UUID()
-        oldICloudRoot = oldRoot
-        let originals = sessions.values.filter { session in
-            guard !session.isClosed, !sessionsInAccountRescue.contains(session.id) else { return false }
-            return WorkspacePath.isICloudContainerPath(session.logicalPath)
-                || oldRoot.map { files.isSameOrDescendant(session.fileURL, of: $0) } == true
-        }
-        let ids = Set(originals.map(\.id))
-        let unkept = originals.filter(\.hasUnkeptChanges)
-        sessionsInAccountRescue.formUnion(ids)
-        for session in originals { session.detach(.iCloudUnavailable, backupImmediately: false) }
-        let writes = Dictionary(uniqueKeysWithValues: unkept.map {
-            ($0.id, ($0.mutationRevision, $0.currentText, $0.backUpNow(forAccountChange: true)))
-        })
-        return ICloudAccountRescue(ids: ids, writes: writes)
-    }
-
-    /// 保持屏障直到与这次换号相对应的容器索引落定。过期扫描不能替更新的换号解锁。
-    public func finishICloudAccountTransition(_ fence: UUID) {
-        guard iCloudAccountFence == fence else { return }
-        oldICloudRoot = nil
-        iCloudAccountFence = nil
-    }
-
-    /// 备份结果只用于提示。旧稿已解绑，仍有未留下的更改就保留原会话。
-    public func closeAfterAccountChange(_ rescue: ICloudAccountRescue) async -> [AccountBackup] {
-        var results: [AccountBackup] = []
-        defer { sessionsInAccountRescue.subtract(rescue.ids) }
-        for id in rescue.ids {
-            guard let session = sessions[id] else { continue }
-            if session.pendingRecovery != nil { await session.waitForOpening() }
-            var write = rescue.writes[id]
-            if write != nil || session.hasUnkeptChanges {
-                func isCurrent() -> Bool {
-                    guard let write else { return false }
-                    return write.revision == session.mutationRevision
-                        && DocumentSaveSnapshot.sameText(write.text, session.currentText)
-                }
-                var confirmed = await write?.task?.value == true
-                // 编辑器的文本可能先于变化通知到达，恢复中的稿当时也排不进备份。仅补写一次，再有输入就把活会话留给用户。
-                if write?.task == nil || !isCurrent() {
-                    write = (session.mutationRevision, session.currentText, session.backUpNow(forAccountChange: true))
-                    confirmed = await write?.task?.value == true
-                }
-                let saved = confirmed && isCurrent()
-                results.append(AccountBackup(id: id, path: session.logicalPath, saved: saved))
-            }
-            if await session.closeIfKept() { removeClosedSession(session) }
-        }
-        return results.sorted { $0.path < $1.path }
     }
 
     /// 用户明确放弃的只有这一份，不能影响后来占用同名路径的会话和快照。
@@ -675,7 +748,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         _ session: Session, by decision: DocumentSessionCore.Release, willClose: () -> Void
     ) -> Bool {
         let id = session.id
-        guard !sessionsInAccountRescue.contains(id), sessions[id] === session else { return false }
+        guard sessions[id] === session else { return false }
         return session.beginClosingWithoutSaving(decision) {
             willClose()
             if sessionIDByPath[Self.pathKey(session.logicalPath)] == id {
@@ -720,12 +793,12 @@ open class SessionPool<Session: DocumentSessionCore> {
         }
 
         let inactive = accessOrder.compactMap { id -> Session? in
-            guard !activeIDs.contains(id), !sessionsInAccountRescue.contains(id),
+            guard !activeIDs.contains(id),
                   let session = sessions[id], session.canPrune else { return nil }
             return session
         }
-        let immediate = inactive.filter { $0.isDetached || !$0.isLoaded }
-        let cached = inactive.filter { !$0.isDetached && $0.isLoaded }
+        let immediate = inactive.filter { $0.isDetached || $0.isFrozen || !$0.isLoaded }
+        let cached = inactive.filter { !$0.isDetached && !$0.isFrozen && $0.isLoaded }
         for session in immediate + cached.dropLast(maxCachedInactiveSessions) {
             let id = session.id
             guard closingInactiveIDs.insert(id).inserted else { continue }
@@ -737,17 +810,17 @@ open class SessionPool<Session: DocumentSessionCore> {
     }
 
     func closeUnusedSession(_ id: SessionID, isStillUnused: @escaping (SessionID) -> Bool = { _ in true }) async {
-        guard !sessionsInAccountRescue.contains(id), let session = sessions[id], session.canPrune,
+        guard let session = sessions[id], session.canPrune,
               isStillUnused(id) else { return }
         let mark = borrowMarks[id]
         let stillUnused = { [weak self] () -> Bool in
             guard let self else { return false }
-            return borrowMarks[id] == mark && !sessionsInAccountRescue.contains(id) && isStillUnused(id)
+            return borrowMarks[id] == mark && isStillUnused(id)
         }
         if session.isLoaded, sessionIDByPath[Self.pathKey(session.logicalPath)] == id {
             snapshots[Self.pathKey(session.logicalPath)] = (session.logicalPath, session.viewportSnapshot())
         }
-        if session.isDetached {
+        if session.isDetached || session.isFrozen {
             if await session.closeIfKept(stillAllowed: stillUnused) { removeClosedSession(session) }
         } else if await session.closeDocument(pruning: true, stillUnused: stillUnused) {
             removeClosedSession(session)
@@ -790,10 +863,10 @@ open class SessionPool<Session: DocumentSessionCore> {
         return await release(session, by: decision, willClose: willDiscard)
     }
 
-    /// 窗口注销不能代替用户放弃。断开的原稿仍可从同进程的其他窗口找回。
+    /// 窗口注销不能代替用户放弃。断开或冻结的原稿仍可从同进程的其他窗口找回。
     public func detachedDraft(_ id: SessionID) -> Session? {
-        guard !sessionsInAccountRescue.contains(id), let session = sessions[id],
-              !session.isClosed, session.isDetached, session.hasUnkeptChanges else { return nil }
+        guard let session = sessions[id],
+              !session.isClosed, (session.isDetached || session.isFrozen), session.hasUnkeptChanges else { return nil }
         return session
     }
 
@@ -810,7 +883,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         closingInactiveIDs.remove(session.id)
         borrowMarks.removeValue(forKey: session.id)
         for operation in Array(fileOperations.keys) where fileOperations[operation]?.ids.contains(session.id) == true {
-            if !session.isDetached { fileOperations[operation]?.addresses.insert(session.fileURL) }
+            if !session.isDetached && !session.isFrozen { fileOperations[operation]?.addresses.insert(session.fileURL) }
         }
         unbind(session)
         accessOrder.removeAll { $0 == session.id }

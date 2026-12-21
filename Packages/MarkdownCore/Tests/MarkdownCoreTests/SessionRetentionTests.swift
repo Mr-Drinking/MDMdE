@@ -331,7 +331,7 @@ extension SessionTimingTests {
                     case 0, 1:
                         visible[window] = true
                         trace.record("窗口\(window)输入\(step)")
-                        if !draft.isDetached && !draft.hasExternalConflict {
+                        if !draft.isDetached && !draft.isFrozen && !draft.hasExternalConflict {
                             latest = "输入\(step)"
                             draft.applyExternalBatchReplacement(latest)
                         }
@@ -343,10 +343,13 @@ extension SessionTimingTests {
                         w.files.writeFailure = faults.randomElement(using: &rng)!
                         w.disk.failure = faults.randomElement(using: &rng)!
                         trace.record("故障 原件\(String(describing: w.files.writeFailure)) 备份\(String(describing: w.disk.failure))")
-                    case 4 where !draft.isDetached:
-                        trace.record("换号")
-                        let rescue = w.pool.beginICloudAccountTransition(oldRoot: nil)
-                        _ = await w.pool.closeAfterAccountChange(rescue)
+                    case 4 where !draft.isDetached && !draft.isFrozen:
+                        trace.record("冻结")
+                        w.pool.freezeICloudSessions(
+                            generation: w.pool.freezeGeneration &+ 1,
+                            oldRoot: nil,
+                            activeTabSessionIDs: visible.contains(true) ? [draft.id] : []
+                        )
                     case 5:
                         trace.record("断开")
                         draft.markDeletedRemotely()
@@ -430,16 +433,22 @@ extension SessionTimingTests {
         draft.applyExternalBatchReplacement("最后一次")
         let hold = w.files.suspendCoordination()
         let task = try await hold.start { await draft.flushSaveIfNeeded() }
-        draft.detach(.iCloudUnavailable)
+        XCTAssertTrue(draft.freeze(generation: 1))
         hold.release()
         _ = try await task.value
-        draft.hasExternalConflict = true
+        XCTAssertEqual(draft.phase, .frozen)
+        XCTAssertTrue(draft.isFrozen)
+        XCTAssertFalse(draft.isDetached)
+        XCTAssertTrue(draft.hasUnkeptChanges)
+        XCTAssertTrue(draft.backing.isWriteBlocked)
+        // 冻结后可转为永久断开（如重载核对失败或外部移走），断开后不可再恢复
         draft.markDeletedRemotely()
+        draft.hasExternalConflict = true
         draft.backing.onDidSaveToDisk?()
         XCTAssertEqual(draft.phase, .detached)
         XCTAssertFalse(draft.hasExternalConflict)
         XCTAssertFalse(draft.beginConflictResolution())
-        XCTAssertEqual(draft.detachment, .iCloudUnavailable)
+        XCTAssertEqual(draft.detachment, .deletedRemotely)
         XCTAssertTrue(draft.hasUnkeptChanges)
         XCTAssertTrue(draft.backing.isWriteBlocked)
         await w.pool.discardAndRemove(id: draft.id, revision: draft.mutationRevision)
@@ -765,14 +774,17 @@ extension SessionTimingTests {
 
     func testOnlyAllowedConnectionTransitionsAreAccepted() {
         typealias State = DocumentSessionCore.State
-        let states: [State.Connection] = [.attached, .conflict, .detached(.deletedRemotely), .detached(.iCloudUnavailable)]
+        let states: [State.Connection] = [.attached, .conflict, .frozen(generation: 1), .detached(.deletedRemotely)]
         for source in states {
             for target in states {
                 var value = State()
                 _ = value.changeConnection(to: source)
                 let allowed: Bool
                 switch (source, target) {
-                case (.attached, .conflict), (.conflict, .attached), (.attached, .detached), (.conflict, .detached):
+                case (.attached, .conflict), (.conflict, .attached),
+                     (.attached, .frozen), (.conflict, .frozen),
+                     (.frozen, .attached), (.frozen, .conflict),
+                     (.attached, .detached), (.conflict, .detached), (.frozen, .detached):
                     allowed = true
                 default:
                     allowed = false
@@ -784,6 +796,12 @@ extension SessionTimingTests {
                 XCTAssertEqual(value.phase(dirty: true), .closed)
             }
         }
+        // 冻结态允许推进到更新的冻结代次，但不允许退回旧代次
+        var frozen = State()
+        XCTAssertTrue(frozen.changeConnection(to: .frozen(generation: 2)))
+        XCTAssertTrue(frozen.changeConnection(to: .frozen(generation: 3)))
+        XCTAssertFalse(frozen.changeConnection(to: .frozen(generation: 2)))
+        XCTAssertEqual(frozen.connection, .frozen(generation: 3))
     }
 }
 

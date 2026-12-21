@@ -10,8 +10,8 @@ import Observation
 @MainActor
 @Observable
 open class DocumentSessionCore {
-    public let backing: any SessionDocument
-    public let files: any SessionFileSystem
+    public private(set) var backing: any SessionDocument
+    public private(set) var files: any SessionFileSystem
     public let clock: any SessionClock
     public let onFilesChanged: () -> Void
     public static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn"]
@@ -88,19 +88,362 @@ open class DocumentSessionCore {
     private var isSystemEditingDisabled = false {
         didSet { updateWriteGateAndEditableState() }
     }
-    /// 会话和原件断开的原因：原件写不回去了，会话只留着给用户另存一份或放弃（修复重构计划 1B、3E-6 第 1 件）。
+    /// 会话和原件断开的原因：原件写不回去了，会话只留着给用户另存一份或放弃（修复重构计划 1B、R6）。
+    /// iCloud 异常不再算断开，改为冻结态（`isFrozen`），恢复后由用户点「重新载入」核对（R11）。
     public enum Detachment: Equatable {
         /// 原件在别处被删除（例如另一台设备删除了云端文稿），或者被移出了工作区。
         case deletedRemotely
-        /// 有没存的改动时 iCloud 用不了了（容器连不上）；换号时在备份前也先这样锁上。
-        /// 之后 iCloud 恢复也不再接上：这期间原件可能已经被别的设备改过，接上就要和磁盘上的版本另判一次。
-        case iCloudUnavailable
     }
     /// 和原件断开的原因，没有断开为 nil。一旦断开就不再接上：写盘永久锁住、不再自动保存，
     /// 编辑器停在用户最后看到的样子，离开时没存的改动由用户选另存或放弃（`detach(_:)`）。
     public var detachment: Detachment? { state.detachment }
-    /// 和原件断开了（原件在别处被删、iCloud 用不了），见 `detachment`。
+    /// 和原件断开了（原件在别处被删或移走），见 `detachment`。
     public var isDetached: Bool { detachment != nil }
+    public var isFrozen: Bool {
+        if case .frozen = state.connection { return true }
+        return false
+    }
+    public var frozenGeneration: UInt64? {
+        if case .frozen(let generation) = state.connection { return generation }
+        return nil
+    }
+
+    public enum ReloadFrozenOutcome: Equatable, Sendable {
+        /// 重新载入时 iCloud 又不正常或代次已变：保持冻结。
+        case stayedFrozen
+        /// 无未存改动且原件存在：已换用全新 UIDocument 重新载入。
+        case reloadedClean
+        /// 有未存改动、账号一致且原件指纹未变：接回编辑并恢复自动保存。
+        case resumedDirty
+        /// 有未存改动且原件在别处改过，或存在系统冲突版本：进入冲突状态。
+        case enteredConflict
+        /// 有未存改动且磁盘内容已与本机一致：静默标为已保存并清理备份。
+        case alreadySaved
+        /// 有未存改动但原件不在或账号不符：转为 R6 只读断开页。
+        case detachedReadOnly
+        /// 无未存改动且原件不在：已关闭会话，界面按「找不到」处理。
+        case cleanOriginalMissing
+        /// 会话已关闭或不在冻结态。
+        case skipped
+    }
+
+    @ObservationIgnored private var frozenHadUnsavedChanges = false
+    @ObservationIgnored private var frozenBaselineFingerprint: Data?
+    @ObservationIgnored private var frozenLegacyEncoding: String?
+
+    /// iCloud 异常时同步冻结：在任何 await 之前永久锁死旧 UIDocument 写盘、停自动保存与下载、保留编辑器内容并写本地备份。
+    /// 已经永久断开（原件被删或移走）或已关闭的会话保持原状；已收到真实外部移动锁写的直接落定为断开。
+    @discardableResult
+    public func freeze(generation: UInt64) -> Bool {
+        guard !isClosed, !isDetached else { return false }
+        if state.pendingMoveSequence != nil {
+            detach(.deletedRemotely, movedToURL: pendingMovedToURL, backupImmediately: true)
+            return false
+        }
+        if !isFrozen {
+            frozenHadUnsavedChanges = hasUnsavedChanges
+            frozenBaselineFingerprint = recoveryBase?.fingerprint ?? backing.lastSavedContents.text.fingerprint
+            frozenLegacyEncoding = recoveryBase?.legacyEncoding ?? backing.lastSavedContents.legacyEncodingName
+            if backupOrigin == nil {
+                backupOrigin = currentOrigin?()
+            }
+        }
+        guard state.changeConnection(to: .frozen(generation: generation)) else { return false }
+        externalCheckTimer?.cancel()
+        externalCheckTimer = nil
+        state.checkingRemoval = false
+        autosaveTask?.cancel()
+        autosaveTask = nil
+        downloadTask?.cancel()
+        downloadTask = nil
+        isDownloadingFromICloud = false
+        // 容器断开过，旧 UIDocument 永久锁死，绝不再用它写盘；后续解冻必须重新打开全新 UIDocument。
+        backing.lockWritesPermanently()
+        updateWriteGateAndEditableState()
+        backUpNow()
+        return true
+    }
+
+    private static func sameAccountForUnfreeze(
+        saved: BackupOrigin?,
+        current: BackupOrigin?,
+        accountChanged: Bool
+    ) -> Bool {
+        guard !accountChanged, let saved, let current else { return false }
+        guard saved.generation == current.generation else { return false }
+        if saved.generation != nil || saved.account != nil || current.account != nil {
+            guard let savedAccount = saved.account, !savedAccount.isEmpty,
+                  let currentAccount = current.account, !currentAccount.isEmpty,
+                  SyncAccountIdentity.isSame(savedAccount, currentAccount) else { return false }
+        }
+        return true
+    }
+
+    /// 用户点「重新载入」后按 R3 核对并换用全新 UIDocument。
+    @discardableResult
+    public func unfreezeAndReload(
+        expectedGeneration: UInt64,
+        targetURL: URL?,
+        currentOrigin: BackupOrigin?,
+        accountChanged: Bool,
+        isStillNormal: @escaping () -> Bool,
+        makeFreshDocument: ((URL) -> (document: any SessionDocument, files: any SessionFileSystem))? = nil
+    ) async -> ReloadFrozenOutcome {
+        if pendingRecovery != nil { await waitForOpening() }
+        return await operations.run(rejectingWith: .stayedFrozen) {
+            guard !isClosed else { return .skipped }
+            guard case .frozen(let currentGen) = state.connection else { return .skipped }
+            guard currentGen == expectedGeneration, isStillNormal() else { return .stayedFrozen }
+
+            let hasLocalEdits = isLoaded && (hasUnsavedChanges || frozenHadUnsavedChanges)
+            let savedOrigin = recoveryBase?.origin ?? backupOrigin
+
+            if hasLocalEdits {
+                let accountMatches = Self.sameAccountForUnfreeze(
+                    saved: savedOrigin,
+                    current: currentOrigin,
+                    accountChanged: accountChanged
+                )
+                guard accountMatches, let url = targetURL else {
+                    guard isStillNormal(), frozenGeneration == expectedGeneration else { return .stayedFrozen }
+                    detach(.deletedRemotely, movedToURL: nil, backupImmediately: true)
+                    return .detachedReadOnly
+                }
+                guard let fresh = makeFreshDocument?(url) ?? self.makeFreshDocument(at: url) else { return .stayedFrozen }
+
+                // 先关掉已经永久锁死的旧 UIDocument，避免同一路径同时存在两个文件呈现者。
+                let oldBacking = backing
+                unwireBackingCallbacks(oldBacking)
+                oldBacking.lockWritesPermanently()
+                oldBacking.clearChanges()
+                if !oldBacking.isOriginalClosed { _ = await oldBacking.closeOriginal() }
+                guard !isClosed, frozenGeneration == expectedGeneration, isStillNormal() else {
+                    return isClosed ? .skipped : .stayedFrozen
+                }
+
+                let freshDoc = fresh.document
+                let freshFiles = fresh.files
+                freshDoc.isMarkdown = isMarkdown
+                freshDoc.isWriteBlocked = true
+                let opened = await freshDoc.openOriginal()
+                guard !isClosed, frozenGeneration == expectedGeneration, isStillNormal() else {
+                    freshDoc.lockWritesPermanently()
+                    freshDoc.clearChanges()
+                    if !freshDoc.isOriginalClosed { _ = await freshDoc.closeOriginal() }
+                    return isClosed ? .skipped : .stayedFrozen
+                }
+                guard opened else {
+                    freshDoc.lockWritesPermanently()
+                    freshDoc.clearChanges()
+                    if !freshDoc.isOriginalClosed { _ = await freshDoc.closeOriginal() }
+                    if !isStillNormal() || freshFiles.isCloudUnavailable(at: url) {
+                        return .stayedFrozen
+                    }
+                    detach(.deletedRemotely, movedToURL: nil, backupImmediately: true)
+                    return .detachedReadOnly
+                }
+
+                let diskFingerprint = freshDoc.lastSavedContents.text.fingerprint
+                let baseline = recoveryBase?.fingerprint ?? frozenBaselineFingerprint ?? oldBacking.lastSavedContents.text.fingerprint
+                let editorText = latestTextSnapshot()
+                let checkDraft = SessionBackup(
+                    id: id,
+                    revision: mutationRevision,
+                    text: editorText,
+                    logicalPath: logicalPath,
+                    origin: savedOrigin ?? BackupOrigin(url: url, fileID: nil),
+                    fingerprint: baseline,
+                    legacyEncoding: recoveryBase?.legacyEncoding ?? frozenLegacyEncoding,
+                    detached: false,
+                    tabIDs: savedTabIDs
+                )
+                let decision = checkDraft.recovery(fingerprint: diskFingerprint)
+                let hasSystemConflict = freshDoc.inConflict || freshDoc.hasConflictVersions
+
+                if decision == .readOnly {
+                    freshDoc.lockWritesPermanently()
+                    freshDoc.clearChanges()
+                    if !freshDoc.isOriginalClosed { _ = await freshDoc.closeOriginal() }
+                    detach(.deletedRemotely, movedToURL: nil, backupImmediately: true)
+                    return .detachedReadOnly
+                }
+
+                installBacking(freshDoc, files: freshFiles, originalURL: url)
+                backupOrigin = currentOrigin ?? self.currentOrigin?()
+                knownDiskModificationDate = freshFiles.modificationDate(at: url)
+
+                if decision == .alreadySaved && !hasSystemConflict {
+                    _ = state.changeConnection(to: .attached)
+                    frozenHadUnsavedChanges = false
+                    frozenBaselineFingerprint = nil
+                    frozenLegacyEncoding = nil
+                    recoveredChanges = false
+                    recoveryBase = nil
+                    lastSaveError = nil
+                    state.copy = nil
+                    freshDoc.clearChanges()
+                    retireBackup(through: mutationRevision)
+                    updateWriteGateAndEditableState()
+                    return .alreadySaved
+                }
+                if decision == .resume && !hasSystemConflict {
+                    _ = state.changeConnection(to: .attached)
+                    frozenHadUnsavedChanges = false
+                    frozenBaselineFingerprint = nil
+                    frozenLegacyEncoding = nil
+                    recoveryBase = nil
+                    lastSaveError = nil
+                    state.copy = nil
+                    updateWriteGateAndEditableState()
+                    freshDoc.noteUserEdit()
+                    backUpNow()
+                    scheduleAutosave()
+                    return .resumedDirty
+                }
+                _ = state.changeConnection(to: .conflict)
+                frozenHadUnsavedChanges = false
+                refreshConflictState()
+                updateWriteGateAndEditableState()
+                backUpNow()
+                return .enteredConflict
+            }
+
+            // 无未存改动（或冻结前尚未打开完）：直接用全新 UIDocument 重新载入，原件不在按「找不到」处理。
+            guard let url = targetURL else {
+                guard isStillNormal(), frozenGeneration == expectedGeneration else { return .stayedFrozen }
+                if finish(.automatic) {
+                    await closeOriginalWithoutSaving()
+                    return .cleanOriginalMissing
+                }
+                return .stayedFrozen
+            }
+            guard let fresh = makeFreshDocument?(url) ?? self.makeFreshDocument(at: url) else { return .stayedFrozen }
+
+            let oldBacking = backing
+            unwireBackingCallbacks(oldBacking)
+            oldBacking.lockWritesPermanently()
+            oldBacking.clearChanges()
+            if !oldBacking.isOriginalClosed { _ = await oldBacking.closeOriginal() }
+            guard !isClosed, frozenGeneration == expectedGeneration, isStillNormal() else {
+                return isClosed ? .skipped : .stayedFrozen
+            }
+
+            let freshDoc = fresh.document
+            let freshFiles = fresh.files
+            freshDoc.isMarkdown = isMarkdown
+            freshDoc.isWriteBlocked = true
+            let opened = await freshDoc.openOriginal()
+            guard !isClosed, frozenGeneration == expectedGeneration, isStillNormal() else {
+                freshDoc.lockWritesPermanently()
+                freshDoc.clearChanges()
+                if !freshDoc.isOriginalClosed { _ = await freshDoc.closeOriginal() }
+                return isClosed ? .skipped : .stayedFrozen
+            }
+            guard opened else {
+                freshDoc.lockWritesPermanently()
+                freshDoc.clearChanges()
+                if !freshDoc.isOriginalClosed { _ = await freshDoc.closeOriginal() }
+                if !isStillNormal() || freshFiles.isCloudUnavailable(at: url) {
+                    return .stayedFrozen
+                }
+                if finish(.automatic) {
+                    await closeOriginalWithoutSaving()
+                    return .cleanOriginalMissing
+                }
+                return .stayedFrozen
+            }
+
+            installBacking(freshDoc, files: freshFiles, originalURL: url)
+            let wasLoaded = isLoaded
+            let loaded = freshDoc.text
+            let textChanged = !wasLoaded || !DocumentSaveSnapshot.sameText(loaded, latestTextSnapshot())
+            frozenHadUnsavedChanges = false
+            frozenBaselineFingerprint = nil
+            frozenLegacyEncoding = nil
+            recoveredChanges = false
+            recoveryBase = nil
+            lastSaveError = nil
+            state.copy = nil
+            activeText = loaded
+            legacyEncodingName = freshDoc.detectedLegacyEncodingName
+            requiresUTF8Conversion = freshDoc.isLossyOrLegacy
+            state.load = .loaded
+            backupOrigin = currentOrigin ?? self.currentOrigin?()
+            knownDiskModificationDate = freshFiles.modificationDate(at: url)
+            let hasConflict = freshDoc.inConflict || freshDoc.hasConflictVersions
+            _ = state.changeConnection(to: hasConflict ? .conflict : .attached)
+            updateWriteGateAndEditableState()
+            if !wasLoaded {
+                loadEditors(loaded, snapshot: pendingSnapshot)
+            } else if textChanged {
+                reloadEditors(loaded)
+            }
+            textRevision += 1
+            if hasConflict {
+                refreshConflictState()
+                return .enteredConflict
+            }
+            return .reloadedClean
+        }
+    }
+
+    private func installBacking(_ freshDoc: any SessionDocument, files freshFiles: any SessionFileSystem, originalURL newURL: URL) {
+        backing = freshDoc
+        files = freshFiles
+        originalURL = newURL
+        latestHandledEventSequence = freshDoc.latestPresentedEvent
+        didReplaceDocumentBacking(freshDoc)
+        wireBackingCallbacks(freshDoc)
+    }
+
+    private func unwireBackingCallbacks(_ doc: any SessionDocument) {
+        doc.revisionProvider = nil
+        doc.textProvider = nil
+        doc.onExternalReload = nil
+        doc.onSaveRefused = nil
+        doc.onPresentedItemDidChange = nil
+        doc.onPresentedItemDidMove = nil
+        doc.onPresentedItemWillBeDeleted = nil
+        doc.onEditingDisabledChanged = nil
+        doc.onDidSaveToDisk = nil
+    }
+
+    private func wireBackingCallbacks(_ doc: any SessionDocument) {
+        doc.isMarkdown = isMarkdown
+        doc.revisionProvider = { [weak self] in self?.mutationRevision ?? 0 }
+        doc.textProvider = { [weak self] in
+            self?.latestTextSnapshot() ?? ""
+        }
+        doc.onExternalReload = { [weak self] decoded in
+            guard let self else { return }
+            if readingOriginal || isCapturingRevertRead || !operations.isBusy {
+                handleExternalReload(decoded)
+            } else {
+                // 系统在本篇操作期间自行重读。轮到时以磁盘为准，不能回放可能已经过期的正文。
+                scheduleExternalModificationCheck(force: true)
+            }
+        }
+        doc.onSaveRefused = { [weak self] in
+            guard let self, !self.backing.isWriteBlocked else { return }
+            self.reportSaveError()
+        }
+        doc.onPresentedItemDidChange = { [weak self] in
+            guard let self else { return }
+            self.emitFileChange(FileChange(path: self.logicalPath, kind: .updated, sourceSessionID: self.id, forceDiskCheck: true))
+        }
+        doc.onPresentedItemDidMove = { [weak self] _, newURL, sequence in
+            self?.handlePresentedMove(to: newURL, sequence: sequence)
+        }
+        doc.onPresentedItemWillBeDeleted = { [weak self] sequence in
+            self?.handlePresentedDeletion(sequence: sequence)
+        }
+        doc.onEditingDisabledChanged = { [weak self] disabled in
+            self?.isSystemEditingDisabled = disabled
+        }
+        doc.onDidSaveToDisk = { [weak self] in
+            self?.noteDocumentDidSave()
+        }
+    }
     /// 判定外部删除/移动前等待一小段（与 VS Code 一致，100ms），防止原子写入误报。
     public static let externalRemovalCheckDelay = 100
 
@@ -162,47 +505,7 @@ open class DocumentSessionCore {
         self.files = files
         self.clock = clock
         self.onFilesChanged = onFilesChanged
-        self.backing.isMarkdown = isMarkdown
-
-        self.backing.revisionProvider = { [weak self] in self?.mutationRevision ?? 0 }
-        self.backing.textProvider = { [weak self] in
-            self?.latestTextSnapshot() ?? ""
-        }
-
-        self.backing.onExternalReload = { [weak self] decoded in
-            guard let self else { return }
-            if readingOriginal || isCapturingRevertRead || !operations.isBusy {
-                handleExternalReload(decoded)
-            } else {
-                // 系统在本篇操作期间自行重读。轮到时以磁盘为准，不能回放可能已经过期的正文。
-                scheduleExternalModificationCheck(force: true)
-            }
-        }
-
-        self.backing.onSaveRefused = { [weak self] in
-            guard let self, !self.backing.isWriteBlocked else { return }
-            self.reportSaveError()
-        }
-        self.backing.onPresentedItemDidChange = { [weak self] in
-            guard let self else { return }
-            self.emitFileChange(FileChange(path: self.logicalPath, kind: .updated, sourceSessionID: self.id, forceDiskCheck: true))
-        }
-
-        self.backing.onPresentedItemDidMove = { [weak self] _, newURL, sequence in
-            self?.handlePresentedMove(to: newURL, sequence: sequence)
-        }
-
-        self.backing.onPresentedItemWillBeDeleted = { [weak self] sequence in
-            self?.handlePresentedDeletion(sequence: sequence)
-        }
-
-        self.backing.onEditingDisabledChanged = { [weak self] disabled in
-            self?.isSystemEditingDisabled = disabled
-        }
-
-        self.backing.onDidSaveToDisk = { [weak self] in
-            self?.noteDocumentDidSave()
-        }
+        wireBackingCallbacks(self.backing)
     }
 
     // MARK: 本地备份
@@ -260,9 +563,10 @@ open class DocumentSessionCore {
         let base = backing.lastSavedContents
         let draft = SessionBackup(
             id: id, revision: mutationRevision, text: latestTextSnapshot(), logicalPath: logicalPath,
-            origin: origin, fingerprint: recoveryBase?.fingerprint ?? base.text.fingerprint,
-            legacyEncoding: recoveryBase?.legacyEncoding ?? base.legacyEncodingName,
-            detached: isDetached || state.checkingRemoval || backing.isWriteLockedPermanently, tabIDs: savedTabIDs
+            origin: origin, fingerprint: recoveryBase?.fingerprint ?? frozenBaselineFingerprint ?? base.text.fingerprint,
+            legacyEncoding: recoveryBase?.legacyEncoding ?? frozenLegacyEncoding ?? base.legacyEncodingName,
+            detached: isDetached || state.pendingMoveSequence != nil || (!isFrozen && (state.checkingRemoval || backing.isWriteLockedPermanently)),
+            tabIDs: savedTabIDs
         )
         backupRequested = true
         return backups.write(draft, reporting: !forAccountChange)
@@ -285,6 +589,23 @@ open class DocumentSessionCore {
         savedTabIDs = draft.tabIDs
         mutationRevision = draft.revision
         backupRequested = true
+        if isFrozen {
+            recoveryBase = draft
+            frozenBaselineFingerprint = draft.fingerprint
+            frozenLegacyEncoding = draft.legacyEncoding
+            frozenHadUnsavedChanges = true
+            backupOrigin = draft.origin
+            activeText = draft.text
+            recoveredChanges = true
+            requiresUTF8Conversion = false
+            legacyEncodingName = nil
+            state.load = .loaded
+            showsRecoveryNotice = true
+            updateWriteGateAndEditableState()
+            loadEditors(activeText, snapshot: pendingSnapshot)
+            textRevision += 1
+            return
+        }
         let current = currentOrigin?()
         var decision: SessionBackup.Recovery = .readOnly
         if isLoaded, !isDetached, !state.checkingRemoval, draft.origin.sameLocation(current) {
@@ -334,6 +655,8 @@ open class DocumentSessionCore {
     open func releaseResources() {}
     open func waitForAttachments() async {}
     open func moveAccess(to url: URL) {}
+    open func makeFreshDocument(at url: URL) -> (document: any SessionDocument, files: any SessionFileSystem)? { nil }
+    open func didReplaceDocumentBacking(_ newDocument: any SessionDocument) {}
     open func requestCloudUpdate() {}
     open func downloadBeforeOpening() -> Task<URL, Error>? { nil }
     open func downloadDidFinish() {}
@@ -344,6 +667,7 @@ open class DocumentSessionCore {
     }
 
     public func documentStateChanged(inConflict: Bool, savingError: Bool) {
+        guard !isClosed, !isDetached, !isFrozen else { return }
         if inConflict, !state.resolving { refreshConflictState() }
         if savingError, !backing.isWriteBlocked, !state.writingOriginal { reportSaveError() }
     }
@@ -405,7 +729,7 @@ open class DocumentSessionCore {
 
     /// 呈现者编号只由协调队列发放。扫描和定时器另用自己的代次，不能消耗、确认尚未投递的通知。
     private func acceptPresentedEvent(_ sequence: UInt64) -> Bool {
-        guard !isClosed, !isDetached, sequence > latestHandledEventSequence,
+        guard !isClosed, !isDetached, !isFrozen, sequence > latestHandledEventSequence,
               sequence == backing.latestPresentedEvent else { return false }
         latestHandledEventSequence = sequence
         return true
@@ -480,7 +804,7 @@ open class DocumentSessionCore {
     }
 
     public func scheduleExternalAbsenceVerification() {
-        guard !isClosed, !isDetached, !state.checkingRemoval else { return }
+        guard !isClosed, !isDetached, !isFrozen, !state.checkingRemoval else { return }
         beginRemovalCheck()
     }
 
@@ -501,7 +825,7 @@ open class DocumentSessionCore {
 
     /// 首次核对后仍不可达，保留暂停和原事件。再收到变化或全局巡检时重试，不忙等。
     func retryRemovalCheck() {
-        guard state.checkingRemoval, externalCheckTimer == nil, !isClosed, !isDetached,
+        guard state.checkingRemoval, externalCheckTimer == nil, !isClosed, !isDetached, !isFrozen,
               latestHandledEventSequence == backing.latestPresentedEvent,
               isCloudUnavailableForSession?() != true, !files.isCloudUnavailable(at: originalURL),
               isWorkspaceInaccessible?(logicalPath) != true else { return }
@@ -569,13 +893,13 @@ open class DocumentSessionCore {
 
     public var canEdit: Bool {
         !isClosed && !state.closing && !requiresUTF8Conversion && !hasExternalConflict
-            && !isSystemEditingDisabled && !isDetached && !state.resolving
+            && !isSystemEditingDisabled && !isDetached && !isFrozen && !state.resolving
             && !backing.isWriteLockedPermanently
     }
 
     private func updateWriteGateAndEditableState() {
-        backing.isWriteBlocked = isClosed || hasExternalConflict || requiresUTF8Conversion || isDetached || state.checkingRemoval
-        let resignKeyboard = isClosed || hasExternalConflict || requiresUTF8Conversion || isDetached || state.closing || state.resolving || state.pendingMoveSequence != nil
+        backing.isWriteBlocked = isClosed || hasExternalConflict || requiresUTF8Conversion || isDetached || isFrozen || state.checkingRemoval
+        let resignKeyboard = isClosed || hasExternalConflict || requiresUTF8Conversion || isDetached || isFrozen || state.closing || state.resolving || state.pendingMoveSequence != nil
         updateEditors(resignKeyboard: resignKeyboard)
     }
 
@@ -587,7 +911,7 @@ open class DocumentSessionCore {
     @discardableResult
     public func startOpening(snapshot: SavedViewportSnapshot?) -> Task<Void, Never> {
         if let openingTask { return openingTask }
-        guard !isClosed, !isLoaded, !isDetached || pendingRecovery != nil else { return Task {} }
+        guard !isClosed, !isLoaded, (!isDetached && !isFrozen) || pendingRecovery != nil else { return Task {} }
         let task = Task { [weak self] in
             await self?.openDocument(snapshot: snapshot)
             return
@@ -599,7 +923,7 @@ open class DocumentSessionCore {
     /// 打开或下载失败后重新发起按需下载与打开（供文稿页「重试」按钮、再次点击该文稿或云端文件就位后自动恢复）。
     @discardableResult
     public func retryOpening() -> Task<Void, Never>? {
-        guard !isClosed, !isDetached, !state.closing, !isLoaded else { return nil }
+        guard !isClosed, !isDetached, !isFrozen, !state.closing, !isLoaded else { return nil }
         if let openingTask { return openingTask }
         return startOpening(snapshot: pendingSnapshot)
     }
@@ -614,7 +938,7 @@ open class DocumentSessionCore {
         pendingSnapshot = snapshot
         state.load = .opening
 
-        if pendingRecovery != nil && isDetached { return }
+        if pendingRecovery != nil && (isDetached || isFrozen) { return }
         if let task = downloadBeforeOpening() {
             isDownloadingFromICloud = true
             downloadTask = task
@@ -622,23 +946,24 @@ open class DocumentSessionCore {
                 _ = try await task.value
                 downloadTask = nil
                 isDownloadingFromICloud = false
+                guard !isClosed, !state.closing, !isFrozen else { return }
                 downloadDidFinish()
             } catch {
                 downloadTask = nil
                 isDownloadingFromICloud = false
                 let isCancelled = isCancelledDownload(error)
-                if !isClosed, !(isCancelled && state.closing) {
+                if !isClosed, !isFrozen, !(isCancelled && state.closing) {
                     state.load = .failed(error.localizedDescription, download: true)
                 }
                 return
             }
-            guard !isClosed, !state.closing else { return }
+            guard !isClosed, !state.closing, !isFrozen else { return }
         }
 
         knownDiskModificationDate = currentDiskModificationDate()
 
         let success = await backing.openOriginal()
-        guard !isClosed, !state.closing else { return }
+        guard !isClosed, !state.closing, !isFrozen else { return }
         if success {
             let loaded = backing.text
             activeText = loaded
@@ -663,8 +988,8 @@ open class DocumentSessionCore {
     // MARK: - 非 UTF-8 文稿确认转换
 
     public func confirmConvertToUTF8AndEdit() {
-        // 和原件断开（在别处被删或移走、iCloud 用不了）的会话停在用户最后看到的样子：这时放开编辑只会多出一笔存不进去的改动
-        guard isLoaded, !isClosed, !isDetached, !backing.isWriteLockedPermanently, requiresUTF8Conversion,
+        // 和原件断开或处于 iCloud 冻结态的会话停在用户最后看到的样子：这时放开编辑只会多出一笔存不进去的改动
+        guard isLoaded, !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently, requiresUTF8Conversion,
               !hasExternalConflict, !state.closing
         else { return }
         mutationRevision += 1
@@ -688,7 +1013,7 @@ open class DocumentSessionCore {
     public func flushSaveIfNeeded() async -> Bool {
         if isClosed { return true }
         guard !operations.isReentrant, !Task.isCancelled else { return false }
-        let countsAsSaving = !isDetached && !hasExternalConflict
+        let countsAsSaving = !isDetached && !isFrozen && !hasExternalConflict
             && (pendingRecovery != nil || hasUnsavedChanges || state.writingOriginal)
         if countsAsSaving { state.saveRequests += 1 }
         defer { if countsAsSaving { state.saveRequests -= 1 } }
@@ -704,8 +1029,8 @@ open class DocumentSessionCore {
         if pendingRecovery != nil { await waitForOpening() }
         var startedSaves = 0
         while true {
-            guard !isClosed, !isDetached, !backing.isWriteLockedPermanently, state.pendingMoveSequence == nil, !state.checkingRemoval, !Task.isCancelled else {
-                if state.pendingMoveSequence != nil || state.checkingRemoval { backUpNow() }
+            guard !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently, state.pendingMoveSequence == nil, !state.checkingRemoval, !Task.isCancelled else {
+                if state.pendingMoveSequence != nil || state.checkingRemoval || isFrozen { backUpNow() }
                 return .failed
             }
             guard !hasExternalConflict else {
@@ -733,7 +1058,7 @@ open class DocumentSessionCore {
             state.saveRequests -= 1
         }
         _ = await checkDiskForChanges()
-        guard !isClosed, !isDetached, resolvingTarget?.isCurrent != false, !Task.isCancelled else { return .failed }
+        guard !isClosed, !isDetached, !isFrozen, resolvingTarget?.isCurrent != false, !Task.isCancelled else { return .failed }
         guard !hasExternalConflict, !backing.isWriteBlocked else {
             backUpNow()
             return .failed
@@ -744,6 +1069,10 @@ open class DocumentSessionCore {
             let expected = backedUp ?? backing.lastSavedContents.text.fingerprint
             switch await backing.saveOriginal(overwriting: expected) {
             case .saved:
+                guard !isClosed, !isDetached, !isFrozen else {
+                    backUpNow()
+                    return .failed
+                }
                 noteDocumentDidSave()
                 return .saved
             case .diskChanged:
@@ -751,20 +1080,20 @@ open class DocumentSessionCore {
                 let check = await checkDiskForChanges(force: true)
                 // 外部仅改了BOM或换行符但归一化后正文一致：基线指纹刚已同步，普通保存重试一次，不误进冲突。
                 if backedUp == nil, !retriedUnchanged, check == .unchanged,
-                   !isClosed, !isDetached, !Task.isCancelled, !hasExternalConflict, !backing.isWriteBlocked,
+                   !isClosed, !isDetached, !isFrozen, !Task.isCancelled, !hasExternalConflict, !backing.isWriteBlocked,
                    backing.lastSavedContents.text.fingerprint != expected
                 {
                     retriedUnchanged = true
                     guard hasPendingChanges else { return .saved }
                     continue
                 }
-                if !isClosed, !isDetached, hasPendingChanges {
+                if !isClosed, !isDetached, !isFrozen, hasPendingChanges {
                     hasExternalConflict = true
                     backUpNow()
                 }
                 return .diskChanged
             case .failed:
-                if !backing.isWriteBlocked, !Task.isCancelled { reportSaveError() }
+                if !backing.isWriteBlocked, !isFrozen, !Task.isCancelled { reportSaveError() }
                 return .failed
             }
         }
@@ -774,7 +1103,7 @@ open class DocumentSessionCore {
     /// 时间是写盘队列上紧跟着写入读的（`MarkdownDocument.writeContents`），不在主线程另外读一次：
     /// 那样会把这期间别处的修改时间一起当成已知的。
     private func noteDocumentDidSave() {
-        guard !isClosed, !isDetached else { return }
+        guard !isClosed, !isDetached, !isFrozen else { return }
         lastSaveError = nil
         let saved = backing.lastSavedContents.text
         if let version = saved.revision,
@@ -800,7 +1129,7 @@ open class DocumentSessionCore {
     /// 编辑器里的文字和上次存进磁盘的不一样，或者 UIDocument 标着有改动。不看会话载入完没有，所以只在这个文件里用：
     /// 别处一律问 `hasUnsavedChanges`，免得文稿还没打开就被当成有改动（修复重构计划 1B）。
     private var hasPendingChanges: Bool {
-        recoveredChanges || backing.lastSavedContents.text.hasUnsavedChanges(
+        recoveredChanges || (isFrozen && frozenHadUnsavedChanges) || backing.lastSavedContents.text.hasUnsavedChanges(
             in: latestTextSnapshot(), documentIsDirty: backing.hasUnsavedChanges || backing.hasEditDeferredByPause
         )
     }
@@ -819,7 +1148,7 @@ open class DocumentSessionCore {
     private var automaticExit: State.Exit? {
         guard pendingRecovery == nil else { return nil }
         if !hasUnsavedChanges { return .saved }
-        return isDetached && hasCurrentCopy ? .copied : nil
+        return (isDetached || isFrozen) && hasCurrentCopy ? .copied : nil
     }
 
     public var hasUnkeptChanges: Bool { automaticExit == nil }
@@ -830,21 +1159,21 @@ open class DocumentSessionCore {
             && !hasExternalConflict && !hasUnkeptChanges
     }
 
-    /// 断开后只需补救未留下的更改。打开失败时不把空白错误页当成改动。
+    /// 断开或冻结后只需补救未留下的更改。打开失败时不把空白错误页当成改动。
     public var needsAttentionBeforeLeaving: Bool {
         switch phase {
         case .closed: return false
         case .modified, .saving, .conflict: return true
         case .opening, .saved: return pendingRecovery != nil
-        case .failed, .detached: return hasUnkeptChanges
+        case .failed, .detached, .frozen: return hasUnkeptChanges
         }
     }
 
     /// `flushSaveIfNeeded()` 返回 false 时这篇文稿离不开的原因，关页、切文稿的补救框按它给文案。
     public var unsavedCloseReason: UnsavedCloseReason {
+        if isFrozen { return .iCloudFrozen }
         switch detachment {
         case .deletedRemotely: return .deletedRemotely
-        case .iCloudUnavailable: return .iCloudUnavailable
         case nil: break
         }
         if state.pendingMoveSequence != nil { return .deletedRemotely }
@@ -888,7 +1217,7 @@ open class DocumentSessionCore {
             state.closing = false
             updateWriteGateAndEditableState()
             // 修剪取消了下载，会话却又被借走：重新打开。
-            if !closed, !isLoaded, !isDetached, openingTask == nil, loadError == nil {
+            if !closed, !isLoaded, !isDetached, !isFrozen, openingTask == nil, loadError == nil {
                 startOpening(snapshot: pendingSnapshot)
             }
             return closed
@@ -931,10 +1260,10 @@ open class DocumentSessionCore {
     /// 系统文稿已经关上、会话却留下了。重开时UIDocument把读到的内容交给 `handleExternalReload` 判别：
     /// 原件没变就留着本机的字，在别处改过就进冲突。打不开时系统文稿保持关闭，之后保存失败会提示，字仍在会话和备份里。
     private func reopenOriginalAfterRefusedClose() async {
-        guard backing.isOriginalClosed, !isClosed, !isDetached, isLoaded else { return }
+        guard backing.isOriginalClosed, !isClosed, !isDetached, !isFrozen, isLoaded else { return }
         readingOriginal = true
         defer { readingOriginal = false }
-        guard await backing.openOriginal(), !isClosed, !isDetached else { return }
+        guard await backing.openOriginal(), !isClosed, !isDetached, !isFrozen else { return }
         knownDiskModificationDate = currentDiskModificationDate()
         if hasPendingChanges, !hasExternalConflict {
             backing.noteUserEdit()
@@ -1063,7 +1392,7 @@ open class DocumentSessionCore {
 
     private func checkInQueue(force: Bool) async {
         retryRemovalCheck()
-        guard isLoaded, !isClosed, !isDetached, !backing.isWriteLockedPermanently,
+        guard isLoaded, !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently,
               state.pendingMoveSequence == nil, !state.checkingRemoval, !Task.isCancelled else { return }
         requestCloudUpdate()
         if backing.inConflict || backing.hasConflictVersions {
@@ -1084,7 +1413,7 @@ open class DocumentSessionCore {
 
     @discardableResult
     private func checkDiskForChanges(force: Bool = false) async -> DiskCheckOutcome {
-        guard isLoaded, !isClosed, !isDetached, !backing.isWriteLockedPermanently,
+        guard isLoaded, !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently,
               state.pendingMoveSequence == nil, !state.checkingRemoval, !hasExternalConflict else { return .skipped }
         let statDate = currentDiskModificationDate()
         guard force || statDate != knownDiskModificationDate else { return .skipped }
@@ -1092,7 +1421,7 @@ open class DocumentSessionCore {
         // 分两次的话，读完内容再看时间时文件可能又被改了一次，没读到的那一版就被当成已知的了
         guard let disk = await coordinatedReadDataWithModDate() else { return .readFailed }
         // 读盘期间会话可能关了、和原件断开了，或者 UIDocument 自己先重读并报了冲突
-        guard isLoaded, !isClosed, !isDetached, !backing.isWriteLockedPermanently,
+        guard isLoaded, !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently,
               state.pendingMoveSequence == nil, !state.checkingRemoval, !hasExternalConflict else { return .skipped }
         let decoded = backing.decode(disk.data)
         let diskDate = disk.modDate
@@ -1135,7 +1464,7 @@ open class DocumentSessionCore {
         readingOriginal = true
         defer { readingOriginal = false }
         let reverted = await backing.revertOriginal()
-        guard !isClosed, !isDetached, !backing.isWriteLockedPermanently,
+        guard !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently,
               state.pendingMoveSequence == nil, !state.checkingRemoval, !hasExternalConflict else { return }
         if mutationRevision != revision {
             // revert 期间有新输入：revert 收尾时会清掉 UIDocument 的改动标记，这里补标一次，系统自己的自动保存才会带上这些字
@@ -1201,9 +1530,9 @@ open class DocumentSessionCore {
         updateWriteGateAndEditableState()
     }
 
-    /// 冲突处理中途等过读写以后再看一次：会话关了、正在关或和原件断开了，就不再写盘、不再改编辑器。
+    /// 冲突处理中途等过读写以后再看一次：会话关了、正在关、冻结了或和原件断开了，就不再写盘、不再改编辑器。
     public var isStillResolvable: Bool {
-        !isClosed && !state.closing && !isDetached && !state.checkingRemoval && !backing.isWriteLockedPermanently
+        !isClosed && !state.closing && !isDetached && !isFrozen && !state.checkingRemoval && !backing.isWriteLockedPermanently
             && latestHandledEventSequence == backing.latestPresentedEvent && resolvingTarget?.isCurrent != false
     }
 
@@ -1266,7 +1595,9 @@ open class DocumentSessionCore {
         backing.noteUserEdit()
         textRevision += 1
         scheduleBackup()
-        scheduleAutosave()
+        if !isFrozen && !isDetached {
+            scheduleAutosave()
+        }
     }
 
     /// 所有输入来源在文本变化时调用；先同步记版本，预览刷新和保存各自防抖。
@@ -1281,7 +1612,9 @@ open class DocumentSessionCore {
         debounceTask = clock.schedule(afterMilliseconds: 260) { [weak self] in
             self?.textRevision += 1
         }
-        scheduleAutosave()
+        if !isFrozen && !isDetached {
+            scheduleAutosave()
+        }
     }
 
     /// 两秒后存一次，期间再有输入就重新计时。
@@ -1303,7 +1636,7 @@ open class DocumentSessionCore {
             revertReadContents = decoded
             return
         }
-        guard isLoaded, !isClosed, !isDetached, !backing.isWriteLockedPermanently,
+        guard isLoaded, !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently,
               state.pendingMoveSequence == nil, !state.checkingRemoval, !hasExternalConflict else { return }
         switch classifyDiskContents(decoded) {
         case .unchanged:

@@ -779,20 +779,29 @@ extension SessionTimingTests {
             for target in states {
                 var value = State()
                 _ = value.changeConnection(to: source)
-                let allowed: Bool
+                let allowedDefault: Bool
                 switch (source, target) {
                 case (.attached, .conflict), (.conflict, .attached),
                      (.attached, .frozen), (.conflict, .frozen),
-                     (.frozen, .attached), (.frozen, .conflict),
                      (.attached, .detached), (.conflict, .detached), (.frozen, .detached):
-                    allowed = true
+                    allowedDefault = true
                 default:
-                    allowed = false
+                    allowedDefault = false
                 }
-                XCTAssertEqual(value.changeConnection(to: target), allowed, "\(source) → \(target)")
-                XCTAssertEqual(value.connection, allowed ? target : source)
+                XCTAssertEqual(value.changeConnection(to: target), allowedDefault, "\(source) → \(target) (default)")
+                XCTAssertEqual(value.connection, allowedDefault ? target : source)
+
+                // 仅显式允许解除冻结的解冻提交通道才允许从 .frozen 切回 .attached / .conflict（防止冲突失败或晚到回调抹掉冻结态）
+                if case .frozen = source, target == .attached || target == .conflict {
+                    var unfreezing = State()
+                    _ = unfreezing.changeConnection(to: source)
+                    XCTAssertTrue(unfreezing.changeConnection(to: target, allowingExitFromFrozen: true), "\(source) → \(target) (unfreeze)")
+                    XCTAssertEqual(unfreezing.connection, target)
+                }
+
                 value.finish(.discarded)
                 XCTAssertFalse(value.changeConnection(to: target))
+                XCTAssertFalse(value.changeConnection(to: target, allowingExitFromFrozen: true))
                 XCTAssertEqual(value.phase(dirty: true), .closed)
             }
         }

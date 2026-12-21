@@ -752,3 +752,205 @@ extension ICloudUnsavedChangesTests {
         }
     }
 }
+
+extension ICloudUnsavedChangesTests {
+    // MARK: - 补回旧用例对照（5 个独立场景按 R11 规则核对）
+
+    /// 旧用例 1：本机默认目录已删且默认新建位置为 iCloud 时换号，只写私有备份、不擅自重建本机默认目录或往云端写；用户主动另存才落本机根目录。
+    func testAccountChangeSkipsLocalRootWithoutDefaultFolderEvenWhenCreatingInCloud() async throws {
+        let device = try await makeDevice(files: ["斟酌笔记/甲.md": "原文\n"])
+        let (store, shared, win) = (device.store, device.shared, device.window)
+        shared.defaultCreateLocation = .iCloud
+        try FileManager.default.removeItem(at: store.builtInRootURL)
+        await store.rescanAllWorkspacesAsync()
+        XCTAssertFalse(store.hasDefaultWorkspace)
+
+        let dirty = try await open(["iCloud:斟酌笔记/甲.md"], in: win)[0]
+        dirty.applyExternalBatchReplacement("只在本地。")
+
+        switchAppleAccount(on: device)
+        XCTAssertTrue(dirty.isFrozen && dirty.document.isWriteBlocked)
+        try await waitUntil { shared.isICloudRecoveredAwaitingReload }
+
+        // 换号只写私有备份，既不重建本机默认文件夹也不往本机根目录或云端写副本
+        let localItems = try FileManager.default.contentsOfDirectory(at: store.documentsDirectoryURL, includingPropertiesForKeys: nil)
+        XCTAssertFalse(localItems.contains { $0.lastPathComponent.hasPrefix("甲 (未保存的更改 ") })
+        XCTAssertFalse(store.hasDefaultWorkspace)
+        let cloudFolder = device.containerURL.appending(path: "Documents/斟酌笔记")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: cloudFolder.path), ["甲.md"])
+        XCTAssertEqual(try String(contentsOf: cloudFolder.appending(path: "甲.md"), encoding: .utf8), "原文\n")
+
+        let restored = try await reopen(device, id: dirty.id)
+        XCTAssertEqual(restored.currentText, "只在本地。")
+
+        // 用户主动另存才回落到本机根目录，不放云端也不重建已删的默认文件夹
+        await win.saveLocalCopy(of: dirty, beforeLeaving: false)
+        let copyName = try XCTUnwrap(store.rootLooseFiles(in: .workspace).first { $0.hasPrefix("甲 (未保存的更改 ") })
+        XCTAssertEqual(win.toastMessage, "已将“\(copyName)”保存到“本地工作区”。")
+        XCTAssertEqual(try String(contentsOf: store.documentsDirectoryURL.appending(path: copyName), encoding: .utf8), "只在本地。\n")
+        XCTAssertFalse(store.hasDefaultWorkspace)
+    }
+
+    /// 旧用例 2：本机副本目录只读不影响换号私有备份、原件不动且活稿可找回；用户主动另存失败时按现行文案提示。
+    func testAccountChangePreservesLiveDraftWhenLocalCopyDirectoryReadOnly() async throws {
+        let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n"])
+        let (store, shared, win) = (device.store, device.shared, device.window)
+        let dirtyPath = "iCloud:笔记/甲.md"
+        let dirtyURL = try XCTUnwrap(store.url(for: dirtyPath))
+        let dirty = try await open([dirtyPath], in: win)[0]
+        dirty.applyExternalBatchReplacement("副本目录只读时的字。")
+
+        let folder = store.builtInRootURL
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+
+        switchAppleAccount(on: device)
+        XCTAssertTrue(dirty.isFrozen && dirty.document.isWriteBlocked)
+        try await waitUntil { shared.isICloudRecoveredAwaitingReload }
+
+        XCTAssertTrue(shared.sessions.session(id: dirty.id) === dirty)
+        XCTAssertFalse(dirty.isClosed)
+        XCTAssertTrue(unsavedCopies(of: "甲", in: store).isEmpty)
+        XCTAssertEqual(try String(contentsOf: dirtyURL, encoding: .utf8), "甲的原文\n")
+
+        // 私有备份不受本机副本目录只读影响，重启可完整找回
+        let restored = try await reopen(device, id: dirty.id)
+        XCTAssertEqual(restored.currentText, "副本目录只读时的字。")
+
+        // 用户主动另存副本时按现行规则提示且保住原稿
+        await win.saveLocalCopy(of: dirty, beforeLeaving: false)
+        XCTAssertEqual(win.pendingErrorAlert?.message, "无法将副本保存到“斟酌笔记”，请检查可用空间后重试。")
+        XCTAssertTrue(dirty.hasUnkeptChanges)
+        XCTAssertEqual(try String(contentsOf: dirtyURL, encoding: .utf8), "甲的原文\n")
+    }
+
+    /// 旧用例 3：两篇冻结稿都已另存，仅乙另存后又输入，随后换号：副本数不变、乙最新字在备份可找回、甲已按版本清理备份不重复恢复。
+    func testAccountChangeAfterSaveCopyBacksUpOnlyRetypedDocument() async throws {
+        let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n", "笔记/乙.md": "乙的原文\n"])
+        let (store, shared, win) = (device.store, device.shared, device.window)
+        let keptPath = "iCloud:笔记/甲.md"
+        let retypedPath = "iCloud:笔记/乙.md"
+        let keptURL = try XCTUnwrap(store.url(for: keptPath))
+        let retypedURL = try XCTUnwrap(store.url(for: retypedPath))
+        let sessions = try await open([keptPath, retypedPath], in: win)
+        let (kept, retyped) = (sessions[0], sessions[1])
+        kept.applyExternalBatchReplacement("甲没存的字。")
+        retyped.applyExternalBatchReplacement("乙没存的字。")
+
+        makeICloudUnavailable(on: device)
+        try await waitUntil { kept.isFrozen && retyped.isFrozen }
+
+        // 甲、乙都先另存副本；甲不动，乙再通过非键盘路径输入新字
+        let keptCopy = await kept.saveCopyOfCurrentText(into: store.builtInRootURL)
+        let retypedCopy = await retyped.saveCopyOfCurrentText(into: store.builtInRootURL)
+        XCTAssertNotNil(keptCopy)
+        XCTAssertNotNil(retypedCopy)
+        appendTextWithoutKeyboard("又改的字。", to: retyped, in: win)
+
+        // 随后换号
+        device.containerBox.value = device.containerURL
+        switchAppleAccount(on: device)
+        XCTAssertTrue(kept.isFrozen && retyped.isFrozen)
+        try await waitUntil { shared.isICloudRecoveredAwaitingReload }
+        await shared.sessions.backups?.drain()
+
+        // 两篇均未生成多余副本，原件均不动
+        XCTAssertEqual(unsavedCopies(of: "甲", in: store).count, 1)
+        let retypedCopies = unsavedCopies(of: "乙", in: store)
+        XCTAssertEqual(retypedCopies.count, 1)
+        XCTAssertEqual(try String(contentsOf: retypedCopies[0], encoding: .utf8), "乙没存的字。\n")
+        XCTAssertEqual(try String(contentsOf: keptURL, encoding: .utf8), "甲的原文\n")
+        XCTAssertEqual(try String(contentsOf: retypedURL, encoding: .utf8), "乙的原文\n")
+
+        // 按版本清理：甲已同版另存不再有备份，乙的新版本写入备份且重启恢复最新全文
+        let backups = try XCTUnwrap(shared.sessions.backups)
+        let listed = await backups.list()
+        XCTAssertNil(listed.first(where: { $0.id == kept.id }), "甲已同版另存，换号后不应再留重复备份")
+        XCTAssertEqual(listed.first(where: { $0.id == retyped.id })?.text, "乙没存的字。又改的字。")
+        let restored = try await reopen(device, id: retyped.id)
+        XCTAssertEqual(restored.currentText, "乙没存的字。又改的字。")
+    }
+
+    /// 旧用例 4：原件只读、连接中已另存同版，随后换号：连接中副本不算数（仍拦离开且留备份），换号冻结/重载后按 ADR-007 断开只读不写原件，关页免问并清理备份。
+    func testAccountChangeBacksUpUndetachedReadOnlyDocumentWithCopy() async throws {
+        let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n"])
+        let (store, shared, win) = (device.store, device.shared, device.window)
+        let path = "iCloud:笔记/甲.md"
+        let originalURL = try XCTUnwrap(store.url(for: path))
+        let session = try await open([path], in: win)[0]
+        let tab = try tabID(showing: path, in: win)
+
+        // 原件只读：连接中另存同版副本，但仍连着原件时副本不算离开依据且保留私有备份
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: originalURL.path)
+        addTeardownBlock {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: originalURL.path)
+        }
+        session.applyExternalBatchReplacement("甲存不进的字。")
+        _ = await session.backUpNow()?.value
+        let copyName = await session.saveCopyOfCurrentText(into: store.builtInRootURL)
+        XCTAssertNotNil(copyName)
+        XCTAssertFalse(session.isDetached)
+        XCTAssertFalse(session.isFrozen)
+        XCTAssertTrue(session.needsAttentionBeforeLeaving, "仍连着原件时副本不算数")
+        let backupsBeforeSwitch = await shared.sessions.backups?.list() ?? []
+        XCTAssertEqual(backupsBeforeSwitch.first(where: { $0.id == session.id })?.text, "甲存不进的字。")
+
+        // 换号冻结：原件不动，不额外写副本，冻结后已有同版副本不再挡离开
+        switchAppleAccount(on: device)
+        XCTAssertTrue(session.isFrozen && session.document.isWriteBlocked)
+        XCTAssertFalse(session.needsAttentionBeforeLeaving, "冻结后同版副本可作为离开依据")
+        try await waitUntil { shared.isICloudRecoveredAwaitingReload }
+
+        // 重新载入：因换号且有未保存改动，转为只读断开页，绝不写新账号原件
+        await shared.reloadFrozenICloudSessions()
+        XCTAssertTrue(session.isDetached)
+        XCTAssertEqual(session.currentText, "甲存不进的字。")
+        XCTAssertEqual(unsavedCopies(of: "甲", in: store).count, 1)
+        XCTAssertEqual(try String(contentsOf: originalURL, encoding: .utf8), "甲的原文\n")
+
+        // 关页直接关闭且按 ADR-007 清理连接期留下的同版备份
+        win.closeTab(tab)
+        try await waitUntil { !win.tabs.contains { $0.id == tab } && session.isClosed }
+        XCTAssertNil(win.pendingUnsavedClose)
+        await shared.sessions.backups?.drain()
+        let backupsAfterClose = await shared.sessions.backups?.list() ?? []
+        XCTAssertNil(backupsAfterClose.first(where: { $0.id == session.id }), "关闭后须清理连接期另存过同版的备份")
+    }
+
+    /// 旧用例 5：冻结脏稿另存副本成功后仍留在标签页，冻结期间普通云端文件操作仍不可用，但此时主动关闭「使用iCloud云盘」不再被它挡下。
+    func testFrozenDocumentStopsBlockingDisableICloudDriveOnceSavedAsACopy() async throws {
+        let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n"])
+        let (store, shared, win) = (device.store, device.shared, device.window)
+        let path = "iCloud:笔记/甲.md"
+        let originalURL = try XCTUnwrap(store.url(for: path))
+        let frozen = try await open([path], in: win)[0]
+        frozen.applyExternalBatchReplacement("冻结前未保存的字。")
+
+        makeICloudUnavailable(on: device)
+        try await waitUntil { frozen.isFrozen && !store.isFile(path) }
+
+        // 另存同版副本但故意保持标签页打开
+        let copyName = await frozen.saveCopyOfCurrentText(into: store.builtInRootURL)
+        XCTAssertNotNil(copyName)
+        XCTAssertFalse(frozen.isClosed)
+        XCTAssertTrue(win.tabs.contains { win.existingSession(for: $0) === frozen })
+        XCTAssertFalse(frozen.needsAttentionBeforeLeaving)
+
+        // 冻结态普通云端文件操作依然不可用
+        do {
+            _ = try await store.createDocument(at: .iCloudDocumentsRoot, named: "冻结禁止新建")
+            XCTFail("冻结期间普通云端文件操作必须仍不可用")
+        } catch {}
+
+        // 另存同版后主动关闭 iCloud 云盘可直接完成，不再被该冻结页拦下
+        let disableError = await shared.disableICloudDrive()
+        XCTAssertNil(disableError, "已另存同版副本的冻结稿不应再挡住关闭iCloud云盘")
+        XCTAssertEqual(store.iCloudState, .disabledByUser)
+        XCTAssertFalse(shared.isICloudFrozen)
+        XCTAssertTrue(frozen.isClosed)
+        XCTAssertNil(shared.sessions.session(id: frozen.id))
+        XCTAssertEqual(try String(contentsOf: originalURL, encoding: .utf8), "甲的原文\n")
+        XCTAssertEqual(unsavedCopies(of: "甲", in: store).count, 1)
+    }
+}

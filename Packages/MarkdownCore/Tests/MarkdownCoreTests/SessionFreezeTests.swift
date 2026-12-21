@@ -14,6 +14,7 @@ final class SessionFreezeTests: XCTestCase {
     private let copies = URL(fileURLWithPath: "/copies")
     private let accountA = Data("account-A".utf8)
     private let accountB = Data("account-B".utf8)
+    private let accountC = Data("account-C".utf8)
 
     @MainActor
     final class CloudWorld {
@@ -245,15 +246,68 @@ final class SessionFreezeTests: XCTestCase {
         XCTAssertFalse(dirty.isClosed)
         XCTAssertTrue(w.pool.session(id: dirty.id) === dirty)
 
-        // 另存同版后不再阻拦关闭，但原备份保留直到真正关闭
+        // 另存同版后不再阻拦关闭，且按 ADR-007 不等关闭立即清理该版本备份
         let copied = await dirty.saveCopyOfCurrentText(into: copies)
         XCTAssertNotNil(copied)
         XCTAssertFalse(dirty.needsAttentionBeforeLeaving)
         await w.backups.drain()
-        XCTAssertNotNil(w.disk.drafts[dirty.id], "冻结期间未关页前备份里的字不丢")
+        XCTAssertNil(w.disk.drafts[dirty.id], "冻结稿同版另存成功且正文未变时不等关闭即清理该版本备份")
         await w.pool.closeUnusedSession(dirty.id)
         XCTAssertTrue(dirty.isClosed)
         XCTAssertEqual(w.files.text(at: dirty.originalURL), "原文\n")
+    }
+
+    // 交接缺口 3（情形 A）：冻结稿同版另存成功后未关页即重启，不会重复恢复已经存好副本的旧备份
+    func testFrozenSaveCopyRetiresBackupSoRestartDoesNotRecoverDuplicate() async throws {
+        let w = CloudWorld(account: accountA)
+        let dirty = try await w.open("甲", cloud: true, text: "原文\n")
+        dirty.applyExternalBatchReplacement("已另存的草稿")
+        w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [dirty.id])
+        await w.backups.drain()
+        XCTAssertEqual(w.disk.drafts[dirty.id]?.text, "已另存的草稿")
+
+        let copied = await dirty.saveCopyOfCurrentText(into: copies)
+        XCTAssertNotNil(copied)
+        await w.backups.drain()
+        XCTAssertNil(w.disk.drafts[dirty.id], "同版另存成功后私有备份应立即移除")
+        XCTAssertFalse(dirty.isClosed, "模拟用户未关页")
+
+        // 模拟进程重启后扫描备份清单：不应再弹出重复恢复
+        let draftsAfterRestart = await w.backups.list()
+        XCTAssertTrue(draftsAfterRestart.isEmpty, "同版已另存的冻结稿重启后不应再次恢复")
+    }
+
+    // 交接缺口 3（情形 B）：冻结稿另存副本等待期间又到达新输入，绝不删除更新版本的备份且重启可恢复最新字
+    func testFrozenSaveCopyDoesNotRetireBackupWhenNewInputArrivesDuringCopy() async throws {
+        let w = CloudWorld(account: accountA)
+        let dirty = try await w.open("甲", cloud: true, text: "原文\n")
+        dirty.applyExternalBatchReplacement("第一版未存字")
+        w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [dirty.id])
+        await w.backups.drain()
+        XCTAssertEqual(w.disk.drafts[dirty.id]?.text, "第一版未存字")
+
+        let barrier = w.files.suspendCoordination()
+        let copyTask = try await barrier.start {
+            await dirty.saveCopyOfCurrentText(into: self.copies)
+        }
+
+        // 另存协调挂起期间，非键盘路径送入更新版本的新字
+        dirty.userEdited("第一版未存字+新增内容") {}
+        await w.files.clock.advance(by: 1100, waiting: false)
+        await w.backups.drain()
+        XCTAssertEqual(w.disk.drafts[dirty.id]?.text, "第一版未存字+新增内容")
+
+        barrier.release()
+        let copiedName = try await copyTask.value
+        XCTAssertNotNil(copiedName)
+        await w.backups.drain()
+
+        // 另存的是旧版本，新版本的备份必须完好保留，重启后仍可恢复最新正文
+        XCTAssertTrue(dirty.hasUnkeptChanges)
+        XCTAssertTrue(dirty.needsAttentionBeforeLeaving)
+        XCTAssertEqual(w.disk.drafts[dirty.id]?.text, "第一版未存字+新增内容", "旧版另存完成绝不可删掉更新版本的备份")
+        let draftsAfterRestart = await w.backups.list()
+        XCTAssertEqual(draftsAfterRestart.first(where: { $0.id == dirty.id })?.text, "第一版未存字+新增内容")
     }
 
     // 失败情况 10：点「重新载入」时或重载途中 iCloud 又不正常，保持冻结且不写盘
@@ -445,13 +499,18 @@ final class SessionFreezeTests: XCTestCase {
             let local = try await w.open("本机", cloud: false, text: "本机初稿\n")
             let sessions = [sA, sB]
             let activeTabs: Set<SessionID> = [sA.id, sB.id, local.id]
-            var switchedToNewAccount = false
-            // 记录旧账号下所有曾经输入过的独特前缀，换号后绝不能出现在新账号磁盘上
-            var oldAccountTexts: Set<String> = []
+            var accountEpoch = 0
+            // 按账号轮次记录输入过的独特正文：换号后所有旧账号的字绝不能出现在新账号目录或任何写盘记录中
+            var textsByEpoch: [Int: Set<String>] = [:]
+            var staleAccountTexts: Set<String> = []
             var frozenScreenExpectations: [SessionID: String] = [:]
+            var frozenBackings: Set<Int> = []
+            var checkedWriteIndex = 0
             var pendingTasks: [Task<Void, Never>] = []
+            var pendingLateKVSAccount: Data?
             var backupHadFault = false
             var coordinationHeld = false
+            var hadLateTimerOnlyEdit = false
 
             func syncFreezeIfNeeded(_ transition: ICloudFreezeTransition) {
                 if transition.accountOrContainerChanged {
@@ -460,6 +519,9 @@ final class SessionFreezeTests: XCTestCase {
                 if transition.shouldFreezeNow {
                     for s in sessions where !s.isClosed && s.isLoaded {
                         frozenScreenExpectations[s.id] = s.currentText
+                        if let mem = s.backing as? MemoryDocument {
+                            frozenBackings.insert(mem.instanceID)
+                        }
                     }
                     w.pool.freezeICloudSessions(
                         generation: transition.generation,
@@ -469,9 +531,28 @@ final class SessionFreezeTests: XCTestCase {
                 }
             }
 
-            func checkInvariants(stepLabel: String) -> String? {
-                // 不变量 1：冻结中的会话，磁盘上绝不能出现冻结后它尚未获准写入的内容；且其旧 backing 必须锁写
+            func checkInvariants(stepLabel: String, verifyBackups: Bool) async -> String? {
+                // 不变量 1（逐步检查实际写盘历史）：冻结/旧底层文稿永不再写盘；整池冻结期绝不往云端写；旧账号文字不落新账号
+                while checkedWriteIndex < w.files.writeLog.count {
+                    let event = w.files.writeLog[checkedWriteIndex]
+                    checkedWriteIndex += 1
+                    if let writerID = event.writerID, frozenBackings.contains(writerID) {
+                        return "\(stepLabel): 冻结/旧底层文稿写入了 \(event.url.lastPathComponent)"
+                    }
+                    if w.files.isSameOrDescendant(event.url, of: w.cloudRoot) {
+                        if w.pool.isICloudFrozen {
+                            return "\(stepLabel): 整池冻结期间发生了云端写盘 \(event.url.lastPathComponent)"
+                        }
+                        let trimmed = event.text.trimmingCharacters(in: .newlines)
+                        if staleAccountTexts.contains(trimmed) {
+                            return "\(stepLabel): 写盘记录里出现旧账号文字「\(trimmed)」写入 \(event.url.lastPathComponent)"
+                        }
+                    }
+                }
                 for s in sessions where !s.isClosed && s.isFrozen {
+                    if let mem = s.backing as? MemoryDocument {
+                        frozenBackings.insert(mem.instanceID)
+                    }
                     if !s.backing.isWriteBlocked {
                         return "\(stepLabel): 冻结会话未锁写"
                     }
@@ -479,22 +560,30 @@ final class SessionFreezeTests: XCTestCase {
                         return "\(stepLabel): 冻结期间屏幕文字丢失（期望 \(expectedText)，实际 \(s.currentText)）"
                     }
                 }
-                // 不变量 2：冻结期间，屏幕上和备份里的字不丢
+                // 不变量 2：冻结期间，屏幕上和备份里的字不丢（无故障且未挂起时实时排空核对，不靠收尾 backUpAll 遮掩）
+                if verifyBackups, !backupHadFault, w.disk.failure == nil, !hadLateTimerOnlyEdit {
+                    await w.backups.drain()
+                }
                 for s in sessions where !s.isClosed && s.isFrozen && s.hasUnkeptChanges {
-                    if !backupHadFault, w.disk.failure == nil {
-                        // 备份写入无故障时，一旦 drain 必须与屏幕文字一致（在非挂起步核对）
-                    }
                     if s.currentText.isEmpty && frozenScreenExpectations[s.id]?.isEmpty == false {
                         return "\(stepLabel): 冻结期间屏幕文字变空"
                     }
+                    if verifyBackups, !backupHadFault, w.disk.failure == nil, !hadLateTimerOnlyEdit {
+                        guard let backup = w.disk.drafts[s.id] else {
+                            return "\(stepLabel): 冻结脏稿 \(s.logicalPath) 缺少即时备份"
+                        }
+                        if !DocumentSaveSnapshot.sameText(backup.text, s.currentText) {
+                            return "\(stepLabel): 冻结脏稿备份与屏幕不一致（期望 \(s.currentText)，实际 \(backup.text)）"
+                        }
+                    }
                 }
-                // 不变量 3：换号以后，旧账号的文字绝不能出现在新账号的任何磁盘文件里
-                if switchedToNewAccount {
-                    for url in [urlA, urlB] {
+                // 不变量 3：换号以后，遍历整个云端容器目录下全部文件，绝不能出现任何旧账号文字
+                if !staleAccountTexts.isEmpty {
+                    for url in w.files.allURLs(under: w.cloudRoot) {
                         if let diskText = w.files.text(at: url) {
                             let trimmed = diskText.trimmingCharacters(in: .newlines)
-                            if oldAccountTexts.contains(trimmed) {
-                                return "\(stepLabel): 旧账号文字「\(trimmed)」被写进了新账号文件 \(url.lastPathComponent)"
+                            if staleAccountTexts.contains(trimmed) {
+                                return "\(stepLabel): 旧账号文字「\(trimmed)」出现在新账号文件 \(url.lastPathComponent)"
                             }
                         }
                     }
@@ -502,18 +591,18 @@ final class SessionFreezeTests: XCTestCase {
                 return nil
             }
 
-            for step in 0..<24 {
-                let op = Int.random(in: 0..<14, using: &rng)
+            for step in 0..<28 {
+                let op = Int.random(in: 0..<17, using: &rng)
                 switch op {
                 case 0, 1:
                     // 编辑云端文稿（挂起协调或正常状态下）
                     let idx = Int.random(in: 0..<sessions.count, using: &rng)
                     let target = sessions[idx]
-                    let tag = switchedToNewAccount ? "新号输入\(step)" : "旧号输入\(step)"
+                    let tag = "账号\(accountEpoch)输入\(step)"
                     trace.record("步\(step) 编辑\(target.logicalPath)→\(tag)")
                     if target.canEdit {
                         target.applyExternalBatchReplacement(tag)
-                        if !switchedToNewAccount { oldAccountTexts.insert(tag) }
+                        textsByEpoch[accountEpoch, default: []].insert(tag)
                     }
                 case 2:
                     // 挂起协调并异步发起保存（验证冻结打断在途保存）
@@ -529,6 +618,7 @@ final class SessionFreezeTests: XCTestCase {
                     let ms = [500, 1100, 2100].randomElement(using: &rng)!
                     trace.record("步\(step) 推进时钟 \(ms)ms")
                     await w.files.clock.advance(by: ms, waiting: false)
+                    if ms >= 1100 { hadLateTimerOnlyEdit = false }
                 case 4:
                     // 注入/解除磁盘或备份故障
                     let faults: [MemoryFileSystem.Failure?] = [nil, nil, .noSpace, .permissionDenied]
@@ -537,34 +627,49 @@ final class SessionFreezeTests: XCTestCase {
                     if w.disk.failure != nil { backupHadFault = true }
                     trace.record("步\(step) 故障 盘:\(String(describing: w.files.writeFailure)) 备:\(String(describing: w.disk.failure))")
                 case 5:
-                    // 放开协调
+                    // 放开协调并等已排队的异步任务完成
                     trace.record("步\(step) 放开协调(\(w.files.heldCount))")
                     coordinationHeld = false
                     w.files.releaseCoordination()
-                    await Task.yield()
+                    let tasks = pendingTasks
+                    pendingTasks = []
+                    for task in tasks { await task.value }
+                    for s in sessions where !s.isClosed && s.isFrozen {
+                        frozenScreenExpectations[s.id] = s.currentText
+                    }
                 case 6:
-                    // iCloud 异常冻结（随机原因）
+                    // iCloud 异常冻结（随机原因，含重载途中再次失联）
                     let reason: ICloudAbnormalReason = [.notSignedIn, .driveDisabledInSystem, .identityUnreadable, .containerUnavailable].randomElement(using: &rng)!
                     trace.record("步\(step) 冻结(\(reason))")
                     let signal: ICloudFreezeSignal = reason == .identityUnreadable ? .identityChanged(currentAccount: nil) : .unavailable(reason)
                     let tr = machine.apply(signal, hasFrozenItems: w.pool.hasFrozenSessions || sessions.contains { !$0.isClosed })
                     syncFreezeIfNeeded(tr)
                 case 7:
-                    // 换 Apple 账号（随机先发 identity 还是先发 KVS）
-                    let kvsFirst = Bool.random(using: &rng)
-                    trace.record("步\(step) 换号(kvsFirst=\(kvsFirst))")
-                    if !switchedToNewAccount {
-                        switchedToNewAccount = true
-                        w.currentAccount = accountB
-                        let s1: ICloudFreezeSignal = kvsFirst ? .kvsAccountChanged(currentAccount: accountB) : .identityChanged(currentAccount: accountB)
-                        let s2: ICloudFreezeSignal = kvsFirst ? .identityChanged(currentAccount: accountB) : .kvsAccountChanged(currentAccount: accountB)
-                        let tr1 = machine.apply(s1, hasFrozenItems: true)
-                        syncFreezeIfNeeded(tr1)
-                        let tr2 = machine.apply(s2, hasFrozenItems: true)
-                        syncFreezeIfNeeded(tr2)
+                    // 换 Apple 账号（支持 A→B 及 B→C；随机把 KVS 留到连接/重载后再晚到）
+                    if accountEpoch < 2 {
+                        let nextAccount = accountEpoch == 0 ? accountB : accountC
+                        let delayKVS = Bool.random(using: &rng)
+                        let kvsFirst = !delayKVS && Bool.random(using: &rng)
+                        trace.record("步\(step) 换号→epoch\(accountEpoch + 1)(kvsFirst=\(kvsFirst),delayKVS=\(delayKVS))")
+                        staleAccountTexts.formUnion(textsByEpoch[accountEpoch] ?? [])
+                        accountEpoch += 1
+                        w.currentAccount = nextAccount
+                        if delayKVS {
+                            let tr1 = machine.apply(.identityChanged(currentAccount: nextAccount), hasFrozenItems: true)
+                            syncFreezeIfNeeded(tr1)
+                            pendingLateKVSAccount = nextAccount
+                        } else {
+                            let s1: ICloudFreezeSignal = kvsFirst ? .kvsAccountChanged(currentAccount: nextAccount) : .identityChanged(currentAccount: nextAccount)
+                            let s2: ICloudFreezeSignal = kvsFirst ? .identityChanged(currentAccount: nextAccount) : .kvsAccountChanged(currentAccount: nextAccount)
+                            let tr1 = machine.apply(s1, hasFrozenItems: true)
+                            syncFreezeIfNeeded(tr1)
+                            let tr2 = machine.apply(s2, hasFrozenItems: true)
+                            syncFreezeIfNeeded(tr2)
+                            pendingLateKVSAccount = nil
+                        }
                         // 新账号下同名文件换成新账号的内容
-                        w.files.writeExternally("B-甲-新号文件\n", at: urlA)
-                        w.files.writeExternally("B-乙-新号文件\n", at: urlB)
+                        w.files.writeExternally("账号\(accountEpoch)-甲-新号文件\n", at: urlA)
+                        w.files.writeExternally("账号\(accountEpoch)-乙-新号文件\n", at: urlB)
                     }
                 case 8:
                     // iCloud 恢复正常（不自动接上）
@@ -574,7 +679,7 @@ final class SessionFreezeTests: XCTestCase {
                     syncFreezeIfNeeded(tr)
                     if tr.didBecomeUsable { w.pool.clearICloudFreezeIfNoFrozenSessions() }
                 case 9:
-                    // 用户点「重新载入」（可能在协调挂起、或中途又异常时）
+                    // 用户点「重新载入」（可能在协调挂起、或中途又异常/输入时）
                     trace.record("步\(step) 点重新载入(canReload=\(machine.canReload))")
                     if let ticket = machine.beginReload() {
                         let expectedGen = ticket.generation
@@ -625,6 +730,59 @@ final class SessionFreezeTests: XCTestCase {
                     // 本机文稿编辑并保存（冻结期间本地照常工作）
                     trace.record("步\(step) 本地编辑")
                     local.applyExternalBatchReplacement("本机输入\(step)")
+                case 13:
+                    // 连接或重载完成后才晚到的同一轮 KVS 通知（验证跨重载去重且不误冻新账号）
+                    if let delayedAccount = pendingLateKVSAccount {
+                        pendingLateKVSAccount = nil
+                        trace.record("步\(step) 晚到KVS(cur=\(String(describing: w.currentAccount)))")
+                        let tr = machine.apply(.kvsAccountChanged(currentAccount: w.currentAccount), hasFrozenItems: w.pool.hasFrozenSessions || sessions.contains { !$0.isClosed })
+                        if SyncAccountIdentity.isSame(delayedAccount, w.currentAccount ?? Data()),
+                           machine.isUsable,
+                           tr.shouldFreezeNow {
+                            w.files.releaseCoordination()
+                            return XCTFail(trace.failure("步\(step): 同一轮换号晚到的 KVS 误冻结了已恢复的新账号"))
+                        }
+                        syncFreezeIfNeeded(tr)
+                    }
+                case 14:
+                    // 挂起协调期间发起重载，再注入迟到的非键盘输入（验证不覆盖输入且补写备份）
+                    if !coordinationHeld, let ticket = machine.beginReload() {
+                        let expectedGen = ticket.generation
+                        let accChanged = ticket.accountChanged
+                        let stillNormal: () -> Bool = { machine.canReload && machine.freezeGeneration == expectedGen }
+                        trace.record("步\(step) 挂起重载+迟到输入")
+                        w.files.holdCoordination()
+                        coordinationHeld = true
+                        let reloadTask = Task {
+                            _ = await w.pool.reloadFrozenICloudSessions(
+                                expectedGeneration: expectedGen,
+                                accountChanged: accChanged,
+                                resolveTarget: { s in w.files.fileExists(at: s.originalURL) ? s.originalURL : nil },
+                                isStillNormal: stillNormal,
+                                makeFreshDocument: { _, url in w.makeFresh(url) }
+                            )
+                            if stillNormal() {
+                                _ = machine.finishReload(ticket: ticket)
+                                frozenScreenExpectations.removeAll()
+                            }
+                        }
+                        pendingTasks.append(reloadTask)
+                        await Task.yield()
+                        if let frozenTarget = sessions.first(where: { !$0.isClosed && $0.isFrozen }) {
+                            let lateTag = "账号\(accountEpoch)迟到输入\(step)"
+                            frozenTarget.userEdited(lateTag) {}
+                            frozenScreenExpectations[frozenTarget.id] = lateTag
+                            textsByEpoch[accountEpoch, default: []].insert(lateTag)
+                            hadLateTimerOnlyEdit = true
+                        }
+                    }
+                case 15:
+                    // 重载途中第二次失联（若已有挂起任务且仍在冻结，直接推进下一代次冻结）
+                    if coordinationHeld, !pendingTasks.isEmpty {
+                        trace.record("步\(step) 重载途中再次失联")
+                        let tr = machine.apply(.unavailable(.containerUnavailable), hasFrozenItems: true)
+                        syncFreezeIfNeeded(tr)
+                    }
                 default:
                     // 非冻结波动（断网/空间满/占位符）
                     trace.record("步\(step) 非冻结波动")
@@ -632,32 +790,331 @@ final class SessionFreezeTests: XCTestCase {
                     if tr.shouldFreezeNow { return XCTFail(trace.failure("非冻结波动触发了冻结")) }
                 }
 
-                if let msg = checkInvariants(stepLabel: "步\(step)") {
+                if let msg = await checkInvariants(stepLabel: "步\(step)", verifyBackups: !coordinationHeld && pendingTasks.isEmpty) {
                     w.files.releaseCoordination()
                     return XCTFail(trace.failure(msg))
                 }
             }
 
-            // 收尾：放开所有挂起的协调、清掉备份故障、排空定时器和备份，核对全部三条不变量
+            // 收尾：先放开挂起协调并排空在途任务，在无故障场景下 **先于 backUpAll()** 核对备份不变量（防止补写掩盖遗漏）
             w.files.releaseCoordination()
             for task in pendingTasks { await task.value }
             for action in w.files.clock.startedActions { await action.value }
-            w.disk.failure = nil
-            w.pool.backUpAll()
-            await w.backups.drain()
-
-            // 收尾核对不变量 2：所有冻结且有未留改动的会话，屏幕文字与备份文字完全一致且非空
-            for s in sessions where !s.isClosed && s.isFrozen && s.hasUnkeptChanges {
-                guard let backup = w.disk.drafts[s.id] else {
-                    return XCTFail(trace.failure("收尾：冻结脏稿 \(s.logicalPath) 缺少备份"))
+            if hadLateTimerOnlyEdit {
+                await w.files.clock.advance(by: 1100)
+                hadLateTimerOnlyEdit = false
+            }
+            if !backupHadFault {
+                await w.backups.drain()
+                for s in sessions where !s.isClosed && s.isFrozen && s.hasUnkeptChanges {
+                    guard let backup = w.disk.drafts[s.id] else {
+                        return XCTFail(trace.failure("收尾（未调用backUpAll前）：冻结脏稿 \(s.logicalPath) 缺少备份"))
+                    }
+                    if !DocumentSaveSnapshot.sameText(backup.text, s.currentText) {
+                        return XCTFail(trace.failure("收尾（未调用backUpAll前）：冻结脏稿备份与屏幕不一致"))
+                    }
                 }
-                if !DocumentSaveSnapshot.sameText(backup.text, s.currentText) {
-                    return XCTFail(trace.failure("收尾：冻结脏稿备份与屏幕不一致"))
+            } else {
+                // 故障注入轮次：解除故障后补写一次并验证最终可找回
+                w.disk.failure = nil
+                w.pool.backUpAll()
+                await w.backups.drain()
+                for s in sessions where !s.isClosed && s.isFrozen && s.hasUnkeptChanges {
+                    guard let backup = w.disk.drafts[s.id] else {
+                        return XCTFail(trace.failure("收尾（解除故障后）：冻结脏稿 \(s.logicalPath) 缺少备份"))
+                    }
+                    if !DocumentSaveSnapshot.sameText(backup.text, s.currentText) {
+                        return XCTFail(trace.failure("收尾（解除故障后）：冻结脏稿备份与屏幕不一致"))
+                    }
                 }
             }
-            if let msg = checkInvariants(stepLabel: "收尾") {
+            if let msg = await checkInvariants(stepLabel: "收尾", verifyBackups: false) {
                 return XCTFail(trace.failure(msg))
             }
         }
+    }
+}
+
+@available(macOS 14, iOS 17, *)
+extension SessionFreezeTests {
+    // 重载所需的文件协调还没返回，账号已变，通知排在后面。此时供应方已能识别账号不符。
+    func testR11AuditAccountChangesInsideOpen() async throws {
+        let w = CloudWorld(account: accountA)
+        let s = try await w.open("甲")
+        s.applyExternalBatchReplacement("甲账号私稿")
+        w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
+        await w.backups.drain()
+        XCTAssertEqual(w.disk.drafts[s.id]?.text, "甲账号私稿")
+        let gate = w.files.suspendCoordination()
+        let task = try await gate.start {
+            await w.pool.reloadFrozenICloudSessions(
+                expectedGeneration: 1, accountChanged: false,
+                resolveTarget: { $0.originalURL }, isStillNormal: { true },
+                makeFreshDocument: { _, url in w.makeFresh(url) })
+        }
+        w.currentAccount = accountB
+        w.files.writeExternally("原文\n", at: s.originalURL)
+        gate.release()
+        _ = try await task.value
+        XCTAssertFalse(s.canEdit, "打开后已能读出新身份，不能接回旧稿")
+        await w.files.clock.advance(by: 2100)
+        await w.backups.drain()
+        XCTAssertEqual(w.files.text(at: s.originalURL), "原文\n", "不能覆盖新账号的同名稿")
+        XCTAssertEqual(w.disk.drafts[s.id]?.text, "甲账号私稿")
+    }
+
+    // 重载前没有改动，打开新原件期间到达最后一笔输入。
+    func testR11AuditLateInputDuringCleanReload() async throws {
+        let w = CloudWorld(account: accountA)
+        let s = try await w.open("甲")
+        w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
+        let gate = w.files.suspendCoordination()
+        let task = try await gate.start {
+            await w.pool.reloadFrozenICloudSessions(
+                expectedGeneration: 1, accountChanged: false,
+                resolveTarget: { $0.originalURL }, isStillNormal: { true },
+                makeFreshDocument: { _, url in w.makeFresh(url) })
+        }
+        s.userEdited("迟到的编辑") {}
+        XCTAssertTrue(s.hasUnkeptChanges)
+        gate.release()
+        _ = try await task.value
+        await w.files.clock.advance(by: 1200)
+        await w.backups.drain()
+        XCTAssertEqual(s.currentText, "迟到的编辑")
+        XCTAssertEqual(w.disk.drafts[s.id]?.text, "迟到的编辑")
+        XCTAssertTrue(s.hasUnkeptChanges)
+    }
+
+    // 审计 03 补充：换号重载干净页期间到达迟到输入，须转只读断开保留输入和备份，绝不写进新账号。
+    func testLateInputDuringCleanReloadAcrossAccountSwitchDetachesAndKeepsInput() async throws {
+        let w = CloudWorld(account: accountA)
+        let s = try await w.open("甲")
+        w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
+        w.currentAccount = accountB
+        w.backupGeneration = UUID()
+        w.files.writeExternally("乙账号原文\n", at: s.originalURL)
+        let gate = w.files.suspendCoordination()
+        let task = try await gate.start {
+            await w.pool.reloadFrozenICloudSessions(
+                expectedGeneration: 1, accountChanged: true,
+                resolveTarget: { $0.originalURL }, isStillNormal: { true },
+                makeFreshDocument: { _, url in w.makeFresh(url) })
+        }
+        s.userEdited("换号前迟到的字") {}
+        gate.release()
+        let outcomes = try await task.value
+        XCTAssertEqual(outcomes[s.id], .detachedReadOnly)
+        XCTAssertTrue(s.isDetached)
+        XCTAssertFalse(s.canEdit)
+        XCTAssertEqual(s.currentText, "换号前迟到的字")
+        await w.files.clock.advance(by: 2100)
+        await w.backups.drain()
+        XCTAssertEqual(w.files.text(at: s.originalURL), "乙账号原文\n", "绝不可把旧账号迟到输入写入新账号")
+        XCTAssertEqual(w.disk.drafts[s.id]?.text, "换号前迟到的字")
+    }
+}
+
+@available(macOS 14, iOS 17, *)
+extension SessionFreezeTests {
+    func testR11AuditConflictSaveInterrupted() async throws {
+        let w = CloudWorld(account: accountA)
+        let s = try await w.open("甲")
+        s.applyExternalBatchReplacement("本机修改")
+        s.hasExternalConflict = true
+        let gate = w.files.suspendCoordination()
+        let work = try await gate.start {
+            await s.resolveConflictInQueue {
+                _ = await s.saveLocalConflictVersion(overwriting: SessionBackup.digest(Data("原文\n".utf8)))
+            }
+        }
+        w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
+        XCTAssertTrue(s.isFrozen)
+        gate.release()
+        try await work.value
+        XCTAssertTrue(s.isFrozen)
+        XCTAssertTrue(w.pool.frozenSessionIDs().contains(s.id))
+        let result = await w.pool.reloadFrozenICloudSessions(
+            expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL },
+            isStillNormal: { true }, makeFreshDocument: { _, url in w.makeFresh(url) })
+        XCTAssertNotNil(result[s.id])
+        XCTAssertTrue(s.canEdit || s.canStartConflictResolution)
+    }
+
+    func testR11AuditOldBackingDisableEditing() async throws {
+        let w = CloudWorld(account: accountA)
+        let s = try await w.open("甲")
+        s.applyExternalBatchReplacement("可编辑草稿")
+        let old = s.backing
+        w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
+        old.onEditingDisabledChanged?(true)
+        let result = await w.pool.reloadFrozenICloudSessions(
+            expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL },
+            isStillNormal: { true }, makeFreshDocument: { _, url in w.makeFresh(url) })
+        XCTAssertEqual(result[s.id], .resumedDirty)
+        old.onEditingDisabledChanged?(false)
+        XCTAssertTrue(s.canEdit)
+        await w.files.clock.advance(by: 2100)
+        XCTAssertEqual(w.files.text(at: s.originalURL), "可编辑草稿\n")
+    }
+
+    // 审计 12 补充：新底层文稿自身真实处于禁编状态时，安装后不可忽略其禁编。
+    func testFreshBackingEditingDisabledIsRespectedOnInstall() async throws {
+        let w = CloudWorld(account: accountA)
+        let s = try await w.open("甲")
+        s.applyExternalBatchReplacement("草稿")
+        w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
+        var installedFresh: MemoryDocument?
+        let result = await w.pool.reloadFrozenICloudSessions(
+            expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL },
+            isStillNormal: { true }, makeFreshDocument: { _, url in
+                let fresh = MemoryDocument(fileURL: url, files: w.files)
+                fresh.isEditingDisabled = true
+                installedFresh = fresh
+                return (fresh, w.files)
+            })
+        XCTAssertEqual(result[s.id], .resumedDirty)
+        XCTAssertFalse(s.canEdit, "新文稿自身处于禁编状态时不可误判为可编辑")
+        installedFresh?.isEditingDisabled = false
+        installedFresh?.onEditingDisabledChanged?(false)
+        XCTAssertTrue(s.canEdit)
+    }
+
+    func testR11AuditRefreezeDuringSecondDocument() async throws {
+        let w = CloudWorld(account: accountA)
+        let a = try await w.open("a")
+        let b = try await w.open("b")
+        a.applyExternalBatchReplacement("第一篇")
+        b.applyExternalBatchReplacement("第二篇")
+        w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [a.id, b.id])
+        let gate = w.files.suspendCoordination()
+        // 只把第二篇的读盘交给被挂起的协调器。
+        let other = MemoryFileSystem()
+        other.install("原文\n", at: a.originalURL)
+        let task = try await gate.start {
+            await w.pool.reloadFrozenICloudSessions(
+                expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL },
+                isStillNormal: { true }, makeFreshDocument: { session, url in
+                    if session === a { return (MemoryDocument(fileURL: url, files: other), other) }
+                    return w.makeFresh(url)
+                })
+        }
+        XCTAssertTrue(w.pool.isICloudFrozen)
+        await w.files.clock.advance(by: 2100)
+        w.pool.freezeICloudSessions(generation: 2, oldRoot: w.cloudRoot, activeTabSessionIDs: [a.id, b.id])
+        gate.release()
+        _ = try await task.value
+        XCTAssertTrue(a.isFrozen && b.isFrozen)
+        XCTAssertEqual(other.text(at: a.originalURL), "原文\n", "重载中断前不可提前恢复自动保存")
+    }
+
+    // 审计 11 补充：单篇暂时不可用（占位符下载超时）保留可重试的冻结会话与备份，但同批正常文稿先解除冻结可用。
+    func testTemporarilyUnavailableSessionLeavesNormalFrozenSessionsUsableAndRetryable() async throws {
+        let w = CloudWorld(account: accountA)
+        let ready = try await w.open("正常")
+        let timedOut = try await w.open("超时")
+        ready.applyExternalBatchReplacement("正常草稿")
+        timedOut.applyExternalBatchReplacement("超时草稿")
+        w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [ready.id, timedOut.id])
+        await w.backups.drain()
+
+        let first = await w.pool.reloadFrozenICloudSessions(
+            expectedGeneration: 1,
+            accountChanged: false,
+            resolveTargetResult: { $0 === timedOut ? .temporarilyUnavailable : .ready($0.originalURL) },
+            isStillNormal: { true },
+            makeFreshDocument: { _, url in w.makeFresh(url) }
+        )
+        XCTAssertEqual(first[ready.id], .resumedDirty)
+        XCTAssertEqual(first[timedOut.id], .temporarilyUnavailable)
+        XCTAssertFalse(w.pool.isICloudFrozen, "单篇暂时下载失败不应拖死其余正常文稿")
+        XCTAssertTrue(ready.canEdit)
+        XCTAssertTrue(timedOut.isFrozen)
+        XCTAssertFalse(timedOut.isDetached)
+        XCTAssertEqual(w.disk.drafts[timedOut.id]?.text, "超时草稿")
+
+        // 随后单篇重试恢复
+        let retry = await w.pool.reloadFrozenICloudSessions(
+            expectedGeneration: 1,
+            accountChanged: false,
+            resolveTargetResult: { .ready($0.originalURL) },
+            isStillNormal: { true },
+            makeFreshDocument: { _, url in w.makeFresh(url) }
+        )
+        XCTAssertEqual(retry[timedOut.id], .resumedDirty)
+        XCTAssertFalse(timedOut.isFrozen)
+        XCTAssertTrue(timedOut.canEdit)
+        XCTAssertEqual(timedOut.currentText, "超时草稿")
+    }
+}
+
+@available(macOS 14, iOS 17, *)
+extension SessionFreezeTests {
+    func testR11AuditBackupAfterConflictResolved() async throws {
+        let w = CloudWorld(account: accountA)
+        let s = try await w.open("甲")
+        let url = s.originalURL
+        s.applyExternalBatchReplacement("要留的稿")
+        w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
+        w.files.writeExternally("远端改过\n", at: url)
+        _ = await w.pool.reloadFrozenICloudSessions(
+            expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL },
+            isStillNormal: { true }, makeFreshDocument: { _, url in w.makeFresh(url) })
+        XCTAssertTrue(s.hasExternalConflict)
+        await s.resolveConflictInQueue {
+            _ = await s.saveLocalConflictVersion(overwriting: SessionBackup.digest(Data("远端改过\n".utf8)))
+        }
+        XCTAssertTrue(s.canEdit)
+        XCTAssertEqual(w.files.text(at: url), "要留的稿\n")
+        s.applyExternalBatchReplacement("解决后又输入")
+        await w.files.clock.advance(by: 1100)
+        await w.backups.drain()
+        let backup = try XCTUnwrap(w.disk.drafts[s.id])
+        XCTAssertEqual(backup.text, "解决后又输入")
+        XCTAssertEqual(backup.recovery(disk: Data("要留的稿\n".utf8)), .resume, "原件未再变动时备份须能恢复")
+    }
+}
+
+@available(macOS 14, iOS 17, *)
+extension SessionFreezeTests {
+    func testR11AuditAlreadySavedWithTrailingLines() async throws {
+        let w = CloudWorld(account: accountA)
+        let s = try await w.open("甲")
+        s.applyExternalBatchReplacement("存过的字\n\n")
+        w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
+        w.files.writeExternally("存过的字\n", at: s.originalURL)
+        let result = await w.pool.reloadFrozenICloudSessions(
+            expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL },
+            isStillNormal: { true }, makeFreshDocument: { _, url in w.makeFresh(url) })
+        XCTAssertEqual(result[s.id], .alreadySaved)
+        XCTAssertEqual(s.currentText, "存过的字\n\n")
+        XCTAssertFalse(s.hasUnsavedChanges)
+        XCTAssertFalse(s.needsAttentionBeforeLeaving)
+        let count = w.files.originalAttempts
+        _ = await s.flushSaveIfNeeded()
+        XCTAssertEqual(w.files.originalAttempts, count, "已确认保存的正文不能再写一次")
+    }
+
+    func testR11AuditR3FileIDControl() async throws {
+        let w = CloudWorld(account: accountA)
+        let s = try await w.open("甲")
+        s.applyExternalBatchReplacement("仅属于旧文件")
+        w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
+        await w.backups.drain()
+        let draft = try XCTUnwrap(w.disk.drafts[s.id])
+        let next = CloudWorld(account: accountA, files: w.files)
+        let origin = draft.origin
+        next.pool.backupOrigin = { _, url in
+            BackupOrigin(url: url, fileID: "另一文件", account: origin.account, generation: origin.generation)
+        }
+        let restored = try XCTUnwrap(next.pool.restore(draft, at: origin.url) {
+            DocumentSessionCore(id: draft.id, logicalPath: draft.logicalPath,
+                                document: MemoryDocument(fileURL: origin.url, files: w.files),
+                                files: w.files, clock: w.files.clock)
+        })
+        await restored.waitForOpening()
+        XCTAssertTrue(restored.isDetached)
+        XCTAssertEqual(restored.currentText, "仅属于旧文件")
+        XCTAssertFalse(restored.canEdit)
     }
 }

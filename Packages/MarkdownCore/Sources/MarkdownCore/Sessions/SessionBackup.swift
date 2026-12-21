@@ -22,7 +22,7 @@ public struct BackupOrigin: Codable, Sendable {
     }
 
     func sameLocation(_ other: Self?) -> Bool {
-        guard let other, url == other.url, generation == other.generation else { return false }
+        guard let other, PathIdentity.equalsDiskURL(url, other.url, caseSensitive: true), generation == other.generation else { return false }
         if generation == nil { return account == nil && other.account == nil }
         guard let account, !account.isEmpty, let current = other.account, !current.isEmpty else { return false }
         return SyncAccountIdentity.isSame(account, current)

@@ -37,6 +37,7 @@ public protocol SessionFileSystem {
     @available(macOS 14, iOS 17, *)
     func writeCopy(_ data: Data, in folder: URL, base: String, ext: String, createDirectory: Bool, guarding targetGuard: ConflictTarget?) async throws -> String
     func move(from source: URL, to target: URL) async throws
+    func move(from source: URL, to target: URL, isCurrent: @escaping @Sendable () -> Bool) async throws
     func sameFile(_ lhs: URL, _ rhs: URL) -> Bool
     func isSameOrDescendant(_ candidate: URL, of ancestor: URL) -> Bool
     func fileExists(at url: URL) -> Bool
@@ -47,6 +48,10 @@ public protocol SessionFileSystem {
 }
 
 public extension SessionFileSystem {
+    func move(from source: URL, to target: URL, isCurrent: @escaping @Sendable () -> Bool) async throws {
+        guard isCurrent() else { throw CancellationError() }
+        try await move(from: source, to: target)
+    }
     func isPlaceholder(at url: URL) -> Bool { false }
     func isParentAccessible(for url: URL) -> Bool { true }
     func isCloudUnavailable(at url: URL) -> Bool { false }

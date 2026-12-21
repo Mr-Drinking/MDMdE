@@ -58,6 +58,22 @@ public struct DocumentSaveSnapshot: Sendable {
         )
     }
 
+    /// 已确认磁盘内容与编辑器正文按写出规则一致（如仅差 Markdown 尾空行）时，同时记下编辑器原文和磁盘版本及指纹。
+    public static func alreadySaved(
+        editorText: String,
+        diskText: String,
+        fingerprint: Data?,
+        revision: Int? = nil
+    ) -> DocumentSaveSnapshot {
+        DocumentSaveSnapshot(
+            editorText: editorText,
+            diskText: diskText,
+            revision: revision,
+            writeID: nil,
+            loadedFingerprint: fingerprint
+        )
+    }
+
     /// 比较原文用同一套字节规则。Swift 的字符串相等还包括规范等价但编码不同的写法。
     public static func sameText(_ lhs: String, _ rhs: String) -> Bool {
         lhs.utf8.elementsEqual(rhs.utf8)

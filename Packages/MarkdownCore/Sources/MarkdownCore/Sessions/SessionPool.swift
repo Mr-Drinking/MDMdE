@@ -251,8 +251,11 @@ open class SessionPool<Session: DocumentSessionCore> {
             reuse(existing)
             return existing
         }
-        // 同名槽位仍被另一份活会话占用时不能复用或覆盖；已断开/外移的会话已解绑槽位。
+        // 同名槽位仍被另一份活会话或尚未重载完成的冻结会话占用时不能复用或覆盖；已断开/外移的会话已解绑槽位。
         if sessionIDByPath[Self.pathKey(path)] != nil { return nil }
+        if sessions.values.contains(where: { !$0.isClosed && $0.isFrozen && Self.pathKey($0.logicalPath) == Self.pathKey(path) }) {
+            return nil
+        }
         let created = create()
         guard sessions[created.id] == nil, created.logicalPath == path else { return nil }
         register(created, path: path)
@@ -539,6 +542,26 @@ open class SessionPool<Session: DocumentSessionCore> {
         isStillNormal: @escaping () -> Bool,
         makeFreshDocument: ((Session, URL) -> (document: any SessionDocument, files: any SessionFileSystem))? = nil
     ) async -> [SessionID: DocumentSessionCore.ReloadFrozenOutcome] {
+        await reloadFrozenICloudSessions(
+            expectedGeneration: expectedGeneration,
+            accountChanged: accountChanged,
+            resolveTargetResult: { session in
+                resolveTarget(session).map(DocumentSessionCore.FrozenReloadTarget.ready) ?? .confirmedMissing
+            },
+            isStillNormal: isStillNormal,
+            makeFreshDocument: makeFreshDocument
+        )
+    }
+
+    /// 带详细目标状态（就位 / 确认缺失 / 暂时不可用 / 过期）的整批重载：先逐篇核对并保持关写，全部通过后再统一放行。
+    @discardableResult
+    public func reloadFrozenICloudSessions(
+        expectedGeneration: UInt64,
+        accountChanged: Bool,
+        resolveTargetResult: @escaping (Session) -> DocumentSessionCore.FrozenReloadTarget,
+        isStillNormal: @escaping () -> Bool,
+        makeFreshDocument: ((Session, URL) -> (document: any SessionDocument, files: any SessionFileSystem))? = nil
+    ) async -> [SessionID: DocumentSessionCore.ReloadFrozenOutcome] {
         if let active = activeFrozenReload, active.generation == expectedGeneration {
             return await active.task.value
         }
@@ -547,7 +570,7 @@ open class SessionPool<Session: DocumentSessionCore> {
             return await self.performReloadFrozenICloudSessions(
                 expectedGeneration: expectedGeneration,
                 accountChanged: accountChanged,
-                resolveTarget: resolveTarget,
+                resolveTargetResult: resolveTargetResult,
                 isStillNormal: isStillNormal,
                 makeFreshDocument: makeFreshDocument
             )
@@ -563,34 +586,79 @@ open class SessionPool<Session: DocumentSessionCore> {
     private func performReloadFrozenICloudSessions(
         expectedGeneration: UInt64,
         accountChanged: Bool,
-        resolveTarget: (Session) -> URL?,
+        resolveTargetResult: (Session) -> DocumentSessionCore.FrozenReloadTarget,
         isStillNormal: @escaping () -> Bool,
         makeFreshDocument: ((Session, URL) -> (document: any SessionDocument, files: any SessionFileSystem))?
     ) async -> [SessionID: DocumentSessionCore.ReloadFrozenOutcome] {
         let frozenSessions = sessions.values
             .filter { !$0.isClosed && $0.isFrozen && $0.frozenGeneration == expectedGeneration }
             .sorted { $0.logicalPath < $1.logicalPath }
-        var outcomes: [SessionID: DocumentSessionCore.ReloadFrozenOutcome] = [:]
+        let stillNormal: () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return isStillNormal() && self.freezeGeneration == expectedGeneration
+        }
+
+        // 阶段 1：逐篇打开并核对，写盘权限与自动保存暂不放行，防止后续篇目中途异常导致前面已写盘。
+        var preparedOutcomes: [SessionID: DocumentSessionCore.ReloadFrozenOutcome] = [:]
+        var batchAborted = false
         for session in frozenSessions {
-            guard isStillNormal(), freezeGeneration == expectedGeneration else {
-                outcomes[session.id] = .stayedFrozen
-                continue
+            guard stillNormal() else {
+                batchAborted = true
+                preparedOutcomes[session.id] = .stayedFrozen
+                break
             }
-            let targetURL = resolveTarget(session)
-            let currentOrigin = targetURL.flatMap { backupOrigin?(session.logicalPath, $0) }
-            let outcome = await session.unfreezeAndReload(
+            let target = resolveTargetResult(session)
+            let outcome = await session.prepareUnfreezeAndReload(
                 expectedGeneration: expectedGeneration,
-                targetURL: targetURL,
-                currentOrigin: currentOrigin,
-                accountChanged: accountChanged,
-                isStillNormal: { [weak self] in
-                    guard let self else { return false }
-                    return isStillNormal() && self.freezeGeneration == expectedGeneration
+                target: target,
+                sampleCurrentOrigin: { [weak self] url in
+                    self?.backupOrigin?(session.logicalPath, url)
                 },
+                accountChanged: accountChanged,
+                isStillNormal: stillNormal,
                 makeFreshDocument: makeFreshDocument.map { factory in
                     { url in factory(session, url) }
                 }
             )
+            preparedOutcomes[session.id] = outcome
+            if outcome == .stayedFrozen {
+                batchAborted = true
+                break
+            }
+        }
+
+        // 阶段 2：若整批途中 iCloud 再次异常或身份不明，全部作废并保持冻结；否则统一放行。
+        guard !batchAborted, stillNormal() else {
+            var abortedOutcomes: [SessionID: DocumentSessionCore.ReloadFrozenOutcome] = [:]
+            for session in frozenSessions {
+                await session.abortStagedReload(expectedGeneration: expectedGeneration)
+                abortedOutcomes[session.id] = preparedOutcomes[session.id] == .skipped ? .skipped : .stayedFrozen
+            }
+            return abortedOutcomes
+        }
+
+        var outcomes: [SessionID: DocumentSessionCore.ReloadFrozenOutcome] = [:]
+        var commitAborted = false
+        for session in frozenSessions {
+            let prepared = preparedOutcomes[session.id] ?? .stayedFrozen
+            switch prepared {
+            case .temporarilyUnavailable, .skipped:
+                outcomes[session.id] = prepared
+                continue
+            case .stayedFrozen:
+                commitAborted = true
+                outcomes[session.id] = .stayedFrozen
+                continue
+            default:
+                break
+            }
+            if commitAborted || !stillNormal() {
+                await session.abortStagedReload(expectedGeneration: expectedGeneration)
+                outcomes[session.id] = .stayedFrozen
+                commitAborted = true
+                continue
+            }
+            let outcome = await session.commitStagedReload(expectedGeneration: expectedGeneration, isStillNormal: stillNormal) ?? .stayedFrozen
             outcomes[session.id] = outcome
             switch outcome {
             case .resumedDirty, .alreadySaved, .reloadedClean, .enteredConflict:
@@ -608,11 +676,19 @@ open class SessionPool<Session: DocumentSessionCore> {
                 closedSessionRevision += 1
             case .cleanOriginalMissing:
                 removeClosedSession(session)
-            case .stayedFrozen, .skipped:
+            case .stayedFrozen:
+                commitAborted = true
+            case .temporarilyUnavailable, .skipped:
                 break
             }
         }
-        if isStillNormal(), freezeGeneration == expectedGeneration, !hasFrozenSessions {
+
+        // 只要整批期间 iCloud 保持正常（即使单篇因占位符下载超时留作 .temporarilyUnavailable），解除整池冻结以免阻塞其余正常文稿。
+        let onlyTemporarilyUnavailableRemain = !commitAborted && frozenSessions.allSatisfy { session in
+            guard !session.isClosed && session.isFrozen else { return true }
+            return outcomes[session.id] == .temporarilyUnavailable
+        }
+        if stillNormal(), !hasFrozenSessions || onlyTemporarilyUnavailableRemain {
             isICloudFrozen = false
             frozenICloudRoot = nil
         }

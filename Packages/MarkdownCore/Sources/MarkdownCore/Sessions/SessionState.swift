@@ -66,12 +66,19 @@ extension DocumentSessionCore {
             }
         }
 
-        /// 连接中可以进入或解决冲突、进入冻结；冻结可推进到更新代次，或核对后恢复、进冲突或永久断开。
+        /// 连接中可以进入或解决冲突、进入冻结；冻结可推进到更新代次或永久断开，仅重载核对通过时允许显式退出冻结。
         /// 永久断开后只可关闭，晚到的通知不能接回原件。
-        mutating func changeConnection(to next: Connection) -> Bool {
+        mutating func changeConnection(to next: Connection, allowingExitFromFrozen: Bool = false) -> Bool {
             guard exit == nil, detachment == nil, connection != next else { return false }
-            if case (.frozen(let oldGen), .frozen(let newGen)) = (connection, next), newGen <= oldGen {
-                return false
+            if case .frozen(let oldGen) = connection {
+                switch next {
+                case .detached:
+                    break
+                case .frozen(let newGen):
+                    guard newGen > oldGen else { return false }
+                case .attached, .conflict:
+                    guard allowingExitFromFrozen else { return false }
+                }
             }
             connection = next
             return true

@@ -200,6 +200,8 @@ extension WindowModel {
         if let item = fileClipboard, isICloud(item.path) { clearFileClipboard() }
         if let p = pendingConflictReload?.path, isICloud(p) { pendingConflictReload = nil }
         if let p = pendingUTF8Convert?.path, isICloud(p) { pendingUTF8Convert = nil }
+        if fileImporterRequest?.targetsICloud == true { fileImporterRequest = nil }
+        if createItemRequest?.targetsICloud == true { createItemRequest = nil }
         if case .movePicker(let req) = activeSheet, req.paths.contains(where: isICloud) { activeSheet = nil }
         if case .movePicker(let req) = pendingActiveSheet, req.paths.contains(where: isICloud) { pendingActiveSheet = nil }
     }

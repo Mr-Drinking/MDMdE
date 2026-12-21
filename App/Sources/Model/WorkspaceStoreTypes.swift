@@ -289,18 +289,25 @@ nonisolated final class ICloudImportFence: Sendable {
     }
 }
 
-nonisolated struct ICloudImportPermit: Sendable {
+nonisolated struct ICloudImportPermit: Equatable, Sendable {
     let fence: ICloudImportFence
     let generation: UUID
     let root: URL
     let rootIdentity: ImportDiskIdentity
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.fence === rhs.fence
+            && lhs.generation == rhs.generation
+            && lhs.root == rhs.root
+            && lhs.rootIdentity == rhs.rootIdentity
+    }
 
     var isCurrent: Bool {
         ImportDiskIdentity(at: root) == rootIdentity && fence.generation == generation
     }
 }
 
-nonisolated struct ImportDestinationSnapshot: Sendable {
+nonisolated struct ImportDestinationSnapshot: Equatable, Sendable {
     let destination: CreateItemDestination
     let folder: URL
     let folderIdentity: ImportDiskIdentity?

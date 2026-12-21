@@ -186,6 +186,16 @@ struct CreateItemRequest: Identifiable, Equatable {
     let defaultName: String
     /// 由文件面板「＋」触发时在命名弹窗里提示长按文件夹可用「在此处…」。
     var showsLongPressHint: Bool = false
+    /// 指向 iCloud 目录时在发起命名框时绑定的云端许可，冻结或换号后作废，不能重签给新账号。
+    var cloudPermit: ICloudImportPermit? = nil
+
+    var targetsICloud: Bool {
+        switch destination {
+        case .iCloudDocumentsRoot, .iCloudBuiltIn: true
+        case .folder(let path): WorkspacePath.isICloudContainerPath(path)
+        case .appDocumentsRoot, .builtIn: false
+        }
+    }
 }
 
 struct PendingMissingLink: Identifiable, Equatable {
@@ -270,17 +280,30 @@ enum FileImporterRequest: Identifiable, Equatable {
     case externalFolder(reauthWorkspaceID: UUID?)
     /// 单文件导入并打开，已在工作区中的直接打开
     case importDocument
-    /// 导入文件（拷进目标位置，可多选）
-    case importFiles(destination: CreateItemDestination)
-    /// 导入文件夹（整个拷进目标位置）
-    case importFolder(destination: CreateItemDestination)
+    /// 导入文件（拷进目标位置，可多选）；云端目标在发起选择时即绑定目的地许可。
+    case importFiles(destination: CreateItemDestination, targetSnapshot: ImportDestinationSnapshot? = nil)
+    /// 导入文件夹（整个拷进目标位置）；云端目标在发起选择时即绑定目的地许可。
+    case importFolder(destination: CreateItemDestination, targetSnapshot: ImportDestinationSnapshot? = nil)
 
     var id: String {
         switch self {
         case .externalFolder(let w): return "folder:\(w?.uuidString ?? "new")"
         case .importDocument: return "import-document"
-        case .importFiles(let d): return "import-files:\(d)"
-        case .importFolder(let d): return "import-folder:\(d)"
+        case .importFiles(let d, let snap): return "import-files:\(d):\(snap?.cloud?.generation.uuidString ?? "local")"
+        case .importFolder(let d, let snap): return "import-folder:\(d):\(snap?.cloud?.generation.uuidString ?? "local")"
+        }
+    }
+
+    var targetsICloud: Bool {
+        switch self {
+        case .externalFolder, .importDocument:
+            return false
+        case .importFiles(let d, _), .importFolder(let d, _):
+            switch d {
+            case .iCloudDocumentsRoot, .iCloudBuiltIn: return true
+            case .folder(let path): return WorkspacePath.isICloudContainerPath(path)
+            case .appDocumentsRoot, .builtIn: return false
+            }
         }
     }
 

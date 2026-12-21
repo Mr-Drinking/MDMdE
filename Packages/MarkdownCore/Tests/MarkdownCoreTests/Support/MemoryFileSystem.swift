@@ -90,9 +90,16 @@ final class MemoryFileSystem: SessionFileSystem {
     }
 
     private struct Entry {
+        let url: URL
         let data: Data
         let date: Date
         let placeholder: Bool
+    }
+
+    struct WriteEvent: Equatable {
+        let url: URL
+        let text: String
+        let writerID: Int?
     }
 
     /// 同一地址上谁写了什么、会话读进了什么，按发生先后记。随机序列据此检查会话有没有盖掉没读到的外部修改。
@@ -105,6 +112,7 @@ final class MemoryFileSystem: SessionFileSystem {
     let clock: ManualSessionClock
     private let caseSensitive: Bool
     private var entries: [String: Entry] = [:]
+    private(set) var writeLog: [WriteEvent] = []
     private var barrier: CoordinationBarrier?
     private var holding = false
     private var held: [CheckedContinuation<Void, Never>] = []
@@ -172,7 +180,7 @@ final class MemoryFileSystem: SessionFileSystem {
     /// 模拟保留原修改时间（同时间戳）的外部改写，不主动发通知。
     func writeExternallyPreservingTimestamp(_ text: String, at url: URL) {
         let existingDate = entries[key(url)]?.date ?? Date(timeIntervalSince1970: Double(revision))
-        entries[key(url)] = Entry(data: Data(text.utf8), date: existingDate, placeholder: false)
+        entries[key(url)] = Entry(url: url, data: Data(text.utf8), date: existingDate, placeholder: false)
         histories[key(url), default: []].append(.external(text))
     }
 
@@ -189,6 +197,10 @@ final class MemoryFileSystem: SessionFileSystem {
     func sameFile(_ lhs: URL, _ rhs: URL) -> Bool { key(lhs) == key(rhs) }
     func isSameOrDescendant(_ candidate: URL, of ancestor: URL) -> Bool {
         sameFile(candidate, ancestor) || key(candidate).hasPrefix(key(ancestor) + "/")
+    }
+
+    func allURLs(under ancestor: URL) -> [URL] {
+        entries.values.map(\.url).filter { isSameOrDescendant($0, of: ancestor) }
     }
 
     var inaccessibleParentURLs: Set<URL> = []
@@ -239,7 +251,7 @@ final class MemoryFileSystem: SessionFileSystem {
 
     private func commit(_ data: Data, at url: URL, placeholder: Bool = false) {
         revision += 1
-        entries[key(url)] = Entry(data: data, date: Date(timeIntervalSince1970: Double(revision)), placeholder: placeholder)
+        entries[key(url)] = Entry(url: url, data: data, date: Date(timeIntervalSince1970: Double(revision)), placeholder: placeholder)
     }
 
     private func checkWrite(_ data: Data, at url: URL) throws {
@@ -251,7 +263,7 @@ final class MemoryFileSystem: SessionFileSystem {
         }
     }
 
-    func replace(_ data: Data, at url: URL, expecting fingerprint: Data? = nil, canWrite: () -> Bool = { true }) async throws {
+    func replace(_ data: Data, at url: URL, expecting fingerprint: Data? = nil, writerID: Int? = nil, canWrite: () -> Bool = { true }) async throws {
         originalAttempts += 1
         startWrite()
         defer { activeWrites -= 1 }
@@ -264,7 +276,9 @@ final class MemoryFileSystem: SessionFileSystem {
         guard !Task.isCancelled, canWrite() else { throw Failure.permissionDenied }
         try checkWrite(data, at: url)
         commit(data, at: url)
-        histories[key(url), default: []].append(.session(String(decoding: data, as: UTF8.self)))
+        let written = String(decoding: data, as: UTF8.self)
+        writeLog.append(WriteEvent(url: url, text: written, writerID: writerID))
+        histories[key(url), default: []].append(.session(written))
         for observer in changeObservers { observer(url) }
     }
 
@@ -305,7 +319,7 @@ final class MemoryFileSystem: SessionFileSystem {
         guard let item = entries[key(source)] else { throw Failure.missing }
         guard sameFile(source, target) || !fileExists(at: target) else { throw Failure.exists }
         entries.removeValue(forKey: key(source))
-        entries[key(target)] = item
+        entries[key(target)] = Entry(url: target, data: item.data, date: item.date, placeholder: item.placeholder)
         for observer in moveObservers { observer(source, target) }
     }
 }

@@ -221,4 +221,93 @@ final class ICloudFreezeStateTests: XCTestCase {
         XCTAssertFalse(m.isFrozen)
         XCTAssertTrue(m.isUsable)
     }
+
+    // 审计 01：未配置时的空探测待命与用户显式关闭分开；自动开启后正常响应身份消失、换号与 KVS 先到，显式关闭永不自动开启。
+    func testUnconfiguredStandbyAutoEnablesAndFreezesOnSwitchWhileExplicitDisableStaysOff() {
+        var standby = ICloudFreezeMachine()
+        _ = standby.apply(.unconfiguredStandby)
+        XCTAssertTrue(standby.isUnconfiguredStandby)
+        XCTAssertFalse(standby.isUserDisabled)
+        XCTAssertFalse(standby.isFrozen)
+        XCTAssertFalse(standby.isUsable)
+
+        // 待命期忽略不可用与连接中，直到自动探测发现云端文稿并连接
+        XCTAssertTrue(standby.apply(.unavailable(.notSignedIn), hasFrozenItems: false).ignored)
+        let autoEnabled = standby.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: false)
+        XCTAssertTrue(autoEnabled.didBecomeUsable)
+        XCTAssertFalse(standby.isUnconfiguredStandby)
+        XCTAssertTrue(standby.isUsable)
+        XCTAssertEqual(standby.confirmedAccount, accountA)
+
+        // 自动开启后收到身份消失与换号均正常冻结
+        let unreadable = standby.apply(.identityChanged(currentAccount: nil), hasFrozenItems: true)
+        XCTAssertTrue(unreadable.shouldFreezeNow)
+        XCTAssertTrue(standby.isFrozen)
+        XCTAssertEqual(standby.confirmedAccount, accountA)
+
+        // 自动开启后 KVS 先到同样冻结
+        var standbyKVS = ICloudFreezeMachine()
+        _ = standbyKVS.apply(.unconfiguredStandby)
+        _ = standbyKVS.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: false)
+        let kvsFroze = standbyKVS.apply(.kvsAccountChanged(currentAccount: accountA), hasFrozenItems: true)
+        XCTAssertTrue(kvsFroze.shouldFreezeNow)
+        XCTAssertTrue(kvsFroze.accountOrContainerChanged)
+        XCTAssertTrue(standbyKVS.isFrozen)
+
+        // 显式关闭的机器收到 .connected 仍保持关闭，绝不自动开启
+        var explicitOff = ICloudFreezeMachine(initiallyDisabledByUser: true)
+        let stillOff = explicitOff.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: false)
+        XCTAssertTrue(stillOff.ignored)
+        XCTAssertTrue(explicitOff.isUserDisabled)
+        XCTAssertFalse(explicitOff.isUsable)
+    }
+
+    // 审计 07：同一轮换号的 KVS 晚到（已连接且已手动重载后）去重一次；归属不确定（nil）、再次 KVS 或真正 B→C 绝不吞掉。
+    func testLateKVSAfterConnectAndReloadDeduplicatesOnceWithoutSwallowingUncertainOrThirdAccount() {
+        // 情形 1：Identity 先到 → 连接 B → 完成重载 → 同一轮 KVS 晚到且实时身份确认为 B：去重不冻结
+        var m = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
+        let f1 = m.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
+        XCTAssertTrue(f1.shouldFreezeNow)
+        let gen1 = m.freezeGeneration
+        let conn = m.apply(.connected(account: accountB, containerPath: containerB), hasFrozenItems: true)
+        XCTAssertTrue(conn.didRecoverAwaitingReload)
+        let ticket = m.beginReload()
+        XCTAssertNotNil(ticket)
+        XCTAssertTrue(m.finishReload(ticket: ticket!))
+        XCTAssertTrue(m.isUsable)
+
+        let lateKVS = m.apply(.kvsAccountChanged(currentAccount: accountB), hasFrozenItems: true)
+        XCTAssertTrue(lateKVS.ignored)
+        XCTAssertFalse(lateKVS.shouldFreezeNow)
+        XCTAssertFalse(lateKVS.accountOrContainerChanged)
+        XCTAssertEqual(m.freezeGeneration, gen1)
+        XCTAssertTrue(m.isUsable)
+
+        // 已经消耗掉一次去重后，再收到 KVS 必须正常冻结（不能吞掉后续切号）
+        let secondKVS = m.apply(.kvsAccountChanged(currentAccount: accountB), hasFrozenItems: true)
+        XCTAssertTrue(secondKVS.shouldFreezeNow)
+        XCTAssertGreaterThan(m.freezeGeneration, gen1)
+        XCTAssertTrue(m.isFrozen)
+
+        // 情形 2：归属不确定（currentAccount == nil）时绝不吞信号，先冻结保安全
+        var mNil = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
+        _ = mNil.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
+        _ = mNil.apply(.connected(account: accountB, containerPath: containerB), hasFrozenItems: true)
+        _ = mNil.finishReload(ticket: mNil.beginReload()!)
+        let uncertain = mNil.apply(.kvsAccountChanged(currentAccount: nil), hasFrozenItems: true)
+        XCTAssertTrue(uncertain.shouldFreezeNow)
+        XCTAssertFalse(uncertain.ignored)
+        XCTAssertTrue(mNil.isFrozen)
+
+        // 情形 3：B→C 真正再次换号（KVS 读到 C），绝不吞掉
+        var mC = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
+        _ = mC.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
+        _ = mC.apply(.connected(account: accountB, containerPath: containerB), hasFrozenItems: true)
+        _ = mC.finishReload(ticket: mC.beginReload()!)
+        let switchC = mC.apply(.kvsAccountChanged(currentAccount: accountC), hasFrozenItems: true)
+        XCTAssertTrue(switchC.shouldFreezeNow)
+        XCTAssertTrue(switchC.accountOrContainerChanged)
+        XCTAssertEqual(mC.confirmedAccount, accountC)
+        XCTAssertTrue(mC.isFrozen)
+    }
 }

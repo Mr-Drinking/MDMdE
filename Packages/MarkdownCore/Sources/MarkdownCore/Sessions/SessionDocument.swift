@@ -59,6 +59,7 @@ public protocol SessionDocument: SessionFileEvents {
     var isWriteLockedPermanently: Bool { get }
     var hasEditDeferredByPause: Bool { get }
     var hasUnsavedChanges: Bool { get }
+    var isEditingDisabled: Bool { get }
     var isOriginalClosed: Bool { get }
     var inConflict: Bool { get }
     var hasConflictVersions: Bool { get }
@@ -78,9 +79,14 @@ public protocol SessionDocument: SessionFileEvents {
     func clearChanges()
     func decode(_ data: Data) -> DecodedDocumentText
     func acceptDiskContents(_ decoded: DecodedDocumentText)
+    func recordSavedSnapshot(_ snapshot: DocumentSaveSnapshot, legacyEncodingName: String?)
     func recordDiskFingerprint(_ fingerprint: Data?)
     func openOriginal() async -> Bool
     func saveOriginal(overwriting fingerprint: Data) async -> SessionSaveResult
     func revertOriginal() async -> Bool
     func closeOriginal() async -> Bool
+}
+
+public extension SessionDocument {
+    var isEditingDisabled: Bool { false }
 }

@@ -218,7 +218,12 @@ extension WorkspaceStore {
     }
 
     @concurrent
-    static func coordinatedCreateFile(_ data: Data, to url: URL) async throws {
+    static func coordinatedCreateFile(
+        _ data: Data,
+        to url: URL,
+        isCurrent: @Sendable () -> Bool = { true }
+    ) async throws {
+        guard isCurrent() else { throw CancellationError() }
         let parentURL = url.deletingLastPathComponent()
         let name = url.lastPathComponent
         guard conflictingEntryName(in: parentURL, matching: name) == nil,
@@ -228,6 +233,10 @@ extension WorkspaceStore {
         var writeError: Error?
         // 协调父目录而非目标文件自身，严格序列化跨进程不同大小写的并发创建
         NSFileCoordinator().coordinate(writingItemAt: parentURL, options: .forMerging, error: &coordError) { coordinatedParent in
+            guard isCurrent() else {
+                writeError = CancellationError()
+                return
+            }
             if uncoordinatedConflictingEntryName(in: coordinatedParent, matching: name) != nil {
                 writeError = CocoaError(.fileWriteFileExists)
                 return
@@ -245,15 +254,18 @@ extension WorkspaceStore {
     @concurrent
     static func coordinatedRenameItem(
         from srcURL: URL,
-        to dstURL: URL
+        to dstURL: URL,
+        isCurrent: @Sendable () -> Bool = { true }
     ) async throws {
+        guard isCurrent() else { throw CancellationError() }
         let isCaseOnly = FileNameCollisionRules.isCaseOnlyChange(
             from: srcURL.lastPathComponent,
             to: dstURL.lastPathComponent
         )
         do {
-            try coordinatedMoveItemSync(from: srcURL, to: dstURL, isCaseOnlyRename: isCaseOnly)
+            try coordinatedMoveItemSync(from: srcURL, to: dstURL, isCaseOnlyRename: isCaseOnly, isCurrent: isCurrent)
         } catch {
+            guard isCurrent() else { throw CancellationError() }
             let srcName = srcURL.lastPathComponent
             let dstName = dstURL.lastPathComponent
             let parent = srcURL.deletingLastPathComponent()
@@ -270,11 +282,13 @@ extension WorkspaceStore {
                 ext: ""
             )
             let tempURL = parent.appending(path: tempName)
-            try coordinatedMoveItemSync(from: srcURL, to: tempURL)
+            try coordinatedMoveItemSync(from: srcURL, to: tempURL, isCurrent: isCurrent)
             do {
-                try coordinatedMoveItemSync(from: tempURL, to: dstURL)
+                try coordinatedMoveItemSync(from: tempURL, to: dstURL, isCurrent: isCurrent)
             } catch {
-                try? coordinatedMoveItemSync(from: tempURL, to: srcURL)
+                if isCurrent() {
+                    try? coordinatedMoveItemSync(from: tempURL, to: srcURL, isCurrent: isCurrent)
+                }
                 throw error
             }
         }
@@ -302,15 +316,21 @@ extension WorkspaceStore {
     }
 
     @concurrent
-    static func coordinatedMoveItem(from srcURL: URL, to dstURL: URL) async throws {
-        try coordinatedMoveItemSync(from: srcURL, to: dstURL)
+    static func coordinatedMoveItem(
+        from srcURL: URL,
+        to dstURL: URL,
+        isCurrent: @Sendable () -> Bool = { true }
+    ) async throws {
+        try coordinatedMoveItemSync(from: srcURL, to: dstURL, isCurrent: isCurrent)
     }
 
     nonisolated static func coordinatedMoveItemSync(
         from srcURL: URL,
         to dstURL: URL,
-        isCaseOnlyRename: Bool = false
+        isCaseOnlyRename: Bool = false,
+        isCurrent: @Sendable () -> Bool = { true }
     ) throws {
+        guard isCurrent() else { throw CancellationError() }
         let access = SecurityScopedFileAccess(srcURL)
         defer { withExtendedLifetime(access) {} }
         let fm = FileManager.default
@@ -319,10 +339,12 @@ extension WorkspaceStore {
         let dstIsUbiquitous = fm.isUbiquitousItem(at: dstParent)
         // 跨本地 ↔ iCloud 移动优先使用 Apple 推荐的 setUbiquitous（内部自带文件协调，不得包在外层协调块内）
         if !srcIsUbiquitous, dstIsUbiquitous {
+            guard isCurrent() else { throw CancellationError() }
             try fm.setUbiquitous(true, itemAt: srcURL, destinationURL: dstURL)
             return
         }
         if srcIsUbiquitous, !dstIsUbiquitous {
+            guard isCurrent() else { throw CancellationError() }
             try fm.setUbiquitous(false, itemAt: srcURL, destinationURL: dstURL)
             return
         }
@@ -338,6 +360,10 @@ extension WorkspaceStore {
             options: dstOptions,
             error: &coordError
         ) { coordSrc, coordDst in
+            guard isCurrent() else {
+                moveError = CancellationError()
+                return
+            }
             do {
                 try fm.moveItem(at: coordSrc, to: coordDst)
                 coordinator.item(at: coordSrc, didMoveTo: coordDst)
@@ -350,20 +376,31 @@ extension WorkspaceStore {
 
     /// 文件树拷贝前已等会话保存完毕，读取来源时不要再同步请求保存。外部导入仍用默认协调选项。
     @concurrent
-    static func copySavedItem(from source: URL, to destination: URL) async throws {
-        try coordinatedCopyItemSync(from: source, to: destination, readingOptions: .withoutChanges)
+    static func copySavedItem(
+        from source: URL,
+        to destination: URL,
+        isCurrent: @Sendable () -> Bool = { true }
+    ) async throws {
+        try coordinatedCopyItemSync(from: source, to: destination, readingOptions: .withoutChanges, isCurrent: isCurrent)
     }
 
     @concurrent
     static func coordinatedCopyItem(
-        from srcURL: URL, to dstURL: URL, readingOptions: NSFileCoordinator.ReadingOptions = []
+        from srcURL: URL,
+        to dstURL: URL,
+        readingOptions: NSFileCoordinator.ReadingOptions = [],
+        isCurrent: @Sendable () -> Bool = { true }
     ) async throws {
-        try coordinatedCopyItemSync(from: srcURL, to: dstURL, readingOptions: readingOptions)
+        try coordinatedCopyItemSync(from: srcURL, to: dstURL, readingOptions: readingOptions, isCurrent: isCurrent)
     }
 
     nonisolated static func coordinatedCopyItemSync(
-        from srcURL: URL, to dstURL: URL, readingOptions: NSFileCoordinator.ReadingOptions = []
+        from srcURL: URL,
+        to dstURL: URL,
+        readingOptions: NSFileCoordinator.ReadingOptions = [],
+        isCurrent: @Sendable () -> Bool = { true }
     ) throws {
+        guard isCurrent() else { throw CancellationError() }
         let access = SecurityScopedFileAccess(srcURL)
         defer { withExtendedLifetime(access) {} }
         var coordError: NSError?
@@ -375,6 +412,10 @@ extension WorkspaceStore {
             options: .forReplacing,
             error: &coordError
         ) { coordSrc, coordDst in
+            guard isCurrent() else {
+                copyError = CancellationError()
+                return
+            }
             do {
                 try FileManager.default.copyItem(at: coordSrc, to: coordDst)
             } catch {

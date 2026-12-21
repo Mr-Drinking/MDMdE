@@ -290,11 +290,13 @@ final class WorkspaceStore {
 
     private func refreshFileIndex() async {
         defer { scanTask = nil }
-        // 若扫描时又发生文件操作，等待新的扫描结果；旧快照会把已删除、改名的路径写回索引。
+        // 若扫描时又发生文件操作、冻结或容器代次变更，作废旧快照重扫；旧快照不能把冻结前的 iCloud 项写回实时索引。
         repeat {
             needsScan = false
+            let scanCloudFrozen = isICloudFrozen
+            let scanCloudGeneration = iCloudImportFence.generation
             // iCloud 容器顶级列举在后台执行，避免主线程同步调 NSFileCoordinator 阻塞或死锁；冻结期间不扫描 iCloud 容器
-            let iCloudDocs = isICloudFrozen ? nil : iCloudDocumentsDirectoryURL
+            let iCloudDocs = scanCloudFrozen ? nil : iCloudDocumentsDirectoryURL
             let prefetchedICloudTopItems: [URL]?
             if let iCloudDocs {
                 prefetchedICloudTopItems = await Task.detached(priority: .userInitiated) {
@@ -306,6 +308,12 @@ final class WorkspaceStore {
             } else {
                 prefetchedICloudTopItems = nil
             }
+            let cloudInvalidatedAfterList = isICloudFrozen != scanCloudFrozen
+                || (iCloudDocs != nil && (!isCurrentICloudImportGeneration(scanCloudGeneration) || iCloudDocumentsDirectoryURL != iCloudDocs))
+            if needsScan || cloudInvalidatedAfterList {
+                needsScan = true
+                continue
+            }
             // 列表只算出来，不换上：`workspaces` 还是上一次套上的那份，和现在的文件索引对得上
             let ws = makeWorkspaceList(prefetchedICloudTopItems: prefetchedICloudTopItems)
             let docsDir = documentsDirectoryURL
@@ -316,6 +324,12 @@ final class WorkspaceStore {
                     iCloudDocumentsDirectoryURL: iCloudDocs
                 )
             }.value
+            let cloudInvalidatedAfterScan = isICloudFrozen != scanCloudFrozen
+                || (iCloudDocs != nil && (!isCurrentICloudImportGeneration(scanCloudGeneration) || iCloudDocumentsDirectoryURL != iCloudDocs))
+            if cloudInvalidatedAfterScan {
+                needsScan = true
+                continue
+            }
             if !needsScan { applyScanSnapshot(snapshot) }
         } while needsScan
     }
@@ -854,7 +868,7 @@ final class WorkspaceStore {
         onIndexApplied?()
     }
 
-    /// 同步切入或解除 R11 iCloud 冻结：冻结时立刻保留一份只读快照供灰显，并从实时索引移除全部 iCloud 项且作废在途下载。
+    /// 同步切入或解除 R11 iCloud 冻结：冻结时立刻保留一份只读快照供灰显，并从实时索引移除全部 iCloud 项且作废在途下载与扫描。
     func setICloudFrozen(_ frozen: Bool) {
         if frozen {
             if !isICloudFrozen {
@@ -866,6 +880,7 @@ final class WorkspaceStore {
             }
             isICloudFrozen = true
             _ = beginICloudImportTransition()
+            if scanTask != nil { needsScan = true }
             stripLiveICloudIndex()
         } else {
             isICloudFrozen = false
@@ -910,7 +925,43 @@ final class WorkspaceStore {
     }
 
     func applyMetadataAvailability(_ availabilities: [String: ICloudItemAvailability]) {
+        guard !isICloudFrozen else { return }
         iCloudItems.replaceMetadata(availabilities)
+    }
+
+    /// 冻结恢复重载期间的占位符下载：统一接入 `inFlightDownloads` 去重表，再次冻结推进代次时立即取消底层下载并唤醒等待者。
+    func downloadForFrozenReload(
+        path: String,
+        logicalURL: URL,
+        placeholderURL: URL?,
+        expectedGeneration: UUID
+    ) async throws -> URL {
+        guard !Task.isCancelled, isCurrentICloudImportGeneration(expectedGeneration) else {
+            throw ICloudDownloadError.cancelled
+        }
+        let downloader = downloadUbiquitousItem
+        let download: InFlightDownloads.Download
+        if let joined = inFlightDownloads.join(path: path, waitForCurrent: false, rescanOnComplete: false) {
+            download = joined
+        } else {
+            download = inFlightDownloads.start(
+                path: path,
+                waitForCurrent: false,
+                rescanOnComplete: false,
+                operation: { try await downloader(logicalURL, placeholderURL, false) },
+                observer: InFlightDownloads.Observer(
+                    succeeded: {},
+                    rescan: {},
+                    failed: { _ in },
+                    ended: {}
+                )
+            )
+        }
+        let ready = try await download.wait()
+        guard !Task.isCancelled, isCurrentICloudImportGeneration(expectedGeneration) else {
+            throw ICloudDownloadError.cancelled
+        }
+        return ready
     }
 
     /// 确保云端文件下载到位；同路径并发请求自动共享同一底层下载任务，单个调用取消不会误伤其他等待者。

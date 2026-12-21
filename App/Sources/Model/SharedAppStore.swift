@@ -309,13 +309,18 @@ final class SharedAppStore {
         self.iCloudSync = resolvedICloudSync
         self.preferencesSync = resolvedPrefSync
         let persistedAccount = defaults.data(forKey: ICloudSyncService.lastIdentityTokenDefaultsKey)
+        let isExplicitlyDisabled = (resolvedStore.iCloudState == .disabledByUser)
+            && (resolvedICloudSync?.hasExplicitUserPreference != false)
         var initialFreeze = ICloudFreezeMachine(
-            initiallyDisabledByUser: resolvedStore.iCloudState == .disabledByUser,
+            initiallyDisabledByUser: isExplicitlyDisabled,
             initiallyNormal: resolvedStore.iCloudState.isAvailable,
             confirmedAccount: persistedAccount,
             lastContainerPath: resolvedStore.iCloudDocumentsDirectoryURL?.path,
             requiresReadableIdentity: resolvedICloudSync != nil
         )
+        if resolvedStore.iCloudState == .disabledByUser && !isExplicitlyDisabled {
+            _ = initialFreeze.apply(.unconfiguredStandby)
+        }
         if case .unavailable(let reason) = resolvedStore.iCloudState {
             let mapped: ICloudAbnormalReason = (reason == .notSignedIn) ? .notSignedIn : .containerUnavailable
             _ = initialFreeze.apply(.unavailable(mapped), hasFrozenItems: false)
@@ -439,6 +444,7 @@ final class SharedAppStore {
         fileChangeSubscription = fileChanges.subscribe { [weak self] batch in
             self?.applySharedFileChanges(batch)
         }
+        configureSessionOrigins()
         if let folder { configureBackups(in: folder) }
         wireCloudServices()
 
@@ -540,6 +546,12 @@ final class SharedAppStore {
         iCloudSync?.onStateChanged = { [weak self] state in
             guard let self else { return }
             let generation = self.store.beginICloudImportTransition()
+            // 任何推进提问凭据的连接切换都必须先撤下已失效的「斟酌笔记」询问，待新容器就绪后按需重问。
+            if case .disabledByUser = state {
+                self.defaultFolderQuestionID = nil
+            } else {
+                self.invalidateDefaultFolderQuestion()
+            }
             let signal = self.freezeSignal(for: state)
             let transition = self.applyICloudFreezeSignal(signal)
             let previous = self.iCloudStateTask
@@ -594,7 +606,8 @@ final class SharedAppStore {
         case .loading:
             .connecting
         case .disabledByUser:
-            .disabledByUser
+            // 区分从未做过选择的空探测待命与用户显式关闭：前者允许后续自动开启进入正常态并正常响应冻结/换号。
+            (iCloudSync?.hasExplicitUserPreference == false) ? .unconfiguredStandby : .disabledByUser
         case .unavailable(let reason):
             .unavailable(reason == .notSignedIn ? .notSignedIn : .containerUnavailable)
         case .available(let docsURL):
@@ -612,7 +625,8 @@ final class SharedAppStore {
         case .ubiquityIdentity:
             if liveAccount == nil {
                 signal = .identityChanged(currentAccount: nil)
-            } else if let confirmed = iCloudFreeze.confirmedAccount,
+            } else if !iCloudFreeze.isAwaitingPairedIdentitySignal,
+                      let confirmed = iCloudFreeze.confirmedAccount,
                       let live = liveAccount,
                       SyncAccountIdentity.isSame(confirmed, live) {
                 // 单元测试直接调用 onIdentityDidChange 模拟换号（未更换 mock token）
@@ -622,6 +636,10 @@ final class SharedAppStore {
             }
         }
         let transition = applyICloudFreezeSignal(signal)
+        if source == .kvs, transition.shouldFreezeNow {
+            // KVS 触发冻结时主动重新核实容器与身份，避免归属不确定或系统未再发下一条通知时永久卡在冻结态。
+            iCloudSync?.refreshContainer(reportUnchanged: true)
+        }
         if source == .ubiquityIdentity {
             if let preferencesSync {
                 preferencesSync.identityDidChange()
@@ -643,6 +661,7 @@ final class SharedAppStore {
             advanceBackupGeneration()
         }
         if transition.shouldFreezeNow {
+            activeReloadTask?.cancel()
             invalidateDefaultFolderQuestion()
             let oldRoot = store.iCloudDocumentsDirectoryURL
             store.setICloudFrozen(true)
@@ -662,6 +681,10 @@ final class SharedAppStore {
                 store.setICloudFrozen(false)
             }
         } else if case .disabledByUser = signal {
+            activeReloadTask?.cancel()
+            sessions.setICloudColdStartConnecting(false)
+            sessions.clearICloudFreezeIfNoFrozenSessions()
+        } else if case .unconfiguredStandby = signal {
             sessions.setICloudColdStartConnecting(false)
             sessions.clearICloudFreezeIfNoFrozenSessions()
         }
@@ -675,14 +698,30 @@ final class SharedAppStore {
     }
 
     /// 用户点「重新载入」后一次性重载所有窗口中冻结的 iCloud 会话并解除整块冻结。
-    /// 多窗口同时点击共用同一次重载；若重载前或途中 iCloud 再次不正常，保持冻结。
+    /// 多窗口同时点击共用同一次重载；若重载前或途中 iCloud 再次不正常，保持冻结；
+    /// 若仅个别占位符下载超时，保留该会话与备份待重试，其余正常文稿先行恢复可用。
     func reloadFrozenICloudSessions() async {
         if let existing = activeReloadTask {
             await existing.value
             return
         }
-        guard let ticket = iCloudFreeze.beginReload(),
-              let docsURL = store.iCloudDocumentsDirectoryURL else { return }
+        let ticket: ICloudFreezeMachine.ReloadTicket
+        let isRetryOnly: Bool
+        if let beginTicket = iCloudFreeze.beginReload() {
+            ticket = beginTicket
+            isRetryOnly = false
+        } else if iCloudFreeze.isUsable, sessions.hasFrozenSessions {
+            ticket = ICloudFreezeMachine.ReloadTicket(
+                generation: sessions.freezeGeneration,
+                account: iCloudFreeze.confirmedAccount,
+                accountChanged: false
+            )
+            isRetryOnly = true
+        } else {
+            return
+        }
+        guard let docsURL = store.iCloudDocumentsDirectoryURL else { return }
+        let importGeneration = store.iCloudImportFence.generation
         isReloadingFrozenICloud = true
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -691,32 +730,53 @@ final class SharedAppStore {
                 self.activeReloadTask = nil
             }
             let expectedGen = ticket.generation
+            let expectedAccount = ticket.account
             let isStillNormal: () -> Bool = { [weak self] in
-                guard let self else { return false }
-                return self.iCloudFreeze.canReload
-                    && self.iCloudFreeze.freezeGeneration == expectedGen
-                    && self.store.iCloudDocumentsDirectoryURL == docsURL
+                guard let self, !Task.isCancelled else { return false }
+                let stateReady = isRetryOnly ? self.iCloudFreeze.isUsable : self.iCloudFreeze.canReload
+                guard stateReady,
+                      self.iCloudFreeze.freezeGeneration == expectedGen,
+                      self.store.iCloudDocumentsDirectoryURL == docsURL,
+                      self.store.isCurrentICloudImportGeneration(importGeneration)
+                else { return false }
+                if let sync = self.iCloudSync {
+                    guard let connected = sync.connectedAccount else { return false }
+                    if let expectedAccount, !SyncAccountIdentity.isSame(expectedAccount, connected) {
+                        return false
+                    }
+                }
+                return true
             }
             guard isStillNormal() else { return }
 
             let frozenSessions = sessions.frozenSessionIDs().compactMap { sessions.session(id: $0) }
-            var resolvedTargets: [SessionID: URL] = [:]
+            var resolvedTargets: [SessionID: DocumentSessionCore.FrozenReloadTarget] = [:]
             for session in frozenSessions {
                 guard isStillNormal() else { return }
-                if let url = await store.resolveReloadTargetURL(for: session.logicalPath, in: docsURL) {
-                    resolvedTargets[session.id] = url
+                if ticket.accountChanged && session.isLoaded && session.hasUnsavedChanges {
+                    resolvedTargets[session.id] = .confirmedMissing
+                    continue
                 }
+                let target = await store.resolveReloadTarget(
+                    for: session.logicalPath,
+                    in: docsURL,
+                    expectedGeneration: importGeneration
+                )
+                if target == .stale || !isStillNormal() { return }
+                resolvedTargets[session.id] = target
             }
             guard isStillNormal() else { return }
 
             let outcomes = await sessions.reloadFrozenICloudSessions(
                 expectedGeneration: expectedGen,
                 accountChanged: ticket.accountChanged,
-                resolveTarget: { resolvedTargets[$0.id] },
+                resolveTargetResult: { resolvedTargets[$0.id] ?? .confirmedMissing },
                 isStillNormal: isStillNormal
             )
-            guard isStillNormal(), !sessions.hasFrozenSessions else { return }
-            guard iCloudFreeze.finishReload(ticket: ticket) else { return }
+            let onlyTemporarilyUnavailableRemain = sessions.frozenSessionIDs().allSatisfy { id in
+                outcomes[id] == .temporarilyUnavailable
+            }
+            guard isStillNormal(), !sessions.hasFrozenSessions || onlyTemporarilyUnavailableRemain else { return }
 
             let missingCleanIDs = Set(outcomes.compactMap { $0.value == .cleanOriginalMissing ? $0.key : nil })
             if !missingCleanIDs.isEmpty {
@@ -724,6 +784,13 @@ final class SharedAppStore {
                     win.clearSessionBindings(for: missingCleanIDs)
                 }
             }
+
+            if isRetryOnly {
+                refreshFavoriteList()
+                return
+            }
+
+            guard iCloudFreeze.finishReload(ticket: ticket) else { return }
 
             let generation = store.beginICloudImportTransition()
             let oldNames = Set(store.workspaces.map(\.name))
@@ -825,6 +892,7 @@ final class SharedAppStore {
         }
         isDisablingICloudDrive = true
         store.suspendICloudImports(true)
+        invalidateDefaultFolderQuestion()
         let closingGeneration = store.iCloudImportFence.generation
         defer {
             store.suspendICloudImports(false)
@@ -1123,6 +1191,9 @@ final class SharedAppStore {
 
     func handleAppDidBecomeActive() {
         iCloudSync?.resumeMonitoring()
+        if isICloudFrozen && iCloudFreeze.health.isAbnormal {
+            iCloudSync?.refreshContainer(reportUnchanged: true)
+        }
         if syncsPreferencesWithICloud {
             preferencesSync?.pullFromCloud()
         }

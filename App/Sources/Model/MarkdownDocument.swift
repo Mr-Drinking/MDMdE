@@ -18,6 +18,7 @@ private nonisolated final class DocumentWriteState: Sendable {
     private struct State: Sendable {
         var blocked = false
         var permanentlyLocked = false
+        var cloudWriteGuard: (@Sendable () -> Bool)?
         var movedIdentity: ImportDiskIdentity?
         var lastReplacement: (before: ImportDiskIdentity, after: ImportDiskIdentity)?
         var eventSequence: UInt64 = 0
@@ -75,6 +76,20 @@ private nonisolated final class DocumentWriteState: Sendable {
 
     func setBlocked(_ value: Bool) { state.withLock { $0.blocked = value } }
     func lockPermanently() { state.withLock { $0.permanentlyLocked = true } }
+    func setCloudWriteGuard(_ guardClosure: (@Sendable () -> Bool)?) {
+        state.withLock { $0.cloudWriteGuard = guardClosure }
+    }
+    var permitsCloudWrite: Bool {
+        let guardClosure = state.withLock { $0.cloudWriteGuard }
+        return guardClosure?() ?? true
+    }
+    var permitsBackgroundWrite: Bool {
+        let (blocked, guardClosure) = state.withLock {
+            ($0.blocked || $0.permanentlyLocked || $0.eventSequence != $0.confirmedEvent, $0.cloudWriteGuard)
+        }
+        guard !blocked else { return false }
+        return guardClosure?() ?? true
+    }
 
     var lastSavedContents: (text: DocumentSaveSnapshot, legacyEncodingName: String?) {
         state.withLock { $0.saved }
@@ -176,6 +191,15 @@ final class MarkdownDocument: UIDocument {
         set { writeState.setBlocked(newValue) }
     }
     var isWriteLockedPermanently: Bool { writeState.isPermanentlyLocked }
+    nonisolated var permitsBackgroundWrite: Bool { writeState.permitsBackgroundWrite }
+    var backgroundWriteCheck: @Sendable () -> Bool {
+        { [writeState] in writeState.permitsBackgroundWrite }
+    }
+    func setCloudWriteGuard(_ guardClosure: (@Sendable () -> Bool)?) {
+        writeState.setCloudWriteGuard(guardClosure)
+    }
+    private var editingDisabled = false
+    var isEditingDisabled: Bool { editingDisabled || documentState.contains(.editingDisabled) }
 
     /// 供 UIDocument 在保存时直接向保活的编辑器索取最新纯文本。
     var revisionProvider: (() -> Int)?
@@ -332,11 +356,13 @@ final class MarkdownDocument: UIDocument {
     }
 
     override func disableEditing() {
+        editingDisabled = true
         super.disableEditing()
         onEditingDisabledChanged?(true)
     }
 
     override func enableEditing() {
+        editingDisabled = false
         super.enableEditing()
         onEditingDisabledChanged?(false)
     }
@@ -442,7 +468,7 @@ final class MarkdownDocument: UIDocument {
                 throw CocoaError(.fileWriteFileExists)
             }
         }
-        guard !writeState.isBlocked, !write.attempt.cancelled.withLock({ $0 }) else {
+        guard !writeState.isBlocked, writeState.permitsCloudWrite, !write.attempt.cancelled.withLock({ $0 }) else {
             throw CocoaError(.userCancelled)
         }
         let before = ImportDiskIdentity(at: url)
@@ -483,6 +509,10 @@ final class MarkdownDocument: UIDocument {
         isLossyOrLegacy = decoded.isLossyOrLegacy
         text = decoded.text
         writeState.recordSavedSnapshot(DocumentSaveSnapshot(loadedText: decoded.text, fingerprint: decoded.fingerprint), legacyEncodingName: decoded.legacyEncodingName)
+    }
+
+    func recordSavedSnapshot(_ snapshot: DocumentSaveSnapshot, legacyEncodingName: String?) {
+        writeState.recordSavedSnapshot(snapshot, legacyEncodingName: legacyEncodingName)
     }
 
     func recordDiskFingerprint(_ fingerprint: Data?) {

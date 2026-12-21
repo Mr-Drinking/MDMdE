@@ -602,6 +602,9 @@ private struct WindowModals: ViewModifier {
             .onChange(of: model.fileImporterRequest) { _, request in
                 if let request { importerRequest = request }
             }
+            .onChange(of: model.shared.iCloudFreeze.freezeGeneration) { _, _ in
+                if importerRequest?.targetsICloud == true { importerRequest = nil }
+            }
             .alert(
                 model.createItemRequest?.kind == .folder ? "新建文件夹" : "新建文稿",
                 isPresented: Binding(

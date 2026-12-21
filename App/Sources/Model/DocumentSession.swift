@@ -173,6 +173,12 @@ final class DocumentSession: DocumentSessionCore {
     @ObservationIgnored private let downloadCloudFile: ((String) async throws -> URL)?
     /// 串行化同一会话内的并发附件落盘（如同时粘贴多张截屏），避免同秒内竞态生成相同文件名或重复建目录。
     @ObservationIgnored private var pendingAttachmentSave: Task<Void, Never>?
+    /// 实时云端账号标识读取闭包（后台写盘前复核身份用，不依赖通知是否已投递）。
+    @ObservationIgnored private let cloudIdentityProvider: (@Sendable () -> Data?)?
+    /// 当前会话归属的已确认云端账号（取自已连接身份，不采信尚未通知的漂移账号）。
+    @ObservationIgnored private let expectedCloudAccountProvider: (() -> Data?)?
+    /// 附件落盘前签发云端写入许可（冻结或换号时同步失效）。
+    @ObservationIgnored private let cloudAttachmentPermitProvider: (() -> ICloudImportPermit?)?
 
     init(
         id: SessionID = SessionID(),
@@ -182,6 +188,9 @@ final class DocumentSession: DocumentSessionCore {
         placeholderURLProvider: ((String) -> URL?)? = nil,
         isCloudOnlyProvider: ((String) -> Bool)? = nil,
         downloadCloudFile: ((String) async throws -> URL)? = nil,
+        cloudIdentityProvider: (@Sendable () -> Data?)? = nil,
+        expectedCloudAccountProvider: (() -> Data?)? = nil,
+        cloudAttachmentPermitProvider: (() -> ICloudImportPermit?)? = nil,
         preferences: EditorPreferences,
         onOpenLink: @escaping (String, String, Bool?) -> Void,
         onShowToast: @escaping (String) -> Void,
@@ -195,6 +204,9 @@ final class DocumentSession: DocumentSessionCore {
         self.currentPlaceholderURL = placeholderURLProvider ?? { _ in placeholderURL }
         self.isCloudOnlyInStore = isCloudOnlyProvider ?? { _ in false }
         self.downloadCloudFile = downloadCloudFile
+        self.cloudIdentityProvider = cloudIdentityProvider
+        self.expectedCloudAccountProvider = expectedCloudAccountProvider
+        self.cloudAttachmentPermitProvider = cloudAttachmentPermitProvider
         self.defaultPreferences = preferences
         self.onOpenLink = onOpenLink
         self.onShowToast = onShowToast
@@ -207,21 +219,42 @@ final class DocumentSession: DocumentSessionCore {
             onFilesChanged: onFilesChanged
         )
         wireDocumentCallbacks(initialDocument)
+        refreshCloudWriteGuard(on: initialDocument)
     }
 
     private func wireDocumentCallbacks(_ doc: MarkdownDocument) {
-        doc.onAutosave = { [weak self] in
-            guard let self, !isClosed, !isFrozen else { return false }
+        doc.onAutosave = { [weak self, weak doc] in
+            guard let self, let doc, self.document === doc, !isClosed, !isFrozen else { return false }
             return await flushSaveIfNeeded()
         }
-        doc.onStateChanged = { [weak self] state in
-            self?.documentStateChanged(inConflict: state.contains(.inConflict), savingError: state.contains(.savingError))
+        doc.onStateChanged = { [weak self, weak doc] state in
+            guard let self, let doc, self.document === doc else { return }
+            self.documentStateChanged(inConflict: state.contains(.inConflict), savingError: state.contains(.savingError))
+        }
+    }
+
+    private func refreshCloudWriteGuard(on doc: MarkdownDocument) {
+        guard doc.cloudDocument || WorkspacePath.isICloudContainerPath(logicalPath),
+              let provider = cloudIdentityProvider
+        else {
+            doc.setCloudWriteGuard(nil)
+            return
+        }
+        guard let expectedAccount = expectedCloudAccountProvider?(), !expectedAccount.isEmpty else {
+            // 已接入 iCloudSync 但当前连接身份未确认或已漂移：拒绝后台写盘。
+            doc.setCloudWriteGuard { false }
+            return
+        }
+        doc.setCloudWriteGuard {
+            guard let live = provider(), !live.isEmpty else { return false }
+            return SyncAccountIdentity.isSame(expectedAccount, live)
         }
     }
 
     override func makeFreshDocument(at url: URL) -> (document: any SessionDocument, files: any SessionFileSystem)? {
         let fresh = MarkdownDocument(fileURL: url, cloudDocument: WorkspacePath.isICloudContainerPath(logicalPath))
         wireDocumentCallbacks(fresh)
+        refreshCloudWriteGuard(on: fresh)
         return (fresh, CoordinatedSessionFiles(presenter: fresh))
     }
 
@@ -232,6 +265,7 @@ final class DocumentSession: DocumentSessionCore {
         document = fresh
         fileAccess = SecurityScopedFileAccess(fresh.fileURL)
         conflictVersions = []
+        refreshCloudWriteGuard(on: fresh)
     }
 
     override func moveAccess(to url: URL) {
@@ -643,14 +677,30 @@ final class DocumentSession: DocumentSessionCore {
         enum AttachmentSaveOutcome: Sendable {
             case saved(SavedAttachment)
             case blockedBySameNameFile(String)
+            case cancelled
             case failed
         }
 
         let previousSave = pendingAttachmentSave
         let saveTask = Task<AttachmentSaveOutcome, Never> {
             await previousSave?.value
-            guard self.canEdit, !self.isCheckingExternalRemoval else { return .failed }
+            guard self.canEdit, !self.isCheckingExternalRemoval else { return .cancelled }
+            let doc = self.document
+            let isCloud = WorkspacePath.isICloudContainerPath(logicalPath) || doc.cloudDocument
+            let cloudPermit: ICloudImportPermit?
+            if isCloud, let permitProvider = self.cloudAttachmentPermitProvider {
+                guard let permit = permitProvider() else { return .cancelled }
+                cloudPermit = permit
+            } else {
+                cloudPermit = nil
+            }
+            let docWriteCheck = doc.backgroundWriteCheck
+            let permitsWrite: @Sendable () -> Bool = {
+                docWriteCheck() && cloudPermit?.isCurrent != false
+            }
+            guard permitsWrite() else { return .cancelled }
             return await Task.detached(priority: .userInitiated) {
+                guard permitsWrite() else { return .cancelled }
                 func ancestorDirectory(levelsUp: Int) -> URL {
                     var folder = documentFolder
                     for _ in 0..<levelsUp { folder = folder.deletingLastPathComponent() }
@@ -666,9 +716,15 @@ final class DocumentSession: DocumentSessionCore {
                 let parentDir = ancestorDirectory(levelsUp: choice.levelsUp)
                 var saved: SavedAttachment?
                 var blockedName: String?
+                var cancelledInCoordination = false
                 var coordError: NSError?
                 // 统一在单次 NSFileCoordinator 写块内（协调父目录）完成大小写判重、建目录与落盘，彻底消除 APFS 大小写 TOCTOU 与嵌套死锁
                 NSFileCoordinator().coordinate(writingItemAt: parentDir, options: .forMerging, error: &coordError) { coordinatedParent in
+                    // 协调期间可能已冻结、换号或断开：建目录和写文件前必须再次复核。
+                    guard permitsWrite() else {
+                        cancelledInCoordination = true
+                        return
+                    }
                     let fm = FileManager.default
                     let targetFolderName: String
                     if let existing = WorkspaceStore.uncoordinatedConflictingEntryName(in: coordinatedParent, matching: choice.folderName) {
@@ -680,9 +736,17 @@ final class DocumentSession: DocumentSessionCore {
                         }
                         targetFolderName = existing
                     } else {
+                        guard permitsWrite() else {
+                            cancelledInCoordination = true
+                            return
+                        }
                         targetFolderName = choice.folderName
                         let newDir = coordinatedParent.appending(path: targetFolderName, directoryHint: .isDirectory)
                         guard (try? fm.createDirectory(at: newDir, withIntermediateDirectories: true)) != nil else { return }
+                    }
+                    guard permitsWrite() else {
+                        cancelledInCoordination = true
+                        return
                     }
                     let directory = coordinatedParent.appending(path: targetFolderName, directoryHint: .isDirectory)
                     let fileName = WorkspaceStore.uniqueFileNameUnCoordinated(
@@ -705,6 +769,9 @@ final class DocumentSession: DocumentSessionCore {
                         )
                     }
                 }
+                if cancelledInCoordination {
+                    return .cancelled
+                }
                 if let blockedName {
                     return .blockedBySameNameFile(blockedName)
                 }
@@ -719,10 +786,13 @@ final class DocumentSession: DocumentSessionCore {
 
         switch outcome {
         case .saved(let saved):
+            guard canEdit, !isCheckingExternalRemoval else { return nil }
             onFilesChanged()
             return saved
         case .blockedBySameNameFile(let folderName):
             notifyShowToast("无法创建附件文件夹“\(folderName)”，同目录下已有同名文件。", preferredWindowID: preferredWindowID)
+            return nil
+        case .cancelled:
             return nil
         case .failed:
             notifyShowToast(failureMessage, preferredWindowID: preferredWindowID)

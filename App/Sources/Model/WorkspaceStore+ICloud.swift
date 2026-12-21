@@ -190,25 +190,75 @@ extension WorkspaceStore {
         isICloudFrozen && WorkspacePath.isICloudContainerPath(logicalPath)
     }
 
-    /// 重载冻结的 iCloud 会话时，在已恢复的容器目录里解析该逻辑路径对应的真实文件地址（不含目录）。
-    func resolveReloadTargetURL(for logicalPath: String, in iCloudDocs: URL) async -> URL? {
-        guard WorkspacePath.isICloudContainerPath(logicalPath) else { return nil }
+    /// 判断新建或导入目的地是否指向专属 iCloud 容器。
+    func isICloudDestination(_ destination: CreateItemDestination) -> Bool {
+        switch destination {
+        case .iCloudDocumentsRoot, .iCloudBuiltIn: true
+        case .folder(let path): isInICloudWorkspace(path)
+        case .appDocumentsRoot, .builtIn: false
+        }
+    }
+
+    /// 重载冻结的 iCloud 会话时，在已恢复的容器目录里解析该逻辑路径对应的真实文件状态：
+    /// 区分已就位、确认缺失、占位符下载失败/暂不可读与代次过期，下载经 `inFlightDownloads` 随代次取消。
+    func resolveReloadTarget(
+        for logicalPath: String,
+        in iCloudDocs: URL,
+        expectedGeneration: UUID
+    ) async -> DocumentSessionCore.FrozenReloadTarget {
+        guard !Task.isCancelled, isCurrentICloudImportGeneration(expectedGeneration) else { return .stale }
+        guard WorkspacePath.isICloudContainerPath(logicalPath) else { return .confirmedMissing }
         let relative = WorkspacePath.stripScopePrefix(logicalPath)
-        guard !relative.isEmpty else { return nil }
+        guard !relative.isEmpty else { return .confirmedMissing }
         let candidate = iCloudDocs.appending(path: relative)
         let fm = FileManager.default
         var isDir: ObjCBool = false
         if fm.fileExists(atPath: candidate.path, isDirectory: &isDir) {
-            return isDir.boolValue ? nil : candidate
+            if isDir.boolValue { return .confirmedMissing }
+            if !ICloudSyncService.diskAvailability(forLogicalURL: candidate).isMissingLocalContent {
+                return .ready(candidate)
+            }
+            // dataless 文件：走统一去重下载，失败或超时不得当成已删。
+            do {
+                _ = try await downloadForFrozenReload(
+                    path: logicalPath, logicalURL: candidate, placeholderURL: nil, expectedGeneration: expectedGeneration
+                )
+            } catch {
+                if Task.isCancelled || !isCurrentICloudImportGeneration(expectedGeneration) { return .stale }
+                if let dl = error as? ICloudDownloadError, case .cancelled = dl { return .stale }
+                return .temporarilyUnavailable
+            }
+            guard !Task.isCancelled, isCurrentICloudImportGeneration(expectedGeneration) else { return .stale }
+            if fm.fileExists(atPath: candidate.path, isDirectory: &isDir), !isDir.boolValue {
+                return .ready(candidate)
+            }
+            return .temporarilyUnavailable
         }
         let placeholder = ICloudPlaceholder.placeholderURL(forRealURL: candidate)
-        if fm.fileExists(atPath: placeholder.path) {
-            _ = try? await downloadUbiquitousItem(candidate, placeholder, false)
-            if fm.fileExists(atPath: candidate.path, isDirectory: &isDir) {
-                return isDir.boolValue ? nil : candidate
+        if fm.fileExists(atPath: placeholder.path),
+           (try? ICloudSyncService.freshURL(placeholder).resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink != true
+        {
+            do {
+                _ = try await downloadForFrozenReload(
+                    path: logicalPath, logicalURL: candidate, placeholderURL: placeholder, expectedGeneration: expectedGeneration
+                )
+            } catch {
+                if Task.isCancelled || !isCurrentICloudImportGeneration(expectedGeneration) { return .stale }
+                if let dl = error as? ICloudDownloadError, case .cancelled = dl { return .stale }
+                return .temporarilyUnavailable
             }
+            guard !Task.isCancelled, isCurrentICloudImportGeneration(expectedGeneration) else { return .stale }
+            if fm.fileExists(atPath: candidate.path, isDirectory: &isDir), !isDir.boolValue {
+                return .ready(candidate)
+            }
+            return fm.fileExists(atPath: placeholder.path) ? .temporarilyUnavailable : .confirmedMissing
         }
-        return nil
+        guard isCurrentICloudImportGeneration(expectedGeneration) else { return .stale }
+        var rootIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: iCloudDocs.path, isDirectory: &rootIsDir), rootIsDir.boolValue else {
+            return .temporarilyUnavailable
+        }
+        return .confirmedMissing
     }
 
     /// iCloud 容器接好了，文件索引里却还没有它的内容：`updateICloudState` 先换状态、再等扫描，接好以后的第一轮扫描还没套上。

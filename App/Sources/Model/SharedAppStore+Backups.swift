@@ -16,8 +16,7 @@ extension SharedAppStore {
         defaults.set(backupGeneration.uuidString, forKey: Self.generationKey)
     }
 
-    func configureBackups(in folder: URL) {
-        guard let backups = sessions.backups else { return }
+    func configureSessionOrigins() {
         if let value = defaults.string(forKey: Self.generationKey), let generation = UUID(uuidString: value) {
             backupGeneration = generation
         } else {
@@ -28,15 +27,27 @@ extension SharedAppStore {
             let info = try? FileManager.default.attributesOfItem(atPath: url.path)
             let fileID = (info?[.systemFileNumber] as? NSNumber)?.stringValue
             let cloud = WorkspacePath.isICloudContainerPath(path) || store.isOwnICloudContainerURL(url)
+            let hasCloudAccount = cloud && iCloudSync != nil
             return BackupOrigin(url: url, fileID: fileID,
-                                account: cloud ? iCloudSync?.connectedAccount : nil,
-                                generation: cloud ? backupGeneration : nil)
+                                account: hasCloudAccount ? iCloudSync?.connectedAccount : nil,
+                                generation: hasCloudAccount ? backupGeneration : nil)
         }
         sessions.backupTabIDs = { [weak self] id in
             self?.registeredWindows.flatMap { win in
                 win.tabs.filter { win.existingSession(for: $0)?.id == id }.map(\.id)
             } ?? []
         }
+        sessions.cloudIdentityProvider = iCloudSync?.liveIdentityDataProvider
+        sessions.expectedCloudAccountProvider = { [weak self] in
+            self?.iCloudSync?.connectedAccount
+        }
+        sessions.cloudAttachmentPermitProvider = { [weak self] in
+            try? self?.store.iCloudImportPermit()
+        }
+    }
+
+    func configureBackups(in folder: URL) {
+        guard let backups = sessions.backups else { return }
         backups.acknowledgedUnreadable = Set(defaults.stringArray(forKey: Self.acknowledgedUnreadableKey) ?? [])
         backups.onIssue = { [weak self] issue in
             guard let self else { return }

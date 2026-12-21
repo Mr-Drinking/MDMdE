@@ -8,11 +8,14 @@ import Foundation
 /// 代替系统文稿，只实现读写、改动标记、呈现者回调。协调等待期间允许新的输入。
 @MainActor
 final class MemoryDocument: SessionDocument {
+    private static var nextInstanceID = 0
+    let instanceID: Int
     let files: MemoryFileSystem
     private(set) var fileURL: URL
     var text = ""
     var isMarkdown = false
     var isOriginalClosed = true
+    var isEditingDisabled = false
     var inConflict = false
     var hasConflictVersions = false
     var isLossyOrLegacy = false
@@ -45,6 +48,8 @@ final class MemoryDocument: SessionDocument {
     var isWriteLockedPermanently: Bool { permanent }
 
     init(fileURL: URL, files: MemoryFileSystem) {
+        Self.nextInstanceID += 1
+        self.instanceID = Self.nextInstanceID
         self.fileURL = fileURL
         self.files = files
         files.moveObservers.append { [weak self] source, target in
@@ -109,6 +114,10 @@ final class MemoryDocument: SessionDocument {
         files.noteAdopted(decoded.text, at: fileURL)
     }
 
+    func recordSavedSnapshot(_ snapshot: DocumentSaveSnapshot, legacyEncodingName: String?) {
+        lastSavedContents = (snapshot, legacyEncodingName)
+    }
+
     func recordDiskFingerprint(_ fingerprint: Data?) {
         lastSavedContents.text = lastSavedContents.text.updatingFingerprint(fingerprint)
     }
@@ -136,7 +145,7 @@ final class MemoryDocument: SessionDocument {
             textProvider?() ?? text
         }
         do {
-            try await files.replace(Data(copy.diskText.utf8), at: fileURL, expecting: fingerprint) {
+            try await files.replace(Data(copy.diskText.utf8), at: fileURL, expecting: fingerprint, writerID: instanceID) {
                 !self.isWriteBlocked && !self.isOriginalClosed
             }
         } catch MemoryFileSystem.Failure.changed { return .diskChanged }

@@ -798,3 +798,19 @@ extension SharedAppStoreCloudStateTests {
         XCTAssertFalse(defaultFolderExists(in: env))
     }
 }
+
+extension SharedAppStoreCloudStateTests {
+    func testR11AuditQuestionAfterSameIdentityRefresh() async throws {
+        let env = try makeEnv()
+        let device = makeDriveOffDevice(env: env)
+        try await connect(device) { device.shared.enableICloudDrive() }
+        let old = try XCTUnwrap(device.shared.defaultFolderQuestionID)
+        try await connect(device) {
+            NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
+        }
+        let current = try XCTUnwrap(device.shared.defaultFolderQuestionID)
+        XCTAssertNotEqual(old, current)
+        _ = device.shared.answerICloudDefaultFolderQuestion(.waitForCloud, id: current)
+        XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder, "显示中的询问应能回答")
+    }
+}

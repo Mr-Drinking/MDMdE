@@ -31,7 +31,17 @@ extension WindowModel {
 
     func requestImportFiles(into destination: CreateItemDestination) {
         dismissKeyboard()
-        fileImporterRequest = .importFiles(destination: destination)
+        let snapshot: ImportDestinationSnapshot?
+        if store.isICloudDestination(destination) {
+            guard let bound = try? store.importDestinationSnapshot(destination) else {
+                showError(title: "导入失败", message: FileImportIssue.destinationChanged.localizedDescription)
+                return
+            }
+            snapshot = bound
+        } else {
+            snapshot = nil
+        }
+        fileImporterRequest = .importFiles(destination: destination, targetSnapshot: snapshot)
     }
 
     /// 长按菜单「在此处…」「在此目录…」里的「导入文件夹…」：整个拷进目标目录。
@@ -41,7 +51,17 @@ extension WindowModel {
 
     func requestImportFolder(into destination: CreateItemDestination) {
         dismissKeyboard()
-        fileImporterRequest = .importFolder(destination: destination)
+        let snapshot: ImportDestinationSnapshot?
+        if store.isICloudDestination(destination) {
+            guard let bound = try? store.importDestinationSnapshot(destination) else {
+                showError(title: "导入失败", message: FileImportIssue.destinationChanged.localizedDescription)
+                return
+            }
+            snapshot = bound
+        } else {
+            snapshot = nil
+        }
+        fileImporterRequest = .importFolder(destination: destination, targetSnapshot: snapshot)
     }
 
     /// 能不能在这个文件夹里新建、导入（长按菜单的「在此处…」「在此目录…」）。
@@ -65,8 +85,20 @@ extension WindowModel {
                 mountFolder(url: url, replacingWorkspaceID: reauthID, revealAfterMount: true)
             case .importDocument:
                 openIncomingFile(url, fromPicker: true)
-            case .importFiles(let destination), .importFolder(let destination):
-                importItems(from: urls, into: destination)
+            case .importFiles(let destination, let targetSnapshot), .importFolder(let destination, let targetSnapshot):
+                if store.isICloudDestination(destination) {
+                    guard let snapshot = targetSnapshot,
+                          let permit = snapshot.cloud,
+                          permit.isCurrent,
+                          store.canUseICloudImportGeneration(permit.generation)
+                    else {
+                        showError(title: "导入失败", message: FileImportIssue.destinationChanged.localizedDescription)
+                        return
+                    }
+                    importItems(from: urls, into: snapshot)
+                } else {
+                    importItems(from: urls, into: destination)
+                }
             }
         case .failure(let error):
             showError(title: "无法打开项目", message: error.localizedDescription)
@@ -232,11 +264,13 @@ extension WindowModel {
         case .file: store.suggestedNewDocumentName(at: destination)
         case .folder: store.suggestedNewFolderName(at: destination)
         }
+        let permit = store.isICloudDestination(destination) ? (try? store.iCloudImportPermit()) : nil
         createItemRequest = CreateItemRequest(
             kind: kind,
             destination: destination,
             defaultName: suggestion,
-            showsLongPressHint: showsLongPressHint
+            showsLongPressHint: showsLongPressHint,
+            cloudPermit: permit
         )
     }
 
@@ -298,6 +332,25 @@ extension WindowModel {
     func confirmCreateItem(_ request: CreateItemRequest, inputName: String) {
         let trimmed = inputName.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveName = trimmed.isEmpty ? nil : trimmed
+        if store.isICloudDestination(request.destination) {
+            guard let permit = request.cloudPermit,
+                  permit.isCurrent,
+                  store.canUseICloudImportGeneration(permit.generation)
+            else {
+                showError(
+                    title: request.kind == .folder ? "新建文件夹失败" : "新建文稿失败",
+                    message: FileImportIssue.destinationChanged.localizedDescription
+                )
+                return
+            }
+            switch request.kind {
+            case .file:
+                createDocument(at: request.destination, named: effectiveName, cloudPermit: permit)
+            case .folder:
+                createFolder(at: request.destination, named: effectiveName, cloudPermit: permit)
+            }
+            return
+        }
         switch request.kind {
         case .file:
             createDocument(at: request.destination, named: effectiveName)
@@ -308,17 +361,30 @@ extension WindowModel {
 
     /// 导入：拷进 `destination`，原件不动。只导入了一篇文稿时直接打开它，其余情况在文件面板里展开并滚到第一项。
     private func importItems(from sourceURLs: [URL], into destination: CreateItemDestination) {
+        guard let target = try? store.importDestinationSnapshot(destination) else {
+            showError(title: "导入失败", message: FileImportIssue.destinationChanged.localizedDescription)
+            return
+        }
+        importItems(from: sourceURLs, into: target)
+    }
+
+    private func importItems(from sourceURLs: [URL], into target: ImportDestinationSnapshot) {
         Task {
             do {
+                if let permit = target.cloud {
+                    guard permit.isCurrent, store.canUseICloudImportGeneration(permit.generation) else {
+                        throw FileImportIssue.destinationChanged
+                    }
+                }
                 let hasCloudOnly = await Task.detached(priority: .userInitiated) {
                     WorkspaceStore.containsCloudOnlySource(in: sourceURLs)
                 }.value
                 if hasCloudOnly {
                     showToast("正在从iCloud下载所选项目…")
                 }
-                let imported = try await store.importItems(from: sourceURLs, into: destination)
+                let imported = try await store.importItems(from: sourceURLs, into: target)
                 guard let first = imported.first else { return }
-                switch destination {
+                switch target.destination {
                 case .folder(let folder):
                     setExpanded(folder, true)
                 case .builtIn(let name):
@@ -343,10 +409,20 @@ extension WindowModel {
         }
     }
 
-    func createDocument(at destination: CreateItemDestination, named customName: String? = nil) {
+    func createDocument(
+        at destination: CreateItemDestination,
+        named customName: String? = nil,
+        cloudPermit: ICloudImportPermit? = nil
+    ) {
+        let capturedPermit = cloudPermit ?? (store.isICloudDestination(destination) ? (try? store.iCloudImportPermit()) : nil)
         Task {
             do {
-                let created = try await store.createDocument(at: destination, named: customName)
+                if store.isICloudDestination(destination) {
+                    guard let capturedPermit, capturedPermit.isCurrent, store.canUseICloudImportGeneration(capturedPermit.generation) else {
+                        throw FileImportIssue.destinationChanged
+                    }
+                }
+                let created = try await store.createDocument(at: destination, named: customName, cloudPermit: capturedPermit)
                 let parent = WorkspacePath.parent(of: created)
                 let root = WorkspacePath.workspace(of: created)
                 if let section = store.workspace(named: root)?.section {
@@ -373,10 +449,20 @@ extension WindowModel {
         }
     }
 
-    func createFolder(at destination: CreateItemDestination, named customName: String? = nil) {
+    func createFolder(
+        at destination: CreateItemDestination,
+        named customName: String? = nil,
+        cloudPermit: ICloudImportPermit? = nil
+    ) {
+        let capturedPermit = cloudPermit ?? (store.isICloudDestination(destination) ? (try? store.iCloudImportPermit()) : nil)
         Task {
             do {
-                let created = try await store.createFolder(at: destination, named: customName)
+                if store.isICloudDestination(destination) {
+                    guard let capturedPermit, capturedPermit.isCurrent, store.canUseICloudImportGeneration(capturedPermit.generation) else {
+                        throw FileImportIssue.destinationChanged
+                    }
+                }
+                let created = try await store.createFolder(at: destination, named: customName, cloudPermit: capturedPermit)
                 let parent = WorkspacePath.parent(of: created)
                 let root = WorkspacePath.workspace(of: created)
                 if let section = store.workspace(named: root)?.section {
@@ -457,10 +543,12 @@ extension WindowModel {
         case .copy:
             guard let url = store.url(for: item.path) else { return }
             let destination: CreateItemDestination = isICloud ? .iCloudDocumentsRoot : .appDocumentsRoot
+            let targetSnapshot = try? store.importDestinationSnapshot(destination)
             Task {
                 do {
+                    guard let targetSnapshot else { throw FileImportIssue.destinationChanged }
                     try await prepareForTransfer(item.path, expectedURL: url)
-                    let created = try await store.importItems(from: [url], into: destination)
+                    let created = try await store.importItems(from: [url], into: targetSnapshot)
                     if let first = created.first {
                         setLocationSectionExpanded(isICloud ? .iCloud : .workspace, true)
                         revealTarget = first
@@ -488,15 +576,30 @@ extension WindowModel {
         _ paths: [String], toFolder dest: String, policy: MoveConflictPolicy,
         confirmedTargets: [String: ImportDiskIdentity]? = nil
     ) {
+        let touchesICloud = store.isInICloudWorkspace(dest) || paths.contains { store.isInICloudWorkspace($0) }
+        let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
         Task {
             let targets = store.replacementTargets(paths, in: dest, policy: policy)
             do {
+                if touchesICloud {
+                    guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
+                        throw FileImportIssue.destinationChanged
+                    }
+                }
                 for path in paths {
                     guard let url = store.url(for: path) else { throw CocoaError(.fileNoSuchFile) }
                     try await prepareForTransfer(path, expectedURL: url)
                 }
                 let result = try await sessions.withClosedDocuments(at: targets) {
-                    try await store.copy(paths: paths, toFolder: dest, conflictPolicy: policy, confirmedTargets: confirmedTargets)
+                    if touchesICloud {
+                        guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
+                            throw FileImportIssue.destinationChanged
+                        }
+                    }
+                    return try await store.copy(
+                        paths: paths, toFolder: dest, conflictPolicy: policy,
+                        confirmedTargets: confirmedTargets, cloudPermit: cloudPermit
+                    )
                 }
                 applyCopied(result, into: dest)
             } catch let error as PartialFileOperationError<MoveResult> {
@@ -544,11 +647,18 @@ extension WindowModel {
     }
 
     func rename(path: String, to newName: String) {
+        let touchesICloud = store.isInICloudWorkspace(path)
+        let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
         Task {
             // P0：改名前必须先保存并关闭路径及其全部子路径下的会话，再走 NSFileCoordinator 移动
             do {
+                if touchesICloud {
+                    guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
+                        throw FileImportIssue.destinationChanged
+                    }
+                }
                 let updated = try await sessions.withClosedDocuments(at: [path]) {
-                    try await store.rename(path: path, to: newName)
+                    try await store.rename(path: path, to: newName, cloudPermit: cloudPermit)
                 }
                 shared.publishInternalRewrites([path: updated])
             } catch {
@@ -558,10 +668,17 @@ extension WindowModel {
     }
 
     func duplicate(path: String) {
+        let touchesICloud = store.isInICloudWorkspace(path)
+        let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
         Task {
             do {
+                if touchesICloud {
+                    guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
+                        throw FileImportIssue.destinationChanged
+                    }
+                }
                 let created = try await sessions.withClosedDocuments(at: [path]) {
-                    try await store.duplicate(path: path)
+                    try await store.duplicate(path: path, cloudPermit: cloudPermit)
                 }
                 revealTarget = created
             } catch {
@@ -575,10 +692,22 @@ extension WindowModel {
     }
 
     func moveToICloudRoot(paths: [String]) {
+        // 发起操作时同步绑定当前 iCloud 容器许可：即使任务还没启动前就收到换号或冻结通知，也要立即中止。
+        let cloudPermit = try? store.iCloudImportPermit()
         Task {
             do {
+                guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation),
+                      !store.isICloudFrozen, !sessions.isICloudFrozen
+                else {
+                    throw FileImportIssue.destinationChanged
+                }
                 let result = try await sessions.withClosedDocuments(at: paths) {
-                    try await store.moveToICloudDocumentsRoot(paths: paths)
+                    guard cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation),
+                          !store.isICloudFrozen, !sessions.isICloudFrozen
+                    else {
+                        throw FileImportIssue.destinationChanged
+                    }
+                    return try await store.moveToICloudDocumentsRoot(paths: paths, cloudPermit: cloudPermit)
                 }
                 applyMovedToRoot(result, in: .iCloud)
             } catch let error as PartialFileOperationError<MoveResult> {
@@ -591,10 +720,17 @@ extension WindowModel {
     }
 
     func moveToLocalRoot(paths: [String]) {
+        let touchesICloud = paths.contains { store.isInICloudWorkspace($0) }
+        let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
         Task {
             do {
+                if touchesICloud {
+                    guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
+                        throw FileImportIssue.destinationChanged
+                    }
+                }
                 let result = try await sessions.withClosedDocuments(at: paths) {
-                    try await store.moveToLocalDocumentsRoot(paths: paths)
+                    try await store.moveToLocalDocumentsRoot(paths: paths, cloudPermit: cloudPermit)
                 }
                 applyMovedToRoot(result, in: .workspace)
             } catch let error as PartialFileOperationError<MoveResult> {
@@ -624,11 +760,26 @@ extension WindowModel {
         paths: [String], toFolder dest: String, policy: MoveConflictPolicy = .ask,
         confirmedTargets: [String: ImportDiskIdentity]? = nil
     ) {
+        let touchesICloud = store.isInICloudWorkspace(dest) || paths.contains { store.isInICloudWorkspace($0) }
+        let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
         Task {
             let targets = store.replacementTargets(paths, in: dest, policy: policy)
             do {
+                if touchesICloud {
+                    guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
+                        throw FileImportIssue.destinationChanged
+                    }
+                }
                 let result = try await sessions.withClosedDocuments(at: paths + targets) {
-                    try await store.move(paths: paths, toFolder: dest, conflictPolicy: policy, confirmedTargets: confirmedTargets)
+                    if touchesICloud {
+                        guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
+                            throw FileImportIssue.destinationChanged
+                        }
+                    }
+                    return try await store.move(
+                        paths: paths, toFolder: dest, conflictPolicy: policy,
+                        confirmedTargets: confirmedTargets, cloudPermit: cloudPermit
+                    )
                 }
                 applyMoved(result, into: dest)
             } catch let error as PartialFileOperationError<MoveResult> {

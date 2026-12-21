@@ -443,7 +443,7 @@ private struct DocumentSessionContentView: View {
     /// iCloud 整块冻结横幅（R11 拟稿，待作者按九1确认）：
     /// 不正常时提示 iCloud 不可用（有改动可另存副本）；恢复后切换为「iCloud已恢复」并提供「重新载入」。
     private var frozenBanner: some View {
-        let isRecovered = model.shared.isICloudRecoveredAwaitingReload
+        let isRecovered = model.shared.isICloudRecoveredAwaitingReload || model.shared.iCloudFreeze.isUsable
         let isReloading = model.shared.isReloadingFrozenICloud
         let wording = DocumentBannerWording.frozen(
             hasUnsavedChanges: session.hasUnsavedChanges,

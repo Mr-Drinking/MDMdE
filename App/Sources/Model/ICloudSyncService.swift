@@ -233,6 +233,11 @@ final class ICloudSyncService {
         identityDataProvider()
     }
 
+    /// 供文档写盘协调区在后台线程复核实时 Apple 账号身份（不经过主线程通知队列）。
+    var liveIdentityDataProvider: @Sendable () -> Data? {
+        identityDataProvider
+    }
+
     func start() {
         let liveData = identityDataProvider()
         let persistedData = confirmedIdentityData
@@ -376,8 +381,11 @@ final class ICloudSyncService {
 
         let liveData = identityDataProvider()
         if let liveData, !liveData.isEmpty {
-            if lastIdentityData == nil { lastIdentityData = liveData }
-            if confirmedIdentityData == nil { recordConfirmedIdentity(liveData) }
+            let switchedFromConfirmed = confirmedIdentityData.map { !SyncAccountIdentity.isSame($0, liveData) } ?? false
+            lastIdentityData = liveData
+            if confirmedIdentityData == nil || switchedFromConfirmed {
+                recordConfirmedIdentity(liveData)
+            }
         } else {
             lastIdentityData = nil
             updateState(.unavailable(.notSignedIn), reportUnchanged: reportUnchanged)

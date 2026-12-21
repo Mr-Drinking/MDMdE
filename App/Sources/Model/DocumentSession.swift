@@ -173,10 +173,7 @@ final class DocumentSession: DocumentSessionCore {
     @ObservationIgnored private let downloadCloudFile: ((String) async throws -> URL)?
     /// 串行化同一会话内的并发附件落盘（如同时粘贴多张截屏），避免同秒内竞态生成相同文件名或重复建目录。
     @ObservationIgnored private var pendingAttachmentSave: Task<Void, Never>?
-    /// 实时云端账号标识读取闭包（后台写盘前复核身份用，不依赖通知是否已投递）。
-    @ObservationIgnored private let cloudIdentityProvider: (@Sendable () -> Data?)?
-    /// 当前会话归属的已确认云端账号（取自已连接身份，不采信尚未通知的漂移账号）。
-    @ObservationIgnored private let expectedCloudAccountProvider: (() -> Data?)?
+    @ObservationIgnored private let cloudAccountCheck: (() -> ICloudAccountCheck)?
     /// 附件落盘前签发云端写入许可（冻结或换号时同步失效）。
     @ObservationIgnored private let cloudAttachmentPermitProvider: (() -> ICloudImportPermit?)?
 
@@ -188,8 +185,7 @@ final class DocumentSession: DocumentSessionCore {
         placeholderURLProvider: ((String) -> URL?)? = nil,
         isCloudOnlyProvider: ((String) -> Bool)? = nil,
         downloadCloudFile: ((String) async throws -> URL)? = nil,
-        cloudIdentityProvider: (@Sendable () -> Data?)? = nil,
-        expectedCloudAccountProvider: (() -> Data?)? = nil,
+        cloudAccountCheck: (() -> ICloudAccountCheck)? = nil,
         cloudAttachmentPermitProvider: (() -> ICloudImportPermit?)? = nil,
         preferences: EditorPreferences,
         onOpenLink: @escaping (String, String, Bool?) -> Void,
@@ -204,8 +200,7 @@ final class DocumentSession: DocumentSessionCore {
         self.currentPlaceholderURL = placeholderURLProvider ?? { _ in placeholderURL }
         self.isCloudOnlyInStore = isCloudOnlyProvider ?? { _ in false }
         self.downloadCloudFile = downloadCloudFile
-        self.cloudIdentityProvider = cloudIdentityProvider
-        self.expectedCloudAccountProvider = expectedCloudAccountProvider
+        self.cloudAccountCheck = cloudAccountCheck
         self.cloudAttachmentPermitProvider = cloudAttachmentPermitProvider
         self.defaultPreferences = preferences
         self.onOpenLink = onOpenLink
@@ -235,20 +230,8 @@ final class DocumentSession: DocumentSessionCore {
 
     private func refreshCloudWriteGuard(on doc: MarkdownDocument) {
         guard doc.cloudDocument || WorkspacePath.isICloudContainerPath(logicalPath),
-              let provider = cloudIdentityProvider
-        else {
-            doc.setCloudWriteGuard(nil)
-            return
-        }
-        guard let expectedAccount = expectedCloudAccountProvider?(), !expectedAccount.isEmpty else {
-            // 已接入 iCloudSync 但当前连接身份未确认或已漂移：拒绝后台写盘。
-            doc.setCloudWriteGuard { false }
-            return
-        }
-        doc.setCloudWriteGuard {
-            guard let live = provider(), !live.isEmpty else { return false }
-            return SyncAccountIdentity.isSame(expectedAccount, live)
-        }
+              let check = cloudAccountCheck?() else { return }
+        doc.setCloudWriteGuard { check.isCurrent }
     }
 
     override func makeFreshDocument(at url: URL) -> (document: any SessionDocument, files: any SessionFileSystem)? {

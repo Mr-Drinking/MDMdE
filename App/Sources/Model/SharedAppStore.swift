@@ -545,7 +545,6 @@ final class SharedAppStore {
         }
         iCloudSync?.onStateChanged = { [weak self] state in
             guard let self else { return }
-            let generation = self.store.beginICloudImportTransition()
             // 任何推进提问凭据的连接切换都必须先撤下已失效的「斟酌笔记」询问，待新容器就绪后按需重问。
             if case .disabledByUser = state {
                 self.defaultFolderQuestionID = nil
@@ -554,6 +553,9 @@ final class SharedAppStore {
             }
             let signal = self.freezeSignal(for: state)
             let transition = self.applyICloudFreezeSignal(signal)
+            // 同步冻结本身已作废扫描和下载。同一个状态变化只分配一次导入代次。
+            let generation = transition.shouldFreezeNow
+                ? self.store.iCloudImportFence.generation : self.store.beginICloudImportTransition()
             let previous = self.iCloudStateTask
             self.iCloudStateTask = Task { @MainActor [weak self] in
                 await previous?.value
@@ -674,7 +676,9 @@ final class SharedAppStore {
                 win.dismissICloudEditingModalsOnFreeze()
             }
             refreshFavoriteList()
-        } else if transition.didBecomeUsable {
+        }
+        // 空容器换址时同一信号需要先锁旧容器，再启用新容器。
+        if transition.didBecomeUsable {
             sessions.setICloudColdStartConnecting(false)
             sessions.clearICloudFreezeIfNoFrozenSessions()
             if store.isICloudFrozen {
@@ -728,6 +732,8 @@ final class SharedAppStore {
             defer {
                 self.isReloadingFrozenICloud = false
                 self.activeReloadTask = nil
+                // 窗口可能在读盘途中才出现；正常、单篇重试和中止都要在清标志后重查。
+                self.restoreWaitingBackups()
             }
             let expectedGen = ticket.generation
             let expectedAccount = ticket.account
@@ -770,7 +776,7 @@ final class SharedAppStore {
             let outcomes = await sessions.reloadFrozenICloudSessions(
                 expectedGeneration: expectedGen,
                 accountChanged: ticket.accountChanged,
-                resolveTargetResult: { resolvedTargets[$0.id] ?? .confirmedMissing },
+                resolveTargetResult: { resolvedTargets[$0.id] ?? .temporarilyUnavailable },
                 isStillNormal: isStillNormal
             )
             let onlyTemporarilyUnavailableRemain = sessions.frozenSessionIDs().allSatisfy { id in
@@ -786,7 +792,11 @@ final class SharedAppStore {
             }
 
             if isRetryOnly {
+                // 下载成功或占位符被原件取代后，删除、改名与分享都要看到同一份新索引。
+                await store.rescanAllWorkspacesAsync()
+                guard isStillNormal() else { return }
                 refreshFavoriteList()
+                sessions.retryRecoveredCloudSessions()
                 return
             }
 
@@ -811,7 +821,6 @@ final class SharedAppStore {
             if !isICloudFrozen {
                 pruneStalePathsAfterICloudResolution(preservingMissingCleanTabPaths: true)
                 refreshFavoriteList()
-                restoreWaitingBackups()
                 sessions.retryRecoveredCloudSessions()
             }
         }

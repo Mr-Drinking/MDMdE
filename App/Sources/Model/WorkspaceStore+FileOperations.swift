@@ -176,12 +176,15 @@ extension WorkspaceStore {
         try await createDocument(at: .folder(folder), named: customName)
     }
 
-    func createDocumentAtFullLogicalPath(_ fullPath: String) async throws -> String {
+    func createDocumentAtFullLogicalPath(_ fullPath: String, cloudPermit: ICloudImportPermit? = nil) async throws -> String {
         let normalizedFull = WorkspacePath.migratingLegacyLooseRootPath(fullPath)
         guard !normalizedFull.isEmpty else { throw CocoaError(.fileWriteInvalidFileName) }
         let isICloud = WorkspacePath.isICloudContainerPath(normalizedFull)
         if isICloud && isICloudFrozen { throw ICloudDriveDisabledError.file }
-        let permit = isICloud ? try iCloudImportPermit() : nil
+        let permit = isICloud ? try (cloudPermit ?? iCloudImportPermit()) : nil
+        if let permit, !permit.isCurrent || !canUseICloudImportGeneration(permit.generation) {
+            throw FileImportIssue.destinationChanged
+        }
 
         // 支持直接建在本地或 iCloud 根目录的单段平铺散文件（如 `草稿.md`、`iCloud:草稿.md`）
         if !normalizedFull.contains("/") {
@@ -210,6 +213,7 @@ extension WorkspaceStore {
             }
             guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
             await rescanAllWorkspacesAsync()
+            guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
             return isICloud ? WorkspacePath.iCloudLogicalRoot(forFolderName: fileName) : fileName
         }
 
@@ -263,6 +267,7 @@ extension WorkspaceStore {
         }
         guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
         await rescanAllWorkspacesAsync()
+        guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
         return (resolvedParts + [fileName]).joined(separator: "/")
     }
 

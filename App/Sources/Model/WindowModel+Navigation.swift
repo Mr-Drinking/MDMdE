@@ -406,6 +406,12 @@ extension WindowModel {
             return
         }
 
+        let cloud = WorkspacePath.isICloudContainerPath(sourcePath)
+        let permit = cloud ? try? store.iCloudImportPermit() : nil
+        guard !cloud || permit != nil else {
+            showToast("iCloud不可用，无法打开链接。")
+            return
+        }
         switch LocalLinkMatch.resolve(trimmed, from: sourcePath, files: store.files, folders: store.folders) {
         case .exact(let matched):
             openFile(matched, display: currentDisplay == .preview ? .preview : .edit, inNewTab: newTab)
@@ -414,15 +420,30 @@ extension WindowModel {
                 rawLink: trimmed,
                 suggestedPath: nil,
                 caseMismatchPath: actualPath,
-                openInNewTab: newTab
+                openInNewTab: newTab, cloudPermit: permit
             )
         case .missing(let suggested):
             pendingMissingLocalLink = PendingMissingLink(
                 rawLink: trimmed,
                 suggestedPath: suggested,
                 caseMismatchPath: nil,
-                openInNewTab: newTab
+                openInNewTab: newTab, cloudPermit: permit
             )
+        }
+    }
+
+    /// 按钮保留弹出时的请求。即使旧回调晚于窗口撤下提示，也不能改用新账号的位置。
+    func confirmMissingLink(_ request: PendingMissingLink) {
+        if let current = pendingMissingLocalLink, current.id != request.id { return }
+        pendingMissingLocalLink = nil
+        if request.targetsICloud {
+            guard let permit = request.cloudPermit, permit.isCurrent,
+                  store.canUseICloudImportGeneration(permit.generation) else { return }
+        }
+        if let existing = request.caseMismatchPath {
+            openFile(existing, display: currentDisplay == .preview ? .preview : .edit, inNewTab: request.openInNewTab)
+        } else if let suggested = request.suggestedPath {
+            createDocumentAtFullPath(suggested, cloudPermit: request.cloudPermit)
         }
     }
 

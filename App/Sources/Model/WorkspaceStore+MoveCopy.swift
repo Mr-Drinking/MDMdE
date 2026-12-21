@@ -110,16 +110,14 @@ extension WorkspaceStore {
         guard canUseICloudImportGeneration(generation), let root = iCloudDocumentsDirectoryURL,
               let identity = ImportDiskIdentity(at: root)
         else { throw FileImportIssue.destinationChanged }
-        return ICloudImportPermit(fence: iCloudImportFence, generation: generation, root: root, rootIdentity: identity)
+        let account = cloudAccountCheck?()
+        guard account?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+        return ICloudImportPermit(account: account, fence: iCloudImportFence, generation: generation, root: root, rootIdentity: identity)
     }
 
     func importDestinationSnapshot(_ destination: CreateItemDestination) throws -> ImportDestinationSnapshot {
         guard let folder = creationFolderURL(destination) else { throw CocoaError(.fileNoSuchFile) }
-        let isCloud = switch destination {
-        case .iCloudDocumentsRoot, .iCloudBuiltIn: true
-        case .folder(let path): isInICloudWorkspace(path)
-        default: false
-        }
+        let isCloud = isICloudDestination(destination)
         let folderIdentity = ImportDiskIdentity(at: folder)
         let cloud = isCloud ? try iCloudImportPermit() : nil
         if let cloud {

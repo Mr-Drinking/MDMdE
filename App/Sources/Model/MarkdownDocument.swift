@@ -71,7 +71,8 @@ private nonisolated final class DocumentWriteState: Sendable {
     }
 
     func permitsConflictWrite(event: UInt64) -> Bool {
-        state.withLock { !$0.permanentlyLocked && $0.eventSequence == event && $0.confirmedEvent == event }
+        // 冲突期间普通写盘本来就被禁用，仍须核对云端身份和呈现者序号。
+        permitsCloudWrite && state.withLock { !$0.permanentlyLocked && $0.eventSequence == event && $0.confirmedEvent == event }
     }
 
     func setBlocked(_ value: Bool) { state.withLock { $0.blocked = value } }
@@ -191,7 +192,7 @@ final class MarkdownDocument: UIDocument {
         set { writeState.setBlocked(newValue) }
     }
     var isWriteLockedPermanently: Bool { writeState.isPermanentlyLocked }
-    nonisolated var permitsBackgroundWrite: Bool { writeState.permitsBackgroundWrite }
+    var permitsAccountWrite: Bool { writeState.permitsCloudWrite }
     var backgroundWriteCheck: @Sendable () -> Bool {
         { [writeState] in writeState.permitsBackgroundWrite }
     }

@@ -1118,3 +1118,72 @@ extension SessionFreezeTests {
         XCTAssertFalse(restored.canEdit)
     }
 }
+
+@available(macOS 14, iOS 17, *)
+extension SessionFreezeTests {
+    // 第一次恢复有真实冲突，未选择任何版本就再次失联。
+    func testR11SecondUnresolvedConflictSurvivesTwoFreezes() async throws {
+        let w = CloudWorld(account: accountA)
+        let s = try await w.open("报告")
+        s.applyExternalBatchReplacement("本机待合并")
+        for round: UInt64 in [1, 2] {
+            w.pool.freezeICloudSessions(generation: round, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
+            if round == 1 { w.files.writeExternally("另一台设备\n", at: s.originalURL) }
+            let outcomes = await w.pool.reloadFrozenICloudSessions(
+                expectedGeneration: round, accountChanged: false, resolveTarget: { $0.originalURL },
+                isStillNormal: { true }, makeFreshDocument: { _, url in w.makeFresh(url) })
+            XCTAssertEqual(outcomes[s.id], .enteredConflict, "第\(round)轮未解决的冲突不能消失")
+            XCTAssertTrue(s.hasExternalConflict)
+        }
+        await w.files.clock.advance(by: 2100)
+        await w.backups.drain()
+        XCTAssertEqual(w.files.text(at: s.originalURL), "另一台设备\n")
+        XCTAssertEqual(w.disk.drafts[s.id]?.text, "本机待合并")
+    }
+
+    // 第一篇已打开、第二篇仍在读取时，第一篇原件在别处改过。
+    func testR11SecondDiskChangesBetweenPreparationAndCommit() async throws {
+        let w = CloudWorld(account: accountA)
+        let a = try await w.open("a")
+        let b = try await w.open("b")
+        a.applyExternalBatchReplacement("还未落盘")
+        w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [a.id,b.id])
+        let first = MemoryFileSystem()
+        first.install("原文\n", at: a.originalURL)
+        let gate = w.files.suspendCoordination()
+        let task = try await gate.start {
+            await w.pool.reloadFrozenICloudSessions(
+                expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL }, isStillNormal: { true },
+                makeFreshDocument: { session, url in
+                    if session === a { return (MemoryDocument(fileURL: url, files: first),first) }
+                    return w.makeFresh(url)
+                })
+        }
+        first.writeExternally("远端后来改写\n", at: a.originalURL)
+        await first.clock.advance(by: 500)
+        gate.release()
+        let result = try await task.value
+        XCTAssertFalse(a.canEdit, "两阶段间远端变化没有复核，结果为\(String(describing: result[a.id]))")
+        XCTAssertTrue(a.hasExternalConflict || a.isFrozen)
+        XCTAssertEqual(first.text(at: a.originalURL), "远端后来改写\n")
+    }
+
+    // 同一篇尚未解决的冲突，重冻时即使进程被结束也须保留真正的编辑基线。
+    func testR11SecondRefreezeBackupKeepsOriginalFingerprint() async throws {
+        let w = CloudWorld(account: accountA)
+        let s = try await w.open("报告")
+        s.applyExternalBatchReplacement("本机待合并")
+        w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
+        w.files.writeExternally("远端仍待合并\n", at: s.originalURL)
+        _ = await w.pool.reloadFrozenICloudSessions(
+            expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL },
+            isStillNormal: { true }, makeFreshDocument: { _, url in w.makeFresh(url) })
+        XCTAssertTrue(s.hasExternalConflict)
+        await w.backups.drain()
+        let remote = Data("远端仍待合并\n".utf8)
+        XCTAssertEqual(w.disk.drafts[s.id]?.recovery(disk: remote), .conflict)
+        w.pool.freezeICloudSessions(generation: 2, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
+        await w.backups.drain()
+        XCTAssertEqual(w.disk.drafts[s.id]?.recovery(disk: remote), .conflict)
+    }
+}

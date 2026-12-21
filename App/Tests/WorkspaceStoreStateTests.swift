@@ -619,7 +619,8 @@ extension WorkspaceStoreStateTests {
         try FileManager.default.moveItem(at: store.builtInRootURL.appending(path: "稿.md"), to: moved)
         try await assertCopyNotOpened(prepared, in: store)
         let window = WindowModel(shared: SharedAppStore(store: store, defaults: env.defaults), isPrimaryWindow: false)
-        window.handleFileImporterResult(.success([original]), request: .importDocument)
+        window.requestImportDocument()
+        window.handleFileImporterResult(.success([original]), request: try XCTUnwrap(window.fileImporterRequest))
         let done = try await waitForImportCondition { window.currentDocument != nil || window.pendingErrorAlert != nil }
         XCTAssertTrue(done)
         XCTAssertNil(window.pendingErrorAlert)

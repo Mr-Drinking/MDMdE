@@ -289,21 +289,33 @@ nonisolated final class ICloudImportFence: Sendable {
     }
 }
 
+/// 只在签发时取已确认的账号。文件协调可能早于换号通知，实际读写前要再取实时身份。
+nonisolated struct ICloudAccountCheck: Sendable {
+    let expected: Data?
+    let live: @Sendable () -> Data?
+
+    var isCurrent: Bool {
+        guard let expected, !expected.isEmpty, let current = live(), !current.isEmpty else { return false }
+        return SyncAccountIdentity.isSame(expected, current)
+    }
+}
+
 nonisolated struct ICloudImportPermit: Equatable, Sendable {
+    let account: ICloudAccountCheck?
     let fence: ICloudImportFence
     let generation: UUID
     let root: URL
     let rootIdentity: ImportDiskIdentity
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.fence === rhs.fence
+        lhs.fence === rhs.fence && lhs.account?.expected == rhs.account?.expected
             && lhs.generation == rhs.generation
             && lhs.root == rhs.root
             && lhs.rootIdentity == rhs.rootIdentity
     }
 
     var isCurrent: Bool {
-        ImportDiskIdentity(at: root) == rootIdentity && fence.generation == generation
+        account?.isCurrent != false && ImportDiskIdentity(at: root) == rootIdentity && fence.generation == generation
     }
 }
 

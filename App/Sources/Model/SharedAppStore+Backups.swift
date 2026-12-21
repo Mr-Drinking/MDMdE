@@ -37,12 +37,15 @@ extension SharedAppStore {
                 win.tabs.filter { win.existingSession(for: $0)?.id == id }.map(\.id)
             } ?? []
         }
-        sessions.cloudIdentityProvider = iCloudSync?.liveIdentityDataProvider
-        sessions.expectedCloudAccountProvider = { [weak self] in
-            self?.iCloudSync?.connectedAccount
-        }
-        sessions.cloudAttachmentPermitProvider = { [weak self] in
-            try? self?.store.iCloudImportPermit()
+        if let live = iCloudSync?.liveIdentityDataProvider {
+            store.cloudAccountCheck = { [weak self] in
+                let confirmed = self?.iCloudFreeze.confirmedAccount
+                let connected = self?.iCloudSync?.connectedAccount
+                let matches = confirmed.flatMap { account in
+                    connected.map { SyncAccountIdentity.isSame(account, $0) }
+                } == true
+                return ICloudAccountCheck(expected: matches ? confirmed : nil, live: live)
+            }
         }
     }
 

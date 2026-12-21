@@ -627,38 +627,33 @@ open class SessionPool<Session: DocumentSessionCore> {
             }
         }
 
-        // 阶段 2：若整批途中 iCloud 再次异常或身份不明，全部作废并保持冻结；否则统一放行。
+        // 打开最后一篇之后，前面各篇也要重新协调读取。等待期间任何全局失效都作废整批。
+        if !batchAborted {
+            for session in frozenSessions.reversed() where preparedOutcomes[session.id] == nil {
+                let outcome = await session.verifyStagedReload(expectedGeneration: expectedGeneration, isStillNormal: stillNormal)
+                preparedOutcomes[session.id] = outcome
+                if outcome == .stayedFrozen || !stillNormal() {
+                    batchAborted = true
+                    break
+                }
+            }
+        }
         guard !batchAborted, stillNormal() else {
-            var abortedOutcomes: [SessionID: DocumentSessionCore.ReloadFrozenOutcome] = [:]
             for session in frozenSessions {
                 await session.abortStagedReload(expectedGeneration: expectedGeneration)
-                abortedOutcomes[session.id] = preparedOutcomes[session.id] == .skipped ? .skipped : .stayedFrozen
+                preparedOutcomes[session.id] = session.isClosed ? .skipped : .stayedFrozen
             }
-            return abortedOutcomes
+            return preparedOutcomes
         }
 
-        var outcomes: [SessionID: DocumentSessionCore.ReloadFrozenOutcome] = [:]
-        var commitAborted = false
-        for session in frozenSessions {
-            let prepared = preparedOutcomes[session.id] ?? .stayedFrozen
-            switch prepared {
-            case .temporarilyUnavailable, .skipped:
-                outcomes[session.id] = prepared
-                continue
-            case .stayedFrozen:
-                commitAborted = true
-                outcomes[session.id] = .stayedFrozen
-                continue
-            default:
-                break
-            }
-            if commitAborted || !stillNormal() {
-                await session.abortStagedReload(expectedGeneration: expectedGeneration)
-                outcomes[session.id] = .stayedFrozen
-                commitAborted = true
-                continue
-            }
-            let outcome = await session.commitStagedReload(expectedGeneration: expectedGeneration, isStillNormal: stillNormal) ?? .stayedFrozen
+        // 不在逐篇放行之间等待文件系统或另一篇的队列。关闭缺失稿的收尾留到最后。
+        var outcomes = preparedOutcomes
+        var closing: [Session] = []
+        for session in frozenSessions.reversed() where preparedOutcomes[session.id] == nil {
+            let outcome = session.commitStagedReload(
+                expectedGeneration: expectedGeneration, accountChanged: accountChanged,
+                sampleCurrentOrigin: { self.backupOrigin?(session.logicalPath, $0) }
+            )
             outcomes[session.id] = outcome
             switch outcome {
             case .resumedDirty, .alreadySaved, .reloadedClean, .enteredConflict:
@@ -675,20 +670,17 @@ open class SessionPool<Session: DocumentSessionCore> {
                 unbind(session)
                 closedSessionRevision += 1
             case .cleanOriginalMissing:
-                removeClosedSession(session)
-            case .stayedFrozen:
-                commitAborted = true
-            case .temporarilyUnavailable, .skipped:
+                closing.append(session)
+            case .stayedFrozen, .temporarilyUnavailable, .skipped:
                 break
             }
         }
 
-        // 只要整批期间 iCloud 保持正常（即使单篇因占位符下载超时留作 .temporarilyUnavailable），解除整池冻结以免阻塞其余正常文稿。
-        let onlyTemporarilyUnavailableRemain = !commitAborted && frozenSessions.allSatisfy { session in
-            guard !session.isClosed && session.isFrozen else { return true }
-            return outcomes[session.id] == .temporarilyUnavailable
+        for session in closing {
+            await session.completeClosingWithoutSaving()
+            removeClosedSession(session)
         }
-        if stillNormal(), !hasFrozenSessions || onlyTemporarilyUnavailableRemain {
+        if stillNormal(), frozenSessionIDs().allSatisfy({ outcomes[$0] == .temporarilyUnavailable }) {
             isICloudFrozen = false
             frozenICloudRoot = nil
         }

@@ -21,7 +21,12 @@ extension WindowModel {
     /// 文件面板「＋」里的「导入文件…」：跟随默认新建位置。
     func requestImportDocument() {
         dismissKeyboard()
-        fileImporterRequest = .importDocument
+        // 在选择器出现前固定默认落点。冻结时新发起的请求即使稍后恢复，也只导入本机。
+        do {
+            fileImporterRequest = .importDocument(target: try store.importDestinationSnapshot(defaultToolbarDestination))
+        } catch {
+            showError(title: "导入失败", message: error.localizedDescription)
+        }
     }
 
     /// 长按菜单「在此处…」「在此目录…」里的「导入文件…」：拷进目标目录。
@@ -83,8 +88,12 @@ extension WindowModel {
             switch request {
             case .externalFolder(let reauthID):
                 mountFolder(url: url, replacingWorkspaceID: reauthID, revealAfterMount: true)
-            case .importDocument:
-                openIncomingFile(url, fromPicker: true)
+            case .importDocument(let target):
+                guard target.cloud?.isCurrent != false else {
+                    showError(title: "导入失败", message: FileImportIssue.destinationChanged.localizedDescription)
+                    return
+                }
+                openIncomingFile(url, pickerTarget: target)
             case .importFiles(let destination, let targetSnapshot), .importFolder(let destination, let targetSnapshot):
                 if store.isICloudDestination(destination) {
                     guard let snapshot = targetSnapshot,
@@ -114,17 +123,17 @@ extension WindowModel {
         }
     }
 
-    func openIncomingFile(_ url: URL, fromPicker: Bool = false) {
+    func openIncomingFile(_ url: URL, pickerTarget: ImportDestinationSnapshot? = nil) {
         if store.isConsumedInboxCopy(url) { return }
         if store.isInboxItem(url) {
             guard shared.claimInboxPath(url) else { return }
-            Task { await processInbox(url) }
+            Task { await processInbox(url, pickerTarget: pickerTarget) }
         } else {
-            Task { await importAndOpen(url, fromPicker: fromPicker) }
+            Task { await importAndOpen(url, pickerTarget: pickerTarget) }
         }
     }
 
-    private func processInbox(_ url: URL) async {
+    private func processInbox(_ url: URL, pickerTarget: ImportDestinationSnapshot? = nil) async {
         defer { shared.finishInboxPath(url) }
         var previous: InboxDelivery?
         do {
@@ -133,7 +142,7 @@ extension WindowModel {
                 // 等待期间换了文件或正文就接着处理。同一份失败的交付不循环重试。
                 guard current != previous else { break }
                 previous = current
-                await importAndOpen(url, inbox: current)
+                await importAndOpen(url, inbox: current, pickerTarget: pickerTarget)
             }
         } catch {
             if !store.isConsumedInboxCopy(url) {
@@ -142,14 +151,15 @@ extension WindowModel {
         }
     }
 
-    private func importAndOpen(_ url: URL, inbox: InboxDelivery? = nil, fromPicker: Bool = false) async {
+    private func importAndOpen(_ url: URL, inbox: InboxDelivery? = nil, pickerTarget: ImportDestinationSnapshot? = nil) async {
         do {
             if (shared.isICloudColdStartConnecting || store.isICloudContainerLoading)
-                && (defaultCreateLocation == .iCloud || store.isOwnICloudContainerURL(url)) {
+                && ((pickerTarget == nil && defaultCreateLocation == .iCloud) || store.isOwnICloudContainerURL(url)) {
                 await shared.waitForICloudStateResolution()
             }
             try await store.receiveIncomingFile(
-                url: url, defaultLocation: defaultCreateLocation, inbox: inbox, fromPicker: fromPicker
+                url: url, defaultLocation: defaultCreateLocation, inbox: inbox,
+                fromPicker: pickerTarget != nil, pickerTarget: pickerTarget
             ) { ready in
                 let path = ready.path
                 let parent = WorkspacePath.parent(of: path)
@@ -438,10 +448,14 @@ extension WindowModel {
         }
     }
 
-    func createDocumentAtFullPath(_ fullPath: String) {
+    func createDocumentAtFullPath(_ fullPath: String, cloudPermit: ICloudImportPermit? = nil) {
+        let cloud = WorkspacePath.isICloudContainerPath(WorkspacePath.migratingLegacyLooseRootPath(fullPath))
+        let permit = cloudPermit ?? (cloud ? try? store.iCloudImportPermit() : nil)
         Task {
             do {
-                let created = try await store.createDocumentAtFullLogicalPath(fullPath)
+                if cloud && permit?.isCurrent != true { throw FileImportIssue.destinationChanged }
+                let created = try await store.createDocumentAtFullLogicalPath(fullPath, cloudPermit: permit)
+                guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
                 openFile(created)
             } catch {
                 showError(title: "新建文稿失败", message: error.localizedDescription)

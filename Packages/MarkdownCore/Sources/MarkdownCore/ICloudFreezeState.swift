@@ -126,6 +126,14 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
     private var receivedKVSSignalForCurrentSwitch = false
     /// 同一轮换号中 Identity 先到、尚未收到配对 KVS 通知时的目标账号（跨连接完成与手动重载保留去重）。
     private var pendingLateKVSMatchingAccount: Data?
+    /// KVS先报换号时，云盘标识可能仍属于原账号。原账号的解析成功不能作为换号完成的证据。
+    private var awaitingDepartureFrom: Data?
+
+    private func stillPreviousAccount(_ current: Data?) -> Bool {
+        guard let previous = awaitingDepartureFrom else { return false }
+        guard let current else { return true }
+        return SyncAccountIdentity.isSame(previous, current)
+    }
 
     public init(
         initiallyDisabledByUser: Bool = false,
@@ -191,6 +199,7 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
             return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
 
         case .disabledByUser:
+            awaitingDepartureFrom = nil
             isUserDisabled = true
             isUnconfiguredStandby = false
             isColdStartConnecting = false
@@ -206,6 +215,7 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
             return ICloudFreezeTransition(generation: freezeGeneration)
 
         case .unconfiguredStandby:
+            awaitingDepartureFrom = nil
             isUserDisabled = false
             isUnconfiguredStandby = true
             isColdStartConnecting = false
@@ -221,6 +231,7 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
             return ICloudFreezeTransition(generation: freezeGeneration)
 
         case .enabledByUser:
+            awaitingDepartureFrom = nil
             isUserDisabled = false
             isUnconfiguredStandby = false
             isColdStartConnecting = true
@@ -271,12 +282,14 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
         case .identityChanged(let rawAccount):
             let current = Self.normalizedAccount(rawAccount)
             guard let current else {
-                // 决定五7：账号标识读不出期间保留已确认账号，按不正常冻结。
-                pendingLateKVSMatchingAccount = nil
+                // 身份暂缺仍保留已确认账号和可能晚到的配对通知。
                 guard !isUserDisabled, !isUnconfiguredStandby else {
                     return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
                 }
                 return enterAbnormal(.identityUnreadable)
+            }
+            if stillPreviousAccount(current) {
+                return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
             }
             guard let confirmed = confirmedAccount else {
                 confirmedAccount = current
@@ -304,11 +317,8 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
                 pendingLateKVSMatchingAccount = nil
                 return ICloudFreezeTransition(accountOrContainerChanged: true, ignored: true, generation: freezeGeneration)
             }
-            let alreadyFrozeThisSwitch = isFrozen
-                && health.isAbnormal
-                && accountChangedSinceFreeze
-                && receivedKVSSignalForCurrentSwitch
-                && !receivedIdentitySignalForCurrentSwitch
+            let alreadyFrozeThisSwitch = isAwaitingPairedIdentitySignal && awaitingDepartureFrom != nil
+            awaitingDepartureFrom = nil
             receivedIdentitySignalForCurrentSwitch = true
             accountChangedSinceFreeze = true
             if alreadyFrozeThisSwitch {
@@ -357,10 +367,16 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
                 receivedKVSSignalForCurrentSwitch = true
                 return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
             }
-            pendingLateKVSMatchingAccount = nil
-            if let current {
-                confirmedAccount = current
+            if isAwaitingPairedIdentitySignal, awaitingDepartureFrom != nil {
+                if let current, !stillPreviousAccount(current) {
+                    confirmedAccount = current
+                    awaitingDepartureFrom = nil
+                }
+                return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
             }
+            pendingLateKVSMatchingAccount = nil
+            awaitingDepartureFrom = sameAsConfirmedForCurrentFreeze ? confirmedAccount : nil
+            if let current { confirmedAccount = current }
             receivedKVSSignalForCurrentSwitch = true
             receivedIdentitySignalForCurrentSwitch = false
             accountChangedSinceFreeze = true
@@ -402,9 +418,13 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
             }
             if requiresReadableIdentity && current == nil {
                 // 决定五7：即使容器地址存在，只要身份标识读不出就仍处于冻结。
-                pendingLateKVSMatchingAccount = nil
                 return enterAbnormal(.identityUnreadable)
             }
+            if stillPreviousAccount(current) {
+                health = .abnormal(.accountChanged)
+                return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
+            }
+            awaitingDepartureFrom = nil
             var switched = accountChangedSinceFreeze
             if let current {
                 if let confirmed = confirmedAccount, !SyncAccountIdentity.isSame(confirmed, current) {

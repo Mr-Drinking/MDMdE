@@ -205,6 +205,11 @@ struct PendingMissingLink: Identifiable, Equatable {
     /// 精确路径不存在，但工作区里有仅大小写不同的现有文稿。
     var caseMismatchPath: String? = nil
     var openInNewTab: Bool = false
+    var cloudPermit: ICloudImportPermit? = nil
+
+    var targetsICloud: Bool {
+        (suggestedPath ?? caseMismatchPath).map(WorkspacePath.isICloudContainerPath) == true
+    }
 }
 
 /// 关标签页或切走文稿时这一篇离不开（改动存不进原件、有冲突没处理、原件已在别处被删、iCloud 用不了）：
@@ -279,7 +284,7 @@ enum FileImporterRequest: Identifiable, Equatable {
     /// 打开文件夹（原地读写，保存书签）
     case externalFolder(reauthWorkspaceID: UUID?)
     /// 单文件导入并打开，已在工作区中的直接打开
-    case importDocument
+    case importDocument(target: ImportDestinationSnapshot)
     /// 导入文件（拷进目标位置，可多选）；云端目标在发起选择时即绑定目的地许可。
     case importFiles(destination: CreateItemDestination, targetSnapshot: ImportDestinationSnapshot? = nil)
     /// 导入文件夹（整个拷进目标位置）；云端目标在发起选择时即绑定目的地许可。
@@ -288,7 +293,7 @@ enum FileImporterRequest: Identifiable, Equatable {
     var id: String {
         switch self {
         case .externalFolder(let w): return "folder:\(w?.uuidString ?? "new")"
-        case .importDocument: return "import-document"
+        case .importDocument(let target): return "import-document:\(target.cloud?.generation.uuidString ?? "local")"
         case .importFiles(let d, let snap): return "import-files:\(d):\(snap?.cloud?.generation.uuidString ?? "local")"
         case .importFolder(let d, let snap): return "import-folder:\(d):\(snap?.cloud?.generation.uuidString ?? "local")"
         }
@@ -296,8 +301,8 @@ enum FileImporterRequest: Identifiable, Equatable {
 
     var targetsICloud: Bool {
         switch self {
-        case .externalFolder, .importDocument:
-            return false
+        case .externalFolder: return false
+        case .importDocument(let target): return target.cloud != nil
         case .importFiles(let d, _), .importFolder(let d, _):
             switch d {
             case .iCloudDocumentsRoot, .iCloudBuiltIn: return true

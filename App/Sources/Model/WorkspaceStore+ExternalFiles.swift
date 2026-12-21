@@ -68,23 +68,27 @@ extension WorkspaceStore {
     @discardableResult
     func receiveIncomingFile(
         url: URL, defaultLocation: DefaultCreateLocation = .local, inbox: InboxDelivery? = nil,
-        fromPicker: Bool = false, onReady: (IncomingFileReady) -> Void = { _ in }
+        fromPicker: Bool = false, pickerTarget: ImportDestinationSnapshot? = nil, onReady: (IncomingFileReady) -> Void = { _ in }
     ) async throws -> String {
         let prepared = try await prepareIncomingFile(
-            url: url, defaultLocation: defaultLocation, inbox: inbox, fromPicker: fromPicker
+            url: url, defaultLocation: defaultLocation, inbox: inbox, fromPicker: fromPicker, pickerTarget: pickerTarget
         )
         return try await completeIncomingFile(prepared, onReady: onReady).path
     }
 
     func prepareIncomingFile(
-        url: URL, defaultLocation: DefaultCreateLocation = .local, inbox: InboxDelivery? = nil, fromPicker: Bool = false
+        url: URL, defaultLocation: DefaultCreateLocation = .local, inbox: InboxDelivery? = nil,
+        fromPicker: Bool = false, pickerTarget: ImportDestinationSnapshot? = nil
     ) async throws -> PreparedIncomingFile {
         let access = SecurityScopedFileAccess(url)
         defer { withExtendedLifetime(access) {} }
         let ownCloud = isOwnICloudContainerURL(url)
         if ownCloud && !isICloudContainerAvailable { throw ICloudDriveDisabledError.file }
         let sourceCloud = ownCloud ? try iCloudImportPermit() : nil
-        let startingCloudGeneration = defaultLocation == .iCloud && isICloudContainerAvailable
+        if let cloud = pickerTarget?.cloud, !cloud.isCurrent || !canUseICloudImportGeneration(cloud.generation) {
+            throw FileImportIssue.destinationChanged
+        }
+        let startingCloudGeneration = pickerTarget == nil && defaultLocation == .iCloud && isICloudContainerAvailable
             ? iCloudImportFence.generation : nil
         let sourceKey = Self.incomingPathKey(url)
         var delivery = inbox
@@ -93,7 +97,7 @@ extension WorkspaceStore {
         }
         await rescanAllWorkspacesAsync()
         guard delivery?.isCurrent != false else { throw FileImportIssue.inboxReplaced }
-        guard sourceCloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+        guard sourceCloud?.isCurrent != false, pickerTarget?.cloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
         let logicalURL = ICloudPlaceholder.logicalURL(fromDiskURL: url)
         if delivery == nil, let path = existingLogicalPath(forFileURL: logicalURL, incoming: true) {
             if sourceCloud == nil && WorkspacePath.isICloudContainerPath(path) {
@@ -105,7 +109,7 @@ extension WorkspaceStore {
         if let generation = startingCloudGeneration, !canUseICloudImportGeneration(generation) {
             throw FileImportIssue.destinationChanged
         }
-        let destination = toolbarDestination(for: defaultLocation)
+        let destination = pickerTarget?.destination ?? toolbarDestination(for: defaultLocation)
         let sourceIdentity = delivery?.identity ?? ImportDiskIdentity(at: url)
         if let pending = pendingIncomingCopies[sourceKey] {
             // 同一交付的回调可复用已复制的结果。选择器主动重试、来源改写或换了目标时重新导入。
@@ -123,7 +127,7 @@ extension WorkspaceStore {
            marker.source == delivery.identity, marker.digest == delivery.digest {
             throw FileImportIssue.copiedButNotOpened(marker.copiedName)
         }
-        let target = try importDestinationSnapshot(destination)
+        let target = try pickerTarget ?? importDestinationSnapshot(destination)
         // 直接复制符号链接会使稿件仍指向原件。对未索引的文件链接只取所指向的普通文件。
         let source: URL
         if (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true {

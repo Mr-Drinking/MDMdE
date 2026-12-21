@@ -90,13 +90,15 @@ extension WorkspaceStore {
     /// 已同步到本机的文件夹直接使用。同名文件、占位符及协调失败要交回界面，不能静默吞掉。
     func ensureICloudDefaultWorkspaceSeeded(at iCloudDocs: URL, generation: UUID) async throws {
         let fence = iCloudImportFence
+        let account = cloudAccountCheck?()
+        let isCurrent: @Sendable () -> Bool = { account?.isCurrent != false && fence.generation == generation }
         let target = iCloudDocs.appending(path: Self.defaultWorkspaceName, directoryHint: .isDirectory)
         do {
             try await Task.detached(priority: .userInitiated) {
-                guard fence.generation == generation else { throw CancellationError() }
+                guard isCurrent() else { throw CancellationError() }
                 try FileManager.default.createDirectory(at: iCloudDocs, withIntermediateDirectories: true)
             }.value
-            try await Self.coordinatedCreateDirectory(at: target) { fence.generation == generation }
+            try await Self.coordinatedCreateDirectory(at: target, isCurrent: isCurrent)
         } catch let error as CocoaError where error.code == .fileWriteFileExists {
             if hasICloudDefaultWorkspace { return }
             throw DefaultFolderError.occupied
@@ -251,12 +253,25 @@ extension WorkspaceStore {
             if fm.fileExists(atPath: candidate.path, isDirectory: &isDir), !isDir.boolValue {
                 return .ready(candidate)
             }
-            return fm.fileExists(atPath: placeholder.path) ? .temporarilyUnavailable : .confirmedMissing
+            return .temporarilyUnavailable
         }
         guard isCurrentICloudImportGeneration(expectedGeneration) else { return .stale }
         var rootIsDir: ObjCBool = false
         guard fm.fileExists(atPath: iCloudDocs.path, isDirectory: &rootIsDir), rootIsDir.boolValue else {
             return .temporarilyUnavailable
+        }
+        // fileExists为false也可能是子目录没有访问权。正文和占位符都明确不存在才按删除处理。
+        for item in [candidate, placeholder] {
+            do {
+                _ = try fm.attributesOfItem(atPath: item.path)
+                return .temporarilyUnavailable
+            } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                continue
+            } catch let error as POSIXError where error.code == .ENOENT {
+                continue
+            } catch {
+                return .temporarilyUnavailable
+            }
         }
         return .confirmedMissing
     }

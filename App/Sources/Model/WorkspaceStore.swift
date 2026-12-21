@@ -56,6 +56,7 @@ final class WorkspaceStore {
     private(set) var iCloudItems = ICloudItemStatusTable()
     private(set) var iCloudState: ICloudAvailabilityState = .unavailable(.notSignedIn)
     let iCloudImportFence = ICloudImportFence()
+    @ObservationIgnored var cloudAccountCheck: (() -> ICloudAccountCheck)?
     @ObservationIgnored private var pendingICloudImportGeneration: UUID?
     @ObservationIgnored private var iCloudImportsSuspended = false
     // 已复制但未确认打开的单文件。只在同一个源文件实例上复用，不与刻意重复导入混淆。

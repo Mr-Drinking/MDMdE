@@ -842,18 +842,10 @@ private struct WindowSecondaryModals: ViewModifier {
             ) {
                 if let missing = model.pendingMissingLocalLink, let existing = missing.caseMismatchPath {
                     Button("打开“\(WorkspacePath.name(of: existing))”") {
-                        model.pendingMissingLocalLink = nil
-                        model.openFile(
-                            existing,
-                            display: model.currentDisplay == .preview ? .preview : .edit,
-                            inNewTab: missing.openInNewTab
-                        )
+                        model.confirmMissingLink(missing)
                     }
-                } else if let suggested = model.pendingMissingLocalLink?.suggestedPath {
-                    Button("新建并打开") {
-                        model.pendingMissingLocalLink = nil
-                        model.createDocumentAtFullPath(suggested)
-                    }
+                } else if let missing = model.pendingMissingLocalLink, missing.suggestedPath != nil {
+                    Button("新建并打开") { model.confirmMissingLink(missing) }
                 }
                 Button("好", role: .cancel) { model.pendingMissingLocalLink = nil }
             } message: {

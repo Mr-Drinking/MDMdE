@@ -44,6 +44,8 @@ public struct SessionBackup: Codable, Sendable {
     public let legacyEncoding: String?
     public let detached: Bool
     public let tabIDs: [UUID]
+    /// 旧备份没有此字段，空值不编码，保持原校验和。冲突未处理时不能仅凭磁盘字节相同恢复写入。
+    var unresolvedConflict: Bool? = nil
 
     public static func digest(_ bytes: Data) -> Data {
         #if canImport(CryptoKit)
@@ -65,6 +67,7 @@ public struct SessionBackup: Codable, Sendable {
     @MainActor
     func recovery(fingerprint current: Data?) -> Recovery {
         guard !detached, let current else { return .readOnly }
+        if unresolvedConflict == true { return .conflict }
         if current == Self.digest(Data(text.utf8)) { return .alreadySaved }
         // 原件仍是旧版时，单独增加的尾空行也属于未存输入。
         if current == fingerprint { return .resume }

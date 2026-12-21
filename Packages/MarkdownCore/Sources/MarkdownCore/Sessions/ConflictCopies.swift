@@ -22,6 +22,7 @@ public struct ConflictTarget {
 
     public var isCurrent: Bool {
         !session.isClosed && !session.isDetached && !session.isCheckingExternalRemoval
+            && session.backing.permitsAccountWrite
             && !session.backing.isWriteLockedPermanently && session.backing.latestPresentedEvent == event
             && session.fileURL == url && session.mutationRevision == revision
     }

@@ -200,6 +200,7 @@ extension WindowModel {
         if let item = fileClipboard, isICloud(item.path) { clearFileClipboard() }
         if let p = pendingConflictReload?.path, isICloud(p) { pendingConflictReload = nil }
         if let p = pendingUTF8Convert?.path, isICloud(p) { pendingUTF8Convert = nil }
+        if pendingMissingLocalLink?.targetsICloud == true { pendingMissingLocalLink = nil }
         if fileImporterRequest?.targetsICloud == true { fileImporterRequest = nil }
         if createItemRequest?.targetsICloud == true { createItemRequest = nil }
         if case .movePicker(let req) = activeSheet, req.paths.contains(where: isICloud) { activeSheet = nil }
@@ -208,7 +209,7 @@ extension WindowModel {
 
     /// iCloud 云盘关掉或者换了 Apple 账号以后清掉本窗口里指着云端项目的引用。云端文稿的会话这时已经关掉了。
     func cleanupICloudContainerPaths() {
-        pendingQuickLookTask?.cancel()
+        dismissICloudEditingModalsOnFreeze()
         dismissRequests(about: WorkspacePath.isICloudContainerPath)
         if let sheet = activeSheet, sheetReferencesICloud(sheet) {
             activeSheet = nil

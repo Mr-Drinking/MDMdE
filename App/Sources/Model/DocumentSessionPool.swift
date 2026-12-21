@@ -11,12 +11,6 @@ extension WorkspaceStore: SessionWorkspace {}
 final class DocumentSessionPool: SessionPool<DocumentSession> {
     private let store: WorkspaceStore?
     private static let snapshotsKey = "mdmde_viewportSnapshots_v1"
-    /// 实时读取 Apple 账号标识（后台写盘前复核身份用）。
-    @ObservationIgnored var cloudIdentityProvider: (@Sendable () -> Data?)?
-    /// 读取当前已确认连接的 Apple 账号（与实时身份独立，避免将已漂移的新账号误当成原账号）。
-    @ObservationIgnored var expectedCloudAccountProvider: (() -> Data?)?
-    /// 附件落盘前签发云端写入许可。
-    @ObservationIgnored var cloudAttachmentPermitProvider: (() -> ICloudImportPermit?)?
 
     init(store: WorkspaceStore? = nil, backups: SessionBackups? = nil, fileChanges: FileChangeChannel = FileChangeChannel()) {
         self.store = store
@@ -91,9 +85,10 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
                         return try await store.ensureDownloaded(path: currentPath)
                     }
                 },
-                cloudIdentityProvider: cloudIdentityProvider,
-                expectedCloudAccountProvider: expectedCloudAccountProvider,
-                cloudAttachmentPermitProvider: cloudAttachmentPermitProvider,
+                cloudAccountCheck: store?.cloudAccountCheck,
+                cloudAttachmentPermitProvider: store.map { store in
+                    { [weak store] in try? store?.iCloudImportPermit() }
+                },
                 preferences: preferences,
                 onOpenLink: onOpenLink,
                 onShowToast: onShowToast,

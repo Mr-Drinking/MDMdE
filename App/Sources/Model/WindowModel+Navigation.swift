@@ -221,6 +221,16 @@ extension WindowModel {
             requestOpenExternalFolder(reauthWorkspaceID: ws.id)
             return
         }
+        if WorkspacePath.isICloudContainerPath(path) {
+            if shared.isICloudFrozen {
+                showToast("iCloud不可用，无法打开“\(WorkspacePath.name(of: path))”。")
+                return
+            }
+            if shared.isICloudColdStartConnecting {
+                showToast("正在连接iCloud，请稍候…")
+                return
+            }
+        }
         guard !sessions.isBusy(path), store.isFile(path), let url = store.url(for: path) else { return }
         if !forcePlainText && !store.isEditableTextFile(path) {
             collapsePersistentFileSheet()
@@ -266,9 +276,9 @@ extension WindowModel {
             return
         }
 
-        // 当前页的旧会话已断开，或已搬往别处而旧路径有了新原件。两页应能并存。
+        // 当前页的旧会话已断开、已冻结，或已搬往别处而旧路径有了新原件。两页应能并存。
         let replaced = currentDocument == path && (discardedCloseBindings[selectedID] != nil
-            || existingSession(for: currentTab).map { $0.isDetached || $0 !== sessions.existingSession(for: path) } == true)
+            || existingSession(for: currentTab).map { $0.isDetached || $0.isFrozen || $0 !== sessions.existingSession(for: path) } == true)
         if inNewTab || replaced {
             if display != .preview, let existing = tab(showingDocument: path) {
                 selectTab(existing.id)
@@ -623,7 +633,7 @@ extension WindowModel {
             await fresh.waitForOpening()
             guard let tab = tabs.first(where: { $0.id == tabID }), existingSession(for: tab) === session,
                   selectedID == tabID, !isSettlingTabs([tabID]) else { return }
-            guard fresh.isLoaded, !fresh.isDetached, !fresh.isCheckingExternalRemoval,
+            guard fresh.isLoaded, !fresh.isDetached, !fresh.isFrozen, !fresh.isCheckingExternalRemoval,
                   !fresh.backing.isWriteLockedPermanently, sessions.existingSession(for: newPath) === fresh,
                   !WorkspacePath.isICloudContainerPath(newPath) || store.canUseICloudImportGeneration(generation),
                   movedLocationPath(for: session) == newPath else {
@@ -793,7 +803,7 @@ extension WindowModel {
                 if discardedCloseBindings[tab.id] != nil { detached.insert(tab.id) }
                 guard let session = existingSession(for: tab) else { continue }
                 documents.insert(session.id)
-                if session.isDetached || session.isPendingExternalMoveDetach { detached.insert(tab.id) }
+                if session.isDetached || session.isFrozen || session.isPendingExternalMoveDetach { detached.insert(tab.id) }
             }
             let outcome = TabCloseOutcome(tabIDs: closing, detachedTabs: detached)
             guard !documents.isEmpty else { return (outcome, []) }

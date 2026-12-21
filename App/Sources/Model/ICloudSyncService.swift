@@ -124,8 +124,10 @@ final class ICloudSyncService {
     private(set) var metadataAvailabilityByPath: [String: ICloudItemAvailability] = [:]
 
     var onStateChanged: ((ICloudAvailabilityState) -> Void)?
-    /// 检测到 Apple 账号切换时在状态更新前回调，便于上层先关闭旧账号的打开会话并清空挂起状态。
+    /// 检测到 Apple 账号切换或账号标识不可读时在状态更新前回调，便于上层同步冻结。
     var onIdentityDidChange: (() -> Void)?
+    /// 冷启动时即发现与上次持久化的 Apple 账号不一致，用于清洗旧账号残留记录。
+    var onColdStartAccountSwitch: ((_ previousAccount: Data, _ newAccount: Data) -> Void)?
     /// `NSMetadataQuery` 首次收集完成后回调。修复重构计划 3E-6 第 5 件以后没有人接：原来用来等初扫完成再自动补建「斟酌笔记」，
     /// 现在改成打开开关时问用户。
     var onInitialGatheringFinished: (() -> Void)?
@@ -137,8 +139,12 @@ final class ICloudSyncService {
     private let defaults: UserDefaults
     private let containerResolver: (@Sendable (String?) -> URL?)?
     private let identityTokenProvider: @Sendable () -> IdentityTokenBox
+    private let identityDataProvider: @Sendable () -> Data?
 
-    private var lastIdentityToken: IdentityTokenBox?
+    /// 最近一次真正读到的身份标识（读不出时为 nil）。
+    private var lastIdentityData: Data?
+    /// 最近一次已确认的非空身份标识：读不出期间绝不清空，供读回时分辨同一账号恢复还是换号（决定五7）。
+    private var confirmedIdentityData: Data?
     private var resolveTask: Task<Void, Never>?
     private var debounceTask: Task<Void, Never>?
     private var pendingNeedsDiskRescan = false
@@ -165,6 +171,7 @@ final class ICloudSyncService {
         startsMetadataQuery: Bool = true,
         defaults: UserDefaults = .standard,
         hasIdentityToken: (@Sendable () -> Bool)? = nil,
+        identityTokenData: (@Sendable () -> Data?)? = nil,
         containerResolver: (@Sendable (String?) -> URL?)? = nil
     ) {
         self.explicitContainerIdentifier = containerIdentifier
@@ -175,11 +182,30 @@ final class ICloudSyncService {
         self.isUserEnabled = storedPreference ?? false
         // 未手动关闭时启动先进入 `.loading`：已显式开启则连接容器，未配置则只读探测是否已有非空 iCloud 文件夹
         self.state = (storedPreference == false) ? .disabledByUser : .loading
-        if let hasIdentityToken {
+        let persisted = defaults.data(forKey: Self.lastIdentityTokenDefaultsKey)
+        self.confirmedIdentityData = (persisted?.isEmpty == false) ? persisted : nil
+        if let identityTokenData {
+            self.identityDataProvider = {
+                guard let data = identityTokenData(), !data.isEmpty else { return nil }
+                return data
+            }
+            self.identityTokenProvider = {
+                guard let data = identityTokenData(), !data.isEmpty else { return IdentityTokenBox(nil) }
+                return IdentityTokenBox(data as NSData)
+            }
+        } else if let hasIdentityToken {
+            let mockData = try? NSKeyedArchiver.archivedData(withRootObject: NSString(string: "mock-token"), requiringSecureCoding: true)
+            self.identityDataProvider = {
+                hasIdentityToken() ? mockData : nil
+            }
             self.identityTokenProvider = {
                 IdentityTokenBox(hasIdentityToken() ? NSString(string: "mock-token") : nil)
             }
         } else {
+            self.identityDataProvider = {
+                guard let token = FileManager.default.ubiquityIdentityToken else { return nil }
+                return try? NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true)
+            }
             self.identityTokenProvider = {
                 IdentityTokenBox(FileManager.default.ubiquityIdentityToken)
             }
@@ -203,18 +229,22 @@ final class ICloudSyncService {
         }
     }
 
+    func currentIdentityTokenData() -> Data? {
+        identityDataProvider()
+    }
+
     func start() {
-        let current = identityTokenProvider()
+        let liveData = identityDataProvider()
+        let persistedData = confirmedIdentityData
         var changedSinceLastLaunch = false
-        if let persistedData = defaults.data(forKey: Self.lastIdentityTokenDefaultsKey) {
-            let persistedBox = Self.decodeIdentityToken(from: persistedData)
-            if let persistedBox, !persistedBox.isEqual(to: current) {
+        if let liveData, !liveData.isEmpty {
+            recordConfirmedIdentity(liveData)
+            if let persistedData, !persistedData.isEmpty, !SyncAccountIdentity.isSame(persistedData, liveData) {
                 changedSinceLastLaunch = true
-                onIdentityDidChange?()
+                onColdStartAccountSwitch?(persistedData, liveData)
             }
         }
-        lastIdentityToken = current
-        persistIdentityToken(current)
+        lastIdentityData = liveData
 
         if identityObserver == nil {
             identityObserver = NotificationCenter.default.addObserver(
@@ -300,41 +330,42 @@ final class ICloudSyncService {
     }
 
     private func handleUbiquityIdentityDidChange() {
-        let current = identityTokenProvider()
-        let changed = !(lastIdentityToken?.isEqual(to: current) ?? (current.token == nil))
-        lastIdentityToken = current
-        persistIdentityToken(current)
-        if changed {
+        let liveData = identityDataProvider()
+        guard let liveData, !liveData.isEmpty else {
+            // 读不出账号标识期间绝不清空已确认账号（决定五7），通知上层按不正常冻结。
+            lastIdentityData = nil
             onIdentityDidChange?()
+            refreshContainer(reportUnchanged: true)
+            return
         }
-        refreshContainer(reportUnchanged: changed)
+        if let confirmed = confirmedIdentityData, !SyncAccountIdentity.isSame(confirmed, liveData) {
+            // 确知切换到另一个 Apple 账号。
+            lastIdentityData = liveData
+            recordConfirmedIdentity(liveData)
+            onIdentityDidChange?()
+            refreshContainer(reportUnchanged: true)
+            return
+        }
+        let wasUnreadable = (lastIdentityData == nil)
+        lastIdentityData = liveData
+        if confirmedIdentityData == nil {
+            recordConfirmedIdentity(liveData)
+        }
+        refreshContainer(reportUnchanged: wasUnreadable)
     }
 
-    /// 恢复备份须同时认得当前账号和已连接的账号，不能仅凭上次存下的标识。
+    /// 恢复备份与重载核对须同时认得当前账号和已连接的账号，不能仅凭上次存下的标识。
     var connectedAccount: Data? {
-        let live = identityTokenProvider()
-        guard live.token != nil, live.isEqual(to: lastIdentityToken) else { return nil }
-        return defaults.data(forKey: Self.lastIdentityTokenDefaultsKey)
+        guard let live = identityDataProvider(), !live.isEmpty else { return nil }
+        guard let last = lastIdentityData, SyncAccountIdentity.isSame(live, last) else { return nil }
+        return live
     }
 
-    private func persistIdentityToken(_ box: IdentityTokenBox) {
-        if let token = box.token,
-           let data = try? NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true)
-        {
-            defaults.set(data, forKey: Self.lastIdentityTokenDefaultsKey)
-        } else {
-            defaults.removeObject(forKey: Self.lastIdentityTokenDefaultsKey)
-        }
-    }
-
-    private static func decodeIdentityToken(from data: Data) -> IdentityTokenBox? {
-        guard let unarchiver = try? NSKeyedUnarchiver(forReadingFrom: data) else { return nil }
-        unarchiver.requiresSecureCoding = false
-        defer { unarchiver.finishDecoding() }
-        guard let obj = unarchiver.decodeObject(forKey: NSKeyedArchiveRootObjectKey) as? (any NSCoding & NSCopying & NSObjectProtocol) else {
-            return nil
-        }
-        return IdentityTokenBox(obj)
+    /// 仅在读到非空身份标识时更新并持久化；读不出时保留旧记录（决定五7）。
+    private func recordConfirmedIdentity(_ data: Data) {
+        guard !data.isEmpty else { return }
+        confirmedIdentityData = data
+        defaults.set(data, forKey: Self.lastIdentityTokenDefaultsKey)
     }
 
     func refreshContainer(reportUnchanged: Bool = false) {
@@ -343,13 +374,12 @@ final class ICloudSyncService {
         stopMetadataQuery()
         metadataAvailabilityByPath = [:]
 
-        let currentToken = identityTokenProvider()
-        if lastIdentityToken == nil {
-            lastIdentityToken = currentToken
-            persistIdentityToken(currentToken)
-        }
-
-        if currentToken.token == nil {
+        let liveData = identityDataProvider()
+        if let liveData, !liveData.isEmpty {
+            if lastIdentityData == nil { lastIdentityData = liveData }
+            if confirmedIdentityData == nil { recordConfirmedIdentity(liveData) }
+        } else {
+            lastIdentityData = nil
             updateState(.unavailable(.notSignedIn), reportUnchanged: reportUnchanged)
             return
         }
@@ -435,6 +465,13 @@ final class ICloudSyncService {
     func resumeMonitoring() {
         isMonitoringPaused = false
         if state.isAvailable {
+            let liveData = identityDataProvider()
+            if liveData == nil
+                || (confirmedIdentityData != nil && !SyncAccountIdentity.isSame(confirmedIdentityData!, liveData!))
+            {
+                handleUbiquityIdentityDidChange()
+                return
+            }
             if let box = metadataQuery {
                 if isQueryUpdatesDisabledForPause {
                     isQueryUpdatesDisabledForPause = false

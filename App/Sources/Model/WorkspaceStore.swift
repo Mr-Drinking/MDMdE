@@ -91,9 +91,28 @@ final class WorkspaceStore {
     /// 那一行的名字也按它拼（`WorkspaceDisplayScope.sectionTitle`）。
     let localDevicePrefix: String
 
+    struct FrozenICloudTreeSnapshot {
+        let workspaces: [WorkspaceRecord]
+        let folders: Set<String>
+        let files: Set<String>
+        let childPaths: [String: [String]]
+        let rootLooseFiles: [String]
+
+        var isEmpty: Bool {
+            workspaces.isEmpty && rootLooseFiles.isEmpty && files.isEmpty && folders.isEmpty
+        }
+    }
+
+    /// R11 整块冻结态：冻结时实时索引中移除全部 iCloud 项（阻断读写、搜索与文件操作），
+    /// 另存一份只读快照供文件树灰显。
+    private(set) var isICloudFrozen = false
+    private(set) var frozenICloudTree: FrozenICloudTreeSnapshot?
+    @ObservationIgnored private var lastNonEmptyICloudTree: FrozenICloudTreeSnapshot?
+    var hasFrozenICloudTree: Bool { frozenICloudTree.map { !$0.isEmpty } ?? false }
+
     var iCloudDocumentsDirectoryURL: URL? { iCloudState.documentsURL }
-    var isICloudContainerAvailable: Bool { iCloudState.isAvailable }
-    var isICloudContainerLoading: Bool { iCloudState.isLoading }
+    var isICloudContainerAvailable: Bool { !isICloudFrozen && iCloudState.isAvailable }
+    var isICloudContainerLoading: Bool { !isICloudFrozen && iCloudState.isLoading }
 
     static let markdownExtensions = DocumentSessionCore.markdownExtensions
     static let plainTextExtensions: Set<String> = [
@@ -269,8 +288,8 @@ final class WorkspaceStore {
         // 若扫描时又发生文件操作，等待新的扫描结果；旧快照会把已删除、改名的路径写回索引。
         repeat {
             needsScan = false
-            // iCloud 容器顶级列举在后台执行，避免主线程同步调 NSFileCoordinator 阻塞或死锁
-            let iCloudDocs = iCloudDocumentsDirectoryURL
+            // iCloud 容器顶级列举在后台执行，避免主线程同步调 NSFileCoordinator 阻塞或死锁；冻结期间不扫描 iCloud 容器
+            let iCloudDocs = isICloudFrozen ? nil : iCloudDocumentsDirectoryURL
             let prefetchedICloudTopItems: [URL]?
             if let iCloudDocs {
                 prefetchedICloudTopItems = await Task.detached(priority: .userInitiated) {
@@ -335,11 +354,20 @@ final class WorkspaceStore {
             diskAvailability: snapshot.availabilityByLogicalPath,
             metadataKeys: snapshot.normalizedKeyByLogicalPath
         )
+        if !isICloudFrozen {
+            if iCloudState == .disabledByUser {
+                lastNonEmptyICloudTree = nil
+            } else if iCloudState.isAvailable, snapshot.iCloudDocumentsDirectoryURL != nil {
+                let captured = captureLiveICloudTreeSnapshot()
+                lastNonEmptyICloudTree = captured.isEmpty ? nil : captured
+            }
+        }
         onIndexApplied?()
 
         guard hadInitialIndex, let onFileChanges else { return }
         var ignoredPrefixes = suppressedDiffTokens.values.reduce(into: Set<String>()) { $0.formUnion($1) }
         let iCloudTransitioning = !suppressesAllICloudDiffTokens.isEmpty
+            || isICloudFrozen
             || oldIndexedICloud != snapshot.iCloudDocumentsDirectoryURL
             || !iCloudState.isAvailable
             || pendingICloudImportGeneration != nil
@@ -455,7 +483,7 @@ final class WorkspaceStore {
         }
 
         // 专属 iCloud 容器（平铺顶级文件夹；散文件直接平铺展示在分区根下，不再包「斟酌（根目录）」假文件夹）
-        if let iCloudDocs = iCloudDocumentsDirectoryURL {
+        if !isICloudFrozen, let iCloudDocs = iCloudDocumentsDirectoryURL {
             // 主线程同步路径绝不调 NSFileCoordinator；异步刷新已通过 prefetchedICloudTopItems 在后台协调列举
             let iCloudTopItems = prefetchedICloudTopItems
                 ?? ((try? fm.contentsOfDirectory(at: iCloudDocs, includingPropertiesForKeys: keys, options: [])) ?? [])
@@ -799,16 +827,73 @@ final class WorkspaceStore {
             && !iCloudImportsSuspended && iCloudImportFence.generation == generation
     }
 
+    private func captureLiveICloudTreeSnapshot() -> FrozenICloudTreeSnapshot {
+        FrozenICloudTreeSnapshot(
+            workspaces: workspaces.filter(\.isICloud),
+            folders: folders.filter(WorkspacePath.isICloudContainerPath),
+            files: files.filter(WorkspacePath.isICloudContainerPath),
+            childPaths: childPaths.filter { WorkspacePath.isICloudContainerPath($0.key) },
+            rootLooseFiles: rootLooseFilesBySection[.iCloud] ?? []
+        )
+    }
+
+    private func stripLiveICloudIndex() {
+        workspaces.removeAll(where: \.isICloud)
+        indexedICloudDocumentsURL = nil
+        folders = folders.filter { !WorkspacePath.isICloudContainerPath($0) }
+        files = files.filter { !WorkspacePath.isICloudContainerPath($0) }
+        childPaths = childPaths.filter { !WorkspacePath.isICloudContainerPath($0.key) }
+        rootLooseFilesBySection[.iCloud] = nil
+        urlByLogicalPath = urlByLogicalPath.filter { !WorkspacePath.isICloudContainerPath($0.key) }
+        iCloudItems.replaceScanResults(files: files, placeholderURLs: [:], diskAvailability: [:], metadataKeys: [:])
+        onIndexApplied?()
+    }
+
+    /// 同步切入或解除 R11 iCloud 冻结：冻结时立刻保留一份只读快照供灰显，并从实时索引移除全部 iCloud 项且作废在途下载。
+    func setICloudFrozen(_ frozen: Bool) {
+        if frozen {
+            if !isICloudFrozen {
+                let live = captureLiveICloudTreeSnapshot()
+                let chosen = live.isEmpty ? lastNonEmptyICloudTree : live
+                if let chosen, !chosen.isEmpty {
+                    frozenICloudTree = chosen
+                }
+            }
+            isICloudFrozen = true
+            _ = beginICloudImportTransition()
+            stripLiveICloudIndex()
+        } else {
+            isICloudFrozen = false
+            frozenICloudTree = nil
+        }
+    }
+
+    /// 冻结期间仅更新底层容器可用性（例如回到 `.available` 等待用户点「重新载入」），不解除冻结也不写进实时索引。
+    func setICloudStateWhileFrozen(_ state: ICloudAvailabilityState, announcedGeneration: UUID? = nil) {
+        iCloudState = state
+        if let announcedGeneration, pendingICloudImportGeneration == announcedGeneration {
+            pendingICloudImportGeneration = nil
+        }
+    }
+
     func updateICloudState(_ state: ICloudAvailabilityState, announcedGeneration: UUID? = nil) async {
         let changed = iCloudState != state
         let generation = announcedGeneration ?? (changed ? beginICloudImportTransition() : nil)
+        let hadLiveICloud = !workspaces.filter(\.isICloud).isEmpty || !(rootLooseFilesBySection[.iCloud] ?? []).isEmpty
         iCloudState = state
+        if state == .disabledByUser {
+            lastNonEmptyICloudTree = nil
+            frozenICloudTree = nil
+            isICloudFrozen = false
+        }
         // 状态已经换上。导入也会等同一轮扫描，不能依赖两个等待者恢复的次序。
         // 更新旧状态时仍要挡住已收到、尚未处理的新一代通知。
         if let generation, pendingICloudImportGeneration == generation {
             pendingICloudImportGeneration = nil
         }
-        if changed || state.isAvailable {
+        // 已有正常索引时短暂重新探测（.loading）不先清空索引，免得界面闪烁或丢掉冻结快照。
+        if state.isLoading && hadLiveICloud { return }
+        if !isICloudFrozen, changed || state.isAvailable {
             await rescanAllWorkspacesAsync()
         }
     }

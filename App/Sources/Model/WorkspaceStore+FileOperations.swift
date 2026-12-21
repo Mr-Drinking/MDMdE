@@ -18,11 +18,11 @@ extension WorkspaceStore {
         case .appDocumentsRoot:
             return documentsDirectoryURL
         case .iCloudDocumentsRoot:
-            return iCloudDocumentsDirectoryURL
+            return isICloudFrozen ? nil : iCloudDocumentsDirectoryURL
         case .builtIn:
             return hasDefaultWorkspace ? builtInRootURL : nil
         case .iCloudBuiltIn:
-            return hasICloudDefaultWorkspace ? iCloudBuiltInRootURL : nil
+            return (!isICloudFrozen && hasICloudDefaultWorkspace) ? iCloudBuiltInRootURL : nil
         case .folder(let folder):
             guard isFolder(folder), !workspaceNeedsReauth(forPath: folder)
             else { return nil }
@@ -163,6 +163,7 @@ extension WorkspaceStore {
         // 支持直接建在本地或 iCloud 根目录的单段平铺散文件（如 `草稿.md`、`iCloud:草稿.md`）
         if !normalizedFull.contains("/") {
             let isICloud = WorkspacePath.isICloudContainerPath(normalizedFull)
+            if isICloud && isICloudFrozen { throw ICloudDriveDisabledError.file }
             let rawFileName = WorkspacePath.stripScopePrefix(normalizedFull)
             let fileName = FileNameCollisionRules.normalizedNFC(rawFileName)
             guard FileTreeCreateRules.isValidAppRootFolderName(fileName, reservedNames: Self.reservedRootFolderNames) else {

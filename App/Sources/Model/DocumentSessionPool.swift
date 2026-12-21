@@ -109,9 +109,10 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
 
     /// 此前因 iCloud 下载失败停在错误页的会话，若文件现已下载到位，自动重新打开。
     func retryRecoveredCloudSessions() {
+        guard !isICloudFrozen else { return }
         forEachSession { session in
             let path = session.logicalPath
-            guard !session.isDetached, session.failedDueToICloudDownload,
+            guard !session.isDetached, !session.isFrozen, session.failedDueToICloudDownload,
                   session.loadError != nil,
                   !session.isClosed,
                   !session.isLoaded

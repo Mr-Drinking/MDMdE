@@ -2,11 +2,10 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 更改写不回原文件时的几处界面文字（修复重构计划 3E-6，用词是作者 2026-12-17 早上定的）：
+// 更改写不回原文件时的几处界面文字（修复重构计划 3E-6、R11）：
 //   · 关标签页、切走文稿时这一篇离不开，弹的补救框（`WorkspaceShell`）：四种原因各自的标题、说明和按钮；
-//   · 文稿页顶部的横幅（`DocumentTabView`）：和原件断开（已在别处被删除、iCloud 不可用时锁住）、有冲突没解决。
-// 界面只取用，模型测试逐字钉住（`UnsavedChangesWordingTests`）。换 Apple 账号时的提示在 `SharedAppStore.accountChangeNotice`，
-// 文件操作被挡下时的说明在 `FileOperationBlocked`。
+//   · 文稿页顶部的横幅（`DocumentTabView`）：iCloud 冻结（不正常、恢复待重载）、和原件断开（已在别处被删除/移走）、有冲突没解决。
+// 界面只取用，模型测试逐字钉住（`UnsavedChangesWordingTests`）；文件操作被挡下时的说明在 `FileOperationBlocked`。
 
 import Foundation
 import MarkdownCore
@@ -24,19 +23,20 @@ struct UnsavedCloseWording: Equatable {
     let leaveDiscardsChanges: Bool
 
     /// 按离不开的原因取字。`request` 为 nil 是补救框正在收起（请求已经清掉）：标题空着，说明和按钮照存不进的那一种。
-    init(request: PendingUnsavedClose?, iCloudState: ICloudAvailabilityState, copyLocation: String) {
+    /// `iCloudIsAbnormal` 为 true 表示 iCloud 当前处于不正常态（含连接中）；为 false 表示 iCloud 已恢复、等待重新载入（决定二12）。
+    init(request: PendingUnsavedClose?, iCloudIsAbnormal: Bool, copyLocation: String) {
         let reason = request?.reason ?? .saveFailed
         title = request.map {
-            Self.title(for: $0.reason, documentName: WorkspacePath.name(of: $0.path), iCloudState: iCloudState)
+            Self.title(for: $0.reason, documentName: WorkspacePath.name(of: $0.path), iCloudIsAbnormal: iCloudIsAbnormal)
         } ?? ""
-        message = Self.message(for: reason, copyLocation: copyLocation)
+        message = Self.message(for: reason, iCloudIsAbnormal: iCloudIsAbnormal, copyLocation: copyLocation)
         if reason == .conflict(hasLocalChanges: false) {
             // 此设备上没有要保住的更改：离开不丢东西，冲突留到下次打开再解决
             keepCopyButton = nil
             leaveButton = "稍后解决"
             leaveDiscardsChanges = false
         } else {
-            // 四种原因都叫「另存副本」，和横幅上的按钮同名
+            // 其余几种都叫「另存副本」，和横幅上的按钮同名
             keepCopyButton = "另存副本"
             leaveButton = "放弃更改"
             leaveDiscardsChanges = true
@@ -46,17 +46,22 @@ struct UnsavedCloseWording: Equatable {
     private static func title(
         for reason: PendingUnsavedClose.Reason,
         documentName name: String,
-        iCloudState: ICloudAvailabilityState
+        iCloudIsAbnormal: Bool
     ) -> String {
         switch reason {
         case .saveFailed: "无法保存“\(name)”"
         case .conflict: "“\(name)”已在别处被修改"
         case .deletedRemotely: "“\(name)”的原文件不可用"
-        case .iCloudUnavailable: iCloudState.lockedDocumentTitlePrefix + "无法保存“\(name)”"
+        case .iCloudFrozen:
+            iCloudIsAbnormal ? "iCloud不可用，无法保存“\(name)”" : "无法保存“\(name)”"
         }
     }
 
-    private static func message(for reason: PendingUnsavedClose.Reason, copyLocation: String) -> String {
+    private static func message(
+        for reason: PendingUnsavedClose.Reason,
+        iCloudIsAbnormal: Bool,
+        copyLocation: String
+    ) -> String {
         switch reason {
         case .saveFailed:
             "原文件可能暂时不可用，或没有写入权限。可以将副本另存到“\(copyLocation)”。"
@@ -66,8 +71,12 @@ struct UnsavedCloseWording: Equatable {
             "冲突尚未解决。此设备上没有未保存的更改，各个版本都会保留，可以下次打开时再解决。"
         case .deletedRemotely:
             "更改无法写回原文件。可以将副本另存到“\(copyLocation)”。"
-        case .iCloudUnavailable:
-            "即使iCloud恢复，更改也不会写回原文件。可以将副本另存到“\(copyLocation)”。"
+        case .iCloudFrozen:
+            if iCloudIsAbnormal {
+                "iCloud当前不可用，无法保存更改。可以将副本另存到“\(copyLocation)”。"
+            } else {
+                "文稿尚未重新载入，无法保存更改。可以将副本另存到“\(copyLocation)”，或取消后重新载入。"
+            }
         }
     }
 }
@@ -77,10 +86,9 @@ struct DocumentBannerWording: Equatable {
     let title: String
     let message: String
 
-    /// 和原件断开了（修复重构计划 1B、3E-6 第 1 件、R6）：按断开的原因与是否有可打开的新位置写。
+    /// 和原件断开了（修复重构计划 1B、R6）：按是否有可打开的新位置写。
     static func detached(
         _ detachment: DocumentSession.Detachment,
-        iCloudState: ICloudAvailabilityState,
         movedToNewLocation: Bool = false,
         canOpenNewLocation: Bool = false
     ) -> DocumentBannerWording {
@@ -97,12 +105,53 @@ struct DocumentBannerWording: Equatable {
                 title: "原文件不可用",
                 message: "更改不会写回原文件。请另存副本，或关闭标签页放弃更改。"
             )
-        case .iCloudUnavailable:
-            DocumentBannerWording(
-                title: iCloudState.lockedDocumentTitlePrefix + "无法保存更改",
-                message: "自动保存已暂停。即使iCloud恢复，更改也不会写回原文件。可以另存副本，或关闭标签页。"
+        }
+    }
+
+    /// iCloud 冻结横幅（R11 拟稿，待作者按九1确认）：
+    /// 不正常（含连接中）时提示 iCloud 不可用；恢复后提示「iCloud已恢复」并提供「重新载入」。
+    static func frozen(
+        hasUnsavedChanges: Bool,
+        isRecovered: Bool,
+        recoveryKind: ICloudRecoveryKind?,
+        showsRecoveryNotice: Bool = false
+    ) -> DocumentBannerWording {
+        if isRecovered {
+            switch (recoveryKind, hasUnsavedChanges) {
+            case (.accountChanged, true):
+                return DocumentBannerWording(
+                    title: "iCloud已恢复",
+                    message: "Apple账号已切换。重新载入后未保存的更改将保留为只读副本，也可先另存副本。"
+                )
+            case (.accountChanged, false):
+                return DocumentBannerWording(
+                    title: "iCloud已恢复",
+                    message: "Apple账号已切换。轻点“重新载入”以打开当前账号的文稿。"
+                )
+            case (_, true):
+                return DocumentBannerWording(
+                    title: "iCloud已恢复",
+                    message: "无法保存更改，请重新载入以核对原文件，或先另存副本。"
+                )
+            case (_, false):
+                return DocumentBannerWording(
+                    title: "iCloud已恢复",
+                    message: "轻点“重新载入”以恢复编辑。"
+                )
+            }
+        }
+        if hasUnsavedChanges {
+            return DocumentBannerWording(
+                title: showsRecoveryNotice ? "恢复了未保存的更改" : "iCloud不可用，无法保存更改",
+                message: showsRecoveryNotice
+                    ? "iCloud当前不可用，已暂停编辑和自动保存。可以另存副本，或等待iCloud恢复后重新载入。"
+                    : "已暂停编辑和自动保存。可以另存副本，或等待iCloud恢复后重新载入。"
             )
         }
+        return DocumentBannerWording(
+            title: "iCloud不可用",
+            message: "文稿暂时只读。等待iCloud恢复后可重新载入。"
+        )
     }
 
     /// 有冲突没解决（外部修改冲突，含 iCloud 冲突版本）。
@@ -110,15 +159,4 @@ struct DocumentBannerWording: Equatable {
         title: "这篇文稿已在别处被修改",
         message: "解决冲突后可继续编辑。未选中的不同版本会自动另存为“冲突副本”。"
     )
-}
-
-extension ICloudAvailabilityState {
-    /// iCloud 不可用时锁住的文稿（`DocumentSession.Detachment.iCloudUnavailable`），横幅和补救框标题的前半句（作者 2026-12-17 定）。
-    /// 断开是永久的，iCloud 恢复以后也不写回，所以看 App 此刻的状态，不看断开那时的：此刻不可用（`.unavailable`：没登录
-    /// Apple 账号或没给斟酌开 iCloud 云盘、容器接不上）才带「iCloud不可用，」；首次连接和换号（`.loading`）、已接好（`.available`）、
-    /// 在斟酌设置里关了 iCloud 云盘（`.disabledByUser`）都不带。同一账号重连时传入上次已确定的状态。
-    var lockedDocumentTitlePrefix: String {
-        if case .unavailable = self { return "iCloud不可用，" }
-        return ""
-    }
 }

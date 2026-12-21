@@ -395,7 +395,7 @@ final class WindowModel {
         let bound = boundID.flatMap { sessions.session(id: $0) }
         if let source, isSettlingTabs([source]), bound == nil || bound?.isClosed == true { return nil }
         let boundIsHoldingOldSession = bound.map {
-            $0.isDetached || $0.isPendingExternalMoveDetach || $0.isCheckingExternalRemoval || $0.backing.isWriteLockedPermanently
+            $0.isDetached || $0.isFrozen || $0.isPendingExternalMoveDetach || $0.isCheckingExternalRemoval || $0.backing.isWriteLockedPermanently
         } == true
         guard boundIsHoldingOldSession || !sessions.isBusy(path) else { return nil }
         // 会话里点的链接、出的提示、保存失败交给这个窗口。下面两种取法都把这三个回调登记到会话上（修复重构计划 3E-5）
@@ -412,9 +412,9 @@ final class WindowModel {
                 blockingSessionID: failure.sessionID, isSaveFailure: true
             )
         }
-        // 已断开或正处于外部移动/删除 100ms 核对期的旧会话仍留给原标签页，绝不新建幽灵会话或顶替绑定。
+        // 已断开、已冻结或正处于外部移动/删除 100ms 核对期的旧会话仍留给原标签页，绝不新建幽灵会话或顶替绑定。
         if let existing = bound ?? sessions.existingSession(for: path),
-           existing.isDetached || existing.isPendingExternalMoveDetach || existing.isCheckingExternalRemoval
+           existing.isDetached || existing.isFrozen || existing.isPendingExternalMoveDetach || existing.isCheckingExternalRemoval
                || existing.backing.isWriteLockedPermanently
         {
             if let source { sessionIDByTab[source] = existing.id }
@@ -581,12 +581,17 @@ final class WindowModel {
     /// 起始页上这一条收藏现在该怎么显示（修复重构计划 3E-6 第 4 件）：找不到的、iCloud 用不了时的 iCloud 收藏显示成灰色；
     /// iCloud 还在连接、刚接好而文件索引还没跟上时照常显示，不先闪一下灰。收藏只在起始页上成列显示，
     /// 文件列表（iPad 边栏、文件面板）只在找得到的那一行上画星标。
+    /// 起始页与文件树里的 iCloud 项目是否处于冻结灰显态（R11）。
+    func isICloudItemDimmed(_ path: String) -> Bool {
+        WorkspacePath.isICloudContainerPath(path) && shared.isICloudFrozen
+    }
+
     func favoriteStatus(of path: String) -> FavoriteStatus {
         FavoriteStatus.evaluate(
             exists: store.isFile(path) || store.isFolder(path),
             awaitsReauthorization: store.workspaceNeedsReauth(forPath: path),
             isInICloud: WorkspacePath.isICloudContainerPath(path),
-            iCloudIsConnecting: store.isICloudContainerLoading || store.isAwaitingICloudIndex,
+            iCloudIsConnecting: shared.isICloudColdStartConnecting || store.isAwaitingICloudIndex,
             iCloudIsAvailable: store.isICloudContainerAvailable
         )
     }
@@ -809,7 +814,8 @@ extension WindowModel {
     /// 文稿页只能共享原件。断开稿可以复制当前文字，但不能用自己的路径共享同名新文件。
     func shareableDocumentURL(for path: String, tabID: UUID, sessionID: SessionID) -> URL? {
         guard let tab = tabs.first(where: { $0.id == tabID && $0.documentPath == path }),
-              let session = existingSession(for: tab), session.id == sessionID, !session.isDetached, !session.isClosed,
+              let session = existingSession(for: tab), session.id == sessionID,
+              !session.isDetached, !session.isFrozen, !session.isClosed,
               sessions.existingSession(for: path) === session,
               let url = store.url(for: path), session.matchesFile(at: url) else { return nil }
         return url

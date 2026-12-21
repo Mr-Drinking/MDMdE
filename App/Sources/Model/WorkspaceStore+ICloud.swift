@@ -180,13 +180,39 @@ extension WorkspaceStore {
 
     /// 启动阶段专属 iCloud 容器仍在异步解析时，判断某条历史路径是否属于专属 iCloud 容器（防止过早清理最近项目、标签页）。
     func isPossiblyPendingICloudPath(_ logicalPath: String) -> Bool {
-        isICloudContainerLoading && WorkspacePath.isICloudContainerPath(logicalPath)
+        isICloudContainerLoading && !isICloudFrozen && WorkspacePath.isICloudContainerPath(logicalPath)
+    }
+
+    /// iCloud 处于整块冻结态时，保留并灰显历史 iCloud 路径（不清空最近项目、个人收藏和标签页）。
+    func isFrozenICloudPath(_ logicalPath: String) -> Bool {
+        isICloudFrozen && WorkspacePath.isICloudContainerPath(logicalPath)
+    }
+
+    /// 重载冻结的 iCloud 会话时，在已恢复的容器目录里解析该逻辑路径对应的真实文件地址（不含目录）。
+    func resolveReloadTargetURL(for logicalPath: String, in iCloudDocs: URL) async -> URL? {
+        guard WorkspacePath.isICloudContainerPath(logicalPath) else { return nil }
+        let relative = WorkspacePath.stripScopePrefix(logicalPath)
+        guard !relative.isEmpty else { return nil }
+        let candidate = iCloudDocs.appending(path: relative)
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        if fm.fileExists(atPath: candidate.path, isDirectory: &isDir) {
+            return isDir.boolValue ? nil : candidate
+        }
+        let placeholder = ICloudPlaceholder.placeholderURL(forRealURL: candidate)
+        if fm.fileExists(atPath: placeholder.path) {
+            _ = try? await downloadUbiquitousItem(candidate, placeholder, false)
+            if fm.fileExists(atPath: candidate.path, isDirectory: &isDir) {
+                return isDir.boolValue ? nil : candidate
+            }
+        }
+        return nil
     }
 
     /// iCloud 容器接好了，文件索引里却还没有它的内容：`updateICloudState` 先换状态、再等扫描，接好以后的第一轮扫描还没套上。
     /// 这一小段里容器里的文件在索引里都查不到，不能当成找不到（起始页的收藏不先闪一下灰，修复重构计划 3E-6 第 4 件）。
     var isAwaitingICloudIndex: Bool {
-        guard let docs = iCloudDocumentsDirectoryURL else { return false }
+        guard !isICloudFrozen, let docs = iCloudDocumentsDirectoryURL else { return false }
         return indexedICloudDocumentsURL != docs
     }
 

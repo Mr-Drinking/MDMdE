@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 
 @Observable
 final class DocumentSession: DocumentSessionCore {
-    let document: MarkdownDocument
+    private(set) var document: MarkdownDocument
     private(set) var conflictVersions: [NSFileVersion] = []
     /// 当前文稿是否允许预览加载远程媒体（默认禁止）。
     var allowRemoteMedia = false
@@ -190,7 +190,8 @@ final class DocumentSession: DocumentSessionCore {
         imagePasteFormat: @escaping () -> ImagePasteFormat = { .original },
         onFilesChanged: @escaping () -> Void
     ) {
-        self.document = MarkdownDocument(fileURL: fileURL, cloudDocument: WorkspacePath.isICloudContainerPath(logicalPath))
+        let initialDocument = MarkdownDocument(fileURL: fileURL, cloudDocument: WorkspacePath.isICloudContainerPath(logicalPath))
+        self.document = initialDocument
         self.currentPlaceholderURL = placeholderURLProvider ?? { _ in placeholderURL }
         self.isCloudOnlyInStore = isCloudOnlyProvider ?? { _ in false }
         self.downloadCloudFile = downloadCloudFile
@@ -202,16 +203,35 @@ final class DocumentSession: DocumentSessionCore {
         self.imagePasteFormat = imagePasteFormat
         self.fileAccess = SecurityScopedFileAccess(fileURL)
         super.init(
-            id: id, logicalPath: logicalPath, document: document, files: CoordinatedSessionFiles(presenter: document),
+            id: id, logicalPath: logicalPath, document: initialDocument, files: CoordinatedSessionFiles(presenter: initialDocument),
             onFilesChanged: onFilesChanged
         )
-        document.onAutosave = { [weak self] in
-            guard let self, !isClosed else { return false }
+        wireDocumentCallbacks(initialDocument)
+    }
+
+    private func wireDocumentCallbacks(_ doc: MarkdownDocument) {
+        doc.onAutosave = { [weak self] in
+            guard let self, !isClosed, !isFrozen else { return false }
             return await flushSaveIfNeeded()
         }
-        document.onStateChanged = { [weak self] state in
+        doc.onStateChanged = { [weak self] state in
             self?.documentStateChanged(inConflict: state.contains(.inConflict), savingError: state.contains(.savingError))
         }
+    }
+
+    override func makeFreshDocument(at url: URL) -> (document: any SessionDocument, files: any SessionFileSystem)? {
+        let fresh = MarkdownDocument(fileURL: url, cloudDocument: WorkspacePath.isICloudContainerPath(logicalPath))
+        wireDocumentCallbacks(fresh)
+        return (fresh, CoordinatedSessionFiles(presenter: fresh))
+    }
+
+    override func didReplaceDocumentBacking(_ newDocument: any SessionDocument) {
+        guard let fresh = newDocument as? MarkdownDocument else { return }
+        document.onAutosave = nil
+        document.onStateChanged = nil
+        document = fresh
+        fileAccess = SecurityScopedFileAccess(fresh.fileURL)
+        conflictVersions = []
     }
 
     override func moveAccess(to url: URL) {

@@ -92,6 +92,16 @@ extension WindowModel {
 
     func reopenClosedTab(_ id: UUID, animated: Bool = true) {
         guard let index = recentlyClosed.firstIndex(where: { $0.id == id }) else { return }
+        if let path = recentlyClosed[index].documentPath, WorkspacePath.isICloudContainerPath(path) {
+            if shared.isICloudFrozen {
+                showToast("iCloud不可用，无法打开“\(WorkspacePath.name(of: path))”。")
+                return
+            }
+            if shared.isICloudColdStartConnecting {
+                showToast("正在连接iCloud，请稍候…")
+                return
+            }
+        }
         dismissKeyboard()
         let restored = recentlyClosed.remove(at: index)
         if let path = restored.documentPath, let existing = tab(showingDocument: path) {
@@ -129,7 +139,7 @@ extension WindowModel {
             guard discardedCloseBindings[tab.id] == nil else { return false }
             guard tab.documentPath == path else { return false }
             guard let bound = existingSession(for: tab) else { return true }
-            return !bound.isDetached && !bound.isPendingExternalMoveDetach && bound === owner
+            return !bound.isDetached && !bound.isFrozen && !bound.isPendingExternalMoveDetach && bound === owner
         }
         return matches.first { $0.display != .preview } ?? matches.first
     }

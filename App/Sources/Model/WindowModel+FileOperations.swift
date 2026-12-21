@@ -112,7 +112,8 @@ extension WindowModel {
 
     private func importAndOpen(_ url: URL, inbox: InboxDelivery? = nil, fromPicker: Bool = false) async {
         do {
-            if store.isICloudContainerLoading && (defaultCreateLocation == .iCloud || store.isOwnICloudContainerURL(url)) {
+            if (shared.isICloudColdStartConnecting || store.isICloudContainerLoading)
+                && (defaultCreateLocation == .iCloud || store.isOwnICloudContainerURL(url)) {
                 await shared.waitForICloudStateResolution()
             }
             try await store.receiveIncomingFile(
@@ -159,7 +160,7 @@ extension WindowModel {
     func mountFolder(url: URL, replacingWorkspaceID: UUID?, revealAfterMount: Bool = false) {
         Task {
             do {
-                if store.isICloudContainerLoading && store.isOwnICloudContainerURL(url) {
+                if (shared.isICloudColdStartConnecting || store.isICloudContainerLoading) && store.isOwnICloudContainerURL(url) {
                     await shared.waitForICloudStateResolution()
                 }
                 let ws = try await store.mountExternalFolder(url: url, replacingWorkspaceID: replacingWorkspaceID)

@@ -56,7 +56,7 @@ extension WindowModel {
             let tab = updated[i]
             let id = sessionIDByTab[tab.id]
             let current: String?
-            if let id, let session = sessions.session(id: id), session.isDetached || session.isPendingExternalMoveDetach {
+            if let id, let session = sessions.session(id: id), session.isDetached || session.isFrozen || session.isPendingExternalMoveDetach {
                 current = tab.documentPath
             } else {
                 current = nil
@@ -177,6 +177,33 @@ extension WindowModel {
         }
     }
 
+    func clearSessionBindings(for ids: Set<SessionID>) {
+        for tab in tabs where sessionIDByTab[tab.id].map(ids.contains) == true {
+            sessionIDByTab.removeValue(forKey: tab.id)
+            tabSnapshots.removeValue(forKey: tab.id)
+        }
+    }
+
+    /// iCloud 冻结时仅撤下针对云端文件的写操作确认框与待下载任务，绝不关闭已打开的云端标签页或脏稿补救框。
+    func dismissICloudEditingModalsOnFreeze() {
+        pendingQuickLookTask?.cancel()
+        let isICloud = WorkspacePath.isICloudContainerPath
+        if let request = renameRequest, isICloud(request.path) { renameRequest = nil }
+        if let request = pendingDeleteRequest, request.paths.contains(where: isICloud) { pendingDeleteRequest = nil }
+        if let path = pendingDeleteAppFolder, isICloud(path) { pendingDeleteAppFolder = nil }
+        if let pending = pendingMoveConflict,
+           isICloud(pending.conflict.sourcePath) || isICloud(pending.conflict.destinationFolder)
+            || pending.remainingPaths.contains(where: isICloud)
+        {
+            pendingMoveConflict = nil
+        }
+        if let item = fileClipboard, isICloud(item.path) { clearFileClipboard() }
+        if let p = pendingConflictReload?.path, isICloud(p) { pendingConflictReload = nil }
+        if let p = pendingUTF8Convert?.path, isICloud(p) { pendingUTF8Convert = nil }
+        if case .movePicker(let req) = activeSheet, req.paths.contains(where: isICloud) { activeSheet = nil }
+        if case .movePicker(let req) = pendingActiveSheet, req.paths.contains(where: isICloud) { pendingActiveSheet = nil }
+    }
+
     /// iCloud 云盘关掉或者换了 Apple 账号以后清掉本窗口里指着云端项目的引用。云端文稿的会话这时已经关掉了。
     func cleanupICloudContainerPaths() {
         pendingQuickLookTask?.cancel()
@@ -211,7 +238,7 @@ extension WindowModel {
     private func removeDocumentsFromTabs(where isGone: (String) -> Bool) {
         for i in tabs.indices {
             let previousPage = tabs[i].currentPage
-            let detached = existingSession(for: tabs[i]).map { $0.isDetached || $0.isPendingExternalMoveDetach } == true
+            let detached = existingSession(for: tabs[i]).map { $0.isDetached || $0.isFrozen || $0.isPendingExternalMoveDetach } == true
             tabs[i].removeDocuments(preservingCurrentPage: detached, where: isGone)
             if previousPage != tabs[i].currentPage {
                 tabSnapshots.removeValue(forKey: tabs[i].id)
@@ -230,14 +257,16 @@ extension WindowModel {
     }
 
     /// iCloud 状态落定后清理冷启动期间暂留的失效 `iCloud:` 标签页与历史记录。
-    /// 和原件断开了的会话（在别处被删，iCloud 用不了时有没存的改动）还开着的标签页留着，等用户另存或放弃。
-    func pruneStaleICloudTabs() {
+    /// 冻结期间和冷启动连接中不清理；「重新载入」后若干净原件已消失，保留当前页路径以展示「找不到文稿」（决定五10）。
+    func pruneStaleICloudTabs(preservingMissingCleanTabPaths: Bool = false) {
+        guard !shared.isICloudFrozen, !shared.isICloudColdStartConnecting else { return }
         var changed = false
         for i in tabs.indices {
             let previousPage = tabs[i].currentPage
             // 「前进」栈里还有文件夹，条件和记录里的文稿不一样，所以分开做，不用 removeDocuments
-            let detached = existingSession(for: tabs[i]).map { $0.isDetached || $0.isPendingExternalMoveDetach } == true
-            let replaced = tabs[i].replaceDocumentsWithStartPage(preservingCurrentPage: detached) { p in
+            let keepCurrent = preservingMissingCleanTabPaths
+                || existingSession(for: tabs[i]).map { $0.isDetached || $0.isFrozen || $0.isPendingExternalMoveDetach } == true
+            let replaced = tabs[i].replaceDocumentsWithStartPage(preservingCurrentPage: keepCurrent) { p in
                 WorkspacePath.isICloudContainerPath(p) && !store.isFile(p)
             }
             if replaced { changed = true }
@@ -322,7 +351,8 @@ extension WindowModel {
             copy.rewriteDocumentPaths { store.migrateLegacyLogicalPath($0) }
             // 「前进」栈只换写法，里面找不到的路径留着，到用的时候再看（`tapForward`）
             copy.replaceDocumentsWithStartPage { p in
-                if store.isFile(p) || store.workspaceNeedsReauth(forPath: p) || store.isPossiblyPendingICloudPath(p) {
+                if store.isFile(p) || store.workspaceNeedsReauth(forPath: p)
+                    || store.isPossiblyPendingICloudPath(p) || store.isFrozenICloudPath(p) {
                     return false
                 }
                 missingNames.append(WorkspacePath.name(of: p))
@@ -347,6 +377,7 @@ extension WindowModel {
                 let valid = store.isFile(p)
                     || store.workspaceNeedsReauth(forPath: p)
                     || store.isPossiblyPendingICloudPath(p)
+                    || store.isFrozenICloudPath(p)
                 return valid ? copy : nil
             }
         }

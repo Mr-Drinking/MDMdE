@@ -100,6 +100,35 @@ extension WorkspaceStore {
         childPaths[folder] ?? []
     }
 
+    /// 供文件树展示用：iCloud 冻结时返回灰显快照，正常时返回实时索引（实时索引仍不含任何冻结项）。
+    func displayedWorkspaces(in section: WorkspaceSection) -> [WorkspaceRecord] {
+        if section == .iCloud, isICloudFrozen {
+            return frozenICloudTree?.workspaces ?? []
+        }
+        return workspaces(in: section)
+    }
+
+    func displayedRootLooseFiles(in section: WorkspaceSection) -> [String] {
+        if section == .iCloud, isICloudFrozen {
+            return frozenICloudTree?.rootLooseFiles ?? []
+        }
+        return rootLooseFiles(in: section)
+    }
+
+    func displayedChildren(of folder: String) -> [String] {
+        if isICloudFrozen, WorkspacePath.isICloudContainerPath(folder) {
+            return frozenICloudTree?.childPaths[folder] ?? []
+        }
+        return children(of: folder)
+    }
+
+    func isDisplayedFolder(_ path: String) -> Bool {
+        if isICloudFrozen, WorkspacePath.isICloudContainerPath(path) {
+            return frozenICloudTree?.folders.contains(path) ?? false
+        }
+        return isFolder(path)
+    }
+
     var allFilesSorted: [String] {
         files.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }

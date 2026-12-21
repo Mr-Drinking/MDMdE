@@ -79,7 +79,7 @@ extension SharedAppStore {
         for draft in pending {
             let path = draft.logicalPath
             if WorkspacePath.isICloudContainerPath(path),
-               store.isICloudContainerLoading || store.isAwaitingICloudIndex || sessions.iCloudAccountFence != nil {
+               isICloudColdStartConnecting || store.isAwaitingICloudIndex || isReloadingFrozenICloud {
                 waitingBackups.append(draft)
                 continue
             }
@@ -107,14 +107,6 @@ extension SharedAppStore {
         case .removalFailed:
             PendingErrorAlert(title: "无法移除备份", message: "下次打开斟酌时，可能会再次显示这份备份。")
         }
-    }
-
-    static func accountChangeNotice(_ results: [DocumentSessionPool.AccountBackup]) -> PendingErrorAlert {
-        let saved = results.filter(\.saved).map { "“\(WorkspacePath.name(of: $0.path))”" }.joined()
-        let failed = results.filter { !$0.saved }.map { "“\(WorkspacePath.name(of: $0.path))”" }.joined()
-        var message = saved.isEmpty ? "Apple账号已切换。" : "\(saved)的更改已备份到本机，标签页仍然打开，可以另存副本。"
-        if !failed.isEmpty { message += "\(failed)仍然打开，请在退出前另存副本。" }
-        return PendingErrorAlert(title: failed.isEmpty ? "Apple账号已切换" : "部分更改无法备份", message: message)
     }
 
     /// 窗口真正处理了提示才出队，未显示就注销时仍可交给别的窗口。

@@ -68,6 +68,8 @@ final class CloudPreferencesSync {
 
     /// 阶段变了（开关显示、要不要弹框跟着它）。
     var onPhaseChanged: (() -> Void)?
+    /// KVS 上报了 Apple 账号切换（双信号入口之一，R11）：同步转给共享状态先冻结。
+    var onKVSAccountChange: (() -> Void)?
 
     var deviceFamily: SyncDeviceFamily { engine.deviceFamily }
     var phase: Phase { engine.phase }
@@ -159,6 +161,9 @@ final class CloudPreferencesSync {
         case NSUbiquitousKeyValueStoreInitialSyncChange: .initialSync
         case NSUbiquitousKeyValueStoreQuotaViolationChange: .quotaViolation
         default: .serverChange
+        }
+        if change == .accountChange {
+            onKVSAccountChange?()
         }
         engine.handleExternalChange(change)
     }

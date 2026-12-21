@@ -209,7 +209,7 @@ private struct DocumentSessionContentView: View {
                 alignForSplit()
             }
         }
-        // 换了文稿看会话，不看路径：外部改名、移动时路径变了、会话还是同一个，预览的熔断横幅不该复位（修复重构计划 2B）
+        // 换了文稿看会话身份，不看路径：打开新位置或切到新原件时会话身份改变，熔断横幅按新会话复位。
         .onChange(of: ObjectIdentifier(session)) { _, _ in
             wireCloseCommand()
             previewCrashed = false
@@ -398,17 +398,34 @@ private struct DocumentSessionContentView: View {
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
-    /// 和原件断开了（修复重构计划 1B、3E-6 第 1 件）：标题和说明按原因取（`DocumentBannerWording`），按钮一样。
+    /// 和原件断开了（修复重构计划 1B、3E-6 第 1 件、R6）：标题和说明按原因取（`DocumentBannerWording`）。
+    /// 若外部移动给出且在工作区索引内仍可找到新位置，额外显示「打开新位置」。
     /// iCloud 不可用时锁住的那一种，标题跟着 App 此刻的 iCloud 状态：读的是被观察的状态，iCloud 恢复时横幅跟着重画。
     private func detachedBanner(_ detachment: DocumentSession.Detachment) -> some View {
-        let wording = DocumentBannerWording.detached(detachment, iCloudState: model.shared.documentTitleCloudState)
-        return BannerCard(tint: .red, symbol: detachment == .iCloudUnavailable ? "icloud.slash.fill" : "doc.badge.ellipsis") {
+        let isMoved = detachment == .deletedRemotely && session.movedToURL != nil
+        let canOpenNew = isMoved && model.movedLocationPath(for: session) != nil
+        let wording = DocumentBannerWording.detached(
+            detachment,
+            iCloudState: model.shared.documentTitleCloudState,
+            movedToNewLocation: isMoved,
+            canOpenNewLocation: canOpenNew
+        )
+        let symbol = detachment == .iCloudUnavailable
+            ? "icloud.slash.fill"
+            : (isMoved ? "folder.badge.questionmark" : "doc.badge.ellipsis")
+        return BannerCard(tint: .red, symbol: symbol) {
             Text(session.showsRecoveryNotice ? "恢复了未保存的更改" : wording.title)
                 .font(.subheadline.weight(.semibold))
             Text(session.showsRecoveryNotice ? "原文件不可用。请另存副本，或关闭标签页放弃更改。" : wording.message)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         } actions: {
+            if canOpenNew {
+                Button("打开新位置") {
+                    model.openMovedDocument(from: tabID, sessionID: session.id)
+                }
+                .buttonStyle(.bordered)
+            }
             Button("另存副本") {
                 Task { await model.saveLocalCopy(of: session, beforeLeaving: false) }
             }

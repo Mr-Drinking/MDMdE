@@ -507,7 +507,6 @@ extension WindowModel {
             // 和原件断开了（原件已被删、iCloud 用不了）时 flushSaveIfNeeded 直接返回 false，不会往旧路径上写。
             // 返回 false 以后再问一遍还要不要拦：存盘刚落盘原件就被删了的话，已经没有没保存的改动，照常离开
             var blockedReason: PendingUnsavedClose.Reason?
-            var isMoving = false
             var attempts = 0
             while let liveSession = sessions.session(id: session.id),
                   !isDocumentReferencedOutside(session.id, excludingTabIDs: [sourceTabID]),
@@ -521,12 +520,7 @@ extension WindowModel {
                 guard !isDocumentReferencedOutside(session.id, excludingTabIDs: [sourceTabID]) else { break }
                 if !liveSession.needsAttentionBeforeLeaving { break }
                 if !saved || attempts >= 2 {
-                    // 正在被「文件」App 移动：确认新位置以前暂停写盘，不是存不进去。提示稍后再试，不弹补救框
-                    if liveSession.isMovingExternally, !liveSession.hasExternalConflict {
-                        isMoving = true
-                    } else {
-                        blockedReason = liveSession.unsavedCloseReason
-                    }
+                    blockedReason = liveSession.unsavedCloseReason
                     break
                 }
                 attempts += 1
@@ -537,10 +531,6 @@ extension WindowModel {
                   tabs[liveIndex].documentPath == expectedDocument, sessionIDByTab[sourceTabID] == id
             else { return }
             guard canContinueOpening(destination) else { return }
-            if isMoving {
-                showToast(FileOperationBlocked.movingMessage(name: WorkspacePath.name(of: session.logicalPath)))
-                return
-            }
             if let blockedReason {
                 // 已经有一个补救框在等用户回答：这笔导航作废，不顶掉它
                 guard pendingUnsavedClose == nil else { return }
@@ -589,6 +579,58 @@ extension WindowModel {
             finishClosingTab(id, recordInHistory: false)
         }
         if !approved { closeTab(id) }
+    }
+
+    /// 外部移动通知给出的新地址在当前工作区索引中的逻辑路径（只读查询，不在索引里或已消失时返回 nil）。
+    func movedLocationPath(for session: DocumentSession) -> String? {
+        guard session.detachment == .deletedRemotely, let url = session.movedToURL else { return nil }
+        return store.existingLogicalPath(forFileURL: url)
+    }
+
+    /// 横幅上的「打开新位置」：若新位置已打开（含仅预览标签页）直接切过去；
+    /// 否则有未保留改动时新开标签页保护旧稿，无未保留改动时在当前标签页替换为新会话（预览按新会话重建一次）。
+    func openMovedDocument(from tabID: UUID, sessionID: SessionID) {
+        guard let index = tabs.firstIndex(where: { $0.id == tabID }),
+              let session = existingSession(for: tabs[index]),
+              session.id == sessionID,
+              session.detachment == .deletedRemotely
+        else { return }
+        guard let newPath = movedLocationPath(for: session) else {
+            showToast("新位置的文件已不存在。")
+            return
+        }
+        // 不区分编辑或仅预览：已有标签页开着新位置就直接切换过去，避免重复开两份。
+        if let existing = tab(showingDocument: newPath) {
+            selectTab(existing.id)
+            return
+        }
+        let display = tabs[index].display
+        if session.hasUnkeptChanges {
+            newTab(page: .document(newPath), display: display, openerID: tabID)
+            return
+        }
+        if pendingUnsavedClose?.sessionID == sessionID { cancelUnsavedClose() }
+        let replaceInPlace: () -> Void = { [weak self] in
+            guard let self, let liveIndex = self.tabs.firstIndex(where: { $0.id == tabID }) else { return }
+            self.tabSnapshots.removeValue(forKey: tabID)
+            self.tabs[liveIndex].navigate(to: .document(newPath), display: display)
+            self.tabs[liveIndex].pathForwardStack.removeAll()
+            self.discardedCloseBindings.removeValue(forKey: tabID)
+            self.sessionIDByTab[tabID] = self.sessions.existingSession(for: newPath)?.id
+            self.shared.noteRecent(newPath)
+            self.shared.pruneAllUnusedSessions()
+        }
+        if isDocumentReferencedOutside(sessionID, excludingTabIDs: [tabID]) {
+            replaceInPlace()
+            return
+        }
+        let approved = sessions.discardNow(id: sessionID, revision: session.mutationRevision, text: session.currentText) {
+            replaceInPlace()
+        }
+        if !approved {
+            // 若旧会话正在恢复或忙，不冒险替换旧页，改为新开标签页打开新位置。
+            newTab(page: .document(newPath), display: display, openerID: tabID)
+        }
     }
 
     private func finishClosingTab(_ id: UUID, recordInHistory: Bool = true) {
@@ -717,7 +759,7 @@ extension WindowModel {
                 if discardedCloseBindings[tab.id] != nil { detached.insert(tab.id) }
                 guard let session = existingSession(for: tab) else { continue }
                 documents.insert(session.id)
-                if session.isDetached { detached.insert(tab.id) }
+                if session.isDetached || session.isPendingExternalMoveDetach { detached.insert(tab.id) }
             }
             let outcome = TabCloseOutcome(tabIDs: closing, detachedTabs: detached)
             guard !documents.isEmpty else { return (outcome, []) }
@@ -754,12 +796,6 @@ extension WindowModel {
                 guard let session = failed, batch.pending.contains(where: { $0 === session }) else { continue }
                 let current = batch.outcome
                 let affected = current.tabIDs.filter { expectedPages[$0]?.sessionID == session.id }
-                // 正在被「文件」App 移动：确认新位置以前暂停写盘，不是存不进去。这笔关闭作废，提示稍后再试
-                if session.isMovingExternally, !session.hasExternalConflict {
-                    abandoned = true
-                    showToast(FileOperationBlocked.movingMessage(name: WorkspacePath.name(of: session.logicalPath)))
-                    return
-                }
                 // 已经有一个补救框在等用户回答：这笔关闭作废，不顶掉它
                 guard pendingUnsavedClose == nil else {
                     abandoned = true

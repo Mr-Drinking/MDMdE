@@ -133,6 +133,21 @@ final class UnsavedChangesWordingTests: XCTestCase {
         XCTAssertEqual(wording.message, "更改不会写回原文件。请另存副本，或关闭标签页放弃更改。")
     }
 
+    /// 外部移走时按是否有可打开的新位置给出文案（R6，待作者审截图定最终用词）。
+    func testBannerForMovedOriginal() {
+        let withNew = DocumentBannerWording.detached(
+            .deletedRemotely, iCloudState: .disabledByUser, movedToNewLocation: true, canOpenNewLocation: true
+        )
+        XCTAssertEqual(withNew.title, "原文件已移走")
+        XCTAssertEqual(withNew.message, "更改不会写回新位置。可以打开新位置、另存副本，或关闭标签页。")
+
+        let withoutNew = DocumentBannerWording.detached(
+            .deletedRemotely, iCloudState: .disabledByUser, movedToNewLocation: true, canOpenNewLocation: false
+        )
+        XCTAssertEqual(withoutNew.title, "原文件已移走")
+        XCTAssertEqual(withoutNew.message, "更改不会写回原文件。可以另存副本，或关闭标签页。")
+    }
+
     /// iCloud 不可用时锁住的：标题和补救框同一条规则，说明不变。
     func testBannerForDocumentLockedWhileICloudWasUnavailable() {
         for state in unavailableStates {

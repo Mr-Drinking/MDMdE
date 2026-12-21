@@ -436,9 +436,10 @@ final class DocumentSessionTests: XCTestCase {
 
         // 模拟本地已有未保存编辑后，远端/外部删除文件并触发重扫
         session.applyExternalBatchReplacement("远端删除前尚未落盘的文字\n")
-        session.document.onPresentedItemWillBeDeleted?()
+        session.document.onPresentedItemWillBeDeleted?(session.document.issuePresentedEvent())
         try FileManager.default.removeItem(at: url)
         await store.rescanAllWorkspacesAsync()
+        try await waitUntil { session.isDetached }
 
         XCTAssertEqual(session.detachment, .deletedRemotely)
         XCTAssertFalse(store.isFile(path))
@@ -461,7 +462,7 @@ final class DocumentSessionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let session = await openSession(url)
         let trashURL = directory.appending(path: ".Trash/审计.md")
-        session.document.deliverPresentedMove(to: trashURL, sequence: session.document.issuePresentedMove())
+        session.document.deliverPresentedMove(from: url, to: trashURL, sequence: session.document.issuePresentedEvent())
         XCTAssertEqual(session.detachment, .deletedRemotely)
         XCTAssertTrue(session.document.isWriteBlocked)
         let saved = await session.flushSaveIfNeeded()
@@ -1001,9 +1002,10 @@ final class DocumentSessionTests: XCTestCase {
         let clean = try XCTUnwrap(win.documentSession(for: cleanPath))
         try await waitUntil { clean.isLoaded }
         let cleanURL = try XCTUnwrap(store.url(for: cleanPath))
-        clean.document.onPresentedItemWillBeDeleted?()
+        clean.document.onPresentedItemWillBeDeleted?(clean.document.issuePresentedEvent())
         try FileManager.default.removeItem(at: cleanURL)
         await store.rescanAllWorkspacesAsync()
+        try await waitUntil { clean.isDetached }
         XCTAssertEqual(clean.detachment, .deletedRemotely)
         win.openFile(otherPath)
         try await waitUntil { win.currentDocument == otherPath }
@@ -1018,9 +1020,10 @@ final class DocumentSessionTests: XCTestCase {
         win.openFile(closedCleanPath, inNewTab: true)
         let closedClean = try XCTUnwrap(win.documentSession(for: closedCleanPath))
         try await waitUntil { closedClean.isLoaded }
-        closedClean.document.onPresentedItemWillBeDeleted?()
+        closedClean.document.onPresentedItemWillBeDeleted?(closedClean.document.issuePresentedEvent())
         try FileManager.default.removeItem(at: try XCTUnwrap(store.url(for: closedCleanPath)))
         await store.rescanAllWorkspacesAsync()
+        try await waitUntil { closedClean.isDetached }
         let closedCleanTab = win.selectedID
         win.closeTab(closedCleanTab)
         try await waitUntil { !win.tabs.contains { $0.id == closedCleanTab } }
@@ -1034,9 +1037,10 @@ final class DocumentSessionTests: XCTestCase {
         try await waitUntil { dirty.isLoaded }
         dirty.applyExternalBatchReplacement("删除前没保存的字。")
         let dirtyURL = try XCTUnwrap(store.url(for: dirtyPath))
-        dirty.document.onPresentedItemWillBeDeleted?()
+        dirty.document.onPresentedItemWillBeDeleted?(dirty.document.issuePresentedEvent())
         try FileManager.default.removeItem(at: dirtyURL)
         await store.rescanAllWorkspacesAsync()
+        try await waitUntil { dirty.isDetached }
         let dirtyTab = win.selectedID
         XCTAssertEqual(win.currentDocument, dirtyPath)
 

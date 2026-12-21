@@ -18,35 +18,39 @@ private nonisolated final class DocumentWriteState: Sendable {
     private struct State: Sendable {
         var blocked = false
         var permanentlyLocked = false
-        var moveSequence: UInt64 = 0
-        var confirmedMove: UInt64 = 0
+        var eventSequence: UInt64 = 0
+        var confirmedEvent: UInt64 = 0
         var saved = (text: DocumentSaveSnapshot(loadedText: ""), legacyEncodingName: String?.none)
         var writtenModificationDate: Date?
     }
 
     private let state = Mutex(State())
 
-    func recordMove() -> UInt64 {
+    func recordEvent() -> UInt64 {
         state.withLock {
-            $0.moveSequence &+= 1
-            return $0.moveSequence
+            $0.eventSequence &+= 1
+            return $0.eventSequence
         }
     }
 
-    var latestMove: UInt64 { state.withLock { $0.moveSequence } }
+    var latestEvent: UInt64 { state.withLock { $0.eventSequence } }
 
-    func confirmMove(_ sequence: UInt64) {
+    func confirmEvent(_ sequence: UInt64) {
         state.withLock {
-            if $0.moveSequence == sequence { $0.confirmedMove = sequence }
+            if !$0.permanentlyLocked, $0.eventSequence == sequence {
+                $0.confirmedEvent = sequence
+            }
         }
     }
+
+    var isPermanentlyLocked: Bool { state.withLock { $0.permanentlyLocked } }
 
     var isBlocked: Bool {
-        state.withLock { $0.blocked || $0.permanentlyLocked || $0.moveSequence != $0.confirmedMove }
+        state.withLock { $0.blocked || $0.permanentlyLocked || $0.eventSequence != $0.confirmedEvent }
     }
 
-    var isBlockedOnlyByMove: Bool {
-        state.withLock { !$0.blocked && !$0.permanentlyLocked && $0.moveSequence != $0.confirmedMove }
+    var isBlockedOnlyByPause: Bool {
+        state.withLock { !$0.blocked && !$0.permanentlyLocked && $0.eventSequence != $0.confirmedEvent }
     }
 
     func setBlocked(_ value: Bool) { state.withLock { $0.blocked = value } }
@@ -133,10 +137,12 @@ final class MarkdownDocument: UIDocument {
 
     /// 供外部查询/控制写盘锁定（冲突期间或未确认转换的非 UTF-8 文件期间禁止写盘）。
     private nonisolated let writeState = DocumentWriteState()
+    private nonisolated let internalOperations: InternalFileOperationRegistry
     var isWriteBlocked: Bool {
         get { writeState.isBlocked }
         set { writeState.setBlocked(newValue) }
     }
+    var isWriteLockedPermanently: Bool { writeState.isPermanentlyLocked }
 
     /// 供 UIDocument 在保存时直接向保活的编辑器索取最新纯文本。
     var revisionProvider: (() -> Int)?
@@ -151,11 +157,11 @@ final class MarkdownDocument: UIDocument {
     /// 前台期间 NSFilePresenter 检测到外部改动时回调。
     var onPresentedItemDidChange: (() -> Void)?
 
-    /// 另一台设备或「文件」App 移动/改名当前文稿时回调：系统更新后的地址。
-    var onPresentedItemDidMove: ((_ newURL: URL, _ sequence: UInt64) -> Void)?
+    /// 另一台设备或「文件」App 移动/改名当前文稿时回调：旧地址、新地址与序号。
+    var onPresentedItemDidMove: ((_ oldURL: URL, _ newURL: URL, _ sequence: UInt64) -> Void)?
 
-    /// 另一台设备或「文件」App 即将删除当前文稿时回调（写盘门闩已在协调队列同步锁死，杜绝把已删文稿重新写活）。
-    var onPresentedItemWillBeDeleted: (() -> Void)?
+    /// 另一台设备或「文件」App 即将删除当前文稿时回调（协调队列已暂停写盘，主线程等 100ms 核对防原子写入误报）。
+    var onPresentedItemWillBeDeleted: ((_ sequence: UInt64) -> Void)?
 
     /// `UIDocument` 在 revert/close 等不安全窗口调用 `disableEditing()` / `enableEditing()` 时回调。
     var onEditingDisabledChanged: ((Bool) -> Void)?
@@ -164,7 +170,8 @@ final class MarkdownDocument: UIDocument {
     /// 回调是另起任务回主线程的，可能比保存返回晚一拍，时间不随回调传，免得晚到的回调带着旧值。
     var onDidSaveToDisk: (() -> Void)?
 
-    override init(fileURL url: URL) {
+    init(fileURL url: URL, internalOperations: InternalFileOperationRegistry = InternalFileOperationRegistry()) {
+        self.internalOperations = internalOperations
         super.init(fileURL: url)
         NotificationCenter.default.addObserver(
             self,
@@ -203,48 +210,77 @@ final class MarkdownDocument: UIDocument {
         }
     }
 
+    nonisolated private static func isPlaceholderMove(from oldURL: URL, to newURL: URL) -> Bool {
+        guard let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: newURL.lastPathComponent) else { return false }
+        let logicalNew = newURL.deletingLastPathComponent().appendingPathComponent(realName)
+        return PathIdentity.isCaseOrNFCOnlyChange(from: oldURL, to: logicalNew)
+    }
+
     nonisolated override func presentedItemDidMove(to newURL: URL) {
-        let sequence = issuePresentedMove()
+        let oldURL = fileURL
+        if internalOperations.contains(oldURL) || internalOperations.contains(newURL) {
+            super.presentedItemDidMove(to: newURL)
+            return
+        }
+        let sequence = issuePresentedEvent()
+        let keepsSameIdentity = Self.isPlaceholderMove(from: oldURL, to: newURL)
+            || PathIdentity.isCaseOrNFCOnlyChange(from: oldURL, to: newURL)
+        // super.presentedItemDidMove 会直接改写 fileURL 且无公开接口还原；真实外部移动必须在此之前永久锁写。
+        if !keepsSameIdentity {
+            writeState.lockPermanently()
+        }
         super.presentedItemDidMove(to: newURL)
         let box = WeakDocumentBox(self)
         Task { @MainActor in
-            box.document?.deliverPresentedMove(to: newURL, sequence: sequence)
+            box.document?.deliverPresentedMove(from: oldURL, to: newURL, sequence: sequence)
         }
     }
 
-    nonisolated var latestPresentedMove: UInt64 { writeState.latestMove }
+    nonisolated var latestPresentedEvent: UInt64 { writeState.latestEvent }
 
     /// 在协调队列上编号，主线程任务可能乱序到达。
-    nonisolated func issuePresentedMove() -> UInt64 { writeState.recordMove() }
+    nonisolated func issuePresentedEvent() -> UInt64 { writeState.recordEvent() }
 
-    func deliverPresentedMove(to newURL: URL, sequence: UInt64) {
-        guard sequence == latestPresentedMove else { return }
+    func deliverPresentedMove(from oldURL: URL, to newURL: URL, sequence: UInt64) {
         if let onPresentedItemDidMove {
-            onPresentedItemDidMove(newURL, sequence)
+            onPresentedItemDidMove(oldURL, newURL, sequence)
         } else {
-            confirmMove(sequence)
+            confirmTemporaryPause(sequence)
         }
     }
 
-    /// 确认这一次移动的新位置，恢复写盘。移动期间暂停记下的改动标记（打字、转为UTF-8）这时补上，交给接下来的保存。
-    func confirmMove(_ sequence: UInt64) {
-        writeState.confirmMove(sequence)
-        if hasEditDeferredByMove, !isWriteBlocked {
-            hasEditDeferredByMove = false
+    func deliverPresentedDeletion(sequence: UInt64) {
+        if let onPresentedItemWillBeDeleted {
+            onPresentedItemWillBeDeleted(sequence)
+        } else {
+            confirmTemporaryPause(sequence)
+        }
+    }
+
+    /// 确认临时暂停结束（原子写重建、iCloud 占位符、仅大小写/NFC 改名），恢复写盘并补记暂停期间的改动。
+    /// 若已进入永久锁写（真实外部移动或已断开），绝不解锁。
+    func confirmTemporaryPause(_ sequence: UInt64) {
+        writeState.confirmEvent(sequence)
+        if hasEditDeferredByPause, !isWriteBlocked {
+            hasEditDeferredByPause = false
             updateChangeCount(.done)
         }
     }
 
-    /// 移动没确认、写盘暂停期间有过改动。这时不能交给 UIDocument 记改动（它会去存），确认以后才补记。
-    /// 转为UTF-8这种字没变的改动只记在这里，会话判断有没有没存的改动时要算上它。
-    private(set) var hasEditDeferredByMove = false
+    /// 临时暂停核对期间有过改动。这时不能交给 UIDocument 记改动（它会去存），核对确认原件还在以后才补记。
+    private(set) var hasEditDeferredByPause = false
 
     nonisolated override func accommodatePresentedItemDeletion(completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
-        // 先在协调队列同步置不可逆删除门闩，杜绝回主线程前自动保存或状态更新把已删文稿重新写回 iCloud
-        writeState.lockPermanently()
+        let oldURL = fileURL
+        if internalOperations.contains(oldURL) {
+            super.accommodatePresentedItemDeletion(completionHandler: completionHandler)
+            return
+        }
+        // 删除回调保留 fileURL == 原址：这里只暂停写盘等 100ms 核对，避免原子写入误触发永久断开。
+        let sequence = issuePresentedEvent()
         let box = WeakDocumentBox(self)
         Task { @MainActor in
-            box.document?.onPresentedItemWillBeDeleted?()
+            box.document?.deliverPresentedDeletion(sequence: sequence)
         }
         super.accommodatePresentedItemDeletion(completionHandler: completionHandler)
     }
@@ -268,7 +304,7 @@ final class MarkdownDocument: UIDocument {
     /// 标记文稿已被用户修改，让 UIDocument 按系统节奏自动合并保存。
     func noteUserEdit() {
         guard !isWriteBlocked else {
-            if writeState.isBlockedOnlyByMove { hasEditDeferredByMove = true }
+            if writeState.isBlockedOnlyByPause { hasEditDeferredByPause = true }
             return
         }
         updateChangeCount(.done)

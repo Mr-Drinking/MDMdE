@@ -38,6 +38,12 @@ final class WorkspaceStore {
     private(set) var workspaces: [WorkspaceRecord] = []
     /// 完整换上索引后通知收藏列表补记类型，不在视图求值时写偏好。
     @ObservationIgnored var onIndexApplied: (() -> Void)?
+    /// 统一文件变化通道出口：每次 `applyScanSnapshot` 计算差分后上报（内部操作通过 `withSuppressedDiff` 过滤自己覆盖的路径）。
+    @ObservationIgnored var onFileChanges: ((FileChangeBatch) -> Void)?
+    /// 登记本 App 正在执行的文件操作 URL，供协调队列上的 `MarkdownDocument` 回调区分内部操作与外部变化。
+    let internalOperations = InternalFileOperationRegistry()
+    @ObservationIgnored private var suppressedDiffTokens: [UUID: Set<String>] = [:]
+    @ObservationIgnored private var suppressesAllICloudDiffTokens: Set<UUID> = []
     /// 会话池里还有未保存更改的文稿的逻辑路径，由共享状态接线。导入不复用这些文稿：
     /// 磁盘上的字节虽与来源一致，打开时借出的却是带更改的会话。
     @ObservationIgnored var unsavedDocumentPaths: () -> Set<String> = { [] }
@@ -294,7 +300,29 @@ final class WorkspaceStore {
 
     /// 工作区列表和文件索引一起换上。两样出自同一份快照（快照带着它按着扫的那份列表），所以列表里有的工作区，
     /// 索引里一定有它的名字和内容；界面不会读到只换了一边的时候。
+    func withSuppressedDiff<T>(
+        prefixes: [String],
+        suppressICloud: Bool = false,
+        _ body: () async throws -> T
+    ) async rethrows -> T {
+        let token = UUID()
+        let activePrefixes = Set(prefixes.filter { !$0.isEmpty })
+        if !activePrefixes.isEmpty { suppressedDiffTokens[token] = activePrefixes }
+        if suppressICloud { suppressesAllICloudDiffTokens.insert(token) }
+        defer {
+            suppressedDiffTokens.removeValue(forKey: token)
+            suppressesAllICloudDiffTokens.remove(token)
+        }
+        return try await body()
+    }
+
     private func applyScanSnapshot(_ snapshot: ScanSnapshot) {
+        let oldWorkspaces = workspaces
+        let oldIndexedICloud = indexedICloudDocumentsURL
+        let oldFiles = files
+        let oldFolders = folders
+        let hadInitialIndex = !oldWorkspaces.isEmpty || !oldFiles.isEmpty || !oldFolders.isEmpty
+
         workspaces = snapshot.workspaces
         indexedICloudDocumentsURL = snapshot.iCloudDocumentsDirectoryURL
         folders = snapshot.folders
@@ -310,6 +338,46 @@ final class WorkspaceStore {
             metadataKeys: snapshot.normalizedKeyByLogicalPath
         )
         onIndexApplied?()
+
+        guard hadInitialIndex, let onFileChanges else { return }
+        var ignoredPrefixes = suppressedDiffTokens.values.reduce(into: Set<String>()) { $0.formUnion($1) }
+        let iCloudTransitioning = !suppressesAllICloudDiffTokens.isEmpty
+            || oldIndexedICloud != snapshot.iCloudDocumentsDirectoryURL
+            || !iCloudState.isAvailable
+            || pendingICloudImportGeneration != nil
+            || isAwaitingICloudIndex
+        if iCloudTransitioning {
+            ignoredPrefixes.insert(WorkspacePath.iCloudScopePrefix)
+        }
+        for ws in oldWorkspaces {
+            if ws.bookmarkNeedsReauth {
+                ignoredPrefixes.insert(ws.name)
+            } else if ws.isExternalBookmark, !snapshot.workspaces.contains(where: { $0.id == ws.id }) {
+                ignoredPrefixes.insert(ws.name)
+            }
+        }
+        for ws in snapshot.workspaces where ws.bookmarkNeedsReauth {
+            ignoredPrefixes.insert(ws.name)
+        }
+        let diff = FileChangeCoalescer.diff(
+            oldFiles: oldFiles,
+            oldFolders: oldFolders,
+            newFiles: snapshot.files,
+            newFolders: snapshot.folders,
+            ignoringDeleted: { path in
+                if iCloudTransitioning && WorkspacePath.isICloudContainerPath(path) { return true }
+                return ignoredPrefixes.contains { prefix in
+                    prefix == WorkspacePath.iCloudScopePrefix
+                        ? WorkspacePath.isICloudContainerPath(path)
+                        : PathIdentity.matches(path, prefix: prefix, caseSensitive: true)
+                }
+            }
+        )
+        onFileChanges(FileChangeBatch(
+            changes: diff.changes,
+            caseOrNFCRenames: diff.caseOrNFCRenames,
+            isRescan: true
+        ))
     }
 
     // MARK: - 工作区列表
@@ -522,7 +590,10 @@ final class WorkspaceStore {
 
         // 列表不先换，等扫描完和文件索引一起换上（作者 2026-12-16 定）。重新授权时并进了另一个工作区的那一行，
         // 这中间还在列表里：它本来就是等重新授权的一行，没有占着安全作用域，多留一个扫描的时间没有妨碍
-        await rescanAllWorkspacesAsync()
+        let previousExternalNames = Array(previousExternalNamesByID.values)
+        await withSuppressedDiff(prefixes: previousExternalNames) {
+            await rescanAllWorkspacesAsync()
+        }
         recordShiftedExternalWorkspaceNames(
             previousNamesByID: previousExternalNamesByID,
             mergedReplacedID: (replacingWorkspaceID != nil && replacingWorkspaceID != targetID) ? replacingWorkspaceID : nil,
@@ -551,7 +622,9 @@ final class WorkspaceStore {
         // 中间那一小段索引里还有它，列表里已经没有。不改成一起换（作者 2026-12-16 定）：安全作用域上面已经放掉了，
         // 一起换的话它会带着失效的权限在列表里多留一个扫描的时间，点它只会报错
         workspaces = makeWorkspaceList()
-        await rescanAllWorkspacesAsync()
+        await withSuppressedDiff(prefixes: Array(previousExternalNamesByID.values)) {
+            await rescanAllWorkspacesAsync()
+        }
         recordShiftedExternalWorkspaceNames(previousNamesByID: previousExternalNamesByID)
         return true
     }

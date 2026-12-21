@@ -16,6 +16,8 @@ import UIKit
 final class SharedAppStore {
     let store: WorkspaceStore
     let sessions: DocumentSessionPool
+    let fileChanges = FileChangeChannel()
+    @ObservationIgnored private var fileChangeSubscription: UUID?
     @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored let iCloudSync: ICloudSyncService?
     @ObservationIgnored let preferencesSync: CloudPreferencesSync?
@@ -287,7 +289,11 @@ final class SharedAppStore {
         self.store = resolvedStore
         self.documentTitleCloudState = resolvedStore.iCloudState
         let folder = backupDirectory ?? (isDefaultProductionSetup ? URL.applicationSupportDirectory.appending(path: "Backups") : nil)
-        self.sessions = DocumentSessionPool(store: resolvedStore, backups: folder.map { SessionBackups(storage: BackupDirectory($0)) })
+        self.sessions = DocumentSessionPool(
+            store: resolvedStore,
+            backups: folder.map { SessionBackups(storage: BackupDirectory($0)) },
+            fileChanges: fileChanges
+        )
         let resolvedICloudSync = iCloudSync ?? (isDefaultProductionSetup ? ICloudSyncService(defaults: defaults) : nil)
         let resolvedPrefSync = preferencesSync ?? (isDefaultProductionSetup ? CloudPreferencesSync(defaults: defaults) : nil)
         self.iCloudSync = resolvedICloudSync
@@ -361,13 +367,37 @@ final class SharedAppStore {
         refreshFavoriteList()
         isInitialized = true
         resolvedStore.onIndexApplied = { [weak self] in self?.favoriteIndexDidChange() }
+        resolvedStore.onFileChanges = { [weak self] batch in self?.fileChanges.publish(batch) }
         resolvedStore.unsavedDocumentPaths = { [weak self] in
             var paths: Set<String> = []
             self?.sessions.forEachSession { if $0.hasUnsavedChanges { paths.insert($0.logicalPath) } }
             return paths
         }
-        sessions.settleExternalMove = { [weak self] move in
-            await self?.handleExternalDocumentMove(move)
+        sessions.isCloudUnavailableForSession = { [weak self, weak resolvedStore] path in
+            guard WorkspacePath.isICloudContainerPath(path) else { return false }
+            guard let resolvedStore else { return true }
+            return !resolvedStore.isICloudContainerAvailable
+                || resolvedStore.isAwaitingICloudIndex
+                || self?.sessions.iCloudAccountFence != nil
+        }
+        sessions.isWorkspaceInaccessible = { [weak resolvedStore] path in
+            guard let resolvedStore else { return false }
+            if WorkspacePath.isICloudContainerPath(path) {
+                return !resolvedStore.isICloudContainerAvailable || resolvedStore.isAwaitingICloudIndex
+            }
+            let wsName = WorkspacePath.workspace(of: path)
+            if let ws = resolvedStore.workspace(named: wsName) {
+                if ws.bookmarkNeedsReauth { return true }
+                if ws.isExternalBookmark, let root = ws.rootURL, !FileManager.default.fileExists(atPath: root.path) {
+                    return true
+                }
+            } else if WorkspacePath.isDeviceScopePath(path) {
+                return true
+            }
+            return false
+        }
+        fileChangeSubscription = fileChanges.subscribe { [weak self] batch in
+            self?.applySharedFileChanges(batch)
         }
         if let folder { configureBackups(in: folder) }
         wireCloudServices()
@@ -394,6 +424,9 @@ final class SharedAppStore {
     }
 
     isolated deinit {
+        if let fileChangeSubscription {
+            fileChanges.unsubscribe(fileChangeSubscription)
+        }
         for token in notificationObservers {
             NotificationCenter.default.removeObserver(token)
         }
@@ -605,19 +638,21 @@ final class SharedAppStore {
 
         do {
             try await sessions.withClosedDocuments(at: pathsToClose) {
-                guard store.isCurrentICloudImportGeneration(closingGeneration) else { return }
-                iCloudSync?.stopMetadataQueryImmediately()
-                // 开关关掉了：还没问的、正在问的「斟酌笔记」都不用问了（修复重构计划 3E-6 第 5 件）
-                asksAboutDefaultFolderOnNextConnection = false
-                defaultFolderQuestionID = nil
-                await store.evictLocalICloudCopies(explicitDirectory: evictTargetURL)
-                guard store.isCurrentICloudImportGeneration(closingGeneration) else { return }
-                clearLocalICloudContainerReferences(roots: pathsToClose)
-                if let iCloudSync {
-                    iCloudSync.setUserEnabled(false)
-                    await iCloudStateTask?.value
-                } else {
-                    await store.updateICloudState(.disabledByUser)
+                await store.withSuppressedDiff(prefixes: pathsToClose, suppressICloud: true) {
+                    guard store.isCurrentICloudImportGeneration(closingGeneration) else { return }
+                    iCloudSync?.stopMetadataQueryImmediately()
+                    // 开关关掉了：还没问的、正在问的「斟酌笔记」都不用问了（修复重构计划 3E-6 第 5 件）
+                    asksAboutDefaultFolderOnNextConnection = false
+                    defaultFolderQuestionID = nil
+                    await store.evictLocalICloudCopies(explicitDirectory: evictTargetURL)
+                    guard store.isCurrentICloudImportGeneration(closingGeneration) else { return }
+                    clearLocalICloudContainerReferences(roots: pathsToClose)
+                    if let iCloudSync {
+                        iCloudSync.setUserEnabled(false)
+                        await iCloudStateTask?.value
+                    } else {
+                        await store.updateICloudState(.disabledByUser)
+                    }
                 }
             }
             return nil
@@ -719,8 +754,6 @@ final class SharedAppStore {
         }
         // 映射表、「使用iCloud云盘」开关可能变了：收藏重新换算显示路径（不改条目，不合并）
         refreshFavoriteList()
-        // 只排进各篇的队列、不等：一篇停在协调上时，后面的换号处理还要接着走。
-        sessions.checkExternalModifications()
         sessions.retryRecoveredCloudSessions()
     }
 
@@ -735,29 +768,7 @@ final class SharedAppStore {
         if !hasDefaultFolder { defaultFolderQuestionID = generation }
     }
 
-    /// 重扫可能跨过又一次移动、断开、关页甚至旧路径被另一个文件占用。
-    /// 只处理发来通知的那一个会话的最后一次移动；先返回的扫描不能清掉后一次的凭据。
-    func handleExternalDocumentMove(_ move: ExternalDocumentMove) async {
-        guard let session = sessions.session(id: move.sessionID), session.pendingExternalMove != nil else { return }
-        await store.rescanAllWorkspacesAsync()
-        guard sessions.session(id: move.sessionID) === session,
-              session.pendingExternalMove == move, session.document.latestPresentedMove == move.sequence,
-              session.matchesFile(at: move.newURL)
-        else { return }
-        defer { session.finishExternalMove() }
-        guard let newPath = store.existingLogicalPath(forFileURL: move.newURL) else {
-            session.markDeletedRemotely()
-            return
-        }
-        let oldPath = session.logicalPath
-        guard sessions.migrateActiveSession(id: session.id, to: newPath) else { return }
-        // 移走又移回原址时，路径没变，原址上的文件就是这一篇：不能广播，否则会被当成原址被另一篇占用，
-        // 收起这篇的面板和提问、清掉文件列表的剪贴板。
-        guard newPath != oldPath else { return }
-        broadcastPathRewrites([oldPath: newPath], moving: session)
-    }
-
-    /// iCloud 容器异步解析结束后，清理启动加载期暂保但实际已不存在（或 iCloud 不可用）的最近记录、打开标签页与最近关闭标签页。
+    /// 容器里没有「斟酌笔记」就问用户（修复重构计划 3E-6 第 5 件）。已经有同名的项目就不问：和新建时一样判重
     /// 和原件断开了的会话（iCloud 用不了时有没存改动的，见 `detachUnsavedICloudSessionsShownInTabs()`）的标签页留着。
     /// 收藏不在这里清（修复重构计划 3E-6 第 4 件）：找不到的留着，起始页上显示成灰色，由用户自己移除。
     /// 「最近项目」照旧清：它不同步，清了不影响别的设备。
@@ -1080,7 +1091,6 @@ final class SharedAppStore {
             for ws in newWorkspaces {
                 setLocationSectionExpanded(ws.section, true)
             }
-            sessions.checkExternalModifications()
             sessions.retryRecoveredCloudSessions()
         } while needsRescanAsync
     }
@@ -1255,47 +1265,58 @@ final class SharedAppStore {
         if recent.count > 12 { recent.removeLast() }
     }
 
-    func broadcastPathRewrite(from oldPrefix: String, to newPrefix: String) {
-        broadcastPathRewrites([oldPrefix: newPrefix])
-    }
-
-    func broadcastPathRewrites(_ mappings: [String: String], moving: DocumentSession? = nil) {
-        guard !mappings.isEmpty else { return }
-        let sourceReoccupied = moving != nil && mappings.keys.contains { store.hasPhysicalEntry(at: $0) }
-        if !sourceReoccupied {
-            func rewrite(_ path: String) -> String { WorkspacePathMigration.rewritten(path, using: mappings) ?? path }
+    /// 统一文件变化通道的共享层订阅：只对应用内操作改写或移除收藏、最近与展开状态；外部删除不删收藏（R1）。
+    private func applySharedFileChanges(_ batch: FileChangeBatch) {
+        let rewrites = batch.internalRewrites
+        let spellingRenames = batch.caseOrNFCRenames
+        if !rewrites.isEmpty || !spellingRenames.isEmpty {
+            let combined = spellingRenames.merging(rewrites) { _, internalNew in internalNew }
+            func rewrite(_ path: String) -> String { WorkspacePathMigration.rewritten(path, using: combined) ?? path }
             func rewriteList(_ paths: [String]) -> [String] {
                 var seen: Set<String> = []
                 return paths.map(rewrite).filter { seen.insert($0).inserted }
             }
-            rewriteFavorites(using: mappings)
+            if !rewrites.isEmpty {
+                rewriteFavorites(using: rewrites)
+            }
             let nextRecent = rewriteList(recent)
             if nextRecent != recent { recent = nextRecent }
             let nextExpanded = Set(expanded.map(rewrite))
             if nextExpanded != expanded { expanded = nextExpanded }
         }
-        if moving == nil { sessions.migrateSnapshots(using: mappings) }
-        for win in registeredWindows {
-            win.rewriteWindowReferences(using: mappings, moving: moving, sourceReoccupied: sourceReoccupied)
+        var hadInternalDelete = false
+        for event in batch.changes where event.kind == .deleted && event.operationID != nil {
+            hadInternalDelete = true
+            let matches: (String) -> Bool = { WorkspacePathMigration.matches($0, prefix: event.path) }
+            removeFavorites(under: event.path)
+            let nextRecent = recent.filter { !matches($0) }
+            if nextRecent != recent { recent = nextRecent }
+            let nextExpanded = Set(expanded.filter { !matches($0) })
+            if nextExpanded != expanded { expanded = nextExpanded }
+        }
+        if hadInternalDelete {
+            pruneAllUnusedSessions()
         }
     }
 
-    func broadcastDeletedPrefix(_ prefix: String) {
-        sessions.forgetSnapshots(under: prefix)
-        let matches: (String) -> Bool = { WorkspacePathMigration.matches($0, prefix: prefix) }
-        removeFavorites(under: prefix)
-        let nextRecent = recent.filter { !matches($0) }
-        if nextRecent != recent {
-            recent = nextRecent
+    func publishInternalRewrites(_ mappings: [String: String]) {
+        guard !mappings.isEmpty else { return }
+        let opID = UUID()
+        let changes = mappings.flatMap { old, new in
+            [
+                FileChange(path: old, kind: .deleted, operationID: opID),
+                FileChange(path: new, kind: .added, operationID: opID),
+            ]
         }
-        let nextExpanded = Set(expanded.filter { !matches($0) })
-        if nextExpanded != expanded {
-            expanded = nextExpanded
-        }
-        for win in registeredWindows {
-            win.cleanupWindowDeletedPrefix(prefix)
-        }
-        pruneAllUnusedSessions()
+        fileChanges.publish(FileChangeBatch(changes: changes, internalRewrites: mappings, operationID: opID))
+    }
+
+    func publishInternalDelete(_ prefix: String) {
+        let opID = UUID()
+        fileChanges.publish(FileChangeBatch(
+            changes: [FileChange(path: prefix, kind: .deleted, isDirectory: true, operationID: opID)],
+            operationID: opID
+        ))
     }
 
     private func persistPreferences() {

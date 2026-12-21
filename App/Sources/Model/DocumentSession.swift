@@ -188,10 +188,10 @@ final class DocumentSession: DocumentSessionCore {
         onSaveError: @escaping (SaveFailure) -> Void,
         assetFolderSetting: @escaping (String) -> AssetFolderSetting?,
         imagePasteFormat: @escaping () -> ImagePasteFormat = { .original },
-        onFilesChanged: @escaping () -> Void,
-        onDidMoveExternally: ((ExternalDocumentMove) -> Void)? = nil
+        internalOperations: InternalFileOperationRegistry = InternalFileOperationRegistry(),
+        onFilesChanged: @escaping () -> Void
     ) {
-        self.document = MarkdownDocument(fileURL: fileURL)
+        self.document = MarkdownDocument(fileURL: fileURL, internalOperations: internalOperations)
         self.currentPlaceholderURL = placeholderURLProvider ?? { _ in placeholderURL }
         self.isCloudOnlyInStore = isCloudOnlyProvider ?? { _ in false }
         self.downloadCloudFile = downloadCloudFile
@@ -204,7 +204,7 @@ final class DocumentSession: DocumentSessionCore {
         self.fileAccess = SecurityScopedFileAccess(fileURL)
         super.init(
             id: id, logicalPath: logicalPath, document: document, files: CoordinatedSessionFiles(presenter: document),
-            onFilesChanged: onFilesChanged, onDidMoveExternally: onDidMoveExternally
+            onFilesChanged: onFilesChanged
         )
         document.onAutosave = { [weak self] in
             guard let self, !isClosed else { return false }

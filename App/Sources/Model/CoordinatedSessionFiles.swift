@@ -21,6 +21,41 @@ struct CoordinatedSessionFiles: SessionFileSystem {
     func fileExists(at url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
     func modificationDate(at url: URL) -> Date? { MarkdownDocument.contentModificationDate(of: url) }
 
+    func isPlaceholder(at url: URL) -> Bool {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path) {
+            return ICloudSyncService.diskAvailability(forLogicalURL: url).isMissingLocalContent
+        }
+        let placeholder = ICloudPlaceholder.placeholderURL(forRealURL: url)
+        guard fm.fileExists(atPath: placeholder.path) else { return false }
+        let values = try? ICloudSyncService.freshURL(placeholder).resourceValues(forKeys: [.isSymbolicLinkKey])
+        return values?.isSymbolicLink != true
+    }
+
+    func isParentAccessible(for url: URL) -> Bool {
+        let parent = url.deletingLastPathComponent()
+        do {
+            _ = try FileManager.default.contentsOfDirectory(atPath: parent.path)
+            return true
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            // 工作区内子目录被删（ENOENT）仍算父目录不可见后的真实删除；外接盘整卷断开由 isWorkspaceInaccessible 拦下。
+            return true
+        } catch let error as POSIXError where error.code == .ENOENT {
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func isCloudUnavailable(at url: URL) -> Bool {
+        // 容器级不可用由 SharedAppStore 注入的 isCloudUnavailableForSession 统一判定，避免两处口径分叉。
+        false
+    }
+
+    func supportsCaseSensitiveNames(at url: URL) -> Bool? {
+        WorkspaceStore.volumeSupportsCaseSensitiveNames(at: url)
+    }
+
     func info(at url: URL) async throws -> SessionFileInfo {
         if ICloudSyncService.diskAvailability(forLogicalURL: url).isMissingLocalContent {
             return SessionFileInfo(modificationDate: modificationDate(at: url), fingerprint: nil, isPlaceholder: true)

@@ -236,7 +236,7 @@ extension R1AuditTests {
             let new = try await s.sessions.withClosedDocuments(at: [old]) {
                 try await store.rename(path: old, to: "新版.md")
             }
-            s.broadcastPathRewrite(from: old, to: new)
+            s.publishInternalRewrites([old: new])
             XCTAssertTrue(store.isFile(new))
             XCTAssertEqual(s.favorites, [new])
             XCTAssertEqual(d.cloud.kv.favoritePaths, ["笔记/新版.md"])
@@ -244,7 +244,7 @@ extension R1AuditTests {
             let result = try await s.sessions.withClosedDocuments(at: [old]) {
                 try await store.trashOrDelete(paths: [old], permanently: true)
             }
-            for path in result.deletedPaths { s.broadcastDeletedPrefix(path) }
+            for path in result.deletedPaths { s.publishInternalDelete(path) }
             XCTAssertFalse(store.isFile(old))
             XCTAssertEqual(s.favorites, [])
             XCTAssertEqual(d.cloud.kv.favoritePaths, [])

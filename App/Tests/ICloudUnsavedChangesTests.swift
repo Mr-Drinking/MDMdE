@@ -170,17 +170,15 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         let draft = try await open([path], in: win)[0]
         let original = draft.fileURL
         let destination = original.deletingLastPathComponent().appending(path: "移走.md")
-        var delivered = false
-        draft.onDidMoveExternally = { _ in delivered = true }
         try FileManager.default.moveItem(at: original, to: destination)
         draft.document.presentedItemDidMove(to: destination)
-        try await waitUntil { delivered }
+        try await waitUntil { draft.isDetached }
         let placeholder = ICloudPlaceholder.placeholderURL(forRealURL: original)
         try Data().write(to: placeholder)
         XCTAssertNil(shared.sessions.existingSession(for: path), "重扫前磁盘占位符就占着旧地址")
         await store.rescanAllWorkspacesAsync()
         XCTAssertEqual(store.placeholderURL(for: path), placeholder)
-        XCTAssertNil(shared.sessions.existingSession(for: path), "已索引后不能把占位符认成已搬走的会话")
+        XCTAssertNil(shared.sessions.existingSession(for: path), "已索引后不能把占位符认成已断开的会话")
         XCTAssertTrue(win.documentSession(for: path) === draft, "原页按会话ID不受占位符影响")
     }
 

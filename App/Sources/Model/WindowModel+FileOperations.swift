@@ -153,7 +153,7 @@ extension WindowModel {
         let shifted = store.consumeShiftedWorkspaceNames()
         let mappings = Dictionary(shifted.map { ($0.old, $0.new) }, uniquingKeysWith: { first, _ in first })
         sessions.migrateActiveSessions(using: mappings)
-        shared.broadcastPathRewrites(mappings)
+        shared.publishInternalRewrites(mappings)
     }
 
     func mountFolder(url: URL, replacingWorkspaceID: UUID?, revealAfterMount: Bool = false) {
@@ -192,7 +192,7 @@ extension WindowModel {
                 showError(title: "无法移除工作区", message: "“\(name)”当前不可移除。")
                 return
             }
-            shared.broadcastDeletedPrefix(name)
+            shared.publishInternalDelete(name)
             applyShiftedExternalWorkspaceNames()
         }
     }
@@ -517,7 +517,7 @@ extension WindowModel {
     }
 
     private func applyCopied(_ result: MoveResult, into dest: String) {
-        for path in result.replacedPaths { shared.broadcastDeletedPrefix(path) }
+        for path in result.replacedPaths { shared.publishInternalDelete(path) }
         if let created = result.mapping.values.first {
             setExpanded(dest, true)
             revealTarget = created
@@ -558,7 +558,7 @@ extension WindowModel {
                 let updated = try await sessions.withClosedDocuments(at: [path]) {
                     try await store.rename(path: path, to: newName)
                 }
-                shared.broadcastPathRewrite(from: path, to: updated)
+                shared.publishInternalRewrites([path: updated])
             } catch {
                 showFileOperationError(title: "重新命名失败", error)
             }
@@ -617,9 +617,7 @@ extension WindowModel {
     /// 挪到 iCloud 或本机根目录以后（挪了一半出错时是挪过去的那些）：标签页、收藏改到新路径，展开目标那一个分区，
     /// 滚到挪过去的第一项，它是根文件夹就把它展开。两个方向只差展开哪个分区（修复重构计划 3E-5）。
     private func applyMovedToRoot(_ result: MoveResult, in section: WorkspaceSection) {
-        for (old, new) in result.mapping {
-            shared.broadcastPathRewrite(from: old, to: new)
-        }
+        shared.publishInternalRewrites(result.mapping)
         if !result.mapping.isEmpty {
             setLocationSectionExpanded(section, true)
         }
@@ -652,10 +650,8 @@ extension WindowModel {
 
     /// 先关掉被替换的，再把移走的标签页、收藏改到新路径。
     private func applyMoved(_ result: MoveResult, into dest: String) {
-        for path in result.replacedPaths { shared.broadcastDeletedPrefix(path) }
-        for (old, new) in result.mapping {
-            shared.broadcastPathRewrite(from: old, to: new)
-        }
+        for path in result.replacedPaths { shared.publishInternalDelete(path) }
+        shared.publishInternalRewrites(result.mapping)
         if !result.mapping.isEmpty {
             setExpanded(dest, true)
         }
@@ -687,7 +683,7 @@ extension WindowModel {
                     try await store.trashOrDelete(paths: req.paths, permanently: req.isPermanentFallback)
                 }
                 for p in result.deletedPaths {
-                    shared.broadcastDeletedPrefix(p)
+                    shared.publishInternalDelete(p)
                 }
                 if !result.needsPermanentConfirmation.isEmpty {
                     pendingDeleteRequest = PendingDeleteRequest(
@@ -697,7 +693,7 @@ extension WindowModel {
                 }
             } catch let error as PartialFileOperationError<DeleteResult> {
                 for p in error.completed.deletedPaths {
-                    shared.broadcastDeletedPrefix(p)
+                    shared.publishInternalDelete(p)
                 }
                 showError(title: "删除失败", message: error.localizedDescription)
             } catch {

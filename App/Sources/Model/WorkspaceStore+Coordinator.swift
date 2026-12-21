@@ -26,6 +26,13 @@ extension WorkspaceStore {
             .fileResourceIdentifier as? NSObject
     }
 
+    /// 查询某地址所在卷是否区分文件名大小写。iCloud 与第三方 File Provider 返回值须在真机核验（未验证）。
+    nonisolated static func volumeSupportsCaseSensitiveNames(at url: URL) -> Bool? {
+        let target = FileManager.default.fileExists(atPath: url.path) ? url : url.deletingLastPathComponent()
+        return (try? ICloudSyncService.freshURL(target).resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?
+            .volumeSupportsCaseSensitiveNames
+    }
+
     /// 跨大小写敏感/不敏感卷与符号链接判断两个地址是否指向同一个底层文件或目录。
     nonisolated static func sameFile(_ lhs: URL, _ rhs: URL) -> Bool {
         let lhsID = freshFileResourceIdentifier(for: lhs)
@@ -236,7 +243,13 @@ extension WorkspaceStore {
 
     /// 重命名：优先原地移动；若外接盘或第三方提供器拒绝仅改大小写的原地移动（Cocoa / POSIX / FileProvider 冲突错），经临时名两步改名并失败回滚。
     @concurrent
-    static func coordinatedRenameItem(from srcURL: URL, to dstURL: URL) async throws {
+    static func coordinatedRenameItem(
+        from srcURL: URL,
+        to dstURL: URL,
+        internalOperations: InternalFileOperationRegistry? = nil
+    ) async throws {
+        let opToken = internalOperations?.begin(urls: [srcURL, dstURL])
+        defer { if let opToken { internalOperations?.end(opToken) } }
         let isCaseOnly = FileNameCollisionRules.isCaseOnlyChange(
             from: srcURL.lastPathComponent,
             to: dstURL.lastPathComponent
@@ -260,6 +273,7 @@ extension WorkspaceStore {
                 ext: ""
             )
             let tempURL = parent.appending(path: tempName)
+            if let opToken { internalOperations?.add(urls: [tempURL], to: opToken) }
             try coordinatedMoveItemSync(from: srcURL, to: tempURL)
             do {
                 try coordinatedMoveItemSync(from: tempURL, to: dstURL)

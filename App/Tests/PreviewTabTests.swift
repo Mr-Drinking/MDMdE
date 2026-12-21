@@ -48,93 +48,55 @@ final class PreviewTabTests: XCTestCase {
         XCTAssertLessThan(startB, 100, "乙文在这个窗口没看过预览：从开头排，不能沿用甲文的第 120 行")
     }
 
-    /// 外部改名、跨目录移动（「文件」App 里做的）：文稿页不闪，预览还是原来那个网页视图、页面不重新加载，
-    /// 留在刚才看的地方；跨目录移动以后相对路径按新目录解析（修复重构计划 2B、3E-6 第 3 件）。
-    ///
-    /// 从收到移动通知到会话迁到新路径（要等重新扫描完工作区），标签页还按旧路径找会话：文稿页每次重新读，
-    /// 都要按旧路径取得到同一个会话（`SessionLookupWatcher`）。改之前这一小段里取不到，文稿页闪一下、
-    /// 换了一个网页视图，靠会话记下的阅读位置接上（2B 施工时量到，记为后续）。
-    /// 截图、按行滚动的闭包是网页视图按会话登记的，换了路径照样用得上。
+    /// 外部改名、跨目录移动（R6）：旧标签页停在原页并断开为「已移走」，预览仍显示旧文不崩溃、不自动跟随；
+    /// 用户轻点「打开新位置」后，以新会话打开新路径并按新目录重建预览一次（`<base href>` 指向新目录）。
     func testExternalRenameAndMoveKeepPreviewReadingPosition() async throws {
         let env = try await makeEnvironment()
         env.first.openFile(env.docA, display: .preview)
         let session = try XCTUnwrap(env.first.documentSession(for: env.docA))
+        let oldTabID = env.first.selectedID
         try await waitUntil { session.isLoaded }
         let window = try host(env.first)
         defer { window.isHidden = true }
         let web = try await waitForPreview(in: window, containing: "甲文第1段")
-
-        // 像用户那样往下翻（手指按上去时桥接脚本清掉程序滚动的「不回报」窗口，这里照做），等它把位置报上来
         _ = try await settledScrollY(web)
-        _ = try await web.callAsyncJavaScript(
-            "document.documentElement.dataset.ignoreScrollUntil = '0'; window.scrollTo(0, 2400); return 0",
-            arguments: [:], in: nil, contentWorld: .page
-        )
-        try await waitUntil { (session.previewScrolledLine(for: env.first.windowID) ?? 0) > 20 }
-        let before = try await settledScrollY(web)
-        XCTAssertGreaterThan(before, 1500)
-        // 页面里做个记号：页面重新加载过、换了网页视图，记号就没了
-        _ = try await web.callAsyncJavaScript(
-            "window.__keptAcrossMove = 'kept'; return 0", arguments: [:], in: nil, contentWorld: .page
-        )
-        let lookups = SessionLookupWatcher(env.first, session: session)
 
-        // 「文件」App 里在同一个文件夹改名：还是这个会话、这个网页视图
+        // 挪进子文件夹并改名：旧标签页断开保持原内容，不自动迁到新路径
         let originalURL = try XCTUnwrap(env.store.url(for: env.docA))
-        let renamedURL = originalURL.deletingLastPathComponent().appending(path: "甲文改名.md")
-        try await coordinatedMove(originalURL, to: renamedURL)
-        try await waitUntil { env.first.currentDocument?.hasSuffix("/甲文改名.md") == true }
-        let renamedPath = try XCTUnwrap(env.first.currentDocument)
-        XCTAssertTrue(env.first.documentSession(for: renamedPath) === session, "外部改名还是同一个会话")
-        await assertSamePage(web, in: window, after: "外部改名")
-        let afterRename = try await waitForPreview(in: window, containing: "甲文第1段")
-        let renamedY = try await settledScrollY(afterRename)
-        XCTAssertEqual(renamedY, before, accuracy: 40, "外部改名不是换了文稿，预览不能跳回开头")
-
-        // 挪到别的文件夹：相对路径的图片要按新目录解析，但留在刚才看的地方
-        let archive = renamedURL.deletingLastPathComponent().appending(path: "归档", directoryHint: .isDirectory)
+        let archive = originalURL.deletingLastPathComponent().appending(path: "归档", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
         await env.store.rescanAllWorkspacesAsync()
         let movedURL = archive.appending(path: "甲文改名.md")
-        try await coordinatedMove(renamedURL, to: movedURL)
-        try await waitUntil { env.first.currentDocument?.hasSuffix("/归档/甲文改名.md") == true }
-        XCTAssertTrue(env.first.documentSession(for: try XCTUnwrap(env.first.currentDocument)) === session)
+        try await coordinatedMove(originalURL, to: movedURL)
+        try await waitUntil { session.isDetached }
+        await env.store.rescanAllWorkspacesAsync()
+
+        XCTAssertEqual(session.detachment, .deletedRemotely)
+        XCTAssertEqual(env.first.currentDocument, env.docA, "R6下旧标签页不自动跟随外部移动")
+        XCTAssertTrue(env.first.documentSession(for: env.docA) === session)
+        let newPath = try XCTUnwrap(env.first.movedLocationPath(for: session))
+        XCTAssertTrue(newPath.hasSuffix("/归档/甲文改名.md"))
+
+        // 旧会话无未保留改动：轻点「打开新位置」在原标签页换为新会话，预览按新目录重建一次
+        env.first.openMovedDocument(from: oldTabID, sessionID: session.id)
+        try await waitUntil { env.first.currentDocument == newPath }
+        let fresh = try XCTUnwrap(env.first.documentSession(for: newPath))
+        XCTAssertNotEqual(fresh.id, session.id, "打开新位置创建新会话")
+        try await waitUntil { fresh.isLoaded }
+
         var base: String?
-        var afterMove: WKWebView?
-        let deadline = Date().addingTimeInterval(5)
+        var afterOpen: WKWebView?
+        let deadline = Date().addingTimeInterval(10)
         while Date() < deadline, base?.removingPercentEncoding?.contains("/归档/") != true {
             try await Task.sleep(for: .milliseconds(100))
-            afterMove = try? await waitForPreview(in: window, containing: "甲文第1段")
-            base = try? await afterMove?.callAsyncJavaScript(
+            afterOpen = try? await waitForPreview(in: window, containing: "甲文第1段")
+            base = try? await afterOpen?.callAsyncJavaScript(
                 "return document.querySelector('base') ? document.querySelector('base').href : ''",
                 arguments: [:], in: nil, contentWorld: .page
             ) as? String
         }
-        XCTAssertTrue(base?.removingPercentEncoding?.contains("/归档/") == true, "基地址跟着换到新目录：\(base ?? "nil")")
-        await assertSamePage(web, in: window, after: "跨目录移动")
-        let moved = try XCTUnwrap(afterMove)
-        let movedY = try await settledScrollY(moved)
-        XCTAssertEqual(movedY, before, accuracy: 120, "跨目录移动后预览留在刚才看的地方")
-
-        // 两次都是：迁到新路径之前，文稿页按旧路径每次都取得到这个会话
-        await lookups.finish()
-        XCTAssertFalse(
-            lookups.samplesBeforeMigration(from: env.docA, movedTo: renamedURL).isEmpty,
-            "改名以后、迁到新路径之前文稿页重新读过（读的时机没盯上的话，下面的检查就落空了）"
-        )
-        XCTAssertFalse(
-            lookups.samplesBeforeMigration(from: renamedPath, movedTo: movedURL).isEmpty,
-            "移动以后、迁到新路径之前文稿页重新读过"
-        )
-        for sample in lookups.samples where sample.found !== session {
-            XCTFail("文稿页按「\(sample.path ?? "nil")」没有取到这个会话（文件这时在 \(sample.fileURL.path(percentEncoded: false))）")
-        }
-
-        // 截图、按行滚动的闭包是按会话登记的，换了路径照样用得上
-        XCTAssertNotNil(session.captureContentSnapshot(display: .preview, windowID: env.first.windowID, quality: .thumbnail))
-        session.scrollPreview(toLine: 0, windowID: env.first.windowID)
-        let scrolledBack = try await settledScrollY(moved)
-        XCTAssertLessThan(scrolledBack, 100, "按行滚动的闭包还接在这个预览上")
+        XCTAssertTrue(base?.removingPercentEncoding?.contains("/归档/") == true, "新会话预览基地址指向新目录：\(base ?? "nil")")
+        XCTAssertNotNil(fresh.captureContentSnapshot(display: .preview, windowID: env.first.windowID, quality: .thumbnail))
     }
 
     /// 修复重构计划 2B：预览的协调器按会话判断换没换文稿。同一个会话换了路径（外部改名、移动）只跟上新路径，

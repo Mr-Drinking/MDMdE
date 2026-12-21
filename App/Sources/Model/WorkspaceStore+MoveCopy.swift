@@ -287,80 +287,88 @@ extension WorkspaceStore {
         var mapping: [String: String] = [:]
         var conflicts: [MoveConflict] = []
         var replacedPaths: [String] = []
-
-        for path in paths {
-            guard !isRootWorkspace(path),
-                  destFolder != path,
-                  !destFolder.hasPrefix(path + "/"),
-                  urlByLogicalPath[path] != nil
-            else { continue }
-            let srcURL: URL
-            do {
-                try await ensureSubtreeDownloaded(under: path)
-                guard let resolved = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
-                if targetIsICloud, isFolder(path), Self.containsGitDirectory(at: resolved) {
-                    throw GitMoveIntoICloudNotAllowedError.containsGitRepository(resolved.lastPathComponent)
-                }
-                srcURL = resolved
-            } catch {
-                throw await stopBatch(
-                    after: error, mapping: mapping, replacedPaths: replacedPaths, target: "\(destFolder)/\(WorkspacePath.name(of: path))"
-                )
+        let suppressedPrefixes = paths + [destFolder]
+        let moveTransfer: (URL, URL) async throws -> Void = { [internalOperations, sessionFiles] src, dst in
+            try await internalOperations.withOperation(urls: [src, dst]) {
+                try await sessionFiles.move(from: src, to: dst)
             }
-            let name = srcURL.lastPathComponent
-            let targetURL = destURL.appending(path: name)
-            let existingName = Self.conflictingEntryName(in: destURL, matching: name)
-            let existingURL = existingName.map { Self.resolveDiskConflictURL(in: destURL, existingName: $0) }
-            if let existingURL, Self.sameFile(srcURL, existingURL) { continue }
-            if existingURL == nil, Self.sameFile(srcURL, targetURL) { continue }
+        }
 
-            let conflictTargetPath = existingName.map { "\(destFolder)/\($0)" } ?? "\(destFolder)/\(name)"
-            do {
-                if let existingURL, let existingName {
-                    let policy = Self.recheckedPolicy(conflictPolicy, for: conflictTargetPath, at: existingURL, confirmed: confirmedTargets)
-                    switch policy {
-                    case .ask:
-                        conflicts.append(MoveConflict(
-                            sourcePath: path,
-                            destinationFolder: destFolder,
-                            existingPath: conflictTargetPath, existingIdentity: ImportDiskIdentity(at: existingURL)
-                        ))
-                        continue
-                    case .skip:
-                        continue
-                    case .replace:
-                        try await replaceItem(
-                            existing: existingURL,
-                            existingDisplayName: existingName,
-                            destination: targetURL,
-                            from: srcURL,
-                            transfer: sessionFiles.move
-                        )
-                        replacedPaths.append(conflictTargetPath)
-                        mapping[path] = "\(destFolder)/\(name)"
-                    case .keepBoth:
-                        let isDir = isFolder(path)
-                        let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
-                        let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
-                        let uniqueName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
-                        let uniqueTarget = destURL.appending(path: uniqueName)
-                        try await sessionFiles.move(from: srcURL, to: uniqueTarget)
-                        mapping[path] = "\(destFolder)/\(uniqueName)"
+        return try await withSuppressedDiff(prefixes: suppressedPrefixes) {
+            for path in paths {
+                guard !isRootWorkspace(path),
+                      destFolder != path,
+                      !destFolder.hasPrefix(path + "/"),
+                      urlByLogicalPath[path] != nil
+                else { continue }
+                let srcURL: URL
+                do {
+                    try await ensureSubtreeDownloaded(under: path)
+                    guard let resolved = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
+                    if targetIsICloud, isFolder(path), Self.containsGitDirectory(at: resolved) {
+                        throw GitMoveIntoICloudNotAllowedError.containsGitRepository(resolved.lastPathComponent)
                     }
-                } else {
-                    try await sessionFiles.move(from: srcURL, to: targetURL)
-                    mapping[path] = "\(destFolder)/\(name)"
+                    srcURL = resolved
+                } catch {
+                    throw await stopBatch(
+                        after: error, mapping: mapping, replacedPaths: replacedPaths, target: "\(destFolder)/\(WorkspacePath.name(of: path))"
+                    )
                 }
-            } catch {
-                throw await stopBatch(
-                    after: error, mapping: mapping, replacedPaths: replacedPaths, target: conflictTargetPath
-                )
+                let name = srcURL.lastPathComponent
+                let targetURL = destURL.appending(path: name)
+                let existingName = Self.conflictingEntryName(in: destURL, matching: name)
+                let existingURL = existingName.map { Self.resolveDiskConflictURL(in: destURL, existingName: $0) }
+                if let existingURL, Self.sameFile(srcURL, existingURL) { continue }
+                if existingURL == nil, Self.sameFile(srcURL, targetURL) { continue }
+
+                let conflictTargetPath = existingName.map { "\(destFolder)/\($0)" } ?? "\(destFolder)/\(name)"
+                do {
+                    if let existingURL, let existingName {
+                        let policy = Self.recheckedPolicy(conflictPolicy, for: conflictTargetPath, at: existingURL, confirmed: confirmedTargets)
+                        switch policy {
+                        case .ask:
+                            conflicts.append(MoveConflict(
+                                sourcePath: path,
+                                destinationFolder: destFolder,
+                                existingPath: conflictTargetPath, existingIdentity: ImportDiskIdentity(at: existingURL)
+                            ))
+                            continue
+                        case .skip:
+                            continue
+                        case .replace:
+                            try await replaceItem(
+                                existing: existingURL,
+                                existingDisplayName: existingName,
+                                destination: targetURL,
+                                from: srcURL,
+                                transfer: moveTransfer
+                            )
+                            replacedPaths.append(conflictTargetPath)
+                            mapping[path] = "\(destFolder)/\(name)"
+                        case .keepBoth:
+                            let isDir = isFolder(path)
+                            let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
+                            let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
+                            let uniqueName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
+                            let uniqueTarget = destURL.appending(path: uniqueName)
+                            try await moveTransfer(srcURL, uniqueTarget)
+                            mapping[path] = "\(destFolder)/\(uniqueName)"
+                        }
+                    } else {
+                        try await moveTransfer(srcURL, targetURL)
+                        mapping[path] = "\(destFolder)/\(name)"
+                    }
+                } catch {
+                    throw await stopBatch(
+                        after: error, mapping: mapping, replacedPaths: replacedPaths, target: conflictTargetPath
+                    )
+                }
             }
+            if !mapping.isEmpty {
+                await rescanAllWorkspacesAsync()
+            }
+            return MoveResult(mapping: mapping, conflicts: conflicts, replacedPaths: replacedPaths)
         }
-        if !mapping.isEmpty {
-            await rescanAllWorkspacesAsync()
-        }
-        return MoveResult(mapping: mapping, conflicts: conflicts, replacedPaths: replacedPaths)
     }
 
     /// 一批移动或拷贝中途出错：重新扫描，把做完的部分随错误交回。没交回的同名冲突不再询问，整批到此为止。
@@ -400,75 +408,77 @@ extension WorkspaceStore {
         var mapping: [String: String] = [:]
         var conflicts: [MoveConflict] = []
         var replacedPaths: [String] = []
-        for path in paths {
-            guard destFolder != path,
-                  !destFolder.hasPrefix(path + "/"),
-                  urlByLogicalPath[path] != nil
-            else { continue }
-            let srcURL: URL
-            do {
-                try await ensureSubtreeDownloaded(under: path)
-                guard let resolved = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
-                if targetIsICloud, isFolder(path), Self.containsGitDirectory(at: resolved) {
-                    throw GitMoveIntoICloudNotAllowedError.containsGitRepository(resolved.lastPathComponent)
-                }
-                srcURL = resolved
-            } catch {
-                throw await stopBatch(
-                    after: error, mapping: mapping, replacedPaths: replacedPaths, target: "\(destFolder)/\(WorkspacePath.name(of: path))"
-                )
-            }
-            let isDir = isFolder(path)
-            let name = srcURL.lastPathComponent
-            let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
-            let stem = isDir ? name : srcURL.deletingPathExtension().lastPathComponent
-            var targetURL = destURL.appending(path: name)
-            var targetName = name
-            let existingName = Self.conflictingEntryName(in: destURL, matching: name)
-            let existingURL = existingName.map { Self.resolveDiskConflictURL(in: destURL, existingName: $0) }
-            let conflictTargetPath = existingName.map { "\(destFolder)/\($0)" } ?? "\(destFolder)/\(name)"
-            do {
-                if let existingURL, let existingName {
-                    let sameItem = Self.sameFile(srcURL, existingURL)
-                    let policy = Self.recheckedPolicy(conflictPolicy, for: conflictTargetPath, at: existingURL, confirmed: confirmedTargets)
-                    switch sameItem ? .keepBoth : policy {
-                    case .ask:
-                        conflicts.append(MoveConflict(
-                            sourcePath: path,
-                            destinationFolder: destFolder,
-                            existingPath: conflictTargetPath, existingIdentity: ImportDiskIdentity(at: existingURL)
-                        ))
-                        continue
-                    case .skip:
-                        continue
-                    case .replace:
-                        try await replaceItem(
-                            existing: existingURL,
-                            existingDisplayName: existingName,
-                            destination: targetURL,
-                            from: srcURL,
-                            transfer: Self.copySavedItem
-                        )
-                        replacedPaths.append(conflictTargetPath)
-                        mapping[path] = "\(destFolder)/\(name)"
-                        continue
-                    case .keepBoth:
-                        targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
-                        targetURL = destURL.appending(path: targetName)
+        return try await withSuppressedDiff(prefixes: [destFolder]) {
+            for path in paths {
+                guard destFolder != path,
+                      !destFolder.hasPrefix(path + "/"),
+                      urlByLogicalPath[path] != nil
+                else { continue }
+                let srcURL: URL
+                do {
+                    try await ensureSubtreeDownloaded(under: path)
+                    guard let resolved = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
+                    if targetIsICloud, isFolder(path), Self.containsGitDirectory(at: resolved) {
+                        throw GitMoveIntoICloudNotAllowedError.containsGitRepository(resolved.lastPathComponent)
                     }
+                    srcURL = resolved
+                } catch {
+                    throw await stopBatch(
+                        after: error, mapping: mapping, replacedPaths: replacedPaths, target: "\(destFolder)/\(WorkspacePath.name(of: path))"
+                    )
                 }
-                try await Self.copySavedItem(from: srcURL, to: targetURL)
-                mapping[path] = "\(destFolder)/\(targetName)"
-            } catch {
-                throw await stopBatch(
-                    after: error, mapping: mapping, replacedPaths: replacedPaths, target: conflictTargetPath
-                )
+                let isDir = isFolder(path)
+                let name = srcURL.lastPathComponent
+                let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
+                let stem = isDir ? name : srcURL.deletingPathExtension().lastPathComponent
+                var targetURL = destURL.appending(path: name)
+                var targetName = name
+                let existingName = Self.conflictingEntryName(in: destURL, matching: name)
+                let existingURL = existingName.map { Self.resolveDiskConflictURL(in: destURL, existingName: $0) }
+                let conflictTargetPath = existingName.map { "\(destFolder)/\($0)" } ?? "\(destFolder)/\(name)"
+                do {
+                    if let existingURL, let existingName {
+                        let sameItem = Self.sameFile(srcURL, existingURL)
+                        let policy = Self.recheckedPolicy(conflictPolicy, for: conflictTargetPath, at: existingURL, confirmed: confirmedTargets)
+                        switch sameItem ? .keepBoth : policy {
+                        case .ask:
+                            conflicts.append(MoveConflict(
+                                sourcePath: path,
+                                destinationFolder: destFolder,
+                                existingPath: conflictTargetPath, existingIdentity: ImportDiskIdentity(at: existingURL)
+                            ))
+                            continue
+                        case .skip:
+                            continue
+                        case .replace:
+                            try await replaceItem(
+                                existing: existingURL,
+                                existingDisplayName: existingName,
+                                destination: targetURL,
+                                from: srcURL,
+                                transfer: Self.copySavedItem
+                            )
+                            replacedPaths.append(conflictTargetPath)
+                            mapping[path] = "\(destFolder)/\(name)"
+                            continue
+                        case .keepBoth:
+                            targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
+                            targetURL = destURL.appending(path: targetName)
+                        }
+                    }
+                    try await Self.copySavedItem(from: srcURL, to: targetURL)
+                    mapping[path] = "\(destFolder)/\(targetName)"
+                } catch {
+                    throw await stopBatch(
+                        after: error, mapping: mapping, replacedPaths: replacedPaths, target: conflictTargetPath
+                    )
+                }
             }
+            if !mapping.isEmpty {
+                await rescanAllWorkspacesAsync()
+            }
+            return MoveResult(mapping: mapping, conflicts: conflicts, replacedPaths: replacedPaths)
         }
-        if !mapping.isEmpty {
-            await rescanAllWorkspacesAsync()
-        }
-        return MoveResult(mapping: mapping, conflicts: conflicts, replacedPaths: replacedPaths)
     }
 
     func copy(paths: [String], toFolder destFolder: String) async throws -> [String] {
@@ -514,7 +524,9 @@ extension WorkspaceStore {
             throw CocoaError(.fileWriteInvalidFileName)
         }
         do {
-            try await moveToTrash(existing)
+            try await internalOperations.withOperation(urls: [existing]) {
+                try await moveToTrash(existing)
+            }
         } catch {
             throw ReplacementError.cannotTrash(existingDisplayName)
         }
@@ -565,48 +577,52 @@ extension WorkspaceStore {
         var failure: Error?
         let excludedDirNames = Self.reservedRootFolderNames
 
-        for path in paths {
-            guard !isRootWorkspace(path), urlByLogicalPath[path] != nil else { continue }
-            let isDir = isFolder(path)
-            do {
-                try await ensureSubtreeDownloaded(under: path)
-                guard let srcURL = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
-                if isDir, Self.containsGitDirectory(at: srcURL) {
-                    throw GitMoveIntoICloudNotAllowedError.containsGitRepository(srcURL.lastPathComponent)
-                }
-                let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
-                let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
-                let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext, excluding: excludedDirNames)
-                let targetURL = destURL.appending(path: targetName)
-                try await sessionFiles.move(from: srcURL, to: targetURL)
-                movedURLs.append((path, targetURL, isDir))
-            } catch {
-                failure = error
-                break
-            }
-        }
-
-        var mapping: [String: String] = [:]
-        if !movedURLs.isEmpty {
-            await rescanAllWorkspacesAsync()
-            for moved in movedURLs {
-                if moved.isDir {
-                    if let ws = workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, moved.targetURL) } == true }) {
-                        mapping[moved.oldPath] = ws.name
+        return try await withSuppressedDiff(prefixes: paths, suppressICloud: true) {
+            for path in paths {
+                guard !isRootWorkspace(path), urlByLogicalPath[path] != nil else { continue }
+                let isDir = isFolder(path)
+                do {
+                    try await ensureSubtreeDownloaded(under: path)
+                    guard let srcURL = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
+                    if isDir, Self.containsGitDirectory(at: srcURL) {
+                        throw GitMoveIntoICloudNotAllowedError.containsGitRepository(srcURL.lastPathComponent)
                     }
-                } else {
-                    mapping[moved.oldPath] = WorkspacePath.iCloudLogicalRoot(forFolderName: moved.targetURL.lastPathComponent)
+                    let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
+                    let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
+                    let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext, excluding: excludedDirNames)
+                    let targetURL = destURL.appending(path: targetName)
+                    try await internalOperations.withOperation(urls: [srcURL, targetURL]) {
+                        try await sessionFiles.move(from: srcURL, to: targetURL)
+                    }
+                    movedURLs.append((path, targetURL, isDir))
+                } catch {
+                    failure = error
+                    break
                 }
             }
-        }
-        let result = MoveResult(mapping: mapping, conflicts: [], replacedPaths: [])
-        if let failure {
-            if !mapping.isEmpty {
-                throw PartialFileOperationError(completed: result, underlying: failure)
+
+            var mapping: [String: String] = [:]
+            if !movedURLs.isEmpty {
+                await rescanAllWorkspacesAsync()
+                for moved in movedURLs {
+                    if moved.isDir {
+                        if let ws = workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, moved.targetURL) } == true }) {
+                            mapping[moved.oldPath] = ws.name
+                        }
+                    } else {
+                        mapping[moved.oldPath] = WorkspacePath.iCloudLogicalRoot(forFolderName: moved.targetURL.lastPathComponent)
+                    }
+                }
             }
-            throw failure
+            let result = MoveResult(mapping: mapping, conflicts: [], replacedPaths: [])
+            if let failure {
+                if !mapping.isEmpty {
+                    throw PartialFileOperationError(completed: result, underlying: failure)
+                }
+                throw failure
+            }
+            return result
         }
-        return result
     }
 
     /// 将文稿或子文件夹移动到本地工作区根目录（`Documents/`）。
@@ -616,44 +632,48 @@ extension WorkspaceStore {
         var failure: Error?
         let excludedDirNames = Self.reservedRootFolderNames
 
-        for path in paths {
-            guard !isRootWorkspace(path), urlByLogicalPath[path] != nil else { continue }
-            let isDir = isFolder(path)
-            do {
-                try await ensureSubtreeDownloaded(under: path)
-                guard let srcURL = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
-                let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
-                let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
-                let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext, excluding: excludedDirNames)
-                let targetURL = destURL.appending(path: targetName)
-                try await sessionFiles.move(from: srcURL, to: targetURL)
-                movedURLs.append((path, targetURL, isDir))
-            } catch {
-                failure = error
-                break
-            }
-        }
-
-        var mapping: [String: String] = [:]
-        if !movedURLs.isEmpty {
-            await rescanAllWorkspacesAsync()
-            for moved in movedURLs {
-                if moved.isDir {
-                    if let ws = workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, moved.targetURL) } == true }) {
-                        mapping[moved.oldPath] = ws.name
+        return try await withSuppressedDiff(prefixes: paths, suppressICloud: true) {
+            for path in paths {
+                guard !isRootWorkspace(path), urlByLogicalPath[path] != nil else { continue }
+                let isDir = isFolder(path)
+                do {
+                    try await ensureSubtreeDownloaded(under: path)
+                    guard let srcURL = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
+                    let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
+                    let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
+                    let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext, excluding: excludedDirNames)
+                    let targetURL = destURL.appending(path: targetName)
+                    try await internalOperations.withOperation(urls: [srcURL, targetURL]) {
+                        try await sessionFiles.move(from: srcURL, to: targetURL)
                     }
-                } else {
-                    mapping[moved.oldPath] = moved.targetURL.lastPathComponent
+                    movedURLs.append((path, targetURL, isDir))
+                } catch {
+                    failure = error
+                    break
                 }
             }
-        }
-        let result = MoveResult(mapping: mapping, conflicts: [], replacedPaths: [])
-        if let failure {
-            if !mapping.isEmpty {
-                throw PartialFileOperationError(completed: result, underlying: failure)
+
+            var mapping: [String: String] = [:]
+            if !movedURLs.isEmpty {
+                await rescanAllWorkspacesAsync()
+                for moved in movedURLs {
+                    if moved.isDir {
+                        if let ws = workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, moved.targetURL) } == true }) {
+                            mapping[moved.oldPath] = ws.name
+                        }
+                    } else {
+                        mapping[moved.oldPath] = moved.targetURL.lastPathComponent
+                    }
+                }
             }
-            throw failure
+            let result = MoveResult(mapping: mapping, conflicts: [], replacedPaths: [])
+            if let failure {
+                if !mapping.isEmpty {
+                    throw PartialFileOperationError(completed: result, underlying: failure)
+                }
+                throw failure
+            }
+            return result
         }
-        return result
     }
 }

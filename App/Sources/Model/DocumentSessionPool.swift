@@ -12,7 +12,7 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
     private let store: WorkspaceStore?
     private static let snapshotsKey = "mdmde_viewportSnapshots_v1"
 
-    init(store: WorkspaceStore? = nil, backups: SessionBackups? = nil) {
+    init(store: WorkspaceStore? = nil, backups: SessionBackups? = nil, fileChanges: FileChangeChannel = FileChangeChannel()) {
         self.store = store
         let defaults = store?.defaults ?? .standard
         let key = Self.snapshotsKey
@@ -34,7 +34,14 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
                 if snapshots != decoded { save(snapshots) }
             }
         }
-        super.init(workspace: store, files: store?.sessionFiles ?? CoordinatedSessionFiles(), backups: backups, snapshots: snapshots, persist: save)
+        super.init(
+            workspace: store,
+            files: store?.sessionFiles ?? CoordinatedSessionFiles(),
+            backups: backups,
+            snapshots: snapshots,
+            fileChanges: fileChanges,
+            persist: save
+        )
     }
 
     func session(
@@ -48,8 +55,7 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
         onSaveError: @escaping (DocumentSession.SaveFailure) -> Void,
         assetFolderSetting: @escaping (String) -> AssetFolderSetting?,
         imagePasteFormat: @escaping () -> ImagePasteFormat = { .original },
-        onFilesChanged: @escaping () -> Void,
-        onDidMoveExternally: ((ExternalDocumentMove) -> Void)? = nil
+        onFilesChanged: @escaping () -> Void
     ) -> DocumentSession? {
         func register(_ session: DocumentSession) {
             if let windowID {
@@ -85,10 +91,8 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
                 onSaveError: onSaveError,
                 assetFolderSetting: assetFolderSetting,
                 imagePasteFormat: imagePasteFormat,
-                onFilesChanged: onFilesChanged,
-                onDidMoveExternally: onDidMoveExternally ?? { [weak self] move in
-                    Task { await self?.settleExternalMove?(move) }
-                }
+                internalOperations: store?.internalOperations ?? InternalFileOperationRegistry(),
+                onFilesChanged: onFilesChanged
             )
             register(created)
             return created

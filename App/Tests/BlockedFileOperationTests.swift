@@ -252,8 +252,8 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertEqual(deleted.detachment, .deletedRemotely, "删除横幅照样显示")
     }
 
-    /// 提示框开着的时候，挡住的那篇在「文件」App 里被改了名：「打开文稿」跟着改名以后的那一篇走。
-    /// 已经找不到的（会话关了，文件也不在了）提示找不到，不新开标签页。
+    /// R6：提示框开着的时候，挡住的那篇在「文件」App 里被改了名：不跟随外部移动，旧页保持断开，
+    /// 「打开文稿」仍回到旧会话；已经找不到的提示找不到，不新开标签页。
     func testOpenBlockingDocumentFollowsAnExternalRenameAndSaysWhenItIsGone() async throws {
         let app = try makeApp()
         let (store, win) = (app.store, app.first)
@@ -269,13 +269,15 @@ final class BlockedFileOperationTests: XCTestCase {
 
         let oldURL = try XCTUnwrap(store.url(for: doc))
         try await coordinatedMove(oldURL, to: oldURL.deletingLastPathComponent().appending(path: "甲改名.md"))
-        let renamed = "\(folder)/甲改名.md"
-        try await waitUntil { session.logicalPath == renamed }
-        XCTAssertEqual(win.pendingErrorAlert?.blockingDocument, renamed, "提示框记着的那一篇跟着改名")
+        try await waitUntil { session.isDetached }
+        await store.rescanAllWorkspacesAsync()
+        XCTAssertEqual(session.detachment, .deletedRemotely)
+        XCTAssertEqual(session.logicalPath, doc, "R6下外部改名不迁移旧会话")
+        XCTAssertEqual(win.pendingErrorAlert?.blockingDocument, doc)
         win.pendingErrorAlert = nil
-        win.openBlockingDocument(renamed)
-        XCTAssertEqual(win.selectedID, docTab, "切到开着它的那个标签页")
-        XCTAssertTrue(win.documentSession(for: renamed) === session)
+        win.openBlockingDocument(doc, sessionID: session.id)
+        XCTAssertEqual(win.selectedID, docTab, "切到开着旧会话的那个标签页")
+        XCTAssertTrue(win.documentSession(for: doc) === session)
 
         let tabCount = win.tabs.count
         win.openBlockingDocument("\(folder)/没有这篇.md")
@@ -596,11 +598,12 @@ final class BlockedFileOperationTests: XCTestCase {
         }
     }
 
-    /// 原件在别处被删掉（「文件」App、另一台设备）：文稿先收到要被删的通知，文件随后没了，重新扫描以后文件列表里也没有了。
+    /// 原件在别处被删掉（「文件」App、另一台设备）：文稿先收到要被删的通知，文件随后没了，经 100ms 核对后断开为已删除。
     private func deleteBehind(_ session: DocumentSession, store: WorkspaceStore) async throws {
-        session.document.onPresentedItemWillBeDeleted?()
+        session.document.onPresentedItemWillBeDeleted?(session.document.issuePresentedEvent())
         try FileManager.default.removeItem(at: session.fileURL)
         await store.rescanAllWorkspacesAsync()
+        try await waitUntil { session.isDetached }
         XCTAssertEqual(session.detachment, .deletedRemotely)
     }
 

@@ -219,35 +219,35 @@ final class WindowPendingRequestTests: XCTestCase {
         }
 
         raiseClosingRequests(about: inside)
-        shared.broadcastPathRewrite(from: old, to: new)
+        shared.publishInternalRewrites([old: new])
         assertClosingRequests(open: false, "所在的文件夹改了名")
 
         raiseClosingRequests(about: inside)
-        shared.broadcastDeletedPrefix(old)
+        shared.publishInternalDelete(old)
         assertClosingRequests(open: false, "所在的文件夹删了")
 
         raiseClosingRequests(about: sibling)
-        shared.broadcastPathRewrite(from: old, to: new)
-        shared.broadcastDeletedPrefix(old)
+        shared.publishInternalRewrites([old: new])
+        shared.publishInternalDelete(old)
         assertClosingRequests(open: true, "改的、删的是别的项目")
 
         // 同名冲突：来源或者要移进去的文件夹变了就收起；只有同名项没了则撤销替换许可，空位仍可使用
         win.pendingMoveConflict = PendingMoveConflict(
             conflict: MoveConflict(sourcePath: inside, destinationFolder: folder, existingPath: unrelated), remainingPaths: []
         )
-        shared.broadcastDeletedPrefix(old)
+        shared.publishInternalDelete(old)
         XCTAssertNil(win.pendingMoveConflict)
         win.pendingMoveConflict = PendingMoveConflict(
             conflict: MoveConflict(sourcePath: unrelated, destinationFolder: old, existingPath: inside), remainingPaths: []
         )
-        shared.broadcastPathRewrite(from: old, to: new)
+        shared.publishInternalRewrites([old: new])
         XCTAssertNil(win.pendingMoveConflict)
         win.pendingMoveConflict = PendingMoveConflict(
             conflict: MoveConflict(sourcePath: unrelated, destinationFolder: folder, existingPath: inside), remainingPaths: []
         )
         let identity = try XCTUnwrap(ImportDiskIdentity(at: app.store.builtInRootURL))
         win.pendingMoveConflict?.replacementIdentities = [inside: identity, sibling: identity]
-        shared.broadcastDeletedPrefix(inside)
+        shared.publishInternalDelete(inside)
         XCTAssertEqual(win.pendingMoveConflict?.replacementIdentities, [sibling: identity])
         win.pendingMoveConflict = nil
         win.pendingUnsavedClose = nil
@@ -266,7 +266,7 @@ final class WindowPendingRequestTests: XCTestCase {
             win.lastOpenedFolder = old
         }
         raiseFollowingRequests()
-        shared.broadcastPathRewrite(from: old, to: new)
+        shared.publishInternalRewrites([old: new])
         XCTAssertEqual(win.pendingConflictReload?.path, movedInside)
         XCTAssertEqual(win.pendingUTF8Convert?.path, movedInside)
         XCTAssertEqual(win.activeSheet, .outline(movedInside))
@@ -275,12 +275,12 @@ final class WindowPendingRequestTests: XCTestCase {
         XCTAssertEqual(win.lastOpenedFolder, new)
         let moveRequest = MoveRequest(paths: [movedInside, unrelated])
         win.activeSheet = .movePicker(moveRequest)
-        shared.broadcastPathRewrite(from: new, to: old)
+        shared.publishInternalRewrites([new: old])
         guard case .movePicker(let followed) = win.activeSheet else { return XCTFail("移动面板应当还开着") }
         XCTAssertEqual(followed.paths, [inside, unrelated])
 
         raiseFollowingRequests()
-        shared.broadcastDeletedPrefix(old)
+        shared.publishInternalDelete(old)
         XCTAssertNil(win.pendingConflictReload)
         XCTAssertNil(win.pendingUTF8Convert)
         XCTAssertNil(win.activeSheet)
@@ -293,8 +293,8 @@ final class WindowPendingRequestTests: XCTestCase {
         let missing = PendingMissingLink(rawLink: "文稿.md", suggestedPath: inside)
         win.createItemRequest = create
         win.pendingMissingLocalLink = missing
-        shared.broadcastPathRewrite(from: old, to: new)
-        shared.broadcastDeletedPrefix(old)
+        shared.publishInternalRewrites([old: new])
+        shared.publishInternalDelete(old)
         XCTAssertEqual(win.createItemRequest, create)
         XCTAssertEqual(win.pendingMissingLocalLink, missing)
     }

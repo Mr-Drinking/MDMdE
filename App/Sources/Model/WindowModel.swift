@@ -286,6 +286,7 @@ final class WindowModel {
     /// 仅在云端的文件要下载完再用快速查看打开，这是等着的那个任务。打开别的、弹别的之前取消。
     @ObservationIgnored var pendingQuickLookTask: Task<Void, Never>?
     @ObservationIgnored private var pendingTabClosures: Set<UUID> = []
+    @ObservationIgnored private var fileChangeSubscription: UUID?
 
     private static let sidebarKey = "mdmde_sidebarExpanded_v1"
 
@@ -306,6 +307,9 @@ final class WindowModel {
         self.columnVisibility = savedSidebarOpen ? .all : .detailOnly
 
         shared.registerWindow(self)
+        fileChangeSubscription = shared.fileChanges.subscribe { [weak self] batch in
+            self?.applyFileChanges(batch)
+        }
         if claimPrimary {
             restoreTabs()
             adoptLeftoverInboxCopies()
@@ -321,7 +325,10 @@ final class WindowModel {
         shared.deliverBackupNotice()
     }
 
-    deinit {
+    isolated deinit {
+        if let fileChangeSubscription {
+            shared.fileChanges.unsubscribe(fileChangeSubscription)
+        }
         textSearchTask?.cancel()
         pendingQuickLookTask?.cancel()
         toastTask?.cancel()
@@ -383,7 +390,10 @@ final class WindowModel {
         if let source, discardedCloseBindings[source] != nil { return nil }
         let bound = boundID.flatMap { sessions.session(id: $0) }
         if let source, isSettlingTabs([source]), bound == nil || bound?.isClosed == true { return nil }
-        guard bound?.isDetached == true || !sessions.isBusy(path) else { return nil }
+        let boundIsHoldingOldSession = bound.map {
+            $0.isDetached || $0.isPendingExternalMoveDetach || $0.isCheckingExternalRemoval || $0.backing.isWriteLockedPermanently
+        } == true
+        guard boundIsHoldingOldSession || !sessions.isBusy(path) else { return nil }
         // 会话里点的链接、出的提示、保存失败交给这个窗口。下面两种取法都把这三个回调登记到会话上（修复重构计划 3E-5）
         let onOpenLink: (String, String, Bool?) -> Void = { [weak self] rawLink, fromPath, inNewTab in
             self?.openMarkdownLink(rawLink, fromDocument: fromPath, inNewTab: inNewTab)
@@ -398,9 +408,11 @@ final class WindowModel {
                 blockingSessionID: failure.sessionID, isSaveFailure: true
             )
         }
-        // 旧位置被占用、重扫尚未结束时，已显示的标签页仍借自己的会话。
+        // 已断开或正处于外部移动/删除 100ms 核对期的旧会话仍留给原标签页，绝不新建幽灵会话或顶替绑定。
         if let existing = bound ?? sessions.existingSession(for: path),
-           existing.isDetached || existing.isMovingExternally {
+           existing.isDetached || existing.isPendingExternalMoveDetach || existing.isCheckingExternalRemoval
+               || existing.backing.isWriteLockedPermanently
+        {
             if let source { sessionIDByTab[source] = existing.id }
             existing.registerWindowHandlers(
                 for: windowID,

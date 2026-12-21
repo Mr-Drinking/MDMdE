@@ -216,7 +216,7 @@ final class WindowModelTests: XCTestCase {
         app.win.recentlyClosed = [closed, sibling]
         app.win.tabSnapshots[tab.id] = UIImage()
 
-        app.shared.broadcastPathRewrite(from: "笔记/旧", to: "归档/新")
+        app.shared.publishInternalRewrites(["笔记/旧": "归档/新"])
 
         let expected = replacing(tab, entries: [
             entry(.startPage),
@@ -258,7 +258,7 @@ final class WindowModelTests: XCTestCase {
         app.win.recentlyClosed = [closedInside, closedOutside]
         app.win.tabSnapshots = [current.id: UIImage(), background.id: UIImage()]
 
-        app.shared.broadcastDeletedPrefix("笔记/旧")
+        app.shared.publishInternalDelete("笔记/旧")
 
         let expectedCurrent = replacing(current, entries: [entry(.document("笔记/别的.md"), .split), entry(.startPage), entry(.startPage)], forward: ["笔记/别的.md"])
         let expectedBackground = replacing(background, entries: [entry(.startPage), entry(.document("笔记/别的.md"), .preview)], forward: [])

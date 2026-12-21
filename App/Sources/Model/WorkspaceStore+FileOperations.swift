@@ -284,15 +284,18 @@ extension WorkspaceStore {
                 throw CocoaError(.fileWriteFileExists)
             }
             let dstURL = parentDir.appending(path: newName)
-            do {
-                try await Self.coordinatedRenameItem(from: srcURL, to: dstURL)
-            } catch {
+            let newLogicalName = ws.isICloudDocumentsFolder ? WorkspacePath.iCloudLogicalRoot(forFolderName: newName) : newName
+            return try await withSuppressedDiff(prefixes: [path, newLogicalName]) {
+                do {
+                    try await Self.coordinatedRenameItem(from: srcURL, to: dstURL, internalOperations: internalOperations)
+                } catch {
+                    await rescanAllWorkspacesAsync()
+                    throw error
+                }
+                managedRootFolderDidRename(ws, from: srcURL.lastPathComponent, to: newName)
                 await rescanAllWorkspacesAsync()
-                throw error
+                return workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, dstURL) } == true })?.name ?? newName
             }
-            managedRootFolderDidRename(ws, from: srcURL.lastPathComponent, to: newName)
-            await rescanAllWorkspacesAsync()
-            return workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, dstURL) } == true })?.name ?? newName
         }
         guard !isRootWorkspace(path) else {
             throw CocoaError(.fileWriteNoPermission)
@@ -316,13 +319,6 @@ extension WorkspaceStore {
             throw CocoaError(.fileWriteFileExists)
         }
         let dstURL = parentDir.appending(path: newName)
-        do {
-            try await Self.coordinatedRenameItem(from: srcURL, to: dstURL)
-        } catch {
-            await rescanAllWorkspacesAsync()
-            throw error
-        }
-
         let newPath: String
         let parent = WorkspacePath.parent(of: path)
         if parent.isEmpty {
@@ -332,9 +328,16 @@ extension WorkspaceStore {
         } else {
             newPath = "\(parent)/\(newName)"
         }
-
-        await rescanAllWorkspacesAsync()
-        return newPath
+        return try await withSuppressedDiff(prefixes: [path, newPath]) {
+            do {
+                try await Self.coordinatedRenameItem(from: srcURL, to: dstURL, internalOperations: internalOperations)
+            } catch {
+                await rescanAllWorkspacesAsync()
+                throw error
+            }
+            await rescanAllWorkspacesAsync()
+            return newPath
+        }
     }
 
     // MARK: - 删除
@@ -348,34 +351,40 @@ extension WorkspaceStore {
 
     func trashOrDelete(paths: [String], permanently: Bool = false) async throws -> DeleteResult {
         var result = DeleteResult(deletedPaths: [], needsPermanentConfirmation: [])
-        for path in paths {
-            let rootWorkspace = workspace(named: path)
-            let isManagedRoot = rootWorkspace?.isManagedRootFolder == true
-            guard !isRootWorkspace(path) || isManagedRoot, let url = diskURL(for: path) else { continue }
-            if permanently {
-                do {
-                    try await Self.deletePermanently(url)
-                } catch {
-                    // 前面已经删掉的照常交回界面关标签页
-                    if !result.deletedPaths.isEmpty { await rescanAllWorkspacesAsync() }
-                    throw PartialFileOperationError(completed: result, underlying: error)
+        return try await withSuppressedDiff(prefixes: paths) {
+            for path in paths {
+                let rootWorkspace = workspace(named: path)
+                let isManagedRoot = rootWorkspace?.isManagedRootFolder == true
+                guard !isRootWorkspace(path) || isManagedRoot, let url = diskURL(for: path) else { continue }
+                if permanently {
+                    do {
+                        try await internalOperations.withOperation(urls: [url]) {
+                            try await Self.deletePermanently(url)
+                        }
+                    } catch {
+                        // 前面已经删掉的照常交回界面关标签页
+                        if !result.deletedPaths.isEmpty { await rescanAllWorkspacesAsync() }
+                        throw PartialFileOperationError(completed: result, underlying: error)
+                    }
+                } else {
+                    do {
+                        try await internalOperations.withOperation(urls: [url]) {
+                            try await moveToTrash(url)
+                        }
+                    } catch {
+                        result.needsPermanentConfirmation.append(path)
+                        continue
+                    }
                 }
-            } else {
-                do {
-                    try await moveToTrash(url)
-                } catch {
-                    result.needsPermanentConfirmation.append(path)
-                    continue
+                if let rootWorkspace {
+                    managedRootFolderWasDeleted(rootWorkspace, folderName: url.lastPathComponent)
                 }
+                result.deletedPaths.append(path)
             }
-            if let rootWorkspace {
-                managedRootFolderWasDeleted(rootWorkspace, folderName: url.lastPathComponent)
+            if !result.deletedPaths.isEmpty {
+                await rescanAllWorkspacesAsync()
             }
-            result.deletedPaths.append(path)
+            return result
         }
-        if !result.deletedPaths.isEmpty {
-            await rescanAllWorkspacesAsync()
-        }
-        return result
     }
 }

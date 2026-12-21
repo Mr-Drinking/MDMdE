@@ -77,12 +77,21 @@ struct DocumentBannerWording: Equatable {
     let title: String
     let message: String
 
-    /// 和原件断开了（修复重构计划 1B、3E-6 第 1 件）：按断开的原因写。两种的按钮一样（「另存副本」「关闭标签页」）。
+    /// 和原件断开了（修复重构计划 1B、3E-6 第 1 件、R6）：按断开的原因与是否有可打开的新位置写。
     static func detached(
         _ detachment: DocumentSession.Detachment,
-        iCloudState: ICloudAvailabilityState
+        iCloudState: ICloudAvailabilityState,
+        movedToNewLocation: Bool = false,
+        canOpenNewLocation: Bool = false
     ) -> DocumentBannerWording {
         switch detachment {
+        case .deletedRemotely where movedToNewLocation:
+            DocumentBannerWording(
+                title: "原文件已移走",
+                message: canOpenNewLocation
+                    ? "更改不会写回新位置。可以打开新位置、另存副本，或关闭标签页。"
+                    : "更改不会写回原文件。可以另存副本，或关闭标签页。"
+            )
         case .deletedRemotely:
             DocumentBannerWording(
                 title: "原文件不可用",

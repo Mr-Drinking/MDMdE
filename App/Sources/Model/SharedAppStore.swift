@@ -396,7 +396,13 @@ final class SharedAppStore {
         persistFavoriteEntries()
         refreshFavoriteList()
         isInitialized = true
-        resolvedStore.onIndexApplied = { [weak self] in self?.favoriteIndexDidChange() }
+        resolvedStore.onIndexApplied = { [weak self] in
+            guard let self else { return }
+            if self.iCloudSync == nil, self.isICloudColdStartConnecting, !self.store.isICloudContainerLoading {
+                _ = self.applyICloudFreezeSignal(self.freezeSignal(for: self.store.iCloudState))
+            }
+            self.favoriteIndexDidChange()
+        }
         resolvedStore.onFileChanges = { [weak self] batch in self?.fileChanges.publish(batch) }
         resolvedStore.unsavedDocumentPaths = { [weak self] in
             var paths: Set<String> = []
@@ -616,7 +622,6 @@ final class SharedAppStore {
             }
         }
         let transition = applyICloudFreezeSignal(signal)
-        guard !transition.ignored else { return }
         if source == .ubiquityIdentity {
             if let preferencesSync {
                 preferencesSync.identityDidChange()

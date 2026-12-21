@@ -503,8 +503,14 @@ open class SessionPool<Session: DocumentSessionCore> {
         for session in Array(sessions.values) {
             guard !session.isClosed, !session.isDetached else { continue }
             let isICloud = WorkspacePath.isICloudContainerPath(session.logicalPath)
-                || oldRoot.map { files.isSameOrDescendant(session.originalURL, of: $0) } == true
-                || frozenICloudRoot.map { files.isSameOrDescendant(session.originalURL, of: $0) } == true
+                || oldRoot.map {
+                    files.isSameOrDescendant(session.originalURL, of: $0)
+                        || files.isSameOrDescendant(session.fileURL, of: $0)
+                } == true
+                || frozenICloudRoot.map {
+                    files.isSameOrDescendant(session.originalURL, of: $0)
+                        || files.isSameOrDescendant(session.fileURL, of: $0)
+                } == true
             guard isICloud else { continue }
             let didFreeze = session.freeze(generation: effectiveGeneration)
             unbind(session)

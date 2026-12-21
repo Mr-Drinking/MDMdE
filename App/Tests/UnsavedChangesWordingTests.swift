@@ -6,54 +6,32 @@ import MarkdownCore
 import XCTest
 @testable import MDMdE
 
-/// 更改写不回原文件时的界面文字，逐字钉住（修复重构计划 3E-6，作者 2026-12-17 早上定的用词）：关标签页、切走文稿时的补救框
-/// （`UnsavedCloseWording`，四种原因），文稿页上和原件断开、有冲突的横幅（`DocumentBannerWording`），换 Apple 账号时的提示
-/// （`SharedAppStore.accountChangeNotice`）。
-///
-/// iCloud 不可用时锁住的那一种，标题只在 App 此刻的 iCloud 状态是不可用（`.unavailable`）时才带「iCloud不可用，」：
-/// App 的 iCloud 状态（`ICloudAvailabilityState`）五种逐一看过。别的文字不随 iCloud 状态变。
-/// 横幅开着时 iCloud 恢复、标题跟着变，见 `ICloudUnsavedChangesTests.testLockedDocumentTitlesFollowTheCurrentICloudState`。
+// 更改写不回原文件时的界面文字，逐字钉住（修复重构计划 3E-6、R11）：关标签页、切走文稿时的补救框
+// （`UnsavedCloseWording`，四种原因），文稿页上和原件断开、iCloud 冻结、有冲突的横幅（`DocumentBannerWording`）。
+//
+// iCloud 冻结的那一种，补救框标题按 iCloud 此刻是否仍不正常（含连接中）决定是否带「iCloud不可用，」（决定二12）。
+// 其余几种原因不随 iCloud 状态变。
 @MainActor
 final class UnsavedChangesWordingTests: XCTestCase {
 
-    /// 不可用的两种：没登录 Apple 账号或没给斟酌开 iCloud 云盘、容器接不上。
-    private let unavailableStates: [ICloudAvailabilityState] = [.unavailable(.notSignedIn), .unavailable(.containerUnavailable)]
-    /// 别的三种：连接中、已接好、在斟酌设置里关了 iCloud 云盘。
-    private let otherStates: [ICloudAvailabilityState] = [
-        .loading,
-        .available(documentsURL: URL(filePath: "/容器/Documents", directoryHint: .isDirectory)),
-        .disabledByUser,
-    ]
-    private var allStates: [ICloudAvailabilityState] { unavailableStates + otherStates }
-
-    /// 「笔记/年度计划.md」因为 `reason` 离不开时的补救框，App 此刻的 iCloud 状态是 `state`。
-    private func alert(_ reason: PendingUnsavedClose.Reason, _ state: ICloudAvailabilityState) -> UnsavedCloseWording {
+    /// 「笔记/年度计划.md」因为 `reason` 离不开时的补救框。
+    private func alert(_ reason: PendingUnsavedClose.Reason, iCloudIsAbnormal: Bool) -> UnsavedCloseWording {
         UnsavedCloseWording(
             request: PendingUnsavedClose(path: "笔记/年度计划.md", sessionID: UUID(), mutationRevision: 0, tabIDs: [], reason: reason, retry: {}),
-            iCloudState: state, copyLocation: "斟酌笔记"
+            iCloudIsAbnormal: iCloudIsAbnormal, copyLocation: "斟酌笔记"
         )
     }
 
-    /// 这一种补救框的文字不随 iCloud 状态变：五种状态下取出来都一样，返回其中一份。
+    /// 这一种补救框的文字不随 iCloud 状态变：正常与不正常下取出来都一样，返回其中一份。
     private func alertIgnoringICloudState(
         _ reason: PendingUnsavedClose.Reason,
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> UnsavedCloseWording {
-        let wordings = allStates.map { alert(reason, $0) }
-        XCTAssertTrue(wordings.allSatisfy { $0 == wordings[0] }, "不随 iCloud 状态变", file: file, line: line)
-        return wordings[0]
-    }
-
-    /// 这一种横幅的文字不随 iCloud 状态变：五种状态下取出来都一样，返回其中一份。
-    private func bannerIgnoringICloudState(
-        _ detachment: DocumentSession.Detachment,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) -> DocumentBannerWording {
-        let wordings = allStates.map { DocumentBannerWording.detached(detachment, iCloudState: $0) }
-        XCTAssertTrue(wordings.allSatisfy { $0 == wordings[0] }, "不随 iCloud 状态变", file: file, line: line)
-        return wordings[0]
+        let abnormal = alert(reason, iCloudIsAbnormal: true)
+        let recovered = alert(reason, iCloudIsAbnormal: false)
+        XCTAssertEqual(abnormal, recovered, "不随 iCloud 状态变", file: file, line: line)
+        return abnormal
     }
 
     // MARK: - 补救框
@@ -98,29 +76,31 @@ final class UnsavedChangesWordingTests: XCTestCase {
         XCTAssertTrue(wording.leaveDiscardsChanges)
     }
 
-    /// iCloud 不可用时锁住的：标题只在 App 此刻的 iCloud 状态是不可用时带「iCloud不可用，」；说明和按钮不随状态变。
-    func testAlertForDocumentLockedWhileICloudWasUnavailable() {
-        for state in unavailableStates {
-            XCTAssertEqual(alert(.iCloudUnavailable, state).title, "iCloud不可用，无法保存“年度计划.md”", "\(state)")
-        }
-        for state in otherStates {
-            XCTAssertEqual(alert(.iCloudUnavailable, state).title, "无法保存“年度计划.md”", "\(state)")
-        }
-        let messages = Set(allStates.map { alert(.iCloudUnavailable, $0).message })
-        XCTAssertEqual(messages, ["即使iCloud恢复，更改也不会写回原文件。可以将副本另存到“斟酌笔记”。"])
-        let wordings = allStates.map { alert(.iCloudUnavailable, $0) }
-        XCTAssertTrue(wordings.allSatisfy { $0.keepCopyButton == "另存副本" })
-        XCTAssertTrue(wordings.allSatisfy { $0.leaveButton == "放弃更改" && $0.leaveDiscardsChanges })
+    /// iCloud 冻结（决定二12）：iCloud 仍不正常（含连接中）带「iCloud不可用，」；已恢复但尚未重新载入不带。
+    func testAlertForFrozenICloudDocument() {
+        let abnormal = alert(.iCloudFrozen, iCloudIsAbnormal: true)
+        XCTAssertEqual(abnormal.title, "iCloud不可用，无法保存“年度计划.md”")
+        XCTAssertEqual(abnormal.message, "iCloud当前不可用，无法保存更改。可以将副本另存到“斟酌笔记”。")
+        XCTAssertEqual(abnormal.keepCopyButton, "另存副本")
+        XCTAssertEqual(abnormal.leaveButton, "放弃更改")
+        XCTAssertTrue(abnormal.leaveDiscardsChanges)
+
+        let recovered = alert(.iCloudFrozen, iCloudIsAbnormal: false)
+        XCTAssertEqual(recovered.title, "无法保存“年度计划.md”")
+        XCTAssertEqual(recovered.message, "文稿尚未重新载入，无法保存更改。可以将副本另存到“斟酌笔记”，或取消后重新载入。")
+        XCTAssertEqual(recovered.keepCopyButton, "另存副本")
+        XCTAssertEqual(recovered.leaveButton, "放弃更改")
+        XCTAssertTrue(recovered.leaveDiscardsChanges)
     }
 
     /// 补救框收起的那一下，请求已经清掉：标题空着，说明和按钮照存不进的那一种。
     func testAlertWhileClosing() {
-        for state in [ICloudAvailabilityState.unavailable(.containerUnavailable), .loading] {
-            let wording = UnsavedCloseWording(request: nil, iCloudState: state, copyLocation: "斟酌笔记")
-            XCTAssertEqual(wording.title, "", "\(state)")
-            XCTAssertEqual(wording.message, "原文件可能暂时不可用，或没有写入权限。可以将副本另存到“斟酌笔记”。", "\(state)")
-            XCTAssertEqual(wording.keepCopyButton, "另存副本", "\(state)")
-            XCTAssertEqual(wording.leaveButton, "放弃更改", "\(state)")
+        for abnormal in [true, false] {
+            let wording = UnsavedCloseWording(request: nil, iCloudIsAbnormal: abnormal, copyLocation: "斟酌笔记")
+            XCTAssertEqual(wording.title, "")
+            XCTAssertEqual(wording.message, "原文件可能暂时不可用，或没有写入权限。可以将副本另存到“斟酌笔记”。")
+            XCTAssertEqual(wording.keepCopyButton, "另存副本")
+            XCTAssertEqual(wording.leaveButton, "放弃更改")
         }
     }
 
@@ -128,7 +108,7 @@ final class UnsavedChangesWordingTests: XCTestCase {
 
     /// 原文件不可用时保留另存入口。
     func testBannerForDeletedOriginal() {
-        let wording = bannerIgnoringICloudState(.deletedRemotely)
+        let wording = DocumentBannerWording.detached(.deletedRemotely)
         XCTAssertEqual(wording.title, "原文件不可用")
         XCTAssertEqual(wording.message, "更改不会写回原文件。请另存副本，或关闭标签页放弃更改。")
     }
@@ -136,32 +116,39 @@ final class UnsavedChangesWordingTests: XCTestCase {
     /// 外部移走时按是否有可打开的新位置给出文案（R6）。
     func testBannerForMovedOriginal() {
         let withNew = DocumentBannerWording.detached(
-            .deletedRemotely, iCloudState: .disabledByUser, movedToNewLocation: true, canOpenNewLocation: true
+            .deletedRemotely, movedToNewLocation: true, canOpenNewLocation: true
         )
         XCTAssertEqual(withNew.title, "原文件已移走")
         XCTAssertEqual(withNew.message, "更改不会写回新位置。可以打开新位置、另存副本，或关闭标签页。")
 
         let withoutNew = DocumentBannerWording.detached(
-            .deletedRemotely, iCloudState: .disabledByUser, movedToNewLocation: true, canOpenNewLocation: false
+            .deletedRemotely, movedToNewLocation: true, canOpenNewLocation: false
         )
         XCTAssertEqual(withoutNew.title, "原文件已移走")
         XCTAssertEqual(withoutNew.message, "更改不会写回原文件。可以另存副本，或关闭标签页。")
     }
 
-    /// iCloud 不可用时锁住的：标题和补救框同一条规则，说明不变。
-    func testBannerForDocumentLockedWhileICloudWasUnavailable() {
-        for state in unavailableStates {
-            XCTAssertEqual(
-                DocumentBannerWording.detached(.iCloudUnavailable, iCloudState: state).title,
-                "iCloud不可用，无法保存更改",
-                "\(state)"
-            )
-        }
-        for state in otherStates {
-            XCTAssertEqual(DocumentBannerWording.detached(.iCloudUnavailable, iCloudState: state).title, "无法保存更改", "\(state)")
-        }
-        let messages = Set(allStates.map { DocumentBannerWording.detached(.iCloudUnavailable, iCloudState: $0).message })
-        XCTAssertEqual(messages, ["自动保存已暂停。即使iCloud恢复，更改也不会写回原文件。可以另存副本，或关闭标签页。"])
+    /// iCloud 冻结横幅：不正常（有改动/无改动）、同账号恢复、换号恢复。
+    func testBannerForFrozenICloudDocument() {
+        let abnormalDirty = DocumentBannerWording.frozen(hasUnsavedChanges: true, isRecovered: false, recoveryKind: nil)
+        XCTAssertEqual(abnormalDirty.title, "iCloud不可用，无法保存更改")
+        XCTAssertTrue(abnormalDirty.message.contains("另存副本"))
+
+        let abnormalClean = DocumentBannerWording.frozen(hasUnsavedChanges: false, isRecovered: false, recoveryKind: nil)
+        XCTAssertEqual(abnormalClean.title, "iCloud不可用")
+        XCTAssertTrue(abnormalClean.message.contains("只读"))
+
+        let recoveredSameDirty = DocumentBannerWording.frozen(hasUnsavedChanges: true, isRecovered: true, recoveryKind: .sameAccount)
+        XCTAssertEqual(recoveredSameDirty.title, "iCloud已恢复")
+        XCTAssertTrue(recoveredSameDirty.message.contains("重新载入"))
+
+        let recoveredSwitchDirty = DocumentBannerWording.frozen(hasUnsavedChanges: true, isRecovered: true, recoveryKind: .accountChanged)
+        XCTAssertEqual(recoveredSwitchDirty.title, "iCloud已恢复")
+        XCTAssertTrue(recoveredSwitchDirty.message.contains("Apple账号已切换"))
+
+        let recoveredSwitchClean = DocumentBannerWording.frozen(hasUnsavedChanges: false, isRecovered: true, recoveryKind: .accountChanged)
+        XCTAssertEqual(recoveredSwitchClean.title, "iCloud已恢复")
+        XCTAssertTrue(recoveredSwitchClean.message.contains("当前账号"))
     }
 
     /// 有冲突没解决：说明不变。
@@ -171,22 +158,5 @@ final class UnsavedChangesWordingTests: XCTestCase {
             DocumentBannerWording.externalConflict.message,
             "解决冲突后可继续编辑。未选中的不同版本会自动另存为“冲突副本”。"
         )
-    }
-
-    // MARK: - 换 Apple 账号
-
-    func testAccountChangeNotice() {
-        let first = DocumentSessionPool.AccountBackup(id: UUID(), path: "iCloud:笔记/甲.md", saved: true)
-        let second = DocumentSessionPool.AccountBackup(id: UUID(), path: "iCloud:笔记/乙.md", saved: true)
-        let failed = DocumentSessionPool.AccountBackup(id: UUID(), path: "iCloud:丙.md", saved: false)
-        let saved = SharedAppStore.accountChangeNotice([first, second])
-        XCTAssertEqual(saved.title, "Apple账号已切换")
-        XCTAssertEqual(saved.message, "“甲.md”“乙.md”的更改已备份到本机，标签页仍然打开，可以另存副本。")
-        let partial = SharedAppStore.accountChangeNotice([first, second, failed])
-        XCTAssertEqual(partial.title, "部分更改无法备份")
-        XCTAssertEqual(partial.message, saved.message + "“丙.md”仍然打开，请在退出前另存副本。")
-        let failure = SharedAppStore.accountChangeNotice([failed])
-        XCTAssertEqual(failure.title, "部分更改无法备份")
-        XCTAssertEqual(failure.message, "Apple账号已切换。“丙.md”仍然打开，请在退出前另存副本。")
     }
 }

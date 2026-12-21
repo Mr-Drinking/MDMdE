@@ -591,7 +591,8 @@ final class WindowModel {
             exists: store.isFile(path) || store.isFolder(path),
             awaitsReauthorization: store.workspaceNeedsReauth(forPath: path),
             isInICloud: WorkspacePath.isICloudContainerPath(path),
-            iCloudIsConnecting: shared.isICloudColdStartConnecting || store.isAwaitingICloudIndex,
+            iCloudIsConnecting: !shared.isICloudFrozen
+                && (shared.isICloudColdStartConnecting || store.isICloudContainerLoading || store.isAwaitingICloudIndex),
             iCloudIsAvailable: store.isICloudContainerAvailable
         )
     }

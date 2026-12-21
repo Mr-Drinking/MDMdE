@@ -613,9 +613,8 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertEqual(store.readTextFromDisk(at: "iCloud:目标/笔记.md"), "本地正文-searchable-token")
     }
 
-    /// iCloud 解析成用不了：「最近项目」里的云端记录清掉；收藏留着，起始页上灰着
-    /// （修复重构计划 3E-6 第 4 件；原来收藏也一起清掉）。
-    func testPendingICloudLoadKeepsFavoritesButPrunesRecentWhenICloudUnavailable() async throws {
+    /// R11：iCloud 解析成用不了后整块冻结，个人收藏和「最近项目」里的云端记录均保留并灰显，不趁不可用清空（决定五9）。
+    func testPendingICloudLoadKeepsFavoritesAndRecentDimmedWhenICloudUnavailable() async throws {
         let env = try makeIsolatedDirectories()
         env.defaults.set(["iCloud:随笔/草稿.md"], forKey: "mdmde_favorites_v1")
         env.defaults.set(["iCloud:随笔/草稿.md"], forKey: "mdmde_recentDocuments_v1")
@@ -632,17 +631,14 @@ final class ICloudSyncTests: XCTestCase {
         )
         let shared = SharedAppStore(store: loadingStore, defaults: env.defaults, iCloudSync: unavailableService)
         let window = WindowModel(shared: shared, isPrimaryWindow: false)
-        // 加载期间暂不清理，收藏照常显示
-        XCTAssertEqual(shared.favorites, ["iCloud:随笔/草稿.md"])
-        XCTAssertEqual(shared.recent, ["iCloud:随笔/草稿.md"])
-        XCTAssertEqual(window.favoriteStatus(of: "iCloud:随笔/草稿.md"), .connectingICloud)
-
-        // 状态落定后还要等一轮重新扫描才清理（`handleICloudStateChange`）：等「最近项目」清掉，那一步就跑完了
-        for _ in 0..<100 where loadingStore.isICloudContainerLoading || !shared.recent.isEmpty {
+        // 启动即无账号标识时同步落入冻结；收藏与最近项目均保留不清空
+        for _ in 0..<100 where loadingStore.iCloudState.isLoading {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertFalse(loadingStore.isICloudContainerAvailable)
-        XCTAssertTrue(shared.recent.isEmpty, "iCloud 解析为不可用后应清理过期的待定最近打开记录")
+        XCTAssertTrue(shared.isICloudFrozen)
+        XCTAssertEqual(shared.recent, ["iCloud:随笔/草稿.md"], "R11冻结期间最近项目里的iCloud项留着灰显，不删")
+        XCTAssertTrue(window.isICloudItemDimmed("iCloud:随笔/草稿.md"))
         XCTAssertEqual(shared.favorites, ["iCloud:随笔/草稿.md"], "收藏不因为 iCloud 用不了而清掉")
         XCTAssertEqual(window.favoriteStatus(of: "iCloud:随笔/草稿.md"), .iCloudUnavailable)
     }

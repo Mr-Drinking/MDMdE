@@ -15,12 +15,13 @@ import MarkdownCore
 extension WorkspaceStore {
     // MARK: - 专属 iCloud 容器：地址判断、默认文件夹与回收
 
-    /// 判断路径是否指向 App 自己的专属 iCloud 容器（即便当前未加载或关闭了开关也能准确识别）。
+    /// 判断路径是否指向 App 自己的专属 iCloud 容器（即便当前未加载、冻结或关闭了开关也能准确识别）。
     func isOwnICloudContainerURL(_ url: URL) -> Bool {
         let logicalURL = ICloudPlaceholder.logicalURL(fromDiskURL: url)
         let canonical = canonicalURL(logicalURL)
         let containerID = Bundle.main.bundleIdentifier.map { "iCloud.\($0)" } ?? ICloudSyncService.officialContainerIdentifier
-        let appRootCanonical = iCloudDocumentsDirectoryURL.map { canonicalURL($0).path }
+        let knownRoot = iCloudDocumentsDirectoryURL ?? lastKnownICloudDocumentsDirectoryURL
+        let appRootCanonical = knownRoot.map { canonicalURL($0).path }
         return ICloudWorkspaceRules.isOwnICloudContainerPath(
             canonical.path,
             containerIdentifier: containerID,
@@ -28,7 +29,7 @@ extension WorkspaceStore {
         ) || ICloudWorkspaceRules.isOwnICloudContainerPath(
             url.path,
             containerIdentifier: containerID,
-            appICloudDocumentsPath: iCloudDocumentsDirectoryURL?.path
+            appICloudDocumentsPath: knownRoot?.path
         )
     }
 
@@ -48,7 +49,8 @@ extension WorkspaceStore {
             || ((try? url.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true)
             || ((try? logicalURL.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true)
         let containerID = Bundle.main.bundleIdentifier.map { "iCloud.\($0)" } ?? ICloudSyncService.officialContainerIdentifier
-        let appRootCanonical = iCloudDocumentsDirectoryURL.map { canonicalURL($0).path }
+        let knownRoot = iCloudDocumentsDirectoryURL ?? lastKnownICloudDocumentsDirectoryURL
+        let appRootCanonical = knownRoot.map { canonicalURL($0).path }
         return ICloudWorkspaceRules.isExternalICloudPath(
             canonical.path,
             isUbiquitous: isUbiquitous,
@@ -58,7 +60,7 @@ extension WorkspaceStore {
             || ICloudWorkspaceRules.isExternalICloudPath(
                 url.path,
                 isUbiquitous: isUbiquitous,
-                appICloudDocumentsPath: iCloudDocumentsDirectoryURL?.path,
+                appICloudDocumentsPath: knownRoot?.path,
                 ownContainerIdentifier: containerID
             )
     }

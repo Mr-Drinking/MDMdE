@@ -110,6 +110,10 @@ final class WorkspaceStore {
     @ObservationIgnored private var lastNonEmptyICloudTree: FrozenICloudTreeSnapshot?
     var hasFrozenICloudTree: Bool { frozenICloudTree.map { !$0.isEmpty } ?? false }
 
+    /// 最近一次接上过的专属 iCloud 容器 Documents 地址：冻结或不可用期间 `iCloudState` 变为 `.unavailable` 时
+    /// 仍据此识别来自自家容器的文件并报错，避免静默拷贝到本地工作区。
+    @ObservationIgnored private(set) var lastKnownICloudDocumentsDirectoryURL: URL?
+
     var iCloudDocumentsDirectoryURL: URL? { iCloudState.documentsURL }
     var isICloudContainerAvailable: Bool { !isICloudFrozen && iCloudState.isAvailable }
     var isICloudContainerLoading: Bool { !isICloudFrozen && iCloudState.isLoading }
@@ -173,6 +177,7 @@ final class WorkspaceStore {
         } else {
             self.iCloudState = .unavailable(.notSignedIn)
         }
+        self.lastKnownICloudDocumentsDirectoryURL = self.iCloudState.documentsURL
         loadAssetFolderSettings()
         ensureDefaultWorkspaceSeeded()
         externalMounts.reload()
@@ -871,6 +876,9 @@ final class WorkspaceStore {
     /// 冻结期间仅更新底层容器可用性（例如回到 `.available` 等待用户点「重新载入」），不解除冻结也不写进实时索引。
     func setICloudStateWhileFrozen(_ state: ICloudAvailabilityState, announcedGeneration: UUID? = nil) {
         iCloudState = state
+        if let docsURL = state.documentsURL {
+            lastKnownICloudDocumentsDirectoryURL = docsURL
+        }
         if let announcedGeneration, pendingICloudImportGeneration == announcedGeneration {
             pendingICloudImportGeneration = nil
         }
@@ -881,6 +889,9 @@ final class WorkspaceStore {
         let generation = announcedGeneration ?? (changed ? beginICloudImportTransition() : nil)
         let hadLiveICloud = !workspaces.filter(\.isICloud).isEmpty || !(rootLooseFilesBySection[.iCloud] ?? []).isEmpty
         iCloudState = state
+        if let docsURL = state.documentsURL {
+            lastKnownICloudDocumentsDirectoryURL = docsURL
+        }
         if state == .disabledByUser {
             lastNonEmptyICloudTree = nil
             frozenICloudTree = nil

@@ -146,21 +146,24 @@ final class FavoriteKeepingTests: XCTestCase {
         let device = makeDevice(env: env, container: container)
         XCTAssertEqual(device.shared.favorites, saved, "启动时目标已经不在的也留着")
 
-        // 第一次落定：容器接不上
-        try await waitUntil { !device.shared.recent.contains("iCloud:笔记/旧.md") }
+        // 第一次落定：容器接不上 -> R11 冻结期间保留最近项目灰显
+        try await waitUntil { device.store.iCloudState == .unavailable(.containerUnavailable) && device.shared.isICloudFrozen }
         XCTAssertEqual(device.store.iCloudState, .unavailable(.containerUnavailable))
+        XCTAssertTrue(device.shared.recent.contains("iCloud:笔记/旧.md"), "R11冻结期间保留iCloud最近项目")
 
         // 在「文件」App 里删掉乙，重新扫描
         try FileManager.default.removeItem(at: env.localDocs.appending(path: "本地/乙.md"))
         await device.shared.rescanAndCheckExternalModifications()
         XCTAssertFalse(device.store.isFile("本地/乙.md"))
         XCTAssertEqual(device.shared.favorites, saved)
-        XCTAssertEqual(device.shared.recent, ["本地/乙.md", "本地/甲.md"])
+        XCTAssertEqual(device.shared.recent, ["iCloud:笔记/旧.md", "本地/乙.md", "本地/甲.md"])
 
-        // 又落定一次（容器接上了）：「最近项目」清掉乙，收藏不清
+        // 又落定一次（容器接上了）：「最近项目」清掉失效的云端旧项和本地乙，收藏不清
         container.value = env.container
         device.iCloudSync?.refreshContainer()
-        try await waitUntil { !device.shared.recent.contains("本地/乙.md") }
+        try await waitUntil {
+            !device.shared.recent.contains("本地/乙.md") && !device.shared.recent.contains("iCloud:笔记/旧.md")
+        }
         XCTAssertTrue(device.store.isICloudContainerAvailable)
         XCTAssertEqual(device.shared.favorites, saved)
         XCTAssertEqual(device.window.favoriteStatus(of: "本地/甲.md"), .available)
@@ -203,8 +206,10 @@ final class FavoriteKeepingTests: XCTestCase {
         XCTAssertEqual(device.window.favoriteStatus(of: "本地/草稿.md"), .available)
         XCTAssertEqual(tapFavorite("iCloud:笔记/甲.md", in: device.window), "正在连接iCloud，请稍候…")
 
-        try await waitUntil { !device.shared.recent.contains("iCloud:笔记/甲.md") }
+        try await waitUntil { device.store.iCloudState == .unavailable(.containerUnavailable) && device.shared.isICloudFrozen }
         XCTAssertEqual(device.store.iCloudState, .unavailable(.containerUnavailable))
+        XCTAssertEqual(device.shared.recent, ["iCloud:笔记/甲.md"], "R11冻结期间最近项目保留灰显")
+        XCTAssertTrue(device.window.isICloudItemDimmed("iCloud:笔记/甲.md"))
         XCTAssertEqual(device.shared.favorites, saved)
         XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/甲.md"), .iCloudUnavailable)
         XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/乙.md"), .iCloudUnavailable)
@@ -214,6 +219,10 @@ final class FavoriteKeepingTests: XCTestCase {
 
         container.value = env.container
         device.iCloudSync?.refreshContainer()
+        try await waitUntil { device.store.isFile("iCloud:笔记/甲.md") || device.shared.isICloudRecoveredAwaitingReload }
+        if device.shared.isICloudRecoveredAwaitingReload {
+            await device.shared.reloadFrozenICloudSessions()
+        }
         try await waitUntil { device.store.isFile("iCloud:笔记/甲.md") }
         XCTAssertEqual(device.shared.favorites, saved)
         XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/甲.md"), .available)
@@ -416,9 +425,20 @@ final class FavoriteKeepingTests: XCTestCase {
     }
 
     private func reconnect(_ device: Device, _ container: ContainerBox, to url: URL?) async throws {
-        try await settle(device) {
-            container.value = url
-            device.iCloudSync?.refreshContainer()
+        container.value = url
+        device.iCloudSync?.refreshContainer()
+        if url == nil {
+            try await waitUntil {
+                device.store.iCloudState == .unavailable(.containerUnavailable) && device.shared.isICloudFrozen
+            }
+        } else {
+            try await waitUntil {
+                device.store.iCloudState.isAvailable && (device.shared.isICloudRecoveredAwaitingReload || device.store.isICloudContainerAvailable)
+            }
+            if device.shared.isICloudRecoveredAwaitingReload {
+                await device.shared.reloadFrozenICloudSessions()
+            }
+            try await waitUntil { device.store.isICloudContainerAvailable && !device.store.isAwaitingICloudIndex }
         }
     }
 
@@ -556,12 +576,11 @@ final class FavoriteKeepingTests: XCTestCase {
             let (device, container) = try await makeConnectedSyncingDevice(env: env, kv: kv, identity: { account.value })
             XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud:笔记/甲.md"])
 
-            try await settle(device) {
-                account.value = Data("乙账号".utf8)
-                device.iCloudSync?.onIdentityDidChange?()
-                container.value = nil
-                device.iCloudSync?.refreshContainer()
-            }
+            account.value = Data("乙账号".utf8)
+            device.iCloudSync?.onIdentityDidChange?()
+            container.value = nil
+            device.iCloudSync?.refreshContainer()
+            try await waitUntil { device.store.iCloudState == .unavailable(.containerUnavailable) && device.shared.isICloudFrozen }
             XCTAssertEqual(device.store.iCloudState, .unavailable(.containerUnavailable))
             XCTAssertEqual(device.shared.favorites, ["本地/草稿.md"])
             XCTAssertTrue(kv.writtenDataKeys.isEmpty)

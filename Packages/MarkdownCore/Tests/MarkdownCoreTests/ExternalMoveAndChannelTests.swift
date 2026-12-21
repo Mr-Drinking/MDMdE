@@ -709,7 +709,8 @@ extension ExternalMoveAndChannelTests {
         try w.files.deleteExternally(at: doc.fileURL)
         await w.clock.advance(by: 110)
         XCTAssertTrue(doc.isCheckingExternalRemoval)
-        XCTAssertFalse(doc.canEdit)
+        XCTAssertTrue(doc.canEdit, "访问不到时照常输入，字留在编辑器和备份里")
+        XCTAssertTrue(doc.backing.isWriteBlocked, "但不写盘")
         w.inaccessibleWorkspaces.removeAll()
         await w.pool.checkExternalModifications().value
         await w.clock.advance(by: 110)
@@ -822,5 +823,68 @@ extension ExternalMoveAndChannelTests {
         XCTAssertTrue(name.hasSuffix(".md"), name)
         XCTAssertEqual(w.files.text(at: copies.appendingPathComponent(name)), "旧页文字\n")
         XCTAssertEqual(w.files.text(at: newURL), "原文\n")
+    }
+}
+
+// 核对期间照常输入，只暂停写盘。原件回来后补记并按停笔节奏存进去；写法变化的通知被盖过时不能一直停在核对中。
+extension ExternalMoveAndChannelTests {
+    func testTypingDuringRemovalCheckIsSavedOnceOriginalReturns() async throws {
+        let w = World()
+        let doc = try await w.open("核对中输入")
+        let url = doc.fileURL
+        try w.files.deleteExternally(at: url)
+        await w.clock.advance(by: 10)
+        XCTAssertTrue(doc.isCheckingExternalRemoval)
+        XCTAssertTrue(doc.canEdit, "核对期间照常输入")
+        XCTAssertTrue(doc.backing.isWriteBlocked, "但不写盘")
+        doc.userEdited("核对期间打的字") {}
+        let early = await doc.flushSaveIfNeeded()
+        XCTAssertFalse(early, "核对没结束不能写")
+        XCTAssertNil(w.files.text(at: url))
+        w.files.install("原文\n", at: url)
+        await w.clock.advance(by: 120)
+        await doc.checkExternalModification(force: true)
+        XCTAssertFalse(doc.isCheckingExternalRemoval)
+        XCTAssertFalse(doc.backing.isWriteBlocked)
+        await w.clock.advance(by: 2500)
+        XCTAssertEqual(w.files.text(at: url), "核对期间打的字\n", "停笔两秒后自动存进原件")
+        XCTAssertFalse(doc.hasUnsavedChanges)
+    }
+
+    func testTypingDuringRemovalCheckStaysOnPageWhenOriginalIsGone() async throws {
+        let w = World()
+        let doc = try await w.open("真删了")
+        try w.files.deleteExternally(at: doc.fileURL)
+        await w.clock.advance(by: 10)
+        doc.userEdited("删掉前一刻打的字") {}
+        await w.clock.advance(by: 150)
+        XCTAssertTrue(doc.isDetached)
+        XCTAssertFalse(doc.canEdit)
+        XCTAssertEqual(doc.currentText, "删掉前一刻打的字", "字留在旧页上可以另存")
+        XCTAssertTrue(doc.hasUnsavedChanges)
+        XCTAssertNil(w.files.text(at: doc.fileURL))
+    }
+
+    func testCaseRenameHiddenByLaterDeletionDoesNotLeaveSessionPaused() async throws {
+        let w = World(caseSensitive: false)
+        let doc = try await w.openExact("目录/a.md")
+        doc.userEdited("本机草稿") {}
+        let lower = doc.fileURL
+        let upper = lower.deletingLastPathComponent().appending(path: "A.md")
+        // 改写法的通知晚到；另一个程序紧接着在新写法上先删后建（原子替换），删除通知先处理
+        w.files.deliveryDelays = [[200], [0]]
+        try await w.files.move(from: lower, to: upper)
+        try w.files.deleteExternally(at: upper)
+        w.files.install("原文\n", at: upper)
+        await w.clock.advance(by: 400)
+        await doc.checkExternalModification(force: true)
+        XCTAssertFalse(doc.isDetached)
+        XCTAssertFalse(doc.isCheckingExternalRemoval, "不能一直停在核对中")
+        XCTAssertEqual(doc.logicalPath, "目录/A.md", "补上写法变化")
+        XCTAssertTrue(doc.canEdit)
+        let saved = await doc.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(w.files.text(at: upper), "本机草稿\n")
+        XCTAssertTrue(w.pool.existingSession(for: "目录/A.md") === doc)
     }
 }

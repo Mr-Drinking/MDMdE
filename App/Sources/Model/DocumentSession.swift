@@ -576,7 +576,8 @@ final class DocumentSession: DocumentSessionCore {
         kind: AttachmentMarkup.Kind,
         preferredWindowID: UUID? = nil
     ) async -> SavedAttachment? {
-        guard canEdit else { return nil }
+        // 核对原件在不在期间照常输入，但不往可能已被删掉的文件夹里新建附件文件夹。
+        guard canEdit, !isCheckingExternalRemoval else { return nil }
         let failureMessage = "无法将附件保存到文件夹，请检查写入权限和可用空间。"
         guard let setting = assetFolderSetting(logicalPath) else {
             notifyShowToast(failureMessage, preferredWindowID: preferredWindowID)
@@ -628,7 +629,7 @@ final class DocumentSession: DocumentSessionCore {
         let previousSave = pendingAttachmentSave
         let saveTask = Task<AttachmentSaveOutcome, Never> {
             await previousSave?.value
-            guard self.canEdit else { return .failed }
+            guard self.canEdit, !self.isCheckingExternalRemoval else { return .failed }
             return await Task.detached(priority: .userInitiated) {
                 func ancestorDirectory(levelsUp: Int) -> URL {
                     var folder = documentFolder

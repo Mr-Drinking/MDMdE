@@ -435,27 +435,10 @@ open class DocumentSessionCore {
                 requestCloudUpdate()
                 return
             }
-            if PathIdentity.isCaseOrNFCOnlyChange(from: originalURL, to: newURL) {
-                let parent = WorkspacePath.parent(of: logicalPath)
-                let name = newURL.lastPathComponent
-                let updatedPath: String
-                if !parent.isEmpty {
-                    updatedPath = "\(parent)/\(name)"
-                } else if WorkspacePath.isICloudContainerPath(logicalPath) {
-                    updatedPath = WorkspacePath.iCloudLogicalRoot(forFolderName: name)
-                } else {
-                    updatedPath = WorkspacePath.isDeviceScopePath(logicalPath)
-                        ? WorkspacePath.deviceLogicalRoot(forFolderName: name) : name
-                }
-                // 先让池按原ID核准并一次改完索引、快照和窗口。新槽位已有另一篇时绝不覆盖。
-                if onSpellingChange?(updatedPath) != false {
-                    originalURL = newURL
-                    moveAccess(to: newURL)
-                    refreshPathSpelling(updatedPath)
-                    resumeAfterVerification()
-                    onFilesChanged()
-                    return
-                }
+            if PathIdentity.isCaseOrNFCOnlyChange(from: originalURL, to: newURL), adoptSpelling(of: newURL) {
+                resumeAfterVerification()
+                onFilesChanged()
+                return
             }
         }
 
@@ -464,6 +447,26 @@ open class DocumentSessionCore {
         pendingMovedToURL = newURL
         onWillUnbindPath?(self)
         beginRemovalCheck()
+    }
+
+    /// 仅大小写或NFC/NFD写法变化：先让池按原ID核准新槽位，一次改完索引、快照和窗口。新槽位已有另一篇时绝不覆盖，返回false。
+    private func adoptSpelling(of newURL: URL) -> Bool {
+        let parent = WorkspacePath.parent(of: logicalPath)
+        let name = newURL.lastPathComponent
+        let updatedPath: String
+        if !parent.isEmpty {
+            updatedPath = "\(parent)/\(name)"
+        } else if WorkspacePath.isICloudContainerPath(logicalPath) {
+            updatedPath = WorkspacePath.iCloudLogicalRoot(forFolderName: name)
+        } else {
+            updatedPath = WorkspacePath.isDeviceScopePath(logicalPath)
+                ? WorkspacePath.deviceLogicalRoot(forFolderName: name) : name
+        }
+        guard onSpellingChange?(updatedPath) != false else { return false }
+        originalURL = newURL
+        moveAccess(to: newURL)
+        refreshPathSpelling(updatedPath)
+        return true
     }
 
     private func handlePresentedDeletion(sequence: UInt64) {
@@ -502,6 +505,21 @@ open class DocumentSessionCore {
               latestHandledEventSequence == backing.latestPresentedEvent,
               isCloudUnavailableForSession?() != true, !files.isCloudUnavailable(at: originalURL),
               isWorkspaceInaccessible?(logicalPath) != true else { return }
+        // 只改写法的移动通知可能被随后的删除通知盖过（只处理最新一条）。呈现者已在新写法上，这里补上，
+        // 否则下面按原地址核对永远对不上，会话一直停在核对中、不能保存也没有横幅。
+        if state.pendingMoveSequence == nil, !backing.isWriteLockedPermanently,
+           !PathIdentity.equalsDiskURL(originalURL, fileURL, caseSensitive: true),
+           PathIdentity.isCaseOrNFCOnlyChange(from: originalURL, to: fileURL) {
+            let respelled = fileURL
+            if adoptSpelling(of: respelled) {
+                onFilesChanged()
+            } else {
+                backing.lockWritesPermanently()
+                state.pendingMoveSequence = latestHandledEventSequence
+                pendingMovedToURL = respelled
+                onWillUnbindPath?(self)
+            }
+        }
         if state.pendingMoveSequence != nil {
             let target = pendingMovedToURL
             let vanished = target.map { !files.fileExists(at: $0) && files.fileExists(at: originalURL) } ?? false
@@ -531,6 +549,8 @@ open class DocumentSessionCore {
         updateWriteGateAndEditableState()
         backing.confirmTemporaryPause(latestHandledEventSequence)
         if isLoaded, hasPendingChanges {
+            // 核对期间照常输入，但写盘闸门关着，这些字只在编辑器和备份里。确认原件还在以后补记一次。
+            backing.noteUserEdit()
             refreshFileIdentity()
             backUpNow()
             scheduleAutosave()
@@ -549,7 +569,7 @@ open class DocumentSessionCore {
 
     public var canEdit: Bool {
         !isClosed && !state.closing && !requiresUTF8Conversion && !hasExternalConflict
-            && !isSystemEditingDisabled && !isDetached && !state.resolving && !state.checkingRemoval
+            && !isSystemEditingDisabled && !isDetached && !state.resolving
             && !backing.isWriteLockedPermanently
     }
 
@@ -644,7 +664,8 @@ open class DocumentSessionCore {
 
     public func confirmConvertToUTF8AndEdit() {
         // 和原件断开（在别处被删或移走、iCloud 用不了）的会话停在用户最后看到的样子：这时放开编辑只会多出一笔存不进去的改动
-        guard isLoaded, !isClosed, !isDetached, requiresUTF8Conversion, !hasExternalConflict, !state.closing
+        guard isLoaded, !isClosed, !isDetached, !backing.isWriteLockedPermanently, requiresUTF8Conversion,
+              !hasExternalConflict, !state.closing
         else { return }
         mutationRevision += 1
         requiresUTF8Conversion = false

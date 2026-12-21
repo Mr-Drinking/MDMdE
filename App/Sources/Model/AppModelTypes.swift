@@ -231,8 +231,9 @@ struct PendingDocumentAction: Identifiable {
     let revision: Int
 
     func target(in pool: DocumentSessionPool) -> DocumentSession? {
+        // 外部移动在呈现者入口就永久锁写，主线程的断开晚一拍。这期间弹出的确认也已过期。
         guard let session = pool.session(id: sessionID), !session.isClosed, !session.isDetached,
-              session.mutationRevision == revision else { return nil }
+              !session.backing.isWriteLockedPermanently, session.mutationRevision == revision else { return nil }
         return session
     }
 }

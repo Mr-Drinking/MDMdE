@@ -153,7 +153,7 @@ extension WindowModel {
         }
     }
 
-    /// 文稿、文件夹被删掉、被替换掉，或者外部文件夹被移除以后（`SharedAppStore.broadcastDeletedPrefix`）清掉本窗口里指着它的引用。
+    /// 文稿、文件夹被删掉、被替换掉，或者外部文件夹被移除以后（`SharedAppStore.publishInternalDelete`）清掉本窗口里指着它的引用。
     /// 调用之前这些路径下的会话已经存好关掉（存不进的话那次文件操作会被挡住），所以补救框也没有对象了，一起收起。
     func cleanupWindowDeletedPrefix(_ prefix: String) {
         let matches: (String) -> Bool = { WorkspacePathMigration.matches($0, prefix: prefix) }

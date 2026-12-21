@@ -165,7 +165,7 @@ final class DocumentSession: DocumentSessionCore {
     @ObservationIgnored private let assetFolderSetting: (String) -> AssetFolderSetting?
     /// 粘贴或拖入图片的保存格式（全局设置）。
     @ObservationIgnored private let imagePasteFormat: () -> ImagePasteFormat
-    /// 动态读取当前磁盘上可能存在的 `.文件名.icloud` 占位符 URL（支持外部移动后仍按最新逻辑路径查询）。
+    /// 动态读取当前磁盘上可能存在的 `.文件名.icloud` 占位符 URL（按当前逻辑路径查询）。
     @ObservationIgnored private let currentPlaceholderURL: (String) -> URL?
     /// 工作区索引层面是否判定该文件当前缺少本地内容（含实时 `NSMetadataQuery` 状态）。
     @ObservationIgnored private let isCloudOnlyInStore: (String) -> Bool
@@ -233,7 +233,7 @@ final class DocumentSession: DocumentSessionCore {
     }
 
     override func requestCloudUpdate() {
-        let url = fileURL
+        let url = originalURL
         Task.detached(priority: .utility) {
             ICloudSyncService.triggerDownloadIfNeeded(at: url, placeholderURL: nil)
         }
@@ -587,7 +587,7 @@ final class DocumentSession: DocumentSessionCore {
             setting.folderName,
             forbiddingReservedRootNames: isRootLooseDoc
         ) ?? AssetFolderRules.defaultFolderName
-        let documentFolder = fileURL.deletingLastPathComponent()
+        let documentFolder = originalURL.deletingLastPathComponent()
         let logicalPath = self.logicalPath
         let stamp = FileNameTimestamp.compact(clock.now)
 

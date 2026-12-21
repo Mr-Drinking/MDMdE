@@ -113,7 +113,8 @@ open class DocumentSessionCore {
 
     @ObservationIgnored private var latestHandledEventSequence: UInt64 = 0
     @ObservationIgnored private var removalGeneration: UInt64 = 0
-    @ObservationIgnored private var originalURL: URL
+    /// 旧稿的相对链接、预览与备份不能随呈现者的物理地址漂移。
+    @ObservationIgnored public private(set) var originalURL: URL
     @ObservationIgnored var onSpellingChange: ((String) -> Bool)?
     @ObservationIgnored private var pendingMovedToURL: URL?
     @ObservationIgnored private var externalCheckTimer: SessionTimer?
@@ -187,8 +188,8 @@ open class DocumentSessionCore {
             self.emitFileChange(FileChange(path: self.logicalPath, kind: .updated, sourceSessionID: self.id, forceDiskCheck: true))
         }
 
-        self.backing.onPresentedItemDidMove = { [weak self] oldURL, newURL, sequence in
-            self?.handlePresentedMove(from: oldURL, to: newURL, sequence: sequence)
+        self.backing.onPresentedItemDidMove = { [weak self] _, newURL, sequence in
+            self?.handlePresentedMove(to: newURL, sequence: sequence)
         }
 
         self.backing.onPresentedItemWillBeDeleted = { [weak self] sequence in
@@ -410,7 +411,16 @@ open class DocumentSessionCore {
         return true
     }
 
-    private func handlePresentedMove(from oldURL: URL, to newURL: URL, sequence: UInt64) {
+    func reconcilePresentation() {
+        guard let event = backing.lastCompletedPresentation, event.sequence > latestHandledEventSequence else { return }
+        if let destination = event.destination {
+            handlePresentedMove(to: destination, sequence: event.sequence)
+        } else {
+            handlePresentedDeletion(sequence: event.sequence)
+        }
+    }
+
+    private func handlePresentedMove(to newURL: URL, sequence: UInt64) {
         guard acceptPresentedEvent(sequence) else { return }
         if Self.isTrashURL(newURL) {
             finishRemoval(movedTo: nil)
@@ -419,7 +429,7 @@ open class DocumentSessionCore {
 
         if !backing.isWriteLockedPermanently, state.pendingMoveSequence == nil {
             // 回收时呈现者地址可能指向隐藏文件。只有回到正文地址才允许再存。
-            if WorkspacePath.isICloudContainerPath(logicalPath),
+            if (WorkspacePath.isICloudContainerPath(logicalPath) || files.isPlaceholder(at: originalURL)),
                PathIdentity.equalsDiskURL(newURL, ICloudPlaceholder.placeholderURL(forRealURL: originalURL)) {
                 beginRemovalCheck()
                 requestCloudUpdate()
@@ -1347,8 +1357,8 @@ open class DocumentSessionCore {
     }
 
     private func saveCopyInQueue(_ copy: DocumentSaveSnapshot, into folder: URL) async -> String? {
-        let rawStem = fileURL.deletingPathExtension().lastPathComponent
-        let ext = fileURL.pathExtension.isEmpty ? "" : ".\(fileURL.pathExtension)"
+        let rawStem = originalURL.deletingPathExtension().lastPathComponent
+        let ext = originalURL.pathExtension.isEmpty ? "" : ".\(originalURL.pathExtension)"
         let stamp = FileNameTimestamp.compact(clock.now)
         let data = Data(copy.diskText.utf8)
         let base = BackupFileName.unsavedCopy(stem: rawStem, stamp: stamp, ext: ext)

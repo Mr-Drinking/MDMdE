@@ -179,6 +179,16 @@ open class SessionPool<Session: DocumentSessionCore> {
             }
         }
         if batch.isRescan {
+            // 两次扫描之间的缺项可能已被过滤。仍连接的会话要能独立发现原件消失。
+            for session in Array(sessions.values) where session.isLoaded && !session.isClosed && !session.isDetached {
+                session.reconcilePresentation()
+                let path = session.logicalPath
+                if let store, store.url(for: path) == nil, !session.isCheckingExternalRemoval,
+                   isWorkspaceInaccessible?(path) != true, isCloudUnavailableForSession?(path) != true,
+                   !files.fileExists(at: session.originalURL), !files.isPlaceholder(at: session.originalURL) {
+                    session.scheduleExternalAbsenceVerification()
+                }
+            }
             checkExternalModifications()
         }
     }
@@ -229,6 +239,15 @@ open class SessionPool<Session: DocumentSessionCore> {
     /// 查找、借用或登记在同一次主线程调用中完成。工厂只在确实要新建时执行。
     public func obtain(path: String, fileURL: URL, reuse: (Session) -> Void, create: () -> Session) -> Session? {
         guard !isBusy(path) else { return nil }
+        // 物理地址先变、主线程通知后到。只核对同一名称的呈现者，避免在新名下借出第二个写入者。
+        if let indexed = sessionIDByPath[Self.pathKey(path)].flatMap({ sessions[$0] }) {
+            indexed.reconcilePresentation()
+        } else {
+            for session in Array(sessions.values) where !session.isClosed && !session.isDetached
+                && PathIdentity.equals(path, session.logicalPath) {
+                session.reconcilePresentation()
+            }
+        }
         if let existing = matches(path, fileURL: fileURL).first {
             touchSessionOrder(existing.id)
             reuse(existing)
@@ -261,7 +280,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         created.backups = backups
         created.currentOrigin = { [weak self, weak created] in
             guard let created else { return nil }
-            return self?.backupOrigin?(created.logicalPath, created.fileURL)
+            return self?.backupOrigin?(created.logicalPath, created.originalURL)
         }
         created.backupOrigin = created.pendingRecovery?.origin ?? created.currentOrigin?()
         let id = created.id
@@ -305,7 +324,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         let oldKey = Self.pathKey(oldPath)
         let newKey = Self.pathKey(newPath)
         if newKey == oldKey, sessionIDByPath[newKey] == id {
-            if newPath != oldPath { session.updateLogicalPath(newPath) }
+            if !newPath.utf8.elementsEqual(oldPath.utf8) { session.updateLogicalPath(newPath) }
             return true
         }
         if let otherID = sessionIDByPath[newKey], otherID != id {

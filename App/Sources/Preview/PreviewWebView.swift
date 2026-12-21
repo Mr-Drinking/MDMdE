@@ -740,7 +740,7 @@ private nonisolated enum PreviewByteRange: Sendable {
 
 struct GFMPreviewWebView: UIViewRepresentable {
     let documentPath: String
-    /// 这篇文稿的会话（`ObjectIdentifier(session)`）。换没换文稿看它，不看路径：外部改名、移动时路径变了，
+    /// 这篇文稿的会话（`ObjectIdentifier(session)`）。换没换文稿看它，不看路径：仅路径写法改变时，
     /// 会话还是同一个，阅读位置、崩溃状态都不能重置（修复重构计划 2B）。
     let documentIdentity: ObjectIdentifier
     let markdown: String
@@ -1028,7 +1028,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
         }
 
         /// 换了文稿（会话不同）时复位上一篇留下的崩溃计数、目标同步行与滚动基线，避免串稿或熔断横幅卡死在新文稿上。
-        /// 同一篇文稿在外部改名、移动（会话不变、路径变了）只跟上新路径，阅读位置和崩溃状态都不动（修复重构计划 2B）。
+        /// 同一篇文稿只更改大小写或Unicode规范化形式时只更新路径，阅读位置和崩溃状态都不动（修复重构计划 2B）。
         func handleDocumentSwitchIfNeeded(to identity: ObjectIdentifier, path nextPath: String) -> Bool {
             activeDocumentPath = nextPath
             guard activeDocumentIdentity != identity else { return false }

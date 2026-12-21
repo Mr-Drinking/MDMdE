@@ -10,7 +10,7 @@ import XCTest
 
 /// 修复重构计划 2B：文稿页的预览按会话认文稿，不按逻辑路径。
 ///   · 同一个标签页换到另一篇已经载入的文稿（它在别的窗口开着）：预览第一帧就按新文稿的行号排，不沿用上一篇的；
-///   · 同一个会话在外部改名、挪到别的文件夹：不算换了文稿，不跳回开头；3E-6 第 3 件起文稿页也不闪，还是那一个网页视图。
+///   · 外部移动后旧页保留原文和相对链接的基地址，打开新位置时另取会话。
 @MainActor
 final class PreviewTabTests: XCTestCase {
     private struct Environment {
@@ -74,6 +74,11 @@ final class PreviewTabTests: XCTestCase {
         XCTAssertEqual(session.detachment, .deletedRemotely)
         XCTAssertEqual(env.first.currentDocument, env.docA, "R6下旧标签页不自动跟随外部移动")
         XCTAssertTrue(env.first.documentSession(for: env.docA) === session)
+        let oldBase = try await web.callAsyncJavaScript(
+            "return document.querySelector('base') ? document.querySelector('base').href : ''",
+            arguments: [:], in: nil, contentWorld: .page
+        ) as? String
+        XCTAssertFalse(try XCTUnwrap(oldBase).removingPercentEncoding?.contains("/归档/") == true)
         let newPath = try XCTUnwrap(env.first.movedLocationPath(for: session))
         XCTAssertTrue(newPath.hasSuffix("/归档/甲文改名.md"))
 
@@ -99,7 +104,7 @@ final class PreviewTabTests: XCTestCase {
         XCTAssertNotNil(fresh.captureContentSnapshot(display: .preview, windowID: env.first.windowID, quality: .thumbnail))
     }
 
-    /// 修复重构计划 2B：预览的协调器按会话判断换没换文稿。同一个会话换了路径（外部改名、移动）只跟上新路径，
+    /// 修复重构计划 2B：预览的协调器按会话判断换没换文稿。同一个会话换了路径写法（大小写、Unicode规范化）只跟上新路径，
     /// 不清阅读位置、不当成新文稿重排，也不复位熔断横幅；换成别的会话才算换了文稿。
     /// 旧实现按路径判断，改名就当成换了文稿（白盒用例：接口跟着改了，没法原样跑在旧实现上）。
     func testPreviewCoordinatorKeepsDocumentOnRenameOfSameSession() {

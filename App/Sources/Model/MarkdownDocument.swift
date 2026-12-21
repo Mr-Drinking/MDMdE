@@ -22,6 +22,7 @@ private nonisolated final class DocumentWriteState: Sendable {
         var lastReplacement: (before: ImportDiskIdentity, after: ImportDiskIdentity)?
         var eventSequence: UInt64 = 0
         var confirmedEvent: UInt64 = 0
+        var completed: (sequence: UInt64, destination: URL?)?
         var saved = (text: DocumentSaveSnapshot(loadedText: ""), legacyEncodingName: String?.none)
         var writtenModificationDate: Date?
     }
@@ -39,6 +40,14 @@ private nonisolated final class DocumentWriteState: Sendable {
         get { state.withLock { $0.movedIdentity } }
         set { state.withLock { $0.movedIdentity = newValue } }
     }
+
+    func completePresentation(_ sequence: UInt64, destination: URL?) {
+        state.withLock {
+            if $0.eventSequence == sequence { $0.completed = (sequence, destination) }
+        }
+    }
+
+    var completedPresentation: (sequence: UInt64, destination: URL?)? { state.withLock { $0.completed } }
 
     var latestEvent: UInt64 { state.withLock { $0.eventSequence } }
 
@@ -247,6 +256,7 @@ final class MarkdownDocument: UIDocument {
             writeState.movedIdentity = ImportDiskIdentity(at: newURL)
         }
         super.presentedItemDidMove(to: newURL)
+        writeState.completePresentation(sequence, destination: newURL)
         let box = WeakDocumentBox(self)
         Task { @MainActor in
             box.document?.deliverPresentedMove(from: oldURL, to: newURL, sequence: sequence)
@@ -260,6 +270,7 @@ final class MarkdownDocument: UIDocument {
     }
 
     nonisolated var latestPresentedEvent: UInt64 { writeState.latestEvent }
+    var lastCompletedPresentation: (sequence: UInt64, destination: URL?)? { writeState.completedPresentation }
 
     /// 解决冲突本身要求普通写盘被挡下，只能按这次获准的地址和呈现者序号检查。
     @MainActor func conflictWriteCheck(_ target: ConflictTarget) -> @Sendable (URL) -> Bool {
@@ -306,6 +317,7 @@ final class MarkdownDocument: UIDocument {
     nonisolated override func accommodatePresentedItemDeletion(completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
         // 删除回调保留 fileURL == 原址：这里只暂停写盘等 100ms 核对，避免原子写入误触发永久断开。
         let sequence = issuePresentedEvent()
+        writeState.completePresentation(sequence, destination: nil)
         let box = WeakDocumentBox(self)
         Task { @MainActor in
             box.document?.deliverPresentedDeletion(sequence: sequence)

@@ -1682,3 +1682,41 @@ extension DocumentSessionTests {
         _ = await session.closeDocument()
     }
 }
+
+extension DocumentSessionTests {
+    /// 用测试目录替代已确认的云端工作区，只验证呈现者地址变化期间的写入限制。
+    func testPlaceholderMoveStaysPausedUntilOriginalAddressReturns() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url, path: "iCloud:笔记/审计.md")
+        session.applyExternalBatchReplacement("保留")
+        let hidden = ICloudPlaceholder.placeholderURL(forRealURL: url)
+        try await WorkspaceStore.coordinatedMoveItem(from: url, to: hidden)
+        try await waitUntil { session.isCheckingExternalRemoval }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(session.document.isWriteBlocked)
+        XCTAssertFalse(session.isDetached)
+        let paused = await session.flushSaveIfNeeded()
+        XCTAssertFalse(paused)
+        XCTAssertEqual(try String(contentsOf: hidden, encoding: .utf8), "原文。\n")
+        try await WorkspaceStore.coordinatedMoveItem(from: hidden, to: url)
+        try await waitUntil { session.canEdit && !session.document.isWriteBlocked }
+        let saved = await session.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "保留\n")
+        await session.discardAndCloseDocument()
+    }
+
+    func testUnrelatedLocalDotICloudFileDoesNotPreventRemoval() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        let hidden = ICloudPlaceholder.placeholderURL(forRealURL: url)
+        try Data("隐藏文件".utf8).write(to: hidden)
+        try FileManager.default.removeItem(at: url)
+        session.scheduleExternalAbsenceVerification()
+        try await waitUntil { session.isDetached }
+        XCTAssertEqual(try String(contentsOf: hidden, encoding: .utf8), "隐藏文件")
+        await session.discardAndCloseDocument()
+    }
+}

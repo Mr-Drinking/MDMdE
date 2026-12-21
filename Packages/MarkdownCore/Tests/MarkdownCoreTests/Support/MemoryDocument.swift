@@ -30,6 +30,7 @@ final class MemoryDocument: SessionDocument {
     var onPresentedItemDidMove: ((URL, URL, UInt64) -> Void)?
     var onPresentedItemWillBeDeleted: ((UInt64) -> Void)?
     var latestPresentedEvent: UInt64 = 0
+    var lastCompletedPresentation: (sequence: UInt64, destination: URL?)?
     private var confirmed: UInt64 = 0
     private var permanent = false
     private var blocked = false
@@ -56,6 +57,7 @@ final class MemoryDocument: SessionDocument {
                 lockWritesPermanently()
             }
             self.fileURL = target
+            lastCompletedPresentation = (sequence, target)
             self.files.enqueueEvent { [weak self] in
                 guard let self, self.latestPresentedEvent == sequence else { return }
                 self.onPresentedItemDidMove?(oldURL, target, sequence)
@@ -65,6 +67,7 @@ final class MemoryDocument: SessionDocument {
             guard let self, !isOriginalClosed, self.files.sameFile(self.fileURL, url) else { return }
             latestPresentedEvent += 1
             let sequence = latestPresentedEvent
+            lastCompletedPresentation = (sequence, nil)
             self.files.enqueueEvent { [weak self] in self?.onPresentedItemWillBeDeleted?(sequence) }
         }
         files.changeObservers.append { [weak self] url in

@@ -323,7 +323,7 @@ private struct DocumentSessionContentView: View {
             markdown: session.currentText,
             revision: session.textRevision,
             workspaceRootURL: model.store.workspaceRootURL(forDocumentPath: path),
-            documentDirectoryURL: session.fileURL.deletingLastPathComponent(),
+            documentDirectoryURL: session.originalURL.deletingLastPathComponent(),
             isICloudWorkspace: model.store.isInICloudWorkspace(path),
             initialLine: { [session] in session.previewStartLine(for: windowID) },
             allowRemoteMedia: session.allowRemoteMedia,

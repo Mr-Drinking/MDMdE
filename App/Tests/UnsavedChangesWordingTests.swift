@@ -133,7 +133,7 @@ final class UnsavedChangesWordingTests: XCTestCase {
         XCTAssertEqual(wording.message, "更改不会写回原文件。请另存副本，或关闭标签页放弃更改。")
     }
 
-    /// 外部移走时按是否有可打开的新位置给出文案（R6，待作者审截图定最终用词）。
+    /// 外部移走时按是否有可打开的新位置给出文案（R6）。
     func testBannerForMovedOriginal() {
         let withNew = DocumentBannerWording.detached(
             .deletedRemotely, iCloudState: .disabledByUser, movedToNewLocation: true, canOpenNewLocation: true

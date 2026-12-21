@@ -732,3 +732,95 @@ extension ExternalMoveAndChannelTests {
         XCTAssertEqual(doc.movedToURL, target)
     }
 }
+
+extension ExternalMoveAndChannelTests {
+    func testOpeningCaseRenameBeforeDeliveryDoesNotDuplicateWriter() async throws {
+        let w = World(caseSensitive: true)
+        let old = try await w.openExact("目录/a.md")
+        let url = old.fileURL
+        let target = try XCTUnwrap(w.files.candidateFileAddress(for: "目录/A.md"))
+        w.files.deliveryDelays = [[200]]
+        try await w.files.move(from: url, to: target)
+        w.files.install("新稿\n", at: url)
+        let reopened = try await w.openExact("目录/A.md")
+        XCTAssertTrue(reopened === old)
+        await w.clock.advance(by: 400)
+        XCTAssertFalse(old.isDetached)
+        let replacement = try await w.openExact("目录/a.md")
+        XCTAssertNotEqual(old.id, replacement.id)
+        XCTAssertEqual(replacement.currentText, "新稿\n")
+    }
+
+    func testRescanRecoversLostDeletionWithNoRemainingDiff() async throws {
+        let w = World()
+        let old = try await w.open("漏报")
+        w.files.removeSilently(at: old.fileURL)
+        w.channel.publish(.init(isRescan: true))
+        await w.pool.checkExternalModifications().value
+        await w.clock.advance(by: 150)
+        XCTAssertTrue(old.isDetached)
+        XCTAssertTrue(old.backing.isWriteLockedPermanently)
+    }
+
+    func testRandomMoveDuringHeldSave() async throws {
+        for seed in SequenceRun.seeds("EXTERNAL_MOVE") {
+            var rng = SeededGenerator(seed: seed)
+            let run = SequenceRun(seed: seed, verbose: false)
+            let w = World()
+            let old = try await w.open("原件")
+            let start = old.fileURL
+            old.userEdited("未存\(seed)") {}
+            let barrier = w.files.suspendCoordination()
+            let save = try await barrier.start { await old.flushSaveIfNeeded() }
+            let destination = start.deletingLastPathComponent().appendingPathComponent("新名.md")
+            let delay = [[], [10, 160], [180], [0]].randomElement(using: &rng)!
+            run.record("暂停保存，移动，回调延迟\(delay)")
+            w.files.deliveryDelays = [delay]
+            try await w.files.move(from: start, to: destination)
+            XCTAssertTrue(old.backing.isWriteLockedPermanently, run.failure("入口未锁写"))
+            if Bool.random(using: &rng) {
+                w.files.install("同名新稿\n", at: start)
+                run.record("旧名已被占用")
+            }
+            if Bool.random(using: &rng) {
+                let fresh = try await w.open("新名")
+                XCTAssertNotEqual(fresh.id, old.id, run.failure("新地址复用旧稿"))
+                XCTAssertEqual(fresh.currentText, "原文\n", run.failure("新地址正文变化"))
+            }
+            let delayBeforeScan = Int.random(in: 0...100, using: &rng)
+            run.record("推进\(delayBeforeScan)毫秒，重扫")
+            await w.clock.advance(by: delayBeforeScan)
+            w.channel.publish(.init(isRescan: true))
+            if Bool.random(using: &rng) { await w.clock.advance(by: 150) }
+            barrier.release()
+            let saved = try await save.value
+            await w.pool.checkExternalModifications().value
+            await w.clock.advance(by: 400)
+            XCTAssertFalse(saved, run.failure("外移后保存成功"))
+            XCTAssertTrue(old.isDetached, run.failure("永久锁写却未断开"))
+            XCTAssertEqual(old.movedToURL, destination, run.failure("目标错误"))
+            XCTAssertEqual(old.currentText, "未存\(seed)", run.failure("旧稿丢字"))
+            XCTAssertEqual(w.files.text(at: destination), "原文\n", run.failure("写入新址"))
+            if let other = w.files.text(at: start) {
+                XCTAssertEqual(other, "同名新稿\n", run.failure("写入旧址"))
+            }
+        }
+    }
+}
+
+extension ExternalMoveAndChannelTests {
+    func testCopyOfMovedDraftKeepsOriginalNameAndExtension() async throws {
+        let w = World()
+        let old = try await w.open("旧稿")
+        old.userEdited("旧页文字") {}
+        let newURL = URL(fileURLWithPath: "/outside/已改名.txt")
+        try await w.files.move(from: old.fileURL, to: newURL)
+        await w.clock.advance(by: 110)
+        let written = await old.saveCopyOfCurrentText(into: copies)
+        let name = try XCTUnwrap(written)
+        XCTAssertTrue(name.hasPrefix("旧稿 (未保存的更改 "), name)
+        XCTAssertTrue(name.hasSuffix(".md"), name)
+        XCTAssertEqual(w.files.text(at: copies.appendingPathComponent(name)), "旧页文字\n")
+        XCTAssertEqual(w.files.text(at: newURL), "原文\n")
+    }
+}

@@ -58,6 +58,8 @@ public extension SessionFileSystem {
 @MainActor
 public protocol SessionFileEvents: AnyObject {
     var latestPresentedEvent: UInt64 { get }
+    /// 完成换址后才公布，供通知还没送到时的重扫和借用复核。地址为空表示删除。
+    var lastCompletedPresentation: (sequence: UInt64, destination: URL?)? { get }
     var onPresentedItemDidChange: (() -> Void)? { get set }
     var onPresentedItemDidMove: ((_ oldURL: URL, _ newURL: URL, _ sequence: UInt64) -> Void)? { get set }
     var onPresentedItemWillBeDeleted: ((_ sequence: UInt64) -> Void)? { get set }

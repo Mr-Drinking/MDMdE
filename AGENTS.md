@@ -140,6 +140,8 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   文件变化走`FileChangeChannel`，路径身份用`MarkdownCore.PathIdentity`。应用内移动先关稿，不能凭近期用过的路径跳过呈现者通知（ADR-007）。
 - 关页和注销窗口只释放引用。有改动的会话只有保存成功、同版本另存成功或用户明确放弃才能离池。备份成功也要保留原会话。
   有删除、同名替换或新建云端默认文件夹的提问时，按钮捕获当次请求，操作前复核目标身份或连接代次。
+- iCloud异常（未登录、系统关云盘、换号、账号标识读不出、容器不可用）走`MarkdownCore.ICloudFreezeMachine`与`SessionPool.freezeICloudSessions`同步整块冻结：
+  在第一次`await`之前永久锁死旧`UIDocument`、解绑路径、保留所有iCloud页只读、撤下「斟酌笔记」询问并改由`WorkspaceStore.frozenICloudTree`灰显文件树；恢复后不自动解冻，等用户点「重新载入」统一换用全新`UIDocument`按R3核对（ADR-007「iCloud整块冻结与恢复」）。
 - 文稿重载与脏状态统一用 `DocumentSaveSnapshot.sameText` 按 UTF-8 字节比较。个人收藏存成条目（位置、是不是文件夹、收藏时间，iCloud 条目另记账号，
   `MarkdownCore.FavoriteEntry`），按收藏时间排；设置与收藏同步每项一个 KVS 键，编排在 `MarkdownCore.PreferencesSyncEngine`，App 只做接线。
   合并前查前提（账号、云端标记、本机读得出），基线只记读回一致的，先删后加、按全部键数核对上限；读不出不当成空（R1、R1b）。

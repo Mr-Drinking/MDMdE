@@ -26,11 +26,13 @@
 - 又有一种消息会影响同步状态（比如上传的经过），给状态表加方法，末尾调`rebuildFolderSummary()`，并加进`ICloudItemStatusTableTests.testSummaryMatchesFilesAfterAnySequenceOfChanges`的随机操作里。不要在`WorkspaceStore`里另存一份表。
 - 并发下载的去重是`InFlightDownloads`（类，留在App里）：同一路径的请求搭在进行中的那一次上，等待的人各自可取消，一个不剩才取消底层任务。`Observer`只对算数的那一次按固定先后发通知（成功或失败，然后结束），接通知的代码不要自己判断是不是被顶掉了。
 - 索引里的文件要按需下载，调`WorkspaceStore.ensureDownloaded`，不直接调注入的`downloadUbiquitousItem`：绕过去的下载状态表不知道，徽标不变，两个人也不会共用一次。
+- `MarkdownCore.ICloudFreezeMachine`（值类型，`Packages/MarkdownCore/Sources/MarkdownCore/ICloudFreezeState.swift`）管理App级iCloud健康度、冻结代次、双换号信号去重、已确认账号保留与待显示恢复横幅队列，由`SharedAppStore`在收到任何信号时零`await`同步驱动。冻结期间`WorkspaceStore.setICloudFrozen(true)`保留一份只读快照`frozenICloudTree`供文件树展示（`displayedWorkspaces`、`displayedChildren`、`displayedRootLooseFiles`），同时从实时索引移除全部iCloud项并凭`lastKnownICloudDocumentsDirectoryURL`继续拦截自家容器文件导入。
+- `ICloudFreezeStateTests.swift`与`SessionFreezeTests.swift`覆盖纯逻辑状态机、会话冻结/全新`UIDocument`重载核对及故障注入随机交错序列（含`holdCoordination()`，用`MDMDE_FREEZE_SEED`重放、`MDMDE_FREEZE_SEQUENCES`调组数）；App层接线由`ICloudFreezeIntegrationTests.swift`与`ICloudUnsavedChangesTests.swift`验证。
 - **未验证**：`iCloudItems`是一个被观察的属性，实时元数据每报一次，读过它的文件行都会重新求值。真机批量下载时文件面板卡的话先看这里（改法：拆成两个属性，或者让状态表自己是`@Observable`的类）。
 
 ## 会话和会话池
 
-- `MarkdownCore/Sessions/`里的`DocumentSessionCore`管正文、编辑版本、保存、重载、冲突副本、断开和关闭。`SessionPool`管会话身份、路径索引、缓存、文件操作保护和换号。两者显式隔离在主线程，包不依赖UIKit。
+- `MarkdownCore/Sessions/`里的`DocumentSessionCore`管正文、编辑版本、保存、重载、冲突副本、冻结、断开和关闭。`SessionPool`管会话身份、路径索引、缓存、文件操作保护与iCloud整块冻结/统一重载。两者显式隔离在主线程，包不依赖UIKit。
 - App的`DocumentSession`接编辑器、窗口回调、系统冲突版本和安全作用域。`DocumentSessionPool`负责创建会话、读写视口偏好和重试云端下载。`WindowModel`提供本批要关的页和其他页仍引用的会话。会话状态与关闭条件见[会话去留](sessions-and-saving.md#会话去留)。
 - `MarkdownDocument`实现`SessionDocument`和`SessionFileEvents`，原件仍由`UIDocument`打开、保存和关闭。`DocumentWriteState`用`Synchronization.Mutex`保护写盘开关、移动序号和已保存快照。移动编号和删除锁在呈现者回调入口生效，锁内不做文件读写。`CoordinatedSessionFiles`实现`SessionFileSystem`，负责协调读取、文件信息与指纹、新建副本和移动。`SessionWorkspace`提供工作区的地址查询。定时保存、备份延时、预览刷新和副本时间戳用`SessionClock`。
 - `SessionBackups`按取快照顺序安排读写，`BackupDirectory`负责应用私有目录，`SharedAppStore+Backups`提供来源、窗口与提示。备份时序和模拟重启用`SessionBackupTests`，系统接线用`BackupRecoveryTests`。

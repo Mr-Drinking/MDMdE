@@ -667,6 +667,29 @@ extension ExternalDocumentMoveTests {
         await session.discardAndCloseDocument()
     }
 
+    func testR6AuditVanishedDestinationMustNotConsumeCleanTab() async throws {
+        let app = try makeApp()
+        let (store, win) = (app.store, app.first)
+        let path = try await store.createDocument(in: folder, named: "仅存")
+        win.openFile(path)
+        let session = try await loadedSession(path, in: win)
+        let url = session.fileURL
+        let target = url.deletingLastPathComponent().appending(path: "一度在此.md")
+        try await coordinatedMove(url, to: target)
+        try await waitUntil { session.isDetached }
+        await store.rescanAllWorkspacesAsync()
+        XCTAssertNotNil(win.movedLocationPath(for: session))
+        let tab = win.selectedID
+        try FileManager.default.removeItem(at: target)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+        XCTAssertNil(win.movedLocationPath(for: session))
+        win.openMovedDocument(from: tab, sessionID: session.id)
+        XCTAssertEqual(win.currentDocument, path)
+        XCTAssertTrue(win.existingSession(for: win.currentTab) === session)
+        XCTAssertFalse(session.isClosed)
+        await session.discardAndCloseDocument()
+    }
+
     func testR6AuditConflictChoiceHonorsPermanentLock() async throws {
         let app = try makeApp()
         let (store, win) = (app.store, app.first)
@@ -729,6 +752,27 @@ extension ExternalDocumentMoveTests {
         await session.discardAndCloseDocument()
     }
 
+    func testR6AuditCopyDoesNotMaskUnrelatedExternalRemoval() async throws {
+        let app = try makeApp()
+        let (store, win) = (app.store, app.first)
+        let dest = try await store.createFolder(in: folder, named: "目的地")
+        let source = try await store.createDocument(in: folder, named: "待拷贝")
+        let path = try await store.createDocument(in: dest, named: "另一篇")
+        win.openFile(path)
+        let session = try await loadedSession(path, in: win)
+        session.applyExternalBatchReplacement("旧页文字")
+        try FileManager.default.removeItem(at: session.fileURL)
+        let result = try await store.copy(paths: [source], toFolder: dest, conflictPolicy: .ask)
+        XCTAssertNotNil(result.mapping[source])
+        XCTAssertFalse(store.isFile(path))
+        await app.shared.rescanAndCheckExternalModifications()
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(session.isDetached)
+        XCTAssertFalse(session.canEdit)
+        XCTAssertEqual(session.currentText, "旧页文字")
+        await session.discardAndCloseDocument()
+    }
+
     func testR6AuditLocalHiddenFileIsNotCloudEviction() async throws {
         let app = try makeApp()
         let (store, win) = (app.store, app.first)
@@ -748,6 +792,42 @@ extension ExternalDocumentMoveTests {
         let saved = await session.flushSaveIfNeeded()
         XCTAssertFalse(saved)
         XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), before)
+        await session.discardAndCloseDocument()
+    }
+}
+
+extension ExternalDocumentMoveTests {
+    func testReoccupiedMoveDestinationCannotReplaceCleanTab() async throws {
+        let app = try makeApp()
+        let (store, win) = (app.store, app.first)
+        let path = try await store.createDocument(in: folder, named: "保留旧页")
+        win.openFile(path)
+        let session = try await loadedSession(path, in: win)
+        let destination = session.fileURL.deletingLastPathComponent().appending(path: "后来同名.md")
+        try await coordinatedMove(session.fileURL, to: destination)
+        try await waitUntil { session.isDetached }
+        await store.rescanAllWorkspacesAsync()
+        XCTAssertNotNil(win.movedLocationPath(for: session))
+        try Data("新稿".utf8).write(to: destination, options: .atomic)
+        XCTAssertNil(win.movedLocationPath(for: session))
+        win.openMovedDocument(from: win.selectedID, sessionID: session.id)
+        try await settle()
+        XCTAssertTrue(win.existingSession(for: win.currentTab) === session)
+        XCTAssertFalse(session.isClosed)
+        await session.discardAndCloseDocument()
+    }
+
+    func testSpellingChangeUpdatesTabAndRecentBytes() async throws {
+        let app = try makeApp()
+        let path = try await app.store.createDocument(in: folder, named: "café")
+        let alt = path.decomposedStringWithCanonicalMapping
+        app.first.openFile(path, display: .preview)
+        let session = try await loadedSession(path, in: app.first)
+        app.shared.noteRecent(path)
+        app.shared.fileChanges.publish(.init(caseOrNFCRenames: [path: alt]))
+        XCTAssertEqual(Array(try XCTUnwrap(app.first.currentDocument).utf8), Array(alt.utf8))
+        XCTAssertEqual(Array(try XCTUnwrap(app.shared.recent.first).utf8), Array(alt.utf8))
+        XCTAssertEqual(app.first.existingSession(for: app.first.currentTab)?.id, session.id)
         await session.discardAndCloseDocument()
     }
 }

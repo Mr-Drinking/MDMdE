@@ -884,3 +884,47 @@ final class AccountBox {
     var value: Data?
     init(_ value: Data?) { self.value = value }
 }
+
+extension FavoriteKeepingTests {
+    func testR6AuditCaseRenamePreservesCloudFavorites() async throws {
+        let env = try makeEnv(cloud: ["笔记/a.md": "测试"])
+        let kv = InMemoryCloudKVStore()
+        kv.putFavorites(["笔记/a.md"])
+        let d = makeDevice(env: env, kv: kv)
+        let old = "iCloud:笔记/a.md"
+        XCTAssertEqual(d.shared.favorites, [old])
+        let new = try await d.shared.sessions.withClosedDocuments(at: [old]) {
+            try await d.store.rename(path: old, to: "A.md")
+        }
+        XCTAssertEqual(new, "iCloud:笔记/A.md")
+        XCTAssertTrue(d.store.isFile(new))
+        d.shared.publishInternalRewrites([old: new])
+        XCTAssertEqual(d.shared.favorites, [new])
+        XCTAssertEqual(kv.favoritePaths.map { $0.lowercased() }, ["笔记/a.md"])
+    }
+}
+
+extension FavoriteKeepingTests {
+    func testCloudFolderCaseRenamePreservesChildAndKeys() async throws {
+        let env = try makeEnv(cloud: ["笔记/sub/a.md": "测试"])
+        let kv = InMemoryCloudKVStore()
+        kv.putFavorites(["笔记/sub", "笔记/sub/a.md"], folders: ["笔记/sub"])
+        let d = makeDevice(env: env, kv: kv)
+        let old = "iCloud:笔记/sub"
+        func stored() -> FavoriteEntryStorage.Loaded {
+            FavoriteEntryStorage.decode(env.defaults.data(forKey: "mdmde_favoriteEntries_v2"))
+        }
+        guard case .entries(var expected) = stored(), expected.count == 2 else {
+            return XCTFail("改名前应有两条收藏")
+        }
+        expected[0].location = .iCloud("笔记/SUB")
+        expected[1].location = .iCloud("笔记/SUB/a.md")
+        let new = try await d.shared.sessions.withClosedDocuments(at: [old]) {
+            try await d.store.rename(path: old, to: "SUB")
+        }
+        d.shared.publishInternalRewrites([old: new])
+        XCTAssertEqual(stored(), .entries(expected))
+        XCTAssertEqual(Set(kv.favoritePaths.map { $0.lowercased() }), ["笔记/sub", "笔记/sub/a.md"])
+        XCTAssertEqual(Set(makeDevice(env: env).shared.favorites), [new, new + "/a.md"])
+    }
+}

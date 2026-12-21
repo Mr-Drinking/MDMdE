@@ -583,8 +583,15 @@ extension WindowModel {
 
     /// 外部移动通知给出的新地址在当前工作区索引中的逻辑路径（只读查询，不在索引里或已消失时返回 nil）。
     func movedLocationPath(for session: DocumentSession) -> String? {
-        guard session.detachment == .deletedRemotely, let url = session.movedToURL else { return nil }
-        return store.existingLogicalPath(forFileURL: url)
+        guard session.detachment == .deletedRemotely, let url = session.movedToURL,
+              let expected = session.document.movedIdentity,
+              let path = store.existingLogicalPath(forFileURL: url), let indexed = store.url(for: path),
+              PathIdentity.equalsDiskURL(indexed, url, caseSensitive: true),
+              !sessions.isBusy(path), !store.isCloudOnlyFile(path),
+              !WorkspacePath.isICloudContainerPath(path) || (!store.isAwaitingICloudIndex && (try? store.iCloudImportPermit()) != nil),
+              ImportDiskIdentity(at: indexed) == expected, FileManager.default.isReadableFile(atPath: indexed.path)
+        else { return nil }
+        return path
     }
 
     /// 横幅上的「打开新位置」：若新位置已打开（含仅预览标签页）直接切过去；
@@ -609,6 +616,33 @@ extension WindowModel {
             newTab(page: .document(newPath), display: display, openerID: tabID)
             return
         }
+        // 打开失败、换号或等待期间页面已改变时，仍保留旧稿和另存入口。
+        guard let fresh = documentSession(for: newPath, preparingNewLocation: true), fresh !== session else { return }
+        let generation = store.iCloudImportFence.generation
+        Task {
+            await fresh.waitForOpening()
+            guard let tab = tabs.first(where: { $0.id == tabID }), existingSession(for: tab) === session,
+                  selectedID == tabID, !isSettlingTabs([tabID]) else { return }
+            guard fresh.isLoaded, !fresh.isDetached, !fresh.isCheckingExternalRemoval,
+                  !fresh.backing.isWriteLockedPermanently, sessions.existingSession(for: newPath) === fresh,
+                  !WorkspacePath.isICloudContainerPath(newPath) || store.canUseICloudImportGeneration(generation),
+                  movedLocationPath(for: session) == newPath else {
+                showToast("无法打开新位置的文稿。")
+                return
+            }
+            if let existing = self.tab(showingDocument: newPath) {
+                selectTab(existing.id)
+            } else if session.hasUnkeptChanges {
+                newTab(page: .document(newPath), display: tab.display, openerID: tabID)
+            } else {
+                replaceMovedTab(tabID, session: session, with: fresh, display: tab.display)
+            }
+        }
+    }
+
+    private func replaceMovedTab(_ tabID: UUID, session: DocumentSession, with fresh: DocumentSession, display: DocDisplay) {
+        let newPath = fresh.logicalPath
+        let sessionID = session.id
         if pendingUnsavedClose?.sessionID == sessionID { cancelUnsavedClose() }
         let replaceInPlace: () -> Void = { [weak self] in
             guard let self, let liveIndex = self.tabs.firstIndex(where: { $0.id == tabID }) else { return }
@@ -616,7 +650,7 @@ extension WindowModel {
             self.tabs[liveIndex].navigate(to: .document(newPath), display: display)
             self.tabs[liveIndex].pathForwardStack.removeAll()
             self.discardedCloseBindings.removeValue(forKey: tabID)
-            self.sessionIDByTab[tabID] = self.sessions.existingSession(for: newPath)?.id
+            self.sessionIDByTab[tabID] = fresh.id
             self.shared.noteRecent(newPath)
             self.shared.pruneAllUnusedSessions()
         }

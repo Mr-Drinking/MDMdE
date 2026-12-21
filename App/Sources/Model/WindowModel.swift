@@ -382,10 +382,10 @@ final class WindowModel {
         return sessions.existingSession(for: path)
     }
 
-    func documentSession(for path: String, tabID: UUID? = nil) -> DocumentSession? {
+    func documentSession(for path: String, tabID: UUID? = nil, preparingNewLocation: Bool = false) -> DocumentSession? {
         guard !shared.waitingForBackup(of: path) else { return nil }
         if let tabID, !tabs.contains(where: { $0.id == tabID && $0.documentPath == path }) { return nil }
-        let source = tabID ?? (currentDocument == path ? selectedID : tabs.first { $0.documentPath == path }?.id)
+        let source = preparingNewLocation ? nil : tabID ?? (currentDocument == path ? selectedID : tabs.first { $0.documentPath == path }?.id)
         let boundID = source.flatMap { sessionIDByTab[$0] }
         if let source, discardedCloseBindings[source] != nil { return nil }
         let bound = boundID.flatMap { sessions.session(id: $0) }

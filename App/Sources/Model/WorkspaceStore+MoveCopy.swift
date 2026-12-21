@@ -254,6 +254,15 @@ extension WorkspaceStore {
         return .replace
     }
 
+    func replacementTargets(_ paths: [String], in dest: String, policy: MoveConflictPolicy) -> [String] {
+        guard policy == .replace else { return [] }
+        return paths.map { path in
+            let name = diskName(for: path)
+            let existingName = conflictingChildName(for: name, inFolder: dest) ?? name
+            return "\(dest)/\(existingName)"
+        }
+    }
+
     /// 批量移入/拷入前的同批重名预检（不区分大小写），防止 `[A/readme.md, B/README.md]` 选「替换」时连锁把同批前一项移进废纸篓。
     private func validateNoIntraBatchCollisions(in paths: [String], conflictPolicy: MoveConflictPolicy) throws {
         guard conflictPolicy != .keepBoth else { return }
@@ -287,7 +296,7 @@ extension WorkspaceStore {
         var mapping: [String: String] = [:]
         var conflicts: [MoveConflict] = []
         var replacedPaths: [String] = []
-        let suppressedPrefixes = paths + [destFolder]
+        let suppressedPrefixes = paths + replacementTargets(paths, in: destFolder, policy: conflictPolicy)
         let moveTransfer: (URL, URL) async throws -> Void = { [sessionFiles] src, dst in
             try await sessionFiles.move(from: src, to: dst)
         }
@@ -406,7 +415,8 @@ extension WorkspaceStore {
         var mapping: [String: String] = [:]
         var conflicts: [MoveConflict] = []
         var replacedPaths: [String] = []
-        return try await withSuppressedDiff(prefixes: [destFolder]) {
+        let targets = replacementTargets(paths, in: destFolder, policy: conflictPolicy)
+        return try await withSuppressedDiff(prefixes: targets) {
             for path in paths {
                 guard destFolder != path,
                       !destFolder.hasPrefix(path + "/"),
@@ -573,7 +583,7 @@ extension WorkspaceStore {
         var failure: Error?
         let excludedDirNames = Self.reservedRootFolderNames
 
-        return try await withSuppressedDiff(prefixes: paths, suppressICloud: true) {
+        return try await withSuppressedDiff(prefixes: paths) {
             for path in paths {
                 guard !isRootWorkspace(path), urlByLogicalPath[path] != nil else { continue }
                 let isDir = isFolder(path)
@@ -626,7 +636,7 @@ extension WorkspaceStore {
         var failure: Error?
         let excludedDirNames = Self.reservedRootFolderNames
 
-        return try await withSuppressedDiff(prefixes: paths, suppressICloud: true) {
+        return try await withSuppressedDiff(prefixes: paths) {
             for path in paths {
                 guard !isRootWorkspace(path), urlByLogicalPath[path] != nil else { continue }
                 let isDir = isFolder(path)

@@ -28,7 +28,7 @@ extension WindowModel {
         }
         for event in batch.changes where event.kind == .deleted {
             if event.operationID != nil {
-                cleanupWindowDeletedPrefix(event.path)
+                if batch.internalRewrites[event.path] == nil { cleanupWindowDeletedPrefix(event.path) }
             } else {
                 // 外部删除/移走不关闭已打开的文稿标签页，也不抹掉旧会话的补救框；仅收起指向该路径的待确认弹窗。
                 let matches: (String) -> Bool = {
@@ -57,7 +57,8 @@ extension WindowModel {
             }
             updated[i].rewriteDocumentPaths(currentDocument: current, rewritten)
         }
-        if updated != tabs { tabs = updated }
+        // 规范等价的路径也要把新的UTF-8写法写回历史。
+        tabs = updated
         for i in recentlyClosed.indices { recentlyClosed[i].rewriteDocumentPaths(rewritten) }
         if let mappedLast = rewritten(lastOpenedFolder) { lastOpenedFolder = mappedLast }
         if let action = pendingConflictReload, let next = rewritten(action.path) {
@@ -90,7 +91,7 @@ extension WindowModel {
             return .stats(rewritten(path) ?? path)
         case .movePicker(let req):
             let mapped = req.paths.map { rewritten($0) ?? $0 }
-            return mapped == req.paths ? sheet : .movePicker(MoveRequest(paths: mapped))
+            return mapped.elementsEqual(req.paths, by: { $0.utf8.elementsEqual($1.utf8) }) ? sheet : .movePicker(MoveRequest(paths: mapped))
         }
     }
 

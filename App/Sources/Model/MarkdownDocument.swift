@@ -18,6 +18,7 @@ private nonisolated final class DocumentWriteState: Sendable {
     private struct State: Sendable {
         var blocked = false
         var permanentlyLocked = false
+        var movedIdentity: ImportDiskIdentity?
         var eventSequence: UInt64 = 0
         var confirmedEvent: UInt64 = 0
         var saved = (text: DocumentSaveSnapshot(loadedText: ""), legacyEncodingName: String?.none)
@@ -31,6 +32,11 @@ private nonisolated final class DocumentWriteState: Sendable {
             $0.eventSequence &+= 1
             return $0.eventSequence
         }
+    }
+
+    var movedIdentity: ImportDiskIdentity? {
+        get { state.withLock { $0.movedIdentity } }
+        set { state.withLock { $0.movedIdentity = newValue } }
     }
 
     var latestEvent: UInt64 { state.withLock { $0.eventSequence } }
@@ -223,8 +229,9 @@ final class MarkdownDocument: UIDocument {
         let keepsSameIdentity = PathIdentity.isCaseOrNFCOnlyChange(from: originalURL, to: newURL)
             || (cloudDocument && PathIdentity.equalsDiskURL(newURL, ICloudPlaceholder.placeholderURL(forRealURL: originalURL)))
         // super.presentedItemDidMove 会直接改写 fileURL 且无公开接口还原；真实外部移动必须在此之前永久锁写。
-        if !keepsSameIdentity {
+        if !keepsSameIdentity || writeState.isPermanentlyLocked {
             writeState.lockPermanently()
+            writeState.movedIdentity = ImportDiskIdentity(at: newURL)
         }
         super.presentedItemDidMove(to: newURL)
         let box = WeakDocumentBox(self)
@@ -232,6 +239,8 @@ final class MarkdownDocument: UIDocument {
             box.document?.deliverPresentedMove(from: oldURL, to: newURL, sequence: sequence)
         }
     }
+
+    var movedIdentity: ImportDiskIdentity? { writeState.movedIdentity }
 
     nonisolated var latestPresentedEvent: UInt64 { writeState.latestEvent }
 

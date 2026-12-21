@@ -113,8 +113,8 @@ final class SharedAppStore {
     }
 
     /// 个人收藏的条目（R1）：在哪（本机逻辑路径，或专属 iCloud 容器里的规范路径）、是不是文件夹、收藏时间，iCloud 条目另记账号（R1b）。
-    /// 只在用户明确的操作里去掉：取消收藏，在 App 里删掉（`broadcastDeletedPrefix`），换 Apple 账号时去掉旧账号的 iCloud 条目；
-    /// 在 App 里改名、移动跟着改（`broadcastPathRewrites`）；同步合并得出的改动套上来。目标找不到（在别处删了、还没同步下来、
+    /// 只在用户明确的操作里去掉：取消收藏，在 App 里删掉（`publishInternalDelete`），换 Apple 账号时去掉旧账号的 iCloud 条目；
+    /// 在 App 里改名、移动跟着改（`publishInternalRewrites`）；同步合并得出的改动套上来。目标找不到（在别处删了、还没同步下来、
     /// iCloud 不可用）的照样留着，起始页上显示成灰色（修复重构计划 3E-6 第 4 件）。关「使用iCloud云盘」只是不显示 iCloud 条目，不改记录。
     /// 改了就合并一次（不等文件索引、不等容器接上），iCloud 不可用时移除的也照样合并上去。
     @ObservationIgnored private var favoriteEntries: [FavoriteEntry] = [] {
@@ -1280,12 +1280,12 @@ final class SharedAppStore {
                 rewriteFavorites(using: rewrites)
             }
             let nextRecent = rewriteList(recent)
-            if nextRecent != recent { recent = nextRecent }
-            let nextExpanded = Set(expanded.map(rewrite))
-            if nextExpanded != expanded { expanded = nextExpanded }
+            // Swift字符串相等会忽略NFC/NFD写法。重写时保留磁盘实际字节。
+            recent = nextRecent
+            expanded = Set(expanded.map(rewrite))
         }
         var hadInternalDelete = false
-        for event in batch.changes where event.kind == .deleted && event.operationID != nil {
+        for event in batch.changes where event.kind == .deleted && event.operationID != nil && rewrites[event.path] == nil {
             hadInternalDelete = true
             let matches: (String) -> Bool = { WorkspacePathMigration.matches($0, prefix: event.path) }
             removeFavorites(under: event.path)
@@ -1302,13 +1302,8 @@ final class SharedAppStore {
     func publishInternalRewrites(_ mappings: [String: String]) {
         guard !mappings.isEmpty else { return }
         let opID = UUID()
-        let changes = mappings.flatMap { old, new in
-            [
-                FileChange(path: old, kind: .deleted, operationID: opID),
-                FileChange(path: new, kind: .added, operationID: opID),
-            ]
-        }
-        fileChanges.publish(FileChangeBatch(changes: changes, internalRewrites: mappings, operationID: opID))
+        // 映射已经完整描述迁移。把来源再广播成删除会误删大小写等价的云端收藏和重编号后的新条目。
+        fileChanges.publish(FileChangeBatch(internalRewrites: mappings, operationID: opID))
     }
 
     func publishInternalDelete(_ prefix: String) {

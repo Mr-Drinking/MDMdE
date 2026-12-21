@@ -483,21 +483,12 @@ extension WindowModel {
         }
     }
 
-    private func replacementTargets(_ paths: [String], in dest: String, policy: MoveConflictPolicy) -> [String] {
-        guard policy == .replace else { return [] }
-        return paths.map { path in
-            let name = store.diskName(for: path)
-            let existingName = store.conflictingChildName(for: name, inFolder: dest) ?? name
-            return "\(dest)/\(existingName)"
-        }
-    }
-
     private func copyItems(
         _ paths: [String], toFolder dest: String, policy: MoveConflictPolicy,
         confirmedTargets: [String: ImportDiskIdentity]? = nil
     ) {
         Task {
-            let targets = replacementTargets(paths, in: dest, policy: policy)
+            let targets = store.replacementTargets(paths, in: dest, policy: policy)
             do {
                 for path in paths {
                     guard let url = store.url(for: path) else { throw CocoaError(.fileNoSuchFile) }
@@ -633,7 +624,7 @@ extension WindowModel {
         confirmedTargets: [String: ImportDiskIdentity]? = nil
     ) {
         Task {
-            let targets = replacementTargets(paths, in: dest, policy: policy)
+            let targets = store.replacementTargets(paths, in: dest, policy: policy)
             do {
                 let result = try await sessions.withClosedDocuments(at: paths + targets) {
                     try await store.move(paths: paths, toFolder: dest, conflictPolicy: policy, confirmedTargets: confirmedTargets)

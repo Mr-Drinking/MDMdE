@@ -9,3 +9,4 @@
   （iOS 27.2 模拟器，软键盘）；按通知算遮挡，转屏后文末会压在键盘下面。
   遮挡高度直接取 `view.keyboardLayoutGuide.layoutFrame` 与 `view.bounds` 的交集；只读这个值的话，格式条单独变高时没有布局回调，
   要放一块钉在键盘布局指南上沿的隐藏零尺寸视图，让它触发 `viewDidLayoutSubviews`（`EditorViewController.keyboardGuideTracker`）。
+- 界面测试里，iPad 软键盘弹起后系统提示框上移，无障碍信息里提示框内的按钮、输入框位置却还是旧的。此后点提示框里的按钮，或再往输入框里输入，XCTest 可能按旧位置点到提示框本体，判成「被提示框挡住」，由默认的打断处理点「取消」（iOS 27.3 模拟器，点按钮连续复现）。等位置稳定没用，读到的位置本身就是旧的。名字和回车用一次 `typeText` 输完，在键盘弹起前提交（`MDMdERegressionTests.testRenameRightAfterCreateKeepsLatestText`）。

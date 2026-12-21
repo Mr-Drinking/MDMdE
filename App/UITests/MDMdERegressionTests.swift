@@ -422,8 +422,14 @@ final class MDMdERegressionTests: XCTestCase {
         create.tap()
         let nameField = app.alerts.textFields.firstMatch
         XCTAssertTrue(nameField.waitForExistence(timeout: 3))
-        nameField.typeText(originalName)
-        app.alerts.buttons["创建"].tap()
+        // iPad 上软键盘弹起后提示框上移，此后再操作提示框里的元素（点按钮、再输入），XCTest 都会判成被提示框挡住，
+        // 自动点「取消」（iOS 27.3 模拟器连续复现）。名字和回车一次输完，在键盘弹起前提交；没关掉再点按钮。
+        // 名字对不对由后面按名字找文件列表里的单元格来核对。
+        nameField.typeText(originalName + "\n")
+        let alert = app.alerts["新建文稿"]
+        if alert.waitForExistence(timeout: 1.5) {
+            alert.buttons["创建"].tap()
+        }
         sleep(2)
 
         let textView = app.textViews.firstMatch
@@ -464,17 +470,15 @@ final class MDMdERegressionTests: XCTestCase {
         let renameButton = app.buttons["重新命名"].firstMatch
         XCTAssertTrue(renameButton.waitForExistence(timeout: 2))
         renameButton.tap()
-        let renameField = app.alerts.textFields.firstMatch
+        let renameField = app.alerts["重新命名"].textFields.firstMatch
         XCTAssertTrue(renameField.waitForExistence(timeout: 3))
-        renameField.replaceText(with: "\(renamed).md")
-        XCTAssertEqual(renameField.value as? String, "\(renamed).md", "输入框里应正好是新名字")
-        // iPad 上输完字软键盘才弹起，提示框跟着上移，马上按会按在旧位置上：等一下再按，没关掉就再按一次
-        sleep(1)
-        let confirm = app.alerts.buttons["好"].firstMatch
-        confirm.tap()
-        if confirm.waitForExistence(timeout: 1.5) {
+        // 和新建时一样：键盘弹起后再点「好」会被 XCTest 判成被提示框挡住而点「取消」。新名字连同回车一次输完，
+        // 没关掉再点「好」。名字是不是正好是新名字，由下面按完整名字找单元格核对。
+        renameField.replaceText(with: "\(renamed).md\n")
+        let renameAlert = app.alerts["重新命名"]
+        if renameAlert.waitForExistence(timeout: 1.5) {
             sleep(1)
-            confirm.tap()
+            renameAlert.buttons["好"].tap()
         }
         sleep(3)
 
@@ -881,6 +885,9 @@ private extension XCUIElement {
         }
         let remaining = value as? String ?? ""
         XCTAssertTrue(remaining.isEmpty || remaining == placeholderValue, "输入框应已清空，还剩「\(remaining)」")
+        // 清空时软键盘可能才开始弹出。等提示框移到新位置再输入，否则 XCTest 会把提示框本身当成遮挡并点「取消」。
+        sleep(1)
+        XCTAssertTrue(isHittable)
         typeText(text)
     }
 }

@@ -39,7 +39,8 @@ final class WindowPendingRequestTests: XCTestCase {
         // 框还开着，用户到另一个窗口里处理了冲突（保留本机的版本，改动存进了原件），接着把这篇删了
         await session.resolveConflictByKeepingLocal()
         XCTAssertFalse(session.hasExternalConflict)
-        second.confirmDelete(PendingDeleteRequest(paths: [doc], isPermanentFallback: true))
+        second.pendingDeleteRequest = second.makeDeleteRequest([doc], permanently: true)
+        second.confirmDelete(try XCTUnwrap(second.pendingDeleteRequest))
         try await waitUntil { !store.isFile(doc) && first.currentPage == .startPage }
 
         XCTAssertTrue(session.isClosed, "删除之前会话已经存好关掉")
@@ -201,7 +202,7 @@ final class WindowPendingRequestTests: XCTestCase {
         func raiseClosingRequests(about path: String) {
             win.pendingUnsavedClose = PendingUnsavedClose(path: path, sessionID: UUID(), mutationRevision: 0, tabIDs: [], retry: {})
             win.renameRequest = RenameRequest(path: path, isFolder: false)
-            win.pendingDeleteRequest = PendingDeleteRequest(paths: [unrelated, path], isPermanentFallback: false)
+            win.requestDelete([unrelated, path])
             win.pendingDeleteAppFolder = path
             win.pendingRemoveWorkspace = path
             win.pendingMoveConflict = PendingMoveConflict(
@@ -308,7 +309,8 @@ final class WindowPendingRequestTests: XCTestCase {
         let subURL = try XCTUnwrap(store.url(for: sub))
         let create = CreateItemRequest(kind: .file, destination: .folder(sub), defaultName: "未命名.md")
 
-        app.second.confirmDelete(PendingDeleteRequest(paths: [sub], isPermanentFallback: true))
+        app.second.pendingDeleteRequest = app.second.makeDeleteRequest([sub], permanently: true)
+        app.second.confirmDelete(try XCTUnwrap(app.second.pendingDeleteRequest))
         try await waitUntil { !store.isFolder(sub) }
 
         win.confirmCreateItem(create, inputName: "新文稿")
@@ -348,7 +350,7 @@ final class WindowPendingRequestTests: XCTestCase {
 
         // 本机项目的请求不受影响
         win.renameRequest = RenameRequest(path: localDoc, isFolder: false)
-        win.pendingDeleteRequest = PendingDeleteRequest(paths: [localDoc], isPermanentFallback: false)
+        win.requestDelete([localDoc])
         win.cleanupICloudContainerPaths()
         XCTAssertEqual(win.renameRequest?.path, localDoc)
         XCTAssertEqual(win.pendingDeleteRequest?.paths, [localDoc])
@@ -660,5 +662,71 @@ extension WindowPendingRequestTests {
         XCTAssertTrue(app.shared.sessions.session(id: replacement.id) === replacement)
         XCTAssertEqual(old.currentText, "原稿")
         XCTAssertEqual(replacement.currentText, "新稿")
+    }
+}
+
+extension WindowPendingRequestTests {
+    func testR6AuditPermanentConfirmationCannotDeleteNewOccupant() async throws {
+        let app = try makeApp(trashItem: { _ in throw CocoaError(.fileWriteNoPermission) })
+        let (store, win) = (app.store, app.first)
+        let path = try await store.createDocument(in: folder, named: "待删除")
+        let url = try XCTUnwrap(store.url(for: path))
+        win.requestDelete([path])
+        win.confirmDelete(try XCTUnwrap(win.pendingDeleteRequest))
+        try await waitUntil { win.pendingDeleteRequest?.isPermanentFallback == true }
+        let moved = url.deletingLastPathComponent().appending(path: "已移走.md")
+        try FileManager.default.moveItem(at: url, to: moved)
+        try Data("同名新文稿\n".utf8).write(to: url, options: .withoutOverwriting)
+        await store.rescanAllWorkspacesAsync()
+        XCTAssertTrue(store.isFile(path))
+        XCTAssertTrue(store.isFile("\(folder)/已移走.md"))
+        if let stale = win.pendingDeleteRequest, stale.isPermanentFallback {
+            win.confirmDelete(stale)
+            for _ in 0..<100 where store.isFile(path) && win.pendingErrorAlert == nil {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: moved.path))
+        XCTAssertEqual(try? String(contentsOf: url, encoding: .utf8), "同名新文稿\n", "不能根据旧的确认永久删除新文件")
+    }
+}
+
+extension WindowPendingRequestTests {
+    func testInitialDeleteRequiresSameOccupantWithoutRescan() async throws {
+        let app = try makeApp(trashItem: { try FileManager.default.removeItem(at: $0) })
+        let path = try await app.store.createDocument(in: folder, named: "首问")
+        let url = try XCTUnwrap(app.store.url(for: path))
+        app.first.requestDelete([path])
+        let stale = try XCTUnwrap(app.first.pendingDeleteRequest)
+        try Data("后来者".utf8).write(to: url, options: .atomic)
+        app.first.confirmDelete(stale)
+        try await waitUntil { app.first.pendingErrorAlert != nil || !app.store.isFile(path) }
+        XCTAssertEqual(try? String(contentsOf: url, encoding: .utf8), "后来者")
+    }
+
+    func testStaleDeleteButtonCannotConsumeNextRequest() async throws {
+        let app = try makeApp(trashItem: { try FileManager.default.removeItem(at: $0) })
+        let path = try await app.store.createDocument(in: folder, named: "先问")
+        app.first.requestDelete([path])
+        let stale = try XCTUnwrap(app.first.pendingDeleteRequest)
+        app.first.requestDelete([path])
+        let current = try XCTUnwrap(app.first.pendingDeleteRequest)
+        app.first.confirmDelete(stale)
+        XCTAssertEqual(app.first.pendingDeleteRequest?.id, current.id)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(app.store.isFile(path))
+    }
+
+    func testDeleteAllowsSaveByTheSameSessionOnClose() async throws {
+        let app = try makeApp(trashItem: { try FileManager.default.removeItem(at: $0) })
+        let path = try await app.store.createDocument(in: folder, named: "自己的保存")
+        app.first.openFile(path)
+        let session = try await loadedSession(path, in: app.first)
+        session.applyExternalBatchReplacement("先保存")
+        app.first.requestDelete([path])
+        app.first.confirmDelete(try XCTUnwrap(app.first.pendingDeleteRequest))
+        try await waitUntil { app.first.pendingErrorAlert != nil || !app.store.isFile(path) }
+        XCTAssertNil(app.first.pendingErrorAlert)
+        XCTAssertFalse(app.store.isFile(path))
     }
 }

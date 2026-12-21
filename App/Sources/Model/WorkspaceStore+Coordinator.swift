@@ -613,11 +613,12 @@ extension WorkspaceStore {
 
     /// 仅供用户在第二次确认中明确选择「永久删除」后调用。
     @concurrent
-    static func deletePermanently(_ url: URL) async throws {
+    static func deletePermanently(_ url: URL, target: DeleteTarget) async throws {
         var coordError: NSError?
         var opError: Error?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forDeleting, error: &coordError) { coordinated in
             do {
+                guard target.matches(coordinated) else { throw FileOperationBlocked.changed(url.lastPathComponent) }
                 try FileManager.default.removeItem(at: coordinated)
             } catch {
                 opError = error

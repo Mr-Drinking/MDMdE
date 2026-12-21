@@ -20,6 +20,12 @@ extension WindowModel {
     // MARK: 跨窗口引用更新（统一经 SharedAppStore.fileChanges 订阅）
 
     func applyFileChanges(_ batch: FileChangeBatch) {
+        if batch.isRescan {
+            // 同名替换可能没有任何路径差分。按钮执行时还要独立复核。
+            for request in [pendingDeleteRequest, folderDeleteRequest].compactMap({ $0 }) where !request.stillMatches(store) {
+                dismissDelete(request)
+            }
+        }
         if !batch.internalRewrites.isEmpty {
             rewriteWindowReferences(using: batch.internalRewrites)
         }

@@ -347,7 +347,8 @@ final class FavoriteKeepingTests: XCTestCase {
         XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/甲改.md", "iCloud:笔记/丙.md"])
         XCTAssertEqual(kv.favoritePaths, ["笔记/甲改.md", "笔记/丙.md"], "改名换了键，收藏时间不变")
 
-        device.window.confirmDelete(PendingDeleteRequest(paths: ["iCloud:笔记/丙.md"], isPermanentFallback: false))
+        device.window.pendingDeleteRequest = device.window.makeDeleteRequest(["iCloud:笔记/丙.md"], permanently: false)
+        device.window.confirmDelete(try XCTUnwrap(device.window.pendingDeleteRequest))
         try await waitUntil { !device.shared.favorites.contains("iCloud:笔记/丙.md") }
         XCTAssertFalse(device.store.isFile("iCloud:笔记/丙.md"))
         XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/甲改.md"])

@@ -19,6 +19,7 @@ private nonisolated final class DocumentWriteState: Sendable {
         var blocked = false
         var permanentlyLocked = false
         var movedIdentity: ImportDiskIdentity?
+        var lastReplacement: (before: ImportDiskIdentity, after: ImportDiskIdentity)?
         var eventSequence: UInt64 = 0
         var confirmedEvent: UInt64 = 0
         var saved = (text: DocumentSaveSnapshot(loadedText: ""), legacyEncodingName: String?.none)
@@ -86,10 +87,22 @@ private nonisolated final class DocumentWriteState: Sendable {
 
     var lastWrittenModificationDate: Date? { state.withLock { $0.writtenModificationDate } }
 
-    func recordWrite(_ snapshot: DocumentSaveSnapshot, modificationDate: Date?) {
+    func didReplace(_ before: ImportDiskIdentity, with after: ImportDiskIdentity) -> Bool {
+        state.withLock { $0.lastReplacement?.before == before && $0.lastReplacement?.after == after }
+    }
+
+    func recordWrite(
+        _ snapshot: DocumentSaveSnapshot, modificationDate: Date?,
+        replacing before: ImportDiskIdentity?, with after: ImportDiskIdentity?
+    ) {
         state.withLock {
             $0.saved = (snapshot, nil)
             $0.writtenModificationDate = modificationDate
+            if let before, let after {
+                $0.lastReplacement = (before, after)
+            } else {
+                $0.lastReplacement = nil
+            }
         }
     }
 }
@@ -241,6 +254,10 @@ final class MarkdownDocument: UIDocument {
     }
 
     var movedIdentity: ImportDiskIdentity? { writeState.movedIdentity }
+
+    var savedReplacement: @Sendable (ImportDiskIdentity, ImportDiskIdentity) -> Bool {
+        { [writeState] before, after in writeState.didReplace(before, with: after) }
+    }
 
     nonisolated var latestPresentedEvent: UInt64 { writeState.latestEvent }
 
@@ -416,9 +433,13 @@ final class MarkdownDocument: UIDocument {
         guard !writeState.isBlocked, !write.attempt.cancelled.withLock({ $0 }) else {
             throw CocoaError(.userCancelled)
         }
+        let before = ImportDiskIdentity(at: url)
         try super.writeContents(data, andAttributes: additionalFileAttributes, safelyTo: url, for: saveOperation)
         // 在写盘的队列上记录真正写入的版本，并当场读取修改时间，避免回主线程异步 stat 吞掉并发外部修改的时间戳
-        writeState.recordWrite(snapshot, modificationDate: Self.contentModificationDate(of: url))
+        writeState.recordWrite(
+            snapshot, modificationDate: Self.contentModificationDate(of: url),
+            replacing: before, with: ImportDiskIdentity(at: url)
+        )
         let box = WeakDocumentBox(self)
         Task { @MainActor in
             box.document?.onDidSaveToDisk?()

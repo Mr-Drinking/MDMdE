@@ -344,7 +344,7 @@ extension WorkspaceStore {
                             continue
                         case .replace:
                             try await replaceItem(
-                                existing: existingURL,
+                                existing: existingURL, confirmed: confirmedTargets?[conflictTargetPath],
                                 existingDisplayName: existingName,
                                 destination: targetURL,
                                 from: srcURL,
@@ -460,7 +460,7 @@ extension WorkspaceStore {
                             continue
                         case .replace:
                             try await replaceItem(
-                                existing: existingURL,
+                                existing: existingURL, confirmed: confirmedTargets?[conflictTargetPath],
                                 existingDisplayName: existingName,
                                 destination: targetURL,
                                 from: srcURL,
@@ -519,7 +519,7 @@ extension WorkspaceStore {
 
     /// 同名替换只允许移到「最近删除」。原件还在时绝不能继续移动或拷贝。
     private func replaceItem(
-        existing: URL,
+        existing: URL, confirmed: ImportDiskIdentity?,
         existingDisplayName: String,
         destination: URL,
         from source: URL,
@@ -532,7 +532,13 @@ extension WorkspaceStore {
             throw CocoaError(.fileWriteInvalidFileName)
         }
         do {
-            try await moveToTrash(existing)
+            guard let identity = confirmed ?? ImportDiskIdentity(at: existing) else {
+                throw ReplacementError.cannotTrash(existingDisplayName)
+            }
+            let permit = isOwnICloudContainerURL(existing) ? try iCloudImportPermit() : nil
+            try await moveToTrash(existing, target: DeleteTarget(
+                url: existing, identity: identity, cloud: permit, savedByOriginal: nil
+            ))
         } catch {
             throw ReplacementError.cannotTrash(existingDisplayName)
         }

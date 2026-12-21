@@ -231,7 +231,11 @@ final class WindowModel {
     var pendingMoveConflict: PendingMoveConflict?
     var pendingDeleteRequest: PendingDeleteRequest?
     var pendingRemoveWorkspace: String?
-    var pendingDeleteAppFolder: String?
+    var folderDeleteRequest: PendingDeleteRequest?
+    var pendingDeleteAppFolder: String? {
+        get { folderDeleteRequest?.paths.first }
+        set { folderDeleteRequest = newValue.map { makeDeleteRequest([$0]) } }
+    }
     var pendingExternalURL: URL?
     var pendingMissingLocalLink: PendingMissingLink?
     var pendingErrorAlert: PendingErrorAlert? {

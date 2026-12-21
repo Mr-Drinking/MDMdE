@@ -662,25 +662,41 @@ extension WindowModel {
         }
     }
 
+    func makeDeleteRequest(_ paths: [String], permanently: Bool = false) -> PendingDeleteRequest {
+        var targets: [String: DeleteTarget] = [:]
+        for path in paths {
+            targets[path] = store.deleteTarget(for: path, document: sessions.existingSession(for: path)?.document)
+        }
+        return PendingDeleteRequest(paths: paths, isPermanentFallback: permanently, targets: targets)
+    }
+
     func requestDelete(_ paths: [String]) {
-        pendingDeleteRequest = PendingDeleteRequest(paths: paths, isPermanentFallback: false)
+        pendingDeleteRequest = makeDeleteRequest(paths)
+    }
+
+    func dismissDelete(_ request: PendingDeleteRequest?) {
+        guard let request else { return }
+        if pendingDeleteRequest == request { pendingDeleteRequest = nil }
+        if folderDeleteRequest == request { folderDeleteRequest = nil }
     }
 
     func confirmDelete(_ req: PendingDeleteRequest) {
-        pendingDeleteRequest = nil
+        guard pendingDeleteRequest == req || folderDeleteRequest == req else { return }
+        dismissDelete(req)
         Task {
             do {
+                guard req.stillMatches(store) else { throw FileOperationBlocked.changed(WorkspacePath.name(of: req.paths.first ?? "")) }
                 let result = try await sessions.withClosedDocuments(at: req.paths) {
-                    try await store.trashOrDelete(paths: req.paths, permanently: req.isPermanentFallback)
+                    try await store.trashOrDelete(paths: req.paths, permanently: req.isPermanentFallback, confirmed: req.targets)
                 }
                 for p in result.deletedPaths {
                     shared.publishInternalDelete(p)
                 }
-                if !result.needsPermanentConfirmation.isEmpty {
-                    pendingDeleteRequest = PendingDeleteRequest(
-                        paths: result.needsPermanentConfirmation,
-                        isPermanentFallback: true
+                if !result.needsPermanentConfirmation.isEmpty, pendingDeleteRequest == nil {
+                    let fallback = PendingDeleteRequest(
+                        paths: result.needsPermanentConfirmation, isPermanentFallback: true, targets: req.targets
                     )
+                    if fallback.stillMatches(store) { pendingDeleteRequest = fallback }
                 }
             } catch let error as PartialFileOperationError<DeleteResult> {
                 for p in error.completed.deletedPaths {

@@ -183,7 +183,8 @@ final class WindowModelTests: XCTestCase {
         XCTAssertTrue(app.win.tabs[0].canGoBackInHistory)
 
         // 删除：标签页回到起始页，剪贴板清掉
-        app.win.confirmDelete(PendingDeleteRequest(paths: [renamed], isPermanentFallback: true))
+        app.win.pendingDeleteRequest = app.win.makeDeleteRequest([renamed], permanently: true)
+        app.win.confirmDelete(try XCTUnwrap(app.win.pendingDeleteRequest))
         try await waitUntil { app.win.currentPage == .startPage }
         XCTAssertFalse(app.store.isFile(renamed))
         XCTAssertNil(app.win.fileClipboard)

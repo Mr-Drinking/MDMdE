@@ -342,38 +342,55 @@ extension WorkspaceStore {
 
     // MARK: - 删除
 
-    func moveToTrash(_ url: URL) async throws {
+    func deleteTarget(for path: String, document: MarkdownDocument? = nil) -> DeleteTarget? {
+        guard let url = diskURL(for: path), let identity = ImportDiskIdentity(at: url) else { return nil }
+        let cloud = WorkspacePath.isICloudContainerPath(path)
+        let permit = cloud ? try? iCloudImportPermit() : nil
+        guard !cloud || (permit != nil && !isAwaitingICloudIndex) else { return nil }
+        return DeleteTarget(url: url, identity: identity, cloud: permit, savedByOriginal: document?.savedReplacement)
+    }
+
+    func moveToTrash(_ url: URL, target: DeleteTarget) async throws {
         // iOS 的 trashItem 会在另一条队列上协调移动。外层再占用 .forDeleting 会互相等待。
         try await Task.detached(priority: .userInitiated) { [trashItem] in
+            guard target.matches(url) else { throw FileOperationBlocked.changed(url.lastPathComponent) }
             try trashItem(url)
         }.value
     }
 
-    func trashOrDelete(paths: [String], permanently: Bool = false) async throws -> DeleteResult {
+    func trashOrDelete(
+        paths: [String], permanently: Bool = false, confirmed: [String: DeleteTarget]? = nil
+    ) async throws -> DeleteResult {
+        var targets = confirmed ?? [:]
+        if confirmed == nil {
+            for path in paths { targets[path] = deleteTarget(for: path) }
+        }
         var result = DeleteResult(deletedPaths: [], needsPermanentConfirmation: [])
         return try await withSuppressedDiff(prefixes: paths) {
             for path in paths {
                 let rootWorkspace = workspace(named: path)
                 let isManagedRoot = rootWorkspace?.isManagedRootFolder == true
-                guard !isRootWorkspace(path) || isManagedRoot, let url = diskURL(for: path) else { continue }
-                if permanently {
-                    do {
-                        try await Self.deletePermanently(url)
-                    } catch {
-                        // 前面已经删掉的照常交回界面关标签页
-                        if !result.deletedPaths.isEmpty { await rescanAllWorkspacesAsync() }
-                        throw PartialFileOperationError(completed: result, underlying: error)
+                guard !isRootWorkspace(path) || isManagedRoot else { continue }
+                do {
+                    guard let url = diskURL(for: path), let target = targets[path], target.matches(url)
+                    else { throw FileOperationBlocked.changed(WorkspacePath.name(of: path)) }
+                    if permanently {
+                        try await Self.deletePermanently(url, target: target)
+                    } else {
+                        do {
+                            try await moveToTrash(url, target: target)
+                        } catch {
+                            guard target.matches(url) else { throw FileOperationBlocked.changed(WorkspacePath.name(of: path)) }
+                            result.needsPermanentConfirmation.append(path)
+                            continue
+                        }
                     }
-                } else {
-                    do {
-                        try await moveToTrash(url)
-                    } catch {
-                        result.needsPermanentConfirmation.append(path)
-                        continue
-                    }
+                } catch {
+                    if !result.deletedPaths.isEmpty { await rescanAllWorkspacesAsync() }
+                    throw PartialFileOperationError(completed: result, underlying: error)
                 }
-                if let rootWorkspace {
-                    managedRootFolderWasDeleted(rootWorkspace, folderName: url.lastPathComponent)
+                if let rootWorkspace, let target = targets[path] {
+                    managedRootFolderWasDeleted(rootWorkspace, folderName: target.url.lastPathComponent)
                 }
                 result.deletedPaths.append(path)
             }

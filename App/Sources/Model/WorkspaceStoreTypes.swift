@@ -260,6 +260,20 @@ nonisolated struct ImportDiskIdentity: Equatable, Codable, Sendable {
     }
 }
 
+/// 删除确认只授权这份原件。关稿可能原子替换文件，只有原会话在写协调里记录的那次保存可以更新身份。
+nonisolated struct DeleteTarget: Sendable {
+    let url: URL
+    let identity: ImportDiskIdentity
+    let cloud: ICloudImportPermit?
+    let savedByOriginal: (@Sendable (ImportDiskIdentity, ImportDiskIdentity) -> Bool)?
+
+    func matches(_ candidate: URL) -> Bool {
+        guard PathIdentity.equalsDiskURL(candidate, url, caseSensitive: true), cloud?.isCurrent != false,
+              let current = ImportDiskIdentity(at: candidate) else { return false }
+        return current == identity || savedByOriginal?(identity, current) == true
+    }
+}
+
 /// 主线程收到切换通知时立即更新代号，协调复制在后台检查。锁只保护代号，不跨磁盘操作。
 nonisolated final class ICloudImportFence: Sendable {
     private let value = Mutex(UUID())

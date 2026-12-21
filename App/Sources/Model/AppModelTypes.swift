@@ -162,6 +162,16 @@ struct PendingDeleteRequest: Identifiable, Equatable {
     let id = UUID()
     let paths: [String]
     let isPermanentFallback: Bool
+    let targets: [String: DeleteTarget]
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+
+    func stillMatches(_ store: WorkspaceStore) -> Bool {
+        paths.allSatisfy { path in
+            guard let url = store.diskURL(for: path), let target = targets[path] else { return false }
+            return target.matches(url)
+        }
+    }
 }
 
 enum CreateItemKind: Equatable, Sendable {

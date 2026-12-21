@@ -53,7 +53,8 @@ final class BlockedFileOperationTests: XCTestCase {
         failing.applyExternalBatchReplacement("乙存不进的字。")
         let failingURL = try XCTUnwrap(store.url(for: failingDoc))
         try makeReadOnly(failingURL)
-        win.confirmDelete(PendingDeleteRequest(paths: [failingDoc], isPermanentFallback: false))
+        win.pendingDeleteRequest = win.makeDeleteRequest([failingDoc], permanently: false)
+        win.confirmDelete(try XCTUnwrap(win.pendingDeleteRequest))
         let deleteAlert = try await alert(titled: "删除失败", in: win)
         XCTAssertEqual(deleteAlert.blockingDocument, failingDoc)
         XCTAssertTrue(deleteAlert.message.contains("“乙.md”"), deleteAlert.message)
@@ -180,7 +181,8 @@ final class BlockedFileOperationTests: XCTestCase {
         // 磁盘上换成别的字（不通知会话）：新标签页要是从磁盘重新读一份，读到的就是这一句
         try Data("磁盘上后来的字。\n".utf8).write(to: sessionC.fileURL, options: .atomic)
 
-        win.confirmDelete(PendingDeleteRequest(paths: [docC], isPermanentFallback: false))
+        win.pendingDeleteRequest = win.makeDeleteRequest([docC], permanently: false)
+        win.confirmDelete(try XCTUnwrap(win.pendingDeleteRequest))
         let deleteAlert = try await alert(titled: "删除失败", in: win)
         XCTAssertEqual(deleteAlert.blockingDocument, docC)
         let cleanConflict = try await blockedError {
@@ -223,7 +225,8 @@ final class BlockedFileOperationTests: XCTestCase {
         let firstStartTab = first.selectedID
 
         // 第一个窗口里删甲所在的文件夹：挡下，打开甲。这个窗口只有一个空的起始页：就在这一页打开
-        first.confirmDelete(PendingDeleteRequest(paths: [conflictFolder], isPermanentFallback: false))
+        first.pendingDeleteRequest = first.makeDeleteRequest([conflictFolder], permanently: false)
+        first.confirmDelete(try XCTUnwrap(first.pendingDeleteRequest))
         let deleteAlert = try await alert(titled: "删除失败", in: first)
         XCTAssertEqual(deleteAlert.blockingDocument, conflictDoc)
         first.pendingErrorAlert = nil
@@ -263,7 +266,8 @@ final class BlockedFileOperationTests: XCTestCase {
         let docTab = win.selectedID
         session.hasExternalConflict = true
         win.newTab(animated: false)
-        win.confirmDelete(PendingDeleteRequest(paths: [doc], isPermanentFallback: false))
+        win.pendingDeleteRequest = win.makeDeleteRequest([doc], permanently: false)
+        win.confirmDelete(try XCTUnwrap(win.pendingDeleteRequest))
         let deleteAlert = try await alert(titled: "删除失败", in: win)
         XCTAssertEqual(deleteAlert.blockingDocument, doc)
 
@@ -324,7 +328,8 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertTrue(win.isFileSheetExpanded)
 
         // 在这里删甲：挡下；设置页开着的时候点「打开文稿」
-        win.confirmDelete(PendingDeleteRequest(paths: [docA], isPermanentFallback: false))
+        win.pendingDeleteRequest = win.makeDeleteRequest([docA], permanently: false)
+        win.confirmDelete(try XCTUnwrap(win.pendingDeleteRequest))
         let deleteAlert = try await alert(titled: "删除失败", in: win)
         XCTAssertEqual(deleteAlert.blockingDocument, docA)
         win.pendingErrorAlert = nil
@@ -366,7 +371,8 @@ final class BlockedFileOperationTests: XCTestCase {
         win.openFile(gone)
         _ = try await loadedSession(gone, in: win)
         let startTab = win.selectedID
-        win.confirmDelete(PendingDeleteRequest(paths: [gone], isPermanentFallback: true))
+        win.pendingDeleteRequest = win.makeDeleteRequest([gone], permanently: true)
+        win.confirmDelete(try XCTUnwrap(win.pendingDeleteRequest))
         try await waitUntil { !store.isFile(gone) && win.currentPage == .startPage }
         XCTAssertTrue(win.currentTab.canGoBackInHistory)
         win.openBlockingDocument(docB)
@@ -400,7 +406,8 @@ final class BlockedFileOperationTests: XCTestCase {
         _ = try await loadedSession(gone, in: win)
 
         // 甲被删了：这一页换回起始页，但能后退，不算空的
-        win.confirmDelete(PendingDeleteRequest(paths: [gone], isPermanentFallback: true))
+        win.pendingDeleteRequest = win.makeDeleteRequest([gone], permanently: true)
+        win.confirmDelete(try XCTUnwrap(win.pendingDeleteRequest))
         try await waitUntil { !store.isFile(gone) && win.currentPage == .startPage }
         win.openFileFromFileTree(doc)
         XCTAssertEqual(win.tabs.count, 2, "停在起始页但能后退的不算空的：新开一个标签页")
@@ -444,7 +451,8 @@ final class BlockedFileOperationTests: XCTestCase {
         appendTextWithoutKeyboard("又改的字。", to: session, in: win)
         XCTAssertEqual(session.currentText, "甲没存的字。又改的字。")
         XCTAssertTrue(session.needsAttentionBeforeLeaving, "另存以后字又变了，离开又要问")
-        win.confirmDelete(PendingDeleteRequest(paths: [deletedFolder], isPermanentFallback: true))
+        win.pendingDeleteRequest = win.makeDeleteRequest([deletedFolder], permanently: true)
+        win.confirmDelete(try XCTUnwrap(win.pendingDeleteRequest))
         let blockedAlert = try await alert(titled: "删除失败", in: win)
         XCTAssertEqual(blockedAlert.blockingDocument, doc)
         XCTAssertTrue(blockedAlert.message.contains("“甲.md”已在别处被删除"), blockedAlert.message)
@@ -464,7 +472,8 @@ final class BlockedFileOperationTests: XCTestCase {
         let secondCopy = try XCTUnwrap(secondName)
         XCTAssertEqual(try String(contentsOf: copies.appending(path: secondCopy), encoding: .utf8), "甲没存的字。又改的字。\n")
         XCTAssertFalse(session.needsAttentionBeforeLeaving)
-        win.confirmDelete(PendingDeleteRequest(paths: [deletedFolder], isPermanentFallback: true))
+        win.pendingDeleteRequest = win.makeDeleteRequest([deletedFolder], permanently: true)
+        win.confirmDelete(try XCTUnwrap(win.pendingDeleteRequest))
         try await waitUntil { !store.isFolder(deletedFolder) || win.pendingErrorAlert != nil }
         XCTAssertNil(win.pendingErrorAlert?.message, "另存以后删它所在的文件夹不再被它挡下")
         XCTAssertFalse(store.isFolder(deletedFolder))

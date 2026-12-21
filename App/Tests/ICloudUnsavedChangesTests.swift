@@ -329,7 +329,8 @@ final class ICloudUnsavedChangesTests: XCTestCase {
 
         // 删它所在的文件夹：挡下
         win.newTab(animated: false)
-        win.confirmDelete(PendingDeleteRequest(paths: ["iCloud:笔记"], isPermanentFallback: false))
+        win.pendingDeleteRequest = win.makeDeleteRequest(["iCloud:笔记"], permanently: false)
+        win.confirmDelete(try XCTUnwrap(win.pendingDeleteRequest))
         try await waitUntil { win.pendingErrorAlert?.title == "删除失败" }
         let alert = try XCTUnwrap(win.pendingErrorAlert)
         XCTAssertEqual(alert.blockingDocument, path)
@@ -664,7 +665,8 @@ final class ICloudUnsavedChangesTests: XCTestCase {
             XCTAssertEqual(error.blockedBy?.reason, .iCloudUnavailable)
         }
         win.newTab(animated: false)
-        win.confirmDelete(PendingDeleteRequest(paths: [folderPath], isPermanentFallback: true))
+        win.pendingDeleteRequest = win.makeDeleteRequest([folderPath], permanently: true)
+        win.confirmDelete(try XCTUnwrap(win.pendingDeleteRequest))
         try await waitUntil { win.pendingErrorAlert?.title == "删除失败" }
         let alert = try XCTUnwrap(win.pendingErrorAlert)
         XCTAssertEqual(alert.blockingDocument, path)
@@ -686,7 +688,8 @@ final class ICloudUnsavedChangesTests: XCTestCase {
             "iCloud断开前没存的字。又改的字。\n"
         )
         XCTAssertFalse(locked.needsAttentionBeforeLeaving)
-        win.confirmDelete(PendingDeleteRequest(paths: [folderPath], isPermanentFallback: true))
+        win.pendingDeleteRequest = win.makeDeleteRequest([folderPath], permanently: true)
+        win.confirmDelete(try XCTUnwrap(win.pendingDeleteRequest))
         try await waitUntil { !store.isFolder(folderPath) || win.pendingErrorAlert != nil }
         XCTAssertNil(win.pendingErrorAlert?.message, "另存以后删它所在的文件夹不再被它挡下")
         XCTAssertFalse(store.isFolder(folderPath))

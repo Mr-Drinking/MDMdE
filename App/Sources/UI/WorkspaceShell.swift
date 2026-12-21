@@ -553,6 +553,7 @@ private struct WindowModals: ViewModifier {
         // 按钮和系统收起回调都只回答当时展示的请求，不能读取下一张同名文稿的新问题。
         let remedy = model.pendingUnsavedClose
         let moveRequest = model.pendingMoveConflict
+        let deletion = model.pendingDeleteRequest
         content
             .modifier(ActiveSheetPresenter(isEnabled: handlesActiveSheet))
             // 标签页总览：不带系统动画弹出的透明全屏层，开合动画（当前页截图缩进卡片、卡片放大成页面）由 TabOverviewHost 自己做。
@@ -659,13 +660,13 @@ private struct WindowModals: ViewModifier {
                 deleteTitle,
                 isPresented: Binding(
                     get: { slot == .delete },
-                    set: { if slot == .delete && !$0 { model.pendingDeleteRequest = nil } }
+                    set: { if slot == .delete && !$0 { model.dismissDelete(deletion) } }
                 )
             ) {
-                Button("取消", role: .cancel) { model.pendingDeleteRequest = nil }
+                Button("取消", role: .cancel) { model.dismissDelete(deletion) }
                 Button(deleteConfirmButtonTitle, role: .destructive) {
-                    if let req = model.pendingDeleteRequest {
-                        model.confirmDelete(req)
+                    if let deletion {
+                        model.confirmDelete(deletion)
                     }
                 }
             } message: {
@@ -807,6 +808,7 @@ private struct WindowSecondaryModals: ViewModifier {
     func body(content: Content) -> some View {
         let reload = model.pendingConflictReload
         let convert = model.pendingUTF8Convert
+        let folderDeletion = model.folderDeleteRequest
         content
             .alert(
                 "打开外部链接？",
@@ -882,15 +884,12 @@ private struct WindowSecondaryModals: ViewModifier {
                 "删除文件夹“\(WorkspacePath.name(of: model.pendingDeleteAppFolder ?? ""))”？",
                 isPresented: Binding(
                     get: { activeSlot == .deleteAppFolder },
-                    set: { if activeSlot == .deleteAppFolder && !$0 { model.pendingDeleteAppFolder = nil } }
+                    set: { if activeSlot == .deleteAppFolder && !$0 { model.dismissDelete(folderDeletion) } }
                 )
             ) {
-                Button("取消", role: .cancel) { model.pendingDeleteAppFolder = nil }
+                Button("取消", role: .cancel) { model.dismissDelete(folderDeletion) }
                 Button("删除", role: .destructive) {
-                    if let target = model.pendingDeleteAppFolder {
-                        model.pendingDeleteAppFolder = nil
-                        model.confirmDelete(PendingDeleteRequest(paths: [target], isPermanentFallback: false))
-                    }
+                    if let folderDeletion { model.confirmDelete(folderDeletion) }
                 }
             } message: {
                 let isICloud = model.pendingDeleteAppFolder.map { model.store.isInICloudWorkspace($0) } == true

@@ -61,9 +61,12 @@
   （`DocumentSession.resolveConflict(choosingVersionAt:replaceItem:)`）。
 - `UIDocument` 呈现着的文件，不要在主线程上同步做协调写入或移动（`NSFileCoordinator.coordinate(writingItemAt:…)`）：
   `UIDocument` 让出文件时要回主线程，两边互相等，永远卡住（iOS 27.3 模拟器，单元测试里模拟「文件」App 改名时踩到）。放到后台线程做。
-- `super.presentedItemDidMove(to:)` 返回时 `fileURL` 已换成新地址。R6 不再跟随外部移动，必须在 `super.presentedItemDidMove(to:)` 之前同步永久锁写（仅大小写/NFC 与精确占位符变化除外），随后经 100ms 核对断开。
+- `super.presentedItemDidMove(to:)` 返回时 `fileURL` 已换成新地址。R6 不再跟随外部移动，必须在 `super.presentedItemDidMove(to:)` 之前同步永久锁写（仅大小写/NFC与已确认云端工作区的对应占位符除外），随后经100ms核对断开。
+- iOS 27.3模拟器上，应用内改名后马上打开、再经另一协调器移动，两个操作共用中间地址。按近期操作地址放行回调会把输入存到外部终点，内容指纹一样也挡不住。用`testR6AuditRegistryGraceMustNotLetOldDraftWriteAtExternalDestination`读回终点核对。冲突副本和版本替换另有写入入口，不能只靠`UIDocument.writeContents`。
+- 删除确认期间换入同名稿，扫描前后的路径集合会完全一样（`testR6AuditPermanentConfirmationCannotDeleteNewOccupant`）。核对原件身份时还要考虑本会话关稿保存换了文件标识，见`testDeleteAllowsSaveByTheSameSessionOnClose`。
 - 100ms 外部移动核对期内，`onWillUnbindPath` 已解绑旧路径槽位但重扫可能尚未结束，`isDetached` 仍为 `false`。若 `WindowModel.documentSession` 只检查 `isDetached`，SwiftUI 下一帧重画会漏进 `sessions.obtain`、新建幽灵会话并覆盖 `sessionIDByTab`（iOS 27.3 模拟器，`PreviewTabTests.testExternalRenameAndMoveKeepPreviewReadingPosition` 复现）。须同时保护 `isPendingExternalMoveDetach`、`isCheckingExternalRemoval` 与 `backing.isWriteLockedPermanently`（`ExternalDocumentMoveTests.testQueryingTabSessionDuringPendingExternalMoveKeepsOriginalSession`）。
-- 暂停写盘期间（外部删除核对或仅大小写/NFC 移动）不能把改动交给 `updateChangeCount`，但也不能丢：`noteUserEdit` 先记进 `hasEditDeferredByPause`，确认解除暂停后补记并重排自动保存。
+- 暂停写盘期间不能把改动交给 `updateChangeCount`，也不能丢。呈现者入口已暂停、主线程还没收到通知时，`noteUserEdit` 记进 `hasEditDeferredByPause`；会话核对期间由会话关闸、不记，`resumeAfterVerification` 开闸后按正文比对补记一次。不要靠把编辑器设成只读来省这笔账：目录访问不到时会一直只读且没有提示（`testTypingDuringRemovalCheckIsSavedOnceOriginalReturns`）。
+- 会话只处理呈现者最新一条通知。只改写法的移动被紧接着的删除盖过时，`originalURL` 还是旧写法、`fileURL` 已是新写法，核对要先按 `fileURL` 补上写法，否则一直停在核对中（`testCaseRenameHiddenByLaterDeletionDoesNotLeaveSessionPaused`，内存文件系统复现，真机未验证）。
 - Swift 的 `Set<String>` 按规范等价（NFC 与 NFD 视为相等）比较元素，做索引差分（`FileChangeCoalescer.diff`）时直接用 `Set.subtracting` 会漏掉仅 NFC/NFD 写法变化。差分须按 UTF-8 字节集合判断。
 - iOS 27.3 模拟器上，`Data.write(to:options:.atomic)` 与 `FileManager.replaceItemAt` 不会让经 100ms 核对的会话误判为「已移走」；原子重载后系统会短暂置 `.editingDisabled`，测试里紧接着调 `applyExternalBatchReplacement` 前须先等 `session.canEdit` 并核对正文已进入会话（`ExternalDocumentMoveTests.testAtomicWriteAndReplaceItemAtDoNotDetach`）。真机、第三方 App 原子写与真实 iCloud 下未验证。
 - `volumeSupportsCaseSensitiveNamesKey` 在模拟器本机卷返回 `Bool`（`ExternalDocumentMoveTests.testVolumeCaseSensitivityProbeReturnsBoolOnSimulator`）；iCloud 容器与第三方文件提供器上的返回值未验证。

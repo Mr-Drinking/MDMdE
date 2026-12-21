@@ -136,9 +136,10 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   用 `Support/` 下的内存文件系统和假时钟控制先后，系统接线另跑模拟器模型测试（ADR-007「代码约定」）。
 - 同一会话保存、另存、重载、冲突处理和关闭共用`SessionOperationQueue`，操作内部不排队等自己（规则20）。原件写协调区内核对指纹。排队不能替代对编辑版本、页面、引用和外部变化的复核。
 - 已打开的文稿按 `SessionID` 识别。标签页取会话时带上 `tabID`，补救、冲突和移动回调按原会话核对。
-  `detach` 与外部移动入口立即解绑路径槽位；外部移动不再跟随，经 `FileChangeChannel` 与 100ms 核对后断开（核对期间原标签页保留原绑定，不建幽灵会话）。路径身份统一经 `MarkdownCore.PathIdentity`，不要按同名路径放弃或复用断开稿（ADR-007）。
+  外部移动在呈现者换址前永久锁写，主线程解绑路径，核对期间保留原标签页绑定。旧稿预览、另存取`originalURL`，不要用已经换址的`fileURL`。
+  文件变化走`FileChangeChannel`，路径身份用`MarkdownCore.PathIdentity`。应用内移动先关稿，不能凭近期用过的路径跳过呈现者通知（ADR-007）。
 - 关页和注销窗口只释放引用。有改动的会话只有保存成功、同版本另存成功或用户明确放弃才能离池。备份成功也要保留原会话。
-  有同名替换或新建云端默认文件夹的提问时，按钮捕获当次请求，操作前复核目标身份或连接代次。
+  有删除、同名替换或新建云端默认文件夹的提问时，按钮捕获当次请求，操作前复核目标身份或连接代次。
 - 文稿重载与脏状态统一用 `DocumentSaveSnapshot.sameText` 按 UTF-8 字节比较。个人收藏存成条目（位置、是不是文件夹、收藏时间，iCloud 条目另记账号，
   `MarkdownCore.FavoriteEntry`），按收藏时间排；设置与收藏同步每项一个 KVS 键，编排在 `MarkdownCore.PreferencesSyncEngine`，App 只做接线。
   合并前查前提（账号、云端标记、本机读得出），基线只记读回一致的，先删后加、按全部键数核对上限；读不出不当成空（R1、R1b）。

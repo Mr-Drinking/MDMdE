@@ -61,16 +61,12 @@
   （`DocumentSession.resolveConflict(choosingVersionAt:replaceItem:)`）。
 - `UIDocument` 呈现着的文件，不要在主线程上同步做协调写入或移动（`NSFileCoordinator.coordinate(writingItemAt:…)`）：
   `UIDocument` 让出文件时要回主线程，两边互相等，永远卡住（iOS 27.3 模拟器，单元测试里模拟「文件」App 改名时踩到）。放到后台线程做。
-- `super.presentedItemDidMove(to:)` 返回时 `fileURL` 已换成新地址，主线程收到通知、文件树重扫和标签页迁移都可能还没发生。
-  在呈现者回调入口记录移动序号、暂停写入。主线程重扫后核对会话 ID、序号和现址。连移只认最后一次，旧回调不能解锁新一轮的写入。
-  iOS 27.3 模拟器上，故意延后重扫后按旧父目录存盘，修前会把输入写到已经移出工作区的文件（`testPendingMoveOutsideDoesNotFlushToTheRemovedOriginal`）。
-- 写盘暂停期间不能把改动交给 `updateChangeCount`（`UIDocument` 会去存），但也不能丢：`noteUserEdit` 只因移动暂停时先记下，确认新位置后补记，
-  再重排一次自动保存。转为 UTF-8 这种字没变的改动只有这个标记，丢了文件就一直是旧编码；打字丢了标记，要等下一次输入才存
-  （iOS 27.3 模拟器，`testConvertingToUTF8DuringAPendingMoveIsWrittenAfterTheMove`）。
-- 移走又移回原址时新旧逻辑路径相同。这时不能按「原址上有文件」判断原址被另一篇占用：那个文件就是这一篇（`testRenamedBackKeepsTheClipboardAndSheetOfThatDocument`）。
-- 按原路径找页面容易漏掉中途从新名字打开的预览，也会把后来占了旧名的另一篇一起改名。
-  已打开的页按 `sessionIDByTab` 跟随自己的会话。应用内操作若需关稿，先完成这篇待处理的外移，再关稿，否则标签页会停在第一次移动前的名字
-  （`testPreviewOpenedAtIntermediateNameFollowsTheSessionToItsFinalName`、`testInternalRenameDuringExternalMoveKeepsTheTabOnTheDocument`）。
+- `super.presentedItemDidMove(to:)` 返回时 `fileURL` 已换成新地址。R6 不再跟随外部移动，必须在 `super.presentedItemDidMove(to:)` 之前同步永久锁写（仅大小写/NFC 与精确占位符变化除外），随后经 100ms 核对断开。
+- 100ms 外部移动核对期内，`onWillUnbindPath` 已解绑旧路径槽位但重扫可能尚未结束，`isDetached` 仍为 `false`。若 `WindowModel.documentSession` 只检查 `isDetached`，SwiftUI 下一帧重画会漏进 `sessions.obtain`、新建幽灵会话并覆盖 `sessionIDByTab`（iOS 27.3 模拟器，`PreviewTabTests.testExternalRenameAndMoveKeepPreviewReadingPosition` 复现）。须同时保护 `isPendingExternalMoveDetach`、`isCheckingExternalRemoval` 与 `backing.isWriteLockedPermanently`（`ExternalDocumentMoveTests.testQueryingTabSessionDuringPendingExternalMoveKeepsOriginalSession`）。
+- 暂停写盘期间（外部删除核对或仅大小写/NFC 移动）不能把改动交给 `updateChangeCount`，但也不能丢：`noteUserEdit` 先记进 `hasEditDeferredByPause`，确认解除暂停后补记并重排自动保存。
+- Swift 的 `Set<String>` 按规范等价（NFC 与 NFD 视为相等）比较元素，做索引差分（`FileChangeCoalescer.diff`）时直接用 `Set.subtracting` 会漏掉仅 NFC/NFD 写法变化。差分须按 UTF-8 字节集合判断。
+- iOS 27.3 模拟器上，`Data.write(to:options:.atomic)` 与 `FileManager.replaceItemAt` 不会让经 100ms 核对的会话误判为「已移走」；原子重载后系统会短暂置 `.editingDisabled`，测试里紧接着调 `applyExternalBatchReplacement` 前须先等 `session.canEdit` 并核对正文已进入会话（`ExternalDocumentMoveTests.testAtomicWriteAndReplaceItemAtDoNotDetach`）。真机、第三方 App 原子写与真实 iCloud 下未验证。
+- `volumeSupportsCaseSensitiveNamesKey` 在模拟器本机卷返回 `Bool`（`ExternalDocumentMoveTests.testVolumeCaseSensitivityProbeReturnsBoolOnSimulator`）；iCloud 容器与第三方文件提供器上的返回值未验证。
 - `detach` 当场退出路径索引。此后按路径查不到会话，无法据此断言已关稿。用 `session(id:)` 核对存活和释放，
   再从原标签页核对输入和本地副本正文。尚有未留下的改动时，清理缓存不能代替用户放弃（`testPruningCannotDiscardAnUnclaimedDetachedDraft`）。
 - 文件操作先关稿时标签页不变，开着这篇的各页都还记着已关掉的会话 ID。只改正在显示的那一页不够：后台页的 `existingSession(for:)` 一直是 nil，
@@ -78,9 +74,8 @@
 - `UIDocument` 把呈现着的文件让给别的写入方（协调移动、改名）以后，要过一会儿才收回来（iOS 27.3 模拟器上约 0.5 秒，这期间
   `documentState` 带着 `.editingDisabled`）。收回来时文件不在它的地址上（这期间被不协调地直接删掉了），它当成被写入方删掉，
   自己把内容存一份回去（系统日志「document deleted by writer, so initiating save」），文件又冒出来，没有未存的改动也一样。
-  补写用例时踩到：改名以后马上直接删掉文件，删早了就这样，测试里要等 `.editingDisabled` 放开再删
-  （`ExternalDocumentMoveTests.testMovedAndThenReallyGoneStillEndsAsDeleted`）。连着两次协调移动没有这样（第二次在它收回来之前，
-  中间的地址上没有冒出文件）。会话判成删除、锁住写盘以后它存不进去（`MarkdownDocument` 的 `contents(forType:)`、`writeContents`
+  补写用例时踩到：改名以后马上直接删掉文件，删早了就这样，测试里要等 `.editingDisabled` 放开再删。
+  会话判成删除、锁住写盘以后它存不进去（`MarkdownDocument` 的 `contents(forType:)`、`writeContents`
   在锁住时抛错，读代码推的）。真机、iCloud 文稿上未验证。
 - 有未保存的改动时不去更新 `UIDocument.fileModificationDate`（磁盘上的时间已经比它新），随后的 `autosave` 和 `save(to:for:)` 照常成功，
   不会因为时间戳陈旧被拒（iOS 27.3 模拟器，`testAutosaveStillSavesAfterTouchWhileDirty`；真机上的 iCloud 文稿未验证）。

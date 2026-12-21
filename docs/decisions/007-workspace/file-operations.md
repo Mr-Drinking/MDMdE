@@ -7,7 +7,7 @@
 - 删除、移动（含剪切后粘贴、同名时选替换）、拷贝替换、改名、生成副本、挪到本地或iCloud根目录、移除外部文件夹、关闭iCloud云盘，都先经`DocumentSessionPool.withClosedDocuments`把路径及其子路径下的会话存好、关掉（关的期间会话仍留在池里，界面不会另开一个），再经`NSFileCoordinator`动文件。
 - 应用内的移动、改名、拷贝照旧跟随文稿：先存好再动，存不进（冲突、只读、iCloud不可用等）就挡下。不做「带着存不进的更改一起搬」（作者定）。
 - 拷贝、共享之前先存盘（`flushSaves(under:)`）。
-- 被开着的文稿挡住时（存不进、有冲突没处理、原件已删还有更改、iCloud不可用时锁住、正在移动），这时还没动任何文件。报错带上挡住的那一篇和原因（`FileOperationBlocked.unsaved(path:reason:)`，原因就是补救框用的`PendingUnsavedClose.Reason`；操作的是文件夹时指里面那一篇），提示按原因各说一句，单纯的冲突不说成存不进。
+- 被开着的文稿挡住时（存不进、有冲突没处理、原件已删还有更改、iCloud不可用时锁住），这时还没动任何文件。报错带上挡住的那一篇和原因（`FileOperationBlocked.unsaved(path:reason:)`，原因就是补救框用的`PendingUnsavedClose.Reason`；操作的是文件夹时指里面那一篇），提示按原因各说一句，单纯的冲突不说成存不进。
 - 这类提示框上有「打开文稿」（`WindowModel.openBlockingDocument`）：本窗口已经开着它就切过去；没有的话，当前页是空的起始页（`BrowserTab.isEmptyStartPage`：停在起始页、没有后退记录）就在这一页打开，否则新开一个标签页。打开的是池里那个会话，带着没存的字、横幅和冲突提示，不从磁盘重读；会话没了而文件还在就按平常打开，文件也没了提示找不到。设置页开着先收起。不看「从文件列表打开文稿时」的设置。首次拷贝或共享失败时也给这个按钮，提示不顶掉同时出现的其他错误。
 - 一批移动、拷贝、永久删除中途出错时，做完的部分照常改标签页路径、关掉被替换或删除的，再报错（`PartialFileOperationError`）。
 - 文件操作后的递归扫描在后台跑。
@@ -30,7 +30,7 @@
   - 扫描索引、会话池和已有目录按精确大小写保留，不统一转小写。判断两个URL是不是同一个文件或父子目录用`URLResourceKey.fileResourceIdentifierKey`。
   - 读与引用严格对齐磁盘真实大小写：预览媒体（`WorkspaceAssetSchemeHandler`）和文稿内链接跳转（`MarkdownCore.LocalLinkMatch`）严格校验，免得在模拟器上掩盖真机和GitHub上会断的链接；链接只差大小写时弹窗提示真实文稿、可直接打开，不引导新建撞名文件。地址栏和搜索先精确、后不区分大小写兜底。
   - 以后接链接语言服务，宿主的`stat`也要逐段核对真实大小写；接libgit2时注意模拟器探测到`core.ignorecase = true`，真机是`false`。
-- **NFC**：新建和改名统一NFC规范化。
+- **NFC与路径身份**：NFC与大小写判断集中在`MarkdownCore.PathIdentity`，口径不变（保留磁盘精确大小写，写盘判重和收藏同步按不区分大小写的NFC规范身份比较，仅大小写/NFC写法变化由`PathIdentity.isCaseOrNFCOnlyChange`识别）。`WorkspaceStore.volumeSupportsCaseSensitiveNames(at:)`封装`volumeSupportsCaseSensitiveNamesKey`探测（iCloud容器与第三方文件提供器上的返回值**未验证**）。新建和改名统一NFC规范化。
 - **不许出现的字符**只有Unicode一般类别Cc的控制符（U+0000–001F、U+007F–009F）和各种换行（含U+2028、U+2029）；Cf格式字符全部放行（零宽连接符组合的表情、带U+200C的波斯文等），和APFS、Finder一致。判断只在`MarkdownCore.FileNameCollisionRules.isDisallowedControlScalar`一处，文件和文件夹名、附件文件夹名、附件名、冲突副本里的设备名都调它。双向控制符和只由零宽字符组成的名字有意不拦。
 - 不许把含`.git`的文件夹移入、拷贝或导入iCloud（见[icloud-and-sync.md](icloud-and-sync.md)）。
 

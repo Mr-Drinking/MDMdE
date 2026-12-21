@@ -482,7 +482,9 @@ private struct FileTreeFileRow: View {
         } label: {
             Label {
                 HStack(spacing: 6) {
-                    Text(WorkspacePath.name(of: path)).lineLimit(1)
+                    Text(WorkspacePath.name(of: path))
+                        .foregroundStyle(isDimmed ? Color.secondary : Color.primary)
+                        .lineLimit(1)
                     Spacer(minLength: 4)
                     ICloudStatusBadgeView(status: syncStatus)
                     if isFavorite {
@@ -494,8 +496,9 @@ private struct FileTreeFileRow: View {
                 }
             } icon: {
                 Image(systemName: isEditable ? "doc.text" : "doc")
+                    .foregroundStyle(isDimmed ? Color.secondary : Color.primary)
             }
-            .foregroundStyle(isDimmed ? Color.secondary : Color.primary)
+            .opacity(isDimmed ? 0.65 : 1)
         }
         .alignmentGuide(.listRowSeparatorLeading) { dimensions in
             dimensions[.listRowSeparatorLeading] - CGFloat(outdent) * FileTreePanel.disclosureIndentStep

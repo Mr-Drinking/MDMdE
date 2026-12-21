@@ -1103,12 +1103,6 @@ private struct TabDetailWorkspace: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if showsWorkspaceICloudRecoveryBanner {
-                    workspaceICloudRecoveryBanner(topPadding: topSafe + expandedTopChromeInset + 6)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                        .zIndex(70)
-                }
-
                 if let toast = model.toastMessage, !(model.fileTreeDetent == .large && !usesSidebar) {
                     VStack {
                         ToastPill(message: toast)
@@ -1121,7 +1115,6 @@ private struct TabDetailWorkspace: View {
                 }
             }
             .animation(.snappy(duration: 0.24), value: model.toastMessage)
-            .animation(.snappy(duration: 0.24), value: showsWorkspaceICloudRecoveryBanner)
             // 原生 iOS 26/27 顶栏安全区条：自动在顶部悬浮栏与标签条后方提供系统柔和边缘虚化，防止下方文字生硬映出
             .safeAreaBar(edge: .top, spacing: 0) {
                 topChromeContainer
@@ -1181,45 +1174,6 @@ private struct TabDetailWorkspace: View {
         }
         // 整个详情工作区忽略键盘底部安全区，确保键盘收起瞬间底栏容器几何尺寸零抖动（编辑器自身监听键盘高度留白）
         .ignoresSafeArea(.keyboard, edges: .bottom)
-    }
-
-    private var showsWorkspaceICloudRecoveryBanner: Bool {
-        guard model.shared.isICloudRecoveredAwaitingReload else { return false }
-        if let path = model.currentDocument, WorkspacePath.isICloudContainerPath(path) {
-            return false
-        }
-        return true
-    }
-
-    private func workspaceICloudRecoveryBanner(topPadding: CGFloat) -> some View {
-        let message = model.shared.iCloudRecoveryKind == .accountChanged
-            ? "Apple账号已切换。轻点“重新载入”以更新iCloud文稿和文件列表。"
-            : "轻点“重新载入”以恢复iCloud文稿和文件列表。"
-        return VStack {
-            BannerCard(tint: .blue, symbol: "arrow.clockwise.icloud.fill") {
-                Text("iCloud已恢复")
-                    .font(.subheadline.weight(.semibold))
-                Text(message)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            } actions: {
-                Button {
-                    Task { await model.shared.reloadFrozenICloudSessions() }
-                } label: {
-                    if model.shared.isReloadingFrozenICloud {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Text("重新载入")
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.shared.isReloadingFrozenICloud)
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, topPadding)
-            Spacer()
-        }
-        .onAppear { model.shared.markICloudRecoveryBannerDisplayed(in: model) }
     }
 
     private func handleScrollChromeUpdate(_ sample: ScrollChromeSample) {

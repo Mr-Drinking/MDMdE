@@ -189,14 +189,19 @@ private struct DocumentSessionContentView: View {
                 VStack(spacing: 8) {
                     if session.isFrozen {
                         frozenBanner
-                    } else if let detachment = session.detachment {
-                        detachedBanner(detachment)
-                    } else if session.hasExternalConflict {
-                        externalConflictBanner
-                    } else if session.requiresUTF8Conversion {
-                        legacyEncodingBanner
-                    } else if session.showsRecoveryNotice {
-                        recoveryBanner
+                    } else {
+                        if model.shared.isICloudRecoveredAwaitingReload {
+                            ICloudRecoveryBannerView()
+                        }
+                        if let detachment = session.detachment {
+                            detachedBanner(detachment)
+                        } else if session.hasExternalConflict {
+                            externalConflictBanner
+                        } else if session.requiresUTF8Conversion {
+                            legacyEncodingBanner
+                        } else if session.showsRecoveryNotice {
+                            recoveryBanner
+                        }
                     }
                     if showsPreview && session.remoteMediaCount > 0 && !session.allowRemoteMedia {
                         remoteMediaBanner
@@ -331,7 +336,11 @@ private struct DocumentSessionContentView: View {
         }
     }
 
-    private var recoveryInset: CGFloat { (session.showsRecoveryNotice || session.isFrozen) ? recoveryHeight + 8 : 0 }
+    private var recoveryInset: CGFloat {
+        (session.showsRecoveryNotice || session.isFrozen || model.shared.isICloudRecoveredAwaitingReload)
+            ? recoveryHeight + 8
+            : 0
+    }
 
     private func editorSurface(leading: CGFloat, trailing: CGFloat) -> some View {
         EditorHostView(
@@ -606,6 +615,40 @@ private struct DocumentSessionContentView: View {
             return "\(device)：\(date.formatted(date: .abbreviated, time: .shortened))"
         }
         return device
+    }
+}
+
+/// 非冻结页（起始页或本地文稿）上的应用级 iCloud 恢复横幅，带一键「重新载入」。
+struct ICloudRecoveryBannerView: View {
+    @Environment(WindowModel.self) private var model
+
+    private var message: String {
+        model.shared.iCloudRecoveryKind == .accountChanged
+            ? "Apple账号已切换。轻点“重新载入”以更新iCloud文稿和文件列表。"
+            : "轻点“重新载入”以恢复iCloud文稿和文件列表。"
+    }
+
+    var body: some View {
+        BannerCard(tint: .blue, symbol: "arrow.clockwise.icloud.fill") {
+            Text("iCloud已恢复")
+                .font(.subheadline.weight(.semibold))
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } actions: {
+            Button {
+                Task { await model.shared.reloadFrozenICloudSessions() }
+            } label: {
+                if model.shared.isReloadingFrozenICloud {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Text("重新载入")
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.shared.isReloadingFrozenICloud)
+        }
+        .onAppear { model.shared.markICloudRecoveryBannerDisplayed(in: model) }
     }
 }
 

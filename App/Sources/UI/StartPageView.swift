@@ -86,6 +86,11 @@ struct StartPageView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
+                if model.shared.isICloudRecoveredAwaitingReload {
+                    ICloudRecoveryBannerView()
+                        .padding(.top, 4)
+                }
+
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("斟酌")

@@ -903,6 +903,36 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertTrue(add.exists, "键盘弹出后列表顶栏消失")
     }
 
+    /// 弹窗在自己的窗口里，转屏时跟着居中，写了一半的名字还在，按钮照样点得到；收起以后下面的界面照常能操作。
+    @MainActor
+    func testDialogFollowsRotation() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        defer { XCUIDevice.shared.orientation = .portrait }
+        MDMdEUITestSupport.showFileList(app)
+        app.buttons["添加"].firstMatch.tap()
+        let new = app.buttons["新建文稿"].firstMatch
+        XCTAssertTrue(new.waitForExistence(timeout: 3))
+        new.tap()
+        let alert = app.alerts["新建文稿"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 3))
+        let name = alert.textFields.firstMatch
+        name.typeText("abc")
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait, .landscapeRight] {
+            XCUIDevice.shared.orientation = orientation
+            sleep(2)
+            XCTAssertEqual(alert.frame.midX, app.frame.midX, accuracy: 3)
+            XCTAssertTrue(app.frame.contains(alert.frame), "弹窗出了屏幕：\(alert.frame)，屏幕\(app.frame)")
+            XCTAssertEqual(name.value as? String, "abc")
+        }
+        alert.buttons["取消"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 3))
+        XCUIDevice.shared.orientation = .portrait
+        sleep(2)
+        let tabs = app.buttons["标签页"].firstMatch
+        XCTAssertTrue(tabs.waitForExistence(timeout: 3) && tabs.isHittable)
+    }
+
     /// 手机在设置里转屏（竖屏 ↔ 横屏）时，设置页不消失重现，且导航栈里已进入的子页（如「法律信息」）保持不变。
     @MainActor
     func testSettingsPreservesNavigationAcrossRotation() throws {

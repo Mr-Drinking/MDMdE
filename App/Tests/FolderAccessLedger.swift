@@ -17,6 +17,8 @@ import Foundation
 final class FolderAccessLedger: @unchecked Sendable {
     private let lock = NSLock()
     private var active: [String: Int] = [:]
+    private var starts: [String: Int] = [:]
+    private var interruptions: [String: Int] = [:]
     private var problems: [String] = []
     private var made: [String: Int] = [:]
     /// 交出去的每一份书签（缀了序号的）：给哪个文件夹做的、是它的第几份、系统做出来的原样
@@ -44,6 +46,16 @@ final class FolderAccessLedger: @unchecked Sendable {
     /// 这个文件夹现在开始了几次访问还没结束。
     func activeCount(_ url: URL) -> Int {
         lock.withLock { active[Self.key(url)] ?? 0 }
+    }
+
+    /// 对这个文件夹开始过几次访问。停下又重新开始，光看还没结束的次数看不出来。
+    func startCount(_ url: URL) -> Int {
+        lock.withLock { starts[Self.key(url)] ?? 0 }
+    }
+
+    /// 这个文件夹的访问断过几次：最后一次访问也结束了，这时里面的文件读写不了。
+    func interruptionCount(_ url: URL) -> Int {
+        lock.withLock { interruptions[Self.key(url)] ?? 0 }
     }
 
     /// 所有还没结束的访问，按文件夹名（不是整条路径）记，方便写断言。
@@ -113,6 +125,7 @@ final class FolderAccessLedger: @unchecked Sendable {
         return lock.withLock {
             if denied.contains(folder) { return false }
             active[folder, default: 0] += 1
+            starts[folder, default: 0] += 1
             return true
         }
     }
@@ -125,6 +138,7 @@ final class FolderAccessLedger: @unchecked Sendable {
                 return
             }
             active[folder] = count - 1
+            if count == 1 { interruptions[folder, default: 0] += 1 }
         }
     }
 

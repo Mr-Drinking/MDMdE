@@ -16,7 +16,7 @@
 
 ## 重构期间（2026-12-18起）
 
-借鉴VS Code的重构正在进行，已实施R1（设置与收藏同步改三方合并）、R1b（同步前提）、R2（[会话与会话池](code-conventions.md#会话和会话池)）、R3（[本地备份与恢复](sessions-and-saving.md#本地备份与恢复)）、R4（[会话去留](sessions-and-saving.md#会话去留)）、S4（[预览前端](code-conventions.md#预览前端)）、R5（含G1，[保存](sessions-and-saving.md#保存)）、R6（[外部移动与文件变化通道](sessions-and-saving.md#外部移动与文件变化通道)、[路径身份](file-operations.md#文件名)）、R11（[iCloud整块冻结与恢复](sessions-and-saving.md#iCloud整块冻结与恢复)）和G2（[文件协调](code-conventions.md#文件协调)）。
+借鉴VS Code的重构正在进行，已实施R1（设置与收藏同步改三方合并）、R1b（同步前提）、R2（[会话与会话池](code-conventions.md#会话和会话池)）、R3（[本地备份与恢复](sessions-and-saving.md#本地备份与恢复)）、R4（[会话去留](sessions-and-saving.md#会话去留)）、S4（[预览前端](code-conventions.md#预览前端)）、R5（含G1，[保存](sessions-and-saving.md#保存)）、R6（[外部移动与文件变化通道](sessions-and-saving.md#外部移动与文件变化通道)、[路径身份](file-operations.md#文件名)）、R11（[iCloud整块冻结与恢复](sessions-and-saving.md#iCloud整块冻结与恢复)）、G2（[文件协调](code-conventions.md#文件协调)）和G3（[外部文件夹的挂载表](code-conventions.md#外部文件夹的挂载表)）。
 **待实施的决定只以交接目录`~/Downloads/MDMdE-重构交接/决定.md`为准**，这里不复述；这里写的是代码现在的样子。`决定.md`只放还没实施的，做完一项就把规则写进这里、从`决定.md`删掉，同一条不在两处。
 某条现状会被重构取代的，在原处标「将被Rx取代」，改那一处之前先读`决定.md`的对应条目。做完一项，把这里的现状改成新规则、去掉标记。
 
@@ -25,7 +25,6 @@
 | 重构项 | 取代这里的哪些现状 |
 | --- | --- |
 | R8 弹窗排队 | 后台错误用提示框（如保存失败弹警告） |
-| G3 挂载增量更新 | 挂载、卸载时整张表重新解析，标在代码约定的挂载表一节 |
 
 ## 界面用词
 

@@ -181,7 +181,7 @@ final class WorkspaceStore {
         self.lastKnownICloudDocumentsDirectoryURL = self.iCloudState.documentsURL
         loadAssetFolderSettings()
         ensureDefaultWorkspaceSeeded()
-        externalMounts.reload()
+        externalMounts.openSaved()
         applyScanSnapshot(
             Self.buildSnapshot(
                 workspaces: makeWorkspaceList(),

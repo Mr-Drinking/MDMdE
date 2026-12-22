@@ -196,7 +196,14 @@ final class WorkspaceListTests: XCTestCase {
     func testRescanSwapsListAndIndexTogether() async throws {
         let env = try makeEnvironment()
         let ledger = FolderAccessLedger()
+        // 上次运行挂着「资料」「笔记」，两次启动之间书签失效：这次一开始就是两行等重新授权的
+        let lost = try makeExternalFolder(in: env, "外面/一/资料")
+        let third = try makeExternalFolder(in: env, "外面/笔记")
+        let (lostRecord, thirdRecord) = try await mountInEarlierRun(env, ledger: ledger, lost, third)
+        ledger.revokeBookmarks(for: lost)
+        ledger.revokeBookmarks(for: third)
         let store = makeStore(env, ledger: ledger)
+        XCTAssertEqual(store.workspaces(in: .device).map(\.bookmarkNeedsReauth), [true, true])
         let fm = FileManager.default
         let watcher = ListIndexWatcher(store)
 
@@ -226,7 +233,7 @@ final class WorkspaceListTests: XCTestCase {
         // 导入、删除单文件都同步刷新索引，工作区列表不增加分区。
         let original = try makeExternalFile(in: env, folder: "别处", name: "原件.md")
         let imported = try await store.receiveIncomingFile(url: original)
-        XCTAssertTrue(store.workspaces(in: .device).isEmpty)
+        XCTAssertEqual(store.workspaces(in: .device).map(\.id), [lostRecord.id, thirdRecord.id])
         let removed = try await store.trashOrDelete(paths: [imported])
         XCTAssertEqual(removed.deletedPaths, [imported])
         XCTAssertTrue(FileManager.default.fileExists(atPath: original.path))
@@ -238,18 +245,15 @@ final class WorkspaceListTests: XCTestCase {
         XCTAssertNotNil(store.workspace(named: cloudCreated))
 
         // 挂载外部文件夹：新挂的连同里面的文件一起出现
-        let lost = try makeExternalFolder(in: env, "外面/一/资料")
         let kept = try makeExternalFolder(in: env, "外面/二/资料")
-        let lostRecord = try await store.mountExternalFolder(url: lost)
         let keptRecord = try await store.mountExternalFolder(url: kept)
-        XCTAssertTrue(store.isFile("\(lostRecord.name)/稿.md"))
         XCTAssertTrue(store.isFile("\(keptRecord.name)/稿.md"))
 
-        // 「资料」的书签失效；再挂一个的时候整张表重新解析，它变成等重新授权的一行
-        ledger.revokeBookmarks(for: lost)
-        let third = try makeExternalFolder(in: env, "外面/笔记")
-        let thirdRecord = try await store.mountExternalFolder(url: third)
-        XCTAssertEqual(store.workspace(named: lostRecord.name)?.bookmarkNeedsReauth, true)
+        // 「资料 2」的书签失效了，再挂一个：只动新挂的那一行，它正开着，照旧能用（重构 G3；要重新授权也是下次启动的事）
+        ledger.revokeBookmarks(for: kept)
+        _ = try await store.mountExternalFolder(url: try makeExternalFolder(in: env, "外面/又一个"))
+        XCTAssertEqual(store.workspace(named: keptRecord.name)?.bookmarkNeedsReauth, false)
+        XCTAssertTrue(store.isFile("\(keptRecord.name)/稿.md"))
 
         // 重新授权，选的是另一个文件夹：这一行换了名字和地址
         let found = try makeExternalFolder(in: env, "外面/找回来的")
@@ -257,13 +261,18 @@ final class WorkspaceListTests: XCTestCase {
         XCTAssertEqual(foundRecord.id, lostRecord.id)
         XCTAssertTrue(store.isFile("\(foundRecord.name)/稿.md"))
 
-        // 「笔记」的书签也失效；重新授权时选中了另一个已经挂着的文件夹：两行并成一行
-        ledger.revokeBookmarks(for: third)
-        _ = try await store.mountExternalFolder(url: try makeExternalFolder(in: env, "外面/又一个"))
+        // 「笔记」重新授权时选中了另一个已经挂着的文件夹：两行并成一行
         XCTAssertEqual(store.workspace(named: thirdRecord.name)?.bookmarkNeedsReauth, true)
         let merged = try await store.mountExternalFolder(url: kept, replacingWorkspaceID: thirdRecord.id)
         XCTAssertEqual(merged.id, keptRecord.id)
         XCTAssertNil(store.workspace(named: thirdRecord.name))
+
+        // 挂着的文件夹在外面改了名，再挂一次：还是这一行，名字和索引一起跟上
+        let foundRenamed = found.deletingLastPathComponent().appending(path: "又改名的", directoryHint: .isDirectory)
+        try fm.moveItem(at: found, to: foundRenamed)
+        let followed = try await store.mountExternalFolder(url: foundRenamed)
+        XCTAssertEqual(followed.id, foundRecord.id)
+        XCTAssertTrue(store.isFile("\(followed.name)/稿.md"))
         XCTAssertEqual(ledger.violations, [])
 
         let mismatches = await watcher.finish()
@@ -302,6 +311,14 @@ final class WorkspaceListTests: XCTestCase {
             UserDefaults.standard.removePersistentDomain(forName: suite)
         }
         return Environment(root: root, documents: documents, iCloudDocuments: iCloudDocuments, defaults: defaults)
+    }
+
+    /// 上次运行里挂好两个外部文件夹，然后退出 App。
+    private func mountInEarlierRun(
+        _ env: Environment, ledger: FolderAccessLedger, _ first: URL, _ second: URL
+    ) async throws -> (WorkspaceRecord, WorkspaceRecord) {
+        let store = makeStore(env, ledger: ledger)
+        return (try await store.mountExternalFolder(url: first), try await store.mountExternalFolder(url: second))
     }
 
     /// 同一个环境再建一个，相当于下次启动。给了账本的话，安全作用域和书签走账本（能让书签失效）。

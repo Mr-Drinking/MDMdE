@@ -8,6 +8,7 @@
 //   · 存进偏好的书签：下次启动靠它找回这个文件夹；
 //   · 按书签解析出来的工作区记录：能用，或者书签失效、等用户重新授权；
 //   · 正占着的安全作用域：解析出来的地址要一直开始访问着，里面的文件才读写得了。
+// 挂载、重新授权、卸载只动目标那一行：别的文件夹里可能正开着文稿，它们的访问不能停下又重新开始（重构 G3）。
 // 这个类型不知道工作区列表和文件索引。`WorkspaceStore` 合成列表时读 `records`，挂载、卸载时调这里的方法改表，
 // 然后自己去换列表、重新扫描。
 // 做不出书签的文件夹不挂（修复重构计划 3E-6 第 6 件）：表里每个文件夹都有存下来的书签，重开 App 要么能用，
@@ -42,7 +43,7 @@ final class ExternalFolderMounts {
     /// 就是结束访问：凭据释放的时候自己结束（`SecurityScopedFileAccess`），不用另外配对。
     private var scopes: [UUID: SecurityScopedFileAccess] = [:]
 
-    /// 只读出存下来的书签，不解析。调用方接着调 `reload()`。
+    /// 只读出存下来的书签，不解析。调用方接着调一次 `openSaved()`。
     init(defaults: UserDefaults, system: SecurityScopeSystem, localDeviceName: String) {
         self.defaults = defaults
         self.system = system
@@ -64,37 +65,66 @@ final class ExternalFolderMounts {
 
     // MARK: - 解析
 
-    /// 把存下来的书签重新解析一遍：原来占着的安全作用域全部放掉，记录和作用域按解析的结果重建。
-    /// 表里每个文件夹都有存下来的书签（做不出书签的不挂，见 `mount`），所以重新解析不会让哪一个从列表里掉：
-    /// 解析不回来、读不了的留成一行等重新授权。名字用存下来的，不按现在的取法重取：旧版存成「本地文件」的照旧叫「本地文件」。
-    func reload() {
-        scopes.removeAll()
-
-        var resolved: [WorkspaceRecord] = []
+    /// 启动时逐个解析存下来的书签。表里每个文件夹都有存下来的书签（做不出书签的不挂，见 `mount`），所以不会让哪一个从
+    /// 列表里掉：解析不回来、读不了的留成一行等重新授权。名字用存下来的，不按现在的取法重取：旧版存成「本地文件」的
+    /// 照旧叫「本地文件」。
+    func openSaved() {
         var renewedAny = false
-        for idx in saved.indices {
-            let item = saved[idx]
-            guard let (url, isStale) = try? system.resolveBookmark(item.bookmarkData) else {
-                resolved.append(Self.record(id: item.id, name: item.displayName, usableAt: nil))
-                continue
-            }
-            let access = SecurityScopedFileAccess(url, system: system)
-            let readable = Self.isDirectoryReadable(at: url, hasSecurityScope: access.isActive)
-            if access.isActive {
-                scopes[item.id] = access
-                // 系统说这份书签过期了：趁现在访问得了，重做一份存起来
-                if isStale, let renewed = try? system.makeBookmark(url) {
-                    saved[idx].bookmarkData = renewed
-                    renewedAny = true
-                }
-            }
-            resolved.append(Self.record(id: item.id, name: item.displayName, usableAt: readable ? url : nil))
+        for id in saved.map(\.id) where open(id) {
+            renewedAny = true
         }
+        if renewedAny { persist() }
+    }
 
-        if renewedAny {
-            persist()
+    /// 解析这一行的书签，开始访问，换上新的记录；别的行不动。`picked` 是用户刚选的地址和对它已经开始的访问：
+    /// 刚做的书签解析不回来、或者解析出来读不了，而这个地址读得了的，这次运行直接用它。
+    /// 返回有没有把过期的书签重做了一份，由调用方存下来。
+    private func open(_ id: UUID, picked: (url: URL, access: SecurityScopedFileAccess)? = nil) -> Bool {
+        guard let idx = saved.firstIndex(where: { $0.id == id }) else { return false }
+        var opened: (url: URL, access: SecurityScopedFileAccess)?
+        var isRenewed = false
+        if let (url, isStale) = try? system.resolveBookmark(saved[idx].bookmarkData) {
+            let access = currentAccess(of: id, at: url) ?? SecurityScopedFileAccess(url, system: system)
+            // 系统说这份书签过期了：趁现在访问得了，重做一份存起来
+            if access.isActive, isStale, let renewed = try? system.makeBookmark(url) {
+                saved[idx].bookmarkData = renewed
+                isRenewed = true
+            }
+            if Self.isDirectoryReadable(at: url, hasSecurityScope: access.isActive) { opened = (url, access) }
         }
-        records = resolved
+        if opened == nil, let picked, Self.isDirectoryReadable(at: picked.url, hasSecurityScope: picked.access.isActive) {
+            opened = (picked.url, currentAccess(of: id, at: picked.url) ?? picked.access)
+        }
+        // 新的访问已经开始了才换下旧的，中间不断
+        scopes[id] = opened.flatMap { $0.access.isActive ? $0.access : nil }
+        let record = Self.record(id: id, name: saved[idx].displayName, usableAt: opened?.url)
+        if let row = records.firstIndex(where: { $0.id == id }) {
+            records[row] = record
+        } else {
+            records.append(record)
+        }
+        return isRenewed
+    }
+
+    /// 这一行已经在访问这个地址：接着用，不停下又重新开始。
+    private func currentAccess(of id: UUID, at url: URL) -> SecurityScopedFileAccess? {
+        guard records.first(where: { $0.id == id })?.rootURL?.path == url.path else { return nil }
+        return scopes[id]
+    }
+
+    /// 表里已经指着这个目录的那一行。先看记着的地址；都对不上再看书签现在指到哪：文件夹在外面改了名、挪了地方，
+    /// 记着的还是旧地址，书签跟得过去。只解析，不开始访问，也不改那一行。
+    private func row(pointingTo canonical: URL, except skipped: UUID?) -> UUID? {
+        let others = records.filter { $0.id != skipped }
+        if let row = others.first(where: { $0.rootURL.map { WorkspaceStore.sameFile($0, canonical) } == true }) {
+            return row.id
+        }
+        return others.first { row in
+            guard let bookmark = saved.first(where: { $0.id == row.id })?.bookmarkData,
+                  let resolved = try? system.resolveBookmark(bookmark)
+            else { return false }
+            return WorkspaceStore.sameFile(resolved.url, canonical)
+        }?.id
     }
 
     // MARK: - 挂载、卸载
@@ -115,62 +145,45 @@ final class ExternalFolderMounts {
         _ url: URL, canonical: URL, access: SecurityScopedFileAccess, replacing replacingID: UUID?
     ) throws -> UUID {
         let displayName = self.displayName(for: url)
-        let pointsHere: (WorkspaceRecord) -> Bool = { record in
-            record.rootURL.map { WorkspaceStore.sameFile($0, canonical) } == true
-        }
+        let mountedID = row(pointingTo: canonical, except: replacingID)
         guard let bookmark = try? system.makeBookmark(url) else {
             guard Self.isDirectoryReadable(at: url, hasSecurityScope: access.isActive) else {
                 throw CocoaError(.fileReadNoPermission)
             }
-            let kept = records.contains { $0.id == replacingID || pointsHere($0) }
+            let kept = mountedID != nil || records.contains { $0.id == replacingID }
             throw ExternalFolderNotRememberableError(folderName: displayName, keptExistingLocation: kept)
         }
 
-        let targetID: UUID
-        if let mounted = records.first(where: { $0.id != replacingID && pointsHere($0) }),
-           let idx = saved.firstIndex(where: { $0.id == mounted.id })
-        {
-            // 这个目录已经挂着（重复挂，或者重新授权时选中了另一个已经挂着的目录）：续上它的书签，不挂第二份；
-            // 等重新授权的那一个取下。名字照现在的取法重取（文件夹在外面改了名、取法改了，都在这时跟上），
-            // 变了由 `WorkspaceStore` 报给上层，标签页、收藏跟着改
+        // 这个目录已经挂着（重复挂，或者重新授权时选中了另一个已经挂着的目录）：续上它的书签，不挂第二份；
+        // 等重新授权的那一个取下。重新授权的书签换成新的，还是原来那个工作区。都不是就是新挂的
+        if mountedID != nil, let replacingID { remove(replacingID) }
+        var targetID = mountedID ?? replacingID ?? UUID()
+        if let idx = saved.firstIndex(where: { $0.id == targetID }) {
+            // 名字照现在的取法重取（文件夹在外面改了名、取法改了，都在这时跟上），变了由 `WorkspaceStore` 报给上层，
+            // 标签页、收藏跟着改
             saved[idx].displayName = displayName
             saved[idx].bookmarkData = bookmark
-            if let replacingID {
-                saved.removeAll { $0.id == replacingID }
-            }
-            targetID = mounted.id
-        } else if let replacingID, let idx = saved.firstIndex(where: { $0.id == replacingID }) {
-            // 重新授权：书签换成新的，还是原来那个工作区
-            saved[idx].displayName = displayName
-            saved[idx].bookmarkData = bookmark
-            targetID = replacingID
         } else {
+            // 等重新授权的那一行这期间已经移除了，也按新挂的算
             targetID = UUID()
             saved.append(SavedBookmark(id: targetID, displayName: displayName, bookmarkData: bookmark))
         }
+        _ = open(targetID, picked: (url, access))
         persist()
-        // 整张表重新解析：占着的作用域全部放掉重来，取下的那一个不用单独放
-        reload()
-
-        // 刚做的书签解析不回来（或者解析出来读不了），而用户选的这个地址读得了：这次运行直接用它
-        if let idx = records.firstIndex(where: { $0.id == targetID }),
-           records[idx].bookmarkNeedsReauth,
-           Self.isDirectoryReadable(at: url, hasSecurityScope: access.isActive)
-        {
-            if access.isActive {
-                scopes[targetID] = access
-            }
-            records[idx] = Self.record(id: targetID, name: records[idx].name, usableAt: url)
-        }
         return targetID
     }
 
     /// 从表里取下一个工作区：忘掉书签，结束访问，原件不动。调用方随后换列表、重新扫描。
     func unmount(_ id: UUID) {
-        saved.removeAll { $0.id == id }
+        remove(id)
         persist()
-        // 整张表重新解析：占着的作用域全部放掉重来，这一个没有书签了，不会再占上
-        reload()
+    }
+
+    /// 一行的三样东西一起取下。
+    private func remove(_ id: UUID) {
+        saved.removeAll { $0.id == id }
+        records.removeAll { $0.id == id }
+        scopes[id] = nil
     }
 
     // MARK: - 辅助
@@ -189,7 +202,7 @@ final class ExternalFolderMounts {
     }
 
     /// 用户选的文件夹在列表里叫什么，取法在 `MarkdownCore.ExternalFolderNaming`。只在挂上、重新选的时候取（`mount`），
-    /// 重新解析（`reload`）用存下来的名字。
+    /// 启动时解析（`openSaved`）用存下来的名字。
     private func displayName(for url: URL) -> String {
         ExternalFolderNaming.displayName(
             localizedName: (try? url.resourceValues(forKeys: [.localizedNameKey]))?.localizedName,

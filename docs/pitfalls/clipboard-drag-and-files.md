@@ -63,6 +63,8 @@
   `UIDocument` 让出文件时要回主线程，两边互相等，永远卡住（iOS 27.3 模拟器，单元测试里模拟「文件」App 改名时踩到）。放到后台线程做。
 - 在 `@concurrent` 函数或 `Task.detached` 里同步协调，等的时候一直占着协作线程，线程数和处理器核数差不多。文件被占着不放时，几十个这样的操作
   会让全部后台任务停下（iOS 27.3 模拟器上，`testManyStuckOperationsDoNotStopTheRest` 换回同步写法以后连测试自己都不再往下走）。用 `FileCoordination`（ADR-007「文件协调」）。
+- 书签先按地址解析，地址上没有东西了才去找改了名、挪了位置的原件（iOS 27.3 模拟器）。挂着的文件夹在外面改了名、旧地址上又有了同名的新文件夹，
+  原来的书签解析出来的是新来的那个，认不出是换了一个。
 - `super.presentedItemDidMove(to:)` 返回时 `fileURL` 已换成新地址。R6 不再跟随外部移动，必须在 `super.presentedItemDidMove(to:)` 之前同步永久锁写（仅大小写/NFC与已确认云端工作区的对应占位符除外），随后经100ms核对断开。
 - iOS 27.3模拟器上，应用内改名后马上打开、再经另一协调器移动，两个操作共用中间地址。按近期操作地址放行回调会把输入存到外部终点，内容指纹一样也挡不住。用`testR6AuditRegistryGraceMustNotLetOldDraftWriteAtExternalDestination`读回终点核对。冲突副本和版本替换另有写入入口，不能只靠`UIDocument.writeContents`。
 - 删除确认期间换入同名稿，扫描前后的路径集合会完全一样（`testR6AuditPermanentConfirmationCannotDeleteNewOccupant`）。核对原件身份时还要考虑本会话关稿保存换了文件标识，见`testDeleteAllowsSaveByTheSameSessionOnClose`。

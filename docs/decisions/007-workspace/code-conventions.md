@@ -14,11 +14,13 @@
 
 ## 外部文件夹的挂载表
 
-- `ExternalFolderMounts`私有地持有三份记录（存下来的书签、解析出的工作区记录、占着的安全作用域），入口只有`reload()`、`mount(…)`、`unmount(_:)`和交出一次访问的`beginAccess(to:)`。它不知道工作区列表和文件索引。`WorkspaceStore`里别处要影响它就加方法，不放开记录。
+- `ExternalFolderMounts`私有地持有三份记录（存下来的书签、解析出的工作区记录、占着的安全作用域），入口只有启动时调一次的`openSaved()`、`mount(…)`、`unmount(_:)`和交出一次访问的`beginAccess(to:)`。它不知道工作区列表和文件索引。`WorkspaceStore`里别处要影响它就加方法，不放开记录。
 - 安全作用域靠凭据配对：要长期占着一个地址就存`SecurityScopedFileAccess`，建的时候开始访问、释放的时候结束，不自己调开始和结束。系统调用经`SecurityScopeSystem`注入，正式用`.live`，测试用记账的`App/Tests/FolderAccessLedger.swift`。
-- 给挂载加分支，先在`ExternalFolderMountTests`里加用例，断言带上`ledger.activeFolders`和`ledger.violations`。
+- **挂载、重新授权、卸载只动目标那一行。** 别的文件夹里可能正开着文稿，它们的访问不能停下又重新开始，书签这时失效也不碰（下次启动才变成等重新授权）。目标行的地址没变就接着用原来那次访问；变了就先开始新的，再放掉旧的。
+- 认「是不是已经挂着」先比记着的地址，对不上再解析各行的书签（只解析，不开始访问）：文件夹在外面改了名，再选一次接回原来那一行，ID不变。
+- 给挂载加分支，先在`ExternalFolderMountTests`里加用例，断言带上`ledger.activeFolders`和`ledger.violations`；停下又重新开始光看`activeFolders`看不出来，用`startCount`、`interruptionCount`。新的操作加进`testRandomMountSequences`的模型（`MDMDE_MOUNT_SEED`重放，`MDMDE_MOUNT_SEQUENCES`调组数）。
 - 挂载表里每一行都要有存下来的书签（见[open-and-workspaces.md](open-and-workspaces.md)）。
-- **未验证**：`reload()`在主线程逐个解析书签，外部文件夹多或在慢提供器上时挂载那一下会不会卡；每次重新解析都把所有外部文件夹的访问放掉再开，中间有一小段没占着（将被G3取代）。
+- **未验证**：启动时和新挂一个文件夹时在主线程逐个解析书签，外部文件夹多或在慢提供器上时会不会卡。
 
 ## 文件协调
 

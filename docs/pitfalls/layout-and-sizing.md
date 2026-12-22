@@ -2,9 +2,11 @@
 
 [返回目录](../pitfalls.md)
 
-- 测固定宽度下的正文边距时，把编辑器放进指定大小的子控制器。只设测试窗口的 `frame`、用编辑器容器做根控制器，
-  iOS 27.3 模拟器 iPhone 18 Pro Max 上 956pt 宽的居中用例读到左边距 78pt，换成子控制器后与 iPad 一致为 128pt
-  （`testContentSizeSurvivesSidebarLeadingAndResizeUpdates`）。
+- iPhone 上尺寸恰好等于屏幕转 90 度的窗口（18 Pro Max 的 956×440、13 mini 的 812×375），一有根控制器就被系统改回场景大小；
+  差 1pt 就不改，iPad 上不改（iOS 27.3 模拟器）。写死横屏尺寸的用例碰上同尺寸的机器，正文一直按竖屏宽度排版，要么断言失败，要么空过。
+  测固定宽度时不改窗口的 `frame`，把容器放进固定大小的子视图，换宽后先断言正文的实际宽度（`EditorInteractionTests` 的 `FixedSizeHost`）。
+- 测转屏换容器时，每次新建一个容器来认领编辑器，再拆掉旧的。旧容器再认领一次排不到最新，编辑器会留在已经移出窗口的容器里，
+  后面的断言都是空过（`EditorContainerController.claim(_:)`）。
 
 - iOS 27.1 起 `UIView` 的默认布局边距是 0（27.2 发布说明；iOS 27.3 模拟器复测仍如此）。视图控制器的根视图仍有系统给的最小边距，
   子视图要沿用就设 `preservesSuperviewLayoutMargins = true`。

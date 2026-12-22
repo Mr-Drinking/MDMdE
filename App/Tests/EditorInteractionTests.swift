@@ -149,30 +149,26 @@ final class EditorInteractionTests: XCTestCase {
         let longText = "# 横竖屏切换回归测试\n\n"
             + String(repeating: "这是一段用来验证 TextKit 2 在横竖屏切换与换容器后仍能维持完整滚动高度的示例正文。\n\n", count: 80)
             + "文档结束。\n"
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 812, height: 375)
-        let c1 = EditorContainerController()
-        window.rootViewController = c1
-        window.makeKeyAndVisible()
+        let host = try FixedSizeHost()
+        var container = EditorContainerController()
+        host.place(container, width: 812, height: 375)
 
         let editor = EditorViewController(preferences: EditorPreferences())
-        let c2 = EditorContainerController()
         defer {
-            c2.releaseClaim()
-            c1.releaseClaim()
+            container.releaseClaim()
             editor.teardown()
-            window.isHidden = true
+            host.window.isHidden = true
         }
 
         editor.loadDocumentText(longText, restoreCaret: 0, restoreScrollY: nil)
-        c1.claim(editor)
+        container.claim(editor)
         editor.updateChromeInsets(top: 58, bottom: 41, leading: 44, trailing: 44)
-        c1.view.layoutIfNeeded()
+        container.view.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
 
-        func assertHealthyHeight(_ label: String) throws {
+        func assertHealthyHeight(_ label: String, width: CGFloat) throws {
             let tv = editor.textView
+            XCTAssertEqual(tv.bounds.width, width, accuracy: 0.5, "\(label): 正文没有按这个宽度排版，后面的断言都是空过")
             let tlm = try XCTUnwrap(tv.textLayoutManager)
             let cm = try XCTUnwrap(tlm.textContentManager)
             let prevLoc = try XCTUnwrap(cm.location(cm.documentRange.endLocation, offsetBy: -1))
@@ -181,43 +177,41 @@ final class EditorInteractionTests: XCTestCase {
             XCTAssertGreaterThan(lastFragment.layoutFragmentFrame.minY, 1500, "\(label): 末段排版坐标归零 \(lastFragment.layoutFragmentFrame)")
         }
 
-        try assertHealthyHeight("横屏初始")
+        /// 照 SwiftUI 转屏换容器的次序：新容器先认领、先传新边距，再切到新尺寸，最后拆掉旧容器。
+        /// 旧容器不能留着再认领一次：它排在新容器后面，编辑器不会回来。
+        func rotate(toWidth width: CGFloat, height: CGFloat, top: CGFloat, bottom: CGFloat, sides: CGFloat) {
+            let old = container
+            let new = EditorContainerController()
+            container = new
+            UIView.animate(withDuration: 0.1) {
+                new.claim(editor)
+                editor.updateChromeInsets(top: top, bottom: bottom, leading: sides, trailing: sides)
+                host.place(new, width: width, height: height)
+                new.view.setNeedsLayout()
+                new.view.layoutIfNeeded()
+            }
+            host.dismantle(old)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        }
 
-        // 稍微滚离顶部，再模拟 SwiftUI 转屏换容器：先传竖屏新边距，再把容器切到竖屏尺寸
+        try assertHealthyHeight("横屏初始", width: 812)
+
+        // 稍微滚离顶部再转屏
         editor.textView.setContentOffset(CGPoint(x: 0, y: 7), animated: false)
         editor.textView.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 
-        UIView.animate(withDuration: 0.1) {
-            c2.claim(editor)
-            editor.updateChromeInsets(top: 106, bottom: 114, leading: 0, trailing: 0)
-            window.rootViewController = c2
-            window.frame = CGRect(x: 0, y: 0, width: 375, height: 812)
-            c2.view.frame = CGRect(x: 0, y: 0, width: 375, height: 812)
-            c2.view.setNeedsLayout()
-            c2.view.layoutIfNeeded()
-        }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-
-        try assertHealthyHeight("横屏转竖屏")
+        rotate(toWidth: 375, height: 812, top: 106, bottom: 114, sides: 0)
+        try assertHealthyHeight("横屏转竖屏", width: 375)
         XCTAssertEqual(editor.textView.contentInset.top, 106, accuracy: 0.5)
         XCTAssertEqual(editor.textView.textContainerInset.left, 16, accuracy: 0.5)
         XCTAssertEqual(editor.textView.textContainerInset.bottom, 142, accuracy: 0.5)
 
-        // 再从竖屏转回横屏（同样在 bounds 改前先传入新边距）
-        UIView.animate(withDuration: 0.1) {
-            c1.claim(editor)
-            editor.updateChromeInsets(top: 58, bottom: 41, leading: 44, trailing: 44)
-            window.rootViewController = c1
-            window.frame = CGRect(x: 0, y: 0, width: 812, height: 375)
-            c1.view.frame = CGRect(x: 0, y: 0, width: 812, height: 375)
-            c1.view.setNeedsLayout()
-            c1.view.layoutIfNeeded()
-        }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-
-        try assertHealthyHeight("竖屏转回横屏")
+        rotate(toWidth: 812, height: 375, top: 58, bottom: 41, sides: 44)
+        try assertHealthyHeight("竖屏转回横屏", width: 812)
         XCTAssertEqual(editor.textView.contentInset.top, 58, accuracy: 0.5)
+        XCTAssertEqual(editor.textView.textContainerInset.left, 60, accuracy: 0.5)
+        XCTAssertEqual(editor.textView.textContainerInset.bottom, 140, accuracy: 0.5)
     }
 
     func testGutterAndTextAlignOnFirstLayoutAfterSidebarAndPreferenceChanges() throws {
@@ -260,18 +254,15 @@ final class EditorInteractionTests: XCTestCase {
     private func checkPreloadedLongDocument(restoreScrollY: CGFloat?) throws {
         let samples = try XCTUnwrap(Bundle.main.url(forResource: "samples", withExtension: nil))
         let text = try String(contentsOf: samples.appending(path: "long-100k.md"), encoding: .utf8)
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 956, height: 440)
+        let host = try FixedSizeHost()
         let container = EditorContainerController()
-        window.rootViewController = container
-        window.makeKeyAndVisible()
+        host.place(container, width: 956, height: 440)
 
         let editor = EditorViewController(preferences: EditorPreferences())
         defer {
             container.releaseClaim()
             editor.teardown()
-            window.isHidden = true
+            host.window.isHidden = true
         }
         editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: restoreScrollY)
         container.claim(editor)
@@ -281,46 +272,37 @@ final class EditorInteractionTests: XCTestCase {
         let tv = editor.textView
         let tlm = try XCTUnwrap(tv.textLayoutManager)
         let cm = try XCTUnwrap(tlm.textContentManager)
-        func assertNotCollapsed(_ stage: String) throws {
+        func assertNotCollapsed(_ stage: String, width: CGFloat) throws {
+            XCTAssertEqual(tv.bounds.width, width, accuracy: 0.5, "\(stage)：正文没有按这个宽度排版，后面的断言都是空过")
             let last = try XCTUnwrap(cm.location(cm.documentRange.endLocation, offsetBy: -1))
             let fragment = try XCTUnwrap(tlm.textLayoutFragment(for: last))
             XCTAssertGreaterThan(tv.contentSize.height, 20000, stage)
             XCTAssertGreaterThan(fragment.layoutFragmentFrame.minY, 10000, stage)
         }
-        try assertNotCollapsed("载入后")
+        try assertNotCollapsed("载入后", width: 956)
         if let restoreScrollY {
             XCTAssertEqual(editor.currentScrollDistanceFromTop, restoreScrollY, accuracy: 1)
         }
 
-        window.frame = CGRect(x: 0, y: 0, width: 440, height: 956)
-        container.view.frame = window.bounds
+        host.place(container, width: 440, height: 956)
         container.view.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        try assertNotCollapsed("转竖屏后")
+        try assertNotCollapsed("转竖屏后", width: 440)
     }
 
     func testContentSizeSurvivesSidebarLeadingAndResizeUpdates() throws {
         let longText = "# 边栏与宽度连续变化回归测试\n\n"
             + String(repeating: "在横屏打开边栏、收起边栏并切换到竖屏的连续布局变化中，内容高度不应崩塌。\n\n", count: 80)
             + "文档结束。\n"
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 956, height: 440)
-        // 系统会把根控制器调回场景大小。用子控制器固定测试区域，逐次模拟真实的布局尺寸。
-        let host = UIViewController()
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        let host = try FixedSizeHost()
         let container = EditorContainerController()
-        host.addChild(container)
-        host.view.addSubview(container.view)
-        container.view.frame = CGRect(x: 0, y: 0, width: 956, height: 440)
-        container.didMove(toParent: host)
+        host.place(container, width: 956, height: 440)
 
         let editor = EditorViewController(preferences: EditorPreferences())
         defer {
             container.releaseClaim()
             editor.teardown()
-            window.isHidden = true
+            host.window.isHidden = true
         }
 
         // 横屏先打开边栏。两侧都是 62pt 时正文会居中，收起边栏再转屏就测不到左右边距的变化。
@@ -331,6 +313,7 @@ final class EditorInteractionTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
 
         let tv = editor.textView
+        XCTAssertEqual(tv.bounds.width, 956, accuracy: 0.5, "正文没有按横屏宽度排版，后面的断言都是空过")
         XCTAssertEqual(tv.textContainerInset.left, 128, accuracy: 0.5)
         editor.updateChromeInsets(top: 58, bottom: 41, leading: 320, trailing: 62)
         container.view.layoutIfNeeded()
@@ -342,11 +325,11 @@ final class EditorInteractionTests: XCTestCase {
         let beforeResize = tv.textContainerInset
         editor.updateChromeInsets(top: 106, bottom: 114, leading: 0, trailing: 0)
         XCTAssertEqual(tv.textContainerInset, beforeResize, "换宽前不能提前改正文边距")
-        window.frame = CGRect(x: 0, y: 0, width: 440, height: 956)
-        container.view.frame = CGRect(x: 0, y: 0, width: 440, height: 956)
+        host.place(container, width: 440, height: 956)
         container.view.setNeedsLayout()
         container.view.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        XCTAssertEqual(tv.bounds.width, 440, accuracy: 0.5, "正文没有按竖屏宽度排版，后面的断言都是空过")
 
         let tlm = try XCTUnwrap(tv.textLayoutManager)
         let cm = try XCTUnwrap(tlm.textContentManager)
@@ -833,6 +816,41 @@ final class EditorInteractionTests: XCTestCase {
         }
         XCTAssertTrue(CGImageDestinationFinalize(dest))
         return data as Data
+    }
+}
+
+/// 大小由测试说了算的容器区域，模拟转屏、开关边栏时的布局尺寸。
+/// 不改窗口的 `frame`：iPhone 上尺寸恰好等于屏幕转 90 度的窗口会被系统改回场景大小（docs/pitfalls/layout-and-sizing.md），
+/// 写死的横屏尺寸碰上同尺寸的机器，要么断言失败，要么一直在竖屏宽度下空过。
+@MainActor
+private final class FixedSizeHost {
+    let window: UIWindow
+    private let root = UIViewController()
+
+    init() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        window = UIWindow(windowScene: scene)
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+    }
+
+    /// 放上容器，或者给已经放上的容器改大小。
+    func place(_ container: EditorContainerController, width: CGFloat, height: CGFloat) {
+        if container.parent !== root {
+            root.addChild(container)
+            container.view.autoresizingMask = []
+            root.view.addSubview(container.view)
+            container.didMove(toParent: root)
+        }
+        container.view.frame = CGRect(x: 0, y: 0, width: width, height: height)
+    }
+
+    /// 拆掉容器并放弃认领，同 SwiftUI 拆旧视图树（`EditorHostView.dismantleUIViewController`）。
+    func dismantle(_ container: EditorContainerController) {
+        container.willMove(toParent: nil)
+        container.view.removeFromSuperview()
+        container.removeFromParent()
+        container.releaseClaim()
     }
 }
 

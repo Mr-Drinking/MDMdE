@@ -72,7 +72,7 @@ const SUPPLIED_DIR = fileURLToPath(new URL('third-party-licenses/', import.meta.
 // SPDX 没有单独的标识，记作 LPPL-1.3c。只用于下面 FONTS 里的字形：npm 包声明成这两种照样构建失败。
 export const ALLOWED_FONT_LICENSES = ['OFL-1.1', 'LPPL-1.3c'];
 
-// 随产物分发的字体字形。MathJax 的 npm 元数据写 Apache-2.0，那只管它的 JavaScript，转换来的字形另按原字体的许可证（docs/decisions/009-license.md）。
+// 随产物分发的字体字形。MathJax 的 npm 元数据写 Apache-2.0，那只管它的 JavaScript，转换来的字形另按原字体的许可证（docs/decisions/009-license/dependencies.md）。
 // 文本放在 scripts/third-party-licenses/fonts/<键>/，按这里列的顺序写进声明；source 说明全文从哪里来。
 const FONTS = {
   'new-computer-modern': {

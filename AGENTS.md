@@ -68,7 +68,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
    （GFL，法律上就是 LPPL 1.3c，声明里记作 `LPPL-1.3c`；只限字体）。双许可的依赖选其中一项，在 ADR-009 写明选了哪项。
    `libgit2` 通过 `LINKING-EXCEPTION.md` 接入；它内含的 xdiff（`LGPL-2.1-or-later`）是唯一的 LGPL 例外，条件见 ADR-009。
    除此以外不引入第三方 GPL、LGPL、EPL 或仅 GPLv2 的代码（不把 bash、git 本体、GNU 工具或第三方 LGPL 库链接进 App）。
-   每引入或升级一个依赖，在 ADR-009（`docs/decisions/009-license.md`）记一笔，并重新生成第三方声明 `THIRD-PARTY-NOTICES.md`（构建脚本会检查有没有漏）。
+   每引入或升级一个依赖，在 ADR-009（`docs/decisions/009-license/dependencies.md`）记一笔，并重新生成第三方声明 `THIRD-PARTY-NOTICES.md`（构建脚本会检查有没有漏）。
    App Store 上架只许官方 App；贡献者按 `CONTRIBUTING.md` 的贡献者条款（第 1.1 版）额外授权维护者，第三方代码不在其内。
    名称、App 图标及其他品牌素材不随 GPL 授权（`TRADEMARKS.md`），不要当成 GPL 代码处理；公开仓库默认不附带图标以保证可自由构建，正式品牌素材与源码隔离。
    正式工程的源文件头按 GPLv3 第 7 条加注 SPDX 标识（`GPL-3.0-only`）及指向 `LINKING-EXCEPTION.md`、`TRADEMARKS.md` 的说明。

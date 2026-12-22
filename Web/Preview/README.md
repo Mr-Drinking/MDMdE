@@ -1,6 +1,6 @@
 # 斟酌的预览前端
 
-App和DeviceBench都直接打包本目录下的`dist/`。构建App不需要安装Node.js。渲染规则见[ADR-003](../../docs/decisions/003-preview-pipeline.md)，依赖与许可见[ADR-009](../../docs/decisions/009-license.md)。
+App和DeviceBench都直接打包本目录下的`dist/`。构建App不需要安装Node.js。渲染规则见[ADR-003](../../docs/decisions/003-preview-pipeline.md)，依赖与许可见[ADR-009](../../docs/decisions/009-license/dependencies.md)。
 
 ## 构建与验证
 

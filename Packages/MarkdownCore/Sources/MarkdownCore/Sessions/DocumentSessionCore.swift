@@ -1326,7 +1326,7 @@ open class DocumentSessionCore {
     /// 别处一律问 `hasUnsavedChanges`，免得文稿还没打开就被当成有改动（修复重构计划 1B）。
     private var hasPendingChanges: Bool {
         recoveredChanges || (isFrozen && frozenHadUnsavedChanges) || backing.lastSavedContents.text.hasUnsavedChanges(
-            in: latestTextSnapshot(), documentIsDirty: backing.hasUnsavedChanges || backing.hasEditDeferredByPause
+            in: latestTextSnapshot(), documentIsDirty: backing.hasUnsavedChanges
         )
     }
 

@@ -66,10 +66,6 @@ private nonisolated final class DocumentWriteState: Sendable {
         state.withLock { $0.blocked || $0.permanentlyLocked || $0.eventSequence != $0.confirmedEvent }
     }
 
-    var isBlockedOnlyByPause: Bool {
-        state.withLock { !$0.blocked && !$0.permanentlyLocked && $0.eventSequence != $0.confirmedEvent }
-    }
-
     func permitsConflictWrite(event: UInt64) -> Bool {
         // 冲突期间普通写盘本来就被禁用，仍须核对云端身份和呈现者序号。
         permitsCloudWrite && state.withLock { !$0.permanentlyLocked && $0.eventSequence == event && $0.confirmedEvent == event }
@@ -326,18 +322,11 @@ final class MarkdownDocument: UIDocument {
         }
     }
 
-    /// 确认临时暂停结束（原子写重建、iCloud 占位符、仅大小写/NFC 改名），恢复写盘并补记暂停期间的改动。
+    /// 确认临时暂停结束（原子写重建、iCloud 占位符、仅大小写/NFC 改名），恢复写盘。暂停期间的改动由会话按正文比对补记。
     /// 若已进入永久锁写（真实外部移动或已断开），绝不解锁。
     func confirmTemporaryPause(_ sequence: UInt64) {
         writeState.confirmEvent(sequence)
-        if hasEditDeferredByPause, !isWriteBlocked {
-            hasEditDeferredByPause = false
-            updateChangeCount(.done)
-        }
     }
-
-    /// 临时暂停核对期间有过改动。这时不能交给 UIDocument 记改动（它会去存），核对确认原件还在以后才补记。
-    private(set) var hasEditDeferredByPause = false
 
     nonisolated override func accommodatePresentedItemDeletion(completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
         // 删除回调保留 fileURL == 原址：这里只暂停写盘等 100ms 核对，避免原子写入误触发永久断开。
@@ -368,12 +357,10 @@ final class MarkdownDocument: UIDocument {
         onEditingDisabledChanged?(false)
     }
 
-    /// 标记文稿已被用户修改，让 UIDocument 按系统节奏自动合并保存。
+    /// 标记文稿已被用户修改，让 UIDocument 按系统节奏自动合并保存。写盘锁着的时候不能记（它会去存），
+    /// 解开的时候由会话按正文比对补记，这里不另外记账。
     func noteUserEdit() {
-        guard !isWriteBlocked else {
-            if writeState.isBlockedOnlyByPause { hasEditDeferredByPause = true }
-            return
-        }
+        guard !isWriteBlocked else { return }
         updateChangeCount(.done)
     }
 

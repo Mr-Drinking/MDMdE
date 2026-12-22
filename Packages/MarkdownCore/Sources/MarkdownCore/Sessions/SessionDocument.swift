@@ -58,7 +58,6 @@ public protocol SessionDocument: SessionFileEvents {
     /// 协调队列已收到真实外部移动或已与原件断开，写盘被永久锁住（即使主线程通知尚未到达）。
     var isWriteLockedPermanently: Bool { get }
     var permitsAccountWrite: Bool { get }
-    var hasEditDeferredByPause: Bool { get }
     var hasUnsavedChanges: Bool { get }
     var isEditingDisabled: Bool { get }
     var isOriginalClosed: Bool { get }

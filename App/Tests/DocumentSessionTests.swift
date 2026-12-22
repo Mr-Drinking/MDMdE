@@ -47,6 +47,25 @@ final class DocumentSessionTests: XCTestCase {
         _ = await session.closeDocument()
     }
 
+    /// 系统登记删除到主线程收到之间打了字，核对的100毫秒里进了冲突：「保留我的版本」写成以后要走得出冲突、关得掉。
+    func testKeepingLocalLeavesTheConflictAfterTypingDuringAPause() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        // 和`accommodatePresentedItemDeletion`一样：先在协调队列上编号，主线程稍后才收到
+        let sequence = session.document.issuePresentedEvent()
+        session.applyExternalBatchReplacement("本机的字")
+        session.document.deliverPresentedDeletion(sequence: sequence)
+        try replaceDiskText("另一台设备的版本\n", at: url)
+        session.hasExternalConflict = true
+        try await waitUntil { !session.isCheckingExternalRemoval }
+        await session.resolveConflictByKeepingLocal()
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "本机的字\n")
+        XCTAssertFalse(session.hasExternalConflict, "本机版本已经写进原件，还停在冲突里")
+        let closed = await session.closeDocument()
+        XCTAssertTrue(closed)
+    }
+
     func testConvertingToUTF8DoesNotReloadTheNormalizedSave() async throws {
         let (directory, url) = try makeDocument()
         defer { try? FileManager.default.removeItem(at: directory) }

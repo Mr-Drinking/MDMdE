@@ -40,7 +40,6 @@ final class MemoryDocument: SessionDocument {
     private var edits = 0
     private var savedEdits = 0
     var hasUnsavedChanges: Bool { edits != savedEdits }
-    var hasEditDeferredByPause = false
     var isWriteBlocked: Bool {
         get { permanent || blocked || latestPresentedEvent != confirmed }
         set { blocked = newValue }
@@ -87,15 +86,10 @@ final class MemoryDocument: SessionDocument {
     func confirmTemporaryPause(_ sequence: UInt64) {
         guard !permanent else { return }
         if sequence == latestPresentedEvent { confirmed = sequence }
-        if hasEditDeferredByPause && !isWriteBlocked {
-            hasEditDeferredByPause = false
-            noteUserEdit()
-        }
     }
 
     func noteUserEdit() {
         if !isWriteBlocked { edits += 1 }
-        else if !permanent && !blocked { hasEditDeferredByPause = true }
     }
 
     func lockWritesPermanently() { permanent = true }

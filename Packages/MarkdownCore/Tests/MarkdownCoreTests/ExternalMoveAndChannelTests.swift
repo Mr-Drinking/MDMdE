@@ -536,18 +536,49 @@ extension ExternalMoveAndChannelTests {
         w.files.deliveryDelays = [[30]]
         try w.files.deleteExternally(at: url)
         doc.userEdited("回调送达前的字") {}
-        XCTAssertTrue(doc.backing.hasEditDeferredByPause)
+        XCTAssertFalse(doc.backing.hasUnsavedChanges, "暂停时不交给系统文稿")
+        XCTAssertTrue(doc.hasUnsavedChanges)
         await w.clock.advance(by: 35)
         w.files.install("原文\n", at: url)
         await w.clock.advance(by: 120)
         await doc.checkExternalModification(force: true)
         XCTAssertFalse(doc.backing.isWriteBlocked)
-        XCTAssertFalse(doc.backing.hasEditDeferredByPause)
+        XCTAssertTrue(doc.backing.hasUnsavedChanges, "核对完由会话补记")
         let saved = await doc.flushSaveIfNeeded()
         XCTAssertTrue(saved)
         XCTAssertFalse(doc.hasUnsavedChanges)
         XCTAssertEqual(w.files.originalAttempts, 1)
         XCTAssertEqual(w.files.text(at: url), "回调送达前的字\n")
+    }
+
+    /// 系统登记了删除、主线程还没收到时打了字，核对的 100 毫秒里又进了冲突：「保留我的版本」写成以后要能走出冲突、能关。
+    func testKeepingLocalAfterTypingDuringAPauseLeavesTheConflict() async throws {
+        let w = World()
+        let doc = try await w.open("暂停中冲突")
+        let url = doc.fileURL
+        w.files.deliveryDelays = [[30]]
+        try w.files.deleteExternally(at: url)
+        doc.userEdited("本机的字") {}
+        await w.clock.advance(by: 35)
+        w.files.install("另一台设备的版本\n", at: url)
+        doc.hasExternalConflict = true
+        await w.clock.advance(by: 120)
+        XCTAssertFalse(doc.isCheckingExternalRemoval)
+        XCTAssertTrue(doc.hasUnsavedChanges)
+        await doc.resolveConflictInQueue {
+            // 和 App 的 `keepLocal` 一样：读一次磁盘，记下修改时间，再按读到的那一版写
+            guard let disk = await doc.coordinatedReadDataWithModDate() else { return XCTFail("读不出原件") }
+            doc.noteKnownDiskModificationDate(disk.modDate)
+            let result = await doc.saveLocalConflictVersion(overwriting: SessionBackup.digest(disk.data))
+            XCTAssertEqual(result, .saved)
+            doc.refreshRemainingConflictStateAfterResolution()
+        }
+        XCTAssertFalse(doc.hasExternalConflict)
+        XCTAssertFalse(doc.hasUnsavedChanges)
+        XCTAssertEqual(w.files.originalAttempts, 1, "写一次就够")
+        XCTAssertEqual(w.files.text(at: url), "本机的字\n")
+        let closed = await doc.closeDocument()
+        XCTAssertTrue(closed)
     }
 
     func testR6AuditUnrelatedDeleteDoesNotSkipRescan() async throws {

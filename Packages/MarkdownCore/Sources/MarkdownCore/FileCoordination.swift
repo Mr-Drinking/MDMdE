@@ -7,7 +7,8 @@
 //   · 等待访问的时候不占任何线程，拿到访问以后在专用队列上执行；
 //   · 还没开始执行就能取消，马上返回；已经开始的执行完，照实返回结果；
 //   · 不管系统怎么回调，操作最多执行一次，调用方只收到一次结果。
-// 只有同步写法的系统调用（`setUbiquitous`、`trashItem`、扫目录）用 `offPool` 挪到另一条专用队列上。
+// 只有同步写法的系统调用（`setUbiquitous`、`trashItem`、扫目录）用 `offPool` 挪到另一条专用队列上，
+// 其中会改磁盘的用 `offPoolUnlessCancelled`：还没开始就取消了便不做。
 
 #if canImport(Darwin)
 import Foundation
@@ -113,6 +114,22 @@ public enum FileCoordination {
         return try result.get()
     }
 
+    /// 同上，给会改磁盘的：还没开始就取消了，马上抛 `CancellationError`，以后也不做。已经开始的取消不了，做完照实返回结果。
+    public static func offPoolUnlessCancelled<Value: Sendable>(
+        isolation: isolated (any Actor)? = #isolation,
+        _ work: @escaping @Sendable () throws -> Value
+    ) async throws -> Value {
+        let request = Request<Value>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard request.begin(continuation) else { return }
+                blockingQueue.addOperation { request.perform(work) }
+            }
+        } onCancel: {
+            request.cancel()
+        }
+    }
+
     /// 等已经排进队列的登记都做完，只给测试用。
     static func settleForTesting() async {
         await withCheckedContinuation { continuation in
@@ -132,7 +149,7 @@ public enum FileCoordination {
     }
 }
 
-/// 一次协调的状态。取消、系统的回调和登记分别在不同的线程上来，先到的算数。
+/// 一次协调、一次系统调用的状态。取消、系统的回调和登记分别在不同的线程上来，先到的算数。
 @available(macOS 15, iOS 18, *)
 private final class Request<Value: Sendable>: @unchecked Sendable {
     private enum Phase { case waiting, running, finished }
@@ -145,9 +162,10 @@ private final class Request<Value: Sendable>: @unchecked Sendable {
 
     private let state = Mutex(State())
     /// `NSFileCoordinator` 没有标成 Sendable。它的 `cancel()` 按文档可以在任何线程上调，其余只在登记和回调里用。
+    /// 系统自己协调的调用（`offPoolUnlessCancelled`）用不到它。
     private let coordinator: NSFileCoordinator
 
-    init(coordinator: NSFileCoordinator) { self.coordinator = coordinator }
+    init(coordinator: NSFileCoordinator = NSFileCoordinator()) { self.coordinator = coordinator }
 
     /// 返回 false 是调用之前就取消了，已经按取消回复。
     func begin(_ continuation: CheckedContinuation<Value, any Error>) -> Bool {
@@ -178,6 +196,11 @@ private final class Request<Value: Sendable>: @unchecked Sendable {
         }
         // 取消落在上面的检查之后、系统登记之前时，那一次 `cancel()` 没有东西可取消，这里补一次
         if state.withLock({ $0.isCancelled }) { coordinator.cancel() }
+    }
+
+    func perform(_ work: () throws -> Value) {
+        guard claim() else { return }
+        finish(Result { try work() })
     }
 
     func cancel() {

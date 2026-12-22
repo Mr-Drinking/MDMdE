@@ -831,3 +831,51 @@ extension SharedAppStoreCloudStateTests {
         XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder, "显示中的询问应能回答")
     }
 }
+
+// MARK: - 新建「斟酌笔记」停在文件协调上
+
+extension SharedAppStoreCloudStateTests {
+    /// iCloud 一直不回应，新建停着：照样关得掉 iCloud 云盘，关了以后那次新建作废。
+    func testStuckFolderCreationDoesNotBlockTurningDriveOff() async throws {
+        let env = try makeEnv()
+        try write("# 已有\n", to: "已有.md", in: env.iCloudDocs)
+        let device = makeDriveOffDevice(env: env)
+        try await connect(device) { device.shared.enableICloudDrive() }
+        let id = try XCTUnwrap(device.shared.defaultFolderQuestionID)
+        let lock = try await holdCopyDirectory(env.iCloudDocs)
+        let creation = try XCTUnwrap(device.shared.answerICloudDefaultFolderQuestion(.createFolder, id: id))
+        try await Task.sleep(for: .milliseconds(100))
+        let start = ContinuousClock.now
+        let error = await device.shared.disableICloudDrive()
+        XCTAssertLessThan(start.duration(to: .now), .seconds(2), "等了那次新建")
+        XCTAssertNil(error)
+        XCTAssertFalse(device.iCloudSync.isUserEnabled)
+        lock.signal()
+        let creationError = await creation.value
+        XCTAssertNil(creationError, "用户自己关掉的，不用再说新建失败")
+        XCTAssertFalse(defaultFolderExists(in: env))
+        XCTAssertEqual(try topLevelNames(in: env), ["已有.md"])
+    }
+
+    /// 新建停着的时候换了账号：新账号的容器照样接上，那次新建不落到任何一个容器里。
+    func testStuckFolderCreationDoesNotBlockTheNextAccount() async throws {
+        let a = try makeEnv(), b = try makeEnv()
+        try write("# 新容器\n", to: "新容器.md", in: b.iCloudDocs)
+        a.defaults.set(false, forKey: ICloudSyncService.userEnabledDefaultsKey)
+        let container = ContainerBox(a.iCloudDocs.deletingLastPathComponent()), token = TokenBox(Data("account-A".utf8))
+        let device = makeDriveDevice(env: a, container: container, initialState: .disabledByUser, token: token)
+        try await connect(device) { device.shared.enableICloudDrive() }
+        let id = try XCTUnwrap(device.shared.defaultFolderQuestionID)
+        let lock = try await holdCopyDirectory(a.iCloudDocs)
+        let creation = try XCTUnwrap(device.shared.answerICloudDefaultFolderQuestion(.createFolder, id: id))
+        try await Task.sleep(for: .milliseconds(100))
+        container.value = b.iCloudDocs.deletingLastPathComponent()
+        token.value = Data("account-B".utf8)
+        device.iCloudSync.recheckIdentity()
+        try await waitUntilOrFail { device.store.isFile("iCloud:新容器.md") }
+        lock.signal()
+        _ = await creation.value
+        XCTAssertFalse(defaultFolderExists(in: a))
+        XCTAssertFalse(defaultFolderExists(in: b))
+    }
+}

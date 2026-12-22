@@ -127,7 +127,7 @@ extension WorkspaceStore {
         if isICloudDestination(destination) {
             let resolved = try cloudPermit ?? iCloudImportPermit()
             guard resolved.isCurrent, canUseICloudImportGeneration(resolved.generation) else {
-                throw FileImportIssue.destinationChanged
+                throw FileImportIssue.iCloudUnavailable
             }
             permit = resolved
         } else {
@@ -147,7 +147,7 @@ extension WorkspaceStore {
             permit?.isCurrent != false
         }
         let created = CreatedItem(at: targetURL)
-        guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+        guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
         await rescan(touching: touched)
         let path: String
         switch destination {
@@ -179,7 +179,7 @@ extension WorkspaceStore {
         if isICloud && isICloudFrozen { throw ICloudDriveDisabledError.file }
         let permit = isICloud ? try (cloudPermit ?? iCloudImportPermit()) : nil
         if let permit, !permit.isCurrent || !canUseICloudImportGeneration(permit.generation) {
-            throw FileImportIssue.destinationChanged
+            throw FileImportIssue.iCloudUnavailable
         }
 
         // 支持直接建在本地或 iCloud 根目录的单段平铺散文件（如 `草稿.md`、`iCloud:草稿.md`）
@@ -195,7 +195,7 @@ extension WorkspaceStore {
             if let entry = await Self.findEntry(in: rootDir, matching: fileName) {
                 guard !entry.isFolder else { throw CocoaError(.fileWriteFileExists) }
                 await rescan(touching: touched)
-                guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+                guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
                 return isICloud ? WorkspacePath.iCloudLogicalRoot(forFolderName: entry.name) : entry.name
             }
             let fileURL = rootDir.appending(path: fileName)
@@ -203,9 +203,9 @@ extension WorkspaceStore {
             try await Self.coordinatedCreateFile(TextNormalizer.encode("# \(title)\n\n"), to: fileURL) {
                 permit?.isCurrent != false
             }
-            guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+            guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
             await rescan(touching: touched)
-            guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+            guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
             return isICloud ? WorkspacePath.iCloudLogicalRoot(forFolderName: fileName) : fileName
         }
 
@@ -222,7 +222,7 @@ extension WorkspaceStore {
         var currentDir = wsRoot
         var resolvedParts = [wsName]
         for segment in parts.dropLast() {
-            guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+            guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
             if let entry = await Self.findEntry(in: currentDir, matching: segment) {
                 guard entry.isFolder else { throw CocoaError(.fileWriteFileExists) }
                 currentDir = currentDir.appending(path: entry.name)
@@ -235,12 +235,12 @@ extension WorkspaceStore {
             }
         }
 
-        guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+        guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
         let fileName = parts.last!
         if let entry = await Self.findEntry(in: currentDir, matching: fileName) {
             guard !entry.isFolder else { throw CocoaError(.fileWriteFileExists) }
             await rescan(touching: touched)
-            guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+            guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
             return currentPath((resolvedParts + [entry.name]).joined(separator: "/"), since: names)
         }
 
@@ -249,9 +249,9 @@ extension WorkspaceStore {
         try await Self.coordinatedCreateFile(TextNormalizer.encode("# \(title)\n\n"), to: fileURL) {
             permit?.isCurrent != false
         }
-        guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+        guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
         await rescan(touching: touched)
-        guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+        guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
         return currentPath((resolvedParts + [fileName]).joined(separator: "/"), since: names)
     }
 
@@ -268,7 +268,7 @@ extension WorkspaceStore {
         if isICloudDestination(destination) {
             let resolved = try cloudPermit ?? iCloudImportPermit()
             guard resolved.isCurrent, canUseICloudImportGeneration(resolved.generation) else {
-                throw FileImportIssue.destinationChanged
+                throw FileImportIssue.iCloudUnavailable
             }
             permit = resolved
         } else {
@@ -288,7 +288,7 @@ extension WorkspaceStore {
         let targetURL = folderURL.appending(path: targetName, directoryHint: .isDirectory)
         try await Self.coordinatedCreateDirectory(at: targetURL) { permit?.isCurrent != false }
         let created = CreatedItem(at: targetURL)
-        guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+        guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
         await rescan(touching: touched)
         let path: String
         if atLocalRoot || atICloudRoot {
@@ -326,7 +326,7 @@ extension WorkspaceStore {
         if isInICloudWorkspace(path) {
             let resolved = try cloudPermit ?? iCloudImportPermit()
             guard resolved.isCurrent, canUseICloudImportGeneration(resolved.generation) else {
-                throw FileImportIssue.destinationChanged
+                throw FileImportIssue.iCloudUnavailable
             }
             permit = resolved
         } else {
@@ -368,7 +368,7 @@ extension WorkspaceStore {
             guard let url = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
             srcURL = url
         }
-        guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+        guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
 
         if srcURL.lastPathComponent == newName { return path }
         let parentDir = srcURL.deletingLastPathComponent()
@@ -409,7 +409,7 @@ extension WorkspaceStore {
 
     func moveToTrash(_ url: URL, target: DeleteTarget) async throws {
         // iOS 的 trashItem 会在另一条队列上协调移动。外层再占用 .forDeleting 会互相等待。
-        try await FileCoordination.offPool { [trashItem] in
+        try await FileCoordination.offPoolUnlessCancelled { [trashItem] in
             guard target.matches(url) else { throw FileOperationBlocked.changed(url.lastPathComponent) }
             try trashItem(url)
         }
@@ -438,6 +438,8 @@ extension WorkspaceStore {
                     } else {
                         do {
                             try await moveToTrash(url, target: target)
+                        } catch let error as CancellationError {
+                            throw error
                         } catch {
                             guard target.matches(url) else { throw FileOperationBlocked.changed(WorkspacePath.name(of: path)) }
                             result.needsPermanentConfirmation.append(path)

@@ -115,7 +115,7 @@ final class MemoryFileSystem: SessionFileSystem {
     private(set) var writeLog: [WriteEvent] = []
     private var barrier: CoordinationBarrier?
     private var holding = false
-    private var held: [CheckedContinuation<Void, Never>] = []
+    private var held: [(id: UUID, resume: CheckedContinuation<Void, Never>)] = []
     private var histories: [String: [HistoryEntry]] = [:]
     private var revision = 0
     var cloudAvailable = true
@@ -156,14 +156,31 @@ final class MemoryFileSystem: SessionFileSystem {
         holding = false
         let waiting = held
         held = []
-        for continuation in waiting { continuation.resume() }
+        for entry in waiting { entry.resume.resume() }
     }
 
     var heldCount: Int { held.count }
 
     private func coordinate() async {
         await barrier?.enter()
-        if holding { await withCheckedContinuation { held.append($0) } }
+        if holding { await withCheckedContinuation { held.append((UUID(), $0)) } }
+    }
+
+    /// 和真的一样：还停在协调区外就取消的，马上返回，轮不到它。
+    private func coordinateCancellably() async throws {
+        await barrier?.enter()
+        if holding, !Task.isCancelled {
+            let id = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { held.append((id, $0)) }
+            } onCancel: {
+                Task { @MainActor in
+                    guard let index = self.held.firstIndex(where: { $0.id == id }) else { return }
+                    self.held.remove(at: index).resume.resume()
+                }
+            }
+        }
+        try Task.checkCancellation()
     }
 
     func history(at url: URL) -> [HistoryEntry] { histories[key(url)] ?? [] }
@@ -238,7 +255,7 @@ final class MemoryFileSystem: SessionFileSystem {
     }
 
     func read(at url: URL, version: Bool = false) async throws -> SessionFileContents {
-        await coordinate()
+        try await coordinateCancellably()
         let entry = try entry(at: url)
         guard !entry.placeholder else { throw Failure.notDownloaded }
         return SessionFileContents(data: entry.data, modDate: entry.date)

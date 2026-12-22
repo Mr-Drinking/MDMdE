@@ -78,7 +78,7 @@ final class UnfinishedFileOperationTests: XCTestCase {
                 (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.contains { $0.hasPrefix(".mdmde-part-") } != true
             }
         }.result
-        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue(isICloudUnavailable($0), "\($0)") }
         XCTAssertEqual(try entries(folder), before)
     }
 
@@ -220,9 +220,62 @@ final class UnfinishedFileOperationTests: XCTestCase {
         }
     }
 
+    /// 还没开始移就取消了：一个都不移，也不当成移不进「最近删除」去问要不要永久删除。再做一次照常移走。
+    func testCancelledDeleteIsNotTakenForAFailedOne() async throws {
+        let env = try makeEnv()
+        await env.store.rescanAllWorkspacesAsync()
+        let result = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await env.store.trashOrDelete(paths: ["甲夹/稿.md", "乙夹/稿.md"])
+        }.result
+        XCTAssertThrowsError(try result.get()) {
+            let partial = $0 as? PartialFileOperationError<DeleteResult>
+            XCTAssertTrue(partial?.underlying is CancellationError, "\($0)")
+            XCTAssertEqual(partial?.completed.deletedPaths, [])
+        }
+        XCTAssertEqual(try entries(env.trash), [])
+        let deleted = try await env.store.trashOrDelete(paths: ["甲夹/稿.md"])
+        XCTAssertEqual(deleted.deletedPaths, ["甲夹/稿.md"])
+        XCTAssertEqual(deleted.needsPermanentConfirmation, [])
+        XCTAssertEqual(try entries(env.trash), ["稿.md"])
+    }
+
+    /// 等文件协调的时候 iCloud 冻结了：什么都没改，提示说清是 iCloud 的缘故，和别的时候冻结说的一样。
+    func testFreezeWhileWaitingIsExplained() async throws {
+        let actions: [(String, @MainActor (WindowModel) -> Void)] = [
+            ("新建", { $0.createDocument(at: .folder("iCloud:云夹"), named: "新") }),
+            ("新建文件夹", { $0.createFolder(at: .folder("iCloud:云夹"), named: "新夹") }),
+            ("改名", { $0.rename(path: "iCloud:云夹/云稿.md", to: "改.md") }),
+            ("复制", { $0.duplicate(path: "iCloud:云夹/云稿.md") }),
+            ("移动", { $0.move(paths: ["甲夹/稿.md"], toFolder: "iCloud:云夹") }),
+            ("粘贴", {
+                $0.setFileClipboard(.copy, path: "甲夹/稿.md")
+                $0.pasteFileTreeItem(intoFolder: "iCloud:云夹")
+            }),
+        ]
+        for (name, action) in actions {
+            let env = try makeEnv()
+            let folder = env.cloud.appending(path: "云夹")
+            try Data("云稿".utf8).write(to: folder.appending(path: "云稿.md"))
+            await env.store.rescanAllWorkspacesAsync()
+            let window = WindowModel(shared: SharedAppStore(store: env.store, defaults: env.defaults), isPrimaryWindow: false)
+            let lock = try await holdCopyDirectory(folder)
+            action(window)
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertNil(window.pendingErrorAlert, name)
+            env.store.setICloudFrozen(true)
+            lock.signal()
+            for _ in 0..<250 where window.pendingErrorAlert == nil { try await Task.sleep(for: .milliseconds(20)) }
+            let alert = try XCTUnwrap(window.pendingErrorAlert, name)
+            XCTAssertEqual(alert.message, FileImportIssue.iCloudUnavailable.localizedDescription, name)
+            XCTAssertEqual(try entries(folder), ["云稿.md"], name)
+            XCTAssertEqual(try entries(env.documents.appending(path: "甲夹")), ["稿.md"], name)
+        }
+    }
+
     // MARK: - 支撑
 
-    private struct Env { let root: URL, documents: URL, cloud: URL, trash: URL, store: WorkspaceStore }
+    private struct Env { let root: URL, documents: URL, cloud: URL, trash: URL, store: WorkspaceStore, defaults: UserDefaults }
 
     private func makeEnv(
         onTrashed: (@Sendable () -> Void)? = nil, download: (@Sendable (URL, URL?) async throws -> URL)? = nil
@@ -248,7 +301,7 @@ final class UnfinishedFileOperationTests: XCTestCase {
                 onTrashed?()
             }, downloadUbiquitousItem: download
         )
-        return Env(root: root, documents: documents, cloud: cloud, trash: trash, store: store)
+        return Env(root: root, documents: documents, cloud: cloud, trash: trash, store: store, defaults: defaults)
     }
 
     /// 下载：占位符换成正文，再做 `after`。

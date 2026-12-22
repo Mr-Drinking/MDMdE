@@ -233,6 +233,7 @@ open class DocumentSessionCore {
         downloadTask?.cancel()
         downloadTask = nil
         isDownloadingFromICloud = false
+        abandonReads()
         // 容器断开过，旧 UIDocument 永久锁死，绝不再用它写盘；后续解冻必须重新打开全新 UIDocument。
         backing.lockWritesPermanently()
         updateWriteGateAndEditableState()
@@ -858,6 +859,7 @@ open class DocumentSessionCore {
         pendingMovedToURL = nil
         backing.lockWritesPermanently()
         guard state.changeConnection(to: .detached(reason)) else { return }
+        abandonReads()
         updateWriteGateAndEditableState()
         autosaveTask?.cancel()
         onDetach?(self)
@@ -1401,6 +1403,14 @@ open class DocumentSessionCore {
 
     /// `stillUnused`：修剪用，会话又被窗口借走时为false。
     func closeDocument(pruning: Bool, stillUnused: @escaping () -> Bool = { true }) async -> Bool {
+        // 要写的话保存自己会核对磁盘，前面的巡检不用等：原件停在协调上，要移除它所在的文件夹也得关得掉。
+        if !pruning { stopChecks() }
+        let closed = await closeInQueue(pruning: pruning, stillUnused: stillUnused)
+        if !pruning, !closed { scheduleExternalModificationCheck(force: true) }
+        return closed
+    }
+
+    private func closeInQueue(pruning: Bool, stillUnused: @escaping () -> Bool) async -> Bool {
         await operations.run(cancellable: true, rejectingWith: false) {
             // 正在存的附件连同链接都进了正文再锁编辑器：先锁的话，图片存下了，链接插不进去。等的时候照常能写。
             if !pruning, !isClosed { await waitForAttachments() }
@@ -1497,6 +1507,7 @@ open class DocumentSessionCore {
         state.checkingRemoval = false
         state.pendingMoveSequence = nil
         backupTimer?.cancel()
+        abandonReads()
         discardStagedReloadSynchronously()
         // 自动关闭的依据成立，备份就没用了（含连着原件时另存、之后断开再关掉的那份）。
         // 另存和放弃由会话池在用户回答以后清理；直接调用的放弃（测试模拟进程结束）不清理。
@@ -1574,7 +1585,8 @@ open class DocumentSessionCore {
     }
 
     private func runScheduledCheck() async {
-        await operations.run(rejectingWith: ()) {
+        await operations.run(cancellable: true, rejectingWith: ()) {
+            guard !Task.isCancelled else { return }
             // 开始以后到的请求要另排一轮：这一轮可能已经读过盘。
             scheduledCheck = nil
             let force = scheduledCheckForces
@@ -1909,8 +1921,27 @@ open class DocumentSessionCore {
         if readConflictVersions() || backing.inConflict { hasExternalConflict = true }
     }
 
+    // MARK: - 读盘
+
+    /// 正在等的读盘。每次读自成一个任务：发起它的那个任务取消了照样读完，不把没读完当成读不出。
+    /// 会话自己冻结、断开、关闭了，读回来也没有用，当场取消（`abandonReads`）：没人要的一次读盘停在协调上，
+    /// 会占着队列，后面的另存副本、关稿都得等它。
+    @ObservationIgnored private var reads: Set<Task<SessionFileContents, any Error>> = []
+
     public func coordinatedReadDataWithModDate(at url: URL? = nil) async -> SessionFileContents? {
-        try? await files.read(at: url ?? fileURL, version: url != nil)
+        let read = Task { [files, address = url ?? fileURL] in try await files.read(at: address, version: url != nil) }
+        reads.insert(read)
+        defer { reads.remove(read) }
+        return try? await read.value
+    }
+
+    private func abandonReads() { for read in reads { read.cancel() } }
+
+    /// 正在做和排着的巡检都不做了。队列里要读盘的只有巡检和冲突处理，冲突处理的不动。
+    private func stopChecks() {
+        scheduledCheck?.cancel()
+        scheduledCheck = nil
+        if !state.resolving { abandonReads() }
     }
 
     public func coordinatedReadData(at url: URL? = nil) async -> Data? {

@@ -231,7 +231,8 @@ extension WorkspaceStore {
     }
 
     // MARK: - 协调着改磁盘
-    // 都经 `FileCoordination`：等访问的时候不占协作线程，还没轮到时取消了就马上返回、磁盘不变，已经在做的做完。
+    // 都经 `FileCoordination`：等访问的时候不占协作线程，还没开始做时取消了就马上返回、磁盘不变，已经在做的做完。
+    // 移到「最近删除」、本机和 iCloud 之间移动是系统自己协调（`offPoolUnlessCancelled`），调了就取消不了，等提供器也算在做。
     // 协调块里不要再协调（会互相等待），也不要用 `Task.checkCancellation()`（那里不在任务里），用访问上的 `checkCancellation()`。
     // 上面那几个只读的查询在读不出目录时会同步协调着再读一次，在后台用要包在 `FileCoordination.offPool` 里。
 
@@ -287,7 +288,7 @@ extension WorkspaceStore {
     private static func coordinatedCreateEntry(
         at url: URL, isCurrent: @escaping @Sendable () -> Bool, create: @escaping @Sendable (URL) throws -> Void
     ) async throws {
-        guard isCurrent() else { throw CancellationError() }
+        guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
         let parentURL = url.deletingLastPathComponent()
         let name = url.lastPathComponent
         let isTaken = await FileCoordination.offPool {
@@ -299,7 +300,7 @@ extension WorkspaceStore {
             guard uncoordinatedConflictingEntryName(in: parent, matching: name) == nil else {
                 throw CocoaError(.fileWriteFileExists)
             }
-            guard isCurrent() else { throw CancellationError() }
+            guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
             try create(parent.appending(path: name))
         }
     }
@@ -311,7 +312,7 @@ extension WorkspaceStore {
         to dstURL: URL,
         isCurrent: @escaping @Sendable () -> Bool = { true }
     ) async throws {
-        guard isCurrent() else { throw CancellationError() }
+        guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
         let isCaseOnly = FileNameCollisionRules.isCaseOnlyChange(
             from: srcURL.lastPathComponent,
             to: dstURL.lastPathComponent
@@ -319,7 +320,7 @@ extension WorkspaceStore {
         do {
             try await coordinatedMoveItem(from: srcURL, to: dstURL, isCaseOnlyRename: isCaseOnly, isCurrent: isCurrent)
         } catch {
-            guard isCurrent() else { throw CancellationError() }
+            guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
             let srcName = srcURL.lastPathComponent
             let dstName = dstURL.lastPathComponent
             let parent = srcURL.deletingLastPathComponent()
@@ -339,11 +340,11 @@ extension WorkspaceStore {
     static func renameInTwoSteps(
         from srcURL: URL, through tempName: String, to dstURL: URL, isCurrent: @escaping @Sendable () -> Bool = { true }
     ) async throws {
-        guard isCurrent() else { throw CancellationError() }
+        guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
         let access = SecurityScopedFileAccess(srcURL)
         defer { withExtendedLifetime(access) {} }
         try await FileCoordination.coordinate([.writing(srcURL, .forMoving), .writing(dstURL, .forMoving)]) { grant in
-            guard isCurrent() else { throw CancellationError() }
+            guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
             try grant.moveItem(from: grant.urls[0], through: tempName, to: grant.urls[1])
         }
     }
@@ -376,17 +377,17 @@ extension WorkspaceStore {
         isCaseOnlyRename: Bool = false,
         isCurrent: @escaping @Sendable () -> Bool = { true }
     ) async throws {
-        guard isCurrent() else { throw CancellationError() }
+        guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
         let access = SecurityScopedFileAccess(srcURL)
         defer { withExtendedLifetime(access) {} }
         // 跨本地 ↔ iCloud 移动优先使用 Apple 推荐的 setUbiquitous（内部自带文件协调，不得包在外层协调块内）
-        let crossedCloudBoundary = try await FileCoordination.offPool {
+        let crossedCloudBoundary = try await FileCoordination.offPoolUnlessCancelled {
             let fm = FileManager.default
             let srcIsUbiquitous = fm.isUbiquitousItem(at: srcURL)
             let dstIsUbiquitous = fm.isUbiquitousItem(at: dstURL.deletingLastPathComponent())
             guard srcIsUbiquitous != dstIsUbiquitous else { return false }
             if srcIsUbiquitous { try requireDownloaded(srcURL) }
-            guard isCurrent() else { throw CancellationError() }
+            guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
             try fm.setUbiquitous(dstIsUbiquitous, itemAt: srcURL, destinationURL: dstURL)
             return true
         }
@@ -395,7 +396,7 @@ extension WorkspaceStore {
         try await FileCoordination.coordinate(
             [.writing(srcURL, .forMoving), .writing(dstURL, isCaseOnlyRename ? .forMoving : .forReplacing)]
         ) { grant in
-            guard isCurrent() else { throw CancellationError() }
+            guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
             try grant.moveItem(from: grant.urls[0], to: grant.urls[1])
         }
     }
@@ -411,20 +412,20 @@ extension WorkspaceStore {
         requiringDownloads: Bool = false,
         isCurrent: @escaping @Sendable () -> Bool = { true }
     ) async throws {
-        guard isCurrent() else { throw CancellationError() }
+        guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
         let access = SecurityScopedFileAccess(source)
         defer { withExtendedLifetime(access) {} }
         try await FileCoordination.coordinate(
             [.reading(source, readingOptions), .writing(destination, .forReplacing)]
         ) { grant in
-            guard isCurrent() else { throw CancellationError() }
+            guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
             if requiringDownloads { try requireDownloaded(grant.urls[0]) }
             let target = grant.urls[1]
             let item = UnfinishedItem(in: target.deletingLastPathComponent())
             defer { item.discard() }
             try FileManager.default.copyItem(at: grant.urls[0], to: item.url)
             // 大文件夹拷得久，这中间可能换了号
-            guard isCurrent() else { throw CancellationError() }
+            guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
             try item.finish(as: target.lastPathComponent)
         }
     }
@@ -444,7 +445,8 @@ extension WorkspaceStore {
         into target: ImportDestinationSnapshot, inbox: InboxDelivery?, allowReuseExisting: Bool = false,
         skippingReuseOf unsavedNames: Set<String> = []
     ) async throws -> ImportedDiskItem {
-        guard sourceCloud?.isCurrent != false, target.permitsWrite(at: target.folder) else { throw FileImportIssue.destinationChanged }
+        guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
+        guard target.permitsWrite(at: target.folder) else { throw FileImportIssue.destinationChanged }
         let access = SecurityScopedFileAccess(source)
         defer { withExtendedLifetime(access) {} }
         return try await FileCoordination.coordinate(
@@ -454,9 +456,8 @@ extension WorkspaceStore {
             let coordinatedSource = grant.urls[0], coordinatedFolder = grant.urls[1]
             func checkConditions() throws {
                 guard inbox?.isCurrent != false else { throw FileImportIssue.inboxReplaced }
-                guard target.permitsWrite(at: coordinatedFolder), sourceCloud?.isCurrent != false,
-                      target.cloud?.isCurrent != false
-                else { throw FileImportIssue.destinationChanged }
+                guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
+                guard target.permitsWrite(at: coordinatedFolder) else { throw FileImportIssue.destinationChanged }
             }
             // 等待下载、文件协调期间，系统可能已换号、来了一份同名的新交付，或者又同步来没下载的
             if isDirectory { try requireDownloaded(coordinatedSource) }

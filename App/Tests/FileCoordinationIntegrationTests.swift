@@ -67,7 +67,7 @@ final class FileCoordinationIntegrationTests: XCTestCase {
             isCurrent.value = false
             lock.signal()
             let result = await task.result
-            XCTAssertThrowsError(try result.get(), name) { XCTAssertTrue($0 is CancellationError, "\(name)：\($0)") }
+            XCTAssertThrowsError(try result.get(), name) { XCTAssertTrue(isICloudUnavailable($0), "\(name)：\($0)") }
             XCTAssertEqual(contents(of: area), before, name)
 
             try await run(area) { true }
@@ -155,7 +155,7 @@ final class FileCoordinationIntegrationTests: XCTestCase {
         isCurrent.value = false
         lock.signal()
         let result = await waiting.result
-        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue(isICloudUnavailable($0), "\($0)") }
         XCTAssertEqual(contents(of: area), ["稿.md": "原文\n"])
     }
 
@@ -182,27 +182,78 @@ final class FileCoordinationIntegrationTests: XCTestCase {
         XCTAssertEqual(presenter.moves.map(\.lastPathComponent), ["新名.md"])
     }
 
-    // MARK: - 会话的读写不随外层取消
+    // MARK: - 会话的读写
 
-    /// 会话读盘、存冲突副本时外层任务取消了（比如 iCloud 恢复时换了一轮重载）：照样等到做完，拿到真实的结果。
-    func testSessionReadsAndCopiesIgnoreCancellationOfTheCaller() async throws {
+    /// 存冲突副本时外层任务取消了（比如 iCloud 恢复时换了一轮重载）：照样等到做完，拿到真实的结果，不留下没登记的副本。
+    /// 读盘由会话自己挡住外层的取消，见包里的 `testCancellingTheCallerDoesNotLoseTheRead`。
+    func testSavingACopyIgnoresCancellationOfTheCaller() async throws {
         let (_, root) = try makeStore()
         let area = try makeArea(in: root, "会话")
         let files = CoordinatedSessionFiles()
         let lock = try await holdCopyDirectory(area)
-        let read = Task { try await files.read(at: area.appending(path: "稿.md"), version: false) }
         let write = Task {
             try await files.writeCopy(Data("副本\n".utf8), in: area, base: "稿", ext: ".md", createDirectory: false, guarding: nil)
         }
         try await Task.sleep(for: .milliseconds(60))
-        read.cancel()
         write.cancel()
         try await Task.sleep(for: .milliseconds(60))
         lock.signal()
-        let text = try await read.value.data
-        XCTAssertEqual(text, Data("原文\n".utf8))
         let name = try await write.value
         XCTAssertEqual(contents(of: area), ["稿.md": "原文\n", name: "副本\n"])
+    }
+
+    /// 巡检、冲突处理停在被占着的原件上，这时冻结了。横幅上的「另存副本」存在别处，不等那次读盘；
+    /// 横幅已经说明了原因，不再弹「无法读取」。
+    func testCopyOfAFrozenDocumentDoesNotWaitForItsStuckRead() async throws {
+        let (store, root) = try makeStore()
+        let area = try makeArea(in: root, "Documents/冻结")
+        await store.rescanAllWorkspacesAsync()
+        for isResolving in [false, true] {
+            var toasts: [String] = []
+            let session = DocumentSession(
+                logicalPath: "冻结/稿.md", fileURL: area.appending(path: "稿.md"), preferences: EditorPreferences(),
+                onOpenLink: { _, _, _ in }, onShowToast: { toasts.append($0) }, onSaveError: { _ in },
+                assetFolderSetting: { _ in .standard }, onFilesChanged: {}
+            )
+            await session.startOpening(snapshot: nil).value
+            session.applyExternalBatchReplacement("没存的字")
+            let lock = try await holdDocument(session)
+            session.hasExternalConflict = isResolving
+            var isReading = true
+            let reading = Task {
+                if isResolving { await session.resolveConflictByReloadingDisk() } else { await session.checkExternalModification(force: true) }
+                isReading = false
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertTrue(isReading, "读盘要先停在协调上")
+            session.freeze(generation: 1)
+            let copies = root.appending(path: "副本\(isResolving)", directoryHint: .isDirectory)
+            let start = ContinuousClock.now
+            let name = await session.saveCopyOfCurrentText(into: copies)
+            XCTAssertLessThan(start.duration(to: .now), .seconds(2), "等了那次卡住的读盘")
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: copies.path), [try XCTUnwrap(name)])
+            lock.signal()
+            await reading.value
+            XCTAssertEqual(toasts, [])
+            await session.discardAndCloseDocument()
+        }
+    }
+
+    /// 很多篇的读盘都停着，别的后台任务照常。
+    func testStuckSessionReadsLeaveTheThreadsFree() async throws {
+        let (_, root) = try makeStore()
+        let area = try makeArea(in: root, "很多篇")
+        let files = CoordinatedSessionFiles(), url = area.appending(path: "稿.md")
+        let lock = try await holdCopyDirectory(area)
+        let reads = (0..<ProcessInfo.processInfo.activeProcessorCount * 4).map { _ in Task { try? await files.read(at: url, version: false).data } }
+        let free = expectation(description: "别的后台任务照常执行")
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { Task.detached { free.fulfill() } }
+        await fulfillment(of: [free], timeout: 3)
+        lock.signal()
+        for read in reads {
+            let data = await read.value
+            XCTAssertEqual(data, Data("原文\n".utf8))
+        }
     }
 
     // MARK: - 支撑

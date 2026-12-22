@@ -406,6 +406,8 @@ nonisolated struct InboxDelivery: Equatable, Sendable {
 
 nonisolated enum FileImportIssue: LocalizedError {
     case destinationChanged
+    /// iCloud 的许可作废了：冻结、换了账号或容器、关掉了 iCloud 云盘。开始之前、几步之间、等文件协调的时候都一样。
+    case iCloudUnavailable
     case inboxReplaced
     case copiedButNotOpened(String)
     /// 找到了内容一致的现有副本，但打开前核对不上。没有新建任何文件。
@@ -414,6 +416,7 @@ nonisolated enum FileImportIssue: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .destinationChanged: "来源或导入位置已变更或暂不可用。请确认位置后重试。"
+        case .iCloudUnavailable: "iCloud不可用，无法完成操作。请等待iCloud恢复后重试。"
         case .inboxReplaced: "收件箱中的文件已变更。"
         case .copiedButNotOpened(let name):
             "已复制“\(name)”，但无法确认副本的位置或内容，未打开文稿。请先在“文件”App检查副本。"

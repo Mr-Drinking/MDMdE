@@ -69,10 +69,7 @@ struct CoordinatedSessionFiles: SessionFileSystem {
     }
 
     func read(at url: URL, version: Bool) async throws -> SessionFileContents {
-        // 会话的读写不随外层任务取消：半途停下，会话会把「没读完」当成读不出，或者留下没登记的副本。
-        try await FileCoordination.coordinate(
-            [.reading(url, version ? [] : .withoutChanges)], presenter: presenter, cancellable: false
-        ) { grant in
+        try await FileCoordination.coordinate([.reading(url, version ? [] : .withoutChanges)], presenter: presenter) { grant in
             let data = try Data(contentsOf: grant.urls[0])
             return SessionFileContents(data: data, modDate: MarkdownDocument.contentModificationDate(of: grant.urls[0]))
         }

@@ -112,9 +112,9 @@ extension WorkspaceStore {
         let generation = iCloudImportFence.generation
         guard canUseICloudImportGeneration(generation), let root = iCloudDocumentsDirectoryURL,
               let identity = ImportDiskIdentity(at: root)
-        else { throw FileImportIssue.destinationChanged }
+        else { throw FileImportIssue.iCloudUnavailable }
         let account = cloudAccountCheck?()
-        guard account?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+        guard account?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
         return ICloudImportPermit(account: account, fence: iCloudImportFence, generation: generation, root: root, rootIdentity: identity)
     }
 
@@ -125,7 +125,7 @@ extension WorkspaceStore {
         let cloud = isCloud ? try iCloudImportPermit() : nil
         if let cloud {
             guard !isAwaitingICloudIndex, folderIdentity != nil, Self.isSameOrDescendant(folder, of: cloud.root)
-            else { throw FileImportIssue.destinationChanged }
+            else { throw FileImportIssue.iCloudUnavailable }
         }
         let excludedNames: Set<String> = switch destination {
         case .appDocumentsRoot, .iCloudDocumentsRoot: Self.reservedRootFolderNames
@@ -142,7 +142,7 @@ extension WorkspaceStore {
         from source: URL, sourceCloud: ICloudImportPermit?, into target: ImportDestinationSnapshot,
         inbox: InboxDelivery? = nil, allowReuseExisting: Bool = false
     ) async throws -> ImportedDiskItem {
-        guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+        guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
         let access = SecurityScopedFileAccess(source)
         defer { withExtendedLifetime(access) {} }
         let isPlaceholder = ICloudPlaceholder.realFileName(fromPlaceholderName: source.lastPathComponent) != nil
@@ -159,7 +159,7 @@ extension WorkspaceStore {
         }
         var downloaded: Set<URL> = []
         while true {
-            guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+            guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
             // 等完下载再取，尽量贴近协调复制时的会话状态。
             let unsavedNames: Set<String> = allowReuseExisting
                 ? Set(unsavedDocumentPaths().compactMap { path in
@@ -176,7 +176,7 @@ extension WorkspaceStore {
             } catch let pending as CloudContentPending {
                 // 文件夹里有没下载的：下载了再来。下载的时候又同步来的，下一轮接着下载
                 for file in pending.files {
-                    guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+                    guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
                     guard downloaded.insert(file.logicalURL).inserted else { throw pending.stillMissing(file) }
                     _ = try await downloadUbiquitousItem(file.logicalURL, file.placeholderURL, false)
                 }
@@ -209,7 +209,7 @@ extension WorkspaceStore {
         let touched: Set<IndexPart> = [indexPart(of: target.destination)]
         if let permit = target.cloud {
             guard canUseICloudImportGeneration(permit.generation), permit.isCurrent else {
-                throw FileImportIssue.destinationChanged
+                throw FileImportIssue.iCloudUnavailable
             }
         }
         guard target.permitsWrite(at: target.folder) else {
@@ -294,7 +294,7 @@ extension WorkspaceStore {
         if targetIsICloud || sourceHasICloud {
             let resolved = try cloudPermit ?? iCloudImportPermit()
             guard resolved.isCurrent, canUseICloudImportGeneration(resolved.generation) else {
-                throw FileImportIssue.destinationChanged
+                throw FileImportIssue.iCloudUnavailable
             }
             activeCloudPermit = resolved
         } else {
@@ -312,7 +312,7 @@ extension WorkspaceStore {
         let permitsTransfer: @Sendable () -> Bool = { activeCloudPermit?.isCurrent != false }
         let moveTransfer: (String, URL, URL) async throws -> Void = { [self] path, src, dst in
             try await downloadingLateArrivals(in: path) {
-                guard permitsTransfer() else { throw FileImportIssue.destinationChanged }
+                guard permitsTransfer() else { throw FileImportIssue.iCloudUnavailable }
                 try await sessionFiles.move(from: src, to: dst, isCurrent: permitsTransfer)
             }
         }
@@ -326,9 +326,9 @@ extension WorkspaceStore {
                 else { continue }
                 let srcURL: URL
                 do {
-                    guard permitsTransfer() else { throw FileImportIssue.destinationChanged }
+                    guard permitsTransfer() else { throw FileImportIssue.iCloudUnavailable }
                     try await ensureSubtreeDownloaded(under: path)
-                    guard permitsTransfer() else { throw FileImportIssue.destinationChanged }
+                    guard permitsTransfer() else { throw FileImportIssue.iCloudUnavailable }
                     guard let resolved = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
                     srcURL = resolved
                 } catch {
@@ -344,7 +344,7 @@ extension WorkspaceStore {
 
                 let conflictTargetPath = "\(destFolder)/\(existing?.name ?? name)"
                 do {
-                    guard permitsTransfer() else { throw FileImportIssue.destinationChanged }
+                    guard permitsTransfer() else { throw FileImportIssue.iCloudUnavailable }
                     if let existing {
                         let policy = Self.recheckedPolicy(conflictPolicy, for: conflictTargetPath, existing: existing, confirmed: confirmedTargets)
                         switch policy {
@@ -425,7 +425,7 @@ extension WorkspaceStore {
         if targetIsICloud || sourceHasICloud {
             let resolved = try cloudPermit ?? iCloudImportPermit()
             guard resolved.isCurrent, canUseICloudImportGeneration(resolved.generation) else {
-                throw FileImportIssue.destinationChanged
+                throw FileImportIssue.iCloudUnavailable
             }
             activeCloudPermit = resolved
         } else {
@@ -452,9 +452,9 @@ extension WorkspaceStore {
                 else { continue }
                 let srcURL: URL
                 do {
-                    guard permitsTransfer() else { throw FileImportIssue.destinationChanged }
+                    guard permitsTransfer() else { throw FileImportIssue.iCloudUnavailable }
                     try await ensureSubtreeDownloaded(under: path)
-                    guard permitsTransfer() else { throw FileImportIssue.destinationChanged }
+                    guard permitsTransfer() else { throw FileImportIssue.iCloudUnavailable }
                     guard let resolved = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
                     srcURL = resolved
                 } catch {
@@ -472,7 +472,7 @@ extension WorkspaceStore {
                 let existing = await Self.findEntry(in: destURL, matching: name, source: srcURL)
                 let conflictTargetPath = "\(destFolder)/\(existing?.name ?? name)"
                 do {
-                    guard permitsTransfer() else { throw FileImportIssue.destinationChanged }
+                    guard permitsTransfer() else { throw FileImportIssue.iCloudUnavailable }
                     if let existing {
                         let policy = Self.recheckedPolicy(conflictPolicy, for: conflictTargetPath, existing: existing, confirmed: confirmedTargets)
                         switch existing.isSource ? .keepBoth : policy {
@@ -532,9 +532,9 @@ extension WorkspaceStore {
                   !destFolder.hasPrefix(path + "/"),
                   urlByLogicalPath[path] != nil
             else { continue }
-            guard activeCloudPermit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+            guard activeCloudPermit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
             try await ensureSubtreeDownloaded(under: path)
-            guard activeCloudPermit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+            guard activeCloudPermit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
             guard let srcURL = urlByLogicalPath[path] else { continue }
             let isDir = isFolder(path)
             if targetIsICloud, isDir { try await Self.rejectGitRepositories(in: [srcURL]) }
@@ -555,7 +555,7 @@ extension WorkspaceStore {
     ) async throws {
         let isCloudFolder = isFolder(path) && isInICloudWorkspace(path)
         try await downloadingLateArrivals(in: path) {
-            guard isCurrent() else { throw FileImportIssue.destinationChanged }
+            guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
             try await Self.copySavedItem(
                 from: source, to: destination, readingOptions: readingOptions, requiringDownloads: isCloudFolder, isCurrent: isCurrent
             )
@@ -593,7 +593,7 @@ extension WorkspaceStore {
         else {
             throw CocoaError(.fileWriteInvalidFileName)
         }
-        guard isCurrent() else { throw FileImportIssue.destinationChanged }
+        guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
         do {
             guard let identity = confirmed ?? ImportDiskIdentity(at: existing) else {
                 throw ReplacementError.cannotTrash(existingDisplayName)
@@ -608,7 +608,7 @@ extension WorkspaceStore {
             throw ReplacementError.cannotTrash(existingDisplayName)
         }
         guard isCurrent() else {
-            throw ReplacementError.transferFailed(existingDisplayName, FileImportIssue.destinationChanged)
+            throw ReplacementError.transferFailed(existingDisplayName, FileImportIssue.iCloudUnavailable)
         }
         do {
             // 原件已经在「最近删除」里了：这一步不跟着外层任务取消，不然原件没了，新的也没来
@@ -629,14 +629,14 @@ extension WorkspaceStore {
         if isInICloudWorkspace(path) {
             let resolved = try cloudPermit ?? iCloudImportPermit()
             guard resolved.isCurrent, canUseICloudImportGeneration(resolved.generation) else {
-                throw FileImportIssue.destinationChanged
+                throw FileImportIssue.iCloudUnavailable
             }
             activeCloudPermit = resolved
         } else {
             activeCloudPermit = nil
         }
         try await ensureSubtreeDownloaded(under: path)
-        guard activeCloudPermit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+        guard activeCloudPermit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
         guard let srcURL = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
         let parentURL = srcURL.deletingLastPathComponent()
         let isDir = isFolder(path)
@@ -663,7 +663,7 @@ extension WorkspaceStore {
         let touched: Set<IndexPart> = Set(paths.map(indexPart(of:)) + [.iCloud])
         let permit = try cloudPermit ?? iCloudImportPermit()
         guard permit.isCurrent, canUseICloudImportGeneration(permit.generation) else {
-            throw FileImportIssue.destinationChanged
+            throw FileImportIssue.iCloudUnavailable
         }
         let destURL = permit.root
         try await rejectGitRepositories(in: paths)
@@ -677,9 +677,9 @@ extension WorkspaceStore {
                 guard !isRootWorkspace(path), urlByLogicalPath[path] != nil else { continue }
                 let isDir = isFolder(path)
                 do {
-                    guard permitsMove() else { throw FileImportIssue.destinationChanged }
+                    guard permitsMove() else { throw FileImportIssue.iCloudUnavailable }
                     try await ensureSubtreeDownloaded(under: path)
-                    guard permitsMove() else { throw FileImportIssue.destinationChanged }
+                    guard permitsMove() else { throw FileImportIssue.iCloudUnavailable }
                     guard let srcURL = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
                     let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
                     let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
@@ -728,7 +728,7 @@ extension WorkspaceStore {
         if sourceHasICloud {
             let resolved = try cloudPermit ?? iCloudImportPermit()
             guard resolved.isCurrent, canUseICloudImportGeneration(resolved.generation) else {
-                throw FileImportIssue.destinationChanged
+                throw FileImportIssue.iCloudUnavailable
             }
             activeCloudPermit = resolved
         } else {
@@ -745,9 +745,9 @@ extension WorkspaceStore {
                 guard !isRootWorkspace(path), urlByLogicalPath[path] != nil else { continue }
                 let isDir = isFolder(path)
                 do {
-                    guard permitsMove() else { throw FileImportIssue.destinationChanged }
+                    guard permitsMove() else { throw FileImportIssue.iCloudUnavailable }
                     try await ensureSubtreeDownloaded(under: path)
-                    guard permitsMove() else { throw FileImportIssue.destinationChanged }
+                    guard permitsMove() else { throw FileImportIssue.iCloudUnavailable }
                     guard let srcURL = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
                     let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
                     let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent

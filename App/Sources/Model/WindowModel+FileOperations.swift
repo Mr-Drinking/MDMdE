@@ -36,11 +36,11 @@ extension WindowModel {
 
     func requestImportFiles(into destination: CreateItemDestination) {
         dismissKeyboard()
-        guard let target = try? store.importDestinationSnapshot(destination) else {
-            showError(title: "导入失败", message: FileImportIssue.destinationChanged.localizedDescription)
-            return
+        do {
+            fileImporterRequest = .importFiles(into: try store.importDestinationSnapshot(destination))
+        } catch {
+            showError(title: "导入失败", message: error.localizedDescription)
         }
-        fileImporterRequest = .importFiles(into: target)
     }
 
     /// 长按菜单「在此处…」「在此目录…」里的「导入文件夹…」：整个拷进目标目录。
@@ -50,11 +50,11 @@ extension WindowModel {
 
     func requestImportFolder(into destination: CreateItemDestination) {
         dismissKeyboard()
-        guard let target = try? store.importDestinationSnapshot(destination) else {
-            showError(title: "导入失败", message: FileImportIssue.destinationChanged.localizedDescription)
-            return
+        do {
+            fileImporterRequest = .importFolder(into: try store.importDestinationSnapshot(destination))
+        } catch {
+            showError(title: "导入失败", message: error.localizedDescription)
         }
-        fileImporterRequest = .importFolder(into: target)
     }
 
     /// 能不能在这个文件夹里新建、导入（长按菜单的「在此处…」「在此目录…」）。
@@ -153,7 +153,7 @@ extension WindowModel {
         } catch let issue as FileImportIssue {
             switch issue {
             case .inboxReplaced: break // 同路径的新交付由负责这一路径的循环重新读取。
-            case .destinationChanged:
+            case .destinationChanged, .iCloudUnavailable:
                 showError(title: "无法导入文稿", message: issue.localizedDescription)
             case .copiedButNotOpened:
                 showError(title: "已导入，未打开", message: issue.localizedDescription)
@@ -321,7 +321,7 @@ extension WindowModel {
             else {
                 showError(
                     title: request.kind == .folder ? "新建文件夹失败" : "新建文稿失败",
-                    message: FileImportIssue.destinationChanged.localizedDescription
+                    message: FileImportIssue.iCloudUnavailable.localizedDescription
                 )
                 return
             }
@@ -347,7 +347,7 @@ extension WindowModel {
             do {
                 if let permit = target.cloud {
                     guard permit.isCurrent, store.canUseICloudImportGeneration(permit.generation) else {
-                        throw FileImportIssue.destinationChanged
+                        throw FileImportIssue.iCloudUnavailable
                     }
                 }
                 let hasCloudOnly = await FileCoordination.offPool {
@@ -394,7 +394,7 @@ extension WindowModel {
             do {
                 if store.isICloudDestination(destination) {
                     guard let capturedPermit, capturedPermit.isCurrent, store.canUseICloudImportGeneration(capturedPermit.generation) else {
-                        throw FileImportIssue.destinationChanged
+                        throw FileImportIssue.iCloudUnavailable
                     }
                 }
                 let created = try await store.createDocument(at: destination, named: customName, cloudPermit: capturedPermit, asked: asked)
@@ -418,9 +418,9 @@ extension WindowModel {
         let permit = cloudPermit ?? (cloud ? try? store.iCloudImportPermit() : nil)
         Task {
             do {
-                if cloud && permit?.isCurrent != true { throw FileImportIssue.destinationChanged }
+                if cloud && permit?.isCurrent != true { throw FileImportIssue.iCloudUnavailable }
                 let created = try await store.createDocumentAtFullLogicalPath(fullPath, cloudPermit: permit)
-                guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+                guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
                 openFile(created)
             } catch {
                 showError(title: "新建文稿失败", message: error.localizedDescription)
@@ -439,7 +439,7 @@ extension WindowModel {
             do {
                 if store.isICloudDestination(destination) {
                     guard let capturedPermit, capturedPermit.isCurrent, store.canUseICloudImportGeneration(capturedPermit.generation) else {
-                        throw FileImportIssue.destinationChanged
+                        throw FileImportIssue.iCloudUnavailable
                     }
                 }
                 let created = try await store.createFolder(at: destination, named: customName, cloudPermit: capturedPermit, asked: asked)
@@ -523,12 +523,12 @@ extension WindowModel {
         case .copy:
             guard let url = store.url(for: item.path) else { return }
             let destination: CreateItemDestination = isICloud ? .iCloudDocumentsRoot : .appDocumentsRoot
-            let targetSnapshot = try? store.importDestinationSnapshot(destination)
+            let target = Result { try store.importDestinationSnapshot(destination) }
             Task {
                 do {
-                    guard let targetSnapshot else { throw FileImportIssue.destinationChanged }
+                    let target = try target.get()
                     try await prepareForTransfer(item.path, expectedURL: url)
-                    let created = try await store.importItems(from: [url], into: targetSnapshot)
+                    let created = try await store.importItems(from: [url], into: target)
                     if let first = created.first {
                         setLocationSectionExpanded(isICloud ? .iCloud : .workspace, true)
                         revealTarget = first
@@ -564,7 +564,7 @@ extension WindowModel {
             do {
                 if touchesICloud {
                     guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
-                        throw FileImportIssue.destinationChanged
+                        throw FileImportIssue.iCloudUnavailable
                     }
                 }
                 for path in paths {
@@ -574,7 +574,7 @@ extension WindowModel {
                 let result = try await sessions.withClosedDocuments(at: targets) {
                     if touchesICloud {
                         guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
-                            throw FileImportIssue.destinationChanged
+                            throw FileImportIssue.iCloudUnavailable
                         }
                     }
                     return try await store.copy(
@@ -636,7 +636,7 @@ extension WindowModel {
             do {
                 if touchesICloud {
                     guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
-                        throw FileImportIssue.destinationChanged
+                        throw FileImportIssue.iCloudUnavailable
                     }
                 }
                 let updated = try await sessions.withClosedDocuments(at: [path]) {
@@ -656,7 +656,7 @@ extension WindowModel {
             do {
                 if touchesICloud {
                     guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
-                        throw FileImportIssue.destinationChanged
+                        throw FileImportIssue.iCloudUnavailable
                     }
                 }
                 let created = try await sessions.withClosedDocuments(at: [path]) {
@@ -681,13 +681,13 @@ extension WindowModel {
                 guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation),
                       !store.isICloudFrozen, !sessions.isICloudFrozen
                 else {
-                    throw FileImportIssue.destinationChanged
+                    throw FileImportIssue.iCloudUnavailable
                 }
                 let result = try await sessions.withClosedDocuments(at: paths) {
                     guard cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation),
                           !store.isICloudFrozen, !sessions.isICloudFrozen
                     else {
-                        throw FileImportIssue.destinationChanged
+                        throw FileImportIssue.iCloudUnavailable
                     }
                     return try await store.moveToICloudDocumentsRoot(paths: paths, cloudPermit: cloudPermit)
                 }
@@ -708,7 +708,7 @@ extension WindowModel {
             do {
                 if touchesICloud {
                     guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
-                        throw FileImportIssue.destinationChanged
+                        throw FileImportIssue.iCloudUnavailable
                     }
                 }
                 let result = try await sessions.withClosedDocuments(at: paths) {
@@ -750,13 +750,13 @@ extension WindowModel {
             do {
                 if touchesICloud {
                     guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
-                        throw FileImportIssue.destinationChanged
+                        throw FileImportIssue.iCloudUnavailable
                     }
                 }
                 let result = try await sessions.withClosedDocuments(at: paths + targets) {
                     if touchesICloud {
                         guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
-                            throw FileImportIssue.destinationChanged
+                            throw FileImportIssue.iCloudUnavailable
                         }
                     }
                     return try await store.move(

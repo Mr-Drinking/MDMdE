@@ -16,13 +16,17 @@ extension DocumentSession {
         await resolveConflictInQueue { await reloadDisk() }
     }
 
+    /// 读不出就提示。读的时候冻结了、断开了，横幅已经说明，不再提示。
+    private func readForResolving(_ url: URL? = nil, orToast message: String) async -> SessionFileContents? {
+        let contents = await coordinatedReadDataWithModDate(at: url)
+        guard isStillResolvable else { return nil }
+        if contents == nil { notifyShowToast(message) }
+        return contents
+    }
+
     private func reloadDisk() async {
-        guard let diskResult = await coordinatedReadDataWithModDate() else {
-            notifyShowToast("无法读取磁盘上的版本，请稍后重试。")
-            return
-        }
+        guard let diskResult = await readForResolving(orToast: "无法读取磁盘上的版本，请稍后重试。") else { return }
         let decoded = MarkdownDocument.decodeText(from: diskResult.data)
-        guard isStillResolvable else { return }
         let snapshotVersions = document.unresolvedConflictVersions()
         let localUnsavedData = unsavedLocalDataForBackup
         guard await saveConflictBackups(
@@ -57,11 +61,7 @@ extension DocumentSession {
 
     private func keepLocal() async {
         let localText = latestTextSnapshot()
-        guard let diskResult = await coordinatedReadDataWithModDate() else {
-            notifyShowToast("无法读取磁盘上的版本，请稍后重试。")
-            return
-        }
-        guard isStillResolvable else { return }
+        guard let diskResult = await readForResolving(orToast: "无法读取磁盘上的版本，请稍后重试。") else { return }
         let snapshotVersions = document.unresolvedConflictVersions()
         guard await saveConflictBackups(
             for: copySources(snapshotVersions),
@@ -106,12 +106,8 @@ extension DocumentSession {
     }
 
     private func chooseVersion(at versionURL: URL, replaceItem: @escaping @Sendable (URL) throws -> Void) async {
-        guard let data = await coordinatedReadData(at: versionURL) else {
-            notifyShowToast("无法读取所选冲突版本，请稍后重试。")
-            return
-        }
+        guard let data = await readForResolving(versionURL, orToast: "无法读取所选冲突版本，请稍后重试。")?.data else { return }
         let chosenDecoded = MarkdownDocument.decodeText(from: data)
-        guard isStillResolvable else { return }
         let snapshotVersions = document.unresolvedConflictVersions()
         let otherVersions = snapshotVersions.filter { $0.url.standardizedFileURL != versionURL.standardizedFileURL }
         let diskResult = await coordinatedReadDataWithModDate()

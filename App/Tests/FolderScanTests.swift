@@ -78,6 +78,27 @@ final class FolderScanTests: XCTestCase {
         }
     }
 
+    /// 里面有一篇开着，回前台时的核对正停在提供器上：照样移除得掉。
+    func testFolderIsRemovedWhileItsOpenDocumentIsStuck() async throws {
+        let env = try makeEnvironment()
+        let (store, window) = makeApp(env)
+        let drive = try makeFolder(env, "外面/网盘", ["盘.md": "# 盘\n"])
+        try await pick(drive, in: window)
+        window.openFile("Device:网盘/盘.md")
+        let session = try XCTUnwrap(window.documentSession(for: "Device:网盘/盘.md"))
+        try await waitUntil { session.isLoaded }
+        let lock = try await holdDocument(session)
+        let check = session.scheduleExternalModificationCheck(force: true)
+        try await Task.sleep(for: .milliseconds(100))
+        window.removeWorkspace(named: "Device:网盘")
+        try await waitUntil { names(store).isEmpty }
+        XCTAssertNil(window.pendingErrorAlert)
+        XCTAssertTrue(session.isClosed)
+        lock.signal()
+        await check.value
+        XCTAssertEqual(env.ledger.violations, [])
+    }
+
     /// iCloud 容器卡着时，断开、换容器都不等它；它回来以后也不套上。
     func testStuckICloudContainerCanBeLeft() async throws {
         let env = try makeEnvironment()

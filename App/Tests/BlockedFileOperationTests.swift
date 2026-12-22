@@ -780,6 +780,41 @@ func holdCopyDirectory(
     return release
 }
 
+/// iCloud 冻结、换号让这次操作作废了，和用户自己取消是两回事。
+func isICloudUnavailable(_ error: any Error) -> Bool {
+    if case FileImportIssue.iCloudUnavailable = error { true } else { false }
+}
+
+/// 像别的程序正在写那样占住一篇开着的文稿，等到它自己的协调读真的停住才返回：实测刚占住的几毫秒里，它还插得进来。
+/// 不照 `holdCopyDirectory` 用「替换」占：系统会先通知它要被删除，会话转去核对删除，巡检和冲突处理都不做了。
+@MainActor
+func holdDocument(_ session: DocumentSession) async throws -> DispatchSemaphore {
+    let release = DispatchSemaphore(value: 0), url = session.fileURL
+    await withCheckedContinuation { continuation in
+        Thread.detachNewThread {
+            NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: nil) { _ in
+                continuation.resume()
+                _ = release.wait(timeout: .now() + 10)
+            }
+        }
+    }
+    for _ in 0..<50 {
+        var isDone = false
+        let probe = Task { [files = session.files] in
+            _ = try? await files.read(at: url, version: false)
+            isDone = true
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        guard isDone else {
+            probe.cancel()
+            await probe.value
+            return release
+        }
+    }
+    XCTFail("读盘一直停不住")
+    return release
+}
+
 extension BlockedFileOperationTests {
     func testReviewCopyAndShareReadOnly() async throws {
         for copy in [true, false] {

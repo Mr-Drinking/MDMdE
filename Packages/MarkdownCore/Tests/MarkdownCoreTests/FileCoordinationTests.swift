@@ -283,6 +283,37 @@ final class FileCoordinationTests: XCTestCase {
         gate.open()
     }
 
+    /// 会改磁盘的系统调用：还没开始就取消了，不做；已经在做的取消不了，照实返回做成的结果。
+    func testBlockingChangeIsCancelledOnlyBeforeItStarts() async throws {
+        let ran = Counter()
+        let early = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await FileCoordination.offPoolUnlessCancelled { _ = ran.add() }
+        }
+        do {
+            try await early.value
+            XCTFail("取消了还说做成了")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        let gate = Gate(), started = expectation(description: "开始了")
+        let running = Task {
+            try await FileCoordination.offPoolUnlessCancelled {
+                started.fulfill()
+                gate.wait()
+                ran.add()
+                return "做完了"
+            }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        XCTAssertEqual(ran.value, 0, "开始以前取消的那一次又做了")
+        running.cancel()
+        gate.open()
+        let result = try await running.value
+        XCTAssertEqual(result, "做完了")
+        XCTAssertEqual(ran.value, 1)
+    }
+
     // MARK: - 随机序列
 
     /// 取消、登记、系统回复、操作执行随机交错。每组收尾都让系统回复一次，检查：

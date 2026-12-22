@@ -889,8 +889,10 @@ final class SharedAppStore {
         case .waitForCloud:
             return nil
         case .createFolder:
+            // 等容器接好再建，但后面的状态处理、关闭云盘不等它：iCloud不回应时新建一直停着。
+            // 那时晚到的新建按代次作废（`ensureICloudDefaultWorkspaceSeeded`在协调区里核对）。
             let previous = iCloudStateTask
-            let creating = Task<Error?, Never> { @MainActor [weak self] in
+            return Task { @MainActor [weak self] in
                 await previous?.value
                 guard let self, store.isCurrentICloudImportGeneration(id) else { return nil }
                 do {
@@ -906,8 +908,6 @@ final class SharedAppStore {
                 }
                 return nil
             }
-            iCloudStateTask = Task { _ = await creating.value }
-            return creating
         case .cancel:
             return Task { @MainActor [weak self] in
                 guard let self, store.isCurrentICloudImportGeneration(id) else { return nil }

@@ -95,7 +95,7 @@ extension WorkspaceStore {
         // 它可能已经在哪个工作区里。只等它可能在的那几份：别的文件夹正卡着，不能挡住打开这一篇
         await rescan(touching: await indexParts(containing: url))
         guard delivery?.isCurrent != false else { throw FileImportIssue.inboxReplaced }
-        guard sourceCloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+        guard sourceCloud?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
         let logicalURL = ICloudPlaceholder.logicalURL(fromDiskURL: url)
         if delivery == nil, let path = existingLogicalPath(forFileURL: logicalURL, incoming: true) {
             if sourceCloud == nil && WorkspacePath.isICloudContainerPath(path) {
@@ -105,11 +105,11 @@ extension WorkspaceStore {
         }
 
         if let generation = startingCloudGeneration, !canUseICloudImportGeneration(generation) {
-            throw FileImportIssue.destinationChanged
+            throw FileImportIssue.iCloudUnavailable
         }
         // 选择器发起时定下的云端落点：换号或冻结以后不再拷进去。已在工作区里的文稿上面已经原地打开。
         if let cloud = pickerTarget?.cloud, !cloud.isCurrent || !canUseICloudImportGeneration(cloud.generation) {
-            throw FileImportIssue.destinationChanged
+            throw FileImportIssue.iCloudUnavailable
         }
         let destination = pickerTarget?.destination ?? toolbarDestination(for: defaultLocation)
         let sourceIdentity = delivery?.identity ?? ImportDiskIdentity(at: url)
@@ -165,7 +165,7 @@ extension WorkspaceStore {
         let ready: IncomingFileReady
         switch prepared {
         case .inPlace(let path, let cloud):
-            guard cloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+            guard cloud?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
             guard isFile(path) else { throw CocoaError(.fileNoSuchFile) }
             ready = .inPlace(path)
         case .copy(let pending):

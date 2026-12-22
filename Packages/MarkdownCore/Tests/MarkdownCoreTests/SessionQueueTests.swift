@@ -674,4 +674,108 @@ extension SessionTimingTests {
         XCTAssertEqual(after.recovery(disk: disk), .resume)
         XCTAssertEqual(after.text, "第一行\n本机输入")
     }
+
+    // MARK: - 停在协调上的读盘
+
+    /// 发起读盘的任务取消了，照样读完，读到的照样用上：没读完不当成读不出，外面的更改不会漏掉。
+    func testCancellingTheCallerDoesNotLoseTheRead() async throws {
+        let w = World()
+        let doc = try await w.open("外层取消")
+        w.files.holdCoordination()
+        w.files.install("外面改的\n", at: doc.fileURL)
+        let check = Task { await doc.checkExternalModification(force: true) }
+        for _ in 0..<50 where w.files.heldCount == 0 { await Task.yield() }
+        check.cancel()
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(w.files.heldCount, 1)
+        w.files.releaseCoordination()
+        await check.value
+        XCTAssertEqual(doc.currentText, "外面改的\n")
+        XCTAssertFalse(doc.hasExternalConflict)
+    }
+
+    /// 巡检停在协调上，这时冻结了、断开了、放弃了、要关掉：那次读盘当场不要了，后面的不用等它。
+    func testStuckReadIsAbandonedWhenNobodyNeedsIt() async throws {
+        for how in ["冻结", "断开", "放弃", "关闭"] {
+            let w = World()
+            let doc = try await w.open(how)
+            if how != "关闭" { doc.applyExternalBatchReplacement("没存的字") }
+            w.files.holdCoordination()
+            let first = doc.scheduleExternalModificationCheck(force: true)
+            for _ in 0..<50 where w.files.heldCount == 0 { await Task.yield() }
+            XCTAssertEqual(w.files.heldCount, 1, how)
+            // 后面又排了一次
+            let second = doc.scheduleExternalModificationCheck(force: true)
+            XCTAssertNotEqual(first, second, how)
+            var isClosed = false
+            switch how {
+            case "冻结": doc.freeze(generation: 1)
+            case "断开": doc.markDeletedRemotely()
+            case "放弃": Task { await doc.discardAndCloseDocument(); isClosed = true }
+            default: Task { isClosed = await doc.closeDocument() }
+            }
+            let closes = ["放弃", "关闭"].contains(how)
+            for _ in 0..<300 where w.files.heldCount > 0 || closes && !isClosed { await Task.yield() }
+            XCTAssertEqual(w.files.heldCount, 0, "\(how)：还有读盘停着")
+            XCTAssertEqual(isClosed, closes, how)
+            if !closes {
+                // 横幅上的「另存副本」马上轮到，只等它自己写
+                let copy = Task { await doc.saveCopyOfCurrentText(into: URL(fileURLWithPath: "/副本")) }
+                for _ in 0..<300 where w.files.heldCount == 0 { await Task.yield() }
+                XCTAssertEqual(w.files.heldCount, 1, how)
+                w.files.releaseCoordination()
+                let name = await copy.value
+                XCTAssertNotNil(name, how)
+                XCTAssertEqual(doc.currentText, "没存的字", how)
+            }
+            w.files.releaseCoordination()
+            await first.value
+            await second.value
+        }
+    }
+
+    /// 关稿没关成，取消掉的巡检补上：外面的更改不漏掉，以后的巡检也照常。
+    func testCheckIsMadeUpWhenClosingIsRefused() async throws {
+        let w = World()
+        let doc = try await w.open("补查")
+        w.files.holdCoordination()
+        doc.scheduleExternalModificationCheck(force: true)
+        for _ in 0..<50 where w.files.heldCount == 0 { await Task.yield() }
+        w.files.install("外面改的\n", at: doc.fileURL)
+        // 发起关稿的那一方不关了
+        let closing = Task { await doc.closeDocument() }
+        closing.cancel()
+        let closed = await closing.value
+        XCTAssertFalse(closed)
+        w.files.releaseCoordination()
+        for _ in 0..<300 where doc.currentText != "外面改的\n" { await Task.yield() }
+        XCTAssertEqual(doc.currentText, "外面改的\n")
+        w.files.install("又改了\n", at: doc.fileURL)
+        await doc.scheduleExternalModificationCheck().value
+        XCTAssertEqual(doc.currentText, "又改了\n")
+        let closedLater = await doc.closeDocument()
+        XCTAssertTrue(closedLater)
+    }
+
+    /// 冲突处理在读盘时来了关稿：它的读盘不取消，照样处理完，再关。
+    func testClosingDoesNotAbandonTheReadOfAConflictResolution() async throws {
+        let w = World()
+        let doc = try await w.open("处理冲突")
+        doc.applyExternalBatchReplacement("我的")
+        w.files.install("外面改的\n", at: doc.fileURL)
+        await doc.checkExternalModification(force: true)
+        XCTAssertTrue(doc.hasExternalConflict)
+        w.files.holdCoordination()
+        var read: SessionFileContents?
+        let resolving = Task { await doc.resolveConflictInQueue { read = await doc.coordinatedReadDataWithModDate() } }
+        for _ in 0..<50 where w.files.heldCount == 0 { await Task.yield() }
+        let closing = Task { await doc.closeDocument() }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(w.files.heldCount, 1)
+        w.files.releaseCoordination()
+        await resolving.value
+        XCTAssertEqual(read?.data, Data("外面改的\n".utf8))
+        let closed = await closing.value
+        XCTAssertFalse(closed, "还有冲突")
+    }
 }

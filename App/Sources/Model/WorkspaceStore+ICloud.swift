@@ -95,7 +95,7 @@ extension WorkspaceStore {
         let target = iCloudDocs.appending(path: Self.defaultWorkspaceName, directoryHint: .isDirectory)
         do {
             try await FileCoordination.offPool {
-                guard isCurrent() else { throw CancellationError() }
+                guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
                 try FileManager.default.createDirectory(at: iCloudDocs, withIntermediateDirectories: true)
             }
             try await Self.coordinatedCreateDirectory(at: target, isCurrent: isCurrent)

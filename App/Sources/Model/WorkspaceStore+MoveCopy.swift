@@ -152,9 +152,7 @@ extension WorkspaceStore {
         if isDirectory && Self.isSameOrDescendant(target.folder, of: source) {
             throw CocoaError(.fileWriteInvalidFileName)
         }
-        if isDirectory && target.cloud != nil && Self.containsGitDirectory(at: source) {
-            throw GitMoveIntoICloudNotAllowedError.containsGitRepository(logicalSource.lastPathComponent)
-        }
+        if isDirectory && target.cloud != nil { try await Self.rejectGitRepositories(in: [source]) }
         var copySource = source
         if isPlaceholder || (!isDirectory && ICloudSyncService.diskAvailability(forLogicalURL: logicalSource).isMissingLocalContent) {
             copySource = try await downloadUbiquitousItem(logicalSource, isPlaceholder ? source : nil, false)
@@ -247,35 +245,26 @@ extension WorkspaceStore {
 
     // MARK: - 移动与拷贝
 
-    /// 冲突条目对应的实际磁盘 URL（若磁盘上是未下载的 `.文件名.icloud` 占位符，返回该占位符 URL 以便正常移入废纸篓）。
-    nonisolated private static func resolveDiskConflictURL(in directory: URL, existingName: String) -> URL {
-        let candidate = directory.appending(path: existingName)
-        if FileManager.default.fileExists(atPath: candidate.path) {
-            return candidate
-        }
-        let placeholder = ICloudPlaceholder.placeholderURL(forRealURL: candidate)
-        if FileManager.default.fileExists(atPath: placeholder.path) {
-            return placeholder
-        }
-        return candidate
-    }
-
     /// 等完关稿、下载和同批前几项后逐个核对。目标已空缺时调用方直接走普通移动或拷贝。
     private static func recheckedPolicy(
-        _ policy: MoveConflictPolicy, for path: String, at url: URL, confirmed: [String: ImportDiskIdentity]?
+        _ policy: MoveConflictPolicy, for path: String, existing: ExistingEntry, confirmed: [String: ImportDiskIdentity]?
     ) -> MoveConflictPolicy {
         guard policy == .replace, let confirmed else { return policy }
-        guard let expected = confirmed[path], ImportDiskIdentity(at: url) == expected else { return .ask }
+        guard let expected = confirmed[path], existing.identity == expected else { return .ask }
         return .replace
     }
 
-    func replacementTargets(_ paths: [String], in dest: String, policy: MoveConflictPolicy) -> [String] {
-        guard policy == .replace else { return [] }
-        return paths.map { path in
-            let name = diskName(for: path)
-            let existingName = conflictingChildName(for: name, inFolder: dest) ?? name
-            return "\(dest)/\(existingName)"
+    /// 选了「替换」时会被换掉的那几项，动手以前要先关掉它们的文稿。
+    func replacementTargets(_ paths: [String], in dest: String, policy: MoveConflictPolicy) async -> [String] {
+        guard policy == .replace, let folder = urlByLogicalPath[dest] else { return [] }
+        let names = paths.map { diskName(for: $0) }
+        return await FileCoordination.offPool {
+            names.map { "\(dest)/\(Self.conflictingEntryName(in: folder, matching: $0) ?? $0)" }
         }
+    }
+
+    private func rejectGitRepositories(in paths: [String]) async throws {
+        try await Self.rejectGitRepositories(in: paths.filter(isFolder).compactMap { urlByLogicalPath[$0] })
     }
 
     /// 批量移入/拷入前的同批重名预检（不区分大小写），防止 `[A/readme.md, B/README.md]` 选「替换」时连锁把同批前一项移进废纸篓。
@@ -315,17 +304,11 @@ extension WorkspaceStore {
             throw CocoaError(.fileNoSuchFile)
         }
         try validateNoIntraBatchCollisions(in: paths, conflictPolicy: conflictPolicy)
-        if targetIsICloud {
-            for path in paths where isFolder(path) {
-                if let url = urlByLogicalPath[path], Self.containsGitDirectory(at: url) {
-                    throw GitMoveIntoICloudNotAllowedError.containsGitRepository(url.lastPathComponent)
-                }
-            }
-        }
+        if targetIsICloud { try await rejectGitRepositories(in: paths) }
         var mapping: [String: String] = [:]
         var conflicts: [MoveConflict] = []
         var replacedPaths: [String] = []
-        let suppressedPrefixes = paths + replacementTargets(paths, in: destFolder, policy: conflictPolicy)
+        let replaced = await replacementTargets(paths, in: destFolder, policy: conflictPolicy)
         let permitsTransfer: @Sendable () -> Bool = { activeCloudPermit?.isCurrent != false }
         let moveTransfer: (String, URL, URL) async throws -> Void = { [self] path, src, dst in
             try await downloadingLateArrivals(in: path) {
@@ -334,7 +317,7 @@ extension WorkspaceStore {
             }
         }
 
-        return try await withSuppressedDiff(prefixes: suppressedPrefixes) {
+        return try await withSuppressedDiff(prefixes: paths + replaced) {
             for path in paths {
                 guard !isRootWorkspace(path),
                       destFolder != path,
@@ -347,9 +330,6 @@ extension WorkspaceStore {
                     try await ensureSubtreeDownloaded(under: path)
                     guard permitsTransfer() else { throw FileImportIssue.destinationChanged }
                     guard let resolved = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
-                    if targetIsICloud, isFolder(path), Self.containsGitDirectory(at: resolved) {
-                        throw GitMoveIntoICloudNotAllowedError.containsGitRepository(resolved.lastPathComponent)
-                    }
                     srcURL = resolved
                 } catch {
                     throw await stopBatch(
@@ -359,30 +339,28 @@ extension WorkspaceStore {
                 }
                 let name = srcURL.lastPathComponent
                 let targetURL = destURL.appending(path: name)
-                let existingName = Self.conflictingEntryName(in: destURL, matching: name)
-                let existingURL = existingName.map { Self.resolveDiskConflictURL(in: destURL, existingName: $0) }
-                if let existingURL, Self.sameFile(srcURL, existingURL) { continue }
-                if existingURL == nil, Self.sameFile(srcURL, targetURL) { continue }
+                let existing = await Self.findEntry(in: destURL, matching: name, source: srcURL)
+                if existing?.isSource == true { continue }
 
-                let conflictTargetPath = existingName.map { "\(destFolder)/\($0)" } ?? "\(destFolder)/\(name)"
+                let conflictTargetPath = "\(destFolder)/\(existing?.name ?? name)"
                 do {
                     guard permitsTransfer() else { throw FileImportIssue.destinationChanged }
-                    if let existingURL, let existingName {
-                        let policy = Self.recheckedPolicy(conflictPolicy, for: conflictTargetPath, at: existingURL, confirmed: confirmedTargets)
+                    if let existing {
+                        let policy = Self.recheckedPolicy(conflictPolicy, for: conflictTargetPath, existing: existing, confirmed: confirmedTargets)
                         switch policy {
                         case .ask:
                             conflicts.append(MoveConflict(
                                 sourcePath: path,
                                 destinationFolder: destFolder,
-                                existingPath: conflictTargetPath, existingIdentity: ImportDiskIdentity(at: existingURL)
+                                existingPath: conflictTargetPath, existingIdentity: existing.identity
                             ))
                             continue
                         case .skip:
                             continue
                         case .replace:
                             try await replaceItem(
-                                existing: existingURL, confirmed: confirmedTargets?[conflictTargetPath],
-                                existingDisplayName: existingName,
+                                existing: existing.url, confirmed: confirmedTargets?[conflictTargetPath],
+                                existingDisplayName: existing.name,
                                 destination: targetURL,
                                 from: srcURL,
                                 isCurrent: permitsTransfer
@@ -393,7 +371,7 @@ extension WorkspaceStore {
                             let isDir = isFolder(path)
                             let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
                             let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
-                            let uniqueName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
+                            let uniqueName = await Self.findUniqueFileName(in: destURL, base: stem, ext: ext)
                             let uniqueTarget = destURL.appending(path: uniqueName)
                             try await moveTransfer(path, srcURL, uniqueTarget)
                             mapping[path] = "\(destFolder)/\(uniqueName)"
@@ -457,17 +435,11 @@ extension WorkspaceStore {
             throw CocoaError(.fileNoSuchFile)
         }
         try validateNoIntraBatchCollisions(in: paths, conflictPolicy: conflictPolicy)
-        if targetIsICloud {
-            for path in paths where isFolder(path) {
-                if let url = urlByLogicalPath[path], Self.containsGitDirectory(at: url) {
-                    throw GitMoveIntoICloudNotAllowedError.containsGitRepository(url.lastPathComponent)
-                }
-            }
-        }
+        if targetIsICloud { try await rejectGitRepositories(in: paths) }
         var mapping: [String: String] = [:]
         var conflicts: [MoveConflict] = []
         var replacedPaths: [String] = []
-        let targets = replacementTargets(paths, in: destFolder, policy: conflictPolicy)
+        let targets = await replacementTargets(paths, in: destFolder, policy: conflictPolicy)
         let permitsTransfer: @Sendable () -> Bool = { activeCloudPermit?.isCurrent != false }
         let copyTransfer: (String, URL, URL) async throws -> Void = { [self] path, src, dst in
             try await copyDownloaded(path, from: src, to: dst, isCurrent: permitsTransfer)
@@ -484,9 +456,6 @@ extension WorkspaceStore {
                     try await ensureSubtreeDownloaded(under: path)
                     guard permitsTransfer() else { throw FileImportIssue.destinationChanged }
                     guard let resolved = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
-                    if targetIsICloud, isFolder(path), Self.containsGitDirectory(at: resolved) {
-                        throw GitMoveIntoICloudNotAllowedError.containsGitRepository(resolved.lastPathComponent)
-                    }
                     srcURL = resolved
                 } catch {
                     throw await stopBatch(
@@ -500,28 +469,26 @@ extension WorkspaceStore {
                 let stem = isDir ? name : srcURL.deletingPathExtension().lastPathComponent
                 var targetURL = destURL.appending(path: name)
                 var targetName = name
-                let existingName = Self.conflictingEntryName(in: destURL, matching: name)
-                let existingURL = existingName.map { Self.resolveDiskConflictURL(in: destURL, existingName: $0) }
-                let conflictTargetPath = existingName.map { "\(destFolder)/\($0)" } ?? "\(destFolder)/\(name)"
+                let existing = await Self.findEntry(in: destURL, matching: name, source: srcURL)
+                let conflictTargetPath = "\(destFolder)/\(existing?.name ?? name)"
                 do {
                     guard permitsTransfer() else { throw FileImportIssue.destinationChanged }
-                    if let existingURL, let existingName {
-                        let sameItem = Self.sameFile(srcURL, existingURL)
-                        let policy = Self.recheckedPolicy(conflictPolicy, for: conflictTargetPath, at: existingURL, confirmed: confirmedTargets)
-                        switch sameItem ? .keepBoth : policy {
+                    if let existing {
+                        let policy = Self.recheckedPolicy(conflictPolicy, for: conflictTargetPath, existing: existing, confirmed: confirmedTargets)
+                        switch existing.isSource ? .keepBoth : policy {
                         case .ask:
                             conflicts.append(MoveConflict(
                                 sourcePath: path,
                                 destinationFolder: destFolder,
-                                existingPath: conflictTargetPath, existingIdentity: ImportDiskIdentity(at: existingURL)
+                                existingPath: conflictTargetPath, existingIdentity: existing.identity
                             ))
                             continue
                         case .skip:
                             continue
                         case .replace:
                             try await replaceItem(
-                                existing: existingURL, confirmed: confirmedTargets?[conflictTargetPath],
-                                existingDisplayName: existingName,
+                                existing: existing.url, confirmed: confirmedTargets?[conflictTargetPath],
+                                existingDisplayName: existing.name,
                                 destination: targetURL,
                                 from: srcURL,
                                 isCurrent: permitsTransfer
@@ -530,7 +497,7 @@ extension WorkspaceStore {
                             mapping[path] = "\(destFolder)/\(name)"
                             continue
                         case .keepBoth:
-                            targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
+                            targetName = await Self.findUniqueFileName(in: destURL, base: stem, ext: ext)
                             targetURL = destURL.appending(path: targetName)
                         }
                     }
@@ -570,12 +537,10 @@ extension WorkspaceStore {
             guard activeCloudPermit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
             guard let srcURL = urlByLogicalPath[path] else { continue }
             let isDir = isFolder(path)
-            if targetIsICloud, isDir, Self.containsGitDirectory(at: srcURL) {
-                throw GitMoveIntoICloudNotAllowedError.containsGitRepository(srcURL.lastPathComponent)
-            }
+            if targetIsICloud, isDir { try await Self.rejectGitRepositories(in: [srcURL]) }
             let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
             let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
-            let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
+            let targetName = await Self.findUniqueFileName(in: destURL, base: stem, ext: ext)
             let targetURL = destURL.appending(path: targetName)
             try await copyDownloaded(path, from: srcURL, to: targetURL) { activeCloudPermit?.isCurrent != false }
             created.append("\(destFolder)/\(targetName)")
@@ -677,7 +642,7 @@ extension WorkspaceStore {
         let isDir = isFolder(path)
         let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
         let base = isDir ? "\(srcURL.lastPathComponent)副本" : "\(srcURL.deletingPathExtension().lastPathComponent)副本"
-        let dstName = Self.uniqueFileName(in: parentURL, base: base, ext: ext)
+        let dstName = await Self.findUniqueFileName(in: parentURL, base: base, ext: ext)
         let dstURL = parentURL.appending(path: dstName)
         try await copyDownloaded(path, from: srcURL, to: dstURL, readingOptions: []) { activeCloudPermit?.isCurrent != false }
         await rescan(touching: touched)
@@ -701,11 +666,7 @@ extension WorkspaceStore {
             throw FileImportIssue.destinationChanged
         }
         let destURL = permit.root
-        for path in paths where isFolder(path) {
-            if let url = urlByLogicalPath[path], Self.containsGitDirectory(at: url) {
-                throw GitMoveIntoICloudNotAllowedError.containsGitRepository(url.lastPathComponent)
-            }
-        }
+        try await rejectGitRepositories(in: paths)
         var movedURLs: [(oldPath: String, targetURL: URL, isDir: Bool)] = []
         var failure: Error?
         let excludedDirNames = Self.reservedRootFolderNames
@@ -720,12 +681,9 @@ extension WorkspaceStore {
                     try await ensureSubtreeDownloaded(under: path)
                     guard permitsMove() else { throw FileImportIssue.destinationChanged }
                     guard let srcURL = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
-                    if isDir, Self.containsGitDirectory(at: srcURL) {
-                        throw GitMoveIntoICloudNotAllowedError.containsGitRepository(srcURL.lastPathComponent)
-                    }
                     let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
                     let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
-                    let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext, excluding: excludedDirNames)
+                    let targetName = await Self.findUniqueFileName(in: destURL, base: stem, ext: ext, excluding: excludedDirNames)
                     let targetURL = destURL.appending(path: targetName)
                     try await downloadingLateArrivals(in: path) {
                         try await sessionFiles.move(from: srcURL, to: targetURL, isCurrent: permitsMove)
@@ -793,7 +751,7 @@ extension WorkspaceStore {
                     guard let srcURL = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
                     let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
                     let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
-                    let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext, excluding: excludedDirNames)
+                    let targetName = await Self.findUniqueFileName(in: destURL, base: stem, ext: ext, excluding: excludedDirNames)
                     let targetURL = destURL.appending(path: targetName)
                     try await downloadingLateArrivals(in: path) {
                         try await sessionFiles.move(from: srcURL, to: targetURL, isCurrent: permitsMove)

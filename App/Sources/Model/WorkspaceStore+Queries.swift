@@ -3,7 +3,7 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // WorkspaceStore 的只读查询（从 WorkspaceStore.swift 拆出，修复重构计划 3D）：
-//   · 按逻辑路径查地址、所在的工作区、是文件还是文件夹、子项，读已经落盘的文字；
+//   · 按逻辑路径查地址、所在的工作区、是文件还是文件夹、子项，在后台读已经落盘的文字；
 //   · 给界面展示用的路径、位置和名字，旧版本存下来的路径怎么迁到现在的写法。
 // 这里不改任何状态。iCloud 同步状态的查询在 WorkspaceStore+ICloud.swift。
 
@@ -51,9 +51,12 @@ extension WorkspaceStore {
         FolderNames(ids: Dictionary(workspaces.filter(\.isExternalBookmark).map { ($0.name, $0.id) }) { first, _ in first })
     }
 
-    func currentPath(_ path: String, since names: FolderNames) -> String {
-        guard let id = names.ids[WorkspacePath.workspace(of: path)], let name = workspaces.first(where: { $0.id == id })?.name
-        else { return path }
+    func currentPath(_ path: String, since names: FolderNames) -> String { listedPath(path, since: names) ?? path }
+
+    /// 同上，那个文件夹已经移除了为 nil：旧名字可能已经归了别的文件夹，不能照着去找。
+    func listedPath(_ path: String, since names: FolderNames) -> String? {
+        guard let id = names.ids[WorkspacePath.workspace(of: path)] else { return path }
+        guard let name = workspaces.first(where: { $0.id == id })?.name else { return nil }
         let relative = WorkspacePath.relative(path)
         return relative.isEmpty ? name : "\(name)/\(relative)"
     }
@@ -167,41 +170,25 @@ extension WorkspaceStore {
         return (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
     }
 
-    func readTextFromDisk(at path: String) -> String? {
-        // 仅在云端尚未下载的文件不阻塞读取，也不尝试读取 `.icloud` 占位符内容
-        guard !isCloudOnlyFile(path) else { return nil }
-        // 只取已经落盘的版本。同步读取时让协调器再要求 UIDocument 回主线程保存会互相等待。
-        guard let url = urlByLogicalPath[path], let data = Self.readData(from: url, options: .withoutChanges)
-        else { return nil }
-        return MarkdownDocument.decodeText(from: data).text
+    /// 没打开的文稿，读它已经落盘的正文。只在云端、尚未下载的不读，不把 `.icloud` 占位符当成正文。读不出、不等了为 nil。
+    func loadText(at path: String) async -> String? {
+        guard !isCloudOnlyFile(path), let url = urlByLogicalPath[path] else { return nil }
+        return try? await Self.loadText(from: url)
     }
 
-    /// 后台逐篇读盘用：等访问时不占线程，任务取消了马上返回。读不出时返回 nil。
+    /// 等访问时不占线程，任务取消了马上返回。读不出时返回 nil。
     @concurrent
-    static func loadData(from url: URL) async throws(CancellationError) -> Data? {
+    static func loadText(from url: URL) async throws(CancellationError) -> String? {
         let access = SecurityScopedFileAccess(url)
         defer { withExtendedLifetime(access) {} }
         do {
-            return try await FileCoordination.coordinate([.reading(url)]) { try Data(contentsOf: $0.urls[0]) }
+            let data = try await FileCoordination.coordinate([.reading(url)]) { try Data(contentsOf: $0.urls[0]) }
+            return MarkdownDocument.decodeText(from: data).text
         } catch let error as CancellationError {
             throw error
         } catch {
             return nil
         }
-    }
-
-    /// 同步读法，只给要当场拿到内容的地方用。
-    nonisolated static func readData(
-        from url: URL, options: NSFileCoordinator.ReadingOptions = []
-    ) -> Data? {
-        let access = SecurityScopedFileAccess(url)
-        defer { withExtendedLifetime(access) {} }
-        var coordError: NSError?
-        var data: Data?
-        NSFileCoordinator().coordinate(readingItemAt: url, options: options, error: &coordError) { coordinated in
-            data = try? Data(contentsOf: coordinated)
-        }
-        return data
     }
 
     // MARK: - 展示用的路径与名字

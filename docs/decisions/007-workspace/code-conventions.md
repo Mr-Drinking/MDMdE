@@ -19,8 +19,8 @@
 - **不能半途停的标`cancellable: false`**：会话读盘、写副本、冲突写入与清理、附件落盘。要连着做的几步放进同一次协调，不分几次等：经临时名改名用`grant.moveItem(from:through:to:)`。
 - 等待期间条件会变（换号、冻结、目标换了），写之前在块里再核对一次；只用`grant.urls`里的地址。
 - 移动用`grant.moveItem`：`willMoveTo`、移动、`didMoveTo`按这个先后，移动失败不发`didMoveTo`。系统头文件写明`willMoveTo`在iOS上不起作用，照着配对写着没有坏处。
-- 只有同步写法的系统调用（`setUbiquitous`、`trashItem`、取iCloud容器地址、扫目录）用`FileCoordination.offPool`挪到另一条专用队列，执行期间取消不了。前两个外面仍不包协调（见[文件操作](file-operations.md#删除)）。
-- 主线程上还有几处直接读不出目录或文件时才同步协调的后备（`directoryEntryNames`、`readTextFromDisk`），只读，没改成异步：要当场拿到结果，改成等待会多出重入。
+- 只有同步写法、或者可能一直不回的系统调用（`setUbiquitous`、`trashItem`、取iCloud容器地址、扫目录）用`FileCoordination.offPool`挪到另一条专用队列，执行期间取消不了。前两个外面仍不包协调（见[文件操作](file-operations.md#删除)）。
+- **主线程上不协调，也不列目录。** 没打开的文稿取正文用`WorkspaceStore.loadText`；查重名、取名用`findEntry`、`hasConflictingEntry`、`findUniqueFileName`，移进iCloud以前找`.git`用`rejectGitRepositories`，都在后台；命名框里的建议名照索引算，真正建的时候再判重。`directoryEntryNames`在主线程上调会触发断言。主线程停没停住用`MainThreadTests`量。
 - 时序用包里的`FileCoordinationTests`（真协调器、假协调器和随机交错，`MDMDE_COORDINATION_SEED`、`MDMDE_COORDINATION_SEQUENCES`），各个文件操作的接线用`FileCoordinationIntegrationTests`。iCloud和第三方提供器响应慢时的表现真机**未验证**。
 
 ## iCloud的同步状态

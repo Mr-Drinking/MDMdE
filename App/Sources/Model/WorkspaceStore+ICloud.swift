@@ -120,10 +120,7 @@ extension WorkspaceStore {
 
     func evictLocalICloudCopies(explicitDirectory: URL? = nil) async {
         guard let iCloudDocs = explicitDirectory ?? iCloudDocumentsDirectoryURL else { return }
-        let evictor = evictICloudDirectory
-        await Task.detached(priority: .userInitiated) {
-            evictor(iCloudDocs)
-        }.value
+        await FileCoordination.offPool { [evictICloudDirectory] in evictICloudDirectory(iCloudDocs) }
     }
 
     // MARK: - 同步状态的查询

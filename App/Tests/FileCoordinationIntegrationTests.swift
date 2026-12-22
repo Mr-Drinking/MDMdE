@@ -105,7 +105,7 @@ final class FileCoordinationIntegrationTests: XCTestCase {
         let (_, root) = try makeStore()
         let area = try makeArea(in: root, "搜索")
         let lock = try await holdCopyDirectory(area)
-        let task = Task { try await WorkspaceStore.loadData(from: area.appending(path: "稿.md")) }
+        let task = Task { try await WorkspaceStore.loadText(from: area.appending(path: "稿.md")) }
         try await Task.sleep(for: .milliseconds(60))
         let start = ContinuousClock.now
         task.cancel()
@@ -113,9 +113,9 @@ final class FileCoordinationIntegrationTests: XCTestCase {
         XCTAssertLessThan(start.duration(to: .now), .seconds(2))
         XCTAssertThrowsError(try result.get())
         lock.signal()
-        let data = try await WorkspaceStore.loadData(from: area.appending(path: "稿.md"))
-        XCTAssertEqual(data, Data("原文\n".utf8))
-        let missing = try await WorkspaceStore.loadData(from: area.appending(path: "没有.md"))
+        let text = try await WorkspaceStore.loadText(from: area.appending(path: "稿.md"))
+        XCTAssertEqual(text, "原文\n")
+        let missing = try await WorkspaceStore.loadText(from: area.appending(path: "没有.md"))
         XCTAssertNil(missing)
     }
 
@@ -485,11 +485,11 @@ extension FileCoordinationIntegrationTests {
             }
         }
         for _ in 0..<200 where !isHeld.value { try await Task.sleep(for: .milliseconds(10)) }
-        let read = Task { try await WorkspaceStore.loadData(from: url) }
+        let read = Task { try await WorkspaceStore.loadText(from: url) }
         try await Task.sleep(for: .milliseconds(80))
         release.signal()
-        let data = try await read.value
-        XCTAssertEqual(data, Data("原文\n".utf8))
+        let text = try await read.value
+        XCTAssertEqual(text, "原文\n")
     }
 
     /// 系统的`trashItem`自己会协调。外面又包了协调就互相等：拿一个照样协调的替身试，要能在时限内做完。

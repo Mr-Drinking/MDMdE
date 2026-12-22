@@ -205,6 +205,8 @@ final class WindowModel {
     var addressQuery = ""
     var addressOriginal = ""
     var searchHits: [TextHit] = []
+    /// `searchHits` 查的是哪个词。
+    @ObservationIgnored var searchedText = ""
     var isSearchingText = false
 
     /// 窄屏常驻文件底栏 sheet 及其当前高度档位；宽屏侧边栏可见性。
@@ -275,6 +277,10 @@ final class WindowModel {
     @ObservationIgnored var lastContentFrameInWindow: CGRect?
     /// 别处要关掉总览（关掉最后一个标签页、关闭所有标签页）：总览先淡出再收起，不走系统的下滑动画。
     var overviewDismissRequestID = 0
+
+    /// 边缘滑动时，底下露出来的那一页的开头，按路径记（`beginTrailPreview`）。
+    var trailSnippets: [String: String] = [:]
+    @ObservationIgnored var trailLoads: [Task<Void, Never>] = []
 
     var revealImportedWorkspaceID = 0
     var revealSidebarRequestID = 0
@@ -759,10 +765,10 @@ extension WindowModel {
         store.url(for: path)
     }
 
-    /// 已打开文稿取编辑器里的最新文字，没打开的从磁盘读。
-    func currentText(of path: String) -> String {
+    /// 打开着的文稿，编辑器里的最新文字。没打开的为 nil，要读盘用 `store.loadText`。
+    func openText(of path: String) -> String? {
         let session = currentDocument == path ? existingSession(for: currentTab) : sessions.existingSession(for: path)
-        return session?.currentText ?? store.readTextFromDisk(at: path) ?? ""
+        return session?.currentText
     }
 
     /// 「共享…」「导出」所在的菜单可能在这一页的会话建好之前求值，建会话不会让菜单刷新。

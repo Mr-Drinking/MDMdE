@@ -145,10 +145,37 @@ extension WindowModel {
         return tabs.first { $0.id == opener }
     }
 
-    func trailDocumentText(_ path: String, opener: BrowserTab? = nil) -> String? {
-        if let opener { return existingSession(for: opener)?.currentText }
-        return sessions.existingSession(for: path)?.currentText ?? store.readTextFromDisk(at: path)
+    /// 边缘滑动一开始就去取上一页、下一页的开头。打开着的当场有；没打开的在后台读，读到再填上，先露出空白页。
+    func beginTrailPreview() {
+        endTrailPreview()
+        let previous = previousTrailOpener == nil ? previousTrailPage : nil
+        for page in [previous, nextTrailPage] {
+            guard case .document(let path) = page else { continue }
+            if let text = sessions.existingSession(for: path)?.currentText {
+                trailSnippets[path] = Self.trailSnippet(of: text)
+            } else {
+                trailLoads.append(Task { [weak self, store] in
+                    guard let text = await store.loadText(at: path), !Task.isCancelled else { return }
+                    self?.trailSnippets[path] = Self.trailSnippet(of: text)
+                })
+            }
+        }
     }
+
+    /// 松手了：还没读到的不等了。
+    func endTrailPreview() {
+        for load in trailLoads { load.cancel() }
+        trailLoads = []
+        if !trailSnippets.isEmpty { trailSnippets = [:] }
+    }
+
+    /// 露出来的那一页的开头。`opener`：上一页是打开这个标签页的那个标签页，取它自己的会话，同名的另一篇不算。
+    func trailSnippet(for path: String, opener: BrowserTab? = nil) -> String {
+        if let opener { return existingSession(for: opener).map { Self.trailSnippet(of: $0.currentText) } ?? "" }
+        return trailSnippets[path] ?? ""
+    }
+
+    private static func trailSnippet(of text: String) -> String { String(text.prefix(1800)) }
 
     var nextTrailPage: TabPage? {
         currentTab.history.nextPage?.page
@@ -433,6 +460,7 @@ extension WindowModel {
             }
             request.cloudPermit = permit
         }
+        request.names = store.folderNames()
         pendingMissingLocalLink = request
     }
 
@@ -447,10 +475,14 @@ extension WindowModel {
                 return
             }
         }
-        if let existing = request.caseMismatchPath {
-            openFile(existing, display: currentDisplay == .preview ? .preview : .edit, inNewTab: request.openInNewTab)
-        } else if let suggested = request.suggestedPath {
-            createDocumentAtFullPath(suggested, cloudPermit: request.cloudPermit)
+        guard let path = (request.caseMismatchPath ?? request.suggestedPath).flatMap({ store.listedPath($0, since: request.names) }) else {
+            showToast("找不到“\(request.rawLink)”。它可能已被移动或删除。")
+            return
+        }
+        if request.caseMismatchPath != nil {
+            openFile(path, display: currentDisplay == .preview ? .preview : .edit, inNewTab: request.openInNewTab)
+        } else {
+            createDocumentAtFullPath(path, cloudPermit: request.cloudPermit)
         }
     }
 

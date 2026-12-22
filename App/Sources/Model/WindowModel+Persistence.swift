@@ -80,6 +80,9 @@ extension WindowModel {
         }
         for i in recentlyClosed.indices { recentlyClosed[i].rewriteDocumentPaths(rewritten) }
         if let mappedLast = rewritten(lastOpenedFolder) { lastOpenedFolder = mappedLast }
+        if searchHits.contains(where: { rewritten($0.path) != nil }) {
+            searchHits = searchHits.map { TextHit(path: rewritten($0.path) ?? $0.path, lineNumber: $0.lineNumber, line: $0.line) }
+        }
         if let highlight = fileTreeHighlight, let next = rewritten(highlight) { fileTreeHighlight = next }
         if let action = pendingConflictReload, let next = rewritten(action.path) {
             pendingConflictReload?.path = next
@@ -180,6 +183,7 @@ extension WindowModel {
         if let sheet = pendingActiveSheet, sheetMatches(sheet, predicate: matches) { pendingActiveSheet = nil }
         if let item = fileClipboard, matches(item.path) { clearFileClipboard() }
         if matches(lastOpenedFolder) { lastOpenedFolder = WorkspaceStore.defaultWorkspaceName }
+        if searchHits.contains(where: { matches($0.path) }) { searchHits.removeAll { matches($0.path) } }
         if let p = pendingConflictReload?.path, matches(p) { pendingConflictReload = nil }
         if let p = pendingUTF8Convert?.path, matches(p) { pendingUTF8Convert = nil }
     }

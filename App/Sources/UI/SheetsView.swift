@@ -34,9 +34,10 @@ struct DocumentStatsSheet: View {
     let documentPath: String
     @Environment(WindowModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @State private var textOnDisk: String?
 
     var body: some View {
-        let text = model.currentText(of: documentPath)
+        let text = model.openText(of: documentPath) ?? textOnDisk ?? ""
         let stats = WordCounter.count(text)
         let headingCount = OutlineScanner.headings(in: text).count
         let codeBlockCount = CodeBlockMap(text: text).ranges.count
@@ -110,6 +111,9 @@ struct DocumentStatsSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .task(id: documentPath) {
+            if model.openText(of: documentPath) == nil { textOnDisk = await model.store.loadText(at: documentPath) }
+        }
     }
 
     /// 田字格里的一张卡片：圆角和下面系统分组列表的分区一样大。
@@ -303,9 +307,9 @@ struct MovePickerSheet: View {
                     movingContainsGit = false
                     return
                 }
-                movingContainsGit = await Task.detached(priority: .userInitiated) {
+                movingContainsGit = await FileCoordination.offPool {
                     folderURLs.contains { WorkspaceStore.containsGitDirectory(at: $0) }
-                }.value
+                }
             }
             .overlay {
                 if candidateFolders.isEmpty && !canMoveToLocalRoot && !canMoveToICloudRoot {
@@ -967,9 +971,10 @@ struct OutlineSheet: View {
     let documentPath: String
     @Environment(WindowModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @State private var textOnDisk: String?
 
     private var headings: [MarkdownCore.Heading] {
-        OutlineScanner.headings(in: model.currentText(of: documentPath))
+        OutlineScanner.headings(in: model.openText(of: documentPath) ?? textOnDisk ?? "")
     }
 
     var body: some View {
@@ -1009,5 +1014,8 @@ struct OutlineSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .task(id: documentPath) {
+            if model.openText(of: documentPath) == nil { textOnDisk = await model.store.loadText(at: documentPath) }
+        }
     }
 }

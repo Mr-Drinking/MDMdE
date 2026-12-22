@@ -50,64 +50,52 @@ extension WindowModel {
         return scored.sorted { $0.1 < $1.1 }.map(\.0)
     }
 
+    /// 又输入了字就取消上一次。新结果出来以前，列表里还是上一个词的，不闪一下空白。
     func updateTextSearchQuery(_ query: String) {
         textSearchTask?.cancel()
         let needle = query.trimmingCharacters(in: .whitespaces)
         guard !needle.isEmpty else {
-            searchHits = []
-            isSearchingText = false
+            clearTextSearch()
             return
         }
         isSearchingText = true
-
-        // 收集主线程上已打开会话文本与待读磁盘文件 URL（跳过尚未下载的云端文件，不触发静默全量下载）
-        var openTexts: [String: String] = [:]
-        var diskCandidates: [(path: String, url: URL)] = []
-        for path in store.allFilesSorted where store.isEditableTextFile(path) {
-            if let session = sessions.existingSession(for: path), session.isLoaded {
-                openTexts[path] = session.currentText
-            } else if !store.isCloudOnlyFile(path), let url = store.url(for: path) {
-                diskCandidates.append((path, url))
-            }
-        }
-        let openSnapshot = openTexts
-        let candidates = diskCandidates
-        let orderedPaths = store.allFilesSorted.filter { store.isEditableTextFile($0) }
-
         textSearchTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled else { return }
-
-            let hits = try? await Self.findText(needle, in: orderedPaths, openTexts: openSnapshot, reading: candidates)
-
-            guard !Task.isCancelled, let self else { return }
-            self.searchHits = hits ?? []
-            self.isSearchingText = false
+            await self?.searchText(needle)
         }
     }
 
-    /// 又输入了字就取消这一次，卡在一篇读不出来的云端文稿上也能马上停下。
-    @concurrent
-    private static func findText(
-        _ needle: String, in orderedPaths: [String], openTexts: [String: String], reading candidates: [(path: String, url: URL)]
-    ) async throws(CancellationError) -> [TextHit] {
-        var diskTexts: [String: String] = [:]
-        for item in candidates {
-            if let data = try await WorkspaceStore.loadData(from: item.url) {
-                diskTexts[item.path] = MarkdownDocument.decodeText(from: data).text
+    private func searchText(_ needle: String) async {
+        // 尚未下载的云端文件跳过，不触发静默全量下载
+        var urls: [String: URL] = [:]
+        var sources: [TextSearch.Source] = []
+        for path in store.files where store.isEditableTextFile(path) {
+            if let session = sessions.existingSession(for: path), session.isLoaded {
+                sources.append(.init(path: path, text: session.currentText))
+            } else if !store.isCloudOnlyFile(path), let url = store.url(for: path) {
+                urls[path] = url
+                sources.append(.init(path: path, text: nil))
             }
         }
-        var collected: [TextHit] = []
-        for path in orderedPaths {
-            if Task.isCancelled { throw CancellationError() }
-            guard let content = openTexts[path] ?? diskTexts[path] else { continue }
-            let lines = content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-            for (idx, line) in lines.enumerated() where line.localizedCaseInsensitiveContains(needle) {
-                collected.append(TextHit(path: path, lineNumber: idx + 1, line: String(line)))
-                if collected.count >= 200 { return collected }
-            }
+        // 查的时候文件夹可能换了名字
+        let names = store.folderNames()
+        let results = TextSearch.hits(for: needle, in: sources) { [urls] path in
+            guard let url = urls[path] else { return nil }
+            return try? await WorkspaceStore.loadText(from: url)
         }
-        return collected
+        for await hits in results {
+            guard !Task.isCancelled else { return }
+            searchedText = needle
+            searchHits = hits.map { TextHit(path: store.currentPath($0.path, since: names), lineNumber: $0.lineNumber, line: $0.line) }
+        }
+        if !Task.isCancelled { isSearchingText = false }
+    }
+
+    private func clearTextSearch() {
+        searchHits = []
+        searchedText = ""
+        isSearchingText = false
     }
 
     @discardableResult
@@ -132,7 +120,9 @@ extension WindowModel {
             }
         }
         if trimmed.hasPrefix("%") || quickOpenMode == .text {
-            if let hit = searchHits.first {
+            // 列表里还是上一个词的结果时不算数，等新的出来
+            let needle = trimmed.hasPrefix("%") ? trimmed.dropFirst().trimmingCharacters(in: .whitespaces) : trimmed
+            if searchedText == needle, let hit = searchHits.first {
                 endAddressEditing()
                 openFile(hit.path, atOneBasedLine: hit.lineNumber)
                 return true
@@ -159,8 +149,7 @@ extension WindowModel {
     func endAddressEditing() {
         guard isAddressEditing else { return }
         textSearchTask?.cancel()
-        searchHits = []
-        isSearchingText = false
+        clearTextSearch()
         dismissKeyboard()
         withAnimation(.easeInOut(duration: 0.2)) {
             isAddressEditing = false

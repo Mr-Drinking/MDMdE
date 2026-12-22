@@ -249,7 +249,8 @@ final class ICloudSyncTests: XCTestCase {
         // 未下载的占位符文件绝不能被当成普通文本读进全局搜索
         XCTAssertNil(store.readTextFromDisk(at: "iCloud:随笔/待下载.md"))
         // 同名校验必须识别占位符还原后的真实名字（不区分大小写）
-        XCTAssertEqual(store.conflictingChildName(for: "待下载.MD", inFolder: "iCloud:随笔"), "待下载.md")
+        let targets = await store.replacementTargets(["iCloud:随笔/待下载.md"], in: "iCloud:随笔", policy: .replace)
+        XCTAssertEqual(targets, ["iCloud:随笔/待下载.md"], "占位符也算同名")
 
         // 当真实文件下载到位与占位符短暂共存时，真实文件优先且状态切回 current
         try Data("# 已下载正文\n".utf8).write(to: notesDir.appending(path: "待下载.md"))

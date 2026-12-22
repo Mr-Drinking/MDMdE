@@ -292,7 +292,7 @@ final class ICloudSyncService {
         }
         let targetID = explicitContainerIdentifier ?? Self.defaultContainerIdentifier()
         let customResolver = containerResolver
-        return await Task.detached(priority: .userInitiated) {
+        return await FileCoordination.offPool {
             let containerURL: URL?
             if let customResolver {
                 containerURL = customResolver(targetID)
@@ -307,7 +307,7 @@ final class ICloudSyncService {
                 return nil
             }
             return docsURL
-        }.value
+        }
     }
 
     /// 判断目录是否存在且至少含有一个可见项或合法 `.icloud` 占位符（只读探测，绝不建目录）。

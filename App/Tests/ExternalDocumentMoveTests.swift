@@ -457,7 +457,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         win.openFile(b, inNewTab: true)
         let bSession = try await loadedSession(b, in: win)
         XCTAssertEqual(win.previousTrailOpener?.id, opener.id)
-        XCTAssertEqual(win.trailDocumentText(a, opener: opener), "旧页的稿")
+        XCTAssertEqual(win.trailSnippet(for: a, opener: opener), "旧页的稿")
         bSession.hasExternalConflict = true
         win.openFile(a, atOneBasedLine: 7)
         try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
@@ -520,7 +520,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         XCTAssertNil(shared.sessions.existingSession(for: path))
         win.openBlockingDocument(path, sessionID: draft.id)
         XCTAssertTrue(win.existingSession(for: win.currentTab) === draft)
-        XCTAssertEqual(win.currentText(of: path), "尚未另存")
+        XCTAssertEqual(win.openText(of: path), "尚未另存")
     }
 
     func testDuplicatingAnOpenDocumentRebindsItsOtherTabs() async throws {

@@ -115,12 +115,7 @@ struct TabKind {
     let symbol: String
 }
 
-nonisolated struct TextHit: Identifiable, Sendable {
-    let path: String
-    let lineNumber: Int
-    let line: String
-    var id: String { "\(path)#\(lineNumber)" }
-}
+typealias TextHit = TextSearch.Hit
 
 struct RenameRequest: Identifiable, Equatable {
     let id = UUID()
@@ -188,6 +183,8 @@ struct CreateItemRequest: Identifiable, Equatable {
     var showsLongPressHint: Bool = false
     /// 指向 iCloud 目录时在发起命名框时绑定的云端许可，冻结或换号后作废，不能重签给新账号。
     var cloudPermit: ICloudImportPermit? = nil
+    /// 发起命名框时各外部文件夹的名字。回答的时候目标可能换了名字。
+    var names = FolderNames()
 
     var targetsICloud: Bool {
         switch destination {
@@ -206,6 +203,8 @@ struct PendingMissingLink: Identifiable, Equatable {
     var caseMismatchPath: String? = nil
     var openInNewTab: Bool = false
     var cloudPermit: ICloudImportPermit? = nil
+    /// 提问时各外部文件夹的名字。回答的时候可能变了。
+    var names = FolderNames()
 
     var targetsICloud: Bool {
         (suggestedPath ?? caseMismatchPath).map(WorkspacePath.isICloudContainerPath) == true
@@ -286,17 +285,17 @@ enum FileImporterRequest: Identifiable, Equatable {
     /// 单文件导入并打开，已在工作区中的直接打开
     /// `target` 是发起时按默认位置定下的落点；iCloud 还在连接时为 nil，交回后再定。
     case importDocument(target: ImportDestinationSnapshot?)
-    /// 导入文件（拷进目标位置，可多选）；云端目标在发起选择时即绑定目的地许可。
-    case importFiles(destination: CreateItemDestination, targetSnapshot: ImportDestinationSnapshot? = nil)
-    /// 导入文件夹（整个拷进目标位置）；云端目标在发起选择时即绑定目的地许可。
-    case importFolder(destination: CreateItemDestination, targetSnapshot: ImportDestinationSnapshot? = nil)
+    /// 导入文件（拷进目标位置，可多选）。发起选择时就定下是哪个文件夹，云端的连许可一起定。
+    case importFiles(into: ImportDestinationSnapshot)
+    /// 导入文件夹（整个拷进目标位置），同上。
+    case importFolder(into: ImportDestinationSnapshot)
 
     var id: String {
         switch self {
         case .externalFolder(let w): return "folder:\(w?.uuidString ?? "new")"
         case .importDocument(let target): return "import-document:\(target?.cloud?.generation.uuidString ?? "local")"
-        case .importFiles(let d, let snap): return "import-files:\(d):\(snap?.cloud?.generation.uuidString ?? "local")"
-        case .importFolder(let d, let snap): return "import-folder:\(d):\(snap?.cloud?.generation.uuidString ?? "local")"
+        case .importFiles(let target): return "import-files:\(target.destination):\(target.cloud?.generation.uuidString ?? "local")"
+        case .importFolder(let target): return "import-folder:\(target.destination):\(target.cloud?.generation.uuidString ?? "local")"
         }
     }
 
@@ -304,12 +303,7 @@ enum FileImporterRequest: Identifiable, Equatable {
         switch self {
         case .externalFolder: return false
         case .importDocument(let target): return target?.cloud != nil
-        case .importFiles(let d, _), .importFolder(let d, _):
-            switch d {
-            case .iCloudDocumentsRoot, .iCloudBuiltIn: return true
-            case .folder(let path): return WorkspacePath.isICloudContainerPath(path)
-            case .appDocumentsRoot, .builtIn: return false
-            }
+        case .importFiles(let target), .importFolder(let target): return target.cloud != nil
         }
     }
 

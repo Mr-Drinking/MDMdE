@@ -58,7 +58,9 @@ extension WorkspaceStore {
         }
     }
 
+    /// 目录里的名字。直接列不出时协调着再列一次，提供器不回应就一直等，所以只在后台用；主线程上用下面几个 `find…`。
     nonisolated static func directoryEntryNames(at directory: URL) -> [String]? {
+        assert(!Thread.isMainThread, "列目录可能要等提供器")
         let fm = FileManager.default
         if let names = try? fm.contentsOfDirectory(atPath: directory.path) {
             return names
@@ -95,6 +97,47 @@ extension WorkspaceStore {
             return nil
         }
         return (try? candidate.resourceValues(forKeys: [.nameKey]))?.name ?? name
+    }
+
+    /// 目录里已有的一项。
+    nonisolated struct ExistingEntry: Sendable {
+        let name: String
+        /// 没下载的是占位符的地址，移到「最近删除」、比对身份都用它。
+        let url: URL
+        let isFolder: Bool
+        let identity: ImportDiskIdentity?
+        /// 就是要移动、拷贝的那一项自己。
+        let isSource: Bool
+    }
+
+    /// 在后台查 `directory` 里和 `name` 重名的（规则同 `conflictingEntryName`）。`source`：要移动、拷贝过来的那一项。
+    nonisolated static func findEntry(in directory: URL, matching name: String, source: URL? = nil) async -> ExistingEntry? {
+        await FileCoordination.offPool {
+            let existing = conflictingEntryName(in: directory, matching: name)
+            let target = directory.appending(path: existing ?? name)
+            let isSource = source.map { sameFile($0, target) } ?? false
+            guard existing != nil || isSource else { return nil }
+            let placeholder = ICloudPlaceholder.placeholderURL(forRealURL: target)
+            let fm = FileManager.default
+            let url = !fm.fileExists(atPath: target.path) && fm.fileExists(atPath: placeholder.path) ? placeholder : target
+            let values = try? target.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+            return ExistingEntry(
+                name: existing ?? name, url: url, isFolder: values?.isDirectory == true && values?.isPackage != true,
+                identity: ImportDiskIdentity(at: url), isSource: isSource
+            )
+        }
+    }
+
+    /// 在后台查改名以后会不会重名，不算它自己。
+    nonisolated static func hasConflictingEntry(in directory: URL, matching name: String, excludingExact excludedName: String) async -> Bool {
+        await FileCoordination.offPool {
+            conflictingEntryName(in: directory, matching: name, excludingExact: excludedName) != nil
+        }
+    }
+
+    /// 在后台起一个 `directory` 里没有的名字。
+    nonisolated static func findUniqueFileName(in directory: URL, base: String, ext: String, excluding: Set<String> = []) async -> String {
+        await FileCoordination.offPool { uniqueFileName(in: directory, base: base, ext: ext, excluding: excluding) }
     }
 
     /// 查找 `directory` 下名字匹配（精确优先，其次不区分大小写）的真实子目录名（排除文件与文件包）。
@@ -158,6 +201,12 @@ extension WorkspaceStore {
     /// 这个目录本身是不是 Git 仓库（里面直接有 `.git`）。合成工作区列表时用。
     nonisolated static func hasGitDirectory(at url: URL) -> Bool {
         FileManager.default.fileExists(atPath: url.appending(path: ".git").path)
+    }
+
+    /// 移进、拷进 iCloud 工作区以前，在后台找这些文件夹里有没有 Git 仓库，有就报错。大文件夹要找一会儿，一个文件夹只找一遍。
+    nonisolated static func rejectGitRepositories(in folders: [URL]) async throws {
+        let repository = await FileCoordination.offPool { folders.first(where: containsGitDirectory) }
+        if let repository { throw GitMoveIntoICloudNotAllowedError.containsGitRepository(repository.lastPathComponent) }
     }
 
     /// 递归检查目录本身或其子目录内是否包含 `.git`（用于拦截将含 Git 仓库的目录移入或拷入 iCloud 工作区）。
@@ -621,21 +670,20 @@ extension WorkspaceStore {
     nonisolated private static func uniqueFileName(
         in directory: URL, rawEntries: [String], base: String, ext: String, separator: String, excluding: Set<String>
     ) -> String {
-        var taken = Set(rawEntries).union(excluding)
-        for entry in rawEntries {
-            if let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: entry) {
-                taken.insert(realName)
-            }
+        let realNames = rawEntries.compactMap { ICloudPlaceholder.realFileName(fromPlaceholderName: $0) }
+        return uniqueName(base: base, ext: ext, separator: separator) { name in
+            FileNameCollisionRules.containsCaseInsensitively(name, in: Set(rawEntries).union(realNames).union(excluding))
+                || FileManager.default.fileExists(atPath: directory.appending(path: name).path)
         }
-        var n = 1
-        while true {
-            let name = n == 1 ? "\(base)\(ext)" : "\(base)\(separator)\(n)\(ext)"
-            if !FileNameCollisionRules.containsCaseInsensitively(name, in: taken),
-               !FileManager.default.fileExists(atPath: directory.appending(path: name).path)
-            {
-                return name
-            }
-            n += 1
+    }
+
+    /// 从「未命名.md」起，重了就「未命名 2.md」「未命名 3.md」。
+    nonisolated static func uniqueName(base: String, ext: String, separator: String = " ", isTaken: (String) -> Bool) -> String {
+        var name = "\(base)\(ext)", number = 1
+        while isTaken(name) {
+            number += 1
+            name = "\(base)\(separator)\(number)\(ext)"
         }
+        return name
     }
 }

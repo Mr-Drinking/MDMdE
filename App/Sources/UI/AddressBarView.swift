@@ -706,7 +706,7 @@ struct QuickOpenOverlay: View {
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         } else {
-                            Text(hits.count >= 200 ? "找到200处以上" : "找到\(hits.count)处")
+                            Text(hits.count >= TextSearch.limit ? "找到\(TextSearch.limit)处以上" : "找到\(hits.count)处")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -750,7 +750,7 @@ struct QuickOpenOverlay: View {
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .task(id: activeMode == .text ? searchNeedle : "") {
-            // 正文搜索：防抖、后台读盘、新输入取消旧任务（AppModel.updateTextSearchQuery）
+            // 正文搜索：防抖、后台读盘、新输入取消旧任务（`WindowModel.updateTextSearchQuery`）
             if activeMode == .text {
                 model.updateTextSearchQuery(searchNeedle)
             }

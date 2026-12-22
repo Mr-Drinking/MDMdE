@@ -311,6 +311,66 @@ final class FolderScanTests: XCTestCase {
         }
     }
 
+    /// 新建的命名框、导入的选择器、「找不到文稿」的提示开着的时候，前面的「资料」在另一个窗口移除了，「资料 2」顶上来叫「资料」。
+    /// 回答以后还是建在、拷进原来看中的那个文件夹；看中的是移除了的那个，报错，不建到顶了名字的那个里。
+    func testOpenRequestsStayWithTheFolderTheyWereAbout() async throws {
+        for isAboutTheRemovedOne in [false, true] {
+            let env = try makeEnvironment()
+            let one = try makeFolder(env, "一/资料", ["稿.md": "# 一\n"]), two = try makeFolder(env, "二/资料", ["稿.md": "# 二\n"])
+            let source = try makeFolder(env, "别处", ["外来.md": "# 外来\n"]).appending(path: "外来.md")
+            let (store, window) = makeApp(env)
+            for folder in [one, two] { try await pick(folder, in: window) }
+            let target = isAboutTheRemovedOne ? "Device:资料" : "Device:资料 2"
+            window.requestCreateDocument(in: target)
+            let creating = try XCTUnwrap(window.createItemRequest)
+            window.requestImportFiles(into: target)
+            let importing = try XCTUnwrap(window.fileImporterRequest)
+            window.openMarkdownLink("链接的.md", fromDocument: "\(target)/稿.md")
+            let missing = try XCTUnwrap(window.pendingMissingLocalLink)
+            WindowModel(shared: window.shared, isPrimaryWindow: false).removeWorkspace(named: "Device:资料")
+            try await waitUntil { names(store) == ["Device:资料"] }
+
+            var problems: [String] = []
+            func answer(_ step: () -> Void, until path: String) async throws {
+                step()
+                try await waitUntil { store.isFile(path) || window.pendingErrorAlert != nil || window.toastMessage != nil }
+                if let alert = window.pendingErrorAlert { problems.append(alert.title) } else if let toast = window.toastMessage { problems.append(toast) }
+                window.pendingErrorAlert = nil
+                window.toastMessage = nil
+            }
+            try await answer({ window.confirmCreateItem(creating, inputName: "新建的") }, until: "Device:资料/新建的.md")
+            try await answer({ window.handleFileImporterResult(.success([source]), request: importing) }, until: "Device:资料/外来.md")
+            try await answer({ window.confirmMissingLink(missing) }, until: "Device:资料/链接的.md")
+            let inTwo = Set(try FileManager.default.contentsOfDirectory(atPath: two.path))
+            if isAboutTheRemovedOne {
+                XCTAssertEqual(problems, ["新建文稿失败", "导入失败", "找不到“链接的.md”。它可能已被移动或删除。"])
+                XCTAssertEqual(inTwo, ["稿.md"], "建到了顶上来的那个里")
+            } else {
+                XCTAssertEqual(problems, [])
+                XCTAssertEqual(inTwo, ["稿.md", "新建的.md", "外来.md", "链接的.md"])
+            }
+        }
+    }
+
+    /// 搜索结果开着，前面的「资料」移除了：它的结果拿掉，顶上来的那个的结果跟着改名，点开的是自己那一篇。
+    func testSearchResultsFollowTheirFolder() async throws {
+        let env = try makeEnvironment()
+        let one = try makeFolder(env, "一/资料", ["稿.md": "苹果一\n"]), two = try makeFolder(env, "二/资料", ["稿.md": "苹果二\n"])
+        let (store, window) = makeApp(env)
+        for folder in [one, two] { try await pick(folder, in: window) }
+        window.updateTextSearchQuery("苹果")
+        try await waitUntil { !window.isSearchingText }
+        XCTAssertEqual(Set(window.searchHits.map(\.line)), ["苹果一", "苹果二"])
+        window.removeWorkspace(named: "Device:资料")
+        try await waitUntil { names(store) == ["Device:资料"] }
+        XCTAssertEqual(window.searchHits.map(\.line), ["苹果二"])
+        XCTAssertEqual(window.searchHits.map(\.path), ["Device:资料/稿.md"])
+        window.openFile(try XCTUnwrap(window.searchHits.first).path)
+        let session = try XCTUnwrap(window.documentSession(for: "Device:资料/稿.md"))
+        try await waitUntil { session.isLoaded }
+        XCTAssertEqual(session.currentText, "苹果二\n")
+    }
+
     /// 从还没有记名字的旧版升上来：启动时列出来的名字和旧版列的一样。
     func testNamesAreTheSameAfterUpgrading() async throws {
         let env = try makeEnvironment()

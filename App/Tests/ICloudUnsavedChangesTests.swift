@@ -660,7 +660,7 @@ extension ICloudUnsavedChangesTests {
         try await Task.sleep(for: .milliseconds(200))
         let successor = WindowModel(shared: d.shared, isPrimaryWindow: true)
         try await waitUntil { successor.existingSession(for: successor.currentTab) === draft }
-        XCTAssertEqual(successor.currentText(of: "iCloud:甲.md"), "写不下的字")
+        XCTAssertEqual(successor.openText(of: "iCloud:甲.md"), "写不下的字")
         XCTAssertEqual(successor.pendingErrorAlert?.title, "无法备份更改")
         XCTAssertTrue(draft.hasUnkeptChanges)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root)

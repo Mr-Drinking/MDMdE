@@ -967,7 +967,6 @@ private struct TabDetailWorkspace: View {
     @State private var edgeDragOffset: CGFloat = 0
     @State private var isEdgeDragging = false
     /// 边缘拖动起手时一次性缓存前/后文稿摘要，避免 60–120fps 拖动期间逐帧在主线程读盘解码。
-    @State private var cachedTrailSnippets: [String: String] = [:]
     /// 缓存非键盘态的真实底部安全区高度，防止收起键盘过程中 safeAreaInsets.bottom 变动导致底栏跳动。
     @State private var stableBottomSafeArea: CGFloat = 0
 
@@ -1123,7 +1122,7 @@ private struct TabDetailWorkspace: View {
                     onBegan: {
                         model.dismissKeyboard()
                         restoreChrome()
-                        prepareTrailSnippets()
+                        model.beginTrailPreview()
                         isEdgeDragging = true
                     },
                     onChanged: { edgeDragOffset = $0 },
@@ -1188,16 +1187,6 @@ private struct TabDetailWorkspace: View {
         }
     }
 
-    private func prepareTrailSnippets() {
-        var snippets: [String: String] = [:]
-        let previousHistory = model.previousTrailOpener == nil ? model.previousTrailPage : nil
-        for page in [previousHistory, model.nextTrailPage] {
-            guard case .document(let path) = page, let text = model.trailDocumentText(path) else { continue }
-            snippets[path] = String(text.prefix(1800))
-        }
-        cachedTrailSnippets = snippets
-    }
-
     private func handleEdgeSwipeEnd(translationX: CGFloat, velocityX: CGFloat, width: CGFloat) {
         let shouldCommitBack = translationX > 0 && (translationX > width * 0.26 || velocityX > 420)
         let shouldCommitForward = translationX < 0 && (-translationX > width * 0.26 || velocityX < -420)
@@ -1206,7 +1195,7 @@ private struct TabDetailWorkspace: View {
             if model.isAddressEditing {
                 isEdgeDragging = false
                 edgeDragOffset = 0
-                cachedTrailSnippets.removeAll()
+                model.endTrailPreview()
                 model.endAddressEditing()
                 return
             }
@@ -1218,7 +1207,7 @@ private struct TabDetailWorkspace: View {
                     model.goBackAlongTrail()
                     edgeDragOffset = 0
                     isEdgeDragging = false
-                    cachedTrailSnippets.removeAll()
+                    model.endTrailPreview()
                 }
             }
         } else if shouldCommitForward && model.currentTab.canGoForwardInHistory {
@@ -1230,13 +1219,13 @@ private struct TabDetailWorkspace: View {
                     model.goForwardAlongTrail()
                     edgeDragOffset = 0
                     isEdgeDragging = false
-                    cachedTrailSnippets.removeAll()
+                    model.endTrailPreview()
                 }
             }
         } else {
             withAnimation(.snappy(duration: 0.24)) { edgeDragOffset = 0 }
             isEdgeDragging = false
-            cachedTrailSnippets.removeAll()
+            model.endTrailPreview()
         }
     }
 
@@ -1339,13 +1328,8 @@ private struct TabDetailWorkspace: View {
                 bottomSafeArea: bottomSafeArea
             )
         case .document(let path):
-            let snippet = if let opener {
-                String((model.trailDocumentText(path, opener: opener) ?? "").prefix(1800))
-            } else {
-                cachedTrailSnippets[path] ?? model.sessions.existingSession(for: path).map { String($0.currentText.prefix(1800)) } ?? ""
-            }
             ScrollView {
-                Text(snippet)
+                Text(model.trailSnippet(for: path, opener: opener))
                     .accessibilityHidden(true)
                     .font(.body)
                     .frame(maxWidth: 700, alignment: .leading)

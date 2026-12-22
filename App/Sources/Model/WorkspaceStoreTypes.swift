@@ -201,7 +201,7 @@ struct DeleteResult: Sendable {
 
 /// 某一刻各外部文件夹在列表里叫什么（`WorkspaceStore.folderNames`）。
 nonisolated struct FolderNames: Equatable, Sendable {
-    let ids: [String: UUID]
+    var ids: [String: UUID] = [:]
 }
 
 /// 安全作用域和书签的四个系统调用。正式运行用 `live`；测试里换成记账的：系统的开始、结束访问从外面数不出来，
@@ -353,7 +353,7 @@ nonisolated struct ImportDestinationSnapshot: Equatable, Sendable {
     let cloud: ICloudImportPermit?
     let excludedNames: Set<String>
     /// 定下目标时各外部文件夹的名字。等导入的时候目标可能换了名字。
-    var names = FolderNames(ids: [:])
+    var names = FolderNames()
 
     func permitsWrite(at coordinatedFolder: URL) -> Bool {
         guard cloud?.isCurrent != false else { return false }

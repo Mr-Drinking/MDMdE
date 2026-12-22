@@ -189,7 +189,7 @@ Git 不再挤在侧边栏狭小面板里，而是作为一等独立标签页提�
 
 ## 标签页总览（照抄 Safari，不含分组）
 
-- 不带系统动画弹出的透明全屏层（`TabOverviewHost`，由 `WorkspaceShell.WindowModals` 呈现）。开合照 Safari：打开时当前页的截图从整页缩进自己的卡片，
+- 不带系统动画弹出的透明全屏层（`TabOverviewHost`，由 `WorkspaceShell.TabOverviewCover` 呈现）。开合照 Safari：打开时当前页的截图从整页缩进自己的卡片，
   背景、其余卡片和工具栏淡入；点卡片（或「完成」）时，下面先无动画切好标签页，那张卡片的截图放大回整页、背景淡出露出真页面，最后收起全屏层。
   动的是截图，不是活的编辑器或 WKWebView。新建标签页、关掉最后一个标签页时直接淡出。
 - 不用 `fullScreenCover` + `.navigationTransition(.zoom)`（2026-12-09 改）：zoom 的起点只能在呈现方，总览作为被呈现的一层，

@@ -286,8 +286,11 @@ nonisolated struct ImportDiskIdentity: Equatable, Codable, Sendable {
         self.size = kind == .typeRegular ? (attributes[.size] as? NSNumber)?.uint64Value : nil
     }
 
-    /// 同一个文件，内容可以改过。
-    func isSameFile(as other: Self) -> Bool { device == other.device && inode == other.inode }
+    /// 同一个文件，内容可以改过。存盘多半是写一份新的换上去，文件号会变，创建时间跟着原来的（`UIDocument`、`replaceItemAt`都这样，
+    /// iOS 27.3 模拟器量过）；别的文件放到这里，两样都对不上。
+    func isSameFile(as other: Self) -> Bool {
+        device == other.device && (inode == other.inode || creationDate != nil && creationDate == other.creationDate)
+    }
 }
 
 /// 确认框只授权提问时的那份原件（删除、改名）。存盘会原子替换文件，只有原会话在写协调里记录的那几次保存可以更新身份。

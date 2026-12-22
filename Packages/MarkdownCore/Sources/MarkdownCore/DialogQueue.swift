@@ -12,15 +12,15 @@ public struct DialogQueue<Dialog: Identifiable> {
     /// 先来的在前，正在显示的总在最前面。
     public private(set) var all: [Dialog] = []
     /// 交给界面弹出来的那一个。有结果了、撤下了也还记着，直到它从屏幕上收完。
-    private var onScreen: Dialog.ID?
+    private var onScreen: (id: Dialog.ID, hasAppeared: Bool)?
 
     public init() {}
 
     /// 没有等着的，屏幕上也收干净了。
     public var isAtRest: Bool { all.isEmpty && onScreen == nil }
 
-    /// 最前面那一个已经给用户看了。
-    public var isShowing: Bool { onScreen != nil && onScreen == all.first?.id }
+    /// 最前面那一个已经露出来了，里面可能写了一半。答应了弹、屏幕上还没有的不算。
+    public var isShowing: Bool { onScreen.map { $0.hasAppeared && $0.id == all.first?.id } == true }
 
     public mutating func append(_ dialog: Dialog) {
         all.append(dialog)
@@ -65,16 +65,21 @@ public struct DialogQueue<Dialog: Identifiable> {
 
     /// 走一步。`canShow`：现在能不能弹新的，总览、共享表单开着的时候不能。`presence`：上一次 `show` 交出去的那一个怎么样，没有就是 nil。
     public mutating func step(canShow: Bool, presence: Presence? = nil) -> Step {
-        if onScreen != nil {
+        if let current = onScreen {
+            let isWanted = current.id == all.first?.id
             switch presence {
-            case .moving: return .wait
-            case .arriving: return isShowing ? .wait : .hide
-            case .visible: return isShowing ? .idle : .hide
+            case .arriving: return isWanted ? .wait : .hide
+            case .moving:
+                onScreen?.hasAppeared = true
+                return .wait
+            case .visible:
+                onScreen?.hasAppeared = true
+                return isWanted ? .idle : .hide
             case .gone, nil: onScreen = nil
             }
         }
         guard canShow, let next = all.first else { return .idle }
-        onScreen = next.id
+        onScreen = (next.id, false)
         return .show(next)
     }
 }

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 系统共享表单辅助（不探测私有视图类名；文件夹与文件导入已改用 SwiftUI 原生 .fileImporter）。
+// 系统共享表单辅助（不探测私有视图类名）。文件夹与文件导入的选择器在 DialogPresenter.swift。
 
 import SwiftUI
 import UIKit

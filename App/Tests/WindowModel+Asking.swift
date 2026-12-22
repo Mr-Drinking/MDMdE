@@ -6,6 +6,11 @@ import Foundation
 import MarkdownCore
 @testable import MDMdE
 
+extension SharedAppStore {
+    /// 停在别的页（或者起始页）的窗口会看到的那一条横幅。
+    var currentNotice: WindowNotice.Entry? { notice(on: nil) }
+}
+
 /// 用例按种类看窗口里在问什么。放进去和 App 里一样经 `ask` 排队；设成 nil 当作点了「好」或者「取消」。
 extension WindowModel {
     private func first<Value>(_ pick: (WindowDialog) -> Value?) -> Value? {
@@ -74,6 +79,11 @@ extension WindowModel {
 
     var fileImporterRequest: FileImporterRequest? {
         first { if case .fileImporter(let request, _) = $0 { request } else { nil } }
+    }
+
+    /// 在正问着的选择器里选好了这些。
+    func pick(_ urls: [URL]) {
+        for case .fileImporter(let request, let id) in dialogs.all { return confirmFileImporter(request, id: id, urls) }
     }
 
     var quickLookURL: URL? {

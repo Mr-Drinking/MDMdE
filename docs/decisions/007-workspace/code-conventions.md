@@ -62,4 +62,4 @@
 ## 其他
 
 - 文件操作被文稿挡下时抛出`MarkdownCore.FileOperationBlocked`。`.unsaved(path:reason:sessionID:)`和补救框的`PendingUnsavedClose.Reason`共用`UnsavedCloseReason`。
-- 等回答的请求、标签页里记的路径怎么跟着变，见[sessions-and-saving.md](sessions-and-saving.md)「等用户回答的请求」。
+- 弹窗、标签页里记的路径怎么跟着变，见[弹窗和横幅](dialogs-and-notices.md#目标变了)。

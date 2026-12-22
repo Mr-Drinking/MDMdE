@@ -21,7 +21,7 @@
 | ADR-004 | 链接语言服务的运行环境：JSContext（已验证） | [004-language-service.md](decisions/004-language-service.md) |
 | ADR-005 | Git：libgit2，首版只做HTTPS（已定方向） | [005-git-libgit2.md](decisions/005-git-libgit2.md) |
 | ADR-006 | 主界面与标签页：纯SwiftUI优先 + Safari式总览（已定） | [006-main-ui-tabs.md](decisions/006-main-ui-tabs.md) |
-| ADR-007 | 工作区与文件（分六篇：打开与工作区、会话与保存、文件操作、iCloud与同步、文件索引与挂载、代码约定） | [007-workspace/](decisions/007-workspace/README.md) |
+| ADR-007 | 工作区与文件（分七篇：打开与工作区、会话与保存、弹窗和横幅、文件操作、iCloud与同步、文件索引与挂载、代码约定） | [007-workspace/](decisions/007-workspace/README.md) |
 | ADR-008 | 最低系统：只支持iOS / iPadOS 27.2及以后（已定） | [008-minimum-os.md](decisions/008-minimum-os.md) |
 | ADR-009 | 许可证：GPL-3.0-only（已定；分五篇：依赖与许可证、第三方声明、App Store与贡献者条款、品牌与提醒、合规待办） | [009-license/](decisions/009-license/README.md) |
 | ADR-010 | 不做终端（已定） | [010-no-terminal.md](decisions/010-no-terminal.md) |

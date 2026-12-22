@@ -86,12 +86,9 @@ struct StartPageView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                if model.shared.currentNotice != nil || model.shared.isICloudRecoveredAwaitingReload {
-                    VStack(spacing: 8) {
-                        NoticeBanner()
-                        if model.shared.isICloudRecoveredAwaitingReload { ICloudRecoveryBannerView() }
-                    }
-                    .padding(.top, 4)
+                if model.shared.isICloudRecoveredAwaitingReload {
+                    ICloudRecoveryBannerView()
+                        .padding(.top, 4)
                 }
 
                 VStack(alignment: .leading, spacing: 14) {

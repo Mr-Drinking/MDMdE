@@ -138,8 +138,14 @@ final class WindowPendingRequestTests: XCTestCase {
 
         first.requestRemoveWorkspace(named: ws1.name)
         let stale = try XCTUnwrap(first.pendingRemoveWorkspace)
+        let third = WindowModel(shared: app.shared, isPrimaryWindow: false)
+        third.requestRemoveWorkspace(named: ws2.name)
+        XCTAssertEqual(third.pendingRemoveWorkspace?.workspaceID, ws2.id)
         second.removeWorkspace(named: ws1.name)
         try await waitUntil { store.isFile("\(ws1.name)/b.md") }
+        // 问的那个还在，只是顶上来换了名字：标题里写的是旧名字，也收起
+        try await waitUntil { third.pendingRemoveWorkspace == nil }
+        XCTAssertTrue(store.workspaces.contains { $0.id == ws2.id })
         XCTAssertNil(store.workspace(named: ws2.name), "剩下的那个文件夹顶上来，用了被移除的那个的名字")
 
         XCTAssertNil(first.pendingRemoveWorkspace, "它问的那个文件夹已经移除了，确认框要收起")
@@ -151,12 +157,12 @@ final class WindowPendingRequestTests: XCTestCase {
         XCTAssertEqual(first.pendingErrorAlert?.title, "无法移除工作区")
         XCTAssertTrue(store.isFile("\(ws1.name)/b.md"), "另一个文件夹不能被这个确认框移除")
 
-        // 问着的时候换了名字：标题里写的是旧名字，也收起
+        // 列表里多了别的文件夹，问的这个没变，留着
         first.requestRemoveWorkspace(named: ws1.name)
         XCTAssertEqual(first.pendingRemoveWorkspace?.workspaceID, ws2.id)
         second.mountFolder(url: dir1, replacingWorkspaceID: nil)
         try await waitUntil { store.workspaces.filter(\.isExternalBookmark).count == 2 }
-        XCTAssertNotNil(first.pendingRemoveWorkspace, "列表里多了别的文件夹，问的这个没变")
+        XCTAssertNotNil(first.pendingRemoveWorkspace)
     }
 
     func testReauthorizingAnEarlierWorkspaceShiftsDuplicateNamesInOneBatch() async throws {

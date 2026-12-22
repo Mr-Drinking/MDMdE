@@ -667,7 +667,7 @@ extension WorkspaceStoreStateTests {
         try await assertCopyNotOpened(prepared, in: store)
         let window = WindowModel(shared: SharedAppStore(store: store, defaults: env.defaults), isPrimaryWindow: false)
         window.requestImportDocument()
-        window.handlePicked([original], for: try XCTUnwrap(window.fileImporterRequest))
+        window.pick([original])
         let done = try await waitForImportCondition { window.currentDocument != nil || window.pendingErrorAlert != nil }
         XCTAssertTrue(done)
         XCTAssertNil(window.pendingErrorAlert)

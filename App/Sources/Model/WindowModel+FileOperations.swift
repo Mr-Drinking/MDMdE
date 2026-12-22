@@ -301,7 +301,7 @@ extension WindowModel {
             } catch {
                 if error is CancellationError { return }
                 if let dl = error as? ICloudDownloadError, case .cancelled = dl { return }
-                shared.reportDownloadFailure(of: path, title: "下载失败", error)
+                shared.reportDownloadFailure(of: path, error)
             }
         }
     }
@@ -569,6 +569,7 @@ extension WindowModel {
                 guard let url = store.url(for: path) else { throw CocoaError(.fileNoSuchFile) }
                 try await prepareForTransfer(path, expectedURL: url)
             }
+            let confirmed = followingOwnSaves(confirmedTargets)
             do {
                 let result = try await sessions.withClosedDocuments(at: targets) {
                     if touchesICloud {
@@ -578,7 +579,7 @@ extension WindowModel {
                     }
                     return try await store.copy(
                         paths: paths, toFolder: dest, conflictPolicy: policy,
-                        confirmedTargets: confirmedTargets, cloudPermit: cloudPermit
+                        confirmedTargets: confirmed(), cloudPermit: cloudPermit
                     )
                 }
                 applyCopied(result, into: store.currentPath(dest, since: names))
@@ -728,6 +729,7 @@ extension WindowModel {
                     throw FileImportIssue.iCloudUnavailable
                 }
             }
+            let confirmed = followingOwnSaves(confirmedTargets)
             do {
                 let result = try await sessions.withClosedDocuments(at: paths + targets) {
                     if touchesICloud {
@@ -737,13 +739,27 @@ extension WindowModel {
                     }
                     return try await store.move(
                         paths: paths, toFolder: dest, conflictPolicy: policy,
-                        confirmedTargets: confirmedTargets, cloudPermit: cloudPermit
+                        confirmedTargets: confirmed(), cloudPermit: cloudPermit
                     )
                 }
                 applyMoved(result, into: store.currentPath(dest, since: names))
             } catch let error as PartialFileOperationError<MoveResult> {
                 applyMoved(error.completed, into: store.currentPath(dest, since: names))
                 throw error
+            }
+        }
+    }
+
+    /// 要被替换的那一篇正开着时，动手前先存好关掉，存盘会换上新文件。还是提问时的那一篇，替换的许可跟着过去，不再问一遍。
+    /// 关稿以前调，关完再取。
+    private func followingOwnSaves(_ confirmed: [String: ImportDiskIdentity]?) -> () -> [String: ImportDiskIdentity]? {
+        let saves = (confirmed ?? [:]).reduce(into: [String: DeleteTarget.SavedReplacement]()) { saves, item in
+            saves[item.key] = sessions.existingSession(for: item.key)?.document.savedReplacement
+        }
+        return { [store] in
+            confirmed?.reduce(into: [:]) { current, item in
+                let now = store.diskURL(for: item.key).flatMap(ImportDiskIdentity.init(at:))
+                current[item.key] = if let now, saves[item.key]?(item.value, now, ==) == true { now } else { item.value }
             }
         }
     }

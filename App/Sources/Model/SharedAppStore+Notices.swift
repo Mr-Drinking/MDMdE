@@ -27,23 +27,62 @@ struct WindowNotice: Equatable {
     /// 能直接打开的那一篇。
     var document: String?
     var sessionID: SessionID?
+
+    /// 没有地方放横幅时，轻提示里的那一句：和哪一篇有关的说全，要看得出是哪一篇。
+    var brief: String { document == nil ? title ?? message : message }
+
+    typealias Entry = NoticeBoard<Subject, WindowNotice>.Entry
+}
+
+extension WindowNotice.Subject {
+    /// 越小越要紧。字没存住的在前，早就在那儿没人理的旧提示不能压在它前面。
+    fileprivate var urgency: Int {
+        switch self {
+        case .saveFailed: 0
+        case .backup(.writeFailed): 1
+        case .operation: 2
+        case .backup, .download: 3
+        case .sync, .unreadablePreferences: 4
+        }
+    }
+
+    /// 关掉横幅只是嫌它挡着，字还是没存住。
+    fileprivate var outlivesDismissal: Bool { urgency < 2 }
 }
 
 extension SharedAppStore {
-    /// 每个窗口现在该显示哪一条。存不进的那篇后来存进去了、关掉了，或者页面上已经有别的横幅在说它，就不用再说。
-    var currentNotice: NoticeBoard<WindowNotice.Subject, WindowNotice>.Entry? {
-        notices.entries.first { isOpen($0.subject) }
+    /// 一个窗口现在该显示哪一条。`current`：当前页的会话，它自己存不进的排在最前。
+    func notice(on current: SessionID?) -> WindowNotice.Entry? {
+        func rank(_ entry: WindowNotice.Entry) -> Int { entry.subject == current.map(WindowNotice.Subject.saveFailed) ? -1 : entry.subject.urgency }
+        // 一样要紧的，先来的在前（`min` 取头一个最小的）
+        return notices.entries.filter { isOpen($0.subject, on: current) }.min { rank($0) < rank($1) }
     }
 
-    private func isOpen(_ subject: WindowNotice.Subject) -> Bool {
-        guard case .saveFailed(let id) = subject else { return true }
-        guard let session = sessions.session(id: id), session.lastSaveError != nil else { return false }
-        return !session.isClosed && !session.isDetached && !session.isFrozen && !session.hasExternalConflict
+    /// 还用不用说。每次现看，不等通知。
+    private func isOpen(_ subject: WindowNotice.Subject, on current: SessionID?) -> Bool {
+        switch subject {
+        case .saveFailed(let id):
+            // 存进去了、关掉了、断开以后另存过副本了，都不用再说
+            guard let session = sessions.session(id: id), session.lastSaveError != nil, session.needsAttentionBeforeLeaving else { return false }
+            // 当前页上已经有别的横幅在说这一篇，不重复。停在别的页的接着说：那篇进了冲突、被删了，字还是没存住
+            return id != current || !(session.isDetached || session.isFrozen || session.hasExternalConflict)
+        case .download(let path):
+            // 下载下来了就不用再说。已经不在列表里的留着，不然「已被移动或删除」那一句，重扫一次就没了
+            return !store.isFile(path) || store.isCloudOnlyFile(path) || store.fileAvailability(for: path).canRequestDownload
+        case .backup, .sync, .unreadablePreferences, .operation: return true
+        }
     }
 
     private func post(_ notice: WindowNotice, about subject: WindowNotice.Subject) {
-        notices.resolve { !isOpen($0) }
+        notices.resolve { !isOpen($0, on: nil) }
+        dismissedNotices.removeAll { $0.subject == subject }
         notices.post(notice, about: subject)
+    }
+
+    /// 关掉过、还没好的，窗口都离开前台以后放回来，下次打开又看得到。
+    func restoreDismissedNotices() {
+        for entry in dismissedNotices where isOpen(entry.subject, on: nil) { post(entry.notice, about: entry.subject) }
+        dismissedNotices = []
     }
 
     func report(_ failure: DocumentSession.SaveFailure) {
@@ -63,6 +102,7 @@ extension SharedAppStore {
     /// 备份又写得进了：「退出前请保存」不用再说。
     func backupRecovered(from issue: SessionBackups.Issue) {
         notices.resolve { $0 == .backup(issue) }
+        dismissedNotices.removeAll { $0.subject == .backup(issue) }
     }
 
     func report(_ notice: CloudPreferencesSync.Notice) {
@@ -79,8 +119,8 @@ extension SharedAppStore {
             : "个人收藏或设置无法读取，原有数据已另外保存。"), about: .unreadablePreferences)
     }
 
-    func reportDownloadFailure(of path: String, title: String, _ error: Error) {
-        post(WindowNotice(title: title, message: error.localizedDescription), about: .download(path))
+    func reportDownloadFailure(of path: String, _ error: Error) {
+        post(WindowNotice(title: "无法下载“\(WorkspacePath.name(of: path))”", message: error.localizedDescription), about: .download(path))
     }
 
     /// 重新下载了，上次的错不用再说。
@@ -99,13 +139,19 @@ extension SharedAppStore {
         }
     }
 
-    /// 横幅真的在窗口里露出来了，才告诉同步那一边「提示过了」。
+    /// 横幅真的在窗口里露出来了，才记下「提示过了」。
     func noticeWasSeen(_ id: UUID) {
-        if case .sync(let notice) = notices.markSeen(id)?.subject { preferencesSync?.noticeWasShown(notice) }
+        switch notices.markSeen(id)?.subject {
+        case .sync(let notice): preferencesSync?.noticeWasShown(notice)
+        case .unreadablePreferences: hasToldUnreadablePreferences = true
+        case .saveFailed, .backup, .download, .operation, nil: break
+        }
     }
 
     /// 用户关掉了横幅。
     func dismissNotice(_ id: UUID) {
-        if notices.dismiss(id)?.subject == .backup(.unreadable) { acknowledgeUnreadableBackups() }
+        guard let entry = notices.dismiss(id) else { return }
+        if entry.subject == .backup(.unreadable) { acknowledgeUnreadableBackups() }
+        if entry.subject.outlivesDismissal { dismissedNotices.append(entry) }
     }
 }

@@ -84,6 +84,173 @@ final class WindowDialogPresentationTests: XCTestCase {
         }
     }
 
+    /// 横屏手机打字时键盘上面只剩一两行正文：横幅不出来，用轻提示说一声；收起键盘再出来，那时才算看过。
+    func testNoticesWaitWhileTypingInLandscape() async throws {
+        try await launch()
+        model.openFile("笔记/甲.md")
+        let session = try XCTUnwrap(model.documentSession(for: "笔记/甲.md"))
+        try await waitUntil("打开") { session.isLoaded }
+        window.rootViewController?.traitOverrides.verticalSizeClass = .compact
+        try await Task.sleep(for: .milliseconds(300))
+        let screen = window.bounds
+        NotificationCenter.default.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil, userInfo: [
+            UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: screen.maxY - 260, width: screen.width, height: 260)),
+        ])
+        try await Task.sleep(for: .milliseconds(300))
+        app.report(SessionBackups.Issue.writeFailed)
+        try await waitUntil("轻提示") { self.model.toastMessage == "无法备份更改" }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(app.currentNotice?.isSeen, false)
+        for name in [UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification] {
+            NotificationCenter.default.post(name: name, object: nil)
+        }
+        try await waitUntil("横幅出来") { self.app.currentNotice?.isSeen == true }
+        app.backupRecovered(from: .writeFailed)
+    }
+
+    /// 用户自己关掉快速查看、选择器（系统收起控制器）：当作看完了、取消了，不再弹出来，下一个接着出。
+    func testClosingItYourselfIsTheAnswer() async throws {
+        try await launch()
+        for (dialog, type) in [
+            (WindowDialog.quickLook(QuickLookRequest(url: image)), QLPreviewController.self as UIViewController.Type),
+            (.fileImporter(.externalFolder(reauthWorkspaceID: nil)), UIDocumentPickerViewController.self),
+        ] {
+            model.ask(dialog)
+            let next = ask("下一个")
+            let shown = try await expect(type)
+            shown.presentingViewController?.dismiss(animated: true)
+            try await expect("下一个", "\(type)")
+            XCTAssertEqual(model.dialogs.all.map(\.id), [next])
+            model.cancelDialog(next)
+            try await expectNothing()
+        }
+    }
+
+    /// 提示框没有回答就被系统收走了：还没有结果，再弹一次，是新的一个。
+    func testAnAlertTakenAwayComesBack() async throws {
+        try await launch()
+        let id = ask("还没答")
+        let first = try await expect("还没答")
+        first.presentingViewController?.dismiss(animated: true)
+        try await waitUntil("再弹一次") { self.top is UIAlertController && self.top !== first }
+        try await expect("还没答")
+        XCTAssertEqual(model.dialogs.all.map(\.id), [id])
+        model.cancelDialog(id)
+        try await expectNothing()
+    }
+
+    /// 弹窗里正打着名字，慢的操作做完了要收主界面的键盘：弹窗的键盘不动。
+    func testDismissingTheKeyboardLeavesTheDialogAlone() async throws {
+        try await launch()
+        model.requestCreateDocument()
+        let alert = try await expect("新建文稿")
+        let field = try XCTUnwrap((alert as? UIAlertController)?.textFields?.first)
+        try await waitUntil("光标在输入框里") { field.isFirstResponder }
+        model.dismissKeyboard()
+        XCTAssertTrue(field.isFirstResponder)
+        model.dismissFirstDialog()
+        try await expectNothing()
+    }
+
+    /// 窗口关了（场景断开）：弹着的马上跟着没有，没看过的出错提示进横幅。
+    func testAWindowThatIsGoneTakesItsDialogWithIt() async throws {
+        try await launch()
+        let id = ask("还没看")
+        try await expect("还没看")
+        app.unregisterWindow(model.windowID)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(dialogWindows.isEmpty, "不等收起的动画")
+        XCTAssertEqual(app.currentNotice?.subject, .operation(id))
+    }
+
+    /// 弹的时候认不出主界面是哪个窗口（刚启动就要问，本场景还没有键窗口）：答完以后键盘照样交给主界面。
+    func testTheMainWindowGetsTheKeyboardEvenIfItWasNotKey() async throws {
+        try await launch()
+        let scene = try XCTUnwrap(window.windowScene)
+        let other = DialogWindow(windowScene: scene)
+        other.rootViewController = UIViewController()
+        other.makeKeyAndVisible()
+        let id = ask("启动时问的")
+        try await waitUntil("弹出来") { self.top is UIAlertController }
+        other.isHidden = true
+        try await expect("启动时问的")
+        model.cancelDialog(id)
+        try await waitUntil("收完") { self.model.dialogs.isAtRest && self.dialogWindows.isEmpty }
+        let key = try XCTUnwrap(scene.keyWindow, "没有键窗口")
+        XCTAssertFalse(key is DialogWindow)
+        XCTAssertTrue(key.isKeyWindow)
+    }
+
+    /// 共享要先下载、存盘，能等上几分钟：这时弹窗、总览、设置都照常。准备好时有别的东西盖着，说一声没共享成。
+    func testEverythingElseWorksWhileSharingIsBeingPrepared() async throws {
+        try await launch()
+        let path = "笔记/甲.md", url = try XCTUnwrap(app.store.url(for: path))
+        model.openFile(path)
+        let session = try XCTUnwrap(model.documentSession(for: path))
+        try await waitUntil("打开") { session.isLoaded }
+        session.applyExternalBatchReplacement("还没存\n")
+        // 别的程序正在读这一篇，存盘要等它读完
+        let release = DispatchSemaphore(value: 0)
+        await withCheckedContinuation { (ready: CheckedContinuation<Void, Never>) in
+            Thread.detachNewThread {
+                NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: nil) { _ in
+                    ready.resume()
+                    _ = release.wait(timeout: .now() + 20)
+                }
+            }
+        }
+        defer { release.signal() }
+        model.shareFileTreeItem(path)
+        XCTAssertTrue(model.isPresentingShareSheet)
+        XCTAssertFalse(model.isShareSheetOnScreen)
+
+        let id = ask("准备时出的错")
+        try await expect("准备时出的错")
+        model.cancelDialog(id)
+        try await expectNothing()
+        model.openTabOverview()
+        XCTAssertTrue(model.showsOverview)
+        try await closeOverview()
+        try await expectNothing()
+        model.presentSettings()
+        try await waitUntil("设置") { self.model.activeSheet != nil && self.chain.count == 2 && self.isMainSettled }
+
+        XCTAssertTrue(model.isPresentingShareSheet, "还在准备")
+        release.signal()
+        try await expect("无法共享")
+        XCTAssertFalse(model.isPresentingShareSheet)
+        model.dismissFirstDialog()
+        closeSheet()
+        try await expectNothing()
+
+        // 没有东西盖着，共享表单出得来；它开着的时候弹窗先等着
+        model.shareFileTreeItem(path)
+        try await waitUntil("共享表单") { self.chain.last is UIActivityViewController && self.isMainSettled }
+        XCTAssertTrue(model.isShareSheetOnScreen)
+        let last = ask("共享表单收了以后")
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertNil(top)
+        chain.last?.presentingViewController?.dismiss(animated: true)
+        try await expect("共享表单收了以后")
+        model.cancelDialog(last)
+        try await expectNothing()
+    }
+
+    /// 在选择器里选好了：文件交回来，照发起时的目标导入。
+    func testPickedFilesAreImported() async throws {
+        try await launch()
+        let outside = root.appending(path: "外来.md")
+        try Data("外面的字\n".utf8).write(to: outside)
+        model.requestImportFiles(into: "笔记")
+        let shown = try await expect(UIDocumentPickerViewController.self)
+        let picker = try XCTUnwrap(shown as? UIDocumentPickerViewController)
+        XCTAssertTrue(picker.allowsMultipleSelection)
+        picker.delegate?.documentPicker?(picker, didPickDocumentsAt: [outside])
+        try await waitUntil("导入") { self.app.store.isFile("笔记/外来.md") }
+        XCTAssertTrue(model.dialogs.all.isEmpty)
+        try await expectNothing()
+    }
+
     /// 总览开着的时候来的弹窗，等它收掉再出；有弹窗的时候开不了总览。
     func testDialogsWaitForTheOverview() async throws {
         try await launch()
@@ -99,6 +266,21 @@ final class WindowDialogPresentationTests: XCTestCase {
             XCTAssertFalse(model.showsOverview, "弹窗还没答，总览不开")
             model.cancelDialog(id)
             try await expectNothing()
+        }
+    }
+
+    /// 弹窗自动撤下、还在收起的时候开总览：弹窗在自己的窗口里，碍不着总览。
+    func testOverviewOpensWhileADialogIsLeaving() async throws {
+        try await launch()
+        for delay in [0, 30, 120, 250] {
+            let id = ask("要撤下的")
+            try await expect("要撤下的")
+            model.cancelDialog(id)
+            try await Task.sleep(for: .milliseconds(delay))
+            model.openTabOverview()
+            XCTAssertTrue(model.showsOverview)
+            try await closeOverview()
+            try await expectNothing("\(delay)毫秒")
         }
     }
 

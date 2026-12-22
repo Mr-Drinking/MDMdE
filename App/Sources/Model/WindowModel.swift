@@ -233,7 +233,9 @@ final class WindowModel {
     /// 关文稿的标签页前正在存盘：存不进时紧接着要弹补救框（「无法保存“X”」），这段时间常驻文件面板不随键盘收起而弹出
     private(set) var isSavingBeforeClose = false
     /// 系统共享表单正在准备或显示：钉住窄屏常驻文件面板，免得共享扩展里弹键盘把面板和共享表单一起带走。
-    private(set) var isPresentingShareSheet = false {
+    private(set) var isPresentingShareSheet = false
+    /// 共享表单真的在屏幕上了。准备可能要下载几分钟，那时弹窗、总览、设置都照常。
+    private(set) var isShareSheetOnScreen = false {
         didSet { dialogPresenter.advance() }
     }
     /// 文件列表里拷贝、剪切的项目（在此处粘贴）
@@ -383,7 +385,7 @@ final class WindowModel {
             $0.isDetached || $0.isFrozen || $0.isPendingExternalMoveDetach || $0.isCheckingExternalRemoval || $0.backing.isWriteLockedPermanently
         } == true
         guard boundIsHoldingOldSession || !sessions.isBusy(path) else { return nil }
-        // 会话里点的链接、出的提示、保存失败交给这个窗口。下面两种取法都把这三个回调登记到会话上（修复重构计划 3E-5）
+        // 会话里点的链接、出的提示交给这个窗口，保存失败进横幅。下面两种取法都把这三个回调登记到会话上（修复重构计划 3E-5）
         let onOpenLink: (String, String, Bool?) -> Void = { [weak self] rawLink, fromPath, inNewTab in
             self?.openMarkdownLink(rawLink, fromDocument: fromPath, inNewTab: inNewTab)
         }
@@ -502,7 +504,12 @@ final class WindowModel {
     }
 
     func dismissKeyboard() {
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        // 收的是主界面的键盘。弹窗里可能正在打名字，慢的操作这时做完了，不能把它的键盘收掉
+        if let windowScene, windowScene.keyWindow is DialogWindow {
+            for window in windowScene.windows where !(window is DialogWindow) { window.endEditing(true) }
+        } else {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
     }
 
     func showToast(_ message: String) {
@@ -657,26 +664,22 @@ final class WindowModel {
 // MARK: - 菜单命令、导出与界面状态辅助
 
 extension WindowModel {
-    /// 有弹窗、表单、全屏总览或文件选择器正在显示（用于防止共享表单冲突以及键盘态判断）。
-    var hasAnyModalPresented: Bool { isPresentingShareSheet || hasOtherModalPresented }
+    /// 有弹窗、表单、全屏总览、文件选择器或共享表单盖在页面上。
+    var hasAnyModalPresented: Bool {
+        isShareSheetOnScreen || activeSheet != nil || pendingActiveSheet != nil || hasSheetPinnedModal
+    }
 
     /// 需要把常驻文件面板钉在当前显隐态的弹窗（提示框、文件选择器、总览、快速查看、共享）：
     /// 不含 `activeSheet` / `pendingActiveSheet`，因为顶层表单始终由主界面弹出、会先收起常驻面板，转屏时不重现。
     /// 排着还没出来的弹窗也算：收了键盘、弹窗正要出来的时候，面板不跟着弹上弹下。
     var pinsPersistentSheetVisibility: Bool { isPresentingShareSheet || hasSheetPinnedModal }
 
-    private var hasOtherModalPresented: Bool {
-        activeSheet != nil
-            || pendingActiveSheet != nil
-            || hasSheetPinnedModal
-    }
-
     private var hasSheetPinnedModal: Bool {
         showsOverview || !dialogs.isAtRest || isSavingBeforeClose
     }
 
     func presentSheet(_ sheet: ActiveSheet) {
-        guard !pinsPersistentSheetVisibility else { return }
+        guard !isShareSheetOnScreen, !hasSheetPinnedModal else { return }
         pendingQuickLookTask?.cancel()
         dismissKeyboard()
         if isPersistentSheetMounted {
@@ -785,7 +788,7 @@ extension WindowModel {
     func shareFileTreeItem(
         _ path: String, sourceView: UIView? = nil, documentURL: (() -> URL?)? = nil
     ) {
-        guard !hasAnyModalPresented else { return }
+        guard !isPresentingShareSheet, !hasAnyModalPresented else { return }
         let selectedURL = if let documentURL { documentURL() } else { store.url(for: path) }
         guard let url = selectedURL else {
             showError(title: "无法共享", message: "找不到该项目的本地文件位置。")
@@ -801,16 +804,15 @@ extension WindowModel {
                 if let documentURL, documentURL() != url {
                     throw FileOperationBlocked.changed(WorkspacePath.name(of: path))
                 }
-                guard !hasOtherModalPresented else {
-                    isPresentingShareSheet = false
-                    return
-                }
-                guard let presenter else {
+                // 准备的这一阵，用户可能打开了总览、设置，或者有弹窗等着回答
+                guard !hasAnyModalPresented, let presenter else {
                     isPresentingShareSheet = false
                     showError(title: "无法共享", message: "当前窗口暂时无法显示共享表单，请稍后再试。")
                     return
                 }
+                isShareSheetOnScreen = true
                 ShareSheetPresenter.present(url: url, from: presenter, sourceView: sourceView) { [weak self] in
+                    self?.isShareSheetOnScreen = false
                     self?.isPresentingShareSheet = false
                 }
             } catch {

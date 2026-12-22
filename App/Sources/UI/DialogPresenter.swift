@@ -45,6 +45,12 @@ final class DialogPresenter {
         guard let model else { return nil }
         isStepping = true
         defer { isStepping = false }
+        if model.isRetired {
+            // 窗口关了，弹着的直接扔掉：场景已经断开，收起的动画不一定走得完
+            shown?.remove()
+            shown = nil
+            return nil
+        }
         let scene = model.dialogScene, presence = shown?.presence
         var ended: PresentedDialog?
         if let shown, presence == .gone {

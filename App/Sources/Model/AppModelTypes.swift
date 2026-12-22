@@ -300,7 +300,7 @@ struct PendingErrorAlert: Identifiable, Equatable {
 
 extension PendingErrorAlert {
     /// 文件操作出错的提示框，说明用错误自己的文字。被打开着的文稿挡下的（`FileOperationBlocked.unsaved`）说明按原因写，
-    /// 还记着挡住它的那一篇（主界面的提示框和设置页里关 iCloud 云盘的提示框共用，修复重构计划 3E-6 第 2 件）。
+    /// 还记着挡住它的那一篇（修复重构计划 3E-6 第 2 件）。
     init(title: String, fileOperationError error: Error) {
         let blocker = (error as? FileOperationBlocked)?.blockedBy
         self.init(

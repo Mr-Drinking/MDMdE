@@ -110,6 +110,105 @@ final class WindowDialogTests: XCTestCase {
         XCTAssertTrue(app.store.isFile(sources[0]) && app.store.isFile(sources[2]))
     }
 
+    /// 后来才打开、自己存过盘的那篇，还是同一个文件：别的窗口里问着的改名照样做得成。
+    func testRenameFollowsADocumentOpenedLater() async throws {
+        let app = try makeApp()
+        let path = try await app.store.createDocument(in: folder, named: "后来打开")
+        app.first.requestRename(path)
+        let request = try XCTUnwrap(app.first.renameRequest)
+        app.second.openFile(path)
+        let session = try await loadedSession(path, in: app.second)
+        for round in 1...2 {
+            session.applyExternalBatchReplacement("第\(round)次\n")
+            let saved = await session.flushSaveIfNeeded()
+            XCTAssertTrue(saved)
+        }
+        await app.store.rescanAllWorkspacesAsync()
+        XCTAssertEqual(app.first.renameRequest?.id, request.id)
+        app.first.confirmRename(request, to: "改好了.md")
+        try await waitUntil { app.store.isFile("\(self.folder)/改好了.md") }
+        XCTAssertNil(app.first.pendingErrorAlert)
+    }
+
+    /// 要被替换的那一篇正开着、有没存的字：动手前自己存的那一次不算换了文件，点一次「替换」就成。
+    func testReplacingAnOpenDocumentAsksOnce() async throws {
+        let app = try makeApp()
+        for isCopy in [true, false] {
+            let name = isCopy ? "拷贝" : "移动"
+            let target = try await app.store.createFolder(in: folder, named: "目标\(name)")
+            let source = try await app.store.createDocument(in: folder, named: name)
+            let existing = try await app.store.createDocument(in: target, named: name)
+            try edit(XCTUnwrap(app.store.url(for: source)), "\(name)过来的\n")
+            app.second.openFile(existing)
+            let session = try await loadedSession(existing, in: app.second)
+            if isCopy {
+                app.first.setFileClipboard(.copy, path: source)
+                app.first.pasteFileTreeItem(intoFolder: target)
+            } else {
+                app.first.move(paths: [source], toFolder: target)
+            }
+            try await waitUntil { app.first.pendingMoveConflict != nil }
+            session.applyExternalBatchReplacement("\(name)时还没存\n")
+            app.first.resolveMoveConflict(try XCTUnwrap(app.first.pendingMoveConflict), policy: .replace)
+            try await waitUntil { app.store.readTextFromDisk(at: existing) == "\(name)过来的\n" || app.first.pendingMoveConflict != nil }
+            XCTAssertNil(app.first.pendingMoveConflict, "不再问一遍")
+            XCTAssertEqual(app.store.readTextFromDisk(at: existing), "\(name)过来的\n")
+            let trashed = try FileManager.default.contentsOfDirectory(at: app.trash, includingPropertiesForKeys: nil)
+            XCTAssertTrue(try trashed.contains { try String(contentsOf: $0, encoding: .utf8) == "\(name)时还没存\n" }, "没存的字先存进了被替换的那一份")
+        }
+
+        // 中间被别人换过：不算同一篇，重新问
+        let target = "\(folder)/目标移动", existing = "\(target)/移动.md"
+        let source = try await app.store.createDocument(in: folder, named: "移动")
+        app.second.openFile(existing)
+        let session = try await loadedSession(existing, in: app.second)
+        app.first.move(paths: [source], toFolder: target)
+        try await waitUntil { app.first.pendingMoveConflict != nil }
+        let request = try XCTUnwrap(app.first.pendingMoveConflict)
+        try Data("别人换上的\n".utf8).write(to: session.fileURL, options: .atomic)
+        await session.checkExternalModification(force: true)
+        session.applyExternalBatchReplacement("接着别人的写\n")
+        app.first.resolveMoveConflict(request, policy: .replace)
+        try await waitUntil { app.first.pendingMoveConflict.map { $0.id != request.id } == true }
+        XCTAssertEqual(app.store.readTextFromDisk(at: existing), "接着别人的写\n")
+        XCTAssertTrue(app.store.isFile(source))
+    }
+
+    /// 一次关几页：前一篇已经选了放弃，后一篇的补救框自动撤下、或者取消了。前一篇那页照样关掉，后一篇留着。
+    func testAnsweringOneRemedyStandsWhenTheNextIsWithdrawn() async throws {
+        for cancels in [false, true] {
+            let app = try makeApp(), win = app.first
+            for name in ["甲", "乙", "没问题的"] {
+                let path = try await app.store.createDocument(in: folder, named: name)
+                win.openFile(path, inNewTab: true)
+                let session = try await loadedSession(path, in: win)
+                guard name != "没问题的" else { continue }
+                session.applyExternalBatchReplacement("\(name)没存的字\n")
+                session.hasExternalConflict = true
+            }
+            win.closeAllTabs()
+            try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
+            let first = try XCTUnwrap(win.pendingUnsavedClose)
+            win.resolveUnsavedClose(first, keepCopy: false)
+            try await waitUntil { win.pendingUnsavedClose.map { $0.id != first.id } == true && !win.isSavingBeforeClose }
+            let second = try XCTUnwrap(win.pendingUnsavedClose)
+            let session = try XCTUnwrap(app.shared.sessions.session(id: second.sessionID))
+            if cancels {
+                win.cancelUnsavedClose()
+            } else {
+                session.hasExternalConflict = false
+                let saved = await session.flushSaveIfNeeded()
+                XCTAssertTrue(saved)
+                try await waitUntil { win.pendingUnsavedClose == nil }
+            }
+            XCTAssertEqual(win.tabs.compactMap(\.documentPath), [second.path, "\(folder)/没问题的.md"])
+            XCTAssertNil(app.shared.sessions.session(id: first.sessionID))
+            XCTAssertTrue(win.discardedCloseBindings.isEmpty)
+            XCTAssertFalse(session.isClosed)
+            XCTAssertEqual(session.currentText, "乙没存的字\n".replacingOccurrences(of: "乙", with: second.path.contains("乙") ? "乙" : "甲"))
+        }
+    }
+
     /// 问着的时候事情在别处解决了：提问撤下，页面照旧开着，什么都不替用户做。晚到的按钮也不算。
     func testQuestionsGoAwayOnceSettledElsewhere() async throws {
         let app = try makeApp()
@@ -173,7 +272,8 @@ final class WindowDialogTests: XCTestCase {
 
     // MARK: - 问几次
 
-    /// 连按两次快捷键：同一种只问一次。已经弹出来的留着，里面可能写了一半；还没弹的换成后来那个。别的种类各问各的。
+    /// 连按两次快捷键：同一种只问一次。已经露出来的留着，里面可能写了一半；还没露出来的换成后来那个。
+    /// 快速查看总是换成后来点的。别的种类各问各的。
     func testTheSameRequestIsAskedOnce() throws {
         let app = try makeApp(), win = app.first
         win.requestCreateDocument()
@@ -183,11 +283,25 @@ final class WindowDialogTests: XCTestCase {
         XCTAssertEqual(win.dialogs.all.count, 1)
         XCTAssertNotEqual(shown, early)
         _ = win.dialogs.step(canShow: true)
+        _ = win.dialogs.step(canShow: true, presence: .arriving)
         win.requestCreateDocument()
-        XCTAssertEqual(win.dialogs.all.map(\.id), [shown])
+        let current = win.createItemRequest?.id
+        XCTAssertNotEqual(current, shown, "答应了弹，屏幕上还没有")
+        _ = win.dialogs.step(canShow: true, presence: .gone)
+        _ = win.dialogs.step(canShow: true, presence: .visible)
+        win.requestCreateDocument()
+        XCTAssertEqual(win.dialogs.all.map(\.id), [current])
         win.requestOpenExternalFolder()
         win.requestOpenExternalFolder()
         XCTAssertEqual(win.dialogs.all.count, 2)
+
+        let other = app.second, first = URL(filePath: "/甲.png"), next = URL(filePath: "/乙.png")
+        other.ask(.quickLook(QuickLookRequest(url: first)))
+        _ = other.dialogs.step(canShow: true)
+        _ = other.dialogs.step(canShow: true, presence: .visible)
+        other.ask(.quickLook(QuickLookRequest(url: next)))
+        XCTAssertEqual(other.quickLookURL, next)
+        XCTAssertEqual(other.dialogs.all.count, 1)
     }
 
     /// 一样的错连着出几次，只说一次；看过以后又出，再说一次。不一样的一条都不少。
@@ -225,6 +339,17 @@ final class WindowDialogTests: XCTestCase {
         XCTAssertTrue(app.shared.sessions.session(id: session.id) === session)
         XCTAssertFalse(session.isClosed)
         XCTAssertEqual(session.currentText, "没存的字\n")
+    }
+
+    /// 出错的提示还排着、没人看过，窗口就关了：改进横幅，不跟着窗口丢掉。
+    func testUnseenErrorsMoveToTheBanner() throws {
+        let app = try makeApp()
+        app.first.showError(title: "移动失败", message: "甲")
+        app.first.showError(title: "导入失败", message: "乙")
+        app.first.dismissFirstDialog()
+        app.shared.unregisterWindow(app.first.windowID)
+        XCTAssertEqual(app.second.notice?.notice.title, "导入失败")
+        XCTAssertEqual(app.shared.notices.entries.count, 1)
     }
 
     /// 窗口关了，它发起的操作才做完：没做成的进横幅，别的窗口看得到；要接着问的没有人回答，当作取消。
@@ -443,7 +568,8 @@ private final class TargetRun {
             session.applyExternalBatchReplacement(new)
             guard await session.flushSaveIfNeeded() else { return "\(path)存不进去" }
             files[path] = new
-            markStale(path) { $0.session != session.id }
+            // 删除连内容一起认，后来才打开的会话存的盘不知道来历；改名只认文件
+            markStale(path) { $0.deletes && $0.session != session.id }
         case 14, 15:
             guard let path else { return nil }
             let new = text(), replaces = Bool.random(using: &random)

@@ -156,7 +156,8 @@ extension WindowModel {
         }
         if case .error(let alert) = dialog, dialogs.all.contains(where: { $0.repeats(alert) }) { return }
         if let kind = dialog.userRequest {
-            if dialogs.isShowing, dialogs.all.first?.userRequest == kind { return }
+            // 已经露出来的留着，里面可能写了一半。快速查看里没有这些，总是换成后来点的那个
+            if dialogs.isShowing, dialogs.all.first?.userRequest == kind, kind != .quickLook { return }
             _ = dialogs.withdraw { $0.userRequest == kind }
         }
         dialogs.append(dialog)
@@ -181,10 +182,11 @@ extension WindowModel {
         for dialog in dialogs.withdraw(where: isStale) { dialogWasDropped(dialog) }
     }
 
-    /// 窗口关了：没回答的都当作取消，只拿掉，什么都不做。App级的提问还在，别的窗口、下一个窗口接着问。
+    /// 窗口关了：没回答的都当作取消，只拿掉，什么都不做。App级的提问还在，别的窗口、下一个窗口接着问；
+    /// 没看过的出错提示改进横幅，不跟着窗口丢掉。
     func retire() {
         isRetired = true
-        _ = dialogs.withdraw { _ in true }
+        for case .error(let alert) in dialogs.withdraw(where: { _ in true }) { shared.report(alert) }
     }
 
     // MARK: 答复（没有别的地方可放的那几个；其余在发起它的那段代码旁边）
@@ -234,8 +236,11 @@ extension WindowModel {
         return nil
     }
 
+    /// 横幅：这个窗口现在该显示哪一条。
+    var notice: WindowNotice.Entry? { shared.notice(on: existingSession(for: currentTab)?.id) }
+
     /// 弹窗弹在哪个场景。总览、共享表单开着的时候先等着，界面还没搭起来时没有。
-    var dialogScene: UIWindowScene? { showsOverview || isPresentingShareSheet ? nil : windowScene }
+    var dialogScene: UIWindowScene? { showsOverview || isShareSheetOnScreen ? nil : windowScene }
 
     // MARK: 目标变了就撤下
 

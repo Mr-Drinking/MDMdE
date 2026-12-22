@@ -21,10 +21,11 @@ final class DialogQueueTests: XCTestCase {
         var queue = queue(1, 2)
         XCTAssertFalse(queue.isShowing)
         XCTAssertEqual(queue.step(canShow: true).shown, 1)
-        XCTAssertTrue(queue.isShowing)
         queue.append(Question(id: 3))
         XCTAssertTrue(queue.step(canShow: true, presence: .arriving).isWaiting)
+        XCTAssertFalse(queue.isShowing, "屏幕上还没有")
         XCTAssertTrue(queue.step(canShow: true, presence: .moving).isWaiting)
+        XCTAssertTrue(queue.isShowing)
         XCTAssertTrue(queue.step(canShow: true, presence: .visible).isIdle, "前一个还在，后来的等着")
         XCTAssertEqual(queue.finish(1)?.id, 1)
         XCTAssertFalse(queue.isShowing)
@@ -132,6 +133,19 @@ final class NoticeBoardTests: XCTestCase {
         XCTAssertEqual(board.entries.count, 1, "看过不等于关掉")
     }
 
+    /// 又出了一次就是新的一条：看过没有重新算。
+    func testHappeningAgainIsNews() {
+        var board = NoticeBoard<String, String>()
+        board.post("空间不足", about: "甲")
+        let first = board.entries[0].id
+        XCTAssertNotNil(board.markSeen(first))
+        board.post("空间不足", about: "甲")
+        XCTAssertEqual(board.entries.count, 1)
+        XCTAssertFalse(board.entries[0].isSeen)
+        XCTAssertNil(board.dismiss(first), "关的是上一次那条")
+        XCTAssertNotNil(board.markSeen(board.entries[0].id))
+    }
+
     func testResolvedOnesGoAway() {
         var board = NoticeBoard<String, String>()
         for subject in ["甲", "乙", "丙"] { board.post("存不进", about: subject) }
@@ -139,6 +153,48 @@ final class NoticeBoardTests: XCTestCase {
         board.resolve { $0 != "丙" }
         XCTAssertEqual(board.entries.map(\.subject), ["丙"])
         XCTAssertNil(board.markSeen(id))
+    }
+
+    /// 横幅：出错、看见、关掉、解决、窗口来去随机交错。同一件事最多一条；没关掉、没解决的一直在；看过只告诉一次。
+    /// 重放一组：MDMDE_NOTICE_SEED=种子。
+    func testRandomNoticeSequences() {
+        for seed in SequenceRun.seeds("NOTICE") {
+            let run = SequenceRun(seed: seed, verbose: false)
+            var random = SeededGenerator(seed: seed)
+            var board = NoticeBoard<Int, Int>()
+            /// 还没有交代的事：最近一次说的是什么。
+            var open: [Int: Int] = [:]
+            var seen: Set<UUID> = []
+            var windows = 0
+            for step in 0..<40 {
+                let subject = Int.random(in: 0..<4, using: &random)
+                switch Int.random(in: 0..<10, using: &random) {
+                case 0...3:
+                    run.record("第\(subject)件事出错，窗口\(windows)个")
+                    board.post(step, about: subject)
+                    open[subject] = step
+                case 4: windows += 1
+                case 5: windows = max(0, windows - 1)
+                case 6, 7:
+                    guard windows > 0, let first = board.entries.first else { continue }
+                    let reported = board.markSeen(first.id)
+                    run.record("窗口里看见\(first.subject)")
+                    if (reported != nil) != seen.insert(first.id).inserted { return XCTFail(run.failure("看过没有只告诉一次")) }
+                case 8:
+                    guard windows > 0, let first = board.entries.first else { continue }
+                    run.record("关掉\(first.subject)")
+                    guard board.dismiss(first.id) != nil else { return XCTFail(run.failure("关不掉")) }
+                    open[first.subject] = nil
+                default:
+                    run.record("第\(subject)件事解决了")
+                    board.resolve { $0 == subject }
+                    open[subject] = nil
+                }
+                let shown = Dictionary(board.entries.map { ($0.subject, $0.notice) }) { first, _ in first }
+                if shown.count != board.entries.count { return XCTFail(run.failure("同一件事有两条")) }
+                if shown != open { return XCTFail(run.failure("该留着的\(open)，横幅上是\(shown)")) }
+            }
+        }
     }
 }
 
@@ -422,47 +478,5 @@ final class DialogSequenceTests: XCTestCase {
             if world.outcomes[dialog] != .confirmed { return "没有回答的弹窗\(dialog)删了东西" }
         }
         return nil
-    }
-
-    /// 横幅：出错、看见、关掉、解决、窗口来去随机交错。同一件事最多一条；没关掉、没解决的一直在；看过只告诉一次。
-    /// 重放一组：MDMDE_NOTICE_SEED=种子。
-    func testRandomNoticeSequences() {
-        for seed in SequenceRun.seeds("NOTICE") {
-            let run = SequenceRun(seed: seed, verbose: false)
-            var random = SeededGenerator(seed: seed)
-            var board = NoticeBoard<Int, Int>()
-            /// 还没有交代的事：最近一次说的是什么。
-            var open: [Int: Int] = [:]
-            var seen: Set<UUID> = []
-            var windows = 0
-            for step in 0..<40 {
-                let subject = Int.random(in: 0..<4, using: &random)
-                switch Int.random(in: 0..<10, using: &random) {
-                case 0...3:
-                    run.record("第\(subject)件事出错，窗口\(windows)个")
-                    board.post(step, about: subject)
-                    open[subject] = step
-                case 4: windows += 1
-                case 5: windows = max(0, windows - 1)
-                case 6, 7:
-                    guard windows > 0, let first = board.entries.first else { continue }
-                    let reported = board.markSeen(first.id)
-                    run.record("窗口里看见\(first.subject)")
-                    if (reported != nil) != seen.insert(first.id).inserted { return XCTFail(run.failure("看过没有只告诉一次")) }
-                case 8:
-                    guard windows > 0, let first = board.entries.first else { continue }
-                    run.record("关掉\(first.subject)")
-                    guard board.dismiss(first.id) != nil else { return XCTFail(run.failure("关不掉")) }
-                    open[first.subject] = nil
-                default:
-                    run.record("第\(subject)件事解决了")
-                    board.resolve { $0 == subject }
-                    open[subject] = nil
-                }
-                let shown = Dictionary(board.entries.map { ($0.subject, $0.notice) }) { first, _ in first }
-                if shown.count != board.entries.count { return XCTFail(run.failure("同一件事有两条")) }
-                if shown != open { return XCTFail(run.failure("该留着的\(open)，横幅上是\(shown)")) }
-            }
-        }
     }
 }

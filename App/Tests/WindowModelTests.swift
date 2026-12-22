@@ -595,7 +595,8 @@ final class WindowModelTests: XCTestCase {
         win.requestImportDocument()
         let request = try XCTUnwrap(win.fileImporterRequest)
         XCTAssertFalse(request.allowsMultipleSelection)
-        win.handlePicked([original], for: request)
+        win.pick([original])
+        XCTAssertNil(win.fileImporterRequest)
         let path = "iCloud:斟酌笔记/稿.md"
         try await waitUntil { win.currentDocument != nil || win.pendingErrorAlert != nil }
         XCTAssertEqual(win.currentDocument, path)
@@ -870,6 +871,7 @@ final class WindowModelTests: XCTestCase {
 
         // 保存失败不弹框，几个窗口都看得到横幅
         _ = session.editorController(for: winB.windowID, preferences: EditorPreferences())
+        session.applyExternalBatchReplacement("没存进的字\n")
         session.document.onSaveRefused?()
         let failure = try XCTUnwrap(app.shared.currentNotice)
         XCTAssertEqual(failure.subject, .saveFailed(session.id))
@@ -881,7 +883,8 @@ final class WindowModelTests: XCTestCase {
 
         // 原件在别处被删、文件列表里没有了：第三个窗口这时才来取，取到的还是这个会话，回调也交给了它
         session.markDeletedRemotely()
-        XCTAssertNil(app.shared.currentNotice, "页面上已经有「原文件不可用」的横幅，不再说存不进")
+        XCTAssertNil(winA.notice, "页面上已经有「原文件不可用」的横幅，不再说存不进")
+        XCTAssertEqual(app.shared.currentNotice?.subject, .saveFailed(session.id), "别的页上看不到那条横幅，接着说")
         try FileManager.default.removeItem(at: XCTUnwrap(app.store.url(for: doc)))
         await app.store.rescanAllWorkspacesAsync()
         XCTAssertNil(app.store.url(for: doc))

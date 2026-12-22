@@ -118,6 +118,8 @@ final class SharedAppStore {
 
     /// 后台出的错，排着队用横幅显示。只在 SharedAppStore+Notices.swift 里改。
     var notices = NoticeBoard<WindowNotice.Subject, WindowNotice>()
+    /// 用户关掉了横幅、事情还没好的。
+    @ObservationIgnored var dismissedNotices: [WindowNotice.Entry] = []
 
     private func invalidateDefaultFolderQuestion() {
         if defaultFolderQuestionID != nil {
@@ -174,7 +176,14 @@ final class SharedAppStore {
         set {
             if newValue { defaults.set(true, forKey: Self.localSyncDataUnreadableKey) }
             else { defaults.removeObject(forKey: Self.localSyncDataUnreadableKey) }
+            hasToldUnreadablePreferences = false
         }
+    }
+
+    /// 这一份读不出的已经提示过了。设置读不出时原数据留在原处，每次启动都会再读不出一次，所以另存了新的一份才重新算（`backUpUnreadable`）。
+    var hasToldUnreadablePreferences: Bool {
+        get { defaults.bool(forKey: Self.toldUnreadablePreferencesKey) }
+        set { defaults.set(newValue, forKey: Self.toldUnreadablePreferencesKey) }
     }
 
     var recent: [String] = [] {
@@ -289,6 +298,7 @@ final class SharedAppStore {
     private static let unreadableFavoriteEntriesKey = "mdmde_unreadableFavoriteEntries_v1"
     private static let unreadableEditorPrefsKey = "mdmde_unreadableEditorPrefs_v1"
     private static let localSyncDataUnreadableKey = "mdmde_localSyncDataUnreadable_v1"
+    private static let toldUnreadablePreferencesKey = "mdmde_toldUnreadablePreferences_v1"
     /// 旧版的本机收藏：路径数组和文件夹类型表。启动时转成条目一次，转完删掉。
     private static let legacyFavoritesKey = "mdmde_favorites_v1"
     private static let legacyFavoriteFoldersKey = "mdmde_favorite_folders_v1"
@@ -546,7 +556,8 @@ final class SharedAppStore {
         if preferencesSync?.hasPendingAccountChangedNotice == true {
             preferencesSyncPrompt = .accountChanged
         }
-        if wasUnreadable { reportUnreadablePreferences(restoredFromCloud: !isLocalSyncDataUnreadable) }
+        // 没开同步时「读不出」的标记一直在，提示过就不再每次启动都说
+        if wasUnreadable, !hasToldUnreadablePreferences { reportUnreadablePreferences(restoredFromCloud: !isLocalSyncDataUnreadable) }
 
         iCloudSync?.onColdStartAccountSwitch = { [weak self] _, _ in
             guard let self else { return }
@@ -890,8 +901,8 @@ final class SharedAppStore {
         }
     }
 
-    /// 用户回答了「iCloud云盘里还没有“斟酌笔记”」（修复重构计划 3E-6 第 5 件）。提示框马上收起（这一步是同步的，
-    /// 弹框的绑定不会再读到它），新建、关闭接着在后台做；返回做完的那一步，没有要等的返回 nil。
+    /// 用户回答了「iCloud云盘里还没有“斟酌笔记”」（修复重构计划 3E-6 第 5 件）。提问马上作废（这一步是同步的，
+    /// 别的窗口跟着撤下），新建、关闭接着在后台做；返回做完的那一步，没有要等的返回 nil。
     /// 选「取消」时开关退回关闭，走关闭「使用iCloud云盘」的那一套，关不掉（被打开着的文稿挡下）时交回错误，由界面提示。
     @discardableResult
     func answerICloudDefaultFolderQuestion(_ choice: ICloudDefaultFolderChoice, id: UUID?) -> Task<Error?, Never>? {
@@ -1213,7 +1224,7 @@ final class SharedAppStore {
         preferencesSync?.startFromLocalWithoutConfirmation()
     }
 
-    /// 超时提示、换号提示看过了。只收起正在显示的那一种：收起旧弹框的回调来得晚时，不会把紧接着出现的另一个弹框一起收掉。
+    /// 超时提示、换号提示看过了。只作废正在问的那一种，紧接着换成的另一种不受影响。
     /// 差异选择不能这样收起，只能由它的三个按钮回答（`resolvePreferencesSync`）。
     func acknowledgePreferencesSyncPrompt(_ prompt: PreferencesSyncPrompt) {
         guard preferencesSyncPrompt == prompt else { return }
@@ -1252,6 +1263,7 @@ final class SharedAppStore {
             return windowScene.activationState == .foregroundActive || windowScene.activationState == .foregroundInactive
         }
         guard !hasOtherForegroundScene else { return }
+        restoreDismissedNotices()
         iCloudSync?.pauseMonitoring()
     }
 
@@ -1491,6 +1503,7 @@ final class SharedAppStore {
         guard !backups.contains(data) else { return }
         backups.append(data)
         defaults.set(backups, forKey: key)
+        defaults.removeObject(forKey: toldUnreadablePreferencesKey)
     }
 
     private func persistFavoriteEntries() {

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 辅助面板集合：设置、大纲（点按跳到对应行）、文稿统计、移动到文件夹。非文本文件用系统的全屏快速查看（WorkspaceShell.WindowModals）。
+// 辅助面板集合：设置、大纲（点按跳到对应行）、文稿统计、移动到文件夹。非文本文件用系统的全屏快速查看（DialogPresenter）。
 // 共享与导出不再有中间页：菜单里的「共享…」直接弹系统共享表单（审计第五节）。
 
 import MarkdownCore

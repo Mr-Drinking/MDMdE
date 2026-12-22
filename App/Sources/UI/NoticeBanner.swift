@@ -3,22 +3,30 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 后台出的错，显示在每个窗口的页面顶上，不挡操作（SharedAppStore+Notices.swift）。
-// 存不进的那篇存进去了、关掉了，横幅自己收起；别的留到用户关掉。
+// 窗口里只挂一份（WorkspaceShell 的详情区），在所有页面上面，页面按它的高度往下让；窄屏文件面板拉到全高、整页都盖住时换到面板里。
+// 解决了自己收起，别的留到用户关掉。横屏手机打字时不出来，先用轻提示说一声，收起键盘再出。
 
 import MarkdownCore
 import SwiftUI
 
 struct NoticeBanner: View {
+    /// 放在文件面板里的那一份。
+    var isInFilePanel = false
+    /// 横屏手机打字时，键盘上面只剩一两行正文，横幅放进来就一行都看不见了。
+    var hasRoom = true
     @Environment(WindowModel.self) private var model
 
     /// 真的看得见：窗口在前台，上面没有盖着别的。看见了才算提示过。
     private var isInSight: Bool {
-        model.isSceneActive && !model.hasAnyModalPresented && (model.usesSidebarLayout || model.fileTreeDetent != .large)
+        guard model.isSceneActive, !model.hasAnyModalPresented else { return false }
+        let isCoveredByPanel = !model.usesSidebarLayout && model.fileTreeDetent == .large
+        return isInFilePanel ? isCoveredByPanel : !isCoveredByPanel && !model.isAddressEditing
     }
 
     var body: some View {
-        let entry = model.shared.currentNotice
-        Group {
+        let latest = model.notice, entry = hasRoom ? latest : nil
+        // 没有横幅时也留着，外面才量得到高度变回 0
+        VStack(spacing: 0) {
             if let entry { card(entry.notice, subject: entry.subject, id: entry.id) }
         }
         .animation(.snappy(duration: 0.24), value: entry?.id)
@@ -29,6 +37,9 @@ struct NoticeBanner: View {
             }
             model.shared.noticeWasSeen(id)
         }
+        .onChange(of: hasRoom ? nil : latest?.id) { _, id in
+            if id != nil, let latest, !latest.isSeen { model.showToast(latest.notice.brief) }
+        }
     }
 
     @ViewBuilder
@@ -37,7 +48,11 @@ struct NoticeBanner: View {
         if case .saveFailed(let sessionID) = subject, model.existingSession(for: model.currentTab)?.id == sessionID {
             card(notice, onClose: close) {
                 Button("重试") {
-                    Task { await model.sessions.session(id: sessionID)?.flushSaveIfNeeded() }
+                    Task {
+                        guard let session = model.sessions.session(id: sessionID), await !session.flushSaveIfNeeded() else { return }
+                        // 横幅还是那一条，一个字不变：不说一声分不清是没点上还是又失败了
+                        if session.lastSaveError != nil { model.showToast("仍然无法保存，请检查磁盘空间或权限。") }
+                    }
                 }
                 .buttonStyle(.bordered)
             }

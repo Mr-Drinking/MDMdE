@@ -84,6 +84,8 @@ extension DocumentSession {
             notifyShowToast("磁盘上的文稿刚刚又被改过，没有覆盖，请重新选择要保留的版本。")
         case .failed:
             refreshConflictState()
+            // 还在冲突里，存不进的横幅这时不出（冲突横幅占着），这里要说一声
+            if isStillResolvable { notifyShowToast("无法写入原文件，请检查磁盘空间或权限后重试。") }
         }
     }
 

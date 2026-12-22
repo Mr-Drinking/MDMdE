@@ -31,7 +31,8 @@
 - 直接用 UIKit 从主窗口的控制器弹也会撞上：`present` 遇到别的弹出收起没做完时会往后压；`UIDocumentPickerViewController`、`QLPreviewController` 要等另一个进程准备好才真的弹出来，
   头一次两三秒，这期间 `presentedViewController`、`presentingViewController` 都是空的。这时常驻面板收走又回来（转屏两次），SwiftUI 和 UIKit 对「面板在不在」记岔了，面板再也不出现。
   所以弹窗放在自己的窗口里（`DialogPresenter`），用 `present` 的完成回调认「弹上了」。
-- 弹窗显示着、正在收起时打开标签页总览（`fullScreenCover`），全屏层会卡在屏幕上，同一层上以后的弹出也都失灵。快捷键什么时候都按得到，`openTabOverview` 自己要判断。
+- 主窗口上有东西弹着、正在收起时打开标签页总览（`fullScreenCover`），全屏层会卡在屏幕上，同一层上以后的弹出也都失灵（提示框挂在主窗口时量到的）。设置、大纲、共享表单现在还在主窗口上，
+  快捷键什么时候都按得到，`openTabOverview` 自己要判断。弹窗在自己的窗口里，收起的途中开总览没有事（`testOverviewOpensWhileADialogIsLeaving`）。
 - 用户按了提示框的按钮、在选择器里选好了文件、关掉快速查看，回调都在控制器从屏幕上消失的同一刻到，不会更晚（iOS 27.3 模拟器）。往下划掉文件选择器，也会来 `documentPickerWasCancelled`。
 - 总览、共享表单从常驻文件面板上弹，面板随键盘显隐会把它们一起带走。这类弹出和「马上就要弹窗」的等待状态都要算进 `pinsPersistentSheetVisibility`，把面板钉住（0.2.3 验收 4.6）。
   正要换成设置、大纲这类表单时例外：面板不收走，表单弹不出来。

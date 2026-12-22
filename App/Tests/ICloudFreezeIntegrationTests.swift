@@ -1579,8 +1579,13 @@ extension ICloudFreezeIntegrationTests {
         _ = try await open("iCloud:甲.md", in: d.win)
         try await signOut(d)
         XCTAssertTrue(d.shared.isICloudDriveEnabled)
+        // 两个窗口都在问要不要关，在一个里答了，另一个跟着撤下
+        let other = WindowModel(shared: d.shared, isPrimaryWindow: false)
+        other.ask(.turnOffICloudDrive())
+        XCTAssertEqual(other.dialogs.all.count, 1)
         let error = await d.shared.disableICloudDrive()
         XCTAssertNil(error)
+        try await waitUntil { other.dialogs.all.isEmpty }
         XCTAssertFalse(d.shared.isICloudFrozen)
         XCTAssertFalse(d.store.isICloudFrozen)
         XCTAssertFalse(d.shared.isICloudDriveEnabled)

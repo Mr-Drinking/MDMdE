@@ -10,7 +10,7 @@
 //     （仅预览时编辑器留在下面不显示）。不再随显示方式换分支，两个容器不会同时去认领同一个编辑器（审计第一节第 1 条）；
 //   · 每个窗口有自己的编辑器控制器（DocumentSession 按 windowID 分开），多窗口开同一篇不互相抢；
 //   · 横幅：和原件断开（在别处被删、iCloud 用不了）、外部修改冲突（含 iCloud 冲突版本）、非 UTF-8 只读、预览多次意外退出；
-//     后台出的错（NoticeBanner）排在最上面，和这一页是哪篇文稿无关。
+//     后台出的错（NoticeBanner）排在它们上面，挂在外壳里，和这一页是哪篇文稿无关，它占的高度算在 chromeTopInset 里。
 
 import MarkdownCore
 import SwiftUI
@@ -104,12 +104,6 @@ struct DocumentTabView: View {
                     )
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .top) {
-                NoticeBanner()
-                    .padding(.horizontal, 12)
-                    .padding(.top, topSafeArea + chromeTopInset + 6)
-            }
             .background(surfaceBackground.ignoresSafeArea())
         }
     }
@@ -195,7 +189,6 @@ private struct DocumentSessionContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             VStack(spacing: 8) {
-                NoticeBanner()
                 VStack(spacing: 8) {
                     if session.isFrozen {
                         frozenBanner
@@ -660,7 +653,10 @@ struct BannerCard<Content: View, Actions: View>: View {
                 if let onClose {
                     Button("关闭提示", systemImage: "xmark", action: onClose)
                         .labelStyle(.iconOnly)
+                        .font(.footnote.weight(.semibold))
                         .buttonStyle(.bordered)
+                        .buttonBorderShape(.circle)
+                        .tint(.secondary)
                         .controlSize(.small)
                 }
             }
@@ -678,6 +674,8 @@ struct BannerCard<Content: View, Actions: View>: View {
                 .controlSize(.small)
             }
         }
+        // 和顶栏封顶在同一档：再大，横屏手机上一张卡片比屏幕还高，按钮够不着
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .padding(14)
         .frame(maxWidth: 640)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))

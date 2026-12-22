@@ -4,7 +4,7 @@
 
 // 后台出的错，排着队用横幅显示，不挡操作（ADR-007「弹窗和横幅」）。几个窗口共用一份，每个窗口都显示最前面的那一条：
 //   · 出错的时候没有窗口就一直留着，哪个窗口显示出来哪个窗口有；窗口关了不会跟着丢；
-//   · 同一件事只有一条，再来只换说法，不刷屏；
+//   · 同一件事只有一条，不刷屏。再来就是又出了一次，换成新的，看过没有重新算；
 //   · 用户关掉，或者事情解决了（存进去了、文稿关了）才去掉。真的在窗口里露出来过才算看过。
 
 import Foundation
@@ -14,7 +14,7 @@ public struct NoticeBoard<Subject: Hashable, Notice> {
         public let id: UUID
         /// 说的是哪件事。
         public let subject: Subject
-        public fileprivate(set) var notice: Notice
+        public let notice: Notice
         public fileprivate(set) var isSeen = false
     }
 
@@ -24,10 +24,11 @@ public struct NoticeBoard<Subject: Hashable, Notice> {
     public init() {}
 
     public mutating func post(_ notice: Notice, about subject: Subject) {
+        let entry = Entry(id: UUID(), subject: subject, notice: notice)
         if let index = entries.firstIndex(where: { $0.subject == subject }) {
-            entries[index].notice = notice
+            entries[index] = entry
         } else {
-            entries.append(Entry(id: UUID(), subject: subject, notice: notice))
+            entries.append(entry)
         }
     }
 

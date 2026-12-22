@@ -3,7 +3,7 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // Safari 式标签页总览（不含标签页分组，docs/safari-tabs.md）：
-//   · 总览是不带系统动画弹出的透明全屏层（WorkspaceShell.WindowModals），开合动画由 TabOverviewHost 自己做：
+//   · 总览是不带系统动画弹出的透明全屏层（WorkspaceShell.TabOverviewCover），开合动画由 TabOverviewHost 自己做：
 //     当前页截图在整页与卡片之间放大缩小，背景和其余卡片同时淡入淡出。
 //     不用 .navigationTransition(.zoom)：zoom 的起点只能在呈现方，那样总览只能从按钮里长出来、缩回按钮里，
 //     做不出 Safari 那样「页面缩进自己的卡片、点哪张卡片哪张放大成页面」；

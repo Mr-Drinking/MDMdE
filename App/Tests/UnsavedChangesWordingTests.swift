@@ -93,17 +93,6 @@ final class UnsavedChangesWordingTests: XCTestCase {
         XCTAssertTrue(recovered.leaveDiscardsChanges)
     }
 
-    /// 补救框收起的那一下，请求已经清掉：标题空着，说明和按钮照存不进的那一种。
-    func testAlertWhileClosing() {
-        for abnormal in [true, false] {
-            let wording = UnsavedCloseWording(request: nil, iCloudIsAbnormal: abnormal, copyLocation: "斟酌笔记")
-            XCTAssertEqual(wording.title, "")
-            XCTAssertEqual(wording.message, "原文件可能暂时不可用，或没有写入权限。可以将副本另存到“斟酌笔记”。")
-            XCTAssertEqual(wording.keepCopyButton, "另存副本")
-            XCTAssertEqual(wording.leaveButton, "放弃更改")
-        }
-    }
-
     // MARK: - 横幅
 
     /// 原文件不可用时保留另存入口。

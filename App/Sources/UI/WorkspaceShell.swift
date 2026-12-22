@@ -8,7 +8,7 @@
 //     分栏样式不随键盘或方向在同一棵树里来回换类型；
 //   · 窄屏用常驻 sheet 作文件面板（作者定）：底部是 Safari 式控制栏（5 个按钮等分一整条玻璃胶囊），最低一档只露出它，
 //     上拉到中等、全高显示文件列表、控制栏仍在底部，拖动条与跟手由系统提供；
-//     编辑正文、编辑地址栏时暂时收起；设置、大纲、总览、提示框等从当前可见的那一层弹出，不会互相顶掉；
+//     编辑正文、编辑地址栏时暂时收起；设置、大纲、总览从当前可见的那一层弹出，提示框、选择器在自己的窗口里，不会互相顶掉；
 //   · 标签页总览是不带系统动画弹出的透明全屏层（TabOverviewHost），开合时当前页截图在整页与卡片之间放大缩小。
 
 import MarkdownCore
@@ -395,6 +395,14 @@ private struct PersistentFileSheet: View {
         ZStack(alignment: .bottom) {
             NavigationStack {
                 FileTreePanel(isSheet: true)
+                    // 全高时整页都盖住了，横幅换到这里来
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if model.fileTreeDetent == .large {
+                            NoticeBanner(isInFilePanel: true)
+                                .padding(.horizontal, 16)
+                                .padding(.bottom, model.notice == nil ? 0 : 8)
+                        }
+                    }
                     .background {
                         Color(.systemGroupedBackground)
                             .opacity(largeness)
@@ -528,6 +536,8 @@ private struct TabDetailWorkspace: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var edgeDragOffset: CGFloat = 0
+    /// 后台出错的横幅有多高，没有是 0。
+    @State private var noticeHeight: CGFloat = 0
     @State private var isEdgeDragging = false
     /// 边缘拖动起手时一次性缓存前/后文稿摘要，避免 60–120fps 拖动期间逐帧在主线程读盘解码。
     /// 缓存非键盘态的真实底部安全区高度，防止收起键盘过程中 safeAreaInsets.bottom 变动导致底栏跳动。
@@ -556,6 +566,9 @@ private struct TabDetailWorkspace: View {
         return nil
     }
 
+    /// 横屏手机正在打字：顶栏收成了小胶囊，下面一两行正文，再往下就是格式条和键盘。
+    private var isTypingInCompactHeight: Bool { forcedChromeProgress == 0 }
+
     private var expandedTopChromeInset: CGFloat {
         if isWideChrome {
             if verticalSizeClass == .compact {
@@ -565,6 +578,9 @@ private struct TabDetailWorkspace: View {
         }
         return 56
     }
+
+    /// 有横幅时页面往下让多少：不盖住正文开头，别的提示卡片排在它下面隔 8pt。
+    private var noticeInset: CGFloat { noticeHeight > 0 ? noticeHeight + 8 : 0 }
 
     /// 窄屏底部是常驻文件面板的最低一档（80pt，缩小后显示约 68pt），正文能滚到它上方。
     private var expandedBottomChromeInset: CGFloat {
@@ -590,8 +606,8 @@ private struct TabDetailWorkspace: View {
             let bottomSafe = isSoftwareKeyboardShown ? stableBottomSafeArea : containerGeo.safeAreaInsets.bottom
             let progress = min(1, abs(edgeDragOffset) / width)
 
-            // 上下控制栏收起后，滚动条可移动区域随之拉长（内容 contentInset 保持稳定不跳动）
-            let scrollIndicatorTop = effectiveMinimized ? (topSafe + 8) : (topSafe + expandedTopChromeInset)
+            // 上下控制栏收起后，滚动条可移动区域随之拉长（内容 contentInset 保持稳定不跳动）。横幅不跟着顶栏收，有它时从它下面起
+            let scrollIndicatorTop = effectiveMinimized && noticeHeight == 0 ? (topSafe + 8) : (topSafe + expandedTopChromeInset + noticeInset)
             let scrollIndicatorBottom = (effectiveMinimized || isWideChrome)
                 ? (bottomSafe + 8)
                 : (bottomSafe + expandedBottomChromeInset)
@@ -603,7 +619,7 @@ private struct TabDetailWorkspace: View {
                         trailPreviewView(
                             for: prevPage,
                             opener: model.previousTrailOpener,
-                            topInset: expandedTopChromeInset,
+                            topInset: expandedTopChromeInset + noticeInset,
                             bottomInset: expandedBottomChromeInset,
                             topSafeArea: topSafe,
                             bottomSafeArea: bottomSafe
@@ -615,7 +631,7 @@ private struct TabDetailWorkspace: View {
                     } else if edgeDragOffset < 0, let nextPage = model.nextTrailPage {
                         trailPreviewView(
                             for: nextPage,
-                            topInset: expandedTopChromeInset,
+                            topInset: expandedTopChromeInset + noticeInset,
                             bottomInset: expandedBottomChromeInset,
                             topSafeArea: topSafe,
                             bottomSafeArea: bottomSafe
@@ -630,7 +646,7 @@ private struct TabDetailWorkspace: View {
                     currentPageView(
                         for: model.currentPage,
                         tabID: model.selectedID,
-                        topInset: expandedTopChromeInset,
+                        topInset: expandedTopChromeInset + noticeInset,
                         bottomInset: expandedBottomChromeInset,
                         indicatorTopInset: scrollIndicatorTop,
                         indicatorBottomInset: scrollIndicatorBottom,
@@ -649,6 +665,14 @@ private struct TabDetailWorkspace: View {
                         x: edgeDragOffset > 0 ? -4 : 4
                     )
 
+                    NoticeBanner(hasRoom: !isTypingInCompactHeight)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { noticeHeight = $0 }
+                        .padding(.horizontal, 12)
+                        .padding(.top, topSafe + expandedTopChromeInset + 6)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .ignoresSafeArea(.container, edges: .top)
+                        .accessibilityHidden(model.isAddressEditing)
+
                     if model.isAddressEditing {
                         QuickOpenOverlay(
                             usesSidebar: usesSidebar,
@@ -663,7 +687,7 @@ private struct TabDetailWorkspace: View {
                 if let toast = model.toastMessage, !(model.fileTreeDetent == .large && !usesSidebar) {
                     VStack {
                         ToastPill(message: toast)
-                            .padding(.top, topSafe + (verticalSizeClass == .compact ? 52 : 60))
+                            .padding(.top, isTypingInCompactHeight ? 4 : topSafe + (verticalSizeClass == .compact ? 52 : 60) + noticeInset)
                         Spacer()
                     }
                     .transition(.move(edge: .top).combined(with: .opacity))

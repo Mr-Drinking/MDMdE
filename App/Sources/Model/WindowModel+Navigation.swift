@@ -282,7 +282,7 @@ extension WindowModel {
                     } catch {
                         guard !Task.isCancelled else { return }
                         if let dl = error as? ICloudDownloadError, case .cancelled = dl { return }
-                        shared.reportDownloadFailure(of: path, title: "无法下载文件", error)
+                        shared.reportDownloadFailure(of: path, error)
                     }
                 }
                 return
@@ -883,8 +883,8 @@ extension WindowModel {
             return
         }
 
-        // 先把常驻文件面板钉在当前状态，再收键盘：收键盘会让面板弹出来，这时要弹补救框（「无法保存“X”」），
-        // 弹框会挂到正在弹出的面板上，弹不出来，面板也跟着不见（0.2.3 验收 4.6，iPhone 竖屏）
+        // 先把常驻文件面板钉在当前状态，再收键盘：收键盘会让面板弹出来，这时多半要弹补救框（「无法保存“X”」），
+        // 面板不在它下面弹上弹下
         beginSettlingTabs(ids)
         dismissKeyboard()
         Task {

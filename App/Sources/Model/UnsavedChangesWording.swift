@@ -3,7 +3,7 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 更改写不回原文件时的几处界面文字（修复重构计划 3E-6、R11）：
-//   · 关标签页、切走文稿时这一篇离不开，弹的补救框（`WorkspaceShell`）：四种原因各自的标题、说明和按钮；
+//   · 关标签页、切走文稿时这一篇离不开，弹的补救框（`WindowDialogs`）：四种原因各自的标题、说明和按钮；
 //   · 文稿页顶部的横幅（`DocumentTabView`）：iCloud 冻结（不正常、恢复待重载）、和原件断开（已在别处被删除/移走）、有冲突没解决。
 // 界面只取用，模型测试逐字钉住（`UnsavedChangesWordingTests`）；文件操作被挡下时的说明在 `FileOperationBlocked`。
 
@@ -22,13 +22,10 @@ struct UnsavedCloseWording: Equatable {
     /// 直接离开会丢掉更改，按钮画成破坏性的。没有更改的冲突离开不丢东西，各个版本都留在磁盘上。
     let leaveDiscardsChanges: Bool
 
-    /// 按离不开的原因取字。`request` 为 nil 是补救框正在收起（请求已经清掉）：标题空着，说明和按钮照存不进的那一种。
-    /// `iCloudIsAbnormal` 为 true 表示 iCloud 当前处于不正常态（含连接中）；为 false 表示 iCloud 已恢复、等待重新载入（决定二12）。
-    init(request: PendingUnsavedClose?, iCloudIsAbnormal: Bool, copyLocation: String) {
-        let reason = request?.reason ?? .saveFailed
-        title = request.map {
-            Self.title(for: $0.reason, documentName: WorkspacePath.name(of: $0.path), iCloudIsAbnormal: iCloudIsAbnormal)
-        } ?? ""
+    /// 按离不开的原因取字。`iCloudIsAbnormal` 为 true 表示 iCloud 当前处于不正常态（含连接中）；为 false 表示 iCloud 已恢复、等待重新载入（决定二12）。
+    init(request: PendingUnsavedClose, iCloudIsAbnormal: Bool, copyLocation: String) {
+        let reason = request.reason
+        title = Self.title(for: reason, documentName: WorkspacePath.name(of: request.path), iCloudIsAbnormal: iCloudIsAbnormal)
         message = Self.message(for: reason, iCloudIsAbnormal: iCloudIsAbnormal, copyLocation: copyLocation)
         if reason == .conflict(hasLocalChanges: false) {
             // 此设备上没有要保住的更改：离开不丢东西，冲突留到下次打开再解决

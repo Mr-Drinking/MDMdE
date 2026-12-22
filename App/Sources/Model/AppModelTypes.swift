@@ -30,6 +30,27 @@ extension PreviewMode {
     }
 }
 
+extension RemoteMediaPolicy {
+    var displayTitle: String {
+        switch self {
+        case .blocked: "不加载"
+        case .httpsOnly: "仅HTTPS"
+        case .httpsAndHTTP: "HTTPS与HTTP"
+        }
+    }
+
+    var descriptionText: String {
+        switch self {
+        case .blocked:
+            "预览不显示来自网络的图片、音频和视频。一旦显示，存放它们的网站就会知道你打开了文稿。"
+        case .httpsOnly:
+            "预览直接显示来自网络的图片、音频和视频，使用HTTP的除外。存放它们的网站会知道你打开了文稿。"
+        case .httpsAndHTTP:
+            "预览直接显示来自网络的图片、音频和视频。存放它们的网站会知道你打开了文稿。HTTP没有加密，同一网络上的其他人可能看到或更改这些内容，文稿还可能借此访问局域网里的设备。"
+        }
+    }
+}
+
 enum NavButtonBehavior: String, CaseIterable, Identifiable, Codable, Sendable {
     case parentPath
     case previousFile

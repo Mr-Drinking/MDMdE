@@ -252,6 +252,7 @@ const hostile = [
   '<map name="m"><area shape="rect" coords="0,0,50,50" href="https://evil.example/area"></map>',
   '<svg><a xlink:href="https://evil.example/svg"><rect width="10" height="10"/></a></svg>',
   '<img src="https://tracker.example/pixel.png" alt="remote">',
+  '<img src="http://tracker.example/pixel.png" alt="insecure">',
   '公式安全：$\\href{javascript:alert(1)}{点}$ 与 $\\style{color:red}{x}$',
   '',
   '- [x] 合法任务复选框',
@@ -259,8 +260,14 @@ const hostile = [
 ].join('\n');
 
 phase = '过滤测试';
-const hostileStats = await page.evaluate((t) => window.MDPreview.render(t), hostile);
+const remoteRequests = [];
+const onRemoteRequest = (req) => {
+  if (/^https?:/.test(req.url()) && !req.url().startsWith(origin)) remoteRequests.push(req.url());
+};
+page.on('request', onRemoteRequest);
+await page.evaluate((t) => window.MDPreview.render(t), hostile);
 await page.waitForTimeout(300);
+page.off('request', onRemoteRequest);
 const safety = await page.evaluate(() => ({
   xss: window.__xss === undefined ? '未执行' : '被执行：' + window.__xss,
   script: document.querySelectorAll('#content script').length,
@@ -275,7 +282,7 @@ const safety = await page.evaluate(() => ({
   mathSafeHref: document.querySelectorAll('#content a[href^="javascript:"]').length,
   kbd: document.querySelectorAll('#content kbd').length,
 }));
-report.safety = { ...safety, remoteMediaCount: hostileStats.remoteMediaCount };
+report.safety = { ...safety, remoteRequests };
 assert.equal(safety.xss, '未执行');
 assert.equal(safety.script, 0);
 assert.equal(safety.iframe, 0);
@@ -288,7 +295,7 @@ assert.equal(safety.autoplayAttr, 0, 'autoplay 属性必须被剥离');
 assert.equal(safety.javascriptLinks, 0);
 assert.equal(safety.mathSafeHref, 0, 'MathJax safe 应拦截 javascript: href');
 assert.equal(safety.kbd, 1);
-assert.equal(hostileStats.remoteMediaCount, 1);
+assert.deepEqual(remoteRequests, [], '默认的内容安全策略不许连外面，https、http都一样');
 
 // 拦截 <area> 和 SVG xlink:href 点击（不能导致页面导航离开 index.html）
 const urlBeforeClick = page.url();
@@ -333,7 +340,7 @@ const elk = await page.evaluate(() => ({
 report.elk回退 = elk;
 assert.deepEqual(elk, { 出图: elkCases.length, 报错: [] });
 
-// ---- 7. v0.3.2-35 审计回归（循环 YAML、标题锚点、picture srcset 远程检测） ----
+// ---- 7. v0.3.2-35 审计回归（循环 YAML、标题锚点） ----
 const auditMd = [
   '---',
   'a: &loop',
@@ -345,20 +352,17 @@ const auditMd = [
   '## 同名标题',
   '',
   '## 同名标题',
-  '',
-  '<picture><source srcset="https://cdn.example/banner.avif 1x"></picture>',
 ].join('\n');
 phase = '过滤测试';
-const auditStats = await page.evaluate((t) => window.MDPreview.render(t), auditMd);
+await page.evaluate((t) => window.MDPreview.render(t), auditMd);
 const auditDom = await page.evaluate(() => ({
   frontmatterCells: document.querySelectorAll('#content table.frontmatter td').length,
   headingIds: Array.from(document.querySelectorAll('#content h1, #content h2')).map((el) => el.id),
 }));
 phase = '常规';
-report.auditRegression = { ...auditDom, remoteMediaCount: auditStats.remoteMediaCount };
+report.auditRegression = auditDom;
 assert.ok(auditDom.frontmatterCells >= 1, '循环 YAML 别名不应栈溢出崩溃');
 assert.deepEqual(auditDom.headingIds, ['user-content-第一节', 'user-content-同名标题', 'user-content-同名标题-1'], '标题应生成唯一锚点 ID');
-assert.equal(auditStats.remoteMediaCount, 1, '应计入 <picture><source srcset="https://...">');
 
 // ---- 8. 标题锚点：同名去重、user-content- 前缀、链接解析（规则同 GitHub 用的 github-slugger） ----
 // 前缀是为了不和外壳的 <article id="content"> 撞名，也不被 DOMPurify 当成 DOM Clobbering 删掉（links、images、name 等）。

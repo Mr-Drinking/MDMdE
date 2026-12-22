@@ -58,7 +58,7 @@ npm test
 - 中西文之间的间距靠样式表里的 `text-autospace: normal`（Safari 18.4 起支持），代码块除外。这样预览与编辑器里系统排版的效果一致，源文件不被改动。
 - 中文不做斜体（ADR-013）靠样式表里的 `font-synthesis-style: none`：字体没有斜体字形时，浏览器不再把字形推斜。
   西文字体有真斜体，不受影响。
-- 内容安全策略的`img-src`和`media-src`允许工作区资源协议`mdmde-asset:`，默认拦截远程媒体。
+- 内容安全策略的`img-src`和`media-src`允许工作区资源协议`mdmde-asset:`，默认拦截远程媒体。`public/index.html`里这一句和`MarkdownCore.RemoteMediaPolicy`默认的一字不差，用户在设置里选了放行时App整句替换；改了一处要改另一处，`RemoteMediaTests`会核对。
 
 ## 实验02的验证记录
 

@@ -9,7 +9,7 @@
 //   · 编辑区在「仅编辑」「并排」「仅预览」三种方式里始终是同一个宿主、同一个视图身份，只在旁边增减预览
 //     （仅预览时编辑器留在下面不显示）。不再随显示方式换分支，两个容器不会同时去认领同一个编辑器（审计第一节第 1 条）；
 //   · 每个窗口有自己的编辑器控制器（DocumentSession 按 windowID 分开），多窗口开同一篇不互相抢；
-//   · 横幅：和原件断开（在别处被删、iCloud 用不了）、外部修改冲突（含 iCloud 冲突版本）、非 UTF-8 只读、已阻止远程图片、预览多次意外退出。
+//   · 横幅：和原件断开（在别处被删、iCloud 用不了）、外部修改冲突（含 iCloud 冲突版本）、非 UTF-8 只读、预览多次意外退出。
 
 import MarkdownCore
 import SwiftUI
@@ -205,9 +205,6 @@ private struct DocumentSessionContentView: View {
                             recoveryBanner
                         }
                     }
-                    if showsPreview && session.remoteMediaCount > 0 && !session.allowRemoteMedia {
-                        remoteMediaBanner
-                    }
                     if showsPreview && previewCrashed {
                         previewCrashedBanner
                     }
@@ -370,7 +367,7 @@ private struct DocumentSessionContentView: View {
             documentDirectoryURL: session.originalURL.deletingLastPathComponent(),
             isICloudWorkspace: model.store.isInICloudWorkspace(path),
             initialLine: { [session] in session.previewStartLine(for: windowID) },
-            allowRemoteMedia: session.allowRemoteMedia,
+            remoteMedia: model.remoteMedia,
             bodyFontSize: model.editorPreferences.resolvedBodyPointSize,
             topContentInset: topSafeArea + chromeTopInset + recoveryInset + 4,
             bottomContentInset: bottomSafeArea + chromeBottomInset,
@@ -396,11 +393,6 @@ private struct DocumentSessionContentView: View {
         }
         preview.onScrollChromeUpdate = { sample in
             onScrollChromeUpdate(sample)
-        }
-        preview.onRemoteMediaDetected = { count in
-            if session.remoteMediaCount != count {
-                session.remoteMediaCount = count
-            }
         }
         preview.onCrashLimitReached = { crashed in
             if previewCrashed != crashed {
@@ -578,21 +570,6 @@ private struct DocumentSessionContentView: View {
                 )
             }
             .buttonStyle(.borderedProminent)
-        }
-    }
-
-    private var remoteMediaBanner: some View {
-        BannerCard(tint: .gray, symbol: "photo.badge.exclamationmark") {
-            Text("已阻止\(session.remoteMediaCount)个远程图片或媒体")
-                .font(.subheadline.weight(.semibold))
-            Text("加载远程内容会让对方知道你打开了这篇文稿。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        } actions: {
-            Button("加载") {
-                session.allowRemoteMedia = true
-            }
-            .buttonStyle(.bordered)
         }
     }
 

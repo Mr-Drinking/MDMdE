@@ -65,6 +65,11 @@ final class WindowModel {
         set { shared.opensFileLinksInNewTab = newValue }
     }
 
+    var remoteMedia: RemoteMediaPolicy {
+        get { shared.remoteMedia }
+        set { shared.remoteMedia = newValue }
+    }
+
     var alwaysShowTabStripOnWide: Bool {
         get { shared.alwaysShowTabStripOnWide }
         set { shared.alwaysShowTabStripOnWide = newValue }

@@ -609,6 +609,16 @@ struct SettingsSheet: View {
                 }
 
                 Section {
+                    Picker("远程图片和媒体", selection: $model.remoteMedia) {
+                        ForEach(RemoteMediaPolicy.allCases) { policy in
+                            Text(policy.displayTitle).tag(policy)
+                        }
+                    }
+                } footer: {
+                    Text(model.remoteMedia.descriptionText)
+                }
+
+                Section {
                     Picker("从文件列表打开文稿时", selection: $model.fileTreeOpenBehavior) {
                         ForEach(FileTreeOpenBehavior.allCases) { behavior in
                             Text(behavior.displayTitle).tag(behavior)

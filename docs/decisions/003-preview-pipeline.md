@@ -43,7 +43,11 @@
 - **导航**只放行外壳`index.html`的载入，其余一律取消并转交App处理链接（打开的规则见[ADR-008](008-minimum-os.md#编辑器里的链接)）。导航一开始就把就绪状态清掉，不会把正文送给跳走后的页面。
 - **桥接**放进独立的`WKContentWorld.defaultClient`，页面里拿不到原生消息通道；只收主框架、外壳来源的消息。
 - **长按链接**只给「打开链接」「拷贝链接」，指向别的文稿的再给另一种打开方式（新标签页或当前标签页），页内锚点不出菜单；都不预取。
-- **默认不加载远程图片和音视频**（加载了，对方就知道用户打开了这篇文稿）：内容安全策略只放行本地来源，文稿页提示拦下了几个。用户点「加载」后，这篇文稿的会话才放行`https:`的，不存盘；`http:`的一直不加载，也不算进提示的个数。
+- **默认不加载远程图片和音视频**（加载了，存放它们的网站就知道用户打开了这篇文稿）。放行哪些看设置里的「远程图片和媒体」，三档由作者定：「不加载」（默认）、「仅HTTPS」、「HTTPS与HTTP」。规则和内容安全策略在`MarkdownCore.RemoteMediaPolicy`。
+  - 选了哪一档，所有文稿都照那一档直接生效。不逐篇询问，也不提示拦下了几个（作者不要多一个点「加载」的界面）；拦下的图片显示替代文字。
+  - 选「HTTPS与HTTP」以后，别人的文稿一打开就能让预览向局域网里的设备发请求（比如`![](http://192.168.1.1/…)`）。文稿里没有脚本，读不到结果。网页视图的流量不要本地网络授权（[苹果的说明](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)，2026-12-22查），系统不会替用户拦，所以在设置里写明。
+  - 这项设置只存本机，不随「同步设置与个人收藏」走：放宽的是这台设备的网络安全，每台各自决定。
+  - 系统的App传输安全默认拦下`http:`，所以`project.yml`对网页内容放开了它（`NSAllowsArbitraryLoadsInWebContent`）。它写死在包里，不能跟着设置变：拦不拦`http:`只靠内容安全策略，`https:`的远程图片也不再受它对TLS的额外要求。App自己的网络请求不受影响。上架时要说明理由，见[ADR-009](009-license/compliance.md#上架前的待办)。
 - **过滤**（`preview.js`的`PURIFY`）：DOMPurify禁用`style`属性、`autoplay`，去掉表单控件、`<iframe>`一类的嵌入内容和非任务列表的`<input>`。公式和图的源码放在文本节点里过滤，不放进属性（值里有`-->`的属性会被删掉）；过滤以后才画成SVG，画出来的不再过滤，靠MathJax的`safe`扩展和Mermaid的`securityLevel: 'strict'`。
 - **网页进程**连续崩溃两次就停止自动重载，提示用户手动重新载入。
 
@@ -58,11 +62,12 @@
 ## JIT与传正文
 
 - **自定义协议的页面有JIT**，真机上量过（iPhone 13 mini，iOS 27.3测试版，[实验06](../../spikes/06-device-bench/README.md)）；App内的JSContext没有。没有JIT时，长文和图表都明显变慢。
-- 预览不导航到`http://`，也不用`http://`作基址，否则可能丢掉JIT。依据是Safari 27.0对应的WebKit源码（标签`WebKit-7625.1.29`，2026-12-22查）：「增强安全」启发式（`EnhancedSecurityHeuristicsEnabled`）在苹果平台默认打开，主框架导航到非本机的`http:`地址时，页面换到不带JIT的进程，和`WKWebpagePreferences.securityRestrictionMode`设成`.maximizeCompatibility`是同一套机制。自定义协议不触发，注册了`WKURLSchemeHandler`的协议还算安全上下文。没查到苹果公开说明对哪类页面停用JIT；真实的`http`网络载入没测，预览也用不到。
+- 预览不导航到`http://`，也不用`http://`作基址，否则可能丢掉JIT。依据是Safari 27.0对应的WebKit源码（标签`WebKit-7625.1.29`，2026-12-22查）：「增强安全」启发式（`EnhancedSecurityHeuristicsEnabled`）在苹果平台默认打开，主框架导航到非本机的`http:`地址时，页面换到不带JIT的进程，和`WKWebpagePreferences.securityRestrictionMode`设成`.maximizeCompatibility`是同一套机制。自定义协议不触发，注册了`WKURLSchemeHandler`的协议还算安全上下文。没查到苹果公开说明对哪类页面停用JIT。图片和音视频走`http:`不是导航，不触发；主框架真的导航到`http`网页没测，预览也用不到。
 - 正文经`callAsyncJavaScript`的参数传进页面，不拼进脚本。长文传得慢的话，备选是iOS 27起的`WKUserContentController.addBuffer(_:name:to:)`，把一块数据直接挂到页面的`window.webkit.buffers.<name>`上（未试）。
 
 ## 未验证
 
 - 视频拖动、网页进程终止后的恢复在真机上通过，但那是实验06自己的协议处理器，只跑过iPhone 13 mini（iPad不单独跑，见`docs/roadmap.md`）。正式工程分成两个来源，不带结尾的分段请求每次有上限，还会按需下载iCloud里的文件，这些在真机上没验证。音频没单独测。
 - 正式工程的预览在真机上：导航拦截、桥接隔离和过滤；点标题锚点和脚注；切换深浅色；换文稿时的起始行，外部移动以后的旧页。
+- 选「HTTPS与HTTP」以后，真机上`http:`的图片和音视频能不能加载；局域网里的地址是不是真的不弹本地网络授权。
 - MathJax 4在真机上的外观、长文里视口外公式的补渲染、VoiceOver朗读。

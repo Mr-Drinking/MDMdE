@@ -218,6 +218,12 @@ final class SharedAppStore {
         }
     }
 
+    /// 预览加载哪些远程图片和音视频（作者定的三档，默认不加载）。
+    /// 只存本机，不随「同步设置与个人收藏」走：放宽的是这台设备的网络安全，每台各自决定。
+    var remoteMedia: RemoteMediaPolicy {
+        didSet { defaults.set(remoteMedia.rawValue, forKey: Self.remoteMediaKey) }
+    }
+
     /// 粘贴或拖入图片时保存的格式（作者定，2026-12-14：原图 / PNG / HEIF，默认原图）。
     var imagePasteFormat: ImagePasteFormat {
         didSet {
@@ -278,6 +284,7 @@ final class SharedAppStore {
     private static let fileTreeOpenBehaviorKey = "mdmde_fileTreeOpenBehavior_v1"
     private static let alwaysShowStripKey = "mdmde_alwaysShowTabStrip_v1"
     private static let fileLinksNewTabKey = "mdmde_fileLinksNewTab_v1"
+    private static let remoteMediaKey = "mdmde_remoteMedia_v1"
     private static let imagePasteFormatKey = "mdmde_imagePasteFormat_v1"
     private static let defaultCreateLocationKey = "mdmde_defaultCreateLocation_v1"
     private static let copyPathStyleKey = "mdmde_copyPathStyle_v1"
@@ -363,6 +370,7 @@ final class SharedAppStore {
             .map(FileTreeOpenBehavior.init(fromStored:)) ?? .newTab
         alwaysShowTabStripOnWide = defaults.object(forKey: Self.alwaysShowStripKey) as? Bool ?? false
         opensFileLinksInNewTab = defaults.object(forKey: Self.fileLinksNewTabKey) as? Bool ?? true
+        remoteMedia = RemoteMediaPolicy(fromStored: defaults.string(forKey: Self.remoteMediaKey))
         imagePasteFormat = defaults.string(forKey: Self.imagePasteFormatKey).map(ImagePasteFormat.init(fromStored:)) ?? .original
         defaultCreateLocation = defaults.string(forKey: Self.defaultCreateLocationKey)
             .map(DefaultCreateLocation.init(fromStored:)) ?? .local

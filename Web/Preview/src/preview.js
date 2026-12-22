@@ -896,28 +896,6 @@ document.addEventListener('click', (event) => {
 
 // ---------- 对外接口 ----------
 
-function countRemoteMedia(root) {
-  // 与放行后的 CSP（仅允许 https:）保持一致，并覆盖 <picture><source srcset> 与 SVG image/feImage
-  const isRemoteHttpsUrl = (raw) => /^https:\/\//i.test((raw || '').trim());
-  let count = 0;
-  for (const el of root.querySelectorAll('img[src], video[src], video[poster], audio[src], source[src], track[src]')) {
-    if (isRemoteHttpsUrl(el.getAttribute('src')) || isRemoteHttpsUrl(el.getAttribute('poster'))) {
-      count += 1;
-    }
-  }
-  for (const el of root.querySelectorAll('img[srcset], source[srcset]')) {
-    const srcset = el.getAttribute('srcset') || '';
-    if (/https:\/\//i.test(srcset)) count += 1;
-  }
-  for (const el of root.querySelectorAll('image, feImage')) {
-    const href = el.getAttribute('href')
-      || (el.getAttributeNS && el.getAttributeNS('http://www.w3.org/1999/xlink', 'href'))
-      || el.getAttribute('xlink:href');
-    if (isRemoteHttpsUrl(href)) count += 1;
-  }
-  return count;
-}
-
 let renderGeneration = 0;
 
 async function render(markdown, options) {
@@ -925,7 +903,6 @@ async function render(markdown, options) {
   const t0 = performance.now();
   const root = document.getElementById('content');
   root.innerHTML = toHtml(markdown);
-  const remoteMediaCount = countRemoteMedia(root);
   const htmlMs = performance.now() - t0;
   if (options && typeof options.line === 'number') scrollToLine(options.line);
 
@@ -952,7 +929,6 @@ async function render(markdown, options) {
     mermaidMs: Math.round(mermaidMs * 10) / 10,
     formulas,
     diagrams,
-    remoteMediaCount,
     chars: markdown.length,
   };
   if ((formulas || diagrams) && options && typeof options.line === 'number') scrollToLine(options.line);

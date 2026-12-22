@@ -5,7 +5,7 @@
 // 真实 GFM 预览视图（ADR-003 / ADR-013）：
 //   · 双 Scheme 来源隔离：外壳静态资源走 mdmde-preview://app/，工作区图片/音视频走独立 mdmde-asset://ws/；
 //   · 严格路径边界与符号链接校验 + 媒体扩展名白名单 + sandbox CSP，杜绝越权读取与同源脚本注入；
-//   · 默认 CSP 屏蔽远程图片/媒体加载，按文稿提供确认后放行；
+//   · 默认 CSP 屏蔽远程图片/媒体加载，放行哪些按设置里选的那一档（RemoteMediaPolicy）；
 //   · 导航全拦截（仅放行外壳 index.html）、WKContentWorld.defaultClient 桥接隔离、WKUIDelegate 禁预取；
 //   · 网页进程连续崩溃两次熔断停止重载、任务可取消、直接行号滚动通道避免长文主线程比对字符串。
 
@@ -21,10 +21,11 @@ import UniformTypeIdentifiers
 final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
     static let scheme = "mdmde-preview"
     static let origin = "mdmde-preview://app/"
+    static let remoteMediaQueryName = "remote"
 
     let distRoot: URL?
     private let resolvedDistRoot: URL?
-    var allowRemoteMedia = false
+    var remoteMedia = RemoteMediaPolicy.blocked
     private var active: [ObjectIdentifier: PreviewCancelFlag] = [:]
     private let ioQueue = DispatchQueue(label: "mdmde.preview.scheme.io", qos: .userInitiated)
 
@@ -45,13 +46,13 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
 
-        // index.html 仅在宿主显式允许且请求带 ?remote=1 时放宽 img-src / media-src
+        // index.html 只在请求带的放行标记和宿主此刻的一致时才放宽 img-src / media-src
         if file.lastPathComponent == "index.html",
            let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         {
-            let queryAllowsRemote = components.queryItems?.contains(where: { $0.name == "remote" && $0.value == "1" }) ?? false
-            let allowRemote = self.allowRemoteMedia && queryAllowsRemote
-            serveIndexHTML(file: file, url: url, allowRemote: allowRemote, task: task, id: id)
+            let requested = components.queryItems?.first(where: { $0.name == Self.remoteMediaQueryName })?.value
+            let policy = requested == remoteMedia.rawValue ? remoteMedia : .blocked
+            serveIndexHTML(file: file, url: url, policy: policy, task: task, id: id)
             return
         }
 
@@ -74,7 +75,7 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
         active.removeValue(forKey: ObjectIdentifier(task))?.set()
     }
 
-    private func serveIndexHTML(file: URL, url: URL, allowRemote: Bool, task: WKURLSchemeTask, id: ObjectIdentifier) {
+    private func serveIndexHTML(file: URL, url: URL, policy: RemoteMediaPolicy, task: WKURLSchemeTask, id: ObjectIdentifier) {
         let boxedTask = SendableSchemeTask(task: task)
         ioQueue.async { [weak self] in
             guard var html = try? String(contentsOf: file, encoding: .utf8) else {
@@ -86,15 +87,9 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
                 }
                 return
             }
-            let csp: String
-            if allowRemote {
-                csp = "default-src 'none'; img-src 'self' mdmde-asset: https: data: blob:; media-src 'self' mdmde-asset: https: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'"
-                let defaultMeta = "img-src 'self' mdmde-asset: data: blob:; media-src 'self' mdmde-asset: blob:"
-                let relaxedMeta = "img-src 'self' mdmde-asset: https: data: blob:; media-src 'self' mdmde-asset: https: blob:"
-                html = html.replacingOccurrences(of: defaultMeta, with: relaxedMeta)
-            } else {
-                csp = "default-src 'none'; img-src 'self' mdmde-asset: data: blob:; media-src 'self' mdmde-asset: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'"
-            }
+            // 响应头和页面里的 meta 同时生效，取两者都放行的：放宽时两处一起换
+            let csp = policy.contentSecurityPolicy
+            html = html.replacingOccurrences(of: RemoteMediaPolicy.blocked.contentSecurityPolicy, with: csp)
             let data = Data(html.utf8)
             let headers = [
                 "Content-Type": "text/html; charset=utf-8",
@@ -751,7 +746,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
     /// 预览新建或换到这篇文稿时从哪一行开始。用到时才算（外壳加载好、换了文稿时），拿到的是那一刻的值：
     /// 换文稿、从编辑切到预览的那一帧，SwiftUI 的 `onChange` 还没跑，提前算好的值是上一篇或上一个状态的（修复重构计划 2B）
     let initialLine: () -> Double
-    let allowRemoteMedia: Bool
+    let remoteMedia: RemoteMediaPolicy
     let bodyFontSize: CGFloat
     let topContentInset: CGFloat
     let bottomContentInset: CGFloat
@@ -769,7 +764,6 @@ struct GFMPreviewWebView: UIViewRepresentable {
     var onUserBeganScrolling: (() -> Void)?
     /// 滚动状态报给顶栏收起逻辑（ScrollChromeState）。取自网页视图自己的滚动视图，能分清按下、松手、停稳
     var onScrollChromeUpdate: ((ScrollChromeSample) -> Void)?
-    var onRemoteMediaDetected: ((Int) -> Void)?
     var onCrashLimitReached: ((Bool) -> Void)?
     var onRegisterScrollToLineHandler: ((@escaping (Double) -> Void) -> Void)?
     var onRegisterReloadHandler: ((@escaping () -> Void) -> Void)?
@@ -847,7 +841,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
         onRegisterReloadHandler? { [weak coord] in
             coord?.manualReloadAfterCrash()
         }
-        coord.loadPreviewShell(allowRemoteMedia: allowRemoteMedia)
+        coord.loadPreviewShell(remoteMedia: remoteMedia)
         return webView
     }
 
@@ -883,15 +877,15 @@ struct GFMPreviewWebView: UIViewRepresentable {
         }
 
         let switchedDocument = coord.handleDocumentSwitchIfNeeded(to: documentIdentity, path: documentPath)
-        if coord.loadedRemoteMedia != allowRemoteMedia {
+        if coord.loadedRemoteMedia != remoteMedia {
             if !switchedDocument {
                 coord.preserveScrollLineForShellReload()
             }
-            coord.loadPreviewShell(allowRemoteMedia: allowRemoteMedia)
+            coord.loadPreviewShell(remoteMedia: remoteMedia)
             return
         }
         if switchedDocument && coord.needsShellReload {
-            coord.loadPreviewShell(allowRemoteMedia: allowRemoteMedia)
+            coord.loadPreviewShell(remoteMedia: remoteMedia)
             return
         }
 
@@ -998,7 +992,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
         var assetHandler: WorkspaceAssetSchemeHandler?
 
         private var isPageReady = false
-        private(set) var loadedRemoteMedia = false
+        private(set) var loadedRemoteMedia = RemoteMediaPolicy.blocked
         private(set) var activeDocumentPath: String
         private(set) var activeDocumentIdentity: ObjectIdentifier
         private var lastBaseURL: String = ""
@@ -1024,7 +1018,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
             self.activeDocumentPath = parent.documentPath
             self.activeDocumentIdentity = parent.documentIdentity
             self.lastReportedTopLine = parent.initialLine()
-            self.loadedRemoteMedia = parent.allowRemoteMedia
+            self.loadedRemoteMedia = parent.remoteMedia
         }
 
         /// 换了文稿（会话不同）时复位上一篇留下的崩溃计数、目标同步行与滚动基线，避免串稿或熔断横幅卡死在新文稿上。
@@ -1042,7 +1036,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
             return true
         }
 
-        /// 同文稿切换远程媒体放行开关重载外壳前，保留当前已读行号。
+        /// 设置里换了远程媒体那一档、重载外壳前，保留当前已读行号。
         func preserveScrollLineForShellReload() {
             lastSyncedLine = lastReportedTopLine
         }
@@ -1058,11 +1052,11 @@ struct GFMPreviewWebView: UIViewRepresentable {
             renderTask = nil
         }
 
-        func loadPreviewShell(allowRemoteMedia: Bool) {
+        func loadPreviewShell(remoteMedia: RemoteMediaPolicy) {
             cancelPendingRender()
             isPageReady = false
-            loadedRemoteMedia = allowRemoteMedia
-            schemeHandler?.allowRemoteMedia = allowRemoteMedia
+            loadedRemoteMedia = remoteMedia
+            schemeHandler?.remoteMedia = remoteMedia
             lastBaseURL = ""
             lastRenderedDocumentIdentity = nil
             lastRenderedRevision = -1
@@ -1070,7 +1064,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
             lastFontSize = nil
             lastTopInset = nil
             lastBottomInset = nil
-            let suffix = allowRemoteMedia ? "?remote=1" : ""
+            let suffix = remoteMedia == .blocked ? "" : "?\(PreviewSchemeHandler.remoteMediaQueryName)=\(remoteMedia.rawValue)"
             let url = URL(string: "\(PreviewSchemeHandler.origin)index.html\(suffix)")!
             webView?.load(URLRequest(url: url))
         }
@@ -1078,7 +1072,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
         func manualReloadAfterCrash() {
             consecutiveCrashCount = 0
             parent.onCrashLimitReached?(false)
-            loadPreviewShell(allowRemoteMedia: parent.allowRemoteMedia)
+            loadPreviewShell(remoteMedia: parent.remoteMedia)
         }
 
         /// 返回基地址是不是从已经用过的值换成了别的（同一篇文稿跨目录移动）；外壳刚加载好时第一次设置不算。
@@ -1316,8 +1310,6 @@ struct GFMPreviewWebView: UIViewRepresentable {
             case "rendered":
                 consecutiveCrashCount = 0
                 parent.onCrashLimitReached?(false)
-                let remoteCount = (dict["remoteMediaCount"] as? NSNumber)?.intValue ?? 0
-                parent.onRemoteMediaDetected?(remoteCount)
             case "scroll":
                 if let line = (dict["line"] as? NSNumber)?.doubleValue {
                     lastSyncedLine = nil
@@ -1365,7 +1357,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 return
             }
             lastSyncedLine = lastReportedTopLine
-            loadPreviewShell(allowRemoteMedia: parent.allowRemoteMedia)
+            loadPreviewShell(remoteMedia: parent.remoteMedia)
         }
     }
 }

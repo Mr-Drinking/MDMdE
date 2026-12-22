@@ -13,9 +13,6 @@ import UniformTypeIdentifiers
 final class DocumentSession: DocumentSessionCore {
     private(set) var document: MarkdownDocument
     private(set) var conflictVersions: [NSFileVersion] = []
-    /// 当前文稿是否允许预览加载远程媒体（默认禁止）。
-    var allowRemoteMedia = false
-    var remoteMediaCount = 0
 
     /// 链接、提示、保存失败交给哪个窗口处理（多窗口同开同一文稿时，关闭先开的窗口不影响其余窗口的链接、提示与保存错误通知）。
     struct SaveFailure {

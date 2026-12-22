@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
+import MarkdownCore
+import Network
 import SwiftUI
 import UIKit
 import WebKit
@@ -123,7 +125,7 @@ final class PreviewTabTests: XCTestCase {
                 startLineReads += 1
                 return 0
             },
-            allowRemoteMedia: false,
+            remoteMedia: .blocked,
             bodyFontSize: 17,
             topContentInset: 0,
             bottomContentInset: 0,
@@ -148,7 +150,103 @@ final class PreviewTabTests: XCTestCase {
         XCTAssertEqual(startLineReads, readsAtStart + 1, "换了文稿，从新文稿的起始行开始")
     }
 
+    /// 远程图片按设置里那一档直接生效，不用逐篇点：默认和「仅HTTPS」都不去连http的，选「HTTPS与HTTP」马上显示，
+    /// 之后打开的文稿也直接显示，改回「不加载」马上又拦下。
+    /// 用本机的http服务看到底连没连：页面上不显示，不等于没有发出请求。
+    func testRemoteImageFollowsTheSettingWithoutAsking() async throws {
+        let server = try await PixelServer.start()
+        defer { server.stop() }
+        let env = try await makeEnvironment()
+        // 两篇的图片地址要不一样：同一个地址第二次用的是页面里的缓存，不会再去连
+        for (doc, text, image) in [(env.docA, "甲文第1段", "a.png"), (env.docB, "乙文第1段", "b.png")] {
+            let markdown = "\(text)，下面是http图片。\n\n![图](http://127.0.0.1:\(server.port)/\(image))\n"
+            try Data(markdown.utf8).write(to: try XCTUnwrap(env.store.url(for: doc)))
+        }
+        XCTAssertEqual(env.shared.remoteMedia, .blocked, "默认不加载")
+
+        env.first.openFile(env.docA, display: .preview)
+        let session = try XCTUnwrap(env.first.documentSession(for: env.docA))
+        try await waitUntil { session.isLoaded }
+        let window = try host(env.first)
+        defer { window.isHidden = true }
+        let web = try await waitForPreview(in: window, containing: "甲文第1段")
+        let widthByDefault = try await loadedImageWidth(web, policy: .blocked)
+        XCTAssertEqual(widthByDefault, 0)
+
+        env.shared.remoteMedia = .httpsOnly
+        let widthWithHTTPSOnly = try await loadedImageWidth(web, policy: .httpsOnly)
+        XCTAssertEqual(widthWithHTTPSOnly, 0)
+        XCTAssertEqual(server.requestCount, 0, "拦下的图片一次都不能去连")
+
+        env.shared.remoteMedia = .httpsAndHTTP
+        let width = try await loadedImageWidth(web, policy: .httpsAndHTTP)
+        XCTAssertEqual(width, 1)
+        let requestsForA = server.requestCount
+        XCTAssertGreaterThan(requestsForA, 0)
+
+        env.first.openFile(env.docB, display: .preview)
+        let other = try await waitForPreview(in: window, containing: "乙文第1段")
+        let widthInOther = try await loadedImageWidth(other, policy: .httpsAndHTTP)
+        XCTAssertEqual(widthInOther, 1, "换一篇也直接显示")
+        XCTAssertGreaterThan(server.requestCount, requestsForA)
+
+        let requestsWhileAllowed = server.requestCount
+        env.shared.remoteMedia = .blocked
+        let widthAfterTurningOff = try await loadedImageWidth(other, policy: .blocked)
+        XCTAssertEqual(widthAfterTurningOff, 0)
+        XCTAssertEqual(server.requestCount, requestsWhileAllowed)
+    }
+
+    /// 「远程图片和媒体」只存本机：重开App还在，不进同步的那一份（一台设备上放宽了，别的设备不跟着放宽）。
+    func testRemoteMediaSettingIsKeptLocally() throws {
+        let suite = "mdmde.remoteMedia.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: root)
+        let shared = SharedAppStore(store: store, defaults: defaults)
+        XCTAssertEqual(shared.remoteMedia, .blocked)
+        let synced = shared.makeSyncedPreferencesPayload()
+        for policy in RemoteMediaPolicy.allCases.reversed() {
+            shared.remoteMedia = policy
+            XCTAssertEqual(shared.makeSyncedPreferencesPayload(), synced)
+            XCTAssertEqual(SharedAppStore(store: store, defaults: defaults).remoteMedia, policy)
+        }
+    }
+
+    /// http能不能加载还要系统放行：没有这一项，内容安全策略放行了，请求也会被App传输安全拦下。
+    /// 只放开网页内容，App自己的网络请求照旧只许https。
+    func testTransportSecurityExceptionCoversOnlyWebContent() throws {
+        let ats = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "NSAppTransportSecurity") as? [String: Any])
+        XCTAssertEqual(ats["NSAllowsArbitraryLoadsInWebContent"] as? Bool, true)
+        XCTAssertEqual(ats.count, 1, "不放开别的：\(ats)")
+    }
+
     // MARK: - 工具
+
+    /// 等外壳按这个放行范围载入完、图片有了结果，返回图片的实际宽度。没加载出来是0。
+    private func loadedImageWidth(
+        _ web: WKWebView, policy: RemoteMediaPolicy, file: StaticString = #filePath, line: UInt = #line
+    ) async throws -> Int {
+        let query = policy == .blocked ? "" : "?\(PreviewSchemeHandler.remoteMediaQueryName)=\(policy.rawValue)"
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            let raw = try? await web.callAsyncJavaScript(
+                """
+                const image = document.querySelector('#content img');
+                return location.search === query && image && image.complete ? image.naturalWidth : -1;
+                """,
+                arguments: ["query": query], in: nil, contentWorld: .page
+            )
+            if let width = (raw as? NSNumber)?.intValue, width >= 0 { return width }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTFail("预览没有按\(policy)载入完", file: file, line: line)
+        return -1
+    }
 
     private func makeEnvironment() async throws -> Environment {
         let suite = "mdmde.previewTab.\(UUID().uuidString)"
@@ -305,6 +403,60 @@ private struct CurrentTabHost: View {
                 allowsSplit: false,
                 onScrollChromeUpdate: { _ in }
             )
+        }
+    }
+}
+
+/// 本机的http服务：问哪个地址都回一张1×1的PNG，记着被问了几次。
+private final class PixelServer: @unchecked Sendable {
+    private static let png = Data(base64Encoded:
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")!
+
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "mdmde.tests.pixel-server")
+    private let lock = NSLock()
+    private var requests = 0
+
+    var port: UInt16 { listener.port?.rawValue ?? 0 }
+    var requestCount: Int { lock.withLock { requests } }
+
+    private init() throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredInterfaceType = .loopback
+        listener = try NWListener(using: parameters, on: .any)
+    }
+
+    static func start() async throws -> PixelServer {
+        let server = try PixelServer()
+        server.listener.newConnectionHandler = { [weak server] in server?.answer($0) }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            server.listener.stateUpdateHandler = { [listener = server.listener] state in
+                switch state {
+                case .ready:
+                    listener.stateUpdateHandler = nil
+                    continuation.resume()
+                case .failed(let error):
+                    listener.stateUpdateHandler = nil
+                    continuation.resume(throwing: error)
+                default:
+                    break
+                }
+            }
+            server.listener.start(queue: server.queue)
+        }
+        return server
+    }
+
+    func stop() { listener.cancel() }
+
+    private func answer(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, _, _ in
+            guard let self, let data, !data.isEmpty else { return connection.cancel() }
+            lock.withLock { requests += 1 }
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: \(Self.png.count)\r\n"
+                + "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
+            connection.send(content: Data(head.utf8) + Self.png, completion: .contentProcessed { _ in connection.cancel() })
         }
     }
 }

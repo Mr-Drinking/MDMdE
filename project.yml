@@ -77,6 +77,10 @@ targets:
             NSUbiquitousContainerSupportedFolderLevels: Any
         # 出口合规：只用系统自带的加密，不含非豁免加密（ADR-009）。接入 libgit2 的 HTTPS、SSH 前要重新判断
         ITSAppUsesNonExemptEncryption: false
+        # 预览里的http图片和音视频（设置里允许以后才加载）要放开网页内容的App传输安全。拦不拦http由内容安全策略管
+        # （RemoteMediaPolicy）；上架时要向苹果说明理由（ADR-009合规待办）
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoadsInWebContent: true
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true

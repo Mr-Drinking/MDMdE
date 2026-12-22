@@ -426,7 +426,8 @@ final class ICloudSyncService {
                 case containerUnavailable
             }
 
-            let probeResult: ProbeResult = await Task.detached(priority: .userInitiated) {
+            // 取容器地址和协调着建目录都可能等很久
+            let probeResult = await FileCoordination.offPool { () -> ProbeResult in
                 let containerURL: URL?
                 if let customResolver {
                     containerURL = customResolver(targetID)
@@ -447,7 +448,7 @@ final class ICloudSyncService {
                     }
                 }
                 return .available(docsURL)
-            }.value
+            }
 
             guard !Task.isCancelled, let self else { return }
             if self.hasExplicitUserPreference && !self.isUserEnabled {

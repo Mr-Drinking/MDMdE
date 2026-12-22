@@ -20,6 +20,17 @@
 - 挂载表里每一行都要有存下来的书签（见[open-and-workspaces.md](open-and-workspaces.md)）。
 - **未验证**：`reload()`在主线程逐个解析书签，外部文件夹多或在慢提供器上时挂载那一下会不会卡；每次重新解析都把所有外部文件夹的访问放掉再开，中间有一小段没占着（将被G3取代）。
 
+## 文件协调
+
+- 在后台协调着读写磁盘，一律用`MarkdownCore.FileCoordination.coordinate`，不直接调`NSFileCoordinator`的同步写法：iCloud或第三方提供器不回应时，同步写法一直占着协作线程，几个就占满，整个App的后台任务都停下。它等的时候不占线程，拿到访问以后在专用队列上执行，操作最多执行一次、调用方只收到一次结果，系统的错误原样抛出。几个地址要一次传进去，块里不再协调别的。
+- **取消**：还没轮到就取消，马上返回`CancellationError`，磁盘没动；已经在执行的做完，照实返回结果。块不在任务里跑，`Task.checkCancellation()`在里面不起作用，用`grant.checkCancellation()`。
+- **不能半途停的标`cancellable: false`**：会话读盘、写副本、冲突写入与清理、附件落盘，以及经临时名改名的第二步和改回原名（一取消两步都不做，文件就停在临时名上）。
+- 等待期间条件会变（换号、冻结、目标换了），写之前在块里再核对一次；只用`grant.urls`里的地址。
+- 移动用`grant.moveItem`：`willMoveTo`、移动、`didMoveTo`按这个先后，移动失败不发`didMoveTo`。
+- 只有同步写法的系统调用（`setUbiquitous`、`trashItem`、取iCloud容器地址、扫目录）用`FileCoordination.offPool`挪到另一条专用队列，执行期间取消不了。前两个外面仍不包协调（见[文件操作](file-operations.md#删除)）。
+- 主线程上还有几处直接读不出目录或文件时才同步协调的后备（`directoryEntryNames`、`readTextFromDisk`、`isDirectoryReadable`等），只读，没改成异步：要当场拿到结果，改成等待会多出重入。
+- 时序用包里的`FileCoordinationTests`（真协调器、假协调器和随机交错，`MDMDE_COORDINATION_SEED`、`MDMDE_COORDINATION_SEQUENCES`），各个文件操作的接线用`FileCoordinationIntegrationTests`。iCloud和第三方提供器响应慢时的表现真机**未验证**。
+
 ## iCloud的同步状态
 
 - `MarkdownCore.ICloudItemStatusTable`（值类型）收着扫描给的磁盘状态、实时元数据、正在下载的路径和文件夹的汇总，只经七个修改方法改，每个方法在同一步里重算汇总。`WorkspaceStore`用`private(set) var iCloudItems`持有。

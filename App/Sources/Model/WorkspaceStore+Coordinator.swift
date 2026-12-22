@@ -4,7 +4,7 @@
 
 // WorkspaceStore 里不碰存储状态的磁盘辅助（从 WorkspaceStore.swift 拆出，修复重构计划 3D）：
 //   · 两个地址是不是同一个文件、在不在某个目录底下，目录里有没有重名的（不区分大小写，认得 iCloud 占位符）；
-//   · NSFileCoordinator 的底层封装：协调着新建、改名、移动、拷贝、永久删除；
+//   · 协调着新建、改名、移动、拷贝、永久删除，等访问的时候不占线程（`MarkdownCore.FileCoordination`，重构 G2）；
 //   · 起一个目录里还没有的名字。
 // 除了 `canonicalURL` 都是静态函数，只看传进来的地址和磁盘，哪个文件都可以直接用。
 
@@ -194,7 +194,10 @@ extension WorkspaceStore {
         return false
     }
 
-    // MARK: - NSFileCoordinator 底层封装（异步操作在后台协作队列执行，避免主线程与 iCloud / FileProvider 死锁）
+    // MARK: - 协调着改磁盘
+    // 都经 `FileCoordination`：等访问的时候不占协作线程，还没轮到时取消了就马上返回、磁盘不变，已经在做的做完。
+    // 协调块里不要再协调（会互相等待），也不要用 `Task.checkCancellation()`（那里不在任务里），用访问上的 `checkCancellation()`。
+    // 上面那几个只读的查询在读不出目录时会同步协调着再读一次，在后台用要包在 `FileCoordination.offPool` 里。
 
     /// 供已持有 NSFileCoordinator 锁的块内使用：只调用非协调 `contentsOfDirectory(atPath:)` 避免递归死锁。
     nonisolated static func uncoordinatedConflictingEntryName(
@@ -221,33 +224,45 @@ extension WorkspaceStore {
     static func coordinatedCreateFile(
         _ data: Data,
         to url: URL,
-        isCurrent: @Sendable () -> Bool = { true }
+        isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws {
+        try await coordinatedCreateEntry(at: url, isCurrent: isCurrent) { target in
+            try data.write(to: target, options: .withoutOverwriting)
+        }
+    }
+
+    @concurrent
+    static func coordinatedCreateDirectory(
+        at url: URL, isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws {
+        try await coordinatedCreateEntry(at: url, isCurrent: isCurrent) { target in
+            try FileManager.default.createDirectory(
+                at: target.deletingLastPathComponent().appending(path: target.lastPathComponent, directoryHint: .isDirectory),
+                withIntermediateDirectories: false
+            )
+        }
+    }
+
+    /// 协调父目录而非目标自身：跨进程同时创建只差大小写的条目也能严格互斥，拿到访问以后再查一次重名。
+    @concurrent
+    private static func coordinatedCreateEntry(
+        at url: URL, isCurrent: @escaping @Sendable () -> Bool, create: @escaping @Sendable (URL) throws -> Void
     ) async throws {
         guard isCurrent() else { throw CancellationError() }
         let parentURL = url.deletingLastPathComponent()
         let name = url.lastPathComponent
-        guard conflictingEntryName(in: parentURL, matching: name) == nil,
-              !FileManager.default.fileExists(atPath: url.path)
-        else { throw CocoaError(.fileWriteFileExists) }
-        var coordError: NSError?
-        var writeError: Error?
-        // 协调父目录而非目标文件自身，严格序列化跨进程不同大小写的并发创建
-        NSFileCoordinator().coordinate(writingItemAt: parentURL, options: .forMerging, error: &coordError) { coordinatedParent in
-            guard isCurrent() else {
-                writeError = CancellationError()
-                return
-            }
-            if uncoordinatedConflictingEntryName(in: coordinatedParent, matching: name) != nil {
-                writeError = CocoaError(.fileWriteFileExists)
-                return
-            }
-            do {
-                try data.write(to: coordinatedParent.appending(path: name), options: .withoutOverwriting)
-            } catch {
-                writeError = error
-            }
+        let isTaken = await FileCoordination.offPool {
+            conflictingEntryName(in: parentURL, matching: name) != nil || FileManager.default.fileExists(atPath: url.path)
         }
-        if let err = writeError ?? coordError { throw err }
+        guard !isTaken else { throw CocoaError(.fileWriteFileExists) }
+        try await FileCoordination.coordinate([.writing(parentURL, .forMerging)]) { grant in
+            let parent = grant.urls[0]
+            guard uncoordinatedConflictingEntryName(in: parent, matching: name) == nil else {
+                throw CocoaError(.fileWriteFileExists)
+            }
+            guard isCurrent() else { throw CancellationError() }
+            try create(parent.appending(path: name))
+        }
     }
 
     /// 重命名：优先原地移动；若外接盘或第三方提供器拒绝仅改大小写的原地移动（Cocoa / POSIX / FileProvider 冲突错），经临时名两步改名并失败回滚。
@@ -255,7 +270,7 @@ extension WorkspaceStore {
     static func coordinatedRenameItem(
         from srcURL: URL,
         to dstURL: URL,
-        isCurrent: @Sendable () -> Bool = { true }
+        isCurrent: @escaping @Sendable () -> Bool = { true }
     ) async throws {
         guard isCurrent() else { throw CancellationError() }
         let isCaseOnly = FileNameCollisionRules.isCaseOnlyChange(
@@ -263,34 +278,38 @@ extension WorkspaceStore {
             to: dstURL.lastPathComponent
         )
         do {
-            try coordinatedMoveItemSync(from: srcURL, to: dstURL, isCaseOnlyRename: isCaseOnly, isCurrent: isCurrent)
+            try await coordinatedMoveItem(from: srcURL, to: dstURL, isCaseOnlyRename: isCaseOnly, isCurrent: isCurrent)
         } catch {
             guard isCurrent() else { throw CancellationError() }
             let srcName = srcURL.lastPathComponent
             let dstName = dstURL.lastPathComponent
             let parent = srcURL.deletingLastPathComponent()
-            guard isCaseOnly,
-                  isCaseOnlyRenameCollisionError(error),
-                  conflictingEntryName(in: parent, matching: dstName, excludingExact: srcName) == nil
-            else {
-                throw error
-            }
+            guard isCaseOnly, isCaseOnlyRenameCollisionError(error) else { throw error }
             // 使用短临时名避免超长中文文件名触及 255 字节 NAME_MAX 限制
-            let tempName = uniqueFileName(
-                in: parent,
-                base: "mdmde-tmp-\(UUID().uuidString.prefix(8))",
-                ext: ""
-            )
-            let tempURL = parent.appending(path: tempName)
-            try coordinatedMoveItemSync(from: srcURL, to: tempURL, isCurrent: isCurrent)
-            do {
-                try coordinatedMoveItemSync(from: tempURL, to: dstURL, isCurrent: isCurrent)
-            } catch {
-                if isCurrent() {
-                    try? coordinatedMoveItemSync(from: tempURL, to: srcURL, isCurrent: isCurrent)
-                }
-                throw error
+            let tempName = await FileCoordination.offPool { () -> String? in
+                guard conflictingEntryName(in: parent, matching: dstName, excludingExact: srcName) == nil else { return nil }
+                return uniqueFileName(in: parent, base: "mdmde-tmp-\(UUID().uuidString.prefix(8))", ext: "")
             }
+            guard let tempName else { throw error }
+            try await renameInTwoSteps(
+                from: srcURL, through: parent.appending(path: tempName), to: dstURL, isCurrent: isCurrent
+            )
+        }
+    }
+
+    /// 经临时名改名。第一步做完文件就在临时名上了：第二步和改回原名都不可取消，不然一取消两步都不做，文件停在临时名上。
+    @concurrent
+    static func renameInTwoSteps(
+        from srcURL: URL, through tempURL: URL, to dstURL: URL, isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws {
+        try await coordinatedMoveItem(from: srcURL, to: tempURL, isCurrent: isCurrent)
+        do {
+            try await coordinatedMoveItem(from: tempURL, to: dstURL, cancellable: false, isCurrent: isCurrent)
+        } catch {
+            if isCurrent() {
+                try? await coordinatedMoveItem(from: tempURL, to: srcURL, cancellable: false, isCurrent: isCurrent)
+            }
+            throw error
         }
     }
 
@@ -319,59 +338,32 @@ extension WorkspaceStore {
     static func coordinatedMoveItem(
         from srcURL: URL,
         to dstURL: URL,
-        isCurrent: @Sendable () -> Bool = { true }
-    ) async throws {
-        try coordinatedMoveItemSync(from: srcURL, to: dstURL, isCurrent: isCurrent)
-    }
-
-    nonisolated static func coordinatedMoveItemSync(
-        from srcURL: URL,
-        to dstURL: URL,
         isCaseOnlyRename: Bool = false,
-        isCurrent: @Sendable () -> Bool = { true }
-    ) throws {
+        cancellable: Bool = true,
+        isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws {
         guard isCurrent() else { throw CancellationError() }
         let access = SecurityScopedFileAccess(srcURL)
         defer { withExtendedLifetime(access) {} }
-        let fm = FileManager.default
-        let dstParent = dstURL.deletingLastPathComponent()
-        let srcIsUbiquitous = fm.isUbiquitousItem(at: srcURL)
-        let dstIsUbiquitous = fm.isUbiquitousItem(at: dstParent)
         // 跨本地 ↔ iCloud 移动优先使用 Apple 推荐的 setUbiquitous（内部自带文件协调，不得包在外层协调块内）
-        if !srcIsUbiquitous, dstIsUbiquitous {
+        let crossedCloudBoundary = try await FileCoordination.offPool {
+            let fm = FileManager.default
+            let srcIsUbiquitous = fm.isUbiquitousItem(at: srcURL)
+            let dstIsUbiquitous = fm.isUbiquitousItem(at: dstURL.deletingLastPathComponent())
+            guard srcIsUbiquitous != dstIsUbiquitous else { return false }
             guard isCurrent() else { throw CancellationError() }
-            try fm.setUbiquitous(true, itemAt: srcURL, destinationURL: dstURL)
-            return
+            try fm.setUbiquitous(dstIsUbiquitous, itemAt: srcURL, destinationURL: dstURL)
+            return true
         }
-        if srcIsUbiquitous, !dstIsUbiquitous {
-            guard isCurrent() else { throw CancellationError() }
-            try fm.setUbiquitous(false, itemAt: srcURL, destinationURL: dstURL)
-            return
-        }
-        var coordError: NSError?
-        var moveError: Error?
-        let coordinator = NSFileCoordinator()
+        if crossedCloudBoundary { return }
         // 纯大小写改名不传 .forReplacing，避免在不区分大小写卷/提供器上向 NSFilePresenter 发出替换/删除信号
-        let dstOptions: NSFileCoordinator.WritingOptions = isCaseOnlyRename ? .forMoving : .forReplacing
-        coordinator.coordinate(
-            writingItemAt: srcURL,
-            options: .forMoving,
-            writingItemAt: dstURL,
-            options: dstOptions,
-            error: &coordError
-        ) { coordSrc, coordDst in
-            guard isCurrent() else {
-                moveError = CancellationError()
-                return
-            }
-            do {
-                try fm.moveItem(at: coordSrc, to: coordDst)
-                coordinator.item(at: coordSrc, didMoveTo: coordDst)
-            } catch {
-                moveError = error
-            }
+        try await FileCoordination.coordinate(
+            [.writing(srcURL, .forMoving), .writing(dstURL, isCaseOnlyRename ? .forMoving : .forReplacing)],
+            cancellable: cancellable
+        ) { grant in
+            guard isCurrent() else { throw CancellationError() }
+            try grant.moveItem(from: grant.urls[0], to: grant.urls[1])
         }
-        if let err = moveError ?? coordError { throw err }
     }
 
     /// 文件树拷贝前已等会话保存完毕，读取来源时不要再同步请求保存。外部导入仍用默认协调选项。
@@ -379,9 +371,9 @@ extension WorkspaceStore {
     static func copySavedItem(
         from source: URL,
         to destination: URL,
-        isCurrent: @Sendable () -> Bool = { true }
+        isCurrent: @escaping @Sendable () -> Bool = { true }
     ) async throws {
-        try coordinatedCopyItemSync(from: source, to: destination, readingOptions: .withoutChanges, isCurrent: isCurrent)
+        try await coordinatedCopyItem(from: source, to: destination, readingOptions: .withoutChanges, isCurrent: isCurrent)
     }
 
     @concurrent
@@ -389,40 +381,17 @@ extension WorkspaceStore {
         from srcURL: URL,
         to dstURL: URL,
         readingOptions: NSFileCoordinator.ReadingOptions = [],
-        isCurrent: @Sendable () -> Bool = { true }
+        isCurrent: @escaping @Sendable () -> Bool = { true }
     ) async throws {
-        try coordinatedCopyItemSync(from: srcURL, to: dstURL, readingOptions: readingOptions, isCurrent: isCurrent)
-    }
-
-    nonisolated static func coordinatedCopyItemSync(
-        from srcURL: URL,
-        to dstURL: URL,
-        readingOptions: NSFileCoordinator.ReadingOptions = [],
-        isCurrent: @Sendable () -> Bool = { true }
-    ) throws {
         guard isCurrent() else { throw CancellationError() }
         let access = SecurityScopedFileAccess(srcURL)
         defer { withExtendedLifetime(access) {} }
-        var coordError: NSError?
-        var copyError: Error?
-        NSFileCoordinator().coordinate(
-            readingItemAt: srcURL,
-            options: readingOptions,
-            writingItemAt: dstURL,
-            options: .forReplacing,
-            error: &coordError
-        ) { coordSrc, coordDst in
-            guard isCurrent() else {
-                copyError = CancellationError()
-                return
-            }
-            do {
-                try FileManager.default.copyItem(at: coordSrc, to: coordDst)
-            } catch {
-                copyError = error
-            }
+        try await FileCoordination.coordinate(
+            [.reading(srcURL, readingOptions), .writing(dstURL, .forReplacing)]
+        ) { grant in
+            guard isCurrent() else { throw CancellationError() }
+            try FileManager.default.copyItem(at: grant.urls[0], to: grant.urls[1])
         }
-        if let err = copyError ?? coordError { throw err }
     }
 
     /// 在目标目录的协调写入中取名并复制。只有明确撞名才有限重试，不覆盖、不因别的 I/O 错误重复复制。
@@ -437,72 +406,60 @@ extension WorkspaceStore {
         guard sourceCloud?.isCurrent != false, target.permitsWrite(at: target.folder) else { throw FileImportIssue.destinationChanged }
         let access = SecurityScopedFileAccess(source)
         defer { withExtendedLifetime(access) {} }
-        let fm = FileManager.default
-        var coordinationError: NSError?
-        var copyError: (any Error)?
-        var copied: ImportedDiskItem?
-        NSFileCoordinator().coordinate(
-            readingItemAt: source, options: [],
-            writingItemAt: target.folder, options: .forMerging, error: &coordinationError
-        ) { coordinatedSource, coordinatedFolder in
+        return try await FileCoordination.coordinate(
+            [.reading(source), .writing(target.folder, .forMerging)]
+        ) { grant in
+            let fm = FileManager.default
+            let coordinatedSource = grant.urls[0], coordinatedFolder = grant.urls[1]
             var rejectedNames = target.excludedNames
             for attempt in 0..<5 {
-                do {
-                    let names = try fm.contentsOfDirectory(atPath: coordinatedFolder.path)
-                    // 等待下载、文件协调和目录列举期间，系统可能已换号或来了一份同名的新交付。
-                    var verifiedInboxDigest: Data?
-                    if let inbox {
-                        let digest = try Self.importDigest(at: coordinatedSource)
-                        guard inbox.isCurrent, ImportDiskIdentity(at: coordinatedSource) == inbox.identity,
-                              digest == inbox.digest, inbox.isCurrent
-                        else { throw FileImportIssue.inboxReplaced }
-                        verifiedInboxDigest = digest
-                    }
-                    guard target.permitsWrite(at: coordinatedFolder), sourceCloud?.isCurrent != false,
-                          target.cloud?.isCurrent != false
-                    else { throw FileImportIssue.destinationChanged }
-                    if attempt == 0, !isDirectory, allowReuseExisting,
-                       let reused = try Self.findIdenticalExistingCopy(
-                           for: coordinatedSource,
-                           preferredName: preferredName,
-                           in: coordinatedFolder,
-                           existingNames: names,
-                           excludedNames: target.excludedNames.union(unsavedNames),
-                           sourceCloud: sourceCloud,
-                           target: target,
-                           inbox: inbox,
-                           knownSourceDigest: verifiedInboxDigest
-                       )
-                    {
-                        copied = reused
-                        return
-                    }
-                    let taken = rejectedNames.union(names).union(names.compactMap { ICloudPlaceholder.realFileName(fromPlaceholderName: $0) })
-                    let name = ExternalDocumentRules.uniqueName(for: preferredName, taken: taken, isDirectory: isDirectory)
-                    let copy = coordinatedFolder.appending(path: name)
-                    guard target.permitsWrite(at: coordinatedFolder), sourceCloud?.isCurrent != false,
-                          target.cloud?.isCurrent != false, inbox?.isCurrent != false
-                    else {
-                        throw inbox?.isCurrent == false ? FileImportIssue.inboxReplaced : FileImportIssue.destinationChanged
-                    }
-                    do {
-                        try fm.copyItem(at: coordinatedSource, to: copy)
-                    } catch where !isDirectory && attempt < 4 && Self.isImportNameConflict(error) {
-                        rejectedNames.insert(name)
-                        continue
-                    }
-                    copied = ImportedDiskItem(url: copy, identity: ImportDiskIdentity(at: copy), sourceCloud: sourceCloud)
-                    return
-                } catch {
-                    copyError = error
-                    return
+                let names = try fm.contentsOfDirectory(atPath: coordinatedFolder.path)
+                // 等待下载、文件协调和目录列举期间，系统可能已换号或来了一份同名的新交付。
+                var verifiedInboxDigest: Data?
+                if let inbox {
+                    let digest = try Self.importDigest(at: coordinatedSource, checkingCancellation: grant.checkCancellation)
+                    guard inbox.isCurrent, ImportDiskIdentity(at: coordinatedSource) == inbox.identity,
+                          digest == inbox.digest, inbox.isCurrent
+                    else { throw FileImportIssue.inboxReplaced }
+                    verifiedInboxDigest = digest
                 }
+                guard target.permitsWrite(at: coordinatedFolder), sourceCloud?.isCurrent != false,
+                      target.cloud?.isCurrent != false
+                else { throw FileImportIssue.destinationChanged }
+                if attempt == 0, !isDirectory, allowReuseExisting,
+                   let reused = try Self.findIdenticalExistingCopy(
+                       for: coordinatedSource,
+                       preferredName: preferredName,
+                       in: coordinatedFolder,
+                       existingNames: names,
+                       excludedNames: target.excludedNames.union(unsavedNames),
+                       sourceCloud: sourceCloud,
+                       target: target,
+                       inbox: inbox,
+                       knownSourceDigest: verifiedInboxDigest,
+                       checkingCancellation: grant.checkCancellation
+                   )
+                {
+                    return reused
+                }
+                let taken = rejectedNames.union(names).union(names.compactMap { ICloudPlaceholder.realFileName(fromPlaceholderName: $0) })
+                let name = ExternalDocumentRules.uniqueName(for: preferredName, taken: taken, isDirectory: isDirectory)
+                let copy = coordinatedFolder.appending(path: name)
+                guard target.permitsWrite(at: coordinatedFolder), sourceCloud?.isCurrent != false,
+                      target.cloud?.isCurrent != false, inbox?.isCurrent != false
+                else {
+                    throw inbox?.isCurrent == false ? FileImportIssue.inboxReplaced : FileImportIssue.destinationChanged
+                }
+                do {
+                    try fm.copyItem(at: coordinatedSource, to: copy)
+                } catch where !isDirectory && attempt < 4 && Self.isImportNameConflict(error) {
+                    rejectedNames.insert(name)
+                    continue
+                }
+                return ImportedDiskItem(url: copy, identity: ImportDiskIdentity(at: copy), sourceCloud: sourceCloud)
             }
+            throw CocoaError(.fileWriteUnknown)
         }
-        // 已落盘时不能让协调结束的错误变成「可以再复制一次」。
-        if let copied { return copied }
-        if let error = copyError ?? coordinationError { throw error }
-        throw CocoaError(.fileWriteUnknown)
     }
 
     /// 在目标目录协调区内寻找与来源字节完全一致的现有副本；读不出、占位符或符号链接一律跳过，绝不删改。
@@ -516,7 +473,8 @@ extension WorkspaceStore {
         sourceCloud: ICloudImportPermit?,
         target: ImportDestinationSnapshot,
         inbox: InboxDelivery?,
-        knownSourceDigest: Data?
+        knownSourceDigest: Data?,
+        checkingCancellation: () throws -> Void
     ) throws -> ImportedDiskItem? {
         guard let sourceValues = try? source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
               sourceValues.isRegularFile == true, sourceValues.isSymbolicLink != true,
@@ -540,7 +498,7 @@ extension WorkspaceStore {
                       let identity = ImportDiskIdentity(at: candidate),
                       identity.size == sourceSize
                 else { continue }
-                candidateDigest = try Self.importDigest(at: candidate)
+                candidateDigest = try Self.importDigest(at: candidate, checkingCancellation: checkingCancellation)
                 guard ImportDiskIdentity(at: candidate) == identity else { continue }
                 candidateIdentity = identity
             } catch is CancellationError {
@@ -552,7 +510,7 @@ extension WorkspaceStore {
             if cachedSourceDigest == nil {
                 let digest: Data
                 do {
-                    digest = try Self.importDigest(at: source)
+                    digest = try Self.importDigest(at: source, checkingCancellation: checkingCancellation)
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
@@ -572,12 +530,13 @@ extension WorkspaceStore {
     }
 
     /// 在后台分块核对收件箱正文。即使提供器保留了大小和修改日期，也不能误删原地改写的下一份交付。
-    nonisolated private static func importDigest(at url: URL) throws -> Data {
+    /// 在协调块里跑，不在任务里，中途取消要问那次访问（`checkingCancellation`）。
+    nonisolated private static func importDigest(at url: URL, checkingCancellation: () throws -> Void) throws -> Data {
         let input = try FileHandle(forReadingFrom: url)
         defer { try? input.close() }
         var hash = SHA256()
         while let data = try input.read(upToCount: 256 * 1024), !data.isEmpty {
-            try Task.checkCancellation()
+            try checkingCancellation()
             hash.update(data: data)
         }
         return Data(hash.finalize())
@@ -585,20 +544,15 @@ extension WorkspaceStore {
 
     @concurrent
     static func readInboxDelivery(at url: URL, key: String) async throws -> InboxDelivery {
-        var error: NSError?
-        var result: Result<InboxDelivery, Error>?
-        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { source in
-            result = Result {
-                let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-                guard values.isRegularFile == true, values.isSymbolicLink != true,
-                      let identity = ImportDiskIdentity(at: source)
-                else { throw CocoaError(.fileReadUnknown) }
-                return InboxDelivery(url: url, key: key, identity: identity, digest: try Self.importDigest(at: source))
-            }
+        try await FileCoordination.coordinate([.reading(url)]) { grant in
+            let source = grant.urls[0]
+            let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true,
+                  let identity = ImportDiskIdentity(at: source)
+            else { throw CocoaError(.fileReadUnknown) }
+            let digest = try Self.importDigest(at: source, checkingCancellation: grant.checkCancellation)
+            return InboxDelivery(url: url, key: key, identity: identity, digest: digest)
         }
-        if let error { throw error }
-        guard let result else { throw CocoaError(.fileReadUnknown) }
-        return try result.get()
     }
 
     /// 副本和交付一起协调。若同路径已换稿，只核验旧副本，下一份留给收件箱循环。
@@ -606,37 +560,34 @@ extension WorkspaceStore {
     static func verifyInboxCopy(
         _ item: ImportedDiskItem, from delivery: InboxDelivery, in target: ImportDestinationSnapshot
     ) async -> Bool {
-        var error: NSError?
-        var verified = false
-        let coordinator = NSFileCoordinator()
-        func matchesCopy(_ url: URL) -> Bool {
+        @Sendable func matchesCopy(_ url: URL, _ grant: FileCoordination.Grant) -> Bool {
             guard let identity = item.identity, ImportDiskIdentity(at: url) == identity,
-                  (try? Self.importDigest(at: url)) == delivery.digest
+                  (try? Self.importDigest(at: url, checkingCancellation: grant.checkCancellation)) == delivery.digest
             else { return false }
             return ImportDiskIdentity(at: item.url) == identity && target.permitsWrite(at: target.folder)
         }
+        let verified: Bool?
         if !delivery.isCurrent {
-            coordinator.coordinate(readingItemAt: item.url, options: [], error: &error) { copy in
-                verified = matchesCopy(copy)
-            }
+            verified = try? await FileCoordination.coordinate([.reading(item.url)]) { matchesCopy($0.urls[0], $0) }
         } else {
-            coordinator.coordinate(
-                readingItemAt: item.url, options: [],
-                writingItemAt: delivery.url, options: .forDeleting, error: &error
-            ) { copy, source in
+            verified = try? await FileCoordination.coordinate(
+                [.reading(item.url), .writing(delivery.url, .forDeleting)]
+            ) { grant in
+                let source = grant.urls[1]
                 let sameSource = ImportDiskIdentity(at: source) == delivery.identity
-                    && (try? Self.importDigest(at: source)) == delivery.digest
-                verified = matchesCopy(copy)
+                    && (try? Self.importDigest(at: source, checkingCancellation: grant.checkCancellation)) == delivery.digest
+                let verified = matchesCopy(grant.urls[0], grant)
                 guard verified, sameSource, delivery.isCurrent,
                       ImportDiskIdentity(at: source) == delivery.identity, target.cloud?.isCurrent != false
-                else { return }
+                else { return verified }
                 // 只移除核对过的这一篇，不递归删除后来占用该路径的目录。
                 source.withUnsafeFileSystemRepresentation { path in
                     if let path { _ = unlink(path) }
                 }
+                return verified
             }
         }
-        return verified && error == nil
+        return verified == true
     }
 
     nonisolated private static func isImportNameConflict(_ error: any Error) -> Bool {
@@ -655,17 +606,10 @@ extension WorkspaceStore {
     /// 仅供用户在第二次确认中明确选择「永久删除」后调用。
     @concurrent
     static func deletePermanently(_ url: URL, target: DeleteTarget) async throws {
-        var coordError: NSError?
-        var opError: Error?
-        NSFileCoordinator().coordinate(writingItemAt: url, options: .forDeleting, error: &coordError) { coordinated in
-            do {
-                guard target.matches(coordinated) else { throw FileOperationBlocked.changed(url.lastPathComponent) }
-                try FileManager.default.removeItem(at: coordinated)
-            } catch {
-                opError = error
-            }
+        try await FileCoordination.coordinate([.writing(url, .forDeleting)]) { grant in
+            guard target.matches(grant.urls[0]) else { throw FileOperationBlocked.changed(url.lastPathComponent) }
+            try FileManager.default.removeItem(at: grant.urls[0])
         }
-        if let err = opError ?? coordError { throw err }
     }
 
     nonisolated static func uniqueFileName(

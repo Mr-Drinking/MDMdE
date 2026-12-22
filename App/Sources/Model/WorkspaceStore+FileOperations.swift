@@ -89,40 +89,6 @@ extension WorkspaceStore {
         return name
     }
 
-    @concurrent
-    static func coordinatedCreateDirectory(
-        at url: URL, isCurrent: @Sendable () -> Bool = { true }
-    ) async throws {
-        guard isCurrent() else { throw CancellationError() }
-        let parentURL = url.deletingLastPathComponent()
-        let name = url.lastPathComponent
-        guard conflictingEntryName(in: parentURL, matching: name) == nil,
-              !FileManager.default.fileExists(atPath: url.path)
-        else { throw CocoaError(.fileWriteFileExists) }
-        var coordError: NSError?
-        var createError: Error?
-        // 协调父目录而非目标自身，跨进程同时创建仅大小写不同的条目也能严格互斥
-        NSFileCoordinator().coordinate(writingItemAt: parentURL, options: .forMerging, error: &coordError) { coordinatedParent in
-            if uncoordinatedConflictingEntryName(in: coordinatedParent, matching: name) != nil {
-                createError = CocoaError(.fileWriteFileExists)
-                return
-            }
-            guard isCurrent() else {
-                createError = CancellationError()
-                return
-            }
-            do {
-                try FileManager.default.createDirectory(
-                    at: coordinatedParent.appending(path: name, directoryHint: .isDirectory),
-                    withIntermediateDirectories: false
-                )
-            } catch {
-                createError = error
-            }
-        }
-        if let err = createError ?? coordError { throw err }
-    }
-
     func createDocument(
         at destination: CreateItemDestination,
         named customName: String? = nil,
@@ -416,10 +382,10 @@ extension WorkspaceStore {
 
     func moveToTrash(_ url: URL, target: DeleteTarget) async throws {
         // iOS 的 trashItem 会在另一条队列上协调移动。外层再占用 .forDeleting 会互相等待。
-        try await Task.detached(priority: .userInitiated) { [trashItem] in
+        try await FileCoordination.offPool { [trashItem] in
             guard target.matches(url) else { throw FileOperationBlocked.changed(url.lastPathComponent) }
             try trashItem(url)
-        }.value
+        }
     }
 
     func trashOrDelete(

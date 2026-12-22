@@ -80,9 +80,9 @@ extension WorkspaceStore {
     /// 打开「使用iCloud云盘」以后据此决定问不问（修复重构计划 3E-6 第 5 件）。在后台线程上看磁盘。
     func hasICloudDefaultWorkspaceEntry(in iCloudDocs: URL) async -> Bool {
         let defaultName = Self.defaultWorkspaceName
-        return await Task.detached(priority: .userInitiated) {
+        return await FileCoordination.offPool {
             Self.conflictingEntryName(in: iCloudDocs, matching: defaultName) != nil
-        }.value
+        }
     }
 
     /// 在容器里新建默认文件夹「斟酌笔记」：只在用户打开「使用iCloud云盘」时、提示框里选了「新建“斟酌笔记”」才调
@@ -94,10 +94,10 @@ extension WorkspaceStore {
         let isCurrent: @Sendable () -> Bool = { account?.isCurrent != false && fence.generation == generation }
         let target = iCloudDocs.appending(path: Self.defaultWorkspaceName, directoryHint: .isDirectory)
         do {
-            try await Task.detached(priority: .userInitiated) {
+            try await FileCoordination.offPool {
                 guard isCurrent() else { throw CancellationError() }
                 try FileManager.default.createDirectory(at: iCloudDocs, withIntermediateDirectories: true)
-            }.value
+            }
             try await Self.coordinatedCreateDirectory(at: target, isCurrent: isCurrent)
         } catch let error as CocoaError where error.code == .fileWriteFileExists {
             if hasICloudDefaultWorkspace { return }

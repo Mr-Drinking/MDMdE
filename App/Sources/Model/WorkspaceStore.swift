@@ -300,12 +300,12 @@ final class WorkspaceStore {
             let iCloudDocs = scanCloudFrozen ? nil : iCloudDocumentsDirectoryURL
             let prefetchedICloudTopItems: [URL]?
             if let iCloudDocs {
-                prefetchedICloudTopItems = await Task.detached(priority: .userInitiated) {
+                prefetchedICloudTopItems = await FileCoordination.offPool {
                     Self.listTopLevelItems(
                         at: iCloudDocs,
                         keys: [.isDirectoryKey, .isHiddenKey, .isPackageKey, .isSymbolicLinkKey]
                     )
-                }.value
+                }
             } else {
                 prefetchedICloudTopItems = nil
             }
@@ -318,13 +318,13 @@ final class WorkspaceStore {
             // 列表只算出来，不换上：`workspaces` 还是上一次套上的那份，和现在的文件索引对得上
             let ws = makeWorkspaceList(prefetchedICloudTopItems: prefetchedICloudTopItems)
             let docsDir = documentsDirectoryURL
-            let snapshot = await Task.detached(priority: .userInitiated) {
+            let snapshot = await FileCoordination.offPool {
                 Self.buildSnapshot(
                     workspaces: ws,
                     documentsDirectoryURL: docsDir,
                     iCloudDocumentsDirectoryURL: iCloudDocs
                 )
-            }.value
+            }
             let cloudInvalidatedAfterScan = isICloudFrozen != scanCloudFrozen
                 || (iCloudDocs != nil && (!isCurrentICloudImportGeneration(scanCloudGeneration) || iCloudDocumentsDirectoryURL != iCloudDocs))
             if cloudInvalidatedAfterScan {

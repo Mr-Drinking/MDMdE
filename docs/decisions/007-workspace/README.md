@@ -12,11 +12,11 @@
 | [sessions-and-saving.md](sessions-and-saving.md) | 文稿会话、编码、保存、外部修改与冲突、和原件断开、补救框、外部移动与文件变化通道、iCloud整块冻结与恢复、多窗口、等回答的请求 |
 | [file-operations.md](file-operations.md) | 删除、移动、拷贝、同名替换、被文稿挡下、文件名规则、附件与图片粘贴、剪贴板 |
 | [icloud-and-sync.md](icloud-and-sync.md) | 专属iCloud容器、开关、「斟酌笔记」、与Git互斥、设置与收藏同步、收藏的显示 |
-| [code-conventions.md](code-conventions.md) | `WorkspaceStore`、挂载表、同步状态表、会话按窗口的状态、预览前端的资源布局等 |
+| [code-conventions.md](code-conventions.md) | `WorkspaceStore`、挂载表、文件协调、同步状态表、会话按窗口的状态、预览前端的资源布局等 |
 
 ## 重构期间（2026-12-18起）
 
-借鉴VS Code的重构正在进行，已实施R1（设置与收藏同步改三方合并）、R1b（同步前提）、R2（[会话与会话池](code-conventions.md#会话和会话池)）、R3（[本地备份与恢复](sessions-and-saving.md#本地备份与恢复)）、R4（[会话去留](sessions-and-saving.md#会话去留)）、S4（[预览前端](code-conventions.md#预览前端)）、R5（含G1，[保存](sessions-and-saving.md#保存)）、R6（[外部移动与文件变化通道](sessions-and-saving.md#外部移动与文件变化通道)、[路径身份](file-operations.md#文件名)）和R11（[iCloud整块冻结与恢复](sessions-and-saving.md#iCloud整块冻结与恢复)）。
+借鉴VS Code的重构正在进行，已实施R1（设置与收藏同步改三方合并）、R1b（同步前提）、R2（[会话与会话池](code-conventions.md#会话和会话池)）、R3（[本地备份与恢复](sessions-and-saving.md#本地备份与恢复)）、R4（[会话去留](sessions-and-saving.md#会话去留)）、S4（[预览前端](code-conventions.md#预览前端)）、R5（含G1，[保存](sessions-and-saving.md#保存)）、R6（[外部移动与文件变化通道](sessions-and-saving.md#外部移动与文件变化通道)、[路径身份](file-operations.md#文件名)）、R11（[iCloud整块冻结与恢复](sessions-and-saving.md#iCloud整块冻结与恢复)）和G2（[文件协调](code-conventions.md#文件协调)）。
 **待实施的决定只以交接目录`~/Downloads/MDMdE-重构交接/决定.md`为准**，这里不复述；这里写的是代码现在的样子。`决定.md`只放还没实施的，做完一项就把规则写进这里、从`决定.md`删掉，同一条不在两处。
 某条现状会被重构取代的，在原处标「将被Rx取代」，改那一处之前先读`决定.md`的对应条目。做完一项，把这里的现状改成新规则、去掉标记。
 
@@ -25,7 +25,7 @@
 | 重构项 | 取代这里的哪些现状 |
 | --- | --- |
 | R8 弹窗排队 | 后台错误用提示框（如保存失败弹警告） |
-| 两项系统接口小加固 | 文件协调改非阻塞并补齐`willMove`/`didMove`（G2）、挂载改增量更新（G3，标在代码约定的挂载表一节），放在R6之后 |
+| G3 挂载增量更新 | 挂载、卸载时整张表重新解析，标在代码约定的挂载表一节 |
 
 ## 界面用词
 

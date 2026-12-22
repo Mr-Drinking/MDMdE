@@ -383,9 +383,9 @@ extension WindowModel {
                         throw FileImportIssue.destinationChanged
                     }
                 }
-                let hasCloudOnly = await Task.detached(priority: .userInitiated) {
+                let hasCloudOnly = await FileCoordination.offPool {
                     WorkspaceStore.containsCloudOnlySource(in: sourceURLs)
-                }.value
+                }
                 if hasCloudOnly {
                     showToast("正在从iCloud下载所选项目…")
                 }

@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+// 异步的文件协调。iCloud 或第三方文件提供器回应得慢时，同步的 `NSFileCoordinator.coordinate(…)` 会一直占着
+// 调用它的线程；协作线程池只有几条线程，占满以后整个 App 的后台任务都停下。这里：
+//   · 等待访问的时候不占任何线程，拿到访问以后在专用队列上执行；
+//   · 还没开始执行就能取消，马上返回；已经开始的执行完，照实返回结果；
+//   · 不管系统怎么回调，操作最多执行一次，调用方只收到一次结果。
+// 只有同步写法的系统调用（`setUbiquitous`、`trashItem`、扫目录）用 `offPool` 挪到另一条专用队列上。
+
+#if canImport(Darwin)
+import Foundation
+import Synchronization
+
+@available(macOS 15, iOS 18, *)
+public enum FileCoordination {
+    /// 要协调的一个地址，和读写的方式。
+    public enum Access: Sendable {
+        case reading(URL, NSFileCoordinator.ReadingOptions = [])
+        case writing(URL, NSFileCoordinator.WritingOptions = [])
+
+        fileprivate var intent: NSFileAccessIntent {
+            switch self {
+            case .reading(let url, let options): .readingIntent(with: url, options: options)
+            case .writing(let url, let options): .writingIntent(with: url, options: options)
+            }
+        }
+    }
+
+    /// 拿到的访问，只在操作里有效，操作返回就收回。
+    public struct Grant {
+        /// 协调以后的地址，和请求里的一一对应。等待期间文件可能换了位置，操作里只用这里的地址。
+        public let urls: [URL]
+        fileprivate let coordinator: NSFileCoordinator
+        fileprivate let isCancelled: @Sendable () -> Bool
+
+        /// 操作不在任务里跑，`Task.checkCancellation()` 在这里不起作用，要中途停下就调这个。
+        public func checkCancellation() throws {
+            if isCancelled() { throw CancellationError() }
+        }
+
+        /// 移动并通知呈现者。移动失败就不发「已移动」：文件还在原处，发了呈现者会跟到不存在的地址。
+        public func moveItem(from source: URL, to destination: URL) throws {
+            coordinator.item(at: source, willMoveTo: destination)
+            try FileManager.default.moveItem(at: source, to: destination)
+            coordinator.item(at: source, didMoveTo: destination)
+        }
+    }
+
+    /// 等到访问以后执行 `operation`，返回它的结果。协调失败抛出系统的错误，这时 `operation` 没有执行。
+    /// `presenter` 是发起这次读写的呈现者，系统不再反过来通知它。
+    /// `cancellable` 为假时，外层任务取消了也照样等到做完：会话的读写、改名的收尾要这样，半途停下会留下错误的状态。
+    /// `operation` 里不要再发起别的协调，会互相等待。
+    public static func coordinate<Value: Sendable>(
+        _ accesses: [Access],
+        presenter: (any NSFilePresenter)? = nil,
+        cancellable: Bool = true,
+        isolation: isolated (any Actor)? = #isolation,
+        _ operation: @escaping @Sendable (Grant) throws -> Value
+    ) async throws -> Value {
+        try await coordinate(
+            accesses, with: NSFileCoordinator(filePresenter: presenter), cancellable: cancellable, operation
+        )
+    }
+
+    /// 协调器可以换掉的那一个，测试里用来模拟系统一直不回、报错、重复回调。
+    static func coordinate<Value: Sendable>(
+        _ accesses: [Access],
+        with coordinator: NSFileCoordinator,
+        cancellable: Bool = true,
+        isolation: isolated (any Actor)? = #isolation,
+        _ operation: @escaping @Sendable (Grant) throws -> Value
+    ) async throws -> Value {
+        let request = Request<Value>(coordinator: coordinator)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard request.begin(continuation) else { return }
+                // 登记也不在调用方的线程上做：调用方常常是主线程
+                accessQueue.addOperation { request.start(accesses, operation) }
+            }
+        } onCancel: {
+            if cancellable { request.cancel() }
+        }
+    }
+
+    /// 在专用队列上执行只有同步写法的系统调用，不占协作线程池。执行期间取消不了。
+    public static func offPool<Value: Sendable, Failure: Error>(
+        isolation: isolated (any Actor)? = #isolation,
+        _ work: @escaping @Sendable () throws(Failure) -> Value
+    ) async throws(Failure) -> Value {
+        let result: Result<Value, Failure> = await withCheckedContinuation { continuation in
+            blockingQueue.addOperation { continuation.resume(returning: Result(catching: work)) }
+        }
+        return try result.get()
+    }
+
+    /// 等已经排进队列的登记都做完，只给测试用。
+    static func settleForTesting() async {
+        await withCheckedContinuation { continuation in
+            accessQueue.addBarrierBlock { continuation.resume() }
+        }
+    }
+
+    fileprivate static let accessQueue = queue("mdmde.file-coordination")
+    /// 和上面分开：这里的调用可能一直不回，不能占住已经拿到访问的操作。
+    private static let blockingQueue = queue("mdmde.file-blocking")
+
+    private static func queue(_ name: String) -> OperationQueue {
+        let queue = OperationQueue()
+        queue.name = name
+        queue.qualityOfService = .userInitiated
+        return queue
+    }
+}
+
+/// 一次协调的状态。取消、系统的回调和登记分别在不同的线程上来，先到的算数。
+@available(macOS 15, iOS 18, *)
+private final class Request<Value: Sendable>: @unchecked Sendable {
+    private enum Phase { case waiting, running, finished }
+
+    private struct State {
+        var phase = Phase.waiting
+        var isCancelled = false
+        var continuation: CheckedContinuation<Value, any Error>?
+    }
+
+    private let state = Mutex(State())
+    /// `NSFileCoordinator` 没有标成 Sendable。它的 `cancel()` 按文档可以在任何线程上调，其余只在登记和回调里用。
+    private let coordinator: NSFileCoordinator
+
+    init(coordinator: NSFileCoordinator) { self.coordinator = coordinator }
+
+    /// 返回 false 是调用之前就取消了，已经按取消回复。
+    func begin(_ continuation: CheckedContinuation<Value, any Error>) -> Bool {
+        let isWaiting = state.withLock { state in
+            guard state.phase == .waiting else { return false }
+            state.continuation = continuation
+            return true
+        }
+        if !isWaiting { continuation.resume(throwing: CancellationError()) }
+        return isWaiting
+    }
+
+    func start(
+        _ accesses: [FileCoordination.Access], _ operation: @escaping @Sendable (FileCoordination.Grant) throws -> Value
+    ) {
+        guard state.withLock({ $0.phase == .waiting }) else { return }
+        let intents = accesses.map(\.intent)
+        coordinator.coordinate(with: intents, queue: FileCoordination.accessQueue) { [self] error in
+            // 已经取消，或者系统又叫了一次：什么都不做
+            guard claim() else { return }
+            if let error { return finish(.failure(error)) }
+            finish(Result {
+                try operation(FileCoordination.Grant(
+                    urls: intents.map(\.url), coordinator: coordinator,
+                    isCancelled: { [self] in state.withLock { $0.isCancelled } }
+                ))
+            })
+        }
+        // 取消落在上面的检查之后、系统登记之前时，那一次 `cancel()` 没有东西可取消，这里补一次
+        if state.withLock({ $0.isCancelled }) { coordinator.cancel() }
+    }
+
+    func cancel() {
+        let continuation = state.withLock { state -> CheckedContinuation<Value, any Error>? in
+            state.isCancelled = true
+            guard state.phase == .waiting else { return nil }
+            state.phase = .finished
+            defer { state.continuation = nil }
+            return state.continuation
+        }
+        // 不等系统回复：提供器一直不回时，调用方也要能马上离开
+        continuation?.resume(throwing: CancellationError())
+        coordinator.cancel()
+    }
+
+    private func claim() -> Bool {
+        state.withLock { state in
+            guard state.phase == .waiting else { return false }
+            state.phase = .running
+            return true
+        }
+    }
+
+    private func finish(_ result: Result<Value, any Error>) {
+        let continuation = state.withLock { state in
+            state.phase = .finished
+            defer { state.continuation = nil }
+            return state.continuation
+        }
+        continuation?.resume(with: result)
+    }
+}
+#endif

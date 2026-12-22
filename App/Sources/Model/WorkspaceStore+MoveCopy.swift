@@ -154,9 +154,9 @@ extension WorkspaceStore {
         }
         let copySource: URL
         if isDirectory {
-            let cloudChildren = await Task.detached(priority: .userInitiated) {
+            let cloudChildren = await FileCoordination.offPool {
                 Self.collectCloudOnlyFiles(inExternalDirectory: source)
-            }.value
+            }
             for child in cloudChildren {
                 guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
                 _ = try await downloadUbiquitousItem(child.logicalURL, child.placeholderURL, false)

@@ -151,6 +151,21 @@ extension WorkspaceStore {
         return MarkdownDocument.decodeText(from: data).text
     }
 
+    /// 后台逐篇读盘用：等访问时不占线程，任务取消了马上返回。读不出时返回 nil。
+    @concurrent
+    static func loadData(from url: URL) async throws(CancellationError) -> Data? {
+        let access = SecurityScopedFileAccess(url)
+        defer { withExtendedLifetime(access) {} }
+        do {
+            return try await FileCoordination.coordinate([.reading(url)]) { try Data(contentsOf: $0.urls[0]) }
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            return nil
+        }
+    }
+
+    /// 同步读法，只给要当场拿到内容的地方用。
     nonisolated static func readData(
         from url: URL, options: NSFileCoordinator.ReadingOptions = []
     ) -> Data? {

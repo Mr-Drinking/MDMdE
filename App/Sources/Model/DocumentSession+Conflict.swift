@@ -136,43 +136,32 @@ extension DocumentSession {
         guard let target = conflictTarget, target.isCurrent else { return }
         let targetURL = target.url
         let allowed = document.conflictWriteCheck(target)
-        let presenterBox = SendableBox(document)
         let versionsBox = SendableBox(snapshotVersions)
         let backedUpDisk = diskResult?.data
-        let outcome: ConflictWriteOutcome = await Task.detached(priority: .userInitiated) {
-            var coordError: NSError?
-            var outcome = ConflictWriteOutcome.failed
-            NSFileCoordinator(filePresenter: presenterBox.value).coordinate(
-                writingItemAt: targetURL,
-                options: .forReplacing,
-                error: &coordError
-            ) { coordinated in
-                guard allowed(coordinated) else { return }
-                // 备份到这里隔着好几次等待，另一台设备可能又存了一版，没备份过，覆盖就丢了（修复重构计划 2B）。
-                // 写块里别的写入者进不来，在这里按字节复核（规则与单元测试在 `ConflictOverwriteCheck`）
-                let exists = FileManager.default.fileExists(atPath: coordinated.path)
-                let current = exists ? try? Data(contentsOf: coordinated) : nil
-                switch ConflictOverwriteCheck.evaluate(backedUp: backedUpDisk, fileExists: exists, current: current) {
-                case .diskChanged:
-                    outcome = .diskChanged
-                    return
-                case .unreadable:
-                    outcome = .unreadable
-                    return
-                case .proceed:
-                    break
-                }
-                guard allowed(coordinated) else { return }
-                do {
-                    try replaceItem(coordinated)
-                } catch {
-                    guard allowed(coordinated), (try? data.write(to: coordinated, options: .atomic)) != nil else { return }
-                }
-                MarkdownDocument.markAndRemoveVersions(versionsBox.value, at: coordinated, whileAllowed: allowed)
-                outcome = .written(modDate: MarkdownDocument.contentModificationDate(of: coordinated))
+        let written = try? await FileCoordination.coordinate(
+            [.writing(targetURL, .forReplacing)], presenter: document, cancellable: false
+        ) { grant -> ConflictWriteOutcome in
+            let coordinated = grant.urls[0]
+            guard allowed(coordinated) else { return .failed }
+            // 备份到这里隔着好几次等待，另一台设备可能又存了一版，没备份过，覆盖就丢了（修复重构计划 2B）。
+            // 写块里别的写入者进不来，在这里按字节复核（规则与单元测试在 `ConflictOverwriteCheck`）
+            let exists = FileManager.default.fileExists(atPath: coordinated.path)
+            let current = exists ? try? Data(contentsOf: coordinated) : nil
+            switch ConflictOverwriteCheck.evaluate(backedUp: backedUpDisk, fileExists: exists, current: current) {
+            case .diskChanged: return .diskChanged
+            case .unreadable: return .unreadable
+            case .proceed: break
             }
-            return coordError == nil ? outcome : .failed
-        }.value
+            guard allowed(coordinated) else { return .failed }
+            do {
+                try replaceItem(coordinated)
+            } catch {
+                guard allowed(coordinated), (try? data.write(to: coordinated, options: .atomic)) != nil else { return .failed }
+            }
+            MarkdownDocument.markAndRemoveVersions(versionsBox.value, at: coordinated, whileAllowed: allowed)
+            return .written(modDate: MarkdownDocument.contentModificationDate(of: coordinated))
+        }
+        let outcome = written ?? .failed
 
         guard isStillResolvable else { return }
         let writtenModDate: Date?
@@ -212,19 +201,13 @@ extension DocumentSession {
         guard let target = conflictTarget, target.isCurrent else { return }
         let targetURL = target.url
         let allowed = document.conflictWriteCheck(target)
-        let presenterBox = SendableBox(document)
         let versionsBox = SendableBox(versions)
-        await Task.detached(priority: .userInitiated) {
-            var coordError: NSError?
-            NSFileCoordinator(filePresenter: presenterBox.value).coordinate(
-                writingItemAt: targetURL,
-                options: .forReplacing,
-                error: &coordError
-            ) { coordinated in
-                guard allowed(coordinated) else { return }
-                MarkdownDocument.markAndRemoveVersions(versionsBox.value, at: coordinated, whileAllowed: allowed)
-            }
-        }.value
+        try? await FileCoordination.coordinate(
+            [.writing(targetURL, .forReplacing)], presenter: document, cancellable: false
+        ) { grant in
+            guard allowed(grant.urls[0]) else { return }
+            MarkdownDocument.markAndRemoveVersions(versionsBox.value, at: grant.urls[0], whileAllowed: allowed)
+        }
     }
 
     private func copySources(_ versions: [NSFileVersion]) -> [ConflictCopySource] {

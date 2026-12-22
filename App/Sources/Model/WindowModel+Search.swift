@@ -78,31 +78,36 @@ extension WindowModel {
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled else { return }
 
-            let hits = await Task.detached(priority: .userInitiated) { () -> [TextHit] in
-                var diskTexts: [String: String] = [:]
-                for item in candidates {
-                    if Task.isCancelled { return [] }
-                    if let data = WorkspaceStore.readData(from: item.url) {
-                        diskTexts[item.path] = MarkdownDocument.decodeText(from: data).text
-                    }
-                }
-                var collected: [TextHit] = []
-                for path in orderedPaths {
-                    if Task.isCancelled { return [] }
-                    guard let content = openSnapshot[path] ?? diskTexts[path] else { continue }
-                    let lines = content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-                    for (idx, line) in lines.enumerated() where line.localizedCaseInsensitiveContains(needle) {
-                        collected.append(TextHit(path: path, lineNumber: idx + 1, line: String(line)))
-                        if collected.count >= 200 { return collected }
-                    }
-                }
-                return collected
-            }.value
+            let hits = try? await Self.findText(needle, in: orderedPaths, openTexts: openSnapshot, reading: candidates)
 
             guard !Task.isCancelled, let self else { return }
-            self.searchHits = hits
+            self.searchHits = hits ?? []
             self.isSearchingText = false
         }
+    }
+
+    /// 又输入了字就取消这一次，卡在一篇读不出来的云端文稿上也能马上停下。
+    @concurrent
+    private static func findText(
+        _ needle: String, in orderedPaths: [String], openTexts: [String: String], reading candidates: [(path: String, url: URL)]
+    ) async throws(CancellationError) -> [TextHit] {
+        var diskTexts: [String: String] = [:]
+        for item in candidates {
+            if let data = try await WorkspaceStore.loadData(from: item.url) {
+                diskTexts[item.path] = MarkdownDocument.decodeText(from: data).text
+            }
+        }
+        var collected: [TextHit] = []
+        for path in orderedPaths {
+            if Task.isCancelled { throw CancellationError() }
+            guard let content = openTexts[path] ?? diskTexts[path] else { continue }
+            let lines = content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            for (idx, line) in lines.enumerated() where line.localizedCaseInsensitiveContains(needle) {
+                collected.append(TextHit(path: path, lineNumber: idx + 1, line: String(line)))
+                if collected.count >= 200 { return collected }
+            }
+        }
+        return collected
     }
 
     @discardableResult

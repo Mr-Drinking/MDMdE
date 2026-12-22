@@ -337,6 +337,30 @@ final class DocumentSessionTests: XCTestCase {
         await session.discardAndCloseDocument()
     }
 
+    /// 重构 G2：选用版本先留副本、再写原件、再清版本。已经在等着写原件了，发起它的任务才取消：照样做完，
+    /// 不停在半途、也不说成没有权限。（还在会话队列里排着的时候取消，是直接出队，不会开始。）
+    func testResolveConflictFinishesAfterTheCallerIsCancelled() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let toasts = MessageRecorder()
+        let session = await openSession(url, onShowToast: { toasts.messages.append($0) })
+        try await enterConflict(session, url: url)
+        let chosen = try makeChosenVersionFile(in: directory, text: "所选的历史版本。\n")
+
+        let task = Task { await session.resolveConflict(choosingVersionAt: chosen, replaceItem: Self.copyContents(of: chosen)) }
+        let waiter = WriteWaiter(url: url) { task.cancel() }
+        NSFileCoordinator.addFilePresenter(waiter)
+        defer { NSFileCoordinator.removeFilePresenter(waiter) }
+        await task.value
+
+        XCTAssertTrue(task.isCancelled, "用例要真的在等写入时取消")
+        XCTAssertEqual(toasts.messages, [])
+        XCTAssertFalse(session.hasExternalConflict)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "所选的历史版本。\n")
+        XCTAssertEqual(session.currentText, "所选的历史版本。\n")
+        _ = await session.closeDocument()
+    }
+
     /// 修复重构计划 2B：写回所选版本后 UIDocument 重读原件（revert）。revert 时冲突标记还没清，重读到的内容进不了编辑器；
     /// 不能再拿写之前读到的所选版本盖回去，要用 revert 读到的那一版。这里让写入的闭包直接写成另一版，
     /// 模拟「写完到 revert 读到之间，磁盘上已经不是所选的那一版」（另一台设备紧接着又存了一次）。
@@ -1416,6 +1440,24 @@ final class DocumentSessionTests: XCTestCase {
 @MainActor
 private final class MessageRecorder {
     var messages: [String] = []
+}
+
+/// 别的对象要写原件、正等着这边让开的时候，做一件事再让开。
+private final class WriteWaiter: NSObject, NSFilePresenter, @unchecked Sendable {
+    let presentedItemURL: URL?
+    let presentedItemOperationQueue = OperationQueue()
+    private let action: @Sendable () -> Void
+
+    init(url: URL, action: @escaping @Sendable () -> Void) {
+        presentedItemURL = url
+        self.action = action
+        super.init()
+    }
+
+    func relinquishPresentedItem(toWriter writer: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+        action()
+        writer(nil)
+    }
 }
 
 /// 冲突处理途中「另一台设备」在关键的那一刻存了一版：作为文件呈现者登记在原件上，

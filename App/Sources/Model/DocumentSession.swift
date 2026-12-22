@@ -682,87 +682,58 @@ final class DocumentSession: DocumentSessionCore {
                 docWriteCheck() && cloudPermit?.isCurrent != false
             }
             guard permitsWrite() else { return .cancelled }
-            return await Task.detached(priority: .userInitiated) {
-                guard permitsWrite() else { return .cancelled }
-                func ancestorDirectory(levelsUp: Int) -> URL {
-                    var folder = documentFolder
-                    for _ in 0..<levelsUp { folder = folder.deletingLastPathComponent() }
-                    return folder
-                }
-                let choice = AssetFolderRules.chooseFolder(
+            @Sendable func ancestorDirectory(levelsUp: Int) -> URL {
+                var folder = documentFolder
+                for _ in 0..<levelsUp { folder = folder.deletingLastPathComponent() }
+                return folder
+            }
+            let choice = await FileCoordination.offPool {
+                AssetFolderRules.chooseFolder(
                     documentPath: logicalPath,
                     placement: setting.placement,
                     preferredName: preferredFolderName
                 ) { level in
                     WorkspaceStore.existingSubdirectoryName(in: ancestorDirectory(levelsUp: level), matching: preferredFolderName)
                 }
-                let parentDir = ancestorDirectory(levelsUp: choice.levelsUp)
-                var saved: SavedAttachment?
-                var blockedName: String?
-                var cancelledInCoordination = false
-                var coordError: NSError?
-                // 统一在单次 NSFileCoordinator 写块内（协调父目录）完成大小写判重、建目录与落盘，彻底消除 APFS 大小写 TOCTOU 与嵌套死锁
-                NSFileCoordinator().coordinate(writingItemAt: parentDir, options: .forMerging, error: &coordError) { coordinatedParent in
-                    // 协调期间可能已冻结、换号或断开：建目录和写文件前必须再次复核。
-                    guard permitsWrite() else {
-                        cancelledInCoordination = true
-                        return
+            }
+            // 大小写判重、建目录和落盘在同一次协调（父目录）里做完，中间别的写入者进不来。
+            let outcome = try? await FileCoordination.coordinate(
+                [.writing(ancestorDirectory(levelsUp: choice.levelsUp), .forMerging)], cancellable: false
+            ) { grant -> AttachmentSaveOutcome in
+                // 等协调的时候可能已冻结、换号或断开：建目录和写文件前必须再次复核。
+                guard permitsWrite() else { return .cancelled }
+                let coordinatedParent = grant.urls[0]
+                let fm = FileManager.default
+                let targetFolderName: String
+                if let existing = WorkspaceStore.uncoordinatedConflictingEntryName(in: coordinatedParent, matching: choice.folderName) {
+                    let existingURL = coordinatedParent.appending(path: existing)
+                    var isDir: ObjCBool = false
+                    guard fm.fileExists(atPath: existingURL.path, isDirectory: &isDir), isDir.boolValue else {
+                        return .blockedBySameNameFile(existing)
                     }
-                    let fm = FileManager.default
-                    let targetFolderName: String
-                    if let existing = WorkspaceStore.uncoordinatedConflictingEntryName(in: coordinatedParent, matching: choice.folderName) {
-                        let existingURL = coordinatedParent.appending(path: existing)
-                        var isDir: ObjCBool = false
-                        guard fm.fileExists(atPath: existingURL.path, isDirectory: &isDir), isDir.boolValue else {
-                            blockedName = existing
-                            return
-                        }
-                        targetFolderName = existing
-                    } else {
-                        guard permitsWrite() else {
-                            cancelledInCoordination = true
-                            return
-                        }
-                        targetFolderName = choice.folderName
-                        let newDir = coordinatedParent.appending(path: targetFolderName, directoryHint: .isDirectory)
-                        guard (try? fm.createDirectory(at: newDir, withIntermediateDirectories: true)) != nil else { return }
-                    }
-                    guard permitsWrite() else {
-                        cancelledInCoordination = true
-                        return
-                    }
-                    let directory = coordinatedParent.appending(path: targetFolderName, directoryHint: .isDirectory)
-                    let fileName = WorkspaceStore.uniqueFileNameUnCoordinated(
-                        in: directory, base: name.base, ext: name.ext.isEmpty ? "" : ".\(name.ext)", separator: "-"
-                    )
-                    let destination = directory.appending(path: fileName)
-                    // 优先直接挪过去（视频可能很大）；跨卷、外接盘或第三方 FileProvider 拒绝 moveItem 时回退 copyItem
-                    let transferred: Bool
-                    if (try? fm.moveItem(at: source, to: destination)) != nil {
-                        transferred = true
-                    } else if (try? fm.copyItem(at: source, to: destination)) != nil {
-                        transferred = true
-                    } else {
-                        transferred = false
-                    }
-                    if transferred {
-                        saved = SavedAttachment(
-                            linkPath: AssetFolderRules.linkPath(levelsUp: choice.levelsUp, folderName: targetFolderName, fileName: fileName),
-                            fileName: fileName
-                        )
-                    }
+                    targetFolderName = existing
+                } else {
+                    guard permitsWrite() else { return .cancelled }
+                    targetFolderName = choice.folderName
+                    let newDir = coordinatedParent.appending(path: targetFolderName, directoryHint: .isDirectory)
+                    guard (try? fm.createDirectory(at: newDir, withIntermediateDirectories: true)) != nil else { return .failed }
                 }
-                if cancelledInCoordination {
-                    return .cancelled
-                }
-                if let blockedName {
-                    return .blockedBySameNameFile(blockedName)
-                }
-                if coordError == nil, let saved {
-                    return .saved(saved)
-                }
-                return .failed
-            }.value
+                guard permitsWrite() else { return .cancelled }
+                let directory = coordinatedParent.appending(path: targetFolderName, directoryHint: .isDirectory)
+                let fileName = WorkspaceStore.uniqueFileNameUnCoordinated(
+                    in: directory, base: name.base, ext: name.ext.isEmpty ? "" : ".\(name.ext)", separator: "-"
+                )
+                let destination = directory.appending(path: fileName)
+                // 优先直接挪过去（视频可能很大）；跨卷、外接盘或第三方 FileProvider 拒绝 moveItem 时回退 copyItem
+                guard (try? fm.moveItem(at: source, to: destination)) != nil
+                    || (try? fm.copyItem(at: source, to: destination)) != nil
+                else { return .failed }
+                return .saved(SavedAttachment(
+                    linkPath: AssetFolderRules.linkPath(levelsUp: choice.levelsUp, folderName: targetFolderName, fileName: fileName),
+                    fileName: fileName
+                ))
+            }
+            return outcome ?? .failed
         }
         pendingAttachmentSave = Task { _ = await saveTask.value }
         let outcome = await saveTask.value

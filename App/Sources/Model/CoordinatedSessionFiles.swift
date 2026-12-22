@@ -69,52 +69,37 @@ struct CoordinatedSessionFiles: SessionFileSystem {
     }
 
     func read(at url: URL, version: Bool) async throws -> SessionFileContents {
-        let presenterBox = SendableBox(presenter)
-        let options: NSFileCoordinator.ReadingOptions = version ? [] : .withoutChanges
-        return try await Task.detached(priority: .userInitiated) {
-            var error: NSError?
-            var result: Result<SessionFileContents, Error>?
-            NSFileCoordinator(filePresenter: presenterBox.value).coordinate(
-                readingItemAt: url, options: options, error: &error
-            ) { coordinated in
-                result = Result {
-                    let data = try Data(contentsOf: coordinated)
-                    return SessionFileContents(data: data, modDate: MarkdownDocument.contentModificationDate(of: coordinated))
-                }
-            }
-            guard let result else { throw error ?? CocoaError(.fileReadUnknown) as NSError }
-            return try result.get()
-        }.value
+        // 会话的读写不随外层任务取消：半途停下，会话会把「没读完」当成读不出，或者留下没登记的副本。
+        try await FileCoordination.coordinate(
+            [.reading(url, version ? [] : .withoutChanges)], presenter: presenter, cancellable: false
+        ) { grant in
+            let data = try Data(contentsOf: grant.urls[0])
+            return SessionFileContents(data: data, modDate: MarkdownDocument.contentModificationDate(of: grant.urls[0]))
+        }
     }
 
     func writeCopy(_ data: Data, in folder: URL, base: String, ext: String, createDirectory: Bool, guarding targetGuard: ConflictTarget?) async throws -> String {
         let check = targetGuard.flatMap { presenter?.conflictWriteCheck($0) }
         let original = targetGuard?.url
         if let targetGuard, !targetGuard.isCurrent || check == nil { throw CocoaError(.userCancelled) }
-        return try await Task.detached(priority: .userInitiated) {
+        let name = try await FileCoordination.offPool {
             if createDirectory {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             }
-            let name = WorkspaceStore.uniqueFileName(in: folder, base: base, ext: ext)
-            var error: NSError?
-            var result: Result<Void, Error>?
-            NSFileCoordinator().coordinate(
-                writingItemAt: folder.appending(path: name), options: .forReplacing, error: &error
-            ) { target in
-                result = Result {
-                    if let original {
-                        guard check?(original) == true,
-                              PathIdentity.equalsDiskURL(target.deletingLastPathComponent(), folder, caseSensitive: true)
-                        else { throw CocoaError(.userCancelled) }
-                    }
-                    try data.write(to: target, options: .withoutOverwriting)
-                }
+            return WorkspaceStore.uniqueFileName(in: folder, base: base, ext: ext)
+        }
+        try await FileCoordination.coordinate(
+            [.writing(folder.appending(path: name), .forReplacing)], cancellable: false
+        ) { grant in
+            let target = grant.urls[0]
+            if let original {
+                guard check?(original) == true,
+                      PathIdentity.equalsDiskURL(target.deletingLastPathComponent(), folder, caseSensitive: true)
+                else { throw CocoaError(.userCancelled) }
             }
-            if let error { throw error }
-            guard let result else { throw CocoaError(.fileWriteUnknown) }
-            try result.get()
-            return name
-        }.value
+            try data.write(to: target, options: .withoutOverwriting)
+        }
+        return name
     }
 
     func move(from source: URL, to target: URL) async throws {

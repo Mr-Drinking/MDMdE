@@ -236,8 +236,11 @@ extension WindowModel {
                 return
             }
         }
-        guard !sessions.isBusy(path), store.isFile(path), let url = store.url(for: path) else { return }
+        // 所在的外部文件夹还没扫到（刚打开 App）：先到这一页等着，扫到了接着打开
+        let awaitsScan = store.isAwaitingFirstScan(path)
+        guard !sessions.isBusy(path), store.isFile(path) || awaitsScan else { return }
         if !forcePlainText && !store.isEditableTextFile(path) {
+            guard let url = store.url(for: path) else { return }
             collapsePersistentFileSheet()
             pendingQuickLookTask?.cancel()
             if store.isCloudOnlyFile(path) {
@@ -910,7 +913,7 @@ extension WindowModel {
             showError(title: "无法另存", message: message)
             return false
         }
-        await store.rescanAllWorkspacesAsync()
+        await store.rescan(touching: [.local])
         showToast("已将“\(name)”保存到“\(destination.name)”。")
         return true
     }

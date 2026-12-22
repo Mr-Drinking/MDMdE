@@ -178,7 +178,9 @@ open class SessionPool<Session: DocumentSessionCore> {
         }
         if batch.isRescan {
             // 两次扫描之间的缺项可能已被过滤。仍连接的会话要能独立发现原件消失。
-            for session in Array(sessions.values) where session.isLoaded && !session.isClosed && !session.isDetached && !session.isFrozen {
+            for session in Array(sessions.values) where batch.rescanScope.contains(session.logicalPath)
+                && session.isLoaded && !session.isClosed && !session.isDetached && !session.isFrozen
+            {
                 session.reconcilePresentation()
                 let path = session.logicalPath
                 if let store, store.url(for: path) == nil, !session.isCheckingExternalRemoval,
@@ -187,7 +189,7 @@ open class SessionPool<Session: DocumentSessionCore> {
                     session.scheduleExternalAbsenceVerification()
                 }
             }
-            checkExternalModifications()
+            checkExternalModifications(in: batch.rescanScope)
         }
     }
 
@@ -470,9 +472,9 @@ open class SessionPool<Session: DocumentSessionCore> {
     /// 回前台、重扫后巡检所有会话。只排进各篇自己的队列，发起方不等：一篇停在协调上，不能拖住重扫、下拉刷新和iCloud状态处理。
     /// 返回的任务在这一轮全部检查做完时结束，供测试等待。
     @discardableResult
-    public func checkExternalModifications() -> Task<Void, Never> {
+    public func checkExternalModifications(in scope: RescanScope = .everything) -> Task<Void, Never> {
         // 冻结的页不读原件，也不能让空巡检占着队列，害重载放行时误以为这篇正忙。
-        let checks = sessions.values.filter { !$0.isFrozen }.map { $0.scheduleExternalModificationCheck() }
+        let checks = sessions.values.filter { !$0.isFrozen && scope.contains($0.logicalPath) }.map { $0.scheduleExternalModificationCheck() }
         return Task {
             for check in checks { await check.value }
         }

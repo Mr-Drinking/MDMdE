@@ -913,7 +913,7 @@ private struct WindowSecondaryModals: ViewModifier {
                         Task {
                             if let session = request.target(in: model.sessions) {
                                 await session.resolveConflictByReloadingDisk()
-                                await model.store.rescanAllWorkspacesAsync()
+                                model.store.requestRescan()
                             }
                         }
                     }

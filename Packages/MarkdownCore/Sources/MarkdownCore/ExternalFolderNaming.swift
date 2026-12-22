@@ -37,6 +37,40 @@ public enum ExternalFolderNaming {
         return lastPathComponent.isEmpty ? "外部文件夹" : lastPathComponent
     }
 
+    /// 列表里的一行，按挂上的先后排。
+    public struct Row: Sendable {
+        public let id: UUID
+        /// 去重以前的名字，存在挂载表里的那个。
+        public let displayName: String
+        /// 刚打开 App、还没扫到这一行：照旧叫上次在列表里的名字。标签页、收藏正按这个名字等着它，别的行不能先拿走。
+        public let keptName: String?
+
+        public init(id: UUID, displayName: String, keptName: String? = nil) {
+            self.id = id
+            self.displayName = displayName
+            self.keptName = keptName
+        }
+    }
+
+    /// 各行在列表里的名字：同名的从第二个起加序号，前面的移除了后面的顶上来。
+    public static func listedNames(for rows: [Row]) -> [UUID: String] {
+        var used = Set(rows.compactMap(\.keptName))
+        return Dictionary(rows.map { ($0.id, $0.keptName ?? unique($0.displayName, among: &used)) }) { first, _ in first }
+    }
+
+    /// 和 `used` 里的都不重（不区分大小写）的名字：照原名，重了就加序号。取了就记进 `used`。
+    public static func unique(_ preferred: String, among used: inout Set<String>) -> String {
+        let base = preferred.isEmpty ? "外部文件夹" : preferred
+        var name = base
+        var number = 1
+        while FileNameCollisionRules.containsCaseInsensitively(name, in: used) {
+            number += 1
+            name = "\(base) \(number)"
+        }
+        used.insert(name)
+        return name
+    }
+
     /// 认得出的目录名换成的名字；认不出为 nil。
     private static func knownName(of directoryName: String, localDeviceName: String) -> String? {
         switch directoryName {

@@ -339,6 +339,7 @@ private struct RootWorkspaceRow: View {
                             .foregroundStyle(isDimmed ? Color.secondary : Color.primary)
                             .lineLimit(1)
                         Spacer(minLength: 4)
+                        if workspace.isAwaitingFirstScan { FolderLoadingIndicator() }
                         ICloudStatusBadgeView(status: syncStatus)
                         if !isDimmed && workspace.hasGitInsideICloudWarning && syncStatus != .hasConflict {
                             Image(systemName: "exclamationmark.icloud")
@@ -378,6 +379,23 @@ private struct RootWorkspaceRow: View {
                 }
             }
         }
+    }
+}
+
+/// 刚打开 App，外部文件夹还没打开：转圈。多半一眨眼就好，半秒还没好才出来，不闪一下。
+private struct FolderLoadingIndicator: View {
+    @State private var isShown = false
+
+    var body: some View {
+        ProgressView()
+            .controlSize(.mini)
+            .opacity(isShown ? 1 : 0)
+            .accessibilityLabel("正在打开")
+            .accessibilityHidden(!isShown)
+            .task {
+                try? await Task.sleep(for: .milliseconds(500))
+                isShown = true
+            }
     }
 }
 

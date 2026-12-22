@@ -141,10 +141,36 @@ final class ExternalFolderRenameTests: XCTestCase {
         }
         try await waitUntil { env.ledger.activeFolders.isEmpty }
         let (store, window) = makeApp(env, isPrimary: true)
+        await store.rescanAllWorkspacesAsync()
         XCTAssertTrue(store.isFile("Device:资料新/净.md"))
         XCTAssertTrue(window.tabs.contains { $0.documentPath == "Device:资料新/净.md" }, "标签页没了：\(window.tabs.map { $0.documentPath ?? "起始页" })")
         try await waitUntil { window.tabs.contains { self.shownText(of: $0, in: window) == "没存的字" } }
         XCTAssertEqual(text(env.root.appending(path: "外面/资料新/稿.md")), "# 稿\n")
+    }
+
+    /// 改了名，原来的地址上马上又来了别的文件夹：新建的，或者另一个挂着的改成了这个名字。重选改了名的那个，认得出是原来那一行，
+    /// 收藏跟着它走，不跟到占了旧地址的那个；另一个挂着的也还是自己那一行。
+    func testRenamedFolderIsRecognisedThoughAnotherTookItsPlace() async throws {
+        for isMounted in [false, true] {
+            let env = try makeEnvironment()
+            let one = try makeFolder(env, "外面/笔记", ["稿.md": "# 一\n"]), two = try makeFolder(env, "外面/资料", ["稿.md": "# 二\n"])
+            let (store, window) = makeApp(env)
+            for folder in isMounted ? [one, two] : [one] { try await pick(folder, in: window) }
+            let ids = store.workspaces.filter(\.isExternalBookmark).map(\.id)
+            window.toggleFavorite("Device:笔记/稿.md")
+            if isMounted { window.toggleFavorite("Device:资料/稿.md") }
+            let moved = env.root.appending(path: "外面/笔记新", directoryHint: .isDirectory)
+            try FileManager.default.moveItem(at: one, to: moved)
+            try FileManager.default.moveItem(at: two, to: one)
+            try await pick(moved, in: window)
+            if isMounted { try await pick(one, in: window) }
+            XCTAssertEqual(store.workspaces.filter(\.isExternalBookmark).map(\.id), ids, "没有另挂一份")
+            XCTAssertEqual(names(store), isMounted ? ["Device:笔记新", "Device:笔记"] : ["Device:笔记新"])
+            XCTAssertEqual(Set(window.favorites), isMounted ? ["Device:笔记新/稿.md", "Device:笔记/稿.md"] : ["Device:笔记新/稿.md"])
+            XCTAssertEqual(store.url(for: "Device:笔记新/稿.md").map(text), "# 一\n")
+            if isMounted { XCTAssertEqual(store.url(for: "Device:笔记/稿.md").map(text), "# 二\n") }
+            XCTAssertEqual(env.ledger.violations, [])
+        }
     }
 
     // MARK: - 两个同名文件夹
@@ -167,7 +193,8 @@ final class ExternalFolderRenameTests: XCTestCase {
             XCTAssertEqual(names(store), ["Device:资料新", "Device:资料"])
             if relaunches {
                 window.handleSceneDidEnterBackground()
-                let (_, next) = makeApp(env, isPrimary: true)
+                let (reopened, next) = makeApp(env, isPrimary: true)
+                await reopened.rescanAllWorkspacesAsync()
                 let path = try XCTUnwrap(next.currentDocument)
                 XCTAssertEqual(path, "Device:资料新/稿.md")
                 let session = try await loaded(path, in: next)
@@ -249,7 +276,8 @@ final class ExternalFolderRenameTests: XCTestCase {
         XCTAssertNil(window.pendingErrorAlert, window.pendingErrorAlert?.message ?? "")
         XCTAssertNil(window.currentDocument)
         window.handleSceneDidEnterBackground()
-        let (_, next) = makeApp(env, isPrimary: true)
+        let (reopened, next) = makeApp(env, isPrimary: true)
+        await reopened.rescanAllWorkspacesAsync()
         XCTAssertNil(next.currentDocument)
     }
 
@@ -267,56 +295,61 @@ final class ExternalFolderRenameTests: XCTestCase {
         try await waitUntil { env.ledger.activeFolders.isEmpty }
         for folder in folders { env.ledger.failBookmarkResolution(for: folder) }
         let store = makeStore(env)
+        await store.rescanAllWorkspacesAsync()
         XCTAssertEqual(store.workspaces.filter(\.isExternalBookmark).map(\.bookmarkNeedsReauth), [true, true, true])
         for folder in folders { env.ledger.failBookmarkResolution(for: folder, false) }
         _ = try await store.mountExternalFolder(url: folders[0], replacingWorkspaceID: ids[0])
-        XCTAssertEqual(store.workspaces.filter(\.isExternalBookmark).map(\.bookmarkNeedsReauth), [false, false, false])
+        try await waitUntil { !store.workspaces.contains(where: \.bookmarkNeedsReauth) }
         XCTAssertEqual(store.workspaces.filter(\.isExternalBookmark).map(\.id), ids)
         XCTAssertTrue(store.isFile("Device:三/稿.md"))
         XCTAssertEqual(env.ledger.activeFolders, ["一": 1, "二": 1, "三": 1])
         XCTAssertEqual(env.ledger.violations, [])
     }
 
-    /// 等重新授权的一行，文件夹找得到却读不了，又正被别的程序占着。回前台时再找它，主线程不等，这一行照旧等重新授权。
+    /// 等重新授权的一行，文件夹找得到却读不了，又正被别的程序占着。回前台时再找它，它照旧等重新授权，不挡着别处；放开以后接回来。
     func testComingBackDoesNotWaitForAFolderThatDoesNotAnswer() async throws {
         let env = try makeEnvironment()
         let folder = try makeFolder(env, "外面/资料", ["稿.md": ""])
         _ = try await makeStore(env).mountExternalFolder(url: folder)
         try await waitUntil { env.ledger.activeFolders.isEmpty }
         env.ledger.failBookmarkResolution(for: folder)
-        let store = makeStore(env)
+        let (store, window) = makeApp(env)
+        await store.rescanAllWorkspacesAsync()
         env.ledger.failBookmarkResolution(for: folder, false)
         env.ledger.denyAccess(to: folder)
         let lock = try await holdCopyDirectory(folder)
-        defer { lock.signal() }
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
-        let start = ContinuousClock.now
-        store.reopenBrokenExternalFolders()
-        XCTAssertLessThan(start.duration(to: .now), .milliseconds(500))
+        window.handleSceneDidBecomeActive()
+        try makeFolder(env, "Documents/外面新建的", ["新.md": ""])
+        window.handleSceneDidBecomeActive()
+        try await waitUntil { store.isFile("外面新建的/新.md") }
         XCTAssertEqual(store.workspaces.filter(\.isExternalBookmark).map(\.bookmarkNeedsReauth), [true])
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        lock.signal()
+        try await waitUntil { store.isFile("Device:资料/稿.md") }
     }
 
-    /// 改名以后没有重选它，而是打开了别的文件夹：这一行按书签接回来，名字不变；里面开着的页有横幅可走。
-    func testRenamedFolderComesBackWhenAnotherIsOpened() async throws {
-        let env = try makeEnvironment()
-        let folder = try makeFolder(env, "外面/资料", ["净.md": "# 净\n"]), other = try makeFolder(env, "外面/别的", ["别.md": "# 别\n"])
-        let (store, window) = makeApp(env)
-        try await pick(folder, in: window)
-        window.openFile("Device:资料/净.md")
-        let page = try await loaded("Device:资料/净.md", in: window)
-        try await moveCoordinated(folder, to: env.root.appending(path: "外面/资料新"))
-        await store.rescanAllWorkspacesAsync()
-        XCTAssertFalse(store.isFile("Device:资料/净.md"))
-        try await waitUntil { page.isPendingExternalMoveDetach }
-        try await Task.sleep(for: .milliseconds(150))
-        XCTAssertFalse(page.isDetached, "原来的文件夹访问不到，核对过了没有结论")
-        try await pick(other, in: window)
-        XCTAssertEqual(names(store), ["Device:资料", "Device:别的"])
-        XCTAssertTrue(store.isFile("Device:资料/净.md"))
-        XCTAssertTrue(page.isDetached, "接回来就有结论，不等下一次回前台")
-        XCTAssertEqual(page.movedToURL.map(resolved), resolved(env.root.appending(path: "外面/资料新/净.md")))
-        XCTAssertEqual(env.ledger.violations, [])
+    /// iPad上和「文件」并排，在「文件」里改了名，斟酌一直在前台。不用重选，也不用切出去再回来：在斟酌里做点别的
+    /// （新建一篇、打开别的文件夹），重新扫描时这一行按书签接回来，名字不变；里面开着的页有横幅、给得出新位置。
+    func testRenamedFolderComesBackWithTheNextScan() async throws {
+        for opensAnother in [true, false] {
+            let env = try makeEnvironment()
+            let folder = try makeFolder(env, "外面/资料", ["净.md": "# 净\n"]), other = try makeFolder(env, "外面/别的", ["别.md": "# 别\n"])
+            let (store, window) = makeApp(env)
+            try await pick(folder, in: window)
+            window.openFile("Device:资料/净.md")
+            let page = try await loaded("Device:资料/净.md", in: window)
+            try await moveCoordinated(folder, to: env.root.appending(path: "外面/资料新"))
+            try await waitUntil { page.isPendingExternalMoveDetach }
+            if opensAnother { try await pick(other, in: window) } else { _ = try await store.createDocument(at: .appDocumentsRoot) }
+            try await waitUntil { store.url(for: "Device:资料/净.md").map { self.resolved($0).contains("资料新") } == true }
+            XCTAssertEqual(names(store), opensAnother ? ["Device:资料", "Device:别的"] : ["Device:资料"])
+            try await waitUntil { page.isDetached }
+            XCTAssertEqual(page.movedToURL.map(resolved), resolved(env.root.appending(path: "外面/资料新/净.md")))
+            XCTAssertEqual(env.ledger.activeFolders, opensAnother ? ["资料新": 1, "别的": 1] : ["资料新": 1])
+            XCTAssertEqual(env.ledger.violations, [])
+        }
     }
 
     /// 「资料」改名「资料旧」，原址上又有了新的「资料」；把「资料旧」再打开一次（另挂一行）。后来新的「资料」删掉了。
@@ -342,6 +375,7 @@ final class ExternalFolderRenameTests: XCTestCase {
         try await waitUntil { env.ledger.activeFolders.isEmpty }
         try FileManager.default.removeItem(at: folder)
         let (store, window) = makeApp(env)
+        await store.rescanAllWorkspacesAsync()
         XCTAssertEqual(store.workspaces.first { $0.id == addedID }?.name, "Device:资料旧")
         XCTAssertTrue(store.isFile("Device:资料旧/稿.md"))
         XCTAssertTrue(window.shared.recent.contains("Device:资料旧/稿.md"))
@@ -389,6 +423,7 @@ final class ExternalFolderRenameTests: XCTestCase {
         try await pick(home, in: window)
         try FileManager.default.moveItem(at: home, to: away)
         _ = try makeFolder(env, "一/资料", ["稿.md": "# 新来的\n"])
+        await store.rescanAllWorkspacesAsync()
         try await pick(away, in: window)
         XCTAssertEqual(names(store), ["Device:资料", "Device:资料旧"])
         window.toggleFavorite("Device:资料旧/稿.md")
@@ -453,6 +488,7 @@ final class ExternalFolderRenameTests: XCTestCase {
             try await waitUntil { env.ledger.activeFolders.isEmpty }
             if reauthorizes { env.ledger.revokeBookmarks(for: one) }
             let (store, window) = makeApp(env)
+            await store.rescanAllWorkspacesAsync()
             let other = WindowModel(shared: window.shared, isPrimaryWindow: false)
             window.openFile("Device:资料 2/稿.md")
             window.toggleFavorite("Device:资料 2/稿.md")
@@ -684,13 +720,14 @@ final class ExternalFolderRenameTests: XCTestCase {
         let clean = try await loaded("Device:资料/净.md", in: window)
         window.toggleFavorite("Device:资料/净.md")
         if editsOne { dirty.applyExternalBatchReplacement("没存的字") }
+        // 书签找不回去了，这一行不会自己接回来，要重选
+        env.ledger.revokeBookmarks(for: folder)
         let renamed = env.root.appending(path: "外面/资料新", directoryHint: .isDirectory)
         if isNoticed {
             try await moveCoordinated(folder, to: renamed)
         } else {
             try FileManager.default.moveItem(at: folder, to: renamed)
         }
-        // iPad上和「文件」并排，斟酌一直在前台：没有回前台那一下，只有别的操作带来的重新扫描
         await store.rescanAllWorkspacesAsync()
         // 开着的页知道原件不在了，原来的文件夹又访问不到，100毫秒的核对没有结论，一直锁着等
         for session in [dirty, clean] {
@@ -732,6 +769,7 @@ final class ExternalFolderRenameTests: XCTestCase {
         return (store, WindowModel(shared: shared, isPrimaryWindow: isPrimary))
     }
 
+    @discardableResult
     private func makeFolder(_ env: Environment, _ path: String, _ files: [String: String]) throws -> URL {
         let folder = env.root.appending(path: path, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

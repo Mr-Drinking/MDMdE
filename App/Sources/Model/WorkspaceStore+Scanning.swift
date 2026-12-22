@@ -2,261 +2,222 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 把磁盘扫成一份快照（从 WorkspaceStore.swift 拆出，修复重构计划 3D）。
-// 这里都是在后台线程上跑的纯函数：只看传进来的工作区列表和目录，不读也不改 WorkspaceStore 的状态。
-// 什么时候扫、扫完怎么套到对象上，在核心文件的「扫描与文件索引」一节（`rescanAllWorkspacesAsync`、`applyScanSnapshot`）。
+// 扫描磁盘。文件索引分成几份，各扫各的（`IndexPart`）；这里都是在后台线程上跑的纯函数，只看传进来的目录，
+// 不读也不改 WorkspaceStore 的状态。只有刚打开 App 时，本机文稿目录在主线程上扫一次：它不经过文件提供器，不会等。
+// 什么时候扫、扫完怎么合成列表和索引，在核心文件的「扫描与文件索引」一节。
 
 import Foundation
 import MarkdownCore
 
-/// 一次扫描的结果，由 `WorkspaceStore.applyScanSnapshot` 整份套上。
-nonisolated struct ScanSnapshot: Sendable {
-    /// 这份快照是按哪份工作区列表扫的。带在快照里，和文件索引一起套上，不会拿错一份。
-    var workspaces: [WorkspaceRecord] = []
-    /// 扫的是哪个 iCloud 容器的 `Documents/`（iCloud 不可用为 nil）。套上以后记在 `WorkspaceStore.indexedICloudDocumentsURL`。
-    var iCloudDocumentsDirectoryURL: URL?
-    var folders: Set<String> = []
-    var files: Set<String> = []
-    var childPaths: [String: [String]] = [:]
-    var rootLooseFilesBySection: [WorkspaceSection: [String]] = [:]
-    var urlByLogicalPath: [String: URL] = [:]
-    // 下面三张连同 `files` 交给同步状态表（`WorkspaceStore.iCloudItems`）
-    var placeholderURLByLogicalPath: [String: URL] = [:]
+/// 文件索引的一份。一份卡在提供器上，别的照常。
+nonisolated enum IndexPart: Hashable, Sendable {
+    /// App 自己的文稿目录。
+    case local
+    /// 专属 iCloud 容器。
+    case iCloud
+    /// 挂着的一个外部文件夹，按工作区 ID。
+    case external(UUID)
+}
+
+/// 一份扫出来是什么样。
+nonisolated struct ScannedPart: Equatable, Sendable {
+    /// 一个根文件夹。
+    struct Root: Equatable, Sendable {
+        /// 逻辑名字，里面的路径都以它开头。
+        var name: String
+        let url: URL
+        /// 用来认是不是和别的根文件夹指着同一处。
+        let place: FolderPlace
+        let hasGit: Bool
+    }
+
+    /// 按列表里的先后。外部文件夹一份只有一个，等重新授权的没有。
+    var roots: [Root] = []
+    var index = FileIndex()
+    /// 直接放在文稿目录、iCloud 容器根上的文件。
+    var looseFiles: [String] = []
+    // 下面三张只有 iCloud 有，连同 `index.files` 交给同步状态表（`WorkspaceStore.iCloudItems`）
+    var placeholderURLs: [String: URL] = [:]
     /// 磁盘属性给出的同步状态，只记不是「本机已是最新」的文件。
-    var availabilityByLogicalPath: [String: ICloudItemAvailability] = [:]
-    /// iCloud 容器里的文件在实时元数据里的键（规范化的磁盘路径）。扫描时在后台算好，
+    var availability: [String: ICloudItemAvailability] = [:]
+    /// 文件在实时元数据里的键（规范化的磁盘路径）。扫描时在后台算好，
     /// 免得文件树每一行渲染的时候在主线程调 `resolvingSymlinksInPath()`。
-    var normalizedKeyByLogicalPath: [String: String] = [:]
+    var metadataKeys: [String: String] = [:]
+
+    /// 外部文件夹在列表里换了名字。
+    mutating func rename(to name: String) {
+        guard let root = roots.first, !root.name.utf8.elementsEqual(name.utf8) else { return }
+        index = index.renamed(from: root.name, to: name)
+        roots[0].name = name
+    }
+}
+
+/// 一份扫完，和上一次比。
+nonisolated struct PartScan: Sendable {
+    let part: ScannedPart
+    /// 和上一次一模一样，列表和索引都不用动。
+    let isUnchanged: Bool
+    /// 多了、少了哪些文件。没有变化、上一次还没扫过的为空。
+    let diff: FileChangeCoalescer.DiffResult?
+
+    /// `reportsChanges` 为 false：换了一个文件夹，少了的不算删掉。
+    init(_ part: ScannedPart, since old: ScannedPart?, reportsChanges: Bool = true) {
+        self.part = part
+        isUnchanged = part == old
+        diff = part == old || !reportsChanges ? nil : old.map { old in
+            FileChangeCoalescer.diff(
+                oldFiles: old.index.files, oldFolders: old.index.folders,
+                newFiles: part.index.files, newFolders: part.index.folders
+            )
+        }
+    }
 }
 
 extension WorkspaceStore {
     // MARK: - 目录树扫描
 
-    nonisolated static func buildSnapshot(
-        workspaces: [WorkspaceRecord],
-        documentsDirectoryURL: URL,
-        iCloudDocumentsDirectoryURL: URL?
-    ) -> ScanSnapshot {
-        var snap = ScanSnapshot()
-        snap.workspaces = workspaces
-        snap.iCloudDocumentsDirectoryURL = iCloudDocumentsDirectoryURL
-        for ws in workspaces {
-            snap.folders.insert(ws.name)
-            guard let rootURL = ws.rootURL, !ws.bookmarkNeedsReauth else { continue }
-            let access = SecurityScopedFileAccess(rootURL)
-            defer { withExtendedLifetime(access) {} }
-            snap.urlByLogicalPath[ws.name] = rootURL
-            scanDirectory(
-                at: rootURL,
-                logicalFolder: ws.name,
-                includeSubdirectories: true,
-                isICloud: ws.isICloud,
-                into: &snap
-            )
+    /// 本机文稿目录：默认工作区排在最前，别的文件夹按名字排，加上直接放在根上的散文件。
+    nonisolated static func scanDocuments(at documents: URL) -> ScannedPart {
+        let builtIn = documents.appending(path: defaultWorkspaceName, directoryHint: .isDirectory)
+        var folders = topLevelFolders(in: documents, options: [.skipsHiddenFiles]).filter { url in
+            url.lastPathComponent != "Inbox" && !sameFile(url, builtIn)
         }
-
-        // 平铺扫描本地 `Documents/` 与专属 `iCloud/Documents/` 根目录下的直接散文件（不包「斟酌（根目录）」假文件夹）
-        scanRootLooseFiles(at: documentsDirectoryURL, section: .workspace, isICloud: false, into: &snap)
-        if let iCloudDocs = iCloudDocumentsDirectoryURL {
-            scanRootLooseFiles(at: iCloudDocs, section: .iCloud, isICloud: true, into: &snap)
-        }
-
-        // 文件树和分隔线共用同一份排序结果。不要在每次视图重算时重复排序。
-        for (folder, children) in snap.childPaths {
-            snap.childPaths[folder] = children.sorted { a, b in
-                let aDir = snap.folders.contains(a)
-                let bDir = snap.folders.contains(b)
-                if aDir != bDir { return aDir }
-                return a.localizedStandardCompare(b) == .orderedAscending
-            }
-        }
-        return snap
+        // 与其他根文件夹一样跳过符号链接，避免把本地救稿写到链接指向的云盘
+        let values = try? builtIn.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        if values?.isDirectory == true, values?.isSymbolicLink != true { folders.insert(builtIn, at: 0) }
+        // 三个分区各自维护独立的逻辑命名空间（本地无前缀、iCloud 带 `iCloud:`、外部带 `Device:`），互不撞名也不漂移
+        var used = reservedRootFolderNames.union(folders.first == builtIn ? [defaultWorkspaceName] : [])
+        return scan(folders.map { url in
+            (url, url == builtIn ? defaultWorkspaceName : ExternalFolderNaming.unique(url.lastPathComponent, among: &used))
+        }, looseFilesAt: documents, isICloud: false)
     }
 
-    private nonisolated static func scanRootLooseFiles(
-        at rootURL: URL,
-        section: WorkspaceSection,
-        isICloud: Bool,
-        into snap: inout ScanSnapshot
-    ) {
+    /// 专属 iCloud 容器：平铺顶级文件夹，散文件直接放在分区根下。
+    nonisolated static func scanICloud(at documents: URL) -> ScannedPart {
+        var used: Set<String> = []
+        return scan(topLevelFolders(in: documents, options: []).map { url in
+            (url, WorkspacePath.iCloudLogicalRoot(forFolderName: ExternalFolderNaming.unique(url.lastPathComponent, among: &used)))
+        }, looseFilesAt: documents, isICloud: true)
+    }
+
+    /// 一个外部文件夹。
+    nonisolated static func scanExternal(_ folder: OpenFolder, named name: String) -> ScannedPart {
+        withExtendedLifetime(folder.access) { scan([(folder.url, name)], looseFilesAt: nil, isICloud: false) }
+    }
+
+    private nonisolated static func scan(
+        _ folders: [(url: URL, name: String)], looseFilesAt root: URL?, isICloud: Bool
+    ) -> ScannedPart {
+        var part = ScannedPart()
+        for (url, name) in folders {
+            part.roots.append(.init(name: name, url: url, place: FolderPlace(at: url), hasGit: hasGitDirectory(at: url)))
+            part.index.folders.insert(name)
+            part.index.urls[name] = url
+            scanLevel(at: url, folder: name, isICloud: isICloud, into: &part)
+        }
+        if let root { scanLevel(at: root, folder: nil, isICloud: isICloud, into: &part) }
+        return part
+    }
+
+    /// 顶层的真文件夹（不算隐藏的、文件包、符号链接），按名字排。
+    private nonisolated static func topLevelFolders(
+        in directory: URL, options: FileManager.DirectoryEnumerationOptions
+    ) -> [URL] {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isHiddenKey, .isPackageKey, .isSymbolicLinkKey]
+        return contents(of: directory, keys: keys, options: options).filter { url in
+            guard !url.lastPathComponent.hasPrefix(".") else { return false }
+            let values = try? url.resourceValues(forKeys: Set(keys))
+            return values?.isDirectory == true && values?.isPackage != true && values?.isSymbolicLink != true
+        }
+        .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
+
+    /// 列一个目录。直接列不出时协调着再列一次，提供器不回应就一直等。列不出的算空的。
+    private nonisolated static func contents(
+        of directory: URL, keys: [URLResourceKey], options: FileManager.DirectoryEnumerationOptions
+    ) -> [URL] {
         let fm = FileManager.default
-        var keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
-        if isICloud {
-            keys.append(contentsOf: [
-                .ubiquitousItemDownloadingStatusKey,
-                .ubiquitousItemIsDownloadingKey,
-                .ubiquitousItemIsUploadingKey,
-                .ubiquitousItemHasUnresolvedConflictsKey,
-                .ubiquitousItemDownloadingErrorKey,
-                .ubiquitousItemUploadingErrorKey,
-            ])
+        if let items = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys, options: options) { return items }
+        var coordError: NSError?
+        var items: [URL]?
+        NSFileCoordinator().coordinate(readingItemAt: directory, options: [], error: &coordError) { coordinated in
+            items = try? fm.contentsOfDirectory(at: coordinated, includingPropertiesForKeys: keys, options: options)
         }
-        let options: FileManager.DirectoryEnumerationOptions = isICloud ? [] : [.skipsHiddenFiles]
-        var contents = try? fm.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: keys, options: options)
-        if contents == nil {
-            var coordError: NSError?
-            NSFileCoordinator().coordinate(readingItemAt: rootURL, options: [], error: &coordError) { coordinated in
-                contents = try? fm.contentsOfDirectory(at: coordinated, includingPropertiesForKeys: keys, options: options)
-            }
+        return items ?? []
+    }
+
+    /// 一层目录：文件夹往下走，文件记进索引。`folder` 为空的是分区的根，那里的文件夹已经各是一个根文件夹，只要散文件。
+    private nonisolated static func scanLevel(at url: URL, folder: String?, isICloud: Bool, into part: inout ScannedPart) {
+        func logicalPath(_ name: String) -> String {
+            if let folder { return "\(folder)/\(name)" }
+            return isICloud ? WorkspacePath.iCloudLogicalRoot(forFolderName: name) : name
         }
-        guard let contents else { return }
+        // iCloud 目录要保留 `.文件名.icloud` 占位符，不能让系统滤掉隐藏文件，还要看同步状态
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey] + (isICloud ? [
+            .ubiquitousItemDownloadingStatusKey,
+            .ubiquitousItemIsDownloadingKey,
+            .ubiquitousItemIsUploadingKey,
+            .ubiquitousItemHasUnresolvedConflictsKey,
+            .ubiquitousItemDownloadingErrorKey,
+            .ubiquitousItemUploadingErrorKey,
+        ] : [])
+        var children: [String] = []
+        var placeholders: [(path: String, item: URL)] = []
 
-        var realPaths: Set<String> = []
-        var loosePaths: [String] = []
-        var pendingPlaceholders: [(logicalPath: String, realURL: URL, placeholderURL: URL, availability: ICloudItemAvailability)] = []
-
-        for item in contents {
+        for item in contents(of: url, keys: keys, options: isICloud ? [] : [.skipsHiddenFiles]) {
             let name = item.lastPathComponent
             if name.hasPrefix(".") {
-                let values = try? item.resourceValues(forKeys: [.isSymbolicLinkKey])
-                if isICloud,
-                   values?.isSymbolicLink != true,
-                   let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: name)
+                if isICloud, let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: name),
+                   (try? item.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink != true
                 {
-                    let logicalPath = WorkspacePath.iCloudLogicalRoot(forFolderName: realName)
-                    let realURL = item.deletingLastPathComponent().appending(path: realName)
-                    let availability = ICloudSyncService.availability(forDiskURL: item, isPlaceholder: true, useCachedValues: true)
-                    pendingPlaceholders.append((logicalPath, realURL, item, availability))
+                    placeholders.append((logicalPath(realName), item))
                 }
                 continue
             }
             let values = try? item.resourceValues(forKeys: Set(keys))
             if values?.isSymbolicLink == true {
-                var targetIsDir: ObjCBool = false
-                if fm.fileExists(atPath: item.resolvingSymlinksInPath().path, isDirectory: &targetIsDir), targetIsDir.boolValue {
-                    continue
-                }
+                // 指向目录的符号链接（常见于 Git 仓库）不当成可编辑的文件，跳过，免得点开报错
+                var isDirectory: ObjCBool = false
+                if FileManager.default.fileExists(atPath: item.resolvingSymlinksInPath().path, isDirectory: &isDirectory),
+                   isDirectory.boolValue { continue }
             }
-            let isDir = values?.isDirectory == true && values?.isPackage != true && values?.isSymbolicLink != true
-            if isDir { continue }
-
-            let logicalPath = isICloud ? WorkspacePath.iCloudLogicalRoot(forFolderName: name) : name
-            guard !snap.folders.contains(logicalPath) else { continue }
-            realPaths.insert(logicalPath)
-            loosePaths.append(logicalPath)
-            snap.files.insert(logicalPath)
-            snap.urlByLogicalPath[logicalPath] = item
-            if isICloud {
-                snap.normalizedKeyByLogicalPath[logicalPath] = ICloudSyncService.normalizedPathKey(for: item)
-                let availability = ICloudSyncService.availability(forDiskURL: item, isPlaceholder: false, useCachedValues: true)
-                if availability != .localCurrent {
-                    snap.availabilityByLogicalPath[logicalPath] = availability
-                }
-            }
-        }
-
-        for entry in pendingPlaceholders where !realPaths.contains(entry.logicalPath) && !snap.folders.contains(entry.logicalPath) {
-            loosePaths.append(entry.logicalPath)
-            snap.files.insert(entry.logicalPath)
-            snap.urlByLogicalPath[entry.logicalPath] = entry.realURL
-            snap.placeholderURLByLogicalPath[entry.logicalPath] = entry.placeholderURL
-            snap.availabilityByLogicalPath[entry.logicalPath] = entry.availability
-            snap.normalizedKeyByLogicalPath[entry.logicalPath] = ICloudSyncService.normalizedPathKey(for: entry.realURL)
-        }
-
-        if !loosePaths.isEmpty {
-            snap.rootLooseFilesBySection[section] = loosePaths.sorted {
-                WorkspacePath.name(of: $0).localizedStandardCompare(WorkspacePath.name(of: $1)) == .orderedAscending
-            }
-        }
-    }
-
-    private nonisolated static func scanDirectory(
-        at url: URL,
-        logicalFolder: String,
-        includeSubdirectories: Bool = true,
-        isICloud: Bool = false,
-        into snap: inout ScanSnapshot
-    ) {
-        let fm = FileManager.default
-        var keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
-        if isICloud {
-            keys.append(contentsOf: [
-                .ubiquitousItemDownloadingStatusKey,
-                .ubiquitousItemIsDownloadingKey,
-                .ubiquitousItemIsUploadingKey,
-                .ubiquitousItemHasUnresolvedConflictsKey,
-                .ubiquitousItemDownloadingErrorKey,
-                .ubiquitousItemUploadingErrorKey,
-            ])
-        }
-        // iCloud 目录需要保留 `.文件名.icloud` 占位符，不能让系统用 skipsHiddenFiles 直接滤掉
-        let options: FileManager.DirectoryEnumerationOptions = isICloud ? [] : [.skipsHiddenFiles]
-        var contents = try? fm.contentsOfDirectory(
-            at: url,
-            includingPropertiesForKeys: keys,
-            options: options
-        )
-        if contents == nil {
-            var coordError: NSError?
-            NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { coordinated in
-                contents = try? fm.contentsOfDirectory(
-                    at: coordinated,
-                    includingPropertiesForKeys: keys,
-                    options: options
-                )
-            }
-        }
-        guard let contents else { return }
-
-        var realItemsByPath: Set<String> = []
-        var directChildren: [String] = []
-        var pendingPlaceholders: [(logicalPath: String, realURL: URL, placeholderURL: URL, availability: ICloudItemAvailability)] = []
-
-        for item in contents {
-            let name = item.lastPathComponent
-            if name.hasPrefix(".") {
-                let values = try? item.resourceValues(forKeys: [.isSymbolicLinkKey])
-                if isICloud,
-                   values?.isSymbolicLink != true,
-                   let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: name)
-                {
-                    let logicalPath = "\(logicalFolder)/\(realName)"
-                    let realURL = item.deletingLastPathComponent().appending(path: realName)
-                    let availability = ICloudSyncService.availability(forDiskURL: item, isPlaceholder: true, useCachedValues: true)
-                    pendingPlaceholders.append((logicalPath, realURL, item, availability))
-                }
-                continue
-            }
-            let values = try? item.resourceValues(forKeys: Set(keys))
-            if values?.isSymbolicLink == true {
-                var targetIsDir: ObjCBool = false
-                if fm.fileExists(atPath: item.resolvingSymlinksInPath().path, isDirectory: &targetIsDir), targetIsDir.boolValue {
-                    // 目录符号链接（常见于 Git 仓库）不归类为可编辑普通文件，直接跳过避免点开报错
-                    continue
-                }
-            }
-            let isDir = values?.isDirectory == true && values?.isPackage != true && values?.isSymbolicLink != true
-            if isDir && !includeSubdirectories { continue }
-            let logicalPath = "\(logicalFolder)/\(name)"
-            realItemsByPath.insert(logicalPath)
-            directChildren.append(logicalPath)
-            snap.urlByLogicalPath[logicalPath] = item
-
-            if isDir {
-                snap.folders.insert(logicalPath)
-                scanDirectory(at: item, logicalFolder: logicalPath, includeSubdirectories: true, isICloud: isICloud, into: &snap)
-            } else {
-                snap.files.insert(logicalPath)
+            let path = logicalPath(name)
+            if values?.isDirectory == true, values?.isPackage != true, values?.isSymbolicLink != true {
+                guard folder != nil else { continue }
+                children.append(path)
+                part.index.folders.insert(path)
+                part.index.urls[path] = item
+                scanLevel(at: item, folder: path, isICloud: isICloud, into: &part)
+            } else if !part.index.folders.contains(path) {
+                children.append(path)
+                part.index.files.insert(path)
+                part.index.urls[path] = item
                 if isICloud {
-                    snap.normalizedKeyByLogicalPath[logicalPath] = ICloudSyncService.normalizedPathKey(for: item)
+                    part.metadataKeys[path] = ICloudSyncService.normalizedPathKey(for: item)
                     let availability = ICloudSyncService.availability(forDiskURL: item, isPlaceholder: false, useCachedValues: true)
-                    if availability != .localCurrent {
-                        snap.availabilityByLogicalPath[logicalPath] = availability
-                    }
+                    if availability != .localCurrent { part.availability[path] = availability }
                 }
             }
         }
 
         // 同级已有真文件时（下载完成替换的过渡瞬间），忽略对应占位符
-        for entry in pendingPlaceholders where !realItemsByPath.contains(entry.logicalPath) {
-            directChildren.append(entry.logicalPath)
-            snap.files.insert(entry.logicalPath)
-            snap.urlByLogicalPath[entry.logicalPath] = entry.realURL
-            snap.placeholderURLByLogicalPath[entry.logicalPath] = entry.placeholderURL
-            snap.availabilityByLogicalPath[entry.logicalPath] = entry.availability
-            snap.normalizedKeyByLogicalPath[entry.logicalPath] = ICloudSyncService.normalizedPathKey(for: entry.realURL)
+        for (path, item) in placeholders where part.index.urls[path] == nil {
+            let realURL = item.deletingLastPathComponent()
+                .appending(path: ICloudPlaceholder.realFileName(fromPlaceholderName: item.lastPathComponent) ?? "")
+            children.append(path)
+            part.index.files.insert(path)
+            part.index.urls[path] = realURL
+            part.placeholderURLs[path] = item
+            part.availability[path] = ICloudSyncService.availability(forDiskURL: item, isPlaceholder: true, useCachedValues: true)
+            part.metadataKeys[path] = ICloudSyncService.normalizedPathKey(for: realURL)
         }
-        snap.childPaths[logicalFolder] = directChildren
+
+        // 文件树和分隔线共用同一份排序结果，不在每次视图重算时重复排序
+        children.sort { a, b in
+            let aIsFolder = part.index.folders.contains(a), bIsFolder = part.index.folders.contains(b)
+            if aIsFolder != bIsFolder { return aIsFolder }
+            return a.localizedStandardCompare(b) == .orderedAscending
+        }
+        if let folder { part.index.childPaths[folder] = children } else { part.looseFiles = children }
     }
 }

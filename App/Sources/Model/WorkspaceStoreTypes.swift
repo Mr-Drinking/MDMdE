@@ -131,6 +131,8 @@ nonisolated struct WorkspaceRecord: Identifiable, Equatable, Hashable, Sendable 
     var isGitRepository: Bool = false
     /// 该工作区位于 iCloud 且目录内存在 `.git`（iCloud 与 Git 互斥，需提示风险并禁用 Git 入口）。
     var hasGitInsideICloudWarning: Bool = false
+    /// 刚打开 App，这个外部文件夹还没打开、没扫描：先照上次的名字列着，没有地址，里面有什么还不知道。
+    var isAwaitingFirstScan: Bool = false
 
     /// 界面展示名称：自动剥除内部 `iCloud:` / `Device:` 作用域前缀。
     var displayName: String { WorkspacePath.name(of: name) }
@@ -165,6 +167,19 @@ struct MoveResult: Sendable {
     var mapping: [String: String]
     var conflicts: [MoveConflict]
     var replacedPaths: [String]
+
+    func mapPaths(_ transform: (String) -> String) -> MoveResult {
+        MoveResult(
+            mapping: Dictionary(mapping.map { (transform($0.key), transform($0.value)) }) { first, _ in first },
+            conflicts: conflicts.map {
+                MoveConflict(
+                    sourcePath: transform($0.sourcePath), destinationFolder: transform($0.destinationFolder),
+                    existingPath: transform($0.existingPath), existingIdentity: $0.existingIdentity
+                )
+            },
+            replacedPaths: replacedPaths.map(transform)
+        )
+    }
 }
 
 /// 一批文件操作做到一半出错：已经做完的部分照常交回界面（改标签页路径、关掉被替换或删除的），再报这个错。
@@ -178,6 +193,15 @@ nonisolated struct PartialFileOperationError<Completed: Sendable>: LocalizedErro
 struct DeleteResult: Sendable {
     var deletedPaths: [String]
     var needsPermanentConfirmation: [String]
+
+    func mapPaths(_ transform: (String) -> String) -> DeleteResult {
+        DeleteResult(deletedPaths: deletedPaths.map(transform), needsPermanentConfirmation: needsPermanentConfirmation.map(transform))
+    }
+}
+
+/// 某一刻各外部文件夹在列表里叫什么（`WorkspaceStore.folderNames`）。
+nonisolated struct FolderNames: Equatable, Sendable {
+    let ids: [String: UUID]
 }
 
 /// 安全作用域和书签的四个系统调用。正式运行用 `live`；测试里换成记账的：系统的开始、结束访问从外面数不出来，
@@ -189,7 +213,7 @@ nonisolated struct SecurityScopeSystem: Sendable {
     var stopAccessing: @Sendable (URL) -> Void
     /// 给地址做书签，存下来下次启动接着用。要先开始访问。
     var makeBookmark: @Sendable (URL) throws -> Data
-    /// 把书签解析回地址。`isStale` 是书签过期了，该重做一份存起来。
+    /// 把书签解析回地址，不开始访问。`isStale` 是书签过期了，该重做一份存起来。
     var resolveBookmark: @Sendable (Data) throws -> (url: URL, isStale: Bool)
 
     static let live = SecurityScopeSystem(
@@ -204,7 +228,10 @@ nonisolated struct SecurityScopeSystem: Sendable {
         },
         resolveBookmark: { data in
             var isStale = false
-            let url = try URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale)
+            // 只解析。不带这个选项，系统会顺手开始一次访问，没有人替它结束
+            let url = try URL(
+                resolvingBookmarkData: data, options: .withoutImplicitStartAccessing, relativeTo: nil, bookmarkDataIsStale: &isStale
+            )
             return (url, isStale)
         }
     )
@@ -325,6 +352,8 @@ nonisolated struct ImportDestinationSnapshot: Equatable, Sendable {
     let folderIdentity: ImportDiskIdentity?
     let cloud: ICloudImportPermit?
     let excludedNames: Set<String>
+    /// 定下目标时各外部文件夹的名字。等导入的时候目标可能换了名字。
+    var names = FolderNames(ids: [:])
 
     func permitsWrite(at coordinatedFolder: URL) -> Bool {
         guard cloud?.isCurrent != false else { return false }

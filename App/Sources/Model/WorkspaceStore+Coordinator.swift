@@ -155,19 +155,6 @@ extension WorkspaceStore {
         return true
     }
 
-    nonisolated static func listTopLevelItems(at directory: URL, keys: [URLResourceKey]) -> [URL] {
-        let fm = FileManager.default
-        if let items = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys, options: []) {
-            return items
-        }
-        var coordError: NSError?
-        var items: [URL]?
-        NSFileCoordinator().coordinate(readingItemAt: directory, options: [], error: &coordError) { coordinated in
-            items = try? fm.contentsOfDirectory(at: coordinated, includingPropertiesForKeys: keys, options: [])
-        }
-        return items ?? []
-    }
-
     /// 这个目录本身是不是 Git 仓库（里面直接有 `.git`）。合成工作区列表时用。
     nonisolated static func hasGitDirectory(at url: URL) -> Bool {
         FileManager.default.fileExists(atPath: url.appending(path: ".git").path)

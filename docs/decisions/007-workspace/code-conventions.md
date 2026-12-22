@@ -9,22 +9,8 @@
 - 拆成核心文件加若干扩展文件（清单在`WorkspaceStore.swift`开头）。存储属性和所有会改状态的操作都在核心文件里，写入一律私有；扩展文件只读（`private(set)`）或看不到。
 - 扩展文件要改状态，调核心文件里起了名字的方法（如`managedRootFolderDidRename`、`managedRootFolderWasDeleted`）。不要为了让扩展文件能改而放开属性的写入；不可变的、只读的、不碰状态的函数可以放开。
 - 存进偏好的键留在用它的代码旁边，保持私有。附件设置的键只在`assetSettingsKey(origin:folderName:id:)`里拼。
-- **工作区列表和文件索引一起换**：`makeWorkspaceList`只算不改，新文件夹名在合成时就分配ID（`appDocumentsIDByName`、`iCloudDocumentsIDByName`），同一个文件夹算几遍都是同一个ID；后台扫描按这份列表出快照（`ScanSnapshot.workspaces`），`applyScanSnapshot`把列表和索引一起套上，中途又有改动这一轮作废。不要在别处给`workspaces`赋值；影响列表的东西变了，调`rescanAllWorkspacesAsync()`，等它回来再读。唯一的例外是卸载外部文件夹（安全作用域已放掉，马上从列表拿掉），理由写在那个函数里。
+- 工作区列表和文件索引只在扫描完、移除外部文件夹时由核心文件换上，规则见[文件索引与外部文件夹的挂载](index-and-mounts.md)。
 - `SharedAppStore`不再拆（作者定）：iCloud云盘和偏好同步的函数几乎都改状态，搬到扩展文件就得放开成`internal`。
-
-## 外部文件夹的挂载表
-
-- `ExternalFolderMounts`私有地持有三份记录（存下来的书签、解析出的工作区记录、占着的安全作用域），入口只有启动时调一次的`openSaved()`、`mount(…)`、`unmount(_:)`和交出一次访问的`beginAccess(to:)`。它不知道工作区列表和文件索引。`WorkspaceStore`里别处要影响它就加方法，不放开记录。
-- 安全作用域靠凭据配对：要长期占着一个地址就存`SecurityScopedFileAccess`，建的时候开始访问、释放的时候结束，不自己调开始和结束。系统调用经`SecurityScopeSystem`注入，正式用`.live`，测试用记账的`App/Tests/FolderAccessLedger.swift`。
-- **挂载、重新授权、卸载只动目标那一行。** 别的文件夹里可能正开着文稿，它们的访问不能停下又重新开始，书签这时失效也不碰（下次启动才变成等重新授权）。目标行的地址没变就接着用原来那次访问；变了就先开始新的，再放掉旧的。
-- **已经坏掉的行例外**（`reopenBroken`）：原址上没有东西了的、等重新授权的，没有访问可断，回前台重新扫描和每次挂、卸时按书签再找一次，找得到就接回来，名字不变。所以在外面改了名、外接盘后来插上了，回到斟酌就好，不用逐个重选。找不到、当场打不开的原样留着，不在主线程上等提供器回应：盘可能只是断开一会儿，原样接回来还能接着用。
-- 原址上换成了别的文件夹（文件标识变了）的，这一行从此指着它，访问不动，只重做书签；不重做的话，新来的那个删掉以后，书签会找回原先改了名的那个，和用户另挂的一行指到同一处。能用的行只比文件标识，不解析书签：在主线程上，慢提供器会卡。
-- **列表、索引、名字同一刻换。** 挂载等扫描完，列表和索引一起换上；移除不等扫描，列表马上换，索引在内存里去掉它、顺移了名字的跟着改。两种都在换上的那一刻（`onIndexApplied`）由共享层把名字变化套给会话、标签页和收藏（`SharedAppStore.applyExternalNameChanges`）：先去掉移除的，再套改名。不要让发起挂载、移除的那一方等完了再来套：几笔交错时，先醒的那笔看到的是新列表配旧索引，好好的页会被当成原件没了。
-- 变化按ID拿现在的列表和上层已经跟上的名字比（`consumeExternalNameChanges`），不由每笔挂载各记各的，否则同一次改名会套两遍。还挂着、只是和别的文件夹指到同一处而没列出来的，跟到列出来的那一个。移除按ID认，等文稿关好的时候名字可能已经顺移。
-- 认「是不是已经挂着」先比记着的地址，对不上再解析各行的书签（只解析，不开始访问）：文件夹在外面改了名，再选一次接回原来那一行，ID不变。
-- 给挂载加分支，先在`ExternalFolderMountTests`里加用例，断言带上`ledger.activeFolders`和`ledger.violations`；停下又重新开始光看`activeFolders`看不出来，用`startCount`、`interruptionCount`。新的操作加进`testRandomMountSequences`的模型（`MDMDE_MOUNT_SEED`重放，`MDMDE_MOUNT_SEQUENCES`调组数）。
-- 挂载表里每一行都要有存下来的书签（见[open-and-workspaces.md](open-and-workspaces.md)）。
-- **未验证**：启动时逐个解析书签、挂一个文件夹时认是不是已经挂着、回前台时再找坏掉的行，都在主线程上，外部文件夹多或在慢提供器上时会不会卡。外接盘拔插以后书签和访问的真实表现也没在真机上看过。
 
 ## 文件协调
 
@@ -34,7 +20,7 @@
 - 等待期间条件会变（换号、冻结、目标换了），写之前在块里再核对一次；只用`grant.urls`里的地址。
 - 移动用`grant.moveItem`：`willMoveTo`、移动、`didMoveTo`按这个先后，移动失败不发`didMoveTo`。系统头文件写明`willMoveTo`在iOS上不起作用，照着配对写着没有坏处。
 - 只有同步写法的系统调用（`setUbiquitous`、`trashItem`、取iCloud容器地址、扫目录）用`FileCoordination.offPool`挪到另一条专用队列，执行期间取消不了。前两个外面仍不包协调（见[文件操作](file-operations.md#删除)）。
-- 主线程上还有几处直接读不出目录或文件时才同步协调的后备（`directoryEntryNames`、`readTextFromDisk`、`isDirectoryReadable`等），只读，没改成异步：要当场拿到结果，改成等待会多出重入。
+- 主线程上还有几处直接读不出目录或文件时才同步协调的后备（`directoryEntryNames`、`readTextFromDisk`），只读，没改成异步：要当场拿到结果，改成等待会多出重入。
 - 时序用包里的`FileCoordinationTests`（真协调器、假协调器和随机交错，`MDMDE_COORDINATION_SEED`、`MDMDE_COORDINATION_SEQUENCES`），各个文件操作的接线用`FileCoordinationIntegrationTests`。iCloud和第三方提供器响应慢时的表现真机**未验证**。
 
 ## iCloud的同步状态

@@ -45,6 +45,19 @@ extension WorkspaceStore {
         workspaces.first { $0.name == name }
     }
 
+    /// 外部文件夹在列表里的名字会变：重新选了，或者前面的同名文件夹移除了。改磁盘的操作要等扫描，动手以前记下各叫什么，
+    /// 做完交回去的路径换成现在的名字（`currentPath`）。不然标签页、收藏会改到顶了旧名字的另一个文件夹头上。
+    func folderNames() -> FolderNames {
+        FolderNames(ids: Dictionary(workspaces.filter(\.isExternalBookmark).map { ($0.name, $0.id) }) { first, _ in first })
+    }
+
+    func currentPath(_ path: String, since names: FolderNames) -> String {
+        guard let id = names.ids[WorkspacePath.workspace(of: path)], let name = workspaces.first(where: { $0.id == id })?.name
+        else { return path }
+        let relative = WorkspacePath.relative(path)
+        return relative.isEmpty ? name : "\(name)/\(relative)"
+    }
+
     func workspaceRootURL(forDocumentPath path: String) -> URL? {
         if WorkspacePath.parent(of: path).isEmpty {
             return WorkspacePath.isICloudContainerPath(path) ? iCloudDocumentsDirectoryURL : documentsDirectoryURL
@@ -56,6 +69,18 @@ extension WorkspaceStore {
     func workspaceNeedsReauth(forPath path: String) -> Bool {
         let wsName = WorkspacePath.workspace(of: path)
         return workspace(named: wsName)?.bookmarkNeedsReauth == true
+    }
+
+    /// 刚打开 App，这条路径所在的外部文件夹还没扫到。
+    func isAwaitingFirstScan(_ path: String) -> Bool {
+        workspace(named: WorkspacePath.workspace(of: path))?.isAwaitingFirstScan == true
+    }
+
+    /// 索引里现在查不到，不等于没有了：所在的外部文件夹还没扫到、等重新授权，或者 iCloud 还没接好、冻结着。
+    /// 清理找不到的最近项目、标签页以前先问它。
+    func mayStillExist(_ path: String) -> Bool {
+        isAwaitingFirstScan(path) || workspaceNeedsReauth(forPath: path)
+            || isPossiblyPendingICloudPath(path) || isFrozenICloudPath(path)
     }
 
     func workspaces(in section: WorkspaceSection) -> [WorkspaceRecord] {

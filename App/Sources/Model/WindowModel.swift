@@ -441,9 +441,7 @@ final class WindowModel {
             imagePasteFormat: { [weak shared] in
                 shared?.imagePasteFormat ?? .original
             },
-            onFilesChanged: { [store] in
-                Task { await store.rescanAllWorkspacesAsync() }
-            }
+            onFilesChanged: { [store] in store.requestRescan() }
         )
         if let session, bound !== session {
             if let source { sessionIDByTab[source] = session.id }
@@ -589,7 +587,7 @@ final class WindowModel {
     func favoriteStatus(of path: String) -> FavoriteStatus {
         FavoriteStatus.evaluate(
             exists: store.isFile(path) || store.isFolder(path),
-            awaitsReauthorization: store.workspaceNeedsReauth(forPath: path),
+            awaitsReauthorization: store.workspaceNeedsReauth(forPath: path) || store.isAwaitingFirstScan(path),
             isInICloud: WorkspacePath.isICloudContainerPath(path),
             iCloudIsConnecting: !shared.isICloudFrozen
                 && (shared.isICloudColdStartConnecting || store.isICloudContainerLoading || store.isAwaitingICloudIndex),
@@ -603,7 +601,7 @@ final class WindowModel {
         let name = WorkspacePath.name(of: path)
         switch favoriteStatus(of: path) {
         case .available:
-            if store.isFolder(path) {
+            if shared.isFavoriteFolder(path) {
                 revealInFileTree(path, usesSidebar: usesSidebar)
             } else {
                 openFile(path)

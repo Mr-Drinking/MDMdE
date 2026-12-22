@@ -92,7 +92,8 @@ extension WorkspaceStore {
         if delivery == nil && isInboxItem(url) {
             delivery = try await Self.readInboxDelivery(at: url, key: sourceKey)
         }
-        await rescanAllWorkspacesAsync()
+        // 它可能已经在哪个工作区里。只等它可能在的那几份：别的文件夹正卡着，不能挡住打开这一篇
+        await rescan(touching: await indexParts(containing: url))
         guard delivery?.isCurrent != false else { throw FileImportIssue.inboxReplaced }
         guard sourceCloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
         let logicalURL = ICloudPlaceholder.logicalURL(fromDiskURL: url)
@@ -154,7 +155,7 @@ extension WorkspaceStore {
             )
             inboxCopyMarkers = markers
         }
-        await rescanAllWorkspacesAsync()
+        await rescan(touching: [indexPart(of: destination)])
         return .copy(pending)
     }
 

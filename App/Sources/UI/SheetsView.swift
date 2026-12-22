@@ -189,7 +189,8 @@ struct MovePickerSheet: View {
 
     private var candidateFolders: [String] {
         model.store.allFoldersSorted.filter { folder in
-            if model.store.workspaceNeedsReauth(forPath: folder) { return false }
+            // 等重新授权的、刚打开App还没扫到的，没有地址
+            if model.store.url(for: folder) == nil { return false }
             if movingContainsGit && model.store.isInICloudWorkspace(folder) { return false }
             return !request.paths.contains { moving in
                 folder == moving || folder.hasPrefix(moving + "/") || WorkspacePath.parent(of: moving) == folder

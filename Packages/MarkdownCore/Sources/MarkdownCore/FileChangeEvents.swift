@@ -46,6 +46,24 @@ public struct FileChange: Equatable, Sendable {
     }
 }
 
+/// 一次重新扫描扫的是哪一处。各处各扫各的，扫完只巡检里面的文稿。
+public enum RescanScope: Equatable, Sendable {
+    case everything
+    case local
+    case iCloud
+    /// 一个外部文件夹，按它在列表里的名字。
+    case externalFolder(String)
+
+    public func contains(_ path: String) -> Bool {
+        switch self {
+        case .everything: true
+        case .local: !WorkspacePath.isICloudContainerPath(path) && !WorkspacePath.isDeviceScopePath(path)
+        case .iCloud: WorkspacePath.isICloudContainerPath(path)
+        case .externalFolder(let name): PathIdentity.matches(path, prefix: name, caseSensitive: true)
+        }
+    }
+}
+
 public struct FileChangeBatch: Equatable, Sendable {
     public let changes: [FileChange]
     /// 仅应用内操作（改名、移动、外挂工作区重编号）填充；外部移动永远为空。
@@ -54,6 +72,7 @@ public struct FileChangeBatch: Equatable, Sendable {
     public let caseOrNFCRenames: [String: String]
     public let operationID: UUID?
     public let isRescan: Bool
+    public let rescanScope: RescanScope
     public let clearsICloudContainer: Bool
 
     public init(
@@ -62,6 +81,7 @@ public struct FileChangeBatch: Equatable, Sendable {
         caseOrNFCRenames: [String: String] = [:],
         operationID: UUID? = nil,
         isRescan: Bool = false,
+        rescanScope: RescanScope = .everything,
         clearsICloudContainer: Bool = false
     ) {
         self.changes = changes
@@ -69,6 +89,7 @@ public struct FileChangeBatch: Equatable, Sendable {
         self.caseOrNFCRenames = caseOrNFCRenames
         self.operationID = operationID
         self.isRescan = isRescan
+        self.rescanScope = rescanScope
         self.clearsICloudContainer = clearsICloudContainer
     }
 
@@ -196,6 +217,17 @@ public enum FileChangeCoalescer {
     public struct DiffResult: Equatable, Sendable {
         public let changes: [FileChange]
         public let caseOrNFCRenames: [String: String]
+
+        /// 比较的时候根文件夹叫 `old`，现在列表里叫 `new`。
+        public func renamed(from old: String, to new: String) -> DiffResult {
+            func next(_ path: String) -> String { WorkspacePathMigration.rewritten(path, from: old, to: new) ?? path }
+            return DiffResult(
+                changes: changes.map {
+                    FileChange(path: next($0.path), kind: $0.kind, isDirectory: $0.isDirectory, forceDiskCheck: $0.forceDiskCheck)
+                },
+                caseOrNFCRenames: Dictionary(caseOrNFCRenames.map { (next($0.key), next($0.value)) }) { first, _ in first }
+            )
+        }
     }
 
     /// 比较扫描前后的文件与文件夹集合，生成已合并的增量事件；唯一对应的仅大小写/NFC 变化归入 `caseOrNFCRenames`。
@@ -297,6 +329,7 @@ public final class FileChangeChannel {
             caseOrNFCRenames: batch.caseOrNFCRenames,
             operationID: batch.operationID,
             isRescan: batch.isRescan,
+            rescanScope: batch.rescanScope,
             clearsICloudContainer: batch.clearsICloudContainer
         )
         guard !normalized.isEmpty else { return }

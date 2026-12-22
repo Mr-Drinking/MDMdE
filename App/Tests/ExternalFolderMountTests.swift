@@ -626,8 +626,8 @@ final class ExternalFolderMountTests: XCTestCase {
 
         let merging = Task { try await live.mountExternalFolder(url: kept, replacingWorkspaceID: lostRecord.id) }
         // 让挂载跑到它等扫描的地方：书签续上了就是挂载表已经改好（改表的那一段中间不让出主线程），扫描还在后台
-        for _ in 0..<50 where env.ledger.bookmarksMade(for: kept) < 2 { await Task.yield() }
-        XCTAssertEqual(env.ledger.bookmarksMade(for: kept), 2, "挂载表已经改过了")
+        for _ in 0..<2000 where env.ledger.bookmarksMade(for: kept) < 2 { await Task.yield() }
+        XCTAssertEqual(env.ledger.bookmarksMade(for: kept), 2, "书签已经续上了")
         XCTAssertEqual(externalWorkspaces(live).map(\.id), [lostRecord.id, keptRecord.id], "列表还是原来那一份")
         let stillListed = try XCTUnwrap(live.workspace(named: lostRecord.name))
         XCTAssertTrue(stillListed.bookmarkNeedsReauth)
@@ -873,7 +873,6 @@ final class ExternalFolderMountTests: XCTestCase {
     }
 
     /// 已经挂着的文件夹在外面改了名，记着的还是旧地址。再选它一次：认得出是同一个，ID 不变、名字跟上，不挂第二份。
-    /// （旧地址上又有了别的同名文件夹时认不出来：系统解析书签先认地址，原来那一行从此指着新来的那个。）
     func testFolderRenamedOutsideIsRecognisedWhenPickedAgain() async throws {
         let env = try makeEnvironment()
         let folder = try makeFolder(in: env, "外面/资料", files: ["稿.md"])
@@ -919,14 +918,14 @@ final class ExternalFolderMountTests: XCTestCase {
     /// 随机地挂、卸、替某一行重新授权、收回书签、让书签做不出来、在外面改名、退出再打开，每一步都和一份只记道理的模型对：
     /// 有哪几行、各是什么状态；占着的访问正好是能用的那几行各一次；没被操作的行，访问没有断过也没有重新开始。
     /// 出错时按提示里的种子重放：`TEST_RUNNER_MDMDE_MOUNT_SEED`、`TEST_RUNNER_MDMDE_MOUNT_SEQUENCES`。
-    func testRandomMountSequences() throws {
+    func testRandomMountSequences() async throws {
         let variables = ProcessInfo.processInfo.environment
         let firstSeed = variables["MDMDE_MOUNT_SEED"].flatMap(UInt64.init) ?? 1
         let count = variables["MDMDE_MOUNT_SEQUENCES"].flatMap(UInt64.init) ?? 1000
         for seed in firstSeed..<(firstSeed + count) {
             let env = try makeEnvironment()
-            var run = try MountRun(seed: seed, root: env.root, defaults: env.defaults, ledger: env.ledger)
-            let problem = try run.play(steps: 14)
+            let run = try MountRun(seed: seed, root: env.root, defaults: env.defaults, ledger: env.ledger)
+            let problem = try await run.play(steps: 14)
             try? FileManager.default.removeItem(at: env.root)
             if let problem {
                 return XCTFail("种子 \(seed)：\(problem)\n\(run.log.joined(separator: "\n"))")
@@ -978,6 +977,8 @@ final class ExternalFolderMountTests: XCTestCase {
         }
         XCTAssertEqual(env.ledger.activeFolders, [:], "存储对象释放以后不该还占着安全作用域", file: file, line: line)
         store = makeStore(env)
+        // 外部文件夹先照上次的名字列着，在后台打开、扫描
+        await store?.rescanAllWorkspacesAsync()
     }
 
     /// 文稿目录以外的一个文件夹，当作「文件」App 里别处的文件夹。
@@ -1051,9 +1052,9 @@ private extension URL {
     }
 }
 
-/// 一次随机序列：真的挂载表、真的文件夹、记账的系统调用，加一份模型。
+/// 一次随机序列：真的挂载表、真的文件夹、记账的系统调用，加一份模型。每一步以后各行都重新打开一遍，和 App 里一样。
 @MainActor
-private struct MountRun {
+private final class MountRun {
     private struct Folder {
         var url: URL
         /// 用过的地址：书签按做的时候的地址记账，收回时要都收回。
@@ -1064,7 +1065,7 @@ private struct MountRun {
     private struct Row: Equatable {
         let id: UUID
         var folder: Int
-        /// 记着的地址；等重新授权的没有。
+        /// 开着的地址；等重新授权的没有。
         var url: URL?
         var name: String
         var isBookmarkValid: Bool
@@ -1076,7 +1077,9 @@ private struct MountRun {
     private let ledger: FolderAccessLedger
     private var folders: [Folder] = []
     private var rows: [Row] = []
-    private var mounts: ExternalFolderMounts?
+    private var mounts: ExternalFolderMounts
+    /// 各行最近一次打开的结果。
+    private var opened: [UUID: URL] = [:]
     private var renames = 0
 
     init(seed: UInt64, root: URL, defaults: UserDefaults, ledger: FolderAccessLedger) throws {
@@ -1088,19 +1091,15 @@ private struct MountRun {
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             folders.append(Folder(url: url, pastURLs: [url]))
         }
-        open()
-    }
-
-    private mutating func open() {
         mounts = ExternalFolderMounts(defaults: defaults, system: ledger.system, localDeviceName: "iPhone")
-        mounts?.openSaved()
     }
 
     /// 返回第一处对不上的地方。
-    mutating func play(steps: Int) throws -> String? {
+    func play(steps: Int) async throws -> String? {
         for _ in 0..<steps {
             let before = rows.compactMap { row in row.url.map { (row.id, $0, ledger.startCount($0), ledger.interruptionCount($0)) } }
-            let touched = try step()
+            var touched = try await step()
+            touched.formUnion(await openAll())
             if let problem = mismatch() { return problem }
             for (id, url, starts, interruptions) in before where !touched.contains(id) {
                 if ledger.startCount(url) != starts || ledger.interruptionCount(url) != interruptions {
@@ -1111,21 +1110,39 @@ private struct MountRun {
         return nil
     }
 
+    /// 各行都重新打开一遍。地址上没有东西了的、等重新授权的，书签还行就接到现在的地址，不行的原样留着。
+    private func openAll() async -> Set<UUID> {
+        for row in mounts.rows {
+            guard let request = mounts.openRequest(for: row.id) else { continue }
+            let result = ExternalFolderMounts.open(request, system: ledger.system)
+            for gone in mounts.adopt(result, for: row.id) { opened[gone] = nil }
+            opened[row.id] = result.folder?.url
+            await Task.yield()
+        }
+        var touched: Set<UUID> = []
+        for index in rows.indices where rows[index].isBookmarkValid && rows[index].url != folders[rows[index].folder].url {
+            rows[index].url = folders[rows[index].folder].url
+            touched.insert(rows[index].id)
+        }
+        return touched
+    }
+
     /// 做一步，返回这一步动到的行。
-    private mutating func step() throws -> Set<UUID> {
+    private func step() async throws -> Set<UUID> {
         let folder = Int(random.next() % UInt64(folders.count))
         let row = rows.isEmpty ? nil : rows[Int(random.next() % UInt64(rows.count))]
         switch random.next() % 12 {
         case 0..<4:
-            return try mount(folder, replacing: nil)
+            return try await mount(folder, replacing: nil)
         case 4, 5:
-            return try mount(folder, replacing: row?.id)
+            return try await mount(folder, replacing: row?.id)
         case 6, 7:
             guard let row else { return [] }
             log.append("卸 \(row.name)")
-            mounts?.unmount(row.id)
+            mounts.unmount([row.id])
+            opened[row.id] = nil
             rows.removeAll { $0.id == row.id }
-            return Set([row.id] + reopenBroken(except: nil))
+            return [row.id]
         case 8:
             log.append("收回书签 \(folders[folder].url.lastPathComponent)")
             for url in folders[folder].pastURLs { ledger.revokeBookmarks(for: url) }
@@ -1148,9 +1165,9 @@ private struct MountRun {
             return []
         default:
             log.append("退出再打开")
-            mounts = nil
+            mounts = ExternalFolderMounts(defaults: defaults, system: ledger.system, localDeviceName: "iPhone")
+            opened = [:]
             if !ledger.activeFolders.isEmpty { log.append("退出后还占着 \(ledger.activeFolders)") }
-            open()
             for index in rows.indices {
                 rows[index].url = rows[index].isBookmarkValid ? folders[rows[index].folder].url : nil
             }
@@ -1158,19 +1175,21 @@ private struct MountRun {
         }
     }
 
-    private mutating func mount(_ folder: Int, replacing: UUID?) throws -> Set<UUID> {
+    private func mount(_ folder: Int, replacing: UUID?) async throws -> Set<UUID> {
         let url = folders[folder].url
         log.append("挂 \(url.lastPathComponent)，替 \(rows.first { $0.id == replacing }?.name ?? "无")")
-        // 先认地址，再认书签
+        // 打开过的认得出是哪一个，改了名、书签失效了也认得；没打开的认书签
         let others = rows.filter { $0.id != replacing && $0.folder == folder }
-        let known = others.first { $0.url == url } ?? others.first { $0.isBookmarkValid }
-        let access = try XCTUnwrap(mounts?.beginAccess(to: url))
-        defer { withExtendedLifetime(access) {} }
-        let result = Result {
-            try XCTUnwrap(mounts).mount(url, canonical: url.resolvingSymlinksInPath(), access: access, replacing: replacing)
+        let known = others.first { $0.url != nil } ?? others.first { $0.isBookmarkValid }
+        // 同一个文件夹的行，看的时候各访问过一次
+        let sameFolder = rows.filter { $0.folder == folder }.map(\.id)
+        let result: Result<UUID, any Error>
+        do {
+            let access = mounts.beginAccess(to: url)
+            defer { withExtendedLifetime(access) {} }
+            let pick = await mounts.inspect(url, access: access, replacing: replacing)
+            result = Result { try mounts.mount(pick, replacing: replacing) }
         }
-        // 同一个文件夹的另一行（旧地址、书签也失效了，认不出来）和这一次访问的是同一处，也算动到
-        let sameFolder = rows.filter { $0.url == url }.map(\.id)
         guard folders[folder].canBookmark else {
             guard case .failure(let error) = result, error is ExternalFolderNotRememberableError else {
                 log.append("该报记不住位置，实际 \(result)")
@@ -1185,29 +1204,16 @@ private struct MountRun {
         if known != nil { rows.removeAll { $0.id == replacing } }
         let row = Row(id: target ?? id, folder: folder, url: url, name: url.lastPathComponent, isBookmarkValid: true)
         if let index = rows.firstIndex(where: { $0.id == row.id }) { rows[index] = row } else { rows.append(row) }
-        return Set(sameFolder + [id] + (replacing.map { [$0] } ?? []) + reopenBroken(except: id))
-    }
-
-    /// 地址上没有东西了的、等重新授权的行跟着再找一次：书签还行的接到现在的地址，不行的原样留着。
-    private mutating func reopenBroken(except skipped: UUID?) -> [UUID] {
-        var touched: [UUID] = []
-        for index in rows.indices where rows[index].id != skipped && rows[index].isBookmarkValid
-            && rows[index].url != folders[rows[index].folder].url
-        {
-            rows[index].url = folders[rows[index].folder].url
-            touched.append(rows[index].id)
-        }
-        return touched
+        return Set(sameFolder + [id] + (replacing.map { [$0] } ?? []))
     }
 
     private func mismatch() -> String? {
-        let records = mounts?.records ?? []
-        if records.map(\.id) != rows.map(\.id) { return "有哪几行对不上：\(records.map(\.name))，该是 \(rows.map(\.name))" }
-        for (record, row) in zip(records, rows) {
-            if record.name != row.name { return "名字“\(record.name)”，该是“\(row.name)”" }
-            if record.bookmarkNeedsReauth != (row.url == nil) { return "“\(row.name)”的状态不对" }
-            if record.rootURL?.resolvingSymlinksInPath().path != row.url?.resolvingSymlinksInPath().path {
-                return "“\(row.name)”的地址不对：\(record.rootURL?.path ?? "无")"
+        let saved = mounts.rows
+        if saved.map(\.id) != rows.map(\.id) { return "有哪几行对不上：\(saved.map(\.displayName))，该是 \(rows.map(\.name))" }
+        for (record, row) in zip(saved, rows) {
+            if record.displayName != row.name { return "名字“\(record.displayName)”，该是“\(row.name)”" }
+            if opened[row.id]?.resolvingSymlinksInPath().path != row.url?.resolvingSymlinksInPath().path {
+                return "“\(row.name)”的地址不对：\(opened[row.id]?.path ?? "无")，该是 \(row.url?.path ?? "无")"
             }
         }
         // 每一步都在函数返回以后核对，挂载开头的那一次访问已经结束

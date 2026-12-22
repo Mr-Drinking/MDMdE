@@ -10,6 +10,22 @@
 import Foundation
 import MarkdownCore
 
+/// 刚建好的一项。等扫描的时候它所在的文件夹可能在外面改了名，原来的地址上没有了，按文件标识还认得出。
+private struct CreatedItem {
+    private let url: URL
+    private let id: NSObject?
+
+    init(at url: URL) {
+        self.url = url
+        id = WorkspaceStore.freshFileResourceIdentifier(for: url)
+    }
+
+    func isSame(as candidate: URL) -> Bool {
+        if WorkspaceStore.sameFile(candidate, url) { return true }
+        return id.map { $0.isEqual(WorkspaceStore.freshFileResourceIdentifier(for: candidate)) } == true
+    }
+}
+
 extension WorkspaceStore {
     // MARK: - 新建
 
@@ -36,7 +52,7 @@ extension WorkspaceStore {
         return Self.conflictingEntryName(in: destURL, matching: name)
     }
 
-    static let reservedRootFolderNames = FileTreeCreateRules.reservedRootNames
+    nonisolated static let reservedRootFolderNames = FileTreeCreateRules.reservedRootNames
 
     private func validateRootFolderName(_ name: String, isICloudContainer: Bool = false, excludingWorkspaceID: UUID? = nil) throws {
         guard FileTreeCreateRules.isValidAppRootFolderName(
@@ -94,6 +110,8 @@ extension WorkspaceStore {
         named customName: String? = nil,
         cloudPermit: ICloudImportPermit? = nil
     ) async throws -> String {
+        let names = folderNames()
+        let touched: Set<IndexPart> = [indexPart(of: destination)]
         let permit: ICloudImportPermit?
         if isICloudDestination(destination) {
             let resolved = try cloudPermit ?? iCloudImportPermit()
@@ -117,8 +135,9 @@ extension WorkspaceStore {
         try await Self.coordinatedCreateFile(TextNormalizer.encode("# \(title)\n\n"), to: targetURL) {
             permit?.isCurrent != false
         }
+        let created = CreatedItem(at: targetURL)
         guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
-        await rescanAllWorkspacesAsync()
+        await rescan(touching: touched)
         let path: String
         switch destination {
         case .appDocumentsRoot:
@@ -130,11 +149,9 @@ extension WorkspaceStore {
         case .iCloudBuiltIn:
             path = "\(Self.iCloudDefaultWorkspacePath)/\(targetName)"
         case .folder(let folder):
-            path = "\(folder)/\(targetName)"
+            path = currentPath("\(folder)/\(targetName)", since: names)
         }
-        guard permit?.isCurrent != false,
-              url(for: path).map({ Self.sameFile($0, targetURL) }) == true
-        else { throw CocoaError(.fileNoSuchFile) }
+        guard permit?.isCurrent != false, url(for: path).map(created.isSame) == true else { throw CocoaError(.fileNoSuchFile) }
         return path
     }
 
@@ -143,6 +160,8 @@ extension WorkspaceStore {
     }
 
     func createDocumentAtFullLogicalPath(_ fullPath: String, cloudPermit: ICloudImportPermit? = nil) async throws -> String {
+        let names = folderNames()
+        let touched: Set<IndexPart> = [indexPart(of: fullPath)]
         let normalizedFull = WorkspacePath.migratingLegacyLooseRootPath(fullPath)
         guard !normalizedFull.isEmpty else { throw CocoaError(.fileWriteInvalidFileName) }
         let isICloud = WorkspacePath.isICloudContainerPath(normalizedFull)
@@ -168,7 +187,7 @@ extension WorkspaceStore {
                 guard values?.isDirectory != true || values?.isPackage == true else {
                     throw CocoaError(.fileWriteFileExists)
                 }
-                await rescanAllWorkspacesAsync()
+                await rescan(touching: touched)
                 guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
                 return isICloud ? WorkspacePath.iCloudLogicalRoot(forFolderName: existing) : existing
             }
@@ -178,7 +197,7 @@ extension WorkspaceStore {
                 permit?.isCurrent != false
             }
             guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
-            await rescanAllWorkspacesAsync()
+            await rescan(touching: touched)
             guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
             return isICloud ? WorkspacePath.iCloudLogicalRoot(forFolderName: fileName) : fileName
         }
@@ -221,9 +240,9 @@ extension WorkspaceStore {
             guard values?.isDirectory != true || values?.isPackage == true else {
                 throw CocoaError(.fileWriteFileExists)
             }
-            await rescanAllWorkspacesAsync()
+            await rescan(touching: touched)
             guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
-            return (resolvedParts + [existing]).joined(separator: "/")
+            return currentPath((resolvedParts + [existing]).joined(separator: "/"), since: names)
         }
 
         let fileURL = currentDir.appending(path: fileName)
@@ -232,9 +251,9 @@ extension WorkspaceStore {
             permit?.isCurrent != false
         }
         guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
-        await rescanAllWorkspacesAsync()
+        await rescan(touching: touched)
         guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
-        return (resolvedParts + [fileName]).joined(separator: "/")
+        return currentPath((resolvedParts + [fileName]).joined(separator: "/"), since: names)
     }
 
     func createFolder(
@@ -242,6 +261,8 @@ extension WorkspaceStore {
         named customName: String? = nil,
         cloudPermit: ICloudImportPermit? = nil
     ) async throws -> String {
+        let names = folderNames()
+        let touched: Set<IndexPart> = [indexPart(of: destination)]
         let permit: ICloudImportPermit?
         if isICloudDestination(destination) {
             let resolved = try cloudPermit ?? iCloudImportPermit()
@@ -263,8 +284,9 @@ extension WorkspaceStore {
         }
         let targetURL = folderURL.appending(path: targetName, directoryHint: .isDirectory)
         try await Self.coordinatedCreateDirectory(at: targetURL) { permit?.isCurrent != false }
+        let created = CreatedItem(at: targetURL)
         guard permit?.isCurrent != false else { throw FileImportIssue.destinationChanged }
-        await rescanAllWorkspacesAsync()
+        await rescan(touching: touched)
         let path: String
         if atLocalRoot || atICloudRoot {
             guard let matched = workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, targetURL) } == true })
@@ -272,14 +294,14 @@ extension WorkspaceStore {
             path = matched.name
         } else {
             switch destination {
-            case .folder(let folder): path = "\(folder)/\(targetName)"
+            case .folder(let folder): path = currentPath("\(folder)/\(targetName)", since: names)
             case .builtIn: path = "\(Self.defaultWorkspaceName)/\(targetName)"
             case .iCloudBuiltIn: path = "\(Self.iCloudDefaultWorkspacePath)/\(targetName)"
             case .appDocumentsRoot, .iCloudDocumentsRoot: throw CocoaError(.fileNoSuchFile)
             }
         }
         guard permit?.isCurrent != false,
-              isFolder(path), url(for: path).map({ Self.sameFile($0, targetURL) }) == true
+              isFolder(path), url(for: path).map(created.isSame) == true
         else { throw CocoaError(.fileNoSuchFile) }
         return path
     }
@@ -291,6 +313,8 @@ extension WorkspaceStore {
     // MARK: - 重新命名
 
     func rename(path: String, to newNameRaw: String, cloudPermit: ICloudImportPermit? = nil) async throws -> String {
+        let names = folderNames()
+        let touched: Set<IndexPart> = [indexPart(of: path)]
         let newName = FileNameCollisionRules.normalizedNFC(newNameRaw)
         guard FileTreeCreateRules.isValidItemName(newName) else {
             throw CocoaError(.fileWriteInvalidFileName)
@@ -318,11 +342,11 @@ extension WorkspaceStore {
                 do {
                     try await Self.coordinatedRenameItem(from: srcURL, to: dstURL) { permit?.isCurrent != false }
                 } catch {
-                    await rescanAllWorkspacesAsync()
+                    await rescan(touching: touched)
                     throw error
                 }
                 managedRootFolderDidRename(ws, from: srcURL.lastPathComponent, to: newName)
-                await rescanAllWorkspacesAsync()
+                await rescan(touching: touched)
                 return workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, dstURL) } == true })?.name ?? newName
             }
         }
@@ -362,11 +386,11 @@ extension WorkspaceStore {
             do {
                 try await Self.coordinatedRenameItem(from: srcURL, to: dstURL) { permit?.isCurrent != false }
             } catch {
-                await rescanAllWorkspacesAsync()
+                await rescan(touching: touched)
                 throw error
             }
-            await rescanAllWorkspacesAsync()
-            return newPath
+            await rescan(touching: touched)
+            return currentPath(newPath, since: names)
         }
     }
 
@@ -391,6 +415,8 @@ extension WorkspaceStore {
     func trashOrDelete(
         paths: [String], permanently: Bool = false, confirmed: [String: DeleteTarget]? = nil
     ) async throws -> DeleteResult {
+        let names = folderNames()
+        let touched: Set<IndexPart> = Set(paths.map(indexPart(of:)))
         var targets = confirmed ?? [:]
         if confirmed == nil {
             for path in paths { targets[path] = deleteTarget(for: path) }
@@ -416,8 +442,8 @@ extension WorkspaceStore {
                         }
                     }
                 } catch {
-                    if !result.deletedPaths.isEmpty { await rescanAllWorkspacesAsync() }
-                    throw PartialFileOperationError(completed: result, underlying: error)
+                    if !result.deletedPaths.isEmpty { await rescan(touching: touched) }
+                    throw PartialFileOperationError(completed: result.mapPaths { currentPath($0, since: names) }, underlying: error)
                 }
                 if let rootWorkspace, let target = targets[path] {
                     managedRootFolderWasDeleted(rootWorkspace, folderName: target.url.lastPathComponent)
@@ -425,9 +451,9 @@ extension WorkspaceStore {
                 result.deletedPaths.append(path)
             }
             if !result.deletedPaths.isEmpty {
-                await rescanAllWorkspacesAsync()
+                await rescan(touching: touched)
             }
-            return result
+            return result.mapPaths { currentPath($0, since: names) }
         }
     }
 }

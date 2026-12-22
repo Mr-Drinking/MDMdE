@@ -85,7 +85,7 @@ extension SharedAppStore {
         scanningBackups || waitingBackups.contains { $0.logicalPath == path }
     }
 
-    /// 本机文稿不等云盘。没有窗口时不消费清单，容器尚未接好时不借旧索引。
+    /// 本机文稿不等云盘和外部文件夹。没有窗口时不消费清单，容器尚未接好、文件夹还没扫到时不借旧索引。
     func restoreWaitingBackups() {
         guard !waitingBackups.isEmpty, let win = backupWindow else { return }
         let pending = waitingBackups
@@ -94,6 +94,11 @@ extension SharedAppStore {
             let path = draft.logicalPath
             if WorkspacePath.isICloudContainerPath(path),
                isICloudColdStartConnecting || store.isAwaitingICloudIndex || isReloadingFrozenICloud {
+                waitingBackups.append(draft)
+                continue
+            }
+            // 外部文件夹还没扫到，不知道原件在不在
+            if store.isAwaitingFirstScan(path) {
                 waitingBackups.append(draft)
                 continue
             }
@@ -106,7 +111,7 @@ extension SharedAppStore {
                 onSaveError: { [weak win] in win?.showError(title: "保存失败", message: $0.message) },
                 assetFolderSetting: { [store] in store.assetFolderSetting(forDocument: $0) },
                 imagePasteFormat: { [weak self] in self?.imagePasteFormat ?? .original },
-                onFilesChanged: { [store] in Task { await store.rescanAllWorkspacesAsync() } }
+                onFilesChanged: { [store] in store.requestRescan() }
             ) else { continue }
             win.bindRecoveredSession(session, originalTabs: draft.tabIDs)
         }

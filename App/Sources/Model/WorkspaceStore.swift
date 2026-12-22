@@ -14,7 +14,7 @@
 //   · WorkspaceStore+Queries.swift：按逻辑路径查地址、类型、子项，展示用的路径和名字；
 //   · WorkspaceStore+ExternalFiles.swift：单文件导入与工作区内文件识别；
 //   · WorkspaceStore+ICloud.swift：专属 iCloud 容器的地址判断、首次初始化，同步状态的查询，批量下载；
-//   · WorkspaceStore+Scanning.swift：把磁盘扫成一份快照（后台线程上跑的纯函数）；
+//   · WorkspaceStore+Scanning.swift：扫描磁盘（后台线程上跑的纯函数）；
 //   · WorkspaceStore+FileOperations.swift：新建、重新命名、删除；
 //   · WorkspaceStore+MoveCopy.swift：导入、移动、拷贝、同名替换；
 //   · WorkspaceStore+Coordinator.swift：地址与目录的比较，NSFileCoordinator 底层封装，起不重名的名字。
@@ -39,7 +39,9 @@ final class WorkspaceStore {
     /// 列表和索引刚一起换上。共享层在这一刻把外部文件夹的名字变化套给会话、标签页和收藏，再给收藏补记类型，
     /// 不在视图求值时写偏好。
     @ObservationIgnored var onIndexApplied: (() -> Void)?
-    /// 统一文件变化通道出口：每次 `applyScanSnapshot` 计算差分后上报（内部操作通过 `withSuppressedDiff` 过滤自己覆盖的路径）。
+    /// 列表和索引换过几次。什么都没变的扫描不换。
+    @ObservationIgnored private(set) var indexRevision = 0
+    /// 统一文件变化通道出口：每扫完一份，连同多了少了哪些文件上报（内部操作通过 `withSuppressedDiff` 过滤自己覆盖的路径）。
     @ObservationIgnored var onFileChanges: ((FileChangeBatch) -> Void)?
     @ObservationIgnored private var suppressedDiffTokens: [UUID: Set<String>] = [:]
     @ObservationIgnored private var suppressesAllICloudDiffTokens: Set<UUID> = []
@@ -53,7 +55,7 @@ final class WorkspaceStore {
     private(set) var rootLooseFilesBySection: [WorkspaceSection: [String]] = [:]
     private(set) var urlByLogicalPath: [String: URL] = [:]
     /// iCloud 文件的同步状态：磁盘扫到的（含 `.名字.icloud` 占位）、实时元数据报的、正在进行的下载，和文件夹的汇总。
-    /// 汇总由它自己跟着重算。只在 `applyScanSnapshot` 和「iCloud 容器状态与按需下载」一节里改，别处只读。
+    /// 汇总由它自己跟着重算。只在扫完 iCloud 那一份和「iCloud 容器状态与按需下载」一节里改，别处只读。
     private(set) var iCloudItems = ICloudItemStatusTable()
     private(set) var iCloudState: ICloudAvailabilityState = .unavailable(.notSignedIn)
     let iCloudImportFence = ICloudImportFence()
@@ -62,27 +64,60 @@ final class WorkspaceStore {
     @ObservationIgnored private var iCloudImportsSuspended = false
     // 已复制但未确认打开的单文件。只在同一个源文件实例上复用，不与刻意重复导入混淆。
     @ObservationIgnored var pendingIncomingCopies: [String: PendingIncomingCopy] = [:]
-    /// 文件索引里的 iCloud 部分是按哪个容器地址扫的（扫的时候 iCloud 不可用为 nil），在 `applyScanSnapshot` 里和索引一起换上。
+    /// 文件索引里的 iCloud 部分是按哪个容器地址扫的（扫的时候 iCloud 不可用为 nil），和索引一起换上。
     /// 容器刚接好、接好以后的第一轮扫描还没套上时，它和 `iCloudState` 里的地址对不上（`isAwaitingICloudIndex`）。
     private(set) var indexedICloudDocumentsURL: URL?
     /// 同一路径的并发下载去重：共用底层的下载任务，等待的人全部取消了才取消它。
     private let inFlightDownloads = InFlightDownloads()
 
-    /// 外部文件夹的挂载表：存下来的书签、解析出来的工作区记录、正占着的安全作用域。
-    /// 只在「外部文件夹的挂载与卸载」一节里改；合成工作区列表时读它的 `records`。
+    // 文件索引分成几份，各扫各的（`IndexPart`）。下面三个是各份最近一次扫出来的样子，列表和索引由 `composeIndex` 从它们合成
+    @ObservationIgnored private var localPart = ScannedPart()
+    @ObservationIgnored private var iCloudPart: ScannedPart?
+    /// 外部文件夹各一份，按工作区 ID。刚挂上、刚打开 App 还没扫到的没有。
+    @ObservationIgnored private var externalParts: [UUID: ExternalPart] = [:]
+    @ObservationIgnored private var scans: ScanScheduler<IndexPart, ScanBasis, ScanOutput>!
+
+    private struct ExternalPart {
+        /// 去重以前的名字。
+        let displayName: String
+        var scan: ScannedPart
+    }
+
+    /// 一次扫描按什么扫。扫着的时候变了，这一次就不作数。
+    private nonisolated enum ScanBasis: Equatable {
+        case local
+        /// 冻结、换了代或者换了地址，都要重扫；不能用的时候地址为空。
+        case iCloud(generation: UUID, documents: URL?)
+        case external(ExternalFolderMounts.Basis)
+    }
+
+    private nonisolated enum ScanOutput: Sendable {
+        case local(PartScan)
+        case iCloud(PartScan?, documents: URL?)
+        case external(PartScan, ExternalFolderMounts.Opened, displayName: String)
+        /// 扫之前就没有这一份了。
+        case gone
+    }
+
+    /// 外部文件夹的挂载表：存下来的书签、打开着的地址和占着的访问。
+    /// 只在「扫描与文件索引」「外部文件夹的挂载与卸载」两节里用。
     private let externalMounts: ExternalFolderMounts
-    /// 标签页、会话、收藏已经跟上的外部文件夹名字，按工作区 ID 记（`consumeExternalNameChanges`）。
-    @ObservationIgnored private var followedExternalNames: [UUID: String] = [:]
+    /// 外部文件夹的书签和安全作用域，后台打开时用。
+    private let securityScope: SecurityScopeSystem
+    /// 标签页、会话、收藏已经跟上的外部文件夹名字，按工作区 ID 记（`consumeExternalNameChanges`）。存进偏好：
+    /// 重开 App 还没扫到的行，先照这个名字列出来；上次名字刚变、收藏还没跟上就被关掉的，这次扫到了再跟。
+    @ObservationIgnored private var followedExternalNames: [UUID: String]
     /// 重新授权时并进了另一行、上层还不知道的：原来那一行 → 并到哪一行。
     @ObservationIgnored private var mergedExternalRows: [UUID: UUID] = [:]
+    /// 和别的文件夹指到了同一处、没列出来的行 → 列出来的是哪一行。
+    @ObservationIgnored private var hiddenExternalRows: [UUID: UUID] = [:]
     @ObservationIgnored private var appDocumentsIDByName: [String: UUID] = [:]
     @ObservationIgnored private var iCloudDocumentsIDByName: [String: UUID] = [:]
-    @ObservationIgnored private var scanTask: Task<Void, Never>?
-    @ObservationIgnored private var needsScan = false
     /// 各根文件夹与根目录散文件的附件设置，键见 `assetSettingsKey(for:)`。
     private var assetFolderSettings: [String: AssetFolderSetting] = [:]
 
     private static let assetFolderSettingsKey = "mdmde_assetFolderSettings_v1"
+    private static let followedExternalNamesKey = "mdmde_followedExternalNames_v1"
     private static let seededKey = "mdmde_didSeedDefaultWorkspace_v1"
     private static let localRootAssetKey = "root:local"
     private static let iCloudRootAssetKey = "root:iCloud"
@@ -171,9 +206,10 @@ final class WorkspaceStore {
         }
         self.evictICloudDirectory = evictICloudDirectory
         self.defaults = defaults
-        self.externalMounts = ExternalFolderMounts(
-            defaults: defaults, system: securityScope, localDeviceName: localDeviceName
-        )
+        self.securityScope = securityScope
+        let mounts = ExternalFolderMounts(defaults: defaults, system: securityScope, localDeviceName: localDeviceName)
+        self.externalMounts = mounts
+        self.followedExternalNames = Self.savedExternalNames(in: defaults, rows: mounts.rows)
         self.documentsDirectoryURL = documentsDirectoryURL
         if let initialICloudState {
             self.iCloudState = initialICloudState
@@ -185,14 +221,20 @@ final class WorkspaceStore {
         self.lastKnownICloudDocumentsDirectoryURL = self.iCloudState.documentsURL
         loadAssetFolderSettings()
         ensureDefaultWorkspaceSeeded()
-        externalMounts.openSaved()
-        applyScanSnapshot(
-            Self.buildSnapshot(
-                workspaces: makeWorkspaceList(),
-                documentsDirectoryURL: documentsDirectoryURL,
-                iCloudDocumentsDirectoryURL: self.iCloudDocumentsDirectoryURL
-            )
+        scans = ScanScheduler(
+            basis: { [weak self] in self?.scanBasis(of: $0) },
+            scan: { [weak self] part, _ in
+                guard let work = self?.scanWork(for: part) else { return .gone }
+                return await FileCoordination.offPool { work() }
+            },
+            apply: { [weak self] in self?.apply($1, to: $0) }
         )
+        // 自己的文稿目录当场扫。外部文件夹只按存下来的名字列出来，打开、核对和扫描都在后台：提供器不回应，也不挡着启动。
+        // iCloud 容器正式启动时还没接上，这里没有它
+        localPart = Self.scanDocuments(at: documentsDirectoryURL)
+        if let iCloudDocuments = self.iCloudDocumentsDirectoryURL { applyICloudPart(Self.scanICloud(at: iCloudDocuments), documents: iCloudDocuments) }
+        composeIndex()
+        for row in mounts.rows { scans.request(.external(row.id)) }
     }
 
     // MARK: - 默认工作区与首次初始化
@@ -277,70 +319,152 @@ final class WorkspaceStore {
     }
 
     // MARK: - 扫描与文件索引
-    // 工作区列表（`workspaces`）和文件索引（`folders`、`files`、`childPaths`、各张地址表）在 `applyScanSnapshot` 里一起整份套上；
-    // 改了磁盘的操作做完都调 `rescanAllWorkspacesAsync()`。一次扫描分三步：在主线程上算出现在该有的工作区列表
-    // （`makeWorkspaceList`，不换上），在后台按这份列表扫出快照（WorkspaceStore+Scanning.swift，不碰这里的状态），
-    // 回到主线程把两样一起套上。中间又来了改动，这一轮的列表和快照一起作废、重来。
+    // 文件索引分成几份：本机文稿目录、iCloud 容器、每个外部文件夹（`IndexPart`）。各扫各的，先后由 `MarkdownCore.ScanScheduler` 管：
+    // 哪个文件夹的提供器一直不回应，只有它自己停在原来的样子，别处照常。
+    // 一份扫完（`apply`），工作区列表（`workspaces`）和文件索引（`folders`、`files`、`childPaths`、各张地址表）从各份重新合成，
+    // 同一刻一起换上（`composeIndex`），界面不会读到只换了一边的时候。别处不给它们赋值。
+    // 改了磁盘的操作做完调 `rescan(touching:)`：各份都重新扫，只等改到的那几份。
 
-    func rescanAllWorkspacesAsync() async {
-        needsScan = true
-        if let scanTask {
-            await scanTask.value
+    var indexParts: [IndexPart] { [.local, .iCloud] + externalMounts.rows.map { .external($0.id) } }
+
+    /// 这一份扫到过没有。
+    func isIndexed(_ part: IndexPart) -> Bool {
+        switch part {
+        case .local: true
+        case .iCloud: iCloudPart != nil
+        case .external(let id): externalParts[id] != nil
+        }
+    }
+
+    /// 这条路径在哪一份里。
+    func indexPart(of path: String) -> IndexPart {
+        if WorkspacePath.isICloudContainerPath(path) { return .iCloud }
+        guard WorkspacePath.isDeviceScopePath(path) else { return .local }
+        return workspace(named: WorkspacePath.workspace(of: path)).map { .external($0.id) } ?? .local
+    }
+
+    func indexPart(of destination: CreateItemDestination) -> IndexPart {
+        switch destination {
+        case .appDocumentsRoot, .builtIn: .local
+        case .iCloudDocumentsRoot, .iCloudBuiltIn: .iCloud
+        case .folder(let folder): indexPart(of: folder)
+        }
+    }
+
+    /// 磁盘上的这个文件可能在哪几份里。
+    func indexParts(containing file: URL) async -> Set<IndexPart> {
+        if Self.isSameOrDescendant(file, of: documentsDirectoryURL) { return [.local] }
+        if let iCloudDocuments = iCloudDocumentsDirectoryURL, Self.isSameOrDescendant(file, of: iCloudDocuments) { return [.iCloud] }
+        return Set(await externalMounts.rows(containing: file).map { .external($0) })
+    }
+
+    /// 重新扫描全部，等全部扫完。有一份卡住就一直等着，只给测试用。
+    func rescanAllWorkspacesAsync() async { await scans.rescan(indexParts) }
+
+    /// 重新扫描全部，不等。
+    func requestRescan() { for part in indexParts { scans.request(part) } }
+
+    /// 只重新扫描这一份，等它换上。
+    func rescan(_ part: IndexPart) async { await scans.rescan([part]) }
+
+    /// 改过磁盘以后：全部重新扫描，等改到的这几份扫完、换上。别处的文件夹正卡着也不等它。
+    func rescan(touching parts: Set<IndexPart>) async {
+        let numbers = indexParts.map { ($0, scans.request($0)) }
+        for (part, number) in numbers where parts.contains(part) { await scans.wait(for: part, until: number) }
+    }
+
+    private func scanBasis(of part: IndexPart) -> ScanBasis? {
+        switch part {
+        case .local: .local
+        case .iCloud: .iCloud(generation: iCloudImportFence.generation, documents: isICloudFrozen ? nil : iCloudDocumentsDirectoryURL)
+        case .external(let id): externalMounts.basis(of: id).map { .external($0) }
+        }
+    }
+
+    /// 这一份在后台要做的事。在主线程上取好要用的东西，后台那一段不碰这里的状态。
+    private func scanWork(for part: IndexPart) -> (@Sendable () -> ScanOutput)? {
+        switch part {
+        case .local:
+            let documents = documentsDirectoryURL, old = localPart
+            return { .local(PartScan(Self.scanDocuments(at: documents), since: old)) }
+        case .iCloud:
+            // 短暂重新探测时，原来的先留着，免得界面闪一下
+            if iCloudState.isLoading, iCloudPart != nil { return nil }
+            guard !isICloudFrozen, let documents = iCloudDocumentsDirectoryURL else { return { .iCloud(nil, documents: nil) } }
+            let old = iCloudPart
+            return { .iCloud(PartScan(Self.scanICloud(at: documents), since: old), documents: documents) }
+        case .external(let id):
+            guard let request = externalMounts.openRequest(for: id) else { return nil }
+            let old = externalParts[id]?.scan, system = securityScope
+            // 和上次用同一个名字扫，好比较；换上的时候再跟着列表改
+            let name = old?.roots.first?.name ?? WorkspacePath.deviceLogicalRoot(forFolderName: request.displayName)
+            return {
+                let opened = ExternalFolderMounts.open(request, system: system)
+                let part = opened.folder.map { Self.scanExternal($0, named: name) } ?? ScannedPart()
+                // 重新选了文件夹的、等过重新授权的，多了少了的都不算这个文件夹里的变化
+                let isSameFolder = !request.isPicked && old?.roots.isEmpty == false && !part.roots.isEmpty
+                let scan = PartScan(part, since: old, reportsChanges: isSameFolder)
+                return .external(scan, opened, displayName: request.displayName)
+            }
+        }
+    }
+
+    /// 一份扫完，换上。
+    private func apply(_ output: ScanOutput, to part: IndexPart) {
+        var changes: FileChangeCoalescer.DiffResult?
+        var scope = RescanScope.local
+        var ignoresDeletions = false
+        switch (part, output) {
+        case (.local, .local(let scan)):
+            changes = scan.diff
+            localPart = scan.part
+            if !scan.isUnchanged { composeIndex() }
+        case (.iCloud, .iCloud(let scan, let documents)):
+            scope = .iCloud
+            changes = scan?.diff
+            // 容器换了、正在接上或断开：里面少了的不算删掉
+            ignoresDeletions = !suppressesAllICloudDiffTokens.isEmpty || isICloudFrozen || !iCloudState.isAvailable
+                || indexedICloudDocumentsURL != documents || pendingICloudImportGeneration != nil
+            if indexedICloudDocumentsURL != documents || !(scan?.isUnchanged ?? (iCloudPart == nil)) {
+                applyICloudPart(scan?.part, documents: documents)
+                composeIndex()
+            }
+        case (.external(let id), .external(let scan, let opened, let displayName)):
+            let old = externalParts[id]
+            let absorbed = externalMounts.adopt(opened, for: id)
+            for row in absorbed {
+                externalParts[row] = nil
+                mergedExternalRows[row] = id
+                scans.request(.external(row))
+            }
+            var fresh = scan.part
+            // 扫的时候前面的同名文件夹移除了，名字已经顺移
+            if let name = old?.scan.roots.first?.name { fresh.rename(to: name) }
+            externalParts[id] = ExternalPart(displayName: displayName, scan: fresh)
+            // 名字、是不是等重新授权变了，列表也要换
+            if !scan.isUnchanged || old?.displayName != displayName || !absorbed.isEmpty { composeIndex() }
+            guard let name = workspaces.first(where: { $0.id == id })?.name else {
+                onIndexApplied?()
+                return
+            }
+            scope = .externalFolder(name)
+            changes = scan.diff?.renamed(from: scan.part.roots.first?.name ?? name, to: name)
+        default:
             return
         }
-        let task = Task { await self.refreshFileIndex() }
-        scanTask = task
-        await task.value
+        onIndexApplied?()
+        guard let onFileChanges else { return }
+        let suppressed = suppressedDiffTokens.values.reduce(into: Set<String>()) { $0.formUnion($1) }
+        let reported = (changes?.changes ?? []).filter { change in
+            change.kind != .deleted
+                || !ignoresDeletions && !suppressed.contains { PathIdentity.matches(change.path, prefix: $0, caseSensitive: true) }
+        }
+        onFileChanges(FileChangeBatch(
+            changes: reported, caseOrNFCRenames: changes?.caseOrNFCRenames ?? [:], isRescan: true, rescanScope: scope
+        ))
     }
 
-    private func refreshFileIndex() async {
-        defer { scanTask = nil }
-        // 若扫描时又发生文件操作、冻结或容器代次变更，作废旧快照重扫；旧快照不能把冻结前的 iCloud 项写回实时索引。
-        repeat {
-            needsScan = false
-            let scanCloudFrozen = isICloudFrozen
-            let scanCloudGeneration = iCloudImportFence.generation
-            // iCloud 容器顶级列举在后台执行，避免主线程同步调 NSFileCoordinator 阻塞或死锁；冻结期间不扫描 iCloud 容器
-            let iCloudDocs = scanCloudFrozen ? nil : iCloudDocumentsDirectoryURL
-            let prefetchedICloudTopItems: [URL]?
-            if let iCloudDocs {
-                prefetchedICloudTopItems = await FileCoordination.offPool {
-                    Self.listTopLevelItems(
-                        at: iCloudDocs,
-                        keys: [.isDirectoryKey, .isHiddenKey, .isPackageKey, .isSymbolicLinkKey]
-                    )
-                }
-            } else {
-                prefetchedICloudTopItems = nil
-            }
-            let cloudInvalidatedAfterList = isICloudFrozen != scanCloudFrozen
-                || (iCloudDocs != nil && (!isCurrentICloudImportGeneration(scanCloudGeneration) || iCloudDocumentsDirectoryURL != iCloudDocs))
-            if needsScan || cloudInvalidatedAfterList {
-                needsScan = true
-                continue
-            }
-            // 列表只算出来，不换上：`workspaces` 还是上一次套上的那份，和现在的文件索引对得上
-            let ws = makeWorkspaceList(prefetchedICloudTopItems: prefetchedICloudTopItems)
-            let docsDir = documentsDirectoryURL
-            let snapshot = await FileCoordination.offPool {
-                Self.buildSnapshot(
-                    workspaces: ws,
-                    documentsDirectoryURL: docsDir,
-                    iCloudDocumentsDirectoryURL: iCloudDocs
-                )
-            }
-            let cloudInvalidatedAfterScan = isICloudFrozen != scanCloudFrozen
-                || (iCloudDocs != nil && (!isCurrentICloudImportGeneration(scanCloudGeneration) || iCloudDocumentsDirectoryURL != iCloudDocs))
-            if cloudInvalidatedAfterScan {
-                needsScan = true
-                continue
-            }
-            if !needsScan { applyScanSnapshot(snapshot) }
-        } while needsScan
-    }
-
-    /// 工作区列表和文件索引一起换上。两样出自同一份快照（快照带着它按着扫的那份列表），所以列表里有的工作区，
-    /// 索引里一定有它的名字和内容；界面不会读到只换了一边的时候。
+    /// 应用内的操作自己会改会话、标签页和收藏，它动过的路径在这期间扫出来少了，不当成在外面删掉的。
     func withSuppressedDiff<T>(
         prefixes: [String],
         suppressICloud: Bool = false,
@@ -357,241 +481,115 @@ final class WorkspaceStore {
         return try await body()
     }
 
-    private func applyScanSnapshot(_ snapshot: ScanSnapshot) {
-        let oldWorkspaces = workspaces
-        let oldIndexedICloud = indexedICloudDocumentsURL
-        let oldFiles = files
-        let oldFolders = folders
-        let hadInitialIndex = !oldWorkspaces.isEmpty || !oldFiles.isEmpty || !oldFolders.isEmpty
-
-        workspaces = snapshot.workspaces
-        // 新出现的外部文件夹从这个名字记起
-        for ws in workspaces where ws.isExternalBookmark && followedExternalNames[ws.id] == nil {
-            followedExternalNames[ws.id] = ws.name
-        }
-        indexedICloudDocumentsURL = snapshot.iCloudDocumentsDirectoryURL
-        folders = snapshot.folders
-        files = snapshot.files
-        childPaths = snapshot.childPaths
-        rootLooseFilesBySection = snapshot.rootLooseFilesBySection
-        urlByLogicalPath = snapshot.urlByLogicalPath
+    private func applyICloudPart(_ part: ScannedPart?, documents: URL?) {
+        iCloudPart = part
+        indexedICloudDocumentsURL = documents
         // 同步状态表自己重算文件夹的汇总；正在进行的下载和实时元数据不是扫出来的，留着
         iCloudItems.replaceScanResults(
-            files: snapshot.files,
-            placeholderURLs: snapshot.placeholderURLByLogicalPath,
-            diskAvailability: snapshot.availabilityByLogicalPath,
-            metadataKeys: snapshot.normalizedKeyByLogicalPath
+            files: part?.index.files ?? [],
+            placeholderURLs: part?.placeholderURLs ?? [:],
+            diskAvailability: part?.availability ?? [:],
+            metadataKeys: part?.metadataKeys ?? [:]
         )
-        if !isICloudFrozen {
-            if iCloudState == .disabledByUser {
-                lastNonEmptyICloudTree = nil
-            } else if iCloudState.isAvailable, snapshot.iCloudDocumentsDirectoryURL != nil {
-                let captured = captureLiveICloudTreeSnapshot()
-                lastNonEmptyICloudTree = captured.isEmpty ? nil : captured
-            }
-        }
-        onIndexApplied?()
-
-        guard hadInitialIndex, let onFileChanges else { return }
-        var ignoredPrefixes = suppressedDiffTokens.values.reduce(into: Set<String>()) { $0.formUnion($1) }
-        let iCloudTransitioning = !suppressesAllICloudDiffTokens.isEmpty
-            || isICloudFrozen
-            || oldIndexedICloud != snapshot.iCloudDocumentsDirectoryURL
-            || !iCloudState.isAvailable
-            || pendingICloudImportGeneration != nil
-            || isAwaitingICloudIndex
-        if iCloudTransitioning {
-            ignoredPrefixes.insert(WorkspacePath.iCloudScopePrefix)
-        }
-        for ws in oldWorkspaces {
-            if ws.bookmarkNeedsReauth {
-                ignoredPrefixes.insert(ws.name)
-            } else if ws.isExternalBookmark, !snapshot.workspaces.contains(where: { $0.id == ws.id }) {
-                ignoredPrefixes.insert(ws.name)
-            }
-        }
-        for ws in snapshot.workspaces where ws.bookmarkNeedsReauth {
-            ignoredPrefixes.insert(ws.name)
-        }
-        let diff = FileChangeCoalescer.diff(
-            oldFiles: oldFiles,
-            oldFolders: oldFolders,
-            newFiles: snapshot.files,
-            newFolders: snapshot.folders,
-            ignoringDeleted: { path in
-                if iCloudTransitioning && WorkspacePath.isICloudContainerPath(path) { return true }
-                return ignoredPrefixes.contains { prefix in
-                    prefix == WorkspacePath.iCloudScopePrefix
-                        ? WorkspacePath.isICloudContainerPath(path)
-                        : PathIdentity.matches(path, prefix: prefix, caseSensitive: true)
-                }
-            }
-        )
-        onFileChanges(FileChangeBatch(
-            changes: diff.changes,
-            caseOrNFCRenames: diff.caseOrNFCRenames,
-            isRescan: true
-        ))
     }
 
     // MARK: - 工作区列表
-    // 列表只在 `makeWorkspaceList` 里合成：文稿目录和 iCloud 容器里的顶级文件夹、挂载的外部文件夹。
-    // 合成和换上是两步（修复重构计划 3E-2）：`makeWorkspaceList` 只算、不改 `workspaces`；换上有两处，
-    // `applyScanSnapshot`（和扫出来的文件索引一起）和 `unmountExternalWorkspace`（移除外部文件夹，索引在内存里一起改，不等扫描）。
+    // 列表只在 `composeIndex` 里合成：文稿目录和 iCloud 容器里的顶级文件夹、挂载的外部文件夹，出自扫好的各份，不读磁盘。
     //
     // 文稿目录和容器里的文件夹没有存下来的 ID，按磁盘上的文件夹名记在 `appDocumentsIDByName`、`iCloudDocumentsIDByName` 里，
-    // 这次运行期间保持不变；改名、删除以后跟着改，见「附件位置与根文件夹的身份」一节。
-    // 没见过的文件夹名在合成的时候就记下 ID，不等换上：同一个文件夹不管算了几遍、最后换上的是哪一遍，ID 都是同一个。
-    // 算出来又作废的那一遍只是把 ID 先占着，没有人看得到。
+    // 第一次合成时分配，这次运行期间保持不变；改名、删除以后跟着改，见「附件位置与根文件夹的身份」一节。
 
-    /// 现在该有的工作区列表：读文稿目录和 iCloud 容器的顶层，加上挂载表。不改 `workspaces`。
-    /// 唯一的副作用是给没见过的文件夹名记下 ID（见上）。
-    private func makeWorkspaceList(prefetchedICloudTopItems: [URL]? = nil) -> [WorkspaceRecord] {
-        let fm = FileManager.default
-        let docs = documentsDirectoryURL
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isHiddenKey, .isPackageKey, .isSymbolicLinkKey]
-        let topLevelItems = (try? fm.contentsOfDirectory(
-            at: docs,
-            includingPropertiesForKeys: keys,
-            options: [.skipsHiddenFiles]
-        )) ?? []
-
+    /// 从各份合成列表和索引，一起换上。
+    private func composeIndex() {
         var list: [WorkspaceRecord] = []
-        // 三分区各自维护独立的逻辑命名空间（本地无前缀、iCloud 带 `iCloud:`、外部带 `Device:`），互不撞名也不漂移
-        var localUsedNames: Set<String> = Self.reservedRootFolderNames
-        var knownURLs: [URL] = []
-
-        if hasDefaultWorkspace {
-            let stdBuiltIn = canonicalURL(builtInRootURL)
-            list.append(WorkspaceRecord(
-                id: Self.builtInWorkspaceID,
-                name: Self.defaultWorkspaceName,
-                section: .workspace,
-                rootURL: builtInRootURL,
-                origin: .builtIn,
-                bookmarkNeedsReauth: false,
-                isGitRepository: Self.hasGitDirectory(at: builtInRootURL)
-            ))
-            localUsedNames.insert(Self.defaultWorkspaceName)
-            knownURLs.append(stdBuiltIn)
+        var index = FileIndex()
+        for part in [localPart, iCloudPart ?? ScannedPart()] {
+            index.merge(part.index)
+            list += part.roots.map(managedRecord)
         }
+        var listed = zip(list.map(\.id), (localPart.roots + (iCloudPart?.roots ?? [])).map(\.place)).map { (id: $0, place: $1) }
 
-        var extraDirs: [URL] = []
-        for item in topLevelItems {
-            let name = item.lastPathComponent
-            if name.hasPrefix(".") { continue }
-            let values = try? item.resourceValues(forKeys: Set(keys))
-            let isDir = (values?.isDirectory == true) && (values?.isPackage != true) && (values?.isSymbolicLink != true)
-            if isDir {
-                if Self.sameFile(item, builtInRootURL) { continue }
-                if name == "Inbox" { continue }
-                extraDirs.append(item)
-            }
-        }
-
-        extraDirs.sort { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-        for dirURL in extraDirs {
-            let rawName = dirURL.lastPathComponent
-            let stableID = appDocumentsIDByName[rawName] ?? {
-                let id = UUID()
-                appDocumentsIDByName[rawName] = id
-                return id
-            }()
-            let uniqueName = makeUniqueWorkspaceName(rawName, existing: &localUsedNames)
-            list.append(WorkspaceRecord(
-                id: stableID,
-                name: uniqueName,
-                section: .workspace,
-                rootURL: dirURL,
-                origin: .appDocumentsFolder,
-                bookmarkNeedsReauth: false,
-                isGitRepository: Self.hasGitDirectory(at: dirURL)
-            ))
-            knownURLs.append(canonicalURL(dirURL))
-        }
-
-        // 专属 iCloud 容器（平铺顶级文件夹；散文件直接平铺展示在分区根下，不再包「斟酌（根目录）」假文件夹）
-        if !isICloudFrozen, let iCloudDocs = iCloudDocumentsDirectoryURL {
-            // 主线程同步路径绝不调 NSFileCoordinator；异步刷新已通过 prefetchedICloudTopItems 在后台协调列举
-            let iCloudTopItems = prefetchedICloudTopItems
-                ?? ((try? fm.contentsOfDirectory(at: iCloudDocs, includingPropertiesForKeys: keys, options: [])) ?? [])
-
-            var iCloudDirs: [URL] = []
-            for item in iCloudTopItems {
-                let rawName = item.lastPathComponent
-                if rawName.hasPrefix(".") { continue }
-                let values = try? item.resourceValues(forKeys: Set(keys))
-                let isDir = (values?.isDirectory == true) && (values?.isPackage != true) && (values?.isSymbolicLink != true)
-                if isDir {
-                    iCloudDirs.append(item)
+        // 外部文件夹使用独立的 `Device:` 内部作用域前缀，增删同名本地目录不会导致外部路径漂移
+        hiddenExternalRows = [:]
+        var rows: [ExternalFolderNaming.Row] = []
+        for row in externalMounts.rows {
+            guard let part = externalParts[row.id] else {
+                // 刚打开 App、还没扫到的，照上次的名字列出来；刚挂上的，扫完才列
+                if let kept = followedExternalNames[row.id] {
+                    rows.append(.init(id: row.id, displayName: row.displayName, keptName: WorkspacePath.stripScopePrefix(kept)))
                 }
-            }
-
-            iCloudDirs.sort { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            var iCloudUsedNames: Set<String> = []
-            for dirURL in iCloudDirs {
-                let rawName = dirURL.lastPathComponent
-                let stableID = iCloudDocumentsIDByName[rawName] ?? {
-                    let id = UUID()
-                    iCloudDocumentsIDByName[rawName] = id
-                    return id
-                }()
-                let uniqueFolderName = makeUniqueWorkspaceName(rawName, existing: &iCloudUsedNames)
-                let logicalName = WorkspacePath.iCloudLogicalRoot(forFolderName: uniqueFolderName)
-                let hasGit = Self.hasGitDirectory(at: dirURL)
-                list.append(WorkspaceRecord(
-                    id: stableID,
-                    name: logicalName,
-                    section: .iCloud,
-                    rootURL: dirURL,
-                    origin: .iCloudDocumentsFolder,
-                    bookmarkNeedsReauth: false,
-                    hasGitInsideICloudWarning: hasGit
-                ))
-                knownURLs.append(canonicalURL(dirURL))
-            }
-        }
-
-        // 外部挂载工作区使用独立的 `Device:` 内部作用域前缀，增删同名本地目录不会导致外部路径漂移
-        var deviceUsedNames: Set<String> = []
-        for ext in externalMounts.records {
-            if let extRoot = ext.rootURL, knownURLs.contains(where: { Self.sameFile($0, extRoot) }) {
                 continue
             }
-            var copy = ext
-            // 和别的根文件夹一样每次扫描都看，挂上以后才 `git init` 的也认得出
-            copy.isGitRepository = ext.rootURL.map { Self.hasGitDirectory(at: $0) } ?? false
-            let uniqueDeviceName = makeUniqueWorkspaceName(WorkspacePath.stripScopePrefix(ext.name), existing: &deviceUsedNames)
-            copy.name = WorkspacePath.deviceLogicalRoot(forFolderName: uniqueDeviceName)
-            list.append(copy)
-            if let std = copy.rootURL.map(canonicalURL) {
-                knownURLs.append(std)
+            if let place = part.scan.roots.first?.place {
+                // 指着同一处的只列一个
+                if let twin = listed.first(where: { $0.place.isSame(as: place) }) {
+                    hiddenExternalRows[row.id] = twin.id
+                    continue
+                }
+                listed.append((row.id, place))
             }
+            rows.append(.init(id: row.id, displayName: part.displayName))
+        }
+        let names = ExternalFolderNaming.listedNames(for: rows)
+        for row in rows {
+            let name = WorkspacePath.deviceLogicalRoot(forFolderName: names[row.id] ?? row.displayName)
+            externalParts[row.id]?.scan.rename(to: name)
+            let scan = externalParts[row.id]?.scan
+            index.folders.insert(name)
+            if let scan { index.merge(scan.index) }
+            list.append(WorkspaceRecord(
+                id: row.id, name: name, section: .device, rootURL: scan?.roots.first?.url, origin: .externalBookmark,
+                bookmarkNeedsReauth: scan.map(\.roots.isEmpty) ?? false,
+                isGitRepository: scan?.roots.first?.hasGit ?? false,
+                isAwaitingFirstScan: scan == nil
+            ))
+            // 新出现的外部文件夹从这个名字记起
+            if followedExternalNames[row.id] == nil { followedExternalNames[row.id] = name }
         }
 
-        return list
+        indexRevision += 1
+        workspaces = list
+        folders = index.folders
+        files = index.files
+        childPaths = index.childPaths
+        urlByLogicalPath = index.urls
+        rootLooseFilesBySection = [.workspace: localPart.looseFiles, .iCloud: iCloudPart?.looseFiles ?? []].filter { !$0.value.isEmpty }
+        guard !isICloudFrozen else { return }
+        if iCloudState == .disabledByUser {
+            lastNonEmptyICloudTree = nil
+        } else if iCloudState.isAvailable, indexedICloudDocumentsURL != nil {
+            let captured = captureLiveICloudTreeSnapshot()
+            lastNonEmptyICloudTree = captured.isEmpty ? nil : captured
+        }
     }
 
-    private func makeUniqueWorkspaceName(_ preferred: String, existing: inout Set<String>) -> String {
-        let base = preferred.isEmpty ? "外部文件夹" : preferred
-        if !FileNameCollisionRules.containsCaseInsensitively(base, in: existing) {
-            existing.insert(base)
-            return base
+    /// 文稿目录、iCloud 容器里的一个顶级文件夹在列表里的那一行。
+    private func managedRecord(_ root: ScannedPart.Root) -> WorkspaceRecord {
+        let folderName = root.url.lastPathComponent
+        func stableID(_ ids: inout [String: UUID]) -> UUID {
+            let id = ids[folderName] ?? UUID()
+            ids[folderName] = id
+            return id
         }
-        var n = 2
-        while FileNameCollisionRules.containsCaseInsensitively("\(base) \(n)", in: existing) { n += 1 }
-        let candidate = "\(base) \(n)"
-        existing.insert(candidate)
-        return candidate
+        if WorkspacePath.isICloudContainerPath(root.name) {
+            return WorkspaceRecord(
+                id: stableID(&iCloudDocumentsIDByName), name: root.name, section: .iCloud, rootURL: root.url,
+                origin: .iCloudDocumentsFolder, bookmarkNeedsReauth: false, hasGitInsideICloudWarning: root.hasGit
+            )
+        }
+        let isBuiltIn = folderName == Self.defaultWorkspaceName
+        return WorkspaceRecord(
+            id: isBuiltIn ? Self.builtInWorkspaceID : stableID(&appDocumentsIDByName), name: root.name, section: .workspace,
+            rootURL: root.url, origin: isBuiltIn ? .builtIn : .appDocumentsFolder, bookmarkNeedsReauth: false,
+            isGitRepository: root.hasGit
+        )
     }
 
     // MARK: - 外部文件夹的挂载与卸载
-    // 挂载表本身（存下来的书签、解析出来的记录、占着的安全作用域）在 `externalMounts` 里，三样由它保证一起变
-    // （ExternalFolderMounts.swift，修复重构计划 3E-4）。这一节是用它的地方：这个地址能不能挂，表改完以后
-    // 工作区列表和文件索引怎么跟上，列表里的名字变了怎么报给上层。
-    //   · 挂载、重新授权：表改完以后只重新扫描，列表等扫描完和文件索引一起换上，新文件夹连同里面的文件一起出现；
-    //   · 卸载：安全作用域在改表时已经放掉，列表里不该还留着一行读不了的文件夹。列表马上换，索引在内存里跟着改名、去掉它，
-    //     不等扫描。
+    // 挂载表本身（存下来的书签、打开着的地址和占着的访问）在 `externalMounts` 里，由它保证一起变（ExternalFolderMounts.swift，
+    // 修复重构计划 3E-4）。这一节是用它的地方：这个地址能不能挂，表改完以后工作区列表和文件索引怎么跟上，列表里的名字变了怎么报给上层。
+    //   · 挂载、重新授权：表改完以后只扫描这一行，扫完列表、索引一起换上，新文件夹连同里面的文件一起出现；
+    //   · 卸载：访问在改表时已经放掉，列表里不该还留着一行读不了的文件夹。列表马上换，索引在内存里跟着改名、去掉它，不等扫描。
     // 两种都是列表、索引、名字同一刻换好（`onIndexApplied`）：中间没有空档，几笔挂载、卸载怎么交错，收藏和标签页都不会跟错。
 
     @discardableResult
@@ -605,7 +603,7 @@ final class WorkspaceStore {
 
         // 绝不允许把 App 自身 Documents/（含空目录、Inbox 或任意多层子目录）挂载为外部书签，杜绝同文件双会话
         if Self.isSameOrDescendant(canonical, of: docsCanonical) {
-            await rescanAllWorkspacesAsync()
+            await rescan(touching: [.local])
             if let matched = workspaces.first(where: {
                 !$0.isExternalBookmark && $0.rootURL.map { Self.isSameOrDescendant(canonical, of: $0) } == true
             }) {
@@ -619,7 +617,7 @@ final class WorkspaceStore {
         if let iCloudDocs = iCloudDocumentsDirectoryURL,
            Self.isSameOrDescendant(canonical, of: iCloudDocs)
         {
-            await rescanAllWorkspacesAsync()
+            await rescan(touching: [.iCloud])
             if let matched = workspaces.first(where: {
                 $0.isICloudContainerWorkspace && $0.rootURL.map { Self.isSameOrDescendant(canonical, of: $0) } == true
             }) {
@@ -637,90 +635,51 @@ final class WorkspaceStore {
         if isExternalICloudURL(url) {
             throw ExternalICloudNotAllowedError.folder
         }
-
-        let previousExternalNames = workspaces.filter(\.isExternalBookmark).map(\.name)
+        let pick = await externalMounts.inspect(url, access: access, replacing: replacingWorkspaceID)
         // 做不出书签的在这里抛错（修复重构计划 3E-6 第 6 件）：挂载表、列表、文件索引都不动，开头那一次访问随函数返回结束
-        let targetID = try externalMounts.mount(
-            url, canonical: canonical, access: access, replacing: replacingWorkspaceID
-        )
-        if let replacingWorkspaceID, replacingWorkspaceID != targetID { mergedExternalRows[replacingWorkspaceID] = targetID }
-
-        // 列表不先换，等扫描完和文件索引一起换上（作者 2026-12-16 定）。重新授权时并进了另一个工作区的那一行，
-        // 这中间还在列表里：它本来就是等重新授权的一行，没有占着安全作用域，多留一个扫描的时间没有妨碍
-        await withSuppressedDiff(prefixes: previousExternalNames) {
-            await rescanAllWorkspacesAsync()
+        let id = try externalMounts.mount(pick, replacing: replacingWorkspaceID)
+        // 列表不先换，等扫描完和文件索引一起换上（作者 2026-12-16 定）。重新授权时并进了另一个工作区的那一行，这中间还在列表里
+        await rescan(touching: [.external(id)])
+        guard let record = workspaces.first(where: { $0.id == id || $0.id == hiddenExternalRows[id] }) else {
+            throw CocoaError(.fileNoSuchFile)
         }
-
-        if let record = workspaces.first(where: { $0.id == targetID })
-            ?? workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, canonical) } == true })
-        {
-            return record
-        }
-        throw CocoaError(.fileNoSuchFile)
+        return record
     }
 
     /// 移除一个外部文件夹：忘掉书签，放掉访问，原件不动。调用方先把里面打开的文稿存好关掉，随后重新扫描核对磁盘。
     /// 按 ID 认：等文稿关好的时候，别的同名文件夹可能先被移除，名字顺移了。
     func unmountExternalWorkspace(_ id: UUID) -> Bool {
         guard let ws = workspaces.first(where: { $0.id == id && $0.isExternalBookmark }) else { return false }
-        externalMounts.unmount(id)
+        // 指着同一处、没列出来的一起移除，不然这一行没了，它又冒出来
+        let rows = [id] + hiddenExternalRows.filter { $0.value == id }.map(\.key)
+        externalMounts.unmount(rows)
+        for row in rows {
+            externalParts[row] = nil
+            scans.request(.external(row))
+        }
         if assetFolderSettings.removeValue(forKey: assetSettingsKey(for: ws)) != nil {
             persistAssetFolderSettings()
         }
-        // 正在跑的那一轮扫描是按旧列表扫的，作废
-        needsScan = true
-        let old = workspaces
-        workspaces = makeWorkspaceList()
-        renameIndexedExternalFolders(from: old)
+        composeIndex()
         onIndexApplied?()
         return true
     }
 
-    /// 坏掉的外部文件夹按书签再找一次（`ExternalFolderMounts.reopenBroken`）。回前台时调，调用方随后重新扫描。
-    func reopenBrokenExternalFolders() {
-        externalMounts.reopenBroken()
-    }
-
-    /// 移除一个外部文件夹以后，索引里去掉它的路径，顺移了名字的同名文件夹跟着改。只改内存，不读盘。
-    private func renameIndexedExternalFolders(from old: [WorkspaceRecord]) {
-        let current = Dictionary(uniqueKeysWithValues: workspaces.map { ($0.id, $0.name) })
-        var gone: Set<String> = [], renamed: [String: String] = [:]
-        for row in old where row.isExternalBookmark {
-            guard let name = current[row.id] else { gone.insert(row.name); continue }
-            if name != row.name { renamed[row.name] = name }
-        }
-        func next(_ path: String) -> String? {
-            guard WorkspacePath.isDeviceScopePath(path) else { return path }
-            if gone.contains(WorkspacePath.workspace(of: path)) { return nil }
-            return WorkspacePathMigration.rewritten(path, using: renamed) ?? path
-        }
-        folders = Set(folders.compactMap(next))
-        files = Set(files.compactMap(next))
-        childPaths = Dictionary(uniqueKeysWithValues: childPaths.compactMap { folder, children in
-            next(folder).map { ($0, children.compactMap(next)) }
-        })
-        urlByLogicalPath = Dictionary(uniqueKeysWithValues: urlByLogicalPath.compactMap { path, url in next(path).map { ($0, url) } })
-    }
-
     /// 上次取过以后，外部文件夹移除了哪些、换了哪些名字。共享层在列表和索引刚换上的那一刻取（`onIndexApplied`），
-    /// 先去掉移除的，再套改名（排在后面的同名文件夹会顶上移除的那个名字）。
+    /// 先去掉移除的，再套改名（排在后面的同名文件夹会顶上移除的那个名字），都套好了再 `persistFollowedExternalNames`。
     /// 拿现在的列表和上层已经跟上的名字按 ID 比，不由每一笔挂载各记各的：各记各的会把同一次改名报两遍，也会盖掉别人还没取走的。
     func consumeExternalNameChanges() -> (removed: [String], renamed: [(old: String, new: String)]) {
-        let current = Dictionary(uniqueKeysWithValues: workspaces.filter(\.isExternalBookmark).map { ($0.id, $0.name) })
-        var followed = current
+        let current = Dictionary(workspaces.map { ($0.id, $0.name) }) { first, _ in first }
+        var followed = Dictionary(workspaces.filter(\.isExternalBookmark).map { ($0.id, $0.name) }) { first, _ in first }
         var removed: [String] = [], renamed: [(old: String, new: String)] = []
         for (id, old) in followedExternalNames {
             var row = id
             while let next = mergedExternalRows[row] { row = next }
-            if let new = current[row] {
+            // 还挂着，只是和别的文件夹指到了同一处，列表里只留了那一个：跟到那一个。留着旧名字，以后就会指到别人的文稿
+            if let new = current[hiddenExternalRows[row] ?? row] {
                 if new != old { renamed.append((old: old, new: new)) }
-            } else if let mounted = externalMounts.records.first(where: { $0.id == row }) {
-                // 还挂着，只是和别的文件夹指到了同一处，列表里只留了那一个：跟到那一个。留着旧名字，以后就会指到别人的文稿
-                if let url = mounted.rootURL, let twin = workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, url) } == true }) {
-                    renamed.append((old: old, new: twin.name))
-                } else {
-                    followed[id] = old
-                }
+            } else if externalMounts.contains(row) {
+                followed[id] = old
             } else {
                 removed.append(old)
             }
@@ -728,6 +687,23 @@ final class WorkspaceStore {
         followedExternalNames = followed
         mergedExternalRows = [:]
         return (removed, renamed)
+    }
+
+    /// 收藏、标签页、最近项目都跟上了，记下来。先改完它们再记：中间被关掉的，下次打开再跟一遍。
+    func persistFollowedExternalNames() {
+        let names = Dictionary(uniqueKeysWithValues: followedExternalNames.map { ($0.key.uuidString, $0.value) })
+        if names != defaults.dictionary(forKey: Self.followedExternalNamesKey) as? [String: String] {
+            defaults.set(names, forKey: Self.followedExternalNamesKey)
+        }
+    }
+
+    /// 上次各外部文件夹在列表里叫什么。旧版本没记，按存下来的名字和先后排一遍，和它当时列出来的一样。
+    private static func savedExternalNames(in defaults: UserDefaults, rows: [(id: UUID, displayName: String)]) -> [UUID: String] {
+        if let saved = defaults.dictionary(forKey: followedExternalNamesKey) as? [String: String] {
+            return Dictionary(uniqueKeysWithValues: saved.compactMap { id, name in UUID(uuidString: id).map { ($0, name) } })
+        }
+        return ExternalFolderNaming.listedNames(for: rows.map { .init(id: $0.id, displayName: $0.displayName) })
+            .mapValues(WorkspacePath.deviceLogicalRoot)
     }
 
     // MARK: - 附件位置与根文件夹的身份（每个根文件夹各自设置，MarkdownCore.AssetFolderRules）
@@ -842,8 +818,8 @@ final class WorkspaceStore {
     }
 
     // MARK: - iCloud 容器状态与按需下载
-    // 容器状态（`iCloudState`）在这里改。文件的同步状态都在 `iCloudItems` 里，这一节把三处来的消息交给它：
-    // 实时元数据（`applyMetadataAvailability`，容器不可用时清空）、扫描结果（`applyScanSnapshot`）、
+    // 容器状态（`iCloudState`）在这里改。文件的同步状态都在 `iCloudItems` 里，三处来的消息交给它：
+    // 实时元数据（`applyMetadataAvailability`，容器不可用时清空）、扫描结果（`applyICloudPart`）、
     // App 自己发起的下载的经过（`ensureDownloaded`）。文件夹的汇总由它自己重算，这里不用管。
     // 同步状态的只读查询在 WorkspaceStore+ICloud.swift。
 
@@ -877,23 +853,11 @@ final class WorkspaceStore {
     private func captureLiveICloudTreeSnapshot() -> FrozenICloudTreeSnapshot {
         FrozenICloudTreeSnapshot(
             workspaces: workspaces.filter(\.isICloud),
-            folders: folders.filter(WorkspacePath.isICloudContainerPath),
-            files: files.filter(WorkspacePath.isICloudContainerPath),
-            childPaths: childPaths.filter { WorkspacePath.isICloudContainerPath($0.key) },
-            rootLooseFiles: rootLooseFilesBySection[.iCloud] ?? []
+            folders: iCloudPart?.index.folders ?? [],
+            files: iCloudPart?.index.files ?? [],
+            childPaths: iCloudPart?.index.childPaths ?? [:],
+            rootLooseFiles: iCloudPart?.looseFiles ?? []
         )
-    }
-
-    private func stripLiveICloudIndex() {
-        workspaces.removeAll(where: \.isICloud)
-        indexedICloudDocumentsURL = nil
-        folders = folders.filter { !WorkspacePath.isICloudContainerPath($0) }
-        files = files.filter { !WorkspacePath.isICloudContainerPath($0) }
-        childPaths = childPaths.filter { !WorkspacePath.isICloudContainerPath($0.key) }
-        rootLooseFilesBySection[.iCloud] = nil
-        urlByLogicalPath = urlByLogicalPath.filter { !WorkspacePath.isICloudContainerPath($0.key) }
-        iCloudItems.replaceScanResults(files: files, placeholderURLs: [:], diskAvailability: [:], metadataKeys: [:])
-        onIndexApplied?()
     }
 
     /// 同步切入或解除 R11 iCloud 冻结：冻结时立刻保留一份只读快照供灰显，并从实时索引移除全部 iCloud 项且作废在途下载与扫描。
@@ -908,8 +872,11 @@ final class WorkspaceStore {
             }
             isICloudFrozen = true
             _ = beginICloudImportTransition()
-            if scanTask != nil { needsScan = true }
-            stripLiveICloudIndex()
+            // 从实时索引里拿掉；正在扫的那一次不作数，等着它的人放行
+            applyICloudPart(nil, documents: nil)
+            composeIndex()
+            onIndexApplied?()
+            scans.request(.iCloud)
         } else {
             isICloudFrozen = false
             frozenICloudTree = nil
@@ -930,7 +897,7 @@ final class WorkspaceStore {
     func updateICloudState(_ state: ICloudAvailabilityState, announcedGeneration: UUID? = nil) async {
         let changed = iCloudState != state
         let generation = announcedGeneration ?? (changed ? beginICloudImportTransition() : nil)
-        let hadLiveICloud = !workspaces.filter(\.isICloud).isEmpty || !(rootLooseFilesBySection[.iCloud] ?? []).isEmpty
+        let hadLiveICloud = iCloudPart.map { !$0.roots.isEmpty || !$0.looseFiles.isEmpty } ?? false
         iCloudState = state
         if let docsURL = state.documentsURL {
             lastKnownICloudDocumentsDirectoryURL = docsURL
@@ -947,9 +914,7 @@ final class WorkspaceStore {
         }
         // 已有正常索引时短暂重新探测（.loading）不先清空索引，免得界面闪烁或丢掉冻结快照。
         if state.isLoading && hadLiveICloud { return }
-        if !isICloudFrozen, changed || state.isAvailable {
-            await rescanAllWorkspacesAsync()
-        }
+        if !isICloudFrozen, changed || state.isAvailable { await rescan(touching: [.iCloud]) }
     }
 
     func applyMetadataAvailability(_ availabilities: [String: ICloudItemAvailability]) {
@@ -1034,7 +999,7 @@ final class WorkspaceStore {
                 operation: { try await downloader(logicalURL, placeholder, waitForCurrent) },
                 observer: InFlightDownloads.Observer(
                     succeeded: { [weak self] in self?.iCloudItems.downloadDidSucceed(at: path) },
-                    rescan: { [weak self] in await self?.rescanAllWorkspacesAsync() },
+                    rescan: { [weak self] in await self?.rescan(touching: [.iCloud]) },
                     failed: { [weak self] error in self?.downloadDidFail(at: path, error: error) },
                     ended: { [weak self] in self?.iCloudItems.downloadDidEnd(at: path) }
                 )

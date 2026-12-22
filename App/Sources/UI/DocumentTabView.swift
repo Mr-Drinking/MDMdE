@@ -93,6 +93,8 @@ struct DocumentTabView: View {
                     ProgressView("正在处理文稿…")
                 } else if model.store.isPossiblyPendingICloudPath(path) {
                     ProgressView("正在连接iCloud…")
+                } else if model.store.isAwaitingFirstScan(path) {
+                    ProgressView("正在打开…")
                 } else {
                     ContentUnavailableView(
                         "找不到文稿",
@@ -538,7 +540,7 @@ private struct DocumentSessionContentView: View {
                         Button(versionTitle(version)) {
                             Task {
                                 await session.resolveConflict(using: version)
-                                await model.store.rescanAllWorkspacesAsync()
+                                model.store.requestRescan()
                             }
                         }
                     }
@@ -555,7 +557,7 @@ private struct DocumentSessionContentView: View {
                 Task {
                     await session.resolveConflictByKeepingLocal()
                     // 冲突副本是新文件，重新扫描后才出现在文件列表里
-                    await model.store.rescanAllWorkspacesAsync()
+                    model.store.requestRescan()
                 }
             }
             .buttonStyle(.borderedProminent)

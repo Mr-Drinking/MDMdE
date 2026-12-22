@@ -203,6 +203,7 @@ final class WorkspaceListTests: XCTestCase {
         ledger.revokeBookmarks(for: lost)
         ledger.revokeBookmarks(for: third)
         let store = makeStore(env, ledger: ledger)
+        await store.rescanAllWorkspacesAsync()
         XCTAssertEqual(store.workspaces(in: .device).map(\.bookmarkNeedsReauth), [true, true])
         let fm = FileManager.default
         let watcher = ListIndexWatcher(store)

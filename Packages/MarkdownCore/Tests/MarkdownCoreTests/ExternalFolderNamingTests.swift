@@ -137,4 +137,31 @@ final class ExternalFolderNamingTests: XCTestCase {
             XCTAssertEqual(suggest("\(device)/\(rootName)/\(rootName)/新稿"), "\(root)/\(rootName)/新稿.md")
         }
     }
+
+    // MARK: 列表里的名字
+
+    private func listed(_ rows: [(String, String?)]) -> [String] {
+        let rows = rows.map { ExternalFolderNaming.Row(id: UUID(), displayName: $0.0, keptName: $0.1) }
+        let names = ExternalFolderNaming.listedNames(for: rows)
+        return rows.map { names[$0.id] ?? "没有名字" }
+    }
+
+    func testSameNamedFoldersAreNumberedInOrder() {
+        XCTAssertEqual(listed([("资料", nil), ("笔记", nil), ("资料", nil), ("资料", nil)]), ["资料", "笔记", "资料 2", "资料 3"])
+        XCTAssertEqual(listed([("Notes", nil), ("notes", nil), ("notes 2", nil)]), ["Notes", "notes 2", "notes 2 2"], "不区分大小写")
+        XCTAssertEqual(listed([("", nil), ("", nil)]), ["外部文件夹", "外部文件夹 2"])
+    }
+
+    /// 还没扫到的行占着上次的名字，先扫完的同名行绕开；都扫完了照先后排。
+    func testRowsNotScannedYetKeepTheirNames() {
+        // 上次「资料」「资料 2」，后一个先扫完
+        XCTAssertEqual(listed([("资料", "资料"), ("资料", nil)]), ["资料", "资料 2"])
+        // 上次关掉以前，前一个刚重选成「资料新」，后一个还没来得及顶上来
+        XCTAssertEqual(listed([("资料新", nil), ("资料", "资料 2")]), ["资料新", "资料 2"])
+        XCTAssertEqual(listed([("资料新", "资料"), ("资料", nil)]), ["资料", "资料 2"], "收藏还指着前一个，后一个不能先叫「资料」")
+        XCTAssertEqual(listed([("资料新", nil), ("资料", nil)]), ["资料新", "资料"])
+        // 前一个改成了后一个正占着的名字
+        XCTAssertEqual(listed([("笔记", nil), ("笔记", "笔记")]), ["笔记 2", "笔记"])
+        XCTAssertEqual(listed([("笔记", nil), ("笔记", nil)]), ["笔记", "笔记 2"])
+    }
 }

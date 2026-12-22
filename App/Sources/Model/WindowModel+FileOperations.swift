@@ -231,7 +231,7 @@ extension WindowModel {
                 showError(title: "无法移除工作区", message: "“\(name)”当前不可移除。")
                 return
             }
-            await store.rescanAllWorkspacesAsync()
+            store.requestRescan()
         }
     }
 
@@ -512,7 +512,7 @@ extension WindowModel {
     /// 能不能把拷贝或剪切的项目粘贴到这个文件夹（不能粘进自己或自己的子文件夹；剪切的粘回原处没有意义）。
     func canPasteFileTreeItem(intoFolder destFolder: String) -> Bool {
         guard let item = fileClipboard,
-              store.isFolder(destFolder),
+              store.isFolder(destFolder), store.url(for: destFolder) != nil,
               store.isFile(item.path) || store.isFolder(item.path)
         else { return false }
         if item.operation == .cut && store.isRootWorkspace(item.path) { return false }
@@ -587,6 +587,7 @@ extension WindowModel {
     ) {
         let touchesICloud = store.isInICloudWorkspace(dest) || paths.contains { store.isInICloudWorkspace($0) }
         let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
+        let names = store.folderNames()
         Task {
             let targets = store.replacementTargets(paths, in: dest, policy: policy)
             do {
@@ -610,9 +611,9 @@ extension WindowModel {
                         confirmedTargets: confirmedTargets, cloudPermit: cloudPermit
                     )
                 }
-                applyCopied(result, into: dest)
+                applyCopied(result, into: store.currentPath(dest, since: names))
             } catch let error as PartialFileOperationError<MoveResult> {
-                applyCopied(error.completed, into: dest)
+                applyCopied(error.completed, into: store.currentPath(dest, since: names))
                 showError(title: "粘贴失败", message: error.localizedDescription)
             } catch {
                 showFileOperationError(title: "粘贴失败", error)
@@ -658,6 +659,7 @@ extension WindowModel {
     func rename(path: String, to newName: String) {
         let touchesICloud = store.isInICloudWorkspace(path)
         let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
+        let names = store.folderNames()
         Task {
             // P0：改名前必须先保存并关闭路径及其全部子路径下的会话，再走 NSFileCoordinator 移动
             do {
@@ -669,7 +671,7 @@ extension WindowModel {
                 let updated = try await sessions.withClosedDocuments(at: [path]) {
                     try await store.rename(path: path, to: newName, cloudPermit: cloudPermit)
                 }
-                shared.publishInternalRewrites([path: updated])
+                shared.publishInternalRewrites([store.currentPath(path, since: names): updated])
             } catch {
                 showFileOperationError(title: "重新命名失败", error)
             }
@@ -771,6 +773,7 @@ extension WindowModel {
     ) {
         let touchesICloud = store.isInICloudWorkspace(dest) || paths.contains { store.isInICloudWorkspace($0) }
         let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
+        let names = store.folderNames()
         Task {
             let targets = store.replacementTargets(paths, in: dest, policy: policy)
             do {
@@ -790,9 +793,9 @@ extension WindowModel {
                         confirmedTargets: confirmedTargets, cloudPermit: cloudPermit
                     )
                 }
-                applyMoved(result, into: dest)
+                applyMoved(result, into: store.currentPath(dest, since: names))
             } catch let error as PartialFileOperationError<MoveResult> {
-                applyMoved(error.completed, into: dest)
+                applyMoved(error.completed, into: store.currentPath(dest, since: names))
                 showError(title: "移动失败", message: error.localizedDescription)
             } catch {
                 showFileOperationError(title: "移动失败", error)

@@ -313,8 +313,32 @@ extension WindowModel {
     func pruneStaleRecentlyClosed() {
         recentlyClosed.removeAll { tab in
             guard let p = tab.documentPath else { return true }
-            return !(store.isFile(p) || store.workspaceNeedsReauth(forPath: p))
+            return !(store.isFile(p) || store.mayStillExist(p))
         }
+    }
+
+    /// 启动时留着的标签页，所在的外部文件夹扫到了，里面却没有这一篇：换成起始页，说一声。
+    /// 已经有会话的不动：从备份恢复的，页面自己会说原文件怎么了。
+    func dropMissingDocuments(where isMissing: (String) -> Bool) {
+        var missingNames: [String] = []
+        var updated = tabs
+        for i in updated.indices {
+            updated[i].replaceDocumentsWithStartPage(preservingCurrentPage: existingSession(for: tabs[i]) != nil) { path in
+                guard isMissing(path) else { return false }
+                missingNames.append(WorkspacePath.name(of: path))
+                return true
+            }
+        }
+        if !missingNames.isEmpty { tabs = updated }
+        if recentlyClosed.contains(where: { $0.documentPath.map(isMissing) == true }) {
+            recentlyClosed.removeAll { $0.documentPath.map(isMissing) == true }
+        }
+        if let notice = Self.missingDocumentsNotice(missingNames) { showToast(notice) }
+    }
+
+    private static func missingDocumentsNotice(_ names: [String]) -> String? {
+        guard !names.isEmpty else { return nil }
+        return "上次打开的文稿已移动或删除：\(Set(names).sorted().prefix(2).joined(separator: "、"))。"
     }
 
     // MARK: 存取上次的标签页
@@ -372,10 +396,7 @@ extension WindowModel {
             copy.rewriteDocumentPaths { store.migrateLegacyLogicalPath($0) }
             // 「前进」栈只换写法，里面找不到的路径留着，到用的时候再看（`tapForward`）
             copy.replaceDocumentsWithStartPage { p in
-                if store.isFile(p) || store.workspaceNeedsReauth(forPath: p)
-                    || store.isPossiblyPendingICloudPath(p) || store.isFrozenICloudPath(p) {
-                    return false
-                }
+                if store.isFile(p) || store.mayStillExist(p) { return false }
                 missingNames.append(WorkspacePath.name(of: p))
                 return true
             }
@@ -395,24 +416,15 @@ extension WindowModel {
                 var copy = tab
                 copy.rewriteDocumentPaths { store.migrateLegacyLogicalPath($0) }
                 guard let p = copy.documentPath else { return nil }
-                let valid = store.isFile(p)
-                    || store.workspaceNeedsReauth(forPath: p)
-                    || store.isPossiblyPendingICloudPath(p)
-                    || store.isFrozenICloudPath(p)
-                return valid ? copy : nil
+                return store.isFile(p) || store.mayStillExist(p) ? copy : nil
             }
         }
 
-        var notice: String?
-        if !missingNames.isEmpty {
-            let uniqueMissing = Array(Set(missingNames)).sorted()
-            notice = "上次打开的文稿已移动或删除：\(uniqueMissing.prefix(2).joined(separator: "、"))。"
-        }
         return SavedTabs(
             tabs: cleaned,
             selectedID: selectedID,
             recentlyClosed: recentlyClosed,
-            notice: notice
+            notice: missingDocumentsNotice(missingNames)
         )
     }
 }

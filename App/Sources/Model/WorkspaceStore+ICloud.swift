@@ -316,7 +316,7 @@ extension WorkspaceStore {
         let targets = downloadableFiles(under: path)
         guard !targets.isEmpty else { return 0 }
         try await downloadPathsConcurrently(targets, waitForCurrent: true)
-        await rescanAllWorkspacesAsync()
+        await rescan(touching: [.iCloud])
         return targets.count
     }
 
@@ -327,7 +327,7 @@ extension WorkspaceStore {
             let cloudDescendants = files.filter { $0.hasPrefix(prefix) && isCloudOnlyFile($0) }.sorted()
             guard !cloudDescendants.isEmpty else { return }
             try await downloadPathsConcurrently(cloudDescendants, waitForCurrent: false)
-            await rescanAllWorkspacesAsync()
+            await rescan(touching: [.iCloud])
         } else if isCloudOnlyFile(path) {
             _ = try await ensureDownloaded(path: path)
         }

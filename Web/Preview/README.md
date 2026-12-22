@@ -100,7 +100,7 @@ npm test
 - **DOMPurify 会删掉自定义协议的绝对地址。** `<img src="mdpreview://…">`、`<video src="mdpreview://…">`、`![](mdpreview://…)`
   过滤后都没有了 `src`（在预览页里实测）。文档用相对路径就没事；要让原生端改写成绝对地址，得给 DOMPurify 设 `ALLOWED_URI_REGEXP`。
 - **程序滚动不一定立刻生效。** 在 WKWebView 里，刚载入的页面中的程序滚动、连着两次不等待的程序滚动，偶尔要零点几秒才到位，
-  中间可能回跳到旧位置（模拟器上各见过一次）。`scrollToLine` 之后只忽略 200 毫秒内的滚动事件，若常见回跳，这个窗口不够。
+  中间可能回跳到旧位置（模拟器上各见过一次）。`scrollToLine` 之后只忽略 260 毫秒内的滚动事件，若常见回跳，这个窗口不够。
   iPhone 13 mini 上的滚动同步测试没有出现回跳，跳转都在 3 毫秒内到位。
 
 调研细节见 `docs/research/preview_and_language_service.md`。

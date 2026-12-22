@@ -326,7 +326,7 @@ extension SessionTimingTests {
         var duplicateFreeze = false
         let timer = device.files.clock.schedule(afterMilliseconds: 2100) {
             device.engine.handleExternalChange(.accountChange)
-            let second = freeze.apply(.kvsAccountChanged(currentAccount: newID), hasFrozenItems: true)
+            let second = freeze.apply(.identityChanged(currentAccount: newID), hasFrozenItems: true)
             if second.shouldFreezeNow { duplicateFreeze = true }
             device.kvs.upload()
         }

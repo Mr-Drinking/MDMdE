@@ -618,6 +618,8 @@ final class ICloudSyncTests: XCTestCase {
         let env = try makeIsolatedDirectories()
         env.defaults.set(["iCloud:随笔/草稿.md"], forKey: "mdmde_favorites_v1")
         env.defaults.set(["iCloud:随笔/草稿.md"], forKey: "mdmde_recentDocuments_v1")
+        // 用过iCloud云盘的设备才会有这些记录；从没开过的不冻结（`testNeverUsedICloudIsNotFrozenAndStillAutoEnables`）
+        env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
 
         let loadingStore = WorkspaceStore(
             defaults: env.defaults,

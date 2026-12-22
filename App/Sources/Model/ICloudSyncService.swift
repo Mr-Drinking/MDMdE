@@ -279,6 +279,12 @@ final class ICloudSyncService {
         stopMetadataQuery()
     }
 
+    /// `stopMetadataQueryImmediately()` 以后没有关成：接回被取消的探测，已经接上的只重新监听元数据。
+    func resumeInterruptedConnection() {
+        guard state.isAvailable else { return refreshContainer(reportUnchanged: true) }
+        if startsMetadataQuery, !isMonitoringPaused { startMetadataQueryIfNeeded() }
+    }
+
     /// 仅只读解析容器 `Documents/` 地址（不创建目录，供 `.loading` 期关闭驱逐或冷启动打开自家容器文件使用）。
     func resolveExistingContainerDocumentsURLReadOnly() async -> URL? {
         if let current = state.documentsURL {
@@ -357,6 +363,15 @@ final class ICloudSyncService {
             recordConfirmedIdentity(liveData)
         }
         refreshContainer(reportUnchanged: wasUnreadable)
+    }
+
+    /// KVS 报换号时核对一次云盘账号。冻不冻结只看实际读到的标识：没变就什么都不做，通知来几条、早到晚到都一样。
+    /// 标识晚一步才变也不会写错：写入点核对实时账号，原件内容和上次读入的一样才写，变了以后另有身份通知。
+    func recheckIdentity() {
+        if let live = identityDataProvider(), !live.isEmpty,
+           let last = lastIdentityData, SyncAccountIdentity.isSame(live, last),
+           let confirmed = confirmedIdentityData, SyncAccountIdentity.isSame(live, confirmed) { return }
+        handleUbiquityIdentityDidChange()
     }
 
     /// 恢复备份与重载核对须同时认得当前账号和已连接的账号，不能仅凭上次存下的标识。
@@ -599,7 +614,8 @@ final class ICloudSyncService {
         isQueryUpdatesDisabledForPause = false
     }
 
-    private func scheduleMetadataDelivery(
+    /// 也供测试直接交付（模拟器里没有真的元数据查询结果）。
+    func scheduleMetadataDelivery(
         _ computed: [String: ICloudItemAvailability],
         needsDiskRescan: Bool,
         marksInitialGatheringFinished: Bool

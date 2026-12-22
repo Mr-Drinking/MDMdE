@@ -134,31 +134,29 @@ final class ICloudFreezeStateTests: XCTestCase {
         XCTAssertTrue(switched.canReload)
     }
 
+    /// 身份通知和 KVS 都只是「去核对一次」。读到新账号就冻结，同一个账号再来几条都不重复冻结。
     func testTwoAccountChangeSignalsInEitherOrderFreezeOnceAndDeduplicateSecond() {
-        // 顺序 1：NSUbiquityIdentityDidChange 先到，KVS AccountChange 后到
         var m1 = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
         let first1 = m1.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
         XCTAssertTrue(first1.shouldFreezeNow)
         XCTAssertTrue(first1.accountOrContainerChanged)
         let gen1 = m1.freezeGeneration
-        let second1 = m1.apply(.kvsAccountChanged(currentAccount: accountB), hasFrozenItems: true)
+        let second1 = m1.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
         XCTAssertFalse(second1.shouldFreezeNow)
         XCTAssertTrue(second1.ignored)
         XCTAssertEqual(m1.freezeGeneration, gen1)
         XCTAssertTrue(m1.isFrozen)
         XCTAssertEqual(m1.confirmedAccount, accountB)
 
-        // 顺序 2：KVS AccountChange 先到（此时系统 identity 可能还没更新仍为 A 或为 nil），NSUbiquityIdentityDidChange 后到
+        // 第一条到的时候标识还是原账号：不冻结。变了以后再来一条才冻结。
         var m2 = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
-        let first2 = m2.apply(.kvsAccountChanged(currentAccount: accountA), hasFrozenItems: true)
-        XCTAssertTrue(first2.shouldFreezeNow)
-        XCTAssertTrue(first2.accountOrContainerChanged)
-        let gen2 = m2.freezeGeneration
+        let early = m2.apply(.identityChanged(currentAccount: accountA), hasFrozenItems: true)
+        XCTAssertTrue(early.ignored)
+        XCTAssertTrue(m2.isUsable)
         let second2 = m2.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
-        XCTAssertFalse(second2.shouldFreezeNow)
-        XCTAssertTrue(second2.ignored)
-        XCTAssertEqual(m2.freezeGeneration, gen2)
-        XCTAssertTrue(m2.isFrozen)
+        XCTAssertTrue(second2.shouldFreezeNow)
+        XCTAssertTrue(second2.accountOrContainerChanged)
+        let gen2 = m2.freezeGeneration
         XCTAssertEqual(m2.confirmedAccount, accountB)
         XCTAssertTrue(m2.accountChangedSinceFreeze)
 
@@ -245,11 +243,13 @@ final class ICloudFreezeStateTests: XCTestCase {
         XCTAssertTrue(standby.isFrozen)
         XCTAssertEqual(standby.confirmedAccount, accountA)
 
-        // 自动开启后 KVS 先到同样冻结
+        // 自动开启后来了通知：账号没变不冻结，变了照样冻结
         var standbyKVS = ICloudFreezeMachine()
         _ = standbyKVS.apply(.unconfiguredStandby)
         _ = standbyKVS.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: false)
-        let kvsFroze = standbyKVS.apply(.kvsAccountChanged(currentAccount: accountA), hasFrozenItems: true)
+        XCTAssertTrue(standbyKVS.apply(.identityChanged(currentAccount: accountA), hasFrozenItems: true).ignored)
+        XCTAssertTrue(standbyKVS.isUsable)
+        let kvsFroze = standbyKVS.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
         XCTAssertTrue(kvsFroze.shouldFreezeNow)
         XCTAssertTrue(kvsFroze.accountOrContainerChanged)
         XCTAssertTrue(standbyKVS.isFrozen)
@@ -262,103 +262,93 @@ final class ICloudFreezeStateTests: XCTestCase {
         XCTAssertFalse(explicitOff.isUsable)
     }
 
-    // 审计 07：同一轮换号的 KVS 晚到（已连接且已手动重载后）去重一次；归属不确定（nil）、再次 KVS 或真正 B→C 绝不吞掉。
-    func testLateKVSAfterConnectAndReloadDeduplicatesOnceWithoutSwallowingUncertainOrThirdAccount() {
-        // 情形 1：Identity 先到 → 连接 B → 完成重载 → 同一轮 KVS 晚到且实时身份确认为 B：去重不冻结
-        var m = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
-        let f1 = m.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
-        XCTAssertTrue(f1.shouldFreezeNow)
-        let gen1 = m.freezeGeneration
-        let conn = m.apply(.connected(account: accountB, containerPath: containerB), hasFrozenItems: true)
-        XCTAssertTrue(conn.didRecoverAwaitingReload)
-        let ticket = m.beginReload()
-        XCTAssertNotNil(ticket)
-        XCTAssertTrue(m.finishReload(ticket: ticket!))
-        XCTAssertTrue(m.isUsable)
-
-        let lateKVS = m.apply(.kvsAccountChanged(currentAccount: accountB), hasFrozenItems: true)
-        XCTAssertTrue(lateKVS.ignored)
-        XCTAssertFalse(lateKVS.shouldFreezeNow)
-        XCTAssertFalse(lateKVS.accountOrContainerChanged)
-        XCTAssertEqual(m.freezeGeneration, gen1)
-        XCTAssertTrue(m.isUsable)
-
-        // 已经消耗掉一次去重后，再收到 KVS 必须正常冻结（不能吞掉后续切号）
-        let secondKVS = m.apply(.kvsAccountChanged(currentAccount: accountB), hasFrozenItems: true)
-        XCTAssertTrue(secondKVS.shouldFreezeNow)
-        XCTAssertGreaterThan(m.freezeGeneration, gen1)
-        XCTAssertTrue(m.isFrozen)
-
-        // 情形 2：归属不确定（currentAccount == nil）时绝不吞信号，先冻结保安全
-        var mNil = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
-        _ = mNil.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
-        _ = mNil.apply(.connected(account: accountB, containerPath: containerB), hasFrozenItems: true)
-        _ = mNil.finishReload(ticket: mNil.beginReload()!)
-        let uncertain = mNil.apply(.kvsAccountChanged(currentAccount: nil), hasFrozenItems: true)
-        XCTAssertTrue(uncertain.shouldFreezeNow)
-        XCTAssertFalse(uncertain.ignored)
-        XCTAssertTrue(mNil.isFrozen)
-
-        // 情形 3：B→C 真正再次换号（KVS 读到 C），绝不吞掉
-        var mC = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
-        _ = mC.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
-        _ = mC.apply(.connected(account: accountB, containerPath: containerB), hasFrozenItems: true)
-        _ = mC.finishReload(ticket: mC.beginReload()!)
-        let switchC = mC.apply(.kvsAccountChanged(currentAccount: accountC), hasFrozenItems: true)
-        XCTAssertTrue(switchC.shouldFreezeNow)
-        XCTAssertTrue(switchC.accountOrContainerChanged)
-        XCTAssertEqual(mC.confirmedAccount, accountC)
-        XCTAssertTrue(mC.isFrozen)
+    /// 换号并接上以后，这一轮剩下的通知不管从哪条路来、晚多久、来几条，都不再冻结（审计07、三审1）。
+    func testLateNoticesAfterSwitchNeverFreezeAgain() {
+        enum Route: CaseIterable { case notice, probe, signOutThenIn, coldStart }
+        for route in Route.allCases {
+            var m = route == .coldStart
+                ? ICloudFreezeMachine(confirmedAccount: accountA)
+                : ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
+            switch route {
+            case .notice:
+                XCTAssertTrue(m.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true).shouldFreezeNow)
+            case .probe:
+                // 退出A，在系统设置里登录B，回前台的重探先认出B
+                _ = m.apply(.unavailable(.notSignedIn), hasFrozenItems: true)
+                _ = m.apply(.connecting, hasFrozenItems: true)
+            case .signOutThenIn:
+                _ = m.apply(.identityChanged(currentAccount: nil), hasFrozenItems: true)
+                _ = m.apply(.identityChanged(currentAccount: nil), hasFrozenItems: true)
+                _ = m.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
+            case .coldStart:
+                break
+            }
+            let connected = m.apply(.connected(account: accountB, containerPath: containerB), hasFrozenItems: route != .coldStart)
+            XCTAssertTrue(connected.accountOrContainerChanged, "\(route)")
+            if let ticket = m.beginReload() {
+                XCTAssertTrue(ticket.accountChanged)
+                XCTAssertTrue(m.finishReload(ticket: ticket))
+            }
+            XCTAssertTrue(m.isUsable, "\(route)")
+            let generation = m.freezeGeneration
+            for _ in 0..<3 {
+                let late = m.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
+                XCTAssertTrue(late.ignored && !late.shouldFreezeNow && !late.accountOrContainerChanged, "\(route)")
+            }
+            XCTAssertEqual(m.freezeGeneration, generation)
+            XCTAssertTrue(m.isUsable, "\(route)")
+        }
     }
 
-    /// 复审06及其修复的放行方向：KVS 先报换号时，等待时限内读到原账号不算恢复；
-    /// 到时限仍是原账号（只来一条通知）必须能恢复，并按换号处理；时限后晚到的配对身份仍去重。
-    func testKVSFirstWithOldAccountWaitsThenRecoversAsAccountChange() {
-        // 只来KVS一条通知，账号其实没变。
+    /// 放行晚到的通知不等于放过真的变化：读不出、又换到第三个账号都照样冻结。
+    func testNoticeAfterSwitchStillFreezesOnUnreadableOrThirdAccount() {
+        for next in [nil, accountC] {
+            var m = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
+            _ = m.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
+            _ = m.apply(.connected(account: accountB, containerPath: containerB), hasFrozenItems: true)
+            _ = m.finishReload(ticket: m.beginReload()!)
+            let t = m.apply(.identityChanged(currentAccount: next), hasFrozenItems: true)
+            XCTAssertTrue(t.shouldFreezeNow)
+            XCTAssertTrue(m.isFrozen)
+            XCTAssertEqual(t.accountOrContainerChanged, next != nil)
+            XCTAssertEqual(m.confirmedAccount, next ?? accountB)
+        }
+    }
+
+    /// 只来一条换号通知、账号其实没变：不冻结，已经发出的重载凭据也不作废（作者定，2026-12-22）。
+    func testNoticeWithUnchangedAccountNeverFreezes() {
         var m = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
-        XCTAssertTrue(m.apply(.kvsAccountChanged(currentAccount: accountA), hasFrozenItems: true).shouldFreezeNow)
-        let gen = m.freezeGeneration
-        XCTAssertTrue(m.isAwaitingAccountDeparture)
+        XCTAssertTrue(m.apply(.identityChanged(currentAccount: accountA), hasFrozenItems: true).ignored)
+        XCTAssertTrue(m.isUsable)
+        XCTAssertEqual(m.freezeGeneration, 0)
+
+        _ = m.apply(.unavailable(.containerUnavailable), hasFrozenItems: true)
         _ = m.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: true)
-        XCTAssertFalse(m.canReload, "时限内读到原账号不能放行")
-        _ = m.apply(.identityChanged(currentAccount: accountA), hasFrozenItems: true)
-        XCTAssertFalse(m.canReload)
-        XCTAssertFalse(m.apply(.accountDepartureWaitElapsed, hasFrozenItems: true).ignored)
-        XCTAssertFalse(m.isAwaitingAccountDeparture)
-        let recovered = m.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: true)
-        XCTAssertTrue(recovered.didRecoverAwaitingReload)
-        XCTAssertEqual(m.recoveryKind, .accountChanged)
-        XCTAssertEqual(m.beginReload()?.accountChanged, true, "有改动的页重新载入后只读")
-        XCTAssertEqual(m.freezeGeneration, gen)
-        XCTAssertTrue(m.apply(.accountDepartureWaitElapsed, hasFrozenItems: true).ignored)
-
-        // 恢复以后才真的换号：必须重新冻结，作废已经发出的重载凭据。
         let ticket = m.beginReload()
-        let late = m.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
-        XCTAssertTrue(late.shouldFreezeNow)
-        XCTAssertGreaterThan(m.freezeGeneration, gen)
-        XCTAssertFalse(m.finishReload(ticket: ticket!))
+        XCTAssertEqual(ticket?.accountChanged, false)
+        XCTAssertTrue(m.apply(.identityChanged(currentAccount: accountA), hasFrozenItems: true).ignored)
+        XCTAssertTrue(m.finishReload(ticket: ticket!))
 
-        // 时限已过、还没重新探测时身份通知才到：属于同一轮换号，不重复推进代次。
-        var paired = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
-        _ = paired.apply(.kvsAccountChanged(currentAccount: accountA), hasFrozenItems: true)
-        let pairedGen = paired.freezeGeneration
-        _ = paired.apply(.accountDepartureWaitElapsed, hasFrozenItems: true)
-        let identity = paired.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
-        XCTAssertFalse(identity.shouldFreezeNow)
-        XCTAssertEqual(paired.freezeGeneration, pairedGen)
-        XCTAssertTrue(paired.apply(.connected(account: accountB, containerPath: containerB), hasFrozenItems: true).didRecoverAwaitingReload)
-        XCTAssertEqual(paired.confirmedAccount, accountB)
+        // 恢复以后才真的换号：重新冻结，作废已经发出的凭据。
+        _ = m.apply(.unavailable(.containerUnavailable), hasFrozenItems: true)
+        _ = m.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: true)
+        let stale = m.beginReload()
+        XCTAssertTrue(m.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true).shouldFreezeNow)
+        XCTAssertFalse(m.finishReload(ticket: stale!))
 
-        // KVS时身份读不出：照样等待，时限后读到原账号按换号恢复，读不出仍冻结。
-        var unreadable = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
-        _ = unreadable.apply(.kvsAccountChanged(currentAccount: nil), hasFrozenItems: true)
-        XCTAssertTrue(unreadable.isAwaitingAccountDeparture)
-        _ = unreadable.apply(.accountDepartureWaitElapsed, hasFrozenItems: true)
-        _ = unreadable.apply(.connected(account: nil, containerPath: containerA), hasFrozenItems: true)
-        XCTAssertFalse(unreadable.canReload)
-        _ = unreadable.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: true)
-        XCTAssertTrue(unreadable.canReload)
-        XCTAssertEqual(unreadable.recoveryKind, .accountChanged)
+        // 冻结中账号仍读不出：来通知也不放行。
+        _ = m.apply(.connected(account: nil, containerPath: containerA), hasFrozenItems: true)
+        XCTAssertFalse(m.canReload)
+    }
+
+    /// 冷启动就发现换了号、又已经有iCloud页时，要真的冻结会话，不能只有状态机记着冻结。
+    func testColdStartSwitchWithOpenItemsFreezesThem() {
+        var m = ICloudFreezeMachine(confirmedAccount: accountA)
+        let t = m.apply(.connected(account: accountB, containerPath: containerB), hasFrozenItems: true)
+        XCTAssertTrue(t.shouldFreezeNow)
+        XCTAssertTrue(t.didRecoverAwaitingReload)
+        XCTAssertEqual(t.generation, m.freezeGeneration)
+        XCTAssertTrue(m.canReload)
+        XCTAssertEqual(m.beginReload()?.accountChanged, true)
     }
 }

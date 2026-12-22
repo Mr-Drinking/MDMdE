@@ -240,6 +240,17 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
     // 开着元数据查询时等初扫完成再建。现在 App 不再自己建：用户打开开关、容器接好以后，容器里没有「斟酌笔记」就问一次，
     // 选「新建“斟酌笔记”」才建，选「等待同步」不建、开关开着，选「取消」开关退回关闭。
 
+    /// 模拟的 Apple 账号标识，换号时改它。
+    private final class TokenBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: Data?
+        init(_ value: Data?) { storage = value }
+        var value: Data? {
+            get { lock.withLock { storage } }
+            set { lock.withLock { storage = newValue } }
+        }
+    }
+
     private typealias DriveDevice = (store: WorkspaceStore, iCloudSync: ICloudSyncService, shared: SharedAppStore)
 
     private final class EvictCounter: @unchecked Sendable {
@@ -253,6 +264,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         env: Env,
         container: ContainerBox,
         initialState: ICloudAvailabilityState,
+        token: TokenBox = TokenBox(Data("account-A".utf8)),
         evict: @escaping @Sendable (URL) -> Void = { _ in }
     ) -> DriveDevice {
         let store = WorkspaceStore(
@@ -264,7 +276,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         let iCloudSync = ICloudSyncService(
             startsMetadataQuery: false,
             defaults: env.defaults,
-            hasIdentityToken: { true },
+            identityTokenData: { token.value },
             containerResolver: { _ in container.value }
         )
         let shared = SharedAppStore(store: store, defaults: env.defaults, iCloudSync: iCloudSync)
@@ -272,12 +284,15 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
     }
 
     /// 一台还没打开「使用iCloud云盘」的设备（开关存着关），容器能接上。
-    private func makeDriveOffDevice(env: Env, evict: @escaping @Sendable (URL) -> Void = { _ in }) -> DriveDevice {
+    private func makeDriveOffDevice(
+        env: Env, token: TokenBox = TokenBox(Data("account-A".utf8)), evict: @escaping @Sendable (URL) -> Void = { _ in }
+    ) -> DriveDevice {
         env.defaults.set(false, forKey: ICloudSyncService.userEnabledDefaultsKey)
         return makeDriveDevice(
             env: env,
             container: ContainerBox(env.iCloudDocs.deletingLastPathComponent()),
             initialState: .disabledByUser,
+            token: token,
             evict: evict
         )
     }
@@ -752,14 +767,15 @@ extension SharedAppStoreCloudStateTests {
         let b = try makeEnv()
         a.defaults.set(false, forKey: ICloudSyncService.userEnabledDefaultsKey)
         let container = ContainerBox(a.iCloudDocs.deletingLastPathComponent())
-        let device = makeDriveDevice(env: a, container: container, initialState: .disabledByUser)
+        let token = TokenBox(Data("account-A".utf8))
+        let device = makeDriveDevice(env: a, container: container, initialState: .disabledByUser, token: token)
         try await connect(device) { device.shared.enableICloudDrive() }
         XCTAssertTrue(device.shared.isAskingAboutICloudDefaultFolder)
         let old = try XCTUnwrap(device.shared.defaultFolderQuestionID)
         container.value = b.iCloudDocs.deletingLastPathComponent()
-        device.iCloudSync.onIdentityDidChange?()
+        token.value = Data("account-B".utf8)
+        device.iCloudSync.recheckIdentity()
         XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
-        device.iCloudSync.refreshContainer()
         try await waitUntilOrFail { device.store.iCloudDocumentsDirectoryURL == b.iCloudDocs && device.shared.isAskingAboutICloudDefaultFolder }
         let fresh = try XCTUnwrap(device.shared.defaultFolderQuestionID)
         XCTAssertNotEqual(old, fresh)
@@ -788,12 +804,13 @@ extension SharedAppStoreCloudStateTests {
 
     func testAccountChangeInvalidatesQueuedFolderCreation() async throws {
         let env = try makeEnv()
-        let device = makeDriveOffDevice(env: env)
+        let token = TokenBox(Data("account-A".utf8))
+        let device = makeDriveOffDevice(env: env, token: token)
         try await connect(device) { device.shared.enableICloudDrive() }
         let id = try XCTUnwrap(device.shared.defaultFolderQuestionID)
         let creation = try XCTUnwrap(device.shared.answerICloudDefaultFolderQuestion(.createFolder, id: id))
-        device.iCloudSync.onIdentityDidChange?()
-        device.iCloudSync.refreshContainer()
+        token.value = Data("account-B".utf8)
+        device.iCloudSync.recheckIdentity()
         _ = await creation.value
         XCTAssertFalse(defaultFolderExists(in: env))
     }

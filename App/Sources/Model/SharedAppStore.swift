@@ -36,10 +36,9 @@ final class SharedAppStore {
     private(set) var iCloudFreeze: ICloudFreezeMachine
     /// 正在执行用户触发的「重新载入」（防止重复点击或中途关闭 iCloud 云盘）。
     private(set) var isReloadingFrozenICloud = false
-    @ObservationIgnored private var activeReloadTask: Task<Void, Never>?
-    /// KVS 报换号后等云盘身份变化的时限。到点仍是原账号就按换号恢复，避免只来一条通知时一直冻结。
-    @ObservationIgnored var accountDepartureWait: Duration = .seconds(10)
-    @ObservationIgnored private var accountDepartureTask: Task<Void, Never>?
+    @ObservationIgnored private var activeReload: (id: UUID, task: Task<Void, Never>)?
+    /// 重载时等云端文稿下载的总时限。到时限还没下来的那几篇留作冻结，其余照常放行；系统在后台接着下，可再点一次。
+    @ObservationIgnored var reloadDownloadLimit: Duration = .seconds(30)
 
     var isICloudFrozen: Bool { iCloudFreeze.isFrozen }
     var isICloudColdStartConnecting: Bool { iCloudFreeze.isColdStartConnecting }
@@ -324,7 +323,9 @@ final class SharedAppStore {
         if resolvedStore.iCloudState == .disabledByUser && !isExplicitlyDisabled {
             _ = initialFreeze.apply(.unconfiguredStandby)
         }
-        if case .unavailable(let reason) = resolvedStore.iCloudState {
+        if case .unavailable = resolvedStore.iCloudState, resolvedICloudSync?.hasExplicitUserPreference == false {
+            _ = initialFreeze.apply(.unconfiguredStandby)
+        } else if case .unavailable(let reason) = resolvedStore.iCloudState {
             let mapped: ICloudAbnormalReason = (reason == .notSignedIn) ? .notSignedIn : .containerUnavailable
             _ = initialFreeze.apply(.unavailable(mapped), hasFrozenItems: false)
             resolvedStore.setICloudFrozen(true)
@@ -520,8 +521,9 @@ final class SharedAppStore {
         preferencesSync?.onPhaseChanged = { [weak self] in
             self?.preferencesSyncPhaseDidChange()
         }
+        // KVS 报换号只提醒去核对云盘账号。真的变了或读不出时，由下面的 `onIdentityDidChange` 冻结。
         preferencesSync?.onKVSAccountChange = { [weak self] in
-            self?.handleAccountChangeSignal(source: .kvs)
+            self?.iCloudSync?.recheckIdentity()
         }
         // 先认账号再允许第一次读写：App 没在运行时换了号，旧账号的条目在第一次合并前就去掉（决定第六节第 3、6 条）
         preferencesSync?.checkAccountAtLaunch(
@@ -570,7 +572,7 @@ final class SharedAppStore {
             }
         }
         iCloudSync?.onIdentityDidChange = { [weak self] in
-            self?.handleAccountChangeSignal(source: .ubiquityIdentity)
+            self?.handleIdentityChange()
         }
         iCloudSync?.onMetadataDidUpdate = { [weak self] availabilities, needsDiskRescan in
             guard let self, !self.isICloudFrozen else { return }
@@ -582,8 +584,6 @@ final class SharedAppStore {
         }
         iCloudSync?.start()
     }
-
-    private enum AccountSignalSource { case ubiquityIdentity, kvs }
 
     private var hasFrozenICloudItems: Bool {
         if sessions.hasFrozenSessions { return true }
@@ -607,12 +607,16 @@ final class SharedAppStore {
     }
 
     private func freezeSignal(for state: ICloudAvailabilityState) -> ICloudFreezeSignal {
-        switch state {
+        let neverChosen = iCloudSync?.hasExplicitUserPreference == false
+        return switch state {
         case .loading:
             .connecting
+        case .disabledByUser where neverChosen, .unavailable where neverChosen:
+            // 从没用过iCloud云盘的设备（没做过选择，也没探测到云端文稿）静默待命：没登录也不冻结，不显示「iCloud不可用」。
+            // 以后自动开启时直接进入正常态，再照常响应冻结和换号。
+            .unconfiguredStandby
         case .disabledByUser:
-            // 区分从未做过选择的空探测待命与用户显式关闭：前者允许后续自动开启进入正常态并正常响应冻结/换号。
-            (iCloudSync?.hasExplicitUserPreference == false) ? .unconfiguredStandby : .disabledByUser
+            .disabledByUser
         case .unavailable(let reason):
             .unavailable(reason == .notSignedIn ? .notSignedIn : .containerUnavailable)
         case .available(let docsURL):
@@ -620,52 +624,14 @@ final class SharedAppStore {
         }
     }
 
-    /// 同步处理换号信号（`NSUbiquityIdentityDidChange` 与 KVS `AccountChange` 双入口，先到者冻结、后到者去重）。
-    private func handleAccountChangeSignal(source: AccountSignalSource) {
-        let liveAccount = iCloudSync?.currentIdentityTokenData()
-        let signal: ICloudFreezeSignal
-        switch source {
-        case .kvs:
-            signal = .kvsAccountChanged(currentAccount: liveAccount)
-        case .ubiquityIdentity:
-            if liveAccount == nil {
-                signal = .identityChanged(currentAccount: nil)
-            } else if !iCloudFreeze.isAwaitingPairedIdentitySignal,
-                      let confirmed = iCloudFreeze.confirmedAccount,
-                      let live = liveAccount,
-                      SyncAccountIdentity.isSame(confirmed, live) {
-                // 单元测试直接调用 onIdentityDidChange 模拟换号（未更换 mock token）
-                signal = .unavailable(.accountChanged)
-            } else {
-                signal = .identityChanged(currentAccount: liveAccount)
-            }
-        }
-        let transition = applyICloudFreezeSignal(signal)
-        if source == .kvs, transition.shouldFreezeNow {
-            // 立即重探只能发现已经换好的身份。读到原账号要等满时限，再按换号恢复。
-            iCloudSync?.refreshContainer(reportUnchanged: true)
-            scheduleAccountDepartureWait()
-        }
-        if source == .ubiquityIdentity {
-            if let preferencesSync {
-                preferencesSync.identityDidChange()
-                reconcileFavoriteAccount(accountChanged: false)
-            } else if transition.accountOrContainerChanged {
-                reconcileFavoriteAccount(accountChanged: true)
-            }
-        }
-    }
-
-    private func scheduleAccountDepartureWait() {
-        accountDepartureTask?.cancel()
-        guard iCloudFreeze.isAwaitingAccountDeparture else { return }
-        let wait = accountDepartureWait
-        accountDepartureTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: wait)
-            guard !Task.isCancelled, let self, self.iCloudFreeze.isAwaitingAccountDeparture else { return }
-            if !self.applyICloudFreezeSignal(.accountDepartureWaitElapsed).ignored {
-                self.iCloudSync?.refreshContainer(reportUnchanged: true)
-            }
+    /// 云盘账号换了或读不出（在任何 await 之前同步冻结）。账号没变的通知不会走到这里（`ICloudSyncService.recheckIdentity`）。
+    private func handleIdentityChange() {
+        let transition = applyICloudFreezeSignal(.identityChanged(currentAccount: iCloudSync?.currentIdentityTokenData()))
+        if let preferencesSync {
+            preferencesSync.identityDidChange()
+            reconcileFavoriteAccount(accountChanged: false)
+        } else if transition.accountOrContainerChanged {
+            reconcileFavoriteAccount(accountChanged: true)
         }
     }
 
@@ -680,7 +646,7 @@ final class SharedAppStore {
             advanceBackupGeneration()
         }
         if transition.shouldFreezeNow {
-            activeReloadTask?.cancel()
+            abandonActiveReload()
             invalidateDefaultFolderQuestion()
             let oldRoot = store.iCloudDocumentsDirectoryURL
             store.setICloudFrozen(true)
@@ -702,12 +668,13 @@ final class SharedAppStore {
                 store.setICloudFrozen(false)
             }
         } else if case .disabledByUser = signal {
-            activeReloadTask?.cancel()
+            abandonActiveReload()
             sessions.setICloudColdStartConnecting(false)
             sessions.clearICloudFreezeIfNoFrozenSessions()
         } else if case .unconfiguredStandby = signal {
             sessions.setICloudColdStartConnecting(false)
             sessions.clearICloudFreezeIfNoFrozenSessions()
+            if store.isICloudFrozen { store.setICloudFrozen(false) }
         }
         return transition
     }
@@ -718,12 +685,19 @@ final class SharedAppStore {
         iCloudFreeze.markRecoveryBannerDisplayed()
     }
 
+    /// 再次冻结或关掉iCloud云盘时，正在进行的重载当场作废。按钮马上让出来，不等停在协调或下载上的那几篇。
+    private func abandonActiveReload() {
+        activeReload?.task.cancel()
+        activeReload = nil
+        isReloadingFrozenICloud = false
+    }
+
     /// 用户点「重新载入」后一次性重载所有窗口中冻结的 iCloud 会话并解除整块冻结。
     /// 多窗口同时点击共用同一次重载；若重载前或途中 iCloud 再次不正常，保持冻结；
-    /// 若仅个别占位符下载超时，保留该会话与备份待重试，其余正常文稿先行恢复可用。
+    /// 个别文稿暂时载入不了（没下载完、停在文件协调上、云端还没有）时，保留该会话与备份待重试，其余文稿先行恢复可用。
     func reloadFrozenICloudSessions() async {
-        if let existing = activeReloadTask {
-            await existing.value
+        if let activeReload {
+            await activeReload.task.value
             return
         }
         let ticket: ICloudFreezeMachine.ReloadTicket
@@ -742,107 +716,148 @@ final class SharedAppStore {
             return
         }
         guard let docsURL = store.iCloudDocumentsDirectoryURL else { return }
-        let importGeneration = store.iCloudImportFence.generation
+        let id = UUID()
         isReloadingFrozenICloud = true
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer {
-                self.isReloadingFrozenICloud = false
-                self.activeReloadTask = nil
-                // 窗口可能在读盘途中才出现；正常、单篇重试和中止都要在清标志后重查。
-                self.restoreWaitingBackups()
+            await performFrozenReload(ticket: ticket, isRetryOnly: isRetryOnly, docsURL: docsURL)
+            if activeReload?.id == id {
+                activeReload = nil
+                isReloadingFrozenICloud = false
             }
-            let expectedGen = ticket.generation
-            let expectedAccount = ticket.account
-            let isStillNormal: () -> Bool = { [weak self] in
-                guard let self, !Task.isCancelled else { return false }
-                let stateReady = isRetryOnly ? self.iCloudFreeze.isUsable : self.iCloudFreeze.canReload
-                guard stateReady,
-                      self.iCloudFreeze.freezeGeneration == expectedGen,
-                      self.store.iCloudDocumentsDirectoryURL == docsURL,
-                      self.store.isCurrentICloudImportGeneration(importGeneration)
-                else { return false }
-                if let sync = self.iCloudSync {
-                    guard let connected = sync.connectedAccount else { return false }
-                    if let expectedAccount, !SyncAccountIdentity.isSame(expectedAccount, connected) {
-                        return false
-                    }
-                }
-                return true
-            }
-            guard isStillNormal() else { return }
+            // 窗口可能在读盘途中才出现；正常、单篇重试和中止都要在清标志后重查。
+            restoreWaitingBackups()
+        }
+        activeReload = (id, task)
+        await task.value
+    }
 
-            let frozenSessions = sessions.frozenSessionIDs().compactMap { sessions.session(id: $0) }
-            var resolvedTargets: [SessionID: DocumentSessionCore.FrozenReloadTarget] = [:]
-            for session in frozenSessions {
-                guard isStillNormal() else { return }
-                if ticket.accountChanged && session.isLoaded && session.hasUnsavedChanges {
-                    resolvedTargets[session.id] = .confirmedMissing
-                    continue
-                }
-                let target = await store.resolveReloadTarget(
-                    for: session.logicalPath,
-                    in: docsURL,
-                    expectedGeneration: importGeneration
-                )
-                if target == .stale || !isStillNormal() { return }
-                resolvedTargets[session.id] = target
-            }
-            guard isStillNormal() else { return }
-
-            let outcomes = await sessions.reloadFrozenICloudSessions(
-                expectedGeneration: expectedGen,
-                accountChanged: ticket.accountChanged,
-                resolveTargetResult: { resolvedTargets[$0.id] ?? .temporarilyUnavailable },
-                isStillNormal: isStillNormal
-            )
-            let onlyTemporarilyUnavailableRemain = sessions.frozenSessionIDs().allSatisfy { id in
-                outcomes[id] == .temporarilyUnavailable
-            }
-            guard isStillNormal(), !sessions.hasFrozenSessions || onlyTemporarilyUnavailableRemain else { return }
-
-            let missingCleanIDs = Set(outcomes.compactMap { $0.value == .cleanOriginalMissing ? $0.key : nil })
-            if !missingCleanIDs.isEmpty {
-                for win in registeredWindows {
-                    win.clearSessionBindings(for: missingCleanIDs)
+    private func performFrozenReload(ticket: ICloudFreezeMachine.ReloadTicket, isRetryOnly: Bool, docsURL: URL) async {
+        let importGeneration = store.iCloudImportFence.generation
+        let isStillNormal: () -> Bool = { [weak self] in
+            guard let self, !Task.isCancelled else { return false }
+            let stateReady = isRetryOnly ? self.iCloudFreeze.isUsable : self.iCloudFreeze.canReload
+            guard stateReady,
+                  self.iCloudFreeze.freezeGeneration == ticket.generation,
+                  self.store.iCloudDocumentsDirectoryURL == docsURL,
+                  self.store.isCurrentICloudImportGeneration(importGeneration)
+            else { return false }
+            if let sync = self.iCloudSync {
+                guard let connected = sync.connectedAccount else { return false }
+                if let expectedAccount = ticket.account, !SyncAccountIdentity.isSame(expectedAccount, connected) {
+                    return false
                 }
             }
+            return true
+        }
+        guard isStillNormal() else { return }
 
-            if isRetryOnly {
-                // 下载成功或占位符被原件取代后，删除、改名与分享都要看到同一份新索引。
-                await store.rescanAllWorkspacesAsync()
-                guard isStillNormal() else { return }
-                refreshFavoriteList()
-                sessions.retryRecoveredCloudSessions()
-                return
-            }
+        let frozen = sessions.frozenSessionIDs().compactMap { sessions.session(id: $0) }
+        let targets = await resolveReloadTargets(frozen, accountChanged: ticket.accountChanged, in: docsURL, generation: importGeneration)
+        guard isStillNormal() else { return }
 
-            guard iCloudFreeze.finishReload(ticket: ticket) else { return }
+        let outcomes = await sessions.reloadFrozenICloudSessions(
+            expectedGeneration: ticket.generation,
+            accountChanged: ticket.accountChanged,
+            resolveTargetResult: { targets[$0.id] ?? .temporarilyUnavailable },
+            isStillNormal: isStillNormal
+        )
+        let onlyTemporarilyUnavailableRemain = sessions.frozenSessionIDs().allSatisfy { outcomes[$0] == .temporarilyUnavailable }
+        guard isStillNormal(), onlyTemporarilyUnavailableRemain else { return }
 
-            let generation = store.beginICloudImportTransition()
-            let oldNames = Set(store.workspaces.map(\.name))
-            store.setICloudFrozen(false)
-            await store.updateICloudState(.available(documentsURL: docsURL), announcedGeneration: generation)
-            guard !isICloudFrozen, store.isCurrentICloudImportGeneration(generation) else { return }
-
-            let newICloudWorkspaces = store.workspaces.filter { $0.isICloud && !oldNames.contains($0.name) }
-            if !newICloudWorkspaces.isEmpty {
-                setLocationSectionExpanded(.iCloud, true)
-                if newICloudWorkspaces.contains(where: { $0.name == WorkspaceStore.iCloudDefaultWorkspacePath }) {
-                    setExpanded(WorkspaceStore.iCloudDefaultWorkspacePath, true)
-                }
-            }
-            if asksAboutDefaultFolderOnNextConnection {
-                await askAboutDefaultFolderIfMissing(in: docsURL, generation: generation)
-            }
-            if !isICloudFrozen {
-                pruneStalePathsAfterICloudResolution(preservingMissingCleanTabPaths: true)
-                refreshFavoriteList()
-                sessions.retryRecoveredCloudSessions()
+        let missingCleanIDs = Set(outcomes.compactMap { $0.value == .cleanOriginalMissing ? $0.key : nil })
+        if !missingCleanIDs.isEmpty {
+            for win in registeredWindows {
+                win.clearSessionBindings(for: missingCleanIDs)
             }
         }
-        activeReloadTask = task
-        await task.value
+        reportUnavailableAfterReload()
+
+        if isRetryOnly {
+            // 下载成功或占位符被原件取代后，删除、改名与分享都要看到同一份新索引。
+            await store.rescanAllWorkspacesAsync()
+            guard isStillNormal() else { return }
+            refreshFavoriteList()
+            sessions.retryRecoveredCloudSessions()
+            return
+        }
+
+        guard iCloudFreeze.finishReload(ticket: ticket) else { return }
+
+        let generation = store.beginICloudImportTransition()
+        let oldNames = Set(store.workspaces.map(\.name))
+        store.setICloudFrozen(false)
+        await store.updateICloudState(.available(documentsURL: docsURL), announcedGeneration: generation)
+        guard !isICloudFrozen, store.isCurrentICloudImportGeneration(generation) else { return }
+        applyLatestICloudMetadata()
+
+        let newICloudWorkspaces = store.workspaces.filter { $0.isICloud && !oldNames.contains($0.name) }
+        if !newICloudWorkspaces.isEmpty {
+            setLocationSectionExpanded(.iCloud, true)
+            if newICloudWorkspaces.contains(where: { $0.name == WorkspaceStore.iCloudDefaultWorkspacePath }) {
+                setExpanded(WorkspaceStore.iCloudDefaultWorkspacePath, true)
+            }
+        }
+        if asksAboutDefaultFolderOnNextConnection {
+            await askAboutDefaultFolderIfMissing(in: docsURL, generation: generation)
+        }
+        if !isICloudFrozen {
+            // 同一账号恢复后，云端文稿可能还在陆续回来：这时没有不等于没了，标签页和最近项目都留着。
+            // 换了账号的才清，那些是旧账号的。
+            if ticket.accountChanged {
+                pruneStalePathsAfterICloudResolution(preservingMissingCleanTabPaths: true)
+            }
+            refreshFavoriteList()
+            sessions.retryRecoveredCloudSessions()
+        }
+    }
+
+    /// 各篇同时去找原件、按需下载，总共只等 `reloadDownloadLimit`。没有结果的那几篇由调用方按「暂时不可用」处理。
+    private func resolveReloadTargets(
+        _ frozen: [DocumentSession], accountChanged: Bool, in docsURL: URL, generation: UUID
+    ) async -> [SessionID: DocumentSessionCore.FrozenReloadTarget] {
+        var targets: [SessionID: DocumentSessionCore.FrozenReloadTarget] = [:]
+        let lookups = frozen.compactMap { session -> Task<Void, Never>? in
+            if accountChanged, session.isLoaded, session.hasUnsavedChanges {
+                // 旧账号的字不进新账号，不用找原件，直接转只读。
+                targets[session.id] = .confirmedMissing
+                return nil
+            }
+            return Task { @MainActor [store] in
+                let target = await store.resolveReloadTarget(
+                    for: session.logicalPath, in: docsURL, expectedGeneration: generation
+                )
+                if target != .stale { targets[session.id] = target }
+            }
+        }
+        let limit = reloadDownloadLimit
+        let deadline = Task {
+            try? await Task.sleep(for: limit)
+            guard !Task.isCancelled else { return }
+            for lookup in lookups { lookup.cancel() }
+        }
+        await withTaskCancellationHandler {
+            for lookup in lookups { await lookup.value }
+        } onCancel: {
+            for lookup in lookups { lookup.cancel() }
+        }
+        deadline.cancel()
+        return targets
+    }
+
+    /// 重载以后还有载入不了的：说一声，免得点了「重新载入」看不出动静。
+    private func reportUnavailableAfterReload() {
+        let names = sessions.frozenSessionIDs().compactMap { sessions.session(id: $0).map { WorkspacePath.name(of: $0.logicalPath) } }
+        guard let first = names.first, let win = activeWindowForIncomingURL() else { return }
+        win.showToast(names.count == 1
+            ? "暂时无法从iCloud载入“\(first)”，请稍后重试。"
+            : "暂时无法从iCloud载入\(names.count)篇文稿，请稍后重试。")
+    }
+
+    /// 冻结期间到的同步状态没有套上，解冻后补一次。同步服务里存的总是这次连接的最新一份。
+    private func applyLatestICloudMetadata() {
+        guard let latest = iCloudSync?.metadataAvailabilityByPath, !latest.isEmpty else { return }
+        store.applyMetadataAvailability(latest)
     }
 
     /// 等待启动期 iCloud 容器异步探测/连接完成（供冷启动从「文件」App 打开自家 iCloud 文稿时使用）。
@@ -972,8 +987,9 @@ final class SharedAppStore {
             }
             return nil
         } catch {
-            if wasSyncRunning, !isICloudFrozen {
-                iCloudSync?.refreshContainer()
+            // 开头停掉的探测和元数据监听要接回来。冻结中已经接上的只补监听，不重新探测，免得「重新载入」又退回「iCloud不可用」。
+            if wasSyncRunning {
+                if isICloudFrozen { iCloudSync?.resumeInterruptedConnection() } else { iCloudSync?.refreshContainer() }
             }
             return error
         }
@@ -1410,6 +1426,7 @@ final class SharedAppStore {
                 sessions.clearICloudFreezeIfNoFrozenSessions()
                 Task { @MainActor [weak self] in
                     await self?.store.rescanAllWorkspacesAsync()
+                    self?.applyLatestICloudMetadata()
                     self?.refreshFavoriteList()
                 }
             }

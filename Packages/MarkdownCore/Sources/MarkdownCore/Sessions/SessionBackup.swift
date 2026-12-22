@@ -63,6 +63,15 @@ public struct SessionBackup: Codable, Sendable {
         recovery(fingerprint: disk.map(Self.digest))
     }
 
+    /// 重启恢复和冻结重载共用。正文没变、文件标识却换了：可能是系统重新下载的同一篇，也可能是后来占了同名位置的另一份，
+    /// 分不出来，交给用户在冲突里选，不悄悄写进去。
+    @available(macOS 14, iOS 17, *)
+    @MainActor
+    func recovery(fingerprint current: Data?, at location: BackupOrigin?) -> Recovery {
+        let decision = recovery(fingerprint: current)
+        return decision == .resume && !origin.matches(location) ? .conflict : decision
+    }
+
     @available(macOS 14, iOS 17, *)
     @MainActor
     func recovery(fingerprint current: Data?) -> Recovery {

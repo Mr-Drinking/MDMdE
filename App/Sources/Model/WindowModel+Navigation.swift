@@ -230,6 +230,11 @@ extension WindowModel {
                 showToast("正在连接iCloud，请稍候…")
                 return
             }
+            // 同一账号恢复后最近项目先不清，点到还没同步回来的要说一声。
+            if store.isICloudContainerAvailable, !store.isAwaitingICloudIndex, !store.isFile(path) {
+                showToast("找不到“\(WorkspacePath.name(of: path))”。它可能尚未从iCloud同步，或已被删除。")
+                return
+            }
         }
         guard !sessions.isBusy(path), store.isFile(path), let url = store.url(for: path) else { return }
         if !forcePlainText && !store.isEditableTextFile(path) {

@@ -122,17 +122,18 @@ open class DocumentSessionCore {
     public enum ReloadFrozenOutcome: Equatable, Sendable {
         /// 重新载入时 iCloud 又不正常或代次已变：保持冻结。
         case stayedFrozen
-        /// 单篇占位符下载失败或原件暂时读不到：保持冻结与备份，不阻断其余正常文稿。
+        /// 这一篇暂时载入不了（下载失败、读不到、停在文件协调上，或有未存改动而云端还没有原件）：
+        /// 保持冻结与备份，可再试，不阻断其余正常文稿。
         case temporarilyUnavailable
         /// 无未存改动且原件存在：已换用全新 UIDocument 重新载入。
         case reloadedClean
         /// 有未存改动、账号一致且原件指纹未变：接回编辑并恢复自动保存。
         case resumedDirty
-        /// 有未存改动且原件在别处改过，或存在系统冲突版本：进入冲突状态。
+        /// 有未存改动且原件在别处改过、整份换过文件（文件标识变了），或存在系统冲突版本：进入冲突状态。
         case enteredConflict
         /// 有未存改动且磁盘内容已与本机一致：静默标为已保存并清理备份。
         case alreadySaved
-        /// 有未存改动但原件不在或账号不符：转为 R6 只读断开页。
+        /// 有未存改动但账号或容器代次不符：转为 R6 只读断开页。
         case detachedReadOnly
         /// 无未存改动且原件不在：已关闭会话，界面按「找不到」处理。
         case cleanOriginalMissing
@@ -182,22 +183,16 @@ open class DocumentSessionCore {
     private func discardStagedReloadSynchronously() {
         guard let staged = stagedReload else { return }
         stagedReload = nil
-        if let doc = staged.freshDoc {
-            unwireBackingCallbacks(doc)
-            doc.lockWritesPermanently()
-            doc.clearChanges()
-            if !doc.isOriginalClosed {
-                Task { _ = await doc.closeOriginal() }
-            }
-        }
+        if let doc = staged.freshDoc { closeStagedDocument(doc) }
     }
 
-    private func closeStagedDocument(_ doc: any SessionDocument) async {
+    /// 暂存的文稿先锁死，再在后台关，谁都不等它。
+    private func closeStagedDocument(_ doc: any SessionDocument) {
         unwireBackingCallbacks(doc)
         doc.lockWritesPermanently()
         doc.clearChanges()
         if !doc.isOriginalClosed {
-            _ = await doc.closeOriginal()
+            Task { _ = await doc.closeOriginal() }
         }
     }
 
@@ -272,13 +267,13 @@ open class DocumentSessionCore {
         target: FrozenReloadTarget,
         sampleCurrentOrigin: (URL) -> BackupOrigin?,
         accountChanged: Bool,
-        isStillNormal: () -> Bool,
+        step: FrozenReloadStep,
         makeFreshDocument: ((URL) -> (document: any SessionDocument, files: any SessionFileSystem))?
     ) async -> ReloadFrozenOutcome? {
         await waitForOpening()
         return await operations.run(rejectingWith: .stayedFrozen) {
             guard !isClosed, isFrozen else { return .skipped }
-            guard frozenGeneration == expectedGeneration, isStillNormal() else { return .stayedFrozen }
+            guard frozenGeneration == expectedGeneration, step.isCurrent else { return .stayedFrozen }
             discardStagedReloadSynchronously()
             let revision = mutationRevision
             let text = latestTextSnapshot()
@@ -308,10 +303,11 @@ open class DocumentSessionCore {
             unwireBackingCallbacks(backing)
             backing.lockWritesPermanently()
             backing.clearChanges()
-            if !backing.isOriginalClosed, !(await backing.closeOriginal()) {
-                return .temporarilyUnavailable
+            if !backing.isOriginalClosed {
+                let old = backing
+                guard await step.waiting(for: { await old.closeOriginal() }) == true else { return .temporarilyUnavailable }
             }
-            guard !isClosed, frozenGeneration == expectedGeneration, isStillNormal() else {
+            guard !isClosed, frozenGeneration == expectedGeneration, step.isCurrent else {
                 return isClosed ? .skipped : .stayedFrozen
             }
             guard let (doc, newFiles) = makeFreshDocument?(url) ?? self.makeFreshDocument(at: url) else {
@@ -319,14 +315,15 @@ open class DocumentSessionCore {
             }
             doc.isMarkdown = isMarkdown
             doc.isWriteBlocked = true
-            let opened = await doc.openOriginal()
-            guard !isClosed, frozenGeneration == expectedGeneration, isStillNormal() else {
-                await closeStagedDocument(doc)
+            guard let opened = await step.waiting(
+                for: { await doc.openOriginal() }, late: { [weak self] _ in self?.closeStagedDocument(doc) }
+            ) else { return isClosed ? .skipped : .stayedFrozen }
+            guard !isClosed, frozenGeneration == expectedGeneration, step.isCurrent else {
+                closeStagedDocument(doc)
                 return isClosed ? .skipped : .stayedFrozen
             }
             guard opened else {
-                await closeStagedDocument(doc)
-                guard frozenGeneration == expectedGeneration, isStillNormal() else { return .stayedFrozen }
+                closeStagedDocument(doc)
                 if newFiles.isCloudUnavailable(at: url) { return .stayedFrozen }
                 if newFiles.fileExists(at: url) || newFiles.isPlaceholder(at: url) || !newFiles.isParentAccessible(for: url) {
                     return .temporarilyUnavailable
@@ -338,15 +335,15 @@ open class DocumentSessionCore {
     }
 
     /// 其他文稿打开时原件可能又改过。正文和时间来自同一次协调读取，不能把旧正文配上最新修改时间。
-    func verifyStagedReload(expectedGeneration: UInt64, isStillNormal: () -> Bool) async -> ReloadFrozenOutcome? {
+    func verifyStagedReload(expectedGeneration: UInt64, step: FrozenReloadStep) async -> ReloadFrozenOutcome? {
         await operations.run(rejectingWith: .stayedFrozen) {
-            guard let staged = stagedReload, staged.generation == expectedGeneration, isStillNormal() else {
+            guard let staged = stagedReload, staged.generation == expectedGeneration, step.isCurrent else {
                 return isClosed ? .skipped : .stayedFrozen
             }
             guard case .opened(let url, let doc, let newFiles) = staged.target else { return nil }
             staged.changedDuringRead = false
-            let disk = try? await newFiles.read(at: url, version: false)
-            guard staged === stagedReload, frozenGeneration == expectedGeneration, isStillNormal() else {
+            let disk = await step.waiting { try? await newFiles.read(at: url, version: false) } ?? nil
+            guard staged === stagedReload, frozenGeneration == expectedGeneration, step.isCurrent else {
                 return isClosed ? .skipped : .stayedFrozen
             }
             guard let disk, !staged.changedDuringRead, !doc.isWriteLockedPermanently,
@@ -383,14 +380,26 @@ open class DocumentSessionCore {
             detach(.deletedRemotely, backupImmediately: true)
             return .detachedReadOnly
         }
+        let saved = recoveryBase?.origin ?? backupOrigin
         let url: URL
         let freshDoc: any SessionDocument
         let freshFiles: any SessionFileSystem
         switch staged.target {
         case .detach: return disconnect()
         case .missing:
-            if hasUnsavedChanges { return disconnect() }
-            return finish(.automatic) ? .cleanOriginalMissing : .stayedFrozen
+            guard hasUnsavedChanges else { return finish(.automatic) ? .cleanOriginalMissing : .stayedFrozen }
+            // 重新登录后云端文稿是陆续回来的，这时没有不等于被删了。同一账号的先留着，等用户再点一次或另存。
+            switch Self.checkAccountForUnfreeze(
+                saved: saved, current: sampleCurrentOrigin(originalURL), accountChanged: accountChanged
+            ) {
+            case .mismatch: return disconnect()
+            case .uncertain:
+                discardStagedReloadSynchronously()
+                return .stayedFrozen
+            case .matches:
+                discardStagedReloadSynchronously()
+                return .temporarilyUnavailable
+            }
         case .opened(let targetURL, let doc, let newFiles):
             url = targetURL
             freshDoc = doc
@@ -402,7 +411,6 @@ open class DocumentSessionCore {
             return .temporarilyUnavailable
         }
 
-        let saved = recoveryBase?.origin ?? backupOrigin
         let live = sampleCurrentOrigin(url)
         let outcome: ReloadFrozenOutcome
         if hasUnsavedChanges {
@@ -418,10 +426,8 @@ open class DocumentSessionCore {
                     legacyEncoding: frozenLegacyEncoding, detached: false, tabIDs: savedTabIDs,
                     unresolvedConflict: unresolvedFrozenConflict ? true : nil
                 )
-                let decision = draft.recovery(fingerprint: freshDoc.lastSavedContents.text.fingerprint)
-                if decision == .readOnly || (decision == .resume && !draft.origin.matches(origin)) {
-                    return disconnect()
-                }
+                let decision = draft.recovery(fingerprint: freshDoc.lastSavedContents.text.fingerprint, at: origin)
+                if decision == .readOnly { return disconnect() }
                 if freshDoc.inConflict || freshDoc.hasConflictVersions || decision == .conflict {
                     outcome = .enteredConflict
                 } else {
@@ -527,13 +533,9 @@ open class DocumentSessionCore {
     }
 
     /// 阶段 2（作废）：整批中途再次异常，关闭暂存的全新 UIDocument 并保持原冻结态。
-    func abortStagedReload(expectedGeneration: UInt64? = nil) async {
-        guard let staged = stagedReload,
-              expectedGeneration == nil || staged.generation == expectedGeneration else { return }
-        stagedReload = nil
-        if let doc = staged.freshDoc {
-            await closeStagedDocument(doc)
-        }
+    func abortStagedReload(expectedGeneration: UInt64) {
+        guard stagedReload?.generation == expectedGeneration else { return }
+        discardStagedReloadSynchronously()
     }
 
     private func installBacking(_ freshDoc: any SessionDocument, files freshFiles: any SessionFileSystem, originalURL newURL: URL) {
@@ -768,8 +770,7 @@ open class DocumentSessionCore {
         let current = currentOrigin?()
         var decision: SessionBackup.Recovery = .readOnly
         if isLoaded, !isDetached, !state.checkingRemoval, draft.origin.sameLocation(current) {
-            decision = draft.recovery(fingerprint: backing.lastSavedContents.text.fingerprint)
-            if decision == .resume && !draft.origin.matches(current) { decision = .readOnly }
+            decision = draft.recovery(fingerprint: backing.lastSavedContents.text.fingerprint, at: current)
         }
         if decision == .alreadySaved {
             refreshFileIdentity()

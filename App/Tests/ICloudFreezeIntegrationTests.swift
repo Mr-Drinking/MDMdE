@@ -695,7 +695,8 @@ extension ICloudFreezeIntegrationTests {
         let new = try XCTUnwrap(d.shared.sessions.backupOrigin?("iCloud:甲.md", url)?.fileID)
         XCTAssertNotEqual(old, new)
         try await auditRecover(d)
-        XCTAssertFalse(s.canEdit, "应与R3的恢复判断一致，原件移走后不能接回同字节的另一文件")
+        XCTAssertTrue(s.hasExternalConflict, "内容一样、文件换了：和重启恢复一样进冲突，由用户选")
+        XCTAssertFalse(s.canEdit)
         _ = await s.flushSaveIfNeeded()
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "原文\n")
     }
@@ -792,6 +793,7 @@ extension ICloudFreezeIntegrationTests {
         }
         try await Task.sleep(for: .milliseconds(4))
         XCTAssertFalse(finished)
+        d.token.value = Data("account-B".utf8)
         d.prefs.handleExternalChange(reason: NSUbiquitousKeyValueStoreAccountChange, changedKeys: [])
         XCTAssertTrue(d.store.isICloudFrozen)
         XCTAssertNil(d.store.url(for: "iCloud:甲.md"))
@@ -855,6 +857,7 @@ extension ICloudFreezeIntegrationTests {
             let s = try await open("iCloud:甲.md", in: win)
             s.applyExternalBatchReplacement("不可落盘的草稿")
             if useKVS {
+                token.value = Data("B".utf8)
                 prefs.handleExternalChange(reason: NSUbiquitousKeyValueStoreAccountChange, changedKeys: [])
             } else {
                 token.value = nil
@@ -911,6 +914,7 @@ extension ICloudFreezeIntegrationTests {
         }
         try await waitUntil { started }
         XCTAssertFalse(FileManager.default.fileExists(atPath: dst.path))
+        d.token.value = Data("account-B".utf8)
         d.prefs.handleExternalChange(reason: NSUbiquitousKeyValueStoreAccountChange, changedKeys: [])
         XCTAssertTrue(d.store.isICloudFrozen)
         release.signal()
@@ -926,6 +930,7 @@ extension ICloudFreezeIntegrationTests {
         let src = d.env.root.appending(path: "附件.pdf")
         try Data("不应该传到新账号".utf8).write(to: src)
         let gate = AuditPresenter(url: d.env.docsA, writing: true) {
+            d.token.value = Data("account-B".utf8)
             d.prefs.handleExternalChange(reason: NSUbiquitousKeyValueStoreAccountChange, changedKeys: [])
         }
         NSFileCoordinator.addFilePresenter(gate)
@@ -1241,43 +1246,46 @@ extension ICloudFreezeIntegrationTests {
         XCTAssertNotNil(d.store.deleteTarget(for: s.logicalPath, document: s.document))
     }
 
+    /// KVS 先报换号、云盘标识还是原账号：不冻结。标识一变就写不进去，身份通知到了再冻结（作者定，2026-12-22）。
     func testR11SecondKVSFirstWithOldToken() async throws {
         let d = try await auditDevice()
         let s = try await open("iCloud:甲.md", in: d.win)
         s.applyExternalBatchReplacement("原稿")
         d.prefs.handleExternalChange(reason: NSUbiquitousKeyValueStoreAccountChange, changedKeys: [])
-        XCTAssertTrue(s.isFrozen)
-        let gen = d.shared.iCloudFreeze.freezeGeneration
-        try await Task.sleep(for: .milliseconds(300))
-        // KVS已报告切换，但身份来源尚未从A变成B，不能把旧A当作换号后的新账号放行。
-        XCTAssertFalse(d.shared.isICloudRecoveredAwaitingReload)
-        if d.shared.isICloudRecoveredAwaitingReload { await d.shared.reloadFrozenICloudSessions() }
-        XCTAssertTrue(s.isFrozen)
-        XCTAssertFalse(d.store.isICloudContainerAvailable)
+        XCTAssertFalse(s.isFrozen)
+        XCTAssertTrue(d.sync.state.isAvailable, "账号没变，不重新探测")
+
         d.token.value = Data("account-B".utf8)
         d.root.value = d.env.containerB
+        let saved = await s.flushSaveIfNeeded()
+        XCTAssertFalse(saved, "通知还没到，标识已经变了：不写")
+        XCTAssertEqual(try String(contentsOf: d.env.docsA.appending(path: "甲.md"), encoding: .utf8), "原文\n")
+
         NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
+        XCTAssertTrue(s.isFrozen)
         try await waitUntil { d.shared.isICloudRecoveredAwaitingReload && d.store.iCloudDocumentsDirectoryURL == d.env.docsB }
-        XCTAssertEqual(d.shared.iCloudFreeze.freezeGeneration, gen)
+        XCTAssertEqual(d.shared.iCloudRecoveryKind, .accountChanged)
+        await d.shared.reloadFrozenICloudSessions()
+        XCTAssertTrue(s.isDetached)
+        XCTAssertEqual(s.latestTextSnapshot(), "原稿")
+        XCTAssertEqual(try String(contentsOf: d.env.docsB.appending(path: "甲.md"), encoding: .utf8), "原文\n")
     }
 
-    /// 06修复的放行方向：只来KVS一条通知、身份始终是原账号时，等满时限要能重新载入；
-    /// 仍按换号处理，有改动的页成只读页，原件不被写。
-    func testKVSOnlyWithUnchangedAccountRecoversAfterWaitAsAccountChange() async throws {
+    /// 只来 KVS 一条通知、账号没变：照常编辑和保存，不冻结、不要用户做什么。
+    func testKVSOnlyWithUnchangedAccountKeepsWorking() async throws {
         let d = try await auditDevice()
-        d.shared.accountDepartureWait = .milliseconds(300)
         let s = try await open("iCloud:甲.md", in: d.win)
         s.applyExternalBatchReplacement("本机未存")
-        d.prefs.handleExternalChange(reason: NSUbiquitousKeyValueStoreAccountChange, changedKeys: [])
-        XCTAssertTrue(s.isFrozen)
-        XCTAssertFalse(d.shared.isICloudRecoveredAwaitingReload)
-        try await waitUntil { d.shared.isICloudRecoveredAwaitingReload }
-        await d.shared.reloadFrozenICloudSessions()
-        XCTAssertTrue(s.isDetached, "账号无法确认没变，有改动的页只读")
-        XCTAssertEqual(s.latestTextSnapshot(), "本机未存")
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(try String(contentsOf: d.env.docsA.appending(path: "甲.md"), encoding: .utf8), "原文\n")
+        let generation = d.shared.backupGeneration
+        for _ in 0..<3 {
+            d.prefs.handleExternalChange(reason: NSUbiquitousKeyValueStoreAccountChange, changedKeys: [])
+        }
         XCTAssertFalse(d.shared.isICloudFrozen)
+        XCTAssertTrue(s.canEdit)
+        XCTAssertEqual(d.shared.backupGeneration, generation)
+        let saved = await s.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(try String(contentsOf: d.env.docsA.appending(path: "甲.md"), encoding: .utf8), "本机未存\n")
     }
 
     func testR11SecondInaccessibleParentIsNotDeletion() async throws {
@@ -1382,7 +1390,289 @@ extension ICloudFreezeIntegrationTests {
         XCTAssertEqual(try String(contentsOf: aURL, encoding: .utf8), "第一篇远端修改\n")
         await a.checkExternalModification()
         XCTAssertTrue(!a.canEdit || a.currentText == "第一篇远端修改\n", "已可编辑，常规检查仍显示\(a.currentText)")
+        // 各篇同时复读。改动落在甲读完以后，甲就留作冻结，再点一次要能接上远端那一版。
+        if a.isFrozen {
+            XCTAssertFalse(a.isDetached)
+            await d.shared.reloadFrozenICloudSessions()
+            XCTAssertTrue(a.canEdit)
+        }
         await a.checkExternalModification(force: true)
         XCTAssertEqual(a.currentText, "第一篇远端修改\n", "强制读盘作对照")
+    }
+}
+
+/// 三审（2026-12-22）的回归用例。
+extension ICloudFreezeIntegrationTests {
+    private func signOut(_ d: AuditDevice) async throws {
+        d.token.value = nil
+        NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
+        try await waitUntil { d.shared.isICloudFrozen && d.store.iCloudState == .unavailable(.notSignedIn) }
+    }
+
+    private func hasMetadataQuery(_ sync: ICloudSyncService) -> Bool {
+        Mirror(reflecting: sync).children.first { $0.label == "metadataQuery" }.map { "\($0.value)" != "nil" } ?? false
+    }
+
+    /// 1：退出A，在系统设置里登录B，回到App。回前台的重探先认出B，身份通知后到，KVS最后到，还重复了一次。
+    func testForegroundProbeFirstThenLateNoticesDoNotFreezeNewAccount() async throws {
+        let d = try await auditDevice()
+        let s = try await open("iCloud:甲.md", in: d.win)
+        try await signOut(d)
+        XCTAssertTrue(s.isFrozen)
+        d.token.value = Data("account-B".utf8)
+        d.root.value = d.env.containerB
+        d.shared.handleAppDidBecomeActive()
+        NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
+        try await waitUntil { d.shared.isICloudRecoveredAwaitingReload && d.store.iCloudDocumentsDirectoryURL == d.env.docsB }
+        await d.shared.reloadFrozenICloudSessions()
+        XCTAssertTrue(s.canEdit)
+        s.applyExternalBatchReplacement("在账号B里刚写的字")
+        for _ in 0..<2 {
+            d.prefs.handleExternalChange(reason: NSUbiquitousKeyValueStoreAccountChange, changedKeys: [])
+        }
+        XCTAssertFalse(s.isFrozen, "同一轮换号晚到的KVS又冻结了账号B")
+        let saved = await s.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(try String(contentsOf: d.env.docsB.appending(path: "甲.md"), encoding: .utf8), "在账号B里刚写的字\n")
+    }
+
+    /// 1：App没在运行时换了号。冷启动接上B、开始写，KVS再报换号。
+    func testColdStartSwitchThenLateKVSDoesNotFreeze() async throws {
+        let e = try makeEnv(filesB: ["乙.md": "乙原文\n"])
+        e.defaults.set(Data("account-A".utf8), forKey: ICloudSyncService.lastIdentityTokenDefaultsKey)
+        let containerB = e.containerB
+        let store = WorkspaceStore(defaults: e.defaults, documentsDirectoryURL: e.localDocs, initialICloudState: .loading)
+        let sync = ICloudSyncService(startsMetadataQuery: false, defaults: e.defaults,
+                                     identityTokenData: { Data("account-B".utf8) }, containerResolver: { _ in containerB })
+        let prefs = CloudPreferencesSync(cloudStore: InMemoryCloudKVStore(), defaults: e.defaults,
+                                         deviceFamily: .phone, accountIdentity: { Data("account-B".utf8) })
+        let shared = SharedAppStore(store: store, defaults: e.defaults, iCloudSync: sync, preferencesSync: prefs, backupDirectory: e.backups)
+        let win = WindowModel(shared: shared, isPrimaryWindow: false)
+        try await waitUntil { store.isFile("iCloud:乙.md") && !store.isAwaitingICloudIndex }
+        let s = try await open("iCloud:乙.md", in: win)
+        s.applyExternalBatchReplacement("冷启动后写的字")
+        prefs.handleExternalChange(reason: NSUbiquitousKeyValueStoreAccountChange, changedKeys: [])
+        XCTAssertFalse(s.isFrozen)
+        XCTAssertTrue(s.canEdit)
+    }
+
+    /// 2：重载时一篇被别的进程占着文件协调，途中又失联、再恢复。第二次点「重新载入」不用等第一次。
+    func testReloadAgainWhileAnEarlierOneIsStuck() async throws {
+        let e = try makeEnv(filesA: ["甲.md": "甲\n", "乙.md": "乙\n"])
+        let root = Box<URL?>(e.containerA)
+        let store = WorkspaceStore(defaults: e.defaults, documentsDirectoryURL: e.localDocs, initialICloudState: .loading)
+        let sync = ICloudSyncService(startsMetadataQuery: false, defaults: e.defaults,
+                                     identityTokenData: { Data("A".utf8) }, containerResolver: { _ in root.value })
+        let shared = SharedAppStore(store: store, defaults: e.defaults, iCloudSync: sync, backupDirectory: e.backups)
+        let win = WindowModel(shared: shared, isPrimaryWindow: false)
+        try await waitUntil { store.isFile("iCloud:甲.md") && store.isFile("iCloud:乙.md") && !store.isAwaitingICloudIndex }
+        let a = try await open("iCloud:甲.md", in: win)
+        let b = try await open("iCloud:乙.md", in: win, newTab: true)
+        func lose() async throws {
+            root.value = nil
+            sync.refreshContainer()
+            try await waitUntil { a.isFrozen && b.isFrozen && store.iCloudState == .unavailable(.containerUnavailable) }
+        }
+        func recover() async throws {
+            root.value = e.containerA
+            sync.refreshContainer()
+            try await waitUntil { shared.isICloudRecoveredAwaitingReload && store.iCloudDocumentsDirectoryURL == e.docsA }
+        }
+        try await lose()
+        let held = Box(false), release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let stuck = e.docsA.appending(path: "乙.md")
+        Thread.detachNewThread {
+            NSFileCoordinator().coordinate(writingItemAt: stuck, options: [], error: nil) { _ in
+                held.value = true
+                release.wait()
+            }
+        }
+        try await waitUntil { held.value }
+        try await recover()
+        let first = Task { await shared.reloadFrozenICloudSessions() }
+        try await waitUntil { shared.isReloadingFrozenICloud && shared.sessions.isReloadingFrozenICloud }
+        try await lose()
+        XCTAssertFalse(shared.isReloadingFrozenICloud, "作废的重载不占着按钮")
+        await first.value
+        try await recover()
+        let second = Task { await shared.reloadFrozenICloudSessions() }
+        try await waitUntil { shared.isReloadingFrozenICloud }
+        release.signal()
+        await second.value
+        XCTAssertFalse(shared.isICloudFrozen)
+        XCTAssertTrue(a.canEdit)
+        XCTAssertTrue(b.canEdit)
+    }
+
+    /// 2：几篇都没下载下来时一起等，总共只等一个时限；本机已有的照常放行，之后能单独再试。
+    func testReloadWaitsOnceForAllMissingDownloads() async throws {
+        let names = ["甲", "乙", "丙", "丁"]
+        let e = try makeEnv(filesA: Dictionary(uniqueKeysWithValues: (names + ["在"]).map { ("\($0).md", "\($0)\n") }))
+        let root = Box<URL?>(e.containerA)
+        let store = WorkspaceStore(defaults: e.defaults, documentsDirectoryURL: e.localDocs, initialICloudState: .loading,
+                                   downloadUbiquitousItem: { _, _ in
+            try await Task.sleep(for: .seconds(60))
+            throw ICloudDownloadError.timedOut("")
+        })
+        let sync = ICloudSyncService(startsMetadataQuery: false, defaults: e.defaults,
+                                     identityTokenData: { Data("A".utf8) }, containerResolver: { _ in root.value })
+        let shared = SharedAppStore(store: store, defaults: e.defaults, iCloudSync: sync, backupDirectory: e.backups)
+        shared.reloadDownloadLimit = .milliseconds(400)
+        let win = WindowModel(shared: shared, isPrimaryWindow: false)
+        try await waitUntil { store.isFile("iCloud:在.md") && !store.isAwaitingICloudIndex }
+        var pending: [DocumentSession] = []
+        for name in names { pending.append(try await open("iCloud:\(name).md", in: win, newTab: true)) }
+        let ready = try await open("iCloud:在.md", in: win, newTab: true)
+        root.value = nil
+        sync.refreshContainer()
+        try await waitUntil { ready.isFrozen && store.iCloudState == .unavailable(.containerUnavailable) }
+        for name in names {
+            let url = e.docsA.appending(path: "\(name).md")
+            try FileManager.default.removeItem(at: url)
+            try Data("placeholder".utf8).write(to: ICloudPlaceholder.placeholderURL(forRealURL: url))
+        }
+        root.value = e.containerA
+        sync.refreshContainer()
+        try await waitUntil { shared.isICloudRecoveredAwaitingReload && store.iCloudDocumentsDirectoryURL == e.docsA }
+        let clock = ContinuousClock()
+        let spent = await clock.measure { await shared.reloadFrozenICloudSessions() }
+        XCTAssertLessThan(spent, .milliseconds(1400), "四篇要一起等，不是一篇接一篇")
+        XCTAssertTrue(ready.canEdit)
+        XCTAssertTrue(pending.allSatisfy { $0.isFrozen && !$0.isDetached })
+        XCTAssertFalse(shared.isICloudFrozen)
+        XCTAssertEqual(win.toastMessage, "暂时无法从iCloud载入4篇文稿，请稍后重试。")
+    }
+
+    /// 3：从没开过iCloud云盘、也没登录Apple账号，不算「iCloud不可用」。登录以后探测到云端文稿照样自动开启。
+    func testNeverUsedICloudIsNotFrozenAndStillAutoEnables() async throws {
+        let e = try makeEnv(filesA: ["甲.md": "甲\n"])
+        e.defaults.removeObject(forKey: ICloudSyncService.userEnabledDefaultsKey)
+        let token = Box<Data?>(nil), root = e.containerA
+        let store = WorkspaceStore(defaults: e.defaults, documentsDirectoryURL: e.localDocs, initialICloudState: .loading)
+        let sync = ICloudSyncService(startsMetadataQuery: false, defaults: e.defaults,
+                                     identityTokenData: { token.value }, containerResolver: { _ in root })
+        let shared = SharedAppStore(store: store, defaults: e.defaults, iCloudSync: sync, backupDirectory: e.backups)
+        let win = WindowModel(shared: shared, isPrimaryWindow: false)
+        try await waitUntil { store.iCloudState == .unavailable(.notSignedIn) }
+        XCTAssertFalse(shared.isICloudFrozen)
+        XCTAssertFalse(store.isICloudFrozen)
+        XCTAssertFalse(shared.isICloudColdStartConnecting)
+        NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
+        XCTAssertFalse(shared.isICloudFrozen || store.isICloudFrozen, "没登录的通知也不冻结")
+
+        token.value = Data("A".utf8)
+        shared.handleAppDidBecomeActive()
+        try await waitUntil { store.isFile("iCloud:甲.md") }
+        XCTAssertFalse(shared.isICloudFrozen)
+        let s = try await open("iCloud:甲.md", in: win)
+        XCTAssertTrue(s.canEdit)
+        // 用起来以后再退出，照常冻结
+        token.value = nil
+        sync.recheckIdentity()
+        XCTAssertTrue(s.isFrozen)
+    }
+
+    /// 3：退出账号以后不打算再用的，能关掉iCloud云盘，不再显示「iCloud不可用」。
+    func testSignedOutUserCanTurnOffICloudDrive() async throws {
+        let d = try await auditDevice()
+        _ = try await open("iCloud:甲.md", in: d.win)
+        try await signOut(d)
+        XCTAssertTrue(d.shared.isICloudDriveEnabled)
+        let error = await d.shared.disableICloudDrive()
+        XCTAssertNil(error)
+        XCTAssertFalse(d.shared.isICloudFrozen)
+        XCTAssertFalse(d.store.isICloudFrozen)
+        XCTAssertFalse(d.shared.isICloudDriveEnabled)
+        XCTAssertFalse(d.win.tabs.contains { $0.documentPath == "iCloud:甲.md" })
+        XCTAssertTrue(d.store.displayedWorkspaces(in: .iCloud).isEmpty && d.store.displayedRootLooseFiles(in: .iCloud).isEmpty)
+        d.shared.handleAppDidBecomeActive()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(d.shared.isICloudFrozen, "关掉以后回前台不能又冻结")
+    }
+
+    /// 4：冻结时关iCloud云盘被未存更改挡下，停掉的探测和元数据监听都要接回来。
+    func testBlockedDisableWhileFrozenResumesConnection() async throws {
+        let e = try makeEnv(filesA: ["甲.md": "甲\n"])
+        let root = Box<URL?>(e.containerA), slow = Box(false)
+        let store = WorkspaceStore(defaults: e.defaults, documentsDirectoryURL: e.localDocs, initialICloudState: .loading)
+        let sync = ICloudSyncService(startsMetadataQuery: true, defaults: e.defaults, identityTokenData: { Data("A".utf8) },
+                                     containerResolver: { _ in if slow.value { Thread.sleep(forTimeInterval: 0.4) }; return root.value })
+        let shared = SharedAppStore(store: store, defaults: e.defaults, iCloudSync: sync, backupDirectory: e.backups)
+        let win = WindowModel(shared: shared, isPrimaryWindow: false)
+        try await waitUntil { store.isFile("iCloud:甲.md") && !store.isAwaitingICloudIndex }
+        let s = try await open("iCloud:甲.md", in: win)
+        s.applyExternalBatchReplacement("未存")
+        func lose() async throws {
+            root.value = nil
+            sync.refreshContainer()
+            try await waitUntil { s.isFrozen && store.iCloudState == .unavailable(.containerUnavailable) }
+        }
+        // 正在重新连接时
+        try await lose()
+        root.value = e.containerA
+        slow.value = true
+        sync.refreshContainer()
+        let whileConnecting = await shared.disableICloudDrive()
+        XCTAssertNotNil(whileConnecting)
+        try await waitUntil { shared.isICloudRecoveredAwaitingReload && store.iCloudDocumentsDirectoryURL == e.docsA }
+        slow.value = false
+        // 已恢复、等重新载入时
+        XCTAssertTrue(hasMetadataQuery(sync))
+        let whileRecovered = await shared.disableICloudDrive()
+        XCTAssertNotNil(whileRecovered)
+        XCTAssertTrue(shared.isICloudRecoveredAwaitingReload, "挡下以后不退回「iCloud不可用」")
+        XCTAssertTrue(hasMetadataQuery(sync))
+        await shared.reloadFrozenICloudSessions()
+        XCTAssertTrue(s.canEdit)
+        XCTAssertEqual(s.currentText, "未存")
+    }
+
+    /// 6：冻结期间到的首轮同步状态，重载以后补上。
+    func testMetadataDeliveredWhileFrozenAppliesAfterReload() async throws {
+        let d = try await auditDevice()
+        _ = try await open("iCloud:甲.md", in: d.win)
+        try await auditFreeze(d)
+        d.root.value = d.env.containerA
+        d.sync.refreshContainer()
+        try await waitUntil { d.shared.isICloudRecoveredAwaitingReload && d.store.iCloudDocumentsDirectoryURL == d.env.docsA }
+        let uploading = ICloudItemAvailability.evaluate(
+            realFileExists: true, placeholderExists: false, downloadStage: .current, isDownloading: false, hasDownloadingError: false,
+            isUploading: true, hasUploadingError: false, hasUnresolvedConflicts: false)
+        let key = ICloudSyncService.normalizedPathKey(for: d.env.docsA.appending(path: "甲.md"))
+        d.sync.scheduleMetadataDelivery([key: uploading], needsDiskRescan: true, marksInitialGatheringFinished: true)
+        try await waitUntil { d.sync.hasFinishedInitialGathering }
+        XCTAssertTrue(d.shared.isICloudFrozen)
+        await d.shared.reloadFrozenICloudSessions()
+        XCTAssertEqual(d.store.syncStatus(for: "iCloud:甲.md"), uploading.syncStatus)
+    }
+
+    /// 8：重新登录后云端文稿还没回来就点「重新载入」：有改动的页和最近项目都留着，回来以后再点一次就接上。
+    func testReloadBeforeCloudFilesReturnKeepsDraftAndRecents() async throws {
+        let d = try await auditDevice()
+        let path = "iCloud:甲.md"
+        let url = d.env.docsA.appending(path: "甲.md")
+        let s = try await open(path, in: d.win)
+        s.applyExternalBatchReplacement("未存")
+        XCTAssertTrue(d.shared.recent.contains(path))
+        try await signOut(d)
+        try FileManager.default.removeItem(at: url)
+        d.token.value = Data("account-A".utf8)
+        d.shared.handleAppDidBecomeActive()
+        try await waitUntil { d.shared.isICloudRecoveredAwaitingReload && d.store.iCloudDocumentsDirectoryURL == d.env.docsA }
+        await d.shared.reloadFrozenICloudSessions()
+        XCTAssertFalse(d.shared.isICloudFrozen)
+        XCTAssertTrue(s.isFrozen && !s.isDetached)
+        XCTAssertEqual(s.currentText, "未存")
+        XCTAssertTrue(d.shared.recent.contains(path), "最近项目先不清")
+        XCTAssertEqual(d.win.toastMessage, "暂时无法从iCloud载入“甲.md”，请稍后重试。")
+
+        try Data("原文\n".utf8).write(to: url)
+        await d.shared.reloadFrozenICloudSessions()
+        XCTAssertFalse(s.isFrozen)
+        XCTAssertTrue(s.hasExternalConflict, "重新下载回来的是新文件，由用户选")
+        await s.resolveConflictByKeepingLocal()
+        XCTAssertTrue(s.canEdit)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "未存\n")
     }
 }

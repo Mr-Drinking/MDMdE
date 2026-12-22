@@ -520,9 +520,10 @@ struct SettingsSheet: View {
     @State private var iCloudOperationError: PendingErrorAlert?
     @State private var isSheetVisible = true
 
+    /// iCloud用不了时不能打开，但开着的照样能关：退出账号以后不打算再用的，关掉就不再显示「iCloud不可用」。
     private var canToggleICloudDrive: Bool {
         if case .unavailable = model.iCloudState {
-            return false
+            return model.isICloudDriveEnabled
         }
         return true
     }

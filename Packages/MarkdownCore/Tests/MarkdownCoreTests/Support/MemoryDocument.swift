@@ -46,6 +46,9 @@ final class MemoryDocument: SessionDocument {
         set { blocked = newValue }
     }
     var isWriteLockedPermanently: Bool { permanent }
+    /// 代替App在写入协调区里核对的实时账号。
+    var accountGuard: (() -> Bool)?
+    var permitsAccountWrite: Bool { accountGuard?() ?? true }
 
     init(fileURL: URL, files: MemoryFileSystem) {
         Self.nextInstanceID += 1
@@ -135,6 +138,7 @@ final class MemoryDocument: SessionDocument {
             hasOpened = true
             acceptDiskContents(decode(disk.data))
         }
+        onOpened?()
         return true
     }
 
@@ -146,7 +150,7 @@ final class MemoryDocument: SessionDocument {
         }
         do {
             try await files.replace(Data(copy.diskText.utf8), at: fileURL, expecting: fingerprint, writerID: instanceID) {
-                !self.isWriteBlocked && !self.isOriginalClosed
+                !self.isWriteBlocked && !self.isOriginalClosed && self.permitsAccountWrite
             }
         } catch MemoryFileSystem.Failure.changed { return .diskChanged }
         catch { return .failed }
@@ -163,6 +167,7 @@ final class MemoryDocument: SessionDocument {
         return true
     }
 
+    var onOpened: (() -> Void)?
     var beforeClose: (() -> Void)?
     var closeSucceeds = true
 

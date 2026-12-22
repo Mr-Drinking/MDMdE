@@ -451,7 +451,8 @@ open class SessionPool<Session: DocumentSessionCore> {
     /// 返回的任务在这一轮全部检查做完时结束，供测试等待。
     @discardableResult
     public func checkExternalModifications() -> Task<Void, Never> {
-        let checks = sessions.values.map { $0.scheduleExternalModificationCheck() }
+        // 冻结的页不读原件，也不能让空巡检占着队列，害重载放行时误以为这篇正忙。
+        let checks = sessions.values.filter { !$0.isFrozen }.map { $0.scheduleExternalModificationCheck() }
         return Task {
             for check in checks { await check.value }
         }
@@ -471,6 +472,9 @@ open class SessionPool<Session: DocumentSessionCore> {
     private var frozenICloudRoot: URL?
     @ObservationIgnored private var activeFrozenReload: (generation: UInt64, task: Task<[SessionID: DocumentSessionCore.ReloadFrozenOutcome], Never>)?
     public var isReloadingFrozenICloud: Bool { activeFrozenReload != nil }
+    /// 重载里打开、复读各一步的时限。一篇停在文件协调上，到时限按「暂时不可用」留作冻结，其余照常放行。
+    static var frozenReloadStepLimit: Int { 10_000 }
+    @ObservationIgnored private var frozenReloadSteps: [FrozenReloadStep] = []
     public var hasFrozenSessions: Bool { sessions.values.contains { !$0.isClosed && $0.isFrozen } }
     public func frozenSessionIDs() -> Set<SessionID> { Set(sessions.values.filter { !$0.isClosed && $0.isFrozen }.map(\.id)) }
 
@@ -497,6 +501,9 @@ open class SessionPool<Session: DocumentSessionCore> {
         if generation > freezeGeneration {
             freezeGeneration = generation
         }
+        // 正在进行的重载当场作废，不等停在协调上的那篇：恢复以后马上能再点「重新载入」。
+        activeFrozenReload = nil
+        for step in frozenReloadSteps { step.finish(.stayedFrozen) }
         if let oldRoot {
             frozenICloudRoot = oldRoot
         }
@@ -586,7 +593,7 @@ open class SessionPool<Session: DocumentSessionCore> {
     private func performReloadFrozenICloudSessions(
         expectedGeneration: UInt64,
         accountChanged: Bool,
-        resolveTargetResult: (Session) -> DocumentSessionCore.FrozenReloadTarget,
+        resolveTargetResult: @escaping (Session) -> DocumentSessionCore.FrozenReloadTarget,
         isStillNormal: @escaping () -> Bool,
         makeFreshDocument: ((Session, URL) -> (document: any SessionDocument, files: any SessionFileSystem))?
     ) async -> [SessionID: DocumentSessionCore.ReloadFrozenOutcome] {
@@ -598,52 +605,43 @@ open class SessionPool<Session: DocumentSessionCore> {
             return isStillNormal() && self.freezeGeneration == expectedGeneration
         }
 
-        // 阶段 1：逐篇打开并核对，写盘权限与自动保存暂不放行，防止后续篇目中途异常导致前面已写盘。
-        var preparedOutcomes: [SessionID: DocumentSessionCore.ReloadFrozenOutcome] = [:]
-        var batchAborted = false
-        for session in frozenSessions {
-            guard stillNormal() else {
-                batchAborted = true
-                preparedOutcomes[session.id] = .stayedFrozen
-                break
-            }
-            let target = resolveTargetResult(session)
-            let outcome = await session.prepareUnfreezeAndReload(
-                expectedGeneration: expectedGeneration,
-                target: target,
-                sampleCurrentOrigin: { [weak self] url in
-                    self?.backupOrigin?(session.logicalPath, url)
-                },
-                accountChanged: accountChanged,
-                isStillNormal: stillNormal,
-                makeFreshDocument: makeFreshDocument.map { factory in
-                    { url in factory(session, url) }
-                }
-            )
-            preparedOutcomes[session.id] = outcome
-            if outcome == .stayedFrozen {
-                batchAborted = true
-                break
-            }
+        guard !frozenSessions.isEmpty else {
+            liftFreezeAfterReload(outcomes: [:], stillNormal: stillNormal)
+            return [:]
         }
 
-        // 打开最后一篇之后，前面各篇也要重新协调读取。等待期间任何全局失效都作废整批。
-        if !batchAborted {
-            for session in frozenSessions.reversed() where preparedOutcomes[session.id] == nil {
-                let outcome = await session.verifyStagedReload(expectedGeneration: expectedGeneration, isStillNormal: stillNormal)
-                preparedOutcomes[session.id] = outcome
-                if outcome == .stayedFrozen || !stillNormal() {
-                    batchAborted = true
-                    break
-                }
-            }
+        // 阶段 1：各篇一起打开、暂存，都不写盘。每篇有时限，互不等待。
+        var preparedOutcomes = await runFrozenReloadStep(on: frozenSessions, stillNormal: stillNormal) { [weak self] session, step in
+            await session.prepareUnfreezeAndReload(
+                expectedGeneration: expectedGeneration,
+                target: resolveTargetResult(session),
+                sampleCurrentOrigin: { self?.backupOrigin?(session.logicalPath, $0) },
+                accountChanged: accountChanged,
+                step: step,
+                makeFreshDocument: makeFreshDocument.map { factory in { url in factory(session, url) } }
+            )
         }
+
+        // 阶段 2：等待别的文稿打开时原件可能又改过，全部打开以后各篇重新协调读取。
+        if !preparedOutcomes.values.contains(.stayedFrozen), stillNormal() {
+            let staged = frozenSessions.filter { preparedOutcomes[$0.id] == nil }
+            let verified = await runFrozenReloadStep(on: staged, stillNormal: stillNormal) { session, step in
+                await session.verifyStagedReload(expectedGeneration: expectedGeneration, step: step)
+            }
+            preparedOutcomes.merge(verified) { _, new in new }
+        }
+        let batchAborted = preparedOutcomes.values.contains(.stayedFrozen)
         guard !batchAborted, stillNormal() else {
             for session in frozenSessions {
-                await session.abortStagedReload(expectedGeneration: expectedGeneration)
+                session.abortStagedReload(expectedGeneration: expectedGeneration)
                 preparedOutcomes[session.id] = session.isClosed ? .skipped : .stayedFrozen
             }
             return preparedOutcomes
+        }
+
+        // 到时限的那几篇，暂存的文稿当场作废。
+        for session in frozenSessions where preparedOutcomes[session.id] == .temporarilyUnavailable {
+            session.abortStagedReload(expectedGeneration: expectedGeneration)
         }
 
         // 不在逐篇放行之间等待文件系统或另一篇的队列。关闭缺失稿的收尾留到最后。
@@ -676,14 +674,46 @@ open class SessionPool<Session: DocumentSessionCore> {
             }
         }
 
+        // 会话已经核准关闭。旧系统文稿在后台关，它停在协调上也不拖住这次重载。
         for session in closing {
-            await session.completeClosingWithoutSaving()
             removeClosedSession(session)
+            Task { await session.completeClosingWithoutSaving() }
         }
-        if stillNormal(), frozenSessionIDs().allSatisfy({ outcomes[$0] == .temporarilyUnavailable }) {
-            isICloudFrozen = false
-            frozenICloudRoot = nil
+        liftFreezeAfterReload(outcomes: outcomes, stillNormal: stillNormal)
+        return outcomes
+    }
+
+    private func liftFreezeAfterReload(
+        outcomes: [SessionID: DocumentSessionCore.ReloadFrozenOutcome], stillNormal: () -> Bool
+    ) {
+        guard stillNormal(), frozenSessionIDs().allSatisfy({ outcomes[$0] == .temporarilyUnavailable }) else { return }
+        isICloudFrozen = false
+        frozenICloudRoot = nil
+    }
+
+    /// 各篇同时做同一步，全部有了结果才返回。返回值里没有的那几篇已暂存好，等下一步。
+    private func runFrozenReloadStep(
+        on batch: [Session],
+        stillNormal: @escaping () -> Bool,
+        _ action: @escaping @MainActor (Session, FrozenReloadStep) async -> DocumentSessionCore.ReloadFrozenOutcome?
+    ) async -> [SessionID: DocumentSessionCore.ReloadFrozenOutcome] {
+        let steps = batch.map { session in
+            let step = FrozenReloadStep(stillNormal: stillNormal)
+            let timer = session.clock.schedule(afterMilliseconds: Self.frozenReloadStepLimit) {
+                step.finish(.temporarilyUnavailable)
+            }
+            frozenReloadSteps.append(step)
+            Task {
+                step.finish(await action(session, step))
+                timer.cancel()
+            }
+            return (session, step)
         }
+        var outcomes: [SessionID: DocumentSessionCore.ReloadFrozenOutcome] = [:]
+        for (session, step) in steps {
+            if let outcome = await step.wait() { outcomes[session.id] = outcome }
+        }
+        frozenReloadSteps.removeAll { step in steps.contains { $0.1 === step } }
         return outcomes
     }
 

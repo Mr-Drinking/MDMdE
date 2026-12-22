@@ -7,6 +7,17 @@ import Observation
 import XCTest
 @testable import MDMdE
 
+/// 模拟的 Apple 账号标识。
+private final class TokenBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Data?
+    init(_ value: Data?) { storage = value }
+    var value: Data? {
+        get { lock.withLock { storage } }
+        set { lock.withLock { storage = newValue } }
+    }
+}
+
 /// R11「iCloud出问题整块冻结」与未保存改动保护测试（含旧保护映射第 1–5 项）：
 ///   · iCloud 中途用不了、换 Apple 账号时同步冻结全部 iCloud 会话（锁写、解绑、有改动写本地备份）；
 ///   · 有改动和无改动的标签页均留在原处只读，恢复后由用户点「重新载入」按 R3 核对，换号后旧账号脏稿成只读页绝不写新账号；
@@ -28,6 +39,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
     private struct Device {
         let containerURL: URL
         let containerBox: ContainerBox
+        let token: TokenBox
         let store: WorkspaceStore
         let iCloudSync: ICloudSyncService
         let shared: SharedAppStore
@@ -61,6 +73,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         }
 
         let box = ContainerBox(containerURL)
+        let token = TokenBox(Data("account-A".utf8))
         let store = WorkspaceStore(
             defaults: defaults,
             documentsDirectoryURL: localDocs,
@@ -70,14 +83,14 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         let iCloudSync = ICloudSyncService(
             startsMetadataQuery: false,
             defaults: defaults,
-            hasIdentityToken: { true },
+            identityTokenData: { token.value },
             containerResolver: { _ in box.value }
         )
         let shared = SharedAppStore(store: store, defaults: defaults, iCloudSync: iCloudSync,
                                     backupDirectory: root.appending(path: "Backups"))
         let window = WindowModel(shared: shared, isPrimaryWindow: false)
         try await waitUntil { files.keys.allSatisfy { store.isFile("iCloud:\($0)") } }
-        return Device(containerURL: containerURL, containerBox: box, store: store, iCloudSync: iCloudSync, shared: shared, window: window)
+        return Device(containerURL: containerURL, containerBox: box, token: token, store: store, iCloudSync: iCloudSync, shared: shared, window: window)
     }
 
     private func reopen(_ device: Device, id: SessionID, expectFrozen: Bool = false) async throws -> DocumentSession {
@@ -139,7 +152,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         original.document.presentedItemDidMove(to: dest)
         let other = WindowModel(shared: shared, isPrimaryWindow: false)
 
-        device.iCloudSync.onIdentityDidChange?()
+        switchAppleAccount(on: device)
         XCTAssertTrue(shared.isICloudFrozen, "通知返回前必须同步冻结")
         XCTAssertTrue(clean.isFrozen && clean.document.isWriteBlocked, "通知返回前，干净的原件也必须锁写")
         XCTAssertTrue(dirty.isFrozen && dirty.document.isWriteBlocked)
@@ -148,7 +161,6 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         other.openFile(a)
         XCTAssertNil(other.documentSession(for: a), "冻结期间不能新开文稿")
         clean.applyExternalBatchReplacement("不能写进旧容器")
-        device.iCloudSync.refreshContainer(reportUnchanged: true)
         try await waitUntil { shared.isICloudRecoveredAwaitingReload }
         XCTAssertTrue(shared.isICloudFrozen, "恢复后在点「重新载入」前保持冻结")
 
@@ -169,10 +181,9 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         let error = await device.shared.disableICloudDrive()
         XCTAssertNil(error)
         try await waitUntil { device.store.iCloudState == .disabledByUser }
-        device.iCloudSync.onIdentityDidChange?()
+        switchAppleAccount(on: device)
         XCTAssertFalse(device.shared.isICloudFrozen, "用户主动关云盘期间不进入冻结")
         XCTAssertFalse(device.shared.sessions.isBusy("iCloud:甲.md"))
-        device.iCloudSync.refreshContainer(reportUnchanged: true)
         try await waitUntil { device.store.iCloudState == .disabledByUser }
         XCTAssertEqual(device.store.iCloudState, .disabledByUser)
     }
@@ -202,10 +213,10 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         device.iCloudSync.refreshContainer()
     }
 
-    /// 系统报 Apple 账号变了：同步冻结，再重新连接容器。
+    /// 真的换掉账号标识，再像系统通知到了那样核对一次：同步冻结，随后重新连接容器。
     private func switchAppleAccount(on device: Device) {
-        device.iCloudSync.onIdentityDidChange?()
-        device.iCloudSync.refreshContainer(reportUnchanged: true)
+        device.token.value = Data("account-\(UUID().uuidString)".utf8)
+        device.iCloudSync.recheckIdentity()
     }
 
     /// 往这个窗口的编辑器里加一段字，不经过键盘：直接改文本存储（规则 15）。
@@ -695,7 +706,7 @@ extension ICloudUnsavedChangesTests {
         try await waitUntil { !d.window.iCloudState.isLoading }
         XCTAssertTrue(banner.titles.allSatisfy { $0 == "iCloud不可用，无法保存更改" })
         XCTAssertTrue(draft.document.isWriteBlocked)
-        d.iCloudSync.onIdentityDidChange?()
+        switchAppleAccount(on: d)
         XCTAssertTrue(d.shared.isICloudAbnormalIncludingConnecting)
         XCTAssertTrue(draft.document.isWriteBlocked)
     }
@@ -735,9 +746,9 @@ extension ICloudUnsavedChangesTests {
             let defaults = d.store.defaults
             let nextStore = WorkspaceStore(defaults: defaults, documentsDirectoryURL: d.store.documentsDirectoryURL,
                                            initialICloudState: .loading)
-            let box = d.containerBox
+            let box = d.containerBox, token = d.token
             let cloud = ICloudSyncService(startsMetadataQuery: false, defaults: defaults,
-                                          hasIdentityToken: { true }, containerResolver: { _ in box.value })
+                                          identityTokenData: { token.value }, containerResolver: { _ in box.value })
             let next = SharedAppStore(store: nextStore, defaults: defaults, iCloudSync: cloud, backupDirectory: d.backups)
             if switched { next.advanceBackupGeneration() }
             let window = WindowModel(shared: next)

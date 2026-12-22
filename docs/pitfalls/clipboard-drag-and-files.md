@@ -67,6 +67,9 @@
   `UIDocument` 让出文件时要回主线程，两边互相等，永远卡住（iOS 27.3 模拟器，单元测试里模拟「文件」App 改名时踩到）。放到后台线程做。
 - 在 `@concurrent` 函数或 `Task.detached` 里同步协调，等的时候一直占着协作线程，线程数和处理器核数差不多。文件被占着不放时，几十个这样的操作
   会让全部后台任务停下（iOS 27.3 模拟器上，`testManyStuckOperationsDoNotStopTheRest` 换回同步写法以后连测试自己都不再往下走）。用 `FileCoordination`（ADR-007「文件协调」）。
+- 空间满了，`Data.write(to:options: .withoutOverwriting)` 会留下一个空的正式文件，`copyItem` 拷文件夹会留下已经拷过去的那几个。
+  单个文件的 `copyItem`、跨磁盘的 `moveItem` 和 `.atomic` 写入会自己清干净（macOS 27.4 上用小磁盘映像试的；前两种在 iOS 27.3 模拟器上用 `RLIMIT_FSIZE` 也试出来了）。
+  往用户的文件夹里放东西用 `MarkdownCore.UnfinishedItem`。
 - 书签先按地址解析，地址上没有东西了才去找改了名、挪了位置的原件（iOS 27.3 模拟器）。挂着的文件夹在外面改了名、旧地址上又有了同名的新文件夹，
   原来的书签解析出来的是新来的那个，认不出是换了一个。新来的那个以后删掉了，同一份书签又会找回原先改了名的那个。
 - `super.presentedItemDidMove(to:)` 返回时 `fileURL` 已换成新地址。R6 不再跟随外部移动，必须在 `super.presentedItemDidMove(to:)` 之前同步永久锁写（仅大小写/NFC与已确认云端工作区的对应占位符除外），随后经100ms核对断开。

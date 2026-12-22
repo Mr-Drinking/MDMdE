@@ -168,6 +168,27 @@ final class FileCoordinationTests: XCTestCase {
         XCTAssertEqual(fake.announcements, ["将移动 甲.md 到 乙.md"])
     }
 
+    /// 经临时名改名：做成了呈现者只听到一次移动；目标被占着就改回原名，不算移动过。都不停在临时名上。
+    func testRenameThroughATemporaryName() async throws {
+        for isTaken in [false, true] {
+            let folder = try makeFolder(isTaken ? ["甲.md": "字", "乙.md": "占着"] : ["甲.md": "字"])
+            let from = folder.appending(path: "甲.md"), to = folder.appending(path: "乙.md")
+            let fake = Script(.grant)
+            do {
+                try await FileCoordination.coordinate([.writing(from, .forMoving), .writing(to, .forMoving)], with: fake.coordinator()) { grant in
+                    try grant.moveItem(from: grant.urls[0], through: "临时", to: grant.urls[1])
+                }
+                XCTAssertFalse(isTaken, "目标被占着，改名要失败")
+            } catch {
+                XCTAssertTrue(isTaken, "\(error)")
+                XCTAssertEqual((error as? CocoaError)?.code, .fileWriteFileExists)
+            }
+            XCTAssertEqual(fake.announcements, ["将移动 甲.md 到 乙.md"] + (isTaken ? [] : ["已移动 甲.md 到 乙.md"]))
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted(), isTaken ? ["乙.md", "甲.md"] : ["乙.md"])
+            XCTAssertEqual(try String(contentsOf: isTaken ? from : to, encoding: .utf8), "字")
+        }
+    }
+
     // MARK: - 系统的协调器
 
     func testWaitsForAnotherWriterThenSeesItsResult() async throws {

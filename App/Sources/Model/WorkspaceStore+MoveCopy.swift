@@ -37,7 +37,7 @@ extension WorkspaceStore {
             let values = try? sourceURL.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
             let isDir = values?.isDirectory == true && values?.isPackage != true
             if isDir {
-                if !collectCloudOnlyFiles(inExternalDirectory: sourceURL).isEmpty {
+                if !collectCloudOnlyFiles(in: sourceURL).isEmpty {
                     return true
                 }
             } else if ICloudSyncService.diskAvailability(forLogicalURL: sourceURL).isMissingLocalContent {
@@ -47,7 +47,10 @@ extension WorkspaceStore {
         return false
     }
 
-    nonisolated private static func collectCloudOnlyFiles(inExternalDirectory directory: URL) -> [(logicalURL: URL, placeholderURL: URL?)] {
+    /// `isCoordinated`：已经在协调块里，读不出目录时不能再协调着重读。
+    nonisolated static func collectCloudOnlyFiles(
+        in directory: URL, isCoordinated: Bool = false
+    ) -> [CloudContentPending.File] {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [
             .isDirectoryKey,
@@ -58,7 +61,7 @@ extension WorkspaceStore {
             .ubiquitousItemDownloadingErrorKey,
         ]
         var contents = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys, options: [])
-        if contents == nil {
+        if contents == nil, !isCoordinated {
             var coordError: NSError?
             NSFileCoordinator().coordinate(readingItemAt: directory, options: [], error: &coordError) { coordinated in
                 contents = try? fm.contentsOfDirectory(at: coordinated, includingPropertiesForKeys: keys, options: [])
@@ -66,7 +69,7 @@ extension WorkspaceStore {
         }
         guard let contents else { return [] }
 
-        var pending: [(logicalURL: URL, placeholderURL: URL?)] = []
+        var pending: [CloudContentPending.File] = []
         var realNames: Set<String> = []
         var placeholders: [(name: String, logicalURL: URL, placeholderURL: URL)] = []
 
@@ -93,13 +96,13 @@ extension WorkspaceStore {
             }
             let isDir = values?.isDirectory == true && values?.isPackage != true && values?.isSymbolicLink != true
             if isDir {
-                pending.append(contentsOf: collectCloudOnlyFiles(inExternalDirectory: item))
+                pending.append(contentsOf: collectCloudOnlyFiles(in: item, isCoordinated: isCoordinated))
             } else if ICloudSyncService.availability(forDiskURL: item, isPlaceholder: false, useCachedValues: true).isMissingLocalContent {
-                pending.append((item, nil))
+                pending.append(.init(logicalURL: item, placeholderURL: nil))
             }
         }
         for entry in placeholders where !realNames.contains(entry.name) {
-            pending.append((entry.logicalURL, entry.placeholderURL))
+            pending.append(.init(logicalURL: entry.logicalURL, placeholderURL: entry.placeholderURL))
         }
         return pending
     }
@@ -152,34 +155,35 @@ extension WorkspaceStore {
         if isDirectory && target.cloud != nil && Self.containsGitDirectory(at: source) {
             throw GitMoveIntoICloudNotAllowedError.containsGitRepository(logicalSource.lastPathComponent)
         }
-        let copySource: URL
-        if isDirectory {
-            let cloudChildren = await FileCoordination.offPool {
-                Self.collectCloudOnlyFiles(inExternalDirectory: source)
-            }
-            for child in cloudChildren {
-                guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
-                _ = try await downloadUbiquitousItem(child.logicalURL, child.placeholderURL, false)
-            }
-            copySource = source
-        } else if isPlaceholder || ICloudSyncService.diskAvailability(forLogicalURL: logicalSource).isMissingLocalContent {
+        var copySource = source
+        if isPlaceholder || (!isDirectory && ICloudSyncService.diskAvailability(forLogicalURL: logicalSource).isMissingLocalContent) {
             copySource = try await downloadUbiquitousItem(logicalSource, isPlaceholder ? source : nil, false)
-        } else {
-            copySource = source
         }
-        guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
-        // 等完下载再取，尽量贴近协调复制时的会话状态。
-        let unsavedNames: Set<String> = allowReuseExisting
-            ? Set(unsavedDocumentPaths().compactMap { path in
-                let name = WorkspacePath.name(of: path)
-                return target.destination.logicalPath(for: name) == path ? name : nil
-            })
-            : []
-        return try await Self.coordinatedImportCopy(
-            from: copySource, sourceCloud: sourceCloud, named: logicalSource.lastPathComponent,
-            isDirectory: isDirectory, into: target, inbox: inbox, allowReuseExisting: allowReuseExisting,
-            skippingReuseOf: unsavedNames
-        )
+        var downloaded: Set<URL> = []
+        while true {
+            guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+            // 等完下载再取，尽量贴近协调复制时的会话状态。
+            let unsavedNames: Set<String> = allowReuseExisting
+                ? Set(unsavedDocumentPaths().compactMap { path in
+                    let name = WorkspacePath.name(of: path)
+                    return target.destination.logicalPath(for: name) == path ? name : nil
+                })
+                : []
+            do {
+                return try await Self.coordinatedImportCopy(
+                    from: copySource, sourceCloud: sourceCloud, named: logicalSource.lastPathComponent,
+                    isDirectory: isDirectory, into: target, inbox: inbox, allowReuseExisting: allowReuseExisting,
+                    skippingReuseOf: unsavedNames
+                )
+            } catch let pending as CloudContentPending {
+                // 文件夹里有没下载的：下载了再来。下载的时候又同步来的，下一轮接着下载
+                for file in pending.files {
+                    guard sourceCloud?.isCurrent != false, target.cloud?.isCurrent != false else { throw FileImportIssue.destinationChanged }
+                    guard downloaded.insert(file.logicalURL).inserted else { throw pending.stillMissing(file) }
+                    _ = try await downloadUbiquitousItem(file.logicalURL, file.placeholderURL, false)
+                }
+            }
+        }
     }
 
     /// 查到同名索引还不够：必须是这次协调复制实际创建的文件。绝不使用换号后另一个容器的同名稿。
@@ -320,9 +324,11 @@ extension WorkspaceStore {
         var replacedPaths: [String] = []
         let suppressedPrefixes = paths + replacementTargets(paths, in: destFolder, policy: conflictPolicy)
         let permitsTransfer: @Sendable () -> Bool = { activeCloudPermit?.isCurrent != false }
-        let moveTransfer: (URL, URL) async throws -> Void = { [sessionFiles] src, dst in
-            guard permitsTransfer() else { throw FileImportIssue.destinationChanged }
-            try await sessionFiles.move(from: src, to: dst, isCurrent: permitsTransfer)
+        let moveTransfer: (String, URL, URL) async throws -> Void = { [self] path, src, dst in
+            try await downloadingLateArrivals(in: path) {
+                guard permitsTransfer() else { throw FileImportIssue.destinationChanged }
+                try await sessionFiles.move(from: src, to: dst, isCurrent: permitsTransfer)
+            }
         }
 
         return try await withSuppressedDiff(prefixes: suppressedPrefixes) {
@@ -375,9 +381,8 @@ extension WorkspaceStore {
                                 existingDisplayName: existingName,
                                 destination: targetURL,
                                 from: srcURL,
-                                isCurrent: permitsTransfer,
-                                transfer: moveTransfer
-                            )
+                                isCurrent: permitsTransfer
+                            ) { try await moveTransfer(path, $0, $1) }
                             replacedPaths.append(conflictTargetPath)
                             mapping[path] = "\(destFolder)/\(name)"
                         case .keepBoth:
@@ -386,11 +391,11 @@ extension WorkspaceStore {
                             let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
                             let uniqueName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
                             let uniqueTarget = destURL.appending(path: uniqueName)
-                            try await moveTransfer(srcURL, uniqueTarget)
+                            try await moveTransfer(path, srcURL, uniqueTarget)
                             mapping[path] = "\(destFolder)/\(uniqueName)"
                         }
                     } else {
-                        try await moveTransfer(srcURL, targetURL)
+                        try await moveTransfer(path, srcURL, targetURL)
                         mapping[path] = "\(destFolder)/\(name)"
                     }
                 } catch {
@@ -457,9 +462,8 @@ extension WorkspaceStore {
         var replacedPaths: [String] = []
         let targets = replacementTargets(paths, in: destFolder, policy: conflictPolicy)
         let permitsTransfer: @Sendable () -> Bool = { activeCloudPermit?.isCurrent != false }
-        let copyTransfer: (URL, URL) async throws -> Void = { src, dst in
-            guard permitsTransfer() else { throw FileImportIssue.destinationChanged }
-            try await Self.copySavedItem(from: src, to: dst, isCurrent: permitsTransfer)
+        let copyTransfer: (String, URL, URL) async throws -> Void = { [self] path, src, dst in
+            try await copyDownloaded(path, from: src, to: dst, isCurrent: permitsTransfer)
         }
         return try await withSuppressedDiff(prefixes: targets) {
             for path in paths {
@@ -512,9 +516,8 @@ extension WorkspaceStore {
                                 existingDisplayName: existingName,
                                 destination: targetURL,
                                 from: srcURL,
-                                isCurrent: permitsTransfer,
-                                transfer: copyTransfer
-                            )
+                                isCurrent: permitsTransfer
+                            ) { try await copyTransfer(path, $0, $1) }
                             replacedPaths.append(conflictTargetPath)
                             mapping[path] = "\(destFolder)/\(name)"
                             continue
@@ -523,7 +526,7 @@ extension WorkspaceStore {
                             targetURL = destURL.appending(path: targetName)
                         }
                     }
-                    try await copyTransfer(srcURL, targetURL)
+                    try await copyTransfer(path, srcURL, targetURL)
                     mapping[path] = "\(destFolder)/\(targetName)"
                 } catch {
                     throw await stopBatch(
@@ -563,11 +566,40 @@ extension WorkspaceStore {
             let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
             let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext)
             let targetURL = destURL.appending(path: targetName)
-            try await Self.copySavedItem(from: srcURL, to: targetURL) { activeCloudPermit?.isCurrent != false }
+            try await copyDownloaded(path, from: srcURL, to: targetURL) { activeCloudPermit?.isCurrent != false }
             created.append("\(destFolder)/\(targetName)")
         }
         await rescanAllWorkspacesAsync()
         return created
+    }
+
+    private func copyDownloaded(
+        _ path: String, from source: URL, to destination: URL,
+        readingOptions: NSFileCoordinator.ReadingOptions = .withoutChanges, isCurrent: @escaping @Sendable () -> Bool
+    ) async throws {
+        let isCloudFolder = isFolder(path) && isInICloudWorkspace(path)
+        try await downloadingLateArrivals(in: path) {
+            guard isCurrent() else { throw FileImportIssue.destinationChanged }
+            try await Self.copySavedItem(
+                from: source, to: destination, readingOptions: readingOptions, requiringDownloads: isCloudFolder, isCurrent: isCurrent
+            )
+        }
+    }
+
+    /// 事先下载齐了，轮到的时候 iCloud 文件夹里又同步来没下载的：下载了再做一遍，不把占位符当成文稿带走。
+    private func downloadingLateArrivals(in path: String, _ transfer: () async throws -> Void) async throws {
+        var seen: Set<URL> = []
+        while true {
+            do {
+                return try await transfer()
+            } catch let pending as CloudContentPending {
+                for file in pending.files {
+                    guard seen.insert(file.logicalURL).inserted else { throw pending.stillMissing(file) }
+                }
+                await rescanAllWorkspacesAsync()
+                try await ensureSubtreeDownloaded(under: path)
+            }
+        }
     }
 
     /// 同名替换只允许移到「最近删除」。原件还在时绝不能继续移动或拷贝。
@@ -577,7 +609,7 @@ extension WorkspaceStore {
         destination: URL,
         from source: URL,
         isCurrent: @Sendable () -> Bool = { true },
-        transfer: (URL, URL) async throws -> Void
+        transfer: @escaping (URL, URL) async throws -> Void
     ) async throws {
         // 例如把 A/A 或 A/a 移到 A 的上一级，不能连来源一起移走。
         guard !Self.isSameOrDescendant(source, of: existing),
@@ -594,6 +626,8 @@ extension WorkspaceStore {
             try await moveToTrash(existing, target: DeleteTarget(
                 url: existing, identity: identity, cloud: permit, savedByOriginal: nil
             ))
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw ReplacementError.cannotTrash(existingDisplayName)
         }
@@ -601,7 +635,8 @@ extension WorkspaceStore {
             throw ReplacementError.transferFailed(existingDisplayName, FileImportIssue.destinationChanged)
         }
         do {
-            try await transfer(source, destination)
+            // 原件已经在「最近删除」里了：这一步不跟着外层任务取消，不然原件没了，新的也没来
+            try await Task { try await transfer(source, destination) }.value
         } catch {
             // 调用方（stopBatch）会重新扫描，并把原件当作已被替换交回界面。
             throw ReplacementError.transferFailed(existingDisplayName, error)
@@ -631,7 +666,7 @@ extension WorkspaceStore {
         let base = isDir ? "\(srcURL.lastPathComponent)副本" : "\(srcURL.deletingPathExtension().lastPathComponent)副本"
         let dstName = Self.uniqueFileName(in: parentURL, base: base, ext: ext)
         let dstURL = parentURL.appending(path: dstName)
-        try await Self.coordinatedCopyItem(from: srcURL, to: dstURL) { activeCloudPermit?.isCurrent != false }
+        try await copyDownloaded(path, from: srcURL, to: dstURL, readingOptions: []) { activeCloudPermit?.isCurrent != false }
         await rescanAllWorkspacesAsync()
         let parent = WorkspacePath.parent(of: path)
         if parent.isEmpty {
@@ -677,7 +712,9 @@ extension WorkspaceStore {
                     let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
                     let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext, excluding: excludedDirNames)
                     let targetURL = destURL.appending(path: targetName)
-                    try await sessionFiles.move(from: srcURL, to: targetURL, isCurrent: permitsMove)
+                    try await downloadingLateArrivals(in: path) {
+                        try await sessionFiles.move(from: srcURL, to: targetURL, isCurrent: permitsMove)
+                    }
                     movedURLs.append((path, targetURL, isDir))
                 } catch {
                     failure = error
@@ -741,7 +778,9 @@ extension WorkspaceStore {
                     let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
                     let targetName = Self.uniqueFileName(in: destURL, base: stem, ext: ext, excluding: excludedDirNames)
                     let targetURL = destURL.appending(path: targetName)
-                    try await sessionFiles.move(from: srcURL, to: targetURL, isCurrent: permitsMove)
+                    try await downloadingLateArrivals(in: path) {
+                        try await sessionFiles.move(from: srcURL, to: targetURL, isCurrent: permitsMove)
+                    }
                     movedURLs.append((path, targetURL, isDir))
                 } catch {
                     failure = error

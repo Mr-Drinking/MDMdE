@@ -143,7 +143,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 - 已打开的文稿按 `SessionID` 识别。标签页取会话时带上 `tabID`，补救、冲突和移动回调按原会话核对。
   外部移动在呈现者换址前永久锁写，主线程解绑路径，核对期间保留原标签页绑定。旧稿预览、另存取`originalURL`，不要用已经换址的`fileURL`。
   文件变化走`FileChangeChannel`，路径身份用`MarkdownCore.PathIdentity`。应用内移动先关稿，不能凭近期用过的路径跳过呈现者通知（ADR-007）。
-- 后台协调着读写磁盘用`MarkdownCore.FileCoordination`，不直接调`NSFileCoordinator`的同步写法；会话读写和两步改名的收尾标`cancellable: false`。
+- 后台协调着读写磁盘用`MarkdownCore.FileCoordination`，不直接调`NSFileCoordinator`的同步写法；会话读写标`cancellable: false`。往用户的文件夹里放新项目用`MarkdownCore.UnfinishedItem`，放齐了才有正式名字。
   挂载、卸载外部文件夹只动目标那一行和已经坏掉的行，能用的行访问不能停下又重新开始；列表、索引、名字同一刻换（ADR-007「代码约定」）。
 - 关页和注销窗口只释放引用。有改动的会话只有保存成功、同版本另存成功或用户明确放弃才能离池。备份成功也要保留原会话。
   有删除、同名替换或新建云端默认文件夹的提问时，按钮捕获当次请求，操作前复核目标身份或连接代次。

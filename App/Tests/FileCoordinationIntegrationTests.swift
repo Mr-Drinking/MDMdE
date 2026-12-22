@@ -121,35 +121,42 @@ final class FileCoordinationIntegrationTests: XCTestCase {
 
     // MARK: - 改名和移动
 
-    /// 经临时名改名，第一步刚做完就取消：第二步照样做完，文件不停在临时名上。
+    /// 经临时名改名：两步连着做，中间没有能插进来的时候。条件在两步之间变了（iCloud 冻结）也照样改完；
+    /// 新名字被占着就改回原名。都不停在临时名上。
     func testTwoStepRenameIsNotLeftAtTheTemporaryName() async throws {
         let (_, root) = try makeStore()
-        // 第二步做得成：改成新名。做不成（目标已被占）：改回原名
         for isTaken in [false, true] {
             let area = try makeArea(in: root, "两步改名\(isTaken)")
-            let source = area.appending(path: "稿.md"), temporary = area.appending(path: "临时")
-            let target = area.appending(path: "新名.md")
+            let source = area.appending(path: "稿.md"), temporary = area.appending(path: "临时"), target = area.appending(path: "新名.md")
             if isTaken { try Data("别人的\n".utf8).write(to: target) }
-            let started = TaskBox()
-            let task = Task {
-                await started.wait()
-                try await WorkspaceStore.renameInTwoSteps(from: source, through: temporary, to: target) {
-                    if FileManager.default.fileExists(atPath: temporary.path) { started.cancel() }
-                    return true
+            let result = await Task {
+                try await WorkspaceStore.renameInTwoSteps(from: source, through: "临时", to: target) {
+                    !FileManager.default.fileExists(atPath: temporary.path)
                 }
-            }
-            started.set { task.cancel() }
-            let result = await task.result
-            XCTAssertTrue(task.isCancelled, "用例要真的在两步之间取消")
-            XCTAssertFalse(FileManager.default.fileExists(atPath: temporary.path), "不能停在临时名上")
+            }.result
             if isTaken {
-                XCTAssertThrowsError(try result.get())
+                XCTAssertThrowsError(try result.get()) { XCTAssertEqual(($0 as? CocoaError)?.code, .fileWriteFileExists) }
                 XCTAssertEqual(contents(of: area), ["稿.md": "原文\n", "新名.md": "别人的\n"])
             } else {
                 XCTAssertNoThrow(try result.get())
                 XCTAssertEqual(contents(of: area), ["新名.md": "原文\n"])
             }
         }
+        // 还没轮到条件就变了：一步都不做
+        let area = try makeArea(in: root, "两步改名没轮到")
+        let isCurrent = Flag(true)
+        let lock = try await holdCopyDirectory(area)
+        let waiting = Task {
+            try await WorkspaceStore.renameInTwoSteps(
+                from: area.appending(path: "稿.md"), through: "临时", to: area.appending(path: "新名.md")
+            ) { isCurrent.value }
+        }
+        try await Task.sleep(for: .milliseconds(80))
+        isCurrent.value = false
+        lock.signal()
+        let result = await waiting.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+        XCTAssertEqual(contents(of: area), ["稿.md": "原文\n"])
     }
 
     /// 打开着的文稿靠「已移动」的通知跟着换地址：移动失败就不能收到，成功了只收到一次。
@@ -293,17 +300,6 @@ private nonisolated final class Flag: @unchecked Sendable {
     var value: Bool {
         get { lock.withLock { stored } }
         set { lock.withLock { stored = newValue } }
-    }
-}
-
-/// 让操作自己在半途取消所在的任务：先等外面把任务交进来再开始做。
-private nonisolated final class TaskBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var action: (@Sendable () -> Void)?
-    func set(_ action: @escaping @Sendable () -> Void) { lock.withLock { self.action = action } }
-    func cancel() { lock.withLock { action }?() }
-    func wait() async {
-        while lock.withLock({ action == nil }) { await Task.yield() }
     }
 }
 

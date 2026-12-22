@@ -734,10 +734,12 @@ final class DocumentSession: DocumentSessionCore {
                 let fileName = WorkspaceStore.uniqueFileNameUnCoordinated(
                     in: directory, base: name.base, ext: name.ext.isEmpty ? "" : ".\(name.ext)", separator: "-"
                 )
-                let destination = directory.appending(path: fileName)
+                let item = UnfinishedItem(in: directory)
+                defer { item.discard() }
                 // 优先直接挪过去（视频可能很大）；跨卷、外接盘或第三方 FileProvider 拒绝 moveItem 时回退 copyItem
-                guard (try? fm.moveItem(at: source, to: destination)) != nil
-                    || (try? fm.copyItem(at: source, to: destination)) != nil
+                guard (try? fm.moveItem(at: source, to: item.url)) != nil
+                    || (try? fm.copyItem(at: source, to: item.url)) != nil,
+                    (try? item.finish(as: fileName)) != nil
                 else { return .failed }
                 return .saved(SavedAttachment(
                     linkPath: AssetFolderRules.linkPath(levelsUp: choice.levelsUp, folderName: targetFolderName, fileName: fileName),

@@ -97,7 +97,10 @@ struct CoordinatedSessionFiles: SessionFileSystem {
                       PathIdentity.equalsDiskURL(target.deletingLastPathComponent(), folder, caseSensitive: true)
                 else { throw CocoaError(.userCancelled) }
             }
-            try data.write(to: target, options: .withoutOverwriting)
+            let item = UnfinishedItem(in: target.deletingLastPathComponent())
+            defer { item.discard() }
+            try data.write(to: item.url)
+            try item.finish(as: target.lastPathComponent)
         }
         return name
     }

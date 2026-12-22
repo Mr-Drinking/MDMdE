@@ -46,6 +46,24 @@ public enum FileCoordination {
             try FileManager.default.moveItem(at: source, to: destination)
             coordinator.item(at: source, didMoveTo: destination)
         }
+
+        /// 经同一个文件夹里的临时名改名：提供器不让原地只改大小写时用。两步连着做，中间不等、不能取消；
+        /// 第二步不成就改回原名。呈现者只听到从原名到新名的一次移动。
+        public func moveItem(from source: URL, through temporaryName: String, to destination: URL) throws {
+            let temporary = source.deletingLastPathComponent().appendingPathComponent(temporaryName)
+            coordinator.item(at: source, willMoveTo: destination)
+            try FileManager.default.moveItem(at: source, to: temporary)
+            do {
+                try FileManager.default.moveItem(at: temporary, to: destination)
+            } catch {
+                // 连原名也改不回去：文件就在临时名上，让呈现者跟过去
+                if (try? FileManager.default.moveItem(at: temporary, to: source)) == nil {
+                    coordinator.item(at: source, didMoveTo: temporary)
+                }
+                throw error
+            }
+            coordinator.item(at: source, didMoveTo: destination)
+        }
     }
 
     /// 等到访问以后执行 `operation`，返回它的结果。协调失败抛出系统的错误，这时 `operation` 没有执行。

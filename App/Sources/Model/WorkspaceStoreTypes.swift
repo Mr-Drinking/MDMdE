@@ -353,6 +353,19 @@ nonisolated struct ImportedDiskItem: Sendable {
     }
 }
 
+/// 轮到要拷、要移出 iCloud 的时候，文件夹里还有没下载的文件：一个都没动，先下载这些再来。
+nonisolated struct CloudContentPending: Error {
+    struct File: Sendable {
+        let logicalURL: URL
+        let placeholderURL: URL?
+    }
+
+    let files: [File]
+
+    /// 下载过了还说没有：不再转圈，报下载不下来。
+    func stillMissing(_ file: File) -> ICloudDownloadError { .timedOut(file.logicalURL.lastPathComponent) }
+}
+
 nonisolated struct InboxDelivery: Equatable, Sendable {
     let url: URL
     let key: String

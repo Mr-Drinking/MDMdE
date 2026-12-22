@@ -13,7 +13,7 @@
   重启恢复也按原始字节比，备份里记的原件指纹要一起换（`testUnchangedCRLFRefreshesBackupFingerprintForRestart`）。
 - `Task {}`会继承任务局部值。取快照时同步回调另起的共享任务，若继承队列占用标记，会被误当成队列在等自己。只在取快照的同步回调里清掉标记。用`testIndependentRequestFromSnapshotCallback`、`testTransferWaitsForEditsMadeDuringEarlierSave`和`testNestedSessionOperation`一起核对。
 - 关稿发现冲突时可以同步返回，`Task.yield()`不保证能看到正在关闭的状态。验证关闭云盘期间再开开关时，先挂住同篇另存的目标目录，等关稿占用路径再拨开关（`SharedAppStoreCloudStateTests.enableDuringDisable`）。
-- 测试慢速另存时，将原件放在救稿目录之外。协调写整个目录时，里面打开的原件也会暂停编辑。
+- 测试慢速另存时，将原件放在救稿目录之外。协调写整个目录时，里面打开的原件也会暂停编辑；只想占着文件夹不放，协调写的选项留空（`holdCopyDirectory(_:options:)`）。
   `testReviewEditsWhileSavingCopyOnClose` 在解除阻塞前先确认第二行真的进入会话。
 - 批量关闭中，前面存好的文稿还能收到输入。关页前按整批核对，见 `testReleaseRevisitsEditsToAlreadySavedDocument`。最后一个窗口被系统注销后，只保留池内 ID 不够，
   备份写不进去还要给用户一个能打开的页面。正在关闭的空起始页也不能复用。
@@ -40,6 +40,10 @@
 - 不打开 `allowsEditingTextAttributes` 的 `UITextView` 只在剪贴板有文字或网址时给「粘贴」：从「照片」拷贝、截屏「拷贝并删除」的剪贴板只有图片，
   编辑菜单、⌘V、键盘上的粘贴按钮都不可用，设了 `pasteConfiguration` 也一样。要在 `canPerformAction` 里按 `UIPasteboard.hasImages` 放行
   （只看类型，不弹粘贴提示；`EditorTextView.acceptsImageOnlyPaste`；iOS 27.3 模拟器复测仍复现）。
+- `UITextPasteItem.setResult` 以后，UIKit 要到下一轮主队列才调 `performPasteOf` 插入，编辑器不在窗口上也照样调。给的范围是那一刻的选区，不是粘贴时的：
+  图片存得慢，这时选中的字会被换掉。返回以后它把光标放到返回范围的末尾，选中的字变成没选中（iOS 27.3 模拟器）。粘贴代理分不出内容是粘贴的还是拖进来的，
+  `transform` 在 `paste(_:)` 里面同步调，靠这一点认（`EditorTextView.isPerformingPaste`）。拖放的先后在模拟器里没触发出来，**未验证**。
+- 用输入法组字的时候 `UITextView.replace` 会打断它，没组完的拼音留在正文里（iOS 27.3 模拟器）。
 - iPad 键盘快捷栏（键盘上方那一排）的「粘贴」按钮交来的内容，App 读不出图片和文件：`NSItemProvider` 和同步读 `UIPasteboard` 都报未授权
   （PBErrorDomain 13，iOS 27.2 模拟器）；长按菜单里的「粘贴」和 ⌘V 可以。读不出来时提示改用这两种（`ClipboardModule`）。
 - 「文件」里拷贝或拖来的文件，除了 `public.file-url` 还登记一个 `public.url`：判断是不是网址要先排除带文件地址的，否则交给系统默认处理，

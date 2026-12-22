@@ -756,14 +756,17 @@ extension BlockedFileOperationTests {
 }
 
 /// 从后台协调目标目录，让另存确实跨过一次编辑或自动保存。超时只用来防止测试挂住。
+/// `options` 为空时只是占着：里面打开的文稿不会收到「要被替换」的通知，照常能写。
 @MainActor
-func holdCopyDirectory(_ directory: URL) async throws -> DispatchSemaphore {
+func holdCopyDirectory(
+    _ directory: URL, options: NSFileCoordinator.WritingOptions = .forReplacing
+) async throws -> DispatchSemaphore {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let release = DispatchSemaphore(value: 0)
     let ready = DispatchSemaphore(value: 0)
     DispatchQueue.global(qos: .userInitiated).async {
         var error: NSError?
-        NSFileCoordinator().coordinate(writingItemAt: directory, options: .forReplacing, error: &error) { _ in
+        NSFileCoordinator().coordinate(writingItemAt: directory, options: options, error: &error) { _ in
             ready.signal()
             _ = release.wait(timeout: .now() + 10)
         }

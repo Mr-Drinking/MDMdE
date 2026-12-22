@@ -38,6 +38,9 @@ final class EditorTextView: UITextView {
     /// （读取报未授权；长按菜单里的「粘贴」和 ⌘V 可以，iOS 27.2 iPad 模拟器），读不出来时据此给出改用的办法。
     private(set) var lastShortcutsBarPasteDate: Date?
 
+    /// 正在执行「粘贴」命令。系统在这里面逐项交给粘贴代理；代理自己分不出内容是粘贴的，还是拖进来的。
+    private(set) var isPerformingPaste = false
+
     /// 拦截自定义拷贝（默认写作模式拷贝富文本，行号源码模式拷贝原文本）。
     var onCustomCopy: (() -> Bool)?
 
@@ -62,6 +65,11 @@ final class EditorTextView: UITextView {
             let len = min(max(0, newValue.length), maxLen - loc)
             selectedRanges = [NSRange(location: loc, length: len)]
         }
+    }
+
+    /// 首个主选区里的文字。
+    var selectedText: String {
+        (textStorage.string as NSString).substring(with: primarySelectedRange)
     }
 
     /// 组字中的文字由输入法单独绘制，颜色交给样式模块决定。
@@ -120,6 +128,8 @@ final class EditorTextView: UITextView {
         if onCustomPaste?() == true {
             return
         }
+        isPerformingPaste = true
+        defer { isPerformingPaste = false }
         super.paste(sender)
     }
 

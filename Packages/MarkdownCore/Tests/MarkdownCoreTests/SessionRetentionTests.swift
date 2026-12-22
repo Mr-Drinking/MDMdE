@@ -590,27 +590,21 @@ extension SessionTimingTests {
         XCTAssertNil(w.disk.drafts[restored.id])
 
         let other = World()
-        let fileURL = URL(fileURLWithPath: "/local/正在关.md")
-        other.files.install("原件", at: fileURL)
-        let closing = GatedAttachments(logicalPath: "正在关.md", document: MemoryDocument(fileURL: fileURL, files: other.files),
-                                       files: other.files, clock: other.files.clock)
-        closing.holds = false
-        _ = other.pool.obtain(path: closing.logicalPath, fileURL: fileURL, reuse: { _ in }, create: { closing })
-        await closing.waitForOpening()
+        let closing = try await other.open("正在关")
         closing.applyExternalBatchReplacement("文件操作关它时断开")
-        closing.holds = true
-        let operation = Task { try await other.pool.withClosedDocuments(at: [closing.logicalPath]) {} }
-        for _ in 0..<100 where closing.waiting.isEmpty { await Task.yield() }
+        let barrier = other.files.suspendCoordination()
+        let operation = try await barrier.start {
+            await Task { try await other.pool.withClosedDocuments(at: [closing.logicalPath]) {} }.result
+        }
+        XCTAssertFalse(closing.canEdit, "正在关")
         closing.markDeletedRemotely()
         XCTAssertFalse(other.pool.discardNow(id: closing.id, revision: closing.mutationRevision, text: closing.currentText) {
             XCTFail("别处正在关时不能当场放弃")
         })
-        closing.finishAttachments()
-        do {
-            try await operation.value
-            XCTFail("断开稿还有未保存的更改")
-        } catch let blocked as FileOperationBlocked {
-            XCTAssertEqual(blocked.blockedBy?.sessionID, closing.id)
+        barrier.release()
+        switch try await operation.value {
+        case .success: XCTFail("断开稿还有未保存的更改")
+        case .failure(let error): XCTAssertEqual((error as? FileOperationBlocked)?.blockedBy?.sessionID, closing.id, "\(error)")
         }
         XCTAssertTrue(other.pool.session(id: closing.id) === closing)
         XCTAssertTrue(closing.hasUnkeptChanges)
@@ -708,6 +702,106 @@ extension SessionTimingTests {
         XCTAssertEqual(w.disk.drafts[draft.id]?.text, "附件插入的链接")
         await w.files.clock.advance(by: 1000)
         XCTAssertEqual(w.files.text(at: url), "附件插入的链接\n")
+    }
+
+    @MainActor private final class PastingSession: DocumentSessionCore {
+        var isPasting = true
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        override var hasPendingAttachments: Bool { isPasting }
+        override func waitForAttachments() async {
+            while isPasting { await withCheckedContinuation { waiters.append($0) } }
+        }
+        func finishPasting() {
+            isPasting = false
+            userEdited(currentText + "![](assets/图.png)") {}
+            for waiter in waiters { waiter.resume() }
+            waiters = []
+        }
+        var isWaitedFor: Bool { !waiters.isEmpty }
+    }
+
+    private func openPasting(_ w: World) async -> PastingSession {
+        let url = URL(fileURLWithPath: "/local/粘贴.md")
+        w.files.install("原件", at: url)
+        let draft = PastingSession(logicalPath: "粘贴.md", document: MemoryDocument(fileURL: url, files: w.files),
+                                   files: w.files, clock: w.files.clock)
+        _ = w.pool.obtain(path: draft.logicalPath, fileURL: url, reuse: { _ in }, create: { draft })
+        await draft.waitForOpening()
+        return draft
+    }
+
+    /// 没有标签页用它了，附件却还在存：修剪放过它，不占着它的队列干等，等的时候照常保存。插好、存好以后再关。
+    func testPruneLeavesADocumentWithAPasteInFlight() async throws {
+        let w = World()
+        let draft = await openPasting(w)
+        let pruning = Task { await w.pool.closeUnusedSession(draft.id) }
+        for _ in 0..<100 { await Task.yield() }
+        XCTAssertFalse(draft.isClosed)
+        guard !draft.isWaitedFor else {
+            draft.finishPasting()
+            return XCTFail("修剪占着队列等附件")
+        }
+        await pruning.value
+        draft.applyExternalBatchReplacement("等的时候写的")
+        let saved = await draft.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        draft.finishPasting()
+        await w.pool.closeUnusedSession(draft.id)
+        XCTAssertFalse(draft.isClosed, "链接还没存进原件")
+        let savedLink = await draft.flushSaveIfNeeded()
+        XCTAssertTrue(savedLink)
+        await w.pool.closeUnusedSession(draft.id)
+        XCTAssertTrue(draft.isClosed)
+        XCTAssertEqual(w.files.text(at: URL(fileURLWithPath: "/local/粘贴.md")), "等的时候写的![](assets/图.png)\n")
+    }
+
+    /// 文件操作要关稿：等链接进了正文再锁编辑器，等的时候照常能写，最后一起存进原件。
+    func testFileOperationWaitsForThePasteBeforeLockingTheEditor() async throws {
+        let w = World()
+        let draft = await openPasting(w)
+        let url = draft.fileURL
+        let operation = Task { try await w.pool.withClosedDocuments(at: [draft.logicalPath]) { w.files.text(at: url) } }
+        for _ in 0..<1000 where !draft.isWaitedFor { await Task.yield() }
+        XCTAssertTrue(draft.isWaitedFor)
+        XCTAssertTrue(draft.canEdit)
+        draft.applyExternalBatchReplacement("等的时候写的")
+        draft.finishPasting()
+        let text = try await operation.value
+        XCTAssertEqual(text, "等的时候写的![](assets/图.png)\n")
+        XCTAssertTrue(draft.isClosed)
+    }
+
+    /// 文件操作等着附件、还没开始关的时候，用户在横幅上关掉这一页：当场放弃，操作接着做，不报有未保存的更改。
+    func testDiscardingWhileAFileOperationWaitsForThePaste() async throws {
+        let w = World()
+        let draft = await openPasting(w)
+        let url = draft.fileURL
+        draft.applyExternalBatchReplacement("不要了")
+        let operation = Task { try await w.pool.withClosedDocuments(at: [draft.logicalPath]) { w.files.text(at: url) } }
+        for _ in 0..<1000 where !draft.isWaitedFor { await Task.yield() }
+        XCTAssertTrue(w.pool.discardNow(id: draft.id, revision: draft.mutationRevision, text: draft.currentText) {})
+        draft.finishPasting()
+        let text = try await operation.value
+        XCTAssertEqual(text, "原件")
+        XCTAssertNil(w.pool.session(id: draft.id))
+    }
+
+    /// 等附件的时候用户明确放弃了：关稿照常收尾，不把放弃掉的字存回去。
+    func testDiscardingWhileClosingWaitsForThePaste() async throws {
+        let w = World()
+        let draft = await openPasting(w)
+        let url = draft.fileURL
+        let closing = Task { await draft.closeDocument() }
+        for _ in 0..<1000 where !draft.isWaitedFor { await Task.yield() }
+        draft.applyExternalBatchReplacement("不要了")
+        let discarding = Task { await draft.discardAndCloseDocument() }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertTrue(draft.isClosed)
+        draft.finishPasting()
+        let closed = await closing.value
+        await discarding.value
+        XCTAssertTrue(closed)
+        XCTAssertEqual(w.files.text(at: url), "原件")
     }
 
     /// 断开稿、换号和文件操作都走不保存的自动关闭。等附件时插入的链接同样要拦下关闭。

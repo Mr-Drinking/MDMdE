@@ -28,3 +28,5 @@
 - 跨转屏保留状态的二级弹窗（`ActiveSheet`：设置、大纲、统计、移动目标选择）不能重复挂在随宽窄屏显隐的 `PersistentFileSheet` 里：
   否则 iPhone 竖屏转横屏时 `PersistentFileSheet` 卸载会连带关掉二级弹窗再由主视图重建（导航栈丢失）。统一只挂在主视图 `ZStack` 上（`ActiveSheetPresenter`），
   从窄屏弹出前先收起 `PersistentFileSheet` 并在 `onDismiss` 经 `pendingActiveSheet` 呈现（`WorkspaceShell`、`AppModel`）。
+- 模型测试里另开一个窗口让编辑器成为第一响应者，键盘一弹，测试宿主自己的常驻文件面板会跟着重新布局，见过一次停不下来（主线程一直在 `UISheetPresentationController` 的布局里，
+  iOS 27.3 模拟器）。用不到键盘的用例不要成为第一响应者（`AttachmentPasteTests`）。App 里没有见过。

@@ -782,7 +782,7 @@ final class EditorInteractionTests: XCTestCase {
         clipboard.textPasteConfigurationSupporting(tv, transform: json)
         XCTAssertEqual(json.results, [], "附件要先读内容，不会当场给结果")
         try await waitUntil { !json.results.isEmpty }
-        XCTAssertEqual(json.results, [.string])
+        XCTAssertEqual(json.results, [.attributedString])
         XCTAssertEqual(savedData, payload)
     }
 

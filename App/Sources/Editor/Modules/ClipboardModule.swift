@@ -26,13 +26,47 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
     private var showsLineNumbers: Bool
     private let onDidProgrammaticEdit: () -> Void
     private let onShowToast: ((String) -> Void)?
-    /// 把临时目录里的原件挪进附件文件夹（参数：原件、原文件名、种类）。
+    /// 把临时目录里的原件挪进附件文件夹（参数：原件、原文件名、种类）。没存成返回 nil，那时已经告诉用户原因。
     private let onSaveAttachment: (URL, String?, AttachmentMarkup.Kind) async -> SavedAttachment?
     /// 粘贴或拖入图片的保存格式（全局设置）。
     private let imagePasteFormat: () -> ImagePasteFormat
     /// 仅在 UITextPasteDelegate 内部流转的标记，挂在第一张图片 `![](…)` 的 `]` 字符（单字符范围，不在首尾）上。
     /// 不挂在首字符可避免系统智能插空格时把标记复制到前置空格上；绝不写入文本存储。
     private static let imageAltCaretMarkerKey = NSAttributedString.Key("mdmde.imageAltCaretMarker")
+    /// 同样只在内部流转：这段链接是哪一次粘贴里的哪一个附件（`PendingAttachment`）。
+    private static let pendingAttachmentKey = NSAttributedString.Key("mdmde.pendingAttachment")
+
+    /// 粘贴、拖进来的附件，链接还没进正文的，按粘贴的先后排。弱引用：链接的文字没人要了，它就跟着没了。
+    private var unfinished: [WeakAttachment] = []
+    /// 正在插进正文的那几个。
+    private var inserting: [PendingAttachment] = []
+    /// 该插了，用户却正用输入法组字：一插就打断，没组完的拼音会留在正文里。组完再插。
+    private var heldByComposition: [(text: String, attachments: [PendingAttachment])] = []
+    /// 已经开始往附件文件夹里存的。关稿、改名要等它们。
+    private var saving: Set<UUID> = []
+    private var savingWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// 一个粘贴或拖进来的附件：记着粘贴的位置，跟着前面的增删走。存附件要等文件夹，这时用户可能接着写、选了别处，
+    /// 链接仍插在粘贴的地方，不换掉后来选中的字。
+    /// 它随链接的文字交给 UIKit，插入时取回来（`performPasteOf`）。UIKit 哪天不要这段文字了，它跟着释放，等它的关稿不会一直等下去。
+    private final class PendingAttachment: NSObject {
+        let id = UUID()
+        /// 拖进来的不记，插在 UIKit 给的位置；整篇重新载入以后对不上，也不记了，插在此刻的光标处。
+        var place: PastePlace?
+        var kind = AttachmentMarkup.Kind.file
+        private weak var module: ClipboardModule?
+
+        init(_ module: ClipboardModule, place: PastePlace?) {
+            self.module = module
+            self.place = place
+        }
+
+        isolated deinit { module?.finishSaving(id) }
+    }
+
+    private struct WeakAttachment {
+        weak var value: PendingAttachment?
+    }
 
     init(
         textView: EditorTextView,
@@ -96,6 +130,13 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         }
 
         let fromShortcutsBar = textView?.lastShortcutsBarPasteDate.map { Date().timeIntervalSince($0) < 2 } ?? false
+        guard let textView, textView.isEditable else {
+            item.setNoResult()
+            return
+        }
+        let pending = PendingAttachment(self, place: textView.isPerformingPaste ? PastePlace(textView.primarySelectedRange) : nil)
+        unfinished.removeAll { $0.value == nil }
+        unfinished.append(WeakAttachment(value: pending))
         Task { [weak self] in
             // 同时带文字时文字优先；网页图片附带的只是图片地址，照样存图（MarkdownCore.PasteContentRule）
             let text = hasImage && provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
@@ -107,7 +148,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
                 item.setDefaultResult()
                 return
             }
-            guard let self, let tv = self.textView, tv.isEditable, tv.window != nil else {
+            guard let self else {
                 item.setNoResult()
                 return
             }
@@ -126,6 +167,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
             }
             defer { try? FileManager.default.removeItem(at: original.url.deletingLastPathComponent()) }
             let kind = Self.kind(of: original.type)
+            pending.kind = kind
             let prepared: (url: URL, type: UTType)
             if kind == .image, imageFormat != .original {
                 prepared = await Self.transcodeImageIfNeeded(
@@ -138,30 +180,31 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
             }
             // 原文件名：拖放时提供方会带；经过剪贴板就没了，只剩文件地址里的名字（「文件」里拷贝的文件）
             let fileURLName = provider.suggestedName == nil && isFileReference ? await Self.loadFileURLName(from: provider) : nil
-            // 异步读盘与转码期间编辑器可能已经拆离窗口或切换为只读，落盘前再次复核防止写入孤立附件
-            guard let tvAfter = self.textView, tvAfter.isEditable, tvAfter.window != nil else {
+            // 读取和转码的时候文稿可能已经不能编辑，或者编辑器已经拆掉：链接插不进去，就不往文件夹里存。
+            // 只是切到别的标签页的不算，编辑器还留着，照样存、照样插。
+            guard let textView = self.textView, textView.isEditable, textView.pasteDelegate === self else {
+                self.onShowToast?(Self.refusedMessage(for: kind))
                 item.setNoResult()
                 return
             }
-            if let saved = await self.onSaveAttachment(prepared.url, provider.suggestedName ?? fileURLName, kind) {
-                let markup = AttachmentMarkup.markup(kind: kind, linkPath: saved.linkPath, fileName: saved.fileName)
-                if kind == .image, let caretOffset = AttachmentMarkup.imageAltCaretOffset(in: markup) {
-                    let attributed = NSMutableAttributedString(string: markup, attributes: item.defaultAttributes)
-                    if caretOffset < attributed.length {
-                        attributed.addAttribute(
-                            Self.imageAltCaretMarkerKey,
-                            value: true,
-                            range: NSRange(location: caretOffset, length: 1)
-                        )
-                    }
-                    item.setResult(attributedString: attributed)
-                } else {
-                    // UIKit 按实际的粘贴或拖放位置插入纯文本，并处理选区与撤销。
-                    item.setResult(string: markup)
-                }
-            } else {
+            self.saving.insert(pending.id)
+            guard let saved = await self.onSaveAttachment(prepared.url, provider.suggestedName ?? fileURLName, kind) else {
+                self.finishSaving(pending.id)
                 item.setNoResult()
+                return
             }
+            let markup = AttachmentMarkup.markup(kind: kind, linkPath: saved.linkPath, fileName: saved.fileName)
+            let attributed = NSMutableAttributedString(string: markup, attributes: item.defaultAttributes)
+            attributed.addAttribute(Self.pendingAttachmentKey, value: [pending], range: NSRange(location: 0, length: attributed.length))
+            if kind == .image, let caretOffset = AttachmentMarkup.imageAltCaretOffset(in: markup), caretOffset < attributed.length {
+                attributed.addAttribute(
+                    Self.imageAltCaretMarkerKey,
+                    value: true,
+                    range: NSRange(location: caretOffset, length: 1)
+                )
+            }
+            // UIKit 等这一次粘贴的几项都有了结果，在下一轮主循环里插入（`performPasteOf`）
+            item.setResult(attributedString: attributed)
         }
     }
 
@@ -175,6 +218,10 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         let items = itemStrings.map { ($0.string, Self.firstImageAltCaretOffset(in: $0)) }
         let combined = PasteContentRule.combinedPaste(items)
         let result = NSMutableAttributedString(string: combined.text, attributes: textView?.typingAttributes ?? [:])
+        let attachments = itemStrings.flatMap(Self.attachments(in:))
+        if !attachments.isEmpty {
+            result.addAttribute(Self.pendingAttachmentKey, value: attachments, range: NSRange(location: 0, length: result.length))
+        }
         if let caretOffset = combined.caretOffset, caretOffset < result.length {
             result.addAttribute(
                 Self.imageAltCaretMarkerKey,
@@ -191,9 +238,28 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         performPasteOf attributedString: NSAttributedString,
         to textRange: UITextRange
     ) -> UITextRange {
-        guard let textView, textView.isEditable else { return textRange }
+        let attachments = Self.attachments(in: attributedString)
         let plainText = attributedString.string
-        guard !plainText.isEmpty else { return textRange }
+        guard let textView, !plainText.isEmpty else { return textRange }
+        // UIKit 给的是此刻的选区。粘贴以后用户动过的（接着写、选了别处），回到粘贴的地方插，什么都不换掉，此刻的选区也不动
+        if let place = attachments.first?.place?.range, place != textView.primarySelectedRange, textView.isEditable {
+            if textView.markedTextRange != nil {
+                heldByComposition.append((plainText, attachments))
+            } else {
+                insert(plainText, of: attachments, in: textView)
+            }
+            return keepSelectionAfterPaste(in: textView) ?? textRange
+        }
+        defer { finishSaving(attachments) }
+        guard textView.isEditable else {
+            reportNotInserted(attachments)
+            return textRange
+        }
+        inserting = attachments
+        defer { inserting = [] }
+        // 没有记着位置的（拖进来的、等的时候整篇重新载入过的）只插，不换掉此刻选中的字
+        let textRange = attachments.first.map { $0.place == nil } == true
+            ? textView.textRange(from: textRange.end, to: textRange.end) ?? textRange : textRange
 
         let beforeLength = textView.textStorage.length
         let startOffset = textView.offset(from: textView.beginningOfDocument, to: textRange.start)
@@ -238,6 +304,111 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         return textRange
     }
 
+    /// 插在粘贴的地方，用户此刻的选区留在原来的字上。
+    private func insert(_ text: String, of attachments: [PendingAttachment], in textView: EditorTextView) {
+        defer { finishSaving(attachments) }
+        guard textView.isEditable else { return reportNotInserted(attachments) }
+        let selection = textView.primarySelectedRange
+        let offset = min(NSMaxRange(attachments.first?.place?.range ?? selection), textView.textStorage.length)
+        guard let start = textView.position(from: textView.beginningOfDocument, offset: offset),
+              let target = textView.textRange(from: start, to: start)
+        else { return reportNotInserted(attachments) }
+        inserting = attachments
+        textView.replace(target, withText: text)
+        inserting = []
+        onDidProgrammaticEdit()
+        var kept = PastePlace(selection)
+        kept.textDidChange(replacing: NSRange(location: offset, length: 0), with: (text as NSString).length, isEarlierPaste: true)
+        textView.primarySelectedRange = kept.range
+    }
+
+    /// 交回给 UIKit 的范围。它会把光标放到这一段的末尾：用户选中着字的，下一轮再选回来。
+    private func keepSelectionAfterPaste(in textView: EditorTextView) -> UITextRange? {
+        let selection = textView.primarySelectedRange
+        if selection.length > 0 {
+            let collapsed = NSRange(location: NSMaxRange(selection), length: 0)
+            DispatchQueue.main.async { [weak textView] in
+                if let textView, textView.primarySelectedRange == collapsed { textView.primarySelectedRange = selection }
+            }
+        }
+        return textView.selectedTextRange
+    }
+
+    /// 图片存好了，这时来了冲突，或者 iCloud 冻结了：它已经在文件夹里，不能一声不响。
+    private func reportNotInserted(_ attachments: [PendingAttachment]) {
+        guard let first = attachments.first else { return }
+        onShowToast?("\(Self.noun(for: first.kind))已存入附件文件夹，但无法插入文稿。")
+    }
+
+    /// 编辑器处理完一次文本变化以后调：组字结束了，等着的链接可以插了。
+    func textDidChange() {
+        guard !heldByComposition.isEmpty, textView?.markedTextRange == nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            if let self, self.textView?.markedTextRange == nil { self.insertHeld() }
+        }
+    }
+
+    /// 不等组完字了（要关稿、要拆编辑器），或者已经组完。
+    func insertHeld() {
+        guard let textView, !heldByComposition.isEmpty else { return }
+        let ready = heldByComposition
+        heldByComposition = []
+        for (text, attachments) in ready { insert(text, of: attachments, in: textView) }
+    }
+
+    /// 文本变了，记着的粘贴位置跟着走。
+    func textStorageDidProcessEditing(range: NSRange, changeInLength delta: Int) {
+        guard !unfinished.isEmpty else { return }
+        let old = NSRange(location: range.location, length: max(0, range.length - delta))
+        // 正在插的那几个后面，同一处后粘贴的排在它们后面
+        var isLater = false
+        for attachment in unfinished.compactMap(\.value) {
+            if inserting.contains(where: { $0 === attachment }) {
+                isLater = true
+            } else {
+                attachment.place?.textDidChange(replacing: old, with: range.length, isEarlierPaste: isLater)
+            }
+        }
+    }
+
+    /// 整篇换过了，原来的位置对不上。
+    func documentDidReload() {
+        for attachment in unfinished { attachment.value?.place = nil }
+    }
+
+    // MARK: - 等附件
+
+    /// 有附件开始存了，链接还没进正文。
+    var hasPendingAttachments: Bool { !saving.isEmpty }
+
+    /// 等开始存了的附件都有结果：链接进了正文，或者没存成。
+    func waitForPendingAttachments() async {
+        while hasPendingAttachments {
+            insertHeld()
+            guard hasPendingAttachments else { return }
+            await withCheckedContinuation { savingWaiters.append($0) }
+        }
+    }
+
+    private func finishSaving(_ attachments: [PendingAttachment]) {
+        for attachment in attachments { finishSaving(attachment.id) }
+    }
+
+    private func finishSaving(_ id: UUID) {
+        guard saving.remove(id) != nil, saving.isEmpty else { return }
+        let waiters = savingWaiters
+        savingWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    private static func attachments(in attributed: NSAttributedString) -> [PendingAttachment] {
+        var found: [PendingAttachment] = []
+        attributed.enumerateAttribute(pendingAttachmentKey, in: NSRange(location: 0, length: attributed.length)) { value, _, _ in
+            found += value as? [PendingAttachment] ?? []
+        }
+        return found
+    }
+
     private static func firstImageAltCaretOffset(in attributed: NSAttributedString) -> Int? {
         var found: Int?
         attributed.enumerateAttribute(
@@ -269,6 +440,11 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
             }
         }
     }
+
+    private static func noun(for kind: AttachmentMarkup.Kind) -> String { kind == .image ? "图片" : "文件" }
+
+    /// 等的时候文稿不能编辑了（在别处改过、正在关闭、iCloud 冻结），这次粘贴没有留下东西。
+    static func refusedMessage(for kind: AttachmentMarkup.Kind) -> String { "文稿暂时无法编辑，未粘贴\(noun(for: kind))。" }
 
     private static func kind(of type: UTType) -> AttachmentMarkup.Kind {
         if type.conforms(to: .image) { return .image }

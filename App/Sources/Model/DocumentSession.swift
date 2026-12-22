@@ -260,8 +260,14 @@ final class DocumentSession: DocumentSessionCore {
         releaseAllEditorControllers()
     }
 
+    override var hasPendingAttachments: Bool { windowEditors.contains { $0.editor.hasPendingAttachments } }
+
+    /// 等到链接也进了正文，不只是文件存好。
     override func waitForAttachments() async {
-        await pendingAttachmentSave?.value
+        repeat {
+            await pendingAttachmentSave?.value
+            for (_, editor) in windowEditors { await editor.waitForPendingAttachments() }
+        } while hasPendingAttachments
     }
 
     override func readConflictVersions() -> Bool {
@@ -606,15 +612,19 @@ final class DocumentSession: DocumentSessionCore {
 
     /// 把粘贴或拖入的原件（粘贴模块拷在临时目录里的那份）挪进附件文件夹，返回插进文稿的相对路径和存下来的文件名。
     /// 有原文件名就沿用，重名时加序号（`MarkdownCore.AttachmentMarkup.fileName`）。附件文件夹的位置和名字按所在根文件夹的设置
-    /// （`MarkdownCore.AssetFolderRules`）：逻辑路径少一段，磁盘上就往上一级。
+    /// （`MarkdownCore.AssetFolderRules`）：逻辑路径少一段，磁盘上就往上一级。没存成返回 nil，那时已经告诉用户原因。
     private func saveAttachment(
         fileAt source: URL,
         suggestedName: String?,
         kind: AttachmentMarkup.Kind,
         preferredWindowID: UUID? = nil
     ) async -> SavedAttachment? {
+        let refusedMessage = ClipboardModule.refusedMessage(for: kind)
         // 核对原件在不在期间照常输入，但不往可能已被删掉的文件夹里新建附件文件夹。
-        guard canEdit, !isCheckingExternalRemoval else { return nil }
+        guard canEdit, !isCheckingExternalRemoval else {
+            notifyShowToast(refusedMessage, preferredWindowID: preferredWindowID)
+            return nil
+        }
         let failureMessage = "无法将附件保存到文件夹，请检查写入权限和可用空间。"
         guard let setting = assetFolderSetting(logicalPath) else {
             notifyShowToast(failureMessage, preferredWindowID: preferredWindowID)
@@ -716,7 +726,8 @@ final class DocumentSession: DocumentSessionCore {
                     guard permitsWrite() else { return .cancelled }
                     targetFolderName = choice.folderName
                     let newDir = coordinatedParent.appending(path: targetFolderName, directoryHint: .isDirectory)
-                    guard (try? fm.createDirectory(at: newDir, withIntermediateDirectories: true)) != nil else { return .failed }
+                    // 不连上级一起建：等的时候整个文件夹被挪走了的话，会在原址又造一个只有附件的文件夹
+                    guard (try? fm.createDirectory(at: newDir, withIntermediateDirectories: false)) != nil else { return .failed }
                 }
                 guard permitsWrite() else { return .cancelled }
                 let directory = coordinatedParent.appending(path: targetFolderName, directoryHint: .isDirectory)
@@ -740,13 +751,14 @@ final class DocumentSession: DocumentSessionCore {
 
         switch outcome {
         case .saved(let saved):
-            guard canEdit, !isCheckingExternalRemoval else { return nil }
+            // 这时不能编辑了也照实交回去，由粘贴模块告诉用户链接没插进去
             onFilesChanged()
             return saved
         case .blockedBySameNameFile(let folderName):
             notifyShowToast("无法创建附件文件夹“\(folderName)”，同目录下已有同名文件。", preferredWindowID: preferredWindowID)
             return nil
         case .cancelled:
+            notifyShowToast(refusedMessage, preferredWindowID: preferredWindowID)
             return nil
         case .failed:
             notifyShowToast(failureMessage, preferredWindowID: preferredWindowID)

@@ -603,7 +603,7 @@ final class EditorViewController: UIViewController,
         NotificationCenter.default.removeObserver(self)
         onUserTextEdit = nil
         onOpenLink = nil
-        onShowToast = nil
+        // onShowToast 留着：拆的时候还在读的图片粘贴不进来了，要告诉用户
         onSaveAttachment = nil
         imagePasteFormat = nil
         onTopLineChanged = nil
@@ -619,6 +619,11 @@ final class EditorViewController: UIViewController,
             module.teardown()
         }
     }
+
+    /// 粘贴或拖进来的附件开始存了，链接还没进正文。
+    var hasPendingAttachments: Bool { clipboardModule?.hasPendingAttachments == true }
+
+    func waitForPendingAttachments() async { await clipboardModule?.waitForPendingAttachments() }
 
     /// 查找界面开着时先关掉（切换显示方式前调用，避免查找界面在容器转手时残留）。
     func dismissFindNavigatorIfActive() {
@@ -862,6 +867,9 @@ final class EditorViewController: UIViewController,
         guard !isProgrammaticReload else { return }
         if editedMask.contains(.editedCharacters) { findModule.forgetResult() }
         structureModule.textStorageDidProcessEditing(editedMask: editedMask, range: editedRange, changeInLength: delta)
+        if editedMask.contains(.editedCharacters) {
+            clipboardModule.textStorageDidProcessEditing(range: editedRange, changeInLength: delta)
+        }
         // 样式重套与标脏挂在文本的变化上，不挂在按键上（规则 15）：在这里登记，下一轮运行循环合并处理一次。
         // 平常打字时 textViewDidChange 会先处理掉，这里就什么也不做；写作工具、拖放等不发那个回调的路径由这里兜底。
         guard editedMask.contains(.editedCharacters), !changeNeedsHandling else { return }
@@ -873,10 +881,12 @@ final class EditorViewController: UIViewController,
         }
     }
 
-    /// 拆除前把还排着的变化当场交给会话：写作工具、拖放这些不发 `textViewDidChange` 的改动要等下一轮运行循环才通知，
+    /// 拆除前把还排着的变化当场交给会话，等组完字才插的链接也插进去：写作工具、拖放这些不发 `textViewDidChange` 的改动要等下一轮运行循环才通知，
     /// 编辑器一拆就没人通知了（会话取正文时还可能取的是另一个窗口的编辑器）。
     func flushPendingTextChange() {
-        guard changeNeedsHandling, !isTornDown else { return }
+        guard !isTornDown else { return }
+        clipboardModule?.insertHeld()
+        guard changeNeedsHandling else { return }
         handleTextDidChange(notifySession: pendingChangeNotifiesSession)
     }
 
@@ -946,6 +956,7 @@ final class EditorViewController: UIViewController,
         updateGutterWidth()
         lineNumberModule.refreshFromCurrentViewport()
         formatBarModule.updateUndoRedoButtons()
+        clipboardModule.textDidChange()
         if notifySession {
             onUserTextEdit?()
         }

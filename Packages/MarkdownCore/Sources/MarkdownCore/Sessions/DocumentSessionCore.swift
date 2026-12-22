@@ -819,6 +819,8 @@ open class DocumentSessionCore {
     open func releaseEditorControllers(notIn activeWindowIDs: Set<UUID>) {}
     open func releaseEditorController(for windowID: UUID) {}
     open func releaseResources() {}
+    /// 粘贴、拖进来的附件开始存了，链接还没进正文。
+    open var hasPendingAttachments: Bool { false }
     open func waitForAttachments() async {}
     open func moveAccess(to url: URL) {}
     open func makeFreshDocument(at url: URL) -> (document: any SessionDocument, files: any SessionFileSystem)? { nil }
@@ -1347,10 +1349,10 @@ open class DocumentSessionCore {
 
     public var hasUnkeptChanges: Bool { automaticExit == nil }
 
-    /// 修剪不能促成保存、跳过恢复、打断冲突处理、另存或外部删除/移动核对。
+    /// 修剪不能促成保存、跳过恢复、打断冲突处理、另存或外部删除/移动核对，也不占着队列等附件。
     var canPrune: Bool {
         !isClosed && !state.closing && !state.resolving && !isSaving && !isSavingCopy && !state.checkingRemoval
-            && !hasExternalConflict && !hasUnkeptChanges
+            && !hasExternalConflict && !hasPendingAttachments && !hasUnkeptChanges
     }
 
     /// 断开或冻结后只需补救未留下的更改。打开失败时不把空白错误页当成改动。
@@ -1400,6 +1402,8 @@ open class DocumentSessionCore {
     /// `stillUnused`：修剪用，会话又被窗口借走时为false。
     func closeDocument(pruning: Bool, stillUnused: @escaping () -> Bool = { true }) async -> Bool {
         await operations.run(cancellable: true, rejectingWith: false) {
+            // 正在存的附件连同链接都进了正文再锁编辑器：先锁的话，图片存下了，链接插不进去。等的时候照常能写。
+            if !pruning, !isClosed { await waitForAttachments() }
             if isClosed {
                 await closeOriginalWithoutSaving()
                 return true

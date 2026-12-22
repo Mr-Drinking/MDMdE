@@ -154,6 +154,24 @@ final class WindowDialogPresentationTests: XCTestCase {
         }
     }
 
+    /// 横幅那一层铺在整个页面上，只有卡片本身接点按：没有横幅时、横幅下面，正文照样点得到。
+    func testThePageStaysTappableUnderTheBannerLayer() async throws {
+        try await launch()
+        let session = try await openPlainDocument()
+        let editor = session.editorController(for: model.windowID, preferences: model.editorPreferences).textView
+        try await waitUntil("编辑器排好") { editor.window != nil && editor.contentInset.top > 50 }
+        try await Task.sleep(for: .milliseconds(500))
+        func isText(_ y: CGFloat) -> Bool { window.hitTest(CGPoint(x: window.bounds.midX, y: y), with: nil)?.isDescendant(of: editor) == true }
+        let top = editor.contentInset.top
+        XCTAssertTrue(isText(top + 20) && isText(window.bounds.midY))
+        app.report(SessionBackups.Issue.writeFailed)
+        try await waitUntil("让出地方") { editor.contentInset.top > top + 50 }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(isText(top + 20), "点到的是横幅")
+        XCTAssertTrue(isText(window.bounds.midY))
+        app.backupRecovered(from: .writeFailed)
+    }
+
     /// 弹窗、关页前存盘（多半接着就要问）的时候，文件面板保持原样：弹窗自己的键盘出来，面板不收走；存盘时收了键盘，面板不弹上来。
     func testThePanelStaysPutUnderADialog() async throws {
         try await launch()

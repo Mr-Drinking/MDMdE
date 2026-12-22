@@ -674,7 +674,6 @@ private struct TabDetailWorkspace: View {
                         .padding(.top, topSafe + expandedTopChromeInset + 6)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .ignoresSafeArea(.container, edges: .top)
-                        .accessibilityHidden(model.isAddressEditing)
 
                     if model.isAddressEditing {
                         QuickOpenOverlay(

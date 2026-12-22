@@ -28,7 +28,10 @@ struct NoticeBanner: View {
         let waiting = model.waitingNotice(behind: entry?.id)
         // 没有横幅时也留着，外面才量得到高度变回 0
         VStack(spacing: 0) {
-            if let entry { card(entry.notice, subject: entry.subject, id: entry.id) }
+            if let entry {
+                // 快速打开盖着时不给旁白读。只加在卡片上：加在外面铺满的那一层，辅助功能树里会多一个盖住整页的节点，手指摸不到正文
+                card(entry.notice, subject: entry.subject, id: entry.id).accessibilityHidden(model.isAddressEditing)
+            }
         }
         .animation(.snappy(duration: 0.24), value: entry?.id)
         .onChange(of: isInSight ? entry?.id : nil, initial: true) { _, id in

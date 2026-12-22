@@ -19,3 +19,5 @@
 - 滚动内容顶上的留白会变的（横幅出来、收起），用 `.contentMargins(.top, …, for: .scrollContent)`，不用内容的 `.padding(.top)`：滚到中间时改内边距，画面跟着跳；
   `contentMargins` 停在最顶才跟着让，滚到中间不动（iOS 27.3 模拟器，`testStartPageOnlyMovesWhenItIsAtTheTop`）。预览页的留白是 CSS 内边距，同样会跳，
   `preview.js` 的 `setContentInsets` 里留白变多少就补滚多少。
+- 铺满整页、大部分透明的一层（横幅只占顶上一小块），不要把 `.accessibilityHidden(_:)` 加在铺满的框上：值是 false 也会在辅助功能树里留下一个盖住整页的节点。点按不受影响，
+  旁白用手指摸、XCUITest 对元素 `tap()` 却落不到下面的正文上（iOS 27.3 模拟器，`testRenameRightAfterCreateKeepsLatestText`）。加在里面真正有内容的那一块上。

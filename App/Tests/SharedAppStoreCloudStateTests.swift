@@ -480,8 +480,11 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         try await waitUntilOrFail { session.isLoaded }
         session.hasExternalConflict = true
 
-        let error = await answer(device, .cancel)
-        XCTAssertEqual((error as? FileOperationBlocked)?.blockedBy?.path, "iCloud:已有.md")
+        try await waitUntilOrFail { window.dialogs.all.count == 1 }
+        XCTAssertTrue(window.press("取消"))
+        try await waitUntilOrFail { window.pendingErrorAlert != nil }
+        XCTAssertEqual(window.pendingErrorAlert?.title, "无法关闭iCloud云盘")
+        XCTAssertEqual(window.pendingErrorAlert?.blockingDocument, "iCloud:已有.md")
         XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
         XCTAssertTrue(device.iCloudSync.isUserEnabled, "关不掉，开关还开着")
         XCTAssertFalse(session.isClosed)

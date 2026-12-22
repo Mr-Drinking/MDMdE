@@ -83,6 +83,25 @@ final class ICloudDownloadStateTests: XCTestCase {
         XCTAssertNil(window.notice)
     }
 
+    /// 给只在云端的文稿改名，命名框开着的时候它下载下来了，磁盘上换成了另一个文件：问的还是它，照改。
+    func testRenamingACloudOnlyDocumentSurvivesItsDownload() async throws {
+        let env = try makeEnvironment()
+        try writePlaceholder(for: "云端稿.md", in: env)
+        let gate = DownloadGate()
+        let store = makeStore(env, gate: gate), path = "\(folder)/云端稿.md"
+        let window = WindowModel(shared: SharedAppStore(store: store, defaults: env.defaults), isPrimaryWindow: false)
+        window.requestRename(path)
+        let download = Task { try await store.ensureDownloaded(path: path) }
+        try await waitUntil("下载开始") { gate.callCount == 1 }
+        gate.succeed(0)
+        _ = try await download.value
+        await store.rescanAllWorkspacesAsync()
+        XCTAssertNotNil(window.renameRequest)
+        XCTAssertTrue(window.press("好", input: "改了名.md"))
+        try await waitUntil("改好") { store.isFile("\(folder)/改了名.md") }
+        XCTAssertNil(window.pendingErrorAlert)
+    }
+
     func testDownloadStopsOnlyWhenEveryWaiterHasCancelled() async throws {
         let env = try makeEnvironment()
         try writePlaceholder(for: "云端稿.md", in: env)

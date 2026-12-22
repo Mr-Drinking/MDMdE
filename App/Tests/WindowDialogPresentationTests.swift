@@ -154,36 +154,39 @@ final class WindowDialogPresentationTests: XCTestCase {
         }
     }
 
-    /// 有弹窗没答、关页前正在存盘（多半接着就要问）时，文件面板保持原样：键盘收了它也不在下面弹上来，完了才回来。
+    /// 弹窗、关页前存盘（多半接着就要问）的时候，文件面板保持原样：弹窗自己的键盘出来，面板不收走；存盘时收了键盘，面板不弹上来。
     func testThePanelStaysPutUnderADialog() async throws {
         try await launch()
         let session = try await openPlainDocument()
-        func hideKeyboard(after act: () async throws -> Void) async throws {
+        func showKeyboard() {
             NotificationCenter.default.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil, userInfo: [
                 UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: window.bounds.height - 300, width: window.bounds.width, height: 300)),
             ])
-            try await waitUntil("打字时面板收走") { self.chain.count == 1 }
-            try await act()
+        }
+        func hideKeyboard() {
             for name in [UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification] {
                 NotificationCenter.default.post(name: name, object: nil)
             }
-            try await Task.sleep(for: .milliseconds(600))
-            XCTAssertEqual(chain.count, 1)
         }
-        try await hideKeyboard {
-            _ = ask("还没答")
-            try await expect("还没答")
-        }
-        model.dismissFirstDialog()
-        try await expectNothing("面板回来")
+        let id = ask("还没答")
+        try await expect("还没答")
+        showKeyboard()
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(chain.count, restingCount, "面板还在")
+        hideKeyboard()
+        model.cancelDialog(id)
+        try await expectNothing()
 
         session.applyExternalBatchReplacement("还没存\n")
         let release = try await holdReading(session)
         defer { release.signal() }
-        try await hideKeyboard {
-            model.closeTab(model.selectedID)
-            XCTAssertTrue(model.isSavingBeforeClose)
-        }
+        showKeyboard()
+        try await waitUntil("打字时面板收走") { self.chain.count == 1 }
+        model.closeTab(model.selectedID)
+        XCTAssertTrue(model.isSavingBeforeClose)
+        hideKeyboard()
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(chain.count, 1, "面板没有弹上来")
         release.signal()
         try await waitUntil("关掉") { !self.model.isSavingBeforeClose && self.model.currentDocument == nil }
         try await expectNothing("面板回来")
@@ -259,6 +262,27 @@ final class WindowDialogPresentationTests: XCTestCase {
         XCTAssertEqual(model.dialogs.all.map(\.id), [id])
         model.cancelDialog(id)
         try await expectNothing()
+    }
+
+    /// 补救框写着副本会存到哪里。弹着的时候那个文件夹没了，说法跟着变，还是原来那一个，没有重弹。
+    func testARemedyKeepsItsWordsUpToDate() async throws {
+        try await launch()
+        let store = app.store, original = store.localCopyDestination.name
+        let session = try await openPlainDocument()
+        session.applyExternalBatchReplacement("没存的字\n")
+        session.hasExternalConflict = true
+        let defaultFolder = root.appending(path: "Documents/\(WorkspaceStore.defaultWorkspaceName)", directoryHint: .isDirectory)
+        if original == "本地工作区" { try FileManager.default.createDirectory(at: defaultFolder, withIntermediateDirectories: true) }
+        model.closeTab(model.selectedID)
+        let shown = try await expect(UIAlertController.self)
+        let alert = try XCTUnwrap(shown as? UIAlertController)
+        XCTAssertTrue(alert.message?.contains(WorkspaceStore.defaultWorkspaceName) == true, alert.message ?? "")
+        try FileManager.default.removeItem(at: defaultFolder)
+        try await waitUntil("说法跟着变：\(alert.message ?? "")") { alert.message?.contains("本地工作区") == true }
+        XCTAssertTrue(top === alert)
+        model.dismissFirstDialog()
+        try await expectNothing()
+        await session.discardAndCloseDocument()
     }
 
     /// 弹窗里正打着名字，慢的操作做完了要收主界面的键盘：弹窗的键盘不动。
@@ -595,7 +619,9 @@ final class WindowDialogPresentationTests: XCTestCase {
         model.windowScene = scene
         window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(rootView: WorkspaceShell().environment(model!))
-        model.handleSceneDidBecomeActive()
+        model.isSceneActive = true
+        // 窄屏、常驻面板在。高度也定下来：模拟器正横着的话手机会换成边栏，和面板有关的就都没测到
+        window.rootViewController?.traitOverrides.verticalSizeClass = .regular
         setWidth(regular: false)
         window.makeKeyAndVisible()
         addTeardownBlock { @MainActor [window, model, root] in
@@ -606,7 +632,7 @@ final class WindowDialogPresentationTests: XCTestCase {
             if let root { try? FileManager.default.removeItem(at: root) }
             UserDefaults.standard.removePersistentDomain(forName: suite)
         }
-        try await waitUntil("常驻面板") { self.chain.count == self.restingCount && self.isMainSettled }
+        try await waitUntil("常驻面板") { self.chain.count == 2 && self.isMainSettled }
     }
 
     /// 窄屏用常驻面板，宽屏用边栏。

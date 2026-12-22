@@ -1444,6 +1444,15 @@ open class DocumentSessionCore {
         }
     }
 
+    /// 不关了：发起关稿的文件操作停住了。存盘还停着的，当场放开编辑器接着写，没存进去的字由随后的自动保存存。
+    /// 那次存盘回来也不往下关（`flushInQueueResult`看到取消就停）。系统文稿已经在关的来不及了，关完由页面重新打开。
+    func stopClosing() {
+        guard state.closing, state.writingOriginal else { return }
+        state.closing = false
+        updateWriteGateAndEditableState()
+        scheduleAutosave()
+    }
+
     private func saveAndCloseDocument(pruning: Bool, stillUnused: () -> Bool) async -> Bool {
         downloadTask?.cancel()
         await openingTask?.value

@@ -21,6 +21,10 @@ public enum FileCoordination {
         case reading(URL, NSFileCoordinator.ReadingOptions = [])
         case writing(URL, NSFileCoordinator.WritingOptions = [])
 
+        fileprivate var isWriting: Bool {
+            if case .writing = self { true } else { false }
+        }
+
         fileprivate var intent: NSFileAccessIntent {
             switch self {
             case .reading(let url, let options): .readingIntent(with: url, options: options)
@@ -91,7 +95,8 @@ public enum FileCoordination {
         isolation: isolated (any Actor)? = #isolation,
         _ operation: @escaping @Sendable (Grant) throws -> Value
     ) async throws -> Value {
-        let request = Request<Value>(coordinator: coordinator)
+        let owner = cancellable && accesses.contains(where: \.isWriting) ? FileOperation.current : nil
+        let request = Request<Value>(coordinator: coordinator, owner: owner)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 guard request.begin(continuation) else { return }
@@ -124,7 +129,7 @@ public enum FileCoordination {
         isolation: isolated (any Actor)? = #isolation,
         _ work: @escaping @Sendable () throws -> Value
     ) async throws -> Value {
-        let request = Request<Value>()
+        let request = Request<Value>(owner: FileOperation.current)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 guard request.begin(continuation) else { return }
@@ -182,8 +187,13 @@ private final class Request<Value: Sendable>: @unchecked Sendable {
     /// `NSFileCoordinator` 没有标成 Sendable。它的 `cancel()` 按文档可以在任何线程上调，其余只在登记和回调里用。
     /// 系统自己协调的调用（`offPoolUnlessCancelled`）用不到它。
     private let coordinator: NSFileCoordinator
+    /// 它是哪一笔文件操作里的一步。只有会改磁盘、能取消的才有。
+    private let owner: FileOperation?
 
-    init(coordinator: NSFileCoordinator = NSFileCoordinator()) { self.coordinator = coordinator }
+    init(coordinator: NSFileCoordinator = NSFileCoordinator(), owner: FileOperation?) {
+        self.coordinator = coordinator
+        self.owner = owner
+    }
 
     /// 返回 false 是调用之前就取消了，已经按取消回复。
     func begin(_ continuation: CheckedContinuation<Value, any Error>) -> Bool {
@@ -235,14 +245,26 @@ private final class Request<Value: Sendable>: @unchecked Sendable {
     }
 
     private func claim() -> Bool {
-        state.withLock { state in
+        let isFirst = state.withLock { state in
             guard state.phase == .waiting else { return false }
             state.phase = .running
             return true
         }
+        guard isFirst else { return false }
+        // 轮到了，那笔操作却刚刚停住：不做
+        guard owner?.enter() != false else {
+            reply(.failure(CancellationError()))
+            return false
+        }
+        return true
     }
 
     private func finish(_ result: Result<Value, any Error>) {
+        if case .success = result { owner?.leave(changed: true) } else { owner?.leave(changed: false) }
+        reply(result)
+    }
+
+    private func reply(_ result: Result<Value, any Error>) {
         let continuation = state.withLock { state in
             state.phase = .finished
             defer { state.continuation = nil }

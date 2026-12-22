@@ -222,6 +222,7 @@ extension WorkspaceStore {
         var copied: [ImportedDiskItem] = []
         var failure: (any Error)?
         for (source, sourceCloud) in sources {
+            FileOperation.current?.beginItem()
             do {
                 copied.append(try await copyItemForImport(from: source, sourceCloud: sourceCloud, into: target))
             } catch {
@@ -319,6 +320,7 @@ extension WorkspaceStore {
 
         return try await withSuppressedDiff(prefixes: paths + replaced) {
             for path in paths {
+                FileOperation.current?.beginItem()
                 guard !isRootWorkspace(path),
                       destFolder != path,
                       !destFolder.hasPrefix(path + "/"),
@@ -446,6 +448,7 @@ extension WorkspaceStore {
         }
         return try await withSuppressedDiff(prefixes: targets) {
             for path in paths {
+                FileOperation.current?.beginItem()
                 guard destFolder != path,
                       !destFolder.hasPrefix(path + "/"),
                       urlByLogicalPath[path] != nil
@@ -674,6 +677,7 @@ extension WorkspaceStore {
 
         return try await withSuppressedDiff(prefixes: paths) {
             for path in paths {
+                FileOperation.current?.beginItem()
                 guard !isRootWorkspace(path), urlByLogicalPath[path] != nil else { continue }
                 let isDir = isFolder(path)
                 do {
@@ -742,6 +746,7 @@ extension WorkspaceStore {
 
         return try await withSuppressedDiff(prefixes: paths) {
             for path in paths {
+                FileOperation.current?.beginItem()
                 guard !isRootWorkspace(path), urlByLogicalPath[path] != nil else { continue }
                 let isDir = isFolder(path)
                 do {

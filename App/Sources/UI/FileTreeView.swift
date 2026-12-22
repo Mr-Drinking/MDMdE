@@ -69,7 +69,7 @@ struct FileTreePanel: View {
                     let showsEmptySection = section == .workspace
                         || (section == .iCloud && (model.store.isICloudContainerAvailable || isFrozenICloudSection))
                     if !isSectionEmpty || showsEmptySection {
-                        Section(sectionTitle(section), isExpanded: Binding(
+                        Section(isExpanded: Binding(
                             get: { model.isLocationSectionExpanded(section) },
                             set: { model.setLocationSectionExpanded(section, $0) }
                         )) {
@@ -123,6 +123,11 @@ struct FileTreePanel: View {
                                     )
                                 }
                             }
+                        } header: {
+                            SectionHeader(
+                                title: sectionTitle(section),
+                                activities: model.shared.fileActivities.slow.filter { $0.rows.contains(.section(section)) }
+                            )
                         }
                     }
                 }
@@ -298,6 +303,7 @@ private struct RootWorkspaceRow: View {
         let path = workspace.name
         let isDimmed = model.isICloudItemDimmed(path)
         let syncStatus = isDimmed ? .current : model.store.syncStatus(for: path)
+        let activity = model.fileActivities(on: path).first
 
         if workspace.bookmarkNeedsReauth {
             HStack(spacing: 10) {
@@ -339,8 +345,7 @@ private struct RootWorkspaceRow: View {
                             .foregroundStyle(isDimmed ? Color.secondary : Color.primary)
                             .lineLimit(1)
                         Spacer(minLength: 4)
-                        if workspace.isAwaitingFirstScan { FolderLoadingIndicator() }
-                        ICloudStatusBadgeView(status: syncStatus)
+                        RowStatusView(activity: activity, isOpening: workspace.isAwaitingFirstScan, syncStatus: syncStatus)
                         if !isDimmed && workspace.hasGitInsideICloudWarning && syncStatus != .hasConflict {
                             Image(systemName: "exclamationmark.icloud")
                                 .font(.caption)
@@ -378,6 +383,106 @@ private struct RootWorkspaceRow: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// 分区标题。往根目录里新建、导入做得慢时，没有哪一行能转圈，转在标题上。标题长按不出菜单（系统当成点按，把分区收起来），
+/// 所以轻点转圈出「取消…」。
+private struct SectionHeader: View {
+    let title: String
+    let activities: [FileActivity]
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title)
+            if let activity = activities.first {
+                if activities.contains(where: \.canCancel) {
+                    Menu {
+                        CancelActivityButtons(activities: activities)
+                    } label: {
+                        ActivityIndicator(kind: activity.kind)
+                            .contentShape(Rectangle().inset(by: -14))
+                    }
+                } else {
+                    ActivityIndicator(kind: activity.kind)
+                }
+            }
+        }
+    }
+}
+
+/// 行尾的状态。这一行有文件操作没做完，或者文件夹还没打开，就转圈，不再另外显示 iCloud 的状态：一行只转一个。
+private struct RowStatusView: View {
+    let activity: FileActivity?
+    var isOpening = false
+    let syncStatus: ICloudItemSyncStatus
+
+    var body: some View {
+        if let activity {
+            ActivityIndicator(kind: activity.kind)
+        } else if isOpening {
+            FolderLoadingIndicator()
+        } else {
+            ICloudStatusBadgeView(status: syncStatus)
+        }
+    }
+}
+
+private struct ActivityIndicator: View {
+    let kind: FileActivity.Kind
+
+    var body: some View {
+        ProgressView()
+            .controlSize(.mini)
+            .accessibilityLabel(kind.progressText)
+    }
+}
+
+/// 长按菜单的第一项：取消这一行上还没做完的文件操作。停不下来的不列。同一种有几笔（往一个文件夹里导入了两回），一起取消。
+private struct CancelActivityButtons: View {
+    let activities: [FileActivity]
+    @Environment(WindowModel.self) private var model
+
+    var body: some View {
+        let stoppable = activities.filter(\.canCancel)
+        let kinds = stoppable.map(\.kind).reduce(into: [FileActivity.Kind]()) { if !$0.contains($1) { $0.append($1) } }
+        if !kinds.isEmpty {
+            Section {
+                ForEach(kinds, id: \.self) { kind in
+                    Button(kind.cancelTitle, systemImage: "xmark.circle") {
+                        for activity in stoppable where activity.kind == kind { model.shared.fileActivities.cancel(activity) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private extension FileActivity.Kind {
+    var progressText: String {
+        switch self {
+        case .create: "正在新建"
+        case .importing: "正在导入"
+        case .paste: "正在粘贴"
+        case .rename: "正在重新命名"
+        case .duplicate: "正在复制"
+        case .move: "正在移动"
+        case .delete: "正在删除"
+        case .remove: "正在移除"
+        }
+    }
+
+    var cancelTitle: String {
+        switch self {
+        case .create: "取消新建"
+        case .importing: "取消导入"
+        case .paste: "取消粘贴"
+        case .rename: "取消重新命名"
+        case .duplicate: "取消复制"
+        case .move: "取消移动"
+        case .delete: "取消删除"
+        case .remove: "取消移除"
         }
     }
 }
@@ -420,6 +525,7 @@ private struct TreeRowsView: View {
     private func folderRow(_ path: String) -> some View {
         let outdent = separatorOutdents[path] ?? 0
         let isDimmed = model.isICloudItemDimmed(path)
+        let activity = model.fileActivities(on: path).first
         return DisclosureGroup(isExpanded: Binding(
             get: { model.expanded.contains(path) },
             set: { model.setExpanded(path, $0) }
@@ -435,9 +541,7 @@ private struct TreeRowsView: View {
                         .foregroundStyle(isDimmed ? Color.secondary : Color.primary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    if !isDimmed {
-                        ICloudStatusBadgeView(status: model.store.syncStatus(for: path))
-                    }
+                    RowStatusView(activity: activity, syncStatus: isDimmed ? .current : model.store.syncStatus(for: path))
                 }
             } icon: {
                 Image(systemName: "folder")
@@ -489,6 +593,7 @@ private struct FileTreeFileRow: View {
         let isFavorite = model.isFavorite(path)
         let isEditable = model.store.isEditableTextFile(path)
         let syncStatus = isDimmed ? .current : model.store.syncStatus(for: path)
+        let activity = model.fileActivities(on: path).first
         let outdent = separatorOutdents[path] ?? 0
 
         Button {
@@ -504,7 +609,7 @@ private struct FileTreeFileRow: View {
                         .foregroundStyle(isDimmed ? Color.secondary : Color.primary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    ICloudStatusBadgeView(status: syncStatus)
+                    RowStatusView(activity: activity, syncStatus: syncStatus)
                     if isFavorite {
                         Image(systemName: "star.fill")
                             .font(.caption)
@@ -610,6 +715,7 @@ private struct FolderContextMenuItems: View {
     private var isDimmed: Bool { model.isICloudItemDimmed(path) }
 
     var body: some View {
+        CancelActivityButtons(activities: model.fileActivities(on: path))
         if isDimmed {
             if model.isFavorite(path) {
                 FavoriteMenuButton(path: path)
@@ -737,6 +843,7 @@ private struct FileContextMenuItems: View {
     private var isDimmed: Bool { model.isICloudItemDimmed(path) }
 
     var body: some View {
+        CancelActivityButtons(activities: model.fileActivities(on: path))
         if isDimmed {
             if model.isFavorite(path) {
                 FavoriteMenuButton(path: path)

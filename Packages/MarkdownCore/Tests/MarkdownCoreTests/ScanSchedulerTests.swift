@@ -6,7 +6,7 @@ import XCTest
 @testable import MarkdownCore
 
 /// 分份扫描的先后：每次扫描停在手里，由用例决定什么时候回来、回不回来。
-@available(macOS 14, *)
+@available(macOS 15, *)
 @MainActor
 final class ScanSchedulerTests: XCTestCase {
     func testOneStuckPartDoesNotHoldTheOthers() async {
@@ -137,7 +137,7 @@ final class ScanSchedulerTests: XCTestCase {
     }
 }
 
-@available(macOS 14, *)
+@available(macOS 15, *)
 @MainActor
 private final class FakeDisk {
     @MainActor final class Waiter { var isDone = false }
@@ -212,7 +212,10 @@ private final class FakeDisk {
         await settle()
     }
 
+    /// 主线程上排着的都轮过去：每一步（开始扫、换上、放行）都是主线程上接着排的一件事。
     func settle() async {
-        for _ in 0..<12 { await Task.yield() }
+        for _ in 0..<12 {
+            await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        }
     }
 }

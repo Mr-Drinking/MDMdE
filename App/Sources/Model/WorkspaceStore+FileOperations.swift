@@ -427,6 +427,7 @@ extension WorkspaceStore {
         var result = DeleteResult(deletedPaths: [], needsPermanentConfirmation: [])
         return try await withSuppressedDiff(prefixes: paths) {
             for path in paths {
+                FileOperation.current?.beginItem()
                 let rootWorkspace = workspace(named: path)
                 let isManagedRoot = rootWorkspace?.isManagedRootFolder == true
                 guard !isRootWorkspace(path) || isManagedRoot else { continue }

@@ -381,17 +381,18 @@ extension WorkspaceStore {
         let access = SecurityScopedFileAccess(srcURL)
         defer { withExtendedLifetime(access) {} }
         // 跨本地 ↔ iCloud 移动优先使用 Apple 推荐的 setUbiquitous（内部自带文件协调，不得包在外层协调块内）
-        let crossedCloudBoundary = try await FileCoordination.offPoolUnlessCancelled {
+        let movesIntoCloud = await FileCoordination.offPool { () -> Bool? in
             let fm = FileManager.default
-            let srcIsUbiquitous = fm.isUbiquitousItem(at: srcURL)
-            let dstIsUbiquitous = fm.isUbiquitousItem(at: dstURL.deletingLastPathComponent())
-            guard srcIsUbiquitous != dstIsUbiquitous else { return false }
-            if srcIsUbiquitous { try requireDownloaded(srcURL) }
-            guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
-            try fm.setUbiquitous(dstIsUbiquitous, itemAt: srcURL, destinationURL: dstURL)
-            return true
+            let destination = fm.isUbiquitousItem(at: dstURL.deletingLastPathComponent())
+            return fm.isUbiquitousItem(at: srcURL) == destination ? nil : destination
         }
-        if crossedCloudBoundary { return }
+        if let movesIntoCloud {
+            return try await FileCoordination.offPoolUnlessCancelled {
+                if !movesIntoCloud { try requireDownloaded(srcURL) }
+                guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
+                try FileManager.default.setUbiquitous(movesIntoCloud, itemAt: srcURL, destinationURL: dstURL)
+            }
+        }
         // 纯大小写改名不传 .forReplacing，避免在不区分大小写卷/提供器上向 NSFilePresenter 发出替换/删除信号
         try await FileCoordination.coordinate(
             [.writing(srcURL, .forMoving), .writing(dstURL, isCaseOnlyRename ? .forMoving : .forReplacing)]

@@ -13,6 +13,26 @@ import UIKit
 extension WindowModel {
     // MARK: 真实文件操作（同步保障会话关闭/数据安全与多窗口广播）
 
+    /// 发起一笔文件操作：做得慢的，`rows` 那几行转圈、能取消。没做成就提示；用户自己取消的不提示，做完的部分照常算数。
+    private func run(
+        _ kind: FileActivity.Kind, on rows: [FileActivity.Row], failing title: String, _ work: @escaping @MainActor () async throws -> Void
+    ) {
+        shared.fileActivities.start(kind, on: rows, names: store.folderNames()) { [self] in
+            do { try await work() } catch {
+                if !Task.isCancelled { showFileOperationError(title: title, error) }
+            }
+        }
+    }
+
+    /// 这一行上还没做完的文件操作（等了半秒以上的）。外部文件夹等的时候换了名字，转圈跟着那一行走。
+    func fileActivities(on path: String) -> [FileActivity] {
+        shared.fileActivities.slow.filter { activity in
+            activity.rows.contains {
+                if case .item(let started) = $0 { store.listedPath(started, since: activity.names) == path } else { false }
+            }
+        }
+    }
+
     func requestOpenExternalFolder(reauthWorkspaceID: UUID? = nil) {
         dismissKeyboard()
         fileImporterRequest = .externalFolder(reauthWorkspaceID: reauthWorkspaceID)
@@ -78,7 +98,7 @@ extension WindowModel {
                 mountFolder(url: url, replacingWorkspaceID: reauthID, revealAfterMount: true)
             case .importDocument(let target):
                 // 选中的若已在工作区里就原地打开，只有需要拷贝时才核对发起时的落点。
-                openIncomingFile(url, pickerTarget: target)
+                openIncomingFile(url, pickerTarget: target, isPicked: true)
             case .importFiles(let target), .importFolder(let target):
                 importItems(from: urls, into: target)
             }
@@ -96,11 +116,17 @@ extension WindowModel {
         }
     }
 
-    func openIncomingFile(_ url: URL, pickerTarget: ImportDestinationSnapshot? = nil) {
+    /// `isPicked`：在「导入文件…」里选的。系统交来的多半已经在工作区里，直接打开，不算导入。
+    func openIncomingFile(_ url: URL, pickerTarget: ImportDestinationSnapshot? = nil, isPicked: Bool = false) {
         if store.isConsumedInboxCopy(url) { return }
         if store.isInboxItem(url) {
             guard shared.claimInboxPath(url) else { return }
             Task { await processInbox(url, pickerTarget: pickerTarget) }
+        } else if isPicked {
+            let destination = pickerTarget?.destination ?? store.toolbarDestination(for: defaultCreateLocation)
+            run(.importing, on: [destination.activityRow], failing: "无法导入文稿") { [self] in
+                await importAndOpen(url, pickerTarget: pickerTarget)
+            }
         } else {
             Task { await importAndOpen(url, pickerTarget: pickerTarget) }
         }
@@ -150,6 +176,8 @@ extension WindowModel {
                     showToast("已导入到“\(folder)”，打开的是副本，原文件未修改。")
                 }
             }
+        } catch where Task.isCancelled {
+            // 用户自己取消的
         } catch let issue as FileImportIssue {
             switch issue {
             case .inboxReplaced: break // 同路径的新交付由负责这一路径的循环重新读取。
@@ -186,22 +214,17 @@ extension WindowModel {
 
     func removeWorkspace(named name: String) {
         let id = store.workspace(named: name)?.id
-        Task {
+        run(.remove, on: [.item(name)], failing: "无法移除工作区") { [self] in
             // 先保存并关闭该工作区下全部打开会话，再释放安全作用域。关稿要等，等的时候前面的同名文件夹可能先被移除、名字顺移：
             // 按点「移除」那一刻的那一行认，名字变了就按新名字再关一遍，不移除错
             var unmounted = false
-            do {
-                while let id, let current = store.workspaces.first(where: { $0.id == id })?.name {
-                    do {
-                        unmounted = try await sessions.withClosedDocuments(at: [current]) { store.unmountExternalWorkspace(id) }
-                        break
-                    } catch FileOperationBlocked.changed where store.workspace(named: current)?.id != id {
-                        continue
-                    }
+            while let id, let current = store.workspaces.first(where: { $0.id == id })?.name {
+                do {
+                    unmounted = try await sessions.withClosedDocuments(at: [current]) { store.unmountExternalWorkspace(id) }
+                    break
+                } catch FileOperationBlocked.changed where store.workspace(named: current)?.id != id {
+                    continue
                 }
-            } catch {
-                showFileOperationError(title: "无法移除工作区", error)
-                return
             }
             guard unmounted else {
                 showError(title: "无法移除工作区", message: "“\(name)”当前不可移除。")
@@ -343,42 +366,39 @@ extension WindowModel {
 
     /// 导入：拷进 `destination`，原件不动。只导入了一篇文稿时直接打开它，其余情况在文件面板里展开并滚到第一项。
     private func importItems(from sourceURLs: [URL], into target: ImportDestinationSnapshot) {
-        Task {
-            do {
-                if let permit = target.cloud {
-                    guard permit.isCurrent, store.canUseICloudImportGeneration(permit.generation) else {
-                        throw FileImportIssue.iCloudUnavailable
-                    }
+        run(.importing, on: [target.destination.activityRow], failing: "导入失败") { [self] in
+            if let permit = target.cloud {
+                guard permit.isCurrent, store.canUseICloudImportGeneration(permit.generation) else {
+                    throw FileImportIssue.iCloudUnavailable
                 }
-                let hasCloudOnly = await FileCoordination.offPool {
-                    WorkspaceStore.containsCloudOnlySource(in: sourceURLs)
-                }
-                if hasCloudOnly {
-                    showToast("正在从iCloud下载所选项目…")
-                }
-                let imported = try await store.importItems(from: sourceURLs, into: target)
-                guard let first = imported.first else { return }
-                switch target.destination {
-                case .folder(let folder):
-                    setExpanded(store.currentPath(folder, since: target.names), true)
-                case .builtIn(let name):
-                    setLocationSectionExpanded(.workspace, true)
-                    setExpanded(name, true)
-                case .iCloudBuiltIn(let name):
-                    setLocationSectionExpanded(.iCloud, true)
-                    setExpanded(WorkspacePath.iCloudLogicalRoot(forFolderName: name), true)
-                case .appDocumentsRoot:
-                    setLocationSectionExpanded(.workspace, true)
-                case .iCloudDocumentsRoot:
-                    setLocationSectionExpanded(.iCloud, true)
-                }
-                if imported.count == 1, store.isFile(first), store.isEditableTextFile(first) {
-                    openFileFromFileTree(first)
-                } else {
-                    revealTarget = first
-                }
-            } catch {
-                showError(title: "导入失败", message: error.localizedDescription)
+            }
+            let hasCloudOnly = await FileCoordination.offPool {
+                WorkspaceStore.containsCloudOnlySource(in: sourceURLs)
+            }
+            try Task.checkCancellation()
+            if hasCloudOnly {
+                showToast("正在从iCloud下载所选项目…")
+            }
+            let imported = try await store.importItems(from: sourceURLs, into: target)
+            guard let first = imported.first else { return }
+            switch target.destination {
+            case .folder(let folder):
+                setExpanded(store.currentPath(folder, since: target.names), true)
+            case .builtIn(let name):
+                setLocationSectionExpanded(.workspace, true)
+                setExpanded(name, true)
+            case .iCloudBuiltIn(let name):
+                setLocationSectionExpanded(.iCloud, true)
+                setExpanded(WorkspacePath.iCloudLogicalRoot(forFolderName: name), true)
+            case .appDocumentsRoot:
+                setLocationSectionExpanded(.workspace, true)
+            case .iCloudDocumentsRoot:
+                setLocationSectionExpanded(.iCloud, true)
+            }
+            if imported.count == 1, store.isFile(first), store.isEditableTextFile(first) {
+                openFileFromFileTree(first)
+            } else {
+                revealTarget = first
             }
         }
     }
@@ -390,41 +410,33 @@ extension WindowModel {
         asked: FolderNames? = nil
     ) {
         let capturedPermit = cloudPermit ?? (store.isICloudDestination(destination) ? (try? store.iCloudImportPermit()) : nil)
-        Task {
-            do {
-                if store.isICloudDestination(destination) {
-                    guard let capturedPermit, capturedPermit.isCurrent, store.canUseICloudImportGeneration(capturedPermit.generation) else {
-                        throw FileImportIssue.iCloudUnavailable
-                    }
+        run(.create, on: [destination.activityRow], failing: "新建文稿失败") { [self] in
+            if store.isICloudDestination(destination) {
+                guard let capturedPermit, capturedPermit.isCurrent, store.canUseICloudImportGeneration(capturedPermit.generation) else {
+                    throw FileImportIssue.iCloudUnavailable
                 }
-                let created = try await store.createDocument(at: destination, named: customName, cloudPermit: capturedPermit, asked: asked)
-                let parent = WorkspacePath.parent(of: created)
-                let root = WorkspacePath.workspace(of: created)
-                if let section = store.workspace(named: root)?.section {
-                    setLocationSectionExpanded(section, true)
-                } else if store.isRootLooseFile(created) {
-                    setLocationSectionExpanded(WorkspacePath.isICloudContainerPath(created) ? .iCloud : .workspace, true)
-                }
-                if !parent.isEmpty { setExpanded(parent, true) }
-                openFileFromFileTree(created)
-            } catch {
-                showError(title: "新建文稿失败", message: error.localizedDescription)
             }
+            let created = try await store.createDocument(at: destination, named: customName, cloudPermit: capturedPermit, asked: asked)
+            let parent = WorkspacePath.parent(of: created)
+            let root = WorkspacePath.workspace(of: created)
+            if let section = store.workspace(named: root)?.section {
+                setLocationSectionExpanded(section, true)
+            } else if store.isRootLooseFile(created) {
+                setLocationSectionExpanded(WorkspacePath.isICloudContainerPath(created) ? .iCloud : .workspace, true)
+            }
+            if !parent.isEmpty { setExpanded(parent, true) }
+            openFileFromFileTree(created)
         }
     }
 
     func createDocumentAtFullPath(_ fullPath: String, cloudPermit: ICloudImportPermit? = nil) {
         let cloud = WorkspacePath.isICloudContainerPath(WorkspacePath.migratingLegacyLooseRootPath(fullPath))
         let permit = cloudPermit ?? (cloud ? try? store.iCloudImportPermit() : nil)
-        Task {
-            do {
-                if cloud && permit?.isCurrent != true { throw FileImportIssue.iCloudUnavailable }
-                let created = try await store.createDocumentAtFullLogicalPath(fullPath, cloudPermit: permit)
-                guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
-                openFile(created)
-            } catch {
-                showError(title: "新建文稿失败", message: error.localizedDescription)
-            }
+        run(.create, on: [store.nearestFolderRow(of: fullPath)], failing: "新建文稿失败") { [self] in
+            if cloud && permit?.isCurrent != true { throw FileImportIssue.iCloudUnavailable }
+            let created = try await store.createDocumentAtFullLogicalPath(fullPath, cloudPermit: permit)
+            guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
+            openFile(created)
         }
     }
 
@@ -435,25 +447,21 @@ extension WindowModel {
         asked: FolderNames? = nil
     ) {
         let capturedPermit = cloudPermit ?? (store.isICloudDestination(destination) ? (try? store.iCloudImportPermit()) : nil)
-        Task {
-            do {
-                if store.isICloudDestination(destination) {
-                    guard let capturedPermit, capturedPermit.isCurrent, store.canUseICloudImportGeneration(capturedPermit.generation) else {
-                        throw FileImportIssue.iCloudUnavailable
-                    }
+        run(.create, on: [destination.activityRow], failing: "新建文件夹失败") { [self] in
+            if store.isICloudDestination(destination) {
+                guard let capturedPermit, capturedPermit.isCurrent, store.canUseICloudImportGeneration(capturedPermit.generation) else {
+                    throw FileImportIssue.iCloudUnavailable
                 }
-                let created = try await store.createFolder(at: destination, named: customName, cloudPermit: capturedPermit, asked: asked)
-                let parent = WorkspacePath.parent(of: created)
-                let root = WorkspacePath.workspace(of: created)
-                if let section = store.workspace(named: root)?.section {
-                    setLocationSectionExpanded(section, true)
-                }
-                if !parent.isEmpty { setExpanded(parent, true) }
-                setExpanded(created, true)
-                revealTarget = created
-            } catch {
-                showError(title: "新建文件夹失败", message: error.localizedDescription)
             }
+            let created = try await store.createFolder(at: destination, named: customName, cloudPermit: capturedPermit, asked: asked)
+            let parent = WorkspacePath.parent(of: created)
+            let root = WorkspacePath.workspace(of: created)
+            if let section = store.workspace(named: root)?.section {
+                setLocationSectionExpanded(section, true)
+            }
+            if !parent.isEmpty { setExpanded(parent, true) }
+            setExpanded(created, true)
+            revealTarget = created
         }
     }
 
@@ -524,17 +532,13 @@ extension WindowModel {
             guard let url = store.url(for: item.path) else { return }
             let destination: CreateItemDestination = isICloud ? .iCloudDocumentsRoot : .appDocumentsRoot
             let target = Result { try store.importDestinationSnapshot(destination) }
-            Task {
-                do {
-                    let target = try target.get()
-                    try await prepareForTransfer(item.path, expectedURL: url)
-                    let created = try await store.importItems(from: [url], into: target)
-                    if let first = created.first {
-                        setLocationSectionExpanded(isICloud ? .iCloud : .workspace, true)
-                        revealTarget = first
-                    }
-                } catch {
-                    showFileOperationError(title: "粘贴失败", error)
+            run(.paste, on: [destination.activityRow], failing: "粘贴失败") { [self] in
+                let target = try target.get()
+                try await prepareForTransfer(item.path, expectedURL: url)
+                let created = try await store.importItems(from: [url], into: target)
+                if let first = created.first {
+                    setLocationSectionExpanded(isICloud ? .iCloud : .workspace, true)
+                    revealTarget = first
                 }
             }
         }
@@ -559,18 +563,19 @@ extension WindowModel {
         let touchesICloud = store.isInICloudWorkspace(dest) || paths.contains { store.isInICloudWorkspace($0) }
         let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
         let names = store.folderNames()
-        Task {
+        run(.paste, on: [.item(dest)], failing: "粘贴失败") { [self] in
             let targets = await store.replacementTargets(paths, in: dest, policy: policy)
+            if touchesICloud {
+                guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
+                    throw FileImportIssue.iCloudUnavailable
+                }
+            }
+            for path in paths {
+                try Task.checkCancellation()
+                guard let url = store.url(for: path) else { throw CocoaError(.fileNoSuchFile) }
+                try await prepareForTransfer(path, expectedURL: url)
+            }
             do {
-                if touchesICloud {
-                    guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
-                        throw FileImportIssue.iCloudUnavailable
-                    }
-                }
-                for path in paths {
-                    guard let url = store.url(for: path) else { throw CocoaError(.fileNoSuchFile) }
-                    try await prepareForTransfer(path, expectedURL: url)
-                }
                 let result = try await sessions.withClosedDocuments(at: targets) {
                     if touchesICloud {
                         guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
@@ -585,9 +590,7 @@ extension WindowModel {
                 applyCopied(result, into: store.currentPath(dest, since: names))
             } catch let error as PartialFileOperationError<MoveResult> {
                 applyCopied(error.completed, into: store.currentPath(dest, since: names))
-                showError(title: "粘贴失败", message: error.localizedDescription)
-            } catch {
-                showFileOperationError(title: "粘贴失败", error)
+                throw error
             }
         }
     }
@@ -631,41 +634,33 @@ extension WindowModel {
         let touchesICloud = store.isInICloudWorkspace(path)
         let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
         let names = store.folderNames()
-        Task {
-            // P0：改名前必须先保存并关闭路径及其全部子路径下的会话，再走 NSFileCoordinator 移动
-            do {
-                if touchesICloud {
-                    guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
-                        throw FileImportIssue.iCloudUnavailable
-                    }
+        run(.rename, on: [.item(path)], failing: "重新命名失败") { [self] in
+            if touchesICloud {
+                guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
+                    throw FileImportIssue.iCloudUnavailable
                 }
-                let updated = try await sessions.withClosedDocuments(at: [path]) {
-                    try await store.rename(path: path, to: newName, cloudPermit: cloudPermit)
-                }
-                shared.publishInternalRewrites([store.currentPath(path, since: names): updated])
-            } catch {
-                showFileOperationError(title: "重新命名失败", error)
             }
+            // P0：改名前必须先保存并关闭路径及其全部子路径下的会话，再走 NSFileCoordinator 移动
+            let updated = try await sessions.withClosedDocuments(at: [path]) {
+                try await store.rename(path: path, to: newName, cloudPermit: cloudPermit)
+            }
+            shared.publishInternalRewrites([store.currentPath(path, since: names): updated])
         }
     }
 
     func duplicate(path: String) {
         let touchesICloud = store.isInICloudWorkspace(path)
         let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
-        Task {
-            do {
-                if touchesICloud {
-                    guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
-                        throw FileImportIssue.iCloudUnavailable
-                    }
+        run(.duplicate, on: [.item(path)], failing: "复制失败") { [self] in
+            if touchesICloud {
+                guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
+                    throw FileImportIssue.iCloudUnavailable
                 }
-                let created = try await sessions.withClosedDocuments(at: [path]) {
-                    try await store.duplicate(path: path, cloudPermit: cloudPermit)
-                }
-                revealTarget = created
-            } catch {
-                showFileOperationError(title: "复制失败", error)
             }
+            let created = try await sessions.withClosedDocuments(at: [path]) {
+                try await store.duplicate(path: path, cloudPermit: cloudPermit)
+            }
+            revealTarget = created
         }
     }
 
@@ -676,13 +671,13 @@ extension WindowModel {
     func moveToICloudRoot(paths: [String]) {
         // 发起操作时同步绑定当前 iCloud 容器许可：即使任务还没启动前就收到换号或冻结通知，也要立即中止。
         let cloudPermit = try? store.iCloudImportPermit()
-        Task {
+        run(.move, on: paths.map { .item($0) }, failing: "移动失败") { [self] in
+            guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation),
+                  !store.isICloudFrozen, !sessions.isICloudFrozen
+            else {
+                throw FileImportIssue.iCloudUnavailable
+            }
             do {
-                guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation),
-                      !store.isICloudFrozen, !sessions.isICloudFrozen
-                else {
-                    throw FileImportIssue.iCloudUnavailable
-                }
                 let result = try await sessions.withClosedDocuments(at: paths) {
                     guard cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation),
                           !store.isICloudFrozen, !sessions.isICloudFrozen
@@ -694,9 +689,7 @@ extension WindowModel {
                 applyMovedToRoot(result, in: .iCloud)
             } catch let error as PartialFileOperationError<MoveResult> {
                 applyMovedToRoot(error.completed, in: .iCloud)
-                showError(title: "移动失败", message: error.localizedDescription)
-            } catch {
-                showFileOperationError(title: "移动失败", error)
+                throw error
             }
         }
     }
@@ -704,22 +697,20 @@ extension WindowModel {
     func moveToLocalRoot(paths: [String]) {
         let touchesICloud = paths.contains { store.isInICloudWorkspace($0) }
         let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
-        Task {
-            do {
-                if touchesICloud {
-                    guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
-                        throw FileImportIssue.iCloudUnavailable
-                    }
+        run(.move, on: paths.map { .item($0) }, failing: "移动失败") { [self] in
+            if touchesICloud {
+                guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
+                    throw FileImportIssue.iCloudUnavailable
                 }
+            }
+            do {
                 let result = try await sessions.withClosedDocuments(at: paths) {
                     try await store.moveToLocalDocumentsRoot(paths: paths, cloudPermit: cloudPermit)
                 }
                 applyMovedToRoot(result, in: .workspace)
             } catch let error as PartialFileOperationError<MoveResult> {
                 applyMovedToRoot(error.completed, in: .workspace)
-                showError(title: "移动失败", message: error.localizedDescription)
-            } catch {
-                showFileOperationError(title: "移动失败", error)
+                throw error
             }
         }
     }
@@ -745,14 +736,14 @@ extension WindowModel {
         let touchesICloud = store.isInICloudWorkspace(dest) || paths.contains { store.isInICloudWorkspace($0) }
         let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
         let names = store.folderNames()
-        Task {
+        run(.move, on: paths.map { .item($0) }, failing: "移动失败") { [self] in
             let targets = await store.replacementTargets(paths, in: dest, policy: policy)
-            do {
-                if touchesICloud {
-                    guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
-                        throw FileImportIssue.iCloudUnavailable
-                    }
+            if touchesICloud {
+                guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
+                    throw FileImportIssue.iCloudUnavailable
                 }
+            }
+            do {
                 let result = try await sessions.withClosedDocuments(at: paths + targets) {
                     if touchesICloud {
                         guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
@@ -767,9 +758,7 @@ extension WindowModel {
                 applyMoved(result, into: store.currentPath(dest, since: names))
             } catch let error as PartialFileOperationError<MoveResult> {
                 applyMoved(error.completed, into: store.currentPath(dest, since: names))
-                showError(title: "移动失败", message: error.localizedDescription)
-            } catch {
-                showFileOperationError(title: "移动失败", error)
+                throw error
             }
         }
     }
@@ -818,9 +807,9 @@ extension WindowModel {
     func confirmDelete(_ req: PendingDeleteRequest) {
         guard pendingDeleteRequest == req || folderDeleteRequest == req else { return }
         dismissDelete(req)
-        Task {
+        run(.delete, on: req.paths.map { .item($0) }, failing: "删除失败") { [self] in
+            guard req.stillMatches(store) else { throw FileOperationBlocked.changed(WorkspacePath.name(of: req.paths.first ?? "")) }
             do {
-                guard req.stillMatches(store) else { throw FileOperationBlocked.changed(WorkspacePath.name(of: req.paths.first ?? "")) }
                 let result = try await sessions.withClosedDocuments(at: req.paths) {
                     try await store.trashOrDelete(paths: req.paths, permanently: req.isPermanentFallback, confirmed: req.targets)
                 }
@@ -837,9 +826,7 @@ extension WindowModel {
                 for p in error.completed.deletedPaths {
                     shared.publishInternalDelete(p)
                 }
-                showError(title: "删除失败", message: error.localizedDescription)
-            } catch {
-                showFileOperationError(title: "删除失败", error)
+                throw error
             }
         }
     }

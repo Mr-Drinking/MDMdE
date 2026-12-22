@@ -803,7 +803,12 @@ open class SessionPool<Session: DocumentSessionCore> {
         let operation = UUID()
         fileOperations[operation] = FileOperationProtection(paths: protected, addresses: addresses, ids: affected)
         defer { fileOperations.removeValue(forKey: operation) }
+        // 停住了就不会再动磁盘，占着的当场放开：页面马上回来，不用等停着的那一步
+        if #available(macOS 15, iOS 18, *) {
+            FileOperation.current?.whenCancelled { [weak self] in self?.fileOperations.removeValue(forKey: operation) }
+        }
         try await closeSessions(affected)
+        try Task.checkCancellation()
         // 等的时候外部文件夹可能换了名字，同一个名字已经是别的文件夹的：不能做到它头上
         for (path, address) in requested where !Self.isSameAddress(address, store?.candidateFileAddress(for: path)) {
             throw FileOperationBlocked.changed(WorkspacePath.name(of: path))
@@ -837,6 +842,7 @@ open class SessionPool<Session: DocumentSessionCore> {
             }
         }
         for id in ids {
+            try Task.checkCancellation()
             guard let session = sessions[id] else { continue }
             // 从没打开成功的没有要存的，不等：提供器不回应时，它一直停在打开上，要移除那个文件夹也得关得掉
             if session.closeIfNeverOpened() {
@@ -846,10 +852,14 @@ open class SessionPool<Session: DocumentSessionCore> {
             if session.isLoaded, sessionIDByPath[Self.pathKey(session.logicalPath)] == id {
                 snapshots[Self.pathKey(session.logicalPath)] = (session.logicalPath, session.viewportSnapshot())
             }
+            if #available(macOS 15, iOS 18, *) {
+                FileOperation.current?.whenCancelled { [weak session] in session?.stopClosing() }
+            }
             if !session.isDetached && !session.isFrozen, await session.closeDocument() {
                 removeClosedSession(session)
                 continue
             }
+            try Task.checkCancellation()
             // 正在关闭时原件也可能被删除或冻结。已断开/冻结的会话只凭无改动或同版本副本放行；
             // 等附件期间被修剪或用户放弃先关掉的，照常移除，不误报有未保存的更改。
             guard (session.isDetached || session.isFrozen), await session.closeIfKept() else {

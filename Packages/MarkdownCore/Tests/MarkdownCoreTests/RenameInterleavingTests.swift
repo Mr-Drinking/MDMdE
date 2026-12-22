@@ -6,10 +6,10 @@ import Foundation
 import XCTest
 @testable import MarkdownCore
 
-/// 外部文件夹换名字的时候，保存、关页、冲突处理、另存、贴图、移除都可能还在途中，外面同时改名、改文件、拔插盘。
+/// 外部文件夹换名字的时候，保存、关页、冲突处理、另存、贴图、移除（中途也可能取消）都可能还在途中，外面同时改名、改文件、拔插盘。
 /// `WorkspaceRenameTests.testRandomRenames` 每一步都等做完，这里不等。每组让进程没两次（途中一次、收尾一次），只凭磁盘和备份重开。
 /// 重放：`MDMDE_RENAME_INTERLEAVING_SEED`，加量：`MDMDE_RENAME_INTERLEAVING_SEQUENCES`。
-@available(macOS 14, iOS 17, *)
+@available(macOS 15, iOS 18, *)
 @MainActor
 final class RenameInterleavingTests: XCTestCase {
     func testRandomInterleavings() async throws {
@@ -23,7 +23,7 @@ final class RenameInterleavingTests: XCTestCase {
 // MARK: - 三个文件夹和开着的页
 
 /// 三个文件夹，各有两篇同名文稿。正文以文件夹的编号开头，写错了地方看得出来。
-@available(macOS 14, iOS 17, *)
+@available(macOS 15, iOS 18, *)
 @MainActor
 private final class World {
     /// 光标位置里记着是哪个文件夹的稿，看快照有没有跟错；贴图可以停在途中。
@@ -196,11 +196,11 @@ private final class World {
 
 // MARK: - 随机的步骤
 
-@available(macOS 14, iOS 17, *)
+@available(macOS 15, iOS 18, *)
 @MainActor
 private final class Simulation {
     private enum Action {
-        case renameOutside, pickAgain, remove, mountAgain, newcomer, unplug, plugIn, editOutside, replaceOutside
+        case renameOutside, pickAgain, remove, stopRemoving, mountAgain, newcomer, unplug, plugIn, editOutside, replaceOutside
         case open, type, attach, save, saveCopy, close, resolveConflict, hold, release, wait
     }
 
@@ -209,6 +209,13 @@ private final class Simulation {
     private let world = World()
     private let actions: [Action]
     private var tasks: [Task<Void, Never>] = []
+    /// 每一次移除。用户点了「取消」、停住了的，不能又移除掉。
+    private final class Removal {
+        let folder: Int, operation = FileOperation()
+        var isStopped = false, isDone = false
+        init(_ folder: Int) { self.folder = folder }
+    }
+    private var removals: [Removal] = []
     /// 列表已经换上，会话还没跟着换名。
     private var isRelisting = false
     private var checkedWrites = 0, checkedCopies = 0
@@ -219,7 +226,7 @@ private final class Simulation {
         random = SeededGenerator(seed: seed)
         log = SequenceRun(seed: seed, verbose: SequenceRun.seeds("RENAME_INTERLEAVING").count == 1)
         var weights: [(Action, Int)] = [
-            (.renameOutside, 2), (.pickAgain, 3), (.remove, 1), (.mountAgain, 1), (.newcomer, 1), (.editOutside, 1), (.replaceOutside, 1),
+            (.renameOutside, 2), (.pickAgain, 3), (.remove, 1), (.stopRemoving, 1), (.mountAgain, 1), (.newcomer, 1), (.editOutside, 1), (.replaceOutside, 1),
             (.open, 2), (.type, 4), (.attach, 1), (.save, 2), (.saveCopy, 1), (.close, 2), (.resolveConflict, 1),
             (.hold, 1), (.release, 1), (.wait, 1),
         ]
@@ -280,6 +287,10 @@ private final class Simulation {
             world.followNames()
             isRelisting = false
         case .remove: remove(index)
+        case .stopRemoving:
+            guard let removal = removals.filter({ $0.operation.canCancel }).randomElement(using: &random) else { return }
+            removal.isStopped = removal.operation.cancel()
+            log.record("取消移除\(removal.folder)：\(removal.isStopped ? "停住了" : "来不及了")")
         case .mountAgain:
             guard !folder.isMounted, !isRelisting else { return }
             log.record("再挂上\(folder.id)")
@@ -380,12 +391,17 @@ private final class Simulation {
         let folder = world.folders[index]
         guard folder.isMounted, world.folders.filter(\.isMounted).count > 1, let name = world.followed[folder.id] else { return }
         log.record("移除\(folder.id)（\(name)）")
-        tasks.append(Task {
+        let removal = Removal(folder.id)
+        removals.append(removal)
+        tasks.append(removal.operation.start { [self] in
             do {
                 try await world.pool.withClosedDocuments(at: [name]) {
                     // 等着关稿的时候名字可能给了别的文件夹。App 按点「移除」那一刻的那一行认，这里就算没做成
                     guard world.names[folder.id] == name, world.folders[index].isMounted else { throw CancellationError() }
+                    guard removal.operation.enter() else { throw CancellationError() }
+                    defer { removal.operation.leave(changed: true) }
                     world.folders[index].isMounted = false
+                    removal.isDone = true
                     for page in world.pages where page.folder == folder.id { page.folder = nil }
                     world.relist()
                     isRelisting = true
@@ -469,6 +485,7 @@ private final class Simulation {
         copied.formUnion(files.copies[checkedCopies...].compactMap(files.text(at:)))
         checkedCopies = files.copies.count
         let kept = copied.union(files.writeLog.map(\.text))
+        if let removal = removals.first(where: { $0.isStopped && $0.isDone }) { return "取消了移除\(removal.folder)，还是移除了" }
         for page in world.pages {
             let session = page.session, path = session.logicalPath
             if let typed = page.typed, !kept.contains(typed),

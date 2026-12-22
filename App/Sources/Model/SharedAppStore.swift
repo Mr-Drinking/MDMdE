@@ -17,6 +17,8 @@ final class SharedAppStore {
     let store: WorkspaceStore
     let sessions: DocumentSessionPool
     let fileChanges = FileChangeChannel()
+    /// 还没做完的文件操作，各窗口的文件列表共用。
+    let fileActivities = FileActivities()
     @ObservationIgnored private var fileChangeSubscription: UUID?
     @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored let iCloudSync: ICloudSyncService?

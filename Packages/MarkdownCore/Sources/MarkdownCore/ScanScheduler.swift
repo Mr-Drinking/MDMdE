@@ -10,7 +10,7 @@
 //   · 依据没有了（文件夹移除了），等着的人马上放行。
 
 /// 分份扫描的先后。
-@available(macOS 14, iOS 17, *)
+@available(macOS 15, iOS 18, *)
 @MainActor
 public final class ScanScheduler<Part: Hashable & Sendable, Basis: Equatable & Sendable, Output: Sendable> {
     private struct Queue {
@@ -78,9 +78,12 @@ public final class ScanScheduler<Part: Hashable & Sendable, Basis: Equatable & S
     }
 
     private func start(_ part: Part, _ number: Int, _ basis: Basis) {
-        Task { [weak self, scan] in
-            let output = await scan(part, basis)
-            self?.finish(part, number, output)
+        // 不算在要求扫描的那笔文件操作里：它停住了，扫描、换上和由此引起的事都照常
+        FileOperation.$current.withValue(nil) {
+            _ = Task { [weak self, scan] in
+                let output = await scan(part, basis)
+                self?.finish(part, number, output)
+            }
         }
     }
 

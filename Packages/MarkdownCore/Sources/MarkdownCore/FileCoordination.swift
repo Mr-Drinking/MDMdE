@@ -95,8 +95,9 @@ public enum FileCoordination {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 guard request.begin(continuation) else { return }
+                let job = Job(operation)
                 // 登记也不在调用方的线程上做：调用方常常是主线程
-                accessQueue.addOperation { request.start(accesses, operation) }
+                accessQueue.addOperation { request.start(accesses, job) }
             }
         } onCancel: {
             if cancellable { request.cancel() }
@@ -109,7 +110,11 @@ public enum FileCoordination {
         _ work: @escaping @Sendable () throws(Failure) -> Value
     ) async throws(Failure) -> Value {
         let result: Result<Value, Failure> = await withCheckedContinuation { continuation in
-            blockingQueue.addOperation { continuation.resume(returning: Result(catching: work)) }
+            let job = Job(work)
+            blockingQueue.addOperation {
+                let result = Result(catching: job.take())
+                continuation.resume(returning: result)
+            }
         }
         return try result.get()
     }
@@ -123,7 +128,8 @@ public enum FileCoordination {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 guard request.begin(continuation) else { return }
-                blockingQueue.addOperation { request.perform(work) }
+                let job = Job(work)
+                blockingQueue.addOperation { request.perform(job) }
             }
         } onCancel: {
             request.cancel()
@@ -147,6 +153,18 @@ public enum FileCoordination {
         queue.qualityOfService = .userInitiated
         return queue
     }
+}
+
+/// 交给队列去做一次的事，取出来做完就放掉，再回复调用方。队列自己那一份放得晚：里面占着的访问凭据靠释放来结束，
+/// 调用方一回来就会去看还占着哪些。
+@available(macOS 15, iOS 18, *)
+private final class Job<Work: Sendable>: Sendable {
+    private let work: Mutex<Work?>
+
+    init(_ work: Work) { self.work = Mutex(work) }
+
+    /// 只取一次。
+    func take() -> Work { work.withLock { $0.take() }! }
 }
 
 /// 一次协调、一次系统调用的状态。取消、系统的回调和登记分别在不同的线程上来，先到的算数。
@@ -179,7 +197,7 @@ private final class Request<Value: Sendable>: @unchecked Sendable {
     }
 
     func start(
-        _ accesses: [FileCoordination.Access], _ operation: @escaping @Sendable (FileCoordination.Grant) throws -> Value
+        _ accesses: [FileCoordination.Access], _ job: Job<@Sendable (FileCoordination.Grant) throws -> Value>
     ) {
         guard state.withLock({ $0.phase == .waiting }) else { return }
         let intents = accesses.map(\.intent)
@@ -188,7 +206,7 @@ private final class Request<Value: Sendable>: @unchecked Sendable {
             guard claim() else { return }
             if let error { return finish(.failure(error)) }
             finish(Result {
-                try operation(FileCoordination.Grant(
+                try job.take()(FileCoordination.Grant(
                     urls: intents.map(\.url), coordinator: coordinator,
                     isCancelled: { [self] in state.withLock { $0.isCancelled } }
                 ))
@@ -198,9 +216,9 @@ private final class Request<Value: Sendable>: @unchecked Sendable {
         if state.withLock({ $0.isCancelled }) { coordinator.cancel() }
     }
 
-    func perform(_ work: () throws -> Value) {
+    func perform(_ job: Job<@Sendable () throws -> Value>) {
         guard claim() else { return }
-        finish(Result { try work() })
+        finish(Result { try job.take()() })
     }
 
     func cancel() {

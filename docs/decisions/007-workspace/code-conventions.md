@@ -14,7 +14,7 @@
 
 ## 文件协调
 
-- 在后台协调着读写磁盘，一律用`MarkdownCore.FileCoordination.coordinate`，不直接调`NSFileCoordinator`的同步写法：iCloud或第三方提供器不回应时，同步写法一直占着协作线程，几个就占满，整个App的后台任务都停下。它等的时候不占线程，拿到访问以后在专用队列上执行，操作最多执行一次、调用方只收到一次结果，系统的错误原样抛出。几个地址要一次传进去，块里不再协调别的。
+- 在后台协调着读写磁盘，一律用`MarkdownCore.FileCoordination.coordinate`，不直接调`NSFileCoordinator`的同步写法：iCloud或第三方提供器不回应时，同步写法一直占着协作线程，几个就占满，整个App的后台任务都停下。它等的时候不占线程，拿到访问以后在专用队列上执行，操作最多执行一次、调用方只收到一次结果，系统的错误原样抛出；返回之前，操作里拿着的东西（访问凭据）已经放掉。几个地址要一次传进去，块里不再协调别的。
 - **取消**：还没轮到就取消，马上返回`CancellationError`，磁盘没动；已经在执行的做完，照实返回结果。块不在任务里跑，`Task.checkCancellation()`在里面不起作用，用`grant.checkCancellation()`。取消不是失败，不能接着走失败的后路（比如当成移不进「最近删除」，去问要不要永久删除）。
 - **不能半途停的标`cancellable: false`**：写副本、冲突写入与清理、附件落盘。会话读盘能取消，但只由会话自己取消，见[外部修改](sessions-and-saving.md#外部修改)。要连着做的几步放进同一次协调，不分几次等：经临时名改名用`grant.moveItem(from:through:to:)`。
 - 等待期间条件会变（换号、冻结、目标换了），写之前在块里再核对一次；只用`grant.urls`里的地址。iCloud的许可作废了，开始前、几步之间、等协调时发现的都报`FileImportIssue.iCloudUnavailable`，不报成取消。

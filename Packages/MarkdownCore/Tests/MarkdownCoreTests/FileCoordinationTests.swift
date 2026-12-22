@@ -314,6 +314,25 @@ final class FileCoordinationTests: XCTestCase {
         XCTAssertEqual(ran.value, 1)
     }
 
+    /// 调用方一回来，那一步占着的东西已经放掉：访问凭据靠释放来结束，回来马上就会去看还占着哪些。
+    /// 让调用方在回复它的那个线程上当场接着跑：这时队列里那一块还没收拾，放得晚一定看得出来。
+    func testWhatAStepHoldsIsReleasedBeforeItReturns() async throws {
+        let file = try makeFolder(["稿.md": "旧"]).appending(path: "稿.md")
+        let steps: [(String, @Sendable (Held) async throws -> Void)] = [
+            ("offPool", { held in await FileCoordination.offPool { held.use() } }),
+            ("offPoolUnlessCancelled", { held in try await FileCoordination.offPoolUnlessCancelled { held.use() } }),
+            ("coordinate", { held in try await FileCoordination.coordinate([.reading(file)]) { _ in held.use() } }),
+        ]
+        for (name, step) in steps {
+            let released = Counter()
+            let seen = try await Task(executorPreference: InlineExecutor()) {
+                try await step(Held(released))
+                return released.value
+            }.value
+            XCTAssertEqual(seen, 1, "\(name)：回来的时候还占着")
+        }
+    }
+
     // MARK: - 随机序列
 
     /// 取消、登记、系统回复、操作执行随机交错。每组收尾都让系统回复一次，检查：
@@ -391,6 +410,23 @@ final class FileCoordinationTests: XCTestCase {
 }
 
 // MARK: - 替身
+
+/// 谁叫醒任务，任务就在谁的线程上当场接着跑。
+@available(macOS 15, iOS 18, *)
+private final class InlineExecutor: TaskExecutor {
+    func enqueue(_ job: consuming ExecutorJob) {
+        UnownedJob(job).runSynchronously(on: asUnownedTaskExecutor())
+    }
+}
+
+/// 占着什么的一份凭据，放掉的时候记一笔。
+@available(macOS 15, iOS 18, *)
+private final class Held: Sendable {
+    private let released: Counter
+    init(_ released: Counter) { self.released = released }
+    func use() {}
+    deinit { released.add() }
+}
 
 @available(macOS 15, iOS 18, *)
 private final class Counter: Sendable {

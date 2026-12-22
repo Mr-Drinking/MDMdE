@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+import Foundation
+@testable import MarkdownCore
+
+/// 列表里的外部文件夹：名字 → 所在目录。名字和地址分开记，哪个变、什么时候变由用例定。
+@available(macOS 14, iOS 17, *)
+@MainActor
+final class MemoryFolders: SessionWorkspace {
+    let files: MemoryFileSystem
+    var roots: [String: String] = [:]
+    /// 盘拔着的目录：索引里是空的，根目录也看不见。
+    var unplugged: Set<String> = []
+
+    init(files: MemoryFileSystem) { self.files = files }
+
+    func candidateFileAddress(for path: String) -> URL? {
+        let name = WorkspacePath.workspace(of: path)
+        return roots[name].map { URL(fileURLWithPath: $0 + path.dropFirst(name.count)) }
+    }
+
+    func url(for path: String) -> URL? {
+        guard roots[WorkspacePath.workspace(of: path)].map(unplugged.contains) == false else { return nil }
+        return candidateFileAddress(for: path).flatMap { files.fileExists(at: $0) ? $0 : nil }
+    }
+
+    func hasPhysicalEntry(at path: String) -> Bool { url(for: path) != nil }
+
+    func existingLogicalPath(forFileURL url: URL, incoming: Bool) -> String? {
+        guard files.fileExists(at: url) else { return nil }
+        return roots.first { url.path.hasPrefix($0.value + "/") }.map { $0.key + url.path.dropFirst($0.value.count) }
+    }
+
+    /// 它所在的文件夹此刻访问不到：不在列表里、盘拔着，或者里面什么都没有。
+    func isInaccessible(_ path: String) -> Bool {
+        guard let root = roots[WorkspacePath.workspace(of: path)] else { return true }
+        return unplugged.contains(root) || files.allURLs(under: URL(fileURLWithPath: root)).isEmpty
+    }
+}

@@ -216,8 +216,9 @@ final class ExternalDocumentMoveTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertFalse(session.isDetached, "Data.write(.atomic) 同内容不得误判已移走")
 
-        // 2. Data.write(.atomic) 新内容（干净会话自动重载）
+        // 2. Data.write(.atomic) 新内容（干净会话自动重载）。没经协调的写入，系统几时通知说不准，这里替它通知一次
         try Data("# 原子写\n\n外部原子更新。\n".utf8).write(to: url, options: .atomic)
+        session.document.presentedItemDidChange()
         try await waitUntil { session.currentText.contains("外部原子更新。") }
         XCTAssertFalse(session.isDetached)
 

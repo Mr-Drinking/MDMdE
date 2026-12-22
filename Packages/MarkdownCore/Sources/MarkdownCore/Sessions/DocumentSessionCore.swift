@@ -623,6 +623,8 @@ open class DocumentSessionCore {
     @ObservationIgnored public private(set) var originalURL: URL
     @ObservationIgnored var onSpellingChange: ((String) -> Bool)?
     @ObservationIgnored private var pendingMovedToURL: URL?
+    /// 所在的外部文件夹换名字时断开的，照新名字算它应该移去了哪。只是推断，等移动通知证实（`handlePresentedMove`）。
+    @ObservationIgnored private var expectedMove: URL?
     @ObservationIgnored private var externalCheckTimer: SessionTimer?
     @ObservationIgnored var onDetach: ((DocumentSessionCore) -> Void)?
     @ObservationIgnored var onWillUnbindPath: ((DocumentSessionCore) -> Void)?
@@ -923,7 +925,17 @@ open class DocumentSessionCore {
         }
     }
 
+    /// 所在的外部文件夹换了名字，原来的地址对不上了：断开。移动通知可能还没到，记下它应该在哪。
+    func detachAfterFolderRename(expecting url: URL?) {
+        detach(.deletedRemotely)
+        expectedMove = url
+    }
+
     private func handlePresentedMove(to newURL: URL, sequence: UInt64) {
+        // 断开以后移动通知才到，说的正是推断的那个地方：横幅补上「打开新位置」。别的地址不认，可能是后来占用旧名的另一个文件
+        if isDetached, state.movedToURL == nil, let expectedMove, PathIdentity.equalsDiskURL(newURL, expectedMove) {
+            state.movedToURL = newURL
+        }
         guard acceptPresentedEvent(sequence) else { return }
         if Self.isTrashURL(newURL) {
             finishRemoval(movedTo: nil)
@@ -1539,6 +1551,14 @@ open class DocumentSessionCore {
     func beginClosingWithoutSaving(_ release: Release, onClosing: () -> Void) -> Bool {
         guard !operations.isReentrant, !state.closing, !state.resolving, finish(release) else { return false }
         onClosing()
+        return true
+    }
+
+    /// 从没打开成功，也没有备份等着恢复：里面什么都没有，当场算关掉。系统文稿在后台收尾，打开停在协调上的也不等。
+    func closeIfNeverOpened() -> Bool {
+        guard !isClosed, !isLoaded, pendingRecovery == nil,
+              beginClosingWithoutSaving(.automatic, onClosing: {}) else { return false }
+        Task { await completeClosingWithoutSaving() }
         return true
     }
 

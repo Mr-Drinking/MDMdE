@@ -371,14 +371,15 @@ open class SessionPool<Session: DocumentSessionCore> {
             let target = store?.url(for: path) ?? store?.candidateFileAddress(for: path)
             guard !session.backing.isWriteLockedPermanently, sessionIDByPath[key] == nil,
                   target.map(session.matchesFile) ?? true else {
-                session.markDeletedRemotely()
+                // 没打开成功过的页放掉会话，按新地址重新打开；留着的话，它认着旧地址，点「重试」也没有反应
+                if session.closeIfNeverOpened() { removeClosedSession(session) } else { session.detachAfterFolderRename(expecting: target) }
                 continue
             }
             sessionIDByPath[key] = session.id
             // 索引里没有的核对一次，真删了的由它断开
             if store?.url(for: path) == nil { session.scheduleExternalAbsenceVerification() }
         }
-        for (session, path) in moves where session.isClosed {
+        for (session, path) in moves where session.isClosed && sessions[session.id] === session {
             session.followClosedPath(path)
             let key = Self.pathKey(path)
             if holding.contains(session.id), sessionIDByPath[key] == nil { sessionIDByPath[key] = session.id }
@@ -837,6 +838,11 @@ open class SessionPool<Session: DocumentSessionCore> {
         }
         for id in ids {
             guard let session = sessions[id] else { continue }
+            // 从没打开成功的没有要存的，不等：提供器不回应时，它一直停在打开上，要移除那个文件夹也得关得掉
+            if session.closeIfNeverOpened() {
+                removeClosedSession(session)
+                continue
+            }
             if session.isLoaded, sessionIDByPath[Self.pathKey(session.logicalPath)] == id {
                 snapshots[Self.pathKey(session.logicalPath)] = (session.logicalPath, session.viewportSnapshot())
             }

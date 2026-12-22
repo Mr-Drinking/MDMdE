@@ -18,6 +18,7 @@ final class ExternalFolderRenameTests: XCTestCase {
 
     /// 挂着「资料」，两篇开着，一篇有没存的字。外面改名成「资料新」，再用「打开文件夹…」选它。
     /// 开着的页马上出「原文件已移走」横幅、给得出新位置，不能一声不响地锁着；标签页和收藏叫新名字，没存的字还在。
+    /// 移动通知还没到的，先说「原文件不可用」，通知到了补上「打开新位置」。
     func testOpenPagesShowTheyWereMovedRightAfterPicking() async throws {
         for isNoticed in [true, false] {
             let o = try await renameAndPick(isNoticed: isNoticed)
@@ -34,7 +35,32 @@ final class ExternalFolderRenameTests: XCTestCase {
             XCTAssertEqual(o.dirty.currentText, "没存的字", how)
             XCTAssertEqual(o.window.favorites, ["Device:资料新/净.md"], how)
             XCTAssertEqual(names(o.store), ["Device:资料新"], how)
+            for (session, name) in [(o.dirty, "稿.md"), (o.clean, "净.md")] {
+                if !isNoticed { session.document.presentedItemDidMove(to: o.renamed.appending(path: name)) }
+                try await waitUntil { o.window.movedLocationPath(for: session) == "Device:资料新/\(name)" }
+            }
         }
+    }
+
+    /// 改了名、斟酌还没重新扫描的时候从列表点开一篇，打不开。重选以后这一页自己按新地址打开，不用点「重试」。
+    func testPageThatFailedToOpenOpensAfterPickingAgain() async throws {
+        let env = try makeEnvironment()
+        let folder = try makeFolder(env, "外面/资料", ["稿.md": "# 稿\n"])
+        let (_, window) = makeApp(env)
+        try await pick(folder, in: window)
+        let renamed = env.root.appending(path: "外面/资料新", directoryHint: .isDirectory)
+        try await moveCoordinated(folder, to: renamed)
+        window.openFile("Device:资料/稿.md")
+        let tab = window.selectedID
+        let failed = try XCTUnwrap(window.documentSession(for: "Device:资料/稿.md", tabID: tab))
+        try await waitUntil { failed.loadError != nil }
+        try await pick(renamed, in: window)
+        let path = "Device:资料新/稿.md"
+        XCTAssertEqual(window.tabs.first { $0.id == tab }?.documentPath, path)
+        let opened = try await loaded(path, in: window)
+        XCTAssertFalse(opened === failed)
+        XCTAssertEqual(opened.currentText, "# 稿\n")
+        XCTAssertTrue(opened.canEdit)
     }
 
     /// 切出去改名，回到斟酌，不用重选：这一行按书签接到新地址，名字不变，里面的文件都在；开着的页有横幅、给得出新位置。

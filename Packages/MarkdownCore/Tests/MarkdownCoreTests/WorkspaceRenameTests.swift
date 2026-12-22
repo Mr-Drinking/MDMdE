@@ -12,53 +12,23 @@ import XCTest
 @available(macOS 14, iOS 17, *)
 @MainActor
 final class WorkspaceRenameTests: XCTestCase {
-    /// 列表里的外部文件夹：名字 → 所在目录。
-    @MainActor
-    private final class Mounts: SessionWorkspace {
-        let files: MemoryFileSystem
-        var roots: [String: String] = [:]
-        /// 盘拔着的目录：索引里是空的，根目录也看不见。
-        var unplugged: Set<String> = []
-        init(files: MemoryFileSystem) { self.files = files }
-
-        func candidateFileAddress(for path: String) -> URL? {
-            let name = WorkspacePath.workspace(of: path)
-            return roots[name].map { URL(fileURLWithPath: $0 + path.dropFirst(name.count)) }
-        }
-
-        func url(for path: String) -> URL? {
-            guard roots[WorkspacePath.workspace(of: path)].map(unplugged.contains) == false else { return nil }
-            return candidateFileAddress(for: path).flatMap { files.fileExists(at: $0) ? $0 : nil }
-        }
-
-        func hasPhysicalEntry(at path: String) -> Bool { url(for: path) != nil }
-
-        func existingLogicalPath(forFileURL url: URL, incoming: Bool) -> String? {
-            guard files.fileExists(at: url) else { return nil }
-            return roots.first { url.path.hasPrefix($0.value + "/") }.map { $0.key + url.path.dropFirst($0.value.count) }
-        }
-    }
-
     @MainActor
     private final class World {
         let clock = ManualSessionClock()
         let files: MemoryFileSystem
-        let mounts: Mounts
+        let mounts: MemoryFolders
         let pool: SessionPool<DocumentSessionCore>
         /// 地址上现在是哪个文件（同一地址先后是两个文件时，备份靠它分辨）。
         var fileIDs: [URL: String] = [:]
 
         init(_ roots: [String: String], backups: SessionBackups? = nil) {
             files = MemoryFileSystem(clock: clock)
-            mounts = Mounts(files: files)
+            mounts = MemoryFolders(files: files)
             mounts.roots = roots
             pool = SessionPool(
                 workspace: mounts, files: files, backups: backups, fileChanges: FileChangeChannel()
             )
-            pool.isWorkspaceInaccessible = { [weak self] path in
-                guard let self, let root = mounts.roots[WorkspacePath.workspace(of: path)] else { return true }
-                return mounts.unplugged.contains(root) || files.allURLs(under: URL(fileURLWithPath: root)).isEmpty
-            }
+            pool.isWorkspaceInaccessible = { [mounts] in mounts.isInaccessible($0) }
         }
 
         func open(_ path: String, text: String = "原文\n") async throws -> DocumentSessionCore {
@@ -332,6 +302,90 @@ final class WorkspaceRenameTests: XCTestCase {
         let fresh = try await w.open("Device:资料新/稿.md")
         XCTAssertFalse(fresh === old)
         XCTAssertTrue(fresh.canEdit)
+    }
+
+    /// 上面那种，移动通知晚到：说的正是新名字下面的那个地方，就补上新位置；说的是别处（后来占用旧名的另一个文件移走了），不补。
+    func testLateMoveNoticeAddsTheNewLocation() async throws {
+        for place in ["/外/资料新/稿.md", "/外/别处/稿.md"] {
+            let w = World(["Device:资料": "/外/资料"])
+            let old = try await w.open("Device:资料/稿.md")
+            old.applyExternalBatchReplacement("没存的字\n")
+            let before = old.fileURL, target = URL(fileURLWithPath: place)
+            w.files.removeSilently(at: before)
+            w.files.install("原文\n", at: URL(fileURLWithPath: "/外/资料新/稿.md"))
+            w.mounts.roots["Device:资料"] = "/外/资料新"
+            w.rename(["Device:资料": "Device:资料新"])
+            XCTAssertTrue(old.isDetached)
+            XCTAssertNil(old.movedToURL)
+            for observer in w.files.moveObservers { observer(before, target) }
+            await w.clock.advance(by: 110)
+            XCTAssertEqual(old.movedToURL, place.contains("资料新") ? target : nil)
+            XCTAssertEqual(old.detachment, .deletedRemotely)
+            XCTAssertEqual(old.currentText, "没存的字\n")
+        }
+    }
+
+    /// 没打开成功过的页（打不开的、还停在打开上的）里面什么都没有：地址变了就放掉，再取是新的一份，打得开。
+    func testPageThatNeverOpenedStartsOver() async throws {
+        for isStuck in [false, true] {
+            let w = World(["Device:资料": "/外/资料"])
+            let before = URL(fileURLWithPath: "/外/资料/稿.md")
+            if isStuck {
+                w.files.install("原文\n", at: before)
+                w.files.holdCoordination()
+            }
+            let old = try w.obtain("Device:资料/稿.md")
+            if isStuck {
+                for _ in 0..<100 where w.files.heldCount == 0 { await Task.yield() }
+                XCTAssertEqual(w.files.heldCount, 1)
+                w.files.removeSilently(at: before)
+            } else {
+                await old.waitForOpening()
+                XCTAssertNotNil(old.loadError)
+            }
+            w.files.install("原文\n", at: URL(fileURLWithPath: "/外/资料新/稿.md"))
+            w.mounts.roots["Device:资料"] = "/外/资料新"
+            w.rename(["Device:资料": "Device:资料新"])
+            XCTAssertNil(w.pool.session(id: old.id))
+            let fresh = try w.obtain("Device:资料新/稿.md")
+            XCTAssertFalse(fresh === old)
+            w.files.releaseCoordination()
+            await fresh.waitForOpening()
+            XCTAssertTrue(fresh.isLoaded)
+            XCTAssertTrue(fresh.canEdit)
+        }
+    }
+
+    /// 只换名字、地址没变的，没打开成功的页留着原来的会话，文件回来以后重试照样打得开。
+    func testFailedPageKeepsItsSessionWhenOnlyTheNameChanges() async throws {
+        let w = World(["Device:资料 2": "/外/二"])
+        let doc = try w.obtain("Device:资料 2/稿.md")
+        await doc.waitForOpening()
+        XCTAssertNotNil(doc.loadError)
+        w.rename(["Device:资料 2": "Device:资料"])
+        XCTAssertTrue(w.pool.session(id: doc.id) === doc)
+        w.files.install("原文\n", at: doc.fileURL)
+        await doc.retryOpening()?.value
+        XCTAssertTrue(doc.isLoaded)
+        XCTAssertEqual(doc.logicalPath, "Device:资料/稿.md")
+    }
+
+    /// 移除文件夹时里面有一页还停在打开上：没有要存的，不等它。
+    func testFolderCanBeRemovedWhileAPageIsStillOpening() async throws {
+        let w = World(["Device:资料": "/外/资料"])
+        w.files.install("原文\n", at: URL(fileURLWithPath: "/外/资料/稿.md"))
+        w.files.holdCoordination()
+        let doc = try w.obtain("Device:资料/稿.md")
+        for _ in 0..<100 where w.files.heldCount == 0 { await Task.yield() }
+        var isRemoved = false
+        let removing = Task { try await w.pool.withClosedDocuments(at: ["Device:资料"]) { isRemoved = true } }
+        for _ in 0..<300 where !isRemoved { await Task.yield() }
+        XCTAssertTrue(isRemoved)
+        XCTAssertTrue(doc.isClosed)
+        w.files.releaseCoordination()
+        try await removing.value
+        for _ in 0..<300 where !doc.backing.isOriginalClosed { await Task.yield() }
+        XCTAssertTrue(doc.backing.isOriginalClosed, "打开晚回来的，也要关上")
     }
 
     /// 移走以后又删掉了：断开，但没有新位置可开。

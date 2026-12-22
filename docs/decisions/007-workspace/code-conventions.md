@@ -40,7 +40,7 @@
 - `MarkdownDocument`实现`SessionDocument`和`SessionFileEvents`，原件仍由`UIDocument`打开、保存和关闭。`DocumentWriteState`用`Synchronization.Mutex`保护写盘开关、移动序号和已保存快照。移动编号和删除锁在呈现者回调入口生效，锁内不做文件读写。`CoordinatedSessionFiles`实现`SessionFileSystem`，负责协调读取、文件信息与指纹、新建副本和移动。`SessionWorkspace`提供工作区的地址查询。定时保存、备份延时、预览刷新和副本时间戳用`SessionClock`。
 - `SessionBackups`按取快照顺序安排读写，`BackupDirectory`负责应用私有目录，`SharedAppStore+Backups`提供来源、窗口与提示。备份时序和模拟重启用`SessionBackupTests`，系统接线用`BackupRecoveryTests`。
 - 时序回归用`SessionTimingTests`，在`MarkdownCoreTests/Support/`用`MemoryDocument`、`MemoryFileSystem`和`ManualSessionClock`控制读写和通知顺序。多设备同步用`FakeDevice`，随机序列共用`SequenceRun`和`SeededGenerator`。协调器、编辑器与系统文稿的配合另在模拟器跑`MDMdEModelTests`。
-- 随机序列不能每步都等上一步做完：用`holdCoordination()`把读写挂在协调区外、`advance(by:waiting: false)`推进时钟，在等待中途插入输入、外部修改和故障（`testRandomInterleavedSessionSequences`）。`MemoryFileSystem.history(at:)`按先后记着谁写了什么、会话读进了什么，用来检查有没有盖掉没读到的修改。
+- 随机序列不能每步都等上一步做完：用`holdCoordination()`把读写挂在协调区外、`advance(by:waiting: false)`推进时钟，在等待中途插入输入、外部修改和故障（`testRandomInterleavedSessionSequences`；外部文件夹换名时的在途操作用`RenameInterleavingTests`）。`MemoryFileSystem.history(at:)`按先后记着谁写了什么、会话读进了什么，用来检查有没有盖掉没读到的修改。
 - `SessionRetentionTests.swift`覆盖状态转换、缓存、关页和换号。`testRandomRetentionSequences`按原件、副本正文和放弃操作独立检查会话去留，用`MDMDE_RETENTION_SEED`重放。
 - 每个会话持有`SessionOperationQueue`。队列按顺序唤醒原任务，可取消操作在等待期间响应`Task.cancel()`立即退队；同批保存只共享未取消的失败结果，成功时不跳过后续等待者的状态复核；用任务局部值识别并拒绝等待自身的调用。关稿或冲突处理中的保存直接用队列内的方法。队列内实际写盘状态与等待提示计数分开记录，不相互干扰。输入、窗口和外部文件变化不受队列约束，保留版本、页面、引用和文件身份检查（`SessionGuardTests.swift`）。
 - `SessionQueueTests.swift`覆盖排队、等待与执行期取消、嵌套等待、冲突共存、CRLF/BOM指纹同步（含备份）、父目录共享忙态、全局巡检不等卡住的文稿和跨文稿独立性。`testRandomQueuedSessionSequences`含冲突处理与状态残留核对，检查同篇进入写入的峰值和实际落盘版本，用`MDMDE_QUEUE_SEED`重放。

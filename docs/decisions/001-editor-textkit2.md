@@ -10,7 +10,7 @@
 - 只有 TextKit 2 能得到完整的内联写作工具；iOS 27 的行号与折叠扩展点也只在 TextKit 2 上。
 - Apple 工程师在 2026-06 的论坛答复（[帖子 832728](https://developer.apple.com/forums/thread/832728)：有人要在 iOS 27 上做带行号、
   高亮、折叠的编辑器，工程师推荐 UITextView 加新的视口代理）和 WWDC26 第 370 讲（Elevate your app's text experience with TextKit）
-  都建议这条路线。做法见 ADR-008「2026-12-06 用本机 27.2 SDK 复核时查到的」。
+  都建议这条路线。做法见[ADR-008](008-minimum-os.md#编辑器用到的接口)「视口排版」。
 
 **备选。** Runestone 主干（MIT，面向代码，中文段落折行要改）；TextKit 1（稳定，但失去内联写作工具）；
 WKWebView 里的 CodeMirror 6（不是原生文本视图，只作兜底）。

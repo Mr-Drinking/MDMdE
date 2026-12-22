@@ -1676,3 +1676,133 @@ extension ICloudFreezeIntegrationTests {
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "未存\n")
     }
 }
+
+// MARK: - 已经在等文件协调了才换号
+
+/// 通知还没到，账号先变了：逐个写入点轮到时都要自己核对。
+extension ICloudFreezeIntegrationTests {
+    private typealias CloudOperation = (name: String, run: @MainActor (AuditDevice) async throws -> Void)
+
+    private var cloudOperations: [CloudOperation] {
+        [
+            ("新建文稿", { _ = try await $0.store.createDocument(at: .iCloudDocumentsRoot, named: "新") }),
+            ("新建文件夹", { _ = try await $0.store.createFolder(at: .iCloudDocumentsRoot, named: "新夹") }),
+            ("按链接新建", { _ = try await $0.store.createDocumentAtFullLogicalPath("iCloud:夹/新.md") }),
+            ("按链接新建（带文件夹）", { _ = try await $0.store.createDocumentAtFullLogicalPath("iCloud:夹/新夹/新.md") }),
+            ("改名", { _ = try await $0.store.rename(path: "iCloud:甲.md", to: "改.md") }),
+            ("复制", { _ = try await $0.store.duplicate(path: "iCloud:甲.md") }),
+            ("粘贴", { _ = try await $0.store.copy(paths: ["iCloud:甲.md"], toFolder: "iCloud:夹", conflictPolicy: .ask) }),
+            ("拷贝", { _ = try await $0.store.copy(paths: ["iCloud:甲.md"], toFolder: "iCloud:夹") }),
+            ("移动", { _ = try await $0.store.move(paths: ["iCloud:甲.md"], toFolder: "iCloud:夹") }),
+            ("移到iCloud根目录", { _ = try await $0.store.moveToICloudDocumentsRoot(paths: ["iCloud:夹/乙.md"]) }),
+            ("移出iCloud", { _ = try await $0.store.moveToLocalDocumentsRoot(paths: ["iCloud:甲.md"]) }),
+            ("导入", { d in
+                let source = d.env.root.appending(path: "外来.md")
+                try Data("外来".utf8).write(to: source)
+                _ = try await d.store.importItems(from: [source], into: .iCloudDocumentsRoot)
+            }),
+            ("永久删除", { _ = try await $0.store.trashOrDelete(paths: ["iCloud:甲.md"], permanently: true) }),
+            ("新建“斟酌笔记”", { d in
+                try await d.store.ensureICloudDefaultWorkspaceSeeded(at: d.env.docsA, generation: d.store.iCloudImportFence.generation)
+            }),
+        ]
+    }
+
+    /// 逐个写入点：正等着云端文件夹的协调时账号标识变了（通知还没到），轮到时不写。
+    func testEveryCloudWriteStopsWhenTheAccountChangesWhileWaiting() async throws {
+        for (name, run) in cloudOperations {
+            let d = try await auditDevice()
+            let folder = d.env.docsA.appending(path: "夹", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("乙".utf8).write(to: folder.appending(path: "乙.md"))
+            await d.store.rescanAllWorkspacesAsync()
+            func snapshot() -> [String] { (FileManager.default.subpaths(atPath: d.env.docsA.path) ?? []).sorted() }
+            func local() -> [String] { (FileManager.default.subpaths(atPath: d.env.localDocs.path) ?? []).sorted() }
+            let before = snapshot(), localBefore = local()
+            let lock = try await holdCopyDirectory(d.env.docsA)
+            let task = Task { try await run(d) }
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertEqual(snapshot(), before, "\(name)：用例要真的卡在协调上")
+            d.token.value = Data("account-B".utf8)
+            lock.signal()
+            let result = await task.result
+            XCTAssertThrowsError(try result.get(), name)
+            XCTAssertEqual(snapshot(), before, name)
+            XCTAssertEqual(local(), localBefore, name)
+        }
+    }
+
+    /// 选用冲突版本，已经在等着写原件时换了号：轮到时不写，旧账号的版本不进新账号的同名文件。
+    func testConflictChoiceStopsWhenTheAccountChangesWhileWaiting() async throws {
+        for announces in [false, true] {
+            let d = try await auditDevice()
+            let s = try await open("iCloud:甲.md", in: d.win)
+            s.applyExternalBatchReplacement("甲账号私稿")
+            s.hasExternalConflict = true
+            let chosen = d.env.root.appending(path: "所选.md")
+            try Data("甲账号选中的版本\n".utf8).write(to: chosen)
+            let asked = Box(false)
+            let gate = AuditPresenter(url: s.originalURL, writing: true) {
+                asked.value = true
+                d.token.value = Data("account-B".utf8)
+                if announces { NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil) }
+            }
+            NSFileCoordinator.addFilePresenter(gate)
+            defer { NSFileCoordinator.removeFilePresenter(gate) }
+            await s.resolveConflict(choosingVersionAt: chosen) { try Data(contentsOf: chosen).write(to: $0, options: .atomic) }
+            XCTAssertTrue(asked.value, "用例要真的在等写原件时换号")
+            XCTAssertEqual(try String(contentsOf: d.env.docsA.appending(path: "甲.md"), encoding: .utf8), "原文\n", "通知\(announces)")
+            XCTAssertEqual(s.currentText, "甲账号私稿")
+        }
+    }
+
+    /// 选用冲突版本，正等着写冲突副本时换了号：旧账号的字不留在新账号的文件夹里。
+    func testConflictCopyStopsWhenTheAccountChangesWhileWaiting() async throws {
+        let d = try await auditDevice()
+        let s = try await open("iCloud:甲.md", in: d.win)
+        s.applyExternalBatchReplacement("甲账号私稿")
+        s.hasExternalConflict = true
+        let chosen = d.env.root.appending(path: "所选.md")
+        try Data("甲账号选中的版本\n".utf8).write(to: chosen)
+        // 读原件时排上一次占着整个文件夹的写入：原件读完轮到它，写副本的只能等着，这时换号
+        let held = Box(false), docsA = d.env.docsA, token = d.token
+        let gate = ReadGate(url: s.originalURL) {
+            Thread.detachNewThread {
+                NSFileCoordinator().coordinate(writingItemAt: docsA, options: .forMoving, error: nil) { _ in
+                    held.value = true
+                    Thread.sleep(forTimeInterval: 0.15)
+                    token.value = Data("account-B".utf8)
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        NSFileCoordinator.addFilePresenter(gate)
+        defer { NSFileCoordinator.removeFilePresenter(gate) }
+        await s.resolveConflict(choosingVersionAt: chosen) { try Data(contentsOf: chosen).write(to: $0, options: .atomic) }
+        XCTAssertTrue(held.value, "用例要真的卡在写副本上")
+        let names = try FileManager.default.contentsOfDirectory(atPath: docsA.path)
+        XCTAssertEqual(names, ["甲.md"], "旧账号的字留在了新账号的文件夹里")
+        XCTAssertEqual(try String(contentsOf: docsA.appending(path: "甲.md"), encoding: .utf8), "原文\n")
+        XCTAssertEqual(s.currentText, "甲账号私稿")
+    }
+}
+
+/// 第一次有人要读原件时做一件事再让开。
+private final class ReadGate: NSObject, NSFilePresenter, @unchecked Sendable {
+    let presentedItemURL: URL?
+    let presentedItemOperationQueue = OperationQueue()
+    private let lock = NSLock()
+    private var action: (@Sendable () -> Void)?
+
+    init(url: URL, action: @escaping @Sendable () -> Void) {
+        presentedItemURL = url
+        self.action = action
+        super.init()
+    }
+
+    func relinquishPresentedItem(toReader reader: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+        let first = lock.withLock { () -> (@Sendable () -> Void)? in defer { action = nil }; return action }
+        first?()
+        reader(nil)
+    }
+}

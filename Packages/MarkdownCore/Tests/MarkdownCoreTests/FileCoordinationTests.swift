@@ -247,6 +247,21 @@ final class FileCoordinationTests: XCTestCase {
         for wait in blocked { await wait.value }
     }
 
+    /// 只有同步写法的调用（`offPool`）占住的比协作线程还多，别的后台任务照常执行。
+    /// 写成同步用例，测试自己不占协作线程：异步用例会跟着一起停住，等占着的到了时限放开，又全都通过。
+    func testBlockingCallsLeaveTheCooperativePoolFree() {
+        let gate = Gate()
+        for _ in 0..<(ProcessInfo.processInfo.activeProcessorCount * 2) {
+            // 协作线程的上限按优先级分开算，占的和试的要同一档，不然占满了也看不出来
+            Task.detached(priority: .userInitiated) { await FileCoordination.offPool { gate.wait() } }
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+        let free = expectation(description: "别的后台任务照常执行")
+        Task.detached(priority: .userInitiated) { free.fulfill() }
+        wait(for: [free], timeout: 2)
+        gate.open()
+    }
+
     // MARK: - 随机序列
 
     /// 取消、登记、系统回复、操作执行随机交错。每组收尾都让系统回复一次，检查：
@@ -297,7 +312,8 @@ final class FileCoordinationTests: XCTestCase {
             case .failure:
                 XCTAssertEqual(executions, 0, run.failure("协调失败却执行了"))
             }
-            if testRun?.hasSucceeded == false { return }
+            // 还在跑的时候`hasSucceeded`总是false，要看失败数
+            if (testRun?.totalFailureCount ?? 0) > 0 { return }
         }
     }
 

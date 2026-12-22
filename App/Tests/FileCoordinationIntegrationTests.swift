@@ -322,3 +322,207 @@ private nonisolated final class MovePresenter: NSObject, NSFilePresenter, @unche
         }
     }
 }
+
+// MARK: - 等协调的时候条件变了：每个入口轮到以后都再核对一次
+
+extension FileCoordinationIntegrationTests {
+    private enum ImportChange: String, CaseIterable {
+        case targetAccount = "目标那边换了号", sourceAccount = "来源那边换了号"
+        case targetFolder = "目标文件夹换成了另一个", inbox = "收件箱里换成了下一份"
+    }
+
+    /// 导入正等着目标文件夹：四种条件各变一次，轮到时都不写；条件对了照常导入。
+    func testImportRechecksItsConditionsAfterWaiting() async throws {
+        let (_, root) = try makeStore()
+        for change in ImportChange.allCases {
+            let area = root.appending(path: "导入/\(change.rawValue)/目标", directoryHint: .isDirectory)
+            let outside = root.appending(path: "导入/\(change.rawValue)/来源", directoryHint: .isDirectory)
+            for folder in [area, outside] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+            let source = outside.appending(path: "外来.md")
+            try Data("外来的\n".utf8).write(to: source)
+            let fence = ICloudImportFence()
+            func permit(_ folder: URL) throws -> ICloudImportPermit {
+                ICloudImportPermit(
+                    account: nil, fence: fence, generation: fence.generation, root: folder,
+                    rootIdentity: try XCTUnwrap(ImportDiskIdentity(at: folder))
+                )
+            }
+            func run() async throws -> Task<ImportedDiskItem, any Error> {
+                let sourceCloud = change == .sourceAccount ? try permit(outside) : nil
+                let target = ImportDestinationSnapshot(
+                    destination: .folder("夹"), folder: area, folderIdentity: ImportDiskIdentity(at: area),
+                    cloud: change == .targetAccount ? try permit(area) : nil, excludedNames: []
+                )
+                let inbox = change == .inbox ? try await WorkspaceStore.readInboxDelivery(at: source, key: "外来") : nil
+                return Task {
+                    try await WorkspaceStore.coordinatedImportCopy(
+                        from: source, sourceCloud: sourceCloud, named: "外来.md", isDirectory: false, into: target, inbox: inbox
+                    )
+                }
+            }
+            let lock = try await holdCopyDirectory(area)
+            let task = try await run()
+            try await Task.sleep(for: .milliseconds(80))
+            switch change {
+            case .targetAccount, .sourceAccount: fence.advance()
+            case .targetFolder:
+                try FileManager.default.moveItem(at: area, to: area.deletingLastPathComponent().appending(path: "原来的目标"))
+                try FileManager.default.createDirectory(at: area, withIntermediateDirectories: false)
+            case .inbox: try Data("下一份\n".utf8).write(to: source, options: .atomic)
+            }
+            lock.signal()
+            let result = await task.result
+            XCTAssertThrowsError(try result.get(), change.rawValue) { XCTAssertTrue($0 is FileImportIssue, "\(change.rawValue)：\($0)") }
+            XCTAssertEqual(contents(of: area), [:], change.rawValue)
+
+            let item = try await run().value
+            XCTAssertEqual(item.url.lastPathComponent, "外来.md", "\(change.rawValue)：条件对了照常导入")
+        }
+    }
+
+    /// 确认了永久删除，正等着协调时另一台设备存了新的一版（或者换了号）：轮到时不删；对着新的一版再确认一次才删。
+    func testPermanentDeleteRechecksTheFileAfterWaiting() async throws {
+        let (_, root) = try makeStore()
+        for isAccountChange in [false, true] {
+            let area = try makeArea(in: root, "删除\(isAccountChange)")
+            let url = area.appending(path: "稿.md")
+            let fence = ICloudImportFence()
+            func target() throws -> DeleteTarget {
+                let cloud = isAccountChange ? ICloudImportPermit(
+                    account: nil, fence: fence, generation: fence.generation, root: area,
+                    rootIdentity: try XCTUnwrap(ImportDiskIdentity(at: area))
+                ) : nil
+                return DeleteTarget(url: url, identity: try XCTUnwrap(ImportDiskIdentity(at: url)), cloud: cloud, savedByOriginal: nil)
+            }
+            let confirmed = try target()
+            let lock = try await holdCopyDirectory(area)
+            let task = Task { try await WorkspaceStore.deletePermanently(url, target: confirmed) }
+            try await Task.sleep(for: .milliseconds(80))
+            if isAccountChange {
+                fence.advance()
+            } else {
+                try Data("另一台设备刚存的\n".utf8).write(to: url, options: .atomic)
+            }
+            let before = contents(of: area)
+            lock.signal()
+            let result = await task.result
+            XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is FileOperationBlocked, "\($0)") }
+            XCTAssertEqual(contents(of: area), before, isAccountChange ? "换了号还删" : "删掉了没确认过的那一版")
+
+            try await WorkspaceStore.deletePermanently(url, target: try target())
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        }
+    }
+
+    /// 等着新建时，同名的先到了：云端还没下载的占位符（`.新.md.icloud`），或者只差大小写的。轮到时按重名报，不再建一份。
+    func testCreateNoticesANameThatArrivedWhileWaiting() async throws {
+        let (_, root) = try makeStore()
+        for arrived in [".新.md.icloud", "新.MD"] {
+            let area = try makeArea(in: root, "重名\(arrived)")
+            let lock = try await holdCopyDirectory(area)
+            let task = Task { try await WorkspaceStore.coordinatedCreateFile(Data("我的".utf8), to: area.appending(path: "新.md")) }
+            try await Task.sleep(for: .milliseconds(80))
+            try Data("先到的".utf8).write(to: area.appending(path: arrived))
+            let before = contents(of: area)
+            lock.signal()
+            let result = await task.result
+            XCTAssertThrowsError(try result.get(), arrived) { XCTAssertEqual(($0 as? CocoaError)?.code, .fileWriteFileExists, arrived) }
+            XCTAssertEqual(contents(of: area), before, arrived)
+        }
+    }
+
+    /// 打开前清收件箱，正等着协调时换了号：副本不算数，收件箱里那一份留着。
+    func testInboxCleanupRechecksTheAccountAfterWaiting() async throws {
+        let (_, root) = try makeStore()
+        let area = try makeArea(in: root, "清收件箱"), inboxFolder = try makeArea(in: root, "收件箱")
+        let source = inboxFolder.appending(path: "稿.md")
+        let fence = ICloudImportFence()
+        let permit = ICloudImportPermit(
+            account: nil, fence: fence, generation: fence.generation, root: area, rootIdentity: try XCTUnwrap(ImportDiskIdentity(at: area))
+        )
+        let target = ImportDestinationSnapshot(
+            destination: .folder("夹"), folder: area, folderIdentity: ImportDiskIdentity(at: area), cloud: permit, excludedNames: []
+        )
+        let delivery = try await WorkspaceStore.readInboxDelivery(at: source, key: "稿")
+        let item = try await WorkspaceStore.coordinatedImportCopy(
+            from: source, sourceCloud: nil, named: "交付.md", isDirectory: false, into: target, inbox: delivery
+        )
+        let lock = try await holdCopyDirectory(inboxFolder)
+        let task = Task { await WorkspaceStore.verifyInboxCopy(item, from: delivery, in: target) }
+        try await Task.sleep(for: .milliseconds(80))
+        fence.advance()
+        lock.signal()
+        let isVerified = await task.value
+        XCTAssertFalse(isVerified)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "换了号就不能清掉收件箱里那一份")
+    }
+
+    /// 会话读盘要等正在写它的人写完，不能读到写了一半的。
+    func testSessionReadWaitsForTheWriter() async throws {
+        let (_, root) = try makeStore()
+        let area = try makeArea(in: root, "会话读盘")
+        let url = area.appending(path: "稿.md")
+        let lock = try await holdCopyDirectory(area)
+        try Data("写了一".utf8).write(to: url)
+        let read = Task { try await CoordinatedSessionFiles().read(at: url, version: false).data }
+        try await Task.sleep(for: .milliseconds(80))
+        try Data("写了一半，又写完了\n".utf8).write(to: url)
+        lock.signal()
+        let data = try await read.value
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), "写了一半，又写完了\n")
+    }
+
+    /// 等着的时候文件换了地方（另一台设备改了名）：读到的还是它，不报找不到。
+    func testReadFollowsAMoveThatHappenedWhileWaiting() async throws {
+        let (_, root) = try makeStore()
+        let area = try makeArea(in: root, "跟着换地方")
+        let url = area.appending(path: "稿.md"), moved = area.appending(path: "改了名.md")
+        let isHeld = Flag(false), release = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            let coordinator = NSFileCoordinator()
+            coordinator.coordinate(writingItemAt: url, options: .forMoving, writingItemAt: moved, options: .forReplacing, error: nil) { from, to in
+                isHeld.value = true
+                _ = release.wait(timeout: .now() + 5)
+                coordinator.item(at: from, willMoveTo: to)
+                try? FileManager.default.moveItem(at: from, to: to)
+                coordinator.item(at: from, didMoveTo: to)
+            }
+        }
+        for _ in 0..<200 where !isHeld.value { try await Task.sleep(for: .milliseconds(10)) }
+        let read = Task { try await WorkspaceStore.loadData(from: url) }
+        try await Task.sleep(for: .milliseconds(80))
+        release.signal()
+        let data = try await read.value
+        XCTAssertEqual(data, Data("原文\n".utf8))
+    }
+
+    /// 系统的`trashItem`自己会协调。外面又包了协调就互相等：拿一个照样协调的替身试，要能在时限内做完。
+    func testTrashIsNotWrappedInAnotherCoordination() async throws {
+        let (_, root) = try makeStore()
+        let documents = root.appending(path: "Documents2", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        let suite = "mdmde.trash.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let isStuck = Flag(false)
+        let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: documents, trashItem: { url in
+            // 和系统一样，在自己的队列上协调；等不到就算死锁
+            let done = DispatchSemaphore(value: 0)
+            let coordinator = NSFileCoordinator()
+            nonisolated(unsafe) let shared = coordinator
+            DispatchQueue.global().async {
+                shared.coordinate(writingItemAt: url, options: .forDeleting, error: nil) { try? FileManager.default.removeItem(at: $0) }
+                done.signal()
+            }
+            if done.wait(timeout: .now() + 2) == .timedOut {
+                isStuck.value = true
+                coordinator.cancel()
+                throw CocoaError(.userCancelled)
+            }
+        })
+        let path = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "要删的")
+        let result = try await store.trashOrDelete(paths: [path])
+        XCTAssertFalse(isStuck.value, "外面又包了一层协调，和系统自己的互相等")
+        XCTAssertEqual(result.deletedPaths, [path])
+    }
+}

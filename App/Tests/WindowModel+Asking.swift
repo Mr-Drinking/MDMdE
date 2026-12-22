@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+import Foundation
+import MarkdownCore
+@testable import MDMdE
+
+/// 用例按种类看窗口里在问什么。放进去和 App 里一样经 `ask` 排队；设成 nil 当作点了「好」或者「取消」。
+extension WindowModel {
+    private func first<Value>(_ pick: (WindowDialog) -> Value?) -> Value? {
+        dialogs.all.lazy.compactMap(pick).first
+    }
+
+    private func replace(_ isSameKind: (WindowDialog) -> Bool, with dialog: WindowDialog?) {
+        if let old = dialogs.all.first(where: isSameKind) { cancelDialog(old.id) }
+        if let dialog { ask(dialog) }
+    }
+
+    var pendingErrorAlert: PendingErrorAlert? {
+        get { first { if case .error(let alert) = $0 { alert } else { nil } } }
+        set { replace({ if case .error = $0 { true } else { false } }, with: newValue.map(WindowDialog.error)) }
+    }
+
+    var createItemRequest: CreateItemRequest? {
+        get { first { if case .create(let request) = $0 { request } else { nil } } }
+        set { replace({ if case .create = $0 { true } else { false } }, with: newValue.map(WindowDialog.create)) }
+    }
+
+    var renameRequest: RenameRequest? {
+        get { first { if case .rename(let request) = $0 { request } else { nil } } }
+        set { replace({ if case .rename = $0 { true } else { false } }, with: newValue.map(WindowDialog.rename)) }
+    }
+
+    var pendingMoveConflict: PendingMoveConflict? {
+        get { first { if case .moveConflict(let request) = $0 { request } else { nil } } }
+        set { replace({ if case .moveConflict = $0 { true } else { false } }, with: newValue.map(WindowDialog.moveConflict)) }
+    }
+
+    /// 删文件、文件夹的，不含删整个根文件夹。
+    var pendingDeleteRequest: PendingDeleteRequest? {
+        get { first { if case .delete(let request) = $0, !request.isRootFolder { request } else { nil } } }
+        set {
+            replace({ if case .delete(let request) = $0 { !request.isRootFolder } else { false } }, with: newValue.map(WindowDialog.delete))
+        }
+    }
+
+    var folderDeleteRequest: PendingDeleteRequest? {
+        first { if case .delete(let request) = $0, request.isRootFolder { request } else { nil } }
+    }
+
+    var pendingRemoveWorkspace: RemoveWorkspaceRequest? {
+        first { if case .removeWorkspace(let request) = $0 { request } else { nil } }
+    }
+
+    var pendingExternalURL: URL? {
+        first { if case .externalURL(let url, _) = $0 { url } else { nil } }
+    }
+
+    var pendingMissingLocalLink: PendingMissingLink? {
+        get { first { if case .missingLink(let request) = $0 { request } else { nil } } }
+        set { replace({ if case .missingLink = $0 { true } else { false } }, with: newValue.map(WindowDialog.missingLink)) }
+    }
+
+    var pendingConflictReload: PendingDocumentAction? {
+        get { first { if case .conflictReload(let request) = $0 { request } else { nil } } }
+        set { replace({ if case .conflictReload = $0 { true } else { false } }, with: newValue.map(WindowDialog.conflictReload)) }
+    }
+
+    var pendingUTF8Convert: PendingDocumentAction? {
+        get { first { if case .utf8Convert(let request) = $0 { request } else { nil } } }
+        set { replace({ if case .utf8Convert = $0 { true } else { false } }, with: newValue.map(WindowDialog.utf8Convert)) }
+    }
+
+    var fileImporterRequest: FileImporterRequest? {
+        first { if case .fileImporter(let request, _) = $0 { request } else { nil } }
+    }
+
+    var quickLookURL: URL? {
+        first { if case .quickLook(let request) = $0 { request.url } else { nil } }
+    }
+
+    /// 不经确认框，直接从列表里移除。
+    func removeWorkspace(named name: String) {
+        removeWorkspace(store.workspace(named: name)?.id, named: name)
+    }
+
+    /// 队列里第一个答完、收起。
+    func dismissFirstDialog() {
+        if let id = dialogs.all.first?.id { cancelDialog(id) }
+    }
+}

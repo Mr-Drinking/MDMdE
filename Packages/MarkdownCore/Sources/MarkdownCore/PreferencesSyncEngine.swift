@@ -117,7 +117,7 @@ public final class PreferencesSyncEngine {
     }
 
     /// 要给用户看的提示。App 排进待显示队列，窗口真的显示过再调 `noticeWasShown`（决定第六节第 19 条）。
-    public enum Notice: Equatable, Sendable {
+    public enum Notice: Hashable, Sendable {
         /// 同步的收藏超过上限，超出的只留本机。
         case favoriteLimit
         /// KVS 空间满了（系统报了超额，或写入读回不对）。

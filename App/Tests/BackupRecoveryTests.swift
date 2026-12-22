@@ -149,13 +149,15 @@ final class BackupRecoveryTests: XCTestCase {
         try Data([0]).write(to: damaged)
         let app = env.launch()
         try await wait { !app.scanningBackups }
+        XCTAssertEqual(app.currentNotice?.notice.title, "无法读取备份", "还没有窗口，先留着")
         let first = WindowModel(shared: app)
-        XCTAssertEqual(first.pendingErrorAlert?.title, "无法读取备份")
+        XCTAssertNil(first.pendingErrorAlert, "后台出的错不弹框")
         app.unregisterWindow(first.windowID)
         let second = WindowModel(shared: app)
-        XCTAssertEqual(second.pendingErrorAlert?.title, "无法读取备份")
-        second.pendingErrorAlert = nil
+        XCTAssertEqual(app.currentNotice?.notice.title, "无法读取备份", "窗口关了不跟着丢")
+        app.dismissNotice(try XCTUnwrap(app.currentNotice?.id))
         _ = await app.sessions.backups?.list()
+        XCTAssertNil(app.currentNotice)
         XCTAssertNil(second.pendingErrorAlert)
         XCTAssertEqual(try Data(contentsOf: damaged), Data([0]))
     }
@@ -166,22 +168,23 @@ final class BackupRecoveryTests: XCTestCase {
         try FileManager.default.createDirectory(at: env.folder, withIntermediateDirectories: true)
         let damaged = env.folder.appending(path: UUID().uuidString + ".json")
         try Data([0]).write(to: damaged)
-        func launchAndScan() async throws -> (SharedAppStore, WindowModel) {
+        func launchAndScan() async throws -> SharedAppStore {
             let app = env.launch()
             try await wait { !app.scanningBackups }
-            return (app, WindowModel(shared: app))
+            return app
         }
-        let (_, first) = try await launchAndScan()
-        XCTAssertEqual(first.pendingErrorAlert?.title, "无法读取备份")
-        // 没点掉就结束，下次照样提示
-        let (_, again) = try await launchAndScan()
-        XCTAssertEqual(again.pendingErrorAlert?.title, "无法读取备份")
-        again.pendingErrorAlert = nil
-        let (_, quiet) = try await launchAndScan()
-        XCTAssertNil(quiet.pendingErrorAlert)
+        let first = try await launchAndScan()
+        XCTAssertEqual(first.currentNotice?.notice.title, "无法读取备份")
+        // 露出来过，没关掉就结束，下次照样提示
+        first.noticeWasSeen(try XCTUnwrap(first.currentNotice?.id))
+        let again = try await launchAndScan()
+        XCTAssertEqual(again.currentNotice?.notice.title, "无法读取备份")
+        again.dismissNotice(try XCTUnwrap(again.currentNotice?.id))
+        let quiet = try await launchAndScan()
+        XCTAssertNil(quiet.currentNotice)
         try Data([1]).write(to: env.folder.appending(path: UUID().uuidString + ".json"))
-        let (_, fresh) = try await launchAndScan()
-        XCTAssertEqual(fresh.pendingErrorAlert?.title, "无法读取备份")
+        let fresh = try await launchAndScan()
+        XCTAssertEqual(fresh.currentNotice?.notice.title, "无法读取备份")
         XCTAssertEqual(try Data(contentsOf: damaged), Data([0]))
     }
 

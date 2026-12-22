@@ -595,7 +595,7 @@ final class WindowModelTests: XCTestCase {
         win.requestImportDocument()
         let request = try XCTUnwrap(win.fileImporterRequest)
         XCTAssertFalse(request.allowsMultipleSelection)
-        win.handleFileImporterResult(.success([original]), request: request)
+        win.handlePicked([original], for: request)
         let path = "iCloud:斟酌笔记/稿.md"
         try await waitUntil { win.currentDocument != nil || win.pendingErrorAlert != nil }
         XCTAssertEqual(win.currentDocument, path)
@@ -694,7 +694,7 @@ final class WindowModelTests: XCTestCase {
         // 快速查看开着的时候不再弹设置
         app.win.presentSettings()
         XCTAssertNil(app.win.activeSheet)
-        app.win.quickLookURL = nil
+        app.win.dismissFirstDialog()
         app.win.presentSettings()
         XCTAssertEqual(app.win.activeSheet, .settings)
     }
@@ -839,7 +839,8 @@ final class WindowModelTests: XCTestCase {
 
     // MARK: - 文稿会话交给窗口的回调
 
-    /// 窗口取文稿会话的时候把自己的三个回调交给会话：会话里出的提示、点的链接、保存失败交到这个窗口上，两个窗口开着同一篇时各归各的。
+    /// 窗口取文稿会话的时候把自己的回调交给会话：会话里出的提示、点的链接交到这个窗口上，两个窗口开着同一篇时各归各的。
+    /// 存不进是后台出的错，哪个窗口都不弹框，进 App 级的横幅。
     /// 原件已在别处被删、文件列表里没有了的会话也一样，这时才来取的窗口也交得上。
     func testDocumentSessionHandsLinksToastsAndSaveErrorsToItsWindow() async throws {
         let app = launch(try makeEnvironment(), primary: false)
@@ -867,15 +868,20 @@ final class WindowModelTests: XCTestCase {
         XCTAssertFalse(missing.openInNewTab, "设置里默认开新标签页，这里按链接自己说的")
         XCTAssertNil(winB.pendingMissingLocalLink)
 
-        // 保存失败交给最近取过编辑器的窗口
+        // 保存失败不弹框，几个窗口都看得到横幅
         _ = session.editorController(for: winB.windowID, preferences: EditorPreferences())
         session.document.onSaveRefused?()
-        XCTAssertEqual(winB.pendingErrorAlert?.title, "保存失败")
-        XCTAssertEqual(winB.pendingErrorAlert?.message, try XCTUnwrap(session.lastSaveError))
-        XCTAssertNil(winA.pendingErrorAlert)
+        let failure = try XCTUnwrap(app.shared.currentNotice)
+        XCTAssertEqual(failure.subject, .saveFailed(session.id))
+        XCTAssertEqual(failure.notice.title, "保存失败")
+        XCTAssertEqual(failure.notice.message, try XCTUnwrap(session.lastSaveError))
+        XCTAssertEqual(failure.notice.document, doc)
+        XCTAssertTrue(winA.dialogs.all.allSatisfy { $0.id == missing.id })
+        XCTAssertTrue(winB.dialogs.all.isEmpty)
 
         // 原件在别处被删、文件列表里没有了：第三个窗口这时才来取，取到的还是这个会话，回调也交给了它
         session.markDeletedRemotely()
+        XCTAssertNil(app.shared.currentNotice, "页面上已经有「原文件不可用」的横幅，不再说存不进")
         try FileManager.default.removeItem(at: XCTUnwrap(app.store.url(for: doc)))
         await app.store.rescanAllWorkspacesAsync()
         XCTAssertNil(app.store.url(for: doc))

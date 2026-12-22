@@ -375,7 +375,7 @@ final class FavoriteKeepingTests: XCTestCase {
         try await waitUntil { device.shared.favorites.contains("iCloud:笔记/甲.md") }
         XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud:笔记/甲.md"])
 
-        let error = await device.window.disableICloudDrive()
+        let error = await device.window.shared.disableICloudDrive()
         XCTAssertNil(error)
         XCTAssertEqual(device.store.iCloudState, .disabledByUser)
         XCTAssertEqual(device.shared.favorites, ["本地/草稿.md"])
@@ -555,7 +555,7 @@ final class FavoriteKeepingTests: XCTestCase {
             try await reconnect(device, container, to: nil)
             XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud:笔记/甲.md"])
 
-            let error = await device.window.disableICloudDrive()
+            let error = await device.window.shared.disableICloudDrive()
             XCTAssertNil(error)
             XCTAssertEqual(device.store.iCloudState, .disabledByUser)
             XCTAssertEqual(device.shared.favorites, ["本地/草稿.md"])

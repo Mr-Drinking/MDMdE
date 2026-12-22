@@ -154,6 +154,8 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   挂载、卸载外部文件夹只动目标那一行，能用的行访问不能停下又重新开始；列表、索引、名字同一刻换（ADR-007「文件索引与外部文件夹的挂载」）。
 - 关页和注销窗口只释放引用。有改动的会话只有保存成功、同版本另存成功或用户明确放弃才能离池。备份成功也要保留原会话。
   有删除、同名替换或新建云端默认文件夹的提问时，按钮捕获当次请求，操作前复核目标身份或连接代次。
+- 提示框、文件选择器、快速查看一律经`WindowModel.ask`排队，由`DialogPresenter`在自己的窗口里弹，不用SwiftUI的`.alert`、`.confirmationDialog`、`.fileImporter`、`.quickLookPreview`；
+  后台出的错不弹框，经`SharedAppStore.report`进横幅（ADR-007「弹窗和横幅」）。
 - iCloud异常（未登录、系统关云盘、换号、账号标识读不出、容器不可用）走`MarkdownCore.ICloudFreezeMachine`与`SessionPool.freezeICloudSessions`同步整块冻结：
   在第一次`await`之前永久锁死旧`UIDocument`、解绑路径、保留所有iCloud页只读、撤下「斟酌笔记」询问并改由`WorkspaceStore.frozenICloudTree`灰显文件树；恢复后不自动解冻，等用户点「重新载入」统一换用全新`UIDocument`按「本地备份与恢复」核对（ADR-007「iCloud整块冻结与恢复」）。
   换号只看读到的账号，通知只是提醒去核对，不配对、不等待。冻结代次和`iCloudImportFence`要等通知到了才推进，身份可能先变：iCloud里每个写入点在写之前另外核对实时身份（`ICloudAccountCheck`），

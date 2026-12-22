@@ -20,7 +20,8 @@ private nonisolated final class DocumentWriteState: Sendable {
         var permanentlyLocked = false
         var cloudWriteGuard: (@Sendable () -> Bool)?
         var movedIdentity: ImportDiskIdentity?
-        var lastReplacement: (before: ImportDiskIdentity, after: ImportDiskIdentity)?
+        /// 这篇自己存盘，每次把哪一份换成了哪一份。弹窗开着的时候可能存了好几次。
+        var ownReplacements: [(before: ImportDiskIdentity, after: ImportDiskIdentity)] = []
         var eventSequence: UInt64 = 0
         var confirmedEvent: UInt64 = 0
         var completed: (sequence: UInt64, destination: URL?)?
@@ -108,8 +109,13 @@ private nonisolated final class DocumentWriteState: Sendable {
 
     var lastWrittenModificationDate: Date? { state.withLock { $0.writtenModificationDate } }
 
-    func didReplace(_ before: ImportDiskIdentity, with after: ImportDiskIdentity) -> Bool {
-        state.withLock { $0.lastReplacement?.before == before && $0.lastReplacement?.after == after }
+    /// 从 `before` 起，是不是只经过这篇自己一次接一次的存盘，就到了 `after`。`isSame`：两份怎样才算同一个。
+    func didReplace(
+        _ before: ImportDiskIdentity, with after: ImportDiskIdentity, isSame: (ImportDiskIdentity, ImportDiskIdentity) -> Bool
+    ) -> Bool {
+        state.withLock { state in
+            isSame(state.ownReplacements.reduce(before) { isSame($0, $1.before) ? $1.after : $0 }, after)
+        }
     }
 
     func recordWrite(
@@ -119,11 +125,7 @@ private nonisolated final class DocumentWriteState: Sendable {
         state.withLock {
             $0.saved = (snapshot, nil)
             $0.writtenModificationDate = modificationDate
-            if let before, let after {
-                $0.lastReplacement = (before, after)
-            } else {
-                $0.lastReplacement = nil
-            }
+            if let before, let after { $0.ownReplacements = $0.ownReplacements.suffix(255) + [(before, after)] }
         }
     }
 }
@@ -286,8 +288,8 @@ final class MarkdownDocument: UIDocument {
 
     var movedIdentity: ImportDiskIdentity? { writeState.movedIdentity }
 
-    var savedReplacement: @Sendable (ImportDiskIdentity, ImportDiskIdentity) -> Bool {
-        { [writeState] before, after in writeState.didReplace(before, with: after) }
+    var savedReplacement: DeleteTarget.SavedReplacement {
+        { [writeState] before, after, isSame in writeState.didReplace(before, with: after, isSame: isSame) }
     }
 
     nonisolated var latestPresentedEvent: UInt64 { writeState.latestEvent }

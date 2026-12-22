@@ -82,7 +82,10 @@ final class SharedAppStore {
         case largeDifference
     }
 
-    private(set) var preferencesSyncPrompt: PreferencesSyncPrompt?
+    private(set) var preferencesSyncPrompt: PreferencesSyncPrompt? {
+        didSet { if oldValue != preferencesSyncPrompt { preferencesSyncQuestionID = UUID() } }
+    }
+    @ObservationIgnored private var preferencesSyncQuestionID = UUID()
     /// 刚打开同步开关、正在确认云端已有的设置与收藏（设置页在开关旁边转圈）。
     private(set) var isConfirmingPreferencesSync = false
 
@@ -96,10 +99,25 @@ final class SharedAppStore {
         case cancel
     }
 
-    /// 正在问「斟酌笔记」怎么办（`ICloudDefaultFolderChoice`）。照偏好同步提示框的弹法：设置面板开着时弹在面板上，
-    /// 否则弹在主界面的弹窗槽上。只由三个按钮回答（`answerICloudDefaultFolderQuestion`）；没回答就退出 App，下次不再问。
+    /// 正在问「斟酌笔记」怎么办（`ICloudDefaultFolderChoice`）。只由三个按钮回答（`answerICloudDefaultFolderQuestion`）；
+    /// 没回答就退出 App，下次不再问。
     private(set) var defaultFolderQuestionID: UUID?
     var isAskingAboutICloudDefaultFolder: Bool { defaultFolderQuestionID != nil }
+
+    /// 正在等用户回答的App级提问。每个窗口的弹窗队列里各排一份（`WindowModel.watchDialogs`），回答了、作废了就都撤下。
+    var openQuestions: [SharedQuestion] {
+        var questions: [SharedQuestion] = []
+        if let prompt = preferencesSyncPrompt {
+            questions.append(SharedQuestion(id: preferencesSyncQuestionID, subject: .preferencesSync(prompt)))
+        }
+        if let id = defaultFolderQuestionID {
+            questions.append(SharedQuestion(id: id, subject: .iCloudDefaultFolder))
+        }
+        return questions
+    }
+
+    /// 后台出的错，排着队用横幅显示。只在 SharedAppStore+Notices.swift 里改。
+    var notices = NoticeBoard<WindowNotice.Subject, WindowNotice>()
 
     private func invalidateDefaultFolderQuestion() {
         if defaultFolderQuestionID != nil {
@@ -158,9 +176,6 @@ final class SharedAppStore {
             else { defaults.removeObject(forKey: Self.localSyncDataUnreadableKey) }
         }
     }
-
-    /// 等窗口显示的同步提示（决定第六节第 19 条）：有窗口显示了才告诉同步对象「已提示」。
-    @ObservationIgnored private var pendingSyncNotices: [(text: String, notice: CloudPreferencesSync.Notice?)] = []
 
     var recent: [String] = [] {
         didSet { defaults.set(recent, forKey: Self.recentKey) }
@@ -254,8 +269,6 @@ final class SharedAppStore {
     @ObservationIgnored private var windows: [UUID: WeakWindow] = [:]
     @ObservationIgnored var backupGeneration = UUID()
     var waitingBackups: [SessionBackup] = []
-    @ObservationIgnored var backupNotices: [PendingErrorAlert] = []
-    @ObservationIgnored var unreadableBackupNoticeID: UUID?
     var scanningBackups = false
     @ObservationIgnored private var draftsWaitingForWindow: Set<SessionID> = []
     /// 启动时还没扫到的外部文件夹，扫到了再看里面的最近项目、标签页还在不在（`dropMissingAfterFirstScan`）。
@@ -513,13 +526,7 @@ final class SharedAppStore {
             engine.onInitialSyncTimedOut = { [weak self] in
                 self?.preferencesSyncPrompt = .timedOut
             }
-            engine.onNotice = { [weak self] notice in
-                let text = switch notice {
-                case .favoriteLimit: "iCloud个人收藏最多同步800条，超出的只保存在这台设备上。"
-                case .quotaExceeded: "iCloud设置与收藏同步空间已满，请精简个人收藏后重试。"
-                }
-                self?.enqueueSyncNotice(text, notice: notice)
-            }
+            engine.onNotice = { [weak self] notice in self?.report(notice) }
         }
         preferencesSync?.onPhaseChanged = { [weak self] in
             self?.preferencesSyncPhaseDidChange()
@@ -539,11 +546,7 @@ final class SharedAppStore {
         if preferencesSync?.hasPendingAccountChangedNotice == true {
             preferencesSyncPrompt = .accountChanged
         }
-        if wasUnreadable {
-            enqueueSyncNotice(isLocalSyncDataUnreadable
-                ? "个人收藏或设置无法读取，原有数据已另外保存。"
-                : "个人收藏或设置无法读取，已按iCloud里的内容恢复。原有数据已另外保存。", notice: nil)
-        }
+        if wasUnreadable { reportUnreadablePreferences(restoredFromCloud: !isLocalSyncDataUnreadable) }
 
         iCloudSync?.onColdStartAccountSwitch = { [weak self] _, _ in
             guard let self else { return }
@@ -1239,24 +1242,6 @@ final class SharedAppStore {
         if syncsPreferencesWithICloud {
             preferencesSync?.pullFromCloud()
         }
-        deliverPendingSyncNotices()
-    }
-
-    /// 同步提示排进队列；有窗口就马上显示，没有就等第一个窗口（决定第六节第 19 条）。同样的提示不重复排。
-    private func enqueueSyncNotice(_ text: String, notice: CloudPreferencesSync.Notice?) {
-        if !pendingSyncNotices.contains(where: { $0.text == text }) {
-            pendingSyncNotices.append((text, notice))
-        }
-        deliverPendingSyncNotices()
-    }
-
-    /// 交给前台窗口显示；显示了才告诉同步对象「已提示」。几条一起到时合成一条显示。
-    private func deliverPendingSyncNotices() {
-        guard !pendingSyncNotices.isEmpty, let win = activeWindowForIncomingURL() else { return }
-        let notices = pendingSyncNotices
-        pendingSyncNotices.removeAll()
-        win.showToast(notices.map(\.text).joined(separator: "\n"))
-        for case let notice? in notices.map(\.notice) { preferencesSync?.noticeWasShown(notice) }
     }
 
     func handleSceneDidEnterBackground(leavingScene: UIWindowScene?) {
@@ -1292,11 +1277,11 @@ final class SharedAppStore {
     func registerWindow(_ win: WindowModel) {
         windows = windows.filter { $0.value.value != nil }
         windows[win.windowID] = WeakWindow(value: win)
-        deliverPendingSyncNotices()
     }
 
     func unregisterWindow(_ id: UUID) {
         let closingWindow = windows[id]?.value
+        closingWindow?.retire()
         let wasPrimary = closingWindow?.isPrimaryTabPersistence == true
         let leaving = closingWindow.map { win in
             Set(win.tabs.compactMap { win.existingSession(for: $0)?.id })
@@ -1313,7 +1298,6 @@ final class SharedAppStore {
             draftsWaitingForWindow.insert(id)
         }
         if let win = backupWindow { restoreUncopiedDrafts(in: win) }
-        deliverBackupNotice()
         pruneAllUnusedSessions()
     }
 

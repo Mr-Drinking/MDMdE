@@ -23,7 +23,7 @@ final class FileActivityTests: XCTestCase {
             Case(name: "地址栏里新建", kind: .create, row: "甲夹", start: { $0.createDocumentAtFullPath("甲夹/里面/新.md") }) { $0.has("甲夹/里面/新.md") },
             Case(name: "导入", kind: .importing, row: "甲夹", start: { window in
                 guard let target = try? window.store.importDestinationSnapshot(.folder("甲夹")) else { return XCTFail("定不下目标") }
-                window.handleFileImporterResult(.success([window.store.documentsDirectoryURL.appending(path: "../外来.md")]), request: .importFiles(into: target))
+                window.handlePicked([window.store.documentsDirectoryURL.appending(path: "../外来.md")], for: .importFiles(into: target))
             }) { $0.has("甲夹/外来.md") },
             Case(name: "粘贴", kind: .paste, row: "甲夹", start: {
                 $0.setFileClipboard(.copy, path: "乙夹/乙稿.md")
@@ -97,7 +97,7 @@ final class FileActivityTests: XCTestCase {
         }
         let release = try await hold(sources[1])
         let target = try env.store.importDestinationSnapshot(.folder("甲夹"))
-        env.window.handleFileImporterResult(.success(sources), request: .importFiles(into: target))
+        env.window.handlePicked(sources, for: .importFiles(into: target))
         try await waitUntil { env.has("甲夹/一.md") && env.window.fileActivities(on: "甲夹").first?.canCancel == true }
         env.window.shared.fileActivities.cancel(try XCTUnwrap(env.window.fileActivities(on: "甲夹").first))
         try await waitUntil { env.store.isFile("甲夹/一.md") }

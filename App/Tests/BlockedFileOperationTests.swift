@@ -524,7 +524,7 @@ final class BlockedFileOperationTests: XCTestCase {
         try await waitUntil { win.pendingUnsavedClose != nil }
         XCTAssertEqual(win.pendingUnsavedClose?.path, switchedDoc)
         XCTAssertEqual(win.pendingUnsavedClose?.reason, .deletedRemotely)
-        win.pendingUnsavedClose = nil
+        win.cancelUnsavedClose()
         try await waitUntil { !win.isSavingBeforeClose }
         XCTAssertTrue(win.tabs.contains { $0.id == switchedTab })
         XCTAssertFalse(switched.isClosed)

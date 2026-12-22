@@ -194,6 +194,32 @@ extension SessionBackupTests {
         XCTAssertNil(d.disk.drafts[doc.id])
     }
 
+    /// 写不进的提示：几份一起写不进只说一次；最后一份也写进去了、不用再备份了，才算好；好了以后又写不进，再说一次。
+    func testWriteFailureIsOverOnceEveryDraftIsSafe() async throws {
+        let disk = MemoryBackups(), backups = SessionBackups(storage: disk)
+        var alerts: [SessionBackups.Issue] = [], recovered: [SessionBackups.Issue] = []
+        backups.onIssue = { alerts.append($0) }
+        backups.onRecovery = { recovered.append($0) }
+        let other = SessionBackup(id: UUID(), revision: 1, text: "乙", logicalPath: "乙.md", origin: .init(url: url, fileID: "2"),
+                                  fingerprint: Data(), legacyEncoding: nil, detached: false, tabIDs: [])
+        disk.failure = .noSpace
+        _ = await backups.write(sample(5)).value
+        _ = await backups.write(other).value
+        XCTAssertEqual(alerts, [.writeFailed])
+        disk.failure = nil
+        _ = await backups.write(sample(4)).value
+        await backups.remove(other.id, through: 1).value
+        XCTAssertEqual(recovered, [], "最新那一版还没写进去")
+        _ = await backups.write(sample(6)).value
+        XCTAssertEqual(recovered, [.writeFailed])
+        disk.failure = .noSpace
+        _ = await backups.write(sample(7)).value
+        XCTAssertEqual(alerts, [.writeFailed, .writeFailed])
+        // 文稿存进了原件，这份备份不需要了
+        await backups.remove(id, through: 7).value
+        XCTAssertEqual(recovered, [.writeFailed, .writeFailed])
+    }
+
     func testConflict() async throws {
         let d = Device()
         let doc = try await d.open(url)

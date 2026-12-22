@@ -1570,7 +1570,11 @@ extension ExternalDocumentMoveTests {
         let originalTab = win.selectedID
         try FileManager.default.moveItem(at: oldURL, to: target)
         original.document.presentedItemDidMove(to: target)
-        try Data("同名的新文件。\n".utf8).write(to: oldURL)
+        // 新来的这一篇不是UTF-8，转码的确认才问得着
+        let gb18030 = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
+        )
+        try XCTUnwrap("同名的新文件。\n".data(using: gb18030)).write(to: oldURL)
         await store.rescanAllWorkspacesAsync()
         XCTAssertFalse(shared.sessions.existingSession(for: source) === original)
         XCTAssertTrue(win.documentSession(for: source, tabID: originalTab) === original)
@@ -1579,6 +1583,7 @@ extension ExternalDocumentMoveTests {
         let fresh = try await loadedSession(source, in: win)
         XCTAssertNotEqual(fresh.id, original.id)
         XCTAssertEqual(fresh.currentText, "同名的新文件。\n")
+        XCTAssertTrue(fresh.requiresUTF8Conversion)
         win.pendingUTF8Convert = PendingDocumentAction(path: source, sessionID: fresh.id, revision: fresh.mutationRevision)
         try await waitUntil { original.isDetached }
         try await settle()

@@ -902,7 +902,7 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertEqual(win.pendingUnsavedClose?.reason, .conflict(hasLocalChanges: false))
         XCTAssertEqual(win.currentDocument, conflictPath)
         XCTAssertFalse(session.isClosed)
-        win.pendingUnsavedClose = nil
+        win.cancelUnsavedClose()
         try await waitUntil { !win.isSavingBeforeClose }
 
         // 关标签页：同样拦下，标签页和会话都还在
@@ -999,7 +999,7 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertEqual(session.currentText, "未保存的内容。")
         XCTAssertFalse(FileManager.default.fileExists(atPath: urlA.path), "不能把改动写回旧路径，把移走的文稿重新写活")
         XCTAssertEqual(try String(contentsOf: movedURL, encoding: .utf8), originalA)
-        win.pendingUnsavedClose = nil
+        win.cancelUnsavedClose()
         try await waitUntil { !win.isSavingBeforeClose }
 
         // 文件操作要关掉这篇时同样挡住，不替用户放弃
@@ -1314,7 +1314,7 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertNotEqual(initial.mutationRevision, current.mutationRevision)
         XCTAssertEqual(draft.currentText, "补救框出现后的输入")
         XCTAssertFalse(draft.isClosed)
-        win.cancelUnsavedClose(matching: initial.id)
+        win.cancelDialog(initial.id)
         win.resolveUnsavedClose(initial, keepCopy: false)
         XCTAssertEqual(win.pendingUnsavedClose?.id, current.id, "旧弹窗的回调不能回答或收掉新弹窗")
         win.cancelUnsavedClose()

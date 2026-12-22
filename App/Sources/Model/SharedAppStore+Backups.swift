@@ -52,18 +52,14 @@ extension SharedAppStore {
     func configureBackups(in folder: URL) {
         guard let backups = sessions.backups else { return }
         backups.acknowledgedUnreadable = Set(defaults.stringArray(forKey: Self.acknowledgedUnreadableKey) ?? [])
-        backups.onIssue = { [weak self] issue in
-            guard let self else { return }
-            let notice = Self.backupNotice(issue)
-            if issue == .unreadable { unreadableBackupNoticeID = notice.id }
-            enqueueBackupNotice(notice)
-        }
+        backups.onIssue = { [weak self] in self?.report($0) }
+        backups.onRecovery = { [weak self] in self?.backupRecovered(from: $0) }
         do {
             _ = try FileManager.default.attributesOfItem(atPath: folder.path)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             return
         } catch {
-            enqueueBackupNotice(Self.backupNotice(.unreadable))
+            report(.unreadable)
             return
         }
         scanningBackups = true
@@ -109,7 +105,7 @@ extension SharedAppStore {
                 for: path, restoring: draft, fileURL: url, preferences: editorPreferences,
                 onOpenLink: { [weak win] in win?.openMarkdownLink($0, fromDocument: $1, inNewTab: $2) },
                 onShowToast: { [weak win] in win?.showToast($0) },
-                onSaveError: { [weak win] in win?.showError(title: "保存失败", message: $0.message) },
+                onSaveError: { [weak self] in self?.report($0) },
                 assetFolderSetting: { [store] in store.assetFolderSetting(forDocument: $0) },
                 imagePasteFormat: { [weak self] in self?.imagePasteFormat ?? .original },
                 onFilesChanged: { [store] in store.requestRescan() }
@@ -118,40 +114,11 @@ extension SharedAppStore {
         }
     }
 
-    static func backupNotice(_ issue: SessionBackups.Issue) -> PendingErrorAlert {
-        switch issue {
-        case .writeFailed:
-            PendingErrorAlert(title: "无法备份更改", message: "请检查本机可用空间。退出斟酌前，请保存文稿或另存副本。")
-        case .unreadable:
-            PendingErrorAlert(title: "无法读取备份", message: "部分未保存的更改无法恢复。原备份已保留在本机。")
-        case .removalFailed:
-            PendingErrorAlert(title: "无法移除备份", message: "下次打开斟酌时，可能会再次显示这份备份。")
-        }
-    }
-
-    /// 窗口真正处理了提示才出队，未显示就注销时仍可交给别的窗口。
-    func enqueueBackupNotice(_ notice: PendingErrorAlert) {
-        backupNotices.append(notice)
-        deliverBackupNotice()
-    }
-
-    func deliverBackupNotice() {
-        guard let notice = backupNotices.first,
-              !registeredWindows.contains(where: { $0.pendingErrorAlert?.id == notice.id }),
-              let win = registeredWindows.first(where: { $0.acceptsBackups && $0.windowScene?.activationState == .foregroundActive }) ?? backupWindow,
-              win.pendingErrorAlert == nil else { return }
-        win.pendingErrorAlert = notice
-    }
-
-    func didDismissAlert(_ alert: PendingErrorAlert) {
-        if alert.id == unreadableBackupNoticeID, let backups = sessions.backups {
-            // 用户看过了：这几份以后不再提示，除非内容变了或又多了认不出的。
-            unreadableBackupNoticeID = nil
-            backups.acknowledgedUnreadable.formUnion(backups.unreadable)
-            defaults.set(backups.acknowledgedUnreadable.sorted(), forKey: Self.acknowledgedUnreadableKey)
-        }
-        if alert.id == backupNotices.first?.id { backupNotices.removeFirst() }
-        if !backupNotices.isEmpty { Task { [weak self] in self?.deliverBackupNotice() } }
+    /// 用户看过了：这几份以后不再提示，除非内容变了或又多了认不出的。
+    func acknowledgeUnreadableBackups() {
+        guard let backups = sessions.backups else { return }
+        backups.acknowledgedUnreadable.formUnion(backups.unreadable)
+        defaults.set(backups.acknowledgedUnreadable.sorted(), forKey: Self.acknowledgedUnreadableKey)
     }
 }
 

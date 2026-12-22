@@ -63,7 +63,7 @@ final class WindowPendingRequestTests: XCTestCase {
             reason: .saveFailed, retry: { retried = true }
         )
         await first.sessions.discardAndRemove(id: session.id, revision: session.mutationRevision)
-        first.pendingUnsavedClose = stale
+        first.ask(.unsavedClose(stale))
         first.resolveUnsavedClose(stale, keepCopy: true)
         try await waitUntil { first.pendingErrorAlert != nil }
         XCTAssertEqual(first.pendingErrorAlert?.title, "无法另存")
@@ -74,9 +74,9 @@ final class WindowPendingRequestTests: XCTestCase {
 
         // 放弃改动不需要会话还在：照常接着做原来的事
         first.pendingErrorAlert = nil
-        first.pendingUnsavedClose = PendingUnsavedClose(
+        first.ask(.unsavedClose(PendingUnsavedClose(
             path: stale.path, sessionID: stale.sessionID, mutationRevision: 0, tabIDs: [tabID], retry: stale.retry
-        )
+        )))
         first.resolveUnsavedClose(try XCTUnwrap(first.pendingUnsavedClose), keepCopy: false)
         try await waitUntil { retried }
         XCTAssertNil(first.pendingErrorAlert)
@@ -136,18 +136,27 @@ final class WindowPendingRequestTests: XCTestCase {
         _ = store.consumeExternalNameChanges().renamed
         XCTAssertNotEqual(ws1.name, ws2.name)
 
-        first.pendingRemoveWorkspace = ws1.name
+        first.requestRemoveWorkspace(named: ws1.name)
+        let stale = try XCTUnwrap(first.pendingRemoveWorkspace)
         second.removeWorkspace(named: ws1.name)
         try await waitUntil { store.isFile("\(ws1.name)/b.md") }
         XCTAssertNil(store.workspace(named: ws2.name), "剩下的那个文件夹顶上来，用了被移除的那个的名字")
 
         XCTAssertNil(first.pendingRemoveWorkspace, "它问的那个文件夹已经移除了，确认框要收起")
-        // 确认框还在的话（旧实现），点「移除」
-        if let staleName = first.pendingRemoveWorkspace {
-            first.removeWorkspace(named: staleName)
-            try await Task.sleep(for: .milliseconds(400))
-        }
+        // 点「移除」和收起撞在一起，后到的不算；就算先到，按ID也移除不到另一个文件夹
+        first.confirmRemoveWorkspace(stale)
+        first.ask(.removeWorkspace(stale))
+        first.confirmRemoveWorkspace(stale)
+        try await waitUntil { first.pendingErrorAlert != nil }
+        XCTAssertEqual(first.pendingErrorAlert?.title, "无法移除工作区")
         XCTAssertTrue(store.isFile("\(ws1.name)/b.md"), "另一个文件夹不能被这个确认框移除")
+
+        // 问着的时候换了名字：标题里写的是旧名字，也收起
+        first.requestRemoveWorkspace(named: ws1.name)
+        XCTAssertEqual(first.pendingRemoveWorkspace?.workspaceID, ws2.id)
+        second.mountFolder(url: dir1, replacingWorkspaceID: nil)
+        try await waitUntil { store.workspaces.filter(\.isExternalBookmark).count == 2 }
+        XCTAssertNotNil(first.pendingRemoveWorkspace, "列表里多了别的文件夹，问的这个没变")
     }
 
     func testReauthorizingAnEarlierWorkspaceShiftsDuplicateNamesInOneBatch() async throws {
@@ -197,14 +206,27 @@ final class WindowPendingRequestTests: XCTestCase {
         let movedInside = "\(new)/文稿.md"
         let unrelated = "\(folder)/别的.md"
         let sibling = "\(folder)/旧的.md"   // 只是名字以「旧」开头，不在「旧」里面
+        _ = try await app.store.createFolder(in: folder, named: "旧")
+        _ = try await app.store.createDocument(in: old, named: "文稿")
+        _ = try await app.store.createDocument(in: folder, named: "旧的")
+        // 两篇都有冲突没处理，离不开
+        win.openFile(inside)
+        let insideSession = try await loadedSession(inside, in: win)
+        app.second.openFile(sibling)
+        let siblingSession = try await loadedSession(sibling, in: app.second)
+        insideSession.hasExternalConflict = true
+        siblingSession.hasExternalConflict = true
 
-        // 问的是一个现有项目的确认框，和补救框：收起
-        func raiseClosingRequests(about path: String) {
-            win.pendingUnsavedClose = PendingUnsavedClose(path: path, sessionID: UUID(), mutationRevision: 0, tabIDs: [], retry: {})
-            win.renameRequest = RenameRequest(path: path, isFolder: false)
+        // 问的是一个现有项目的确认框，和补救框：收起。删根文件夹和删文件同一种只留一个，放在另一个窗口里问
+        func raiseClosingRequests(about session: DocumentSession, at path: String) {
+            win.cancelUnsavedClose()
+            win.sessionIDByTab[win.selectedID] = session.id
+            win.ask(.unsavedClose(PendingUnsavedClose(
+                path: path, sessionID: session.id, mutationRevision: 0, tabIDs: [win.selectedID], retry: {}
+            )))
+            win.requestRename(path)
             win.requestDelete([unrelated, path])
-            win.pendingDeleteAppFolder = path
-            win.pendingRemoveWorkspace = path
+            app.second.requestDeleteRootFolder(path)
             win.pendingMoveConflict = PendingMoveConflict(
                 conflict: MoveConflict(sourcePath: unrelated, destinationFolder: folder, existingPath: unrelated),
                 remainingPaths: [path]
@@ -214,20 +236,20 @@ final class WindowPendingRequestTests: XCTestCase {
             XCTAssertEqual(win.pendingUnsavedClose != nil, open, "补救框：\(note)", line: line)
             XCTAssertEqual(win.renameRequest != nil, open, "改名：\(note)", line: line)
             XCTAssertEqual(win.pendingDeleteRequest != nil, open, "删除：\(note)", line: line)
-            XCTAssertEqual(win.pendingDeleteAppFolder != nil, open, "删除根文件夹：\(note)", line: line)
-            XCTAssertEqual(win.pendingRemoveWorkspace != nil, open, "移除外部文件夹：\(note)", line: line)
+            XCTAssertEqual(app.second.folderDeleteRequest != nil, open, "删除根文件夹：\(note)", line: line)
             XCTAssertEqual(win.pendingMoveConflict != nil, open, "同名冲突：\(note)", line: line)
         }
 
-        raiseClosingRequests(about: inside)
+        raiseClosingRequests(about: insideSession, at: inside)
+        assertClosingRequests(open: true, "刚问")
         shared.publishInternalRewrites([old: new])
         assertClosingRequests(open: false, "所在的文件夹改了名")
 
-        raiseClosingRequests(about: inside)
+        raiseClosingRequests(about: insideSession, at: inside)
         shared.publishInternalDelete(old)
         assertClosingRequests(open: false, "所在的文件夹删了")
 
-        raiseClosingRequests(about: sibling)
+        raiseClosingRequests(about: siblingSession, at: sibling)
         shared.publishInternalRewrites([old: new])
         shared.publishInternalDelete(old)
         assertClosingRequests(open: true, "改的、删的是别的项目")
@@ -250,17 +272,22 @@ final class WindowPendingRequestTests: XCTestCase {
         win.pendingMoveConflict?.replacementIdentities = [inside: identity, sibling: identity]
         shared.publishInternalDelete(inside)
         XCTAssertEqual(win.pendingMoveConflict?.replacementIdentities, [sibling: identity])
-        win.pendingMoveConflict = nil
-        win.pendingUnsavedClose = nil
-        win.renameRequest = nil
-        win.pendingDeleteRequest = nil
-        win.pendingDeleteAppFolder = nil
-        win.pendingRemoveWorkspace = nil
+        while !win.dialogs.all.isEmpty { win.dismissFirstDialog() }
+        while !app.second.dialogs.all.isEmpty { app.second.dismissFirstDialog() }
 
         // 标题里不带名字、换个路径照样成立的：改名时跟着改，删除时收起
+        let legacy = "\(old)/旧编码.md"
+        try XCTUnwrap("中文内容，转码前只读。\n".data(using: Self.gb18030))
+            .write(to: XCTUnwrap(app.store.url(for: old)).appending(path: "旧编码.md"))
+        await app.store.rescanAllWorkspacesAsync()
+        app.second.openFile(legacy)
+        let legacySession = try await loadedSession(legacy, in: app.second)
+        XCTAssertTrue(legacySession.requiresUTF8Conversion)
         func raiseFollowingRequests() {
-            win.pendingConflictReload = PendingDocumentAction(path: inside, sessionID: UUID(), revision: 0)
-            win.pendingUTF8Convert = PendingDocumentAction(path: inside, sessionID: UUID(), revision: 0)
+            for (session, isConversion) in [(insideSession, false), (legacySession, true)] {
+                let request = PendingDocumentAction(path: session.logicalPath, sessionID: session.id, revision: session.mutationRevision)
+                win.ask(isConversion ? .utf8Convert(request) : .conflictReload(request))
+            }
             win.activeSheet = .outline(inside)
             win.pendingActiveSheet = .stats(inside)
             win.setFileClipboard(.cut, path: inside)
@@ -269,7 +296,7 @@ final class WindowPendingRequestTests: XCTestCase {
         raiseFollowingRequests()
         shared.publishInternalRewrites([old: new])
         XCTAssertEqual(win.pendingConflictReload?.path, movedInside)
-        XCTAssertEqual(win.pendingUTF8Convert?.path, movedInside)
+        XCTAssertEqual(win.pendingUTF8Convert?.path, "\(new)/旧编码.md")
         XCTAssertEqual(win.activeSheet, .outline(movedInside))
         XCTAssertEqual(win.pendingActiveSheet, .stats(movedInside))
         XCTAssertEqual(win.fileClipboard, FileClipboardItem(operation: .cut, path: movedInside))
@@ -307,7 +334,8 @@ final class WindowPendingRequestTests: XCTestCase {
         let sub = try await store.createFolder(in: folder, named: "子文件夹")
         _ = try await store.createDocument(in: sub, named: "文稿")
         let subURL = try XCTUnwrap(store.url(for: sub))
-        let create = CreateItemRequest(kind: .file, destination: .folder(sub), defaultName: "未命名.md")
+        win.requestCreateDocument(in: sub)
+        let create = try XCTUnwrap(win.createItemRequest)
 
         app.second.pendingDeleteRequest = app.second.makeDeleteRequest([sub], permanently: true)
         app.second.confirmDelete(try XCTUnwrap(app.second.pendingDeleteRequest))
@@ -337,8 +365,8 @@ final class WindowPendingRequestTests: XCTestCase {
         try await waitUntil { win.pendingUnsavedClose != nil }
         try await waitUntil { !win.isSavingBeforeClose }
         session.hasExternalConflict = false
-        win.renameRequest = RenameRequest(path: cloudDoc, isFolder: false)
-        win.pendingDeleteAppFolder = WorkspaceStore.iCloudDefaultWorkspacePath
+        win.requestRename(cloudDoc)
+        win.requestDeleteRootFolder(WorkspaceStore.iCloudDefaultWorkspacePath)
 
         let error = await shared.disableICloudDrive()
         XCTAssertNil(error)
@@ -346,10 +374,10 @@ final class WindowPendingRequestTests: XCTestCase {
         XCTAssertEqual(win.currentPage, .startPage)
         XCTAssertNil(win.pendingUnsavedClose, "云端文稿的会话已经存好关掉，补救框要收起")
         XCTAssertNil(win.renameRequest)
-        XCTAssertNil(win.pendingDeleteAppFolder)
+        XCTAssertNil(win.folderDeleteRequest)
 
         // 本机项目的请求不受影响
-        win.renameRequest = RenameRequest(path: localDoc, isFolder: false)
+        win.requestRename(localDoc)
         win.requestDelete([localDoc])
         win.cleanupICloudContainerPaths()
         XCTAssertEqual(win.renameRequest?.path, localDoc)
@@ -359,6 +387,9 @@ final class WindowPendingRequestTests: XCTestCase {
     // MARK: - 工具
 
     private let folder = WorkspaceStore.defaultWorkspaceName
+    private static let gb18030 = String.Encoding(
+        rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
+    )
 
     private struct App {
         let store: WorkspaceStore

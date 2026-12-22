@@ -209,9 +209,13 @@ final class R1AuditTests: XCTestCase {
         let s = d.launch()
         XCTAssertEqual(d.cloud.kv.favoritePaths.count, 800)
         XCTAssertEqual(s.favorites.count, 801)
-        let w = WindowModel(shared: s, isPrimaryWindow: false)
         s.handleAppDidBecomeActive()
-        XCTAssertTrue(w.toastMessage?.contains("800") == true)
+        XCTAssertTrue(s.currentNotice?.notice.message.contains("800") == true)
+        // 没在窗口里露出来就结束了，不算提示过；露出来过，下次不再说
+        let again = d.launch()
+        XCTAssertTrue(again.currentNotice?.notice.message.contains("800") == true)
+        again.noticeWasSeen(try XCTUnwrap(again.currentNotice?.id))
+        XCTAssertNil(d.launch().currentNotice)
     }
 }
 

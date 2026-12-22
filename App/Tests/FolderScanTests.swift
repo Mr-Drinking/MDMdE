@@ -366,7 +366,7 @@ final class FolderScanTests: XCTestCase {
                 window.toastMessage = nil
             }
             try await answer({ window.confirmCreateItem(creating, inputName: "新建的") }, until: "Device:资料/新建的.md")
-            try await answer({ window.handleFileImporterResult(.success([source]), request: importing) }, until: "Device:资料/外来.md")
+            try await answer({ window.handlePicked([source], for: importing) }, until: "Device:资料/外来.md")
             try await answer({ window.confirmMissingLink(missing) }, until: "Device:资料/链接的.md")
             let inTwo = Set(try FileManager.default.contentsOfDirectory(atPath: two.path))
             if isAboutTheRemovedOne {

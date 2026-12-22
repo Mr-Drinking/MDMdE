@@ -325,7 +325,7 @@ private struct RootWorkspaceRow: View {
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if workspace.isExternalBookmark {
                     ConfirmedDeleteSwipeButton("移除", systemImage: "minus.circle") {
-                        model.pendingRemoveWorkspace = path
+                        model.requestRemoveWorkspace(named: path)
                     }
                 }
             }
@@ -372,11 +372,11 @@ private struct RootWorkspaceRow: View {
                     if !isDimmed {
                         if workspace.isExternalBookmark {
                             ConfirmedDeleteSwipeButton("移除", systemImage: "minus.circle") {
-                                model.pendingRemoveWorkspace = path
+                                model.requestRemoveWorkspace(named: path)
                             }
                         } else if workspace.isManagedRootFolder {
                             ConfirmedDeleteSwipeButton("删除", systemImage: "trash") {
-                                model.pendingDeleteAppFolder = path
+                                model.requestDeleteRootFolder(path)
                             }
                         }
                     }
@@ -573,7 +573,7 @@ private struct TreeRowsView: View {
                         model.requestDelete([path])
                     }
                     Button("重新命名", systemImage: "pencil") {
-                        model.renameRequest = RenameRequest(path: path, isFolder: true)
+                        model.requestRename(path)
                     }
                     .tint(.orange)
                 }
@@ -649,7 +649,7 @@ private struct FileTreeFileRow: View {
                     model.requestDelete([path])
                 }
                 Button("重新命名", systemImage: "pencil") {
-                    model.renameRequest = RenameRequest(path: path, isFolder: false)
+                    model.requestRename(path)
                 }
                 .tint(.orange)
             }
@@ -802,17 +802,17 @@ private struct FolderContextMenuItems: View {
             Section {
                 if canRename {
                     Button("重新命名", systemImage: "pencil") {
-                        model.renameRequest = RenameRequest(path: path, isFolder: true)
+                        model.requestRename(path)
                     }
                 }
                 if let workspace {
                     if workspace.isExternalBookmark {
                         Button("从列表中移除", systemImage: "minus.circle", role: .destructive) {
-                            model.pendingRemoveWorkspace = path
+                            model.requestRemoveWorkspace(named: path)
                         }
                     } else if workspace.isManagedRootFolder {
                         Button("删除", systemImage: "trash", role: .destructive) {
-                            model.pendingDeleteAppFolder = path
+                            model.requestDeleteRootFolder(path)
                         }
                     }
                 } else {
@@ -923,7 +923,7 @@ private struct FileContextMenuItems: View {
 
             Section {
                 Button("重新命名", systemImage: "pencil") {
-                    model.renameRequest = RenameRequest(path: path, isFolder: false)
+                    model.requestRename(path)
                 }
                 Button("删除", systemImage: "trash", role: .destructive) {
                     model.requestDelete([path])

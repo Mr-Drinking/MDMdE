@@ -251,8 +251,12 @@ public actor BackupDirectory: SessionBackupStorage {
 @MainActor
 public final class SessionBackups {
     public enum Issue: Hashable { case unreadable, writeFailed, removalFailed }
+    /// 同一种问题报过就不再报，好了（`onRecovery`）以后又出才再报一次。
     public var onIssue: ((Issue) -> Void)?
+    public var onRecovery: ((Issue) -> Void)?
     private var reported: Set<Issue> = []
+    /// 写不进的那几份，记着是第几版。这一版以后的写进去了、不用再备份了才算好：一份大的写不进时，别的小的可能照样写得进。
+    private var failing: [UUID: Int] = [:]
     private let storage: any SessionBackupStorage
     private var tail: Task<Void, Never>?
 
@@ -260,6 +264,12 @@ public final class SessionBackups {
 
     private func report(_ issue: Issue) {
         if reported.insert(issue).inserted { onIssue?(issue) }
+    }
+
+    private func didSettle(_ id: UUID, through revision: Int) {
+        guard let failed = failing[id], failed <= revision else { return }
+        failing[id] = nil
+        if failing.isEmpty, reported.remove(.writeFailed) != nil { onRecovery?(.writeFailed) }
     }
 
     /// 已经在窗口里提示过的认不出的记录（由App跨启动保存）。全在里面就不再提示。
@@ -286,8 +296,10 @@ public final class SessionBackups {
             await tail?.value
             do {
                 try await storage.write(backup)
+                didSettle(backup.id, through: backup.revision)
                 return true
             } catch {
+                failing[backup.id] = backup.revision
                 if reporting { report(.writeFailed) }
                 return false
             }
@@ -300,8 +312,10 @@ public final class SessionBackups {
     func remove(_ id: UUID, through revision: Int) -> Task<Void, Never> {
         let task = Task { [tail] in
             await tail?.value
-            do { try await storage.remove(id, through: revision) }
-            catch { report(.removalFailed) }
+            do {
+                try await storage.remove(id, through: revision)
+                didSettle(id, through: revision)
+            } catch { report(.removalFailed) }
         }
         tail = task
         return task

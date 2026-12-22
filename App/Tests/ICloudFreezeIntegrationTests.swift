@@ -35,13 +35,13 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
         let request = try XCTUnwrap(d.win.fileImporterRequest)
         XCTAssertTrue(request.targetsICloud)
         try await auditFreeze(d)
-        d.win.handleFileImporterResult(.success([local]), request: request)
+        d.win.handlePicked([local], for: request)
         try await waitUntil { d.win.currentDocument == path || d.win.pendingErrorAlert != nil }
         XCTAssertNil(d.win.pendingErrorAlert)
         XCTAssertEqual(d.win.currentDocument, path)
     }
 
-    /// 身份已变、通知未到：指向现有文稿的链接照常打开；要新建的链接不弹询问，弹出过的旧按钮也不建稿。
+    /// 身份已变、通知未到：指向现有文稿的链接照常打开；要新建的链接不弹询问，还问着的点了也不建稿。
     func testLinksDuringIdentityDriftOpenExistingButRefuseCreating() async throws {
         let d = try await auditDevice()
         try Data("[甲](甲.md) [新](新.md)".utf8).write(to: d.env.docsA.appending(path: "索引.md"))
@@ -51,7 +51,6 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
         d.win.openMarkdownLink("新.md", fromDocument: index)
         let stale = try XCTUnwrap(d.win.pendingMissingLocalLink)
         XCTAssertNotNil(stale.cloudPermit)
-        d.win.pendingMissingLocalLink = nil
 
         d.token.value = Data("account-B".utf8)
         d.win.openMarkdownLink("甲.md", fromDocument: index)
@@ -59,10 +58,11 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
 
         d.win.toastMessage = nil
         d.win.openMarkdownLink("另.md", fromDocument: index)
-        XCTAssertNil(d.win.pendingMissingLocalLink)
         XCTAssertEqual(d.win.toastMessage, "iCloud不可用，无法打开链接。")
+        XCTAssertEqual(d.win.dialogs.all.map(\.id), [stale.id])
 
         d.win.confirmMissingLink(stale)
+        XCTAssertTrue(d.win.dialogs.all.isEmpty)
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertFalse(FileManager.default.fileExists(atPath: d.env.docsA.appending(path: "新.md").path))
     }
@@ -978,7 +978,7 @@ extension ICloudFreezeIntegrationTests {
         // 另一窗口先完成了全局重载，旧窗口的文件选择器这时才结束。
         await second.shared.reloadFrozenICloudSessions()
         XCTAssertFalse(d.shared.isICloudFrozen)
-        d.win.handleFileImporterResult(.success([src]), request: request)
+        d.win.handlePicked([src], for: request)
         try await Task.sleep(for: .milliseconds(500))
         let dst = d.env.docsB.appending(path: src.lastPathComponent)
         XCTAssertFalse(FileManager.default.fileExists(atPath: dst.path), "旧请求写进了账号乙，内容为\((try? String(contentsOf: dst, encoding: .utf8)) ?? "")")
@@ -1109,7 +1109,7 @@ extension ICloudFreezeIntegrationTests {
         try Data("不交给账号乙".utf8).write(to: src)
         try await secondSwitchToB(d)
         XCTAssertFalse(second.shared.isICloudFrozen)
-        d.win.handleFileImporterResult(.success([src]), request: request)
+        d.win.handlePicked([src], for: request)
         let dst = d.env.docsB.appending(path: src.lastPathComponent)
         try await Task.sleep(for: .milliseconds(600))
         XCTAssertFalse(FileManager.default.fileExists(atPath: dst.path), "甲的单文件选择器回调写入乙：\((try? String(contentsOf: dst, encoding: .utf8)) ?? "")")
@@ -1125,7 +1125,7 @@ extension ICloudFreezeIntegrationTests {
         // 模拟换号后容器路径和根目录标识均未变、通知还在路上，真实标识已变化。
         d.token.value = Data("account-B".utf8)
         XCTAssertNil(d.sync.connectedAccount)
-        d.win.handleFileImporterResult(.success([src]), request: request)
+        d.win.handlePicked([src], for: request)
         try await Task.sleep(for: .milliseconds(600))
         XCTAssertFalse(FileManager.default.fileExists(atPath: dst.path), "已能采到身份变化，仍写出了\((try? String(contentsOf: dst, encoding: .utf8)) ?? "")")
     }

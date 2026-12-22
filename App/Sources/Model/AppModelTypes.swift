@@ -138,10 +138,18 @@ struct TabKind {
 
 typealias TextHit = TextSearch.Hit
 
-struct RenameRequest: Identifiable, Equatable {
+struct RenameRequest: Identifiable {
     let id = UUID()
     let path: String
-    let isFolder: Bool
+    /// 问的是磁盘上的哪一个。读不出标识的（有的提供器不给）为 nil，只认路径。
+    var target: DeleteTarget?
+}
+
+/// 从列表中移除外部文件夹。认ID，不认名字：前面的同名文件夹移除以后，后面的会顶上来用它的名字。
+struct RemoveWorkspaceRequest: Identifiable {
+    let id = UUID()
+    let workspaceID: UUID
+    let name: String
 }
 
 struct MoveRequest: Identifiable, Equatable {
@@ -179,6 +187,8 @@ struct PendingDeleteRequest: Identifiable, Equatable {
     let paths: [String]
     let isPermanentFallback: Bool
     let targets: [String: DeleteTarget]
+    /// 删的是一整个根文件夹，问法不一样。
+    var isRootFolder = false
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 
@@ -281,8 +291,11 @@ struct PendingErrorAlert: Identifiable, Equatable {
     /// （`WindowModel.openBlockingDocument`，修复重构计划 3E-6 第 2 件）。它在别处被改名时跟着改（`rewriteWindowReferences`）。
     var blockingDocument: String? = nil
     var blockingSessionID: SessionID? = nil
-    /// 保存失败回调可能先于发起拷贝、共享的任务返回。只有同一会话的这条提示可以补成操作失败提示。
-    var isSaveFailure = false
+
+    /// 和这一条说的是同一件事。
+    func repeats(_ other: PendingErrorAlert) -> Bool {
+        title == other.title && message == other.message && blockingSessionID == other.blockingSessionID
+    }
 }
 
 extension PendingErrorAlert {
@@ -297,6 +310,29 @@ extension PendingErrorAlert {
             blockingSessionID: blocker?.sessionID
         )
     }
+}
+
+/// 用系统快速查看打开的非文本文件（SVG、图片、PDF等）。看的时候拿着访问权。
+struct QuickLookRequest: Identifiable {
+    let id = UUID()
+    let url: URL
+    private let access: SecurityScopedFileAccess
+
+    init(url: URL) {
+        self.url = url
+        access = SecurityScopedFileAccess(url)
+    }
+}
+
+/// App级的提问：不属于哪个窗口，每个窗口各排一份，在哪个窗口回答都算，别的窗口随即撤下。
+/// 每次提问一个编号：换了账号、换了容器以后，旧弹窗的回答不能落到新的提问上。
+struct SharedQuestion: Identifiable, Equatable {
+    enum Subject: Equatable {
+        case preferencesSync(SharedAppStore.PreferencesSyncPrompt)
+        case iCloudDefaultFolder
+    }
+    let id: UUID
+    let subject: Subject
 }
 
 /// 系统文件选择器的用途。打开是原地读写原件，导入是拷进 App（作者定，2026-12-12）。

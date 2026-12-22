@@ -285,19 +285,32 @@ nonisolated struct ImportDiskIdentity: Equatable, Codable, Sendable {
         self.modified = kind == .typeRegular ? attributes[.modificationDate] as? Date : nil
         self.size = kind == .typeRegular ? (attributes[.size] as? NSNumber)?.uint64Value : nil
     }
+
+    /// 同一个文件，内容可以改过。
+    func isSameFile(as other: Self) -> Bool { device == other.device && inode == other.inode }
 }
 
-/// 删除确认只授权这份原件。关稿可能原子替换文件，只有原会话在写协调里记录的那次保存可以更新身份。
+/// 确认框只授权提问时的那份原件（删除、改名）。存盘会原子替换文件，只有原会话在写协调里记录的那几次保存可以更新身份。
 nonisolated struct DeleteTarget: Sendable {
     let url: URL
     let identity: ImportDiskIdentity
     let cloud: ICloudImportPermit?
-    let savedByOriginal: (@Sendable (ImportDiskIdentity, ImportDiskIdentity) -> Bool)?
+    let savedByOriginal: SavedReplacement?
 
-    func matches(_ candidate: URL) -> Bool {
+    /// 从前一份起，是不是只经过这篇自己存盘就到了后一份。第三个参数说两份怎样才算同一个。
+    typealias SavedReplacement = @Sendable (
+        ImportDiskIdentity, ImportDiskIdentity, (ImportDiskIdentity, ImportDiskIdentity) -> Bool
+    ) -> Bool
+
+    func matches(_ candidate: URL) -> Bool { isCurrent(candidate, isSame: ==) }
+
+    /// 还是不是那一个，内容在别处改过也算。改名不丢东西，不用像删除那样连内容一起核对。
+    func isSameItem(at candidate: URL) -> Bool { isCurrent(candidate) { $0.isSameFile(as: $1) } }
+
+    private func isCurrent(_ candidate: URL, isSame: (ImportDiskIdentity, ImportDiskIdentity) -> Bool) -> Bool {
         guard PathIdentity.equalsDiskURL(candidate, url, caseSensitive: true), cloud?.isCurrent != false,
               let current = ImportDiskIdentity(at: candidate) else { return false }
-        return current == identity || savedByOriginal?(identity, current) == true
+        return isSame(identity, current) || savedByOriginal?(identity, current, isSame) == true
     }
 }
 

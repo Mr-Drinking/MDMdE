@@ -20,12 +20,8 @@ extension WindowModel {
     // MARK: 跨窗口引用更新（统一经 SharedAppStore.fileChanges 订阅）
 
     func applyFileChanges(_ batch: FileChangeBatch) {
-        if batch.isRescan {
-            // 同名替换可能没有任何路径差分。按钮执行时还要独立复核。
-            for request in [pendingDeleteRequest, folderDeleteRequest].compactMap({ $0 }) where !request.stillMatches(store) {
-                dismissDelete(request)
-            }
-        }
+        // 同名替换可能没有任何路径差分，每次重扫都看一眼磁盘。按钮执行时还要独立复核。
+        withdrawStaleDialogs(checkingDisk: batch.isRescan)
         if !batch.internalRewrites.isEmpty {
             rewriteWindowReferences(using: batch.internalRewrites)
         }
@@ -42,7 +38,7 @@ extension WindowModel {
                         ? PathIdentity.matches($0, prefix: event.path, caseSensitive: true)
                         : PathIdentity($0, caseSensitive: true) == PathIdentity(event.path, caseSensitive: true)
                 }
-                dismissRequests(about: matches, preservesDetachedUnsavedClose: true)
+                dismissDialogs(about: matches, keepsUnsavedClose: true)
             }
         }
     }
@@ -55,7 +51,7 @@ extension WindowModel {
     /// 文稿、文件夹在应用内改名、移走或仅大小写/NFC 变化后，更新本窗口里记着的路径。
     func rewriteWindowReferences(using mappings: [String: String]) {
         let rewritten: (String) -> String? = { WorkspacePathMigration.rewritten($0, using: mappings) }
-        dismissRequests(about: { rewritten($0) != nil })
+        dismissDialogs(about: { rewritten($0) != nil })
         var updated = tabs
         for i in updated.indices {
             let tab = updated[i]
@@ -84,15 +80,7 @@ extension WindowModel {
             searchHits = searchHits.map { TextHit(path: rewritten($0.path) ?? $0.path, lineNumber: $0.lineNumber, line: $0.line) }
         }
         if let highlight = fileTreeHighlight, let next = rewritten(highlight) { fileTreeHighlight = next }
-        if let action = pendingConflictReload, let next = rewritten(action.path) {
-            pendingConflictReload?.path = next
-        }
-        if let action = pendingUTF8Convert, let next = rewritten(action.path) {
-            pendingUTF8Convert?.path = next
-        }
-        if let alert = pendingErrorAlert, let path = alert.blockingDocument, let next = rewritten(path) {
-            pendingErrorAlert?.blockingDocument = next
-        }
+        rewriteDialogs(rewritten)
         if let item = fileClipboard, let next = rewritten(item.path) {
             setFileClipboard(item.operation, path: next)
         }
@@ -118,47 +106,6 @@ extension WindowModel {
         }
     }
 
-    /// 收起问的是这些路径的请求：改名、删除、移除外部文件夹、同名冲突的确认框，和离不开文稿时的补救框。
-    ///
-    /// 这几个问的都是一个现有的项目，标题或说明里写着它的名字。它被改名、移走、删掉以后，照旧路径做下去要么落空，
-    /// 要么落到后来占了这个路径的另一个项目上（替换进来的同名文稿、顶了名字的另一个外部文件夹），所以这次提问作废，
-    /// 用户在文件列表里看到变化以后再发起。
-    ///
-    /// 不在这里的（修复重构计划 3C 逐个定的）：
-    /// - 「重新载入磁盘版本」「转成 UTF-8」、大纲、统计、移动面板、文件列表的剪贴板：标题里不带名字，换个路径照样成立，
-    ///   改名时跟着改（`rewriteWindowReferences`），删除时各自收起；
-    /// - 新建、导入到某个文件夹，找不到的链接：回答的时候按当时的文件列表去找，文件夹没了就报错，不会动到别的项目；
-    /// - 文件操作被挡下的提示框（修复重构计划 3E-6 第 2 件）：说的是已经发生的事，不收；「打开文稿」记着的那一篇
-    ///   改名时跟着改，删除时不动，点的时候会话和文件都不在了就提示找不到（`openBlockingDocument`）；
-    /// - `revealTarget`、`pendingFind`：只留一小会儿，用的时候核对过。
-    private func dismissRequests(about isAffected: (String) -> Bool, preservesDetachedUnsavedClose: Bool = false) {
-        if let pending = pendingUnsavedClose {
-            let destinationAffected = pending.destination.map({ isAffected($0.path) }) == true
-            let sourceAffected = !preservesDetachedUnsavedClose && isAffected(pending.path)
-            if destinationAffected || sourceAffected {
-                cancelUnsavedClose()
-                if destinationAffected {
-                    showToast("目标文稿已更改或移动，请重新打开。")
-                }
-            }
-        }
-        if let request = renameRequest, isAffected(request.path) { renameRequest = nil }
-        if let request = pendingDeleteRequest, request.paths.contains(where: isAffected) { pendingDeleteRequest = nil }
-        if let path = pendingDeleteAppFolder, isAffected(path) { pendingDeleteAppFolder = nil }
-        if let name = pendingRemoveWorkspace, isAffected(name) { pendingRemoveWorkspace = nil }
-        // 来源或目标目录变了就取消。仅同名项消失时撤销对它的替换许可，回答时若仍空缺就正常转移。
-        if let pending = pendingMoveConflict,
-           isAffected(pending.conflict.sourcePath) || isAffected(pending.conflict.destinationFolder)
-            || pending.remainingPaths.contains(where: isAffected)
-        {
-            pendingMoveConflict = nil
-        } else if let pending = pendingMoveConflict {
-            for path in pending.replacementIdentities.keys where isAffected(path) {
-                pendingMoveConflict?.replacementIdentities.removeValue(forKey: path)
-            }
-        }
-    }
-
     private func sheetMatches(_ sheet: ActiveSheet, predicate: (String) -> Bool) -> Bool {
         switch sheet {
         case .settings:
@@ -174,7 +121,8 @@ extension WindowModel {
     /// 调用之前这些路径下的会话已经存好关掉（存不进的话那次文件操作会被挡住），所以补救框也没有对象了，一起收起。
     func cleanupWindowDeletedPrefix(_ prefix: String) {
         let matches: (String) -> Bool = { WorkspacePathMigration.matches($0, prefix: prefix) }
-        dismissRequests(about: matches)
+        dismissDialogs(about: matches)
+        dismissDocumentDialogs(where: matches)
         // 整个外部文件夹移除了：没有要存的字的旧页也不留，它的名字马上可能归了后面的同名文件夹，留着就会变成那边的文稿
         let isWholeExternalFolder = WorkspacePath.isDeviceScopePath(prefix) && WorkspacePath.workspace(of: prefix) == prefix
         removeDocumentsFromTabs(keepingCleanOldPages: !isWholeExternalFolder, where: matches)
@@ -184,8 +132,6 @@ extension WindowModel {
         if let item = fileClipboard, matches(item.path) { clearFileClipboard() }
         if matches(lastOpenedFolder) { lastOpenedFolder = WorkspaceStore.defaultWorkspaceName }
         if searchHits.contains(where: { matches($0.path) }) { searchHits.removeAll { matches($0.path) } }
-        if let p = pendingConflictReload?.path, matches(p) { pendingConflictReload = nil }
-        if let p = pendingUTF8Convert?.path, matches(p) { pendingUTF8Convert = nil }
     }
 
     func cleanupClosedSessionTabs(_ ids: Set<SessionID>) {
@@ -207,22 +153,9 @@ extension WindowModel {
     /// iCloud 冻结时仅撤下针对云端文件的写操作确认框与待下载任务，绝不关闭已打开的云端标签页或脏稿补救框。
     func dismissICloudEditingModalsOnFreeze() {
         pendingQuickLookTask?.cancel()
+        dismissICloudDialogs()
         let isICloud = WorkspacePath.isICloudContainerPath
-        if let request = renameRequest, isICloud(request.path) { renameRequest = nil }
-        if let request = pendingDeleteRequest, request.paths.contains(where: isICloud) { pendingDeleteRequest = nil }
-        if let path = pendingDeleteAppFolder, isICloud(path) { pendingDeleteAppFolder = nil }
-        if let pending = pendingMoveConflict,
-           isICloud(pending.conflict.sourcePath) || isICloud(pending.conflict.destinationFolder)
-            || pending.remainingPaths.contains(where: isICloud)
-        {
-            pendingMoveConflict = nil
-        }
         if let item = fileClipboard, isICloud(item.path) { clearFileClipboard() }
-        if let p = pendingConflictReload?.path, isICloud(p) { pendingConflictReload = nil }
-        if let p = pendingUTF8Convert?.path, isICloud(p) { pendingUTF8Convert = nil }
-        if pendingMissingLocalLink?.targetsICloud == true { pendingMissingLocalLink = nil }
-        if fileImporterRequest?.targetsICloud == true { fileImporterRequest = nil }
-        if createItemRequest?.targetsICloud == true { createItemRequest = nil }
         if case .movePicker(let req) = activeSheet, req.paths.contains(where: isICloud) { activeSheet = nil }
         if case .movePicker(let req) = pendingActiveSheet, req.paths.contains(where: isICloud) { pendingActiveSheet = nil }
     }
@@ -230,21 +163,12 @@ extension WindowModel {
     /// iCloud 云盘关掉或者换了 Apple 账号以后清掉本窗口里指着云端项目的引用。云端文稿的会话这时已经关掉了。
     func cleanupICloudContainerPaths() {
         dismissICloudEditingModalsOnFreeze()
-        dismissRequests(about: WorkspacePath.isICloudContainerPath)
+        dismissDialogs(about: WorkspacePath.isICloudContainerPath)
         if let sheet = activeSheet, sheetReferencesICloud(sheet) {
             activeSheet = nil
         }
         if let sheet = pendingActiveSheet, sheetReferencesICloud(sheet) {
             pendingActiveSheet = nil
-        }
-        if let item = fileClipboard, WorkspacePath.isICloudContainerPath(item.path) {
-            clearFileClipboard()
-        }
-        if let p = pendingConflictReload?.path, WorkspacePath.isICloudContainerPath(p) {
-            pendingConflictReload = nil
-        }
-        if let p = pendingUTF8Convert?.path, WorkspacePath.isICloudContainerPath(p) {
-            pendingUTF8Convert = nil
         }
         removeDocumentsFromTabs(where: WorkspacePath.isICloudContainerPath)
         recentlyClosed = Self.closedTabs(recentlyClosed, removingDocumentsWhere: WorkspacePath.isICloudContainerPath)

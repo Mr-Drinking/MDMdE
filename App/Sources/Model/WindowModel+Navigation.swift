@@ -272,16 +272,17 @@ extension WindowModel {
             pendingQuickLookTask?.cancel()
             if store.isCloudOnlyFile(path) {
                 showToast("正在从iCloud下载“\(WorkspacePath.name(of: path))”…")
+                shared.willDownload(path)
                 pendingQuickLookTask = Task { [weak self] in
                     guard let self else { return }
                     do {
                         let localURL = try await store.ensureDownloaded(path: path)
                         guard !Task.isCancelled else { return }
-                        quickLookURL = localURL
+                        ask(.quickLook(QuickLookRequest(url: localURL)))
                     } catch {
                         guard !Task.isCancelled else { return }
                         if let dl = error as? ICloudDownloadError, case .cancelled = dl { return }
-                        showError(title: "无法下载文件", message: error.localizedDescription)
+                        shared.reportDownloadFailure(of: path, title: "无法下载文件", error)
                     }
                 }
                 return
@@ -290,7 +291,7 @@ extension WindowModel {
                 ICloudSyncService.triggerDownloadIfNeeded(at: url, placeholderURL: nil)
             }
             // 系统的全屏快速查看，自带「完成」；原来放在面板里，SVG 等文件看完关不掉（作者指出）
-            quickLookURL = url
+            ask(.quickLook(QuickLookRequest(url: url)))
             return
         }
 
@@ -374,9 +375,9 @@ extension WindowModel {
     /// 打开的都是池里那个会话，带着没存的字、横幅和冲突提示，不从磁盘重新读一份（`documentSession(for:)` 取的就是它）。
     /// 和原件断开了的（在别处被删、iCloud 用不了），文件列表里可能已经没有它，也照样打开，所以不走 `openFile` 的那些检查。
     /// 指定的会话已关掉就说明，不默默打开后来占了这个路径的同名文稿。
-    /// 在设置页里关 iCloud 云盘被挡下时，提示框挂在设置页上：先收起设置再打开。
+    /// 提示框可能弹在设置、大纲这些表单上：先收起表单再打开。
     func openBlockingDocument(_ path: String, sessionID: SessionID? = nil) {
-        if activeSheet == .settings { activeSheet = nil }
+        activeSheet = nil
         let usesCurrentTab = currentTab.isEmptyStartPage && !isSettlingTabs([selectedID])
         let target = if let sessionID { sessions.session(id: sessionID) } else { sessions.existingSession(for: path) }
         guard let target, !target.isClosed else {
@@ -437,7 +438,7 @@ extension WindowModel {
             || lowered.hasPrefix("mailto:") || lowered.hasPrefix("tel:") || lowered.hasPrefix("sms:")),
            let url = URL(string: trimmed)
         {
-            pendingExternalURL = url
+            ask(.externalURL(url))
             return
         }
 
@@ -461,13 +462,12 @@ extension WindowModel {
             request.cloudPermit = permit
         }
         request.names = store.folderNames()
-        pendingMissingLocalLink = request
+        ask(.missingLink(request))
     }
 
-    /// 按钮保留弹出时的请求。即使旧回调晚于窗口撤下提示，也不能改用新账号的位置。
+    /// 按钮保留弹出时的请求，换了账号也不改用新账号的位置。
     func confirmMissingLink(_ request: PendingMissingLink) {
-        if let current = pendingMissingLocalLink, current.id != request.id { return }
-        pendingMissingLocalLink = nil
+        guard finishDialog(request.id) else { return }
         if request.targetsICloud {
             guard let permit = request.cloudPermit, permit.isCurrent,
                   store.canUseICloudImportGeneration(permit.generation) else {
@@ -486,7 +486,8 @@ extension WindowModel {
         }
     }
 
-    func confirmOpenExternalURL(_ url: URL) {
+    func confirmOpenExternalURL(_ url: URL, id: UUID) {
+        guard finishDialog(id) else { return }
         UIApplication.shared.open(url) { [weak self] ok in
             if !ok {
                 MainActor.assumeIsolated {
@@ -606,11 +607,11 @@ extension WindowModel {
                 guard pendingUnsavedClose == nil else { return }
                 if selectedID != sourceTabID { selectTab(sourceTabID) }
                 requestOverviewDismiss()
-                pendingUnsavedClose = PendingUnsavedClose(
+                ask(.unsavedClose(PendingUnsavedClose(
                     path: leavingDoc, sessionID: session.id, mutationRevision: session.mutationRevision,
                     tabIDs: [sourceTabID], reason: blockedReason, editorText: session.currentText,
                     destination: destination, retry: retry
-                )
+                )))
                 return
             }
             // 换页的是后台标签页：它的旧截图作废，免得标签页总览里还是原来那一页
@@ -911,11 +912,11 @@ extension WindowModel {
                 selectTab(tab.id)
                 requestOverviewDismiss()
                 // 不再停在这里关不掉：问另存一份、放弃改动还是取消，处理完再接着关
-                pendingUnsavedClose = PendingUnsavedClose(
+                ask(.unsavedClose(PendingUnsavedClose(
                     path: session.logicalPath, sessionID: session.id, mutationRevision: session.mutationRevision,
                     tabIDs: affected, reason: session.unsavedCloseReason, editorText: session.currentText,
                     retry: retryClosingTabs(expecting: expectedPages, detachedTabs: current.detachedTabs, close: close)
-                )
+                )))
                 return
             }
             close(batch.outcome)
@@ -950,13 +951,12 @@ extension WindowModel {
         return true
     }
 
-    func cancelUnsavedClose(matching id: UUID? = nil) {
-        guard let pendingUnsavedClose, id == nil || pendingUnsavedClose.id == id else { return }
-        self.pendingUnsavedClose = nil
-        finishDiscardedPages()
+    func cancelUnsavedClose() {
+        if let id = pendingUnsavedClose?.id { cancelDialog(id) }
     }
 
-    private func finishDiscardedPages() {
+    /// 补救框取消了、自动撤下了。
+    func finishDiscardedPages() {
         // 一批里面已明确放弃的页不能复活；只取消尚未处理的部分。
         for id in Array(discardedCloseBindings.keys) where !isSettlingTabs([id]) {
             finishClosingTab(id, recordInHistory: false)
@@ -966,8 +966,7 @@ extension WindowModel {
     /// 关标签页或切离文稿时这一篇离不开（改动存不进原件、有冲突没处理）：选择另存时先在本机保存副本，
     /// 然后放弃原件上的改动（本机没有改动的冲突文稿只是关掉会话，各个版本留在磁盘上），接着执行原操作。
     func resolveUnsavedClose(_ request: PendingUnsavedClose, keepCopy: Bool) {
-        guard pendingUnsavedClose?.id == request.id else { return }
-        pendingUnsavedClose = nil
+        guard finishDialog(request.id) else { return }
         let ids = request.tabIDs
         guard !ids.isEmpty, !isSettlingTabs(ids) else { return }
         beginSettlingTabs(ids)

@@ -35,7 +35,7 @@ extension WindowModel {
 
     func requestOpenExternalFolder(reauthWorkspaceID: UUID? = nil) {
         dismissKeyboard()
-        fileImporterRequest = .externalFolder(reauthWorkspaceID: reauthWorkspaceID)
+        ask(.fileImporter(.externalFolder(reauthWorkspaceID: reauthWorkspaceID)))
     }
 
     /// 文件面板「＋」里的「导入文件…」：跟随默认新建位置。
@@ -46,7 +46,7 @@ extension WindowModel {
         let connecting = defaultCreateLocation == .iCloud
             && (shared.isICloudColdStartConnecting || store.isICloudContainerLoading)
         let target = connecting ? nil : try? store.importDestinationSnapshot(defaultToolbarDestination)
-        fileImporterRequest = .importDocument(target: target)
+        ask(.fileImporter(.importDocument(target: target)))
     }
 
     /// 长按菜单「在此处…」「在此目录…」里的「导入文件…」：拷进目标目录。
@@ -57,7 +57,7 @@ extension WindowModel {
     func requestImportFiles(into destination: CreateItemDestination) {
         dismissKeyboard()
         do {
-            fileImporterRequest = .importFiles(into: try store.importDestinationSnapshot(destination))
+            ask(.fileImporter(.importFiles(into: try store.importDestinationSnapshot(destination))))
         } catch {
             showError(title: "导入失败", message: error.localizedDescription)
         }
@@ -71,7 +71,7 @@ extension WindowModel {
     func requestImportFolder(into destination: CreateItemDestination) {
         dismissKeyboard()
         do {
-            fileImporterRequest = .importFolder(into: try store.importDestinationSnapshot(destination))
+            ask(.fileImporter(.importFolder(into: try store.importDestinationSnapshot(destination))))
         } catch {
             showError(title: "导入失败", message: error.localizedDescription)
         }
@@ -88,22 +88,16 @@ extension WindowModel {
         canAddItems(in: folder)
     }
 
-    func handleFileImporterResult(_ result: Result<[URL], Error>, request: FileImporterRequest) {
-        fileImporterRequest = nil
-        switch result {
-        case .success(let urls):
-            guard let url = urls.first else { return }
-            switch request {
-            case .externalFolder(let reauthID):
-                mountFolder(url: url, replacingWorkspaceID: reauthID, revealAfterMount: true)
-            case .importDocument(let target):
-                // 选中的若已在工作区里就原地打开，只有需要拷贝时才核对发起时的落点。
-                openIncomingFile(url, pickerTarget: target, isPicked: true)
-            case .importFiles(let target), .importFolder(let target):
-                importItems(from: urls, into: target)
-            }
-        case .failure(let error):
-            showError(title: "无法打开项目", message: error.localizedDescription)
+    func handlePicked(_ urls: [URL], for request: FileImporterRequest) {
+        guard let url = urls.first else { return }
+        switch request {
+        case .externalFolder(let reauthID):
+            mountFolder(url: url, replacingWorkspaceID: reauthID, revealAfterMount: true)
+        case .importDocument(let target):
+            // 选中的若已在工作区里就原地打开，只有需要拷贝时才核对发起时的落点。
+            openIncomingFile(url, pickerTarget: target, isPicked: true)
+        case .importFiles(let target), .importFolder(let target):
+            importItems(from: urls, into: target)
         }
     }
 
@@ -212,8 +206,18 @@ extension WindowModel {
         }
     }
 
-    func removeWorkspace(named name: String) {
-        let id = store.workspace(named: name)?.id
+    func requestRemoveWorkspace(named name: String) {
+        guard let id = store.workspace(named: name)?.id else { return }
+        ask(.removeWorkspace(RemoveWorkspaceRequest(workspaceID: id, name: name)))
+    }
+
+    func confirmRemoveWorkspace(_ request: RemoveWorkspaceRequest) {
+        guard finishDialog(request.id) else { return }
+        removeWorkspace(request.workspaceID, named: request.name)
+    }
+
+    /// 从列表里移除。关稿要等，等的时候名字可能顺移，按ID认。
+    func removeWorkspace(_ id: UUID?, named name: String) {
         run(.remove, on: [.item(name)], failing: "无法移除工作区") { [self] in
             // 先保存并关闭该工作区下全部打开会话，再释放安全作用域。关稿要等，等的时候前面的同名文件夹可能先被移除、名字顺移：
             // 按点「移除」那一刻的那一行认，名字变了就按新名字再关一遍，不移除错
@@ -269,14 +273,14 @@ extension WindowModel {
         case .folder: store.suggestedNewFolderName(at: destination)
         }
         let permit = store.isICloudDestination(destination) ? (try? store.iCloudImportPermit()) : nil
-        createItemRequest = CreateItemRequest(
+        ask(.create(CreateItemRequest(
             kind: kind,
             destination: destination,
             defaultName: suggestion,
             showsLongPressHint: showsLongPressHint,
             cloudPermit: permit,
             names: store.folderNames()
-        )
+        )))
     }
 
     /// 触发下载云端未下载的文件或文件夹（照搬系统「文件」App「立即下载」行为）。
@@ -285,6 +289,7 @@ extension WindowModel {
         if isFolder {
             showToast("正在从iCloud下载“\(WorkspacePath.name(of: path))”…")
         }
+        shared.willDownload(path)
         Task {
             do {
                 if isFolder {
@@ -296,45 +301,34 @@ extension WindowModel {
             } catch {
                 if error is CancellationError { return }
                 if let dl = error as? ICloudDownloadError, case .cancelled = dl { return }
-                showError(title: "下载失败", message: error.localizedDescription)
+                shared.reportDownloadFailure(of: path, title: "下载失败", error)
             }
         }
     }
 
-    /// 在系统「文件」App 中打开专属 iCloud 容器目录；在设置页内调用可传入局部失败回调避免弹窗被表单遮挡。
-    func revealICloudContainerInFilesApp(onFailure: (() -> Void)? = nil) {
-        guard let url = store.iCloudDocumentsDirectoryURL,
-              var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        else {
-            if let onFailure {
-                onFailure()
-            } else {
-                showError(title: "无法在“文件”中显示", message: "“文件”App打不开这个位置。")
-            }
+    /// 在系统「文件」App 中打开专属 iCloud 容器目录。
+    func revealICloudContainerInFilesApp() {
+        openInFilesApp(store.iCloudDocumentsDirectoryURL)
+    }
+
+    /// 用「文件」App打开这个文件夹（不调用已弃用的 canOpenURL，打不开再提示）。
+    private func openInFilesApp(_ folder: URL?) {
+        let fail = { [weak self] in
+            self?.showError(title: "无法在“文件”中显示", message: "“文件”App打不开这个位置。")
+        }
+        var components = folder.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+        components?.scheme = "shareddocuments"
+        guard let url = components?.url else {
+            fail()
             return
         }
-        components.scheme = "shareddocuments"
-        guard let filesURL = components.url else {
-            if let onFailure {
-                onFailure()
-            } else {
-                showError(title: "无法在“文件”中显示", message: "“文件”App打不开这个位置。")
-            }
-            return
-        }
-        UIApplication.shared.open(filesURL) { [weak self] opened in
-            guard !opened else { return }
-            MainActor.assumeIsolated {
-                if let onFailure {
-                    onFailure()
-                } else {
-                    self?.showError(title: "无法在“文件”中显示", message: "“文件”App打不开这个位置。")
-                }
-            }
+        UIApplication.shared.open(url) { opened in
+            if !opened { MainActor.assumeIsolated { fail() } }
         }
     }
 
     func confirmCreateItem(_ request: CreateItemRequest, inputName: String) {
+        guard finishDialog(request.id) else { return }
         let trimmed = inputName.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveName = trimmed.isEmpty ? nil : trimmed
         if store.isICloudDestination(request.destination) {
@@ -476,7 +470,7 @@ extension WindowModel {
                 setFileClipboard(.copy, path: path)
                 UIPasteboard.general.url = url
             } catch {
-                if !Task.isCancelled { showTransferError(title: "拷贝失败", error) }
+                if !Task.isCancelled { showFileOperationError(title: "拷贝失败", error) }
             }
         }
     }
@@ -602,23 +596,14 @@ extension WindowModel {
             revealTarget = created
         }
         if let pending = PendingMoveConflict(conflicts: result.conflicts, isCopy: true) {
-            pendingMoveConflict = pending
+            ask(.moveConflict(pending))
         }
     }
 
-    /// 在“文件”中显示：用系统「文件」App 打开这个文件夹，或文件所在的文件夹（不调用已弃用的 canOpenURL，打不开再提示）。
+    /// 在“文件”中显示：用系统「文件」App 打开这个文件夹，或文件所在的文件夹。
     func revealInFilesApp(_ path: String) {
         guard let url = store.url(for: path) else { return }
-        let folder = store.isFolder(path) ? url : url.deletingLastPathComponent()
-        guard var components = URLComponents(url: folder, resolvingAgainstBaseURL: false) else { return }
-        components.scheme = "shareddocuments"
-        guard let filesURL = components.url else { return }
-        UIApplication.shared.open(filesURL) { [weak self] opened in
-            guard !opened else { return }
-            MainActor.assumeIsolated {
-                self?.showError(title: "无法在“文件”中显示", message: "“文件”App打不开这个位置。")
-            }
-        }
+        openInFilesApp(store.isFolder(path) ? url : url.deletingLastPathComponent())
     }
 
     /// 打开时间线、打开 Git：iCloud 工作区与 Git 互斥；其余阶段 2 随 Git 工作台（libgit2）一起接入。
@@ -771,13 +756,13 @@ extension WindowModel {
             setExpanded(dest, true)
         }
         if let pending = PendingMoveConflict(conflicts: result.conflicts, isCopy: false) {
-            pendingMoveConflict = pending
+            ask(.moveConflict(pending))
         }
     }
 
     func resolveMoveConflict(_ request: PendingMoveConflict, policy: MoveConflictPolicy) {
-        guard let pending = pendingMoveConflict, pending.id == request.id else { return }
-        pendingMoveConflict = nil
+        // 替换许可可能在弹出以后撤销过（`dismissDialogs`），用队列里现在的那一份，不用按钮捕获的
+        guard case .moveConflict(let pending) = dialogs.finish(request.id) else { return }
         let targets = [pending.conflict.sourcePath] + pending.remainingPaths
         if pending.isCopy {
             copyItems(targets, toFolder: pending.conflict.destinationFolder, policy: policy, confirmedTargets: pending.replacementIdentities)
@@ -786,27 +771,27 @@ extension WindowModel {
         }
     }
 
-    func makeDeleteRequest(_ paths: [String], permanently: Bool = false) -> PendingDeleteRequest {
+    func makeDeleteRequest(_ paths: [String], permanently: Bool = false, isRootFolder: Bool = false) -> PendingDeleteRequest {
         var targets: [String: DeleteTarget] = [:]
-        for path in paths {
-            targets[path] = store.deleteTarget(for: path, document: sessions.existingSession(for: path)?.document)
-        }
-        return PendingDeleteRequest(paths: paths, isPermanentFallback: permanently, targets: targets)
+        for path in paths { targets[path] = target(at: path) }
+        return PendingDeleteRequest(paths: paths, isPermanentFallback: permanently, targets: targets, isRootFolder: isRootFolder)
+    }
+
+    /// 提问那一刻这个路径上的是哪一个。读不出为 nil。
+    private func target(at path: String) -> DeleteTarget? {
+        store.deleteTarget(for: path, document: sessions.existingSession(for: path)?.document)
     }
 
     func requestDelete(_ paths: [String]) {
-        pendingDeleteRequest = makeDeleteRequest(paths)
+        ask(.delete(makeDeleteRequest(paths)))
     }
 
-    func dismissDelete(_ request: PendingDeleteRequest?) {
-        guard let request else { return }
-        if pendingDeleteRequest == request { pendingDeleteRequest = nil }
-        if folderDeleteRequest == request { folderDeleteRequest = nil }
+    func requestDeleteRootFolder(_ path: String) {
+        ask(.delete(makeDeleteRequest([path], isRootFolder: true)))
     }
 
     func confirmDelete(_ req: PendingDeleteRequest) {
-        guard pendingDeleteRequest == req || folderDeleteRequest == req else { return }
-        dismissDelete(req)
+        guard finishDialog(req.id) else { return }
         run(.delete, on: req.paths.map { .item($0) }, failing: "删除失败") { [self] in
             guard req.stillMatches(store) else { throw FileOperationBlocked.changed(WorkspacePath.name(of: req.paths.first ?? "")) }
             do {
@@ -816,11 +801,11 @@ extension WindowModel {
                 for p in result.deletedPaths {
                     shared.publishInternalDelete(p)
                 }
-                if !result.needsPermanentConfirmation.isEmpty, pendingDeleteRequest == nil {
+                if !result.needsPermanentConfirmation.isEmpty {
                     let fallback = PendingDeleteRequest(
                         paths: result.needsPermanentConfirmation, isPermanentFallback: true, targets: req.targets
                     )
-                    if fallback.stillMatches(store) { pendingDeleteRequest = fallback }
+                    if fallback.stillMatches(store) { ask(.delete(fallback)) }
                 }
             } catch let error as PartialFileOperationError<DeleteResult> {
                 for p in error.completed.deletedPaths {
@@ -828,6 +813,27 @@ extension WindowModel {
                 }
                 throw error
             }
+        }
+    }
+
+    func requestRename(_ path: String) {
+        // 只在云端的，下载下来会换一个文件，不拿来核对
+        ask(.rename(RenameRequest(path: path, target: store.isCloudOnlyFile(path) ? nil : target(at: path))))
+    }
+
+    func confirmRename(_ request: RenameRequest, to newName: String) {
+        guard finishDialog(request.id) else { return }
+        if let target = request.target, store.diskURL(for: request.path).map(target.isSameItem) != true {
+            showFileOperationError(title: "重新命名失败", FileOperationBlocked.changed(WorkspacePath.name(of: request.path)))
+            return
+        }
+        rename(path: request.path, to: newName)
+    }
+
+    func confirmTurnOffICloudDrive(_ id: UUID) {
+        guard finishDialog(id) else { return }
+        Task {
+            if let error = await shared.disableICloudDrive() { showFileOperationError(title: "无法关闭iCloud云盘", error) }
         }
     }
 }

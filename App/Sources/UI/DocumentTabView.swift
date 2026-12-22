@@ -9,7 +9,8 @@
 //   · 编辑区在「仅编辑」「并排」「仅预览」三种方式里始终是同一个宿主、同一个视图身份，只在旁边增减预览
 //     （仅预览时编辑器留在下面不显示）。不再随显示方式换分支，两个容器不会同时去认领同一个编辑器（审计第一节第 1 条）；
 //   · 每个窗口有自己的编辑器控制器（DocumentSession 按 windowID 分开），多窗口开同一篇不互相抢；
-//   · 横幅：和原件断开（在别处被删、iCloud 用不了）、外部修改冲突（含 iCloud 冲突版本）、非 UTF-8 只读、预览多次意外退出。
+//   · 横幅：和原件断开（在别处被删、iCloud 用不了）、外部修改冲突（含 iCloud 冲突版本）、非 UTF-8 只读、预览多次意外退出；
+//     后台出的错（NoticeBanner）排在最上面，和这一页是哪篇文稿无关。
 
 import MarkdownCore
 import SwiftUI
@@ -103,6 +104,12 @@ struct DocumentTabView: View {
                     )
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .top) {
+                NoticeBanner()
+                    .padding(.horizontal, 12)
+                    .padding(.top, topSafeArea + chromeTopInset + 6)
+            }
             .background(surfaceBackground.ignoresSafeArea())
         }
     }
@@ -188,6 +195,7 @@ private struct DocumentSessionContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             VStack(spacing: 8) {
+                NoticeBanner()
                 VStack(spacing: 8) {
                     if session.isFrozen {
                         frozenBanner
@@ -540,9 +548,9 @@ private struct DocumentSessionContentView: View {
                 .buttonStyle(.bordered)
             }
             Button("重新载入…") {
-                model.pendingConflictReload = PendingDocumentAction(
+                model.ask(.conflictReload(PendingDocumentAction(
                     path: path, sessionID: session.id, revision: session.mutationRevision
-                )
+                )))
             }
             .buttonStyle(.bordered)
             Button("保留我的版本") {
@@ -565,9 +573,9 @@ private struct DocumentSessionContentView: View {
                 .foregroundStyle(.secondary)
         } actions: {
             Button("转为UTF-8并编辑…") {
-                model.pendingUTF8Convert = PendingDocumentAction(
+                model.ask(.utf8Convert(PendingDocumentAction(
                     path: path, sessionID: session.id, revision: session.mutationRevision
-                )
+                )))
             }
             .buttonStyle(.borderedProminent)
         }
@@ -631,10 +639,11 @@ struct ICloudRecoveryBannerView: View {
     }
 }
 
-/// 文稿页顶部的提示卡片：标题、说明、操作按钮。
+/// 文稿页顶部的提示卡片：标题、说明、操作按钮。`onClose` 给了就在右上角放关闭按钮。
 struct BannerCard<Content: View, Actions: View>: View {
     let tint: Color
     let symbol: String
+    var onClose: (() -> Void)?
     @ViewBuilder let content: Content
     @ViewBuilder let actions: Actions
 
@@ -648,18 +657,26 @@ struct BannerCard<Content: View, Actions: View>: View {
                     content
                 }
                 Spacer(minLength: 0)
-            }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    Spacer(minLength: 0)
-                    actions
+                if let onClose {
+                    Button("关闭提示", systemImage: "xmark", action: onClose)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                 }
-                VStack(alignment: .trailing, spacing: 8) {
-                    actions
-                }
-                .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .controlSize(.small)
+            if Actions.self != EmptyView.self {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        actions
+                    }
+                    VStack(alignment: .trailing, spacing: 8) {
+                        actions
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .controlSize(.small)
+            }
         }
         .padding(14)
         .frame(maxWidth: 640)

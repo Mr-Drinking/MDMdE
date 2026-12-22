@@ -12,10 +12,8 @@
 //   · 标签页总览是不带系统动画弹出的透明全屏层（TabOverviewHost），开合时当前页截图在整页与卡片之间放大缩小。
 
 import MarkdownCore
-import QuickLook
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 struct WorkspaceShell: View {
     @Environment(WindowModel.self) private var model
@@ -29,7 +27,8 @@ struct WorkspaceShell: View {
     @State private var focusedEditor: ObjectIdentifier?
     /// 焦点从正文交给系统查找框后，实体键盘下也要保持文件面板收起。
     @State private var findingEditor: ObjectIdentifier?
-    /// 有弹窗显示时冻结常驻面板的显隐，免得面板收起时把从它上面弹出的东西一起带走。
+    /// 总览、共享表单、弹窗开着的时候冻结常驻面板的显隐。总览和共享表单是从它上面弹的，它收起来会把它们一起带走；
+    /// 弹窗在自己的窗口里，只是不让面板在下面弹上弹下。
     @State private var pinnedSheetVisibility: Bool?
     /// 屏幕键盘从开始弹出到完全收起（keyboardDidHide）。键盘还在往下收时就让面板弹回来，系统会先让面板躲着键盘往上顶，
     /// 键盘没了再落回去，底栏按钮看起来跳一下才归位（作者指出，模拟器录屏里升高约 20pt 再落回）。等键盘完全收起再出来。
@@ -69,11 +68,9 @@ struct WorkspaceShell: View {
                 }
             }
             // 顶层表单（设置、大纲、统计、移动）始终由主界面弹出，不挂在常驻面板上，转屏切换布局时不会先消失再重现；
-            // 其余弹窗（提示框、文件选择器、总览、快速查看）挂在当前可见的那一层；若顶层表单正在展示则暂缓根层弹窗，待表单关上后呈现
-            .modifier(WindowModals(
-                isActive: !sheetVisible && model.activeSheet == nil && model.pendingActiveSheet == nil,
-                handlesActiveSheet: true
-            ))
+            // 总览挂在当前可见的那一层；提示框、文件选择器、快速查看在自己的窗口里（DialogPresenter）
+            .modifier(ActiveSheetPresenter())
+            .modifier(TabOverviewCover(isActive: !sheetVisible && model.activeSheet == nil && model.pendingActiveSheet == nil))
             // 单独挂在背景上，只关面板的退场动画，不影响地址栏、正文或其他弹窗。
             .background {
                 Color.clear
@@ -91,7 +88,7 @@ struct WorkspaceShell: View {
                         .scrollEdgeEffectStyle(.soft, for: .vertical)
                         .preferredColorScheme(model.editorPreferences.theme.colorScheme)
                         .onAppear { model.isPersistentSheetMounted = true }
-                        .modifier(WindowModals(isActive: sheetVisible, handlesActiveSheet: false))
+                        .modifier(TabOverviewCover(isActive: sheetVisible))
                     }
                     .transaction(value: sheetVisible) { transaction in
                         if !sheetVisible && !usesSidebar { transaction.disablesAnimations = true }
@@ -174,12 +171,13 @@ struct WorkspaceShell: View {
     }
 
     /// 窄屏常驻文件面板此刻是否显示：编辑正文、编辑地址栏或显示顶层表单（设置/大纲/统计/移动）时收起，
-    /// 键盘和格式条完全退下后才出来；有挂在面板上的弹窗时保持弹出那一刻的状态。
+    /// 键盘和格式条完全退下后才出来；有总览、共享表单、弹窗时保持它们出来那一刻的状态。
     /// 往下滚时不收，只收顶栏（作者定，2026-12-10）。
     private func persistentSheetVisible(usesSidebar: Bool) -> Bool {
         guard !usesSidebar else { return false }
-        if let pinned = pinnedSheetVisibility { return pinned }
+        // 顶层表单等面板收走才弹得出来，这时后到的弹窗不能把面板钉住
         guard model.activeSheet == nil, model.pendingActiveSheet == nil else { return false }
+        if let pinned = pinnedSheetVisibility { return pinned }
         return model.pendingFind == nil && findingEditor == nil
             && focusedEditor == nil && formatBarEditor == nil && !model.isAddressEditing
             && !isSoftwareKeyboardShown
@@ -475,89 +473,31 @@ private struct PersistentFileSheet: View {
     }
 }
 
-// MARK: - 本窗口的弹窗、提示框、总览与文件选择器（挂在当前可见的那一层）
+// MARK: - 顶层表单与总览（提示框、文件选择器、快速查看在 DialogPresenter.swift）
 
 private struct ActiveSheetPresenter: ViewModifier {
-    let isEnabled: Bool
     @Environment(WindowModel.self) private var model
-
-    func body(content: Content) -> some View {
-        if isEnabled {
-            @Bindable var model = model
-            content
-                .sheet(item: $model.activeSheet) { sheet in
-                    SheetRouter(sheet: sheet)
-                        .environment(model)
-                        .scrollEdgeEffectStyle(.soft, for: .top)
-                        .preferredColorScheme(model.editorPreferences.theme.colorScheme)
-                }
-        } else {
-            content
-        }
-    }
-}
-
-private struct WindowModals: ViewModifier {
-    let isActive: Bool
-    let handlesActiveSheet: Bool
-
-    @Environment(WindowModel.self) private var model
-    @State private var createNameText = ""
-    @State private var renameText = ""
-    @State private var importerRequest: FileImporterRequest?
-
-    /// 单一互斥呈现槽：总览或共享表单展示时暂停一切弹窗/选择器，且同一时刻最多只呈一个弹窗，杜绝 UIKit 静默丢弃导致死锁。
-    enum ActiveModalSlot: Equatable {
-        case unsavedClose
-        case conflictReload
-        case utf8Convert
-        case createItem
-        case rename
-        case delete
-        case moveConflict
-        case removeWorkspace
-        case deleteAppFolder
-        case externalURL
-        case missingLink
-        case error
-        case preferencesSync
-        case iCloudDefaultFolder
-        case fileImporter
-        case quickLook
-    }
-
-    private var activeModalSlot: ActiveModalSlot? {
-        guard isActive, !model.showsOverview, !model.isPresentingShareSheet else { return nil }
-        if model.pendingUnsavedClose != nil { return .unsavedClose }
-        if model.pendingConflictReload != nil { return .conflictReload }
-        if model.pendingUTF8Convert != nil { return .utf8Convert }
-        if model.createItemRequest != nil { return .createItem }
-        if model.renameRequest != nil { return .rename }
-        if model.pendingDeleteRequest != nil { return .delete }
-        if model.pendingMoveConflict != nil { return .moveConflict }
-        if model.pendingRemoveWorkspace != nil { return .removeWorkspace }
-        if model.pendingDeleteAppFolder != nil { return .deleteAppFolder }
-        if model.pendingExternalURL != nil { return .externalURL }
-        if model.pendingMissingLocalLink != nil { return .missingLink }
-        if model.pendingErrorAlert != nil { return .error }
-        if model.preferencesSyncPrompt != nil { return .preferencesSync }
-        if model.isAskingAboutICloudDefaultFolder { return .iCloudDefaultFolder }
-        if model.fileImporterRequest != nil { return .fileImporter }
-        if model.quickLookURL != nil { return .quickLook }
-        return nil
-    }
 
     func body(content: Content) -> some View {
         @Bindable var model = model
-        let slot = activeModalSlot
-        // 按钮和系统收起回调都只回答当时展示的请求，不能读取下一张同名文稿的新问题。
-        let remedy = model.pendingUnsavedClose
-        let moveRequest = model.pendingMoveConflict
-        let deletion = model.pendingDeleteRequest
         content
-            .modifier(ActiveSheetPresenter(isEnabled: handlesActiveSheet))
-            // 标签页总览：不带系统动画弹出的透明全屏层，开合动画（当前页截图缩进卡片、卡片放大成页面）由 TabOverviewHost 自己做。
-            // 用全屏层而不是同层覆盖层：窄屏的常驻文件面板是 sheet，同层的东西盖不住它
+            .sheet(item: $model.activeSheet) { sheet in
+                SheetRouter(sheet: sheet)
+                    .environment(model)
+                    .scrollEdgeEffectStyle(.soft, for: .top)
+                    .preferredColorScheme(model.editorPreferences.theme.colorScheme)
+            }
+    }
+}
+
+/// 标签页总览：不带系统动画弹出的透明全屏层，开合动画（当前页截图缩进卡片、卡片放大成页面）由 TabOverviewHost 自己做。
+/// 用全屏层而不是同层覆盖层：窄屏的常驻文件面板是 sheet，同层的东西盖不住它。
+private struct TabOverviewCover: ViewModifier {
+    let isActive: Bool
+    @Environment(WindowModel.self) private var model
+
+    func body(content: Content) -> some View {
+        content
             .fullScreenCover(isPresented: Binding(
                 get: { isActive && model.showsOverview },
                 set: { _ in }
@@ -567,383 +507,6 @@ private struct WindowModals: ViewModifier {
                     .scrollEdgeEffectStyle(.soft, for: .top)
                     .preferredColorScheme(model.editorPreferences.theme.colorScheme)
                     .presentationBackground(.clear)
-            }
-            // 非文本文件（SVG、图片、PDF 等）：系统的全屏快速查看，自带「完成」（ADR-007）
-            .quickLookPreview(Binding(
-                get: { slot == .quickLook ? model.quickLookURL : nil },
-                set: { if slot == .quickLook { model.quickLookURL = $0 } }
-            ))
-            .fileImporter(
-                isPresented: Binding(
-                    get: { slot == .fileImporter },
-                    set: { if slot == .fileImporter && !$0 { model.fileImporterRequest = nil } }
-                ),
-                allowedContentTypes: importerContentTypes,
-                allowsMultipleSelection: (importerRequest ?? model.fileImporterRequest)?.allowsMultipleSelection ?? false
-            ) { result in
-                guard let request = importerRequest else { return }
-                importerRequest = nil
-                switch result {
-                case .success(let urls):
-                    guard !urls.isEmpty else {
-                        model.fileImporterRequest = nil
-                        return
-                    }
-                    model.handleFileImporterResult(.success(urls), request: request)
-                case .failure(let error):
-                    // 用户取消不算错误，不弹提示框
-                    if (error as? CocoaError)?.code == .userCancelled {
-                        model.fileImporterRequest = nil
-                        return
-                    }
-                    model.handleFileImporterResult(.failure(error), request: request)
-                }
-            }
-            .onChange(of: model.fileImporterRequest) { _, request in
-                if let request { importerRequest = request }
-            }
-            .onChange(of: model.shared.iCloudFreeze.freezeGeneration) { _, _ in
-                if importerRequest?.targetsICloud == true { importerRequest = nil }
-            }
-            .alert(
-                model.createItemRequest?.kind == .folder ? "新建文件夹" : "新建文稿",
-                isPresented: Binding(
-                    get: { slot == .createItem },
-                    set: { if slot == .createItem && !$0 { model.createItemRequest = nil } }
-                )
-            ) {
-                TextField(model.createItemRequest?.defaultName ?? "名称", text: $createNameText)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Button("取消", role: .cancel) { model.createItemRequest = nil }
-                Button("创建") {
-                    if let req = model.createItemRequest {
-                        model.createItemRequest = nil
-                        model.confirmCreateItem(req, inputName: createNameText)
-                    }
-                }
-            } message: {
-                if let req = model.createItemRequest {
-                    Text(FileTreeCreateRules.promptMessage(
-                        destination: req.destination,
-                        defaultName: req.defaultName,
-                        showsLongPressHint: req.showsLongPressHint
-                    ))
-                }
-            }
-            .onChange(of: model.createItemRequest) { _, req in
-                if req != nil { createNameText = "" }
-            }
-            .alert(
-                "重新命名",
-                isPresented: Binding(
-                    get: { slot == .rename },
-                    set: { if slot == .rename && !$0 { model.renameRequest = nil } }
-                )
-            ) {
-                TextField("名称", text: $renameText)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Button("取消", role: .cancel) { model.renameRequest = nil }
-                Button("好") {
-                    if let req = model.renameRequest {
-                        model.renameRequest = nil
-                        model.rename(path: req.path, to: renameText)
-                    }
-                }
-            } message: {
-                if let req = model.renameRequest {
-                    Text("为“\(WorkspacePath.name(of: req.path))”输入新名称。")
-                }
-            }
-            .onChange(of: model.renameRequest) { _, req in
-                if let req { renameText = model.store.editableNameForRename(of: req.path) }
-            }
-            .alert(
-                deleteTitle,
-                isPresented: Binding(
-                    get: { slot == .delete },
-                    set: { if slot == .delete && !$0 { model.dismissDelete(deletion) } }
-                )
-            ) {
-                Button("取消", role: .cancel) { model.dismissDelete(deletion) }
-                Button(deleteConfirmButtonTitle, role: .destructive) {
-                    if let deletion {
-                        model.confirmDelete(deletion)
-                    }
-                }
-            } message: {
-                let hasICloud = model.pendingDeleteRequest?.paths.contains(where: { model.store.isInICloudWorkspace($0) }) == true
-                if model.pendingDeleteRequest?.isPermanentFallback == true {
-                    Text(hasICloud
-                        ? "无法移到“最近删除”。永久删除后会同时从iCloud云盘及所有设备移除，不能恢复。"
-                        : "无法移到“最近删除”。永久删除后不能恢复。")
-                } else {
-                    Text(hasICloud
-                        ? "项目会移到“最近删除”，并从iCloud云盘及所有设备移除，可以在“文件”App中恢复。"
-                        : "项目会移到“最近删除”，可以在“文件”App中恢复。")
-                }
-            }
-            .alert(
-                moveConflictTitle,
-                isPresented: Binding(
-                    get: { slot == .moveConflict },
-                    set: { presented in
-                        if slot == .moveConflict, !presented, model.pendingMoveConflict?.id == moveRequest?.id {
-                            model.pendingMoveConflict = nil
-                        }
-                    }
-                )
-            ) {
-                Button("替换", role: .destructive) {
-                    if let pending = moveRequest {
-                        model.resolveMoveConflict(pending, policy: .replace)
-                    }
-                }
-                Button("保留两者") {
-                    if let pending = moveRequest {
-                        model.resolveMoveConflict(pending, policy: .keepBoth)
-                    }
-                }
-                Button("跳过", role: .cancel) {
-                    if let pending = moveRequest {
-                        model.resolveMoveConflict(pending, policy: .skip)
-                    }
-                }
-            } message: {
-                Text("目标文件夹里已有同名项目。替换会把原有项目移到“最近删除”。")
-            }
-            .alert(
-                unsavedCloseWording.title,
-                isPresented: Binding(
-                    get: { slot == .unsavedClose },
-                    set: { if !$0, slot == .unsavedClose, let remedy { model.cancelUnsavedClose(matching: remedy.id) } }
-                )
-            ) {
-                let wording = unsavedCloseWording
-                // 此设备上没有要保住的更改（没有更改的冲突）时没有另存的按钮
-                if let keepCopyButton = wording.keepCopyButton {
-                    Button(keepCopyButton) {
-                        if let request = remedy {
-                            model.resolveUnsavedClose(request, keepCopy: true)
-                        }
-                    }
-                }
-                // 不另存、直接离开：放弃更改；没有更改的冲突离开不丢东西，留到下次打开再解决
-                Button(wording.leaveButton, role: wording.leaveDiscardsChanges ? .destructive : nil) {
-                    if let request = remedy {
-                        model.resolveUnsavedClose(request, keepCopy: false)
-                    }
-                }
-                Button("取消", role: .cancel) {
-                    if let remedy { model.cancelUnsavedClose(matching: remedy.id) }
-                }
-            } message: {
-                Text(unsavedCloseWording.message)
-            }
-            .alert(
-                model.pendingErrorAlert?.title ?? "",
-                isPresented: Binding(
-                    get: { slot == .error },
-                    set: { if slot == .error && !$0 { model.pendingErrorAlert = nil } }
-                )
-            ) {
-                // 文件操作被打开着的文稿挡下：直接打开挡住它的那一篇（修复重构计划 3E-6 第 2 件）
-                if let alert = model.pendingErrorAlert, let path = alert.blockingDocument {
-                    Button("打开文稿") {
-                        model.pendingErrorAlert = nil
-                        model.openBlockingDocument(path, sessionID: alert.blockingSessionID)
-                    }
-                }
-                Button("好", role: .cancel) { model.pendingErrorAlert = nil }
-            } message: {
-                if let message = model.pendingErrorAlert?.message {
-                    Text(message)
-                }
-            }
-            .modifier(PreferencesSyncPromptAlert(isActive: slot == .preferencesSync))
-            .modifier(ICloudDefaultFolderPromptAlert(
-                isActive: slot == .iCloudDefaultFolder,
-                onFailure: { model.showFileOperationError(title: $0, $1) }
-            ))
-            .modifier(WindowSecondaryModals(activeSlot: slot))
-    }
-
-    private var importerContentTypes: [UTType] {
-        switch importerRequest ?? model.fileImporterRequest {
-        case .externalFolder, .importFolder: [.folder]
-        case .importDocument: [.data]
-        // 导入：什么文件都能拷进来（图片、PDF 等给文稿引用）
-        case .importFiles: [.item]
-        case nil: [.folder]
-        }
-    }
-
-    private var deleteConfirmButtonTitle: String {
-        return model.pendingDeleteRequest?.isPermanentFallback == true ? "永久删除" : "删除"
-    }
-
-    private var deleteTitle: String {
-        guard let req = model.pendingDeleteRequest else { return "" }
-        let name = req.paths.count == 1 ? "“\(WorkspacePath.name(of: req.paths[0]))”" : "\(req.paths.count)个项目"
-        return req.isPermanentFallback ? "永久删除\(name)？" : "删除\(name)？"
-    }
-
-    private var moveConflictTitle: String {
-        guard let pending = model.pendingMoveConflict else { return "" }
-        return "“\(WorkspacePath.name(of: pending.conflict.existingPath))”已存在"
-    }
-
-    /// 关标签页或切走文稿时这一篇离不开：标题、说明和按钮按原因取（`UnsavedCloseWording`，决定二12）。
-    /// iCloud 冻结时按 iCloud 此刻是否仍不正常（含连接中）决定是否带「iCloud不可用，」。
-    private var unsavedCloseWording: UnsavedCloseWording {
-        UnsavedCloseWording(
-            request: model.pendingUnsavedClose,
-            iCloudIsAbnormal: model.shared.isICloudAbnormalIncludingConnecting,
-            copyLocation: model.store.localCopyDestination.name
-        )
-    }
-}
-
-private struct WindowSecondaryModals: ViewModifier {
-    let activeSlot: WindowModals.ActiveModalSlot?
-    @Environment(WindowModel.self) private var model
-
-    func body(content: Content) -> some View {
-        let reload = model.pendingConflictReload
-        let convert = model.pendingUTF8Convert
-        let folderDeletion = model.folderDeleteRequest
-        content
-            .alert(
-                "打开外部链接？",
-                isPresented: Binding(
-                    get: { activeSlot == .externalURL },
-                    set: { if activeSlot == .externalURL && !$0 { model.pendingExternalURL = nil } }
-                )
-            ) {
-                Button("取消", role: .cancel) { model.pendingExternalURL = nil }
-                Button("打开") {
-                    if let url = model.pendingExternalURL {
-                        model.pendingExternalURL = nil
-                        model.confirmOpenExternalURL(url)
-                    }
-                }
-            } message: {
-                if let url = model.pendingExternalURL {
-                    Text(url.absoluteString)
-                }
-            }
-            .alert(
-                model.pendingMissingLocalLink?.caseMismatchPath != nil ? "链接大小写不一致" : "找不到文稿",
-                isPresented: Binding(
-                    get: { activeSlot == .missingLink },
-                    set: { if activeSlot == .missingLink && !$0 { model.pendingMissingLocalLink = nil } }
-                )
-            ) {
-                if let missing = model.pendingMissingLocalLink, let existing = missing.caseMismatchPath {
-                    Button("打开“\(WorkspacePath.name(of: existing))”") {
-                        model.confirmMissingLink(missing)
-                    }
-                } else if let missing = model.pendingMissingLocalLink, missing.suggestedPath != nil {
-                    Button("新建并打开") { model.confirmMissingLink(missing) }
-                }
-                Button("好", role: .cancel) { model.pendingMissingLocalLink = nil }
-            } message: {
-                if let missing = model.pendingMissingLocalLink {
-                    if let existing = missing.caseMismatchPath {
-                        let rel = WorkspacePath.relative(existing)
-                        let shown = rel.isEmpty ? WorkspacePath.name(of: existing) : rel
-                        Text("链接“\(missing.rawLink)”的大小写与文稿“\(shown)”不一致，在GitHub等区分大小写的环境中会失效。")
-                    } else {
-                        Text("链接“\(missing.rawLink)”指向的文稿不存在或已被移动。")
-                    }
-                }
-            }
-            .alert(
-                "从列表中移除“\(WorkspacePath.name(of: model.pendingRemoveWorkspace ?? ""))”？",
-                isPresented: Binding(
-                    get: { activeSlot == .removeWorkspace },
-                    set: { if activeSlot == .removeWorkspace && !$0 { model.pendingRemoveWorkspace = nil } }
-                )
-            ) {
-                Button("取消", role: .cancel) { model.pendingRemoveWorkspace = nil }
-                Button("移除", role: .destructive) {
-                    if let target = model.pendingRemoveWorkspace {
-                        model.pendingRemoveWorkspace = nil
-                        model.removeWorkspace(named: target)
-                    }
-                }
-            } message: {
-                Text("只从斟酌的列表中移除，不会删除这个文件夹里的文件。")
-            }
-            .alert(
-                "删除文件夹“\(WorkspacePath.name(of: model.pendingDeleteAppFolder ?? ""))”？",
-                isPresented: Binding(
-                    get: { activeSlot == .deleteAppFolder },
-                    set: { if activeSlot == .deleteAppFolder && !$0 { model.dismissDelete(folderDeletion) } }
-                )
-            ) {
-                Button("取消", role: .cancel) { model.dismissDelete(folderDeletion) }
-                Button("删除", role: .destructive) {
-                    if let folderDeletion { model.confirmDelete(folderDeletion) }
-                }
-            } message: {
-                let isICloud = model.pendingDeleteAppFolder.map { model.store.isInICloudWorkspace($0) } == true
-                Text(isICloud
-                    ? "文件夹及其中的项目会移到“最近删除”，并从iCloud云盘及所有设备移除。"
-                    : "文件夹及其中的项目会移到“最近删除”。")
-            }
-            .alert(
-                "重新载入磁盘版本？",
-                isPresented: Binding(
-                    get: { activeSlot == .conflictReload },
-                    set: { shown in
-                        if !shown, activeSlot == .conflictReload, model.pendingConflictReload?.id == reload?.id {
-                            model.pendingConflictReload = nil
-                        }
-                    }
-                )
-            ) {
-                Button("取消", role: .cancel) {
-                    if model.pendingConflictReload?.id == reload?.id { model.pendingConflictReload = nil }
-                }
-                Button("重新载入", role: .destructive) {
-                    if let request = reload, model.pendingConflictReload?.id == request.id {
-                        model.pendingConflictReload = nil
-                        Task {
-                            if let session = request.target(in: model.sessions) {
-                                await session.resolveConflictByReloadingDisk()
-                                model.store.requestRescan()
-                            }
-                        }
-                    }
-                }
-            } message: {
-                Text("这会切换为磁盘上的版本，当前未保存的更改会自动另存为“冲突副本”。")
-            }
-            .confirmationDialog(
-                "转为UTF-8并编辑？",
-                isPresented: Binding(
-                    get: { activeSlot == .utf8Convert },
-                    set: { shown in
-                        if !shown, activeSlot == .utf8Convert, model.pendingUTF8Convert?.id == convert?.id {
-                            model.pendingUTF8Convert = nil
-                        }
-                    }
-                ),
-                titleVisibility: .visible
-            ) {
-                Button("转为UTF-8并编辑") {
-                    if let request = convert, model.pendingUTF8Convert?.id == request.id {
-                        model.pendingUTF8Convert = nil
-                        request.target(in: model.sessions)?.confirmConvertToUTF8AndEdit()
-                    }
-                }
-                Button("取消", role: .cancel) {
-                    if model.pendingUTF8Convert?.id == convert?.id { model.pendingUTF8Convert = nil }
-                }
-            } message: {
-                Text("保存时会改用UTF-8编码写回这个文件。只用旧编码打开它的其他App可能显示乱码。")
             }
     }
 }

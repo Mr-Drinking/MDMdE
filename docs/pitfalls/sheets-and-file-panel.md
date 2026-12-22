@@ -23,8 +23,18 @@
 - 读 sheet 此刻的圆角：放一块铺满 sheet、`cornerConfiguration` 设成 `.containerConcentric()` 的 UIView，在 `layoutSubviews` 里读 `effectiveRadius(corner:)`
   （`ContainerCornerRadiusReader`）。这块视图要 `.ignoresSafeArea()`，否则比 sheet 矮一截（底部主屏指示条那 34pt），读数偏小。
   读出来的是布局坐标：常驻 sheet 收起、浮在中等高度时系统把整块内容缩小显示。`containerCornerOffset(_:sizeToFit:)` 对 sheet 里的底栏没有作用。
-- iPhone 竖屏的常驻文件面板随键盘显隐，弹窗挂在当前可见的那一层。新加的弹窗、以及「马上就要弹窗」的等待状态，都要算进 `hasAnyModalPresented`，
-  把面板钉住：否则收键盘时面板正往上弹，弹框挂到半路的面板上弹不出来，面板也跟着不见（0.2.3 验收 4.6，「更改存不进」漏了这一项）。
+- SwiftUI 的 `.alert`、`.confirmationDialog`、`.fileImporter`、`.quickLookPreview` 不能一个接一个地换着用，也不能中途撤下（iOS 27.3 模拟器，iPhone、iPad 一样）：
+  - 前一个还在屏幕上就把状态换成下一个：提示框后面接操作表，后一个出不来；提示框自动撤下、后面还排着一个，36 次有 35 次出不来，旧的留在屏幕上。
+  - 上一个快速查看刚收完就弹提示框，SwiftUI 会把它往后压 200 毫秒以上，UIKit 那边看不出来。这时撤下，过一会儿它照样冒出来，再也收不掉。
+  - 弹出的那一刻状态又变了，挂在同一层上的 `.task(id:)`、`.onChange` 会漏掉这一次。
+  - 所在的那一层没了（转屏时常驻面板收走），系统会把 `isPresented` 设回 `false`，和用户点了取消分不开。
+- 直接用 UIKit 从主窗口的控制器弹也会撞上：`present` 遇到别的弹出收起没做完时会往后压；`UIDocumentPickerViewController`、`QLPreviewController` 要等另一个进程准备好才真的弹出来，
+  头一次两三秒，这期间 `presentedViewController`、`presentingViewController` 都是空的。这时常驻面板收走又回来（转屏两次），SwiftUI 和 UIKit 对「面板在不在」记岔了，面板再也不出现。
+  所以弹窗放在自己的窗口里（`DialogPresenter`），用 `present` 的完成回调认「弹上了」。
+- 弹窗显示着、正在收起时打开标签页总览（`fullScreenCover`），全屏层会卡在屏幕上，同一层上以后的弹出也都失灵。快捷键什么时候都按得到，`openTabOverview` 自己要判断。
+- 用户按了提示框的按钮、在选择器里选好了文件、关掉快速查看，回调都在控制器从屏幕上消失的同一刻到，不会更晚（iOS 27.3 模拟器）。往下划掉文件选择器，也会来 `documentPickerWasCancelled`。
+- 总览、共享表单从常驻文件面板上弹，面板随键盘显隐会把它们一起带走。这类弹出和「马上就要弹窗」的等待状态都要算进 `pinsPersistentSheetVisibility`，把面板钉住（0.2.3 验收 4.6）。
+  正要换成设置、大纲这类表单时例外：面板不收走，表单弹不出来。
 - 跨转屏保留状态的二级弹窗（`ActiveSheet`：设置、大纲、统计、移动目标选择）不能重复挂在随宽窄屏显隐的 `PersistentFileSheet` 里：
   否则 iPhone 竖屏转横屏时 `PersistentFileSheet` 卸载会连带关掉二级弹窗再由主视图重建（导航栈丢失）。统一只挂在主视图 `ZStack` 上（`ActiveSheetPresenter`），
   从窄屏弹出前先收起 `PersistentFileSheet` 并在 `onDismiss` 经 `pendingActiveSheet` 呈现（`WorkspaceShell`、`AppModel`）。

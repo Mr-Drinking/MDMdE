@@ -10,7 +10,8 @@
 //   · WindowModel+Navigation.swift：后退前进、打开文稿和链接，离开文稿、关标签页之前先把文稿存好的事务；
 //   · WindowModel+Search.swift：路径直达、全文搜索；
 //   · WindowModel+FileOperations.swift：新建、导入、拷贝剪切粘贴、改名、移动、删除；
-//   · WindowModel+Persistence.swift：路径变了以后改本窗口里的引用，存取上次的标签页。
+//   · WindowModel+Persistence.swift：路径变了以后改本窗口里的引用，存取上次的标签页；
+//   · WindowModel+Dialogs.swift：提示框、文件选择器、快速查看排成一条队列，一次只出一个。
 // 改名/移动/删除/卸载工作区前均先 await 会话保存与关闭，所有写盘走 NSFileCoordinator，绝不写回旧路径复活文件。
 
 import Foundation
@@ -39,7 +40,11 @@ final class WindowModel {
         saveTabs()
     }
 
-    weak var windowScene: UIWindowScene?
+    weak var windowScene: UIWindowScene? {
+        didSet { dialogPresenter.advance() }
+    }
+    /// 窗口在前台、能操作。起始页套在另一层宿主里，那里读不到`scenePhase`，所以记在这里。
+    var isSceneActive = false
 
     var store: WorkspaceStore { shared.store }
     var sessions: DocumentSessionPool { shared.sessions }
@@ -99,22 +104,7 @@ final class WindowModel {
         set { shared.syncsPreferencesWithICloud = newValue }
     }
 
-    /// 偏好同步等用户拿主意的事（差异选择、超时、换号提示）。设置面板开着时由它来弹，否则由主界面弹。
-    var preferencesSyncPrompt: SharedAppStore.PreferencesSyncPrompt? { shared.preferencesSyncPrompt }
     var isConfirmingPreferencesSync: Bool { shared.isConfirmingPreferencesSync }
-    func resolvePreferencesSync(_ choice: CloudPreferencesSync.InitialSyncChoice) { shared.resolvePreferencesSync(choice) }
-    func retryPreferencesSync() { shared.retryPreferencesSync() }
-    func startPreferencesSyncFromLocal() { shared.startPreferencesSyncFromLocal() }
-    func acknowledgePreferencesSyncPrompt(_ prompt: SharedAppStore.PreferencesSyncPrompt) {
-        shared.acknowledgePreferencesSyncPrompt(prompt)
-    }
-    /// 打开「使用iCloud云盘」以后容器里没有「斟酌笔记」，正在问用户（修复重构计划 3E-6 第 5 件）。
-    /// 和上面偏好同步的提示框一样，设置面板开着时由它来弹，否则由主界面弹。
-    var isAskingAboutICloudDefaultFolder: Bool { shared.isAskingAboutICloudDefaultFolder }
-    @discardableResult
-    func answerICloudDefaultFolderQuestion(_ choice: SharedAppStore.ICloudDefaultFolderChoice, id: UUID?) -> Task<Error?, Never>? {
-        shared.answerICloudDefaultFolderQuestion(choice, id: id)
-    }
     var isICloudDriveEnabled: Bool {
         shared.isICloudDriveEnabled
     }
@@ -127,10 +117,6 @@ final class WindowModel {
 
     func enableICloudDrive() {
         shared.enableICloudDrive()
-    }
-
-    func disableICloudDrive() async -> Error? {
-        await shared.disableICloudDrive()
     }
 
     func displayPath(of path: String) -> String {
@@ -216,7 +202,10 @@ final class WindowModel {
 
     /// 窄屏常驻文件底栏 sheet 及其当前高度档位；宽屏侧边栏可见性。
     var showsOverview = false {
-        didSet { if showsOverview { dismissKeyboard() } }
+        didSet {
+            if showsOverview { dismissKeyboard() }
+            dialogPresenter.advance()
+        }
     }
     var fileTreeDetent: PresentationDetent = WindowModel.collapsedFileSheetDetent
     var columnVisibility: NavigationSplitViewVisibility
@@ -233,39 +222,20 @@ final class WindowModel {
     var pendingActiveSheet: ActiveSheet?
     /// 窄屏常驻文件面板当前是否挂载在视图层级中（由 WorkspaceShell 维护）。
     @ObservationIgnored var isPersistentSheetMounted = false
-    var createItemRequest: CreateItemRequest?
-    var renameRequest: RenameRequest?
-    var pendingMoveConflict: PendingMoveConflict?
-    var pendingDeleteRequest: PendingDeleteRequest?
-    var pendingRemoveWorkspace: String?
-    var folderDeleteRequest: PendingDeleteRequest?
-    var pendingDeleteAppFolder: String? {
-        get { folderDeleteRequest?.paths.first }
-        set { folderDeleteRequest = newValue.map { makeDeleteRequest([$0]) } }
+    /// 等着的、正在显示的弹窗。只在 WindowModel+Dialogs.swift 里改。
+    var dialogs = DialogQueue<WindowDialog>() {
+        didSet { dialogPresenter.advance() }
     }
-    var pendingExternalURL: URL?
-    var pendingMissingLocalLink: PendingMissingLink?
-    var pendingErrorAlert: PendingErrorAlert? {
-        didSet {
-            guard let oldValue, pendingErrorAlert == nil else { return }
-            shared.didDismissAlert(oldValue)
-        }
-    }
-    var pendingUnsavedClose: PendingUnsavedClose?
-    /// 文稿内冲突「重新载入磁盘版本」确认弹窗目标路径（挂在 WindowModals，避免和窄屏常驻文件面板抢呈现层级）。
-    var pendingConflictReload: PendingDocumentAction?
-    /// 文稿内非 UTF-8「转为 UTF-8 并编辑」确认弹窗目标路径（挂在 WindowModals）。
-    var pendingUTF8Convert: PendingDocumentAction?
+    @ObservationIgnored private(set) lazy var dialogPresenter = DialogPresenter(self)
+    /// 窗口已经关了。它发起的操作可能还没做完，出了错不能再往这里弹。
+    @ObservationIgnored var isRetired = false
+    @ObservationIgnored private var dialogWatch: Task<Void, Never>?
     /// 关文稿的标签页前正在存盘：存不进时紧接着要弹补救框（「无法保存“X”」），这段时间常驻文件面板不随键盘收起而弹出
     private(set) var isSavingBeforeClose = false
     /// 系统共享表单正在准备或显示：钉住窄屏常驻文件面板，免得共享扩展里弹键盘把面板和共享表单一起带走。
-    private(set) var isPresentingShareSheet = false
-    var fileImporterRequest: FileImporterRequest?
-    /// 用系统快速查看打开的非文本文件（SVG、图片、PDF 等）。
-    var quickLookURL: URL? {
-        didSet { quickLookAccess = quickLookURL.map(SecurityScopedFileAccess.init) }
+    private(set) var isPresentingShareSheet = false {
+        didSet { dialogPresenter.advance() }
     }
-    @ObservationIgnored private var quickLookAccess: SecurityScopedFileAccess?
     /// 文件列表里拷贝、剪切的项目（在此处粘贴）
     private(set) var fileClipboard: FileClipboardItem?
     /// 文件树「拷贝」要先等存盘、下载，这是等着的那个任务。只在 WindowModel+FileOperations.swift 里读写。
@@ -330,6 +300,7 @@ final class WindowModel {
             adoptLeftoverInboxCopies()
         }
         if !waitsForPresentation { presentRecoveredDrafts() }
+        dialogWatch = watchDialogs()
     }
 
     /// SwiftUI可能先建出未挂到场景的窗口模型，它不能领走启动时的恢复稿和错误提示。
@@ -337,13 +308,13 @@ final class WindowModel {
         acceptsBackups = true
         shared.restoreUncopiedDrafts(in: self)
         shared.restoreWaitingBackups()
-        shared.deliverBackupNotice()
     }
 
     isolated deinit {
         if let fileChangeSubscription {
             shared.fileChanges.unsubscribe(fileChangeSubscription)
         }
+        dialogWatch?.cancel()
         textSearchTask?.cancel()
         pendingQuickLookTask?.cancel()
         toastTask?.cancel()
@@ -368,6 +339,7 @@ final class WindowModel {
     }
 
     func handleSceneDidBecomeActive() {
+        isSceneActive = true
         shared.handleAppDidBecomeActive()
         Task {
             await shared.rescanAndCheckExternalModifications()
@@ -375,11 +347,13 @@ final class WindowModel {
     }
 
     func handleSceneWillResignInactive() {
+        isSceneActive = false
         saveTabs()
         shared.flushAllSessionsWithBackgroundTask()
     }
 
     func handleSceneDidEnterBackground() {
+        isSceneActive = false
         saveTabs()
         shared.handleSceneDidEnterBackground(leavingScene: windowScene)
         shared.flushAllSessionsWithBackgroundTask()
@@ -416,13 +390,7 @@ final class WindowModel {
         let onShowToast: (String) -> Void = { [weak self] msg in
             self?.showToast(msg)
         }
-        let onSaveError: (DocumentSession.SaveFailure) -> Void = { [weak self] failure in
-            guard let self, pendingErrorAlert == nil else { return }
-            pendingErrorAlert = PendingErrorAlert(
-                title: "保存失败", message: failure.message, blockingDocument: failure.path,
-                blockingSessionID: failure.sessionID, isSaveFailure: true
-            )
-        }
+        let onSaveError: (DocumentSession.SaveFailure) -> Void = { [weak shared] in shared?.report($0) }
         // 已断开、已冻结或正处于外部移动/删除 100ms 核对期的旧会话仍留给原标签页，绝不新建幽灵会话或顶替绑定。
         if let existing = bound ?? sessions.existingSession(for: path),
            existing.isDetached || existing.isFrozen || existing.isPendingExternalMoveDetach || existing.isCheckingExternalRemoval
@@ -551,22 +519,15 @@ final class WindowModel {
         }
     }
 
+    /// 用户在这个窗口里做的事没做成。后台出的错（存不进、备份、同步、下载）不弹框，用横幅（`SharedAppStore.report`）。
     func showError(title: String, message: String) {
-        pendingErrorAlert = PendingErrorAlert(title: title, message: message)
+        ask(.error(PendingErrorAlert(title: title, message: message)))
     }
 
     /// 文件操作出错时提示。被打开着的文稿挡下的（`FileOperationBlocked.unsaved`），说明按原因写，
     /// 提示框记着挡住它的那一篇，多一个「打开文稿」（`openBlockingDocument`，修复重构计划 3E-6 第 2 件）。
     func showFileOperationError(title: String, _ error: Error) {
-        pendingErrorAlert = PendingErrorAlert(title: title, fileOperationError: error)
-    }
-
-    func showTransferError(title: String, _ error: Error) {
-        if let other = pendingErrorAlert {
-            guard other.isSaveFailure, let blocker = (error as? FileOperationBlocked)?.blockedBy,
-                  other.blockingSessionID == blocker.sessionID else { return }
-        }
-        showFileOperationError(title: title, error)
+        ask(.error(PendingErrorAlert(title: title, fileOperationError: error)))
     }
 
     // MARK: 文件夹与收藏
@@ -701,6 +662,7 @@ extension WindowModel {
 
     /// 需要把常驻文件面板钉在当前显隐态的弹窗（提示框、文件选择器、总览、快速查看、共享）：
     /// 不含 `activeSheet` / `pendingActiveSheet`，因为顶层表单始终由主界面弹出、会先收起常驻面板，转屏时不重现。
+    /// 排着还没出来的弹窗也算：收了键盘、弹窗正要出来的时候，面板不跟着弹上弹下。
     var pinsPersistentSheetVisibility: Bool { isPresentingShareSheet || hasSheetPinnedModal }
 
     private var hasOtherModalPresented: Bool {
@@ -710,24 +672,7 @@ extension WindowModel {
     }
 
     private var hasSheetPinnedModal: Bool {
-        showsOverview
-            || createItemRequest != nil
-            || renameRequest != nil
-            || pendingMoveConflict != nil
-            || pendingDeleteRequest != nil
-            || pendingRemoveWorkspace != nil
-            || pendingDeleteAppFolder != nil
-            || pendingExternalURL != nil
-            || pendingMissingLocalLink != nil
-            || pendingErrorAlert != nil
-            || preferencesSyncPrompt != nil
-            || isAskingAboutICloudDefaultFolder
-            || pendingUnsavedClose != nil
-            || pendingConflictReload != nil
-            || pendingUTF8Convert != nil
-            || isSavingBeforeClose
-            || fileImporterRequest != nil
-            || quickLookURL != nil
+        showsOverview || !dialogs.isAtRest || isSavingBeforeClose
     }
 
     func presentSheet(_ sheet: ActiveSheet) {
@@ -870,7 +815,7 @@ extension WindowModel {
                 }
             } catch {
                 isPresentingShareSheet = false
-                showTransferError(title: "无法共享", error)
+                showFileOperationError(title: "无法共享", error)
             }
         }
     }

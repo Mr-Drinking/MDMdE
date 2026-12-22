@@ -399,7 +399,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
             ).title,
             "无法保存“甲.md”"
         )
-        win.pendingUnsavedClose = nil
+        win.cancelUnsavedClose()
         try await waitUntil { !win.isSavingBeforeClose }
 
         // 尚未重载前又不可用：标题再带回「iCloud不可用，」
@@ -485,13 +485,16 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         try Data([0]).write(to: d.backups)
         draft.applyExternalBatchReplacement("换号时磁盘满")
         switchAppleAccount(on: d)
-        try await waitUntil { d.window.pendingErrorAlert != nil }
-        XCTAssertEqual(d.window.pendingErrorAlert?.title, "无法备份更改")
+        try await waitUntil { d.shared.currentNotice != nil }
+        XCTAssertEqual(d.shared.currentNotice?.notice.title, "无法备份更改")
+        XCTAssertNil(d.window.pendingErrorAlert, "后台出的错不弹框")
         XCTAssertTrue(d.window.existingSession(for: d.window.currentTab) === draft)
         XCTAssertTrue(draft.isFrozen && draft.hasUnkeptChanges)
         XCTAssertEqual(try String(contentsOf: draft.fileURL, encoding: .utf8), "旧稿")
         try FileManager.default.removeItem(at: d.backups)
         d.shared.sessions.backUpAll()
+        await d.shared.sessions.backups?.drain()
+        XCTAssertNil(d.shared.currentNotice, "备份写进去了，横幅自己收起")
         let restored = try await reopen(d, id: draft.id)
         XCTAssertEqual(restored.currentText, "换号时磁盘满")
     }
@@ -538,7 +541,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         try await waitUntil { win.pendingUnsavedClose != nil }
         XCTAssertEqual(win.pendingUnsavedClose?.path, retypedPath)
         XCTAssertEqual(win.pendingUnsavedClose?.reason, .iCloudFrozen)
-        win.pendingUnsavedClose = nil
+        win.cancelUnsavedClose()
         try await waitUntil { !win.isSavingBeforeClose }
         XCTAssertTrue(win.tabs.contains { $0.id == retypedTab })
         XCTAssertFalse(retyped.isClosed)
@@ -661,7 +664,7 @@ extension ICloudUnsavedChangesTests {
         let successor = WindowModel(shared: d.shared, isPrimaryWindow: true)
         try await waitUntil { successor.existingSession(for: successor.currentTab) === draft }
         XCTAssertEqual(successor.openText(of: "iCloud:甲.md"), "写不下的字")
-        XCTAssertEqual(successor.pendingErrorAlert?.title, "无法备份更改")
+        XCTAssertEqual(d.shared.currentNotice?.notice.title, "无法备份更改", "没有窗口的时候出的错，留给下一个窗口")
         XCTAssertTrue(draft.hasUnkeptChanges)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root)
         await successor.saveLocalCopy(of: draft, beforeLeaving: false)
@@ -728,7 +731,7 @@ extension ICloudUnsavedChangesTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root) }
         d.shared.unregisterWindow(extra.windowID)
-        try await waitUntil { d.window.pendingErrorAlert != nil }
+        try await waitUntil { d.shared.currentNotice != nil }
         XCTAssertNotEqual(d.window.selectedID, start)
         XCTAssertTrue(d.window.existingSession(for: d.window.currentTab) === draft)
         XCTAssertEqual(draft.currentText, "窗口断开前")

@@ -1054,15 +1054,15 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertTrue(prefSync.isActive)
         XCTAssertTrue(kv.writtenDataKeys.isEmpty, "两边都是默认值、都没有收藏时不用往云端写任何东西")
         window.enableICloudDrive()
-        for _ in 0..<100 where !window.isAskingAboutICloudDefaultFolder {
+        for _ in 0..<100 where !window.shared.isAskingAboutICloudDefaultFolder {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertTrue(loadingStore.isICloudContainerAvailable)
-        XCTAssertTrue(window.isAskingAboutICloudDefaultFolder, "容器里没有「斟酌笔记」：问")
+        XCTAssertTrue(window.shared.isAskingAboutICloudDefaultFolder, "容器里没有「斟酌笔记」：问")
         XCTAssertFalse(loadingStore.hasICloudDefaultWorkspace, "问之前不建")
-        let created = await window.answerICloudDefaultFolderQuestion(.createFolder, id: window.shared.defaultFolderQuestionID)?.value
+        let created = await window.shared.answerICloudDefaultFolderQuestion(.createFolder, id: window.shared.defaultFolderQuestionID)?.value
         XCTAssertNil(created ?? nil)
-        XCTAssertFalse(window.isAskingAboutICloudDefaultFolder)
+        XCTAssertFalse(window.shared.isAskingAboutICloudDefaultFolder)
         XCTAssertTrue(loadingStore.hasICloudDefaultWorkspace)
         XCTAssertNotNil(loadingStore.workspace(named: WorkspaceStore.iCloudDefaultWorkspacePath))
 
@@ -1089,14 +1089,14 @@ final class ICloudSyncTests: XCTestCase {
         await session.checkExternalModification()
         XCTAssertTrue(session.hasExternalConflict)
 
-        let blockedError = await window.disableICloudDrive()
+        let blockedError = await window.shared.disableICloudDrive()
         XCTAssertNotNil(blockedError, "有未解决冲突的云端文稿时关闭 iCloud 应被拦截")
         XCTAssertTrue(loadingStore.isICloudContainerAvailable)
         XCTAssertEqual(evictRecorder.count, 0)
 
         // 4. 解决冲突后关闭 iCloud 云盘：回收本机副本、隐藏 iCloud 工作区、默认新建自动回落本地、且绝不清空 KVS 里的远端收藏
         await session.resolveConflictByReloadingDisk()
-        let disableError = await window.disableICloudDrive()
+        let disableError = await window.shared.disableICloudDrive()
         XCTAssertNil(disableError)
         XCTAssertEqual(evictRecorder.count, 1)
         XCTAssertEqual(loadingStore.iCloudState, .disabledByUser)
@@ -1110,14 +1110,14 @@ final class ICloudSyncTests: XCTestCase {
         //    默认新建位置仍是 iCloud，没有「斟酌笔记」时新文稿落在 iCloud 根目录
         try fm.removeItem(at: fakeDocs.appending(path: WorkspaceStore.defaultWorkspaceName))
         window.enableICloudDrive()
-        for _ in 0..<100 where !window.isAskingAboutICloudDefaultFolder {
+        for _ in 0..<100 where !window.shared.isAskingAboutICloudDefaultFolder {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertTrue(loadingStore.isICloudContainerAvailable)
-        XCTAssertTrue(window.isAskingAboutICloudDefaultFolder, "关掉开关再打开会再问")
+        XCTAssertTrue(window.shared.isAskingAboutICloudDefaultFolder, "关掉开关再打开会再问")
         XCTAssertFalse(loadingStore.hasICloudDefaultWorkspace, "不自己补建")
-        XCTAssertNil(window.answerICloudDefaultFolderQuestion(.waitForCloud, id: window.shared.defaultFolderQuestionID), "等待同步：没有要接着做的")
-        XCTAssertFalse(window.isAskingAboutICloudDefaultFolder)
+        XCTAssertNil(window.shared.answerICloudDefaultFolderQuestion(.waitForCloud, id: window.shared.defaultFolderQuestionID), "等待同步：没有要接着做的")
+        XCTAssertFalse(window.shared.isAskingAboutICloudDefaultFolder)
         XCTAssertTrue(syncService.isUserEnabled)
         XCTAssertTrue(window.isICloudDriveEnabled)
         XCTAssertFalse(loadingStore.hasICloudDefaultWorkspace)

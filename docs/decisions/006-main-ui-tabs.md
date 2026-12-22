@@ -7,7 +7,7 @@
 
 ## 结论
 
-- **纯SwiftUI优先，原生Liquid Glass。**系统有的控件就用系统的；自绘的只有标签页（规则13）。2026-12-07作者在真机上试用实验05后定稿，实验05冻结。
+- **纯SwiftUI优先，原生Liquid Glass。**系统有的控件就用系统的；自绘的只有标签页和顶栏（规则13）。2026-12-07作者在真机上试用实验05后定稿，实验05冻结。
 - **单一标签页体系**：App始终至少一个标签页；首次启动、新建标签页、关掉最后一个标签页都停在「斟酌」起始页。
 - **不做**：私有接口、反编译Safari；标签页分组；在地址栏上左右滑动切换标签页；用UIKit手动叠层托管标签条；全局替换（2026-12-16去掉：地址栏`%`全文搜索只报找到几处，当前文稿的查找替换走系统的查找交互）。
 
@@ -37,7 +37,7 @@
 
 ## 顶栏
 
-- 宽顶栏的第一行用`containerCornerOffset(.horizontal, sizeToFit: true)`避让窗口按钮（红绿灯），标签条仍占整行。宽顶栏的按钮和地址栏仍是自绘的玻璃胶囊，没有迁进系统工具栏。
+- 宽顶栏的第一行用`containerCornerOffset(.horizontal, sizeToFit: true)`避让窗口按钮（红绿灯），标签条仍占整行。顶栏的按钮和地址栏是自绘的玻璃胶囊，不迁进系统工具栏（作者定）：系统导航栏的收起（`UIBarMinimization`，查的是iOS 27.3 SDK）只能整条收走，不给进度，也不能指定收起后的样子，做不出下面的小胶囊。
 - **随滚动收起**：`MarkdownCore.ScrollChromeModel`逐段移植Chromium iOS的`FullscreenModel`（平滑滚动分支，许可证见ADR-009）。完全展开时往下滚有16pt起始死区；收完至少滚80pt（`minimumCollapseDistance`，两种顶栏的高度差更大时取高度差）；往回滚不设死区。快滑和惯性由`ScrollChromeDamper`限速。编辑器和预览各自报按下、滚动、松手、停稳；进度只在顶栏里读（`ProgressiveTopChrome`），整页不跟着每帧重算。
 - **收起的画面照Safari「底部」模式**：同一颗地址胶囊随进度连续缩小、挪到顶上正中（画出来的那一层是`AddressCapsule.visualFrame`，它在布局里占的位置不变；曲线是`TopChromeMorph.collapse`，先慢后快再慢），文件名跟着缩到0.8倍，前面的路径边收窄边淡出；宽顶栏两侧的按钮、标签条朝胶囊缩小淡出。
   - 小胶囊的中线对齐顶栏第一行的中线，所有设备一个规则；碰到窗口按钮时往旁边让到刚好不碰（`TopChromeMorph.collapsedLane`）。尺寸照Safari（高30pt、文字离边约19pt），位置不跟Safari的「顶部」模式（作者定）。

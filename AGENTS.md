@@ -25,6 +25,10 @@ cd Packages/MarkdownCore && swift test
 ```
 
 ```bash
+xcodegen generate && xcodebuild -scheme MDMdE -destination 'generic/platform=iOS Simulator' build
+```
+
+```bash
 node --test scripts/cla.test.mjs scripts/third-party-notices.test.mjs && node scripts/third-party-notices.mjs --check
 ```
 
@@ -61,7 +65,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 5. **许可证。** 项目以 `GPL-3.0-only` 发布（`LICENSE`），附 `libgit2` 链接例外（`LINKING-EXCEPTION.md`）与 GPLv3 第 7 条名称/品牌保留（`TRADEMARKS.md`）。
    只引入与 GPLv3 及 App Store 均兼容的依赖，许可证限于这些 SPDX 标识：`MIT`、`ISC`、`BSD-2-Clause`、`BSD-3-Clause`、`Apache-2.0`、`Zlib`、
    `BSL-1.0`、`0BSD`、`Unlicense`、`CC0-1.0`、`PSF-2.0`、不带 Exhibit B 的 `MPL-2.0`；字体另可用 `OFL-1.1` 和 GUST 字体许可证
-   （GFL，法律上就是 LPPL 1.3c，声明里记作 `LPPL-1.3c`；2026-12-13 起，只限字体）。双许可的依赖选其中一项，在 ADR-009 写明选了哪项。
+   （GFL，法律上就是 LPPL 1.3c，声明里记作 `LPPL-1.3c`；只限字体）。双许可的依赖选其中一项，在 ADR-009 写明选了哪项。
    `libgit2` 通过 `LINKING-EXCEPTION.md` 接入；它内含的 xdiff（`LGPL-2.1-or-later`）是唯一的 LGPL 例外，条件见 ADR-009。
    除此以外不引入第三方 GPL、LGPL、EPL 或仅 GPLv2 的代码（不把 bash、git 本体、GNU 工具或第三方 LGPL 库链接进 App）。
    每引入或升级一个依赖，在 ADR-009（`docs/decisions/009-license.md`）记一笔，并重新生成第三方声明 `THIRD-PARTY-NOTICES.md`（构建脚本会检查有没有漏）。
@@ -89,7 +93,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 11. **不确定就写下来。** 没验证过的东西标「未验证」，不要写成事实；实验结论和踩到的坑写回对应的 README。
 12. **界面文字用简体中文，代码注释用中文，标识符用英文。**界面文字不加中西文、数字之间的手动空格（盘古之白），间距交给系统排版。
     口吻照系统 App：句子短，说「无法」「不可用」，说「更改」不说「改动」（ADR-007「界面用词」）。
-13. **优先用系统控件。** 系统更新时它们会自己变好；自绘的只有标签页。没有合适的系统控件时，先问这个功能是不是非做不可。
+13. **优先用系统控件。** 系统更新时它们会自己变好；自绘的只有标签页和顶栏（ADR-006）。没有合适的系统控件时，先问这个功能是不是非做不可。
 14. **编辑器的功能按模块组织**（ADR-012）。一个功能一个模块，有明确的建立与拆除时机；文本视图、代理和控制器只做转发，
     模块之间直接调用方法。实验 01 把功能写在一个控制器里，那是原型的写法，不是范例。
 15. **不要假设文字只从键盘进来。** 听写、随手写、扫描文本、拖放、粘贴、自动改正、写作工具都会改文本。
@@ -109,7 +113,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
     同一件事有几处在判断（比如原件变没变：读盘比对、写入核对、重启恢复），口径要一致，改一处就核对其余几处。
     改了函数在某种状态下的返回值，查遍调用方。
     同一块逻辑第二次出同类问题，先停下来换设计，不再加标记、等待或豁免；要改已定的规则就先问作者。
-    几个信号先后不定时，不要配对去重，每次都去读那个能直接读到的事实（R11的换号通知修了三轮才改对）。
+    几个信号先后不定时，不要配对去重，每次都去读那个能直接读到的事实。
     回归测试从使用方的要求推导预期，比如与仓库里已提交的产物比对，不能只让同一套实现生成两次再互比。
     加拦截的修复同时测放行方向：条件恢复以后照常能走通，否则「一直拦着」也能通过全部测试。
     新用例要反向核对：临时改回旧写法，它必须失败。随机序列里操作的先后也要随机，不能按实现预想的次序给。
@@ -149,12 +153,12 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 - 关页和注销窗口只释放引用。有改动的会话只有保存成功、同版本另存成功或用户明确放弃才能离池。备份成功也要保留原会话。
   有删除、同名替换或新建云端默认文件夹的提问时，按钮捕获当次请求，操作前复核目标身份或连接代次。
 - iCloud异常（未登录、系统关云盘、换号、账号标识读不出、容器不可用）走`MarkdownCore.ICloudFreezeMachine`与`SessionPool.freezeICloudSessions`同步整块冻结：
-  在第一次`await`之前永久锁死旧`UIDocument`、解绑路径、保留所有iCloud页只读、撤下「斟酌笔记」询问并改由`WorkspaceStore.frozenICloudTree`灰显文件树；恢复后不自动解冻，等用户点「重新载入」统一换用全新`UIDocument`按R3核对（ADR-007「iCloud整块冻结与恢复」）。
+  在第一次`await`之前永久锁死旧`UIDocument`、解绑路径、保留所有iCloud页只读、撤下「斟酌笔记」询问并改由`WorkspaceStore.frozenICloudTree`灰显文件树；恢复后不自动解冻，等用户点「重新载入」统一换用全新`UIDocument`按「本地备份与恢复」核对（ADR-007「iCloud整块冻结与恢复」）。
   换号只看读到的账号，通知只是提醒去核对，不配对、不等待。冻结代次和`iCloudImportFence`要等通知到了才推进，身份可能先变：iCloud里每个写入点在写之前另外核对实时身份（`ICloudAccountCheck`），
   按钮和选择器在发起时绑定许可。
 - 文稿重载与脏状态统一用 `DocumentSaveSnapshot.sameText` 按 UTF-8 字节比较。个人收藏存成条目（位置、是不是文件夹、收藏时间，iCloud 条目另记账号，
   `MarkdownCore.FavoriteEntry`），按收藏时间排；设置与收藏同步每项一个 KVS 键，编排在 `MarkdownCore.PreferencesSyncEngine`，App 只做接线。
-  合并前查前提（账号、云端标记、本机读得出），基线只记读回一致的，先删后加、按全部键数核对上限；读不出不当成空（R1、R1b）。
+  合并前查前提（账号、云端标记、本机读得出），基线只记读回一致的，先删后加、按全部键数核对上限；读不出不当成空（ADR-007「设置与收藏同步」）。
 - 文件面板「导入文件…」和系统交来的单文件都走 `WorkspaceStore.receiveIncomingFile`。保留 `LSSupportsOpeningDocumentsInPlace = true`，
   已索引的文稿原地打开，其余导入默认新建位置。手动「另存副本」用 `localCopyDestination`。自动备份用 `SessionBackups`，按会话和实际保存的版本清理，恢复先核对原件、账号和容器代次。详见 ADR-007。
 - `textView(_:shouldChangeTextIn:replacementText:)`、`textView(_:editMenuForTextIn:suggestedActions:)` 和 `UITextView.selectedRange`

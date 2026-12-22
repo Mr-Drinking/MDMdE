@@ -477,6 +477,19 @@ await page.waitForFunction(() => {
 await page.click('#content a[href="#top"]');
 await page.waitForFunction(() => window.scrollY === 0, null, { timeout: 3000 });
 assert.equal(page.url(), urlBeforeAnchorClick, '点页内锚点不得导航');
+
+// 顶部留白变了（横幅出来、收起）：停在最顶的跟着让位，读到中间的画面不动
+const insetShift = await page.evaluate(() => {
+  const heading = document.querySelectorAll('#content h1')[2];
+  const top = () => heading.getBoundingClientRect().top;
+  const change = (inset) => { const before = top(); window.MDPreview.setContentInsets(inset, 0, inset); return Math.round(top() - before); };
+  window.scrollTo(0, 0);
+  const atTop = [change(170), change(40)];
+  window.scrollTo(0, 300);
+  const reading = [change(170), change(40)];
+  return { atTop, reading, scrollY: window.scrollY };
+});
+assert.deepEqual(insetShift, { atTop: [130, -130], reading: [0, 0], scrollY: 300 });
 await page.evaluate(() => window.MDPreview.setContentInsets(0, 0, 0));
 
 // ---- 9. Mermaid 画到一半切换深浅色：收尾等最新一轮画完，缓存不串色，屏外公式照常按需渲染 ----

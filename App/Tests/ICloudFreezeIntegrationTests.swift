@@ -1573,19 +1573,51 @@ extension ICloudFreezeIntegrationTests {
         XCTAssertTrue(s.isFrozen)
     }
 
+    /// 冻结时要往iCloud里写的提问都撤下，问本机的都留着；离不开的那篇的补救框也留着。
+    func testFreezingWithdrawsOnlyQuestionsThatWriteToICloud() async throws {
+        let d = try await auditDevice(), other = WindowModel(shared: d.shared, isPrimaryWindow: false)
+        let local = try await d.store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "甲")
+        func ask(_ win: WindowModel, about path: String, in folder: CreateItemDestination, named name: String) {
+            win.requestRename(path)
+            win.requestDelete([path])
+            if case .folder(let folder) = folder { win.requestCreateDocument(in: folder) } else { win.requestCreateInICloud(.file) }
+            win.requestImportFiles(into: folder)
+            win.ask(.missingLink(PendingMissingLink(rawLink: "没有.md", suggestedPath: "\(name)没有.md")))
+            win.ask(.moveConflict(PendingMoveConflict(
+                conflict: MoveConflict(sourcePath: "\(name)源.md", destinationFolder: "\(name)目标", existingPath: "\(name)目标/源.md"), remainingPaths: []
+            )))
+        }
+        let session = try await open("iCloud:甲.md", in: d.win)
+        session.applyExternalBatchReplacement("没存的字")
+        session.hasExternalConflict = true
+        d.win.closeTab(d.win.selectedID)
+        try await waitUntil { d.win.pendingUnsavedClose != nil && !d.win.isSavingBeforeClose }
+        ask(d.win, about: "iCloud:甲.md", in: .iCloudDocumentsRoot, named: "iCloud:")
+        ask(other, about: local, in: .folder(WorkspaceStore.defaultWorkspaceName), named: "\(WorkspaceStore.defaultWorkspaceName)/")
+        XCTAssertEqual(d.win.dialogs.all.count, 7)
+        XCTAssertEqual(other.dialogs.all.count, 6)
+        // 发出换号信号的这一拍就要撤下，等一等的话别的核对也会撤，看不出是不是冻结时撤的
+        d.token.value = nil
+        NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
+        XCTAssertEqual(d.win.dialogs.all.map(\.id), [try XCTUnwrap(d.win.pendingUnsavedClose).id])
+        XCTAssertEqual(other.dialogs.all.count, 6)
+        XCTAssertTrue(session.isFrozen)
+    }
+
     /// 3：退出账号以后不打算再用的，能关掉iCloud云盘，不再显示「iCloud不可用」。
     func testSignedOutUserCanTurnOffICloudDrive() async throws {
         let d = try await auditDevice()
         _ = try await open("iCloud:甲.md", in: d.win)
+        for path in ["iCloud:乙.pdf", "Device:资料/乙.pdf"] { d.shared.reportDownloadFailure(of: path, CocoaError(.fileReadUnknown)) }
         try await signOut(d)
+        XCTAssertEqual(d.win.notice?.subject, .download("Device:资料/乙.pdf"), "iCloud里的下载失败不用再说")
         XCTAssertTrue(d.shared.isICloudDriveEnabled)
         // 两个窗口都在问要不要关，在一个里答了，另一个跟着撤下
         let other = WindowModel(shared: d.shared, isPrimaryWindow: false)
-        other.ask(.turnOffICloudDrive())
-        XCTAssertEqual(other.dialogs.all.count, 1)
-        let error = await d.shared.disableICloudDrive()
-        XCTAssertNil(error)
-        try await waitUntil { other.dialogs.all.isEmpty }
+        for win in [d.win, other] { win.ask(.turnOffICloudDrive()) }
+        XCTAssertTrue(d.win.press("关闭并移除本地副本"))
+        try await waitUntil { !d.shared.isICloudDriveEnabled && other.dialogs.all.isEmpty }
+        XCTAssertNil(d.win.pendingErrorAlert)
         XCTAssertFalse(d.shared.isICloudFrozen)
         XCTAssertFalse(d.store.isICloudFrozen)
         XCTAssertFalse(d.shared.isICloudDriveEnabled)

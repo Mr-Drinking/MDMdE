@@ -58,11 +58,27 @@ final class WindowNoticeTests: XCTestCase {
             order.append(entry.subject)
             app.shared.dismissNotice(entry.id)
         }
-        XCTAssertEqual(order.prefix(2), [.saveFailed(session.id), .backup(.writeFailed)])
+        XCTAssertEqual(order.prefix(2), [.backup(.writeFailed), .saveFailed(session.id)], "备份也写不进，退出就丢字，排最前")
         XCTAssertEqual(order.suffix(2), [.download("iCloud:甲.pdf"), .sync(.favoriteLimit)])
         XCTAssertEqual(order.count, 5)
         try setWritable(true, session)
         await session.discardAndCloseDocument()
+    }
+
+    /// 新来的一条排在别的后面，或者没有地方放：横幅上看不到它，要另说一声。看过的、已经露出来的不说。
+    func testNoticesBehindAnotherAreMentioned() async throws {
+        let app = try makeApp()
+        app.shared.report(.writeFailed)
+        let shown = try XCTUnwrap(app.first.notice?.id)
+        XCTAssertNil(app.first.waitingNotice(behind: shown))
+        XCTAssertEqual(app.first.waitingNotice(behind: nil)?.id, shown, "没有地方放")
+        app.shared.reportDownloadFailure(of: "iCloud:甲.pdf", CocoaError(.fileReadUnknown))
+        let waiting = try XCTUnwrap(app.first.waitingNotice(behind: shown))
+        XCTAssertEqual(waiting.notice.brief, "无法下载“甲.pdf”")
+        app.shared.noticeWasSeen(waiting.id)
+        XCTAssertNil(app.first.waitingNotice(behind: shown))
+        app.shared.noticeWasSeen(shown)
+        XCTAssertNil(app.first.waitingNotice(behind: nil))
     }
 
     /// 关掉横幅只是嫌它挡着：还没存住的，窗口都进了后台就放回来。存进去了的、别的提示不放。
@@ -80,7 +96,7 @@ final class WindowNoticeTests: XCTestCase {
         XCTAssertNil(app.second.notice, "还有别的窗口在前台，不去打扰它")
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         app.shared.handleSceneDidEnterBackground(leavingScene: scene)
-        XCTAssertEqual(app.shared.notices.entries.map(\.subject), [.saveFailed(session.id), .backup(.writeFailed)])
+        XCTAssertEqual(Set(app.shared.notices.entries.map(\.subject)), [.saveFailed(session.id), .backup(.writeFailed)])
         XCTAssertEqual(app.second.notice?.isSeen, false)
 
         while let entry = app.second.notice { app.shared.dismissNotice(entry.id) }
@@ -109,6 +125,36 @@ final class WindowNoticeTests: XCTestCase {
         XCTAssertEqual(app.first.toastMessage, "无法写入原文件，请检查磁盘空间或权限后重试。")
         XCTAssertNil(app.first.notice)
         try setWritable(true, session)
+        await session.discardAndCloseDocument()
+    }
+
+    /// 点「重试」：还是写不进，横幅一个字不变，要说一声；写进去了横幅收起；这时才发现别处改过，就不说空间和权限。
+    func testRetryingSaysSoWhenItStillCannotSave() async throws {
+        let app = try makeApp()
+        let path = try await app.store.createDocument(in: folder, named: "甲")
+        app.first.openFile(path)
+        let session = try await loadedSession(path, in: app.first)
+        func retry() async throws -> String? {
+            app.first.toastMessage = nil
+            await app.first.retrySaving(session.id, for: try XCTUnwrap(app.first.notice?.id))
+            return app.first.toastMessage
+        }
+        try setWritable(false, session)
+        try await failSaving(session)
+        var said = try await retry()
+        XCTAssertEqual(said, "仍然无法保存，请检查磁盘空间或权限。")
+        XCTAssertNotNil(app.first.notice)
+        try setWritable(true, session)
+        said = try await retry()
+        XCTAssertNil(said)
+        XCTAssertNil(app.first.notice)
+
+        try setWritable(false, session)
+        try await failSaving(session)
+        try Data("别处的字\n".utf8).write(to: session.fileURL, options: .atomic)
+        said = try await retry()
+        XCTAssertTrue(session.hasExternalConflict)
+        XCTAssertNil(said, "有冲突横幅了，不是空间和权限的事")
         await session.discardAndCloseDocument()
     }
 
@@ -225,16 +271,16 @@ final class WindowNoticeTests: XCTestCase {
         app.shared.report(.writeFailed)
         for _ in 0..<2 {
             let win = WindowModel(shared: app.shared, isPrimaryWindow: false)
-            XCTAssertEqual(win.notice?.subject, .saveFailed(session.id))
+            XCTAssertEqual(win.notice?.subject, .backup(.writeFailed))
             XCTAssertEqual(win.notice?.isSeen, false)
             XCTAssertTrue(win.dialogs.all.isEmpty)
             app.shared.unregisterWindow(win.windowID)
         }
-        app.shared.dismissNotice(try XCTUnwrap(app.shared.currentNotice?.id))
-        XCTAssertEqual(app.shared.currentNotice?.notice.title, "无法备份更改")
         app.shared.noticeWasSeen(try XCTUnwrap(app.shared.currentNotice?.id))
-        XCTAssertNotNil(app.shared.currentNotice, "看过不等于关掉")
+        XCTAssertEqual(app.shared.currentNotice?.notice.title, "无法备份更改", "看过不等于关掉")
         app.shared.backupRecovered(from: .writeFailed)
+        XCTAssertEqual(app.shared.currentNotice?.notice.title, "保存失败")
+        app.shared.dismissNotice(try XCTUnwrap(app.shared.currentNotice?.id))
         XCTAssertNil(app.shared.currentNotice)
         try setWritable(true, session)
         await session.discardAndCloseDocument()

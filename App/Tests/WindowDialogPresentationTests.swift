@@ -84,28 +84,150 @@ final class WindowDialogPresentationTests: XCTestCase {
         }
     }
 
-    /// 横屏手机打字时键盘上面只剩一两行正文：横幅不出来，用轻提示说一声；收起键盘再出来，那时才算看过。
-    func testNoticesWaitWhileTypingInLandscape() async throws {
+    /// 打字时键盘上面放不下（手机横屏只剩一两行正文）：横幅不出来，用轻提示说一声，收起键盘再出，那时才算看过。放得下就照常出。
+    func testNoticesWaitWhileThereIsNoRoomToType() async throws {
         try await launch()
-        model.openFile("笔记/甲.md")
-        let session = try XCTUnwrap(model.documentSession(for: "笔记/甲.md"))
-        try await waitUntil("打开") { session.isLoaded }
-        window.rootViewController?.traitOverrides.verticalSizeClass = .compact
-        try await Task.sleep(for: .milliseconds(300))
-        let screen = window.bounds
-        NotificationCenter.default.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil, userInfo: [
-            UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: screen.maxY - 260, width: screen.width, height: 260)),
-        ])
-        try await Task.sleep(for: .milliseconds(300))
+        _ = try await openPlainDocument()
+        func showKeyboard(leaving visible: CGFloat) async throws {
+            let height = window.bounds.height - window.safeAreaInsets.top - 56 - visible
+            NotificationCenter.default.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil, userInfo: [
+                UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: window.bounds.height - height, width: window.bounds.width, height: height)),
+            ])
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        func hideKeyboard() {
+            for name in [UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification] {
+                NotificationCenter.default.post(name: name, object: nil)
+            }
+        }
+        model.toastMessage = nil
+        try await showKeyboard(leaving: 300)
         app.report(SessionBackups.Issue.writeFailed)
+        try await waitUntil("放得下，横幅照常出") { self.app.currentNotice?.isSeen == true }
+        XCTAssertNil(model.toastMessage)
+        app.backupRecovered(from: .writeFailed)
+
+        try await showKeyboard(leaving: 120)
+        // 正好不在前台，轻提示没人看得见：回到前台再说
+        model.isSceneActive = false
+        app.report(SessionBackups.Issue.writeFailed)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertNil(model.toastMessage)
+        model.isSceneActive = true
         try await waitUntil("轻提示") { self.model.toastMessage == "无法备份更改" }
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(app.currentNotice?.isSeen, false)
-        for name in [UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification] {
-            NotificationCenter.default.post(name: name, object: nil)
-        }
+        hideKeyboard()
         try await waitUntil("横幅出来") { self.app.currentNotice?.isSeen == true }
         app.backupRecovered(from: .writeFailed)
+    }
+
+    /// 横幅占的地方算进正文顶上的留白，收起就还回去。文件面板拉到全高、整页都盖住时，换到面板里，也算露出来了。
+    func testBannersMakeRoomAndFollowTheFullHeightPanel() async throws {
+        try await launch()
+        let session = try await openPlainDocument()
+        let editor = session.editorController(for: model.windowID, preferences: model.editorPreferences).textView
+        try await waitUntil("编辑器排好") { editor.contentInset.top > 50 }
+        let before = editor.contentInset.top
+        app.report(SessionBackups.Issue.writeFailed)
+        try await waitUntil("让出地方") { editor.contentInset.top > before + 50 }
+        app.backupRecovered(from: .writeFailed)
+        try await waitUntil("还回去") { abs(editor.contentInset.top - before) < 1 }
+        model.fileTreeDetent = .large
+        app.report(SessionBackups.Issue.writeFailed)
+        try await waitUntil("在面板里露出来") { self.app.currentNotice?.isSeen == true }
+        app.backupRecovered(from: .writeFailed)
+        model.fileTreeDetent = WindowModel.collapsedFileSheetDetent
+
+        // 不在前台、快速打开盖着的时候不算看过
+        for (hide, show) in [
+            ({ self.model.handleSceneWillResignInactive() }, { self.model.handleSceneDidBecomeActive() }),
+            ({ self.model.isAddressEditing = true }, { self.model.isAddressEditing = false }),
+        ] {
+            hide()
+            app.report(SessionBackups.Issue.writeFailed)
+            try await Task.sleep(for: .milliseconds(400))
+            XCTAssertEqual(app.currentNotice?.isSeen, false)
+            show()
+            try await waitUntil("露出来") { self.app.currentNotice?.isSeen == true }
+            app.backupRecovered(from: .writeFailed)
+        }
+    }
+
+    /// 有弹窗没答、关页前正在存盘（多半接着就要问）时，文件面板保持原样：键盘收了它也不在下面弹上来，完了才回来。
+    func testThePanelStaysPutUnderADialog() async throws {
+        try await launch()
+        let session = try await openPlainDocument()
+        func hideKeyboard(after act: () async throws -> Void) async throws {
+            NotificationCenter.default.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil, userInfo: [
+                UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: window.bounds.height - 300, width: window.bounds.width, height: 300)),
+            ])
+            try await waitUntil("打字时面板收走") { self.chain.count == 1 }
+            try await act()
+            for name in [UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification] {
+                NotificationCenter.default.post(name: name, object: nil)
+            }
+            try await Task.sleep(for: .milliseconds(600))
+            XCTAssertEqual(chain.count, 1)
+        }
+        try await hideKeyboard {
+            _ = ask("还没答")
+            try await expect("还没答")
+        }
+        model.dismissFirstDialog()
+        try await expectNothing("面板回来")
+
+        session.applyExternalBatchReplacement("还没存\n")
+        let release = try await holdReading(session)
+        defer { release.signal() }
+        try await hideKeyboard {
+            model.closeTab(model.selectedID)
+            XCTAssertTrue(model.isSavingBeforeClose)
+        }
+        release.signal()
+        try await waitUntil("关掉") { !self.model.isSavingBeforeClose && self.model.currentDocument == nil }
+        try await expectNothing("面板回来")
+    }
+
+    /// 起始页滚到中间时横幅出来、收起，内容不跳；停在最顶的跟着让位。
+    func testStartPageOnlyMovesWhenItIsAtTheTop() async throws {
+        try await launch()
+        for index in 0..<14 { model.toggleFavorite(try await app.store.createDocument(in: "笔记", named: "收藏\(index)")) }
+        window.frame.size.height = 460
+        func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+        let page = try XCTUnwrap(window.rootViewController?.view)
+        try await waitUntil("起始页排好") { all(page).contains { ($0 as? UIScrollView)?.contentSize.height ?? 0 > 700 } }
+        try await Task.sleep(for: .milliseconds(400))
+        let scroll = try XCTUnwrap(all(page).compactMap { $0 as? UIScrollView }.max { $0.contentSize.height < $1.contentSize.height })
+        // 拿一行当记号，看它在屏幕上挪没挪
+        let mark = try XCTUnwrap(all(scroll).first { (12...90).contains($0.bounds.height) && $0.bounds.width > 100 })
+        func top() -> CGFloat { mark.convert(mark.bounds, to: nil).minY }
+        func move(_ change: () -> Void) async throws -> CGFloat {
+            let before = top()
+            change()
+            try await Task.sleep(for: .milliseconds(600))
+            return top() - before
+        }
+        for (note, offset) in [("最顶", -scroll.adjustedContentInset.top), ("中间", 180)] as [(String, CGFloat)] {
+            scroll.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+            try await Task.sleep(for: .milliseconds(200))
+            let shown = try await move { app.report(SessionBackups.Issue.writeFailed) }
+            let hidden = try await move { app.backupRecovered(from: .writeFailed) }
+            if note == "最顶" {
+                XCTAssertGreaterThan(shown, 50, note)
+                XCTAssertEqual(shown, -hidden, accuracy: 1, note)
+            } else {
+                XCTAssertEqual(shown, 0, accuracy: 1, note)
+                XCTAssertEqual(hidden, 0, accuracy: 1, note)
+            }
+        }
+    }
+
+    private func openPlainDocument() async throws -> DocumentSession {
+        model.openFile("笔记/甲.md")
+        let session = try XCTUnwrap(model.documentSession(for: "笔记/甲.md"))
+        try await waitUntil("打开") { session.isLoaded }
+        return session
     }
 
     /// 用户自己关掉快速查看、选择器（系统收起控制器）：当作看完了、取消了，不再弹出来，下一个接着出。
@@ -150,6 +272,13 @@ final class WindowDialogPresentationTests: XCTestCase {
         XCTAssertTrue(field.isFirstResponder)
         model.dismissFirstDialog()
         try await expectNothing()
+        // 主界面自己的照常收掉
+        let session = try await openPlainDocument()
+        let editor = session.editorController(for: model.windowID, preferences: model.editorPreferences).textView
+        try await waitUntil("编辑器排好") { editor.window != nil }
+        XCTAssertTrue(editor.becomeFirstResponder())
+        model.dismissKeyboard()
+        XCTAssertFalse(editor.isFirstResponder)
     }
 
     /// 窗口关了（场景断开）：弹着的马上跟着没有，没看过的出错提示进横幅。
@@ -181,26 +310,12 @@ final class WindowDialogPresentationTests: XCTestCase {
         XCTAssertTrue(key.isKeyWindow)
     }
 
-    /// 共享要先下载、存盘，能等上几分钟：这时弹窗、总览、设置都照常。准备好时有别的东西盖着，说一声没共享成。
+    /// 共享要先下载、存盘，能等上几分钟：这时弹窗、总览、设置、文件面板都照常。准备好时有别的东西盖着，说一声没共享成。
     func testEverythingElseWorksWhileSharingIsBeingPrepared() async throws {
         try await launch()
-        let path = "笔记/甲.md", url = try XCTUnwrap(app.store.url(for: path))
-        model.openFile(path)
-        let session = try XCTUnwrap(model.documentSession(for: path))
-        try await waitUntil("打开") { session.isLoaded }
-        session.applyExternalBatchReplacement("还没存\n")
-        // 别的程序正在读这一篇，存盘要等它读完
-        let release = DispatchSemaphore(value: 0)
-        await withCheckedContinuation { (ready: CheckedContinuation<Void, Never>) in
-            Thread.detachNewThread {
-                NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: nil) { _ in
-                    ready.resume()
-                    _ = release.wait(timeout: .now() + 20)
-                }
-            }
-        }
+        let session = try await openPlainDocument(), path = session.logicalPath
+        let release = try await startSharing(session)
         defer { release.signal() }
-        model.shareFileTreeItem(path)
         XCTAssertTrue(model.isPresentingShareSheet)
         XCTAssertFalse(model.isShareSheetOnScreen)
 
@@ -208,6 +323,11 @@ final class WindowDialogPresentationTests: XCTestCase {
         try await expect("准备时出的错")
         model.cancelDialog(id)
         try await expectNothing()
+        let editor = session.editorController(for: model.windowID, preferences: model.editorPreferences).textView
+        NotificationCenter.default.post(name: UITextView.textDidBeginEditingNotification, object: editor)
+        try await waitUntil("打字时文件面板收走") { self.chain.count == 1 }
+        NotificationCenter.default.post(name: UITextView.textDidEndEditingNotification, object: editor)
+        try await expectNothing("面板回来")
         model.openTabOverview()
         XCTAssertTrue(model.showsOverview)
         try await closeOverview()
@@ -216,6 +336,8 @@ final class WindowDialogPresentationTests: XCTestCase {
         try await waitUntil("设置") { self.model.activeSheet != nil && self.chain.count == 2 && self.isMainSettled }
 
         XCTAssertTrue(model.isPresentingShareSheet, "还在准备")
+        model.shareFileTreeItem("笔记/旧编码.md")
+        XCTAssertEqual(model.toastMessage, "上一次共享还在准备，请稍候。")
         release.signal()
         try await expect("无法共享")
         XCTAssertFalse(model.isPresentingShareSheet)
@@ -234,6 +356,40 @@ final class WindowDialogPresentationTests: XCTestCase {
         try await expect("共享表单收了以后")
         model.cancelDialog(last)
         try await expectNothing()
+    }
+
+    /// 还在准备就关了窗口：没有地方出共享表单，准备好了也不用在别的窗口说「无法共享」。
+    func testClosingTheWindowWhileSharingIsBeingPreparedSaysNothing() async throws {
+        try await launch()
+        let release = try await startSharing(try await openPlainDocument())
+        model.windowScene = nil
+        app.unregisterWindow(model.windowID)
+        release.signal()
+        try await waitUntil("准备好了") { !self.model.isPresentingShareSheet }
+        XCTAssertNil(app.currentNotice)
+    }
+
+    /// 共享一篇有没存的字的文稿，停在存盘那一步。
+    private func startSharing(_ session: DocumentSession) async throws -> DispatchSemaphore {
+        session.applyExternalBatchReplacement("还没存\n")
+        let release = try await holdReading(session)
+        model.shareFileTreeItem(session.logicalPath)
+        return release
+    }
+
+    /// 别的程序正在读这一篇：存盘要等读完，放开（`signal`）才往下走。
+    private func holdReading(_ session: DocumentSession) async throws -> DispatchSemaphore {
+        let url = try XCTUnwrap(app.store.url(for: session.logicalPath))
+        let release = DispatchSemaphore(value: 0)
+        await withCheckedContinuation { (ready: CheckedContinuation<Void, Never>) in
+            Thread.detachNewThread {
+                NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: nil) { _ in
+                    ready.resume()
+                    _ = release.wait(timeout: .now() + 120)
+                }
+            }
+        }
+        return release
     }
 
     /// 在选择器里选好了：文件交回来，照发起时的目标导入。
@@ -314,6 +470,7 @@ final class WindowDialogPresentationTests: XCTestCase {
         let environment = ProcessInfo.processInfo.environment
         let first = UInt64(environment["MDMDE_DIALOG_UI_SEED"] ?? "")
         let count = UInt64(environment["MDMDE_DIALOG_UI_SEQUENCES"] ?? "") ?? (first == nil ? 12 : 1)
+        var turns = 0
         for seed in (first ?? 1)..<((first ?? 1) + count) {
             var random = SplitMix(state: seed)
             var steps: [String] = []
@@ -336,11 +493,11 @@ final class WindowDialogPresentationTests: XCTestCase {
                     let isOpen = model.activeSheet != nil || model.pendingActiveSheet != nil
                     steps.append(isOpen ? "收设置" : "开设置")
                     if isOpen { closeSheet() } else { model.presentSettings() }
-                case 10:
-                    let regular = Bool.random(using: &random)
+                default:
+                    let regular = !model.usesSidebarLayout
+                    if !model.dialogs.isAtRest { turns += 1 }
                     steps.append(regular ? "变宽" : "变窄")
                     setWidth(regular: regular)
-                default: break
                 }
                 let pause = [0, 0, 3, 20, 80, 200, 450].randomElement(using: &random) ?? 0
                 steps.append("\(pause)")
@@ -356,6 +513,7 @@ final class WindowDialogPresentationTests: XCTestCase {
             setWidth(regular: false)
             try await expectNothing(note)
         }
+        if first == nil { XCTAssertGreaterThan(turns, 0, "这几段里没有一次是弹窗开着时转屏") }
     }
 
     /// App 里开合动画做完才收，那时总览一定已经弹出来了。
@@ -437,7 +595,7 @@ final class WindowDialogPresentationTests: XCTestCase {
         model.windowScene = scene
         window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(rootView: WorkspaceShell().environment(model!))
-        model.isSceneActive = true
+        model.handleSceneDidBecomeActive()
         setWidth(regular: false)
         window.makeKeyAndVisible()
         addTeardownBlock { @MainActor [window, model, root] in

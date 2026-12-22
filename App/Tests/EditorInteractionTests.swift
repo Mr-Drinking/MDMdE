@@ -57,6 +57,80 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertNil(view.markedTextColor?())
     }
 
+    /// 顶部留白变大（横幅出来）、变回去：没在打字时，停在最顶的跟着让位，滚到中间的不动；
+    /// 正在打字时正文不动，写着的那一行不会被推到键盘后面，要被横幅盖住了才让出来。
+    func testBannersOnlyMoveTheTextWhenTheyHaveTo() throws {
+        let editor = EditorViewController(preferences: EditorPreferences())
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = editor
+        window.makeKeyAndVisible()
+        defer {
+            editor.teardown()
+            window.isHidden = true
+        }
+        let view = editor.textView, line = "一行字\n"
+        func inset(_ top: CGFloat) {
+            editor.updateChromeInsets(top: top, bottom: 80)
+            editor.view.layoutIfNeeded()
+        }
+        func caretTop() throws -> CGFloat { view.caretRect(for: try XCTUnwrap(view.selectedTextRange).end).minY - view.contentOffset.y }
+
+        for lines in [9, 200] {
+            editor.loadDocumentText(String(repeating: line, count: lines), restoreCaret: 0, restoreScrollY: nil)
+            inset(100)
+            view.setContentOffset(CGPoint(x: 0, y: -100), animated: false)
+            inset(230)
+            XCTAssertEqual(view.contentOffset.y, -230, accuracy: 1)
+            inset(100)
+            XCTAssertEqual(view.contentOffset.y, -100, accuracy: 1)
+        }
+        view.setContentOffset(CGPoint(x: 0, y: 700), animated: false)
+        inset(230)
+        XCTAssertEqual(view.contentOffset.y, 700, accuracy: 1)
+        inset(100)
+        XCTAssertEqual(view.contentOffset.y, 700, accuracy: 1)
+
+        view.becomeFirstResponder()
+        for (row, start) in [(8, -100), (40, 700)] as [(Int, CGFloat)] {
+            view.selectedRanges = [NSRange(location: row * line.utf16.count, length: 0)]
+            view.setContentOffset(CGPoint(x: 0, y: start), animated: false)
+            let before = try caretTop()
+            XCTAssertGreaterThan(before, 230)
+            inset(230)
+            XCTAssertEqual(try caretTop(), before, accuracy: 1, "写着第\(row + 1)行，正文没动")
+            inset(100)
+            XCTAssertEqual(try caretTop(), before, accuracy: 1)
+        }
+        view.selectedRanges = [NSRange(location: 0, length: 0)]
+        view.setContentOffset(CGPoint(x: 0, y: -100), animated: false)
+        inset(230)
+        XCTAssertGreaterThanOrEqual(try caretTop(), 230, "第一行会被盖住，要让出来")
+        inset(100)
+        XCTAssertEqual(view.contentOffset.y, -100, accuracy: 1, "横幅收起，回到最顶")
+    }
+
+    /// 查找时顶上出来一条横幅：正看着的那一处不能被它盖住。
+    func testFindResultMovesOutFromUnderABanner() throws {
+        let view = EditorTextView(usingTextLayoutManager: true)
+        view.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
+        view.contentInsetAdjustmentBehavior = .never
+        view.contentInset.top = 100
+        view.text = String(repeating: "第一行\n", count: 90)
+        view.layoutIfNeeded()
+        let module = FindModule(textView: view)
+        module.install()
+        defer { module.teardown() }
+        let start = try XCTUnwrap(view.position(from: view.beginningOfDocument, offset: 160))
+        let range = try XCTUnwrap(view.textRange(from: start, to: XCTUnwrap(view.position(from: start, offset: 2))))
+        module.viewportChanged(keyboardOverlap: 300)
+        view.contentOffset.y = view.contentSize.height - 800
+        XCTAssertTrue(module.reveal(range))
+        view.contentInset.top = 230
+        module.viewportChanged(keyboardOverlap: 300)
+        XCTAssertGreaterThanOrEqual(view.firstRect(for: range).minY - view.contentOffset.y, 230)
+    }
+
     func testFindResultStaysAboveKeyboardWhenItGrows() throws {
         let view = EditorTextView(usingTextLayoutManager: true)
         view.frame = CGRect(x: 0, y: 0, width: 390, height: 800)

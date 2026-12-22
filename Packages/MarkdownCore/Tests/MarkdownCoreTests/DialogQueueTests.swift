@@ -176,15 +176,17 @@ final class NoticeBoardTests: XCTestCase {
                 case 4: windows += 1
                 case 5: windows = max(0, windows - 1)
                 case 6, 7:
-                    guard windows > 0, let first = board.entries.first else { continue }
-                    let reported = board.markSeen(first.id)
-                    run.record("窗口里看见\(first.subject)")
-                    if (reported != nil) != seen.insert(first.id).inserted { return XCTFail(run.failure("看过没有只告诉一次")) }
+                    // 显示哪一条由窗口按轻重取，不一定是最先来的
+                    guard windows > 0, let shown = board.entries.randomElement(using: &random) else { continue }
+                    let reported = board.markSeen(shown.id)
+                    run.record("窗口里看见\(shown.subject)")
+                    if reported?.id != (seen.insert(shown.id).inserted ? shown.id : nil) { return XCTFail(run.failure("看过没有只告诉一次")) }
+                    if board.entries.contains(where: { $0.isSeen != seen.contains($0.id) }) { return XCTFail(run.failure("看过的记错了")) }
                 case 8:
-                    guard windows > 0, let first = board.entries.first else { continue }
-                    run.record("关掉\(first.subject)")
-                    guard board.dismiss(first.id) != nil else { return XCTFail(run.failure("关不掉")) }
-                    open[first.subject] = nil
+                    guard windows > 0, let shown = board.entries.randomElement(using: &random) else { continue }
+                    run.record("关掉\(shown.subject)")
+                    guard board.dismiss(shown.id)?.id == shown.id else { return XCTFail(run.failure("关不掉")) }
+                    open[shown.subject] = nil
                 default:
                     run.record("第\(subject)件事解决了")
                     board.resolve { $0 == subject }

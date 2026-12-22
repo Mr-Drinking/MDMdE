@@ -16,3 +16,6 @@
   横屏（第一行中线 30pt、收起后顶栏 49pt）下沿伸出 3pt，iPhone 13 mini 横屏点点按区 `dy = 0.95` 处没反应（iOS 27.3 模拟器，
   `testScrollChromeRestoresAfterRotationAndForeground`）。只把透明点按层用 `.offset(y:)` 挪进栏里，看得见的胶囊不动
   （`MarkdownCore.TopChromeHitArea`）。
+- 滚动内容顶上的留白会变的（横幅出来、收起），用 `.contentMargins(.top, …, for: .scrollContent)`，不用内容的 `.padding(.top)`：滚到中间时改内边距，画面跟着跳；
+  `contentMargins` 停在最顶才跟着让，滚到中间不动（iOS 27.3 模拟器，`testStartPageOnlyMovesWhenItIsAtTheTop`）。预览页的留白是 CSS 内边距，同样会跳，
+  `preview.js` 的 `setContentInsets` 里留白变多少就补滚多少。

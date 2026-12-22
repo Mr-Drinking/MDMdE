@@ -121,6 +121,29 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         XCTAssertTrue(device.kv.writtenDataKeys.isEmpty)
     }
 
+    /// 提示框上的三个按钮各做各的，不能接反：接反了会用错的一边盖掉收藏。
+    func testChoosingASideWithTheButtons() async throws {
+        let both = ["iCloud:笔记/甲.md", "iCloud:待同步/远端.md"]
+        for (title, favorites, cloud, isActive) in [
+            ("以云端为准", ["iCloud:笔记/甲.md"], ["笔记/甲.md"], true),
+            ("以本机为准", both, ["笔记/甲.md", "待同步/远端.md"], true),
+            ("取消", both, ["笔记/甲.md"], false),
+        ] {
+            let env = try makeEnv()
+            try write("甲", to: "笔记/甲.md", in: env.iCloudDocs)
+            let device = makeSyncingDevice(env: env, cloudFavorites: ["笔记/甲.md", "待同步/远端.md"])
+            let window = WindowModel(shared: device.shared, isPrimaryWindow: false)
+            device.shared.syncsPreferencesWithICloud = false
+            device.kv.dropFavorites(["待同步/远端.md"])
+            device.shared.syncsPreferencesWithICloud = true
+            try await waitUntilOrFail { window.dialogs.all.count == 1 }
+            XCTAssertTrue(window.press(title))
+            XCTAssertEqual(device.prefSync.isActive, isActive, title)
+            XCTAssertEqual(device.shared.favorites, favorites, title)
+            XCTAssertEqual(device.kv.favoritePaths, cloud, title)
+        }
+    }
+
     // MARK: - 这次改动不往云端推
 
     /// 云端变了（别的设备又收藏了一篇，这台设备上还没有它的文件）：并进本机的收藏，按收藏时间排在前面，
@@ -754,9 +777,13 @@ extension SharedAppStoreCloudStateTests {
         defer {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: env.iCloudDocs.path)
         }
-        let error = await answer(device, .createFolder)
+        // 照提示框上的按钮按：没建成要说一声
+        let window = WindowModel(shared: device.shared, isPrimaryWindow: false)
+        try await waitUntilOrFail { window.dialogs.all.count == 1 }
+        XCTAssertTrue(window.press("新建“斟酌笔记”"))
+        try await waitUntilOrFail { window.pendingErrorAlert != nil }
+        XCTAssertEqual(window.pendingErrorAlert?.title, "无法新建文件夹")
         XCTAssertFalse(defaultFolderExists(in: env))
-        XCTAssertNotNil(error, "没有创建目录，调用方却收不到错误")
     }
 }
 

@@ -163,6 +163,12 @@ final class WindowPendingRequestTests: XCTestCase {
         second.mountFolder(url: dir1, replacingWorkspaceID: nil)
         try await waitUntil { store.workspaces.filter(\.isExternalBookmark).count == 2 }
         XCTAssertNotNil(first.pendingRemoveWorkspace)
+        // 没变的，按下去正好移除它
+        first.dismissFirstDialog()
+        XCTAssertTrue(first.press("移除"))
+        try await waitUntil { !store.workspaces.contains { $0.id == ws2.id } }
+        XCTAssertEqual(store.workspaces.filter(\.isExternalBookmark).count, 1)
+        XCTAssertTrue(first.dialogs.all.isEmpty)
     }
 
     func testReauthorizingAnEarlierWorkspaceShiftsDuplicateNamesInOneBatch() async throws {

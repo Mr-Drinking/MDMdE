@@ -227,13 +227,14 @@ struct StartPageView: View {
             }
             .frame(maxWidth: 720, alignment: .leading)
             .padding(.horizontal, isRegularWidth ? 28 : 16)
-            .padding(.top, topSafeArea + chromeTopInset)
             .padding(.bottom, bottomSafeArea + chromeBottomInset + 24)
             .frame(maxWidth: .infinity)
             // 滚动视图铺满整个宽度（顶栏后面的边缘虚化才不会在两侧断掉），内容在安全区里居中
             .padding(.leading, leadingSafeArea)
             .padding(.trailing, trailingSafeArea)
         }
+        // 不写成内容的内边距：横幅出来、收起时，滚到中间的内容会跟着跳
+        .contentMargins(.top, topSafeArea + chromeTopInset, for: .scrollContent)
         .ignoresSafeArea(.container, edges: [.top, .bottom])
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(Color(.systemGroupedBackground).ignoresSafeArea())

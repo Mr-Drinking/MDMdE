@@ -11,6 +11,7 @@ final class FindModule: EditorModule {
     private unowned let textView: EditorTextView
     private var result: UITextRange?
     private var keyboardOverlap: CGFloat = 0
+    private var topInset: CGFloat = 0
     private var viewportSize: CGSize = .zero
     /// 最近一次报告的查找会话状态（`sessionChanged(active:)`）。
     private var isSessionActive = false
@@ -47,10 +48,12 @@ final class FindModule: EditorModule {
         forgetResult()
     }
 
-    /// 切换输入法或展开替换栏时，系统不会再要求滚到同一个结果。只在可见区域改变时补一次。
+    /// 切换输入法、展开替换栏、顶上出来一条横幅时，系统不会再要求滚到同一个结果。只在可见区域改变时补一次。
     func viewportChanged(keyboardOverlap: CGFloat) {
-        guard self.keyboardOverlap != keyboardOverlap || viewportSize != textView.bounds.size else { return }
+        let topInset = textView.adjustedContentInset.top
+        guard self.keyboardOverlap != keyboardOverlap || self.topInset != topInset || viewportSize != textView.bounds.size else { return }
         self.keyboardOverlap = keyboardOverlap
+        self.topInset = topInset
         viewportSize = textView.bounds.size
         if let result { _ = reveal(result) }
     }

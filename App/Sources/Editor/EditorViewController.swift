@@ -342,12 +342,20 @@ final class EditorViewController: UIViewController,
         // 必须在改动 textContainerInset 之前调整 contentOffset：改变左右 textContainerInset 会令 TextKit 2 布局失效，
         // 若紧接着在布局重建前调用 setContentOffset，后续换宽会触发系统 TextKit 2 末段坐标归零（contentSize 卡死）。
         let oldTopInset = textView.contentInset.top
-        let wasAtTop = textView.contentOffset.y <= -oldTopInset + 4
         if abs(oldTopInset - chromeTopInset) > 0.5 {
+            let offset = textView.contentOffset.y
+            // 停在最顶的跟着让位，滚到中间的不动。正在打字时也不动，只在光标那一行要被盖住时让出来：
+            // 横幅出来时整篇往下推的话，正在写的那一行就到键盘后面去了
+            let target = if let caret = visibleCaret(topInset: oldTopInset) {
+                min(offset, caret.minY - 12 - chromeTopInset)
+            } else {
+                offset <= -oldTopInset + 4 ? -chromeTopInset : offset
+            }
             textView.contentInset.top = chromeTopInset
-            if wasAtTop {
+            let y = max(target, -chromeTopInset)
+            if y != offset {
                 isProgrammaticScroll = true
-                textView.setContentOffset(CGPoint(x: 0, y: -chromeTopInset), animated: false)
+                textView.setContentOffset(CGPoint(x: 0, y: y), animated: false)
                 isProgrammaticScroll = false
             }
         }
@@ -378,6 +386,15 @@ final class EditorViewController: UIViewController,
         findModule.viewportChanged(keyboardOverlap: keyboardOverlapHeight)
         lineNumberModule.scrollViewDidScroll()
         return abs(oldInset.left - targetInset.left) > 0.5 || abs(oldInset.right - targetInset.right) > 0.5
+    }
+
+    /// 正在打字、看得见的光标。换了宽度的那一轮布局行还没重排，不算。
+    private func visibleCaret(topInset: CGFloat) -> CGRect? {
+        guard textView.isFirstResponder, abs(textView.bounds.width - lastLayoutWidth) <= 1,
+              let end = textView.selectedTextRange?.end else { return nil }
+        let caret = textView.caretRect(for: end), top = textView.contentOffset.y
+        let isVisible = caret.maxY > top + topInset && caret.minY < top + textView.bounds.height - keyboardOverlapHeight
+        return isVisible ? caret : nil
     }
 
     private func applyScrollIndicatorInsets() {

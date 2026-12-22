@@ -673,6 +673,7 @@ final class SharedAppStore {
             for win in registeredWindows {
                 win.dismissICloudEditingModalsOnFreeze()
             }
+            dismissICloudDownloadNotices()
             refreshFavoriteList()
         }
         // 空容器换址时同一信号需要先锁旧容器，再启用新容器。
@@ -1032,6 +1033,7 @@ final class SharedAppStore {
                 win.cleanupICloudContainerPaths()
             }
         }
+        dismissICloudDownloadNotices()
         pruneAllUnusedSessions()
     }
 

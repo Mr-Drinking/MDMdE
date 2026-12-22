@@ -4,7 +4,7 @@
 
 // 后台出的错，显示在每个窗口的页面顶上，不挡操作（SharedAppStore+Notices.swift）。
 // 窗口里只挂一份（WorkspaceShell 的详情区），在所有页面上面，页面按它的高度往下让；窄屏文件面板拉到全高、整页都盖住时换到面板里。
-// 解决了自己收起，别的留到用户关掉。横屏手机打字时不出来，先用轻提示说一声，收起键盘再出。
+// 解决了自己收起，别的留到用户关掉。新来的排在别的后面，或者打字时键盘上面放不下，先用轻提示说一声，轮到它、收起键盘再出。
 
 import MarkdownCore
 import SwiftUI
@@ -12,7 +12,7 @@ import SwiftUI
 struct NoticeBanner: View {
     /// 放在文件面板里的那一份。
     var isInFilePanel = false
-    /// 横屏手机打字时，键盘上面只剩一两行正文，横幅放进来就一行都看不见了。
+    /// 打字时键盘上面可能只剩一两行正文（手机横屏），横幅放进来就一行都看不见了。
     var hasRoom = true
     @Environment(WindowModel.self) private var model
 
@@ -24,7 +24,8 @@ struct NoticeBanner: View {
     }
 
     var body: some View {
-        let latest = model.notice, entry = hasRoom ? latest : nil
+        let entry = hasRoom ? model.notice : nil
+        let waiting = model.waitingNotice(behind: entry?.id)
         // 没有横幅时也留着，外面才量得到高度变回 0
         VStack(spacing: 0) {
             if let entry { card(entry.notice, subject: entry.subject, id: entry.id) }
@@ -37,8 +38,8 @@ struct NoticeBanner: View {
             }
             model.shared.noticeWasSeen(id)
         }
-        .onChange(of: hasRoom ? nil : latest?.id) { _, id in
-            if id != nil, let latest, !latest.isSeen { model.showToast(latest.notice.brief) }
+        .onChange(of: isInSight ? waiting?.id : nil) { _, id in
+            if id != nil, let waiting { model.showToast(waiting.notice.brief) }
         }
     }
 
@@ -47,13 +48,7 @@ struct NoticeBanner: View {
         let close = { model.shared.dismissNotice(id) }
         if case .saveFailed(let sessionID) = subject, model.existingSession(for: model.currentTab)?.id == sessionID {
             card(notice, onClose: close) {
-                Button("重试") {
-                    Task {
-                        guard let session = model.sessions.session(id: sessionID), await !session.flushSaveIfNeeded() else { return }
-                        // 横幅还是那一条，一个字不变：不说一声分不清是没点上还是又失败了
-                        if session.lastSaveError != nil { model.showToast("仍然无法保存，请检查磁盘空间或权限。") }
-                    }
-                }
+                Button("重试") { Task { await model.retrySaving(sessionID, for: id) } }
                 .buttonStyle(.bordered)
             }
         } else if let path = notice.document {

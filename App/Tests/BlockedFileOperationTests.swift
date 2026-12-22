@@ -332,9 +332,8 @@ final class BlockedFileOperationTests: XCTestCase {
         win.confirmDelete(try XCTUnwrap(win.pendingDeleteRequest))
         let deleteAlert = try await alert(titled: "删除失败", in: win)
         XCTAssertEqual(deleteAlert.blockingDocument, docA)
-        win.pendingErrorAlert = nil
         win.activeSheet = .settings
-        win.openBlockingDocument(docA)
+        XCTAssertTrue(win.press("打开文稿"))
         XCTAssertEqual(win.tabs.count, 2, "就在空的起始页上打开，不另开")
         XCTAssertEqual(win.selectedID, startTab, "还是原来的当前页")
         XCTAssertEqual(win.currentDocument, docA)
@@ -856,7 +855,12 @@ extension BlockedFileOperationTests {
         win.pendingErrorAlert = unrelated
         win.copyFileTreeItem(path)
         try await waitUntil { session.lastSaveError != nil }
+        // 两条都要说，后来的排在后面
+        try await waitUntil { win.dialogs.all.count == 2 }
         XCTAssertEqual(win.pendingErrorAlert, unrelated)
+        win.dismissFirstDialog()
+        XCTAssertEqual(win.pendingErrorAlert?.title, "拷贝失败")
+        XCTAssertEqual(win.pendingErrorAlert?.blockingDocument, path)
         await session.discardAndCloseDocument()
     }
 }

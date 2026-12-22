@@ -360,7 +360,8 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         XCTAssertTrue(shared.isICloudDriveEnabled)
 
         // 「打开文稿」先收起设置，再切到开着它的标签页
-        win.openBlockingDocument(path, sessionID: blocked.blockedBy?.sessionID)
+        win.ask(.error(PendingErrorAlert(title: "无法关闭iCloud云盘", fileOperationError: blocked)))
+        XCTAssertTrue(win.press("打开文稿"))
         XCTAssertNil(win.activeSheet)
         XCTAssertEqual(win.selectedID, dirtyTab)
         XCTAssertTrue(win.documentSession(for: path) === dirty)
@@ -637,7 +638,9 @@ extension ICloudUnsavedChangesTests {
         draft.applyExternalBatchReplacement("没存的字")
         makeICloudUnavailable(on: d)
         try await waitUntil { draft.isFrozen && !d.store.isFile(path) }
+        d.window.activeSheet = .settings
         d.shared.unregisterWindow(extra.windowID)
+        XCTAssertEqual(d.window.activeSheet, .settings, "旧稿交过来，这个窗口里开着的表单不动")
         d.shared.handleMemoryWarning()
         await d.shared.sessions.backups?.drain()
         XCTAssertTrue(d.shared.sessions.session(id: draft.id) === draft)

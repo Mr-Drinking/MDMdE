@@ -768,6 +768,12 @@ let ignoreScrollUntil = 0;
 let scrollAnchorOffset = 0;
 let lastReportedScrollY = 0;
 
+// 接下来是页面自己滚的，不当成用户滚动报给原生端
+function ignoreOwnScroll() {
+  ignoreScrollUntil = performance.now() + 260;
+  document.documentElement.dataset.ignoreScrollUntil = String(Date.now() + 260);
+}
+
 // line 可以带小数：12.5 表示第 12 行与下一个标记行之间的一半。
 function scrollToLine(line) {
   const items = lineElements();
@@ -786,8 +792,7 @@ function scrollToLine(line) {
     }
   }
   const targetY = Math.max(0, y - scrollAnchorOffset);
-  ignoreScrollUntil = performance.now() + 260;
-  document.documentElement.dataset.ignoreScrollUntil = String(Date.now() + 260);
+  ignoreOwnScroll();
   lastReportedScrollY = targetY;
   window.scrollTo(0, targetY);
 }
@@ -958,9 +963,12 @@ window.MDPreview = {
       document.documentElement.style.setProperty('--mdmde-font-size', `${size}px`);
     }
   },
-  // 顶部与底部悬浮玻璃栏穿透留白；anchorOffset 控制滚到指定源码行时的顶部避让
+  // 顶部与底部悬浮玻璃栏穿透留白；anchorOffset 控制滚到指定源码行时的顶部避让。
+  // 顶部留白变了（横幅出来、收起）：停在最顶的跟着让位，读到中间的画面不动，留白变多少就补滚多少
   setContentInsets(top, bottom, anchorOffset, left, right) {
     const t = Math.max(0, Number(top) || 0);
+    const previous = parseFloat(document.documentElement.style.getPropertyValue('--mdmde-top-inset'));
+    const shift = window.scrollY > 0 && previous !== t ? t - previous || 0 : 0;
     const b = Math.max(0, Number(bottom) || 0);
     document.documentElement.style.setProperty('--mdmde-left-inset', `${Math.max(0, Number(left) || 0)}px`);
     document.documentElement.style.setProperty('--mdmde-right-inset', `${Math.max(0, Number(right) || 0)}px`);
@@ -968,6 +976,11 @@ window.MDPreview = {
     document.documentElement.dataset.scrollAnchorOffset = String(scrollAnchorOffset);
     document.documentElement.style.setProperty('--mdmde-top-inset', `${t}px`);
     document.documentElement.style.setProperty('--mdmde-bottom-inset', `max(60vh, ${Math.round(b + 80)}px)`);
+    if (shift) {
+      ignoreOwnScroll();
+      window.scrollBy(0, shift);
+      lastReportedScrollY = window.scrollY;
+    }
   },
   // 纯黑（OLED）只在深色下生效；浅色 / 深色本身跟随系统（WKWebView 可由原生端强制）
   setOLED(on) { document.documentElement.toggleAttribute('data-oled', !!on); },

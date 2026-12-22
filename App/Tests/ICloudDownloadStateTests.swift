@@ -41,6 +41,48 @@ final class ICloudDownloadStateTests: XCTestCase {
         assertFolderBadgesMatchFiles(store)
     }
 
+    /// 对文件夹点「立即下载」失败的横幅：里面还有没下的就留着，后来都下载下来了自己收起。
+    func testFolderDownloadFailureGoesAwayOnceEverythingIsHere() async throws {
+        let env = try makeEnvironment()
+        for name in ["甲.md", "乙.md"] { try writePlaceholder(for: name, in: env) }
+        let gate = DownloadGate()
+        let store = makeStore(env, gate: gate)
+        let shared = SharedAppStore(store: store, defaults: env.defaults)
+        shared.reportDownloadFailure(of: folder, ICloudDownloadError.failed("网络不通"))
+        for (index, name) in ["甲.md", "乙.md"].enumerated() {
+            XCTAssertEqual(shared.currentNotice?.notice.title, "无法下载“随笔”", "还有没下的")
+            let download = Task { try await store.ensureDownloaded(path: "\(folder)/\(name)") }
+            try await waitUntil("下载开始") { gate.callCount == index + 1 }
+            gate.succeed(index)
+            _ = try await download.value
+        }
+        XCTAssertNil(shared.currentNotice)
+    }
+
+    /// 「立即下载」失败出横幅；后来从别的路上下载下来了就去掉，那个文件再改名也不会又冒出来。
+    func testDownloadFailureIsGoneForGoodOnceTheFileIsHere() async throws {
+        let env = try makeEnvironment()
+        try writePlaceholder(for: "云端稿.md", in: env)
+        let gate = DownloadGate()
+        let store = makeStore(env, gate: gate), path = "\(folder)/云端稿.md"
+        let shared = SharedAppStore(store: store, defaults: env.defaults)
+        let window = WindowModel(shared: shared, isPrimaryWindow: false)
+        window.requestDownloadICloudItem(path)
+        try await waitUntil("下载开始") { gate.callCount == 1 }
+        gate.fail(0, with: ICloudDownloadError.failed("网络不通"))
+        try await waitUntil("横幅") { window.notice?.notice.title == "无法下载“云端稿.md”" }
+        let again = Task { try await store.ensureDownloaded(path: path) }
+        try await waitUntil("再下一次") { gate.callCount == 2 }
+        XCTAssertNotNil(window.notice)
+        gate.succeed(1)
+        _ = try await again.value
+        XCTAssertNil(window.notice)
+        try await waitUntil("真的去掉") { shared.notices.entries.isEmpty }
+        _ = try await store.rename(path: path, to: "改了名.md")
+        XCTAssertFalse(store.isFile(path))
+        XCTAssertNil(window.notice)
+    }
+
     func testDownloadStopsOnlyWhenEveryWaiterHasCancelled() async throws {
         let env = try makeEnvironment()
         try writePlaceholder(for: "云端稿.md", in: env)

@@ -79,7 +79,8 @@ enum WindowDialog: Identifiable {
     /// 这个路径的另一个项目上，所以这次提问作废，用户在文件列表里看到变化以后再发起。
     ///
     /// 不在这里的：
-    /// - 重新载入、转UTF-8：标题里不带名字，换个路径照样成立，改名时跟着改（`follow`），删掉时收起（`concernsDocument`）；
+    /// - 重新载入、转UTF-8：认会话，标题里不带名字。外部文件夹换名字时跟着改（`follow`），应用内改名先关稿，会话没了就收起
+    ///   （`isStale`），删掉时收起（`concernsDocument`）；
     /// - 新建、导入到某个文件夹，找不到的链接：回答的时候按当时的文件列表去找，文件夹没了就报错，不会动到别的项目；
     /// - 出错的提示：说的是已经发生的事。「打开文稿」记着的那一篇改名时跟着改，点的时候不在了就说找不到；
     /// - 移除外部文件夹认ID，不认路径，在`isStale`里看。
@@ -106,7 +107,7 @@ enum WindowDialog: Identifiable {
         }
     }
 
-    /// 要往 iCloud 里写的。冻结时撤下；离不开文稿的补救框不撤，照冻结的说法接着问。
+    /// 要往 iCloud 里写的。冻结时撤下；离不开文稿的补救框不撤，字还是提问时的，答了以后按冻结的说法再问一次。
     fileprivate var writesToICloud: Bool {
         let isICloud = WorkspacePath.isICloudContainerPath
         return switch self {
@@ -206,8 +207,10 @@ extension WindowModel {
     }
 
     /// 被打开着的文稿挡下了：直接打开那一篇。弹着的时候它可能换过名字，用队列里现在的那一份，不用按钮捕获的。
+    /// 提示框可能弹在设置、大纲这些表单上，先收起表单。
     func openBlockingDocument(of alert: PendingErrorAlert) {
         guard case .error(let current) = dialogs.finish(alert.id), let path = current.blockingDocument else { return }
+        activeSheet = nil
         openBlockingDocument(path, sessionID: current.blockingSessionID)
     }
 
@@ -238,6 +241,14 @@ extension WindowModel {
 
     /// 横幅：这个窗口现在该显示哪一条。
     var notice: WindowNotice.Entry? { shared.notice(on: existingSession(for: currentTab)?.id) }
+    func waitingNotice(behind shown: UUID?) -> WindowNotice.Entry? { shared.waitingNotice(on: existingSession(for: currentTab)?.id, behind: shown) }
+
+    /// 横幅上的「重试」。还是存不进时横幅一个字不变，说一声，不然分不清是没点上还是又失败了。
+    /// 横幅换成了冲突、原文件不可用的，就不是空间和权限的事，不说。
+    func retrySaving(_ id: SessionID, for noticeID: UUID) async {
+        guard let session = sessions.session(id: id), await !session.flushSaveIfNeeded(), notice?.id == noticeID else { return }
+        showToast("仍然无法保存，请检查磁盘空间或权限。")
+    }
 
     /// 弹窗弹在哪个场景。总览、共享表单开着的时候先等着，界面还没搭起来时没有。
     var dialogScene: UIWindowScene? { showsOverview || isShareSheetOnScreen ? nil : windowScene }
@@ -276,7 +287,7 @@ extension WindowModel {
         withdrawDialogs { isStale($0) || (checkingDisk && isStaleOnDisk($0)) }
     }
 
-    /// 会话的状态、App级的提问变了，弹窗跟着撤下、补上。没有弹窗的时候几乎不花什么。
+    /// 会话的状态、App级的提问变了，弹窗跟着撤下、补上，了结了的横幅跟着去掉。什么都没有的时候几乎不花什么。
     func watchDialogs() -> Task<Void, Never> {
         Task { [weak self] in
             for await isOutdated in Observations({ [weak self] in self?.dialogsAreOutdated ?? false }) where isOutdated {
@@ -291,10 +302,11 @@ extension WindowModel {
     }
 
     private var dialogsAreOutdated: Bool {
-        dialogs.all.contains(where: isStale) || !missingQuestions.isEmpty
+        dialogs.all.contains(where: isStale) || !missingQuestions.isEmpty || shared.hasSettledNotices
     }
 
     private func updateDialogs() {
+        shared.dropSettledNotices()
         withdrawStaleDialogs()
         for question in missingQuestions { dialogs.append(.question(question)) }
     }

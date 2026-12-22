@@ -43,7 +43,7 @@ final class WindowModel {
     weak var windowScene: UIWindowScene? {
         didSet { dialogPresenter.advance() }
     }
-    /// 窗口在前台、能操作。起始页套在另一层宿主里，那里读不到`scenePhase`，所以记在这里。
+    /// 窗口在前台、能操作。横幅据此判断有没有真的露出来过（`NoticeBanner`）。
     var isSceneActive = false
 
     var store: WorkspaceStore { shared.store }
@@ -222,7 +222,7 @@ final class WindowModel {
     var pendingActiveSheet: ActiveSheet?
     /// 窄屏常驻文件面板当前是否挂载在视图层级中（由 WorkspaceShell 维护）。
     @ObservationIgnored var isPersistentSheetMounted = false
-    /// 等着的、正在显示的弹窗。只在 WindowModel+Dialogs.swift 里改。
+    /// 等着的、正在显示的弹窗。加新的只经 `ask`（WindowModel+Dialogs.swift）。
     var dialogs = DialogQueue<WindowDialog>() {
         didSet { dialogPresenter.advance() }
     }
@@ -232,9 +232,9 @@ final class WindowModel {
     @ObservationIgnored private var dialogWatch: Task<Void, Never>?
     /// 关文稿的标签页前正在存盘：存不进时紧接着要弹补救框（「无法保存“X”」），这段时间常驻文件面板不随键盘收起而弹出
     private(set) var isSavingBeforeClose = false
-    /// 系统共享表单正在准备或显示：钉住窄屏常驻文件面板，免得共享扩展里弹键盘把面板和共享表单一起带走。
+    /// 系统共享表单正在准备或显示，不再发起第二次。准备可能要下载几分钟，那时弹窗、总览、设置都照常。
     private(set) var isPresentingShareSheet = false
-    /// 共享表单真的在屏幕上了。准备可能要下载几分钟，那时弹窗、总览、设置都照常。
+    /// 共享表单真的在屏幕上了：钉住窄屏常驻文件面板，免得共享扩展里弹键盘把面板和共享表单一起带走。
     private(set) var isShareSheetOnScreen = false {
         didSet { dialogPresenter.advance() }
     }
@@ -504,12 +504,13 @@ final class WindowModel {
     }
 
     func dismissKeyboard() {
-        // 收的是主界面的键盘。弹窗里可能正在打名字，慢的操作这时做完了，不能把它的键盘收掉
-        if let windowScene, windowScene.keyWindow is DialogWindow {
-            for window in windowScene.windows where !(window is DialogWindow) { window.endEditing(true) }
-        } else {
+        guard let windowScene else {
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            return
         }
+        // 只收这个窗口主界面的：慢的操作做完时，用户可能正在弹窗里打名字，或者在另一个窗口里打字。
+        // 查找框在系统自己的窗口里，排在后面，要先收它；次序反了，焦点又落回正文（iOS 27.3 模拟器）
+        for window in windowScene.windows.reversed() where !(window is DialogWindow) { window.endEditing(true) }
     }
 
     func showToast(_ message: String) {
@@ -672,14 +673,14 @@ extension WindowModel {
     /// 需要把常驻文件面板钉在当前显隐态的弹窗（提示框、文件选择器、总览、快速查看、共享）：
     /// 不含 `activeSheet` / `pendingActiveSheet`，因为顶层表单始终由主界面弹出、会先收起常驻面板，转屏时不重现。
     /// 排着还没出来的弹窗也算：收了键盘、弹窗正要出来的时候，面板不跟着弹上弹下。
-    var pinsPersistentSheetVisibility: Bool { isPresentingShareSheet || hasSheetPinnedModal }
+    var pinsPersistentSheetVisibility: Bool { isShareSheetOnScreen || hasSheetPinnedModal }
 
     private var hasSheetPinnedModal: Bool {
         showsOverview || !dialogs.isAtRest || isSavingBeforeClose
     }
 
     func presentSheet(_ sheet: ActiveSheet) {
-        guard !isShareSheetOnScreen, !hasSheetPinnedModal else { return }
+        guard !pinsPersistentSheetVisibility else { return }
         pendingQuickLookTask?.cancel()
         dismissKeyboard()
         if isPersistentSheetMounted {
@@ -788,7 +789,11 @@ extension WindowModel {
     func shareFileTreeItem(
         _ path: String, sourceView: UIView? = nil, documentURL: (() -> URL?)? = nil
     ) {
-        guard !isPresentingShareSheet, !hasAnyModalPresented else { return }
+        guard !isPresentingShareSheet else {
+            if !isShareSheetOnScreen { showToast("上一次共享还在准备，请稍候。") }
+            return
+        }
+        guard !hasAnyModalPresented else { return }
         let selectedURL = if let documentURL { documentURL() } else { store.url(for: path) }
         guard let url = selectedURL else {
             showError(title: "无法共享", message: "找不到该项目的本地文件位置。")
@@ -801,6 +806,11 @@ extension WindowModel {
                 // 先下载与落盘再获取当前顶层 presenter，避免长时间下载后旧 presenter 失效导致共享表单静默失败
                 try await prepareForTransfer(path, expectedURL: url)
                 let presenter = await ShareSheetPresenter.readyPresenter(in: windowScene)
+                // 窗口关了，没有地方出，也没有人在等，不算出错
+                guard !isRetired else {
+                    isPresentingShareSheet = false
+                    return
+                }
                 if let documentURL, documentURL() != url {
                     throw FileOperationBlocked.changed(WorkspacePath.name(of: path))
                 }

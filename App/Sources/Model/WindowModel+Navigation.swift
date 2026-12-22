@@ -375,9 +375,7 @@ extension WindowModel {
     /// 打开的都是池里那个会话，带着没存的字、横幅和冲突提示，不从磁盘重新读一份（`documentSession(for:)` 取的就是它）。
     /// 和原件断开了的（在别处被删、iCloud 用不了），文件列表里可能已经没有它，也照样打开，所以不走 `openFile` 的那些检查。
     /// 指定的会话已关掉就说明，不默默打开后来占了这个路径的同名文稿。
-    /// 提示框可能弹在设置、大纲这些表单上：先收起表单再打开。
     func openBlockingDocument(_ path: String, sessionID: SessionID? = nil) {
-        activeSheet = nil
         let usesCurrentTab = currentTab.isEmptyStartPage && !isSettlingTabs([selectedID])
         let target = if let sessionID { sessions.session(id: sessionID) } else { sessions.existingSession(for: path) }
         guard let target, !target.isClosed else {

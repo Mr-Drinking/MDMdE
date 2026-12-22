@@ -170,10 +170,9 @@ extension WindowModel {
 
     /// 打开标签页总览。先拍一张当前页的全分辨率截图，总览打开时由它从整页缩进自己的卡片（TabOverviewHost）。
     /// 总览是不带系统动画弹出的全屏层：开合动画全由 TabOverviewHost 自己做。
-    /// 有弹窗显示着的时候不开（菜单命令、快捷键按得到）：弹窗正在收、全屏层正在弹，系统会把全屏层卡在屏幕上
-    /// （iOS 27.3模拟器）。总览开着的时候来的弹窗，等它收掉再出。
+    /// 总览开着的时候来的弹窗，等它收掉再出。
     func openTabOverview() {
-        // 快捷键什么时候都按得到：有弹窗先答弹窗；开着表单、共享表单时总览弹不出来，还会卡在半路。
+        // 菜单命令、快捷键什么时候都按得到：有弹窗先答弹窗；开着表单、共享表单时总览弹不出来，全屏层还会卡在屏幕上。
         // 弹窗正在收起时照开，它在自己的窗口里，碍不着总览
         guard !showsOverview, !isShareSheetOnScreen, activeSheet == nil, pendingActiveSheet == nil, dialogs.all.isEmpty else { return }
         pendingQuickLookTask?.cancel()

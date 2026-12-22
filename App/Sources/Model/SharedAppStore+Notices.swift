@@ -3,7 +3,7 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 后台出的错：文稿存不进、备份、同步、下载，还有窗口关了以后才出的错。不弹框，在每个窗口的页面顶上用横幅显示，
-// 不打断打字，也不关掉正在看的快速查看、文件选择器（ADR-007「弹窗和横幅」）。先后、合并由 `MarkdownCore.NoticeBoard` 管。
+// 不打断打字，也不关掉正在看的快速查看、文件选择器（ADR-007「弹窗和横幅」）。同一件事合成一条由 `MarkdownCore.NoticeBoard` 管，先显示哪一条看 `urgency`。
 
 import Foundation
 import MarkdownCore
@@ -28,53 +28,68 @@ struct WindowNotice: Equatable {
     var document: String?
     var sessionID: SessionID?
 
-    /// 没有地方放横幅时，轻提示里的那一句：和哪一篇有关的说全，要看得出是哪一篇。
+    /// 横幅显示不出来时，轻提示里的那一句：和哪一篇有关的说全，要看得出是哪一篇。
     var brief: String { document == nil ? title ?? message : message }
 
     typealias Entry = NoticeBoard<Subject, WindowNotice>.Entry
 }
 
 extension WindowNotice.Subject {
-    /// 越小越要紧。字没存住的在前，早就在那儿没人理的旧提示不能压在它前面。
-    fileprivate var urgency: Int {
+    /// 越小越要紧。备份写不进的排最前：存不进还有备份接着，备份也写不进，退出就丢字了。然后是存不进的，正在看的那一篇在前。
+    /// 早就在那儿没人理的旧提示不能压在它们前面。
+    fileprivate func urgency(on current: SessionID?) -> Int {
         switch self {
-        case .saveFailed: 0
-        case .backup(.writeFailed): 1
-        case .operation: 2
-        case .backup, .download: 3
-        case .sync, .unreadablePreferences: 4
+        case .backup(.writeFailed): 0
+        case .saveFailed(let id): id == current ? 1 : 2
+        case .operation: 3
+        case .backup, .download: 4
+        case .sync, .unreadablePreferences: 5
         }
     }
 
     /// 关掉横幅只是嫌它挡着，字还是没存住。
-    fileprivate var outlivesDismissal: Bool { urgency < 2 }
+    fileprivate var outlivesDismissal: Bool { urgency(on: nil) < 3 }
 }
 
 extension SharedAppStore {
-    /// 一个窗口现在该显示哪一条。`current`：当前页的会话，它自己存不进的排在最前。
+    /// 一个窗口现在该显示哪一条。`current`：当前页的会话。
     func notice(on current: SessionID?) -> WindowNotice.Entry? {
-        func rank(_ entry: WindowNotice.Entry) -> Int { entry.subject == current.map(WindowNotice.Subject.saveFailed) ? -1 : entry.subject.urgency }
         // 一样要紧的，先来的在前（`min` 取头一个最小的）
-        return notices.entries.filter { isOpen($0.subject, on: current) }.min { rank($0) < rank($1) }
+        notices.entries.filter { isOpen($0.subject, on: current) }.min { $0.subject.urgency(on: current) < $1.subject.urgency(on: current) }
     }
 
-    /// 还用不用说。每次现看，不等通知。
+    /// 刚来、还没人看过，这个窗口现在又显示不出来的那一条：排在 `shown` 后面，或者打字时没有地方放（`shown` 是 nil）。用轻提示说一声。
+    func waitingNotice(on current: SessionID?, behind shown: UUID?) -> WindowNotice.Entry? {
+        notices.entries.last { $0.id != shown && !$0.isSeen && isOpen($0.subject, on: current) }
+    }
+
+    /// 眼下用不用说。每次现看，不等通知。
     private func isOpen(_ subject: WindowNotice.Subject, on current: SessionID?) -> Bool {
+        guard !isSettled(subject) else { return false }
+        guard case .saveFailed(let id) = subject, let session = sessions.session(id: id) else { return true }
+        // 断开以后另存过副本了，没有要保住的字
+        guard session.needsAttentionBeforeLeaving else { return false }
+        // 当前页上已经有别的横幅在说这一篇，不重复。停在别的页的接着说：那篇进了冲突、被删了，字还是没存住
+        return id != current || !(session.isDetached || session.isFrozen || session.hasExternalConflict)
+    }
+
+    /// 已经了结：存进去了、文稿关了，下载下来了（文件夹看里面各级文件）。
+    private func isSettled(_ subject: WindowNotice.Subject) -> Bool {
         switch subject {
-        case .saveFailed(let id):
-            // 存进去了、关掉了、断开以后另存过副本了，都不用再说
-            guard let session = sessions.session(id: id), session.lastSaveError != nil, session.needsAttentionBeforeLeaving else { return false }
-            // 当前页上已经有别的横幅在说这一篇，不重复。停在别的页的接着说：那篇进了冲突、被删了，字还是没存住
-            return id != current || !(session.isDetached || session.isFrozen || session.hasExternalConflict)
+        case .saveFailed(let id): sessions.session(id: id)?.lastSaveError == nil
+        // 已经不在列表里的不算，不然「已被移动或删除」那一句，重扫一次就没了
         case .download(let path):
-            // 下载下来了就不用再说。已经不在列表里的留着，不然「已被移动或删除」那一句，重扫一次就没了
-            return !store.isFile(path) || store.isCloudOnlyFile(path) || store.fileAvailability(for: path).canRequestDownload
-        case .backup, .sync, .unreadablePreferences, .operation: return true
+            (store.isFile(path) || store.isFolder(path)) && !store.isCloudOnlyFile(path) && !store.canRequestDownload(for: path)
+        case .backup, .sync, .unreadablePreferences, .operation: false
         }
     }
 
+    /// 了结了的真的去掉，不只是藏着：那个文件后来改了名、删掉了，横幅会再冒出来。
+    var hasSettledNotices: Bool { notices.entries.contains { isSettled($0.subject) } }
+    func dropSettledNotices() { notices.resolve(where: isSettled) }
+
     private func post(_ notice: WindowNotice, about subject: WindowNotice.Subject) {
-        notices.resolve { !isOpen($0, on: nil) }
+        dropSettledNotices()
         dismissedNotices.removeAll { $0.subject == subject }
         notices.post(notice, about: subject)
     }
@@ -126,6 +141,11 @@ extension SharedAppStore {
     /// 重新下载了，上次的错不用再说。
     func willDownload(_ path: String) {
         notices.resolve { $0 == .download(path) }
+    }
+
+    /// iCloud 用不了了、关掉了、换了账号：里面的文件下载失败不用再说。
+    func dismissICloudDownloadNotices() {
+        notices.resolve { if case .download(let path) = $0 { WorkspacePath.isICloudContainerPath(path) } else { false } }
     }
 
     static func notice(of issue: SessionBackups.Issue) -> WindowNotice {

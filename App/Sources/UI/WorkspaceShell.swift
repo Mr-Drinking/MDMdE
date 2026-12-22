@@ -605,6 +605,9 @@ private struct TabDetailWorkspace: View {
             let topSafe = containerGeo.safeAreaInsets.top
             let bottomSafe = isSoftwareKeyboardShown ? stableBottomSafeArea : containerGeo.safeAreaInsets.bottom
             let progress = min(1, abs(edgeDragOffset) / width)
+            // 打字时顶栏和键盘之间放得下横幅（约 130pt）再加几行正文，横幅才出来。手机横屏、小的 iPad 横屏都放不下
+            let typingHeight = containerGeo.size.height + containerGeo.safeAreaInsets.bottom - expandedTopChromeInset - keyboardHeight
+            let hasRoomForNotice = !isPageKeyboardShown || typingHeight >= 240
 
             // 上下控制栏收起后，滚动条可移动区域随之拉长（内容 contentInset 保持稳定不跳动）。横幅不跟着顶栏收，有它时从它下面起
             let scrollIndicatorTop = effectiveMinimized && noticeHeight == 0 ? (topSafe + 8) : (topSafe + expandedTopChromeInset + noticeInset)
@@ -665,7 +668,7 @@ private struct TabDetailWorkspace: View {
                         x: edgeDragOffset > 0 ? -4 : 4
                     )
 
-                    NoticeBanner(hasRoom: !isTypingInCompactHeight)
+                    NoticeBanner(hasRoom: hasRoomForNotice)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { noticeHeight = $0 }
                         .padding(.horizontal, 12)
                         .padding(.top, topSafe + expandedTopChromeInset + 6)
@@ -1130,5 +1133,7 @@ struct ToastPill: View {
             .padding(.vertical, 9)
             .glassEffect(.regular, in: Capsule())
             .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+            // 两秒就收，旁白来不及点到它，出来就念
+            .onChange(of: message, initial: true) { AccessibilityNotification.Announcement(message).post() }
     }
 }

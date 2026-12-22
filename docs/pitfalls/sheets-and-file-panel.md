@@ -35,6 +35,7 @@
   快捷键什么时候都按得到，`openTabOverview` 自己要判断。弹窗在自己的窗口里，收起的途中开总览没有事（`testOverviewOpensWhileADialogIsLeaving`）。
 - 用户按了提示框的按钮、在选择器里选好了文件、关掉快速查看，回调都在控制器从屏幕上消失的同一刻到，不会更晚（iOS 27.3 模拟器）。往下划掉文件选择器，也会来 `documentPickerWasCancelled`。
 - 总览、共享表单从常驻文件面板上弹，面板随键盘显隐会把它们一起带走。这类弹出和「马上就要弹窗」的等待状态都要算进 `pinsPersistentSheetVisibility`，把面板钉住（0.2.3 验收 4.6）。
+  共享要先下载、存盘，能等上几分钟，这一段不算，真要弹的那一刻才钉（`isShareSheetOnScreen`）：一直钉着，打字时面板不收，横屏发起再转回竖屏底栏整条不见。
   正要换成设置、大纲这类表单时例外：面板不收走，表单弹不出来。
 - 跨转屏保留状态的二级弹窗（`ActiveSheet`：设置、大纲、统计、移动目标选择）不能重复挂在随宽窄屏显隐的 `PersistentFileSheet` 里：
   否则 iPhone 竖屏转横屏时 `PersistentFileSheet` 卸载会连带关掉二级弹窗再由主视图重建（导航栈丢失）。统一只挂在主视图 `ZStack` 上（`ActiveSheetPresenter`），

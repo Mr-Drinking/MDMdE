@@ -815,7 +815,8 @@ extension WindowModel {
             guard let expected = expectedPages[tab.id] else { return false }
             // 发起时还没有会话的恢复页，等待中可能从另一窗口借到一篇。新会话不在原关闭范围。
             let currentID = sessionIDByTab[tab.id] ?? existingSession(for: tab)?.id
-            return expected.page == tab.currentPage && expected.sessionID == currentID
+            // 有会话的只认会话：等待中外部文件夹可能换了名字，页面的路径跟着变，还是原来那一篇
+            return expected.sessionID == currentID && (currentID != nil || expected.page == tab.currentPage)
         }
         // 一次收集整批要放掉和仍被引用的会话。只有真正移除标签页时，才需要分清最后一个引用。
         func plan() -> (outcome: TabCloseOutcome, pending: [DocumentSession]) {
@@ -961,7 +962,7 @@ extension WindowModel {
             session, revision: request.mutationRevision, text: request.editorText, reason: request.reason, keepCopy: keepCopy,
             stillRequested: {
                 canContinueOpening(request.destination) && tabs.contains {
-                    request.tabIDs.contains($0.id) && $0.documentPath == request.path && sessionIDByTab[$0.id] == id
+                    request.tabIDs.contains($0.id) && sessionIDByTab[$0.id] == id
                 }
             },
             saveCopy: { await saveLocalCopy(of: session, beforeLeaving: true) },

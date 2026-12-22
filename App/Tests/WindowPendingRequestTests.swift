@@ -133,7 +133,7 @@ final class WindowPendingRequestTests: XCTestCase {
         try Data("# 2\n".utf8).write(to: dir2.appending(path: "b.md"))
         let ws1 = try await store.mountExternalFolder(url: dir1)
         let ws2 = try await store.mountExternalFolder(url: dir2)
-        _ = store.consumeShiftedWorkspaceNames()
+        _ = store.consumeExternalNameChanges().renamed
         XCTAssertNotEqual(ws1.name, ws2.name)
 
         first.pendingRemoveWorkspace = ws1.name

@@ -189,13 +189,6 @@ extension WindowModel {
         }
     }
 
-    private func applyShiftedExternalWorkspaceNames() {
-        let shifted = store.consumeShiftedWorkspaceNames()
-        let mappings = Dictionary(shifted.map { ($0.old, $0.new) }, uniquingKeysWith: { first, _ in first })
-        sessions.migrateActiveSessions(using: mappings)
-        shared.publishInternalRewrites(mappings)
-    }
-
     func mountFolder(url: URL, replacingWorkspaceID: UUID?, revealAfterMount: Bool = false) {
         Task {
             do {
@@ -203,7 +196,6 @@ extension WindowModel {
                     await shared.waitForICloudStateResolution()
                 }
                 let ws = try await store.mountExternalFolder(url: url, replacingWorkspaceID: replacingWorkspaceID)
-                applyShiftedExternalWorkspaceNames()
                 setExpanded(ws.name, true)
                 setLocationSectionExpanded(ws.section, true)
                 revealTarget = ws.name
@@ -217,12 +209,19 @@ extension WindowModel {
     }
 
     func removeWorkspace(named name: String) {
+        let id = store.workspace(named: name)?.id
         Task {
-            // 先保存并关闭该工作区下全部打开会话，再释放安全作用域
-            let unmounted: Bool
+            // 先保存并关闭该工作区下全部打开会话，再释放安全作用域。关稿要等，等的时候前面的同名文件夹可能先被移除、名字顺移：
+            // 按点「移除」那一刻的那一行认，名字变了就按新名字再关一遍，不移除错
+            var unmounted = false
             do {
-                unmounted = try await sessions.withClosedDocuments(at: [name]) {
-                    await store.unmountExternalWorkspace(named: name)
+                while let id, let current = store.workspaces.first(where: { $0.id == id })?.name {
+                    do {
+                        unmounted = try await sessions.withClosedDocuments(at: [current]) { store.unmountExternalWorkspace(id) }
+                        break
+                    } catch FileOperationBlocked.changed where store.workspace(named: current)?.id != id {
+                        continue
+                    }
                 }
             } catch {
                 showFileOperationError(title: "无法移除工作区", error)
@@ -232,8 +231,7 @@ extension WindowModel {
                 showError(title: "无法移除工作区", message: "“\(name)”当前不可移除。")
                 return
             }
-            shared.publishInternalDelete(name)
-            applyShiftedExternalWorkspaceNames()
+            await store.rescanAllWorkspacesAsync()
         }
     }
 

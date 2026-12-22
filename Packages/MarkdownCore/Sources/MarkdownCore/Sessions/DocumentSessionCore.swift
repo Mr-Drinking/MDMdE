@@ -43,9 +43,13 @@ open class DocumentSessionCore {
         let markdown = Self.isMarkdownFile(newPath)
         isMarkdown = markdown
         backing.isMarkdown = markdown
-        backupOrigin = currentOrigin?()
+        // 断开的旧页只换名字：原址上后来可能是别人的文件，备份记着的原件不能重取。
+        if !isDetached { backupOrigin = currentOrigin?() }
         backUpNow()
     }
+
+    /// 已经核准关闭、系统文稿还没关完的：只换名字，不再写备份。
+    func followClosedPath(_ newPath: String) { logicalPath = newPath }
 
     /// 这个会话打开的是不是 `url` 那个文件（会话池用：同一个逻辑路径后来指向了别的原件时，旧会话不能借出去）。
     public func matchesFile(at url: URL) -> Bool {
@@ -203,7 +207,7 @@ open class DocumentSessionCore {
         guard !isClosed, !isDetached else { return false }
         discardStagedReloadSynchronously()
         if state.pendingMoveSequence != nil {
-            detach(.deletedRemotely, movedToURL: pendingMovedToURL, backupImmediately: true)
+            detachIfMoved()
             return false
         }
         if !isFrozen {
@@ -792,6 +796,8 @@ open class DocumentSessionCore {
         }
         loadEditors(activeText, snapshot: pendingSnapshot)
         textRevision += 1
+        // 恢复途中所在的外部文件夹换了名字，那时还不能写备份，这里补上
+        if draft.logicalPath != logicalPath { backUpNow() }
     }
 
     public var currentText: String {
@@ -860,6 +866,15 @@ open class DocumentSessionCore {
     /// 远端或外部把文稿删除、移出工作区时调用。
     public func markDeletedRemotely(movedToURL: URL? = nil) {
         detach(.deletedRemotely, movedToURL: movedToURL)
+    }
+
+    /// 已收到真实外部移动、还没核对完的，当场落定为断开。冻结、所在的外部文件夹换名字时用：
+    /// 接着等核对的话，页面会一直锁着、没有横幅，要到下一次巡检才有结论。返回有没有断开。
+    @discardableResult
+    func detachIfMoved() -> Bool {
+        guard state.pendingMoveSequence != nil, !isClosed, !isDetached else { return false }
+        detach(.deletedRemotely, movedToURL: pendingMovedToURL)
+        return isDetached
     }
 
     // MARK: - 外部移动与删除（R6：不跟随，先等 100ms 核对）
@@ -1189,6 +1204,10 @@ open class DocumentSessionCore {
         if pendingRecovery != nil { await waitForOpening() }
         var startedSaves = 0
         while true {
+            // 正在核对原件还在不在、又没有要存的字（没载入成的页也算）：没有什么会丢，不算存不进。
+            // 不然它们会挡住关闭、改名和移除文件夹。没恢复完的稿前面已经等过，关闭时还会再核一次。
+            if state.checkingRemoval, !isClosed, !isDetached, !isFrozen, !hasExternalConflict, !hasUnsavedChanges,
+               !Task.isCancelled { return .saved }
             guard !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently, state.pendingMoveSequence == nil, !state.checkingRemoval, !Task.isCancelled else {
                 if state.pendingMoveSequence != nil || state.checkingRemoval || isFrozen { backUpNow() }
                 return .failed

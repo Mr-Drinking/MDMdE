@@ -348,26 +348,46 @@ open class SessionPool<Session: DocumentSessionCore> {
         return true
     }
 
-    /// 外部工作区可能一批顺移。先一次性腾出参与者自己占的槽，再按原映射分配，不在遍历中级联。
+    /// 外部文件夹换了名字（改名后重选、重新授权、前面的移除后顺移），里面的会话跟着换。可能一批互相顶替：
+    /// 先一次性腾出参与者自己占的槽，再按原映射分配，不在遍历中级联。
+    /// 和原件断开的旧页也跟着换：留着旧名字，那个名字以后归了别的文件夹，旧页就会显示成别人的文稿。它们只换名字，不占槽。
     public func migrateActiveSessions(using mappings: [String: String]) {
-        let moves = sessions.values.compactMap { session -> (Session, String)? in
-            guard !session.isClosed, !session.isDetached, !session.isFrozen,
-                  let next = WorkspacePathMigration.rewritten(session.logicalPath, using: mappings)
-            else { return nil }
-            return (session, next)
-        }.sorted { $0.0.logicalPath < $1.0.logicalPath }
+        let next: (Session) -> String? = { WorkspacePathMigration.rewritten($0.logicalPath, using: mappings) }
+        // 移动通知可能已经到了还没处理。先处理，才分得清哪些已经移走、不能占新名字的槽
+        for session in sessions.values where !session.isClosed && next(session) != nil { session.reconcilePresentation() }
+        let moves = sessions.values.compactMap { session in next(session).map { (session, $0) } }
+            .sorted { $0.0.logicalPath < $1.0.logicalPath }
+        // 已经放弃、系统文稿还没关完的也占着槽：一起让开，跟着自己的文件夹走，不然后面的同名文件夹顶上来时会被它挡住
+        let holding = Set(moves.map(\.0).filter { sessionIDByPath[Self.pathKey($0.logicalPath)] == $0.id }.map(\.id))
         for (session, _) in moves { unbind(session) }
-        for (session, next) in moves {
-            let nextKey = Self.pathKey(next)
-            guard sessionIDByPath[nextKey] == nil,
-                  let target = store?.url(for: next), session.matchesFile(at: target) else {
+        for (session, path) in moves where !session.isClosed {
+            session.detachIfMoved()
+            session.updateLogicalPath(path)
+            guard !session.isDetached, !session.isFrozen else { continue }
+            let key = Self.pathKey(path)
+            // 只比地址，不要求文件此刻在索引里：盘拔着、等重新授权的照样跟着换名、留着核对，不当成删了
+            let target = store?.url(for: path) ?? store?.candidateFileAddress(for: path)
+            guard !session.backing.isWriteLockedPermanently, sessionIDByPath[key] == nil,
+                  target.map(session.matchesFile) ?? true else {
                 session.markDeletedRemotely()
                 continue
             }
-            sessionIDByPath[nextKey] = session.id
-            session.updateLogicalPath(next)
+            sessionIDByPath[key] = session.id
+            // 索引里没有的核对一次，真删了的由它断开
+            if store?.url(for: path) == nil { session.scheduleExternalAbsenceVerification() }
+        }
+        for (session, path) in moves where session.isClosed {
+            session.followClosedPath(path)
+            let key = Self.pathKey(path)
+            if holding.contains(session.id), sessionIDByPath[key] == nil { sessionIDByPath[key] = session.id }
         }
         if !moves.isEmpty { closedSessionRevision += 1 }
+    }
+
+    /// 核对原件时文件夹不可访问，会停在那里等。外部文件夹接回来了、换好名字了，马上接着核对：
+    /// 不然没移动过的一直不能保存，移走的一直锁着没有横幅，都要等到下一次巡检。
+    public func retryRemovalChecks() {
+        for session in sessions.values { session.retryRemovalCheck() }
     }
 
     private func touchSessionOrder(_ id: SessionID) {
@@ -764,6 +784,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         perform: @MainActor () async throws -> T
     ) async throws -> T {
         if paths.isEmpty { return try await perform() }
+        let requested = paths.map { ($0, store?.candidateFileAddress(for: $0)) }
         var protected = Set(paths)
         let affected = Set(paths.flatMap { matches($0, underPrefix: true).map(\.id) })
         var addresses = Set(paths.compactMap { store?.candidateFileAddress(for: $0) })
@@ -780,11 +801,20 @@ open class SessionPool<Session: DocumentSessionCore> {
         fileOperations[operation] = FileOperationProtection(paths: protected, addresses: addresses, ids: affected)
         defer { fileOperations.removeValue(forKey: operation) }
         try await closeSessions(affected)
+        // 等的时候外部文件夹可能换了名字，同一个名字已经是别的文件夹的：不能做到它头上
+        for (path, address) in requested where !Self.isSameAddress(address, store?.candidateFileAddress(for: path)) {
+            throw FileOperationBlocked.changed(WorkspacePath.name(of: path))
+        }
         // 等待期间如又有文稿搬进，不能在它仍打开时执行操作。
         if let path = paths.first(where: { !matches($0, underPrefix: true).isEmpty }) {
             throw FileOperationBlocked.busy(WorkspacePath.name(of: path))
         }
         return try await perform()
+    }
+
+    private static func isSameAddress(_ lhs: URL?, _ rhs: URL?) -> Bool {
+        guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+        return PathIdentity.equalsDiskURL(lhs, rhs)
     }
 
     public func forgetSnapshots(under prefix: String) {

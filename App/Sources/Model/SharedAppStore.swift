@@ -407,6 +407,7 @@ final class SharedAppStore {
         isInitialized = true
         resolvedStore.onIndexApplied = { [weak self] in
             guard let self else { return }
+            self.applyExternalNameChanges()
             if self.iCloudSync == nil, self.isICloudColdStartConnecting, !self.store.isICloudContainerLoading {
                 _ = self.applyICloudFreezeSignal(self.freezeSignal(for: self.store.iCloudState))
             }
@@ -1397,6 +1398,7 @@ final class SharedAppStore {
         repeat {
             needsRescanAsync = false
             let oldWorkspaces = Set(store.workspaces.map(\.name))
+            store.reopenBrokenExternalFolders()
             await store.rescanAllWorkspacesAsync()
             let newWorkspaces = store.workspaces.filter { !oldWorkspaces.contains($0.name) }
             for ws in newWorkspaces {
@@ -1619,6 +1621,17 @@ final class SharedAppStore {
         if hadInternalDelete {
             pruneAllUnusedSessions()
         }
+    }
+
+    /// 外部文件夹移除了、换了名字：列表和索引换上的同一刻，会话、标签页、收藏一起跟着改，中间没有两边对不上的时候。
+    /// 名字都没变也再核对一次停在核对里的页：它所在的文件夹可能刚接回来。
+    private func applyExternalNameChanges() {
+        let changes = store.consumeExternalNameChanges()
+        for name in changes.removed { publishInternalDelete(name) }
+        let mappings = Dictionary(changes.renamed.map { ($0.old, $0.new) }, uniquingKeysWith: { first, _ in first })
+        sessions.migrateActiveSessions(using: mappings)
+        publishInternalRewrites(mappings)
+        sessions.retryRemovalChecks()
     }
 
     func publishInternalRewrites(_ mappings: [String: String]) {

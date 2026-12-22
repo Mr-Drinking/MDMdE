@@ -36,7 +36,8 @@ final class WorkspaceStore {
     /// 存书签、附件设置和「建过默认文件夹」标记的偏好。各个键留在用它的代码旁边，都是私有的。
     let defaults: UserDefaults
     private(set) var workspaces: [WorkspaceRecord] = []
-    /// 完整换上索引后通知收藏列表补记类型，不在视图求值时写偏好。
+    /// 列表和索引刚一起换上。共享层在这一刻把外部文件夹的名字变化套给会话、标签页和收藏，再给收藏补记类型，
+    /// 不在视图求值时写偏好。
     @ObservationIgnored var onIndexApplied: (() -> Void)?
     /// 统一文件变化通道出口：每次 `applyScanSnapshot` 计算差分后上报（内部操作通过 `withSuppressedDiff` 过滤自己覆盖的路径）。
     @ObservationIgnored var onFileChanges: ((FileChangeBatch) -> Void)?
@@ -70,7 +71,10 @@ final class WorkspaceStore {
     /// 外部文件夹的挂载表：存下来的书签、解析出来的工作区记录、正占着的安全作用域。
     /// 只在「外部文件夹的挂载与卸载」一节里改；合成工作区列表时读它的 `records`。
     private let externalMounts: ExternalFolderMounts
-    @ObservationIgnored private var lastShiftedWorkspaceNames: [(old: String, new: String)] = []
+    /// 标签页、会话、收藏已经跟上的外部文件夹名字，按工作区 ID 记（`consumeExternalNameChanges`）。
+    @ObservationIgnored private var followedExternalNames: [UUID: String] = [:]
+    /// 重新授权时并进了另一行、上层还不知道的：原来那一行 → 并到哪一行。
+    @ObservationIgnored private var mergedExternalRows: [UUID: UUID] = [:]
     @ObservationIgnored private var appDocumentsIDByName: [String: UUID] = [:]
     @ObservationIgnored private var iCloudDocumentsIDByName: [String: UUID] = [:]
     @ObservationIgnored private var scanTask: Task<Void, Never>?
@@ -361,6 +365,10 @@ final class WorkspaceStore {
         let hadInitialIndex = !oldWorkspaces.isEmpty || !oldFiles.isEmpty || !oldFolders.isEmpty
 
         workspaces = snapshot.workspaces
+        // 新出现的外部文件夹从这个名字记起
+        for ws in workspaces where ws.isExternalBookmark && followedExternalNames[ws.id] == nil {
+            followedExternalNames[ws.id] = ws.name
+        }
         indexedICloudDocumentsURL = snapshot.iCloudDocumentsDirectoryURL
         folders = snapshot.folders
         files = snapshot.files
@@ -429,7 +437,7 @@ final class WorkspaceStore {
     // MARK: - 工作区列表
     // 列表只在 `makeWorkspaceList` 里合成：文稿目录和 iCloud 容器里的顶级文件夹、挂载的外部文件夹。
     // 合成和换上是两步（修复重构计划 3E-2）：`makeWorkspaceList` 只算、不改 `workspaces`；换上有两处，
-    // `applyScanSnapshot`（和文件索引一起）和 `unmountExternalWorkspace`（卸载外部文件夹，先于文件索引，理由见那里）。
+    // `applyScanSnapshot`（和扫出来的文件索引一起）和 `unmountExternalWorkspace`（移除外部文件夹，索引在内存里一起改，不等扫描）。
     //
     // 文稿目录和容器里的文件夹没有存下来的 ID，按磁盘上的文件夹名记在 `appDocumentsIDByName`、`iCloudDocumentsIDByName` 里，
     // 这次运行期间保持不变；改名、删除以后跟着改，见「附件位置与根文件夹的身份」一节。
@@ -551,6 +559,8 @@ final class WorkspaceStore {
                 continue
             }
             var copy = ext
+            // 和别的根文件夹一样每次扫描都看，挂上以后才 `git init` 的也认得出
+            copy.isGitRepository = ext.rootURL.map { Self.hasGitDirectory(at: $0) } ?? false
             let uniqueDeviceName = makeUniqueWorkspaceName(WorkspacePath.stripScopePrefix(ext.name), existing: &deviceUsedNames)
             copy.name = WorkspacePath.deviceLogicalRoot(forFolderName: uniqueDeviceName)
             list.append(copy)
@@ -580,7 +590,9 @@ final class WorkspaceStore {
     // （ExternalFolderMounts.swift，修复重构计划 3E-4）。这一节是用它的地方：这个地址能不能挂，表改完以后
     // 工作区列表和文件索引怎么跟上，列表里的名字变了怎么报给上层。
     //   · 挂载、重新授权：表改完以后只重新扫描，列表等扫描完和文件索引一起换上，新文件夹连同里面的文件一起出现；
-    //   · 卸载：列表马上换上，文件索引随后跟上。安全作用域在改表时已经放掉，列表里不该还留着一行读不了的文件夹。
+    //   · 卸载：安全作用域在改表时已经放掉，列表里不该还留着一行读不了的文件夹。列表马上换，索引在内存里跟着改名、去掉它，
+    //     不等扫描。
+    // 两种都是列表、索引、名字同一刻换好（`onIndexApplied`）：中间没有空档，几笔挂载、卸载怎么交错，收藏和标签页都不会跟错。
 
     @discardableResult
     func mountExternalFolder(url: URL, replacingWorkspaceID: UUID? = nil) async throws -> WorkspaceRecord {
@@ -626,25 +638,18 @@ final class WorkspaceStore {
             throw ExternalICloudNotAllowedError.folder
         }
 
-        let previousExternalNamesByID = Dictionary(
-            uniqueKeysWithValues: workspaces.filter(\.isExternalBookmark).map { ($0.id, $0.name) }
-        )
+        let previousExternalNames = workspaces.filter(\.isExternalBookmark).map(\.name)
         // 做不出书签的在这里抛错（修复重构计划 3E-6 第 6 件）：挂载表、列表、文件索引都不动，开头那一次访问随函数返回结束
         let targetID = try externalMounts.mount(
             url, canonical: canonical, access: access, replacing: replacingWorkspaceID
         )
+        if let replacingWorkspaceID, replacingWorkspaceID != targetID { mergedExternalRows[replacingWorkspaceID] = targetID }
 
         // 列表不先换，等扫描完和文件索引一起换上（作者 2026-12-16 定）。重新授权时并进了另一个工作区的那一行，
         // 这中间还在列表里：它本来就是等重新授权的一行，没有占着安全作用域，多留一个扫描的时间没有妨碍
-        let previousExternalNames = Array(previousExternalNamesByID.values)
         await withSuppressedDiff(prefixes: previousExternalNames) {
             await rescanAllWorkspacesAsync()
         }
-        recordShiftedExternalWorkspaceNames(
-            previousNamesByID: previousExternalNamesByID,
-            mergedReplacedID: (replacingWorkspaceID != nil && replacingWorkspaceID != targetID) ? replacingWorkspaceID : nil,
-            mergedIntoID: targetID
-        )
 
         if let record = workspaces.first(where: { $0.id == targetID })
             ?? workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, canonical) } == true })
@@ -654,53 +659,75 @@ final class WorkspaceStore {
         throw CocoaError(.fileNoSuchFile)
     }
 
-    /// 移除已挂载的外部工作区（调用方须先完成打开会话的保存与关闭，再调用本方法释放安全作用域）。
-    func unmountExternalWorkspace(named name: String) async -> Bool {
-        guard let ws = workspaces.first(where: { $0.name == name && $0.isExternalBookmark }) else { return false }
-        let previousExternalNamesByID = Dictionary(
-            uniqueKeysWithValues: workspaces.filter(\.isExternalBookmark).map { ($0.id, $0.name) }
-        )
-        externalMounts.unmount(ws.id)
+    /// 移除一个外部文件夹：忘掉书签，放掉访问，原件不动。调用方先把里面打开的文稿存好关掉，随后重新扫描核对磁盘。
+    /// 按 ID 认：等文稿关好的时候，别的同名文件夹可能先被移除，名字顺移了。
+    func unmountExternalWorkspace(_ id: UUID) -> Bool {
+        guard let ws = workspaces.first(where: { $0.id == id && $0.isExternalBookmark }) else { return false }
+        externalMounts.unmount(id)
         if assetFolderSettings.removeValue(forKey: assetSettingsKey(for: ws)) != nil {
             persistAssetFolderSettings()
         }
-        // 这是 `workspaces` 唯一一处不跟文件索引一起换的地方：卸掉的文件夹马上从列表里拿掉，索引等随后的扫描。
-        // 中间那一小段索引里还有它，列表里已经没有。不改成一起换（作者 2026-12-16 定）：安全作用域上面已经放掉了，
-        // 一起换的话它会带着失效的权限在列表里多留一个扫描的时间，点它只会报错
+        // 正在跑的那一轮扫描是按旧列表扫的，作废
+        needsScan = true
+        let old = workspaces
         workspaces = makeWorkspaceList()
-        await withSuppressedDiff(prefixes: Array(previousExternalNamesByID.values)) {
-            await rescanAllWorkspacesAsync()
-        }
-        recordShiftedExternalWorkspaceNames(previousNamesByID: previousExternalNamesByID)
+        renameIndexedExternalFolders(from: old)
+        onIndexApplied?()
         return true
     }
 
-    /// 取出最近一次挂载/重授权/卸载导致的外部工作区逻辑名变化，供上层同步迁移会话、标签页与收藏路径。
-    func consumeShiftedWorkspaceNames() -> [(old: String, new: String)] {
-        defer { lastShiftedWorkspaceNames.removeAll() }
-        return lastShiftedWorkspaceNames
+    /// 坏掉的外部文件夹按书签再找一次（`ExternalFolderMounts.reopenBroken`）。回前台时调，调用方随后重新扫描。
+    func reopenBrokenExternalFolders() {
+        externalMounts.reopenBroken()
     }
 
-    private func recordShiftedExternalWorkspaceNames(
-        previousNamesByID: [UUID: String],
-        mergedReplacedID: UUID? = nil,
-        mergedIntoID: UUID? = nil
-    ) {
-        var shifted: [(old: String, new: String)] = []
-        for ws in workspaces where ws.isExternalBookmark {
-            if let oldName = previousNamesByID[ws.id], oldName != ws.name {
-                shifted.append((old: oldName, new: ws.name))
+    /// 移除一个外部文件夹以后，索引里去掉它的路径，顺移了名字的同名文件夹跟着改。只改内存，不读盘。
+    private func renameIndexedExternalFolders(from old: [WorkspaceRecord]) {
+        let current = Dictionary(uniqueKeysWithValues: workspaces.map { ($0.id, $0.name) })
+        var gone: Set<String> = [], renamed: [String: String] = [:]
+        for row in old where row.isExternalBookmark {
+            guard let name = current[row.id] else { gone.insert(row.name); continue }
+            if name != row.name { renamed[row.name] = name }
+        }
+        func next(_ path: String) -> String? {
+            guard WorkspacePath.isDeviceScopePath(path) else { return path }
+            if gone.contains(WorkspacePath.workspace(of: path)) { return nil }
+            return WorkspacePathMigration.rewritten(path, using: renamed) ?? path
+        }
+        folders = Set(folders.compactMap(next))
+        files = Set(files.compactMap(next))
+        childPaths = Dictionary(uniqueKeysWithValues: childPaths.compactMap { folder, children in
+            next(folder).map { ($0, children.compactMap(next)) }
+        })
+        urlByLogicalPath = Dictionary(uniqueKeysWithValues: urlByLogicalPath.compactMap { path, url in next(path).map { ($0, url) } })
+    }
+
+    /// 上次取过以后，外部文件夹移除了哪些、换了哪些名字。共享层在列表和索引刚换上的那一刻取（`onIndexApplied`），
+    /// 先去掉移除的，再套改名（排在后面的同名文件夹会顶上移除的那个名字）。
+    /// 拿现在的列表和上层已经跟上的名字按 ID 比，不由每一笔挂载各记各的：各记各的会把同一次改名报两遍，也会盖掉别人还没取走的。
+    func consumeExternalNameChanges() -> (removed: [String], renamed: [(old: String, new: String)]) {
+        let current = Dictionary(uniqueKeysWithValues: workspaces.filter(\.isExternalBookmark).map { ($0.id, $0.name) })
+        var followed = current
+        var removed: [String] = [], renamed: [(old: String, new: String)] = []
+        for (id, old) in followedExternalNames {
+            var row = id
+            while let next = mergedExternalRows[row] { row = next }
+            if let new = current[row] {
+                if new != old { renamed.append((old: old, new: new)) }
+            } else if let mounted = externalMounts.records.first(where: { $0.id == row }) {
+                // 还挂着，只是和别的文件夹指到了同一处，列表里只留了那一个：跟到那一个。留着旧名字，以后就会指到别人的文稿
+                if let url = mounted.rootURL, let twin = workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, url) } == true }) {
+                    renamed.append((old: old, new: twin.name))
+                } else {
+                    followed[id] = old
+                }
+            } else {
+                removed.append(old)
             }
         }
-        if let mergedReplacedID,
-           let oldReplacedName = previousNamesByID[mergedReplacedID],
-           let mergedIntoID,
-           let target = workspaces.first(where: { $0.id == mergedIntoID }),
-           oldReplacedName != target.name
-        {
-            shifted.append((old: oldReplacedName, new: target.name))
-        }
-        lastShiftedWorkspaceNames = shifted
+        followedExternalNames = followed
+        mergedExternalRows = [:]
+        return (removed, renamed)
     }
 
     // MARK: - 附件位置与根文件夹的身份（每个根文件夹各自设置，MarkdownCore.AssetFolderRules）

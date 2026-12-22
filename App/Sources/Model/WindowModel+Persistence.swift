@@ -47,6 +47,11 @@ extension WindowModel {
         }
     }
 
+    /// 这一页显示的是和原件断开、冻结或已经移走的旧会话，不占路径，只靠标签页的绑定找得到。
+    private static func holdsOldPage(_ session: DocumentSession) -> Bool {
+        session.isDetached || session.isFrozen || session.isPendingExternalMoveDetach
+    }
+
     /// 文稿、文件夹在应用内改名、移走或仅大小写/NFC 变化后，更新本窗口里记着的路径。
     func rewriteWindowReferences(using mappings: [String: String]) {
         let rewritten: (String) -> String? = { WorkspacePathMigration.rewritten($0, using: mappings) }
@@ -56,17 +61,26 @@ extension WindowModel {
             let tab = updated[i]
             let id = sessionIDByTab[tab.id]
             let current: String?
-            if let id, let session = sessions.session(id: id), session.isDetached || session.isFrozen || session.isPendingExternalMoveDetach {
-                current = tab.documentPath
+            if let id, let session = sessions.session(id: id), Self.holdsOldPage(session) {
+                // 旧页的名字以会话为准：应用内改名不动它，所在的外部文件夹换了名字时会话池已经换好
+                current = session.logicalPath
             } else {
                 current = nil
             }
             updated[i].rewriteDocumentPaths(currentDocument: current, rewritten)
         }
         // 规范等价的路径也要把新的UTF-8写法写回历史。
+        let bindings = sessionIDByTab
         tabs = updated
+        // 旧页跟着外部文件夹换了名字，页面换了路径就按路径重新绑定。旧会话不占路径，要按原来的绑定接回去，
+        // 不然这一页会换成同名的另一篇，没存的字也没了入口。
+        for tab in tabs {
+            guard let id = bindings[tab.id], let session = sessions.session(id: id), Self.holdsOldPage(session) else { continue }
+            sessionIDByTab[tab.id] = id
+        }
         for i in recentlyClosed.indices { recentlyClosed[i].rewriteDocumentPaths(rewritten) }
         if let mappedLast = rewritten(lastOpenedFolder) { lastOpenedFolder = mappedLast }
+        if let highlight = fileTreeHighlight, let next = rewritten(highlight) { fileTreeHighlight = next }
         if let action = pendingConflictReload, let next = rewritten(action.path) {
             pendingConflictReload?.path = next
         }
@@ -158,7 +172,9 @@ extension WindowModel {
     func cleanupWindowDeletedPrefix(_ prefix: String) {
         let matches: (String) -> Bool = { WorkspacePathMigration.matches($0, prefix: prefix) }
         dismissRequests(about: matches)
-        removeDocumentsFromTabs(where: matches)
+        // 整个外部文件夹移除了：没有要存的字的旧页也不留，它的名字马上可能归了后面的同名文件夹，留着就会变成那边的文稿
+        let isWholeExternalFolder = WorkspacePath.isDeviceScopePath(prefix) && WorkspacePath.workspace(of: prefix) == prefix
+        removeDocumentsFromTabs(keepingCleanOldPages: !isWholeExternalFolder, where: matches)
         recentlyClosed = Self.closedTabs(recentlyClosed, removingDocumentsWhere: matches)
         if let sheet = activeSheet, sheetMatches(sheet, predicate: matches) { activeSheet = nil }
         if let sheet = pendingActiveSheet, sheetMatches(sheet, predicate: matches) { pendingActiveSheet = nil }
@@ -238,10 +254,12 @@ extension WindowModel {
     }
 
     /// 把本窗口各标签页里的这些文稿拿掉（`BrowserTab.removeDocuments`）。当前页因此换成了起始页的标签页，旧截图作废。
-    private func removeDocumentsFromTabs(where isGone: (String) -> Bool) {
+    private func removeDocumentsFromTabs(keepingCleanOldPages: Bool = true, where isGone: (String) -> Bool) {
         for i in tabs.indices {
             let previousPage = tabs[i].currentPage
-            let detached = existingSession(for: tabs[i]).map { $0.isDetached || $0.isFrozen || $0.isPendingExternalMoveDetach } == true
+            let detached = existingSession(for: tabs[i]).map {
+                Self.holdsOldPage($0) && (keepingCleanOldPages || $0.hasUnkeptChanges)
+            } == true
             tabs[i].removeDocuments(preservingCurrentPage: detached, where: isGone)
             if previousPage != tabs[i].currentPage {
                 tabSnapshots.removeValue(forKey: tabs[i].id)
@@ -268,7 +286,7 @@ extension WindowModel {
             let previousPage = tabs[i].currentPage
             // 「前进」栈里还有文件夹，条件和记录里的文稿不一样，所以分开做，不用 removeDocuments
             let keepCurrent = preservingMissingCleanTabPaths
-                || existingSession(for: tabs[i]).map { $0.isDetached || $0.isFrozen || $0.isPendingExternalMoveDetach } == true
+                || existingSession(for: tabs[i]).map(Self.holdsOldPage) == true
             let replaced = tabs[i].replaceDocumentsWithStartPage(preservingCurrentPage: keepCurrent) { p in
                 WorkspacePath.isICloudContainerPath(p) && !store.isFile(p)
             }

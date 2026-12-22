@@ -718,11 +718,11 @@ final class WorkspaceStoreTests: XCTestCase {
         let ws1 = try await store.mountExternalFolder(url: dir1)
         let ws2 = try await store.mountExternalFolder(url: dir2)
         XCTAssertNotEqual(ws1.name, ws2.name)
-        _ = store.consumeShiftedWorkspaceNames()
+        _ = store.consumeExternalNameChanges().renamed
 
         let unmounted = await store.unmountExternalWorkspace(named: ws1.name)
         XCTAssertTrue(unmounted)
-        let shifted = store.consumeShiftedWorkspaceNames()
+        let shifted = store.consumeExternalNameChanges().renamed
         XCTAssertEqual(shifted.count, 1)
         XCTAssertEqual(shifted.first?.old, ws2.name)
         XCTAssertEqual(shifted.first?.new, ws1.name)

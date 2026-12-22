@@ -9,6 +9,8 @@
 //   · 按书签解析出来的工作区记录：能用，或者书签失效、等用户重新授权；
 //   · 正占着的安全作用域：解析出来的地址要一直开始访问着，里面的文件才读写得了。
 // 挂载、重新授权、卸载只动目标那一行：别的文件夹里可能正开着文稿，它们的访问不能停下又重新开始（重构 G3）。
+// 例外是已经坏掉的行（原址上没有东西了、等重新授权的）：没有访问可断，趁这时按书签再找一次，找得到才换（`reopenBroken`，
+// 回前台重新扫描时也找）。
 // 这个类型不知道工作区列表和文件索引。`WorkspaceStore` 合成列表时读 `records`，挂载、卸载时调这里的方法改表，
 // 然后自己去换列表、重新扫描。
 // 做不出书签的文件夹不挂（修复重构计划 3E-6 第 6 件）：表里每个文件夹都有存下来的书签，重开 App 要么能用，
@@ -42,6 +44,8 @@ final class ExternalFolderMounts {
     /// 正占着的安全作用域，按工作区 ID 记。只放开始成功了的访问。从这里取下（清空、换成另一份、整个对象释放）
     /// 就是结束访问：凭据释放的时候自己结束（`SecurityScopedFileAccess`），不用另外配对。
     private var scopes: [UUID: SecurityScopedFileAccess] = [:]
+    /// 打开的时候那个地址上是哪个文件夹。原址上后来换成了别的文件夹，靠它看出来，不用解析书签。
+    private var openedFolders: [UUID: ImportDiskIdentity] = [:]
 
     /// 只读出存下来的书签，不解析。调用方接着调一次 `openSaved()`。
     init(defaults: UserDefaults, system: SecurityScopeSystem, localDeviceName: String) {
@@ -78,8 +82,12 @@ final class ExternalFolderMounts {
 
     /// 解析这一行的书签，开始访问，换上新的记录；别的行不动。`picked` 是用户刚选的地址和对它已经开始的访问：
     /// 刚做的书签解析不回来、或者解析出来读不了，而这个地址读得了的，这次运行直接用它。
+    /// `onlyIfUsable`：当场打不开就什么都不动，这一行原样留着，也不等提供器回应（回前台时在主线程上调）。
     /// 返回有没有把过期的书签重做了一份，由调用方存下来。
-    private func open(_ id: UUID, picked: (url: URL, access: SecurityScopedFileAccess)? = nil) -> Bool {
+    @discardableResult
+    private func open(
+        _ id: UUID, picked: (url: URL, access: SecurityScopedFileAccess)? = nil, onlyIfUsable: Bool = false
+    ) -> Bool {
         guard let idx = saved.firstIndex(where: { $0.id == id }) else { return false }
         var opened: (url: URL, access: SecurityScopedFileAccess)?
         var isRenewed = false
@@ -90,13 +98,15 @@ final class ExternalFolderMounts {
                 saved[idx].bookmarkData = renewed
                 isRenewed = true
             }
-            if Self.isDirectoryReadable(at: url, hasSecurityScope: access.isActive) { opened = (url, access) }
+            if Self.isDirectoryReadable(at: url, hasSecurityScope: access.isActive, waits: !onlyIfUsable) { opened = (url, access) }
         }
         if opened == nil, let picked, Self.isDirectoryReadable(at: picked.url, hasSecurityScope: picked.access.isActive) {
             opened = (picked.url, currentAccess(of: id, at: picked.url) ?? picked.access)
         }
+        if opened == nil, onlyIfUsable { return isRenewed }
         // 新的访问已经开始了才换下旧的，中间不断
         scopes[id] = opened.flatMap { $0.access.isActive ? $0.access : nil }
+        openedFolders[id] = opened.flatMap { ImportDiskIdentity(at: $0.url) }
         let record = Self.record(id: id, name: saved[idx].displayName, usableAt: opened?.url)
         if let row = records.firstIndex(where: { $0.id == id }) {
             records[row] = record
@@ -168,7 +178,8 @@ final class ExternalFolderMounts {
             targetID = UUID()
             saved.append(SavedBookmark(id: targetID, displayName: displayName, bookmarkData: bookmark))
         }
-        _ = open(targetID, picked: (url, access))
+        open(targetID, picked: (url, access))
+        reopenBroken()
         persist()
         return targetID
     }
@@ -176,14 +187,39 @@ final class ExternalFolderMounts {
     /// 从表里取下一个工作区：忘掉书签，结束访问，原件不动。调用方随后换列表、重新扫描。
     func unmount(_ id: UUID) {
         remove(id)
+        reopenBroken()
         persist()
     }
 
-    /// 一行的三样东西一起取下。
+    /// 坏掉的行按书签再找一次：外接盘后来插上了、文件夹在外面改了名，回到前台、动一下任何一个文件夹就都接回来，不用逐个重选。
+    ///   · 原址上没有东西了的、等重新授权的：找得到就重新打开，名字不变。找不到的原样留着：盘可能只是断开一会儿，
+    ///     原样接回来以后还能接着用，这时换成等重新授权，反而要用户再选一次；
+    ///   · 原址上换成了别的文件夹：这一行从此指着它（系统解析书签先认地址），访问不动，只重做书签。不重做的话，新来的那个
+    ///     哪天删了，书签又会找回原先改了名的那个，和用户另挂的那一行指到同一处。
+    /// 能用的行一样也不动，也不解析它的书签（在主线程上，慢提供器会卡）。
+    func reopenBroken() {
+        var renewedAny = false
+        for record in records {
+            guard let url = record.rootURL, let folder = ImportDiskIdentity(at: url) else {
+                if open(record.id, onlyIfUsable: true) { renewedAny = true }
+                continue
+            }
+            guard folder != openedFolders[record.id], scopes[record.id] != nil,
+                  let idx = saved.firstIndex(where: { $0.id == record.id }), let renewed = try? system.makeBookmark(url)
+            else { continue }
+            saved[idx].bookmarkData = renewed
+            openedFolders[record.id] = folder
+            renewedAny = true
+        }
+        if renewedAny { persist() }
+    }
+
+    /// 一行的东西一起取下。
     private func remove(_ id: UUID) {
         saved.removeAll { $0.id == id }
         records.removeAll { $0.id == id }
         scopes[id] = nil
+        openedFolders[id] = nil
     }
 
     // MARK: - 辅助
@@ -196,8 +232,7 @@ final class ExternalFolderMounts {
             section: .device,
             rootURL: url,
             origin: .externalBookmark,
-            bookmarkNeedsReauth: url == nil,
-            isGitRepository: url.map { WorkspaceStore.hasGitDirectory(at: $0) } ?? false
+            bookmarkNeedsReauth: url == nil
         )
     }
 
@@ -211,11 +246,13 @@ final class ExternalFolderMounts {
         )
     }
 
-    private static func isDirectoryReadable(at url: URL, hasSecurityScope: Bool) -> Bool {
+    /// `waits`：直接读不出时，同步协调着再读一次，提供器不回应就一直等。
+    private static func isDirectoryReadable(at url: URL, hasSecurityScope: Bool, waits: Bool = true) -> Bool {
         let fm = FileManager.default
         if fm.isReadableFile(atPath: url.path) { return true }
         if hasSecurityScope && fm.fileExists(atPath: url.path) { return true }
         if (try? fm.contentsOfDirectory(atPath: url.path)) != nil { return true }
+        guard waits else { return false }
         var coordError: NSError?
         var readable = false
         NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { coordinated in

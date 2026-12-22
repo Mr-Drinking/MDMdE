@@ -6,8 +6,9 @@
 //   · iPad 横屏：弹键盘、开查找、再进并排预览不闪退；
 //   · 同一篇文稿一个编辑标签页、一个并排标签页来回切换不闪退；
 //   · iPad 竖屏轻点正文后正文还在；
-//   · 新建文稿后立刻改名：新名字的文稿里有刚输入的字，旧名字不会复活；收尾左滑删除，确认框开着时列表不少行，确认后不闪退。
-// iPad 用例在 iPhone 上运行时跳过；改名用例两种设备都跑。
+//   · 新建文稿后立刻改名：新名字的文稿里有刚输入的字，旧名字不会复活；收尾左滑删除，确认框开着时列表不少行，确认后不闪退；
+//   · 滑动按钮只归滑的那一行：子文件夹、根文件夹的按钮都不渗到下面的行上。
+// iPad 用例在 iPhone 上运行时跳过；改名、滑动按钮的用例两种设备都跑。
 
 import XCTest
 
@@ -523,6 +524,133 @@ final class MDMdERegressionTests: XCTestCase {
         confirmDelete.tap()
         XCTAssertTrue(cleanup.waitForNonExistence(timeout: 6), "确认删除后这一行应从列表里消失")
         XCTAssertEqual(app.state, .runningForeground, "删除后 App 应仍在前台运行")
+    }
+
+    /// 滑动按钮只归滑的那一行。文件夹行的`.swipeActions`原先挂在`DisclosureGroup`上，会原样加给它展开出来的每一行：
+    /// 左滑一篇文稿露出两份「删除」，靠里的那份删的是上一级文件夹（docs/pitfalls/navigation-lists-menus-glass.md）。
+    /// 按钮要数个数，不能只取第一个：多出来的那份排在后面，取第一个发现不了。
+    @MainActor
+    func testSwipeButtonsBelongToTheSwipedRow() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        let folder = showSampleAssetsFolder(app)
+        let file = fileListRow("sample.svg", in: app)
+        if !file.exists { folder.tap() }
+        XCTAssertTrue(file.waitForExistence(timeout: 3), "展开assets应看到sample.svg")
+        snap("swipe_list")
+
+        assertOwnSwipeButtons("sample.svg", in: app)
+        // 文件夹自己的按钮还在，对着它自己
+        assertOwnSwipeButtons("assets", in: app)
+    }
+
+    /// 同上，根文件夹的「删除」「移除」也不能渗到下面的行。「斟酌笔记」不能左滑删除，另造一个能删的：
+    /// 复制assets，移到根目录，最后左滑删掉它。
+    @MainActor
+    func testRootFolderSwipeButtonStaysOnItsOwnRow() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        let folder = showSampleAssetsFolder(app)
+        let copy = fileListRow("assets副本", in: app)
+
+        folder.press(forDuration: 0.8)
+        app.buttons["复制"].firstMatch.tap()
+        XCTAssertTrue(copy.waitForExistence(timeout: 5), "复制后应出现assets副本")
+        copy.press(forDuration: 0.8)
+        app.buttons["移动到…"].firstMatch.tap()
+        let root = app.buttons.matching(NSPredicate(format: "label CONTAINS '本地工作区（根目录）'")).firstMatch
+        XCTAssertTrue(root.waitForExistence(timeout: 3), "移动表单里应能选根目录")
+        root.tap()
+        XCTAssertTrue(root.waitForNonExistence(timeout: 3))
+
+        // 收起「斟酌笔记」以后还看得到，才是真的移到了根目录；sample.svg也只剩副本里的那一行
+        app.staticTexts["斟酌笔记"].firstMatch.tap()
+        XCTAssertTrue(folder.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(copy.waitForExistence(timeout: 5), "assets副本应移到根目录")
+        let file = fileListRow("sample.svg", in: app)
+        if !file.waitForExistence(timeout: 1) { copy.tap() }
+        XCTAssertTrue(file.waitForExistence(timeout: 3), "展开assets副本应看到sample.svg")
+        snap("swipe_root_list")
+
+        assertOwnSwipeButtons("sample.svg", in: app)
+        // 根文件夹自己的「删除」还在，删的是它自己
+        deleteBySwipe("assets副本", in: app)
+        XCTAssertEqual(app.state, .runningForeground, "删除后App应仍在前台运行")
+    }
+
+    /// 打开文件列表，展开「斟酌笔记」，返回样例文件夹assets那一行（调试版首次启动时复制进来）
+    @MainActor
+    private func showSampleAssetsFolder(_ app: XCUIApplication) -> XCUIElement {
+        MDMdEUITestSupport.showFileList(app)
+        let folder = fileListRow("assets", in: app)
+        if !folder.waitForExistence(timeout: 2) {
+            app.staticTexts["斟酌笔记"].firstMatch.tap()
+        }
+        XCTAssertTrue(folder.waitForExistence(timeout: 3), "「斟酌笔记」里应有样例文件夹assets")
+        // 上一次没跑完留下的副本先删掉：它下面也有sample.svg，会滑错行
+        if fileListRow("assets副本", in: app).exists { deleteBySwipe("assets副本", in: app) }
+        return folder
+    }
+
+    /// 文件列表里名字正好是它的那一行
+    @MainActor
+    private func fileListRow(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        app.cells.containing(NSPredicate(format: "label == %@", name)).firstMatch
+    }
+
+    /// 横着拖一行露出滑动按钮。只拖四成宽：右滑的「收藏」允许一滑到底，拖远了会直接收藏
+    @MainActor
+    private func dragRow(_ frame: CGRect, toRight: Bool, in app: XCUIApplication) {
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let left = origin.withOffset(CGVector(dx: frame.minX + frame.width * 0.3, dy: frame.midY))
+        let right = origin.withOffset(CGVector(dx: frame.minX + frame.width * 0.7, dy: frame.midY))
+        (toRight ? left : right).press(
+            forDuration: 0.02, thenDragTo: toRight ? right : left, withVelocity: 900, thenHoldForDuration: 0.05
+        )
+    }
+
+    /// 这一行左右滑都只露出自己的一份按钮，「删除」问的是它自己
+    @MainActor
+    private func assertOwnSwipeButtons(_ name: String, in app: XCUIApplication) {
+        let frame = fileListRow(name, in: app).frame  // 滑开以后这一行会挪走，先记下原来的位置
+        let favorite = app.buttons.matching(NSPredicate(format: "label IN {'收藏', '取消收藏'}"))
+        let delete = app.buttons.matching(NSPredicate(format: "label == '删除'"))
+        let rename = app.buttons.matching(NSPredicate(format: "label == '重新命名'"))
+
+        dragRow(frame, toRight: true, in: app)
+        XCTAssertTrue(favorite.firstMatch.waitForExistence(timeout: 2), "右滑“\(name)”应露出「收藏」")
+        snap("swipe_right_\(name)")
+        XCTAssertEqual(favorite.count, 1, "右滑“\(name)”只应有它自己的「收藏」")
+
+        // 第一下可能只把右滑的按钮收回去
+        dragRow(frame, toRight: false, in: app)
+        if !delete.firstMatch.waitForExistence(timeout: 1) { dragRow(frame, toRight: false, in: app) }
+        XCTAssertTrue(delete.firstMatch.waitForExistence(timeout: 2), "左滑“\(name)”应露出「删除」")
+        snap("swipe_left_\(name)")
+        XCTAssertEqual(delete.count, 1, "左滑“\(name)”只应有它自己的「删除」")
+        XCTAssertEqual(rename.count, 1, "左滑“\(name)”只应有它自己的「重新命名」")
+
+        delete.firstMatch.tap()
+        let alert = app.alerts["删除“\(name)”？"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 3), "点「删除」应问要不要删除“\(name)”")
+        alert.buttons["取消"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 3))
+    }
+
+    /// 左滑删除一个文件夹，在确认框里确认
+    @MainActor
+    private func deleteBySwipe(_ name: String, in app: XCUIApplication) {
+        let row = fileListRow(name, in: app)
+        dragRow(row.frame, toRight: false, in: app)
+        let delete = app.buttons.matching(NSPredicate(format: "label == '删除'"))
+        XCTAssertTrue(delete.firstMatch.waitForExistence(timeout: 2), "左滑“\(name)”应露出「删除」")
+        snap("swipe_left_\(name)")
+        XCTAssertEqual(delete.count, 1, "左滑“\(name)”只应有它自己的「删除」")
+        delete.firstMatch.tap()
+        let alert = app.alerts.matching(NSPredicate(format: "label CONTAINS %@", "“\(name)”")).firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 3), "点「删除」应问要不要删除“\(name)”")
+        alert.buttons["删除"].tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 6), "确认删除后“\(name)”应从列表里消失")
     }
 
     /// 0.1.4 真机反馈：窄屏常驻文件面板收在最低一档时，5 个按钮要在面板里看得见、点得到。

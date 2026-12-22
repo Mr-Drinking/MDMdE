@@ -366,23 +366,25 @@ private struct RootWorkspaceRow: View {
                 .anchoredContextMenu { anchor in
                     FolderContextMenuItems(path: path, workspace: workspace, anchor: anchor)
                 }
-            }
-            .id(path)
-            .selectionDisabled(true)
-            .accessibilityValue(isDimmed ? "iCloud不可用" : "")
-            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                if !isDimmed {
-                    if workspace.isExternalBookmark {
-                        ConfirmedDeleteSwipeButton("移除", systemImage: "minus.circle") {
-                            model.pendingRemoveWorkspace = path
-                        }
-                    } else if workspace.isManagedRootFolder {
-                        ConfirmedDeleteSwipeButton("删除", systemImage: "trash") {
-                            model.pendingDeleteAppFolder = path
+                // 滑动按钮挂在标签上，不挂在DisclosureGroup上：挂在外面会原样加给展开出来的每一行，
+                // 左滑一篇文稿会露出上级文件夹的「删除」（docs/pitfalls/navigation-lists-menus-glass.md）
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    if !isDimmed {
+                        if workspace.isExternalBookmark {
+                            ConfirmedDeleteSwipeButton("移除", systemImage: "minus.circle") {
+                                model.pendingRemoveWorkspace = path
+                            }
+                        } else if workspace.isManagedRootFolder {
+                            ConfirmedDeleteSwipeButton("删除", systemImage: "trash") {
+                                model.pendingDeleteAppFolder = path
+                            }
                         }
                     }
                 }
             }
+            .id(path)
+            .selectionDisabled(true)
+            .accessibilityValue(isDimmed ? "iCloud不可用" : "")
         }
     }
 }
@@ -559,26 +561,27 @@ private struct TreeRowsView: View {
             .alignmentGuide(.listRowSeparatorLeading) { dimensions in
                 dimensions[.listRowSeparatorLeading] - CGFloat(outdent) * FileTreePanel.disclosureIndentStep
             }
+            // 挂在标签上，原因同根文件夹行
+            .swipeActions(edge: .leading) {
+                if !isDimmed {
+                    FavoriteSwipeButton(path: path)
+                }
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                if !isDimmed {
+                    ConfirmedDeleteSwipeButton("删除", systemImage: "trash") {
+                        model.requestDelete([path])
+                    }
+                    Button("重新命名", systemImage: "pencil") {
+                        model.renameRequest = RenameRequest(path: path, isFolder: true)
+                    }
+                    .tint(.orange)
+                }
+            }
         }
         .id(path)
         .selectionDisabled(true)
         .accessibilityValue(isDimmed ? "iCloud不可用" : "")
-        .swipeActions(edge: .leading) {
-            if !isDimmed {
-                FavoriteSwipeButton(path: path)
-            }
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if !isDimmed {
-                ConfirmedDeleteSwipeButton("删除", systemImage: "trash") {
-                    model.requestDelete([path])
-                }
-                Button("重新命名", systemImage: "pencil") {
-                    model.renameRequest = RenameRequest(path: path, isFolder: true)
-                }
-                .tint(.orange)
-            }
-        }
     }
 }
 

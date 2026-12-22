@@ -263,6 +263,8 @@ extension SessionBackupTests {
         for seed in seeds {
             let trace = SequenceRun(seed: seed, verbose: seeds.count == 1)
             var rng = SeededGenerator(seed: seed)
+            // 单独一条随机数，原有各组的步骤不变
+            var updates = SeededGenerator(seed: ~seed)
             let device = Device()
             let doc = try await device.open(url)
             var pending: Task<Bool, Never>?
@@ -341,16 +343,25 @@ extension SessionBackupTests {
                 if let backup {
                     if backup.id != doc.id || backup.revision > doc.mutationRevision { stepViolation = "串用会话或版本" }
                     let reboot = Device()
-                    reboot.files.install(disk, at: url)
+                    // 重启以前App可能更新过：数据容器换了地址，文件原样搬过去
+                    let moved = Bool.random(using: &updates)
+                    let now = moved ? address(in: "更新以后") : url
+                    trace.record("重启，容器\(moved ? "换了地址" : "没变")")
+                    reboot.files.install(disk, at: now)
                     let foreign = Bool.random(using: &rng)
                     if foreign { reboot.fileID = "另一个文件" }
-                    let restored = try await reboot.restart(backup, at: url)
-                    if foreign || backup.detached {
-                        _ = await restored.flushSaveIfNeeded()
-                        if reboot.files.text(at: url) != disk { stepViolation = "恢复写进了另一篇" }
-                    }
+                    let restored = try await reboot.restart(backup.relocated(to: now), at: now)
                     let expected = DocumentSaveSnapshot(editorText: backup.text, isMarkdown: true).diskText
                     if restored.currentText != backup.text && disk != expected { stepViolation = "恢复丢失备份正文" }
+                    if foreign || backup.detached {
+                        _ = await restored.flushSaveIfNeeded()
+                        if reboot.files.text(at: now) != disk { stepViolation = "恢复写进了另一篇" }
+                    } else if SessionBackup.digest(Data(disk.utf8)) == backup.fingerprint, backup.unresolvedConflict != true {
+                        // 原件还是写备份时那一份：必须接着能写，也存得进去，不能一直只读
+                        let resumed = !restored.isDetached && !restored.hasExternalConflict
+                        let saved = await restored.flushSaveIfNeeded()
+                        if !resumed || !saved || reboot.files.text(at: now) != expected { stepViolation = "原件没变，却不能接着写" }
+                    }
                 }
                 let savedText = DocumentSaveSnapshot(editorText: lastSafe, isMarkdown: true).diskText
                 if disk != lastSafe && disk != savedText && backup?.text != lastSafe {
@@ -466,5 +477,150 @@ extension SessionBackupTests {
         XCTAssertEqual(restored.currentText, "旧账号")
         await d.files.clock.advance(by: 3000)
         XCTAssertEqual(d.files.text(at: url), "新账号")
+    }
+}
+
+// MARK: - 数据容器换地址
+
+@available(macOS 14, iOS 17, *)
+extension SessionBackupTests {
+    /// 同一条逻辑路径在某个数据容器里的地址。
+    private func address(in container: String, _ path: String = "备份.md") -> URL {
+        URL(fileURLWithPath: "/应用/\(container)/Documents/\(path)")
+    }
+
+    /// 在一个容器里打开、输入，停笔一秒写好备份，还没自动保存就被结束。
+    private func interruptedDraft(_ text: String, in container: String) async throws -> SessionBackup {
+        let device = Device()
+        let doc = try await device.open(address(in: container))
+        doc.applyExternalBatchReplacement(text)
+        await device.files.clock.advance(by: 1000)
+        return try XCTUnwrap(device.disk.drafts[doc.id])
+    }
+
+    /// App更新、重装以后再启动：容器换了目录名，里面的文件原样搬过去，文件标识不变。
+    private func relaunch(
+        _ draft: SessionBackup, in container: String, path: String = "备份.md", disk: String = "原文", fileID: String = "1"
+    ) async throws -> (device: Device, session: DocumentSessionCore, url: URL) {
+        let device = Device(), url = address(in: container, path)
+        device.fileID = fileID
+        device.files.install(disk, at: url)
+        device.disk.drafts[draft.id] = draft
+        return (device, try await device.restart(draft.relocated(to: url), at: url), url)
+    }
+
+    /// 自家容器里的本机文稿，换了容器还是同一篇：没存的字接着写。恢复以后存不进、没存又被结束，容器再换一次也一样。
+    func testLocalDraftResumesAfterTheContainerMoves() async throws {
+        let first = try await interruptedDraft("第一次没存", in: "甲")
+        let second = try await relaunch(first, in: "乙")
+        XCTAssertFalse(second.session.isDetached || second.session.hasExternalConflict)
+        XCTAssertTrue(second.session.canEdit && second.session.showsRecoveryNotice)
+        XCTAssertEqual(second.session.currentText, "第一次没存")
+        second.session.applyExternalBatchReplacement("第二次没存")
+        second.device.files.writeFailure = .noSpace
+        let refused = await second.session.flushSaveIfNeeded()
+        XCTAssertFalse(refused)
+        _ = await second.session.backUpNow()?.value
+        let next = try XCTUnwrap(second.device.disk.drafts[first.id])
+        XCTAssertEqual(next.origin.url, second.url, "之后写的备份记现在的地址")
+
+        let third = try await relaunch(next, in: "丙")
+        XCTAssertTrue(third.session.canEdit)
+        XCTAssertEqual(third.session.currentText, "第二次没存")
+        let saved = await third.session.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        await third.device.backups.drain()
+        XCTAssertEqual(third.device.files.text(at: third.url), "第二次没存\n")
+        XCTAssertNil(third.device.disk.drafts[first.id])
+    }
+
+    /// 同一个位置成了另一个文件：内容一样也进冲突，不写进去。没处理又换一次容器，还是冲突，标识碰巧对上也不放行。
+    func testReplacedOriginalInTheMovedContainerStaysAConflict() async throws {
+        let draft = try await interruptedDraft("没存的字", in: "甲")
+        let replaced = try await relaunch(draft, in: "乙", fileID: "2")
+        _ = await replaced.session.backUpNow()?.value
+        let again = try await relaunch(XCTUnwrap(replaced.device.disk.drafts[draft.id]), in: "丙", fileID: "1")
+        for (device, session, url) in [replaced, again] {
+            XCTAssertTrue(session.hasExternalConflict, url.path)
+            XCTAssertEqual(session.currentText, "没存的字")
+            let saved = await session.flushSaveIfNeeded()
+            XCTAssertFalse(saved)
+            await device.files.clock.advance(by: 3000)
+            XCTAssertEqual(device.files.text(at: url), "原文")
+        }
+    }
+
+    /// 打开停在文件协调上的时候，原件被换成另一个文件：打开以后再核对一次。
+    func testOriginalReplacedWhileRecoveringInTheMovedContainerIsAConflict() async throws {
+        let draft = try await interruptedDraft("没存的字", in: "甲")
+        let device = Device(), now = address(in: "乙")
+        device.files.install("原文", at: now)
+        device.files.holdCoordination()
+        let fresh = device.makePool()
+        let session = try XCTUnwrap(fresh.restore(draft.relocated(to: now), at: now) {
+            DocumentSessionCore(id: draft.id, logicalPath: draft.logicalPath,
+                                document: MemoryDocument(fileURL: now, files: device.files),
+                                files: device.files, clock: device.files.clock)
+        })
+        for _ in 0..<50 where device.files.heldCount == 0 { await Task.yield() }
+        XCTAssertEqual(device.files.heldCount, 1)
+        device.fileID = "2"
+        device.files.releaseCoordination()
+        await session.waitForOpening()
+        XCTAssertTrue(session.hasExternalConflict)
+        await device.files.clock.advance(by: 3000)
+        XCTAssertEqual(device.files.text(at: now), "原文")
+    }
+
+    /// 外部文件夹、iCloud的地址对不上，就是换了地方；断开的稿不重新接上。名字、内容、文件标识都一样也不写。
+    /// `was`是写备份时在不在自家iCloud容器里，`is`是现在：逻辑路径是本机的，实际可能落在那里（符号链接），这样的也不放宽。
+    func testOnlyAttachedLocalDraftsFollowTheContainer() async throws {
+        let account = Data([1]), generation = UUID()
+        func origin(_ url: URL, inICloud: Bool) -> BackupOrigin {
+            BackupOrigin(url: url, fileID: "1", account: inICloud ? account : nil, generation: inICloud ? generation : nil)
+        }
+        let others: [(path: String, was: Bool, is: Bool, detached: Bool)] = [
+            ("Device:资料/备份.md", false, false, false), ("iCloud:备份.md", true, true, false), ("iCloud:备份.md", false, false, false),
+            ("备份.md", true, true, false), ("备份.md", true, false, false), ("备份.md", false, true, false),
+            ("备份.md", false, false, true),
+        ]
+        for other in others {
+            let draft = SessionBackup(
+                id: UUID(), revision: 1, text: "没存的字", logicalPath: other.path, origin: origin(address(in: "甲"), inICloud: other.was),
+                fingerprint: SessionBackup.digest(Data("原文".utf8)), legacyEncoding: nil, detached: other.detached, tabIDs: []
+            )
+            let device = Device(), now = address(in: "乙")
+            device.files.install("原文", at: now)
+            let fresh = device.makePool()
+            fresh.backupOrigin = { origin($1, inICloud: other.is) }
+            let session = try XCTUnwrap(fresh.restore(draft.relocated(to: now), at: now) {
+                DocumentSessionCore(id: draft.id, logicalPath: other.path, document: MemoryDocument(fileURL: now, files: device.files),
+                                    files: device.files, clock: device.files.clock)
+            })
+            await session.waitForOpening()
+            XCTAssertTrue(session.isDetached, "\(other)")
+            XCTAssertEqual(session.currentText, "没存的字", "\(other)")
+            let saved = await session.flushSaveIfNeeded()
+            XCTAssertFalse(saved, "\(other)")
+            XCTAssertEqual(device.files.text(at: now), "原文", "\(other)")
+        }
+    }
+
+    /// 0.3.9写下的备份，逐字节照旧版落盘的样子：读得出来，校验和对得上，换了容器也接着写。
+    func testBackupWrittenByAnEarlierVersionResumesInTheMovedContainer() async throws {
+        let record = #"""
+        {"backup":{"text":"没存的字\n\n","id":"7D1F0C52-3B0E-4C7A-9A55-0E6B2C1D4F88","detached":false,"fingerprint":"dhznUs83VREXJJhWipmcraC4zoIR9gt3ANC3uPJjRF4=","logicalPath":"笔记\/旧稿.md","revision":7,"tabIDs":["A0C4E6D2-58B1-4F3D-B7A9-1E2D3C4B5A69"],"origin":{"url":"file:\/\/\/var\/mobile\/Containers\/Data\/Application\/2F6A0B7E-94C1-4E0B-8D35-61D2F0C9A7B4\/Documents\/%E7%AC%94%E8%AE%B0\/%E6%97%A7%E7%A8%BF.md","fileID":"42"}},"checksum":"ju8in\/7RggM6Mw\/yLmw2vIx7OFE8TjqEOV76dAMDV9A=","version":1}
+        """#
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(record.utf8).write(to: directory.appendingPathComponent("7D1F0C52-3B0E-4C7A-9A55-0E6B2C1D4F88.json"))
+        let found = await store.list()
+        XCTAssertTrue(store.unreadable.isEmpty)
+        let draft = try XCTUnwrap(found.first)
+        let moved = try await relaunch(draft, in: "乙", path: "笔记/旧稿.md", disk: "原文\n", fileID: "42")
+        XCTAssertTrue(moved.session.canEdit)
+        XCTAssertEqual(moved.session.currentText, "没存的字\n\n")
+        let saved = await moved.session.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(moved.device.files.text(at: moved.url), "没存的字\n")
     }
 }

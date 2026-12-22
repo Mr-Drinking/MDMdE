@@ -137,7 +137,7 @@ extension WindowModel {
         var previous: InboxDelivery?
         do {
             while store.isInboxItem(url), !store.isConsumedInboxCopy(url) {
-                let current = try await WorkspaceStore.readInboxDelivery(at: url, key: WorkspaceStore.incomingPathKey(url))
+                let current = try await WorkspaceStore.readInboxDelivery(at: url)
                 // 等待期间换了文件或正文就接着处理。同一份失败的交付不循环重试。
                 guard current != previous else { break }
                 previous = current

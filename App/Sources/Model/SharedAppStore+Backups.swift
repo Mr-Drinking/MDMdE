@@ -90,19 +90,20 @@ extension SharedAppStore {
         guard !waitingBackups.isEmpty, let win = backupWindow else { return }
         let pending = waitingBackups
         waitingBackups = []
-        for draft in pending {
-            let path = draft.logicalPath
+        for saved in pending {
+            let path = saved.logicalPath
             if WorkspacePath.isICloudContainerPath(path),
                isICloudColdStartConnecting || store.isAwaitingICloudIndex || isReloadingFrozenICloud {
-                waitingBackups.append(draft)
+                waitingBackups.append(saved)
                 continue
             }
             // 外部文件夹还没扫到，不知道原件在不在
             if store.isAwaitingFirstScan(path) {
-                waitingBackups.append(draft)
+                waitingBackups.append(saved)
                 continue
             }
-            guard sessions.session(id: draft.id) == nil else { continue }
+            guard sessions.session(id: saved.id) == nil else { continue }
+            let draft = saved.relocated(to: store.candidateFileAddress(for: path))
             let url = store.url(for: path) ?? draft.origin.url
             guard let session = sessions.session(
                 for: path, restoring: draft, fileURL: url, preferences: editorPreferences,

@@ -90,7 +90,7 @@ extension WorkspaceStore {
         let sourceKey = Self.incomingPathKey(url)
         var delivery = inbox
         if delivery == nil && isInboxItem(url) {
-            delivery = try await Self.readInboxDelivery(at: url, key: sourceKey)
+            delivery = try await Self.readInboxDelivery(at: url)
         }
         // 它可能已经在哪个工作区里。只等它可能在的那几份：别的文件夹正卡着，不能挡住打开这一篇
         await rescan(touching: await indexParts(containing: url))
@@ -125,7 +125,7 @@ extension WorkspaceStore {
             pendingIncomingCopies.removeValue(forKey: sourceKey)
         }
         // 冷启动时不盲目重做上次已落盘但尚未确认打开的同一份 Inbox 交付。
-        if let delivery, let marker = inboxCopyMarkers[delivery.key],
+        if let delivery, let marker = inboxCopyMarkers[delivery.name],
            marker.source == delivery.identity, marker.digest == delivery.digest {
             throw FileImportIssue.copiedButNotOpened(marker.copiedName)
         }
@@ -150,7 +150,7 @@ extension WorkspaceStore {
         // 复用时没有写入任何文件，重启后重新核对即可，不记成「已复制未确认」。
         if let delivery, !copy.reused {
             var markers = inboxCopyMarkers
-            markers[delivery.key] = InboxCopyMarker(
+            markers[delivery.name] = InboxCopyMarker(
                 source: delivery.identity, digest: delivery.digest, copiedName: copy.url.lastPathComponent
             )
             inboxCopyMarkers = markers
@@ -180,8 +180,8 @@ extension WorkspaceStore {
                 else { throw unconfirmed }
                 if !delivery.isCurrent {
                     var markers = inboxCopyMarkers
-                    if markers[delivery.key]?.source == delivery.identity, markers[delivery.key]?.digest == delivery.digest {
-                        markers.removeValue(forKey: delivery.key)
+                    if markers[delivery.name]?.source == delivery.identity, markers[delivery.name]?.digest == delivery.digest {
+                        markers.removeValue(forKey: delivery.name)
                         inboxCopyMarkers = markers
                     }
                     removeInboxIfEmpty()
@@ -249,10 +249,12 @@ extension WorkspaceStore {
 
     private static let inboxCopyMarkersKey = "mdmde_unconfirmedInboxCopies_v1"
 
+    /// 按收件箱里的文件名记。旧版按绝对地址记，读出来也只取文件名。
     private var inboxCopyMarkers: [String: InboxCopyMarker] {
         get {
-            guard let data = defaults.data(forKey: Self.inboxCopyMarkersKey) else { return [:] }
-            return (try? JSONDecoder().decode([String: InboxCopyMarker].self, from: data)) ?? [:]
+            guard let data = defaults.data(forKey: Self.inboxCopyMarkersKey),
+                  let saved = try? JSONDecoder().decode([String: InboxCopyMarker].self, from: data) else { return [:] }
+            return Dictionary(saved.map { (($0.key as NSString).lastPathComponent, $0.value) }) { first, _ in first }
         }
         set {
             if newValue.isEmpty {
@@ -292,9 +294,9 @@ extension WorkspaceStore {
             let values = try? url.resourceValues(forKeys: keys)
             return values?.isRegularFile == true && values?.isSymbolicLink != true
         }
-        let keysOnDisk = Set(items.map(Self.incomingPathKey))
+        let namesOnDisk = Set(items.map(\.lastPathComponent))
         let markers = inboxCopyMarkers
-        let kept = markers.filter { keysOnDisk.contains($0.key) }
+        let kept = markers.filter { namesOnDisk.contains($0.key) }
         if kept.count != markers.count { inboxCopyMarkers = kept }
         return deliveries
     }

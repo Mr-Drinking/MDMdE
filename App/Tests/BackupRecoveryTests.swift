@@ -9,26 +9,43 @@ import XCTest
 @MainActor
 final class BackupRecoveryTests: XCTestCase {
     struct Fixture {
-        let root: URL
+        /// 这条用例的目录。`root`是里面的一个文件夹，当作App的数据容器。
+        let home: URL
+        var root: URL
         let defaults: UserDefaults
+        /// 文稿的逻辑路径，和它在文稿目录里的实际位置。
+        let path: String
+        let location: String
         var folder: URL { root.appending(path: "Library/Application Support/Backups") }
-        var url: URL { root.appending(path: "Documents/手稿.md") }
+        var url: URL { root.appending(path: "Documents").appending(path: location) }
 
         @MainActor
-        func launch() -> SharedAppStore {
-            let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: root.appending(path: "Documents"))
+        func launch(securityScope: SecurityScopeSystem = .live) -> SharedAppStore {
+            let store = WorkspaceStore(
+                defaults: defaults, documentsDirectoryURL: root.appending(path: "Documents"), securityScope: securityScope
+            )
             return SharedAppStore(store: store, defaults: defaults, backupDirectory: folder)
+        }
+
+        /// App更新、重装：系统给数据容器换一个目录名，里面的文件原样搬过去。
+        mutating func moveContainer() throws {
+            let next = home.appending(path: UUID().uuidString)
+            try FileManager.default.moveItem(at: root, to: next)
+            root = next
         }
     }
 
-    private func makeFixture() throws -> Fixture {
+    private func makeFixture(path: String = "手稿.md", location: String? = nil) throws -> Fixture {
         let name = "mdmde.backup.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: name)
-        let env = Fixture(root: root, defaults: try XCTUnwrap(UserDefaults(suiteName: name)))
+        let home = URL.temporaryDirectory.appending(path: name)
+        let env = Fixture(
+            home: home, root: home.appending(path: UUID().uuidString), defaults: try XCTUnwrap(UserDefaults(suiteName: name)),
+            path: path, location: location ?? path
+        )
         try FileManager.default.createDirectory(at: env.url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("原文\n".utf8).write(to: env.url)
         addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: home)
             UserDefaults.standard.removePersistentDomain(forName: name)
         }
         return env
@@ -46,8 +63,8 @@ final class BackupRecoveryTests: XCTestCase {
     private func stage(_ env: Fixture, convert: Bool = false) async throws -> (SessionID, UUID) {
         let app = env.launch()
         let window = WindowModel(shared: app)
-        window.openFile("手稿.md")
-        let doc = try XCTUnwrap(window.documentSession(for: "手稿.md"))
+        window.openFile(env.path)
+        let doc = try XCTUnwrap(window.documentSession(for: env.path))
         await doc.waitForOpening()
         if convert {
             XCTAssertTrue(doc.requiresUTF8Conversion)
@@ -310,5 +327,112 @@ extension BackupRecoveryTests {
         let remaining = await app.sessions.backups?.list()
         XCTAssertTrue(remaining?.isEmpty == true)
         _ = await session.closeDocument()
+    }
+}
+
+// MARK: - App更新以后数据容器换了地址
+
+extension BackupRecoveryTests {
+    /// 原件还是那一个：没存的字回到原来的页，接着写，存进现在的容器。放在根目录、子文件夹、逻辑名字和磁盘上不一样的
+    /// 文件夹（磁盘上叫inbox，列表里避开保留名）都一样；窗口先到、备份先列好也都一样。
+    func testDraftStaysEditableAfterTheContainerMoves() async throws {
+        for (path, location) in [
+            ("手稿.md", "手稿.md"), ("斟酌笔记/日记/手稿.md", "斟酌笔记/日记/手稿.md"), ("inbox 2/手稿.md", "inbox/手稿.md"),
+        ] {
+            for windowComesFirst in [true, false] {
+                let what = "\(path)，\(windowComesFirst ? "窗口先到" : "备份先列好")"
+                var env = try makeFixture(path: path, location: location)
+                let (id, tab) = try await stage(env)
+                try env.moveContainer()
+                let app = env.launch()
+                if !windowComesFirst { try await wait { !app.scanningBackups } }
+                let window = WindowModel(shared: app)
+                try await wait { app.sessions.session(id: id)?.isLoaded == true }
+                XCTAssertEqual(window.selectedID, tab, what)
+                let doc = try XCTUnwrap(window.existingSession(for: window.currentTab), what)
+                XCTAssertFalse(doc.isDetached || doc.hasExternalConflict, what)
+                XCTAssertTrue(doc.canEdit && doc.showsRecoveryNotice, what)
+                XCTAssertEqual(Array(doc.currentText.utf8), Array("新字e\u{301}\n\n".utf8), what)
+                doc.applyExternalBatchReplacement("更新以后接着写\n")
+                let saved = await doc.flushSaveIfNeeded()
+                XCTAssertTrue(saved, what)
+                XCTAssertEqual(try String(contentsOf: env.url, encoding: .utf8), "更新以后接着写\n", what)
+                let remaining = await app.sessions.backups?.list()
+                XCTAssertTrue(remaining?.isEmpty == true, what)
+                _ = await doc.closeDocument()
+            }
+        }
+    }
+
+    /// 同一个位置成了另一个文件，内容一样也进冲突，不写进去。
+    func testReplacedOriginalInTheMovedContainerIsAConflict() async throws {
+        var env = try makeFixture()
+        let (id, _) = try await stage(env)
+        try env.moveContainer()
+        try FileManager.default.removeItem(at: env.url)
+        try Data("原文\n".utf8).write(to: env.url)
+        let app = env.launch()
+        let window = WindowModel(shared: app)
+        try await wait { app.sessions.session(id: id)?.isLoaded == true }
+        let doc = try XCTUnwrap(window.existingSession(for: window.currentTab))
+        XCTAssertTrue(doc.hasExternalConflict && doc.document.isWriteBlocked)
+        XCTAssertEqual(Array(doc.currentText.utf8), Array("新字e\u{301}\n\n".utf8))
+        let saved = await doc.flushSaveIfNeeded()
+        XCTAssertFalse(saved)
+        XCTAssertEqual(try String(contentsOf: env.url, encoding: .utf8), "原文\n")
+        await doc.discardAndCloseDocument()
+    }
+
+    /// 原件不在了：只读页，字还在。记着的地址是现在的容器，预览靠它找文稿旁边的图片；另存也存进现在的容器。
+    func testMissingOriginalInTheMovedContainerStaysReadOnly() async throws {
+        var env = try makeFixture(path: "斟酌笔记/日记/手稿.md")
+        let (id, _) = try await stage(env)
+        try env.moveContainer()
+        try FileManager.default.removeItem(at: env.url)
+        let app = env.launch()
+        let window = WindowModel(shared: app)
+        try await wait { app.sessions.session(id: id)?.isLoaded == true }
+        let doc = try XCTUnwrap(app.sessions.session(id: id))
+        XCTAssertTrue(doc.isDetached && doc.showsRecoveryNotice && doc.hasUnkeptChanges)
+        XCTAssertTrue(PathIdentity.equalsDiskURL(doc.originalURL, env.url), doc.originalURL.path)
+        let copied = await window.saveLocalCopy(of: doc, beforeLeaving: false)
+        XCTAssertTrue(copied)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: env.url.path))
+        let copies = try FileManager.default.contentsOfDirectory(at: app.store.builtInRootURL, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("手稿") }
+        XCTAssertEqual(try copies.map { try String(contentsOf: $0, encoding: .utf8) }, ["新字e\u{301}\n"])
+    }
+
+    /// 外部文件夹不放宽：文件夹搬走了，书签跟得过去，名字、内容、文件标识都没变，地址对不上仍按换了地方处理。
+    func testDraftInAMovedExternalFolderStaysReadOnly() async throws {
+        let env = try makeFixture()
+        let ledger = FolderAccessLedger()
+        let folder = env.home.appending(path: "外面/资料", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("原文\n".utf8).write(to: folder.appending(path: "稿.md"))
+        let app = env.launch(securityScope: ledger.system)
+        _ = try await app.store.mountExternalFolder(url: folder)
+        let first = WindowModel(shared: app)
+        first.openFile("Device:资料/稿.md")
+        let old = try XCTUnwrap(first.documentSession(for: "Device:资料/稿.md"))
+        await old.waitForOpening()
+        old.applyExternalBatchReplacement("没存的字")
+        app.sessions.backUpAll()
+        await app.sessions.backups?.drain()
+        await old.discardAndCloseDocument()
+
+        let moved = env.home.appending(path: "别处/资料", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: moved.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: folder, to: moved)
+        let next = env.launch(securityScope: ledger.system)
+        let window = WindowModel(shared: next)
+        try await wait { next.sessions.session(id: old.id)?.isLoaded == true }
+        XCTAssertTrue(next.store.isFile("Device:资料/稿.md"), "文件夹已经按书签接回来")
+        let doc = try XCTUnwrap(window.tabs.lazy.compactMap { window.existingSession(for: $0) }.first { $0.id == old.id })
+        XCTAssertTrue(doc.isDetached)
+        XCTAssertEqual(doc.currentText, "没存的字")
+        let saved = await doc.flushSaveIfNeeded()
+        XCTAssertFalse(saved)
+        XCTAssertEqual(try String(contentsOf: moved.appending(path: "稿.md"), encoding: .utf8), "原文\n")
     }
 }

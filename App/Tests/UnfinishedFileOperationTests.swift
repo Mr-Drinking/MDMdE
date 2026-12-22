@@ -116,7 +116,7 @@ final class UnfinishedFileOperationTests: XCTestCase {
         try Data("第一份".utf8).write(to: source)
         let modified = Date(timeIntervalSince1970: 1_700_000_000)
         try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: source.path)
-        let delivery = try await WorkspaceStore.readInboxDelivery(at: source, key: "交付")
+        let delivery = try await WorkspaceStore.readInboxDelivery(at: source)
         let target = ImportDestinationSnapshot(
             destination: .folder("乙夹"), folder: folder, folderIdentity: ImportDiskIdentity(at: folder), cloud: nil, excludedNames: []
         )

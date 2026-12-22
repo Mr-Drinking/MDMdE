@@ -291,7 +291,7 @@ final class FileCoordinationIntegrationTests: XCTestCase {
                 )
             } isDone: { exists($0, "外来.md") },
             Operation(name: "读收件箱") {
-                let delivery = try await WorkspaceStore.readInboxDelivery(at: $0.appending(path: "稿.md"), key: "稿")
+                let delivery = try await WorkspaceStore.readInboxDelivery(at: $0.appending(path: "稿.md"))
                 XCTAssertTrue(delivery.isCurrent)
             } isDone: { exists($0, "稿.md") },
             Operation(name: "永久删除") {
@@ -400,7 +400,7 @@ extension FileCoordinationIntegrationTests {
                     destination: .folder("夹"), folder: area, folderIdentity: ImportDiskIdentity(at: area),
                     cloud: change == .targetAccount ? try permit(area) : nil, excludedNames: []
                 )
-                let inbox = change == .inbox ? try await WorkspaceStore.readInboxDelivery(at: source, key: "外来") : nil
+                let inbox = change == .inbox ? try await WorkspaceStore.readInboxDelivery(at: source) : nil
                 return Task {
                     try await WorkspaceStore.coordinatedImportCopy(
                         from: source, sourceCloud: sourceCloud, named: "外来.md", isDirectory: false, into: target, inbox: inbox
@@ -490,7 +490,7 @@ extension FileCoordinationIntegrationTests {
         let target = ImportDestinationSnapshot(
             destination: .folder("夹"), folder: area, folderIdentity: ImportDiskIdentity(at: area), cloud: permit, excludedNames: []
         )
-        let delivery = try await WorkspaceStore.readInboxDelivery(at: source, key: "稿")
+        let delivery = try await WorkspaceStore.readInboxDelivery(at: source)
         let item = try await WorkspaceStore.coordinatedImportCopy(
             from: source, sourceCloud: nil, named: "交付.md", isDirectory: false, into: target, inbox: delivery
         )

@@ -8,6 +8,7 @@ import CryptoKit
 #endif
 
 /// 账号和代次在打开原件时确定。换号后不能用新账号给旧稿补签身份。
+/// 地址是绝对地址，自家数据容器里的只在写它的那次安装里有效，读回来先换成现在的（`SessionBackup.relocated`）。
 public struct BackupOrigin: Codable, Sendable {
     public let url: URL
     public let fileID: String?
@@ -39,7 +40,7 @@ public struct SessionBackup: Codable, Sendable {
     public let revision: Int
     public let text: String
     public let logicalPath: String
-    public let origin: BackupOrigin
+    public private(set) var origin: BackupOrigin
     public let fingerprint: Data
     public let legacyEncoding: String?
     public let detached: Bool
@@ -53,6 +54,17 @@ public struct SessionBackup: Codable, Sendable {
         #else
         Data(SHA256Digest.hash(Array(bytes)))
         #endif
+    }
+
+    /// 重启后恢复以前先调。App更新、重装以后，系统会给数据容器换一个目录名，里面的文件原样搬过去：本机文稿按逻辑路径认，
+    /// 地址换成这条路径现在的。文件标识不换，同一个位置成了另一个文件的照旧进冲突。
+    /// 外部文件夹、iCloud里的不换，地址对不上就是换了地方。
+    public func relocated(to address: URL?) -> SessionBackup {
+        guard let address, !WorkspacePath.isDeviceScopePath(logicalPath), !WorkspacePath.isICloudContainerPath(logicalPath),
+              origin.account == nil, origin.generation == nil else { return self }
+        var copy = self
+        copy.origin = BackupOrigin(url: address, fileID: origin.fileID)
+        return copy
     }
 
     enum Recovery { case readOnly, alreadySaved, conflict, resume }

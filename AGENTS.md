@@ -139,7 +139,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 | 标签页总览、截图、缩放过渡、拖动重排 | [标签页与总览](docs/pitfalls/tabs-and-overview.md) |
 | sheet、常驻文件面板、弹窗 | [sheet 与常驻文件面板](docs/pitfalls/sheets-and-file-panel.md) |
 | 导航栏、列表、`contextMenu`、液态玻璃、图标 | [导航栏、列表、菜单与玻璃](docs/pitfalls/navigation-lists-menus-glass.md) |
-| libgit2 等 C 接口、看不懂的系统行为 | [Swift 与系统接口](docs/pitfalls/swift-and-system-apis.md) |
+| libgit2 等 C 接口、把文件位置存下来、看不懂的系统行为 | [Swift 与系统接口](docs/pitfalls/swift-and-system-apis.md) |
 
 改哪里都会碰到的几条：
 

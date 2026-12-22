@@ -397,11 +397,12 @@ nonisolated struct CloudContentPending: Error {
 
 nonisolated struct InboxDelivery: Equatable, Sendable {
     let url: URL
-    let key: String
     let identity: ImportDiskIdentity
     let digest: Data
 
     var isCurrent: Bool { ImportDiskIdentity(at: url) == identity }
+    /// 「已复制未确认」的标记按它记。标记要留到下次启动，不能用绝对地址：App更新、重装以后数据容器会换地址。
+    var name: String { url.lastPathComponent }
 }
 
 nonisolated enum FileImportIssue: LocalizedError {

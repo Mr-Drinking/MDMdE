@@ -6,6 +6,11 @@
 
 - Swift 调不了 C 的可变参数函数，比如 libgit2 的 `git_libgit2_opts`：要在 C 里包一层不带可变参数的函数。
 - 系统框架的行为看不懂时，在自己的代码里下断点看调用栈里的方法名，或者对框架方法下符号断点。
+- App数据容器的绝对地址会变，不要存进偏好或磁盘留到下次启动比。iOS 27.3模拟器上每次`simctl install`（同版本重装、升级、降级都算）都换一个目录名，
+  里面的文件原样搬过去，inode和时间不变；真机更新App时变不变**未验证**。苹果DTS说iOS一直是这样，什么时候变没有文档，不该用绝对地址记自家容器里的东西
+  （开发者论坛713793、741964）。自家容器里的存逻辑路径或文件名；备份里已经存了绝对地址，读回来先换成现在的（`SessionBackup.relocated`）。
+  换算时问文件索引，不要拿`Documents`加逻辑路径拼：根文件夹重名、用了保留名时逻辑名字会加序号（磁盘上的`inbox`叫`inbox 2`）。
+  测试把整个容器目录改个名再启动（`BackupRecoveryTests.testDraftStaysEditableAfterTheContainerMoves`）。
 - SwiftUI 的 `.onChange` 在这一轮 `body` 算完、`UIViewRepresentable.updateUIView` 已经拿到新属性之后才跑：在 `onChange` 里改的
   `@State` 要到下一轮才进得了 `updateUIView`。同一个标签页换文稿那一帧，预览拿到的是「新文稿 + 上一篇的行号」，已经加载好的页面当场就按它排了。
   要么按模型直接算出来，要么传闭包、用到时再取（`GFMPreviewWebView.initialLine`）。

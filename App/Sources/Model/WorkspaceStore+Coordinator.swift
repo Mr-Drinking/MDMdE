@@ -586,7 +586,7 @@ extension WorkspaceStore {
     }
 
     @concurrent
-    static func readInboxDelivery(at url: URL, key: String) async throws -> InboxDelivery {
+    static func readInboxDelivery(at url: URL) async throws -> InboxDelivery {
         try await FileCoordination.coordinate([.reading(url)]) { grant in
             let source = grant.urls[0]
             let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
@@ -594,7 +594,7 @@ extension WorkspaceStore {
                   let identity = ImportDiskIdentity(at: source)
             else { throw CocoaError(.fileReadUnknown) }
             let digest = try Self.importDigest(at: source, checkingCancellation: grant.checkCancellation)
-            return InboxDelivery(url: url, key: key, identity: identity, digest: digest)
+            return InboxDelivery(url: url, identity: identity, digest: digest)
         }
     }
 

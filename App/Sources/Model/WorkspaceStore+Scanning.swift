@@ -122,7 +122,12 @@ extension WorkspaceStore {
 
     /// 一个外部文件夹。
     nonisolated static func scanExternal(_ folder: OpenFolder, named name: String) -> ScannedPart {
-        withExtendedLifetime(folder.access) { scan([(folder.url, name)], looseFilesAt: nil, isICloud: false) }
+        withExtendedLifetime(folder.access) {
+            var part = scan([(folder.url, name)], looseFilesAt: nil, isICloud: false)
+            // 地址上没有东西了：多半是盘拔了，不是里面空了
+            if !FileManager.default.fileExists(atPath: folder.url.path) { part.unlisted.insert(name) }
+            return part
+        }
     }
 
     private nonisolated static func scan(
@@ -153,17 +158,25 @@ extension WorkspaceStore {
         .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
     }
 
-    /// 列一个目录。直接列不出时协调着再列一次，提供器不回应就一直等。还是列不出为空，和里面没有东西是两回事。
+    /// 列一个目录。直接列不出时协调着再列一次，提供器不回应就一直等。还是列不出为空，和里面没有东西是两回事；
+    /// 目录已经不在了的算里面没有东西。
     private nonisolated static func contents(
         of directory: URL, keys: [URLResourceKey], options: FileManager.DirectoryEnumerationOptions
     ) -> [URL]? {
         let fm = FileManager.default
-        if let items = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys, options: options) { return items }
+        func list(_ url: URL) -> [URL]? {
+            do {
+                return try fm.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: options)
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                return []
+            } catch {
+                return nil
+            }
+        }
+        if let items = list(directory) { return items }
         var coordError: NSError?
         var items: [URL]?
-        NSFileCoordinator().coordinate(readingItemAt: directory, options: [], error: &coordError) { coordinated in
-            items = try? fm.contentsOfDirectory(at: coordinated, includingPropertiesForKeys: keys, options: options)
-        }
+        NSFileCoordinator().coordinate(readingItemAt: directory, options: [], error: &coordError) { items = list($0) }
         return items
     }
 

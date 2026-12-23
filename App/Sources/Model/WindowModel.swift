@@ -578,6 +578,7 @@ final class WindowModel {
         let name = WorkspacePath.name(of: path)
         switch favoriteStatus(of: path) {
         case .available:
+            if store.stage(ofPath: path) == .incomplete, !store.isFolder(path), explainsUnknown(path) { return }
             if shared.isFavoriteFolder(path) {
                 revealInFileTree(path, usesSidebar: usesSidebar)
             } else {

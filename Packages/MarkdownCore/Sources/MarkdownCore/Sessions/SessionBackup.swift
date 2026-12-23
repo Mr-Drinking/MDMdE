@@ -39,7 +39,7 @@ public struct SessionBackup: Codable, Sendable {
     public let id: SessionID
     public let revision: Int
     public let text: String
-    public let logicalPath: String
+    public private(set) var logicalPath: String
     public private(set) var origin: BackupOrigin
     public let fingerprint: Data
     public let legacyEncoding: String?
@@ -64,6 +64,13 @@ public struct SessionBackup: Codable, Sendable {
               origin.account == nil, origin.generation == nil else { return self }
         var copy = self
         copy.origin = BackupOrigin(url: address, fileID: origin.fileID)
+        return copy
+    }
+
+    /// 所在的外部文件夹在列表里换了名字。原件的地址不变。
+    public func renamed(to path: String) -> SessionBackup {
+        var copy = self
+        copy.logicalPath = path
         return copy
     }
 
@@ -291,7 +298,7 @@ public final class SessionBackups {
     }
 
     @discardableResult
-    func write(_ backup: SessionBackup, reporting: Bool = true) -> Task<Bool, Never> {
+    public func write(_ backup: SessionBackup, reporting: Bool = true) -> Task<Bool, Never> {
         let write = Task { [tail] in
             await tail?.value
             do {

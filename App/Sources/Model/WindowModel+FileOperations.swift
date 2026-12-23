@@ -146,8 +146,12 @@ extension WindowModel {
     private func importAndOpen(_ url: URL, inbox: InboxDelivery? = nil, pickerTarget: ImportDestinationSnapshot? = nil) async {
         do {
             // 落点在 iCloud、或者就在自家容器里的，先等 iCloud 有结果；到时限还没有的落本地
-            if (pickerTarget == nil && defaultCreateLocation == .iCloud) || store.isOwnICloudContainerURL(url) {
-                await store.waitForResult(of: .iCloud, atMost: shared.iCloudResultLimit)
+            // 就在自家容器里的没有别处可去，说一声就停：接着等，扫描可能一直不回来
+            let isOwn = store.isOwnICloudContainerURL(url)
+            if isOwn || (pickerTarget == nil && defaultCreateLocation == .iCloud),
+               await store.waitForResult(of: .iCloud, atMost: shared.iCloudResultLimit) == .waiting, isOwn {
+                showToast("正在连接iCloud，请稍候…")
+                return
             }
             try await store.receiveIncomingFile(
                 url: url, defaultLocation: defaultCreateLocation, inbox: inbox,
@@ -189,8 +193,10 @@ extension WindowModel {
     func mountFolder(url: URL, replacingWorkspaceID: UUID?, revealAfterMount: Bool = false) {
         Task {
             do {
-                if store.isOwnICloudContainerURL(url) {
-                    await store.waitForResult(of: .iCloud, atMost: shared.iCloudResultLimit)
+                if store.isOwnICloudContainerURL(url),
+                   await store.waitForResult(of: .iCloud, atMost: shared.iCloudResultLimit) == .waiting {
+                    showToast("正在连接iCloud，请稍候…")
+                    return
                 }
                 if let replacingWorkspaceID { shared.keepRecords(ofFolder: replacingWorkspaceID) }
                 let ws = try await store.mountExternalFolder(url: url, replacingWorkspaceID: replacingWorkspaceID)
@@ -251,7 +257,7 @@ extension WindowModel {
 
     /// 在专属 iCloud 容器根目录创建顶级文件夹或文稿（用于空「iCloud工作区」分区入口）。
     func requestCreateInICloud(_ kind: CreateItemKind) {
-        guard store.isICloudContainerAvailable else { return }
+        guard store.acceptsNewICloudItems else { return }
         requestCreate(kind, at: .iCloudDocumentsRoot)
     }
 

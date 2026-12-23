@@ -254,6 +254,12 @@ extension WindowModel {
             if !explainsUnknown(path) { showToast(Self.missingMessage(for: path)) }
             return
         }
+        // iCloud 正在重新连接，没下载的这时下不来，打开了只会停在出错页
+        if WorkspacePath.isICloudContainerPath(path), store.stage(ofPath: path) == .waiting, store.isCloudOnlyFile(path),
+           sessions.existingSession(for: path) == nil {
+            showToast("正在连接iCloud，请稍候…")
+            return
+        }
         guard !sessions.isBusy(path) else { return }
         if !forcePlainText && !store.isEditableTextFile(path) {
             guard let url = store.url(for: path) else { return }

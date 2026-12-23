@@ -158,12 +158,12 @@ final class FavoriteKeepingTests: XCTestCase {
         XCTAssertEqual(device.shared.favorites, saved)
         XCTAssertEqual(device.shared.recent, ["iCloud:笔记/旧.md", "本地/乙.md", "本地/甲.md"])
 
-        // 又落定一次（容器接上了）：「最近项目」清掉失效的云端旧项，收藏不清。iCloud 只对它自己那一份（R9），
-        // 本地乙要到下次启动才清
+        // 又落定一次（同一个账号，容器接上了）：云端的文稿可能还没回来，「最近项目」里的旧项这次运行不清（R9），收藏也不清。
+        // 本地乙同样要到下次启动才清
         container.value = env.container
         device.iCloudSync?.refreshContainer()
-        try await waitUntil { !device.shared.recent.contains("iCloud:笔记/旧.md") }
-        XCTAssertEqual(device.shared.recent, ["本地/乙.md", "本地/甲.md"])
+        try await waitUntil { device.store.stage(of: .iCloud) == .complete }
+        XCTAssertEqual(device.shared.recent, ["iCloud:笔记/旧.md", "本地/乙.md", "本地/甲.md"])
         XCTAssertTrue(device.store.isICloudContainerAvailable)
         XCTAssertEqual(device.shared.favorites, saved)
         XCTAssertEqual(device.window.favoriteStatus(of: "本地/甲.md"), .available)

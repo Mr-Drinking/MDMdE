@@ -342,20 +342,19 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         }
     }
 
-    /// 做 `trigger`（拨开关、重新连接容器），等它引起的那一轮「容器接好」的处理做完：先在「最近项目」里放一条不存在的
-    /// iCloud 路径，容器接好以后的处理会把它清掉（`dropMissingRecords`），清掉了就是这一轮做完了。
-    /// 问不问「斟酌笔记」排在清「最近项目」之前，等到了就知道问没问。
+    /// 做 `trigger`（拨开关、重新连接容器），等容器接好、扫完，再扫一遍。问不问「斟酌笔记」是在 iCloud 那一份扫完换上的
+    /// 同一步里定的（`SharedAppStore.indexDidApply`），等到了就知道问没问。
     private func connect(
         _ device: DriveDevice,
         file: StaticString = #filePath,
         line: UInt = #line,
         _ trigger: () -> Void
     ) async throws {
-        device.shared.recent = [Self.missingRecent]
         trigger()
         try await waitUntilOrFail(file: file, line: line) {
-            device.shared.recent.isEmpty && device.store.isICloudContainerAvailable
+            device.iCloudSync.state.isAvailable && device.store.stage(of: .iCloud) == .complete
         }
+        await device.store.rescan(.iCloud)
     }
 
     /// 重开 App：开关存着开，同一份偏好和容器再建一台设备，等容器接好以后的处理做完（「最近项目」里那一条不存在的被清掉）。
@@ -737,10 +736,10 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         session.hasExternalConflict = true
 
         // 关不成以后会重新连接容器：等那一轮接好的处理做完
-        device.shared.recent = [Self.missingRecent]
         let error = try await enableDuringDisable(device, session: session, folder: env.localDocs)
         XCTAssertNotNil(error, "有冲突没处理的文稿挡住了关闭")
-        try await waitUntilOrFail { device.shared.recent.isEmpty && device.store.isICloudContainerAvailable }
+        try await waitUntilOrFail { device.iCloudSync.state.isAvailable && device.store.stage(of: .iCloud) == .complete }
+        await device.store.rescan(.iCloud)
 
         XCTAssertTrue(device.iCloudSync.isUserEnabled)
         XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder, "关闭途中拨的那一下没有留下要问的标记")

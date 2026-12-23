@@ -34,7 +34,8 @@ public enum FavoriteStatus: Equatable, Sendable {
         case .waiting: return .connectingICloud
         // 冻结、不可用、关着的时候，即使旧索引里曾有记录也一律灰显（R11）
         case .unavailable, .absent: return .iCloudUnavailable
-        case .incomplete: return exists ? .available : .connectingICloud
+        // 所在的文件夹列不出：照常显示，点了再说暂时无法访问
+        case .incomplete: return .available
         case .complete: return exists ? .available : .missing
         }
     }

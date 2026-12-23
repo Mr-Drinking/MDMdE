@@ -46,8 +46,8 @@ private final class LaunchRun {
     private var unresolved: Set<Part> = []
     /// 启动时盘没插着：等重新授权的时候，没存的字按 R3 的规则恢复成只读页，盘插上以后也不接回去，可以另存副本。
     private var unpluggedAtLaunch: Set<Part> = []
-    /// 冻结过：同一账号接回来不清记录，要到下次启动。
-    private var cloudWasFrozen = false
+    /// 冻结的时候还记着的、其实已经没有了的云端文稿：同一账号接回来不清，要一直留到下次启动。
+    private var keptByFreeze: Set<String> = []
 
     private var tabs: [UUID: String] = [:]
     private var closed: Set<String> = []
@@ -216,7 +216,7 @@ private final class LaunchRun {
             guard faults[.cloud] == nil else { return nil }
             gate.switchAccount(to: nil, container: env.container)
             NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
-            cloudWasFrozen = true
+            keptByFreeze.formUnion(items.filter { $0.isGone && $0.part == .cloud && isRecorded($0.path) }.map(\.path))
             if chance(50) { try await Task.sleep(for: .milliseconds(3)) }
             gate.switchAccount(to: "account-A", container: env.container)
             NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
@@ -227,15 +227,25 @@ private final class LaunchRun {
             return "重新载入"
         case 70..<85:
             guard let path = pick(items.filter { recent.contains($0.path) }.map(\.path)) else { return nil }
+            app.window.toastMessage = nil
             app.window.openFile(path, inNewTab: true)
-            return "点最近项目 \(path)：\(app.window.toastMessage ?? "没有提示")"
+            // 等重新授权的弹出选择器
+            guard app.window.currentDocument == path || app.window.toastMessage != nil || app.shared.sessions.isBusy(path)
+                || app.store.workspaceNeedsReauth(forPath: path) else {
+                throw Broken(text: "点了最近项目 \(path) 没有反应")
+            }
+            return "点最近项目 \(path)：\(app.window.toastMessage ?? "开了")"
         case 85..<92:
             guard let tab = pick(app.window.recentlyClosed), let path = tab.documentPath else { return nil }
             let known = items.first { $0.path == path }
             app.window.reopenClosedTab(tab.id)
-            guard !app.window.recentlyClosed.contains(where: { $0.id == tab.id }) else { return "重新打开 \(path)，先等着" }
+            guard !app.window.recentlyClosed.contains(where: { $0.id == tab.id }) else {
+                if app.store.stage(ofPath: path) == .complete, !app.store.workspaceNeedsReauth(forPath: path) { throw Broken(text: "\(path) 那一份齐了，却重新打不开") }
+                return "重新打开 \(path)，先等着"
+            }
             closed.remove(path)
-            guard app.window.currentDocument == path || known?.isGone == true else { return "重新打开 \(path) 却没开成" }
+            keptByFreeze.remove(path)
+            guard app.window.currentDocument == path || known?.isGone == true else { throw Broken(text: "重新打开 \(path) 却没开成") }
             return "重新打开 \(path)"
         default:
             // 不变量 2：别处不管怎样，本机的照常
@@ -259,7 +269,12 @@ private final class LaunchRun {
 
     // MARK: 核对
 
+    private func isRecorded(_ path: String) -> Bool {
+        app.shared.recent.contains(path) || app.window.recentlyClosed.contains { $0.documentPath == path } || app.window.tabs.contains { $0.documentPath == path }
+    }
+
     private func check() -> String? {
+        for path in keptByFreeze where !isRecorded(path) { return "同一账号接回来，却清掉了 \(path)" }
         if Set(app.shared.favorites) != favorites { return "收藏变了：\(favorites.symmetricDifference(app.shared.favorites))" }
         for item in items {
             // 真没有了的，它那一份有过结果才可以去掉
@@ -305,10 +320,16 @@ private final class LaunchRun {
             return "备份还等着：\(app.shared.waitingBackups.map(\.logicalPath))"
         }
         if let problem = check() { return "都好了以后：\(problem)" }
-        for item in items where item.isGone && !(item.part == .cloud && cloudWasFrozen) {
+        for item in items where item.isGone && !keptByFreeze.contains(item.path) {
             if app.shared.recent.contains(item.path) { return "没有了的还在最近项目里：\(item.path)" }
             if app.window.recentlyClosed.contains(where: { $0.documentPath == item.path }) { return "没有了的还在最近关闭里：\(item.path)" }
             if app.window.tabs.contains(where: { $0.documentPath == item.path }) { return "没有了的还开着：\(item.path)" }
+        }
+        // 还在的，最近关闭里的都开得回来
+        for tab in app.window.recentlyClosed {
+            guard let path = tab.documentPath, app.store.isFile(path) else { continue }
+            app.window.reopenClosedTab(tab.id)
+            guard app.window.currentDocument == path else { return "都好了，\(path) 却重新打不开：\(app.window.toastMessage ?? "没有提示")" }
         }
         for item in items where !item.isGone {
             let pages = app.window.tabs.filter { $0.documentPath == item.path }

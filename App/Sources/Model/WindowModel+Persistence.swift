@@ -208,13 +208,13 @@ extension WindowModel {
     /// 留着的标签页，它那一份齐了，里面却没有这一篇（`SharedAppStore.dropMissingRecords`）：换成起始页，前进后退、最近关闭里的
     /// 也去掉。外部文件夹里的说一声；iCloud 里的不说，可能是还没同步下来，也可能是用户把 iCloud 云盘关了。
     /// 已经有会话的那一页不动：从备份恢复的、和原件断开的，页面自己会说原文件怎么了。
-    /// `keepsCurrentPages`：换了账号重新载入以后，当前页留着原来的路径，显示「找不到文稿」（决定五10）。
-    func dropMissingDocuments(keepsCurrentPages: Bool, where isMissing: (String) -> Bool) {
+    /// `keepsCurrentPage`：当前页停在这一篇上的，留着原来的路径，显示「找不到文稿」。
+    func dropMissingDocuments(keepsCurrentPage: (String) -> Bool = { _ in false }, where isMissing: (String) -> Bool) {
         var missingNames: [String] = []
         var updated = tabs
         for i in updated.indices {
-            let keepsCurrentPage = keepsCurrentPages || existingSession(for: tabs[i]) != nil
-            updated[i].replaceDocumentsWithStartPage(preservingCurrentPage: keepsCurrentPage) { path in
+            let keepsPage = existingSession(for: tabs[i]) != nil || tabs[i].documentPath.map(keepsCurrentPage) == true
+            updated[i].replaceDocumentsWithStartPage(preservingCurrentPage: keepsPage) { path in
                 guard isMissing(path) else { return false }
                 if WorkspacePath.isDeviceScopePath(path) { missingNames.append(WorkspacePath.name(of: path)) }
                 return true

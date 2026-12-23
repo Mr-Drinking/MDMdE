@@ -209,7 +209,7 @@ final class FavoriteStatusTests: XCTestCase {
     func testICloudFavoritesWhileConnectingShowNormally() {
         XCTAssertEqual(status(.waiting, iCloud: true), .connectingICloud)
         XCTAssertEqual(status(.waiting, exists: true, iCloud: true), .connectingICloud)
-        XCTAssertEqual(status(.incomplete, iCloud: true), .connectingICloud)
+        XCTAssertEqual(status(.incomplete, iCloud: true), .available)
         XCTAssertEqual(status(.incomplete, exists: true, iCloud: true), .available)
     }
 

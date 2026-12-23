@@ -99,6 +99,42 @@ final class LaunchStageTests: XCTestCase {
         try await waitUntil { app.window.documentSession(for: "iCloud:云稿.md", tabID: cloud.id)?.isLoaded == true }
     }
 
+    /// 第一次扫描不回来，点开的、要挂的就在自家容器里：到时限说正在连接，不接着没完没了地等；文件列表里也不当成空的，不给新建。
+    func testItemsInTheOwnContainerDoNotWaitForever() async throws {
+        let env = try makeEnvironment(cloud: ["云稿.md": ""])
+        env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
+        let stuck = try await StuckFolder(env.cloudDocuments)
+        let app = makeApp(env, cloud: CloudGate(env.container))
+        app.shared.iCloudResultLimit = .milliseconds(200)
+        try await waitUntil { app.store.isICloudContainerAvailable }
+        for open in [
+            { app.window.openIncomingFile(env.cloudDocuments.appending(path: "云稿.md")) },
+            { app.window.mountFolder(url: env.cloudDocuments, replacingWorkspaceID: nil) },
+        ] as [@MainActor () -> Void] {
+            app.window.toastMessage = nil
+            open()
+            try await waitUntil(timeout: 2) { app.window.toastMessage != nil }
+            XCTAssertEqual(app.window.toastMessage, "正在连接iCloud，请稍候…")
+        }
+        app.window.requestCreateInICloud(.file)
+        XCTAssertTrue(app.window.dialogs.all.isEmpty)
+        stuck.release()
+    }
+
+    /// iCloud 正在重新连接，旧索引还在：没下载的那篇点了说正在连接，不打开成出错页。
+    func testCloudOnlyFileWaitsWhileICloudReconnects() async throws {
+        let env = try makeEnvironment(cloud: [".云稿.md.icloud": "", "下好的.md": ""])
+        env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
+        let app = makeApp(env, cloud: CloudGate(env.container))
+        try await waitUntil { app.store.isFile("iCloud:云稿.md") }
+        app.sync?.onStateChanged?(.loading)
+        XCTAssertEqual(app.store.stage(of: .iCloud), .waiting)
+        XCTAssertEqual(tap(app.window) { $0.openFile("iCloud:云稿.md") }, "正在连接iCloud，请稍候…")
+        XCTAssertEqual(app.window.currentPage, .startPage)
+        XCTAssertNil(tap(app.window) { $0.openFile("iCloud:下好的.md") })
+        XCTAssertEqual(app.window.currentDocument, "iCloud:下好的.md")
+    }
+
     /// 第一次扫描不回来时关「使用iCloud云盘」：关得掉，再打开又能接上。
     func testICloudCanBeTurnedOffWhileItsFirstScanIsStuck() async throws {
         let env = try makeEnvironment(cloud: ["云稿.md": ""])
@@ -132,7 +168,7 @@ final class LaunchStageTests: XCTestCase {
         XCTAssertTrue(app.shared.isICloudFrozen)
         gate.switchAccount(to: "account-A", container: env.container)
         NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
-        try await waitUntil { app.shared.isICloudRecoveredAwaitingReload }
+        try await waitUntil { app.canReload }
         let stuck = try await StuckFolder(env.cloudDocuments)
         let reload = Task { await app.shared.reloadFrozenICloudSessions() }
         try await waitUntil { !app.shared.isICloudFrozen }
@@ -145,6 +181,34 @@ final class LaunchStageTests: XCTestCase {
         XCTAssertFalse(app.shared.isICloudDriveEnabled)
         try await finishes("重载") { await reload.value }
         stuck.release()
+    }
+
+    /// 重载留下一篇没载入，接着的扫描不回来：再点「重新载入」真的再试一次，不是点了没反应。
+    func testReloadingAgainRetriesWhileTheScanIsStuck() async throws {
+        let env = try makeEnvironment(cloud: ["云稿.md": "# 云\n"])
+        env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
+        let gate = CloudGate(env.container)
+        let app = makeApp(env, cloud: gate)
+        try await waitUntil { app.store.isFile("iCloud:云稿.md") }
+        app.window.openFile("iCloud:云稿.md")
+        let session = try XCTUnwrap(app.window.documentSession(for: "iCloud:云稿.md"))
+        try await waitUntil { session.isLoaded }
+        session.applyExternalBatchReplacement("没存的字")
+        try await freezeAndRecover(app, gate, env)
+        let stuck = try await StuckFolder(env.cloudDocuments)
+        let first = Task { await app.shared.reloadFrozenICloudSessions() }
+        try await waitUntil { !app.shared.isICloudFrozen }
+        XCTAssertTrue(session.isFrozen, "读不到原件，留作冻结")
+        XCTAssertFalse(app.shared.isReloadingFrozenICloud)
+        let again = Task { await app.shared.reloadFrozenICloudSessions() }
+        await Task.yield()
+        XCTAssertTrue(app.shared.isReloadingFrozenICloud)
+        stuck.release()
+        await first.value
+        await again.value
+        if session.isFrozen { await app.shared.reloadFrozenICloudSessions() }
+        XCTAssertFalse(session.isFrozen)
+        XCTAssertEqual(session.currentText, "没存的字")
     }
 
     /// 容器地址一直取不到时关「使用iCloud云盘」：同样关得掉。
@@ -196,7 +260,10 @@ final class LaunchStageTests: XCTestCase {
         gate.switchAccount(to: "account-B", container: next)
         NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
         try await waitUntil { app.store.isFile("iCloud:新稿.md") || app.shared.isICloudRecoveredAwaitingReload }
-        if app.shared.isICloudRecoveredAwaitingReload { await app.shared.reloadFrozenICloudSessions() }
+        if app.shared.isICloudRecoveredAwaitingReload {
+            try await waitUntil { app.canReload }
+            await app.shared.reloadFrozenICloudSessions()
+        }
         try await waitUntil { app.store.isFile("iCloud:新稿.md") }
         stuck.release()
         await app.store.rescan(.iCloud)
@@ -228,7 +295,7 @@ final class LaunchStageTests: XCTestCase {
         gate.switchAccount(to: "account-A", container: env.container)
         gate.open()
         NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
-        try await waitUntil { app.shared.isICloudRecoveredAwaitingReload }
+        try await waitUntil { app.canReload }
         await app.shared.reloadFrozenICloudSessions()
         try await waitUntil { session.canEdit }
         let saved = await session.flushSaveIfNeeded()
@@ -253,7 +320,7 @@ final class LaunchStageTests: XCTestCase {
             gate.switchAccount(to: "account-A", container: env.container)
             gate.open()
             NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
-            try await waitUntil { app.shared.isICloudRecoveredAwaitingReload }
+            try await waitUntil { app.canReload }
             await app.shared.reloadFrozenICloudSessions()
             try await waitUntil { app.store.stage(of: .iCloud) == .complete }
             await app.store.rescan(.iCloud)
@@ -266,7 +333,97 @@ final class LaunchStageTests: XCTestCase {
         XCTAssertEqual(app.shared.recent.filter(WorkspacePath.isICloudContainerPath), ["iCloud:云稿.md"])
     }
 
+    /// 冻结的时候没有开着 iCloud 的页，同一个账号回来就自动解冻，不经过「重新载入」；文稿还没回来，最近项目、最近关闭同样留着。
+    /// 重新载入以后又重新连接一次，也不清。
+    func testSameAccountReconnectingNeverDropsRecords() async throws {
+        let env = try makeEnvironment(cloud: ["甲.md": "", "乙.md": ""])
+        try await firstRun(env, cloud: true) { window in
+            for path in ["iCloud:甲.md", "iCloud:乙.md"] { window.openFile(path, inNewTab: true) }
+            for _ in 0..<2 {
+                let count = window.recentlyClosed.count
+                window.closeTab(window.selectedID)
+                try await self.waitUntil { window.recentlyClosed.count == count + 1 }
+            }
+        }
+        for name in ["甲.md", "乙.md"] { try FileManager.default.removeItem(at: env.cloudDocuments.appending(path: name)) }
+        let gate = CloudGate(env.container, account: nil)
+        let app = makeApp(env, cloud: gate)
+        XCTAssertTrue(app.shared.isICloudFrozen)
+        gate.switchAccount(to: "account-A", container: env.container)
+        NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
+        try await waitUntil { app.store.stage(of: .iCloud) == .complete }
+        for _ in 0..<2 {
+            await app.store.rescan(.iCloud)
+            XCTAssertEqual(app.shared.recent.filter(WorkspacePath.isICloudContainerPath).count, 2)
+            XCTAssertEqual(app.window.recentlyClosed.count, 2)
+            app.sync?.refreshContainer()
+            XCTAssertTrue(app.sync?.state.isLoading == true)
+            try await waitUntil { app.sync?.state.isAvailable == true && app.store.stage(of: .iCloud) == .complete }
+        }
+    }
+
+    /// 账号刚退出、通知还没到，容器已经空了，第一次扫描这时才回来：记录不清。
+    func testRecordsStayIfTheAccountIsAlreadyGone() async throws {
+        let env = try makeEnvironment(cloud: ["云稿.md": ""])
+        try await firstRun(env, cloud: true) { $0.openFile("iCloud:云稿.md") }
+        try FileManager.default.removeItem(at: env.cloudDocuments.appending(path: "云稿.md"))
+        let stuck = try await StuckFolder(env.cloudDocuments)
+        let gate = CloudGate(env.container)
+        let app = makeApp(env, cloud: gate)
+        try await waitUntil { app.store.isICloudContainerAvailable }
+        gate.switchAccount(to: nil, container: env.container)
+        stuck.release()
+        try await waitUntil { app.store.stage(of: .iCloud) == .complete }
+        XCTAssertEqual(app.window.currentDocument, "iCloud:云稿.md")
+        XCTAssertTrue(app.shared.recent.contains("iCloud:云稿.md"))
+        NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
+        XCTAssertTrue(app.shared.isICloudFrozen)
+        XCTAssertEqual(app.window.currentDocument, "iCloud:云稿.md")
+        XCTAssertTrue(app.shared.recent.contains("iCloud:云稿.md"))
+    }
+
+    /// 换了账号，重新载入时新容器还有列不出的地方：以后列得出了再清，当前页照样留着原来的路径。
+    func testPageOfTheOldAccountStaysEvenIfCheckedLater() async throws {
+        let env = try makeEnvironment(cloud: ["旧稿.md": ""])
+        let next = try makeFolder(env, "新容器/Documents", ["新稿.md": ""])
+        env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
+        let gate = CloudGate(env.container)
+        let app = makeApp(env, cloud: gate)
+        try await waitUntil { app.store.isFile("iCloud:旧稿.md") }
+        app.window.openFile("iCloud:旧稿.md")
+        try await waitUntil { app.window.documentSession(for: "iCloud:旧稿.md")?.isLoaded == true }
+        gate.switchAccount(to: "account-B", container: next.deletingLastPathComponent())
+        NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
+        try await waitUntil { app.canReload }
+        try setListable(next, false)
+        await app.shared.reloadFrozenICloudSessions()
+        XCTAssertEqual(app.store.stage(of: .iCloud), .incomplete)
+        XCTAssertTrue(app.shared.recent.contains("iCloud:旧稿.md"))
+        try setListable(next, true)
+        await app.store.rescan(.iCloud)
+        XCTAssertFalse(app.shared.recent.contains("iCloud:旧稿.md"))
+        XCTAssertEqual(app.window.currentDocument, "iCloud:旧稿.md")
+        XCTAssertEqual(app.window.placeholder(for: "iCloud:旧稿.md"), .missing)
+    }
+
     // MARK: - 读不出不等于空
+
+    /// 容器里的文稿目录整个被删了：是没有了，不是读不出。打开着的那篇照常和原件断开，可以另存，不停在核对里。
+    func testDeletedICloudFolderIsEmptyNotUnreadable() async throws {
+        let env = try makeEnvironment(cloud: ["云稿.md": "# 云\n"])
+        env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
+        let app = makeApp(env, cloud: CloudGate(env.container))
+        try await waitUntil { app.store.isFile("iCloud:云稿.md") }
+        app.window.openFile("iCloud:云稿.md")
+        let session = try XCTUnwrap(app.window.documentSession(for: "iCloud:云稿.md"))
+        try await waitUntil { session.isLoaded }
+        session.applyExternalBatchReplacement("没存的字")
+        try FileManager.default.removeItem(at: env.cloudDocuments)
+        await app.store.rescan(.iCloud)
+        XCTAssertEqual(app.store.stage(of: .iCloud), .complete)
+        try await waitUntil { session.isDetached }
+        XCTAssertEqual(session.currentText, "没存的字")
+    }
 
     /// 「资料」打得开、却列不出里面有什么：标签页、最近项目、最近关闭、收藏和没存的字都留着，不说已移动或删除。
     /// 又列得出了：没存的字接着写，真的没有了的那几条去掉。
@@ -327,6 +484,9 @@ final class LaunchStageTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["iCloud:没了.md", "iCloud:云稿.md"])
         XCTAssertEqual(app.shared.recent.filter(WorkspacePath.isICloudContainerPath).count, 2)
+        app.window.toggleFavorite("iCloud:云稿.md")
+        XCTAssertFalse(app.window.favoriteStatus(of: "iCloud:云稿.md").isDimmed)
+        XCTAssertEqual(tap(app.window) { $0.openFavorite("iCloud:云稿.md", usesSidebar: false) }, "暂时无法访问“云稿.md”所在的文件夹。")
         try setListable(env.cloudDocuments, true)
         await app.store.rescan(.iCloud)
         try await waitUntil { app.window.tabs.compactMap(\.documentPath) == ["iCloud:云稿.md"] }
@@ -379,6 +539,28 @@ final class LaunchStageTests: XCTestCase {
         env.plug(drive)
         await app.store.rescan(touching: Set(app.store.indexParts))
         XCTAssertEqual(app.shared.recent.filter(WorkspacePath.isDeviceScopePath).count, 2)
+    }
+
+    /// 盘上的文件夹先是列不出，接着盘拔了，地址上什么都没有：同样不当成空的，记录都留着；插回来、列得出了照常打开。
+    func testUnpluggingBeforeTheFirstListingKeepsRecords() async throws {
+        let env = try makeEnvironment()
+        let drive = try makeFolder(env, "外面/盘", ["稿.md": "# 稿\n"])
+        try await firstRun(env) { window in
+            try await self.pick(drive, in: window)
+            window.openFile("Device:盘/稿.md")
+        }
+        try setListable(drive, false)
+        let app = makeApp(env)
+        await app.store.rescanAllWorkspacesAsync()
+        env.unplug(drive)
+        await app.store.rescanAllWorkspacesAsync()
+        XCTAssertEqual(app.store.stage(ofPath: "Device:盘/稿.md"), .incomplete)
+        XCTAssertEqual(app.window.currentDocument, "Device:盘/稿.md")
+        XCTAssertTrue(app.shared.recent.contains("Device:盘/稿.md"))
+        env.plug(drive)
+        try setListable(drive, true)
+        await app.store.rescanAllWorkspacesAsync()
+        try await waitUntil { app.window.documentSession(for: "Device:盘/稿.md")?.isLoaded == true }
     }
 
     /// 启动时盘没插着，那一行等重新授权，记录都留着。插上以后自己接回来，这时才看哪些真的没有了，不用重启。
@@ -464,7 +646,44 @@ final class LaunchStageTests: XCTestCase {
         XCTAssertEqual(session.currentText, "没存的字")
     }
 
-    /// 扫描比备份列表先到：还不知道哪几篇有没存的字，先不清；备份列出来以后再清，不是就此不清了。
+    /// 两个文件夹同名，后一个列不出，里面有没存的字。前一个移除了，后一个顶上它的名字：备份跟着换名字，照旧等着；
+    /// 列得出了接着写，存进原来那个文件夹。
+    func testWaitingBackupFollowsItsFolderToANewName() async throws {
+        let env = try makeEnvironment()
+        let one = try makeFolder(env, "一/资料", ["稿.md": "# 一\n"]), two = try makeFolder(env, "二/资料", ["稿.md": "# 二\n"])
+        let path = "Device:资料 2/稿.md"
+        try await firstRun(env) { window in
+            for folder in [one, two] { try await self.pick(folder, in: window) }
+            window.openFile(path)
+            let session = try XCTUnwrap(window.documentSession(for: path))
+            try await self.waitUntil { session.isLoaded }
+            session.applyExternalBatchReplacement("没存的字")
+            _ = await session.backUpNow()?.value
+        }
+        try setListable(two, false)
+        let app = makeApp(env)
+        await app.store.rescanAllWorkspacesAsync()
+        try await waitUntil { !app.shared.scanningBackups }
+        app.window.removeWorkspace(named: "Device:资料")
+        try await waitUntil { app.store.workspaces.filter(\.isExternalBookmark).map(\.name) == ["Device:资料"] }
+        XCTAssertEqual(app.shared.waitingBackups.map(\.logicalPath), ["Device:资料/稿.md"])
+        await app.shared.sessions.backups?.drain()
+        let onDisk = await app.shared.sessions.backups?.list()
+        XCTAssertEqual(onDisk?.map(\.logicalPath), ["Device:资料/稿.md"], "没等到就退出的，下次启动还认得")
+        try setListable(two, true)
+        await app.store.rescanAllWorkspacesAsync()
+        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["Device:资料/稿.md"], "接回原来那一页，不另开")
+        let session = try XCTUnwrap(app.window.existingSession(for: app.window.currentTab))
+        try await waitUntil { session.isLoaded && session.canEdit }
+        XCTAssertEqual(session.currentText, "没存的字")
+        let saved = await session.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(try String(contentsOf: two.appending(path: "稿.md"), encoding: .utf8), "没存的字\n")
+        XCTAssertEqual(try String(contentsOf: one.appending(path: "稿.md"), encoding: .utf8), "# 一\n")
+    }
+
+    /// 扫描比备份列表先到：还不知道哪几篇有没存的字，先不清；备份列出来以后自己接着清，不是就此不清了。
+    /// 备份目录里放一份很大的坏记录，列起来比扫描慢。
     func testMissingRecordsAreDroppedOnceBackupsAreListed() async throws {
         let env = try makeEnvironment()
         let folder = try makeFolder(env, "外面/资料", ["稿.md": "", "没了.md": ""])
@@ -473,12 +692,18 @@ final class LaunchStageTests: XCTestCase {
             for name in ["没了.md", "稿.md"] { window.openFile("Device:资料/\(name)", inNewTab: true) }
         }
         try FileManager.default.removeItem(at: folder.appending(path: "没了.md"))
+        let backups = env.root.appending(path: "Backups")
+        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+        let record = backups.appending(path: "\(UUID().uuidString).json")
+        try Data().write(to: record)
+        let handle = try FileHandle(forWritingTo: record)
+        try handle.truncate(atOffset: 400 << 20)
+        try handle.close()
         let app = makeApp(env)
-        app.shared.scanningBackups = true
         await app.store.rescanAllWorkspacesAsync()
+        XCTAssertTrue(app.shared.scanningBackups, "备份先列完了，这条用例什么也没测")
         XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["Device:资料/没了.md", "Device:资料/稿.md"])
-        app.shared.scanningBackups = false
-        app.shared.dropMissingRecords()
+        try await waitUntil(timeout: 20) { !app.shared.scanningBackups }
         XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["Device:资料/稿.md"])
     }
 
@@ -495,6 +720,16 @@ final class LaunchStageTests: XCTestCase {
 
     private func makeFolder(_ env: LaunchEnvironment, _ path: String, _ files: [String: String]) throws -> URL {
         try env.makeFolder(path, files)
+    }
+
+    /// 账号标识读不出，又读到同一个：冻结，等用户重新载入。
+    private func freezeAndRecover(_ app: LaunchedApp, _ gate: CloudGate, _ env: LaunchEnvironment) async throws {
+        gate.switchAccount(to: nil, container: env.container)
+        NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
+        XCTAssertTrue(app.shared.isICloudFrozen)
+        gate.switchAccount(to: "account-A", container: env.container)
+        NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
+        try await waitUntil { app.canReload }
     }
 
     private func setListable(_ folder: URL, _ listable: Bool) throws {
@@ -632,6 +867,9 @@ struct LaunchedApp {
         )
         window = WindowModel(shared: shared, isPrimaryWindow: true, waitsForPresentation: waitsForPresentation)
     }
+
+    /// 恢复了、新的容器地址也换上了，「重新载入」点得动。
+    var canReload: Bool { shared.isICloudRecoveredAwaitingReload && store.iCloudDocumentsDirectoryURL != nil }
 }
 
 /// 取 iCloud 容器地址：关着的时候一直不回来。

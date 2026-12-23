@@ -110,6 +110,15 @@ extension SharedAppStore {
         }
     }
 
+    /// 所在的外部文件夹换了名字，还等着的备份跟着换，不然按旧名字就找不到了。磁盘上的也当场换：没等到就退出的，下次启动还认得。
+    func renameWaitingBackups(using mappings: [String: String]) {
+        for index in waitingBackups.indices {
+            guard let path = WorkspacePathMigration.rewritten(waitingBackups[index].logicalPath, using: mappings) else { continue }
+            waitingBackups[index] = waitingBackups[index].renamed(to: path)
+            sessions.backups?.write(waitingBackups[index])
+        }
+    }
+
     /// 用户看过了：这几份以后不再提示，除非内容变了或又多了认不出的。
     func acknowledgeUnreadableBackups() {
         guard let backups = sessions.backups else { return }

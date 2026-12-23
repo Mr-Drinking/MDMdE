@@ -77,7 +77,12 @@ struct FileTreePanel: View {
                                 frozenICloudStatusRow
                             }
                             if isSectionEmpty {
-                                if section == .iCloud && !isFrozenICloudSection {
+                                if section == .iCloud && !isFrozenICloudSection && !model.store.acceptsNewICloudItems {
+                                    // 还没扫完、列不出，不能当成空的
+                                    Text(model.store.stage(of: .iCloud) == .waiting ? "正在连接iCloud…" : "暂时无法访问")
+                                        .foregroundStyle(.secondary)
+                                        .selectionDisabled(true)
+                                } else if section == .iCloud && !isFrozenICloudSection {
                                     Button {
                                         model.requestCreateInICloud(.folder)
                                     } label: {

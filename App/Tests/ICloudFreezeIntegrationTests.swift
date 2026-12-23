@@ -100,11 +100,10 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(text.utf8).write(to: url)
         }
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = MemoryDefaults()
         defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
         addTeardownBlock {
             try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
         }
         return Env(
             root: root, localDocs: localDocs,
@@ -112,22 +111,6 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
             containerB: containerB, docsB: docsB,
             backups: backups, defaults: defaults
         )
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 5,
-        file: StaticString = #filePath,
-        line: UInt = #line,
-        _ condition: () -> Bool
-    ) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() > deadline {
-                XCTFail("等待超时", file: file, line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 
     private func open(_ path: String, in window: WindowModel, newTab: Bool = false) async throws -> DocumentSession {
@@ -439,7 +422,7 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
             defaults: env.defaults,
             identityTokenData: { tokenA },
             containerResolver: { _ in
-                _ = gate.wait(timeout: .now() + 2)
+                _ = gate.wait(timeout: .now() + holdLimit)
                 return containerA
             }
         )

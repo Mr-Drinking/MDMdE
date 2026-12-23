@@ -471,15 +471,6 @@ final class ICloudDownloadStateTests: XCTestCase {
         }
     }
 
-    private func waitUntil(
-        _ what: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool
-    ) async throws {
-        for _ in 0..<300 where !condition() {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertTrue(condition(), "等不到：\(what)", file: file, line: line)
-    }
-
     /// 让排着队的任务先跑完，再接着断言「没有发生」的事。
     private func settle() async throws {
         try await Task.sleep(for: .milliseconds(40))
@@ -499,20 +490,15 @@ final class ICloudDownloadStateTests: XCTestCase {
     }
 
     private func makeEnvironment() throws -> Environment {
-        let suite = "mdmde.icloudDownload.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let (root, defaults) = makeIsolatedStorage()
         let env = Environment(
             root: root,
             documents: root.appending(path: "Documents", directoryHint: .isDirectory),
             iCloudDocuments: root.appending(path: "ICloudDocuments", directoryHint: .isDirectory),
-            defaults: try XCTUnwrap(UserDefaults(suiteName: suite))
+            defaults: defaults
         )
         try FileManager.default.createDirectory(at: env.documents, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: env.notes, withIntermediateDirectories: true)
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
         return env
     }
 

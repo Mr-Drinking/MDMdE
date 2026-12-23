@@ -4,6 +4,7 @@
 
 import MarkdownCore
 import XCTest
+@testable import MDMdE
 
 // 各个测试文件共用的工具。只有一个文件用得到的，留在那个文件里。
 
@@ -14,4 +15,127 @@ extension SessionPool {
               discardNow(id: id, revision: revision, text: session.currentText, willClose: {}) else { return }
         while self.session(id: id) === session { try? await Task.sleep(for: .milliseconds(5)) }
     }
+}
+
+/// 只放在内存里的偏好，每条用例一份，彼此不沾。
+/// 不用 `UserDefaults(suiteName:)`：模拟器的偏好服务给每个名字留着一个打开的目录，到重启模拟器才放，
+/// 攒到两百多个就再也写不进，整套连跑时排在后面的用例会失败，单独跑又都能过。
+final class MemoryDefaults: UserDefaults {
+    private let lock = NSLock()
+    private var values: [String: Any]
+
+    /// `other`：接着那一份此刻的内容，之后各写各的。
+    init(copying other: MemoryDefaults? = nil) {
+        values = other.map { other in other.lock.withLock { other.values } } ?? [:]
+        super.init(suiteName: nil)!
+    }
+
+    // 其余的读写（`bool`、`data`、`set(_: Bool…)`）都从这三个走
+    override func object(forKey key: String) -> Any? { lock.withLock { values[key] } }
+    override func removeObject(forKey key: String) { lock.withLock { values[key] = nil } }
+    override func set(_ value: Any?, forKey key: String) {
+        // 和真的一样，存不进去的类型当场就停
+        precondition(value.map { PropertyListSerialization.propertyList($0, isValidFor: .binary) } ?? true, "偏好存不了这种值：\(key)")
+        lock.withLock { values[key] = value }
+    }
+}
+
+/// 用例故意卡住的东西（占着写的文件夹、不返回的扫描）最多卡多少秒，免得用例中途失败了还一直占着。
+/// 要比 `waitUntil` 的上限长得多：短了，「不被它拖住」的用例会等到它自己放开，什么也没测到。
+let holdLimit: TimeInterval = 60
+
+extension XCTestCase {
+    /// 等条件成立，成立了马上往下走。等满了报错，这条用例到此为止。
+    /// 上限放得宽：几台模拟器一起跑、机器忙的时候也够。只有「要在多久以内」本身是要求时才另给 `timeout`，
+    /// 而且要比 `holdLimit` 短得多。
+    @MainActor @nonobjc
+    func waitUntil(
+        _ what: @autoclosure () -> String = "", timeout: TimeInterval = 15,
+        file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool
+    ) async throws {
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        while !condition() {
+            guard Date() < deadline else {
+                let what = what()
+                XCTFail(what.isEmpty ? "等待超时" : "等不到：\(what)", file: file, line: line)
+                throw CancellationError()
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// 这条用例自己的临时目录（还没建）和偏好，跑完删掉。不碰模拟器里用户的文稿和设置。
+    @MainActor @nonobjc
+    func makeIsolatedStorage() -> (root: URL, defaults: MemoryDefaults) {
+        let name = "mdmde.\(type(of: self)).\(UUID().uuidString)"
+        let root = URL.temporaryDirectory.appending(path: name, directoryHint: .isDirectory)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        return (root, MemoryDefaults())
+    }
+
+    /// 窗口里这一篇的会话，等它读完。
+    @MainActor @nonobjc
+    func loadedSession(_ path: String, in win: WindowModel) async throws -> DocumentSession {
+        let session = try XCTUnwrap(win.documentSession(for: path))
+        try await waitUntil { session.isLoaded }
+        return session
+    }
+
+    /// 直接改编辑器的文字，不弹键盘。
+    @MainActor @nonobjc
+    func appendTextWithoutKeyboard(_ text: String, to session: DocumentSession, in win: WindowModel) {
+        let editor = session.editorController(for: win.windowID, preferences: EditorPreferences())
+        let storage = editor.textView.textStorage
+        storage.replaceCharacters(in: NSRange(location: storage.length, length: 0), with: text)
+    }
+}
+
+/// 一份全新的磁盘和偏好，上面开两个窗口。
+struct TwoWindowApp {
+    /// 这份环境的临时目录，「斟酌」的文稿目录是它下面的 `Documents`。
+    let root: URL
+    let store: WorkspaceStore
+    let shared: SharedAppStore
+    let first: WindowModel
+    let second: WindowModel
+}
+
+extension XCTestCase {
+    @MainActor @nonobjc
+    func makeTwoWindowApp(
+        trashItem: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    ) throws -> TwoWindowApp {
+        let (root, defaults) = makeIsolatedStorage()
+        let store = WorkspaceStore(
+            defaults: defaults, documentsDirectoryURL: root.appending(path: "Documents", directoryHint: .isDirectory),
+            trashItem: trashItem
+        )
+        let shared = SharedAppStore(store: store, defaults: defaults)
+        return TwoWindowApp(
+            root: root, store: store, shared: shared, first: WindowModel(shared: shared, isPrimaryWindow: false),
+            second: WindowModel(shared: shared, isPrimaryWindow: false)
+        )
+    }
+}
+
+/// 在后台协调着移动，和「文件」App 里改名、移动一样：开着它的文稿收得到通知。
+func coordinatedMove(_ source: URL, to destination: URL, isCaseOnly: Bool = false) async throws {
+    try await Task.detached {
+        let coordinator = NSFileCoordinator()
+        var coordError: NSError?
+        var moveError: Error?
+        coordinator.coordinate(
+            writingItemAt: source, options: .forMoving,
+            writingItemAt: destination, options: isCaseOnly ? .forMoving : .forReplacing,
+            error: &coordError
+        ) { from, to in
+            do {
+                try FileManager.default.moveItem(at: from, to: to)
+                coordinator.item(at: from, didMoveTo: to)
+            } catch {
+                moveError = error
+            }
+        }
+        if let error = coordError ?? moveError { throw error }
+    }.value
 }

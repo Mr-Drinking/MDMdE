@@ -743,13 +743,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     private func makeEnvironment() throws -> Environment {
-        let suite = "mdmde.overview.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
+        let (root, defaults) = makeIsolatedStorage()
         return Environment(
             documents: root.appending(path: "Documents", directoryHint: .isDirectory), thumbnails: root.appending(path: "Thumbnails"),
             defaults: defaults
@@ -972,16 +966,5 @@ final class TabOverviewTests: XCTestCase {
         try await waitUntil(what, line: line, condition)
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertTrue(condition(), "\(what)：后来又变了", line: line)
-    }
-
-    private func waitUntil(_ message: String, line: UInt = #line, _ condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(10)
-        while !condition() {
-            guard Date() < deadline else {
-                XCTFail("等不到：\(message)", line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 }

@@ -70,7 +70,7 @@ final class FileActivityTests: XCTestCase {
     /// 移到「最近删除」由系统自己做，开始了就停不下来：转圈，没有取消；硬要取消也不管用，照常做完。
     func testTrashingShowsProgressWithoutCancel() async throws {
         let gate = DispatchSemaphore(value: 0)
-        let env = try makeEnv(whileTrashing: { _ = gate.wait(timeout: .now() + 10) })
+        let env = try makeEnv(whileTrashing: { _ = gate.wait(timeout: .now() + holdLimit) })
         let request = env.window.makeDeleteRequest(["甲夹/稿.md"])
         env.window.pendingDeleteRequest = request
         env.window.confirmDelete(request)
@@ -259,10 +259,9 @@ final class FileActivityTests: XCTestCase {
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(text.utf8).write(to: url)
         }
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = MemoryDefaults()
         addTeardownBlock {
             try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
         }
         let store = WorkspaceStore(
             defaults: defaults, documentsDirectoryURL: documents, iCloudDocumentsDirectoryURL: cloud, localDevicePrefix: "iPhone",
@@ -283,7 +282,7 @@ final class FileActivityTests: XCTestCase {
         await withCheckedContinuation { continuation in
             let occupy: @Sendable (URL) -> Void = { _ in
                 continuation.resume()
-                _ = release.wait(timeout: .now() + 10)
+                _ = release.wait(timeout: .now() + holdLimit)
             }
             Thread.detachNewThread {
                 if reading {
@@ -294,18 +293,5 @@ final class FileActivityTests: XCTestCase {
             }
         }
         return release
-    }
-
-    private func waitUntil(
-        _ what: String = "", file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool
-    ) async throws {
-        let deadline = Date().addingTimeInterval(6)
-        while !condition() {
-            if Date() > deadline {
-                XCTFail("\(what)等待超时", file: file, line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 }

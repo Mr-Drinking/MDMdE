@@ -308,15 +308,6 @@ final class InFlightDownloadsTests: XCTestCase {
         }
     }
 
-    private func waitUntil(
-        _ what: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool
-    ) async throws {
-        for _ in 0..<300 where !condition() {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertTrue(condition(), "等不到：\(what)", file: file, line: line)
-    }
-
     /// 让排着队的任务先跑完，再接着断言「没有发生」的事。
     private func settle() async throws {
         try await Task.sleep(for: .milliseconds(40))

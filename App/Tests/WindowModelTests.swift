@@ -688,7 +688,7 @@ final class WindowModelTests: XCTestCase {
         try await waitUntil { session.hasUnsavedChanges }
         XCTAssertEqual(app.store.unsavedDocumentPaths(), [doc])
 
-        try await waitUntil(timeout: 8) { !session.hasUnsavedChanges }
+        try await waitUntil { !session.hasUnsavedChanges }
         XCTAssertTrue(app.store.unsavedDocumentPaths().isEmpty, "自动保存以后不再排除")
     }
 
@@ -1046,13 +1046,7 @@ final class WindowModelTests: XCTestCase {
     }
 
     private func makeEnvironment() throws -> Environment {
-        let suite = "mdmde.windowModel.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
+        let (root, defaults) = makeIsolatedStorage()
         return Environment(documents: root.appending(path: "Documents", directoryHint: .isDirectory), defaults: defaults)
     }
 
@@ -1092,21 +1086,5 @@ final class WindowModelTests: XCTestCase {
 
     private func save(_ payload: SavedTabsMirror, in env: Environment) throws {
         env.defaults.set(try JSONEncoder().encode(payload), forKey: "mdmde_openTabs_v1")
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 5,
-        file: StaticString = #filePath,
-        line: UInt = #line,
-        _ condition: () -> Bool
-    ) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() > deadline {
-                XCTFail("等待超时", file: file, line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 }

@@ -174,26 +174,13 @@ final class WorkspaceStoreTests: XCTestCase {
             try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
         }
     ) throws -> WindowModel {
-        let suite = "mdmde.fileTree.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
+        let (root, defaults) = makeIsolatedStorage()
         let store = WorkspaceStore(
             defaults: defaults,
             documentsDirectoryURL: root.appending(path: "Documents", directoryHint: .isDirectory),
             trashItem: trashItem
         )
         return WindowModel(shared: SharedAppStore(store: store), isPrimaryWindow: false)
-    }
-
-    private func open(_ path: String, in model: WindowModel) async throws -> DocumentSession {
-        let session = try XCTUnwrap(model.documentSession(for: path))
-        for _ in 0..<150 where !session.isLoaded { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertTrue(session.isLoaded)
-        return session
     }
 
     func testRootCreationAndRenameCoexistCleanlyWithDeviceScopedExternalWorkspace() async throws {
@@ -208,7 +195,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let mounted = try await store.mountExternalFolder(url: external)
         XCTAssertEqual(mounted.name, WorkspacePath.deviceLogicalRoot(forFolderName: "项目"))
         let path = mounted.name + "/笔记.md"
-        let session = try await open(path, in: model)
+        let session = try await loadedSession(path, in: model)
 
         model.requestCreateFromFileTreeToolbar(.folder)
         let destination = try XCTUnwrap(model.createItemRequest?.destination)
@@ -221,7 +208,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertTrue(model.documentSession(for: path) === session)
 
         let local = try await store.createDocument(in: localSameName, named: "笔记")
-        let newSession = try await open(local, in: model)
+        let newSession = try await loadedSession(local, in: model)
         newSession.applyExternalBatchReplacement("本地新稿")
         _ = await newSession.closeDocument()
         XCTAssertEqual(store.readTextFromDisk(at: local), "本地新稿\n")
@@ -276,10 +263,7 @@ final class WorkspaceStoreTests: XCTestCase {
         try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
         let original = legacy.appending(path: "原稿.md")
         try Data("原稿".utf8).write(to: original)
-        let suite = "mdmde.inbox.\(UUID().uuidString)"
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        _ = WorkspaceStore(defaults: defaults, documentsDirectoryURL: store.documentsDirectoryURL)
+        _ = WorkspaceStore(defaults: MemoryDefaults(), documentsDirectoryURL: store.documentsDirectoryURL)
         XCTAssertTrue(FileManager.default.fileExists(atPath: original.path))
     }
 
@@ -321,7 +305,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let folder = try await store.createFolder(at: .appDocumentsRoot, named: "文件夹")
         let path = try await store.createDocument(in: folder, named: "笔记")
         let url = try XCTUnwrap(store.url(for: path))
-        let session = try await open(path, in: model)
+        let session = try await loadedSession(path, in: model)
         session.applyExternalBatchReplacement("编辑器版本")
         try Data("磁盘版本\n".utf8).write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(1)], ofItemAtPath: url.path)
@@ -329,8 +313,7 @@ final class WorkspaceStoreTests: XCTestCase {
         model.shareFileTreeItem("不存在的路径")
         XCTAssertTrue(model.isPresentingShareSheet)
         XCTAssertNil(model.pendingErrorAlert)
-        for _ in 0..<150 where model.isPresentingShareSheet { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertFalse(model.isPresentingShareSheet)
+        try await waitUntil { !model.isPresentingShareSheet }
         XCTAssertTrue(session.hasExternalConflict)
         XCTAssertTrue(model.pendingErrorAlert?.message.contains("笔记.md") == true)
         XCTAssertEqual(session.currentText, "编辑器版本")
@@ -347,8 +330,8 @@ final class WorkspaceStoreTests: XCTestCase {
         let nested = try await store.createFolder(in: root, named: "子目录")
         let path = try await store.createDocument(in: nested, named: "笔记")
         let sibling = try await store.createDocument(in: other, named: "笔记")
-        let first = try await open(path, in: model)
-        let second = try await open(sibling, in: model)
+        let first = try await loadedSession(path, in: model)
+        let second = try await loadedSession(sibling, in: model)
         first.applyExternalBatchReplacement("应保存")
         second.applyExternalBatchReplacement("无关改动")
         let url = try XCTUnwrap(store.url(for: root))
@@ -368,7 +351,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let model = try makeWindow()
         let path = try await model.store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "保存")
         let url = try XCTUnwrap(model.store.url(for: path))
-        let session = try await open(path, in: model)
+        let session = try await loadedSession(path, in: model)
         session.applyExternalBatchReplacement("第一版")
         let provider = try XCTUnwrap(session.document.textProvider)
         var transfer: Task<Void, Error>?
@@ -505,11 +488,11 @@ final class WorkspaceStoreTests: XCTestCase {
 
         // 替换前先打开 B/README.md：替换时必须关闭其会话并清理旧标签页
         model.openFile(existingPath)
-        _ = try await open(existingPath, in: model)
+        _ = try await loadedSession(existingPath, in: model)
         XCTAssertTrue(model.tabs.contains { $0.documentPath == existingPath })
 
         model.move(paths: [sourcePath], toFolder: folderB, policy: .replace)
-        for _ in 0..<150 where store.isFile(sourcePath) { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitUntil { !store.isFile(sourcePath) }
 
         XCTAssertNil(model.pendingErrorAlert)
         XCTAssertNil(model.sessions.existingSession(for: existingPath))
@@ -593,17 +576,11 @@ final class WorkspaceStoreTests: XCTestCase {
     }
 
     func testMountExternalFolderHandlesNestedLocalDocumentsAndEmptyICloudContainer() async throws {
-        let suite = "mdmde.mount.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let (root, defaults) = makeIsolatedStorage()
         let localDocs = root.appending(path: "LocalDocs", directoryHint: .isDirectory)
         let iCloudDocs = root.appending(path: "EmptyICloudDocs", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: localDocs.appending(path: "我的项目/深层目录", directoryHint: .isDirectory), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: iCloudDocs, withIntermediateDirectories: true)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
 
         let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: localDocs, iCloudDocumentsDirectoryURL: iCloudDocs)
         // 挂载 Documents 内部嵌套子目录应直接归位所属本地工作区，而不是重复生成外部书签

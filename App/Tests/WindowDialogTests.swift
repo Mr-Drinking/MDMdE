@@ -457,7 +457,7 @@ final class WindowDialogTests: XCTestCase {
     /// 每个窗口都看得到，在哪个窗口答都只算一次，别的跟着撤下。窗口关了，问题还在。换了一次提问，上一次的按钮不能答到新的上面。
     func testSharedQuestionIsAnsweredOnceForEveryWindow() async throws {
         let sync = CloudPreferencesSync(
-            cloudStore: InMemoryCloudKVStore(), defaults: try XCTUnwrap(UserDefaults(suiteName: "mdmde.question.\(UUID().uuidString)")),
+            cloudStore: InMemoryCloudKVStore(), defaults: MemoryDefaults(),
             deviceFamily: .phone, accountIdentity: { nil }
         )
         let app = try makeApp(preferencesSync: sync)
@@ -530,14 +530,9 @@ final class WindowDialogTests: XCTestCase {
     private func makeApp(
         canTrash: Bool = true, trashItem: (@Sendable (URL) throws -> Void)? = nil, preferencesSync: CloudPreferencesSync? = nil
     ) throws -> App {
-        let suite = "mdmde.dialogTargets.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory), trash = root.appending(path: "最近删除")
+        let (root, defaults) = makeIsolatedStorage()
+        let trash = root.appending(path: "最近删除")
         try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
         let store = WorkspaceStore(
             defaults: defaults, documentsDirectoryURL: root.appending(path: "Documents", directoryHint: .isDirectory),
             trashItem: trashItem ?? { url in
@@ -552,29 +547,12 @@ final class WindowDialogTests: XCTestCase {
         )
     }
 
-    private func loadedSession(_ path: String, in win: WindowModel) async throws -> DocumentSession {
-        let session = try XCTUnwrap(win.documentSession(for: path))
-        try await waitUntil { session.isLoaded }
-        return session
-    }
-
     /// 别的App原地改写，还是那个文件。
     private func edit(_ url: URL, _ text: String) throws {
         let handle = try FileHandle(forWritingTo: url)
         try handle.truncate(atOffset: 0)
         try handle.write(contentsOf: Data(text.utf8))
         try handle.close()
-    }
-
-    private func waitUntil(line: UInt = #line, _ condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(5)
-        while !condition() {
-            guard Date() < deadline else {
-                XCTFail("等待超时", line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
     }
 }
 

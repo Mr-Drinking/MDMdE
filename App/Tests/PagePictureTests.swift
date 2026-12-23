@@ -267,7 +267,7 @@ final class PagePictureTests: SwipeTestCase {
     /// 预览要等网页画好：没画好一直盖着，画好就撤；一直画不好，到时候也撤。盖着的时候不接新的滑动。
     func testThePictureStaysUntilThePreviewIsDrawn() async throws {
         let app = try await coveredPreview(finishes: true, longest: .seconds(30))
-        try await waitUntil("画好", timeout: 10) {
+        try await waitUntil("画好") {
             if app.win.isCurrentPageFinished { return true }
             XCTAssertEqual(app.swipe.cover, 1, "还没画好")
             XCTAssertTrue(app.hand.isBusy)
@@ -301,7 +301,7 @@ final class PagePictureTests: SwipeTestCase {
             return stride(from: 0, to: shot.bytes.count, by: 4).filter { shot.bytes[$0] < 128 }.count
         }
         // 不停地截，主线程也就一直忙着
-        try await waitUntil("开始撤", timeout: 15) { ink() < 0 || app.swipe.cover < 1 }
+        try await waitUntil("开始撤") { ink() < 0 || app.swipe.cover < 1 }
         // 差一两帧看不出来，画面还是实的
         try await Task.sleep(for: .milliseconds(34))
         XCTAssertGreaterThan(ink(), 200, "网页还是一片白")
@@ -315,7 +315,7 @@ final class PagePictureTests: SwipeTestCase {
         XCTAssertFalse(app.win.isCurrentPageDrawn)
         scroll.delegate?.scrollViewWillBeginDragging?(scroll)
         XCTAssertEqual(app.swipe.cover, 1, "网页还没画出来")
-        try await waitUntil("画出来", timeout: 15) { app.win.isCurrentPageDrawn }
+        try await waitUntil("画出来") { app.win.isCurrentPageDrawn }
         XCTAssertEqual(app.swipe.cover, 1)
         scroll.delegate?.scrollViewWillBeginDragging?(scroll)
         XCTAssertEqual(app.swipe.cover, 0)
@@ -440,7 +440,7 @@ final class PagePictureTests: SwipeTestCase {
     }
 
     private func settle(_ app: App) async throws {
-        try await waitUntil("画好", timeout: 15) { app.win.isCurrentPageFinished }
+        try await waitUntil("画好") { app.win.isCurrentPageFinished }
         // 滚动条淡出、顶栏展开、换页的动画、补拍的缩略图
         try await Task.sleep(for: .milliseconds(700))
     }

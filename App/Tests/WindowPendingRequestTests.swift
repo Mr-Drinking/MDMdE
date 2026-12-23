@@ -17,7 +17,7 @@ final class WindowPendingRequestTests: XCTestCase {
     /// 补救框开着的时候，这篇文稿在另一个窗口里被删了。删之前会话已经存好关掉（存不进的话删除会被挡住），
     /// 补救框没有对象了：收起来，不留一个点了「存一份」却什么都不做的框。
     func testRemedyPromptClosesWhenItsDocumentIsDeletedInAnotherWindow() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, first, second) = (app.store, app.first, app.second)
         let doc = try await store.createDocument(in: folder, named: "甲")
         let other = try await store.createDocument(in: folder, named: "乙")
@@ -51,7 +51,7 @@ final class WindowPendingRequestTests: XCTestCase {
     /// 补救框回答的是「存一份」，会话却已经不在了：没有东西可以另存。要说清楚，不能什么都不做就接着关标签页，
     /// 让用户以为存下了。
     func testSavingACopyOfAClosedDocumentSaysSoInsteadOfPretending() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, first) = (app.store, app.first)
         let doc = try await store.createDocument(in: folder, named: "甲")
         var retried = false
@@ -90,7 +90,7 @@ final class WindowPendingRequestTests: XCTestCase {
         let trash = URL.temporaryDirectory.appending(path: "mdmde.trash.\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: trash) }
-        let app = try makeApp(trashItem: { url in
+        let app = try makeTwoWindowApp(trashItem: { url in
             try FileManager.default.moveItem(at: url, to: trash.appending(path: "\(UUID().uuidString)-\(url.lastPathComponent)"))
         })
         let (store, first, second) = (app.store, app.first, app.second)
@@ -116,7 +116,7 @@ final class WindowPendingRequestTests: XCTestCase {
     /// 两个外部文件夹同名，列表里是「笔记」和「笔记 2」。「移除笔记？」的确认框开着的时候，另一个窗口先把「笔记」移除了，
     /// 「笔记 2」顶上来改叫「笔记」。确认框再点「移除」，移掉的就是另一个文件夹。
     func testRemoveWorkspaceConfirmationDoesNotFallOnTheWorkspaceThatTookItsName() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, first, second) = (app.store, app.first, app.second)
         let base = URL.temporaryDirectory.appending(path: "mdmde.dupext.\(UUID().uuidString)", directoryHint: .isDirectory)
         addTeardownBlock { try? FileManager.default.removeItem(at: base) }
@@ -167,7 +167,7 @@ final class WindowPendingRequestTests: XCTestCase {
     }
 
     func testReauthorizingAnEarlierWorkspaceShiftsDuplicateNamesInOneBatch() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, first, second) = (app.store, app.shared, app.first, app.second)
         let root = URL.temporaryDirectory.appending(path: "mdmde.shift.\(UUID().uuidString)", directoryHint: .isDirectory)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
@@ -205,7 +205,7 @@ final class WindowPendingRequestTests: XCTestCase {
 
     /// 改名、移动、删除广播过来时，哪些请求收起、哪些跟着改、哪些不动。
     func testRequestsFollowOrCloseWhenTheirPathIsRenamedOrDeleted() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (shared, win) = (app.shared, app.first)
         let old = "\(folder)/旧"
         let new = "\(folder)/新"
@@ -336,7 +336,7 @@ final class WindowPendingRequestTests: XCTestCase {
 
     /// 上一条里「不动」的新建请求，回答时确实只是报错，不会把删掉的文件夹建回来。
     func testStaleCreateRequestFailsCleanly() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let sub = try await store.createFolder(in: folder, named: "子文件夹")
         _ = try await store.createDocument(in: sub, named: "文稿")
@@ -398,53 +398,15 @@ final class WindowPendingRequestTests: XCTestCase {
         rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
     )
 
-    private struct App {
-        let store: WorkspaceStore
-        let shared: SharedAppStore
-        let first: WindowModel
-        let second: WindowModel
-    }
-
-    /// 一份全新的磁盘和偏好，上面开两个窗口。
-    private func makeApp(
-        trashItem: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
-    ) throws -> App {
-        let suite = "mdmde.pendingRequests.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
-        let store = WorkspaceStore(
-            defaults: defaults,
-            documentsDirectoryURL: root.appending(path: "Documents", directoryHint: .isDirectory),
-            trashItem: trashItem
-        )
-        let shared = SharedAppStore(store: store, defaults: defaults)
-        return App(
-            store: store,
-            shared: shared,
-            first: WindowModel(shared: shared, isPrimaryWindow: false),
-            second: WindowModel(shared: shared, isPrimaryWindow: false)
-        )
-    }
-
     /// iCloud 云盘开着的一份环境（容器是临时目录里的假容器），容器里已经有「斟酌笔记」
     /// （打开开关时不问；修复重构计划 3E-6 第 5 件起 App 不再自己建）。
     private func makeICloudApp() async throws -> (store: WorkspaceStore, shared: SharedAppStore, win: WindowModel) {
-        let suite = "mdmde.pendingRequests.icloud.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let (root, defaults) = makeIsolatedStorage()
         let container = root.appending(path: "Container", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(
             at: container.appending(path: "Documents/\(WorkspaceStore.defaultWorkspaceName)", directoryHint: .isDirectory),
             withIntermediateDirectories: true
         )
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
         let store = WorkspaceStore(
             defaults: defaults,
             documentsDirectoryURL: root.appending(path: "LocalDocuments", directoryHint: .isDirectory),
@@ -465,33 +427,11 @@ final class WindowPendingRequestTests: XCTestCase {
         }
         return (store, shared, win)
     }
-
-    private func loadedSession(_ path: String, in win: WindowModel) async throws -> DocumentSession {
-        let session = try XCTUnwrap(win.documentSession(for: path))
-        try await waitUntil { session.isLoaded }
-        return session
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 5,
-        file: StaticString = #filePath,
-        line: UInt = #line,
-        _ condition: () -> Bool
-    ) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() > deadline {
-                XCTFail("等待超时", file: file, line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-    }
 }
 
 extension WindowPendingRequestTests {
     func testReviewConcurrentWindowClose() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, first, second) = (app.store, app.first, app.second)
         let saving = try await store.createDocument(in: folder, named: "待存")
         let detached = try await store.createDocument(in: folder, named: "断开")
@@ -523,7 +463,7 @@ extension WindowPendingRequestTests {
         let trash = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: trash) }
-        let app = try makeApp(trashItem: { url in
+        let app = try makeTwoWindowApp(trashItem: { url in
             try FileManager.default.moveItem(at: url, to: trash.appending(path: UUID().uuidString))
         })
         let (store, first, second) = (app.store, app.first, app.second)
@@ -556,7 +496,7 @@ extension WindowPendingRequestTests {
 
 extension WindowPendingRequestTests {
     func testCopyRechecksReplacedItemAndUsesVacantDestination() async throws {
-        let app = try makeApp(trashItem: { try FileManager.default.removeItem(at: $0) })
+        let app = try makeTwoWindowApp(trashItem: { try FileManager.default.removeItem(at: $0) })
         let (store, win) = (app.store, app.first)
         let dest = try await store.createFolder(in: folder, named: "目标")
         let src = try await store.createDocument(in: folder, named: "甲")
@@ -580,7 +520,7 @@ extension WindowPendingRequestTests {
     }
 
     func testBatchMoveRechecksEveryReplacement() async throws {
-        let app = try makeApp(trashItem: { try FileManager.default.removeItem(at: $0) })
+        let app = try makeTwoWindowApp(trashItem: { try FileManager.default.removeItem(at: $0) })
         let (store, win) = (app.store, app.first)
         let dest = try await store.createFolder(in: folder, named: "目标")
         let a = try await store.createDocument(in: folder, named: "甲")
@@ -601,7 +541,7 @@ extension WindowPendingRequestTests {
 
 extension WindowPendingRequestTests {
     func testReviewTargetRenamedDuringPrompt() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, first, second) = (app.store, app.first, app.second)
         let a = try await store.createDocument(in: folder, named: "甲")
         let b = try await store.createDocument(in: folder, named: "乙")
@@ -623,7 +563,7 @@ extension WindowPendingRequestTests {
 
 extension WindowPendingRequestTests {
     func testOpenRechecksTargetBeforeDiscardingSourceWithoutNotification() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let win = app.first
         let a = try await app.store.createDocument(in: folder, named: "来源")
         let b = try await app.store.createDocument(in: folder, named: "目标")
@@ -647,7 +587,7 @@ extension WindowPendingRequestTests {
 
 extension WindowPendingRequestTests {
     func testBatchDoesNotCloseAPageThatAcquiredANewSessionDuringSave() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let win = app.first
         let a = try await app.store.createDocument(in: folder, named: "甲")
         let b = try await app.store.createDocument(in: folder, named: "乙")
@@ -673,7 +613,7 @@ extension WindowPendingRequestTests {
 
 extension WindowPendingRequestTests {
     func testStaleDiscardNeverAppliesToTheNextRequestOrSession() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let win = app.first
         let path = try await app.store.createDocument(in: folder, named: "同名")
         win.openFile(path)
@@ -705,7 +645,7 @@ extension WindowPendingRequestTests {
 
 extension WindowPendingRequestTests {
     func testR6AuditPermanentConfirmationCannotDeleteNewOccupant() async throws {
-        let app = try makeApp(trashItem: { _ in throw CocoaError(.fileWriteNoPermission) })
+        let app = try makeTwoWindowApp(trashItem: { _ in throw CocoaError(.fileWriteNoPermission) })
         let (store, win) = (app.store, app.first)
         let path = try await store.createDocument(in: folder, named: "待删除")
         let url = try XCTUnwrap(store.url(for: path))
@@ -731,7 +671,7 @@ extension WindowPendingRequestTests {
 
 extension WindowPendingRequestTests {
     func testInitialDeleteRequiresSameOccupantWithoutRescan() async throws {
-        let app = try makeApp(trashItem: { try FileManager.default.removeItem(at: $0) })
+        let app = try makeTwoWindowApp(trashItem: { try FileManager.default.removeItem(at: $0) })
         let path = try await app.store.createDocument(in: folder, named: "首问")
         let url = try XCTUnwrap(app.store.url(for: path))
         app.first.requestDelete([path])
@@ -743,7 +683,7 @@ extension WindowPendingRequestTests {
     }
 
     func testStaleDeleteButtonCannotConsumeNextRequest() async throws {
-        let app = try makeApp(trashItem: { try FileManager.default.removeItem(at: $0) })
+        let app = try makeTwoWindowApp(trashItem: { try FileManager.default.removeItem(at: $0) })
         let path = try await app.store.createDocument(in: folder, named: "先问")
         app.first.requestDelete([path])
         let stale = try XCTUnwrap(app.first.pendingDeleteRequest)
@@ -756,7 +696,7 @@ extension WindowPendingRequestTests {
     }
 
     func testDeleteAllowsSaveByTheSameSessionOnClose() async throws {
-        let app = try makeApp(trashItem: { try FileManager.default.removeItem(at: $0) })
+        let app = try makeTwoWindowApp(trashItem: { try FileManager.default.removeItem(at: $0) })
         let path = try await app.store.createDocument(in: folder, named: "自己的保存")
         app.first.openFile(path)
         let session = try await loadedSession(path, in: app.first)

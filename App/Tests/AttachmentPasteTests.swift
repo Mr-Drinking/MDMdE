@@ -145,8 +145,7 @@ final class AttachmentPasteTests: XCTestCase {
         app.editor.reloadExternalText("子丑寅卯辰巳午未申酉")
         app.textView.primarySelectedRange = NSRange(location: 1, length: 2)
         held.signal()
-        let deadline = Date().addingTimeInterval(5)
-        while !app.textView.text.contains("](assets/"), Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitUntil { app.textView.text.contains("](assets/") }
         XCTAssertTrue(app.textView.text.hasPrefix("子丑寅![]("), app.textView.text)
         XCTAssertTrue(app.textView.text.hasSuffix(")卯辰巳午未申酉"), app.textView.text)
     }
@@ -407,7 +406,7 @@ final class AttachmentPasteTests: XCTestCase {
         let folder = documents.appending(path: "笔记", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data((Self.body + "\n").utf8).write(to: folder.appending(path: "甲.md"))
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = MemoryDefaults()
         let shared = SharedAppStore(store: WorkspaceStore(defaults: defaults, documentsDirectoryURL: documents), defaults: defaults)
         let win = WindowModel(shared: shared, isPrimaryWindow: false)
         win.openFile("笔记/甲.md")
@@ -422,20 +421,8 @@ final class AttachmentPasteTests: XCTestCase {
             window.isHidden = true
             if !session.isClosed { await session.discardAndCloseDocument() }
             try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
         }
         return app
-    }
-
-    private func waitUntil(_ message: String = "等待超时", line: UInt = #line, _ condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(5)
-        while !condition() {
-            guard Date() < deadline else {
-                XCTFail(message, line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
     }
 }
 

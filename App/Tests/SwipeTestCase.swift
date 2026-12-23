@@ -17,7 +17,7 @@ final class HeldPan: UIPanGestureRecognizer {
 
     @MainActor static func press(_ pan: UIPanGestureRecognizer, _ coordinator: PageSwipeInstaller.Coordinator) {
         object_setClass(pan, HeldPan.self)
-        coordinator.perform(Selector(("handlePan:")), with: pan)
+        coordinator.perform(NSSelectorFromString("handlePan:"), with: pan)
     }
 }
 
@@ -83,7 +83,7 @@ class SwipeTestCase: XCTestCase {
             window.rootViewController = nil
         }
         // 刚挂上去时排的那几张拍照先过去
-        try await waitUntil("开窗", timeout: 15) { win.isCurrentPageFinished && win.tabSnapshots[win.selectedID] != nil }
+        try await waitUntil("开窗") { win.isCurrentPageFinished && win.tabSnapshots[win.selectedID] != nil }
         try await Task.sleep(for: .milliseconds(800))
         XCTAssertEqual(win.currentDocument, docs.last)
         return App(win: win, window: window, docs: docs)
@@ -160,13 +160,7 @@ class SwipeTestCase: XCTestCase {
     }
 
     private func openDocuments(count: Int, inNewTab: Bool) async throws -> (WindowModel, [String]) {
-        let suite = "mdmde.pageSwipe.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
+        let (root, defaults) = makeIsolatedStorage()
         let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: root.appending(path: "Documents", directoryHint: .isDirectory))
         let win = WindowModel(shared: SharedAppStore(store: store, defaults: defaults), isPrimaryWindow: false)
         var docs: [String] = []
@@ -178,13 +172,5 @@ class SwipeTestCase: XCTestCase {
             try await waitUntil { win.documentSession(for: doc)?.isLoaded == true }
         }
         return (win, docs)
-    }
-
-    @nonobjc func waitUntil(_ what: String = "", timeout: TimeInterval = 5, line: UInt = #line, _ condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() > deadline { XCTFail("等待超时 \(what)", line: line); throw CancellationError() }
-            try await Task.sleep(for: .milliseconds(5))
-        }
     }
 }

@@ -300,17 +300,11 @@ final class WorkspaceListTests: XCTestCase {
 
     /// 每次用全新的文稿目录、云端目录和偏好，测试不碰模拟器里用户的文稿。
     private func makeEnvironment() throws -> Environment {
-        let suite = "mdmde.workspaceList.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let (root, defaults) = makeIsolatedStorage()
         let documents = root.appending(path: "Documents", directoryHint: .isDirectory)
         let iCloudDocuments = root.appending(path: "ICloudDocuments", directoryHint: .isDirectory)
         try makeFolder(documents)
         try makeFolder(iCloudDocuments)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
         return Environment(root: root, documents: documents, iCloudDocuments: iCloudDocuments, defaults: defaults)
     }
 

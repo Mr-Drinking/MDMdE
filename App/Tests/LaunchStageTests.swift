@@ -240,7 +240,7 @@ final class LaunchStageTests: XCTestCase {
             app.shared.defaultCreateLocation = .iCloud
             if stopsAtScan { try await waitUntil { app.store.isICloudContainerAvailable } }
             app.window.openIncomingFile(loose)
-            try await waitUntil(timeout: 8) { app.window.currentDocument != nil || app.window.pendingErrorAlert != nil }
+            try await waitUntil { app.window.currentDocument != nil || app.window.pendingErrorAlert != nil }
             XCTAssertNil(app.window.pendingErrorAlert, app.window.pendingErrorAlert?.message ?? "")
             XCTAssertEqual(app.window.currentDocument, "斟酌笔记/外来.md", "停在扫描上=\(stopsAtScan)")
             stuck?.release()
@@ -751,13 +751,6 @@ final class LaunchStageTests: XCTestCase {
         try await waitUntil { env.ledger.activeFolders.isEmpty }
     }
 
-    private func pick(_ url: URL, in window: WindowModel) async throws {
-        window.revealTarget = nil
-        window.mountFolder(url: url, replacingWorkspaceID: nil)
-        try await waitUntil { window.revealTarget != nil || window.pendingErrorAlert != nil }
-        XCTAssertNil(window.pendingErrorAlert, window.pendingErrorAlert?.message ?? "")
-    }
-
     /// 点一下，返回这一下出的提示。
     private func tap(_ window: WindowModel, _ action: (WindowModel) -> Void) -> String? {
         window.toastMessage = nil
@@ -778,19 +771,6 @@ final class LaunchStageTests: XCTestCase {
         guard let result else { return XCTFail("\(name)：一直等着", file: file, line: line) }
         if case .failure(let error) = result { XCTFail("\(name)：\(error)", file: file, line: line) }
     }
-
-    private func waitUntil(
-        timeout: TimeInterval = 5, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool
-    ) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() > deadline {
-                XCTFail("等待超时", file: file, line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-    }
 }
 
 // MARK: - 和随机序列共用
@@ -810,14 +790,13 @@ final class LaunchEnvironment {
         root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
         documents = root.appending(path: "Documents", directoryHint: .isDirectory)
         container = root.appending(path: "容器", directoryHint: .isDirectory)
-        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults = MemoryDefaults()
         try FileManager.default.createDirectory(at: cloudDocuments, withIntermediateDirectories: true)
         _ = try makeFolder("Documents/斟酌笔记", ["本机.md": "# 本机\n"])
     }
 
     func cleanUp() {
         try? FileManager.default.removeItem(at: root)
-        UserDefaults.standard.removePersistentDomain(forName: suite)
     }
 
     func makeFolder(_ path: String, _ files: [String: String]) throws -> URL {
@@ -890,7 +869,7 @@ nonisolated final class CloudGate: @unchecked Sendable {
     func resolve() -> URL? {
         condition.withLock {
             // 用例早退了也不占着后台队列不放
-            let deadline = Date().addingTimeInterval(15)
+            let deadline = Date().addingTimeInterval(holdLimit)
             while !isOpen, condition.wait(until: deadline) {}
             return container
         }

@@ -34,17 +34,11 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
     }
 
     private func makeEnv() throws -> Env {
-        let suite = "mdmde.cloudstate.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let (root, defaults) = makeIsolatedStorage()
         let localDocs = root.appending(path: "LocalDocuments", directoryHint: .isDirectory)
         let iCloudDocs = root.appending(path: "Container/Documents", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: localDocs, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: iCloudDocs, withIntermediateDirectories: true)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
         return (root, localDocs, iCloudDocs, defaults)
     }
 
@@ -52,13 +46,6 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         let url = directory.appending(path: relativePath)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(text.utf8).write(to: url)
-    }
-
-    /// 等到条件成立（最多约 3 秒）。条件一直不成立时照常返回，由后面的断言报错。
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        for _ in 0..<150 where !condition() {
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 
     /// 一台一直开着同步的设备：容器已经接好，云端的收藏记录是 `cloudFavorites`。
@@ -114,7 +101,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
             device.shared.syncsPreferencesWithICloud = false
             device.kv.dropFavorites(["待同步/远端.md"])
             device.shared.syncsPreferencesWithICloud = true
-            try await waitUntilOrFail { window.dialogs.all.count == 1 }
+            try await waitUntil { window.dialogs.all.count == 1 }
             XCTAssertTrue(window.press(title))
             XCTAssertEqual(device.prefSync.isActive, isActive, title)
             XCTAssertEqual(device.shared.favorites, favorites, title)
@@ -304,22 +291,6 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
 
     private static let missingRecent = "iCloud:不在了.md"
 
-    /// 等到条件成立，最多 5 秒；等不到就报错。
-    private func waitUntilOrFail(
-        file: StaticString = #filePath,
-        line: UInt = #line,
-        _ condition: () -> Bool
-    ) async throws {
-        let deadline = Date().addingTimeInterval(5)
-        while !condition() {
-            if Date() > deadline {
-                XCTFail("等待超时", file: file, line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-    }
-
     /// 做 `trigger`（拨开关、重新连接容器），等容器接好、扫完，再扫一遍。问不问「斟酌笔记」是在 iCloud 那一份扫完换上的
     /// 同一步里定的（`SharedAppStore.indexDidApply`），等到了就知道问没问。
     private func connect(
@@ -329,7 +300,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         _ trigger: () -> Void
     ) async throws {
         trigger()
-        try await waitUntilOrFail(file: file, line: line) {
+        try await waitUntil(file: file, line: line) {
             device.iCloudSync.state.isAvailable && device.store.stage(of: .iCloud) == .complete
         }
         await device.store.rescan(.iCloud)
@@ -340,7 +311,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         env.defaults.set([Self.missingRecent], forKey: "mdmde_recentDocuments_v1")
         let device = makeDriveDevice(env: env, container: container, initialState: .loading)
         XCTAssertEqual(device.shared.recent, [Self.missingRecent], "连接中留着，接好以后才清")
-        try await waitUntilOrFail { device.shared.recent.isEmpty && device.store.isICloudContainerAvailable }
+        try await waitUntil { device.shared.recent.isEmpty && device.store.isICloudContainerAvailable }
         return device
     }
 
@@ -454,12 +425,12 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         XCTAssertTrue(device.shared.isAskingAboutICloudDefaultFolder)
         window.openFile("iCloud:已有.md")
         let session = try XCTUnwrap(window.documentSession(for: "iCloud:已有.md"))
-        try await waitUntilOrFail { session.isLoaded }
+        try await waitUntil { session.isLoaded }
         session.hasExternalConflict = true
 
-        try await waitUntilOrFail { window.dialogs.all.count == 1 }
+        try await waitUntil { window.dialogs.all.count == 1 }
         XCTAssertTrue(window.press("取消"))
-        try await waitUntilOrFail { window.pendingErrorAlert != nil }
+        try await waitUntil { window.pendingErrorAlert != nil }
         XCTAssertEqual(window.pendingErrorAlert?.title, "无法关闭iCloud云盘")
         XCTAssertEqual(window.pendingErrorAlert?.blockingDocument, "iCloud:已有.md")
         XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
@@ -493,7 +464,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
             container: ContainerBox(env.iCloudDocs.deletingLastPathComponent()),
             initialState: .loading
         )
-        try await waitUntilOrFail { device.shared.recent.isEmpty && device.store.isICloudContainerAvailable }
+        try await waitUntil { device.shared.recent.isEmpty && device.store.isICloudContainerAvailable }
         XCTAssertTrue(device.iCloudSync.isUserEnabled, "探测到容器里有东西，自动打开")
         XCTAssertTrue(device.store.isFile("iCloud:已有.md"))
         XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
@@ -515,7 +486,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         let container = ContainerBox(env.iCloudDocs.deletingLastPathComponent())
         env.defaults.set([Self.missingRecent], forKey: "mdmde_recentDocuments_v1")
         let device = makeDriveDevice(env: env, container: container, initialState: .loading)
-        try await waitUntilOrFail { device.shared.recent.isEmpty && device.store.isICloudContainerAvailable }
+        try await waitUntil { device.shared.recent.isEmpty && device.store.isICloudContainerAvailable }
         XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
         XCTAssertFalse(defaultFolderExists(in: env), "App 不再自己建")
 
@@ -592,7 +563,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         let device = makeDriveDevice(env: env, container: container, initialState: .disabledByUser)
 
         device.shared.enableICloudDrive()
-        try await waitUntilOrFail { device.store.iCloudState == .unavailable(.containerUnavailable) }
+        try await waitUntil { device.store.iCloudState == .unavailable(.containerUnavailable) }
         XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
         XCTAssertFalse(defaultFolderExists(in: env))
 
@@ -611,9 +582,9 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         let lock = try await holdCopyDirectory(folder)
         defer { lock.signal() }
         let copy = Task { await session.saveCopyOfCurrentText(into: folder) }
-        try await waitUntilOrFail { session.isSavingCopy }
+        try await waitUntil { session.isSavingCopy }
         async let disabling = device.shared.disableICloudDrive()
-        try await waitUntilOrFail { device.shared.sessions.isBusy(session.logicalPath) }
+        try await waitUntil { device.shared.sessions.isBusy(session.logicalPath) }
         XCTAssertTrue(device.shared.isDisablingICloudDrive)
         device.shared.enableICloudDrive()
         lock.signal()
@@ -633,14 +604,14 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
             container: ContainerBox(env.iCloudDocs.deletingLastPathComponent()),
             initialState: .loading
         )
-        try await waitUntilOrFail { device.shared.recent.isEmpty && device.store.isFile("iCloud:已有.md") }
+        try await waitUntil { device.shared.recent.isEmpty && device.store.isFile("iCloud:已有.md") }
         XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
         XCTAssertFalse(defaultFolderExists(in: env))
 
         let window = WindowModel(shared: device.shared, isPrimaryWindow: false)
         window.openFile("iCloud:已有.md")
         let session = try XCTUnwrap(window.documentSession(for: "iCloud:已有.md"))
-        try await waitUntilOrFail { session.isLoaded }
+        try await waitUntil { session.isLoaded }
         let error = try await enableDuringDisable(device, session: session, folder: env.localDocs)
 
         XCTAssertNil(error)
@@ -670,21 +641,21 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         )
         let shared = device.shared
         let window = WindowModel(shared: shared, isPrimaryWindow: false)
-        try await waitUntilOrFail { device.store.isFile("iCloud:已有.md") }
+        try await waitUntil { device.store.isFile("iCloud:已有.md") }
         window.openFile("iCloud:已有.md")
         let session = try XCTUnwrap(window.documentSession(for: "iCloud:已有.md"))
-        try await waitUntilOrFail { session.isLoaded }
+        try await waitUntil { session.isLoaded }
 
         let lock = try await holdCopyDirectory(env.localDocs)
         defer { lock.signal() }
         let copy = Task { await session.saveCopyOfCurrentText(into: env.localDocs) }
-        try await waitUntilOrFail { session.isSavingCopy }
+        try await waitUntil { session.isSavingCopy }
         let rescanned = RescanFlag()
         let rescan = Task {
             await shared.rescanAndCheckExternalModifications()
             rescanned.done = true
         }
-        try await waitUntilOrFail { rescanned.done }
+        try await waitUntil { rescanned.done }
         XCTAssertTrue(session.isSavingCopy, "另存仍停在协调上，重扫没有等它")
         lock.signal()
         let name = await copy.value
@@ -707,16 +678,16 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
             initialState: .loading
         )
         let window = WindowModel(shared: device.shared, isPrimaryWindow: false)
-        try await waitUntilOrFail { device.shared.recent.isEmpty && device.store.isFile("iCloud:已有.md") }
+        try await waitUntil { device.shared.recent.isEmpty && device.store.isFile("iCloud:已有.md") }
         window.openFile("iCloud:已有.md")
         let session = try XCTUnwrap(window.documentSession(for: "iCloud:已有.md"))
-        try await waitUntilOrFail { session.isLoaded }
+        try await waitUntil { session.isLoaded }
         session.hasExternalConflict = true
 
         // 关不成以后会重新连接容器：等那一轮接好的处理做完
         let error = try await enableDuringDisable(device, session: session, folder: env.localDocs)
         XCTAssertNotNil(error, "有冲突没处理的文稿挡住了关闭")
-        try await waitUntilOrFail { device.iCloudSync.state.isAvailable && device.store.stage(of: .iCloud) == .complete }
+        try await waitUntil { device.iCloudSync.state.isAvailable && device.store.stage(of: .iCloud) == .complete }
         await device.store.rescan(.iCloud)
 
         XCTAssertTrue(device.iCloudSync.isUserEnabled)
@@ -733,7 +704,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         let device = makeDriveDevice(env: env, container: container, initialState: .disabledByUser)
 
         device.shared.enableICloudDrive()
-        try await waitUntilOrFail { device.store.iCloudState == .unavailable(.containerUnavailable) }
+        try await waitUntil { device.store.iCloudState == .unavailable(.containerUnavailable) }
         XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
         let disableError = await device.shared.disableICloudDrive()
         XCTAssertNil(disableError)
@@ -759,9 +730,9 @@ extension SharedAppStoreCloudStateTests {
         }
         // 照提示框上的按钮按：没建成要说一声
         let window = WindowModel(shared: device.shared, isPrimaryWindow: false)
-        try await waitUntilOrFail { window.dialogs.all.count == 1 }
+        try await waitUntil { window.dialogs.all.count == 1 }
         XCTAssertTrue(window.press("新建“斟酌笔记”"))
-        try await waitUntilOrFail { window.pendingErrorAlert != nil }
+        try await waitUntil { window.pendingErrorAlert != nil }
         XCTAssertEqual(window.pendingErrorAlert?.title, "无法新建文件夹")
         XCTAssertFalse(defaultFolderExists(in: env))
     }
@@ -783,7 +754,7 @@ extension SharedAppStoreCloudStateTests {
         token.value = Data("account-B".utf8)
         device.iCloudSync.recheckIdentity()
         XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
-        try await waitUntilOrFail { device.store.iCloudDocumentsDirectoryURL == b.iCloudDocs && device.shared.isAskingAboutICloudDefaultFolder }
+        try await waitUntil { device.store.iCloudDocumentsDirectoryURL == b.iCloudDocs && device.shared.isAskingAboutICloudDefaultFolder }
         let fresh = try XCTUnwrap(device.shared.defaultFolderQuestionID)
         XCTAssertNotEqual(old, fresh)
         XCTAssertNil(device.shared.answerICloudDefaultFolderQuestion(.createFolder, id: old))
@@ -879,7 +850,7 @@ extension SharedAppStoreCloudStateTests {
         container.value = b.iCloudDocs.deletingLastPathComponent()
         token.value = Data("account-B".utf8)
         device.iCloudSync.recheckIdentity()
-        try await waitUntilOrFail { device.store.isFile("iCloud:新容器.md") }
+        try await waitUntil { device.store.isFile("iCloud:新容器.md") }
         lock.signal()
         _ = await creation.value
         XCTAssertFalse(defaultFolderExists(in: a))

@@ -39,25 +39,15 @@ final class BackupRecoveryTests: XCTestCase {
         let name = "mdmde.backup.\(UUID().uuidString)"
         let home = URL.temporaryDirectory.appending(path: name)
         let env = Fixture(
-            home: home, root: home.appending(path: UUID().uuidString), defaults: try XCTUnwrap(UserDefaults(suiteName: name)),
+            home: home, root: home.appending(path: UUID().uuidString), defaults: MemoryDefaults(),
             path: path, location: location ?? path
         )
         try FileManager.default.createDirectory(at: env.url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("原文\n".utf8).write(to: env.url)
         addTeardownBlock {
             try? FileManager.default.removeItem(at: home)
-            UserDefaults.standard.removePersistentDomain(forName: name)
         }
         return env
-    }
-
-    private func wait(_ condition: () -> Bool) async throws {
-        for _ in 0..<300 {
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTFail("等待备份或恢复超时")
-        throw CancellationError()
     }
 
     private func stage(_ env: Fixture, convert: Bool = false) async throws -> (SessionID, UUID) {
@@ -86,7 +76,7 @@ final class BackupRecoveryTests: XCTestCase {
         let env = try makeFixture()
         let (id, tab) = try await stage(env)
         let app = env.launch()
-        try await wait { !app.scanningBackups }
+        try await waitUntil { !app.scanningBackups }
         XCTAssertNil(app.sessions.session(id: id))
         XCTAssertEqual(app.waitingBackups.map(\.id), [id])
         let window = WindowModel(shared: app)
@@ -114,7 +104,7 @@ final class BackupRecoveryTests: XCTestCase {
         let (id, _) = try await stage(env, convert: true)
         let app = env.launch()
         let window = WindowModel(shared: app)
-        try await wait { app.sessions.session(id: id)?.isLoaded == true }
+        try await waitUntil { app.sessions.session(id: id)?.isLoaded == true }
         let doc = try XCTUnwrap(window.existingSession(for: window.currentTab))
         XCTAssertFalse(doc.requiresUTF8Conversion)
         XCTAssertTrue(doc.canEdit)
@@ -130,7 +120,7 @@ final class BackupRecoveryTests: XCTestCase {
         try FileManager.default.removeItem(at: env.url)
         let app = env.launch()
         let window = WindowModel(shared: app)
-        try await wait { app.sessions.session(id: id)?.isLoaded == true }
+        try await waitUntil { app.sessions.session(id: id)?.isLoaded == true }
         XCTAssertEqual(window.selectedID, tab)
         let doc = try XCTUnwrap(window.existingSession(for: window.currentTab))
         XCTAssertTrue(doc.isDetached && doc.showsRecoveryNotice && doc.hasUnkeptChanges)
@@ -148,7 +138,7 @@ final class BackupRecoveryTests: XCTestCase {
         let damaged = env.folder.appending(path: UUID().uuidString + ".json")
         try Data([0]).write(to: damaged)
         let app = env.launch()
-        try await wait { !app.scanningBackups }
+        try await waitUntil { !app.scanningBackups }
         XCTAssertEqual(app.currentNotice?.notice.title, "无法读取备份", "还没有窗口，先留着")
         let first = WindowModel(shared: app)
         XCTAssertNil(first.pendingErrorAlert, "后台出的错不弹框")
@@ -170,7 +160,7 @@ final class BackupRecoveryTests: XCTestCase {
         try Data([0]).write(to: damaged)
         func launchAndScan() async throws -> SharedAppStore {
             let app = env.launch()
-            try await wait { !app.scanningBackups }
+            try await waitUntil { !app.scanningBackups }
             return app
         }
         let first = try await launchAndScan()
@@ -195,11 +185,11 @@ final class BackupRecoveryTests: XCTestCase {
         try FileManager.default.removeItem(at: env.url)
         let app = env.launch()
         let win = WindowModel(shared: app)
-        try await wait { app.sessions.session(id: id)?.isLoaded == true }
+        try await waitUntil { app.sessions.session(id: id)?.isLoaded == true }
         let session = try XCTUnwrap(win.existingSession(for: win.currentTab))
         XCTAssertTrue(session.isDetached && session.hasRecoveredChanges)
         win.closeDetachedDocumentTab(tab, sessionID: id)
-        try await wait { win.pendingUnsavedClose != nil }
+        try await waitUntil { win.pendingUnsavedClose != nil }
         XCTAssertEqual(win.pendingUnsavedClose?.reason, .deletedRemotely)
         win.cancelUnsavedClose()
         XCTAssertTrue(win.tabs.contains { $0.id == tab })
@@ -210,7 +200,7 @@ final class BackupRecoveryTests: XCTestCase {
         XCTAssertTrue(copied)
         win.closeDetachedDocumentTab(tab, sessionID: id)
         XCTAssertNil(win.pendingUnsavedClose)
-        try await wait { app.sessions.session(id: id) == nil }
+        try await waitUntil { app.sessions.session(id: id) == nil }
         let remaining = await app.sessions.backups?.list()
         XCTAssertTrue(remaining?.isEmpty == true)
     }
@@ -222,13 +212,13 @@ extension BackupRecoveryTests {
         let (id, tab) = try await stage(env)
         try FileManager.default.removeItem(at: env.url)
         let app = env.launch()
-        try await wait { !app.scanningBackups }
+        try await waitUntil { !app.scanningBackups }
         let temporary = WindowModel(shared: app, waitsForPresentation: true)
         XCTAssertNil(app.sessions.session(id: id))
         app.unregisterWindow(temporary.windowID)
         let actual = WindowModel(shared: app, waitsForPresentation: true)
         actual.presentRecoveredDrafts()
-        try await wait { app.sessions.session(id: id)?.isLoaded == true }
+        try await waitUntil { app.sessions.session(id: id)?.isLoaded == true }
         XCTAssertEqual(actual.selectedID, tab)
         XCTAssertEqual(actual.existingSession(for: actual.currentTab)?.id, id)
         XCTAssertTrue(actual.existingSession(for: actual.currentTab)?.isDetached == true)
@@ -240,7 +230,7 @@ extension BackupRecoveryTests {
         try Data("新字e\u{301}\n".utf8).write(to: env.url, options: .atomic)
         let app = env.launch()
         let win = WindowModel(shared: app)
-        try await wait { app.sessions.session(id: id)?.isLoaded == true }
+        try await waitUntil { app.sessions.session(id: id)?.isLoaded == true }
         let session = try XCTUnwrap(win.existingSession(for: win.currentTab))
         XCTAssertFalse(session.showsRecoveryNotice || session.hasUnsavedChanges)
         let remaining = await app.sessions.backups?.list()
@@ -255,7 +245,7 @@ extension BackupRecoveryTests {
         for _ in 0..<2 {
             let app = env.launch()
             let win = WindowModel(shared: app)
-            try await wait { app.sessions.session(id: id)?.isLoaded == true }
+            try await waitUntil { app.sessions.session(id: id)?.isLoaded == true }
             let session = try XCTUnwrap(win.existingSession(for: win.currentTab))
             XCTAssertTrue(session.hasExternalConflict)
             XCTAssertTrue(session.document.isWriteBlocked)
@@ -291,7 +281,7 @@ extension BackupRecoveryTests {
 
         let next = env.launch()
         let window = WindowModel(shared: next)
-        try await wait { next.sessions.session(id: first.id)?.isLoaded == true && next.sessions.session(id: second.id)?.isLoaded == true }
+        try await waitUntil { next.sessions.session(id: first.id)?.isLoaded == true && next.sessions.session(id: second.id)?.isLoaded == true }
         XCTAssertEqual(window.tabs.map(\.id), [oldTab, newTab])
         XCTAssertEqual(window.documentSession(for: "手稿.md", tabID: oldTab)?.currentText, "旧稿")
         XCTAssertEqual(window.documentSession(for: "手稿.md", tabID: newTab)?.currentText, "新稿")
@@ -299,12 +289,12 @@ extension BackupRecoveryTests {
         next.handleMemoryWarning()
         // 恢复出来的字可能是唯一一份：横幅上的「关闭标签页」先弹补救框，选「放弃更改」才删备份。
         window.closeDetachedDocumentTab(oldTab, sessionID: first.id)
-        try await wait { window.pendingUnsavedClose != nil }
+        try await waitUntil { window.pendingUnsavedClose != nil }
         XCTAssertNotNil(next.sessions.session(id: first.id))
         let request = try XCTUnwrap(window.pendingUnsavedClose)
         XCTAssertEqual(request.sessionID, first.id)
         window.resolveUnsavedClose(request, keepCopy: false)
-        try await wait { next.sessions.session(id: first.id) == nil }
+        try await waitUntil { next.sessions.session(id: first.id) == nil }
         let remaining = await next.sessions.backups?.list()
         XCTAssertEqual(remaining?.map(\.id), [second.id])
         _ = await next.sessions.session(id: second.id)?.closeDocument()
@@ -317,7 +307,7 @@ extension BackupRecoveryTests {
         try Data("别处的输入".utf8).write(to: env.url)
         let app = env.launch()
         let win = WindowModel(shared: app)
-        try await wait { app.sessions.session(id: id)?.isLoaded == true }
+        try await waitUntil { app.sessions.session(id: id)?.isLoaded == true }
         let session = try XCTUnwrap(win.existingSession(for: win.currentTab))
         XCTAssertTrue(session.hasExternalConflict)
         await session.resolveConflictByKeepingLocal()
@@ -348,9 +338,9 @@ extension BackupRecoveryTests {
                 let (id, tab) = try await stage(env)
                 try env.moveContainer()
                 let app = env.launch()
-                if !windowComesFirst { try await wait { !app.scanningBackups } }
+                if !windowComesFirst { try await waitUntil { !app.scanningBackups } }
                 let window = WindowModel(shared: app)
-                try await wait { app.sessions.session(id: id)?.isLoaded == true }
+                try await waitUntil { app.sessions.session(id: id)?.isLoaded == true }
                 XCTAssertEqual(window.selectedID, tab, what)
                 let doc = try XCTUnwrap(window.existingSession(for: window.currentTab), what)
                 XCTAssertFalse(doc.isDetached || doc.hasExternalConflict, what)
@@ -376,7 +366,7 @@ extension BackupRecoveryTests {
         try Data("原文\n".utf8).write(to: env.url)
         let app = env.launch()
         let window = WindowModel(shared: app)
-        try await wait { app.sessions.session(id: id)?.isLoaded == true }
+        try await waitUntil { app.sessions.session(id: id)?.isLoaded == true }
         let doc = try XCTUnwrap(window.existingSession(for: window.currentTab))
         XCTAssertTrue(doc.hasExternalConflict && doc.document.isWriteBlocked)
         XCTAssertEqual(Array(doc.currentText.utf8), Array("新字e\u{301}\n\n".utf8))
@@ -394,7 +384,7 @@ extension BackupRecoveryTests {
         try FileManager.default.removeItem(at: env.url)
         let app = env.launch()
         let window = WindowModel(shared: app)
-        try await wait { app.sessions.session(id: id)?.isLoaded == true }
+        try await waitUntil { app.sessions.session(id: id)?.isLoaded == true }
         let doc = try XCTUnwrap(app.sessions.session(id: id))
         XCTAssertTrue(doc.isDetached && doc.showsRecoveryNotice && doc.hasUnkeptChanges)
         XCTAssertTrue(PathIdentity.equalsDiskURL(doc.originalURL, env.url), doc.originalURL.path)
@@ -429,7 +419,7 @@ extension BackupRecoveryTests {
         try FileManager.default.moveItem(at: folder, to: moved)
         let next = env.launch(securityScope: ledger.system)
         let window = WindowModel(shared: next)
-        try await wait { next.sessions.session(id: old.id)?.isLoaded == true }
+        try await waitUntil { next.sessions.session(id: old.id)?.isLoaded == true }
         XCTAssertTrue(next.store.isFile("Device:资料/稿.md"), "文件夹已经按书签接回来")
         let doc = try XCTUnwrap(window.tabs.lazy.compactMap { window.existingSession(for: $0) }.first { $0.id == old.id })
         XCTAssertTrue(doc.isDetached)

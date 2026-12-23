@@ -24,7 +24,7 @@ final class ExternalFolderMountTests: XCTestCase {
     // MARK: - 新挂、重复挂
 
     func testNewMountHoldsOneAccessAndComesBackAfterRelaunch() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let folder = try makeFolder(in: env, "外面/资料", files: ["稿.md"])
         try FileManager.default.createDirectory(at: folder.appending(path: ".git"), withIntermediateDirectories: true)
         var store: WorkspaceStore? = makeStore(env)
@@ -53,7 +53,7 @@ final class ExternalFolderMountTests: XCTestCase {
     }
 
     func testMountingAFolderThatIsAlreadyMountedReusesIt() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let folder = try makeFolder(in: env, "外面/资料", files: ["稿.md"])
         var store: WorkspaceStore? = makeStore(env)
 
@@ -86,7 +86,7 @@ final class ExternalFolderMountTests: XCTestCase {
     }
 
     func testCurrentExternalReferencesDoNotTurnIntoLocalCopiesWhenBookmarkExpires() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let external = try makeFolder(in: env, "外面/外部文稿", files: ["稿.md"])
         let local = try makeFolder(in: env, "Documents/外部文稿", files: ["稿.md"])
         try Data("本机另一个文稿".utf8).write(to: local.appending(path: "稿.md"))
@@ -122,7 +122,7 @@ final class ExternalFolderMountTests: XCTestCase {
     /// 书签失效以后这一行留在列表里等重新授权。用户重新选了以后还是原来的工作区：ID 不变，按 ID 记的附件设置还在；
     /// 选的文件夹换了名字，工作区跟着改名，并把改名报给上层（标签页、收藏的路径要跟着改）。
     func testReauthorizingKeepsTheWorkspaceAndFollowsTheNewName() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let folder = try makeFolder(in: env, "外面/资料", files: ["稿.md"])
         var store: WorkspaceStore? = makeStore(env)
         let mounted = try await XCTUnwrap(store).mountExternalFolder(url: folder)
@@ -175,7 +175,7 @@ final class ExternalFolderMountTests: XCTestCase {
 
     /// 重新授权时选中了另一个已经挂着的目录：两行并成一行，留下的是已经挂着的那个，等重新授权的那一行取下。
     func testReauthorizingOntoAnotherMountedFolderMergesTheTwo() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let lost = try makeFolder(in: env, "外面/资料", files: ["旧.md"])
         let kept = try makeFolder(in: env, "外面/笔记", files: ["稿.md"])
         var store: WorkspaceStore? = makeStore(env)
@@ -208,7 +208,7 @@ final class ExternalFolderMountTests: XCTestCase {
 
     /// 同上，两个文件夹同名：列表里是「资料」（等重新授权）和「资料 2」。并掉以后剩下的那个顶上来改叫「资料」。
     func testMergingSameNamedFoldersLetsTheSurvivorTakeTheName() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let lost = try makeFolder(in: env, "外面/一/资料", files: ["旧.md"])
         let kept = try makeFolder(in: env, "外面/二/资料", files: ["稿.md"])
         var store: WorkspaceStore? = makeStore(env)
@@ -237,7 +237,7 @@ final class ExternalFolderMountTests: XCTestCase {
     /// 书签做出来了，但马上解析不回来：这次运行直接用用户选的那个地址，函数开头那一次访问留给挂载表占着。
     /// 下次启动它等重新授权。
     func testBookmarkThatDoesNotResolveFallsBackToThePickedFolderForThisRun() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let folder = try makeFolder(in: env, "外面/资料", files: ["稿.md"])
         env.ledger.failBookmarkResolution(for: folder)
         var store: WorkspaceStore? = makeStore(env)
@@ -269,7 +269,7 @@ final class ExternalFolderMountTests: XCTestCase {
     /// 开头那一次访问随挂载返回结束，不多占。做不出书签、又读不了的，照旧报读不了。
     /// （原来这次运行里照样挂上、能用，存不下书签，下一次重新解析或者下次启动就悄悄没有了。）
     func testFolderWithoutABookmarkIsNotMounted() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let folder = try makeFolder(in: env, "外面/资料", files: ["稿.md"])
         env.ledger.failBookmarkCreation(for: folder)
         var store: WorkspaceStore? = makeStore(env)
@@ -319,7 +319,7 @@ final class ExternalFolderMountTests: XCTestCase {
     /// 存下来的还是原来那份书签（下次启动照常解析），占着的仍是一次。
     /// （原来同样还是这一个工作区；这一条的差别只在报不报错。）
     func testMountingAMountedFolderAgainWithoutABookmarkChangesNothing() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let kept = try makeFolder(in: env, "外面/笔记", files: ["稿.md"])
         var store: WorkspaceStore? = makeStore(env)
         let keptRecord = try await XCTUnwrap(store).mountExternalFolder(url: kept)
@@ -355,7 +355,7 @@ final class ExternalFolderMountTests: XCTestCase {
     /// 存下来的书签不动，选的文件夹不占安全作用域；下次启动还是这样。之后做得出书签了，照常重新授权。
     /// （原来这次运行里那一行指着选的地址、能用，或者并进已经挂着的那一个；下次启动又等重新授权。）
     func testReauthorizingWithoutABookmarkKeepsTheRowWaiting() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let kept = try makeFolder(in: env, "外面/笔记", files: ["稿.md"])
         let lost = try makeFolder(in: env, "外面/资料", files: ["旧.md"])
         let other = try makeFolder(in: env, "外面/别处", files: ["新.md"])
@@ -409,7 +409,7 @@ final class ExternalFolderMountTests: XCTestCase {
     /// `WindowModel.mountFolder`）做不出书签：弹「无法打开文件夹」，说明是斟酌记不住这个位置（用词待作者定）；
     /// 文件面板不展开、不滚过去，等重新授权的那一行照旧等着。（原来照样挂上、不提示。）
     func testWindowSaysTheFolderLocationCannotBeRemembered() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let lost = try makeFolder(in: env, "外面/笔记", files: ["旧.md"])
         let folder = try makeFolder(in: env, "外面/资料", files: ["稿.md"])
         let other = try makeFolder(in: env, "外面/别处", files: ["新.md"])
@@ -454,7 +454,7 @@ final class ExternalFolderMountTests: XCTestCase {
     // MARK: - 卸载
 
     func testUnmountEndsAccessAndForgetsTheFolder() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let first = try makeFolder(in: env, "外面/资料", files: ["稿.md"])
         let second = try makeFolder(in: env, "外面/笔记", files: ["稿.md"])
         var store: WorkspaceStore? = makeStore(env)
@@ -505,7 +505,7 @@ final class ExternalFolderMountTests: XCTestCase {
     /// 移除一个文件夹，列表、文件索引、名字当场一起换好，不等扫描：索引里没有它了，顺移了名字的同名文件夹叫新名字，
     /// 里面的文件还是自己的。
     func testUnmountedFolderLeavesTheListAndTheIndexTogether() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let first = try makeFolder(in: env, "一/资料", files: ["稿.md", "一的.md"])
         let second = try makeFolder(in: env, "二/资料", files: ["稿.md", "二的.md"])
         let store = makeStore(env)
@@ -538,7 +538,7 @@ final class ExternalFolderMountTests: XCTestCase {
 
     /// 开始访问返回 false 的地址（不带安全作用域、但 App 读得了的目录）：照样挂得上，不占、也不去结束。
     func testFolderThatGetsNoSecurityScopeStillMountsAndIsNeverEnded() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let folder = try makeFolder(in: env, "外面/资料", files: ["稿.md"])
         let unresolvable = try makeFolder(in: env, "外面/笔记", files: ["稿.md"])
         env.ledger.denyAccess(to: folder)
@@ -565,7 +565,7 @@ final class ExternalFolderMountTests: XCTestCase {
 
     /// 解析时系统说书签过期了：能访问就重做一份存起来；访问不了就留着旧的。
     func testStaleBookmarkIsRenewedWhenItResolves() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let folder = try makeFolder(in: env, "外面/资料", files: ["稿.md"])
         let denied = try makeFolder(in: env, "外面/笔记", files: ["稿.md"])
         env.ledger.denyAccess(to: denied)
@@ -594,7 +594,7 @@ final class ExternalFolderMountTests: XCTestCase {
 
     /// App 自己文稿目录里的文件夹不挂成外部文件夹：回到它所在的本地工作区，开头那一次访问结束，不存书签。
     func testFolderInsideTheAppDocumentsIsNotMounted() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let inner = env.documents.appending(path: "项目/深层", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
         var store: WorkspaceStore? = makeStore(env)
@@ -617,7 +617,7 @@ final class ExternalFolderMountTests: XCTestCase {
     /// 这中间被并掉的那一行还在列表里，仍然是等重新授权的样子（没有地址、不占安全作用域），不是一行带着失效权限的文件夹。
     /// 改之前列表在挂载表改完的同一步里就换了，这一条不过。
     func testWorkspaceBeingMergedAwayStaysAsANeedsReauthRowUntilTheScanLands() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let lost = try makeFolder(in: env, "外面/资料", files: ["旧.md"])
         let kept = try makeFolder(in: env, "外面/笔记", files: ["稿.md"])
         var store: WorkspaceStore? = makeStore(env)
@@ -652,7 +652,7 @@ final class ExternalFolderMountTests: XCTestCase {
     /// 同一个目录再挂一次还是这一行；另一个本来就叫「我的iPhone」的文件夹照列表的去重规则叫「我的iPhone 2」。退出 App 再打开，名字不变。
     func testMountingTheWholeOnMyDeviceIsNamedAfterTheDevice() async throws {
         for device in ["iPhone", "iPad"] {
-            let env = try makeEnvironment()
+            let env = try makeFolderEnvironment()
             let root = try makeFolder(in: env, "AppGroup/File Provider Storage", files: ["稿.md"])
             let namesake = try makeFolder(in: env, "外面/我的\(device)", files: ["别的.md"])
             var store: WorkspaceStore? = makeStore(env, localDevicePrefix: device)
@@ -690,7 +690,7 @@ final class ExternalFolderMountTests: XCTestCase {
     /// 重新扫描、书签失效等重新授权，都还叫「本地文件」，ID 和里面的文稿不变。名字存在挂载表里，是逻辑路径 `Device:本地文件/…`
     /// 的第一段，标签页、收藏、最近打开都记着它，取法改了不跟着改名。（钉的是原来就有的行为，旧实现上也通过。）
     func testRowSavedAsLocalFilesKeepsItsName() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let root = try makeFolder(in: env, "AppGroup/File Provider Storage", files: ["稿.md"])
         let other = try makeFolder(in: env, "外面/资料", files: ["别的.md"])
         var store: WorkspaceStore? = makeStore(env)
@@ -730,7 +730,7 @@ final class ExternalFolderMountTests: XCTestCase {
     /// 再选一次一样报给上层（标签页、收藏跟着改，见下一条）；移除以后重新打开，是一个新的工作区，叫「我的iPhone」。
     /// 旧实现上三条路都还叫「本地文件」。
     func testPickingTheWholeOnMyDeviceAgainTakesTheNewName() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let root = try makeFolder(in: env, "AppGroup/File Provider Storage", files: ["稿.md"])
         var store: WorkspaceStore? = makeStore(env)
         let mounted = try await XCTUnwrap(store).mountExternalFolder(url: root)
@@ -779,7 +779,7 @@ final class ExternalFolderMountTests: XCTestCase {
     /// 上一条的重复挂从窗口走（「打开文件夹…」都走 `WindowModel.mountFolder`）：开着的标签页、收藏跟着从「本地文件」
     /// 改到「我的iPhone」上，不弹提示。
     func testWindowCarriesTabsAndFavoritesWhenTheOldRowTakesTheNewName() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let root = try makeFolder(in: env, "AppGroup/File Provider Storage", files: ["稿.md"])
         var store: WorkspaceStore? = makeStore(env)
         let mounted = try await XCTUnwrap(store).mountExternalFolder(url: root)
@@ -808,7 +808,7 @@ final class ExternalFolderMountTests: XCTestCase {
     /// 「笔记」里正开着一篇没存的文稿。挂别的、重复挂别的、替别的重新授权、卸掉别的，它的访问都没有断过，也没有重新开始；
     /// 它的书签中途失效也不碰它。文稿照常存得进去。
     func testChangingOneFolderLeavesTheOthersAccessAlone() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let note = try makeFolder(in: env, "外面/笔记", files: ["稿.md"])
         let first = try makeFolder(in: env, "外面/资料", files: ["别的.md"])
         let second = try makeFolder(in: env, "外面/别处", files: ["别的.md"])
@@ -856,7 +856,7 @@ final class ExternalFolderMountTests: XCTestCase {
 
     /// 已经挂着的文件夹在外面改了名，记着的还是旧地址。再选它一次：认得出是同一个，ID 不变、名字跟上，不挂第二份。
     func testFolderRenamedOutsideIsRecognisedWhenPickedAgain() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let folder = try makeFolder(in: env, "外面/资料", files: ["稿.md"])
         var store: WorkspaceStore? = makeStore(env)
         let mounted = try await XCTUnwrap(store).mountExternalFolder(url: folder)
@@ -881,7 +881,7 @@ final class ExternalFolderMountTests: XCTestCase {
 
     /// 启动时没解析出来、等重新授权的那一行（外接盘没插好），后来又找得到了：用「打开文件夹…」选它，接回原来那一行。
     func testWaitingFolderThatIsBackIsReusedWhenPickedAgain() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let folder = try makeFolder(in: env, "外面/资料", files: ["稿.md"])
         var store: WorkspaceStore? = makeStore(env)
         let mounted = try await XCTUnwrap(store).mountExternalFolder(url: folder)
@@ -905,7 +905,7 @@ final class ExternalFolderMountTests: XCTestCase {
         let firstSeed = variables["MDMDE_MOUNT_SEED"].flatMap(UInt64.init) ?? 1
         let count = variables["MDMDE_MOUNT_SEQUENCES"].flatMap(UInt64.init) ?? 1000
         for seed in firstSeed..<(firstSeed + count) {
-            let env = try makeEnvironment()
+            let env = try makeFolderEnvironment()
             let run = try MountRun(seed: seed, root: env.root, defaults: env.defaults, ledger: env.ledger)
             let problem = try await run.play(steps: 14)
             try? FileManager.default.removeItem(at: env.root)
@@ -917,29 +917,8 @@ final class ExternalFolderMountTests: XCTestCase {
 
     // MARK: - 辅助
 
-    private struct Environment {
-        let root: URL
-        let documents: URL
-        let defaults: UserDefaults
-        let ledger: FolderAccessLedger
-    }
-
-    /// 每次用全新的文稿目录、偏好和账本，测试不碰模拟器里用户的文稿。
-    private func makeEnvironment() throws -> Environment {
-        let suite = "mdmde.externalMounts.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
-        let documents = root.appending(path: "Documents", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
-        return Environment(root: root, documents: documents, defaults: defaults, ledger: FolderAccessLedger())
-    }
-
     /// 本机默认当 iPhone（不随跑测试的模拟器是 iPhone 还是 iPad 变）。
-    private func makeStore(_ env: Environment, localDevicePrefix: String = "iPhone") -> WorkspaceStore {
+    private func makeStore(_ env: FolderEnvironment, localDevicePrefix: String = "iPhone") -> WorkspaceStore {
         WorkspaceStore(
             defaults: env.defaults,
             documentsDirectoryURL: env.documents,
@@ -951,20 +930,17 @@ final class ExternalFolderMountTests: XCTestCase {
 
     /// 退出 App 再打开：原来的存储对象释放（占着的安全作用域都要放掉），用同一份偏好和同一个账本再建一个。
     private func relaunch(
-        _ store: inout WorkspaceStore?, _ env: Environment, file: StaticString = #filePath, line: UInt = #line
+        _ store: inout WorkspaceStore?, _ env: FolderEnvironment, file: StaticString = #filePath, line: UInt = #line
     ) async throws {
         store = nil
-        for _ in 0..<200 where !env.ledger.activeFolders.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertEqual(env.ledger.activeFolders, [:], "存储对象释放以后不该还占着安全作用域", file: file, line: line)
+        try await waitUntil("存储对象释放以后放开安全作用域", file: file, line: line) { env.ledger.activeFolders.isEmpty }
         store = makeStore(env)
         // 外部文件夹先照上次的名字列着，在后台打开、扫描
         await store?.rescanAllWorkspacesAsync()
     }
 
     /// 文稿目录以外的一个文件夹，当作「文件」App 里别处的文件夹。
-    private func makeFolder(in env: Environment, _ path: String, files: [String]) throws -> URL {
+    private func makeFolder(in env: FolderEnvironment, _ path: String, files: [String]) throws -> URL {
         let folder = env.root.appending(path: path, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for name in files {
@@ -978,19 +954,19 @@ final class ExternalFolderMountTests: XCTestCase {
     }
 
     /// 挂载表存进偏好的书签（原样的数据，比较前后变没变）。键和存法见 ExternalFolderMounts.swift。
-    private func savedBookmarks(_ env: Environment) -> Data? {
+    private func savedBookmarks(_ env: FolderEnvironment) -> Data? {
         env.defaults.data(forKey: "mdmde_mountedFolderBookmarks_v1")
     }
 
     /// 存进偏好的书签各是哪个工作区的，按存的先后。
-    private func savedBookmarkIDs(_ env: Environment) throws -> [UUID] {
+    private func savedBookmarkIDs(_ env: FolderEnvironment) throws -> [UUID] {
         guard let data = savedBookmarks(env) else { return [] }
         let entries = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
         return try entries.map { try XCTUnwrap(($0["id"] as? String).flatMap(UUID.init(uuidString:))) }
     }
 
     /// 存进偏好的各个文件夹的名字（去重之前的），按存的先后。
-    private func savedDisplayNames(_ env: Environment) throws -> [String] {
+    private func savedDisplayNames(_ env: FolderEnvironment) throws -> [String] {
         guard let data = savedBookmarks(env) else { return [] }
         let entries = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
         return try entries.map { try XCTUnwrap($0["displayName"] as? String) }
@@ -998,29 +974,13 @@ final class ExternalFolderMountTests: XCTestCase {
 
     /// 把存进偏好的这个文件夹的名字改掉，当作旧版存下来的（旧版挂整个「我的iPhone」存的是「本地文件」）。
     /// 存储对象手里还有一份，改完要接着退出 App 再打开才读得到。
-    private func setSavedDisplayName(_ env: Environment, of id: UUID, to name: String) throws {
+    private func setSavedDisplayName(_ env: FolderEnvironment, of id: UUID, to name: String) throws {
         let data = try XCTUnwrap(savedBookmarks(env))
         var entries = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
         let idx = try XCTUnwrap(entries.firstIndex { ($0["id"] as? String).flatMap(UUID.init(uuidString:)) == id })
         entries[idx]["displayName"] = name
         let encoded = try JSONSerialization.data(withJSONObject: entries)
         env.defaults.set(encoded, forKey: "mdmde_mountedFolderBookmarks_v1")
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 5,
-        file: StaticString = #filePath,
-        line: UInt = #line,
-        _ condition: () -> Bool
-    ) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() > deadline {
-                XCTFail("等待超时", file: file, line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 
     private func deviceName(_ folderName: String) -> String {

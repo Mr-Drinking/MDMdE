@@ -43,8 +43,7 @@ final class FavoriteKeepingTests: XCTestCase {
 
     /// 本机文稿目录里放好 `local`，iCloud 容器的 `Documents/` 里放好 `cloud`（相对路径和内容）。
     private func makeEnv(local: [String: String] = [:], cloud: [String: String] = [:]) throws -> Env {
-        let suite = "mdmde.favorites.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let (root, defaults) = makeIsolatedStorage()
         let localDocs = root.appending(path: "LocalDocuments", directoryHint: .isDirectory)
         let container = root.appending(path: "Container", directoryHint: .isDirectory)
         let containerDocs = container.appending(path: "Documents", directoryHint: .isDirectory)
@@ -52,11 +51,6 @@ final class FavoriteKeepingTests: XCTestCase {
         try FileManager.default.createDirectory(at: containerDocs, withIntermediateDirectories: true)
         for (path, text) in local { try write(text, to: path, in: localDocs) }
         for (path, text) in cloud { try write(text, to: path, in: containerDocs) }
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
         return (root, localDocs, container, containerDocs, defaults)
     }
 
@@ -107,22 +101,6 @@ final class FavoriteKeepingTests: XCTestCase {
         let shared = SharedAppStore(store: store, defaults: env.defaults, iCloudSync: iCloudSync, preferencesSync: prefSync)
         let window = WindowModel(shared: shared, isPrimaryWindow: false)
         return Device(store: store, iCloudSync: iCloudSync, prefSync: prefSync, shared: shared, window: window)
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 5,
-        file: StaticString = #filePath,
-        line: UInt = #line,
-        _ condition: () -> Bool
-    ) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() > deadline {
-                XCTFail("等待超时", file: file, line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 
     /// 点起始页上的这一条，返回轻提示（没有提示为 nil）。

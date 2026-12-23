@@ -24,12 +24,11 @@ final class R1AuditTests: XCTestCase {
             let url = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             docs = url
-            defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defaults = MemoryDefaults()
             accountA = try NSKeyedArchiver.archivedData(withRootObject: "A" as NSString, requiringSecureCoding: true)
             accountB = try NSKeyedArchiver.archivedData(withRootObject: "mock-token" as NSString, requiringSecureCoding: true)
             test.addTeardownBlock {
                 try? FileManager.default.removeItem(at: url)
-                UserDefaults.standard.removePersistentDomain(forName: suite)
             }
         }
         func launch(identity: Data? = nil, drive: Bool = false) -> SharedAppStore {

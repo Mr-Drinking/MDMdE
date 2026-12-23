@@ -263,7 +263,7 @@ final class UnfinishedFileOperationTests: XCTestCase {
             XCTAssertNil(window.pendingErrorAlert, name)
             env.store.setICloudFrozen(true)
             lock.signal()
-            for _ in 0..<250 where window.pendingErrorAlert == nil { try await Task.sleep(for: .milliseconds(20)) }
+            try await waitUntil(name) { window.pendingErrorAlert != nil }
             let alert = try XCTUnwrap(window.pendingErrorAlert, name)
             XCTAssertEqual(alert.message, FileImportIssue.iCloudUnavailable.localizedDescription, name)
             XCTAssertEqual(try entries(folder), ["云稿.md"], name)
@@ -287,10 +287,9 @@ final class UnfinishedFileOperationTests: XCTestCase {
         }
         try Data("新稿".utf8).write(to: documents.appending(path: "甲夹/稿.md"))
         try Data("旧稿".utf8).write(to: documents.appending(path: "乙夹/稿.md"))
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = MemoryDefaults()
         addTeardownBlock {
             try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
         }
         let store = WorkspaceStore(
             defaults: defaults, documentsDirectoryURL: documents, iCloudDocumentsDirectoryURL: cloud,

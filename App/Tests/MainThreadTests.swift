@@ -185,19 +185,13 @@ final class MainThreadTests: XCTestCase {
     }
 
     private func makeEnvironment(cloud: Bool = false, texts: [String] = ["# 稿", "# 里面"]) throws -> Environment {
-        let suite = "mdmde.mainThread.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let (root, defaults) = makeIsolatedStorage()
         let documents = root.appending(path: "Documents", directoryHint: .isDirectory), cloudFolder = root.appending(path: "Cloud")
         let folder = documents.appending(path: "斟酌笔记/夹", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: cloudFolder, withIntermediateDirectories: true)
         try Data("\(texts[0])\n".utf8).write(to: documents.appending(path: "斟酌笔记/稿.md"))
         try Data("\(texts[1])\n".utf8).write(to: folder.appending(path: "里面.md"))
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
         let store = WorkspaceStore(
             defaults: defaults, documentsDirectoryURL: documents, iCloudDocumentsDirectoryURL: cloud ? cloudFolder : nil,
             trashItem: { try FileManager.default.removeItem(at: $0) }
@@ -206,7 +200,8 @@ final class MainThreadTests: XCTestCase {
         return Environment(root: root, cloud: cloudFolder, defaults: defaults, store: store, window: window)
     }
 
-    /// 在别的线程上占住写协调，占上了才返回；`signal`以后放开，最久五秒。
+    /// 在别的线程上占住写协调，占上了才返回；`signal`以后放开。
+    /// 最久五秒，不用 `holdLimit`：主线程真被它卡住的话，没有别人能放开它。
     private func hold(_ url: URL, _ inside: @escaping @Sendable (URL) -> Void = { _ in }) async -> DispatchSemaphore {
         let release = DispatchSemaphore(value: 0)
         await withCheckedContinuation { (ready: CheckedContinuation<Void, Never>) in
@@ -227,21 +222,8 @@ final class MainThreadTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(30))
         watch.reset()
         body()
-        if let isDone { try await waitUntil(isDone) } else { try await Task.sleep(for: .milliseconds(500)) }
+        if let isDone { try await waitUntil { isDone() } } else { try await Task.sleep(for: .milliseconds(500)) }
         return watch.finish()
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 8, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool
-    ) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() > deadline {
-                XCTFail("等待超时", file: file, line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
     }
 }
 

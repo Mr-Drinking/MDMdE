@@ -44,12 +44,12 @@ final class ExternalFolderRenameTests: XCTestCase {
 
     /// 改了名、斟酌还没重新扫描的时候从列表点开一篇，打不开。重选以后这一页自己按新地址打开，不用点「重试」。
     func testPageThatFailedToOpenOpensAfterPickingAgain() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let folder = try makeFolder(env, "外面/资料", ["稿.md": "# 稿\n"])
         let (_, window) = makeApp(env)
         try await pick(folder, in: window)
         let renamed = env.root.appending(path: "外面/资料新", directoryHint: .isDirectory)
-        try await moveCoordinated(folder, to: renamed)
+        try await coordinatedMove(folder, to: renamed)
         window.openFile("Device:资料/稿.md")
         let tab = window.selectedID
         let failed = try XCTUnwrap(window.documentSession(for: "Device:资料/稿.md", tabID: tab))
@@ -65,7 +65,7 @@ final class ExternalFolderRenameTests: XCTestCase {
 
     /// 切出去改名，回到斟酌，不用重选：这一行按书签接到新地址，名字不变，里面的文件都在；开着的页有横幅、给得出新位置。
     func testComingBackToTheAppIsEnough() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let folder = try makeFolder(env, "外面/资料", ["稿.md": "# 稿\n"])
         let (store, window) = makeApp(env)
         try await pick(folder, in: window)
@@ -73,7 +73,7 @@ final class ExternalFolderRenameTests: XCTestCase {
         let page = try await loaded("Device:资料/稿.md", in: window)
         page.applyExternalBatchReplacement("没存的字")
         let renamed = env.root.appending(path: "外面/资料新", directoryHint: .isDirectory)
-        try await moveCoordinated(folder, to: renamed)
+        try await coordinatedMove(folder, to: renamed)
         try await waitUntil { page.isPendingExternalMoveDetach }
         window.handleSceneDidBecomeActive()
         try await waitUntil { page.isDetached }
@@ -123,7 +123,7 @@ final class ExternalFolderRenameTests: XCTestCase {
     /// 补救框已经弹出来，选「另存副本」「放弃更改」的同时文件夹正在重选、换了名字：选的照样算数，标签页关得掉。
     func testAnsweringThePromptWhileTheNameChangesStillCounts() async throws {
         for keepsCopy in [true, false] {
-            let env = try makeEnvironment()
+            let env = try makeFolderEnvironment()
             let folder = try makeFolder(env, "外面/资料", ["稿.md": "# 稿\n"])
             let (store, window) = makeApp(env)
             try await pick(folder, in: window)
@@ -132,7 +132,7 @@ final class ExternalFolderRenameTests: XCTestCase {
             let tab = window.selectedID
             page.applyExternalBatchReplacement("没存的字")
             let renamed = env.root.appending(path: "外面/资料新", directoryHint: .isDirectory)
-            try await moveCoordinated(folder, to: renamed)
+            try await coordinatedMove(folder, to: renamed)
             try await waitUntil { page.isPendingExternalMoveDetach }
             window.closeTab(tab)
             try await waitUntil { window.pendingUnsavedClose != nil }
@@ -159,7 +159,7 @@ final class ExternalFolderRenameTests: XCTestCase {
 
     /// 选好以后退出再打开 App：标签页还在，还是原来那一篇；没存的字还找得回来。
     func testRelaunchKeepsTheTabsAndTheUnsavedText() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         do {
             let o = try await renameAndPick(in: env)
             o.window.handleSceneDidEnterBackground()
@@ -178,7 +178,7 @@ final class ExternalFolderRenameTests: XCTestCase {
     /// 收藏跟着它走，不跟到占了旧地址的那个；另一个挂着的也还是自己那一行。
     func testRenamedFolderIsRecognisedThoughAnotherTookItsPlace() async throws {
         for isMounted in [false, true] {
-            let env = try makeEnvironment()
+            let env = try makeFolderEnvironment()
             let one = try makeFolder(env, "外面/笔记", ["稿.md": "# 一\n"]), two = try makeFolder(env, "外面/资料", ["稿.md": "# 二\n"])
             let (store, window) = makeApp(env)
             for folder in isMounted ? [one, two] : [one] { try await pick(folder, in: window) }
@@ -204,7 +204,7 @@ final class ExternalFolderRenameTests: XCTestCase {
     /// 前一个「资料」改名重选，后一个顶上来叫「资料」。前一个的旧页后退再前进、退出重开，都不能变成后一个的同名文稿。
     func testOldPageNeverTurnsIntoTheOtherFoldersDocument() async throws {
         for relaunches in [false, true] {
-            let env = try makeEnvironment()
+            let env = try makeFolderEnvironment()
             let one = try makeFolder(env, "一/资料", ["稿.md": "# 一的稿\n"]), two = try makeFolder(env, "二/资料", ["稿.md": "# 二的稿\n"])
             let (store, window) = makeApp(env, isPrimary: true)
             for folder in [one, two] { try await pick(folder, in: window) }
@@ -238,7 +238,7 @@ final class ExternalFolderRenameTests: XCTestCase {
 
     /// 前一个的旧页有没存的字，也不挡住后一个里同名文稿的改名，不挡住移除后一个。
     func testOldPageDoesNotBlockTheFolderThatTookItsName() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let one = try makeFolder(env, "一/资料", ["稿.md": "# 一的稿\n"]), two = try makeFolder(env, "二/资料", ["稿.md": "# 二的稿\n"])
         let (store, window) = makeApp(env)
         for folder in [one, two] { try await pick(folder, in: window) }
@@ -262,7 +262,7 @@ final class ExternalFolderRenameTests: XCTestCase {
 
     /// 改名连着顶名字：「资料」改叫「资料新」，「资料 2」顶上来叫「资料」，收藏各跟各的。
     func testRenamedPickMovesBothFoldersFavorites() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let one = try makeFolder(env, "一/资料", ["稿.md": "# 一\n"]), two = try makeFolder(env, "二/资料", ["稿.md": "# 二\n"])
         let (store, window) = makeApp(env)
         for folder in [one, two] { try await pick(folder, in: window) }
@@ -284,7 +284,7 @@ final class ExternalFolderRenameTests: XCTestCase {
     /// 前一个「资料」整个挪了地方又重选，名字没变，里面开着的页成了旧页。移除它，后一个顶上来叫「资料」：
     /// 旧页跟着文件夹一起走，后退再前进、退出重开都不会变成后一个的同名文稿。
     func testOldPageGoesAwayWithItsFolder() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let one = try makeFolder(env, "一/资料", ["稿.md": "# 一\n"]), two = try makeFolder(env, "二/资料", ["稿.md": "# 二\n"])
         let (store, window) = makeApp(env, isPrimary: true)
         for folder in [one, two] { try await pick(folder, in: window) }
@@ -292,7 +292,7 @@ final class ExternalFolderRenameTests: XCTestCase {
         let page = try await loaded("Device:资料/稿.md", in: window)
         try FileManager.default.createDirectory(at: env.root.appending(path: "三"), withIntermediateDirectories: true)
         let moved = env.root.appending(path: "三/资料", directoryHint: .isDirectory)
-        try await moveCoordinated(one, to: moved)
+        try await coordinatedMove(one, to: moved)
         await window.shared.rescanAndCheckExternalModifications()
         try await waitUntil { page.isPendingExternalMoveDetach }
         try await pick(moved, in: window)
@@ -311,7 +311,7 @@ final class ExternalFolderRenameTests: XCTestCase {
 
     /// 外接盘上挂着三个文件夹，启动时盘没插，都等重新授权。插上以后只替一个重新选，三个一起回来。
     func testFoldersOnADiskPluggedInLateComeBackTogether() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let folders = try ["一", "二", "三"].map { try makeFolder(env, "外接盘/\($0)", ["稿.md": "# \($0)\n"]) }
         var ids: [UUID] = []
         do {
@@ -334,7 +334,7 @@ final class ExternalFolderRenameTests: XCTestCase {
 
     /// 等重新授权的一行，文件夹找得到却读不了，又正被别的程序占着。回前台时再找它，它照旧等重新授权，不挡着别处；放开以后接回来。
     func testComingBackDoesNotWaitForAFolderThatDoesNotAnswer() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let folder = try makeFolder(env, "外面/资料", ["稿.md": ""])
         _ = try await makeStore(env).mountExternalFolder(url: folder)
         try await waitUntil { env.ledger.activeFolders.isEmpty }
@@ -360,13 +360,13 @@ final class ExternalFolderRenameTests: XCTestCase {
     /// （新建一篇、打开别的文件夹），重新扫描时这一行按书签接回来，名字不变；里面开着的页有横幅、给得出新位置。
     func testRenamedFolderComesBackWithTheNextScan() async throws {
         for opensAnother in [true, false] {
-            let env = try makeEnvironment()
+            let env = try makeFolderEnvironment()
             let folder = try makeFolder(env, "外面/资料", ["净.md": "# 净\n"]), other = try makeFolder(env, "外面/别的", ["别.md": "# 别\n"])
             let (store, window) = makeApp(env)
             try await pick(folder, in: window)
             window.openFile("Device:资料/净.md")
             let page = try await loaded("Device:资料/净.md", in: window)
-            try await moveCoordinated(folder, to: env.root.appending(path: "外面/资料新"))
+            try await coordinatedMove(folder, to: env.root.appending(path: "外面/资料新"))
             try await waitUntil { page.isPendingExternalMoveDetach }
             if opensAnother { try await pick(other, in: window) } else { _ = try await store.createDocument(at: .appDocumentsRoot) }
             try await waitUntil { store.url(for: "Device:资料/净.md").map { self.resolved($0).contains("资料新") } == true }
@@ -381,7 +381,7 @@ final class ExternalFolderRenameTests: XCTestCase {
     /// 「资料」改名「资料旧」，原址上又有了新的「资料」；把「资料旧」再打开一次（另挂一行）。后来新的「资料」删掉了。
     /// 重开 App：「资料旧」这一行还在，最近打开、收藏还认得。
     func testReaddedFolderIsStillListedAfterTheNewcomerIsGone() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let folder = try makeFolder(env, "外面/资料", ["稿.md": "# 稿\n"])
         let renamed = env.root.appending(path: "外面/资料旧", directoryHint: .isDirectory)
         let addedID: UUID
@@ -412,7 +412,7 @@ final class ExternalFolderRenameTests: XCTestCase {
     /// 外接盘断开了一会儿，这期间打开过别的文件夹，后来原样接回来：不用重新选，断开时打的字照常存进去。
     func testDiskThatComesBackAsItWasNeedsNoPicking() async throws {
         for opensAnother in [false, true] {
-            let env = try makeEnvironment()
+            let env = try makeFolderEnvironment()
             let folder = try makeFolder(env, "外接盘/资料", ["稿.md": "# 稿\n"]), other = try makeFolder(env, "外面/别处", ["别.md": ""])
             let (store, window) = makeApp(env)
             try await pick(folder, in: window)
@@ -442,7 +442,7 @@ final class ExternalFolderRenameTests: XCTestCase {
     /// 两行指到了同一处，列表里只留一行：没列出来的那一行，收藏跟到列出来的那一行，不能留着旧名字等别人来占。
     func testFavoritesFollowTheRowThatStaysWhenTwoPointToTheSameFolder() async throws {
         // 「资料」改名「资料旧」、原址来了新的，把「资料旧」也挂上；后来新的删了，「资料旧」又改回「资料」
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let home = try makeFolder(env, "一/资料", ["稿.md": "# 一\n"])
         let away = env.root.appending(path: "一/资料旧", directoryHint: .isDirectory)
         let (store, window) = makeApp(env)
@@ -456,7 +456,8 @@ final class ExternalFolderRenameTests: XCTestCase {
         try FileManager.default.removeItem(at: home)
         try FileManager.default.moveItem(at: away, to: home)
         try await pick(makeFolder(env, "外面/别处", ["别.md": ""]), in: window)
-        XCTAssertEqual(names(store), ["Device:资料", "Device:别处"])
+        // 选好只等新挂的那一份，别的行在后台各扫各的
+        try await waitUntil { names(store) == ["Device:资料", "Device:别处"] }
         XCTAssertEqual(window.favorites, ["Device:资料/稿.md"])
         XCTAssertEqual(store.url(for: "Device:资料/稿.md").map(text), "# 一\n")
         try await pick(makeFolder(env, "二/资料旧", ["稿.md": "# 别人的\n"]), in: window)
@@ -465,14 +466,15 @@ final class ExternalFolderRenameTests: XCTestCase {
 
     /// 前一个「资料」在「文件」里挪进了斟酌自己的文件夹：收藏跟过去，不指到顶上来的后一个。
     func testFavoritesFollowAFolderMovedIntoTheApp() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let one = try makeFolder(env, "一/资料", ["稿.md": "# 一\n"]), two = try makeFolder(env, "二/资料", ["稿.md": "# 二\n"])
         let (store, window) = makeApp(env)
         for folder in [one, two] { try await pick(folder, in: window) }
         for path in ["Device:资料/稿.md", "Device:资料 2/稿.md"] { window.toggleFavorite(path) }
         try FileManager.default.moveItem(at: one, to: env.documents.appending(path: "资料"))
         try await pick(makeFolder(env, "外面/别处", ["别.md": ""]), in: window)
-        XCTAssertEqual(names(store), ["Device:资料", "Device:别处"])
+        // 选好只等新挂的那一份，别的行在后台各扫各的
+        try await waitUntil { names(store) == ["Device:资料", "Device:别处"] }
         XCTAssertEqual(Set(window.favorites), ["资料/稿.md", "Device:资料/稿.md"])
         XCTAssertEqual(store.url(for: "资料/稿.md").map(text), "# 一\n")
         XCTAssertEqual(store.url(for: "Device:资料/稿.md").map(text), "# 二\n")
@@ -481,7 +483,7 @@ final class ExternalFolderRenameTests: XCTestCase {
     /// 文件夹在别处删了（或外接盘拔了），里面开过的文稿没有没存的字：从列表移除得掉。有没存的字的照样挡下。
     func testDeadFolderCanBeRemovedUnlessSomethingIsUnsaved() async throws {
         for hasUnsavedText in [false, true] {
-            let env = try makeEnvironment()
+            let env = try makeFolderEnvironment()
             let folder = try makeFolder(env, "外面/资料", ["净.md": "# 净\n"])
             let (store, window) = makeApp(env)
             try await pick(folder, in: window)
@@ -503,7 +505,7 @@ final class ExternalFolderRenameTests: XCTestCase {
     /// 改名只套一遍，「资料 2」的收藏、开着的页跟到「资料」，不跟到「资料新」。
     func testOverlappingMountsRenameReferencesOnlyOnce() async throws {
         for (reauthorizes, opensOtherFirst) in [(false, false), (false, true), (true, false), (true, true)] {
-            let env = try makeEnvironment()
+            let env = try makeFolderEnvironment()
             let one = try makeFolder(env, "一/资料", ["稿.md": "# 一\n"]), two = try makeFolder(env, "二/资料", ["稿.md": "# 二\n"])
             let extra = try makeFolder(env, "外面/别处", ["稿.md": "# 别\n"])
             var ids: [UUID] = []
@@ -542,7 +544,7 @@ final class ExternalFolderRenameTests: XCTestCase {
     /// 移除「资料」和打开别的文件夹等的是同一轮扫描。谁先来取，都一次拿全：先去掉「资料」，再把「资料 2」改叫「资料」；
     /// 后来的拿不到第二份。分两次报的话，刚改到「资料」名下的收藏会被随后的删除一起清掉。
     func testNameChangesAreHandedOutOnceAndTogether() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let folders = try ["一", "二", "三"].map { try makeFolder(env, "\($0)/资料", ["稿.md": "# \($0)\n"]) }
         let extra = try makeFolder(env, "外面/别处", ["稿.md": "# 别\n"])
         let store = makeStore(env)
@@ -559,7 +561,7 @@ final class ExternalFolderRenameTests: XCTestCase {
     /// 上一条在窗口里走一遍：正在打开的是个大文件夹，扫描要一会儿，这时移除「资料」。
     func testRemovingWhileABigFolderIsOpeningKeepsTheOthersReferences() async throws {
         for _ in 0..<3 {
-            let env = try makeEnvironment()
+            let env = try makeFolderEnvironment()
             let one = try makeFolder(env, "一/资料", ["稿.md": "# 一\n"]), two = try makeFolder(env, "二/资料", ["稿.md": "# 二\n"])
             let big = try makeFolder(env, "外面/别处", Dictionary(uniqueKeysWithValues: (0..<1500).map { ("稿\($0).md", "") }))
             let (store, window) = makeApp(env)
@@ -583,7 +585,7 @@ final class ExternalFolderRenameTests: XCTestCase {
 
     /// 打开别的文件夹，列表和索引刚换上，这时移除「资料」。「资料 2」里开着的稿原件好好的，不能断开，没存的字照常存进去。
     func testRemovingRightAfterAScanKeepsTheOthersPagesConnected() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let one = try makeFolder(env, "一/资料", ["稿.md": "# 一\n"]), two = try makeFolder(env, "二/资料", ["稿.md": "# 二\n"])
         let extra = try makeFolder(env, "外面/别处", ["别.md": ""])
         let (store, window) = makeApp(env)
@@ -612,7 +614,7 @@ final class ExternalFolderRenameTests: XCTestCase {
 
     /// 移除「资料」，大文件夹还在重新扫描。列表里「资料」已经是原来的「资料 2」：这时点开的就是它的稿，不是刚移除的那个的。
     func testOpeningFromTheListWhileTheDiskIsStillBeingScanned() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let big = try makeFolder(env, "外面/大", Dictionary(uniqueKeysWithValues: (0..<2000).map { ("稿\($0).md", "") }))
         let one = try makeFolder(env, "一/资料", ["稿.md": "# 一\n"]), two = try makeFolder(env, "二/资料", ["稿.md": "# 二\n"])
         let (store, window) = makeApp(env)
@@ -629,7 +631,7 @@ final class ExternalFolderRenameTests: XCTestCase {
 
     /// 三个同名文件夹，移除「资料 2」（里面有篇稿正等着存，关得慢），紧接着移除「资料」，名字顺移。留下的是第三个，不能移除错。
     func testRemovingTwoSameNamedFoldersRemovesTheRightOnes() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let folders = try ["一", "二", "三"].map { try makeFolder(env, "\($0)/资料", ["稿.md": "# \($0)\n"]) }
         let (store, window) = makeApp(env)
         for folder in folders { try await pick(folder, in: window) }
@@ -644,7 +646,7 @@ final class ExternalFolderRenameTests: XCTestCase {
             Thread.detachNewThread {
                 NSFileCoordinator().coordinate(readingItemAt: folders[1].appending(path: "稿.md"), options: .withoutChanges, error: nil) { _ in
                     ready.resume()
-                    _ = release.wait(timeout: .now() + 5)
+                    _ = release.wait(timeout: .now() + holdLimit)
                 }
             }
         }
@@ -662,7 +664,7 @@ final class ExternalFolderRenameTests: XCTestCase {
 
     /// 同一个文件夹同时打开两次：只挂一行，两次都成功。
     func testOpeningTheSameFolderTwiceAtOnceMountsItOnce() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let folder = try makeFolder(env, "外面/资料", ["稿.md": "# 稿\n"])
         let store = makeStore(env)
         async let first = store.mountExternalFolder(url: folder)
@@ -676,7 +678,7 @@ final class ExternalFolderRenameTests: XCTestCase {
 
     /// 重复打开一个文件夹、还在扫描的时候把它移除：移除算数，打开报错，访问不占着；再选一次能挂上。
     func testRemovingAFolderWhileItIsBeingReopened() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let folder = try makeFolder(env, "外面/资料", ["稿.md": "# 稿\n"])
         let store = makeStore(env)
         let record = try await store.mountExternalFolder(url: folder)
@@ -697,7 +699,7 @@ final class ExternalFolderRenameTests: XCTestCase {
 
     /// 挂上以后才 `git init` 的外部文件夹，重新扫描时图标跟上，和文稿目录里的一样。
     func testGitMarkFollowsTheDiskAfterRescan() async throws {
-        let env = try makeEnvironment()
+        let env = try makeFolderEnvironment()
         let outside = try makeFolder(env, "外面/资料", ["稿.md": ""]), inside = try makeFolder(env, "Documents/项目", ["稿.md": ""])
         let store = makeStore(env)
         _ = try await store.mountExternalFolder(url: outside)
@@ -712,13 +714,6 @@ final class ExternalFolderRenameTests: XCTestCase {
 
     // MARK: - 辅助
 
-    private struct Environment {
-        let root: URL
-        let documents: URL
-        let defaults: UserDefaults
-        let ledger: FolderAccessLedger
-    }
-
     private struct Opened {
         let store: WorkspaceStore
         let window: WindowModel
@@ -732,9 +727,9 @@ final class ExternalFolderRenameTests: XCTestCase {
 
     /// `isNoticed`：重选以前会话收没收到移动通知。经协调的改名当场就到，不经协调的系统过一阵才通知，等不等得到说不准。
     private func renameAndPick(
-        in given: Environment? = nil, isNoticed: Bool = true, editsOne: Bool = true
+        in given: FolderEnvironment? = nil, isNoticed: Bool = true, editsOne: Bool = true
     ) async throws -> Opened {
-        let env = try given ?? makeEnvironment()
+        let env = try given ?? makeFolderEnvironment()
         let folder = try makeFolder(env, "外面/资料", ["稿.md": "# 稿\n", "净.md": "# 净\n", "没开过.md": "# 没开过\n"])
         let (store, window) = makeApp(env, isPrimary: true)
         try await pick(folder, in: window)
@@ -750,7 +745,7 @@ final class ExternalFolderRenameTests: XCTestCase {
         env.ledger.revokeBookmarks(for: folder)
         let renamed = env.root.appending(path: "外面/资料新", directoryHint: .isDirectory)
         if isNoticed {
-            try await moveCoordinated(folder, to: renamed)
+            try await coordinatedMove(folder, to: renamed)
         } else {
             try FileManager.default.moveItem(at: folder, to: renamed)
         }
@@ -767,66 +762,19 @@ final class ExternalFolderRenameTests: XCTestCase {
         )
     }
 
-    private func makeEnvironment() throws -> Environment {
-        let suite = "mdmde.externalRename.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
-        let documents = root.appending(path: "Documents", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
-        return Environment(root: root, documents: documents, defaults: defaults, ledger: FolderAccessLedger())
-    }
-
-    private func makeStore(_ env: Environment) -> WorkspaceStore {
+    private func makeStore(_ env: FolderEnvironment) -> WorkspaceStore {
         WorkspaceStore(
             defaults: env.defaults, documentsDirectoryURL: env.documents, localDevicePrefix: "iPhone",
             trashItem: { try FileManager.default.removeItem(at: $0) }, securityScope: env.ledger.system
         )
     }
 
-    private func makeApp(_ env: Environment, isPrimary: Bool = false) -> (WorkspaceStore, WindowModel) {
+    private func makeApp(_ env: FolderEnvironment, isPrimary: Bool = false) -> (WorkspaceStore, WindowModel) {
         let store = makeStore(env)
         let shared = SharedAppStore(
             store: store, defaults: env.defaults, backupDirectory: env.root.appending(path: "Backups", directoryHint: .isDirectory)
         )
         return (store, WindowModel(shared: shared, isPrimaryWindow: isPrimary))
-    }
-
-    @discardableResult
-    private func makeFolder(_ env: Environment, _ path: String, _ files: [String: String]) throws -> URL {
-        let folder = env.root.appending(path: path, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for (name, text) in files { try Data(text.utf8).write(to: folder.appending(path: name)) }
-        return folder
-    }
-
-    /// 走窗口的「打开文件夹…」，等它做完。
-    private func pick(_ url: URL, in window: WindowModel) async throws {
-        window.revealTarget = nil
-        window.pendingErrorAlert = nil
-        window.mountFolder(url: url, replacingWorkspaceID: nil)
-        try await waitUntil { window.revealTarget != nil || window.pendingErrorAlert != nil }
-        XCTAssertNil(window.pendingErrorAlert, window.pendingErrorAlert?.message ?? "")
-    }
-
-    /// 在别的 App 里经协调改名，呈现者收得到移动通知。
-    private func moveCoordinated(_ from: URL, to: URL) async throws {
-        try await Task.detached {
-            let coordinator = NSFileCoordinator()
-            var coordinationError: NSError?, moveError: Error?
-            coordinator.coordinate(
-                writingItemAt: from, options: .forMoving, writingItemAt: to, options: .forReplacing, error: &coordinationError
-            ) { source, target in
-                do {
-                    try FileManager.default.moveItem(at: source, to: target)
-                    coordinator.item(at: source, didMoveTo: target)
-                } catch { moveError = error }
-            }
-            if let error = coordinationError ?? moveError { throw error }
-        }.value
     }
 
     private func loaded(_ path: String, in window: WindowModel) async throws -> DocumentSession {
@@ -844,19 +792,6 @@ final class ExternalFolderRenameTests: XCTestCase {
     private func names(_ store: WorkspaceStore) -> [String] { store.workspaces.filter(\.isExternalBookmark).map(\.name) }
     private func text(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "<读不出>" }
     private func resolved(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path }
-
-    private func waitUntil(
-        timeout: TimeInterval = 5, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool
-    ) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() > deadline {
-                XCTFail("等待超时", file: file, line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-    }
 }
 
 private func == (

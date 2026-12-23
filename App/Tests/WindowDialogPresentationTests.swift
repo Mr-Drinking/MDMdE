@@ -627,7 +627,7 @@ final class WindowDialogPresentationTests: XCTestCase {
         try XCTUnwrap("中文内容，转码前只读。\n".data(using: Self.gb18030)).write(to: folder.appending(path: "旧编码.md"))
         try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 60, height: 60)).pngData { $0.fill(CGRect(x: 0, y: 0, width: 60, height: 60)) })
             .write(to: image)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = MemoryDefaults()
         app = SharedAppStore(
             store: WorkspaceStore(defaults: defaults, documentsDirectoryURL: root.appending(path: "Documents", directoryHint: .isDirectory)),
             defaults: defaults
@@ -648,7 +648,6 @@ final class WindowDialogPresentationTests: XCTestCase {
             window?.isHidden = true
             window?.rootViewController = nil
             if let root { try? FileManager.default.removeItem(at: root) }
-            UserDefaults.standard.removePersistentDomain(forName: suite)
         }
         try await waitUntil("常驻面板") { self.chain.count == 2 && self.isMainSettled }
     }
@@ -721,18 +720,6 @@ final class WindowDialogPresentationTests: XCTestCase {
             + "主窗口\(chain.map { "\(type(of: $0))".prefix(24) })\(window.isKeyWindow ? "" : "没拿回键盘")，"
             + "表单\(model.activeSheet.map { "\($0)" } ?? "没有")、等着的\(model.pendingActiveSheet.map { "\($0)" } ?? "没有")，"
             + "面板\(model.isPersistentSheetMounted ? "在" : "不在")，队列\(model.dialogs.all.count)个\(model.dialogs.isAtRest ? "" : "没收完")"
-    }
-
-    private func waitUntil(_ message: @autoclosure () -> String, line: UInt = #line, _ condition: () -> Bool) async throws {
-        // 选择器、快速查看头一次弹出来，模拟器上要好几秒
-        let deadline = Date().addingTimeInterval(12)
-        while !condition() {
-            guard Date() < deadline else {
-                XCTFail(message(), line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 
     private static let gb18030 = String.Encoding(

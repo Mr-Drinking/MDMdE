@@ -11,6 +11,12 @@ import XCTest
 
 @MainActor
 final class EditorInteractionTests: XCTestCase {
+    /// 等粘贴完成，再让一轮运行循环跑完：UIKit 粘贴收尾会把光标改回末尾。
+    private func waitForPaste(_ condition: () -> Bool) async throws {
+        try await waitUntil("粘贴完成", condition)
+        try await Task.sleep(for: .milliseconds(80))
+    }
+
     func testMarkedTextUsesQuoteColorOnlyWhileInsideQuote() throws {
         let editor = EditorViewController(preferences: EditorPreferences())
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
@@ -763,7 +769,7 @@ final class EditorInteractionTests: XCTestCase {
             UTType.utf8PlainText.identifier: "https://example.com/pic.png",
         ]], options: [:])
         tv.paste(nil)
-        try await waitUntil { tv.text.contains("![](assets/web.png)") }
+        try await waitForPaste { tv.text.contains("![](assets/web.png)") }
         XCTAssertEqual(tv.text, "甲![](assets/web.png)乙")
     }
 
@@ -817,7 +823,7 @@ final class EditorInteractionTests: XCTestCase {
         tv.becomeFirstResponder()
         UIPasteboard.general.setItems([[UTType.png.identifier: pngBytes]], options: [:])
         tv.paste(nil)
-        try await waitUntil { tv.text.contains("![](assets/img-1.heic)") }
+        try await waitForPaste { tv.text.contains("![](assets/img-1.heic)") }
         XCTAssertEqual(tv.text, "前文![](assets/img-1.heic)后文")
         XCTAssertEqual(tv.primarySelectedRange, NSRange(location: 4, length: 0), "粘贴单张图片后光标应停在 [] 内")
         XCTAssertEqual(savedExts, ["heic"])
@@ -838,7 +844,7 @@ final class EditorInteractionTests: XCTestCase {
             [UTType.jpeg.identifier: jpgBytes],
         ], options: [:])
         tv.paste(nil)
-        try await waitUntil { tv.text.contains("img-2.png") && tv.text.contains("img-3.png") }
+        try await waitForPaste { tv.text.contains("img-2.png") && tv.text.contains("img-3.png") }
         let twoImageParts = tv.text.components(separatedBy: "\n\n")
         XCTAssertEqual(twoImageParts.count, 2)
         XCTAssertEqual(Set(twoImageParts), ["![](assets/img-2.png)", "![](assets/img-3.png)"])
@@ -849,7 +855,7 @@ final class EditorInteractionTests: XCTestCase {
         tv.becomeFirstResponder()
         UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: "![](assets/plain.png)"]], options: [:])
         tv.paste(nil)
-        try await waitUntil { tv.text.contains("![](assets/plain.png)") }
+        try await waitForPaste { tv.text.contains("![](assets/plain.png)") }
         XCTAssertEqual(tv.text, "前缀：![](assets/plain.png)")
         XCTAssertEqual(
             tv.primarySelectedRange,
@@ -863,7 +869,7 @@ final class EditorInteractionTests: XCTestCase {
         tv.becomeFirstResponder()
         UIPasteboard.general.setItems([[UTType.jpeg.identifier: jpgBytes]], options: [:])
         tv.paste(nil)
-        try await waitUntil { tv.text.contains("![](assets/img-4.jpeg)") }
+        try await waitForPaste { tv.text.contains("![](assets/img-4.jpeg)") }
         let expectedBracketCaret = (tv.text as NSString).range(of: "![](").location + 2
         XCTAssertEqual(tv.primarySelectedRange, NSRange(location: expectedBracketCaret, length: 0))
 
@@ -873,7 +879,7 @@ final class EditorInteractionTests: XCTestCase {
         tv.becomeFirstResponder()
         UIPasteboard.general.setItems([[UTType.jpeg.identifier: jpgBytes]], options: [:])
         tv.paste(nil)
-        try await waitUntil { tv.text.contains("img-5.jpeg") }
+        try await waitForPaste { tv.text.contains("img-5.jpeg") }
         XCTAssertEqual(tv.text, "甲![](assets/img-5.jpeg)乙")
         XCTAssertEqual(tv.primarySelectedRange, NSRange(location: 3, length: 0))
 
@@ -885,7 +891,7 @@ final class EditorInteractionTests: XCTestCase {
             [UTType.jpeg.identifier: jpgBytes],
         ], options: [:])
         tv.paste(nil)
-        try await waitUntil { tv.text.contains(".pdf)") && tv.text.contains("![](assets/img-") }
+        try await waitForPaste { tv.text.contains(".pdf)") && tv.text.contains("![](assets/img-") }
         let mixedParts = tv.text.components(separatedBy: "\n\n")
         XCTAssertEqual(mixedParts.count, 2)
         XCTAssertTrue(mixedParts[0].hasPrefix("[doc-") && mixedParts[0].hasSuffix(".pdf)"), mixedParts[0])
@@ -998,19 +1004,6 @@ final class EditorInteractionTests: XCTestCase {
         try await waitUntil { !json.results.isEmpty }
         XCTAssertEqual(json.results, [.attributedString])
         XCTAssertEqual(savedData, payload)
-    }
-
-    private func waitUntil(timeout: TimeInterval = 3, condition: @escaping () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() >= deadline {
-                XCTFail("等待异步粘贴完成超时")
-                return
-            }
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        // 再让一轮运行循环跑完，确保 UIKit 粘贴收尾不会把光标改回末尾
-        try await Task.sleep(for: .milliseconds(80))
     }
 
     private func makeRasterImageData(type: UTType, withAlpha: Bool) throws -> Data {

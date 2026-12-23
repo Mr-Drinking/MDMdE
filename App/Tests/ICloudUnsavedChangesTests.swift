@@ -61,7 +61,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(text.utf8).write(to: url)
         }
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = MemoryDefaults()
         defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
         addTeardownBlock {
             try? FileManager.default.setAttributes(
@@ -69,7 +69,6 @@ final class ICloudUnsavedChangesTests: XCTestCase {
                 ofItemAtPath: localDocs.appending(path: WorkspaceStore.defaultWorkspaceName).path
             )
             try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
         }
 
         let box = ContainerBox(containerURL)
@@ -217,29 +216,6 @@ final class ICloudUnsavedChangesTests: XCTestCase {
     private func switchAppleAccount(on device: Device) {
         device.token.value = Data("account-\(UUID().uuidString)".utf8)
         device.iCloudSync.recheckIdentity()
-    }
-
-    /// 往这个窗口的编辑器里加一段字，不经过键盘：直接改文本存储（规则 15）。
-    private func appendTextWithoutKeyboard(_ text: String, to session: DocumentSession, in win: WindowModel) {
-        let editor = session.editorController(for: win.windowID, preferences: EditorPreferences())
-        let storage = editor.textView.textStorage
-        storage.replaceCharacters(in: NSRange(location: storage.length, length: 0), with: text)
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 5,
-        file: StaticString = #filePath,
-        line: UInt = #line,
-        _ condition: () -> Bool
-    ) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() > deadline {
-                XCTFail("等待超时", file: file, line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 
     // MARK: - iCloud 不可用整块冻结

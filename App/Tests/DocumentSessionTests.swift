@@ -458,14 +458,8 @@ final class DocumentSessionTests: XCTestCase {
     }
 
     func testRemoteDeletionKeepsSessionMountedAndPreventsWriteBack() async throws {
-        let suite = "mdmde.remoteDelete.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let (root, defaults) = makeIsolatedStorage()
         let docs = root.appending(path: "Documents", directoryHint: .isDirectory)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
         let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: docs)
         let shared = SharedAppStore(store: store, defaults: defaults)
         let win = WindowModel(shared: shared, isPrimaryWindow: false)
@@ -473,9 +467,7 @@ final class DocumentSessionTests: XCTestCase {
         let path = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "远端删除测试")
         let url = try XCTUnwrap(store.url(for: path))
         win.openFile(path)
-        let session = try XCTUnwrap(win.documentSession(for: path))
-        for _ in 0..<150 where !session.isLoaded { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertTrue(session.isLoaded)
+        let session = try await loadedSession(path, in: win)
 
         // 模拟本地已有未保存编辑后，远端/外部删除文件并触发重扫
         session.applyExternalBatchReplacement("远端删除前尚未落盘的文字\n")
@@ -545,16 +537,10 @@ final class DocumentSessionTests: XCTestCase {
     }
 
     func testExternalMoveOutOfWorkspaceMarksSessionDeletedRemotelyAndKeepsBanner() async throws {
-        let suite = "mdmde.moveOut.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let (root, defaults) = makeIsolatedStorage()
         let docs = root.appending(path: "Documents", directoryHint: .isDirectory)
         let outside = root.appending(path: "Outside", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
         let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: docs)
         let shared = SharedAppStore(store: store, defaults: defaults)
         let win = WindowModel(shared: shared, isPrimaryWindow: false)
@@ -562,8 +548,7 @@ final class DocumentSessionTests: XCTestCase {
         let path = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "外移测试")
         let url = try XCTUnwrap(store.url(for: path))
         win.openFile(path)
-        let session = try XCTUnwrap(win.documentSession(for: path))
-        for _ in 0..<150 where !session.isLoaded { try await Task.sleep(for: .milliseconds(20)) }
+        let session = try await loadedSession(path, in: win)
         session.applyExternalBatchReplacement("移出工作区前的未保存内容\n")
 
         let movedURL = outside.appending(path: "外移测试.md")
@@ -579,14 +564,8 @@ final class DocumentSessionTests: XCTestCase {
     }
 
     func testUnregisteringPrimaryWindowPromotesNextWindowToPersistTabs() throws {
-        let suite = "mdmde.primaryWindow.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let (root, defaults) = makeIsolatedStorage()
         let docs = root.appending(path: "Documents", directoryHint: .isDirectory)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
         let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: docs)
         let shared = SharedAppStore(store: store, defaults: defaults)
         let win1 = WindowModel(shared: shared)
@@ -786,8 +765,7 @@ final class DocumentSessionTests: XCTestCase {
         session?.applyExternalBatchReplacement("没存的字")
         let document = try XCTUnwrap(session?.document)
         session = nil
-        for _ in 0..<100 where released != nil { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertNil(released, "会话还没释放，这条用例什么也没测")
+        try await waitUntil("会话释放，不释放这条用例什么也没测") { released == nil }
         let saved = await document.saveOriginal(overwriting: SessionBackup.digest(original))
         XCTAssertNotEqual(saved, .saved)
         XCTAssertEqual(try Data(contentsOf: url), original)
@@ -894,14 +872,8 @@ final class DocumentSessionTests: XCTestCase {
     }
 
     func testCloseCleanConflictTabPromptsAndCleanLegacyEncodingCloses() async throws {
-        let suite = "mdmde.cleanConflict.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let (root, defaults) = makeIsolatedStorage()
         let docs = root.appending(path: "Documents", directoryHint: .isDirectory)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
         let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: docs)
         let shared = SharedAppStore(store: store, defaults: defaults)
         let win = WindowModel(shared: shared, isPrimaryWindow: false)
@@ -1366,16 +1338,10 @@ final class DocumentSessionTests: XCTestCase {
     private func makeWindowEnvironment(
         _ label: String
     ) throws -> (root: URL, outside: URL, store: WorkspaceStore, shared: SharedAppStore, win: WindowModel) {
-        let suite = "mdmde.\(label).\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let (root, defaults) = makeIsolatedStorage()
         let docs = root.appending(path: "Documents", directoryHint: .isDirectory)
         let outside = root.appending(path: "Outside", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
         let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: docs)
         let shared = SharedAppStore(store: store, defaults: defaults)
         let win = WindowModel(shared: shared, isPrimaryWindow: false)
@@ -1395,22 +1361,6 @@ final class DocumentSessionTests: XCTestCase {
         try FileManager.default.setAttributes(
             [.modificationDate: Date().addingTimeInterval(secondsAhead)], ofItemAtPath: url.path
         )
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 5,
-        file: StaticString = #filePath,
-        line: UInt = #line,
-        _ condition: () -> Bool
-    ) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() > deadline {
-                XCTFail("等待超时", file: file, line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 
     private func openSession(

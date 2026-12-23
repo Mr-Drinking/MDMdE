@@ -64,13 +64,7 @@ final class FileTreeHighlightTests: XCTestCase {
     // MARK: - 工具
 
     private func makeWindow() throws -> WindowModel {
-        let suite = "mdmde.fileTreeHighlight.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
+        let (root, defaults) = makeIsolatedStorage()
         let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: root.appending(path: "Documents", directoryHint: .isDirectory))
         return WindowModel(shared: SharedAppStore(store: store, defaults: defaults), isPrimaryWindow: false)
     }
@@ -101,21 +95,5 @@ final class FileTreeHighlightTests: XCTestCase {
             if let collection = collectionView(in: sub) { return collection }
         }
         return nil
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 5,
-        file: StaticString = #filePath,
-        line: UInt = #line,
-        _ condition: () -> Bool
-    ) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() > deadline {
-                XCTFail("等待超时", file: file, line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 }

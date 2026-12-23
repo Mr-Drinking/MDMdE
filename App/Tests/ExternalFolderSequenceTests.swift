@@ -52,7 +52,7 @@ private final class FolderRun {
         root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
         documents = root.appending(path: "Documents", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
-        defaults = UserDefaults(suiteName: suite)!
+        defaults = MemoryDefaults()
         for p in ["一", "二", "三"] { _ = try addFolder(at: address(p, "资料")) }
         _ = try addFolder(at: address("一", "笔记"))
         open()
@@ -61,7 +61,6 @@ private final class FolderRun {
     func cleanUp() {
         windows = []; shared = nil; store = nil
         try? FileManager.default.removeItem(at: root)
-        UserDefaults.standard.removePersistentDomain(forName: suite)
     }
 
     private func address(_ parent: String, _ name: String) -> URL {

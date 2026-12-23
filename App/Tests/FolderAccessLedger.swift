@@ -2,10 +2,10 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-import Foundation
+import XCTest
 @testable import MDMdE
 
-/// 记账的安全作用域和书签（`ExternalFolderMountTests`、`WorkspaceListTests` 共用），交给 `WorkspaceStore` 顶替系统调用。
+/// 记账的安全作用域和书签（几个外部文件夹的测试共用），交给 `WorkspaceStore` 顶替系统调用。
 /// 系统的开始、结束访问从外面数不出来，配没配上看不到（iOS 27.3 模拟器上实测：App 临时目录下的文件夹，
 /// 直接开始访问和经书签解析以后开始访问都返回 true，所以配对的代码走得到，只是没法核对）。这里：
 ///   · 开始访问一律成功（除非用 `denyAccess` 指定某个文件夹拿不到），每个地址记着开始了几次还没结束；
@@ -180,5 +180,42 @@ final class FolderAccessLedger: @unchecked Sendable {
         var path = url.resolvingSymlinksInPath().standardizedFileURL.path(percentEncoded: false)
         while path.count > 1, path.hasSuffix("/") { path.removeLast() }
         return path
+    }
+}
+
+/// 外部文件夹的用例共用的环境：全新的文稿目录、偏好和账本，测试不碰模拟器里用户的文稿。
+struct FolderEnvironment {
+    let root: URL
+    let documents: URL
+    let defaults: MemoryDefaults
+    let ledger = FolderAccessLedger()
+}
+
+extension XCTestCase {
+    @MainActor @nonobjc
+    func makeFolderEnvironment() throws -> FolderEnvironment {
+        let (root, defaults) = makeIsolatedStorage()
+        let documents = root.appending(path: "Documents", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        return FolderEnvironment(root: root, documents: documents, defaults: defaults)
+    }
+
+    /// 在环境的临时目录下建一个文件夹，`files` 是文件名和内容。
+    @MainActor @nonobjc @discardableResult
+    func makeFolder(_ env: FolderEnvironment, _ path: String, _ files: [String: String]) throws -> URL {
+        let folder = env.root.appending(path: path, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (name, text) in files { try Data(text.utf8).write(to: folder.appending(path: name)) }
+        return folder
+    }
+
+    /// 照选择器交回一个文件夹那样挂上它，等挂好。
+    @MainActor @nonobjc
+    func pick(_ url: URL, in window: WindowModel) async throws {
+        window.revealTarget = nil
+        window.pendingErrorAlert = nil
+        window.mountFolder(url: url, replacingWorkspaceID: nil)
+        try await waitUntil { window.revealTarget != nil || window.pendingErrorAlert != nil }
+        XCTAssertNil(window.pendingErrorAlert, window.pendingErrorAlert?.message ?? "")
     }
 }

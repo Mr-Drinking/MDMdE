@@ -19,7 +19,7 @@ final class BlockedFileOperationTests: XCTestCase {
     /// 改名、删除、移动各被一种原因挡下：错误带着挡住它的那篇文稿（移动的是文件夹时，是里面的那一篇）和原因；
     /// 窗口的提示框按原因说一句，单纯的冲突不说成存不进去；提示框记着那一篇，给「打开文稿」用。
     func testEachReasonIsReportedWithTheDocumentThatBlocks() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let conflictFolder = try await store.createFolder(in: folder, named: "冲突")
         let failingFolder = try await store.createFolder(in: folder, named: "存不进")
@@ -94,7 +94,7 @@ final class BlockedFileOperationTests: XCTestCase {
     /// 别的会被打开着的文稿挡下的入口，提示框也都按原因说、记着挡住它的那一篇：移除外部文件夹、生成副本、拷贝、共享、
     /// 在此处粘贴（拷贝的）、挪到本地工作区根目录。删除、改名、移动见上一条，关 iCloud 云盘见 `ICloudUnsavedChangesTests`。
     func testOtherBlockedEntriesAlsoNameTheDocument() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let outside = app.root.appending(path: "Outside/外部", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
@@ -141,7 +141,7 @@ final class BlockedFileOperationTests: XCTestCase {
     /// 没有标签页开着它（会话只留在池里）、当前页又是别的文稿，就新开一个标签页，原来的当前页不动；新标签页显示的是池里那个会话，
     /// 带着冲突，不是从磁盘重新读一份。当前页是空的起始页的见 `testOpenBlockingDocumentUsesAnEmptyStartPage`。
     func testOpenBlockingDocumentSwitchesToItsTabOrOpensANewOne() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let docA = try await store.createDocument(in: folder, named: "甲")
         let docB = try await store.createDocument(in: folder, named: "乙")
@@ -206,7 +206,7 @@ final class BlockedFileOperationTests: XCTestCase {
     /// 这个窗口的当前页是空的起始页就在这一页打开（作者 2026-12-17 定），是别的页就新开一个标签页、原来那一页不动。
     /// 原件已在别处被删、文件列表里已经没有它的，也照样打开。
     func testOpenBlockingDocumentShownInAnotherWindow() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, first, second) = (app.store, app.first, app.second)
         let conflictFolder = try await store.createFolder(in: folder, named: "冲突")
         let deletedFolder = try await store.createFolder(in: folder, named: "已删")
@@ -258,7 +258,7 @@ final class BlockedFileOperationTests: XCTestCase {
     /// R6：提示框开着的时候，挡住的那篇在「文件」App 里被改了名：不跟随外部移动，旧页保持断开，
     /// 「打开文稿」仍回到旧会话；已经找不到的提示找不到，不新开标签页。
     func testOpenBlockingDocumentFollowsAnExternalRenameAndSaysWhenItIsGone() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let doc = try await store.createDocument(in: folder, named: "甲")
         win.openFile(doc)
@@ -294,7 +294,7 @@ final class BlockedFileOperationTests: XCTestCase {
     /// 不从磁盘重新读。和从文件列表打开时一样，路径「前进」栈清掉；
     /// 设置页照样先收起，窄屏的文件面板照样收到最低一档。
     func testOpenBlockingDocumentUsesAnEmptyStartPage() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let docA = try await store.createDocument(in: folder, named: "甲")
         let docB = try await store.createDocument(in: folder, named: "乙")
@@ -349,7 +349,7 @@ final class BlockedFileOperationTests: XCTestCase {
     /// 停在起始页、但能后退的（这一页开过的文稿被删了，那一页换成了起始页）不算空的，和从文件列表打开时的判断一样；
     /// 当前页是文稿的，没有可以后退的记录也新开。
     func testOpenBlockingDocumentOpensANewTabUnlessTheStartPageIsEmpty() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let gone = try await store.createDocument(in: folder, named: "甲")
         let docB = try await store.createDocument(in: folder, named: "乙")
@@ -386,7 +386,7 @@ final class BlockedFileOperationTests: XCTestCase {
     /// 从文件列表打开（设成「新建标签页」时）和「打开文稿」判断空的起始页用的是同一条（`BrowserTab.isEmptyStartPage`）：
     /// 空的起始页用掉，停在起始页但能后退的新开一个标签页。从文件列表打开改之前就是这样，钉住。
     func testOpeningFromTheFileListUsesTheSameEmptyStartPageRule() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let gone = try await store.createDocument(in: folder, named: "甲")
         let doc = try await store.createDocument(in: folder, named: "乙")
@@ -415,7 +415,7 @@ final class BlockedFileOperationTests: XCTestCase {
     /// 拷贝、共享前的存盘和删它所在的文件夹都不再被它挡下，删文件夹时这一篇直接放弃；被删的原件始终没有被写回来。
     /// 另存以后字又变了（不管从哪里来的）又算没留下：又挡下，提示让用户到那一页点「另存副本」或「关闭标签页」。
     func testDeletedDocumentStopsBlockingFileOperationsOnceSavedAsACopy() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let deletedFolder = try await store.createFolder(in: folder, named: "已删")
         let doc = try await store.createDocument(in: deletedFolder, named: "甲")
@@ -482,7 +482,7 @@ final class BlockedFileOperationTests: XCTestCase {
     /// 原件已在别处被删的文稿另存副本以后，从标签栏关它（标签页总览也是 `closeTab`）、同标签换文稿都不再弹补救框，
     /// 直接放弃，不进「最近关闭」。另存以后字又变了：关它又问（原因是原件已删），再另存一次又不问了。
     func testDeletedDocumentClosesWithoutAskingOnceSavedAsACopy() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let closedDoc = try await store.createDocument(in: folder, named: "甲")
         let switchedDoc = try await store.createDocument(in: folder, named: "乙")
@@ -539,49 +539,6 @@ final class BlockedFileOperationTests: XCTestCase {
 
     private let folder = WorkspaceStore.defaultWorkspaceName
 
-    /// 往这个窗口的编辑器里加一段字，不经过键盘：直接改文本存储，写作工具、拖放、撤销改的也是这一层（规则 15）。
-    /// 和原件断开以后编辑区不能打字，这一层照样改得动。
-    private func appendTextWithoutKeyboard(_ text: String, to session: DocumentSession, in win: WindowModel) {
-        let editor = session.editorController(for: win.windowID, preferences: EditorPreferences())
-        let storage = editor.textView.textStorage
-        storage.replaceCharacters(in: NSRange(location: storage.length, length: 0), with: text)
-    }
-
-    private struct App {
-        /// 这份环境的临时目录，「斟酌」的文稿目录是它下面的 `Documents`。
-        let root: URL
-        let store: WorkspaceStore
-        let shared: SharedAppStore
-        let first: WindowModel
-        let second: WindowModel
-    }
-
-    /// 一份全新的磁盘和偏好，上面开两个窗口。
-    private func makeApp() throws -> App {
-        let suite = "mdmde.blockedOperations.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
-        let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: root.appending(path: "Documents", directoryHint: .isDirectory))
-        let shared = SharedAppStore(store: store, defaults: defaults)
-        return App(
-            root: root,
-            store: store,
-            shared: shared,
-            first: WindowModel(shared: shared, isPrimaryWindow: false),
-            second: WindowModel(shared: shared, isPrimaryWindow: false)
-        )
-    }
-
-    private func loadedSession(_ path: String, in win: WindowModel) async throws -> DocumentSession {
-        let session = try XCTUnwrap(win.documentSession(for: path))
-        try await waitUntil { session.isLoaded }
-        return session
-    }
-
     /// 本机有没存的字时，别处存了不一样的内容：进入冲突（本机有改动）。
     private func makeConflict(_ session: DocumentSession, localText: String) async throws {
         session.applyExternalBatchReplacement(localText)
@@ -635,53 +592,12 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTFail("应当被打开着的文稿挡下", file: file, line: line)
         throw CancellationError()
     }
-
-    /// 照「文件」App 的做法协调移动，文稿的 UIDocument 会收到 presentedItemDidMove。
-    /// 要在后台线程做：主线程同步等协调时，UIDocument 让出文件要回主线程，会互相等死（`docs/pitfalls.md`）。
-    private func coordinatedMove(_ source: URL, to destination: URL) async throws {
-        try await Task.detached { try Self.moveCoordinated(source, to: destination) }.value
-    }
-
-    private nonisolated static func moveCoordinated(_ source: URL, to destination: URL) throws {
-        let coordinator = NSFileCoordinator()
-        var coordError: NSError?
-        var moveError: Error?
-        coordinator.coordinate(
-            writingItemAt: source, options: .forMoving,
-            writingItemAt: destination, options: .forReplacing,
-            error: &coordError
-        ) { from, to in
-            do {
-                try FileManager.default.moveItem(at: from, to: to)
-                coordinator.item(at: from, didMoveTo: to)
-            } catch {
-                moveError = error
-            }
-        }
-        if let error = coordError ?? moveError { throw error }
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 5,
-        file: StaticString = #filePath,
-        line: UInt = #line,
-        _ condition: () -> Bool
-    ) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() > deadline {
-                XCTFail("等待超时", file: file, line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-    }
 }
 
 extension BlockedFileOperationTests {
     /// 原文件只读，补救框选择另存。用协调写让副本落盘慢一点，期间在仍能编辑的会话中输入一段文字。
     func testReviewEditsWhileSavingCopyOnClose() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let win = app.first
         // 原件放在目标目录外。协调整个父目录会连同原件一起暂停编辑。
         let path = "慢存.md"
@@ -730,7 +646,7 @@ extension BlockedFileOperationTests {
     }
 
     func testReviewCopyOnCloseWhileOtherWindowReopens() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let path = try await app.store.createDocument(in: folder, named: "两窗")
         app.first.openFile(path)
         let draft = try await loadedSession(path, in: app.first)
@@ -762,7 +678,7 @@ func holdCopyDirectory(
         var error: NSError?
         NSFileCoordinator().coordinate(writingItemAt: directory, options: options, error: &error) { _ in
             ready.signal()
-            _ = release.wait(timeout: .now() + 10)
+            _ = release.wait(timeout: .now() + holdLimit)
         }
     }
     let held = await withCheckedContinuation { continuation in
@@ -788,7 +704,7 @@ func holdDocument(_ session: DocumentSession) async throws -> DispatchSemaphore 
         Thread.detachNewThread {
             NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: nil) { _ in
                 continuation.resume()
-                _ = release.wait(timeout: .now() + 10)
+                _ = release.wait(timeout: .now() + holdLimit)
             }
         }
     }
@@ -812,7 +728,7 @@ func holdDocument(_ session: DocumentSession) async throws -> DispatchSemaphore 
 extension BlockedFileOperationTests {
     func testReviewCopyAndShareReadOnly() async throws {
         for copy in [true, false] {
-            let app = try makeApp()
+            let app = try makeTwoWindowApp()
             let win = app.first
             let path = try await app.store.createDocument(in: folder, named: "甲")
             win.openFile(path)
@@ -839,7 +755,7 @@ extension BlockedFileOperationTests {
 
 extension BlockedFileOperationTests {
     func testCopyFailureDoesNotDismissAnIndependentError() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let path = try await app.store.createDocument(in: folder, named: "甲")
         let win = app.first
         win.openFile(path)

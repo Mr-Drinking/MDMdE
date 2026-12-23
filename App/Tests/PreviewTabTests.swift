@@ -440,10 +440,9 @@ final class PreviewTabTests: XCTestCase {
     /// 「远程图片和媒体」只存本机：重开App还在，不进同步的那一份（一台设备上放宽了，别的设备不跟着放宽）。
     func testRemoteMediaSettingIsKeptLocally() throws {
         let suite = "mdmde.remoteMedia.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = MemoryDefaults()
         let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
         defer {
-            UserDefaults.standard.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: root)
         }
         let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: root)
@@ -507,13 +506,7 @@ final class PreviewTabTests: XCTestCase {
     }
 
     private func makeEnvironment() async throws -> Environment {
-        let suite = "mdmde.previewTab.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
+        let (root, defaults) = makeIsolatedStorage()
         let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: root.appending(path: "Documents", directoryHint: .isDirectory))
         let shared = SharedAppStore(store: store, defaults: defaults)
         let first = WindowModel(shared: shared, isPrimaryWindow: false)
@@ -594,54 +587,13 @@ final class PreviewTabTests: XCTestCase {
     /// 竖直滚动条离滚动视图右边缘多远。滚动条是滚动视图里又细又长、靠右的那个子视图。
     private func indicatorGap(in view: UIScrollView, file: StaticString = #filePath, line: UInt = #line) async throws -> CGFloat {
         var bar: CGRect?
-        try await waitUntil(timeout: 5, file: file, line: line) {
+        try await waitUntil(file: file, line: line) {
             // 滚动条过一会儿就淡出，还没找到就接着闪
             view.flashScrollIndicators()
             bar = view.subviews.map(\.frame).first { $0.width > 0 && $0.width < 12 && $0.height > 30 && $0.midX > view.bounds.midX }
             return bar != nil
         }
         return view.bounds.maxX - (try XCTUnwrap(bar, file: file, line: line)).maxX
-    }
-
-    /// 照「文件」App 的做法协调移动，文稿的 UIDocument 会收到 presentedItemDidMove。
-    /// 要在后台线程做：主线程同步等协调时，UIDocument 让出文件要回主线程，会互相等死。
-    private func coordinatedMove(_ source: URL, to destination: URL) async throws {
-        try await Task.detached { try Self.moveCoordinated(source, to: destination) }.value
-    }
-
-    private nonisolated static func moveCoordinated(_ source: URL, to destination: URL) throws {
-        let coordinator = NSFileCoordinator()
-        var coordError: NSError?
-        var moveError: Error?
-        coordinator.coordinate(
-            writingItemAt: source, options: .forMoving,
-            writingItemAt: destination, options: .forReplacing,
-            error: &coordError
-        ) { from, to in
-            do {
-                try FileManager.default.moveItem(at: from, to: to)
-                coordinator.item(at: from, didMoveTo: to)
-            } catch {
-                moveError = error
-            }
-        }
-        if let error = coordError ?? moveError { throw error }
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 10,
-        file: StaticString = #filePath,
-        line: UInt = #line,
-        _ condition: () -> Bool
-    ) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() > deadline {
-                XCTFail("等待超时", file: file, line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 }
 

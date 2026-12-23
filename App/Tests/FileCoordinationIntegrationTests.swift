@@ -305,13 +305,7 @@ final class FileCoordinationIntegrationTests: XCTestCase {
     }
 
     private func makeStore() throws -> (store: WorkspaceStore, root: URL) {
-        let suite = "mdmde.fileCoordination.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
+        let (root, defaults) = makeIsolatedStorage()
         let documents = root.appending(path: "Documents", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
         return (WorkspaceStore(defaults: defaults, documentsDirectoryURL: documents), root)
@@ -529,13 +523,13 @@ extension FileCoordinationIntegrationTests {
             let coordinator = NSFileCoordinator()
             coordinator.coordinate(writingItemAt: url, options: .forMoving, writingItemAt: moved, options: .forReplacing, error: nil) { from, to in
                 isHeld.value = true
-                _ = release.wait(timeout: .now() + 5)
+                _ = release.wait(timeout: .now() + holdLimit)
                 coordinator.item(at: from, willMoveTo: to)
                 try? FileManager.default.moveItem(at: from, to: to)
                 coordinator.item(at: from, didMoveTo: to)
             }
         }
-        for _ in 0..<200 where !isHeld.value { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitUntil { isHeld.value }
         let read = Task { try await WorkspaceStore.loadText(from: url) }
         try await Task.sleep(for: .milliseconds(80))
         release.signal()
@@ -548,11 +542,8 @@ extension FileCoordinationIntegrationTests {
         let (_, root) = try makeStore()
         let documents = root.appending(path: "Documents2", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
-        let suite = "mdmde.trash.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let isStuck = Flag(false)
-        let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: documents, trashItem: { url in
+        let store = WorkspaceStore(defaults: MemoryDefaults(), documentsDirectoryURL: documents, trashItem: { url in
             // 和系统一样，在自己的队列上协调；等不到就算死锁
             let done = DispatchSemaphore(value: 0)
             let coordinator = NSFileCoordinator()

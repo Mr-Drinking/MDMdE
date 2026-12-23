@@ -12,7 +12,7 @@ final class WindowNoticeTests: XCTestCase {
     /// 存不进：几个窗口都不弹框，同一篇只有一条，存进去了自己收起。当前页这一篇排在最前；它的页面上已经有别的横幅在说（冲突），
     /// 就不重复，可是别的页上接着说，字还是没存住。
     func testSaveFailureStaysUntilItIsSaved() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         var docs: [DocumentSession] = []
         for name in ["甲", "乙"] {
             let path = try await app.store.createDocument(in: folder, named: name)
@@ -43,7 +43,7 @@ final class WindowNoticeTests: XCTestCase {
 
     /// 早就在那儿没人理的旧提示，不压在「保存失败」前面。
     func testMostUrgentComesFirst() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         app.shared.report(CloudPreferencesSync.Notice.favoriteLimit)
         app.shared.reportDownloadFailure(of: "iCloud:甲.pdf", CocoaError(.fileReadUnknown))
         app.shared.report(PendingErrorAlert(title: "移动失败", message: "说明"))
@@ -67,7 +67,7 @@ final class WindowNoticeTests: XCTestCase {
 
     /// 新来的一条排在别的后面，或者没有地方放：横幅上看不到它，要另说一声。看过的、已经露出来的不说。
     func testNoticesBehindAnotherAreMentioned() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         app.shared.report(.writeFailed)
         let shown = try XCTUnwrap(app.first.notice?.id)
         XCTAssertNil(app.first.waitingNotice(behind: shown))
@@ -83,7 +83,7 @@ final class WindowNoticeTests: XCTestCase {
 
     /// 关掉横幅只是嫌它挡着：还没存住的，窗口都进了后台就放回来。存进去了的、别的提示不放。
     func testDismissedFailuresComeBack() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let path = try await app.store.createDocument(in: folder, named: "甲")
         app.first.openFile(path)
         let session = try await loadedSession(path, in: app.first)
@@ -110,7 +110,7 @@ final class WindowNoticeTests: XCTestCase {
 
     /// 冲突里点「保留我的版本」却写不进：冲突横幅还占着，存不进的横幅不出，要另说一声。
     func testKeepingTheLocalVersionSaysWhenItCannotWrite() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let path = try await app.store.createDocument(in: folder, named: "甲")
         app.first.openFile(path)
         let session = try await loadedSession(path, in: app.first)
@@ -130,7 +130,7 @@ final class WindowNoticeTests: XCTestCase {
 
     /// 点「重试」：还是写不进，横幅一个字不变，要说一声；写进去了横幅收起；这时才发现别处改过，就不说空间和权限。
     func testRetryingSaysSoWhenItStillCannotSave() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let path = try await app.store.createDocument(in: folder, named: "甲")
         app.first.openFile(path)
         let session = try await loadedSession(path, in: app.first)
@@ -160,11 +160,10 @@ final class WindowNoticeTests: XCTestCase {
 
     /// 收藏、设置读不出：没开同步时标记一直在，露出来过就不再每次启动都说；又读不出一次，再说。
     func testUnreadablePreferencesAreToldOnce() throws {
-        let suite = "mdmde.notices.\(UUID().uuidString)", defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let suite = "mdmde.notices.\(UUID().uuidString)", defaults = MemoryDefaults()
         let documents = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
         addTeardownBlock {
             try? FileManager.default.removeItem(at: documents)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
         }
         func launch() -> SharedAppStore {
             SharedAppStore(store: WorkspaceStore(defaults: defaults, documentsDirectoryURL: documents), defaults: defaults)
@@ -182,7 +181,7 @@ final class WindowNoticeTests: XCTestCase {
 
     /// 界面上的横幅跟着变，每一种收起、换一条都有通知，不用等别的事来刷新。
     func testTheBannerFollowsEveryChange() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         var docs: [DocumentSession] = []
         for name in ["甲", "乙", "丙"] {
             let path = try await app.store.createDocument(in: folder, named: name)
@@ -191,9 +190,9 @@ final class WindowNoticeTests: XCTestCase {
         }
         let first = Watcher(app.first), second = Watcher(app.second)
         func expect(_ inFirst: WindowNotice.Subject?, _ inSecond: WindowNotice.Subject?, _ note: String, line: UInt = #line) async throws {
-            for _ in 0..<100 where first.subject != inFirst || second.subject != inSecond { try await Task.sleep(for: .milliseconds(10)) }
-            XCTAssertEqual(first.subject, inFirst, "停在丙的窗口：\(note)", line: line)
-            XCTAssertEqual(second.subject, inSecond, "起始页：\(note)", line: line)
+            try await waitUntil(
+                "\(note)。停在丙的窗口是\(String(describing: first.subject))，起始页是\(String(describing: second.subject))", line: line
+            ) { first.subject == inFirst && second.subject == inSecond }
             XCTAssertEqual([app.first.notice?.subject, app.second.notice?.subject], [inFirst, inSecond], note, line: line)
         }
         let failed = docs.map { WindowNotice.Subject.saveFailed($0.id) }
@@ -244,7 +243,7 @@ final class WindowNoticeTests: XCTestCase {
 
     /// 出错的时候一个窗口都没有：留着，下一个窗口看得到。窗口开开关关，没看过就不算看过，关掉了才去掉。
     func testNoticesOutliveTheirWindows() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let path = try await app.store.createDocument(in: folder, named: "甲")
         app.first.openFile(path)
         let session = try await loadedSession(path, in: app.first)
@@ -271,7 +270,7 @@ final class WindowNoticeTests: XCTestCase {
 
     /// 下载失败：说清是哪个文件；重新下载了、别的路上已经下载下来了，都不用再说。
     func testDownloadFailureGoesAwayOnceItIsHere() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         app.shared.reportDownloadFailure(of: "iCloud:甲.pdf", CocoaError(.fileReadUnknown))
         app.shared.reportDownloadFailure(of: "iCloud:乙.pdf", CocoaError(.fileReadUnknown))
         XCTAssertTrue(app.first.dialogs.all.isEmpty)
@@ -288,19 +287,6 @@ final class WindowNoticeTests: XCTestCase {
 
     private let folder = WorkspaceStore.defaultWorkspaceName
 
-    private func makeApp() throws -> (store: WorkspaceStore, shared: SharedAppStore, first: WindowModel, second: WindowModel) {
-        let suite = "mdmde.notices.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
-        let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: root.appending(path: "Documents", directoryHint: .isDirectory))
-        let shared = SharedAppStore(store: store, defaults: defaults)
-        return (store, shared, WindowModel(shared: shared, isPrimaryWindow: false), WindowModel(shared: shared, isPrimaryWindow: false))
-    }
-
     private func setWritable(_ isWritable: Bool, _ session: DocumentSession?) throws {
         try FileManager.default.setAttributes([.posixPermissions: isWritable ? 0o644 : 0o444], ofItemAtPath: XCTUnwrap(session).fileURL.path)
     }
@@ -311,12 +297,5 @@ final class WindowNoticeTests: XCTestCase {
         let saved = await session.flushSaveIfNeeded()
         XCTAssertFalse(saved)
         XCTAssertNotNil(session.lastSaveError)
-    }
-
-    private func loadedSession(_ path: String, in win: WindowModel) async throws -> DocumentSession {
-        let session = try XCTUnwrap(win.documentSession(for: path))
-        for _ in 0..<500 where !session.isLoaded { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertTrue(session.isLoaded)
-        return session
     }
 }

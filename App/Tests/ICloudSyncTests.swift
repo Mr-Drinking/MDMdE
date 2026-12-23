@@ -95,20 +95,11 @@ final class ICloudSyncTests: XCTestCase {
         let iCloudDocs = root.appending(path: "ICloudDocuments", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: localDocs, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: iCloudDocs, withIntermediateDirectories: true)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = MemoryDefaults()
         addTeardownBlock {
             try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
         }
         return (root, localDocs, iCloudDocs, defaults, suite)
-    }
-
-    /// 等容器接好以后文件索引也跟上（最多约 2 秒）。`updateICloudState` 先改容器状态、再等扫描把索引套上，
-    /// 只等「不再是加载中」就去查索引，会卡在这两步之间，偶尔误报失败。
-    private func waitUntilIndexed(_ path: String, in store: WorkspaceStore) async throws {
-        for _ in 0..<100 where !store.isFile(path) {
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 
     func testICloudContainerFlattensTopLevelFoldersAndDeduplicatesWithLocalNames() async throws {
@@ -425,7 +416,8 @@ final class ICloudSyncTests: XCTestCase {
         // 加载期绝不误删历史 iCloud 收藏
         XCTAssertEqual(shared.favorites, ["iCloud:随笔/草稿.md"])
 
-        try await waitUntilIndexed("iCloud:随笔/草稿.md", in: loadingStore)
+        // 容器先接好，索引后套上：等索引
+        try await waitUntil { loadingStore.isFile("iCloud:随笔/草稿.md") }
         // 索引套上以后，同一次状态处理接着清「最近项目」里失效的记录（收藏 3E-6 第 4 件起不清了）；让它跑完再看收藏还在不在
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertTrue(loadingStore.isICloudContainerAvailable)
@@ -631,9 +623,7 @@ final class ICloudSyncTests: XCTestCase {
         let shared = SharedAppStore(store: loadingStore, defaults: env.defaults, iCloudSync: unavailableService)
         let window = WindowModel(shared: shared, isPrimaryWindow: false)
         // 启动即无账号标识时同步落入冻结；收藏与最近项目均保留不清空
-        for _ in 0..<100 where loadingStore.iCloudState.isLoading {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntil { !loadingStore.iCloudState.isLoading }
         XCTAssertFalse(loadingStore.isICloudContainerAvailable)
         XCTAssertTrue(shared.isICloudFrozen)
         XCTAssertEqual(shared.recent, ["iCloud:随笔/草稿.md"], "R11冻结期间最近项目里的iCloud项留着灰显，不删")
@@ -694,9 +684,7 @@ final class ICloudSyncTests: XCTestCase {
         // 1. 首次打开失败（超时）：停在错误页，但文件和父文件夹仍可重试「立即下载」
         window.openFile(path)
         let firstSession = try XCTUnwrap(window.documentSession(for: path))
-        for _ in 0..<100 where firstSession.loadError == nil && !firstSession.isLoaded {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntil { firstSession.loadError != nil || firstSession.isLoaded }
         XCTAssertNotNil(firstSession.loadError)
         XCTAssertTrue(firstSession.failedDueToICloudDownload)
         XCTAssertEqual(store.syncStatus(for: path), .error)
@@ -705,17 +693,12 @@ final class ICloudSyncTests: XCTestCase {
 
         // 2. 关掉失败标签页后，失败会话不应滞留在非活跃缓存池中
         window.closeCurrentTab()
-        for _ in 0..<100 where shared.sessions.existingSession(for: path) != nil {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertNil(shared.sessions.existingSession(for: path), "加载失败的会话关闭标签页后应立即移出缓存池")
+        try await waitUntil("加载失败的会话关闭标签页后移出缓存池") { shared.sessions.existingSession(for: path) == nil }
 
         // 3. 再次在失败态打开，不关标签页，允许下载成功后直接点击「重试」恢复打开
         window.openFile(path)
         let retrySession = try XCTUnwrap(window.documentSession(for: path))
-        for _ in 0..<100 where retrySession.loadError == nil && !retrySession.isLoaded {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntil { retrySession.loadError != nil || retrySession.isLoaded }
         XCTAssertNotNil(retrySession.loadError)
 
         controller.setShouldSucceed(true)
@@ -736,18 +719,13 @@ final class ICloudSyncTests: XCTestCase {
         let path2 = "iCloud:随笔/自动恢复.md"
         window.openFile(path2)
         let session2 = try XCTUnwrap(window.documentSession(for: path2))
-        for _ in 0..<100 where session2.loadError == nil && !session2.isLoaded {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntil { session2.loadError != nil || session2.isLoaded }
         XCTAssertTrue(session2.failedDueToICloudDownload)
 
         try fm.removeItem(at: placeholder2)
         try Data("# 外部下载到位\n".utf8).write(to: real2)
         await shared.rescanAndCheckExternalModifications()
-        for _ in 0..<100 where !session2.isLoaded {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertTrue(session2.isLoaded)
+        try await waitUntil { session2.isLoaded }
         XCTAssertEqual(session2.currentText, "# 外部下载到位\n")
     }
 
@@ -826,10 +804,7 @@ final class ICloudSyncTests: XCTestCase {
         let waiterA = Task { try await store.ensureDownloaded(path: path) }
         let waiterB = Task { try await store.ensureDownloaded(path: path) }
 
-        for _ in 0..<100 where store.syncStatus(for: path) != .downloading {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertEqual(store.syncStatus(for: path), .downloading)
+        try await waitUntil { store.syncStatus(for: path) == .downloading }
         XCTAssertEqual(store.syncStatus(for: "iCloud:随笔"), .downloading)
         XCTAssertEqual(gate.callCount, 1, "同一路径并发下载应去重共享单个底层任务")
 
@@ -1050,11 +1025,8 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertTrue(prefSync.isActive)
         XCTAssertTrue(kv.writtenDataKeys.isEmpty, "两边都是默认值、都没有收藏时不用往云端写任何东西")
         window.enableICloudDrive()
-        for _ in 0..<100 where !window.shared.isAskingAboutICloudDefaultFolder {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntil("容器里没有「斟酌笔记」：问") { window.shared.isAskingAboutICloudDefaultFolder }
         XCTAssertTrue(loadingStore.isICloudContainerAvailable)
-        XCTAssertTrue(window.shared.isAskingAboutICloudDefaultFolder, "容器里没有「斟酌笔记」：问")
         XCTAssertFalse(loadingStore.hasICloudDefaultWorkspace, "问之前不建")
         let created = await window.shared.answerICloudDefaultFolderQuestion(.createFolder, id: window.shared.defaultFolderQuestionID)?.value
         XCTAssertNil(created ?? nil)
@@ -1074,10 +1046,7 @@ final class ICloudSyncTests: XCTestCase {
 
         // 3. 在起始页打开云端文稿并产生未解决冲突时，关闭 iCloud 应中止且不回收、不隐藏
         window.openFile(cloudDoc)
-        let session = try XCTUnwrap(window.documentSession(for: cloudDoc))
-        for _ in 0..<100 where !session.isLoaded {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        let session = try await loadedSession(cloudDoc, in: window)
         session.applyExternalBatchReplacement("未保存冲突稿")
         let diskURL = try XCTUnwrap(loadingStore.url(for: cloudDoc))
         try Data("云端另一版本\n".utf8).write(to: diskURL, options: .atomic)
@@ -1106,11 +1075,8 @@ final class ICloudSyncTests: XCTestCase {
         //    默认新建位置仍是 iCloud，没有「斟酌笔记」时新文稿落在 iCloud 根目录
         try fm.removeItem(at: fakeDocs.appending(path: WorkspaceStore.defaultWorkspaceName))
         window.enableICloudDrive()
-        for _ in 0..<100 where !window.shared.isAskingAboutICloudDefaultFolder {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntil("关掉开关再打开会再问") { window.shared.isAskingAboutICloudDefaultFolder }
         XCTAssertTrue(loadingStore.isICloudContainerAvailable)
-        XCTAssertTrue(window.shared.isAskingAboutICloudDefaultFolder, "关掉开关再打开会再问")
         XCTAssertFalse(loadingStore.hasICloudDefaultWorkspace, "不自己补建")
         XCTAssertNil(window.shared.answerICloudDefaultFolderQuestion(.waitForCloud, id: window.shared.defaultFolderQuestionID), "等待同步：没有要接着做的")
         XCTAssertFalse(window.shared.isAskingAboutICloudDefaultFolder)
@@ -1158,20 +1124,14 @@ final class ICloudSyncTests: XCTestCase {
         let window = WindowModel(shared: shared)
 
         window.enableICloudDrive()
-        for _ in 0..<100 where store.workspace(named: WorkspaceStore.iCloudDefaultWorkspacePath) == nil {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntil { store.workspace(named: WorkspaceStore.iCloudDefaultWorkspacePath) != nil }
         XCTAssertTrue(store.isICloudContainerAvailable)
         XCTAssertTrue(store.hasICloudDefaultWorkspace)
 
         let cloudDoc = try await store.createDocument(at: .iCloudBuiltIn(WorkspaceStore.defaultWorkspaceName), named: "笔记")
         XCTAssertTrue(WorkspacePath.isICloudContainerPath(cloudDoc))
         window.openFile(cloudDoc)
-        let session = try XCTUnwrap(window.documentSession(for: cloudDoc))
-        for _ in 0..<100 where !session.isLoaded {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertTrue(session.isLoaded)
+        let session = try await loadedSession(cloudDoc, in: window)
 
         // 云端来了冲突版本，本机没有未保存的改动
         session.hasExternalConflict = true
@@ -1210,9 +1170,7 @@ final class ICloudSyncTests: XCTestCase {
             containerResolver: { _ in emptyContainer }
         )
         let emptyShared = SharedAppStore(store: emptyStore, defaults: envEmpty.defaults, iCloudSync: emptySync)
-        for _ in 0..<100 where emptyStore.stage(of: .iCloud) == .waiting {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitUntil { emptyStore.stage(of: .iCloud) != .waiting }
         withExtendedLifetime(emptyShared) {
             XCTAssertEqual(emptyStore.iCloudState, .disabledByUser)
             XCTAssertFalse(emptySync.isUserEnabled)
@@ -1237,7 +1195,7 @@ final class ICloudSyncTests: XCTestCase {
             containerResolver: { _ in populatedContainer }
         )
         let populatedShared = SharedAppStore(store: populatedStore, defaults: envPopulated.defaults, iCloudSync: populatedSync)
-        try await waitUntilIndexed("iCloud:已有.md", in: populatedStore)
+        try await waitUntil { populatedStore.isFile("iCloud:已有.md") }
         withExtendedLifetime(populatedShared) {
             XCTAssertTrue(populatedStore.isICloudContainerAvailable)
             XCTAssertTrue(populatedSync.isUserEnabled)
@@ -1485,10 +1443,7 @@ final class ICloudSyncTests: XCTestCase {
         let timed = try makePreferencesSyncContext(initialSyncTimeout: .milliseconds(60))
         timed.shared.syncsPreferencesWithICloud = true
         XCTAssertEqual(timed.prefSync.phase, .awaitingInitialSync)
-        for _ in 0..<100 where timed.prefSync.phase != .disabled {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertEqual(timed.prefSync.phase, .disabled)
+        try await waitUntil { timed.prefSync.phase == .disabled }
         XCTAssertEqual(timed.shared.preferencesSyncPrompt, .timedOut)
         XCTAssertTrue(timed.kv.writtenDataKeys.isEmpty)
 

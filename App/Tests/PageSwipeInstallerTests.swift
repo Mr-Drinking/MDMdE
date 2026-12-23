@@ -68,7 +68,7 @@ final class PageSwipeInstallerTests: XCTestCase {
 
     // MARK: -
 
-    private struct Swipes {
+    @MainActor private struct Swipes {
         let coordinator: PageSwipeInstaller.Coordinator
         let host: UIView
         let left, right, content: UIPanGestureRecognizer

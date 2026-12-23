@@ -14,7 +14,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
     // MARK: - 外部改名、移动与「打开新位置」
 
     func testExternalRenameAndMoveDetachOldTabAndOfferNewLocation() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, first, second) = (app.store, app.shared, app.first, app.second)
         let doc = try await store.createDocument(in: folder, named: "甲")
         let originalURL = try XCTUnwrap(store.url(for: doc))
@@ -60,7 +60,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
     /// 回归：外部移动回调后、100ms 核对完成前的窗口期内，原路径槽位已解绑但 `store.url(for:)` 尚未重扫；
     /// 此时界面再次向 `documentSession(for:tabID:)` 取会话时必须继续返回原会话，绝不新建幽灵会话或覆盖绑定。
     func testQueryingTabSessionDuringPendingExternalMoveKeepsOriginalSession() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let doc = try await store.createDocument(in: folder, named: "窗口期")
         let originalURL = try XCTUnwrap(store.url(for: doc))
@@ -86,7 +86,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
     }
 
     func testOpenMovedDocumentSwitchesToExistingPreviewTabWithoutDuplicating() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let doc = try await store.createDocument(in: folder, named: "切换")
         let originalURL = try XCTUnwrap(store.url(for: doc))
@@ -112,7 +112,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
     }
 
     func testOpenMovedDocumentReplacesCleanDetachedTabInPlace() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let doc = try await store.createDocument(in: folder, named: "干净")
         let originalURL = try XCTUnwrap(store.url(for: doc))
@@ -134,7 +134,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
     }
 
     func testMovedOutOfWorkspacesDetachesAndHidesNewLocationButton() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, first) = (app.store, app.first)
         let doc = try await store.createDocument(in: folder, named: "乙")
         let originalURL = try XCTUnwrap(store.url(for: doc))
@@ -159,7 +159,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
     }
 
     func testMoveAwayAndMoveBackNeverReattaches() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let doc = try await store.createDocument(in: folder, named: "往返")
         let originalURL = try XCTUnwrap(store.url(for: doc))
@@ -186,7 +186,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
     }
 
     func testTrashMoveDetachesImmediatelyWithoutNewLocation() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let doc = try await store.createDocument(in: folder, named: "废纸篓")
         let originalURL = try XCTUnwrap(store.url(for: doc))
@@ -204,7 +204,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
     // MARK: - 原子写入、大小写/NFC 与父目录删除实测
 
     func testAtomicWriteAndReplaceItemAtDoNotDetach() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let doc = try await store.createDocument(in: folder, named: "原子写")
         let url = try XCTUnwrap(store.url(for: doc))
@@ -238,7 +238,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
     }
 
     func testCaseOnlyAndNFCOnlyExternalRenamesKeepSessionAttached() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let doc = try await store.createDocument(in: folder, named: "cafe.md")
         let url = try XCTUnwrap(store.url(for: doc))
@@ -258,7 +258,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
     }
 
     func testParentFolderDeletedExternallyDetachesOpenChildViaChannel() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let sub = try await store.createFolder(in: folder, named: "将被删")
         let doc = try await store.createDocument(in: sub, named: "子文稿")
@@ -280,7 +280,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
     }
 
     func testInternalRenameClosesOriginalAndDoesNotTriggerDetachedBanner() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let doc = try await store.createDocument(in: folder, named: "内部改名")
         win.openFile(doc)
@@ -300,7 +300,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
 
     /// 审查04：甲移出后旧页停在补救框，乙被搬进甲的原路径。甲保持断开只读并可另存，乙完全独立且不被补救框误关。
     func testReviewReusingMovedPath() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let a = try await store.createDocument(in: folder, named: "甲")
         let b = try await store.createDocument(in: folder, named: "乙")
@@ -347,7 +347,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
 
     /// 审查12（R6重写）：外部移动不再把冲突稿迁到新路径；新目录与新路径立即可操作，旧稿保持断开。
     func testReviewMovingConflictProtectsNewPath() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let from = try await store.createFolder(in: folder, named: "旧")
         let to = try await store.createFolder(in: folder, named: "新")
@@ -375,7 +375,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
     // MARK: - 既有隔离与保底用例（保留）
 
     func testNewFileAtDetachedPathOpensIndependentlyAndPrunesByIdentity() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, first, second) = (app.store, app.shared, app.first, app.second)
         let path = try await store.createDocument(in: folder, named: "旧稿")
         first.openFile(path)
@@ -411,7 +411,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
     }
 
     func testDiscardAsksAgainAfterANewerEdit() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let win = app.first
         let path = try await app.store.createDocument(in: folder, named: "甲")
         win.openFile(path)
@@ -435,7 +435,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
     }
 
     func testSearchShareAndOpenBlockingTargetTheRightSameNamedPage() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let a = try await store.createDocument(in: folder, named: "甲")
         let b = try await store.createDocument(in: folder, named: "乙")
@@ -474,7 +474,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
     }
 
     func testRenamingReplacementDoesNotCloseTheDetachedPage() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, first, second) = (app.store, app.first, app.second)
         let path = try await store.createDocument(in: folder, named: "同名")
         first.openFile(path)
@@ -503,7 +503,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
     }
 
     func testPruningCannotDiscardAnUnclaimedDetachedDraft() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let path = try await store.createDocument(in: folder, named: "缓存")
         let draft = try await loadedSession(path, in: win)
@@ -519,7 +519,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
     }
 
     func testDuplicatingAnOpenDocumentRebindsItsOtherTabs() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let doc = try await store.createDocument(in: folder, named: "复制源")
         win.openFile(doc)
@@ -531,7 +531,8 @@ final class ExternalDocumentMoveTests: XCTestCase {
         XCTAssertTrue(win.documentSession(for: doc, tabID: previewTab) === closed)
         win.selectTab(editTab, animated: false)
         win.duplicate(path: doc)
-        try await waitUntil { shared.sessions.session(id: closed.id) == nil }
+        // 复制的时候这一篇占着，做完才重新打开得了
+        try await waitUntil { shared.sessions.session(id: closed.id) == nil && win.documentSession(for: doc, tabID: editTab) != nil }
         let reopened = try XCTUnwrap(win.documentSession(for: doc, tabID: editTab))
         XCTAssertNotEqual(reopened.id, closed.id)
         let preview = try XCTUnwrap(win.tabs.first { $0.id == previewTab })
@@ -544,45 +545,6 @@ final class ExternalDocumentMoveTests: XCTestCase {
 
     private let folder = WorkspaceStore.defaultWorkspaceName
 
-    private struct App {
-        let root: URL
-        let store: WorkspaceStore
-        let shared: SharedAppStore
-        let first: WindowModel
-        let second: WindowModel
-    }
-
-    private func makeApp() throws -> App {
-        let suite = "mdmde.externalMove.\(UUID().uuidString)"
-        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
-        let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: root.appending(path: "Documents", directoryHint: .isDirectory))
-        let shared = SharedAppStore(store: store, defaults: defaults)
-        return App(
-            root: root,
-            store: store,
-            shared: shared,
-            first: WindowModel(shared: shared, isPrimaryWindow: false),
-            second: WindowModel(shared: shared, isPrimaryWindow: false)
-        )
-    }
-
-    private func loadedSession(_ path: String, in win: WindowModel) async throws -> DocumentSession {
-        let session = try XCTUnwrap(win.documentSession(for: path))
-        try await waitUntil { session.isLoaded }
-        return session
-    }
-
-    private func appendTextWithoutKeyboard(_ text: String, to session: DocumentSession, in win: WindowModel) {
-        let editor = session.editorController(for: win.windowID, preferences: EditorPreferences())
-        let storage = editor.textView.textStorage
-        storage.replaceCharacters(in: NSRange(location: storage.length, length: 0), with: text)
-    }
-
     private func letEditorReportEdits() async {
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }
@@ -593,51 +555,12 @@ final class ExternalDocumentMoveTests: XCTestCase {
         for _ in 0..<5 { await Task.yield() }
         try await Task.sleep(for: .milliseconds(100))
     }
-
-    private func coordinatedMove(_ source: URL, to destination: URL, isCaseOnly: Bool = false) async throws {
-        try await Task.detached { try Self.moveCoordinated(source, to: destination, isCaseOnly: isCaseOnly) }.value
-    }
-
-    private nonisolated static func moveCoordinated(_ source: URL, to destination: URL, isCaseOnly: Bool) throws {
-        let coordinator = NSFileCoordinator()
-        var coordError: NSError?
-        var moveError: Error?
-        coordinator.coordinate(
-            writingItemAt: source, options: .forMoving,
-            writingItemAt: destination, options: isCaseOnly ? .forMoving : .forReplacing,
-            error: &coordError
-        ) { from, to in
-            do {
-                try FileManager.default.moveItem(at: from, to: to)
-                coordinator.item(at: from, didMoveTo: to)
-            } catch {
-                moveError = error
-            }
-        }
-        if let error = coordError ?? moveError { throw error }
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 5,
-        file: StaticString = #filePath,
-        line: UInt = #line,
-        _ condition: () -> Bool
-    ) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            if Date() > deadline {
-                XCTFail("等待超时", file: file, line: line)
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-    }
 }
 
 extension ExternalDocumentMoveTests {
     // 先由应用内改名，重新打开新地址，再让另一个协调器立即移走文件。
     func testR6AuditRegistryGraceMustNotLetOldDraftWriteAtExternalDestination() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let a = try await store.createDocument(in: folder, named: "最初")
         let b = try await app.shared.sessions.withClosedDocuments(at: [a]) {
@@ -663,7 +586,7 @@ extension ExternalDocumentMoveTests {
     }
 
     func testR6AuditVanishedDestinationMustNotConsumeCleanTab() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let path = try await store.createDocument(in: folder, named: "仅存")
         win.openFile(path)
@@ -686,7 +609,7 @@ extension ExternalDocumentMoveTests {
     }
 
     func testR6AuditConflictChoiceHonorsPermanentLock() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let path = try await store.createDocument(in: folder, named: "冲突")
         win.openFile(path)
@@ -710,7 +633,7 @@ extension ExternalDocumentMoveTests {
 
 extension ExternalDocumentMoveTests {
     func testR6AuditRealMoveAfterRepeatedTransientGapsCannotWriteChosenVersion() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let path = try await store.createDocument(in: folder, named: "先重扫")
         win.openFile(path)
@@ -748,7 +671,7 @@ extension ExternalDocumentMoveTests {
     }
 
     func testR6AuditCopyDoesNotMaskUnrelatedExternalRemoval() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let dest = try await store.createFolder(in: folder, named: "目的地")
         let source = try await store.createDocument(in: folder, named: "待拷贝")
@@ -769,7 +692,7 @@ extension ExternalDocumentMoveTests {
     }
 
     func testR6AuditLocalHiddenFileIsNotCloudEviction() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let path = try await store.createDocument(in: folder, named: "本机")
         win.openFile(path)
@@ -793,7 +716,7 @@ extension ExternalDocumentMoveTests {
 
 extension ExternalDocumentMoveTests {
     func testReoccupiedMoveDestinationCannotReplaceCleanTab() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let path = try await store.createDocument(in: folder, named: "保留旧页")
         win.openFile(path)
@@ -813,7 +736,7 @@ extension ExternalDocumentMoveTests {
     }
 
     func testSpellingChangeUpdatesTabAndRecentBytes() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let path = try await app.store.createDocument(in: folder, named: "café")
         let alt = path.decomposedStringWithCanonicalMapping
         app.first.openFile(path, display: .preview)
@@ -830,7 +753,7 @@ extension ExternalDocumentMoveTests {
 // 从呈现者换址到主线程收到通知之间，旧稿仍按原会话处理。
 extension ExternalDocumentMoveTests {
     func testStaleTransactionsNeverReachTheReplacement() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let source = try await store.createDocument(in: folder, named: "甲")
         let oldURL = try XCTUnwrap(store.url(for: source))
@@ -873,7 +796,7 @@ extension ExternalDocumentMoveTests {
     }
 
     func testUnrenderedReplacementTabDoesNotFollowTheOriginal() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, first, second) = (app.store, app.first, app.second)
         let path = try await store.createDocument(in: folder, named: "甲")
         let source = try XCTUnwrap(store.url(for: path))
@@ -896,7 +819,7 @@ extension ExternalDocumentMoveTests {
     }
 
     func testRenamedBackKeepsTheClipboardAndSheetOfThatDocument() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let doc = try await store.createDocument(in: folder, named: "甲")
         let originalURL = try XCTUnwrap(store.url(for: doc))
@@ -917,7 +840,7 @@ extension ExternalDocumentMoveTests {
     }
 
     func testPendingMoveOutsideDoesNotFlushToTheRemovedOriginal() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let path = try await app.store.createDocument(in: folder, named: "不写回")
         app.first.openFile(path)
         let draft = try await loadedSession(path, in: app.first)
@@ -939,7 +862,7 @@ extension ExternalDocumentMoveTests {
     }
 
     func testLookupBetweenPresenterMoveAndMainActorDelivery() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let path = try await app.store.createDocument(in: folder, named: "起点")
         app.first.openFile(path)
         let session = try await loadedSession(path, in: app.first)
@@ -961,7 +884,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testConvertingToUTF8DuringAPendingMoveIsWrittenAfterTheMove（跟随外部移动），按不跟随改写断言。
     func testStaleConversionDuringAPendingMoveCannotChangeEitherVersion() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let doc = try await app.store.createDocument(in: folder, named: "旧编码")
         let url = try XCTUnwrap(app.store.url(for: doc))
         try XCTUnwrap("原文。\n".data(using: .utf16)).write(to: url)
@@ -983,7 +906,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testClosingDuringAPendingMoveAsksToRetryInsteadOfOfferingToDiscard，按不跟随改写断言。
     func testClosingDuringAPendingMoveKeepsRemedyBoundToOldTab() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let win = app.first
         let doc = try await app.store.createDocument(in: folder, named: "关页")
         let url = try XCTUnwrap(app.store.url(for: doc))
@@ -1008,7 +931,7 @@ extension ExternalDocumentMoveTests {
 extension ExternalDocumentMoveTests {
     // 原 testAnotherFileTakingTheFirstNewNameDoesNotGetTheMovingSession
     func testAnotherFileTakingTheFirstNewNameDoesNotGetTheMovedDraft() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, first) = (app.store, app.shared, app.first)
         let doc = try await store.createDocument(in: folder, named: "甲")
         let originalURL = try XCTUnwrap(store.url(for: doc))
@@ -1050,7 +973,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testEditsDuringAPendingMoveAreSavedOnceTheMoveIsConfirmed
     func testEditsAroundAnExternalMoveStayOnTheOldPage() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let doc = try await app.store.createDocument(in: folder, named: "途中")
         let url = try XCTUnwrap(app.store.url(for: doc))
         app.first.openFile(doc)
@@ -1076,7 +999,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testInternalRenameDuringExternalMoveKeepsTheTabOnTheDocument
     func testInAppRenameOfTheNewLocationLeavesTheMovedPageAlone() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let path = try await store.createDocument(in: folder, named: "起点")
         win.openFile(path)
@@ -1108,7 +1031,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testMovedAndThenReallyGoneStillEndsAsDeleted
     func testMovedAndThenReallyGoneStaysOnTheOldPages() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, first) = (app.store, app.first)
         var docs: [(path: String, session: DocumentSession, originalURL: URL, renamedURL: URL, text: String)] = []
         for (index, name) in ["乙", "丙", "丁"].enumerated() {
@@ -1157,7 +1080,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testMovedOutOfTheWorkspacesEndsAsDeletedAndForgetsTheOldAddress
     func testTabKeepsFindingTheDraftWhileItIsMovedOutOfTheWorkspaces() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, first) = (app.store, app.shared, app.first)
         let doc = try await store.createDocument(in: folder, named: "乙")
         let originalURL = try XCTUnwrap(store.url(for: doc))
@@ -1194,7 +1117,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testMovedTwiceBeforeTheFirstMoveIsHandledEndsAtTheLastPlace
     func testMovedTwiceBeforeHandlingPointsAtTheLastPlace() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, first) = (app.store, app.shared, app.first)
         let doc = try await store.createDocument(in: folder, named: "甲")
         let originalURL = try XCTUnwrap(store.url(for: doc))
@@ -1233,7 +1156,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testMovingBackReclaimsTheVacatedPathSlot
     func testMovingBackNeverReclaimsThePathSlot() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, first, second) = (app.store, app.shared, app.first, app.second)
         let path = try await store.createDocument(in: folder, named: "归来")
         let source = try XCTUnwrap(store.url(for: path))
@@ -1268,7 +1191,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testOldPathKeepsFindingTheSessionUntilItMigrates
     func testOldPagesInTwoWindowsKeepTheDraftAfterExternalRenames() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, first, second) = (app.store, app.shared, app.first, app.second)
         let doc = try await store.createDocument(in: folder, named: "甲")
         let originalURL = try XCTUnwrap(store.url(for: doc))
@@ -1323,7 +1246,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testOnlyTheFileAMovingSessionNowOpensBorrowsIt
     func testNewLocationsOpenTheirOwnSessions() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, first, second) = (app.store, app.shared, app.first, app.second)
         let jia = try await store.createDocument(in: folder, named: "甲")
         let bing = try await store.createDocument(in: folder, named: "丙")
@@ -1366,7 +1289,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testOnlyTheLatestMoveTokenIsKeptUntilTheMoveIsHandled
     func testOnlyTheLatestPresenterEventDecidesTheNewLocation() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let path = try await store.createDocument(in: folder, named: "丙")
         let url = try XCTUnwrap(store.url(for: path))
@@ -1408,7 +1331,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testOpeningTheNewPathBeforeTheMoveIsHandledBorrowsTheMovingSession
     func testOpeningTheNewPathBeforeDeliveryGetsItsOwnSession() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, first) = (app.store, app.first)
         let doc = try await store.createDocument(in: folder, named: "甲")
         let originalURL = try XCTUnwrap(store.url(for: doc))
@@ -1449,7 +1372,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testOutOfOrderPresenterDeliveryCannotOverwriteTheNewerMove
     func testOutOfOrderPresenterDeliveryCannotUndoTheNewerEvent() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let path = try await store.createDocument(in: folder, named: "甲")
         win.openFile(path)
@@ -1475,7 +1398,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testPreviewOpenedAtIntermediateNameFollowsTheSessionToItsFinalName
     func testPreviewOfTheIntermediateNameIsItsOwnDocument() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, first, preview) = (app.store, app.first, app.second)
         let path = try await store.createDocument(in: folder, named: "起点")
         first.openFile(path)
@@ -1517,7 +1440,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testRenamedAndRenamedBackBeforeTheFirstMoveIsHandledStaysPut
     func testRenamedAndRenamedBackBeforeHandlingStaysDetached() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, first) = (app.store, app.shared, app.first)
         let doc = try await store.createDocument(in: folder, named: "甲")
         let originalURL = try XCTUnwrap(store.url(for: doc))
@@ -1554,7 +1477,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testReoccupiedSourceDoesNotFollowTheMovingSession
     func testReoccupiedSourceOpensItsOwnSession() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let source = try await store.createDocument(in: folder, named: "甲")
         let oldURL = try XCTUnwrap(store.url(for: source))
@@ -1594,7 +1517,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testReplacingTheOldPathTabWithTheNewPathKeepsTheMovingSession
     func testReplacingTheMovedPageAsksBeforeDroppingTheDraft() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, first) = (app.store, app.shared, app.first)
         shared.fileTreeOpenBehavior = .replaceCurrent
         let doc = try await store.createDocument(in: folder, named: "甲")
@@ -1633,7 +1556,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testTwoWindowsOpeningTheOldAndNewPathsShareTheMovingSession
     func testTwoWindowsKeepTheOldPageAndTheNewLocationApart() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, first, second) = (app.store, app.first, app.second)
         let doc = try await store.createDocument(in: folder, named: "甲")
         let originalURL = try XCTUnwrap(store.url(for: doc))
@@ -1671,7 +1594,7 @@ extension ExternalDocumentMoveTests {
 
     // 原 testUnscannedRootAddressAndMoveDestinationAreProtected
     func testUnscannedDestinationNeverReceivesTheMovedDraft() async throws {
-        let app = try makeApp()
+        let app = try makeTwoWindowApp()
         let (store, shared, win) = (app.store, app.shared, app.first)
         let path = try await store.createDocument(in: folder, named: "甲")
         let source = try XCTUnwrap(store.url(for: path))

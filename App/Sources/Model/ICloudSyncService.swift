@@ -92,19 +92,6 @@ private nonisolated final class UncheckedQueryBox: @unchecked Sendable {
     init(_ query: NSMetadataQuery) { self.query = query }
 }
 
-private nonisolated final class IdentityTokenBox: @unchecked Sendable {
-    let token: (any NSCoding & NSCopying & NSObjectProtocol)?
-    init(_ token: (any NSCoding & NSCopying & NSObjectProtocol)?) { self.token = token }
-
-    func isEqual(to other: IdentityTokenBox?) -> Bool {
-        switch (token, other?.token) {
-        case (nil, nil): return true
-        case (let a?, let b?): return a.isEqual(b)
-        default: return false
-        }
-    }
-}
-
 /// 管理专属 iCloud 容器的可用状态与后台 `NSMetadataQuery` 实时变化监听。
 final class ICloudSyncService {
     static let officialContainerIdentifier = "iCloud.io.github.mr-drinking.mdmde"
@@ -134,11 +121,9 @@ final class ICloudSyncService {
     /// 云端文件元数据变化时防抖触发；`needsDiskRescan` 为 false 时表示仅进度/上传态变化，无需重扫磁盘。
     var onMetadataDidUpdate: (([String: ICloudItemAvailability], _ needsDiskRescan: Bool) -> Void)?
 
-    private let explicitContainerIdentifier: String?
     private let startsMetadataQuery: Bool
     private let defaults: UserDefaults
     private let containerResolver: (@Sendable (String?) -> URL?)?
-    private let identityTokenProvider: @Sendable () -> IdentityTokenBox
     private let identityDataProvider: @Sendable () -> Data?
 
     /// 最近一次真正读到的身份标识（读不出时为 nil）。
@@ -167,14 +152,12 @@ final class ICloudSyncService {
     }()
 
     init(
-        containerIdentifier: String? = nil,
         startsMetadataQuery: Bool = true,
         defaults: UserDefaults = .standard,
         hasIdentityToken: (@Sendable () -> Bool)? = nil,
         identityTokenData: (@Sendable () -> Data?)? = nil,
         containerResolver: (@Sendable (String?) -> URL?)? = nil
     ) {
-        self.explicitContainerIdentifier = containerIdentifier
         self.startsMetadataQuery = startsMetadataQuery
         self.defaults = defaults
         let storedPreference = defaults.object(forKey: Self.userEnabledDefaultsKey) as? Bool
@@ -189,25 +172,15 @@ final class ICloudSyncService {
                 guard let data = identityTokenData(), !data.isEmpty else { return nil }
                 return data
             }
-            self.identityTokenProvider = {
-                guard let data = identityTokenData(), !data.isEmpty else { return IdentityTokenBox(nil) }
-                return IdentityTokenBox(data as NSData)
-            }
         } else if let hasIdentityToken {
             let mockData = try? NSKeyedArchiver.archivedData(withRootObject: NSString(string: "mock-token"), requiringSecureCoding: true)
             self.identityDataProvider = {
                 hasIdentityToken() ? mockData : nil
             }
-            self.identityTokenProvider = {
-                IdentityTokenBox(hasIdentityToken() ? NSString(string: "mock-token") : nil)
-            }
         } else {
             self.identityDataProvider = {
                 guard let token = FileManager.default.ubiquityIdentityToken else { return nil }
                 return try? NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true)
-            }
-            self.identityTokenProvider = {
-                IdentityTokenBox(FileManager.default.ubiquityIdentityToken)
             }
         }
         self.containerResolver = containerResolver
@@ -290,7 +263,7 @@ final class ICloudSyncService {
         if let current = state.documentsURL {
             return current
         }
-        let targetID = explicitContainerIdentifier ?? Self.defaultContainerIdentifier()
+        let targetID = Self.defaultContainerIdentifier()
         let customResolver = containerResolver
         return await FileCoordination.offPool {
             let containerURL: URL?
@@ -416,7 +389,7 @@ final class ICloudSyncService {
 
         let isAutoDetectProbe = !hasExplicitUserPreference
         updateState(.loading)
-        let targetID = explicitContainerIdentifier ?? Self.defaultContainerIdentifier()
+        let targetID = Self.defaultContainerIdentifier()
         let customResolver = containerResolver
 
         resolveTask = Task { [weak self] in
@@ -526,7 +499,7 @@ final class ICloudSyncService {
         } else if !state.isLoading && (!state.isDisabledByUser || !hasExplicitUserPreference) {
             // 用户可能刚去系统设置里打开了 iCloud 开关，或在别的设备/「文件」App 新建了 iCloud 文件夹，回到前台再探一次
             refreshContainer()
-        } else if state.isDisabledByUser && identityTokenProvider().token == nil {
+        } else if state.isDisabledByUser && identityDataProvider() == nil {
             // 后台退出 Apple 账号且未收到通知时，及时反映为未登录
             updateState(.unavailable(.notSignedIn))
         }
@@ -865,14 +838,6 @@ final class ICloudSyncService {
             hasUploadingError: false,
             hasUnresolvedConflicts: false
         )
-    }
-
-    nonisolated static func syncStatus(
-        forDiskURL diskURL: URL,
-        isPlaceholder: Bool,
-        useCachedValues: Bool = false
-    ) -> ICloudItemSyncStatus {
-        availability(forDiskURL: diskURL, isPlaceholder: isPlaceholder, useCachedValues: useCachedValues).syncStatus
     }
 
     /// 非阻塞触发下载（用于打开 `.downloaded` 过期文件、重试出错项或回到前台催促系统拉取云端更新）。

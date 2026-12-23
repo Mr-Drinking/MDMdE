@@ -82,7 +82,7 @@ final class ICloudItemStatusTableTests: XCTestCase {
         for folder in folders.sorted() {
             let descendants = files.filter { $0.hasPrefix(folder + "/") }.map { table.fileAvailability(for: $0) }
             let expected = folderSummary(
-                ICloudItemSyncStatus.folderSummary(of: descendants.map(\.syncStatus)),
+                descendants.map(\.syncStatus).reduce(.current, ICloudItemSyncStatus.merged),
                 canDownload: descendants.contains {
                     ($0.canRequestDownload || $0.isMissingLocalContent) && $0.syncStatus != .downloading
                 }

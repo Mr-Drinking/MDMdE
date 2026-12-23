@@ -476,3 +476,8 @@ private final class SlowPasteItem: NSObject, UITextPasteItem {
     func setNoResult() { hasNoResult = true }
     func setDefaultResult() {}
 }
+
+private extension EditorTextView {
+    /// 首个主选区里的文字。
+    var selectedText: String { (textStorage.string as NSString).substring(with: primarySelectedRange) }
+}

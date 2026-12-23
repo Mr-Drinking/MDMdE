@@ -516,12 +516,6 @@ final class MarkdownDocument: UIDocument {
         NSFileVersion.unresolvedConflictVersionsOfItem(at: fileURL) ?? []
     }
 
-    func markAllConflictsResolved() {
-        for version in unresolvedConflictVersions() {
-            version.isResolved = true
-        }
-    }
-
     /// 必须在 `NSFileCoordinator` 协调写块内调用：仅标记并移除本次已经过检查/备份的指定冲突版本，
     /// 避免误删用户在决策期间新到达的并发冲突版本。
     nonisolated static func markAndRemoveVersions(
@@ -534,16 +528,6 @@ final class MarkdownDocument: UIDocument {
             guard whileAllowed(coordinatedURL) else { return }
             version.isResolved = true
             try? version.remove()
-        }
-    }
-
-    /// 兼容调用：清理全部已解析过的旧冲突版本。
-    nonisolated static func markAndRemoveOtherVersions(at coordinatedURL: URL) {
-        if let versions = NSFileVersion.unresolvedConflictVersionsOfItem(at: coordinatedURL) {
-            for version in versions {
-                version.isResolved = true
-                try? version.remove()
-            }
         }
     }
 

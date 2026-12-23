@@ -214,8 +214,7 @@ final class EditorViewController: UIViewController,
             textView: textView,
             structure: structureModule,
             preferences: preferences,
-            onDidProgrammaticEdit: { [weak self] in self?.handleTextDidChange() },
-            onShowToast: { [weak self] msg in self?.onShowToast?(msg) }
+            onDidProgrammaticEdit: { [weak self] in self?.handleTextDidChange() }
         )
         clipboardModule = ClipboardModule(
             textView: textView,
@@ -476,10 +475,6 @@ final class EditorViewController: UIViewController,
     /// 相对文稿顶部的已滚动距离（0 表示停在顶部悬浮栏正下方，不随刘海/灵动岛高度变化）。
     var currentScrollDistanceFromTop: CGFloat {
         max(0, textView.contentOffset.y + textView.adjustedContentInset.top)
-    }
-
-    var bodyPointSize: CGFloat {
-        isViewLoaded ? stylingModule.bodyPointSize : preferences.resolvedBodyPointSize
     }
 
     /// 更新悬浮顶部/底部玻璃栏对应的滚动留白与滚动条可移动区域。

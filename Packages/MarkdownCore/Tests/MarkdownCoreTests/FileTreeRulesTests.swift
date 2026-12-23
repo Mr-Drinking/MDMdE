@@ -120,17 +120,6 @@ final class FileTreeRulesTests: XCTestCase {
 
     // MARK: 加号新建目标位置与提示文案
 
-    func testToolbarDestinationUsesDefaultWorkspaceWhenPresentAndRootWhenMissing() {
-        XCTAssertEqual(
-            FileTreeCreateRules.toolbarDestination(hasDefaultWorkspace: true),
-            .builtIn("斟酌笔记")
-        )
-        XCTAssertEqual(
-            FileTreeCreateRules.toolbarDestination(hasDefaultWorkspace: false),
-            .appDocumentsRoot
-        )
-    }
-
     func testAppRootFolderNameValidation() {
         XCTAssertTrue(FileTreeCreateRules.isValidAppRootFolderName("项目笔记"))
         XCTAssertTrue(FileTreeCreateRules.isValidAppRootFolderName("斟酌笔记"))
@@ -153,19 +142,6 @@ final class FileTreeRulesTests: XCTestCase {
             XCTAssertFalse(FileTreeCreateRules.isValidItemName(name))
         }
         XCTAssertTrue(FileTreeCreateRules.isValidItemName("草稿.1.md"))
-    }
-
-    func testCreationSkipsInaccessibleCurrentAndRecentFolders() {
-        func target(_ available: Set<String>) -> CreateItemDestination {
-            FileTreeCreateRules.preferredDestination(
-                currentDocument: "当前/文稿.md", lastFolder: "上次", roots: ["失联", "本地"],
-                canCreate: available.contains
-            )
-        }
-        XCTAssertEqual(target(["当前", "上次"]), .folder("当前"))
-        XCTAssertEqual(target(["上次", "本地"]), .folder("上次"))
-        XCTAssertEqual(target(["本地"]), .folder("本地"))
-        XCTAssertEqual(target([]), .appDocumentsRoot)
     }
 
     func testPromptMessageIncludesLongPressHintOnlyWhenRequested() {

@@ -209,10 +209,6 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         let canonicalRoot: URL
     }
 
-    func resolveAsset(_ url: URL) -> URL? {
-        resolveAssetLocation(url)?.fileURL
-    }
-
     func resolveAssetLocation(_ url: URL) -> ResolvedAsset? {
         guard url.scheme == Self.scheme, url.host() == "ws" else { return nil }
         guard let root = workspaceRootURL ?? fallbackDocumentDirectoryURL else { return nil }

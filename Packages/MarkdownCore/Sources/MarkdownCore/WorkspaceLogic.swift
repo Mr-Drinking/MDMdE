@@ -142,17 +142,6 @@ public enum WorkspacePath {
         return "\(scopePrefix)/\(stripped)"
     }
 
-    /// 无分区上下文时的兜底展示路径：把内部 `iCloud:` 转成 `iCloud/`，剥离 `Device:`。
-    public static func displayPath(of path: String) -> String {
-        if isICloudContainerPath(path) {
-            return "iCloud/\(path.dropFirst(iCloudScopePrefix.count))"
-        }
-        if isDeviceScopePath(path) {
-            return String(path.dropFirst(deviceScopePrefix.count))
-        }
-        return path
-    }
-
     /// 供副标题与「位置」展示的父路径：子项返回带分区前缀的父路径，根工作区本身返回分区前缀（如 `Workspace` / `iCloud` / `iPhone` / `iPad`）。
     public static func displayParent(of path: String, scopePrefix: String) -> String {
         let parentPath = parent(of: path)
@@ -469,36 +458,6 @@ public enum WorkspacePathMigration {
     /// 按原路径中的最长匹配前缀只改一次：A→B、B→C 时，A 不能因中间名又变成 C。
     public static func rewritten(_ candidate: String, using mappings: [String: String]) -> String? {
         PathIdentity.rewritten(candidate, using: mappings, caseSensitive: true)
-    }
-
-    /// 给定当前全部打开的会话路径集合，返回改名/移动前必须先保存并迁移的映射表 `[旧路径: 新路径]`。
-    public static func affectedSessionMappings(
-        sessionPaths: [String],
-        from oldPrefix: String,
-        to newPrefix: String
-    ) -> [(oldPath: String, newPath: String)] {
-        sessionPaths.sorted().compactMap { path in
-            guard let next = rewritten(path, from: oldPrefix, to: newPrefix) else { return nil }
-            return (path, next)
-        }
-    }
-
-    /// 批量替换列表里的路径（保持顺序并去重）。
-    public static func rewriteList(_ items: [String], from oldPrefix: String, to newPrefix: String) -> [String] {
-        var result: [String] = []
-        var seen: Set<String> = []
-        for item in items {
-            let mapped = rewritten(item, from: oldPrefix, to: newPrefix) ?? item
-            if seen.insert(mapped).inserted {
-                result.append(mapped)
-            }
-        }
-        return result
-    }
-
-    /// 批量替换集合里的路径。
-    public static func rewriteSet(_ items: Set<String>, from oldPrefix: String, to newPrefix: String) -> Set<String> {
-        Set(items.map { rewritten($0, from: oldPrefix, to: newPrefix) ?? $0 })
     }
 }
 

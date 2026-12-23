@@ -277,7 +277,7 @@ extension BackupRecoveryTests {
         let first = try XCTUnwrap(win.documentSession(for: "手稿.md"))
         await first.waitForOpening()
         first.applyExternalBatchReplacement("旧稿")
-        first.markDeletedRemotely()
+        first.detach(.deletedRemotely)
         await first.discardAndCloseDocument()
         try Data("新原件\n".utf8).write(to: env.url, options: .atomic)
         win.openFile("手稿.md", inNewTab: true)

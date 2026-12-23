@@ -72,7 +72,6 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
                 id: draft?.id ?? SessionID(),
                 logicalPath: path,
                 fileURL: fileURL,
-                placeholderURL: store?.placeholderURL(for: path),
                 placeholderURLProvider: { [weak store] currentPath in
                     store?.placeholderURL(for: currentPath)
                 },

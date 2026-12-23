@@ -228,9 +228,6 @@ final class MemoryFileSystem: SessionFileSystem {
         let parent = key(url.deletingLastPathComponent())
         return !inaccessibleParentURLs.contains { key($0) == parent }
     }
-    func isCloudUnavailable(at url: URL) -> Bool {
-        !cloudAvailable && key(url).hasPrefix("/cloud/")
-    }
     func text(at url: URL) -> String? { entries[key(url)].flatMap { String(data: $0.data, encoding: .utf8) } }
 
     private func checkAccess(_ url: URL) throws {
@@ -245,14 +242,6 @@ final class MemoryFileSystem: SessionFileSystem {
     }
 
     func modificationDate(at url: URL) -> Date? { try? entry(at: url).date }
-
-    func info(at url: URL) async throws -> SessionFileInfo {
-        await coordinate()
-        let entry = try entry(at: url)
-        // 内存里直接比全部字节，不需要为测试引入摘要库。
-        return SessionFileInfo(modificationDate: entry.date, fingerprint: entry.placeholder ? nil : entry.data,
-                               isPlaceholder: entry.placeholder)
-    }
 
     func read(at url: URL, version: Bool = false) async throws -> SessionFileContents {
         try await coordinateCancellably()

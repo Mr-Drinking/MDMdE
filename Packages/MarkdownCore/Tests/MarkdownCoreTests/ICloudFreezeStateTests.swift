@@ -20,17 +20,15 @@ final class ICloudFreezeStateTests: XCTestCase {
         XCTAssertFalse(m.isUsable)
         XCTAssertEqual(m.health, .abnormal(.connecting))
         XCTAssertTrue(m.isAbnormalIncludingConnecting)
-        XCTAssertFalse(m.showsRecoveryBanner)
+        XCTAssertFalse(m.canReload)
 
         let t = m.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: true)
         XCTAssertTrue(t.didBecomeUsable)
-        XCTAssertFalse(t.didRecoverAwaitingReload)
         XCTAssertFalse(t.shouldFreezeNow)
         XCTAssertTrue(m.isUsable)
         XCTAssertFalse(m.isColdStartConnecting)
         XCTAssertFalse(m.isFrozen)
-        XCTAssertFalse(m.showsRecoveryBanner)
-        XCTAssertFalse(m.hasPendingRecoveryBanner)
+        XCTAssertFalse(m.canReload)
         XCTAssertEqual(m.confirmedAccount, accountA)
     }
 
@@ -45,20 +43,13 @@ final class ICloudFreezeStateTests: XCTestCase {
         XCTAssertFalse(m.canReload)
     }
 
-    func testAllAbnormalReasonsFreezeAndNonFreezingConditionsDoNot() {
+    func testAllAbnormalReasonsFreeze() {
         let reasons: [ICloudAbnormalReason] = [
-            .notSignedIn, .driveDisabledInSystem, .accountChanged, .identityUnreadable, .containerUnavailable,
+            .notSignedIn, .accountChanged, .identityUnreadable, .containerUnavailable,
         ]
         for reason in reasons {
             var m = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
             XCTAssertTrue(m.isUsable)
-
-            // 断网、空间满、占位符没下载均不冻结
-            let noop = m.apply(.nonFreezingCondition, hasFrozenItems: true)
-            XCTAssertTrue(noop.ignored)
-            XCTAssertFalse(noop.shouldFreezeNow)
-            XCTAssertTrue(m.isUsable)
-            XCTAssertFalse(m.isFrozen)
 
             let freeze = m.apply(.unavailable(reason), hasFrozenItems: true)
             XCTAssertTrue(freeze.shouldFreezeNow, "\(reason)")
@@ -75,7 +66,7 @@ final class ICloudFreezeStateTests: XCTestCase {
         XCTAssertFalse(off.shouldFreezeNow)
         XCTAssertTrue(m.isUserDisabled)
         XCTAssertFalse(m.isFrozen)
-        XCTAssertFalse(m.showsRecoveryBanner)
+        XCTAssertFalse(m.canReload)
         XCTAssertFalse(m.isUsable)
 
         // 用户关闭期间系统不可用通知不会进入冻结横幅态
@@ -90,7 +81,6 @@ final class ICloudFreezeStateTests: XCTestCase {
         XCTAssertFalse(m.isFrozen)
         let back = m.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: true)
         XCTAssertTrue(back.didBecomeUsable)
-        XCTAssertFalse(back.didRecoverAwaitingReload)
         XCTAssertTrue(m.isUsable)
     }
 
@@ -104,18 +94,16 @@ final class ICloudFreezeStateTests: XCTestCase {
         XCTAssertEqual(same.confirmedAccount, accountA, "读不到期间不能丢掉已确认账号")
 
         // 即使容器回来时身份仍读不出，也不允许解除异常
-        let stillUnreadable = same.apply(.connected(account: nil, containerPath: containerA), hasFrozenItems: true)
-        XCTAssertFalse(stillUnreadable.didRecoverAwaitingReload)
+        _ = same.apply(.connected(account: nil, containerPath: containerA), hasFrozenItems: true)
+        XCTAssertFalse(same.canReload)
         XCTAssertTrue(same.isFrozen)
         XCTAssertEqual(same.health, .abnormal(.identityUnreadable))
 
         _ = same.apply(.identityChanged(currentAccount: accountA), hasFrozenItems: true)
         let recovered = same.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: true)
-        XCTAssertTrue(recovered.didRecoverAwaitingReload)
         XCTAssertFalse(recovered.accountOrContainerChanged)
         XCTAssertEqual(same.recoveryKind, .sameAccount)
         XCTAssertTrue(same.canReload)
-        XCTAssertTrue(same.hasPendingRecoveryBanner)
 
         // 情形 2：读不出 -> 又读到另一账号 -> 换号（决定五7）
         var switched = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
@@ -128,8 +116,7 @@ final class ICloudFreezeStateTests: XCTestCase {
         XCTAssertEqual(switched.confirmedAccount, accountB)
         XCTAssertTrue(switched.accountChangedSinceFreeze)
 
-        let recoveredB = switched.apply(.connected(account: accountB, containerPath: containerB), hasFrozenItems: true)
-        XCTAssertTrue(recoveredB.didRecoverAwaitingReload)
+        _ = switched.apply(.connected(account: accountB, containerPath: containerB), hasFrozenItems: true)
         XCTAssertEqual(switched.recoveryKind, .accountChanged)
         XCTAssertTrue(switched.canReload)
     }
@@ -167,16 +154,11 @@ final class ICloudFreezeStateTests: XCTestCase {
         XCTAssertEqual(m2.confirmedAccount, accountC)
     }
 
-    func testRecoveryBannerStaysPendingUntilMarkedDisplayedAndReloadValidatesGeneration() {
+    func testReloadIsVoidOnceICloudBreaksAgain() {
         var m = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
         _ = m.apply(.unavailable(.containerUnavailable), hasFrozenItems: true)
         _ = m.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: true)
-        XCTAssertTrue(m.showsRecoveryBanner)
-        XCTAssertTrue(m.hasPendingRecoveryBanner, "没有窗口显示过时须留在待显示队列")
-
-        m.markRecoveryBannerDisplayed()
-        XCTAssertFalse(m.hasPendingRecoveryBanner)
-        XCTAssertTrue(m.showsRecoveryBanner, "标记已显示过不等于已重新载入")
+        XCTAssertTrue(m.canReload, "没点「重新载入」就一直能点，哪个窗口什么时候出现都看得到横幅")
 
         let ticket = m.beginReload()
         XCTAssertNotNil(ticket)
@@ -189,14 +171,12 @@ final class ICloudFreezeStateTests: XCTestCase {
 
         // 再次恢复并完成重载
         _ = m.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: true)
-        XCTAssertTrue(m.hasPendingRecoveryBanner)
         let freshTicket = m.beginReload()
         XCTAssertNotNil(freshTicket)
         XCTAssertTrue(m.finishReload(ticket: freshTicket!))
         XCTAssertFalse(m.isFrozen)
         XCTAssertTrue(m.isUsable)
-        XCTAssertFalse(m.showsRecoveryBanner)
-        XCTAssertFalse(m.hasPendingRecoveryBanner)
+        XCTAssertFalse(m.canReload)
     }
 
     func testReconnectingWhileFrozenKeepsAbnormalHealthAndReloadDisabled() {
@@ -215,7 +195,6 @@ final class ICloudFreezeStateTests: XCTestCase {
         XCTAssertTrue(m.isFrozen)
         let recovered = m.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: false)
         XCTAssertTrue(recovered.didBecomeUsable)
-        XCTAssertFalse(recovered.didRecoverAwaitingReload)
         XCTAssertFalse(m.isFrozen)
         XCTAssertTrue(m.isUsable)
     }
@@ -346,7 +325,6 @@ final class ICloudFreezeStateTests: XCTestCase {
         var m = ICloudFreezeMachine(confirmedAccount: accountA)
         let t = m.apply(.connected(account: accountB, containerPath: containerB), hasFrozenItems: true)
         XCTAssertTrue(t.shouldFreezeNow)
-        XCTAssertTrue(t.didRecoverAwaitingReload)
         XCTAssertEqual(t.generation, m.freezeGeneration)
         XCTAssertTrue(m.canReload)
         XCTAssertEqual(m.beginReload()?.accountChanged, true)

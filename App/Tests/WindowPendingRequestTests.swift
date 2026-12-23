@@ -62,7 +62,7 @@ final class WindowPendingRequestTests: XCTestCase {
             path: doc, sessionID: session.id, mutationRevision: 0, tabIDs: [tabID],
             reason: .saveFailed, retry: { retried = true }
         )
-        await first.sessions.discardAndRemove(id: session.id, revision: session.mutationRevision)
+        await first.sessions.discardAndWait(id: session.id, revision: session.mutationRevision)
         first.ask(.unsavedClose(stale))
         first.resolveUnsavedClose(stale, keepCopy: true)
         try await waitUntil { first.pendingErrorAlert != nil }
@@ -507,7 +507,7 @@ extension WindowPendingRequestTests {
         let b = try await loadedSession(detached, in: second)
         a.applyExternalBatchReplacement("改动一")
         b.applyExternalBatchReplacement("改动二")
-        b.markDeletedRemotely()
+        b.detach(.deletedRemotely)
         first.closeAllTabs()
         XCTAssertTrue(first.isSavingBeforeClose)
         second.closeCurrentTab()
@@ -684,7 +684,7 @@ extension WindowPendingRequestTests {
         win.openFile(path)
         let old = try await loadedSession(path, in: win)
         old.applyExternalBatchReplacement("原稿")
-        old.markDeletedRemotely()
+        old.detach(.deletedRemotely)
         win.closeCurrentTab()
         try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
         let first = try XCTUnwrap(win.pendingUnsavedClose)

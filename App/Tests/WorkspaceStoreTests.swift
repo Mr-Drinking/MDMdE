@@ -551,13 +551,13 @@ final class WorkspaceStoreTests: XCTestCase {
         let handler = WorkspaceAssetSchemeHandler()
         handler.workspaceRootURL = root
 
-        let exact = handler.resolveAsset(try XCTUnwrap(URL(string: "mdmde-asset://ws/Assets/Photo.PNG")))
+        let exact = handler.resolveAssetLocation(try XCTUnwrap(URL(string: "mdmde-asset://ws/Assets/Photo.PNG")))?.fileURL
         XCTAssertNotNil(exact)
         XCTAssertTrue(exact.map { WorkspaceStore.sameFile($0, photo) } == true)
 
-        XCTAssertNil(handler.resolveAsset(try XCTUnwrap(URL(string: "mdmde-asset://ws/assets/photo.png"))))
-        XCTAssertNil(handler.resolveAsset(try XCTUnwrap(URL(string: "mdmde-asset://ws/Assets/photo.png"))))
-        XCTAssertNil(handler.resolveAsset(try XCTUnwrap(URL(string: "mdmde-asset://ws/assets/Photo.PNG"))))
+        XCTAssertNil(handler.resolveAssetLocation(try XCTUnwrap(URL(string: "mdmde-asset://ws/assets/photo.png"))))
+        XCTAssertNil(handler.resolveAssetLocation(try XCTUnwrap(URL(string: "mdmde-asset://ws/Assets/photo.png"))))
+        XCTAssertNil(handler.resolveAssetLocation(try XCTUnwrap(URL(string: "mdmde-asset://ws/assets/Photo.PNG"))))
         XCTAssertEqual(handler.baseURL(for: assets), "mdmde-asset://ws/Assets/")
     }
 

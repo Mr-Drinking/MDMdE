@@ -47,7 +47,7 @@ extension SessionTimingTests {
                     tasks.append(Task { _ = await draft.saveCopyOfCurrentText(into: self.copies) })
                 case 5:
                     trace.record("回前台比对")
-                    tasks.append(Task { await draft.checkExternalModification() })
+                    tasks.append(Task { await draft.scheduleExternalModificationCheck().value })
                 case 6:
                     let milliseconds = Int.random(in: 0...2600, using: &rng)
                     trace.record("推进\(milliseconds)毫秒")
@@ -70,7 +70,7 @@ extension SessionTimingTests {
                 default:
                     if step >= 20, detachedAt == nil {
                         trace.record("断开")
-                        draft.markDeletedRemotely()
+                        draft.detach(.deletedRemotely)
                         detachedAt = w.files.history(at: url).count
                     } else {
                         trace.record("空转")

@@ -70,24 +70,9 @@ public enum ICloudItemSyncStatus: String, Equatable, Hashable, Sendable {
     /// 上传或下载出错。
     case error
 
-    /// 是否需要或允许通过 `startDownloadingUbiquitousItem` 触发/重试下载。
-    public var needsDownload: Bool {
-        self == .notDownloaded || self == .outdated || self == .error
-    }
-
-    /// 仅从展示状态判断本地是否无可用文件内容；精确判断请使用 `ICloudItemAvailability.isMissingLocalContent`。
-    public var isCloudOnly: Bool {
-        self == .notDownloaded
-    }
-
     /// 合并磁盘属性与实时元数据查询给出的两个状态，保留更紧急/明确的提示。
     public static func merged(_ lhs: ICloudItemSyncStatus, _ rhs: ICloudItemSyncStatus) -> ICloudItemSyncStatus {
         lhs.priority >= rhs.priority ? lhs : rhs
-    }
-
-    /// 汇总文件夹内全部子文件的同步状态（供文件树文件夹行展示云端徽标）。
-    public static func folderSummary<S: Sequence>(of childStatuses: S) -> ICloudItemSyncStatus where S.Element == ICloudItemSyncStatus {
-        childStatuses.reduce(.current, merged)
     }
 
     private var priority: Int {
@@ -374,10 +359,7 @@ public enum SyncedPreferenceValue: Equatable, Codable, Sendable {
 }
 
 /// 通过 `NSUbiquitousKeyValueStore` 同类设备间同步的通用偏好设置（不含设备专属书签、标签页和窗口布局）。
-public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 2
-
-    public var schemaVersion: Int
+public struct SyncedPreferencesPayload: Equatable, Sendable {
     public var showsLineNumbers: Bool
     public var lineHeightMultiple: Double
     public var fontSizeOffset: Double
@@ -394,7 +376,6 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
     public var copyPathStyleRaw: String
 
     public init(
-        schemaVersion: Int = Self.currentSchemaVersion,
         showsLineNumbers: Bool = false,
         lineHeightMultiple: Double = SemanticStyle().lineHeightMultiple,
         fontSizeOffset: Double = 0,
@@ -410,7 +391,6 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
         defaultCreateLocationRaw: String = "local",
         copyPathStyleRaw: String = "relative"
     ) {
-        self.schemaVersion = schemaVersion
         self.showsLineNumbers = showsLineNumbers
         self.lineHeightMultiple = lineHeightMultiple
         self.fontSizeOffset = fontSizeOffset
@@ -425,36 +405,6 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
         self.imagePasteFormatRaw = imagePasteFormatRaw
         self.defaultCreateLocationRaw = defaultCreateLocationRaw
         self.copyPathStyleRaw = copyPathStyleRaw
-    }
-
-    public init(from decoder: Decoder) throws {
-        let defaults = SyncedPreferencesPayload()
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        schemaVersion = (try? c.decode(Int.self, forKey: .schemaVersion)) ?? Self.currentSchemaVersion
-        showsLineNumbers = (try? c.decode(Bool.self, forKey: .showsLineNumbers)) ?? defaults.showsLineNumbers
-        let rawLineHeight = (try? c.decode(Double.self, forKey: .lineHeightMultiple)) ?? defaults.lineHeightMultiple
-        lineHeightMultiple = SemanticStyle.lineHeightChoices.contains(rawLineHeight) ? rawLineHeight : defaults.lineHeightMultiple
-        let rawOffset = (try? c.decode(Double.self, forKey: .fontSizeOffset)) ?? defaults.fontSizeOffset
-        fontSizeOffset = min(8, max(-4, rawOffset.rounded()))
-        let rawMaxWidth = (try? c.decode(Double.self, forKey: .maxLineWidth)) ?? defaults.maxLineWidth
-        maxLineWidth = [600.0, 700.0, 820.0, 2000.0].contains(rawMaxWidth) ? rawMaxWidth : defaults.maxLineWidth
-        usesOLEDBlack = (try? c.decode(Bool.self, forKey: .usesOLEDBlack)) ?? defaults.usesOLEDBlack
-        let rawTheme = (try? c.decode(String.self, forKey: .themeRaw)) ?? defaults.themeRaw
-        themeRaw = Self.canonicalThemeRaw(rawTheme) ?? defaults.themeRaw
-        let rawPreviewMode = (try? c.decode(String.self, forKey: .previewModeRaw)) ?? defaults.previewModeRaw
-        previewModeRaw = Self.canonicalPreviewModeRaw(rawPreviewMode) ?? defaults.previewModeRaw
-        let rawNavBehavior = (try? c.decode(String.self, forKey: .navBehaviorRaw)) ?? defaults.navBehaviorRaw
-        navBehaviorRaw = Self.canonicalNavBehaviorRaw(rawNavBehavior) ?? defaults.navBehaviorRaw
-        let rawFileTreeOpen = (try? c.decode(String.self, forKey: .fileTreeOpenBehaviorRaw)) ?? defaults.fileTreeOpenBehaviorRaw
-        fileTreeOpenBehaviorRaw = Self.canonicalFileTreeOpenBehaviorRaw(rawFileTreeOpen) ?? defaults.fileTreeOpenBehaviorRaw
-        opensFileLinksInNewTab = (try? c.decode(Bool.self, forKey: .opensFileLinksInNewTab)) ?? defaults.opensFileLinksInNewTab
-        alwaysShowTabStripOnWide = (try? c.decode(Bool.self, forKey: .alwaysShowTabStripOnWide)) ?? defaults.alwaysShowTabStripOnWide
-        let rawImageFormat = (try? c.decode(String.self, forKey: .imagePasteFormatRaw)) ?? defaults.imagePasteFormatRaw
-        imagePasteFormatRaw = Self.canonicalImagePasteFormatRaw(rawImageFormat) ?? defaults.imagePasteFormatRaw
-        let rawDefaultCreate = (try? c.decode(String.self, forKey: .defaultCreateLocationRaw)) ?? defaults.defaultCreateLocationRaw
-        defaultCreateLocationRaw = DefaultCreateLocation(fromStored: rawDefaultCreate).rawValue
-        let rawCopyPathStyle = (try? c.decode(String.self, forKey: .copyPathStyleRaw)) ?? defaults.copyPathStyleRaw
-        copyPathStyleRaw = CopyPathStyle(fromStored: rawCopyPathStyle).rawValue
     }
 
     public func value(for field: SyncedPreferenceField) -> SyncedPreferenceValue {
@@ -562,13 +512,6 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
         return map
     }
 
-    /// 返回相对默认值被用户显式修改过的字段集合（用于首次开启 KVS 同步时补种云端缺失的键）。
-    public func nonDefaultFields(comparedTo defaults: SyncedPreferencesPayload = SyncedPreferencesPayload()) -> [SyncedPreferenceField] {
-        SyncedPreferenceField.allCases.filter { field in
-            value(for: field) != defaults.value(for: field)
-        }
-    }
-
     private static func canonicalThemeRaw(_ raw: String) -> String? {
         switch raw {
         case "system", "跟随系统": "system"
@@ -629,14 +572,6 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
         default: nil
         }
     }
-
-    public func encodedData() -> Data? {
-        try? JSONEncoder().encode(self)
-    }
-
-    public static func decode(from data: Data) -> SyncedPreferencesPayload? {
-        try? JSONDecoder().decode(SyncedPreferencesPayload.self, from: data)
-    }
 }
 
 /// 打开「同步设置与个人收藏」时，把云端已有的状态和本机此刻的状态放在一起比（作者定，2026-12-15）。
@@ -650,8 +585,8 @@ public struct SyncedPreferencesPayload: Codable, Equatable, Sendable {
 ///   R1 起本机的 iCloud 收藏存的就是规范路径，不等容器接上也算得出来；传 nil 表示不比收藏。
 public struct InitialSyncComparison: Equatable, Sendable {
     public let localPreferences: SyncedPreferencesPayload
-    /// 本机的 iCloud 个人收藏（容器规范相对路径）；为 nil 时不比收藏。
-    public let localCanonicalFavorites: [String]?
+    /// 本机的 iCloud 个人收藏（容器规范相对路径）。
+    public let localCanonicalFavorites: [String]
     /// 云端这边的整套设置：已有的键盖在默认值上。越界的数值、认不出的枚举当作没有。
     public let cloudPreferences: SyncedPreferencesPayload
     /// 云端的收藏记录；没有记录时为 nil。
@@ -659,7 +594,7 @@ public struct InitialSyncComparison: Equatable, Sendable {
 
     public init(
         localPreferences: SyncedPreferencesPayload,
-        localCanonicalFavorites: [String]?,
+        localCanonicalFavorites: [String],
         remotePreferences: [SyncedPreferenceField: SyncedPreferenceValue],
         remoteCanonicalFavorites: [String]?
     ) {
@@ -674,8 +609,7 @@ public struct InitialSyncComparison: Equatable, Sendable {
     }
 
     public var favoritesDiffer: Bool {
-        guard let localCanonicalFavorites else { return false }
-        return Self.normalizedSet(localCanonicalFavorites) != Self.normalizedSet(cloudCanonicalFavorites ?? [])
+        Self.normalizedSet(localCanonicalFavorites) != Self.normalizedSet(cloudCanonicalFavorites ?? [])
     }
 
     /// 两边完全一致：不用问，直接开始同步。
@@ -689,11 +623,6 @@ public struct InitialSyncComparison: Equatable, Sendable {
 
 /// iCloud 工作区规则（与 Git 互斥、路径归属分类与外部 iCloud 禁止规则）。
 public enum ICloudWorkspaceRules {
-    /// 当工作区位于 iCloud 且同时包含 `.git` 时，按约定视为 iCloud 工作区并禁止在此提供 Git，防止同步产生冲突副本损坏 `.git`。
-    public static func isGitInsideICloud(hasGitDirectory: Bool, isInICloud: Bool) -> Bool {
-        hasGitDirectory && isInICloud
-    }
-
     /// 判断目录路径是否位于系统 iCloud 云盘路径（Library/Mobile Documents）内。
     public static func isMobileDocumentsPath(_ path: String) -> Bool {
         path.contains("/Library/Mobile Documents/") || path.hasSuffix("/Library/Mobile Documents")

@@ -439,7 +439,7 @@ final class WindowDialogPresentationTests: XCTestCase {
         try await launch()
         let outside = root.appending(path: "外来.md")
         try Data("外面的字\n".utf8).write(to: outside)
-        model.requestImportFiles(into: "笔记")
+        model.requestImportFiles(into: .folder("笔记"))
         let shown = try await expect(UIDocumentPickerViewController.self)
         let picker = try XCTUnwrap(shown as? UIDocumentPickerViewController)
         XCTAssertTrue(picker.allowsMultipleSelection)

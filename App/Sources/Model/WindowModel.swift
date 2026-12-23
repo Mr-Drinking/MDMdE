@@ -641,7 +641,7 @@ final class WindowModel {
         }
     }
 
-    func revealInFileTree(_ path: String, usesSidebar: Bool, preferLarge: Bool = false) {
+    func revealInFileTree(_ path: String, usesSidebar: Bool) {
         let ws = WorkspacePath.workspace(of: path)
         if let section = store.workspace(named: ws)?.section {
             setLocationSectionExpanded(section, true)
@@ -662,7 +662,7 @@ final class WindowModel {
             closeTabOverview()
             dismissKeyboard()
             withAnimation(.snappy(duration: 0.26)) {
-                fileTreeDetent = preferLarge ? .large : .medium
+                fileTreeDetent = .medium
             }
         }
     }

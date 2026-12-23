@@ -144,13 +144,13 @@ private final class World {
         followed = names
         for name in old.filter({ names[$0.key] == nil }).values.sorted() {
             let change = FileChange(path: name, kind: .deleted, isDirectory: true, operationID: UUID())
-            channel.publish(FileChangeBatch(changes: [change], operationID: UUID()))
+            channel.publish(FileChangeBatch(changes: [change]))
         }
         let renamed = Dictionary(uniqueKeysWithValues: old.compactMap { id, name in
             names[id].flatMap { $0 == name ? nil : (name, $0) }
         })
         pool.migrateActiveSessions(using: renamed)
-        if !renamed.isEmpty { channel.publish(FileChangeBatch(internalRewrites: renamed, operationID: UUID())) }
+        if !renamed.isEmpty { channel.publish(FileChangeBatch(internalRewrites: renamed)) }
     }
 
     func noteMounted(_ id: Int) { followed[id] = names[id] }

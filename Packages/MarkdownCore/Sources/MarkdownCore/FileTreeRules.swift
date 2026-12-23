@@ -144,14 +144,6 @@ public enum CreateItemDestination: Equatable, Sendable {
 
 /// 文件面板「＋」新建文稿/文件夹的目标位置与弹窗提示规则。
 public enum FileTreeCreateRules {
-    /// 本机模式：「斟酌笔记」存在就建在其下，不在就建在根目录。
-    public static func toolbarDestination(
-        hasDefaultWorkspace: Bool,
-        defaultWorkspaceName: String = "斟酌笔记"
-    ) -> CreateItemDestination {
-        hasDefaultWorkspace ? .builtIn(defaultWorkspaceName) : .appDocumentsRoot
-    }
-
     /// 结合设置里的默认新建位置（本地 / iCloud）：两边规则完全对称，对应位置的「斟酌笔记」存在就建在其下，不在就建在对应根目录。
     /// iCloud 不可用或已关闭时自动回落到本地。
     public static func toolbarDestination(
@@ -185,17 +177,6 @@ public enum FileTreeCreateRules {
     ) -> Bool {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return isValidItemName(name) && !reservedNames.contains { PathIdentity.equals($0, name, caseSensitive: false) }
-    }
-
-    /// 当前文稿与上次访问的目录都可能已失去授权。
-    public static func preferredDestination(
-        currentDocument: String?, lastFolder: String, roots: [String], canCreate: (String) -> Bool
-    ) -> CreateItemDestination {
-        let candidates = [currentDocument.map(WorkspacePath.parent) ?? "", lastFolder] + roots
-        guard let folder = candidates.first(where: { !$0.isEmpty && canCreate($0) }) else {
-            return .appDocumentsRoot
-        }
-        return .folder(folder)
     }
 
     /// 询问新建名称的弹窗说明。由文件面板「＋」打开时用分号连接长按文件夹「在此处…」的提示（单行不换行）。

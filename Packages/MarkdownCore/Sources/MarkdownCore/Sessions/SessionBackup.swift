@@ -76,12 +76,6 @@ public struct SessionBackup: Codable, Sendable {
 
     enum Recovery { case readOnly, alreadySaved, conflict, resume }
 
-    @available(macOS 14, iOS 17, *)
-    @MainActor
-    func recovery(disk: Data?) -> Recovery {
-        recovery(fingerprint: disk.map(Self.digest))
-    }
-
     /// 重启恢复和冻结重载共用。正文没变、文件标识却换了：可能是系统重新下载的同一篇，也可能是后来占了同名位置的另一份，
     /// 分不出来，交给用户在冲突里选，不悄悄写进去。
     @available(macOS 14, iOS 17, *)

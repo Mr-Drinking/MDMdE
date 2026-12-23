@@ -20,16 +20,6 @@ public struct Heading: Equatable, Sendable {
     }
 }
 
-public struct OutlineNode: Equatable, Sendable {
-    public let heading: Heading
-    public var children: [OutlineNode] = []
-
-    public init(heading: Heading, children: [OutlineNode] = []) {
-        self.heading = heading
-        self.children = children
-    }
-}
-
 public enum OutlineScanner {
 
     public static func headings(in text: String) -> [Heading] {
@@ -117,31 +107,6 @@ public enum OutlineScanner {
     /// 第一个标题之前、没有标题时为 nil。
     public static func headingIndex(atLine line: Int, in headings: [Heading]) -> Int? {
         headings.lastIndex { $0.line <= line }
-    }
-
-    /// 把标题列表组织成树。maxDepth 之外的层级仍保留在树里，是否展开由界面决定。
-    public static func tree(from headings: [Heading]) -> [OutlineNode] {
-        var roots: [OutlineNode] = []
-        var path: [Int] = []
-
-        func append(_ node: OutlineNode, at path: ArraySlice<Int>, into nodes: inout [OutlineNode]) -> Int {
-            if let first = path.first {
-                return append(node, at: path.dropFirst(), into: &nodes[first].children)
-            }
-            nodes.append(node)
-            return nodes.count - 1
-        }
-        func level(at path: ArraySlice<Int>, in nodes: [OutlineNode]) -> Int {
-            let node = nodes[path.first!]
-            return path.count == 1 ? node.heading.level : level(at: path.dropFirst(), in: node.children)
-        }
-
-        for heading in headings {
-            while !path.isEmpty, level(at: path[...], in: roots) >= heading.level { path.removeLast() }
-            let index = append(OutlineNode(heading: heading), at: path[...], into: &roots)
-            path.append(index)
-        }
-        return roots
     }
 }
 

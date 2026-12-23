@@ -329,7 +329,6 @@ open class DocumentSessionCore {
             }
             guard opened else {
                 closeStagedDocument(doc)
-                if newFiles.isCloudUnavailable(at: url) { return .stayedFrozen }
                 if newFiles.fileExists(at: url) || newFiles.isPlaceholder(at: url) || !newFiles.isParentAccessible(for: url) {
                     return .temporarilyUnavailable
                 }
@@ -651,7 +650,6 @@ open class DocumentSessionCore {
     /// 这时冲突标记还没清，照常交给 `handleExternalReload` 会被它的守卫挡掉（修复重构计划 2B）。
     @ObservationIgnored private var isCapturingRevertRead = false
     @ObservationIgnored private var revertReadContents: DecodedDocumentText?
-    /// 供测试或上层观察的回调占位已移除：所有外部文件变化均经统一通道（`FileChangeChannel`）分发。
     public init(
         id: SessionID = SessionID(),
         logicalPath: String,
@@ -828,7 +826,6 @@ open class DocumentSessionCore {
     open func didReplaceDocumentBacking(_ newDocument: any SessionDocument) {}
     open func requestCloudUpdate() {}
     open func downloadBeforeOpening() -> Task<URL, Error>? { nil }
-    open func downloadDidFinish() {}
     open func isCancelledDownload(_ error: Error) -> Bool { error is CancellationError }
     open func readConflictVersions() -> Bool { backing.hasConflictVersions }
     open func viewportSnapshot(for windowID: UUID? = nil) -> SavedViewportSnapshot {
@@ -865,11 +862,6 @@ open class DocumentSessionCore {
         onDetach?(self)
         // 断开时的提前补写可能失败，原定的一秒备份仍要执行。
         if backupImmediately { backUpNow() }
-    }
-
-    /// 远端或外部把文稿删除、移出工作区时调用。
-    public func markDeletedRemotely(movedToURL: URL? = nil) {
-        detach(.deletedRemotely, movedToURL: movedToURL)
     }
 
     /// 已收到真实外部移动、还没核对完的，当场落定为断开。冻结、所在的外部文件夹换名字时用：
@@ -1016,7 +1008,7 @@ open class DocumentSessionCore {
     func retryRemovalCheck() {
         guard state.checkingRemoval, externalCheckTimer == nil, !isClosed, !isDetached, !isFrozen,
               latestHandledEventSequence == backing.latestPresentedEvent,
-              isCloudUnavailableForSession?() != true, !files.isCloudUnavailable(at: originalURL),
+              isCloudUnavailableForSession?() != true,
               isWorkspaceInaccessible?(logicalPath) != true else { return }
         // 只改写法的移动通知可能被随后的删除通知盖过（只处理最新一条）。呈现者已在新写法上，这里补上，
         // 否则下面按原地址核对永远对不上，会话一直停在核对中、不能保存也没有横幅。
@@ -1136,7 +1128,6 @@ open class DocumentSessionCore {
                 downloadTask = nil
                 isDownloadingFromICloud = false
                 guard !isClosed, !state.closing, !isFrozen else { return }
-                downloadDidFinish()
             } catch {
                 downloadTask = nil
                 isDownloadingFromICloud = false
@@ -1618,12 +1609,6 @@ open class DocumentSessionCore {
             scheduledCheck = nil
             let force = scheduledCheckForces
             scheduledCheckForces = false
-            await checkInQueue(force: force)
-        }
-    }
-
-    public func checkExternalModification(force: Bool = false) async {
-        await operations.run(cancellable: true, rejectingWith: ()) {
             await checkInQueue(force: force)
         }
     }

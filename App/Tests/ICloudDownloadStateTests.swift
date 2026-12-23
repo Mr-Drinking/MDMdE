@@ -447,7 +447,7 @@ final class ICloudDownloadStateTests: XCTestCase {
         for folder in store.folders.sorted() {
             let prefix = folder + "/"
             let descendants = store.files.filter { $0.hasPrefix(prefix) }.map { store.availability(for: $0) }
-            let expectedStatus = ICloudItemSyncStatus.folderSummary(of: descendants.map(\.syncStatus))
+            let expectedStatus = descendants.map(\.syncStatus).reduce(.current, ICloudItemSyncStatus.merged)
             let expectedDownloadable = descendants.contains {
                 ($0.canRequestDownload || $0.isMissingLocalContent) && $0.syncStatus != .downloading
             }

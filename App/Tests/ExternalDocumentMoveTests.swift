@@ -230,7 +230,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         try Data("# 原子写\n\nreplaceItemAt新文。\n".utf8).write(to: temp)
         _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
         try await Task.sleep(for: .milliseconds(250))
-        await session.checkExternalModification(force: true)
+        await session.scheduleExternalModificationCheck(force: true).value
         XCTAssertFalse(session.isDetached, "replaceItemAt 不得误判已移走")
         XCTAssertTrue(session.hasExternalConflict)
         XCTAssertEqual(session.currentText, "本机草稿\n")
@@ -294,12 +294,6 @@ final class ExternalDocumentMoveTests: XCTestCase {
         try await waitUntil { win.currentDocument == renamed && shared.isFavorite(renamed) }
         XCTAssertFalse(session.isDetached)
         XCTAssertFalse(shared.isFavorite(oldFav))
-    }
-
-    func testVolumeCaseSensitivityProbeReturnsBoolOnSimulator() throws {
-        let app = try makeApp()
-        let result = WorkspaceStore.volumeSupportsCaseSensitiveNames(at: app.store.documentsDirectoryURL)
-        XCTAssertNotNil(result, "模拟器本机卷应能读出 volumeSupportsCaseSensitiveNamesKey")
     }
 
     // MARK: - 审查04 / 审查12（R6重写）
@@ -388,7 +382,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         let old = try await loadedSession(path, in: first)
         let oldTab = first.selectedID
         old.applyExternalBatchReplacement("仅在旧会话中的文字")
-        old.markDeletedRemotely()
+        old.detach(.deletedRemotely)
         try Data("新原件\n".utf8).write(to: old.fileURL, options: .atomic)
         await store.rescanAllWorkspacesAsync()
         second.openFile(path)
@@ -423,7 +417,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         win.openFile(path)
         let session = try await loadedSession(path, in: win)
         session.applyExternalBatchReplacement("初稿")
-        session.markDeletedRemotely()
+        session.detach(.deletedRemotely)
         win.closeTab(win.selectedID)
         try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
         let first = try XCTUnwrap(win.pendingUnsavedClose)
@@ -450,7 +444,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         let original = try await loadedSession(a, in: win)
         let oldTabID = win.selectedID
         original.applyExternalBatchReplacement("旧页的稿")
-        original.markDeletedRemotely()
+        original.detach(.deletedRemotely)
         let opener = win.currentTab
         try Data("替代稿\n".utf8).write(to: source, options: .atomic)
         await store.rescanAllWorkspacesAsync()
@@ -514,7 +508,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         let path = try await store.createDocument(in: folder, named: "缓存")
         let draft = try await loadedSession(path, in: win)
         draft.applyExternalBatchReplacement("尚未另存")
-        draft.markDeletedRemotely()
+        draft.detach(.deletedRemotely)
         shared.pruneAllUnusedSessions()
         try await settle()
         XCTAssertTrue(shared.sessions.session(id: draft.id) === draft)
@@ -1254,8 +1248,8 @@ extension ExternalDocumentMoveTests {
         second.openFile(path)
         let interim = try await loadedSession(path, in: second)
         XCTAssertNotEqual(interim.id, original.id)
-        interim.markDeletedRemotely()
-        await shared.sessions.discardAndRemove(id: interim.id, revision: interim.mutationRevision)
+        interim.detach(.deletedRemotely)
+        await shared.sessions.discardAndWait(id: interim.id, revision: interim.mutationRevision)
         try FileManager.default.removeItem(at: source)
         try await coordinatedMove(away, to: source)
         await store.rescanAllWorkspacesAsync()

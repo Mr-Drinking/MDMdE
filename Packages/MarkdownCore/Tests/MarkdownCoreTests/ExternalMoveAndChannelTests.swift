@@ -105,7 +105,7 @@ final class ExternalMoveAndChannelTests: XCTestCase {
         await w2.clock.advance(by: 20)
         w2.files.install("外部新内容\n", at: dirty.fileURL)
         await w2.clock.advance(by: 100)
-        await dirty.checkExternalModification(force: true)
+        await dirty.scheduleExternalModificationCheck(force: true).value
         XCTAssertFalse(dirty.isDetached)
         XCTAssertTrue(dirty.hasExternalConflict)
         XCTAssertEqual(w2.files.text(at: dirty.fileURL), "外部新内容\n")
@@ -118,7 +118,7 @@ final class ExternalMoveAndChannelTests: XCTestCase {
         await w3.clock.advance(by: 20)
         w3.files.install("外部新版\n", at: clean.fileURL)
         await w3.clock.advance(by: 100)
-        await clean.checkExternalModification(force: true)
+        await clean.scheduleExternalModificationCheck(force: true).value
         XCTAssertFalse(clean.isDetached)
         XCTAssertEqual(clean.currentText, "外部新版\n")
     }
@@ -139,12 +139,13 @@ final class ExternalMoveAndChannelTests: XCTestCase {
         let w = World()
         let cloud = try await w.open("云端", cloud: true)
         w.cloudUnavailable = true
-        w.files.cloudAvailable = false
-        w.channel.publish(FileChangeBatch(changes: [
-            FileChange(path: cloud.logicalPath, kind: .deleted, isDirectory: false),
-        ]))
+        try w.files.deleteExternally(at: cloud.fileURL)
+        w.channel.publish(FileChangeBatch(changes: [FileChange(path: cloud.logicalPath, kind: .deleted, isDirectory: false)]))
         await w.clock.advance(by: 150)
         XCTAssertFalse(cloud.isDetached, "iCloud不可用不算已移走")
+        w.cloudUnavailable = false
+        await w.pool.checkExternalModifications().value
+        XCTAssertTrue(cloud.isDetached, "iCloud恢复以后重新核对，原件真的没了照常断开")
 
         let w2 = World()
         let ext = try await w2.openExact("Device:外接/甲.md")
@@ -285,8 +286,7 @@ final class ExternalMoveAndChannelTests: XCTestCase {
                 FileChange(path: old, kind: .deleted, operationID: opID),
                 FileChange(path: new, kind: .added, operationID: opID),
             ],
-            internalRewrites: [old: new],
-            operationID: opID
+            internalRewrites: [old: new]
         ))
         XCTAssertFalse(session.isDetached)
         XCTAssertNil(w.persistedSnapshots[old])
@@ -477,7 +477,7 @@ extension ExternalMoveAndChannelTests {
             w.files.install("原文\n", at: old)
             w.channel.publish(.init(changes: [.init(path: doc.logicalPath, kind: .added)], isRescan: true))
             await w.clock.advance(by: 100)
-            await doc.checkExternalModification(force: true)
+            await doc.scheduleExternalModificationCheck(force: true).value
             XCTAssertFalse(doc.isDetached)
             XCTAssertFalse(doc.backing.isWriteBlocked)
         }
@@ -521,7 +521,7 @@ extension ExternalMoveAndChannelTests {
         await w.clock.advance(by: 30)
         w.files.install("原文\n", at: original)
         await w.clock.advance(by: 100)
-        await doc.checkExternalModification(force: true)
+        await doc.scheduleExternalModificationCheck(force: true).value
         XCTAssertTrue(doc.canEdit)
         XCTAssertFalse(doc.backing.isWriteBlocked)
         await w.clock.advance(by: 5000)
@@ -541,7 +541,7 @@ extension ExternalMoveAndChannelTests {
         await w.clock.advance(by: 35)
         w.files.install("原文\n", at: url)
         await w.clock.advance(by: 120)
-        await doc.checkExternalModification(force: true)
+        await doc.scheduleExternalModificationCheck(force: true).value
         XCTAssertFalse(doc.backing.isWriteBlocked)
         XCTAssertTrue(doc.backing.hasUnsavedChanges, "核对完由会话补记")
         let saved = await doc.flushSaveIfNeeded()
@@ -662,7 +662,7 @@ extension ExternalMoveAndChannelTests {
         XCTAssertEqual(saved.first?.detached, false)
         w.channel.publish(.init(changes: [.init(path: doc.logicalPath, kind: .deleted)], isRescan: true))
         await w.clock.advance(by: 150)
-        await doc.checkExternalModification(force: true)
+        await doc.scheduleExternalModificationCheck(force: true).value
         XCTAssertFalse(doc.isDetached)
         XCTAssertTrue(doc.hasUnsavedChanges)
         XCTAssertFalse(doc.backing.isWriteBlocked)
@@ -670,7 +670,7 @@ extension ExternalMoveAndChannelTests {
         let draft = try XCTUnwrap(persisted.first)
         XCTAssertEqual(draft.text, "恢复用草稿")
         XCTAssertEqual(draft.detached, false)
-        XCTAssertEqual(draft.recovery(disk: Data("原文\n".utf8)), .resume)
+        XCTAssertEqual(draft.recovery(fingerprint: SessionBackup.digest(Data("原文\n".utf8))), .resume)
     }
 }
 
@@ -874,7 +874,7 @@ extension ExternalMoveAndChannelTests {
         XCTAssertNil(w.files.text(at: url))
         w.files.install("原文\n", at: url)
         await w.clock.advance(by: 120)
-        await doc.checkExternalModification(force: true)
+        await doc.scheduleExternalModificationCheck(force: true).value
         XCTAssertFalse(doc.isCheckingExternalRemoval)
         XCTAssertFalse(doc.backing.isWriteBlocked)
         await w.clock.advance(by: 2500)
@@ -908,7 +908,7 @@ extension ExternalMoveAndChannelTests {
         try w.files.deleteExternally(at: upper)
         w.files.install("原文\n", at: upper)
         await w.clock.advance(by: 400)
-        await doc.checkExternalModification(force: true)
+        await doc.scheduleExternalModificationCheck(force: true).value
         XCTAssertFalse(doc.isDetached)
         XCTAssertFalse(doc.isCheckingExternalRemoval, "不能一直停在核对中")
         XCTAssertEqual(doc.logicalPath, "目录/A.md", "补上写法变化")

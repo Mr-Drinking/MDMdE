@@ -41,7 +41,7 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "第一段。\n")
 
         try replaceDiskText("磁盘更新。\n", at: url)
-        await session.checkExternalModification()
+        await session.scheduleExternalModificationCheck().value
         XCTAssertEqual(session.currentText, "磁盘更新。\n")
         XCTAssertFalse(session.hasExternalConflict)
         _ = await session.closeDocument()
@@ -78,7 +78,7 @@ final class DocumentSessionTests: XCTestCase {
 
         let saved = await session.flushSaveIfNeeded()
         XCTAssertTrue(saved)
-        await session.checkExternalModification()
+        await session.scheduleExternalModificationCheck().value
         XCTAssertEqual(session.currentText, "编辑。\n\n")
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "编辑。\n")
         XCTAssertFalse(session.hasExternalConflict)
@@ -307,7 +307,7 @@ final class DocumentSessionTests: XCTestCase {
         let saved = await session.flushSaveIfNeeded()
         XCTAssertTrue(saved)
         let revBeforeCheck = session.textRevision
-        await session.checkExternalModification()
+        await session.scheduleExternalModificationCheck().value
         XCTAssertFalse(session.hasExternalConflict)
         XCTAssertEqual(session.textRevision, revBeforeCheck, "自己刚保存的文件不应在外部修改检查时触发重读或误报冲突")
         _ = await session.closeDocument()
@@ -319,7 +319,7 @@ final class DocumentSessionTests: XCTestCase {
         let session = await openSession(url)
         session.applyExternalBatchReplacement("尚未保存的本地草稿。\n")
         try replaceDiskText("磁盘上的较新版本。\n", at: url)
-        await session.checkExternalModification()
+        await session.scheduleExternalModificationCheck().value
         XCTAssertTrue(session.hasExternalConflict)
 
         await session.resolveConflictByReloadingDisk()
@@ -443,7 +443,7 @@ final class DocumentSessionTests: XCTestCase {
         let session = await openSession(url)
         try await enterConflict(session, url: url)
         let chosen = try makeChosenVersionFile(in: directory, text: "所选的历史版本。\n")
-        session.markDeletedRemotely()
+        session.detach(.deletedRemotely)
 
         await session.resolveConflict(choosingVersionAt: chosen, replaceItem: Self.copyContents(of: chosen))
         await session.resolveConflictByReloadingDisk()
@@ -526,7 +526,7 @@ final class DocumentSessionTests: XCTestCase {
         let session = await openSession(url, path: "笔记/\(longStem).md")
         session.applyExternalBatchReplacement("本地尚未落盘的长文件名改动。\n")
         try replaceDiskText("另一台设备写入的版本。\n", at: url)
-        await session.checkExternalModification()
+        await session.scheduleExternalModificationCheck().value
         XCTAssertTrue(session.hasExternalConflict)
 
         await session.resolveConflictByKeepingLocal()
@@ -625,7 +625,7 @@ final class DocumentSessionTests: XCTestCase {
         session.applyExternalBatchReplacement("新输入。")
         try touch(url, secondsAhead: 5)
 
-        await session.checkExternalModification()
+        await session.scheduleExternalModificationCheck().value
         XCTAssertFalse(session.hasExternalConflict)
         XCTAssertEqual(session.currentText, "新输入。")
 
@@ -637,7 +637,7 @@ final class DocumentSessionTests: XCTestCase {
 
         // 自己刚存的不算外部修改
         let revision = session.textRevision
-        await session.checkExternalModification()
+        await session.scheduleExternalModificationCheck().value
         XCTAssertFalse(session.hasExternalConflict)
         XCTAssertEqual(session.textRevision, revision)
         XCTAssertEqual(session.currentText, "新输入。")
@@ -656,7 +656,7 @@ final class DocumentSessionTests: XCTestCase {
         let revision = session.textRevision
 
         try touch(url, secondsAhead: 5)
-        await session.checkExternalModification()
+        await session.scheduleExternalModificationCheck().value
         XCTAssertEqual(session.currentText, "第一段。\n\n", "只改了修改时间时不能把编辑器里文末的空行抹掉")
         XCTAssertEqual(session.textRevision, revision, "内容没变不该重载")
         XCTAssertFalse(session.hasExternalConflict)
@@ -695,7 +695,7 @@ final class DocumentSessionTests: XCTestCase {
             typedText = editor.textView.text
         }
         let revisionBefore = session.textRevision
-        await session.checkExternalModification()
+        await session.scheduleExternalModificationCheck().value
 
         let typed = try XCTUnwrap(typedText, "重载磁盘版本时应经过一次 UIDocument 的禁编与放开")
         XCTAssertTrue(typed.contains("磁盘更新。"), typed)
@@ -725,7 +725,7 @@ final class DocumentSessionTests: XCTestCase {
         try XCTUnwrap("旧编码正文。\n".data(using: .utf16)).write(to: legacyURL)
         let legacy = await openSession(legacyURL, path: "笔记/旧编码.md")
         XCTAssertTrue(legacy.requiresUTF8Conversion)
-        legacy.markDeletedRemotely()
+        legacy.detach(.deletedRemotely)
         let revisionBefore = legacy.mutationRevision
         legacy.confirmConvertToUTF8AndEdit()
         XCTAssertTrue(legacy.requiresUTF8Conversion, "原件已经没了，不该再放开编辑")
@@ -736,7 +736,7 @@ final class DocumentSessionTests: XCTestCase {
         let url = directory.appending(path: "审计.md")
         try Data("原文。\n".utf8).write(to: url)
         let session = await openSession(url)
-        session.markDeletedRemotely()
+        session.detach(.deletedRemotely)
         // 同一位置后来又出现了文件（别处恢复、同名新建）：系统让 UIDocument 重读时，会话不跟着换内容
         try replaceDiskText("别处后来写的内容。\n", at: url)
         await withCheckedContinuation { continuation in
@@ -1179,7 +1179,7 @@ final class DocumentSessionTests: XCTestCase {
         let original = saving.document.onDidSaveToDisk
         saving.document.onDidSaveToDisk = {
             original?()
-            deleted.markDeletedRemotely()
+            deleted.detach(.deletedRemotely)
         }
     }
 
@@ -1244,7 +1244,7 @@ final class DocumentSessionTests: XCTestCase {
         let sessionA = try XCTUnwrap(win.documentSession(for: pathA))
         try await waitUntil { sessionA.isLoaded }
         sessionA.applyExternalBatchReplacement("没保存的内容。")
-        sessionA.markDeletedRemotely()
+        sessionA.detach(.deletedRemotely)
 
         win.openFile(pathB)                  // 发起离开：存盘（这里是直接失败）是异步的
         win.closeDetachedDocumentTab(tabA, sessionID: sessionA.id)    // 用户在横幅上明确放弃，标签页当场关掉
@@ -1440,7 +1440,7 @@ final class DocumentSessionTests: XCTestCase {
     private func enterConflict(_ session: DocumentSession, url: URL) async throws {
         session.applyExternalBatchReplacement("本机未保存的改动。")
         try replaceDiskText("另一台设备的版本。\n", at: url)
-        await session.checkExternalModification()
+        await session.scheduleExternalModificationCheck().value
         XCTAssertTrue(session.hasExternalConflict)
     }
 
@@ -1600,7 +1600,7 @@ extension DocumentSessionTests {
         first.document.onDidSaveToDisk = {
             original?()
             second.applyExternalBatchReplacement("在另一篇存盘期间输入的文字")
-            second.markDeletedRemotely()
+            second.detach(.deletedRemotely)
         }
         win.closeAllTabs()
         try await waitUntil { !win.isSavingBeforeClose && second.isDetached }
@@ -1628,7 +1628,7 @@ extension DocumentSessionTests {
         XCTAssertEqual(Array(editor.currentText.utf8), Array(before.utf8))
         XCTAssertFalse(session.hasUnsavedChanges)
         try replaceDiskText(after, at: url)
-        await session.checkExternalModification()
+        await session.scheduleExternalModificationCheck().value
         XCTAssertEqual(Array(editor.currentText.utf8), Array(after.utf8))
         XCTAssertFalse(session.hasUnsavedChanges)
         _ = await session.closeDocument()
@@ -1637,27 +1637,6 @@ extension DocumentSessionTests {
 }
 
 extension DocumentSessionTests {
-    func testSessionFileInfoFollowsContentAndMove() async throws {
-        let (folder, url) = try makeDocument()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let files: any SessionFileSystem = CoordinatedSessionFiles()
-        try Data("甲".utf8).write(to: url)
-        let first = try await files.info(at: url)
-        XCTAssertFalse(first.isPlaceholder)
-        XCTAssertNotNil(first.fingerprint)
-        let renamed = folder.appending(path: "新名字.md")
-        try await files.move(from: url, to: renamed)
-        let second = try await files.info(at: renamed)
-        XCTAssertEqual(first.fingerprint, second.fingerprint)
-        XCTAssertFalse(files.fileExists(at: url))
-        try Data("乙".utf8).write(to: renamed)
-        let third = try await files.info(at: renamed)
-        XCTAssertNotEqual(second.fingerprint, third.fingerprint)
-        let read = try await files.read(at: renamed, version: false)
-        XCTAssertEqual(read.data, Data("乙".utf8))
-        XCTAssertEqual(third.modificationDate, read.modDate)
-    }
-
     /// R5审计：外部仅改CRLF或加UTF-8 BOM时判为无变化，后续真实UIDocument协调保存不应触发假冲突。
     func testCoordinatedSaveAfterExternalCRLFChangeSucceedsWithoutFalseConflict() async throws {
         let (directory, url) = try makeDocument()
@@ -1665,7 +1644,7 @@ extension DocumentSessionTests {
         try Data("第一行\n".utf8).write(to: url)
         let session = await openSession(url)
         try replaceDiskText("第一行\r\n", at: url)
-        await session.checkExternalModification()
+        await session.scheduleExternalModificationCheck().value
         XCTAssertFalse(session.hasExternalConflict)
         session.applyExternalBatchReplacement("第一行\n第二行")
         let saved = await session.flushSaveIfNeeded()
@@ -1703,7 +1682,7 @@ extension DocumentSessionTests {
         await session.startOpening(snapshot: nil).value
         session.applyExternalBatchReplacement("本机版本")
         try replaceDiskText("外部一\n", at: url)
-        await session.checkExternalModification()
+        await session.scheduleExternalModificationCheck().value
         XCTAssertTrue(session.hasExternalConflict)
 
         let originalDate = try XCTUnwrap(MarkdownDocument.contentModificationDate(of: url))

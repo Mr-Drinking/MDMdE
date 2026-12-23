@@ -75,12 +75,6 @@ enum NavButtonBehavior: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let raw = (try? container.decode(String.self)) ?? "parentPath"
-        self = NavButtonBehavior(fromStored: raw)
-    }
-
     var descriptionText: String {
         switch self {
         case .parentPath:
@@ -112,12 +106,6 @@ enum FileTreeOpenBehavior: String, CaseIterable, Identifiable, Codable, Sendable
         case "replaceCurrent", "替换当前标签页": self = .replaceCurrent
         default: self = .newTab
         }
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let raw = (try? container.decode(String.self)) ?? "newTab"
-        self = FileTreeOpenBehavior(fromStored: raw)
     }
 }
 
@@ -373,10 +361,6 @@ enum FileImporterRequest: Identifiable, Equatable {
 enum AppVersion {
     static var marketing: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.3"
-    }
-
-    static var build: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "4"
     }
 
     static var displayString: String { marketing }

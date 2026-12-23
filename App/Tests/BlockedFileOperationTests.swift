@@ -594,7 +594,7 @@ final class BlockedFileOperationTests: XCTestCase {
         try FileManager.default.setAttributes(
             [.modificationDate: Date().addingTimeInterval(2)], ofItemAtPath: session.fileURL.path
         )
-        await session.checkExternalModification()
+        await session.scheduleExternalModificationCheck().value
         XCTAssertTrue(session.hasExternalConflict)
     }
 

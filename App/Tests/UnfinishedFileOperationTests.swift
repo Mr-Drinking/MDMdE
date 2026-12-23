@@ -16,7 +16,7 @@ final class UnfinishedFileOperationTests: XCTestCase {
     /// 拷贝、复制、导入文件夹，里面有一篇读不出：不留下半个文件夹，也不留隐藏的临时文件夹。读得出了再来，照常做成。
     func testFailedFolderCopyLeavesNothingBehind() async throws {
         let fm = FileManager.default
-        for name in ["复制", "粘贴", "粘贴（老入口）", "导入"] {
+        for name in ["复制", "粘贴", "导入"] {
             let env = try makeEnv()
             let source = (name == "导入" ? env.root : env.documents.appending(path: "甲夹")).appending(path: "资料", directoryHint: .isDirectory)
             try fm.createDirectory(at: source, withIntermediateDirectories: true)
@@ -30,8 +30,7 @@ final class UnfinishedFileOperationTests: XCTestCase {
                 switch name {
                 case "复制": _ = try await env.store.duplicate(path: "甲夹/资料")
                 case "粘贴": _ = try await env.store.copy(paths: ["甲夹/资料"], toFolder: "乙夹", conflictPolicy: .ask)
-                case "导入": _ = try await env.store.importItems(from: [source], intoFolder: "乙夹")
-                default: _ = try await env.store.copy(paths: ["甲夹/资料"], toFolder: "乙夹")
+                default: _ = try await env.store.importItems(from: [source], into: env.store.importDestinationSnapshot(.folder("乙夹")))
                 }
             }
             let failed = await Task { @MainActor in try await run() }.result
@@ -152,14 +151,14 @@ final class UnfinishedFileOperationTests: XCTestCase {
         let source = env.root.appending(path: "云盘夹", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         try Data("占位".utf8).write(to: source.appending(path: ".一.md.icloud"))
-        _ = try await env.store.importItems(from: [source], intoFolder: "乙夹")
+        _ = try await env.store.importItems(from: [source], into: env.store.importDestinationSnapshot(.folder("乙夹")))
         XCTAssertEqual(try entries(env.documents.appending(path: "乙夹/云盘夹")), ["一.md", "二.md"])
         XCTAssertEqual(text(env.documents.appending(path: "乙夹/云盘夹/二.md")), "正文")
     }
 
     /// 工作区里拷贝、复制 iCloud 文件夹，正等着的时候又同步来一个：同样下载齐了再拷。
     func testFolderCopyWaitsForFilesThatArriveWhileWaiting() async throws {
-        for name in ["粘贴", "粘贴（老入口）", "复制"] {
+        for name in ["粘贴", "复制"] {
             let env = try makeEnv(download: Self.download())
             let source = env.cloud.appending(path: "云夹/资料", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
@@ -169,8 +168,7 @@ final class UnfinishedFileOperationTests: XCTestCase {
             let task = Task { @MainActor in
                 switch name {
                 case "粘贴": _ = try await env.store.copy(paths: ["iCloud:云夹/资料"], toFolder: "乙夹", conflictPolicy: .ask)
-                case "复制": _ = try await env.store.duplicate(path: "iCloud:云夹/资料")
-                default: _ = try await env.store.copy(paths: ["iCloud:云夹/资料"], toFolder: "乙夹")
+                default: _ = try await env.store.duplicate(path: "iCloud:云夹/资料")
                 }
             }
             try await Task.sleep(for: .milliseconds(120))
@@ -190,7 +188,7 @@ final class UnfinishedFileOperationTests: XCTestCase {
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         try Data("占位".utf8).write(to: source.appending(path: ".一.md.icloud"))
         let before = try entries(env.documents.appending(path: "乙夹"))
-        let result = await Task { @MainActor in try await env.store.importItems(from: [source], intoFolder: "乙夹") }.result
+        let result = await Task { @MainActor in try await env.store.importItems(from: [source], into: env.store.importDestinationSnapshot(.folder("乙夹"))) }.result
         XCTAssertThrowsError(try result.get()) {
             guard case .timedOut("一.md")? = $0 as? ICloudDownloadError else { return XCTFail("\($0)") }
         }

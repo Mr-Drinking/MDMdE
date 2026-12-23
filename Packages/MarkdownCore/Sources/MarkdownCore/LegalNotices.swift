@@ -247,8 +247,6 @@ public struct ThirdPartyNotices: Decodable, Equatable, Sendable {
         }
     }
 
-    /// 生成它的构建脚本
-    public let generator: String
     public let components: [Component]
 
     public static func decode(_ data: Data) throws -> ThirdPartyNotices {

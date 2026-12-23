@@ -41,12 +41,6 @@ public enum PasteContentRule {
         return .attachment
     }
 
-    /// 一次粘贴或拖入好几项时（比如在「文件」里多选几张图一起拖进来），每项各占一段，中间空一行。
-    /// 系统默认只隔一个空格，几张图的链接会挤在同一行。
-    public static func joinedItems(_ pieces: [String]) -> String {
-        pieces.filter { !$0.isEmpty }.joined(separator: "\n\n")
-    }
-
     /// 合并多段粘贴结果，并算出第一个需要把光标放进 `[]` 的 UTF-16 偏移（如有）。
     /// - Parameter items: 每项的文本及它局部的光标偏移（图片为 `2`，其他内容为 `nil`）。
     public static func combinedPaste(

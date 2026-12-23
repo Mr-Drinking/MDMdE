@@ -262,7 +262,7 @@ extension SessionTimingTests {
                 if let message = violation() { return XCTFail(trace.failure(message)) }
             }
             for job in jobs + w.files.clock.startedActions { await job.value }
-            await draft.checkExternalModification()
+            await draft.scheduleExternalModificationCheck().value
             if let message = violation() { return XCTFail(trace.failure(message)) }
             if draft.isSaving || draft.isSavingCopy {
                 return XCTFail(trace.failure("全部操作结束后仍有保存状态残留"))
@@ -373,7 +373,7 @@ extension SessionTimingTests {
         w.files.deliveryDelays = [[]]
         w.files.writeExternally("原文\n", at: clean.fileURL)
         let readBarrier = w.files.suspendCoordination()
-        let check = try await readBarrier.start { await clean.checkExternalModification() }
+        let check = try await readBarrier.start { await clean.scheduleExternalModificationCheck().value }
         let cleanSave = Task { await clean.flushSaveIfNeeded() }
         for _ in 0..<20 { await Task.yield() }
         XCTAssertEqual(clean.phase, .saved)
@@ -429,7 +429,7 @@ extension SessionTimingTests {
                   w.files.text(at: url) == "先写\n" else { return }
             detached = true
             Task { @MainActor in
-                draft2.markDeletedRemotely()
+                draft2.detach(.deletedRemotely)
             }
         }
         barrier2.release()
@@ -444,7 +444,7 @@ extension SessionTimingTests {
         let w = World()
         let draft = try await w.open("换行", text: "第一行\n")
         w.files.writeExternally("第一行\r\n", at: draft.fileURL)
-        await draft.checkExternalModification()
+        await draft.scheduleExternalModificationCheck().value
         XCTAssertFalse(draft.hasExternalConflict)
         draft.applyExternalBatchReplacement("第一行\n第二行")
         let saved = await draft.flushSaveIfNeeded()
@@ -595,7 +595,7 @@ extension SessionTimingTests {
         defer { w.files.releaseCoordination() }
 
         // 修改时间未变：常规巡检不进协调区
-        let regular = Task { await draft.checkExternalModification() }
+        let regular = Task { await draft.scheduleExternalModificationCheck().value }
         for _ in 0..<30 { await Task.yield() }
         XCTAssertEqual(w.files.heldCount, 0, "时间戳未变时常规巡检不应强制协调读取")
         if w.files.heldCount > 0 {
@@ -664,14 +664,14 @@ extension SessionTimingTests {
         await w.backups.drain()
         let before = try XCTUnwrap(w.disk.drafts[draft.id])
         w.files.writeExternally("第一行\r\n", at: draft.fileURL)
-        await draft.checkExternalModification()
+        await draft.scheduleExternalModificationCheck().value
         XCTAssertFalse(draft.hasExternalConflict)
         await w.backups.drain()
         let after = try XCTUnwrap(w.disk.drafts[draft.id])
         let disk = Data("第一行\r\n".utf8)
-        XCTAssertEqual(before.recovery(disk: disk), .conflict, "旧指纹在重启时会误判")
+        XCTAssertEqual(before.recovery(fingerprint: SessionBackup.digest(disk)), .conflict, "旧指纹在重启时会误判")
         XCTAssertEqual(after.fingerprint, SessionBackup.digest(disk))
-        XCTAssertEqual(after.recovery(disk: disk), .resume)
+        XCTAssertEqual(after.recovery(fingerprint: SessionBackup.digest(disk)), .resume)
         XCTAssertEqual(after.text, "第一行\n本机输入")
     }
 
@@ -683,7 +683,7 @@ extension SessionTimingTests {
         let doc = try await w.open("外层取消")
         w.files.holdCoordination()
         w.files.install("外面改的\n", at: doc.fileURL)
-        let check = Task { await doc.checkExternalModification(force: true) }
+        let check = doc.scheduleExternalModificationCheck(force: true)
         for _ in 0..<50 where w.files.heldCount == 0 { await Task.yield() }
         check.cancel()
         for _ in 0..<50 { await Task.yield() }
@@ -710,7 +710,7 @@ extension SessionTimingTests {
             var isClosed = false
             switch how {
             case "冻结": doc.freeze(generation: 1)
-            case "断开": doc.markDeletedRemotely()
+            case "断开": doc.detach(.deletedRemotely)
             case "放弃": Task { await doc.discardAndCloseDocument(); isClosed = true }
             default: Task { isClosed = await doc.closeDocument() }
             }
@@ -763,7 +763,7 @@ extension SessionTimingTests {
         let doc = try await w.open("处理冲突")
         doc.applyExternalBatchReplacement("我的")
         w.files.install("外面改的\n", at: doc.fileURL)
-        await doc.checkExternalModification(force: true)
+        await doc.scheduleExternalModificationCheck(force: true).value
         XCTAssertTrue(doc.hasExternalConflict)
         w.files.holdCoordination()
         var read: SessionFileContents?

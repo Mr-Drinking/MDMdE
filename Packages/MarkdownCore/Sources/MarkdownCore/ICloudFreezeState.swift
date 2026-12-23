@@ -11,8 +11,6 @@ public enum ICloudAbnormalReason: Equatable, Hashable, Sendable {
     case connecting
     /// 没登录 Apple 账号，或系统设置中未开启 iCloud。
     case notSignedIn
-    /// 系统设置里关了斟酌的 iCloud 云盘。
-    case driveDisabledInSystem
     /// 换了 Apple 账号。
     case accountChanged
     /// 账号标识暂时读不出（决定第五节第 7 条）。
@@ -28,7 +26,6 @@ public enum ICloudHealth: Equatable, Hashable, Sendable {
 
     public var isNormal: Bool { self == .normal }
     public var isAbnormal: Bool { !isNormal }
-    public var isConnecting: Bool { self == .abnormal(.connecting) }
 }
 
 /// 冻结恢复时的账号性质（决定第五节第 7、10 条，第九节第 1 条）。
@@ -56,8 +53,6 @@ public enum ICloudFreezeSignal: Equatable, Sendable {
     case unconfiguredStandby
     /// 用户在 App 设置里主动重新开启了「使用iCloud云盘」。
     case enabledByUser
-    /// 断网、空间满、占位符没下载等正常波动：绝不触发冻结。
-    case nonFreezingCondition
 }
 
 /// 一次信号处理后的动作指令，由 App 接线同步执行（在任何 await 之前）。
@@ -66,8 +61,6 @@ public struct ICloudFreezeTransition: Equatable, Sendable {
     public let shouldFreezeNow: Bool
     /// 换了 Apple 账号或容器路径变了：需要推进跨启动的备份容器代次。
     public let accountOrContainerChanged: Bool
-    /// 本次信号让冻结中的 iCloud 回到正常，需展示「iCloud已恢复」（有冻结页时不自动解冻）。
-    public let didRecoverAwaitingReload: Bool
     /// 冻结已经解除（例如无冻结页时自动解冻，或首次冷启动正常接上）。
     public let didBecomeUsable: Bool
     /// 本次信号属于重复的换号信号或无变化波动，调用方无需重复处理。
@@ -78,14 +71,12 @@ public struct ICloudFreezeTransition: Equatable, Sendable {
     public init(
         shouldFreezeNow: Bool = false,
         accountOrContainerChanged: Bool = false,
-        didRecoverAwaitingReload: Bool = false,
         didBecomeUsable: Bool = false,
         ignored: Bool = false,
         generation: UInt64
     ) {
         self.shouldFreezeNow = shouldFreezeNow
         self.accountOrContainerChanged = accountOrContainerChanged
-        self.didRecoverAwaitingReload = didRecoverAwaitingReload
         self.didBecomeUsable = didBecomeUsable
         self.ignored = ignored
         self.generation = generation
@@ -117,8 +108,6 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
     public private(set) var lastContainerPath: String?
     public private(set) var recoveryKind: ICloudRecoveryKind?
     public private(set) var accountChangedSinceFreeze: Bool = false
-    /// 恢复横幅已进入待显示队列：仅在真正呈现过的窗口显示以后才清掉（决定第一节第 6 条）。
-    public private(set) var hasPendingRecoveryBanner: Bool = false
 
     private let requiresReadableIdentity: Bool
 
@@ -140,7 +129,6 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
 
     public var isUsable: Bool { !isUserDisabled && !isUnconfiguredStandby && !isColdStartConnecting && !isFrozen && health.isNormal }
     public var canReload: Bool { !isUserDisabled && !isUnconfiguredStandby && isFrozen && health.isNormal }
-    public var showsRecoveryBanner: Bool { canReload }
     public var isAbnormalIncludingConnecting: Bool { !isUserDisabled && !isUnconfiguredStandby && health.isAbnormal }
 
     private static func normalizedAccount(_ data: Data?) -> Data? {
@@ -158,7 +146,6 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
         isFrozen = true
         health = .abnormal(reason)
         recoveryKind = nil
-        hasPendingRecoveryBanner = false
         if !wasFrozenAndAbnormal || forceAdvance {
             freezeGeneration &+= 1
             return ICloudFreezeTransition(
@@ -177,9 +164,6 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
 
     public mutating func apply(_ signal: ICloudFreezeSignal, hasFrozenItems: Bool = false) -> ICloudFreezeTransition {
         switch signal {
-        case .nonFreezingCondition:
-            return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
-
         case .disabledByUser:
             isUserDisabled = true
             isUnconfiguredStandby = false
@@ -188,7 +172,6 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
             health = .abnormal(.notSignedIn)
             recoveryKind = nil
             accountChangedSinceFreeze = false
-            hasPendingRecoveryBanner = false
             lastContainerPath = nil
             return ICloudFreezeTransition(generation: freezeGeneration)
 
@@ -200,7 +183,6 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
             health = .abnormal(.notSignedIn)
             recoveryKind = nil
             accountChangedSinceFreeze = false
-            hasPendingRecoveryBanner = false
             lastContainerPath = nil
             return ICloudFreezeTransition(generation: freezeGeneration)
 
@@ -212,7 +194,6 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
             health = .abnormal(.connecting)
             recoveryKind = nil
             accountChangedSinceFreeze = false
-            hasPendingRecoveryBanner = false
             return ICloudFreezeTransition(generation: freezeGeneration)
 
         case .connecting:
@@ -227,7 +208,6 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
                 let wasRecovered = health.isNormal
                 health = .abnormal(.connecting)
                 recoveryKind = nil
-                hasPendingRecoveryBanner = false
                 if wasRecovered {
                     freezeGeneration &+= 1
                     return ICloudFreezeTransition(shouldFreezeNow: true, generation: freezeGeneration)
@@ -300,7 +280,6 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
                 health = .normal
                 recoveryKind = nil
                 accountChangedSinceFreeze = false
-                hasPendingRecoveryBanner = false
                 lastContainerPath = containerPath
                 return ICloudFreezeTransition(
                     accountOrContainerChanged: switched || containerChanged,
@@ -329,7 +308,6 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
                 health = .normal
                 recoveryKind = nil
                 accountChangedSinceFreeze = false
-                hasPendingRecoveryBanner = false
                 return ICloudFreezeTransition(
                     accountOrContainerChanged: containerChanged,
                     didBecomeUsable: true,
@@ -348,11 +326,9 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
                     health = .normal
                     accountChangedSinceFreeze = switched
                     recoveryKind = switched ? .accountChanged : .sameAccount
-                    hasPendingRecoveryBanner = true
                     return ICloudFreezeTransition(
                         shouldFreezeNow: true,
                         accountOrContainerChanged: true,
-                        didRecoverAwaitingReload: true,
                         generation: freezeGeneration
                     )
                 }
@@ -374,18 +350,15 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
                 if entersFreeze { freezeGeneration &+= 1 }
                 isFrozen = true
                 recoveryKind = switched ? .accountChanged : .sameAccount
-                hasPendingRecoveryBanner = true
                 return ICloudFreezeTransition(
                     shouldFreezeNow: entersFreeze,
                     accountOrContainerChanged: switched || containerChanged,
-                    didRecoverAwaitingReload: true,
                     generation: freezeGeneration
                 )
             }
             isFrozen = false
             recoveryKind = nil
             accountChangedSinceFreeze = false
-            hasPendingRecoveryBanner = false
             return ICloudFreezeTransition(
                 accountOrContainerChanged: switched || containerChanged,
                 didBecomeUsable: true,
@@ -408,7 +381,6 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
         isFrozen = false
         recoveryKind = nil
         accountChangedSinceFreeze = false
-        hasPendingRecoveryBanner = false
         return true
     }
 
@@ -418,11 +390,6 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
         isFrozen = false
         recoveryKind = nil
         accountChangedSinceFreeze = false
-        hasPendingRecoveryBanner = false
         return true
-    }
-
-    public mutating func markRecoveryBannerDisplayed() {
-        hasPendingRecoveryBanner = false
     }
 }

@@ -350,7 +350,7 @@ final class FolderScanTests: XCTestCase {
             let target = isAboutTheRemovedOne ? "Device:资料" : "Device:资料 2"
             window.requestCreateDocument(in: target)
             let creating = try XCTUnwrap(window.createItemRequest)
-            window.requestImportFiles(into: target)
+            window.requestImportFiles(into: .folder(target))
             let importing = try XCTUnwrap(window.fileImporterRequest)
             window.openMarkdownLink("链接的.md", fromDocument: "\(target)/稿.md")
             let missing = try XCTUnwrap(window.pendingMissingLocalLink)

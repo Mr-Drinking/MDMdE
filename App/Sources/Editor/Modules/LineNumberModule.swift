@@ -65,7 +65,6 @@ final class LineNumberModule: EditorModule, EditorViewportObserver {
 
     func updateGutterAppearance() {
         gutterView.backgroundColor = EditorPreferences.gutterBackgroundColor(usesOLEDBlack: usesOLEDBlack)
-        gutterView.separatorColor = .separator
         syncTypographyMetrics()
         gutterView.setNeedsDisplay()
     }
@@ -198,7 +197,6 @@ final class GutterCanvasView: UIView {
     var entries: [LineNumberModule.GutterEntry] = []
     var contentOffsetY: CGFloat = 0
     var textContainerInsetTop: CGFloat = 0
-    var separatorColor: UIColor = .separator
     var gutterFont: UIFont = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
     var editorCapHeight: CGFloat = 12
 
@@ -237,7 +235,7 @@ final class GutterCanvasView: UIView {
 
         // 右缘 1px 发丝分隔线
         if let ctx = UIGraphicsGetCurrentContext() {
-            ctx.setFillColor(separatorColor.resolvedColor(with: traitCollection).cgColor)
+            ctx.setFillColor(UIColor.separator.resolvedColor(with: traitCollection).cgColor)
             let pixel = 1 / scale
             ctx.fill(CGRect(x: bounds.width - pixel, y: 0, width: pixel, height: bounds.height))
         }

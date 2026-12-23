@@ -78,7 +78,7 @@ extension WindowModel {
 
     // MARK: 重新打开关掉的标签页
 
-    func reopenClosedTab(_ id: UUID, animated: Bool = true) {
+    func reopenClosedTab(_ id: UUID) {
         guard let index = recentlyClosed.firstIndex(where: { $0.id == id }) else { return }
         if let path = recentlyClosed[index].documentPath {
             // 等重新授权的，和从文件列表里点它一样：请用户重新选择。这一条留着
@@ -91,7 +91,7 @@ extension WindowModel {
         dismissKeyboard()
         let restored = recentlyClosed.remove(at: index)
         if let path = restored.documentPath, let existing = tab(showingDocument: path) {
-            selectTab(existing.id, animated: animated)
+            selectTab(existing.id)
             closeTabOverview()
             return
         }
@@ -102,7 +102,7 @@ extension WindowModel {
             return
         }
         let insertAt = min(currentIndex + 1, tabs.count)
-        withPageAnimation(animated) {
+        withPageAnimation {
             tabs.insert(copy, at: insertAt)
             selectedID = copy.id
         }

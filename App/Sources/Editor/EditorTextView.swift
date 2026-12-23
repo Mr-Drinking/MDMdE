@@ -67,11 +67,6 @@ final class EditorTextView: UITextView {
         }
     }
 
-    /// 首个主选区里的文字。
-    var selectedText: String {
-        (textStorage.string as NSString).substring(with: primarySelectedRange)
-    }
-
     /// 组字中的文字由输入法单独绘制，颜色交给样式模块决定。
     var markedTextColor: (() -> UIColor?)?
 

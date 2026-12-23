@@ -46,22 +46,8 @@ final class EmphasisRulesTests: XCTestCase {
         let text = "这是“重点”后文"
         let selection = range(of: "“重点”", in: text)
         XCTAssertEqual(EmphasisRules.decision(for: .strong, in: text, selection: selection), .html(tag: "strong"))
-        XCTAssertEqual(EmphasisRules.wrap(.strong, in: text, selection: selection), "这是<strong>“重点”</strong>后文")
-        XCTAssertEqual(EmphasisRules.wrap(.emphasis, in: text, selection: selection), "这是<em>“重点”</em>后文")
-        XCTAssertEqual(EmphasisRules.wrap(.strikethrough, in: text, selection: selection), "这是<del>“重点”</del>后文")
-    }
-
-    func testPlainTextUsesMarkdown() {
-        let text = "中文加粗中文"
-        XCTAssertEqual(EmphasisRules.wrap(.strong, in: text, selection: range(of: "加粗", in: text)), "中文**加粗**中文")
-        let english = "make this bold now"
-        XCTAssertEqual(EmphasisRules.wrap(.emphasis, in: english, selection: range(of: "bold", in: english)), "make this *bold* now")
-    }
-
-    func testSelectionIsTrimmedBeforeWrapping() {
-        let text = "选中 带空格 的词"
-        let selection = range(of: " 带空格 ", in: text)
-        XCTAssertEqual(EmphasisRules.wrap(.strong, in: text, selection: selection), "选中 **带空格** 的词")
+        XCTAssertEqual(EmphasisRules.decision(for: .emphasis, in: text, selection: selection), .html(tag: "em"))
+        XCTAssertEqual(EmphasisRules.decision(for: .strikethrough, in: text, selection: selection), .html(tag: "del"))
     }
 
     func testTrailingFullStopInsideSelection() {
@@ -131,8 +117,8 @@ final class TableFormatterTests: XCTestCase {
     }
 
     func testShortRowsArePadded() throws {
-        let output = try XCTUnwrap(TableFormatter.format("| a | b |\n|---|---|\n| 1 |"))
-        XCTAssertEqual(output, "| a   | b   |\n| --- | --- |\n| 1   |     |")
+        let output = try XCTUnwrap(TableFormatter.format(lines: ["| a | b |", "|---|---|", "| 1 |"]))
+        XCTAssertEqual(output, ["| a   | b   |", "| --- | --- |", "| 1   |     |"])
     }
 
     func testRejectsNonTables() {
@@ -263,14 +249,6 @@ final class OutlineScannerTests: XCTestCase {
         XCTAssertEqual(headings.map(\.line), [4, 6, 10, 11, 13])
     }
 
-    func testTree() {
-        let tree = OutlineScanner.tree(from: OutlineScanner.headings(in: document))
-        XCTAssertEqual(tree.count, 2)
-        XCTAssertEqual(tree[0].children.map(\.heading.title), ["二级 A", "二级 B"])
-        XCTAssertEqual(tree[0].children[0].children.map(\.heading.title), ["三级"])
-        XCTAssertTrue(tree[1].children.isEmpty)
-    }
-
     func testHandlesCRLF() {
         XCTAssertEqual(OutlineScanner.headings(in: "# a\r\n\r\n## b\r\n").map(\.title), ["a", "b"])
     }
@@ -326,7 +304,6 @@ final class SemanticStyleTests: XCTestCase {
     func testHeadingsAreNotEnlargedWithLineNumbers() {
         let style = SemanticStyle(showsLineNumbers: true)
         for level in 1...6 { XCTAssertEqual(style.headingScale(level: level), 1.0) }
-        XCTAssertTrue(style.headingIsBold)
     }
 
     func testHeadingsAreEnlargedWithoutLineNumbers() {

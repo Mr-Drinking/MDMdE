@@ -153,11 +153,6 @@ public enum TableFormatter {
         for row in rows.dropFirst() { output.append(render(row)) }
         return output
     }
-
-    public static func format(_ table: String, ambiguousIsWide: Bool = false) -> String? {
-        let lines = table.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline).map(String.init)
-        return format(lines: lines, ambiguousIsWide: ambiguousIsWide)?.joined(separator: "\n")
-    }
 }
 
 extension Substring {

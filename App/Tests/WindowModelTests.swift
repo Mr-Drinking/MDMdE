@@ -990,7 +990,7 @@ final class WindowModelTests: XCTestCase {
         XCTAssertTrue(winB.dialogs.all.isEmpty)
 
         // 原件在别处被删、文件列表里没有了：第三个窗口这时才来取，取到的还是这个会话，回调也交给了它
-        session.markDeletedRemotely()
+        session.detach(.deletedRemotely)
         XCTAssertNil(winA.notice, "页面上已经有「原文件不可用」的横幅，不再说存不进")
         XCTAssertEqual(app.shared.currentNotice?.subject, .saveFailed(session.id), "别的页上看不到那条横幅，接着说")
         try FileManager.default.removeItem(at: XCTUnwrap(app.store.url(for: doc)))

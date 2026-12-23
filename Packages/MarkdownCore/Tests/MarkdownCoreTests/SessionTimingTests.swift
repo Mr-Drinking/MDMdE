@@ -90,7 +90,7 @@ final class SessionTimingTests: XCTestCase {
         let outcomes = await w.pool.reloadFrozenICloudSessions(
             expectedGeneration: 1,
             accountChanged: true,
-            resolveTarget: { $0.originalURL },
+            resolveTargetResult: { .ready($0.originalURL) },
             isStillNormal: { true },
             makeFreshDocument: { _, url in (MemoryDocument(fileURL: url, files: w.files), w.files) }
         )
@@ -287,11 +287,11 @@ extension SessionTimingTests {
         draft.userEdited("输入") {}
         w.files.install("外部修改", at: draft.fileURL)
         w.files.readFailure = .permissionDenied
-        await draft.checkExternalModification()
+        await draft.scheduleExternalModificationCheck().value
         XCTAssertEqual(draft.currentText, "输入")
         XCTAssertTrue(draft.hasUnsavedChanges)
         w.files.readFailure = nil
-        await draft.checkExternalModification()
+        await draft.scheduleExternalModificationCheck().value
         XCTAssertTrue(draft.hasExternalConflict)
         XCTAssertEqual(w.files.text(at: draft.fileURL), "外部修改")
     }
@@ -393,7 +393,7 @@ extension SessionTimingTests {
                     visible[window].toggle()
                 case 7 where step >= 5:
                     trace.record(prefix + "断开")
-                    draft.markDeletedRemotely()
+                    draft.detach(.deletedRemotely)
                     detached = true
                 case 8:
                     trace.record(prefix + "检查最后引用")

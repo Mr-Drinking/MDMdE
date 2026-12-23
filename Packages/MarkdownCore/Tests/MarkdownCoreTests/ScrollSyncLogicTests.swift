@@ -40,7 +40,7 @@ final class ScrollSyncLogicTests: XCTestCase {
             var sync = ScrollSyncLogic(leader: leader)
             var output: [Double?] = []
             for (side, line) in steps {
-                let actual = swapped ? side.other : side
+                let actual: ScrollSyncLogic.Side = swapped ? (side == .editor ? .preview : .editor) : side
                 if let line {
                     output.append(sync.topLineDidChange(line, on: actual))
                 } else {

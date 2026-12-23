@@ -12,8 +12,6 @@ public struct ScrollSyncLogic: Sendable, Equatable {
     public enum Side: Sendable, Equatable {
         case editor
         case preview
-
-        public var other: Side { self == .editor ? .preview : .editor }
     }
 
     /// 正在领头的一边

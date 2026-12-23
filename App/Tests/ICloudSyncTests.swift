@@ -995,7 +995,7 @@ final class ICloudSyncTests: XCTestCase {
 
         let imported = try await store.importItems(
             from: [importSourceFile, importSourceDir],
-            intoFolder: WorkspaceStore.defaultWorkspaceName
+            into: store.importDestinationSnapshot(.folder(WorkspaceStore.defaultWorkspaceName))
         )
         XCTAssertEqual(imported.count, 2)
         XCTAssertTrue(imported.contains("\(WorkspaceStore.defaultWorkspaceName)/导入单稿.md"))
@@ -1086,7 +1086,7 @@ final class ICloudSyncTests: XCTestCase {
         let diskURL = try XCTUnwrap(loadingStore.url(for: cloudDoc))
         try Data("云端另一版本\n".utf8).write(to: diskURL, options: .atomic)
         try fm.setAttributes([.modificationDate: Date().addingTimeInterval(2)], ofItemAtPath: diskURL.path)
-        await session.checkExternalModification()
+        await session.scheduleExternalModificationCheck().value
         XCTAssertTrue(session.hasExternalConflict)
 
         let blockedError = await window.shared.disableICloudDrive()
@@ -1300,7 +1300,7 @@ final class ICloudSyncTests: XCTestCase {
         } catch is GitMoveIntoICloudNotAllowedError { }
 
         do {
-            _ = try await store.importItems(from: [localRepo], into: .folder("iCloud:云端目录"))
+            _ = try await store.importItems(from: [localRepo], into: store.importDestinationSnapshot(.folder("iCloud:云端目录")))
             XCTFail("包含 .git 的文件夹不能导入进 iCloud")
         } catch is GitMoveIntoICloudNotAllowedError { }
     }

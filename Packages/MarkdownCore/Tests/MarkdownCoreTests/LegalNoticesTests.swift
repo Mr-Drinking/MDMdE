@@ -203,7 +203,6 @@ final class LegalNoticesTests: XCTestCase {
     /// App 读的就是这份构建产物：格式要和 scripts/third-party-notices.mjs 的输出对得上
     func testDecodesPreviewBuildOutput() throws {
         let notices = try ThirdPartyNotices.decode(Data(contentsOf: previewNoticesURL))
-        XCTAssertEqual(notices.generator, "Web/Preview/build.mjs")
         XCTAssertFalse(notices.components.isEmpty)
 
         // AGENTS.md 第 5 条的白名单；OFL-1.1 和 LPPL-1.3c（GUST 字体许可证，即 GFL）只对字体放行（ADR-009）

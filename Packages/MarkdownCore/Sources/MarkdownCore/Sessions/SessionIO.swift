@@ -15,24 +15,10 @@ public struct SessionFileContents: Sendable {
     }
 }
 
-/// 指纹是正文的摘要。占位符只有文件信息，不能用空正文的指纹代替。
-public struct SessionFileInfo: Equatable, Sendable {
-    public let modificationDate: Date?
-    public let fingerprint: Data?
-    public let isPlaceholder: Bool
-
-    public init(modificationDate: Date?, fingerprint: Data?, isPlaceholder: Bool) {
-        self.modificationDate = modificationDate
-        self.fingerprint = fingerprint
-        self.isPlaceholder = isPlaceholder
-    }
-}
-
 /// 读当前原件时不触发呈现者保存。读冲突版本时允许协调器下载它。
 @MainActor
 public protocol SessionFileSystem {
     func modificationDate(at url: URL) -> Date?
-    func info(at url: URL) async throws -> SessionFileInfo
     func read(at url: URL, version: Bool) async throws -> SessionFileContents
     @available(macOS 14, iOS 17, *)
     func writeCopy(_ data: Data, in folder: URL, base: String, ext: String, createDirectory: Bool, guarding targetGuard: ConflictTarget?) async throws -> String
@@ -43,8 +29,6 @@ public protocol SessionFileSystem {
     func fileExists(at url: URL) -> Bool
     func isPlaceholder(at url: URL) -> Bool
     func isParentAccessible(for url: URL) -> Bool
-    func isCloudUnavailable(at url: URL) -> Bool
-    func supportsCaseSensitiveNames(at url: URL) -> Bool?
 }
 
 public extension SessionFileSystem {
@@ -52,10 +36,6 @@ public extension SessionFileSystem {
         guard isCurrent() else { throw CancellationError() }
         try await move(from: source, to: target)
     }
-    func isPlaceholder(at url: URL) -> Bool { false }
-    func isParentAccessible(for url: URL) -> Bool { true }
-    func isCloudUnavailable(at url: URL) -> Bool { false }
-    func supportsCaseSensitiveNames(at url: URL) -> Bool? { nil }
 }
 
 /// 文件呈现者在回调入口已同步递增序号并暂停或永久锁死写盘；

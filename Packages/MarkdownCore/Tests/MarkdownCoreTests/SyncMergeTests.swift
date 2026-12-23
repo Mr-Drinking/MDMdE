@@ -366,6 +366,7 @@ final class SyncedPreferencesSyncMapTests: XCTestCase {
             .navBehaviorRaw: .string("来自未来"),
             .copyPathStyleRaw: .string("也来自未来"),
             .fontSizeOffset: .double(2.4),
+            .lineHeightMultiple: .double(9.9),
             .maxLineWidth: .bool(true),
         ]
         let baseline: [SyncedPreferenceField: SyncedPreferenceValue] = [

@@ -128,19 +128,6 @@ public struct ParsedParagraph: Equatable, Sendable {
         self.listContentStartUTF16 = listContentStartUTF16
     }
 
-    /// 段落内是否包含行内代码或行内公式（供自定义排版片段快速判断是否需要圆角底色）。
-    public var hasInlineCode: Bool {
-        spans.contains {
-            $0.kind == .codeSpan || $0.kind == .mathSpan || $0.kind == .htmlCode || $0.kind == .htmlKeyboard
-        }
-    }
-
-    /// 段落是否属于代码块（含 YAML 头）。
-    public var isCodeBlock: Bool {
-        if case .codeBlock = blockKind { return true }
-        return false
-    }
-
     /// 查找命中指定段内 UTF-16 偏移（或与选区相交）的链接或自动链接。
     public func linkSpan(for selection: NSRange) -> InlineSpan? {
         for span in spans {
@@ -1096,9 +1083,6 @@ public enum InlineParser {
                     j += 1
                 }
                 if parenDepth != 0 {
-                    if j == end && parenDepth == 1 {
-                        // 走到段尾仍未闭合单个 `(`，这里不做全段无 `)` 断言（可能嵌套过深）
-                    }
                     return nil
                 }
             }

@@ -199,11 +199,6 @@ extension WorkspaceStore {
         return path
     }
 
-    /// 显式指定目录的批量导入仍保留先前成功的项目。只返回能与落盘副本核对一致的项目。
-    func importItems(from sourceURLs: [URL], into destination: CreateItemDestination) async throws -> [String] {
-        try await importItems(from: sourceURLs, into: try importDestinationSnapshot(destination))
-    }
-
     /// 使用发起选择时已经绑定好目标身份与代次许可的快照执行批量导入，绝不给失效的旧请求重签新账号许可。
     func importItems(from sourceURLs: [URL], into target: ImportDestinationSnapshot) async throws -> [String] {
         let touched: Set<IndexPart> = [indexPart(of: target.destination)]
@@ -238,10 +233,6 @@ extension WorkspaceStore {
             }
             return path
         }
-    }
-
-    func importItems(from sourceURLs: [URL], intoFolder destFolder: String) async throws -> [String] {
-        try await importItems(from: sourceURLs, into: .folder(destFolder))
     }
 
     // MARK: - 移动与拷贝
@@ -518,38 +509,6 @@ extension WorkspaceStore {
             return MoveResult(mapping: mapping, conflicts: conflicts, replacedPaths: replacedPaths)
                 .mapPaths { currentPath($0, since: names) }
         }
-    }
-
-    func copy(paths: [String], toFolder destFolder: String) async throws -> [String] {
-        let names = folderNames()
-        let touched: Set<IndexPart> = [indexPart(of: destFolder)]
-        let targetIsICloud = isInICloudWorkspace(destFolder)
-        let sourceHasICloud = paths.contains { isInICloudWorkspace($0) }
-        let activeCloudPermit = (targetIsICloud || sourceHasICloud) ? try iCloudImportPermit() : nil
-        guard let destURL = urlByLogicalPath[destFolder] else {
-            throw CocoaError(.fileNoSuchFile)
-        }
-        var created: [String] = []
-        for path in paths {
-            guard destFolder != path,
-                  !destFolder.hasPrefix(path + "/"),
-                  urlByLogicalPath[path] != nil
-            else { continue }
-            guard activeCloudPermit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
-            try await ensureSubtreeDownloaded(under: path)
-            guard activeCloudPermit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
-            guard let srcURL = urlByLogicalPath[path] else { continue }
-            let isDir = isFolder(path)
-            if targetIsICloud, isDir { try await Self.rejectGitRepositories(in: [srcURL]) }
-            let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
-            let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
-            let targetName = await Self.findUniqueFileName(in: destURL, base: stem, ext: ext)
-            let targetURL = destURL.appending(path: targetName)
-            try await copyDownloaded(path, from: srcURL, to: targetURL) { activeCloudPermit?.isCurrent != false }
-            created.append("\(destFolder)/\(targetName)")
-        }
-        await rescan(touching: touched)
-        return created.map { currentPath($0, since: names) }
     }
 
     private func copyDownloaded(

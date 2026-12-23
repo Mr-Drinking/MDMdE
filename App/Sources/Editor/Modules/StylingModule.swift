@@ -176,10 +176,6 @@ final class StylingModule: EditorModule {
         textView.backgroundColor = EditorPreferences.editorBackgroundColor(usesOLEDBlack: preferences.usesOLEDBlack)
     }
 
-    var bodyPointSize: CGFloat {
-        typography.baseFont.pointSize
-    }
-
     // MARK: - NSTextContentStorageDelegate 显示副本生成
 
     func makeDisplayParagraph(from storage: NSTextStorage, range: NSRange) -> NSTextParagraph? {

@@ -221,7 +221,7 @@ final class FileCoordinationIntegrationTests: XCTestCase {
             session.hasExternalConflict = isResolving
             var isReading = true
             let reading = Task {
-                if isResolving { await session.resolveConflictByReloadingDisk() } else { await session.checkExternalModification(force: true) }
+                if isResolving { await session.resolveConflictByReloadingDisk() } else { await session.scheduleExternalModificationCheck(force: true).value }
                 isReading = false
             }
             try await Task.sleep(for: .milliseconds(100))

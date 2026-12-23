@@ -194,7 +194,6 @@ final class DocumentSession: DocumentSessionCore {
         id: SessionID = SessionID(),
         logicalPath: String,
         fileURL: URL,
-        placeholderURL: URL? = nil,
         placeholderURLProvider: ((String) -> URL?)? = nil,
         isCloudOnlyProvider: ((String) -> Bool)? = nil,
         downloadCloudFile: ((String) async throws -> URL)? = nil,
@@ -210,7 +209,7 @@ final class DocumentSession: DocumentSessionCore {
     ) {
         let initialDocument = MarkdownDocument(fileURL: fileURL, cloudDocument: WorkspacePath.isICloudContainerPath(logicalPath))
         self.document = initialDocument
-        self.currentPlaceholderURL = placeholderURLProvider ?? { _ in placeholderURL }
+        self.currentPlaceholderURL = placeholderURLProvider ?? { _ in nil }
         self.isCloudOnlyInStore = isCloudOnlyProvider ?? { _ in false }
         self.downloadCloudFile = downloadCloudFile
         self.cloudAccountCheck = cloudAccountCheck
@@ -314,10 +313,6 @@ final class DocumentSession: DocumentSessionCore {
             ICloudSyncService.triggerDownloadIfNeeded(at: fileURL, placeholderURL: nil)
         }
         return nil
-    }
-
-    override func downloadDidFinish() {
-        if downloadCloudFile == nil { onFilesChanged() }
     }
 
     override func isCancelledDownload(_ error: Error) -> Bool {

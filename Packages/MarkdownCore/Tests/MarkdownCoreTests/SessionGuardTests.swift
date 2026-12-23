@@ -148,8 +148,7 @@ extension SessionTimingTests {
         XCTAssertTrue(flushed)
         XCTAssertTrue(closed)
         XCTAssertEqual(w.files.history(at: url), [.external("云端正文")])
-        let info = try await w.files.info(at: url)
-        XCTAssertTrue(info.isPlaceholder)
+        XCTAssertTrue(w.files.isPlaceholder(at: url))
     }
 
     /// 写到一半被打断：不算已保存，原件是上一版，改动和错误提示都留着；之后能重存。

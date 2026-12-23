@@ -58,7 +58,6 @@ final class CloudPreferencesSync {
     static let pendingAccountChangedNoticeDefaultsKey = PreferencesSyncEngine.pendingAccountChangedNoticeDefaultsKey
     static let preferencesBaselineDefaultsKey = PreferencesSyncEngine.preferencesBaselineDefaultsKey
     static let favoritesBaselineDefaultsKey = PreferencesSyncEngine.favoritesBaselineDefaultsKey
-    static let favoriteLimitNoticedDefaultsKey = PreferencesSyncEngine.favoriteLimitNoticedDefaultsKey
 
     let engine: PreferencesSyncEngine
     private let cloudStore: KeyValueCloudStoring
@@ -71,13 +70,10 @@ final class CloudPreferencesSync {
     /// KVS 上报了 Apple 账号切换（双信号入口之一，R11）：同步转给共享状态先冻结。
     var onKVSAccountChange: (() -> Void)?
 
-    var deviceFamily: SyncDeviceFamily { engine.deviceFamily }
     var phase: Phase { engine.phase }
     var isEnabled: Bool { engine.isEnabled }
     var isAwaitingInitialSync: Bool { engine.isAwaitingInitialSync }
     var isActive: Bool { engine.isActive }
-    var isApplyingRemoteChange: Bool { engine.isApplyingRemoteChange }
-    var hasStarted: Bool { engine.hasStarted }
     var resolutionReason: PreferencesSyncEngine.ResolutionReason { engine.resolutionReason }
     var accountChangedAtLaunch: Bool { engine.accountChangedAtLaunch }
     var hasPendingAccountChangedNotice: Bool { engine.hasPendingAccountChangedNotice }

@@ -30,7 +30,7 @@ final class WindowDialogTests: XCTestCase {
                 XCTAssertTrue(saved)
                 if swapped, round == 1 {
                     try Data("别人换上的\n".utf8).write(to: url, options: .atomic)
-                    await session.checkExternalModification(force: true)
+                    await session.scheduleExternalModificationCheck(force: true).value
                     XCTAssertEqual(session.currentText, "别人换上的\n")
                 }
             }
@@ -166,7 +166,7 @@ final class WindowDialogTests: XCTestCase {
         try await waitUntil { app.first.pendingMoveConflict != nil }
         let request = try XCTUnwrap(app.first.pendingMoveConflict)
         try Data("别人换上的\n".utf8).write(to: session.fileURL, options: .atomic)
-        await session.checkExternalModification(force: true)
+        await session.scheduleExternalModificationCheck(force: true).value
         session.applyExternalBatchReplacement("接着别人的写\n")
         app.first.resolveMoveConflict(request, policy: .replace)
         try await waitUntil { app.first.pendingMoveConflict.map { $0.id != request.id } == true }
@@ -679,7 +679,7 @@ private final class TargetRun {
             }
             files[path] = new
             markStale(path) { replaces || $0.deletes }
-            await app.shared.sessions.existingSession(for: path)?.checkExternalModification(force: true)
+            await app.shared.sessions.existingSession(for: path)?.scheduleExternalModificationCheck(force: true).value
             switch Int.random(in: 0..<3, using: &random) {
             case 0: return await rescan()
             case 1: return await answer(about: path)

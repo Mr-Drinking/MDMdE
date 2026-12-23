@@ -218,7 +218,7 @@ extension WindowModel {
     }
 
     func openFile(
-        _ path: String, display: DocDisplay = .edit, inNewTab: Bool = false, forcePlainText: Bool = false,
+        _ path: String, display: DocDisplay = .edit, inNewTab: Bool = false,
         onOpened: ((UUID) -> Void)? = nil
     ) {
         if store.workspaceNeedsReauth(forPath: path),
@@ -239,7 +239,7 @@ extension WindowModel {
             return
         }
         guard !sessions.isBusy(path) else { return }
-        if !forcePlainText && !store.isEditableTextFile(path) {
+        if !store.isEditableTextFile(path) {
             guard let url = store.url(for: path) else { return }
             collapsePersistentFileSheet()
             pendingQuickLookTask?.cancel()
@@ -602,7 +602,7 @@ extension WindowModel {
                 // 已经有一个补救框在等用户回答：这笔导航作废，不顶掉它
                 guard pendingUnsavedClose == nil else { return }
                 if selectedID != sourceTabID { selectTab(sourceTabID) }
-                requestOverviewDismiss()
+                closeTabOverview()
                 ask(.unsavedClose(PendingUnsavedClose(
                     path: leavingDoc, sessionID: session.id, mutationRevision: session.mutationRevision,
                     tabIDs: [sourceTabID], reason: blockedReason, editorText: session.currentText,
@@ -745,7 +745,7 @@ extension WindowModel {
             let fresh = BrowserTab()
             tabs = [fresh]
             selectedID = fresh.id
-            requestOverviewDismiss()
+            closeTabOverview()
         } else {
             // 关掉后选哪个由 MarkdownCore.TabListLogic 决定（有单元测试）
             let next = TabListLogic.selectionAfterClosing(
@@ -803,7 +803,7 @@ extension WindowModel {
             let remaining = self.tabs.filter { !closing.contains($0.id) }
             self.tabs = remaining.isEmpty ? [BrowserTab()] : remaining
             if !self.tabs.contains(where: { $0.id == self.selectedID }) { self.selectedID = self.tabs[0].id }
-            self.requestOverviewDismiss()
+            self.closeTabOverview()
             self.shared.pruneAllUnusedSessions()
         }
     }
@@ -904,7 +904,7 @@ extension WindowModel {
                 guard let tab = tabs.first(where: { stillOnExpectedPage($0) && existingSession(for: $0) === session })
                 else { continue }
                 selectTab(tab.id)
-                requestOverviewDismiss()
+                closeTabOverview()
                 // 不再停在这里关不掉：问另存一份、放弃改动还是取消，处理完再接着关
                 ask(.unsavedClose(PendingUnsavedClose(
                     path: session.logicalPath, sessionID: session.id, mutationRevision: session.mutationRevision,
@@ -1009,7 +1009,4 @@ extension WindowModel {
         recentlyClosed.insert(tab, at: 0)
         if recentlyClosed.count > 12 { recentlyClosed.removeLast() }
     }
-
-    /// 别处要关掉总览（关掉最后一个标签页、关闭所有标签页、要弹补救框）。
-    private func requestOverviewDismiss() { closeTabOverview() }
 }

@@ -201,7 +201,6 @@ struct FileTreePanel: View {
                 .disabled(model.shared.isReloadingFrozenICloud)
             }
             .selectionDisabled(true)
-            .onAppear { model.shared.markICloudRecoveryBannerDisplayed(in: model) }
         } else {
             HStack(spacing: 10) {
                 Image(systemName: "icloud.slash.fill")

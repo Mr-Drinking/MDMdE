@@ -142,15 +142,6 @@ extension WindowModel {
         if searchHits.contains(where: { matches($0.path) }) { searchHits.removeAll { matches($0.path) } }
     }
 
-    func cleanupClosedSessionTabs(_ ids: Set<SessionID>) {
-        for index in tabs.indices {
-            let tab = tabs[index]
-            guard let path = tab.documentPath, let id = sessionIDByTab[tab.id], ids.contains(id) else { continue }
-            tabs[index].replaceDocumentsWithStartPage { $0 == path }
-            setThumbnail(nil, for: tab.id)
-        }
-    }
-
     func clearSessionBindings(for ids: Set<SessionID>) {
         for tab in tabs where sessionIDByTab[tab.id].map(ids.contains) == true {
             sessionIDByTab.removeValue(forKey: tab.id)

@@ -219,15 +219,6 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertEqual(M.fileName(suggestedName: ".pdf", fileExtension: "pdf", kind: .file, stamp: "s").base, "file-s")
     }
 
-    func testSeveralPastedItemsGoOnSeparateParagraphs() {
-        XCTAssertEqual(
-            PasteContentRule.joinedItems(["![](assets/a.jpeg)", "", "![](assets/b.jpeg)"]),
-            "![](assets/a.jpeg)\n\n![](assets/b.jpeg)"
-        )
-        XCTAssertEqual(PasteContentRule.joinedItems(["只有一项"]), "只有一项")
-        XCTAssertEqual(PasteContentRule.joinedItems([]), "")
-    }
-
     func testImagePasteFormatTranscodeRulesAndStorageRoundTrip() throws {
         // 原图不转码
         XCTAssertNil(ImagePasteFormat.original.transcodeTarget(isAnimated: false, isVector: false, alreadyMatchesTarget: false))
@@ -337,18 +328,6 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertEqual(DocumentFileNaming.normalizedNewFileName("版本1.2"), "版本1.2.md")
         XCTAssertEqual(DocumentFileNaming.normalizedNewFileName("notes.txt"), "notes.txt")
         XCTAssertEqual(DocumentFileNaming.normalizedNewFileName("guide.markdown"), "guide.markdown")
-
-        // 文件夹改名映射所有子会话
-        let mappings = WorkspacePathMigration.affectedSessionMappings(
-            sessionPaths: ["WS/docs/a.md", "WS/docs/sub/b.md", "WS/other.md"],
-            from: "WS/docs",
-            to: "WS/archive"
-        )
-        XCTAssertEqual(mappings.count, 2)
-        XCTAssertEqual(mappings[0].oldPath, "WS/docs/a.md")
-        XCTAssertEqual(mappings[0].newPath, "WS/archive/a.md")
-        XCTAssertEqual(mappings[1].oldPath, "WS/docs/sub/b.md")
-        XCTAssertEqual(mappings[1].newPath, "WS/archive/sub/b.md")
 
         // TabHistory 容量与去重
         var hist = TabHistory(entries: ["1", "2", "3", "4"], currentIndex: 3, fallback: "0", capacity: 2)
@@ -475,9 +454,6 @@ final class AuditRegressionTests: XCTestCase {
         // 表格末尾 `\\|` 与多冒号分隔单元格
         XCTAssertEqual(TableFormatter.cells(of: "| a\\\\|"), ["a\\\\"])
         XCTAssertNil(TableFormatter.alignment(of: ":::---:::"))
-
-        // 空 headingScales 不崩溃
-        XCTAssertEqual(SemanticStyle(showsLineNumbers: false, headingScales: []).headingScale(level: 1), 1.0)
     }
 
     func testICloudMergedDownloadingOverridesStaleDiskErrorAndCodecRejectsDotSegments() {

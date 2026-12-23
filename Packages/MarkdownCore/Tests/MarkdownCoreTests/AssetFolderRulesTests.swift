@@ -8,35 +8,42 @@ import XCTest
 final class AssetFolderRulesTests: XCTestCase {
     private let document = "根/笔记/2026/周记.md"
 
+    /// `existing` 是往上第几级里已经有附件文件夹。
+    private func choose(_ placement: AssetPlacement, existing: Set<Int>) -> (levelsUp: Int, folderName: String, needsCreate: Bool) {
+        AssetFolderRules.chooseFolder(documentPath: document, placement: placement, preferredName: "assets") {
+            existing.contains($0) ? "assets" : nil
+        }
+    }
+
     func testNearestUsesTheClosestExistingFolderAndOtherwiseCreatesBesideTheDocument() {
         // 根文件夹（往上 2 级）和「笔记」（往上 1 级）里都有附件文件夹
-        let both = AssetFolderRules.choose(documentPath: document, placement: .nearest) { [1, 2].contains($0) }
+        let both = choose(.nearest, existing: [1, 2])
         XCTAssertEqual(both.levelsUp, 1)
         XCTAssertFalse(both.needsCreate)
 
-        let none = AssetFolderRules.choose(documentPath: document, placement: .nearest) { _ in false }
+        let none = choose(.nearest, existing: [])
         XCTAssertEqual(none.levelsUp, 0)
         XCTAssertTrue(none.needsCreate)
     }
 
     func testTopmostUsesTheHighestExistingFolderAndOtherwiseCreatesInTheRoot() {
-        let both = AssetFolderRules.choose(documentPath: document, placement: .topmost) { [1, 2].contains($0) }
+        let both = choose(.topmost, existing: [1, 2])
         XCTAssertEqual(both.levelsUp, 2)
         XCTAssertFalse(both.needsCreate)
 
-        let onlyDeeper = AssetFolderRules.choose(documentPath: document, placement: .topmost) { $0 == 1 }
+        let onlyDeeper = choose(.topmost, existing: [1])
         XCTAssertEqual(onlyDeeper.levelsUp, 1)
 
-        let none = AssetFolderRules.choose(documentPath: document, placement: .topmost) { _ in false }
+        let none = choose(.topmost, existing: [])
         XCTAssertEqual(none.levelsUp, 2)
         XCTAssertTrue(none.needsCreate)
     }
 
     func testDocumentInTheRootFolderOnlyLooksBesideItself() {
         var asked: [Int] = []
-        let choice = AssetFolderRules.choose(documentPath: "根/说明.md", placement: .topmost) { level in
+        let choice = AssetFolderRules.chooseFolder(documentPath: "根/说明.md", placement: .topmost, preferredName: "assets") { level in
             asked.append(level)
-            return false
+            return nil
         }
         XCTAssertEqual(asked, [0])
         XCTAssertEqual(choice.levelsUp, 0)

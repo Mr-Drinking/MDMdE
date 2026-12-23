@@ -13,15 +13,14 @@ final class SessionEnvironmentTests: XCTestCase {
     func testWriteFailuresAndInterruptedReplacement() async throws {
         let files = MemoryFileSystem()
         files.install("上一版", at: url)
-        let before = try await files.info(at: url)
+        let before = files.modificationDate(at: url)
         for fault in [MemoryFileSystem.Failure.noSpace, .permissionDenied, .interrupted] {
             files.writeFailure = fault
             do {
                 try await files.replace(Data("新版本".utf8), at: url)
                 XCTFail("写入应失败")
             } catch { XCTAssertEqual(error as? MemoryFileSystem.Failure, fault) }
-            let unchanged = try await files.info(at: url)
-            XCTAssertEqual(unchanged, before)
+            XCTAssertEqual(files.modificationDate(at: url), before)
             XCTAssertEqual(files.text(at: url), "上一版")
         }
         XCTAssertEqual(files.interruptedBytes, Data("新版本".utf8).prefix(4))
@@ -31,8 +30,6 @@ final class SessionEnvironmentTests: XCTestCase {
         XCTAssertEqual(files.text(at: url), "上一版")
         barrier.release()
         try await task.value
-        let after = try await files.info(at: url)
-        XCTAssertNotEqual(after.fingerprint, before.fingerprint)
         XCTAssertEqual(files.text(at: url), "新版本")
     }
 
@@ -40,9 +37,7 @@ final class SessionEnvironmentTests: XCTestCase {
         let files = MemoryFileSystem(caseSensitive: false)
         files.install("内容", at: url)
         let alias = URL(fileURLWithPath: "/local/CAFE\u{301}.md")
-        let first = try await files.info(at: url)
-        let second = try await files.info(at: alias)
-        XCTAssertEqual(first, second)
+        XCTAssertEqual(files.text(at: alias), "内容")
         let target = URL(fileURLWithPath: "/local/new.md")
         files.moveFailure = .permissionDenied
         do {
@@ -68,9 +63,7 @@ final class SessionEnvironmentTests: XCTestCase {
         let cloud = URL(fileURLWithPath: "/cloud/文稿.md")
         files.install("本地", at: url)
         files.install("还在云端", at: cloud, placeholder: true)
-        let info = try await files.info(at: cloud)
-        XCTAssertTrue(info.isPlaceholder)
-        XCTAssertNil(info.fingerprint)
+        XCTAssertTrue(files.isPlaceholder(at: cloud))
         for fault in [MemoryFileSystem.Failure.notDownloaded, .cloudUnavailable, .permissionDenied] {
             files.cloudAvailable = fault != .cloudUnavailable
             files.readFailure = fault == .permissionDenied ? fault : nil
@@ -79,12 +72,6 @@ final class SessionEnvironmentTests: XCTestCase {
                 XCTFail("不可用或未下载不能当作空文件")
             } catch { XCTAssertEqual(error as? MemoryFileSystem.Failure, fault) }
         }
-        files.readFailure = nil
-        files.cloudAvailable = false
-        do {
-            _ = try await files.info(at: cloud)
-            XCTFail("云端不可用")
-        } catch { XCTAssertEqual(error as? MemoryFileSystem.Failure, .cloudUnavailable) }
         XCTAssertEqual(files.text(at: url), "本地")
     }
 

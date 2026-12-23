@@ -36,28 +36,12 @@ final class ICloudRulesTests: XCTestCase {
 
     // MARK: 同步状态优先级
 
-    func testSyncStatusNeedsDownloadAndMergePriority() {
-        XCTAssertTrue(ICloudItemSyncStatus.notDownloaded.needsDownload)
-        XCTAssertTrue(ICloudItemSyncStatus.outdated.needsDownload)
-        XCTAssertTrue(ICloudItemSyncStatus.error.needsDownload)
-        XCTAssertFalse(ICloudItemSyncStatus.current.needsDownload)
-        XCTAssertFalse(ICloudItemSyncStatus.downloading.needsDownload)
-        XCTAssertFalse(ICloudItemSyncStatus.uploading.needsDownload)
-
-        XCTAssertTrue(ICloudItemSyncStatus.notDownloaded.isCloudOnly)
-        XCTAssertFalse(ICloudItemSyncStatus.outdated.isCloudOnly)
-
+    func testSyncStatusMergePriority() {
         XCTAssertEqual(ICloudItemSyncStatus.merged(.current, .uploading), .uploading)
         XCTAssertEqual(ICloudItemSyncStatus.merged(.notDownloaded, .downloading), .downloading)
         XCTAssertEqual(ICloudItemSyncStatus.merged(.downloading, .hasConflict), .hasConflict)
         XCTAssertEqual(ICloudItemSyncStatus.merged(.error, .hasConflict), .hasConflict)
         XCTAssertEqual(ICloudItemSyncStatus.merged(.uploading, .error), .error)
-
-        XCTAssertEqual(ICloudItemSyncStatus.folderSummary(of: [.current, .current]), .current)
-        XCTAssertEqual(ICloudItemSyncStatus.folderSummary(of: [.current, .notDownloaded]), .notDownloaded)
-        XCTAssertEqual(ICloudItemSyncStatus.folderSummary(of: [.notDownloaded, .downloading]), .downloading)
-        XCTAssertEqual(ICloudItemSyncStatus.folderSummary(of: [.downloading, .error]), .error)
-        XCTAssertEqual(ICloudItemSyncStatus.folderSummary(of: [.error, .hasConflict]), .hasConflict)
     }
 
     func testAvailabilityKeepsMissingLocalContentDuringDownloadAndError() {
@@ -280,7 +264,6 @@ final class ICloudRulesTests: XCTestCase {
         XCTAssertTrue(WorkspacePath.isICloudContainerPath(root))
         XCTAssertEqual(WorkspacePath.name(of: root), "斟酌笔记")
         XCTAssertEqual(WorkspacePath.name(of: "\(root)/今天.md"), "今天.md")
-        XCTAssertEqual(WorkspacePath.displayPath(of: "\(root)/子目录"), "iCloud/斟酌笔记/子目录")
         XCTAssertEqual(WorkspacePath.displayPath(of: "iCloud:斟酌（根目录）/草稿.md", scopePrefix: "iCloud"), "iCloud/斟酌（根目录）/草稿.md")
         XCTAssertEqual(WorkspacePath.displayPath(of: "斟酌笔记/本地.md", scopePrefix: "Workspace"), "Workspace/斟酌笔记/本地.md")
         XCTAssertEqual(WorkspacePath.displayPath(of: "MDMdE/README.md", scopePrefix: "iPhone"), "iPhone/MDMdE/README.md")
@@ -404,36 +387,6 @@ final class ICloudRulesTests: XCTestCase {
         XCTAssertEqual(updated.defaultCreateLocationRaw, "iCloud")
     }
 
-    // MARK: 偏好设置编解码与容错
-
-    func testSyncedPreferencesRoundTripAndClamping() throws {
-        let payload = SyncedPreferencesPayload(
-            showsLineNumbers: true,
-            lineHeightMultiple: 1.4,
-            fontSizeOffset: 3,
-            maxLineWidth: 820,
-            usesOLEDBlack: true,
-            themeRaw: "dark",
-            previewModeRaw: "split",
-            navBehaviorRaw: "switchTab",
-            fileTreeOpenBehaviorRaw: "replaceCurrent",
-            opensFileLinksInNewTab: false,
-            alwaysShowTabStripOnWide: true,
-            imagePasteFormatRaw: "heif"
-        )
-        let data = try XCTUnwrap(payload.encodedData())
-        XCTAssertEqual(SyncedPreferencesPayload.decode(from: data), payload)
-
-        // 缺字段与越界值自动回退安全默认
-        let partialJSON = Data(#"{"showsLineNumbers":true,"fontSizeOffset":99,"lineHeightMultiple":9.9,"maxLineWidth":123}"#.utf8)
-        let decoded = try XCTUnwrap(SyncedPreferencesPayload.decode(from: partialJSON))
-        XCTAssertTrue(decoded.showsLineNumbers)
-        XCTAssertEqual(decoded.fontSizeOffset, 8)
-        XCTAssertEqual(decoded.lineHeightMultiple, SemanticStyle().lineHeightMultiple)
-        XCTAssertEqual(decoded.maxLineWidth, 700)
-        XCTAssertEqual(decoded.imagePasteFormatRaw, "original")
-    }
-
     // MARK: iCloud 根目录新建提示与 Git 互斥规则
 
     func testICloudRootPromptAndGitMutexRules() {
@@ -446,8 +399,6 @@ final class ICloudRulesTests: XCTestCase {
         XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName("Inbox"))
         XCTAssertTrue(FileTreeCreateRules.isValidAppRootFolderName("外部文稿"))
 
-        XCTAssertTrue(ICloudWorkspaceRules.isGitInsideICloud(hasGitDirectory: true, isInICloud: true))
-        XCTAssertFalse(ICloudWorkspaceRules.isGitInsideICloud(hasGitDirectory: true, isInICloud: false))
         XCTAssertTrue(ICloudWorkspaceRules.isMobileDocumentsPath("/var/mobile/Library/Mobile Documents/iCloud~io~github~mr-drinking~mdmde/Documents"))
         XCTAssertFalse(ICloudWorkspaceRules.isMobileDocumentsPath("/var/mobile/Containers/Data/Application/Documents"))
         XCTAssertFalse(ICloudWorkspaceRules.isMobileDocumentsPath("/Volumes/USB/Mobile Documents/note.md"))
@@ -526,7 +477,6 @@ final class ICloudRulesTests: XCTestCase {
         XCTAssertEqual(applied.themeRaw, "system")
         XCTAssertEqual(applied.previewModeRaw, "auto")
         XCTAssertTrue(applied.showsLineNumbers)
-        XCTAssertEqual(applied.nonDefaultFields(), [.showsLineNumbers])
 
         // 4. Device 作用域前缀与旧虚拟根路径迁移
         XCTAssertEqual(WorkspacePath.deviceLogicalRoot(forFolderName: "Notes"), "Device:Notes")
@@ -590,7 +540,7 @@ final class ICloudRulesTests: XCTestCase {
 
     private func compare(
         local: SyncedPreferencesPayload = SyncedPreferencesPayload(),
-        localFavorites: [String]? = [],
+        localFavorites: [String] = [],
         remote: [SyncedPreferenceField: SyncedPreferenceValue] = [:],
         remoteFavorites: [String]? = nil
     ) -> InitialSyncComparison {
@@ -646,13 +596,5 @@ final class ICloudRulesTests: XCTestCase {
         XCTAssertTrue(compare(localFavorites: ["甲.md"], remoteFavorites: nil).favoritesDiffer)
         XCTAssertTrue(compare(localFavorites: [], remoteFavorites: ["甲.md"]).favoritesDiffer)
         XCTAssertTrue(compare(localFavorites: ["甲.md"], remoteFavorites: ["乙.md"]).favoritesDiffer)
-    }
-
-    func testInitialSyncComparisonSkipsFavoritesWhenLocalOnesAreUnknown() {
-        // iCloud 云盘没开时本机的 iCloud 收藏算不出来：不比收藏
-        let unknown = compare(localFavorites: nil, remoteFavorites: ["甲.md"])
-        XCTAssertFalse(unknown.favoritesDiffer)
-        XCTAssertTrue(unknown.isIdentical)
-        XCTAssertEqual(unknown.cloudCanonicalFavorites, ["甲.md"])
     }
 }

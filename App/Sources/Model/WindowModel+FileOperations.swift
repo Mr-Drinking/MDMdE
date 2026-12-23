@@ -49,10 +49,6 @@ extension WindowModel {
     }
 
     /// 长按菜单「在此处…」「在此目录…」里的「导入文件…」：拷进目标目录。
-    func requestImportFiles(into folder: String) {
-        requestImportFiles(into: .folder(folder))
-    }
-
     func requestImportFiles(into destination: CreateItemDestination) {
         dismissKeyboard()
         do {
@@ -63,10 +59,6 @@ extension WindowModel {
     }
 
     /// 长按菜单「在此处…」「在此目录…」里的「导入文件夹…」：整个拷进目标目录。
-    func requestImportFolder(into folder: String) {
-        requestImportFolder(into: .folder(folder))
-    }
-
     func requestImportFolder(into destination: CreateItemDestination) {
         dismissKeyboard()
         do {
@@ -80,11 +72,6 @@ extension WindowModel {
     func canAddItems(in folder: String) -> Bool {
         store.isFolder(folder) && store.url(for: folder) != nil
             && !store.workspaceNeedsReauth(forPath: folder)
-    }
-
-    /// 这个文件夹里能不能再放文件夹。
-    func canAddFolders(in folder: String) -> Bool {
-        canAddItems(in: folder)
     }
 
     func handlePicked(_ urls: [URL], for request: FileImporterRequest) {

@@ -85,7 +85,6 @@ struct DocumentTabView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(model.shared.isReloadingFrozenICloud)
                     }
-                    .onAppear { model.shared.markICloudRecoveryBannerDisplayed(in: model) }
                 case .iCloudUnavailable:
                     ContentUnavailableView(
                         "iCloud不可用",
@@ -520,12 +519,6 @@ private struct DocumentSessionContentView: View {
                 .disabled(isReloading)
             }
         }
-        .onAppear {
-            if isRecovered { model.shared.markICloudRecoveryBannerDisplayed(in: model) }
-        }
-        .onChange(of: isRecovered) { _, recovered in
-            if recovered { model.shared.markICloudRecoveryBannerDisplayed(in: model) }
-        }
     }
 
     /// 和原件断开了（修复重构计划 1B、R6）：标题和说明按原因取（`DocumentBannerWording`）。
@@ -673,7 +666,6 @@ struct ICloudRecoveryBannerView: View {
             .buttonStyle(.borderedProminent)
             .disabled(model.shared.isReloadingFrozenICloud)
         }
-        .onAppear { model.shared.markICloudRecoveryBannerDisplayed(in: model) }
     }
 }
 

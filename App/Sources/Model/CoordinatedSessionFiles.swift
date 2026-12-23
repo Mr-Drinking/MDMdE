@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-import CryptoKit
 import Foundation
 import MarkdownCore
 
@@ -46,26 +45,6 @@ struct CoordinatedSessionFiles: SessionFileSystem {
         } catch {
             return false
         }
-    }
-
-    func isCloudUnavailable(at url: URL) -> Bool {
-        // 容器级不可用由 SharedAppStore 注入的 isCloudUnavailableForSession 统一判定，避免两处口径分叉。
-        false
-    }
-
-    func supportsCaseSensitiveNames(at url: URL) -> Bool? {
-        WorkspaceStore.volumeSupportsCaseSensitiveNames(at: url)
-    }
-
-    func info(at url: URL) async throws -> SessionFileInfo {
-        if isPlaceholder(at: url) {
-            return SessionFileInfo(modificationDate: modificationDate(at: url), fingerprint: nil, isPlaceholder: true)
-        }
-        let contents = try await read(at: url, version: false)
-        return await Task.detached(priority: .userInitiated) {
-            SessionFileInfo(modificationDate: contents.modDate, fingerprint: Data(SHA256.hash(data: contents.data)),
-                            isPlaceholder: false)
-        }.value
     }
 
     func read(at url: URL, version: Bool) async throws -> SessionFileContents {

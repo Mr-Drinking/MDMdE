@@ -80,7 +80,6 @@
 - 会话只处理呈现者最新一条通知。只改写法的移动被紧接着的删除盖过时，`originalURL` 还是旧写法、`fileURL` 已是新写法，核对要先按 `fileURL` 补上写法，否则一直停在核对中（`testCaseRenameHiddenByLaterDeletionDoesNotLeaveSessionPaused`，内存文件系统复现，真机未验证）。
 - Swift 的 `Set<String>` 按规范等价（NFC 与 NFD 视为相等）比较元素，做索引差分（`FileChangeCoalescer.diff`）时直接用 `Set.subtracting` 会漏掉仅 NFC/NFD 写法变化。差分须按 UTF-8 字节集合判断。
 - iOS 27.3 模拟器上，`Data.write(to:options:.atomic)` 与 `FileManager.replaceItemAt` 不会让经 100ms 核对的会话误判为「已移走」；原子重载后系统会短暂置 `.editingDisabled`，测试里紧接着调 `applyExternalBatchReplacement` 前须先等 `session.canEdit` 并核对正文已进入会话（`ExternalDocumentMoveTests.testAtomicWriteAndReplaceItemAtDoNotDetach`）。真机、第三方 App 原子写与真实 iCloud 下未验证。
-- `volumeSupportsCaseSensitiveNamesKey` 在模拟器本机卷返回 `Bool`（`ExternalDocumentMoveTests.testVolumeCaseSensitivityProbeReturnsBoolOnSimulator`）；iCloud 容器与第三方文件提供器上的返回值未验证。
 - `detach` 当场退出路径索引。此后按路径查不到会话，无法据此断言已关稿。用 `session(id:)` 核对存活和释放，
   再从原标签页核对输入和本地副本正文。尚有未留下的改动时，清理缓存不能代替用户放弃（`testPruningCannotDiscardAnUnclaimedDetachedDraft`）。
 - 文件操作先关稿时标签页不变，开着这篇的各页都还记着已关掉的会话 ID。只改正在显示的那一页不够：后台页的 `existingSession(for:)` 一直是 nil，

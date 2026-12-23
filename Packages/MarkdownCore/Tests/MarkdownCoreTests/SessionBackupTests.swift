@@ -110,10 +110,10 @@ final class SessionBackupTests: XCTestCase {
 
     func testAlreadySaved() {
         let draft = sample(text: "改完")
-        XCTAssertEqual(draft.recovery(disk: Data("改完\n".utf8)), .alreadySaved)
-        XCTAssertEqual(draft.recovery(disk: Data("原文".utf8)), .resume)
-        XCTAssertEqual(draft.recovery(disk: Data("另改".utf8)), .conflict)
-        XCTAssertEqual(draft.recovery(disk: nil), .readOnly)
+        XCTAssertEqual(draft.recovery(fingerprint: SessionBackup.digest(Data("改完\n".utf8))), .alreadySaved)
+        XCTAssertEqual(draft.recovery(fingerprint: SessionBackup.digest(Data("原文".utf8))), .resume)
+        XCTAssertEqual(draft.recovery(fingerprint: SessionBackup.digest(Data("另改".utf8))), .conflict)
+        XCTAssertEqual(draft.recovery(fingerprint: nil), .readOnly)
     }
 }
 
@@ -244,7 +244,7 @@ extension SessionBackupTests {
         let d = Device()
         let first = try await d.open(url)
         first.applyExternalBatchReplacement("旧稿")
-        first.markDeletedRemotely()
+        first.detach(.deletedRemotely)
         let second = try await d.open(url)
         second.applyExternalBatchReplacement("新稿")
         d.pool.backUpAll()
@@ -256,7 +256,7 @@ extension SessionBackupTests {
         let new = try await d.restart(XCTUnwrap(d.disk.drafts[second.id]), at: url)
         XCTAssertTrue(new.canEdit)
         XCTAssertEqual(new.currentText, "新稿")
-        await d.pool.discardAndRemove(id: first.id, revision: first.mutationRevision)
+        await d.pool.discardAndWait(id: first.id, revision: first.mutationRevision)
         await d.backups.drain()
         XCTAssertNil(d.disk.drafts[first.id])
         XCTAssertNotNil(d.disk.drafts[second.id])
@@ -341,7 +341,7 @@ extension SessionBackupTests {
                     }
                 case 8 where step >= 8 && !wasLocked:
                     trace.record("原件断开")
-                    doc.markDeletedRemotely()
+                    doc.detach(.deletedRemotely)
                     checkpoint = true
                 default:
                     trace.record("进入后台")
@@ -453,7 +453,7 @@ extension SessionBackupTests {
         let doc = try await d.open(url)
         d.fileID = "2"
         d.files.install("原文", at: url)
-        await doc.checkExternalModification()
+        await doc.scheduleExternalModificationCheck().value
         doc.userEdited("接着写") {}
         await d.files.clock.advance(by: 1000)
         await d.backups.drain()

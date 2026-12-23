@@ -324,32 +324,6 @@ open class SessionPool<Session: DocumentSessionCore> {
         for session in sessions.values { session.backUpNow() }
     }
 
-    /// 仅用于应用内重编号外挂工作区或迁移路径索引。若目标已被另一会话占用，让冲突的旧页进入只读补救状态。
-    @discardableResult
-    public func migrateActiveSession(id: SessionID, to newPath: String) -> Bool {
-        guard let session = sessions[id], !session.isClosed, !session.isDetached, !session.isFrozen else { return false }
-        let oldPath = session.logicalPath
-        let oldKey = Self.pathKey(oldPath)
-        let newKey = Self.pathKey(newPath)
-        if newKey == oldKey, sessionIDByPath[newKey] == id {
-            if !newPath.utf8.elementsEqual(oldPath.utf8) { session.updateLogicalPath(newPath) }
-            return true
-        }
-        if let otherID = sessionIDByPath[newKey], otherID != id {
-            session.markDeletedRemotely()
-            return false
-        }
-        if oldKey != newKey, sessionIDByPath[oldKey] == id, let snap = snapshots.removeValue(forKey: oldKey) {
-            snapshots[newKey] = (newPath, snap.snapshot)
-            saveSnapshots()
-        }
-        unbind(session)
-        sessionIDByPath[newKey] = id
-        session.updateLogicalPath(newPath)
-        closedSessionRevision += 1
-        return true
-    }
-
     /// 外部文件夹换了名字（改名后重选、重新授权、前面的移除后顺移），里面的会话跟着换。可能一批互相顶替：
     /// 先一次性腾出参与者自己占的槽，再按原映射分配，不在遍历中级联。
     /// 和原件断开的旧页也跟着换：留着旧名字，那个名字以后归了别的文件夹，旧页就会显示成别人的文稿。它们只换名字，不占槽。
@@ -561,26 +535,6 @@ open class SessionPool<Session: DocumentSessionCore> {
             }
         }
         return frozenIDs
-    }
-
-    /// 用户点「重新载入」后一次性处理所有冻结的 iCloud 会话（多窗口并发触发共享同一次重载，每篇只处理一次）。
-    @discardableResult
-    public func reloadFrozenICloudSessions(
-        expectedGeneration: UInt64,
-        accountChanged: Bool,
-        resolveTarget: @escaping (Session) -> URL?,
-        isStillNormal: @escaping () -> Bool,
-        makeFreshDocument: ((Session, URL) -> (document: any SessionDocument, files: any SessionFileSystem))? = nil
-    ) async -> [SessionID: DocumentSessionCore.ReloadFrozenOutcome] {
-        await reloadFrozenICloudSessions(
-            expectedGeneration: expectedGeneration,
-            accountChanged: accountChanged,
-            resolveTargetResult: { session in
-                resolveTarget(session).map(DocumentSessionCore.FrozenReloadTarget.ready) ?? .confirmedMissing
-            },
-            isStillNormal: isStillNormal,
-            makeFreshDocument: makeFreshDocument
-        )
     }
 
     /// 带详细目标状态（就位 / 确认缺失 / 暂时不可用 / 过期）的整批重载：先逐篇核对并保持关写，全部通过后再统一放行。
@@ -869,13 +823,6 @@ open class SessionPool<Session: DocumentSessionCore> {
             }
             removeClosedSession(session)
         }
-    }
-
-    /// 用户明确放弃的只有这一份，不能影响后来占用同名路径的会话和快照。
-    /// `text` 是用户回答时看到的正文；编辑器里另有还没通知会话的字时不放弃。
-    public func discardAndRemove(id: SessionID, revision: Int, text: String? = nil) async {
-        guard let session = sessions[id] else { return }
-        _ = await release(session, by: .discard(revision: revision, text: text), willClose: {})
     }
 
     /// 横幅上的「关闭标签页」：同一拍核准放弃，核准了才调用 `willClose` 并交回true，其余收尾在后台完成。

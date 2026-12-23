@@ -25,7 +25,6 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
     private unowned let textView: EditorTextView
     private unowned let structure: DocumentStructureModule
     private let onDidProgrammaticEdit: () -> Void
-    private let onShowToast: ((String) -> Void)?
 
     private var theme: AppTheme
     private var accessoryBar: FormatAccessoryBar?
@@ -45,14 +44,12 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         textView: EditorTextView,
         structure: DocumentStructureModule,
         preferences: EditorPreferences,
-        onDidProgrammaticEdit: @escaping () -> Void,
-        onShowToast: ((String) -> Void)?
+        onDidProgrammaticEdit: @escaping () -> Void
     ) {
         self.textView = textView
         self.structure = structure
         self.theme = preferences.theme
         self.onDidProgrammaticEdit = onDidProgrammaticEdit
-        self.onShowToast = onShowToast
         super.init()
     }
 

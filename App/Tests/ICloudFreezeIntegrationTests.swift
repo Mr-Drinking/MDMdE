@@ -448,7 +448,6 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
         XCTAssertTrue(shared.isICloudColdStartConnecting)
         XCTAssertFalse(shared.isICloudFrozen)
         XCTAssertFalse(shared.isICloudRecoveredAwaitingReload)
-        XCTAssertFalse(shared.hasPendingICloudRecoveryBanner)
         XCTAssertEqual(win.currentDocument, "iCloud:甲.md", "冷启动连接期间应保留持久化云端标签页")
         XCTAssertNil(win.documentSession(for: "iCloud:甲.md"), "容器接好前暂不打开会话")
 
@@ -456,7 +455,6 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
         try await waitUntil { store.isFile("iCloud:甲.md") && !shared.isICloudColdStartConnecting }
         XCTAssertFalse(shared.isICloudFrozen)
         XCTAssertFalse(shared.isICloudRecoveredAwaitingReload, "首次冷启动接上不算恢复，不需点重新载入")
-        XCTAssertFalse(shared.hasPendingICloudRecoveryBanner)
         XCTAssertEqual(win.currentDocument, "iCloud:甲.md")
 
         let session = try XCTUnwrap(win.documentSession(for: "iCloud:甲.md"))
@@ -516,45 +514,6 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
         XCTAssertEqual(s1.currentText, "窗口一改动")
         XCTAssertTrue(shared.isAskingAboutICloudDefaultFolder, "恢复重载后仍需要则重问「斟酌笔记」")
         XCTAssertNotEqual(shared.defaultFolderQuestionID, oldQuestionID)
-    }
-
-    // 失败情况 13：恢复时没有已呈现窗口，待显示横幅必须保留到真正呈现的窗口显示过才清掉
-    func testRecoveryBannerWaitsForPresentedWindowBeforeClearing() async throws {
-        let env = try makeEnv(filesA: ["甲.md": "原文\n"])
-        let tokenA = Data("account-A".utf8)
-        let containerBox = Box<URL?>(env.containerA)
-
-        let store = WorkspaceStore(defaults: env.defaults, documentsDirectoryURL: env.localDocs, initialICloudState: .loading)
-        let sync = ICloudSyncService(
-            startsMetadataQuery: false,
-            defaults: env.defaults,
-            identityTokenData: { tokenA },
-            containerResolver: { _ in containerBox.value }
-        )
-        let shared = SharedAppStore(store: store, defaults: env.defaults, iCloudSync: sync, backupDirectory: env.backups)
-        try await waitUntil { store.isFile("iCloud:甲.md") }
-
-        let unpresented = WindowModel(shared: shared, isPrimaryWindow: false, waitsForPresentation: true)
-        XCTAssertFalse(unpresented.acceptsBackups)
-
-        containerBox.value = nil
-        sync.refreshContainer()
-        try await waitUntil { shared.isICloudFrozen }
-
-        containerBox.value = env.containerA
-        sync.refreshContainer()
-        try await waitUntil { shared.isICloudRecoveredAwaitingReload }
-        XCTAssertTrue(shared.hasPendingICloudRecoveryBanner)
-
-        // 未呈现窗口不能消费待显示横幅
-        shared.markICloudRecoveryBannerDisplayed(in: unpresented)
-        XCTAssertTrue(shared.hasPendingICloudRecoveryBanner)
-
-        // 真正呈现后展示横幅才清掉待显示标记
-        unpresented.presentRecoveredDrafts()
-        XCTAssertTrue(unpresented.acceptsBackups)
-        shared.markICloudRecoveryBannerDisplayed(in: unpresented)
-        XCTAssertFalse(shared.hasPendingICloudRecoveryBanner)
     }
 
     // 失败情况 15：冻结期间文件树灰显快照、禁止 iCloud 写操作、导入回落本地、本地工作区照常工作
@@ -1412,7 +1371,7 @@ extension ICloudFreezeIntegrationTests {
         try await auditRecover(d)
         XCTAssertTrue(b.canEdit)
         XCTAssertEqual(try String(contentsOf: aURL, encoding: .utf8), "第一篇远端修改\n")
-        await a.checkExternalModification()
+        await a.scheduleExternalModificationCheck().value
         XCTAssertTrue(!a.canEdit || a.currentText == "第一篇远端修改\n", "已可编辑，常规检查仍显示\(a.currentText)")
         // 各篇同时复读。改动落在甲读完以后，甲就留作冻结，再点一次要能接上远端那一版。
         if a.isFrozen {
@@ -1420,7 +1379,7 @@ extension ICloudFreezeIntegrationTests {
             await d.shared.reloadFrozenICloudSessions()
             XCTAssertTrue(a.canEdit)
         }
-        await a.checkExternalModification(force: true)
+        await a.scheduleExternalModificationCheck(force: true).value
         XCTAssertEqual(a.currentText, "第一篇远端修改\n", "强制读盘作对照")
     }
 }
@@ -1753,14 +1712,14 @@ extension ICloudFreezeIntegrationTests {
             ("改名", { _ = try await $0.store.rename(path: "iCloud:甲.md", to: "改.md") }),
             ("复制", { _ = try await $0.store.duplicate(path: "iCloud:甲.md") }),
             ("粘贴", { _ = try await $0.store.copy(paths: ["iCloud:甲.md"], toFolder: "iCloud:夹", conflictPolicy: .ask) }),
-            ("拷贝", { _ = try await $0.store.copy(paths: ["iCloud:甲.md"], toFolder: "iCloud:夹") }),
+            ("拷贝", { _ = try await $0.store.copy(paths: ["iCloud:甲.md"], toFolder: "iCloud:夹", conflictPolicy: .keepBoth) }),
             ("移动", { _ = try await $0.store.move(paths: ["iCloud:甲.md"], toFolder: "iCloud:夹") }),
             ("移到iCloud根目录", { _ = try await $0.store.moveToICloudDocumentsRoot(paths: ["iCloud:夹/乙.md"]) }),
             ("移出iCloud", { _ = try await $0.store.moveToLocalDocumentsRoot(paths: ["iCloud:甲.md"]) }),
             ("导入", { d in
                 let source = d.env.root.appending(path: "外来.md")
                 try Data("外来".utf8).write(to: source)
-                _ = try await d.store.importItems(from: [source], into: .iCloudDocumentsRoot)
+                _ = try await d.store.importItems(from: [source], into: d.store.importDestinationSnapshot(.iCloudDocumentsRoot))
             }),
             ("永久删除", { _ = try await $0.store.trashOrDelete(paths: ["iCloud:甲.md"], permanently: true) }),
             ("新建“斟酌笔记”", { d in

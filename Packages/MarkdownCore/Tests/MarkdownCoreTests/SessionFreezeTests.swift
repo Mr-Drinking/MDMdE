@@ -146,7 +146,7 @@ final class SessionFreezeTests: XCTestCase {
         let outcomes = await w.pool.reloadFrozenICloudSessions(
             expectedGeneration: 1,
             accountChanged: false,
-            resolveTarget: { session in w.files.fileExists(at: session.originalURL) ? session.originalURL : nil },
+            resolveTargetResult: { s in w.files.fileExists(at: s.originalURL) ? .ready(s.originalURL) : .confirmedMissing },
             isStillNormal: { true },
             makeFreshDocument: { _, url in w.makeFresh(url) }
         )
@@ -226,7 +226,7 @@ final class SessionFreezeTests: XCTestCase {
         let outcomes = await w2.pool.reloadFrozenICloudSessions(
             expectedGeneration: 1,
             accountChanged: false,
-            resolveTarget: { _ in savedBackup.origin.url },
+            resolveTargetResult: { _ in .ready(savedBackup.origin.url) },
             isStillNormal: { true },
             makeFreshDocument: { _, url in w2.makeFresh(url) }
         )
@@ -336,7 +336,7 @@ final class SessionFreezeTests: XCTestCase {
         let immediate = await w.pool.reloadFrozenICloudSessions(
             expectedGeneration: 1,
             accountChanged: false,
-            resolveTarget: { _ in draft.originalURL },
+            resolveTargetResult: { _ in .ready(draft.originalURL) },
             isStillNormal: { false },
             makeFreshDocument: { _, url in w.makeFresh(url) }
         )
@@ -351,7 +351,7 @@ final class SessionFreezeTests: XCTestCase {
             await w.pool.reloadFrozenICloudSessions(
                 expectedGeneration: 1,
                 accountChanged: false,
-                resolveTarget: { _ in draft.originalURL },
+                resolveTargetResult: { _ in .ready(draft.originalURL) },
                 isStillNormal: { normal },
                 makeFreshDocument: { _, url in w.makeFresh(url) }
             )
@@ -379,14 +379,14 @@ final class SessionFreezeTests: XCTestCase {
         let first = try await barrier.start {
             await w.pool.reloadFrozenICloudSessions(
                 expectedGeneration: 1, accountChanged: false,
-                resolveTarget: { $0.originalURL }, isStillNormal: { true },
+                resolveTargetResult: { .ready($0.originalURL) }, isStillNormal: { true },
                 makeFreshDocument: { _, url in w.makeFresh(url) }
             )
         }
         let second = Task {
             await w.pool.reloadFrozenICloudSessions(
                 expectedGeneration: 1, accountChanged: false,
-                resolveTarget: { $0.originalURL }, isStillNormal: { true },
+                resolveTargetResult: { .ready($0.originalURL) }, isStillNormal: { true },
                 makeFreshDocument: { _, url in w.makeFresh(url) }
             )
         }
@@ -418,7 +418,7 @@ final class SessionFreezeTests: XCTestCase {
         let outcomes = await w.pool.reloadFrozenICloudSessions(
             expectedGeneration: 1,
             accountChanged: true,
-            resolveTarget: { $0.originalURL },
+            resolveTargetResult: { .ready($0.originalURL) },
             isStillNormal: { true },
             makeFreshDocument: { _, url in w.makeFresh(url) }
         )
@@ -444,10 +444,10 @@ final class SessionFreezeTests: XCTestCase {
         let detached = try await w.open("已移走", cloud: true, text: "原文\n")
         let conflicted = try await w.open("冲突中", cloud: true, text: "原文\n")
         detached.applyExternalBatchReplacement("移走前的字")
-        detached.markDeletedRemotely()
+        detached.detach(.deletedRemotely)
         conflicted.applyExternalBatchReplacement("本机冲突字")
         w.files.writeExternally("远端冲突字\n", at: conflicted.originalURL)
-        await conflicted.checkExternalModification(force: true)
+        await conflicted.scheduleExternalModificationCheck(force: true).value
         XCTAssertEqual(conflicted.phase, .conflict)
 
         w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [detached.id, conflicted.id])
@@ -456,7 +456,7 @@ final class SessionFreezeTests: XCTestCase {
 
         let outcomes = await w.pool.reloadFrozenICloudSessions(
             expectedGeneration: 1, accountChanged: false,
-            resolveTarget: { $0.originalURL }, isStillNormal: { true },
+            resolveTargetResult: { .ready($0.originalURL) }, isStillNormal: { true },
             makeFreshDocument: { _, url in w.makeFresh(url) }
         )
         XCTAssertNil(outcomes[detached.id])
@@ -661,7 +661,7 @@ final class SessionFreezeTests: XCTestCase {
                     // 不拿当前正文覆盖预期：没解冻的会话正文只能来自记下的输入，改写了就是丢字。
                 case 6:
                     // iCloud 异常冻结（随机原因，含重载途中再次失联）
-                    let reason: ICloudAbnormalReason = [.notSignedIn, .driveDisabledInSystem, .identityUnreadable, .containerUnavailable].randomElement(using: &rng)!
+                    let reason: ICloudAbnormalReason = [.notSignedIn, .containerUnavailable, .identityUnreadable, .containerUnavailable].randomElement(using: &rng)!
                     trace.record("步\(step) 冻结(\(reason))")
                     let signal: ICloudFreezeSignal = reason == .identityUnreadable ? .identityChanged(currentAccount: nil) : .unavailable(reason)
                     let tr = machine.apply(signal, hasFrozenItems: w.pool.hasFrozenSessions || sessions.contains { !$0.isClosed })
@@ -704,7 +704,7 @@ final class SessionFreezeTests: XCTestCase {
                             _ = await w.pool.reloadFrozenICloudSessions(
                                 expectedGeneration: expectedGen,
                                 accountChanged: accChanged,
-                                resolveTarget: { s in w.files.fileExists(at: s.originalURL) ? s.originalURL : nil },
+                                resolveTargetResult: { s in w.files.fileExists(at: s.originalURL) ? .ready(s.originalURL) : .confirmedMissing },
                                 isStillNormal: stillNormal,
                                 makeFreshDocument: { _, url in w.makeFresh(url) }
                             )
@@ -771,7 +771,7 @@ final class SessionFreezeTests: XCTestCase {
                             _ = await w.pool.reloadFrozenICloudSessions(
                                 expectedGeneration: expectedGen,
                                 accountChanged: accChanged,
-                                resolveTarget: { s in w.files.fileExists(at: s.originalURL) ? s.originalURL : nil },
+                                resolveTargetResult: { s in w.files.fileExists(at: s.originalURL) ? .ready(s.originalURL) : .confirmedMissing },
                                 isStillNormal: stillNormal,
                                 makeFreshDocument: { _, url in w.makeFresh(url) }
                             )
@@ -798,10 +798,8 @@ final class SessionFreezeTests: XCTestCase {
                         syncFreezeIfNeeded(tr)
                     }
                 default:
-                    // 非冻结波动（断网/空间满/占位符）
-                    trace.record("步\(step) 非冻结波动")
-                    let tr = machine.apply(.nonFreezingCondition, hasFrozenItems: w.pool.hasFrozenSessions)
-                    if tr.shouldFreezeNow { return XCTFail(trace.failure("非冻结波动触发了冻结")) }
+                    // 空着的两个号：留着，已有种子的走法才不变
+                    break
                 }
 
                 if let msg = await checkInvariants(stepLabel: "步\(step)", verifyBackups: !coordinationHeld && pendingTasks.isEmpty) {
@@ -862,7 +860,7 @@ final class SessionFreezeTests: XCTestCase {
                 let expectedGen = ticket.generation
                 _ = await w.pool.reloadFrozenICloudSessions(
                     expectedGeneration: expectedGen, accountChanged: ticket.accountChanged,
-                    resolveTarget: { s in w.files.fileExists(at: s.originalURL) ? s.originalURL : nil },
+                    resolveTargetResult: { s in w.files.fileExists(at: s.originalURL) ? .ready(s.originalURL) : .confirmedMissing },
                     isStillNormal: { machine.canReload && machine.freezeGeneration == expectedGen },
                     makeFreshDocument: { _, url in w.makeFresh(url) }
                 )
@@ -881,7 +879,7 @@ final class SessionFreezeTests: XCTestCase {
                 for s in waiting where !w.files.fileExists(at: s.originalURL) { w.files.install("同步回来\n", at: s.originalURL) }
                 _ = await w.pool.reloadFrozenICloudSessions(
                     expectedGeneration: w.pool.freezeGeneration, accountChanged: false,
-                    resolveTarget: { $0.originalURL }, isStillNormal: { machine.isUsable },
+                    resolveTargetResult: { .ready($0.originalURL) }, isStillNormal: { machine.isUsable },
                     makeFreshDocument: { _, url in w.makeFresh(url) }
                 )
                 if waiting.contains(where: \.isFrozen) || waiting.map(\.currentText) != texts {
@@ -912,7 +910,7 @@ extension SessionFreezeTests {
         let task = try await gate.start {
             await w.pool.reloadFrozenICloudSessions(
                 expectedGeneration: 1, accountChanged: false,
-                resolveTarget: { $0.originalURL }, isStillNormal: { true },
+                resolveTargetResult: { .ready($0.originalURL) }, isStillNormal: { true },
                 makeFreshDocument: { _, url in w.makeFresh(url) })
         }
         w.currentAccount = accountB
@@ -935,7 +933,7 @@ extension SessionFreezeTests {
         let task = try await gate.start {
             await w.pool.reloadFrozenICloudSessions(
                 expectedGeneration: 1, accountChanged: false,
-                resolveTarget: { $0.originalURL }, isStillNormal: { true },
+                resolveTargetResult: { .ready($0.originalURL) }, isStillNormal: { true },
                 makeFreshDocument: { _, url in w.makeFresh(url) })
         }
         s.userEdited("迟到的编辑") {}
@@ -961,7 +959,7 @@ extension SessionFreezeTests {
         let task = try await gate.start {
             await w.pool.reloadFrozenICloudSessions(
                 expectedGeneration: 1, accountChanged: true,
-                resolveTarget: { $0.originalURL }, isStillNormal: { true },
+                resolveTargetResult: { .ready($0.originalURL) }, isStillNormal: { true },
                 makeFreshDocument: { _, url in w.makeFresh(url) })
         }
         s.userEdited("换号前迟到的字") {}
@@ -998,7 +996,7 @@ extension SessionFreezeTests {
         XCTAssertTrue(s.isFrozen)
         XCTAssertTrue(w.pool.frozenSessionIDs().contains(s.id))
         let result = await w.pool.reloadFrozenICloudSessions(
-            expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL },
+            expectedGeneration: 1, accountChanged: false, resolveTargetResult: { .ready($0.originalURL) },
             isStillNormal: { true }, makeFreshDocument: { _, url in w.makeFresh(url) })
         XCTAssertNotNil(result[s.id])
         XCTAssertTrue(s.canEdit || s.canStartConflictResolution)
@@ -1012,7 +1010,7 @@ extension SessionFreezeTests {
         w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
         old.onEditingDisabledChanged?(true)
         let result = await w.pool.reloadFrozenICloudSessions(
-            expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL },
+            expectedGeneration: 1, accountChanged: false, resolveTargetResult: { .ready($0.originalURL) },
             isStillNormal: { true }, makeFreshDocument: { _, url in w.makeFresh(url) })
         XCTAssertEqual(result[s.id], .resumedDirty)
         old.onEditingDisabledChanged?(false)
@@ -1029,7 +1027,7 @@ extension SessionFreezeTests {
         w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
         var installedFresh: MemoryDocument?
         let result = await w.pool.reloadFrozenICloudSessions(
-            expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL },
+            expectedGeneration: 1, accountChanged: false, resolveTargetResult: { .ready($0.originalURL) },
             isStillNormal: { true }, makeFreshDocument: { _, url in
                 let fresh = MemoryDocument(fileURL: url, files: w.files)
                 fresh.isEditingDisabled = true
@@ -1056,7 +1054,7 @@ extension SessionFreezeTests {
         other.install("原文\n", at: a.originalURL)
         let task = try await gate.start {
             await w.pool.reloadFrozenICloudSessions(
-                expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL },
+                expectedGeneration: 1, accountChanged: false, resolveTargetResult: { .ready($0.originalURL) },
                 isStillNormal: { true }, makeFreshDocument: { session, url in
                     if session === a { return (MemoryDocument(fileURL: url, files: other), other) }
                     return w.makeFresh(url)
@@ -1121,7 +1119,7 @@ extension SessionFreezeTests {
         w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
         w.files.writeExternally("远端改过\n", at: url)
         _ = await w.pool.reloadFrozenICloudSessions(
-            expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL },
+            expectedGeneration: 1, accountChanged: false, resolveTargetResult: { .ready($0.originalURL) },
             isStillNormal: { true }, makeFreshDocument: { _, url in w.makeFresh(url) })
         XCTAssertTrue(s.hasExternalConflict)
         await s.resolveConflictInQueue {
@@ -1134,7 +1132,7 @@ extension SessionFreezeTests {
         await w.backups.drain()
         let backup = try XCTUnwrap(w.disk.drafts[s.id])
         XCTAssertEqual(backup.text, "解决后又输入")
-        XCTAssertEqual(backup.recovery(disk: Data("要留的稿\n".utf8)), .resume, "原件未再变动时备份须能恢复")
+        XCTAssertEqual(backup.recovery(fingerprint: SessionBackup.digest(Data("要留的稿\n".utf8))), .resume, "原件未再变动时备份须能恢复")
     }
 }
 
@@ -1147,7 +1145,7 @@ extension SessionFreezeTests {
         w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
         w.files.writeExternally("存过的字\n", at: s.originalURL)
         let result = await w.pool.reloadFrozenICloudSessions(
-            expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL },
+            expectedGeneration: 1, accountChanged: false, resolveTargetResult: { .ready($0.originalURL) },
             isStillNormal: { true }, makeFreshDocument: { _, url in w.makeFresh(url) })
         XCTAssertEqual(result[s.id], .alreadySaved)
         XCTAssertEqual(s.currentText, "存过的字\n\n")
@@ -1195,7 +1193,7 @@ extension SessionFreezeTests {
             w.pool.freezeICloudSessions(generation: round, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
             if round == 1 { w.files.writeExternally("另一台设备\n", at: s.originalURL) }
             let outcomes = await w.pool.reloadFrozenICloudSessions(
-                expectedGeneration: round, accountChanged: false, resolveTarget: { $0.originalURL },
+                expectedGeneration: round, accountChanged: false, resolveTargetResult: { .ready($0.originalURL) },
                 isStillNormal: { true }, makeFreshDocument: { _, url in w.makeFresh(url) })
             XCTAssertEqual(outcomes[s.id], .enteredConflict, "第\(round)轮未解决的冲突不能消失")
             XCTAssertTrue(s.hasExternalConflict)
@@ -1218,7 +1216,7 @@ extension SessionFreezeTests {
         let gate = w.files.suspendCoordination()
         let task = try await gate.start {
             await w.pool.reloadFrozenICloudSessions(
-                expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL }, isStillNormal: { true },
+                expectedGeneration: 1, accountChanged: false, resolveTargetResult: { .ready($0.originalURL) }, isStillNormal: { true },
                 makeFreshDocument: { session, url in
                     if session === a { return (MemoryDocument(fileURL: url, files: first),first) }
                     return w.makeFresh(url)
@@ -1241,15 +1239,15 @@ extension SessionFreezeTests {
         w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
         w.files.writeExternally("远端仍待合并\n", at: s.originalURL)
         _ = await w.pool.reloadFrozenICloudSessions(
-            expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL },
+            expectedGeneration: 1, accountChanged: false, resolveTargetResult: { .ready($0.originalURL) },
             isStillNormal: { true }, makeFreshDocument: { _, url in w.makeFresh(url) })
         XCTAssertTrue(s.hasExternalConflict)
         await w.backups.drain()
         let remote = Data("远端仍待合并\n".utf8)
-        XCTAssertEqual(w.disk.drafts[s.id]?.recovery(disk: remote), .conflict)
+        XCTAssertEqual(w.disk.drafts[s.id]?.recovery(fingerprint: SessionBackup.digest(remote)), .conflict)
         w.pool.freezeICloudSessions(generation: 2, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
         await w.backups.drain()
-        XCTAssertEqual(w.disk.drafts[s.id]?.recovery(disk: remote), .conflict)
+        XCTAssertEqual(w.disk.drafts[s.id]?.recovery(fingerprint: SessionBackup.digest(remote)), .conflict)
     }
 }
 
@@ -1270,7 +1268,7 @@ extension SessionFreezeTests {
             if !stuckOnVerify { slow.holdCoordination() }
             let task = Task {
                 finished = await w.pool.reloadFrozenICloudSessions(
-                    expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL }, isStillNormal: { true },
+                    expectedGeneration: 1, accountChanged: false, resolveTargetResult: { .ready($0.originalURL) }, isStillNormal: { true },
                     makeFreshDocument: { session, url in
                         guard session === stuck else { return w.makeFresh(url) }
                         let doc = MemoryDocument(fileURL: url, files: slow)
@@ -1304,7 +1302,7 @@ extension SessionFreezeTests {
             XCTAssertEqual(slow.text(at: stuck.originalURL), "原文\n")
 
             let retry = await w.pool.reloadFrozenICloudSessions(
-                expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL }, isStillNormal: { true },
+                expectedGeneration: 1, accountChanged: false, resolveTargetResult: { .ready($0.originalURL) }, isStillNormal: { true },
                 makeFreshDocument: { _, url in w.makeFresh(url) })
             XCTAssertEqual(retry[stuck.id], .resumedDirty)
             XCTAssertEqual(stuck.currentText, "卡住草稿")
@@ -1323,7 +1321,7 @@ extension SessionFreezeTests {
         var abandoned: [SessionID: DocumentSessionCore.ReloadFrozenOutcome]?
         let old = Task {
             abandoned = await w.pool.reloadFrozenICloudSessions(
-                expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL }, isStillNormal: { true },
+                expectedGeneration: 1, accountChanged: false, resolveTargetResult: { .ready($0.originalURL) }, isStillNormal: { true },
                 makeFreshDocument: { _, url in (MemoryDocument(fileURL: url, files: slow), slow) })
         }
         await settle { slow.heldCount == 1 }
@@ -1337,7 +1335,7 @@ extension SessionFreezeTests {
         }
         XCTAssertEqual(abandoned?[s.id], .stayedFrozen)
         let again = await w.pool.reloadFrozenICloudSessions(
-            expectedGeneration: 2, accountChanged: false, resolveTarget: { $0.originalURL }, isStillNormal: { true },
+            expectedGeneration: 2, accountChanged: false, resolveTargetResult: { .ready($0.originalURL) }, isStillNormal: { true },
             makeFreshDocument: { _, url in w.makeFresh(url) })
         XCTAssertEqual(again[s.id], .resumedDirty)
         slow.releaseCoordination()
@@ -1354,7 +1352,7 @@ extension SessionFreezeTests {
         w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [s.id])
         let task = Task {
             await w.pool.reloadFrozenICloudSessions(
-                expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL }, isStillNormal: { true },
+                expectedGeneration: 1, accountChanged: false, resolveTargetResult: { .ready($0.originalURL) }, isStillNormal: { true },
                 makeFreshDocument: { _, url in
                     let fresh = w.makeFresh(url)
                     (fresh.document as? MemoryDocument)?.onOpened = { w.files.holdCoordination() }
@@ -1386,7 +1384,7 @@ extension SessionFreezeTests {
         w.replaceFileIdentity(at: dirty.originalURL)
         w.replaceFileIdentity(at: clean.originalURL)
         let outcomes = await w.pool.reloadFrozenICloudSessions(
-            expectedGeneration: 1, accountChanged: false, resolveTarget: { $0.originalURL }, isStillNormal: { true },
+            expectedGeneration: 1, accountChanged: false, resolveTargetResult: { .ready($0.originalURL) }, isStillNormal: { true },
             makeFreshDocument: { _, url in w.makeFresh(url) })
         XCTAssertEqual(outcomes[clean.id], .reloadedClean)
         XCTAssertEqual(outcomes[dirty.id], .enteredConflict)
@@ -1416,7 +1414,7 @@ extension SessionFreezeTests {
         func reload(accountChanged: Bool = false) async -> DocumentSessionCore.ReloadFrozenOutcome? {
             await w.pool.reloadFrozenICloudSessions(
                 expectedGeneration: 1, accountChanged: accountChanged,
-                resolveTarget: { w.files.fileExists(at: $0.originalURL) ? $0.originalURL : nil }, isStillNormal: { true },
+                resolveTargetResult: { w.files.fileExists(at: $0.originalURL) ? .ready($0.originalURL) : .confirmedMissing }, isStillNormal: { true },
                 makeFreshDocument: { _, url in w.makeFresh(url) })[s.id]
         }
         for _ in 0..<2 {
@@ -1435,7 +1433,7 @@ extension SessionFreezeTests {
         w.currentAccount = accountB
         w.backupGeneration = UUID()
         let switched = await w.pool.reloadFrozenICloudSessions(
-            expectedGeneration: 2, accountChanged: true, resolveTarget: { _ in nil }, isStillNormal: { true },
+            expectedGeneration: 2, accountChanged: true, resolveTargetResult: { _ in .confirmedMissing }, isStillNormal: { true },
             makeFreshDocument: { _, url in w.makeFresh(url) })
         XCTAssertEqual(switched[s.id], .detachedReadOnly)
         XCTAssertEqual(s.currentText, "未存")

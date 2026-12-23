@@ -57,11 +57,6 @@ public struct CodeBlockMap: Equatable, Sendable {
     public struct Entry: Equatable, Sendable {
         public let range: NSRange
         public let kind: BlockKind
-
-        public init(range: NSRange, kind: BlockKind) {
-            self.range = range
-            self.kind = kind
-        }
     }
 
     public private(set) var entries: [Entry] = []

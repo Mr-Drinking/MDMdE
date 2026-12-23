@@ -271,18 +271,6 @@ public struct ParagraphIndex: Sendable {
         return parsed
     }
 
-    /// 只读解析（不修改缓存，供无可变权限的查询使用）。
-    public func inspectParagraph(text: String, at location: Int) -> ParsedParagraph {
-        let utf16Len = text.utf16.count
-        let edges = codeBlockEdges(for: location, utf16Length: utf16Len)
-        let ctx = edges == nil ? paragraphContext(atLocation: location, expectedLength: utf16Len) : nil
-        let ctxKey = ctx?.signature ?? 0
-        if let hit = cache[location], hit.edges == edges, hit.contextKey == ctxKey, hit.text == text {
-            return hit.parsed
-        }
-        return buildParsedParagraph(text: text, location: location, edges: edges, context: ctx)
-    }
-
     /// 供单元测试核对缓存命中与失效行为。
     public var cachedParagraphCount: Int { cache.count }
 

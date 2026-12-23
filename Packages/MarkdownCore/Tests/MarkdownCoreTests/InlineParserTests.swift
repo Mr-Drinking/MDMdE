@@ -121,7 +121,6 @@ final class InlineParserTests: XCTestCase {
         XCTAssertEqual(ns.substring(with: markerRange), "-")
         XCTAssertEqual(checkboxRange.map { ns.substring(with: $0) }, "[x]")
         XCTAssertEqual(isChecked, true)
-        XCTAssertTrue(parsed.hasInlineCode)
     }
 
     func testLinkLookupForEditMenu() {
@@ -165,7 +164,7 @@ final class InlineParserTests: XCTestCase {
         XCTAssertTrue(p1.spans.contains { $0.kind == .strong })
 
         let pCode = index.parsedParagraph(text: ns.substring(with: codeRange), at: codeRange.location)
-        XCTAssertTrue(pCode.isCodeBlock)
+        guard case .codeBlock = pCode.blockKind else { return XCTFail("应识别为代码块") }
 
         let pTail = index.parsedParagraph(text: ns.substring(with: pTailRange), at: pTailRange.location)
         XCTAssertTrue(pTail.spans.contains { $0.kind == .emphasis })
@@ -211,7 +210,6 @@ final class InlineParserTests: XCTestCase {
         XCTAssertEqual(ns.substring(with: maths[2].closeMarkerRange), "$$")
         // 公式内的下划线与星号不应被误识别为斜体或加粗
         XCTAssertFalse(parsed.spans.contains { $0.kind == .emphasis || $0.kind == .strong })
-        XCTAssertTrue(parsed.hasInlineCode)
     }
 
     func testEscapedDollarAndBacktickCodeBeatInlineMath() {

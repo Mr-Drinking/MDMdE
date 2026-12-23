@@ -70,32 +70,26 @@ public struct FileChangeBatch: Equatable, Sendable {
     public let internalRewrites: [String: String]
     /// 仅大小写或 NFC/NFD 写法变化（旧路径→新路径），不断开、不重建预览。
     public let caseOrNFCRenames: [String: String]
-    public let operationID: UUID?
     public let isRescan: Bool
     public let rescanScope: RescanScope
-    public let clearsICloudContainer: Bool
 
     public init(
         changes: [FileChange] = [],
         internalRewrites: [String: String] = [:],
         caseOrNFCRenames: [String: String] = [:],
-        operationID: UUID? = nil,
         isRescan: Bool = false,
-        rescanScope: RescanScope = .everything,
-        clearsICloudContainer: Bool = false
+        rescanScope: RescanScope = .everything
     ) {
         self.changes = changes
         self.internalRewrites = internalRewrites
         self.caseOrNFCRenames = caseOrNFCRenames
-        self.operationID = operationID
         self.isRescan = isRescan
         self.rescanScope = rescanScope
-        self.clearsICloudContainer = clearsICloudContainer
     }
 
     public var isEmpty: Bool {
         changes.isEmpty && internalRewrites.isEmpty && caseOrNFCRenames.isEmpty
-            && !isRescan && !clearsICloudContainer
+            && !isRescan
     }
 }
 
@@ -111,14 +105,14 @@ public enum FileChangeCoalescer {
     /// 2. 同一路径先加后删 → 忽略；
     /// 3. 文件夹被删 → 折叠其子路径事件，只留文件夹这一条（若之后重建该文件夹，新建子项保留）；
     /// 4. 带 `sourceSessionID` 的呈现者事件只与同一会话合并，不与路径级同名新稿事件抵消。
-    public static func coalesce(_ events: [FileChange], caseSensitive: Bool = true) -> [FileChange] {
+    public static func coalesce(_ events: [FileChange]) -> [FileChange] {
         var order: [Key] = []
         var byKey: [Key: FileChange] = [:]
 
         func removePathDescendants(of folderPath: String, matchingInternal isInternal: Bool) {
             let dead = order.filter { key in
                 guard key.sessionID == nil, key.isInternal == isInternal, let event = byKey[key] else { return false }
-                return PathIdentity.isStrictDescendant(event.path, of: folderPath, caseSensitive: caseSensitive)
+                return PathIdentity.isStrictDescendant(event.path, of: folderPath, caseSensitive: true)
             }
             if !dead.isEmpty {
                 let deadSet = Set(dead)
@@ -129,7 +123,7 @@ public enum FileChangeCoalescer {
 
         for event in events {
             let key = Key(
-                identity: PathIdentity(event.path, caseSensitive: caseSensitive),
+                identity: PathIdentity(event.path, caseSensitive: true),
                 sessionID: event.sourceSessionID,
                 isInternal: event.operationID != nil
             )
@@ -162,7 +156,7 @@ public enum FileChangeCoalescer {
                 guard key.sessionID == nil, let event = byKey[key] else { return false }
                 let drop = deletedFolders.contains { folder in
                     folder.isInternal == key.isInternal
-                        && PathIdentity.isStrictDescendant(event.path, of: folder.path, caseSensitive: caseSensitive)
+                        && PathIdentity.isStrictDescendant(event.path, of: folder.path, caseSensitive: true)
                 }
                 if drop { byKey.removeValue(forKey: key) }
                 return drop
@@ -236,7 +230,6 @@ public enum FileChangeCoalescer {
         oldFolders: Set<String>,
         newFiles: Set<String>,
         newFolders: Set<String>,
-        caseSensitive: Bool = true,
         ignoringDeleted: (String) -> Bool = { _ in false }
     ) -> DiffResult {
         // Swift 的 String 比较会把 NFC 和 NFD 当成相等，必须按 UTF-8 字节差集才能识别纯 NFD/NFC 改写。
@@ -291,7 +284,7 @@ public enum FileChangeCoalescer {
             events.append(FileChange(path: newPath, kind: .updated, isDirectory: isDir, forceDiskCheck: false))
         }
         return DiffResult(
-            changes: coalesce(events, caseSensitive: caseSensitive),
+            changes: coalesce(events),
             caseOrNFCRenames: caseRenames
         )
     }
@@ -321,16 +314,14 @@ public final class FileChangeChannel {
         listeners.removeAll { $0.id == id }
     }
 
-    public func publish(_ batch: FileChangeBatch, caseSensitive: Bool = true) {
-        let coalesced = FileChangeCoalescer.coalesce(batch.changes, caseSensitive: caseSensitive)
+    public func publish(_ batch: FileChangeBatch) {
+        let coalesced = FileChangeCoalescer.coalesce(batch.changes)
         let normalized = FileChangeBatch(
             changes: coalesced,
             internalRewrites: batch.internalRewrites,
             caseOrNFCRenames: batch.caseOrNFCRenames,
-            operationID: batch.operationID,
             isRescan: batch.isRescan,
-            rescanScope: batch.rescanScope,
-            clearsICloudContainer: batch.clearsICloudContainer
+            rescanScope: batch.rescanScope
         )
         guard !normalized.isEmpty else { return }
         let snapshot = listeners

@@ -208,8 +208,7 @@ final class EditorInteractionTests: XCTestCase {
             textView: textView,
             structure: structure,
             preferences: EditorPreferences(),
-            onDidProgrammaticEdit: {},
-            onShowToast: nil
+            onDidProgrammaticEdit: {}
         )
         module?.install()
         let bar = try XCTUnwrap(textView.inputAccessoryView)
@@ -784,7 +783,7 @@ final class EditorInteractionTests: XCTestCase {
         let handler = WorkspaceAssetSchemeHandler()
         handler.workspaceRootURL = dir
         let tiffURL = try XCTUnwrap(URL(string: "mdmde-asset://ws/scan.tiff"))
-        XCTAssertEqual(handler.resolveAsset(tiffURL)?.lastPathComponent, "scan.tiff")
+        XCTAssertEqual(handler.resolveAssetLocation(tiffURL)?.fileURL.lastPathComponent, "scan.tiff")
     }
 
     func testPastingImagesPlacesCaretInsideFirstImageBracketsAndTranscodes() async throws {

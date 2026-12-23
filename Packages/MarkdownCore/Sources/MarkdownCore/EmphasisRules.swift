@@ -121,24 +121,4 @@ public enum EmphasisRules {
         let ok = rules.allSatisfy { wrapsCorrectly(marker, in: text, selection: range, rule: $0) }
         return ok ? .markdown(marker.rawValue) : .html(tag: marker.htmlTag)
     }
-
-    /// 直接给出替换后的文本，便于测试和简单调用。
-    public static func wrap(_ marker: InlineMarker, in text: String, selection: Range<String.Index>) -> String {
-        let range = trimmed(selection, in: text)
-        let inner = text[range]
-        let wrapped: String
-        switch decision(for: marker, in: text, selection: range) {
-        case .markdown(let delimiter): wrapped = delimiter + inner + delimiter
-        case .html(let tag): wrapped = "<\(tag)>" + inner + "</\(tag)>"
-        }
-        return text.replacingCharacters(in: range, with: wrapped)
-    }
-}
-
-extension String {
-    fileprivate func replacingCharacters(in range: Range<String.Index>, with replacement: String) -> String {
-        var copy = self
-        copy.replaceSubrange(range, with: replacement)
-        return copy
-    }
 }

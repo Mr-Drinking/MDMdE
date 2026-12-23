@@ -35,7 +35,7 @@ extension SessionTimingTests {
         let copy = try await barrier.start { await draft.saveCopyOfCurrentText(into: self.copies) }
         draft.applyExternalBatchReplacement("改了")
         draft.applyExternalBatchReplacement("同样的字")
-        draft.markDeletedRemotely()
+        draft.detach(.deletedRemotely)
         barrier.release()
         let name = try await copy.value
         XCTAssertNotNil(name)
@@ -59,7 +59,7 @@ extension SessionTimingTests {
         let draft = try await w.open("原稿")
         let other = try await w.open("别篇")
         draft.applyExternalBatchReplacement("不能替我放弃")
-        draft.markDeletedRemotely()
+        draft.detach(.deletedRemotely)
         let retry = await w.pool.settleRemedy(
             draft, revision: draft.mutationRevision, reason: .deletedRemotely, keepCopy: true,
             stillRequested: { true }, saveCopy: { await other.saveCopyOfCurrentText(into: self.copies) != nil },
@@ -235,7 +235,7 @@ extension SessionTimingTests {
         _ = w.pool.obtain(path: draft.logicalPath, fileURL: url, reuse: { _ in }, create: { draft })
         for _ in 0..<100 where !draft.isDownloadingFromICloud { await Task.yield() }
         XCTAssertTrue(draft.isDownloadingFromICloud)
-        await w.pool.discardAndRemove(id: draft.id, revision: draft.mutationRevision)
+        await w.pool.discardAndWait(id: draft.id, revision: draft.mutationRevision)
         XCTAssertTrue(draft.isClosed)
         XCTAssertNil(w.pool.session(id: draft.id))
         XCTAssertNil(draft.loadError)
@@ -274,7 +274,7 @@ extension SessionTimingTests {
         XCTAssertNotNil(copied)
         await w.backups.drain()
         XCTAssertNotNil(w.disk.drafts[draft.id], "连着原件时副本不代替备份")
-        draft.markDeletedRemotely()
+        draft.detach(.deletedRemotely)
         XCTAssertFalse(draft.hasUnkeptChanges)
         await w.pool.closeUnusedSession(draft.id)
         XCTAssertNil(w.pool.session(id: draft.id))
@@ -352,11 +352,11 @@ extension SessionTimingTests {
                         )
                     case 5:
                         trace.record("断开")
-                        draft.markDeletedRemotely()
+                        draft.detach(.deletedRemotely)
                     case 6 where step > 6 && !visible[1 - window]:
                         trace.record("最后一窗明确放弃")
                         discarded = true
-                        await w.pool.discardAndRemove(id: draft.id, revision: draft.mutationRevision)
+                        await w.pool.discardAndWait(id: draft.id, revision: draft.mutationRevision)
                     case 8:
                         trace.record("清缓存，仍显示\(visible)")
                         w.pool.pruneUnused(keeping: visible.contains(true) ? [draft.id] : [], activeWindowIDs: [])
@@ -371,7 +371,7 @@ extension SessionTimingTests {
                         if answer == 2 {
                             // 横幅上的「关闭标签页」不经补救框，只带轻点时的版本。
                             if !visible[1 - window] {
-                                await w.pool.discardAndRemove(id: draft.id, revision: asked.revision)
+                                await w.pool.discardAndWait(id: draft.id, revision: asked.revision)
                             }
                         } else {
                             _ = await w.pool.settleRemedy(
@@ -442,7 +442,7 @@ extension SessionTimingTests {
         XCTAssertTrue(draft.hasUnkeptChanges)
         XCTAssertTrue(draft.backing.isWriteBlocked)
         // 冻结后可转为永久断开（如重载核对失败或外部移走），断开后不可再恢复
-        draft.markDeletedRemotely()
+        draft.detach(.deletedRemotely)
         draft.hasExternalConflict = true
         draft.backing.onDidSaveToDisk?()
         XCTAssertEqual(draft.phase, .detached)
@@ -451,7 +451,7 @@ extension SessionTimingTests {
         XCTAssertEqual(draft.detachment, .deletedRemotely)
         XCTAssertTrue(draft.hasUnkeptChanges)
         XCTAssertTrue(draft.backing.isWriteBlocked)
-        await w.pool.discardAndRemove(id: draft.id, revision: draft.mutationRevision)
+        await w.pool.discardAndWait(id: draft.id, revision: draft.mutationRevision)
         XCTAssertEqual(draft.phase, .closed)
         XCTAssertNil(draft.retryOpening())
         draft.userEdited("不能复活") {}
@@ -470,7 +470,7 @@ extension SessionTimingTests {
         await draft.retryOpening()?.value
         XCTAssertEqual(draft.phase, .saved)
         XCTAssertNil(draft.loadError)
-        draft.markDeletedRemotely()
+        draft.detach(.deletedRemotely)
         await draft.startOpening(snapshot: nil).value
         XCTAssertEqual(draft.phase, .detached)
         XCTAssertFalse(draft.canEdit)
@@ -486,7 +486,7 @@ extension SessionTimingTests {
         let barrier = w.files.suspendCoordination()
         let first = try await barrier.start { await draft.saveCopyOfCurrentText(into: self.copies) }
         draft.applyExternalBatchReplacement("第二版")
-        draft.markDeletedRemotely()
+        draft.detach(.deletedRemotely)
         let other = URL(fileURLWithPath: "/other")
         let next = Task { await draft.saveCopyOfCurrentText(into: other) }
         for _ in 0..<30 { await Task.yield() }
@@ -516,7 +516,7 @@ extension SessionTimingTests {
         _ = w.pool.obtain(path: draft.logicalPath, fileURL: url, reuse: { _ in }, create: { draft })
         await draft.waitForOpening()
         draft.applyExternalBatchReplacement("é")
-        draft.markDeletedRemotely()
+        draft.detach(.deletedRemotely)
         let version = draft.mutationRevision
         let result = await w.pool.settleRemedy(
             draft, revision: version, reason: .deletedRemotely, keepCopy: true, stillRequested: { true },
@@ -543,7 +543,7 @@ extension SessionTimingTests {
         _ = w.pool.obtain(path: draft.logicalPath, fileURL: url, reuse: { _ in }, create: { draft })
         await draft.waitForOpening()
         draft.applyExternalBatchReplacement("提问时的字")
-        draft.markDeletedRemotely()
+        draft.detach(.deletedRemotely)
         let revision = draft.mutationRevision
         let asked = draft.currentText
         draft.displayedText = "提问时的字，又听写进来一句"
@@ -597,7 +597,7 @@ extension SessionTimingTests {
             await Task { try await other.pool.withClosedDocuments(at: [closing.logicalPath]) {} }.result
         }
         XCTAssertFalse(closing.canEdit, "正在关")
-        closing.markDeletedRemotely()
+        closing.detach(.deletedRemotely)
         XCTAssertFalse(other.pool.discardNow(id: closing.id, revision: closing.mutationRevision, text: closing.currentText) {
             XCTFail("别处正在关时不能当场放弃")
         })
@@ -616,8 +616,8 @@ extension SessionTimingTests {
         draft.applyExternalBatchReplacement("第一版")
         let revision = draft.mutationRevision
         draft.applyExternalBatchReplacement("第二版")
-        draft.markDeletedRemotely()
-        await w.pool.discardAndRemove(id: draft.id, revision: revision)
+        draft.detach(.deletedRemotely)
+        await w.pool.discardAndWait(id: draft.id, revision: revision)
         let replacement = w.pool.obtain(path: draft.logicalPath, fileURL: draft.fileURL, reuse: { _ in }) {
             DocumentSessionCore(id: draft.id, logicalPath: draft.logicalPath,
                                 document: MemoryDocument(fileURL: draft.fileURL, files: w.files), files: w.files)
@@ -626,7 +626,7 @@ extension SessionTimingTests {
         XCTAssertTrue(w.pool.session(id: draft.id) === draft)
         await w.backups.drain()
         XCTAssertEqual(w.disk.drafts[draft.id]?.text, "第二版")
-        await w.pool.discardAndRemove(id: draft.id, revision: draft.mutationRevision)
+        await w.pool.discardAndWait(id: draft.id, revision: draft.mutationRevision)
         await w.backups.drain()
         XCTAssertNil(w.pool.session(id: draft.id))
         XCTAssertNil(w.disk.drafts[draft.id])
@@ -813,7 +813,7 @@ extension SessionTimingTests {
                                      files: w.files, clock: w.files.clock)
         _ = w.pool.obtain(path: draft.logicalPath, fileURL: url, reuse: { _ in }, create: { draft })
         await draft.waitForOpening()
-        draft.markDeletedRemotely()
+        draft.detach(.deletedRemotely)
         XCTAssertFalse(draft.hasUnkeptChanges)
         await w.pool.closeUnusedSession(draft.id)
         XCTAssertTrue(w.pool.session(id: draft.id) === draft)
@@ -850,7 +850,7 @@ extension SessionTimingTests {
         _ = w.pool.obtain(path: draft.logicalPath, fileURL: url, reuse: { _ in }, create: { draft })
         await draft.waitForOpening()
         try w.files.deleteExternally(at: url)
-        draft.markDeletedRemotely()
+        draft.detach(.deletedRemotely)
         XCTAssertFalse(draft.hasUnkeptChanges)
         let prune = Task { await w.pool.closeUnusedSession(draft.id) }
         for _ in 0..<100 where draft.waiting.isEmpty { await Task.yield() }

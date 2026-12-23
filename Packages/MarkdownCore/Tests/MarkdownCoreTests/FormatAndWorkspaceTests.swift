@@ -27,6 +27,16 @@ final class FormatToggleTests: XCTestCase {
         XCTAssertEqual((afterRemove as NSString).substring(with: removed.newSelection), "加粗")
     }
 
+    func testToggleTrimsTheSelectionAndUsesOneAsteriskForEmphasis() {
+        for (kind, original, selected, expected) in [
+            (InlineMarker.strong, "选中 带空格 的词", " 带空格 ", "选中 **带空格** 的词"),
+            (.emphasis, "make this bold now", "bold", "make this *bold* now"),
+        ] {
+            let edit = FormatToggle.toggleInline(kind, in: original, selection: (original as NSString).range(of: selected))
+            XCTAssertEqual(apply(edit, to: original), expected)
+        }
+    }
+
     func testToggleStrongChinesePunctuationHTMLRoundTrip() {
         let original = "这是“重点”后文"
         let sel = (original as NSString).range(of: "“重点”")

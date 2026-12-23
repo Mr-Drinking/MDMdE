@@ -230,7 +230,7 @@ final class PagePictureTests: SwipeTestCase {
         let facts = try XCTUnwrap(picture()).facts
 
         let session = try XCTUnwrap(win.sessions.existingSession(for: doc))
-        await win.sessions.discardAndRemove(id: session.id, revision: session.mutationRevision)
+        await win.sessions.discardAndWait(id: session.id, revision: session.mutationRevision)
         XCTAssertNil(picture(), "关着的时候")
         try await waitUntil { win.documentSession(for: doc)?.isLoaded == true }
         let reopened = try XCTUnwrap(win.sessions.existingSession(for: doc))

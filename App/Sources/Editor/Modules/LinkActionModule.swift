@@ -94,9 +94,4 @@ final class LinkActionModule: EditorModule {
             onOpenLink(link, !defaultNewTab)
         }
     }
-
-    func editMenu(for ranges: [NSValue], suggestedActions: [UIMenuElement]) -> UIMenu? {
-        guard let linkGroup = linkMenuGroup(for: ranges) else { return nil }
-        return UIMenu(children: [linkGroup] + suggestedActions)
-    }
 }

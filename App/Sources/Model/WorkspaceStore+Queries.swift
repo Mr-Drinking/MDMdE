@@ -156,14 +156,6 @@ extension WorkspaceStore {
         workspaces.contains { $0.name == path }
     }
 
-    static func isMarkdownFile(_ path: String) -> Bool {
-        DocumentSessionCore.isMarkdownFile(path)
-    }
-
-    func isMarkdownFile(_ path: String) -> Bool {
-        Self.isMarkdownFile(path)
-    }
-
     func isEditableTextFile(_ path: String) -> Bool {
         let ext = (WorkspacePath.name(of: path) as NSString).pathExtension.lowercased()
         return ext.isEmpty || Self.markdownExtensions.contains(ext) || Self.plainTextExtensions.contains(ext)
@@ -208,11 +200,6 @@ extension WorkspaceStore {
 
     var allFoldersSorted: [String] {
         folders.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-    }
-
-    func modificationDate(for path: String) -> Date? {
-        guard let url = urlByLogicalPath[path] else { return nil }
-        return (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
     }
 
     /// 没打开的文稿，读它已经落盘的正文。只在云端、尚未下载的不读，不把 `.icloud` 占位符当成正文。读不出、不等了为 nil。

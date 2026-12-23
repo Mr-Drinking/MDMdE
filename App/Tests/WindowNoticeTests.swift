@@ -116,7 +116,7 @@ final class WindowNoticeTests: XCTestCase {
         let session = try await loadedSession(path, in: app.first)
         session.applyExternalBatchReplacement("本机的字\n")
         try Data("别处的字\n".utf8).write(to: session.fileURL, options: .atomic)
-        await session.checkExternalModification(force: true)
+        await session.scheduleExternalModificationCheck(force: true).value
         XCTAssertTrue(session.hasExternalConflict)
         try setWritable(false, session)
         app.first.toastMessage = nil
@@ -188,7 +188,7 @@ final class WindowNoticeTests: XCTestCase {
         let session = try await loadedSession(path, in: app.first)
         try setWritable(false, session)
         try await failSaving(session)
-        session.markDeletedRemotely()
+        session.detach(.deletedRemotely)
         XCTAssertNil(app.first.notice, "这一页有「原文件不可用」的横幅")
         XCTAssertEqual(app.second.notice?.subject, .saveFailed(session.id))
         try setWritable(true, session)
@@ -231,7 +231,7 @@ final class WindowNoticeTests: XCTestCase {
         let saved = await docs[0].flushSaveIfNeeded()
         XCTAssertTrue(saved)
         try await expect(failed[2], failed[2], "甲存进去了")
-        docs[2].markDeletedRemotely()
+        docs[2].detach(.deletedRemotely)
         try await expect(nil, failed[2], "丙的原件没了")
         await app.first.saveLocalCopy(of: docs[2], beforeLeaving: false)
         try await expect(nil, nil, "丙另存过副本")

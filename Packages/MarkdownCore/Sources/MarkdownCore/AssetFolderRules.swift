@@ -52,25 +52,6 @@ public enum AssetFolderRules {
         return name
     }
 
-    /// 选附件文件夹。
-    /// - Parameters:
-    ///   - documentPath: 文稿的逻辑路径，第一段是根文件夹，比如 `斟酌笔记/笔记/2026/周记.md`。
-    ///   - placement: 就近或统一。
-    ///   - hasFolder: 从文稿所在的文件夹往上第几级（0 是文稿所在的文件夹，最大是根文件夹）里已经有附件文件夹。
-    /// - Returns: 附件文件夹在往上第几级，以及要不要新建。
-    public static func choose(
-        documentPath: String,
-        placement: AssetPlacement,
-        hasFolder: (_ levelsUp: Int) -> Bool
-    ) -> (levelsUp: Int, needsCreate: Bool) {
-        let top = max(documentPath.split(separator: "/").count - 2, 0)
-        let order = placement == .nearest ? Array(0...top) : Array((0...top).reversed())
-        for level in order where hasFolder(level) {
-            return (level, false)
-        }
-        return (placement == .nearest ? 0 : top, true)
-    }
-
     /// 选附件文件夹并保留磁盘上已有目录的真实大小写（如设置 `assets` 命中已有的 `Assets`）。
     /// 没有任何已有目录时返回配置的 `preferredName` 并标 `needsCreate = true`。
     public static func chooseFolder(

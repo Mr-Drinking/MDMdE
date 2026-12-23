@@ -237,7 +237,6 @@ private struct SidebarShell: View {
             TabDetailWorkspace(
                 usesSidebar: isWide,
                 isRegularWidth: realHorizontalSizeClass == .regular,
-                isWideChrome: isWide,
                 onToggleSidebar: toggleSidebar,
                 scrollChrome: scrollChrome,
                 overview: overview,
@@ -568,7 +567,6 @@ private struct ActiveSheetPresenter: ViewModifier {
 private struct TabDetailWorkspace: View {
     let usesSidebar: Bool
     let isRegularWidth: Bool
-    let isWideChrome: Bool
     let onToggleSidebar: () -> Void
     let scrollChrome: ScrollChromeState
     let overview: OverviewTransition
@@ -591,7 +589,7 @@ private struct TabDetailWorkspace: View {
 
     /// 标签条要不要出来，不管这会儿是宽是窄。
     private var wantsTabStrip: Bool { model.reservesTabStrip && !model.isAddressEditing }
-    private var shouldShowTabStrip: Bool { isWideChrome && wantsTabStrip }
+    private var shouldShowTabStrip: Bool { usesSidebar && wantsTabStrip }
 
     /// 横屏手机（紧凑高度）打字时把顶栏收成小胶囊，多留几行正文（审计第四节 P1）。
     private var effectiveMinimized: Bool {
@@ -613,7 +611,7 @@ private struct TabDetailWorkspace: View {
 
     /// 有 `tabCount` 个标签页时，顶栏完全展开占多高，不含安全区。
     private func expandedTopChrome(tabCount: Int) -> CGFloat {
-        guard isWideChrome else { return 56 }
+        guard usesSidebar else { return 56 }
         return model.reservesTabStrip(tabCount: tabCount) ? 92 : verticalSizeClass == .compact ? 58 : 54
     }
 
@@ -622,7 +620,7 @@ private struct TabDetailWorkspace: View {
 
     /// 窄屏底部是常驻文件面板的最低一档（80pt，缩小后显示约 68pt），正文能滚到它上方。
     private var expandedBottomChromeInset: CGFloat {
-        isWideChrome ? 20 : 80
+        usesSidebar ? 20 : 80
     }
 
     /// 根背景跟随当前页：起始页用分组底色，横屏两侧不再露出白边（审计第二节第 2 条）。
@@ -639,7 +637,7 @@ private struct TabDetailWorkspace: View {
 
             // 上下控制栏收起后，滚动条可移动区域随之拉长（内容 contentInset 保持稳定不跳动）。横幅不跟着顶栏收，有它时从它下面起
             let scrollIndicatorTop = effectiveMinimized && noticeHeight == 0 ? (topSafe + 8) : (topSafe + expandedTopChromeInset + noticeInset)
-            let scrollIndicatorBottom = (effectiveMinimized || isWideChrome)
+            let scrollIndicatorBottom = (effectiveMinimized || usesSidebar)
                 ? (bottomSafe + 8)
                 : (bottomSafe + expandedBottomChromeInset)
 
@@ -758,7 +756,7 @@ private struct TabDetailWorkspace: View {
             .animation(.easeInOut(duration: 0.22), value: model.isAddressEditing)
             // 只管标签条自己冒出来、收走。转屏时它跟着换了布局才出现，不能算：那样整页会套上这条动画，编辑区一帧帧地改宽度、重排
             .transaction(value: wantsTabStrip) { transaction in
-                if isWideChrome, !transaction.disablesAnimations { transaction.animation = .snappy(duration: 0.24) }
+                if usesSidebar, !transaction.disablesAnimations { transaction.animation = .snappy(duration: 0.24) }
             }
             .onChange(of: layout, initial: true) { _, layout in model.screen.layout = layout }
             .onChange(of: effectiveMinimized, initial: true) { _, isMinimized in model.screen.isTopChromeExpanded = !isMinimized }
@@ -857,7 +855,7 @@ private struct TabDetailWorkspace: View {
             onRestore: restoreChrome
         ) {
             VStack(spacing: 6) {
-                if isWideChrome {
+                if usesSidebar {
                     WideTopBar(
                         usesSidebar: usesSidebar,
                         isRegularWidth: isRegularWidth,

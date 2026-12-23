@@ -684,7 +684,7 @@ extension ICloudUnsavedChangesTests {
         makeICloudUnavailable(on: d)
         try await waitUntil { drafts.allSatisfy(\.isFrozen) }
         // 明确放弃乙
-        await d.shared.sessions.discardAndRemove(id: drafts[1].id, revision: drafts[1].mutationRevision)
+        await d.shared.sessions.discardAndWait(id: drafts[1].id, revision: drafts[1].mutationRevision)
         d.shared.unregisterWindow(extra.windowID)
         try await waitUntil { drafts[1].isClosed }
         XCTAssertTrue(d.window.existingSession(for: d.window.currentTab) === drafts[0])

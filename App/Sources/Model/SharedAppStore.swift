@@ -50,9 +50,7 @@ final class SharedAppStore {
     var isICloudColdStartConnecting: Bool { iCloudFreeze.isColdStartConnecting }
     var isICloudRecoveredAwaitingReload: Bool { iCloudFreeze.canReload }
     var iCloudRecoveryKind: ICloudRecoveryKind? { iCloudFreeze.recoveryKind }
-    var hasPendingICloudRecoveryBanner: Bool { iCloudFreeze.hasPendingRecoveryBanner }
     var isICloudAbnormalIncludingConnecting: Bool { iCloudFreeze.isAbnormalIncludingConnecting }
-    var showsICloudRecoveryBanner: Bool { iCloudFreeze.showsRecoveryBanner }
 
     /// 「同步设置与个人收藏」开关显示的状态：通过 iCloud 键值存储同步通用偏好设置（按设备类别桶隔离）与专属 iCloud 文件夹中的个人收藏。
     /// 状态跟着同步对象的阶段走（`CloudPreferencesSync.Phase`）：等云端确认、等用户选以哪边为准的时候也显示成开着，
@@ -697,12 +695,6 @@ final class SharedAppStore {
             if store.isICloudFrozen { store.setICloudFrozen(false) }
         }
         return transition
-    }
-
-    /// 恢复横幅已在呈现的窗口里展示过以后才清掉待显示队列（决定一6）。
-    func markICloudRecoveryBannerDisplayed(in window: WindowModel) {
-        guard window.acceptsBackups, iCloudFreeze.hasPendingRecoveryBanner else { return }
-        iCloudFreeze.markRecoveryBannerDisplayed()
     }
 
     /// 再次冻结或关掉iCloud云盘时，正在进行的重载当场作废。按钮马上让出来，不等停在协调或下载上的那几篇。
@@ -1657,16 +1649,14 @@ final class SharedAppStore {
 
     func publishInternalRewrites(_ mappings: [String: String]) {
         guard !mappings.isEmpty else { return }
-        let opID = UUID()
         // 映射已经完整描述迁移。把来源再广播成删除会误删大小写等价的云端收藏和重编号后的新条目。
-        fileChanges.publish(FileChangeBatch(internalRewrites: mappings, operationID: opID))
+        fileChanges.publish(FileChangeBatch(internalRewrites: mappings))
     }
 
     func publishInternalDelete(_ prefix: String) {
         let opID = UUID()
         fileChanges.publish(FileChangeBatch(
-            changes: [FileChange(path: prefix, kind: .deleted, isDirectory: true, operationID: opID)],
-            operationID: opID
+            changes: [FileChange(path: prefix, kind: .deleted, isDirectory: true, operationID: opID)]
         ))
     }
 

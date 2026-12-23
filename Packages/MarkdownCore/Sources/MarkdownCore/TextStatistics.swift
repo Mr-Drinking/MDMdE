@@ -18,22 +18,6 @@ public struct TextStatistics: Equatable, Sendable {
     /// 非空段落数
     public var paragraphs = 0
 
-    public init(
-        cjkCharacters: Int = 0,
-        latinWords: Int = 0,
-        characters: Int = 0,
-        charactersIncludingSpaces: Int = 0,
-        lines: Int = 0,
-        paragraphs: Int = 0
-    ) {
-        self.cjkCharacters = cjkCharacters
-        self.latinWords = latinWords
-        self.characters = characters
-        self.charactersIncludingSpaces = charactersIncludingSpaces
-        self.lines = lines
-        self.paragraphs = paragraphs
-    }
-
     /// 中文写作习惯的「字数」：CJK 字符数加西文词数
     public var words: Int { cjkCharacters + latinWords }
 

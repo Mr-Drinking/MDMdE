@@ -87,8 +87,3 @@ public protocol SessionDocument: SessionFileEvents {
     func revertOriginal() async -> Bool
     func closeOriginal() async -> Bool
 }
-
-public extension SessionDocument {
-    var isEditingDisabled: Bool { false }
-    var permitsAccountWrite: Bool { true }
-}

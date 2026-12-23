@@ -47,10 +47,6 @@ public struct PathIdentity: Hashable, Codable, Sendable {
         canonicalKey(for: path.trimmingCharacters(in: CharacterSet(charactersIn: "/")), caseSensitive: false)
     }
 
-    public static func diskIdentity(forFilePath path: String, caseSensitive: Bool = false) -> PathIdentity {
-        PathIdentity(normalizeFilePath(path), caseSensitive: caseSensitive)
-    }
-
     public static func equals(_ lhs: String, _ rhs: String, caseSensitive: Bool = false) -> Bool {
         canonicalKey(for: lhs, caseSensitive: caseSensitive) == canonicalKey(for: rhs, caseSensitive: caseSensitive)
     }

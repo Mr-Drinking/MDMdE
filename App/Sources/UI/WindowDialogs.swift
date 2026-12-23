@@ -159,7 +159,7 @@ extension WindowDialog {
             return request.suggestedPath == nil ? [done] : [DialogButton("新建并打开") { model, _ in model.confirmMissingLink(request) }, done]
         case .error(let alert):
             // 文件操作被打开着的文稿挡下：直接打开挡住它的那一篇（修复重构计划 3E-6 第 2 件）
-            return alert.blockingDocument == nil ? [done] : [DialogButton("打开文稿") { model, _ in model.openBlockingDocument(of: alert) }, done]
+            return alert.blockingSessionID == nil ? [done] : [DialogButton("打开文稿") { model, _ in model.openBlockingDocument(of: alert) }, done]
         case .turnOffICloudDrive(let id):
             return [cancel, DialogButton("关闭并移除本地副本", .destructive) { model, _ in model.confirmTurnOffICloudDrive(id) }]
         case .question(let question): return question.buttons

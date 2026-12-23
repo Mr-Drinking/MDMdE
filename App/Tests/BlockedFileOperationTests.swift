@@ -160,11 +160,11 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertEqual(renameAlert.blockingDocument, docA)
         XCTAssertFalse(renameAlert.message.contains("无法保存"), "本机没有改动的冲突不说成无法保存：\(renameAlert.message)")
         win.pendingErrorAlert = nil
-        win.openBlockingDocument(docA)
+        win.openBlockingDocument(sessionA.id)
         XCTAssertEqual(win.selectedID, tabA, "切到开着它的那个标签页")
         XCTAssertEqual(win.tabs.count, 2, "不多开一个")
         XCTAssertEqual(win.tabs.first { $0.id == tabB }?.documentPath, docB, "乙的标签页不动")
-        win.openBlockingDocument(docA)
+        win.openBlockingDocument(sessionA.id)
         XCTAssertEqual(win.selectedID, tabA, "它就在当前页：留在这里")
         XCTAssertEqual(win.tabs.count, 2)
 
@@ -191,7 +191,7 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertEqual(cleanConflict.blockedBy?.reason, .conflict(hasLocalChanges: false))
         win.pendingErrorAlert = nil
 
-        win.openBlockingDocument(docC)
+        win.openBlockingDocument(sessionC.id)
         XCTAssertEqual(win.tabs.count, 3, "新开一个标签页")
         XCTAssertEqual(win.currentDocument, docC)
         XCTAssertNotEqual(win.selectedID, tabB)
@@ -230,7 +230,7 @@ final class BlockedFileOperationTests: XCTestCase {
         let deleteAlert = try await alert(titled: "删除失败", in: first)
         XCTAssertEqual(deleteAlert.blockingDocument, conflictDoc)
         first.pendingErrorAlert = nil
-        first.openBlockingDocument(conflictDoc)
+        first.openBlockingDocument(conflicted.id)
         XCTAssertEqual(first.tabs.count, 1, "用掉空的起始页，不另开")
         XCTAssertEqual(first.selectedID, firstStartTab)
         XCTAssertEqual(first.currentDocument, conflictDoc)
@@ -246,7 +246,7 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertEqual(moveAlert.blockingDocument, deletedDoc)
         first.pendingErrorAlert = nil
         XCTAssertFalse(store.isFile(deletedDoc))
-        first.openBlockingDocument(deletedDoc, sessionID: moveAlert.blockingSessionID)
+        first.openBlockingDocument(try XCTUnwrap(moveAlert.blockingSessionID))
         XCTAssertEqual(first.tabs.count, 2, "当前页不是空的起始页：新开一个标签页")
         XCTAssertEqual(first.currentDocument, deletedDoc)
         XCTAssertEqual(first.tabs.first { $0.id == firstStartTab }?.documentPath, conflictDoc, "原来的当前页不动")
@@ -279,19 +279,19 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertEqual(session.logicalPath, doc, "R6下外部改名不迁移旧会话")
         XCTAssertEqual(win.pendingErrorAlert?.blockingDocument, doc)
         win.pendingErrorAlert = nil
-        win.openBlockingDocument(doc, sessionID: session.id)
+        win.openBlockingDocument(session.id)
         XCTAssertEqual(win.selectedID, docTab, "切到开着旧会话的那个标签页")
         XCTAssertTrue(win.documentSession(for: doc) === session)
 
         let tabCount = win.tabs.count
-        win.openBlockingDocument("\(folder)/没有这篇.md")
-        XCTAssertEqual(win.tabs.count, tabCount, "找不到就不新开")
-        XCTAssertEqual(win.toastMessage, "找不到“没有这篇.md”。它可能已被移动或删除。")
+        win.openBlockingDocument(SessionID())
+        XCTAssertEqual(win.tabs.count, tabCount, "已经关掉的不新开")
+        XCTAssertEqual(win.toastMessage, "挡住操作的文稿已经关闭。")
     }
 
     /// 当前页是一张空的起始页（停在起始页、没有可以后退的记录，前进的记录不算；和从文件列表打开时用掉它是同一条判断）：
     /// 「打开文稿」就在这一页打开，不另开新标签页（作者 2026-12-17 定）。只留在池里的会话照样是池里那个，带着冲突，
-    /// 不从磁盘重新读；会话已经不在了、按平常的打开走的，也用掉这一页。和从文件列表打开时一样，路径「前进」栈清掉；
+    /// 不从磁盘重新读。和从文件列表打开时一样，路径「前进」栈清掉；
     /// 设置页照样先收起，窄屏的文件面板照样收到最低一档。
     func testOpenBlockingDocumentUsesAnEmptyStartPage() async throws {
         let app = try makeApp()
@@ -299,7 +299,6 @@ final class BlockedFileOperationTests: XCTestCase {
         let docA = try await store.createDocument(in: folder, named: "甲")
         let docB = try await store.createDocument(in: folder, named: "乙")
         let docC = try await store.createDocument(in: folder, named: "丙")
-        let docD = try await store.createDocument(in: folder, named: "丁")
 
         // 甲在第一个标签页上开过又换成乙：会话照规矩留在非活跃的缓存里，没有标签页指着它；之后来了冲突版本
         win.openFile(docA)
@@ -344,16 +343,6 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertNil(win.activeSheet, "设置页先收起")
         XCTAssertFalse(win.isFileSheetExpanded, "窄屏的文件面板收到最低一档")
         XCTAssertEqual(win.tabs.first { $0.id == tabB }?.documentPath, docB, "别的标签页不动")
-
-        // 会话已经不在了、文件还在（这期间在别处处理掉了）：按平常的打开走，同样用掉空的起始页
-        XCTAssertNil(shared.sessions.existingSession(for: docD))
-        win.newTab(animated: false)
-        let emptyTab = win.selectedID
-        win.openBlockingDocument(docD)
-        XCTAssertEqual(win.tabs.count, 3, "就在空的起始页上打开，不另开")
-        XCTAssertEqual(win.selectedID, emptyTab, "还是原来的当前页")
-        XCTAssertEqual(win.currentDocument, docD)
-        _ = try await loadedSession(docD, in: win)
     }
 
     /// 当前页不是空的起始页，就照旧新开一个标签页、原来那一页不动（改之前就是这样，钉住）：
@@ -366,6 +355,12 @@ final class BlockedFileOperationTests: XCTestCase {
         let docB = try await store.createDocument(in: folder, named: "乙")
         let docC = try await store.createDocument(in: folder, named: "丙")
 
+        // 乙、丙开在另一个窗口里
+        app.second.openFile(docB)
+        let sessionB = try await loadedSession(docB, in: app.second)
+        app.second.openFile(docC, inNewTab: true)
+        let sessionC = try await loadedSession(docC, in: app.second)
+
         // 起始页上开过甲，甲被删了：这一页换回起始页，但能后退
         win.openFile(gone)
         _ = try await loadedSession(gone, in: win)
@@ -374,7 +369,7 @@ final class BlockedFileOperationTests: XCTestCase {
         win.confirmDelete(try XCTUnwrap(win.pendingDeleteRequest))
         try await waitUntil { !store.isFile(gone) && win.currentPage == .startPage }
         XCTAssertTrue(win.currentTab.canGoBackInHistory)
-        win.openBlockingDocument(docB)
+        win.openBlockingDocument(sessionB.id)
         XCTAssertEqual(win.tabs.count, 2, "停在起始页但能后退的不算空的：新开一个标签页")
         XCTAssertEqual(win.currentDocument, docB)
         XCTAssertEqual(win.tabs.first { $0.id == startTab }?.currentPage, .startPage, "原来那一页不动")
@@ -382,7 +377,7 @@ final class BlockedFileOperationTests: XCTestCase {
         // 当前页是乙（新开的标签页，没有可以后退的记录）：新开一个标签页
         let tabB = win.selectedID
         XCTAssertFalse(win.currentTab.canGoBackInHistory)
-        win.openBlockingDocument(docC)
+        win.openBlockingDocument(sessionC.id)
         XCTAssertEqual(win.tabs.count, 3, "当前页是文稿：新开一个标签页")
         XCTAssertEqual(win.currentDocument, docC)
         XCTAssertEqual(win.tabs.first { $0.id == tabB }?.documentPath, docB, "原来那一页不动")
@@ -834,7 +829,7 @@ extension BlockedFileOperationTests {
             XCTAssertEqual(alert.blockingSessionID, session.id)
             XCTAssertTrue(alert.message.contains("无法保存的更改"))
             win.pendingErrorAlert = nil
-            win.openBlockingDocument(path, sessionID: alert.blockingSessionID)
+            win.openBlockingDocument(session.id)
             XCTAssertTrue(win.existingSession(for: win.currentTab) === session)
             XCTAssertEqual(session.currentText, "写不进")
             await session.discardAndCloseDocument()

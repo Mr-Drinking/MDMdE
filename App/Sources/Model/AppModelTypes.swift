@@ -276,7 +276,7 @@ struct PendingErrorAlert: Identifiable, Equatable {
     let title: String
     let message: String
     /// 文件操作被打开着的文稿挡下时，挡住它的那一篇（`FileOperationBlocked.unsaved`）：提示框上多一个「打开文稿」
-    /// （`WindowModel.openBlockingDocument`，修复重构计划 3E-6 第 2 件）。它在别处被改名时跟着改（`rewriteWindowReferences`）。
+    /// （`WindowModel.openBlockingDocument`，修复重构计划 3E-6 第 2 件），按会话找。
     var blockingDocument: String? = nil
     var blockingSessionID: SessionID? = nil
 

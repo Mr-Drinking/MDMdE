@@ -468,7 +468,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         win.closeDetachedDocumentTab(oldTabID, sessionID: original.id)
         try await waitUntil { shared.sessions.session(id: original.id) == nil }
         win.newTab(animated: false)
-        win.openBlockingDocument(a, sessionID: original.id)
+        win.openBlockingDocument(original.id)
         XCTAssertEqual(win.currentPage, .startPage)
         XCTAssertEqual(win.toastMessage, "挡住操作的文稿已经关闭。")
     }
@@ -513,7 +513,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         try await settle()
         XCTAssertTrue(shared.sessions.session(id: draft.id) === draft)
         XCTAssertNil(shared.sessions.existingSession(for: path))
-        win.openBlockingDocument(path, sessionID: draft.id)
+        win.openBlockingDocument(draft.id)
         XCTAssertTrue(win.existingSession(for: win.currentTab) === draft)
         XCTAssertEqual(win.openText(of: path), "尚未另存")
     }
@@ -856,7 +856,7 @@ extension ExternalDocumentMoveTests {
             try await shared.sessions.withClosedDocuments(at: [source]) { XCTFail("未保存的甲应该挡住这次文件操作") }
         } catch let blocked as FileOperationBlocked {
             XCTAssertEqual(blocked.blockedBy?.sessionID, original.id)
-            win.openBlockingDocument(source, sessionID: blocked.blockedBy?.sessionID)
+            win.openBlockingDocument(try XCTUnwrap(blocked.blockedBy?.sessionID))
             XCTAssertEqual(win.selectedID, originalTab)
             XCTAssertTrue(win.documentSession(for: source) === original)
         }

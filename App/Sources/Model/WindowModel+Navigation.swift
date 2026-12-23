@@ -371,18 +371,11 @@ extension WindowModel {
     /// 挡住的会话可能开在别的窗口里，也可能已经不在任何标签页上、只是还留在会话池里（关不掉的会话不会被修剪掉）。
     /// 打开的都是池里那个会话，带着没存的字、横幅和冲突提示，不从磁盘重新读一份（`documentSession(for:)` 取的就是它）。
     /// 和原件断开了的（在别处被删、iCloud 用不了），文件列表里可能已经没有它，也照样打开，所以不走 `openFile` 的那些检查。
-    /// 指定的会话已关掉就说明，不默默打开后来占了这个路径的同名文稿。
-    func openBlockingDocument(_ path: String, sessionID: SessionID? = nil) {
+    /// 会话已经关掉就说明，不打开后来占了这个路径的同名文稿。应用内改名也先关掉会话：能改名说明字已经存好，没有要处理的了。
+    func openBlockingDocument(_ id: SessionID) {
         let usesCurrentTab = currentTab.isEmptyStartPage && !isSettlingTabs([selectedID])
-        let target = if let sessionID { sessions.session(id: sessionID) } else { sessions.existingSession(for: path) }
-        guard let target, !target.isClosed else {
-            if sessionID != nil {
-                showToast("挡住操作的文稿已经关闭。")
-            } else if store.isFile(path) {
-                openFile(path, inNewTab: !usesCurrentTab)
-            } else {
-                showToast("找不到“\(WorkspacePath.name(of: path))”。它可能已被移动或删除。")
-            }
+        guard let target = sessions.session(id: id), !target.isClosed else {
+            showToast("挡住操作的文稿已经关闭。")
             return
         }
         defer { closeTabOverview() }

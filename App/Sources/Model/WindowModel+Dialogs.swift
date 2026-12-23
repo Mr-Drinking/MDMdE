@@ -82,7 +82,7 @@ enum WindowDialog: Identifiable {
     /// - 重新载入、转UTF-8：认会话，标题里不带名字。外部文件夹换名字时跟着改（`follow`），应用内改名先关稿，会话没了就收起
     ///   （`isStale`），删掉时收起（`concernsDocument`）；
     /// - 新建、导入到某个文件夹，找不到的链接：回答的时候按当时的文件列表去找，文件夹没了就报错，不会动到别的项目；
-    /// - 出错的提示：说的是已经发生的事。「打开文稿」记着的那一篇改名时跟着改，点的时候不在了就说找不到；
+    /// - 出错的提示：说的是已经发生的事。「打开文稿」认会话，点的时候已经关掉了就说明；
     /// - 移除外部文件夹认ID，不认路径，在`isStale`里看。
     fileprivate func asksAbout(_ isAffected: (String) -> Bool) -> Bool {
         switch self {
@@ -127,12 +127,7 @@ enum WindowDialog: Identifiable {
             if let next = rewritten(request.path) { request.path = next; self = .conflictReload(request) }
         case .utf8Convert(var request):
             if let next = rewritten(request.path) { request.path = next; self = .utf8Convert(request) }
-        case .error(var alert):
-            if let path = alert.blockingDocument, let next = rewritten(path) {
-                alert.blockingDocument = next
-                self = .error(alert)
-            }
-        case .unsavedClose, .create, .rename, .delete, .moveConflict, .removeWorkspace, .externalURL, .missingLink,
+        case .unsavedClose, .create, .rename, .delete, .moveConflict, .removeWorkspace, .externalURL, .error, .missingLink,
              .turnOffICloudDrive, .question, .fileImporter, .quickLook: break
         }
     }
@@ -206,12 +201,11 @@ extension WindowModel {
         request.target(in: sessions)?.confirmConvertToUTF8AndEdit()
     }
 
-    /// 被打开着的文稿挡下了：直接打开那一篇。弹着的时候它可能换过名字，用队列里现在的那一份，不用按钮捕获的。
-    /// 提示框可能弹在设置、大纲这些表单上，先收起表单。
+    /// 被打开着的文稿挡下了：直接打开那一篇。提示框可能弹在设置、大纲这些表单上，先收起表单。
     func openBlockingDocument(of alert: PendingErrorAlert) {
-        guard case .error(let current) = dialogs.finish(alert.id), let path = current.blockingDocument else { return }
+        guard finishDialog(alert.id), let id = alert.blockingSessionID else { return }
         activeSheet = nil
-        openBlockingDocument(path, sessionID: current.blockingSessionID)
+        openBlockingDocument(id)
     }
 
     /// 选择器交回了文件。

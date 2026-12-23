@@ -331,16 +331,18 @@ final class WindowDialogTests: XCTestCase {
         try await waitUntil { win.pendingUTF8Convert == nil }
     }
 
-    /// 提示「打开文稿」开着的时候那一篇改了名：按钮拿着的是弹出时的旧名字，打开的还是它。
-    func testOpeningTheBlockingDocumentFollowsItsNewName() async throws {
+    /// 提示「打开文稿」开着的时候，那一篇在另一个窗口里改了名：改名要先存好、关掉，没有要处理的了。点了只说明，不打开。
+    func testOpeningABlockingDocumentThatWasRenamedOnlyExplains() async throws {
         let app = try makeApp()
-        let doc = try await app.store.createDocument(in: folder, named: "旧名"), new = "\(folder)/新名.md"
-        app.first.ask(.error(PendingErrorAlert(title: "移动失败", message: "说明", blockingDocument: doc)))
-        let shown = try XCTUnwrap(app.first.pendingErrorAlert)
+        let doc = try await app.store.createDocument(in: folder, named: "旧名")
+        app.second.openFile(doc)
+        let session = try await loadedSession(doc, in: app.second)
+        app.first.ask(.error(PendingErrorAlert(title: "移动失败", message: "说明", blockingDocument: doc, blockingSessionID: session.id)))
         app.second.rename(path: doc, to: "新名.md")
-        try await waitUntil { app.store.isFile(new) && app.first.pendingErrorAlert?.blockingDocument == new }
-        app.first.openBlockingDocument(of: shown)
-        XCTAssertEqual(app.first.currentDocument, new)
+        try await waitUntil { app.store.isFile("\(self.folder)/新名.md") && session.isClosed }
+        XCTAssertTrue(app.first.press("打开文稿"))
+        XCTAssertEqual(app.first.toastMessage, "挡住操作的文稿已经关闭。")
+        XCTAssertEqual(app.first.currentPage, .startPage)
         XCTAssertTrue(app.first.dialogs.all.isEmpty)
     }
 

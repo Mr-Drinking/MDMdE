@@ -54,12 +54,12 @@ struct NoticeBanner: View {
                 Button("重试") { Task { await model.retrySaving(sessionID, for: id) } }
                 .buttonStyle(.bordered)
             }
-        } else if let path = notice.document {
+        } else if let sessionID = notice.sessionID {
             card(notice, onClose: close) {
                 Button("打开文稿") {
                     // 存不进的那一条留着，存进去了自己收起；别的看过就算
                     if case .saveFailed = subject {} else { close() }
-                    model.openBlockingDocument(path, sessionID: notice.sessionID)
+                    model.openBlockingDocument(sessionID)
                 }
                 .buttonStyle(.bordered)
             }

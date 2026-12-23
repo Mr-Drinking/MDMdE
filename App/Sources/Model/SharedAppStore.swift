@@ -1321,8 +1321,8 @@ final class SharedAppStore {
     /// 同一进程内优先把原会话交给仍在的窗口，或下一个注册的窗口。
     func restoreUncopiedDrafts(in win: WindowModel) {
         for id in draftsWaitingForWindow {
-            guard let draft = sessions.detachedDraft(id), !isShowingDraft(id) else { continue }
-            win.openBlockingDocument(draft.logicalPath, sessionID: id)
+            guard sessions.detachedDraft(id) != nil, !isShowingDraft(id) else { continue }
+            win.openBlockingDocument(id)
         }
         draftsWaitingForWindow.removeAll()
     }

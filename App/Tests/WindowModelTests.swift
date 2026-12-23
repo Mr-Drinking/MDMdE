@@ -998,7 +998,7 @@ final class WindowModelTests: XCTestCase {
         XCTAssertNil(app.store.url(for: doc))
         let winC = WindowModel(shared: app.shared, isPrimaryWindow: false)
         XCTAssertNil(winC.documentSession(for: doc), "只凭旧路径不能借走已断开的会话")
-        winC.openBlockingDocument(doc, sessionID: session.id)
+        winC.openBlockingDocument(session.id)
         XCTAssertTrue(winC.documentSession(for: doc) === session)
         session.notifyShowToast("给丙", preferredWindowID: winC.windowID)
         XCTAssertEqual(winC.toastMessage, "给丙")

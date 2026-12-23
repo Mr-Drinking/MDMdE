@@ -776,6 +776,25 @@ final class DocumentSessionTests: XCTestCase {
         _ = await session.closeDocument()
     }
 
+    /// 会话已经释放、系统文稿还在（别处要读这个文件时，系统会让它先存）：正文取不到了，不写，不能当成空的盖掉原件。
+    func testDocumentOutlivingItsSessionDoesNotEmptyTheFile() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let original = try Data(contentsOf: url)
+        var session: DocumentSession? = await openSession(url)
+        weak let released = session
+        session?.applyExternalBatchReplacement("没存的字")
+        let document = try XCTUnwrap(session?.document)
+        session = nil
+        for _ in 0..<100 where released != nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNil(released, "会话还没释放，这条用例什么也没测")
+        let saved = await document.saveOriginal(overwriting: SessionBackup.digest(original))
+        XCTAssertNotEqual(saved, .saved)
+        XCTAssertEqual(try Data(contentsOf: url), original)
+        _ = await document.closeOriginal()
+        XCTAssertEqual(try Data(contentsOf: url), original)
+    }
+
     /// 系统向呈现者要写权限时才换掉原件，验证最后一道比对在协调区里面。
     func testPresenterChangingDiskDuringCoordinationBlocksSave() async throws {
         let (directory, url) = try makeDocument()
@@ -835,7 +854,7 @@ final class DocumentSessionTests: XCTestCase {
         let provider = try XCTUnwrap(session.document.textProvider)
         session.document.textProvider = {
             let text = provider()
-            snapshots.append(text)
+            snapshots.append(text ?? "")
             savingWhileSnapshotting.append(session.isSaving)
             if snapshots.count == 1 { session.applyExternalBatchReplacement("第二版") }
             return text

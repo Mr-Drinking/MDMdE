@@ -24,7 +24,7 @@ final class MemoryDocument: SessionDocument {
     var lastWrittenModificationDate: Date?
     var lastSavedContents = (text: DocumentSaveSnapshot(loadedText: ""), legacyEncodingName: String?.none)
     var revisionProvider: (() -> Int)?
-    var textProvider: (() -> String)?
+    var textProvider: (() -> String?)?
     var onExternalReload: ((DecodedDocumentText) -> Void)?
     var onSaveRefused: (() -> Void)?
     var onEditingDisabledChanged: ((Bool) -> Void)?
@@ -139,9 +139,9 @@ final class MemoryDocument: SessionDocument {
     func saveOriginal(overwriting fingerprint: Data) async -> SessionSaveResult {
         guard !isOriginalClosed, !isWriteBlocked else { return .failed }
         let revision = edits
-        let copy = DocumentSaveSnapshot(isMarkdown: isMarkdown, revisionProvider: revisionProvider) {
-            textProvider?() ?? text
-        }
+        guard let copy = DocumentSaveSnapshot(isMarkdown: isMarkdown, revisionProvider: revisionProvider, textProvider: {
+            if let textProvider { textProvider() } else { text }
+        }) else { return .failed }
         do {
             try await files.replace(Data(copy.diskText.utf8), at: fileURL, expecting: fingerprint, writerID: instanceID) {
                 !self.isWriteBlocked && !self.isOriginalClosed && self.permitsAccountWrite

@@ -202,7 +202,7 @@ final class MarkdownDocument: UIDocument {
 
     /// 供 UIDocument 在保存时直接向保活的编辑器索取最新纯文本。
     var revisionProvider: (() -> Int)?
-    var textProvider: (() -> String)?
+    var textProvider: (() -> String?)?
 
     /// 先将读到的外部版本交给会话判断，再决定是否替换当前文本及保存基准。
     var onExternalReload: ((DecodedTextResult) -> Void)?
@@ -433,8 +433,10 @@ final class MarkdownDocument: UIDocument {
         }
         let attempt = saving ?? WriteAttempt(expected: lastSavedContents.text.fingerprint)
         let snapshot = DocumentSaveSnapshot(isMarkdown: isMarkdown, revisionProvider: revisionProvider) {
-            textProvider?() ?? text
+            if let textProvider { textProvider() } else { text }
         }
+        // 会话已经释放，正文取不到：不写，原件留着原样
+        guard let snapshot else { throw CocoaError(.userCancelled) }
         return DocumentWrite(snapshot: snapshot, attempt: attempt)
     }
 

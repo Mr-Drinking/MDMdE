@@ -22,11 +22,14 @@ public struct DocumentSaveSnapshot: Sendable {
     }
 
     /// 先取版本号，避免取正文的同步回调带来新输入，把旧正文误记成新版本。
-    public init(isMarkdown: Bool, revisionProvider: (() -> Int)?, textProvider: () -> String) {
-        self = SessionOperationQueue.inSynchronousCallback {
+    /// 正文取不到（会话已经释放）为空：没有东西可写，不能当成空文件写出去。
+    public init?(isMarkdown: Bool, revisionProvider: (() -> Int)?, textProvider: () -> String?) {
+        let snapshot: DocumentSaveSnapshot? = SessionOperationQueue.inSynchronousCallback {
             let revision = revisionProvider?()
-            return DocumentSaveSnapshot(editorText: textProvider(), isMarkdown: isMarkdown, revision: revision)
+            return textProvider().map { DocumentSaveSnapshot(editorText: $0, isMarkdown: isMarkdown, revision: revision) }
         }
+        guard let snapshot else { return nil }
+        self = snapshot
     }
 
     public init(editorText: String, isMarkdown: Bool, revision: Int? = nil) {

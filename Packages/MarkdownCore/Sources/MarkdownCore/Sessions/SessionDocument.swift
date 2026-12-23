@@ -69,7 +69,8 @@ public protocol SessionDocument: SessionFileEvents {
     var lastWrittenModificationDate: Date? { get }
     var lastSavedContents: (text: DocumentSaveSnapshot, legacyEncodingName: String?) { get }
     var revisionProvider: (() -> Int)? { get set }
-    var textProvider: (() -> String)? { get set }
+    /// 编辑器里的正文。会话已经释放时返回空，这时不写盘。
+    var textProvider: (() -> String?)? { get set }
     var onExternalReload: ((DecodedDocumentText) -> Void)? { get set }
     var onSaveRefused: (() -> Void)? { get set }
     var onEditingDisabledChanged: ((Bool) -> Void)? { get set }

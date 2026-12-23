@@ -570,9 +570,7 @@ open class DocumentSessionCore {
         let docID = ObjectIdentifier(doc as AnyObject)
         doc.isMarkdown = isMarkdown
         doc.revisionProvider = { [weak self] in self?.mutationRevision ?? 0 }
-        doc.textProvider = { [weak self] in
-            self?.latestTextSnapshot() ?? ""
-        }
+        doc.textProvider = { [weak self] in self?.latestTextSnapshot() }
         doc.onExternalReload = { [weak self] decoded in
             guard let self, ObjectIdentifier(self.backing as AnyObject) == docID else { return }
             if readingOriginal || isCapturingRevertRead || !operations.isBusy {

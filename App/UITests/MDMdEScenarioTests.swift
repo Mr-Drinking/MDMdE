@@ -55,10 +55,6 @@
 //   home                              回主屏
 //   backtoapp                         从别的 App 回到斟酌
 //   springok                          点系统弹窗里的「好」
-//   photos                            打开「照片」
-//   phototree:名字                    把「照片」的界面元素树写成文本
-//   phototap:文字 / photopress:文字    在「照片」里点按 / 长按标签包含它的元素
-//   photoshot:名字                    截整个屏幕（停在别的 App 时用）
 //   movefile:原路径,新路径             移动文件（模拟外部原件暂时用不了）
 //   removefile:路径                   删除文件
 //   writefile:路径,文本路径            写文件
@@ -422,34 +418,6 @@ final class MDMdEScenarioTests: XCTestCase {
                 } else {
                     print("读不到图片：\(argument)")
                 }
-            case "photos":
-                let photos = XCUIApplication(bundleIdentifier: "com.apple.mobileslideshow")
-                photos.launch()
-                sleep(4)
-            case "phototree":
-                let photos = XCUIApplication(bundleIdentifier: "com.apple.mobileslideshow")
-                try? photos.debugDescription.write(toFile: "\(dir)/\(argument).txt", atomically: true, encoding: .utf8)
-            case "phototap":
-                let photos = XCUIApplication(bundleIdentifier: "com.apple.mobileslideshow")
-                let target = photos.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", argument)).firstMatch
-                if target.waitForExistence(timeout: 3), target.isHittable {
-                    target.tap()
-                    sleep(2)
-                } else {
-                    print("照片里找不到：\(argument)")
-                }
-            case "photopress":
-                let photos = XCUIApplication(bundleIdentifier: "com.apple.mobileslideshow")
-                let target = photos.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", argument)).firstMatch
-                if target.waitForExistence(timeout: 3) {
-                    target.press(forDuration: 1.2)
-                    sleep(2)
-                } else {
-                    print("照片里找不到：\(argument)")
-                }
-            case "photoshot":
-                let shot = XCUIScreen.main.screenshot()
-                try? shot.pngRepresentation.write(to: URL(fileURLWithPath: "\(dir)/\(argument).png"))
             case "backtoapp":
                 app.activate()
                 sleep(2)

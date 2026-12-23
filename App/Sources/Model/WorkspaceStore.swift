@@ -60,13 +60,17 @@ final class WorkspaceStore {
     private(set) var iCloudState: ICloudAvailabilityState = .unavailable(.notSignedIn)
     let iCloudImportFence = ICloudImportFence()
     @ObservationIgnored var cloudAccountCheck: (() -> ICloudAccountCheck)?
-    @ObservationIgnored private var pendingICloudImportGeneration: UUID?
+    /// iCloud 报了新状态，还没换上。
+    private var pendingICloudImportGeneration: UUID?
+    var isChangingICloudState: Bool { pendingICloudImportGeneration != nil }
     @ObservationIgnored private var iCloudImportsSuspended = false
     // 已复制但未确认打开的单文件。只在同一个源文件实例上复用，不与刻意重复导入混淆。
     @ObservationIgnored var pendingIncomingCopies: [String: PendingIncomingCopy] = [:]
     /// 文件索引里的 iCloud 部分是按哪个容器地址扫的（扫的时候 iCloud 不可用为 nil），和索引一起换上。
-    /// 容器刚接好、接好以后的第一轮扫描还没套上时，它和 `iCloudState` 里的地址对不上（`isAwaitingICloudIndex`）。
+    /// 容器刚接好、接好以后的第一轮扫描还没套上时，它和 `iCloudState` 里的地址对不上，iCloud 那一份还算「等着」（`stage(of:)`）。
     private(set) var indexedICloudDocumentsURL: URL?
+    /// 哪一份里有列不出来的文件夹，和索引一起换上。都列得出的不在里面。
+    private(set) var unlistedFolders: [IndexPart: Set<String>] = [:]
     /// 同一路径的并发下载去重：共用底层的下载任务，等待的人全部取消了才取消它。
     private let inFlightDownloads = InFlightDownloads()
 
@@ -156,7 +160,6 @@ final class WorkspaceStore {
 
     var iCloudDocumentsDirectoryURL: URL? { iCloudState.documentsURL }
     var isICloudContainerAvailable: Bool { !isICloudFrozen && iCloudState.isAvailable }
-    var isICloudContainerLoading: Bool { !isICloudFrozen && iCloudState.isLoading }
 
     static let markdownExtensions = DocumentSessionCore.markdownExtensions
     static let plainTextExtensions: Set<String> = [
@@ -364,13 +367,27 @@ final class WorkspaceStore {
     /// 重新扫描全部，不等。
     func requestRescan() { for part in indexParts { scans.request(part) } }
 
+    /// 这条路径在这一份里列不出来的地方。
+    func isUnlisted(_ path: String, in part: IndexPart) -> Bool {
+        guard unlistedFolders[part] != nil else { return false }
+        return switch part {
+        case .local: localPart.isUnlisted(path)
+        case .iCloud: iCloudPart?.isUnlisted(path) == true
+        case .external(let id): externalParts[id]?.scan.isUnlisted(path) == true
+        }
+    }
+
     /// 只重新扫描这一份，等它换上。
     func rescan(_ part: IndexPart) async { await scans.rescan([part]) }
 
     /// 改过磁盘以后：全部重新扫描，等改到的这几份扫完、换上。别处的文件夹正卡着也不等它。
-    func rescan(touching parts: Set<IndexPart>) async {
+    /// `generation`：替 iCloud 的这一代次等的，代次一换马上返回。
+    func rescan(touching parts: Set<IndexPart>, generation: UUID? = nil) async {
         let numbers = indexParts.map { ($0, scans.request($0)) }
-        for (part, number) in numbers where parts.contains(part) { await scans.wait(for: part, until: number) }
+        for (part, number) in numbers where parts.contains(part) {
+            guard generation.map(isCurrentICloudImportGeneration) != false else { return }
+            await scans.wait(for: part, until: number, ticket: generation)
+        }
     }
 
     private func scanBasis(of part: IndexPart) -> ScanBasis? {
@@ -511,6 +528,7 @@ final class WorkspaceStore {
 
         // 外部文件夹使用独立的 `Device:` 内部作用域前缀，增删同名本地目录不会导致外部路径漂移
         hiddenExternalRows = [:]
+        var unlistedParts: [IndexPart: Set<String>] = [.local: localPart.unlisted, .iCloud: iCloudPart?.unlisted ?? []].filter { !$0.value.isEmpty }
         var rows: [ExternalFolderNaming.Row] = []
         for row in externalMounts.rows {
             guard let part = externalParts[row.id] else {
@@ -541,14 +559,18 @@ final class WorkspaceStore {
                 id: row.id, name: name, section: .device, rootURL: scan?.roots.first?.url, origin: .externalBookmark,
                 bookmarkNeedsReauth: scan.map(\.roots.isEmpty) ?? false,
                 isGitRepository: scan?.roots.first?.hasGit ?? false,
-                isAwaitingFirstScan: scan == nil
+                externalStage: .folder(
+                    isScanned: scan != nil, isReachable: scan?.roots.isEmpty == false, isFullyListed: scan?.unlisted.isEmpty != false
+                )
             ))
+            if let unlisted = scan?.unlisted, !unlisted.isEmpty { unlistedParts[.external(row.id)] = unlisted }
             // 新出现的外部文件夹从这个名字记起
             if followedExternalNames[row.id] == nil { followedExternalNames[row.id] = name }
         }
 
         indexRevision += 1
         workspaces = list
+        unlistedFolders = unlistedParts
         folders = index.folders
         files = index.files
         childPaths = index.childPaths
@@ -826,7 +848,7 @@ final class WorkspaceStore {
     /// 必须在收到系统通知时同步作废，而不是等异步会话清理结束。
     @discardableResult
     func beginICloudImportTransition() -> UUID {
-        let generation = iCloudImportFence.advance()
+        let generation = advanceICloudImportGeneration()
         pendingICloudImportGeneration = generation
         // 即使换号前后容器 URL 相同，通知到达时也要切断旧下载。外部挂载不受影响。
         for path in inFlightDownloads.invalidate(where: WorkspacePath.isICloudContainerPath) {
@@ -836,13 +858,22 @@ final class WorkspaceStore {
         return generation
     }
 
+    /// 替旧代次等着扫描的马上放行。
+    @discardableResult
+    private func advanceICloudImportGeneration() -> UUID {
+        let old = iCloudImportFence.generation
+        let new = iCloudImportFence.advance()
+        scans.giveUp(old)
+        return new
+    }
+
     func isCurrentICloudImportGeneration(_ generation: UUID) -> Bool {
         iCloudImportFence.generation == generation
     }
 
     func suspendICloudImports(_ suspended: Bool) {
         iCloudImportsSuspended = suspended
-        if suspended { iCloudImportFence.advance() }
+        if suspended { advanceICloudImportGeneration() }
     }
 
     func canUseICloudImportGeneration(_ generation: UUID) -> Bool {
@@ -894,6 +925,8 @@ final class WorkspaceStore {
         }
     }
 
+    /// 换上新状态，等 iCloud 那一份按它扫完。等的时候又换了代次（换号、重新连接、开始关 iCloud 云盘）就不等了，
+    /// 调用方自己看代次还对不对：扫描可能一直不回来，后面的状态不能跟着它停住。
     func updateICloudState(_ state: ICloudAvailabilityState, announcedGeneration: UUID? = nil) async {
         let changed = iCloudState != state
         let generation = announcedGeneration ?? (changed ? beginICloudImportTransition() : nil)
@@ -914,7 +947,9 @@ final class WorkspaceStore {
         }
         // 已有正常索引时短暂重新探测（.loading）不先清空索引，免得界面闪烁或丢掉冻结快照。
         if state.isLoading && hadLiveICloud { return }
-        if !isICloudFrozen, changed || state.isAvailable { await rescan(touching: [.iCloud]) }
+        if !isICloudFrozen, changed || state.isAvailable {
+            await rescan(touching: [.iCloud], generation: generation ?? iCloudImportFence.generation)
+        }
     }
 
     func applyMetadataAvailability(_ availabilities: [String: ICloudItemAvailability]) {
@@ -970,7 +1005,7 @@ final class WorkspaceStore {
         }
 
         let generation = WorkspacePath.isICloudContainerPath(path) ? iCloudImportFence.generation : nil
-        if generation != nil, pendingICloudImportGeneration != nil || !isICloudContainerAvailable || isAwaitingICloudIndex {
+        if generation != nil, !isICloudContainerAvailable || stage(of: .iCloud) == .waiting {
             throw ICloudDownloadError.cancelled
         }
         let download: InFlightDownloads.Download

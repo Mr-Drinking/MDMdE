@@ -53,13 +53,13 @@ private struct InboxCopyMarker: Codable {
 }
 
 extension WorkspaceStore {
-    /// 新建与自动导入共用落点，不会因导入而创建默认文件夹。
+    /// 新建与自动导入共用落点，不会因导入而创建默认文件夹。还不知道 iCloud 里有什么的时候落本地。
     func toolbarDestination(for location: DefaultCreateLocation) -> CreateItemDestination {
         FileTreeCreateRules.toolbarDestination(
             defaultLocation: location,
             hasLocalDefaultWorkspace: hasDefaultWorkspace,
             hasICloudDefaultWorkspace: hasICloudDefaultWorkspace,
-            isICloudAvailable: isICloudContainerAvailable,
+            isICloudAvailable: acceptsNewICloudItems,
             defaultWorkspaceName: Self.defaultWorkspaceName
         )
     }
@@ -85,7 +85,7 @@ extension WorkspaceStore {
         let ownCloud = isOwnICloudContainerURL(url)
         if ownCloud && !isICloudContainerAvailable { throw ICloudDriveDisabledError.file }
         let sourceCloud = ownCloud ? try iCloudImportPermit() : nil
-        let startingCloudGeneration = pickerTarget == nil && defaultLocation == .iCloud && isICloudContainerAvailable
+        let startingCloudGeneration = pickerTarget == nil && defaultLocation == .iCloud && acceptsNewICloudItems
             ? iCloudImportFence.generation : nil
         let sourceKey = Self.incomingPathKey(url)
         var delivery = inbox

@@ -69,6 +69,7 @@ extension SharedAppStore {
             waitingBackups = drafts
             restoreWaitingBackups()
             scanningBackups = false
+            dropMissingRecords()
         }
     }
 
@@ -81,20 +82,15 @@ extension SharedAppStore {
         scanningBackups || waitingBackups.contains { $0.logicalPath == path }
     }
 
-    /// 本机文稿不等云盘和外部文件夹。没有窗口时不消费清单，容器尚未接好、文件夹还没扫到时不借旧索引。
+    /// 各等各的那一份：没有结果的、读不出的先留着，不知道原件在不在；本机文稿不等云盘和外部文件夹。没有窗口时不消费清单。
     func restoreWaitingBackups() {
         guard !waitingBackups.isEmpty, let win = backupWindow else { return }
         let pending = waitingBackups
         waitingBackups = []
         for saved in pending {
             let path = saved.logicalPath
-            if WorkspacePath.isICloudContainerPath(path),
-               isICloudColdStartConnecting || store.isAwaitingICloudIndex || isReloadingFrozenICloud {
-                waitingBackups.append(saved)
-                continue
-            }
-            // 外部文件夹还没扫到，不知道原件在不在
-            if store.isAwaitingFirstScan(path) {
+            let stage = store.stage(ofPath: path)
+            if stage == .waiting || stage == .incomplete || (isReloadingFrozenICloud && WorkspacePath.isICloudContainerPath(path)) {
                 waitingBackups.append(saved)
                 continue
             }

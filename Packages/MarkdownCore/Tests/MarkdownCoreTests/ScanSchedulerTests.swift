@@ -90,6 +90,21 @@ final class ScanSchedulerTests: XCTestCase {
         XCTAssertEqual(disk.applied["网盘"], [1])
     }
 
+    /// 票作废了：拿着它的马上放行，不拿票的、拿别的票的照样等着，扫描也照常。
+    func testGivingUpATicketReleasesOnlyItsHolders() async {
+        let disk = FakeDisk()
+        let old = UUID(), new = UUID()
+        let plain = disk.waiter(for: ["网盘"]), first = disk.waiter(for: ["网盘"], ticket: old), second = disk.waiter(for: ["网盘"], ticket: new)
+        await disk.settle()
+        disk.giveUp(old)
+        await disk.settle()
+        XCTAssertTrue(first.isDone)
+        XCTAssertFalse(plain.isDone || second.isDone)
+        for _ in 0..<2 { await disk.finish("网盘") }
+        XCTAssertTrue(plain.isDone && second.isDone)
+        XCTAssertEqual(disk.problems, [])
+    }
+
     /// 换上的那一下里又要求扫描、又移除了它，都不能乱。
     func testApplyingCanRequestOrRemove() async {
         let disk = FakeDisk()
@@ -108,22 +123,28 @@ final class ScanSchedulerTests: XCTestCase {
         XCTAssertNil(disk.running["本机"])
     }
 
-    /// 随机地改磁盘、要求扫描、换地址、移除、挂回来，让扫描按任意先后回来。每个等的人放行时，或者它要的那一份没有了，
-    /// 或者换上过一次在它要求以后才开始的扫描；换上的总是现在的地址。最后所有扫描都回来，没有人还等着。
+    /// 随机地改磁盘、要求扫描、换地址、移除、挂回来、作废票，让扫描按任意先后回来。每个等的人放行时，或者它要的那一份没有了、
+    /// 它的票作废了，或者换上过一次在它要求以后才开始的扫描；换上的总是现在的地址。最后所有扫描都回来，没有人还等着。
     func testRandomInterleavings() async {
         for seed in UInt64(1)...100 {
             var random = SeededGenerator(seed: seed)
             let disk = FakeDisk()
             var waiters: [FakeDisk.Waiter] = []
             let parts = ["本机", "网盘"]
+            var ticket = UUID()
             for step in 0..<40 {
                 let part = parts[Int(random.next() % 2)]
-                switch random.next() % 7 {
+                switch random.next() % 9 {
                 case 0: disk.contents = step
                 case 1, 2: waiters.append(disk.waiter(for: [part]))
                 case 3: disk.bases["网盘"] = "地址\(step)"
                 case 4:
                     if disk.bases["网盘"] == nil { disk.bases["网盘"] = "挂回来\(step)" } else { disk.remove("网盘") }
+                case 5: waiters.append(disk.waiter(for: [part], ticket: ticket))
+                case 6:
+                    // 换了代次以后还拿旧票来等的，一开始就不等（`WorkspaceStore.rescan(touching:generation:)`）
+                    disk.giveUp(ticket)
+                    ticket = UUID()
                 default: await disk.finish(part, last: random.next() % 2 == 0)
                 }
                 if random.next() % 2 == 0 { await disk.settle() }
@@ -179,13 +200,15 @@ private final class FakeDisk {
     )
 
     /// 要求扫这几份，等它们换上；放行时核对。
-    func waiter(for parts: [String]) -> Waiter {
+    func waiter(for parts: [String], ticket: UUID? = nil) -> Waiter {
         let waiter = Waiter()
         let asked = order
         let wanted = parts.map { ($0, scheduler.request($0)) }
         Task { @MainActor in
             for (part, number) in wanted {
-                await scheduler.wait(for: part, until: number)
+                guard ticket.map(givenUp.contains) != true else { break }
+                await scheduler.wait(for: part, until: number, ticket: ticket)
+                guard ticket.map(givenUp.contains) != true else { break }
                 let wasRemoved = number == 0 || (removals[part] ?? -1) >= asked
                 if !wasRemoved, (lastAppliedStart[part] ?? 0) <= asked { problems.append("\(part)没扫到就放行了") }
             }
@@ -195,6 +218,12 @@ private final class FakeDisk {
     }
 
     private var removals: [String: Int] = [:]
+    private var givenUp: Set<UUID> = []
+
+    func giveUp(_ ticket: UUID) {
+        givenUp.insert(ticket)
+        scheduler.giveUp(ticket)
+    }
 
     func remove(_ part: String) {
         bases[part] = nil

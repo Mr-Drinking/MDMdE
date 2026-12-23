@@ -205,63 +205,52 @@ extension WindowModel {
         }
     }
 
-    /// iCloud 状态落定后清理冷启动期间暂留的失效 `iCloud:` 标签页与历史记录。
-    /// 冻结期间和冷启动连接中不清理；「重新载入」后若干净原件已消失，保留当前页路径以展示「找不到文稿」（决定五10）。
-    func pruneStaleICloudTabs(preservingMissingCleanTabPaths: Bool = false) {
-        guard !shared.isICloudFrozen, !shared.isICloudColdStartConnecting else { return }
-        var changed = false
-        for i in tabs.indices {
-            let previousPage = tabs[i].currentPage
-            // 「前进」栈里还有文件夹，条件和记录里的文稿不一样，所以分开做，不用 removeDocuments
-            let keepCurrent = preservingMissingCleanTabPaths
-                || existingSession(for: tabs[i]).map(Self.holdsOldPage) == true
-            let replaced = tabs[i].replaceDocumentsWithStartPage(preservingCurrentPage: keepCurrent) { p in
-                WorkspacePath.isICloudContainerPath(p) && !store.isFile(p)
-            }
-            if replaced { changed = true }
-            tabs[i].pathForwardStack.removeAll { p in
-                WorkspacePath.isICloudContainerPath(p) && !store.isFile(p) && !store.isFolder(p)
-            }
-            if previousPage != tabs[i].currentPage {
-                tabSnapshots.removeValue(forKey: tabs[i].id)
-            }
-        }
-        recentlyClosed.removeAll { tab in
-            guard let p = tab.documentPath, WorkspacePath.isICloudContainerPath(p) else { return false }
-            return !store.isFile(p)
-        }
-        if WorkspacePath.isICloudContainerPath(lastOpenedFolder), !store.isFolder(lastOpenedFolder) {
-            lastOpenedFolder = WorkspaceStore.defaultWorkspaceName
-        }
-        if changed {
-            shared.pruneAllUnusedSessions()
-        }
-    }
-
-    func pruneStaleRecentlyClosed() {
-        recentlyClosed.removeAll { tab in
-            guard let p = tab.documentPath else { return true }
-            return !(store.isFile(p) || store.mayStillExist(p))
-        }
-    }
-
-    /// 启动时留着的标签页，所在的外部文件夹扫到了，里面却没有这一篇：换成起始页，说一声。
-    /// 已经有会话的不动：从备份恢复的，页面自己会说原文件怎么了。
-    func dropMissingDocuments(where isMissing: (String) -> Bool) {
+    /// 留着的标签页，它那一份齐了，里面却没有这一篇（`SharedAppStore.dropMissingRecords`）：换成起始页，前进后退、最近关闭里的
+    /// 也去掉。外部文件夹里的说一声；iCloud 里的不说，可能是还没同步下来，也可能是用户把 iCloud 云盘关了。
+    /// 已经有会话的那一页不动：从备份恢复的、和原件断开的，页面自己会说原文件怎么了。
+    /// `keepsCurrentPages`：换了账号重新载入以后，当前页留着原来的路径，显示「找不到文稿」（决定五10）。
+    func dropMissingDocuments(keepsCurrentPages: Bool, where isMissing: (String) -> Bool) {
         var missingNames: [String] = []
         var updated = tabs
         for i in updated.indices {
-            updated[i].replaceDocumentsWithStartPage(preservingCurrentPage: existingSession(for: tabs[i]) != nil) { path in
+            let keepsCurrentPage = keepsCurrentPages || existingSession(for: tabs[i]) != nil
+            updated[i].replaceDocumentsWithStartPage(preservingCurrentPage: keepsCurrentPage) { path in
                 guard isMissing(path) else { return false }
-                missingNames.append(WorkspacePath.name(of: path))
+                if WorkspacePath.isDeviceScopePath(path) { missingNames.append(WorkspacePath.name(of: path)) }
                 return true
             }
+            // 「前进」栈里还有文件夹
+            updated[i].pathForwardStack.removeAll { isMissing($0) && !store.isFolder($0) }
+            if updated[i].currentPage != tabs[i].currentPage { tabSnapshots.removeValue(forKey: tabs[i].id) }
         }
-        if !missingNames.isEmpty { tabs = updated }
+        if updated != tabs {
+            tabs = updated
+            shared.pruneAllUnusedSessions()
+        }
         if recentlyClosed.contains(where: { $0.documentPath.map(isMissing) == true }) {
             recentlyClosed.removeAll { $0.documentPath.map(isMissing) == true }
         }
+        if isMissing(lastOpenedFolder), !store.isFolder(lastOpenedFolder) { lastOpenedFolder = WorkspaceStore.defaultWorkspaceName }
         if let notice = Self.missingDocumentsNotice(missingNames) { showToast(notice) }
+    }
+
+    /// 这一页还没有会话时显示什么。
+    enum PagePlaceholder {
+        case working, connectingICloud, openingFolder
+        case iCloudUnavailable, iCloudRecovered
+        /// 所在的文件夹列不出，不知道还在不在。
+        case unreadable
+        case missing
+    }
+
+    func placeholder(for path: String) -> PagePlaceholder {
+        if shared.isReloadingFrozenICloud { return .working }
+        if store.isFrozenICloudPath(path) { return shared.isICloudRecoveredAwaitingReload ? .iCloudRecovered : .iCloudUnavailable }
+        let stage = store.stage(ofPath: path)
+        if stage == .waiting { return WorkspacePath.isICloudContainerPath(path) ? .connectingICloud : .openingFolder }
+        if shared.scanningBackups || sessions.isBusy(path) { return .working }
+        if stage == .incomplete, !store.isFile(path) { return .unreadable }
+        return shared.waitingForBackup(of: path) ? .working : .missing
     }
 
     private static func missingDocumentsNotice(_ names: [String]) -> String? {

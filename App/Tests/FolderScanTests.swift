@@ -162,7 +162,7 @@ final class FolderScanTests: XCTestCase {
         let (store, window) = makeApp(env, isPrimary: true)
         XCTAssertLessThan(start.duration(to: .now), .milliseconds(500), "启动被一个文件夹卡住")
         XCTAssertEqual(names(store), ["Device:网盘", "Device:资料"])
-        XCTAssertTrue(store.workspaces.filter(\.isExternalBookmark).allSatisfy(\.isAwaitingFirstScan))
+        XCTAssertTrue(store.workspaces.filter(\.isExternalBookmark).allSatisfy { $0.externalStage == .waiting })
         func check(_ when: String) {
             let expected: Set = ["Device:资料/稿.md", "Device:网盘/盘.md"]
             XCTAssertEqual(Set(window.tabs.compactMap(\.documentPath)), expected, when)
@@ -176,7 +176,7 @@ final class FolderScanTests: XCTestCase {
         check("资料扫到了")
         XCTAssertNotNil(window.documentSession(for: "Device:资料/稿.md"))
         XCTAssertNil(window.documentSession(for: "Device:网盘/盘.md"))
-        XCTAssertEqual(store.workspace(named: "Device:网盘")?.isAwaitingFirstScan, true)
+        XCTAssertEqual(store.stage(ofPath: "Device:网盘/盘.md"), .waiting)
         stuck.release()
         try await waitUntil { store.isFile("Device:网盘/盘.md") }
         check("网盘扫到了")

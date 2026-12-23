@@ -76,15 +76,6 @@ extension WorkspaceStore {
         return values?.isDirectory == true && values?.isSymbolicLink != true
     }
 
-    /// 容器的 `Documents/` 里已经有叫「斟酌笔记」的项目：和新建时一样判重（不区分大小写，算上没下载的 `.icloud` 占位符）。
-    /// 打开「使用iCloud云盘」以后据此决定问不问（修复重构计划 3E-6 第 5 件）。在后台线程上看磁盘。
-    func hasICloudDefaultWorkspaceEntry(in iCloudDocs: URL) async -> Bool {
-        let defaultName = Self.defaultWorkspaceName
-        return await FileCoordination.offPool {
-            Self.conflictingEntryName(in: iCloudDocs, matching: defaultName) != nil
-        }
-    }
-
     /// 在容器里新建默认文件夹「斟酌笔记」：只在用户打开「使用iCloud云盘」时、提示框里选了「新建“斟酌笔记”」才调
     /// （修复重构计划 3E-6 第 5 件，作者 2026-12-16 定；原来是容器接好时 App 自己猜着建）。
     /// 已同步到本机的文件夹直接使用。同名文件、占位符及协调失败要交回界面，不能静默吞掉。
@@ -179,11 +170,6 @@ extension WorkspaceStore {
         return workspace(named: wsName)?.isICloud == true
     }
 
-    /// 启动阶段专属 iCloud 容器仍在异步解析时，判断某条历史路径是否属于专属 iCloud 容器（防止过早清理最近项目、标签页）。
-    func isPossiblyPendingICloudPath(_ logicalPath: String) -> Bool {
-        isICloudContainerLoading && !isICloudFrozen && WorkspacePath.isICloudContainerPath(logicalPath)
-    }
-
     /// iCloud 处于整块冻结态时，保留并灰显历史 iCloud 路径（不清空最近项目、个人收藏和标签页）。
     func isFrozenICloudPath(_ logicalPath: String) -> Bool {
         isICloudFrozen && WorkspacePath.isICloudContainerPath(logicalPath)
@@ -271,13 +257,6 @@ extension WorkspaceStore {
             }
         }
         return .confirmedMissing
-    }
-
-    /// iCloud 容器接好了，文件索引里却还没有它的内容：`updateICloudState` 先换状态、再等扫描，接好以后的第一轮扫描还没套上。
-    /// 这一小段里容器里的文件在索引里都查不到，不能当成找不到（起始页的收藏不先闪一下灰，修复重构计划 3E-6 第 4 件）。
-    var isAwaitingICloudIndex: Bool {
-        guard !isICloudFrozen, let docs = iCloudDocumentsDirectoryURL else { return false }
-        return indexedICloudDocumentsURL != docs
     }
 
     /// 专属 iCloud 容器当前平铺根工作区的名称映射表（供跨设备同步个人收藏；根散文件由 `ICloudFavoriteCodec` 直接按 `iCloud:<文件名>` 编解码）。

@@ -67,6 +67,24 @@ final class PreferencesSyncEngineTests: XCTestCase {
         }
     }
 
+    /// App 读出本机设置、收藏的时候也会报「本机改了」，那时还没核对过账号：`start()` 以前什么都不写（R9，原来靠 App 的 `isInitialized` 挡）。
+    func testNothingIsWrittenBeforeStart() {
+        let kvs = FakeKVS(server: FakeServer(name: "甲", hardLimit: 1024), localLimit: 1024)
+        let defaults = MemoryDefaults()
+        defaults.set(true, forKey: PreferencesSyncEngine.syncEnabledDefaultsKey)
+        let identity = accountA
+        let engine = PreferencesSyncEngine(cloudStore: kvs, defaults: defaults, deviceFamily: .phone, accountIdentity: { identity })
+        engine.localSnapshotProvider = {
+            var preferences = SyncedPreferencesPayload()
+            preferences.showsLineNumbers.toggle()
+            return PreferencesSyncEngine.LocalSnapshot(preferences: preferences, favorites: [:], isReadable: true)
+        }
+        engine.localStateDidChange()
+        XCTAssertEqual(kvs.writtenKeys, [])
+        engine.start()
+        XCTAssertFalse(kvs.writtenKeys.isEmpty)
+    }
+
     func testColdStartWithAccountAlreadyChangedWritesNothing() {
         let serverB = FakeServer(name: "乙", hardLimit: 1024)
         serverB.putFavorites(["乙的.md"])

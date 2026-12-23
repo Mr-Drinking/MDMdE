@@ -623,7 +623,7 @@ extension ICloudFreezeIntegrationTests {
         let shared = SharedAppStore(store: store, defaults: e.defaults, iCloudSync: sync, preferencesSync: prefs,
                                     backupDirectory: e.backups)
         let win = WindowModel(shared: shared, isPrimaryWindow: false)
-        try await waitUntil { store.isFile("iCloud:甲.md") && !store.isAwaitingICloudIndex }
+        try await waitUntil { store.isFile("iCloud:甲.md") && store.stage(of: .iCloud) != .waiting }
         return AuditDevice(env: e, store: store, shared: shared, win: win, sync: sync, prefs: prefs, token: token, root: root)
     }
 
@@ -1209,7 +1209,7 @@ extension ICloudFreezeIntegrationTests {
         let sync = ICloudSyncService(startsMetadataQuery: false, defaults: e.defaults, identityTokenData: { Data("A".utf8) },
                                     containerResolver: { _ in root.value })
         let shared = SharedAppStore(store: store, defaults: e.defaults, iCloudSync: sync, backupDirectory: e.backups)
-        try await waitUntil { store.isICloudContainerAvailable && !store.isAwaitingICloudIndex }
+        try await waitUntil { store.isICloudContainerAvailable && store.stage(of: .iCloud) != .waiting }
         XCTAssertTrue(store.rootLooseFiles(in: .iCloud).isEmpty)
         root.value = e.containerB
         NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
@@ -1448,7 +1448,7 @@ extension ICloudFreezeIntegrationTests {
                                          deviceFamily: .phone, accountIdentity: { Data("account-B".utf8) })
         let shared = SharedAppStore(store: store, defaults: e.defaults, iCloudSync: sync, preferencesSync: prefs, backupDirectory: e.backups)
         let win = WindowModel(shared: shared, isPrimaryWindow: false)
-        try await waitUntil { store.isFile("iCloud:乙.md") && !store.isAwaitingICloudIndex }
+        try await waitUntil { store.isFile("iCloud:乙.md") && store.stage(of: .iCloud) != .waiting }
         let s = try await open("iCloud:乙.md", in: win)
         s.applyExternalBatchReplacement("冷启动后写的字")
         prefs.handleExternalChange(reason: NSUbiquitousKeyValueStoreAccountChange, changedKeys: [])
@@ -1465,7 +1465,7 @@ extension ICloudFreezeIntegrationTests {
                                      identityTokenData: { Data("A".utf8) }, containerResolver: { _ in root.value })
         let shared = SharedAppStore(store: store, defaults: e.defaults, iCloudSync: sync, backupDirectory: e.backups)
         let win = WindowModel(shared: shared, isPrimaryWindow: false)
-        try await waitUntil { store.isFile("iCloud:甲.md") && store.isFile("iCloud:乙.md") && !store.isAwaitingICloudIndex }
+        try await waitUntil { store.isFile("iCloud:甲.md") && store.isFile("iCloud:乙.md") && store.stage(of: .iCloud) != .waiting }
         let a = try await open("iCloud:甲.md", in: win)
         let b = try await open("iCloud:乙.md", in: win, newTab: true)
         func lose() async throws {
@@ -1520,7 +1520,7 @@ extension ICloudFreezeIntegrationTests {
         let shared = SharedAppStore(store: store, defaults: e.defaults, iCloudSync: sync, backupDirectory: e.backups)
         shared.reloadDownloadLimit = .milliseconds(400)
         let win = WindowModel(shared: shared, isPrimaryWindow: false)
-        try await waitUntil { store.isFile("iCloud:在.md") && !store.isAwaitingICloudIndex }
+        try await waitUntil { store.isFile("iCloud:在.md") && store.stage(of: .iCloud) != .waiting }
         var pending: [DocumentSession] = []
         for name in names { pending.append(try await open("iCloud:\(name).md", in: win, newTab: true)) }
         let ready = try await open("iCloud:在.md", in: win, newTab: true)
@@ -1637,7 +1637,7 @@ extension ICloudFreezeIntegrationTests {
                                      containerResolver: { _ in if slow.value { Thread.sleep(forTimeInterval: 0.4) }; return root.value })
         let shared = SharedAppStore(store: store, defaults: e.defaults, iCloudSync: sync, backupDirectory: e.backups)
         let win = WindowModel(shared: shared, isPrimaryWindow: false)
-        try await waitUntil { store.isFile("iCloud:甲.md") && !store.isAwaitingICloudIndex }
+        try await waitUntil { store.isFile("iCloud:甲.md") && store.stage(of: .iCloud) != .waiting }
         let s = try await open("iCloud:甲.md", in: win)
         s.applyExternalBatchReplacement("未存")
         func lose() async throws {

@@ -1214,7 +1214,7 @@ final class ICloudSyncTests: XCTestCase {
             containerResolver: { _ in emptyContainer }
         )
         let emptyShared = SharedAppStore(store: emptyStore, defaults: envEmpty.defaults, iCloudSync: emptySync)
-        for _ in 0..<100 where emptyStore.isICloudContainerLoading {
+        for _ in 0..<100 where emptyStore.stage(of: .iCloud) == .waiting {
             try await Task.sleep(for: .milliseconds(20))
         }
         withExtendedLifetime(emptyShared) {

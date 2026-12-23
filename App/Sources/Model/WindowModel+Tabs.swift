@@ -92,15 +92,13 @@ extension WindowModel {
 
     func reopenClosedTab(_ id: UUID, animated: Bool = true) {
         guard let index = recentlyClosed.firstIndex(where: { $0.id == id }) else { return }
-        if let path = recentlyClosed[index].documentPath, WorkspacePath.isICloudContainerPath(path) {
-            if shared.isICloudFrozen {
-                showToast("iCloud不可用，无法打开“\(WorkspacePath.name(of: path))”。")
+        if let path = recentlyClosed[index].documentPath {
+            // 等重新授权的，和从文件列表里点它一样：请用户重新选择。这一条留着
+            if store.workspaceNeedsReauth(forPath: path), let ws = store.workspace(named: WorkspacePath.workspace(of: path)) {
+                requestOpenExternalFolder(reauthWorkspaceID: ws.id)
                 return
             }
-            if shared.isICloudColdStartConnecting {
-                showToast("正在连接iCloud，请稍候…")
-                return
-            }
+            if explainsUnknown(path) { return }
         }
         dismissKeyboard()
         let restored = recentlyClosed.remove(at: index)
@@ -111,7 +109,7 @@ extension WindowModel {
         captureCurrentTabSnapshot()
         var copy = restored
         copy.id = UUID()
-        if let path = copy.documentPath, !store.isFile(path) {
+        if let path = copy.documentPath, !store.isFile(path), !store.opensAfterFirstScan(path) {
             showToast("文稿“\(WorkspacePath.name(of: path))”已不存在")
             return
         }

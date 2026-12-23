@@ -43,8 +43,7 @@ extension WindowModel {
         dismissKeyboard()
         // 在选择器出现前定下默认落点和账号。冻结时新发起的请求即使稍后恢复，也只导入本机。
         // iCloud 还在连接时定不下来，交回后等连接结果再定；签不出许可时同样留到交回再判断。
-        let connecting = defaultCreateLocation == .iCloud
-            && (shared.isICloudColdStartConnecting || store.isICloudContainerLoading)
+        let connecting = defaultCreateLocation == .iCloud && store.stage(of: .iCloud) == .waiting
         let target = connecting ? nil : try? store.importDestinationSnapshot(defaultToolbarDestination)
         ask(.fileImporter(.importDocument(target: target)))
     }
@@ -146,9 +145,9 @@ extension WindowModel {
 
     private func importAndOpen(_ url: URL, inbox: InboxDelivery? = nil, pickerTarget: ImportDestinationSnapshot? = nil) async {
         do {
-            if (shared.isICloudColdStartConnecting || store.isICloudContainerLoading)
-                && ((pickerTarget == nil && defaultCreateLocation == .iCloud) || store.isOwnICloudContainerURL(url)) {
-                await shared.waitForICloudStateResolution()
+            // 落点在 iCloud、或者就在自家容器里的，先等 iCloud 有结果；到时限还没有的落本地
+            if (pickerTarget == nil && defaultCreateLocation == .iCloud) || store.isOwnICloudContainerURL(url) {
+                await store.waitForResult(of: .iCloud, atMost: shared.iCloudResultLimit)
             }
             try await store.receiveIncomingFile(
                 url: url, defaultLocation: defaultCreateLocation, inbox: inbox,
@@ -190,9 +189,10 @@ extension WindowModel {
     func mountFolder(url: URL, replacingWorkspaceID: UUID?, revealAfterMount: Bool = false) {
         Task {
             do {
-                if (shared.isICloudColdStartConnecting || store.isICloudContainerLoading) && store.isOwnICloudContainerURL(url) {
-                    await shared.waitForICloudStateResolution()
+                if store.isOwnICloudContainerURL(url) {
+                    await store.waitForResult(of: .iCloud, atMost: shared.iCloudResultLimit)
                 }
+                if let replacingWorkspaceID { shared.keepRecords(ofFolder: replacingWorkspaceID) }
                 let ws = try await store.mountExternalFolder(url: url, replacingWorkspaceID: replacingWorkspaceID)
                 setExpanded(ws.name, true)
                 setLocationSectionExpanded(ws.section, true)
@@ -201,6 +201,7 @@ extension WindowModel {
                     revealImportedWorkspaceID += 1
                 }
             } catch {
+                if let replacingWorkspaceID { shared.keepRecords(ofFolder: replacingWorkspaceID, false) }
                 showError(title: "无法打开文件夹", message: error.localizedDescription)
             }
         }

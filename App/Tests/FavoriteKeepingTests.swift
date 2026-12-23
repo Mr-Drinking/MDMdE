@@ -158,12 +158,12 @@ final class FavoriteKeepingTests: XCTestCase {
         XCTAssertEqual(device.shared.favorites, saved)
         XCTAssertEqual(device.shared.recent, ["iCloud:笔记/旧.md", "本地/乙.md", "本地/甲.md"])
 
-        // 又落定一次（容器接上了）：「最近项目」清掉失效的云端旧项和本地乙，收藏不清
+        // 又落定一次（容器接上了）：「最近项目」清掉失效的云端旧项，收藏不清。iCloud 只对它自己那一份（R9），
+        // 本地乙要到下次启动才清
         container.value = env.container
         device.iCloudSync?.refreshContainer()
-        try await waitUntil {
-            !device.shared.recent.contains("本地/乙.md") && !device.shared.recent.contains("iCloud:笔记/旧.md")
-        }
+        try await waitUntil { !device.shared.recent.contains("iCloud:笔记/旧.md") }
+        XCTAssertEqual(device.shared.recent, ["本地/乙.md", "本地/甲.md"])
         XCTAssertTrue(device.store.isICloudContainerAvailable)
         XCTAssertEqual(device.shared.favorites, saved)
         XCTAssertEqual(device.window.favoriteStatus(of: "本地/甲.md"), .available)
@@ -184,6 +184,7 @@ final class FavoriteKeepingTests: XCTestCase {
         // 重开 App：都还在
         let relaunched = makeDevice(env: env)
         XCTAssertEqual(relaunched.shared.favorites, saved)
+        XCTAssertFalse(relaunched.shared.recent.contains("本地/乙.md"))
         XCTAssertEqual(relaunched.window.favoriteStatus(of: "本地/乙.md"), .missing)
 
         // 长按「从个人收藏中移除」
@@ -400,8 +401,6 @@ final class FavoriteKeepingTests: XCTestCase {
     // 恢复以后不回来。R1 起不分可用不可用，一律三方合并：有基线就分得清哪些是这台设备改的、哪些是别的设备这期间改的，
     // 别的设备的改动这时也照样并进来。换账号时清本机的 iCloud 收藏照旧不写，收藏同步关着时照旧不写。
 
-    private static let missingLocalRecent = "本地/不在了.md"
-
     /// 一台开着「使用iCloud云盘」和「同步设置与个人收藏」的设备，等容器接好、按云端记录并过一次再返回。
     /// 「最近项目」里放一条不存在的 iCloud 路径，连接中留着，接好以后的处理清掉它，清掉了就是并过了（同一段同步代码里）。
     private func makeConnectedSyncingDevice(
@@ -413,15 +412,6 @@ final class FavoriteKeepingTests: XCTestCase {
         try await waitUntil { device.shared.recent.isEmpty }
         XCTAssertTrue(device.store.isICloudContainerAvailable)
         return (device, container)
-    }
-
-    /// 做 `trigger`（换掉容器解析的结果再重新连接、换账号），等它引起的那一轮 iCloud 状态处理做完：「最近项目」里先放一条
-    /// 不存在的本机路径，状态落定以后的处理会清掉它（`pruneStalePathsAfterICloudResolution`；换账号清的是 iCloud 那几条，清不到它），
-    /// 容器接好时并云端记录紧跟在它后面、在同一段同步代码里。
-    private func settle(_ device: Device, _ trigger: () -> Void) async throws {
-        device.shared.recent = [Self.missingLocalRecent]
-        trigger()
-        try await waitUntil { device.shared.recent.isEmpty }
     }
 
     private func reconnect(_ device: Device, _ container: ContainerBox, to url: URL?) async throws {
@@ -438,7 +428,7 @@ final class FavoriteKeepingTests: XCTestCase {
             if device.shared.isICloudRecoveredAwaitingReload {
                 await device.shared.reloadFrozenICloudSessions()
             }
-            try await waitUntil { device.store.isICloudContainerAvailable && !device.store.isAwaitingICloudIndex }
+            try await waitUntil { device.store.isICloudContainerAvailable && device.store.stage(of: .iCloud) != .waiting }
         }
     }
 
@@ -611,7 +601,7 @@ final class FavoriteKeepingTests: XCTestCase {
     }
 }
 
-/// 盯着 iCloud 的状态，等到容器接好、文件索引还没跟上的那一小段（`WorkspaceStore.isAwaitingICloudIndex`），在这一小段里做一次 `action`。
+/// 盯着 iCloud 的状态，等到容器接好、文件索引还没跟上的那一小段（`WorkspaceStore.stage(of: .iCloud)` 还是「等着」），在这一小段里做一次 `action`。
 @MainActor
 private final class AwaitingICloudIndexProbe {
     private let store: WorkspaceStore
@@ -631,7 +621,7 @@ private final class AwaitingICloudIndexProbe {
             // 这里是在属性改之前调的；改完、改它的那段代码让出主线程以后再看
             Task { @MainActor in
                 guard let self, !self.didFire else { return }
-                if self.store.isICloudContainerAvailable, self.store.isAwaitingICloudIndex {
+                if self.store.isICloudContainerAvailable, self.store.stage(of: .iCloud) == .waiting {
                     self.didFire = true
                     self.action()
                 } else {
@@ -732,7 +722,7 @@ extension FavoriteKeepingTests {
         env.defaults.set([a], forKey: Self.savedFavoritesKey)
         env.defaults.set(["iCloud:不在了.md"], forKey: Self.savedRecentKey)
         let device = makeDevice(env: env, container: ContainerBox(env.container), kv: kv, identity: { Data("甲账号".utf8) })
-        XCTAssertTrue(device.store.isICloudContainerLoading)
+        XCTAssertEqual(device.store.stage(of: .iCloud), .waiting)
         XCTAssertTrue(device.shared.favorites.contains(a))
         device.window.toggleFavorite(a)
         XCTAssertFalse(device.shared.favorites.contains(a))
@@ -870,7 +860,7 @@ extension FavoriteKeepingTests {
         XCTAssertEqual(kv.favoritePaths, ["新收藏.md"])
         XCTAssertEqual(kv.writtenDataKeys, [FavoriteSyncKey.key(forCanonicalPath: "甲.md")])
         device.iCloudSync?.onStateChanged?(.available(documentsURL: env.containerDocs))
-        try await waitUntil { !device.store.isICloudContainerLoading && device.shared.favorites.contains("iCloud:新收藏.md") }
+        try await waitUntil { device.store.stage(of: .iCloud) != .waiting && device.shared.favorites.contains("iCloud:新收藏.md") }
         XCTAssertEqual(kv.favoritePaths, ["新收藏.md"])
         XCTAssertFalse(device.shared.favorites.contains("iCloud:甲.md"))
     }

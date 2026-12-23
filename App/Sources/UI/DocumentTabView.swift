@@ -61,42 +61,47 @@ struct DocumentTabView: View {
             )
         } else {
             Group {
-                if model.shared.waitingForBackup(of: path) || model.shared.isReloadingFrozenICloud {
+                switch model.placeholder(for: path) {
+                case .working:
                     ProgressView("正在处理文稿…")
-                } else if model.store.isFrozenICloudPath(path) {
-                    if model.shared.isICloudRecoveredAwaitingReload {
-                        ContentUnavailableView {
-                            Label("iCloud已恢复", systemImage: "arrow.clockwise.icloud")
-                        } description: {
-                            Text(
-                                model.shared.iCloudRecoveryKind == .accountChanged
-                                    ? "Apple账号已切换。轻点“重新载入”以打开当前账号的文稿。"
-                                    : "轻点“重新载入”以打开这篇文稿。"
-                            )
-                        } actions: {
-                            Button("重新载入") {
-                                Task { await model.shared.reloadFrozenICloudSessions() }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(model.shared.isReloadingFrozenICloud)
-                        }
-                        .onAppear { model.shared.markICloudRecoveryBannerDisplayed(in: model) }
-                    } else {
-                        ContentUnavailableView(
-                            "iCloud不可用",
-                            systemImage: "icloud.slash",
-                            description: Text("当前无法访问iCloud文稿。等待iCloud恢复后可重新载入。")
-                        )
-                    }
-                } else if WorkspacePath.isICloudContainerPath(path) && model.shared.isICloudColdStartConnecting {
+                case .connectingICloud:
                     ProgressView("正在连接iCloud…")
-                } else if model.sessions.isBusy(path) {
-                    ProgressView("正在处理文稿…")
-                } else if model.store.isPossiblyPendingICloudPath(path) {
-                    ProgressView("正在连接iCloud…")
-                } else if model.store.isAwaitingFirstScan(path) {
+                case .openingFolder:
                     ProgressView("正在打开…")
-                } else {
+                case .iCloudRecovered:
+                    ContentUnavailableView {
+                        Label("iCloud已恢复", systemImage: "arrow.clockwise.icloud")
+                    } description: {
+                        Text(
+                            model.shared.iCloudRecoveryKind == .accountChanged
+                                ? "Apple账号已切换。轻点“重新载入”以打开当前账号的文稿。"
+                                : "轻点“重新载入”以打开这篇文稿。"
+                        )
+                    } actions: {
+                        Button("重新载入") {
+                            Task { await model.shared.reloadFrozenICloudSessions() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.shared.isReloadingFrozenICloud)
+                    }
+                    .onAppear { model.shared.markICloudRecoveryBannerDisplayed(in: model) }
+                case .iCloudUnavailable:
+                    ContentUnavailableView(
+                        "iCloud不可用",
+                        systemImage: "icloud.slash",
+                        description: Text("当前无法访问iCloud文稿。等待iCloud恢复后可重新载入。")
+                    )
+                case .unreadable:
+                    ContentUnavailableView(
+                        "暂时无法访问文稿",
+                        systemImage: "folder.badge.questionmark",
+                        description: Text(
+                            model.shared.waitingForBackup(of: path)
+                                ? "无法读取文稿所在的文件夹。未保存的更改已保留，可以访问后会自动恢复。"
+                                : "无法读取文稿所在的文件夹。可以访问后会自动打开。"
+                        )
+                    )
+                case .missing:
                     ContentUnavailableView(
                         "找不到文稿",
                         systemImage: "doc.questionmark",

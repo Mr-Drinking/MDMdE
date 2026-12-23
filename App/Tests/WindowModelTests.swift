@@ -339,7 +339,7 @@ final class WindowModelTests: XCTestCase {
         win.tabSnapshots = [current.id: UIImage(), kept.id: UIImage()]
         win.lastOpenedFolder = "iCloud:不在的文件夹"
 
-        win.pruneStaleICloudTabs()
+        win.dropMissingDocuments(keepsCurrentPages: false) { WorkspacePath.isICloudContainerPath($0) && !store.isFile($0) }
 
         let expectedCurrent = replacing(current, entries: [
             entry(.document("iCloud:随笔/在.md"), .preview),

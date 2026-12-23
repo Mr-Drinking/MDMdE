@@ -25,8 +25,6 @@ final class SharedAppStore {
     @ObservationIgnored let preferencesSync: CloudPreferencesSync?
     /// 按账号整理收藏时（去掉旧账号的 iCloud 条目）只改本机，这一下不触发同步合并（`reconcileFavoriteAccount`）。
     @ObservationIgnored private var isChangingFavoritesLocallyOnly = false
-    /// 防止 `@Observable` 属性在 `init` 期间触发 `didSet` 误推变更。
-    @ObservationIgnored private var isInitialized = false
     /// 正在异步关闭 iCloud 云盘并驱逐本地副本，阻止并发重入与中途开关回弹。
     private(set) var isDisablingICloudDrive = false
 
@@ -41,6 +39,8 @@ final class SharedAppStore {
     @ObservationIgnored private var activeReload: (id: UUID, task: Task<Void, Never>)?
     /// 重载时等云端文稿下载的总时限。到时限还没下来的那几篇留作冻结，其余照常放行；系统在后台接着下，可再点一次。
     @ObservationIgnored var reloadDownloadLimit: Duration = .seconds(30)
+    /// 等 iCloud 有结果的时限。到时限还没有，就按没有 iCloud 接着做不需要它的事。
+    @ObservationIgnored var iCloudResultLimit: Duration = .seconds(5)
 
     var isICloudFrozen: Bool { iCloudFreeze.isFrozen }
     var isICloudColdStartConnecting: Bool { iCloudFreeze.isColdStartConnecting }
@@ -157,9 +157,8 @@ final class SharedAppStore {
             guard favoriteEntries != oldValue else { return }
             persistFavoriteEntries()
             refreshFavoriteList()
-            if isInitialized, !isChangingFavoritesLocallyOnly {
-                preferencesSync?.localStateDidChange()
-            }
+            // 还没核对过账号（`preferencesSync.start()` 以前）时，同步对象自己不动
+            if !isChangingFavoritesLocallyOnly { preferencesSync?.localStateDidChange() }
         }
     }
 
@@ -280,8 +279,9 @@ final class SharedAppStore {
     var waitingBackups: [SessionBackup] = []
     var scanningBackups = false
     @ObservationIgnored private var draftsWaitingForWindow: Set<SessionID> = []
-    /// 启动时还没扫到的外部文件夹，扫到了再看里面的最近项目、标签页还在不在（`dropMissingAfterFirstScan`）。
-    @ObservationIgnored private var foldersAwaitingFirstScan: Set<UUID> = []
+    /// 哪几份的最近项目、标签页、最近关闭还没和磁盘对过：启动时没齐的那几份，和刚换过状态的 iCloud。
+    /// 一份齐了才对它自己的（`dropMissingRecords`），对过就取下；没齐就一直留着。
+    @ObservationIgnored private var uncheckedParts: Set<IndexPart> = []
     @ObservationIgnored private var favoriteIndexRevision: Int?
     @ObservationIgnored private var iCloudStateTask: Task<Void, Never>?
     /// 用户刚打开「使用iCloud云盘」，还没问「斟酌笔记」：下一次容器接好时用掉（容器里没有就问），容器一时接不上就留着。
@@ -413,7 +413,7 @@ final class SharedAppStore {
         }
 
         favoriteEntries = Self.loadFavoriteEntries(defaults: defaults, store: resolvedStore)
-        // 书签暂时失效或 iCloud 容器仍在异步解析时保留对应工作区里的最近记录
+        // 没齐的那几份里的先留着，齐了再对（`dropMissingRecords`）
         let migratedRecent = (defaults.stringArray(forKey: Self.recentKey) ?? [])
             .map(resolvedStore.migrateLegacyLogicalPath)
             .filter { !$0.isEmpty }
@@ -435,8 +435,7 @@ final class SharedAppStore {
         }
         persistFavoriteEntries()
         refreshFavoriteList()
-        isInitialized = true
-        foldersAwaitingFirstScan = Set(resolvedStore.workspaces.filter(\.isAwaitingFirstScan).map(\.id))
+        uncheckedParts = Set(resolvedStore.indexParts.filter { !resolvedStore.stage(of: $0).isConclusive })
         resolvedStore.onIndexApplied = { [weak self] in self?.indexDidApply() }
         resolvedStore.onFileChanges = { [weak self] batch in self?.fileChanges.publish(batch) }
         resolvedStore.unsavedDocumentPaths = { [weak self] in
@@ -444,32 +443,17 @@ final class SharedAppStore {
             self?.sessions.forEachSession { if $0.hasUnsavedChanges { paths.insert($0.logicalPath) } }
             return paths
         }
-        sessions.isCloudUnavailableForSession = { [weak self, weak resolvedStore] path in
+        sessions.isCloudUnavailableForSession = { [weak resolvedStore] path in
             guard WorkspacePath.isICloudContainerPath(path) else { return false }
-            guard let resolvedStore else { return true }
-            return !resolvedStore.isICloudContainerAvailable
-                || resolvedStore.isAwaitingICloudIndex
-                || self?.isICloudFrozen == true
-                || self?.isICloudColdStartConnecting == true
+            return resolvedStore?.stage(ofPath: path) != .complete
         }
-        sessions.isWorkspaceInaccessible = { [weak self, weak resolvedStore] path in
+        sessions.isWorkspaceInaccessible = { [weak resolvedStore] path in
             guard let resolvedStore else { return false }
-            if WorkspacePath.isICloudContainerPath(path) {
-                return !resolvedStore.isICloudContainerAvailable
-                    || resolvedStore.isAwaitingICloudIndex
-                    || self?.isICloudFrozen == true
-                    || self?.isICloudColdStartConnecting == true
-            }
-            let wsName = WorkspacePath.workspace(of: path)
-            if let ws = resolvedStore.workspace(named: wsName) {
-                if ws.bookmarkNeedsReauth || ws.isAwaitingFirstScan { return true }
-                if ws.isExternalBookmark, let root = ws.rootURL, !FileManager.default.fileExists(atPath: root.path) {
-                    return true
-                }
-            } else if WorkspacePath.isDeviceScopePath(path) {
-                return true
-            }
-            return false
+            guard resolvedStore.stage(ofPath: path) == .complete else { return true }
+            // 盘刚拔、还没重新扫描的，看磁盘
+            let workspace = resolvedStore.workspace(named: WorkspacePath.workspace(of: path))
+            guard let workspace, workspace.isExternalBookmark, let root = workspace.rootURL else { return false }
+            return !FileManager.default.fileExists(atPath: root.path)
         }
         fileChangeSubscription = fileChanges.subscribe { [weak self] batch in
             self?.applySharedFileChanges(batch)
@@ -582,7 +566,7 @@ final class SharedAppStore {
             self.iCloudStateTask = Task { @MainActor [weak self] in
                 await previous?.value
                 guard let self else { return }
-                await self.handleICloudStateChange(state, announcedGeneration: generation, transition: transition)
+                await self.handleICloudStateChange(state, announcedGeneration: generation)
                 if self.store.isCurrentICloudImportGeneration(generation) {
                     self.restoreWaitingBackups()
                 }
@@ -661,15 +645,17 @@ final class SharedAppStore {
             advanceBackupGeneration()
         }
         if transition.shouldFreezeNow {
+            // 冻结过以后，同一账号接回来不清记录（见 `performFrozenReload`）
+            uncheckedParts.remove(.iCloud)
             abandonActiveReload()
             invalidateDefaultFolderQuestion()
-            let oldRoot = store.iCloudDocumentsDirectoryURL
-            store.setICloudFrozen(true)
+            // 先冻结会话再换索引：索引一换，等着 iCloud 的备份马上会接回来，那时会话池要已经知道是冻结，不然就恢复成和原件断开的了
             sessions.freezeICloudSessions(
                 generation: transition.generation,
-                oldRoot: oldRoot,
+                oldRoot: store.iCloudDocumentsDirectoryURL,
                 activeTabSessionIDs: activeTabSessionIDs()
             )
+            store.setICloudFrozen(true)
             for win in registeredWindows {
                 win.dismissICloudEditingModalsOnFreeze()
             }
@@ -789,7 +775,9 @@ final class SharedAppStore {
         }
         reportUnavailableAfterReload()
 
+        // 各篇都处理完了。后面只剩重新扫描，它可能一直不回来，不算在重载里：iCloud 那一份自己是「等着」
         if isRetryOnly {
+            isReloadingFrozenICloud = false
             // 下载成功或占位符被原件取代后，删除、改名与分享都要看到同一份新索引。
             await store.rescan(.iCloud)
             guard isStillNormal() else { return }
@@ -799,6 +787,7 @@ final class SharedAppStore {
         }
 
         guard iCloudFreeze.finishReload(ticket: ticket) else { return }
+        isReloadingFrozenICloud = false
 
         let generation = store.beginICloudImportTransition()
         let oldNames = Set(store.workspaces.map(\.name))
@@ -814,18 +803,15 @@ final class SharedAppStore {
                 setExpanded(WorkspaceStore.iCloudDefaultWorkspacePath, true)
             }
         }
-        if asksAboutDefaultFolderOnNextConnection {
-            await askAboutDefaultFolderIfMissing(in: docsURL, generation: generation)
+        askAboutDefaultFolderIfMissing(generation: generation)
+        // 同一账号恢复后，云端文稿可能还在陆续回来：这时没有不等于没了，标签页和最近项目都留着。
+        // 换了账号的才清，那些是旧账号的。当前页留着原来的路径，显示「找不到文稿」
+        if ticket.accountChanged {
+            uncheckedParts.insert(.iCloud)
+            dropMissingRecords(keepsCurrentPages: true)
         }
-        if !isICloudFrozen {
-            // 同一账号恢复后，云端文稿可能还在陆续回来：这时没有不等于没了，标签页和最近项目都留着。
-            // 换了账号的才清，那些是旧账号的。
-            if ticket.accountChanged {
-                pruneStalePathsAfterICloudResolution(preservingMissingCleanTabPaths: true)
-            }
-            refreshFavoriteList()
-            sessions.retryRecoveredCloudSessions()
-        }
+        refreshFavoriteList()
+        sessions.retryRecoveredCloudSessions()
     }
 
     /// 各篇同时去找原件、按需下载，总共只等 `reloadDownloadLimit`。没有结果的那几篇由调用方按「暂时不可用」处理。
@@ -874,19 +860,6 @@ final class SharedAppStore {
     private func applyLatestICloudMetadata() {
         guard let latest = iCloudSync?.metadataAvailabilityByPath, !latest.isEmpty else { return }
         store.applyMetadataAvailability(latest)
-    }
-
-    /// 等待启动期 iCloud 容器异步探测/连接完成（供冷启动从「文件」App 打开自家 iCloud 文稿时使用）。
-    func waitForICloudStateResolution() async {
-        guard isICloudColdStartConnecting || store.isICloudContainerLoading else { return }
-        let deadline = Date().addingTimeInterval(5)
-        while isICloudColdStartConnecting || store.isICloudContainerLoading, Date() < deadline {
-            if let task = iCloudStateTask {
-                await task.value
-            }
-            if !isICloudColdStartConnecting && !store.isICloudContainerLoading { break }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
     }
 
     /// 打开应用内 iCloud 云盘开关：连接容器，接好以后容器里没有「斟酌笔记」就问用户一次（修复重构计划 3E-6 第 5 件）。
@@ -962,13 +935,19 @@ final class SharedAppStore {
         await iCloudStateTask?.value
 
         guard store.isCurrentICloudImportGeneration(closingGeneration) else { return nil }
-        let evictTargetURL: URL?
-        if let current = store.iCloudDocumentsDirectoryURL {
-            evictTargetURL = current
-        } else if let iCloudSync {
-            evictTargetURL = await iCloudSync.resolveExistingContainerDocumentsURLReadOnly()
-        } else {
-            evictTargetURL = nil
+        var evictTargetURL = store.iCloudDocumentsDirectoryURL
+        if evictTargetURL == nil, let iCloudSync {
+            // 还没接上过。取容器地址可能一直不回来，到时限就先关；以后取到了、那时还关着，再回收本机副本
+            let lookup = Task { await iCloudSync.resolveExistingContainerDocumentsURLReadOnly() }
+            if let found = await lookup.value(atMost: iCloudResultLimit) {
+                evictTargetURL = found
+            } else {
+                Task { [weak self] in
+                    guard let late = await lookup.value, let self, !isICloudDriveEnabled else { return }
+                    await store.evictLocalICloudCopies(explicitDirectory: late)
+                }
+            }
+            guard store.isCurrentICloudImportGeneration(closingGeneration) else { return nil }
         }
 
         let iCloudRoots = store.workspaces.filter(\.isICloudContainerWorkspace).map(\.name)
@@ -1039,8 +1018,7 @@ final class SharedAppStore {
 
     private func handleICloudStateChange(
         _ state: ICloudAvailabilityState,
-        announcedGeneration: UUID,
-        transition: ICloudFreezeTransition
+        announcedGeneration: UUID
     ) async {
         // 整块冻结期间绝不把恢复后的容器静默扫进实时索引，也不清理最近项目和标签页，等用户点「重新载入」（决定五9、五10）。
         if isICloudFrozen {
@@ -1050,16 +1028,15 @@ final class SharedAppStore {
         }
         if case .disabledByUser = state {
             await store.updateICloudState(.disabledByUser, announcedGeneration: announcedGeneration)
-            pruneStalePathsAfterICloudResolution()
+            uncheckedParts.insert(.iCloud)
+            dropMissingRecords()
             refreshFavoriteList()
             return
         }
-        // 用户打开开关以后容器头一回接好：标记在这里用掉，套上容器以后看要不要问「斟酌笔记」（修复重构计划 3E-6 第 5 件）。
-        // App 不再自己建：自动接上的容器（同步服务探测到容器里本来就有东西）、以前就开着的，都不问也不建
-        let asksAboutDefaultFolder = state.isAvailable && asksAboutDefaultFolderOnNextConnection
         let oldNames = Set(store.workspaces.map(\.name))
         await store.updateICloudState(state, announcedGeneration: announcedGeneration)
-        guard !isICloudFrozen else {
+        // 冻结了，或者又换了代次：第一次扫描可能还没回来，剩下的由后一次状态变化接着做
+        guard !isICloudFrozen, store.isCurrentICloudImportGeneration(announcedGeneration) else {
             refreshFavoriteList()
             return
         }
@@ -1070,44 +1047,44 @@ final class SharedAppStore {
                 setExpanded(WorkspaceStore.iCloudDefaultWorkspacePath, true)
             }
         }
-        if asksAboutDefaultFolder, let docsURL = state.documentsURL {
-            await askAboutDefaultFolderIfMissing(in: docsURL, generation: announcedGeneration)
-        }
-        if !state.isLoading, !isICloudFrozen {
-            pruneStalePathsAfterICloudResolution()
-        }
+        // App 不自己建：自动接上的容器（同步服务探测到容器里本来就有东西）、以前就开着的，都不问也不建
+        askAboutDefaultFolderIfMissing(generation: announcedGeneration)
+        uncheckedParts.insert(.iCloud)
+        dropMissingRecords()
         // 映射表、「使用iCloud云盘」开关可能变了：收藏重新换算显示路径（不改条目，不合并）
         refreshFavoriteList()
-        if !isICloudFrozen {
-            sessions.retryRecoveredCloudSessions()
-        }
-        _ = transition
+        sessions.retryRecoveredCloudSessions()
     }
 
-    /// 容器里没有「斟酌笔记」就问用户（修复重构计划 3E-6 第 5 件）。已经有同名的项目就不问：和新建时一样判重
-    /// （不区分大小写，算上没下载的占位符），问了点「新建」也不会建。看磁盘的这一会儿开始关 iCloud 云盘了，也不问。
+    /// 用户打开开关以后容器头一回接好、扫完：里面没有「斟酌笔记」就问（修复重构计划 3E-6 第 5 件）。已经有同名的项目就不问：
+    /// 和新建时一样判重（不区分大小写，算上没下载的占位符），问了点「新建」也不会建。列不出来的先不问，留到下一次。
     /// 这台设备多半还看不到别的设备建的「斟酌笔记」，正因为看不到才问，不猜。
-    private func askAboutDefaultFolderIfMissing(in docsURL: URL, generation: UUID) async {
-        let hasDefaultFolder = await store.hasICloudDefaultWorkspaceEntry(in: docsURL)
-        guard !isDisablingICloudDrive, !isICloudFrozen, store.isCurrentICloudImportGeneration(generation),
-              store.iCloudDocumentsDirectoryURL == docsURL else { return }
+    private func askAboutDefaultFolderIfMissing(generation: UUID) {
+        let path = WorkspaceStore.iCloudDefaultWorkspacePath
+        guard asksAboutDefaultFolderOnNextConnection, !isDisablingICloudDrive, !isICloudFrozen, store.stage(ofPath: path) == .complete else { return }
         asksAboutDefaultFolderOnNextConnection = false
-        if !hasDefaultFolder { defaultFolderQuestionID = generation }
+        if store.existingPathMatchingCaseInsensitively(path) == nil { defaultFolderQuestionID = generation }
     }
 
-    /// 仅在 iCloud 正常可用或用户手动关闭云盘时清理失效的最近项目和标签页；冻结期间和冷启动连接中保留原样。
-    private func pruneStalePathsAfterICloudResolution(preservingMissingCleanTabPaths: Bool = false) {
-        guard !isICloudFrozen, !isICloudColdStartConnecting else { return }
-        let validRecent = recent.filter {
-            store.isFile($0) || store.mayStillExist($0)
+    /// 留着的最近项目、标签页、最近关闭，等它们那一份齐了再和磁盘对：里面没有的去掉。收藏不在这里去掉。
+    /// 只对齐了的那几份。冻结的、等重新授权的、有文件夹列不出的，都不能凭「没看到」去掉。
+    func dropMissingRecords(keepsCurrentPages: Bool = false) {
+        // 有没存的字的那一页要留给它，先等备份列出来
+        guard !scanningBackups else { return }
+        let ready = uncheckedParts.filter { store.stage(of: $0).isConclusive }
+        guard !ready.isEmpty else { return }
+        uncheckedParts.subtract(ready)
+        let isMissing: (String) -> Bool = { [self] path in
+            !store.isFile(path) && ready.contains(store.indexPart(of: path)) && !waitingForBackup(of: path)
         }
-        if validRecent != recent {
-            recent = validRecent
-        }
-        for win in registeredWindows {
-            win.pruneStaleICloudTabs(preservingMissingCleanTabPaths: preservingMissingCleanTabPaths)
-            win.pruneStaleRecentlyClosed()
-        }
+        if recent.contains(where: isMissing) { recent.removeAll(where: isMissing) }
+        for win in registeredWindows { win.dropMissingDocuments(keepsCurrentPages: keepsCurrentPages, where: isMissing) }
+    }
+
+    /// 用户给等重新授权的那一行重新选了文件夹。选的可能不是原来那个，里面没有不能说明原来的没了，这次运行不再凭它清记录。
+    /// 没换成的照旧等着。
+    func keepRecords(ofFolder id: UUID, _ keeps: Bool = true) {
+        if keeps { uncheckedParts.remove(.external(id)) } else { uncheckedParts.insert(.external(id)) }
     }
 
     func makeSyncedPreferencesPayload() -> SyncedPreferencesPayload {
@@ -1242,10 +1219,7 @@ final class SharedAppStore {
     }
 
     /// 本机改了设置：合并一次。同步关着、正在套用同步来的设置时，同步对象自己不动。
-    private func pushPreferencesToCloudIfNeeded() {
-        guard isInitialized else { return }
-        preferencesSync?.localStateDidChange()
-    }
+    private func pushPreferencesToCloudIfNeeded() { preferencesSync?.localStateDidChange() }
 
     func handleAppDidBecomeActive() {
         iCloudSync?.resumeMonitoring()
@@ -1389,7 +1363,7 @@ final class SharedAppStore {
     /// 列表和索引刚换上：名字变了的先跟上，再看收藏、等着的备份、启动时留着的标签页。
     private func indexDidApply() {
         applyExternalNameChanges()
-        if iCloudSync == nil, isICloudColdStartConnecting, !store.isICloudContainerLoading {
+        if iCloudSync == nil, isICloudColdStartConnecting, !store.iCloudState.isLoading {
             _ = applyICloudFreezeSignal(freezeSignal(for: store.iCloudState))
         }
         if favoriteIndexRevision != store.indexRevision {
@@ -1397,7 +1371,7 @@ final class SharedAppStore {
             favoriteIndexDidChange()
         }
         restoreWaitingBackups()
-        dropMissingAfterFirstScan()
+        dropMissingRecords()
     }
 
     /// 回前台、下拉刷新：全部重新扫描，等全部扫完。各处各扫各的，哪一处先扫完就先换上，一处卡住不影响别处。
@@ -1645,17 +1619,6 @@ final class SharedAppStore {
         publishInternalRewrites(mappings)
         store.persistFollowedExternalNames()
         sessions.retryRemovalChecks()
-    }
-
-    /// 启动时留着的最近项目、标签页，所在的外部文件夹扫到了：里面没有的去掉，和启动时对本机文稿的一样。
-    private func dropMissingAfterFirstScan() {
-        let scanned = store.workspaces.filter { foldersAwaitingFirstScan.contains($0.id) && !$0.isAwaitingFirstScan }
-        guard !scanned.isEmpty else { return }
-        foldersAwaitingFirstScan.subtract(scanned.map(\.id))
-        let names = scanned.filter { !$0.bookmarkNeedsReauth }.map(\.name)
-        let isMissing: (String) -> Bool = { [store] path in names.contains(WorkspacePath.workspace(of: path)) && !store.isFile(path) }
-        if recent.contains(where: isMissing) { recent.removeAll(where: isMissing) }
-        for win in registeredWindows { win.dropMissingDocuments(where: isMissing) }
     }
 
     func publishInternalRewrites(_ mappings: [String: String]) {

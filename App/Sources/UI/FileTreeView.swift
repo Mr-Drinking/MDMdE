@@ -345,7 +345,7 @@ private struct RootWorkspaceRow: View {
                             .foregroundStyle(isDimmed ? Color.secondary : Color.primary)
                             .lineLimit(1)
                         Spacer(minLength: 4)
-                        RowStatusView(activity: activity, isOpening: workspace.isAwaitingFirstScan, syncStatus: syncStatus)
+                        RowStatusView(activity: activity, isOpening: workspace.externalStage == .waiting, syncStatus: syncStatus)
                         if !isDimmed && workspace.hasGitInsideICloudWarning && syncStatus != .hasConflict {
                             Image(systemName: "exclamationmark.icloud")
                                 .font(.caption)

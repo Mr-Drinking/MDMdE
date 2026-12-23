@@ -36,6 +36,9 @@ nonisolated struct ScannedPart: Equatable, Sendable {
     var index = FileIndex()
     /// 直接放在文稿目录、iCloud 容器根上的文件。
     var looseFiles: [String] = []
+    /// 列不出来的文件夹，里面有什么不知道，不能当成空的。整份都列不出的记 `everything`。
+    var unlisted: Set<String> = []
+    static let everything = ""
     // 下面三张只有 iCloud 有，连同 `index.files` 交给同步状态表（`WorkspaceStore.iCloudItems`）
     var placeholderURLs: [String: URL] = [:]
     /// 磁盘属性给出的同步状态，只记不是「本机已是最新」的文件。
@@ -48,7 +51,20 @@ nonisolated struct ScannedPart: Equatable, Sendable {
     mutating func rename(to name: String) {
         guard let root = roots.first, !root.name.utf8.elementsEqual(name.utf8) else { return }
         index = index.renamed(from: root.name, to: name)
+        unlisted = Set(unlisted.map { WorkspacePathMigration.rewritten($0, using: [root.name: name]) ?? $0 })
         roots[0].name = name
+    }
+
+    /// 这条路径在列不出来的地方里面。
+    func isUnlisted(_ path: String) -> Bool {
+        guard !unlisted.isEmpty else { return false }
+        if unlisted.contains(Self.everything) { return true }
+        var folder = path
+        while !folder.isEmpty {
+            if unlisted.contains(folder) { return true }
+            folder = WorkspacePath.parent(of: folder)
+        }
+        return false
     }
 }
 
@@ -60,14 +76,15 @@ nonisolated struct PartScan: Sendable {
     /// 多了、少了哪些文件。没有变化、上一次还没扫过的为空。
     let diff: FileChangeCoalescer.DiffResult?
 
-    /// `reportsChanges` 为 false：换了一个文件夹，少了的不算删掉。
+    /// `reportsChanges` 为 false：换了一个文件夹，少了的不算删掉。列不出来的文件夹里少了的也不算。
     init(_ part: ScannedPart, since old: ScannedPart?, reportsChanges: Bool = true) {
         self.part = part
         isUnchanged = part == old
         diff = part == old || !reportsChanges ? nil : old.map { old in
             FileChangeCoalescer.diff(
                 oldFiles: old.index.files, oldFolders: old.index.folders,
-                newFiles: part.index.files, newFolders: part.index.folders
+                newFiles: part.index.files, newFolders: part.index.folders,
+                ignoringDeleted: part.isUnlisted
             )
         }
     }
@@ -79,7 +96,8 @@ extension WorkspaceStore {
     /// 本机文稿目录：默认工作区排在最前，别的文件夹按名字排，加上直接放在根上的散文件。
     nonisolated static func scanDocuments(at documents: URL) -> ScannedPart {
         let builtIn = documents.appending(path: defaultWorkspaceName, directoryHint: .isDirectory)
-        var folders = topLevelFolders(in: documents, options: [.skipsHiddenFiles]).filter { url in
+        let listed = topLevelFolders(in: documents, options: [.skipsHiddenFiles])
+        var folders = (listed ?? []).filter { url in
             url.lastPathComponent != "Inbox" && !sameFile(url, builtIn)
         }
         // 与其他根文件夹一样跳过符号链接，避免把本地救稿写到链接指向的云盘
@@ -87,15 +105,17 @@ extension WorkspaceStore {
         if values?.isDirectory == true, values?.isSymbolicLink != true { folders.insert(builtIn, at: 0) }
         // 三个分区各自维护独立的逻辑命名空间（本地无前缀、iCloud 带 `iCloud:`、外部带 `Device:`），互不撞名也不漂移
         var used = reservedRootFolderNames.union(folders.first == builtIn ? [defaultWorkspaceName] : [])
-        return scan(folders.map { url in
+        var part = scan(folders.map { url in
             (url, url == builtIn ? defaultWorkspaceName : ExternalFolderNaming.unique(url.lastPathComponent, among: &used))
         }, looseFilesAt: documents, isICloud: false)
+        if listed == nil { part.unlisted.insert(ScannedPart.everything) }
+        return part
     }
 
     /// 专属 iCloud 容器：平铺顶级文件夹，散文件直接放在分区根下。
     nonisolated static func scanICloud(at documents: URL) -> ScannedPart {
         var used: Set<String> = []
-        return scan(topLevelFolders(in: documents, options: []).map { url in
+        return scan(topLevelFolders(in: documents, options: [])?.map { url in
             (url, WorkspacePath.iCloudLogicalRoot(forFolderName: ExternalFolderNaming.unique(url.lastPathComponent, among: &used)))
         }, looseFilesAt: documents, isICloud: true)
     }
@@ -106,10 +126,11 @@ extension WorkspaceStore {
     }
 
     private nonisolated static func scan(
-        _ folders: [(url: URL, name: String)], looseFilesAt root: URL?, isICloud: Bool
+        _ folders: [(url: URL, name: String)]?, looseFilesAt root: URL?, isICloud: Bool
     ) -> ScannedPart {
         var part = ScannedPart()
-        for (url, name) in folders {
+        if folders == nil { part.unlisted.insert(ScannedPart.everything) }
+        for (url, name) in folders ?? [] {
             part.roots.append(.init(name: name, url: url, place: FolderPlace(at: url), hasGit: hasGitDirectory(at: url)))
             part.index.folders.insert(name)
             part.index.urls[name] = url
@@ -119,12 +140,12 @@ extension WorkspaceStore {
         return part
     }
 
-    /// 顶层的真文件夹（不算隐藏的、文件包、符号链接），按名字排。
+    /// 顶层的真文件夹（不算隐藏的、文件包、符号链接），按名字排。列不出为空。
     private nonisolated static func topLevelFolders(
         in directory: URL, options: FileManager.DirectoryEnumerationOptions
-    ) -> [URL] {
+    ) -> [URL]? {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isHiddenKey, .isPackageKey, .isSymbolicLinkKey]
-        return contents(of: directory, keys: keys, options: options).filter { url in
+        return contents(of: directory, keys: keys, options: options)?.filter { url in
             guard !url.lastPathComponent.hasPrefix(".") else { return false }
             let values = try? url.resourceValues(forKeys: Set(keys))
             return values?.isDirectory == true && values?.isPackage != true && values?.isSymbolicLink != true
@@ -132,10 +153,10 @@ extension WorkspaceStore {
         .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
     }
 
-    /// 列一个目录。直接列不出时协调着再列一次，提供器不回应就一直等。列不出的算空的。
+    /// 列一个目录。直接列不出时协调着再列一次，提供器不回应就一直等。还是列不出为空，和里面没有东西是两回事。
     private nonisolated static func contents(
         of directory: URL, keys: [URLResourceKey], options: FileManager.DirectoryEnumerationOptions
-    ) -> [URL] {
+    ) -> [URL]? {
         let fm = FileManager.default
         if let items = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys, options: options) { return items }
         var coordError: NSError?
@@ -143,7 +164,7 @@ extension WorkspaceStore {
         NSFileCoordinator().coordinate(readingItemAt: directory, options: [], error: &coordError) { coordinated in
             items = try? fm.contentsOfDirectory(at: coordinated, includingPropertiesForKeys: keys, options: options)
         }
-        return items ?? []
+        return items
     }
 
     /// 一层目录：文件夹往下走，文件记进索引。`folder` 为空的是分区的根，那里的文件夹已经各是一个根文件夹，只要散文件。
@@ -164,7 +185,12 @@ extension WorkspaceStore {
         var children: [String] = []
         var placeholders: [(path: String, item: URL)] = []
 
-        for item in contents(of: url, keys: keys, options: isICloud ? [] : [.skipsHiddenFiles]) {
+        guard let items = contents(of: url, keys: keys, options: isICloud ? [] : [.skipsHiddenFiles]) else {
+            part.unlisted.insert(folder ?? ScannedPart.everything)
+            if let folder { part.index.childPaths[folder] = [] }
+            return
+        }
+        for item in items {
             let name = item.lastPathComponent
             if name.hasPrefix(".") {
                 if isICloud, let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: name),

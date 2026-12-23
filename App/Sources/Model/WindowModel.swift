@@ -567,11 +567,8 @@ final class WindowModel {
     func favoriteStatus(of path: String) -> FavoriteStatus {
         FavoriteStatus.evaluate(
             exists: store.isFile(path) || store.isFolder(path),
-            awaitsReauthorization: store.workspaceNeedsReauth(forPath: path) || store.isAwaitingFirstScan(path),
             isInICloud: WorkspacePath.isICloudContainerPath(path),
-            iCloudIsConnecting: !shared.isICloudFrozen
-                && (shared.isICloudColdStartConnecting || store.isICloudContainerLoading || store.isAwaitingICloudIndex),
-            iCloudIsAvailable: store.isICloudContainerAvailable
+            stage: store.stage(ofPath: path)
         )
     }
 
@@ -591,11 +588,7 @@ final class WindowModel {
         case .iCloudUnavailable:
             showToast("iCloud不可用，无法打开“\(name)”。")
         case .missing:
-            if WorkspacePath.isICloudContainerPath(path) {
-                showToast("找不到“\(name)”。它可能尚未从iCloud同步，或已被删除。")
-            } else {
-                showToast("找不到“\(name)”。它可能已被移动或删除。")
-            }
+            showToast(Self.missingMessage(for: path))
         }
     }
 

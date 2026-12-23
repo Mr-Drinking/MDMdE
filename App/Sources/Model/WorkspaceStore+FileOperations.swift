@@ -403,7 +403,7 @@ extension WorkspaceStore {
         guard let url = diskURL(for: path), let identity = ImportDiskIdentity(at: url) else { return nil }
         let cloud = WorkspacePath.isICloudContainerPath(path)
         let permit = cloud ? try? iCloudImportPermit() : nil
-        guard !cloud || (permit != nil && !isAwaitingICloudIndex) else { return nil }
+        guard !cloud || (permit != nil && stage(of: .iCloud) != .waiting) else { return nil }
         return DeleteTarget(url: url, identity: identity, cloud: permit, savedByOriginal: document?.savedReplacement)
     }
 

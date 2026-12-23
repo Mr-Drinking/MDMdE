@@ -74,16 +74,61 @@ extension WorkspaceStore {
         return workspace(named: wsName)?.bookmarkNeedsReauth == true
     }
 
-    /// 刚打开 App，这条路径所在的外部文件夹还没扫到。
-    func isAwaitingFirstScan(_ path: String) -> Bool {
-        workspace(named: WorkspacePath.workspace(of: path))?.isAwaitingFirstScan == true
+    // MARK: - 各份数据齐不齐（重构 R9，`MarkdownCore.DataStage`）
+    // 索引里查不到，不等于没有了。清理记录、恢复备份、打开、新建以前问这里，不拿别的状态去拼。
+
+    func stage(of part: IndexPart) -> DataStage {
+        switch part {
+        case .local:
+            return unlistedFolders[.local] == nil ? .complete : .incomplete
+        case .iCloud:
+            return .iCloud(
+                isFrozen: isICloudFrozen, isConnecting: iCloudState.isLoading || isChangingICloudState,
+                isTurnedOff: iCloudState.isDisabledByUser, isAvailable: iCloudState.isAvailable,
+                isIndexed: indexedICloudDocumentsURL == iCloudDocumentsDirectoryURL,
+                isFullyListed: unlistedFolders[.iCloud] == nil
+            )
+        case .external(let id):
+            return workspaces.first { $0.id == id }?.externalStage ?? .absent
+        }
     }
 
-    /// 索引里现在查不到，不等于没有了：所在的外部文件夹还没扫到、等重新授权，或者 iCloud 还没接好、冻结着。
-    /// 清理找不到的最近项目、标签页以前先问它。
+    /// 这条路径查不到的时候，是没有，还是不知道。只有一部分列不出的，列得出的那部分照常。
+    func stage(ofPath path: String) -> DataStage {
+        guard let part = listedPart(of: path) else { return .absent }
+        let stage = stage(of: part)
+        return stage == .incomplete && !isUnlisted(path, in: part) ? .complete : stage
+    }
+
+    /// 查不到也可能还在：它那一份没齐。清理找不到的最近项目、标签页以前先问它，要整份齐了才清。
     func mayStillExist(_ path: String) -> Bool {
-        isAwaitingFirstScan(path) || workspaceNeedsReauth(forPath: path)
-            || isPossiblyPendingICloudPath(path) || isFrozenICloudPath(path)
+        listedPart(of: path).map { !stage(of: $0).isConclusive } ?? false
+    }
+
+    /// 所在的外部文件夹还没扫到（刚打开 App）：可以先到那一页等着，扫到了接着打开。
+    func opensAfterFirstScan(_ path: String) -> Bool {
+        WorkspacePath.isDeviceScopePath(path) && stage(ofPath: path) == .waiting
+    }
+
+    /// 知道 iCloud 里有什么，可以往里面放新的。
+    var acceptsNewICloudItems: Bool { stage(ofPath: Self.iCloudDefaultWorkspacePath) == .complete }
+
+    /// 等这一份有结果，最多等 `limit`。到时限、任务取消了也返回，返回这时的阶段。换了账号、重新连接的不用另外分辨：看的总是现在这一份。
+    @discardableResult
+    func waitForResult(of part: IndexPart, atMost limit: Duration) async -> DataStage {
+        guard stage(of: part) == .waiting else { return stage(of: part) }
+        let watch = Task { [weak self] in
+            for await stage in Observations({ [weak self] in self?.stage(of: part) }) where stage != .waiting { return }
+        }
+        await withTaskCancellationHandler { _ = await watch.value(atMost: limit) } onCancel: { watch.cancel() }
+        watch.cancel()
+        return stage(of: part)
+    }
+
+    /// 同 `indexPart(of:)`，列表里没有它所在的外部文件夹为空。
+    private func listedPart(of path: String) -> IndexPart? {
+        guard WorkspacePath.isDeviceScopePath(path) else { return indexPart(of: path) }
+        return workspace(named: WorkspacePath.workspace(of: path)).map { .external($0.id) }
     }
 
     func workspaces(in section: WorkspaceSection) -> [WorkspaceRecord] {

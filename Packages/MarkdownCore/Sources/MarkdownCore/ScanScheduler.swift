@@ -7,7 +7,10 @@
 //   · 一份卡住，只有等它的人等着，别的份照常；
 //   · 每一次都有依据（iCloud 容器的代次、外部文件夹的书签）。扫着的时候依据变了，这一次就不作数：不等它回来，
 //     马上按新的重扫，等着的人改等新的这一次。所以提供器卡住，挡不住换地址、移除文件夹、关掉 iCloud；
-//   · 依据没有了（文件夹移除了），等着的人马上放行。
+//   · 依据没有了（文件夹移除了），等着的人马上放行；
+//   · 等的人可以带一张票：票作废了（iCloud 换了代次）马上放行，不等扫描，别的人照样等着。
+
+import Foundation
 
 /// 分份扫描的先后。
 @available(macOS 15, iOS 18, *)
@@ -18,7 +21,7 @@ public final class ScanScheduler<Part: Hashable & Sendable, Basis: Equatable & S
         var requested = 0
         var finished = 0
         var running: (number: Int, basis: Basis)?
-        var waiters: [(number: Int, resume: CheckedContinuation<Void, Never>)] = []
+        var waiters: [(number: Int, ticket: UUID?, resume: CheckedContinuation<Void, Never>)] = []
     }
 
     private var queues: [Part: Queue] = [:]
@@ -61,10 +64,19 @@ public final class ScanScheduler<Part: Hashable & Sendable, Basis: Equatable & S
         return queue.requested
     }
 
-    /// 等这一份扫到第 `number` 号，或者这一份没有了。
-    public func wait(for part: Part, until number: Int) async {
+    /// 等这一份扫到第 `number` 号，或者这一份没有了，或者票作废了（`giveUp`）。
+    public func wait(for part: Part, until number: Int, ticket: UUID? = nil) async {
         guard let queue = queues[part], queue.finished < number else { return }
-        await withCheckedContinuation { queues[part]?.waiters.append((number, $0)) }
+        await withCheckedContinuation { queues[part]?.waiters.append((number, ticket, $0)) }
+    }
+
+    /// 票作废了：拿着它等的人马上放行。扫描照常，不拿票的、拿别的票的照样等着。
+    public func giveUp(_ ticket: UUID) {
+        for part in Array(queues.keys) {
+            let released = queues[part]?.waiters.filter { $0.ticket == ticket } ?? []
+            queues[part]?.waiters.removeAll { $0.ticket == ticket }
+            released.forEach { $0.resume.resume() }
+        }
     }
 
     /// 重新扫这几份，等它们都换上。

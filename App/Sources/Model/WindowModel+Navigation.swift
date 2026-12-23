@@ -69,13 +69,14 @@ extension WindowModel {
         dismissKeyboard()
         switch navBehavior {
         case .parentPath:
-            guard tabs.indices.contains(currentIndex),
-                  let nextPath = tabs[currentIndex].pathForwardStack.popLast()
-            else { return }
-            if store.isFile(nextPath) {
-                openFile(nextPath)
-            } else if store.isFolder(nextPath) {
+            guard tabs.indices.contains(currentIndex), let nextPath = tabs[currentIndex].pathForwardStack.last else { return }
+            // 它那一份还没齐，不知道在不在：说一声，这一条留着
+            if !store.isFolder(nextPath), explainsUnknown(nextPath) { return }
+            tabs[currentIndex].pathForwardStack.removeLast()
+            if store.isFolder(nextPath) {
                 revealInFileTree(nextPath, usesSidebar: usesSidebar)
+            } else if store.isFile(nextPath) || store.opensAfterFirstScan(nextPath) {
+                openFile(nextPath)
             }
         case .previousFile:
             guard tabs.indices.contains(currentIndex) else { return }
@@ -248,24 +249,12 @@ extension WindowModel {
             requestOpenExternalFolder(reauthWorkspaceID: ws.id)
             return
         }
-        if WorkspacePath.isICloudContainerPath(path) {
-            if shared.isICloudFrozen {
-                showToast("iCloud不可用，无法打开“\(WorkspacePath.name(of: path))”。")
-                return
-            }
-            if shared.isICloudColdStartConnecting {
-                showToast("正在连接iCloud，请稍候…")
-                return
-            }
-            // 同一账号恢复后最近项目先不清，点到还没同步回来的要说一声。
-            if store.isICloudContainerAvailable, !store.isAwaitingICloudIndex, !store.isFile(path) {
-                showToast("找不到“\(WorkspacePath.name(of: path))”。它可能尚未从iCloud同步，或已被删除。")
-                return
-            }
-        }
         // 所在的外部文件夹还没扫到（刚打开 App）：先到这一页等着，扫到了接着打开
-        let awaitsScan = store.isAwaitingFirstScan(path)
-        guard !sessions.isBusy(path), store.isFile(path) || awaitsScan else { return }
+        guard store.isFile(path) || store.opensAfterFirstScan(path) else {
+            if !explainsUnknown(path) { showToast(Self.missingMessage(for: path)) }
+            return
+        }
+        guard !sessions.isBusy(path) else { return }
         if !forcePlainText && !store.isEditableTextFile(path) {
             guard let url = store.url(for: path) else { return }
             collapsePersistentFileSheet()
@@ -351,6 +340,28 @@ extension WindowModel {
             onOpened?(self.tabs[tabIndex].id)
             self.shared.pruneAllUnusedSessions()
         }
+    }
+
+    /// 索引里查不到、又不知道在不在的（它那一份没齐）：说清楚怎么了，返回 true。找得到的、能先到那一页等着的、
+    /// 确实没有的返回 false，由调用方接着做。
+    func explainsUnknown(_ path: String) -> Bool {
+        guard !store.isFile(path), !store.opensAfterFirstScan(path) else { return false }
+        let name = WorkspacePath.name(of: path)
+        let isInICloud = WorkspacePath.isICloudContainerPath(path)
+        switch store.stage(ofPath: path) {
+        case .complete, .absent: return false
+        case .waiting: showToast("正在连接iCloud，请稍候…")
+        case .unavailable where isInICloud: showToast("iCloud不可用，无法打开“\(name)”。")
+        case .unavailable, .incomplete: showToast("暂时无法访问“\(name)”所在的文件夹。")
+        }
+        return true
+    }
+
+    static func missingMessage(for path: String) -> String {
+        let name = WorkspacePath.name(of: path)
+        return WorkspacePath.isICloudContainerPath(path)
+            ? "找不到“\(name)”。它可能尚未从iCloud同步，或已被删除。"
+            : "找不到“\(name)”。它可能已被移动或删除。"
     }
 
     /// 打开指定文稿并定位到 1 基行号（供全文搜索命中条目跳转使用）。
@@ -657,7 +668,7 @@ extension WindowModel {
               let path = store.existingLogicalPath(forFileURL: url), let indexed = store.url(for: path),
               PathIdentity.equalsDiskURL(indexed, url, caseSensitive: true),
               !sessions.isBusy(path), !store.isCloudOnlyFile(path),
-              !WorkspacePath.isICloudContainerPath(path) || (!store.isAwaitingICloudIndex && (try? store.iCloudImportPermit()) != nil),
+              !WorkspacePath.isICloudContainerPath(path) || (store.stage(ofPath: path) == .complete && (try? store.iCloudImportPermit()) != nil),
               ImportDiskIdentity(at: indexed) == expected, FileManager.default.isReadableFile(atPath: indexed.path)
         else { return nil }
         return path

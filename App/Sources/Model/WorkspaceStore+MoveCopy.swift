@@ -124,7 +124,7 @@ extension WorkspaceStore {
         let folderIdentity = ImportDiskIdentity(at: folder)
         let cloud = isCloud ? try iCloudImportPermit() : nil
         if let cloud {
-            guard !isAwaitingICloudIndex, folderIdentity != nil, Self.isSameOrDescendant(folder, of: cloud.root)
+            guard stage(of: .iCloud) != .waiting, folderIdentity != nil, Self.isSameOrDescendant(folder, of: cloud.root)
             else { throw FileImportIssue.iCloudUnavailable }
         }
         let excludedNames: Set<String> = switch destination {

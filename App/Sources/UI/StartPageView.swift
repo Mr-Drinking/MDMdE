@@ -160,11 +160,7 @@ struct StartPageView: View {
                             ForEach(Array(model.recent.enumerated()), id: \.element) { index, path in
                                 let isDimmed = model.isICloudItemDimmed(path)
                                 StartPageDocumentRow(path: path, isDimmed: isDimmed) {
-                                    if model.store.isPossiblyPendingICloudPath(path) {
-                                        model.showToast("正在连接iCloud，请稍候…")
-                                    } else {
-                                        model.openFile(path)
-                                    }
+                                    model.openFile(path)
                                 }
                                 .accessibilityValue(isDimmed ? "iCloud不可用" : "")
                                 .contextMenu {

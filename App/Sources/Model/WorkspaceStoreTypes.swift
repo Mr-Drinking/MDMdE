@@ -131,8 +131,9 @@ nonisolated struct WorkspaceRecord: Identifiable, Equatable, Hashable, Sendable 
     var isGitRepository: Bool = false
     /// 该工作区位于 iCloud 且目录内存在 `.git`（iCloud 与 Git 互斥，需提示风险并禁用 Git 入口）。
     var hasGitInsideICloudWarning: Bool = false
-    /// 刚打开 App，这个外部文件夹还没打开、没扫描：先照上次的名字列着，没有地址，里面有什么还不知道。
-    var isAwaitingFirstScan: Bool = false
+    /// 这个外部文件夹齐不齐，和列表一起换上，经 `WorkspaceStore.stage(of:)` 问。刚打开 App、还没扫到的是「等着」：
+    /// 先照上次的名字列着，没有地址。本机和 iCloud 里的文件夹不单独记，跟着各自的那一份。
+    var externalStage: DataStage = .complete
 
     /// 界面展示名称：自动剥除内部 `iCloud:` / `Device:` 作用域前缀。
     var displayName: String { WorkspacePath.name(of: name) }

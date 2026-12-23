@@ -343,7 +343,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
     }
 
     /// 做 `trigger`（拨开关、重新连接容器），等它引起的那一轮「容器接好」的处理做完：先在「最近项目」里放一条不存在的
-    /// iCloud 路径，容器接好以后的处理会把它清掉（`pruneStalePathsAfterICloudResolution`），清掉了就是这一轮做完了。
+    /// iCloud 路径，容器接好以后的处理会把它清掉（`dropMissingRecords`），清掉了就是这一轮做完了。
     /// 问不问「斟酌笔记」排在清「最近项目」之前，等到了就知道问没问。
     private func connect(
         _ device: DriveDevice,

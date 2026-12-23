@@ -189,48 +189,38 @@ final class ICloudFavoriteChangesWhileUnavailableTests: XCTestCase {
     }
 }
 
-/// 起始页上一条收藏该怎么显示（修复重构计划 3E-6 第 4 件）。
+/// 起始页上一条收藏该怎么显示（修复重构计划 3E-6 第 4 件；R9 起看它所在那一份的阶段）。
 final class FavoriteStatusTests: XCTestCase {
-    private func status(
-        exists: Bool = false,
-        reauth: Bool = false,
-        iCloud: Bool = false,
-        connecting: Bool = false,
-        available: Bool = true
-    ) -> FavoriteStatus {
-        FavoriteStatus.evaluate(
-            exists: exists,
-            awaitsReauthorization: reauth,
-            isInICloud: iCloud,
-            iCloudIsConnecting: connecting,
-            iCloudIsAvailable: available
-        )
+    private func status(_ stage: DataStage, exists: Bool = false, iCloud: Bool = false) -> FavoriteStatus {
+        FavoriteStatus.evaluate(exists: exists, isInICloud: iCloud, stage: stage)
     }
 
-    /// 找得到的、等重新授权的照常显示，和 iCloud 的状态无关。
-    func testExistingAndReauthorizingFavoritesShowNormally() {
-        XCTAssertEqual(status(exists: true), .available)
-        XCTAssertEqual(status(exists: true, available: false), .available)
-        XCTAssertEqual(status(reauth: true, available: false), .available)
-        XCTAssertEqual(status(exists: true, iCloud: true), .available)
+    /// 本机、外部文件夹里的：找得到的照常显示；查不到的，它那一份齐了才算找不到，还没扫到、读不出、等重新授权的照常显示。
+    func testLocalAndExternalFavoritesAreOnlyMissingOnceTheirPartIsComplete() {
+        for stage in [DataStage.waiting, .incomplete, .unavailable, .absent, .complete] {
+            XCTAssertEqual(status(stage, exists: true), .available, "\(stage)")
+        }
+        for stage in [DataStage.waiting, .incomplete, .unavailable] { XCTAssertEqual(status(stage), .available, "\(stage)") }
+        for stage in [DataStage.absent, .complete] { XCTAssertEqual(status(stage), .missing, "\(stage)") }
     }
 
-    /// iCloud 还在连接（或者接好了、索引还没跟上）：iCloud 收藏照常显示，不先闪一下灰；
-    /// 索引里还留着上一回的也算连接中。本机的收藏不受影响。
+    /// iCloud 还没有结果（在连接，或者接好了、索引还没跟上）：iCloud 收藏照常显示，不先闪一下灰；
+    /// 索引里还留着上一回的也算连接中。有文件夹列不出的，查不到的那几条同样不说找不到。
     func testICloudFavoritesWhileConnectingShowNormally() {
-        XCTAssertEqual(status(iCloud: true, connecting: true, available: false), .connectingICloud)
-        XCTAssertEqual(status(iCloud: true, connecting: true, available: true), .connectingICloud)
-        XCTAssertEqual(status(exists: true, iCloud: true, connecting: true), .connectingICloud)
-        XCTAssertEqual(status(connecting: true), .missing)
-        XCTAssertEqual(status(exists: true, connecting: true), .available)
+        XCTAssertEqual(status(.waiting, iCloud: true), .connectingICloud)
+        XCTAssertEqual(status(.waiting, exists: true, iCloud: true), .connectingICloud)
+        XCTAssertEqual(status(.incomplete, iCloud: true), .connectingICloud)
+        XCTAssertEqual(status(.incomplete, exists: true, iCloud: true), .available)
     }
 
     /// iCloud 用不了（不是连接中）：iCloud 收藏灰着，说的是 iCloud 用不了（哪怕旧索引里还留着它）；接好了还找不到的才算找不到。
     func testICloudFavoritesWhileUnavailableAreDimmed() {
-        XCTAssertEqual(status(iCloud: true, available: false), .iCloudUnavailable)
-        XCTAssertEqual(status(exists: true, iCloud: true, available: false), .iCloudUnavailable)
-        XCTAssertEqual(status(iCloud: true, available: true), .missing)
-        XCTAssertEqual(status(available: false), .missing)
+        for stage in [DataStage.unavailable, .absent] {
+            XCTAssertEqual(status(stage, iCloud: true), .iCloudUnavailable, "\(stage)")
+            XCTAssertEqual(status(stage, exists: true, iCloud: true), .iCloudUnavailable, "\(stage)")
+        }
+        XCTAssertEqual(status(.complete, iCloud: true), .missing)
+        XCTAssertEqual(status(.complete, exists: true, iCloud: true), .available)
     }
 
     func testOnlyUnavailableAndMissingAreDimmed() {

@@ -162,20 +162,12 @@ public struct ParsedParagraph: Equatable, Sendable {
 /// 轻量 GFM 段落扫描器。
 public enum InlineParser {
 
-    /// 解析单个段落文本。
-    /// - Parameters:
-    ///   - text: 段落纯文本（可含尾部 `\n`）。
-    ///   - codeBlockEdges: 若该段落位于 `CodeBlockMap` 区间内，传入其卡片边缘标记；非代码块传 `nil`。
-    ///   - rule: 标点判定口径，默认 CommonMark 0.31（与预览管线的 markdown-it 保持一致）。
-    public static func parse(
-        _ text: String,
-        codeBlockEdges: CodeBlockEdges? = nil,
-        rule: PunctuationRule = .spec031
-    ) -> ParsedParagraph {
+    /// 标点判定口径：CommonMark 0.31，和预览管线的 markdown-it 一致。
+    private static let punctuationRule = PunctuationRule.spec031
+
+    /// 解析单个段落（可含尾部 `\n`）。代码块里的段落不走这里，由 `ParagraphIndex` 按 `CodeBlockMap` 生成。
+    public static func parse(_ text: String) -> ParsedParagraph {
         let table = ScalarTable(text)
-        if let edges = codeBlockEdges {
-            return ParsedParagraph(utf16Length: table.utf16Length, blockKind: .codeBlock(edges: edges), spans: [])
-        }
 
         // 去掉末尾单个换行符不参与块/行内扫描
         var contentEnd = table.count
@@ -194,7 +186,7 @@ public enum InlineParser {
             return ParsedParagraph(utf16Length: table.utf16Length, blockKind: blockKind, spans: [])
         }
 
-        var scanner = Scanner(table: table, start: inlineStart, end: inlineEnd, rule: rule)
+        var scanner = Scanner(table: table, start: inlineStart, end: inlineEnd)
         let spans = scanner.scan()
         return ParsedParagraph(
             utf16Length: table.utf16Length,
@@ -220,8 +212,7 @@ public enum InlineParser {
     /// 仅按给定起始行内偏移与跨度直接解析整段（允许内部含 `\n` 软换行，供跨行强调与 Setext 标题使用）。
     public static func parseInlineOnly(
         _ text: String,
-        fromUTF16 inlineStartUTF16: Int = 0,
-        rule: PunctuationRule = .spec031
+        fromUTF16 inlineStartUTF16: Int = 0
     ) -> [InlineSpan] {
         let table = ScalarTable(text)
         var contentEnd = table.count
@@ -231,7 +222,7 @@ public enum InlineParser {
         while startIdx < contentEnd && table.utf16Starts[startIdx] < inlineStartUTF16 {
             startIdx += 1
         }
-        var scanner = Scanner(table: table, start: startIdx, end: contentEnd, rule: rule)
+        var scanner = Scanner(table: table, start: startIdx, end: contentEnd)
         return scanner.scan()
     }
 
@@ -507,7 +498,6 @@ public enum InlineParser {
         let table: ScalarTable
         let start: Int
         let end: Int
-        let rule: PunctuationRule
 
         var spans: [InlineSpan] = []
         var delimiters: [DelimiterRun] = []
@@ -625,13 +615,13 @@ public enum InlineParser {
                     if ch != "~" || runLen == 2 {
                         let before: Unicode.Scalar? = i > start ? s[i - 1] : (i > 0 ? s[i - 1] : nil)
                         let after: Unicode.Scalar? = runEnd < end ? s[runEnd] : nil
-                        let left = EmphasisRules.isLeftFlanking(before: before, after: after, rule: rule)
-                        let right = EmphasisRules.isRightFlanking(before: before, after: after, rule: rule)
+                        let left = EmphasisRules.isLeftFlanking(before: before, after: after, rule: punctuationRule)
+                        let right = EmphasisRules.isRightFlanking(before: before, after: after, rule: punctuationRule)
                         let canOpen: Bool
                         let canClose: Bool
                         if ch == "_" {
-                            canOpen = left && (!right || EmphasisRules.isPunctuation(before, rule: rule))
-                            canClose = right && (!left || EmphasisRules.isPunctuation(after, rule: rule))
+                            canOpen = left && (!right || EmphasisRules.isPunctuation(before, rule: punctuationRule))
+                            canClose = right && (!left || EmphasisRules.isPunctuation(after, rule: punctuationRule))
                         } else {
                             canOpen = left
                             canClose = right

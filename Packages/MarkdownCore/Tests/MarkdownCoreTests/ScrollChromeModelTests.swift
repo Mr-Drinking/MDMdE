@@ -212,7 +212,7 @@ final class ScrollChromeModelTests: XCTestCase {
         XCTAssertFalse(short.canCollapseToolbar)
     }
 
-    func testProgrammaticScrollAndDisabledModelDoNotMoveToolbar() {
+    func testProgrammaticScrollDoesNotMoveToolbar() {
         var model = ScrollChromeModel(toolbarHeightDelta: 40, collapseThreshold: 0)
         model.topInset = 60
         model.scrollViewHeight = 700
@@ -221,11 +221,6 @@ final class ScrollChromeModelTests: XCTestCase {
         // 没在滚（程序跳转）
         model.setYContentOffset(800)
         XCTAssertEqual(model.progress, 1)
-
-        var disabled = makeModel()
-        disabled.isEnabled = false
-        disabled.setYContentOffset(200)
-        XCTAssertEqual(disabled.progress, 1)
     }
 
     func testResetForNavigationExpandsToolbar() {

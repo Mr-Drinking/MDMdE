@@ -245,9 +245,9 @@ public struct ICloudRootMapping: Equatable, Hashable, Sendable {
     /// 本机文件树里分配的顶层逻辑名称（与本机同名文件夹冲突时可能带序号，如 `笔记 2`）。
     public let workspaceName: String
     /// 容器 `Documents/` 下的真实顶级目录名（如 `笔记`）；容器根目录散文件虚拟组为 `nil`。
-    public let relativeRoot: String?
+    public let relativeRoot: String
 
-    public init(workspaceName: String, relativeRoot: String?) {
+    public init(workspaceName: String, relativeRoot: String) {
         self.workspaceName = workspaceName
         self.relativeRoot = relativeRoot
     }
@@ -270,13 +270,7 @@ public enum ICloudFavoriteCodec {
         guard !wsName.isEmpty else { return nil }
         if let root = roots.first(where: { $0.workspaceName == wsName }) {
             let rel = WorkspacePath.relative(logicalPath)
-            if let containerFolder = root.relativeRoot {
-                return rel.isEmpty ? containerFolder : "\(containerFolder)/\(rel)"
-            } else {
-                // 兼容历史虚拟根组：组本身不可收藏，组下文件直接取相对名
-                guard !rel.isEmpty else { return nil }
-                return rel
-            }
+            return rel.isEmpty ? root.relativeRoot : "\(root.relativeRoot)/\(rel)"
         }
         // 容器根目录的散文件（如 `iCloud:草稿.md`），或者顶级文件夹不在映射表里：直接剥去 `iCloud:` 即为规范相对路径
         if WorkspacePath.isICloudContainerPath(logicalPath) {
@@ -299,23 +293,15 @@ public enum ICloudFavoriteCodec {
         else { return nil }
 
         // 先匹配容器内的顶级文件夹
-        if let folderRoot = roots.first(where: {
-            guard let relRoot = $0.relativeRoot else { return false }
-            return FileNameCollisionRules.equalsCaseInsensitively(relRoot, first)
-        }) {
+        if let folderRoot = roots.first(where: { FileNameCollisionRules.equalsCaseInsensitively($0.relativeRoot, first) }) {
             if parts.count == 1 {
                 return folderRoot.workspaceName
             }
             return "\(folderRoot.workspaceName)/\(parts.dropFirst().joined(separator: "/"))"
         }
 
-        // 单段路径：兼容旧版散文件虚拟组映射；平铺模式下直接还原为 `iCloud:<文件名>`
-        if parts.count == 1 {
-            if let looseRoot = roots.first(where: { $0.relativeRoot == nil }) {
-                return "\(looseRoot.workspaceName)/\(first)"
-            }
-            return WorkspacePath.iCloudLogicalRoot(forFolderName: first)
-        }
+        // 单段路径：容器根目录的散文件，还原为 `iCloud:<文件名>`
+        if parts.count == 1 { return WorkspacePath.iCloudLogicalRoot(forFolderName: first) }
         // 顶级文件夹这台设备上还没有：按它同步下来以后的逻辑名换算
         return "\(WorkspacePath.iCloudLogicalRoot(forFolderName: first))/\(parts.dropFirst().joined(separator: "/"))"
     }

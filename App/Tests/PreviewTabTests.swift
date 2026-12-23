@@ -298,7 +298,6 @@ final class PreviewTabTests: XCTestCase {
         var startLineReads = 0
         var crashReports: [Bool] = []
         var preview = GFMPreviewWebView(
-            documentPath: "斟酌笔记/甲文.md",
             documentIdentity: ObjectIdentifier(first),
             markdown: "甲文",
             revision: 1,
@@ -323,12 +322,11 @@ final class PreviewTabTests: XCTestCase {
         let coordinator = preview.makeCoordinator()
         let readsAtStart = startLineReads
 
-        XCTAssertFalse(coordinator.handleDocumentSwitchIfNeeded(to: ObjectIdentifier(first), path: "斟酌笔记/归档/甲文改名.md"))
-        XCTAssertEqual(coordinator.activeDocumentPath, "斟酌笔记/归档/甲文改名.md", "闭包里的守卫按新路径比对")
+        XCTAssertFalse(coordinator.handleDocumentSwitchIfNeeded(to: ObjectIdentifier(first)))
         XCTAssertEqual(startLineReads, readsAtStart, "没换文稿，不取起始行")
         XCTAssertTrue(crashReports.isEmpty)
 
-        XCTAssertTrue(coordinator.handleDocumentSwitchIfNeeded(to: ObjectIdentifier(second), path: "斟酌笔记/乙文.md"))
+        XCTAssertTrue(coordinator.handleDocumentSwitchIfNeeded(to: ObjectIdentifier(second)))
         XCTAssertEqual(coordinator.activeDocumentIdentity, ObjectIdentifier(second))
         XCTAssertEqual(startLineReads, readsAtStart + 1, "换了文稿，从新文稿的起始行开始")
     }

@@ -77,7 +77,7 @@ public enum RichTextHTMLRenderer {
 
         while i < lines.count {
             let line = lines[i]
-            let indentCols = leadingIndentColumns(line)
+            let indentCols = CodeBlockMap.leadingIndentColumns(line)
             let trimmedLeft = line.drop(while: { $0 == " " || $0 == "\t" })
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty {
@@ -94,7 +94,7 @@ public enum RichTextHTMLRenderer {
                     var codeLines: [String] = []
                     i += 1
                     while i < lines.count {
-                        let cIndent = leadingIndentColumns(lines[i])
+                        let cIndent = CodeBlockMap.leadingIndentColumns(lines[i])
                         let cLeft = lines[i].drop(while: { $0 == " " || $0 == "\t" })
                         let cRun = cLeft.prefix(while: { $0 == fenceChar }).count
                         if cIndent <= 3, cRun >= fenceLen,
@@ -122,7 +122,7 @@ public enum RichTextHTMLRenderer {
                         while peek < lines.count && lines[peek].trimmingCharacters(in: .whitespaces).isEmpty {
                             peek += 1
                         }
-                        if peek < lines.count && leadingIndentColumns(lines[peek]) >= 4 {
+                        if peek < lines.count && CodeBlockMap.leadingIndentColumns(lines[peek]) >= 4 {
                             while i < peek {
                                 codeLines.append("")
                                 i += 1
@@ -131,7 +131,7 @@ public enum RichTextHTMLRenderer {
                         }
                         break
                     }
-                    guard leadingIndentColumns(cur) >= 4 else { break }
+                    guard CodeBlockMap.leadingIndentColumns(cur) >= 4 else { break }
                     codeLines.append(stripFourIndentColumns(cur))
                     i += 1
                 }
@@ -249,7 +249,7 @@ public enum RichTextHTMLRenderer {
                 var setextLevel: Int?
                 while i < lines.count {
                     let cur = lines[i]
-                    let curIndent = leadingIndentColumns(cur)
+                    let curIndent = CodeBlockMap.leadingIndentColumns(cur)
                     let curLeft = cur.drop(while: { $0 == " " || $0 == "\t" })
                     let curTrim = cur.trimmingCharacters(in: .whitespaces)
                     if curTrim.isEmpty || (curIndent <= 3 && (curLeft.hasPrefix("```") || curLeft.hasPrefix("~~~"))) || curTrim == "$$" {
@@ -417,16 +417,6 @@ public enum RichTextHTMLRenderer {
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
             .replacingOccurrences(of: "\"", with: "&quot;")
-    }
-
-    private static func leadingIndentColumns(_ line: String) -> Int {
-        var cols = 0
-        for s in line.unicodeScalars {
-            if s == " " { cols += 1 }
-            else if s == "\t" { cols += 4 - (cols % 4) }
-            else { break }
-        }
-        return cols
     }
 
     private static func stripFourIndentColumns(_ line: String) -> String {

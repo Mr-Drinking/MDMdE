@@ -48,27 +48,9 @@ extension WorkspaceStore {
 
     nonisolated static let reservedRootFolderNames = FileTreeCreateRules.reservedRootNames
 
-    private func validateRootFolderName(_ name: String, isICloudContainer: Bool = false, excludingWorkspaceID: UUID? = nil) throws {
-        guard FileTreeCreateRules.isValidAppRootFolderName(
-            name,
-            reservedNames: Self.reservedRootFolderNames
-        ) else { throw CocoaError(.fileWriteInvalidFileName) }
-        if isICloudContainer {
-            let iCloudNames = workspaces
-                .filter { $0.id != excludingWorkspaceID && $0.isICloudDocumentsFolder }
-                .map(\.displayName)
-            if FileNameCollisionRules.containsCaseInsensitively(name, in: iCloudNames) {
-                throw CocoaError(.fileWriteFileExists)
-            }
-        } else {
-            // 本地工作区独立命名空间（外部工作区已用 Device: 隔离），仅检查本地根工作区与本地根散文件重名
-            let localNames = workspaces
-                .filter { $0.id != excludingWorkspaceID && $0.section == .workspace }
-                .map(\.name)
-                + rootLooseFiles(in: .workspace)
-            if FileNameCollisionRules.containsCaseInsensitively(name, in: localNames) {
-                throw CocoaError(.fileWriteFileExists)
-            }
+    private func validateRootFolderName(_ name: String) throws {
+        guard FileTreeCreateRules.isValidAppRootFolderName(name, reservedNames: Self.reservedRootFolderNames) else {
+            throw CocoaError(.fileWriteInvalidFileName)
         }
     }
 
@@ -176,7 +158,6 @@ extension WorkspaceStore {
         let normalizedFull = WorkspacePath.migratingLegacyLooseRootPath(fullPath)
         guard !normalizedFull.isEmpty else { throw CocoaError(.fileWriteInvalidFileName) }
         let isICloud = WorkspacePath.isICloudContainerPath(normalizedFull)
-        if isICloud && isICloudFrozen { throw ICloudDriveDisabledError.file }
         let permit = isICloud ? try (cloudPermit ?? iCloudImportPermit()) : nil
         if let permit, !permit.isCurrent || !canUseICloudImportGeneration(permit.generation) {
             throw FileImportIssue.iCloudUnavailable
@@ -280,11 +261,7 @@ extension WorkspaceStore {
         let targetName = try await newItemName(
             customName, in: folderURL, base: "未命名文件夹", excluding: atLocalRoot || atICloudRoot ? Self.reservedRootFolderNames : []
         )
-        if atLocalRoot {
-            try validateRootFolderName(targetName, isICloudContainer: false)
-        } else if atICloudRoot {
-            try validateRootFolderName(targetName, isICloudContainer: true)
-        }
+        if atLocalRoot || atICloudRoot { try validateRootFolderName(targetName) }
         let targetURL = folderURL.appending(path: targetName, directoryHint: .isDirectory)
         try await Self.coordinatedCreateDirectory(at: targetURL) { permit?.isCurrent != false }
         let created = CreatedItem(at: targetURL)
@@ -334,7 +311,7 @@ extension WorkspaceStore {
         }
         if let ws = workspace(named: path), ws.isManagedRootFolder, let srcURL = ws.rootURL {
             if srcURL.lastPathComponent == newName { return path }
-            try validateRootFolderName(newName, isICloudContainer: ws.isICloudDocumentsFolder, excludingWorkspaceID: ws.id)
+            try validateRootFolderName(newName)
             let parentDir = srcURL.deletingLastPathComponent()
             guard await !Self.hasConflictingEntry(in: parentDir, matching: newName, excludingExact: srcURL.lastPathComponent) else {
                 throw CocoaError(.fileWriteFileExists)

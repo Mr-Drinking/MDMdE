@@ -98,7 +98,7 @@ public enum FormatToggle {
             return FormatEdit(replaceRange: existing.wholeRange, replacement: content, newSelection: newSel)
         }
 
-        // 2. 光标（无选区）：若正好夹在空的定界符中间（如 **|** 或 <strong>|</strong>），则删掉空标记
+        // 2. 光标（无选区）：若正好夹在空的定界符中间（如 **|**），则删掉空标记。空的 <strong>|</strong> 上面已经认得
         if safeSel.length == 0 {
             let delim = marker.rawValue
             let delimLen = (delim as NSString).length
@@ -107,22 +107,6 @@ public enum FormatToggle {
                 let right = ns.substring(with: NSRange(location: safeSel.location, length: delimLen))
                 if left == delim && right == delim {
                     let pairRange = NSRange(location: safeSel.location - delimLen, length: delimLen * 2)
-                    return FormatEdit(
-                        replaceRange: pairRange,
-                        replacement: "",
-                        newSelection: NSRange(location: pairRange.location, length: 0)
-                    )
-                }
-            }
-            let openTag = "<\(marker.htmlTag)>"
-            let closeTag = "</\(marker.htmlTag)>"
-            let openLen = (openTag as NSString).length
-            let closeLen = (closeTag as NSString).length
-            if safeSel.location >= openLen, safeSel.location + closeLen <= ns.length {
-                let left = ns.substring(with: NSRange(location: safeSel.location - openLen, length: openLen))
-                let right = ns.substring(with: NSRange(location: safeSel.location, length: closeLen))
-                if left.lowercased() == openTag && right.lowercased() == closeTag {
-                    let pairRange = NSRange(location: safeSel.location - openLen, length: openLen + closeLen)
                     return FormatEdit(
                         replaceRange: pairRange,
                         replacement: "",

@@ -158,7 +158,7 @@ private struct AddressCapsule: View {
             // 视觉胶囊与展开态长按菜单：
             // · 长按菜单挂在玻璃外面，预览才包含整颗胶囊（贴顶时玻璃与文字不会分开）；
             // · 收起时把无障碍节点让给外层 44pt 点按层，避免玻璃/菜单容器残留展开时的宽度，导致无障碍框偏移。
-            idleContent(collapse: collapse, frame: frame, isCollapsed: isCollapsed, isEditing: isEditing)
+            idleContent(collapse: collapse, frame: frame, isEditing: isEditing)
                 .frame(width: frame?.size.width, height: frame?.size.height)
                 .frame(maxWidth: frame == nil ? .infinity : nil, maxHeight: frame == nil ? .infinity : nil)
                 .glassEffect(.regular.interactive(), in: Capsule())
@@ -285,7 +285,7 @@ private struct AddressCapsule: View {
         .padding(.horizontal, Self.labelPadding)
     }
 
-    private func idleContent(collapse: CGFloat, frame: VisualFrame?, isCollapsed: Bool, isEditing: Bool) -> some View {
+    private func idleContent(collapse: CGFloat, frame: VisualFrame?, isEditing: Bool) -> some View {
         ZStack {
             Capsule().fill(Color.primary.opacity(0.001))
             // 标签按原字号排、整体缩小；外面再按胶囊里实际可用的宽度占位，不撑大胶囊
@@ -299,12 +299,8 @@ private struct AddressCapsule: View {
         }
         .contentShape(Capsule())
         .onTapGesture {
-            if isEditing { return }
-            if isCollapsed {
-                morph?.restore()
-            } else {
-                model.beginAddressEditing()
-            }
+            // 收起后上面盖着小胶囊自己的点按层，点不到这里
+            if !isEditing { model.beginAddressEditing() }
         }
     }
 

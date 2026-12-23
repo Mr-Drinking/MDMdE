@@ -93,7 +93,6 @@ public struct LineIndex: Equatable, Sendable {
 public struct ParagraphIndex: Sendable {
     public private(set) var codeBlocks: CodeBlockMap
     public private(set) var lineIndex: LineIndex
-    public let punctuationRule: PunctuationRule
 
     private struct CacheEntry: Sendable {
         let text: String
@@ -104,18 +103,16 @@ public struct ParagraphIndex: Sendable {
 
     private var utf16Units: [UInt16]
     private var cache: [Int: CacheEntry] = [:]
-    private let maxCacheEntries: Int
+    private static let maxCacheEntries = 2000
     /// 记录上一轮编辑前受多行段落/Setext 标题影响、经本次编辑坐标映射后的区间，
     /// 防止删除 `===` 或拆开 `**a\nb**` 后因编辑后变成普通单行段而漏掉前置行重套。
     private var pendingPreEditDirtyRange: NSRange?
 
-    public init(text: String = "", punctuationRule: PunctuationRule = .spec031, maxCacheEntries: Int = 2000) {
+    public init(text: String = "") {
         let units = Array(text.utf16)
         self.utf16Units = units
         self.codeBlocks = CodeBlockMap(text: text)
         self.lineIndex = LineIndex(utf16Units: units)
-        self.punctuationRule = punctuationRule
-        self.maxCacheEntries = maxCacheEntries
     }
 
     /// 重载整篇文档时调用。
@@ -264,7 +261,7 @@ public struct ParagraphIndex: Sendable {
         }
 
         let parsed = buildParsedParagraph(text: text, location: location, edges: edges, context: ctx)
-        if cache.count >= maxCacheEntries {
+        if cache.count >= Self.maxCacheEntries {
             cache.removeAll(keepingCapacity: true)
         }
         cache[location] = CacheEntry(text: text, edges: edges, contextKey: ctxKey, parsed: parsed)
@@ -309,11 +306,8 @@ public struct ParagraphIndex: Sendable {
     }
 
     private func isPlainParagraphText(_ text: String, at lineStart: Int) -> Bool {
-        if codeBlocks.isCode(at: lineStart) { return false }
-        if isLineBlank(text) { return false }
-        if InlineParser.setextUnderlineLevel(of: text) != nil { return false }
-        if case .paragraph = InlineParser.detectBlockKind(text) { return true }
-        return false
+        let start = canStartGroup(text, at: lineStart)
+        return start.allowed && !start.isListItem
     }
 
     private func canStartGroup(_ text: String, at lineStart: Int) -> (allowed: Bool, isListItem: Bool) {
@@ -466,7 +460,7 @@ public struct ParagraphIndex: Sendable {
             return ParsedParagraph(utf16Length: text.utf16.count, blockKind: .codeBlock(edges: edges), spans: [])
         }
         guard let context else {
-            return InlineParser.parse(text, codeBlockEdges: nil, rule: punctuationRule)
+            return InlineParser.parse(text)
         }
         if context.isSetextUnderline {
             let level = InlineParser.setextUnderlineLevel(of: text) ?? 2
@@ -480,17 +474,13 @@ public struct ParagraphIndex: Sendable {
         let groupStart = lineIndex.utf16Offset(forZeroBasedLine: context.groupStartLine)
         let groupEnd = lineEndUTF16(forZeroBasedLine: context.groupEndLine)
         guard groupEnd > groupStart, groupEnd <= utf16Units.count else {
-            return InlineParser.parse(text, codeBlockEdges: nil, rule: punctuationRule)
+            return InlineParser.parse(text)
         }
 
         let groupText = String(decoding: utf16Units[groupStart..<groupEnd], as: UTF16.self)
-        let firstLineParsed = InlineParser.parse(
-            lineText(forZeroBasedLine: context.groupStartLine),
-            codeBlockEdges: nil,
-            rule: punctuationRule
-        )
+        let firstLineParsed = InlineParser.parse(lineText(forZeroBasedLine: context.groupStartLine))
         let inlineStartInGroup = firstLineParsed.listContentStartUTF16 ?? 0
-        let allSpans = InlineParser.parseInlineOnly(groupText, fromUTF16: inlineStartInGroup, rule: punctuationRule)
+        let allSpans = InlineParser.parseInlineOnly(groupText, fromUTF16: inlineStartInGroup)
 
         let lineRelStart = location - groupStart
         let lineLen = text.utf16.count

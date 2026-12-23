@@ -948,10 +948,8 @@ private struct AddItemsMenu: View {
         switch destination {
         case .folder(let folder):
             return model.canAddItems(in: folder)
-        case .builtIn(let name):
-            return model.canAddItems(in: name)
-        case .iCloudBuiltIn(let name):
-            return model.canAddItems(in: WorkspacePath.iCloudLogicalRoot(forFolderName: name))
+        case .builtIn, .iCloudBuiltIn:
+            return false // 内置目录只用在工具栏「＋」上，不经过这个菜单
         case .appDocumentsRoot:
             return true
         case .iCloudDocumentsRoot:
@@ -967,10 +965,8 @@ private struct AddItemsMenu: View {
                         switch destination {
                         case .folder(let folder):
                             model.requestCreateDocument(in: folder)
-                        case .builtIn(let name):
-                            model.requestCreateDocument(in: name)
-                        case .iCloudBuiltIn(let name):
-                            model.requestCreateDocument(in: WorkspacePath.iCloudLogicalRoot(forFolderName: name))
+                        case .builtIn, .iCloudBuiltIn:
+                            break
                         case .appDocumentsRoot:
                             model.requestCreateInLocalWorkspaceRoot(.file)
                         case .iCloudDocumentsRoot:
@@ -981,10 +977,8 @@ private struct AddItemsMenu: View {
                         switch destination {
                         case .folder(let folder):
                             model.requestCreateFolder(in: folder)
-                        case .builtIn(let name):
-                            model.requestCreateFolder(in: name)
-                        case .iCloudBuiltIn(let name):
-                            model.requestCreateFolder(in: WorkspacePath.iCloudLogicalRoot(forFolderName: name))
+                        case .builtIn, .iCloudBuiltIn:
+                            break
                         case .appDocumentsRoot:
                             model.requestCreateInLocalWorkspaceRoot(.folder)
                         case .iCloudDocumentsRoot:

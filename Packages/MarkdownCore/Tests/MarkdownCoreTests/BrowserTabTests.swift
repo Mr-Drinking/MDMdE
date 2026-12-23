@@ -150,9 +150,8 @@ final class BrowserTabTests: XCTestCase {
     func testReplaceTurnsMatchingDocumentsIntoStartPageAndKeepsPosition() {
         let original = makeTab()
         var tab = original
-        let replaced = tab.replaceDocumentsWithStartPage { WorkspacePathMigration.matches($0, prefix: "笔记/旧") }
+        tab.replaceDocumentsWithStartPage { WorkspacePathMigration.matches($0, prefix: "笔记/旧") }
 
-        XCTAssertTrue(replaced)
         XCTAssertEqual(tab.historyEntries, [
             entry(.startPage),
             entry(.startPage),
@@ -165,25 +164,12 @@ final class BrowserTabTests: XCTestCase {
         XCTAssertEqual(tab.pathForwardStack, original.pathForwardStack, "「前进」栈不归它管")
     }
 
-    func testReplaceReportsWhetherAnythingChangedAndAsksInOrder() {
-        var tab = makeTab()
-        var asked: [String] = []
-        let replaced = tab.replaceDocumentsWithStartPage { path in
-            asked.append(path)
-            return false
-        }
-        XCTAssertFalse(replaced)
-        XCTAssertEqual(tab.historyEntries, makeTab().historyEntries)
-        XCTAssertEqual(asked, ["笔记/旧/甲.md", "笔记/别的.md", "笔记/旧/乙.md"], "按记录的先后每个文稿问一次，起始页不问")
-    }
-
     // MARK: 文稿不在了
 
     func testRemoveDocumentsAlsoDropsThemFromForwardStack() {
         var tab = makeTab()
-        let replaced = tab.removeDocuments { WorkspacePathMigration.matches($0, prefix: "笔记/旧") }
+        tab.removeDocuments { WorkspacePathMigration.matches($0, prefix: "笔记/旧") }
 
-        XCTAssertTrue(replaced)
         XCTAssertEqual(tab.historyEntries, [
             entry(.startPage),
             entry(.startPage),
@@ -191,16 +177,6 @@ final class BrowserTabTests: XCTestCase {
             entry(.startPage),
         ])
         XCTAssertEqual(tab.pathForwardStack, ["笔记/别的.md"], "栈里被删的文稿和文件夹都去掉")
-    }
-
-    func testRemoveDocumentsReturnsFalseWhenOnlyForwardStackChanged() {
-        var tab = BrowserTab(page: .document("笔记/别的.md"), display: .preview)
-        tab.pathForwardStack = ["笔记/旧/丙.md"]
-        let replaced = tab.removeDocuments { WorkspacePathMigration.matches($0, prefix: "笔记/旧") }
-
-        XCTAssertFalse(replaced, "返回的是前进后退记录里有没有换掉的")
-        XCTAssertEqual(tab.pathForwardStack, [])
-        XCTAssertEqual(tab.currentEntry, entry(.document("笔记/别的.md"), .preview))
     }
 
     // MARK: 存取

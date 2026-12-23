@@ -26,7 +26,7 @@ final class InlineParserTests: XCTestCase {
 
         var mismatches: [String] = []
         for c in cases {
-            let parsed = InlineParser.parse(c.input, rule: .spec031)
+            let parsed = InlineParser.parse(c.input)
             let actualStrong = parsed.spans.contains { $0.kind == .strong || $0.kind == .htmlStrong }
             let actualEmphasis = parsed.spans.contains { $0.kind == .emphasis || $0.kind == .htmlEmphasis }
             let actualStrike = parsed.spans.contains { $0.kind == .strikethrough || $0.kind == .htmlStrikethrough }

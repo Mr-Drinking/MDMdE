@@ -399,7 +399,6 @@ private struct DocumentSessionContentView: View {
     private func previewSurface(leading: CGFloat, trailing: CGFloat) -> some View {
         let windowID = model.windowID
         var preview = GFMPreviewWebView(
-            documentPath: path,
             documentIdentity: ObjectIdentifier(session),
             markdown: session.currentText,
             revision: session.textRevision,

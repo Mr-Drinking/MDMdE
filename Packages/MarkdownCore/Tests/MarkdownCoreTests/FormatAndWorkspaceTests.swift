@@ -51,6 +51,16 @@ final class FormatToggleTests: XCTestCase {
         XCTAssertEqual(afterRemove, original)
     }
 
+    func testToggleCancelsAnEmptyHTMLPair() {
+        for (marker, tag) in [(InlineMarker.strong, "strong"), (.emphasis, "em"), (.strikethrough, "del")] {
+            let text = "前<\(tag)></\(tag)>后"
+            let caret = NSRange(location: 1 + tag.count + 2, length: 0)
+            let edit = FormatToggle.toggleInline(marker, in: text, selection: caret)
+            XCTAssertEqual(apply(edit, to: text), "前后", tag)
+            XCTAssertEqual(edit.newSelection, NSRange(location: 1, length: 0), tag)
+        }
+    }
+
     func testToggleEmptyCaretInsertsAndCancelsPair() {
         let original = "前缀 后缀"
         let caret = NSRange(location: 3, length: 0)

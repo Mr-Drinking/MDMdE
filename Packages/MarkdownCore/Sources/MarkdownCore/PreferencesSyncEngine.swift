@@ -84,8 +84,6 @@ public final class PreferencesSyncEngine {
     public static let favoriteLimitNoticedDefaultsKey = "mdmde_favoriteSyncLimitNoticed_v1"
     /// 云端标记（决定第六节第 12 条）：值是随机编号。对不上说明云端被清空、被另一台设备重新设置，或换了账号。
     public static let cloudMarkerKey = "mdmde_sync_marker_v1"
-    /// R1 的基线（不记账号和标记），不再读，启动时删掉。
-    static let retiredDefaultsKeys = ["mdmde_syncBaselinePreferences_v2", "mdmde_syncBaselineFavorites_v2"]
 
     /// 同步的生命周期。往 KVS 写东西只发生在 `.active`（以及进入 `.active` 的那一步）。
     public enum Phase: Equatable, Sendable {
@@ -219,7 +217,6 @@ public final class PreferencesSyncEngine {
         self.accountIdentity = accountIdentity
         self.limits = limits
         self.makeMarker = makeMarker
-        for key in Self.retiredDefaultsKeys { defaults.removeObject(forKey: key) }
 
         guard defaults.object(forKey: Self.syncEnabledDefaultsKey) as? Bool == true else { return }
         let identity = currentAccountIdentity()

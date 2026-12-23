@@ -92,8 +92,6 @@ public struct ScrollChromeModel: Sendable {
     public var contentHeight: Double = 0
     /// 滚动视图可见高度（Chromium 的 scroll_view_height_）。
     public var scrollViewHeight: Double = 0
-    /// 关掉时滚动只更新基准位移、不改进度（Chromium 的 enabled()，如编辑地址栏、弹出键盘时）。
-    public var isEnabled = true
 
     public private(set) var lastScrollDirection: ScrollDirection = .none
     public private(set) var isScrolling = false
@@ -130,7 +128,7 @@ public struct ScrollChromeModel: Sendable {
             isScrolling = false
             if let presentedProgress { progress = min(1, max(0, presentedProgress)) }
             setYContentOffset(sample.offsetY)
-            let opensAtBottom = isEnabled && progress == 0 && canCollapseToolbar && isScrolledToBottom
+            let opensAtBottom = progress == 0 && canCollapseToolbar && isScrolledToBottom
             if opensAtBottom { progress = 1 }
             setDragging(true)
             setScrolling(true)
@@ -161,7 +159,7 @@ public struct ScrollChromeModel: Sendable {
 
     /// 可滚的距离足以跨过起始死区并收起顶栏。内容总高含底部留白，顶部留白另算。
     public var canCollapseToolbar: Bool {
-        contentHeight + topInset - scrollViewHeight > toolbarHeightDelta + effectiveCollapseThreshold
+        contentHeight + topInset - scrollViewHeight > toolbarHeightDelta + collapseThreshold
     }
 
     /// 是否滚到了底（Chromium 平滑滚动分支的 is_scrolled_to_bottom，容差 1pt）。
@@ -177,7 +175,7 @@ public struct ScrollChromeModel: Sendable {
         yContentOffset = offset
         if yContentOffset == fromOffset {
             // 同一轮滚动的重复回调保留方向和基准位移，反向时才会正确重算起始死区。
-            if isEnabled && isScrolling && toolbarHeightDelta > 0 && canCollapseToolbar && !baseOffset.isNaN {
+            if isScrolling && toolbarHeightDelta > 0 && canCollapseToolbar && !baseOffset.isNaN {
                 return
             }
             lastScrollDirection = .none
@@ -255,8 +253,8 @@ public struct ScrollChromeModel: Sendable {
 
     /// FullscreenModel::ActionForScrollFromOffset（平滑滚动分支）。
     private func actionForScroll(from fromOffset: Double) -> ScrollAction {
-        // 只更新基准位移、不算进度：关着、不是用户滚动、没有可收的顶栏、偏移没变
-        if !isEnabled || !isScrolling || toolbarHeightDelta == 0 || yContentOffset == fromOffset {
+        // 只更新基准位移、不算进度：不是用户滚动、没有可收的顶栏、偏移没变
+        if !isScrolling || toolbarHeightDelta == 0 || yContentOffset == fromOffset {
             return .updateBaseOffset
         }
         // 忽略：顶上回弹、短内容继续往下滚、到底以后的回弹
@@ -273,14 +271,10 @@ public struct ScrollChromeModel: Sendable {
         return baseOffset.isNaN ? .updateBaseOffsetAndProgress : .updateProgress
     }
 
-    private var effectiveCollapseThreshold: Double {
-        max(0, collapseThreshold)
-    }
-
     /// 手指仍在屏幕上时，若追赶动画与当前滚动方向相反，从屏幕上的实际进度接手，避免顶栏逆着手指走。
     /// 惯性阶段（!isDragging）、顶底回弹区间与短页不接手，防止回弹打断收起或展开过渡。
     private func shouldAdoptPresentedProgress(_ presented: Double, movingTo offset: Double) -> Bool {
-        guard isEnabled, isScrolling, isDragging, toolbarHeightDelta > 0 else { return false }
+        guard isScrolling, isDragging, toolbarHeightDelta > 0 else { return false }
         guard offset != yContentOffset else { return false }
         let clamped = min(1, max(0, presented))
         let scrollingDown = offset > yContentOffset
@@ -306,7 +300,7 @@ public struct ScrollChromeModel: Sendable {
     /// FullscreenModel::UpdateBaseOffset（变速取 1；展开态往下滚前加上起始死区）。
     private mutating func updateBaseOffset() {
         if progress >= 1 && lastScrollDirection != .up {
-            baseOffset = yContentOffset + effectiveCollapseThreshold
+            baseOffset = yContentOffset + collapseThreshold
         } else {
             baseOffset = yContentOffset - (1 - progress) * toolbarHeightDelta
         }

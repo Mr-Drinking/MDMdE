@@ -276,7 +276,7 @@ extension WorkspaceStore {
         }
     }
 
-    /// 协调父目录而非目标自身：跨进程同时创建只差大小写的条目也能严格互斥，拿到访问以后再查一次重名。
+    /// 协调父目录而非目标自身：跨进程同时创建只差大小写的条目也能严格互斥，拿到访问以后查重名。
     @concurrent
     private static func coordinatedCreateEntry(
         at url: URL, isCurrent: @escaping @Sendable () -> Bool, create: @escaping @Sendable (URL) throws -> Void
@@ -284,10 +284,6 @@ extension WorkspaceStore {
         guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
         let parentURL = url.deletingLastPathComponent()
         let name = url.lastPathComponent
-        let isTaken = await FileCoordination.offPool {
-            conflictingEntryName(in: parentURL, matching: name) != nil || FileManager.default.fileExists(atPath: url.path)
-        }
-        guard !isTaken else { throw CocoaError(.fileWriteFileExists) }
         try await FileCoordination.coordinate([.writing(parentURL, .forMerging)]) { grant in
             let parent = grant.urls[0]
             guard uncoordinatedConflictingEntryName(in: parent, matching: name) == nil else {

@@ -23,7 +23,6 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
     static let origin = "mdmde-preview://app/"
     static let remoteMediaQueryName = "remote"
 
-    let distRoot: URL?
     private let resolvedDistRoot: URL?
     var remoteMedia = RemoteMediaPolicy.blocked
     private var active: [ObjectIdentifier: PreviewCancelFlag] = [:]
@@ -31,7 +30,6 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
 
     override init() {
         let dist = Bundle.main.url(forResource: "dist", withExtension: nil)
-        self.distRoot = dist
         self.resolvedDistRoot = dist?.resolvingSymlinksInPath().standardizedFileURL
         super.init()
     }
@@ -285,14 +283,11 @@ private enum PreviewSchemeSupport {
         status: Int,
         url: URL?,
         fallbackOrigin: String,
-        headers: [String: String] = [:],
         active: inout [ObjectIdentifier: PreviewCancelFlag]
     ) {
         guard active.removeValue(forKey: id) != nil else { return }
         let target = url ?? URL(string: fallbackOrigin)!
-        var fields = headers
-        fields["Content-Length"] = "0"
-        task.didReceive(HTTPURLResponse(url: target, statusCode: status, httpVersion: "HTTP/1.1", headerFields: fields)!)
+        task.didReceive(HTTPURLResponse(url: target, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "0"])!)
         task.didFinish()
     }
 
@@ -730,7 +725,6 @@ private nonisolated enum PreviewByteRange: Sendable {
 // MARK: - SwiftUI 预览视图（隔离世界桥接、导航安全拦截、直接行号同步与崩溃熔断）
 
 struct GFMPreviewWebView: UIViewRepresentable {
-    let documentPath: String
     /// 这篇文稿的会话（`ObjectIdentifier(session)`）。换没换文稿看它，不看路径：仅路径写法改变时，
     /// 会话还是同一个，阅读位置、崩溃状态都不能重置（修复重构计划 2B）。
     let documentIdentity: ObjectIdentifier
@@ -840,15 +834,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
         coord.webView = webView
         // 网页视图的滚动视图允许另设代理（WebKit 自己的代理另存一份），顶栏收起要知道按下、松手、停稳
         webView.scrollView.delegate = coord
-        let registeredIdentity = documentIdentity
-        onRegisterView? { [weak coord] in
-            guard let coord, coord.activeDocumentIdentity == registeredIdentity else { return nil }
-            return coord.webView
-        }
-        onRegisterScrollToLineHandler? { [weak coord] line in
-            guard let coord, coord.activeDocumentIdentity == registeredIdentity else { return }
-            coord.scrollToLine(line)
-        }
+        // 截图和滚动的入口在 `updateUIView` 里登记：建好视图紧接着就会调一次
         onRegisterReloadHandler? { [weak coord] in
             coord?.manualReloadAfterCrash()
         }
@@ -886,7 +872,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
             webView.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: indTop, left: 0, bottom: indBottom, right: 0)
         }
 
-        let switchedDocument = coord.handleDocumentSwitchIfNeeded(to: documentIdentity, path: documentPath)
+        let switchedDocument = coord.handleDocumentSwitchIfNeeded(to: documentIdentity)
         if coord.loadedRemoteMedia != remoteMedia {
             if !switchedDocument {
                 coord.preserveScrollLineForShellReload()
@@ -978,7 +964,6 @@ struct GFMPreviewWebView: UIViewRepresentable {
       });
 
       let scrollRaf = 0;
-      let lastY = 0;
       // 手指按上预览（或用触控板滚）时，程序滚动留下的「不回报」窗口作废：接下来是人在滚，要马上报，
       // 编辑区才能立刻跟上（编辑区那一头的程序滚动标记是同步清掉的，两边一样快）
       const userTouched = () => { document.documentElement.dataset.ignoreScrollUntil = '0'; };
@@ -986,14 +971,11 @@ struct GFMPreviewWebView: UIViewRepresentable {
       window.addEventListener('wheel', userTouched, { passive: true, capture: true });
       window.addEventListener('scroll', () => {
         const until = Number(document.documentElement.dataset.ignoreScrollUntil || 0) || 0;
-        if (Date.now() < until) { lastY = window.scrollY; return; }
+        if (Date.now() < until) return;
         if (scrollRaf) return;
         scrollRaf = requestAnimationFrame(() => {
           scrollRaf = 0;
-          const y = window.scrollY;
-          const deltaY = y - lastY;
-          lastY = y;
-          post({ type: 'scroll', ...topLines(), y, deltaY, isAtTop: y <= 4 });
+          post({ type: 'scroll', ...topLines() });
         });
       }, { passive: true });
 
@@ -1022,7 +1004,6 @@ struct GFMPreviewWebView: UIViewRepresentable {
 
         private var isPageReady = false
         private(set) var loadedRemoteMedia = RemoteMediaPolicy.blocked
-        private(set) var activeDocumentPath: String
         private(set) var activeDocumentIdentity: ObjectIdentifier
         private var lastBaseURL: String = ""
         private var lastRenderedDocumentIdentity: ObjectIdentifier?
@@ -1053,16 +1034,14 @@ struct GFMPreviewWebView: UIViewRepresentable {
 
         init(_ parent: GFMPreviewWebView) {
             self.parent = parent
-            self.activeDocumentPath = parent.documentPath
             self.activeDocumentIdentity = parent.documentIdentity
             self.lastReportedTopLine = parent.initialLine()
             self.loadedRemoteMedia = parent.remoteMedia
         }
 
         /// 换了文稿（会话不同）时复位上一篇留下的崩溃计数、目标同步行与滚动基线，避免串稿或熔断横幅卡死在新文稿上。
-        /// 同一篇文稿只更改大小写或Unicode规范化形式时只更新路径，阅读位置和崩溃状态都不动（修复重构计划 2B）。
-        func handleDocumentSwitchIfNeeded(to identity: ObjectIdentifier, path nextPath: String) -> Bool {
-            activeDocumentPath = nextPath
+        /// 同一篇文稿只更改大小写或Unicode规范化形式时，阅读位置和崩溃状态都不动（修复重构计划 2B）。
+        func handleDocumentSwitchIfNeeded(to identity: ObjectIdentifier) -> Bool {
             guard activeDocumentIdentity != identity else { return false }
             activeDocumentIdentity = identity
             lastSyncedLine = nil

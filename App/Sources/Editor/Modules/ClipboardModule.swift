@@ -30,8 +30,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
     private let onSaveAttachment: (URL, String?, AttachmentMarkup.Kind) async -> SavedAttachment?
     /// 粘贴或拖入图片的保存格式（全局设置）。
     private let imagePasteFormat: () -> ImagePasteFormat
-    /// 仅在 UITextPasteDelegate 内部流转的标记，挂在第一张图片 `![](…)` 的 `]` 字符（单字符范围，不在首尾）上。
-    /// 不挂在首字符可避免系统智能插空格时把标记复制到前置空格上；绝不写入文本存储。
+    /// 仅在 UITextPasteDelegate 内部流转的标记，挂在第一张图片 `![](…)` 的 `]` 字符（单字符范围，不在首尾）上；绝不写入文本存储。
     private static let imageAltCaretMarkerKey = NSAttributedString.Key("mdmde.imageAltCaretMarker")
     /// 同样只在内部流转：这段链接是哪一次粘贴里的哪一个附件（`PendingAttachment`）。
     private static let pendingAttachmentKey = NSAttributedString.Key("mdmde.pendingAttachment")
@@ -275,18 +274,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         let pastedEndOffset = min(clampedStart + actualInsertedLength, textLength)
 
         if let localCaret = Self.firstImageAltCaretOffset(in: attributedString) {
-            // 系统智能插删空格（smartInsertDeleteType）可能在英文单词后自动在 plainText 前补一个空格；
-            // 在实际插入的片段内定位 plainText，保证光标始终精准落进 `[]` 内部。
-            let nsText = textView.textStorage.string as NSString
-            let exactRange = NSRange(location: clampedStart, length: min(actualInsertedLength, textLength - clampedStart))
-            var matched = nsText.range(of: plainText, options: [], range: exactRange)
-            if matched.location == NSNotFound, clampedStart > 0 {
-                let widenedStart = clampedStart - 1
-                let widenedLength = min(max(actualInsertedLength, (plainText as NSString).length) + 2, textLength - widenedStart)
-                matched = nsText.range(of: plainText, options: [], range: NSRange(location: widenedStart, length: widenedLength))
-            }
-            let insertionStart = matched.location != NSNotFound ? matched.location : clampedStart
-            let caretOffset = min(insertionStart + localCaret, textLength)
+            let caretOffset = min(clampedStart + localCaret, textLength)
             textView.primarySelectedRange = NSRange(location: caretOffset, length: 0)
             if let pos = textView.position(from: textView.beginningOfDocument, offset: caretOffset),
                let caretRange = textView.textRange(from: pos, to: pos)

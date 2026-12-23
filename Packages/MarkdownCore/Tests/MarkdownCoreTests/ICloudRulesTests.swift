@@ -168,13 +168,11 @@ final class ICloudRulesTests: XCTestCase {
         let deviceARoots = [
             ICloudRootMapping(workspaceName: "日记 2", relativeRoot: "日记"),
             ICloudRootMapping(workspaceName: "项目", relativeRoot: "项目"),
-            ICloudRootMapping(workspaceName: "斟酌（iCloud根目录）", relativeRoot: nil),
         ]
         // 设备 B 上，本机没有「日记」，所以容器里的「日记」直接展示为「日记」
         let deviceBRoots = [
             ICloudRootMapping(workspaceName: "日记", relativeRoot: "日记"),
             ICloudRootMapping(workspaceName: "项目", relativeRoot: "项目"),
-            ICloudRootMapping(workspaceName: "斟酌（iCloud根目录）", relativeRoot: nil),
         ]
 
         XCTAssertEqual(
@@ -186,15 +184,14 @@ final class ICloudRulesTests: XCTestCase {
             "日记"
         )
         XCTAssertEqual(
-            ICloudFavoriteCodec.canonicalPath(forLogicalPath: "斟酌（iCloud根目录）/草稿.md", roots: deviceARoots),
+            ICloudFavoriteCodec.canonicalPath(forLogicalPath: "iCloud:草稿.md", roots: deviceARoots),
             "草稿.md"
         )
-        XCTAssertNil(ICloudFavoriteCodec.canonicalPath(forLogicalPath: "斟酌（iCloud根目录）", roots: deviceARoots))
         XCTAssertNil(ICloudFavoriteCodec.canonicalPath(forLogicalPath: "斟酌笔记/本地.md", roots: deviceARoots))
 
         // 从设备 A 同步到设备 B：A 上的逻辑路径换成规范路径存成条目（本机工作区的不进同步记录，重复的只留一条）
         let entriesOnA = FavoriteEntries.convertingLegacy(
-            paths: ["斟酌笔记/本地.md", "日记 2/2026/今天.md", "斟酌（iCloud根目录）/草稿.md", "日记 2/2026/今天.md"],
+            paths: ["斟酌笔记/本地.md", "日记 2/2026/今天.md", "iCloud:草稿.md", "日记 2/2026/今天.md"],
             folders: [], roots: deviceARoots, now: 100, indexedIsFolder: { _ in false }
         )
         let records = FavoriteEntries.syncRecords(entriesOnA)
@@ -210,7 +207,7 @@ final class ICloudRulesTests: XCTestCase {
         let mergedOnB = FavoriteEntries.applying(result.local, to: entriesOnB)
         XCTAssertEqual(
             FavoriteEntries.displayList(mergedOnB, roots: deviceBRoots, showsICloud: true).map(\.path),
-            ["日记/2026/今天.md", "斟酌（iCloud根目录）/草稿.md", "本机文件夹/旧藏.md"]
+            ["日记/2026/今天.md", "iCloud:草稿.md", "本机文件夹/旧藏.md"]
         )
     }
 

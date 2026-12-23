@@ -153,27 +153,21 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
         pathForwardStack = pathForwardStack.map { transform($0) ?? $0 }
     }
 
-    /// 把前进后退记录里符合条件的文稿换成起始页（显示方式回到编辑），当前位置不动；返回有没有换掉的。
-    /// 路径「前进」栈不动。`isGone` 按记录的先后对每个文稿问一次。
-    @discardableResult
+    /// 把前进后退记录里符合条件的文稿换成起始页（显示方式回到编辑），当前位置不动。
+    /// 路径「前进」栈不动。
     public mutating func replaceDocumentsWithStartPage(
         preservingCurrentPage: Bool = false, where isGone: (String) -> Bool
-    ) -> Bool {
-        var replaced = false
+    ) {
         for index in historyEntries.indices where !preservingCurrentPage || index != historyIndex {
             if case .document(let path) = historyEntries[index].page, isGone(path) {
                 historyEntries[index] = .startPage
-                replaced = true
             }
         }
-        return replaced
     }
 
     /// 这些文稿、文件夹不在了（被删，或者所在的位置用不了了）：前进后退记录里的换成起始页，路径「前进」栈里的去掉。
-    /// 返回前进后退记录里有没有换掉的。
-    @discardableResult
-    public mutating func removeDocuments(preservingCurrentPage: Bool = false, where isGone: (String) -> Bool) -> Bool {
+    public mutating func removeDocuments(preservingCurrentPage: Bool = false, where isGone: (String) -> Bool) {
         pathForwardStack.removeAll(where: isGone)
-        return replaceDocumentsWithStartPage(preservingCurrentPage: preservingCurrentPage, where: isGone)
+        replaceDocumentsWithStartPage(preservingCurrentPage: preservingCurrentPage, where: isGone)
     }
 }

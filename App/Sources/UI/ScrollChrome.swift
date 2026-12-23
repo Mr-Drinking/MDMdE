@@ -104,13 +104,8 @@ final class ScrollChromeState {
         let endTime = damper.estimatedEndTime
         if settleTask != nil, scheduledEndTime == endTime { return }
         cancelSettle()
-        let remaining = damper.remainingDuration(at: now)
-        guard remaining > 0 else {
-            if isAnimating { isAnimating = false }
-            return
-        }
         scheduledEndTime = endTime
-        let delay = remaining + 0.02
+        let delay = damper.remainingDuration(at: now) + 0.02
         settleTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }

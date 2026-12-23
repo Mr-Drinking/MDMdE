@@ -70,7 +70,6 @@ public struct CodeBlockMap: Equatable, Sendable {
         guard totalLength > 0 else { return }
 
         var location = 0
-        var lineNumber = 0
 
         // 1. 仅识别已闭合的文首 YAML Frontmatter（第 0 行无缩进的 `---`，且后续存在无缩进的 `---` 或 `...`）
         let firstLineRange = content.lineRange(for: NSRange(location: 0, length: 0))
@@ -90,7 +89,6 @@ public struct CodeBlockMap: Equatable, Sendable {
             if let closeEnd = foundCloseEnd {
                 entries.append(Entry(range: NSRange(location: 0, length: closeEnd), kind: .frontmatter))
                 location = closeEnd
-                lineNumber = 1 // 已离开第 0 行
             }
         }
 
@@ -129,7 +127,7 @@ public struct CodeBlockMap: Equatable, Sendable {
                         canInterruptWithIndented = true
                         inListContext = false
                     }
-                } else if indentCols.columns <= 3,
+                } else if indentCols <= 3,
                           let ch = fenceMarker.first,
                           trimmedLeft.hasPrefix(fenceMarker)
                 {
@@ -143,29 +141,21 @@ public struct CodeBlockMap: Equatable, Sendable {
                     }
                 }
                 location = NSMaxRange(lineRange)
-                lineNumber += 1
                 continue
             }
 
             if isBlank {
-                if indentedStart != nil {
-                    // 缩进代码块内部允许夹空行，等待后续缩进行决定是否把末尾空行裁剪
-                    location = NSMaxRange(lineRange)
-                    lineNumber += 1
-                    continue
-                }
+                // 缩进代码块内部允许夹空行，等待后续缩进行决定是否把末尾空行裁剪
                 canInterruptWithIndented = true
                 location = NSMaxRange(lineRange)
-                lineNumber += 1
                 continue
             }
 
             // 如果正在收集缩进代码块，遇到 >= 4 列的行继续延伸；否则先结算缩进代码块
             if indentedStart != nil {
-                if indentCols.columns >= 4 {
+                if indentCols >= 4 {
                     indentedLastNonBlankEnd = NSMaxRange(lineRange)
                     location = NSMaxRange(lineRange)
-                    lineNumber += 1
                     continue
                 } else {
                     flushIndentedIfNeeded()
@@ -173,7 +163,7 @@ public struct CodeBlockMap: Equatable, Sendable {
             }
 
             // 围栏代码块（0–3 空格缩进；反引号围栏的 info string 不能包含反引号）
-            if indentCols.columns <= 3, (trimmedLeft.hasPrefix("```") || trimmedLeft.hasPrefix("~~~")) {
+            if indentCols <= 3, (trimmedLeft.hasPrefix("```") || trimmedLeft.hasPrefix("~~~")) {
                 let marker = trimmedLeft.first!
                 let run = trimmedLeft.prefix(while: { $0 == marker }).count
                 let info = trimmedLeft.dropFirst(run)
@@ -184,13 +174,12 @@ public struct CodeBlockMap: Equatable, Sendable {
                     canInterruptWithIndented = false
                     inListContext = false
                     location = NSMaxRange(lineRange)
-                    lineNumber += 1
                     continue
                 }
             }
 
             // 块级公式（0–3 空格缩进，`$$` 开头）
-            if indentCols.columns <= 3, trimmedLeft.hasPrefix("$$") {
+            if indentCols <= 3, trimmedLeft.hasPrefix("$$") {
                 let trimmed = trimmedLeft.trimmingCharacters(in: .whitespaces)
                 if Self.isSingleLineDollarBlock(trimmed) {
                     entries.append(Entry(range: lineRange, kind: .mathBlock))
@@ -204,37 +193,34 @@ public struct CodeBlockMap: Equatable, Sendable {
                     inListContext = false
                 }
                 location = NSMaxRange(lineRange)
-                lineNumber += 1
                 continue
             }
 
             // 缩进代码块（>= 4 列缩进，且不能打断普通段落，也不能误把嵌套列表项当成缩进代码块）
-            if indentCols.columns >= 4, canInterruptWithIndented {
+            if indentCols >= 4, canInterruptWithIndented {
                 if !(inListContext && Self.looksLikeListMarker(trimmedLeft)) {
                     indentedStart = lineRange.location
                     indentedLastNonBlankEnd = NSMaxRange(lineRange)
                     inListContext = false
                     location = NSMaxRange(lineRange)
-                    lineNumber += 1
                     continue
                 }
             }
 
             // 更新段落 / 列表状态，决定下一行若出现 4 空格能否开缩进代码块
-            if indentCols.columns <= 3 && Self.isBlockBoundaryLine(trimmedLeft) {
+            if indentCols <= 3 && Self.isBlockBoundaryLine(trimmedLeft) {
                 canInterruptWithIndented = true
                 inListContext = Self.looksLikeListMarker(trimmedLeft)
             } else if inListContext && Self.looksLikeListMarker(trimmedLeft) {
                 canInterruptWithIndented = true
             } else {
                 canInterruptWithIndented = false
-                if indentCols.columns == 0 {
+                if indentCols == 0 {
                     inListContext = false
                 }
             }
 
             location = NSMaxRange(lineRange)
-            lineNumber += 1
         }
 
         flushIndentedIfNeeded()
@@ -265,21 +251,15 @@ public struct CodeBlockMap: Equatable, Sendable {
         rawWithoutNewline.unicodeScalars.allSatisfy { $0 == " " || $0 == "\t" }
     }
 
-    private static func leadingIndentColumns(_ rawWithoutNewline: String) -> (columns: Int, scalarCount: Int) {
+    /// 行首缩进占几列：空格算 1 列，Tab 补到 4 的倍数。
+    static func leadingIndentColumns(_ line: String) -> Int {
         var cols = 0
-        var count = 0
-        for s in rawWithoutNewline.unicodeScalars {
-            if s == " " {
-                cols += 1
-                count += 1
-            } else if s == "\t" {
-                cols += 4 - (cols % 4)
-                count += 1
-            } else {
-                break
-            }
+        for s in line.unicodeScalars {
+            if s == " " { cols += 1 }
+            else if s == "\t" { cols += 4 - (cols % 4) }
+            else { break }
         }
-        return (cols, count)
+        return cols
     }
 
     private static func dropLeadingSpacesAndTabs(_ rawWithoutNewline: String) -> Substring {
@@ -310,12 +290,7 @@ public struct CodeBlockMap: Equatable, Sendable {
             if level <= 6 && (after.isEmpty || after.first == " " || after.first == "\t") { return true }
         }
         if trimmedLeft.hasPrefix(">") { return true }
-        // 分隔线
-        if let f = trimmedLeft.first, f == "*" || f == "-" || f == "_" {
-            let count = trimmedLeft.filter { $0 == f }.count
-            if count >= 3 && trimmedLeft.allSatisfy({ $0 == f || $0 == " " || $0 == "\t" }) { return true }
-        }
-        return false
+        return InlineParser.isThematicBreak(trimmedLeft.unicodeScalars)
     }
 
     /// 独立一行的 `$$ ... $$` 公式块（不含 `$$$$` 空块或被反斜杠转义的 `\$$`）。

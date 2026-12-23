@@ -10,6 +10,11 @@
   遮挡高度直接取 `view.keyboardLayoutGuide.layoutFrame` 与 `view.bounds` 的交集；只读这个值的话，格式条单独变高时没有布局回调，
   要放一块钉在键盘布局指南上沿的隐藏零尺寸视图，让它触发 `viewDidLayoutSubviews`（`EditorViewController.keyboardGuideTracker`）。
 - 界面测试里，iPad 软键盘弹起后系统提示框上移，无障碍信息里提示框内的按钮、输入框位置却还是旧的。此后点提示框里的按钮，或再往输入框里输入，XCTest 可能按旧位置点到提示框本体，判成「被提示框挡住」，由默认的打断处理点「取消」（iOS 27.3 模拟器，点按钮连续复现）。等位置稳定没用，读到的位置本身就是旧的。名字和回车用一次 `typeText` 输完，在键盘弹起前提交（`MDMdERegressionTests.testRenameRightAfterCreateKeepsLatestText`）。
+- 界面测试里，iPad键盘快捷栏的「撤销」不总在：选中文字时换成剪切、拷贝、粘贴，接着实体键盘时整条缩小、没有撤销。
+  一台设备第一次点它，系统还会在键盘上盖一张三指撤销的教学卡片，点完几页「继续」才收起，这期间键盘上的按钮都点不到（iOS 27.3模拟器）。
+  看过没有记在`com.apple.keyboard.preferences`的`KeyboardDidShowProductivityTutorial`，删掉就会再弹一次。
+- 格式条在iPad上用`isHidden`藏起来的「撤销」「重做」「隐藏键盘」，XCTest的界面树里仍然查得到。按名字找会找到两个，
+  取第一个正好是藏起来的那个。用`MDMdEUITestSupport.hittableButton`取点得到的。
 - 系统查找框的输入框在系统自己的 `UITextEffectsWindow` 里，它也在 `windowScene.windows` 里，排在最后。只对主窗口 `endEditing(true)` 收不掉它；
   按 `windows` 的次序先收主窗口、再收它，焦点又落回正文，键盘还在。倒过来收，效果和 `sendAction(resignFirstResponder, to: nil)` 一样（iOS 27.3 模拟器）。
   `sendAction` 的 `to: nil` 不分窗口，慢的操作做完再收键盘，会收到用户正在打字的弹窗、另一个窗口上，所以用倒过来收的写法（`WindowModel.dismissKeyboard`；两个窗口并排没有量过）。

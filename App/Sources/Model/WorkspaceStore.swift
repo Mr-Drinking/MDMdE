@@ -301,6 +301,7 @@ final class WorkspaceStore {
                     ("gfm-kitchen-sink.md", "全特性样例.md"),
                     ("cjk-emphasis-cases.md", "CJK强调测试.md"),
                     ("long-100k.md", "10万字长文.md"),
+                    ("math-and-diagrams.md", "复杂公式与图表.md"),
                 ]
                 for (srcName, dstName) in copyPairs {
                     let src = samplesDir.appending(path: srcName)

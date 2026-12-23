@@ -26,41 +26,64 @@ enum MDMdEUITestSupport {
         if app.buttons["隐藏边栏"].exists {
             return
         }
-        // 从常驻文件面板的拖动条往上拖
+        // 从常驻文件面板的拖动条往上拖。刚装好第一次启动时，拖一下可能没反应，按「＋」点不点得到判断拉起来没有
         let grabber = app.buttons["表单控制柄"].firstMatch
-        let startY: CGFloat
-        if grabber.waitForExistence(timeout: 2) {
-            startY = grabber.frame.midY
-        } else {
-            startY = app.frame.height - 60
+        let add = app.buttons["添加"].firstMatch
+        for _ in 0..<3 {
+            let startY = grabber.waitForExistence(timeout: 2) ? grabber.frame.midY : app.frame.height - 60
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: startY))
+            // 拉到全高：中等高度时列表下半截在屏幕外，靠下的文稿滑不到
+            let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: app.frame.height * 0.08))
+            start.press(forDuration: 0.1, thenDragTo: end)
+            sleep(1)
+            if add.exists && add.isHittable { return }
         }
-        let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: startY))
-        // 拉到全高：中等高度时列表下半截在屏幕外，靠下的文稿滑不到
-        let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: app.frame.height * 0.08))
-        start.press(forDuration: 0.1, thenDragTo: end)
-        sleep(1)
+        XCTFail("文件面板没有拉起来")
     }
 
     /// 回到只有一个起始页标签的状态。
+    /// 按结果判断清没清成：模拟器忙的时候，长按偶尔被当成轻点，菜单没弹，直接进了总览。没清成就收起总览再来，
+    /// 几次都不成当场报错，不带着上一条用例的标签页往下跑。
     @MainActor
     static func resetToStartPage(_ app: XCUIApplication) {
         let tabs = app.buttons["标签页"].firstMatch
-        guard tabs.waitForExistence(timeout: 3) else { return }
-        tabs.press(forDuration: 1.0)
-        let closeAll = app.buttons["关闭所有标签页"]
-        if closeAll.waitForExistence(timeout: 2) {
-            closeAll.tap()
-            sleep(1)
-        } else {
-            let closeOne = app.buttons["关闭标签页"]
-            if closeOne.waitForExistence(timeout: 1) {
-                closeOne.tap()
+        guard tabs.waitForExistence(timeout: 3) else {
+            XCTFail("找不到「标签页」按钮，没法回到起始页")
+            return
+        }
+        // 刚启动时起始页可能还没画出来，先等一下；停在文稿上时白等 1 秒
+        let startPage = app.buttons["打开文件夹…"].firstMatch
+        func isReset() -> Bool { tabs.value as? String == "1个" && startPage.waitForExistence(timeout: 1) }
+        for _ in 0..<3 {
+            if isReset() { return }
+            tabs.press(forDuration: 1.0)
+            // 只有一个标签页时菜单里没有「关闭所有标签页」
+            let close = app.buttons.matching(NSPredicate(format: "label IN {'关闭所有标签页', '关闭标签页'}"))
+            if close.firstMatch.waitForExistence(timeout: 2) {
+                let closeAll = close.matching(NSPredicate(format: "label == '关闭所有标签页'")).firstMatch
+                (closeAll.exists ? closeAll : close.firstMatch).tap()
+                sleep(1)
+            } else if let done = hittableButton("完成", in: app, timeout: 1) {
+                done.tap()
                 sleep(1)
             } else {
-                // 菜单里没有可关闭的项：已经在起始页
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
             }
         }
+        XCTAssertTrue(isReset(), "没能回到只有一个起始页的状态，还有\(tabs.value as? String ?? "？")标签页")
+    }
+
+    /// 同名按钮里点得到的那一个。iPad 上格式条把和键盘快捷栏重复的「撤销」「隐藏键盘」藏了起来（`FormatAccessoryBar`），
+    /// 藏起来的仍在界面树里：按名字直接找会报「不止一个」，取第一个又正好是藏起来的那个。
+    @MainActor
+    static func hittableButton(_ labels: String..., in app: XCUIApplication, timeout: TimeInterval = 3) -> XCUIElement? {
+        let buttons = app.buttons.matching(NSPredicate(format: "label IN %@", labels))
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        repeat {
+            if let found = buttons.allElementsBoundByIndex.first(where: { $0.isHittable }) { return found }
+            Thread.sleep(forTimeInterval: 0.2)
+        } while Date() < deadline
+        return nil
     }
 
     /// 总览的「新建标签页」「完成」里在屏幕上的那一个。竖屏手机把横屏用的顶栏停在屏幕上沿外面（`TabOverviewView`），
@@ -154,10 +177,7 @@ final class MDMdERegressionTests: XCTestCase {
             find.tap()
             sleep(1)
         }
-        let hideKeyboard = app.buttons["隐藏键盘"]
-        if hideKeyboard.exists && hideKeyboard.isHittable {
-            hideKeyboard.tap()
-        }
+        MDMdEUITestSupport.hittableButton("隐藏键盘", in: app, timeout: 1)?.tap()
         textView.swipeUp()
         sleep(1)
 
@@ -505,15 +525,9 @@ final class MDMdERegressionTests: XCTestCase {
         textView.tap()
         sleep(1)
         textView.typeText("RENAME_OK")
-        // 格式条右端：屏幕键盘时是「隐藏键盘」，接着实体键盘（模拟器默认）时是「完成」
-        for label in ["隐藏键盘", "完成"] {
-            let endEditing = app.buttons[label]
-            if endEditing.exists && endEditing.isHittable {
-                endEditing.tap()
-                sleep(1)
-                break
-            }
-        }
+        // 格式条右端：屏幕键盘时是「隐藏键盘」，接着实体键盘（模拟器默认）时是「完成」。iPad 接着实体键盘时两个都没有
+        MDMdEUITestSupport.hittableButton("隐藏键盘", "完成", in: app)?.tap()
+        sleep(1)
 
         // 立刻在文件列表里改名（左滑「重新命名」）。找单元格一律按名字「等于」：用「包含」的话，
         // 改成「….mdmd」这样的错名字也对得上，用例自己发现不了

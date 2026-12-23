@@ -30,7 +30,6 @@
 
 ## 未定
 
-- `ICloudSyncService`里`onInitialGatheringFinished`、`hasFinishedInitialGathering`、`monitorsMetadataQuery`已经没人用，删不删（模型测试里元数据查询不启动，删了测不到）。
 - 地址栏只写「我的iPhone/a.md」时，「我的iPhone」被当成分区前缀，会落到分区里排在前面的同名文稿，不一定是叫「我的iPhone」的那个根文件夹（见[open-and-workspaces.md](open-and-workspaces.md)）。
 - 别的App的文件夹挂上后显示「Documents」、挂整个「我的iPhone」看不到各App的文件夹：系统限制，作者定照现状；以后要改先问作者（见[open-and-workspaces.md](open-and-workspaces.md)）。
 

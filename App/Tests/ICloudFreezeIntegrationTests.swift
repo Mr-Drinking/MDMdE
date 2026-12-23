@@ -1660,11 +1660,24 @@ extension ICloudFreezeIntegrationTests {
             realFileExists: true, placeholderExists: false, downloadStage: .current, isDownloading: false, hasDownloadingError: false,
             isUploading: true, hasUploadingError: false, hasUnresolvedConflicts: false)
         let key = ICloudSyncService.normalizedPathKey(for: d.env.docsA.appending(path: "甲.md"))
-        d.sync.scheduleMetadataDelivery([key: uploading], needsDiskRescan: true, marksInitialGatheringFinished: true)
-        try await waitUntil { d.sync.hasFinishedInitialGathering }
+        d.sync.scheduleMetadataDelivery([key: uploading], needsDiskRescan: true)
+        try await waitUntil { d.sync.metadataAvailabilityByPath[key] == uploading }
         XCTAssertTrue(d.shared.isICloudFrozen)
         await d.shared.reloadFrozenICloudSessions()
         XCTAssertEqual(d.store.syncStatus(for: "iCloud:甲.md"), uploading.syncStatus)
+    }
+
+    /// 退到后台以后才到的云端状态先留着，回到前台补上，徽标不停在旧的样子。
+    func testMetadataDeliveredWhilePausedAppliesAfterResume() async throws {
+        let d = try await auditDevice()
+        let uploading = ICloudItemAvailability(syncStatus: .uploading, isMissingLocalContent: false, canRequestDownload: false)
+        let key = ICloudSyncService.normalizedPathKey(for: d.env.docsA.appending(path: "甲.md"))
+        d.sync.pauseMonitoring()
+        d.sync.scheduleMetadataDelivery([key: uploading], needsDiskRescan: false)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(d.store.syncStatus(for: "iCloud:甲.md"), .current, "在后台时不动")
+        d.sync.resumeMonitoring()
+        try await waitUntil { d.store.syncStatus(for: "iCloud:甲.md") == .uploading }
     }
 
     /// 8：重新登录后云端文稿还没回来就点「重新载入」：有改动的页和最近项目都留着，回来以后再点一次就接上。

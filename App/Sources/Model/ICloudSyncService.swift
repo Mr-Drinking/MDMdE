@@ -103,10 +103,6 @@ final class ICloudSyncService {
     private(set) var isUserEnabled: Bool
     /// 是否已有明确的用户选择（开启或关闭）；为 false 时首次启动会只读探测已有容器目录，绝不主动建空目录。
     private(set) var hasExplicitUserPreference: Bool
-    /// 当前元数据查询是否已完成首次收集（用于区分「云端文件仍在同步中」与「外部已删除」）。
-    private(set) var hasFinishedInitialGathering = false
-    /// 是否启用了后台 `NSMetadataQuery`（单测里可关闭以同步驱动）。
-    var monitorsMetadataQuery: Bool { startsMetadataQuery }
     /// 按规范化逻辑文件路径索引的实时同步可用性（由 `NSMetadataQuery` 维护，含展示状态、本地缺失判定与下载进度）。
     private(set) var metadataAvailabilityByPath: [String: ICloudItemAvailability] = [:]
 
@@ -115,9 +111,6 @@ final class ICloudSyncService {
     var onIdentityDidChange: (() -> Void)?
     /// 冷启动时即发现与上次持久化的 Apple 账号不一致，用于清洗旧账号残留记录。
     var onColdStartAccountSwitch: ((_ previousAccount: Data, _ newAccount: Data) -> Void)?
-    /// `NSMetadataQuery` 首次收集完成后回调。修复重构计划 3E-6 第 5 件以后没有人接：原来用来等初扫完成再自动补建「斟酌笔记」，
-    /// 现在改成打开开关时问用户。
-    var onInitialGatheringFinished: (() -> Void)?
     /// 云端文件元数据变化时防抖触发；`needsDiskRescan` 为 false 时表示仅进度/上传态变化，无需重扫磁盘。
     var onMetadataDidUpdate: (([String: ICloudItemAvailability], _ needsDiskRescan: Bool) -> Void)?
 
@@ -133,8 +126,6 @@ final class ICloudSyncService {
     private var resolveTask: Task<Void, Never>?
     private var debounceTask: Task<Void, Never>?
     private var pendingNeedsDiskRescan = false
-    /// 锁存「首次元数据收集已完成」事件，避免 250ms 防抖被后续 DidUpdate 取消或后台暂停时吞掉 `onInitialGatheringFinished`。
-    private var pendingInitialGatheringFinished = false
     private var deferredMetadataSnapshot: [String: ICloudItemAvailability]?
     private var metadataQuery: UncheckedQueryBox?
     private var identityObserver: NSObjectProtocol?
@@ -483,18 +474,8 @@ final class ICloudSyncService {
                 deferredMetadataSnapshot = nil
                 let shouldRescan = pendingNeedsDiskRescan
                 pendingNeedsDiskRescan = false
-                let fireInitialGather = pendingInitialGatheringFinished
-                pendingInitialGatheringFinished = false
                 metadataAvailabilityByPath = deferred
-                if fireInitialGather {
-                    hasFinishedInitialGathering = true
-                    onInitialGatheringFinished?()
-                }
                 onMetadataDidUpdate?(deferred, shouldRescan)
-            } else if pendingInitialGatheringFinished {
-                pendingInitialGatheringFinished = false
-                hasFinishedInitialGathering = true
-                onInitialGatheringFinished?()
             }
         } else if !state.isLoading && (!state.isDisabledByUser || !hasExplicitUserPreference) {
             // 用户可能刚去系统设置里打开了 iCloud 开关，或在别的设备/「文件」App 新建了 iCloud 文件夹，回到前台再探一次
@@ -522,7 +503,6 @@ final class ICloudSyncService {
 
     private func startMetadataQueryIfNeeded() {
         guard metadataQuery == nil else { return }
-        hasFinishedInitialGathering = false
         let query = NSMetadataQuery()
         query.operationQueue = queryQueue
         // 仅监听专属容器 Documents 作用域（外部云盘已明确禁止直接接入）
@@ -540,7 +520,7 @@ final class ICloudSyncService {
             let computed = Self.snapshotAvailabilityOnQueryQueue(from: box.query)
             Task { @MainActor [weak self] in
                 guard let self, self.metadataQuery === box else { return }
-                self.scheduleMetadataDelivery(computed, needsDiskRescan: true, marksInitialGatheringFinished: true)
+                self.scheduleMetadataDelivery(computed, needsDiskRescan: true)
             }
         }
         let updateObs = nc.addObserver(
@@ -552,7 +532,7 @@ final class ICloudSyncService {
             let computed = Self.snapshotAvailabilityOnQueryQueue(from: box.query)
             Task { @MainActor [weak self] in
                 guard let self, self.metadataQuery === box else { return }
-                self.scheduleMetadataDelivery(computed, needsDiskRescan: needsRescan, marksInitialGatheringFinished: false)
+                self.scheduleMetadataDelivery(computed, needsDiskRescan: needsRescan)
             }
         }
         queryObservers = [finishObs, updateObs]
@@ -572,9 +552,7 @@ final class ICloudSyncService {
         debounceTask?.cancel()
         debounceTask = nil
         pendingNeedsDiskRescan = false
-        pendingInitialGatheringFinished = false
         deferredMetadataSnapshot = nil
-        hasFinishedInitialGathering = false
         for observer in queryObservers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -589,11 +567,7 @@ final class ICloudSyncService {
     }
 
     /// 也供测试直接交付（模拟器里没有真的元数据查询结果）。
-    func scheduleMetadataDelivery(
-        _ computed: [String: ICloudItemAvailability],
-        needsDiskRescan: Bool,
-        marksInitialGatheringFinished: Bool
-    ) {
+    func scheduleMetadataDelivery(_ computed: [String: ICloudItemAvailability], needsDiskRescan: Bool) {
         let structuralOrCompletionChanged: Bool = {
             if needsDiskRescan { return true }
             if computed.count != metadataAvailabilityByPath.count { return true }
@@ -614,9 +588,6 @@ final class ICloudSyncService {
         if structuralOrCompletionChanged {
             pendingNeedsDiskRescan = true
         }
-        if marksInitialGatheringFinished {
-            pendingInitialGatheringFinished = true
-        }
         debounceTask?.cancel()
         debounceTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
@@ -627,14 +598,8 @@ final class ICloudSyncService {
             }
             let shouldRescan = self.pendingNeedsDiskRescan
             self.pendingNeedsDiskRescan = false
-            let fireInitialGather = self.pendingInitialGatheringFinished
-            self.pendingInitialGatheringFinished = false
             self.deferredMetadataSnapshot = nil
             self.metadataAvailabilityByPath = computed
-            if fireInitialGather {
-                self.hasFinishedInitialGathering = true
-                self.onInitialGatheringFinished?()
-            }
             self.onMetadataDidUpdate?(computed, shouldRescan)
         }
     }

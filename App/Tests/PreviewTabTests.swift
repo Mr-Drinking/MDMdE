@@ -50,6 +50,125 @@ final class PreviewTabTests: XCTestCase {
         XCTAssertLessThan(startB, 100, "乙文在这个窗口没看过预览：从开头排，不能沿用甲文的第 120 行")
     }
 
+    /// 大纲的「当前位置」（只显示预览时）：从大纲跳到哪一节就是哪一节，文末滚不到顶的短章节也一样；
+    /// 人滚过、点过目录链接以后，按屏幕上最先看到的那一段；切回编辑区还是同一节。
+    func testReadingLineInPreviewFollowsJumpsAndScrolling() async throws {
+        let env = try await makeEnvironment()
+        let long = (1...4).map { mark in
+            "# 长\(mark)\n\n" + (1...30).map { "长\(mark)第\($0)段。" }.joined(separator: "\n\n") + "\n\n"
+        }
+        let text = "[去长3](#长3)\n\n" + long.joined() + "# 短1\n\n一段。\n\n# 短2\n\n一段。\n"
+        try Data(text.utf8).write(to: try XCTUnwrap(env.store.url(for: env.docA)))
+        let headings = OutlineScanner.headings(in: text), model = env.first
+        model.openFile(env.docA, display: .preview)
+        let session = try XCTUnwrap(model.documentSession(for: env.docA))
+        try await waitUntil { session.isLoaded }
+        let window = try host(model)
+        defer { window.isHidden = true }
+        var web = try await waitForPreview(in: window, containing: "短2")
+        _ = try await settledScrollY(web)
+
+        func current() -> String? {
+            model.readingLine(inDocument: env.docA)
+                .flatMap { OutlineScanner.headingIndex(atLine: $0, in: headings) }
+                .map { headings[$0].title }
+        }
+        func show(_ display: DocDisplay) throws {
+            model.tabs[try XCTUnwrap(model.tabs.firstIndex { $0.id == model.selectedID })].display = display
+        }
+        func jump(to title: String) async throws {
+            model.jumpToHeading(line: try XCTUnwrap(headings.first { $0.title == title }).line, inDocument: env.docA)
+            _ = try await settledScrollY(web)
+        }
+        /// 人滚了一下，长3的标题离顶端还差 gap 点。跳转留下的「不回报」窗口照手指按上去那样作废
+        func scrollToLong3(gap: Double) async throws {
+            _ = try await web.callAsyncJavaScript(
+                """
+                const heading = [...document.querySelectorAll('#content h1')].find((h) => h.textContent.trim() === '长3');
+                const anchor = Number(document.documentElement.dataset.scrollAnchorOffset || 0);
+                document.documentElement.dataset.ignoreScrollUntil = '0';
+                window.scrollTo(0, heading.getBoundingClientRect().top + window.scrollY - anchor - gap);
+                """,
+                arguments: ["gap": gap], in: nil, contentWorld: .page
+            )
+            _ = try await settledScrollY(web)
+        }
+
+        XCTAssertNil(current(), "停在第一个标题前面，哪一节都不标")
+        for title in headings.map(\.title) {
+            try await jump(to: title)
+            XCTAssertEqual(current(), title, "从大纲跳过去")
+        }
+        try await scrollToLong3(gap: 0)
+        XCTAssertEqual(current(), "长3", "标题正好在顶端")
+        try await scrollToLong3(gap: 20)
+        XCTAssertEqual(current(), "长3", "标题上面露出来的只有空白")
+        try await scrollToLong3(gap: 60)
+        XCTAssertEqual(current(), "长2", "标题上面还露着前一节的字")
+
+        // 窄屏选了并排也只显示预览
+        try show(.split)
+        try await jump(to: "短2")
+        XCTAssertEqual(current(), "短2")
+        try await scrollToLong3(gap: 60)
+        XCTAssertEqual(current(), "长2")
+        try show(.preview)
+
+        // 点正文里的目录链接，再切回编辑区
+        try await jump(to: "短2")
+        _ = try await web.callAsyncJavaScript(
+            "document.querySelector('#content a').click()", arguments: [:], in: nil, contentWorld: .page
+        )
+        _ = try await settledScrollY(web)
+        XCTAssertEqual(current(), "长3", "点目录链接过去")
+        try show(.edit)
+        try await waitUntil { session.previewScrolledLine(for: model.windowID) == nil }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(current(), "长3", "切回编辑区")
+
+        // 再打开预览，还没滚动时接着编辑区；从大纲跳转以后切回编辑区，停在跳到的那一节
+        try show(.preview)
+        try await Task.sleep(for: .milliseconds(200))
+        web = try await waitForPreview(in: window, containing: "短2")
+        _ = try await settledScrollY(web)
+        XCTAssertEqual(current(), "长3", "刚打开预览")
+        try await jump(to: "短2")
+        try show(.edit)
+        try await waitUntil { session.previewScrolledLine(for: model.windowID) == nil }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(current(), "短2", "预览里跳转以后切回编辑区")
+    }
+
+    /// 同一个窗口里一个标签页编辑、一个标签页预览同一篇：大纲各标各的，不把预览看到的地方当成编辑区的。
+    /// 选了并排时，窄屏只显示预览，宽屏显示着编辑区：跳转和大纲按同一个条件分。
+    func testReadingLineKeepsEditingAndPreviewTabsApart() async throws {
+        let env = try await makeEnvironment()
+        let model = env.first
+        model.openFile(env.docA)
+        let session = try XCTUnwrap(model.documentSession(for: env.docA))
+        XCTAssertNil(model.readingLine(inDocument: env.docA), "还没载入")
+        try await waitUntil { session.isLoaded }
+        _ = session.editorController(for: model.windowID, preferences: model.editorPreferences)
+        XCTAssertEqual(model.readingLine(inDocument: env.docA), 0)
+        XCTAssertNil(model.readingLine(inDocument: env.docB), "不在当前标签页")
+
+        let editingTab = model.selectedID
+        model.showPreview(.newTab, allowsSplit: false)
+        XCTAssertNotEqual(model.selectedID, editingTab)
+        model.jumpToHeading(line: 120, inDocument: env.docA)
+        XCTAssertEqual(model.readingLine(inDocument: env.docA), 120)
+        model.selectTab(editingTab, animated: false)
+        XCTAssertEqual(model.readingLine(inDocument: env.docA), 0, "编辑的那一页没动过")
+
+        model.tabs[try XCTUnwrap(model.tabs.firstIndex { $0.id == editingTab })].display = .split
+        model.usesSidebarLayout = true
+        XCTAssertEqual(model.readingLine(inDocument: env.docA), 0, "宽屏并排，看编辑区")
+        model.usesSidebarLayout = false
+        XCTAssertEqual(model.readingLine(inDocument: env.docA), 120, "窄屏排不下并排，看预览")
+        model.jumpToHeading(line: 60, inDocument: env.docA)
+        XCTAssertEqual(model.readingLine(inDocument: env.docA), 60)
+    }
+
     /// 外部改名、跨目录移动（R6）：旧标签页停在原页并断开为「已移走」，预览仍显示旧文不崩溃、不自动跟随；
     /// 用户轻点「打开新位置」后，以新会话打开新路径并按新目录重建预览一次（`<base href>` 指向新目录）。
     func testExternalRenameAndMoveKeepPreviewReadingPosition() async throws {

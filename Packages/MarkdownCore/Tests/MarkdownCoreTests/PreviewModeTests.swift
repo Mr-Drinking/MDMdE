@@ -15,6 +15,13 @@ final class PreviewModeTests: XCTestCase {
         XCTAssertEqual(PreviewMode.newTab.alternatives(allowsSplit: true), [.inPlace, .split])
     }
 
+    /// 选了并排但放不下时，和选了预览一样只显示预览。
+    func testShowsPreviewOnlyWhenSplitDoesNotFit() {
+        let modes: [DocDisplay] = [.edit, .preview, .split]
+        XCTAssertEqual(modes.map { $0.showsPreviewOnly(allowsSplit: true) }, [false, true, false])
+        XCTAssertEqual(modes.map { $0.showsPreviewOnly(allowsSplit: false) }, [false, true, true])
+    }
+
     func testLegacySettingAndRawValueRoundTrip() throws {
         let legacy = Data("\"并排预览（宽屏）\"".utf8)
         XCTAssertEqual(try JSONDecoder().decode(PreviewMode.self, from: legacy), .split)

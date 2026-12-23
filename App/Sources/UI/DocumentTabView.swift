@@ -156,7 +156,7 @@ private struct DocumentSessionContentView: View {
 
     /// 放得下就并排；放不下时选了并排也按仅预览处理。
     private var showsSplit: Bool { display == .split && allowsSplit }
-    private var showsPreviewOnly: Bool { display == .preview || (display == .split && !allowsSplit) }
+    private var showsPreviewOnly: Bool { display.showsPreviewOnly(allowsSplit: allowsSplit) }
     private var showsPreview: Bool { showsSplit || showsPreviewOnly }
 
     var body: some View {
@@ -269,7 +269,9 @@ private struct DocumentSessionContentView: View {
                 alignForSplit()
             } else if oldDisplay != .edit && newDisplay == .edit {
                 if let line = session.previewScrolledLine(for: model.windowID) {
-                    editorController.scrollToZeroBasedLine(Int(line.rounded(.down)), animated: false)
+                    // 标题上方只剩空白时停到标题那一行，不停在它前面的空行上，切过来以后大纲标的还是这一节
+                    let readingLine = session.readingLine(for: model.windowID, previewOnly: true)
+                    editorController.scrollToZeroBasedLine(max(Int(line.rounded(.down)), readingLine), animated: false)
                     session.setPreviewScrolledLine(nil, for: model.windowID)
                 }
             }
@@ -386,11 +388,11 @@ private struct DocumentSessionContentView: View {
             onOpenLink: { href, inNewTab in
                 model.openMarkdownLink(href, fromDocument: path, inNewTab: inNewTab)
             },
-            onScrollToLine: { line in
+            onScrollToLine: { line, readingLine in
                 if showsSplit {
                     session.previewTopLineDidChange(line, windowID: model.windowID)
                 } else if showsPreviewOnly {
-                    session.setPreviewScrolledLine(line, for: model.windowID)
+                    session.setPreviewScrolledLine(line, reading: readingLine, for: model.windowID)
                 }
             }
         )

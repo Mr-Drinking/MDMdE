@@ -36,6 +36,7 @@ final class DocumentSessionWindowTests: XCTestCase {
         XCTAssertEqual(session.liveTopLine(for: a), 0)
         XCTAssertNil(session.previewScrolledLine(for: a))
         XCTAssertEqual(session.previewStartLine(for: a), 0)
+        XCTAssertEqual(session.readingLine(for: a, previewOnly: true), 0)
         session.scrollPreview(toLine: 5, windowID: a)
         XCTAssertEqual(probeA.previewScrolls, [])
         _ = session.captureContentSnapshot(display: .preview, windowID: a, quality: .thumbnail)
@@ -365,6 +366,33 @@ final class DocumentSessionWindowTests: XCTestCase {
         editorB2.onTopLineChanged?(8)
         XCTAssertEqual(probeB2.previewScrolls, [8])
         XCTAssertEqual(probeB.previewScrolls, [5])
+        await session.discardAndCloseDocument()
+    }
+
+    /// 大纲的「当前位置」：只显示预览时按预览滚到、跳到的地方，没动过就从编辑区接着算；显示着编辑区时不看预览记的
+    /// （同一篇可能在另一个标签页里预览）。编辑区还没载入时用记下的顶行。
+    func testReadingLineFollowsWhatTheTabShows() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = makeSession(url)
+        await session.startOpening(snapshot: nil).value
+        let window = UUID()
+        func lines() -> [Int] { [true, false].map { session.readingLine(for: window, previewOnly: $0) } }
+        XCTAssertEqual(lines(), [0, 0])
+
+        session.setLiveTopLine(9.4, for: window)
+        XCTAssertEqual(lines(), [9, 9])
+        session.setPreviewScrolledLine(4.6, reading: 6, for: window)
+        XCTAssertEqual(lines(), [6, 9])
+        XCTAssertEqual(session.previewStartLine(for: window), 4.6, "接着看的位置仍按最顶端")
+        session.setPreviewScrolledLine(7, for: window)
+        XCTAssertEqual(lines(), [7, 9], "跳转只给一行：不留上一次滚动记下的")
+        session.setPreviewScrolledLine(nil, for: window)
+        XCTAssertEqual(lines(), [9, 9])
+
+        let editor = session.editorController(for: window, preferences: EditorPreferences())
+        XCTAssertNotEqual(editor.readingLine, 9)
+        XCTAssertEqual(lines(), [editor.readingLine, editor.readingLine])
         await session.discardAndCloseDocument()
     }
 

@@ -55,7 +55,7 @@
 
 - **换没换文稿看会话，不看路径**（`GFMPreviewWebView.documentIdentity`）。同一个会话仅改大小写或Unicode规范化形式时只更新路径，不清阅读位置、不当成新文稿重排、不复位崩溃提示，换了会话才清。
 - 同一个会话的基地址变了（比如所在文件夹只改了大小写），保留阅读位置重排一次：只换`<base>`不会让WebKit重新请求已经解析过的图片和视频。
-- **起始行用到时再取**：`initialLine`是闭包，建好预览、外壳加载好、换了文稿时才调用，取会话的`previewStartLine(for:)`：这个窗口在仅预览里滚到的那一行，没有就按编辑区此刻的顶行（不新建编辑器）。提前在`.onChange`里算好会晚一帧，见[Swift与系统接口的坑](../pitfalls/swift-and-system-apis.md)。
+- **起始行用到时再取**：`initialLine`是闭包，建好预览、外壳加载好、换了文稿时才调用，取会话的`previewStartLine(for:)`：这个窗口在仅预览里滚到、跳到的那一行，没有就按编辑区此刻的顶行（不新建编辑器）。提前在`.onChange`里算好会晚一帧，见[Swift与系统接口的坑](../pitfalls/swift-and-system-apis.md)。
 - 网页进程被系统终止后，按终止前的源码行号恢复，不按像素。
 - 外部移动以后，旧页的相对链接仍以原文稿目录为基准，打开新位置时按新会话重建预览（见[ADR-007](007-workspace/sessions-and-saving.md#外部移动与文件变化通道)）。
 

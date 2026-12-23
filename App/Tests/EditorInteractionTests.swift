@@ -316,6 +316,103 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(textView.textContainerInset.left, gutter.frame.maxX + 8, accuracy: 0.5)
     }
 
+    /// 大纲的「当前位置」（编辑区）只看此刻的画面：插入点在屏幕上按插入点，不在就按屏幕上最先看到的那一行。
+    /// 所以从大纲跳到哪一节，读到的就是哪一节，文末滚不到顶的短章节也一样。
+    func testReadingLineLooksOnlyAtTheScreen() throws {
+        let host = try FixedSizeHost()
+        let container = EditorContainerController()
+        host.place(container, width: 390, height: 800)
+        let editor = EditorViewController(preferences: EditorPreferences())
+        defer {
+            container.releaseClaim()
+            editor.teardown()
+            host.window.isHidden = true
+        }
+        // 前四节各 60 行，长3前面没有空行；后三节各一行字，都挤在最后一屏
+        let long = (1...4).map { "# 长\($0)\n" + String(repeating: "一行字\n", count: 58) + ($0 == 2 ? "一行字\n" : "\n") }
+        let text = long.joined() + (1...3).map { "# 短\($0)\n一行字\n\n" }.joined() + "最后一行"
+        let headings = OutlineScanner.headings(in: text), lines = LineIndex(text: text)
+        XCTAssertEqual(headings.map(\.line), [0, 60, 120, 180, 240, 243, 246])
+        editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: nil)
+        container.claim(editor)
+        editor.updateChromeInsets(top: 100, bottom: 80)
+        container.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        let view = editor.textView
+        XCTAssertEqual(view.bounds.height, 800)
+
+        func current() -> String? {
+            OutlineScanner.headingIndex(atLine: editor.readingLine, in: headings).map { headings[$0].title }
+        }
+        func placeCaret(atLine line: Int) {
+            view.selectedRanges = [NSRange(location: lines.utf16Offset(forZeroBasedLine: line), length: 0)]
+        }
+        /// 滚到第 line 行离可见区顶端还差 gap 点的地方，插入点不动
+        func scroll(toLine line: Int, gap: CGFloat = 0) {
+            editor.syncScroll(toTopLine: Double(line))
+            view.setContentOffset(CGPoint(x: 0, y: view.contentOffset.y - gap), animated: false)
+            view.layoutIfNeeded()
+        }
+
+        XCTAssertEqual(current(), "长1", "刚打开")
+        for heading in headings + headings.reversed() {
+            editor.scrollToZeroBasedLine(heading.line)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            XCTAssertEqual(current(), heading.title, "从大纲跳过去")
+        }
+
+        // 插入点留在第 1 行，正文滚到别处
+        placeCaret(atLine: 0)
+        scroll(toLine: 60)
+        XCTAssertEqual(current(), "长2", "标题正好在顶端")
+        scroll(toLine: 120)
+        XCTAssertEqual(current(), "长3", "标题正好在顶端，前面没有空行")
+        scroll(toLine: 60, gap: 12)
+        XCTAssertEqual(current(), "长2", "标题上面露出来的只有空行")
+        scroll(toLine: 120, gap: 12)
+        XCTAssertEqual(current(), "长2", "标题上面还露着前一节的字")
+        scroll(toLine: 60, gap: 200)
+        XCTAssertEqual(current(), "长1", "标题还在屏幕中间")
+
+        // 插入点在屏幕中间：按正在写的那一节。顶栏、底栏后面的不算在屏幕上
+        placeCaret(atLine: 62)
+        XCTAssertEqual(current(), "长2")
+        placeCaret(atLine: 58)
+        scroll(toLine: 60)
+        XCTAssertEqual(current(), "长2", "插入点在顶栏后面")
+        placeCaret(atLine: 60)
+        scroll(toLine: 60, gap: 800 - 100 - 40)
+        XCTAssertEqual(current(), "长1", "插入点在底栏后面")
+
+        // 在文末接着写：屏幕顶端还是前面的章节，标的是正在写的最后一节
+        editor.scrollToZeroBasedLine(246)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        view.selectedRanges = [NSRange(location: view.textStorage.length, length: 0)]
+        XCTAssertEqual(current(), "短3", "插入点在文末")
+
+        // 把任意一行滚到顶端，读出来就是那一行（空行算下面有字的那一行）。
+        // 顶栏高度不是整像素时，滚动位置取整会差一丁点：88.4 在 2 倍屏上往回差，120.2 在 3 倍屏上往回差
+        placeCaret(atLine: 0)
+        for top in [100, 88.4, 120.2] as [CGFloat] {
+            editor.updateChromeInsets(top: top, bottom: 80)
+            container.view.layoutIfNeeded()
+            let wrong = (1...200).filter { line in
+                scroll(toLine: line)
+                return editor.readingLine != lines.firstLineWithText(from: line, in: text as NSString)
+            }
+            XCTAssertEqual(wrong, [], "顶栏高\(top)")
+        }
+
+        // 读的时候不动画面，插入点在很远的地方也一样
+        placeCaret(atLine: 0)
+        scroll(toLine: 180)
+        let offset = view.contentOffset, size = view.contentSize
+        XCTAssertEqual(current(), "长4")
+        view.layoutIfNeeded()
+        XCTAssertEqual(view.contentOffset, offset)
+        XCTAssertEqual(view.contentSize, size)
+    }
+
     /// 长文先在零宽度下写入、接上窗口后才排版（performRealWidthLayoutSync 那条路），修复前内容高度卡在 180pt，换宽也救不回来。
     func testLongDocumentLoadedBeforeAttachKeepsContentHeight() throws {
         try checkPreloadedLongDocument(restoreScrollY: nil)

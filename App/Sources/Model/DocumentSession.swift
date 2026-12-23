@@ -50,8 +50,10 @@ final class DocumentSession: DocumentSessionCore {
         var scrollSync = ScrollSyncLogic()
         /// 编辑区最近的顶行（0 基源码行号，带小数）。
         var liveTopLine: Double = 0
-        /// 仅预览时预览自己滚到的行；没有为 nil。
+        /// 仅预览时预览滚到、跳到的行；没有为 nil。
         var previewScrolledLine: Double?
+        /// 同一刻预览里最先看到的那一段从哪一行开始（大纲标「当前位置」用），和上一项一起记、一起清。
+        var previewReadingLine: Int?
         /// 文稿载入完、编辑器接上以后要跳到的行，用过就清。
         var pendingJumpLine: Int?
     }
@@ -71,7 +73,7 @@ final class DocumentSession: DocumentSessionCore {
         windows[windowID]?.previewScrolledLine
     }
 
-    /// 预览新建或换到这篇文稿时从哪一行开始（修复重构计划 2B）：这个窗口刚才在仅预览里滚到的那一行；没有就按这个窗口
+    /// 预览新建或换到这篇文稿时从哪一行开始（修复重构计划 2B）：这个窗口刚才在仅预览里滚到、跳到的那一行；没有就按这个窗口
     /// 编辑区此刻的顶行，编辑区还没建好或没排版时用它最近报过的顶行。只读：不新建编辑器、不改窗口的访问顺序。
     func previewStartLine(for windowID: UUID) -> Double {
         guard let window = windows[windowID] else { return 0 }
@@ -82,12 +84,25 @@ final class DocumentSession: DocumentSessionCore {
         return window.liveTopLine
     }
 
-    func setPreviewScrolledLine(_ line: Double?, for windowID: UUID) {
+    /// `reading` 不给就是 `line` 那一行：跳转时这一行正好在顶端。
+    func setPreviewScrolledLine(_ line: Double?, reading: Int? = nil, for windowID: UUID) {
         if let line {
             windows[windowID, default: WindowState()].previewScrolledLine = line
+            windows[windowID]?.previewReadingLine = reading ?? Int(line)
         } else {
             windows[windowID]?.previewScrolledLine = nil
+            windows[windowID]?.previewReadingLine = nil
         }
+    }
+
+    /// 大纲里「当前位置」对应的 0 基源码行号。只显示预览时按预览滚到、跳到的地方，还没动过就和预览一样从编辑区接着算；
+    /// 显示着编辑区时（并排也是，它和预览对着同一处）问编辑区；编辑区还没载入时用它最近报过的顶行。只读：不新建编辑器。
+    /// 显示的是什么由标签页说了算：同一篇可以在一个标签页里编辑、另一个里预览，记过预览的行不等于正在看预览。
+    func readingLine(for windowID: UUID, previewOnly: Bool) -> Int {
+        guard let window = windows[windowID] else { return 0 }
+        if previewOnly, let line = window.previewReadingLine { return line }
+        if let controller = window.editor, controller.isViewLoaded, window.editorHasText { return controller.readingLine }
+        return Int(window.liveTopLine)
     }
 
     func setPreviewSnapshotProvider(

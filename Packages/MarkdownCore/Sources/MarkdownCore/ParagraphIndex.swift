@@ -72,6 +72,20 @@ public struct LineIndex: Equatable, Sendable {
         let idx = min(max(0, line), lineStarts.count - 1)
         return lineStarts[idx]
     }
+
+    /// 从 `line` 行（从 0 数）往下第一个有字的行，这一行有字就是它自己；往下都是空行时停在最后一行。
+    /// `text` 是建这份索引的那篇文字。
+    public func firstLineWithText(from line: Int, in text: NSString) -> Int {
+        var line = min(max(0, line), max(0, lineCount - 1))
+        while line + 1 < lineCount {
+            let end = min(lineStarts[line + 1], text.length)
+            let range = NSRange(location: min(lineStarts[line], end), length: max(0, end - lineStarts[line]))
+            let visible = text.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted, options: [], range: range)
+            if visible.location != NSNotFound { break }
+            line += 1
+        }
+        return line
+    }
 }
 
 /// 编辑器旁路结构索引：跨段代码块区间 + 行号索引 + 按段落缓存的行内结构。

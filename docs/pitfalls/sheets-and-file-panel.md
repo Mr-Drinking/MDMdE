@@ -15,6 +15,9 @@
   中等高度时菜单从「…」那一小块玻璃长出来，没有这一跳；进出标签页总览也没有。其他按钮长按出的菜单、真机上的表现未验证。
 - 在 sheet 里给列表加底部的 `safeAreaBar`，要挂在 `NavigationStack` 里面的列表上。挂在导航栈外面时，列表留的底部空白不够，
   滚到底最后一行仍压在栏下面（iOS 27.2 / 27.3 模拟器实测，`WorkspaceShell.PersistentFileSheet`）。
+- iPad 上 sheet 刚出现时，里面的列表还是整个窗口那么高，随后才缩到 sheet 的高度（iPad Pro 11 英寸、iOS 27.3 模拟器：1210pt → 532pt → 584pt）。
+  在 `onAppear` 里当场调 `ScrollViewProxy.scrollTo`，这一缩就丢了；放进 `.task` 也不行（推断是它当场就开始跑）。用 `DispatchQueue.main.async` 排到下一轮再滚就到位。
+  iPhone 上当场滚也管用，只在 iPhone 上试发现不了（大纲面板 `OutlineSheet`，`testOutlineMarksTheSectionOnScreen` 要在 iPad 上也跑）。
 - 常驻 sheet 里在拖动过程中切换导航栏的显隐（`.toolbar(.hidden/.visible, for: .navigationBar)`），列表和底部控制栏会跳，工具栏按钮的玻璃也会一下子冒出来。
   要跟着面板高度渐显的标题栏，导航栏一直显示，整块 `NavigationStack` 调透明度（0.1.9 的常驻文件面板）。这时底部的控制栏不能是列表的 `safeAreaBar`：
   最低一档里导航栏仍占着顶上的安全区，剩下的地方放不下控制栏，系统把它往下挤。控制栏叠在导航栈外面（`WorkspaceShell.PersistentFileSheet`）。

@@ -251,6 +251,7 @@ extension WindowModel {
         session.editorController(for: windowID, preferences: editorPreferences).presentFindNavigator()
     }
 
+    /// 跳到源码第 line 行（0 基）：大纲、锚点链接、搜索结果都走这里。写下的位置由 `readingLine(inDocument:)` 读。
     func jumpToHeading(line: Int, inDocument path: String, tabID: UUID? = nil) {
         let id = tabID ?? selectedID
         guard let tab = tabs.first(where: { $0.id == id && $0.documentPath == path }),
@@ -260,6 +261,10 @@ extension WindowModel {
         if !session.isLoaded {
             session.setPendingJumpLine(clamped, windowID: windowID)
         }
+        if tab.display.showsPreviewOnly(allowsSplit: usesSidebarLayout) {
+            // 预览的程序滚动不回报位置，在这里替它记下：打开大纲、切回编辑区都按跳到的这一行
+            session.setPreviewScrolledLine(Double(clamped), for: windowID)
+        }
         if tab.display == .preview {
             session.scrollPreview(toLine: Double(clamped), windowID: windowID)
         } else {
@@ -268,6 +273,13 @@ extension WindowModel {
                 session.scrollPreview(toLine: Double(clamped), windowID: windowID)
             }
         }
+    }
+
+    /// 大纲里标出的「当前位置」：这个窗口正看着第几行（0 基）。和 `jumpToHeading` 是一对，它写下的位置在这里读出来。
+    /// 这篇文稿不在当前标签页、还没载入时为 nil。
+    func readingLine(inDocument path: String) -> Int? {
+        guard currentDocument == path, let session = existingSession(for: currentTab), session.isLoaded else { return nil }
+        return session.readingLine(for: windowID, previewOnly: currentTab.display.showsPreviewOnly(allowsSplit: usesSidebarLayout))
     }
 
     // MARK: 标题与元信息

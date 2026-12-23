@@ -113,6 +113,12 @@ public enum OutlineScanner {
         return result
     }
 
+    /// 第 `line` 行（从 0 数）属于第几个标题：这一行或它上面离得最近的那个。大纲标出「当前位置」用。
+    /// 第一个标题之前、没有标题时为 nil。
+    public static func headingIndex(atLine line: Int, in headings: [Heading]) -> Int? {
+        headings.lastIndex { $0.line <= line }
+    }
+
     /// 把标题列表组织成树。maxDepth 之外的层级仍保留在树里，是否展开由界面决定。
     public static func tree(from headings: [Heading]) -> [OutlineNode] {
         var roots: [OutlineNode] = []

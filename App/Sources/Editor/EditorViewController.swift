@@ -693,6 +693,33 @@ final class EditorViewController: UIViewController,
         return 0
     }
 
+    /// 大纲里「当前位置」对应的 0 基源码行号。只看此刻的画面，不记状态：插入点在屏幕上就是它那一行，不在就是屏幕上最先看到的那一行。
+    /// 大纲跳转会把插入点放到标题上，所以跳过去以后读到的就是那个标题；文末的短章节滚不到顶，光看顶端会认成前面的章节。
+    var readingLine: Int {
+        let lines = structureModule.lineIndex
+        if isCaretOnScreen { return lines.zeroBasedLine(atUTF16Offset: textView.primarySelectedRange.location) }
+        // 滚动位置按像素取整，一行正好在顶端时可能差一丁点，读成上一行的末尾，加一点补回来；
+        // 顶端是空行时，最先看到的是下面有字的那一行
+        return lines.firstLineWithText(from: Int(currentTopLine + 0.02), in: textView.textStorage.string as NSString)
+    }
+
+    /// 插入点（选中一段时是开头）在不在露出来的正文里，顶栏、底栏、键盘后面的不算。没在编辑时看不见光标，位置还在，一样算。
+    private var isCaretOnScreen: Bool {
+        guard isViewLoaded, let layoutManager = textView.textLayoutManager, let contentManager = layoutManager.textContentManager,
+              let viewport = layoutManager.textViewportLayoutController.viewportRange
+        else { return false }
+        // 先按排过版的范围筛掉，插入点在很远的地方时不为了量它去排版
+        let start = layoutManager.documentRange.location, offset = textView.primarySelectedRange.location
+        guard offset >= contentManager.offset(from: start, to: viewport.location),
+              offset <= contentManager.offset(from: start, to: viewport.endLocation),
+              let position = textView.position(from: textView.beginningOfDocument, offset: offset)
+        else { return false }
+        // 光标露出一半以上才算：它比行高略高，整行被顶栏盖住时上下边还会差一点点
+        let caret = textView.caretRect(for: position).midY - textView.contentOffset.y
+        return caret > textView.adjustedContentInset.top
+            && caret < textView.bounds.height - max(keyboardOverlapHeight, chromeBottomInset)
+    }
+
     /// 并排时跟着预览滚：把源码第 line 行（带小数）放到视口顶端，是 `currentTopLine` 的反算。
     /// 和预览那一头（`GFMPreviewWebView.Coordinator.scrollToLine`）做的事一样：正在惯性滚动的先停下，
     /// 再滚到位；程序滚动不回报位置，不动插入点。

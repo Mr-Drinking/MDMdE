@@ -759,7 +759,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
     let theme: AppTheme
     /// 打开链接：第二个参数指定在不在新标签页打开，nil 按设置
     let onOpenLink: (String, Bool?) -> Void
-    let onScrollToLine: ((Double) -> Void)?
+    /// 预览滚动了：最顶端对应的源码行（带小数，并排滚动用），和最先看到的那一段从哪一行开始（大纲标「当前位置」用）
+    let onScrollToLine: ((_ topLine: Double, _ readingLine: Int) -> Void)?
     /// 用户开始拖动预览：并排时从这时起由预览带编辑区滚（ScrollSyncLogic，和编辑区那一头同一套规则）
     var onUserBeganScrolling: (() -> Void)?
     /// 滚动状态报给顶栏收起逻辑（ScrollChromeState）。取自网页视图自己的滚动视图，能分清按下、松手、停稳
@@ -936,9 +937,10 @@ struct GFMPreviewWebView: UIViewRepresentable {
       const post = (msg) => { const h = handler(); if (h) h.postMessage(msg); };
       const anchorOffset = () => Number(document.documentElement.dataset.scrollAnchorOffset || 0) || 0;
       const topOf = (el) => el.getBoundingClientRect().top + window.scrollY;
-      function topLine() {
+      // 可见区最顶端。line：那里对应的源码行（带小数）。readingLine：最先看到的那一段从哪一行开始；
+      // 下一段离顶端不到 24px（标题的上边距）时，上面露出来的只是两段之间的空白，算下一段。
+      function topLines() {
         const els = document.querySelectorAll('[data-line]');
-        if (!els.length) return 0;
         const y = window.scrollY + anchorOffset();
         let prev = null, prevLine = 0, next = null, nextLine = 0;
         for (const el of els) {
@@ -948,10 +950,11 @@ struct GFMPreviewWebView: UIViewRepresentable {
           if (topOf(el) <= y + 0.5) { prev = el; prevLine = line; }
           else { next = el; nextLine = line; break; }
         }
-        if (!prev) return 0;
-        if (!next || nextLine === prevLine) return prevLine;
+        const readingLine = next && topOf(next) <= y + 24 ? nextLine : prevLine;
+        if (!prev) return { line: 0, readingLine };
+        if (!next || nextLine === prevLine) return { line: prevLine, readingLine };
         const a = topOf(prev), b = topOf(next);
-        return prevLine + (b > a ? (y - a) / (b - a) : 0) * (nextLine - prevLine);
+        return { line: prevLine + (b > a ? (y - a) / (b - a) : 0) * (nextLine - prevLine), readingLine };
       }
 
       document.addEventListener('mdmde-preview-status', (ev) => {
@@ -976,7 +979,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
           const y = window.scrollY;
           const deltaY = y - lastY;
           lastY = y;
-          post({ type: 'scroll', line: topLine(), y, deltaY, isAtTop: y <= 4 });
+          post({ type: 'scroll', ...topLines(), y, deltaY, isAtTop: y <= 4 });
         });
       }, { passive: true });
 
@@ -1322,10 +1325,11 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 consecutiveCrashCount = 0
                 parent.onCrashLimitReached?(false)
             case "scroll":
-                if let line = (dict["line"] as? NSNumber)?.doubleValue {
+                if let line = (dict["line"] as? NSNumber)?.doubleValue,
+                   let readingLine = (dict["readingLine"] as? NSNumber)?.intValue {
                     lastSyncedLine = nil
                     lastReportedTopLine = line
-                    parent.onScrollToLine?(line)
+                    parent.onScrollToLine?(line, readingLine)
                 }
             case "link":
                 if let href = dict["href"] as? String {

@@ -11,6 +11,11 @@ import Foundation
 /// 一页文稿的显示方式。
 public enum DocDisplay: String, Codable, Hashable, Sendable {
     case edit, preview, split
+
+    /// 只显示预览：选了预览，或选了并排但放不下。
+    public func showsPreviewOnly(allowsSplit: Bool) -> Bool {
+        self == .preview || (self == .split && !allowsSplit)
+    }
 }
 
 public enum TabPage: Hashable, Codable, Sendable {

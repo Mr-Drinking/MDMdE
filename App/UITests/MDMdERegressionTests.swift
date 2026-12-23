@@ -995,6 +995,59 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertTrue(bar.waitForExistence(timeout: 4), "关闭设置后窄屏底栏应恢复显示")
     }
 
+    /// 大纲打开时标着正看着的那一节，而且只标这一行；长文里那一行也已经滚到看得见的地方。
+    /// 从大纲跳到哪一章，再打开标的就是哪一章；往下翻过几屏再打开，标的是后面的章。
+    @MainActor
+    func testOutlineMarksTheSectionOnScreen() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        MDMdEUITestSupport.resetToStartPage(app)
+        XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "10万字长文.md", in: app))
+        let rows = app.buttons.matching(NSPredicate(format: "label MATCHES %@", "第 [0-9]+ 章、第[0-9]+行"))
+        func chapter(_ row: XCUIElement) -> Int { Int(row.label.split(separator: " ")[1]) ?? -1 }
+
+        func openOutline() {
+            // iPad 往下滚以后顶栏收起，「更多」点不到
+            let pill = app.buttons["展开地址栏与工具栏"].firstMatch
+            if pill.exists && pill.isHittable { pill.tap() }
+            let more = app.buttons["更多"].firstMatch
+            XCTAssertTrue(more.wait(for: \.isHittable, toEqual: true, timeout: 4))
+            more.tap()
+            let item = app.buttons["大纲"].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 3))
+            item.tap()
+            XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 4))
+            sleep(1)
+        }
+        func markedChapter(_ step: String) throws -> Int {
+            snap("outline-\(step)")
+            let marked = rows.allElementsBoundByIndex.filter(\.isSelected)
+            XCTAssertEqual(marked.count, 1, "\(step)：应该正好标着一行")
+            let row = try XCTUnwrap(marked.first)
+            XCTAssertTrue(row.isHittable, "\(step)：标着的那一行应该看得见")
+            return chapter(row)
+        }
+
+        // 把大纲拉到全高再往下翻，跳到靠后的一章
+        openOutline()
+        app.swipeUp()
+        app.swipeUp()
+        let later = try XCTUnwrap(rows.allElementsBoundByIndex.last { $0.isHittable })
+        let target = chapter(later)
+        XCTAssertGreaterThan(target, 8)
+        later.tap()
+        sleep(1)
+        openOutline()
+        XCTAssertEqual(try markedChapter("跳过去以后"), target)
+        app.navigationBars["大纲"].buttons.firstMatch.tap()
+        sleep(1)
+
+        for _ in 0..<4 { app.swipeUp() }
+        openOutline()
+        XCTAssertGreaterThan(try markedChapter("往下翻以后"), target)
+        app.navigationBars["大纲"].buttons.firstMatch.tap()
+    }
+
     /// 验证文件面板分区标题（「本地工作区」）、「＋」菜单不再含「在iCloud新建文件夹」，以及打开文稿后文件树选中状态。
     @MainActor
     func testFileTreeSectionsAndToolbarMenu() {

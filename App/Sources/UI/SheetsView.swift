@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 辅助面板集合：设置、大纲（点按跳到对应行）、文稿统计、移动到文件夹。非文本文件用系统的全屏快速查看（DialogPresenter）。
+// 辅助面板集合：设置、大纲（标出当前位置，点按跳到对应行）、文稿统计、移动到文件夹。非文本文件用系统的全屏快速查看（DialogPresenter）。
 // 共享与导出不再有中间页：菜单里的「共享…」直接弹系统共享表单（审计第五节）。
 
 import MarkdownCore
@@ -817,32 +817,27 @@ struct OutlineSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var textOnDisk: String?
 
-    private var headings: [MarkdownCore.Heading] {
-        OutlineScanner.headings(in: model.openText(of: documentPath) ?? textOnDisk ?? "")
-    }
-
     var body: some View {
+        let headings = OutlineScanner.headings(in: model.openText(of: documentPath) ?? textOnDisk ?? "")
+        // 正看着的那一节；在第一个标题之前时哪一行都不标。表单开着时正文滚不动，不用跟着更新
+        let current = model.readingLine(inDocument: documentPath)
+            .flatMap { OutlineScanner.headingIndex(atLine: $0, in: headings) }
+
         NavigationStack {
-            List(Array(headings.enumerated()), id: \.offset) { _, heading in
-                Button {
-                    dismiss()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-                        model.jumpToHeading(line: heading.line, inDocument: documentPath)
+            ScrollViewReader { proxy in
+                // 选中底色交给系统画（同文件列表）。选择只用来标当前位置，点按由按钮处理
+                List(selection: .constant(current)) {
+                    ForEach(Array(headings.enumerated()), id: \.offset) { index, heading in
+                        row(for: heading)
+                            .tag(Optional(index))
+                            .accessibilityAddTraits(index == current ? .isSelected : [])
                     }
-                } label: {
-                    HStack {
-                        Text(heading.title)
-                            .font(heading.level == 1 ? .headline : .body)
-                            .foregroundStyle(.primary)
-                            .padding(.leading, CGFloat(max(0, heading.level - 1)) * 16)
-                        Spacer()
-                        Text("第\(heading.line + 1)行")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                    }
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .onAppear {
+                    guard let current else { return }
+                    // iPad 上这时列表还是整个窗口那么高，随后才缩到面板大小，当场滚会丢，等下一轮再滚
+                    DispatchQueue.main.async { proxy.scrollTo(current, anchor: .center) }
+                }
             }
             .overlay {
                 if headings.isEmpty {
@@ -861,5 +856,27 @@ struct OutlineSheet: View {
         .task(id: documentPath) {
             if model.openText(of: documentPath) == nil { textOnDisk = await model.store.loadText(at: documentPath) }
         }
+    }
+
+    private func row(for heading: MarkdownCore.Heading) -> some View {
+        Button {
+            dismiss()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                model.jumpToHeading(line: heading.line, inDocument: documentPath)
+            }
+        } label: {
+            HStack {
+                Text(heading.title)
+                    .font(heading.level == 1 ? .headline : .body)
+                    .foregroundStyle(.primary)
+                    .padding(.leading, CGFloat(max(0, heading.level - 1)) * 16)
+                Spacer()
+                Text("第\(heading.line + 1)行")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

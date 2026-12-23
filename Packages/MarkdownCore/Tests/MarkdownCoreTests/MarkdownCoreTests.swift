@@ -276,6 +276,49 @@ final class OutlineScannerTests: XCTestCase {
     }
 }
 
+// MARK: - 大纲的当前位置
+
+final class OutlinePositionTests: XCTestCase {
+
+    private let document = OutlineScannerTests().document
+    /// 标题在第 4、6、10、11、13 行（从 0 数）
+    private var headings: [Heading] { OutlineScanner.headings(in: document) }
+
+    private func title(atLine line: Int) -> String? {
+        OutlineScanner.headingIndex(atLine: line, in: headings).map { headings[$0].title }
+    }
+
+    func testLineBelongsToTheNearestHeadingAtOrAboveIt() {
+        XCTAssertEqual(title(atLine: 4), "一级", "标题那一行就算这一节")
+        XCTAssertEqual(title(atLine: 5), "一级")
+        XCTAssertEqual(title(atLine: 6), "二级 A")
+        XCTAssertEqual(title(atLine: 8), "二级 A", "代码块里的井号不是标题")
+        XCTAssertEqual(title(atLine: 10), "三级")
+        XCTAssertEqual(title(atLine: 12), "二级 B", "上一节层级再深，也只看离得最近的")
+        XCTAssertEqual(title(atLine: 500), "另一个一级", "超出文末按最后一节")
+    }
+
+    func testNothingIsMarkedBeforeTheFirstHeadingOrWithoutHeadings() {
+        XCTAssertNil(title(atLine: 0), "停在 YAML 头里")
+        XCTAssertNil(title(atLine: 3))
+        XCTAssertNil(OutlineScanner.headingIndex(atLine: 3, in: []))
+    }
+
+    /// 停在空行上时，最先看到的是下面有字的那一行。三种换行符都一样。
+    func testFirstLineWithTextSkipsBlankLines() {
+        for newline in ["\n", "\r\n", "\r"] {
+            let text = ["", "甲", "", " \t　", "# 乙", "丙", "", ""].joined(separator: newline)
+            let index = LineIndex(text: text)
+            XCTAssertEqual(index.lineCount, 8)
+            let found = (-1...9).map { index.firstLineWithText(from: $0, in: text as NSString) }
+            XCTAssertEqual(found, [1, 1, 1, 4, 4, 4, 5, 7, 7, 7, 7], "换行符\(newline.debugDescription)")
+        }
+        XCTAssertEqual(LineIndex(text: "").firstLineWithText(from: 3, in: ""), 0)
+        // 索引比文字旧（文字刚变短）时不越界
+        XCTAssertEqual(LineIndex(text: "甲\n乙\n丙").firstLineWithText(from: 1, in: "甲"), 2)
+    }
+}
+
 // MARK: - 语义化样式
 
 final class SemanticStyleTests: XCTestCase {

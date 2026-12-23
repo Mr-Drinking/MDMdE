@@ -69,7 +69,7 @@ final class DialogQueueTests: XCTestCase {
         }
     }
 
-    /// 总览、共享表单开着的时候不弹新的；已经弹出来的不动。
+    /// 共享表单开着的时候不弹新的；已经弹出来的不动。
     func testWaitsWhileCovered() {
         var queue = queue(1, 2)
         XCTAssertTrue(queue.step(canShow: false).isIdle)
@@ -413,7 +413,7 @@ final class DialogSequenceTests: XCTestCase {
                 case 11:
                     guard let key = pickWindow() else { continue }
                     world.windows[key]?.isCovered.toggle()
-                    run.record("窗口\(key)\(world.windows[key]?.isCovered == true ? "被总览盖住" : "总览收掉")")
+                    run.record("窗口\(key)\(world.windows[key]?.isCovered == true ? "开着共享表单" : "共享表单收掉")")
                 case 12:
                     guard let key = pickWindow(), let id = world.windows[key]?.screen.id else { continue }
                     run.record("窗口\(key)里弹窗\(id)没弹上，或者被系统收走了")

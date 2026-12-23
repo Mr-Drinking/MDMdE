@@ -63,7 +63,7 @@ public struct DialogQueue<Dialog: Identifiable> {
         case hide
     }
 
-    /// 走一步。`canShow`：现在能不能弹新的，总览、共享表单开着的时候不能。`presence`：上一次 `show` 交出去的那一个怎么样，没有就是 nil。
+    /// 走一步。`canShow`：现在能不能弹新的，共享表单开着的时候不能。`presence`：上一次 `show` 交出去的那一个怎么样，没有就是 nil。
     public mutating func step(canShow: Bool, presence: Presence? = nil) -> Step {
         if let current = onScreen {
             let isWanted = current.id == all.first?.id

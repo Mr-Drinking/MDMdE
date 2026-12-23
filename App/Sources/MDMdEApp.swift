@@ -58,7 +58,7 @@ private struct WindowRootView: View {
                 window.presentRecoveredDrafts()
                 window.applyWindowInterfaceStyle()
             }
-            // 只在窗口的场景真正断开时注销。不用 onDisappear：全屏弹出标签页总览时根视图也会收到它，
+            // 只在窗口的场景真正断开时注销。不用 onDisappear：它只说明根视图暂时不在屏幕上，
             // 那时注销会把本窗口的编辑器全部拆掉
             .onReceive(NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)) { note in
                 if let scene = note.object as? UIWindowScene, scene === window.windowScene {
@@ -215,7 +215,7 @@ private struct MDMdECommands: Commands {
             .keyboardShortcut(.tab, modifiers: [.control, .shift])
 
             Button("显示标签页概览") {
-                window?.openTabOverview()
+                window?.toggleTabOverview()
             }
             .keyboardShortcut("\\", modifiers: [.command, .shift])
 

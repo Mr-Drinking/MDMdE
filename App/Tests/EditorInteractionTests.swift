@@ -288,6 +288,59 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(editor.textView.textContainerInset.bottom, 140, accuracy: 0.5)
     }
 
+    /// 转屏时退场的那套布局还会再更新一次。编辑器已经挂到新的这边了，留白、外观只听新的；
+    /// 新的先拆掉（又转了回来），编辑器回到原来那边，照那边最后要的样子摆。
+    func testEditorListensOnlyToTheContainerItIsIn() {
+        let editor = EditorViewController(preferences: EditorPreferences())
+        let old = EditorContainerController(), new = EditorContainerController()
+        defer {
+            old.releaseClaim()
+            editor.teardown()
+        }
+        var applied: [String] = []
+        func update(_ container: EditorContainerController, _ name: String) {
+            container.configure = { _ in applied.append(name) }
+            container.claim(editor)
+        }
+        update(old, "旧")
+        update(new, "新")
+        update(old, "旧的又更新一次")
+        XCTAssertEqual(applied, ["旧", "新"])
+        update(new, "新的又更新一次")
+        XCTAssertEqual(applied.last, "新的又更新一次")
+        new.releaseClaim()
+        XCTAssertEqual(applied.last, "旧的又更新一次")
+    }
+
+    /// 编辑器跟着窗口此刻用的那套布局走，不看谁后认领。横屏转竖屏时，退场的那套分栏会重建一次，冒出一个更新的容器，有时迟迟不拆；
+    /// 刚转过去又转回来时，系统接着用原来那一套，不会再认领一次。
+    func testEditorStaysInTheLayoutInUse() {
+        let editor = EditorViewController(preferences: EditorPreferences())
+        let landscape = EditorContainerController(), portrait = EditorContainerController(), rebuilt = EditorContainerController()
+        defer { editor.teardown() }
+        var usesSidebar = true
+        for container in [landscape, rebuilt] { container.isInCurrentLayout = { usesSidebar } }
+        portrait.isInCurrentLayout = { !usesSidebar }
+
+        landscape.claim(editor)
+        portrait.claim(editor)
+        XCTAssertIdentical(editor.parent, landscape, "窗口还没换过来")
+        usesSidebar = false
+        portrait.claim(editor)
+        XCTAssertIdentical(editor.parent, portrait)
+        rebuilt.claim(editor)
+        XCTAssertIdentical(editor.parent, portrait, "退场的那套重建出来的容器不能把它带走")
+        usesSidebar = true
+        landscape.claim(editor)
+        XCTAssertIdentical(editor.parent, rebuilt, "转回来了，不用等另一边拆掉")
+        rebuilt.releaseClaim()
+        XCTAssertIdentical(editor.parent, landscape)
+        landscape.releaseClaim()
+        XCTAssertIdentical(editor.parent, portrait, "只剩它了，总得有个地方挂")
+        portrait.releaseClaim()
+        XCTAssertNil(editor.parent)
+    }
+
     func testGutterAndTextAlignOnFirstLayoutAfterSidebarAndPreferenceChanges() throws {
         let editor = EditorViewController(preferences: EditorPreferences())
         defer { editor.teardown() }

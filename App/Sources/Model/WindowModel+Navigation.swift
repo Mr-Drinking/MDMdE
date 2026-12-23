@@ -185,6 +185,7 @@ extension WindowModel {
     func goBackAlongTrail() {
         dismissKeyboard()
         if isAddressEditing { endAddressEditing(); return }
+        closeTabOverview()
         if tabs.indices.contains(currentIndex) {
             var h = tabs[currentIndex].history
             if h.goBack() {
@@ -216,6 +217,7 @@ extension WindowModel {
     func goForwardAlongTrail() {
         guard tabs.indices.contains(currentIndex) else { return }
         dismissKeyboard()
+        closeTabOverview()
         var h = tabs[currentIndex].history
         guard h.goForward() else { return }
         leaveCurrentDocumentIfNeeded { tabIndex in
@@ -290,6 +292,8 @@ extension WindowModel {
             return
         }
 
+        // 开着总览时从边栏、「文件」App 等处打开文稿：切好以后收起总览，直接到那一页
+        defer { closeTabOverview() }
         collapsePersistentFileSheet()
         pendingQuickLookTask?.cancel()
         overlayAutoDismissID += 1
@@ -318,7 +322,7 @@ extension WindowModel {
                 }
                 retrySessionIfFailed(path)
             } else {
-                withAnimation(.snappy(duration: 0.22)) {
+                withPageAnimation {
                     newTab(page: .document(path), display: display, openerID: selectedID)
                 }
                 retrySessionIfFailed(path)
@@ -338,7 +342,7 @@ extension WindowModel {
         }
 
         leaveCurrentDocumentIfNeeded(opening: path) { tabIndex in
-            withAnimation(.snappy(duration: 0.22)) {
+            self.withPageAnimation {
                 self.tabs[tabIndex].navigate(to: .document(path), display: display)
                 self.tabs[tabIndex].pathForwardStack.removeAll()
             }
@@ -405,6 +409,7 @@ extension WindowModel {
             }
             return
         }
+        defer { closeTabOverview() }
         collapsePersistentFileSheet()
         if existingSession(for: currentTab) === target { return }
         if let existing = tabs.first(where: { existingSession(for: $0) === target }) {
@@ -413,14 +418,14 @@ extension WindowModel {
         }
         if usesCurrentTab {
             leaveCurrentDocumentIfNeeded { tabIndex in
-                withAnimation(.snappy(duration: 0.22)) {
+                self.withPageAnimation {
                     self.tabs[tabIndex].navigate(to: .document(target.logicalPath), display: .edit)
                     self.tabs[tabIndex].pathForwardStack.removeAll()
                     self.sessionIDByTab[self.tabs[tabIndex].id] = target.id
                 }
             }
         } else {
-            withAnimation(.snappy(duration: 0.22)) {
+            withPageAnimation {
                 newTab(page: .document(target.logicalPath), display: .edit, openerID: selectedID)
                 sessionIDByTab[selectedID] = target.id
             }
@@ -629,8 +634,6 @@ extension WindowModel {
                 )))
                 return
             }
-            // 换页的是后台标签页：它的旧截图作废，免得标签页总览里还是原来那一页
-            if sourceTabID != selectedID { tabSnapshots.removeValue(forKey: sourceTabID) }
             navigate(liveIndex)
         }
     }
@@ -732,7 +735,7 @@ extension WindowModel {
         if pendingUnsavedClose?.sessionID == sessionID { cancelUnsavedClose() }
         let replaceInPlace: () -> Void = { [weak self] in
             guard let self, let liveIndex = self.tabs.firstIndex(where: { $0.id == tabID }) else { return }
-            self.tabSnapshots.removeValue(forKey: tabID)
+            self.setThumbnail(nil, for: tabID)
             self.tabs[liveIndex].navigate(to: .document(newPath), display: display)
             self.tabs[liveIndex].pathForwardStack.removeAll()
             self.discardedCloseBindings.removeValue(forKey: tabID)
@@ -757,7 +760,7 @@ extension WindowModel {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         dismissKeyboard()
         let closing = tabs[index]
-        tabSnapshots.removeValue(forKey: closing.id)
+        setThumbnail(nil, for: closing.id)
         if recordInHistory {
             recordClosed(closing)
         }
@@ -803,7 +806,7 @@ extension WindowModel {
             guard self.tabs.contains(where: { $0.id == keepID }) else { return }
             let closing = outcome.tabIDs
             for tab in self.tabs where closing.contains(tab.id) {
-                self.tabSnapshots.removeValue(forKey: tab.id)
+                self.setThumbnail(nil, for: tab.id)
                 if outcome.recordsInHistory(tab) { self.recordClosed(tab) }
             }
             self.tabs.removeAll { closing.contains($0.id) }
@@ -819,7 +822,7 @@ extension WindowModel {
             let closing = outcome.tabIDs
             for tab in self.tabs.reversed() where closing.contains(tab.id) {
                 if outcome.recordsInHistory(tab) { self.recordClosed(tab) }
-                self.tabSnapshots.removeValue(forKey: tab.id)
+                self.setThumbnail(nil, for: tab.id)
             }
             let remaining = self.tabs.filter { !closing.contains($0.id) }
             self.tabs = remaining.isEmpty ? [BrowserTab()] : remaining
@@ -1031,9 +1034,6 @@ extension WindowModel {
         if recentlyClosed.count > 12 { recentlyClosed.removeLast() }
     }
 
-    /// 别处要关掉总览：交给 TabOverviewHost 先淡出。
-    private func requestOverviewDismiss() {
-        guard showsOverview else { return }
-        overviewDismissRequestID += 1
-    }
+    /// 别处要关掉总览（关掉最后一个标签页、关闭所有标签页、要弹补救框）。
+    private func requestOverviewDismiss() { closeTabOverview() }
 }

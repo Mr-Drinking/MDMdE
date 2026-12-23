@@ -223,7 +223,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         XCTAssertTrue(overviewBtn.waitForExistence(timeout: 3))
         overviewBtn.tap()
         sleep(1)
-        let newTabBtn = app.buttons["新建标签页"]
+        let newTabBtn = MDMdEUITestSupport.overviewButton("新建标签页", in: app)
         XCTAssertTrue(newTabBtn.waitForExistence(timeout: 3))
         newTabBtn.tap()
         sleep(1)
@@ -299,7 +299,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
             sleep(1)
         }
 
-        // 横屏打开总览（验证 3 列 1.65 宽卡）
+        // 横屏打开总览（验证 3 列，卡片和内容区一个比例）
         if overviewBtn.waitForExistence(timeout: 3) {
             overviewBtn.tap()
             sleep(1)
@@ -549,7 +549,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         if overviewBtn.waitForExistence(timeout: 3) {
             overviewBtn.tap()
             sleep(1)
-            let newTabBtn = app.buttons["新建标签页"]
+            let newTabBtn = MDMdEUITestSupport.overviewButton("新建标签页", in: app)
             if newTabBtn.waitForExistence(timeout: 2) {
                 newTabBtn.tap()
                 sleep(2) // 等待起始页截图刷新
@@ -557,7 +557,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
                     overviewBtn.tap()
                     sleep(1)
                     snap("v_15_overview_startpage_shot_no_mask")
-                    let doneBtn = app.buttons["完成"]
+                    let doneBtn = MDMdEUITestSupport.overviewButton("完成", in: app)
                     if doneBtn.exists { doneBtn.tap(); sleep(1) }
                 }
             }

@@ -63,6 +63,16 @@ enum MDMdEUITestSupport {
         }
     }
 
+    /// 总览的「新建标签页」「完成」里在屏幕上的那一个。竖屏手机把横屏用的顶栏停在屏幕上沿外面（`TabOverviewView`），
+    /// 旁白读不到它，这里按名字找却会先找到它。
+    @MainActor
+    static func overviewButton(_ label: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate { element, _ in
+            guard let element = element as? XCUIElementAttributes else { return false }
+            return element.label == label && element.frame.minY >= 0
+        }).firstMatch
+    }
+
     /// 在文件列表里打开名字包含 name 的文稿。
     @MainActor
     @discardableResult
@@ -171,7 +181,7 @@ final class MDMdERegressionTests: XCTestCase {
         let app = launchApp()
         MDMdEUITestSupport.resetToStartPage(app)
         let overview = app.buttons["标签页"].firstMatch
-        let add = app.buttons["新建标签页"].firstMatch
+        let add = MDMdEUITestSupport.overviewButton("新建标签页", in: app)
         let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'overviewTab.'"))
 
         func openOverview() {
@@ -210,6 +220,63 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertTrue(add.waitForNonExistence(timeout: 5))
         openOverview()
         XCTAssertTrue(app.buttons[ids[0]].isSelected)
+    }
+
+    /// 竖屏手机开着总览时，常驻面板是它的底栏：从胶囊中间、从「完成」上往上拖都不动，文件列表出不来。收起总览以后照常拉得起来。
+    @MainActor
+    func testOverviewBarCannotBeDraggedUp() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        let overview = app.buttons["标签页"].firstMatch, files = app.buttons["本地工作区"].firstMatch
+        let done = MDMdEUITestSupport.overviewButton("完成", in: app)
+        XCTAssertTrue(overview.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        try XCTSkipUnless(app.otherElements["sheetControlBar"].exists, "这条用例只在窄屏上有意义")
+        func dragUp(from start: XCUICoordinate) {
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -400)), withVelocity: .fast, thenHoldForDuration: 0.3)
+        }
+        overview.tap()
+        XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        let resting = done.frame, center = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: resting.midY))
+        for start in [center, done.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))] {
+            dragUp(from: start)
+            sleep(1)
+            XCTAssertTrue(done.isHittable, "总览还开着")
+            XCTAssertEqual(done.frame.midY, resting.midY, accuracy: 1, "底栏被拖上去了")
+            XCTAssertFalse(files.isHittable, "露出了文件列表")
+        }
+        done.tap()
+        XCTAssertTrue(overview.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        dragUp(from: center)
+        XCTAssertTrue(files.wait(for: \.isHittable, toEqual: true, timeout: 5), "收起总览以后面板拉不起来了")
+    }
+
+    /// 旁白用手指点得到总览里的东西。总览垫在页面那一层下面，那一层光是看不见不够，还要不接触摸、对旁白隐藏，
+    /// 不然点「完成」念的是底下的「标签页」（iPad；手机的「完成」在面板里，不会挡住）。
+    @MainActor
+    func testVoiceOverReachesTheOverviewByTouch() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "欢迎使用斟酌", in: app))
+        // 断言失败时用例当场中断，`defer` 不会执行，旁白就一直开着，后面的用例全都点不准
+        let voiceOver = XCUIDevice.shared.voiceOverService
+        addTeardownBlock { @MainActor in try? voiceOver.disable() }
+        // 旁白开着时要按坐标点：对着 iPad 总览的「完成」直接 `tap()`，焦点不动（iOS 27.3 模拟器）
+        func center(of element: XCUIElement) -> XCUICoordinate { element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)) }
+        let overview = center(of: app.buttons["标签页"].firstMatch)
+        try voiceOver.enable()
+        sleep(3)
+        overview.tap()
+        sleep(1)
+        overview.doubleTap()
+        let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'overviewTab.' AND isSelected == true")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        sleep(2)
+        for (element, name) in [(MDMdEUITestSupport.overviewButton("完成", in: app), "完成"), (card, card.label)] {
+            center(of: element).tap()
+            sleep(1)
+            let spoken = try voiceOver.currentSpeech().utterance
+            XCTAssertTrue(spoken.contains(name), "点了“\(name)”，念的是“\(spoken)”")
+        }
     }
 
     /// 审计第十节第 3 部分：同一篇文稿一个编辑标签页、一个并排标签页，来回切换不能闪退。

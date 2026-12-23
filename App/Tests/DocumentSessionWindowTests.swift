@@ -39,7 +39,7 @@ final class DocumentSessionWindowTests: XCTestCase {
         XCTAssertEqual(session.readingLine(for: a, previewOnly: true), 0)
         session.scrollPreview(toLine: 5, windowID: a)
         XCTAssertEqual(probeA.previewScrolls, [])
-        _ = session.captureContentSnapshot(display: .preview, windowID: a, quality: .thumbnail)
+        _ = session.captureContentSnapshot(display: .preview, windowID: a)
         XCTAssertEqual(probeA.snapshotRequests, 0)
         // 指名给它的提示找不到它了，交给还开着的那个窗口
         session.notifyShowToast("给甲", preferredWindowID: a)
@@ -53,7 +53,7 @@ final class DocumentSessionWindowTests: XCTestCase {
         XCTAssertEqual(session.previewStartLine(for: b), 78)
         session.scrollPreview(toLine: 6, windowID: b)
         XCTAssertEqual(probeB.previewScrolls, [6])
-        _ = session.captureContentSnapshot(display: .preview, windowID: b, quality: .thumbnail)
+        _ = session.captureContentSnapshot(display: .preview, windowID: b)
         XCTAssertEqual(probeB.snapshotRequests, 1)
         await session.discardAndCloseDocument()
     }
@@ -495,7 +495,7 @@ final class DocumentSessionWindowTests: XCTestCase {
             onSaveError: { probe.saveErrors.append($0.message) }
         )
         session.setPreviewScrollHandler({ probe.previewScrolls.append($0) }, for: windowID)
-        session.setPreviewSnapshotProvider({ _ in
+        session.setPreviewSnapshotProvider({
             probe.snapshotRequests += 1
             return nil
         }, for: windowID)

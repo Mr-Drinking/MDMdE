@@ -13,6 +13,11 @@ import UIKit
 extension WindowModel {
     // MARK: 选中、新建、复制与重排
 
+    /// 换页的动画。总览开着时不带：页面要从卡片里放大出来，自己再淡入淡出会糊成一团。
+    func withPageAnimation(_ animated: Bool = true, _ change: () -> Void) {
+        withAnimation(animated && !showsOverview ? .snappy(duration: 0.22) : nil, change)
+    }
+
     func selectTab(_ id: UUID, animated: Bool = true) {
         guard id != selectedID,
               tabs.contains(where: { $0.id == id })
@@ -21,13 +26,7 @@ extension WindowModel {
         dismissKeyboard()
         endAddressEditing()
         sessions.snapshotAllAndPersist()
-        if animated {
-            withAnimation(.snappy(duration: 0.22)) {
-                selectedID = id
-            }
-        } else {
-            selectedID = id
-        }
+        withPageAnimation(animated) { selectedID = id }
     }
 
     func newTab(page: TabPage = .startPage, display: DocDisplay = .edit, openerID: UUID? = nil, animated: Bool = true) {
@@ -37,15 +36,11 @@ extension WindowModel {
         collapsePersistentFileSheet()
         let tab = BrowserTab(page: page, display: display, openerID: openerID)
         let insertAt = min(currentIndex + 1, tabs.count)
-        if animated {
-            withAnimation(.snappy(duration: 0.22)) {
-                tabs.insert(tab, at: insertAt)
-                selectedID = tab.id
-            }
-        } else {
+        withPageAnimation(animated) {
             tabs.insert(tab, at: insertAt)
             selectedID = tab.id
         }
+        closeTabOverview()
     }
 
     /// 复制标签页：在原标签页右边插一个一模一样的（页面、显示方式、前进后退记录都带上），选中不变。
@@ -59,9 +54,7 @@ extension WindowModel {
         copy.openerID = id
         tabs.insert(copy, at: index + 1)
         sessionIDByTab[copy.id] = existingSession(for: tabs[index])?.id
-        if let snapshot = tabSnapshots[id] {
-            tabSnapshots[copy.id] = snapshot
-        }
+        if let thumbnail = tabSnapshots[id] { setThumbnail(thumbnail, for: copy.id) }
     }
 
     /// 拖动重排（标签条与总览共用）。新顺序由 MarkdownCore.TabListLogic 算出（有单元测试）。
@@ -104,6 +97,7 @@ extension WindowModel {
         let restored = recentlyClosed.remove(at: index)
         if let path = restored.documentPath, let existing = tab(showingDocument: path) {
             selectTab(existing.id, animated: animated)
+            closeTabOverview()
             return
         }
         captureCurrentTabSnapshot()
@@ -114,15 +108,11 @@ extension WindowModel {
             return
         }
         let insertAt = min(currentIndex + 1, tabs.count)
-        if animated {
-            withAnimation(.snappy(duration: 0.22)) {
-                tabs.insert(copy, at: insertAt)
-                selectedID = copy.id
-            }
-        } else {
+        withPageAnimation(animated) {
             tabs.insert(copy, at: insertAt)
             selectedID = copy.id
         }
+        closeTabOverview()
     }
 
     func reopenMostRecentlyClosedTab() {
@@ -144,57 +134,102 @@ extension WindowModel {
 
     // MARK: 标签页总览与截图
 
-    /// 抓取当前页面的纯内容截图（起始页、编辑器或预览 WKWebView，裁掉顶栏后面那一截）：缩略图存给标签页总览的卡片，
-    /// 截到的原图返回给调用方。拍不到（视图不在屏幕上）时保留上一张缩略图，返回 nil。
-    @discardableResult
-    func captureCurrentTabSnapshot(_ quality: TabSnapshotQuality = .thumbnail) -> TabContentSnapshot? {
-        guard !showsOverview else { return nil }
+    /// 抓取当前页面的纯内容截图（起始页、编辑器或预览 WKWebView，裁掉顶栏后面那一截），存给标签页总览的卡片。
+    /// 拍不到（视图不在屏幕上）时保留上一张。
+    func captureCurrentTabSnapshot() {
+        // 进出总览的那半秒不拍：页面带着缩放，拍一张还要占住主线程几帧。没画好的也不拍：拍到的是白页，或者上一篇
+        guard !overview.isMounted, isCurrentPageDrawn else { return }
         let shot: TabContentSnapshot?
         switch currentPage {
         case .startPage:
-            shot = startPageSnapshotProvider?(quality)
-        case .document:
-            guard let session = existingSession(for: currentTab), session.isLoaded else {
-                tabSnapshots.removeValue(forKey: selectedID)
-                return nil
+            shot = screen.startPageSnapshot?()
+        case .document(let path):
+            let session = existingSession(for: currentTab)
+            guard let session, session.isLoaded else {
+                // 打不开、找不到了，不再摆着原来的画面。还在等的（连 iCloud、下载）留着
+                let isGone = session.map { $0.loadError != nil } ?? !(store.isFile(path) || store.mayStillExist(path))
+                if isGone { setThumbnail(nil, for: selectedID) }
+                return
             }
-            shot = session.captureContentSnapshot(display: currentDisplay, windowID: windowID, quality: quality)
+            // 选了并排、放不下时（竖屏手机），看得见的只有预览
+            let isPreviewOnly = currentDisplay.showsPreviewOnly(allowsSplit: usesSidebarLayout)
+            shot = session.captureContentSnapshot(display: isPreviewOnly ? .preview : currentDisplay, windowID: windowID)
         }
-        guard let shot else { return nil }
-        tabSnapshots[selectedID] = quality == .full ? TabContentSnapshotter.thumbnail(from: shot) : shot.image
-        lastContentFrameInWindow = shot.frameInWindow
-        return shot
+        if let shot {
+            setThumbnail(TabContentSnapshotter.thumbnail(
+                of: shot, page: currentPage, in: screen.contentRegion, background: pageBackgroundColor(of: currentTab)
+            ), for: selectedID)
+        }
     }
 
-    /// 打开标签页总览。先拍一张当前页的全分辨率截图，总览打开时由它从整页缩进自己的卡片（TabOverviewHost）。
-    /// 总览是不带系统动画弹出的全屏层：开合动画全由 TabOverviewHost 自己做。
-    /// 总览开着的时候来的弹窗，等它收掉再出。
+    /// 这些文稿的画面作废：文稿没了，或者同一个路径已经不是原来那一篇。
+    func discardThumbnails(where matches: (String) -> Bool, onlyUnopened: Bool = false) {
+        for tab in tabs where tab.documentPath.map(matches) == true && !(onlyUnopened && existingSession(for: tab) != nil) {
+            setThumbnail(nil, for: tab.id)
+        }
+    }
+
+    /// 「纯黑背景」开关变了：打开着的文稿，深色的画面底色对不上了，作废，用文字画。没打开过的照用。
+    func discardDarkThumbnailsOfOpenDocuments() {
+        for tab in tabs where tabSnapshots[tab.id]?.isDark == true && existingSession(for: tab)?.isLoaded == true {
+            setThumbnail(nil, for: tab.id)
+        }
+    }
+
+    /// 这个标签页的画面，没有合用的为 nil：拍的要是它此刻停的那一页。
+    /// 深浅色对不上的，有字可画就用字画；重开 App 后还没打开过的照用，总比一张空卡片强。
+    func thumbnail(of tab: BrowserTab, isDark: Bool) -> TabThumbnail? {
+        guard let shot = tabSnapshots[tab.id], shot.page == tab.currentPage else { return nil }
+        if shot.isDark == isDark { return shot }
+        return tab.documentPath != nil && existingSession(for: tab)?.isLoaded != true ? shot : nil
+    }
+
+    /// 重开 App 后还没去看过的、内存吃紧时放掉的，画面从磁盘取。等打开总览才取，不拖慢启动，也不白占内存。
+    private func loadStoredThumbnails() {
+        guard isPrimaryTabPersistence, let disk = shared.thumbnailDisk else { return }
+        let missing = documentsByTab.filter { tabSnapshots[$0.key]?.page != .document($0.value) }
+        guard !missing.isEmpty else { return }
+        Task {
+            // 取的时候标签页可能换了页、拍到了新的
+            let found = await disk.load(missing).filter { tab, shot in
+                documentsByTab[tab] == shot.page.documentPath && tabSnapshots[tab]?.page != shot.page
+            }
+            if !found.isEmpty { adoptStoredThumbnails(found) }
+        }
+    }
+
+    /// 打开标签页总览；已经开着就收起（⇧⌘\）。总览垫在页面下面，页面自己缩进卡片（TabOverviewTransition.swift）。
+    /// 菜单命令、快捷键：再按一次就收起。
+    func toggleTabOverview() {
+        if showsOverview { closeTabOverview() } else { openTabOverview() }
+    }
+
+    /// 已经开着就不理：连点两下「标签页」，第二下还是送到这个按钮上，不能又收起来。
     func openTabOverview() {
-        // 菜单命令、快捷键什么时候都按得到：有弹窗先答弹窗；开着表单、共享表单时总览弹不出来，全屏层还会卡在屏幕上。
+        // 菜单命令、快捷键什么时候都按得到：有弹窗先答弹窗；开着表单、共享表单时不理，总览在它们下面。
         // 弹窗正在收起时照开，它在自己的窗口里，碍不着总览
         guard !showsOverview, !isShareSheetOnScreen, activeSheet == nil, pendingActiveSheet == nil, dialogs.all.isEmpty else { return }
         pendingQuickLookTask?.cancel()
         pendingQuickLookTask = nil
         endAddressEditing()
-        let shot = captureCurrentTabSnapshot(.full)
-        overviewTransitionSnapshot = shot.map { OverviewTransitionSnapshot(tabID: selectedID, snapshot: $0) }
+        existingSession(for: currentTab)?.existingEditorController(for: windowID)?.dismissFindNavigatorIfActive()
+        captureCurrentTabSnapshot()
+        loadStoredThumbnails()
         dismissKeyboard()
         collapsePersistentFileSheet()
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            showsOverview = true
-        }
+        // 横屏手机的浮层边栏在页面上面，不收的话会盖住总览
+        compactHeightSidebarVisibility = .detailOnly
+        showsOverview = true
     }
 
-    /// 收起总览（由 TabOverviewHost 在开合动画做完后调用）：不带系统动画，下面已经是切好的页面。
-    func finishClosingOverview() {
-        overviewTransitionSnapshot = nil
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            showsOverview = false
-        }
+    /// 收起总览，回到 `id` 那一页（不给就是当前页）。先切好标签页，页面再从它的卡片里放大出来。
+    /// 要到某一页上去做的事（新建标签页、打开文稿、地址栏、返回）都先经过这里，总览开着时快捷键照样按得到。
+    func closeTabOverview(selecting id: UUID? = nil) {
+        guard showsOverview else { return }
+        if let id { selectTab(id, animated: false) }
+        // 会话先取出来：页面画好没有按会话认。等页面自己去取就晚了一拍，缩略图会先撤掉，露出空白的页面
+        if let document = currentDocument { _ = documentSession(for: document, tabID: selectedID) }
+        showsOverview = false
     }
 
     // MARK: 预览与查找

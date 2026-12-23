@@ -130,6 +130,7 @@ private struct DocumentSessionContentView: View {
     let onScrollChromeUpdate: (ScrollChromeSample) -> Void
 
     @Environment(WindowModel.self) private var model
+    @Environment(WorkspaceScreen.self) private var screen
     @Environment(\.displayScale) private var displayScale
     @State private var recoveryHeight: CGFloat = 0
     @State private var slowSaveID: SessionID?
@@ -349,8 +350,14 @@ private struct DocumentSessionContentView: View {
             : 0
     }
 
+    /// 这一页所在的布局是不是窗口此刻用的那一套。手机转屏时两套布局会同时活一阵，退场的那套里系统还会把编辑器的容器、网页各重建一份，
+    /// 谁后登记谁算数的话，编辑器、预览的入口就被它带走了。到用的时候现读，不存下来。
+    private var isInCurrentLayout: () -> Bool { { [model, allowsSplit] in model.usesSidebarLayout == allowsSplit } }
+
     private func editorSurface(leading: CGFloat, trailing: CGFloat) -> some View {
-        EditorHostView(
+        // 读一次：窗口换了布局，两边都要重新认一遍
+        let _ = model.usesSidebarLayout
+        return EditorHostView(
             editorController: editorController,
             preferences: model.editorPreferences,
             chromeTopInset: topSafeArea + chromeTopInset + recoveryInset,
@@ -358,14 +365,16 @@ private struct DocumentSessionContentView: View {
             scrollIndicatorTopInset: scrollIndicatorTopInset,
             scrollIndicatorBottomInset: scrollIndicatorBottomInset,
             leadingInset: leading,
-            trailingInset: trailing
+            trailingInset: trailing,
+            isInCurrentLayout: isInCurrentLayout
         )
         .ignoresSafeArea(.container)
         .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
     private func previewSurface(leading: CGFloat, trailing: CGFloat) -> some View {
-        let windowID = model.windowID
+        let _ = model.usesSidebarLayout
+        let windowID = model.windowID, isInCurrentLayout = isInCurrentLayout
         var preview = GFMPreviewWebView(
             documentPath: path,
             documentIdentity: ObjectIdentifier(session),
@@ -409,13 +418,14 @@ private struct DocumentSessionContentView: View {
         }
         preview.onRegisterScrollToLineHandler = { handler in
             // 编辑器滚动、大纲跳转时直接调用预览滚动，不经 SwiftUI 重算（审计第十节第 5 部分第 1 条）
-            session.setPreviewScrollHandler(handler, for: model.windowID)
+            if isInCurrentLayout() { session.setPreviewScrollHandler(handler, for: model.windowID) }
         }
         preview.onRegisterReloadHandler = { handler in
             previewActions.reload = handler
         }
+        preview.onRendered = { [weak screen] document, view in screen?.previewRendered(document, in: view) }
         preview.onRegisterSnapshotProvider = { provider in
-            session.setPreviewSnapshotProvider(provider, for: model.windowID)
+            if isInCurrentLayout() { session.setPreviewSnapshotProvider(provider, for: model.windowID) }
         }
         return preview
             .ignoresSafeArea(.container)

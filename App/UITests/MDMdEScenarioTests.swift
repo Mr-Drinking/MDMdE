@@ -301,7 +301,7 @@ final class MDMdEScenarioTests: XCTestCase {
                     print("找不到编辑器")
                 }
             case "dismiss":
-                let done = app.buttons["完成"].firstMatch
+                let done = MDMdEUITestSupport.overviewButton("完成", in: app)
                 if done.waitForExistence(timeout: 3) {
                     done.tap()
                     sleep(1)

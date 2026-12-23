@@ -45,7 +45,7 @@ final class DocumentSession: DocumentSessionCore {
         /// 让这个窗口的预览滚到某一行；预览接上才有。
         var previewScrollHandler: ((Double) -> Void)?
         /// 截这个窗口的预览画面；预览接上才有。
-        var previewSnapshotProvider: ((TabSnapshotQuality) -> TabContentSnapshot?)?
+        var previewSnapshotProvider: (() -> TabContentSnapshot?)?
         /// 并排时编辑区和预览谁带谁滚。
         var scrollSync = ScrollSyncLogic()
         /// 编辑区最近的顶行（0 基源码行号，带小数）。
@@ -105,10 +105,7 @@ final class DocumentSession: DocumentSessionCore {
         return Int(window.liveTopLine)
     }
 
-    func setPreviewSnapshotProvider(
-        _ provider: ((TabSnapshotQuality) -> TabContentSnapshot?)?,
-        for windowID: UUID
-    ) {
+    func setPreviewSnapshotProvider(_ provider: (() -> TabContentSnapshot?)?, for windowID: UUID) {
         if let provider {
             windows[windowID, default: WindowState()].previewSnapshotProvider = provider
         } else {
@@ -590,21 +587,18 @@ final class DocumentSession: DocumentSessionCore {
     // MARK: - 截图与视口
 
     /// 抓取纯内容区域页面截图。
-    func captureContentSnapshot(display: DocDisplay, windowID: UUID, quality: TabSnapshotQuality) -> TabContentSnapshot? {
+    func captureContentSnapshot(display: DocDisplay, windowID: UUID) -> TabContentSnapshot? {
         let controller = existingEditorController(for: windowID)
             ?? mostRecentEditorWindowID().flatMap { existingEditorController(for: $0) }
         let previewProvider = windows[windowID]?.previewSnapshotProvider
         switch display {
         case .preview:
-            return previewProvider?(quality)
+            return previewProvider?()
         case .edit:
-            return controller?.capturePureContentSnapshot(quality)
+            return controller?.capturePureContentSnapshot()
         case .split:
-            let editorShot = controller?.capturePureContentSnapshot(quality)
-            let previewShot = previewProvider?(quality)
-            guard let left = editorShot, let right = previewShot else {
-                return editorShot ?? previewShot
-            }
+            // 少了哪一半都不要：App 退到后台时网页已经不画了，只剩编辑区的那半张会盖掉原来完整的
+            guard let left = controller?.capturePureContentSnapshot(), let right = previewProvider?() else { return nil }
             return TabContentSnapshotter.sideBySide(left, right)
         }
     }

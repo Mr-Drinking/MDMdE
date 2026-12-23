@@ -449,17 +449,17 @@ final class WindowDialogPresentationTests: XCTestCase {
         try await expectNothing()
     }
 
-    /// 总览开着的时候来的弹窗，等它收掉再出；有弹窗的时候开不了总览。
-    func testDialogsWaitForTheOverview() async throws {
+    /// 总览和页面在同一层，开着的时候来的弹窗照样出得来，收起总览也不碍着它；有弹窗的时候开不了总览。
+    func testDialogsAppearOverTheOverview() async throws {
         try await launch()
-        for delay in [0, 60, 300] {
+        for delay in [0, 60, 300, 900] {
             model.openTabOverview()
-            try await waitUntil("总览") { self.chain.count > self.restingCount }
-            let id = ask("总览里出的错")
             try await Task.sleep(for: .milliseconds(delay))
-            XCTAssertNil(top)
-            model.finishClosingOverview()
-            try await expect("总览里出的错")
+            let id = ask("总览里出的错")
+            let shown = try await expect("总览里出的错", "总览打开\(delay)毫秒")
+            XCTAssertTrue(model.showsOverview)
+            try await closeOverview()
+            XCTAssertTrue(top === shown, "还是原来那一个")
             model.openTabOverview()
             XCTAssertFalse(model.showsOverview, "弹窗还没答，总览不开")
             model.cancelDialog(id)
@@ -558,11 +558,11 @@ final class WindowDialogPresentationTests: XCTestCase {
         if first == nil { XCTAssertGreaterThan(turns, 0, "这几段里没有一次是弹窗开着时转屏") }
     }
 
-    /// App 里开合动画做完才收，那时总览一定已经弹出来了。
+    /// 收起总览，等它从页面下面拿掉。
     private func closeOverview() async throws {
         guard model.showsOverview else { return }
-        try await waitUntil("总览没弹出来：\(situation)") { self.chain.count > self.restingCount && self.isMainSettled }
-        model.finishClosingOverview()
+        model.closeTabOverview()
+        try await waitUntil("总览没收完：\(situation)") { !self.model.overview.isMounted }
     }
 
     /// 还等着面板收走的也算：文件被删掉、iCloud不可用时，App也是两处一起清。
@@ -672,7 +672,7 @@ final class WindowDialogPresentationTests: XCTestCase {
         return alert.id
     }
 
-    /// 主窗口里一层层弹着的：常驻面板、设置、总览。
+    /// 主窗口里一层层弹着的：常驻面板、设置。
     private var chain: [UIViewController] {
         var all = [window.rootViewController].compactMap(\.self)
         while let next = all.last?.presentedViewController { all.append(next) }

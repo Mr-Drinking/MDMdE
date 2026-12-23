@@ -33,5 +33,6 @@
   2026-12-15 iOS 27.3（24C64）模拟器复测仍复现：带 `NSTextContentStorageDelegate` 动画切换 956 ↔ 440pt 时首轮回宽即塌陷到 `h=196, y=0` 并持续锁死；纯原生改边距→`setContentOffset`→改宽后 `layoutViewport()` 也无法恢复，整篇失效并 `ensureLayout` 才恢复（零宽预载入 10 万字的简化探针本次未触发）。
   TextKit 2 的 `UITextView` 不认 `textContainer.widthTracksTextView = false`：设了以后改视图宽度，容器照样按「视图宽度减当前边距」变（iOS 27.2 模拟器日志；iOS 27.3 模拟器复测仍复现，设 500pt 后视图缩至 250pt 左右各 20pt 边距仍被改写为 210pt）。
 - 常驻的 `EditorViewController` 换容器（转屏、宽窄切换、进出并排）时新旧两棵视图树会短暂并存，旧容器的 update 晚到会把编辑器抢回去，
-  随后旧容器拆除时编辑器被一起摘掉，正文整块空白（深色下全黑；机制是推断，按它改后复现用例通过）。只让最新认领的容器挂编辑器，拆除时交还给剩下的最新容器
+  随后旧容器拆除时编辑器被一起摘掉，正文整块空白（深色下全黑；机制是推断，按它改后复现用例通过）。所以挂在哪儿统一由`EditorContainerController.holder(of:)`定：窗口此刻用的那套布局里最新认领的；都不在里面时取最新认领的；拆除时交还给剩下的。
+  不能只看先后：横屏转竖屏时，退场的分栏会把详情列重建一次，冒出一个更新的容器来认领，有时迟迟不拆，新的那一页就一直空着（iOS 27.3 模拟器，18 Pro Max，整组用例连着跑才出现）
   （`EditorContainerController.claim(_:)`、`releaseClaim()`）。这个问题浅色、接硬件键盘时复现不出来，要用深色加软键盘试。

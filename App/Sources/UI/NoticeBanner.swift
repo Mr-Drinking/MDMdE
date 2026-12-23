@@ -18,7 +18,7 @@ struct NoticeBanner: View {
 
     /// 真的看得见：窗口在前台，上面没有盖着别的。看见了才算提示过。
     private var isInSight: Bool {
-        guard model.isSceneActive, !model.hasAnyModalPresented else { return false }
+        guard model.isSceneActive, !model.hasAnyModalPresented, !model.showsOverview else { return false }
         let isCoveredByPanel = !model.usesSidebarLayout && model.fileTreeDetent == .large
         return isInFilePanel ? isCoveredByPanel : !isCoveredByPanel && !model.isAddressEditing
     }

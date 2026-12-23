@@ -910,6 +910,8 @@ async function render(markdown, options) {
   root.innerHTML = toHtml(markdown);
   const htmlMs = performance.now() - t0;
   if (options && typeof options.line === 'number') scrollToLine(options.line);
+  // 字已经换上、滚到位了，公式和图在后面补。App 换文稿时等这一声再露出网页，免得闪出上一篇
+  if (options && options.serial) post({ type: 'shown', serial: options.serial });
 
   const tMath = performance.now();
   const formulas = await renderMath(root, gen);

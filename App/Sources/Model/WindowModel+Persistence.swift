@@ -39,6 +39,8 @@ extension WindowModel {
                         : PathIdentity($0, caseSensitive: true) == PathIdentity(event.path, caseSensitive: true)
                 }
                 dismissDialogs(about: matches, keepsUnsavedClose: true)
+                // 没打开过的，页面上已经是「找不到文稿」，卡片不能还摆着它的内容。打开着的内容还在，画面留着
+                discardThumbnails(where: matches, onlyUnopened: true)
             }
         }
     }
@@ -67,6 +69,12 @@ extension WindowModel {
         }
         // 规范等价的路径也要把新的UTF-8写法写回历史。
         let bindings = sessionIDByTab
+        for (old, new) in zip(tabs, updated) {
+            // 按字节比：只换了 Unicode 写法的，字符串比较当成一样，磁盘上的文件名却对不上了
+            if let from = old.documentPath, let to = new.documentPath, !from.utf8.elementsEqual(to.utf8) {
+                renameThumbnail(of: old.id, from: from, to: to)
+            }
+        }
         tabs = updated
         // 旧页跟着外部文件夹换了名字，页面换了路径就按路径重新绑定。旧会话不占路径，要按原来的绑定接回去，
         // 不然这一页会换成同名的另一篇，没存的字也没了入口。
@@ -139,14 +147,14 @@ extension WindowModel {
             let tab = tabs[index]
             guard let path = tab.documentPath, let id = sessionIDByTab[tab.id], ids.contains(id) else { continue }
             tabs[index].replaceDocumentsWithStartPage { $0 == path }
-            tabSnapshots.removeValue(forKey: tab.id)
+            setThumbnail(nil, for: tab.id)
         }
     }
 
     func clearSessionBindings(for ids: Set<SessionID>) {
         for tab in tabs where sessionIDByTab[tab.id].map(ids.contains) == true {
             sessionIDByTab.removeValue(forKey: tab.id)
-            tabSnapshots.removeValue(forKey: tab.id)
+            setThumbnail(nil, for: tab.id)
         }
     }
 
@@ -190,7 +198,7 @@ extension WindowModel {
             } == true
             tabs[i].removeDocuments(preservingCurrentPage: detached, where: isGone)
             if previousPage != tabs[i].currentPage {
-                tabSnapshots.removeValue(forKey: tabs[i].id)
+                setThumbnail(nil, for: tabs[i].id)
             }
         }
     }
@@ -221,7 +229,7 @@ extension WindowModel {
             }
             // 「前进」栈里还有文件夹
             updated[i].pathForwardStack.removeAll { isMissing($0) && !store.isFolder($0) }
-            if updated[i].currentPage != tabs[i].currentPage { tabSnapshots.removeValue(forKey: tabs[i].id) }
+            if updated[i].currentPage != tabs[i].currentPage { setThumbnail(nil, for: tabs[i].id) }
         }
         if updated != tabs {
             tabs = updated

@@ -136,6 +136,8 @@ extension WindowModel {
     }
 
     func beginAddressEditing(mode: QuickOpenMode? = nil) {
+        // 开着总览时按 ⌘L：地址栏在页面上，先回到页面
+        closeTabOverview()
         collapsePersistentFileSheet()
         if let mode { quickOpenMode = mode }
         let editable = currentEditableAddress

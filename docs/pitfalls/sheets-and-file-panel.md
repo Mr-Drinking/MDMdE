@@ -34,10 +34,15 @@
 - 直接用 UIKit 从主窗口的控制器弹也会撞上：`present` 遇到别的弹出收起没做完时会往后压；`UIDocumentPickerViewController`、`QLPreviewController` 要等另一个进程准备好才真的弹出来，
   头一次两三秒，这期间 `presentedViewController`、`presentingViewController` 都是空的。这时常驻面板收走又回来（转屏两次），SwiftUI 和 UIKit 对「面板在不在」记岔了，面板再也不出现。
   所以弹窗放在自己的窗口里（`DialogPresenter`），用 `present` 的完成回调认「弹上了」。
-- 主窗口上有东西弹着、正在收起时打开标签页总览（`fullScreenCover`），全屏层会卡在屏幕上，同一层上以后的弹出也都失灵（提示框挂在主窗口时量到的）。设置、大纲、共享表单现在还在主窗口上，
-  快捷键什么时候都按得到，`openTabOverview` 自己要判断。弹窗在自己的窗口里，收起的途中开总览没有事（`testOverviewOpensWhileADialogIsLeaving`）。
+- 主窗口上有东西弹着、正在收起时再弹 `fullScreenCover`，全屏层会卡在屏幕上，同一层上以后的弹出也都失灵（提示框挂在主窗口时量到的）。
+- 手机转成横屏、高度一变紧凑，系统默认把 sheet 当成盖住整屏的：胶囊变成方块，`presentationBackgroundInteraction(.enabled(upThrough: .medium))` 也不再算数，
+  常驻文件面板收走的那零点几秒里整屏会暗一下（iOS 27.3 模拟器）。加 `.presentationCompactAdaptation(.sheet)`，紧凑高度时背景交互改用 `.enabled`（`PersistentFileSheet`）。
+- sheet 没有「不让拖」的公开开关。只留一个档位、加上 `interactiveDismissDisabled`，往上拽照样会弹性拉长，跟着高度显出来的内容就露出来了；
+  临时只留一档还有一个毛病：面板正从中等高度往下收时，系统直接跳过去。放一个自己的 `UIPanGestureRecognizer`，在代理里让别的拖动都等它失败
+  （`shouldBeRequiredToFailBy`），面板就不动（`SheetDragBlocker`，iOS 27.3 模拟器，真机**未验证**）。接这个手势的点按区只加在要拦的那一条上：
+  加在整块面板上，里面带标识的无障碍容器（`sheetControlBar`）会被撑成整块面板那么大。
 - 用户按了提示框的按钮、在选择器里选好了文件、关掉快速查看，回调都在控制器从屏幕上消失的同一刻到，不会更晚（iOS 27.3 模拟器）。往下划掉文件选择器，也会来 `documentPickerWasCancelled`。
-- 总览、共享表单从常驻文件面板上弹，面板随键盘显隐会把它们一起带走。这类弹出和「马上就要弹窗」的等待状态都要算进 `pinsPersistentSheetVisibility`，把面板钉住（0.2.3 验收 4.6）。
+- 共享表单从常驻文件面板上弹，面板随键盘显隐会把它一起带走。这类弹出和「马上就要弹窗」的等待状态都要算进 `pinsPersistentSheetVisibility`，把面板钉住（0.2.3 验收 4.6）。
   共享要先下载、存盘，能等上几分钟，这一段不算，真要弹的那一刻才钉（`isShareSheetOnScreen`）：一直钉着，打字时面板不收，横屏发起再转回竖屏底栏整条不见。
   正要换成设置、大纲这类表单时例外：面板不收走，表单弹不出来。
 - 跨转屏保留状态的二级弹窗（`ActiveSheet`：设置、大纲、统计、移动目标选择）不能重复挂在随宽窄屏显隐的 `PersistentFileSheet` 里：

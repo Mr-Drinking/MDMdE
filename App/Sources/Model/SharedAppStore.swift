@@ -23,6 +23,8 @@ final class SharedAppStore {
     @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored let iCloudSync: ICloudSyncService?
     @ObservationIgnored let preferencesSync: CloudPreferencesSync?
+    /// 标签页缩略图在磁盘上的那一份，只存主窗口的。
+    @ObservationIgnored let thumbnailDisk: TabThumbnailDisk?
     /// 按账号整理收藏时（去掉旧账号的 iCloud 条目）只改本机，这一下不触发同步合并（`reconcileFavoriteAccount`）。
     @ObservationIgnored private var isChangingFavoritesLocallyOnly = false
     /// 正在异步关闭 iCloud 云盘并驱逐本地副本，阻止并发重入与中途开关回弹。
@@ -196,10 +198,9 @@ final class SharedAppStore {
                 applyAllWindowsInterfaceStyle()
             }
             sessions.updatePreferences(editorPreferences)
-            if oldValue.theme != editorPreferences.theme || oldValue.usesOLEDBlack != editorPreferences.usesOLEDBlack {
-                for win in registeredWindows {
-                    win.tabSnapshots.removeAll()
-                }
+            // 换深浅色不用清：缩略图记着自己是深是浅
+            if oldValue.usesOLEDBlack != editorPreferences.usesOLEDBlack {
+                for win in registeredWindows { win.discardDarkThumbnailsOfOpenDocuments() }
             }
             pushPreferencesToCloudIfNeeded()
         }
@@ -330,7 +331,8 @@ final class SharedAppStore {
         defaults: UserDefaults = .standard,
         iCloudSync: ICloudSyncService? = nil,
         preferencesSync: CloudPreferencesSync? = nil,
-        backupDirectory: URL? = nil
+        backupDirectory: URL? = nil,
+        thumbnailDirectory: URL? = nil
     ) {
         self.defaults = defaults
         let isDefaultProductionSetup = (store == nil && iCloudSync == nil && preferencesSync == nil)
@@ -350,6 +352,8 @@ final class SharedAppStore {
         let resolvedPrefSync = preferencesSync ?? (isDefaultProductionSetup ? CloudPreferencesSync(defaults: defaults) : nil)
         self.iCloudSync = resolvedICloudSync
         self.preferencesSync = resolvedPrefSync
+        self.thumbnailDisk = (thumbnailDirectory ?? (isDefaultProductionSetup ? URL.cachesDirectory.appending(path: "TabThumbnails") : nil))
+            .map(TabThumbnailDisk.init)
         let persistedAccount = defaults.data(forKey: ICloudSyncService.lastIdentityTokenDefaultsKey)
         let isExplicitlyDisabled = (resolvedStore.iCloudState == .disabledByUser)
             && (resolvedICloudSync?.hasExplicitUserPreference != false)
@@ -672,6 +676,7 @@ final class SharedAppStore {
         }
         if let previousAccount, let account = iCloudFreeze.confirmedAccount, !SyncAccountIdentity.isSame(previousAccount, account) {
             uncheckedParts[.iCloud] = .accountChanged
+            discardICloudThumbnails()
         }
         // 空容器换址时同一信号需要先锁旧容器，再启用新容器。
         if transition.didBecomeUsable {
@@ -779,6 +784,8 @@ final class SharedAppStore {
             resolveTargetResult: { targets[$0.id] ?? .temporarilyUnavailable },
             isStillNormal: isStillNormal
         )
+        // 冻结期间还看得到旧稿，可能又拍了一张
+        if ticket.accountChanged { discardICloudThumbnails() }
         let onlyTemporarilyUnavailableRemain = sessions.frozenSessionIDs().allSatisfy { outcomes[$0] == .temporarilyUnavailable }
         guard isStillNormal(), onlyTemporarilyUnavailableRemain else { return }
 
@@ -997,6 +1004,11 @@ final class SharedAppStore {
             }
             return error
         }
+    }
+
+    /// 换了 Apple 账号：同一个路径在新账号里是另一篇，画面只按路径认，旧账号的不能留着给它用。
+    private func discardICloudThumbnails() {
+        for win in registeredWindows { win.discardThumbnails(where: WorkspacePath.isICloudContainerPath) }
     }
 
     /// 关 iCloud 云盘、换账号时清掉本机记着的 iCloud 路径（快照、最近项目、展开状态、标签页）。
@@ -1347,9 +1359,7 @@ final class SharedAppStore {
     }
 
     func handleMemoryWarning() {
-        for win in registeredWindows {
-            win.tabSnapshots.removeAll()
-        }
+        for win in registeredWindows { win.releaseThumbnails() }
         pruneAllUnusedSessions()
     }
 

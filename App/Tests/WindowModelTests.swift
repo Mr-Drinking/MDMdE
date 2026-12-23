@@ -215,7 +215,7 @@ final class WindowModelTests: XCTestCase {
         app.win.tabs = [tab, sibling]
         app.win.selectedID = tab.id
         app.win.recentlyClosed = [closed, sibling]
-        app.win.tabSnapshots[tab.id] = UIImage()
+        app.win.setThumbnail(thumbnail(of: tab), for: tab.id)
 
         app.shared.publishInternalRewrites(["笔记/旧": "归档/新"])
 
@@ -227,7 +227,7 @@ final class WindowModelTests: XCTestCase {
         ], forward: ["归档/新/丙.md", "归档/新", "笔记/别的.md"])
         XCTAssertEqual(app.win.tabs, [expected, sibling], "标识、当前位置、显示方式、来源标签页都不变，名字只是以「旧」开头的不动")
         XCTAssertEqual(app.win.currentDocument, "归档/新/乙.md")
-        XCTAssertNotNil(app.win.tabSnapshots[tab.id], "改名不换页面，截图留着")
+        XCTAssertEqual(app.win.tabSnapshots[tab.id]?.page, .document("归档/新/乙.md"), "改名不换页面，截图留着，跟着换成新名字")
         let expectedClosed = replacing(closed, entries: [entry(.document("归档/新/丁.md")), entry(.document("归档/新"), .preview)], forward: ["归档/新/戊.md"])
         XCTAssertEqual(app.win.recentlyClosed, [expectedClosed, sibling])
     }
@@ -257,7 +257,7 @@ final class WindowModelTests: XCTestCase {
         app.win.tabs = [current, background]
         app.win.selectedID = current.id
         app.win.recentlyClosed = [closedInside, closedOutside]
-        app.win.tabSnapshots = [current.id: UIImage(), background.id: UIImage()]
+        for tab in [current, background] { app.win.setThumbnail(thumbnail(of: tab), for: tab.id) }
 
         app.shared.publishInternalDelete("笔记/旧")
 
@@ -291,7 +291,7 @@ final class WindowModelTests: XCTestCase {
         app.win.tabs = [current, local]
         app.win.selectedID = current.id
         app.win.recentlyClosed = [closedCloud, closedLocal]
-        app.win.tabSnapshots = [current.id: UIImage(), local.id: UIImage()]
+        for tab in [current, local] { app.win.setThumbnail(thumbnail(of: tab), for: tab.id) }
         app.win.lastOpenedFolder = "iCloud:随笔"
 
         app.win.cleanupICloudContainerPaths()
@@ -336,7 +336,7 @@ final class WindowModelTests: XCTestCase {
         win.tabs = [current, kept]
         win.selectedID = current.id
         win.recentlyClosed = [closedGone, closedKept, closedLocal]
-        win.tabSnapshots = [current.id: UIImage(), kept.id: UIImage()]
+        for tab in [current, kept] { win.setThumbnail(thumbnail(of: tab), for: tab.id) }
         win.lastOpenedFolder = "iCloud:不在的文件夹"
 
         win.dropMissingDocuments { WorkspacePath.isICloudContainerPath($0) && !store.isFile($0) }
@@ -919,6 +919,8 @@ final class WindowModelTests: XCTestCase {
         let selectedID: UUID?
         let recentlyClosed: [BrowserTab]?
     }
+
+    private func thumbnail(of tab: BrowserTab) -> TabThumbnail { TabThumbnail(image: UIImage(), page: tab.currentPage) }
 
     private func entry(_ page: TabPage, _ display: DocDisplay = .edit) -> TabHistoryEntry {
         TabHistoryEntry(page: page, display: display)

@@ -168,6 +168,10 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
 
             let draft = try await open("iCloud:甲.md", in: win)
             draft.applyExternalBatchReplacement("旧账号未存字")
+            // 总览卡片上的画面只按路径认。乙开着标签页，但没去看过
+            win.tabs.append(BrowserTab(page: .document("iCloud:乙.md")))
+            func takePictures() { for tab in win.tabs { win.setThumbnail(TabThumbnail(image: UIImage(), page: tab.currentPage), for: tab.id) } }
+            takePictures()
 
             // 切换底层账号并按 kvsFirst 顺序依次送达两条信号
             accountBox.value = tokenB
@@ -191,8 +195,12 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
             sync.refreshContainer(reportUnchanged: true)
             try await waitUntil { shared.isICloudRecoveredAwaitingReload }
             XCTAssertEqual(shared.iCloudRecoveryKind, .accountChanged)
+            XCTAssertTrue(win.tabSnapshots.isEmpty, "旧账号的画面不能留给新账号里同名的文稿")
+            // 冻结期间还看得到旧稿，又拍了一张
+            takePictures()
 
             await shared.reloadFrozenICloudSessions()
+            XCTAssertTrue(win.tabSnapshots.isEmpty, "重新载入以后也不能留着")
             XCTAssertFalse(shared.isICloudFrozen)
             XCTAssertTrue(draft.isDetached, "换号后脏稿成只读页，绝不写进新账号")
             XCTAssertEqual(draft.currentText, "旧账号未存字")
@@ -226,6 +234,7 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
 
             let draft = try await open("iCloud:甲.md", in: win)
             draft.applyExternalBatchReplacement("读不出前的输入")
+            win.setThumbnail(TabThumbnail(image: UIImage(), page: win.currentPage), for: win.selectedID)
 
             // 账号标识暂时读不出：冻结，但绝不擦掉已确认账号
             accountBox.value = nil
@@ -248,6 +257,7 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
 
             await shared.reloadFrozenICloudSessions()
             XCTAssertFalse(shared.isICloudFrozen)
+            XCTAssertEqual(win.tabSnapshots.isEmpty, switchToB, "还是原来的账号，画面照用")
             if switchToB {
                 XCTAssertTrue(draft.isDetached)
                 XCTAssertEqual(try String(contentsOf: env.docsB.appending(path: "甲.md"), encoding: .utf8), "原文\n")

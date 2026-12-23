@@ -50,6 +50,40 @@ final class PreviewTabTests: XCTestCase {
         XCTAssertLessThan(startB, 100, "乙文在这个窗口没看过预览：从开头排，不能沿用甲文的第 120 行")
     }
 
+    /// 从总览回来时，缩略图盖到网页真的换上这一篇才撤（`WindowModel.isCurrentPageDrawn`）。撤早了，露出来的是白页或者上一篇。
+    func testPreviewCountsAsDrawnOnlyOnceThePageShowsTheDocument() async throws {
+        let env = try await makeEnvironment(), model = env.first
+        // 两篇都在第二个窗口里开着：会话已经载入，下面等的只是网页
+        for doc in [env.docA, env.docB] {
+            env.second.openFile(doc, inNewTab: true)
+            let session = try XCTUnwrap(env.second.documentSession(for: doc))
+            try await waitUntil { session.isLoaded }
+        }
+        model.openFile(env.docA, display: .preview)
+        _ = try XCTUnwrap(model.documentSession(for: env.docA))
+        XCTAssertFalse(model.isCurrentPageDrawn, "网页还没建")
+        let window = try host(model)
+        defer { window.isHidden = true }
+        try await waitUntil { model.isCurrentPageDrawn }
+        let web = try XCTUnwrap(Self.webView(in: window))
+
+        func shown() async throws -> String {
+            try await web.callAsyncJavaScript(
+                "return document.getElementById('content').textContent.slice(0, 3)", arguments: [:], in: nil, contentWorld: .page
+            ) as? String ?? ""
+        }
+        let first = try await shown()
+        XCTAssertEqual(first, "甲文第")
+        for (doc, expected) in [(env.docB, "乙文第"), (env.docA, "甲文第")] {
+            model.openFile(doc, display: .preview)
+            _ = try XCTUnwrap(model.documentSession(for: doc))
+            XCTAssertFalse(model.isCurrentPageDrawn, "同一个网页，还是上一篇")
+            try await waitUntil { model.isCurrentPageDrawn }
+            let text = try await shown()
+            XCTAssertEqual(text, expected)
+        }
+    }
+
     /// 大纲的「当前位置」（只显示预览时）：从大纲跳到哪一节就是哪一节，文末滚不到顶的短章节也一样；
     /// 人滚过、点过目录链接以后，按屏幕上最先看到的那一段；切回编辑区还是同一节。
     func testReadingLineInPreviewFollowsJumpsAndScrolling() async throws {
@@ -222,7 +256,7 @@ final class PreviewTabTests: XCTestCase {
             ) as? String
         }
         XCTAssertTrue(base?.removingPercentEncoding?.contains("/归档/") == true, "新会话预览基地址指向新目录：\(base ?? "nil")")
-        XCTAssertNotNil(fresh.captureContentSnapshot(display: .preview, windowID: env.first.windowID, quality: .thumbnail))
+        XCTAssertNotNil(fresh.captureContentSnapshot(display: .preview, windowID: env.first.windowID))
     }
 
     /// 修复重构计划 2B：预览的协调器按会话判断换没换文稿。同一个会话换了路径写法（大小写、Unicode规范化）只跟上新路径，
@@ -617,6 +651,7 @@ private struct CurrentTabHost: View {
                 allowsSplit: false,
                 onScrollChromeUpdate: { _ in }
             )
+            .environment(model.screen)
         }
     }
 }

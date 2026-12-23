@@ -250,8 +250,8 @@ extension WindowModel {
         showToast("仍然无法保存，请检查磁盘空间或权限。")
     }
 
-    /// 弹窗弹在哪个场景。总览、共享表单开着的时候先等着，界面还没搭起来时没有。
-    var dialogScene: UIWindowScene? { showsOverview || isShareSheetOnScreen ? nil : windowScene }
+    /// 弹窗弹在哪个场景。共享表单开着的时候先等着，界面还没搭起来时没有。
+    var dialogScene: UIWindowScene? { isShareSheetOnScreen ? nil : windowScene }
 
     // MARK: 目标变了就撤下
 

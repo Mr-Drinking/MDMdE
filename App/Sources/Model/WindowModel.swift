@@ -38,6 +38,8 @@ final class WindowModel {
     func promoteToPrimaryTabPersistence() {
         persistsPrimaryTabs = true
         saveTabs()
+        shared.thumbnailDisk?.keepOnly(documentsByTab)
+        for (tab, thumbnail) in tabSnapshots { shared.thumbnailDisk?.save(thumbnail, tab: tab) }
     }
 
     weak var windowScene: UIWindowScene? {
@@ -163,11 +165,16 @@ final class WindowModel {
                 sessionIDByTab[tab.id] = tab.documentPath.flatMap { sessions.existingSession(for: $0)?.id }
             }
             saveTabs()
+            // 关掉的、换了页的，磁盘上的画面当场删，不管有没有取回来过
+            if isPrimaryTabPersistence { shared.thumbnailDisk?.keepOnly(documentsByTab) }
         }
     }
 
     var selectedID: UUID {
-        didSet { saveTabs() }
+        didSet {
+            overview.heroID = selectedID
+            saveTabs()
+        }
     }
 
     var recentlyClosed: [BrowserTab] = [] {
@@ -203,10 +210,15 @@ final class WindowModel {
     /// 窄屏常驻文件底栏 sheet 及其当前高度档位；宽屏侧边栏可见性。
     var showsOverview = false {
         didSet {
+            guard showsOverview != oldValue else { return }
             if showsOverview { dismissKeyboard() }
-            dialogPresenter.advance()
+            overview.heroID = selectedID
+            overview.scalesChrome = usesSidebarLayout
+            overview.follow(isOpen: showsOverview, isPageDrawn: canUncoverPage)
         }
     }
+    /// 进出总览走到哪一步。每个窗口一份，转屏换布局时留着。
+    @ObservationIgnored let overview = OverviewTransition()
     var fileTreeDetent: PresentationDetent = WindowModel.collapsedFileSheetDetent
     var columnVisibility: NavigationSplitViewVisibility
     /// 横屏手机（紧凑高度）的浮层边栏开合，默认收起，不写进 iPad 的记忆。
@@ -245,15 +257,55 @@ final class WindowModel {
     var toastMessage: String?
 
     /// 标签页总览的卡片缩略图（起始页、编辑器或预览的纯内容画面，裁掉了顶栏后面那一截，不含悬浮栏和总览本身）。
-    var tabSnapshots: [UUID: UIImage] = [:]
-    /// 起始页纯内容截图钩子（由 StartPageSnapshotHost 注册）。
-    @ObservationIgnored var startPageSnapshotProvider: ((TabSnapshotQuality) -> TabContentSnapshot?)?
-    /// 打开总览时拍下的当前页全分辨率截图，只给总览的开合过渡用；总览关上后释放（TabOverviewHost）。
-    @ObservationIgnored var overviewTransitionSnapshot: OverviewTransitionSnapshot?
-    /// 最近一次截图时内容区在窗口里的位置，没有过渡截图时拿它当整页的位置。
-    @ObservationIgnored var lastContentFrameInWindow: CGRect?
-    /// 别处要关掉总览（关掉最后一个标签页、关闭所有标签页）：总览先淡出再收起，不走系统的下滑动画。
-    var overviewDismissRequestID = 0
+    /// 要用时经 `thumbnail(of:isDark:)`。主窗口的在磁盘上还有一份，改的时候跟不跟着改不一样，所以只经下面几个方法改。
+    private(set) var tabSnapshots: [UUID: TabThumbnail] = [:]
+
+    /// 拍到了新的；给 nil 是这一张作废。磁盘上的跟着改。
+    func setThumbnail(_ thumbnail: TabThumbnail?, for tab: UUID) {
+        tabSnapshots[tab] = thumbnail
+        guard isPrimaryTabPersistence else { return }
+        if let thumbnail { shared.thumbnailDisk?.save(thumbnail, tab: tab) } else { shared.thumbnailDisk?.remove(tab) }
+    }
+
+    /// 文稿改了名、移了位置，还是那一篇：画面照用，磁盘上的跟着换名，没取回来过的也一样。
+    /// 要在 `tabs` 换成新路径之前调，不然会当成换了页清掉。
+    func renameThumbnail(of tab: UUID, from old: String, to new: String) {
+        if tabSnapshots[tab]?.page == .document(old) { tabSnapshots[tab]?.page = .document(new) }
+        if isPrimaryTabPersistence { shared.thumbnailDisk?.rename(tab, from: old, to: new) }
+    }
+
+    /// 从磁盘取回来的，不用再存一遍。
+    func adoptStoredThumbnails(_ found: [UUID: TabThumbnail]) {
+        tabSnapshots.merge(found) { _, stored in stored }
+    }
+
+    /// 内存吃紧：内存里的放掉，磁盘上的留着，下次打开总览再取。
+    func releaseThumbnails() { tabSnapshots = [:] }
+
+    /// 停在文稿上的标签页，各停在哪一篇。
+    var documentsByTab: [UUID: String] {
+        tabs.reduce(into: [:]) { $0[$1.id] = $1.documentPath }
+    }
+    /// 页面的底色：起始页用分组底色，编辑区、预览跟着外观设置。
+    func pageBackground(of tab: BrowserTab) -> Color { Color(pageBackgroundColor(of: tab)) }
+
+    func pageBackgroundColor(of tab: BrowserTab) -> UIColor {
+        tab.currentPage == .startPage
+            ? .systemGroupedBackground
+            : EditorPreferences.editorBackgroundColor(usesOLEDBlack: editorPreferences.usesOLEDBlack)
+    }
+
+    /// 当前页已经画在屏幕上了：文稿读出来了，有预览的，网页也换上这一篇的字了（公式和图随后补）。
+    /// 打不开的、在等下载的，屏幕上的说明就是它的画面。
+    var isCurrentPageDrawn: Bool {
+        guard currentPage != .startPage, let session = existingSession(for: currentTab),
+              session.loadError == nil, !session.isDownloadingFromICloud else { return true }
+        guard session.isLoaded else { return false }
+        return currentDisplay == .edit || screen.renderedPreview?.document == ObjectIdentifier(session)
+    }
+
+    /// 从总览回来时，盖在页面上的缩略图可以撤了：页面画好了，或者没有这一页的画面，盖着的只是个替身。
+    var canUncoverPage: Bool { isCurrentPageDrawn || tabSnapshots[selectedID]?.page != currentPage }
 
     /// 边缘滑动时，底下露出来的那一页的开头，按路径记（`beginTrailPreview`）。
     var trailSnippets: [String: String] = [:]
@@ -264,6 +316,11 @@ final class WindowModel {
     var overlayAutoDismissID = 0
     /// 外壳当前是否用边栏布局（宽屏）；窄屏用常驻文件面板。由 WorkspaceShell 按尺寸类更新。
     var usesSidebarLayout = false
+    /// 页面在屏幕上摆成什么样，两套布局各记各的一份。手机转屏时新旧两棵视图树有一阵都在，
+    /// 谁先谁后报都可能，所以各写各的，窗口按此刻用的那一套取，不靠谁来登记。
+    @ObservationIgnored private let screens = (narrow: WorkspaceScreen(), wide: WorkspaceScreen())
+    func screen(usesSidebar: Bool) -> WorkspaceScreen { usesSidebar ? screens.wide : screens.narrow }
+    var screen: WorkspaceScreen { screen(usesSidebar: usesSidebarLayout) }
 
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     // 下面两个和上面的 `pendingCopy` 是后台任务的句柄：只能取消或换成新任务，没有要守的不变量。
@@ -610,6 +667,8 @@ final class WindowModel {
         if usesSidebar {
             revealSidebarRequestID += 1
         } else {
+            // 开着总览时面板是它的底栏，先回到页面
+            closeTabOverview()
             dismissKeyboard()
             withAnimation(.snappy(duration: 0.26)) {
                 fileTreeDetent = preferLarge ? .large : .medium
@@ -659,18 +718,18 @@ final class WindowModel {
 // MARK: - 菜单命令、导出与界面状态辅助
 
 extension WindowModel {
-    /// 有弹窗、表单、全屏总览、文件选择器或共享表单盖在页面上。
+    /// 有弹窗、表单、文件选择器或共享表单盖在页面上。
     var hasAnyModalPresented: Bool {
         isShareSheetOnScreen || activeSheet != nil || pendingActiveSheet != nil || hasSheetPinnedModal
     }
 
-    /// 需要把常驻文件面板钉在当前显隐态的弹窗（提示框、文件选择器、总览、快速查看、共享）：
+    /// 需要把常驻文件面板钉在当前显隐态的弹窗（提示框、文件选择器、快速查看、共享）：
     /// 不含 `activeSheet` / `pendingActiveSheet`，因为顶层表单始终由主界面弹出、会先收起常驻面板，转屏时不重现。
     /// 排着还没出来的弹窗也算：收了键盘、弹窗正要出来的时候，面板不跟着弹上弹下。
     var pinsPersistentSheetVisibility: Bool { isShareSheetOnScreen || hasSheetPinnedModal }
 
     private var hasSheetPinnedModal: Bool {
-        showsOverview || !dialogs.isAtRest || isSavingBeforeClose
+        !dialogs.isAtRest || isSavingBeforeClose
     }
 
     func presentSheet(_ sheet: ActiveSheet) {
@@ -702,6 +761,7 @@ extension WindowModel {
         } else if isFileSheetExpanded {
             collapsePersistentFileSheet()
         } else {
+            closeTabOverview()
             dismissKeyboard()
             fileTreeDetent = .medium
         }
@@ -808,7 +868,7 @@ extension WindowModel {
                 if let documentURL, documentURL() != url {
                     throw FileOperationBlocked.changed(WorkspacePath.name(of: path))
                 }
-                // 准备的这一阵，用户可能打开了总览、设置，或者有弹窗等着回答
+                // 准备的这一阵，用户可能打开了设置，或者有弹窗等着回答
                 guard !hasAnyModalPresented, let presenter else {
                     isPresentingShareSheet = false
                     showError(title: "无法共享", message: "当前窗口暂时无法显示共享表单，请稍后再试。")

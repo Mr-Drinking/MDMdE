@@ -1,0 +1,768 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+import MarkdownCore
+import SwiftUI
+import UIKit
+import XCTest
+@testable import MDMdE
+
+/// 标签页总览：进出走到哪一步、卡片上的画面是谁的、重开 App 以后画面还在。
+/// 位置怎么算在 MarkdownCore 的 `OverviewGeometryTests`，磁盘上怎么放在 `TabThumbnailFilesTests`。
+@MainActor
+final class TabOverviewTests: XCTestCase {
+
+    // MARK: - 什么时候离开总览
+
+    /// 要到某一页上去做的事，快捷键在总览开着时照样按得到：做完人已经在那一页上，不留在总览里。
+    func testActionsThatNeedAPageLeaveTheOverview() async throws {
+        let app = launch(try makeEnvironment())
+        let docA = try await app.store.createDocument(in: folder, named: "甲"), docB = try await app.store.createDocument(in: folder, named: "乙")
+        app.win.openFile(docA)
+        app.win.openFile(docB, inNewTab: true)
+        app.win.closeTab(app.win.selectedID)
+        try await waitUntil("关掉乙") { app.win.recentlyClosed.count == 1 }
+        app.win.recentlyClosed.insert(BrowserTab(page: .document("\(folder)/不在了.md")), at: 0)
+        app.win.openTabOverview()
+        app.win.reopenMostRecentlyClosedTab()
+        XCTAssertTrue(app.win.showsOverview, "没有那一页可去，留在总览里")
+        app.win.closeTabOverview()
+
+        func check(_ name: String, line: UInt = #line, _ action: () -> Void) {
+            app.win.openTabOverview()
+            XCTAssertTrue(app.win.showsOverview, "先开着总览", line: line)
+            action()
+            XCTAssertFalse(app.win.showsOverview, "\(name)以后还留在总览里", line: line)
+        }
+        check("重新打开关闭的标签页") { app.win.reopenMostRecentlyClosedTab() }
+        XCTAssertEqual(app.win.currentDocument, docB)
+        check("打开已经开着的文稿") { app.win.openFile(docA) }
+        XCTAssertEqual(app.win.currentDocument, docA)
+        check("新建标签页") { app.win.newTab() }
+        XCTAssertEqual(app.win.currentPage, .startPage)
+        check("在当前页打开文稿") { app.win.openFile(docB, inNewTab: false) }
+        check("地址栏") { app.win.beginAddressEditing() }
+        app.win.endAddressEditing()
+        app.win.selectTab(try XCTUnwrap(app.win.tabs.first { $0.documentPath == docA }).id)
+        check("返回") { app.win.goBackAlongTrail() }
+        XCTAssertEqual(app.win.currentPage, .startPage)
+        check("前进") { app.win.goForwardAlongTrail() }
+        XCTAssertEqual(app.win.currentDocument, docA)
+        // 窄屏的文件面板这时是总览的底栏
+        check("显示文件") { app.win.toggleSidebarFromCommand() }
+        XCTAssertTrue(app.win.isFileSheetExpanded)
+        check("在文件列表里显示") { app.win.revealInFileTree(docA, usesSidebar: false) }
+        check("再按一次快捷键") { app.win.toggleTabOverview() }
+    }
+
+    /// 在总览里做的事不离开；iPad 的边栏在总览旁边，照样能用。
+    func testActionsInsideTheOverviewStayThere() async throws {
+        let app = launch(try makeEnvironment())
+        let doc = try await app.store.createDocument(in: folder, named: "甲")
+        app.win.openFile(doc)
+        app.win.newTab()
+        app.win.openTabOverview()
+        app.win.openTabOverview()
+        XCTAssertTrue(app.win.showsOverview, "连点两下「标签页」，第二下不能又收起来")
+        app.win.duplicateTab(app.win.tabs[0].id)
+        app.win.selectAdjacentTab(offset: 1)
+        app.win.selectTab(atPosition: 1)
+        app.win.reorderTabs(sources: [app.win.tabs[2].id], before: app.win.tabs[0].id)
+        app.win.closeTab(app.win.tabs[1].id)
+        app.win.revealInFileTree(doc, usesSidebar: true)
+        XCTAssertTrue(app.win.showsOverview)
+        XCTAssertEqual(app.win.overview.heroID, app.win.selectedID, "落进去、放大出来的一直是选中的那一页")
+        app.win.closeOtherTabs(except: app.win.selectedID)
+        XCTAssertTrue(app.win.showsOverview, "还剩一个标签页")
+        app.win.closeAllTabs()
+        try await waitUntil("一个都没有了就回到起始页") { !app.win.showsOverview }
+    }
+
+    // MARK: - 卡片上的画面
+
+    /// 标签页换了页，原来的画面不是它的；换回来又是。
+    func testThumbnailBelongsToThePageItWasTakenOf() {
+        let app = launchInMemory()
+        var tab = BrowserTab(page: .document("笔记/甲.md"))
+        app.win.tabs = [tab]
+        app.win.setThumbnail(TabThumbnail(image: picture(), page: .document("笔记/甲.md")), for: tab.id)
+        XCTAssertNotNil(app.win.thumbnail(of: tab, isDark: false))
+        tab.navigate(to: .document("笔记/乙.md"), display: .edit)
+        XCTAssertNil(app.win.thumbnail(of: tab, isDark: false))
+        var history = tab.history
+        XCTAssertTrue(history.goBack())
+        tab.history = history
+        XCTAssertNotNil(app.win.thumbnail(of: tab, isDark: false))
+    }
+
+    /// 换过深浅色：打开着的有字可画，不拿颜色不对的画面；刚重开 App、还没打开过的，有画面总比空卡片强。起始页一直有替身可画。
+    func testThumbnailOfTheOtherAppearanceIsOnlyALastResort() async throws {
+        let app = launch(try makeEnvironment())
+        let doc = try await app.store.createDocument(in: folder, named: "甲")
+        let page = BrowserTab(page: .document(doc)), start = BrowserTab()
+        app.win.tabs = [page, start]
+        app.win.selectedID = start.id
+        for tab in [page, start] {
+            app.win.setThumbnail(TabThumbnail(image: picture(), page: tab.currentPage, isDark: true), for: tab.id)
+        }
+        XCTAssertNotNil(app.win.thumbnail(of: page, isDark: true))
+        XCTAssertNotNil(app.win.thumbnail(of: page, isDark: false), "还没打开过")
+        XCTAssertNil(app.win.thumbnail(of: start, isDark: false))
+        let session = try XCTUnwrap(app.win.documentSession(for: doc, tabID: page.id))
+        try await waitUntil("读出来") { session.isLoaded }
+        XCTAssertNil(app.win.thumbnail(of: page, isDark: false), "有字可画")
+        XCTAssertNotNil(app.win.thumbnail(of: page, isDark: true))
+    }
+
+    /// 缩略图盖到页面画好为止；没有这一页的画面可盖时不等。打不开的，屏幕上的说明就是画面。
+    func testPageCountsAsDrawnOnceItsTextIsThere() async throws {
+        let app = launch(try makeEnvironment())
+        let doc = try await app.store.createDocument(in: folder, named: "甲")
+        XCTAssertTrue(app.win.isCurrentPageDrawn, "起始页一直在")
+        app.win.openFile(doc)
+        let session = try XCTUnwrap(app.win.documentSession(for: doc))
+        XCTAssertFalse(session.isLoaded)
+        XCTAssertFalse(app.win.isCurrentPageDrawn, "还在读盘")
+        XCTAssertTrue(app.win.canUncoverPage, "没有画面可盖")
+        app.win.setThumbnail(TabThumbnail(image: picture(), page: .document(doc)), for: app.win.selectedID)
+        XCTAssertFalse(app.win.canUncoverPage)
+        try await waitUntil("读出来") { session.isLoaded }
+        XCTAssertTrue(app.win.isCurrentPageDrawn)
+
+        // 有预览的等网页画好这一篇，别的网页报的、画的别的文稿都不算
+        app.win.tabs[0].display = .preview
+        let web = NSObject(), oldWeb = NSObject(), other = NSObject()
+        XCTAssertFalse(app.win.isCurrentPageDrawn)
+        app.win.screen.previewRendered(ObjectIdentifier(other), in: ObjectIdentifier(web))
+        XCTAssertFalse(app.win.isCurrentPageDrawn, "还是上一篇")
+        app.win.screen.previewRendered(ObjectIdentifier(session), in: ObjectIdentifier(web))
+        XCTAssertTrue(app.win.isCurrentPageDrawn)
+        app.win.screen.previewRendered(nil, in: ObjectIdentifier(oldWeb))
+        XCTAssertTrue(app.win.isCurrentPageDrawn, "退场的那个网页拆掉，不作废新的这个画好的")
+        app.win.screen.previewRendered(nil, in: ObjectIdentifier(web))
+        XCTAssertFalse(app.win.isCurrentPageDrawn)
+    }
+
+    // MARK: - 重开 App 以后画面还在
+
+    func testReopenedAppShowsStoredThumbnails() async throws {
+        let env = try makeEnvironment()
+        let first = launch(env)
+        let docA = try await first.store.createDocument(in: folder, named: "甲"), docB = try await first.store.createDocument(in: folder, named: "乙")
+        first.win.openFile(docA)
+        first.win.openFile(docB, inNewTab: true)
+        first.win.newTab()
+        let tabs = first.win.tabs
+        for (tab, color) in zip(tabs, [UIColor.red, .blue, .green]) {
+            first.win.setThumbnail(TabThumbnail(image: picture(color), page: tab.currentPage, isDark: color == .blue), for: tab.id)
+        }
+        try await stored(in: env, 2)
+        let written = try modificationDates(in: env)
+
+        let second = launch(env)
+        XCTAssertTrue(second.win.tabSnapshots.isEmpty, "打开总览才去取")
+        second.win.openTabOverview()
+        try await waitUntil("取回来") { second.win.tabSnapshots.count == 2 }
+        XCTAssertEqual(try average(second.win.thumbnail(of: tabs[0], isDark: false)), .init(red: 255, green: 0, blue: 0))
+        XCTAssertEqual(try average(second.win.thumbnail(of: tabs[1], isDark: true)), .init(red: 0, green: 0, blue: 255))
+        XCTAssertNil(second.win.tabSnapshots[tabs[2].id], "起始页的内容老在变，不存")
+        // 取回来的不再存一遍：编一次就糊一点。后台按先后做，甲重存完时，排在它前面的都做完了
+        second.win.setThumbnail(TabThumbnail(image: picture(.black), page: tabs[0].currentPage), for: tabs[0].id)
+        try await waitUntil("甲重新存了") { (try? self.modificationDates(in: env))?[tabs[0].id] != written[tabs[0].id] }
+        XCTAssertEqual(try modificationDates(in: env)[tabs[1].id], written[tabs[1].id])
+    }
+
+    /// 内存吃紧时只放掉内存里的，下次打开总览再从磁盘取回来。
+    func testMemoryWarningKeepsTheStoredThumbnails() async throws {
+        let env = try makeEnvironment(), app = launch(env)
+        let tabs = try await openTwoDocuments(in: app)
+        for tab in tabs { app.win.setThumbnail(TabThumbnail(image: picture(), page: tab.currentPage), for: tab.id) }
+        try await stored(in: env, 2)
+        app.shared.handleMemoryWarning()
+        XCTAssertTrue(app.win.tabSnapshots.isEmpty)
+        app.win.openTabOverview()
+        try await waitUntil("取回来") { app.win.tabSnapshots.count == 2 }
+        try await stored(in: env, 2)
+    }
+
+    /// 改「外观」不清画面，它们记着自己是深是浅；改「纯黑背景」只作废打开着的文稿的深色画面，没打开过的没有字可画，留着。
+    func testAppearanceSettingsKeepThumbnailsThatAreStillUseful() async throws {
+        let env = try makeEnvironment(), app = launch(env)
+        let tabs = try await openTwoDocuments(in: app)
+        let session = try XCTUnwrap(app.win.documentSession(for: XCTUnwrap(tabs[0].documentPath), tabID: tabs[0].id))
+        try await waitUntil("甲读出来") { session.isLoaded }
+        for tab in tabs { app.win.setThumbnail(TabThumbnail(image: picture(), page: tab.currentPage, isDark: true), for: tab.id) }
+        try await stored(in: env, 2)
+        app.win.editorPreferences.theme = app.win.editorPreferences.theme == .dark ? .light : .dark
+        XCTAssertEqual(app.win.tabSnapshots.count, 2)
+        app.win.editorPreferences.usesOLEDBlack.toggle()
+        XCTAssertEqual(Set(app.win.tabSnapshots.keys), [tabs[1].id])
+        try await stored(in: env, 1)
+    }
+
+    /// 刚重开 App、还没打开过总览就给文件夹改名：画面还只在磁盘上，也要跟着换名，不能当成换了页清掉。
+    func testRenamingBeforeTheFirstOverviewKeepsThumbnails() async throws {
+        let env = try makeEnvironment(), first = launch(env)
+        let tabs = try await openTwoDocuments(in: first)
+        for tab in tabs { first.win.setThumbnail(TabThumbnail(image: picture(.blue), page: tab.currentPage), for: tab.id) }
+        try await stored(in: env, 2)
+
+        let second = launch(env)
+        second.shared.publishInternalRewrites([folder: "换了名字的文件夹"])
+        XCTAssertEqual(second.win.tabs.compactMap(\.documentPath).filter { $0.hasPrefix("换了名字的文件夹/") }.count, 2)
+        second.win.openTabOverview()
+        try await waitUntil("两张都取得回来") { second.win.tabSnapshots.count == 2 }
+        XCTAssertEqual(try average(second.win.thumbnail(of: second.win.tabs[0], isDark: false)), .init(red: 0, green: 0, blue: 255))
+    }
+
+    /// 别的设备把名字换成另一种 Unicode 写法（看着一样）：磁盘上的文件名按字节算，也要跟着换。
+    func testRespellingTheNameKeepsThumbnails() async throws {
+        let env = try makeEnvironment(), first = launch(env)
+        let composed = try await first.store.createDocument(in: folder, named: "caf\u{E9}")
+        let decomposed = composed.decomposedStringWithCanonicalMapping
+        XCTAssertFalse(composed.utf8.elementsEqual(decomposed.utf8))
+        first.win.openFile(composed)
+        first.win.setThumbnail(TabThumbnail(image: picture(.blue), page: first.win.currentPage), for: first.win.selectedID)
+        try await stored(in: env, 1)
+
+        let second = launch(env)
+        second.win.rewriteWindowReferences(using: [composed: decomposed])
+        XCTAssertEqual(second.win.currentDocument?.utf8.elementsEqual(decomposed.utf8), true)
+        second.win.openTabOverview()
+        try await waitUntil("取得回来") { second.win.tabSnapshots.count == 1 }
+    }
+
+    /// 在「文件」App 里删掉的文稿：没打开过的，页面已经是「找不到文稿」，卡片不能还摆着它的内容。打开着的内容还在，画面留着。
+    func testDeletingOutsideTheAppDropsThumbnailsOfUnopenedDocuments() async throws {
+        let env = try makeEnvironment(), app = launch(env)
+        let tabs = try await openTwoDocuments(in: app)
+        let session = try XCTUnwrap(app.win.documentSession(for: XCTUnwrap(tabs[0].documentPath), tabID: tabs[0].id))
+        try await waitUntil("甲读出来") { session.isLoaded }
+        for tab in tabs { app.win.setThumbnail(TabThumbnail(image: picture(), page: tab.currentPage), for: tab.id) }
+        try await stored(in: env, 2)
+        for tab in tabs { try FileManager.default.removeItem(at: XCTUnwrap(app.store.url(for: XCTUnwrap(tab.documentPath)))) }
+        app.store.requestRescan()
+        try await waitUntil("乙的作废") { app.win.tabSnapshots[tabs[1].id] == nil }
+        XCTAssertNotNil(app.win.tabSnapshots[tabs[0].id])
+        try await stored(in: env, 1)
+    }
+
+    /// 顶上有横幅时页面整个往下让了一截，图上补出同样高的一截底色。贴着顶放的话，进出总览时字会上下跳。
+    func testThumbnailKeepsItsPlaceUnderABanner() throws {
+        let shot = TabContentSnapshot(image: picture(.red), frameInWindow: CGRect(x: 0, y: 160, width: 60, height: 80))
+        func thumbnail(from top: CGFloat) -> UIImage {
+            let region = CGRect(x: 0, y: top, width: 60, height: 240 - top)
+            return TabContentSnapshotter.thumbnail(of: shot, page: .startPage, in: region, background: .blue).image
+        }
+        XCTAssertEqual(thumbnail(from: 160).size, CGSize(width: 60, height: 80), "没有横幅")
+        let shifted = thumbnail(from: 100)
+        XCTAssertEqual(shifted.size, CGSize(width: 60, height: 140))
+        for (y, color) in [(0, RGB(red: 0, green: 0, blue: 255)), (60, RGB(red: 255, green: 0, blue: 0))] {
+            let part = try XCTUnwrap(shifted.cgImage?.cropping(to: CGRect(x: 0, y: y, width: 60, height: 60)))
+            XCTAssertEqual(try average(TabThumbnail(image: UIImage(cgImage: part), page: .startPage)), color)
+        }
+    }
+
+    /// 并排时少了哪一半都不要：App 退到后台，网页已经不画了，只剩编辑区的半张不能盖掉原来完整的。
+    /// 选了并排、放不下时（竖屏手机），看得见的只有预览，照样拍得到。
+    func testSideBySideNeedsBothHalves() async throws {
+        let app = try await launchInAWindow(tabs: 1)
+        app.win.tabs[0].display = .split
+        for landscape in [false, true] {
+            turn(app.window, landscape: landscape)
+            try await waitUntil("画好") { app.win.usesSidebarLayout == landscape && app.win.isCurrentPageDrawn }
+            try await waitUntil(landscape ? "横屏拍到两边" : "竖屏拍到预览") {
+                app.win.setThumbnail(nil, for: app.win.selectedID)
+                app.win.captureCurrentTabSnapshot()
+                return app.win.tabSnapshots[app.win.selectedID] != nil
+            }
+        }
+        let whole = try XCTUnwrap(app.win.tabSnapshots[app.win.selectedID]).image
+        app.win.existingSession(for: app.win.currentTab)?.setPreviewSnapshotProvider({ nil }, for: app.win.windowID)
+        app.win.captureCurrentTabSnapshot()
+        XCTAssertIdentical(app.win.tabSnapshots[app.win.selectedID]?.image, whole)
+    }
+
+    /// 系统说没画全的不要：App 退到后台时网页已经不画了，拍到的是一片黑，不能盖掉原来那张。
+    func testIncompleteCapturesAreDropped() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene), view = UIView(frame: window.bounds)
+        view.backgroundColor = .red
+        window.addSubview(view)
+        XCTAssertNil(TabContentSnapshotter.capture(view, croppingTop: 0), "窗口从来没有显示过")
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        let shot = try XCTUnwrap(TabContentSnapshotter.capture(view, croppingTop: 100))
+        XCTAssertEqual(shot.frameInWindow, CGRect(x: 0, y: 100, width: window.bounds.width, height: window.bounds.height - 100))
+        XCTAssertEqual(try average(TabThumbnail(image: shot.image, page: .startPage)), .init(red: 255, green: 0, blue: 0))
+    }
+
+    /// 关掉标签页、文稿改名、换页，磁盘上的都跟着；第二个窗口的不存，主窗口关掉以后由它接手。
+    func testStoredThumbnailsFollowTheTabs() async throws {
+        let env = try makeEnvironment()
+        let app = launch(env)
+        let docs = try await [
+            app.store.createDocument(in: folder, named: "甲"), app.store.createDocument(in: folder, named: "乙"),
+            app.store.createDocument(in: folder, named: "丙"),
+        ]
+        let tabs = docs.map { BrowserTab(page: .document($0)) }
+        app.win.tabs = tabs
+        app.win.selectedID = tabs[0].id
+        for tab in tabs { app.win.setThumbnail(TabThumbnail(image: picture(), page: tab.currentPage), for: tab.id) }
+        try await stored(in: env, 3)
+
+        app.win.closeTab(tabs[2].id)
+        try await stored(in: env, 2)
+        app.shared.publishInternalRewrites([docs[1]: "\(folder)/换了名字.md"])
+        app.win.duplicateTab(tabs[1].id)
+        try await stored(in: env, 3)
+
+        // 别的窗口的标签页重开 App 时不恢复，不存
+        let other = WindowModel(shared: app.shared, isPrimaryWindow: false)
+        other.tabs = [BrowserTab(page: .document(docs[0]))]
+        other.selectedID = other.tabs[0].id
+        other.setThumbnail(TabThumbnail(image: picture(.blue), page: other.currentPage), for: other.selectedID)
+        // 后台按先后做，这一次取完，排在前面的都存完了
+        _ = await app.shared.thumbnailDisk?.load([:])
+        try await stored(in: env, 3)
+
+        let renamed = try XCTUnwrap(app.win.tabs.first { $0.id == tabs[1].id })
+        XCTAssertEqual(renamed.documentPath, "\(folder)/换了名字.md")
+        let found = await TabThumbnailDisk(folder: env.thumbnails).load(app.win.documentsByTab)
+        XCTAssertEqual(Set(found.keys), Set(app.win.tabs.map(\.id)), "改了名的、复制出来的都认得回来")
+
+        app.shared.unregisterWindow(app.win.windowID)
+        XCTAssertTrue(other.isPrimaryTabPersistence)
+        try await stored(in: env, 1)
+        let taken = await TabThumbnailDisk(folder: env.thumbnails).load(other.documentsByTab)
+        XCTAssertEqual(try average(taken[other.selectedID]), .init(red: 0, green: 0, blue: 255))
+    }
+
+    /// 没开 App 的时候换了 Apple 账号：旧账号的标签页清成了起始页，它们的画面启动时就从磁盘上删掉。
+    func testThumbnailsOfScrubbedTabsAreDeletedAtLaunch() async throws {
+        let env = try makeEnvironment()
+        let first = launch(env)
+        let local = try await first.store.createDocument(in: folder, named: "甲")
+        first.win.tabs = [BrowserTab(page: .document("iCloud:随笔/旧账号.md")), BrowserTab(page: .document(local))]
+        first.win.selectedID = first.win.tabs[1].id
+        for tab in first.win.tabs { first.win.setThumbnail(TabThumbnail(image: picture(), page: tab.currentPage), for: tab.id) }
+        try await stored(in: env, 2)
+        WindowModel.scrubPersistedICloudTabs(in: env.defaults)
+        let second = launch(env)
+        try await stored(in: env, 1)
+        // 还没打开过总览、画面还在磁盘上时关掉标签页，也当场删
+        second.win.closeTab(second.win.selectedID)
+        try await stored(in: env, 0)
+    }
+
+    // MARK: - 进出走到哪一步
+
+    /// 页面真走到头才收尾。`progress` 一开始动就已经是终点的值，盖着的缩略图又先撤完，按这两样收会把最后一截跳过去。
+    func testOverviewIsRemovedOnlyAfterThePageComesToRest() async throws {
+        let overview = OverviewTransition(), card = UUID()
+        overview.heroID = card
+        overview.cards.gridMoved(to: CGPoint(x: 16, y: 100))
+        overview.cards.moved(card, to: CGRect(x: 0, y: 0, width: 180, height: 240))
+        overview.follow(isOpen: true, isPageDrawn: true)
+        overview.restsAt = nil
+        try await waitUntil("开始缩") { overview.progress == 1 }
+        XCTAssertTrue(overview.isMounted)
+        XCTAssertFalse(overview.isLanded, "还在路上")
+        overview.restsAt = 1
+        XCTAssertTrue(overview.isLanded)
+
+        overview.follow(isOpen: false, isPageDrawn: true)
+        XCTAssertFalse(overview.isLanded, "网格里那一张马上让出来")
+        overview.restsAt = nil
+        try await waitUntil("开始放大") { overview.progress == 0 && overview.cover == 0 }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(overview.isMounted, "页面还在路上，总览不能拿掉")
+        overview.restsAt = 0
+        XCTAssertFalse(overview.isMounted)
+        XCTAssertNil(overview.cardFrame, "下次打开重新等卡片排出来")
+    }
+
+    /// 网页画得慢：缩略图一直盖着，页面早就停好了总览也不拿掉。
+    func testThumbnailStaysUntilThePageIsDrawn() async throws {
+        let overview = OverviewTransition(), card = UUID()
+        overview.heroID = card
+        overview.cards.gridMoved(to: .zero)
+        overview.cards.moved(card, to: CGRect(x: 0, y: 0, width: 180, height: 240))
+        overview.follow(isOpen: true, isPageDrawn: true)
+        try await waitUntil("缩略图盖上") { overview.cover == 1 }
+        overview.restsAt = 1
+        overview.follow(isOpen: false, isPageDrawn: false)
+        try await waitUntil("开始放大") { overview.progress == 0 }
+        overview.restsAt = 0
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(overview.cover, 1)
+        XCTAssertTrue(overview.isMounted)
+        overview.isPageDrawn = true
+        try await waitUntil("撤掉") { !overview.isMounted }
+        XCTAssertEqual(overview.cover, 0)
+    }
+
+    /// 网页一直画不出来（出错、崩溃）：盖够了就撤，总览照样拿得掉。
+    func testThumbnailIsNotKeptForever() async throws {
+        let overview = OverviewTransition(), card = UUID()
+        overview.longestCover = .milliseconds(400)
+        overview.heroID = card
+        overview.cards.gridMoved(to: .zero)
+        overview.cards.moved(card, to: CGRect(x: 0, y: 0, width: 180, height: 240))
+        overview.follow(isOpen: true, isPageDrawn: true)
+        try await waitUntil("缩略图盖上") { overview.cover == 1 }
+        overview.follow(isOpen: false, isPageDrawn: false)
+        try await waitUntil("到时候就撤") { !overview.isMounted }
+        XCTAssertFalse(overview.isPageDrawn)
+    }
+
+    /// 排不出卡片时原地淡入淡出。半路掉头不换画法，换了整页会突然变成一张小卡片。
+    func testDrawingStyleIsKeptWhenTurningBackHalfway() async throws {
+        let overview = OverviewTransition(), card = UUID()
+        overview.heroID = card
+        overview.follow(isOpen: true, isPageDrawn: true)
+        try await waitUntil("开始淡出") { overview.progress == 1 }
+        XCTAssertTrue(overview.isFading, "没有卡片可去")
+        overview.restsAt = nil
+        overview.cards.gridMoved(to: .zero)
+        overview.cards.moved(card, to: CGRect(x: 0, y: 0, width: 180, height: 240))
+        overview.follow(isOpen: false, isPageDrawn: true)
+        try await waitUntil("掉头") { overview.progress == 0 }
+        XCTAssertTrue(overview.isFading, "还在路上")
+        overview.restsAt = 0
+        try await waitUntil("收好") { !overview.isMounted }
+        overview.cards.gridMoved(to: .zero)
+        overview.cards.moved(card, to: CGRect(x: 0, y: 0, width: 180, height: 240))
+        overview.follow(isOpen: true, isPageDrawn: true)
+        try await waitUntil("重新打开") { overview.progress == 1 }
+        XCTAssertFalse(overview.isFading, "停好了再打开，照此刻有没有卡片重新定")
+    }
+
+    // MARK: - 真窗口：转屏
+
+    /// iPhone 横竖屏是两套布局，在总览里转屏：旧的那套退场前还会再报一次卡片位置，不能盖掉新的；
+    /// 刚转过去又转回来时，系统接着用正在退场的那一套，窗口也要跟着认回它。认错了，点别的卡片时页面就从不相干的地方冒出来。
+    func testTurningInsideTheOverviewUsesTheCurrentCards() async throws {
+        let app = try await launchInAWindow(tabs: 4)
+        app.win.openTabOverview()
+        try await waitUntil("总览开好") { app.win.overview.isLanded }
+        for landscape in [true, false, true, false] {
+            turn(app.window, landscape: landscape)
+            // 手机竖屏 2 列、横屏 3 列，左右各留 16pt
+            let columns = landscape ? 3 : 2
+            try await waitUntilItStays(landscape ? "转成横屏，排成三列" : "转成竖屏，排成两列") {
+                let insets = landscape ? app.window.safeAreaInsets : .zero
+                let width = (app.window.bounds.width - insets.left - insets.right - 32 - 14 * CGFloat(columns - 1)) / CGFloat(columns)
+                return app.win.usesSidebarLayout == landscape && app.win.tabs.enumerated().allSatisfy { index, tab in
+                    guard let frame = app.win.overview.cards.frame(of: tab.id) else { return false }
+                    return abs(frame.width - width) < 1 && abs(frame.minX - insets.left - 16 - CGFloat(index % columns) * (width + 14)) < 1
+                }
+            }
+        }
+        app.win.closeTabOverview(selecting: app.win.tabs[1].id)
+        try await waitUntil("回到页面") { !app.win.overview.isMounted }
+        XCTAssertEqual(app.win.selectedID, app.win.tabs[1].id)
+    }
+
+    /// 转完屏拍到的正好是新布局的内容区：从顶栏下面到屏幕底边。退场的那套布局还会再报一次位置，和新的先后不定，
+    /// 认成它的，竖屏的卡片就只剩上半截。真的转，次序才和用户转手机时一样。
+    func testSnapshotAfterTurningFollowsTheCurrentLayout() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        try XCTSkipIf(scene.traitCollection.userInterfaceIdiom == .pad, "iPad 转屏不换布局")
+        addTeardownBlock { @MainActor in
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
+            try? await Task.sleep(for: .milliseconds(600))
+        }
+        // 横着开窗、第一次转成竖屏最容易错
+        for _ in 0..<3 {
+            try await rotate(scene, landscape: true)
+            let app = try await launchInAWindow(tabs: 2, fillsScreen: true)
+            for landscape in [false, true, false] {
+                try await rotate(scene, landscape: landscape)
+                try await waitUntilItStays(landscape ? "转成横屏的内容区" : "转成竖屏的内容区") {
+                    let screen = app.window.bounds, region = app.win.screen.contentRegion
+                    return (screen.width > screen.height) == landscape && app.win.usesSidebarLayout == landscape
+                        && abs(region.width - screen.width) < 0.5 && abs(region.maxY - screen.maxY) < 0.5
+                }
+                // 上一套布局还没拆就又转回来时，编辑器要等它拆掉才换过来
+                let editor = app.win.existingSession(for: app.win.currentTab)?.existingEditorController(for: app.win.windowID)
+                try await waitUntil("编辑区也换过来") { editor?.view.window != nil && editor?.view.bounds.width == app.window.bounds.width }
+                let region = app.win.screen.contentRegion
+                app.win.setThumbnail(nil, for: app.win.selectedID)
+                app.win.captureCurrentTabSnapshot()
+                let shot = try XCTUnwrap(app.win.thumbnail(of: app.win.currentTab, isDark: app.window.traitCollection.userInterfaceStyle == .dark))
+                XCTAssertEqual(shot.image.size.width / shot.image.size.height, region.width / region.height, accuracy: 0.01)
+            }
+            app.window.isHidden = true
+        }
+    }
+
+    /// 手机上总览开好以后，盖在它上面的页面那一层整个藏起来。轻提示也画在那一层里，有提示时照样看得见。
+    func testToastIsVisibleOverTheOverview() async throws {
+        let app = try await launchInAWindow(tabs: 2)
+        app.win.openTabOverview()
+        try await waitUntil("总览开好") { app.win.overview.isLanded }
+        for landscape in [false, true] {
+            turn(app.window, landscape: landscape)
+            try await waitUntil("换了布局") { app.win.usesSidebarLayout == landscape }
+            try await Task.sleep(for: .milliseconds(800))
+            // 提示在上半截居中
+            let place = CGRect(x: app.window.bounds.midX - 60, y: 0, width: 120, height: min(360, app.window.bounds.height))
+            let before = try pixels(of: app.window, in: place)
+            app.win.showToast("已保存到“斟酌笔记”。")
+            try await waitUntil(landscape ? "横屏看得见提示" : "竖屏看得见提示") {
+                (try? changed(from: before, to: pixels(of: app.window, in: place))) ?? 0 > 0.02
+            }
+            try await waitUntil("提示收走") { app.win.toastMessage == nil }
+            try await waitUntil("收走以后和原来一样") {
+                (try? changed(from: before, to: pixels(of: app.window, in: place))) ?? 1 < 0.002
+            }
+        }
+    }
+
+    /// 正在打字时用快捷键打开总览：打字时面板是收起来的，竖屏的「＋」「✓」在面板里，它得回来，不然总览退不出去。
+    /// 哪怕这时有个标签页正在关、存盘一直不回来，面板被钉在收起的样子上。
+    func testControlsComeBackWhenOpenedWhileTyping() async throws {
+        let app = try await launchInAWindow(tabs: 2)
+        let editor = try XCTUnwrap(app.win.existingSession(for: app.win.currentTab)?.existingEditorController(for: app.win.windowID))
+        editor.textView.becomeFirstResponder()
+        try await waitUntil("面板给键盘让位") { !app.win.isPersistentSheetMounted }
+        let closing: Set = [app.win.tabs[0].id]
+        app.win.beginSettlingTabs(closing)
+        app.win.openTabOverview()
+        try await waitUntil("总览开好") { app.win.overview.isLanded }
+        try await waitUntil("面板回来当底栏") { app.win.isPersistentSheetMounted }
+        XCTAssertFalse(editor.textView.isFirstResponder)
+        app.win.endSettlingTabs(closing)
+        app.win.closeTabOverview()
+        try await waitUntil("收好") { !app.win.overview.isMounted }
+        XCTAssertTrue(app.win.isPersistentSheetMounted)
+    }
+
+    /// 总览开着时，窄屏的常驻面板是它的底栏：不管被拽得多高，都不露出里面的文件列表。收起以后照常看得见。
+    func testPanelNeverShowsFilesUnderTheOverview() async throws {
+        let app = try await launchInAWindow(tabs: 2)
+        let panel = try XCTUnwrap(app.window.rootViewController?.presentedViewController?.view)
+        app.win.openTabOverview()
+        try await waitUntil("总览开好") { app.win.overview.isLanded }
+        app.win.fileTreeDetent = .medium
+        try await waitUntil("面板变高") { panel.bounds.height > 300 }
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(try colors(in: panel), 1, "上半截应该是空的")
+        app.win.closeTabOverview()
+        try await waitUntil("收好") { !app.win.overview.isMounted }
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertGreaterThan(try colors(in: panel), 5)
+    }
+
+    /// 从总览回来时连点两下卡片，第二下不能点进正在放大的页面：页面大致到位了才接触摸（`takesTouches`）。
+    /// 界面测试连点的两下只隔几毫秒，第二下还落在卡片上，测不到，所以在这里看手指底下是谁。
+    func testPageTakesTouchesOnlyWhenNearlyInPlace() async throws {
+        let app = try await launchInAWindow(tabs: 2)
+        let page = try XCTUnwrap(app.win.existingSession(for: app.win.currentTab)?.existingEditorController(for: app.win.windowID)?.view)
+        app.win.openTabOverview()
+        try await waitUntil("总览开好") { app.win.overview.isLanded }
+        let card = try XCTUnwrap(app.win.overview.cardFrame), finger = CGPoint(x: card.midX, y: card.midY)
+        func isOnThePage() -> Bool { app.window.hitTest(finger, with: nil)?.isDescendant(of: page) == true }
+        XCTAssertFalse(isOnThePage(), "总览开着时点到了底下的页面")
+        app.win.closeTabOverview()
+        try await waitUntil("页面接得到触摸") { isOnThePage() }
+        let scale = page.convert(page.bounds, to: nil).width / app.window.bounds.width
+        XCTAssertGreaterThan(scale, 0.9, "页面才放大到这么大就接触摸了")
+    }
+
+    // MARK: - 工具
+
+    private let folder = WorkspaceStore.defaultWorkspaceName
+
+    private struct Environment {
+        let documents: URL
+        let thumbnails: URL
+        let defaults: UserDefaults
+    }
+
+    private struct App {
+        let store: WorkspaceStore
+        let shared: SharedAppStore
+        let win: WindowModel
+        var window: UIWindow!
+    }
+
+    private func makeEnvironment() throws -> Environment {
+        let suite = "mdmde.overview.\(UUID().uuidString)"
+        let root = URL.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        return Environment(
+            documents: root.appending(path: "Documents", directoryHint: .isDirectory), thumbnails: root.appending(path: "Thumbnails"),
+            defaults: defaults
+        )
+    }
+
+    /// 相当于启动一次 App。窗口是主窗口，不挂到屏幕上。
+    private func launch(_ env: Environment) -> App {
+        let store = WorkspaceStore(defaults: env.defaults, documentsDirectoryURL: env.documents)
+        let shared = SharedAppStore(store: store, defaults: env.defaults, thumbnailDirectory: env.thumbnails)
+        return App(store: store, shared: shared, win: WindowModel(shared: shared, isPrimaryWindow: true))
+    }
+
+    private func launchInMemory() -> App { launch(try! makeEnvironment()) }
+
+    /// 开着甲、乙两篇，停在一个起始页上。返回甲、乙的标签页。
+    private func openTwoDocuments(in app: App) async throws -> [BrowserTab] {
+        let docs = try await [app.store.createDocument(in: folder, named: "甲"), app.store.createDocument(in: folder, named: "乙")]
+        let tabs = docs.map { BrowserTab(page: .document($0)) }, start = BrowserTab()
+        app.win.tabs = tabs + [start]
+        app.win.selectedID = start.id
+        return tabs
+    }
+
+    /// 整个外壳挂进真窗口，手机竖屏，开着这么多篇文稿，最后一篇是当前页。
+    private func launchInAWindow(tabs: Int, fillsScreen: Bool = false) async throws -> App {
+        var app = launch(try makeEnvironment())
+        for index in 0..<tabs {
+            let doc = try await app.store.createDocument(in: folder, named: "第\(index)篇")
+            try Data("# 第\(index)篇\n\n正文\n".utf8).write(to: try XCTUnwrap(app.store.url(for: doc)))
+            app.win.openFile(doc, inNewTab: index > 0)
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        app.win.windowScene = scene
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: WorkspaceShell().environment(app.win))
+        app.win.isSceneActive = true
+        if !fillsScreen { turn(window, landscape: false, animated: false) }
+        window.makeKeyAndVisible()
+        app.window = window
+        addTeardownBlock { @MainActor [window] in
+            window.rootViewController?.dismiss(animated: false)
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let win = app.win
+        try await waitUntil("面板和文稿都出来") {
+            guard win.isCurrentPageDrawn, !win.usesSidebarLayout else { return win.isCurrentPageDrawn && fillsScreen }
+            return win.isPersistentSheetMounted && window.rootViewController?.presentedViewController?.isBeingPresented == false
+        }
+        return app
+    }
+
+    /// 真的转屏。刚转完又来请求，系统会不理，没转过去就再请求一次。
+    private func rotate(_ scene: UIWindowScene, landscape: Bool) async throws {
+        for _ in 0..<20 where scene.effectiveGeometry.interfaceOrientation.isLandscape != landscape {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait))
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        XCTAssertEqual(scene.effectiveGeometry.interfaceOrientation.isLandscape, landscape, "没转过去")
+    }
+
+    /// 窗口摆成手机那么大，连尺寸类一起换，相当于转屏：竖屏是常驻面板，横屏是边栏。iPad 的模拟器上也一样测得到。
+    /// 带着动画换：真转屏时退场的那套布局要等动画走完才拆，这期间还会再排一次。
+    private func turn(_ window: UIWindow, landscape: Bool, animated: Bool = true) {
+        UIView.animate(withDuration: animated ? 0.3 : 0) {
+            window.frame = CGRect(origin: .zero, size: landscape ? CGSize(width: 874, height: 402) : CGSize(width: 402, height: 874))
+            window.rootViewController?.traitOverrides.horizontalSizeClass = .compact
+            window.rootViewController?.traitOverrides.verticalSizeClass = landscape ? .compact : .regular
+            window.layoutIfNeeded()
+        }
+    }
+
+    /// 视图上面 200pt 里有几种颜色：只有一种就是什么都没画。
+    private func colors(in view: UIView) throws -> Int {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: view.bounds.width, height: 200)
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in view.drawHierarchy(in: view.bounds, afterScreenUpdates: true) }
+        let picture = try XCTUnwrap(image.cgImage), data = try XCTUnwrap(picture.dataProvider?.data as Data?)
+        var found = Set<[UInt8]>()
+        for y in stride(from: 0, to: picture.height, by: 2) {
+            for x in stride(from: 0, to: picture.width, by: 2) {
+                let start = y * picture.bytesPerRow + x * picture.bitsPerPixel / 8
+                found.insert(data[start..<start + 4].map { $0 & 0xF0 })
+            }
+        }
+        return found.count
+    }
+
+    /// 窗口里这一块此刻的画面，每个点一个字节的灰度。
+    private func pixels(of window: UIWindow, in place: CGRect) throws -> [UInt8] {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(bounds: place, format: format).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        var gray = [UInt8](repeating: 0, count: Int(place.width) * Int(place.height))
+        let context = try XCTUnwrap(CGContext(
+            data: &gray, width: Int(place.width), height: Int(place.height), bitsPerComponent: 8, bytesPerRow: Int(place.width),
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ))
+        context.draw(try XCTUnwrap(image.cgImage), in: CGRect(origin: .zero, size: place.size))
+        return gray
+    }
+
+    /// 两张画面差了多少个点（占几分之几）。
+    private func changed(from old: [UInt8], to new: [UInt8]) -> Double {
+        Double(zip(old, new).filter { abs(Int($0) - Int($1)) > 24 }.count) / Double(max(1, old.count))
+    }
+
+    private func picture(_ color: UIColor = .red) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: 60, height: 80), format: format).image {
+            color.setFill()
+            $0.fill(CGRect(x: 0, y: 0, width: 60, height: 80))
+        }
+    }
+
+    private struct RGB: Equatable { let red, green, blue: Int }
+
+    /// 平均颜色，按 32 取整：HEIC 编过以后差一点。
+    private func average(_ thumbnail: TabThumbnail?) throws -> RGB {
+        let image = try XCTUnwrap(thumbnail?.image.cgImage)
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = try XCTUnwrap(CGContext(
+            data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        func near(_ value: UInt8) -> Int { value > 223 ? 255 : value < 32 ? 0 : Int(value) }
+        return RGB(red: near(pixel[0]), green: near(pixel[1]), blue: near(pixel[2]))
+    }
+
+    /// 等后台存完、删完，磁盘上正好这么多张。
+    private func stored(in env: Environment, _ count: Int, line: UInt = #line) async throws {
+        try await waitUntil("磁盘上应该有\(count)张", line: line) {
+            (try? FileManager.default.contentsOfDirectory(atPath: env.thumbnails.path).count) ?? 0 == count
+        }
+    }
+
+    /// 各标签页的那一张是什么时候写的。文件名以标签页的标识开头。
+    private func modificationDates(in env: Environment) throws -> [UUID: Date] {
+        try FileManager.default.contentsOfDirectory(at: env.thumbnails, includingPropertiesForKeys: nil).reduce(into: [:]) { dates, url in
+            guard let tab = UUID(uuidString: String(url.lastPathComponent.prefix(36))) else { return }
+            dates[tab] = try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
+        }
+    }
+
+    /// 等到它成立，再过半秒看它有没有变回去：退场的那套布局可能晚一拍才报。
+    private func waitUntilItStays(_ what: String, line: UInt = #line, _ condition: () -> Bool) async throws {
+        try await waitUntil(what, line: line, condition)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(condition(), "\(what)：后来又变了", line: line)
+    }
+
+    private func waitUntil(_ message: String, line: UInt = #line, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while !condition() {
+            guard Date() < deadline else {
+                XCTFail("等不到：\(message)", line: line)
+                throw CancellationError()
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+}

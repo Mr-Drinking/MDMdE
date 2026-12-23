@@ -8,8 +8,9 @@
 //     分栏样式不随键盘或方向在同一棵树里来回换类型；
 //   · 窄屏用常驻 sheet 作文件面板（作者定）：底部是 Safari 式控制栏（5 个按钮等分一整条玻璃胶囊），最低一档只露出它，
 //     上拉到中等、全高显示文件列表、控制栏仍在底部，拖动条与跟手由系统提供；
-//     编辑正文、编辑地址栏时暂时收起；设置、大纲、总览从当前可见的那一层弹出，提示框、选择器在自己的窗口里，不会互相顶掉；
-//   · 标签页总览是不带系统动画弹出的透明全屏层（TabOverviewHost），开合时当前页截图在整页与卡片之间放大缩小。
+//     编辑正文、编辑地址栏时暂时收起；设置、大纲由主界面弹出，提示框、选择器在自己的窗口里，不会互相顶掉；
+//   · 标签页总览垫在页面下面，进出时页面自己在整页与卡片之间缩放（TabOverviewTransition.swift）。iPad 挂在详情列里，边栏照样能用；
+//     手机由外壳挂一份，横竖屏两套布局都盖在它上面，转屏时卡片自己走到位。
 
 import MarkdownCore
 import SwiftUI
@@ -27,7 +28,7 @@ struct WorkspaceShell: View {
     @State private var focusedEditor: ObjectIdentifier?
     /// 焦点从正文交给系统查找框后，实体键盘下也要保持文件面板收起。
     @State private var findingEditor: ObjectIdentifier?
-    /// 总览、共享表单、弹窗开着的时候冻结常驻面板的显隐。总览和共享表单是从它上面弹的，它收起来会把它们一起带走；
+    /// 共享表单、弹窗开着的时候冻结常驻面板的显隐。共享表单是从它上面弹的，它收起来会把表单一起带走；
     /// 弹窗在自己的窗口里，只是不让面板在下面弹上弹下。
     @State private var pinnedSheetVisibility: Bool?
     /// 屏幕键盘从开始弹出到完全收起（keyboardDidHide）。键盘还在往下收时就让面板弹回来，系统会先让面板躲着键盘往上顶，
@@ -45,32 +46,59 @@ struct WorkspaceShell: View {
             let usesSidebar = horizontalSizeClass == .regular
                 || (verticalSizeClass == .compact && geometry.size.width >= 560)
             let sheetVisible = persistentSheetVisible(usesSidebar: usesSidebar)
+            let isOverviewInDetailColumn = horizontalSizeClass == .regular && verticalSizeClass == .regular
 
             ZStack {
-                if usesSidebar {
-                    SidebarShell(
-                        scrollChrome: scrollChrome,
-                        isSoftwareKeyboardShown: isSoftwareKeyboardShown,
-                        isPageKeyboardShown: isPageKeyboardShown,
-                        keyboardHeight: keyboardHeight
-                    )
-                } else {
-                    TabDetailWorkspace(
-                        usesSidebar: false,
-                        isRegularWidth: false,
-                        isWideChrome: false,
-                        onToggleSidebar: { model.toggleSidebarFromCommand() },
-                        scrollChrome: scrollChrome,
-                        isSoftwareKeyboardShown: isSoftwareKeyboardShown,
-                        isPageKeyboardShown: isPageKeyboardShown,
-                        keyboardHeight: keyboardHeight
+                // 手机横竖屏的两套布局都是透明地盖在它上面，转屏时换的只是上面那一层
+                if model.overview.isMounted, !isOverviewInDetailColumn {
+                    TabOverviewView(
+                        overview: model.overview,
+                        stage: OverviewStage(
+                            geometry, hasFloatingSidebar: false,
+                            topChrome: model.expandedTopChrome(isWide: usesSidebar, isCompactHeight: verticalSizeClass == .compact)
+                        ),
+                        usesSidebar: usesSidebar, isInDetailColumn: false
                     )
                 }
+                Group {
+                    if usesSidebar {
+                        SidebarShell(
+                            scrollChrome: scrollChrome,
+                            overview: model.overview,
+                            isSoftwareKeyboardShown: isSoftwareKeyboardShown,
+                            isPageKeyboardShown: isPageKeyboardShown,
+                            keyboardHeight: keyboardHeight
+                        )
+                    } else {
+                        TabDetailWorkspace(
+                            usesSidebar: false,
+                            isRegularWidth: false,
+                            isWideChrome: false,
+                            onToggleSidebar: { model.toggleSidebarFromCommand() },
+                            scrollChrome: scrollChrome,
+                            overview: model.overview,
+                            isSoftwareKeyboardShown: isSoftwareKeyboardShown,
+                            isPageKeyboardShown: isPageKeyboardShown,
+                            keyboardHeight: keyboardHeight
+                        )
+                    }
+                }
+                // 手机上总览开好以后，这一层除了轻提示没有要看的，整个藏起来：转屏时新建的分栏一开始是不透明的白底，
+                // 跟着转屏动画才慢慢变透明
+                .opacity(model.overview.isLanded && !isOverviewInDetailColumn && model.toastMessage == nil ? 0 : 1)
             }
             // 顶层表单（设置、大纲、统计、移动）始终由主界面弹出，不挂在常驻面板上，转屏切换布局时不会先消失再重现；
-            // 总览挂在当前可见的那一层；提示框、文件选择器、快速查看在自己的窗口里（DialogPresenter）
+            // 提示框、文件选择器、快速查看在自己的窗口里（DialogPresenter）
             .modifier(ActiveSheetPresenter())
-            .modifier(TabOverviewCover(isActive: !sheetVisible && model.activeSheet == nil && model.pendingActiveSheet == nil))
+            .background {
+                // 转屏时新布局先按新宽度摆好，窗口还在变，边上会露出窗口的底色
+                if model.overview.isMounted { TabOverviewView.background.ignoresSafeArea() }
+            }
+            .background {
+                // 量整个窗口的圆角：页面刚开始缩的时候和屏幕的圆角一样
+                ContainerCornerRadiusReader(onAttach: { _ in }) { model.overview.pageRadius = $0 }
+                    .ignoresSafeArea()
+            }
             // 单独挂在背景上，只关面板的退场动画，不影响地址栏、正文或其他弹窗。
             .background {
                 Color.clear
@@ -82,13 +110,13 @@ struct WorkspaceShell: View {
                     }) {
                         PersistentFileSheet(
                             windowHeight: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom,
-                            exit: sheetExit
+                            exit: sheetExit,
+                            overview: model.overview
                         )
                         .environment(model)
                         .scrollEdgeEffectStyle(.soft, for: .vertical)
                         .preferredColorScheme(model.editorPreferences.theme.colorScheme)
                         .onAppear { model.isPersistentSheetMounted = true }
-                        .modifier(TabOverviewCover(isActive: sheetVisible))
                     }
                     .transaction(value: sheetVisible) { transaction in
                         if !sheetVisible && !usesSidebar { transaction.disablesAnimations = true }
@@ -99,6 +127,9 @@ struct WorkspaceShell: View {
                 if !visible && !usesSidebar { sheetExit.prepare() }
             }
             .onDisappear { sheetExit.cancel() }
+            .onChange(of: isOverviewInDetailColumn, initial: true) { _, isInDetailColumn in
+                model.overview.isInDetailColumn = isInDetailColumn
+            }
             .onAppear {
                 model.usesSidebarLayout = usesSidebar
             }
@@ -171,13 +202,14 @@ struct WorkspaceShell: View {
     }
 
     /// 窄屏常驻文件面板此刻是否显示：编辑正文、编辑地址栏或显示顶层表单（设置/大纲/统计/移动）时收起，
-    /// 键盘和格式条完全退下后才出来；有总览、共享表单、弹窗时保持它们出来那一刻的状态。
+    /// 键盘和格式条完全退下后才出来；有共享表单、弹窗时保持它们出来那一刻的状态。
     /// 往下滚时不收，只收顶栏（作者定，2026-12-10）。
     private func persistentSheetVisible(usesSidebar: Bool) -> Bool {
         guard !usesSidebar else { return false }
         // 顶层表单等面板收走才弹得出来，这时后到的弹窗不能把面板钉住
         guard model.activeSheet == nil, model.pendingActiveSheet == nil else { return false }
-        if let pinned = pinnedSheetVisibility { return pinned }
+        // 总览开着时面板是它的底栏，不能钉在收起的样子上（正在打字时关标签页，存盘一直不回来，这时又打开总览）
+        if let pinned = pinnedSheetVisibility, pinned || !model.showsOverview { return pinned }
         return model.pendingFind == nil && findingEditor == nil
             && focusedEditor == nil && formatBarEditor == nil && !model.isAddressEditing
             && !isSoftwareKeyboardShown
@@ -200,6 +232,7 @@ struct WorkspaceShell: View {
 
 private struct SidebarShell: View {
     let scrollChrome: ScrollChromeState
+    let overview: OverviewTransition
     let isSoftwareKeyboardShown: Bool
     let isPageKeyboardShown: Bool
     let keyboardHeight: CGFloat
@@ -228,6 +261,7 @@ private struct SidebarShell: View {
                 isWideChrome: true,
                 onToggleSidebar: toggleSidebar,
                 scrollChrome: scrollChrome,
+                overview: overview,
                 isSoftwareKeyboardShown: isSoftwareKeyboardShown,
                 isPageKeyboardShown: isPageKeyboardShown,
                 keyboardHeight: keyboardHeight
@@ -236,8 +270,11 @@ private struct SidebarShell: View {
             // 并排预览不看尺寸类，和边栏同一个条件（TabDetailWorkspace 的 usesSidebar），小手机横屏也能并排
             .environment(\.horizontalSizeClass, realHorizontalSizeClass)
             .toolbar(.hidden, for: .navigationBar)
+            // 横屏手机的总览垫在整个分栏下面（WorkspaceShell）。页面自己有底色，分栏的平时看不见
+            .modifier(ClearDetailBackground(isActive: isCompactHeight))
         }
         .modifier(SplitStyleForHeight(isCompactHeight: isCompactHeight))
+        .allowsHitTesting(!isCompactHeight || !model.showsOverview)
         // 横屏小屏手机（紧凑宽度）也保留边栏（v0.1.3 起的设计）：NavigationSplitView 在紧凑宽度会退化成单栏堆栈
         .environment(\.horizontalSizeClass, .regular)
         .onChange(of: model.revealSidebarRequestID) { _, _ in
@@ -294,6 +331,20 @@ private struct CompactHeightGlassSidebar: ViewModifier {
                         .glassEffect(.regular, in: .rect)
                         .ignoresSafeArea()
                 }
+        } else {
+            content
+        }
+    }
+}
+
+private struct ClearDetailBackground: ViewModifier {
+    let isActive: Bool
+
+    func body(content: Content) -> some View {
+        if isActive {
+            content
+                .containerBackground(.clear, for: .navigation)
+                .containerBackground(.clear, for: .navigationSplitView)
         } else {
             content
         }
@@ -359,7 +410,9 @@ private struct PersistentFileSheet: View {
     /// 整个窗口的高度（含安全区），用来估算面板此刻离中等、全高两档有多远。
     let windowHeight: CGFloat
     let exit: FileSheetExit
+    let overview: OverviewTransition
     @Environment(WindowModel.self) private var model
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     /// 面板此刻的实际高度。拖动时系统一帧帧改面板的高度，这里跟着变，不等松手后档位改了才变。
     @State private var liveHeight: CGFloat = WindowModel.collapsedFileSheetHeight
     /// 面板此刻底下两个角的圆角半径（布局坐标，ContainerCornerRadiusReader 读出来的）。收起时面板是胶囊，圆角是高度的一半
@@ -420,10 +473,25 @@ private struct PersistentFileSheet: View {
             }
             .opacity(reveal)
             .blur(radius: (1 - reveal) * 8)
+            // 开着总览时和 5 个按钮一起让开，面板正从中等高度往下收也不露出来
+            .overviewChrome(overview, .blurs)
             .allowsHitTesting(reveal > 0.5)
             .accessibilityHidden(reveal < 0.5)
 
             controlBar
+
+            if overview.isMounted {
+                OverviewControlBar()
+                    .padding(.horizontal, barInsets.horizontal)
+                    .padding(.bottom, barInsets.bottom)
+                    // 整块胶囊都接得住，从按钮、从边上起手都拖不动。点按区加在这一条上，不加在整块面板上：那样会把控制栏的旁白范围也撑大
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .contentShape(Rectangle())
+                    .gesture(SheetDragBlocker(isActive: model.showsOverview))
+                    .overviewControls(overview)
+                    .allowsHitTesting(model.showsOverview)
+                    .accessibilityHidden(true, isEnabled: !model.showsOverview)
+            }
         }
         .overlay(alignment: .top) {
             if let toast = model.toastMessage, model.fileTreeDetent == .large {
@@ -446,8 +514,10 @@ private struct PersistentFileSheet: View {
                 .ignoresSafeArea()
         }
         .presentationDetents([WindowModel.collapsedFileSheetDetent, .medium, .large], selection: $model.fileTreeDetent)
-        .presentationBackgroundInteraction(.enabled(upThrough: .medium))
-        .presentationDragIndicator(.visible)
+        // 手机转成横屏时面板跟着转出去。高度一变紧凑，系统默认把它当成盖住整屏的，也不再认「中等高度以下不压暗」，整屏会暗一下
+        .presentationCompactAdaptation(.sheet)
+        .presentationBackgroundInteraction(verticalSizeClass == .compact ? .enabled : .enabled(upThrough: .medium))
+        .presentationDragIndicator(model.showsOverview ? .hidden : .visible)
         .interactiveDismissDisabled()
     }
 
@@ -455,6 +525,9 @@ private struct PersistentFileSheet: View {
     private var controlBar: some View {
         let insets = barInsets
         return SheetControlBar(ownGlassAmount: reveal)
+            .overviewChrome(overview, .blurs)
+            .allowsHitTesting(!model.showsOverview)
+            .accessibilityHidden(true, isEnabled: model.showsOverview)
             .padding(.horizontal, insets.horizontal)
             .padding(.bottom, insets.bottom)
     }
@@ -481,7 +554,32 @@ private struct PersistentFileSheet: View {
     }
 }
 
-// MARK: - 顶层表单与总览（提示框、文件选择器、快速查看在 DialogPresenter.swift）
+/// 开着总览时，常驻面板收在最低一档当总览的底栏，不能拖。系统没有「不让拖」的开关，只留这一档也照样能往上拽出一截。
+/// 这里放一个什么都不做的拖动手势，面板自己的拖动要等它失败：它先认出来，面板就一动不动。
+private struct SheetDragBlocker: UIGestureRecognizerRepresentable {
+    let isActive: Bool
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.delegate = context.coordinator
+        pan.isEnabled = isActive
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ pan: UIPanGestureRecognizer, context: Context) {
+        pan.isEnabled = isActive
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ blocker: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            other is UIPanGestureRecognizer
+        }
+    }
+}
+
+// MARK: - 顶层表单（提示框、文件选择器、快速查看在 DialogPresenter.swift）
 
 private struct ActiveSheetPresenter: ViewModifier {
     @Environment(WindowModel.self) private var model
@@ -498,27 +596,6 @@ private struct ActiveSheetPresenter: ViewModifier {
     }
 }
 
-/// 标签页总览：不带系统动画弹出的透明全屏层，开合动画（当前页截图缩进卡片、卡片放大成页面）由 TabOverviewHost 自己做。
-/// 用全屏层而不是同层覆盖层：窄屏的常驻文件面板是 sheet，同层的东西盖不住它。
-private struct TabOverviewCover: ViewModifier {
-    let isActive: Bool
-    @Environment(WindowModel.self) private var model
-
-    func body(content: Content) -> some View {
-        content
-            .fullScreenCover(isPresented: Binding(
-                get: { isActive && model.showsOverview },
-                set: { _ in }
-            )) {
-                TabOverviewHost()
-                    .environment(model)
-                    .scrollEdgeEffectStyle(.soft, for: .top)
-                    .preferredColorScheme(model.editorPreferences.theme.colorScheme)
-                    .presentationBackground(.clear)
-            }
-    }
-}
-
 // MARK: - 详情工作区（全屏穿透滚动 + 原生 .safeAreaBar 柔和边缘虚化 + Safari 自动收起）
 
 private struct TabDetailWorkspace: View {
@@ -527,6 +604,7 @@ private struct TabDetailWorkspace: View {
     let isWideChrome: Bool
     let onToggleSidebar: () -> Void
     let scrollChrome: ScrollChromeState
+    let overview: OverviewTransition
     let isSoftwareKeyboardShown: Bool
     let isPageKeyboardShown: Bool
     let keyboardHeight: CGFloat
@@ -543,14 +621,10 @@ private struct TabDetailWorkspace: View {
     /// 缓存非键盘态的真实底部安全区高度，防止收起键盘过程中 safeAreaInsets.bottom 变动导致底栏跳动。
     @State private var stableBottomSafeArea: CGFloat = 0
 
-    /// 用于计算顶部内容留白（不随地址栏编辑态变化，避免点地址栏时底层编辑器跳动）。
-    private var shouldReserveTabStripSpace: Bool {
-        guard isWideChrome else { return false }
-        return model.alwaysShowTabStripOnWide || model.tabs.count >= 2
-    }
+    private var screen: WorkspaceScreen { model.screen(usesSidebar: usesSidebar) }
 
     private var shouldShowTabStrip: Bool {
-        shouldReserveTabStripSpace && !model.isAddressEditing
+        isWideChrome && model.reservesTabStrip && !model.isAddressEditing
     }
 
     /// 横屏手机（紧凑高度）打字时把顶栏收成小胶囊，多留几行正文（审计第四节 P1）。
@@ -570,13 +644,7 @@ private struct TabDetailWorkspace: View {
     private var isTypingInCompactHeight: Bool { forcedChromeProgress == 0 }
 
     private var expandedTopChromeInset: CGFloat {
-        if isWideChrome {
-            if verticalSizeClass == .compact {
-                return shouldReserveTabStripSpace ? 92 : 58
-            }
-            return shouldReserveTabStripSpace ? 92 : 54
-        }
-        return 56
+        model.expandedTopChrome(isWide: isWideChrome, isCompactHeight: verticalSizeClass == .compact)
     }
 
     /// 有横幅时页面往下让多少：不盖住正文开头，别的提示卡片排在它下面隔 8pt。
@@ -588,15 +656,7 @@ private struct TabDetailWorkspace: View {
     }
 
     /// 根背景跟随当前页：起始页用分组底色，横屏两侧不再露出白边（审计第二节第 2 条）。
-    private var rootBackground: Color {
-        if model.currentPage == .startPage {
-            return Color(.systemGroupedBackground)
-        }
-        if colorScheme == .dark && model.editorPreferences.usesOLEDBlack {
-            return .black
-        }
-        return Color(.systemBackground)
-    }
+    private var rootBackground: Color { model.pageBackground(of: model.currentTab) }
 
     var body: some View {
         GeometryReader { containerGeo in
@@ -615,6 +675,18 @@ private struct TabDetailWorkspace: View {
                 ? (bottomSafe + 8)
                 : (bottomSafe + expandedBottomChromeInset)
 
+            let stage = OverviewStage(
+                containerGeo, hasFloatingSidebar: verticalSizeClass != .compact, topChrome: expandedTopChromeInset
+            )
+
+            ZStack {
+                if overview.isMounted, overview.isInDetailColumn, usesSidebar {
+                    TabOverviewView(overview: overview, stage: stage, usesSidebar: true, isInDetailColumn: true)
+                }
+                OverviewPageLayer(
+                    overview: overview, stage: stage, usesSidebar: usesSidebar, background: rootBackground,
+                    tab: model.currentTab, isOverviewOpen: model.showsOverview
+                ) {
             ZStack {
                 // 底层全屏内容（不裁切顶部与底部，文字在顶栏柔和边缘虚化与液态玻璃下方平滑滚动）
                 ZStack {
@@ -686,10 +758,18 @@ private struct TabDetailWorkspace: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+            }
+                } chrome: {
+                    topChromeContainer
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { screen.topChromeHeight = $0 }
+                }
+
+                // 画在页面和总览上面：总览开着时边栏照样能操作，它的结果也靠轻提示说
                 if let toast = model.toastMessage, !(model.fileTreeDetent == .large && !usesSidebar) {
                     VStack {
                         ToastPill(message: toast)
-                            .padding(.top, isTypingInCompactHeight ? 4 : topSafe + (verticalSizeClass == .compact ? 52 : 60) + noticeInset)
+                            .padding(.top, screen.topChromeHeight
+                                + (isTypingInCompactHeight ? 4 : topSafe + (verticalSizeClass == .compact ? 52 : 60) + noticeInset))
                         Spacer()
                     }
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -698,15 +778,10 @@ private struct TabDetailWorkspace: View {
                 }
             }
             .animation(.snappy(duration: 0.24), value: model.toastMessage)
-            // 原生 iOS 26/27 顶栏安全区条：自动在顶部悬浮栏与标签条后方提供系统柔和边缘虚化，防止下方文字生硬映出
-            .safeAreaBar(edge: .top, spacing: 0) {
-                topChromeContainer
-            }
-            .background(rootBackground.ignoresSafeArea())
             .background {
                 ScreenEdgeSwipeInstaller(
-                    canSwipeBack: model.canGoBackAlongTrail && !model.showsOverview && !model.isFileSheetExpanded,
-                    canSwipeForward: model.currentTab.canGoForwardInHistory && !model.isAddressEditing && !model.showsOverview && !model.isFileSheetExpanded,
+                    canSwipeBack: model.canGoBackAlongTrail && !overview.isMounted && !model.isFileSheetExpanded,
+                    canSwipeForward: model.currentTab.canGoForwardInHistory && !model.isAddressEditing && !overview.isMounted && !model.isFileSheetExpanded,
                     isEdgeBusy: isEdgeDragging,
                     onBegan: {
                         model.dismissKeyboard()
@@ -720,6 +795,8 @@ private struct TabDetailWorkspace: View {
             }
             .animation(.easeInOut(duration: 0.22), value: model.isAddressEditing)
             .animation(.snappy(duration: 0.24), value: shouldShowTabStrip)
+            .environment(screen)
+            .onChange(of: stage, initial: true) { _, stage in screen.contentRegion = stage.contentInWindow }
             .onAppear {
                 if !isSoftwareKeyboardShown {
                     stableBottomSafeArea = containerGeo.safeAreaInsets.bottom
@@ -749,9 +826,15 @@ private struct TabDetailWorkspace: View {
             .onChange(of: isLandscape) { _, _ in
                 scheduleSnapshotRefresh()
             }
+            .onChange(of: overview.isMounted) { _, _ in
+                scheduleSnapshotRefresh()
+            }
+            .onChange(of: model.isCurrentPageDrawn) { _, isDrawn in
+                // 网页画得慢，切过去时那一张没拍成
+                if isDrawn { scheduleSnapshotRefresh() }
+            }
             .onChange(of: colorScheme) { _, _ in
-                // 深浅色切换时立刻清除旧色调缓存截图并重拍当前页，避免总览卡片残留反色旧图
-                model.tabSnapshots.removeAll()
+                // 旧截图不清：颜色对不上的不拿来用（TabThumbnail）
                 scheduleSnapshotRefresh()
             }
         }
@@ -764,14 +847,17 @@ private struct TabDetailWorkspace: View {
         scrollChrome.handle(sample)
     }
 
+    /// 从总览里放大出来时顶栏跟着页面一起缩放，自己再展开一遍会露出来，直接到位。
     private func restoreChrome() {
-        scrollChrome.restore()
+        scrollChrome.restore(animated: !overview.isMounted)
     }
 
     private func scheduleSnapshotRefresh() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            if !model.showsOverview {
-                model.captureCurrentTabSnapshot()
+            // 拍一张要占住主线程两三帧。滚动时主线程不走默认模式，排在这里就会等到停下来再拍。
+            // 从屏幕边缘滑到一半时整页是挪开的，拍到的只有半截；没滑走的话，放手以后再拍
+            RunLoop.main.perform(inModes: [.default]) {
+                MainActor.assumeIsolated { if !isEdgeDragging { model.captureCurrentTabSnapshot() } }
             }
         }
     }
@@ -815,6 +901,7 @@ private struct TabDetailWorkspace: View {
             withAnimation(.snappy(duration: 0.24)) { edgeDragOffset = 0 }
             isEdgeDragging = false
             model.endTrailPreview()
+            scheduleSnapshotRefresh()
         }
     }
 
@@ -929,6 +1016,86 @@ private struct TabDetailWorkspace: View {
             }
             .ignoresSafeArea(.container, edges: [.top, .bottom])
             .background(rootBackground.ignoresSafeArea())
+        }
+    }
+}
+
+private extension WindowModel {
+    /// 宽屏顶栏下面要不要留标签条那一行（不随地址栏编辑态变化，避免点地址栏时底层编辑器跳动）。
+    var reservesTabStrip: Bool { alwaysShowTabStripOnWide || tabs.count >= 2 }
+
+    /// 顶栏完全展开时占多高，不含安全区。
+    func expandedTopChrome(isWide: Bool, isCompactHeight: Bool) -> CGFloat {
+        guard isWide else { return 56 }
+        return reservesTabStrip ? 92 : isCompactHeight ? 58 : 54
+    }
+}
+
+private extension OverviewStage {
+    /// `geometry` 量的是去掉安全区以后的那一块。`hasFloatingSidebar`：左边的安全区是浮动边栏（iPad），不是刘海；
+    /// 刘海那一截页面本来就铺过去。
+    init(_ geometry: GeometryProxy, hasFloatingSidebar: Bool, topChrome: CGFloat) {
+        let safe = geometry.safeAreaInsets, frame = geometry.frame(in: .global)
+        self.init(
+            originInWindow: CGPoint(x: frame.minX - safe.leading, y: frame.minY - safe.top),
+            size: CGSize(
+                width: safe.leading + geometry.size.width + safe.trailing, height: safe.top + geometry.size.height + safe.bottom
+            ),
+            safeOrigin: CGPoint(x: safe.leading, y: safe.top),
+            sidebarWidth: hasFloatingSidebar ? safe.leading : 0,
+            // 预览的正文比编辑区再低 4pt（DocumentTabView 的 topContentInset），卡片从两者都有内容的地方开始
+            contentTop: safe.top + topChrome + 4
+        )
+    }
+}
+
+// MARK: - 页面这一层（总览开合时当卡片缩放的那一整块）
+
+/// 顶栏在不在卡片里：横屏、iPad 整块一起缩；竖屏手机只缩页面，顶栏留在原地淡出（照 Safari）。
+/// 每个 `TabDetailWorkspace` 只会是其中一种，不会在同一棵视图树里来回换。
+private struct OverviewPageLayer<Page: View, Chrome: View>: View {
+    let overview: OverviewTransition
+    let stage: OverviewStage
+    let usesSidebar: Bool
+    let background: Color
+    let tab: BrowserTab
+    let isOverviewOpen: Bool
+    @ViewBuilder let page: () -> Page
+    @ViewBuilder let chrome: () -> Chrome
+
+    @Environment(WindowModel.self) private var model
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        // 原生 iOS 26/27 顶栏安全区条：自动在顶部悬浮栏与标签条后方提供系统柔和边缘虚化，防止下方文字生硬映出
+        Group {
+            if usesSidebar {
+                page()
+                    .safeAreaBar(edge: .top, spacing: 0) { chrome().overviewChrome(overview, .fades) }
+                    .background(background.ignoresSafeArea())
+                    .modifier(card)
+            } else {
+                page()
+                    .background(background.ignoresSafeArea())
+                    .modifier(card)
+                    .safeAreaBar(edge: .top, spacing: 0) { chrome().overviewChrome(overview, .drifts) }
+            }
+        }
+        .allowsHitTesting(!isOverviewOpen)
+        // 用 `isEnabled`，不写 `.accessibilityHidden(isOverviewOpen)`：值为假时那样写会把地址栏的玻璃底板露给旁白，多出一个没有名字的元素。
+        // 也不能指望顶栏的不透明度是 0，旁白照样读得到（iPad）
+        .accessibilityHidden(true, isEnabled: isOverviewOpen)
+    }
+
+    private var card: OverviewPageCard<OverviewImage> {
+        let metrics = OverviewGridMetrics(stage: stage, isRegularWidth: sizeClass == .regular, usesSidebar: usesSidebar)
+        return OverviewPageCard(
+            overview: overview, stage: stage,
+            cardRadius: TabOverviewCard.cornerRadius(isLandscape: metrics.isLandscape),
+            isClosable: model.tabs.count > 1 || tab.currentPage != .startPage,
+            isPageDrawn: model.canUncoverPage
+        ) {
+            OverviewImage(tab: tab, virtualWidth: metrics.virtualWidth)
         }
     }
 }

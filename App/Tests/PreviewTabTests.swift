@@ -559,22 +559,6 @@ final class PreviewTabTests: XCTestCase {
         return try XCTUnwrap(found, "预览没有排出「\(marker)」")
     }
 
-    /// 文稿页没有闪：窗口里还是原来那个网页视图，页面也没有重新加载过（加载完以后做的记号还在）。
-    private func assertSamePage(
-        _ web: WKWebView,
-        in window: UIWindow,
-        after step: String,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) async {
-        let current = Self.webView(in: window)
-        XCTAssertTrue(current === web, "\(step)以后文稿页换了一个网页视图（闪过一下）", file: file, line: line)
-        let mark = try? await current?.callAsyncJavaScript(
-            "return window.__keptAcrossMove || ''", arguments: [:], in: nil, contentWorld: .page
-        ) as? String
-        XCTAssertEqual(mark, "kept", "\(step)以后预览页面是重新加载的", file: file, line: line)
-    }
-
     /// 滚动位置连续几次读数不变才算停稳（排版、按行号滚动都是异步的）。
     private func settledScrollY(_ web: WKWebView) async throws -> Double {
         var last = -1.0

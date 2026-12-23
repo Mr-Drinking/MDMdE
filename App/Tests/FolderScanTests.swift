@@ -21,7 +21,7 @@ final class FolderScanTests: XCTestCase {
         let other = try makeFolder(env, "外面/资料", ["稿.md": "# 稿\n"]), later = try makeFolder(env, "外面/后来的", ["后.md": ""])
         let loose = try makeFolder(env, "别处", ["外来.md": "# 外来\n"]).appending(path: "外来.md")
         for folder in [drive, other] { _ = try await store.mountExternalFolder(url: folder) }
-        let stuck = try await Stuck(drive)
+        let stuck = try await StuckFolder(drive)
         let folder = "Device:资料"
         try await finishes("新建文稿") { _ = try await store.createDocument(at: .appDocumentsRoot, named: "新稿") }
         try await finishes("新建文件夹") { _ = try await store.createFolder(at: .folder(folder), named: "夹") }
@@ -55,7 +55,7 @@ final class FolderScanTests: XCTestCase {
             let store = makeStore(env)
             let drive = try makeFolder(env, "外面/网盘", ["盘.md": ""]), other = try makeFolder(env, "外面/资料", ["稿.md": ""])
             let id = try await store.mountExternalFolder(url: drive).id
-            let stuck = try await Stuck(drive)
+            let stuck = try await StuckFolder(drive)
             let waiting = Task { await store.rescanAllWorkspacesAsync() }
             await Task.yield()
             if replaces {
@@ -111,7 +111,7 @@ final class FolderScanTests: XCTestCase {
         let cloud = try makeFolder(env, "云", ["云稿.md": ""]), next = try makeFolder(env, "新云", ["新云稿.md": ""])
         let store = makeStore(env, iCloud: cloud)
         XCTAssertTrue(store.isFile("iCloud:云稿.md"))
-        let stuck = try await Stuck(cloud)
+        let stuck = try await StuckFolder(cloud)
         let waiting = Task { await store.rescanAllWorkspacesAsync() }
         await Task.yield()
         try await finishes("断开") { await store.updateICloudState(.unavailable(.notSignedIn)) }
@@ -157,7 +157,7 @@ final class FolderScanTests: XCTestCase {
             window.handleSceneDidEnterBackground()
         }
         try await waitUntil { env.ledger.activeFolders.isEmpty }
-        let stuck = try await Stuck(drive)
+        let stuck = try await StuckFolder(drive)
         let start = ContinuousClock.now
         let (store, window) = makeApp(env, isPrimary: true)
         XCTAssertLessThan(start.duration(to: .now), .milliseconds(500), "启动被一个文件夹卡住")
@@ -225,7 +225,7 @@ final class FolderScanTests: XCTestCase {
             window.saveTabs()
         }
         try await waitUntil { env.ledger.activeFolders.isEmpty }
-        let stuck = try await Stuck(folder)
+        let stuck = try await StuckFolder(folder)
         let (_, window) = makeApp(env, isPrimary: true)
         try await waitUntil { !window.shared.scanningBackups }
         XCTAssertTrue(window.shared.waitingForBackup(of: "Device:资料/稿.md"))
@@ -252,7 +252,7 @@ final class FolderScanTests: XCTestCase {
             for folder in [drive, folder] { _ = try await store.mountExternalFolder(url: folder) }
         }
         try await waitUntil { env.ledger.activeFolders.isEmpty }
-        let stuck = try await Stuck(drive)
+        let stuck = try await StuckFolder(drive)
         let store = makeStore(env)
         try await finishes("原地打开") {
             let path = try await store.receiveIncomingFile(url: folder.appending(path: "稿.md"))
@@ -280,7 +280,7 @@ final class FolderScanTests: XCTestCase {
         // 换上新名字的前一刻，存在偏好里的样子，当作 App 就停在这里
         let suite = "\(env.root.lastPathComponent).killed", copy = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        let stuck = try await Stuck(renamed)
+        let stuck = try await StuckFolder(renamed)
         window.mountFolder(url: renamed, replacingWorkspaceID: nil)
         try await waitUntil { env.savedNames.first == "资料新" }
         XCTAssertEqual(names(store), ["Device:资料", "Device:资料 2"], "还在扫描")
@@ -315,7 +315,7 @@ final class FolderScanTests: XCTestCase {
             let (store, window) = makeApp(env)
             for folder in [one, two] { try await pick(folder, in: window) }
             for path in ["Device:资料/稿.md", "Device:资料 2/稿.md"] { window.toggleFavorite(path) }
-            let stuck = try await Stuck(one.appending(path: "卡"))
+            let stuck = try await StuckFolder(one.appending(path: "卡"))
             window.revealTarget = nil
             run(window)
             let fm = FileManager.default
@@ -447,28 +447,6 @@ final class FolderScanTests: XCTestCase {
             guard let data = defaults.data(forKey: "mdmde_mountedFolderBookmarks_v1"),
                   let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
             return rows.compactMap { $0["displayName"] as? String }
-        }
-    }
-
-    /// 列不出目录，又有别的程序占着写，要列它只能等。`release` 以后恢复正常。
-    private final class Stuck {
-        private let folder: URL
-        private let lock: DispatchSemaphore
-
-        init(_ folder: URL) async throws {
-            self.folder = folder
-            lock = try await holdCopyDirectory(folder)
-            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder.path)
-        }
-
-        func release() {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
-            lock.signal()
-        }
-
-        deinit {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
-            lock.signal()
         }
     }
 

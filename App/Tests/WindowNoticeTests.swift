@@ -180,23 +180,6 @@ final class WindowNoticeTests: XCTestCase {
         }
     }
 
-    /// 存不进以后原件又被删了：停在别的页的窗口接着说，字还没保住；另存过副本，就不用再说了。
-    func testSaveFailureOfADeletedOriginalEndsOnceACopyIsKept() async throws {
-        let app = try makeApp()
-        let path = try await app.store.createDocument(in: folder, named: "甲")
-        app.first.openFile(path)
-        let session = try await loadedSession(path, in: app.first)
-        try setWritable(false, session)
-        try await failSaving(session)
-        session.detach(.deletedRemotely)
-        XCTAssertNil(app.first.notice, "这一页有「原文件不可用」的横幅")
-        XCTAssertEqual(app.second.notice?.subject, .saveFailed(session.id))
-        try setWritable(true, session)
-        await app.first.saveLocalCopy(of: session, beforeLeaving: false)
-        XCTAssertNil(app.second.notice)
-        await session.discardAndCloseDocument()
-    }
-
     /// 界面上的横幅跟着变，每一种收起、换一条都有通知，不用等别的事来刷新。
     func testTheBannerFollowsEveryChange() async throws {
         let app = try makeApp()

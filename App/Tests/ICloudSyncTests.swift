@@ -12,19 +12,16 @@ final class InMemoryCloudKVStore: KeyValueCloudStoring {
     var stringStorage: [String: String] = [:]
     var arrayStorage: [String: [String]] = [:]
     var dictionaryStorage: [String: [String: Any]] = [:]
-    var synchronizeCount = 0
     /// 经 `set`、`removeObject` 写过的键，按先后记下（测试直接改上面几个字典来模拟云端来的数据，不记在这里）。
     var writtenKeys: [String] = []
 
     func bool(forKey key: String) -> Bool? { boolStorage[key] }
     func double(forKey key: String) -> Double? { doubleStorage[key] }
     func string(forKey key: String) -> String? { stringStorage[key] }
-    func stringArray(forKey key: String) -> [String]? { arrayStorage[key] }
     func dictionary(forKey key: String) -> [String: Any]? { dictionaryStorage[key] }
     func set(_ value: Bool, forKey key: String) { boolStorage[key] = value; writtenKeys.append(key) }
     func set(_ value: Double, forKey key: String) { doubleStorage[key] = value; writtenKeys.append(key) }
     func set(_ value: String, forKey key: String) { stringStorage[key] = value; writtenKeys.append(key) }
-    func set(_ strings: [String]?, forKey key: String) { arrayStorage[key] = strings; writtenKeys.append(key) }
     func set(_ dictionary: [String: Any], forKey key: String) { dictionaryStorage[key] = dictionary; writtenKeys.append(key) }
     func removeObject(forKey key: String) {
         boolStorage[key] = nil
@@ -74,7 +71,6 @@ final class InMemoryCloudKVStore: KeyValueCloudStoring {
 
     @discardableResult
     func synchronize() -> Bool {
-        synchronizeCount += 1
         return true
     }
 

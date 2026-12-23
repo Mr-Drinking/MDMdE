@@ -64,7 +64,7 @@ final class DocumentSessionWindowTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let session = makeSession(url)
         await session.startOpening(snapshot: nil).value
-        let open = UUID(), closed = UUID(), handlersOnly = UUID()
+        let open = UUID(), closed = UUID(), handlersOnly = UUID(), positionOnly = UUID()
         let probeOpen = WindowProbe(), probeClosed = WindowProbe(), probeHandlersOnly = WindowProbe()
         attach(probeOpen, to: session, windowID: open)
         attach(probeClosed, to: session, windowID: closed)
@@ -78,6 +78,9 @@ final class DocumentSessionWindowTests: XCTestCase {
         session.setLiveTopLine(12, for: open)
         session.setLiveTopLine(34, for: closed)
         session.setLiveTopLine(56, for: handlersOnly)
+        // 只留下过滚动位置的也算：没有编辑器、没登记回调、没接预览的窗口漏清过
+        session.setLiveTopLine(78, for: positionOnly)
+        session.setPreviewScrolledLine(9, for: positionOnly)
 
         session.releaseEditorControllers(notIn: [open])
 
@@ -95,27 +98,10 @@ final class DocumentSessionWindowTests: XCTestCase {
         session.notifyShowToast("给只登记了回调的", preferredWindowID: handlersOnly)
         XCTAssertEqual(probeHandlersOnly.toasts, [])
         XCTAssertEqual(probeOpen.toasts, ["给只登记了回调的"])
-        await session.discardAndCloseDocument()
-    }
 
-    /// 只在这篇文稿上留下过滚动位置的窗口（没有编辑器，没登记回调，也没接预览）关掉以后，修剪时一样清掉。
-    /// 收成一个结构体之前这一种漏清：找过期窗口时只看了编辑器、回调、预览的两条通道这四个集合。
-    func testPruningAlsoDropsWindowsThatOnlyLeftAScrollPosition() async throws {
-        let (directory, url) = try makeDocument()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let session = makeSession(url)
-        await session.startOpening(snapshot: nil).value
-        let open = UUID(), gone = UUID()
-        session.setLiveTopLine(12, for: open)
-        session.setLiveTopLine(42, for: gone)
-        session.setPreviewScrolledLine(9, for: gone)
-
-        session.releaseEditorControllers(notIn: [open])
-
-        XCTAssertEqual(session.liveTopLine(for: open), 12)
-        XCTAssertEqual(session.liveTopLine(for: gone), 0)
-        XCTAssertNil(session.previewScrolledLine(for: gone))
-        XCTAssertEqual(session.previewStartLine(for: gone), 0)
+        XCTAssertEqual(session.liveTopLine(for: positionOnly), 0)
+        XCTAssertNil(session.previewScrolledLine(for: positionOnly))
+        XCTAssertEqual(session.previewStartLine(for: positionOnly), 0)
         await session.discardAndCloseDocument()
     }
 

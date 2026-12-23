@@ -110,11 +110,6 @@ final class WindowPendingRequestTests: XCTestCase {
         XCTAssertEqual(store.readTextFromDisk(at: existing), "新稿\n")
 
         XCTAssertNil(first.pendingDeleteRequest, "它问的那一篇已经被替换掉了，确认框要收起")
-        // 确认框还在的话（旧实现），点「删除」
-        if let staleRequest = first.pendingDeleteRequest {
-            first.confirmDelete(staleRequest)
-            try await Task.sleep(for: .milliseconds(400))
-        }
         XCTAssertEqual(store.readTextFromDisk(at: existing), "新稿\n", "刚移进来的那一篇不能被这个确认框删掉")
     }
 

@@ -99,29 +99,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         XCTAssertEqual(device.kv.favoritePaths, ["笔记/甲.md", "待同步/远端.md"])
     }
 
-    /// 同步关掉以后那一条还在本机的收藏列表里（灰着，用户自己移除才去掉）。别的设备随后取消了那条收藏，
-    /// 再打开同步时两边不一样了，问用户以哪边为准；选以云端为准就跟着去掉，不往云端写。
-    /// 原来关同步时就忘了那一条，再打开时两边一样、不问。
-    func testTurningSyncOffKeepsRemoteFavoritesWithoutLocalFiles() throws {
-        let env = try makeEnv()
-        try write("甲", to: "笔记/甲.md", in: env.iCloudDocs)
-        let device = makeSyncingDevice(env: env, cloudFavorites: ["笔记/甲.md", "待同步/远端.md"])
-
-        device.shared.syncsPreferencesWithICloud = false
-        XCTAssertEqual(device.prefSync.phase, .disabled)
-        XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/甲.md", "iCloud:待同步/远端.md"])
-        device.kv.dropFavorites(["待同步/远端.md"])
-        device.shared.syncsPreferencesWithICloud = true
-
-        XCTAssertEqual(device.shared.preferencesSyncPrompt, .chooseSide, "本机还收藏着那一条，云端已经没有了")
-        XCTAssertTrue(device.kv.writtenDataKeys.isEmpty)
-        device.shared.resolvePreferencesSync(.useCloud)
-        XCTAssertTrue(device.prefSync.isActive)
-        XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/甲.md"])
-        XCTAssertTrue(device.kv.writtenDataKeys.isEmpty)
-    }
-
-    /// 提示框上的三个按钮各做各的，不能接反：接反了会用错的一边盖掉收藏。
+    /// 关掉同步，本机的收藏还留着（灰着）；别的设备随后取消了一条，再打开时问以哪边为准。提示框上的三个按钮各做各的，不能接反：接反了会用错的一边盖掉收藏。
     func testChoosingASideWithTheButtons() async throws {
         let both = ["iCloud:笔记/甲.md", "iCloud:待同步/远端.md"]
         for (title, favorites, cloud, isActive) in [

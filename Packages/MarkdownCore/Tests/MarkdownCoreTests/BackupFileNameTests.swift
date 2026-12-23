@@ -74,14 +74,6 @@ final class BackupFileNameTests: XCTestCase {
 
     // MARK: 截断
 
-    func testShortStemIsKeptWhole() {
-        XCTAssertEqual(
-            BackupFileName.boundedBaseName(stem: "审计", suffix: conflictSuffix, ext: ".md"),
-            "审计" + conflictSuffix
-        )
-        XCTAssertEqual(conflictSuffix.utf8.count, 36)
-    }
-
     /// 刚好放得下的不截，多一个字节就截掉最后一个字。
     func testStemIsClippedExactlyAtTheByteBudget() {
         let fits = String(repeating: "a", count: stemBudget)

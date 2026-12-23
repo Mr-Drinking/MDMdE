@@ -97,8 +97,6 @@ final class FakeKVS: KeyValueCloudStoring {
         peakOwnKeyCount = max(peakOwnKeyCount, cache.count)
     }
 
-    func resetPeak() { peakOwnKeyCount = 0 }
-
     /// 把排队的写入按先后送到服务器。服务器满了拒新增；交回有没有被拒。
     @discardableResult
     func upload() -> Bool {
@@ -267,11 +265,6 @@ final class FakeDevice {
 
     func setShowsLineNumbers(_ value: Bool) {
         preferences.showsLineNumbers = value
-        engine.localStateDidChange()
-    }
-
-    func setFontSizeOffset(_ value: Double) {
-        preferences.fontSizeOffset = value
         engine.localStateDidChange()
     }
 

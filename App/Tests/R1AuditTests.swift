@@ -7,40 +7,14 @@ import Observation
 import XCTest
 @testable import MDMdE
 
-// R1 审计（2026-12-19，基线 955c467）随附的用例，R1b 收进来作回归。改动只有两处：内存 KVS 不再标 `@MainActor`
-// （协议搬进了 MarkdownCore，不带隔离）；两台设备同时用掉最后一个名额改按决定第六节第 7 条断言（800 是软上限，不删任何一方）。
-
-/// 复用原有的内存KVS，额外模拟超过键数上限时拒绝新增。
-private final class AuditStore: KeyValueCloudStoring {
-    let kv = InMemoryCloudKVStore()
-    var refused = 0
-    var available = true
-    var notificationObject: AnyObject? { nil }
-    var allKeys: [String] { available ? kv.allKeys : [] }
-    func bool(forKey key: String) -> Bool? { available ? kv.bool(forKey: key) : nil }
-    func string(forKey key: String) -> String? { available ? kv.string(forKey: key) : nil }
-    func double(forKey key: String) -> Double? { available ? kv.double(forKey: key) : nil }
-    func dictionary(forKey key: String) -> [String: Any]? { available ? kv.dictionary(forKey: key) : nil }
-    func set(_ value: Bool, forKey key: String) { if available { kv.set(value, forKey: key) } }
-    func set(_ value: String, forKey key: String) { if available { kv.set(value, forKey: key) } }
-    func set(_ value: Double, forKey key: String) { if available { kv.set(value, forKey: key) } }
-    func set(_ value: [String: Any], forKey key: String) {
-        guard available else { return }
-        if kv.dictionaryStorage[key] == nil && kv.allKeys.count >= 1024 {
-            refused += 1
-            return
-        }
-        kv.set(value, forKey: key)
-    }
-    func removeObject(forKey key: String) { if available { kv.removeObject(forKey: key) } }
-    func synchronize() -> Bool { available }
-}
+// R1 审计（2026-12-19，基线 955c467）随附的用例，R1b 收进来作回归。留下的都是 App 接线：换号、旧设置升级、读不出。
+// 只考合并规则的几条，包里 `PreferencesSyncEngineTests` 有同样的场景。
 
 @MainActor
 final class R1AuditTests: XCTestCase {
     @MainActor private final class Device {
         let defaults: UserDefaults
-        let cloud = AuditStore()
+        let cloud = InMemoryCloudKVStore()
         let docs: URL
         let accountA: Data
         let accountB: Data
@@ -69,26 +43,10 @@ final class R1AuditTests: XCTestCase {
         }
     }
 
-    func testLocalChoiceBelowLimitDoesNotLoseAnyEntries() throws {
-        let d = try Device(test: self)
-        d.defaults.set((0..<600).map { "iCloud:新\($0).md" }, forKey: "mdmde_favorites_v1")
-        d.cloud.kv.putFavorites((0..<600).map { "旧\($0).md" })
-        let s = d.launch()
-        s.syncsPreferencesWithICloud = true
-        XCTAssertEqual(s.preferencesSyncPrompt, .chooseSide)
-        s.resolvePreferencesSync(.useLocal)
-        XCTAssertEqual(s.favorites.count, 600)
-        XCTAssertEqual(d.cloud.refused, 0)
-        s.preferencesSync?.handleExternalChange(reason: NSUbiquitousKeyValueStoreQuotaViolationChange, changedKeys: [])
-        s.handleAppDidBecomeActive()
-        XCTAssertEqual(s.favorites.count, 600)
-        XCTAssertEqual(d.cloud.kv.favoritePaths.count, 600)
-    }
-
     func testDriveIdentityNotificationBeforeKVS() throws {
         let d = try Device(test: self)
         d.enable()
-        d.cloud.kv.putFavorites(["甲.md"])
+        d.cloud.putFavorites(["甲.md"])
         let s = d.launch(identity: d.accountB, drive: true)
         XCTAssertEqual(s.favorites, ["iCloud:甲.md"])
         d.changedIdentity = d.accountA
@@ -98,11 +56,11 @@ final class R1AuditTests: XCTestCase {
         s.handleAppDidBecomeActive()
         XCTAssertTrue(s.favorites.isEmpty)
         // KVS已换成新账号的内容，但还没交付AccountChange回调。
-        d.cloud.kv.dictionaryStorage.removeAll()
-        d.cloud.kv.putFavorites(["乙.md"])
-        d.cloud.kv.writtenKeys.removeAll()
+        d.cloud.dictionaryStorage.removeAll()
+        d.cloud.putFavorites(["乙.md"])
+        d.cloud.writtenKeys.removeAll()
         s.editorPreferences.showsLineNumbers = true
-        XCTAssertTrue(d.cloud.kv.writtenKeys.isEmpty)
+        XCTAssertTrue(d.cloud.writtenKeys.isEmpty)
         s.preferencesSync?.handleExternalChange(reason: NSUbiquitousKeyValueStoreAccountChange, changedKeys: [])
         XCTAssertFalse(s.syncsPreferencesWithICloud)
     }
@@ -113,11 +71,11 @@ final class R1AuditTests: XCTestCase {
         d.defaults.set(Data(), forKey: CloudPreferencesSync.confirmedAccountDefaultsKey)
         d.defaults.set(d.accountA, forKey: ICloudSyncService.lastIdentityTokenDefaultsKey)
         d.defaults.set(["iCloud:甲的项目.md"], forKey: "mdmde_favorites_v1")
-        d.cloud.kv.putFavorites(["乙.md"])
+        d.cloud.putFavorites(["乙.md"])
         let s = d.launch(identity: d.accountB, drive: true)
         XCTAssertFalse(s.favorites.contains("iCloud:甲的项目.md"))
-        XCTAssertEqual(d.cloud.kv.favoritePaths, ["乙.md"])
-        XCTAssertTrue(d.cloud.kv.writtenKeys.isEmpty)
+        XCTAssertEqual(d.cloud.favoritePaths, ["乙.md"])
+        XCTAssertTrue(d.cloud.writtenKeys.isEmpty)
     }
 
     func testConfirmedAccountMismatchWithoutSavedDriveToken() throws {
@@ -131,18 +89,18 @@ final class R1AuditTests: XCTestCase {
         s.acknowledgePreferencesSyncPrompt(.accountChanged)
         s.syncsPreferencesWithICloud = true
         s.preferencesSync?.handleExternalChange(reason: NSUbiquitousKeyValueStoreInitialSyncChange, changedKeys: [])
-        XCTAssertTrue(d.cloud.kv.favoritePaths.isEmpty)
+        XCTAssertTrue(d.cloud.favoritePaths.isEmpty)
     }
 
     func testUnreadableEntriesAreNotUserDeletions() throws {
         let d = try Device(test: self)
         d.enable()
-        d.cloud.kv.putFavorites(["甲.md","乙.md"])
+        d.cloud.putFavorites(["甲.md","乙.md"])
         let s = d.launch()
         XCTAssertEqual(s.favorites.count, 2)
         d.defaults.set(Data("[{}]".utf8), forKey: "mdmde_favoriteEntries_v2")
         let next = d.launch()
-        XCTAssertEqual(d.cloud.kv.favoritePaths.count, 2)
+        XCTAssertEqual(d.cloud.favoritePaths.count, 2)
         XCTAssertEqual(next.favorites.count, 2)
     }
 
@@ -153,40 +111,14 @@ final class R1AuditTests: XCTestCase {
         let key = SyncedPreferenceField.showsLineNumbers.kvsKey(for: .phone)
         let s = d.launch()
         s.editorPreferences.showsLineNumbers = true
-        XCTAssertEqual(d.cloud.kv.boolStorage[key], true)
+        XCTAssertEqual(d.cloud.boolStorage[key], true)
         d.defaults.set(Data("坏了".utf8), forKey: "mdmde_editorPrefs_v1")
-        d.cloud.kv.writtenKeys.removeAll()
+        d.cloud.writtenKeys.removeAll()
         let next = d.launch()
         XCTAssertTrue(next.editorPreferences.showsLineNumbers, "以云端为准套用一次")
-        XCTAssertEqual(d.cloud.kv.boolStorage[key], true)
-        XCTAssertTrue(d.cloud.kv.writtenDataKeys.isEmpty)
+        XCTAssertEqual(d.cloud.boolStorage[key], true)
+        XCTAssertTrue(d.cloud.writtenDataKeys.isEmpty)
         XCTAssertEqual((d.defaults.array(forKey: "mdmde_unreadableEditorPrefs_v1") as? [Data])?.first, Data("坏了".utf8))
-    }
-
-    func testUnavailableStoreIsNotRemoteDeletion() throws {
-        let d = try Device(test: self)
-        d.enable()
-        d.cloud.kv.putFavorites(["甲.md"])
-        let s = d.launch()
-        s.editorPreferences.showsLineNumbers = true
-        XCTAssertEqual(s.favorites.count, 1)
-        d.cloud.available = false
-        s.handleAppDidBecomeActive()
-        XCTAssertTrue(s.editorPreferences.showsLineNumbers)
-        XCTAssertEqual(s.favorites.count, 1)
-    }
-
-    func testUpgradeRespectsExplicitCloudDefault() throws {
-        let d = try Device(test: self)
-        let s = d.launch()
-        s.editorPreferences.showsLineNumbers = true
-        let key = SyncedPreferenceField.showsLineNumbers.kvsKey(for: .phone)
-        d.cloud.kv.boolStorage[key] = false
-        d.enable()
-        XCTAssertNil(d.defaults.data(forKey: CloudPreferencesSync.preferencesBaselineDefaultsKey))
-        let next = d.launch()
-        XCTAssertFalse(next.editorPreferences.showsLineNumbers)
-        XCTAssertEqual(d.cloud.kv.boolStorage[key], false)
     }
 
     func testFileRowObservesMembership() throws {
@@ -207,7 +139,7 @@ final class R1AuditTests: XCTestCase {
         d.enable()
         d.defaults.set((0...800).map { "iCloud:甲\($0).md" }, forKey: "mdmde_favorites_v1")
         let s = d.launch()
-        XCTAssertEqual(d.cloud.kv.favoritePaths.count, 800)
+        XCTAssertEqual(d.cloud.favoritePaths.count, 800)
         XCTAssertEqual(s.favorites.count, 801)
         s.handleAppDidBecomeActive()
         XCTAssertTrue(s.currentNotice?.notice.message.contains("800") == true)
@@ -229,7 +161,7 @@ extension R1AuditTests {
         try FileManager.default.createDirectory(at: dir.appending(path: "笔记"), withIntermediateDirectories: true)
         try Data("正文".utf8).write(to: dir.appending(path: "笔记/README.md"))
         d.enable()
-        d.cloud.kv.putFavorites(["笔记/" + remoteName])
+        d.cloud.putFavorites(["笔记/" + remoteName])
         let sync = CloudPreferencesSync(cloudStore: d.cloud, defaults: d.defaults, deviceFamily: .phone, accountIdentity: { nil })
         let store = WorkspaceStore(defaults: d.defaults, documentsDirectoryURL: local, iCloudDocumentsDirectoryURL: dir)
         let s = SharedAppStore(store: store, defaults: d.defaults, preferencesSync: sync)
@@ -243,7 +175,7 @@ extension R1AuditTests {
             s.publishInternalRewrites([old: new])
             XCTAssertTrue(store.isFile(new))
             XCTAssertEqual(s.favorites, [new])
-            XCTAssertEqual(d.cloud.kv.favoritePaths, ["笔记/新版.md"])
+            XCTAssertEqual(d.cloud.favoritePaths, ["笔记/新版.md"])
         } else {
             let result = try await s.sessions.withClosedDocuments(at: [old]) {
                 try await store.trashOrDelete(paths: [old], permanently: true)
@@ -251,7 +183,7 @@ extension R1AuditTests {
             for path in result.deletedPaths { s.publishInternalDelete(path) }
             XCTAssertFalse(store.isFile(old))
             XCTAssertEqual(s.favorites, [])
-            XCTAssertEqual(d.cloud.kv.favoritePaths, [])
+            XCTAssertEqual(d.cloud.favoritePaths, [])
         }
     }
 
@@ -274,40 +206,15 @@ extension R1AuditTests {
         let s2 = b.launch()
         s1.toggleFavorite("iCloud:甲.md")
         s2.toggleFavorite("iCloud:乙.md")
-        a.cloud.kv.dictionaryStorage.merge(b.cloud.kv.dictionaryStorage) { _, v in v }
-        b.cloud.kv.dictionaryStorage = a.cloud.kv.dictionaryStorage
+        a.cloud.dictionaryStorage.merge(b.cloud.dictionaryStorage) { _, v in v }
+        b.cloud.dictionaryStorage = a.cloud.dictionaryStorage
         s1.handleAppDidBecomeActive()
         s2.handleAppDidBecomeActive()
         XCTAssertEqual(Set(s1.favorites), ["iCloud:甲.md", "iCloud:乙.md"])
         XCTAssertEqual(Set(s2.favorites), Set(s1.favorites))
         s1.toggleFavorite("iCloud:甲.md")
-        b.cloud.kv.dictionaryStorage = a.cloud.kv.dictionaryStorage
+        b.cloud.dictionaryStorage = a.cloud.dictionaryStorage
         let relaunched = b.launch()
         XCTAssertEqual(relaunched.favorites, ["iCloud:乙.md"])
-    }
-    func testTwoDevicesUseLastSlotConcurrently() throws {
-        let a = try Device(test: self)
-        let b = try Device(test: self)
-        a.enable()
-        b.enable()
-        a.cloud.kv.putFavorites((1...799).map { "档案\($0).md" })
-        b.cloud.kv.dictionaryStorage = a.cloud.kv.dictionaryStorage
-        let s1 = a.launch()
-        let s2 = b.launch()
-        s1.toggleFavorite("iCloud:甲.md")
-        s2.toggleFavorite("iCloud:乙.md")
-        XCTAssertEqual(a.cloud.kv.dictionaryStorage.count, 800)
-        XCTAssertEqual(b.cloud.kv.dictionaryStorage.count, 800)
-        a.cloud.kv.dictionaryStorage.merge(b.cloud.kv.dictionaryStorage) { _, v in v }
-        b.cloud.kv.dictionaryStorage = a.cloud.kv.dictionaryStorage
-        s1.handleAppDidBecomeActive()
-        s2.handleAppDidBecomeActive()
-        // 决定第六节第 7 条：两台同时新增可以略超 800，不删任何一方；硬限制按全部键数核对
-        XCTAssertEqual(s1.favorites.count, 801)
-        XCTAssertEqual(s2.favorites.count, 801)
-        XCTAssertEqual(a.cloud.kv.favoritePaths.count, 801)
-        XCTAssertEqual(b.cloud.kv.favoritePaths.count, 801)
-        XCTAssertLessThanOrEqual(a.cloud.kv.allKeys.count, 1000)
-        XCTAssertLessThanOrEqual(b.cloud.kv.allKeys.count, 1000)
     }
 }

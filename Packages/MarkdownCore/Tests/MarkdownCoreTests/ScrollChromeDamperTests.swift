@@ -8,34 +8,20 @@ import XCTest
 /// 顶栏收起进度的限速平滑与模型联动测试。
 final class ScrollChromeDamperTests: XCTestCase {
 
+    /// 每帧变化没超过限速（3.6/s）：全程直跟，不进入动画。
     func testSlowDragTracksOneToOneWithoutAnimation() {
-        var damper = ScrollChromeDamper(maxRate: 3.6, snapDuration: 0.28)
-        let dt = 1.0 / 60.0
-        var time = 10.0
-
-        // 240pt/s（80pt 行程下 3.0/s < 3.6/s）：每帧变化 0.05，应全程直跟、不进入动画
-        for step in 1...20 {
-            time += dt
-            let target = max(0, 1.0 - Double(step) * 0.05)
-            damper.track(target: target, animated: false, at: time)
-            XCTAssertFalse(damper.isAnimating(at: time))
-            XCTAssertEqual(damper.presentedProgress(at: time), target, accuracy: 0.0001)
-        }
-    }
-
-    func testSlowDragAt120HzAlsoTracksOneToOne() {
-        var damper = ScrollChromeDamper(maxRate: 3.6, snapDuration: 0.28)
-        let dt = 1.0 / 120.0
-        var time = 10.0
-        damper.track(target: 1.0, animated: false, at: time)
-
-        // 120Hz 下 2.4/s（每帧 0.02 < 0.03 限值）：同样 1:1 直跟
-        for step in 1...40 {
-            time += dt
-            let target = max(0, 1.0 - Double(step) * 0.02)
-            damper.track(target: target, animated: false, at: time)
-            XCTAssertFalse(damper.isAnimating(at: time))
-            XCTAssertEqual(damper.presentedProgress(at: time), target, accuracy: 0.0001)
+        // 60Hz 每帧 0.05 是 3.0/s（80pt 行程下 240pt/s）；120Hz 每帧 0.02 是 2.4/s，这一组先收到过一次位置
+        for (frameRate, change, frames, isPrimed) in [(60.0, 0.05, 20, false), (120, 0.02, 40, true)] {
+            var damper = ScrollChromeDamper(maxRate: 3.6, snapDuration: 0.28)
+            var time = 10.0
+            if isPrimed { damper.track(target: 1.0, animated: false, at: time) }
+            for step in 1...frames {
+                time += 1 / frameRate
+                let target = max(0, 1.0 - Double(step) * change)
+                damper.track(target: target, animated: false, at: time)
+                XCTAssertFalse(damper.isAnimating(at: time), "\(frameRate)Hz")
+                XCTAssertEqual(damper.presentedProgress(at: time), target, accuracy: 0.0001, "\(frameRate)Hz")
+            }
         }
     }
 

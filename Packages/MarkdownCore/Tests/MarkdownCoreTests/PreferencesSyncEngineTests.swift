@@ -236,7 +236,6 @@ final class PreferencesSyncEngineTests: XCTestCase {
         XCTAssertEqual(d.kvs.cache.keys.filter(FavoriteSyncKey.isFavoriteKey).count, 4)
         // 云端被清空后别的设备已经放进了不一样的内容：改问
         d.kvs.cache = ["mdmde_fav_v2_unknown": ["x": 1]]
-        FakeServer(name: "临时", hardLimit: 1024).putFavorites(["别的.md"])
         let other = FavoriteSyncRecord(path: "别的.md", isFolder: false, addedAt: 1)
         d.kvs.cache[other.key] = other.propertyList
         d.engine.handleExternalChange(.serverChange)
@@ -260,11 +259,13 @@ final class PreferencesSyncEngineTests: XCTestCase {
         XCTAssertEqual(server.favoritePaths, ["别的.md"])
     }
 
+    /// 两份基线都没了，可是这台设备同步过：不当成第一次合并去取并集，停下来问。
     func testClearedBaselineDoesNotSilentlyTakeTheUnion() {
         let server = FakeServer(name: "甲", hardLimit: 1024)
         server.putFavorites(["甲.md"])
         let d = device("机", server: server, identity: accountA)
         d.launch()
+        d.defaults.removeObject(forKey: PreferencesSyncEngine.preferencesBaselineDefaultsKey)
         d.defaults.removeObject(forKey: PreferencesSyncEngine.favoritesBaselineDefaultsKey)
         server.putFavorites(["别的.md"])
         d.kvs.download()

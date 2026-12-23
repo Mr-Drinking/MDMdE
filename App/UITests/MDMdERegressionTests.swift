@@ -117,18 +117,6 @@ enum MDMdEUITestSupport {
     }
 }
 
-/// 让旧的巡检脚本里 `fileTreeBtn.tap()` 的写法继续可用（v0.1.3 起窄屏没有「显示文件树」按钮）。
-struct FileListOpener {
-    let app: XCUIApplication
-
-    func waitForExistence(timeout: TimeInterval) -> Bool { true }
-
-    @MainActor
-    func tap() {
-        MDMdEUITestSupport.showFileList(app)
-    }
-}
-
 final class MDMdERegressionTests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false

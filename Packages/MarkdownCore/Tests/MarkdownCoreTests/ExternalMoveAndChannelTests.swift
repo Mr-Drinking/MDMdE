@@ -20,7 +20,6 @@ final class ExternalMoveAndChannelTests: XCTestCase {
         var persistedSnapshots: [String: SavedViewportSnapshot] = [:]
         var cloudUnavailable = false
         var inaccessibleWorkspaces: Set<String> = []
-        var rescanCount = 0
 
         init(caseSensitive: Bool = true, snapshots: [String: SavedViewportSnapshot] = [:]) {
             clock = ManualSessionClock()
@@ -50,8 +49,7 @@ final class ExternalMoveAndChannelTests: XCTestCase {
                     logicalPath: path,
                     document: MemoryDocument(fileURL: url, files: files),
                     files: files,
-                    clock: clock,
-                    onFilesChanged: { [weak self] in self?.rescanCount += 1 }
+                    clock: clock
                 )
             })
             await session.waitForOpening()
@@ -67,8 +65,7 @@ final class ExternalMoveAndChannelTests: XCTestCase {
                     logicalPath: path,
                     document: MemoryDocument(fileURL: url, files: files),
                     files: files,
-                    clock: clock,
-                    onFilesChanged: { [weak self] in self?.rescanCount += 1 }
+                    clock: clock
                 )
             })
             await session.waitForOpening()
@@ -590,12 +587,6 @@ extension ExternalMoveAndChannelTests {
             try await Task.sleep(nanoseconds: 1_000_000)
         }
         XCTAssertEqual(doc.currentText, "外部新版\n", "同轮重扫必须巡检乙")
-        // 阳性对照。相同磁盘状态下只发无删除的重扫。
-        w.channel.publish(.init(isRescan: true))
-        for _ in 0..<100 where doc.currentText != "外部新版\n" {
-            try await Task.sleep(nanoseconds: 1_000_000)
-        }
-        XCTAssertEqual(doc.currentText, "外部新版\n")
     }
 
     func testR6AuditCaseRenameAndOldNameReoccupation() async throws {

@@ -185,6 +185,7 @@ final class ExternalFolderMountTests: XCTestCase {
         try await relaunch(&store, env)
         XCTAssertEqual(externalWorkspaces(store).map(\.bookmarkNeedsReauth), [true, false])
         XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1])
+        let starts = env.ledger.startCount(kept), interruptions = env.ledger.interruptionCount(kept)
 
         let merged = try await XCTUnwrap(store).mountExternalFolder(url: kept, replacingWorkspaceID: lostRecord.id)
         XCTAssertEqual(merged.id, keptRecord.id)
@@ -197,6 +198,8 @@ final class ExternalFolderMountTests: XCTestCase {
         XCTAssertEqual(shifted.map(\.new), [keptRecord.name])
         XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1])
         XCTAssertEqual(env.ledger.bookmarksMade(for: kept), 2, "留下的那个书签续成新的")
+        XCTAssertEqual(env.ledger.startCount(kept), starts + 1, "只有挂载开头看地址的那一次")
+        XCTAssertEqual(env.ledger.interruptionCount(kept), interruptions, "留下的那个访问没有断过")
 
         try await relaunch(&store, env)
         XCTAssertEqual(externalWorkspaces(store).map(\.id), [keptRecord.id], "取下的那一行下次启动也没有")
@@ -847,27 +850,6 @@ final class ExternalFolderMountTests: XCTestCase {
         let isSaved = await session.flushSaveIfNeeded()
         XCTAssertTrue(isSaved)
         XCTAssertEqual(try String(contentsOf: note.appending(path: "稿.md"), encoding: .utf8), "还没存的字\n")
-        XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1])
-        XCTAssertEqual(env.ledger.violations, [])
-    }
-
-    /// 等重新授权的那一行并进「笔记」：取下的是等着的那一行，「笔记」的访问没有断过。
-    func testMergingKeepsTheSurvivorsAccess() async throws {
-        let env = try makeEnvironment()
-        let lost = try makeFolder(in: env, "外面/资料", files: ["旧.md"])
-        let kept = try makeFolder(in: env, "外面/笔记", files: ["稿.md"])
-        var store: WorkspaceStore? = makeStore(env)
-        let lostRecord = try await XCTUnwrap(store).mountExternalFolder(url: lost)
-        let keptRecord = try await XCTUnwrap(store).mountExternalFolder(url: kept)
-        env.ledger.revokeBookmarks(for: lost)
-        try await relaunch(&store, env)
-        let starts = env.ledger.startCount(kept)
-        let interruptions = env.ledger.interruptionCount(kept)
-        let merged = try await XCTUnwrap(store).mountExternalFolder(url: kept, replacingWorkspaceID: lostRecord.id)
-        XCTAssertEqual(merged.id, keptRecord.id)
-        XCTAssertEqual(externalWorkspaces(store).map(\.id), [keptRecord.id])
-        XCTAssertEqual(env.ledger.startCount(kept), starts + 1, "只有挂载开头看地址的那一次")
-        XCTAssertEqual(env.ledger.interruptionCount(kept), interruptions)
         XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1])
         XCTAssertEqual(env.ledger.violations, [])
     }

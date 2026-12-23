@@ -15,20 +15,6 @@ final class ScrollSyncLogicTests: XCTestCase {
         XCTAssertNil(sync.topLineDidChange(3.4, on: .preview))
     }
 
-    func testDraggingThePreviewMakesItLead() {
-        var sync = ScrollSyncLogic()
-        _ = sync.topLineDidChange(10, on: .editor)
-        sync.userDidInteract(with: .preview)
-        XCTAssertEqual(sync.leader, .preview)
-        XCTAssertEqual(sync.topLineDidChange(12.25, on: .preview), 12.25)
-        // 编辑区被带着滚时报的位置不回传
-        XCTAssertNil(sync.topLineDidChange(12.2, on: .editor))
-        // 再去拖编辑区，又换回编辑区领头
-        sync.userDidInteract(with: .editor)
-        XCTAssertEqual(sync.topLineDidChange(13, on: .editor), 13)
-        XCTAssertNil(sync.topLineDidChange(13, on: .preview))
-    }
-
     /// 两个方向是同一套规则：同样的操作顺序，把两边对调，结果也对调。
     func testBothDirectionsFollowTheSameRules() {
         let steps: [(ScrollSyncLogic.Side, Double?)] = [

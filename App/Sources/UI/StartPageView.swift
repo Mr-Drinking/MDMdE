@@ -23,7 +23,6 @@ struct StartPageSnapshotHost: UIViewControllerRepresentable {
     var leadingSafeArea: CGFloat = 0
     var trailingSafeArea: CGFloat = 0
     @Environment(WindowModel.self) private var model
-    @Environment(WorkspaceScreen.self) private var screen
 
     private func makeRootView() -> AnyView {
         AnyView(
@@ -58,7 +57,7 @@ struct StartPageSnapshotHost: UIViewControllerRepresentable {
     }
 
     private func registerProvider(for controller: UIHostingController<AnyView>) {
-        screen.startPageView = { [weak controller] in controller?.view }
+        model.screen.startPageView = { [weak controller] in controller?.view }
     }
 }
 

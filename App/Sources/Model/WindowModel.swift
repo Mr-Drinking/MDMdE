@@ -221,8 +221,10 @@ final class WindowModel {
             overview.follow(isOpen: showsOverview, isPageDrawn: canUncoverPage)
         }
     }
-    /// 进出总览走到哪一步。每个窗口一份，转屏换布局时留着。
+    /// 进出总览走到哪一步。
     @ObservationIgnored let overview = OverviewTransition()
+    /// 页面在屏幕上摆成什么样。
+    @ObservationIgnored let screen = WorkspaceScreen()
     var fileTreeDetent: PresentationDetent = WindowModel.collapsedFileSheetDetent
     var columnVisibility: NavigationSplitViewVisibility
     /// 横屏手机（紧凑高度）的浮层边栏开合，默认收起，不写进 iPad 的记忆。
@@ -310,11 +312,6 @@ final class WindowModel {
     var overlayAutoDismissID = 0
     /// 外壳当前是否用边栏布局（宽屏）；窄屏用常驻文件面板。由 WorkspaceShell 按尺寸类更新。
     var usesSidebarLayout = false
-    /// 页面在屏幕上摆成什么样，两套布局各记各的一份。手机转屏时新旧两棵视图树有一阵都在，
-    /// 谁先谁后报都可能，所以各写各的，窗口按此刻用的那一套取，不靠谁来登记。
-    @ObservationIgnored private let screens = (narrow: WorkspaceScreen(), wide: WorkspaceScreen())
-    func screen(usesSidebar: Bool) -> WorkspaceScreen { usesSidebar ? screens.wide : screens.narrow }
-    var screen: WorkspaceScreen { screen(usesSidebar: usesSidebarLayout) }
 
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     // 下面两个和上面的 `pendingCopy` 是后台任务的句柄：只能取消或换成新任务，没有要守的不变量。

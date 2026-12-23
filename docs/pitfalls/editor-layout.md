@@ -32,7 +32,19 @@
   （`EditorViewController.repairCollapsedLayoutIfNeeded`，10万字长文上检查约 0.06ms）。只让末段或视口重新排版、`layoutViewport()` 都救不回来。
   2026-12-15 iOS 27.3（24C64）模拟器复测仍复现：带 `NSTextContentStorageDelegate` 动画切换 956 ↔ 440pt 时首轮回宽即塌陷到 `h=196, y=0` 并持续锁死；纯原生改边距→`setContentOffset`→改宽后 `layoutViewport()` 也无法恢复，整篇失效并 `ensureLayout` 才恢复（零宽预载入 10 万字的简化探针本次未触发）。
   TextKit 2 的 `UITextView` 不认 `textContainer.widthTracksTextView = false`：设了以后改视图宽度，容器照样按「视图宽度减当前边距」变（iOS 27.2 模拟器日志；iOS 27.3 模拟器复测仍复现，设 500pt 后视图缩至 250pt 左右各 20pt 边距仍被改写为 210pt）。
-- 常驻的 `EditorViewController` 换容器（转屏、宽窄切换、进出并排）时新旧两棵视图树会短暂并存，旧容器的 update 晚到会把编辑器抢回去，
-  随后旧容器拆除时编辑器被一起摘掉，正文整块空白（深色下全黑；机制是推断，按它改后复现用例通过）。所以挂在哪儿统一由`EditorContainerController.holder(of:)`定：窗口此刻用的那套布局里最新认领的；都不在里面时取最新认领的；拆除时交还给剩下的。
-  不能只看先后：横屏转竖屏时，退场的分栏会把详情列重建一次，冒出一个更新的容器来认领，有时迟迟不拆，新的那一页就一直空着（iOS 27.3 模拟器，18 Pro Max，整组用例连着跑才出现）
-  （`EditorContainerController.claim(_:)`、`releaseClaim()`）。这个问题浅色、接硬件键盘时复现不出来，要用深色加软键盘试。
+- 常驻的 `EditorViewController` 换容器时，新旧两个容器会短暂并存，旧容器的 update 晚到会把编辑器抢回去，
+  随后旧容器拆除时编辑器被一起摘掉，正文整块空白（深色下全黑；机制是推断，按它改后复现用例通过）。只让最新认领的容器挂编辑器，拆除时交还给剩下的最新容器，
+  留白、外观也只听它挂着的那个（`EditorContainerController` 的 `claim(_:)`、`releaseClaim()`、`configure`）。这个问题浅色、接硬件键盘时复现不出来，要用深色加软键盘试。
+  转屏、拉窄拉宽、进出并排都不换容器（外壳只有一棵视图树），会换的只有离开一篇文稿又马上回来（旧的那一页还在淡出），以及系统哪天把分栏整棵重建。
+- 程序滚动前，目标段落不在视口里的，先用 `textViewportLayoutController.relocateViewport(to:)` 把视口挪过去，再问它排在哪儿
+  （`EditorViewController.paragraphFrame(at:)`，大纲跳转、对回行号都走它）。没排过版的段落位置是估的，换过宽度以后差得离谱：
+  10万字长文第788行估在离顶104点处，照着滚就落在文首（iOS 27.3 模拟器）。
+- 换了宽度，系统自己守的位置也会丢：长文滚到中间来回转屏、手机横屏开并排，编辑区时常回到文首附近（iOS 27.3 模拟器，手机、iPad 都有）。
+  不要用「换宽前记下行号，换完整篇作废重排再对回去」来补：换宽那一轮里边距先变，读到的行号已经不准，iPad 开并排会从第304行跳到第378行。
+  也不要去滚藏在预览下面的编辑区：滚完以后每次布局都会再估一次高，回到编辑时会停在几百行以外；不动它，系统多半守得住。
+  等它露出来（变成并排），再照着预览此刻停的那一行对过去，隔一轮布局再对一次（`DocumentTabView` 的 `alignEditorToPreview`）。
+- 预览网页不重建，换了宽度 WebKit 也不会自己留在原来那一段。网页自己守着：平时记着顶上是哪一行，正文那一栏一变宽变窄就滚回去
+  （`Web/Preview/src/preview.js` 的 `followWidth`）。窗口换尺寸、换留白时要当场滚，不能只等 `ResizeObserver`：
+  换宽那一帧系统自己也会挪一下滚动位置，机器忙时那次 `scroll` 先报上来，会被记成人滚到的地方（iOS 27.3 模拟器）。
+  要看正文那一栏的宽度，不看窗口的、不算留白：iPad 开关边栏时网页一样宽，变的是左边的留白，窗口够宽时正文只是平移。
+  只看预览时编辑区藏在下面，它换了宽度重排也会报位置，不能把预览带走（`DocumentSession` 的 `isSideBySide`，iOS 27.3 模拟器）。

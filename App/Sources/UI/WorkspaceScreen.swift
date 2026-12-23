@@ -5,10 +5,8 @@
 import SwiftUI
 import UIKit
 
-/// 一套工作区布局在屏幕上摆成什么样：页面占哪一块、滑到哪儿了、预览画好了哪一篇。
-///
-/// iPhone 横竖屏是两套布局，转屏时整棵视图树换掉。旧的那棵退场前还会按新的安全区再排一次、再报一次位置，
-/// 可能报在新的那棵后面。所以两套布局各记各的，窗口按此刻用的那一套取（`WindowModel.screen`），另一份爱报什么报什么。
+/// 这个窗口的页面在屏幕上摆成什么样：页面占哪一块、滑到哪儿了、预览画好了哪一篇。每个窗口一份（`WindowModel.screen`）：
+/// 手机横竖屏、iPad 宽窄都是同一棵视图树（WorkspaceShell.swift），转屏时还是它在报。
 @MainActor
 @Observable
 final class WorkspaceScreen {

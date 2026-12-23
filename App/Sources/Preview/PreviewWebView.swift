@@ -768,6 +768,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
     var onCrashLimitReached: ((Bool) -> Void)?
     var onRegisterScrollToLineHandler: ((@escaping (Double) -> Void) -> Void)?
     var onRegisterReloadHandler: ((@escaping () -> Void) -> Void)?
+    /// 问网页此刻停在源码哪一行（带小数）；还没画出这一篇时答 nil
+    var onRegisterTopLineReader: ((@escaping () async -> Double?) -> Void)?
     var onRegisterView: ((@escaping () -> UIView?) -> Void)?
     /// 画好了哪一篇；重新载入、拆掉时为 nil。第二个参数是哪个网页视图。同一个网页换文稿要重新渲染，这之前还是上一篇
     var onRendered: ((_ document: ObjectIdentifier?, _ view: ObjectIdentifier) -> Void)?
@@ -854,6 +856,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
         onRegisterReloadHandler? { [weak coord] in
             coord?.manualReloadAfterCrash()
         }
+        onRegisterTopLineReader? { [weak coord] in await coord?.topLine() }
         coord.loadPreviewShell(remoteMedia: remoteMedia)
         return webView
     }
@@ -1151,6 +1154,12 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 scrollView.setContentOffset(scrollView.contentOffset, animated: false)
             }
             webView.evaluateJavaScript("MDPreview.scrollToLine(\(line)); 0", in: nil, in: .page, completionHandler: nil)
+        }
+
+        /// 网页此刻停在源码哪一行（带小数），是 `scrollToLine` 的反算。还没画出这一篇、问不到时为 nil。
+        func topLine() async -> Double? {
+            guard isPageReady, let webView, lastRenderedDocumentIdentity == activeDocumentIdentity else { return nil }
+            return try? await webView.callAsyncJavaScript("return MDPreview.topLine()", contentWorld: .page) as? Double
         }
 
         func updateIfNeeded(

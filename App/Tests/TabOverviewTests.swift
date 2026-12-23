@@ -5,10 +5,11 @@
 import MarkdownCore
 import SwiftUI
 import UIKit
+import WebKit
 import XCTest
 @testable import MDMdE
 
-/// 标签页总览：进出走到哪一步、卡片上的画面是谁的、重开 App 以后画面还在。
+/// 标签页总览：进出走到哪一步、卡片上的画面是谁的、重开 App 以后画面还在。转屏、改窗口尺寸的用例也在这里，要把整个外壳挂进真窗口。
 /// 位置怎么算在 MarkdownCore 的 `OverviewGeometryTests`，磁盘上怎么放在 `TabThumbnailFilesTests`。
 @MainActor
 final class TabOverviewTests: XCTestCase {
@@ -364,6 +365,8 @@ final class TabOverviewTests: XCTestCase {
 
         app.shared.unregisterWindow(app.win.windowID)
         XCTAssertTrue(other.isPrimaryTabPersistence)
+        // 旧的三张一张张删完才存新的，删到一半也正好剩一张：等排着的都做完再数
+        _ = await app.shared.thumbnailDisk?.load([:])
         try await stored(in: env, 1)
         let taken = await TabThumbnailDisk(folder: env.thumbnails).load(other.documentsByTab)
         XCTAssertEqual(try average(taken[other.selectedID]), .init(red: 0, green: 0, blue: 255))
@@ -469,12 +472,111 @@ final class TabOverviewTests: XCTestCase {
         XCTAssertFalse(overview.isFading, "停好了再打开，照此刻有没有卡片重新定")
     }
 
-    // MARK: - 真窗口：转屏
+    // MARK: - 真窗口：转屏、改窗口尺寸
 
-    /// iPhone 横竖屏是两套布局，在总览里转屏：旧的那套退场前还会再报一次卡片位置，不能盖掉新的；
-    /// 刚转过去又转回来时，系统接着用正在退场的那一套，窗口也要跟着认回它。认错了，点别的卡片时页面就从不相干的地方冒出来。
-    func testTurningInsideTheOverviewUsesTheCurrentCards() async throws {
+    /// 所有尺寸共用一棵视图树：手机转屏、窗口拉窄拉宽、折叠屏展开合上，编辑器的容器、预览的网页都还是原来那个，一个也不新建；
+    /// 手机转屏时编辑区的宽度一步到位，不被界面自己的动画带着一帧帧地变。分栏就地换样式靠的事没有文档保证（`SplitStyle`），系统哪天变了，这里会报出来。
+    func testTurningAndResizingKeepsThePage() async throws {
+        let app = try await launchInAWindow(tabs: 2)
+        app.win.tabs[app.win.currentIndex].display = .split
+        try await waitUntil("预览画好") { app.win.isCurrentPageDrawn }
+        let editor = try currentEditor(of: app)
+        let container = try XCTUnwrap(editor.parent), web = try currentWeb(of: app)
+        XCTAssertEqual(app.win.columnVisibility, .all)
+
+        for (step, shape) in [Shape.landscape, .portrait, .unfolded, .portrait, .landscape, .unfolded, .landscape, .portrait].enumerated() {
+            if step == 4 {
+                // 这一次拉开着文件面板转：面板收回去带着动画，不能把整页也带上
+                app.win.fileTreeDetent = .medium
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            var widths = [editor.textView.bounds.width]
+            resize(app.window, to: shape)
+            // 动画走完之前一直看着
+            for _ in 0..<50 {
+                try await Task.sleep(for: .milliseconds(15))
+                if editor.textView.bounds.width != widths.last { widths.append(editor.textView.bounds.width) }
+            }
+            XCTAssertEqual(app.win.usesSidebarLayout, shape != .portrait, "\(shape)")
+            XCTAssertIdentical(editor.parent, container, "\(shape)：编辑器换了容器")
+            XCTAssertIdentical(container.view.window, app.window, "\(shape)")
+            XCTAssertEqual(views(WKWebView.self, in: app.window), [web], "\(shape)：网页重建了")
+            if shape != .unfolded { XCTAssertLessThan(widths.count, 4, "\(shape)：编辑区一帧帧地改宽度，\(widths)") }
+            if shape == .portrait {
+                let page = try XCTUnwrap(app.window.rootViewController?.view)
+                XCTAssertEqual(views(UICollectionView.self, in: page), [], "文件列表在常驻面板里，收着的边栏里不能还有一份")
+            }
+        }
+        XCTAssertEqual(app.win.columnVisibility, .all, "窄的时候系统把边栏收着，不能记成用户收的")
+    }
+
+    /// 换了宽度以后还停在刚才看的那一行。并排着转成竖屏只剩预览，再转回来，两边都还在；只看预览时从大纲跳过去、自己滚过去，再转屏也一样，
+    /// iPad 转屏、开关边栏也一样。编辑区、网页都没有重建，停着的地方要自己对回去；藏在下面的编辑区停在别处，不能把预览带走。
+    func testTurningKeepsTheReadingPosition() async throws {
+        let paragraph = String(repeating: "转屏以后换行会变，同一段在横屏、竖屏、并排时各占几行都不一样。", count: 3)
+        let app = try await launchInAWindow(tabs: 1, text: (1...300).map { "第\($0)段。\(paragraph)" }.joined(separator: "\n\n") + "\n")
+        let path = try XCTUnwrap(app.win.currentDocument), session = try XCTUnwrap(app.win.existingSession(for: app.win.currentTab))
+        let editor = try currentEditor(of: app)
+        func show(_ display: DocDisplay) { app.win.tabs[app.win.currentIndex].display = display }
+        /// 停稳以后，看得见的那几边都在这一行
+        func check(_ line: Double, _ what: String, editorToo: Bool = false, at place: UInt = #line) async throws {
+            let preview = try await settledTopLine(of: try currentWeb(of: app))
+            XCTAssertEqual(preview, line, accuracy: 1, "\(what)：预览", line: place)
+            if editorToo { XCTAssertEqual(editor.currentTopLine, line, accuracy: 1, "\(what)：编辑区", line: place) }
+        }
+
+        resize(app.window, to: .landscape)
+        show(.split)
+        try await waitUntil("预览画好") { app.win.isCurrentPageDrawn }
+        app.win.jumpToHeading(line: 300, inDocument: path)
+        try await check(300, "横屏并排，跳过去", editorToo: true)
+        resize(app.window, to: .portrait)
+        try await check(300, "转成竖屏，只剩预览")
+        XCTAssertNil(session.previewScrolledLine(for: app.win.windowID), "网页自己挪的，不能当成人滚的")
+        resize(app.window, to: .landscape)
+        try await check(300, "又转回横屏并排", editorToo: true)
+
+        // 只看预览，藏着的编辑区还停在第 300 行
+        resize(app.window, to: .portrait)
+        try await check(300, "再转成竖屏")
+        show(.preview)
+        app.win.jumpToHeading(line: 120, inDocument: path)
+        try await check(120, "竖屏从大纲跳过去")
+        for shape in [Shape.landscape, .portrait] {
+            resize(app.window, to: shape)
+            try await check(120, "\(shape)")
+            XCTAssertEqual(session.previewScrolledLine(for: app.win.windowID), 120, "\(shape)")
+        }
+        // 人滚了一段，再转成横屏并排：两边都接着刚才看的地方
+        let web = try currentWeb(of: app)
+        _ = try await web.callAsyncJavaScript(
+            "document.documentElement.dataset.ignoreScrollUntil = '0'; window.scrollBy(0, 4000)", arguments: [:], in: nil, contentWorld: .page
+        )
+        let scrolled = try await settledTopLine(of: web)
+        XCTAssertGreaterThan(scrolled, 130)
+        show(.split)
+        resize(app.window, to: .landscape)
+        try await check(scrolled, "滚过一段再转成横屏并排", editorToo: true)
+
+        // 只看预览，在一直放得下并排的尺寸之间换（iPad 转屏）、开关边栏：外壳不来对，网页自己守住
+        show(.preview)
+        resize(app.window, to: .unfolded)
+        app.win.jumpToHeading(line: 300, inDocument: path)
+        try await check(300, "展开以后跳过去")
+        for shape in [Shape.unfoldedSideways, .unfolded] {
+            resize(app.window, to: shape)
+            try await check(300, "\(shape)")
+        }
+        for visibility in [NavigationSplitViewVisibility.detailOnly, .all] {
+            app.win.persistSidebarVisibility(visibility)
+            try await check(300, "边栏\(visibility == .all ? "打开" : "收起")")
+        }
+    }
+
+    /// 在总览里转屏：还是同一个网格，卡片走到新的位置，底下的页面也没有重建。位置不对的话，点别的卡片时页面就从不相干的地方冒出来。
+    func testTurningInsideTheOverviewMovesTheCards() async throws {
         let app = try await launchInAWindow(tabs: 4)
+        let editor = try currentEditor(of: app), container = try XCTUnwrap(editor.parent)
         app.win.openTabOverview()
         try await waitUntil("总览开好") { app.win.overview.isLanded }
         for landscape in [true, false, true, false] {
@@ -490,14 +592,36 @@ final class TabOverviewTests: XCTestCase {
                 }
             }
         }
+        XCTAssertIdentical(editor.parent, container)
         app.win.closeTabOverview(selecting: app.win.tabs[1].id)
         try await waitUntil("回到页面") { !app.win.overview.isMounted }
         XCTAssertEqual(app.win.selectedID, app.win.tabs[1].id)
     }
 
-    /// 转完屏拍到的正好是新布局的内容区：从顶栏下面到屏幕底边。退场的那套布局还会再报一次位置，和新的先后不定，
-    /// 认成它的，竖屏的卡片就只剩上半截。真的转，次序才和用户转手机时一样。
-    func testSnapshotAfterTurningFollowsTheCurrentLayout() async throws {
+    /// 在总览里转过去再转回来，回到页面以后横竖屏的顶栏都还和原来一样。顶栏在卡片里还是卡片外随宽窄变，总览开着时转屏它就搬一次家；
+    /// 那时卡片要是还缩着，系统会记住那个比例，下次转成横屏，顶栏就照卡片的大小缩在角上。
+    func testTurningInsideTheOverviewLeavesTheBarsAlone() async throws {
+        let app = try await launchInAWindow(tabs: 2)
+        /// 转好、停稳以后的顶栏
+        func bar(landscape: Bool) async throws -> [UInt8] {
+            turn(app.window, landscape: landscape)
+            try await waitUntil("换了布局") { app.win.usesSidebarLayout == landscape }
+            return try await settledPixels(of: app.window, in: CGRect(x: 0, y: 0, width: app.window.bounds.width, height: 110))
+        }
+        let sideways = try await bar(landscape: true), upright = try await bar(landscape: false)
+        app.win.openTabOverview()
+        try await waitUntil("总览开好") { app.win.overview.isLanded }
+        for landscape in [true, false] { _ = try await bar(landscape: landscape) }
+        app.win.closeTabOverview(selecting: app.win.selectedID)
+        try await waitUntil("回到页面") { !app.win.overview.isMounted }
+        let uprightAgain = try await bar(landscape: false), sidewaysAgain = try await bar(landscape: true)
+        XCTAssertLessThan(changed(from: upright, to: uprightAgain), 0.002, "竖屏的顶栏变了样")
+        XCTAssertLessThan(changed(from: sideways, to: sidewaysAgain), 0.002, "横屏的顶栏变了样")
+    }
+
+    /// 真的转屏，次序才和用户转手机时一样：页面还是原来那个，拍到的正好是新的内容区，从顶栏下面到屏幕底边。
+    /// 内容区认错了，竖屏的卡片就只剩上半截。
+    func testSnapshotAfterTurningCoversTheContentRegion() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         try XCTSkipIf(scene.traitCollection.userInterfaceIdiom == .pad, "iPad 转屏不换布局")
         addTeardownBlock { @MainActor in
@@ -508,6 +632,7 @@ final class TabOverviewTests: XCTestCase {
         for _ in 0..<3 {
             try await rotate(scene, landscape: true)
             let app = try await launchInAWindow(tabs: 2, fillsScreen: true)
+            let editor = try currentEditor(of: app), container = try XCTUnwrap(editor.parent)
             for landscape in [false, true, false] {
                 try await rotate(scene, landscape: landscape)
                 try await waitUntilItStays(landscape ? "转成横屏的内容区" : "转成竖屏的内容区") {
@@ -515,9 +640,8 @@ final class TabOverviewTests: XCTestCase {
                     return (screen.width > screen.height) == landscape && app.win.usesSidebarLayout == landscape
                         && abs(region.width - screen.width) < 0.5 && abs(region.maxY - screen.maxY) < 0.5
                 }
-                // 上一套布局还没拆就又转回来时，编辑器要等它拆掉才换过来
-                let editor = app.win.existingSession(for: app.win.currentTab)?.existingEditorController(for: app.win.windowID)
-                try await waitUntil("编辑区也换过来") { editor?.view.window != nil && editor?.view.bounds.width == app.window.bounds.width }
+                XCTAssertIdentical(editor.parent, container)
+                XCTAssertEqual(editor.view.bounds.width, app.window.bounds.width)
                 let region = app.win.screen.layout.content
                 app.win.setThumbnail(nil, for: app.win.selectedID)
                 app.win.captureCurrentTabSnapshot()
@@ -528,7 +652,7 @@ final class TabOverviewTests: XCTestCase {
         }
     }
 
-    /// 手机上总览开好以后，盖在它上面的页面那一层整个藏起来。轻提示也画在那一层里，有提示时照样看得见。
+    /// 轻提示画在页面和总览上面，开着总览照样看得见，转过屏也一样。
     func testToastIsVisibleOverTheOverview() async throws {
         let app = try await launchInAWindow(tabs: 2)
         app.win.openTabOverview()
@@ -536,10 +660,9 @@ final class TabOverviewTests: XCTestCase {
         for landscape in [false, true] {
             turn(app.window, landscape: landscape)
             try await waitUntil("换了布局") { app.win.usesSidebarLayout == landscape }
-            try await Task.sleep(for: .milliseconds(800))
             // 提示在上半截居中
             let place = CGRect(x: app.window.bounds.midX - 60, y: 0, width: 120, height: min(360, app.window.bounds.height))
-            let before = try pixels(of: app.window, in: place)
+            let before = try await settledPixels(of: app.window, in: place)
             app.win.showToast("已保存到“斟酌笔记”。")
             try await waitUntil(landscape ? "横屏看得见提示" : "竖屏看得见提示") {
                 (try? changed(from: before, to: pixels(of: app.window, in: place))) ?? 0 > 0.02
@@ -652,11 +775,11 @@ final class TabOverviewTests: XCTestCase {
     }
 
     /// 整个外壳挂进真窗口，手机竖屏，开着这么多篇文稿，最后一篇是当前页。
-    private func launchInAWindow(tabs: Int, fillsScreen: Bool = false) async throws -> App {
+    private func launchInAWindow(tabs: Int, text: String? = nil, fillsScreen: Bool = false) async throws -> App {
         var app = launch(try makeEnvironment())
         for index in 0..<tabs {
             let doc = try await app.store.createDocument(in: folder, named: "第\(index)篇")
-            try Data("# 第\(index)篇\n\n正文\n".utf8).write(to: try XCTUnwrap(app.store.url(for: doc)))
+            try Data((text ?? "# 第\(index)篇\n\n正文\n").utf8).write(to: try XCTUnwrap(app.store.url(for: doc)))
             app.win.openFile(doc, inNewTab: index > 0)
         }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
@@ -674,7 +797,11 @@ final class TabOverviewTests: XCTestCase {
         }
         let win = app.win
         try await waitUntil("面板和文稿都出来") {
-            guard win.isCurrentPageDrawn, !win.usesSidebarLayout else { return win.isCurrentPageDrawn && fillsScreen }
+            guard win.isCurrentPageDrawn, !win.usesSidebarLayout else {
+                // 看着编辑区时「画好」一开始就成立，要看编辑器真的到了窗口里
+                let editor = win.existingSession(for: win.currentTab)?.existingEditorController(for: win.windowID)
+                return win.isCurrentPageDrawn && fillsScreen && editor?.viewIfLoaded?.window != nil
+            }
             return win.isPersistentSheetMounted && window.rootViewController?.presentedViewController?.isBeingPresented == false
         }
         return app
@@ -689,15 +816,61 @@ final class TabOverviewTests: XCTestCase {
         XCTAssertEqual(scene.effectiveGeometry.interfaceOrientation.isLandscape, landscape, "没转过去")
     }
 
-    /// 窗口摆成手机那么大，连尺寸类一起换，相当于转屏：竖屏是常驻面板，横屏是边栏。iPad 的模拟器上也一样测得到。
-    /// 带着动画换：真转屏时退场的那套布局要等动画走完才拆，这期间还会再排一次。
-    private func turn(_ window: UIWindow, landscape: Bool, animated: Bool = true) {
-        UIView.animate(withDuration: animated ? 0.3 : 0) {
-            window.frame = CGRect(origin: .zero, size: landscape ? CGSize(width: 874, height: 402) : CGSize(width: 402, height: 874))
-            window.rootViewController?.traitOverrides.horizontalSizeClass = .compact
-            window.rootViewController?.traitOverrides.verticalSizeClass = landscape ? .compact : .regular
-            window.layoutIfNeeded()
+    /// 窗口摆成什么样。竖屏手机（窄窗口也一样）是常驻面板，横屏手机是浮层边栏，展开的折叠屏（iPad 也一样）是并排的边栏，竖着、横着都是。
+    private enum Shape {
+        case portrait, landscape, unfolded, unfoldedSideways
+
+        var isRegularWidth: Bool { self == .unfolded || self == .unfoldedSideways }
+
+        var size: CGSize {
+            switch self {
+            case .portrait: CGSize(width: 402, height: 874)
+            case .landscape: CGSize(width: 874, height: 402)
+            case .unfolded: CGSize(width: 834, height: 1110)
+            case .unfoldedSideways: CGSize(width: 1110, height: 834)
+            }
         }
+    }
+
+    /// 换窗口的大小，连尺寸类一起换，相当于转屏、改窗口尺寸、展开合上，哪台模拟器上都测得到。
+    /// 一步换到位，系统真转屏时编辑区、网页的宽度也是一步到位的；包在 `UIView.animate` 里换，SwiftUI 会把整页的宽度也一帧帧地动过去，和真的不一样。
+    private func resize(_ window: UIWindow, to shape: Shape) {
+        window.frame = CGRect(origin: .zero, size: shape.size)
+        window.rootViewController?.traitOverrides.horizontalSizeClass = shape.isRegularWidth ? .regular : .compact
+        window.rootViewController?.traitOverrides.verticalSizeClass = shape == .landscape ? .compact : .regular
+        window.layoutIfNeeded()
+    }
+
+    /// 手机转屏，带着动画：总览里的卡片要自己走过去。
+    private func turn(_ window: UIWindow, landscape: Bool, animated: Bool = true) {
+        UIView.animate(withDuration: animated ? 0.3 : 0) { resize(window, to: landscape ? .landscape : .portrait) }
+    }
+
+    private func currentEditor(of app: App) throws -> EditorViewController {
+        try XCTUnwrap(app.win.existingSession(for: app.win.currentTab)?.existingEditorController(for: app.win.windowID))
+    }
+
+    private func currentWeb(of app: App) throws -> WKWebView { try XCTUnwrap(views(WKWebView.self, in: app.window).first) }
+
+    /// 这个视图里面所有这一种的（找到了就不再往它里面找）。
+    private func views<V: UIView>(_ type: V.Type, in view: UIView) -> [V] {
+        (view as? V).map { [$0] } ?? view.subviews.flatMap { views(type, in: $0) }
+    }
+
+    /// 等预览停稳（排版、按行号滚动都是异步的），读它最上面是源码第几行。
+    private func settledTopLine(of web: WKWebView) async throws -> Double {
+        var last = -1.0, stableReads = 0
+        let deadline = Date().addingTimeInterval(6)
+        // 转屏以后等 0.3 秒才对，先放过这一段
+        try await Task.sleep(for: .milliseconds(500))
+        while stableReads < 3, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(150))
+            let raw = try await web.callAsyncJavaScript("return MDPreview.topLine()", arguments: [:], in: nil, contentWorld: .page)
+            let line = (raw as? NSNumber)?.doubleValue ?? -1
+            stableReads = abs(line - last) < 0.01 ? stableReads + 1 : 0
+            last = line
+        }
+        return last
     }
 
     /// 视图上面 200pt 里有几种颜色：只有一种就是什么都没画。
@@ -731,6 +904,18 @@ final class TabOverviewTests: XCTestCase {
         ))
         context.draw(try XCTUnwrap(image.cgImage), in: CGRect(origin: .zero, size: place.size))
         return gray
+    }
+
+    /// 停稳以后的画面：隔一会儿取一次，连着几次都不变才算。机器忙的时候动画、滚动条收得慢，掐着时间取会取到半路上的。
+    private func settledPixels(of window: UIWindow, in place: CGRect) async throws -> [UInt8] {
+        var last = try pixels(of: window, in: place), unchanged = 0
+        for _ in 0..<40 where unchanged < 3 {
+            try await Task.sleep(for: .milliseconds(200))
+            let now = try pixels(of: window, in: place)
+            unchanged = now == last ? unchanged + 1 : 0
+            last = now
+        }
+        return last
     }
 
     /// 两张画面差了多少个点（占几分之几）。
@@ -782,7 +967,7 @@ final class TabOverviewTests: XCTestCase {
         }
     }
 
-    /// 等到它成立，再过半秒看它有没有变回去：退场的那套布局可能晚一拍才报。
+    /// 等到它成立，再过半秒看它有没有变回去：转屏的动画走完之前还会再报。
     private func waitUntilItStays(_ what: String, line: UInt = #line, _ condition: () -> Bool) async throws {
         try await waitUntil(what, line: line, condition)
         try await Task.sleep(for: .milliseconds(500))

@@ -49,16 +49,20 @@ final class PageSwipeInstallerTests: XCTestCase {
         XCTAssertEqual(install(back: false, ownsLeftEdge: true).enabled, [true, true, false], "退不回去也占住左边缘")
     }
 
-    /// 滑到一半，手势跟着页面一起拆掉了（转屏换了一套布局）：说一声打断了，只说一次。没在滑的时候拆掉不用说。
+    /// 滑到一半，手势跟着页面一起拆掉了，或者页面的宽度变了：说一声打断了，只说一次。没在滑的时候不用说。
+    /// 宽度变了的，手势还开着，等下一次按下去。
     func testTakingTheSwipeDownMidwayCountsAsCancelled() {
         for isDragging in [false, true] {
-            var began = 0, cancelled = 0
-            let swipes = install(onBegan: { _ in began += 1 }, onCancelled: { cancelled += 1 })
-            if isDragging { HeldPan.press(swipes.content, swipes.coordinator) }
-            XCTAssertEqual(began, isDragging ? 1 : 0)
-            swipes.coordinator.uninstallRecognizers()
-            swipes.coordinator.uninstallRecognizers()
-            XCTAssertEqual(cancelled, began)
+            for interrupt in [PageSwipeInstaller.Coordinator.uninstallRecognizers, PageSwipeInstaller.Coordinator.interrupt] {
+                var began = 0, cancelled = 0
+                let swipes = install(onBegan: { _ in began += 1 }, onCancelled: { cancelled += 1 })
+                if isDragging { HeldPan.press(swipes.content, swipes.coordinator) }
+                XCTAssertEqual(began, isDragging ? 1 : 0)
+                interrupt(swipes.coordinator)()
+                interrupt(swipes.coordinator)()
+                XCTAssertEqual(cancelled, began)
+                XCTAssertEqual(swipes.enabled, [true, true, true])
+            }
         }
     }
 

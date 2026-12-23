@@ -344,7 +344,7 @@ final class PagePictureTests: SwipeTestCase {
         turned.close()
     }
 
-    /// 转屏会换一套布局。手指还在拖、正在滑出去、画面还盖着，不管哪一步转的屏，那一次都要收得了尾：转回来以后照常能滑。
+    /// 转屏时页面不重建，手势也还在。手指还在拖、正在滑出去、画面还盖着，不管哪一步转的屏，那一次都要当场收尾：横着、转回来以后都照常能滑。
     func testTurningTheScreenDoesNotLeaveASwipeUnfinished() async throws {
         for step in ["拖着", "滑出去", "盖着"] {
             let app = step == "盖着"
@@ -359,7 +359,7 @@ final class PagePictureTests: SwipeTestCase {
             XCTAssertTrue(swipe.isActive, step)
             resize(app.window, to: .landscape)
             try await settle(app)
-            XCTAssertFalse(app.swipe === swipe, "\(step)：横屏是另一套布局")
+            XCTAssertFalse(swipe.isActive, "\(step)：没有收尾")
             XCTAssertFalse(app.hand.isBusy, step)
             XCTAssertEqual(win.currentDocument, app.docs[step == "滑出去" ? 0 : 1], step)
             resize(app.window, to: .phone)

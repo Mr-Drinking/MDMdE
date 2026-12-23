@@ -7,7 +7,7 @@ import SwiftUI
 
 /// 侧滑返回、前进的整个过程：当前页跟着手指走，底下露出要去的那一页；放手后滑到头换页，或者弹回来。
 /// 换好页以后真页面还没画好的话，露出来的那一层挪到它上面盖着，画好了再撤。
-/// 手势在 `PageSwipeInstaller`，什么样的滑动算数、弹簧的数值在 `MarkdownCore.PageSwipeRules`。每套布局一份（`WorkspaceScreen`）。
+/// 手势在 `PageSwipeInstaller`，什么样的滑动算数、弹簧的数值在 `MarkdownCore.PageSwipeRules`。每个窗口一份（`WorkspaceScreen`）。
 ///
 /// 位移只有 `PageSwipeStage` 读：手指每动一下只重画那两层，不重算整个详情区。
 @MainActor @Observable

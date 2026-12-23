@@ -3,14 +3,15 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 响应式纯 SwiftUI 主外壳（ADR-006 / docs/safari-tabs.md）：
-//   · 布局只看尺寸类和容器宽度，不看宽高比、设备类型或 UIScreen.main；外层量尺寸时忽略键盘，弹出键盘不会让布局换分支（审计第一节第 2 条）；
-//   · 宽屏（常规宽度，以及横屏手机）用 NavigationSplitView 的系统玻璃边栏，开合状态按窗口记住，不在选中文稿后强制收回；
-//     分栏样式不随键盘或方向在同一棵树里来回换类型；
-//   · 窄屏用常驻 sheet 作文件面板（作者定）：底部是 Safari 式控制栏（5 个按钮等分一整条玻璃胶囊），最低一档只露出它，
+//   · 布局只看尺寸类和容器宽度，不看宽高比、设备类型或 UIScreen.main；外层量尺寸时忽略键盘，弹出键盘不会让布局换来换去（审计第一节第 2 条）；
+//   · 所有尺寸都是同一棵视图树（`SidebarShell` 的 NavigationSplitView）：手机转屏、iPad 拉窄拉宽、折叠屏展开合上，变的只是参数，
+//     编辑器和预览网页不重建。加跟着尺寸变的东西时也只换参数，不要用 if/else 给整页套两种结构，那样又会重建；
+//   · 宽屏（常规宽度，以及横屏手机）用系统玻璃边栏，开合状态按窗口记住，不在选中文稿后强制收回；
+//   · 窄屏的边栏一直收着，用常驻 sheet 作文件面板（作者定）：底部是 Safari 式控制栏（5 个按钮等分一整条玻璃胶囊），最低一档只露出它，
 //     上拉到中等、全高显示文件列表、控制栏仍在底部，拖动条与跟手由系统提供；
 //     编辑正文、编辑地址栏时暂时收起；设置、大纲由主界面弹出，提示框、选择器在自己的窗口里，不会互相顶掉；
-//   · 标签页总览垫在页面下面，进出时页面自己在整页与卡片之间缩放（TabOverviewTransition.swift）。iPad 挂在详情列里，边栏照样能用；
-//     手机由外壳挂一份，横竖屏两套布局都盖在它上面，转屏时卡片自己走到位。
+//   · 标签页总览垫在详情列里、页面下面，进出时页面自己在整页与卡片之间缩放（TabOverviewTransition.swift）。iPad 的边栏在旁边照样能用；
+//     转屏时还是同一个网格，卡片自己走到位。
 
 import MarkdownCore
 import SwiftUI
@@ -46,54 +47,18 @@ struct WorkspaceShell: View {
             let usesSidebar = horizontalSizeClass == .regular
                 || (verticalSizeClass == .compact && geometry.size.width >= 560)
             let sheetVisible = persistentSheetVisible(usesSidebar: usesSidebar)
-            let isOverviewInDetailColumn = horizontalSizeClass == .regular && verticalSizeClass == .regular
 
-            ZStack {
-                // 手机横竖屏的两套布局都是透明地盖在它上面，转屏时换的只是上面那一层
-                if model.overview.isMounted, !isOverviewInDetailColumn {
-                    TabOverviewView(
-                        overview: model.overview,
-                        stage: OverviewStage(
-                            geometry, hasFloatingSidebar: false,
-                            topChrome: model.expandedTopChrome(isWide: usesSidebar, isCompactHeight: verticalSizeClass == .compact)
-                        ),
-                        usesSidebar: usesSidebar, isInDetailColumn: false
-                    )
-                }
-                Group {
-                    if usesSidebar {
-                        SidebarShell(
-                            scrollChrome: scrollChrome,
-                            overview: model.overview,
-                            isSoftwareKeyboardShown: isSoftwareKeyboardShown,
-                            isPageKeyboardShown: isPageKeyboardShown,
-                            keyboardHeight: keyboardHeight
-                        )
-                    } else {
-                        TabDetailWorkspace(
-                            usesSidebar: false,
-                            isRegularWidth: false,
-                            isWideChrome: false,
-                            onToggleSidebar: { model.toggleSidebarFromCommand() },
-                            scrollChrome: scrollChrome,
-                            overview: model.overview,
-                            isSoftwareKeyboardShown: isSoftwareKeyboardShown,
-                            isPageKeyboardShown: isPageKeyboardShown,
-                            keyboardHeight: keyboardHeight
-                        )
-                    }
-                }
-                // 手机上总览开好以后，这一层除了轻提示没有要看的，整个藏起来：转屏时新建的分栏一开始是不透明的白底，
-                // 跟着转屏动画才慢慢变透明
-                .opacity(model.overview.isLanded && !isOverviewInDetailColumn && model.toastMessage == nil ? 0 : 1)
-            }
+            SidebarShell(
+                isWide: usesSidebar,
+                scrollChrome: scrollChrome,
+                overview: model.overview,
+                isSoftwareKeyboardShown: isSoftwareKeyboardShown,
+                isPageKeyboardShown: isPageKeyboardShown,
+                keyboardHeight: keyboardHeight
+            )
             // 顶层表单（设置、大纲、统计、移动）始终由主界面弹出，不挂在常驻面板上，转屏切换布局时不会先消失再重现；
             // 提示框、文件选择器、快速查看在自己的窗口里（DialogPresenter）
             .modifier(ActiveSheetPresenter())
-            .background {
-                // 转屏时新布局先按新宽度摆好，窗口还在变，边上会露出窗口的底色
-                if model.overview.isMounted { TabOverviewView.background.ignoresSafeArea() }
-            }
             .background {
                 // 量整个窗口的圆角：页面刚开始缩的时候和屏幕的圆角一样
                 ContainerCornerRadiusReader(onAttach: { _ in }) { model.overview.pageRadius = $0 }
@@ -127,9 +92,6 @@ struct WorkspaceShell: View {
                 if !visible && !usesSidebar { sheetExit.prepare() }
             }
             .onDisappear { sheetExit.cancel() }
-            .onChange(of: isOverviewInDetailColumn, initial: true) { _, isInDetailColumn in
-                model.overview.isInDetailColumn = isInDetailColumn
-            }
             .onAppear {
                 model.usesSidebarLayout = usesSidebar
             }
@@ -228,9 +190,12 @@ struct WorkspaceShell: View {
     }
 }
 
-// MARK: - 宽屏：系统玻璃边栏 + 详情
+// MARK: - 分栏：系统玻璃边栏 + 详情
 
+/// 所有尺寸都是它。转屏、改窗口大小时留着不动，只换参数。
 private struct SidebarShell: View {
+    /// 用不用边栏（`WorkspaceShell` 的 usesSidebar）。为假时边栏一直收着，那一列是空的，文件列表在常驻面板里
+    let isWide: Bool
     let scrollChrome: ScrollChromeState
     let overview: OverviewTransition
     let isSoftwareKeyboardShown: Bool
@@ -241,24 +206,38 @@ private struct SidebarShell: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
+    /// 上一次用得着边栏时，它是不是浮层
+    @State private var wasOverlay = true
+
     private var isCompactHeight: Bool { verticalSizeClass == .compact }
+
+    /// 边栏盖在页面上，还是和页面并排。只看高度尺寸类：横屏手机是浮层（.prominentDetail），iPad 并排（.balanced），不随键盘或选中文稿变。
+    /// 用不着边栏时哪种都看不出来，沿用上一次的：手机转屏就一次也不用换
+    private var isOverlay: Bool { isCompactHeight || (!isWide && wasOverlay) }
 
     var body: some View {
         let realHorizontalSizeClass = horizontalSizeClass
         NavigationSplitView(columnVisibility: visibilityBinding) {
-            FileTreePanel(isSheet: false, clearsBackground: isCompactHeight)
-                .modifier(CompactHeightGlassSidebar(isActive: isCompactHeight))
-                .navigationSplitViewColumnWidth(
-                    min: isCompactHeight ? 240 : 260,
-                    ideal: isCompactHeight ? 270 : 300,
-                    max: isCompactHeight ? 320 : 380
-                )
-                .toolbar(removing: .sidebarToggle)
+            Group {
+                if isWide {
+                    FileTreePanel(isSheet: false, clearsBackground: isOverlay)
+                        .modifier(CompactHeightGlassSidebar(isActive: isOverlay))
+                } else {
+                    // 文件列表同时只有一份：面板里的那份也在的话，「在文件列表中显示」、点状态栏回到顶部会认错
+                    Color.clear
+                }
+            }
+            .navigationSplitViewColumnWidth(
+                min: isOverlay ? 240 : 260,
+                ideal: isOverlay ? 270 : 300,
+                max: isOverlay ? 320 : 380
+            )
+            .toolbar(removing: .sidebarToggle)
         } detail: {
             TabDetailWorkspace(
-                usesSidebar: true,
+                usesSidebar: isWide,
                 isRegularWidth: realHorizontalSizeClass == .regular,
-                isWideChrome: true,
+                isWideChrome: isWide,
                 onToggleSidebar: toggleSidebar,
                 scrollChrome: scrollChrome,
                 overview: overview,
@@ -270,13 +249,12 @@ private struct SidebarShell: View {
             // 并排预览不看尺寸类，和边栏同一个条件（TabDetailWorkspace 的 usesSidebar），小手机横屏也能并排
             .environment(\.horizontalSizeClass, realHorizontalSizeClass)
             .toolbar(.hidden, for: .navigationBar)
-            // 横屏手机的总览垫在整个分栏下面（WorkspaceShell）。页面自己有底色，分栏的平时看不见
-            .modifier(ClearDetailBackground(isActive: isCompactHeight))
         }
-        .modifier(SplitStyleForHeight(isCompactHeight: isCompactHeight))
-        .allowsHitTesting(!isCompactHeight || !model.showsOverview)
-        // 横屏小屏手机（紧凑宽度）也保留边栏（v0.1.3 起的设计）：NavigationSplitView 在紧凑宽度会退化成单栏堆栈
+        .navigationSplitViewStyle(SplitStyle(isOverlay: isOverlay))
+        // 不管多宽都按常规宽度分栏：NavigationSplitView 在紧凑宽度会退化成单栏堆栈。横屏小屏手机（紧凑宽度）也要有边栏（v0.1.3 起的设计）；
+        // 竖屏手机、窄窗口只是把边栏收着，和宽的时候是同一棵树
         .environment(\.horizontalSizeClass, .regular)
+        .onChange(of: isOverlay, initial: true) { wasOverlay = $1 }
         .onChange(of: model.revealSidebarRequestID) { _, _ in
             setVisibility(.all)
         }
@@ -293,8 +271,10 @@ private struct SidebarShell: View {
 
     private var visibilityBinding: Binding<NavigationSplitViewVisibility> {
         Binding(
-            get: { isCompactHeight ? model.compactHeightSidebarVisibility : model.columnVisibility },
+            get: { !isWide ? .detailOnly : isCompactHeight ? model.compactHeightSidebarVisibility : model.columnVisibility },
             set: { newValue in
+                // 用不着边栏时系统自己改的不记，免得冲掉宽的时候的开合
+                guard isWide else { return }
                 if isCompactHeight {
                     model.compactHeightSidebarVisibility = newValue
                 } else {
@@ -305,6 +285,7 @@ private struct SidebarShell: View {
     }
 
     private func setVisibility(_ visibility: NavigationSplitViewVisibility) {
+        guard isWide else { return }
         if isCompactHeight { model.dismissKeyboard() }
         withAnimation(.snappy(duration: 0.25)) {
             visibilityBinding.wrappedValue = visibility
@@ -337,31 +318,17 @@ private struct CompactHeightGlassSidebar: ViewModifier {
     }
 }
 
-private struct ClearDetailBackground: ViewModifier {
-    let isActive: Bool
+/// 浮层、并排两种系统样式就地换（折叠屏横着展开、合上）。两种各自排好，都包成 `AnyView`：它们的实际类型相同（iOS 27.3），
+/// 系统认作同一棵树，只改参数。用 if/else 换 `.prominentDetail` 和 `.balanced`，或者在 `makeBody` 里分支，类型不一样，整棵都会重建。
+/// 「类型相同」没有文档保证。哪天不同了，换样式时会重建一次，画面仍然是对的（编辑器由 `EditorContainerController` 的认领交接接住），
+/// `testTurningAndResizingKeepsThePage` 会报出来。
+private struct SplitStyle: NavigationSplitViewStyle {
+    let isOverlay: Bool
 
-    func body(content: Content) -> some View {
-        if isActive {
-            content
-                .containerBackground(.clear, for: .navigation)
-                .containerBackground(.clear, for: .navigationSplitView)
-        } else {
-            content
-        }
-    }
-}
-
-/// 分栏样式只按高度尺寸类定：iPad 一直是并排（.balanced），横屏手机一直是浮层（.prominentDetail）。
-/// 两者只在旋转手机、整个布局本来就要重建时才会切换，不会因键盘或选中文稿在同一棵树里换类型。
-private struct SplitStyleForHeight: ViewModifier {
-    let isCompactHeight: Bool
-
-    func body(content: Content) -> some View {
-        if isCompactHeight {
-            content.navigationSplitViewStyle(.prominentDetail)
-        } else {
-            content.navigationSplitViewStyle(.balanced)
-        }
+    func makeBody(configuration: Configuration) -> some View {
+        let overlay = ProminentDetailNavigationSplitViewStyle().makeBody(configuration: configuration)
+        let beside = BalancedNavigationSplitViewStyle().makeBody(configuration: configuration)
+        return isOverlay ? AnyView(overlay) : AnyView(beside)
     }
 }
 
@@ -620,12 +587,11 @@ private struct TabDetailWorkspace: View {
     /// 缓存非键盘态的真实底部安全区高度，防止收起键盘过程中 safeAreaInsets.bottom 变动导致底栏跳动。
     @State private var stableBottomSafeArea: CGFloat = 0
 
-    private var screen: WorkspaceScreen { model.screen(usesSidebar: usesSidebar) }
-    private var swipe: PageSwipe { screen.swipe }
+    private var swipe: PageSwipe { model.screen.swipe }
 
-    private var shouldShowTabStrip: Bool {
-        isWideChrome && model.reservesTabStrip && !model.isAddressEditing
-    }
+    /// 标签条要不要出来，不管这会儿是宽是窄。
+    private var wantsTabStrip: Bool { model.reservesTabStrip && !model.isAddressEditing }
+    private var shouldShowTabStrip: Bool { isWideChrome && wantsTabStrip }
 
     /// 横屏手机（紧凑高度）打字时把顶栏收成小胶囊，多留几行正文（审计第四节 P1）。
     private var effectiveMinimized: Bool {
@@ -645,8 +611,10 @@ private struct TabDetailWorkspace: View {
 
     private var expandedTopChromeInset: CGFloat { expandedTopChrome(tabCount: model.tabs.count) }
 
+    /// 有 `tabCount` 个标签页时，顶栏完全展开占多高，不含安全区。
     private func expandedTopChrome(tabCount: Int) -> CGFloat {
-        model.expandedTopChrome(isWide: isWideChrome, isCompactHeight: verticalSizeClass == .compact, tabCount: tabCount)
+        guard isWideChrome else { return 56 }
+        return model.reservesTabStrip(tabCount: tabCount) ? 92 : verticalSizeClass == .compact ? 58 : 54
     }
 
     /// 有横幅时页面往下让多少：不盖住正文开头，别的提示卡片排在它下面隔 8pt。
@@ -681,8 +649,8 @@ private struct TabDetailWorkspace: View {
             let layout = pageLayout(in: containerGeo, tabCount: model.tabs.count)
 
             ZStack {
-                if overview.isMounted, overview.isInDetailColumn, usesSidebar {
-                    TabOverviewView(overview: overview, stage: stage, usesSidebar: true, isInDetailColumn: true)
+                if overview.isMounted {
+                    TabOverviewView(overview: overview, stage: stage, usesSidebar: usesSidebar)
                 }
                 OverviewPageLayer(
                     overview: overview, stage: stage, usesSidebar: usesSidebar, background: rootBackground,
@@ -746,14 +714,14 @@ private struct TabDetailWorkspace: View {
             }
                 } chrome: {
                     topChromeContainer
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { screen.topChromeHeight = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { model.screen.topChromeHeight = $0 }
                 }
 
                 // 画在页面和总览上面：总览开着时边栏照样能操作，它的结果也靠轻提示说
                 if let toast = model.toastMessage, !(model.fileTreeDetent == .large && !usesSidebar) {
                     VStack {
                         ToastPill(message: toast)
-                            .padding(.top, screen.topChromeHeight
+                            .padding(.top, model.screen.topChromeHeight
                                 + (isTypingInCompactHeight ? 4 : topSafe + (verticalSizeClass == .compact ? 52 : 60) + noticeInset))
                         Spacer()
                     }
@@ -769,6 +737,8 @@ private struct TabDetailWorkspace: View {
                     canSwipeForward: model.currentTab.canGoForwardInHistory && !model.isAddressEditing && !overview.isMounted && !model.isFileSheetExpanded,
                     allowsContentSwipe: !model.isAddressEditing,
                     contentTop: topSafe + (effectiveMinimized ? 44 : expandedTopChromeInset),
+                    // 竖屏手机、窄窗口也套着分栏，边栏是空的；横屏手机开着总览时，边栏不该盖到总览上
+                    ownsLeftEdge: !usesSidebar || (verticalSizeClass == .compact && overview.isMounted),
                     isBusy: swipe.isActive,
                     onBegan: { start in
                         // 从页面中间滑，打着字时容易碰到：先不收键盘，退回来还能接着写，真返回了再收
@@ -786,10 +756,12 @@ private struct TabDetailWorkspace: View {
                 )
             }
             .animation(.easeInOut(duration: 0.22), value: model.isAddressEditing)
-            .animation(.snappy(duration: 0.24), value: shouldShowTabStrip)
-            .environment(screen)
-            .onChange(of: layout, initial: true) { _, layout in screen.layout = layout }
-            .onChange(of: effectiveMinimized, initial: true) { _, isMinimized in screen.isTopChromeExpanded = !isMinimized }
+            // 只管标签条自己冒出来、收走。转屏时它跟着换了布局才出现，不能算：那样整页会套上这条动画，编辑区一帧帧地改宽度、重排
+            .transaction(value: wantsTabStrip) { transaction in
+                if isWideChrome, !transaction.disablesAnimations { transaction.animation = .snappy(duration: 0.24) }
+            }
+            .onChange(of: layout, initial: true) { _, layout in model.screen.layout = layout }
+            .onChange(of: effectiveMinimized, initial: true) { _, isMinimized in model.screen.isTopChromeExpanded = !isMinimized }
             .onAppear {
                 if !isSoftwareKeyboardShown {
                     stableBottomSafeArea = containerGeo.safeAreaInsets.bottom
@@ -816,7 +788,9 @@ private struct TabDetailWorkspace: View {
                 restoreChrome()
                 scheduleSnapshotRefresh()
             }
-            .onChange(of: isLandscape) { _, _ in
+            // 转屏、窗口拉窄拉宽：整页不重建，也就不会再来一次 onAppear
+            .onChange(of: [isLandscape, usesSidebar]) { _, _ in
+                stableBottomSafeArea = containerGeo.safeAreaInsets.bottom
                 scheduleSnapshotRefresh()
             }
             .onChange(of: overview.isMounted) { _, _ in
@@ -992,13 +966,9 @@ private struct TabDetailWorkspace: View {
 
 private extension WindowModel {
     /// 宽屏顶栏下面要不要留标签条那一行（不随地址栏编辑态变化，避免点地址栏时底层编辑器跳动）。
-    var reservesTabStrip: Bool { alwaysShowTabStripOnWide || tabs.count >= 2 }
+    var reservesTabStrip: Bool { reservesTabStrip(tabCount: tabs.count) }
 
-    /// 顶栏完全展开时占多高，不含安全区。`tabCount`：要问的不是现在这么多个标签页时。
-    func expandedTopChrome(isWide: Bool, isCompactHeight: Bool, tabCount: Int? = nil) -> CGFloat {
-        guard isWide else { return 56 }
-        return alwaysShowTabStripOnWide || (tabCount ?? tabs.count) >= 2 ? 92 : isCompactHeight ? 58 : 54
-    }
+    func reservesTabStrip(tabCount: Int) -> Bool { alwaysShowTabStripOnWide || tabCount >= 2 }
 }
 
 private extension OverviewStage {
@@ -1022,7 +992,7 @@ private extension OverviewStage {
 // MARK: - 页面这一层（总览开合时当卡片缩放的那一整块）
 
 /// 顶栏在不在卡片里：横屏、iPad 整块一起缩；竖屏手机只缩页面，顶栏留在原地淡出（照 Safari）。
-/// 每个 `TabDetailWorkspace` 只会是其中一种，不会在同一棵视图树里来回换。
+/// 卡片里外各有一条 `safeAreaBar`，都一直在，顶栏放进其中一条，另一条空着：转屏时搬的只是顶栏，页面不重建。
 private struct OverviewPageLayer<Page: View, Chrome: View>: View {
     let overview: OverviewTransition
     let stage: OverviewStage
@@ -1038,23 +1008,19 @@ private struct OverviewPageLayer<Page: View, Chrome: View>: View {
 
     var body: some View {
         // 原生 iOS 26/27 顶栏安全区条：自动在顶部悬浮栏与标签条后方提供系统柔和边缘虚化，防止下方文字生硬映出
-        Group {
-            if usesSidebar {
-                page()
-                    .safeAreaBar(edge: .top, spacing: 0) { chrome().overviewChrome(overview, .fades) }
-                    .background(background.ignoresSafeArea())
-                    .modifier(card)
-            } else {
-                page()
-                    .background(background.ignoresSafeArea())
-                    .modifier(card)
-                    .safeAreaBar(edge: .top, spacing: 0) { chrome().overviewChrome(overview, .drifts) }
+        page()
+            .safeAreaBar(edge: .top, spacing: 0) {
+                if usesSidebar { chrome().overviewChrome(overview, .fades) }
             }
-        }
-        .allowsHitTesting(!isOverviewOpen)
-        // 用 `isEnabled`，不写 `.accessibilityHidden(isOverviewOpen)`：值为假时那样写会把地址栏的玻璃底板露给旁白，多出一个没有名字的元素。
-        // 也不能指望顶栏的不透明度是 0，旁白照样读得到（iPad）
-        .accessibilityHidden(true, isEnabled: isOverviewOpen)
+            .background(background.ignoresSafeArea())
+            .modifier(card)
+            .safeAreaBar(edge: .top, spacing: 0) {
+                if !usesSidebar { chrome().overviewChrome(overview, .drifts) }
+            }
+            .allowsHitTesting(!isOverviewOpen)
+            // 用 `isEnabled`，不写 `.accessibilityHidden(isOverviewOpen)`：值为假时那样写会把地址栏的玻璃底板露给旁白，多出一个没有名字的元素。
+            // 也不能指望顶栏的不透明度是 0，旁白照样读得到（iPad）
+            .accessibilityHidden(true, isEnabled: isOverviewOpen)
     }
 
     private var card: OverviewPageCard<OverviewImage> {

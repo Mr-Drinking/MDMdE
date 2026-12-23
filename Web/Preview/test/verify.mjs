@@ -238,6 +238,60 @@ assert.ok(Math.abs(sync.exact.headingTop) < 1.5, '标题应贴在视口顶部');
 assert.ok(Math.abs(sync.exact.back - target) < 0.1, '反查应回到同一行');
 assert.ok(Math.abs(sync.halfBack - (target + 0.5)) < 0.1, '带小数的行号应能往返');
 
+// ---- 2b. 换了宽度留在原来那一行 ----
+// 转屏、拉窄拉宽换的是窗口宽度，iPad 开关边栏换的是左边的留白，换行都会变。来回换几次都停在原处；
+// 自己滚回去的不能当成人滚的报给原生端（App 的桥接脚本按 ignoreScrollUntil 认）。
+const wrapping = Array.from({ length: 200 }, (_, i) => `第${i}段。${'换了宽度以后换行会变，同一段在横屏、竖屏里各占几行都不一样。'.repeat(3)}\n`).join('\n');
+const settledLine = () => page.evaluate(() => new Promise((r) => setTimeout(r, 350)).then(() => window.MDPreview.topLine()));
+const setLeft = (left) => page.evaluate((l) => window.MDPreview.setContentInsets(0, 0, 0, l, 0), left);
+const viewport = page.viewportSize();
+await setLeft(0);
+await page.evaluate((t) => window.MDPreview.render(t, { line: 200 }), wrapping);
+await settledLine();
+await page.evaluate(() => {
+  window.__reported = 0;
+  window.addEventListener('scroll', () => {
+    if (Date.now() >= Number(document.documentElement.dataset.ignoreScrollUntil || 0)) window.__reported += 1;
+  });
+});
+const afterResize = [];
+for (const width of [440, 956, 478, 834]) {
+  await page.setViewportSize({ width, height: 800 });
+  afterResize.push(+(await settledLine()).toFixed(2));
+}
+const afterInset = [];
+for (const left of [320, 0, 320, 0]) {
+  await setLeft(left);
+  afterInset.push(+(await settledLine()).toFixed(2));
+}
+// 停在文末附近再变宽：文稿变矮，系统会把滚动位置往回挪，那一下也不能算人滚的
+await page.setViewportSize({ width: 440, height: 800 });
+await page.evaluate(() => window.MDPreview.scrollToLine(380));
+const nearEnd = [await settledLine()];
+for (const width of [956, 440, 834]) {
+  await page.setViewportSize({ width, height: 800 });
+  nearEnd.push(+(await settledLine()).toFixed(2));
+}
+await page.evaluate(() => window.MDPreview.scrollToLine(200));
+await settledLine();
+const reported = await page.evaluate(() => window.__reported);
+// 人滚到别处再换：留的是人滚到的那一行。先在够宽的窗口里开一次边栏，正文只平移不换行，这以后滚的也要记得住
+await page.setViewportSize({ width: 1400, height: 800 });
+await setLeft(320);
+await settledLine();
+await page.evaluate(() => window.scrollBy(0, 3000));
+const scrolledTo = await settledLine();
+await page.setViewportSize({ width: 440, height: 800 });
+const afterScroll = await settledLine();
+report.keepsLine = { 换窗口宽度: afterResize.join(' '), 换左边留白: afterInset.join(' '), 文末附近: nearEnd.join(' '), 当成人滚的次数: reported, 人滚到: +scrolledTo.toFixed(2), 再换宽度: +afterScroll.toFixed(2) };
+for (const line of [...afterResize, ...afterInset]) assert.ok(Math.abs(line - 200) < 0.5, `换宽以后应停在第200行，实际${line}`);
+for (const line of nearEnd) assert.ok(Math.abs(line - 380) < 0.5, `换宽以后应停在第380行，实际${line}`);
+assert.equal(reported, 0, '自己滚回去的、系统挪的都不能当成人滚的');
+assert.ok(scrolledTo > 220);
+assert.ok(Math.abs(afterScroll - scrolledTo) < 0.5, '应留在人滚到的那一行');
+await setLeft(0);
+await page.setViewportSize(viewport);
+
 // ---- 3. 过滤与安全加固回归测试 ----
 const hostile = [
   '# 安全过滤测试',

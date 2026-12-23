@@ -110,6 +110,43 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(view.contentOffset.y, -100, accuracy: 1, "横幅收起，回到最顶")
     }
 
+    /// 光标在第一行打着字，顶部留白变小又变回去（转成横屏再转回来）：正文仍旧停在最顶。
+    /// 行比光标高，按光标算会差几点，行高、字号越大差得越多；光标在后面几行时照旧不动。
+    func testTypingOnTheFirstLineStaysAtTheVeryTop() throws {
+        let editor = EditorViewController(preferences: EditorPreferences())
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = editor
+        window.makeKeyAndVisible()
+        defer {
+            editor.teardown()
+            window.isHidden = true
+        }
+        let view = editor.textView, line = "一行字\n"
+        func inset(_ top: CGFloat) {
+            editor.updateChromeInsets(top: top, bottom: 80)
+            editor.view.layoutIfNeeded()
+        }
+        for multiple in SemanticStyle.lineHeightChoices {
+            for size in [0, 8] as [Double] {
+                editor.updatePreferences(EditorPreferences(lineHeightMultiple: multiple, fontSizeOffset: size))
+                editor.loadDocumentText(String(repeating: line, count: 200), restoreCaret: 0, restoreScrollY: nil)
+                inset(115)
+                view.becomeFirstResponder()
+                view.setContentOffset(CGPoint(x: 0, y: -115), animated: false)
+                inset(58)
+                XCTAssertEqual(view.contentOffset.y, -58, accuracy: 0.5)
+                inset(115)
+                XCTAssertEqual(view.contentOffset.y, -115, accuracy: 0.5, "行高\(multiple)倍，字号加\(size)")
+            }
+        }
+        view.selectedRanges = [NSRange(location: 3 * line.utf16.count, length: 0)]
+        view.setContentOffset(CGPoint(x: 0, y: -58), animated: false)
+        inset(58)
+        inset(100)
+        XCTAssertEqual(view.contentOffset.y, -58, accuracy: 0.5, "光标在第4行，没有被盖住")
+    }
+
     /// 查找时顶上出来一条横幅：正看着的那一处不能被它盖住。
     func testFindResultMovesOutFromUnderABanner() throws {
         let view = EditorTextView(usingTextLayoutManager: true)
@@ -251,7 +288,7 @@ final class EditorInteractionTests: XCTestCase {
             XCTAssertGreaterThan(lastFragment.layoutFragmentFrame.minY, 1500, "\(label): 末段排版坐标归零 \(lastFragment.layoutFragmentFrame)")
         }
 
-        /// 照 SwiftUI 转屏换容器的次序：新容器先认领、先传新边距，再切到新尺寸，最后拆掉旧容器。
+        /// 转屏的同时换了容器（系统把分栏整棵重建时会这样），照 SwiftUI 的次序：新容器先认领、先传新边距，再切到新尺寸，最后拆掉旧容器。
         /// 旧容器不能留着再认领一次：它排在新容器后面，编辑器不会回来。
         func rotate(toWidth width: CGFloat, height: CGFloat, top: CGFloat, bottom: CGFloat, sides: CGFloat) {
             let old = container
@@ -288,8 +325,8 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(editor.textView.textContainerInset.bottom, 140, accuracy: 0.5)
     }
 
-    /// 转屏时退场的那套布局还会再更新一次。编辑器已经挂到新的这边了，留白、外观只听新的；
-    /// 新的先拆掉（又转了回来），编辑器回到原来那边，照那边最后要的样子摆。
+    /// 同一个编辑器有新旧两个容器的时候（离开一篇文稿又马上回来，旧的那一页还在淡出），旧的还会再更新一次。
+    /// 编辑器已经挂到新的这边了，留白、外观只听新的；新的先拆掉，编辑器回到原来那边，照那边最后要的样子摆。
     func testEditorListensOnlyToTheContainerItIsIn() {
         let editor = EditorViewController(preferences: EditorPreferences())
         let old = EditorContainerController(), new = EditorContainerController()
@@ -310,35 +347,6 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(applied.last, "新的又更新一次")
         new.releaseClaim()
         XCTAssertEqual(applied.last, "旧的又更新一次")
-    }
-
-    /// 编辑器跟着窗口此刻用的那套布局走，不看谁后认领。横屏转竖屏时，退场的那套分栏会重建一次，冒出一个更新的容器，有时迟迟不拆；
-    /// 刚转过去又转回来时，系统接着用原来那一套，不会再认领一次。
-    func testEditorStaysInTheLayoutInUse() {
-        let editor = EditorViewController(preferences: EditorPreferences())
-        let landscape = EditorContainerController(), portrait = EditorContainerController(), rebuilt = EditorContainerController()
-        defer { editor.teardown() }
-        var usesSidebar = true
-        for container in [landscape, rebuilt] { container.isInCurrentLayout = { usesSidebar } }
-        portrait.isInCurrentLayout = { !usesSidebar }
-
-        landscape.claim(editor)
-        portrait.claim(editor)
-        XCTAssertIdentical(editor.parent, landscape, "窗口还没换过来")
-        usesSidebar = false
-        portrait.claim(editor)
-        XCTAssertIdentical(editor.parent, portrait)
-        rebuilt.claim(editor)
-        XCTAssertIdentical(editor.parent, portrait, "退场的那套重建出来的容器不能把它带走")
-        usesSidebar = true
-        landscape.claim(editor)
-        XCTAssertIdentical(editor.parent, rebuilt, "转回来了，不用等另一边拆掉")
-        rebuilt.releaseClaim()
-        XCTAssertIdentical(editor.parent, landscape)
-        landscape.releaseClaim()
-        XCTAssertIdentical(editor.parent, portrait, "只剩它了，总得有个地方挂")
-        portrait.releaseClaim()
-        XCTAssertNil(editor.parent)
     }
 
     func testGutterAndTextAlignOnFirstLayoutAfterSidebarAndPreferenceChanges() throws {

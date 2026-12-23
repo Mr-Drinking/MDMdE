@@ -8,6 +8,7 @@
 //     仅预览时记下预览滚到的行，回到编辑时编辑区跳过去；
 //   · 编辑区在「仅编辑」「并排」「仅预览」三种方式里始终是同一个宿主、同一个视图身份，只在旁边增减预览
 //     （仅预览时编辑器留在下面不显示）。不再随显示方式换分支，两个容器不会同时去认领同一个编辑器（审计第一节第 1 条）；
+//   · 转屏、窗口拉窄拉宽时整页也不重建，编辑区和网页只是换了宽度：网页自己留在刚才那一行，变成并排时编辑区再对过去（`alignEditorToPreview`）；
 //   · 每个窗口有自己的编辑器控制器（DocumentSession 按 windowID 分开），多窗口开同一篇不互相抢；
 //   · 横幅：和原件断开（在别处被删、iCloud 用不了）、外部修改冲突（含 iCloud 冲突版本）、非 UTF-8 只读、预览多次意外退出；
 //     后台出的错（NoticeBanner）排在它们上面，挂在外壳里，和这一页是哪篇文稿无关，它占的高度算在 chromeTopInset 里。
@@ -130,7 +131,6 @@ private struct DocumentSessionContentView: View {
     let onScrollChromeUpdate: (ScrollChromeSample) -> Void
 
     @Environment(WindowModel.self) private var model
-    @Environment(WorkspaceScreen.self) private var screen
     @Environment(\.displayScale) private var displayScale
     @State private var recoveryHeight: CGFloat = 0
     @State private var slowSaveID: SessionID?
@@ -149,9 +149,10 @@ private struct DocumentSessionContentView: View {
     @State private var previewCrashed = false
     @State private var previewActions = PreviewActions()
 
-    // 网页视图建立时注册重载动作，注册本身无需触发页面更新。
+    // 网页视图建立时注册重载、读顶行两个动作，注册本身无需触发页面更新。
     private final class PreviewActions {
         var reload: (() -> Void)?
+        var topLine: (() async -> Double?)?
     }
 
     private var editorController: EditorViewController {
@@ -253,10 +254,14 @@ private struct DocumentSessionContentView: View {
         }
         .onAppear {
             wireCloseCommand()
-            // 一出现就是并排（转到横屏、切到并排的标签页）：整页是新建的，预览从上面这一行开始
+            // 一出现就是并排（切到并排的标签页）：整页是新建的，预览从上面这一行开始
             if showsSplit {
                 alignForSplit()
             }
+        }
+        // 转屏、窗口拉宽，从只看预览变成放得下并排
+        .onChange(of: allowsSplit) { _, _ in
+            if showsSplit { alignEditorToPreview() }
         }
         // 换了文稿看会话身份，不看路径：打开新位置或切到新原件时会话身份改变，熔断横幅按新会话复位。
         .onChange(of: ObjectIdentifier(session)) { _, _ in
@@ -287,7 +292,7 @@ private struct DocumentSessionContentView: View {
         }
     }
 
-    /// 进入并排：由编辑区领头；刚才在仅预览里滚过的话（竖屏看预览再转到横屏、长按改成并排），两边都对到预览正看着的那一行。
+    /// 进入并排：由编辑区领头；刚才在仅预览里滚过的话（切到并排的标签页、长按改成并排），两边都对到预览正看着的那一行。
     /// 等这一轮布局和换宽的动画过去再对：编辑区和预览都变成半宽，按旧宽度算的位置换行一变就不准了。
     private func alignForSplit() {
         let winID = model.windowID
@@ -300,6 +305,25 @@ private struct DocumentSessionContentView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             controller.syncScroll(toTopLine: line)
             session.scrollPreview(toLine: line, windowID: winID)
+        }
+    }
+
+    /// 刚才只看着预览，转屏、拉宽以后并排了。预览自己留在那一行（`preview.js`），编辑区藏着的时候重排过，停在哪儿不一定，照着预览对过去。
+    private func alignEditorToPreview() {
+        let winID = model.windowID, controller = editorController, session = session, actions = previewActions
+        // 对好以前由预览领头：编辑区这时报的是重排挪出来的位置，不能把预览带走
+        session.previewUserDidInteract(windowID: winID)
+        Task {
+            // 等这一轮布局和换宽的动画过去
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let line = await actions.topLine?() else { return }
+            controller.syncScroll(toTopLine: line)
+            // 滚过去的那一带排了版，下一轮布局还会再估一次高，位置又会动：和大纲跳转一样，隔一轮再对一次
+            try? await Task.sleep(for: .milliseconds(50))
+            controller.syncScroll(toTopLine: line)
+            session.setPreviewScrolledLine(nil, for: winID)
+            session.setLiveTopLine(line, for: winID)
+            session.resetScrollSync(for: winID)
         }
     }
 
@@ -358,14 +382,8 @@ private struct DocumentSessionContentView: View {
             : 0
     }
 
-    /// 这一页所在的布局是不是窗口此刻用的那一套。手机转屏时两套布局会同时活一阵，退场的那套里系统还会把编辑器的容器、网页各重建一份，
-    /// 谁后登记谁算数的话，编辑器、预览的入口就被它带走了。到用的时候现读，不存下来。
-    private var isInCurrentLayout: () -> Bool { { [model, allowsSplit] in model.usesSidebarLayout == allowsSplit } }
-
     private func editorSurface(leading: CGFloat, trailing: CGFloat) -> some View {
-        // 读一次：窗口换了布局，两边都要重新认一遍
-        let _ = model.usesSidebarLayout
-        return EditorHostView(
+        EditorHostView(
             editorController: editorController,
             preferences: model.editorPreferences,
             chromeTopInset: topSafeArea + chromeTopInset + recoveryInset,
@@ -373,16 +391,14 @@ private struct DocumentSessionContentView: View {
             scrollIndicatorTopInset: scrollIndicatorTopInset,
             scrollIndicatorBottomInset: scrollIndicatorBottomInset,
             leadingInset: leading,
-            trailingInset: trailing,
-            isInCurrentLayout: isInCurrentLayout
+            trailingInset: trailing
         )
         .ignoresSafeArea(.container)
         .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
     private func previewSurface(leading: CGFloat, trailing: CGFloat) -> some View {
-        let _ = model.usesSidebarLayout
-        let windowID = model.windowID, isInCurrentLayout = isInCurrentLayout
+        let windowID = model.windowID
         var preview = GFMPreviewWebView(
             documentPath: path,
             documentIdentity: ObjectIdentifier(session),
@@ -426,15 +442,18 @@ private struct DocumentSessionContentView: View {
         }
         preview.onRegisterScrollToLineHandler = { handler in
             // 编辑器滚动、大纲跳转时直接调用预览滚动，不经 SwiftUI 重算（审计第十节第 5 部分第 1 条）
-            if isInCurrentLayout() { session.setPreviewScrollHandler(handler, for: model.windowID) }
+            session.setPreviewScrollHandler(handler, isSideBySide: showsSplit, for: model.windowID)
         }
         preview.onRegisterReloadHandler = { handler in
             previewActions.reload = handler
         }
-        preview.onRendered = { [weak screen] document, view in screen?.previewRendered(document, in: view) }
-        preview.onTypeset = { [weak screen] isTypeset in screen?.isPreviewTypeset = isTypeset }
+        preview.onRegisterTopLineReader = { reader in
+            previewActions.topLine = reader
+        }
+        preview.onRendered = { [weak model] document, view in model?.screen.previewRendered(document, in: view) }
+        preview.onTypeset = { [weak model] isTypeset in model?.screen.isPreviewTypeset = isTypeset }
         preview.onRegisterView = { provider in
-            if isInCurrentLayout() { session.setPreviewView(provider, for: model.windowID) }
+            session.setPreviewView(provider, for: model.windowID)
         }
         return preview
             .ignoresSafeArea(.container)

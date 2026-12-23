@@ -3,7 +3,7 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // Safari 式标签页总览（不含标签页分组，docs/safari-tabs.md）：
-//   · 垫在页面下面（挂在哪儿见 WorkspaceShell.swift 开头），进出的过渡见 TabOverviewTransition.swift；
+//   · 垫在详情列里、页面下面，进出的过渡见 TabOverviewTransition.swift；
 //   · 自定义 Layout 一次排好全部卡片，交给 SwiftUI 的 .reorderable() 处理让位和落位。
 //     用 LazyVGrid 从前往后拖，松手时卡片会短暂消失（iOS 27.2 模拟器，见 ADR-006）。
 //     长按预览保留名称和文件夹，拖动时只抬起圆角缩略图；
@@ -47,8 +47,6 @@ struct TabOverviewView: View {
     let overview: OverviewTransition
     let stage: OverviewStage
     let usesSidebar: Bool
-    /// 挂在详情列里，还是由外壳挂着（`OverviewTransition.isInDetailColumn`）
-    let isInDetailColumn: Bool
 
     /// 旁白停在顶栏的标题上
     @AccessibilityFocusState private var isTitleFocused: Bool
@@ -62,7 +60,7 @@ struct TabOverviewView: View {
     var body: some View {
         let isRegular = sizeClass == .regular
         let metrics = OverviewGridMetrics(stage: stage, isRegularWidth: isRegular, usesSidebar: usesSidebar)
-        TabOverviewGrid(metrics: metrics, overview: overview, cards: overview.cards(inDetailColumn: isInDetailColumn))
+        TabOverviewGrid(metrics: metrics, overview: overview)
             .safeAreaBar(edge: .top, spacing: 0) {
                 // 竖屏手机用不着它：不占高度，停在屏幕上沿外面，转屏时自己滑进来、滑出去。再往上多挪一成，打开时整层从 0.9 倍放大，缩着的时候也不露出来。
                 // 不能拿掉或设成透明：转屏的动画块里新建的图层会先实后淡，标题一下子冒出来，转完又闪一下
@@ -146,7 +144,6 @@ private nonisolated enum OverviewSpace {
 private struct TabOverviewGrid: View {
     let metrics: OverviewGridMetrics
     let overview: OverviewTransition
-    let cards: OverviewCards
 
     @Environment(WindowModel.self) private var model
     @State private var didInitialScroll = false
@@ -167,7 +164,6 @@ private struct TabOverviewGrid: View {
                             virtualWidth: metrics.virtualWidth,
                             isLandscape: metrics.isLandscape,
                             overview: overview,
-                            cards: cards,
                             onSelect: { model.closeTabOverview(selecting: tab.id) }
                         )
                     }
@@ -185,7 +181,7 @@ private struct TabOverviewGrid: View {
                 .coordinateSpace(.named(OverviewSpace.grid))
                 .onGeometryChange(for: CGPoint.self) { proxy in
                     proxy.frame(in: .global).origin
-                } action: { cards.gridMoved(to: $0) }
+                } action: { overview.cards.gridMoved(to: $0) }
                 .padding(.top, metrics.usesTopBar ? 4 : 12)
                 // 竖屏手机：最后一行要能滚到底栏上面
                 .padding(.bottom, metrics.usesTopBar ? 20 : WindowModel.collapsedFileSheetHeight + 20)
@@ -199,7 +195,7 @@ private struct TabOverviewGrid: View {
                 scrollProxy.scrollTo(model.selectedID, anchor: .center)
             }
             .onChange(of: model.tabs.map(\.id)) { _, ids in
-                cards.keep(Set(ids))
+                overview.cards.keep(Set(ids))
             }
         }
     }
@@ -293,7 +289,6 @@ struct TabOverviewCard: View {
     let virtualWidth: CGFloat
     let isLandscape: Bool
     let overview: OverviewTransition
-    let cards: OverviewCards
     let onSelect: () -> Void
 
     @Environment(WindowModel.self) private var model
@@ -336,7 +331,7 @@ struct TabOverviewCard: View {
                     .onGeometryChange(for: CGRect.self) { proxy in
                         proxy.frame(in: .named(OverviewSpace.grid))
                     } action: { frame in
-                        cards.moved(tab.id, to: frame)
+                        overview.cards.moved(tab.id, to: frame)
                     }
                     // 页面还没落进来时先空着
                     .overviewHero(overview, isHero: isSelected)

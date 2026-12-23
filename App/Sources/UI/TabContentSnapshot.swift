@@ -13,7 +13,7 @@ import MarkdownCore
 import UIKit
 import UniformTypeIdentifiers
 
-/// 页面在窗口里怎么摆。两套布局各报各的（`WorkspaceScreen`）。
+/// 页面在窗口里怎么摆，由外壳报给 `WorkspaceScreen.layout`。
 struct PageLayout: Equatable {
     /// 整页在窗口里的位置，连同压在浮动边栏底下的部分（iPad）
     var whole = CGRect.null

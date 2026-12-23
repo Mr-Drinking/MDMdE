@@ -767,6 +767,7 @@ const topOf = (el) => el.getBoundingClientRect().top + window.scrollY;
 let ignoreScrollUntil = 0;
 let scrollAnchorOffset = 0;
 let lastReportedScrollY = 0;
+let keptLine = 0;
 
 // 接下来是页面自己滚的，不当成用户滚动报给原生端
 function ignoreOwnScroll() {
@@ -776,6 +777,7 @@ function ignoreOwnScroll() {
 
 // line 可以带小数：12.5 表示第 12 行与下一个标记行之间的一半。
 function scrollToLine(line) {
+  keptLine = line;
   const items = lineElements();
   if (!items.length) return;
   let previous = null;
@@ -814,6 +816,35 @@ function topLine() {
   const b = topOf(next.el);
   return previous.line + (b > a ? (y - a) / (b - a) : 0) * (next.line - previous.line);
 }
+
+// 换了宽度留在原来那一行。转屏、拉窄拉宽、开关边栏以后换行变了，原来的滚动位置对着的就是别的段落，WebKit 不会自己挪回来。
+// 平时记着顶上是哪一行，正文一换宽就滚回去。能早就早：窗口换尺寸、换留白时当场就滚，赶在系统自己挪滚动位置、发 scroll 事件之前，
+// 不然挪到的地方会被当成人滚到的报上去；别的情形由 ResizeObserver 兜着，它也在上屏之前。
+// 看正文那一栏的宽度，不看窗口的、也不算留白：iPad 开关边栏时网页一样宽，变的是左边的留白，窗口够宽时正文只是平移，换行不变。
+const article = document.getElementById('content');
+const textWidth = () => {
+  const style = getComputedStyle(article);
+  return article.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+};
+let keptWidth = null;
+let keepRaf = 0;
+window.addEventListener('scroll', () => {
+  if (keepRaf) return;
+  keepRaf = requestAnimationFrame(() => {
+    keepRaf = 0;
+    // 已经换了宽度、还没滚回去：这时读到的是别的段落，不记
+    if (textWidth() === keptWidth) keptLine = topLine();
+  });
+}, { passive: true });
+function followWidth() {
+  const width = textWidth();
+  if (width === keptWidth) return;
+  const isFirst = keptWidth === null;
+  keptWidth = width;
+  if (!isFirst) scrollToLine(keptLine);
+}
+window.addEventListener('resize', followWidth);
+new ResizeObserver(followWidth).observe(article);
 
 let scrollRaf = 0;
 const hasDirectHandler = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.preview);
@@ -983,6 +1014,7 @@ window.MDPreview = {
       window.scrollBy(0, shift);
       lastReportedScrollY = window.scrollY;
     }
+    followWidth();
   },
   // 纯黑（OLED）只在深色下生效；浅色 / 深色本身跟随系统（WKWebView 可由原生端强制）
   setOLED(on) { document.documentElement.toggleAttribute('data-oled', !!on); },

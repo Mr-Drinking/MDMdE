@@ -681,7 +681,6 @@ private struct CurrentTabHost: View {
                 allowsSplit: false,
                 onScrollChromeUpdate: { _ in }
             )
-            .environment(model.screen)
         }
     }
 }

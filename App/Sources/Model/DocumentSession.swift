@@ -44,6 +44,8 @@ final class DocumentSession: DocumentSessionCore {
         var callbacks: WindowCallbacks?
         /// 让这个窗口的预览滚到某一行；预览接上才有。
         var previewScrollHandler: ((Double) -> Void)?
+        /// 接上的预览和编辑区并排着。只看预览时编辑区藏在下面，换了宽度重排也会报位置，那时不能把预览带走。
+        var isSideBySide = false
         /// 这个窗口显示着这一篇的网页视图；预览接上才有。
         var previewView: (() -> UIView?)?
         /// 并排时编辑区和预览谁带谁滚。
@@ -113,9 +115,11 @@ final class DocumentSession: DocumentSessionCore {
         }
     }
 
-    func setPreviewScrollHandler(_ handler: ((Double) -> Void)?, for windowID: UUID) {
+    /// `isSideBySide`：预览此刻和编辑区并排着，编辑区滚时带它一起滚；只看预览时为假，只有跳转才滚它。
+    func setPreviewScrollHandler(_ handler: ((Double) -> Void)?, isSideBySide: Bool, for windowID: UUID) {
         if let handler {
             windows[windowID, default: WindowState()].previewScrollHandler = handler
+            windows[windowID]?.isSideBySide = isSideBySide
         } else {
             windows[windowID]?.previewScrollHandler = nil
         }
@@ -451,8 +455,9 @@ final class DocumentSession: DocumentSessionCore {
         controller.onTopLineChanged = { [weak self] line in
             guard let self else { return }
             self.windows[windowID]?.liveTopLine = line
-            // 编辑区领头时带预览走；编辑区是被预览带着滚的时候，这里不回传
-            if let target = self.windows[windowID]?.scrollSync.topLineDidChange(line, on: .editor) {
+            // 并排、编辑区领头时带预览走；编辑区是被预览带着滚的时候，这里不回传
+            if self.windows[windowID]?.isSideBySide == true,
+               let target = self.windows[windowID]?.scrollSync.topLineDidChange(line, on: .editor) {
                 self.scrollPreview(toLine: target, windowID: windowID)
             }
         }

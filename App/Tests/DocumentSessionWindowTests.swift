@@ -369,6 +369,30 @@ final class DocumentSessionWindowTests: XCTestCase {
         await session.discardAndCloseDocument()
     }
 
+    /// 只看预览时编辑区藏在下面，转屏换了宽度重排，它也会报位置：只记下，不能把预览带走。大纲跳转照样滚得动预览；
+    /// 转成放得下并排以后，又由编辑区带着走。
+    func testHiddenEditorDoesNotMoveThePreview() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = makeSession(url)
+        await session.startOpening(snapshot: nil).value
+        let window = UUID(), probe = WindowProbe()
+        let editor = attach(probe, to: session, windowID: window, isSideBySide: false)
+        editor.onTopLineChanged?(3)
+        XCTAssertEqual(session.liveTopLine(for: window), 3)
+        XCTAssertEqual(probe.previewScrolls, [])
+        session.scrollPreview(toLine: 30, windowID: window)
+        XCTAssertEqual(probe.previewScrolls, [30])
+
+        attach(probe, to: session, windowID: window, isSideBySide: true)
+        editor.onTopLineChanged?(4)
+        XCTAssertEqual(probe.previewScrolls, [30, 4])
+        attach(probe, to: session, windowID: window, isSideBySide: false)
+        editor.onTopLineChanged?(5)
+        XCTAssertEqual(probe.previewScrolls, [30, 4])
+        await session.discardAndCloseDocument()
+    }
+
     /// 大纲的「当前位置」：只显示预览时按预览滚到、跳到的地方，没动过就从编辑区接着算；显示着编辑区时不看预览记的
     /// （同一篇可能在另一个标签页里预览）。编辑区还没载入时用记下的顶行。
     func testReadingLineFollowsWhatTheTabShows() async throws {
@@ -407,7 +431,7 @@ final class DocumentSessionWindowTests: XCTestCase {
         XCTAssertNil(session.previewScrolledLine(for: window))
         // 清一个本来就没有的不出错
         session.setPreviewScrolledLine(nil, for: window)
-        session.setPreviewScrollHandler(nil, for: window)
+        session.setPreviewScrollHandler(nil, isSideBySide: false, for: window)
         session.setPreviewView(nil, for: window)
         XCTAssertEqual(session.previewStartLine(for: window), 0)
 
@@ -487,14 +511,16 @@ final class DocumentSessionWindowTests: XCTestCase {
 
     /// 像文稿页那样把一个窗口接到会话上：登记回调、接上预览的滚动和截图通道、取编辑器。
     @discardableResult
-    private func attach(_ probe: WindowProbe, to session: DocumentSession, windowID: UUID) -> EditorViewController {
+    private func attach(
+        _ probe: WindowProbe, to session: DocumentSession, windowID: UUID, isSideBySide: Bool = true
+    ) -> EditorViewController {
         session.registerWindowHandlers(
             for: windowID,
             onOpenLink: { raw, path, _ in probe.links.append("\(raw)|\(path)") },
             onShowToast: { probe.toasts.append($0) },
             onSaveError: { probe.saveErrors.append($0.message) }
         )
-        session.setPreviewScrollHandler({ probe.previewScrolls.append($0) }, for: windowID)
+        session.setPreviewScrollHandler({ probe.previewScrolls.append($0) }, isSideBySide: isSideBySide, for: windowID)
         session.setPreviewView({
             probe.viewRequests += 1
             return nil

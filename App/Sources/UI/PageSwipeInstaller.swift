@@ -37,6 +37,7 @@ struct PageSwipeInstaller: UIViewRepresentable {
         view.onAttachHost = { [weak coordinator = context.coordinator] host in
             coordinator?.installRecognizers(on: host)
         }
+        view.onWidthChange = { [weak coordinator = context.coordinator] in coordinator?.interrupt() }
         return view
     }
 
@@ -52,6 +53,8 @@ struct PageSwipeInstaller: UIViewRepresentable {
 
     final class HostProbeView: UIView {
         var onAttachHost: ((UIView) -> Void)?
+        var onWidthChange: (() -> Void)?
+        private var width: CGFloat = 0
 
         override func didMoveToSuperview() {
             super.didMoveToSuperview()
@@ -66,6 +69,10 @@ struct PageSwipeInstaller: UIViewRepresentable {
         override func layoutSubviews() {
             super.layoutSubviews()
             tryAttachNow()
+            if bounds.width != width {
+                width = bounds.width
+                onWidthChange?()
+            }
         }
 
         func tryAttachNow() {
@@ -127,11 +134,23 @@ struct PageSwipeInstaller: UIViewRepresentable {
             for (_, pan) in recognizers { attachedView?.removeGestureRecognizer(pan) }
             recognizers = []
             attachedView = nil
-            // 滑到一半，页面被拆掉了（转屏换了一套布局）。也算打断，不然那一次收不了尾，转回来以后再也滑不动
-            if isDragging {
-                isDragging = false
-                parent.onCancelled()
-            }
+            // 滑到一半，页面被拆掉了。也算打断，不然那一次收不了尾，以后再也滑不动
+            cancelDragging()
+        }
+
+        /// 滑到一半，页面的宽度变了（转屏、拉窄拉宽、开关边栏）：挪开的那段路不作数了，当成打断。
+        /// 手势关一下再打开，系统就不再把还按着的这根手指算进来，抬起来重新按才是下一次。
+        func interrupt() {
+            guard isDragging else { return }
+            for (_, pan) in recognizers { pan.isEnabled = false }
+            updateEnabledState()
+            cancelDragging()
+        }
+
+        private func cancelDragging() {
+            guard isDragging else { return }
+            isDragging = false
+            parent.onCancelled()
         }
 
         func updateEnabledState() {
@@ -218,9 +237,8 @@ struct PageSwipeInstaller: UIViewRepresentable {
                 isDragging = false
                 parent.onChanged(offset)
                 parent.onEnded(velocity, pace.acceleration)
-            case .cancelled where isDragging, .failed where isDragging:
-                isDragging = false
-                parent.onCancelled()
+            case .cancelled, .failed:
+                cancelDragging()
             default:
                 break
             }

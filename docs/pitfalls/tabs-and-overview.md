@@ -29,15 +29,21 @@
 - SwiftUI 的 `reorderContainer(for: Item.self)` 按元素类型认条目：`.reorderable()` 所在的 `ForEach` 要直接遍历 `[Item]`。
   iOS 27.2 模拟器上，`LazyVGrid` 从前往后拖，松手时卡片会短暂消失，去掉 `.contextMenu` 也一样。
   总览用非懒加载的 `TabOverviewGridLayout` 保留长按菜单和系统重排；宽屏标签栏改回纯 SwiftUI 非惰性 `HStack` 配合 `.reorderable()` 与静态玻璃 `.glassEffect(.regular, in: Capsule())`（按下不整条回弹，见 `docs/decisions.md`；真机拖拽手感与重排未验证）。`.contextMenuPreview` 要包含名称，`.dragPreview` 只包含圆角缩略图。
-- iPhone 横竖屏是两套布局（`WorkspaceShell` 的 `usesSidebar`）。转屏时退场的那套还会再排一次、再更新一次，和新的那套谁先谁后不一定，往共用的对象里写的都是错的；
-  刚转过去又转回来时，系统接着用正在退场的那一套，不会再来一次 `onAppear`。所以布局上的事实每套各写各的一份（`WorkspaceScreen`），窗口按此刻用的那一套现取。
-  不要让布局自己来登记「现在是我」：退场的那套会拿着旧值晚一拍来登记，之后再没有机会改回来（18 Pro Max 横着启动、第一次转成竖屏，缩略图时常只剩上半截）。
-  编辑器的留白只听它挂着的那个容器（`EditorContainerController.configure`）。
+- 不要用 if/else 按尺寸给整页套两种结构。转屏时新旧两棵视图树会同时活一阵：退场的那棵还会再排一次、再更新一次，和新的谁先谁后不一定，往共用的对象里写的都是错的；
+  横屏转竖屏时，退场的分栏还会把详情列重建一次，迟迟不拆，把编辑器带走；刚转过去又转回来时，系统接着用正在退场的那一棵，不会再来一次 `onAppear`（iOS 27.3 模拟器）。
+  所以外壳只有一棵树，按尺寸只换参数（`WorkspaceShell.swift` 的 `SidebarShell`、`OverviewPageLayer`）。
+- `NavigationSplitView` 换样式会整棵重建：用 if/else 换 `.prominentDetail`、`.balanced`，在自定义 `NavigationSplitViewStyle` 的 `makeBody` 里分支，都一样。
+  要就地换，就在 `makeBody` 里把两种系统样式的 `makeBody(configuration:)` 都调一遍，都包成 `AnyView` 再挑一个（iOS 27.3 模拟器）。
+  靠的是两者的实际类型相同，没有文档保证，系统升级后看 `testTurningAndResizingKeepsThePage`。
 - 转屏那一轮更新在 UIKit 的动画块里，这时才新建的视图、图层先按默认的样子出现，再动到要的样子（iOS 27.3 模拟器）：
   `NavigationSplitView` 设了透明背景，也会先白一下再慢慢变透明；透明度为 0 的文字先是实的再淡掉，转完又跳回来。
-  关动画、当场改底色都拦不住。要么把新建的那一层先整个藏着（总览开好以后的页面那一层），要么不新建，一直留着、停在屏幕外面（总览的顶栏在竖屏手机上）。
+  关动画、当场改底色都拦不住。不要新建，一直留着、停在屏幕外面（总览的顶栏在竖屏手机上）。
+- `safeAreaBar` 里的东西拿掉、以后再放回来，底下的系统视图还照拿掉那一刻的缩放来画，外面的缩放早变回来了也一样（iOS 27.3 模拟器）：
+  在总览里转过屏，回到页面再转成横屏，顶栏就照卡片的大小缩在角上。所以总览开好以后页面不缩着（`OverviewPageEffect`），那时搬走顶栏就没有比例可记。
+- 一直留着的视图上，`.animation(_:value:)` 的那个值不要跟着尺寸变：转屏那一刻值也变了，整页会套上这条动画，编辑区跟着一帧帧地改宽度、重排，转一次屏换十几次（iOS 27.3 模拟器）。
+  要么把尺寸从值里去掉，动画只在该动的布局里加（`TabDetailWorkspace` 的标签条）。
 - 转屏的用例：只在 `UIView.animate` 里换窗口尺寸和尺寸类，次序和真转屏不一样，有的毛病不出现。要真转就用 `UIWindowScene.requestGeometryUpdate`；
-  刚转完又来请求，系统会不理，没转过去要再请求一次（`testSnapshotAfterTurningFollowsTheCurrentLayout`）。
+  刚转完又来请求，系统会不理，没转过去要再请求一次（`testSnapshotAfterTurningCoversTheContentRegion`）。
 - 几条弹簧同时推一个视图时，不能放进同一个 `animatableData`：后来的那条会把先来的也换掉。一个值一个修饰符，各读各的（`TabOverviewTransition.swift` 的 `Animated`）。
 - `withAnimation` 一调用，模型里的值就已经是终点了，画面还在路上。要等画面真走到头，让 `Animatable` 的修饰符逐帧报（`OverviewTransition.restsAt`）；
   拿模型里的值、或者别的动画的完成通知来收尾，最后一截会跳过去。

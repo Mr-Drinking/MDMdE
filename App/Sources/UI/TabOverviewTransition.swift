@@ -17,7 +17,7 @@ import UIKit
 
 // MARK: - 状态
 
-/// 总览开合走到哪一步。每个窗口一份，转屏换布局时留着。
+/// 总览开合走到哪一步。每个窗口一份。
 @MainActor
 @Observable
 final class OverviewTransition {
@@ -43,14 +43,8 @@ final class OverviewTransition {
     private(set) var isLanded = false
     /// 不缩放，原地淡入淡出：开了「减弱动态效果」，或者排不出当前卡片在哪里
     private(set) var isFading = false
-    /// 总览挂在哪儿：常规宽高（iPad）挂在详情列里，边栏在旁边照样能用；其余由外壳挂一份，手机横竖屏两套布局共用，
-    /// 转屏时还是同一个网格，卡片自己走到新的位置（照 Safari）
-    var isInDetailColumn = false
-    /// 卡片在哪儿，两处各记各的：iPad 的窗口拉窄、拉宽时换地方挂，退场的那一个还会再报一次
-    @ObservationIgnored private let hosts = (detailColumn: OverviewCards(), shell: OverviewCards())
-    func cards(inDetailColumn: Bool) -> OverviewCards { inDetailColumn ? hosts.detailColumn : hosts.shell }
-    /// 此刻挂着的那个总览的
-    var cards: OverviewCards { cards(inDetailColumn: isInDetailColumn) }
+    /// 各张卡片在哪儿
+    @ObservationIgnored let cards = OverviewCards()
     /// 当前标签页：打开时它缩进去，返回时它放大出来
     var heroID: UUID?
     /// 它的卡片在窗口里的位置，滚动、重排、转屏都跟着变。还没排出来时为 nil
@@ -153,8 +147,7 @@ final class OverviewTransition {
         if restsAt == 0, !isOpen, !isCovered {
             isMounted = false
             // 下次打开重新等卡片排出来：那时总览已经照起始的样子画过一帧，弹簧才有起点
-            hosts.detailColumn.forget()
-            hosts.shell.forget()
+            cards.forget()
         }
     }
 }
@@ -268,7 +261,11 @@ private struct OverviewPageEffect: ViewModifier {
         )
         let clip = place.clip.offsetBy(dx: -origin.x, dy: -origin.y)
         content
-            .modifier(CardTransform(scale: place.scale, offset: place.offset, origin: origin).ignoredByLayout())
+            // 总览开好以后页面看不见，就不缩着了。这时转屏，顶栏会搬进、搬出这一层，`safeAreaBar` 底下的系统视图记着搬走那一刻的缩放，
+            // 下次搬回来还照那个比例画，横屏的顶栏就缩在角上（iOS 27.3 模拟器）
+            .modifier(CardTransform(
+                scale: isLanded ? 1 : place.scale, offset: isLanded ? .zero : place.offset, origin: origin
+            ).ignoredByLayout())
             // 只返回一个矩形或圆角矩形，落到图层上是圆角加裁切，不是遮罩层；平时只剩一个比屏幕大的矩形
             .clipShape(CardClip(
                 rect: isAtRest || card == nil ? CGRect(x: -5000, y: -5000, width: 10000, height: 10000) : clip,

@@ -233,10 +233,11 @@ private struct MDMdECommands: Commands {
             }
         }
 
-        // 宽屏用的是系统分栏，系统自己往菜单里放「显示边栏」「隐藏边栏」（⌃⌘S）。这里再放一个同快捷键的命令，
-        // iPad 构建菜单栏时会抛「快捷键重复」的异常直接闪退（0.1.4 模拟器复现）。所以只在窄屏放打开文件面板的命令，且不占 ⌃⌘S。
-        CommandGroup(before: .sidebar) {
-            if let window, !window.usesSidebarLayout {
+        // 有系统分栏，系统自己往菜单里放「显示边栏」「隐藏边栏」（⌃⌘S）。这里再放一个同快捷键的命令，
+        // iPad 构建菜单栏时会抛「快捷键重复」的异常直接闪退（0.1.4 模拟器复现），所以宽屏不另放。
+        // 窄屏也套着分栏，只是边栏一直收着、里面是空的：把系统那两项换成打开文件面板的命令，不占 ⌃⌘S。
+        if let window, !window.usesSidebarLayout {
+            CommandGroup(replacing: .sidebar) {
                 Button(window.isFileSheetExpanded ? "收起文件" : "显示文件") {
                     window.toggleSidebarFromCommand()
                 }

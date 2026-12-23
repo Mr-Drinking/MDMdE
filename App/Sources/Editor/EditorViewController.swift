@@ -53,7 +53,7 @@ final class EditorViewController: UIViewController,
     private var needsLineNumberRefreshAfterLayout = false
     private var lastForegroundInterfaceStyle: UIUserInterfaceStyle = .unspecified
 
-    /// 转屏换容器后，键盘通知可能只报格式条。按当前布局计算停靠键盘（含格式条）实际盖住编辑器的部分。
+    /// 编辑器换了容器以后，键盘通知可能只报格式条。按当前布局计算停靠键盘（含格式条）实际盖住编辑器的部分。
     private var keyboardOverlapHeight: CGFloat {
         view.bounds.intersection(view.keyboardLayoutGuide.layoutFrame).height
     }
@@ -347,9 +347,10 @@ final class EditorViewController: UIViewController,
         if abs(oldTopInset - chromeTopInset) > 0.5 {
             let offset = textView.contentOffset.y
             // 停在最顶的跟着让位，滚到中间的不动。正在打字时也不动，只在光标那一行要被盖住时让出来：
-            // 横幅出来时整篇往下推的话，正在写的那一行就到键盘后面去了
+            // 横幅出来时整篇往下推的话，正在写的那一行就到键盘后面去了。
+            // 光标在第一行就贴住最顶：行比光标高，按光标算会差几点，打着字从横屏转回竖屏，正文比原来高出一截
             let target = if let caret = visibleCaret(topInset: oldTopInset) {
-                min(offset, caret.minY - 12 - chromeTopInset)
+                caret.minY - 12 < caret.height ? -chromeTopInset : min(offset, caret.minY - 12 - chromeTopInset)
             } else {
                 offset <= -oldTopInset + 4 ? -chromeTopInset : offset
             }
@@ -719,8 +720,8 @@ final class EditorViewController: UIViewController,
         if textView.isDecelerating {
             textView.setContentOffset(textView.contentOffset, animated: false)
         }
-        // TextKit 2 对视口外的段落高度是估算的：滚过去以后那一带真正排了版，目标段落的位置可能变，再对一次
-        for _ in 0..<2 {
+        // TextKit 2 对视口外的段落高度是估算的：滚过去以后那一带真正排了版，目标段落的位置会变，对到不再动为止
+        for _ in 0..<4 {
             guard let targetY = contentOffsetY(forTopLine: line) else { break }
             if abs(textView.contentOffset.y - targetY) < 0.5 { break }
             textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: targetY), animated: false)
@@ -728,10 +729,21 @@ final class EditorViewController: UIViewController,
         }
     }
 
+    /// `location` 所在的段落排在哪儿，程序滚动用。没排过版的段落位置是估的，换过宽度以后差得离谱（10万字长文，第788行估在离顶104点处），
+    /// 照着滚就落在文首：不在视口里的先用 `relocateViewport(to:)` 把视口挪过去，那一带排了版再问。
+    private func paragraphFrame(at location: NSTextLocation) -> CGRect? {
+        guard let layoutManager = textView.textLayoutManager else { return nil }
+        let viewport = layoutManager.textViewportLayoutController
+        if viewport.viewportRange?.contains(location) != true { _ = viewport.relocateViewport(to: location) }
+        guard let fragment = layoutManager.textLayoutFragment(for: location) else { return nil }
+        layoutManager.ensureLayout(for: fragment.rangeInElement)
+        return fragment.layoutFragmentFrame
+    }
+
     /// 让源码第 line 行（带小数）落在视口顶端要用的 contentOffset.y。
     /// 换算和 `currentTopLine` 相反：可见区顶端（扣掉顶栏和正文上边距）= 这一行所在段落的顶 + 小数部分 × 段落高。
     private func contentOffsetY(forTopLine line: Double) -> CGFloat? {
-        guard let storage = contentStorage, let layoutManager = textView.textLayoutManager else { return nil }
+        guard let storage = contentStorage else { return nil }
         let minY = -textView.adjustedContentInset.top
         let maxY = max(minY, textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom)
         // currentTopLine 在可见区还没越过正文上边距时一律报 0，反过来第 0 行就是滚到最顶上
@@ -742,10 +754,8 @@ final class EditorViewController: UIViewController,
         let fraction = CGFloat(max(0, clampedLine - Double(baseLine)))
         let offset = min(structureModule.lineIndex.utf16Offset(forZeroBasedLine: baseLine), textView.textStorage.length)
         guard let location = storage.location(storage.documentRange.location, offsetBy: offset),
-              let fragment = layoutManager.textLayoutFragment(for: location)
+              let frame = paragraphFrame(at: location)
         else { return nil }
-        layoutManager.ensureLayout(for: fragment.rangeInElement)
-        let frame = fragment.layoutFragmentFrame
         let visibleTopY = frame.minY + fraction * frame.height
         let y = visibleTopY - textView.adjustedContentInset.top + textView.textContainerInset.top
         return min(max(y, minY), maxY)
@@ -846,14 +856,12 @@ final class EditorViewController: UIViewController,
     @discardableResult
     private func alignOffsetToTopOfViewport(utf16Offset: Int, animated: Bool) -> CGFloat {
         guard let storage = contentStorage,
-              let layoutManager = textView.textLayoutManager,
               let loc = storage.location(storage.documentRange.location, offsetBy: utf16Offset),
-              let fragment = layoutManager.textLayoutFragment(for: loc)
+              let frame = paragraphFrame(at: loc)
         else { return 0 }
-        layoutManager.ensureLayout(for: fragment.rangeInElement)
         let minY = -textView.adjustedContentInset.top
         let maxY = max(minY, textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom)
-        let desiredY = fragment.layoutFragmentFrame.minY + textView.textContainerInset.top - textView.adjustedContentInset.top - 10
+        let desiredY = frame.minY + textView.textContainerInset.top - textView.adjustedContentInset.top - 10
         let clampedY = min(max(desiredY, minY), maxY)
         let delta = abs(textView.contentOffset.y - clampedY)
         if delta > 1.5 {

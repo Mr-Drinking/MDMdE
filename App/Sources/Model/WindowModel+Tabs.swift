@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// WindowModel 的标签页操作：选中、新建、复制、重排、重新打开，标签页总览用的截图，当前标签页的预览与查找，标签页的标题。
+// WindowModel 的标签页操作：选中、新建、复制、重排、重新打开，标签页总览的开合和卡片，当前标签页的预览与查找，标签页的标题。
 // 关标签页要先把里面的文稿存好，和离开文稿是同一套事务，在 WindowModel+Navigation.swift。
 
 import Foundation
@@ -22,7 +22,6 @@ extension WindowModel {
         guard id != selectedID,
               tabs.contains(where: { $0.id == id })
         else { return }
-        captureCurrentTabSnapshot()
         dismissKeyboard()
         endAddressEditing()
         sessions.snapshotAllAndPersist()
@@ -30,7 +29,6 @@ extension WindowModel {
     }
 
     func newTab(page: TabPage = .startPage, display: DocDisplay = .edit, openerID: UUID? = nil, animated: Bool = true) {
-        captureCurrentTabSnapshot()
         dismissKeyboard()
         endAddressEditing()
         collapsePersistentFileSheet()
@@ -46,9 +44,6 @@ extension WindowModel {
     /// 复制标签页：在原标签页右边插一个一模一样的（页面、显示方式、前进后退记录都带上），选中不变。
     func duplicateTab(_ id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
-        if id == selectedID {
-            captureCurrentTabSnapshot()
-        }
         var copy = tabs[index]
         copy.id = UUID()
         copy.openerID = id
@@ -100,7 +95,6 @@ extension WindowModel {
             closeTabOverview()
             return
         }
-        captureCurrentTabSnapshot()
         var copy = restored
         copy.id = UUID()
         if let path = copy.documentPath, !store.isFile(path), !store.opensAfterFirstScan(path) {
@@ -132,35 +126,7 @@ extension WindowModel {
         return matches.first { $0.display != .preview } ?? matches.first
     }
 
-    // MARK: 标签页总览与截图
-
-    /// 抓取当前页面的纯内容截图（起始页、编辑器或预览 WKWebView，裁掉顶栏后面那一截），存给标签页总览的卡片。
-    /// 拍不到（视图不在屏幕上）时保留上一张。
-    func captureCurrentTabSnapshot() {
-        // 进出总览的那半秒不拍：页面带着缩放，拍一张还要占住主线程几帧。没画好的也不拍：拍到的是白页，或者上一篇
-        guard !overview.isMounted, isCurrentPageDrawn else { return }
-        let shot: TabContentSnapshot?
-        switch currentPage {
-        case .startPage:
-            shot = screen.startPageSnapshot?()
-        case .document(let path):
-            let session = existingSession(for: currentTab)
-            guard let session, session.isLoaded else {
-                // 打不开、找不到了，不再摆着原来的画面。还在等的（连 iCloud、下载）留着
-                let isGone = session.map { $0.loadError != nil } ?? !(store.isFile(path) || store.mayStillExist(path))
-                if isGone { setThumbnail(nil, for: selectedID) }
-                return
-            }
-            // 选了并排、放不下时（竖屏手机），看得见的只有预览
-            let isPreviewOnly = currentDisplay.showsPreviewOnly(allowsSplit: usesSidebarLayout)
-            shot = session.captureContentSnapshot(display: isPreviewOnly ? .preview : currentDisplay, windowID: windowID)
-        }
-        if let shot {
-            setThumbnail(TabContentSnapshotter.thumbnail(
-                of: shot, page: currentPage, in: screen.contentRegion, background: pageBackgroundColor(of: currentTab)
-            ), for: selectedID)
-        }
-    }
+    // MARK: 标签页总览
 
     /// 这些文稿的画面作废：文稿没了，或者同一个路径已经不是原来那一篇。
     func discardThumbnails(where matches: (String) -> Bool, onlyUnopened: Bool = false) {
@@ -208,12 +174,14 @@ extension WindowModel {
     func openTabOverview() {
         // 菜单命令、快捷键什么时候都按得到：有弹窗先答弹窗；开着表单、共享表单时不理，总览在它们下面。
         // 弹窗正在收起时照开，它在自己的窗口里，碍不着总览
-        guard !showsOverview, !isShareSheetOnScreen, activeSheet == nil, pendingActiveSheet == nil, dialogs.all.isEmpty else { return }
+        // 页面还在滑、还没换好的时候也不理
+        guard !showsOverview, !isShareSheetOnScreen, activeSheet == nil, pendingActiveSheet == nil, dialogs.all.isEmpty,
+              !screen.swipe.isTurning else { return }
         pendingQuickLookTask?.cancel()
         pendingQuickLookTask = nil
         endAddressEditing()
         existingSession(for: currentTab)?.existingEditorController(for: windowID)?.dismissFindNavigatorIfActive()
-        captureCurrentTabSnapshot()
+        captureCurrentTabSnapshot(openingOverview: true)
         loadStoredThumbnails()
         dismissKeyboard()
         collapsePersistentFileSheet()

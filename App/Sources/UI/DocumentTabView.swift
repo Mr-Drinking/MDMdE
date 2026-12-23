@@ -141,6 +141,11 @@ private struct DocumentSessionContentView: View {
 
     private var showsProgress: Bool { slowSaveID != nil && slowSaveID == savingID }
 
+    /// 哪一篇、用哪种方式显示着。
+    private struct Shown: Equatable {
+        var session: SessionID, display: DocDisplay
+    }
+
     @State private var previewCrashed = false
     @State private var previewActions = PreviewActions()
 
@@ -258,7 +263,10 @@ private struct DocumentSessionContentView: View {
             wireCloseCommand()
             previewCrashed = false
         }
-        .onChange(of: display) { oldDisplay, newDisplay in
+        .onChange(of: Shown(session: session.id, display: display)) { old, new in
+            // 换了文稿，显示方式跟着那一页走，不是在这一篇里切换：编辑区、预览都停在离开时的地方，不互相对
+            guard old.session == new.session else { return }
+            let oldDisplay = old.display, newDisplay = new.display
             if oldDisplay == .edit && (newDisplay == .preview || newDisplay == .split) {
                 let currentLine = editorController.currentTopLine
                 session.setLiveTopLine(currentLine, for: model.windowID)
@@ -424,8 +432,9 @@ private struct DocumentSessionContentView: View {
             previewActions.reload = handler
         }
         preview.onRendered = { [weak screen] document, view in screen?.previewRendered(document, in: view) }
-        preview.onRegisterSnapshotProvider = { provider in
-            if isInCurrentLayout() { session.setPreviewSnapshotProvider(provider, for: model.windowID) }
+        preview.onTypeset = { [weak screen] isTypeset in screen?.isPreviewTypeset = isTypeset }
+        preview.onRegisterView = { provider in
+            if isInCurrentLayout() { session.setPreviewView(provider, for: model.windowID) }
         }
         return preview
             .ignoresSafeArea(.container)

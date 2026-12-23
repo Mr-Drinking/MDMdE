@@ -205,8 +205,9 @@ final class MDMdERegressionTests: XCTestCase {
         let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'overviewTab.'"))
 
         func openOverview() {
-            XCTAssertTrue(overview.wait(for: \.isHittable, toEqual: true, timeout: 5))
-            overview.tap()
+            XCTAssertTrue(overview.waitForExistence(timeout: 5))
+            // 按坐标点，不问 `isHittable`：iPad 上从总览回来以后，它常说「标签页」点不到，其实手指、旁白都点得到（docs/pitfalls/tabs-and-overview.md）
+            overview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             XCTAssertTrue(add.wait(for: \.isHittable, toEqual: true, timeout: 5))
         }
 
@@ -482,6 +483,152 @@ final class MDMdERegressionTests: XCTestCase {
         let start = towardEnd ? lower : upper
         let end = towardEnd ? upper : lower
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: 300, thenHoldForDuration: 0.1)
+    }
+
+    /// 在页面上横着滑，比例坐标。从屏幕边缘起手时 x 取 0 或 1。
+    /// 先按住 0.02 秒：这里发的触摸不带系统的屏幕边缘标记，落下就滑的话，边缘手势根本不识别。
+    /// 要滑得慢、滑得远：这里发的拖动松手前会急刹，快了、短了都会弹回来，系统导航也一样（`MarkdownCore.PageSwipeRules.turnsPage`）。
+    @MainActor
+    private func swipePage(in app: XCUIApplication, fromX: CGFloat, toX: CGFloat, y: CGFloat = 0.5) {
+        let edge: CGFloat = fromX == 0 ? 1 : fromX == 1 ? -1 : 0
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: fromX, dy: y)).withOffset(CGVector(dx: edge, dy: 0))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: toX, dy: y))
+        start.press(forDuration: 0.02, thenDragTo: end, withVelocity: 300, thenHoldForDuration: 0)
+        sleep(1)
+    }
+
+    /// 在正文上往右滑一整下。iPad 的边栏开着时左半边不是正文，从右半边起手。
+    @MainActor
+    private func swipeBack(in app: XCUIApplication, y: CGFloat = 0.5) {
+        swipePage(in: app, fromX: app.buttons["隐藏边栏"].exists ? 0.55 : 0.12, toX: 0.97, y: y)
+    }
+
+    /// 整页右滑返回，照系统导航的做法：从正文中间往右滑回到上一页，上下滚不受影响；左右屏幕边缘照旧返回、前进。
+    /// 横屏再来一遍，左缘滑出来的不能是边栏。横屏时手指刚落到边缘、速度还是 0 系统就来问，这种触摸这里发不出来，
+    /// 由 `PageSwipeRulesTests` 守着。
+    @MainActor
+    func testSwipingRightAnywhereOnThePageGoesBack() throws {
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launchApp()
+        MDMdEUITestSupport.resetToStartPage(app)
+        let editor = app.textViews.firstMatch, startPage = app.buttons["打开文件夹…"].firstMatch
+        XCTAssertTrue(startPage.waitForExistence(timeout: 3), "要从起始页开始，上一页才是起始页")
+        // 前进要落在起始页的说明文字上滑：在「最近项目」的一行上横着划，抬手算点了那一行，也会打开文稿
+        let slogan = app.staticTexts["字斟句酌，纯Markdown写作。"].firstMatch
+        func swipeForward() { swipePage(in: app, fromX: 1, toX: 0.1, y: slogan.frame.midY / app.frame.height) }
+        XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "10万字长文.md", in: app))
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+
+        // 上下滚照常，不被当成返回
+        dragPage(in: app, x: 0.6, towardEnd: true)
+        XCTAssertTrue(app.buttons["展开地址栏与工具栏"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 4), "正文应能往下滚")
+        XCTAssertTrue(editor.exists)
+        // 往左滑不前进也不返回
+        swipePage(in: app, fromX: 0.9, toX: 0.1)
+        XCTAssertTrue(editor.exists)
+
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            let name = orientation == .portrait ? "竖屏" : "横屏"
+            XCUIDevice.shared.orientation = orientation
+            sleep(2)
+            XCTAssertTrue(editor.waitForExistence(timeout: 5))
+            swipeBack(in: app)
+            XCTAssertTrue(startPage.waitForExistence(timeout: 3), "\(name)从正文中间右滑应返回起始页")
+            swipeForward()
+            XCTAssertTrue(editor.waitForExistence(timeout: 3), "\(name)从右边缘左滑应前进回文稿")
+            // iPad 的边栏开着时，屏幕左边缘是边栏的，不归页面
+            guard !app.buttons["隐藏边栏"].exists else { continue }
+            swipePage(in: app, fromX: 0, toX: 0.9)
+            XCTAssertTrue(startPage.waitForExistence(timeout: 3), "\(name)从左边缘右滑应返回起始页")
+            XCTAssertFalse(app.buttons["隐藏边栏"].exists, "\(name)有上一页时，左边缘滑不该拉出边栏")
+            swipeForward()
+            XCTAssertTrue(editor.waitForExistence(timeout: 3))
+        }
+    }
+
+    /// 从别的标签页打开的新标签页，滑回来源标签页时关掉自己（照 Safari），能从「最近关闭的标签页」找回来。
+    @MainActor
+    func testSwipingBackToTheOpenerClosesTheNewTab() throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(arguments: ["-mdmde_previewMode_v1", "inPlace"])
+        let tabs = app.buttons["标签页"].firstMatch, editor = app.textViews.firstMatch, web = app.webViews.firstMatch
+        /// 只看多了、少了几个：起始页前面要是还有别的页，iPad 上从文件列表打开的文稿会另开一个标签页（`BrowserTab.isEmptyStartPage`）
+        func tabCount() -> Int { (tabs.value as? String).flatMap { Int($0.dropLast()) } ?? 0 }
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            let name = orientation == .portrait ? "竖屏" : "横屏"
+            XCUIDevice.shared.orientation = .portrait
+            sleep(2)
+            MDMdEUITestSupport.resetToStartPage(app)
+            XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "欢迎使用斟酌.md", in: app))
+            XCTAssertTrue(editor.waitForExistence(timeout: 5))
+            let before = tabCount()
+            app.buttons["预览"].firstMatch.press(forDuration: 1)
+            let newTab = app.buttons["在新标签页预览"].firstMatch
+            XCTAssertTrue(newTab.waitForExistence(timeout: 3))
+            newTab.tap()
+            XCTAssertTrue(web.waitForExistence(timeout: 8))
+            XCUIDevice.shared.orientation = orientation
+            sleep(2)
+            XCTAssertEqual(tabCount(), before + 1, name)
+
+            swipeBack(in: app)
+            XCTAssertTrue(editor.waitForExistence(timeout: 3), "\(name)应回到来源标签页")
+            XCTAssertFalse(web.exists, name)
+            XCTAssertEqual(tabCount(), before, "\(name)：新标签页应关掉")
+            tabs.press(forDuration: 1)
+            XCTAssertTrue(app.buttons["最近关闭的标签页"].firstMatch.waitForExistence(timeout: 3), "\(name)：误滑了要找得回来")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        }
+    }
+
+    /// 预览里长代码能横着滚：在上面往右滑归它自己，滚到最左边也不返回；旁边的正文上滑才返回。
+    /// 样例里没有这么宽的代码，自己建一篇，最后删掉：留着的话文件列表越来越长，别的用例在小屏幕上会找不到要点的那一行。
+    @MainActor
+    func testWideCodeInPreviewKeepsTheSwipe() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(arguments: ["-mdmde_previewMode_v1", "inPlace"])
+        MDMdEUITestSupport.resetToStartPage(app)
+        let create = app.buttons["新建文稿"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 4))
+        create.tap()
+        let nameField = app.alerts.textFields.firstMatch
+        XCTAssertTrue(nameField.waitForExistence(timeout: 3))
+        let name = "横滑回归\(Int(Date().timeIntervalSince1970) % 100_000)"
+        nameField.typeText(name + "\n")
+        let alert = app.alerts["新建文稿"]
+        if alert.waitForExistence(timeout: 1.5) { alert.buttons["创建"].tap() }
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.tap()
+        sleep(1)
+        // 缩进四格也是代码块，不用打围栏（围栏会触发自动补全）
+        editor.typeText("PLAIN\n\n    " + String(repeating: "wide code ", count: 24) + "\n")
+        MDMdEUITestSupport.hittableButton("隐藏键盘", "完成", in: app)?.tap()
+        sleep(1)
+        app.buttons["预览"].firstMatch.tap()
+        let web = app.webViews.firstMatch
+        let code = web.staticTexts.matching(NSPredicate(format: "label CONTAINS 'wide code'")).firstMatch
+        XCTAssertTrue(code.waitForExistence(timeout: 8), "预览里应有那段长代码")
+
+        let y = code.frame.midY / app.frame.height
+        swipeBack(in: app, y: y)
+        XCTAssertTrue(web.exists, "代码在最左边时往右滑，也不该离开这一页")
+        let before = code.frame.minX
+        swipePage(in: app, fromX: 0.9, toX: 0.4, y: y)
+        XCTAssertLessThan(code.frame.minX, before - 20, "代码应能横着滚")
+        swipeBack(in: app, y: y)
+        XCTAssertTrue(web.exists, "代码滚开以后往右滑，是往回滚")
+
+        swipeBack(in: app, y: 0.7)
+        XCTAssertTrue(app.buttons["打开文件夹…"].firstMatch.waitForExistence(timeout: 3), "在正文上右滑应返回")
+
+        MDMdEUITestSupport.showFileList(app)
+        let row = fileListRow("\(name).md", in: app)
+        if !row.waitForExistence(timeout: 2) { app.staticTexts["斟酌笔记"].firstMatch.tap() }
+        XCTAssertTrue(row.waitForExistence(timeout: 3), "文件列表里应有刚建的文稿")
+        deleteBySwipe("\(name).md", in: app)
     }
 
     /// 审计第一节第 2 条：iPad 竖屏轻点正文，正文不能整页消失。
@@ -1184,8 +1331,14 @@ private extension XCUIElement {
         }
         let remaining = value as? String ?? ""
         XCTAssertTrue(remaining.isEmpty || remaining == placeholderValue, "输入框应已清空，还剩「\(remaining)」")
-        // 清空时软键盘可能才开始弹出。等提示框移到新位置再输入，否则 XCTest 会把提示框本身当成遮挡并点「取消」。
-        sleep(1)
+        // 按删除键时软键盘会收起来，过一两秒又弹出来（重启过的 13 mini 模拟器），提示框跟着上下挪。等它停稳再输入，
+        // 否则 XCTest 会把提示框本身当成遮挡并点「取消」。
+        var place = frame, still = Date()
+        let deadline = Date(timeIntervalSinceNow: 10)
+        while Date().timeIntervalSince(still) < 2.5, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.2)
+            if frame != place { (place, still) = (frame, Date()) }
+        }
         XCTAssertTrue(isHittable)
         typeText(text)
     }

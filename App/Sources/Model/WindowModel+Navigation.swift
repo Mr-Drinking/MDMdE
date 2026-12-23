@@ -12,7 +12,7 @@ import SwiftUI
 import UIKit
 
 extension WindowModel {
-    // MARK: 后退 / 前进与边缘侧滑「来时路」
+    // MARK: 后退 / 前进与侧滑「来时路」
 
     var canTapBack: Bool {
         switch navBehavior {
@@ -45,20 +45,7 @@ extension WindowModel {
             }
             revealInFileTree(parent.isEmpty ? doc : parent, usesSidebar: usesSidebar)
         case .previousFile:
-            guard tabs.indices.contains(currentIndex) else { return }
-            var h = tabs[currentIndex].history
-            guard h.goBack() else { return }
-            leaveCurrentDocumentIfNeeded { tabIndex in
-                var liveHistory = self.tabs[tabIndex].history
-                if liveHistory.goBack() {
-                    // 存盘期间可能已经切到别的标签页：这时不拍照，拍到的会是别的页面
-                    if self.tabs[tabIndex].id == self.selectedID { self.captureCurrentTabSnapshot() }
-                    withAnimation(.snappy(duration: 0.22)) {
-                        self.tabs[tabIndex].history = liveHistory
-                    }
-                    self.shared.pruneAllUnusedSessions()
-                }
-            }
+            stepInHistory { $0.goBack() }
         case .switchTab:
             guard currentIndex > 0 else { return }
             selectTab(tabs[currentIndex - 1].id)
@@ -79,25 +66,27 @@ extension WindowModel {
                 openFile(nextPath)
             }
         case .previousFile:
-            guard tabs.indices.contains(currentIndex) else { return }
-            var h = tabs[currentIndex].history
-            guard h.goForward() else { return }
-            leaveCurrentDocumentIfNeeded { tabIndex in
-                var liveHistory = self.tabs[tabIndex].history
-                if liveHistory.goForward() {
-                    if self.tabs[tabIndex].id == self.selectedID { self.captureCurrentTabSnapshot() }
-                    withAnimation(.snappy(duration: 0.22)) {
-                        self.tabs[tabIndex].history = liveHistory
-                    }
-                    self.shared.pruneAllUnusedSessions()
-                }
-            }
+            stepInHistory { $0.goForward() }
         case .switchTab:
             if currentIndex + 1 < tabs.count {
                 selectTab(tabs[currentIndex + 1].id)
             } else {
                 newTab()
             }
+        }
+    }
+
+    /// 当前标签页在自己的访问记录里走一步。`<` `>` 设成「返回上一个文件」时、侧滑、菜单里的「返回」「前进」都走这里。
+    /// 侧滑用 `animated: false`：旧页已经跟着手指滑出去了，再加动画会多动一次。
+    private func stepInHistory(animated: Bool = true, _ step: @escaping (inout TabHistory<TabHistoryEntry>) -> Bool) {
+        guard tabs.indices.contains(currentIndex) else { return }
+        var h = tabs[currentIndex].history
+        guard step(&h) else { return }
+        leaveCurrentDocumentIfNeeded { tabIndex in
+            var liveHistory = self.tabs[tabIndex].history
+            guard step(&liveHistory) else { return }
+            self.withPageAnimation(animated) { self.tabs[tabIndex].history = liveHistory }
+            self.shared.pruneAllUnusedSessions()
         }
     }
 
@@ -146,14 +135,13 @@ extension WindowModel {
         return tabs.first { $0.id == opener }
     }
 
-    /// 边缘滑动一开始就去取上一页、下一页的开头。打开着的当场有；没打开的在后台读，读到再填上，先露出空白页。
+    /// 没有画面可用时，露出来的是那一页的开头几段字。侧滑一开始就去取：打开着的当场有；没打开的在后台读，读到再填上，先露出空白页。
     func beginTrailPreview() {
         endTrailPreview()
-        let previous = previousTrailOpener == nil ? previousTrailPage : nil
-        for page in [previous, nextTrailPage] {
-            guard case .document(let path) = page else { continue }
-            if let text = sessions.existingSession(for: path)?.currentText {
-                trailSnippets[path] = Self.trailSnippet(of: text)
+        for (page, opener) in [(previousTrailPage, previousTrailOpener), (nextTrailPage, nil)] {
+            guard let path = page?.documentPath else { continue }
+            if let session = trailSession(for: path, opener: opener) {
+                if opener == nil { trailSnippets[path] = Self.trailSnippet(of: session.currentText) }
             } else {
                 trailLoads.append(Task { [weak self, store] in
                     guard let text = await store.loadText(at: path), !Task.isCancelled else { return }
@@ -170,63 +158,51 @@ extension WindowModel {
         if !trailSnippets.isEmpty { trailSnippets = [:] }
     }
 
-    /// 露出来的那一页的开头。`opener`：上一页是打开这个标签页的那个标签页，取它自己的会话，同名的另一篇不算。
+    /// 露出来的那一页打开着的会话。`opener`：上一页是打开这个标签页的那个标签页，认它自己的会话，同名的另一篇不算。
+    private func trailSession(for path: String, opener: BrowserTab?) -> DocumentSession? {
+        let session = if let opener { existingSession(for: opener) } else { sessions.existingSession(for: path) }
+        return session?.isLoaded == true ? session : nil
+    }
+
     func trailSnippet(for path: String, opener: BrowserTab? = nil) -> String {
-        if let opener { return existingSession(for: opener).map { Self.trailSnippet(of: $0.currentText) } ?? "" }
+        if opener != nil, let session = trailSession(for: path, opener: opener) { return Self.trailSnippet(of: session.currentText) }
         return trailSnippets[path] ?? ""
     }
 
     private static func trailSnippet(of text: String) -> String { String(text.prefix(1800)) }
 
+    /// 松手要过去了：趁页面还在滑，先把那一篇打开，落地以后早点画好。
+    func openTrailDocument(_ page: TabPage?, in opener: BrowserTab?) {
+        guard let path = page?.documentPath, trailSession(for: path, opener: opener) == nil else { return }
+        _ = documentSession(for: path, tabID: opener?.id)
+    }
+
     var nextTrailPage: TabPage? {
         currentTab.history.nextPage?.page
     }
 
+    /// 沿「来时路」退一步：自己的上一页；退到头了，回打开它的那个标签页，顺手关掉自己（照 Safari，作者定）；来源也没有了，回起始页。
     func goBackAlongTrail() {
         dismissKeyboard()
         if isAddressEditing { endAddressEditing(); return }
         closeTabOverview()
-        if tabs.indices.contains(currentIndex) {
-            var h = tabs[currentIndex].history
-            if h.goBack() {
-                leaveCurrentDocumentIfNeeded { tabIndex in
-                    var liveHistory = self.tabs[tabIndex].history
-                    if liveHistory.goBack() {
-                        self.tabs[tabIndex].history = liveHistory
-                        self.shared.pruneAllUnusedSessions()
-                    }
-                }
-                return
-            }
-        }
-        if let opener = currentTab.openerID, tabs.contains(where: { $0.id == opener }) {
-            selectedID = opener
-            return
-        }
-        if tabs.indices.contains(currentIndex), currentPage != .startPage {
-            leaveCurrentDocumentIfNeeded { tabIndex in
-                guard self.tabs[tabIndex].currentPage != .startPage else { return }
-                var liveHistory = self.tabs[tabIndex].history
-                liveHistory.prependAndJumpToRoot(TabHistoryEntry(page: .startPage, display: .edit))
-                self.tabs[tabIndex].history = liveHistory
-                self.shared.pruneAllUnusedSessions()
+        if currentTab.canGoBackInHistory {
+            stepInHistory(animated: false) { $0.goBack() }
+        } else if previousTrailOpener != nil {
+            // 关掉以后选中的就是来源（`TabListLogic.selectionAfterClosing`）
+            closeTab(selectedID)
+        } else if currentPage != .startPage {
+            stepInHistory(animated: false) { history in
+                history.prependAndJumpToRoot(.startPage)
+                return true
             }
         }
     }
 
     func goForwardAlongTrail() {
-        guard tabs.indices.contains(currentIndex) else { return }
         dismissKeyboard()
         closeTabOverview()
-        var h = tabs[currentIndex].history
-        guard h.goForward() else { return }
-        leaveCurrentDocumentIfNeeded { tabIndex in
-            var liveHistory = self.tabs[tabIndex].history
-            if liveHistory.goForward() {
-                self.tabs[tabIndex].history = liveHistory
-                self.shared.pruneAllUnusedSessions()
-            }
-        }
+        stepInHistory(animated: false) { $0.goForward() }
     }
 
     // MARK: 打开文稿与链接

@@ -50,6 +50,36 @@ final class PreviewTabTests: XCTestCase {
         XCTAssertLessThan(startB, 100, "乙文在这个窗口没看过预览：从开头排，不能沿用甲文的第 120 行")
     }
 
+    /// 离开时停在哪儿，返回来还在哪儿，哪怕中间那一篇是另一种显示方式：换页时显示方式跟着变，不是在同一篇里从编辑切到预览。
+    func testReturningKeepsThePlaceAcrossDisplays() async throws {
+        let env = try await makeEnvironment(), model = env.first
+        model.openFile(env.docA, display: .preview)
+        let session = try XCTUnwrap(model.documentSession(for: env.docA))
+        try await waitUntil { session.isLoaded }
+        session.setPreviewScrolledLine(120, for: model.windowID)
+        let window = try host(model)
+        defer { window.isHidden = true }
+        let before = try await settledScrollY(waitForPreview(in: window, containing: "甲文第1段"))
+        XCTAssertGreaterThan(before, 500)
+
+        model.openFile(env.docB)
+        let other = try XCTUnwrap(model.documentSession(for: env.docB))
+        try await waitUntil { other.isLoaded && other.existingEditorController(for: model.windowID)?.view.window != nil }
+        let editor = try XCTUnwrap(other.existingEditorController(for: model.windowID))
+        editor.textView.setContentOffset(CGPoint(x: 0, y: 700), animated: false)
+        // 乙也看过预览，停在别处：回到编辑着的乙，不能照那一行滚
+        other.setPreviewScrolledLine(5, for: model.windowID)
+        try await Task.sleep(for: .milliseconds(200))
+
+        model.goBackAlongTrail()
+        let after = try await settledScrollY(waitForPreview(in: window, containing: "甲文第1段"))
+        XCTAssertEqual(after, before, accuracy: 1, "预览着的甲")
+        model.goForwardAlongTrail()
+        try await waitUntil { editor.view.window != nil }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(editor.textView.contentOffset.y, 700, accuracy: 1, "编辑着的乙")
+    }
+
     /// 从总览回来时，缩略图盖到网页真的换上这一篇才撤（`WindowModel.isCurrentPageDrawn`）。撤早了，露出来的是白页或者上一篇。
     func testPreviewCountsAsDrawnOnlyOnceThePageShowsTheDocument() async throws {
         let env = try await makeEnvironment(), model = env.first
@@ -256,7 +286,7 @@ final class PreviewTabTests: XCTestCase {
             ) as? String
         }
         XCTAssertTrue(base?.removingPercentEncoding?.contains("/归档/") == true, "新会话预览基地址指向新目录：\(base ?? "nil")")
-        XCTAssertNotNil(fresh.captureContentSnapshot(display: .preview, windowID: env.first.windowID))
+        XCTAssertNotNil(fresh.pageViews(display: .preview, windowID: env.first.windowID))
     }
 
     /// 修复重构计划 2B：预览的协调器按会话判断换没换文稿。同一个会话换了路径写法（大小写、Unicode规范化）只跟上新路径，

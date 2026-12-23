@@ -648,16 +648,6 @@ final class EditorViewController: UIViewController,
         find.dismissFindNavigator()
     }
 
-    /// 截取纯编辑区画面。顶栏后面的留白（contentInset.top，顶缘虚化画在这里）直接裁掉，卡片顶部不会出现模糊雾带。
-    func capturePureContentSnapshot() -> TabContentSnapshot? {
-        guard isViewLoaded else { return nil }
-        return TabContentSnapshotter.capture(
-            view,
-            croppingTop: textView.frame.minY + textView.contentInset.top,
-            bottom: max(0, view.bounds.maxY - textView.frame.maxY)
-        )
-    }
-
     /// 当前视口顶部对应的 0 基源码行号（带小数插值，供预览双向同步滚动）。
     var currentTopLine: Double {
         guard let layoutManager = textView.textLayoutManager,

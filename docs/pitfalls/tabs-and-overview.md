@@ -14,11 +14,18 @@
   画面里已填好新名字，日志仍停在等应用空闲。iPad（A16）第四轮也出现了长等待。两台设备各五轮的输入保留、删除确认、行数和应用状态断言都通过了。共享视图层级警告仍在。
   上述等待的原因和真机表现**未验证**。
 
-- `drawHierarchy` 没画全时返回 `false`，图照样给。App 退到后台时网页已经不画了，拍到的是一片黑，返回值要看（`TabContentSnapshotter.capture`）。
-  `UIGraphicsImageRendererFormat` 默认按广色域画，每个像素 8 字节；缩略图把 `preferredRange` 设成 `.standard`，小一半。
-- 用 `drawHierarchy` 截滚动视图，会把系统的顶部边缘虚化一起截进去。要干净的图就裁掉顶栏后面那一截（虚化画在那里；
-  渐隐会不会越过这一截未在真机验证），不要临时藏起虚化再 `afterScreenUpdates: true`：那样每次都要同步渲染一帧，
-  屏幕上的虚化还会闪一下（`TabContentSnapshotter`）。
+- `drawHierarchy` 没画全时返回 `false`，图照样给。App 退到后台时网页已经不画了，拍到的是一片黑，返回值要看（`TabContentSnapshotter.shoot`）。
+  `UIGraphicsImageRendererFormat` 默认按广色域画，每个像素 8 字节；把 `preferredRange` 设成 `.standard`，小一半。
+- `drawHierarchy(afterScreenUpdates: false)` 按半倍率画不比全倍率快：iPhone 17e 模拟器上都是 25 到 30 毫秒，iPad 大小的窗口约 100 毫秒，全在主线程上。
+  所以不在手指起手时拍。整页挪到屏幕外面再拍，编辑区、网页都画得全（iOS 27.3 模拟器；真机**未验证**）。
+- 用 `drawHierarchy` 截滚动视图，会把系统的顶部边缘虚化一起截进去。要干净的图就裁掉顶栏后面那一截（虚化画在那里，渐隐越过约 20pt），
+  不要临时藏起虚化再 `afterScreenUpdates: true`：那样每次都要同步渲染一帧，屏幕上的虚化还会闪一下。
+  带着虚化的图再放回顶栏底下，系统会再画一层，字淡一点，要把那个滚动视图的 `topEdgeEffect` 藏起来；
+  页面停在屏幕外面时拍，虚化在不在说不准（`PagePictureView`）。
+- 网页说「换上了」不等于上了屏：刚建的 `WKWebView` 换好字以后还要两三百毫秒才看得见（iOS 27.3 模拟器），按固定的几十毫秒算，撤掉盖着的画面会白一下。
+  让网页自己 `requestAnimationFrame` 两次再报（`GFMPreviewWebView.Coordinator.reachScreen`）。
+- `withAnimation` 按 `.logicallyComplete` 收尾时，弹簧还剩一点尾巴（宽屏上约 1pt）。这时关掉动画把值设回原位，尾巴照样接着放，
+  页面先偏一点再归位。要在修饰符里当场截住（`PageSwipe.swift` 的 `PageShift.isStill`）。
 - SwiftUI 的 `reorderContainer(for: Item.self)` 按元素类型认条目：`.reorderable()` 所在的 `ForEach` 要直接遍历 `[Item]`。
   iOS 27.2 模拟器上，`LazyVGrid` 从前往后拖，松手时卡片会短暂消失，去掉 `.contextMenu` 也一样。
   总览用非懒加载的 `TabOverviewGridLayout` 保留长按菜单和系统重排；宽屏标签栏改回纯 SwiftUI 非惰性 `HStack` 配合 `.reorderable()` 与静态玻璃 `.glassEffect(.regular, in: Capsule())`（按下不整条回弹，见 `docs/decisions.md`；真机拖拽手感与重排未验证）。`.contextMenuPreview` 要包含名称，`.dragPreview` 只包含圆角缩略图。
@@ -45,8 +52,14 @@
   iPhone 13 mini 的画面按 1125 点阵画、缩成 1080 显示，模拟器里的旁白没把触摸位置换算回来，越靠下偏得越多：点底栏的按钮，念的是它上面 30pt 处的东西。
   坐标要先除以 0.96（真机**未验证**）。旁白开着时用 `doubleTap()` 激活按钮也不稳（iPhone 17e 上 8 遍里有 3 遍没激活），先把界面打开再开旁白
   （`testVoiceOverReachesTheOverviewByTouch`）。
+- 模型测试把 `WorkspaceShell` 挂进自己建的窗口时，进程里头一个显示文稿的窗口会报一次 `Cycle detected through attribute`，
+  之后从编辑着的一页换到预览着的一页，网页建不出来，第二个窗口起就正常（iOS 27.3 模拟器）。界面回归里真的 App 没有这个告警，原因**未验证**。
+  用例先开一个窗口扔掉（`SwipeTestCase.openInAWindow`）。
 - XCUITest 的 `doubleTap()` 两下只隔几毫秒，第二下还落在原来的东西上，测不到「第二下点到刚换上来的东西」。用模型测试在真窗口里做 `hitTest`，看手指底下是谁
   （`testPageTakesTouchesOnlyWhenNearlyInPlace`）。
+- XCUITest 的 `isHittable` 会误判。iPad 上从总览回到页面以后，顶栏的「标签页」「更多」一直报点不到（iOS 27.3 模拟器），手指点有反应，旁白摸也念得对，
+  App 里用 `accessibilityHitTest(_:event:)` 查也找得到。出不出这个毛病看不出规律：`TabDetailWorkspace` 的侧滑状态从 `@State` 换成窗口共用的对象就出，换回去又没了。
+  这两个按钮在用例里按坐标点，再看总览开没开；怀疑真的点不到时，开旁白或用 `accessibilityHitTest` 核对，不要照着它改 App。
 - XCUITest 在总览里转屏以后，每一步都会等满 60 秒才往下走，App 其实是空闲的（iOS 27.3 模拟器，原因**未验证**）。转屏的用例放进模型测试里。
 - 离开文稿前的存盘是异步的，回来以后不要再读 `currentIndex`、`selectedID`、`currentDocument`：这期间用户可能已经新开、切换或关掉了标签页，
   导航会落到别的标签页上，或者把刚换了文稿的标签页当成原来那篇关掉（0.3.2 构建 36）。发起时记下「哪个标签页上的哪篇文稿」，

@@ -170,7 +170,19 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
             draft.applyExternalBatchReplacement("旧账号未存字")
             // 总览卡片上的画面只按路径认。乙开着标签页，但没去看过
             win.tabs.append(BrowserTab(page: .document("iCloud:乙.md")))
-            func takePictures() { for tab in win.tabs { win.setThumbnail(TabThumbnail(image: UIImage(), page: tab.currentPage), for: tab.id) } }
+            func takePictures() {
+                for tab in win.tabs { win.setThumbnail(TabThumbnail(image: UIImage(), page: tab.currentPage), for: tab.id) }
+                // 侧滑垫底的画面，iCloud 和本机各一张
+                let picture = PagePicture(image: UIImage(), frame: .zero, hasEdgeEffect: false, facts: PageFacts(
+                    session: draft.id, textRevision: 0, scroll: [], layout: PageLayout(),
+                    preferences: win.editorPreferences, bodySize: 0, remoteMedia: .blocked
+                ))
+                for path in ["iCloud:甲.md", "斟酌笔记/甲.md"] {
+                    shared.pagePictures.insert(picture, bytes: 1, for: PagePictureKey(
+                        window: win.windowID, entry: TabHistoryEntry(page: .document(path), display: .edit)
+                    ))
+                }
+            }
             takePictures()
 
             // 切换底层账号并按 kvsFirst 顺序依次送达两条信号
@@ -196,11 +208,13 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
             try await waitUntil { shared.isICloudRecoveredAwaitingReload }
             XCTAssertEqual(shared.iCloudRecoveryKind, .accountChanged)
             XCTAssertTrue(win.tabSnapshots.isEmpty, "旧账号的画面不能留给新账号里同名的文稿")
+            XCTAssertEqual(shared.pagePictures.count, 1, "侧滑垫底的也一样，只留本机的")
             // 冻结期间还看得到旧稿，又拍了一张
             takePictures()
 
             await shared.reloadFrozenICloudSessions()
             XCTAssertTrue(win.tabSnapshots.isEmpty, "重新载入以后也不能留着")
+            XCTAssertEqual(shared.pagePictures.count, 1)
             XCTAssertFalse(shared.isICloudFrozen)
             XCTAssertTrue(draft.isDetached, "换号后脏稿成只读页，绝不写进新账号")
             XCTAssertEqual(draft.currentText, "旧账号未存字")

@@ -42,3 +42,22 @@
 - `List` 的 `.swipeActions` 里，点了以后还要弹确认框、不一定真删的按钮，不能给 `role: .destructive`。带这个角色时，SwiftUI 认定按钮的动作会当场删掉这一行的数据：它在调用动作**之前**先对底下的 `UICollectionView` 做一次删行的批量更新（调用栈里是 `UISwipeOccurrence` → `UIContextualAction` 的处理闭包 → `UICollectionViewListCoordinatorBase.destructiveAction(collectionView:indexPath:useOnDelete:)` → `performBatchUpdates`）。数据没变，集合视图就比 SwiftUI 的数据少一行：确认框开着的时候，同一节末尾的那一行不见了；确认后真的删掉这一行，就抛 `NSInternalInconsistencyException`，崩在 `-[UICollectionView _Bug_Detected_In_Client_Of_UICollectionView_Invalid_Number_Of_Items_In_Section:]`（「更新前 6 行、更新后 6 行、删 1 行」）。在 iPad 边栏的文件列表上查实（iOS 27.3 模拟器，`testRenameRightAfterCreateKeepsLatestText`）：带角色的构建 5 轮全崩，给 `performBatchUpdates` 挂日志探针能看到动作之前那次删行；去掉角色后 5 轮全过，那次删行也没有了。崩不崩还看时序：同一份带角色的代码配早先那版用例，约 15 轮只崩 1 次，有几轮确认框弹出时行数又对上了，怎么对上的没查明。iPhone 上没崩过，没单独查；真机未验证。要红色就用 `.tint(.red)`（`FileTreeView.swift` 里的 `ConfirmedDeleteSwipeButton`）。长按菜单里的 `.destructive` 只管颜色，不受影响。
 - 侧边栏样式的列表里，`Section(isExpanded:content:header:)`的标题上挂`.contextMenu`不生效：长按被当成点按，分区收起来（iOS 27.3模拟器）。
   要在标题上给菜单，放一个`Menu`按钮；它和收起分区的点按互不影响，点按区用`.contentShape(Rectangle().inset(by:))`往外放大。
+- 系统的整页右滑返回（`UINavigationController.interactiveContentPopGestureRecognizer`，iOS 26 起）只弹导航控制器自己的页面，页面原地换内容的要自己接一个 `UIPanGestureRecognizer`（`PageSwipeInstaller`）。
+  苹果只说它会避开有竞争的交互（WWDC25 第 284 场）。对着系统导航量到的（iOS 27.3 模拟器）：文字（正在编辑、有选中也一样）、按钮、网页正文上都返回，按钮不触发；
+  能横着滚的视图整块让给它，滚到最左也让，网页里的横向滚动块也是；滑块让给它；页面还在滚时，横着划也归滚动视图，不返回；不接 Apple Pencil（随手写要用）。不能滚的页面上 40 度还算横滑、50 度不算；竖着滚的页面上 25 度返回、30 度起是滚动。
+  竖着滚的视图不接横着的拖动，两边不抢，不用让它的滚动等返回手势失败（等的话每次上下滚都晚一点才开始）。只对能横着滚的视图用 `shouldRequireFailureOf`。
+  放手时怎么判、滑着时什么样，也是对着它量的，数值和量法写在 `MarkdownCore.PageSwipeRules`。
+- 文件列表里移动一项以后，列表会自己滚到它那儿。列表比屏幕长时，滚出屏幕的行不在界面树里，界面测试按名字找不到
+  （`testRootFolderSwipeButtonStaysOnItsOwnRow`，iPhone 13 mini、17e）。所以用例自己新建的文稿跑完要删掉，留在「斟酌笔记」里会害后面的用例这样失败。
+- 界面测试发的拖动（`press(forDuration:thenDragTo:withVelocity:thenHoldForDuration:)`）松手前会急刹。系统导航把放手前的减速也算进去，滑过了半屏都可能弹回，
+  `PageSwipeRules.turnsPage` 照它判，也一样。测返回要滑得慢、滑得远（`MDMdERegressionTests.swipePage`，300pt/s）；要量系统按什么判，用能逐点指定轨迹的模拟器工具发匀速的滑动。
+- 网页里拖音视频的进度条，WebKit 不替它挡住别的手势，手势挂在网页视图外面、挂在它身上都一样，页面会跟着一起滑走
+  （iOS 27.3 模拟器，页内播放的视频；全屏播放时没事。WebKit 关掉自己的整页右滑也是因为这个，bug 295448）。
+  让返回手势等网页自己的滚动手势失败也不行：横着拖的时候它不会失败，网页上的右滑就整个不灵了。由网页报出音视频占着哪几块，手指落在上面就不接
+  （`PreviewWebView.swift` 的 `reportMedia`、`hasMedia(at:)`，`PageSwipeInstaller`）。
+- 屏幕边缘的拖动手势（`UIScreenEdgePanGestureRecognizer`）来问 `gestureRecognizerShouldBegin` 时，手指可能还没动：竖屏问的时候已经有速度，手机横屏时手指刚落下就问，速度和位移都是 0
+  （iOS 27.3 模拟器，真机**未验证**）。要求「速度大于 0」会在横屏整个失灵，系统分栏接着把边栏拉出来。只在往反方向动时拒绝（`MarkdownCore.PageSwipeRules`）；
+  手势因此会在手指没动时就开始，收键盘、露出上一页要等真的动了再做。
+  界面测试（XCUITest）重现不了：它的触摸不带屏幕边缘标记，落下就滑时边缘手势根本不识别，先按住 0.02 秒才识别，那时已经有速度。模拟器工具从屏幕边 3pt 内起手的滑动带这个标记。
+- `UISplitViewController.presentsWithGesture` 设成 `false` 关不住 SwiftUI 的 `NavigationSplitView`：翻几页以后又变回 `true`，左边缘照样拉出边栏（iOS 27.3 模拟器）。
+  不想让它拉出来，就自己一直占住左边缘的手势（`PageSwipeInstaller.ownsLeftEdge`）。

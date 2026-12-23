@@ -39,8 +39,8 @@ final class DocumentSessionWindowTests: XCTestCase {
         XCTAssertEqual(session.readingLine(for: a, previewOnly: true), 0)
         session.scrollPreview(toLine: 5, windowID: a)
         XCTAssertEqual(probeA.previewScrolls, [])
-        _ = session.captureContentSnapshot(display: .preview, windowID: a)
-        XCTAssertEqual(probeA.snapshotRequests, 0)
+        _ = session.pageViews(display: .preview, windowID: a)
+        XCTAssertEqual(probeA.viewRequests, 0)
         // 指名给它的提示找不到它了，交给还开着的那个窗口
         session.notifyShowToast("给甲", preferredWindowID: a)
         XCTAssertEqual(probeA.toasts, [])
@@ -53,8 +53,8 @@ final class DocumentSessionWindowTests: XCTestCase {
         XCTAssertEqual(session.previewStartLine(for: b), 78)
         session.scrollPreview(toLine: 6, windowID: b)
         XCTAssertEqual(probeB.previewScrolls, [6])
-        _ = session.captureContentSnapshot(display: .preview, windowID: b)
-        XCTAssertEqual(probeB.snapshotRequests, 1)
+        _ = session.pageViews(display: .preview, windowID: b)
+        XCTAssertEqual(probeB.viewRequests, 1)
         await session.discardAndCloseDocument()
     }
 
@@ -408,7 +408,7 @@ final class DocumentSessionWindowTests: XCTestCase {
         // 清一个本来就没有的不出错
         session.setPreviewScrolledLine(nil, for: window)
         session.setPreviewScrollHandler(nil, for: window)
-        session.setPreviewSnapshotProvider(nil, for: window)
+        session.setPreviewView(nil, for: window)
         XCTAssertEqual(session.previewStartLine(for: window), 0)
 
         session.setLiveTopLine(9, for: window)
@@ -461,7 +461,7 @@ final class DocumentSessionWindowTests: XCTestCase {
         var links: [String] = []
         var saveErrors: [String] = []
         var previewScrolls: [Double] = []
-        var snapshotRequests = 0
+        var viewRequests = 0
     }
 
     private func makeDocument() throws -> (directory: URL, url: URL) {
@@ -495,8 +495,8 @@ final class DocumentSessionWindowTests: XCTestCase {
             onSaveError: { probe.saveErrors.append($0.message) }
         )
         session.setPreviewScrollHandler({ probe.previewScrolls.append($0) }, for: windowID)
-        session.setPreviewSnapshotProvider({
-            probe.snapshotRequests += 1
+        session.setPreviewView({
+            probe.viewRequests += 1
             return nil
         }, for: windowID)
         return session.editorController(for: windowID, preferences: EditorPreferences())

@@ -15,6 +15,9 @@
   用例里给根控制器加`additionalSafeAreaInsets`量到的（`UITextView`和`WKWebView`都这样，iOS 27.3模拟器）；App里改之前没有叠加，外层大概已经把安全区去掉了（未验证）。
 - `GeometryReader` 量到的宽度是去掉左右安全区后的那一段；里面的视图忽略左右安全区铺满时，实际宽度是 `leading + width + trailing`。
   iPad 的边栏浮在正文上面，它的宽度算在左边的安全区里：按量到的宽度排并排视图，编辑区几乎全在边栏底下（`DocumentTabView.contentBody`）。
+- `.offset` 参与排版：视图一挪开就不再贴着屏幕边、浮动边栏，里面 `ignoresSafeArea` 伸出去的那一截当场缩回来。整页跟着手指走的时候，横屏手机的页面左边缘一起手就跳出刘海那么宽，
+  iPad 的编辑区从 1194pt 重排成 874pt（iOS 27.3 模拟器）。整页平移、缩放用 `GeometryEffect` 加 `.ignoredByLayout()`（`PageSwipeStage`、`TabOverviewTransition.swift`）。
+  这样动的时候，对里面的 `UIView` 用 `convert(_:to:)`，动画没停稳以前读到的一直是起点，画面其实已经走了；要看走到哪儿，读各层的 `presentation()`。
 - `safeAreaBar` 里的视图伸出栏外的那一截点不到，触摸落到下面的滚动视图上。收起后顶栏的小胶囊 44pt 点按区按胶囊居中，
   横屏（第一行中线 30pt、收起后顶栏 49pt）下沿伸出 3pt，iPhone 13 mini 横屏点点按区 `dy = 0.95` 处没反应（iOS 27.3 模拟器，
   `testScrollChromeRestoresAfterRotationAndForeground`）。只把透明点按层用 `.offset(y:)` 挪进栏里，看得见的胶囊不动

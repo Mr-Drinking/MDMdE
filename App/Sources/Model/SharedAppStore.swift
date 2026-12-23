@@ -25,6 +25,8 @@ final class SharedAppStore {
     @ObservationIgnored let preferencesSync: CloudPreferencesSync?
     /// 标签页缩略图在磁盘上的那一份，只存主窗口的。
     @ObservationIgnored let thumbnailDisk: TabThumbnailDisk?
+    /// 离开各页时留下的画面，侧滑时垫底用，各窗口共用一个上限（50MB，和 WebKit 的一样大）。只放内存，不写盘
+    @ObservationIgnored var pagePictures = ByteCappedCache<PagePictureKey, PagePicture>(capacity: 50 * 1024 * 1024)
     /// 按账号整理收藏时（去掉旧账号的 iCloud 条目）只改本机，这一下不触发同步合并（`reconcileFavoriteAccount`）。
     @ObservationIgnored private var isChangingFavoritesLocallyOnly = false
     /// 正在异步关闭 iCloud 云盘并驱逐本地副本，阻止并发重入与中途开关回弹。
@@ -1009,6 +1011,7 @@ final class SharedAppStore {
     /// 换了 Apple 账号：同一个路径在新账号里是另一篇，画面只按路径认，旧账号的不能留着给它用。
     private func discardICloudThumbnails() {
         for win in registeredWindows { win.discardThumbnails(where: WorkspacePath.isICloudContainerPath) }
+        pagePictures.removeAll { $0.entry.page.documentPath.map(WorkspacePath.isICloudContainerPath) == true }
     }
 
     /// 关 iCloud 云盘、换账号时清掉本机记着的 iCloud 路径（快照、最近项目、展开状态、标签页）。
@@ -1306,6 +1309,7 @@ final class SharedAppStore {
         // 先取编辑器全文和原标签页ID，再拆窗口。写盘不等工作区的协调器。
         for id in leaving { sessions.session(id: id)?.backUpNow() }
         windows.removeValue(forKey: id)
+        pagePictures.removeAll { $0.window == id }
         sessions.snapshotAllAndPersist()
         sessions.releaseControllers(forClosedWindow: id)
         if wasPrimary, let successor = registeredWindows.first {
@@ -1360,6 +1364,7 @@ final class SharedAppStore {
 
     func handleMemoryWarning() {
         for win in registeredWindows { win.releaseThumbnails() }
+        pagePictures.removeAll()
         pruneAllUnusedSessions()
     }
 

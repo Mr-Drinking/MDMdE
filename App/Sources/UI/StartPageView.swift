@@ -58,12 +58,7 @@ struct StartPageSnapshotHost: UIViewControllerRepresentable {
     }
 
     private func registerProvider(for controller: UIHostingController<AnyView>) {
-        // 和编辑器、预览一样裁掉顶栏后面的留白，三种卡片的内容都从顶栏下方开始
-        let cropTop = topSafeArea + chromeTopInset
-        screen.startPageSnapshot = { [weak controller] in
-            guard let view = controller?.view else { return nil }
-            return TabContentSnapshotter.capture(view, croppingTop: cropTop)
-        }
+        screen.startPageView = { [weak controller] in controller?.view }
     }
 }
 

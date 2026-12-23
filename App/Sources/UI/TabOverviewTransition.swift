@@ -327,7 +327,7 @@ private nonisolated struct CardTransform: GeometryEffect {
     }
 }
 
-private nonisolated struct CardClip: Shape {
+nonisolated struct CardClip: Shape {
     var rect: CGRect
     var radius: CGFloat
 

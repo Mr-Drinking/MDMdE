@@ -14,6 +14,8 @@
 - SwiftUI 的 `.onChange` 在这一轮 `body` 算完、`UIViewRepresentable.updateUIView` 已经拿到新属性之后才跑：在 `onChange` 里改的
   `@State` 要到下一轮才进得了 `updateUIView`。同一个标签页换文稿那一帧，预览拿到的是「新文稿 + 上一篇的行号」，已经加载好的页面当场就按它排了。
   要么按模型直接算出来，要么传闭包、用到时再取（`GFMPreviewWebView.initialLine`）。
+- 等一件异步的事办完，不要用 `.onChange(of:)` 盯一个布尔值：界面刷新之前变真又变回假的，看不到；几件事共用这个值时，别的事没完它就一直是真，一直等不到。
+  用 `Observations` 直接等要的那个事实，它先给现在的值，之后变了再给（`PageSwipe.turnPage` 等标签页存完盘，`testPageComesBackOnScreenWhenLeavingIsRefused`）。
 - `NSUbiquitousKeyValueStore` 的 `InitialSyncChange` 按文档是「首次从 iCloud 下载之前的本地写入被丢弃了」才发的，每个账号在一台设备上只来一次。
   不要把「没收到它」等同于「云端状态未知」一直等下去：云端为空、本机又没写过任何键时可能根本不发（**未在真机验证**），关掉再打开同步时也不会再来。
   本机缓存里已有任何已知的键，或者这个账号以前确认过，都算确认；确认不了要有超时和出路（`CloudPreferencesSync`）。

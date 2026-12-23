@@ -613,15 +613,15 @@ private struct TabDetailWorkspace: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
-    @State private var edgeDragOffset: CGFloat = 0
+    /// 等一会儿再拍的那一张
+    @State private var snapshotRefresh: Task<Void, Never>?
     /// 后台出错的横幅有多高，没有是 0。
     @State private var noticeHeight: CGFloat = 0
-    @State private var isEdgeDragging = false
-    /// 边缘拖动起手时一次性缓存前/后文稿摘要，避免 60–120fps 拖动期间逐帧在主线程读盘解码。
     /// 缓存非键盘态的真实底部安全区高度，防止收起键盘过程中 safeAreaInsets.bottom 变动导致底栏跳动。
     @State private var stableBottomSafeArea: CGFloat = 0
 
     private var screen: WorkspaceScreen { model.screen(usesSidebar: usesSidebar) }
+    private var swipe: PageSwipe { screen.swipe }
 
     private var shouldShowTabStrip: Bool {
         isWideChrome && model.reservesTabStrip && !model.isAddressEditing
@@ -643,8 +643,10 @@ private struct TabDetailWorkspace: View {
     /// 横屏手机正在打字：顶栏收成了小胶囊，下面一两行正文，再往下就是格式条和键盘。
     private var isTypingInCompactHeight: Bool { forcedChromeProgress == 0 }
 
-    private var expandedTopChromeInset: CGFloat {
-        model.expandedTopChrome(isWide: isWideChrome, isCompactHeight: verticalSizeClass == .compact)
+    private var expandedTopChromeInset: CGFloat { expandedTopChrome(tabCount: model.tabs.count) }
+
+    private func expandedTopChrome(tabCount: Int) -> CGFloat {
+        model.expandedTopChrome(isWide: isWideChrome, isCompactHeight: verticalSizeClass == .compact, tabCount: tabCount)
     }
 
     /// 有横幅时页面往下让多少：不盖住正文开头，别的提示卡片排在它下面隔 8pt。
@@ -660,11 +662,9 @@ private struct TabDetailWorkspace: View {
 
     var body: some View {
         GeometryReader { containerGeo in
-            let width = max(containerGeo.size.width, 1)
             let isLandscape = containerGeo.size.width > containerGeo.size.height
             let topSafe = containerGeo.safeAreaInsets.top
             let bottomSafe = isSoftwareKeyboardShown ? stableBottomSafeArea : containerGeo.safeAreaInsets.bottom
-            let progress = min(1, abs(edgeDragOffset) / width)
             // 打字时顶栏和键盘之间放得下横幅（约 130pt）再加几行正文，横幅才出来。手机横屏、小的 iPad 横屏都放不下
             let typingHeight = containerGeo.size.height + containerGeo.safeAreaInsets.bottom - expandedTopChromeInset - keyboardHeight
             let hasRoomForNotice = !isPageKeyboardShown || typingHeight >= 240
@@ -678,6 +678,7 @@ private struct TabDetailWorkspace: View {
             let stage = OverviewStage(
                 containerGeo, hasFloatingSidebar: verticalSizeClass != .compact, topChrome: expandedTopChromeInset
             )
+            let layout = pageLayout(in: containerGeo, tabCount: model.tabs.count)
 
             ZStack {
                 if overview.isMounted, overview.isInDetailColumn, usesSidebar {
@@ -690,33 +691,11 @@ private struct TabDetailWorkspace: View {
             ZStack {
                 // 底层全屏内容（不裁切顶部与底部，文字在顶栏柔和边缘虚化与液态玻璃下方平滑滚动）
                 ZStack {
-                    if edgeDragOffset > 0, let prevPage = model.previousTrailPage {
-                        trailPreviewView(
-                            for: prevPage,
-                            opener: model.previousTrailOpener,
-                            topInset: expandedTopChromeInset + noticeInset,
-                            bottomInset: expandedBottomChromeInset,
-                            topSafeArea: topSafe,
-                            bottomSafeArea: bottomSafe
-                        )
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .offset(x: -width * 0.25 * (1 - progress))
-                        .overlay(Color.black.opacity(0.14 * (1 - progress)).allowsHitTesting(false))
-                        .allowsHitTesting(false)
-                    } else if edgeDragOffset < 0, let nextPage = model.nextTrailPage {
-                        trailPreviewView(
-                            for: nextPage,
-                            topInset: expandedTopChromeInset + noticeInset,
-                            bottomInset: expandedBottomChromeInset,
-                            topSafeArea: topSafe,
-                            bottomSafeArea: bottomSafe
-                        )
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .offset(x: width * 0.25 * (1 - progress))
-                        .overlay(Color.black.opacity(0.14 * (1 - progress)).allowsHitTesting(false))
-                        .allowsHitTesting(false)
-                    }
-
+                    PageSwipeStage(
+                        swipe: swipe, layout: layout, here: PageSwipe.Place(model),
+                        // 贴着屏幕边的页面和屏幕一样圆（照系统）。iPad 的页面从边栏旁边让开，要不要圆角没有对照过
+                        cornerRadius: stage.sidebarWidth > 0 ? 0 : overview.pageRadius
+                    ) {
                     // 当前页不强加销毁式 .id，交由 DocumentTabView + EditorHostView 切换保活子控制器
                     currentPageView(
                         for: model.currentPage,
@@ -733,12 +712,18 @@ private struct TabDetailWorkspace: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     // 快速打开时背后的页面不给 VoiceOver 读、也不能被激活（审计第十节第 6 部分）
                     .accessibilityHidden(model.isAddressEditing)
-                    .offset(x: edgeDragOffset)
-                    .shadow(
-                        color: .black.opacity(edgeDragOffset == 0 ? 0 : 0.16 * (1 - progress * 0.5)),
-                        radius: 14,
-                        x: edgeDragOffset > 0 ? -4 : 4
-                    )
+                    } revealed: { destination in
+                        if let page = destination.page {
+                            trailPreviewView(
+                                for: page,
+                                opener: destination.opener,
+                                topInset: expandedTopChromeInset + noticeInset,
+                                bottomInset: expandedBottomChromeInset,
+                                topSafeArea: topSafe,
+                                bottomSafeArea: bottomSafe
+                            )
+                        }
+                    }
 
                     NoticeBanner(hasRoom: hasRoomForNotice)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { noticeHeight = $0 }
@@ -779,24 +764,32 @@ private struct TabDetailWorkspace: View {
             }
             .animation(.snappy(duration: 0.24), value: model.toastMessage)
             .background {
-                ScreenEdgeSwipeInstaller(
+                PageSwipeInstaller(
                     canSwipeBack: model.canGoBackAlongTrail && !overview.isMounted && !model.isFileSheetExpanded,
                     canSwipeForward: model.currentTab.canGoForwardInHistory && !model.isAddressEditing && !overview.isMounted && !model.isFileSheetExpanded,
-                    isEdgeBusy: isEdgeDragging,
-                    onBegan: {
-                        model.dismissKeyboard()
+                    allowsContentSwipe: !model.isAddressEditing,
+                    contentTop: topSafe + (effectiveMinimized ? 44 : expandedTopChromeInset),
+                    isBusy: swipe.isActive,
+                    onBegan: { start in
+                        // 从页面中间滑，打着字时容易碰到：先不收键盘，退回来还能接着写，真返回了再收
+                        if start != .content { model.dismissKeyboard() }
                         restoreChrome()
-                        model.beginTrailPreview()
-                        isEdgeDragging = true
+                        let isBack = start != .rightEdge, closesTab = isBack && model.previousTrailOpener != nil
+                        swipe.begin(
+                            back: isBack, in: model,
+                            landingIn: pageLayout(in: containerGeo, tabCount: model.tabs.count - (closesTab ? 1 : 0))
+                        )
                     },
-                    onChanged: { edgeDragOffset = $0 },
-                    onEnded: { tx, vx in handleEdgeSwipeEnd(translationX: tx, velocityX: vx, width: width) }
+                    onChanged: { swipe.move(to: $0) },
+                    onEnded: { swipe.release(velocity: $0, acceleration: $1, pageWidth: stage.page.width, in: model) },
+                    onCancelled: { swipe.comeBack(in: model) }
                 )
             }
             .animation(.easeInOut(duration: 0.22), value: model.isAddressEditing)
             .animation(.snappy(duration: 0.24), value: shouldShowTabStrip)
             .environment(screen)
-            .onChange(of: stage, initial: true) { _, stage in screen.contentRegion = stage.contentInWindow }
+            .onChange(of: layout, initial: true) { _, layout in screen.layout = layout }
+            .onChange(of: effectiveMinimized, initial: true) { _, isMinimized in screen.isTopChromeExpanded = !isMinimized }
             .onAppear {
                 if !isSoftwareKeyboardShown {
                     stableBottomSafeArea = containerGeo.safeAreaInsets.bottom
@@ -833,6 +826,10 @@ private struct TabDetailWorkspace: View {
                 // 网页画得慢，切过去时那一张没拍成
                 if isDrawn { scheduleSnapshotRefresh() }
             }
+            .onChange(of: swipe.isActive) { _, isActive in
+                // 滑着的时候、画面还盖着的时候轮到的那一张没拍成
+                if !isActive { scheduleSnapshotRefresh() }
+            }
             .onChange(of: colorScheme) { _, _ in
                 // 旧截图不清：颜色对不上的不拿来用（TabThumbnail）
                 scheduleSnapshotRefresh()
@@ -842,7 +839,20 @@ private struct TabDetailWorkspace: View {
         .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
+    /// 有 `tabCount` 个标签页、顶栏展开时，页面怎么摆。
+    private func pageLayout(in geometry: GeometryProxy, tabCount: Int) -> PageLayout {
+        let chrome = expandedTopChrome(tabCount: tabCount)
+        let stage = OverviewStage(geometry, hasFloatingSidebar: verticalSizeClass != .compact, topChrome: chrome)
+        return PageLayout(
+            whole: CGRect(origin: stage.originInWindow, size: stage.size),
+            visible: stage.page.offsetBy(dx: stage.originInWindow.x, dy: stage.originInWindow.y),
+            content: stage.contentInWindow, topInset: chrome + noticeInset, isDark: colorScheme == .dark
+        )
+    }
+
     private func handleScrollChromeUpdate(_ sample: ScrollChromeSample) {
+        // 盖着的画面不动，手指一滚就撤，露出底下跟着滚的真页面。网页还没画出来的不撤，撤了是一片白
+        if sample.phase == .dragBegan, model.isCurrentPageDrawn { swipe.uncover(in: model) }
         guard forcedChromeProgress == nil else { return }
         scrollChrome.handle(sample)
     }
@@ -852,56 +862,16 @@ private struct TabDetailWorkspace: View {
         scrollChrome.restore(animated: !overview.isMounted)
     }
 
+    /// 换一次页，标签页、页面、画好没有几处都来要，只拍最后一次。
     private func scheduleSnapshotRefresh() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            // 拍一张要占住主线程两三帧。滚动时主线程不走默认模式，排在这里就会等到停下来再拍。
-            // 从屏幕边缘滑到一半时整页是挪开的，拍到的只有半截；没滑走的话，放手以后再拍
+        snapshotRefresh?.cancel()
+        snapshotRefresh = Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            // 拍一张要占住主线程两三帧。滚动时主线程不走默认模式，排在这里就会等到停下来再拍
             RunLoop.main.perform(inModes: [.default]) {
-                MainActor.assumeIsolated { if !isEdgeDragging { model.captureCurrentTabSnapshot() } }
+                MainActor.assumeIsolated { model.captureCurrentTabSnapshot() }
             }
-        }
-    }
-
-    private func handleEdgeSwipeEnd(translationX: CGFloat, velocityX: CGFloat, width: CGFloat) {
-        let shouldCommitBack = translationX > 0 && (translationX > width * 0.26 || velocityX > 420)
-        let shouldCommitForward = translationX < 0 && (-translationX > width * 0.26 || velocityX < -420)
-
-        if shouldCommitBack && model.canGoBackAlongTrail {
-            if model.isAddressEditing {
-                isEdgeDragging = false
-                edgeDragOffset = 0
-                model.endTrailPreview()
-                model.endAddressEditing()
-                return
-            }
-            withAnimation(.easeOut(duration: 0.16)) { edgeDragOffset = width }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                var tx = Transaction()
-                tx.disablesAnimations = true
-                withTransaction(tx) {
-                    model.goBackAlongTrail()
-                    edgeDragOffset = 0
-                    isEdgeDragging = false
-                    model.endTrailPreview()
-                }
-            }
-        } else if shouldCommitForward && model.currentTab.canGoForwardInHistory {
-            withAnimation(.easeOut(duration: 0.16)) { edgeDragOffset = -width }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                var tx = Transaction()
-                tx.disablesAnimations = true
-                withTransaction(tx) {
-                    model.goForwardAlongTrail()
-                    edgeDragOffset = 0
-                    isEdgeDragging = false
-                    model.endTrailPreview()
-                }
-            }
-        } else {
-            withAnimation(.snappy(duration: 0.24)) { edgeDragOffset = 0 }
-            isEdgeDragging = false
-            model.endTrailPreview()
-            scheduleSnapshotRefresh()
         }
     }
 
@@ -1015,7 +985,7 @@ private struct TabDetailWorkspace: View {
                     .frame(maxWidth: .infinity)
             }
             .ignoresSafeArea(.container, edges: [.top, .bottom])
-            .background(rootBackground.ignoresSafeArea())
+            .background(model.pageBackground(of: page).ignoresSafeArea())
         }
     }
 }
@@ -1024,10 +994,10 @@ private extension WindowModel {
     /// 宽屏顶栏下面要不要留标签条那一行（不随地址栏编辑态变化，避免点地址栏时底层编辑器跳动）。
     var reservesTabStrip: Bool { alwaysShowTabStripOnWide || tabs.count >= 2 }
 
-    /// 顶栏完全展开时占多高，不含安全区。
-    func expandedTopChrome(isWide: Bool, isCompactHeight: Bool) -> CGFloat {
+    /// 顶栏完全展开时占多高，不含安全区。`tabCount`：要问的不是现在这么多个标签页时。
+    func expandedTopChrome(isWide: Bool, isCompactHeight: Bool, tabCount: Int? = nil) -> CGFloat {
         guard isWide else { return 56 }
-        return reservesTabStrip ? 92 : isCompactHeight ? 58 : 54
+        return alwaysShowTabStripOnWide || (tabCount ?? tabs.count) >= 2 ? 92 : isCompactHeight ? 58 : 54
     }
 }
 
@@ -1096,194 +1066,6 @@ private struct OverviewPageLayer<Page: View, Chrome: View>: View {
             isPageDrawn: model.canUncoverPage
         ) {
             OverviewImage(tab: tab, virtualWidth: metrics.virtualWidth)
-        }
-    }
-}
-
-// MARK: - 屏幕边缘跟手侧滑手势桥接（无延迟即时挂载）
-
-private struct ScreenEdgeSwipeInstaller: UIViewRepresentable {
-    let canSwipeBack: Bool
-    let canSwipeForward: Bool
-    let isEdgeBusy: Bool
-    let onBegan: () -> Void
-    let onChanged: (CGFloat) -> Void
-    let onEnded: (CGFloat, CGFloat) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    func makeUIView(context: Context) -> EdgeHostProbeView {
-        let view = EdgeHostProbeView()
-        view.backgroundColor = .clear
-        view.isUserInteractionEnabled = false
-        view.onAttachHost = { [weak coordinator = context.coordinator] host in
-            coordinator?.installRecognizers(on: host)
-        }
-        return view
-    }
-
-    func updateUIView(_ uiView: EdgeHostProbeView, context: Context) {
-        context.coordinator.parent = self
-        uiView.tryAttachNow()
-        context.coordinator.updateEnabledState()
-    }
-
-    static func dismantleUIView(_ uiView: EdgeHostProbeView, coordinator: Coordinator) {
-        coordinator.uninstallRecognizers()
-    }
-
-    final class EdgeHostProbeView: UIView {
-        var onAttachHost: ((UIView) -> Void)?
-
-        override func didMoveToSuperview() {
-            super.didMoveToSuperview()
-            tryAttachNow()
-        }
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            tryAttachNow()
-        }
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            tryAttachNow()
-        }
-
-        func tryAttachNow() {
-            guard window != nil, let host = nearestHostingContainer() else { return }
-            onAttachHost?(host)
-        }
-
-        /// 沿响应链找最近的视图控制器，手势挂在它的根视图上（规则 4：不按类名识别系统私有视图）。
-        private func nearestHostingContainer() -> UIView? {
-            var responder: UIResponder? = next
-            while let current = responder {
-                if let controller = current as? UIViewController {
-                    return controller.view
-                }
-                responder = current.next
-            }
-            return window?.rootViewController?.view
-        }
-    }
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var parent: ScreenEdgeSwipeInstaller
-        private weak var attachedView: UIView?
-        private var leftEdge: UIScreenEdgePanGestureRecognizer?
-        private var rightEdge: UIScreenEdgePanGestureRecognizer?
-        private var detailLeadingPan: UIPanGestureRecognizer?
-
-        init(_ parent: ScreenEdgeSwipeInstaller) {
-            self.parent = parent
-        }
-
-        func installRecognizers(on host: UIView) {
-            if attachedView === host { updateEnabledState(); return }
-            uninstallRecognizers()
-
-            let left = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleEdgePan(_:)))
-            left.edges = .left
-            left.delegate = self
-
-            let right = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleEdgePan(_:)))
-            right.edges = .right
-            right.delegate = self
-
-            let detailPan = UIPanGestureRecognizer(target: self, action: #selector(handleEdgePan(_:)))
-            detailPan.delegate = self
-
-            host.addGestureRecognizer(left)
-            host.addGestureRecognizer(right)
-            host.addGestureRecognizer(detailPan)
-            attachedView = host
-            leftEdge = left
-            rightEdge = right
-            detailLeadingPan = detailPan
-            updateEnabledState()
-        }
-
-        func uninstallRecognizers() {
-            if let host = attachedView {
-                if let left = leftEdge { host.removeGestureRecognizer(left) }
-                if let right = rightEdge { host.removeGestureRecognizer(right) }
-                if let detailPan = detailLeadingPan { host.removeGestureRecognizer(detailPan) }
-            }
-            attachedView = nil
-            leftEdge = nil
-            rightEdge = nil
-            detailLeadingPan = nil
-        }
-
-        func updateEnabledState() {
-            leftEdge?.isEnabled = parent.canSwipeBack
-            detailLeadingPan?.isEnabled = parent.canSwipeBack
-            rightEdge?.isEnabled = parent.canSwipeForward
-        }
-
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard !parent.isEdgeBusy else { return false }
-            guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else { return false }
-            let v = pan.velocity(in: view)
-            let t = pan.translation(in: view)
-            let horizontal = max(abs(v.x), abs(t.x))
-            let vertical = max(abs(v.y), abs(t.y))
-            guard horizontal >= vertical * 0.75 else { return false }
-
-            if pan === leftEdge { return parent.canSwipeBack && (v.x > 0 || t.x > 0) }
-            if pan === detailLeadingPan {
-                let originInWindow = view.convert(CGPoint.zero, to: nil).x
-                guard originInWindow > 20 else { return false }
-                return parent.canSwipeBack && pan.location(in: view).x <= 32 && (v.x > 0 || t.x > 0)
-            }
-            if pan === rightEdge { return parent.canSwipeForward && (v.x < 0 || t.x < 0) }
-            return false
-        }
-
-        func gestureRecognizer(
-            _ gestureRecognizer: UIGestureRecognizer,
-            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
-        ) -> Bool {
-            if otherGestureRecognizer === leftEdge
-                || otherGestureRecognizer === rightEdge
-                || otherGestureRecognizer === detailLeadingPan
-            {
-                return false
-            }
-            guard otherGestureRecognizer is UIPanGestureRecognizer || otherGestureRecognizer is UISwipeGestureRecognizer else {
-                return false
-            }
-            if gestureRecognizer === detailLeadingPan {
-                // 只在详情列未贴屏幕左缘且起手落在最左侧 32pt 内才让其他滚动手势等待，避免全屏拖慢正常滚动
-                guard parent.canSwipeBack, let pan = detailLeadingPan, let view = pan.view else { return false }
-                let originInWindow = view.convert(CGPoint.zero, to: nil).x
-                return originInWindow > 20 && pan.location(in: view).x <= 32
-            }
-            return (gestureRecognizer === leftEdge && parent.canSwipeBack)
-                || (gestureRecognizer === rightEdge && parent.canSwipeForward)
-        }
-
-        @objc private func handleEdgePan(_ pan: UIPanGestureRecognizer) {
-            guard let view = pan.view else { return }
-            let tx = pan.translation(in: view).x
-            let vx = pan.velocity(in: view).x
-            let isBack = (pan === leftEdge || pan === detailLeadingPan)
-            let clamped = isBack ? max(0, tx) : min(0, tx)
-
-            switch pan.state {
-            case .began:
-                parent.onBegan()
-                parent.onChanged(clamped)
-            case .changed:
-                parent.onChanged(clamped)
-            case .ended:
-                parent.onEnded(clamped, vx)
-            case .cancelled, .failed:
-                parent.onEnded(0, 0)
-            default:
-                break
-            }
         }
     }
 }

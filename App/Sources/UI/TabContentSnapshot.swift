@@ -2,30 +2,43 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 标签页内容截图：总览卡片上的缩略图，进出总览时也用它盖在页面上（docs/safari-tabs.md「标签页总览」）：
-//   · 只截内容视图（起始页、编辑器、预览 WKWebView），不含悬浮的顶栏、标签条、底栏；
-//   · 顶栏后面那一截直接不截：系统的顶部边缘虚化画在这一截里，裁掉它，卡片顶部就不会有雾带，
-//     不用临时藏起虚化，也不用为此同步渲染，任何时候都直接取最近画好的一帧
-//     （虚化的渐隐会不会越过这一截，未在真机验证）；
-//   · 按屏幕倍率的一半渲染，不低于 1 倍：卡片宽约为屏宽的三到四成，这个精度够用，内存约为全倍率的四分之一。
+// 页面的画面。一处拍（`TabContentSnapshotter.shoot`），两处用：
+//   · 标签页总览的缩略图，进出总览时也用它盖在页面上（docs/safari-tabs.md「标签页总览」）。只要顶栏以下的内容区，缩到一半存着；
+//   · 侧滑时垫在底下的上一页（`PagePicture`）。整页都要，全倍率。
+// 只拍内容视图（起始页、编辑器、预览 WKWebView），不含悬浮的顶栏、标签条、底栏，直接取最近画好的一帧，不为它另外渲染。
+// 系统的顶部边缘虚化画在顶栏后面那一截里。缩略图裁掉它，卡片顶部就不会有雾带，不用临时藏起虚化。
 
 import ImageIO
 import MarkdownCore
 import UIKit
 import UniformTypeIdentifiers
 
-/// 截图结果。
-struct TabContentSnapshot {
-    let image: UIImage
-    /// 截下的那块区域（已裁掉顶栏后面那一截）在窗口坐标里的位置
-    let frameInWindow: CGRect
-    /// 深色还是浅色时拍的
+/// 页面在窗口里怎么摆。两套布局各报各的（`WorkspaceScreen`）。
+struct PageLayout: Equatable {
+    /// 整页在窗口里的位置，连同压在浮动边栏底下的部分（iPad）
+    var whole = CGRect.null
+    /// 其中看得见的部分
+    var visible = CGRect.null
+    /// 再去掉顶栏后面那一截，就是内容区。缩略图都裁成这一块，和总览的过渡对得上
+    var content = CGRect.null
+    /// 正文停在最顶时，上面让出多少：顶栏展开时的高度，加上横幅
+    var topInset: CGFloat = 0
     var isDark = false
+}
+
+/// 拍下来的一页：看得见的那一块，全倍率。
+struct PageShot {
+    let image: UIImage
+    /// 在窗口里的位置
+    let frame: CGRect
+    var isDark = false
+    /// 内容区一个字都没画出来，或者这一页本来就是空的
+    var isBlank = false
 }
 
 /// 标签页总览卡片上的那一张。
 struct TabThumbnail {
-    let image: UIImage
+    var image: UIImage
     /// 拍的是哪一页。标签页换了页就不拿它用；文稿改名、移走时跟着换（`WindowModel.rewriteWindowReferences`）
     var page: TabPage
     /// 深色还是浅色时拍的。不能一换深浅色就清掉：App 退到后台时系统会临时换一次，各拍一张多任务快照，
@@ -34,96 +47,87 @@ struct TabThumbnail {
 }
 
 enum TabContentSnapshotter {
-    /// 截取 `view` 当前的画面，裁掉顶部 `topInset` 那一截（顶栏、标签条和状态栏后面的留白，边缘虚化就画在这里）
-    /// 和底部 `bottomInset` 那一截。返回 nil：视图不在屏幕上，裁完太小，或者系统说没画全。
-    static func capture(_ view: UIView, croppingTop topInset: CGFloat, bottom bottomInset: CGFloat = 0) -> TabContentSnapshot? {
-        let bounds = view.bounds
-        let cropTop = min(max(0, topInset), bounds.height)
-        let cropBottom = min(max(0, bottomInset), bounds.height - cropTop)
-        let captureRect = CGRect(
-            x: bounds.minX,
-            y: bounds.minY + cropTop,
-            width: bounds.width,
-            height: bounds.height - cropTop - cropBottom
-        )
-        guard view.window != nil,
-              !view.isHidden,
-              captureRect.width > 40,
-              captureRect.height > 40
-        else { return nil }
-
+    /// `views` 从左到右拼满整页（并排时是编辑区和预览）。返回 nil：有一块不在屏幕上，大小和页面对不上（正在转屏），或者系统说没画全。
+    ///
+    /// 位置按页面怎么摆来算，不看视图此刻在窗口里的哪儿：侧滑换页那一刻，这一页整个在屏幕外面，照样画得全
+    /// （iOS 27.3 模拟器上编辑区、网页都和在屏幕上拍的一样，只有顶栏后面的虚化可能没有；真机**未验证**）。
+    /// 半倍率不比全倍率快（iPhone 17e 模拟器都是 25 到 30 毫秒），所以只拍全倍率的，要小的再缩。
+    static func shoot(_ views: [UIView], in layout: PageLayout) -> PageShot? {
+        let width = views.reduce(0) { $0 + $1.bounds.width }, visible = layout.visible
+        guard let scale = views.first?.traitCollection.displayScale, abs(width - layout.whole.width) < 1,
+              visible.width > 40, visible.height > 40,
+              views.allSatisfy({ $0.window != nil && !$0.isHidden && abs($0.bounds.height - layout.whole.height) < 1 }) else { return nil }
         let format = UIGraphicsImageRendererFormat()
-        format.scale = max(1, view.traitCollection.displayScale * 0.5)
+        format.scale = scale
         format.opaque = true
-        // 缩略图用不着广色域，默认的每像素占 8 字节，大一倍
+        // 用不着广色域，默认的每像素占 8 字节，大一倍
         format.preferredRange = .standard
-        // 画布只覆盖裁剪后的区域：整个视图照常画进去，顶上那一截落在画布外面
-        let renderer = UIGraphicsImageRenderer(bounds: captureRect, format: format)
-        var isComplete = false
-        let image = renderer.image { _ in
-            isComplete = view.drawHierarchy(in: bounds, afterScreenUpdates: false)
+        var isComplete = true, isBlank = false
+        // 画布只有看得见的那一块：压在边栏底下的照常画进去，落在画布外面
+        let image = UIGraphicsImageRenderer(bounds: visible, format: format).image { context in
+            var x = layout.whole.minX
+            for view in views {
+                let place = CGRect(x: x, y: layout.whole.minY, width: view.bounds.width, height: view.bounds.height)
+                isComplete = view.drawHierarchy(in: place, afterScreenUpdates: false) && isComplete
+                isBlank = Self.isBlank(place.intersection(layout.content), in: context.cgContext, showing: visible) || isBlank
+                x = place.maxX
+            }
+            // 并排时中间那条细线不在这两个视图里（`DocumentTabView.contentBody`）
+            x = layout.whole.minX
+            UIColor.separator.setFill()
+            for view in views.dropLast() {
+                x += view.bounds.width
+                context.fill(CGRect(x: x, y: layout.whole.minY, width: 1 / scale, height: layout.whole.height), blendMode: .normal)
+            }
         }
         // App 退到后台时系统会换一次深浅色，跟着重拍的那一张，网页已经不画了，拍到的是一片黑
         guard isComplete else { return nil }
-        return TabContentSnapshot(
-            image: image, frameInWindow: view.convert(captureRect, to: nil),
-            isDark: view.traitCollection.userInterfaceStyle == .dark
-        )
+        return PageShot(image: image, frame: visible, isDark: layout.isDark, isBlank: isBlank)
     }
 
-    /// 并排显示时，把编辑器和预览两张图按各自在窗口里的位置左右拼起来（两边裁掉的高度可能差几点，按实际位置对齐）。
-    static func sideBySide(_ left: TabContentSnapshot, _ right: TabContentSnapshot) -> TabContentSnapshot {
-        let union = left.frameInWindow.union(right.frameInWindow)
-        let top = max(left.frameInWindow.minY, right.frameInWindow.minY)
-        let bottom = min(left.frameInWindow.maxY, right.frameInWindow.maxY)
-        let frame = CGRect(x: union.minX, y: top, width: union.width, height: bottom - top)
-        guard frame.width > 1, frame.height > 1 else { return left }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = max(left.image.scale, 1)
-        format.opaque = true
-        format.preferredRange = .standard
-        let image = UIGraphicsImageRenderer(size: frame.size, format: format).image { _ in
-            for part in [left, right] {
-                part.image.draw(in: CGRect(
-                    x: part.frameInWindow.minX - frame.minX,
-                    y: part.frameInWindow.minY - frame.minY,
-                    width: part.frameInWindow.width,
-                    height: part.frameInWindow.height
-                ))
-            }
+    /// `place` 这一块是不是从头到尾一个颜色。有字的页面看几行像素就知道了，整块空白才会看到底。
+    private static func isBlank(_ place: CGRect, in context: CGContext, showing visible: CGRect) -> Bool {
+        guard let data = context.data, context.bitsPerPixel == 32, !place.isEmpty else { return false }
+        let scale = CGFloat(context.width) / visible.width
+        let left = Int((place.minX - visible.minX) * scale), right = min(context.width, Int((place.maxX - visible.minX) * scale))
+        let top = Int((place.minY - visible.minY) * scale), bottom = min(context.height, Int((place.maxY - visible.minY) * scale))
+        guard left >= 0, top >= 0, right > left + 1, bottom > top else { return false }
+        let first = data + top * context.bytesPerRow + left * 4, pixel = first.loadUnaligned(as: UInt32.self)
+        for y in top..<bottom {
+            let row = data + y * context.bytesPerRow + left * 4
+            // 每个像素都和它右边那个一样，整行就是一个颜色
+            guard row.loadUnaligned(as: UInt32.self) == pixel, memcmp(row, row + 4, (right - left - 1) * 4) == 0 else { return false }
         }
-        return TabContentSnapshot(image: image, frameInWindow: frame, isDark: left.isDark)
+        return true
     }
 
-    /// 裁成内容区那一块（窗口坐标）。iPad 的页面铺到浮动边栏底下，那一截是空的；编辑区和预览顶上的留白差几点，也在这里对齐。
-    /// 顶上有横幅时页面整个往下让了一截，那一截用 `background`（页面的底色）补上：不补的话图往上错一截，进出总览时字会跳。
-    static func thumbnail(of snapshot: TabContentSnapshot, page: TabPage, in region: CGRect, background: UIColor) -> TabThumbnail {
-        let style: UIUserInterfaceStyle = snapshot.isDark ? .dark : .light
-        let color = background.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
-        return TabThumbnail(image: image(of: snapshot, in: region, background: color), page: page, isDark: snapshot.isDark)
-    }
-
-    private static func image(of snapshot: TabContentSnapshot, in region: CGRect, background: UIColor) -> UIImage {
-        let image = snapshot.image, frame = snapshot.frameInWindow
-        let part = frame.intersection(region)
-        guard part.width > 40, part.height > 40 else { return image }
-        // 往里取整：按半倍率拍，边上那一行像素可能只画了一半，留着就是一条灰线
-        func pixels(_ points: CGFloat, _ rule: FloatingPointRoundingRule) -> CGFloat { (points * image.scale).rounded(rule) }
-        let left = pixels(part.minX - frame.minX, .up), top = pixels(part.minY - frame.minY, .up)
-        let right = pixels(part.maxX - frame.minX, .down), bottom = pixels(part.maxY - frame.minY, .down)
-        guard let cropped = image.cgImage?.cropping(to: CGRect(x: left, y: top, width: right - left, height: bottom - top)) else { return image }
-        let result = UIImage(cgImage: cropped, scale: image.scale, orientation: .up), gap = part.minY - region.minY
-        guard gap > 1 else { return result }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = image.scale
-        format.opaque = true
-        format.preferredRange = .standard
-        let size = CGSize(width: result.size.width, height: result.size.height + gap)
-        return UIGraphicsImageRenderer(size: size, format: format).image { context in
-            background.setFill()
-            context.fill(CGRect(origin: .zero, size: size))
-            result.draw(at: CGPoint(x: 0, y: gap))
+    /// 只要内容区那一块当缩略图。裁出来的和原图共用一份内存，还是全倍率，留着以前要缩小（`shrunk`）。
+    static func thumbnail(of shot: PageShot, page: TabPage, in region: CGRect) -> TabThumbnail {
+        var thumbnail = TabThumbnail(image: shot.image, page: page, isDark: shot.isDark)
+        let part = shot.frame.intersection(region), scale = shot.image.scale
+        guard part.width > 40, part.height > 40 else { return thumbnail }
+        // 往里取整：边上那一行像素可能只画了一半，留着就是一条灰线
+        func pixels(_ points: CGFloat, _ rule: FloatingPointRoundingRule) -> CGFloat { (points * scale).rounded(rule) }
+        let left = pixels(part.minX - shot.frame.minX, .up), top = pixels(part.minY - shot.frame.minY, .up)
+        let right = pixels(part.maxX - shot.frame.minX, .down), bottom = pixels(part.maxY - shot.frame.minY, .down)
+        if let cropped = shot.image.cgImage?.cropping(to: CGRect(x: left, y: top, width: right - left, height: bottom - top)) {
+            thumbnail.image = UIImage(cgImage: cropped, scale: scale, orientation: .up)
         }
+        return thumbnail
+    }
+
+    /// 缩到一半，不低于 1 倍：卡片宽约为屏宽的三到四成，这个精度够用，内存是原来的四分之一。在后台缩，不占主线程。
+    @concurrent nonisolated static func shrunk(_ image: UIImage) async -> UIImage? {
+        let scale = max(1, image.scale / 2)
+        guard scale < image.scale, let source = image.cgImage else { return image }
+        let width = Int((image.size.width * scale).rounded()), height = Int((image.size.height * scale).rounded())
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage().map { UIImage(cgImage: $0, scale: scale, orientation: .up) }
     }
 }
 

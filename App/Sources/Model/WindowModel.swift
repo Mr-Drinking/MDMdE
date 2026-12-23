@@ -6,7 +6,8 @@
 // 支持多窗口同时浏览不同文档。跨窗口共享的部分在 SharedAppStore.swift。
 //
 // 这个文件放存储属性、生命周期、当前标签页的派生属性、弹窗互斥和共享；其余操作按职责放在扩展里：
-//   · WindowModel+Tabs.swift：选中、新建、复制、重排、重新打开标签页，总览用的截图，预览与查找，标签页的标题；
+//   · WindowModel+Tabs.swift：选中、新建、复制、重排、重新打开标签页，总览的开合和卡片，预览与查找，标签页的标题；
+//   · WindowModel+Pictures.swift：离开一页时拍一张，留给总览的卡片和侧滑垫底；
 //   · WindowModel+Navigation.swift：后退前进、打开文稿和链接，离开文稿、关标签页之前先把文稿存好的事务；
 //   · WindowModel+Search.swift：路径直达、全文搜索；
 //   · WindowModel+FileOperations.swift：新建、导入、拷贝剪切粘贴、改名、移动、删除；
@@ -154,6 +155,8 @@ final class WindowModel {
     var discardedCloseBindings: [UUID: SessionID] = [:]
     var tabs: [BrowserTab] = [] {
         didSet {
+            // 要在下面改会话的绑定以前：离开的那一页还要按原来的绑定找会话
+            if let old = oldValue.first(where: { $0.id == selectedID }), old.currentPage != currentPage { pageLeft(old) }
             let oldPages = Dictionary(oldValue.map { ($0.id, $0.currentPage) }, uniquingKeysWith: { first, _ in first })
             let live = Set(tabs.map(\.id))
             sessionIDByTab = sessionIDByTab.filter { live.contains($0.key) }
@@ -172,6 +175,7 @@ final class WindowModel {
 
     var selectedID: UUID {
         didSet {
+            if selectedID != oldValue, let old = tabs.first(where: { $0.id == oldValue }) { pageLeft(old) }
             overview.heroID = selectedID
             saveTabs()
         }
@@ -243,7 +247,7 @@ final class WindowModel {
     @ObservationIgnored var isRetired = false
     @ObservationIgnored private var dialogWatch: Task<Void, Never>?
     /// 关文稿的标签页前正在存盘：存不进时紧接着要弹补救框（「无法保存“X”」），这段时间常驻文件面板不随键盘收起而弹出
-    private(set) var isSavingBeforeClose = false
+    var isSavingBeforeClose: Bool { !pendingTabClosures.isEmpty }
     /// 系统共享表单正在准备或显示，不再发起第二次。准备可能要下载几分钟，那时弹窗、总览、设置都照常。
     private(set) var isPresentingShareSheet = false
     /// 共享表单真的在屏幕上了：钉住窄屏常驻文件面板，免得共享扩展里弹键盘把面板和共享表单一起带走。
@@ -274,7 +278,7 @@ final class WindowModel {
         if isPrimaryTabPersistence { shared.thumbnailDisk?.rename(tab, from: old, to: new) }
     }
 
-    /// 从磁盘取回来的，不用再存一遍。
+    /// 不用存盘的：从磁盘取回来的，刚拍好、马上要换成小的。
     func adoptStoredThumbnails(_ found: [UUID: TabThumbnail]) {
         tabSnapshots.merge(found) { _, stored in stored }
     }
@@ -287,27 +291,17 @@ final class WindowModel {
         tabs.reduce(into: [:]) { $0[$1.id] = $1.documentPath }
     }
     /// 页面的底色：起始页用分组底色，编辑区、预览跟着外观设置。
-    func pageBackground(of tab: BrowserTab) -> Color { Color(pageBackgroundColor(of: tab)) }
+    func pageBackground(of tab: BrowserTab) -> Color { pageBackground(of: tab.currentPage) }
+    func pageBackground(of page: TabPage) -> Color { Color(pageBackgroundColor(of: page)) }
+    func pageBackgroundColor(of tab: BrowserTab) -> UIColor { pageBackgroundColor(of: tab.currentPage) }
 
-    func pageBackgroundColor(of tab: BrowserTab) -> UIColor {
-        tab.currentPage == .startPage
+    private func pageBackgroundColor(of page: TabPage) -> UIColor {
+        page == .startPage
             ? .systemGroupedBackground
             : EditorPreferences.editorBackgroundColor(usesOLEDBlack: editorPreferences.usesOLEDBlack)
     }
 
-    /// 当前页已经画在屏幕上了：文稿读出来了，有预览的，网页也换上这一篇的字了（公式和图随后补）。
-    /// 打不开的、在等下载的，屏幕上的说明就是它的画面。
-    var isCurrentPageDrawn: Bool {
-        guard currentPage != .startPage, let session = existingSession(for: currentTab),
-              session.loadError == nil, !session.isDownloadingFromICloud else { return true }
-        guard session.isLoaded else { return false }
-        return currentDisplay == .edit || screen.renderedPreview?.document == ObjectIdentifier(session)
-    }
-
-    /// 从总览回来时，盖在页面上的缩略图可以撤了：页面画好了，或者没有这一页的画面，盖着的只是个替身。
-    var canUncoverPage: Bool { isCurrentPageDrawn || tabSnapshots[selectedID]?.page != currentPage }
-
-    /// 边缘滑动时，底下露出来的那一页的开头，按路径记（`beginTrailPreview`）。
+    /// 侧滑时，底下露出来的那一页的开头，按路径记（`beginTrailPreview`）。
     var trailSnippets: [String: String] = [:]
     @ObservationIgnored var trailLoads: [Task<Void, Never>] = []
 
@@ -329,7 +323,7 @@ final class WindowModel {
     @ObservationIgnored var textSearchTask: Task<Void, Never>?
     /// 仅在云端的文件要下载完再用快速查看打开，这是等着的那个任务。打开别的、弹别的之前取消。
     @ObservationIgnored var pendingQuickLookTask: Task<Void, Never>?
-    @ObservationIgnored private var pendingTabClosures: Set<UUID> = []
+    private var pendingTabClosures: Set<UUID> = []
     @ObservationIgnored private var fileChangeSubscription: UUID?
 
     private static let sidebarKey = "mdmde_sidebarExpanded_v1"
@@ -695,13 +689,11 @@ final class WindowModel {
     /// 和 `endSettlingTabs` 成对调用。
     func beginSettlingTabs(_ ids: Set<UUID>) {
         pendingTabClosures.formUnion(ids)
-        isSavingBeforeClose = true
     }
 
     /// 这些标签页安顿完了：存好了、弹了补救框，或者这笔事务作废。
     func endSettlingTabs(_ ids: Set<UUID>) {
         pendingTabClosures.subtract(ids)
-        isSavingBeforeClose = !pendingTabClosures.isEmpty
     }
 
     /// 文件列表的剪贴板记下这一项：拷贝、剪切，或者它被改名、移走以后换成新路径。

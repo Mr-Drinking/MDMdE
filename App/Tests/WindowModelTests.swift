@@ -563,6 +563,114 @@ final class WindowModelTests: XCTestCase {
         )
     }
 
+    // MARK: - 返回和前进
+
+    /// 侧滑和设成「返回上一个文件」的按钮走同样的步子：逐页后退、前进，到头不动；没存的字先存好再离开。
+    func testSwipingAndTheButtonsWalkTheSameHistory() async throws {
+        typealias Step = (WindowModel) -> Void
+        let walks: [(name: String, back: Step, forward: Step)] = [
+            ("按钮", { $0.tapBack(usesSidebar: false) }, { $0.tapForward(usesSidebar: false) }),
+            ("侧滑", { $0.goBackAlongTrail() }, { $0.goForwardAlongTrail() }),
+        ]
+        for walk in walks {
+            let app = launch(try makeEnvironment(), primary: false)
+            let win = app.win
+            win.navBehavior = .previousFile
+            var docs: [String] = []
+            for name in ["甲", "乙", "丙"] { docs.append(try await app.store.createDocument(in: folder, named: name)) }
+            for doc in docs {
+                win.openFile(doc)
+                try await waitUntil { win.documentSession(for: doc)?.isLoaded == true }
+            }
+            XCTAssertEqual(win.tabs.count, 1, walk.name)
+
+            let last = try XCTUnwrap(win.documentSession(for: docs[2]))
+            last.applyExternalBatchReplacement("离开前没存的字。\n")
+            XCTAssertTrue(last.needsAttentionBeforeLeaving, walk.name)
+            walk.back(win)
+            try await waitUntil { win.currentDocument == docs[1] }
+            let saved = try String(contentsOf: XCTUnwrap(app.store.url(for: docs[2])), encoding: .utf8)
+            XCTAssertEqual(saved, "离开前没存的字。\n", walk.name)
+
+            walk.back(win)
+            XCTAssertEqual(win.currentDocument, docs[0], walk.name)
+            walk.forward(win)
+            XCTAssertEqual(win.currentDocument, docs[1], walk.name)
+            walk.forward(win)
+            XCTAssertEqual(win.currentDocument, docs[2], walk.name)
+            walk.forward(win)
+            XCTAssertEqual(win.currentDocument, docs[2], "\(walk.name)：到头了，不动")
+        }
+    }
+
+    /// 没有上一页可退的，侧滑回打开它的那个标签页，顺手关掉自己（照 Safari，作者定）：没存的字先存好，
+    /// 能从「最近关闭」找回来接着读。来源已经关掉的回起始页，能前进回来。按钮设成哪一种都一样。
+    func testSwipingBackFromALinkedTabClosesItAndReturnsToItsOpener() async throws {
+        for behavior in NavButtonBehavior.allCases {
+            let app = launch(try makeEnvironment(), primary: false)
+            let win = app.win
+            win.navBehavior = behavior
+            let source = try await app.store.createDocument(in: folder, named: "来源")
+            let linked = try await app.store.createDocument(in: folder, named: "链接")
+            win.openFile(source)
+            let opener = win.selectedID
+            win.openFile(linked, inNewTab: true)
+            let session = try XCTUnwrap(win.documentSession(for: linked))
+            try await waitUntil { session.isLoaded }
+            session.applyExternalBatchReplacement("第一行\n第二行\n")
+            let editor = session.editorController(for: win.windowID, preferences: EditorPreferences())
+            editor.textView.selectedRanges = [NSRange(location: 4, length: 0)]
+
+            XCTAssertTrue(win.canGoBackAlongTrail)
+            win.goBackAlongTrail()
+            try await waitUntil { win.selectedID == opener }
+            XCTAssertEqual(win.tabs.map(\.id), [opener], "\(behavior.displayTitle)：链接那一页关掉了")
+            XCTAssertEqual(win.recentlyClosed.first?.documentPath, linked, behavior.displayTitle)
+            XCTAssertEqual(try String(contentsOf: XCTUnwrap(app.store.url(for: linked)), encoding: .utf8), "第一行\n第二行\n")
+
+            win.reopenMostRecentlyClosedTab()
+            let tab = win.selectedID
+            XCTAssertEqual(win.currentDocument, linked, behavior.displayTitle)
+            let reopened = try XCTUnwrap(win.documentSession(for: linked)).editorController(for: win.windowID, preferences: EditorPreferences())
+            XCTAssertEqual(reopened.textView.selectedRanges.first?.location, 4, "\(behavior.displayTitle)：找回来接着读")
+            win.closeTab(opener)
+            try await waitUntil { win.tabs.map(\.id) == [tab] }
+            win.goBackAlongTrail()
+            try await waitUntil { win.currentPage == .startPage }
+            XCTAssertEqual(win.tabs.map(\.id), [tab], "没有来源可回，留着自己")
+            XCTAssertFalse(win.canGoBackAlongTrail, behavior.displayTitle)
+            win.goForwardAlongTrail()
+            XCTAssertEqual(win.currentDocument, linked, behavior.displayTitle)
+        }
+    }
+
+    /// 自己还有更早的历史就先退历史，退到头才回来源。存不进、有冲突的关不掉，留在原页上问。
+    func testSwipingBackKeepsATabThatCannotBeClosedYet() async throws {
+        let app = launch(try makeEnvironment(), primary: false)
+        let win = app.win
+        var docs: [String] = []
+        for name in ["来源", "链接", "又一篇"] { docs.append(try await app.store.createDocument(in: folder, named: name)) }
+        win.openFile(docs[0])
+        let opener = win.selectedID
+        win.openFile(docs[1], inNewTab: true)
+        let tab = win.selectedID
+        win.openFile(docs[2])
+        win.goBackAlongTrail()
+        try await waitUntil { win.currentDocument == docs[1] }
+        XCTAssertEqual(win.tabs.map(\.id), [opener, tab], "先退自己的历史")
+
+        let session = try XCTUnwrap(win.documentSession(for: docs[1]))
+        try await waitUntil { session.isLoaded }
+        session.hasExternalConflict = true
+        win.goBackAlongTrail()
+        try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
+        XCTAssertEqual(win.tabs.map(\.id), [opener, tab])
+        XCTAssertEqual(win.selectedID, tab)
+        XCTAssertEqual(win.currentDocument, docs[1])
+        XCTAssertTrue(win.recentlyClosed.isEmpty)
+        win.cancelUnsavedClose()
+    }
+
     /// 导入复用前要知道哪些文稿还有未保存的更改：会话池接到存储上，存好以后就不再算。
     func testUnsavedSessionsAreReportedToImportReuse() async throws {
         let env = try makeEnvironment()

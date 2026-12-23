@@ -44,8 +44,8 @@ final class DocumentSession: DocumentSessionCore {
         var callbacks: WindowCallbacks?
         /// 让这个窗口的预览滚到某一行；预览接上才有。
         var previewScrollHandler: ((Double) -> Void)?
-        /// 截这个窗口的预览画面；预览接上才有。
-        var previewSnapshotProvider: (() -> TabContentSnapshot?)?
+        /// 这个窗口显示着这一篇的网页视图；预览接上才有。
+        var previewView: (() -> UIView?)?
         /// 并排时编辑区和预览谁带谁滚。
         var scrollSync = ScrollSyncLogic()
         /// 编辑区最近的顶行（0 基源码行号，带小数）。
@@ -105,11 +105,11 @@ final class DocumentSession: DocumentSessionCore {
         return Int(window.liveTopLine)
     }
 
-    func setPreviewSnapshotProvider(_ provider: (() -> TabContentSnapshot?)?, for windowID: UUID) {
+    func setPreviewView(_ provider: (() -> UIView?)?, for windowID: UUID) {
         if let provider {
-            windows[windowID, default: WindowState()].previewSnapshotProvider = provider
+            windows[windowID, default: WindowState()].previewView = provider
         } else {
-            windows[windowID]?.previewSnapshotProvider = nil
+            windows[windowID]?.previewView = nil
         }
     }
 
@@ -584,22 +584,31 @@ final class DocumentSession: DocumentSessionCore {
         windows.compactMap { windowID, state in state.editor.map { (windowID, $0) } }
     }
 
-    // MARK: - 截图与视口
+    // MARK: - 画面与视口
 
-    /// 抓取纯内容区域页面截图。
-    func captureContentSnapshot(display: DocDisplay, windowID: UUID) -> TabContentSnapshot? {
-        let controller = existingEditorController(for: windowID)
-            ?? mostRecentEditorWindowID().flatMap { existingEditorController(for: $0) }
-        let previewProvider = windows[windowID]?.previewSnapshotProvider
+    /// 这一页在这个窗口里的内容视图，从左到右。并排时少了哪一半都不算。
+    func pageViews(display: DocDisplay, windowID: UUID) -> [UIView]? {
+        let editor = existingEditorController(for: windowID)?.viewIfLoaded
+        // 先取出来再调：回调会回来读这张表
+        let previewView = windows[windowID]?.previewView
         switch display {
-        case .preview:
-            return previewProvider?()
-        case .edit:
-            return controller?.capturePureContentSnapshot()
+        case .edit: return editor.map { [$0] }
+        case .preview: return previewView?().map { [$0] }
         case .split:
-            // 少了哪一半都不要：App 退到后台时网页已经不画了，只剩编辑区的那半张会盖掉原来完整的
-            guard let left = controller?.capturePureContentSnapshot(), let right = previewProvider?() else { return nil }
-            return TabContentSnapshotter.sideBySide(left, right)
+            guard let editor, let preview = previewView?() else { return nil }
+            return [editor, preview]
+        }
+    }
+
+    /// 这一页在这个窗口里滚到哪儿了。只读现成的数，不为它排版；两次读到的一样，画出来的位置就一样。
+    /// 预览没滚过时从编辑区那里开始（`previewStartLine`），所以这时记编辑区的。
+    func scrollPlace(display: DocDisplay, windowID: UUID) -> [Double] {
+        let editor = existingEditorController(for: windowID).flatMap { $0.isViewLoaded ? Double($0.textView.contentOffset.y) : nil } ?? 0
+        let line = previewScrolledLine(for: windowID)
+        switch display {
+        case .edit: return [editor]
+        case .preview: return [line ?? editor]
+        case .split: return [editor, line ?? -1]
         }
     }
 

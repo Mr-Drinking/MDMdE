@@ -248,12 +248,20 @@ final class TabOverviewTests: XCTestCase {
         try await stored(in: env, 1)
     }
 
-    /// 顶上有横幅时页面整个往下让了一截，图上补出同样高的一截底色。贴着顶放的话，进出总览时字会上下跳。
+    /// 顶上有横幅时页面整个往下让了一截，缩略图上也空着同样高的一截底色。贴着顶放的话，进出总览时字会上下跳。
     func testThumbnailKeepsItsPlaceUnderABanner() throws {
-        let shot = TabContentSnapshot(image: picture(.red), frameInWindow: CGRect(x: 0, y: 160, width: 60, height: 80))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        // 蓝的是底色，正文从 160 开始
+        let whole = CGRect(x: 0, y: 0, width: 60, height: 240)
+        let shot = PageShot(image: UIGraphicsImageRenderer(size: whole.size, format: format).image {
+            UIColor.blue.setFill()
+            $0.fill(whole)
+            UIColor.red.setFill()
+            $0.fill(CGRect(x: 0, y: 160, width: 60, height: 80))
+        }, frame: whole)
         func thumbnail(from top: CGFloat) -> UIImage {
-            let region = CGRect(x: 0, y: top, width: 60, height: 240 - top)
-            return TabContentSnapshotter.thumbnail(of: shot, page: .startPage, in: region, background: .blue).image
+            TabContentSnapshotter.thumbnail(of: shot, page: .startPage, in: CGRect(x: 0, y: top, width: 60, height: 240 - top)).image
         }
         XCTAssertEqual(thumbnail(from: 160).size, CGSize(width: 60, height: 80), "没有横幅")
         let shifted = thumbnail(from: 100)
@@ -278,8 +286,10 @@ final class TabOverviewTests: XCTestCase {
                 return app.win.tabSnapshots[app.win.selectedID] != nil
             }
         }
+        // 先是全倍率的，后台缩小了再换
+        try await waitUntil("缩小") { app.win.tabSnapshots[app.win.selectedID]?.image.scale == app.window.traitCollection.displayScale / 2 }
         let whole = try XCTUnwrap(app.win.tabSnapshots[app.win.selectedID]).image
-        app.win.existingSession(for: app.win.currentTab)?.setPreviewSnapshotProvider({ nil }, for: app.win.windowID)
+        app.win.existingSession(for: app.win.currentTab)?.setPreviewView({ nil }, for: app.win.windowID)
         app.win.captureCurrentTabSnapshot()
         XCTAssertIdentical(app.win.tabSnapshots[app.win.selectedID]?.image, whole)
     }
@@ -290,13 +300,32 @@ final class TabOverviewTests: XCTestCase {
         let window = UIWindow(windowScene: scene), view = UIView(frame: window.bounds)
         view.backgroundColor = .red
         window.addSubview(view)
-        XCTAssertNil(TabContentSnapshotter.capture(view, croppingTop: 0), "窗口从来没有显示过")
+        let layout = PageLayout(whole: window.bounds, visible: window.bounds, content: window.bounds)
+        XCTAssertNil(TabContentSnapshotter.shoot([view], in: layout), "窗口从来没有显示过")
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-        let shot = try XCTUnwrap(TabContentSnapshotter.capture(view, croppingTop: 100))
-        XCTAssertEqual(shot.frameInWindow, CGRect(x: 0, y: 100, width: window.bounds.width, height: window.bounds.height - 100))
+        let shot = try XCTUnwrap(TabContentSnapshotter.shoot([view], in: layout))
+        XCTAssertEqual(shot.frame, window.bounds)
         XCTAssertEqual(try average(TabThumbnail(image: shot.image, page: .startPage)), .init(red: 255, green: 0, blue: 0))
+    }
+
+    /// 拍下来的先在后台缩小了再存。这期间标签页关掉了就不存，不然关掉以后磁盘上还留着它的画面；没关的照常存。
+    func testThumbnailTakenJustBeforeClosingIsNotStored() async throws {
+        let app = try await launchInAWindow(tabs: 2), win = app.win
+        let disk = try XCTUnwrap(app.shared.thumbnailDisk), closing = win.currentTab
+        win.captureCurrentTabSnapshot()
+        XCTAssertNotNil(win.tabSnapshots[closing.id])
+        // 一口气关掉，赶在缩小之前
+        win.tabs.removeAll { $0.id == closing.id }
+        win.selectedID = win.tabs[0].id
+        for _ in 0..<20 {
+            try await Task.sleep(for: .milliseconds(50))
+            let stored = await disk.load([closing.id: closing.documentPath!])
+            XCTAssertTrue(stored.isEmpty, "关掉以后又存了一张")
+        }
+        let kept = await disk.load(win.documentsByTab)
+        XCTAssertEqual(Set(kept.keys), Set(win.tabs.map(\.id)))
     }
 
     /// 关掉标签页、文稿改名、换页，磁盘上的都跟着；第二个窗口的不存，主窗口关掉以后由它接手。
@@ -482,14 +511,14 @@ final class TabOverviewTests: XCTestCase {
             for landscape in [false, true, false] {
                 try await rotate(scene, landscape: landscape)
                 try await waitUntilItStays(landscape ? "转成横屏的内容区" : "转成竖屏的内容区") {
-                    let screen = app.window.bounds, region = app.win.screen.contentRegion
+                    let screen = app.window.bounds, region = app.win.screen.layout.content
                     return (screen.width > screen.height) == landscape && app.win.usesSidebarLayout == landscape
                         && abs(region.width - screen.width) < 0.5 && abs(region.maxY - screen.maxY) < 0.5
                 }
                 // 上一套布局还没拆就又转回来时，编辑器要等它拆掉才换过来
                 let editor = app.win.existingSession(for: app.win.currentTab)?.existingEditorController(for: app.win.windowID)
                 try await waitUntil("编辑区也换过来") { editor?.view.window != nil && editor?.view.bounds.width == app.window.bounds.width }
-                let region = app.win.screen.contentRegion
+                let region = app.win.screen.layout.content
                 app.win.setThumbnail(nil, for: app.win.selectedID)
                 app.win.captureCurrentTabSnapshot()
                 let shot = try XCTUnwrap(app.win.thumbnail(of: app.win.currentTab, isDark: app.window.traitCollection.userInterfaceStyle == .dark))
@@ -736,13 +765,18 @@ final class TabOverviewTests: XCTestCase {
     /// 等后台存完、删完，磁盘上正好这么多张。
     private func stored(in env: Environment, _ count: Int, line: UInt = #line) async throws {
         try await waitUntil("磁盘上应该有\(count)张", line: line) {
-            (try? FileManager.default.contentsOfDirectory(atPath: env.thumbnails.path).count) ?? 0 == count
+            (try? self.storedFiles(in: env).count) ?? 0 == count
         }
+    }
+
+    /// 存好了的那些。正在写的另有一个临时文件（`….heic.sb-…`），写完就没了，不能算。
+    private func storedFiles(in env: Environment) throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(at: env.thumbnails, includingPropertiesForKeys: nil).filter { $0.pathExtension == "heic" }
     }
 
     /// 各标签页的那一张是什么时候写的。文件名以标签页的标识开头。
     private func modificationDates(in env: Environment) throws -> [UUID: Date] {
-        try FileManager.default.contentsOfDirectory(at: env.thumbnails, includingPropertiesForKeys: nil).reduce(into: [:]) { dates, url in
+        try storedFiles(in: env).reduce(into: [:]) { dates, url in
             guard let tab = UUID(uuidString: String(url.lastPathComponent.prefix(36))) else { return }
             dates[tab] = try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
         }

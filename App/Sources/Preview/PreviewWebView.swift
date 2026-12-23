@@ -768,9 +768,11 @@ struct GFMPreviewWebView: UIViewRepresentable {
     var onCrashLimitReached: ((Bool) -> Void)?
     var onRegisterScrollToLineHandler: ((@escaping (Double) -> Void) -> Void)?
     var onRegisterReloadHandler: ((@escaping () -> Void) -> Void)?
-    var onRegisterSnapshotProvider: ((@escaping () -> TabContentSnapshot?) -> Void)?
+    var onRegisterView: ((@escaping () -> UIView?) -> Void)?
     /// 画好了哪一篇；重新载入、拆掉时为 nil。第二个参数是哪个网页视图。同一个网页换文稿要重新渲染，这之前还是上一篇
     var onRendered: ((_ document: ObjectIdentifier?, _ view: ObjectIdentifier) -> Void)?
+    /// 开始重排时报 false，公式和图都补上了报 true
+    var onTypeset: ((Bool) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -841,9 +843,9 @@ struct GFMPreviewWebView: UIViewRepresentable {
         // 网页视图的滚动视图允许另设代理（WebKit 自己的代理另存一份），顶栏收起要知道按下、松手、停稳
         webView.scrollView.delegate = coord
         let registeredIdentity = documentIdentity
-        onRegisterSnapshotProvider? { [weak coord] in
+        onRegisterView? { [weak coord] in
             guard let coord, coord.activeDocumentIdentity == registeredIdentity else { return nil }
-            return coord.captureWebViewSnapshot()
+            return coord.webView
         }
         onRegisterScrollToLineHandler? { [weak coord] line in
             guard let coord, coord.activeDocumentIdentity == registeredIdentity else { return }
@@ -865,9 +867,9 @@ struct GFMPreviewWebView: UIViewRepresentable {
         webView.overrideUserInterfaceStyle = theme.uiStyle
 
         let registeredIdentity = documentIdentity
-        onRegisterSnapshotProvider? { [weak coord] in
+        onRegisterView? { [weak coord] in
             guard let coord, coord.activeDocumentIdentity == registeredIdentity else { return nil }
-            return coord.captureWebViewSnapshot()
+            return coord.webView
         }
         onRegisterScrollToLineHandler? { [weak coord] line in
             guard let coord, coord.activeDocumentIdentity == registeredIdentity else { return }
@@ -962,10 +964,18 @@ struct GFMPreviewWebView: UIViewRepresentable {
         return { line: prevLine + (b > a ? (y - a) / (b - a) : 0) * (nextLine - prevLine), readingLine };
       }
 
+      // 音视频占着页面上哪几块：在上面横着拖是拖进度条，右滑返回要让开
+      const reportMedia = () => post({ type: 'media', frames: Array.from(document.querySelectorAll('video, audio'), (el) => {
+        const r = el.getBoundingClientRect();
+        return [r.left + window.scrollX, r.top + window.scrollY, r.width, r.height];
+      }) });
+
       document.addEventListener('mdmde-preview-status', (ev) => {
         const d = ev && ev.detail;
         if (!d || (d.type !== 'ready' && d.type !== 'shown' && d.type !== 'rendered')) return;
         post(d);
+        if (d.type === 'ready') new ResizeObserver(reportMedia).observe(document.getElementById('content'));
+        else reportMedia();
       });
 
       let scrollRaf = 0;
@@ -1020,6 +1030,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
         private var lastRenderedRevision: Int = -1
         /// 第几次渲染：网页说「字换上了」时带回来，认得出是不是最新这一次
         private var renderSerial = 0
+        /// 字已经换上的是第几次重排
+        private var shownSerial = 0
         private var lastOLED: Bool?
         private var lastFontSize: CGFloat?
         private var lastTopInset: CGFloat?
@@ -1030,6 +1042,11 @@ struct GFMPreviewWebView: UIViewRepresentable {
         private var lastSyncedLine: Double?
         private var renderTask: Task<Void, Never>?
         private var consecutiveCrashCount = 0
+        /// 音视频占着页面上哪几块。
+        private var mediaFrames: [CGRect] = []
+
+        /// 页面上这一点（滚动视图的坐标）是不是音视频。
+        func hasMedia(at point: CGPoint) -> Bool { mediaFrames.contains { $0.contains(point) } }
 
         var needsShellReload: Bool {
             !isPageReady && webView?.isLoading != true
@@ -1136,12 +1153,6 @@ struct GFMPreviewWebView: UIViewRepresentable {
             webView.evaluateJavaScript("MDPreview.scrollToLine(\(line)); 0", in: nil, in: .page, completionHandler: nil)
         }
 
-        /// 截取预览画面。页面顶部的留白（topContentInset，顶缘虚化画在这里）直接裁掉。
-        func captureWebViewSnapshot() -> TabContentSnapshot? {
-            guard let webView else { return nil }
-            return TabContentSnapshotter.capture(webView, croppingTop: parent.topContentInset)
-        }
-
         func updateIfNeeded(
             documentIdentity: ObjectIdentifier,
             markdown: String,
@@ -1196,6 +1207,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
             guard let webView else { return }
             renderTask?.cancel()
             renderSerial += 1
+            parent.onTypeset?(false)
             var options: [String: Any] = ["serial": renderSerial]
             if let line { options["line"] = line }
             renderTask = Task { @MainActor [weak self, weak webView] in
@@ -1303,6 +1315,15 @@ struct GFMPreviewWebView: UIViewRepresentable {
 
         // MARK: WKScriptMessageHandler（仅接收来自主框架预览外壳的消息）
 
+        /// 等网页里刚换上的真的到了屏幕上：让它自己再画两帧。不能按固定的时间等，刚建的网页要先把整页交出来，
+        /// 字换上以后还要两三百毫秒才看得见（iOS 27.3 模拟器）。
+        private func reachScreen() async {
+            _ = try? await webView?.callAsyncJavaScript(
+                "await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))",
+                arguments: [:], in: nil, contentWorld: .page
+            )
+        }
+
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame,
                   message.frameInfo.securityOrigin.protocol == PreviewSchemeHandler.scheme,
@@ -1328,16 +1349,27 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 )
             case "shown":
                 guard (dict["serial"] as? NSNumber)?.intValue == renderSerial, let identity = lastRenderedDocumentIdentity else { return }
+                shownSerial = renderSerial
                 Task {
-                    // 网页里换好了，再过一两帧才画到屏幕上
-                    try? await Task.sleep(for: .milliseconds(34))
+                    await self.reachScreen()
                     if self.webView != nil, self.lastRenderedDocumentIdentity == identity {
                         self.parent.onRendered?(identity, ObjectIdentifier(self))
                     }
                 }
+            case "media":
+                mediaFrames = (dict["frames"] as? [[Double]] ?? []).filter { $0.count == 4 }.map {
+                    CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3])
+                }
             case "rendered":
                 consecutiveCrashCount = 0
                 parent.onCrashLimitReached?(false)
+                // 换文稿时，上一篇的这一声可能刚好迟到
+                let serial = renderSerial
+                guard shownSerial == serial else { return }
+                Task {
+                    await self.reachScreen()
+                    if self.webView != nil, self.renderSerial == serial { self.parent.onTypeset?(true) }
+                }
             case "scroll":
                 if let line = (dict["line"] as? NSNumber)?.doubleValue,
                    let readingLine = (dict["readingLine"] as? NSNumber)?.intValue {

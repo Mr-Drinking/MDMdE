@@ -813,17 +813,25 @@ struct GFMPreviewWebView: UIViewRepresentable {
         webView.scrollView.backgroundColor = bg
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.topEdgeEffect.style = .soft
+        // 右边不让安全区：横屏时滚动条贴着屏幕边，和 Safari 一样，只有正文避开刘海。
+        // 系统默认会替滚动条补上安全区，要关掉；上下的安全区已经算在传进来的边距里
+        webView.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
         webView.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(
             top: max(0, scrollIndicatorTopInset),
             left: 0,
             bottom: max(0, scrollIndicatorBottomInset),
-            right: max(0, trailingContentInset)
+            right: 0
         )
         webView.scrollView.bouncesZoom = false
         webView.scrollView.minimumZoomScale = 1.0
         webView.scrollView.maximumZoomScale = 1.0
         webView.scrollView.pinchGestureRecognizer?.isEnabled = false
         webView.overrideUserInterfaceStyle = theme.uiStyle
+        Self.updateIndicatorStyle(of: webView)
+        // 「跟随系统」时换深浅色不一定经过 updateUIView，挂在特征变化上
+        webView.registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (webView: WKWebView, _) in
+            Self.updateIndicatorStyle(of: webView)
+        }
 
         let coord = context.coordinator
         coord.webView = webView
@@ -868,12 +876,10 @@ struct GFMPreviewWebView: UIViewRepresentable {
         webView.scrollView.backgroundColor = bg
         let indTop = max(0, scrollIndicatorTopInset)
         let indBottom = max(0, scrollIndicatorBottomInset)
-        let indRight = max(0, trailingContentInset)
         if abs(webView.scrollView.verticalScrollIndicatorInsets.top - indTop) > 0.5
             || abs(webView.scrollView.verticalScrollIndicatorInsets.bottom - indBottom) > 0.5
-            || abs(webView.scrollView.verticalScrollIndicatorInsets.right - indRight) > 0.5
         {
-            webView.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: indTop, left: 0, bottom: indBottom, right: indRight)
+            webView.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: indTop, left: 0, bottom: indBottom, right: 0)
         }
 
         let switchedDocument = coord.handleDocumentSwitchIfNeeded(to: documentIdentity, path: documentPath)
@@ -904,6 +910,12 @@ struct GFMPreviewWebView: UIViewRepresentable {
             trailingInset: trailingContentInset,
             usesOLEDBlack: usesOLEDBlack
         )
+    }
+
+    /// 滚动条和 Safari 一样：深色背景用白的，浅色背景用黑的。WebKit 只替不透明的网页视图按背景挑颜色，
+    /// 透明的一律给黑的，在黑底上看不见；设成 `.default` 等于交还给它挑，还是黑的，所以这里要写明。
+    private static func updateIndicatorStyle(of webView: WKWebView) {
+        webView.scrollView.indicatorStyle = webView.traitCollection.userInterfaceStyle == .dark ? .white : .black
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
@@ -1162,7 +1174,6 @@ struct GFMPreviewWebView: UIViewRepresentable {
                     in: .page,
                     completionHandler: nil
                 )
-                webView.scrollView.verticalScrollIndicatorInsets.right = trailingInset
             }
 
             if lastRenderedDocumentIdentity != documentIdentity || lastRenderedRevision != revision {

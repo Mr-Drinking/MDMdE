@@ -21,6 +21,9 @@
   会打断正在进行的公式渲染、断开屏外公式的按需渲染，`render()` 也会提前返回、漏发 `rendered`。Mermaid 另按「轮」计数（`startMermaidRender`）。
 - App 里预览的滚动位置由 `PreviewWebView.swift` 注入 `.defaultClient` 世界的桥接脚本上报；`Web/Preview/src/preview.js` 自己的 `scroll` 监听在 App 里不装
   （页面世界拿不到原生的消息处理器，只给演示页用）。改上报逻辑改桥接脚本；两个世界共用 DOM，程序滚动的「不回报」窗口放在 `dataset.ignoreScrollUntil` 上。
+- 透明的网页视图（`isOpaque = false`）滚动条一律是黑的：WebKit只替不透明的按页面背景挑黑白，透明的当成浅色背景，深色页面上就看不见。
+  `scrollView.indicatorStyle`设成`.default`等于交还给它挑，还是黑的，要按深浅色写明`.white`、`.black`，并在`UITraitUserInterfaceStyle`变化时重设
+  （`PreviewWebView.swift`的`updateIndicatorStyle`，iOS 27.3模拟器）。页面里的代码块、宽表格、公式各有自己的滚动视图，跟着系统深浅色走，不用管。
 - App传输安全不拦本机地址：预览里`http://127.0.0.1`的图片，去掉`project.yml`里的`NSAllowsArbitraryLoadsInWebContent`照样能加载，换成真实域名才被拦（iOS 27.3模拟器）。
   用本机服务写的用例证明不了这一项有没有用，所以`PreviewTabTests`另外直接核对`Info.plist`。手动对照时要先清掉App的WebKit缓存，否则上一轮加载过的图会从缓存里出来，看着像没拦。
 - 语言服务用的 Markdown 解析器必须识别 YAML 头，否则它会被当成二级标题。

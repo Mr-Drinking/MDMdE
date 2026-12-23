@@ -192,6 +192,8 @@ final class EditorViewController: UIViewController,
         textView.preservesSuperviewLayoutMargins = false
         // 全屏穿透滚动：顶部与底部悬浮玻璃栏（含安全区）由 chromeTopInset / chromeBottomInset 精确控制，顶部启用原生柔和边缘虚化
         textView.contentInsetAdjustmentBehavior = .never
+        // 滚动条的边距也自己给（applyScrollIndicatorInsets）。不关的话系统会补上安全区，横屏时滚动条贴不到屏幕边
+        textView.automaticallyAdjustsScrollIndicatorInsets = false
         textView.topEdgeEffect.style = .soft
 
         contentStorage?.delegate = self
@@ -400,13 +402,11 @@ final class EditorViewController: UIViewController,
     private func applyScrollIndicatorInsets() {
         let top = max(0, scrollIndicatorTopInset)
         let bottom = max(scrollIndicatorBottomInset, keyboardOverlapHeight)
-        // 滚动条让开右边的安全区（横屏刘海）
-        let right = safeTrailingInset
+        // 右边不让安全区：横屏时滚动条贴着屏幕边，和 Safari、预览一样，只有正文避开刘海
         if abs(textView.verticalScrollIndicatorInsets.top - top) > 0.5
             || abs(textView.verticalScrollIndicatorInsets.bottom - bottom) > 0.5
-            || abs(textView.verticalScrollIndicatorInsets.right - right) > 0.5
         {
-            textView.verticalScrollIndicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: right)
+            textView.verticalScrollIndicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
         }
     }
 

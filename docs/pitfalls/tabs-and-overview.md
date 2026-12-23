@@ -42,6 +42,9 @@
 - `.accessibilityHidden(条件)` 在条件为假时也有作用：会把地址栏的玻璃底板露给旁白，多出一个没有名字的元素。要写成 `.accessibilityHidden(true, isEnabled: 条件)`。
   光把不透明度变成 0 也不够，旁白照样读得到（iPad，iOS 27.3 模拟器）。
 - 旁白开着的界面测试按坐标点（`coordinate(withNormalizedOffset:)`）。对着 iPad 总览的「完成」直接 `tap()`，旁白的焦点不动，看着像点不到，其实 App 没有问题。
+  iPhone 13 mini 的画面按 1125 点阵画、缩成 1080 显示，模拟器里的旁白没把触摸位置换算回来，越靠下偏得越多：点底栏的按钮，念的是它上面 30pt 处的东西。
+  坐标要先除以 0.96（真机**未验证**）。旁白开着时用 `doubleTap()` 激活按钮也不稳（iPhone 17e 上 8 遍里有 3 遍没激活），先把界面打开再开旁白
+  （`testVoiceOverReachesTheOverviewByTouch`）。
 - XCUITest 的 `doubleTap()` 两下只隔几毫秒，第二下还落在原来的东西上，测不到「第二下点到刚换上来的东西」。用模型测试在真窗口里做 `hitTest`，看手指底下是谁
   （`testPageTakesTouchesOnlyWhenNearlyInPlace`）。
 - XCUITest 在总览里转屏以后，每一步都会等满 60 秒才往下走，App 其实是空闲的（iOS 27.3 模拟器，原因**未验证**）。转屏的用例放进模型测试里。

@@ -277,24 +277,31 @@ final class MDMdERegressionTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp()
         XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "欢迎使用斟酌", in: app))
+        // 先进总览再开旁白：旁白开着时连点两下，「标签页」时常只闪一下，总览没打开（iPhone 17e 模拟器，8 遍里有 3 遍）
+        app.buttons["标签页"].firstMatch.tap()
+        let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'overviewTab.' AND isSelected == true")).firstMatch
+        XCTAssertTrue(card.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        let title = card.label, done = MDMdEUITestSupport.overviewButton("完成", in: app)
         // 断言失败时用例当场中断，`defer` 不会执行，旁白就一直开着，后面的用例全都点不准
         let voiceOver = XCUIDevice.shared.voiceOverService
         addTeardownBlock { @MainActor in try? voiceOver.disable() }
-        // 旁白开着时要按坐标点：对着 iPad 总览的「完成」直接 `tap()`，焦点不动（iOS 27.3 模拟器）
-        func center(of element: XCUIElement) -> XCUICoordinate { element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)) }
-        let overview = center(of: app.buttons["标签页"].firstMatch)
         try voiceOver.enable()
-        sleep(3)
-        overview.tap()
-        sleep(1)
-        overview.doubleTap()
-        let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'overviewTab.' AND isSelected == true")).firstMatch
-        XCTAssertTrue(card.waitForExistence(timeout: 5))
-        sleep(2)
-        for (element, name) in [(MDMdEUITestSupport.overviewButton("完成", in: app), "完成"), (card, card.label)] {
-            center(of: element).tap()
-            sleep(1)
-            let spoken = try voiceOver.currentSpeech().utterance
+        // 按坐标点：对着 iPad 总览的「完成」直接 `tap()`，焦点不动（iOS 27.3 模拟器）。
+        // iPhone 13 mini 的画面是缩小了显示的（按 1125 点阵画，屏幕只有 1080），模拟器里的旁白没把这一层换算回来，
+        // 越靠下偏得越多，点「完成」会落到它上面 30pt 处。这里先反着乘回去，别的机型是 1
+        let env = ProcessInfo.processInfo.environment
+        let pixels = env["SIMULATOR_MAINSCREEN_WIDTH"].flatMap(Double.init), scale = env["SIMULATOR_MAINSCREEN_SCALE"].flatMap(Double.init)
+        let shrink = if let pixels, let scale { pixels / scale / app.frame.width } else { 1.0 }
+        // 卡片点两回：旁白一打开自己就会念一样东西，念过「完成」又念回卡片，才说明焦点是跟着手指走的
+        for (element, name) in [(card, title), (done, "完成"), (card, title)] {
+            let center = CGPoint(x: element.frame.midX / shrink, y: element.frame.midY / shrink)
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: center.x, dy: center.y)).tap()
+            var spoken = ""
+            let deadline = Date(timeIntervalSinceNow: 5)
+            repeat {
+                Thread.sleep(forTimeInterval: 0.3)
+                spoken = (try? voiceOver.currentSpeech().utterance) ?? ""
+            } while !spoken.contains(name) && Date() < deadline
             XCTAssertTrue(spoken.contains(name), "点了“\(name)”，念的是“\(spoken)”")
         }
     }

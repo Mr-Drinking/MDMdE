@@ -263,6 +263,8 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
 
 private enum PreviewSchemeSupport {
     nonisolated private static let chunkSize = 512 * 1024
+    /// 云端的图片和视频：几处同时要同一个文件（含一段视频的几个分段请求）只下一次，都不要了才停。
+    private static let cloudDownloads = InFlightDownloads()
 
     static func canonicalPath(of url: URL) -> String {
         (try? url.resourceValues(forKeys: [.canonicalPathKey]))?.canonicalPath ?? url.path
@@ -324,10 +326,11 @@ private enum PreviewSchemeSupport {
                     }
                     let readyURL: URL
                     if availability.isMissingLocalContent {
-                        readyURL = try await PreviewCloudDownloadCoordinator.shared.download(
-                            file: file,
-                            placeholderURL: placeholderURL
-                        )
+                        readyURL = try await cloudDownloads.download(path: ICloudSyncService.normalizedPathKey(for: file)) {
+                            try await ICloudSyncService.ensureDownloaded(
+                                at: file, placeholderURL: placeholderURL, timeoutSeconds: 25, maxTotalTimeoutSeconds: 60
+                            )
+                        }
                     } else {
                         if availability.canRequestDownload {
                             Task.detached(priority: .utility) {
@@ -565,90 +568,6 @@ private struct SendableMainClosure: @unchecked Sendable {
     let call: @MainActor () -> Void
     init(_ call: @MainActor @escaping () -> Void) {
         self.call = call
-    }
-}
-
-/// 预览媒体按需下载去重器：同一云端音视频/图片的并发 Range 请求共享一次底层下载任务，
-/// 单个等待者取消时立刻解除自身挂起且不误伤其余请求；全部等待者均取消后才取消底层下载任务。
-private actor PreviewCloudDownloadCoordinator {
-    static let shared = PreviewCloudDownloadCoordinator()
-
-    private final class InFlightEntry {
-        let id = UUID()
-        let task: Task<URL, Error>
-        var waiters: [UUID: CheckedContinuation<URL, Error>] = [:]
-        init(task: Task<URL, Error>) { self.task = task }
-    }
-
-    private var inFlight: [String: InFlightEntry] = [:]
-
-    func download(file: URL, placeholderURL: URL?) async throws -> URL {
-        if Task.isCancelled { throw ICloudDownloadError.cancelled }
-        let key = ICloudSyncService.normalizedPathKey(for: file)
-        let waiterID = UUID()
-        let entryID: UUID
-        if let existing = inFlight[key] {
-            entryID = existing.id
-        } else {
-            let task = Task<URL, Error> {
-                try await ICloudSyncService.ensureDownloaded(
-                    at: file,
-                    placeholderURL: placeholderURL,
-                    timeoutSeconds: 25,
-                    maxTotalTimeoutSeconds: 60
-                )
-            }
-            let created = InFlightEntry(task: task)
-            inFlight[key] = created
-            entryID = created.id
-            Task { [key, entryID] in
-                let result: Result<URL, Error>
-                do {
-                    result = .success(try await task.value)
-                } catch {
-                    result = .failure(error)
-                }
-                self.finish(key: key, entryID: entryID, result: result)
-            }
-        }
-
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                if Task.isCancelled {
-                    continuation.resume(throwing: ICloudDownloadError.cancelled)
-                    cancelIfUnused(key: key, entryID: entryID)
-                } else if let current = inFlight[key], current.id == entryID {
-                    current.waiters[waiterID] = continuation
-                } else {
-                    continuation.resume(throwing: ICloudDownloadError.cancelled)
-                }
-            }
-        } onCancel: {
-            Task { await self.cancelWaiter(waiterID, forKey: key, entryID: entryID) }
-        }
-    }
-
-    private func finish(key: String, entryID: UUID, result: Result<URL, Error>) {
-        guard let entry = inFlight[key], entry.id == entryID else { return }
-        inFlight.removeValue(forKey: key)
-        let waiters = entry.waiters.values
-        entry.waiters.removeAll()
-        for continuation in waiters {
-            continuation.resume(with: result)
-        }
-    }
-
-    private func cancelWaiter(_ id: UUID, forKey key: String, entryID: UUID) {
-        guard let entry = inFlight[key], entry.id == entryID else { return }
-        guard let continuation = entry.waiters.removeValue(forKey: id) else { return }
-        continuation.resume(throwing: ICloudDownloadError.cancelled)
-        cancelIfUnused(key: key, entryID: entryID)
-    }
-
-    private func cancelIfUnused(key: String, entryID: UUID) {
-        guard let entry = inFlight[key], entry.id == entryID, entry.waiters.isEmpty else { return }
-        inFlight.removeValue(forKey: key)
-        entry.task.cancel()
     }
 }
 

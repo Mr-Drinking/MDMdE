@@ -4,7 +4,8 @@
 
 // 同一路径的并发下载去重（从 WorkspaceStore.swift 拆出，修复重构计划 3E-3）。
 // 这个类型只管「谁在等哪一次下载」，不知道文件索引和同步状态：算数的那一次下载成功、失败、撤下的时候，
-// 报给开它的人（`Observer`），由那边去改自己的状态。`WorkspaceStore.ensureDownloaded` 是唯一的用处。
+// 报给开它的人（`Observer`），由那边去改自己的状态（`WorkspaceStore.ensureDownloaded`）。
+// 只要文件、不改状态的用 `download`：冻结后的重新载入，预览里的图片和视频。
 
 import Foundation
 
@@ -113,6 +114,15 @@ final class InFlightDownloads {
             existing.needsRescan = true
         }
         return existing
+    }
+
+    /// 只要文件、不用跟着改状态时用：搭得上就搭，搭不上另开一次，等它的结果。
+    func download(path: String, operation: @escaping @Sendable () async throws -> URL) async throws -> URL {
+        let download = join(path: path, waitForCurrent: false, rescanOnComplete: false) ?? start(
+            path: path, waitForCurrent: false, rescanOnComplete: false, operation: operation,
+            observer: Observer(succeeded: {}, rescan: {}, failed: { _ in }, ended: {})
+        )
+        return try await download.wait()
     }
 
     /// 给这个路径新开一次下载，记成它现在算数的那一次。`operation` 是底层的下载，在这个函数返回以后才开始跑，

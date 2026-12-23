@@ -165,6 +165,38 @@ final class InFlightDownloadsTests: XCTestCase {
         XCTAssertEqual(Array(log.events.suffix(3)), ["最新 成功", "最新 撤下", "乙 拿到结果"])
     }
 
+    // MARK: - 只要文件的（预览里的图片和视频、冻结后的重新载入）
+
+    /// 几处同时要同一个文件只下一次。一处不要了，别处照样拿到；都不要了才停，下次要再另开。
+    func testDownloadSharesOneOperationPerPath() async throws {
+        let downloads = InFlightDownloads(), gate = DownloadGate(), path = path, url = url
+        func request() -> Task<URL, any Error> {
+            Task {
+                try await downloads.download(path: path) {
+                    try await gate.hold()
+                    return url
+                }
+            }
+        }
+        let first = request(), second = request()
+        try await waitUntil("底层的下载开始") { gate.callCount == 1 }
+        try await settle()
+        XCTAssertEqual(gate.callCount, 1, "同一个文件只下一次")
+        first.cancel()
+        await assertCancelled(first)
+        try await settle()
+        XCTAssertEqual(gate.cancelledCalls, [], "还有人在等，底层的下载不能停")
+        gate.succeed(0)
+        let ready = try await second.value
+        XCTAssertEqual(ready, url)
+
+        let third = request()
+        try await waitUntil("下完以后再要，另开一次") { gate.callCount == 2 }
+        third.cancel()
+        await assertCancelled(third)
+        try await waitUntil("没人要了，底层的下载停下") { gate.cancelledCalls == [1] }
+    }
+
     // MARK: - 取消
 
     func testOperationIsCancelledOnlyWhenEveryWaiterHasGone() async throws {

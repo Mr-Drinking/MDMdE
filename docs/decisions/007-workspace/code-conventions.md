@@ -27,7 +27,7 @@
 
 - `MarkdownCore.ICloudItemStatusTable`（值类型）收着扫描给的磁盘状态、实时元数据、正在下载的路径和文件夹的汇总，只经七个修改方法改，每个方法在同一步里重算汇总。`WorkspaceStore`用`private(set) var iCloudItems`持有。
 - 又有一种消息会影响同步状态（比如上传的经过），给状态表加方法，末尾调`rebuildFolderSummary()`，并加进`ICloudItemStatusTableTests.testSummaryMatchesFilesAfterAnySequenceOfChanges`的随机操作里。不要在`WorkspaceStore`里另存一份表。
-- 并发下载的去重是`InFlightDownloads`（类，留在App里）：同一路径的请求搭在进行中的那一次上，等待的人各自可取消，一个不剩才取消底层任务。`Observer`只对算数的那一次按固定先后发通知（成功或失败，然后结束），接通知的代码不要自己判断是不是被顶掉了。
+- 并发下载的去重是`InFlightDownloads`（类，留在App里）：同一路径的请求搭在进行中的那一次上，等待的人各自可取消，一个不剩才取消底层任务。`Observer`只对算数的那一次按固定先后发通知（成功或失败，然后结束），接通知的代码不要自己判断是不是被顶掉了。只要文件、不改状态的用`download(path:operation:)`：冻结后的重新载入、预览里的图片和视频。
 - 索引里的文件要按需下载，调`WorkspaceStore.ensureDownloaded`，不直接调注入的`downloadUbiquitousItem`：绕过去的下载状态表不知道，徽标不变，两个人也不会共用一次。
 - `MarkdownCore.ICloudFreezeMachine`（值类型，`Packages/MarkdownCore/Sources/MarkdownCore/ICloudFreezeState.swift`）管理App级iCloud健康度、冻结代次、换号判断与已确认账号保留，由`SharedAppStore`在收到任何信号时零`await`同步驱动。冻结期间`WorkspaceStore.setICloudFrozen(true)`保留一份只读快照`frozenICloudTree`供文件树展示（`displayedWorkspaces`、`displayedChildren`、`displayedRootLooseFiles`），同时从实时索引移除全部iCloud项并凭`lastKnownICloudDocumentsDirectoryURL`继续拦截自家容器文件导入。
 - `ICloudFreezeStateTests.swift`与`SessionFreezeTests.swift`覆盖纯逻辑状态机、会话冻结/全新`UIDocument`重载核对及故障注入随机交错序列（含`holdCoordination()`，用`MDMDE_FREEZE_SEED`重放、`MDMDE_FREEZE_SEQUENCES`调组数）；App层接线由`ICloudFreezeIntegrationTests.swift`与`ICloudUnsavedChangesTests.swift`验证。

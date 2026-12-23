@@ -969,24 +969,7 @@ final class WorkspaceStore {
             throw ICloudDownloadError.cancelled
         }
         let downloader = downloadUbiquitousItem
-        let download: InFlightDownloads.Download
-        if let joined = inFlightDownloads.join(path: path, waitForCurrent: false, rescanOnComplete: false) {
-            download = joined
-        } else {
-            download = inFlightDownloads.start(
-                path: path,
-                waitForCurrent: false,
-                rescanOnComplete: false,
-                operation: { try await downloader(logicalURL, placeholderURL, false) },
-                observer: InFlightDownloads.Observer(
-                    succeeded: {},
-                    rescan: {},
-                    failed: { _ in },
-                    ended: {}
-                )
-            )
-        }
-        let ready = try await download.wait()
+        let ready = try await inFlightDownloads.download(path: path) { try await downloader(logicalURL, placeholderURL, false) }
         guard !Task.isCancelled, isCurrentICloudImportGeneration(expectedGeneration) else {
             throw ICloudDownloadError.cancelled
         }

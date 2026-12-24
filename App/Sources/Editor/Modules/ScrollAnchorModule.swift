@@ -15,6 +15,8 @@ final class ScrollAnchorModule: EditorModule {
     private let isScrollingProgrammatically: () -> Bool
     private var anchor = ScrollAnchor()
     private var isTurnEndScheduled = false
+    /// 上一轮画出来的各段，画在哪儿。
+    private(set) var drawn: [ScrollAnchor.Paragraph] = []
 
     /// 正在补滚动位置：正文在屏幕上没动，不是人滚的。
     private(set) var isCorrecting = false
@@ -26,7 +28,11 @@ final class ScrollAnchorModule: EditorModule {
 
     func install() { textView.scrollAnchor = self }
     func teardown() { textView.scrollAnchor = nil }
-    func documentDidReload() { anchor.forget() }
+    func documentDidReload() {
+        anchor.forget()
+        drawn = []
+    }
+
     func textDidChange() { anchor.forget() }
 
     /// 视口排完一轮。
@@ -42,6 +48,7 @@ final class ScrollAnchorModule: EditorModule {
             paragraphs.append(.init(start: content.offset(from: start, to: location), minY: Double(frame.minY) + textTop, height: Double(frame.height)))
             return true
         }
+        drawn = paragraphs
         let contentHeight = Double(textView.contentSize.height)
         // 程序滚到别处时不补，由它自己停准：两边都补也停得准，但要多排一成
         guard !isScrollingProgrammatically() else { return anchor.remember(paragraphs, contentHeight: contentHeight) }

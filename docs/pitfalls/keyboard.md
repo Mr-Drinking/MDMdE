@@ -2,9 +2,27 @@
 
 [返回目录](../pitfalls.md)
 
-- 接着实体键盘时，iOS 27.2 把键盘「最小化」，屏幕上只剩输入附件（格式条），系统**不发任何键盘位置通知**（`keyboardWillShow`、`WillChangeFrame`、`DidHide` 都没有）。
-  要知道接没接键盘用 `GCKeyboard.coalesced`（App 刚启动时可能还没发现键盘，开始编辑时再查一次；2026-12-15 iOS 27.3 无头模拟器复测仍符合，但因弹出了软键盘，最小化实体键盘不发通知未在 27.3 复测）；要等格式条退下，看它的 `didMoveToWindow`（`FormatBarModule`、`WorkspaceShell`）。
-  模拟器默认接着实体键盘，测屏幕键盘要先在 Device Hub 打开软键盘。
+- 接着实体键盘时，系统把键盘「最小化」，屏幕上只剩输入附件（格式条），**键盘位置通知靠不住**。iOS 27.2模拟器上`keyboardWillShow`、`WillChangeFrame`、`DidHide`都没有；
+  iOS 27.3模拟器上，格式条第一次出来时有`DidChangeFrame`、`DidShow`（晚半秒，高度报0），再出来就常常一条都没有，收起时倒是都有。真接着实体键盘的真机**未验证**。
+  要知道接没接键盘用 `GCKeyboard.coalesced`（App 刚启动时可能还没发现键盘，开始编辑时再查一次）；要等格式条退下，看它的 `didMoveToWindow`（`FormatBarModule`、`WorkspaceShell`）。
+  模拟器出软键盘还是只出格式条，记在它自己的偏好里，跑测试、重装都不变：
+  `xcrun simctl spawn <UDID> defaults write com.apple.keyboard.preferences AutomaticMinimizationEnabled -bool NO`就一直出软键盘；`YES`时它当成接着实体键盘，就只出格式条。
+- 光标由系统自己让到键盘上面：点按、打字（组字、上屏、换行都算）、收到`keyboardDidShow`、`keyboardDidChangeFrame`时，`UITextView`会调`scrollRectToVisible`把光标露出来，露着就不动。
+  看得见的范围它只认`bounds`减`contentInset`。键盘盖住的那一截算在`textContainerInset`里，它就当成看得见，点靠下的一行、接着打字都躲在键盘后面。
+  所以盖住多高写进`contentInset.bottom`，文末其余的空留在`textContainerInset.bottom`（`EditorViewController.updateBottomInset`）。单独的编辑器测不出来，
+  用例是`DocumentTabTests.testTheLineBeingWrittenStaysAboveTheKeyboard`（以下几条都是iOS 27.3模拟器）。
+  - 只剩格式条时没有通知，就没人让：格式条出来盖住光标，要打了字才露出来。`CaretModule.formatBarDidCover`照系统的做法替它让一次；软键盘不要也这样让，和系统的凑在一起会分两截滚。
+  - 换了更高的键盘（比如切到表情），系统也会让一次，手刚滚走的会被带回来。这是系统的规则，不另外拦。
+- `UITextView`还记着上次设滚动位置时在不在最底。在最底的，内容高度一变就钉到新的最底：停在文末，点屏幕中间一行，键盘一出来整页被推上去三百来点。
+  光改`contentInset`，它不会重新记。加了`contentInset.bottom`以后，把`contentOffset`原样再赋一次，它才知道已经不在最底，然后再改`textContainerInset`。
+- 在文末敲回车，光标停在最后的空行上时，系统要露出来的是它连同上一行、底下整块`textContainerInset.bottom`，有一百来点。手机横屏开着软键盘，
+  顶栏和格式条之间只有48点（iPhone 17e），放不下，`scrollRectToVisible`就这次对上沿、下次对下沿，打一个字跳一下，正在写的那一行时有时无。
+  放不下时由`CaretModule.handlesScroll`自己滚：先不管底下的留白，只露光标；连光标都放不下（字号很大），就贴着格式条露下沿。
+- 选中了文字，键盘通知一来，系统要把整块选区露出来；比看得见的地方还高，就跳到选区开头。拖着选择柄往下选好几屏，松手时候选栏一变、通知一发，页面当场跳回去。
+  键盘盖住的算进`contentInset`以后，拖到格式条上沿系统才会边拖边滚，这才碰得到。放不下的由`CaretModule.handlesScroll`拦掉，不滚。
+- 横屏手机打字时顶栏固定收成小胶囊，`contentInset.top`也要跟着减掉标签条那一截（`WorkspaceShell.pageTopInset`）。照展开的高度留着，开着两个以上标签页时，
+  顶栏和格式条之间按留白算只剩14点（iPhone 17e），13 mini更矮，点看得见的行也被系统当成盖住了，挪下来压住半截。滚动收起的顶栏不减：它随时会展开，减了正文跟着跳。
+  - 横屏手机打字时长按正文，页面会慢慢往上滚：手指离上沿三四十点以内，系统就当成要往上拖选，而整块正文也就这么高。是系统的规则，没有拦。
 - 转屏的同时编辑器换了容器，`keyboardWillChangeFrame` 有时只报格式条那 60pt，主键盘那一块只在 `keyboardDidChangeFrame` 里出现一次，随后又被只报格式条的通知盖掉
   （iOS 27.2 模拟器，软键盘；不换容器时报不报得全**未验证**）；按通知算遮挡，转屏后文末会压在键盘下面。
   遮挡高度按窗口根视图的 `keyboardLayoutGuide` 算，换算到编辑器里（`EditorViewController.keyboardOverlapHeight`）；只读这个值的话，格式条单独变高时没有布局回调，

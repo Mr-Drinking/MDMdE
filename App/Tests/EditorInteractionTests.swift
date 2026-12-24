@@ -265,6 +265,86 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(view.contentOffset.y, 0)
     }
 
+    /// 手机横屏开着软键盘，顶栏和格式条之间放不下“最后一段加底下的留白”：在文末打字、换行，光标一直露着，打一个字不跳一下。
+    /// 连一行都放不下时贴着格式条，下沿不被压住。
+    func testTypingAtTheEndStaysInViewWhenThereIsNoRoom() async throws {
+        let window = UIWindow(windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene))
+        window.makeKeyAndVisible()
+        let view = EditorTextView(usingTextLayoutManager: true)
+        view.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
+        view.contentInsetAdjustmentBehavior = .never
+        view.textContainerInset.bottom = 56
+        view.font = .systemFont(ofSize: 24)
+        window.addSubview(view)
+        let module = CaretModule(textView: view, drawn: { [] }, place: { _, _ in }, bringIntoLayout: { _ in }, scroll: { $0() })
+        module.install()
+        let edge: CGFloat = 390 - 284
+        for (top, ending) in [(58, ""), (58, "\n"), (92, ""), (92, "\n")] as [(CGFloat, String)] {
+            view.contentInset = UIEdgeInsets(top: top, left: 0, bottom: 284, right: 0)
+            view.text = String(repeating: "第一行\n", count: 60) + "文末" + ending
+            view.layoutIfNeeded()
+            let round = "顶上\(top)，末尾\(ending.debugDescription)"
+            func caret() throws -> CGRect { view.caretRect(for: try XCTUnwrap(view.selectedTextRange).end) }
+            let end = try XCTUnwrap(view.position(from: view.endOfDocument, offset: -ending.utf16.count))
+            view.selectedTextRange = view.textRange(from: end, to: end)
+            XCTAssertTrue(view.becomeFirstResponder())
+            try await Task.sleep(for: .milliseconds(800))
+            for key in ["字", "字", "\n", "字", "字"] {
+                let before = view.contentOffset.y
+                view.insertText(key)
+                try await Task.sleep(for: .milliseconds(500))
+                let shown = try caret().offsetBy(dx: 0, dy: -view.contentOffset.y)
+                XCTAssertGreaterThanOrEqual(shown.minY, min(top, edge - shown.height) - 1, "\(round)，打\(key.debugDescription)")
+                XCTAssertLessThanOrEqual(shown.maxY, edge + 1, "\(round)，打\(key.debugDescription)")
+                if key == "字" { XCTAssertEqual(view.contentOffset.y, before, accuracy: 1, "\(round)，在同一行里打字") }
+            }
+            // 换键盘、点同一行时，系统也会来露一次
+            let settled = view.contentOffset.y
+            for _ in 1...3 {
+                view.scrollRectToVisible(try caret(), animated: false)
+                XCTAssertEqual(view.contentOffset.y, settled, accuracy: 1, "\(round)，已经露着")
+            }
+        }
+        // 键盘收完才关窗口（docs/pitfalls/keyboard.md）
+        let hidden = expectation(forNotification: UIResponder.keyboardDidHideNotification, object: nil)
+        view.resignFirstResponder()
+        await fulfillment(of: [hidden], timeout: 10)
+        module.teardown()
+        window.isHidden = true
+    }
+
+    /// 拖着选择柄往下选好几屏，松手时系统要把整块选区露出来（键盘通知一来就这样）：放不下，不跳回选区开头。放得下的照样露出来。
+    func testALongSelectionDoesNotPullTheTextBack() throws {
+        let view = EditorTextView(usingTextLayoutManager: true)
+        view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        view.contentInsetAdjustmentBehavior = .never
+        view.contentInset = UIEdgeInsets(top: 103, left: 0, bottom: 389, right: 0)
+        view.text = (1...200).map { "第\($0)行" }.joined(separator: "\n")
+        view.layoutIfNeeded()
+        let module = CaretModule(textView: view, drawn: { [] }, place: { _, _ in }, bringIntoLayout: { _ in }, scroll: { $0() })
+        module.install()
+        defer { module.teardown() }
+        /// 选中从第几行到第几行，返回这一块有多大
+        func select(_ lines: ClosedRange<Int>) throws -> CGRect {
+            let text = view.text as NSString
+            let start = text.range(of: "第\(lines.lowerBound)行").location, end = NSMaxRange(text.range(of: "第\(lines.upperBound)行"))
+            view.primarySelectedRange = NSRange(location: start, length: end - start)
+            let range = try XCTUnwrap(view.selectedTextRange)
+            return view.caretRect(for: range.start).union(view.caretRect(for: range.end))
+        }
+
+        let long = try select(5...60)
+        let y = long.maxY - 300
+        view.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+        view.scrollRectToVisible(long, animated: false)
+        XCTAssertEqual(view.contentOffset.y, y, accuracy: 0.5, "选了好几屏")
+
+        let short = try select(62...64)
+        view.setContentOffset(CGPoint(x: 0, y: short.minY - 600), animated: false)
+        view.scrollRectToVisible(short, animated: false)
+        XCTAssertLessThanOrEqual(short.maxY - view.contentOffset.y, 844 - 389 + 1, "选了几行，躲在键盘后面")
+    }
+
     /// 修复重构计划 2B：格式条还在键盘窗口里时模块就被拆掉、释放（关页、切文稿），格式条随后离开窗口时已经没人发「收起」，
     /// 窄屏常驻面板一直以为格式条还在、不再出来。拆除时自己补发一次。
     func testFormatBarTeardownReportsBarGoneEvenIfModuleIsReleasedFirst() throws {

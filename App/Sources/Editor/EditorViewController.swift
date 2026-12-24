@@ -33,6 +33,7 @@ final class EditorViewController: UIViewController,
     private var writingToolsModule: WritingToolsModule!
     private var findModule: FindModule!
     private var scrollAnchorModule: ScrollAnchorModule!
+    private var caretModule: CaretModule!
     private var modules: [EditorModule] = []
 
     /// 避免重载文档文本时把初始化写入当成用户编辑。
@@ -218,6 +219,13 @@ final class EditorViewController: UIViewController,
         if view.window == nil { change() } else { changeColumn(change) }
     }
 
+    /// 边排边挪，中间停过哪些地方不往外报，停稳了报一次，并排时预览跟过去。
+    private func scrollThenReport(_ scroll: () -> Void) {
+        let start = textView.contentOffset
+        scrollingProgrammatically(scroll)
+        if textView.contentOffset != start { scrollViewDidScroll(textView) }
+    }
+
     /// 这里面的滚动是程序做的，不当成用户滚的：不回报位置，不收起顶栏。可以套着用。
     private func scrollingProgrammatically(_ scroll: () -> Void) {
         let outer = isProgrammaticScroll
@@ -303,6 +311,16 @@ final class EditorViewController: UIViewController,
         writingToolsModule = WritingToolsModule(textView: textView, structure: structureModule)
         findModule = FindModule(textView: textView) { [weak self] in self?.bringIntoLayout(utf16Offset: $0) }
         scrollAnchorModule = ScrollAnchorModule(textView: textView) { [weak self] in self?.isProgrammaticScroll == true }
+        caretModule = CaretModule(
+            textView: textView,
+            drawn: { [weak self] in self?.scrollAnchorModule.drawn ?? [] },
+            place: { [weak self] in
+                guard let self else { return }
+                align(utf16Offset: $0, headroom: $1 - textView.adjustedContentInset.top)
+            },
+            bringIntoLayout: { [weak self] in self?.bringIntoLayout(utf16Offset: $0) },
+            scroll: { [weak self] in self?.scrollThenReport($0) }
+        )
 
         modules = [
             structureModule,
@@ -315,6 +333,7 @@ final class EditorViewController: UIViewController,
             writingToolsModule,
             findModule,
             scrollAnchorModule,
+            caretModule,
         ]
         for module in modules {
             module.install()
@@ -415,11 +434,13 @@ final class EditorViewController: UIViewController,
             horizontalInset = max(minHorizontal, (extra / 2).rounded())
         }
 
-        let bottomPadding: CGFloat = max(140, chromeBottomInset + 28, keyboardOverlapHeight + 56)
+        // 文末到底边留的空。键盘、格式条盖住的那一截算在 contentInset 里（`updateBottomInset`），这里只要剩下的
+        let covered = keyboardOverlapHeight
+        let bottomPadding: CGFloat = max(140, chromeBottomInset + 28, covered + 56)
         let targetInset = UIEdgeInsets(
             top: 12,
             left: leadingEdge + horizontalInset,
-            bottom: bottomPadding,
+            bottom: bottomPadding - covered,
             right: safeTrailingInset + horizontalInset
         )
         let oldInset = textView.textContainerInset
@@ -427,6 +448,7 @@ final class EditorViewController: UIViewController,
         if textView.bounds.width != view.bounds.width || oldInset.left != targetInset.left || oldInset.right != targetInset.right {
             changeColumn {
                 updateTopInset()
+                textView.contentInset.bottom = covered
                 textView.textContainerInset = targetInset
                 textView.frame = view.bounds
                 // 行号跟着正文一步到位，不由约束带着动画慢慢挪
@@ -435,7 +457,7 @@ final class EditorViewController: UIViewController,
         } else {
             if textView.bounds.height != view.bounds.height { textView.frame = view.bounds }
             updateTopInset()
-            if oldInset != targetInset { textView.textContainerInset = targetInset }
+            updateBottomInset(covered: covered, containerInset: targetInset)
         }
 
         applyScrollIndicatorInsets()
@@ -462,6 +484,21 @@ final class EditorViewController: UIViewController,
         if y != offset {
             scrollingProgrammatically { textView.setContentOffset(CGPoint(x: 0, y: y), animated: false) }
         }
+    }
+
+    /// 键盘、格式条盖住的高度放进 `contentInset`：系统只认它，出键盘、打字时才知道光标被盖住了，自己让出来（docs/pitfalls/keyboard.md）。
+    /// 正文边距跟着一增一减，两样加起来是文末到底边的空。先加后减：先减的话，停在文末附近的会被截住，正文跳一下。
+    private func updateBottomInset(covered: CGFloat, containerInset: UIEdgeInsets) {
+        let isGrowing = covered > textView.contentInset.bottom
+        if isGrowing {
+            textView.contentInset.bottom = covered
+            // 停在最底时，文本视图一直记着「在最底」，内容高度一变就钉到新的最底，整页被推上去。照新的留白让它重新记一次
+            let offset = textView.contentOffset
+            textView.contentOffset = offset
+        }
+        if textView.textContainerInset != containerInset { textView.textContainerInset = containerInset }
+        if covered < textView.contentInset.bottom { textView.contentInset.bottom = covered }
+        if isGrowing, covered < SoftwareKeyboard.minimumCoveredHeight { caretModule.formatBarDidCover() }
     }
 
     /// 正在打字、看得见的光标。换宽的那一轮不算，换完按顶端那一行对。
@@ -812,8 +849,7 @@ final class EditorViewController: UIViewController,
     /// 已经排过的不动，有没有被遮住由 `FindModule` 量了再说。
     private func bringIntoLayout(utf16Offset: Int) {
         guard !isLaidOut(utf16Offset) else { return }
-        scrollingProgrammatically { align(utf16Offset: utf16Offset, headroom: FindModule.gap) }
-        scrollViewDidScroll(textView)
+        scrollThenReport { align(utf16Offset: utf16Offset, headroom: FindModule.gap) }
     }
 
     func updatePreferences(_ newPreferences: EditorPreferences) {
@@ -957,6 +993,8 @@ final class EditorViewController: UIViewController,
         if editedMask.contains(.editedCharacters) {
             findModule.forgetResult()
             scrollAnchorModule.textDidChange()
+            // 会话换进来的字不归它管：滚动位置由 `replaceDifferingRange` 自己放回去
+            if !isApplyingSessionEdit { caretModule.textDidChange(at: editedRange.location) }
         }
         structureModule.textStorageDidProcessEditing(editedMask: editedMask, range: editedRange, changeInLength: delta)
         if editedMask.contains(.editedCharacters) {

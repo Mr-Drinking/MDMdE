@@ -618,8 +618,18 @@ private struct TabDetailWorkspace: View {
 
     /// 有 `tabCount` 个标签页时，顶栏完全展开占多高，不含安全区。
     private func expandedTopChrome(tabCount: Int) -> CGFloat {
+        expandedTopChrome(hasTabStrip: model.reservesTabStrip(tabCount: tabCount))
+    }
+
+    private func expandedTopChrome(hasTabStrip: Bool) -> CGFloat {
         guard usesSidebar else { return 56 }
-        return model.reservesTabStrip(tabCount: tabCount) ? 92 : verticalSizeClass == .compact ? 58 : 54
+        return hasTabStrip ? 92 : verticalSizeClass == .compact ? 58 : 54
+    }
+
+    /// 页面顶上让出多少。顶栏跟着滚动收起时不变，正文不跟着跳。横屏手机打字时标签条固定收走了，不给它留地方：
+    /// 照样留着的话，顶栏和格式条之间放不下一行，看得见的也被系统当成盖住了，自己滚走。
+    private var pageTopInset: CGFloat {
+        (isTypingInCompactHeight ? expandedTopChrome(hasTabStrip: false) : expandedTopChromeInset) + noticeInset
     }
 
     /// 有横幅时页面往下让多少：不盖住正文开头，别的提示卡片排在它下面隔 8pt。
@@ -673,7 +683,7 @@ private struct TabDetailWorkspace: View {
                     currentPageView(
                         for: model.currentPage,
                         tabID: model.selectedID,
-                        topInset: expandedTopChromeInset + noticeInset,
+                        topInset: pageTopInset,
                         bottomInset: expandedBottomChromeInset,
                         indicatorTopInset: scrollIndicatorTop,
                         indicatorBottomInset: scrollIndicatorBottom,

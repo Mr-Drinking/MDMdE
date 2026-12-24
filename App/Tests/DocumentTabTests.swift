@@ -398,7 +398,7 @@ final class DocumentTabTests: SwipeTestCase {
             text.scrollRangeToVisible(covered, inDocument: nil as (any NSCopying & NSObjectProtocol)?)
             XCTAssertLessThanOrEqual(bottom(text.firstRect(for: covered)), top, "\(round)，查找到的字")
 
-            text.setContentOffset(CGPoint(x: 0, y: text.contentSize.height - text.bounds.height), animated: false)
+            text.setContentOffset(CGPoint(x: 0, y: text.contentSize.height - text.bounds.height + text.adjustedContentInset.bottom), animated: false)
             text.layoutIfNeeded()
             XCTAssertLessThanOrEqual(bottom(text.caretRect(for: text.endOfDocument)), top, "\(round)，文末")
 
@@ -407,5 +407,154 @@ final class DocumentTabTests: SwipeTestCase {
             text.resignFirstResponder()
             await fulfillment(of: [hidden], timeout: 10)
         }
+    }
+
+    /// 点靠下的一行，键盘出来、打拼音、上屏、换行，正在写的那一行都露在键盘上面（接着实体键盘时只有格式条，一样）。
+    /// 本来就看得见的一点不动，停在文末时也不动；收起键盘，文末底下还是原来那么大的空。
+    /// 都是系统自己滚的，它只看`contentInset`：键盘那一截算在正文边距里，它就当成看得见。
+    func testTheLineBeingWrittenStaysAboveTheKeyboard() async throws {
+        let app = try await openInAWindow(.phone, texts: [(1...200).map { "第\($0)行" }.joined(separator: "\n")]), win = app.win
+        // 键盘贴着屏幕底边，窗口也要占满屏幕才碰得到
+        app.window.frame = try XCTUnwrap(app.window.windowScene).screen.bounds
+        let session = try XCTUnwrap(win.existingSession(for: win.currentTab))
+        let text = try XCTUnwrap(session.existingEditorController(for: win.windowID)).textView, bar = try XCTUnwrap(text.inputAccessoryView)
+        try await waitUntil("占满屏幕") { text.bounds.height == app.window.bounds.height }
+        let padding = text.textContainerInset.bottom
+        XCTAssertGreaterThanOrEqual(padding, 140)
+
+        func scroll(to y: CGFloat) {
+            text.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+            text.layoutIfNeeded()
+        }
+        func endOfText() -> CGFloat { text.contentSize.height - text.bounds.height + text.adjustedContentInset.bottom }
+        /// 光标放到屏幕上这么高的那一行，叫出键盘，等它停稳。
+        func startWriting(at y: CGFloat) async throws {
+            let position = try XCTUnwrap(text.closestPosition(to: CGPoint(x: 60, y: text.contentOffset.y + y)))
+            text.selectedTextRange = text.textRange(from: position, to: position)
+            XCTAssertTrue(text.becomeFirstResponder())
+            try await waitUntil("键盘出来") { bar.window != nil && bar.convert(bar.bounds, to: nil).minY < app.window.bounds.height - 40 }
+            try await Task.sleep(for: .milliseconds(800))
+        }
+        func stopWriting() async {
+            let hidden = expectation(forNotification: UIResponder.keyboardDidHideNotification, object: nil)
+            text.resignFirstResponder()
+            await fulfillment(of: [hidden], timeout: 10)
+        }
+        /// 光标露在顶栏和格式条之间。字框比那一行低不到1点。
+        func assertCaretShows(_ what: String, line: UInt = #line) async throws {
+            try await Task.sleep(for: .milliseconds(500))
+            let caret = text.convert(text.caretRect(for: try XCTUnwrap(text.selectedTextRange).end), to: nil)
+            XCTAssertLessThanOrEqual(caret.maxY, bar.convert(bar.bounds, to: nil).minY + 1, what, line: line)
+            XCTAssertGreaterThanOrEqual(caret.minY, text.contentInset.top, what, line: line)
+        }
+
+        // 屏幕最底下的一行，只有格式条也盖得住。只有格式条时，第一次出来系统收得到键盘通知，以后常常没有，所以多点几次
+        let top = -text.adjustedContentInset.top
+        for round in 1...3 {
+            if round > 1 { await stopWriting() }
+            scroll(to: top)
+            try await startWriting(at: text.bounds.height - 30)
+            XCTAssertGreaterThan(text.contentOffset.y, top, "第\(round)次")
+            try await assertCaretShows("第\(round)次，键盘出来")
+        }
+        text.setMarkedText("pin", selectedRange: NSRange(location: 3, length: 0))
+        try await assertCaretShows("打拼音")
+        text.setMarkedText("拼", selectedRange: NSRange(location: 1, length: 0))
+        text.unmarkText()
+        try await assertCaretShows("上屏")
+        for _ in 1...4 { text.insertText("\n") }
+        try await assertCaretShows("换行")
+        await stopWriting()
+
+        for (what, start) in [("开头", top), ("文末", endOfText())] {
+            scroll(to: start)
+            let y = text.contentOffset.y
+            try await startWriting(at: 200)
+            XCTAssertEqual(text.contentOffset.y, y, accuracy: 0.5, "停在\(what)，点看得见的一行")
+            await stopWriting()
+            XCTAssertEqual(text.contentOffset.y, y, accuracy: 0.5, "停在\(what)，收起键盘")
+        }
+
+        scroll(to: endOfText())
+        try await startWriting(at: text.bounds.height - padding - 10)
+        try await assertCaretShows("文末")
+        await stopWriting()
+        XCTAssertEqual(text.contentInset.bottom, 0)
+        XCTAssertEqual(text.textContainerInset.bottom, padding)
+        XCTAssertEqual(text.contentOffset.y, endOfText(), accuracy: 0.5)
+    }
+
+    /// 横屏手机打字时标签条收走了，正文顶上不给它留地方，和只开着一个标签页时一样；收起键盘再留。滚到中间时正文一点不动。
+    /// 照样留着的话，顶栏和格式条之间放不下一行，点看得见的行也会被挪走，还压住半截。
+    func testTypingInALandscapePhoneLeavesNoRoomForTheTabStrip() async throws {
+        let lines = (1...200).map { "第\($0)行" }.joined(separator: "\n")
+        let app = try await openInAWindow(.landscape, inNewTab: true, texts: [lines, lines]), win = app.win
+        XCTAssertEqual(win.tabs.count, 2)
+        let session = try XCTUnwrap(win.existingSession(for: win.currentTab))
+        let text = try XCTUnwrap(session.existingEditorController(for: win.windowID)).textView
+        let expanded = text.contentInset.top, size = app.window.bounds.size
+        text.setContentOffset(CGPoint(x: 0, y: 900), animated: false)
+
+        // 测试窗口横着放在竖着的屏幕上，真键盘碰不到它，只发通知
+        NotificationCenter.default.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil, userInfo: [
+            UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: size.height - 284, width: size.width, height: 284)),
+        ])
+        try await waitUntil("标签条的地方收走") { text.contentInset.top < expanded }
+        let typing = text.contentInset.top
+        XCTAssertEqual(text.contentOffset.y, 900)
+        for name in [UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification] {
+            NotificationCenter.default.post(name: name, object: nil)
+        }
+        try await waitUntil("标签条的地方回来") { text.contentInset.top == expanded }
+        XCTAssertEqual(text.contentOffset.y, 900)
+
+        win.closeTab(try XCTUnwrap(win.tabs.first { $0.id != win.selectedID }).id)
+        try await waitUntil("只剩一个标签页") { text.contentInset.top < expanded }
+        XCTAssertEqual(text.contentInset.top, typing)
+    }
+
+    /// 长文里贴着格式条一直打字、回车：光标一直在那个高度，正文在它上面一行一行往上走。
+    /// 改字的同一刻就滚的话，十万字里打二十来个字，画面有四五次跑到几百段以外（docs/pitfalls/editor-layout.md）。
+    func testTypingAboveTheFormatBarStaysPutInALongDocument() async throws {
+        let long = (1...3600).map { "第\($0)段。这一段用来看光标停在哪儿，点一下就知道是第几段。" }.joined(separator: "\n\n")
+        let app = try await openInAWindow(.phone, texts: [long]), win = app.win
+        app.window.frame = try XCTUnwrap(app.window.windowScene).screen.bounds
+        let session = try XCTUnwrap(win.existingSession(for: win.currentTab))
+        let text = try XCTUnwrap(session.existingEditorController(for: win.windowID)).textView, layout = try XCTUnwrap(text.textLayoutManager)
+        try await waitUntil("占满屏幕") { text.bounds.height == app.window.bounds.height }
+        func select(at y: CGFloat) throws {
+            let position = try XCTUnwrap(text.closestPosition(to: CGPoint(x: 300, y: text.contentOffset.y + y)))
+            text.selectedTextRange = text.textRange(from: position, to: position)
+        }
+        /// 画出来的是不是光标那一带
+        func isCaretDrawn() -> Bool {
+            guard let viewport = layout.textViewportLayoutController.viewportRange,
+                  let caret = layout.location(layout.documentRange.location, offsetBy: text.primarySelectedRange.location) else { return false }
+            return viewport.contains(caret) || viewport.endLocation.compare(caret) == .orderedSame
+        }
+        // 前面大半篇没排过版，高度是估的
+        text.contentOffset.y = text.contentSize.height * 0.62
+        try await Task.sleep(for: .milliseconds(500))
+        try select(at: 300)
+        XCTAssertTrue(text.becomeFirstResponder())
+        try await waitUntil("键盘出来") { text.contentInset.bottom > 0 }
+        try await Task.sleep(for: .milliseconds(1000))
+        let edge = text.bounds.height - text.contentInset.bottom
+        try select(at: edge - 12)
+        try await Task.sleep(for: .milliseconds(500))
+
+        for key in 1...24 {
+            text.insertText(key.isMultiple(of: 3) ? "字" : "\n")
+            for _ in 1...10 {
+                try await Task.sleep(for: .milliseconds(16))
+                XCTAssertTrue(isCaretDrawn(), "第\(key)个字，画面跑掉了")
+            }
+            let bottom = text.caretRect(for: try XCTUnwrap(text.selectedTextRange).end).maxY - text.contentOffset.y
+            XCTAssertEqual(bottom, edge, accuracy: 1, "第\(key)个字")
+        }
+        // 键盘收完才关窗口（docs/pitfalls/keyboard.md）
+        let hidden = expectation(forNotification: UIResponder.keyboardDidHideNotification, object: nil)
+        text.resignFirstResponder()
+        await fulfillment(of: [hidden], timeout: 10)
     }
 }

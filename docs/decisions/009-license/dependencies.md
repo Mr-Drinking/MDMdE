@@ -20,6 +20,7 @@
 | Playwright | Apache-2.0 | 可以，只用于测试：`Web/Preview/test/verify.mjs`用它的WebKit测预览页。列在`devDependencies`里，不随App分发，第三方声明里不列 |
 | FSNotes、Runestone、SwiftTerm | MIT | 可以。只参考做法，没有搬代码（抽查过，没有逐一比对） |
 | Chromium iOS的全屏模型（`ios/chrome/browser/fullscreen/`，2026-12-10主干） | BSD-3-Clause | 可以。移植成Swift，在`MarkdownCore.ScrollChromeModel`；取自哪几个文件、没搬什么写在源文件头，那里也保留着Chromium的版权声明和许可证全文。以二进制分发时的声明放在App的「设置 › 关于斟酌 › 法律信息 › 移植的代码」（`LegalInfoView.swift`的`chromiumNotice`） |
+| VS Code内置的Markdown编辑器（npm包`@vscode/markdown-editor@0.0.2-205`的`src/commands/editCommands.ts`） | MIT | 可以。列表、引用里的回车、退格、Tab规则移植成Swift，在`MarkdownCore.ListEditing`；取自哪几个函数、哪里有意不一样写在源文件头，那里也保留着微软的版权声明和许可证全文。App里的声明同上（`LegalInfoView.swift`的`vscodeNotice`）。包里没带许可证全文，取自VS Code 1.151.1的`ThirdPartyNotices.txt` |
 | Firefox iOS、Brave的代码 | MPL-2.0 | 可以（前提是不带Exhibit B的「与次级许可证不兼容」声明；原文件保持MPL-2.0） |
 | DuckDuckGo、swift-markdown、OpenSSL 3 | Apache-2.0 | 可以 |
 | STTextView | GPLv3或商业 | **仅商业授权可以**；GPLv3版不在`APP_STORE.md`豁免内，不可直接上App Store |

@@ -411,14 +411,19 @@ for (let i = 0; i < 3; i++) runs.push((await page.evaluate((t) => window.MDPrevi
 report.longDoc = { 字符数: long.length, 三次渲染毫秒: runs };
 
 // ---- 5. 深色与纯黑 ----
-await page.emulateMedia({ colorScheme: 'dark' });
-await page.evaluate((mdText) => window.MDPreview.render(mdText), sample);
-const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-await page.evaluate(() => window.MDPreview.setOLED(true));
-const oledBg = await page.evaluate(() => getComputedStyle(document.querySelector('.markdown-body')).backgroundColor);
-report.themes = { 深色背景: darkBg, 纯黑背景: oledBg };
-assert.equal(darkBg, 'rgb(0, 0, 0)');
-assert.equal(oledBg, 'rgb(0, 0, 0)');
+// 页面自己不铺底色，露出网页视图的底色：iPad 窗口化时系统把深色底抬成深灰，写死的黑色就对不上编辑区了
+const backgrounds = () => page.evaluate(() => [document.documentElement, document.body, document.querySelector('.markdown-body')]
+  .map((element) => getComputedStyle(element).backgroundColor));
+report.themes = {};
+for (const colorScheme of ['light', 'dark']) {
+  await page.emulateMedia({ colorScheme });
+  await page.evaluate((mdText) => window.MDPreview.render(mdText), sample);
+  for (const oled of [false, true]) {
+    await page.evaluate((on) => window.MDPreview.setOLED(on), oled);
+    report.themes[`${colorScheme}${oled ? '，纯黑背景' : ''}`] = await backgrounds();
+  }
+}
+for (const [theme, colors] of Object.entries(report.themes)) assert.deepEqual(colors, Array(3).fill('rgba(0, 0, 0, 0)'), theme);
 
 // ---- 6. 不带 ELK 回退 ----
 const elkCases = [

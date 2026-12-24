@@ -5,7 +5,8 @@
 // 格式栏与智能粘贴模块（ADR-012）：
 //   · 键盘上方三段式原生 Liquid Glass 悬浮条：左侧「撤销、重做」胶囊 + 中间可横向滑动的格式胶囊 + 右侧「隐藏键盘」圆钮
 //     （接着实体键盘时右侧是着色的「完成」对勾）；
-//     按钮点按区 44×44pt、符号跟随动态字体并支持大内容查看器；宽屏（iPad）键盘自带快捷栏时只留中间胶囊并按内容收拢居中；
+//     按钮点按区 44×44pt、符号跟随动态字体并支持大内容查看器；宽屏（iPad）中间胶囊按内容收拢居中，屏幕键盘自带快捷栏时只留它；
+//   · iPad 接着实体键盘时收走系统快捷栏，只留斟酌自己的这条；
 //   · 输入法组字中、光标在代码块或 YAML 头里时格式按钮不可用（不把拼音包进标记，不改写代码）；
 //   · 格式按钮全部调用 MarkdownCore.FormatToggle（读取 DocumentStructureModule 的结构层，支持切换去除、中文标点改插 HTML、互斥块级切换、保留表格光标格）；
 //   · 点击表格按钮弹出原生行列选择器（支持交互式网格与微调步进器新建任意行列数表格；光标已在表格内时额外提供一键对齐）；
@@ -25,6 +26,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
     private unowned let textView: EditorTextView
     private unowned let structure: DocumentStructureModule
     private let onDidProgrammaticEdit: () -> Void
+    private let isHardwareKeyboardConnected: () -> Bool
 
     private var theme: AppTheme
     private var accessoryBar: FormatAccessoryBar?
@@ -32,8 +34,10 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
     private weak var redoButton: UIButton?
     private weak var tableButton: UIButton?
     private weak var dismissButton: UIButton?
-    private var usesDoneButton = false
-    private var trailingButtonConfigured = false
+    /// 接没接实体键盘，还没查过时为 nil。
+    private var hasHardwareKeyboard: Bool?
+    /// 收走以前系统快捷栏里的按钮，拔掉实体键盘时放回去。
+    private var systemShortcuts: (leading: [UIBarButtonItemGroup], trailing: [UIBarButtonItemGroup])?
     private var hardwareKeyboardObservers: [NSObjectProtocol] = []
     /// 受组字与代码块状态影响的格式按钮（撤销、重做、查找、隐藏键盘不在其中）。
     private var formatButtons: [UIButton] = []
@@ -44,11 +48,13 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         textView: EditorTextView,
         structure: DocumentStructureModule,
         preferences: EditorPreferences,
+        isHardwareKeyboardConnected: @escaping () -> Bool = { GCKeyboard.coalesced != nil },
         onDidProgrammaticEdit: @escaping () -> Void
     ) {
         self.textView = textView
         self.structure = structure
         self.theme = preferences.theme
+        self.isHardwareKeyboardConnected = isHardwareKeyboardConnected
         self.onDidProgrammaticEdit = onDidProgrammaticEdit
         super.init()
     }
@@ -67,7 +73,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         // 接没接实体键盘：开始编辑时、键盘接上或拔掉时各查一次（App 刚启动时 GameController 可能还没发现键盘）
         hardwareKeyboardObservers = [Notification.Name.GCKeyboardDidConnect, .GCKeyboardDidDisconnect].map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.updateTrailingButton() }
+                MainActor.assumeIsolated { self?.checkHardwareKeyboard() }
             }
         }
         hardwareKeyboardObservers.append(
@@ -76,21 +82,20 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
                 object: textView,
                 queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.updateTrailingButton() }
+                MainActor.assumeIsolated { self?.checkHardwareKeyboard() }
             }
         )
-        updateTrailingButton()
+        checkHardwareKeyboard()
         updateUndoRedoButtons()
     }
 
     /// 格式条右端的按钮：平时是「隐藏键盘」；接着实体键盘时屏幕键盘不出来，「隐藏键盘」说不通，
     /// 换成「完成」（对勾，同「备忘录」，作者定，2026-12-10），点了一样结束编辑。
     /// 用 GameController 查有没有接键盘：这时系统不发键盘位置的通知（iOS 27.2 模拟器关掉屏幕键盘后实测），没法按键盘高度判断。
-    private func updateTrailingButton() {
-        let usesDone = GCKeyboard.coalesced != nil
-        guard usesDone != usesDoneButton || !trailingButtonConfigured, let button = dismissButton else { return }
-        usesDoneButton = usesDone
-        trailingButtonConfigured = true
+    private func checkHardwareKeyboard() {
+        let usesDone = isHardwareKeyboardConnected()
+        guard usesDone != hasHardwareKeyboard, let button = dismissButton else { return }
+        hasHardwareKeyboard = usesDone
         let symbol = usesDone ? "checkmark" : "keyboard.chevron.compact.down"
         let label = usesDone ? "完成" : "隐藏键盘"
         var config = button.configuration
@@ -103,7 +108,27 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         button.accessibilityLabel = label
         button.largeContentTitle = label
         button.largeContentImage = UIImage(systemName: symbol)
-        accessoryBar?.setUsesDoneStyle(usesDone)
+        accessoryBar?.setHasHardwareKeyboard(usesDone)
+        setSystemShortcuts(hidden: usesDone)
+    }
+
+    /// iPad 接着实体键盘时，屏幕底下还有系统的一条快捷栏（B、I、U、听写……），格式条叠在它上面，被顶离底边，它时有时无，
+    /// 格式条就跟着上下动。收走它，撤销、重做、「完成」由格式条自己给。用屏幕键盘时它是键盘的最上面一排，留着。iPhone 没有这一条。
+    private func setSystemShortcuts(hidden: Bool) {
+        let shortcuts = textView.inputAssistantItem
+        if hidden, systemShortcuts == nil {
+            systemShortcuts = (shortcuts.leadingBarButtonGroups, shortcuts.trailingBarButtonGroups)
+            shortcuts.leadingBarButtonGroups = []
+            shortcuts.trailingBarButtonGroups = []
+        } else if !hidden, let saved = systemShortcuts {
+            systemShortcuts = nil
+            shortcuts.leadingBarButtonGroups = saved.leading
+            shortcuts.trailingBarButtonGroups = saved.trailing
+        } else {
+            return
+        }
+        // 编辑到一半接上、拔掉键盘，要重新载入才换。组着字时不打断，下次开始编辑自然就换了
+        if textView.isFirstResponder, textView.markedTextRange == nil { textView.reloadInputViews() }
     }
 
     func preferencesDidChange(_ preferences: EditorPreferences) {
@@ -126,6 +151,11 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
             if bar.window != nil { postVisibility(onScreen: false) }
         }
         textView.inputAccessoryView = nil
+        if let saved = systemShortcuts {
+            textView.inputAssistantItem.leadingBarButtonGroups = saved.leading
+            textView.inputAssistantItem.trailingBarButtonGroups = saved.trailing
+            systemShortcuts = nil
+        }
         textView.onCustomPaste = nil
         accessoryBar = nil
         formatButtons = []
@@ -454,6 +484,9 @@ private final class FormatAccessoryBar: UIInputView {
     private let scroll = UIScrollView()
     private var fullWidthConstraints: [NSLayoutConstraint] = []
     private var compactCenteredConstraints: [NSLayoutConstraint] = []
+    /// 宽屏上左右两个胶囊也在时
+    private var sidePillsConstraints: [NSLayoutConstraint] = []
+    private var hasHardwareKeyboard = false
     /// 格式条进出键盘窗口时调用（true = 进来）。收起时等动画放完、从窗口里拿掉才调用
     var onWindowChange: ((Bool) -> Void)?
 
@@ -506,15 +539,17 @@ private final class FormatAccessoryBar: UIInputView {
         addSubview(glassContainer)
 
         let content = glassContainer.contentView
+        let height = heightAnchor.constraint(equalToConstant: 60)
+        height.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 60),
+            height,
 
             glassContainer.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 10),
             glassContainer.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -10),
             glassContainer.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            glassContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            glassContainer.heightAnchor.constraint(equalToConstant: 48),
+            glassContainer.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -8),
 
-            undoRedoPill.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             undoRedoPill.centerYAnchor.constraint(equalTo: content.centerYAnchor),
             undoRedoPill.heightAnchor.constraint(equalToConstant: 48),
 
@@ -535,7 +570,6 @@ private final class FormatAccessoryBar: UIInputView {
             stack.topAnchor.constraint(equalTo: scroll.frameLayoutGuide.topAnchor),
             stack.bottomAnchor.constraint(equalTo: scroll.frameLayoutGuide.bottomAnchor),
 
-            dismissPill.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             dismissPill.centerYAnchor.constraint(equalTo: content.centerYAnchor),
             dismissPill.widthAnchor.constraint(equalToConstant: 48),
             dismissPill.heightAnchor.constraint(equalToConstant: 48),
@@ -544,16 +578,29 @@ private final class FormatAccessoryBar: UIInputView {
             trailingButton.centerYAnchor.constraint(equalTo: dismissPill.contentView.centerYAnchor),
         ])
 
-        // 窄屏：中间胶囊夹在左右两个胶囊之间、拉满
+        // 窄屏：左右两个胶囊贴着两边，中间胶囊拉满
         fullWidthConstraints = [
+            undoRedoPill.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            dismissPill.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             mainPill.leadingAnchor.constraint(equalTo: undoRedoPill.trailingAnchor, constant: 8),
             mainPill.trailingAnchor.constraint(equalTo: dismissPill.leadingAnchor, constant: -8),
         ]
-        // 宽屏：键盘自带快捷栏已有撤销、重做和隐藏键盘，只留中间胶囊，按内容收拢后居中
+        // 宽屏：中间胶囊按内容收拢后居中，左右两个挨着它，三个排成一簇：放到两头的话，一个压在边栏上，一个压着窗口的调整手柄。
+        // 窗口窄了先往一边挪，再把中间的变窄
         let fitWidth = mainPill.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: 8)
         fitWidth.priority = .defaultHigh
+        let center = mainPill.centerXAnchor.constraint(equalTo: content.centerXAnchor)
+        center.priority = .defaultHigh - 1
+        sidePillsConstraints = [
+            undoRedoPill.leadingAnchor.constraint(greaterThanOrEqualTo: content.leadingAnchor),
+            undoRedoPill.trailingAnchor.constraint(equalTo: mainPill.leadingAnchor, constant: -8),
+            dismissPill.leadingAnchor.constraint(equalTo: mainPill.trailingAnchor, constant: 8),
+            dismissPill.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor),
+        ]
         compactCenteredConstraints = [
-            mainPill.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            // 接着实体键盘时它就在屏幕底边，居中的胶囊正对着主屏指示条，让到指示条上面
+            glassContainer.bottomAnchor.constraint(lessThanOrEqualTo: safeAreaLayoutGuide.bottomAnchor),
+            center,
             mainPill.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor),
             fitWidth,
         ]
@@ -569,11 +616,13 @@ private final class FormatAccessoryBar: UIInputView {
     }
 
     /// 「完成」用着色的玻璃（同系统的突出样式按钮），「隐藏键盘」用普通玻璃。
-    func setUsesDoneStyle(_ done: Bool) {
+    func setHasHardwareKeyboard(_ connected: Bool) {
         let effect = UIGlassEffect(style: .regular)
         effect.isInteractive = true
-        effect.tintColor = done ? .tintColor : nil
+        effect.tintColor = connected ? .tintColor : nil
         dismissPill.effect = effect
+        hasHardwareKeyboard = connected
+        applyLayoutForCurrentTraits()
     }
 
     override func didMoveToWindow() {
@@ -581,19 +630,17 @@ private final class FormatAccessoryBar: UIInputView {
         onWindowChange?(window != nil)
     }
 
-    /// 横竖都是常规尺寸类时（iPad 全屏或宽窗口）键盘带快捷栏；iPhone 横屏宽度虽是常规，但键盘没有快捷栏，仍显示全部按钮。
+    /// 横竖都是常规尺寸类时（iPad 全屏或宽窗口）屏幕键盘带快捷栏，撤销、重做、隐藏键盘它都有，不重复；接着实体键盘时没有它
+    /// （`FormatBarModule.setSystemShortcuts`）。iPhone 横屏宽度虽是常规，但键盘没有快捷栏，仍显示全部按钮。
     private func applyLayoutForCurrentTraits() {
-        let hasSystemShortcutBar = traitCollection.horizontalSizeClass == .regular
-            && traitCollection.verticalSizeClass == .regular
-        undoRedoPill.isHidden = hasSystemShortcutBar
-        dismissPill.isHidden = hasSystemShortcutBar
-        if hasSystemShortcutBar {
-            NSLayoutConstraint.deactivate(fullWidthConstraints)
-            NSLayoutConstraint.activate(compactCenteredConstraints)
-        } else {
-            NSLayoutConstraint.deactivate(compactCenteredConstraints)
-            NSLayoutConstraint.activate(fullWidthConstraints)
-        }
+        let isWide = traitCollection.horizontalSizeClass == .regular && traitCollection.verticalSizeClass == .regular
+        let showsSidePills = !isWide || hasHardwareKeyboard
+        undoRedoPill.isHidden = !showsSidePills
+        dismissPill.isHidden = !showsSidePills
+        NSLayoutConstraint.deactivate(fullWidthConstraints + compactCenteredConstraints + sidePillsConstraints)
+        NSLayoutConstraint.activate(
+            isWide ? compactCenteredConstraints + (showsSidePills ? sidePillsConstraints : []) : fullWidthConstraints
+        )
     }
 }
 

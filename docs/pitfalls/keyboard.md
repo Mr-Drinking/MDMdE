@@ -7,6 +7,11 @@
   要知道接没接键盘用 `GCKeyboard.coalesced`（App 刚启动时可能还没发现键盘，开始编辑时再查一次）；要等格式条退下，看它的 `didMoveToWindow`（`FormatBarModule`、`WorkspaceShell`）。
   模拟器出软键盘还是只出格式条，记在它自己的偏好里，跑测试、重装都不变：
   `xcrun simctl spawn <UDID> defaults write com.apple.keyboard.preferences AutomaticMinimizationEnabled -bool NO`就一直出软键盘；`YES`时它当成接着实体键盘，就只出格式条。
+- iPad 接着实体键盘时，屏幕底下还有系统的快捷栏（撤销、重做、B、I、U、听写……），输入附件叠在它上面；它出来、收走，格式条就跟着上下动。
+  把 `inputAssistantItem` 的两组按钮都清空，它才整条收走（`FormatBarModule.setSystemShortcuts`），听写、显示键盘这两个入口也跟着没了。
+  编辑到一半接上、拔掉键盘，要 `reloadInputViews()` 才换，组着字时不能调。用屏幕键盘时它是键盘的最上面一排，清空了只剩一条空的，所以拔掉键盘要放回去。
+  - 模拟器里 `GCKeyboard.coalesced` 刚启动时有、半秒后又没了，看不到真实的情形，用例自己给接没接键盘（`EditorInteractionTests.testHardwareKeyboardLeavesOnlyOurBar`）。
+  - Firefox 在 iPadOS 26 上有过自定义输入附件加实体键盘的闪退，只在真机上出现（[它的问题单](https://github.com/mozilla-mobile/firefox-ios/issues/35991)）。我们会不会**未验证**。
 - 光标由系统自己让到键盘上面：点按、打字（组字、上屏、换行都算）、收到`keyboardDidShow`、`keyboardDidChangeFrame`时，`UITextView`会调`scrollRectToVisible`把光标露出来，露着就不动。
   看得见的范围它只认`bounds`减`contentInset`。键盘盖住的那一截算在`textContainerInset`里，它就当成看得见，点靠下的一行、接着打字都躲在键盘后面。
   所以盖住多高写进`contentInset.bottom`，文末其余的空留在`textContainerInset.bottom`（`EditorViewController.updateBottomInset`）。单独的编辑器测不出来，

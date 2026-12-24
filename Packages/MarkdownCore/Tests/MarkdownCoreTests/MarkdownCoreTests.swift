@@ -128,37 +128,6 @@ final class TableFormatterTests: XCTestCase {
     }
 }
 
-// MARK: - 列表续行
-
-final class ListContinuationTests: XCTestCase {
-
-    func testContinuesLists() {
-        XCTAssertEqual(ListContinuation.action(forLine: "- 条目"), .insert("\n- "))
-        XCTAssertEqual(ListContinuation.action(forLine: "  * 子项"), .insert("\n  * "))
-        XCTAssertEqual(ListContinuation.action(forLine: "+ plus"), .insert("\n+ "))
-        XCTAssertEqual(ListContinuation.action(forLine: "3. 第三条"), .insert("\n4. "))
-        XCTAssertEqual(ListContinuation.action(forLine: "9) 第九条"), .insert("\n10) "))
-        XCTAssertEqual(ListContinuation.action(forLine: "- [x] 已完成"), .insert("\n- [ ] "))
-        XCTAssertEqual(ListContinuation.action(forLine: "\t- [ ] 缩进的待办"), .insert("\n\t- [ ] "))
-        XCTAssertEqual(ListContinuation.action(forLine: "> 引用"), .insert("\n> "))
-        XCTAssertEqual(ListContinuation.action(forLine: "> - 引用里的列表"), .insert("\n> - "))
-    }
-
-    func testEmptyItemEndsList() {
-        XCTAssertEqual(ListContinuation.action(forLine: "- "), .endList(prefixLength: 2))
-        XCTAssertEqual(ListContinuation.action(forLine: "1. "), .endList(prefixLength: 3))
-        XCTAssertEqual(ListContinuation.action(forLine: "- [ ] "), .endList(prefixLength: 6))
-        XCTAssertEqual(ListContinuation.action(forLine: "> "), .endList(prefixLength: 2))
-    }
-
-    func testOrdinaryLines() {
-        XCTAssertEqual(ListContinuation.action(forLine: "普通段落"), .none)
-        XCTAssertEqual(ListContinuation.action(forLine: "-不是列表"), .none)
-        XCTAssertEqual(ListContinuation.action(forLine: "2026.12 不是列表"), .none)
-        XCTAssertEqual(ListContinuation.action(forLine: ""), .none)
-    }
-}
-
 // MARK: - 字数统计
 
 final class WordCounterTests: XCTestCase {

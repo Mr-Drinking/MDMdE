@@ -151,15 +151,12 @@ final class AuditRegressionTests: XCTestCase {
         }
     }
 
-    func testCRLFHandlingAcrossLineIndexListContinuationWordCounterAndFormatToggle() {
+    func testCRLFHandlingAcrossLineIndexWordCounterAndFormatToggle() {
         let crlf = "a\r\nb\r\nc"
         let idx = LineIndex(text: crlf)
         XCTAssertEqual(idx.lineCount, 3)
         XCTAssertEqual(idx.utf16Offset(forZeroBasedLine: 1), 3)
         XCTAssertEqual(idx.utf16Offset(forZeroBasedLine: 2), 6)
-
-        XCTAssertEqual(ListContinuation.action(forLine: "- 条目\r\n"), .insert("\n- "))
-        XCTAssertEqual(ListContinuation.action(forLine: "- \r\n"), .endList(prefixLength: 2))
 
         let stats = WordCounter.count("一\r二\r\n三")
         XCTAssertEqual(stats.lines, 3)
@@ -305,14 +302,6 @@ final class AuditRegressionTests: XCTestCase {
         // 纯文字或非图片附件：不移动光标
         let plain = PasteContentRule.combinedPaste([("![](assets/a.png)", nil)])
         XCTAssertNil(plain.caretOffset)
-    }
-
-    func testThematicBreakDoesNotContinueAList() {
-        XCTAssertEqual(ListContinuation.action(forLine: "* * *"), .none)
-        XCTAssertEqual(ListContinuation.action(forLine: "  - -\t- \r\n"), .none)
-        XCTAssertEqual(ListContinuation.action(forLine: "> * * *"), .insert("\n> "))
-        XCTAssertEqual(ListContinuation.action(forLine: "- -"), .insert("\n- "))
-        XCTAssertEqual(ListContinuation.action(forLine: "* - *"), .insert("\n* "))
     }
 
     func testWorkspaceLogicFixesAndMigration() {

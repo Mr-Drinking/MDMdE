@@ -10,6 +10,7 @@
 // 斟酌的顶栏叠在内容上面，滚动视图不改大小，对应 Chromium 的「平滑滚动」分支（IsFullscreenSmoothScrollingSupported）。
 // 没搬的：统计、变速、缩放、强制全屏、「滚动时改滚动视图大小」那一路。
 // 起始死区（collapseThreshold）按本项目的收起节奏启用：顶栏完全展开时，往下滚先吃掉死区再开始缩，往回滚展开不设死区。
+// 另加的：换一个滚动视图、放开固定的顶栏时，收着的还收着（hold）；Chromium 换页一律展开。
 //
 // 以下是 Chromium 的版权声明与许可证（BSD-3-Clause），移植的部分照它分发；App 内声明见 LegalInfoView.swift：
 //
@@ -102,6 +103,8 @@ public struct ScrollChromeModel: Sendable {
     private var yContentOffset: Double = 0
     /// 算进度的基准位移；nan 表示还没有（Chromium 的 base_offset_ = NAN）。
     private var baseOffset: Double = .nan
+    /// 停在 `hold` 给的样子上，先不听页面滚动。
+    private var isHeld = false
 
     public init(
         toolbarHeightDelta: Double = minimumCollapseDistance,
@@ -114,8 +117,10 @@ public struct ScrollChromeModel: Sendable {
     /// 返回这次进度变化是否要播动画。并排时由最近一次拖动的那侧控制顶栏，直到另一侧接手或切换页面。
     @discardableResult
     public mutating func handle(_ sample: ScrollChromeSample, presentedProgress: Double? = nil) -> Bool {
-        if sample.phase != .dragBegan {
-            guard isScrolling || sample.phase == .scrolled else { return false }
+        if sample.phase == .dragBegan {
+            isHeld = false
+        } else {
+            guard !isHeld, isScrolling || sample.phase == .scrolled else { return false }
             if let scrollSource, sample.source != scrollSource { return false }
         }
 
@@ -171,6 +176,9 @@ public struct ScrollChromeModel: Sendable {
         yContentOffset + scrollViewHeight >= contentHeight - 1
     }
 
+    /// 是否停在最顶上（容差 1pt）。
+    public var isScrolledToTop: Bool { yContentOffset <= -topInset + 1 }
+
     // MARK: - FullscreenModel::SetYContentOffset
 
     /// 内容偏移变了。
@@ -216,7 +224,8 @@ public struct ScrollChromeModel: Sendable {
         guard isScrolling != scrolling else { return nil }
         isScrolling = scrolling
         guard !scrolling else { return nil }
-        return progress >= 0.5 ? 1 : 0
+        // 停在最顶上的一定展开：上面没有正文了，收着只剩一块空白
+        return progress >= 0.5 || isScrolledToTop ? 1 : 0
     }
 
     // MARK: - FullscreenModel::SetScrollViewIsDragging
@@ -253,6 +262,29 @@ public struct ScrollChromeModel: Sendable {
         isDragging = false
         scrollSource = nil
         baseOffset = .nan
+        isHeld = false
+    }
+
+    /// 顶栏先停在展开或收起。页面还在换，网页载入、程序滚动报上来的都不算，等它停稳（`settle`），或者手指按下，再从这里重新起算。
+    public mutating func hold(collapsed: Bool) {
+        resetForNavigation()
+        if collapsed { progress = 0 }
+        lastScrollDirection = .none
+        isHeld = true
+    }
+
+    /// `hold` 以后，页面停稳了：从 `sample` 这里接着听它滚。顶栏收着、可它停在最顶上，或者短得滚不动，没有办法把顶栏滚出来，
+    /// 就展开，返回 true。手指已经动过的不管。
+    public mutating func settle(on sample: ScrollChromeSample) -> Bool {
+        guard isHeld else { return false }
+        (topInset, contentHeight, scrollViewHeight) = (sample.topInset, sample.contentHeight, sample.viewportHeight)
+        yContentOffset = sample.offsetY
+        guard progress < 1, isScrolledToTop || !canCollapseToolbar else {
+            isHeld = false
+            return false
+        }
+        resetForNavigation()
+        return true
     }
 
     // MARK: - 内部（FullscreenModel 私有部分）

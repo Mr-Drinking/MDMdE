@@ -453,7 +453,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
     /// 接着实体键盘时，格式栏的「隐藏键盘」会换成「完成」。
     @MainActor
     private func endEditing(_ app: XCUIApplication) {
-        // iPad 接着实体键盘时两个都没有，屏幕键盘也没出来，底栏一直在；手机上没点到的话，下面这句过不了
+        // iPad 用屏幕键盘时两个都没有（键盘自己有隐藏键）；手机上没点到的话，下面这句过不了
         MDMdEUITestSupport.hittableButton("隐藏键盘", "完成", in: app)?.tap()
         let more = app.buttons["更多"].firstMatch
         // iPad 的「更多」在顶栏里，往下翻过以后收成了小胶囊，要先展开
@@ -464,7 +464,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
     }
 
     /// 一路撤销，直到正文回到 original。
-    /// 屏幕上不一定有「撤销」：iPad 接着实体键盘时快捷栏缩成一小条，选中文字时又换成剪切、拷贝，这时用 ⌘Z。
+    /// 屏幕上不一定有「撤销」：iPad 用屏幕键盘时格式栏不给，键盘快捷栏里的那个在选中文字时又换成剪切、拷贝，这时用 ⌘Z。
     @MainActor
     private func undo(_ app: XCUIApplication, until original: String?) {
         let editor = app.textViews.firstMatch

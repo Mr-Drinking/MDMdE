@@ -42,7 +42,10 @@ final class MemoryDefaults: UserDefaults {
 
 extension UIView {
     /// 屏幕上此刻画着多少点查找气泡的那种黄。系统画的气泡问不到，只能看画面。
-    var highlightedPoints: Int {
+    var highlightedPoints: Int { countPoints { $0 > 200 && $1 > 170 && $2 < 90 } }
+
+    /// 屏幕上此刻这一块里，有多少点的颜色（红、绿、蓝）符合条件。不给 `area` 就看整个视图；`area` 是视图自己的坐标。
+    func countPoints(in area: CGRect? = nil, where matches: (UInt8, UInt8, UInt8) -> Bool) -> Int {
         let width = Int(bounds.width), height = Int(bounds.height)
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let format = UIGraphicsImageRendererFormat()
@@ -54,7 +57,16 @@ extension UIView {
                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             )!.draw(image.cgImage!, in: CGRect(x: 0, y: 0, width: width, height: height))
         }
-        return stride(from: 0, to: pixels.count, by: 4).count { pixels[$0] > 200 && pixels[$0 + 1] > 170 && pixels[$0 + 2] < 90 }
+        let shown = (area?.offsetBy(dx: -bounds.minX, dy: -bounds.minY) ?? .infinite).intersection(CGRect(x: 0, y: 0, width: width, height: height))
+        guard !shown.isEmpty else { return 0 }
+        var count = 0
+        for y in Int(shown.minY.rounded())..<Int(shown.maxY.rounded()) {
+            for x in Int(shown.minX.rounded())..<Int(shown.maxX.rounded()) {
+                let start = (y * width + x) * 4
+                if matches(pixels[start], pixels[start + 1], pixels[start + 2]) { count += 1 }
+            }
+        }
+        return count
     }
 }
 

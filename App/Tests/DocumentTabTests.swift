@@ -38,7 +38,7 @@ final class DocumentTabTests: SwipeTestCase {
         XCTAssertTrue(win.recentlyClosed.isEmpty, "再点一下就回来，不占「最近关闭」")
     }
 
-    /// 并排预览有自己的标签页，文稿页不动。正看着它时从文件列表再点这一篇，不会把并排弄没；去过别的文稿也一样。
+    /// 并排预览有自己的标签页，文稿页不动。正看着它时从文件列表再点这一篇，不会把并排弄没；点别的文稿，打开的也并排，再点回来还在并排里。
     func testSplitPreviewLivesInItsOwnTab() async throws {
         let app = try makeTwoWindowApp(), win = app.first
         let doc = try await app.store.createDocument(in: folder, named: "甲")
@@ -55,9 +55,16 @@ final class DocumentTabTests: SwipeTestCase {
         win.openFileFromFileTree(doc)
         XCTAssertEqual(win.selectedID, split)
         win.openFileFromFileTree(other)
+        XCTAssertEqual(win.currentPage, .splitPreview(other))
         win.openFileFromFileTree(doc)
-        XCTAssertEqual(win.selectedID, home)
-        XCTAssertEqual(win.tabs.map(\.currentPage), [.document(doc), .splitPreview(doc), .document(other)])
+        XCTAssertEqual(win.selectedID, split)
+        XCTAssertEqual(win.tabs.map(\.currentPage), [.document(doc), .splitPreview(doc), .splitPreview(other)])
+        // 在文稿页上点别的文稿，照旧只是编辑
+        let third = try await app.store.createDocument(in: folder, named: "丙")
+        win.selectTab(home, animated: false)
+        win.openFileFromFileTree(third)
+        XCTAssertEqual(win.currentPage, .document(third))
+        win.closeTab(win.selectedID)
 
         // 转成竖屏，并排预览只剩预览，这时要编辑就去文稿页
         win.selectTab(split, animated: false)
@@ -66,6 +73,52 @@ final class DocumentTabTests: SwipeTestCase {
         win.openFileFromFileTree(doc)
         XCTAssertEqual(win.selectedID, home)
         XCTAssertEqual(win.tabs.count, 3)
+    }
+
+    /// 从预览里点链接开出另一篇，再回来收起预览：收起的只是预览，那一篇的来源改认文稿页，关掉它回到这里，不跳到别的标签页。
+    func testATabOpenedFromThePreviewComesBackToTheDocument() async throws {
+        for mode in [PreviewMode.split, .newTab] {
+            let app = try makeTwoWindowApp(), win = app.first
+            let doc = try await app.store.createDocument(in: folder, named: "甲"), other = try await app.store.createDocument(in: folder, named: "乙")
+            win.usesSidebarLayout = true
+            win.openFile(doc)
+            _ = try await loadedSession(doc, in: win)
+            let home = win.selectedID
+            win.newTab()
+            win.selectTab(home, animated: false)
+            win.showPreview(mode, allowsSplit: true)
+            let preview = win.selectedID
+            win.openMarkdownLink("乙.md", fromDocument: doc, inNewTab: true)
+            XCTAssertEqual(win.currentDocument, other)
+            let opened = win.selectedID
+            win.selectTab(preview, animated: false)
+            win.tapPreview(allowsSplit: true)
+            XCTAssertFalse(win.tabs.contains { $0.id == preview })
+            win.selectTab(opened, animated: false)
+            win.closeTab(opened)
+            XCTAssertEqual(win.selectedID, home, "\(mode)")
+        }
+    }
+
+    /// 「<」只是拉出文件列表，页面没离开过：再点「>」还是原来那一页，并排着的还并排，不多开标签页。
+    func testGoingToTheFolderAndBackKeepsThePage() async throws {
+        let app = try makeTwoWindowApp(), win = app.first
+        let doc = try await app.store.createDocument(in: folder, named: "甲")
+        win.navBehavior = .parentPath
+        win.usesSidebarLayout = true
+        win.openFile(doc)
+        _ = try await loadedSession(doc, in: win)
+        for mode in [PreviewMode.split, .newTab, .inPlace] {
+            win.showPreview(mode, allowsSplit: true)
+            let tabs = win.tabs.map(\.currentPage), page = win.currentPage, display = win.currentDisplay, selected = win.selectedID
+            win.tapBack(usesSidebar: true)
+            win.tapForward(usesSidebar: true)
+            XCTAssertEqual(win.selectedID, selected, "\(mode)")
+            XCTAssertEqual(win.currentPage, page, "\(mode)")
+            XCTAssertEqual(win.currentDisplay, display, "\(mode)")
+            XCTAssertEqual(win.tabs.map(\.currentPage), tabs, "\(mode)")
+            win.tapPreview(allowsSplit: true)
+        }
     }
 
     /// 从标签条上关掉、滑回去的，照常记进「最近关闭」：文稿页开着也找得回来，不是切到文稿页就算数。

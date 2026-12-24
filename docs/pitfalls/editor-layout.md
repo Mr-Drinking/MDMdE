@@ -14,13 +14,22 @@
   108万字往下跳2000点要两百多毫秒，答出来的也是文末那一行；开着行号，打开时多停200毫秒，拼音每个字母多30毫秒（iOS 27.3模拟器）。
   数到`textViewportLayoutController.viewportRange`的末尾就停（`EditorViewController.currentTopLine`、`LineNumberModule.refreshFromCurrentViewport`）。
   先处理这一段，再看它的末尾到没到：文末的空行合在末段里，空文稿的视口是空的，先比起点会漏掉。
-  一下跳出视口的，按坐标问`textLayoutFragment(for:)`，答的是估的（10万字长文跳6万点，差二十几到五十几行），等视口排好再读才准。
+  一下跳出视口的，按坐标问`textLayoutFragment(for:)`，答的是估的（10万字长文跳6万点，差二十几到五十几行），等视口排好再读才准。拖滚动条松手以后不会再报一次，所以报给预览的行号也等到那时（`EditorViewController.viewportDidLayout`）。
 - 代码与正文要同字号、同一个固定行高，否则段落在代码和正文之间切换时行高变化，下面的内容会挪。行高倍数（`lineHeightMultiple`）
   乘的是每行自己的自然高度，等宽字体的行比含汉字的正文行矮，不能用它。
 - 带文字样式的正文字体（`preferredFont(forTextStyle: .body)`）自带约 1.72 点行距，TextKit 2 会把它叠在固定行高之上。
   要每行一样高，排版用同字号、不带文字样式的系统字体（见实验 01 的 `MarkdownStyler`；2026-12-15 iOS 27.3 模拟器复测仍如此）。
-- UITextView 自己就是 `NSTextLayoutManager` 的代理（UIKit 内部类），不要覆盖。要自定义排版片段（比如画圆角底色），
-  插一层转发，只在 UIKit 给的是普通 `NSTextLayoutFragment` 时才替换（见实验 01 的 `LayoutFragmentProvider`）。
+- UITextView 自己就是 `NSTextLayoutManager` 的代理（UIKit 内部类），不要覆盖。要自定义排版片段，
+  插一层转发，只在 UIKit 给的是普通 `NSTextLayoutFragment` 时才替换（见实验 01 的 `LayoutFragmentProvider`）。底色不要画在那里，见下一条。
+- 文本视图里从下往上是选区、排版片段（文字）、光标和选择柄、顶栏后面的边缘虚化、滚动条（iOS 27.3 模拟器的视图树）。
+  画在排版片段里的底色和文字同一层，会把选区盖住；叠在文本视图外面的东西，边缘虚化在它底下，虚化不到它。
+  所以代码底色、行号都是文本视图最底下的子视图（`insertSubview(_:at: 0)`），横着的位置每次布局重摆，竖着的跟着正文滚。
+  底色用半透明的，同一个代码块要合成一整块：一段一块，缩放以后接缝处露出细线。
+- 汉字不是正好一个字号那么宽：系统字体按字号调过，17 号是 16.85 点，13 号 12.90，21 号 20.05（iOS 27.3 模拟器）。按字号给栏宽取整，两边还是差一截，
+  要用排出来的宽度（`StylingModule.characterWidth`）。
+- 给字加间距用 `.tracking`，不用 `.kern`。中文逗号、句号后面的字带着 `.kern` 时，系统把标点自带的半格空白挪到这个字后面：`` ，`代码` `` 里的
+  `` ` `` 贴着逗号，离代码有十三点。两种都是一半加在这个字后面、一半加在下一个字前面，`locationForCharacter(at:)` 答的是正中间，
+  照它画底色要各去掉半份（iOS 27.3 模拟器）。
 - iOS 27 起 `UITextView` 遵从视口布局控制器的代理协议，子类可以覆盖那几个方法（ADR-008），但一律要调 super：
   头文件标了 `NS_REQUIRES_SUPER`。
 - 中文和西文混排的表格，只有在中文恰为两个西文字宽的等宽字体下才看得出对齐。

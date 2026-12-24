@@ -63,7 +63,8 @@ extension WindowModel {
             if store.isFolder(nextPath) {
                 revealInFileTree(nextPath, usesSidebar: usesSidebar)
             } else if store.isFile(nextPath) || store.opensAfterFirstScan(nextPath) {
-                openFile(nextPath)
+                // 「<」只是拉出文件列表，页面一直没离开过：还是原来那一页、原来的样子
+                openFile(nextPath, display: currentDisplay)
             }
         case .previousFile:
             stepInHistory { $0.goForward() }
@@ -211,16 +212,18 @@ extension WindowModel {
         switch fileTreeOpenBehavior {
         case .newTab:
             // 当前页是空的起始页就用掉它（「打开文稿」也用这一条判断）
-            openFile(path, display: .edit, inNewTab: !currentTab.isEmptyStartPage)
+            openFile(path, inNewTab: !currentTab.isEmptyStartPage)
         case .replaceCurrent:
-            openFile(path, display: .edit, inNewTab: false)
+            openFile(path)
         }
     }
 
+    /// `display` 不给就是为了编辑。正并排着的，打开的也并排：边改边看着预览，换一篇不该把预览弄没。
     func openFile(
-        _ path: String, display: DocDisplay = .edit, inNewTab: Bool = false,
+        _ path: String, display: DocDisplay? = nil, inNewTab: Bool = false,
         onOpened: ((UUID) -> Void)? = nil
     ) {
+        let display = display ?? (showsEditor && currentDisplay == .split ? .split : .edit)
         if store.workspaceNeedsReauth(forPath: path),
            let ws = store.workspace(named: WorkspacePath.workspace(of: path))
         {
@@ -711,8 +714,15 @@ extension WindowModel {
     /// 再点一下「预览」就回来了，不记进「最近关闭」。
     func closePreviewTab(returningTo home: UUID) {
         guard let homeIndex = tabs.firstIndex(where: { $0.id == home }) else { return }
-        tabs[homeIndex].display = .edit
-        finishClosingTab(selectedID, recordInHistory: false, returningTo: home)
+        let closing = selectedID
+        var updated = tabs
+        updated[homeIndex].display = .edit
+        // 从这个预览标签页打开的，来源改认文稿页：只是收起预览，那一篇一直开着，右滑、关掉都还要回得去
+        for index in updated.indices where updated[index].openerID == closing {
+            updated[index].openerID = updated[index].id == home ? nil : home
+        }
+        tabs = updated
+        finishClosingTab(closing, recordInHistory: false, returningTo: home)
     }
 
     /// `home`：关掉以后去哪一个，不收键盘。不给就按 `TabListLogic` 选。

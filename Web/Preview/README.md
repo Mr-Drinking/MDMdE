@@ -77,7 +77,7 @@ npm test
 | 过滤 | `<script>`、`onerror`、`javascript:` 链接、`<iframe>` 全部被去掉，恶意代码没有执行；去掉内容安全策略复测结果相同 |
 | 长文 | 10.8 万字符的文档，生成 HTML 约 35 到 70 毫秒 |
 | 体积 | `preview.js` 936 KB（压缩后 296 KB）；`mermaid.min.js` 5.6 MB（压缩后 1.6 MB），只在文档含 mermaid 代码块时加载。2026-12-09 起 Mermaid 改为自己打包、不带 ELK，`preview.js` 410 KB（压缩后 145 KB），`mermaid.min.js` 3.9 MB（压缩后 1.1 MB） |
-| 主题 | 浅色、深色跟随系统；纯黑通过 `MDPreview.setOLED(true)` 切换 |
+| 主题 | 浅色、深色跟随系统；页面不铺底色，露出网页视图的底色；纯黑背景由原生给，`MDPreview.setOLED(true)` 只把代码块、边框压暗 |
 
 ### 真机复核（2026-12-06，iPhone 13 mini，iOS 27.3）
 

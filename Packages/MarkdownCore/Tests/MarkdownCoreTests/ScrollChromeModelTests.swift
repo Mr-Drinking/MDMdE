@@ -361,6 +361,55 @@ final class ScrollChromeModelTests: XCTestCase {
         XCTAssertEqual(model.progress, 1)
     }
 
+    /// 同一篇在编辑和预览之间切换：顶栏停在原来的样子。换上来的那一侧还在载入、被程序滚来滚去，都不算；停稳以后再滚，照常收放。
+    func testHeldToolbarIgnoresThePageUntilItSettles() {
+        for collapsed in [true, false] {
+            var model = ScrollChromeModel()
+            model.hold(collapsed: collapsed)
+            for y in [0.0, 4000, 1200, -20, 900] {
+                XCTAssertFalse(model.handle(preview(.scrolled, y)))
+                XCTAssertEqual(model.progress, collapsed ? 0 : 1, "载入时滚到\(y)")
+            }
+            XCTAssertFalse(model.settle(on: preview(.scrolled, 900)))
+            XCTAssertEqual(model.progress, collapsed ? 0 : 1, "停稳了")
+
+            model.handle(preview(.dragBegan, 900))
+            for step in 1...20 { model.handle(preview(.scrolled, 900 + Double(step) * (collapsed ? -8 : 8))) }
+            model.handle(preview(.scrollEnded, collapsed ? 740 : 1060))
+            XCTAssertEqual(model.progress, collapsed ? 1 : 0, "手指滚了一截")
+        }
+    }
+
+    /// 换上来的那一侧停在最顶上，或者短得滚不动：收着的顶栏没有办法滚出来，要展开。手指已经在滚的不管。
+    func testSettlingExpandsAToolbarThatCannotBeScrolledOut() {
+        let atTop = editor(.scrolled, -103), short = editor(.scrolled, -60, contentHeight: 500)
+        for page in [atTop, short] {
+            var model = ScrollChromeModel()
+            model.hold(collapsed: true)
+            XCTAssertTrue(model.settle(on: page))
+            XCTAssertEqual(model.progress, 1)
+        }
+        var model = ScrollChromeModel()
+        model.hold(collapsed: true)
+        model.handle(editor(.dragBegan, 400))
+        XCTAssertFalse(model.settle(on: atTop))
+        XCTAssertEqual(model.progress, 0)
+    }
+
+    /// 慢慢滚回最顶上，剩下的路不够展开到一半，停下来也要展开：再往上没有正文了，收着只剩一块空白。
+    func testStoppingAtTheVeryTopExpands() {
+        for (start, expected) in [(-83.0, 1.0), (300, 0)] {
+            var model = ScrollChromeModel()
+            model.hold(collapsed: true)
+            XCTAssertFalse(model.settle(on: editor(.scrolled, start)))
+            model.handle(editor(.dragBegan, start))
+            for step in 1...10 { model.handle(editor(.scrolled, start - Double(step) * 2)) }
+            XCTAssertLessThan(model.progress, 0.5)
+            model.handle(editor(.scrollEnded, start - 20))
+            XCTAssertEqual(model.progress, expected, "停在\(start - 20)")
+        }
+    }
+
     func testDragDuringSnapStartsFromPresentedProgress() {
         var model = ScrollChromeModel(toolbarHeightDelta: 32, collapseThreshold: 0)
         model.handle(editor(.dragBegan, 2000))

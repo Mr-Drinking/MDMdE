@@ -21,7 +21,6 @@ struct DocumentTabView: View {
     let path: String
     let chromeTopInset: CGFloat
     let chromeBottomInset: CGFloat
-    let scrollIndicatorTopInset: CGFloat
     let scrollIndicatorBottomInset: CGFloat
     let topSafeArea: CGFloat
     let bottomSafeArea: CGFloat
@@ -54,7 +53,6 @@ struct DocumentTabView: View {
                 surfaceBackground: surfaceBackground,
                 chromeTopInset: chromeTopInset,
                 chromeBottomInset: chromeBottomInset,
-                scrollIndicatorTopInset: scrollIndicatorTopInset,
                 scrollIndicatorBottomInset: scrollIndicatorBottomInset,
                 topSafeArea: topSafeArea,
                 bottomSafeArea: bottomSafeArea,
@@ -123,7 +121,6 @@ private struct DocumentSessionContentView: View {
     let surfaceBackground: Color
     let chromeTopInset: CGFloat
     let chromeBottomInset: CGFloat
-    let scrollIndicatorTopInset: CGFloat
     let scrollIndicatorBottomInset: CGFloat
     let topSafeArea: CGFloat
     let bottomSafeArea: CGFloat
@@ -145,6 +142,8 @@ private struct DocumentSessionContentView: View {
         var session: SessionID, display: DocDisplay
     }
 
+    /// 键盘、格式条盖住编辑区多高。并排时预览的文末和滚动条照着让，两边一样高。
+    @State private var coveredHeight: CGFloat = 0
     @State private var previewActions = PreviewActions()
 
     // 网页视图建立时注册重载、读顶行两个动作，注册本身无需触发页面更新。
@@ -251,11 +250,8 @@ private struct DocumentSessionContentView: View {
             if !Task.isCancelled { slowSaveID = savingID }
         }
         .onAppear {
-            wireCloseCommand()
-            // 一出现就是并排（切到并排的标签页）：整页是新建的，预览从上面这一行开始
-            if showsSplit {
-                alignForSplit()
-            }
+            wireEditor()
+            if showsSplit { alignForSplit() }
         }
         // 重开 App：上面那时文稿还没载入，载入以后才知道上次在预览里看到哪儿
         .onChange(of: session.isLoaded) { _, isLoaded in
@@ -267,11 +263,15 @@ private struct DocumentSessionContentView: View {
         }
         // 换了文稿看会话身份，不看路径：打开新位置或切到新原件时会话身份改变。
         .onChange(of: ObjectIdentifier(session)) { _, _ in
-            wireCloseCommand()
+            wireEditor()
         }
         .onChange(of: Shown(session: session.id, display: display)) { old, new in
-            // 换了文稿，显示方式跟着那一页走，不是在这一篇里切换：编辑区、预览都停在离开时的地方，不互相对
-            guard old.session == new.session else { return }
+            // 换了文稿，显示方式跟着那一页走，不是在这一篇里切换：编辑区、预览都停在离开时的地方，不互相对。
+            // 切到并排的那一页要对：它上次可能只看着预览（转成竖屏）滚过，编辑区还停在自己那一行
+            guard old.session == new.session else {
+                if showsSplit { alignForSplit() }
+                return
+            }
             let oldDisplay = old.display, newDisplay = new.display
             if oldDisplay == .edit && (newDisplay == .preview || newDisplay == .split) {
                 let currentLine = editorController.place ?? editorController.currentTopLine
@@ -328,11 +328,20 @@ private struct DocumentSessionContentView: View {
         }
     }
 
-    /// ⌘W 交给本窗口：关当前标签页，最后一个标签页才关窗口。弱引用，窗口关闭后不留引用环。
-    private func wireCloseCommand() {
-        let window = model
-        editorController.onPerformClose = { [weak window] in
+    /// 编辑器要告诉这一页的两件事。不抓住窗口、会话，窗口关闭后不留引用环。
+    private func wireEditor() {
+        let window = model, editor = editorController, session = session, covered = $coveredHeight
+        // ⌘W 交给本窗口：关当前标签页，最后一个标签页才关窗口
+        editor.onPerformClose = { [weak window] in
             window?.performCloseCommand()
+        }
+        coveredHeight = editor.coveredHeight
+        // 编辑器正在布局，等这一轮过了再改状态。到那时可能已经换了文稿，前一篇收键盘不算
+        editor.onCoveredHeightChanged = { [weak window, weak session] height in
+            Task { @MainActor in
+                guard let window, let session, window.existingSession(for: window.currentTab) === session else { return }
+                covered.wrappedValue = height
+            }
         }
     }
 
@@ -389,7 +398,8 @@ private struct DocumentSessionContentView: View {
             preferences: model.editorPreferences,
             chromeTopInset: topSafeArea + chromeTopInset + recoveryInset,
             chromeBottomInset: bottomSafeArea + chromeBottomInset,
-            scrollIndicatorTopInset: scrollIndicatorTopInset,
+            // 顶栏收到哪儿滚动条就跟到哪儿，不经这里逐帧更新（`WindowModel.moveScrollIndicators`），取用时现读
+            scrollIndicatorTopInset: model.screen.indicatorTop,
             scrollIndicatorBottomInset: scrollIndicatorBottomInset,
             leadingInset: leading,
             trailingInset: trailing
@@ -413,10 +423,12 @@ private struct DocumentSessionContentView: View {
             bodyFontSize: model.editorPreferences.resolvedBodyPointSize,
             topContentInset: topSafeArea + chromeTopInset + recoveryInset + 4,
             bottomContentInset: bottomSafeArea + chromeBottomInset,
+            spaceAfterEnd: showsSplit
+                ? ReadingColumn.spaceAfterEnd(chrome: bottomSafeArea + chromeBottomInset, covered: coveredHeight) : nil,
             leadingContentInset: leading,
             trailingContentInset: trailing,
-            scrollIndicatorTopInset: scrollIndicatorTopInset,
-            scrollIndicatorBottomInset: scrollIndicatorBottomInset,
+            scrollIndicatorTopInset: model.screen.indicatorTop,
+            scrollIndicatorBottomInset: showsSplit ? max(scrollIndicatorBottomInset, coveredHeight) : scrollIndicatorBottomInset,
             usesOLEDBlack: model.editorPreferences.usesOLEDBlack,
             theme: model.editorPreferences.theme,
             onOpenLink: { href, inNewTab in
@@ -458,6 +470,12 @@ private struct DocumentSessionContentView: View {
             session.setPreviewView(provider, for: model.windowID)
         }
         return preview
+            .overlay {
+                // 切到另一篇，同一个网页要重新画，画好以前上面还是前一篇的字。盖上底色，画好了再露出来
+                if model.screen.renderedPreview?.document != ObjectIdentifier(session) {
+                    surfaceBackground.transition(.identity).allowsHitTesting(false)
+                }
+            }
             // 与编辑区一致，合并忽略容器与键盘安全区，避免编辑地址栏或并排打字时底部退缩34pt。
             .ignoresSafeArea([.container, .keyboard])
     }

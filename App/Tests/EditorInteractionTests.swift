@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
+import GameController
 import ImageIO
 import MarkdownCore
 import UIKit
@@ -465,13 +466,13 @@ final class EditorInteractionTests: XCTestCase {
         rotate(toWidth: 375, height: 812, top: 106, bottom: 114, sides: 0)
         try assertHealthyHeight("横屏转竖屏", width: 375)
         XCTAssertEqual(editor.textView.contentInset.top, 106, accuracy: 0.5)
-        XCTAssertEqual(editor.textView.textContainerInset.left, 16, accuracy: 0.5)
+        assertMargins(editor.textView, atLeast: 16)
         XCTAssertEqual(editor.textView.textContainerInset.bottom, 142, accuracy: 0.5)
 
         rotate(toWidth: 812, height: 375, top: 58, bottom: 41, sides: 44)
         try assertHealthyHeight("竖屏转回横屏", width: 812)
         XCTAssertEqual(editor.textView.contentInset.top, 58, accuracy: 0.5)
-        XCTAssertEqual(editor.textView.textContainerInset.left, 60, accuracy: 0.5)
+        assertMargins(editor.textView, atLeast: 16, leading: 44, trailing: 44)
         XCTAssertEqual(editor.textView.textContainerInset.bottom, 140, accuracy: 0.5)
     }
 
@@ -499,32 +500,82 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(applied.last, "旧的又更新一次")
     }
 
+    /// 正文左右两边到安全区的空一样宽，不少于 `margin`，多出来的不到半个字（那一栏取整数个字）。
+    private func assertMargins(
+        _ view: UITextView, atLeast margin: CGFloat, leading: CGFloat = 0, trailing: CGFloat = 0,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let left = view.textContainerInset.left - leading, right = view.textContainerInset.right - trailing
+        XCTAssertEqual(left, right, accuracy: 0.5, file: file, line: line)
+        XCTAssertTrue(margin - 0.5...margin + 9 ~= left, "左边空了\(left)", file: file, line: line)
+    }
+
+    /// 左对齐的一段字，左边、右边空得一样宽：各种宽度、字号，开没开行号都一样，也都不超过「正文宽度」。
+    /// 开着行号又窄得放不下时，左边从行号栏的细线算起。量的是排出来的字，不是设置的边距：汉字不是正好一个字号那么宽，差在哪边都看得出来。
+    func testAParagraphSitsInTheMiddle() throws {
+        let host = try FixedSizeHost(), container = EditorContainerController(), editor = EditorViewController(preferences: EditorPreferences())
+        defer {
+            container.releaseClaim()
+            editor.teardown()
+            host.window.isHidden = true
+        }
+        host.place(container, width: 390, height: 844)
+        container.claim(editor)
+        let view = editor.textView, layout = try XCTUnwrap(view.textLayoutManager)
+        editor.loadDocumentText(String(repeating: "斟酌是一款原生的写作编辑器", count: 40), restoreCaret: 0, restoreScrollY: nil)
+        for (width, side) in [(375, 0), (393, 0), (402, 0), (440, 0), (812, 50), (834, 0), (1194, 0)] as [(CGFloat, CGFloat)] {
+            host.place(container, width: width, height: 844)
+            editor.updateChromeInsets(top: 100, bottom: 80, leading: side, trailing: side)
+            for (size, showsNumbers) in [(0.0, false), (0, true), (-4, false), (-4, true), (4, false), (4, true)] {
+                editor.updatePreferences(EditorPreferences(showsLineNumbers: showsNumbers, fontSizeOffset: size))
+                container.view.layoutIfNeeded()
+                view.layoutIfNeeded()
+                let what = "宽\(width)，字号\(size)，行号\(showsNumbers)"
+                let gutter = try XCTUnwrap(view.subviews.compactMap { $0 as? GutterCanvasView }.first).frame
+                let edge = showsNumbers && gutter.minX < side + 1 ? gutter.maxX : side
+                let fragment = try XCTUnwrap(layout.textLayoutFragment(for: layout.documentRange.location))
+                let lines = fragment.textLineFragments.dropLast()
+                XCTAssertGreaterThan(lines.count, 5, what)
+                for line in lines {
+                    let start = view.textContainerInset.left + fragment.layoutFragmentFrame.minX + line.typographicBounds.minX
+                    let end = start + line.typographicBounds.width
+                    XCTAssertEqual(start - edge, width - side - end, accuracy: 1, what)
+                    XCTAssertGreaterThan(start - edge, 12, what)
+                    XCTAssertLessThanOrEqual(end - start, 700, "\(what)，超过「正文宽度」")
+                }
+                if showsNumbers { XCTAssertGreaterThanOrEqual(gutter.minX, side, "\(what)，行号让开刘海") }
+            }
+        }
+    }
+
+    /// 开行号、边栏拉出来，当场只记着，等布局时行号和正文一起到位。行号画在文本视图里面、文字底下：
+    /// 顶栏后面的边缘虚化也在文本视图里，画在外面就虚化不到它。
     func testGutterAndTextAlignOnFirstLayoutAfterSidebarAndPreferenceChanges() throws {
         let editor = EditorViewController(preferences: EditorPreferences())
         defer { editor.teardown() }
         editor.view.frame = CGRect(x: 0, y: 0, width: 956, height: 440)
         editor.loadDocumentText("第一行\n第二行", restoreCaret: 0, restoreScrollY: nil)
         editor.view.layoutIfNeeded()
-        let gutter = try XCTUnwrap(editor.view.subviews.first { $0 is GutterCanvasView })
         let textView = editor.textView
-        // layoutIfNeeded() 可能连做两轮布局，单看返回时的 frame 测不出约束晚一轮更新。
-        let width = try XCTUnwrap(gutter.constraints.first { $0.firstAttribute == .width })
-        let leading = try XCTUnwrap(editor.view.constraints.first {
-            $0.firstItem === gutter && $0.firstAttribute == .leading
-        })
+        let gutter = try XCTUnwrap(textView.subviews.first { $0 is GutterCanvasView })
+        XCTAssertLessThan(try XCTUnwrap(textView.subviews.firstIndex(of: gutter)), 3, "垫在文字底下")
+        XCTAssertTrue(gutter.isHidden)
 
         editor.updatePreferences(EditorPreferences(showsLineNumbers: true))
-        XCTAssertGreaterThan(width.constant, 0)
         editor.view.layoutIfNeeded()
+        XCTAssertFalse(gutter.isHidden)
+        XCTAssertGreaterThan(gutter.frame.width, 0)
         XCTAssertEqual(textView.textContainerInset.left, gutter.frame.maxX + 8, accuracy: 0.5)
+        XCTAssertGreaterThan(gutter.frame.minX, 60, "两侧空得多，行号挂在正文旁边")
 
-        let oldInset = textView.textContainerInset
+        let oldInset = textView.textContainerInset, oldFrame = gutter.frame
         editor.updateChromeInsets(top: 58, bottom: 41, leading: 320, trailing: 62)
-        XCTAssertEqual(leading.constant, 320, accuracy: 0.5)
         XCTAssertEqual(textView.textContainerInset, oldInset)
+        XCTAssertEqual(gutter.frame, oldFrame)
         editor.view.layoutIfNeeded()
         XCTAssertEqual(gutter.frame.minX, 320, accuracy: 0.5)
-        XCTAssertEqual(textView.textContainerInset.left, gutter.frame.maxX + 8, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(textView.textContainerInset.left, gutter.frame.maxX + 8)
+        XCTAssertLessThan(textView.textContainerInset.left, gutter.frame.maxX + 17)
     }
 
     /// 行号只收看得见的那几段：下面的段落没排过版，多收一段就要多生成一段的显示副本，长文里打开、打每个字都会卡。
@@ -532,7 +583,7 @@ final class EditorInteractionTests: XCTestCase {
     func testLineNumbersCoverTheScreenAndNothingMore() throws {
         let (editor, close) = try showEditor(EditorPreferences(showsLineNumbers: true))
         defer { close() }
-        let view = editor.textView, gutter = try XCTUnwrap(editor.view.subviews.compactMap { $0 as? GutterCanvasView }.first)
+        let view = editor.textView, gutter = try XCTUnwrap(view.subviews.compactMap { $0 as? GutterCanvasView }.first)
         func check(_ step: String) throws {
             XCTAssertLessThan(gutter.entries.count, 60, "\(step)，还没排版")
             view.layoutIfNeeded()
@@ -544,6 +595,7 @@ final class EditorInteractionTests: XCTestCase {
             }
             let shown = try line(at: view.adjustedContentInset.top + 1)...line(at: view.bounds.height - 1)
             XCTAssertEqual(numbers.filter(shown.contains), Array(shown), step)
+            XCTAssertEqual(gutter.frame.minY - gutter.originY, view.textContainerInset.top, accuracy: 0.5, "\(step)，画布和正文错开了")
             // 文末空行的基线，TextKit 要到下一轮才给准，最后一行只看号码
             for entry in gutter.entries where shown.contains(entry.lineNumber) && entry.lineNumber < lines.lineCount {
                 let start = try XCTUnwrap(view.position(from: view.beginningOfDocument, offset: lines.lineStarts[entry.lineNumber - 1]))
@@ -572,26 +624,159 @@ final class EditorInteractionTests: XCTestCase {
         }
     }
 
-    /// 一下滚出去很远（拖滚动条），当场报给预览的行号就在停下的那附近，不能是文末。
-    /// 那时还没排版，只能估个大概，差的不超过全篇的十分之一。
-    func testJumpingFarReportsALineNearWhereItLands() throws {
+    /// 一下滚出去很远（拖滚动条）：报给预览的就是停下的那一行。当场还没排版，只估得出个大概，差着几十行，得等排好再报；
+    /// 松手以后不会再有别的滚动来补报，报错了预览就一直停在别处。
+    func testJumpingFarReportsTheLineItLandsOn() throws {
         let (editor, close) = try showEditor(EditorPreferences())
         defer { close() }
-        let view = editor.textView, text = try longSample(), tolerance = Double(LineIndex(text: text).lineCount) * 0.1
-        editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: nil)
+        let view = editor.textView
+        editor.loadDocumentText(try longSample(), restoreCaret: 0, restoreScrollY: nil)
         view.layoutIfNeeded()
         var reported: [Double] = []
         editor.onTopLineChanged = { reported.append($0) }
-        for distance in [2_000, 60_000, 20_000] as [CGFloat] {
-            view.setContentOffset(CGPoint(x: 0, y: -view.adjustedContentInset.top), animated: false)
-            view.layoutIfNeeded()
+        for distance in [2_000, 60_000, 20_000, 9_000, 45_000] as [CGFloat] {
             reported = []
             view.setContentOffset(CGPoint(x: 0, y: distance), animated: false)
-            let line = try XCTUnwrap(reported.first)
             view.layoutIfNeeded()
             XCTAssertGreaterThan(editor.currentTopLine, 20)
-            XCTAssertEqual(line, editor.currentTopLine, accuracy: tolerance, "往下跳\(distance)点")
+            for line in reported { XCTAssertEqual(line, editor.currentTopLine, accuracy: 0.5, "跳到\(distance)点") }
+            XCTAssertFalse(reported.isEmpty, "跳到\(distance)点")
         }
+    }
+
+    /// 灰底只垫代码、公式的内容，不垫 ` 和 $；选中以后，灰底上照样看得见选区的蓝色，行内的、整块的都一样。
+    func testCodeBackgroundLeavesMarkersAndSelectionVisible() async throws {
+        let (editor, close) = try showEditor(EditorPreferences(theme: .light)), view = editor.textView
+        defer { close() }
+        let text = "一段`行内代码`和$a+b+c+d$在一起\n\n```\nlet answer = 42\n```\n\n末尾" as NSString
+        editor.loadDocumentText(text as String, restoreCaret: 0, restoreScrollY: nil)
+        view.layoutIfNeeded()
+        /// 这几个字占的那一块，去掉上下的行距
+        func area(of string: String) throws -> CGRect {
+            let range = text.range(of: string)
+            let start = try XCTUnwrap(view.position(from: view.beginningOfDocument, offset: range.location))
+            let end = try XCTUnwrap(view.position(from: start, offset: range.length))
+            let rect = view.firstRect(for: try XCTUnwrap(view.textRange(from: start, to: end)))
+            return CGRect(x: rect.minX, y: rect.maxY - 18, width: rect.width, height: 14)
+        }
+        func share(of string: String, where matches: @escaping (UInt8, UInt8, UInt8) -> Bool) throws -> Double {
+            let area = try area(of: string)
+            return Double(view.countPoints(in: area, where: matches)) / Double(area.width * area.height)
+        }
+        let isGray = { (r: UInt8, g: UInt8, b: UInt8) in (220...245).contains(r) && abs(Int(r) - Int(b)) < 8 }
+        let isBlue = { (r: UInt8, g: UInt8, b: UInt8) in Int(b) - Int(r) > 25 }
+        let codes = ["行内代码", "a+b+c+d", "let answer = 42"]
+        try await waitUntil("画出来") { (try? share(of: codes[2], where: isGray)) ?? 0 > 0.4 }
+        for code in codes { XCTAssertGreaterThan(try share(of: code, where: isGray), 0.4, "\(code)要有灰底") }
+        for marker in ["`", "$"] { XCTAssertLessThan(try share(of: marker, where: isGray), 0.35, "\(marker)不垫灰底") }
+        XCTAssertLessThan(try share(of: "末尾", where: isGray), 0.2)
+
+        view.becomeFirstResponder()
+        view.selectedRanges = [NSRange(location: 0, length: text.length)]
+        try await waitUntil("选上") { (try? share(of: "末尾", where: isBlue)) ?? 0 > 0.4 }
+        for code in codes { XCTAssertGreaterThan(try share(of: code, where: isBlue), 0.4, "选中\(code)，看不见选区") }
+    }
+
+    /// 标记紧挨着灰底，前面是字、标点、空格都一样：逗号、句号自带的半格空白留在它自己后面，不跑到标记和灰底之间去。
+    func testMarkersStayNextToTheCodeBackground() throws {
+        let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView
+        defer { close() }
+        let layout = try XCTUnwrap(view.textLayoutManager)
+        for marker in ["`", "$"] {
+            var usual: CGFloat?
+            for before in ["字", "，", "。", "；", "（", "”", "a", " "] {
+                editor.loadDocumentText("\(before)\(marker)代码\(marker)后", restoreCaret: 0, restoreScrollY: nil)
+                view.layoutIfNeeded()
+                let line = try XCTUnwrap(layout.textLayoutFragment(for: layout.documentRange.location)?.textLineFragments.first)
+                let width = line.locationForCharacter(at: 2).x - line.locationForCharacter(at: 1).x
+                XCTAssertEqual(width, usual ?? width, accuracy: 0.5, "\(before)\(marker)")
+                usual = usual ?? width
+            }
+        }
+    }
+
+    /// 列表里的回车、退格、Tab、Shift+Tab 从键盘进来，都交给列表的规则，一次撤销就回去；代码块里的 `- `、普通段落照系统的来。
+    /// 规则本身在包里测（`ListEditingTests`）。
+    func testListKeysFollowTheListRules() throws {
+        let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView
+        defer { close() }
+        view.becomeFirstResponder()
+        let stepOut = try XCTUnwrap(view.keyCommands?.first { $0.input == "\t" && $0.modifierFlags == .shift })
+        /// 和键盘按下去一样：先问代理，放行了系统才改字。`|` 是光标
+        func press(_ key: String, _ before: String) throws -> String {
+            let parts = before.components(separatedBy: "|"), caret = parts[0].utf16.count, text = parts.joined()
+            editor.loadDocumentText(text, restoreCaret: caret, restoreScrollY: nil)
+            view.selectedRanges = [NSRange(location: caret, length: 0)]
+            switch key {
+            case "Shift+Tab":
+                guard view.canPerformAction(try XCTUnwrap(stepOut.action), withSender: stepOut) else { return "系统" }
+                view.perform(stepOut.action, with: stepOut)
+            case "退格":
+                let range = NSRange(location: caret - 1, length: 1)
+                guard editor.textView(view, shouldChangeTextInRanges: [NSValue(range: range)], replacementText: "") == false else { return "系统" }
+            default:
+                let range = NSValue(range: NSRange(location: caret, length: 0))
+                guard editor.textView(view, shouldChangeTextInRanges: [range], replacementText: key) == false else { return "系统" }
+            }
+            let after = NSMutableString(string: view.text)
+            after.insert("|", at: view.primarySelectedRange.location)
+            if view.text != text {
+                XCTAssertTrue(view.undoManager?.canUndo == true, before)
+                view.undoManager?.undo()
+                XCTAssertEqual(view.text, text, "撤销\(key)")
+            }
+            return after as String
+        }
+        for (key, before, after) in [
+            ("\n", "- 甲|乙", "- 甲\n- |乙"), ("\n", "- 甲\n  - |", "- 甲\n- |"), ("\n", "- 甲\n- |", "- 甲\n\n|"),
+            ("退格", "- 甲\n- |乙", "- 甲\n|乙"), ("\t", "- 甲\n- 乙|", "- 甲\n  - 乙|"), ("Shift+Tab", "- 甲\n  - 乙|", "- 甲\n- 乙|"),
+            ("Shift+Tab", "- 甲|", "- 甲|"),
+        ] { XCTAssertEqual(try press(key, before), after, "\(before) 按\(key.debugDescription)") }
+        for (key, before) in [("\n", "一段字|"), ("退格", "- 甲|"), ("\t", "一段字|"), ("Shift+Tab", "一段字|")] {
+            XCTAssertEqual(try press(key, before), "系统", before)
+        }
+        for key in ["\n", "退格", "\t", "Shift+Tab"] { XCTAssertEqual(try press(key, "```\n- a\n- |\n```\n"), "系统", "代码块里按\(key.debugDescription)") }
+    }
+
+    /// iPad 接着实体键盘时，系统的快捷栏（B、I、U、听写……）收走，只留格式条这一条，撤销、重做、「完成」由它给；
+    /// 拔掉键盘、关掉文稿，都原样放回去。
+    func testHardwareKeyboardLeavesOnlyOurBar() throws {
+        let view = EditorTextView(usingTextLayoutManager: true), shortcuts = view.inputAssistantItem
+        func group(_ item: UIBarButtonItem.SystemItem) -> UIBarButtonItemGroup {
+            UIBarButtonItemGroup(barButtonItems: [UIBarButtonItem(systemItem: item)], representativeItem: nil)
+        }
+        let leading = [group(.undo), group(.redo)], trailing = [group(.bookmarks)]
+        (shortcuts.leadingBarButtonGroups, shortcuts.trailingBarButtonGroups) = (leading, trailing)
+        var isConnected = false
+        let bar = FormatBarModule(
+            textView: view, structure: DocumentStructureModule(textView: view), preferences: EditorPreferences(),
+            isHardwareKeyboardConnected: { isConnected }, onDidProgrammaticEdit: {}
+        )
+        bar.install()
+        let accessory = try XCTUnwrap(view.inputAccessoryView)
+        accessory.traitOverrides.horizontalSizeClass = .regular
+        accessory.traitOverrides.verticalSizeClass = .regular
+        func shownButtons(in view: UIView) -> [String] {
+            guard !view.isHidden else { return [] }
+            return (view as? UIButton).flatMap(\.accessibilityLabel).map { [$0] } ?? view.subviews.flatMap(shownButtons)
+        }
+        func check(connected: Bool, _ step: String) {
+            isConnected = connected
+            NotificationCenter.default.post(name: connected ? .GCKeyboardDidConnect : .GCKeyboardDidDisconnect, object: nil)
+            accessory.updateTraitsIfNeeded()
+            XCTAssertEqual(shortcuts.leadingBarButtonGroups, connected ? [] : leading, step)
+            XCTAssertEqual(shortcuts.trailingBarButtonGroups, connected ? [] : trailing, step)
+            let buttons = shownButtons(in: accessory)
+            XCTAssertTrue(buttons.contains("粗体"), "\(step)：\(buttons)")
+            for name in ["撤销", "重做", "完成"] { XCTAssertEqual(buttons.contains(name), connected, "\(step)：\(name)") }
+        }
+        check(connected: false, "没接键盘")
+        check(connected: true, "接上")
+        check(connected: false, "拔掉")
+        check(connected: true, "又接上")
+        bar.teardown()
+        XCTAssertEqual(shortcuts.leadingBarButtonGroups, leading, "关掉文稿")
+        XCTAssertEqual(shortcuts.trailingBarButtonGroups, trailing, "关掉文稿")
     }
 
     /// 占满一个手机竖屏窗口的编辑器。用完调一次返回的 `close`。
@@ -821,11 +1006,11 @@ final class EditorInteractionTests: XCTestCase {
 
         let tv = editor.textView
         XCTAssertEqual(tv.bounds.width, 956, accuracy: 0.5, "正文没有按横屏宽度排版，后面的断言都是空过")
-        XCTAssertEqual(tv.textContainerInset.left, 128, accuracy: 0.5)
+        assertMargins(tv, atLeast: 66, leading: 62, trailing: 62)
         editor.updateChromeInsets(top: 58, bottom: 41, leading: 320, trailing: 62)
         container.view.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        XCTAssertEqual(tv.textContainerInset.left, 336, accuracy: 0.5)
+        assertMargins(tv, atLeast: 16, leading: 320, trailing: 62)
         XCTAssertEqual(tv.textContainerInset.bottom, 140, accuracy: 0.5)
 
         // 边栏随转屏一起收起，底部 114 + 28 超过最小留白
@@ -844,7 +1029,7 @@ final class EditorInteractionTests: XCTestCase {
         let lastFragment = try XCTUnwrap(tlm.textLayoutFragment(for: prevLoc))
         XCTAssertGreaterThan(tv.contentSize.height, 2000)
         XCTAssertGreaterThan(lastFragment.layoutFragmentFrame.minY, 1500)
-        XCTAssertEqual(tv.textContainerInset.left, 16, accuracy: 0.5)
+        assertMargins(tv, atLeast: 16)
         XCTAssertEqual(tv.textContainerInset.bottom, 142, accuracy: 0.5)
     }
 

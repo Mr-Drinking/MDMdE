@@ -753,7 +753,7 @@ final class PreviewTabTests: XCTestCase {
     }
 
     /// 预览的滚动条和Safari一样：页面背景黑就用白的，背景白就用黑的。设置里选深浅色、「跟随系统」时系统换深浅色，都要跟上。
-    /// 按页面实际的背景核对：WebKit在页面背景变了以后会再挑一次颜色，对透明的网页视图它总是挑黑的。
+    /// 等页面换好了再核对：WebKit在页面颜色变了以后会再挑一次，对透明的网页视图它总是挑黑的。
     func testScrollIndicatorContrastsWithPageBackground() async throws {
         let env = try await makeEnvironment()
         env.shared.editorPreferences.theme = .dark
@@ -763,16 +763,16 @@ final class PreviewTabTests: XCTestCase {
         let window = try host(env.first)
         defer { window.isHidden = true }
         let web = try await waitForPreview(in: window, containing: "甲文第1段")
-        try await assertIndicator(.white, onBackground: "rgb(0, 0, 0)", in: web, "设置里选深色")
+        try await assertIndicator(.white, onDark: true, in: web, "设置里选深色")
 
         env.shared.editorPreferences.theme = .light
-        try await assertIndicator(.black, onBackground: "rgb(255, 255, 255)", in: web, "设置里改选浅色")
+        try await assertIndicator(.black, onDark: false, in: web, "设置里改选浅色")
 
         env.shared.editorPreferences.theme = .system
         window.overrideUserInterfaceStyle = .dark
-        try await assertIndicator(.white, onBackground: "rgb(0, 0, 0)", in: web, "跟随系统，系统换成深色")
+        try await assertIndicator(.white, onDark: true, in: web, "跟随系统，系统换成深色")
         window.overrideUserInterfaceStyle = .light
-        try await assertIndicator(.black, onBackground: "rgb(255, 255, 255)", in: web, "跟随系统，系统换回浅色")
+        try await assertIndicator(.black, onDark: false, in: web, "跟随系统，系统换回浅色")
     }
 
     /// 横屏时滚动条贴着屏幕边，和Safari一样，只有正文避开刘海那一侧的安全区。预览、编辑区一致；
@@ -840,20 +840,23 @@ final class PreviewTabTests: XCTestCase {
 
     // MARK: - 工具
 
-    /// 等页面背景换好，再多等一会儿让WebKit处理完背景变化，核对滚动条颜色。
+    /// 等页面换好深浅色，再多等一会儿让WebKit处理完，核对滚动条颜色。页面自己不铺底色，背景是网页视图的底色。
     private func assertIndicator(
-        _ expected: UIScrollView.IndicatorStyle, onBackground background: String, in web: WKWebView, _ step: String,
+        _ expected: UIScrollView.IndicatorStyle, onDark isDark: Bool, in web: WKWebView, _ step: String,
         file: StaticString = #filePath, line: UInt = #line
     ) async throws {
-        var current: String?
+        var current: Bool?
         let deadline = Date().addingTimeInterval(10)
-        while current != background, Date() < deadline {
+        while current != isDark, Date() < deadline {
             try await Task.sleep(for: .milliseconds(100))
             current = try? await web.callAsyncJavaScript(
-                "return getComputedStyle(document.body).backgroundColor", arguments: [:], in: nil, contentWorld: .page
-            ) as? String
+                "return matchMedia('(prefers-color-scheme: dark)').matches", arguments: [:], in: nil, contentWorld: .page
+            ) as? Bool
         }
-        XCTAssertEqual(current, background, "\(step)：页面背景没有换过来", file: file, line: line)
+        XCTAssertEqual(current, isDark, "\(step)：页面没有换过来", file: file, line: line)
+        var white: CGFloat = -1
+        web.scrollView.backgroundColor?.resolvedColor(with: web.traitCollection).getWhite(&white, alpha: nil)
+        XCTAssertEqual(white, isDark ? 0 : 1, accuracy: 0.01, "\(step)：背景没有换过来", file: file, line: line)
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertEqual(web.scrollView.indicatorStyle, expected, "\(step)：滚动条颜色不对", file: file, line: line)
     }
@@ -1036,7 +1039,6 @@ private struct CurrentTabHost: View {
                 path: path,
                 chromeTopInset: 0,
                 chromeBottomInset: 0,
-                scrollIndicatorTopInset: 0,
                 scrollIndicatorBottomInset: 0,
                 topSafeArea: 0,
                 bottomSafeArea: 0,

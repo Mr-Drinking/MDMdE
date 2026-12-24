@@ -662,6 +662,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
     let bodyFontSize: CGFloat
     let topContentInset: CGFloat
     let bottomContentInset: CGFloat
+    /// 文末留多少空。并排时和编辑区一样；不给就留大半页，只看预览时文末的短章节也滚得到顶。
+    var spaceAfterEnd: CGFloat?
     /// 左右安全区（横屏刘海、iPad 浮动边栏）：预览铺满宽度，网页正文往里缩这么多。
     var leadingContentInset: CGFloat = 0
     var trailingContentInset: CGFloat = 0
@@ -933,10 +935,13 @@ struct GFMPreviewWebView: UIViewRepresentable {
         private var renderSerial = 0
         /// 字已经换上的是第几次重排
         private var shownSerial = 0
+        /// 页面上此刻是哪一篇的字
+        private var shownDocumentIdentity: ObjectIdentifier?
         private var lastOLED: Bool?
         private var lastFontSize: CGFloat?
         private var lastTopInset: CGFloat?
         private var lastBottomInset: CGFloat?
+        private var lastSpaceAfterEnd: CGFloat?
         private var lastLeadingInset: CGFloat = 0
         private var lastTrailingInset: CGFloat = 0
         private var lastReportedTopLine: Double = 0
@@ -1003,6 +1008,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
             schemeHandler?.remoteMedia = remoteMedia
             lastBaseURL = ""
             lastRenderedDocumentIdentity = nil
+            shownDocumentIdentity = nil
             // 可能正在更新视图，等这一轮过了再报
             Task { @MainActor in
                 self.parent.onRendered?(nil, ObjectIdentifier(self))
@@ -1090,19 +1096,22 @@ struct GFMPreviewWebView: UIViewRepresentable {
             }
 
             let topInset = parent.topContentInset, bottomInset = parent.bottomContentInset
-            let leadingInset = parent.leadingContentInset, trailingInset = parent.trailingContentInset
+            let leadingInset = parent.leadingContentInset, trailingInset = parent.trailingContentInset, spaceAfterEnd = parent.spaceAfterEnd
             if lastTopInset == nil
                 || abs((lastTopInset ?? 0) - topInset) > 0.5
                 || abs((lastBottomInset ?? 0) - bottomInset) > 0.5
+                || lastSpaceAfterEnd != spaceAfterEnd
                 || abs(lastLeadingInset - leadingInset) > 0.5
                 || abs(lastTrailingInset - trailingInset) > 0.5
             {
                 lastTopInset = topInset
                 lastBottomInset = bottomInset
+                lastSpaceAfterEnd = spaceAfterEnd
                 lastLeadingInset = leadingInset
                 lastTrailingInset = trailingInset
+                let end = spaceAfterEnd.map { "\($0)" } ?? "null"
                 webView.evaluateJavaScript(
-                    "MDPreview.setContentInsets(\(topInset), \(bottomInset), \(topInset), \(leadingInset), \(trailingInset)); 0",
+                    "MDPreview.setContentInsets(\(topInset), \(bottomInset), \(topInset), \(leadingInset), \(trailingInset), \(end)); 0",
                     in: nil,
                     in: .page,
                     completionHandler: nil
@@ -1272,6 +1281,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
             case "shown":
                 guard (dict["serial"] as? NSNumber)?.intValue == renderSerial, let identity = lastRenderedDocumentIdentity else { return }
                 shownSerial = renderSerial
+                shownDocumentIdentity = identity
                 Task {
                     await self.reachScreen()
                     if self.webView != nil, self.lastRenderedDocumentIdentity == identity {
@@ -1296,7 +1306,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
                     }
                 }
             case "scroll":
-                if let line = (dict["line"] as? NSNumber)?.doubleValue,
+                // 刚切到另一篇、字还没换上，网页还在上一篇里滑着：那是上一篇的行号，不能记到这一篇名下
+                if shownDocumentIdentity == activeDocumentIdentity, let line = (dict["line"] as? NSNumber)?.doubleValue,
                    let readingLine = (dict["readingLine"] as? NSNumber)?.intValue {
                     lastSyncedLine = nil
                     lastReportedTopLine = line

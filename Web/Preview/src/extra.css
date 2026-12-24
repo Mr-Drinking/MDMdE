@@ -11,8 +11,11 @@
   --mdmde-left-inset: 0px;
   --mdmde-right-inset: 0px;
 }
-html, body { margin: 0; background: #fff; touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; }
+/* 网页自己不铺底色，露出来的是网页视图的底色，和编辑区是同一个系统颜色：深浅色、纯黑背景、iPad 窗口化时系统把深色底抬成深灰，都一起变。
+   在这里写死一个颜色就对不上了。代码块、表格、边框也用半透明的颜色，垫在哪种底色上都合适 */
+html, body { margin: 0; background: transparent; touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; }
 .markdown-body {
+  --bgColor-default: transparent;
   box-sizing: border-box;
   max-width: calc(860px + var(--mdmde-left-inset) + var(--mdmde-right-inset));
   margin: 0 auto;
@@ -124,23 +127,19 @@ mjx-assistive-mml {
 .markdown-body img, .markdown-body video { max-width: 100%; }
 .markdown-body audio { width: 100%; }
 @media (prefers-color-scheme: dark) {
-  html, body { background: #000; }
+  /* 垫在全屏时的黑底上，依次是 #111113、#1c1c1e、#2c2c2e、#222224 */
   .markdown-body {
-    --bgColor-default: #000;
-    --bgColor-muted: #111113;
-    --bgColor-neutral-muted: #1c1c1e;
-    --borderColor-default: #2c2c2e;
-    --borderColor-muted: #222224;
-    background: #000;
+    --bgColor-default: transparent;
+    --bgColor-muted: rgb(235 235 245 / 7.3%);
+    --bgColor-neutral-muted: rgb(235 235 245 / 12%);
+    --borderColor-default: rgb(235 235 245 / 18.7%);
+    --borderColor-muted: rgb(235 235 245 / 14.5%);
   }
-  /* 纯黑（OLED）：只覆盖背景相关的变量 */
-  html[data-oled], html[data-oled] body { background: #000; }
+  /* 纯黑（OLED）：底色由网页视图给，这里只把代码块、边框再压暗一点 */
   html[data-oled] .markdown-body {
-    --bgColor-default: #000;
     --bgColor-muted: #0b0b0b;
     --bgColor-neutral-muted: #1c1c1c;
     --borderColor-default: #2a2a2a;
     --borderColor-muted: #1f1f1f;
-    background: #000;
   }
 }

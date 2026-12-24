@@ -556,12 +556,14 @@ private struct SheetDragBlocker: UIGestureRecognizerRepresentable {
 
 private struct ActiveSheetPresenter: ViewModifier {
     @Environment(WindowModel.self) private var model
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     func body(content: Content) -> some View {
         @Bindable var model = model
         content
             .sheet(item: $model.activeSheet) { sheet in
-                SheetRouter(sheet: sheet)
+                SheetRouter(sheet: sheet, startsAtHalfHeight: horizontalSizeClass != .regular || verticalSizeClass != .regular)
                     .environment(model)
                     .scrollEdgeEffectStyle(.soft, for: .top)
                     .preferredColorScheme(model.editorPreferences.theme.colorScheme)
@@ -587,6 +589,8 @@ private struct TabDetailWorkspace: View {
 
     /// 等一会儿再拍的那一张
     @State private var snapshotRefresh: Task<Void, Never>?
+    /// 等页面停稳，看收着的顶栏还收不收得住
+    @State private var chromeSettling: Task<Void, Never>?
     /// 后台出错的横幅有多高，没有是 0。
     @State private var noticeHeight: CGFloat = 0
     /// 缓存非键盘态的真实底部安全区高度，防止收起键盘过程中 safeAreaInsets.bottom 变动导致底栏跳动。
@@ -652,11 +656,7 @@ private struct TabDetailWorkspace: View {
             let typingHeight = containerGeo.size.height + containerGeo.safeAreaInsets.bottom - expandedTopChromeInset - keyboardHeight
             let hasRoomForNotice = !isPageKeyboardShown || typingHeight >= 240
 
-            // 上下控制栏收起后，滚动条可移动区域随之拉长（内容 contentInset 保持稳定不跳动）。横幅不跟着顶栏收，有它时从它下面起
-            let scrollIndicatorTop = effectiveMinimized && noticeHeight == 0 ? (topSafe + 8) : (topSafe + expandedTopChromeInset + noticeInset)
-            let scrollIndicatorBottom = (effectiveMinimized || usesSidebar)
-                ? (bottomSafe + 8)
-                : (bottomSafe + expandedBottomChromeInset)
+            let scrollIndicatorBottom = bottomSafe + (usesSidebar ? 8 : expandedBottomChromeInset)
 
             let stage = OverviewStage(
                 containerGeo, hasFloatingSidebar: verticalSizeClass != .compact, topChrome: expandedTopChromeInset
@@ -692,7 +692,6 @@ private struct TabDetailWorkspace: View {
                         tabID: model.selectedID,
                         topInset: pageTopInset,
                         bottomInset: expandedBottomChromeInset,
-                        indicatorTopInset: scrollIndicatorTop,
                         indicatorBottomInset: scrollIndicatorBottom,
                         topSafeArea: topSafe,
                         bottomSafeArea: bottomSafe,
@@ -736,7 +735,10 @@ private struct TabDetailWorkspace: View {
             }
                 } chrome: {
                     topChromeContainer
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { model.screen.topChromeHeight = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            model.screen.topChromeHeight = height
+                            model.moveScrollIndicators(below: topSafe + height + noticeInset)
+                        }
                 }
 
                 OverviewTurnArea()
@@ -785,6 +787,9 @@ private struct TabDetailWorkspace: View {
                 if usesSidebar, !transaction.disablesAnimations { transaction.animation = .snappy(duration: 0.24) }
             }
             .onChange(of: layout, initial: true) { _, layout in model.screen.layout = layout }
+            .onChange(of: [topSafe, noticeInset], initial: true) { _, _ in
+                model.moveScrollIndicators(below: topSafe + model.screen.topChromeHeight + noticeInset)
+            }
             .onChange(of: effectiveMinimized, initial: true) { _, isMinimized in model.screen.isTopChromeExpanded = !isMinimized }
             .onAppear {
                 if !isSoftwareKeyboardShown {
@@ -798,20 +803,20 @@ private struct TabDetailWorkspace: View {
                 }
             }
             .onChange(of: forcedChromeProgress) { _, forced in
-                if forced != nil { scrollChrome.restore(animated: false) }
+                // 放开以后从固定着的样子接着来：横屏打字时收着的，收起键盘还收着
+                if let forced { scrollChrome.hold(collapsed: forced == 0) } else { settleChrome() }
             }
-            .onChange(of: model.selectedID) { _, _ in
-                restoreChrome()
+            .onChange(of: TabHistoryEntry(page: model.currentPage, display: model.currentDisplay)) { old, new in
+                if old.page.documentPath == new.page.documentPath {
+                    // 同一篇在编辑和预览之间切换（在原位，或者换到它的预览标签页）：顶栏收着的还收着，展开的还展开
+                    scrollChrome.hold(collapsed: scrollChrome.isCollapsed)
+                    settleChrome()
+                } else {
+                    restoreChrome()
+                }
                 scheduleSnapshotRefresh()
             }
-            .onChange(of: model.currentPage) { _, _ in
-                restoreChrome()
-                scheduleSnapshotRefresh()
-            }
-            .onChange(of: model.currentDisplay) { _, _ in
-                restoreChrome()
-                scheduleSnapshotRefresh()
-            }
+            .onChange(of: model.selectedID) { _, _ in scheduleSnapshotRefresh() }
             // 转屏、窗口拉窄拉宽：整页不重建，也就不会再来一次 onAppear
             .onChange(of: [isLandscape, usesSidebar]) { _, _ in
                 stableBottomSafeArea = containerGeo.safeAreaInsets.bottom
@@ -821,8 +826,11 @@ private struct TabDetailWorkspace: View {
                 scheduleSnapshotRefresh()
             }
             .onChange(of: model.isCurrentPageDrawn) { _, isDrawn in
-                // 网页画得慢，切过去时那一张没拍成
-                if isDrawn { scheduleSnapshotRefresh() }
+                // 网页画得慢，切过去时那一张没拍成，顶栏也还没看收不收得住
+                if isDrawn {
+                    settleChrome()
+                    scheduleSnapshotRefresh()
+                }
             }
             .onChange(of: swipe.isActive) { _, isActive in
                 // 滑着的时候、画面还盖着的时候轮到的那一张没拍成
@@ -858,6 +866,16 @@ private struct TabDetailWorkspace: View {
     /// 从总览里放大出来时顶栏跟着页面一起缩放，自己再展开一遍会露出来，直接到位。
     private func restoreChrome() {
         scrollChrome.restore(animated: !overview.isMounted)
+    }
+
+    /// 页面换了样子，等它停稳再看：停在最顶上、短得滚不动的，收着的顶栏要展开。网页还没画出来时不算，画好了会再来。
+    private func settleChrome() {
+        chromeSettling?.cancel()
+        chromeSettling = Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, forcedChromeProgress == nil, model.isCurrentPageDrawn, let page = model.currentScrollView else { return }
+            scrollChrome.settle(on: ScrollChromeSample(.scrolled, scrollView: page))
+        }
     }
 
     /// 换一次页，标签页、页面、画好没有几处都来要，只拍最后一次。
@@ -910,7 +928,6 @@ private struct TabDetailWorkspace: View {
         tabID: UUID,
         topInset: CGFloat,
         bottomInset: CGFloat,
-        indicatorTopInset: CGFloat,
         indicatorBottomInset: CGFloat,
         topSafeArea: CGFloat,
         bottomSafeArea: CGFloat,
@@ -940,7 +957,6 @@ private struct TabDetailWorkspace: View {
                 path: path,
                 chromeTopInset: topInset,
                 chromeBottomInset: bottomInset,
-                scrollIndicatorTopInset: indicatorTopInset,
                 scrollIndicatorBottomInset: indicatorBottomInset,
                 topSafeArea: topSafeArea,
                 bottomSafeArea: bottomSafeArea,

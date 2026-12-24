@@ -6,6 +6,7 @@
 //   · 消费 DocumentStructureModule 提供的 ParsedParagraph，不再在显示路径重复跑正则；
 //   · 严格遵守编辑器的四条铁律：样式只加在显示副本、不碰 textStorage、行号开启时标题不放大、中文不做斜体；
 //   · 区分排版属性缓存（字体/固定行高）与颜色配置，切换深浅色/OLED 时结构不动、排版缓存不动；
+//   · 代码的底色这里只标记哪些字要，画在 CodeBackgroundModule；
 //   · 正确叠合嵌套的粗体 + 斜体（***粗斜体***、**a *b* c**）以及标题/引用/列表内的行内样式。
 
 import MarkdownCore
@@ -21,8 +22,6 @@ final class StylingModule: EditorModule {
     private var hangingIndentStyles: [Int: NSParagraphStyle] = [:]
     /// 列表前缀宽度，按前缀文字缓存（前缀种类有限）。
     private var prefixWidthCache: [String: CGFloat] = [:]
-    private var fragmentProvider: LayoutFragmentProvider?
-    private var originalLayoutDelegate: NSTextLayoutManagerDelegate?
 
     /// 排版属性缓存（仅在字号、行高倍数、行号开关或动态字体变化时重建）。
     private struct TypographyCache {
@@ -31,6 +30,8 @@ final class StylingModule: EditorModule {
         let italicFont: UIFont
         let boldItalicFont: UIFont
         let codeFont: UIFont
+        /// 一个汉字排下来多宽。系统字体按字号调过字距，17 号字是 16.85，不等于字号。
+        let characterWidth: CGFloat
         let headingFonts: [UIFont]
         let headingItalicFonts: [UIFont]
         let bodyParagraphStyle: NSParagraphStyle
@@ -46,6 +47,7 @@ final class StylingModule: EditorModule {
                 ? .monospacedSystemFont(ofSize: pointSize, weight: .regular)
                 : .systemFont(ofSize: pointSize, weight: .regular)
             self.baseFont = base
+            self.characterWidth = ("国" as NSString).size(withAttributes: [.font: base]).width
             self.boldFont = Self.font(base, adding: .traitBold)
             // 中文不做斜体（ADR-013）：系统斜体字体只影响西文，汉字落回苹方正体。
             self.italicFont = Self.font(base, adding: .traitItalic)
@@ -96,13 +98,10 @@ final class StylingModule: EditorModule {
         self.typography = TypographyCache(preferences: preferences)
     }
 
+    /// 正文里一个汉字的宽度，正文那一栏照它取整（`MarkdownCore.ReadingColumn`）。
+    var characterWidth: CGFloat { typography.characterWidth }
+
     func install() {
-        if let layoutManager = textView.textLayoutManager {
-            originalLayoutDelegate = layoutManager.delegate
-            let provider = LayoutFragmentProvider(original: originalLayoutDelegate)
-            fragmentProvider = provider
-            layoutManager.delegate = provider
-        }
         textView.markedTextColor = { [weak self] in self?.compositionColor() }
         applyBaseTextViewProperties()
     }
@@ -122,11 +121,6 @@ final class StylingModule: EditorModule {
 
     func teardown() {
         textView.markedTextColor = nil
-        if let layoutManager = textView.textLayoutManager, fragmentProvider != nil {
-            layoutManager.delegate = originalLayoutDelegate
-        }
-        fragmentProvider = nil
-        originalLayoutDelegate = nil
     }
 
     func preferencesDidChange(_ newPreferences: EditorPreferences) {
@@ -139,9 +133,8 @@ final class StylingModule: EditorModule {
             prefixWidthCache.removeAll()
         }
         applyBaseTextViewProperties(updatingFont: layoutChanged)
-        if layoutChanged || old.usesOLEDBlack != newPreferences.usesOLEDBlack {
-            // 字号、行高、行号或 OLED 纯黑底色变了，需要整篇重套显示属性（OLED 标记 .mdUsesOLEDBlack 存在各段显示副本里）；
-            // 结构缓存（ParagraphIndex）完全复用，只重新生成显示副本
+        if layoutChanged {
+            // 字号、行高或行号变了，整篇重套显示属性；结构缓存（ParagraphIndex）完全复用，只重新生成显示副本
             structure.restyleEntireDocument()
         } else if old.theme != newPreferences.theme {
             // 仅切换深浅色时颜色由系统动态解析，只重套视口附近，避免长文滚动位置乱跳（审计第十节第 4 部分）
@@ -197,10 +190,6 @@ final class StylingModule: EditorModule {
             .foregroundColor: UIColor.label,
             .paragraphStyle: typography.bodyParagraphStyle,
         ], range: full)
-
-        if preferences.usesOLEDBlack {
-            paragraph.addAttribute(.mdUsesOLEDBlack, value: true, range: full)
-        }
 
         // 2. 代码块（含 YAML 头）：整体圆角卡片，不做行内解析
         if case .codeBlock(let edges) = parsed.blockKind {
@@ -281,10 +270,8 @@ final class StylingModule: EditorModule {
                 paragraph.addAttribute(.foregroundColor, value: markupColor, range: span.openMarkerRange)
 
             case .codeSpan:
-                paragraph.addAttributes([
-                    .font: typography.codeFont,
-                    .mdInlineCode: true,
-                ], range: span.wholeRange)
+                paragraph.addAttribute(.font, value: typography.codeFont, range: span.wholeRange)
+                paragraph.addAttribute(.mdInlineCode, value: true, range: span.contentRange)
                 paragraph.addAttribute(.foregroundColor, value: markupColor, range: span.openMarkerRange)
                 paragraph.addAttribute(.foregroundColor, value: markupColor, range: span.closeMarkerRange)
 
@@ -292,8 +279,8 @@ final class StylingModule: EditorModule {
                 paragraph.addAttributes([
                     .font: typography.codeFont,
                     .foregroundColor: UIColor.secondaryLabel,
-                    .mdInlineCode: true,
                 ], range: span.wholeRange)
+                paragraph.addAttribute(.mdInlineCode, value: true, range: span.contentRange)
                 paragraph.addAttribute(.foregroundColor, value: markupColor, range: span.openMarkerRange)
                 paragraph.addAttribute(.foregroundColor, value: markupColor, range: span.closeMarkerRange)
 
@@ -357,17 +344,23 @@ final class StylingModule: EditorModule {
             }
         }.sorted { $0.location < $1.location }
 
-        // 行内代码、公式的灰底向两边各多出 CodeBackgroundLayoutFragment.inlinePadding.width。紧挨着别的字时
-        // （多半是汉字，中间没有空格）给两边让出这点距离，灰底不压字（作者指出，2026-12-10）。
-        // 字距只加在显示副本上，文本里不插空格。前面是句末标点（字形靠左、右边本来就空着）、
-        // 后面是开引号开括号（字形靠右、左边空着）时不用让
+        // 灰底只垫内容，不垫标记（作者定）。它向两边各多出 CodeBackgroundModule.inlinePadding.width，给挨着的字（多半是标记）
+        // 让出这点距离，灰底不压字。字距只加在显示副本上，文本里不插空格。用 tracking，不用 kern：标记前面是逗号、句号时，
+        // 系统会把标点自带的半格空白挪到加了 kern 的标记后面，标记和灰底隔开一大截（iOS 27.3 模拟器）。
+        // 前面是句末标点（字形靠左、右边本来就空着）、后面是开引号开括号（字形靠右、左边空着）时不用让
         let text = paragraph.string as NSString
-        let padding = CodeBackgroundLayoutFragment.inlinePadding.width
-        for code in codeRanges where code.length > 0 {
+        let padding = CodeBackgroundModule.inlinePadding.width
+        let backgrounds = parsed.spans.compactMap { span -> NSRange? in
+            switch span.kind {
+            case .codeSpan, .mathSpan, .htmlCode, .htmlKeyboard: span.contentRange
+            default: nil
+            }
+        }
+        for code in backgrounds where code.length > 0 {
             if code.location > 0 {
                 let before = text.rangeOfComposedCharacterSequence(at: code.location - 1)
                 if !Self.isSpaceOrRoomyAfter(text.substring(with: before)) {
-                    paragraph.addAttribute(.kern, value: padding, range: before)
+                    paragraph.addAttribute(.tracking, value: padding, range: before)
                 }
             }
             let after = NSMaxRange(code)
@@ -375,7 +368,7 @@ final class StylingModule: EditorModule {
                 let next = text.rangeOfComposedCharacterSequence(at: after)
                 if !Self.isSpaceOrRoomyBefore(text.substring(with: next)) {
                     let last = text.rangeOfComposedCharacterSequence(at: after - 1)
-                    paragraph.addAttribute(.kern, value: padding, range: last)
+                    paragraph.addAttribute(.tracking, value: padding, range: last)
                 }
             }
         }

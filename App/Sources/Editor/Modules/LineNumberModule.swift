@@ -5,8 +5,9 @@
 // 行号栏模块（ADR-008 / ADR-012）：
 //   · 基于 iOS 27 UITextView 原生视口排版代理回调（WWDC26 第 370 讲做法）；
 //   · 在 viewportWillLayout / configureRenderingSurfaceFor / viewportDidLayout 期间收集当前视口内的段落首行基线位置；
+//   · 画在文本视图里面，垫在文字下面，数字和正文一起滚。盖在文本视图上面的话，顶栏的边缘虚化在它底下，虚化不到它；
 //   · 固定行高下 TextKit 2 字形靠行盒底部排布，行号按首行真实基线 + 大写字母中线与编辑区精准对齐；
-//   · 按逻辑段落编号（自动折行不重复编号），打开行号时显示在文本视图左侧，关闭时宽度归零不占空间。
+//   · 按逻辑段落编号（自动折行不重复编号），关闭时宽度归零不占空间。
 
 import MarkdownCore
 import UIKit
@@ -15,12 +16,16 @@ final class LineNumberModule: EditorModule, EditorViewportObserver {
     private unowned let textView: EditorTextView
     private unowned let structure: DocumentStructureModule
 
-    let gutterView = GutterCanvasView()
+    /// 数字
+    private let numbers = GutterCanvasView()
+    /// 底色和右边的细线
+    private let strip = UIView()
+    private let hairline = UIView()
     private var isEnabled: Bool
     private var usesOLEDBlack: Bool
     private var collectedEntries: [GutterEntry] = []
 
-    struct GutterEntry {
+    struct GutterEntry: Equatable {
         let lineNumber: Int
         /// 段落首行基线在 textContainer 坐标系下的绝对 Y 坐标。
         let firstLineBaselineY: CGFloat
@@ -37,7 +42,13 @@ final class LineNumberModule: EditorModule, EditorViewportObserver {
 
     func install() {
         textView.viewportObserver = self
-        gutterView.isHidden = !isEnabled
+        hairline.backgroundColor = .separator
+        strip.addSubview(hairline)
+        for view in [numbers, strip] {
+            view.isUserInteractionEnabled = false
+            view.isHidden = !isEnabled
+            textView.insertSubview(view, at: 0)
+        }
         updateGutterAppearance()
     }
 
@@ -45,12 +56,14 @@ final class LineNumberModule: EditorModule, EditorViewportObserver {
         if textView.viewportObserver === self {
             textView.viewportObserver = nil
         }
+        numbers.removeFromSuperview()
+        strip.removeFromSuperview()
     }
 
     func preferencesDidChange(_ preferences: EditorPreferences) {
         isEnabled = preferences.showsLineNumbers
         usesOLEDBlack = preferences.usesOLEDBlack
-        gutterView.isHidden = !isEnabled
+        numbers.isHidden = !isEnabled
         updateGutterAppearance()
         if isEnabled {
             refreshFromCurrentViewport()
@@ -64,17 +77,26 @@ final class LineNumberModule: EditorModule, EditorViewportObserver {
     }
 
     func updateGutterAppearance() {
-        gutterView.backgroundColor = EditorPreferences.gutterBackgroundColor(usesOLEDBlack: usesOLEDBlack)
+        strip.backgroundColor = EditorPreferences.gutterBackgroundColor(usesOLEDBlack: usesOLEDBlack)
         syncTypographyMetrics()
-        gutterView.setNeedsDisplay()
+        numbers.setNeedsDisplay()
     }
 
-    /// 滚动或留白变化时只更新纵向偏移，立即重绘（无需等待下一次视口排版）。
+    /// 行号栏横着摆在哪（文本视图里的坐标）。`isAtEdge`：贴着屏幕边，有底色和细线；挂在正文旁边的空白里时只有数字，
+    /// 页面中间不竖一条。
+    func place(x: CGFloat, width: CGFloat, isAtEdge: Bool) {
+        strip.isHidden = !isEnabled || !isAtEdge
+        (strip.frame.origin.x, strip.frame.size.width) = (x, width)
+        (numbers.frame.origin.x, numbers.frame.size.width) = (x, width)
+        scrollViewDidScroll()
+    }
+
+    /// 底色上下各比屏幕多出一截，滚动、回弹、键盘带着滚时都不露边。数字跟着正文走，不用管。
     func scrollViewDidScroll() {
-        guard isEnabled else { return }
-        gutterView.contentOffsetY = textView.contentOffset.y
-        gutterView.textContainerInsetTop = textView.textContainerInset.top
-        gutterView.setNeedsDisplay()
+        guard !strip.isHidden else { return }
+        let height = textView.bounds.height, pixel = 1 / max(1, textView.traitCollection.displayScale)
+        strip.frame = CGRect(x: strip.frame.minX, y: textView.contentOffset.y - height, width: strip.frame.width, height: 3 * height)
+        hairline.frame = CGRect(x: strip.bounds.width - pixel, y: 0, width: pixel, height: strip.bounds.height)
     }
 
     /// 文本变化（如回车增删行）但视口排版回调尚未覆盖全部段落时，补一次当前视口快照。还没排过版的（刚载入）不收，排好以后 `viewportDidLayout` 会来。
@@ -98,7 +120,7 @@ final class LineNumberModule: EditorModule, EditorViewportObserver {
     var preferredWidth: CGFloat {
         guard isEnabled else { return 0 }
         let digits = max(2, String(max(1, structure.lineIndex.lineCount)).count)
-        let digitWidth = gutterView.gutterFont.pointSize * 0.65
+        let digitWidth = numbers.gutterFont.pointSize * 0.65
         return (CGFloat(digits) * digitWidth + 11).rounded()
     }
 
@@ -178,32 +200,38 @@ final class LineNumberModule: EditorModule, EditorViewportObserver {
     private func syncTypographyMetrics() {
         let editorFont = textView.font ?? .monospacedSystemFont(ofSize: 17, weight: .regular)
         let scaledGutterSize = min(13, max(10, (editorFont.pointSize * 0.64).rounded()))
-        gutterView.gutterFont = .monospacedDigitSystemFont(ofSize: scaledGutterSize, weight: .regular)
-        gutterView.editorCapHeight = editorFont.capHeight
+        numbers.gutterFont = .monospacedDigitSystemFont(ofSize: scaledGutterSize, weight: .regular)
+        numbers.editorCapHeight = editorFont.capHeight
     }
 
     private func applyEntries(_ entries: [GutterEntry]) {
         syncTypographyMetrics()
-        gutterView.entries = entries
-        gutterView.contentOffsetY = textView.contentOffset.y
-        gutterView.textContainerInsetTop = textView.textContainerInset.top
-        gutterView.setNeedsDisplay()
+        numbers.entries = entries
+        guard let first = entries.first, let last = entries.last else { return }
+        // 只画收到的这几行。上下多留一点，头尾两个号不被裁掉
+        let top = (first.firstLineBaselineY - first.firstLineHeight).rounded(.down) - 8
+        numbers.originY = top
+        numbers.frame = CGRect(
+            x: numbers.frame.minX, y: textView.textContainerInset.top + top, width: numbers.frame.width,
+            height: (last.firstLineBaselineY - top).rounded(.up) + 16
+        )
     }
 }
 
 /// 纯绘制行号画布，按首行真实基线与大写字母中线与编辑器文字精准对齐。
 final class GutterCanvasView: UIView {
-    var entries: [LineNumberModule.GutterEntry] = []
-    var contentOffsetY: CGFloat = 0
-    var textContainerInsetTop: CGFloat = 0
+    var entries: [LineNumberModule.GutterEntry] = [] {
+        didSet { if entries != oldValue { setNeedsDisplay() } }
+    }
+    /// 画布顶边在 textContainer 坐标系下的位置。
+    var originY: CGFloat = 0
     var gutterFont: UIFont = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
     var editorCapHeight: CGFloat = 12
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        isOpaque = true
+        isOpaque = false
         contentMode = .redraw
-        isUserInteractionEnabled = false
     }
 
     required init?(coder: NSCoder) {
@@ -221,22 +249,11 @@ final class GutterCanvasView: UIView {
         let verticalOffsetFromBaseline = -(editorCapHeight * 0.5) - (gutterFont.ascender - gutterFont.capHeight * 0.5)
 
         for entry in entries {
-            let baselineY = entry.firstLineBaselineY + textContainerInsetTop - contentOffsetY
-            if baselineY < -entry.firstLineHeight - 20 || baselineY - entry.firstLineHeight > bounds.height + 20 {
-                continue
-            }
             let label = String(entry.lineNumber) as NSString
             let size = label.size(withAttributes: attributes)
-            let rawY = baselineY + verticalOffsetFromBaseline
+            let rawY = entry.firstLineBaselineY - originY + verticalOffsetFromBaseline
             let alignedY = (rawY * scale).rounded() / scale
             label.draw(at: CGPoint(x: bounds.width - size.width - 5.5, y: alignedY), withAttributes: attributes)
-        }
-
-        // 右缘 1px 发丝分隔线
-        if let ctx = UIGraphicsGetCurrentContext() {
-            ctx.setFillColor(UIColor.separator.resolvedColor(with: traitCollection).cgColor)
-            let pixel = 1 / scale
-            ctx.fill(CGRect(x: bounds.width - pixel, y: 0, width: pixel, height: bounds.height))
         }
     }
 }

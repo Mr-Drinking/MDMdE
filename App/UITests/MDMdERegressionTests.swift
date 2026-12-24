@@ -73,7 +73,7 @@ enum MDMdEUITestSupport {
         XCTAssertTrue(isReset(), "没能回到只有一个起始页的状态，还有\(tabs.value as? String ?? "？")标签页")
     }
 
-    /// 同名按钮里点得到的那一个。iPad 上格式条把和键盘快捷栏重复的「撤销」「隐藏键盘」藏了起来（`FormatAccessoryBar`），
+    /// 同名按钮里点得到的那一个。iPad 用屏幕键盘时，格式条把和键盘快捷栏重复的「撤销」「隐藏键盘」藏了起来（`FormatAccessoryBar`），
     /// 藏起来的仍在界面树里：按名字直接找会报「不止一个」，取第一个又正好是藏起来的那个。
     @MainActor
     static func hittableButton(_ labels: String..., in app: XCUIApplication, timeout: TimeInterval = 3) -> XCUIElement? {

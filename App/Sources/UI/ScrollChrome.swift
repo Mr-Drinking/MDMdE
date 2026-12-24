@@ -84,6 +84,20 @@ final class ScrollChromeState {
         syncState(at: now)
     }
 
+    /// 顶栏停在展开或收起，滚动从这里重新起算：同一篇在编辑和预览之间切换，打字时固定收着的放开以后。
+    func hold(collapsed: Bool) {
+        model.hold(collapsed: collapsed)
+        damper.reset(to: model.progress)
+        syncState(at: Date.now.timeIntervalSinceReferenceDate)
+    }
+
+    /// 页面停稳了，从它此刻的位置接着听它滚。收不住的（停在最顶上、短得滚不动）展开。
+    func settle(on sample: ScrollChromeSample) {
+        let expands = model.settle(on: sample), now = Date.now.timeIntervalSinceReferenceDate
+        if expands { damper.track(target: model.progress, animated: true, at: now) }
+        syncState(at: now)
+    }
+
     private func syncState(at now: Double) {
         let animating = damper.isAnimating(at: now)
         let targetProgress = CGFloat(damper.target)

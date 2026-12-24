@@ -20,13 +20,15 @@ final class EditorViewController: UIViewController,
     let textView = EditorTextView(usingTextLayoutManager: true)
 
     private var preferences: EditorPreferences
-    private var gutterWidthConstraint: NSLayoutConstraint?
+    /// 正文那一栏是照多宽的行号栏摆的，不显示行号时是 0。
+    private var gutterWidth: CGFloat = 0
 
     // 独立模块（依赖通过 init 显式注入，模块间直接调方法）
     private var structureModule: DocumentStructureModule!
     private var stylingModule: StylingModule!
     private var lineNumberModule: LineNumberModule!
-    private var listModule: ListContinuationModule!
+    private var listModule: ListEditingModule!
+    private var codeBackgroundModule: CodeBackgroundModule!
     private var formatBarModule: FormatBarModule!
     private var clipboardModule: ClipboardModule!
     private var linkActionModule: LinkActionModule!
@@ -85,7 +87,6 @@ final class EditorViewController: UIViewController,
     /// 文字和行号往里缩这么多。
     private var safeLeadingInset: CGFloat = 0
     private var safeTrailingInset: CGFloat = 0
-    private var gutterLeadingConstraint: NSLayoutConstraint?
 
     // 直接回调给 DocumentSession（不经通知中心）
     var onUserTextEdit: (() -> Void)?
@@ -97,6 +98,11 @@ final class EditorViewController: UIViewController,
     /// 粘贴或拖入图片的保存格式（全局设置，默认原图）
     var imagePasteFormat: (() -> ImagePasteFormat)?
     var onTopLineChanged: ((Double) -> Void)?
+    /// 键盘、格式条盖住正文多高，变了报一次。并排时预览的文末和滚动条照着让
+    private(set) var coveredHeight: CGFloat = 0
+    var onCoveredHeightChanged: ((CGFloat) -> Void)?
+    /// 一下滚出了排过版的那一片（拖滚动条），行号等排好再报
+    private var reportsTopLineAfterLayout = false
     /// 用户在编辑区里动了（开始拖动、移动插入点）：并排时从这时起由编辑区带预览滚（ScrollSyncLogic）
     var onUserInteraction: (() -> Void)?
     /// 滚动状态报给顶栏收起逻辑（ScrollChromeState，Chrome 式跟手收起）
@@ -168,8 +174,6 @@ final class EditorViewController: UIViewController,
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        // 行号栏宽度在改变它的地方已立即更新；这里兜底（比如行号字号随正文字号变了），最多晚一轮布局。
-        updateGutterWidth()
         updateReadingInsets()
 
         let currentWidth = textView.bounds.width
@@ -215,8 +219,13 @@ final class EditorViewController: UIViewController,
     }
 
     /// 字号、行高这些变了，整篇都要重排：停的位置和换宽一样守。不在屏幕上的先不排，回来再去记着的那一行。
+    /// 正文那一栏按字宽取整，字号变了跟着变，一趟排完。
     private func relayoutEverything(_ change: () -> Void) {
-        if view.window == nil { change() } else { changeColumn(change) }
+        guard view.window != nil else { return change() }
+        changeColumn {
+            change()
+            if let column = readingColumn() { textView.textContainerInset = column.insets }
+        }
     }
 
     /// 边排边挪，中间停过哪些地方不往外报，停稳了报一次，并排时预览跟过去。
@@ -281,13 +290,15 @@ final class EditorViewController: UIViewController,
         textView.textStorage.delegate = self
         textView.onToggleBoldface = { [weak self] in self?.toggleBoldfaceFromKeyboard() }
         textView.onToggleItalics = { [weak self] in self?.toggleItalicsFromKeyboard() }
+        textView.onViewportLayout = { [weak self] in self?.viewportDidLayout() }
     }
 
     private func assembleModules() {
         structureModule = DocumentStructureModule(textView: textView)
         stylingModule = StylingModule(textView: textView, structure: structureModule, preferences: preferences)
         lineNumberModule = LineNumberModule(textView: textView, structure: structureModule, preferences: preferences)
-        listModule = ListContinuationModule(textView: textView, structure: structureModule) { [weak self] in
+        codeBackgroundModule = CodeBackgroundModule(textView: textView)
+        listModule = ListEditingModule(textView: textView, structure: structureModule) { [weak self] in
             self?.handleTextDidChange()
         }
         formatBarModule = FormatBarModule(
@@ -325,6 +336,7 @@ final class EditorViewController: UIViewController,
         modules = [
             structureModule,
             stylingModule,
+            codeBackgroundModule,
             lineNumberModule,
             listModule,
             formatBarModule,
@@ -342,30 +354,16 @@ final class EditorViewController: UIViewController,
     }
 
     private func layoutViews() {
-        let gutter = lineNumberModule.gutterView
-        gutter.translatesAutoresizingMaskIntoConstraints = false
-
-        // 文本视图铺满整个视图，行号栏叠在它上面、让开左边的安全区；文字的左边距里留出安全区和行号栏。
+        // 文本视图铺满整个视图，安全区、行号栏都留在文字的左右边距里。
         // 文本视图不挂约束，大小只由 `updateReadingInsets` 换：属性动画里约束算得晚一步，会把刚换好的宽度又改回去，来回抢着换，正文一路往上漂
         view.addSubview(textView)
-        view.addSubview(gutter)
 
         keyboardGuideTracker.translatesAutoresizingMaskIntoConstraints = false
         keyboardGuideTracker.isHidden = true
         keyboardGuideTracker.isUserInteractionEnabled = false
         view.addSubview(keyboardGuideTracker)
 
-        let widthConstraint = gutter.widthAnchor.constraint(equalToConstant: lineNumberModule.preferredWidth)
-        gutterWidthConstraint = widthConstraint
-        let gutterLeading = gutter.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: safeLeadingInset)
-        gutterLeadingConstraint = gutterLeading
-
         NSLayoutConstraint.activate([
-            widthConstraint,
-            gutterLeading,
-            gutter.topAnchor.constraint(equalTo: view.topAnchor),
-            gutter.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-
             keyboardGuideTracker.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             keyboardGuideTracker.widthAnchor.constraint(equalToConstant: 0),
             keyboardGuideTracker.heightAnchor.constraint(equalToConstant: 0),
@@ -386,8 +384,6 @@ final class EditorViewController: UIViewController,
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: EditorViewController, _) in
             self.relayoutEverything { self.stylingModule.contentSizeCategoryDidChange() }
             self.lineNumberModule.refreshFromCurrentViewport()
-            // 行号字号跟着正文字号走，刷新后宽度可能变了
-            self.updateGutterWidth()
             self.view.setNeedsLayout()
         }
 
@@ -416,53 +412,56 @@ final class EditorViewController: UIViewController,
         view.backgroundColor = EditorPreferences.editorBackgroundColor(usesOLEDBlack: preferences.usesOLEDBlack)
     }
 
+    /// 正文那一栏的左右边距，和行号栏摆在哪。横着放在哪由 `MarkdownCore.ReadingColumn` 算。还没拿到宽度时为 nil。
+    private func readingColumn() -> (insets: UIEdgeInsets, gutter: CGRect, isGutterAtEdge: Bool)? {
+        let visibleWidth = view.bounds.width - safeLeadingInset - safeTrailingInset
+        // 行号字号跟着正文字号走，行数多一位也会变宽，每次现问
+        gutterWidth = lineNumberModule.preferredWidth
+        guard visibleWidth > gutterWidth else { return nil }
+        let gap: CGFloat = 8
+        let column = ReadingColumn(
+            width: Double(visibleWidth), maxWidth: max(420, preferences.maxLineWidth), margin: gutterWidth > 0 ? Double(gap) : 16,
+            gutter: gutterWidth > 0 ? Double(gutterWidth + gap) : 0, padding: Double(textView.textContainer.lineFragmentPadding),
+            characterWidth: Double(stylingModule.characterWidth), scale: Double(max(1, traitCollection.displayScale))
+        )
+        // 文末到底边留的空。键盘、格式条盖住的那一截算在 contentInset 里（`updateBottomInset`），这里只要剩下的
+        let covered = keyboardOverlapHeight, left = safeLeadingInset + column.leading
+        let insets = UIEdgeInsets(
+            top: 12, left: left, bottom: ReadingColumn.spaceAfterEnd(chrome: chromeBottomInset, covered: covered) - covered,
+            right: safeTrailingInset + column.trailing
+        )
+        let gutter = CGRect(x: column.isGutterAtEdge ? safeLeadingInset : left - gap - gutterWidth, y: 0, width: gutterWidth, height: 0)
+        return (insets, gutter, column.isGutterAtEdge)
+    }
+
     /// 宽屏行宽上限 + 顶部/底部悬浮玻璃栏穿透留白。文本视图铺满整个视图，它的宽度也在这里换。
     private func updateReadingInsets() {
-        let gutterWidth = gutterWidthConstraint?.constant ?? 0
-        let leadingEdge = safeLeadingInset + gutterWidth
-        // 要换宽的那一轮，文本视图还是旧的宽度
-        let availableWidth = view.bounds.width - leadingEdge - safeTrailingInset
-        guard availableWidth > 0 else { return }
-
-        let minHorizontal: CGFloat = preferences.showsLineNumbers ? 8 : 16
-        let horizontalInset: CGFloat
-        if preferences.showsLineNumbers {
-            horizontalInset = minHorizontal
-        } else {
-            let cap = CGFloat(max(420, preferences.maxLineWidth))
-            let extra = max(0, availableWidth - cap)
-            horizontalInset = max(minHorizontal, (extra / 2).rounded())
-        }
-
-        // 文末到底边留的空。键盘、格式条盖住的那一截算在 contentInset 里（`updateBottomInset`），这里只要剩下的
-        let covered = keyboardOverlapHeight
-        let bottomPadding: CGFloat = max(140, chromeBottomInset + 28, covered + 56)
-        let targetInset = UIEdgeInsets(
-            top: 12,
-            left: leadingEdge + horizontalInset,
-            bottom: bottomPadding - covered,
-            right: safeTrailingInset + horizontalInset
-        )
-        let oldInset = textView.textContainerInset
+        guard let column = readingColumn() else { return }
+        let covered = keyboardOverlapHeight, oldInset = textView.textContainerInset
         // 只差 1 点也算换宽：动画的最后一步常常就差这么多
-        if textView.bounds.width != view.bounds.width || oldInset.left != targetInset.left || oldInset.right != targetInset.right {
+        if textView.bounds.width != view.bounds.width || oldInset.left != column.insets.left || oldInset.right != column.insets.right {
             changeColumn {
                 updateTopInset()
                 textView.contentInset.bottom = covered
-                textView.textContainerInset = targetInset
+                textView.textContainerInset = column.insets
                 textView.frame = view.bounds
-                // 行号跟着正文一步到位，不由约束带着动画慢慢挪
-                lineNumberModule.gutterView.frame = CGRect(x: safeLeadingInset, y: 0, width: gutterWidth, height: view.bounds.height)
             }
         } else {
             if textView.bounds.height != view.bounds.height { textView.frame = view.bounds }
             updateTopInset()
-            updateBottomInset(covered: covered, containerInset: targetInset)
+            updateBottomInset(covered: covered, containerInset: column.insets)
+        }
+        // 行号跟着正文一步到位，不随外面的动画慢慢挪
+        UIView.performWithoutAnimation {
+            lineNumberModule.place(x: column.gutter.minX, width: column.gutter.width, isAtEdge: column.isGutterAtEdge)
         }
 
         applyScrollIndicatorInsets()
-        findModule.viewportChanged(keyboardOverlap: keyboardOverlapHeight)
-        lineNumberModule.scrollViewDidScroll()
+        findModule.viewportChanged(keyboardOverlap: covered)
+        if coveredHeight != covered {
+            coveredHeight = covered
+            onCoveredHeightChanged?(covered)
+        }
     }
 
     /// 顶部悬浮地址栏留白通过 contentInset.top 实现，确保第 1 行起于玻璃栏下方，滚动时平滑穿透到玻璃栏后方。
@@ -521,14 +520,9 @@ final class EditorViewController: UIViewController,
         }
     }
 
-    private func updateGutterWidth() {
-        let target = lineNumberModule.preferredWidth
-        if gutterWidthConstraint?.constant != target {
-            gutterWidthConstraint?.constant = target
-        }
-        if gutterLeadingConstraint?.constant != safeLeadingInset {
-            gutterLeadingConstraint?.constant = safeLeadingInset
-        }
+    /// 行数多了或少了一位，行号栏的宽窄跟着变，正文那一栏要重摆。
+    private func checkGutterWidth() {
+        if lineNumberModule.preferredWidth != gutterWidth { view.setNeedsLayout() }
     }
 
     /// 载入以后第一次拿到真实宽度，已经排好：停到该停的地方。
@@ -627,10 +621,6 @@ final class EditorViewController: UIViewController,
         scrollIndicatorBottomInset = targetIndBottom
         guard isViewLoaded else { return }
 
-        if sidesChanged {
-            // 行号栏的约束要赶在本轮布局前更新，正文边距仍等新宽度就位。
-            updateGutterWidth()
-        }
         if sidesChanged || chromeChanged {
             needsLineNumberRefreshAfterLayout = true
             // SwiftUI 先传入新的留白，UIKit 随后才更新 bounds：不在这里改 textContainerInset，等布局时和宽度一起换（`changeColumn`）
@@ -638,6 +628,13 @@ final class EditorViewController: UIViewController,
         } else {
             applyScrollIndicatorInsets()
         }
+    }
+
+    /// 顶栏收了多少，滚动条的上端跟多少。逐帧来，只动滚动条，不重新布局。
+    func moveScrollIndicator(below top: CGFloat) {
+        scrollIndicatorTopInset = top
+        guard isViewLoaded else { return }
+        applyScrollIndicatorInsets()
     }
 
     /// 会话整篇换文字（`DocumentSession.applyExternalBatchReplacement`）：作为一次可撤销的编辑。
@@ -717,6 +714,7 @@ final class EditorViewController: UIViewController,
         onSaveAttachment = nil
         imagePasteFormat = nil
         onTopLineChanged = nil
+        onCoveredHeightChanged = nil
         onUserInteraction = nil
         onScrollChromeUpdate = nil
         onPerformClose = nil
@@ -746,21 +744,32 @@ final class EditorViewController: UIViewController,
     /// 只在排过版的视口里数，数到末尾就停：再往下的段落没排过版，坐标不往下长，会一直数到文末，答出来的也是文末那一行
     /// （docs/pitfalls/editor-layout.md）。一下往下跳出了视口，就按坐标问 TextKit 那里大约是哪一段，等视口排好再读才准。
     var currentTopLine: Double {
-        guard let layoutManager = textView.textLayoutManager,
-              let contentManager = layoutManager.textContentManager
-        else { return 0 }
-        let visibleTopY = textView.contentOffset.y + textView.adjustedContentInset.top - textView.textContainerInset.top
-        if visibleTopY <= 0 { return 0 }
+        if let line = laidOutTopLine { return line }
+        let probe = CGPoint(x: max(1, textView.textContainerInset.left), y: visibleTopY)
+        return textView.textLayoutManager?.textLayoutFragment(for: probe).map(topLine(in:)) ?? 0
+    }
 
+    /// 露出来的正文从哪儿开始（文字容器的坐标）。
+    private var visibleTopY: CGFloat { textView.contentOffset.y + textView.adjustedContentInset.top - textView.textContainerInset.top }
+
+    /// 视口顶部在排过版的那一片里时，是第几行；不在时为 nil，那里的坐标是估的。
+    private var laidOutTopLine: Double? {
+        let visibleTopY = visibleTopY
+        if visibleTopY <= 0 { return 0 }
+        guard let layoutManager = textView.textLayoutManager, let viewport = layoutManager.textViewportLayoutController.viewportRange else { return nil }
         var top: NSTextLayoutFragment?
-        if let viewport = layoutManager.textViewportLayoutController.viewportRange {
-            layoutManager.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
-                if fragment.layoutFragmentFrame.maxY >= visibleTopY { top = fragment }
-                return top == nil && fragment.rangeInElement.endLocation.compare(viewport.endLocation) == .orderedAscending
-            }
+        layoutManager.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
+            let frame = fragment.layoutFragmentFrame
+            if frame.maxY >= visibleTopY { top = fragment }
+            // 往上跳出去的，第一段就在它下面
+            if top != nil, frame.minY > visibleTopY + 1 { top = nil; return false }
+            return top == nil && fragment.rangeInElement.endLocation.compare(viewport.endLocation) == .orderedAscending
         }
-        let probePoint = CGPoint(x: max(1, textView.textContainerInset.left), y: visibleTopY)
-        guard let fragment = top ?? layoutManager.textLayoutFragment(for: probePoint) else { return 0 }
+        return top.map(topLine(in:))
+    }
+
+    private func topLine(in fragment: NSTextLayoutFragment) -> Double {
+        guard let layoutManager = textView.textLayoutManager, let contentManager = layoutManager.textContentManager else { return 0 }
         let offset = contentManager.offset(from: layoutManager.documentRange.location, to: fragment.rangeInElement.location)
         let line = Double(structureModule.lineIndex.zeroBasedLine(atUTF16Offset: offset)), frame = fragment.layoutFragmentFrame
         return frame.height > 0 ? line + Double(min(1, max(0, (visibleTopY - frame.minY) / frame.height))) : line
@@ -857,12 +866,10 @@ final class EditorViewController: UIViewController,
         preferences = newPreferences
         guard isViewLoaded else { return }
         view.overrideUserInterfaceStyle = newPreferences.theme.uiStyle
-        lineNumberModule.gutterView.overrideUserInterfaceStyle = newPreferences.theme.uiStyle
         updateContainerBackground()
         relayoutEverything {
             for module in modules { module.preferencesDidChange(newPreferences) }
         }
-        updateGutterWidth()
         needsLineNumberRefreshAfterLayout = true
         view.setNeedsLayout()
         textView.setNeedsDisplay()
@@ -907,7 +914,7 @@ final class EditorViewController: UIViewController,
                 isProgrammaticScroll = false
             }
         }
-        updateGutterWidth()
+        checkGutterWidth()
         formatBarModule.updateUndoRedoButtons()
     }
 
@@ -1068,8 +1075,15 @@ final class EditorViewController: UIViewController,
         }
         keptTopLine = nil
         guard !isProgrammaticReload && !isProgrammaticScroll else { return }
-        onTopLineChanged?(currentTopLine)
+        if let line = laidOutTopLine { onTopLineChanged?(line) } else { reportsTopLineAfterLayout = true }
         onScrollChromeUpdate?(ScrollChromeSample(.scrolled, scrollView: scrollView))
+    }
+
+    /// 视口排完一轮。拖滚动条一下滚出去很远，当场还没排版，读到的行号差几十行，松手以后又不会再报，并排的预览就停在别处：等到这时再报。
+    private func viewportDidLayout() {
+        guard reportsTopLineAfterLayout, let line = laidOutTopLine else { return }
+        reportsTopLineAfterLayout = false
+        onTopLineChanged?(line)
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -1091,7 +1105,7 @@ final class EditorViewController: UIViewController,
         changeNeedsHandling = false
         keptTopLine = nil
         structureModule.flushPendingRestyleIfNeeded()
-        updateGutterWidth()
+        checkGutterWidth()
         lineNumberModule.refreshFromCurrentViewport()
         formatBarModule.updateUndoRedoButtons()
         clipboardModule.textDidChange()

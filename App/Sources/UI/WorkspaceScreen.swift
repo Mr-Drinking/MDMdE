@@ -16,6 +16,8 @@ final class WorkspaceScreen {
     let swipe = PageSwipe()
     /// 顶栏此刻占多高，往下翻时会收矮。轻提示排在它下面。不参与观察：滚动时它逐帧在变
     @ObservationIgnored var topChromeHeight: CGFloat = 0
+    /// 滚动条的上端离页面顶边多远：贴着顶栏此刻的下沿，有横幅时在横幅下面。同样逐帧在变（`WindowModel.moveScrollIndicators`）
+    @ObservationIgnored var indicatorTop: CGFloat = 0
     @ObservationIgnored var isTopChromeExpanded = true
     /// 起始页的视图，拍画面用（`StartPageSnapshotHost` 登记）
     @ObservationIgnored var startPageView: (() -> UIView?)?

@@ -8,6 +8,7 @@
 
 import MarkdownCore
 import UIKit
+import WebKit
 
 extension WindowModel {
     // MARK: 拍
@@ -43,6 +44,24 @@ extension WindowModel {
     /// 放不下并排时（竖屏手机），选了并排的看得见的只有预览。
     private func shownDisplay(_ display: DocDisplay) -> DocDisplay {
         display.showsPreviewOnly(allowsSplit: usesSidebarLayout) ? .preview : display
+    }
+
+    /// 当前页的滚动视图，顶栏跟着它收。并排时是编辑区。
+    var currentScrollView: UIScrollView? {
+        let views = existingSession(for: currentTab)?.pageViews(display: shownDisplay(currentTab.display), windowID: windowID)
+        return (views?.first as? WKWebView)?.scrollView
+            ?? existingSession(for: currentTab)?.existingEditorController(for: windowID).flatMap { $0.isViewLoaded ? $0.textView : nil }
+    }
+
+    /// 顶栏往下翻时收矮，当前页的滚动条跟着它的下沿走，不跳，也不钻到小胶囊后面（并排时编辑区的滚动条正好在窗口正中）。
+    /// 逐帧来，直接设到滚动视图上，整页不跟着重算。
+    func moveScrollIndicators(below top: CGFloat) {
+        screen.indicatorTop = top
+        guard let session = existingSession(for: currentTab) else { return }
+        session.existingEditorController(for: windowID)?.moveScrollIndicator(below: top)
+        for case let web as WKWebView in session.pageViews(display: shownDisplay(currentTab.display), windowID: windowID) ?? [] {
+            web.scrollView.verticalScrollIndicatorInsets.top = top
+        }
     }
 
     private func shoot(_ tab: BrowserTab) -> PageShot? {

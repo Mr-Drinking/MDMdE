@@ -33,7 +33,7 @@
 
 - **多段选区**：用iOS 26引入的带`Ranges`的代理方法和`selectedRanges`，旧的都标为将来弃用（哪几个见`AGENTS.md`「已知的坑」）。只实现旧方法时，系统会把各段选区的并集传给它。
 - **视口排版**：iOS 27起`UITextView`遵从`NSTextViewportLayoutControllerDelegate`，子类可以覆盖`viewportBounds(for:)`、`textViewportLayoutControllerWillLayout(_:)`、`textViewportLayoutController(_:configureRenderingSurfaceFor:)`、`textViewportLayoutControllerDidLayout(_:)`、`textViewportLayoutControllerReceivedSetNeedsLayout(_:)`，都要调super。
-  - 行号（`LineNumberModule`）照WWDC26第370讲：在排版时收集视口里各段的位置，画进文本视图旁边一个独立的视图，按段落编号。
+  - 行号（`LineNumberModule`）照WWDC26第370讲：在排版时收集视口里各段的位置，按段落编号。讲里画在文本视图旁边，我们画在文本视图里面、文字底下（[ADR-006](006-main-ui-tabs.md#预览与编辑区)）。
   - 标题折叠还没做，另配iOS 15起的`textContentManager(_:shouldEnumerate:options:)`跳过收起的段落，同一讲的示例代码里有。
   - 不要直接调`layoutViewport()`，改用`textViewportLayoutControllerReceivedSetNeedsLayout(_:)`（论坛上苹果工程师的提醒，转述，[帖子832728](https://developer.apple.com/forums/thread/832728)）。
 - **写作工具**：按范围排除用代理方法`textView(_:writingToolsIgnoredRangesInEnclosingRange:)`（iOS 18.0起，`WritingToolsModule`）。另有一个文本属性`writingToolsExclusion`（iOS 18.2起），要写进文本存储才有意义，我们的样式不进文本存储，用不上。

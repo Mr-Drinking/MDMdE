@@ -12,6 +12,9 @@ import UniformTypeIdentifiers
 
 struct SheetRouter: View {
     let sheet: ActiveSheet
+    /// 窄屏上统计、大纲先拉到半屏，还看得见正文；iPad 上半屏高的表单贴在窗口底下，只露出一小截内容，
+    /// 和「设置」一样用系统居中的表单
+    let startsAtHalfHeight: Bool
     @Environment(WindowModel.self) private var model
 
     var body: some View {
@@ -19,9 +22,9 @@ struct SheetRouter: View {
         case .settings:
             SettingsSheet()
         case .outline(let path):
-            OutlineSheet(documentPath: path)
+            OutlineSheet(documentPath: path).presentationDetents(startsAtHalfHeight ? [.medium, .large] : [.large])
         case .stats(let path):
-            DocumentStatsSheet(documentPath: path)
+            DocumentStatsSheet(documentPath: path).presentationDetents(startsAtHalfHeight ? [.medium, .large] : [.large])
         case .movePicker(let request):
             MovePickerSheet(request: request)
         }
@@ -110,7 +113,6 @@ struct DocumentStatsSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
         .task(id: documentPath) {
             if model.openText(of: documentPath) == nil { textOnDisk = await model.store.loadText(at: documentPath) }
         }
@@ -852,7 +854,6 @@ struct OutlineSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
         .task(id: documentPath) {
             if model.openText(of: documentPath) == nil { textOnDisk = await model.store.loadText(at: documentPath) }
         }

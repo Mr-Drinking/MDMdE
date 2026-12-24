@@ -5,7 +5,7 @@
 ## 一直要守的要求
 
 - **源文件头**照`AGENTS.md`规则5写，`Packages/`、`scripts/`和预览页源码也一样。预览页和语言服务的`package.json`写`GPL-3.0-only`，并加`"private": true`。
-- **法律信息页**（设置 › 关于斟酌 › 法律信息）要有版权、GPL声明、不提供担保和GPL全文（GPLv3第5(d)条），还有两份附加条款、源代码地址、第三方组件及其许可证全文，以及移植代码的声明（BSD-3-Clause要求）。真机和人工验收**未验证**。
+- **法律信息页**（设置 › 关于斟酌 › 法律信息）要有版权、GPL声明、不提供担保和GPL全文（GPLv3第5(d)条），还有两份附加条款、源代码地址、第三方组件及其许可证全文，以及移植代码的声明（BSD-3-Clause、MIT要求）。真机和人工验收**未验证**。
 - **隐私清单**（`App/Resources/PrivacyInfo.xcprivacy`）：UserDefaults原因`CA92.1`，文件时间戳原因`C617.1`、`3B52.1`、`DDA9.1`，不追踪、不收集。苹果要求声明原因的接口还有开机时间、磁盘空间、活动键盘三类，现在没用到，用到了就补上。
 - **出口合规**：`ITSAppUsesNonExemptEncryption: false`（`project.yml`）。阶段2接入libgit2的HTTPS、SSH和CryptoKit签名后重新判断；首发上欧盟区，法国对加密产品另有申报要求，到时一起看（未核实）。苹果文档还提醒，用豁免加密的可能要向美国政府交年度自我分类报告，适不适用也到时确认（未验证）。
 - **对应源码**：每次上传App Store Connect都打标签（写法见`AGENTS.md`规则17），标签里要有构建脚本、`project.yml`、锁文件、前端源码、`dist/`和`Web/Preview/THIRD-PARTY-NOTICES.md`（GPLv3第6(d)条）。阶段2起把libgit2源码包的SHA-256写进构建脚本，源码包挂在对应的GitHub Release上。

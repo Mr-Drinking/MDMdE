@@ -9,6 +9,8 @@
 - 预览是一个随包分发的网页：markdown-it加插件、MathJax、Mermaid、highlight.js、DOMPurify、github-markdown-css，渲染不联网。许可证见[ADR-009](009-license/dependencies.md)。
 - 不用原生渲染：Mermaid需要浏览器的DOM；现有的原生渲染库都不支持内联HTML与脚注。
 - 滚动同步用「块级元素带源码行号、相邻标记之间插值」的做法。并排时哪一边带哪一边见[ADR-006](006-main-ui-tabs.md#预览与编辑区)。
+- **页面自己不铺底色**，露出网页视图的底色，和编辑区是同一个系统颜色：换深浅色、开纯黑背景、iPad窗口化时系统把深色底从纯黑抬成深灰，两边都一起变。代码块、表格、边框用半透明的灰，垫在哪种底色上都合适。
+- 文末底下留的空：并排时和编辑区同一个数（`MarkdownCore.ReadingColumn.spaceAfterEnd`），一边滚到底，另一边也到底；只看预览时留大半页，文末的短章节也滚得到顶。
 - 不做「自动加空格」：中西文之间的间距，编辑器里由系统排版处理，预览页在样式表里打开`text-autospace`，都不改动源文件。
 - 前端在`Web/Preview/`，App从包内的`dist/index.html`加载页面。构建和样例目录的约定见[ADR-007](007-workspace/code-conventions.md#预览前端)。改前端以前先读[维护注意事项](../../Web/Preview/README.md#维护注意事项)和[预览的坑](../pitfalls/preview-and-language-service.md)；回归在`Web/Preview/test/verify.mjs`，跑法见同一份README。
 
@@ -55,6 +57,7 @@
 - **换没换文稿看会话，不看路径**（`GFMPreviewWebView.documentIdentity`）。同一个会话仅改大小写或Unicode规范化形式时只更新路径，不清阅读位置、不当成新文稿重排、不复位崩溃提示，换了会话才清。
 - 同一个会话的基地址变了（比如所在文件夹只改了大小写），保留阅读位置重排一次：只换`<base>`不会让WebKit重新请求已经解析过的图片和视频。
 - **起始行用到时再取**：`initialLine`是闭包，建好预览、外壳加载好、换了文稿时才调用，取会话的`previewStartLine(for:)`：这个窗口在仅预览里滚到、跳到的那一行（和编辑区的位置一起存盘，重开App接着看），没有就按编辑区停的那一行（不新建编辑器）。提前在`.onChange`里算好会晚一帧，见[Swift与系统接口的坑](../pitfalls/swift-and-system-apis.md)。
+- 同一个网页换成另一篇，字换上以前上面还是前一篇：原生盖一层底色，画好了再露出来（`DocumentTabView`）；这期间网页报来的滚动也是前一篇的，不收（`shownDocumentIdentity`）。
 - **正文也是用到时再取**：`markdown`是闭包，绑着那一刻的会话，判定要渲染时（正文版本`textRevision`变了、换了文稿、外壳重新载入）才取一次。不能把全文存成视图的属性，顶栏一缩放SwiftUI就要拿新旧两份全文比，见[Swift与系统接口的坑](../pitfalls/swift-and-system-apis.md)。
 - 外部移动以后，旧页的相对链接仍以原文稿目录为基准，打开新位置时按新会话重建预览（见[ADR-007](007-workspace/sessions-and-saving.md#外部移动与文件变化通道)）。
 

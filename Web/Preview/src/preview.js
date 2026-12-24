@@ -1024,7 +1024,8 @@ window.MDPreview = {
   },
   // 顶部与底部悬浮玻璃栏穿透留白；anchorOffset 控制滚到指定源码行时的顶部避让。
   // 顶部留白变了（横幅出来、收起）：停在最顶的跟着让位，读到中间的画面不动，留白变多少就补滚多少
-  setContentInsets(top, bottom, anchorOffset, left, right) {
+  // spaceAfterEnd：文末留多少空，并排时由原生给，和编辑区一样；不给就留大半页，文末的短章节也滚得到顶
+  setContentInsets(top, bottom, anchorOffset, left, right, spaceAfterEnd) {
     const t = Math.max(0, Number(top) || 0);
     const previous = parseFloat(document.documentElement.style.getPropertyValue('--mdmde-top-inset'));
     const shift = window.scrollY > 0 && previous !== t ? t - previous || 0 : 0;
@@ -1034,7 +1035,9 @@ window.MDPreview = {
     scrollAnchorOffset = Math.max(0, Number(anchorOffset !== undefined ? anchorOffset : t) || 0);
     document.documentElement.dataset.scrollAnchorOffset = String(scrollAnchorOffset);
     document.documentElement.style.setProperty('--mdmde-top-inset', `${t}px`);
-    document.documentElement.style.setProperty('--mdmde-bottom-inset', `max(60vh, ${Math.round(b + 80)}px)`);
+    document.documentElement.style.setProperty(
+      '--mdmde-bottom-inset', Number.isFinite(spaceAfterEnd) ? `${spaceAfterEnd}px` : `max(60vh, ${Math.round(b + 80)}px)`,
+    );
     if (shift) {
       ignoreOwnScroll();
       window.scrollBy(0, shift);

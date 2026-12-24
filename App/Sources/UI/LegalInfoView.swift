@@ -55,6 +55,32 @@ enum LegalResources {
         OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
         """
 
+    /// 移植进来的 VS Code 代码（MarkdownCore/ListEditing.swift，列表里的回车、退格、Tab）的版权声明与许可证。
+    /// 出自 npm 包 @vscode/markdown-editor，包里没带全文，取自 VS Code 1.151.1 的 ThirdPartyNotices.txt 里它那一条（2026-12-25）
+    static let vscodeNotice = """
+        MIT License
+
+        Copyright (c) Microsoft Corporation.
+
+        Permission is hereby granted, free of charge, to any person obtaining a copy
+        of this software and associated documentation files (the "Software"), to deal
+        in the Software without restriction, including without limitation the rights
+        to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+        copies of the Software, and to permit persons to whom the Software is
+        furnished to do so, subject to the following conditions:
+
+        The above copyright notice and this permission notice shall be included in all
+        copies or substantial portions of the Software.
+
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+        IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+        FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+        AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+        LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+        OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+        SOFTWARE
+        """
+
     /// 第三方声明清单：第一次用到时读一次
     static let thirdPartyNotices: ThirdPartyNotices? = {
         guard let url = Bundle.main.url(forResource: "third-party-notices", withExtension: "json", subdirectory: "dist"),
@@ -114,10 +140,13 @@ struct LegalInfoView: View {
                 NavigationLink("Chromium（顶栏随滚动收起）") {
                     LegalPlainTextView(title: "Chromium", text: LegalResources.chromiumNotice, missing: "")
                 }
+                NavigationLink("VS Code（列表里的回车、退格和Tab）") {
+                    LegalPlainTextView(title: "VS Code", text: LegalResources.vscodeNotice, missing: "")
+                }
             } header: {
                 Text("移植的代码")
             } footer: {
-                Text("从Chromium移植成Swift的部分按BSD-3-Clause许可证提供。")
+                Text("从Chromium、VS Code移植成Swift的部分，分别按BSD-3-Clause、MIT许可证提供。")
             }
         }
         .navigationTitle("法律信息")

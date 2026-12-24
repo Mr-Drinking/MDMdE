@@ -32,6 +32,8 @@
 - 透明的网页视图（`isOpaque = false`）滚动条一律是黑的：WebKit只替不透明的按页面背景挑黑白，透明的当成浅色背景，深色页面上就看不见。
   `scrollView.indicatorStyle`设成`.default`等于交还给它挑，还是黑的，要按深浅色写明`.white`、`.black`，并在`UITraitUserInterfaceStyle`变化时重设
   （`PreviewWebView.swift`的`updateIndicatorStyle`，iOS 27.3模拟器）。页面里的代码块、宽表格、公式各有自己的滚动视图，跟着系统深浅色走，不用管。
+- iPad上窗口不占满屏幕时，系统把深色的`systemBackground`从纯黑抬成`#1C1C1E`（`userInterfaceLevel`变成`elevated`）。网页里问不到这个，样式表写死黑色，预览就和旁边的编辑区差一块。
+  所以页面不铺底色，露出网页视图的底色；代码块、边框也用半透明的灰（`extra.css`）。测试里用`traitOverrides.userInterfaceLevel = .elevated`造得出来。
 - App传输安全不拦本机地址：预览里`http://127.0.0.1`的图片，去掉`project.yml`里的`NSAllowsArbitraryLoadsInWebContent`照样能加载，换成真实域名才被拦（iOS 27.3模拟器）。
   用本机服务写的用例证明不了这一项有没有用，所以`PreviewTabTests`另外直接核对`Info.plist`。手动对照时要先清掉App的WebKit缓存，否则上一轮加载过的图会从缓存里出来，看着像没拦。
 - 语言服务用的 Markdown 解析器必须识别 YAML 头，否则它会被当成二级标题。

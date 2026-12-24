@@ -179,13 +179,13 @@ extension WindowModel {
         }
     }
 
-    /// 打开标签页总览；已经开着就收起（⇧⌘\）。总览垫在页面下面，页面自己缩进卡片（TabOverviewTransition.swift）。
-    /// 菜单命令、快捷键：再按一次就收起。
+    /// 打开标签页总览；已经开着就收起。总览垫在页面下面，页面自己缩进卡片（TabOverviewTransition.swift）。
+    /// 「标签页」「✓」、菜单命令、快捷键（⇧⌘\）都走这里，动画走到一半也照样掉头。
     func toggleTabOverview() {
         if showsOverview { closeTabOverview() } else { openTabOverview() }
     }
 
-    /// 已经开着就不理：连点两下「标签页」，第二下还是送到这个按钮上，不能又收起来。
+    /// 已经开着就不理。
     func openTabOverview() {
         // 菜单命令、快捷键什么时候都按得到：有弹窗先答弹窗；开着表单、共享表单时不理，总览在它们下面。
         // 弹窗正在收起时照开，它在自己的窗口里，碍不着总览

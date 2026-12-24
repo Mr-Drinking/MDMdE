@@ -65,7 +65,7 @@ final class TabOverviewTests: XCTestCase {
         app.win.newTab()
         app.win.openTabOverview()
         app.win.openTabOverview()
-        XCTAssertTrue(app.win.showsOverview, "连点两下「标签页」，第二下不能又收起来")
+        XCTAssertTrue(app.win.showsOverview, "已经开着，再要它打开，不能反而收起来")
         app.win.duplicateTab(app.win.tabs[0].id)
         app.win.selectAdjacentTab(offset: 1)
         app.win.selectTab(atPosition: 1)
@@ -391,85 +391,177 @@ final class TabOverviewTests: XCTestCase {
 
     // MARK: - 进出走到哪一步
 
-    /// 页面真走到头才收尾。`progress` 一开始动就已经是终点的值，盖着的缩略图又先撤完，按这两样收会把最后一截跳过去。
-    func testOverviewIsRemovedOnlyAfterThePageComesToRest() async throws {
-        let overview = OverviewTransition(), card = UUID()
-        overview.heroID = card
+    /// 不挂视图，自己替画面报走到哪儿了。这几个标签页的卡片都排好了，第一个是当前标签页。
+    private func overview(of tabs: UUID...) -> OverviewTransition {
+        let overview = OverviewTransition()
+        overview.heroID = tabs[0]
+        layOutCards(of: tabs, in: overview)
+        return overview
+    }
+
+    private func layOutCards(of tabs: [UUID], in overview: OverviewTransition) {
         overview.cards.gridMoved(to: CGPoint(x: 16, y: 100))
-        overview.cards.moved(card, to: CGRect(x: 0, y: 0, width: 180, height: 240))
+        for (index, tab) in tabs.enumerated() { overview.cards.moved(tab, to: CGRect(x: 194 * CGFloat(index), y: 0, width: 180, height: 240)) }
+    }
+
+    /// 页面真走到头才收尾。要去哪儿的值一开始动就已经是终点，盖着的缩略图又先撤完，按这两样收会把最后一截跳过去。
+    func testOverviewIsRemovedOnlyAfterThePageComesToRest() async throws {
+        let card = UUID(), overview = overview(of: card)
         overview.follow(isOpen: true, isPageDrawn: true)
-        overview.restsAt = nil
-        try await waitUntil("开始缩") { overview.progress == 1 }
+        let flight = overview.flight(of: card)
+        try await waitUntil("开始缩") { flight.progress == 1 }
+        overview.moved(flight, to: .init(progress: 0.99))
         XCTAssertTrue(overview.isMounted)
         XCTAssertFalse(overview.isLanded, "还在路上")
-        overview.restsAt = 1
+        overview.moved(flight, to: .init(progress: 1))
         XCTAssertTrue(overview.isLanded)
 
         overview.follow(isOpen: false, isPageDrawn: true)
         XCTAssertFalse(overview.isLanded, "网格里那一张马上让出来")
-        overview.restsAt = nil
-        try await waitUntil("开始放大") { overview.progress == 0 && overview.cover == 0 }
-        try await Task.sleep(for: .milliseconds(300))
+        try await waitUntil("开始放大") { flight.progress == 0 && flight.cover == 0 }
+        overview.moved(flight, to: .init(progress: 0.01, cover: 0))
         XCTAssertTrue(overview.isMounted, "页面还在路上，总览不能拿掉")
-        overview.restsAt = 0
+        overview.moved(flight, to: .init(progress: 0, landingScale: 0.99, cover: 0))
+        XCTAssertTrue(overview.isMounted, "点开又马上点回去时页面不动，手指还按着「✓」，不能当场拿掉")
+        overview.moved(flight, to: .page)
         XCTAssertFalse(overview.isMounted)
         XCTAssertNil(overview.cardFrame, "下次打开重新等卡片排出来")
     }
 
     /// 网页画得慢：缩略图一直盖着，页面早就停好了总览也不拿掉。
     func testThumbnailStaysUntilThePageIsDrawn() async throws {
-        let overview = OverviewTransition(), card = UUID()
-        overview.heroID = card
-        overview.cards.gridMoved(to: .zero)
-        overview.cards.moved(card, to: CGRect(x: 0, y: 0, width: 180, height: 240))
+        let card = UUID(), overview = overview(of: card)
         overview.follow(isOpen: true, isPageDrawn: true)
-        try await waitUntil("缩略图盖上") { overview.cover == 1 }
-        overview.restsAt = 1
+        let flight = overview.flight(of: card)
+        try await waitUntil("缩略图盖上") { flight.cover == 1 }
+        overview.moved(flight, to: .init())
         overview.follow(isOpen: false, isPageDrawn: false)
-        try await waitUntil("开始放大") { overview.progress == 0 }
-        overview.restsAt = 0
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(overview.cover, 1)
+        try await waitUntil("开始放大") { flight.progress == 0 }
+        overview.moved(flight, to: .init(progress: 0))
+        XCTAssertEqual(flight.cover, 1)
         XCTAssertTrue(overview.isMounted)
         overview.isPageDrawn = true
-        try await waitUntil("撤掉") { !overview.isMounted }
-        XCTAssertEqual(overview.cover, 0)
+        XCTAssertEqual(flight.cover, 0, "画好就撤")
+        XCTAssertTrue(overview.isMounted, "还没淡完")
+        overview.moved(flight, to: .page)
+        XCTAssertFalse(overview.isMounted)
     }
 
     /// 网页一直画不出来（出错、崩溃）：盖够了就撤，总览照样拿得掉。
     func testThumbnailIsNotKeptForever() async throws {
-        let overview = OverviewTransition(), card = UUID()
+        let card = UUID(), overview = overview(of: card)
         overview.longestCover = .milliseconds(400)
-        overview.heroID = card
-        overview.cards.gridMoved(to: .zero)
-        overview.cards.moved(card, to: CGRect(x: 0, y: 0, width: 180, height: 240))
         overview.follow(isOpen: true, isPageDrawn: true)
-        try await waitUntil("缩略图盖上") { overview.cover == 1 }
+        let flight = overview.flight(of: card)
+        try await waitUntil("缩略图盖上") { flight.cover == 1 }
+        overview.moved(flight, to: .init())
         overview.follow(isOpen: false, isPageDrawn: false)
-        try await waitUntil("到时候就撤") { !overview.isMounted }
+        try await waitUntil("开始放大") { flight.progress == 0 }
+        overview.moved(flight, to: .init(progress: 0))
+        XCTAssertTrue(overview.isCovered)
+        try await waitUntil("到时候就撤") { !overview.isCovered }
         XCTAssertFalse(overview.isPageDrawn)
+        overview.moved(flight, to: .page)
+        XCTAssertFalse(overview.isMounted)
     }
 
     /// 排不出卡片时原地淡入淡出。半路掉头不换画法，换了整页会突然变成一张小卡片。
     func testDrawingStyleIsKeptWhenTurningBackHalfway() async throws {
-        let overview = OverviewTransition(), card = UUID()
+        let card = UUID(), overview = OverviewTransition()
         overview.heroID = card
         overview.follow(isOpen: true, isPageDrawn: true)
-        try await waitUntil("开始淡出") { overview.progress == 1 }
+        let flight = overview.flight(of: card)
+        try await waitUntil("开始淡出") { flight.progress == 1 }
         XCTAssertTrue(overview.isFading, "没有卡片可去")
-        overview.restsAt = nil
-        overview.cards.gridMoved(to: .zero)
-        overview.cards.moved(card, to: CGRect(x: 0, y: 0, width: 180, height: 240))
+        overview.moved(flight, to: .init(progress: 0.5))
+        layOutCards(of: [card], in: overview)
         overview.follow(isOpen: false, isPageDrawn: true)
-        try await waitUntil("掉头") { overview.progress == 0 }
+        try await waitUntil("掉头") { flight.progress == 0 }
         XCTAssertTrue(overview.isFading, "还在路上")
-        overview.restsAt = 0
-        try await waitUntil("收好") { !overview.isMounted }
-        overview.cards.gridMoved(to: .zero)
-        overview.cards.moved(card, to: CGRect(x: 0, y: 0, width: 180, height: 240))
+        overview.moved(flight, to: .page)
+        XCTAssertFalse(overview.isMounted)
+        layOutCards(of: [card], in: overview)
         overview.follow(isOpen: true, isPageDrawn: true)
-        try await waitUntil("重新打开") { overview.progress == 1 }
+        try await waitUntil("重新打开") { overview.flight(of: card).progress == 1 }
         XCTAssertFalse(overview.isFading, "停好了再打开，照此刻有没有卡片重新定")
+    }
+
+    /// 缩到一半点了另一张卡片：旧的接着飞回去，新的同时从自己的卡片里出来，谁也不从半空开始。
+    func testEachPageFliesOnItsOwn() async throws {
+        let old = UUID(), new = UUID(), overview = overview(of: old, new)
+        overview.follow(isOpen: true, isPageDrawn: true)
+        let leaving = overview.flight(of: old), coming = overview.flight(of: new)
+        try await waitUntil("开始缩") { leaving.progress == 1 }
+        overview.moved(leaving, to: .init(progress: 0.4))
+        overview.heroID = new
+        overview.follow(isOpen: false, isPageDrawn: true)
+        try await waitUntil("新的出来") { coming.progress == 0 }
+        XCTAssertEqual(leaving.progress, 1, "旧的接着往回落")
+        XCTAssertEqual(overview.page.progress, 1, "活的页面换到新的那一张上，从它的卡片里开始")
+        XCTAssertTrue(overview.isAway(old), "还没落回去，网格里它那一格空着")
+        overview.moved(leaving, to: .init())
+        XCTAssertFalse(overview.isAway(old))
+        XCTAssertTrue(overview.isAway(new))
+        overview.moved(coming, to: .page)
+        XCTAssertFalse(overview.isMounted)
+    }
+
+    /// 不管怎么连着点：打开、收起、点别的卡片、用快捷键换页、关掉飞着的那一张，也不管点在哪一步，最后都停在该停的地方。
+    /// 总览开着，全在自己的卡片里；收起了，当前标签页铺满，总览拿掉。
+    func testEveryPageEndsUpWhereItBelongs() async throws {
+        for seed in 0..<60 {
+            var random = SplitMix(state: UInt64(seed))
+            var tabs = [UUID(), UUID(), UUID(), UUID()], isOpen = false, steps: [String] = []
+            let overview = OverviewTransition()
+            overview.heroID = tabs[0]
+            layOutCards(of: tabs, in: overview)
+
+            /// 画面往要去的地方走一截，报一次。只有正在动的才报，和真的一样
+            func fly(toTheEnd: Bool) {
+                for flight in tabs.shuffled(using: &random).map(overview.flight(of:)) {
+                    func next(_ now: CGFloat, _ end: CGFloat) -> CGFloat {
+                        toTheEnd || abs(end - now) < 0.1 ? end : now + (end - now) * .random(in: 0...1, using: &random)
+                    }
+                    let shown = flight.shown, moved = OverviewFlight.Shown(
+                        progress: next(shown.progress, flight.progress), landingScale: next(shown.landingScale, flight.landingScale),
+                        cover: next(shown.cover, flight.cover)
+                    )
+                    if overview.isMounted, moved != shown { overview.moved(flight, to: moved) }
+                }
+            }
+
+            for _ in 0..<14 {
+                switch Int.random(in: 0..<5, using: &random) {
+                case 0, 1:
+                    isOpen.toggle()
+                    steps.append(isOpen ? "打开" : "收起")
+                    overview.follow(isOpen: isOpen, isPageDrawn: true)
+                    // 收好时忘掉了卡片的位置，重新打开会再排出来
+                    layOutCards(of: tabs, in: overview)
+                case 2:
+                    let index = Int.random(in: 0..<tabs.count, using: &random)
+                    steps.append("换到\(index)")
+                    overview.heroID = tabs[index]
+                case 3 where tabs.count > 2:
+                    steps.append("关掉当前页")
+                    tabs.removeAll { $0 == overview.heroID }
+                    overview.heroID = tabs[0]
+                    overview.keep(Set(tabs))
+                default: break
+                }
+                if Bool.random(using: &random) { try await Task.sleep(for: .milliseconds(1)) }
+                if Bool.random(using: &random) { steps.append("走一截"); fly(toTheEnd: false) }
+            }
+            // 等最后一次开合动起来，再都走到头
+            try await Task.sleep(for: .milliseconds(3))
+            fly(toTheEnd: true)
+
+            let story = "种子\(seed)：\(steps.joined(separator: "、"))"
+            XCTAssertEqual(overview.isMounted, isOpen, story)
+            XCTAssertEqual(overview.isLanded, isOpen, story)
+            XCTAssertEqual(overview.page, isOpen ? .init() : .page, story)
+            if isOpen { XCTAssertFalse(tabs.contains(where: overview.isAway), "有一格一直空着，\(story)") }
+        }
     }
 
     // MARK: - 真窗口：转屏、改窗口尺寸
@@ -852,6 +944,74 @@ final class TabOverviewTests: XCTestCase {
         try await waitUntil("页面接得到触摸") { isOnThePage() }
         let scale = page.convert(page.bounds, to: nil).width / app.window.bounds.width
         XCTAssertGreaterThan(scale, 0.9, "页面才放大到这么大就接触摸了")
+    }
+
+    /// 横屏、iPad 过渡途中，切换按钮停稳的那一处一直归它（`OverviewTurnArea`）。没有那一块时，按钮还缩在半空，
+    /// 在停稳的地方点，点到的是顶栏的空处，或者底下的正文，键盘弹出来。
+    func testSpotOfTheToggleBelongsToItAllTheWay() async throws {
+        let app = try await launchInAWindow(tabs: 3)
+        // 第一张卡片离右上角最远，按钮飞得也最远
+        app.win.selectTab(app.win.tabs[0].id)
+        try await waitUntil("换过去") { session(of: app)?.existingEditorController(for: app.win.windowID)?.viewIfLoaded?.window != nil }
+        let overview = app.win.overview, page = try XCTUnwrap(currentEditor(of: app).view)
+        for shape in [Shape.landscape, .unfolded, .unfoldedSideways] {
+            resize(app.window, to: shape)
+            try await waitUntil("换了布局") { app.win.usesSidebarLayout }
+            try await Task.sleep(for: .milliseconds(300))
+            // 「标签页」是顶栏最右边的系统按钮
+            let resting = try XCTUnwrap(views(UIButton.self, in: app.window).map { $0.convert($0.bounds, to: nil) }.max { $0.maxX < $1.maxX }, "\(shape)")
+            let finger = CGPoint(x: resting.midX, y: resting.midY)
+            for isOpen in [true, false] {
+                isOpen ? app.win.openTabOverview() : app.win.closeTabOverview()
+                var frames = 0
+                while overview.isMoving {
+                    let progress = overview.page.progress
+                    // 点按区直接摆在详情列上，点到它时返回的是装着整页的那一层；按钮、顶栏、正文都是里面单独的视图
+                    if progress > 0, progress < 1 {
+                        frames += 1
+                        let hit = app.window.hitTest(finger, with: nil)
+                        XCTAssertTrue(
+                            hit.map { page.isDescendant(of: $0) } == true,
+                            "\(shape)，\(isOpen ? "打开" : "返回")途中走到\(progress)，点到的是\(hit.map { "\(type(of: $0))" } ?? "空的")"
+                        )
+                    }
+                    try await Task.sleep(for: .milliseconds(4))
+                }
+                XCTAssertGreaterThan(frames, 5, "\(shape)：没赶上动画，什么也没查到")
+            }
+            // 测试窗口横过来没有刘海那一截安全区，顶栏会给窗口的圆角多让 20pt，真手机不会，所以横屏只核对中心
+            let area = overview.turnArea
+            XCTAssertTrue(shape == .landscape ? area.contains(finger) : area.contains(resting), "\(shape)：「标签页」停在\(resting)，点按区是\(area)")
+        }
+        resize(app.window, to: .portrait)
+        app.win.openTabOverview()
+        try await waitUntil("总览开好") { overview.isLanded }
+        XCTAssertLessThan(overview.turnArea.maxY, 0, "竖屏的两个按钮不挪地方，自己接")
+    }
+
+    /// 连着开合，不等动画走完，最后都停在最后一下要的那一头。弹簧半路换了目标，末了也得正好走到头，不然收不了尾。
+    func testTogglingHalfwayAlwaysComesToRest() async throws {
+        let app = try await launchInAWindow(tabs: 3)
+        var random = SplitMix(state: 20_261_224)
+        for (shape, taps) in [(Shape.portrait, 5), (.portrait, 6), (.landscape, 7), (.landscape, 6)] {
+            resize(app.window, to: shape)
+            var waits: [Int] = []
+            for _ in 0..<taps {
+                app.win.toggleTabOverview()
+                waits.append(.random(in: 0...220, using: &random))
+                try await Task.sleep(for: .milliseconds(waits.last!))
+            }
+            let isOpen = app.win.showsOverview, overview = app.win.overview
+            try await waitUntil("\(shape)停稳，隔\(waits)毫秒", timeout: 5) { isOpen ? overview.isLanded : !overview.isMounted }
+            XCTAssertEqual(overview.page.progress, isOpen ? 1 : 0)
+            if isOpen { app.win.closeTabOverview() }
+            try await waitUntil("收好") { !overview.isMounted }
+        }
+        // 一打开就新建：新标签页的画面还没进视图树，它要去哪儿已经定了
+        app.win.openTabOverview()
+        app.win.newTab()
+        try await waitUntil("新建以后收好", timeout: 5) { !app.win.overview.isMounted }
+        XCTAssertEqual(app.win.currentPage, .startPage)
     }
 
     // MARK: - 工具

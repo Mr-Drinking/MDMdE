@@ -498,7 +498,7 @@ private struct PersistentFileSheet: View {
     private var controlBar: some View {
         let insets = barInsets
         return SheetControlBar(ownGlassAmount: reveal)
-            .overviewChrome(overview, .blurs)
+            .overviewChrome(overview, .blurs, holdsToggle: true)
             .allowsHitTesting(!model.showsOverview)
             .accessibilityHidden(true, isEnabled: model.showsOverview)
             .padding(.horizontal, insets.horizontal)
@@ -666,6 +666,13 @@ private struct TabDetailWorkspace: View {
             ZStack {
                 if overview.isMounted {
                     TabOverviewView(overview: overview, stage: stage, usesSidebar: usesSidebar)
+                    let metrics = OverviewGridMetrics(stage: stage, isRegularWidth: isRegularWidth, usesSidebar: usesSidebar)
+                    ForEach(model.tabs) { tab in
+                        OverviewFlightView(
+                            overview: overview, tab: tab.id, flight: overview.flight(of: tab.id), stage: stage,
+                            cardRadius: TabOverviewCard.cornerRadius(isLandscape: metrics.isLandscape), isClosable: model.tabs.count > 1
+                        ) { OverviewImage(tab: tab, virtualWidth: metrics.virtualWidth) }
+                    }
                 }
                 OverviewPageLayer(
                     overview: overview, stage: stage, usesSidebar: usesSidebar, background: rootBackground,
@@ -731,6 +738,8 @@ private struct TabDetailWorkspace: View {
                     topChromeContainer
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { model.screen.topChromeHeight = $0 }
                 }
+
+                OverviewTurnArea()
 
                 // 画在页面和总览上面：总览开着时边栏照样能操作，它的结果也靠轻提示说
                 if let toast = model.toastMessage, !(model.fileTreeDetent == .large && !usesSidebar) {

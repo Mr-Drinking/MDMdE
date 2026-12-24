@@ -6,9 +6,12 @@
 //   · 总览垫在页面下面，从第一帧起就不透明；动的是活着的页面本身，不是截图：
 //     打开时它缩进自己的卡片，返回时先无动画切好标签页，再从那张卡片里放大出来。iPad 的边栏全程不动；
 //   · 横屏、iPad：页面连同顶栏一起当一张卡片缩；竖屏手机：只缩页面，顶栏和底栏留在原地，和总览的底栏互相模糊着换；
+//   · 每个标签页各有一张画面，各飞各的（`OverviewFlight`）；活的页面只有一份，贴着当前标签页的画面走。缩到一半点了另一张卡片，
+//     旧的那张接着飞回去，新的同时放大出来；
 //   · 一样东西一条弹簧（`OverviewTransition.animate`）。半路点「完成」或又打开，各条弹簧接着现在的位置和速度走，不设阶段、不上锁；
 //   · 只用不参与排版的变换（`ignoredByLayout`）：编辑器、预览的尺寸和安全区在过渡中不变，不会重排；
-//   · 看得清、到位了才接触摸（`takesTouches`）：连点两下时，第二下不能落到刚换上来的东西上。
+//   · 切换按钮停稳的那一处一直接触摸：「标签页」和「✓」在同一个角上，连点几下就掉头几次（照 Safari，`OverviewTurnArea`）；
+//   · 总览一出来就接触摸；页面、竖屏的地址栏到位了才接（`takesTouches`）：连点两下卡片时，第二下不能点进刚换上来的页面。
 // 页面缩到某一步在哪儿、多大，由 MarkdownCore 的 OverviewGeometry.swift 算。
 
 import MarkdownCore
@@ -17,23 +20,50 @@ import UIKit
 
 // MARK: - 状态
 
+/// 一个标签页的画面飞到哪儿了。每个标签页各有一份，各跑各的弹簧，谁也不用等谁。
+@MainActor
+@Observable
+final class OverviewFlight {
+    /// 0 = 铺满，1 = 落在自己的卡片上
+    struct Shown: Equatable {
+        var progress: CGFloat = 1
+        /// 往哪儿落：打开时网格从小变大，落点的中心跟着它走；返回时不跟
+        var landingScale: CGFloat = 1
+        /// 缩略图有多实，盖不盖得住底下的活页面
+        var cover: CGFloat = 1
+
+        static let page = Shown(progress: 0, cover: 0)
+    }
+
+    // 要去哪儿。一样东西一条弹簧，各存各的：存在一起时，后来的弹簧会把先来的也换掉
+    fileprivate(set) var progress: CGFloat
+    fileprivate(set) var landingScale: CGFloat
+    fileprivate(set) var cover: CGFloat
+    /// 此刻在屏幕上是什么样，画面自己逐帧报（`OverviewFlightView`）。活的页面照它摆，收尾也只看它：
+    /// 上面几个一开始动就已经是终点的值，拿来判断会提前收，页面最后一截就跳过去了
+    fileprivate(set) var shown: Shown
+
+    init(at start: Shown = Shown()) {
+        (progress, landingScale, cover, shown) = (start.progress, start.landingScale, start.cover, start)
+    }
+}
+
 /// 总览开合走到哪一步。每个窗口一份。
 @MainActor
 @Observable
 final class OverviewTransition {
-    // 正在动的值，各有各的弹簧。用它们的修饰符一个只读一个，几条弹簧才不会混在一起
-    /// 页面缩到哪儿：0 = 铺满，1 = 落在自己的卡片上
-    private(set) var progress: CGFloat = 0
-    /// 页面往哪儿落：打开时网格从小变大，落点的中心跟着它走；返回时不跟
-    private(set) var landingScale: CGFloat = 1
+    // 正在动的值，各有各的弹簧，用它们的修饰符一个只读一个
     /// 总览那一层（卡片、标题、按钮）的大小、模糊、不透明度
     private(set) var gridScale: CGFloat = 1
     private(set) var gridBlur: CGFloat = 0
     private(set) var gridOpacity: CGFloat = 0
     /// 页面自己的顶栏、底栏按钮：1 = 在，0 = 走了
     private(set) var chrome: CGFloat = 1
-    /// 盖在页面上的缩略图有多实
-    private(set) var cover: CGFloat = 0
+
+    /// 系统不把触摸送给完全透明的东西。过渡途中最淡也留这么一点，看不出来，但是从第一帧起就点得到
+    static let faintest: CGFloat = 0.02
+    /// 还在过渡，没停稳
+    var isMoving: Bool { isMounted && !isLanded }
 
     /// 总览那一层在不在视图树里。返回的动画走完才拿掉
     private(set) var isMounted = false
@@ -45,10 +75,21 @@ final class OverviewTransition {
     private(set) var isFading = false
     /// 各张卡片在哪儿
     @ObservationIgnored let cards = OverviewCards()
-    /// 当前标签页：打开时它缩进去，返回时它放大出来
-    var heroID: UUID?
+    /// 各个标签页的画面。没飞过的都在自己的卡片里
+    @ObservationIgnored private var flights: [UUID: OverviewFlight] = [:]
+    /// 当前标签页：活的页面贴着它的画面走，打开时缩进去，返回时放大出来
+    var heroID: UUID? {
+        didSet {
+            // 正在返回，又换到别的页：那一页从自己的卡片里出来
+            if heroID != oldValue, isMounted, !isOpen { follow(isOpen: false, isPageDrawn: isPageDrawn) }
+        }
+    }
     /// 它的卡片在窗口里的位置，滚动、重排、转屏都跟着变。还没排出来时为 nil
     var cardFrame: CGRect? { cards.frame(of: heroID) }
+    /// 横屏、iPad 顶栏里的「✓」停稳时在窗口里的位置，「标签页」按钮停稳了也在这一处。竖屏时在屏幕外面
+    var doneFrame: CGRect = .zero
+    /// 过渡途中切换按钮的点按区（窗口坐标）。「标签页」比「✓」偏左 4pt，手指连点时也会挪一点；旁边的「＋」隔着 10pt，不碰到它
+    var turnArea: CGRect { doneFrame.insetBy(dx: -8, dy: -8) }
     /// 窗口的圆角
     var pageRadius: CGFloat = 0
 
@@ -58,15 +99,41 @@ final class OverviewTransition {
     @ObservationIgnored var isPageDrawn = true {
         didSet {
             guard isPageDrawn != oldValue, isMounted, !isOpen else { return }
-            if isPageDrawn { uncover() } else { cover = 1; isCovered = true }
+            if isPageDrawn { uncover() } else { hero.cover = 1 }
         }
     }
-    /// 缩略图还没有完全撤掉
-    @ObservationIgnored private var isCovered = false
-    /// 屏幕上的页面停在哪一头：0 = 铺满，1 = 在卡片里，还在路上为 nil。页面自己逐帧报（`OverviewPageCard`）。
-    /// 收尾只看它：`progress` 一开始动就已经是终点的值，别的动画的完成通知又可能先到，看那两样会提前收，页面最后一截就跳过去了。
-    @ObservationIgnored var restsAt: Int? = 0 {
-        didSet { if restsAt != oldValue { settle() } }
+
+    func flight(of tab: UUID) -> OverviewFlight {
+        if let flight = flights[tab] { return flight }
+        let flight = OverviewFlight()
+        flights[tab] = flight
+        return flight
+    }
+
+    private var hero: OverviewFlight { heroID.map(flight(of:)) ?? OverviewFlight(at: .page) }
+    /// 活的页面此刻该摆成什么样
+    var page: OverviewFlight.Shown { isMounted ? hero.shown : .page }
+    /// 缩略图还盖着、或者又要盖上
+    var isCovered: Bool { isMounted && hero.cover > 0 }
+
+    /// 这个标签页还在飞，网格里它那一格先空着
+    func isAway(_ tab: UUID) -> Bool {
+        guard !isFading else { return false }
+        return tab == heroID ? !isLanded : flight(of: tab).shown.progress != 1
+    }
+
+    /// 画面逐帧报来此刻的样子
+    func moved(_ flight: OverviewFlight, to shown: OverviewFlight.Shown) {
+        guard flight.shown != shown else { return }
+        flight.shown = shown
+        settle()
+    }
+
+    /// 还开着这些标签页。飞到一半被关掉的不会再报到位，不等它
+    func keep(_ tabs: Set<UUID>) {
+        cards.keep(tabs)
+        flights = flights.filter { tabs.contains($0.key) }
+        settle()
     }
 
     /// 页面一直没画好，缩略图最多盖多久
@@ -76,6 +143,7 @@ final class OverviewTransition {
     /// 跟上 `WindowModel.showsOverview`。
     func follow(isOpen: Bool, isPageDrawn: Bool) {
         starting?.cancel()
+        let isLeavingOverview = isLanded
         self.isOpen = isOpen
         self.isPageDrawn = isPageDrawn
         if !isOpen { isLanded = false } else if !isMounted { mount() }
@@ -86,14 +154,16 @@ final class OverviewTransition {
             }
             guard !Task.isCancelled, let self else { return }
             // 半路掉头时不换画法，换了会跳
-            if self.restsAt != nil {
+            if self.page.progress == 0 || self.page.progress == 1 {
                 self.isFading = self.cardFrame == nil || UIAccessibility.isReduceMotionEnabled
             }
-            self.animate(isOpen: isOpen)
+            self.animate(isOpen: isOpen, isLeavingOverview: isLeavingOverview)
+            // 点过又马上点回去，页面还没动过，没有人再来报停稳
+            self.settle()
             AccessibilityNotification.ScreenChanged().post()
             // 网页一直没画出来（出错、崩溃）：缩略图不能老盖着
             try? await Task.sleep(for: self.longestCover)
-            if !Task.isCancelled, !isOpen, self.cover > 0 { self.uncover() }
+            if !Task.isCancelled, !isOpen, self.isCovered { self.uncover() }
         }
     }
 
@@ -101,50 +171,53 @@ final class OverviewTransition {
     private func mount() {
         let isReduced = UIAccessibility.isReduceMotionEnabled
         gridScale = isReduced ? 1 : 0.9
-        landingScale = gridScale
+        flights = [:]
+        if let heroID { flights[heroID] = OverviewFlight(at: .init(progress: 0, landingScale: gridScale, cover: 0)) }
         gridBlur = isReduced ? 0 : 16
-        gridOpacity = 0
+        gridOpacity = Self.faintest
         isMounted = true
     }
 
     /// 弹簧的数值照 Safari：iOS 27.3 模拟器放慢 10 倍录下来，逐帧量四条边、模糊和不透明度再拟合，误差在 0.5pt 以内。
-    private func animate(isOpen: Bool) {
+    private func animate(isOpen: Bool, isLeavingOverview: Bool) {
         func spring(_ response: Double, _ damping: Double = 1) -> Animation {
             isFading ? .easeInOut(duration: 0.25) : .spring(response: response, dampingFraction: damping)
         }
-        withAnimation(isOpen ? spring(0.37, 0.87) : spring(0.337, 1.04)) { progress = isOpen ? 1 : 0 }
-        withAnimation(isOpen ? spring(0.65, 0.9) : spring(0.337, 1.04)) { landingScale = 1 }
+        let hero = hero
+        // 只有返回时的当前标签页出来，别的都落回自己的卡片，不管它们原来往哪儿飞
+        for flight in flights.values {
+            if isOpen || flight !== hero {
+                withAnimation(spring(0.37, 0.87)) { flight.progress = 1 }
+                withAnimation(spring(0.65, 0.9)) { flight.landingScale = 1 }
+                withAnimation(spring(0.175)) { flight.cover = 1 }
+            } else {
+                withAnimation(spring(0.337, 1.04)) { flight.progress = 0 }
+                withAnimation(spring(0.337, 1.04)) { flight.landingScale = 1 }
+                if isPageDrawn { uncover() }
+            }
+        }
         withAnimation(spring(0.65, 0.9)) { gridScale = isOpen || isFading ? 1 : 0.9 }
         withAnimation(spring(isOpen ? 0.4 : 0.46)) { gridBlur = isOpen || isFading ? 0 : 16 }
         // 返回时淡得很慢：主要靠页面盖住它
         withAnimation(spring(isOpen ? 0.4 : 1.06)) { gridOpacity = isOpen ? 1 : 0 }
 
-        // 卡片里的顶栏和页面一起让给缩略图。留在原地的两条栏，返回时晚一点再出来，先让页面长大
-        let chromeSpring = scalesChrome ? spring(0.175) : isOpen ? spring(0.36) : spring(0.337, 1.04).delay(isFading ? 0 : 0.1)
+        // 卡片里的顶栏和页面一起让给缩略图。留在原地的两条栏，从开好的总览返回时晚一点再出来，先让页面长大；
+        // 半路掉头时不等：等的那一会儿旧弹簧还在走，刚点过的按钮会先接着淡掉再回来
+        let chromeSpring = scalesChrome ? spring(0.175) : isOpen ? spring(0.36)
+            : spring(0.337, 1.04).delay(isLeavingOverview && !isFading ? 0.1 : 0)
         withAnimation(chromeSpring) { chrome = isOpen ? 0 : 1 }
-
-        if isOpen {
-            isCovered = true
-            withAnimation(spring(0.175)) { cover = 1 }
-        } else if isPageDrawn {
-            uncover()
-        }
     }
 
     private func uncover() {
-        withAnimation(.spring(response: 0.175, dampingFraction: 1), completionCriteria: .removed) {
-            cover = 0
-        } completion: { [weak self] in
-            guard let self else { return }
-            self.isCovered = self.cover > 0
-            self.settle()
-        }
+        withAnimation(.spring(response: 0.175, dampingFraction: 1)) { hero.cover = 0 }
     }
 
-    /// 到了要去的那一头才收尾：落进卡片，或者回到页面、把总览拿掉。
+    /// 到了要去的那一头才收尾：都落进卡片了，或者当前标签页铺满了、把总览拿掉。
     private func settle() {
-        if restsAt == 1, isOpen { isLanded = true }
-        if restsAt == 0, !isOpen, !isCovered {
+        guard isMounted else { return }
+        if isOpen, !isLanded, flights.values.allSatisfy({ $0.shown.progress == 1 }) { isLanded = true }
+        // 几条弹簧都走完才算。点开又马上点回去，页面可能一步没动，当场拿掉的话，手指正按着的「✓」也没了，这一下就丢了
+        if !isOpen, page == .page {
             isMounted = false
             // 下次打开重新等卡片排出来：那时总览已经照起始的样子画过一帧，弹簧才有起点
             cards.forget()
@@ -153,8 +226,8 @@ final class OverviewTransition {
 }
 
 private extension View {
-    /// 正在进出的东西，出来了九成以上才接触摸，约 0.2 到 0.3 秒。卡片、「＋」「✓」和换上来的页面、按钮在同一个地方，
-    /// 连点两下不拦的话：点卡片会点进页面，点「标签页」会马上又点「完成」。
+    /// 正在进出的东西，出来了九成以上才接触摸，约 0.2 到 0.3 秒。卡片和换上来的页面、竖屏的地址栏在同一个地方，
+    /// 连点两下卡片不拦的话，第二下会点进页面。
     func takesTouches(whenShown shown: CGFloat) -> some View { allowsHitTesting(shown > 0.9) }
 }
 
@@ -163,6 +236,30 @@ private extension CGFloat {
     func ramp(_ a: CGFloat, _ b: CGFloat) -> CGFloat {
         let t = Swift.min(1, Swift.max(0, (self - a) / (b - a)))
         return t * t * (3 - 2 * t)
+    }
+}
+
+// MARK: - 半路掉头
+
+/// 横屏、iPad 过渡途中切换按钮的点按区：摆在「✓」停稳的位置，自己不动，点一下就掉头（照 Safari）。停稳了由按钮自己接。
+/// 过渡途中「标签页」跟着页面、「✓」跟着网格缩在半空，在停稳处点，它们自己接不全（docs/pitfalls/tabs-and-overview.md）。
+/// 竖屏的两个按钮不挪地方，一直自己接。
+struct OverviewTurnArea: View {
+    @Environment(WindowModel.self) private var model
+
+    var body: some View {
+        let overview = model.overview
+        GeometryReader { geometry in
+            let origin = geometry.frame(in: .global).origin, area = overview.turnArea
+            // 一直留在视图树里，只开关触摸：按下时还在动、抬起时停稳了，这时拿掉它，这一下就丢了
+            Color.clear
+                .frame(width: max(0, area.width), height: max(0, area.height))
+                .contentShape(Rectangle())
+                .onTapGesture { model.toggleTabOverview() }
+                .position(x: area.midX - origin.x, y: area.midY - origin.y)
+                .allowsHitTesting(overview.isMoving)
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -197,36 +294,92 @@ struct OverviewPageCard<Thumbnail: View>: ViewModifier {
                         .accessibilityHidden(true)
                 }
             }
-            .modifier(Animated(overview: overview, value: \.landingScale) { landingScale in
-                Animated(overview: overview, value: \.progress) { progress in
-                    OverviewPageEffect(
-                        progress: progress,
-                        stage: stage,
-                        origin: origin,
-                        card: card.map { stage.landing(on: $0, gridScale: landingScale) },
-                        pageRadius: overview.pageRadius,
-                        cardRadius: cardRadius,
-                        isClosable: isClosable,
-                        isLanded: overview.isLanded,
-                        onRest: { overview.restsAt = $0 }
-                    )
-                }
+            .modifier(PageRide(overview: overview) { shown in
+                OverviewPageEffect(
+                    progress: shown.progress,
+                    stage: stage,
+                    origin: origin,
+                    card: card.map { stage.landing(on: $0, gridScale: shown.landingScale) },
+                    pageRadius: overview.pageRadius,
+                    cardRadius: cardRadius,
+                    isClosable: isClosable,
+                    isSelected: true,
+                    isLanded: overview.isLanded
+                )
             })
             .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { originInWindow = $0 }
             .onChange(of: isPageDrawn) { _, isDrawn in overview.isPageDrawn = isDrawn }
             // 缩略图还盖着时，底下是还没换掉的上一页
-            .allowsHitTesting(overview.cover == 0)
+            .allowsHitTesting(!overview.isCovered)
+    }
+}
+
+/// 活的页面自己不跑动画，照当前那张画面报来的样子摆，同一帧就跟上。
+/// 要是让它自己跑，缩到一半换成另一张卡片时会从半空开始：不带动画地改值，打断不了正在走的弹簧。
+private struct PageRide<Inner: ViewModifier>: ViewModifier {
+    let overview: OverviewTransition
+    let inner: (OverviewFlight.Shown) -> Inner
+    func body(content: Content) -> some View { content.modifier(inner(overview.page)) }
+}
+
+/// 一个标签页的画面。弹簧在这里跑，逐帧报出去。当前标签页有活的页面贴着，它自己不画；别的标签页还没落回卡片时由它画，
+/// 样子和页面缩到同一步时一样，只是画的是缩略图。
+struct OverviewFlightView<Thumbnail: View>: View {
+    let overview: OverviewTransition
+    let tab: UUID
+    let flight: OverviewFlight
+    let stage: OverviewStage
+    let cardRadius: CGFloat
+    let isClosable: Bool
+    @ViewBuilder let thumbnail: () -> Thumbnail
+
+    var body: some View {
+        Color.clear
+            .modifier(Animated(of: flight, \.progress) { progress in
+                Animated(of: flight, \.landingScale) { landingScale in
+                    Animated(of: flight, \.cover) { cover in
+                        Report(shown: .init(progress: progress, landingScale: landingScale, cover: cover)) { overview.moved(flight, to: $0) }
+                    }
+                }
+            })
+            .overlay(alignment: .topLeading) {
+                if tab != overview.heroID, overview.isAway(tab), let card = overview.cards.frame(of: tab) {
+                    thumbnail()
+                        .frame(width: stage.content.width, height: stage.content.height)
+                        .offset(x: stage.content.minX, y: stage.content.minY)
+                        .frame(width: stage.size.width, height: stage.size.height, alignment: .topLeading)
+                        .modifier(OverviewPageEffect(
+                            progress: flight.shown.progress, stage: stage, origin: .zero,
+                            card: stage.landing(on: card.offsetBy(dx: -stage.originInWindow.x, dy: -stage.originInWindow.y), gridScale: flight.shown.landingScale),
+                            pageRadius: overview.pageRadius, cardRadius: cardRadius, isClosable: isClosable, isSelected: false, isLanded: false
+                        ))
+                }
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private struct Report: ViewModifier {
+        let shown: OverviewFlight.Shown
+        let action: (OverviewFlight.Shown) -> Void
+        // 一出现就先报一次：刚新建的标签页，画面进视图树以前可能已经定了要去哪儿，一上来就在终点，不会再动
+        func body(content: Content) -> some View { content.onChange(of: shown, initial: true) { action($1) } }
     }
 }
 
 /// 把一个正在动的值逐帧交给 `inner`。几条弹簧一层套一层：放进同一个 `animatableData` 的话，后来的弹簧会把先来的也换掉。
-private struct Animated<Inner: ViewModifier>: ViewModifier {
-    let overview: OverviewTransition
-    let value: KeyPath<OverviewTransition, CGFloat>
+private struct Animated<Root: Observable & AnyObject, Inner: ViewModifier>: ViewModifier {
+    let root: Root
+    let value: KeyPath<Root, CGFloat>
     let inner: (CGFloat) -> Inner
 
+    init(of root: Root, _ value: KeyPath<Root, CGFloat>, inner: @escaping (CGFloat) -> Inner) {
+        (self.root, self.value, self.inner) = (root, value, inner)
+    }
+
     func body(content: Content) -> some View {
-        content.modifier(PerFrame(value: overview[keyPath: value], inner: inner))
+        content.modifier(PerFrame(value: root[keyPath: value], inner: inner))
     }
 
     private struct PerFrame: ViewModifier, Animatable {
@@ -251,8 +404,8 @@ private struct OverviewPageEffect: ViewModifier {
     let pageRadius: CGFloat
     let cardRadius: CGFloat
     let isClosable: Bool
+    let isSelected: Bool
     let isLanded: Bool
-    let onRest: (Int?) -> Void
 
     func body(content: Content) -> some View {
         let isAtRest = progress <= 0
@@ -275,7 +428,7 @@ private struct OverviewPageEffect: ViewModifier {
                 if !isAtRest, !isLanded, card != nil {
                     RoundedRectangle(cornerRadius: place.radius, style: .continuous)
                         .fill(Color(.systemBackground))
-                        .overviewCardShadow(isSelected: true)
+                        .overviewCardShadow(isSelected: isSelected)
                         .frame(width: clip.width, height: clip.height)
                         .offset(x: clip.minX, y: clip.minY)
                 }
@@ -286,8 +439,7 @@ private struct OverviewPageEffect: ViewModifier {
                     ZStack(alignment: .topTrailing) {
                         OverviewCardBorder(isSelected: false, cornerRadius: place.radius)
                             .opacity(progress.ramp(0, 0.1))
-                        OverviewCardBorder(isSelected: true, cornerRadius: place.radius)
-                            .opacity(progress.ramp(0.7, 0.98))
+                        if isSelected { OverviewCardBorder(isSelected: true, cornerRadius: place.radius).opacity(progress.ramp(0.7, 0.98)) }
                         if isClosable { OverviewCloseBadge().opacity(progress.ramp(0.5, 0.9)) }
                     }
                     .frame(width: clip.width, height: clip.height)
@@ -299,14 +451,13 @@ private struct OverviewPageEffect: ViewModifier {
             // 没有卡片可以贴靠（减弱动态效果、排不出来）：原地淡出
             .opacity(isLanded ? 0 : (card == nil ? 1 - progress : 1))
             .takesTouches(whenShown: 1 - progress)
-            .onChange(of: progress == 0 ? 0 : progress == 1 ? 1 : nil as Int?, initial: true) { onRest($1) }
     }
 }
 
 private struct OverviewCoverOpacity: ViewModifier {
     let overview: OverviewTransition
     /// 先合成一整块再淡：不然底色和截图各自半透明，叠出一块偏白的矩形
-    func body(content: Content) -> some View { content.compositingGroup().opacity(overview.cover) }
+    func body(content: Content) -> some View { content.compositingGroup().opacity(overview.page.cover) }
 }
 
 /// 以舞台左上角为原点缩放、平移。视图自己的左上角在舞台里的 `origin`。
@@ -344,24 +495,23 @@ extension View {
             .modifier(OverviewGridOpacity(overview: overview))
     }
 
-    /// 页面的顶栏、底栏按钮：打开总览时让开。
-    func overviewChrome(_ overview: OverviewTransition, _ style: OverviewChromeStyle) -> some View {
-        modifier(Animated(overview: overview, value: \.chrome) { shown in
-            OverviewChromeEffect(shown: shown, style: overview.isFading ? .fades : style)
+    /// 页面的顶栏、底栏按钮：打开总览时让开。`holdsToggle`：切换按钮在不在里面，竖屏手机的底栏才是。
+    func overviewChrome(_ overview: OverviewTransition, _ style: OverviewChromeStyle, holdsToggle: Bool = false) -> some View {
+        modifier(Animated(of: overview, \.chrome) { shown in
+            OverviewChromeEffect(shown: shown, style: overview.isFading ? .fades : style, holdsToggle: holdsToggle && overview.isMoving)
         })
     }
 
     /// 总览的底栏（竖屏手机，在面板的胶囊里）：和页面的底栏按钮此消彼长。它不会被页面盖住，不能跟着总览那一层慢慢淡。
     func overviewControls(_ overview: OverviewTransition) -> some View {
-        modifier(Animated(overview: overview, value: \.chrome) { shown in
-            OverviewChromeEffect(shown: 1 - shown, style: overview.isFading ? .fades : .blurs)
+        modifier(Animated(of: overview, \.chrome) { shown in
+            OverviewChromeEffect(shown: 1 - shown, style: overview.isFading ? .fades : .blurs, holdsToggle: overview.isMoving)
         })
     }
 
-    /// 当前标签页的缩略图：页面落进来以前先空着，由页面顶替。
-    /// 不缩放时没有页面落进来，跟着别的卡片一起淡。
-    func overviewHero(_ overview: OverviewTransition, isHero: Bool) -> some View {
-        opacity(isHero && !overview.isLanded && !overview.isFading ? 0 : 1)
+    /// 还在飞的标签页，网格里它那一格先空着，落进来才显出来。
+    func overviewSlot(_ overview: OverviewTransition, of tab: UUID) -> some View {
+        opacity(overview.isAway(tab) ? 0 : 1)
     }
 
     /// 卡片的投影。飞着的页面和网格里的卡片用同一个，落定换过去时看不出来。
@@ -382,6 +532,8 @@ enum OverviewChromeStyle {
 private struct OverviewChromeEffect: ViewModifier {
     let shown: CGFloat
     let style: OverviewChromeStyle
+    /// 正在过渡，而且装着切换按钮：不等它出来就接触摸，最淡也留一点，半路才能掉头。别的都等，竖屏的地址栏和第一排卡片在同一个地方
+    let holdsToggle: Bool
 
     func body(content: Content) -> some View {
         let gone = 1 - shown
@@ -391,8 +543,8 @@ private struct OverviewChromeEffect: ViewModifier {
                 offset: CGSize(width: 0, height: style == .drifts ? -22 * gone : 0), origin: .zero
             ).ignoredByLayout())
             .blur(radius: style == .fades ? 0 : 4.5 * gone)
-            .opacity(shown)
-            .takesTouches(whenShown: shown)
+            .opacity(holdsToggle ? max(shown, OverviewTransition.faintest) : shown)
+            .takesTouches(whenShown: holdsToggle ? 1 : shown)
     }
 }
 
@@ -412,13 +564,13 @@ private struct OverviewGridBlur: ViewModifier {
 private struct OverviewGridOpacity: ViewModifier {
     let overview: OverviewTransition
     func body(content: Content) -> some View {
-        content.modifier(Animated(overview: overview, value: \.gridOpacity) { OverviewGridFade(shown: $0) })
+        content.modifier(Animated(of: overview, \.gridOpacity) { OverviewGridFade(shown: $0) })
     }
 }
 
 private struct OverviewGridFade: ViewModifier {
     let shown: CGFloat
-    func body(content: Content) -> some View { content.opacity(shown).takesTouches(whenShown: shown) }
+    func body(content: Content) -> some View { content.opacity(shown) }
 }
 
 private nonisolated struct ScaleAround: GeometryEffect {

@@ -92,6 +92,8 @@ struct TabOverviewView: View {
                 Spacer()
                 OverviewNewTabButton(size: .topBar)
                 OverviewDoneButton(size: .topBar)
+                    // 放大缩小不参与排版，量到的是它停稳的位置
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { overview.doneFrame = $0 }
             }
             .overlay { OverviewCountTitle(font: .headline).accessibilityFocused($isTitleFocused) }
         }
@@ -136,6 +138,8 @@ private struct OverviewButtonLabel: View {
             .labelStyle(.iconOnly)
             .font(.system(size: size.iconSize))
             .frame(width: size.iconSlot, height: size.iconSlot)
+            // 胶囊里点按区铺到四边：「标签页」的图标比「✓」偏左 16pt，在同一处连点，两个都要点得中
+            .contentShape(Rectangle().inset(by: size == .bottomBar ? -(OverviewButtonSize.bottomBarInset + 7) : 0))
     }
 }
 
@@ -159,14 +163,16 @@ struct OverviewDoneButton: View {
     @Environment(WindowModel.self) private var model
     var body: some View {
         Button(role: .confirm) {
-            model.closeTabOverview()
+            // 同「标签页」：点得很快时总览已经收了，这一下是要再打开
+            model.toggleTabOverview()
         } label: {
             OverviewButtonLabel(title: "完成", symbol: "checkmark", size: size)
         }
         .buttonStyle(.glassProminent)
         .buttonBorderShape(.circle)
         .controlSize(.regular)
-        .keyboardShortcut(.cancelAction)
+        // 正在收的时候按钮还在，Esc 只管收，不能又打开
+        .keyboardShortcut(model.showsOverview ? .cancelAction : nil)
     }
 }
 
@@ -230,7 +236,7 @@ private struct TabOverviewGrid: View {
                 scrollProxy.scrollTo(model.selectedID, anchor: .center)
             }
             .onChange(of: model.tabs.map(\.id)) { _, ids in
-                overview.cards.keep(Set(ids))
+                overview.keep(Set(ids))
             }
         }
     }
@@ -369,14 +375,14 @@ struct TabOverviewCard: View {
                         overview.cards.moved(tab.id, to: frame)
                     }
                     // 页面还没落进来时先空着
-                    .overviewHero(overview, isHero: isSelected)
+                    .overviewSlot(overview, of: tab.id)
                     .contentShape(shape)
                     .onTapGesture(perform: onSelect)
 
                 if isClosable {
                     // 透明的只是里面的图案：页面还没落进来时，飞着的那一张上已经画出「×」了，点得到
                     Button(action: close) {
-                        OverviewCloseBadge().overviewHero(overview, isHero: isSelected).contentShape(Rectangle())
+                        OverviewCloseBadge().overviewSlot(overview, of: tab.id).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityHidden(true)

@@ -259,6 +259,26 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertTrue(files.wait(for: \.isHittable, toEqual: true, timeout: 5), "收起总览以后面板拉不起来了")
     }
 
+    /// 动画没走完再点切换按钮，当场掉头：连点两下「标签页」回到页面，连点两下「完成」总览还开着。
+    /// 两下只隔几毫秒，第二下还送到同一个按钮上，所以两个按钮做的都得是「开着就收、收着就开」。
+    @MainActor
+    func testTappingTheToggleTwiceTurnsBack() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        MDMdEUITestSupport.resetToStartPage(app)
+        let overview = app.buttons["标签页"].firstMatch, page = app.buttons["打开文件夹…"].firstMatch
+        let done = MDMdEUITestSupport.overviewButton("完成", in: app)
+        func center(of button: XCUIElement) -> XCUICoordinate { button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)) }
+        center(of: overview).doubleTap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5), "连点两下「标签页」，停在了总览里")
+        XCTAssertTrue(page.isHittable)
+        center(of: overview).tap()
+        XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        center(of: done).doubleTap()
+        sleep(1)
+        XCTAssertTrue(done.isHittable, "连点两下「完成」，总览收起来了")
+    }
+
     /// 旁白用手指点得到总览里的东西。总览垫在页面那一层下面，那一层光是看不见不够，还要不接触摸、对旁白隐藏，
     /// 不然点「完成」念的是底下的「标签页」（iPad；手机的「完成」在面板里，不会挡住）。
     @MainActor

@@ -61,3 +61,5 @@
   所以收着的面板不留在键盘底下：打字、编辑地址栏、弹窗里输名字时都收走（`WorkspaceShell.persistentSheetVisible`）。想让它留着，得先解决假高度，下面两种都不行（iOS 27.3模拟器）：
   - 沿响应链找到面板的`UIHostingController`，把`safeAreaRegions`设成`.container`：iPhone上好了，iPad上收着的面板却量成100点，按钮掉下去，露出文件列表的虚影。
   - 盖住时改按上一次量到的高度排：按钮先往下掉一截。
+- iPad 上跑 `WindowDialogPresentationTests`，十几条一起报「主窗口没拿回键盘」：弹窗收完以后，键窗口被测试宿主 App 自己的那个窗口拿走了，没回到测试窗口（iOS 27.3 模拟器）。
+  宿主 App 留着以前跑出来的状态时才这样，时好时坏；先卸掉测试包再跑就全过。真 App 一个场景只有一个主窗口，碰不到。

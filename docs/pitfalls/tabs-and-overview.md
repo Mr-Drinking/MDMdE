@@ -45,8 +45,16 @@
 - 转屏的用例：只在 `UIView.animate` 里换窗口尺寸和尺寸类，次序和真转屏不一样，有的毛病不出现。要真转就用 `UIWindowScene.requestGeometryUpdate`；
   刚转完又来请求，系统会不理，没转过去要再请求一次（`testSnapshotAfterTurningCoversTheContentRegion`）。
 - 几条弹簧同时推一个视图时，不能放进同一个 `animatableData`：后来的那条会把先来的也换掉。一个值一个修饰符，各读各的（`TabOverviewTransition.swift` 的 `Animated`）。
-- `withAnimation` 一调用，模型里的值就已经是终点了，画面还在路上。要等画面真走到头，让 `Animatable` 的修饰符逐帧报（`OverviewTransition.restsAt`）；
-  拿模型里的值、或者别的动画的完成通知来收尾，最后一截会跳过去。
+- `withAnimation` 一调用，模型里的值就已经是终点了，画面还在路上。要等画面真走到头，让 `Animatable` 的修饰符逐帧报（`OverviewFlight.shown`）；
+  拿模型里的值、或者别的动画的完成通知来收尾，最后一截会跳过去。报的那个视图可能半路被拿掉（标签页关了），等它「到位」的地方要把它去掉，不然一直等不到。
+- 不带动画地改值，打断不了正在走的弹簧，画面照旧把它走完（Mac 上的小实验）。一份视图要半路换到另一处重新开始，就别让它自己跑弹簧：
+  弹簧在别的视图里跑、逐帧报出此刻的值，它不带动画地照着摆，同一帧就跟得上（`PageRide`，iOS 27.3 模拟器录屏看过）。
+- 弹簧带着 `.delay` 时，等的那一会儿旧的弹簧还在走。半路掉头的那一次不要延迟，否则刚点过的按钮会先接着淡掉再回来。
+- 飞在半空的按钮，在它停稳的位置点，不一定接得到（`ignoredByLayout` 的变换，iOS 27.3 模拟器）：`Menu` 底下是 UIKit 按钮，按画面上此刻的位置接；
+  `safeAreaBar` 里的 SwiftUI 按钮，手指要先落在那条栏画面上此刻的范围里，再按停稳的位置找按钮。要在停稳处接，就另放一块不跟着动的点按区（`OverviewTurnArea`）。
+  Mac 上用 `NSHostingView` 试，按钮一律按停稳的位置接，这个结果不能拿来推断手机。
+- 完全透明的视图收不到触摸。要从第一帧起就点得到，最淡也留 0.02（`OverviewTransition.faintest`），看不出来。
+- 点得很快时，下一下在画面更新以前就送到了，还落在原来的按钮上。两个叠在一处、轮流出现的按钮，做的都要写成「切换」，不能一个只管开、一个只管收。
 - App 退到后台时，系统会临时换一次深浅色，各拍一张多任务快照。不要在 `colorScheme` 变化时清掉缓存的截图，那样每切出去一次就全没了。
 - 系统的缩放转场（`preferredTransition = .zoom`，总览作导航控制器的底层、页面推上去）做过原型，没有用。27.3 模拟器上：退场约 0.8 秒才收尾，
   这期间把同一个控制器再推上去，画面错位，要每次换一个外框；起点要是普通的 `UIView`，直接用 `UIHostingController.view`，缩略图会摆小约两成；
@@ -62,7 +70,8 @@
   之后从编辑着的一页换到预览着的一页，网页建不出来，第二个窗口起就正常（iOS 27.3 模拟器）。界面回归里真的 App 没有这个告警，原因**未验证**。
   用例先开一个窗口扔掉（`SwipeTestCase.openInAWindow`）。
 - XCUITest 的 `doubleTap()` 两下只隔几毫秒，第二下还落在原来的东西上，测不到「第二下点到刚换上来的东西」。用模型测试在真窗口里做 `hitTest`，看手指底下是谁
-  （`testPageTakesTouchesOnlyWhenNearlyInPlace`）。
+  （`testPageTakesTouchesOnlyWhenNearlyInPlace`）。SwiftUI 的点按区没有自己的视图，点到它时返回的是装着整页的那一层；按钮、顶栏、正文各有各的
+  （`testSpotOfTheToggleBelongsToItAllTheWay`）。
 - XCUITest 的 `isHittable` 会误判。iPad 上从总览回到页面以后，顶栏的「标签页」「更多」一直报点不到（iOS 27.3 模拟器），手指点有反应，旁白摸也念得对，
   App 里用 `accessibilityHitTest(_:event:)` 查也找得到。出不出这个毛病看不出规律：`TabDetailWorkspace` 的侧滑状态从 `@State` 换成窗口共用的对象就出，换回去又没了。
   这两个按钮在用例里按坐标点，再看总览开没开；怀疑真的点不到时，开旁白或用 `accessibilityHitTest` 核对，不要照着它改 App。

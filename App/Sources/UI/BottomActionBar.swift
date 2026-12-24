@@ -465,7 +465,8 @@ struct TabsOverviewButton: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
         } primaryAction: {
-            model.openTabOverview()
+            // 点得很快时，下一下会在画面更新前又送到这个按钮上，照样掉头
+            model.toggleTabOverview()
         }
         .tint(.primary)
         .accessibilityLabel("标签页")

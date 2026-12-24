@@ -49,8 +49,10 @@ extension WindowModel {
     /// `openingOverview`：接着可能从总览切走，那时不再拍，侧滑要用的画面也在这里留。
     func captureCurrentTabSnapshot(openingOverview: Bool = false) {
         // 进出总览的那半秒不拍：拍一张要占住主线程两帧，动画会顿。侧滑没收尾时也一样，停下来再补。
+        // 只有刚切过来、一张都没拍过就又打开总览的照拍：没有画面可盖，飞着的页面上会叠一层文字替身。
         // 没画好的不拍：拍到的是白页，或者上一篇
-        guard !overview.isMounted, openingOverview || !screen.swipe.isActive, isCurrentPageDrawn else { return }
+        let isNeverShot = openingOverview && tabSnapshots[selectedID]?.page != currentPage
+        guard !overview.isMounted || isNeverShot, openingOverview || !screen.swipe.isActive, isCurrentPageDrawn else { return }
         if let path = currentDocument {
             let session = existingSession(for: currentTab)
             guard let session, session.isLoaded else {

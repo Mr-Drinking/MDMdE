@@ -51,6 +51,7 @@ npm test
   打进来的包许可证不在 `AGENTS.md` 第 5 条的白名单里、或者包里没有许可证文本，构建失败（生成器在 `scripts/third-party-notices.mjs`）。
 - 渲染：`MDPreview.render(markdown, { line })`；编辑器滚动时：`MDPreview.scrollToLine(line)`，`line` 可带小数。
 - 转屏、改窗口大小、开关边栏不用原生端管位置：正文那一栏变宽变窄时，页面自己滚回原来那一行，也不会当成人滚的上报。
+- 从大纲跳到标题：先`scrollToLine(line)`，紧接着`MDPreview.flashHeading(line)`让那一行的标题弹一下，样子照系统查找的气泡，过后自己收掉。不是标题的行不弹。
 - 页内锚点：`MDPreview.scrollToAnchor(id)`（不带 `#`），`MDPreview.anchorTarget(id)` 只找不滚。点 `#` 链接时页面自己调它；
   App 的桥接脚本在 `.defaultClient` 世界，调不到这两个，对 `#` 链接只拦默认行为。
 - App通过`mdmde-preview-status`事件把就绪和渲染状态交给隔离的桥接脚本。滚动与链接由桥接脚本监听，统一通过`webkit.messageHandlers.preview`上报。

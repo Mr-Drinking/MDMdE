@@ -309,6 +309,64 @@ final class DocumentTabTests: SwipeTestCase {
         }
     }
 
+    /// 从大纲跳到的标题，看得见的那一边弹一下：只编辑、只看预览各弹各的，并排时两边都弹，窄屏排不下并排时只有预览。
+    func testHeadingFromTheOutlinePopsWhereverItShows() async throws {
+        let text = (1...20).map { "## 第\($0)节\n\n" + String(repeating: "一段字，把文稿撑长。\n\n", count: 20) }.joined()
+        let heading = try XCTUnwrap(OutlineScanner.headings(in: text).first { $0.title == "第12节" })
+        for (layout, display, inEditor, inPreview) in [
+            (Layout.phone, DocDisplay.edit, true, false), (.phone, .preview, false, true), (.wide, .split, true, true), (.phone, .split, false, true),
+        ] {
+            let what = "\(layout.rawValue)，\(display)"
+            let app = try await openInAWindow(layout, texts: [text], displays: [display]), win = app.win, path = app.docs[0]
+            let session = try XCTUnwrap(win.existingSession(for: win.currentTab))
+            let web = inPreview ? try XCTUnwrap(first(WKWebView.self, in: app.window), what) : nil
+            func script(_ body: String) async throws -> [String] {
+                try await web?.callAsyncJavaScript(body, arguments: [:], in: nil, contentWorld: .page) as? [String] ?? []
+            }
+            func highlightedInEditor() -> Int {
+                guard let view = session.existingEditorController(for: win.windowID)?.viewIfLoaded, view.window != nil else { return 0 }
+                return view.highlightedPoints
+            }
+            for _ in 0..<100 where web != nil {
+                if try await script("return [...document.querySelectorAll('#content > h2')].map((el) => el.textContent.trim())").contains("第20节") { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            // 气泡半秒就收，机器忙时当场去看会错过：弹过哪些由网页自己记着，回头再读
+            _ = try await script("""
+                window.popped = [];
+                new MutationObserver((changes) => {
+                  for (const change of changes) for (const el of change.addedNodes) {
+                    if (el.classList?.contains('heading-flash')) window.popped.push(el.textContent.trim());
+                  }
+                }).observe(document.getElementById('content'), { childList: true });
+                return [];
+                """)
+
+            // 跳完当场就弹，中间不等
+            win.jumpToHeading(line: heading.line, inDocument: path)
+            win.flashHeading(heading, inDocument: "别的文稿.md")
+            win.flashHeading(heading, inDocument: path)
+            if inEditor {
+                try await waitUntil("\(what)：编辑区弹出来", timeout: 5) { highlightedInEditor() > 500 }
+            } else {
+                for _ in 0..<5 {
+                    XCTAssertEqual(highlightedInEditor(), 0, "\(what)：编辑区不弹")
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            }
+            try await waitUntil("\(what)：编辑区收掉", timeout: 5) { highlightedInEditor() == 0 }
+            for _ in 0..<100 {
+                if try await script("return [...document.querySelectorAll('.heading-flash')].map(() => '还在')").isEmpty { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            let left = try await script("return [...document.querySelectorAll('.heading-flash')].map(() => '还在')")
+            XCTAssertEqual(left, [], "\(what)：预览收掉")
+            let popped = try await script("return window.popped")
+            XCTAssertEqual(popped, inPreview ? ["第12节"] : [], "\(what)：预览只弹这一篇的这一个")
+            app.close()
+        }
+    }
+
     /// 键盘出来，外壳里的编辑区要知道它盖到哪儿，查找到的字、文末都让到它上面；去了别的文稿再回来也一样。
     /// 页面外面套着滑动返回、标签页总览的裁剪框，编辑器自己那一层的键盘布局指南是错的（0.4.0（47）里一直读成没盖住），单独把编辑器拿出来测不到。
     func testTextMakesWayForTheKeyboardInsideTheShell() async throws {

@@ -126,6 +126,21 @@ mjx-assistive-mml {
   font-size: 90%;
   text-align: left;
 }
+/* 从大纲跳到的标题弹一下（preview.js 的 flashHeading），颜色、圆角照系统查找的气泡，深浅色一样 */
+.markdown-body .heading-flash {
+  position: absolute;
+  z-index: 1;
+  box-sizing: content-box;
+  width: fit-content;
+  margin: -3px -4px;
+  padding: 3px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: #ffe000;
+  box-shadow: 0 1px 10px rgb(0 0 0 / 25%);
+  pointer-events: none;
+}
+.markdown-body .heading-flash, .markdown-body .heading-flash * { color: #000; }
 .markdown-body img, .markdown-body video { max-width: 100%; }
 .markdown-body audio { width: 100%; }
 @media (prefers-color-scheme: dark) {

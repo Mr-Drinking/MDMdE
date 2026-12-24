@@ -678,6 +678,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
     var onScrollChromeUpdate: ((ScrollChromeSample) -> Void)?
     var onCrashLimitReached: ((Bool) -> Void)?
     var onRegisterScrollToLineHandler: ((@escaping (Double) -> Void) -> Void)?
+    var onRegisterFlashHandler: ((@escaping (Int) -> Void) -> Void)?
     var onRegisterReloadHandler: ((@escaping () -> Void) -> Void)?
     /// 问网页此刻停在源码哪一行（带小数）；还没画出这一篇时答 nil
     var onRegisterTopLineReader: ((@escaping () async -> Double?) -> Void)?
@@ -780,6 +781,10 @@ struct GFMPreviewWebView: UIViewRepresentable {
         onRegisterScrollToLineHandler? { [weak coord] line in
             guard let coord, coord.activeDocumentIdentity == registeredIdentity else { return }
             coord.scrollToLine(line)
+        }
+        onRegisterFlashHandler? { [weak coord] line in
+            guard let coord, coord.activeDocumentIdentity == registeredIdentity else { return }
+            coord.flashHeading(line)
         }
 
         let bg = EditorPreferences.previewBackgroundColor(usesOLEDBlack: usesOLEDBlack)
@@ -1050,6 +1055,12 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 scrollView.setContentOffset(scrollView.contentOffset, animated: false)
             }
             webView.evaluateJavaScript("MDPreview.scrollToLine(\(line)); 0", in: nil, in: .page, completionHandler: nil)
+        }
+
+        /// 从大纲跳到的标题弹一下（`preview.js` 的 `flashHeading`）。
+        func flashHeading(_ line: Int) {
+            guard isPageReady, let webView else { return }
+            webView.evaluateJavaScript("MDPreview.flashHeading(\(line)); 0", in: nil, in: .page, completionHandler: nil)
         }
 
         /// 网页此刻停在源码哪一行（带小数），是 `scrollToLine` 的反算。还没画出这一篇、问不到时为 nil。

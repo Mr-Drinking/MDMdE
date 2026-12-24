@@ -302,6 +302,15 @@ extension WindowModel {
         }
     }
 
+    /// 从大纲跳到的标题弹一下，和查找的「下一个结果」一样。跳转是一下子到的，靠它看出落在哪儿；并排时两边都弹。
+    func flashHeading(_ heading: Heading, inDocument path: String) {
+        guard currentDocument == path, let session = existingSession(for: currentTab) else { return }
+        if !currentTab.display.showsPreviewOnly(allowsSplit: usesSidebarLayout) {
+            session.existingEditorController(for: windowID)?.flashHeading(heading)
+        }
+        if currentTab.display != .edit { session.flashPreviewHeading(atLine: heading.line, windowID: windowID) }
+    }
+
     /// 大纲里标出的「当前位置」：这个窗口正看着第几行（0 基）。和 `jumpToHeading` 是一对，它写下的位置在这里读出来。
     /// 这篇文稿不在当前标签页、还没载入时为 nil。
     func readingLine(inDocument path: String) -> Int? {

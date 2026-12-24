@@ -863,6 +863,8 @@ struct OutlineSheet: View {
             dismiss()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
                 model.jumpToHeading(line: heading.line, inDocument: documentPath)
+                // 不用等面板收完：拉到全高时，它一开始收就让开标题了
+                model.flashHeading(heading, inDocument: documentPath)
             }
         } label: {
             HStack {

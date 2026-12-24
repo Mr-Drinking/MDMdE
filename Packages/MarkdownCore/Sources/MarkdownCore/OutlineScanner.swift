@@ -18,6 +18,20 @@ public struct Heading: Equatable, Sendable {
         self.title = title
         self.line = line
     }
+
+    /// 标题的字在源码里的范围，不含`#`标记和首尾空白。标题没有字、正文已经没有这一行时为 nil。
+    /// 下划线式标题的字可以占几行，只给第一行的。
+    public func titleRange(in text: NSString, lines: LineIndex) -> NSRange? {
+        guard !title.isEmpty, line < lines.lineCount else { return nil }
+        let start = lines.utf16Offset(forZeroBasedLine: line)
+        let end = line + 1 < lines.lineCount ? lines.utf16Offset(forZeroBasedLine: line + 1) : text.length
+        guard start < end, end <= text.length else { return nil }
+        let raw = text.substring(with: NSRange(location: start, length: end - start))
+        let words = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var range = (raw as NSString).range(of: title, options: .literal)
+        if range.length == 0 { range = (raw as NSString).range(of: words, options: .literal) }
+        return range.length == 0 ? nil : NSRange(location: start + range.location, length: range.length)
+    }
 }
 
 public enum OutlineScanner {

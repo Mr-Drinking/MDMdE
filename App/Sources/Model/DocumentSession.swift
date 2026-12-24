@@ -44,6 +44,8 @@ final class DocumentSession: DocumentSessionCore {
         var callbacks: WindowCallbacks?
         /// 让这个窗口的预览滚到某一行；预览接上才有。
         var previewScrollHandler: ((Double) -> Void)?
+        /// 让这个窗口的预览里第几行的标题弹一下；预览接上才有。
+        var previewFlashHandler: ((Int) -> Void)?
         /// 接上的预览和编辑区并排着。只看预览时编辑区藏在下面，停在它自己那一行，它报的位置不能带着预览走。
         var isSideBySide = false
         /// 这个窗口显示着这一篇的网页视图；预览接上才有。
@@ -123,6 +125,10 @@ final class DocumentSession: DocumentSessionCore {
         } else {
             windows[windowID]?.previewScrollHandler = nil
         }
+    }
+
+    func setPreviewFlashHandler(_ handler: @escaping (Int) -> Void, for windowID: UUID) {
+        windows[windowID, default: WindowState()].previewFlashHandler = handler
     }
 
     func registerWindowHandlers(
@@ -499,6 +505,12 @@ final class DocumentSession: DocumentSessionCore {
     func scrollPreview(toLine line: Double, windowID: UUID) {
         // 先取出来再调：预览滚动以后会回报位置，那时还要读写这个窗口的状态
         let handler = windows[windowID]?.previewScrollHandler
+        handler?(line)
+    }
+
+    /// 从大纲跳到的标题在预览里弹一下。
+    func flashPreviewHeading(atLine line: Int, windowID: UUID) {
+        let handler = windows[windowID]?.previewFlashHandler
         handler?(line)
     }
 

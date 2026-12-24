@@ -533,6 +533,46 @@ final class EditorInteractionTests: XCTestCase {
         return try String(contentsOf: samples.appending(path: "long-100k.md"), encoding: .utf8)
     }
 
+    /// 从大纲跳到的标题弹一下，过后自己收掉，再滚、再改字也不冒出来。正在查找时、标题没露出来时不弹。
+    func testHeadingFromTheOutlinePops() async throws {
+        let text = try longSample(), headings = OutlineScanner.headings(in: text)
+        let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView
+        defer { close() }
+        editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: nil)
+        view.layoutIfNeeded()
+        for heading in [headings[30], headings[60], headings[4]] {
+            XCTAssertEqual(view.highlightedPoints, 0, "\(heading.title)：还没弹")
+            editor.scrollToZeroBasedLine(heading.line)
+            let offset = view.contentOffset.y, selection = view.selectedRanges
+            XCTAssertEqual(selection.first?.length, 0)
+            editor.flashHeading(heading)
+            XCTAssertEqual(view.selectedRanges, selection, "插入点不动，接着打字不会覆盖标题")
+            try await waitUntil("\(heading.title)弹出来") { view.highlightedPoints > 1000 }
+            try await waitUntil("\(heading.title)收掉", timeout: 5) { view.highlightedPoints == 0 }
+            XCTAssertEqual(view.contentOffset.y, offset, accuracy: 1, "弹的时候不滚")
+            XCTAssertEqual(view.selectedRanges, selection)
+        }
+        view.setContentOffset(CGPoint(x: 0, y: view.contentOffset.y + 30), animated: false)
+        view.insertText("字")
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(view.highlightedPoints, 0, "收掉以后不再冒出来")
+
+        func staysQuiet(_ heading: Heading, _ what: String) async throws {
+            editor.flashHeading(heading)
+            for _ in 0..<4 {
+                try await Task.sleep(for: .milliseconds(80))
+                XCTAssertEqual(view.highlightedPoints, 0, what)
+            }
+        }
+        try await staysQuiet(headings[60], "标题没露出来")
+        let interaction = try XCTUnwrap(view.findInteraction)
+        view.findInteraction(interaction, didBegin: UITextSearchingFindSession(searchableObject: view))
+        try await staysQuiet(headings[4], "正在查找")
+        view.findInteraction(interaction, didEnd: UITextSearchingFindSession(searchableObject: view))
+        editor.flashHeading(headings[4])
+        try await waitUntil("查找完又能弹") { view.highlightedPoints > 1000 }
+    }
+
     /// 大纲的「当前位置」（编辑区）只看此刻的画面：插入点在屏幕上按插入点，不在就按屏幕上最先看到的那一行。
     /// 所以从大纲跳到哪一节，读到的就是哪一节，文末滚不到顶的短章节也一样。
     func testReadingLineLooksOnlyAtTheScreen() throws {

@@ -60,6 +60,9 @@
   （`textViewportLayoutControllerReceivedSetNeedsLayout(_:)`，见 `EditorPlaceTests`），不然停错了也看不出来。
 - `firstRect(for:)`、`caretRect(for:)`对没排过版的段落答的也是估的，不报错。先看这个位置在不在`textViewportLayoutController.viewportRange`里，不在的先走`align`再量
   （`FindModule.reveal`）。以前查找照`firstRect`滚一次就完，108万字里差几百行到一千多行。系统给匹配处罩的黄色气泡也是照估的坐标先摆上去的，正文排好以后它自己跟过来，不用管。
+- 查找的黄色气泡能单独用：`UITextView`遵循`UITextSearching`，调`decorate(foundTextRange:document:usingStyle:)`、样式给`.highlighted`就弹一下，
+  没有查找会话时约半秒后自己淡掉，不压暗正文，滚动、改字、换宽都不会再冒出来（iOS 27.3 模拟器）。它会顺手把那几个字选中，接着打字就覆盖掉了，调完当场把`selectedRanges`放回去，气泡不受影响
+  （`FindModule.flash`）。气泡在哪个视图里问不到，用例只能看画面上有没有那种黄（`UIView.highlightedPoints`）。
 - 往上滚到没排过的段落，高度从估的变成真的，下面各段的坐标跟着变。`UITextView` 自己会补一次滚动位置，补完清空视口、从头再排一遍，同一段又落到别处，正文就突然跳一下，
   顶栏也会被当成在滚而收起。栏越窄、屏幕越矮越容易碰到：手机横屏并排里从大纲跳到远处再往上滚，40 次有 14 次（10万字长文，iOS 27.3 模拟器）。
   `ScrollAnchorModule` 守着：视口一排完，看着的那一段挪了多少，滚动位置就补多少（`MarkdownCore.ScrollAnchor`）。抢在 `UITextView` 前面补，它看到已经对了就不动，也不清空视口。

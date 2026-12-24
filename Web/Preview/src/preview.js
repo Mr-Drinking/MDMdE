@@ -799,6 +799,31 @@ function scrollToLine(line) {
   window.scrollTo(0, targetY);
 }
 
+// 从大纲跳到的标题弹一下，照系统查找「下一个结果」的黄色气泡：放大到 1.2 倍缩回来，停半秒淡掉（编辑区用的就是系统那个）。
+// 气泡是标题的副本，盖在原处，不动排版；重新渲染时跟着正文一起清掉。
+function flashHeading(line) {
+  const heading = lineElements().find((item) => item.line === line && /^H[1-6]$/.test(item.el.tagName))?.el;
+  if (!heading || !heading.textContent.trim()) return;
+  for (const old of article.querySelectorAll('.heading-flash')) old.remove();
+  const bubble = heading.cloneNode(true);
+  // 副本不能被当成正文里的一行，也不能抢走锚点
+  for (const el of [bubble, ...bubble.querySelectorAll('*')]) {
+    el.removeAttribute('data-line');
+    el.removeAttribute('id');
+  }
+  bubble.classList.add('heading-flash');
+  bubble.setAttribute('aria-hidden', 'true');
+  const box = heading.getBoundingClientRect();
+  bubble.style.left = `${box.left + window.scrollX}px`;
+  bubble.style.top = `${box.top + window.scrollY}px`;
+  bubble.style.maxWidth = `${heading.clientWidth}px`;
+  // 不当正文的头一个、最后一个：样式表按它们收边距，换了会挪动正文
+  if (heading.previousSibling) heading.before(bubble); else heading.after(bubble);
+  const large = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'none' : 'scale(1.2)';
+  bubble.animate([{ transform: large }, { transform: 'none' }], { duration: 130, easing: 'ease-out' });
+  bubble.animate([{ opacity: 1 }, { opacity: 0 }], { delay: 520, duration: 150, fill: 'forwards' }).onfinish = () => bubble.remove();
+}
+
 // 反方向：当前滚动位置对应源码的哪一行（带小数）。
 function topLine() {
   const items = lineElements();
@@ -979,6 +1004,7 @@ window.MDPreview = {
   toHtml,
   toRichTextHtml,
   scrollToLine,
+  flashHeading,
   topLine,
   // 页内锚点（不带 #）：anchorTarget 返回目标元素，scrollToAnchor 滚过去。只在 .page 世界里调得到
   anchorTarget,

@@ -447,6 +447,9 @@ private struct DocumentSessionContentView: View {
             // 编辑器滚动、大纲跳转时直接调用预览滚动，不经 SwiftUI 重算（审计第十节第 5 部分第 1 条）
             session.setPreviewScrollHandler(handler, isSideBySide: showsSplit, for: model.windowID)
         }
+        preview.onRegisterFlashHandler = { handler in
+            session.setPreviewFlashHandler(handler, for: model.windowID)
+        }
         preview.onRegisterReloadHandler = { handler in
             previewActions.reload = handler
         }

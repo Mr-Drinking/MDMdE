@@ -238,6 +238,47 @@ assert.ok(Math.abs(sync.exact.headingTop) < 1.5, '标题应贴在视口顶部');
 assert.ok(Math.abs(sync.exact.back - target) < 0.1, '反查应回到同一行');
 assert.ok(Math.abs(sync.halfBack - (target + 0.5)) < 0.1, '带小数的行号应能往返');
 
+// ---- 2a. 从大纲跳到的标题弹一下 ----
+// 气泡盖在标题原处、只有字那么宽，过后自己收掉；弹着的时候不动排版，也不算正文里的一行
+const flashed = await page.evaluate(async (line) => {
+  const heading = Array.from(document.querySelectorAll('h2')).find((h) => h.textContent.trim() === 'Mermaid');
+  const snapshot = () => JSON.stringify([
+    window.scrollY, document.documentElement.scrollHeight, window.MDPreview.topLine(), document.querySelectorAll('[data-line]').length,
+    ...Array.from(document.querySelectorAll('#content > :not(.heading-flash)'), (el) => el.getBoundingClientRect().top),
+  ]);
+  const bubbles = () => document.querySelectorAll('.heading-flash');
+  const before = snapshot();
+  window.MDPreview.flashHeading(line + 1);
+  const notHeading = bubbles().length;
+  window.MDPreview.flashHeading(line);
+  window.MDPreview.flashHeading(line);
+  const [bubble] = bubbles(), count = bubbles().length, first = bubble.getBoundingClientRect();
+  await new Promise((r) => setTimeout(r, 300));
+  const during = snapshot(), rest = bubble.getBoundingClientRect(), box = heading.getBoundingClientRect();
+  const range = document.createRange();
+  range.selectNodeContents(heading);
+  const words = range.getBoundingClientRect(), inner = document.createRange();
+  inner.selectNodeContents(bubble);
+  const copy = inner.getBoundingClientRect();
+  const color = getComputedStyle(bubble).backgroundColor;
+  await new Promise((r) => setTimeout(r, 700));
+  return {
+    notHeading, count, text: bubble.textContent.trim(), color, scale: first.width / rest.width, width: rest.width, headingWidth: box.width,
+    offset: Math.max(Math.abs(copy.left - words.left), Math.abs(copy.top - words.top), Math.abs(copy.width - words.width)),
+    steady: during === before && snapshot() === before, left: bubbles().length,
+  };
+}, target);
+report.headingFlash = flashed;
+assert.equal(flashed.notHeading, 0, '不是标题的行不弹');
+assert.equal(flashed.count, 1, '接连跳两次只留一个气泡');
+assert.equal(flashed.text, 'Mermaid');
+assert.equal(flashed.color, 'rgb(255, 224, 0)');
+assert.ok(flashed.scale > 1.1 && flashed.scale <= 1.21, `应从 1.2 倍缩回来（实际 ${flashed.scale}）`);
+assert.ok(flashed.offset < 1, `气泡里的字应压在标题原来的字上（差 ${flashed.offset}）`);
+assert.ok(flashed.width < flashed.headingWidth / 2, '气泡只有字那么宽');
+assert.ok(flashed.steady, '弹的时候正文不挪、滚动位置和行号不变');
+assert.equal(flashed.left, 0, '过后自己收掉');
+
 // ---- 2b. 换了宽度留在原来那一行 ----
 // 转屏、拉窄拉宽换的是窗口宽度，iPad 开关边栏换的是左边的留白，换行都会变。来回换几次都停在原处；
 // 自己滚回去的不能当成人滚的报给原生端（App 的桥接脚本按 ignoreScrollUntil 认）。

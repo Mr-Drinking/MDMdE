@@ -909,6 +909,16 @@ final class EditorViewController: UIViewController,
         }
     }
 
+    /// 从大纲跳到的标题弹一下（`FindModule.flash`）。已经滚走的不弹：没排过版，气泡会摆错地方。
+    func flashHeading(_ heading: Heading) {
+        guard isViewLoaded, view.window != nil,
+              let range = heading.titleRange(in: textView.textStorage.mutableString, lines: structureModule.lineIndex),
+              isLaidOut(range.location)
+        else { return }
+        // 选区来回改这一下不是人挪的，并排时不改由谁带着滚
+        scrollingProgrammatically { findModule.flash(range) }
+    }
+
     /// 外接键盘 ⌘B、⌘I（系统「格式」菜单的 toggleBoldface: / toggleItalics:）。
     func toggleBoldfaceFromKeyboard() {
         formatBarModule.toggleBoldface()

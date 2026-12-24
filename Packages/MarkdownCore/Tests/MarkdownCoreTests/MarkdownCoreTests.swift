@@ -282,6 +282,22 @@ final class OutlinePositionTests: XCTestCase {
         XCTAssertNil(OutlineScanner.headingIndex(atLine: 3, in: []))
     }
 
+    /// 从大纲跳过去弹一下的是标题的字，不带井号标记。三种换行符都一样，正文变短了不越界。
+    func testTitleRangeCoversOnlyTheWords() {
+        for newline in ["\n", "\r\n", "\r"] {
+            let source = ["前言", "", "## 第二 章 ##", "#", "  # #5 号😀", "", "下划线 式", "===", "", "占了", "两行", "---", "# 末尾"]
+            let text = source.joined(separator: newline) as NSString, lines = LineIndex(text: text as String)
+            let headings = OutlineScanner.headings(in: text as String)
+            let words = headings.map { $0.titleRange(in: text, lines: lines).map(text.substring(with:)) }
+            XCTAssertEqual(words, ["第二 章", nil, "#5 号😀", "下划线 式", "占了", "末尾"], "换行符\(newline.debugDescription)")
+            XCTAssertEqual(headings.map(\.line), [2, 3, 4, 6, 9, 12])
+            let last = headings[5]
+            XCTAssertEqual(last.titleRange(in: text, lines: lines), NSRange(location: text.length - 2, length: 2))
+            XCTAssertNil(last.titleRange(in: "前言", lines: lines), "索引比文字旧")
+            XCTAssertNil(last.titleRange(in: "前言", lines: LineIndex(text: "前言")))
+        }
+    }
+
     /// 停在空行上时，最先看到的是下面有字的那一行。三种换行符都一样。
     func testFirstLineWithTextSkipsBlankLines() {
         for newline in ["\n", "\r\n", "\r"] {

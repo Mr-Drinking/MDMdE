@@ -93,6 +93,18 @@ final class FindModule: NSObject, EditorModule {
         return max(keyboardOverlap, height - (window.bounds.maxY - textView.convert(textView.bounds, to: nil).maxY))
     }
 
+    /// 从大纲跳到的标题弹一下，用的就是「下一个结果」的黄色气泡。没在查找时系统过半秒自己收掉，不用管。
+    /// 正在查找时不弹：气泡会一直留着，像是又找到了一处。
+    func flash(_ range: NSRange) {
+        guard !isSessionActive, let start = textView.position(from: textView.beginningOfDocument, offset: range.location),
+              let end = textView.position(from: start, offset: range.length), let range = textView.textRange(from: start, to: end)
+        else { return }
+        // 系统会顺手把这几个字选中，接着打字就把标题覆盖了：插入点放回去
+        let selection = textView.selectedRanges
+        textView.decorate(foundTextRange: range, document: nil, usingStyle: .highlighted)
+        textView.selectedRanges = selection
+    }
+
     func reveal(_ range: UITextRange) -> Bool {
         result = range
         // 没排过版的段落坐标是估的，照着滚会停错地方：先挪过去排好再量

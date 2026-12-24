@@ -40,6 +40,24 @@ final class MemoryDefaults: UserDefaults {
     }
 }
 
+extension UIView {
+    /// 屏幕上此刻画着多少点查找气泡的那种黄。系统画的气泡问不到，只能看画面。
+    var highlightedPoints: Int {
+        let width = Int(bounds.width), height = Int(bounds.height)
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: bounds.size, format: format).image { _ in drawHierarchy(in: CGRect(origin: .zero, size: bounds.size), afterScreenUpdates: false) }
+        pixels.withUnsafeMutableBytes { bytes in
+            CGContext(
+                data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!.draw(image.cgImage!, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return stride(from: 0, to: pixels.count, by: 4).count { pixels[$0] > 200 && pixels[$0 + 1] > 170 && pixels[$0 + 2] < 90 }
+    }
+}
+
 /// 用例故意卡住的东西（占着写的文件夹、不返回的扫描）最多卡多少秒，免得用例中途失败了还一直占着。
 /// 要比 `waitUntil` 的上限长得多：短了，「不被它拖住」的用例会等到它自己放开，什么也没测到。
 let holdLimit: TimeInterval = 60

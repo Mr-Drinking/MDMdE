@@ -1,0 +1,583 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+import MarkdownCore
+import UIKit
+import XCTest
+@testable import MDMdE
+
+/// 编辑区停在哪儿：换宽、关掉再打开、正文在别处改过，看着的都还是原来那一段。
+/// 滚动位置是点数，TextKit 2 里没排过版的段落高度是估的，所以一律按源码行号核对（docs/pitfalls/editor-layout.md）。
+@MainActor
+final class EditorPlaceTests: XCTestCase {
+    /// 600 行：300 段，每段隔一个空行，换宽以后占的行数会变。
+    private static let short = (1...300).map { "第\($0)段。" + String(repeating: "转屏以后换行会变，同一段在横屏、竖屏、并排时各占几行都不一样。", count: 3) }
+        .joined(separator: "\n\n") + "\n"
+    private static let long = try! String(
+        contentsOf: Bundle.main.url(forResource: "samples", withExtension: nil)!.appending(path: "long-100k.md"), encoding: .utf8
+    )
+
+    /// 编辑区摆成的样子：大小，顶栏、底栏、刘海和边栏占掉的留白。
+    private struct Shape {
+        let name: String
+        let width, height, top, bottom, leading, trailing: CGFloat
+
+        static let portrait = Shape(name: "手机竖屏", width: 440, height: 955, top: 118, bottom: 114, leading: 0, trailing: 0)
+        static let landscape = Shape(name: "手机横屏", width: 955, height: 440, top: 58, bottom: 41, leading: 62, trailing: 62)
+        static let split = Shape(name: "手机横屏并排", width: 509, height: 440, top: 58, bottom: 41, leading: 62, trailing: 0)
+        static let pad = Shape(name: "iPad横屏", width: 1210, height: 834, top: 86, bottom: 40, leading: 0, trailing: 0)
+        static let padSidebar = Shape(name: "iPad横屏带边栏", width: 1210, height: 834, top: 86, bottom: 40, leading: 320, trailing: 0)
+        static let padSplit = Shape(name: "iPad带边栏并排", width: 765, height: 834, top: 86, bottom: 40, leading: 320, trailing: 0)
+        static let padTall = Shape(name: "iPad竖屏", width: 834, height: 1210, top: 88, bottom: 40, leading: 0, trailing: 0)
+        static let padNarrow = Shape(name: "iPad窄窗口", width: 502, height: 1210, top: 88, bottom: 114, leading: 0, trailing: 0)
+        static let all = [portrait, landscape, split, pad, padSidebar, padSplit, padTall, padNarrow]
+    }
+
+    /// 一个装着编辑器的页面。大小、留白分开改，先后次序由用例定。
+    @MainActor
+    private final class Page {
+        let editor = EditorViewController(preferences: EditorPreferences())
+        private let container = UIView(), root: UIViewController
+
+        init(in window: UIWindow) { root = window.rootViewController! }
+
+        func setInsets(_ shape: Shape) {
+            editor.updateChromeInsets(top: shape.top, bottom: shape.bottom, leading: shape.leading, trailing: shape.trailing)
+        }
+
+        func resize(_ size: CGSize) { container.frame = CGRect(origin: .zero, size: size) }
+        func layout() { container.layoutIfNeeded() }
+
+        /// 留白和大小一起换，一步到位。
+        func change(to shape: Shape) {
+            setInsets(shape)
+            resize(CGSize(width: shape.width, height: shape.height))
+            layout()
+        }
+
+        /// 挂进窗口，摆成这个样子。
+        func show(_ shape: Shape) {
+            root.addChild(editor)
+            resize(CGSize(width: shape.width, height: shape.height))
+            editor.view.frame = container.bounds
+            editor.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            container.addSubview(editor.view)
+            root.view.addSubview(container)
+            editor.didMove(toParent: root)
+            setInsets(shape)
+            layout()
+        }
+
+        /// 大小还在动画里变。
+        var isAnimating: Bool { container.layer.animationKeys()?.isEmpty == false }
+
+        /// 从窗口摘下来（切到别的标签页）。
+        func hide() {
+            editor.willMove(toParent: nil)
+            container.removeFromSuperview()
+            editor.removeFromParent()
+        }
+
+        func close() {
+            editor.teardown()
+            hide()
+        }
+
+        /// 现在顶端是第几行。先排一次再读：没排过的视口照着要去的那一行答，和真停着的地方能差十几行。
+        var topLine: Double {
+            let view = editor.textView
+            view.textViewportLayoutControllerReceivedSetNeedsLayout(view.textLayoutManager!.textViewportLayoutController)
+            view.layoutIfNeeded()
+            return editor.currentTopLine
+        }
+
+        /// 像人那样一段一段滚下去，过了第 line 行停下。
+        func scroll(past line: Double) {
+            let view = editor.textView
+            while editor.currentTopLine < line {
+                view.setContentOffset(CGPoint(x: 0, y: view.contentOffset.y + 400), animated: false)
+                view.layoutIfNeeded()
+            }
+        }
+
+        /// 滚到底。滚过去的那一带排了版，内容的总高会变，滚到不再动为止。
+        func scrollToEnd() {
+            let view = editor.textView
+            for _ in 0..<400 {
+                let end = view.contentSize.height - view.bounds.height + view.adjustedContentInset.bottom
+                if abs(view.contentOffset.y - end) < 1 { return }
+                view.setContentOffset(CGPoint(x: 0, y: min(end, view.contentOffset.y + 700)), animated: false)
+                view.layoutIfNeeded()
+            }
+        }
+
+        /// 一步 30 点往上滚，盯着屏幕中间那一段，返回它最多比该走的多走、少走了多少点。
+        func largestSlip(scrollingUp steps: Int) -> CGFloat {
+            let view = editor.textView, layout = view.textLayoutManager!
+            var slip: CGFloat = 0
+            for _ in 0..<steps {
+                let middle = view.contentOffset.y + view.bounds.height / 2 - view.textContainerInset.top
+                guard let watched = layout.textLayoutFragment(for: CGPoint(x: 5, y: middle)) else { return .infinity }
+                let paragraph = watched.rangeInElement.location, before = watched.layoutFragmentFrame.minY - view.contentOffset.y
+                view.setContentOffset(CGPoint(x: 0, y: view.contentOffset.y - 30), animated: false)
+                view.layoutIfNeeded()
+                guard let now = layout.textLayoutFragment(for: paragraph) else { return .infinity }
+                slip = max(slip, abs(now.layoutFragmentFrame.minY - view.contentOffset.y - before - 30))
+            }
+            return slip
+        }
+
+        /// 看得见的最后一段是不是文稿的最后一段。
+        var showsTheEnd: Bool {
+            let view = editor.textView, layout = view.textLayoutManager!
+            view.layoutIfNeeded()
+            return layout.textViewportLayoutController.viewportRange!.endLocation.compare(layout.documentRange.endLocation) != .orderedAscending
+        }
+    }
+
+    private var window: UIWindow!
+
+    override func setUp() async throws {
+        window = UIWindow(windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene))
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+    }
+
+    override func tearDown() async throws { window.isHidden = true }
+
+    private func open(_ text: String, _ shape: Shape, topLine: Double? = nil, scrollY: CGFloat? = nil) async throws -> Page {
+        let page = Page(in: window)
+        // 文稿总是先载入、后上屏
+        page.editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: scrollY, restoreTopLine: topLine)
+        page.show(shape)
+        try await settle()
+        return page
+    }
+
+    /// 等几帧过去：大纲跳转隔两轮才对准，有的布局也排在下一轮。数帧不数毫秒，机器忙的时候跟着变长。
+    private func settle() async throws {
+        let frames = FrameCounter()
+        defer { frames.stop() }
+        try await waitUntil("过三帧") { frames.count >= 3 }
+    }
+
+    private final class FrameCounter: NSObject {
+        private(set) var count = 0
+        private var link: CADisplayLink?
+
+        override init() {
+            super.init()
+            link = CADisplayLink(target: self, selector: #selector(tick))
+            link?.add(to: .main, forMode: .common)
+        }
+
+        @objc private func tick() { count += 1 }
+        func stop() { link?.invalidate() }
+    }
+
+    // MARK: - 换宽
+
+    /// 转屏、开关并排和边栏、拉窗口以后，顶端还是原来那一行。留白和宽度谁先到、带不带动画、一步到位还是一帧帧地变，次序都随机；
+    /// 动画的最后几步常常先过头 1 点再回来，只差 1 点也算换宽。属性动画里约束算得晚一步，单算一种。
+    func testChangingWidthKeepsTheTopLine() async throws {
+        for (name, text) in [("600行", Self.short), ("10万字", Self.long)] {
+            let lines = Double(text.split(separator: "\n", omittingEmptySubsequences: false).count)
+            var random = SplitMix(state: 20_261_224)
+            for round in 0..<8 {
+                var shape = try XCTUnwrap(Shape.all.randomElement(using: &random))
+                let page = try await open(text, shape), target = Double.random(in: lines * 0.2...lines * 0.75, using: &random)
+                if round.isMultiple(of: 2) { page.scroll(past: target) } else {
+                    page.editor.scrollToZeroBasedLine(Int(target))
+                    try await settle()
+                }
+                let line = page.topLine
+                var trail = "\(name)，停在第\(line)行，\(shape.name)"
+                for _ in 0..<5 {
+                    let from = shape
+                    shape = try XCTUnwrap(Shape.all.filter { $0.name != from.name }.randomElement(using: &random))
+                    trail += try await change(page, from: from, to: shape, using: &random)
+                    XCTAssertEqual(page.topLine, line, accuracy: 1, trail)
+                    XCTAssertGreaterThan(page.editor.textView.contentSize.height, 5000, "内容高度塌了：\(trail)")
+                }
+                page.close()
+            }
+        }
+    }
+
+    /// 换成另一个样子，返回怎么换的。
+    private func change(_ page: Page, from: Shape, to: Shape, using random: inout SplitMix) async throws -> String {
+        let order = Int.random(in: 0..<3, using: &random), way = Int.random(in: 0..<4, using: &random)
+        func resize(_ part: CGFloat, extra: CGFloat = 0) {
+            page.resize(CGSize(
+                width: (from.width + (to.width - from.width) * part).rounded() + extra, height: (from.height + (to.height - from.height) * part).rounded()
+            ))
+            page.layout()
+        }
+        if order < 2 { page.setInsets(to) }
+        if order == 0 {
+            page.layout()
+            await Task.yield()
+        }
+        let whole = { resize(1) }
+        switch way {
+        case 0: UIView.animate(withDuration: 0.06, animations: whole)
+        case 1: UIViewPropertyAnimator(duration: 0.06, curve: .easeInOut, animations: whole).startAnimation()
+        case 2: resize(1)
+        default:
+            for part in [0.3, 0.7, 0.95] as [CGFloat] {
+                resize(part)
+                await Task.yield()
+            }
+            resize(1, extra: 1)
+            await Task.yield()
+            resize(1)
+        }
+        if order == 2 {
+            page.setInsets(to)
+            page.layout()
+        }
+        try await waitUntil("动画完") { !page.isAnimating }
+        try await settle()
+        return " → \(to.name)（留白\(["先到", "一起到", "后到"][order])，\(["带动画", "带属性动画", "一步到位", "一帧帧"][way])）"
+    }
+
+    /// 停得再深，换宽也是直接到位。由着文本视图自己找的话，它从文首附近一屏一屏排过去，停在第1000行要挪六十来次，开关并排的动画只剩十几帧。
+    func testChangingWidthDoesNotWalkFromTheTop() async throws {
+        let page = try await open(Self.long, .padSidebar)
+        page.editor.scrollToZeroBasedLine(1000)
+        try await settle()
+        for shape in [Shape.padSplit, .padSidebar, .padTall, .landscape] {
+            var moves = 0
+            let watch = page.editor.textView.observe(\.contentOffset, options: [.old, .new]) { _, change in
+                if change.oldValue != change.newValue { moves += 1 }
+            }
+            page.change(to: shape)
+            watch.invalidate()
+            XCTAssertLessThan(moves, 20, shape.name)
+            XCTAssertEqual(page.topLine, 1000, accuracy: 1, shape.name)
+        }
+        page.close()
+    }
+
+    /// 停在文末时，换成更高、更宽的样子会被底边截住，上面多露出几行；换回来还是文末，没有越换越往上。
+    func testTurningAtTheEndComesBackToTheEnd() async throws {
+        for (from, to) in [(Shape.landscape, Shape.portrait), (.pad, .padTall), (.split, .landscape)] {
+            let page = try await open(Self.short, from)
+            page.scrollToEnd()
+            let line = page.topLine
+            XCTAssertTrue(page.showsTheEnd, from.name)
+            for _ in 0..<3 {
+                for shape in [to, from] {
+                    page.change(to: shape)
+                    try await settle()
+                }
+                XCTAssertEqual(page.topLine, line, accuracy: 0.5, "\(from.name) → \(to.name) → 回来")
+                XCTAssertTrue(page.showsTheEnd, "\(from.name) → \(to.name) → 回来")
+            }
+            page.close()
+        }
+    }
+
+    /// 在屏幕上改字号、行高，开行号：整篇重排，顶端还是原来那一行。
+    func testChangingTextSizeKeepsTheTopLine() async throws {
+        let steps: [(String, (inout EditorPreferences) -> Void)] = [
+            ("放大字号", { $0.fontSizeOffset = 5 }), ("放宽行高", { $0.lineHeightMultiple += 0.4 }), ("打开行号", { $0.showsLineNumbers = true }),
+            ("缩回字号", { $0.fontSizeOffset = -2 }),
+        ]
+        for (name, text, line) in [("600行", Self.short, 300), ("10万字", Self.long, 800)] {
+            let page = try await open(text, .portrait), view = page.editor.textView
+            page.editor.scrollToZeroBasedLine(line)
+            try await settle()
+            let place = page.topLine
+            func check(_ what: String, _ change: () -> Void) async throws {
+                let height = view.contentSize.height
+                change()
+                page.layout()
+                try await settle()
+                XCTAssertNotEqual(view.contentSize.height, height, "\(name)，\(what)：没有重排，等于没测")
+                XCTAssertEqual(page.topLine, place, accuracy: 1, "\(name)，\(what)")
+                XCTAssertEqual(try XCTUnwrap(page.editor.place), page.topLine, accuracy: 1, "\(name)，\(what)：记着的和看着的对不上")
+            }
+            var preferences = EditorPreferences()
+            for (what, change) in steps {
+                change(&preferences)
+                try await check(what) { page.editor.updatePreferences(preferences) }
+            }
+            page.close()
+        }
+    }
+
+    /// 停在最顶的，换宽以后还贴着顶栏。
+    func testTurningAtTheTopStaysAtTheTop() async throws {
+        let page = try await open(Self.short, .portrait), view = page.editor.textView
+        XCTAssertEqual(view.contentOffset.y, -Shape.portrait.top, accuracy: 0.5)
+        for shape in [Shape.landscape, .portrait, .padSidebar] {
+            page.change(to: shape)
+            try await settle()
+            XCTAssertEqual(view.contentOffset.y, -shape.top, accuracy: 0.5, shape.name)
+        }
+        page.close()
+    }
+
+    /// 从大纲跳过去，停在那一行，差不过一行；没排过版的地方也一样，跳完马上换宽也一样。
+    func testJumpingLandsOnTheLine() async throws {
+        var random = SplitMix(state: 3)
+        for first in Shape.all {
+            let page = try await open(Self.long, first)
+            var shape = first
+            for round in 0..<12 {
+                let line = Int.random(in: 100...1400, using: &random)
+                page.editor.scrollToZeroBasedLine(line)
+                try await settle()
+                if round.isMultiple(of: 2) {
+                    shape = try XCTUnwrap(Shape.all.filter { $0.name != shape.name }.randomElement(using: &random))
+                    page.change(to: shape)
+                }
+                XCTAssertEqual(page.topLine, Double(line), accuracy: 1, "\(shape.name)，\(round.isMultiple(of: 2) ? "跳完换了宽" : "跳完")")
+            }
+            page.close()
+        }
+    }
+
+    /// 文末换宽被底边截住时，记着的不是看着的那一行。这时跳到最后一屏里的一行，画面不用动，记着的也要跟着作废。
+    func testJumpingWithoutScrollingForgetsTheOldLine() async throws {
+        let page = try await open(Self.short, .padSplit)
+        page.scrollToEnd()
+        page.change(to: .pad)
+        try await settle()
+        let shown = page.topLine
+        XCTAssertGreaterThan(try XCTUnwrap(page.editor.place), shown + 1, "前提：记着的和看着的不是同一行")
+        page.editor.scrollToZeroBasedLine(596)
+        try await settle()
+        XCTAssertEqual(page.topLine, shown, accuracy: 0.1, "前提：已经到底，画面不动")
+        XCTAssertEqual(try XCTUnwrap(page.editor.place), shown, accuracy: 0.1)
+        page.close()
+    }
+
+    // MARK: - 关掉再打开
+
+    /// 存下来的是第几行，再打开时宽度一样、不一样都停在那一行。以前存离文首多少点，长文宽度没变也会偏几百行。
+    func testOpeningAgainGoesBackToTheSavedLine() async throws {
+        for (name, text) in [("600行", Self.short), ("10万字", Self.long)] {
+            let lines = Double(text.split(separator: "\n", omittingEmptySubsequences: false).count)
+            for (index, part) in [0.3, 0.55, 0.75].enumerated() {
+                let before = try await open(text, .portrait)
+                if index == 1 {
+                    before.editor.scrollToZeroBasedLine(Int(lines * part))
+                    try await settle()
+                } else { before.scroll(past: lines * part) }
+                let line = before.topLine, scrollY = before.editor.currentScrollDistanceFromTop
+                XCTAssertEqual(before.editor.place, line)
+                before.close()
+                for shape in [Shape.portrait, .landscape, .padSidebar] {
+                    let after = try await open(text, shape, topLine: line, scrollY: scrollY)
+                    XCTAssertEqual(after.topLine, line, accuracy: 0.1, "\(name)，\(shape.name)")
+                    after.close()
+                }
+            }
+        }
+    }
+
+    /// 停下来接着往上滚，正文跟着手走，不突然跳一下。从大纲跳过去、再打开、换了宽度停下的都一样：上面都是没排过的段落，高度是估的。
+    /// 段落长短差得多的长文，TextKit 自己前后估得不一样，偶尔还会跳一次，没有办法：10万字的12次里容两次。
+    func testScrollingUpFromWhereItStoppedDoesNotSkip() async throws {
+        var random = SplitMix(state: 30)
+        for (name, text, allowed) in [("600行", Self.short, 0), ("10万字", Self.long, 2)] {
+            var skips: [String] = []
+            func scrollUp(_ page: Page, _ how: String) {
+                let slip = page.largestSlip(scrollingUp: 50)
+                if slip >= 1 { skips.append("\(how)，跳了\(slip)点") }
+            }
+            for _ in 0..<4 {
+                let line = Int.random(in: 100...500, using: &random)
+                let opened = try await open(text, .portrait, topLine: Double(line))
+                scrollUp(opened, "再打开停在第\(line)行")
+                opened.close()
+                let jumped = try await open(text, .portrait)
+                jumped.editor.scrollToZeroBasedLine(line)
+                try await settle()
+                scrollUp(jumped, "跳到第\(line)行")
+                jumped.editor.scrollToZeroBasedLine(line)
+                try await settle()
+                jumped.change(to: .landscape)
+                scrollUp(jumped, "停在第\(line)行换宽")
+                jumped.close()
+            }
+            XCTAssertLessThanOrEqual(skips.count, allowed, "\(name)：\(skips.joined(separator: "；"))")
+        }
+    }
+
+    /// 点哪一段，光标就落在哪一段。正文总是在上屏以前、宽度还是 0 的时候载入的，容器的尺寸不对时点哪里都落到第一段。
+    func testTappingLandsInTheParagraphUnderTheFinger() async throws {
+        for (shape, line) in [(Shape.portrait, 0.0), (.portrait, 300), (.padSidebar, 420)] {
+            let page = try await open(Self.short, shape, topLine: line), view = page.editor.textView, layout = view.textLayoutManager!
+            for y in stride(from: shape.top + 20, to: shape.height - shape.bottom, by: 90) {
+                let point = CGPoint(x: view.textContainerInset.left + 60, y: view.contentOffset.y + y)
+                let offset = view.offset(from: view.beginningOfDocument, to: try XCTUnwrap(view.closestPosition(to: point)))
+                let location = try XCTUnwrap(layout.location(layout.documentRange.location, offsetBy: offset))
+                let paragraph = try XCTUnwrap(layout.textLayoutFragment(for: location)).layoutFragmentFrame
+                XCTAssertEqual(
+                    min(max(point.y - view.textContainerInset.top, paragraph.minY), paragraph.maxY), point.y - view.textContainerInset.top, accuracy: 1,
+                    "\(shape.name)，停在第\(line)行，点在离屏幕顶\(y)处，落到第\(offset)个字"
+                )
+            }
+            page.close()
+        }
+    }
+
+    /// 还没上屏、还没排过版的时候又存了一次：存的是等着恢复的那一行，不是第 0 行。旧版留下的点数换不成行号，原样留着。
+    func testSavingBeforeItIsShownKeepsTheSavedPlace() async throws {
+        let page = Page(in: window)
+        page.editor.loadDocumentText(Self.short, restoreCaret: 0, restoreScrollY: 900, restoreTopLine: 321.5)
+        XCTAssertEqual(page.editor.place, 321.5)
+        page.editor.loadDocumentText(Self.short, restoreCaret: 0, restoreScrollY: 900)
+        XCTAssertNil(page.editor.place)
+        XCTAssertEqual(page.editor.currentScrollDistanceFromTop, 900)
+        page.editor.loadDocumentText(Self.short, restoreCaret: 0, restoreScrollY: nil)
+        XCTAssertEqual(page.editor.place, 0)
+        page.editor.teardown()
+    }
+
+    /// 从搜索结果打开一篇以前看过的文稿：去搜到的那一行，不回上次看的地方；停得和开着的时候跳过去一样，不贴着顶栏。
+    func testJumpingBeforeItIsShownWinsOverTheSavedPlace() async throws {
+        let page = Page(in: window)
+        page.editor.loadDocumentText(Self.short, restoreCaret: 0, restoreScrollY: 9000, restoreTopLine: 450)
+        page.editor.scrollToZeroBasedLine(200)
+        XCTAssertEqual(page.editor.place, 200)
+        // 载入完到上屏隔着好几轮
+        try await settle()
+        page.show(.portrait)
+        try await settle()
+        let line = page.topLine
+        XCTAssertEqual(line, 200, accuracy: 1)
+        page.scroll(past: 300)
+        page.editor.scrollToZeroBasedLine(200)
+        try await settle()
+        XCTAssertEqual(page.topLine, line, accuracy: 0.02)
+        page.close()
+    }
+
+    /// 文稿最后一段很长、文末没有换行：停在这一段中间，再打开也在中间，不回到段首。
+    func testPlaceInsideALongLastParagraphIsKept() async throws {
+        let text = "开头。\n" + String(repeating: "很长的一段，没有换行。", count: 1500)
+        let before = try await open(text, .portrait)
+        before.scroll(past: 1.4)
+        let line = try XCTUnwrap(before.editor.place)
+        XCTAssertGreaterThan(line, 1.4)
+        before.close()
+        let after = try await open(text, .portrait, topLine: line)
+        // 这一段有七百多行，差 0.002 是一行半
+        XCTAssertEqual(after.topLine, line, accuracy: 0.002)
+        after.close()
+    }
+
+    /// 切到别的标签页以后改了字号，藏着的编辑器还没重排：存下的还是离开时那一行，回来也停在那一行。
+    func testHiddenEditorRemembersItsLine() async throws {
+        let page = try await open(Self.long, .portrait)
+        page.scroll(past: 800)
+        let line = page.topLine
+        page.hide()
+        var preferences = EditorPreferences()
+        preferences.fontSizeOffset = 5
+        page.editor.updatePreferences(preferences)
+        XCTAssertEqual(page.editor.place, line)
+        page.show(.landscape)
+        try await settle()
+        XCTAssertEqual(page.topLine, line, accuracy: 1)
+        page.close()
+    }
+
+    /// 切到别的标签页以后，原件在别处改过、另一个窗口在前面加了几行：存下的跟着挪，回来还是那一段，换了方向回来也是。
+    func testHiddenEditorFollowsTheText() async throws {
+        let added = String(repeating: "新加的一行。\n", count: 20)
+        for shape in [Shape.portrait, .landscape] {
+            for isReload in [true, false] {
+                let how = "\(isReload ? "原件改过" : "另一个窗口改的")，回来时\(shape.name)"
+                let page = try await open(Self.short, .portrait)
+                page.scroll(past: 300)
+                let line = page.topLine
+                page.hide()
+                if isReload { page.editor.reloadExternalText(added + Self.short) } else { page.editor.syncTextFromPeerWindow(added + Self.short) }
+                XCTAssertEqual(try XCTUnwrap(page.editor.place), line + 20, accuracy: 0.01, how)
+                page.show(shape)
+                try await settle()
+                XCTAssertEqual(page.topLine, line + 20, accuracy: 1, how)
+                page.close()
+            }
+        }
+    }
+
+    // MARK: - 正文在别处改过
+
+    /// 原件在别处改短了，记着的那一行已经没有：停在文末，不回文首。
+    func testShortenedDocumentStopsAtTheEnd() async throws {
+        let half = Self.short.components(separatedBy: "\n").prefix(300).joined(separator: "\n") + "\n"
+        let reopened = try await open(half, .portrait, topLine: 500)
+        XCTAssertTrue(reopened.showsTheEnd, "关着的时候改短的")
+        reopened.close()
+        let page = try await open(Self.short, .portrait)
+        page.scroll(past: 500)
+        page.editor.reloadExternalText(half)
+        try await settle()
+        XCTAssertTrue(page.showsTheEnd, "开着的时候改短的")
+        page.close()
+    }
+
+    /// 停在最顶上，别处在文首加了标题、往空文稿里写进一整篇：还在最顶上，从加的那里看起。
+    func testStayingAtTheTopWhenTextIsAddedInFront() async throws {
+        for old in ["", Self.short] {
+            for isReload in [true, false] {
+                let page = try await open(old, .portrait), editor = page.editor, new = "# 新标题\n\n" + Self.short
+                if isReload { editor.reloadExternalText(new) } else { editor.syncTextFromPeerWindow(new) }
+                try await settle()
+                XCTAssertEqual(editor.textView.contentOffset.y, -Shape.portrait.top, accuracy: 0.5, "原来\(old.isEmpty ? "是空的" : "有字")，\(isReload ? "原件改过" : "另一个窗口改的")")
+                page.close()
+            }
+        }
+    }
+
+    /// 原件在别处改过、自动换成新的：看着的还是那一段，光标也还在那个字前面。
+    func testReloadingKeepsTheParagraphOnScreen() async throws {
+        let page = try await open(Self.long, .portrait), editor = page.editor
+        page.scroll(past: 800)
+        let line = page.topLine, old = Self.long as NSString, caret = old.length / 2
+        editor.textView.primarySelectedRange = NSRange(location: caret, length: 0)
+
+        editor.reloadExternalText(Self.long + "\n文末新加的一段。\n")
+        try await settle()
+        XCTAssertEqual(page.topLine, line, accuracy: 0.5, "改在后面")
+        XCTAssertEqual(editor.currentSelection.location, caret)
+
+        editor.reloadExternalText(Self.long)
+        let added = String(repeating: "新加的一行。\n", count: 20)
+        editor.reloadExternalText(added + Self.long)
+        try await settle()
+        XCTAssertEqual(page.topLine, line + 20, accuracy: 0.5, "前面多了20行")
+        XCTAssertEqual(editor.currentSelection.location, caret + (added as NSString).length)
+
+        // 首尾都改过，看着的在中间
+        let opening = "又在开头加了一行。\n"
+        editor.reloadExternalText(opening + added + Self.long + "\n文末又加一段。\n")
+        try await settle()
+        XCTAssertEqual(page.topLine, line + 21, accuracy: 0.5, "首尾都改过")
+        XCTAssertEqual(editor.currentSelection.location, caret + ((opening + added) as NSString).length)
+        page.close()
+    }
+
+    /// 同一篇在另一个窗口里，前面增删了几行：这个窗口看着的那一段不动。
+    func testEditingAboveInAnotherWindowKeepsTheParagraphOnScreen() async throws {
+        let page = try await open(Self.short, .portrait), editor = page.editor
+        page.scroll(past: 300)
+        let line = page.topLine, offset = editor.textView.contentOffset.y
+        editor.syncTextFromPeerWindow(Self.short + "文末")
+        XCTAssertEqual(editor.textView.contentOffset.y, offset, "改在后面，一点都不动")
+        editor.syncTextFromPeerWindow("新一\n新二\n新三\n" + Self.short + "文末")
+        try await settle()
+        XCTAssertEqual(page.topLine, line + 3, accuracy: 0.5)
+        editor.syncTextFromPeerWindow(Self.short + "文末")
+        try await settle()
+        XCTAssertEqual(page.topLine, line, accuracy: 0.5)
+        page.close()
+    }
+}

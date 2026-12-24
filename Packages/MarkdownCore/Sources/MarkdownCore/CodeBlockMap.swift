@@ -19,6 +19,22 @@ public struct TextEdit: Equatable, Sendable {
         self.changeInLength = changeInLength
     }
 
+    /// 从 `old` 变成 `new`，差在哪一段：去掉两头一样的，剩下的那一段。两篇一样时是 nil。不把代理对（emoji、扩展区汉字）从中间切开。
+    public init?(from old: String, to new: String) {
+        let old = old as NSString, new = new as NSString, shorter = min(old.length, new.length)
+        var prefix = 0
+        while prefix < shorter, old.character(at: prefix) == new.character(at: prefix) { prefix += 1 }
+        if prefix > 0, prefix < shorter, UTF16.isLeadSurrogate(old.character(at: prefix - 1)) { prefix -= 1 }
+        var suffix = 0
+        while suffix < shorter - prefix, old.character(at: old.length - 1 - suffix) == new.character(at: new.length - 1 - suffix) { suffix += 1 }
+        if suffix > 0, suffix < shorter - prefix, UTF16.isTrailSurrogate(old.character(at: old.length - suffix)) { suffix -= 1 }
+        self.init(range: NSRange(location: prefix, length: new.length - prefix - suffix), changeInLength: new.length - old.length)
+        if range.length == 0, oldRange.length == 0 { return nil }
+    }
+
+    /// 改动之前的文本里，被替换掉的那一段。
+    public var oldRange: NSRange { NSRange(location: range.location, length: range.length - changeInLength) }
+
     /// 改动之前的文本里，被替换掉的那一段的终点。
     var oldEnd: Int { NSMaxRange(range) - changeInLength }
 

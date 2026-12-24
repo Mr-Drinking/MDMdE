@@ -8,7 +8,7 @@
 模块之间直接调用方法，不用通知中心转一道：调用关系在代码里看得见，也能用编辑器跳转。
 
 **壳层与多标签页保活（2026-12-08 定）。**
-- `DocumentSession`：每个打开的文件唯一一个，持有 `UIDocument`、光标/滚动快照，并保活对应的 `EditorViewController`，切换标签页时不销毁重建，光标、滚动位置与撤销栈自然保留。
+- `DocumentSession`：每个打开的文件唯一一个，持有 `UIDocument`、光标和停在第几行的快照（编辑区、只看预览时各记各的，重开 App、会话被回收后再打开都停在离开时那一行），并保活对应的 `EditorViewController`，切换标签页时不销毁重建，光标、滚动位置与撤销栈自然保留。
 - `EditorTextView`：薄子类，只覆写必须子类化的能力——光标高度修正（`caretRect(for:)`）与 iOS 27 原生视口布局回调（`NSTextViewportLayoutControllerDelegate`，一律调 `super`）转发给 `LineNumberModule`。
 - `EditorViewController`：负责模块装配/拆除、布局与行宽上限（Paper 规则），以及将 `UITextViewDelegate` / `NSTextContentStorageDelegate` / `NSTextStorageDelegate` 事件薄转发给对应模块。
 

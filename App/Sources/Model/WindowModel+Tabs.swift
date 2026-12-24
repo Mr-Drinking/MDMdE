@@ -271,7 +271,7 @@ extension WindowModel {
         if tab.display == .preview {
             session.scrollPreview(toLine: Double(clamped), windowID: windowID)
         } else {
-            session.editorController(for: windowID, preferences: editorPreferences).scrollToZeroBasedLine(clamped, animated: false)
+            session.editorController(for: windowID, preferences: editorPreferences).scrollToZeroBasedLine(clamped)
             if tab.display == .split {
                 session.scrollPreview(toLine: Double(clamped), windowID: windowID)
             }

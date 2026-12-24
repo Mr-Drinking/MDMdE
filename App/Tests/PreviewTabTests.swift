@@ -64,12 +64,14 @@ final class PreviewTabTests: XCTestCase {
 
         model.openFile(env.docB)
         let other = try XCTUnwrap(model.documentSession(for: env.docB))
-        try await waitUntil { other.isLoaded && other.existingEditorController(for: model.windowID)?.view.window != nil }
+        try await waitUntil("乙排好") { (other.existingEditorController(for: model.windowID)?.textView.bounds.width ?? 0) > 0 }
         let editor = try XCTUnwrap(other.existingEditorController(for: model.windowID))
         editor.textView.setContentOffset(CGPoint(x: 0, y: 700), animated: false)
         // 乙也看过预览，停在别处：回到编辑着的乙，不能照那一行滚
         other.setPreviewScrolledLine(5, for: model.windowID)
         try await Task.sleep(for: .milliseconds(200))
+        let line = editor.currentTopLine
+        XCTAssertGreaterThan(line, 20)
 
         model.goBackAlongTrail()
         let after = try await settledScrollY(waitForPreview(in: window, containing: "甲文第1段"))
@@ -77,7 +79,35 @@ final class PreviewTabTests: XCTestCase {
         model.goForwardAlongTrail()
         try await waitUntil { editor.view.window != nil }
         try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(editor.textView.contentOffset.y, 700, accuracy: 1, "编辑着的乙")
+        XCTAssertEqual(editor.currentTopLine, line, accuracy: 0.05, "编辑着的乙")
+    }
+
+    /// 网页进程被系统收掉（App 在后台时常有）再载入，还停在刚才那一行：从大纲跳过去的也算，不只是用手滚到的。
+    func testReloadingAfterTheWebProcessDiesKeepsTheLine() async throws {
+        let env = try await makeEnvironment(), model = env.first
+        model.openFile(env.docA, display: .preview)
+        let session = try XCTUnwrap(model.documentSession(for: env.docA))
+        try await waitUntil { session.isLoaded }
+        session.setPreviewScrolledLine(120, for: model.windowID)
+        let window = try host(model)
+        defer { window.isHidden = true }
+        let web = try await waitForPreview(in: window, containing: "甲文第1段")
+        func dieAndReload() async throws -> Double {
+            web.navigationDelegate?.webViewWebContentProcessDidTerminate?(web)
+            try await waitUntil("旧的正文没了") { !model.isCurrentPageDrawn }
+            try await waitUntil("重新画好") { model.isCurrentPageDrawn }
+            return try await settledScrollY(web)
+        }
+        let opened = try await settledScrollY(web)
+        XCTAssertGreaterThan(opened, 500)
+        var reloaded = try await dieAndReload()
+        XCTAssertEqual(reloaded, opened, accuracy: 2, "打开以后没动过")
+
+        model.jumpToHeading(line: 300, inDocument: env.docA)
+        let jumped = try await settledScrollY(web)
+        XCTAssertGreaterThan(jumped, opened + 500)
+        reloaded = try await dieAndReload()
+        XCTAssertEqual(reloaded, jumped, accuracy: 2, "从大纲跳过去的")
     }
 
     /// 从总览回来时，缩略图盖到网页真的换上这一篇才撤（`WindowModel.isCurrentPageDrawn`）。撤早了，露出来的是白页或者上一篇。

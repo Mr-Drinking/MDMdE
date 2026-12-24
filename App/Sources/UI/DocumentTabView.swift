@@ -8,7 +8,7 @@
 //     仅预览时记下预览滚到的行，回到编辑时编辑区跳过去；
 //   · 编辑区在「仅编辑」「并排」「仅预览」三种方式里始终是同一个宿主、同一个视图身份，只在旁边增减预览
 //     （仅预览时编辑器留在下面不显示）。不再随显示方式换分支，两个容器不会同时去认领同一个编辑器（审计第一节第 1 条）；
-//   · 转屏、窗口拉窄拉宽时整页也不重建，编辑区和网页只是换了宽度：网页自己留在刚才那一行，变成并排时编辑区再对过去（`alignEditorToPreview`）；
+//   · 转屏、窗口拉窄拉宽时整页也不重建，编辑区和网页只是换了宽度，各自留在刚才那一行；变成并排时编辑区再照着预览对过去（`alignEditorToPreview`）；
 //   · 每个窗口有自己的编辑器控制器（DocumentSession 按 windowID 分开），多窗口开同一篇不互相抢；
 //   · 横幅：和原件断开（在别处被删、iCloud 用不了）、外部修改冲突（含 iCloud 冲突版本）、非 UTF-8 只读、预览多次意外退出；
 //     后台出的错（NoticeBanner）排在它们上面，挂在外壳里，和这一页是哪篇文稿无关，它占的高度算在 chromeTopInset 里。
@@ -258,6 +258,10 @@ private struct DocumentSessionContentView: View {
                 alignForSplit()
             }
         }
+        // 重开 App：上面那时文稿还没载入，载入以后才知道上次在预览里看到哪儿
+        .onChange(of: session.isLoaded) { _, isLoaded in
+            if isLoaded, showsSplit { alignForSplit() }
+        }
         // 转屏、窗口拉宽，从只看预览变成放得下并排
         .onChange(of: allowsSplit) { _, _ in
             if showsSplit { alignEditorToPreview() }
@@ -272,7 +276,7 @@ private struct DocumentSessionContentView: View {
             guard old.session == new.session else { return }
             let oldDisplay = old.display, newDisplay = new.display
             if oldDisplay == .edit && (newDisplay == .preview || newDisplay == .split) {
-                let currentLine = editorController.currentTopLine
+                let currentLine = editorController.place ?? editorController.currentTopLine
                 session.setLiveTopLine(currentLine, for: model.windowID)
                 session.setPreviewScrolledLine(nil, for: model.windowID)
                 // 从编辑区点开并排：由编辑区领头
@@ -284,7 +288,7 @@ private struct DocumentSessionContentView: View {
                 if let line = session.previewScrolledLine(for: model.windowID) {
                     // 标题上方只剩空白时停到标题那一行，不停在它前面的空行上，切过来以后大纲标的还是这一节
                     let readingLine = session.readingLine(for: model.windowID, previewOnly: true)
-                    editorController.scrollToZeroBasedLine(max(Int(line.rounded(.down)), readingLine), animated: false)
+                    editorController.scrollToZeroBasedLine(max(Int(line.rounded(.down)), readingLine))
                     session.setPreviewScrolledLine(nil, for: model.windowID)
                 }
             }
@@ -307,10 +311,10 @@ private struct DocumentSessionContentView: View {
         }
     }
 
-    /// 刚才只看着预览，转屏、拉宽以后并排了。预览自己留在那一行（`preview.js`），编辑区藏着的时候重排过，停在哪儿不一定，照着预览对过去。
+    /// 刚才只看着预览，转屏、拉宽以后并排了。编辑区和预览各自留在原来那一行，不是同一处，编辑区照着预览对过去。
     private func alignEditorToPreview() {
         let winID = model.windowID, controller = editorController, session = session, actions = previewActions
-        // 对好以前由预览领头：编辑区这时报的是重排挪出来的位置，不能把预览带走
+        // 对好以前由预览领头：编辑区还停在它自己那一行，不能把预览带走
         session.previewUserDidInteract(windowID: winID)
         Task {
             // 等这一轮布局和换宽的动画过去

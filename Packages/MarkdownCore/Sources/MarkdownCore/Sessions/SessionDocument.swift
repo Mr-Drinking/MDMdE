@@ -6,13 +6,22 @@ import Foundation
 
 public typealias SessionID = UUID
 
+/// 一篇文稿看到哪儿、光标在哪儿，关掉以后再打开时放回去。
 public struct SavedViewportSnapshot: Codable, Equatable, Sendable {
     public var caretOffset: Int
+    /// 编辑区离文首多少点。只在没有行号时用（旧版存下的）：长文里没排过版的段落高度是估的，重开以后同一个点数对应的不是原来那一行。
     public var scrollY: Double
+    /// 编辑区顶端是第几行（0 基，带小数）。
+    public var topLine: Double?
+    /// 只看预览时，预览滚到、跳到的那一行；没有就从编辑区那里开始。
+    public var previewLine: Double?
 
-    public init(caretOffset: Int, scrollY: Double) {
+    public init(caretOffset: Int, scrollY: Double, topLine: Double? = nil, previewLine: Double? = nil) {
         self.caretOffset = caretOffset
         self.scrollY = scrollY
+        // JSON 存不了无穷和非数，有一条就整张表都存不下
+        self.topLine = topLine.flatMap { $0.isFinite ? $0 : nil }
+        self.previewLine = previewLine.flatMap { $0.isFinite ? $0 : nil }
     }
 }
 

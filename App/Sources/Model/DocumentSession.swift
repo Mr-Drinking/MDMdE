@@ -44,7 +44,7 @@ final class DocumentSession: DocumentSessionCore {
         var callbacks: WindowCallbacks?
         /// 让这个窗口的预览滚到某一行；预览接上才有。
         var previewScrollHandler: ((Double) -> Void)?
-        /// 接上的预览和编辑区并排着。只看预览时编辑区藏在下面，换了宽度重排也会报位置，那时不能把预览带走。
+        /// 接上的预览和编辑区并排着。只看预览时编辑区藏在下面，停在它自己那一行，它报的位置不能带着预览走。
         var isSideBySide = false
         /// 这个窗口显示着这一篇的网页视图；预览接上才有。
         var previewView: (() -> UIView?)?
@@ -76,12 +76,12 @@ final class DocumentSession: DocumentSessionCore {
     }
 
     /// 预览新建或换到这篇文稿时从哪一行开始（修复重构计划 2B）：这个窗口刚才在仅预览里滚到、跳到的那一行；没有就按这个窗口
-    /// 编辑区此刻的顶行，编辑区还没建好或没排版时用它最近报过的顶行。只读：不新建编辑器、不改窗口的访问顺序。
+    /// 编辑区停的那一行，编辑区还没建好时用它最近报过的顶行。只读：不新建编辑器、不改窗口的访问顺序。
     func previewStartLine(for windowID: UUID) -> Double {
         guard let window = windows[windowID] else { return 0 }
         if let line = window.previewScrolledLine { return line }
         if let controller = window.editor, controller.isViewLoaded, window.editorHasText {
-            return controller.currentTopLine
+            return controller.place ?? controller.currentTopLine
         }
         return window.liveTopLine
     }
@@ -340,18 +340,32 @@ final class DocumentSession: DocumentSessionCore {
 
     override func loadEditors(_ loaded: String, snapshot: SavedViewportSnapshot?) {
         for (windowID, controller) in windowEditors {
-            controller.loadDocumentText(
-                loaded,
-                restoreCaret: snapshot?.caretOffset,
-                restoreScrollY: snapshot.map { CGFloat($0.scrollY) }
-            )
-            controller.setEditable(canEdit)
-            windows[windowID]?.editorHasText = true
-            if let jumpLine = takePendingJumpLine(for: windowID) {
-                controller.scrollToZeroBasedLine(jumpLine, animated: false)
+            if let jumpLine = load(loaded, into: controller, windowID: windowID, snapshot: snapshot) {
                 scrollPreview(toLine: Double(jumpLine), windowID: windowID)
             }
         }
+    }
+
+    /// 给编辑器装上正文，停到 `snapshot` 记的地方。有等着跳去的行（从搜索结果打开）就去那一行，并返回它。
+    @discardableResult
+    private func load(_ text: String, into controller: EditorViewController, windowID: UUID, snapshot: SavedViewportSnapshot?) -> Int? {
+        controller.loadDocumentText(
+            text,
+            restoreCaret: snapshot?.caretOffset,
+            restoreScrollY: snapshot.map { CGFloat($0.scrollY) },
+            restoreTopLine: snapshot?.topLine
+        )
+        controller.setEditable(canEdit)
+        windows[windowID]?.editorHasText = true
+        guard let jumpLine = takePendingJumpLine(for: windowID) else {
+            if previewScrolledLine(for: windowID) == nil, let line = snapshot?.previewLine {
+                let reading = LineIndex(text: text).firstLineWithText(from: Int(line), in: text as NSString)
+                setPreviewScrolledLine(line, reading: reading, for: windowID)
+            }
+            return nil
+        }
+        controller.scrollToZeroBasedLine(jumpLine)
+        return jumpLine
     }
 
     override func replaceInEditors(_ newText: String) {
@@ -409,16 +423,10 @@ final class DocumentSession: DocumentSessionCore {
             }
             if isLoaded {
                 if windows[windowID]?.editorHasText != true {
-                    existing.loadDocumentText(
-                        activeText,
-                        restoreCaret: pendingSnapshot?.caretOffset,
-                        restoreScrollY: pendingSnapshot.map { CGFloat($0.scrollY) }
-                    )
-                    existing.setEditable(canEdit)
-                    windows[windowID]?.editorHasText = true
+                    load(activeText, into: existing, windowID: windowID, snapshot: pendingSnapshot)
                 }
                 if let jumpLine = takePendingJumpLine(for: windowID) {
-                    existing.scrollToZeroBasedLine(jumpLine, animated: false)
+                    existing.scrollToZeroBasedLine(jumpLine)
                 }
             }
             return existing
@@ -459,18 +467,7 @@ final class DocumentSession: DocumentSessionCore {
         controller.onScrollChromeUpdate = onScrollChromeUpdate
 
         windows[windowID, default: WindowState()].editor = controller
-        if isLoaded {
-            controller.loadDocumentText(
-                activeText,
-                restoreCaret: pendingSnapshot?.caretOffset,
-                restoreScrollY: pendingSnapshot.map { CGFloat($0.scrollY) }
-            )
-            controller.setEditable(canEdit)
-            windows[windowID]?.editorHasText = true
-            if let jumpLine = takePendingJumpLine(for: windowID) {
-                controller.scrollToZeroBasedLine(jumpLine, animated: false)
-            }
-        }
+        if isLoaded { load(activeText, into: controller, windowID: windowID, snapshot: pendingSnapshot) }
         return controller
     }
 
@@ -535,6 +532,7 @@ final class DocumentSession: DocumentSessionCore {
                 controller.flushPendingTextChange()
                 _ = latestTextSnapshot()
                 if mutationRevision != revision { backUpNow() }
+                keepPlace(viewportSnapshot(for: windowID))
             }
             windows[windowID]?.editor = nil
             controller.teardown()
@@ -614,12 +612,14 @@ final class DocumentSession: DocumentSessionCore {
 
     override func viewportSnapshot(for windowID: UUID? = nil) -> SavedViewportSnapshot {
         let targetID = windowID ?? mostRecentEditorWindowID()
-        guard let id = targetID, let controller = existingEditorController(for: id) else {
+        guard let id = targetID, windows[id]?.editorHasText == true, let controller = existingEditorController(for: id) else {
             return pendingSnapshot ?? SavedViewportSnapshot(caretOffset: 0, scrollY: 0)
         }
         return SavedViewportSnapshot(
             caretOffset: controller.currentSelection.location,
-            scrollY: Double(max(0, controller.currentScrollDistanceFromTop))
+            scrollY: Double(controller.currentScrollDistanceFromTop),
+            topLine: controller.place,
+            previewLine: previewScrolledLine(for: id)
         )
     }
 

@@ -832,6 +832,10 @@ open class DocumentSessionCore {
         pendingSnapshot ?? SavedViewportSnapshot(caretOffset: 0, scrollY: 0)
     }
 
+    /// 编辑器要拆了，把它停的地方记回会话。之后再存位置、再在别的窗口打开都从这里接着，不会退回当初打开时的那一份：
+    /// 划掉 App 时先断开窗口、拆编辑器，随后又存一次位置，那时已经没有编辑器可问。
+    public func keepPlace(_ snapshot: SavedViewportSnapshot) { pendingSnapshot = snapshot }
+
     public func documentStateChanged(inConflict: Bool, savingError: Bool) {
         guard !isClosed, !isDetached, !isFrozen else { return }
         if inConflict, !state.resolving { refreshConflictState() }

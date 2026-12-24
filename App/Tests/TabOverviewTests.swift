@@ -510,11 +510,126 @@ final class TabOverviewTests: XCTestCase {
         XCTAssertEqual(app.win.columnVisibility, .all, "窄的时候系统把边栏收着，不能记成用户收的")
     }
 
+    /// 只看编辑区，转屏、反复开关并排，都还停在刚才看的那一行。并排的开合带着动画，编辑区一帧帧地换宽，每一步都不能丢。
+    func testTurningAndSplittingKeepsTheEditorsPlace() async throws {
+        let app = try await launchInAWindow(tabs: 1, text: Self.wrappingText), editor = try currentEditor(of: app)
+        let path = try XCTUnwrap(app.win.currentDocument)
+        for line in [300, 150] {
+            app.win.jumpToHeading(line: line, inDocument: path)
+            let place = try await settledTopLine(of: editor)
+            XCTAssertEqual(place, Double(line), accuracy: 1)
+            for shape in [Shape.landscape, .portrait, .landscape, .unfolded, .unfoldedSideways, .portrait, .landscape] {
+                let now = try await settledTopLine(of: editor) { self.resize(app.window, to: shape) }
+                XCTAssertEqual(now, place, accuracy: 1, "\(shape)")
+            }
+            for round in 1...3 {
+                for step in ["打开并排", "关掉并排"] {
+                    let now = try await settledTopLine(of: editor) { app.win.tapPreview(allowsSplit: true) }
+                    XCTAssertEqual(now, place, accuracy: 1, "第\(round)次\(step)")
+                }
+            }
+            resize(app.window, to: .portrait)
+        }
+    }
+
+    /// 划掉 App：先断开窗口、拆编辑器，「即将退出」再存一次。
+    private func quit(_ app: App) {
+        app.win.saveTabs()
+        app.shared.unregisterWindow(app.win.windowID)
+        app.shared.sessions.snapshotAllAndPersist()
+        app.window.isHidden = true
+        app.window.rootViewController = nil
+    }
+
+    /// 重开 App 以后还停在退出时看的那一行，编辑区、只看预览都是。
+    func testLaunchingAgainGoesBackToThePlace() async throws {
+        let env = try makeEnvironment()
+        var app = try await launchInAWindow(tabs: 1, text: Self.wrappingText, in: env)
+        let path = try XCTUnwrap(app.win.currentDocument)
+        app.win.jumpToHeading(line: 300, inDocument: path)
+        let editing = try await settledTopLine(of: try currentEditor(of: app))
+        quit(app)
+
+        app = try await launchInAWindow(tabs: 0, in: env)
+        XCTAssertEqual(app.win.currentDocument, path)
+        try await waitUntil("编辑区出来") { app.win.existingSession(for: app.win.currentTab)?.isLoaded == true }
+        let reopened = try await settledTopLine(of: try currentEditor(of: app))
+        XCTAssertEqual(reopened, editing, accuracy: 0.5)
+
+        // 改成只看预览，滚到别处，再重开
+        app.win.tabs[app.win.currentIndex].display = .preview
+        try await waitUntil("预览画好") { app.win.isCurrentPageDrawn }
+        app.win.jumpToHeading(line: 420, inDocument: path)
+        _ = try await settledTopLine(of: try currentWeb(of: app))
+        quit(app)
+
+        app = try await launchInAWindow(tabs: 0, in: env)
+        XCTAssertEqual(app.win.currentTab.display, .preview)
+        try await waitUntil("预览画好") { app.win.isCurrentPageDrawn }
+        let preview = try await settledTopLine(of: try currentWeb(of: app))
+        XCTAssertEqual(preview, 420, accuracy: 1)
+        let behind = try await settledTopLine(of: try currentEditor(of: app))
+        XCTAssertEqual(behind, editing, accuracy: 0.5, "编辑区停的地方分开记")
+    }
+
+    /// 竖着退出、横着打开，也停在那一行。选了并排、窗口窄得只显示预览的，横着打开时变成并排，两边都从预览看着的那一行起。
+    func testLaunchingAgainSidewaysGoesBackToThePlace() async throws {
+        let env = try makeEnvironment()
+        var app = try await launchInAWindow(tabs: 1, text: Self.wrappingText, in: env)
+        let path = try XCTUnwrap(app.win.currentDocument)
+        app.win.jumpToHeading(line: 300, inDocument: path)
+        let editing = try await settledTopLine(of: try currentEditor(of: app))
+        quit(app)
+
+        app = try await launchInAWindow(tabs: 0, in: env, shape: .unfoldedSideways)
+        let turned = try await settledTopLine(of: try currentEditor(of: app))
+        XCTAssertEqual(turned, editing, accuracy: 1)
+        quit(app)
+
+        app = try await launchInAWindow(tabs: 0, in: env)
+        app.win.tabs[app.win.currentIndex].display = .split
+        try await waitUntil("预览画好") { app.win.isCurrentPageDrawn }
+        app.win.jumpToHeading(line: 150, inDocument: path)
+        session(of: app)?.setPreviewScrolledLine(420, for: app.win.windowID)
+        quit(app)
+
+        app = try await launchInAWindow(tabs: 0, in: env, shape: .unfoldedSideways)
+        XCTAssertEqual(app.win.currentTab.display, .split)
+        try await waitUntil("预览画好") { app.win.isCurrentPageDrawn }
+        try await waitUntil("对过了") { self.session(of: app)?.previewScrolledLine(for: app.win.windowID) == nil }
+        let preview = try await settledTopLine(of: try currentWeb(of: app))
+        XCTAssertEqual(preview, 420, accuracy: 1, "预览")
+        let editor = try await settledTopLine(of: try currentEditor(of: app))
+        XCTAssertEqual(editor, 420, accuracy: 1, "编辑区")
+    }
+
+    /// 编辑区顶端是第几行，等宽度连着几次读数不变再读。`change` 会让它换宽，先等它换起来。
+    private func settledTopLine(of editor: EditorViewController, after change: (() -> Void)? = nil) async throws -> Double {
+        let view = editor.textView, before = view.bounds.width
+        change?()
+        try await waitUntil("编辑区排好") { view.window != nil && view.bounds.width > 0 && (change == nil || view.bounds.width != before) }
+        var width = view.bounds.width, stableReads = 0
+        let deadline = Date().addingTimeInterval(6)
+        while stableReads < 3, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+            stableReads = view.bounds.width == width ? stableReads + 1 : 0
+            width = view.bounds.width
+        }
+        // 先排一次再读：没排过的视口照着要去的那一行答，不是真停着的地方
+        view.textViewportLayoutControllerReceivedSetNeedsLayout(view.textLayoutManager!.textViewportLayoutController)
+        view.layoutIfNeeded()
+        return editor.currentTopLine
+    }
+
+    /// 600 行，每段占的行数随宽度变。
+    private static let wrappingText = (1...300).map {
+        "第\($0)段。" + String(repeating: "转屏以后换行会变，同一段在横屏、竖屏、并排时各占几行都不一样。", count: 3)
+    }.joined(separator: "\n\n") + "\n"
+
     /// 换了宽度以后还停在刚才看的那一行。并排着转成竖屏只剩预览，再转回来，两边都还在；只看预览时从大纲跳过去、自己滚过去，再转屏也一样，
     /// iPad 转屏、开关边栏也一样。编辑区、网页都没有重建，停着的地方要自己对回去；藏在下面的编辑区停在别处，不能把预览带走。
     func testTurningKeepsTheReadingPosition() async throws {
-        let paragraph = String(repeating: "转屏以后换行会变，同一段在横屏、竖屏、并排时各占几行都不一样。", count: 3)
-        let app = try await launchInAWindow(tabs: 1, text: (1...300).map { "第\($0)段。\(paragraph)" }.joined(separator: "\n\n") + "\n")
+        let app = try await launchInAWindow(tabs: 1, text: Self.wrappingText)
         let path = try XCTUnwrap(app.win.currentDocument), session = try XCTUnwrap(app.win.existingSession(for: app.win.currentTab))
         let editor = try currentEditor(of: app)
         func show(_ display: DocDisplay) { app.win.tabs[app.win.currentIndex].display = display }
@@ -768,9 +883,12 @@ final class TabOverviewTests: XCTestCase {
         return tabs
     }
 
-    /// 整个外壳挂进真窗口，手机竖屏，开着这么多篇文稿，最后一篇是当前页。
-    private func launchInAWindow(tabs: Int, text: String? = nil, fillsScreen: Bool = false) async throws -> App {
-        var app = launch(try makeEnvironment())
+    /// 整个外壳挂进真窗口，手机竖屏，开着这么多篇文稿，最后一篇是当前页。给了 `env` 就是在那个环境里再启动一次，标签页接着上次的。
+    /// `shape` 不是手机竖屏的，没有常驻面板，不等它。
+    private func launchInAWindow(
+        tabs: Int, text: String? = nil, fillsScreen: Bool = false, in env: Environment? = nil, shape: Shape = .portrait
+    ) async throws -> App {
+        var app = launch(try env ?? makeEnvironment())
         for index in 0..<tabs {
             let doc = try await app.store.createDocument(in: folder, named: "第\(index)篇")
             try Data((text ?? "# 第\(index)篇\n\n正文\n").utf8).write(to: try XCTUnwrap(app.store.url(for: doc)))
@@ -781,7 +899,7 @@ final class TabOverviewTests: XCTestCase {
         let window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(rootView: WorkspaceShell().environment(app.win))
         app.win.isSceneActive = true
-        if !fillsScreen { turn(window, landscape: false, animated: false) }
+        if !fillsScreen { resize(window, to: shape) }
         window.makeKeyAndVisible()
         app.window = window
         addTeardownBlock { @MainActor [window] in
@@ -794,7 +912,7 @@ final class TabOverviewTests: XCTestCase {
             guard win.isCurrentPageDrawn, !win.usesSidebarLayout else {
                 // 看着编辑区时「画好」一开始就成立，要看编辑器真的到了窗口里
                 let editor = win.existingSession(for: win.currentTab)?.existingEditorController(for: win.windowID)
-                return win.isCurrentPageDrawn && fillsScreen && editor?.viewIfLoaded?.window != nil
+                return win.isCurrentPageDrawn && (fillsScreen || shape != .portrait) && editor?.viewIfLoaded?.window != nil
             }
             return win.isPersistentSheetMounted && window.rootViewController?.presentedViewController?.isBeingPresented == false
         }
@@ -840,8 +958,10 @@ final class TabOverviewTests: XCTestCase {
         UIView.animate(withDuration: animated ? 0.3 : 0) { resize(window, to: landscape ? .landscape : .portrait) }
     }
 
+    private func session(of app: App) -> DocumentSession? { app.win.existingSession(for: app.win.currentTab) }
+
     private func currentEditor(of app: App) throws -> EditorViewController {
-        try XCTUnwrap(app.win.existingSession(for: app.win.currentTab)?.existingEditorController(for: app.win.windowID))
+        try XCTUnwrap(session(of: app)?.existingEditorController(for: app.win.windowID))
     }
 
     private func currentWeb(of app: App) throws -> WKWebView { try XCTUnwrap(views(WKWebView.self, in: app.window).first) }

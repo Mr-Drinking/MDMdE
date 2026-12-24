@@ -438,7 +438,7 @@ final class DocumentSessionWindowTests: XCTestCase {
         await session.discardAndCloseDocument()
     }
 
-    /// 存光标和滚动位置时读指定的窗口；不指定就读最近取过编辑器的那个。
+    /// 存光标和滚动位置时读指定的窗口；不指定就读最近取过编辑器的那个。窗口关了，它停的地方记回会话，接着存、再打开都从那里起。
     func testViewportSnapshotReadsTheGivenWindowOrTheMostRecentOne() async throws {
         let (directory, url) = try makeDocument()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -458,8 +458,41 @@ final class DocumentSessionWindowTests: XCTestCase {
         XCTAssertEqual(session.viewportSnapshot(for: UUID()).caretOffset, 1)
         session.releaseEditorController(for: b)
         XCTAssertEqual(session.viewportSnapshot().caretOffset, 2)
-        XCTAssertEqual(session.viewportSnapshot(for: b).caretOffset, 1)
+        XCTAssertEqual(session.viewportSnapshot(for: b).caretOffset, 5)
+        // 划掉 App：最后一个窗口断开、编辑器拆了，随后又存一次，不能存成当初打开时的那一份
+        session.releaseEditorController(for: a)
+        XCTAssertEqual(session.viewportSnapshot().caretOffset, 2)
+        XCTAssertEqual(session.editorController(for: UUID(), preferences: EditorPreferences()).currentSelection.location, 2)
         await session.discardAndCloseDocument()
+    }
+
+    /// 只看预览时滚到哪儿也存下来，再打开时预览从那里开始，和编辑区停的地方分开记。有要跳去的行就去那一行。
+    func testPreviewLineIsSavedAndRestored() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data("第一行。\n\n第三行。\n".utf8).write(to: url)
+        let first = makeSession(url), window = UUID()
+        await first.startOpening(snapshot: SavedViewportSnapshot(caretOffset: 0, scrollY: 0, topLine: 1)).value
+        attach(WindowProbe(), to: first, windowID: window)
+        XCTAssertEqual(first.previewStartLine(for: window), 1, "没在预览里滚过，从编辑区等着恢复的那一行开始")
+        XCTAssertNil(first.viewportSnapshot().previewLine)
+        first.setPreviewScrolledLine(1.5, for: window)
+        let saved = first.viewportSnapshot()
+        XCTAssertEqual(saved.previewLine, 1.5)
+        XCTAssertEqual(saved.topLine, 1)
+        await first.discardAndCloseDocument()
+
+        let second = makeSession(url)
+        await second.startOpening(snapshot: saved).value
+        attach(WindowProbe(), to: second, windowID: window)
+        XCTAssertEqual(second.previewStartLine(for: window), 1.5)
+        XCTAssertEqual(second.viewportSnapshot(), saved)
+        XCTAssertEqual(second.readingLine(for: window, previewOnly: true), 2, "顶端是空行，大纲标的是下面有字的那一行")
+        let searched = UUID()
+        second.setPendingJumpLine(0, windowID: searched)
+        attach(WindowProbe(), to: second, windowID: searched)
+        XCTAssertNil(second.previewScrolledLine(for: searched))
+        await second.discardAndCloseDocument()
     }
 
     // MARK: - 辅助

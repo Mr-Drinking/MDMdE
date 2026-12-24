@@ -972,14 +972,14 @@ struct GFMPreviewWebView: UIViewRepresentable {
             return true
         }
 
-        /// 设置里换了远程媒体那一档、重载外壳前，保留当前已读行号。
+        /// 要重新载入、重新画之前，记住现在停的那一行：程序滚过去以后没再动过就是那里，不然是人滚到的地方。
         func preserveScrollLineForShellReload() {
-            lastSyncedLine = lastReportedTopLine
+            lastSyncedLine = lastSyncedLine ?? lastReportedTopLine
         }
 
         /// 下一次 `updateIfNeeded` 当作首次渲染，滚回现在读到的那一行。
         func invalidateRenderKeepingReadingPosition() {
-            lastSyncedLine = lastReportedTopLine
+            preserveScrollLineForShellReload()
             lastRenderedRevision = -1
         }
 
@@ -1102,6 +1102,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 lastRenderedDocumentIdentity = documentIdentity
                 lastRenderedRevision = revision
                 let targetLine = firstRender ? (lastSyncedLine ?? parent.initialLine()) : nil
+                if let targetLine { lastReportedTopLine = targetLine }
                 renderMarkdown(markdown, line: targetLine)
             }
         }
@@ -1320,7 +1321,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 parent.onCrashLimitReached?(true)
                 return
             }
-            lastSyncedLine = lastReportedTopLine
+            preserveScrollLineForShellReload()
             loadPreviewShell(remoteMedia: parent.remoteMedia)
         }
     }

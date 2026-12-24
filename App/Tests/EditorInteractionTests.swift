@@ -558,10 +558,10 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(tv.textContainerInset.left, 336, accuracy: 0.5)
         XCTAssertEqual(tv.textContainerInset.bottom, 140, accuracy: 0.5)
 
-        // 边栏随转屏一起收起，底部 114 + 28 超过最小留白。旧实现会在旧宽度下先改左右、再单改底边距。
+        // 边栏随转屏一起收起，底部 114 + 28 超过最小留白
         let beforeResize = tv.textContainerInset
         editor.updateChromeInsets(top: 106, bottom: 114, leading: 0, trailing: 0)
-        XCTAssertEqual(tv.textContainerInset, beforeResize, "换宽前不能提前改正文边距")
+        XCTAssertEqual(tv.textContainerInset, beforeResize, "正文边距等布局时和宽度一起换，不提前改")
         host.place(container, width: 440, height: 956)
         container.view.setNeedsLayout()
         container.view.layoutIfNeeded()

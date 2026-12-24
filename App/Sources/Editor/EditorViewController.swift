@@ -47,7 +47,18 @@ final class EditorViewController: UIViewController,
     private var isProgrammaticScroll = false
     /// 若文档在零宽离屏状态载入（例如十万字长文还在加载页），首次获得真实宽度时同步 TextKit 2 布局。
     private var needsLayoutSyncAfterLoad = false
-    private var pendingRestoreScrollY: CGFloat?
+    /// 不在屏幕上的（刚载入、切到了别的标签页），等排好、上屏以后要停到哪里。这中间系统自己会挪滚动位置，正文也可能在别处改过，都不看滚动位置，只认它。
+    private enum PendingPlace {
+        /// 跳到第几行（从搜索结果打开）。
+        case jump(Int)
+        /// 上次停在第几行。
+        case line(Double)
+        /// 旧版只存了离文首多少点。
+        case points(CGFloat)
+    }
+    private var pendingPlace: PendingPlace?
+    /// 换宽前的那一行，一滚动、一改字、一跳转就作废，作废了就现读：停在文末的换宽以后会被底边截住，再换回来还要回到这一行。
+    private var keptTopLine: Double?
     private var lastLayoutWidth: CGFloat = 0
     /// 留白或偏好变化后，延后到 viewDidLayoutSubviews 补刷一次行号位置（视图宽度未变时也能更新）。
     private var needsLineNumberRefreshAfterLayout = false
@@ -126,53 +137,99 @@ final class EditorViewController: UIViewController,
             textView.setNeedsDisplay()
             lineNumberModule.refreshFromCurrentViewport()
         }
+        if !needsLayoutSyncAfterLoad { goToPendingPlace() }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if !needsLayoutSyncAfterLoad, pendingPlace == nil, let place { pendingPlace = .line(place) }
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        if view.bounds.size != textView.bounds.size { updateReadingInsets() }
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         // 行号栏宽度在改变它的地方已立即更新；这里兜底（比如行号字号随正文字号变了），最多晚一轮布局。
         updateGutterWidth()
-        let sidesChanged = updateReadingInsets()
+        updateReadingInsets()
 
         let currentWidth = textView.bounds.width
         guard currentWidth > 1 else { return }
-        let widthChanged = abs(currentWidth - lastLayoutWidth) > 1
 
         if needsLayoutSyncAfterLoad {
+            // 高度也有了才能恢复位置
+            guard textView.bounds.height > 0 else { return }
             needsLayoutSyncAfterLoad = false
             needsLineNumberRefreshAfterLayout = false
             lastLayoutWidth = currentWidth
             performRealWidthLayoutSync()
             return
         }
-        if widthChanged || sidesChanged {
-            repairCollapsedLayoutIfNeeded()
-        }
-        if widthChanged || needsLineNumberRefreshAfterLayout {
+        if currentWidth != lastLayoutWidth || needsLineNumberRefreshAfterLayout {
             needsLineNumberRefreshAfterLayout = false
             lastLayoutWidth = currentWidth
             lineNumberModule.refreshFromCurrentViewport()
         }
     }
 
-    /// iOS 27.2 TextKit 2 的已知问题（docs/pitfalls.md）：容器宽度变化时，某些先后顺序会把末段坐标缓存成 0，
-    /// 内容高度只剩末段那么高，正文滚不动。触发的顺序不止一种（边栏收起加转屏、iPad 并排分隔条动画），
-    /// 而且跟布局时机有关、时有时无，所以不靠排好顺序躲，宽度或左右边距变过就查一次，卡死了让整篇重新排版。
+    /// 正文那一栏换宽（转屏、拉窗口、开关边栏和并排）一口气做完：先滚到顶，宽度和左右边距一起换，当场排好，不带动画，再跳回原来那一行。
+    ///
+    /// 分两步换、中间没排版的话，TextKit 会把某一段答成 y = 0，以后也一直这么答：正好是顶端那一段时，`UITextView` 照着滚就回到了文首；
+    /// 是末段时，内容高度塌掉。带着动画的话，它要等动画完了才把位置找回来，滚动位置还一路滑过去，转屏时正文是空白的
+    /// （docs/pitfalls/editor-layout.md）。
+    private func changeColumn(_ change: () -> Void) {
+        // 刚载入、第一次拿到真实宽度：没有要守的位置，排好以后由 performRealWidthLayoutSync 恢复
+        let line = needsLayoutSyncAfterLoad ? nil : place
+        scrollingProgrammatically {
+            UIView.performWithoutAnimation {
+                // 文本视图自己也记着顶端那一段，换宽以后从文首附近一屏一屏排过去找它，停得越深找得越久，开关并排的动画就卡了。
+                // 滚到顶，它就没什么可找的
+                if line != nil { textView.setContentOffset(CGPoint(x: 0, y: -textView.adjustedContentInset.top), animated: false) }
+                change()
+                textView.layoutIfNeeded()
+                guard let line else { return }
+                syncScroll(toTopLine: line)
+                if repairCollapsedLayoutIfNeeded() { syncScroll(toTopLine: line) }
+            }
+        }
+        keptTopLine = line
+    }
+
+    /// 字号、行高这些变了，整篇都要重排：停的位置和换宽一样守。不在屏幕上的先不排，回来再去记着的那一行。
+    private func relayoutEverything(_ change: () -> Void) {
+        if view.window == nil { change() } else { changeColumn(change) }
+    }
+
+    /// 这里面的滚动是程序做的，不当成用户滚的：不回报位置，不收起顶栏。可以套着用。
+    private func scrollingProgrammatically(_ scroll: () -> Void) {
+        let outer = isProgrammaticScroll
+        isProgrammaticScroll = true
+        scroll()
+        isProgrammaticScroll = outer
+    }
+
+    /// iOS 27.2 TextKit 2 的已知问题（docs/pitfalls/editor-layout.md）：容器宽度变化时，某些先后顺序会把末段坐标缓存成 0，
+    /// 内容高度只剩末段那么高，正文滚不动。换宽一口气做完以后没再见过，留着兜底：排好以后查一次，卡死了让整篇重新排版，返回重排了没有。
     /// 只让末段或视口重新排版救不回来，整篇失效才行（EditorInteractionTests 的边栏用例）。
-    private func repairCollapsedLayoutIfNeeded() {
+    @discardableResult
+    private func repairCollapsedLayoutIfNeeded() -> Bool {
         guard let layoutManager = textView.textLayoutManager,
               let contentManager = layoutManager.textContentManager
-        else { return }
+        else { return false }
         textView.layoutIfNeeded()
         let documentRange = contentManager.documentRange
         guard let lastLocation = contentManager.location(documentRange.endLocation, offsetBy: -1),
               let lastFragment = layoutManager.textLayoutFragment(for: lastLocation),
               lastFragment.rangeInElement.location.compare(documentRange.location) == .orderedDescending,
               lastFragment.layoutFragmentFrame.minY < 1
-        else { return }
+        else { return false }
         layoutManager.invalidateLayout(for: layoutManager.documentRange)
         textView.setNeedsLayout()
         textView.layoutIfNeeded()
+        return true
     }
 
     // MARK: - 视图配置与模块装配
@@ -188,7 +245,7 @@ final class EditorViewController: UIViewController,
         textView.smartDashesType = .no
         textView.smartInsertDeleteType = .no
         textView.writingToolsBehavior = .complete
-        // iOS 27.1+ 默认 layoutMargins 为 0（docs/pitfalls.md）
+        // iOS 27.1+ 默认 layoutMargins 为 0（docs/pitfalls/layout-and-sizing.md）
         textView.preservesSuperviewLayoutMargins = false
         // 全屏穿透滚动：顶部与底部悬浮玻璃栏（含安全区）由 chromeTopInset / chromeBottomInset 精确控制，顶部启用原生柔和边缘虚化
         textView.contentInsetAdjustmentBehavior = .never
@@ -251,9 +308,9 @@ final class EditorViewController: UIViewController,
     private func layoutViews() {
         let gutter = lineNumberModule.gutterView
         gutter.translatesAutoresizingMaskIntoConstraints = false
-        textView.translatesAutoresizingMaskIntoConstraints = false
 
-        // 文本视图铺满整个宽度，行号栏叠在它上面、让开左边的安全区；文字的左边距里留出安全区和行号栏
+        // 文本视图铺满整个视图，行号栏叠在它上面、让开左边的安全区；文字的左边距里留出安全区和行号栏。
+        // 文本视图不挂约束，大小只由 `updateReadingInsets` 换：属性动画里约束算得晚一步，会把刚换好的宽度又改回去，来回抢着换，正文一路往上漂
         view.addSubview(textView)
         view.addSubview(gutter)
 
@@ -275,11 +332,6 @@ final class EditorViewController: UIViewController,
             gutter.topAnchor.constraint(equalTo: view.topAnchor),
             gutter.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-            textView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            textView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            textView.topAnchor.constraint(equalTo: view.topAnchor),
-            textView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-
             keyboardGuideTracker.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             keyboardGuideTracker.topAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
             keyboardGuideTracker.widthAnchor.constraint(equalToConstant: 0),
@@ -299,7 +351,7 @@ final class EditorViewController: UIViewController,
             self.textView.setNeedsDisplay()
         }
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: EditorViewController, _) in
-            self.stylingModule.contentSizeCategoryDidChange()
+            self.relayoutEverything { self.stylingModule.contentSizeCategoryDidChange() }
             self.lineNumberModule.refreshFromCurrentViewport()
             // 行号字号跟着正文字号走，刷新后宽度可能变了
             self.updateGutterWidth()
@@ -331,36 +383,13 @@ final class EditorViewController: UIViewController,
         view.backgroundColor = EditorPreferences.editorBackgroundColor(usesOLEDBlack: preferences.usesOLEDBlack)
     }
 
-    /// 宽屏行宽上限 + 顶部/底部悬浮玻璃栏穿透留白。返回左右边距（也就是文本容器宽度）变没变。
-    @discardableResult
-    private func updateReadingInsets() -> Bool {
+    /// 宽屏行宽上限 + 顶部/底部悬浮玻璃栏穿透留白。文本视图铺满整个视图，它的宽度也在这里换。
+    private func updateReadingInsets() {
         let gutterWidth = gutterWidthConstraint?.constant ?? 0
         let leadingEdge = safeLeadingInset + gutterWidth
-        let availableWidth = textView.bounds.width - leadingEdge - safeTrailingInset
-        guard availableWidth > 0 else { return false }
-
-        // 顶部悬浮地址栏留白通过 contentInset.top 实现，确保第 1 行起于玻璃栏下方，滚动时平滑穿透到玻璃栏后方。
-        // 必须在改动 textContainerInset 之前调整 contentOffset：改变左右 textContainerInset 会令 TextKit 2 布局失效，
-        // 若紧接着在布局重建前调用 setContentOffset，后续换宽会触发系统 TextKit 2 末段坐标归零（contentSize 卡死）。
-        let oldTopInset = textView.contentInset.top
-        if abs(oldTopInset - chromeTopInset) > 0.5 {
-            let offset = textView.contentOffset.y
-            // 停在最顶的跟着让位，滚到中间的不动。正在打字时也不动，只在光标那一行要被盖住时让出来：
-            // 横幅出来时整篇往下推的话，正在写的那一行就到键盘后面去了。
-            // 光标在第一行就贴住最顶：行比光标高，按光标算会差几点，打着字从横屏转回竖屏，正文比原来高出一截
-            let target = if let caret = visibleCaret(topInset: oldTopInset) {
-                caret.minY - 12 < caret.height ? -chromeTopInset : min(offset, caret.minY - 12 - chromeTopInset)
-            } else {
-                offset <= -oldTopInset + 4 ? -chromeTopInset : offset
-            }
-            textView.contentInset.top = chromeTopInset
-            let y = max(target, -chromeTopInset)
-            if y != offset {
-                isProgrammaticScroll = true
-                textView.setContentOffset(CGPoint(x: 0, y: y), animated: false)
-                isProgrammaticScroll = false
-            }
-        }
+        // 要换宽的那一轮，文本视图还是旧的宽度
+        let availableWidth = view.bounds.width - leadingEdge - safeTrailingInset
+        guard availableWidth > 0 else { return }
 
         let minHorizontal: CGFloat = preferences.showsLineNumbers ? 8 : 16
         let horizontalInset: CGFloat
@@ -380,19 +409,50 @@ final class EditorViewController: UIViewController,
             right: safeTrailingInset + horizontalInset
         )
         let oldInset = textView.textContainerInset
-        if oldInset != targetInset {
-            textView.textContainerInset = targetInset
+        // 只差 1 点也算换宽：动画的最后一步常常就差这么多
+        if textView.bounds.width != view.bounds.width || oldInset.left != targetInset.left || oldInset.right != targetInset.right {
+            changeColumn {
+                updateTopInset()
+                textView.textContainerInset = targetInset
+                textView.frame = view.bounds
+                // 行号跟着正文一步到位，不由约束带着动画慢慢挪
+                lineNumberModule.gutterView.frame = CGRect(x: safeLeadingInset, y: 0, width: gutterWidth, height: view.bounds.height)
+            }
+        } else {
+            if textView.bounds.height != view.bounds.height { textView.frame = view.bounds }
+            updateTopInset()
+            if oldInset != targetInset { textView.textContainerInset = targetInset }
         }
 
         applyScrollIndicatorInsets()
         findModule.viewportChanged(keyboardOverlap: keyboardOverlapHeight)
         lineNumberModule.scrollViewDidScroll()
-        return abs(oldInset.left - targetInset.left) > 0.5 || abs(oldInset.right - targetInset.right) > 0.5
     }
 
-    /// 正在打字、看得见的光标。换了宽度的那一轮布局行还没重排，不算。
+    /// 顶部悬浮地址栏留白通过 contentInset.top 实现，确保第 1 行起于玻璃栏下方，滚动时平滑穿透到玻璃栏后方。
+    /// 要在改动 textContainerInset 之前调：改左右边距会令 TextKit 2 布局失效，没排好之前不能 setContentOffset。
+    private func updateTopInset() {
+        let oldTopInset = textView.contentInset.top
+        guard abs(oldTopInset - chromeTopInset) > 0.5 else { return }
+        let offset = textView.contentOffset.y
+        // 停在最顶的跟着让位，滚到中间的不动。正在打字时也不动，只在光标那一行要被盖住时让出来：
+        // 横幅出来时整篇往下推的话，正在写的那一行就到键盘后面去了。
+        // 光标在第一行就贴住最顶：行比光标高，按光标算会差几点，打着字从横屏转回竖屏，正文比原来高出一截
+        let target = if let caret = visibleCaret(topInset: oldTopInset) {
+            caret.minY - 12 < caret.height ? -chromeTopInset : min(offset, caret.minY - 12 - chromeTopInset)
+        } else {
+            offset <= -oldTopInset + 4 ? -chromeTopInset : offset
+        }
+        textView.contentInset.top = chromeTopInset
+        let y = max(target, -chromeTopInset)
+        if y != offset {
+            scrollingProgrammatically { textView.setContentOffset(CGPoint(x: 0, y: y), animated: false) }
+        }
+    }
+
+    /// 正在打字、看得见的光标。换宽的那一轮不算，换完按顶端那一行对。
     private func visibleCaret(topInset: CGFloat) -> CGRect? {
-        guard textView.isFirstResponder, abs(textView.bounds.width - lastLayoutWidth) <= 1,
+        guard textView.isFirstResponder, view.bounds.width == lastLayoutWidth,
               let end = textView.selectedTextRange?.end else { return nil }
         let caret = textView.caretRect(for: end), top = textView.contentOffset.y
         let isVisible = caret.maxY > top + topInset && caret.minY < top + textView.bounds.height - keyboardOverlapHeight
@@ -420,29 +480,14 @@ final class EditorViewController: UIViewController,
         }
     }
 
-    /// 文档在零宽下完成文本写入后，首次拿到真实视图宽度时强制重建 TextKit 2 布局与可滚动内容高度。
+    /// 载入以后第一次拿到真实宽度，已经排好：停到该停的地方。
+    /// 不要在这里再整篇 `invalidateLayout`：TextKit 会把一部分高度记错，往上滚到没排过的段落时正文跳一下（docs/pitfalls/editor-layout.md）。
     private func performRealWidthLayoutSync() {
-        if let layoutManager = textView.textLayoutManager {
-            let containerWidth = max(1, textView.bounds.width - textView.textContainerInset.left - textView.textContainerInset.right)
-            // UIKit TextKit 2 下 textContainer.size.height 必须保持极大值；设为 0 会导致第 1 行以下点击命中全回退到首行！
-            layoutManager.textContainer?.size = CGSize(width: containerWidth, height: .greatestFiniteMagnitude)
-            layoutManager.invalidateLayout(for: layoutManager.documentRange)
-            textView.setNeedsLayout()
-            textView.layoutIfNeeded()
-            let visibleRect = CGRect(
-                x: 0,
-                y: max(0, textView.contentOffset.y + textView.adjustedContentInset.top),
-                width: textView.bounds.width,
-                height: max(1, textView.bounds.height)
-            )
-            layoutManager.ensureLayout(for: visibleRect)
-        }
-        // 恢复位置前先修正内容高度，否则 applyRestoredScrollY 会把长文的滚动距离限制到 0。
+        // 恢复位置前先修正内容高度，否则会把长文的滚动距离限制到 0。
         repairCollapsedLayoutIfNeeded()
         let minY = -textView.adjustedContentInset.top
-        if let y = pendingRestoreScrollY {
-            pendingRestoreScrollY = nil
-            applyRestoredScrollY(y)
+        if pendingPlace != nil {
+            goToPendingPlace()
         } else if textView.contentOffset.y > minY + 1 && abs(textView.contentOffset.y) < 2 {
             // 首次进入文档时对齐到顶部悬浮地址栏下方，确保第 1 行不被遮挡且可立即下滑
             isProgrammaticScroll = true
@@ -450,6 +495,17 @@ final class EditorViewController: UIViewController,
             isProgrammaticScroll = false
         }
         lineNumberModule.refreshFromCurrentViewport()
+    }
+
+    private func goToPendingPlace() {
+        let pending = pendingPlace
+        pendingPlace = nil
+        switch pending {
+        case .jump(let line): scrollToZeroBasedLine(line)
+        case .line(let line): syncScroll(toTopLine: line)
+        case .points(let distance): applyRestoredScrollY(distance)
+        case nil: break
+        }
     }
 
     private func applyRestoredScrollY(_ distanceFromTop: CGFloat) {
@@ -472,9 +528,20 @@ final class EditorViewController: UIViewController,
         textView.primarySelectedRange
     }
 
-    /// 相对文稿顶部的已滚动距离（0 表示停在顶部悬浮栏正下方，不随刘海/灵动岛高度变化）。
+    /// 相对文稿顶部的已滚动距离（0 表示停在顶部悬浮栏正下方，不随刘海/灵动岛高度变化）。还没排过版时是旧版留下、等着恢复的那个。
     var currentScrollDistanceFromTop: CGFloat {
-        max(0, textView.contentOffset.y + textView.adjustedContentInset.top)
+        guard needsLayoutSyncAfterLoad else { return max(0, textView.contentOffset.y + textView.adjustedContentInset.top) }
+        return if case .points(let distance) = pendingPlace { distance } else { 0 }
+    }
+
+    /// 停在第几行（0 基，带小数）：存位置、预览从哪儿开始都问它。不在屏幕上时是等着去的那一行，那时只有旧版留下的点数就答不出来。
+    var place: Double? {
+        switch pendingPlace {
+        case .jump(let line): Double(line)
+        case .line(let line): line
+        case .points: nil
+        case nil: needsLayoutSyncAfterLoad ? 0 : keptTopLine ?? currentTopLine
+        }
     }
 
     /// 更新悬浮顶部/底部玻璃栏对应的滚动留白与滚动条可移动区域。
@@ -508,9 +575,7 @@ final class EditorViewController: UIViewController,
         }
         if sidesChanged || chromeChanged {
             needsLineNumberRefreshAfterLayout = true
-            // SwiftUI 的 makeUIViewController / updateUIViewController 先传入新边距，UIKit 随后才更新 bounds；
-            // 不在此处按旧宽度同步改 textContainerInset（也不能把左右与底边距拆成两次写），
-            // 统一交由 viewDidLayoutSubviews 在最新 bounds 下一次性生效，避免触发 TextKit 2 估算崩塌。
+            // SwiftUI 先传入新的留白，UIKit 随后才更新 bounds：不在这里改 textContainerInset，等布局时和宽度一起换（`changeColumn`）
             view.setNeedsLayout()
         } else {
             applyScrollIndicatorInsets()
@@ -530,7 +595,7 @@ final class EditorViewController: UIViewController,
         formatBarModule.updateUndoRedoButtons()
     }
 
-    /// 只替换新旧文本不同的那一段（UTF-16 公共前缀与后缀之外），光标按改动平移，滚动位置不变。
+    /// 只替换新旧文本不同的那一段（UTF-16 公共前缀与后缀之外）。光标、顶端看着的那一行都跟着原来的文字走。
     @discardableResult
     private func replaceDifferingRange(with newText: String, registerUndo: Bool) -> Bool {
         loadViewIfNeeded()
@@ -539,41 +604,16 @@ final class EditorViewController: UIViewController,
         if textView.markedTextRange != nil {
             textView.unmarkText()
         }
-        let old = textView.textStorage.string as NSString
-        let new = newText as NSString
-        let oldLength = old.length
-        let newLength = new.length
-        let shorter = min(oldLength, newLength)
-
-        var prefix = 0
-        while prefix < shorter && old.character(at: prefix) == new.character(at: prefix) {
-            prefix += 1
-        }
-        // 不把代理对（emoji、扩展区汉字）从中间切开
-        if prefix > 0, prefix < shorter, UTF16.isLeadSurrogate(old.character(at: prefix - 1)) {
-            prefix -= 1
-        }
-        var suffix = 0
-        while suffix < shorter - prefix
-            && old.character(at: oldLength - 1 - suffix) == new.character(at: newLength - 1 - suffix)
-        {
-            suffix += 1
-        }
-        if suffix > 0, suffix < shorter - prefix, UTF16.isTrailSurrogate(old.character(at: oldLength - suffix)) {
-            suffix -= 1
-        }
-
-        let oldRange = NSRange(location: prefix, length: oldLength - prefix - suffix)
-        let replacement = new.substring(with: NSRange(location: prefix, length: newLength - prefix - suffix))
-        guard oldRange.length > 0 || !replacement.isEmpty else { return false }
+        let follower = PlaceFollower(from: textView.textStorage.string, to: newText)
+        guard let edit = follower.edit else { return false }
+        let oldRange = edit.oldRange, replacement = (newText as NSString).substring(with: edit.range)
         guard let start = textView.position(from: textView.beginningOfDocument, offset: oldRange.location),
               let end = textView.position(from: start, offset: oldRange.length),
               let range = textView.textRange(from: start, to: end)
         else { return false }
 
-        let savedOffset = textView.contentOffset
-        let savedSelection = textView.primarySelectedRange
-        let delta = (replacement as NSString).length - oldRange.length
+        let savedOffset = textView.contentOffset, savedSelection = textView.primarySelectedRange, savedPlace = place
+        let topOffset = savedPlace.map { structureModule.lineIndex.utf16Offset(forZeroBasedLine: Int($0)) } ?? 0
 
         isApplyingSessionEdit = true
         if !registerUndo { textView.undoManager?.disableUndoRegistration() }
@@ -581,19 +621,18 @@ final class EditorViewController: UIViewController,
         if !registerUndo { textView.undoManager?.enableUndoRegistration() }
         isApplyingSessionEdit = false
 
-        // 光标在改动之后的平移，在改动之内的落到替换段末尾
-        func mapped(_ location: Int) -> Int {
-            if location <= oldRange.location { return location }
-            if location >= NSMaxRange(oldRange) { return location + delta }
-            return oldRange.location + (replacement as NSString).length
-        }
-        let newStart = mapped(savedSelection.location)
-        let newEnd = mapped(NSMaxRange(savedSelection))
+        let newStart = follower.offset(savedSelection.location), newEnd = follower.offset(NSMaxRange(savedSelection))
         textView.primarySelectedRange = NSRange(location: newStart, length: max(0, newEnd - newStart))
-        isProgrammaticScroll = true
-        textView.setContentOffset(savedOffset, animated: false)
-        isProgrammaticScroll = false
+        scrollingProgrammatically { textView.setContentOffset(savedOffset, animated: false) }
         handleTextDidChange(notifySession: false)
+        // 旧版留下的点数换不成行号，原样留着
+        guard let line = savedPlace.map(follower.line) else { return true }
+        if needsLayoutSyncAfterLoad || pendingPlace != nil {
+            pendingPlace = .line(line)
+        } else if edit.range.location <= topOffset {
+            // 改在上面：多了几行、少了几行，看着的那一段跟着挪。改在下面的一点都不动
+            syncScroll(toTopLine: line)
+        }
         return true
     }
 
@@ -705,55 +744,67 @@ final class EditorViewController: UIViewController,
             && caret < textView.bounds.height - max(keyboardOverlapHeight, chromeBottomInset)
     }
 
-    /// 并排时跟着预览滚：把源码第 line 行（带小数）放到视口顶端，是 `currentTopLine` 的反算。
+    /// 把源码第 line 行（带小数）放到视口顶端并记着，是 `currentTopLine` 的反算。并排时跟着预览滚也用它。
     /// 和预览那一头（`GFMPreviewWebView.Coordinator.scrollToLine`）做的事一样：正在惯性滚动的先停下，
     /// 再滚到位；程序滚动不回报位置，不动插入点。
     func syncScroll(toTopLine line: Double) {
         guard isViewLoaded, !isTornDown, textView.bounds.height > 0, line.isFinite else { return }
-        isProgrammaticScroll = true
-        defer { isProgrammaticScroll = false }
-        if textView.isDecelerating {
-            textView.setContentOffset(textView.contentOffset, animated: false)
+        let line = min(max(0, line), Double(structureModule.lineIndex.lineCount))
+        scrollingProgrammatically {
+            if textView.isDecelerating {
+                textView.setContentOffset(textView.contentOffset, animated: false)
+            }
+            // 换算和 `currentTopLine` 相反：小数部分是这一段的几分之几。只截行号，不截小数：最后一行可能是很长的一段。
+            // `currentTopLine` 在可见区还没越过正文上边距时一律报 0，反过来第 0 行就是滚到最顶上
+            let baseLine = min(Int(line), max(0, structureModule.lineIndex.lineCount - 1))
+            align(
+                utf16Offset: structureModule.lineIndex.utf16Offset(forZeroBasedLine: baseLine),
+                fraction: CGFloat(min(1, line - Double(baseLine))), headroom: line <= 0 ? textView.textContainerInset.top : 0
+            )
         }
-        // TextKit 2 对视口外的段落高度是估算的：滚过去以后那一带真正排了版，目标段落的位置会变，对到不再动为止
-        for _ in 0..<4 {
-            guard let targetY = contentOffsetY(forTopLine: line) else { break }
-            if abs(textView.contentOffset.y - targetY) < 0.5 { break }
-            textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: targetY), animated: false)
+        keptTopLine = line
+    }
+
+    /// 把 `utf16Offset` 所在的段落、再往下 `fraction` 段高的地方，放到顶栏下面 `headroom` 点处。返回挪了多少。
+    ///
+    /// 没排过版的段落位置是估的，换过宽度以后差得离谱（10万字长文，第788行估在离顶104点处），照着滚就落在文首：不在视口里的先用
+    /// `relocateViewport(to:)` 把视口挪过去，滚到它给的位置，当场排好再问，对到不再动为止。
+    /// 挪完、还没排的时候不能用段落自己报的位置，那还是旧的：看着已经对准，排完差着十几行、上百行。
+    /// 挪到远处停好以后，再往上露半屏、回来：上面是一整块估的高度，头一次碰到时要重估，`UITextView` 补滚动位置补得不对，
+    /// 留给用户去碰的话，往上滚时正文会突然跳一下。
+    @discardableResult
+    private func align(utf16Offset: Int, fraction: CGFloat = 0, headroom: CGFloat = 0) -> CGFloat {
+        guard let layoutManager = textView.textLayoutManager, let storage = contentStorage,
+              let location = storage.location(storage.documentRange.location, offsetBy: min(utf16Offset, textView.textStorage.length))
+        else { return 0 }
+        let viewport = layoutManager.textViewportLayoutController, start = textView.contentOffset.y
+        let minY = -textView.adjustedContentInset.top
+        func scroll(to y: CGFloat) {
+            textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: max(y, minY)), animated: false)
             textView.layoutIfNeeded()
         }
-    }
-
-    /// `location` 所在的段落排在哪儿，程序滚动用。没排过版的段落位置是估的，换过宽度以后差得离谱（10万字长文，第788行估在离顶104点处），
-    /// 照着滚就落在文首：不在视口里的先用 `relocateViewport(to:)` 把视口挪过去，那一带排了版再问。
-    private func paragraphFrame(at location: NSTextLocation) -> CGRect? {
-        guard let layoutManager = textView.textLayoutManager else { return nil }
-        let viewport = layoutManager.textViewportLayoutController
-        if viewport.viewportRange?.contains(location) != true { _ = viewport.relocateViewport(to: location) }
-        guard let fragment = layoutManager.textLayoutFragment(for: location) else { return nil }
-        layoutManager.ensureLayout(for: fragment.rangeInElement)
-        return fragment.layoutFragmentFrame
-    }
-
-    /// 让源码第 line 行（带小数）落在视口顶端要用的 contentOffset.y。
-    /// 换算和 `currentTopLine` 相反：可见区顶端（扣掉顶栏和正文上边距）= 这一行所在段落的顶 + 小数部分 × 段落高。
-    private func contentOffsetY(forTopLine line: Double) -> CGFloat? {
-        guard let storage = contentStorage else { return nil }
-        let minY = -textView.adjustedContentInset.top
-        let maxY = max(minY, textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom)
-        // currentTopLine 在可见区还没越过正文上边距时一律报 0，反过来第 0 行就是滚到最顶上
-        if line <= 0 { return minY }
-        let maxLine = max(0, structureModule.lineIndex.lineCount - 1)
-        let clampedLine = min(line, Double(maxLine))
-        let baseLine = max(0, min(Int(clampedLine.rounded(.down)), maxLine))
-        let fraction = CGFloat(max(0, clampedLine - Double(baseLine)))
-        let offset = min(structureModule.lineIndex.utf16Offset(forZeroBasedLine: baseLine), textView.textStorage.length)
-        guard let location = storage.location(storage.documentRange.location, offsetBy: offset),
-              let frame = paragraphFrame(at: location)
-        else { return nil }
-        let visibleTopY = frame.minY + fraction * frame.height
-        let y = visibleTopY - textView.adjustedContentInset.top + textView.textContainerInset.top
-        return min(max(y, minY), maxY)
+        /// 停到位，返回视口是不是从远处挪过来的。
+        func settle() -> Bool {
+            var isFar = false
+            for _ in 0..<6 {
+                let relocated = viewport.viewportRange?.contains(location) == true ? nil : viewport.relocateViewport(to: location)
+                if relocated != nil { isFar = true }
+                guard let fragment = layoutManager.textLayoutFragment(for: location) else { break }
+                layoutManager.ensureLayout(for: fragment.rangeInElement)
+                let frame = fragment.layoutFragmentFrame
+                let maxY = textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom
+                let top = (relocated ?? frame.minY) + fraction * frame.height
+                let y = max(min(top + textView.textContainerInset.top + minY - headroom, maxY), minY)
+                if relocated == nil, abs(textView.contentOffset.y - y) < 0.5 { break }
+                scroll(to: y)
+            }
+            return isFar
+        }
+        if settle(), let paragraph = layoutManager.textLayoutFragment(for: location) {
+            scroll(to: paragraph.layoutFragmentFrame.minY + textView.textContainerInset.top + minY - textView.bounds.height / 2)
+            _ = settle()
+        }
+        return abs(textView.contentOffset.y - start)
     }
 
     func updatePreferences(_ newPreferences: EditorPreferences) {
@@ -763,8 +814,8 @@ final class EditorViewController: UIViewController,
         view.overrideUserInterfaceStyle = newPreferences.theme.uiStyle
         lineNumberModule.gutterView.overrideUserInterfaceStyle = newPreferences.theme.uiStyle
         updateContainerBackground()
-        for module in modules {
-            module.preferencesDidChange(newPreferences)
+        relayoutEverything {
+            for module in modules { module.preferencesDidChange(newPreferences) }
         }
         updateGutterWidth()
         needsLineNumberRefreshAfterLayout = true
@@ -772,10 +823,11 @@ final class EditorViewController: UIViewController,
         textView.setNeedsDisplay()
     }
 
-    /// 首次加载文档内容并可选恢复上次光标与滚动位置。
-    func loadDocumentText(_ text: String, restoreCaret: Int?, restoreScrollY: CGFloat?) {
+    /// 首次加载文档内容并可选恢复上次光标与滚动位置。有行号按行号，`restoreScrollY` 只给旧版留下的记录用。
+    func loadDocumentText(_ text: String, restoreCaret: Int?, restoreScrollY: CGFloat?, restoreTopLine: Double? = nil) {
         loadViewIfNeeded()
         isProgrammaticReload = true
+        keptTopLine = nil
         // 先于 textView.text 赋值重建跨段代码块/公式块/YAML 索引，避免首屏段落首次生成时漏掉底色；
         // 随后通知其余模块重载，避免 DocumentStructureModule 重复解析整篇文档
         structureModule.resetIndex(for: text)
@@ -792,11 +844,14 @@ final class EditorViewController: UIViewController,
 
         if textView.bounds.width < 1 || view.window == nil {
             needsLayoutSyncAfterLoad = true
-            pendingRestoreScrollY = restoreScrollY
+            pendingPlace = restoreTopLine.map { .line($0) } ?? restoreScrollY.map { .points($0) }
         } else {
             needsLayoutSyncAfterLoad = false
-            pendingRestoreScrollY = nil
-            if let dist = restoreScrollY, dist > 0.5 {
+            pendingPlace = nil
+            if let restoreTopLine {
+                textView.layoutIfNeeded()
+                syncScroll(toTopLine: restoreTopLine)
+            } else if let dist = restoreScrollY, dist > 0.5 {
                 DispatchQueue.main.async { [weak self] in
                     self?.applyRestoredScrollY(dist)
                 }
@@ -811,59 +866,38 @@ final class EditorViewController: UIViewController,
         formatBarModule.updateUndoRedoButtons()
     }
 
-    /// 外部磁盘修改后重载文本，尽量维持当前滚动与光标位置。
+    /// 外部磁盘修改后重载文本：光标、顶端看着的那一行都跟着原来的文字走。
     func reloadExternalText(_ text: String) {
         loadViewIfNeeded()
-        let savedCaret = currentSelection.location
-        let savedScrollDist = currentScrollDistanceFromTop
-        loadDocumentText(text, restoreCaret: savedCaret, restoreScrollY: savedScrollDist)
+        let follower = PlaceFollower(from: currentText, to: text)
+        loadDocumentText(
+            text, restoreCaret: follower.offset(currentSelection.location),
+            restoreScrollY: currentScrollDistanceFromTop, restoreTopLine: place.map(follower.line)
+        )
     }
 
-    /// 两阶段收敛跳转到指定 0 基行号：先让 TextKit 2 物化目标附近段落，再在视口估算稳定后精准贴齐顶部玻璃栏下方。
-    func scrollToZeroBasedLine(_ line: Int, animated: Bool = false) {
+    /// 跳到第 line 行（0 基）：插入点放过去，那一行贴在顶部玻璃栏下方。
+    func scrollToZeroBasedLine(_ line: Int) {
         loadViewIfNeeded()
         let offset = structureModule.lineIndex.utf16Offset(forZeroBasedLine: max(0, line))
         let clamped = min(offset, textView.textStorage.length)
         textView.primarySelectedRange = NSRange(location: clamped, length: 0)
-
-        isProgrammaticScroll = true
-        textView.scrollRangeToVisible(NSRange(location: clamped, length: 0))
-        textView.layoutIfNeeded()
-        alignOffsetToTopOfViewport(utf16Offset: clamped, animated: false)
-        isProgrammaticScroll = false
-
-        settleJump(utf16Offset: clamped, remainingPasses: 2, animated: animated)
+        // 不在屏幕上：记下来，上屏以后再跳，不回上次看的地方
+        guard !needsLayoutSyncAfterLoad, view.window != nil else { return pendingPlace = .jump(line) }
+        pendingPlace = nil
+        keptTopLine = nil
+        settleJump(utf16Offset: clamped, remainingPasses: 3)
     }
 
-    private func settleJump(utf16Offset: Int, remainingPasses: Int, animated: Bool) {
+    /// 跳到的那一段放在顶栏下面 10 点处。下一轮布局还可能再估一次高，隔一轮再对，对到不动为止。
+    private func settleJump(utf16Offset: Int, remainingPasses: Int) {
+        var moved: CGFloat = 0
+        scrollingProgrammatically { moved = align(utf16Offset: utf16Offset, headroom: 10) }
+        lineNumberModule.refreshFromCurrentViewport()
+        guard remainingPasses > 1, moved > 0.5 || remainingPasses == 3 else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.isProgrammaticScroll = true
-            let drift = self.alignOffsetToTopOfViewport(utf16Offset: utf16Offset, animated: animated && remainingPasses == 1)
-            self.isProgrammaticScroll = false
-            self.lineNumberModule.refreshFromCurrentViewport()
-            if drift > 4, remainingPasses > 1 {
-                self.settleJump(utf16Offset: utf16Offset, remainingPasses: remainingPasses - 1, animated: false)
-            }
+            self?.settleJump(utf16Offset: utf16Offset, remainingPasses: remainingPasses - 1)
         }
-    }
-
-    @discardableResult
-    private func alignOffsetToTopOfViewport(utf16Offset: Int, animated: Bool) -> CGFloat {
-        guard let storage = contentStorage,
-              let loc = storage.location(storage.documentRange.location, offsetBy: utf16Offset),
-              let frame = paragraphFrame(at: loc)
-        else { return 0 }
-        let minY = -textView.adjustedContentInset.top
-        let maxY = max(minY, textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom)
-        let desiredY = frame.minY + textView.textContainerInset.top - textView.adjustedContentInset.top - 10
-        let clampedY = min(max(desiredY, minY), maxY)
-        let delta = abs(textView.contentOffset.y - clampedY)
-        if delta > 1.5 {
-            textView.setContentOffset(CGPoint(x: 0, y: clampedY), animated: animated)
-            textView.layoutIfNeeded()
-        }
-        return delta
     }
 
     /// 外接键盘 ⌘B、⌘I（系统「格式」菜单的 toggleBoldface: / toggleItalics:）。
@@ -967,12 +1001,14 @@ final class EditorViewController: UIViewController,
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         lineNumberModule.scrollViewDidScroll()
+        keptTopLine = nil
         guard !isProgrammaticReload && !isProgrammaticScroll else { return }
         onTopLineChanged?(currentTopLine)
         onScrollChromeUpdate?(ScrollChromeSample(.scrolled, scrollView: scrollView))
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        pendingPlace = nil
         findModule.forgetResult()
         onUserInteraction?()
         onScrollChromeUpdate?(ScrollChromeSample(.dragBegan, scrollView: scrollView))
@@ -988,6 +1024,7 @@ final class EditorViewController: UIViewController,
 
     private func handleTextDidChange(notifySession: Bool = true) {
         changeNeedsHandling = false
+        keptTopLine = nil
         structureModule.flushPendingRestyleIfNeeded()
         updateGutterWidth()
         lineNumberModule.refreshFromCurrentViewport()

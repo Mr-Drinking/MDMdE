@@ -147,6 +147,8 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   用 `Support/` 下的内存文件系统和假时钟控制先后，系统接线另跑模拟器模型测试（ADR-007「代码约定」）。
 - App模型测试的等待、临时目录和偏好、两个窗口的环境、卡住东西的时限，都用`App/Tests/TestSupport.swift`里共用的，外部文件夹的环境在`FolderAccessLedger.swift`。
   不在新文件里另写，也不新建`UserDefaults(suiteName:)`，原因见那里的注释。等条件成立再核对，不靠固定睡多久。
+- 模型测试里`PagePictureTests`、`WindowDialogPresentationTests`、`TabOverviewTests`真开窗口，占整套约三分之二的时间。
+  没改到滑动返回、弹窗、标签页总览时先不跑（`-skip-testing:MDMdEModelTests/类名`），发布前再全跑。
 - 同一会话保存、另存、重载、冲突处理和关闭共用`SessionOperationQueue`，操作内部不排队等自己（规则20）。原件写协调区内核对指纹。排队不能替代对编辑版本、页面、引用和外部变化的复核。
 - 已打开的文稿按 `SessionID` 识别。标签页取会话时带上 `tabID`，补救、冲突和移动回调按原会话核对。
   外部移动在呈现者换址前永久锁写，主线程解绑路径，核对期间保留原标签页绑定。旧稿预览、另存取`originalURL`，不要用已经换址的`fileURL`。

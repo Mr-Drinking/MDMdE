@@ -21,16 +21,23 @@ final class WorkspaceScreen {
     @ObservationIgnored var startPageView: (() -> UIView?)?
     /// 预览里画好的是哪一篇（会话的标识），由哪个网页视图画的。换文稿要重新渲染，画好以前还是上一篇
     private(set) var renderedPreview: (document: ObjectIdentifier, view: ObjectIdentifier)?
-    /// 预览里公式和图也补上了。不参与观察：并排打字时每敲一下都要重排一遍
+    /// 预览里网页接连没了两次、停下了的是哪一篇（会话的标识）。屏幕上只剩横幅，不会自己再画
+    private(set) var stoppedPreview: ObjectIdentifier?
+    /// 预览里公式和图也补上了。不参与观察：并排打字时停一次笔就重排一遍
     @ObservationIgnored var isPreviewTypeset = false
 
-    /// 网页视图报上来的：画好了哪一篇；重新载入、拆掉时报 nil，只作废它自己画的
+    /// 网页视图报上来的：画好了哪一篇；网页没了、重新载入、拆掉时报 nil，只作废它自己画的
     func previewRendered(_ document: ObjectIdentifier?, in view: ObjectIdentifier) {
         if let document {
             if renderedPreview?.document != document || renderedPreview?.view != view { renderedPreview = (document, view) }
         } else if renderedPreview?.view == view {
             renderedPreview = nil
         }
+    }
+
+    /// 网页视图报上来的：停下了的是哪一篇，没停下、又载入了为 nil
+    func previewStopped(_ document: ObjectIdentifier?) {
+        if stoppedPreview != document { stoppedPreview = document }
     }
 }
 

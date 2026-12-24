@@ -143,6 +143,17 @@ final class TabOverviewTests: XCTestCase {
         XCTAssertTrue(app.win.isCurrentPageDrawn, "退场的那个网页拆掉，不作废新的这个画好的")
         app.win.screen.previewRendered(nil, in: ObjectIdentifier(web))
         XCTAssertFalse(app.win.isCurrentPageDrawn)
+        XCTAssertFalse(app.win.canUncoverPage, "网页没了，正在重新载入")
+
+        // 预览停下了，只剩横幅：不等它画好，不然回来隔着旧画面点不动；也不拍，网页是空的
+        app.win.screen.previewStopped(ObjectIdentifier(other))
+        XCTAssertFalse(app.win.canUncoverPage, "停下的是别的文稿")
+        app.win.screen.previewStopped(ObjectIdentifier(session))
+        XCTAssertTrue(app.win.canUncoverPage)
+        XCTAssertTrue(app.win.isCurrentPageFinished)
+        XCTAssertFalse(app.win.isCurrentPageDrawn)
+        app.win.tabs[0].display = .edit
+        XCTAssertTrue(app.win.isCurrentPageDrawn)
     }
 
     // MARK: - 重开 App 以后画面还在

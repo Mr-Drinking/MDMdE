@@ -92,7 +92,13 @@ final class PreviewTabTests: XCTestCase {
         let window = try host(model)
         defer { window.isHidden = true }
         let web = try await waitForPreview(in: window, containing: "甲文第1段")
+        let coordinator = try XCTUnwrap(web.navigationDelegate as? GFMPreviewWebView.Coordinator)
+        var deaths = 0
         func dieAndReload() async throws -> Double {
+            // 每次隔一分钟，不算接连
+            deaths += 1
+            let later = Duration.seconds(60 * deaths)
+            coordinator.now = { .now + later }
             web.navigationDelegate?.webViewWebContentProcessDidTerminate?(web)
             try await waitUntil("旧的正文没了") { !model.isCurrentPageDrawn }
             try await waitUntil("重新画好") { model.isCurrentPageDrawn }
@@ -108,6 +114,14 @@ final class PreviewTabTests: XCTestCase {
         XCTAssertGreaterThan(jumped, opened + 500)
         reloaded = try await dieAndReload()
         XCTAssertEqual(reloaded, jumped, accuracy: 2, "从大纲跳过去的")
+
+        web.navigationDelegate?.webViewWebContentProcessDidTerminate?(web)
+        XCTAssertEqual(model.screen.stoppedPreview, ObjectIdentifier(session), "刚画好又没了，停下")
+        coordinator.manualReloadAfterCrash()
+        try await waitUntil("重新画好") { model.isCurrentPageDrawn }
+        XCTAssertNil(model.screen.stoppedPreview)
+        reloaded = try await settledScrollY(web)
+        XCTAssertEqual(reloaded, jumped, accuracy: 2, "点了「重新载入」")
     }
 
     /// 预览的视图里不带正文，靠版本号知道改过，要画时才取：改了字跟着换；网页崩溃重来，刚写的也在；换到另一篇，取的是那一篇的。
@@ -345,7 +359,7 @@ final class PreviewTabTests: XCTestCase {
     }
 
     /// 修复重构计划 2B：预览的协调器按会话判断换没换文稿。同一个会话换了路径写法（大小写、Unicode规范化）只跟上新路径，
-    /// 不清阅读位置、不当成新文稿重排，也不复位熔断横幅；换成别的会话才算换了文稿。
+    /// 不清阅读位置、不当成新文稿重排，网页没了几次也接着数；换成别的会话才算换了文稿。
     /// 旧实现按路径判断，改名就当成换了文稿（白盒用例：接口跟着改了，没法原样跑在旧实现上）。
     func testPreviewCoordinatorKeepsDocumentOnRenameOfSameSession() {
         let first = NSObject()
@@ -381,11 +395,21 @@ final class PreviewTabTests: XCTestCase {
         let coordinator = preview.makeCoordinator()
         let readsAtStart = startLineReads
 
+        /// 网页没了一次。返回是不是停下了。
+        func die() -> Bool {
+            let stops = crashReports.count(where: \.self)
+            coordinator.webViewWebContentProcessDidTerminate(WKWebView())
+            return crashReports.count(where: \.self) > stops
+        }
+        XCTAssertFalse(die())
+        XCTAssertTrue(die(), "接连两次")
+
         XCTAssertFalse(coordinator.handleDocumentSwitchIfNeeded(to: ObjectIdentifier(first)))
         XCTAssertEqual(startLineReads, readsAtStart, "没换文稿，不取起始行")
-        XCTAssertTrue(crashReports.isEmpty)
+        XCTAssertTrue(die(), "没换文稿，不从头数")
 
         XCTAssertTrue(coordinator.handleDocumentSwitchIfNeeded(to: ObjectIdentifier(second)))
+        XCTAssertFalse(die(), "换了文稿，从头数")
         XCTAssertEqual(coordinator.activeDocumentIdentity, ObjectIdentifier(second))
         XCTAssertEqual(startLineReads, readsAtStart + 1, "换了文稿，从新文稿的起始行开始")
         XCTAssertEqual(textReads, 0, "改名、换会话都还没到渲染，不取正文")
@@ -416,10 +440,269 @@ final class PreviewTabTests: XCTestCase {
         }
         XCTAssertEqual(page.textReads, 1, "只换了留白")
 
-        page.text = "第二版。"
-        page.revision += 1
+        page.write("第二版。")
         _ = try await waitForPreview(in: window, containing: "第二版")
         XCTAssertEqual(page.textReads, 2, "改了字，重画一次")
+    }
+
+    // MARK: 重画（ADR-003）
+
+    /// 停一次笔整篇重画，开始了停不下来。画的途中又改了几次，中间几版不画，这一遍到了屏幕上再画最新的。
+    func testEditsDuringARedrawAreDrawnOnceAsTheLatestText() async throws {
+        let page = PreviewPage()
+        let window = try host(PreviewHost(page: page))
+        defer { window.isHidden = true }
+        let web = try await waitForPreview(in: window, containing: "第一版")
+        try await waitUntil { page.isTypeset }
+        try await holdDrawing(in: web)
+
+        page.write("第2版。")
+        try await waitForHeldFrames(3, in: web)
+        for version in 3...6 {
+            page.write("第\(version)版。")
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        let whileBusy = try await drawnTexts(in: web)
+        XCTAssertEqual(whileBusy, ["第2版。"], "还没画完，不往网页里塞新的")
+        XCTAssertEqual(page.textReads, 2, "正文也不用取")
+        for _ in 1...3 {
+            try await releaseFrames(1, in: web)
+            XCTAssertFalse(page.isTypeset, "第2版的公式和图都好了，可还有更新的一版没画，不算排好")
+        }
+
+        try await releaseFrames(in: web)
+        _ = try await waitForPreview(in: window, containing: "第6版")
+        try await waitUntil("排好") { page.isTypeset }
+        let all = try await drawnTexts(in: web)
+        XCTAssertEqual(all, ["第2版。", "第6版。"])
+    }
+
+    /// 换了文稿不等上一篇画完；上一篇收尾也不能碍着这一篇接着更新。
+    func testSwitchingDocumentsDoesNotWaitForTheRedraw() async throws {
+        let first = PreviewPage(), second = PreviewPage()
+        second.text = "另一篇。"
+        let shown = ShownPage(first)
+        let window = try host(SwitchingPreviewHost(shown: shown))
+        defer { window.isHidden = true }
+        let web = try await waitForPreview(in: window, containing: "第一版")
+        try await waitUntil { first.isTypeset }
+        try await holdDrawing(in: web)
+        first.write("第2版。")
+        try await waitForHeldFrames(3, in: web)
+
+        shown.page = second
+        _ = try await waitForPreview(in: window, containing: "另一篇")
+        try await waitForHeldFrames(6, in: web)
+        second.write("另一篇改过。")
+        try await releaseFrames(3, in: web)
+        var texts = try await drawnTexts(in: web)
+        XCTAssertEqual(texts, ["第2版。", "另一篇。"], "上一篇收尾，不能当成这一篇画完了")
+
+        try await releaseFrames(in: web)
+        _ = try await waitForPreview(in: window, containing: "另一篇改过")
+        try await waitUntil("排好") { second.isTypeset }
+        texts = try await drawnTexts(in: web)
+        XCTAssertEqual(texts, ["第2版。", "另一篇。", "另一篇改过。"])
+    }
+
+    /// 公式和图画得慢，字不等它们；画出错了，下一版照常画。
+    func testSlowDiagramsAndErrorsDoNotHoldBackTheNextText() async throws {
+        let page = PreviewPage()
+        let window = try host(PreviewHost(page: page))
+        defer { window.isHidden = true }
+        let web = try await waitForPreview(in: window, containing: "第一版")
+        try await waitUntil { page.isTypeset }
+        try await run(
+            """
+            const render = MDPreview.render;
+            // 要有人引用着，不然等着的会被当垃圾回收，带着错误返回，就不算一直没画完
+            window.unfinished = [];
+            MDPreview.render = (markdown, options) => {
+              if (markdown.includes('出错')) throw new Error('画不出来');
+              render(markdown, options);
+              return new Promise((done) => window.unfinished.push(done));
+            };
+            """, in: web
+        )
+        for text in ["图一直没画完。", "接着改。", "这一版出错。", "改好了。"] {
+            let reads = page.textReads
+            page.write(text)
+            try await waitUntil("画：\(text)") { page.textReads == reads + 1 }
+        }
+        _ = try await waitForPreview(in: window, containing: "改好了")
+    }
+
+    /// 画的途中网页没了：重新载入以后画的是最新的，之后改了照常更新。
+    func testPageDyingDuringARedrawKeepsUpAfterReloading() async throws {
+        let page = PreviewPage()
+        let window = try host(PreviewHost(page: page))
+        defer { window.isHidden = true }
+        let web = try await waitForPreview(in: window, containing: "第一版")
+        try await waitUntil { page.isTypeset }
+        try await holdDrawing(in: web)
+        page.write("第2版。")
+        try await waitUntil("开始画第2版") { page.textReads == 2 }
+        page.write("第3版。")
+
+        web.navigationDelegate?.webViewWebContentProcessDidTerminate?(web)
+        _ = try await waitForPreview(in: window, containing: "第3版")
+        page.write("第4版。")
+        _ = try await waitForPreview(in: window, containing: "第4版")
+    }
+
+    /// 关掉预览时正等着字上屏：拆下来的网页不再画，等下去就永远等不到，网页视图也一直放不掉。
+    func testClosingThePreviewDuringARedrawLetsThePageGo() async throws {
+        let page = PreviewPage()
+        let window = try host(PreviewHost(page: page))
+        defer { window.isHidden = true }
+        weak var closed: WKWebView?
+        do {
+            let web = try await waitForPreview(in: window, containing: "第一版")
+            try await waitUntil { page.isTypeset }
+            try await holdDrawing(in: web)
+            page.write("第2版。")
+            try await waitForHeldFrames(3, in: web)
+            closed = web
+        }
+        window.rootViewController = UIViewController()
+        try await waitUntil("网页视图放掉") { closed == nil }
+    }
+
+    // MARK: 网页进程没了（ADR-003）
+
+    /// 图太多的文稿每次都画得出来，画完解码图片时才崩。画好不算过去，撑过30秒才算：接连两次就停下，
+    /// 点了「重新载入」、撑过来了，都从头数。
+    func testStopsReloadingAPageThatKeepsDyingAfterItDrew() async throws {
+        let page = PreviewPage(), other = PreviewPage()
+        let shown = ShownPage(page)
+        let window = try host(SwitchingPreviewHost(shown: shown))
+        defer { window.isHidden = true }
+        let web = try await waitForPreview(in: window, containing: "第一版")
+        try await waitUntil { page.isTypeset }
+        let coordinator = try XCTUnwrap(web.navigationDelegate as? GFMPreviewWebView.Coordinator)
+        var passed = Duration.zero
+        coordinator.now = { .now + passed }
+
+        /// 过了几秒，网页没了。返回有没有自动重新载入；载入了的等它画好。
+        func die(after seconds: Double) async throws -> Bool {
+            let page = shown.page
+            passed += .seconds(seconds)
+            page.isTypeset = false
+            web.navigationDelegate?.webViewWebContentProcessDidTerminate?(web)
+            guard page.crashReports.last != true else { return false }
+            try await waitUntil("重新画好") { page.isTypeset }
+            return true
+        }
+        var reloaded = try await die(after: 60)
+        XCTAssertTrue(reloaded, "头一次")
+        reloaded = try await die(after: 5)
+        XCTAssertFalse(reloaded, "画好才5秒又没了")
+        XCTAssertFalse(page.isDrawn, "网页空了，总览的缩略图不能照着它拍")
+        // 又载入的话，下一拍就会报横幅收起
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(page.crashReports.last, true, "停下以后不会自己又载入")
+        comeToForeground(window.windowScene)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(page.crashReports.last, true, "切出去再回来，也等用户点")
+
+        let reports = page.crashReports.count
+        try XCTUnwrap(page.reload)()
+        try await waitUntil("重新画好") { page.isTypeset }
+        XCTAssertEqual(page.crashReports[reports...], [false, false], "点了「重新载入」，横幅马上收起，不等画好")
+        XCTAssertTrue(page.isDrawn)
+        reloaded = try await die(after: 5)
+        XCTAssertTrue(reloaded, "点了「重新载入」，从头数")
+        reloaded = try await die(after: 31)
+        XCTAssertTrue(reloaded, "撑过来了，从头数")
+        reloaded = try await die(after: 5)
+        XCTAssertFalse(reloaded)
+
+        shown.page = other
+        try await waitUntil("停着的时候换一篇，照常画出来") { other.isTypeset }
+        reloaded = try await die(after: 5)
+        XCTAssertTrue(reloaded, "换了一篇，从头数")
+        reloaded = try await die(after: 5)
+        XCTAssertFalse(reloaded)
+
+        window.rootViewController = UIViewController()
+        try await waitUntil("关掉预览，横幅也收起，再打开时不会先冒出来") { other.crashReports.last == false }
+    }
+
+    /// 停下以后改「远程图片和媒体」也会重新载入，画好了横幅才收。没画好就在后台没了，横幅要留着：回到前台不自己再试，收了就只剩一片空白。
+    func testBannerStaysUntilTheStoppedPageDrawsAgain() async throws {
+        let page = PreviewPage()
+        let window = try host(PreviewHost(page: page))
+        defer { window.isHidden = true }
+        let web = try await waitForPreview(in: window, containing: "第一版")
+        try await waitUntil { page.isTypeset }
+        let coordinator = try XCTUnwrap(web.navigationDelegate as? GFMPreviewWebView.Coordinator)
+        var isInBackground = false
+        coordinator.isInBackground = { isInBackground }
+        func die() {
+            // 进程真没了，正在载入的也就断了
+            web.stopLoading()
+            web.navigationDelegate?.webViewWebContentProcessDidTerminate?(web)
+        }
+        die()
+        die()
+        XCTAssertEqual(page.crashReports.last, true)
+
+        // 一开始载入就没了，画不出来
+        let reports = page.crashReports.count
+        page.remoteMedia = .httpsOnly
+        while page.crashReports.count == reports { await Task.yield() }
+        isInBackground = true
+        die()
+        isInBackground = false
+        comeToForeground(window.windowScene)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(page.crashReports.last, true)
+
+        page.isTypeset = false
+        page.remoteMedia = .blocked
+        try await waitUntil("画好") { page.isTypeset }
+        XCTAssertEqual(page.crashReports.last, false)
+    }
+
+    /// 后台里的网页常被系统收走，不是文稿的问题：还在后台不载入，载入了多半又被收走，藏着的窗口还会一直载入下去；
+    /// 回到前台再载入，来回多少次都不算接连。
+    func testPagesTakenAwayInTheBackgroundReloadInTheForeground() async throws {
+        let page = PreviewPage()
+        let window = try host(PreviewHost(page: page))
+        defer { window.isHidden = true }
+        let web = try await waitForPreview(in: window, containing: "第一版")
+        try await waitUntil { page.isTypeset }
+        let coordinator = try XCTUnwrap(web.navigationDelegate as? GFMPreviewWebView.Coordinator)
+        var isInBackground = false
+        coordinator.isInBackground = { isInBackground }
+        func die() {
+            page.isTypeset = false
+            web.navigationDelegate?.webViewWebContentProcessDidTerminate?(web)
+        }
+
+        for round in 1...3 {
+            isInBackground = true
+            let reports = page.crashReports.count
+            die()
+            XCTAssertFalse(page.isDrawn)
+            // 载入的话，下一拍就会报横幅收起
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(page.crashReports.count, reports, "第\(round)次：还在后台，不载入")
+            isInBackground = false
+            comeToForeground(window.windowScene)
+            try await waitUntil("第\(round)次回来，重新画好") { page.isTypeset }
+        }
+        // App 挂起以后才没了的，回到前台才知道
+        for round in 1...3 {
+            comeToForeground(window.windowScene)
+            die()
+            try await waitUntil("挂起以后没了，第\(round)次回来，重新画好") { page.isTypeset }
+        }
+        XCTAssertFalse(page.crashReports.contains(true))
+
+        comeToForeground(nil)
+        die()
+        XCTAssertEqual(page.crashReports.last, true, "回来的是别的窗口，这一个照样算接连")
     }
 
     /// 远程图片按设置里那一档直接生效，不用逐篇点：默认和「仅HTTPS」都不去连http的，选「HTTPS与HTTP」马上显示，
@@ -647,6 +930,56 @@ final class PreviewTabTests: XCTestCase {
         return try XCTUnwrap(found, "预览没有排出「\(marker)」")
     }
 
+    /// 记下网页画了哪几版，并且扣住：画好的一直到不了屏幕上，直到 `releaseFrames`。
+    private func holdDrawing(in web: WKWebView) async throws {
+        try await run(
+            """
+            window.drawnTexts = [];
+            const render = MDPreview.render;
+            MDPreview.render = (markdown, options) => { window.drawnTexts.push(markdown); return render(markdown, options); };
+            const nextFrame = window.requestAnimationFrame, hold = (callback) => window.heldFrames.push(callback);
+            window.heldFrames = [];
+            window.requestAnimationFrame = hold;
+            window.releaseFrames = (count) => {
+              window.requestAnimationFrame = nextFrame;
+              window.heldFrames.splice(0, count).forEach((callback) => callback());
+              if (count !== Infinity) window.requestAnimationFrame = hold;
+            };
+            """, in: web
+        )
+    }
+
+    /// 放行最早扣住的几个。不给就全放，以后也不再扣。
+    private func releaseFrames(_ count: Int? = nil, in web: WKWebView) async throws {
+        try await run("releaseFrames(\(count.map(String.init) ?? "Infinity"))", in: web)
+        // 放行以后还有一帧，再回到这边
+        try await Task.sleep(for: .milliseconds(100))
+    }
+
+    /// 等扣住的够这么多。画一遍，等上屏的有三处：排队的、报「字换上了」的、报「公式和图也好了」的。
+    private func waitForHeldFrames(_ count: Int, in web: WKWebView) async throws {
+        var held = 0
+        let deadline = Date().addingTimeInterval(15)
+        while held < count, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+            held = try await web.callAsyncJavaScript("return heldFrames.length", arguments: [:], in: nil, contentWorld: .page) as? Int ?? 0
+        }
+        XCTAssertEqual(held, count)
+    }
+
+    private func drawnTexts(in web: WKWebView) async throws -> [String] {
+        try await web.callAsyncJavaScript("return window.drawnTexts", arguments: [:], in: nil, contentWorld: .page) as? [String] ?? []
+    }
+
+    private func run(_ script: String, _ arguments: [String: Any] = [:], in web: WKWebView) async throws {
+        _ = try await web.callAsyncJavaScript(script, arguments: arguments, in: nil, contentWorld: .page)
+    }
+
+    /// 系统告诉大家：这个窗口要回到前台了。
+    private func comeToForeground(_ scene: UIScene?) {
+        NotificationCenter.default.post(name: UIScene.willEnterForegroundNotification, object: scene)
+    }
+
     /// 滚动位置连续几次读数不变才算停稳（排版、按行号滚动都是异步的）。
     private func settledScrollY(_ web: WKWebView) async throws -> Double {
         var last = -1.0
@@ -718,28 +1051,53 @@ private struct CurrentTabHost: View {
 @MainActor @Observable
 private final class PreviewPage {
     var topInset: CGFloat = 60
+    var remoteMedia = RemoteMediaPolicy.blocked
     var revision = 1
     @ObservationIgnored var text = "第一版。"
     @ObservationIgnored private(set) var textReads = 0
+    /// 预览报上来的
+    @ObservationIgnored var isDrawn = false
+    @ObservationIgnored var isTypeset = false
+    @ObservationIgnored var crashReports: [Bool] = []
+    /// 横幅上的「重新载入」
+    @ObservationIgnored var reload: (() -> Void)?
 
     func readText() -> String {
         textReads += 1
         return text
     }
+
+    /// 改了字，停了笔。
+    func write(_ text: String) {
+        self.text = text
+        revision += 1
+    }
+}
+
+/// 预览此刻显示哪一篇：换了，视图还是同一个，和同一个标签页换文稿一样。
+@MainActor @Observable
+private final class ShownPage {
+    var page: PreviewPage
+    init(_ page: PreviewPage) { self.page = page }
+}
+
+private struct SwitchingPreviewHost: View {
+    let shown: ShownPage
+    var body: some View { PreviewHost(page: shown.page) }
 }
 
 private struct PreviewHost: View {
     let page: PreviewPage
 
     var body: some View {
-        GFMPreviewWebView(
+        var preview = GFMPreviewWebView(
             documentIdentity: ObjectIdentifier(page),
             markdown: { page.readText() },
             revision: page.revision,
             workspaceRootURL: nil,
             documentDirectoryURL: nil,
             initialLine: { 0 },
-            remoteMedia: .blocked,
+            remoteMedia: page.remoteMedia,
             bodyFontSize: 17,
             topContentInset: page.topInset,
             bottomContentInset: 0,
@@ -750,6 +1108,11 @@ private struct PreviewHost: View {
             onOpenLink: { _, _ in },
             onScrollToLine: nil
         )
+        preview.onRendered = { document, _ in page.isDrawn = document == ObjectIdentifier(page) }
+        preview.onTypeset = { page.isTypeset = $0 }
+        preview.onCrashLimitReached = { page.crashReports.append($0) }
+        preview.onRegisterReloadHandler = { page.reload = $0 }
+        return preview
     }
 }
 

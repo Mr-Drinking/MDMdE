@@ -23,15 +23,22 @@ extension WindowModel {
 
     var isCurrentPageDrawn: Bool { isDrawn(currentTab) }
 
+    /// 预览停下了，屏幕上只剩横幅：不拍（网页是空的），也不用等它画好。
+    private var hasCurrentPreviewStopped: Bool {
+        guard currentDisplay != .edit, let session = existingSession(for: currentTab) else { return false }
+        return screen.stoppedPreview == ObjectIdentifier(session)
+    }
+
     /// 不会再变样了：预览里公式和图也补上了。侧滑落地时盖着的画面等到这时才撤，不然先露出没排好的公式。
     var isCurrentPageFinished: Bool {
+        if hasCurrentPreviewStopped { return true }
         guard isCurrentPageDrawn else { return false }
         guard currentDisplay != .edit, let session = existingSession(for: currentTab), session.isLoaded, session.loadError == nil else { return true }
         return screen.isPreviewTypeset
     }
 
     /// 从总览回来时，盖在页面上的缩略图可以撤了：页面画好了，或者没有这一页的画面，盖着的只是个替身。
-    var canUncoverPage: Bool { isCurrentPageDrawn || tabSnapshots[selectedID]?.page != currentPage }
+    var canUncoverPage: Bool { isCurrentPageDrawn || hasCurrentPreviewStopped || tabSnapshots[selectedID]?.page != currentPage }
 
     /// 放不下并排时（竖屏手机），选了并排的看得见的只有预览。
     private func shownDisplay(_ display: DocDisplay) -> DocDisplay {

@@ -21,6 +21,14 @@
   会打断正在进行的公式渲染、断开屏外公式的按需渲染，`render()` 也会提前返回、漏发 `rendered`。Mermaid 另按「轮」计数（`startMermaidRender`）。
 - App 里预览的滚动位置由 `PreviewWebView.swift` 注入 `.defaultClient` 世界的桥接脚本上报；`Web/Preview/src/preview.js` 自己的 `scroll` 监听在 App 里不装
   （页面世界拿不到原生的消息处理器，只给演示页用）。改上报逻辑改桥接脚本；两个世界共用 DOM，程序滚动的「不回报」窗口放在 `dataset.ignoreScrollUntil` 上。
+- 取消等着 `callAsyncJavaScript` 的任务，只是不再管它，已经发给网页的照样执行；网页里换字和排版是一口气做完的，也没法半路停下。
+  连着发就排成队：108 万字连着停 6 次笔，最后一版晚 4.1 秒才出来，同一时刻只画一遍以后是 0.9 秒（iPhone 18 Pro Max 模拟器）。要少画就别发，不能指望取消。
+- 网页看不见时（从窗口拆下来、App 在后台）`requestAnimationFrame` 不触发，等它的 `callAsyncJavaScript` 不会返回，等的时候网页视图也一直被留着：
+  关掉预览正好撞上，整个网页就再也放不掉。等上屏用 `reachScreen`，它看不见时不等。
+- 网页进程没了时，还没返回的 `callAsyncJavaScript` 都以错误返回，比 `webViewWebContentProcessDidTerminate` 还早，错误码是「返回值类型不支持」，看不出是进程没了。
+  重新载入时，旧页面上还等着的则不会马上返回，要等网页里垃圾回收。所以不看错误码、不等它，重新载入时取消掉（`cancelPendingRender`；WebKit 源码，27.3 SDK 对应的标签 `WebKit-7626.1.17.10.5`）。
+- 等一个没人引用、一直不兑现的 promise，它会被网页当垃圾回收，`callAsyncJavaScript` 带着错误返回，看着像等到了。用例里造「一直画不完」的图，要把 `resolve` 存到 `window` 上（iOS 27.3 模拟器）。
+- 网页报 `rendered`（字、公式和图都排好了）不等于撑住了：图片这以后才解码，图太多的文稿是画完才超出内存、被系统收走的。不能拿它清崩溃次数（ADR-003「网页进程没了」）。
 - 透明的网页视图（`isOpaque = false`）滚动条一律是黑的：WebKit只替不透明的按页面背景挑黑白，透明的当成浅色背景，深色页面上就看不见。
   `scrollView.indicatorStyle`设成`.default`等于交还给它挑，还是黑的，要按深浅色写明`.white`、`.black`，并在`UITraitUserInterfaceStyle`变化时重设
   （`PreviewWebView.swift`的`updateIndicatorStyle`，iOS 27.3模拟器）。页面里的代码块、宽表格、公式各有自己的滚动视图，跟着系统深浅色走，不用管。

@@ -145,7 +145,6 @@ private struct DocumentSessionContentView: View {
         var session: SessionID, display: DocDisplay
     }
 
-    @State private var previewCrashed = false
     @State private var previewActions = PreviewActions()
 
     // 网页视图建立时注册重载、读顶行两个动作，注册本身无需触发页面更新。
@@ -217,7 +216,7 @@ private struct DocumentSessionContentView: View {
                             recoveryBanner
                         }
                     }
-                    if showsPreview && previewCrashed {
+                    if showsPreview, model.screen.stoppedPreview == ObjectIdentifier(session) {
                         previewCrashedBanner
                     }
                 }
@@ -266,10 +265,9 @@ private struct DocumentSessionContentView: View {
         .onChange(of: allowsSplit) { _, _ in
             if showsSplit { alignEditorToPreview() }
         }
-        // 换了文稿看会话身份，不看路径：打开新位置或切到新原件时会话身份改变，熔断横幅按新会话复位。
+        // 换了文稿看会话身份，不看路径：打开新位置或切到新原件时会话身份改变。
         .onChange(of: ObjectIdentifier(session)) { _, _ in
             wireCloseCommand()
-            previewCrashed = false
         }
         .onChange(of: Shown(session: session.id, display: display)) { old, new in
             // 换了文稿，显示方式跟着那一页走，不是在这一篇里切换：编辑区、预览都停在离开时的地方，不互相对
@@ -438,10 +436,8 @@ private struct DocumentSessionContentView: View {
         preview.onScrollChromeUpdate = { sample in
             onScrollChromeUpdate(sample)
         }
-        preview.onCrashLimitReached = { crashed in
-            if previewCrashed != crashed {
-                previewCrashed = crashed
-            }
+        preview.onCrashLimitReached = { [weak model, document = ObjectIdentifier(session)] hasStopped in
+            model?.screen.previewStopped(hasStopped ? document : nil)
         }
         preview.onRegisterScrollToLineHandler = { handler in
             // 编辑器滚动、大纲跳转时直接调用预览滚动，不经 SwiftUI 重算（审计第十节第 5 部分第 1 条）

@@ -7,7 +7,8 @@
 //   · 严格路径边界与符号链接校验 + 媒体扩展名白名单 + sandbox CSP，杜绝越权读取与同源脚本注入；
 //   · 默认 CSP 屏蔽远程图片/媒体加载，放行哪些按设置里选的那一档（RemoteMediaPolicy）；
 //   · 导航全拦截（仅放行外壳 index.html）、WKContentWorld.defaultClient 桥接隔离、WKUIDelegate 禁预取；
-//   · 网页进程连续崩溃两次熔断停止重载、任务可取消、直接行号滚动通道避免长文主线程比对字符串。
+//   · 同一篇同一时刻只画一遍，画完取最新的；网页进程没了自动重新载入，接连没了两次就停下（PreviewCrashLimit）；
+//   · 直接行号滚动通道，避免长文主线程比对字符串。
 
 import Foundation
 import MarkdownCore
@@ -676,6 +677,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
     var onUserBeganScrolling: (() -> Void)?
     /// 滚动状态报给顶栏收起逻辑（ScrollChromeState）。取自网页视图自己的滚动视图，能分清按下、松手、停稳
     var onScrollChromeUpdate: ((ScrollChromeSample) -> Void)?
+    /// 网页接连没了两次，停下了没有（`PreviewCrashLimit.hasStopped`）。停下、开始载入、画好、拆掉时各报一次
     var onCrashLimitReached: ((Bool) -> Void)?
     var onRegisterScrollToLineHandler: ((@escaping (Double) -> Void) -> Void)?
     var onRegisterFlashHandler: ((@escaping (Int) -> Void) -> Void)?
@@ -683,9 +685,9 @@ struct GFMPreviewWebView: UIViewRepresentable {
     /// 问网页此刻停在源码哪一行（带小数）；还没画出这一篇时答 nil
     var onRegisterTopLineReader: ((@escaping () async -> Double?) -> Void)?
     var onRegisterView: ((@escaping () -> UIView?) -> Void)?
-    /// 画好了哪一篇；重新载入、拆掉时为 nil。第二个参数是哪个网页视图。同一个网页换文稿要重新渲染，这之前还是上一篇
+    /// 画好了哪一篇；网页没了、重新载入、拆掉时为 nil。第二个参数是哪个网页视图。同一个网页换文稿要重新渲染，这之前还是上一篇
     var onRendered: ((_ document: ObjectIdentifier?, _ view: ObjectIdentifier) -> Void)?
-    /// 开始重排时报 false，公式和图都补上了报 true
+    /// 开始重排时报 false；公式和图都补上了，也没有更新的一版等着画，报 true
     var onTypeset: ((Bool) -> Void)?
 
     func makeCoordinator() -> Coordinator {
@@ -815,17 +817,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
             // 同一篇文稿跨目录移动：只换 <base> 不会让 WebKit 重新请求已经解析过的图片和视频，保留阅读位置重新渲染一次
             coord.invalidateRenderKeepingReadingPosition()
         }
-        coord.updateIfNeeded(
-            documentIdentity: documentIdentity,
-            markdown: markdown,
-            revision: revision,
-            bodyFontSize: bodyFontSize,
-            topInset: topContentInset,
-            bottomInset: bottomContentInset,
-            leadingInset: leadingContentInset,
-            trailingInset: trailingContentInset,
-            usesOLEDBlack: usesOLEDBlack
-        )
+        coord.updateIfNeeded()
     }
 
     /// 滚动条和 Safari 一样：深色背景用白的，浅色背景用黑的。WebKit 只替不透明的网页视图按背景挑颜色，
@@ -835,8 +827,11 @@ struct GFMPreviewWebView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
-        let onRendered = coordinator.parent.onRendered, view = ObjectIdentifier(coordinator)
-        Task { @MainActor in onRendered?(nil, view) }
+        let parent = coordinator.parent, view = ObjectIdentifier(coordinator)
+        Task { @MainActor in
+            parent.onRendered?(nil, view)
+            parent.onCrashLimitReached?(false)
+        }
         coordinator.webView = nil
         coordinator.cancelPendingRender()
         webView.stopLoading()
@@ -946,8 +941,13 @@ struct GFMPreviewWebView: UIViewRepresentable {
         private var lastTrailingInset: CGFloat = 0
         private var lastReportedTopLine: Double = 0
         private var lastSyncedLine: Double?
+        /// 网页正在画的那一遍，字到了屏幕上才清掉（公式和图随后补，不算在里面）
         private var renderTask: Task<Void, Never>?
-        private var consecutiveCrashCount = 0
+        private var crashLimit = PreviewCrashLimit()
+        /// 此刻。用例换掉它，不用真的等。
+        var now: () -> ContinuousClock.Instant = { .now }
+        /// 这个窗口在不在后台。用例换掉它，不用真的退出去。
+        lazy var isInBackground: () -> Bool = { [weak self] in self?.webView?.window?.windowScene?.activationState == .background }
         /// 音视频占着页面上哪几块。
         private var mediaFrames: [CGRect] = []
 
@@ -963,6 +963,10 @@ struct GFMPreviewWebView: UIViewRepresentable {
             self.activeDocumentIdentity = parent.documentIdentity
             self.lastReportedTopLine = parent.initialLine()
             self.loadedRemoteMedia = parent.remoteMedia
+            super.init()
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(sceneWillEnterForeground), name: UIScene.willEnterForegroundNotification, object: nil
+            )
         }
 
         /// 换了文稿（会话不同）时复位上一篇留下的崩溃计数、目标同步行与滚动基线，避免串稿或熔断横幅卡死在新文稿上。
@@ -972,10 +976,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
             activeDocumentIdentity = identity
             lastSyncedLine = nil
             lastReportedTopLine = parent.initialLine()
-            if consecutiveCrashCount > 0 {
-                consecutiveCrashCount = 0
-                parent.onCrashLimitReached?(false)
-            }
+            crashLimit.startOver()
             return true
         }
 
@@ -1003,7 +1004,11 @@ struct GFMPreviewWebView: UIViewRepresentable {
             lastBaseURL = ""
             lastRenderedDocumentIdentity = nil
             // 可能正在更新视图，等这一轮过了再报
-            Task { @MainActor in self.parent.onRendered?(nil, ObjectIdentifier(self)) }
+            Task { @MainActor in
+                self.parent.onRendered?(nil, ObjectIdentifier(self))
+                // 停下以后改了设置也会载入，画好了横幅才收：没画好又没了，不能只剩一片空白
+                self.parent.onCrashLimitReached?(self.crashLimit.hasStopped)
+            }
             lastRenderedRevision = -1
             lastOLED = nil
             lastFontSize = nil
@@ -1015,8 +1020,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
         }
 
         func manualReloadAfterCrash() {
-            consecutiveCrashCount = 0
-            parent.onCrashLimitReached?(false)
+            crashLimit.startOver()
             loadPreviewShell(remoteMedia: parent.remoteMedia)
         }
 
@@ -1069,29 +1073,24 @@ struct GFMPreviewWebView: UIViewRepresentable {
             return try? await webView.callAsyncJavaScript("return MDPreview.topLine()", contentWorld: .page) as? Double
         }
 
-        func updateIfNeeded(
-            documentIdentity: ObjectIdentifier,
-            markdown: () -> String,
-            revision: Int,
-            bodyFontSize: CGFloat,
-            topInset: CGFloat,
-            bottomInset: CGFloat,
-            leadingInset: CGFloat,
-            trailingInset: CGFloat,
-            usesOLEDBlack: Bool
-        ) {
+        /// 网页和 `parent` 此刻的样子对不上的，换过去。视图更新、网页就绪、画完一遍时各来比一次。
+        func updateIfNeeded() {
             guard isPageReady, let webView else { return }
 
+            let usesOLEDBlack = parent.usesOLEDBlack
             if lastOLED != usesOLEDBlack {
                 lastOLED = usesOLEDBlack
                 webView.evaluateJavaScript("MDPreview.setOLED(\(usesOLEDBlack ? "true" : "false")); 0", in: nil, in: .page, completionHandler: nil)
             }
 
+            let bodyFontSize = parent.bodyFontSize
             if lastFontSize == nil || abs((lastFontSize ?? 0) - bodyFontSize) > 0.25 {
                 lastFontSize = bodyFontSize
                 webView.evaluateJavaScript("MDPreview.setFontSize(\(bodyFontSize)); 0", in: nil, in: .page, completionHandler: nil)
             }
 
+            let topInset = parent.topContentInset, bottomInset = parent.bottomContentInset
+            let leadingInset = parent.leadingContentInset, trailingInset = parent.trailingContentInset
             if lastTopInset == nil
                 || abs((lastTopInset ?? 0) - topInset) > 0.5
                 || abs((lastBottomInset ?? 0) - bottomInset) > 0.5
@@ -1110,14 +1109,16 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 )
             }
 
-            if lastRenderedDocumentIdentity != documentIdentity || lastRenderedRevision != revision {
-                let firstRender = (lastRenderedRevision == -1 || lastRenderedDocumentIdentity != documentIdentity)
-                lastRenderedDocumentIdentity = documentIdentity
-                lastRenderedRevision = revision
-                let targetLine = firstRender ? (lastSyncedLine ?? parent.initialLine()) : nil
-                if let targetLine { lastReportedTopLine = targetLine }
-                renderMarkdown(markdown(), line: targetLine)
-            }
+            let switchesDocument = lastRenderedDocumentIdentity != parent.documentIdentity
+            guard switchesDocument || lastRenderedRevision != parent.revision else { return }
+            // 同一篇还在画，这一版先不发：开始了停不下来，发了只会排队。画完再来比，那时取最新的，中间几版不画
+            guard switchesDocument || renderTask == nil else { return }
+            let firstRender = switchesDocument || lastRenderedRevision == -1
+            lastRenderedDocumentIdentity = parent.documentIdentity
+            lastRenderedRevision = parent.revision
+            let targetLine = firstRender ? (lastSyncedLine ?? parent.initialLine()) : nil
+            if let targetLine { lastReportedTopLine = targetLine }
+            renderMarkdown(parent.markdown(), line: targetLine)
         }
 
         private func renderMarkdown(_ markdown: String, line: Double?) {
@@ -1129,14 +1130,19 @@ struct GFMPreviewWebView: UIViewRepresentable {
             if let line { options["line"] = line }
             renderTask = Task { @MainActor [weak self, weak webView] in
                 guard !Task.isCancelled, let webView else { return }
+                // 不等 `render` 答应的那一声：那要等公式和图，它们慢，来了新的一版该让路。出错了也往下走，不能从此不再更新
                 _ = try? await webView.callAsyncJavaScript(
-                    "await MDPreview.render(markdown, options); return 0;",
+                    "MDPreview.render(markdown, options); return 0;",
                     arguments: ["markdown": markdown, "options": options],
                     in: nil,
                     contentWorld: .page
                 )
-                if Task.isCancelled { return }
-                self?.renderTask = nil
+                // 网页没了、重新载入了，不去新的那一页上等
+                guard !Task.isCancelled else { return }
+                await self?.reachScreen()
+                guard let self, !Task.isCancelled else { return }
+                renderTask = nil
+                updateIfNeeded()
             }
         }
 
@@ -1234,9 +1240,18 @@ struct GFMPreviewWebView: UIViewRepresentable {
 
         /// 等网页里刚换上的真的到了屏幕上：让它自己再画两帧。不能按固定的时间等，刚建的网页要先把整页交出来，
         /// 字换上以后还要两三百毫秒才看得见（iOS 27.3 模拟器）。
+        /// 看不见的网页不画（拆下来了、App 在后台），不等它：等的时候留着网页视图不放，拆下来的就再也放不掉了。
         private func reachScreen() async {
             _ = try? await webView?.callAsyncJavaScript(
-                "await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))",
+                """
+                if (document.hidden) return;
+                const wait = new AbortController();
+                await new Promise((done) => {
+                  requestAnimationFrame(() => requestAnimationFrame(done));
+                  document.addEventListener('visibilitychange', done, { signal: wait.signal });
+                });
+                wait.abort();
+                """,
                 arguments: [:], in: nil, contentWorld: .page
             )
         }
@@ -1253,17 +1268,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 isPageReady = true
                 lastBaseURL = ""
                 updateBaseIfNeeded()
-                updateIfNeeded(
-                    documentIdentity: parent.documentIdentity,
-                    markdown: parent.markdown,
-                    revision: parent.revision,
-                    bodyFontSize: parent.bodyFontSize,
-                    topInset: parent.topContentInset,
-                    bottomInset: parent.bottomContentInset,
-                    leadingInset: parent.leadingContentInset,
-                    trailingInset: parent.trailingContentInset,
-                    usesOLEDBlack: parent.usesOLEDBlack
-                )
+                updateIfNeeded()
             case "shown":
                 guard (dict["serial"] as? NSNumber)?.intValue == renderSerial, let identity = lastRenderedDocumentIdentity else { return }
                 shownSerial = renderSerial
@@ -1278,14 +1283,17 @@ struct GFMPreviewWebView: UIViewRepresentable {
                     CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3])
                 }
             case "rendered":
-                consecutiveCrashCount = 0
-                parent.onCrashLimitReached?(false)
+                crashLimit.pageDidDraw(at: now())
+                parent.onCrashLimitReached?(crashLimit.hasStopped)
                 // 换文稿时，上一篇的这一声可能刚好迟到
                 let serial = renderSerial
                 guard shownSerial == serial else { return }
                 Task {
                     await self.reachScreen()
-                    if self.webView != nil, self.renderSerial == serial { self.parent.onTypeset?(true) }
+                    // 画的途中又改了的，还要再画一遍，不算排好
+                    if self.webView != nil, self.renderSerial == serial, self.lastRenderedRevision == self.parent.revision {
+                        self.parent.onTypeset?(true)
+                    }
                 }
             case "scroll":
                 if let line = (dict["line"] as? NSNumber)?.doubleValue,
@@ -1323,19 +1331,30 @@ struct GFMPreviewWebView: UIViewRepresentable {
             parent.onScrollChromeUpdate?(ScrollChromeSample(.scrollEnded, scrollView: scrollView))
         }
 
-        // MARK: 网页进程被系统终止后的熔断与恢复（连续崩溃 2 次即停止自动重载）
+        // MARK: 网页进程没了：自动重新载入，接连没了两次就停下（PreviewCrashLimit）
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             cancelPendingRender()
             isPageReady = false
+            lastRenderedDocumentIdentity = nil
             lastRenderedRevision = -1
-            consecutiveCrashCount += 1
-            if consecutiveCrashCount >= 2 {
+            preserveScrollLineForShellReload()
+            // 网页空了，不能还算画好：总览的缩略图会照着拍成一片白
+            parent.onRendered?(nil, ObjectIdentifier(self))
+            // 后台里的网页常被系统收走，当场载入多半又被收走。回到前台再载入，也不算文稿的问题
+            guard !isInBackground() else { return }
+            guard crashLimit.pageDidCrash(at: now()) else {
                 parent.onCrashLimitReached?(true)
                 return
             }
-            preserveScrollLineForShellReload()
             loadPreviewShell(remoteMedia: parent.remoteMedia)
+        }
+
+        /// 回到前台：在后台没了的这时载入。挂起以后才没了的，系统可能在这之后才告诉，也从头数。停下了的不自己再试。
+        @objc private func sceneWillEnterForeground(_ notification: Notification) {
+            guard let scene = webView?.window?.windowScene, notification.object as? UIScene === scene, !crashLimit.hasStopped else { return }
+            crashLimit.startOver()
+            if needsShellReload { loadPreviewShell(remoteMedia: parent.remoteMedia) }
         }
     }
 }

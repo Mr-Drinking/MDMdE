@@ -280,19 +280,10 @@ final class WorkspaceStore {
         do {
             try fm.createDirectory(at: root, withIntermediateDirectories: true)
             defaults.set(true, forKey: Self.seededKey)
-            let welcome = """
-            # 欢迎使用斟酌
-
-            斟酌是写Markdown的编辑器。文稿就是普通的文件，存在这台设备上或你选择的文件夹里，在“文件”App中也能看到。
-
-            ## 从这里开始
-
-            1. **写作**：键盘上方的格式栏可以加粗、改标题、加列表和链接。光标停在链接上时，编辑菜单里可以打开它。
-            2. **预览**：轻点眼睛按钮查看排版效果。宽屏上可以左右并排，两边一起滚动；按住眼睛按钮可以换一种预览方式。
-            3. **标签页**：每个标签页记得自己的位置和撤销记录。上拉底部的面板或打开边栏，可以浏览全部文件。
-            4. **打开文件夹**：在起始页或文件面板里选“打开文件夹…”，就能直接编辑“文件”App中的其他文件夹。
-            """
-            try TextNormalizer.encode(welcome).write(to: root.appending(path: "欢迎使用斟酌.md"))
+            // 重新写一份，不拷贝：拷贝会把安装包里的修改日期一起带过来
+            if let welcome = Bundle.main.url(forResource: "Welcome", withExtension: "md") {
+                try Data(contentsOf: welcome).write(to: root.appending(path: "欢迎使用斟酌.md"))
+            }
 
             #if DEBUG
             // 调试版保留测试样例复制到默认工作区，便于开发与模拟器验收；Release 构建不打包也不写入用户工作区

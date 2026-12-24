@@ -183,6 +183,22 @@ final class WorkspaceStoreTests: XCTestCase {
         return WindowModel(shared: SharedAppStore(store: store), isPrimaryWindow: false)
     }
 
+    /// 首次启动写一篇《欢迎使用斟酌》：打进了包、写得出来，编码合规则。文稿里说了可以删，删掉以后重开不能又冒出来。
+    func testWelcomeDocumentIsWrittenOnceAndStaysDeleted() throws {
+        let (root, defaults) = makeIsolatedStorage()
+        let documents = root.appending(path: "Documents", directoryHint: .isDirectory)
+        let welcome = documents.appending(path: "\(WorkspaceStore.defaultWorkspaceName)/欢迎使用斟酌.md")
+        _ = WorkspaceStore(defaults: defaults, documentsDirectoryURL: documents)
+        let data = try Data(contentsOf: welcome)
+        let text = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertTrue(text.hasPrefix("# 欢迎使用斟酌\n"))
+        XCTAssertEqual(TextNormalizer.encode(text), data, "应是UTF-8、无BOM、LF")
+
+        try FileManager.default.removeItem(at: welcome)
+        _ = WorkspaceStore(defaults: defaults, documentsDirectoryURL: documents)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: welcome.path))
+    }
+
     func testRootCreationAndRenameCoexistCleanlyWithDeviceScopedExternalWorkspace() async throws {
         let model = try makeWindow()
         let store = model.store

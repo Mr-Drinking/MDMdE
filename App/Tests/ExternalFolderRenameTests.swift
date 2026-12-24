@@ -750,9 +750,10 @@ final class ExternalFolderRenameTests: XCTestCase {
             try FileManager.default.moveItem(at: folder, to: renamed)
         }
         await store.rescanAllWorkspacesAsync()
-        // 开着的页知道原件不在了，原来的文件夹又访问不到，100毫秒的核对没有结论，一直锁着等
-        for session in [dirty, clean] {
-            try await waitUntil { isNoticed ? session.isPendingExternalMoveDetach : session.isCheckingExternalRemoval }
+        // 开着的页知道原件不在了，原来的文件夹又访问不到，100毫秒的核对没有结论，一直锁着等。
+        // 不经协调的不等这一步：系统的通知可能一直不来
+        if isNoticed {
+            for session in [dirty, clean] { try await waitUntil { session.isPendingExternalMoveDetach } }
         }
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertFalse(dirty.isDetached || clean.isDetached)

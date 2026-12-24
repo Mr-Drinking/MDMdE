@@ -657,6 +657,9 @@ final class WindowDialogPresentationTests: XCTestCase {
     /// 只忽略`.container`或分两次忽略`.container`和`.keyboard`时，底部会退缩一个主屏指示条的高度（34pt），
     /// 导致收起键盘瞬间底端文字被齐齐截断。
     func testPagesKeepFullHeightWhileKeyboardIsShown() async throws {
+        guard try await systemFieldBringsUpTheKeyboard() else {
+            throw XCTSkip("模拟器不出软键盘，先在Device Hub里打开（docs/pitfalls/keyboard.md）")
+        }
         try await launch()
         guard window.safeAreaInsets.bottom > 0 else {
             throw XCTSkip("当前设备底部无安全区，无法检测底部安全区退缩")
@@ -764,6 +767,37 @@ final class WindowDialogPresentationTests: XCTestCase {
     }
 
     // MARK: - 工具
+
+    /// 系统自己的输入框弹不弹得出软键盘。它也弹不出来是模拟器的事（按接着实体键盘处理，这时`GCKeyboard.coalesced`可能是空的，不能拿来判断）；
+    /// 它弹得出来，页面里却不出来，就是斟酌的问题。
+    private func systemFieldBringsUpTheKeyboard() async throws -> Bool {
+        let probe = UIWindow(windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene))
+        let field = UITextField(frame: CGRect(x: 20, y: 100, width: 200, height: 40))
+        probe.addSubview(field)
+        probe.makeKeyAndVisible()
+        defer { probe.isHidden = true }
+        var isShown = false, isHidden = false
+        let center = NotificationCenter.default
+        let observers = [
+            center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { note in
+                let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+                MainActor.assumeIsolated {
+                    if let end, probe.bounds.intersection(probe.convert(end, from: nil)).height > SoftwareKeyboard.minimumCoveredHeight { isShown = true }
+                }
+            },
+            center.addObserver(forName: UIResponder.keyboardDidHideNotification, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { isHidden = true }
+            },
+        ]
+        defer { observers.forEach(center.removeObserver) }
+        XCTAssertTrue(field.becomeFirstResponder())
+        let deadline = Date(timeIntervalSinceNow: 8)
+        while !isShown, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        field.resignFirstResponder()
+        // 键盘收完才关窗口（docs/pitfalls/keyboard.md）
+        if isShown { try await waitUntil("试出来的键盘收起") { isHidden } }
+        return isShown
+    }
 
     private var image: URL { root.appending(path: "图.png") }
 

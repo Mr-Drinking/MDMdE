@@ -62,6 +62,8 @@ public struct TextEdit: Equatable, Sendable {
 }
 
 /// 整篇文档里「不做行内解析」的区间：已闭合的 YAML 头、围栏代码块、缩进代码块与 `$$` 块级公式，按位置排好序。
+/// 标记按码元认，不按 `Character`：后面跟着组合附加符号（U+0301、U+FE0F、U+200D）的照样是标记，U+1FEF 不是反引号。
+/// CommonMark 和预览用的 markdown-it 都按码位看，编辑器的代码底色这样才和预览一致。
 public struct CodeBlockMap: Equatable, Sendable {
     public enum BlockKind: Equatable, Sendable {
         case frontmatter
@@ -81,26 +83,28 @@ public struct CodeBlockMap: Equatable, Sendable {
     public var ranges: [NSRange] { entries.map(\.range) }
 
     public init(text: String) {
-        let content = text as NSString
-        let totalLength = content.length
+        self.init(utf16Units: text.utf16Units)
+    }
+
+    /// 每改一次字，整篇都要重认一遍，所以只看码元，不逐行建字符串。
+    init(utf16Units units: [UInt16]) {
+        let totalLength = units.count
         guard totalLength > 0 else { return }
 
         var location = 0
 
         // 1. 仅识别已闭合的文首 YAML Frontmatter（第 0 行无缩进的 `---`，且后续存在无缩进的 `---` 或 `...`）
-        let firstLineRange = content.lineRange(for: NSRange(location: 0, length: 0))
-        let firstRaw = Self.stripTrailingNewlines(content.substring(with: firstLineRange))
-        if Self.isExactUnindentedMarker(firstRaw, marker: "---") {
-            var scanLoc = NSMaxRange(firstLineRange)
+        let firstLine = Line(units, at: 0)
+        if Self.isExactUnindentedMarker(firstLine, marker: "-") {
+            var scanLoc = NSMaxRange(firstLine.range)
             var foundCloseEnd: Int?
             while scanLoc < totalLength {
-                let lr = content.lineRange(for: NSRange(location: scanLoc, length: 0))
-                let raw = Self.stripTrailingNewlines(content.substring(with: lr))
-                if Self.isExactUnindentedMarker(raw, marker: "---") || Self.isExactUnindentedMarker(raw, marker: "...") {
-                    foundCloseEnd = NSMaxRange(lr)
+                let line = Line(units, at: scanLoc)
+                if Self.isExactUnindentedMarker(line, marker: "-") || Self.isExactUnindentedMarker(line, marker: ".") {
+                    foundCloseEnd = NSMaxRange(line.range)
                     break
                 }
-                scanLoc = NSMaxRange(lr)
+                scanLoc = NSMaxRange(line.range)
             }
             if let closeEnd = foundCloseEnd {
                 entries.append(Entry(range: NSRange(location: 0, length: closeEnd), kind: .frontmatter))
@@ -110,7 +114,7 @@ public struct CodeBlockMap: Equatable, Sendable {
 
         // 2. 扫描围栏代码块、`$$` 公式块与 4 空格/Tab 缩进代码块
         var fenceStart: Int?
-        var fenceMarker = ""
+        var fenceMarker: Unicode.Scalar = "`", fenceLength = 0
         var fenceKind: BlockKind = .fencedCode
 
         var indentedStart: Int?
@@ -128,28 +132,20 @@ public struct CodeBlockMap: Equatable, Sendable {
         }
 
         while location < totalLength {
-            let lineRange = content.lineRange(for: NSRange(location: location, length: 0))
-            let rawLine = Self.stripTrailingNewlines(content.substring(with: lineRange))
-            let indentCols = Self.leadingIndentColumns(rawLine)
-            let isBlank = Self.isBlankLine(rawLine)
-            let trimmedLeft = Self.dropLeadingSpacesAndTabs(rawLine)
+            let line = Line(units, at: location)
+            let lineRange = line.range, indentCols = line.indentCols
 
             if let start = fenceStart {
-                if fenceMarker == "$$" {
-                    let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-                    if Self.isClosingDollarFence(trimmed) {
+                if fenceMarker == "$" {
+                    if Self.closingDollars(in: line) != nil {
                         entries.append(Entry(range: NSRange(location: start, length: NSMaxRange(lineRange) - start), kind: .mathBlock))
                         fenceStart = nil
                         canInterruptWithIndented = true
                         inListContext = false
                     }
-                } else if indentCols <= 3,
-                          let ch = fenceMarker.first,
-                          trimmedLeft.hasPrefix(fenceMarker)
-                {
-                    let run = trimmedLeft.prefix(while: { $0 == ch }).count
-                    let afterClose = trimmedLeft.dropFirst(run)
-                    if run >= fenceMarker.count && afterClose.allSatisfy({ $0 == " " || $0 == "\t" }) {
+                } else if indentCols <= 3 {
+                    let run = line.run(of: fenceMarker)
+                    if run >= fenceLength && line.isBlank(from: run) {
                         entries.append(Entry(range: NSRange(location: start, length: NSMaxRange(lineRange) - start), kind: fenceKind))
                         fenceStart = nil
                         canInterruptWithIndented = true
@@ -160,7 +156,7 @@ public struct CodeBlockMap: Equatable, Sendable {
                 continue
             }
 
-            if isBlank {
+            if line.isBlank(from: 0) {
                 // 缩进代码块内部允许夹空行，等待后续缩进行决定是否把末尾空行裁剪
                 canInterruptWithIndented = true
                 location = NSMaxRange(lineRange)
@@ -179,12 +175,11 @@ public struct CodeBlockMap: Equatable, Sendable {
             }
 
             // 围栏代码块（0–3 空格缩进；反引号围栏的 info string 不能包含反引号）
-            if indentCols <= 3, (trimmedLeft.hasPrefix("```") || trimmedLeft.hasPrefix("~~~")) {
-                let marker = trimmedLeft.first!
-                let run = trimmedLeft.prefix(while: { $0 == marker }).count
-                let info = trimmedLeft.dropFirst(run)
-                if !(marker == "`" && info.contains("`")) {
-                    fenceMarker = String(repeating: marker, count: run)
+            if indentCols <= 3, let marker = line[0], marker == "`" || marker == "~" {
+                let run = line.run(of: marker)
+                if run >= 3 && !(marker == "`" && (run..<line.count).contains { line[$0] == "`" }) {
+                    fenceMarker = marker
+                    fenceLength = run
                     fenceKind = .fencedCode
                     fenceStart = lineRange.location
                     canInterruptWithIndented = false
@@ -195,14 +190,14 @@ public struct CodeBlockMap: Equatable, Sendable {
             }
 
             // 块级公式（0–3 空格缩进，`$$` 开头）
-            if indentCols <= 3, trimmedLeft.hasPrefix("$$") {
-                let trimmed = trimmedLeft.trimmingCharacters(in: .whitespaces)
-                if Self.isSingleLineDollarBlock(trimmed) {
+            if indentCols <= 3, line[0] == "$", line[1] == "$" {
+                // 独立一行的 `$$ ... $$`；中间是空的 `$$$$` 不算
+                if let close = Self.closingDollars(in: line), close > 2 {
                     entries.append(Entry(range: lineRange, kind: .mathBlock))
                     canInterruptWithIndented = true
                     inListContext = false
                 } else {
-                    fenceMarker = "$$"
+                    fenceMarker = "$"
                     fenceKind = .mathBlock
                     fenceStart = lineRange.location
                     canInterruptWithIndented = false
@@ -214,7 +209,7 @@ public struct CodeBlockMap: Equatable, Sendable {
 
             // 缩进代码块（>= 4 列缩进，且不能打断普通段落，也不能误把嵌套列表项当成缩进代码块）
             if indentCols >= 4, canInterruptWithIndented {
-                if !(inListContext && Self.looksLikeListMarker(trimmedLeft)) {
+                if !(inListContext && Self.looksLikeListMarker(line)) {
                     indentedStart = lineRange.location
                     indentedLastNonBlankEnd = NSMaxRange(lineRange)
                     inListContext = false
@@ -224,10 +219,10 @@ public struct CodeBlockMap: Equatable, Sendable {
             }
 
             // 更新段落 / 列表状态，决定下一行若出现 4 空格能否开缩进代码块
-            if indentCols <= 3 && Self.isBlockBoundaryLine(trimmedLeft) {
+            if indentCols <= 3 && Self.isBlockBoundaryLine(line) {
                 canInterruptWithIndented = true
-                inListContext = Self.looksLikeListMarker(trimmedLeft)
-            } else if inListContext && Self.looksLikeListMarker(trimmedLeft) {
+                inListContext = Self.looksLikeListMarker(line)
+            } else if inListContext && Self.looksLikeListMarker(line) {
                 canInterruptWithIndented = true
             } else {
                 canInterruptWithIndented = false
@@ -249,22 +244,52 @@ public struct CodeBlockMap: Equatable, Sendable {
 
     // MARK: - 行解析辅助
 
-    private static func stripTrailingNewlines(_ line: String) -> String {
-        var scalars = Substring.UnicodeScalarView(line.unicodeScalars)
-        while let last = scalars.last, last == "\n" || last == "\r" {
-            scalars = scalars.dropLast()
+    /// 一行：在全文里的区间（连同断行）、缩进占几列（算法同 `leadingIndentColumns`）、缩进以后到行尾有几个码元。要看哪个码元再去取。
+    private struct Line {
+        let range: NSRange, indentCols: Int, count: Int
+        private let units: [UInt16], first: Int
+
+        /// 分行照 `NSString.lineRange`。`LineIndex` 只认 LF、CR、CRLF，要和预览的行号一致，两边口径不要合成一个。
+        init(_ units: [UInt16], at start: Int) {
+            var end = start, cols = 0
+            while end < units.count, units[end] == 0x20 || units[end] == 0x09 {
+                cols += units[end] == 0x20 ? 1 : 4 - (cols % 4)
+                end += 1
+            }
+            (self.units, first, indentCols) = (units, end, cols)
+            scan: while end < units.count {
+                switch units[end] {
+                case 0x0A, 0x0D, 0x85, 0x2028, 0x2029: break scan
+                default: end += 1
+                }
+            }
+            var next = min(end + 1, units.count)
+            if next < units.count, units[end] == 0x0D, units[next] == 0x0A { next += 1 }
+            // LF、CR 不算在行里；U+0085、U+2028、U+2029 留在行里，以它们结尾的不是空行，也不是闭合的围栏
+            if end < units.count, units[end] > 0x0D { end = next }
+            count = end - first
+            range = NSRange(location: start, length: next - start)
         }
-        return String(scalars)
+
+        /// 缩进以后的第 `offset` 个码元，不在这一行里就是 nil。代理项什么标记都不是，当成 U+FFFD。
+        subscript(offset: Int) -> Unicode.Scalar? {
+            offset >= 0 && offset < count ? Unicode.Scalar(units[first + offset]) ?? "\u{FFFD}" : nil
+        }
+
+        /// 缩进以后连着几个 `marker`。
+        func run(of marker: Unicode.Scalar) -> Int {
+            (0..<count).first { self[$0] != marker } ?? count
+        }
+
+        /// 从第 `offset` 个码元到行尾只有空格和 Tab。
+        func isBlank(from offset: Int) -> Bool {
+            (offset..<count).allSatisfy { self[$0] == " " || self[$0] == "\t" }
+        }
     }
 
-    private static func isExactUnindentedMarker(_ rawWithoutNewline: String, marker: String) -> Bool {
-        guard rawWithoutNewline.hasPrefix(marker) else { return false }
-        let rest = rawWithoutNewline.dropFirst(marker.count)
-        return rest.allSatisfy { $0 == " " || $0 == "\t" }
-    }
-
-    private static func isBlankLine(_ rawWithoutNewline: String) -> Bool {
-        rawWithoutNewline.unicodeScalars.allSatisfy { $0 == " " || $0 == "\t" }
+    /// 没有缩进，正好三个 `marker`，后面只有空格和 Tab。
+    private static func isExactUnindentedMarker(_ line: Line, marker: Unicode.Scalar) -> Bool {
+        line.indentCols == 0 && line.run(of: marker) == 3 && line.isBlank(from: 3)
     }
 
     /// 行首缩进占几列：空格算 1 列，Tab 补到 4 的倍数。
@@ -278,56 +303,31 @@ public struct CodeBlockMap: Equatable, Sendable {
         return cols
     }
 
-    private static func dropLeadingSpacesAndTabs(_ rawWithoutNewline: String) -> Substring {
-        rawWithoutNewline.drop(while: { $0 == " " || $0 == "\t" })
-    }
-
-    private static func looksLikeListMarker(_ trimmedLeft: Substring) -> Bool {
-        if let f = trimmedLeft.first, f == "-" || f == "*" || f == "+" {
-            let next = trimmedLeft.dropFirst().first
-            return next == " " || next == "\t"
+    private static func looksLikeListMarker(_ line: Line) -> Bool {
+        var digits = 0
+        while digits < 10, let digit = line[digits], ("0"..."9").contains(digit) { digits += 1 }
+        switch (digits, line[digits]) {
+        case (0, "-"), (0, "*"), (0, "+"), (1...9, "."), (1...9, ")"):   // 序号最多 9 位，上面数到第 10 个就停
+            return line[digits + 1] == " " || line[digits + 1] == "\t"
+        default: return false
         }
-        let digits = trimmedLeft.prefix(while: { $0.isASCII && $0.isNumber })
-        if !digits.isEmpty, digits.count <= 9 {
-            let after = trimmedLeft.dropFirst(digits.count)
-            if let d = after.first, d == "." || d == ")" {
-                let next = after.dropFirst().first
-                return next == " " || next == "\t"
-            }
-        }
-        return false
     }
 
-    private static func isBlockBoundaryLine(_ trimmedLeft: Substring) -> Bool {
-        if looksLikeListMarker(trimmedLeft) { return true }
-        if trimmedLeft.hasPrefix("#") {
-            let level = trimmedLeft.prefix(while: { $0 == "#" }).count
-            let after = trimmedLeft.dropFirst(level)
-            if level <= 6 && (after.isEmpty || after.first == " " || after.first == "\t") { return true }
-        }
-        if trimmedLeft.hasPrefix(">") { return true }
-        return InlineParser.isThematicBreak(trimmedLeft.unicodeScalars)
+    private static func isBlockBoundaryLine(_ line: Line) -> Bool {
+        if looksLikeListMarker(line) { return true }
+        let level = line.run(of: "#")
+        if (1...6).contains(level), line[level] == nil || line[level] == " " || line[level] == "\t" { return true }
+        return line[0] == ">" || InlineParser.isThematicBreak((0..<line.count).lazy.map { line[$0]! })
     }
 
-    /// 独立一行的 `$$ ... $$` 公式块（不含 `$$$$` 空块或被反斜杠转义的 `\$$`）。
-    private static func isSingleLineDollarBlock(_ trimmedLine: String) -> Bool {
-        guard trimmedLine.count > 4, trimmedLine.hasPrefix("$$"), trimmedLine.hasSuffix("$$") else { return false }
-        let beforeClose = trimmedLine.dropLast(2)
-        return !hasOddTrailingBackslashes(beforeClose)
-    }
-
-    private static func isClosingDollarFence(_ trimmedLine: String) -> Bool {
-        guard trimmedLine.hasSuffix("$$") else { return false }
-        let beforeClose = trimmedLine.dropLast(2)
-        return !hasOddTrailingBackslashes(beforeClose)
-    }
-
-    private static func hasOddTrailingBackslashes<S: StringProtocol>(_ text: S) -> Bool {
-        var count = 0
-        for scalar in text.unicodeScalars.reversed() {
-            if scalar == "\\" { count += 1 } else { break }
-        }
-        return (count & 1) == 1
+    /// 裁掉行尾空白以后，末尾没被反斜杠转义的 `$$` 是第几个码元；没有是 nil。全角空格、U+00A0 也算空白：直接问集合，不自己列。
+    private static func closingDollars(in line: Line) -> Int? {
+        var close = line.count - 2
+        while let last = line[close + 1], CharacterSet.whitespaces.contains(last) { close -= 1 }
+        guard line[close] == "$", line[close + 1] == "$" else { return nil }
+        var backslashes = 0
+        while line[close - 1 - backslashes] == "\\" { backslashes += 1 }
+        return (backslashes & 1) == 0 ? close : nil
     }
 
     /// 这个位置是否在代码块或 YAML 头里。

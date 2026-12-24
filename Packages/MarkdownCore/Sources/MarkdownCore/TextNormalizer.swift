@@ -60,16 +60,24 @@ public enum TextNormalizer {
 
     /// 写盘用：UTF-8、无 BOM、LF。
     public static func encode(_ text: String) -> Data {
+        Data(bytesWithLF(text))
+    }
+
+    /// 全文的 UTF-8 字节，CR、CRLF 变成 LF。系统字符串先整块取成码元、变成原生串再拷：
+    /// 逐字节取，百万字要 40 毫秒，`makeContiguousUTF8()` 光转换也要 45 毫秒。
+    private static func bytesWithLF(_ text: String) -> [UInt8] {
+        let source = Array((text.isContiguousUTF8 ? text : String(decoding: text.utf16Units, as: UTF16.self)).utf8)
+        guard source.contains(0x0D) else { return source }
         var bytes: [UInt8] = []
-        bytes.reserveCapacity(text.utf8.count)
+        bytes.reserveCapacity(source.count)
         var previousWasCR = false
-        for b in text.utf8 {
+        for b in source {
             if b == 0x0D { bytes.append(0x0A); previousWasCR = true; continue }
             if b == 0x0A && previousWasCR { previousWasCR = false; continue }
             previousWasCR = false
             bytes.append(b)
         }
-        return Data(bytes)
+        return bytes
     }
 
     /// 写出 Markdown 文稿时将末尾归一化为标准 LF 单尾换行：
@@ -77,15 +85,7 @@ public enum TextNormalizer {
     /// · 保留最后一个非空内容行上的尾部空格（不破坏 Markdown 双空格硬换行）；
     /// · 非空文稿恒以单个 `\n` 结尾；纯空白文稿归零为空串。
     public static func normalizeMarkdownTrailingNewline(_ text: String) -> String {
-        var bytes: [UInt8] = []
-        bytes.reserveCapacity(text.utf8.count + 1)
-        var previousWasCR = false
-        for b in text.utf8 {
-            if b == 0x0D { bytes.append(0x0A); previousWasCR = true; continue }
-            if b == 0x0A && previousWasCR { previousWasCR = false; continue }
-            previousWasCR = false
-            bytes.append(b)
-        }
+        var bytes = bytesWithLF(text)
 
         // 从末尾逐行回退，跳过所有空行或仅含空格/制表符的尾部空白行
         var end = bytes.count

@@ -17,7 +17,7 @@ public struct LineIndex: Equatable, Sendable {
     public var lineCount: Int { lineStarts.count }
 
     public init(text: String) {
-        self.init(utf16Units: Array(text.utf16))
+        self.init(utf16Units: text.utf16Units)
     }
 
     init(utf16Units units: [UInt16]) {
@@ -109,17 +109,17 @@ public struct ParagraphIndex: Sendable {
     private var pendingPreEditDirtyRange: NSRange?
 
     public init(text: String = "") {
-        let units = Array(text.utf16)
+        let units = text.utf16Units
         self.utf16Units = units
-        self.codeBlocks = CodeBlockMap(text: text)
+        self.codeBlocks = CodeBlockMap(utf16Units: units)
         self.lineIndex = LineIndex(utf16Units: units)
     }
 
     /// 重载整篇文档时调用。
     public mutating func reset(text: String) {
-        let units = Array(text.utf16)
+        let units = text.utf16Units
         utf16Units = units
-        codeBlocks = CodeBlockMap(text: text)
+        codeBlocks = CodeBlockMap(utf16Units: units)
         lineIndex = LineIndex(utf16Units: units)
         cache.removeAll(keepingCapacity: true)
         pendingPreEditDirtyRange = nil
@@ -132,7 +132,7 @@ public struct ParagraphIndex: Sendable {
 
     /// 文本存储发生改动后同步更新索引，并平移或局部失效段落缓存。
     public mutating func update(after edit: TextEdit, newText: String) {
-        let units = Array(newText.utf16)
+        let units = newText.utf16Units
         let newLen = units.count
 
         // 先在旧文本索引上捕获可能被本次编辑破坏的多行段落或 Setext 标题区间，再映射到新文本坐标
@@ -162,7 +162,7 @@ public struct ParagraphIndex: Sendable {
         pendingPreEditDirtyRange = mappedPending
 
         utf16Units = units
-        codeBlocks = CodeBlockMap(text: newText)
+        codeBlocks = CodeBlockMap(utf16Units: units)
         lineIndex = LineIndex(utf16Units: units)
 
         guard !cache.isEmpty else { return }

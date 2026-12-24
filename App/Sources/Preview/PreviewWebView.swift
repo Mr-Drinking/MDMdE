@@ -647,7 +647,9 @@ struct GFMPreviewWebView: UIViewRepresentable {
     /// 这篇文稿的会话（`ObjectIdentifier(session)`）。换没换文稿看它，不看路径：仅路径写法改变时，
     /// 会话还是同一个，阅读位置、崩溃状态都不能重置（修复重构计划 2B）。
     let documentIdentity: ObjectIdentifier
-    let markdown: String
+    /// 取这篇文稿的正文，判定要渲染时才调，拿到的是那一刻的。不能放正文本身：顶栏胶囊每缩一帧这个视图就更新一次，SwiftUI 会把
+    /// 新旧两份属性逐个比，全文也逐字比，11 万字一帧就要 260 毫秒（模拟器）。字改没改看 `revision`
+    let markdown: () -> String
     let revision: Int
     let workspaceRootURL: URL?
     let documentDirectoryURL: URL?
@@ -1058,7 +1060,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
 
         func updateIfNeeded(
             documentIdentity: ObjectIdentifier,
-            markdown: String,
+            markdown: () -> String,
             revision: Int,
             bodyFontSize: CGFloat,
             topInset: CGFloat,
@@ -1103,7 +1105,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 lastRenderedRevision = revision
                 let targetLine = firstRender ? (lastSyncedLine ?? parent.initialLine()) : nil
                 if let targetLine { lastReportedTopLine = targetLine }
-                renderMarkdown(markdown, line: targetLine)
+                renderMarkdown(markdown(), line: targetLine)
             }
         }
 

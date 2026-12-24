@@ -110,6 +110,31 @@ final class PreviewTabTests: XCTestCase {
         XCTAssertEqual(reloaded, jumped, accuracy: 2, "从大纲跳过去的")
     }
 
+    /// 预览的视图里不带正文，靠版本号知道改过，要画时才取：改了字跟着换；网页崩溃重来，刚写的也在；换到另一篇，取的是那一篇的。
+    func testPreviewShowsTheLatestTextOfItsOwnDocument() async throws {
+        let env = try await makeEnvironment(), model = env.first
+        env.second.openFile(env.docB)
+        _ = try await loadedSession(env.docB, in: env.second)
+        model.openFile(env.docA, display: .preview)
+        let session = try await loadedSession(env.docA, in: model)
+        let window = try host(model)
+        defer { window.isHidden = true }
+        var web = try await waitForPreview(in: window, containing: "甲文第1段")
+
+        appendTextWithoutKeyboard("刚写的一句。\n", to: session, in: model)
+        web = try await waitForPreview(in: window, containing: "刚写的一句")
+        appendTextWithoutKeyboard("崩溃前又写了一句。\n", to: session, in: model)
+        web.navigationDelegate?.webViewWebContentProcessDidTerminate?(web)
+        web = try await waitForPreview(in: window, containing: "崩溃前又写了一句")
+
+        model.openFile(env.docB, display: .preview)
+        web = try await waitForPreview(in: window, containing: "乙文第1段")
+        let text = try await web.callAsyncJavaScript(
+            "return document.getElementById('content').textContent", arguments: [:], in: nil, contentWorld: .page
+        ) as? String
+        XCTAssertEqual(text?.contains("甲文"), false)
+    }
+
     /// 从总览回来时，缩略图盖到网页真的换上这一篇才撤（`WindowModel.isCurrentPageDrawn`）。撤早了，露出来的是白页或者上一篇。
     func testPreviewCountsAsDrawnOnlyOnceThePageShowsTheDocument() async throws {
         let env = try await makeEnvironment(), model = env.first
@@ -325,11 +350,15 @@ final class PreviewTabTests: XCTestCase {
     func testPreviewCoordinatorKeepsDocumentOnRenameOfSameSession() {
         let first = NSObject()
         let second = NSObject()
+        var textReads = 0
         var startLineReads = 0
         var crashReports: [Bool] = []
         var preview = GFMPreviewWebView(
             documentIdentity: ObjectIdentifier(first),
-            markdown: "甲文",
+            markdown: {
+                textReads += 1
+                return "甲文"
+            },
             revision: 1,
             workspaceRootURL: nil,
             documentDirectoryURL: nil,
@@ -359,6 +388,38 @@ final class PreviewTabTests: XCTestCase {
         XCTAssertTrue(coordinator.handleDocumentSwitchIfNeeded(to: ObjectIdentifier(second)))
         XCTAssertEqual(coordinator.activeDocumentIdentity, ObjectIdentifier(second))
         XCTAssertEqual(startLineReads, readsAtStart + 1, "换了文稿，从新文稿的起始行开始")
+        XCTAssertEqual(textReads, 0, "改名、换会话都还没到渲染，不取正文")
+    }
+
+    /// 长文开着预览，顶栏胶囊每缩一帧就换一次顶部留白：只换留白不碰正文，改了字、要重画时才取，只取一次。
+    func testPreviewReadsTheTextOnlyWhenItHasToRender() async throws {
+        let page = PreviewPage()
+        let window = try host(PreviewHost(page: page))
+        defer { window.isHidden = true }
+        let web = try await waitForPreview(in: window, containing: "第一版")
+        XCTAssertEqual(page.textReads, 1, "第一次画出来")
+
+        for step in 1...12 {
+            let inset = 60 - Double(step) * 4
+            page.topInset = inset
+            // 到了页面上再换下一次：攒在一起换，SwiftUI 只更新一轮
+            var padding: Double?
+            let deadline = Date().addingTimeInterval(15)
+            while padding != inset, Date() < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+                padding = try await web.callAsyncJavaScript(
+                    "return parseFloat(getComputedStyle(document.getElementById('content')).paddingTop)",
+                    arguments: [:], in: nil, contentWorld: .page
+                ) as? Double
+            }
+            guard padding == inset else { return XCTFail("页面没有拿到第\(step)次的留白") }
+        }
+        XCTAssertEqual(page.textReads, 1, "只换了留白")
+
+        page.text = "第二版。"
+        page.revision += 1
+        _ = try await waitForPreview(in: window, containing: "第二版")
+        XCTAssertEqual(page.textReads, 2, "改了字，重画一次")
     }
 
     /// 远程图片按设置里那一档直接生效，不用逐篇点：默认和「仅HTTPS」都不去连http的，选「HTTPS与HTTP」马上显示，
@@ -555,9 +616,13 @@ final class PreviewTabTests: XCTestCase {
 
     /// `sideInsets`：左右各多出这么宽的安全区，当作横屏的刘海。
     private func host(_ model: WindowModel, sideInsets: CGFloat = 0) throws -> UIWindow {
+        try host(CurrentTabHost(model: model).environment(model), sideInsets: sideInsets)
+    }
+
+    private func host(_ view: some View, sideInsets: CGFloat = 0) throws -> UIWindow {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: CurrentTabHost(model: model).environment(model))
+        window.rootViewController = UIHostingController(rootView: view)
         window.rootViewController?.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: sideInsets, bottom: 0, right: sideInsets)
         window.makeKeyAndVisible()
         return window
@@ -646,6 +711,45 @@ private struct CurrentTabHost: View {
                 onScrollChromeUpdate: { _ in }
             )
         }
+    }
+}
+
+/// 一个预览要显示的东西，由用例直接换；数着正文被取了几次。
+@MainActor @Observable
+private final class PreviewPage {
+    var topInset: CGFloat = 60
+    var revision = 1
+    @ObservationIgnored var text = "第一版。"
+    @ObservationIgnored private(set) var textReads = 0
+
+    func readText() -> String {
+        textReads += 1
+        return text
+    }
+}
+
+private struct PreviewHost: View {
+    let page: PreviewPage
+
+    var body: some View {
+        GFMPreviewWebView(
+            documentIdentity: ObjectIdentifier(page),
+            markdown: { page.readText() },
+            revision: page.revision,
+            workspaceRootURL: nil,
+            documentDirectoryURL: nil,
+            initialLine: { 0 },
+            remoteMedia: .blocked,
+            bodyFontSize: 17,
+            topContentInset: page.topInset,
+            bottomContentInset: 0,
+            scrollIndicatorTopInset: 0,
+            scrollIndicatorBottomInset: 0,
+            usesOLEDBlack: false,
+            theme: .system,
+            onOpenLink: { _, _ in },
+            onScrollToLine: nil
+        )
     }
 }
 

@@ -77,20 +77,19 @@ final class LineNumberModule: EditorModule, EditorViewportObserver {
         gutterView.setNeedsDisplay()
     }
 
-    /// 文本变化（如回车增删行）但视口排版回调尚未覆盖全部段落时，补一次当前视口快照。
+    /// 文本变化（如回车增删行）但视口排版回调尚未覆盖全部段落时，补一次当前视口快照。还没排过版的（刚载入）不收，排好以后 `viewportDidLayout` 会来。
+    ///
+    /// 收到视口末尾就停，不能照坐标判断：再往下的段落没排过版，坐标不往下长，会一直收到文末（docs/pitfalls/editor-layout.md）。
     func refreshFromCurrentViewport() {
         guard isEnabled,
               let layoutManager = textView.textLayoutManager,
-              let contentManager = layoutManager.textContentManager
+              let contentManager = layoutManager.textContentManager,
+              let viewport = layoutManager.textViewportLayoutController.viewportRange
         else { return }
         var entries: [GutterEntry] = []
-        let start = layoutManager.textViewportLayoutController.viewportRange?.location ?? layoutManager.documentRange.location
-        let maxY = textView.contentOffset.y + textView.bounds.height + 160
-        layoutManager.enumerateTextLayoutFragments(from: start, options: [.ensuresExtraLineFragment]) { fragment in
-            let frame = fragment.layoutFragmentFrame
-            if frame.minY > maxY { return false }
+        layoutManager.enumerateTextLayoutFragments(from: viewport.location, options: [.ensuresExtraLineFragment]) { fragment in
             self.appendEntries(for: fragment, layoutManager: layoutManager, contentManager: contentManager, into: &entries)
-            return true
+            return fragment.rangeInElement.endLocation.compare(viewport.endLocation) == .orderedAscending
         }
         applyEntries(entries)
     }

@@ -404,7 +404,7 @@ private struct DocumentSessionContentView: View {
         let windowID = model.windowID
         var preview = GFMPreviewWebView(
             documentIdentity: ObjectIdentifier(session),
-            markdown: session.currentText,
+            markdown: { [session] in session.currentText },
             revision: session.textRevision,
             workspaceRootURL: model.store.workspaceRootURL(forDocumentPath: path),
             documentDirectoryURL: session.originalURL.deletingLastPathComponent(),

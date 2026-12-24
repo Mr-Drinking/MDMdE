@@ -10,6 +10,11 @@
   只重新排版，样式会停在旧的状态；要重新套样式，在 `performEditingTransaction` 里对文本存储标记一次属性改动（见实验 01 的 `restyle(_:)`；iOS 27.3 模拟器复测仍如此）。
 - 重套样式的范围要小，只从改动处往后：让整篇失效，TextKit 2 会重新估算视口外的高度，长文里滚动位置会乱跳。
   判断代码块变了没有要先按改动换算位置再比较，在代码块前面打字只是平移（`MarkdownCore.CodeBlockMap.restyleRange`）。
+- `enumerateTextLayoutFragments`要自己给尽头。没排过版的段落坐标不往下长，照坐标判断停不下来，会一直数到文末，还把沿途每一段的显示副本都生成一遍：
+  108万字往下跳2000点要两百多毫秒，答出来的也是文末那一行；开着行号，打开时多停200毫秒，拼音每个字母多30毫秒（iOS 27.3模拟器）。
+  数到`textViewportLayoutController.viewportRange`的末尾就停（`EditorViewController.currentTopLine`、`LineNumberModule.refreshFromCurrentViewport`）。
+  先处理这一段，再看它的末尾到没到：文末的空行合在末段里，空文稿的视口是空的，先比起点会漏掉。
+  一下跳出视口的，按坐标问`textLayoutFragment(for:)`，答的是估的（10万字长文跳6万点，差二十几到五十几行），等视口排好再读才准。
 - 代码与正文要同字号、同一个固定行高，否则段落在代码和正文之间切换时行高变化，下面的内容会挪。行高倍数（`lineHeightMultiple`）
   乘的是每行自己的自然高度，等宽字体的行比含汉字的正文行矮，不能用它。
 - 带文字样式的正文字体（`preferredFont(forTextStyle: .body)`）自带约 1.72 点行距，TextKit 2 会把它叠在固定行高之上。

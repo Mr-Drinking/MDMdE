@@ -694,6 +694,9 @@ final class EditorViewController: UIViewController,
     }
 
     /// 当前视口顶部对应的 0 基源码行号（带小数插值，供预览双向同步滚动）。
+    ///
+    /// 只在排过版的视口里数，数到末尾就停：再往下的段落没排过版，坐标不往下长，会一直数到文末，答出来的也是文末那一行
+    /// （docs/pitfalls/editor-layout.md）。一下往下跳出了视口，就按坐标问 TextKit 那里大约是哪一段，等视口排好再读才准。
     var currentTopLine: Double {
         guard let layoutManager = textView.textLayoutManager,
               let contentManager = layoutManager.textContentManager
@@ -701,30 +704,18 @@ final class EditorViewController: UIViewController,
         let visibleTopY = textView.contentOffset.y + textView.adjustedContentInset.top - textView.textContainerInset.top
         if visibleTopY <= 0 { return 0 }
 
-        let startLoc = layoutManager.textViewportLayoutController.viewportRange?.location
-            ?? layoutManager.documentRange.location
-        var matchedLine: Double?
-        layoutManager.enumerateTextLayoutFragments(from: startLoc, options: []) { fragment in
-            let frame = fragment.layoutFragmentFrame
-            if frame.maxY < visibleTopY { return true }
-            let offset = contentManager.offset(from: layoutManager.documentRange.location, to: fragment.rangeInElement.location)
-            let baseLine = Double(self.structureModule.lineIndex.zeroBasedLine(atUTF16Offset: offset))
-            if frame.height > 0 {
-                let fraction = min(1, max(0, (visibleTopY - frame.minY) / frame.height))
-                matchedLine = baseLine + Double(fraction)
-            } else {
-                matchedLine = baseLine
+        var top: NSTextLayoutFragment?
+        if let viewport = layoutManager.textViewportLayoutController.viewportRange {
+            layoutManager.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
+                if fragment.layoutFragmentFrame.maxY >= visibleTopY { top = fragment }
+                return top == nil && fragment.rangeInElement.endLocation.compare(viewport.endLocation) == .orderedAscending
             }
-            return false
         }
-        if let matchedLine { return matchedLine }
-
-        let probePoint = CGPoint(x: max(1, textView.textContainerInset.left), y: max(0, visibleTopY))
-        if let fragment = layoutManager.textLayoutFragment(for: probePoint) {
-            let offset = contentManager.offset(from: layoutManager.documentRange.location, to: fragment.rangeInElement.location)
-            return Double(structureModule.lineIndex.zeroBasedLine(atUTF16Offset: offset))
-        }
-        return 0
+        let probePoint = CGPoint(x: max(1, textView.textContainerInset.left), y: visibleTopY)
+        guard let fragment = top ?? layoutManager.textLayoutFragment(for: probePoint) else { return 0 }
+        let offset = contentManager.offset(from: layoutManager.documentRange.location, to: fragment.rangeInElement.location)
+        let line = Double(structureModule.lineIndex.zeroBasedLine(atUTF16Offset: offset)), frame = fragment.layoutFragmentFrame
+        return frame.height > 0 ? line + Double(min(1, max(0, (visibleTopY - frame.minY) / frame.height))) : line
     }
 
     /// 大纲里「当前位置」对应的 0 基源码行号。只看此刻的画面，不记状态：插入点在屏幕上就是它那一行，不在就是屏幕上最先看到的那一行。

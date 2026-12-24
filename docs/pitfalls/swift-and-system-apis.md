@@ -14,6 +14,15 @@
 - SwiftUI 的 `.onChange` 在这一轮 `body` 算完、`UIViewRepresentable.updateUIView` 已经拿到新属性之后才跑：在 `onChange` 里改的
   `@State` 要到下一轮才进得了 `updateUIView`。同一个标签页换文稿那一帧，预览拿到的是「新文稿 + 上一篇的行号」，已经加载好的页面当场就按它排了。
   要么按模型直接算出来，要么传闭包、用到时再取（`GFMPreviewWebView.initialLine`）。
+- 长字符串不要当SwiftUI视图的属性。外层每重算一次，SwiftUI就拿新旧两份属性逐个比，字符串用`==`；编辑器交出来的中文串走规范化的慢路，
+  11万字比一遍上百毫秒（iOS 27.3模拟器）。顶栏胶囊缩放时每帧都重算，开着预览就一直掉帧。视图里只放版本号和取正文的闭包，用到时再取
+  （`GFMPreviewWebView.markdown`）；版本号要在`body`里读，不然改了字不刷新。
+- 文本存储、`UITextView.text`交出来的是系统字符串（桥接过来的`NSString`）：整份拿到手几乎不花时间，逐个去取很慢。108万字，`Array(text.utf16)`约7毫秒，
+  按UTF-8字节比一遍约100毫秒，逐行`lineRange`加`substring`再按`Character`看约70毫秒（Mac，发布构建）。要看全文就先整块取成码元，不到0.1毫秒，再在数组上看
+  （`MarkdownCore`的`String.utf16Units`）。先`makeContiguousUTF8()`没有用，光转换就要45毫秒。
+  - 按码元看和按`Character`看，结果会不一样：`Character`把后面的组合附加符号、变体选择符算在一起，还认规范等价（U+1FEF等于反引号）。
+    认Markdown标记一律按码元，和预览用的markdown-it一致（`CodeBlockMap`）。
+  - 半个代理项只有系统字符串留得住，写成UTF-8、换成Swift原生串都变成U+FFFD。测这种情形要用`NSString(characters:length:)`造。
 - 等一件异步的事办完，不要用 `.onChange(of:)` 盯一个布尔值：界面刷新之前变真又变回假的，看不到；几件事共用这个值时，别的事没完它就一直是真，一直等不到。
   用 `Observations` 直接等要的那个事实，它先给现在的值，之后变了再给（`PageSwipe.turnPage` 等标签页存完盘，`testPageComesBackOnScreenWhenLeavingIsRefused`）。
 - `NSUbiquitousKeyValueStore` 的 `InitialSyncChange` 按文档是「首次从 iCloud 下载之前的本地写入被丢弃了」才发的，每个账号在一台设备上只来一次。

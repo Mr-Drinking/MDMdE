@@ -382,6 +382,92 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(textView.textContainerInset.left, gutter.frame.maxX + 8, accuracy: 0.5)
     }
 
+    /// 行号只收看得见的那几段：下面的段落没排过版，多收一段就要多生成一段的显示副本，长文里打开、打每个字都会卡。
+    /// 排好以后屏幕上每一行都有号，对着那一行的字；回车、删行当场就改，组着字也一样；文末的空行、空文稿也有。
+    func testLineNumbersCoverTheScreenAndNothingMore() throws {
+        let (editor, close) = try showEditor(EditorPreferences(showsLineNumbers: true))
+        defer { close() }
+        let view = editor.textView, gutter = try XCTUnwrap(editor.view.subviews.compactMap { $0 as? GutterCanvasView }.first)
+        func check(_ step: String) throws {
+            XCTAssertLessThan(gutter.entries.count, 60, "\(step)，还没排版")
+            view.layoutIfNeeded()
+            XCTAssertLessThan(gutter.entries.count, 60, step)
+            let lines = LineIndex(text: view.text), numbers = gutter.entries.map(\.lineNumber)
+            func line(at y: CGFloat) throws -> Int {
+                let point = CGPoint(x: view.textContainerInset.left + 1, y: view.contentOffset.y + y)
+                return lines.oneBasedLine(atUTF16Offset: view.offset(from: view.beginningOfDocument, to: try XCTUnwrap(view.closestPosition(to: point))))
+            }
+            let shown = try line(at: view.adjustedContentInset.top + 1)...line(at: view.bounds.height - 1)
+            XCTAssertEqual(numbers.filter(shown.contains), Array(shown), step)
+            // 文末空行的基线，TextKit 要到下一轮才给准，最后一行只看号码
+            for entry in gutter.entries where shown.contains(entry.lineNumber) && entry.lineNumber < lines.lineCount {
+                let start = try XCTUnwrap(view.position(from: view.beginningOfDocument, offset: lines.lineStarts[entry.lineNumber - 1]))
+                let caret = view.caretRect(for: start), baseline = entry.firstLineBaselineY + view.textContainerInset.top
+                XCTAssertTrue(caret.minY...caret.maxY ~= baseline, "\(step)，第\(entry.lineNumber)行的号画在\(baseline)，字在\(caret)")
+            }
+        }
+        editor.loadDocumentText(try longSample(), restoreCaret: 0, restoreScrollY: nil)
+        try check("载入长文")
+        view.becomeFirstResponder()
+        for line in [800, LineIndex(text: view.text).lineCount - 1] {
+            editor.scrollToZeroBasedLine(line)
+            try check("跳到第\(line)行")
+            for text in ["字", "\n", "\n一\n二\n", "", ""] {
+                if text.isEmpty { view.deleteBackward() } else { view.insertText(text) }
+                try check("第\(line)行\(text.isEmpty ? "删一个字" : "输入\(text.debugDescription)")")
+            }
+            view.setMarkedText("zhong", selectedRange: NSRange(location: 5, length: 0))
+            try check("第\(line)行组着字")
+            view.insertText("中")
+            try check("第\(line)行选了词")
+        }
+        for text in ["", "一行", "一行\n", "\n"] {
+            editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: nil)
+            try check("只有\(text.debugDescription)")
+        }
+    }
+
+    /// 一下滚出去很远（拖滚动条、查找下一个），当场报给预览的行号就在停下的那附近，不能是文末。
+    /// 那时还没排版，只能估个大概，差的不超过全篇的十分之一。
+    func testJumpingFarReportsALineNearWhereItLands() throws {
+        let (editor, close) = try showEditor(EditorPreferences())
+        defer { close() }
+        let view = editor.textView, text = try longSample(), tolerance = Double(LineIndex(text: text).lineCount) * 0.1
+        editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: nil)
+        view.layoutIfNeeded()
+        var reported: [Double] = []
+        editor.onTopLineChanged = { reported.append($0) }
+        for distance in [2_000, 60_000, 20_000] as [CGFloat] {
+            view.setContentOffset(CGPoint(x: 0, y: -view.adjustedContentInset.top), animated: false)
+            view.layoutIfNeeded()
+            reported = []
+            view.setContentOffset(CGPoint(x: 0, y: distance), animated: false)
+            let line = try XCTUnwrap(reported.first)
+            view.layoutIfNeeded()
+            XCTAssertGreaterThan(editor.currentTopLine, 20)
+            XCTAssertEqual(line, editor.currentTopLine, accuracy: tolerance, "往下跳\(distance)点")
+        }
+    }
+
+    /// 占满一个手机竖屏窗口的编辑器。用完调一次返回的 `close`。
+    private func showEditor(_ preferences: EditorPreferences) throws -> (editor: EditorViewController, close: () -> Void) {
+        let host = try FixedSizeHost(), container = EditorContainerController(), editor = EditorViewController(preferences: preferences)
+        host.place(container, width: 390, height: 844)
+        container.claim(editor)
+        editor.updateChromeInsets(top: 118, bottom: 114)
+        container.view.layoutIfNeeded()
+        return (editor, {
+            container.releaseClaim()
+            editor.teardown()
+            host.window.isHidden = true
+        })
+    }
+
+    private func longSample() throws -> String {
+        let samples = try XCTUnwrap(Bundle.main.url(forResource: "samples", withExtension: nil))
+        return try String(contentsOf: samples.appending(path: "long-100k.md"), encoding: .utf8)
+    }
+
     /// 大纲的「当前位置」（编辑区）只看此刻的画面：插入点在屏幕上按插入点，不在就按屏幕上最先看到的那一行。
     /// 所以从大纲跳到哪一节，读到的就是哪一节，文末滚不到顶的短章节也一样。
     func testReadingLineLooksOnlyAtTheScreen() throws {
@@ -489,8 +575,7 @@ final class EditorInteractionTests: XCTestCase {
     }
 
     private func checkPreloadedLongDocument(restoreScrollY: CGFloat?) throws {
-        let samples = try XCTUnwrap(Bundle.main.url(forResource: "samples", withExtension: nil))
-        let text = try String(contentsOf: samples.appending(path: "long-100k.md"), encoding: .utf8)
+        let text = try longSample()
         let host = try FixedSizeHost()
         let container = EditorContainerController()
         host.place(container, width: 956, height: 440)

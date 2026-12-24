@@ -78,8 +78,31 @@ public struct DocumentSaveSnapshot: Sendable {
     }
 
     /// 比较原文用同一套字节规则。Swift 的字符串相等还包括规范等价但编码不同的写法。
+    ///
+    /// 整块比，不逐字节取：编辑器交出来的是系统字符串，每取一个字节都要问它一次，百万字比一遍近 100 毫秒。
+    /// 两边都有现成的 UTF-8 就比字节，否则比码元。写出来的字节相同，码元一定一样多、逐个对得上，码元可以不同的只有一种：
+    /// 半个代理项写出来是 U+FFFD。磁盘上读回来的是 U+FFFD，编辑器里还是半个代理项，不能当成有改动或者冲突。
     public static func sameText(_ lhs: String, _ rhs: String) -> Bool {
-        lhs.utf8.elementsEqual(rhs.utf8)
+        let sameBytes = lhs.utf8.withContiguousStorageIfAvailable { left in
+            rhs.utf8.withContiguousStorageIfAvailable { right in
+                // 空的没有地址，不能交给 memcmp
+                left.count == right.count && (left.isEmpty || memcmp(left.baseAddress!, right.baseAddress!, left.count) == 0)
+            }
+        }
+        if let same = sameBytes ?? nil { return same }
+        let left = lhs.utf16Units, right = rhs.utf16Units
+        guard left.count == right.count else { return false }
+        return memcmp(left, right, left.count * 2) == 0 || left.indices.allSatisfy {
+            left[$0] == right[$0] || (isWrittenAsReplacement(left, $0) && isWrittenAsReplacement(right, $0))
+        }
+    }
+
+    /// 写出来是 U+FFFD 的码元：U+FFFD 自己，或者半个代理项。高位后面紧跟低位才是一对，看左右各一个码元就能定。
+    private static func isWrittenAsReplacement(_ units: [UInt16], _ index: Int) -> Bool {
+        let unit = units[index]
+        if UTF16.isLeadSurrogate(unit) { return index + 1 == units.count || !UTF16.isTrailSurrogate(units[index + 1]) }
+        if UTF16.isTrailSurrogate(unit) { return index == 0 || !UTF16.isLeadSurrogate(units[index - 1]) }
+        return unit == 0xFFFD
     }
 
     /// 尾空行只在磁盘上归一化。有无未保存的输入要拿编辑器里保存时的原文来比较。

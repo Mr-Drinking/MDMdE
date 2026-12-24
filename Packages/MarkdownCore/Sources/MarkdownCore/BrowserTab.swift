@@ -2,13 +2,14 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 一个标签页：前进后退记录（每一页带自己的显示方式）、路径「前进」栈、来源标签页。
-// 存进偏好的就是这几个类型，改字段、改名字之前先看 `init(from:)` 兼容的旧格式（App 侧有用例钉着这个格式）。
+// 一个标签页：前进后退记录（每一条是停在哪种页上、哪一篇文稿）、路径「前进」栈、来源标签页。
+// 存进偏好的就是这几个类型，改字段、改名字之前先看两处 `init(from:)` 兼容的旧格式（App 侧有用例钉着这个格式）。
 // 文稿、文件夹被改名、移走、删掉以后，标签页里记的路径怎么跟着变，也在这里（修复重构计划 3C）。
+// 同一篇开着几个标签页时去哪一个，在 DocumentTabRules.swift。
 
 import Foundation
 
-/// 一页文稿的显示方式。
+/// 一篇文稿在页面上怎么摆：只有编辑区，只有预览，左右并排。
 public enum DocDisplay: String, Codable, Hashable, Sendable {
     case edit, preview, split
 
@@ -18,27 +19,93 @@ public enum DocDisplay: String, Codable, Hashable, Sendable {
     }
 }
 
+/// 标签页停在哪种页上。预览标签页、并排预览标签页是从文稿页另开出来的，关掉预览就回文稿页。
 public enum TabPage: Hashable, Codable, Sendable {
     case startPage
+    /// 文稿页。编辑和预览在这一页里来回切（`TabHistoryEntry.display`）。
     case document(String)
+    /// 预览标签页。
+    case preview(String)
+    /// 并排预览标签页：左边编辑区，右边预览。放不下时只有预览。
+    case splitPreview(String)
 
     public var documentPath: String? {
-        if case .document(let path) = self { return path }
-        return nil
+        switch self {
+        case .startPage: nil
+        case .document(let path), .preview(let path), .splitPreview(let path): path
+        }
+    }
+
+    public var isDocumentPage: Bool {
+        if case .document = self { true } else { false }
+    }
+
+    /// 从文稿页另开出来的那两种。
+    public var isPreviewTab: Bool { documentPath != nil && !isDocumentPage }
+
+    /// 同一种页，换成另一篇文稿。起始页不变。
+    public func showing(_ path: String) -> TabPage {
+        switch self {
+        case .startPage: .startPage
+        case .document: .document(path)
+        case .preview: .preview(path)
+        case .splitPreview: .splitPreview(path)
+        }
     }
 }
 
-public struct TabHistoryEntry: Codable, Hashable, Sendable {
-    public var page: TabPage
-    public var display: DocDisplay
+public struct TabHistoryEntry: Hashable, Sendable {
+    public private(set) var page: TabPage
+    /// 文稿页在原位切到了预览。别的页一直为假。
+    private var isPreviewing = false
 
-    public init(page: TabPage, display: DocDisplay) {
+    /// `display` 不给就照这种页自己的样子。
+    public init(page: TabPage, display: DocDisplay? = nil) {
         self.page = page
-        self.display = display
+        if let display { self.display = display }
     }
 
-    /// 文稿不在了的时候拿它顶替：起始页，显示方式回到编辑。
-    public static let startPage = TabHistoryEntry(page: .startPage, display: .edit)
+    /// 此刻怎么摆。改它是在原位换：文稿页在编辑和预览之间切，还是文稿页；别的换法会变成另一种页。起始页没有可换的。
+    public var display: DocDisplay {
+        get {
+            switch page {
+            case .startPage: .edit
+            case .document: isPreviewing ? .preview : .edit
+            case .preview: .preview
+            case .splitPreview: .split
+            }
+        }
+        set {
+            guard let path = page.documentPath else { return }
+            switch newValue {
+            case .edit: page = .document(path)
+            case .preview: if !page.isDocumentPage { page = .preview(path) }
+            case .split: page = .splitPreview(path)
+            }
+            isPreviewing = newValue == .preview && page.isDocumentPage
+        }
+    }
+
+    fileprivate mutating func moveDocument(to path: String) { page = page.showing(path) }
+
+    /// 文稿不在了的时候拿它顶替。
+    public static let startPage = TabHistoryEntry(page: .startPage)
+}
+
+extension TabHistoryEntry: Codable {
+    private enum CodingKeys: String, CodingKey { case page, display }
+
+    /// 0.3.10 以前没有并排预览标签页，并排是文稿页的一种显示方式（`document` 配 `split`），读进来就是并排预览标签页。
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(page: try c.decode(TabPage.self, forKey: .page), display: try c.decode(DocDisplay.self, forKey: .display))
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(page, forKey: .page)
+        try c.encode(display, forKey: .display)
+    }
 }
 
 public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
@@ -64,7 +131,7 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
         self.pathForwardStack = pathForwardStack
     }
 
-    public init(page: TabPage, display: DocDisplay = .edit, openerID: UUID? = nil) {
+    public init(page: TabPage, display: DocDisplay? = nil, openerID: UUID? = nil) {
         self.init(
             historyEntries: [TabHistoryEntry(page: page, display: display)],
             historyIndex: 0,
@@ -117,13 +184,10 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
 
     public var currentEntry: TabHistoryEntry { history.current }
     public var currentPage: TabPage { currentEntry.page }
+    /// 当前这一页此刻怎么摆。改它是在原位换（`TabHistoryEntry.display`），前进后退记录的位置不动。
     public var display: DocDisplay {
         get { currentEntry.display }
-        set {
-            if historyEntries.indices.contains(historyIndex) {
-                historyEntries[historyIndex].display = newValue
-            }
-        }
+        set { historyEntries[historyIndex].display = newValue }
     }
     public var documentPath: String? { currentPage.documentPath }
     public var canGoBackInHistory: Bool { history.canGoBack }
@@ -133,7 +197,7 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
     /// 文件操作被挡下以后的「打开文稿」都用掉它，就在这一页打开，不另开新标签页（修复重构计划 3E-6 补）。
     public var isEmptyStartPage: Bool { currentPage == .startPage && !canGoBackInHistory }
 
-    public mutating func navigate(to page: TabPage, display: DocDisplay) {
+    public mutating func navigate(to page: TabPage, display: DocDisplay? = nil) {
         var h = history
         h.navigate(to: TabHistoryEntry(page: page, display: display))
         history = h
@@ -141,25 +205,25 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
 
     // MARK: 跟着路径变
 
-    /// 按 `transform` 改这个标签页里记的路径：前进后退记录里的文稿和路径「前进」栈都改，显示方式、当前位置不动。
+    /// 按 `transform` 改这个标签页里记的路径：前进后退记录里的文稿和路径「前进」栈都改，停在哪种页上、当前位置不动。
     /// `transform` 返回 nil 表示这个路径不用改。文稿、文件夹改名或移走以后用，把旧版本存下的路径换成现在的写法也用它。
     /// 当前页已绑定会话时，调用方可直接指定它随会话去往的路径，历史中同名条目仍按路径处理。
     public mutating func rewriteDocumentPaths(currentDocument: String? = nil, _ transform: (String) -> String?) {
         for index in historyEntries.indices {
-            guard case .document(let path) = historyEntries[index].page else { continue }
+            guard let path = historyEntries[index].page.documentPath else { continue }
             let next = index == historyIndex ? currentDocument ?? transform(path) : transform(path)
-            if let next { historyEntries[index].page = .document(next) }
+            if let next { historyEntries[index].moveDocument(to: next) }
         }
         pathForwardStack = pathForwardStack.map { transform($0) ?? $0 }
     }
 
-    /// 把前进后退记录里符合条件的文稿换成起始页（显示方式回到编辑），当前位置不动。
+    /// 把前进后退记录里符合条件的文稿换成起始页，当前位置不动。
     /// 路径「前进」栈不动。
     public mutating func replaceDocumentsWithStartPage(
         preservingCurrentPage: Bool = false, where isGone: (String) -> Bool
     ) {
         for index in historyEntries.indices where !preservingCurrentPage || index != historyIndex {
-            if case .document(let path) = historyEntries[index].page, isGone(path) {
+            if let path = historyEntries[index].page.documentPath, isGone(path) {
                 historyEntries[index] = .startPage
             }
         }

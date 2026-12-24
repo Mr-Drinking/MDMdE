@@ -599,9 +599,10 @@ final class DocumentSession: DocumentSessionCore {
     }
 
     /// 这一页在这个窗口里滚到哪儿了。只读现成的数，不为它排版；两次读到的一样，画出来的位置就一样。
+    /// 编辑区按行号记，不按点数：文稿页和它的并排预览标签页共用一个编辑区，变成半宽、标签条出来，点数就变了，停的还是那一行。
     /// 预览没滚过时从编辑区那里开始（`previewStartLine`），所以这时记编辑区的。
     func scrollPlace(display: DocDisplay, windowID: UUID) -> [Double] {
-        let editor = existingEditorController(for: windowID).flatMap { $0.isViewLoaded ? Double($0.textView.contentOffset.y) : nil } ?? 0
+        let editor = existingEditorController(for: windowID).flatMap { $0.isViewLoaded ? $0.place : nil } ?? 0
         let line = previewScrolledLine(for: windowID)
         switch display {
         case .edit: return [editor]

@@ -98,6 +98,33 @@ final class BackupRecoveryTests: XCTestCase {
         _ = await doc.closeDocument()
     }
 
+    /// 在并排预览标签页里写的字没存进去，原文件又没了：重开以后只留文稿页那一个标签页，字恢复在它上面，而且就在眼前，不落到别的标签页。
+    func testDraftFromASplitPreviewTabComesBackInFront() async throws {
+        let env = try makeFixture()
+        try Data("别的\n".utf8).write(to: env.root.appending(path: "Documents/别的.md"))
+        let first = env.launch(), before = WindowModel(shared: first)
+        before.openFile("别的.md")
+        before.openFile(env.path, inNewTab: true)
+        let home = before.selectedID, doc = try XCTUnwrap(before.documentSession(for: env.path))
+        await doc.waitForOpening()
+        before.showPreview(.split, allowsSplit: true)
+        XCTAssertEqual(before.tabs.count, 3)
+        doc.applyExternalBatchReplacement("新字\n")
+        first.sessions.backUpAll()
+        await first.sessions.backups?.drain()
+        await doc.discardAndCloseDocument()
+        try FileManager.default.removeItem(at: env.url)
+
+        let app = env.launch(), window = WindowModel(shared: app)
+        try await waitUntil { app.sessions.session(id: doc.id)?.isLoaded == true }
+        XCTAssertEqual(window.tabs.map(\.currentPage), [.document("别的.md"), .document(env.path)])
+        XCTAssertEqual(window.selectedID, home)
+        let draft = try XCTUnwrap(window.existingSession(for: window.currentTab))
+        XCTAssertEqual(draft.currentText, "新字\n")
+        XCTAssertTrue(draft.showsRecoveryNotice)
+        await draft.discardAndCloseDocument()
+    }
+
     func testConversion() async throws {
         let env = try makeFixture()
         try XCTUnwrap("原文\n".data(using: .utf16)).write(to: env.url)

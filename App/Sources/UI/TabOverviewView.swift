@@ -483,7 +483,7 @@ struct TabThumbnailPreview: View {
             .padding(.top, 26)
             .frame(maxWidth: .infinity, alignment: .leading)
 
-        case .document(let path):
+        case .document(let path), .preview(let path), .splitPreview(let path):
             // 只用已打开文稿内存里的文字；没打开的不去读盘，只显示名称
             let snippet = model.existingSession(for: tab).map { String($0.currentText.prefix(1200)) }
             VStack(alignment: .leading, spacing: 8) {

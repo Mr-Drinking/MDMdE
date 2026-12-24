@@ -17,10 +17,10 @@ final class BrowserTabTests: XCTestCase {
         tab.navigate(to: .document(b), display: .preview)
         tab.navigate(to: .document(a), display: .split)
         tab.rewriteDocumentPaths(currentDocument: a) { WorkspacePathMigration.rewritten($0, using: mappings) }
-        XCTAssertEqual(tab.historyEntries.map(\.page), [.document(b), .document("Device:Notes 3/a.md"), .document(a)])
+        XCTAssertEqual(tab.historyEntries.map(\.page), [.document(b), .document("Device:Notes 3/a.md"), .splitPreview(a)])
         XCTAssertEqual(tab.display, .split)
         tab.replaceDocumentsWithStartPage(preservingCurrentPage: true) { $0 == a || $0 == b }
-        XCTAssertEqual(tab.historyEntries.map(\.page), [.startPage, .document("Device:Notes 3/a.md"), .document(a)])
+        XCTAssertEqual(tab.historyEntries.map(\.page), [.startPage, .document("Device:Notes 3/a.md"), .splitPreview(a)])
     }
 
     func testCurrentPageFollowsItsSessionEvenWhenOpenedAtAnIntermediatePath() {
@@ -44,7 +44,7 @@ final class BrowserTabTests: XCTestCase {
         XCTAssertNil(WorkspacePathMigration.rewritten("笔记本", using: moves))
     }
 
-    private func entry(_ page: TabPage, _ display: DocDisplay = .edit) -> TabHistoryEntry {
+    private func entry(_ page: TabPage, _ display: DocDisplay? = nil) -> TabHistoryEntry {
         TabHistoryEntry(page: page, display: display)
     }
 
@@ -53,8 +53,8 @@ final class BrowserTabTests: XCTestCase {
             historyEntries: [
                 entry(.startPage),
                 entry(.document("笔记/旧/甲.md"), .preview),
-                entry(.document("笔记/别的.md"), .split),
-                entry(.document("笔记/旧/乙.md"), .split),
+                entry(.preview("笔记/别的.md")),
+                entry(.splitPreview("笔记/旧/乙.md")),
             ],
             historyIndex: 3,
             openerID: UUID(),
@@ -72,6 +72,29 @@ final class BrowserTabTests: XCTestCase {
         XCTAssertEqual(BrowserTab(historyEntries: entries, historyIndex: 9).historyIndex, 1)
         XCTAssertEqual(BrowserTab(historyEntries: entries, historyIndex: -3).historyIndex, 0)
         XCTAssertEqual(TabHistoryEntry.startPage, entry(.startPage, .edit))
+    }
+
+    // MARK: 在原位换样子
+
+    /// 文稿页在编辑和预览之间切，还是文稿页；别的换法变成另一种页，还是那一篇、还在记录里的老地方。
+    func testChangingTheDisplayStaysOnTheSameEntry() {
+        var tab = BrowserTab(historyEntries: [entry(.startPage), entry(.document("甲.md")), entry(.document("乙.md"))], historyIndex: 1)
+        let steps: [(DocDisplay, TabPage)] = [
+            (.preview, .document("甲.md")), (.edit, .document("甲.md")), (.split, .splitPreview("甲.md")), (.preview, .preview("甲.md")),
+            (.split, .splitPreview("甲.md")), (.edit, .document("甲.md")), (.preview, .document("甲.md")), (.split, .splitPreview("甲.md")),
+        ]
+        for (display, page) in steps {
+            tab.display = display
+            XCTAssertEqual(tab.display, display)
+            XCTAssertEqual(tab.historyEntries.map(\.page), [.startPage, page, .document("乙.md")])
+            XCTAssertEqual(tab.historyIndex, 1)
+        }
+        tab.display = .edit
+        XCTAssertEqual(tab.currentEntry, entry(.document("甲.md")), "从并排预览回来，不留着「正在预览」")
+
+        var start = BrowserTab()
+        start.display = .split
+        XCTAssertEqual(start, BrowserTab(id: start.id), "起始页没有可换的")
     }
 
     // MARK: 空的起始页
@@ -110,8 +133,8 @@ final class BrowserTabTests: XCTestCase {
         XCTAssertEqual(tab.historyEntries, [
             entry(.startPage),
             entry(.document("归档/新/甲.md"), .preview),
-            entry(.document("笔记/别的.md"), .split),
-            entry(.document("归档/新/乙.md"), .split),
+            entry(.preview("笔记/别的.md")),
+            entry(.splitPreview("归档/新/乙.md")),
         ])
         XCTAssertEqual(tab.pathForwardStack, ["归档/新/丙.md", "归档/新", "笔记/别的.md"])
         XCTAssertEqual(tab.id, original.id)
@@ -155,9 +178,9 @@ final class BrowserTabTests: XCTestCase {
         XCTAssertEqual(tab.historyEntries, [
             entry(.startPage),
             entry(.startPage),
-            entry(.document("笔记/别的.md"), .split),
+            entry(.preview("笔记/别的.md")),
             entry(.startPage),
-        ], "换成起始页的那几页显示方式回到编辑，别的页不动")
+        ], "别的页不动")
         XCTAssertEqual(tab.historyIndex, 3, "位置不动：后退还是回到「别的」")
         XCTAssertEqual(tab.currentPage, .startPage)
         XCTAssertTrue(tab.canGoBackInHistory)
@@ -173,13 +196,32 @@ final class BrowserTabTests: XCTestCase {
         XCTAssertEqual(tab.historyEntries, [
             entry(.startPage),
             entry(.startPage),
-            entry(.document("笔记/别的.md"), .split),
+            entry(.preview("笔记/别的.md")),
             entry(.startPage),
         ])
         XCTAssertEqual(tab.pathForwardStack, ["笔记/别的.md"], "栈里被删的文稿和文件夹都去掉")
     }
 
     // MARK: 存取
+
+    /// 0.3.10 以前并排是文稿页的一种显示方式，读进来是并排预览标签页，再存就是新的写法。文稿页、起始页的写法没变。
+    func testSplitSavedAsADocumentDisplayBecomesASplitTab() throws {
+        func decode(_ json: String) throws -> TabHistoryEntry { try JSONDecoder().decode(TabHistoryEntry.self, from: Data(json.utf8)) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let unchanged: [(String, TabHistoryEntry)] = [
+            (#"{"display":"edit","page":{"startPage":{}}}"#, entry(.startPage)),
+            (#"{"display":"edit","page":{"document":{"_0":"笔记/甲.md"}}}"#, entry(.document("笔记/甲.md"))),
+            (#"{"display":"preview","page":{"document":{"_0":"笔记/甲.md"}}}"#, entry(.document("笔记/甲.md"), .preview)),
+            (#"{"display":"preview","page":{"preview":{"_0":"笔记/甲.md"}}}"#, entry(.preview("笔记/甲.md"))),
+            (#"{"display":"split","page":{"splitPreview":{"_0":"笔记/甲.md"}}}"#, entry(.splitPreview("笔记/甲.md"))),
+        ]
+        for (json, expected) in unchanged {
+            XCTAssertEqual(try decode(json), expected)
+            XCTAssertEqual(String(decoding: try encoder.encode(expected), as: UTF8.self), json)
+        }
+        XCTAssertEqual(try decode(#"{"display":"split","page":{"document":{"_0":"笔记/甲.md"}}}"#), entry(.splitPreview("笔记/甲.md")))
+    }
 
     func testCodingRoundTripKeepsEverything() throws {
         let tab = makeTab()

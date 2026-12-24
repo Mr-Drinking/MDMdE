@@ -906,7 +906,8 @@ private struct TabDetailWorkspace: View {
             // 铺满整个窗口，左右的浮动边栏、横屏刘海由起始页自己往里缩（leadingSafeArea、trailingSafeArea）：
             // 只忽略上下两边时，横屏顶栏后面的边缘虚化在两侧断开（作者指出，对照「Claude」App 的顶栏）
             .ignoresSafeArea(.container)
-        case .document(let path):
+        // 三种页写在一处：同一篇在它们之间切换时视图身份不变，编辑器和预览网页都不重建
+        case .document(let path), .preview(let path), .splitPreview(let path):
             DocumentTabView(
                 tabID: tabID,
                 path: path,
@@ -945,7 +946,7 @@ private struct TabDetailWorkspace: View {
                 topSafeArea: topSafeArea,
                 bottomSafeArea: bottomSafeArea
             )
-        case .document(let path):
+        case .document(let path), .preview(let path), .splitPreview(let path):
             ScrollView {
                 Text(model.trailSnippet(for: path, opener: opener))
                     .accessibilityHidden(true)

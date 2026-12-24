@@ -72,7 +72,7 @@ extension WindowModel {
         for (old, new) in zip(tabs, updated) {
             // 按字节比：只换了 Unicode 写法的，字符串比较当成一样，磁盘上的文件名却对不上了
             if let from = old.documentPath, let to = new.documentPath, !from.utf8.elementsEqual(to.utf8) {
-                renameThumbnail(of: old.id, from: from, to: to)
+                renameThumbnail(of: old.id, from: old.currentPage, to: new.currentPage)
             }
         }
         tabs = updated
@@ -182,6 +182,7 @@ extension WindowModel {
 
     /// 把本窗口各标签页里的这些文稿拿掉（`BrowserTab.removeDocuments`）。当前页因此换成了起始页的标签页，旧截图作废。
     private func removeDocumentsFromTabs(keepingCleanOldPages: Bool = true, where isGone: (String) -> Bool) {
+        let before = tabs
         for i in tabs.indices {
             let previousPage = tabs[i].currentPage
             let detached = existingSession(for: tabs[i]).map {
@@ -191,6 +192,14 @@ extension WindowModel {
             if previousPage != tabs[i].currentPage {
                 setThumbnail(nil, for: tabs[i].id)
             }
+        }
+        closeEmptiedPreviewTabs(before: before)
+    }
+
+    /// 文稿没了，它的文稿页、预览标签页都换成了起始页：多出来的关掉。关的不是当前页时哪儿也不去，别处正在打的字不打断。
+    private func closeEmptiedPreviewTabs(before: [BrowserTab]) {
+        for (id, kept) in DocumentTabRules.emptiedPreviewTabs(before: before, after: tabs) {
+            finishClosingTab(id, recordInHistory: false, returningTo: id == selectedID ? kept : selectedID)
         }
     }
 
@@ -223,7 +232,9 @@ extension WindowModel {
             if updated[i].currentPage != tabs[i].currentPage { setThumbnail(nil, for: tabs[i].id) }
         }
         if updated != tabs {
+            let before = tabs
             tabs = updated
+            closeEmptiedPreviewTabs(before: before)
             shared.pruneAllUnusedSessions()
         }
         if recentlyClosed.contains(where: { $0.documentPath.map(isMissing) == true }) {
@@ -261,6 +272,15 @@ extension WindowModel {
 
     private static let tabsKey = "mdmde_openTabs_v1"
 
+    /// 和 `closeEmptiedPreviewTabs` 一样，用在还没套到窗口上的时候。选中的正好关掉了，就选留下来的那一个：
+    /// 没存的字恢复出来时，接在它上面（`bindRecoveredSession`），要在眼前。
+    private static func droppingEmptiedPreviewTabs(
+        _ tabs: [BrowserTab], from saved: SavedTabsPayload
+    ) -> (tabs: [BrowserTab], selectedID: UUID?) {
+        let emptied = DocumentTabRules.emptiedPreviewTabs(before: saved.tabs, after: tabs)
+        return (tabs.filter { emptied[$0.id] == nil }, saved.selectedID.map { emptied[$0] ?? $0 })
+    }
+
     /// 供冷启动尚未创建 WindowModel 时（如切换 Apple ID）直接清洗持久化的旧账号 iCloud 标签页与最近关闭记录。
     static func scrubPersistedICloudTabs(in defaults: UserDefaults) {
         guard let data = defaults.data(forKey: tabsKey),
@@ -274,7 +294,8 @@ extension WindowModel {
         let scrubbedClosed = saved.recentlyClosed.map {
             closedTabs($0, removingDocumentsWhere: WorkspacePath.isICloudContainerPath)
         }
-        let payload = SavedTabsPayload(tabs: scrubbedTabs, selectedID: saved.selectedID, recentlyClosed: scrubbedClosed)
+        let kept = droppingEmptiedPreviewTabs(scrubbedTabs, from: saved)
+        let payload = SavedTabsPayload(tabs: kept.tabs, selectedID: kept.selectedID, recentlyClosed: scrubbedClosed)
         if let encoded = try? JSONEncoder().encode(payload) {
             defaults.set(encoded, forKey: tabsKey)
         }
@@ -307,7 +328,7 @@ extension WindowModel {
         else { return nil }
 
         var missingNames: [String] = []
-        let cleaned = saved.tabs.map { tab -> BrowserTab in
+        let rewritten = saved.tabs.map { tab -> BrowserTab in
             var copy = tab
             copy.rewriteDocumentPaths { store.migrateLegacyLogicalPath($0) }
             // 「前进」栈只换写法，里面找不到的路径留着，到用的时候再看（`tapForward`）
@@ -318,9 +339,10 @@ extension WindowModel {
             }
             return copy
         }
+        let (cleaned, savedSelection) = droppingEmptiedPreviewTabs(rewritten, from: saved)
 
         let selectedID: UUID
-        if let id = saved.selectedID, cleaned.contains(where: { $0.id == id }) {
+        if let id = savedSelection, cleaned.contains(where: { $0.id == id }) {
             selectedID = id
         } else {
             selectedID = cleaned[0].id

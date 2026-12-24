@@ -157,13 +157,14 @@ final class WindowModel {
         didSet {
             // 要在下面改会话的绑定以前：离开的那一页还要按原来的绑定找会话
             if let old = oldValue.first(where: { $0.id == selectedID }), old.currentPage != currentPage { pageLeft(old) }
-            let oldPages = Dictionary(oldValue.map { ($0.id, $0.currentPage) }, uniquingKeysWith: { first, _ in first })
+            let oldDocuments = Dictionary(oldValue.map { ($0.id, $0.documentPath) }, uniquingKeysWith: { first, _ in first })
             let live = Set(tabs.map(\.id))
             sessionIDByTab = sessionIDByTab.filter { live.contains($0.key) }
             if discardedCloseBindings.keys.contains(where: { !live.contains($0) }) {
                 discardedCloseBindings = discardedCloseBindings.filter { live.contains($0.key) }
             }
-            for tab in tabs where tab.currentPage != oldPages[tab.id] {
+            // 在原位换成同一篇的另一种页，会话还是那一个：按路径重新找，断开的旧页会换成后来占了这个路径的另一篇
+            for tab in tabs where oldDocuments[tab.id] != .some(tab.documentPath) {
                 discardedCloseBindings.removeValue(forKey: tab.id)
                 sessionIDByTab[tab.id] = tab.documentPath.flatMap { sessions.existingSession(for: $0)?.id }
             }
@@ -175,7 +176,11 @@ final class WindowModel {
 
     var selectedID: UUID {
         didSet {
-            if selectedID != oldValue, let old = tabs.first(where: { $0.id == oldValue }) { pageLeft(old) }
+            if selectedID != oldValue {
+                if let old = tabs.first(where: { $0.id == oldValue }) { pageLeft(old) }
+                // 换到同一篇的另一种页，还是眼前这个编辑区：标签条出来、收走，再变窄、变宽，是先后两步，都要停在此刻这一行
+                existingSession(for: currentTab)?.existingEditorController(for: windowID)?.holdTopLine()
+            }
             overview.heroID = selectedID
             saveTabs()
         }
@@ -275,8 +280,8 @@ final class WindowModel {
 
     /// 文稿改了名、移了位置，还是那一篇：画面照用，磁盘上的跟着换名，没取回来过的也一样。
     /// 要在 `tabs` 换成新路径之前调，不然会当成换了页清掉。
-    func renameThumbnail(of tab: UUID, from old: String, to new: String) {
-        if tabSnapshots[tab]?.page == .document(old) { tabSnapshots[tab]?.page = .document(new) }
+    func renameThumbnail(of tab: UUID, from old: TabPage, to new: TabPage) {
+        if tabSnapshots[tab]?.page == old { tabSnapshots[tab]?.page = new }
         if isPrimaryTabPersistence { shared.thumbnailDisk?.rename(tab, from: old, to: new) }
     }
 
@@ -288,9 +293,9 @@ final class WindowModel {
     /// 内存吃紧：内存里的放掉，磁盘上的留着，下次打开总览再取。
     func releaseThumbnails() { tabSnapshots = [:] }
 
-    /// 停在文稿上的标签页，各停在哪一篇。
-    var documentsByTab: [UUID: String] {
-        tabs.reduce(into: [:]) { $0[$1.id] = $1.documentPath }
+    /// 停在文稿上的标签页，各停在哪一页。
+    var documentsByTab: [UUID: TabPage] {
+        tabs.reduce(into: [:]) { if $1.documentPath != nil { $0[$1.id] = $1.currentPage } }
     }
     /// 页面的底色：起始页用分组底色，编辑区、预览跟着外观设置。
     func pageBackground(of tab: BrowserTab) -> Color { pageBackground(of: tab.currentPage) }
@@ -509,6 +514,8 @@ final class WindowModel {
     var currentPage: TabPage { currentTab.currentPage }
     var currentDocument: String? { currentPage.documentPath }
     var currentDisplay: DocDisplay { currentTab.display }
+    /// 当前页看得到编辑区。并排预览放不下时只有预览。
+    var showsEditor: Bool { currentDocument != nil && !currentDisplay.showsPreviewOnly(allowsSplit: usesSidebarLayout) }
 
     var isFileSheetExpanded: Bool {
         fileTreeDetent != Self.collapsedFileSheetDetent
@@ -536,20 +543,12 @@ final class WindowModel {
     }
 
     var currentAddressDisplayText: String {
-        switch currentPage {
-        case .startPage: return ""
-        case .document(let path):
-            let rel = WorkspacePath.relative(path)
-            return rel.isEmpty ? WorkspacePath.name(of: path) : rel
-        }
+        guard let path = currentDocument else { return "" }
+        let rel = WorkspacePath.relative(path)
+        return rel.isEmpty ? WorkspacePath.name(of: path) : rel
     }
 
-    var currentEditableAddress: String {
-        switch currentPage {
-        case .startPage: return ""
-        case .document(let path): return displayPath(of: path)
-        }
-    }
+    var currentEditableAddress: String { currentDocument.map(displayPath) ?? "" }
 
     func dismissKeyboard() {
         guard let windowScene else {

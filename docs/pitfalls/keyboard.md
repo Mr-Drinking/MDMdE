@@ -18,3 +18,5 @@
 - 系统查找框的输入框在系统自己的 `UITextEffectsWindow` 里，它也在 `windowScene.windows` 里，排在最后。只对主窗口 `endEditing(true)` 收不掉它；
   按 `windows` 的次序先收主窗口、再收它，焦点又落回正文，键盘还在。倒过来收，效果和 `sendAction(resignFirstResponder, to: nil)` 一样（iOS 27.3 模拟器）。
   `sendAction` 的 `to: nil` 不分窗口，慢的操作做完再收键盘，会收到用户正在打字的弹窗、另一个窗口上，所以用倒过来收的写法（`WindowModel.dismissKeyboard`；两个窗口并排没有量过）。
+- 模型测试里弹过键盘的，等 `keyboardDidHide` 以后再关窗口。收到一半就关，同一个进程里后开的窗口，页面底下一直少 34 点（底部安全区那么高，
+  iOS 27.3 模拟器），总览的画面拍不成，后面的用例都「等不到：开窗」，单独跑又能过。

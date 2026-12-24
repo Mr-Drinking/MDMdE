@@ -544,6 +544,13 @@ final class EditorViewController: UIViewController,
         }
     }
 
+    /// 记住此刻顶端那一行，接下来换留白、换宽都守着它，一滚动就作废。只在留白和宽度要分两步变之前调：
+    /// 光是留白变了正文不动，顶端就成了另一行，接着换宽守的就错了。
+    func holdTopLine() {
+        guard view.window != nil, !needsLayoutSyncAfterLoad, pendingPlace == nil, keptTopLine == nil else { return }
+        keptTopLine = currentTopLine
+    }
+
     /// 更新悬浮顶部/底部玻璃栏对应的滚动留白与滚动条可移动区域。
     func updateChromeInsets(
         top: CGFloat,

@@ -322,7 +322,7 @@ final class TabOverviewTests: XCTestCase {
         win.selectedID = win.tabs[0].id
         for _ in 0..<20 {
             try await Task.sleep(for: .milliseconds(50))
-            let stored = await disk.load([closing.id: closing.documentPath!])
+            let stored = await disk.load([closing.id: closing.currentPage])
             XCTAssertTrue(stored.isEmpty, "关掉以后又存了一张")
         }
         let kept = await disk.load(win.documentsByTab)
@@ -337,7 +337,7 @@ final class TabOverviewTests: XCTestCase {
             app.store.createDocument(in: folder, named: "甲"), app.store.createDocument(in: folder, named: "乙"),
             app.store.createDocument(in: folder, named: "丙"),
         ]
-        let tabs = docs.map { BrowserTab(page: .document($0)) }
+        let tabs = [BrowserTab(page: .document(docs[0])), BrowserTab(page: .splitPreview(docs[1])), BrowserTab(page: .preview(docs[2]))]
         app.win.tabs = tabs
         app.win.selectedID = tabs[0].id
         for tab in tabs { app.win.setThumbnail(TabThumbnail(image: picture(), page: tab.currentPage), for: tab.id) }
@@ -359,9 +359,9 @@ final class TabOverviewTests: XCTestCase {
         try await stored(in: env, 3)
 
         let renamed = try XCTUnwrap(app.win.tabs.first { $0.id == tabs[1].id })
-        XCTAssertEqual(renamed.documentPath, "\(folder)/换了名字.md")
+        XCTAssertEqual(renamed.currentPage, .splitPreview("\(folder)/换了名字.md"))
         let found = await TabThumbnailDisk(folder: env.thumbnails).load(app.win.documentsByTab)
-        XCTAssertEqual(Set(found.keys), Set(app.win.tabs.map(\.id)), "改了名的、复制出来的都认得回来")
+        XCTAssertEqual(found.mapValues(\.page), app.win.documentsByTab, "改了名的、复制出来的都认得回来")
 
         app.shared.unregisterWindow(app.win.windowID)
         XCTAssertTrue(other.isPrimaryTabPersistence)

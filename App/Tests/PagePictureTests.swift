@@ -187,8 +187,8 @@ final class PagePictureTests: SwipeTestCase {
         let changes: [Change] = [
             ("换深浅色", { $0.window.overrideUserInterfaceStyle = .dark }, { $0.window.overrideUserInterfaceStyle = .light }),
             ("转屏", { [self] in resize($0.window, to: .landscape) }, { [self] in resize($0.window, to: .phone) }),
-            ("滚到别处", { $0.win.documentSession(for: $0.docs[0])?.existingEditorController(for: $0.win.windowID)?.textView.contentOffset.y = 1500 },
-             { $0.win.documentSession(for: $0.docs[0])?.existingEditorController(for: $0.win.windowID)?.textView.contentOffset.y = 900 }),
+            // 不在屏幕上的编辑器停在哪儿只认记着的那一行，改它的滚动点数不算（`EditorViewController.place`）
+            ("跳到别处", { $0.win.documentSession(for: $0.docs[0])?.existingEditorController(for: $0.win.windowID)?.scrollToZeroBasedLine(60) }, nil),
             ("改了字", { $0.win.documentSession(for: $0.docs[0])?.applyExternalBatchReplacement("新写的") }, nil),
             ("换字号", { $0.win.editorPreferences.fontSizeOffset += 3 }, nil),
         ]
@@ -401,6 +401,32 @@ final class PagePictureTests: SwipeTestCase {
         }
         try await waitUntil { !app.swipe.isActive }
         XCTAssertEqual(win.tabs.map(\.id), [opener.id])
+    }
+
+    /// 从并排预览滑回文稿页：两个标签页共用一个编辑区，变成半宽、标签条出来都不算动过，底下是离开时的画面，落地以后正文还在原处。
+    /// 在并排里滚到了别处，就不是那一张了。
+    func testGoingBackFromSplitPreviewShowsThePageAsItWasLeft() async throws {
+        for layout in [Layout.landscape, .wide] {
+            let app = try await openInAWindow(layout, texts: [texts[0]], displays: [.edit]), win = app.win, name = layout.rawValue
+            try await scroll(app, to: 900)
+            try await expandTopChrome(app)
+            let before = screenshot(app)
+            try await go(app) { $0.tapPreview(allowsSplit: true) }
+            XCTAssertEqual(win.currentDisplay, .split, name)
+            try await letGo(app)
+            XCTAssertNotNil(app.swipe.destination?.picture, "\(name)：应该有画面")
+            try await waitUntil("\(name) 换页") { win.tabs.count == 1 }
+            // 标签条收起来的那一下，顶栏自己还在变
+            try await assertStaysLike(before, app, name, below: 32)
+
+            try await go(app) { $0.tapPreview(allowsSplit: true) }
+            try await scroll(app, to: 2400)
+            app.hand.onBegan(.content)
+            XCTAssertNotNil(app.swipe.destination, name)
+            XCTAssertNil(app.swipe.destination?.picture, "\(name)：滚到别处了")
+            app.hand.onCancelled()
+            app.close()
+        }
     }
 
     // MARK: -

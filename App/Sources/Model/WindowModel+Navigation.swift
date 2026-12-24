@@ -276,41 +276,20 @@ extension WindowModel {
         lastOpenedFolder = WorkspacePath.parent(of: path)
         shared.noteRecent(path)
 
-        if !inNewTab, let other = tab(showingDocument: path), other.id != selectedID || other.documentPath != path {
-            let alreadySelected = other.id == selectedID
-            if !alreadySelected { selectTab(other.id) }
-            if display != .edit || alreadySelected, let idx = tabs.firstIndex(where: { $0.id == other.id }) {
-                tabs[idx].display = display
-            }
+        if let found = DocumentTabRules.tab(
+            showing: display, among: openTabs(on: path), selected: selectedID, allowsSplit: usesSidebarLayout
+        ), let index = tabs.firstIndex(where: { $0.id == found.id }) {
+            if found.id == selectedID { tabs[index].pathForwardStack.removeAll() } else { selectTab(found.id) }
+            if !DocumentTabRules.shows(display, found, allowsSplit: usesSidebarLayout) { tabs[index].display = display }
             retrySessionIfFailed(path)
-            onOpened?(other.id)
+            onOpened?(found.id)
             return
         }
 
-        // 当前页的旧会话已断开、已冻结，或已搬往别处而旧路径有了新原件。两页应能并存。
-        let replaced = currentDocument == path && (discardedCloseBindings[selectedID] != nil
-            || existingSession(for: currentTab).map { $0.isDetached || $0.isFrozen || $0 !== sessions.existingSession(for: path) } == true)
-        if inNewTab || replaced {
-            if display != .preview, let existing = tab(showingDocument: path) {
-                selectTab(existing.id)
-                if let idx = tabs.firstIndex(where: { $0.id == existing.id }) {
-                    tabs[idx].display = display
-                }
-                retrySessionIfFailed(path)
-            } else {
-                withPageAnimation {
-                    newTab(page: .document(path), display: display, openerID: selectedID)
-                }
-                retrySessionIfFailed(path)
-            }
-            onOpened?(selectedID)
-            return
-        }
-
-        if currentDocument == path {
-            if tabs.indices.contains(currentIndex) {
-                tabs[currentIndex].display = display
-                tabs[currentIndex].pathForwardStack.removeAll()
+        // 当前页就在这个路径上却不在上面找到的里面：它是断开、冻结或者已经移走的旧页，这个路径现在是另一篇。两页应能并存。
+        if inNewTab || currentDocument == path {
+            withPageAnimation {
+                newTab(page: .document(path), display: display, openerID: selectedID)
             }
             retrySessionIfFailed(path)
             onOpened?(selectedID)
@@ -434,8 +413,8 @@ extension WindowModel {
         var request: PendingMissingLink
         switch LocalLinkMatch.resolve(trimmed, from: sourcePath, files: store.files, folders: store.folders) {
         case .exact(let matched):
-            // 打开现有文稿由会话池按冻结状态把关，不需要云端许可。
-            openFile(matched, display: currentDisplay == .preview ? .preview : .edit, inNewTab: newTab)
+            // 打开现有文稿由会话池按冻结状态把关，不需要云端许可。编辑着、看着预览、并排着，打开的也一样
+            openFile(matched, display: currentDisplay, inNewTab: newTab)
             return
         case .caseMismatch(let actualPath):
             request = PendingMissingLink(rawLink: trimmed, suggestedPath: nil, caseMismatchPath: actualPath, openInNewTab: newTab)
@@ -469,7 +448,7 @@ extension WindowModel {
             return
         }
         if request.caseMismatchPath != nil {
-            openFile(path, display: currentDisplay == .preview ? .preview : .edit, inNewTab: request.openInNewTab)
+            openFile(path, display: currentDisplay, inNewTab: request.openInNewTab)
         } else {
             createDocumentAtFullPath(path, cloudPermit: request.cloudPermit)
         }
@@ -664,14 +643,17 @@ extension WindowModel {
             showToast("新位置的文件已不存在。")
             return
         }
-        // 不区分编辑或仅预览：已有标签页开着新位置就直接切换过去，避免重复开两份。
-        if let existing = tab(showingDocument: newPath) {
+        // 已有标签页开着新位置就直接切换过去，避免重复开两份。先找同一种页，没有的话仅预览的也算。
+        func opened(like tab: BrowserTab) -> BrowserTab? {
+            let open = openTabs(on: newPath)
+            return open.first { $0.currentPage == tab.currentPage.showing(newPath) } ?? open.first
+        }
+        if let existing = opened(like: tabs[index]) {
             selectTab(existing.id)
             return
         }
-        let display = tabs[index].display
         if session.hasUnkeptChanges {
-            newTab(page: .document(newPath), display: display, openerID: tabID)
+            newTab(page: tabs[index].currentPage.showing(newPath), display: tabs[index].display, openerID: tabID)
             return
         }
         // 打开失败、换号或等待期间页面已改变时，仍保留旧稿和另存入口。
@@ -688,24 +670,24 @@ extension WindowModel {
                 showToast("无法打开新位置的文稿。")
                 return
             }
-            if let existing = self.tab(showingDocument: newPath) {
+            if let existing = opened(like: tab) {
                 selectTab(existing.id)
             } else if session.hasUnkeptChanges {
-                newTab(page: .document(newPath), display: tab.display, openerID: tabID)
+                newTab(page: tab.currentPage.showing(newPath), display: tab.display, openerID: tabID)
             } else {
-                replaceMovedTab(tabID, session: session, with: fresh, display: tab.display)
+                replaceMovedTab(tab, session: session, with: fresh)
             }
         }
     }
 
-    private func replaceMovedTab(_ tabID: UUID, session: DocumentSession, with fresh: DocumentSession, display: DocDisplay) {
-        let newPath = fresh.logicalPath
+    private func replaceMovedTab(_ tab: BrowserTab, session: DocumentSession, with fresh: DocumentSession) {
+        let tabID = tab.id, newPath = fresh.logicalPath, newPage = tab.currentPage.showing(newPath)
         let sessionID = session.id
         if pendingUnsavedClose?.sessionID == sessionID { cancelUnsavedClose() }
         let replaceInPlace: () -> Void = { [weak self] in
             guard let self, let liveIndex = self.tabs.firstIndex(where: { $0.id == tabID }) else { return }
             self.setThumbnail(nil, for: tabID)
-            self.tabs[liveIndex].navigate(to: .document(newPath), display: display)
+            self.tabs[liveIndex].navigate(to: newPage, display: tab.display)
             self.tabs[liveIndex].pathForwardStack.removeAll()
             self.discardedCloseBindings.removeValue(forKey: tabID)
             self.sessionIDByTab[tabID] = fresh.id
@@ -721,13 +703,22 @@ extension WindowModel {
         }
         if !approved {
             // 若旧会话正在恢复或忙，不冒险替换旧页，改为新开标签页打开新位置。
-            newTab(page: .document(newPath), display: display, openerID: tabID)
+            newTab(page: newPage, display: tab.display, openerID: tabID)
         }
     }
 
-    private func finishClosingTab(_ id: UUID, recordInHistory: Bool = true) {
+    /// 关掉当前这个预览标签页、并排预览标签页，回到同一篇的文稿页 `home` 接着编辑。文稿还开在那一页上，不用先存盘。
+    /// 再点一下「预览」就回来了，不记进「最近关闭」。
+    func closePreviewTab(returningTo home: UUID) {
+        guard let homeIndex = tabs.firstIndex(where: { $0.id == home }) else { return }
+        tabs[homeIndex].display = .edit
+        finishClosingTab(selectedID, recordInHistory: false, returningTo: home)
+    }
+
+    /// `home`：关掉以后去哪一个，不收键盘。不给就按 `TabListLogic` 选。
+    func finishClosingTab(_ id: UUID, recordInHistory: Bool = true, returningTo home: UUID? = nil) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
-        dismissKeyboard()
+        if home == nil { dismissKeyboard() }
         let closing = tabs[index]
         setThumbnail(nil, for: closing.id)
         if recordInHistory {
@@ -741,7 +732,7 @@ extension WindowModel {
             closeTabOverview()
         } else {
             // 关掉后选哪个由 MarkdownCore.TabListLogic 决定（有单元测试）
-            let next = TabListLogic.selectionAfterClosing(
+            let next = home ?? TabListLogic.selectionAfterClosing(
                 closing.id,
                 in: tabs.map(\.id),
                 selected: selectedID,

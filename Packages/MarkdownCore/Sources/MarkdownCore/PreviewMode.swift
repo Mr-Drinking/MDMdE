@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
+/// 「预览」用哪种方式打开。每一种具体做什么在 `DocumentTabRules`。
 public enum PreviewMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case auto
     case inPlace
@@ -24,15 +25,11 @@ public enum PreviewMode: String, CaseIterable, Identifiable, Codable, Sendable {
         self.init(fromStored: (try? container.decode(String.self)) ?? "auto")
     }
 
+    /// 「自动」是哪一种；放不下并排时，「并排」换成页内。
     public func resolved(allowsSplit: Bool) -> Self {
         switch self {
         case .auto, .split: allowsSplit ? .split : .inPlace
         case .inPlace, .newTab: self
         }
-    }
-
-    public func alternatives(allowsSplit: Bool) -> [Self] {
-        let selectedMode = resolved(allowsSplit: allowsSplit)
-        return Self.allCases.filter { $0 != .auto && $0 != selectedMode && (allowsSplit || $0 != .split) }
     }
 }

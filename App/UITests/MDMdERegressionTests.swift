@@ -4,7 +4,7 @@
 
 // v0.1.3 审计第一节三条 P0 的界面回归测试。按中文无障碍标签找控件：改文案要同步改这里。
 //   · iPad 横屏：弹键盘、开查找、再进并排预览不闪退；
-//   · 同一篇文稿一个编辑标签页、一个并排标签页来回切换不闪退；
+//   · 同一篇文稿的文稿页和并排预览标签页来回切换不闪退，反复开关预览不多出标签页；
 //   · iPad 竖屏轻点正文后正文还在；
 //   · 新建文稿后立刻改名：新名字的文稿里有刚输入的字，旧名字不会复活；收尾左滑删除，确认框开着时列表不少行，确认后不闪退；
 //   · 滑动按钮只归滑的那一行：子文件夹、根文件夹的按钮都不渗到下面的行上。
@@ -295,7 +295,8 @@ final class MDMdERegressionTests: XCTestCase {
         }
     }
 
-    /// 审计第十节第 3 部分：同一篇文稿一个编辑标签页、一个并排标签页，来回切换不能闪退。
+    /// 审计第十节第 3 部分：同一篇文稿的文稿页和并排预览标签页，来回切换不能闪退。
+    /// 在新标签页预览、并排预览，关掉都回到原来那一页，不多出标签页（作者报过越开越多，2026-12-24）。
     @MainActor
     func testSwitchingBetweenEditAndSplitTabsOfSameDocument() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -304,31 +305,47 @@ final class MDMdERegressionTests: XCTestCase {
         MDMdEUITestSupport.resetToStartPage(app)
         XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "CJK强调测试.md", in: app))
 
-        // 按住预览按钮 → 在新标签页预览 → 再按住改成并排
-        let preview = app.buttons["预览"].firstMatch
+        let preview = app.buttons["预览"].firstMatch, exitPreview = app.buttons["退出预览"].firstMatch
+        let web = app.webViews.firstMatch, editor = app.textViews.firstMatch
         XCTAssertTrue(preview.waitForExistence(timeout: 3))
-        preview.press(forDuration: 1.0)
-        let newTabPreview = app.buttons["在新标签页预览"]
-        XCTAssertTrue(newTabPreview.waitForExistence(timeout: 2))
-        newTabPreview.tap()
-        sleep(2)
-        let exitPreview = app.buttons["退出预览"].firstMatch
-        XCTAssertTrue(exitPreview.waitForExistence(timeout: 3))
-        exitPreview.tap()
+        let before = tabCount(app)
+        for round in 1...3 {
+            preview.press(forDuration: 1.0)
+            let newTabPreview = app.buttons["在新标签页预览"].firstMatch
+            XCTAssertTrue(newTabPreview.waitForExistence(timeout: 2))
+            newTabPreview.tap()
+            XCTAssertTrue(exitPreview.waitForExistence(timeout: 3))
+            XCTAssertEqual(tabCount(app), before + 1, "第\(round)次")
+            exitPreview.tap()
+            XCTAssertTrue(preview.waitForExistence(timeout: 3))
+            XCTAssertEqual(tabCount(app), before, "第\(round)次")
+        }
         preview.tap()
-        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(web.waitForExistence(timeout: 4))
+        XCTAssertEqual(tabCount(app), before + 1)
 
         // 用 ⌃Tab 之外的办法切：点标签条上的标签
-        for _ in 0..<4 {
-            let tabs = app.staticTexts.matching(NSPredicate(format: "label == 'CJK强调测试.md'"))
-            guard tabs.count >= 2 else { break }
-            tabs.element(boundBy: 0).tap()
-            sleep(1)
-            tabs.element(boundBy: 1).tap()
-            sleep(1)
+        func tab(_ kind: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label == 'CJK强调测试.md' AND value == %@", kind)).firstMatch
         }
-        XCTAssertEqual(app.state, .runningForeground, "编辑与并排标签页来回切换后 App 不应退出")
-        XCTAssertTrue(app.textViews.firstMatch.exists)
+        for _ in 0..<4 {
+            tab("编辑").tap()
+            XCTAssertTrue(web.waitForNonExistence(timeout: 3), "文稿页只有编辑区")
+            XCTAssertTrue(editor.exists)
+            tab("并排预览").tap()
+            XCTAssertTrue(web.waitForExistence(timeout: 4))
+            XCTAssertTrue(editor.exists)
+        }
+        exitPreview.tap()
+        XCTAssertTrue(web.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(tabCount(app), before)
+        XCTAssertEqual(app.state, .runningForeground, "来回切换后 App 不应退出")
+        XCTAssertTrue(editor.exists)
+    }
+
+    @MainActor
+    private func tabCount(_ app: XCUIApplication) -> Int {
+        (app.buttons["标签页"].firstMatch.value as? String).flatMap { Int($0.dropLast()) } ?? 0
     }
 
     /// 往下滚只收顶栏、底栏不动；转屏、回前台后顶栏展开；小胶囊上下的空白也能点开（竖屏、横屏）。
@@ -400,6 +417,19 @@ final class MDMdERegressionTests: XCTestCase {
         let newTab = app.buttons["在新标签页预览"].firstMatch
         XCTAssertTrue(newTab.waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["在当前标签页预览"].exists)
+
+        // 停在预览标签页上，长按没有可选的，轻点照样退出，回到原来那一页（菜单是空的，按钮不能跟着失灵）
+        let exitPreview = app.buttons["退出预览"].firstMatch, before = tabCount(app)
+        for round in 1...2 {
+            if round > 1 { preview.press(forDuration: 1) }
+            XCTAssertTrue(newTab.waitForExistence(timeout: 3))
+            newTab.tap()
+            XCTAssertTrue(exitPreview.waitForExistence(timeout: 3))
+            XCTAssertEqual(tabCount(app), before + 1, "第\(round)次")
+            exitPreview.tap()
+            XCTAssertTrue(preview.waitForExistence(timeout: 3))
+            XCTAssertEqual(tabCount(app), before, "第\(round)次")
+        }
     }
 
     /// 打字时底栏收起，收起键盘后回到原位；往下滚时底栏留在原位，只收顶栏。
@@ -542,29 +572,31 @@ final class MDMdERegressionTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(arguments: ["-mdmde_previewMode_v1", "inPlace"])
         let tabs = app.buttons["标签页"].firstMatch, editor = app.textViews.firstMatch, web = app.webViews.firstMatch
-        /// 只看多了、少了几个：起始页前面要是还有别的页，iPad 上从文件列表打开的文稿会另开一个标签页（`BrowserTab.isEmptyStartPage`）
-        func tabCount() -> Int { (tabs.value as? String).flatMap { Int($0.dropLast()) } ?? 0 }
-        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
-            let name = orientation == .portrait ? "竖屏" : "横屏"
+        for (orientation, way) in [
+            (UIDeviceOrientation.portrait, "在新标签页预览"), (.landscapeLeft, "在新标签页预览"), (.landscapeLeft, "并排预览（宽屏）"),
+        ] {
+            let name = (orientation == .portrait ? "竖屏" : "横屏") + way
             XCUIDevice.shared.orientation = .portrait
             sleep(2)
             MDMdEUITestSupport.resetToStartPage(app)
             XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "欢迎使用斟酌.md", in: app))
             XCTAssertTrue(editor.waitForExistence(timeout: 5))
-            let before = tabCount()
-            app.buttons["预览"].firstMatch.press(forDuration: 1)
-            let newTab = app.buttons["在新标签页预览"].firstMatch
-            XCTAssertTrue(newTab.waitForExistence(timeout: 3))
-            newTab.tap()
-            XCTAssertTrue(web.waitForExistence(timeout: 8))
+            // 只看多了、少了几个：起始页前面要是还有别的页，iPad 上从文件列表打开的文稿会另开一个标签页（`BrowserTab.isEmptyStartPage`）
+            let before = tabCount(app)
             XCUIDevice.shared.orientation = orientation
             sleep(2)
-            XCTAssertEqual(tabCount(), before + 1, name)
+            app.buttons["预览"].firstMatch.press(forDuration: 1)
+            let newTab = app.buttons[way].firstMatch
+            XCTAssertTrue(newTab.waitForExistence(timeout: 3), name)
+            newTab.tap()
+            XCTAssertTrue(web.waitForExistence(timeout: 8), name)
+            sleep(1)
+            XCTAssertEqual(tabCount(app), before + 1, name)
 
             swipeBack(in: app)
-            XCTAssertTrue(editor.waitForExistence(timeout: 3), "\(name)应回到来源标签页")
-            XCTAssertFalse(web.exists, name)
-            XCTAssertEqual(tabCount(), before, "\(name)：新标签页应关掉")
+            XCTAssertTrue(web.waitForNonExistence(timeout: 3), "\(name)：应回到来源标签页")
+            XCTAssertTrue(editor.exists, name)
+            XCTAssertEqual(tabCount(app), before, "\(name)：新标签页应关掉")
             tabs.press(forDuration: 1)
             XCTAssertTrue(app.buttons["最近关闭的标签页"].firstMatch.waitForExistence(timeout: 3), "\(name)：误滑了要找得回来")
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()

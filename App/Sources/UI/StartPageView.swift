@@ -206,7 +206,9 @@ struct StartPageView: View {
                                     )
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityValue(isDimmed ? "iCloud不可用" : "")
+                                .accessibilityValue(
+                                    isDimmed ? "iCloud不可用" : tab.currentPage.isPreviewTab ? model.kind(of: tab).label : ""
+                                )
                                 if index + 1 < closed.count {
                                     rowDivider
                                 }

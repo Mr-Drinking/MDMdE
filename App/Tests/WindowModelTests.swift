@@ -86,14 +86,13 @@ final class WindowModelTests: XCTestCase {
         let seed = launch(env, primary: false)
         let docA = try await seed.store.createDocument(in: folder, named: "甲")
         let docB = try await seed.store.createDocument(in: folder, named: "乙")
-        let tabs = [BrowserTab(page: .document(docA)), BrowserTab(page: .document(docB), display: .split)]
+        let tabs = [BrowserTab(page: .document(docA)), BrowserTab(page: .splitPreview(docB))]
 
         // 存下来的选中标签页不在列表里：选第一个。没有「最近关闭」这一项（旧版本存的）：留空
         try save(SavedTabsMirror(tabs: tabs, selectedID: UUID(), recentlyClosed: nil), in: env)
         let restored = launch(env, primary: true)
-        XCTAssertEqual(restored.win.tabs.map(\.currentPage), [.document(docA), .document(docB)])
+        XCTAssertEqual(restored.win.tabs.map(\.currentPage), [.document(docA), .splitPreview(docB)])
         XCTAssertEqual(restored.win.selectedID, tabs[0].id)
-        XCTAssertEqual(restored.win.tabs[1].display, .split)
         XCTAssertTrue(restored.win.recentlyClosed.isEmpty)
 
         // 一个标签页都没存下来：不恢复，窗口还是一个起始页
@@ -227,7 +226,7 @@ final class WindowModelTests: XCTestCase {
         ], forward: ["归档/新/丙.md", "归档/新", "笔记/别的.md"])
         XCTAssertEqual(app.win.tabs, [expected, sibling], "标识、当前位置、显示方式、来源标签页都不变，名字只是以「旧」开头的不动")
         XCTAssertEqual(app.win.currentDocument, "归档/新/乙.md")
-        XCTAssertEqual(app.win.tabSnapshots[tab.id]?.page, .document("归档/新/乙.md"), "改名不换页面，截图留着，跟着换成新名字")
+        XCTAssertEqual(app.win.tabSnapshots[tab.id]?.page, .splitPreview("归档/新/乙.md"), "改名不换页面，截图留着，跟着换成新名字")
         let expectedClosed = replacing(closed, entries: [entry(.document("归档/新/丁.md")), entry(.document("归档/新"), .preview)], forward: ["归档/新/戊.md"])
         XCTAssertEqual(app.win.recentlyClosed, [expectedClosed, sibling])
     }
@@ -366,7 +365,9 @@ final class WindowModelTests: XCTestCase {
             historyIndex: 1,
             pathForwardStack: ["iCloud:随笔"]
         )
-        try save(SavedTabsMirror(tabs: [tab], selectedID: tab.id, recentlyClosed: [closedCloud, closedLocal]), in: env)
+        // 同一篇云端文稿的并排预览标签页不多留一张起始页，选中的是它就换成文稿页那一个
+        let split = BrowserTab(page: .splitPreview("iCloud:随笔/甲.md"))
+        try save(SavedTabsMirror(tabs: [tab, split], selectedID: split.id, recentlyClosed: [closedCloud, closedLocal]), in: env)
 
         WindowModel.scrubPersistedICloudTabs(in: env.defaults)
 
@@ -750,16 +751,17 @@ final class WindowModelTests: XCTestCase {
     }
 
     /// 存进偏好的格式不能变：下面两段是 0.3.2 写出来的样子和更早只存页面、不存每页显示方式的样子。
+    /// 0.3.10 以前把并排写成文稿页的一种显示方式，怎么读见 `BrowserTabTests`。
     func testSavedTabFormatStaysReadable() throws {
         let current = """
-        {"historyEntries":[{"display":"edit","page":{"startPage":{}}},{"display":"split","page":{"document":{"_0":"笔记/甲.md"}}}],\
+        {"historyEntries":[{"display":"edit","page":{"startPage":{}}},{"display":"preview","page":{"document":{"_0":"笔记/甲.md"}}}],\
         "historyIndex":1,"id":"11111111-2222-3333-4444-555555555555","openerID":"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",\
         "pathForwardStack":["笔记/乙.md"]}
         """
         let tab = try JSONDecoder().decode(BrowserTab.self, from: Data(current.utf8))
         let expected = BrowserTab(
             id: try XCTUnwrap(UUID(uuidString: "11111111-2222-3333-4444-555555555555")),
-            historyEntries: [entry(.startPage), entry(.document("笔记/甲.md"), .split)],
+            historyEntries: [entry(.startPage), entry(.document("笔记/甲.md"), .preview)],
             historyIndex: 1,
             openerID: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"),
             pathForwardStack: ["笔记/乙.md"]

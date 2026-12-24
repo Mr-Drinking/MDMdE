@@ -6,15 +6,6 @@ import MarkdownCore
 import XCTest
 
 final class PreviewModeTests: XCTestCase {
-    func testAlternativesExcludeWhatTappingWouldOpen() {
-        XCTAssertEqual(PreviewMode.auto.alternatives(allowsSplit: true), [.inPlace, .newTab])
-        XCTAssertEqual(PreviewMode.auto.alternatives(allowsSplit: false), [.newTab])
-        XCTAssertEqual(PreviewMode.split.alternatives(allowsSplit: false), [.newTab])
-        XCTAssertEqual(PreviewMode.inPlace.alternatives(allowsSplit: true), [.split, .newTab])
-        XCTAssertEqual(PreviewMode.newTab.alternatives(allowsSplit: false), [.inPlace])
-        XCTAssertEqual(PreviewMode.newTab.alternatives(allowsSplit: true), [.inPlace, .split])
-    }
-
     /// 选了并排但放不下时，和选了预览一样只显示预览。
     func testShowsPreviewOnlyWhenSplitDoesNotFit() {
         let modes: [DocDisplay] = [.edit, .preview, .split]

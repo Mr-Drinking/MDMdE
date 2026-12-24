@@ -322,12 +322,12 @@ private struct AddressCapsule: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-        case .document(let path):
+        case .document(let path), .preview(let path), .splitPreview(let path):
             let rel = WorkspacePath.relative(path)
             let folder = rel.isEmpty ? "" : WorkspacePath.parent(of: rel)
             let fileName = WorkspacePath.name(of: path)
             HStack(spacing: 6) {
-                Image(systemName: model.currentDisplay == .preview ? "eye" : "doc.text")
+                Image(systemName: model.kind(of: model.currentTab).symbol)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.secondary)
                 HStack(spacing: 0) {
@@ -379,12 +379,10 @@ private struct AddressCapsule: View {
         if model.tabs.count > 1 {
             Menu("切换标签页", systemImage: "arrow.left.arrow.right") {
                 ForEach(model.tabs) { tab in
-                    Button { model.selectTab(tab.id) } label: {
-                        if tab.id == model.selectedID {
-                            Label(model.title(of: tab), systemImage: "checkmark")
-                        } else {
-                            Label(model.title(of: tab), systemImage: model.kind(of: tab).symbol)
-                        }
+                    PageMenuButton(
+                        page: tab.currentPage, symbol: tab.id == model.selectedID ? "checkmark" : model.kind(of: tab).symbol
+                    ) {
+                        model.selectTab(tab.id)
                     }
                 }
             }

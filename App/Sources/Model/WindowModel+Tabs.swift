@@ -18,18 +18,21 @@ extension WindowModel {
         withAnimation(animated && !showsOverview ? .snappy(duration: 0.22) : nil, change)
     }
 
-    func selectTab(_ id: UUID, animated: Bool = true) {
+    /// `keepsKeyboard`：不收键盘，开关预览时用（`takePreviewStep`）。
+    func selectTab(_ id: UUID, animated: Bool = true, keepsKeyboard: Bool = false) {
         guard id != selectedID,
               tabs.contains(where: { $0.id == id })
         else { return }
-        dismissKeyboard()
+        if !keepsKeyboard { dismissKeyboard() }
         endAddressEditing()
         sessions.snapshotAllAndPersist()
         withPageAnimation(animated) { selectedID = id }
     }
 
-    func newTab(page: TabPage = .startPage, display: DocDisplay = .edit, openerID: UUID? = nil, animated: Bool = true) {
-        dismissKeyboard()
+    func newTab(
+        page: TabPage = .startPage, display: DocDisplay? = nil, openerID: UUID? = nil, animated: Bool = true, keepsKeyboard: Bool = false
+    ) {
+        if !keepsKeyboard { dismissKeyboard() }
         endAddressEditing()
         collapsePersistentFileSheet()
         let tab = BrowserTab(page: page, display: display, openerID: openerID)
@@ -41,7 +44,7 @@ extension WindowModel {
         closeTabOverview()
     }
 
-    /// 复制标签页：在原标签页右边插一个一模一样的（页面、显示方式、前进后退记录都带上），选中不变。
+    /// 复制标签页：在原标签页右边插一个一模一样的（停在哪种页上、前进后退记录都带上），选中不变。
     func duplicateTab(_ id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         var copy = tabs[index]
@@ -90,7 +93,8 @@ extension WindowModel {
         }
         dismissKeyboard()
         let restored = recentlyClosed.remove(at: index)
-        if let path = restored.documentPath, let existing = tab(showingDocument: path) {
+        // 同一篇的文稿页开着，不等于关掉的预览标签页还在：要同一种页才切过去
+        if let path = restored.documentPath, let existing = openTabs(on: path).first(where: { $0.currentPage == restored.currentPage }) {
             selectTab(existing.id)
             closeTabOverview()
             return
@@ -114,16 +118,27 @@ extension WindowModel {
         reopenClosedTab(first.id)
     }
 
-    /// 显示这篇文稿的标签页，有编辑、并排的优先，其次才是仅预览的。
-    func tab(showingDocument path: String) -> BrowserTab? {
+    // MARK: 同一篇文稿的几个标签页（去哪一个由 MarkdownCore.DocumentTabRules 定）
+
+    /// 开着这个路径现在这一篇的标签页。和原件断开的、冻结的、已经移走的旧页不算。
+    func openTabs(on path: String) -> [BrowserTab] {
         let owner = sessions.existingSession(for: path)
-        let matches = tabs.filter { tab in
+        return tabs.filter { tab in
             guard discardedCloseBindings[tab.id] == nil else { return false }
             guard tab.documentPath == path else { return false }
             guard let bound = existingSession(for: tab) else { return true }
             return !bound.isDetached && !bound.isFrozen && !bound.isPendingExternalMoveDetach && bound === owner
         }
-        return matches.first { $0.display != .preview } ?? matches.first
+    }
+
+    /// 和当前页是同一份文稿的标签页，连它自己。当前页是断开的旧页时，找的是一样断开的那几页，不是后来占了这个路径的另一篇。
+    private var tabsOnCurrentDocument: [BrowserTab] {
+        let session = existingSession(for: currentTab)
+        return tabs.filter { tab in
+            guard tab.documentPath == currentDocument, discardedCloseBindings[tab.id] == nil, !isSettlingTabs([tab.id]) else { return false }
+            guard let session, let bound = existingSession(for: tab) else { return true }
+            return bound === session
+        }
     }
 
     // MARK: 标签页总览
@@ -153,12 +168,12 @@ extension WindowModel {
     /// 重开 App 后还没去看过的、内存吃紧时放掉的，画面从磁盘取。等打开总览才取，不拖慢启动，也不白占内存。
     private func loadStoredThumbnails() {
         guard isPrimaryTabPersistence, let disk = shared.thumbnailDisk else { return }
-        let missing = documentsByTab.filter { tabSnapshots[$0.key]?.page != .document($0.value) }
+        let missing = documentsByTab.filter { tabSnapshots[$0.key]?.page != $0.value }
         guard !missing.isEmpty else { return }
         Task {
             // 取的时候标签页可能换了页、拍到了新的
             let found = await disk.load(missing).filter { tab, shot in
-                documentsByTab[tab] == shot.page.documentPath && tabSnapshots[tab]?.page != shot.page
+                documentsByTab[tab] == shot.page && tabSnapshots[tab]?.page != shot.page
             }
             if !found.isEmpty { adoptStoredThumbnails(found) }
         }
@@ -202,38 +217,47 @@ extension WindowModel {
 
     // MARK: 预览与查找
 
+    /// 轻点「预览」：编辑着就打开预览，看着预览就回去编辑。
+    /// allowsSplit：放不放得下左右并排，和边栏同一个条件（WorkspaceShell 的 usesSidebar），小手机横屏也算。
     func tapPreview(allowsSplit: Bool) {
-        guard currentDocument != nil, tabs.indices.contains(currentIndex) else { return }
-        if let session = existingSession(for: currentTab) {
-            session.existingEditorController(for: windowID)?.dismissFindNavigatorIfActive()
-        }
-        withAnimation(.snappy(duration: 0.22)) {
-            if tabs[currentIndex].display != .edit {
-                tabs[currentIndex].display = .edit
-            } else {
-                showPreview(previewMode, allowsSplit: allowsSplit)
-            }
-        }
+        takePreviewStep(DocumentTabRules.togglingPreview(
+            of: currentTab, among: tabsOnCurrentDocument, mode: previewMode, allowsSplit: allowsSplit
+        ))
     }
 
-    /// allowsSplit：放不放得下左右并排，和边栏同一个条件（WorkspaceShell 的 usesSidebar），小手机横屏也算。
     func showPreview(_ mode: PreviewMode, allowsSplit: Bool) {
-        guard let doc = currentDocument, tabs.indices.contains(currentIndex) else { return }
-        let effectiveMode = mode.resolved(allowsSplit: allowsSplit)
-        if let session = existingSession(for: currentTab) {
-            session.existingEditorController(for: windowID)?.dismissFindNavigatorIfActive()
+        takePreviewStep(DocumentTabRules.showingPreview(mode, of: currentTab, among: tabsOnCurrentDocument, allowsSplit: allowsSplit))
+    }
+
+    /// 长按「预览」列出的几种方式。
+    func previewAlternatives(allowsSplit: Bool) -> [PreviewMode] {
+        DocumentTabRules.previewAlternatives(to: previewMode, of: currentTab, among: tabsOnCurrentDocument, allowsSplit: allowsSplit)
+    }
+
+    private func takePreviewStep(_ step: DocumentTabRules.PreviewStep?) {
+        guard let step, !isSettlingTabs([selectedID]) else { return }
+        let session = existingSession(for: currentTab)
+        session?.existingEditorController(for: windowID)?.dismissFindNavigatorIfActive()
+        let next: DocDisplay = switch step {
+        case .change(let display): display
+        case .select(let id): tabs.first { $0.id == id }?.display ?? .edit
+        case .open(let page): TabHistoryEntry(page: page).display
+        case .close: .edit
         }
-        if effectiveMode != .split { dismissKeyboard() }
+        // 只剩预览才收键盘。还看得到编辑区的，是同一个编辑区，正在打的字接着打
+        if next == .preview { dismissKeyboard() }
         withAnimation(.snappy(duration: 0.22)) {
-            switch effectiveMode {
-            case .auto, .inPlace:
-                tabs[currentIndex].display = .preview
-            case .split:
-                tabs[currentIndex].display = .split
-            case .newTab:
-                let sourceID = existingSession(for: currentTab)?.id
-                newTab(page: .document(doc), display: .preview, openerID: selectedID)
-                sessionIDByTab[selectedID] = sourceID
+            switch step {
+            case .change(let display):
+                tabs[currentIndex].display = display
+            case .select(let id):
+                selectTab(id, keepsKeyboard: true)
+            case .open(let page):
+                newTab(page: page, openerID: selectedID, keepsKeyboard: true)
+                // 从断开的旧页开出来的，看的也是那一份
+                sessionIDByTab[selectedID] = session?.id
+            case .close(let home):
+                closePreviewTab(returningTo: home)
             }
         }
     }
@@ -290,36 +314,33 @@ extension WindowModel {
     func title(of page: TabPage) -> String {
         switch page {
         case .startPage: return "起始页"
-        case .document(let path): return WorkspacePath.name(of: path)
+        case .document(let path), .preview(let path), .splitPreview(let path): return WorkspacePath.name(of: path)
         }
     }
 
     func title(of tab: BrowserTab) -> String { title(of: tab.currentPage) }
 
     func subtitle(of tab: BrowserTab) -> String? {
-        switch tab.currentPage {
-        case .startPage: return nil
-        case .document(let path):
-            let parent = displayParent(of: path)
-            return parent.isEmpty ? nil : parent
-        }
+        guard let path = tab.documentPath else { return nil }
+        let parent = displayParent(of: path)
+        return parent.isEmpty ? nil : parent
     }
 
     func kind(of page: TabPage) -> TabKind {
         switch page {
         case .startPage: return TabKind(label: "起始页", symbol: "house")
         case .document: return TabKind(label: "文稿", symbol: "doc.text")
+        case .preview: return TabKind(label: "预览", symbol: "eye")
+        case .splitPreview: return TabKind(label: "并排预览", symbol: "rectangle.split.2x1")
         }
     }
 
+    /// 文稿页多分一层：在编辑，还是在原位看预览。
     func kind(of tab: BrowserTab) -> TabKind {
-        if case .document = tab.currentPage {
-            switch tab.display {
-            case .edit: return TabKind(label: "编辑", symbol: "doc.text")
-            case .preview: return TabKind(label: "预览", symbol: "eye")
-            case .split: return TabKind(label: "并排", symbol: "rectangle.split.2x1")
-            }
+        switch tab.currentPage {
+        case .document where tab.display == .edit: return TabKind(label: "编辑", symbol: "doc.text")
+        case .document(let path): return kind(of: .preview(path))
+        case let page: return kind(of: page)
         }
-        return kind(of: tab.currentPage)
     }
 }

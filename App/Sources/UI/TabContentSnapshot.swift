@@ -143,11 +143,11 @@ nonisolated final class TabThumbnailDisk: Sendable {
 
     /// 起始页的不存：它的内容老在变，照现状画的替身更准。
     func save(_ thumbnail: TabThumbnail, tab: UUID) {
-        guard let document = thumbnail.page.documentPath else { return remove(tab) }
-        let image = thumbnail.image, isDark = thumbnail.isDark
+        guard thumbnail.page.documentPath != nil else { return remove(tab) }
+        let page = thumbnail.page, image = thumbnail.image, isDark = thumbnail.isDark
         queue.async {
             guard let data = Self.heic(image) else { return }
-            self.files.save(data, tab: tab, document: document, isDark: isDark)
+            self.files.save(data, tab: tab, page: page, isDark: isDark)
         }
     }
 
@@ -155,18 +155,18 @@ nonisolated final class TabThumbnailDisk: Sendable {
         queue.async { self.files.remove(tab: tab) }
     }
 
-    func rename(_ tab: UUID, from old: String, to new: String) {
+    func rename(_ tab: UUID, from old: TabPage, to new: TabPage) {
         queue.async { self.files.rename(tab: tab, from: old, to: new) }
     }
 
-    /// 取这些标签页停在这一篇时的画面，解好码再交回来，画的时候不占主线程。
-    func load(_ tabs: [UUID: String]) async -> [UUID: TabThumbnail] {
+    /// 取这些标签页停在这一页时的画面，解好码再交回来，画的时候不占主线程。
+    func load(_ tabs: [UUID: TabPage]) async -> [UUID: TabThumbnail] {
         await withCheckedContinuation { done in
             queue.async(qos: .userInitiated, flags: .enforceQoS) {
                 var found: [UUID: TabThumbnail] = [:]
                 for (tab, item) in self.files.items(for: tabs) {
-                    guard let document = tabs[tab], let image = UIImage(contentsOfFile: item.url.path)?.preparingForDisplay() else { continue }
-                    found[tab] = TabThumbnail(image: image, page: .document(document), isDark: item.isDark)
+                    guard let page = tabs[tab], let image = UIImage(contentsOfFile: item.url.path)?.preparingForDisplay() else { continue }
+                    found[tab] = TabThumbnail(image: image, page: page, isDark: item.isDark)
                 }
                 done.resume(returning: found)
             }
@@ -174,7 +174,7 @@ nonisolated final class TabThumbnailDisk: Sendable {
     }
 
     /// 只留这些标签页此刻停的那一页，上次没删干净的、换了账号的都清掉。
-    func keepOnly(_ tabs: [UUID: String]) {
+    func keepOnly(_ tabs: [UUID: TabPage]) {
         queue.async { self.files.keepOnly(tabs) }
     }
 

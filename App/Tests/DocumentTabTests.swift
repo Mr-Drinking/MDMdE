@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+import MarkdownCore
+import UIKit
+import WebKit
+import XCTest
+@testable import MDMdE
+
+/// 文稿页、预览标签页、并排预览标签页接到窗口上以后：怎么开、怎么关，会话、焦点、编辑器跟不跟得上。
+/// 去哪一个标签页的规则在包里测（`DocumentTabRulesTests`）。
+@MainActor
+final class DocumentTabTests: SwipeTestCase {
+    private let folder = WorkspaceStore.defaultWorkspaceName
+
+    /// 作者报的（2026-12-24）：用「在新标签页预览」，反复开关预览会不停新建标签页。默认就用它、长按选它、并排，都不该多出标签页。
+    func testTogglingPreviewDoesNotPileUpTabs() async throws {
+        let app = try makeTwoWindowApp(), win = app.first
+        let doc = try await app.store.createDocument(in: folder, named: "甲")
+        win.openFile(doc)
+        _ = try await loadedSession(doc, in: win)
+        let before = win.tabs, home = win.selectedID
+        for (mode, allowsSplit) in [(PreviewMode.newTab, false), (.newTab, true), (.auto, true), (.auto, false)] {
+            for isLongPress in [false, true] {
+                win.previewMode = isLongPress ? .inPlace : mode
+                for round in 1...5 {
+                    let what = "\(mode) 放得下并排\(allowsSplit) 长按\(isLongPress) 第\(round)次"
+                    if isLongPress { win.showPreview(mode, allowsSplit: allowsSplit) } else { win.tapPreview(allowsSplit: allowsSplit) }
+                    XCTAssertNotEqual(win.currentDisplay, .edit, what)
+                    XCTAssertLessThanOrEqual(win.tabs.count, 2, what)
+                    win.tapPreview(allowsSplit: allowsSplit)
+                    XCTAssertEqual(win.tabs, before, what)
+                    XCTAssertEqual(win.selectedID, home, what)
+                }
+            }
+        }
+        XCTAssertTrue(win.recentlyClosed.isEmpty, "再点一下就回来，不占「最近关闭」")
+    }
+
+    /// 并排预览有自己的标签页，文稿页不动。正看着它时从文件列表再点这一篇，不会把并排弄没；去过别的文稿也一样。
+    func testSplitPreviewLivesInItsOwnTab() async throws {
+        let app = try makeTwoWindowApp(), win = app.first
+        let doc = try await app.store.createDocument(in: folder, named: "甲")
+        let other = try await app.store.createDocument(in: folder, named: "乙")
+        win.usesSidebarLayout = true
+        win.openFile(doc)
+        let session = try await loadedSession(doc, in: win), home = win.selectedID
+        win.tapPreview(allowsSplit: true)
+        let split = win.selectedID
+        XCTAssertEqual(win.tabs.map(\.currentPage), [.document(doc), .splitPreview(doc)])
+        XCTAssertIdentical(win.documentSession(for: doc, tabID: split), session, "两个标签页是同一份文稿")
+        XCTAssertTrue(win.showsEditor)
+
+        win.openFileFromFileTree(doc)
+        XCTAssertEqual(win.selectedID, split)
+        win.openFileFromFileTree(other)
+        win.openFileFromFileTree(doc)
+        XCTAssertEqual(win.selectedID, home)
+        XCTAssertEqual(win.tabs.map(\.currentPage), [.document(doc), .splitPreview(doc), .document(other)])
+
+        // 转成竖屏，并排预览只剩预览，这时要编辑就去文稿页
+        win.selectTab(split, animated: false)
+        win.usesSidebarLayout = false
+        XCTAssertFalse(win.showsEditor, "「更多」里不该再有查找、行号")
+        win.openFileFromFileTree(doc)
+        XCTAssertEqual(win.selectedID, home)
+        XCTAssertEqual(win.tabs.count, 3)
+    }
+
+    /// 从标签条上关掉、滑回去的，照常记进「最近关闭」：文稿页开着也找得回来，不是切到文稿页就算数。
+    func testClosedPreviewTabsCanBeReopened() async throws {
+        let app = try makeTwoWindowApp(), win = app.first
+        let doc = try await app.store.createDocument(in: folder, named: "甲")
+        win.openFile(doc)
+        _ = try await loadedSession(doc, in: win)
+        for mode in [PreviewMode.split, .newTab] {
+            win.showPreview(mode, allowsSplit: true)
+            let page = win.currentPage
+            win.closeTab(win.selectedID)
+            XCTAssertEqual(win.tabs.map(\.currentPage), [.document(doc)])
+            XCTAssertEqual(win.recentlyClosed.map(\.currentPage), [page])
+            win.reopenMostRecentlyClosedTab()
+            XCTAssertEqual(win.tabs.map(\.currentPage), [.document(doc), page])
+            XCTAssertEqual(win.currentPage, page)
+            XCTAssertTrue(win.recentlyClosed.isEmpty)
+            win.tapPreview(allowsSplit: true)
+            XCTAssertEqual(win.tabs.map(\.currentPage), [.document(doc)])
+        }
+    }
+
+    /// 编辑着、看着预览、并排着，点链接打开的也是那个样子；大小写对不上、先问一句再打开的也一样。反复点同一个链接不越开越多。
+    func testLinksOpenTheWayTheSourceIsShown() async throws {
+        let app = try makeTwoWindowApp(), win = app.first
+        let a = try await app.store.createDocument(in: folder, named: "甲"), b = try await app.store.createDocument(in: folder, named: "README")
+        win.usesSidebarLayout = true
+        win.openFile(a)
+        _ = try await loadedSession(a, in: win)
+        let home = win.selectedID
+        func follow(_ link: String, inNewTab: Bool = true) {
+            win.openMarkdownLink(link, fromDocument: a, inNewTab: inNewTab)
+            if let question = win.pendingMissingLocalLink { win.confirmMissingLink(question) }
+        }
+        for link in ["README.md", "readme.md"] {
+            for display in [DocDisplay.edit, .preview] {
+                win.tabs[0].display = display
+                follow(link)
+                XCTAssertEqual(win.tabs.map(\.currentPage), [.document(a), .document(b)], "\(link) \(display)")
+                XCTAssertEqual(win.currentDisplay, display, "\(link)")
+                win.closeTab(win.selectedID)
+                XCTAssertEqual(win.selectedID, home)
+            }
+            win.tabs[0].display = .edit
+            win.tapPreview(allowsSplit: true)
+            let split = win.selectedID
+            for _ in 1...3 {
+                win.selectTab(split, animated: false)
+                follow(link)
+                XCTAssertEqual(win.tabs.map(\.currentPage), [.document(a), .splitPreview(a), .splitPreview(b)], link)
+                XCTAssertEqual(win.currentPage, .splitPreview(b), link)
+            }
+            win.closeTab(win.selectedID)
+            win.closeTab(split)
+        }
+
+        // 乙没有文稿页，关掉并排就在这一页编辑
+        win.tapPreview(allowsSplit: true)
+        follow("README.md", inNewTab: false)
+        XCTAssertEqual(win.tabs.map(\.currentPage), [.document(a), .splitPreview(b)])
+        XCTAssertEqual(win.currentTab.historyEntries.map(\.page), [.splitPreview(a), .splitPreview(b)])
+        win.tapPreview(allowsSplit: true)
+        XCTAssertEqual(win.currentTab.historyEntries.map(\.page), [.splitPreview(a), .document(b)])
+        XCTAssertEqual(win.currentDisplay, .edit)
+    }
+
+    /// 原件在别处移走、原来的地址又有了新的一篇，两篇都开着：旧页上开关预览，看的始终是原来那一份，回去的也是旧页；
+    /// 旧的文稿页关掉了，预览标签页在原位变回文稿页，还是那一份。
+    func testPreviewOfADetachedPageStaysWithItsOwnText() async throws {
+        let app = try makeTwoWindowApp(), win = app.first
+        let doc = try await app.store.createDocument(in: folder, named: "原稿")
+        win.openFile(doc)
+        let session = try await loadedSession(doc, in: win), old = win.selectedID
+        let url = try XCTUnwrap(app.store.url(for: doc))
+        try await coordinatedMove(url, to: url.deletingLastPathComponent().appending(path: "移走了.md"))
+        try await waitUntil { session.isDetached }
+        try Data("新的一篇\n".utf8).write(to: url)
+        await app.store.rescanAllWorkspacesAsync()
+        win.openFile(doc, inNewTab: true)
+        let fresh = try await loadedSession(doc, in: win), new = win.selectedID
+        XCTAssertNotIdentical(fresh, session)
+
+        for mode in [PreviewMode.split, .newTab] {
+            for (tab, owner) in [(old, session), (new, fresh)] {
+                win.selectTab(tab, animated: false)
+                win.showPreview(mode, allowsSplit: true)
+                XCTAssertEqual(win.tabs.count, 3)
+                XCTAssertIdentical(win.existingSession(for: win.currentTab), owner)
+                win.tapPreview(allowsSplit: true)
+                XCTAssertEqual(win.selectedID, tab)
+                XCTAssertIdentical(win.existingSession(for: win.currentTab), owner)
+            }
+        }
+        win.selectTab(old, animated: false)
+        win.showPreview(.split, allowsSplit: true)
+        let preview = win.selectedID
+        win.closeTab(old)
+        XCTAssertEqual(win.tabs.count, 2)
+        win.tapPreview(allowsSplit: true)
+        XCTAssertEqual(win.selectedID, preview)
+        XCTAssertEqual(win.currentPage, .document(doc))
+        XCTAssertIdentical(win.existingSession(for: win.currentTab), session)
+        await session.discardAndCloseDocument()
+    }
+
+    /// 删掉文稿：文稿页换成起始页，它的预览标签页跟着关掉，不多留一张起始页。重开 App 才发现文稿没了，也一样。
+    func testDeletingADocumentClosesItsPreviewTabs() async throws {
+        let (root, defaults) = makeIsolatedStorage()
+        func launch() -> (store: WorkspaceStore, shared: SharedAppStore, win: WindowModel) {
+            let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: root.appending(path: "Documents", directoryHint: .isDirectory))
+            let shared = SharedAppStore(store: store, defaults: defaults)
+            return (store, shared, WindowModel(shared: shared, isPrimaryWindow: true))
+        }
+        let app = launch(), win = app.win
+        let kept = try await app.store.createDocument(in: folder, named: "留着的"), doc = try await app.store.createDocument(in: folder, named: "甲")
+        win.openFile(kept)
+        for (mode, isSelected) in [(PreviewMode.split, true), (.newTab, false)] {
+            win.openFile(doc, inNewTab: true)
+            _ = try await loadedSession(doc, in: win)
+            win.showPreview(mode, allowsSplit: true)
+            if !isSelected { win.selectTab(win.tabs[0].id, animated: false) }
+            app.shared.publishInternalDelete(doc)
+            XCTAssertEqual(win.tabs.map(\.currentPage), [.document(kept), .startPage], "\(mode)")
+            XCTAssertEqual(win.currentPage, isSelected ? .startPage : .document(kept), "\(mode)")
+            XCTAssertTrue(win.recentlyClosed.isEmpty)
+            win.closeTab(win.tabs[1].id)
+        }
+
+        win.openFile(doc, inNewTab: true)
+        let home = win.selectedID
+        win.showPreview(.split, allowsSplit: true)
+        win.saveTabs()
+        try FileManager.default.removeItem(at: try XCTUnwrap(app.store.url(for: doc)))
+        let next = launch()
+        XCTAssertEqual(next.win.tabs.map(\.currentPage), [.document(kept), .startPage])
+        XCTAssertEqual(next.win.selectedID, home, "正看着的并排关掉了，停在它的文稿页那里，不跳到别的文稿")
+    }
+
+    /// 横幅上的「打开新位置」：新位置还是原来那种页。没有要保留的字就换掉这一页，有就另开一页。
+    func testOpeningTheNewLocationKeepsTheKindOfPage() async throws {
+        for mode in [PreviewMode.split, .newTab] {
+            for hasUnsavedText in [false, true] {
+                let app = try makeTwoWindowApp(), win = app.first
+                let doc = try await app.store.createDocument(in: folder, named: "旧名"), moved = "\(folder)/新名.md"
+                win.openFile(doc)
+                let session = try await loadedSession(doc, in: win)
+                win.showPreview(mode, allowsSplit: true)
+                let page = win.currentPage, url = try XCTUnwrap(app.store.url(for: doc))
+                if hasUnsavedText { session.applyExternalBatchReplacement("没存进去的字\n") }
+                try await coordinatedMove(url, to: url.deletingLastPathComponent().appending(path: "新名.md"))
+                try await waitUntil { session.isDetached }
+                await app.store.rescanAllWorkspacesAsync()
+                win.openMovedDocument(from: win.selectedID, sessionID: session.id)
+                try await waitUntil { win.currentDocument != doc }
+                XCTAssertEqual(
+                    win.tabs.map(\.currentPage), [.document(doc)] + (hasUnsavedText ? [page] : []) + [page.showing(moved)],
+                    "\(mode) 有没存的字\(hasUnsavedText)"
+                )
+                await session.discardAndCloseDocument()
+            }
+        }
+    }
+
+    /// 手滚到中间，反复开关并排，正文一点不漂：开的时候先是标签条出来、顶部留白变高，再是编辑区变窄，关的时候反过来，
+    /// 每一步都要守着最初那一行。只差一行看不出来，开关十次就差十行。从标签条上关掉也一样。
+    func testTogglingSplitPreviewDoesNotDriftTheText() async throws {
+        let long = (1...200).map { "第\($0)段。" + String(repeating: "变窄以后换行会变，每段占的行数不一样。", count: $0 % 7 + 1) }
+        for layout in [Layout.landscape, .wide] {
+            let app = try await openInAWindow(layout, texts: [long.joined(separator: "\n\n")], displays: [.edit]), win = app.win
+            let session = try XCTUnwrap(win.existingSession(for: win.currentTab))
+            let editor = try XCTUnwrap(session.existingEditorController(for: win.windowID)), text = editor.textView
+            /// 换过去，等动画走完
+            func change(_ what: String, _ change: () -> Void) async throws {
+                let old = text.bounds.width
+                change()
+                try await waitUntil("\(what)换宽") { text.bounds.width != old }
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            text.delegate?.scrollViewWillBeginDragging?(text)
+            text.contentOffset.y = 1500
+            try await Task.sleep(for: .milliseconds(300))
+            // 按行号比，不按点数：上面没排过版的段落高度是估的，换过宽再换回来，同一行的点数会变
+            let line = editor.currentTopLine
+            XCTAssertGreaterThan(line, 10)
+            for round in 1...4 {
+                let what = "\(layout.rawValue) 第\(round)次"
+                try await change("\(what)打开") { win.tapPreview(allowsSplit: true) }
+                XCTAssertEqual(editor.currentTopLine, line, accuracy: 0.1, "\(what)打开")
+                try await change("\(what)关掉") { if round.isMultiple(of: 2) { win.closeTab(win.selectedID) } else { win.tapPreview(allowsSplit: true) } }
+                XCTAssertEqual(editor.currentTopLine, line, accuracy: 0.1, "\(what)关掉")
+            }
+            app.close()
+        }
+    }
+
+    /// 文稿页和它的并排预览标签页来回切换，编辑器还在原来的容器里，正在打的字接着打；网页留在并排那一边，不重复建。
+    func testTogglingSplitPreviewKeepsTheEditorAndItsFocus() async throws {
+        let app = try await openInAWindow(.wide, texts: ["# 甲\n\n正文\n"], displays: [.edit]), win = app.win
+        let session = try XCTUnwrap(win.existingSession(for: win.currentTab)), home = win.selectedID
+        let editor = try XCTUnwrap(session.existingEditorController(for: win.windowID)), text = editor.textView
+        let container = try XCTUnwrap(editor.parent), full = text.bounds.width
+        func assertStillEditing(_ what: String, line: UInt = #line) {
+            XCTAssertIdentical(editor.parent, container, "\(what)：编辑器换了容器", line: line)
+            XCTAssertTrue(text.isFirstResponder, "\(what)：键盘收起来了", line: line)
+        }
+
+        XCTAssertTrue(text.becomeFirstResponder())
+        win.tapPreview(allowsSplit: true)
+        try await waitUntil("并排画好") { win.isCurrentPageDrawn && text.bounds.width < full * 0.7 }
+        assertStillEditing("打开并排")
+        let split = win.selectedID
+        XCTAssertNotNil(first(WKWebView.self, in: app.window))
+
+        // 已经开着的，切过去也一样
+        win.selectTab(home, animated: false)
+        try await waitUntil("回到文稿页") { text.bounds.width == full }
+        XCTAssertFalse(text.isFirstResponder, "点标签条换标签页照旧收键盘")
+        XCTAssertNil(first(WKWebView.self, in: app.window))
+        XCTAssertTrue(text.becomeFirstResponder())
+        win.tapPreview(allowsSplit: true)
+        XCTAssertEqual(win.selectedID, split)
+        try await waitUntil("又并排") { win.isCurrentPageDrawn && text.bounds.width < full * 0.7 }
+        assertStillEditing("切到并排")
+
+        win.tapPreview(allowsSplit: true)
+        try await waitUntil("关掉并排") { text.bounds.width == full }
+        assertStillEditing("关掉并排")
+        XCTAssertEqual(win.tabs.map(\.id), [home])
+
+        // 只剩预览的要收键盘，不然接着打的字都写进看不见的编辑区里
+        for mode in [PreviewMode.newTab, .inPlace] {
+            XCTAssertTrue(text.isFirstResponder || text.becomeFirstResponder())
+            // 键盘收完才关窗口，不然下一条用例的窗口底下会少一截（docs/pitfalls/keyboard.md）
+            let hidden = expectation(forNotification: UIResponder.keyboardDidHideNotification, object: nil)
+            win.showPreview(mode, allowsSplit: true)
+            XCTAssertFalse(text.isFirstResponder, "\(mode)")
+            await fulfillment(of: [hidden], timeout: 10)
+            win.tapPreview(allowsSplit: true)
+            XCTAssertEqual(win.tabs.map(\.id), [home])
+        }
+    }
+}

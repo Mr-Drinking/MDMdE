@@ -109,6 +109,22 @@ struct WideTrailingToolsCapsule: View {
     }
 }
 
+/// 菜单里点名一页的按钮：标签页，或者前进后退记录里的一条。预览标签页和它的文稿页同名，第二行写明是哪一种，旁白也念得出来。
+struct PageMenuButton: View {
+    let page: TabPage
+    let symbol: String
+    let action: () -> Void
+    @Environment(WindowModel.self) private var model
+
+    var body: some View {
+        Button(action: action) {
+            Text(model.title(of: page))
+            if page.isPreviewTab { Text(model.kind(of: page).label) }
+            Image(systemName: symbol)
+        }
+    }
+}
+
 /// 返回按钮。轻点不可用时只把图标变灰，按住仍能打开菜单切换「返回和前进按钮」的行为（审计第十节第 3 部分）。
 struct BackNavButton: View {
     let usesSidebar: Bool
@@ -134,7 +150,7 @@ struct BackNavButton: View {
                 if !entries.isEmpty {
                     Section("返回记录") {
                         ForEach(entries, id: \.index) { entry in
-                            Button(model.title(of: entry.page), systemImage: model.kind(of: entry.page).symbol) {
+                            PageMenuButton(page: entry.page, symbol: model.kind(of: entry.page).symbol) {
                                 model.jumpToHistory(index: entry.index)
                             }
                         }
@@ -145,7 +161,7 @@ struct BackNavButton: View {
                 if !leftTabs.isEmpty {
                     Section("左侧的标签页") {
                         ForEach(leftTabs) { tab in
-                            Button(model.title(of: tab), systemImage: model.kind(of: tab).symbol) {
+                            PageMenuButton(page: tab.currentPage, symbol: model.kind(of: tab).symbol) {
                                 model.selectTab(tab.id)
                             }
                         }
@@ -200,7 +216,7 @@ struct ForwardNavButton: View {
                 if !model.recentlyClosed.isEmpty {
                     Section("最近关闭的标签页") {
                         ForEach(model.recentlyClosed.prefix(6)) { closed in
-                            Button(model.title(of: closed), systemImage: model.kind(of: closed).symbol) {
+                            PageMenuButton(page: closed.currentPage, symbol: model.kind(of: closed).symbol) {
                                 withAnimation(.snappy(duration: 0.22)) { model.reopenClosedTab(closed.id) }
                             }
                         }
@@ -231,7 +247,7 @@ struct ForwardNavButton: View {
                     if !entries.isEmpty {
                         Section("前进记录") {
                             ForEach(entries, id: \.index) { entry in
-                                Button(model.title(of: entry.page), systemImage: model.kind(of: entry.page).symbol) {
+                                PageMenuButton(page: entry.page, symbol: model.kind(of: entry.page).symbol) {
                                     model.jumpToHistory(index: entry.index)
                                 }
                             }
@@ -243,7 +259,7 @@ struct ForwardNavButton: View {
                     if !rightTabs.isEmpty {
                         Section("右侧的标签页") {
                             ForEach(rightTabs) { tab in
-                                Button(model.title(of: tab), systemImage: model.kind(of: tab).symbol) {
+                                PageMenuButton(page: tab.currentPage, symbol: model.kind(of: tab).symbol) {
                                     model.selectTab(tab.id)
                                 }
                             }
@@ -281,7 +297,7 @@ struct MoreMenuButton: View {
         Menu {
             if let doc {
                 Section {
-                    if model.currentDisplay != .preview {
+                    if model.showsEditor {
                         Button("查找和替换", systemImage: "magnifyingglass") {
                             model.triggerFindInCurrentDocument()
                         }
@@ -292,7 +308,7 @@ struct MoreMenuButton: View {
                     Button("文稿统计", systemImage: "chart.bar.doc.horizontal") {
                         model.presentSheet(.stats(doc))
                     }
-                    if model.currentDisplay != .preview {
+                    if model.showsEditor {
                         Button(
                             model.editorPreferences.showsLineNumbers ? "隐藏行号" : "显示行号",
                             systemImage: "list.number"
@@ -371,11 +387,14 @@ struct PreviewToggleButton: View {
     var body: some View {
         if model.currentDocument != nil {
             let isPreviewing = model.currentDisplay != .edit
+            let alternatives = model.previewAlternatives(allowsSplit: allowsSplit)
             Menu {
-                Section("这次用") {
-                    ForEach(model.previewMode.alternatives(allowsSplit: allowsSplit)) { mode in
-                        Button(mode.displayTitle, systemImage: mode.symbol) {
-                            model.showPreview(mode, allowsSplit: allowsSplit)
+                if !alternatives.isEmpty {
+                    Section("这次用") {
+                        ForEach(alternatives) { mode in
+                            Button(mode.displayTitle, systemImage: mode.symbol) {
+                                model.showPreview(mode, allowsSplit: allowsSplit)
+                            }
                         }
                     }
                 }
@@ -421,7 +440,7 @@ struct TabsOverviewButton: View {
             if !model.recentlyClosed.isEmpty {
                 Menu("最近关闭的标签页", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90") {
                     ForEach(model.recentlyClosed.prefix(6)) { closed in
-                        Button(model.title(of: closed), systemImage: model.kind(of: closed).symbol) {
+                        PageMenuButton(page: closed.currentPage, symbol: model.kind(of: closed).symbol) {
                             withAnimation(.snappy(duration: 0.22)) { model.reopenClosedTab(closed.id) }
                         }
                     }

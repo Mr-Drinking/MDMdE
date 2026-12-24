@@ -348,7 +348,7 @@ final class AttachmentPasteTests: XCTestCase {
             try? FileManager.default.removeItem(at: folder.appending(path: "assets"))
             session.applyExternalBatchReplacement(AttachmentPasteTests.body)
             win.toastMessage = nil
-            // 不成为第一响应者：键盘一弹，测试宿主自己那个窗口的文件面板会跟着重新布局，偶尔停不下来
+            // 设好选区就能粘贴，用不着成为第一响应者、弹键盘
             textView.primarySelectedRange = select
         }
 

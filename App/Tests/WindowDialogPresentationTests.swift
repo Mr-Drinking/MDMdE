@@ -173,6 +173,23 @@ final class WindowDialogPresentationTests: XCTestCase {
         app.backupRecovered(from: .writeFailed)
     }
 
+    /// 键盘盖住收着的文件面板时，留给内容的地方比底栏还矮。内容照样从面板上沿排起，不能被底栏撑得顶出去：
+    /// 面板的高度就是在这一块上量的，底栏离底边多远又看量到的高度。撑得动它，就量一次改一次，偶尔停不下来，整个App卡死。
+    func testTheControlBarCannotStretchThePanel() async throws {
+        try await launch()
+        let panel = try XCTUnwrap(chain.last)
+        func probe(in view: UIView) -> UIView? {
+            view is ContainerCornerRadiusReader.ProbeView ? view : view.subviews.lazy.compactMap(probe).first
+        }
+        let content = try XCTUnwrap(probe(in: panel.view))
+        // 不真弹键盘，直接加安全区：没盖住，盖住一截，整块盖住
+        for covered in [0, 30, 60, 250] as [CGFloat] {
+            panel.additionalSafeAreaInsets.bottom = covered
+            panel.view.layoutIfNeeded()
+            XCTAssertEqual(content.convert(content.bounds, to: panel.view).minY, 0, accuracy: 0.5, "盖住\(covered)点")
+        }
+    }
+
     /// 弹窗、关页前存盘（多半接着就要问）的时候，文件面板保持原样：弹窗自己的键盘出来，面板不收走；存盘时收了键盘，面板不弹上来。
     func testThePanelStaysPutUnderADialog() async throws {
         try await launch()

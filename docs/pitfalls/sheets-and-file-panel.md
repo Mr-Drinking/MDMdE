@@ -5,7 +5,7 @@
 - iOS 27.3的iPhone模拟器打开样例后，无障碍树里可能同时有两个`sheetControlBar`，都带「更多」。直接按标签点会报匹配到多个按钮。审计测试统一用`openMoreMenu`取首个匹配项，编辑中先用格式栏的「隐藏键盘」或「完成」结束编辑。真机未验证。
 
 - 常驻 sheet 的内容比当前档位高时，SwiftUI 会把整块内容居中，顶部的按钮被挤到 sheet 可见区域外面
-  （`.frame(maxHeight: .infinity, alignment: .top)` 拦不住：子视图比提议的高时，框跟着变高）。要把内容钉在顶上，用 `GeometryReader` 包一层，
+  （`.frame(maxHeight: .infinity, alignment: .top)` 拦不住：子视图比提议的高时，框跟着变高；`minHeight: 0`也给才拦得住）。要把内容钉在顶上，用 `GeometryReader` 包一层，
   多出来的部分往下溢出、被 sheet 裁掉（0.1.4（5）的常驻文件面板这样做过；0.1.5起按钮改用 `safeAreaBar` 放在面板底部，不再需要）。
 - 收在小档位的 sheet 被系统缩成一块浮动的玻璃，里面再套一层胶囊时两层圆角不同心，看着对不齐：要么不套（常驻文件面板收起时用 `Glass.identity`），
   要么用 `ConcentricRectangle` 让里层的圆角跟着容器走。
@@ -49,5 +49,16 @@
 - 跨转屏保留状态的二级弹窗（`ActiveSheet`：设置、大纲、统计、移动目标选择）不能重复挂在随宽窄屏显隐的 `PersistentFileSheet` 里：
   否则 iPhone 竖屏转横屏时 `PersistentFileSheet` 卸载会连带关掉二级弹窗再由主视图重建（导航栈丢失）。统一只挂在主视图 `ZStack` 上（`ActiveSheetPresenter`），
   从窄屏弹出前先收起 `PersistentFileSheet` 并在 `onDismiss` 经 `pendingActiveSheet` 呈现（`WorkspaceShell`、`AppModel`）。
-- 模型测试里另开一个窗口让编辑器成为第一响应者，键盘一弹，测试宿主自己的常驻文件面板会跟着重新布局，见过一次停不下来（主线程一直在 `UISheetPresentationController` 的布局里，
-  iOS 27.3 模拟器）。用不到键盘的用例不要成为第一响应者（`AttachmentPasteTests`）。App 里没有见过。
+- 量到的尺寸又拿去排自己里面的东西时，量的那一块上限、下限都要给（`.frame(minHeight: 0, maxHeight: .infinity)`），多大只由外面定。
+  不然内容撑得动它：量到的数改了内容，内容又改了量到的数。平时几轮就收敛，偶尔收到最后一位小数时在两个相邻的值之间来回跳。
+  `onGeometryChange`完全相等才算没变，于是一次排版永远做不完，主线程占满，整个App卡死。
+  - 常驻文件面板这样卡死过。键盘弹出时整块盖住收着的面板，键盘的安全区（527点）比面板（80点）还高，留给内容的高度压成0，被底栏撑开；
+    `ignoresSafeArea`再往外伸一整个安全区，量出559点，过了窗口高度的55%。底栏离底边的距离（`barInsets`）跟着变，又撑出另一个高度。
+    iPhone 18 Pro Max模拟器（iOS 27.3）上弹真键盘，上方垫随机高度的附件条，154次卡住2次；加上框以后174次没有再卡。真机**未验证**。用例是`testTheControlBarCannotStretchThePanel`。
+  - 查这类卡死不用真弹键盘：给面板的控制器设`additionalSafeAreaInsets`，20秒能试一千多种高度。
+  - 顶栏（`TopChromeLayout`）也是量里面、定外框，靠每一行高度写死和`.top`对齐才没有来回。往顶栏里放高度不定的东西（会换行的字、不给高度的`GeometryReader`），或者改掉对齐之前，先想这一条。
+- 键盘整块盖住面板时，SwiftUI给出的高度本身就是假的，加上框也一样：80点的面板量成三四百点，内容按拉高了的样子排。
+  面板收着、被弹窗钉在原处时看得出来，手能点到的只有起始页的「新建文稿」（改名的入口都在文件列表里，要先拉起面板）：键盘盖过来之前有几帧，「文件」标题叠到5个按钮上，之后键盘底下透出它的虚影。点进正文打字时面板直接收走，看不到。
+  没有修，下面两种都试过（iOS 27.3模拟器）：
+  - 沿响应链找到面板的`UIHostingController`，把`safeAreaRegions`设成`.container`：iPhone上不闪了，iPad上收着的面板却量成100点，按钮掉下去，露出文件列表的虚影。
+  - 盖住时改按上一次量到的高度排：按钮先往下掉一截。

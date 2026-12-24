@@ -468,6 +468,9 @@ private struct PersistentFileSheet: View {
             }
         }
         .animation(.snappy(duration: 0.24), value: model.toastMessage)
+        // 上限、下限都给，这一块多高就只由面板定，底栏撑不高它。键盘盖住收着的面板时，留给内容的地方比底栏还矮：
+        // 撑得动的话，量到的高度变了，底栏离底边的距离（barInsets）跟着变，又撑出另一个高度，偶尔停不下来，整个App卡死
+        .frame(minHeight: 0, maxHeight: .infinity)
         // 量忽略键盘安全区后的整块面板，避免弹窗输入改变列表显隐和底栏边距。
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.height

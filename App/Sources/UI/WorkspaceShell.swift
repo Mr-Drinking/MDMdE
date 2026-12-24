@@ -741,8 +741,6 @@ private struct TabDetailWorkspace: View {
                         }
                 }
 
-                OverviewTurnArea()
-
                 // 画在页面和总览上面：总览开着时边栏照样能操作，它的结果也靠轻提示说
                 if let toast = model.toastMessage, !(model.fileTreeDetent == .large && !usesSidebar) {
                     VStack {

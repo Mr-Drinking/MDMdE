@@ -957,47 +957,44 @@ final class TabOverviewTests: XCTestCase {
         XCTAssertGreaterThan(scale, 0.9, "页面才放大到这么大就接触摸了")
     }
 
-    /// 横屏、iPad 过渡途中，切换按钮停稳的那一处一直归它（`OverviewTurnArea`）。没有那一块时，按钮还缩在半空，
-    /// 在停稳的地方点，点到的是顶栏的空处，或者底下的正文，键盘弹出来。
-    func testSpotOfTheToggleBelongsToItAllTheWay() async throws {
+    /// 横屏、iPad 过渡途中，手指停在切换按钮停稳的那一处接着点：按钮还没飞到就点空，什么也不做，不能点到底下的正文、弹出键盘。
+    /// 返回时页面一接触摸，那一处就得是「标签页」。
+    func testTappingTheToggleSpotHalfwayNeverReachesThePage() async throws {
         let app = try await launchInAWindow(tabs: 3)
         // 第一张卡片离右上角最远，按钮飞得也最远
         app.win.selectTab(app.win.tabs[0].id)
         try await waitUntil("换过去") { session(of: app)?.existingEditorController(for: app.win.windowID)?.viewIfLoaded?.window != nil }
         let overview = app.win.overview, page = try XCTUnwrap(currentEditor(of: app).view)
+        // 机器忙的时候一趟只赶得上几帧，几种布局合起来算
+        var empty = 0, taken = 0
         for shape in [Shape.landscape, .unfolded, .unfoldedSideways] {
             resize(app.window, to: shape)
             try await waitUntil("换了布局") { app.win.usesSidebarLayout }
             try await Task.sleep(for: .milliseconds(300))
             // 「标签页」是顶栏最右边的系统按钮
-            let resting = try XCTUnwrap(views(UIButton.self, in: app.window).map { $0.convert($0.bounds, to: nil) }.max { $0.maxX < $1.maxX }, "\(shape)")
-            let finger = CGPoint(x: resting.midX, y: resting.midY)
+            let toggle = try XCTUnwrap(views(UIButton.self, in: app.window).max { $0.convert($0.bounds, to: nil).maxX < $1.convert($1.bounds, to: nil).maxX })
+            let resting = toggle.convert(toggle.bounds, to: nil), finger = CGPoint(x: resting.midX, y: resting.midY)
+            let text = page.convert(CGPoint(x: page.bounds.midX, y: page.bounds.midY), to: nil)
             for isOpen in [true, false] {
                 isOpen ? app.win.openTabOverview() : app.win.closeTabOverview()
-                var frames = 0
                 while overview.isMoving {
                     let progress = overview.page.progress
-                    // 点按区直接摆在详情列上，点到它时返回的是装着整页的那一层；按钮、顶栏、正文都是里面单独的视图
                     if progress > 0, progress < 1 {
-                        frames += 1
                         let hit = app.window.hitTest(finger, with: nil)
-                        XCTAssertTrue(
-                            hit.map { page.isDescendant(of: $0) } == true,
-                            "\(shape)，\(isOpen ? "打开" : "返回")途中走到\(progress)，点到的是\(hit.map { "\(type(of: $0))" } ?? "空的")"
-                        )
+                        if app.window.hitTest(text, with: nil)?.isDescendant(of: page) == true {
+                            taken += 1
+                            XCTAssertTrue(hit?.isDescendant(of: toggle) == true, "\(shape)，页面接触摸了，走到\(progress)，点到的是\(hit.map { "\(type(of: $0))" } ?? "空的")")
+                        } else {
+                            empty += 1
+                            XCTAssertFalse(hit?.isDescendant(of: page) == true, "\(shape)，走到\(progress)就点到了正文")
+                        }
                     }
                     try await Task.sleep(for: .milliseconds(4))
                 }
-                XCTAssertGreaterThan(frames, 5, "\(shape)：没赶上动画，什么也没查到")
             }
-            // 测试窗口横过来没有刘海那一截安全区，顶栏会给窗口的圆角多让 20pt，真手机不会，所以横屏只核对中心
-            let area = overview.turnArea
-            XCTAssertTrue(shape == .landscape ? area.contains(finger) : area.contains(resting), "\(shape)：「标签页」停在\(resting)，点按区是\(area)")
         }
-        resize(app.window, to: .portrait)
-        app.win.openTabOverview()
-        try await waitUntil("总览开好") { overview.isLanded }
-        XCTAssertLessThan(overview.turnArea.maxY, 0, "竖屏的两个按钮不挪地方，自己接")
+        XCTAssertGreaterThan(empty, 0, "没赶上页面还不接触摸的那一截")
+        XCTAssertGreaterThan(taken, 0, "没赶上页面刚接触摸的那一截")
     }
 
     /// 连着开合，不等动画走完，最后都停在最后一下要的那一头。弹簧半路换了目标，末了也得正好走到头，不然收不了尾。

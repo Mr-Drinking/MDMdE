@@ -60,7 +60,10 @@ struct TabOverviewView: View {
     var body: some View {
         let isRegular = sizeClass == .regular
         let metrics = OverviewGridMetrics(stage: stage, isRegularWidth: isRegular, usesSidebar: usesSidebar)
+        let center = CGPoint(x: stage.originInWindow.x + stage.center.x, y: stage.originInWindow.y + stage.center.y)
         TabOverviewGrid(metrics: metrics, overview: overview)
+            .overviewReveal(overview, around: center)
+            .allowsHitTesting(model.showsOverview)
             .safeAreaBar(edge: .top, spacing: 0) {
                 // 竖屏手机用不着它：不占高度，停在屏幕上沿外面，转屏时自己滑进来、滑出去。再往上多挪一成，打开时整层从 0.9 倍放大，缩着的时候也不露出来。
                 // 不能拿掉或设成透明：转屏的动画块里新建的图层会先实后淡，标题一下子冒出来，转完又闪一下
@@ -70,12 +73,12 @@ struct TabOverviewView: View {
                     .padding(.bottom, 8)
                     .frame(height: metrics.usesTopBar ? nil : 0, alignment: .bottom)
                     .offset(y: metrics.usesTopBar ? 0 : -stage.safeOrigin.y - stage.size.height * 0.1)
+                    // 只缩放栏里的东西，不套在整条栏外面：手指要先落进这条栏，才轮到里面的按钮
+                    .overviewReveal(overview, around: center, hitsWhereDrawn: true)
                     .allowsHitTesting(metrics.usesTopBar)
                     .accessibilityHidden(true, isEnabled: !metrics.usesTopBar)
             }
-            .overviewReveal(overview, around: CGPoint(x: stage.center.x - stage.safeOrigin.x, y: stage.center.y - stage.safeOrigin.y))
             .background(Self.background.ignoresSafeArea())
-            .allowsHitTesting(model.showsOverview)
             .accessibilityHidden(true, isEnabled: !model.showsOverview)
             // iPad 的边栏排在总览前面，画面一换旁白会先落到边栏上，要划过整个文件列表才到总览
             .onChange(of: overview.isLanded) { _, isLanded in
@@ -90,10 +93,9 @@ struct TabOverviewView: View {
         GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
                 Spacer()
-                OverviewNewTabButton(size: .topBar)
+                OverviewNewTabButton(size: .topBar).allowsHitTesting(model.showsOverview)
+                // 返回途中也接：点中了就又打开
                 OverviewDoneButton(size: .topBar)
-                    // 放大缩小不参与排版，量到的是它停稳的位置
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { overview.doneFrame = $0 }
             }
             .overlay { OverviewCountTitle(font: .headline).accessibilityFocused($isTitleFocused) }
         }

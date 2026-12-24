@@ -10,7 +10,7 @@
 //     旧的那张接着飞回去，新的同时放大出来；
 //   · 一样东西一条弹簧（`OverviewTransition.animate`）。半路点「完成」或又打开，各条弹簧接着现在的位置和速度走，不设阶段、不上锁；
 //   · 只用不参与排版的变换（`ignoredByLayout`）：编辑器、预览的尺寸和安全区在过渡中不变，不会重排；
-//   · 切换按钮停稳的那一处一直接触摸：「标签页」和「✓」在同一个角上，连点几下就掉头几次（照 Safari，`OverviewTurnArea`）；
+//   · 按钮画在哪儿就在哪儿接触摸，途中也是（作者定）：点中了就有玻璃效果，点空了什么也不做；
 //   · 总览一出来就接触摸；页面、竖屏的地址栏到位了才接（`takesTouches`）：连点两下卡片时，第二下不能点进刚换上来的页面。
 // 页面缩到某一步在哪儿、多大，由 MarkdownCore 的 OverviewGeometry.swift 算。
 
@@ -86,10 +86,6 @@ final class OverviewTransition {
     }
     /// 它的卡片在窗口里的位置，滚动、重排、转屏都跟着变。还没排出来时为 nil
     var cardFrame: CGRect? { cards.frame(of: heroID) }
-    /// 横屏、iPad 顶栏里的「✓」停稳时在窗口里的位置，「标签页」按钮停稳了也在这一处。竖屏时在屏幕外面
-    var doneFrame: CGRect = .zero
-    /// 过渡途中切换按钮的点按区（窗口坐标）。「标签页」比「✓」偏左 4pt，手指连点时也会挪一点；旁边的「＋」隔着 10pt，不碰到它
-    var turnArea: CGRect { doneFrame.insetBy(dx: -8, dy: -8) }
     /// 窗口的圆角
     var pageRadius: CGFloat = 0
 
@@ -226,9 +222,9 @@ final class OverviewTransition {
 }
 
 private extension View {
-    /// 正在进出的东西，出来了九成以上才接触摸，约 0.2 到 0.3 秒。卡片和换上来的页面、竖屏的地址栏在同一个地方，
+    /// 正在进出的东西，出来得差不多了才接触摸，约 0.2 到 0.3 秒。卡片和换上来的页面、竖屏的地址栏在同一个地方，
     /// 连点两下卡片不拦的话，第二下会点进页面。
-    func takesTouches(whenShown shown: CGFloat) -> some View { allowsHitTesting(shown > 0.9) }
+    func takesTouches(whenShown shown: CGFloat, atLeast: CGFloat = 0.9) -> some View { allowsHitTesting(shown > atLeast) }
 }
 
 private extension CGFloat {
@@ -236,30 +232,6 @@ private extension CGFloat {
     func ramp(_ a: CGFloat, _ b: CGFloat) -> CGFloat {
         let t = Swift.min(1, Swift.max(0, (self - a) / (b - a)))
         return t * t * (3 - 2 * t)
-    }
-}
-
-// MARK: - 半路掉头
-
-/// 横屏、iPad 过渡途中切换按钮的点按区：摆在「✓」停稳的位置，自己不动，点一下就掉头（照 Safari）。停稳了由按钮自己接。
-/// 过渡途中「标签页」跟着页面、「✓」跟着网格缩在半空，在停稳处点，它们自己接不全（docs/pitfalls/tabs-and-overview.md）。
-/// 竖屏的两个按钮不挪地方，一直自己接。
-struct OverviewTurnArea: View {
-    @Environment(WindowModel.self) private var model
-
-    var body: some View {
-        let overview = model.overview
-        GeometryReader { geometry in
-            let origin = geometry.frame(in: .global).origin, area = overview.turnArea
-            // 一直留在视图树里，只开关触摸：按下时还在动、抬起时停稳了，这时拿掉它，这一下就丢了
-            Color.clear
-                .frame(width: max(0, area.width), height: max(0, area.height))
-                .contentShape(Rectangle())
-                .onTapGesture { model.toggleTabOverview() }
-                .position(x: area.midX - origin.x, y: area.midY - origin.y)
-                .allowsHitTesting(overview.isMoving)
-        }
-        .accessibilityHidden(true)
     }
 }
 
@@ -450,7 +422,9 @@ private struct OverviewPageEffect: ViewModifier {
             }
             // 没有卡片可以贴靠（减弱动态效果、排不出来）：原地淡出
             .opacity(isLanded ? 0 : (card == nil ? 1 - progress : 1))
-            .takesTouches(whenShown: 1 - progress)
+            // 横屏、iPad 的「标签页」跟着页面飞，到位 98% 时离停稳的地方不到半个按钮：手指停在那一处连点，页面一接触摸，那里就是它。
+            // 早了那里还是顶栏的空处、底下的正文，会弹出键盘
+            .takesTouches(whenShown: 1 - progress, atLeast: 0.98)
     }
 }
 
@@ -488,9 +462,9 @@ nonisolated struct CardClip: Shape {
 
 extension View {
     /// 总览这一层：从小一圈、模糊、透明到清楚。底色不在里面，它从第一帧起就不透明。
-    /// `center`：绕哪一点缩放（这个视图自己的坐标）。
-    func overviewReveal(_ overview: OverviewTransition, around center: CGPoint) -> some View {
-        modifier(OverviewGridScale(overview: overview, center: center))
+    /// `center`：绕哪一点缩放（窗口坐标）。`hitsWhereDrawn`：缩着的时候，按画面上的位置接触摸，不按停稳的位置。
+    func overviewReveal(_ overview: OverviewTransition, around center: CGPoint, hitsWhereDrawn: Bool = false) -> some View {
+        modifier(OverviewGridScale(overview: overview, center: center, hitsWhereDrawn: hitsWhereDrawn))
             .modifier(OverviewGridBlur(overview: overview))
             .modifier(OverviewGridOpacity(overview: overview))
     }
@@ -551,8 +525,16 @@ private struct OverviewChromeEffect: ViewModifier {
 private struct OverviewGridScale: ViewModifier {
     let overview: OverviewTransition
     let center: CGPoint
+    let hitsWhereDrawn: Bool
+    /// 这个视图自己的左上角在窗口里的位置
+    @State private var origin: CGPoint = .zero
+
     func body(content: Content) -> some View {
-        content.modifier(ScaleAround(center: center, scale: overview.gridScale).ignoredByLayout())
+        let scale = ScaleAround(center: CGPoint(x: center.x - origin.x, y: center.y - origin.y), scale: overview.gridScale)
+        Group {
+            if hitsWhereDrawn { content.modifier(scale) } else { content.modifier(scale.ignoredByLayout()) }
+        }
+        .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { origin = $0 }
     }
 }
 

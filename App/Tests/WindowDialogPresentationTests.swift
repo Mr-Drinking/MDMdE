@@ -6,6 +6,7 @@ import MarkdownCore
 import QuickLook
 import SwiftUI
 import UIKit
+import WebKit
 import XCTest
 @testable import MDMdE
 
@@ -612,6 +613,154 @@ final class WindowDialogPresentationTests: XCTestCase {
         try await expect("删除“甲.md”？")
         model.dismissFirstDialog()
         try await expectNothing()
+    }
+
+    /// 窄屏切成边栏（转屏、窗口拉宽）时，常驻文件面板必须不带系统退场动画直接撤下：
+    /// 带动画关闭会被并进转屏动画，在横屏底部残留约0.7秒；切回窄屏时面板照常回来并复位到最低档。
+    func testPersistentSheetDismissesWithoutAnimationWhenSwitchingToSidebar() async throws {
+        try await launch()
+        for (name, detent) in [
+            ("收起", WindowModel.collapsedFileSheetDetent),
+            ("中等", PresentationDetent.medium),
+            ("全高", PresentationDetent.large),
+        ] {
+            setWidth(regular: false)
+            try await waitUntil("\(name)：窄屏面板回来") {
+                self.chain.count == 2 && self.model.isPersistentSheetMounted && self.isMainSettled
+            }
+            model.fileTreeDetent = detent
+            try await Task.sleep(for: .milliseconds(300))
+
+            var sawAnimatedDismiss = false
+            setWidth(regular: true)
+            try await waitUntil("\(name)：切到边栏后常驻面板撤下") {
+                if let presented = self.window.rootViewController?.presentedViewController,
+                   presented.transitionCoordinator?.isAnimated == true
+                {
+                    sawAnimatedDismiss = true
+                }
+                return self.chain.count == 1 && !self.model.isPersistentSheetMounted
+            }
+            XCTAssertFalse(sawAnimatedDismiss, "\(name)：切到边栏时常驻面板不应带系统动画关闭")
+            XCTAssertEqual(model.fileTreeDetent, WindowModel.collapsedFileSheetDetent, "\(name)：撤下后档位复位")
+        }
+
+        // 放行方向：切回窄屏时面板正常回来，档位为收起态
+        setWidth(regular: false)
+        try await waitUntil("切回窄屏面板回来") {
+            self.chain.count == 2 && self.model.isPersistentSheetMounted && self.isMainSettled
+        }
+        XCTAssertEqual(model.fileTreeDetent, WindowModel.collapsedFileSheetDetent)
+    }
+
+    /// 键盘弹起期间，起始页、编辑区、预览页与并排双栏都必须保持铺满整个窗口高度：
+    /// 只忽略`.container`或分两次忽略`.container`和`.keyboard`时，底部会退缩一个主屏指示条的高度（34pt），
+    /// 导致收起键盘瞬间底端文字被齐齐截断。
+    func testPagesKeepFullHeightWhileKeyboardIsShown() async throws {
+        try await launch()
+        guard window.safeAreaInsets.bottom > 0 else {
+            throw XCTSkip("当前设备底部无安全区，无法检测底部安全区退缩")
+        }
+        func allViews(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(allViews) }
+        func heightInWindow(_ view: UIView) -> CGFloat { view.convert(view.bounds, to: window).height }
+        let fullHeight = window.bounds.height
+
+        var kbShowCount = 0
+        var kbHideCount = 0
+        let showObs = NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [window] note in
+            let rect = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+            MainActor.assumeIsolated {
+                guard let window, let rect else { return }
+                if window.bounds.intersection(window.convert(rect, from: nil)).height > SoftwareKeyboard.minimumCoveredHeight {
+                    kbShowCount += 1
+                }
+            }
+        }
+        let hideObs = NotificationCenter.default.addObserver(forName: UIResponder.keyboardDidHideNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { kbHideCount += 1 }
+        }
+        defer {
+            NotificationCenter.default.removeObserver(showObs)
+            NotificationCenter.default.removeObserver(hideObs)
+        }
+
+        /// 弹出键盘并等界面稳住，核对后收起并等`keyboardDidHide`（docs/pitfalls/keyboard.md）。
+        func whileKeyboardShown(
+            _ label: String,
+            open: () -> Void,
+            check: () -> Void,
+            close: () -> Void
+        ) async throws {
+            let showsBefore = kbShowCount
+            let hidesBefore = kbHideCount
+            open()
+            try await waitUntil("\(label)：键盘弹起") { kbShowCount > showsBefore }
+            try await Task.sleep(for: .milliseconds(300))
+            check()
+            close()
+            try await waitUntil("\(label)：键盘完全收起") { kbHideCount > hidesBefore }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+
+        // 1. 起始页：编辑地址栏弹出键盘
+        try await waitUntil("起始页就绪") { self.model.screen.startPageView?() != nil }
+        let startHost = try XCTUnwrap(model.screen.startPageView?())
+        let startScroll = try XCTUnwrap(allViews(startHost).compactMap { $0 as? UIScrollView }.first)
+        XCTAssertEqual(heightInWindow(startHost), fullHeight, accuracy: 0.5, "起始页静止态")
+        try await whileKeyboardShown("起始页编辑地址栏", open: {
+            model.beginAddressEditing()
+        }, check: {
+            XCTAssertEqual(heightInWindow(startHost), fullHeight, accuracy: 0.5, "起始页宿主不应退缩")
+            XCTAssertEqual(heightInWindow(startScroll), fullHeight, accuracy: 0.5, "起始页滚动视图不应退缩")
+        }, close: {
+            model.endAddressEditing()
+        })
+
+        // 2. 编辑区：正文打字
+        let session = try await openPlainDocument()
+        let editorVC = session.editorController(for: model.windowID, preferences: model.editorPreferences)
+        try await waitUntil("编辑器排好") { editorVC.view.window != nil && abs(heightInWindow(editorVC.view) - fullHeight) < 0.5 }
+        try await whileKeyboardShown("编辑区打字", open: {
+            XCTAssertTrue(editorVC.textView.becomeFirstResponder())
+        }, check: {
+            XCTAssertEqual(heightInWindow(editorVC.view), fullHeight, accuracy: 0.5, "编辑区控制器视图不应退缩")
+            XCTAssertEqual(heightInWindow(editorVC.textView), fullHeight, accuracy: 0.5, "文本视图不应退缩")
+        }, close: {
+            editorVC.textView.resignFirstResponder()
+        })
+        try await waitUntil("收键盘后底栏回来") { self.chain.count == 2 && self.isMainSettled }
+
+        // 3. 仅预览：编辑地址栏弹出键盘
+        model.tabs[model.currentIndex].display = .preview
+        try await waitUntil("预览就绪") { allViews(self.window).contains { $0 is WKWebView } }
+        let previewOnlyWeb = try XCTUnwrap(allViews(window).compactMap { $0 as? WKWebView }.first)
+        try await waitUntil("预览铺满") { abs(heightInWindow(previewOnlyWeb) - fullHeight) < 0.5 }
+        try await whileKeyboardShown("预览页编辑地址栏", open: {
+            model.beginAddressEditing()
+        }, check: {
+            XCTAssertEqual(heightInWindow(previewOnlyWeb), fullHeight, accuracy: 0.5, "预览网页不应退缩")
+        }, close: {
+            model.endAddressEditing()
+        })
+
+        // 4. 并排模式：编辑区打字时编辑区和预览都不退缩
+        setWidth(regular: true)
+        model.tabs[model.currentIndex].display = .split
+        try await waitUntil("并排就绪") {
+            self.model.usesSidebarLayout && editorVC.view.window != nil && allViews(self.window).contains { $0 is WKWebView }
+        }
+        let splitWeb = try XCTUnwrap(allViews(window).compactMap { $0 as? WKWebView }.first)
+        try await waitUntil("并排双栏铺满") {
+            abs(heightInWindow(editorVC.view) - fullHeight) < 0.5 && abs(heightInWindow(splitWeb) - fullHeight) < 0.5
+        }
+        try await whileKeyboardShown("并排打字", open: {
+            XCTAssertTrue(editorVC.textView.becomeFirstResponder())
+        }, check: {
+            XCTAssertEqual(heightInWindow(editorVC.view), fullHeight, accuracy: 0.5, "并排编辑区不应退缩")
+            XCTAssertEqual(heightInWindow(splitWeb), fullHeight, accuracy: 0.5, "并排预览不应退缩")
+        }, close: {
+            editorVC.textView.resignFirstResponder()
+        })
     }
 
     // MARK: - 工具

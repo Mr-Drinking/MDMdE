@@ -84,7 +84,9 @@ struct WorkspaceShell: View {
                         .onAppear { model.isPersistentSheetMounted = true }
                     }
                     .transaction(value: sheetVisible) { transaction in
-                        if !sheetVisible && !usesSidebar { transaction.disablesAnimations = true }
+                        // 转屏或变宽切换成边栏时也要关掉系统退场动画：带动画关闭会被并进转屏动画，
+                        // 胶囊会跟着整屏转完并在横屏底部残留约0.7秒才撤下。
+                        if !sheetVisible { transaction.disablesAnimations = true }
                     }
             }
             .onChange(of: sheetVisible) { _, visible in
@@ -478,7 +480,7 @@ private struct PersistentFileSheet: View {
                 .ignoresSafeArea()
         }
         .presentationDetents([WindowModel.collapsedFileSheetDetent, .medium, .large], selection: $model.fileTreeDetent)
-        // 手机转成横屏时面板跟着转出去。高度一变紧凑，系统默认把它当成盖住整屏的，也不再认「中等高度以下不压暗」，整屏会暗一下
+        // 手机转成横屏面板撤下前的首帧高度已变紧凑：系统默认把它当成盖住整屏的，也不再认「中等高度以下不压暗」，整屏会暗一下
         .presentationCompactAdaptation(.sheet)
         .presentationBackgroundInteraction(verticalSizeClass == .compact ? .enabled : .enabled(upThrough: .medium))
         .presentationDragIndicator(model.showsOverview ? .hidden : .visible)
@@ -902,8 +904,9 @@ private struct TabDetailWorkspace: View {
                 trailingSafeArea: trailingSafeArea
             )
             // 铺满整个窗口，左右的浮动边栏、横屏刘海由起始页自己往里缩（leadingSafeArea、trailingSafeArea）：
-            // 只忽略上下两边时，横屏顶栏后面的边缘虚化在两侧断开（作者指出，对照「Claude」App 的顶栏）
-            .ignoresSafeArea(.container)
+            // 只忽略上下两边时，横屏顶栏后面的边缘虚化在两侧断开（作者指出，对照「Claude」App的顶栏）；
+            // 与.keyboard合并在同一次调用里，避免编辑地址栏弹键盘时底部退缩34pt（主屏指示条高度）。
+            .ignoresSafeArea([.container, .keyboard])
         // 三种页写在一处：同一篇在它们之间切换时视图身份不变，编辑器和预览网页都不重建
         case .document(let path), .preview(let path), .splitPreview(let path):
             DocumentTabView(
@@ -955,7 +958,7 @@ private struct TabDetailWorkspace: View {
                     .padding(.bottom, bottomSafeArea + bottomInset + 24)
                     .frame(maxWidth: .infinity)
             }
-            .ignoresSafeArea(.container, edges: [.top, .bottom])
+            .ignoresSafeArea([.container, .keyboard], edges: [.top, .bottom])
             .background(model.pageBackground(of: page).ignoresSafeArea())
         }
     }

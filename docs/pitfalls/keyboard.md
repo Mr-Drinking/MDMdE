@@ -20,3 +20,4 @@
   `sendAction` 的 `to: nil` 不分窗口，慢的操作做完再收键盘，会收到用户正在打字的弹窗、另一个窗口上，所以用倒过来收的写法（`WindowModel.dismissKeyboard`；两个窗口并排没有量过）。
 - 模型测试里弹过键盘的，等 `keyboardDidHide` 以后再关窗口。收到一半就关，同一个进程里后开的窗口，页面底下一直少 34 点（底部安全区那么高，
   iOS 27.3 模拟器），总览的画面拍不成，后面的用例都「等不到：开窗」，单独跑又能过。
+- 屏幕底部有主屏指示条（如iPhone的34pt、iPad的20pt）时，全屏内容视图如果只写`.ignoresSafeArea(.container)`，或把`.ignoresSafeArea(.container)`与`.ignoresSafeArea(.keyboard, edges: .bottom)`分两次写，键盘弹起期间系统仍会让底部退缩一个安全区的高度，直到`keyboardDidHide`才恢复；收键盘时底端文字会被齐齐截断约0.25秒（iOS 27.3模拟器实测，起始页、编辑区、预览网页、并排双栏都复现，真机**未验证**）。必须合并在同一次调用里写成`.ignoresSafeArea([.container, .keyboard])`（保留左右安全区时加`edges: [.top, .bottom]`）（`DocumentTabView`、`WorkspaceShell`、`StartPageView`）。

@@ -396,8 +396,9 @@ private struct DocumentSessionContentView: View {
             leadingInset: leading,
             trailingInset: trailing
         )
-        .ignoresSafeArea(.container)
-        .ignoresSafeArea(.keyboard, edges: .bottom)
+        // 容器与键盘安全区必须在同一次调用里一起忽略：分开写两次或只写.container，
+        // 键盘弹出时底部主屏指示条那34pt会退缩，收键盘时底端正文被齐齐截断约0.25秒。
+        .ignoresSafeArea([.container, .keyboard])
     }
 
     private func previewSurface(leading: CGFloat, trailing: CGFloat) -> some View {
@@ -458,7 +459,8 @@ private struct DocumentSessionContentView: View {
             session.setPreviewView(provider, for: model.windowID)
         }
         return preview
-            .ignoresSafeArea(.container)
+            // 与编辑区一致，合并忽略容器与键盘安全区，避免编辑地址栏或并排打字时底部退缩34pt。
+            .ignoresSafeArea([.container, .keyboard])
     }
 
     // MARK: 横幅

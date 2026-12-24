@@ -227,7 +227,7 @@ struct StartPageView: View {
         }
         // 不写成内容的内边距：横幅出来、收起时，滚到中间的内容会跟着跳
         .contentMargins(.top, topSafeArea + chromeTopInset, for: .scrollContent)
-        .ignoresSafeArea(.container, edges: [.top, .bottom])
+        .ignoresSafeArea([.container, .keyboard], edges: [.top, .bottom])
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
     }

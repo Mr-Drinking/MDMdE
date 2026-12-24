@@ -30,7 +30,7 @@ final class StylingModule: EditorModule {
         let italicFont: UIFont
         let boldItalicFont: UIFont
         let codeFont: UIFont
-        /// 一个汉字排下来多宽。系统字体按字号调过字距，17 号字是 16.85，不等于字号。
+        /// 一个汉字排下来多宽。系统字体里的汉字用界面版苹方，做得比字号窄，17 号字是 16.85，不等于字号。
         let characterWidth: CGFloat
         let headingFonts: [UIFont]
         let headingItalicFonts: [UIFont]

@@ -220,7 +220,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
             guard let self else { return }
             // 查找界面出来前先收起表格选择器之类的弹窗
             self.hostingViewController()?.presentedViewController?.dismiss(animated: false)
-            self.textView.findInteraction?.presentFindNavigator(showingReplace: true)
+            self.textView.findModule?.present()
         }
         formatButtons = [bold, heading, bullet, checklist, italic, link, quote, strike, code, tblBtn]
 

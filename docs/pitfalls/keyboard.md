@@ -7,8 +7,17 @@
   模拟器默认接着实体键盘，测屏幕键盘要先在 Device Hub 打开软键盘。
 - 转屏的同时编辑器换了容器，`keyboardWillChangeFrame` 有时只报格式条那 60pt，主键盘那一块只在 `keyboardDidChangeFrame` 里出现一次，随后又被只报格式条的通知盖掉
   （iOS 27.2 模拟器，软键盘；不换容器时报不报得全**未验证**）；按通知算遮挡，转屏后文末会压在键盘下面。
-  遮挡高度直接取 `view.keyboardLayoutGuide.layoutFrame` 与 `view.bounds` 的交集；只读这个值的话，格式条单独变高时没有布局回调，
-  要放一块钉在键盘布局指南上沿的隐藏零尺寸视图，让它触发 `viewDidLayoutSubviews`（`EditorViewController.keyboardGuideTracker`）。
+  遮挡高度按窗口根视图的 `keyboardLayoutGuide` 算，换算到编辑器里（`EditorViewController.keyboardOverlapHeight`）；只读这个值的话，格式条单独变高时没有布局回调，
+  要放一块钉在它上沿的隐藏零尺寸视图，让它触发 `viewDidLayoutSubviews`（`keyboardGuideTracker`，每次上屏重新钉）。
+- 页面里的视图不要问自己的`keyboardLayoutGuide`。页面外面套着整页右滑、标签页总览的裁剪框，不裁的时候是从（-5000，-5000）起的大矩形，在UIKit里是`bounds`原点不为零的普通视图。
+  布局指南和约束不认普通视图的`bounds`原点，每套一层错开5000点，键盘一直读成在屏幕外：文末滚不到键盘上面，查找到的字躲在键盘后面（0.4.0（47），iOS 27.3模拟器）。
+  滚动视图的`contentOffset`、`UIView.convert`没有这个问题。单独把编辑器放进窗口测不出来，要挂上整个外壳（`DocumentTabTests.testTextMakesWayForTheKeyboardInsideTheShell`）。
+- 开着系统查找时，布局指南自己也会少算：按「搜索」收起软键盘、查找栏落到底部以后再叫出软键盘，少一截底部安全区（竖屏34点，横屏20点）；从查找与替换换成只有查找，少四十来点。
+  每一层视图的指南一起错，`keyboardWillChangeFrame`报的是对的（iOS 27.3模拟器）。接着实体键盘时又可能没有通知，所以`FindModule`两个都看，取盖得多的。
+- 带着上次的词重新打开查找，系统先调`scrollRangeToVisible`，后回调会话开始，键盘和查找栏最后才出来。会话开始时把记下的匹配清掉，就没人再给它让位了；只在结束时清。
+- 手机横屏开着软键盘，两行的查找栏（查找与替换）和顶栏之间只剩两点高（iPhone 17e），匹配处只能贴着查找栏上沿、压进顶栏的留白里。
+  所以横屏手机打开时只开「查找」一行，腾出四十来点（`FindModule.present`，用系统的`presentFindNavigator(showingReplace:)`）；要替换从系统的放大镜菜单里切。
+  竖屏开着两行转成横屏，还是两行。iPad上查找和替换本来就排在同一行。
 - 界面测试里，iPad 软键盘弹起后系统提示框上移，无障碍信息里提示框内的按钮、输入框位置却还是旧的。此后点提示框里的按钮，或再往输入框里输入，XCTest 可能按旧位置点到提示框本体，判成「被提示框挡住」，由默认的打断处理点「取消」（iOS 27.3 模拟器，点按钮连续复现）。等位置稳定没用，读到的位置本身就是旧的。名字和回车用一次 `typeText` 输完，在键盘弹起前提交（`MDMdERegressionTests.testRenameRightAfterCreateKeepsLatestText`）。
 - 界面测试里，iPad键盘快捷栏的「撤销」不总在：选中文字时换成剪切、拷贝、粘贴，接着实体键盘时整条缩小、没有撤销。
   一台设备第一次点它，系统还会在键盘上盖一张三指撤销的教学卡片，点完几页「继续」才收起，这期间键盘上的按钮都点不到（iOS 27.3模拟器）。

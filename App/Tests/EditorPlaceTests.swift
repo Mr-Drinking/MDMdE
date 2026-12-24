@@ -366,6 +366,54 @@ final class EditorPlaceTests: XCTestCase {
         }
     }
 
+    /// 查找的下一处、上一处，不管多远，停下来匹配的字都露在屏幕上，报给预览的就是停下的那一行；本来就露着的不挪。
+    /// 系统查找每到一处调的就是 `scrollRangeToVisible`。没排过版的地方坐标是估的，照着滚一次，屏幕上看不到那个字。
+    func testFindingShowsTheMatchHoweverFar() async throws {
+        var random = SplitMix(state: 20)
+        let longer = String(repeating: Self.long, count: 10)
+        for (name, text, query, shape) in [
+            ("10万字", Self.long, "要点二", Shape.portrait), ("10万字", Self.long, "要点二", .split), ("10万字", Self.long, "要点二", .padSplit),
+            ("108万字", longer, "-20-", .split),
+        ] {
+            let page = try await open(text, shape), view = page.editor.textView, string = text as NSString
+            var matches: [NSRange] = [], from = 0
+            while case let found = string.range(of: query, range: NSRange(location: from, length: string.length - from)), found.length > 0 {
+                matches.append(found)
+                from = NSMaxRange(found)
+            }
+            XCTAssertGreaterThanOrEqual(matches.count, 10)
+            func range(_ range: NSRange) throws -> UITextRange {
+                let start = try XCTUnwrap(view.position(from: view.beginningOfDocument, offset: range.location))
+                return try XCTUnwrap(view.textRange(from: start, to: XCTUnwrap(view.position(from: start, offset: range.length))))
+            }
+            func top(_ match: UITextRange) -> CGFloat { view.firstRect(for: match).minY - view.contentOffset.y }
+            var reported: Double?
+            page.editor.onTopLineChanged = { reported = $0 }
+            // 第一处，上一处绕到最后，再往回一处，下一处绕回开头，然后乱跳
+            let last = matches.count - 1, order = [0, last, last - 1, last, 0, 1] + (0..<8).map { _ in Int.random(in: 0...last, using: &random) }
+            for (step, index) in order.enumerated() {
+                let what = "\(name)，\(shape.name)，第\(step)步到第\(index)处"
+                reported = nil
+                let match = try range(matches[index])
+                view.scrollRangeToVisible(match, inDocument: nil as (any NSCopying & NSObjectProtocol)?)
+                try await settle()
+                let line = page.topLine, height = view.firstRect(for: match).height
+                XCTAssertGreaterThanOrEqual(top(match), shape.top, what)
+                XCTAssertLessThanOrEqual(top(match) + height, shape.height, what)
+                if step > 0, order[step - 1] != index {
+                    XCTAssertEqual(try XCTUnwrap(reported, what), line, accuracy: 0.5, "\(what)：预览跟到了别处")
+                }
+                // 屏幕当中的字，再找到它也不动
+                let middle = CGPoint(x: view.textContainerInset.left + 40, y: view.contentOffset.y + (shape.top + shape.height) / 2)
+                let near = try XCTUnwrap(view.closestPosition(to: middle)), offset = view.contentOffset.y
+                view.scrollRangeToVisible(try XCTUnwrap(view.textRange(from: near, to: XCTUnwrap(view.position(from: near, offset: 1)))), inDocument: nil as (any NSCopying & NSObjectProtocol)?)
+                try await settle()
+                XCTAssertEqual(view.contentOffset.y, offset, accuracy: 0.5, "\(what)：本来就看得见，却挪了")
+            }
+            page.close()
+        }
+    }
+
     /// 文末换宽被底边截住时，记着的不是看着的那一行。这时跳到最后一屏里的一行，画面不用动，记着的也要跟着作废。
     func testJumpingWithoutScrollingForgetsTheOldLine() async throws {
         let page = try await open(Self.short, .padSplit)

@@ -54,10 +54,12 @@
   留白、外观也只听它挂着的那个（`EditorContainerController` 的 `claim(_:)`、`releaseClaim()`、`configure`）。这个问题浅色、接硬件键盘时复现不出来，要用深色加软键盘试。
   转屏、拉窄拉宽、进出并排都不换容器（外壳只有一棵视图树），会换的只有离开一篇文稿又马上回来（旧的那一页还在淡出），以及系统哪天把分栏整棵重建。
 - 程序滚动前，目标段落不在视口里的，先用 `textViewportLayoutController.relocateViewport(to:)` 把视口挪过去，滚到它**返回**的位置，当场排版，
-  再问那一段排在哪儿，对到不再动为止（`EditorViewController.align`，大纲跳转、对回行号都走它）。没排过版的段落位置是估的，换过宽度以后差得离谱：
+  再问那一段排在哪儿，对到不再动为止（`EditorViewController.align`，大纲跳转、对回行号、查找跳到远处都走它）。没排过版的段落位置是估的，换过宽度以后差得离谱：
   10万字长文第788行估在离顶104点处，照着滚就落在文首。挪完、还没排的时候，段落自己报的位置也还是旧的，照它滚会差十几行、上百行（iOS 27.3 模拟器）。
   没排过的视口是空的，这时读到的行号是要去的那一行，不是真停着的那一行：用例读行号之前先让视口重排一次
   （`textViewportLayoutControllerReceivedSetNeedsLayout(_:)`，见 `EditorPlaceTests`），不然停错了也看不出来。
+- `firstRect(for:)`、`caretRect(for:)`对没排过版的段落答的也是估的，不报错。先看这个位置在不在`textViewportLayoutController.viewportRange`里，不在的先走`align`再量
+  （`FindModule.reveal`）。以前查找照`firstRect`滚一次就完，108万字里差几百行到一千多行。系统给匹配处罩的黄色气泡也是照估的坐标先摆上去的，正文排好以后它自己跟过来，不用管。
 - 往上滚到没排过的段落，高度从估的变成真的，下面各段的坐标跟着变。`UITextView` 自己会补一次滚动位置，补完清空视口、从头再排一遍，同一段又落到别处，正文就突然跳一下，
   顶栏也会被当成在滚而收起。栏越窄、屏幕越矮越容易碰到：手机横屏并排里从大纲跳到远处再往上滚，40 次有 14 次（10万字长文，iOS 27.3 模拟器）。
   `ScrollAnchorModule` 守着：视口一排完，看着的那一段挪了多少，滚动位置就补多少（`MarkdownCore.ScrollAnchor`）。抢在 `UITextView` 前面补，它看到已经对了就不动，也不清空视口。

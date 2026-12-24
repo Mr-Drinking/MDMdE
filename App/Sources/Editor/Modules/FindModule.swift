@@ -5,27 +5,39 @@
 // 系统查找负责匹配、着色和替换。编辑器铺满窗口，滚动到匹配处时要扣除键盘和查找栏。
 import UIKit
 
-final class FindModule: EditorModule {
+final class FindModule: NSObject, EditorModule {
     static let sessionDidChange = Notification.Name("MDMdE.findSessionDidChange")
+    /// 匹配处离顶栏、离键盘和查找栏至少空这么多。
+    static let gap: CGFloat = 16
 
     private unowned let textView: EditorTextView
+    /// 把正文里的这个位置挪进视口、当场排好。已经排过的不动。
+    private let bringIntoLayout: (Int) -> Void
     private var result: UITextRange?
     private var keyboardOverlap: CGFloat = 0
+    /// 这次查找里最近一条键盘位置通知。
+    private var keyboardNote: Notification?
     private var topInset: CGFloat = 0
     private var viewportSize: CGSize = .zero
     /// 最近一次报告的查找会话状态（`sessionChanged(active:)`）。
     private var isSessionActive = false
 
-    init(textView: EditorTextView) {
+    init(textView: EditorTextView, bringIntoLayout: @escaping (Int) -> Void) {
         self.textView = textView
+        self.bringIntoLayout = bringIntoLayout
+        super.init()
     }
 
     func install() {
         textView.findModule = self
         textView.isFindInteractionEnabled = true
+        for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(keyboardMoved), name: name, object: nil)
+        }
     }
 
     func teardown() {
+        NotificationCenter.default.removeObserver(self)
         textView.findInteraction?.dismissFindNavigator()
         // 收起查找栏后系统异步回调 findInteraction(_:didEnd:)，那时 findModule 已经置空，「结束」就被吞了，
         // WorkspaceShell 的 findingEditor 一直以为还在查找（修复重构计划 2B）。会话还开着就在这里先补发
@@ -34,9 +46,18 @@ final class FindModule: EditorModule {
         result = nil
     }
 
+    /// 打开系统的查找栏。手机横屏只开「查找」一行：两行加上软键盘，顶栏下面就没有正文了。要替换，从查找栏的放大镜菜单里切。
+    func present() {
+        textView.findInteraction?.presentFindNavigator(showingReplace: textView.traitCollection.verticalSizeClass != .compact)
+    }
+
     func sessionChanged(active: Bool) {
         isSessionActive = active
-        result = nil
+        // 带着上次的词重新打开，系统先滚到匹配处、后报开始：开始时不能清，不然接着出来的键盘和查找栏就盖在它上面
+        if !active {
+            result = nil
+            keyboardNote = nil
+        }
         NotificationCenter.default.post(name: Self.sessionDidChange, object: textView, userInfo: ["active": active])
     }
 
@@ -58,25 +79,35 @@ final class FindModule: EditorModule {
         if let result { _ = reveal(result) }
     }
 
+    @objc private func keyboardMoved(_ note: Notification) {
+        guard isSessionActive else { return }
+        keyboardNote = note
+        if let result { _ = reveal(result) }
+    }
+
+    /// 键盘和查找栏盖住正文多高。查找栏落到底部以后再叫出软键盘、换成一行，布局指南会少算几十点，键盘通知报的是对的；
+    /// 接着实体键盘时又可能一条通知都没有（docs/pitfalls/keyboard.md）。两个都看，取盖得多的。
+    private var coveredHeight: CGFloat {
+        guard let keyboardNote, let window = textView.window,
+              let height = SoftwareKeyboard.coveredHeight(keyboardNote, in: window) else { return keyboardOverlap }
+        return max(keyboardOverlap, height - (window.bounds.maxY - textView.convert(textView.bounds, to: nil).maxY))
+    }
+
     func reveal(_ range: UITextRange) -> Bool {
         result = range
+        // 没排过版的段落坐标是估的，照着滚会停错地方：先挪过去排好再量
+        bringIntoLayout(textView.offset(from: textView.beginningOfDocument, to: range.start))
         let rect = textView.firstRect(for: range)
         guard !rect.isEmpty, !rect.isInfinite else { return false }
-        // 键盘通知包含输入附件（查找栏），接实体键盘只剩附件时也看布局指南；同时扣除顶部悬浮玻璃栏安全距。
-        let guide = textView.keyboardLayoutGuide.layoutFrame
-        let covered = max(keyboardOverlap, textView.bounds.intersection(guide).height)
-        let topInset = max(0, textView.adjustedContentInset.top)
-        let bottomInset = max(covered, textView.adjustedContentInset.bottom)
-        let minY = -textView.adjustedContentInset.top
-        let maxY = max(minY, textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom)
-        let visibleTop = textView.contentOffset.y + topInset + 12
-        let visibleBottom = textView.contentOffset.y + textView.bounds.height - bottomInset - 12
-        if rect.minY < visibleTop {
-            let targetY = min(maxY, max(minY, rect.minY - topInset - 16))
-            textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: targetY), animated: false)
-        } else if rect.maxY > visibleBottom {
-            let targetY = min(maxY, max(minY, rect.maxY - (textView.bounds.height - bottomInset) + 16))
-            textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: targetY), animated: false)
+        let inset = textView.adjustedContentInset, height = textView.bounds.height, y = textView.contentOffset.y
+        let covered = max(coveredHeight, inset.bottom)
+        // 横屏开着软键盘、又连「替换」一起显示时，顶栏和查找栏之间只剩一两点高：不留空了，先让开查找栏，匹配处贴着它的上沿
+        let gap = min(Self.gap, max(0, (height - inset.top - covered - rect.height) / 2))
+        let clearsBottom = rect.maxY + covered + gap - height, clearsTop = rect.minY - inset.top - gap
+        let maxY = max(-inset.top, textView.contentSize.height - height + inset.bottom)
+        let target = min(maxY, max(-inset.top, clearsBottom, min(clearsTop, y)))
+        if abs(target - y) > 0.5 {
+            textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: target), animated: false)
         }
         return true
     }

@@ -161,7 +161,7 @@ final class EditorInteractionTests: XCTestCase {
         view.contentInset.top = 100
         view.text = String(repeating: "第一行\n", count: 90)
         view.layoutIfNeeded()
-        let module = FindModule(textView: view)
+        let module = FindModule(textView: view) { _ in }
         module.install()
         defer { module.teardown() }
         let start = try XCTUnwrap(view.position(from: view.beginningOfDocument, offset: 160))
@@ -182,7 +182,7 @@ final class EditorInteractionTests: XCTestCase {
         view.textContainerInset.bottom = 500
         view.text = String(repeating: "第一行\n", count: 90) + "文末"
         view.layoutIfNeeded()
-        let module = FindModule(textView: view)
+        let module = FindModule(textView: view) { _ in }
         module.install()
         defer { module.teardown() }
 
@@ -196,6 +196,71 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(view.firstRect(for: range).minY, view.bounds.minY + 100)
         module.forgetResult()
         view.setContentOffset(.zero, animated: false)
+        module.viewportChanged(keyboardOverlap: 300)
+        XCTAssertEqual(view.contentOffset.y, 0)
+    }
+
+    /// 手机横屏开着软键盘，顶栏和两行的查找栏之间只剩两点高：匹配处贴着查找栏的上沿露出来，再补几次也停在原处，不上下来回跳。
+    func testFindResultSitsOnTheFindBarWhenThereIsNoRoom() throws {
+        let view = EditorTextView(usingTextLayoutManager: true)
+        view.frame = CGRect(x: 0, y: 0, width: 844, height: 370)
+        view.contentInsetAdjustmentBehavior = .never
+        view.contentInset.top = 58
+        view.textContainerInset.bottom = 400
+        view.text = String(repeating: "第一行\n", count: 90)
+        view.layoutIfNeeded()
+        let module = FindModule(textView: view) { _ in }
+        module.install()
+        defer { module.teardown() }
+        module.viewportChanged(keyboardOverlap: 310)
+        for offset in [0, 40, 160, 356, 4] {
+            let start = try XCTUnwrap(view.position(from: view.beginningOfDocument, offset: offset))
+            let range = try XCTUnwrap(view.textRange(from: start, to: XCTUnwrap(view.position(from: start, offset: 2))))
+            XCTAssertTrue(module.reveal(range))
+            let y = view.contentOffset.y, rect = view.firstRect(for: range).offsetBy(dx: 0, dy: -y)
+            XCTAssertLessThanOrEqual(rect.maxY, 60.5, "第\(offset)个字")
+            XCTAssertGreaterThanOrEqual(rect.minY, 0, "第\(offset)个字")
+            for _ in 0..<3 { XCTAssertTrue(module.reveal(range)) }
+            XCTAssertEqual(view.contentOffset.y, y, accuracy: 0.5, "第\(offset)个字")
+        }
+    }
+
+    /// 带着上次的词重新打开查找：系统先滚到匹配处，再报会话开始，键盘和查找栏最后才出来，那时还要给它们让位。
+    /// 布局指南有时少算几十点，键盘通知报的才对，取盖得多的；会话结束以后不再追着它。
+    func testFindResultFoundBeforeTheSessionBeginsStillMakesWay() throws {
+        let window = UIWindow(windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene))
+        window.makeKeyAndVisible()
+        let view = EditorTextView(usingTextLayoutManager: true), size = window.bounds.size
+        view.frame = window.bounds
+        view.contentInsetAdjustmentBehavior = .never
+        view.textContainerInset.bottom = 500
+        view.text = String(repeating: "第一行\n", count: 90)
+        window.addSubview(view)
+        view.layoutIfNeeded()
+        let module = FindModule(textView: view) { _ in }
+        module.install()
+        defer {
+            module.teardown()
+            window.isHidden = true
+        }
+        module.viewportChanged(keyboardOverlap: 0)
+        let start = try XCTUnwrap(view.closestPosition(to: CGPoint(x: 10, y: size.height - 120)))
+        let range = try XCTUnwrap(view.textRange(from: start, to: XCTUnwrap(view.position(from: start, offset: 2))))
+        func bottom() -> CGFloat { view.firstRect(for: range).maxY - view.contentOffset.y }
+
+        XCTAssertTrue(module.reveal(range))
+        XCTAssertEqual(view.contentOffset.y, 0, accuracy: 0.5, "键盘还没出来，本来就看得见")
+        module.sessionChanged(active: true)
+        module.viewportChanged(keyboardOverlap: 266)
+        XCTAssertLessThanOrEqual(bottom(), size.height - 266, "会话开始以后键盘才出来")
+        NotificationCenter.default.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil, userInfo: [
+            UIResponder.keyboardFrameEndUserInfoKey: CGRect(x: 0, y: size.height - 300, width: size.width, height: 300),
+        ])
+        XCTAssertLessThanOrEqual(bottom(), size.height - 300, "指南少算了34点")
+
+        module.sessionChanged(active: false)
+        view.setContentOffset(.zero, animated: false)
+        module.viewportChanged(keyboardOverlap: 0)
         module.viewportChanged(keyboardOverlap: 300)
         XCTAssertEqual(view.contentOffset.y, 0)
     }
@@ -244,7 +309,7 @@ final class EditorInteractionTests: XCTestCase {
         let textView = EditorTextView(usingTextLayoutManager: true)
         textView.text = "查找的内容"
         window.addSubview(textView)
-        let module = FindModule(textView: textView)
+        let module = FindModule(textView: textView) { _ in }
         module.install()
         let interaction = try XCTUnwrap(textView.findInteraction)
 
@@ -427,7 +492,7 @@ final class EditorInteractionTests: XCTestCase {
         }
     }
 
-    /// 一下滚出去很远（拖滚动条、查找下一个），当场报给预览的行号就在停下的那附近，不能是文末。
+    /// 一下滚出去很远（拖滚动条），当场报给预览的行号就在停下的那附近，不能是文末。
     /// 那时还没排版，只能估个大概，差的不超过全篇的十分之一。
     func testJumpingFarReportsALineNearWhereItLands() throws {
         let (editor, close) = try showEditor(EditorPreferences())

@@ -65,12 +65,15 @@ final class EditorViewController: UIViewController,
     private var needsLineNumberRefreshAfterLayout = false
     private var lastForegroundInterfaceStyle: UIUserInterfaceStyle = .unspecified
 
-    /// 编辑器换了容器以后，键盘通知可能只报格式条。按当前布局计算停靠键盘（含格式条）实际盖住编辑器的部分。
+    /// 编辑器换了容器以后，键盘通知可能只报格式条。按当前布局计算停靠键盘（含格式条、查找栏）实际盖住编辑器的部分。
+    /// 问窗口的根视图，不问自己的 `keyboardLayoutGuide`：页面外面套着裁剪框，指南到里面就错开了，读出来一直是没盖住（docs/pitfalls/keyboard.md）。
     private var keyboardOverlapHeight: CGFloat {
-        view.bounds.intersection(view.keyboardLayoutGuide.layoutFrame).height
+        guard let root = view.window?.rootViewController?.view else { return 0 }
+        return view.bounds.intersection(view.convert(root.keyboardLayoutGuide.layoutFrame, from: root)).height
     }
-    /// 钉在键盘上沿的隐藏零尺寸视图：键盘或格式条单独变高时也触发 viewDidLayoutSubviews，重算正文底部留白。
+    /// 钉在键盘上沿的隐藏零尺寸视图：键盘、格式条或查找栏单独变高时也触发 viewDidLayoutSubviews，重算正文底部留白。
     private let keyboardGuideTracker = UIView()
+    private var keyboardGuideConstraint: NSLayoutConstraint?
     /// 顶部与底部悬浮玻璃栏的额外留白（文字可流畅滚动到两道玻璃下方）。
     private var chromeTopInset: CGFloat = 0
     private var chromeBottomInset: CGFloat = 0
@@ -124,6 +127,17 @@ final class EditorViewController: UIViewController,
         layoutViews()
         observeTraitsAndActivation()
         lastForegroundInterfaceStyle = traitCollection.userInterfaceStyle
+    }
+
+    override func viewIsAppearing(_ animated: Bool) {
+        super.viewIsAppearing(animated)
+        // 钉到这个窗口的键盘上沿。从窗口摘下来时约束跟着没了，每次上屏重新钉
+        guard let guide = view.window?.rootViewController?.view.keyboardLayoutGuide else { return }
+        // 键盘收起或浮起时不把底部安全区计入遮挡，安全区已算在底栏留白里
+        guide.usesBottomSafeArea = false
+        keyboardGuideConstraint?.isActive = false
+        keyboardGuideConstraint = keyboardGuideTracker.topAnchor.constraint(equalTo: guide.topAnchor)
+        keyboardGuideConstraint?.isActive = true
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -287,7 +301,7 @@ final class EditorViewController: UIViewController,
             onOpenLink: { [weak self] url, inNewTab in self?.onOpenLink?(url, inNewTab) }
         )
         writingToolsModule = WritingToolsModule(textView: textView, structure: structureModule)
-        findModule = FindModule(textView: textView)
+        findModule = FindModule(textView: textView) { [weak self] in self?.bringIntoLayout(utf16Offset: $0) }
         scrollAnchorModule = ScrollAnchorModule(textView: textView) { [weak self] in self?.isProgrammaticScroll == true }
 
         modules = [
@@ -317,8 +331,6 @@ final class EditorViewController: UIViewController,
         view.addSubview(textView)
         view.addSubview(gutter)
 
-        // 键盘收起或浮起时不把底部安全区计入遮挡，安全区已算在底栏留白里。
-        view.keyboardLayoutGuide.usesBottomSafeArea = false
         keyboardGuideTracker.translatesAutoresizingMaskIntoConstraints = false
         keyboardGuideTracker.isHidden = true
         keyboardGuideTracker.isUserInteractionEnabled = false
@@ -336,7 +348,6 @@ final class EditorViewController: UIViewController,
             gutter.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             keyboardGuideTracker.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            keyboardGuideTracker.topAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
             keyboardGuideTracker.widthAnchor.constraint(equalToConstant: 0),
             keyboardGuideTracker.heightAnchor.constraint(equalToConstant: 0),
         ])
@@ -730,19 +741,23 @@ final class EditorViewController: UIViewController,
 
     /// 插入点（选中一段时是开头）在不在露出来的正文里，顶栏、底栏、键盘后面的不算。没在编辑时看不见光标，位置还在，一样算。
     private var isCaretOnScreen: Bool {
-        guard isViewLoaded, let layoutManager = textView.textLayoutManager, let contentManager = layoutManager.textContentManager,
-              let viewport = layoutManager.textViewportLayoutController.viewportRange
-        else { return false }
-        // 先按排过版的范围筛掉，插入点在很远的地方时不为了量它去排版
-        let start = layoutManager.documentRange.location, offset = textView.primarySelectedRange.location
-        guard offset >= contentManager.offset(from: start, to: viewport.location),
-              offset <= contentManager.offset(from: start, to: viewport.endLocation),
-              let position = textView.position(from: textView.beginningOfDocument, offset: offset)
+        let offset = textView.primarySelectedRange.location
+        guard isViewLoaded, isLaidOut(offset), let position = textView.position(from: textView.beginningOfDocument, offset: offset)
         else { return false }
         // 光标露出一半以上才算：它比行高略高，整行被顶栏盖住时上下边还会差一点点
         let caret = textView.caretRect(for: position).midY - textView.contentOffset.y
         return caret > textView.adjustedContentInset.top
             && caret < textView.bounds.height - max(keyboardOverlapHeight, chromeBottomInset)
+    }
+
+    /// 正文里的这个位置在不在排过版的视口里。不在的，问出来的坐标是估的，不能照着判断、照着滚，也不为了量它去排版。
+    private func isLaidOut(_ utf16Offset: Int) -> Bool {
+        guard let layoutManager = textView.textLayoutManager, let contentManager = layoutManager.textContentManager,
+              let viewport = layoutManager.textViewportLayoutController.viewportRange
+        else { return false }
+        let start = layoutManager.documentRange.location
+        return utf16Offset >= contentManager.offset(from: start, to: viewport.location)
+            && utf16Offset <= contentManager.offset(from: start, to: viewport.endLocation)
     }
 
     /// 把源码第 line 行（带小数）放到视口顶端并记着，是 `currentTopLine` 的反算。并排时跟着预览滚也用它。
@@ -791,6 +806,14 @@ final class EditorViewController: UIViewController,
             textView.layoutIfNeeded()
         }
         return abs(textView.contentOffset.y - start)
+    }
+
+    /// 查找跳到的地方没排过版：和大纲跳转一样先挪过去、排好、停准，再报一次停在哪儿，并排时预览跟过去。
+    /// 已经排过的不动，有没有被遮住由 `FindModule` 量了再说。
+    private func bringIntoLayout(utf16Offset: Int) {
+        guard !isLaidOut(utf16Offset) else { return }
+        scrollingProgrammatically { align(utf16Offset: utf16Offset, headroom: FindModule.gap) }
+        scrollViewDidScroll(textView)
     }
 
     func updatePreferences(_ newPreferences: EditorPreferences) {
@@ -898,7 +921,7 @@ final class EditorViewController: UIViewController,
     func presentFindNavigator() {
         loadViewIfNeeded()
         textView.becomeFirstResponder()
-        textView.findInteraction?.presentFindNavigator(showingReplace: true)
+        findModule.present()
     }
 
     func dismissKeyboard() {

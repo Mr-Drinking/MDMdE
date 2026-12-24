@@ -308,4 +308,46 @@ final class DocumentTabTests: SwipeTestCase {
             XCTAssertEqual(win.tabs.map(\.id), [home])
         }
     }
+
+    /// 键盘出来，外壳里的编辑区要知道它盖到哪儿，查找到的字、文末都让到它上面；去了别的文稿再回来也一样。
+    /// 页面外面套着滑动返回、标签页总览的裁剪框，编辑器自己那一层的键盘布局指南是错的（0.4.0（47）里一直读成没盖住），单独把编辑器拿出来测不到。
+    func testTextMakesWayForTheKeyboardInsideTheShell() async throws {
+        let lines = (1...200).map { "第\($0)行" }.joined(separator: "\n")
+        let app = try await openInAWindow(.phone, texts: [lines, lines]), win = app.win
+        // 键盘贴着屏幕底边，窗口也要占满屏幕才碰得到
+        app.window.frame = try XCTUnwrap(app.window.windowScene).screen.bounds
+        let session = try XCTUnwrap(win.existingSession(for: win.currentTab))
+        let text = try XCTUnwrap(session.existingEditorController(for: win.windowID)).textView, bar = try XCTUnwrap(text.inputAccessoryView)
+        func bottom(_ rect: CGRect) -> CGFloat { text.convert(rect, to: nil).maxY }
+        for round in ["第一次上屏", "去了别的文稿再回来"] {
+            if round != "第一次上屏" {
+                win.goBackAlongTrail()
+                try await waitUntil("到上一篇") { win.currentDocument == app.docs[0] && text.window == nil }
+                win.goForwardAlongTrail()
+                try await waitUntil("回来") { win.currentDocument == app.docs[1] && text.window != nil && win.isCurrentPageFinished }
+            }
+            XCTAssertTrue(text.becomeFirstResponder())
+            // 接着实体键盘时只出来格式条，一样要让
+            try await waitUntil("键盘出来") { bar.window != nil && bar.convert(bar.bounds, to: nil).minY < app.window.bounds.height - 40 }
+            try await Task.sleep(for: .milliseconds(600))
+            let top = bar.convert(bar.bounds, to: nil).minY
+
+            text.setContentOffset(CGPoint(x: 0, y: -text.adjustedContentInset.top), animated: false)
+            text.layoutIfNeeded()
+            let last = try XCTUnwrap(text.closestPosition(to: CGPoint(x: 60, y: text.contentOffset.y + text.bounds.height - 20)))
+            let covered = try XCTUnwrap(text.textRange(from: last, to: XCTUnwrap(text.position(from: last, offset: -1))))
+            XCTAssertGreaterThan(bottom(text.firstRect(for: covered)), top, "\(round)，前提：这个字在键盘后面")
+            text.scrollRangeToVisible(covered, inDocument: nil as (any NSCopying & NSObjectProtocol)?)
+            XCTAssertLessThanOrEqual(bottom(text.firstRect(for: covered)), top, "\(round)，查找到的字")
+
+            text.setContentOffset(CGPoint(x: 0, y: text.contentSize.height - text.bounds.height), animated: false)
+            text.layoutIfNeeded()
+            XCTAssertLessThanOrEqual(bottom(text.caretRect(for: text.endOfDocument)), top, "\(round)，文末")
+
+            // 键盘收完才关窗口（docs/pitfalls/keyboard.md）
+            let hidden = expectation(forNotification: UIResponder.keyboardDidHideNotification, object: nil)
+            text.resignFirstResponder()
+            await fulfillment(of: [hidden], timeout: 10)
+        }
+    }
 }

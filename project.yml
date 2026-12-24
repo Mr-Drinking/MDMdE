@@ -118,8 +118,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.mr-drinking.mdmde
         PRODUCT_NAME: MDMdE
-        MARKETING_VERSION: "0.3.10"
-        CURRENT_PROJECT_VERSION: "46"
+        MARKETING_VERSION: "0.4.0"
+        CURRENT_PROJECT_VERSION: "47"
         SWIFT_VERSION: "6.0"
         SWIFT_APPROACHABLE_CONCURRENCY: YES
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor

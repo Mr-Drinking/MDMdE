@@ -45,6 +45,8 @@
 public struct ScrollChromeSample: Sendable {
     public enum Phase: Sendable {
         case dragBegan, scrolled, dragEnded, scrollEnded
+        /// 滚动位置变了，正文在屏幕上没动（`ScrollAnchor`）：不是人滚的。
+        case contentShifted
     }
 
     public let phase: Phase
@@ -144,6 +146,8 @@ public struct ScrollChromeModel: Sendable {
                 resetForNavigation()
                 return true
             }
+        case .contentShifted:
+            contentDidShift(to: sample.offsetY)
         case .dragEnded:
             setDragging(false)
         case .scrollEnded:
@@ -196,6 +200,12 @@ public struct ScrollChromeModel: Sendable {
         case .ignore:
             break
         }
+    }
+
+    /// 排版把正文的坐标整体挪了一截，滚动位置跟着补，画面没动（Chromium 没有这种情形）：基准位移跟着挪，进度和方向都不变。
+    public mutating func contentDidShift(to offset: Double) {
+        baseOffset += offset - yContentOffset
+        yContentOffset = offset
     }
 
     // MARK: - FullscreenModel::SetScrollViewIsScrolling + FullscreenModelScrollEventEnded

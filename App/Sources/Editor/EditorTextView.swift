@@ -5,7 +5,7 @@
 // 薄文本视图子类（ADR-012）：
 // 只做必须由 UITextView 子类覆写的事：
 //   1. 行高加大后将系统光标高度缩回字本身的高度（实验 01 经验）；
-//   2. 转发 iOS 27 原生 NSTextViewportLayoutControllerDelegate 回调给行号/视口模块（一律调用 super）；
+//   2. 转发 iOS 27 原生 NSTextViewportLayoutControllerDelegate 回调给行号、滚动锚定模块（一律调用 super）；
 //   3. 转发 paste(_:) 给粘贴辅助模块（选中文字粘贴网址自动变 Markdown 链接，粘贴图片和文件存附件文件夹），
 //      剪贴板里只有图片或文件时也放行「粘贴」；
 //   4. 转发系统查找会话的开始与结束。
@@ -92,6 +92,7 @@ final class EditorTextView: UITextView {
     }
 
     weak var findModule: FindModule?
+    weak var scrollAnchor: ScrollAnchorModule?
 
     override func findInteraction(_ interaction: UIFindInteraction, didBegin session: UIFindSession) {
         super.findInteraction(interaction, didBegin: session)
@@ -210,6 +211,7 @@ final class EditorTextView: UITextView {
 
     override func textViewportLayoutControllerDidLayout(_ textViewportLayoutController: NSTextViewportLayoutController) {
         super.textViewportLayoutControllerDidLayout(textViewportLayoutController)
+        scrollAnchor?.viewportDidLayout()
         viewportObserver?.viewportDidLayout(textViewportLayoutController)
     }
 }

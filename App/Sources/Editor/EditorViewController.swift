@@ -32,6 +32,7 @@ final class EditorViewController: UIViewController,
     private var linkActionModule: LinkActionModule!
     private var writingToolsModule: WritingToolsModule!
     private var findModule: FindModule!
+    private var scrollAnchorModule: ScrollAnchorModule!
     private var modules: [EditorModule] = []
 
     /// 避免重载文档文本时把初始化写入当成用户编辑。
@@ -287,6 +288,7 @@ final class EditorViewController: UIViewController,
         )
         writingToolsModule = WritingToolsModule(textView: textView, structure: structureModule)
         findModule = FindModule(textView: textView)
+        scrollAnchorModule = ScrollAnchorModule(textView: textView) { [weak self] in self?.isProgrammaticScroll == true }
 
         modules = [
             structureModule,
@@ -298,6 +300,7 @@ final class EditorViewController: UIViewController,
             linkActionModule,
             writingToolsModule,
             findModule,
+            scrollAnchorModule,
         ]
         for module in modules {
             module.install()
@@ -777,8 +780,6 @@ final class EditorViewController: UIViewController,
     /// 没排过版的段落位置是估的，换过宽度以后差得离谱（10万字长文，第788行估在离顶104点处），照着滚就落在文首：不在视口里的先用
     /// `relocateViewport(to:)` 把视口挪过去，滚到它给的位置，当场排好再问，对到不再动为止。
     /// 挪完、还没排的时候不能用段落自己报的位置，那还是旧的：看着已经对准，排完差着十几行、上百行。
-    /// 挪到远处停好以后，再往上露半屏、回来：上面是一整块估的高度，头一次碰到时要重估，`UITextView` 补滚动位置补得不对，
-    /// 留给用户去碰的话，往上滚时正文会突然跳一下。
     @discardableResult
     private func align(utf16Offset: Int, fraction: CGFloat = 0, headroom: CGFloat = 0) -> CGFloat {
         guard let layoutManager = textView.textLayoutManager, let storage = contentStorage,
@@ -786,30 +787,17 @@ final class EditorViewController: UIViewController,
         else { return 0 }
         let viewport = layoutManager.textViewportLayoutController, start = textView.contentOffset.y
         let minY = -textView.adjustedContentInset.top
-        func scroll(to y: CGFloat) {
-            textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: max(y, minY)), animated: false)
+        for _ in 0..<6 {
+            let relocated = viewport.viewportRange?.contains(location) == true ? nil : viewport.relocateViewport(to: location)
+            guard let fragment = layoutManager.textLayoutFragment(for: location) else { break }
+            layoutManager.ensureLayout(for: fragment.rangeInElement)
+            let frame = fragment.layoutFragmentFrame
+            let maxY = textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom
+            let top = (relocated ?? frame.minY) + fraction * frame.height
+            let y = max(min(top + textView.textContainerInset.top + minY - headroom, maxY), minY)
+            if relocated == nil, abs(textView.contentOffset.y - y) < 0.5 { break }
+            textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: y), animated: false)
             textView.layoutIfNeeded()
-        }
-        /// 停到位，返回视口是不是从远处挪过来的。
-        func settle() -> Bool {
-            var isFar = false
-            for _ in 0..<6 {
-                let relocated = viewport.viewportRange?.contains(location) == true ? nil : viewport.relocateViewport(to: location)
-                if relocated != nil { isFar = true }
-                guard let fragment = layoutManager.textLayoutFragment(for: location) else { break }
-                layoutManager.ensureLayout(for: fragment.rangeInElement)
-                let frame = fragment.layoutFragmentFrame
-                let maxY = textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom
-                let top = (relocated ?? frame.minY) + fraction * frame.height
-                let y = max(min(top + textView.textContainerInset.top + minY - headroom, maxY), minY)
-                if relocated == nil, abs(textView.contentOffset.y - y) < 0.5 { break }
-                scroll(to: y)
-            }
-            return isFar
-        }
-        if settle(), let paragraph = layoutManager.textLayoutFragment(for: location) {
-            scroll(to: paragraph.layoutFragmentFrame.minY + textView.textContainerInset.top + minY - textView.bounds.height / 2)
-            _ = settle()
         }
         return abs(textView.contentOffset.y - start)
     }
@@ -942,7 +930,10 @@ final class EditorViewController: UIViewController,
         changeInLength delta: Int
     ) {
         guard !isProgrammaticReload else { return }
-        if editedMask.contains(.editedCharacters) { findModule.forgetResult() }
+        if editedMask.contains(.editedCharacters) {
+            findModule.forgetResult()
+            scrollAnchorModule.textDidChange()
+        }
         structureModule.textStorageDidProcessEditing(editedMask: editedMask, range: editedRange, changeInLength: delta)
         if editedMask.contains(.editedCharacters) {
             clipboardModule.textStorageDidProcessEditing(range: editedRange, changeInLength: delta)
@@ -1008,6 +999,11 @@ final class EditorViewController: UIViewController,
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         lineNumberModule.scrollViewDidScroll()
+        // 滚动位置在补，看着的正文没动：不是人滚的，顶端还是那一行
+        if scrollAnchorModule.isCorrecting {
+            onScrollChromeUpdate?(ScrollChromeSample(.contentShifted, scrollView: scrollView))
+            return
+        }
         keptTopLine = nil
         guard !isProgrammaticReload && !isProgrammaticScroll else { return }
         onTopLineChanged?(currentTopLine)

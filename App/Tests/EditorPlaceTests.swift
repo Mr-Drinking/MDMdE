@@ -112,20 +112,28 @@ final class EditorPlaceTests: XCTestCase {
             }
         }
 
-        /// 一步 30 点往上滚，盯着屏幕中间那一段，返回它最多比该走的多走、少走了多少点。
-        func largestSlip(scrollingUp steps: Int) -> CGFloat {
-            let view = editor.textView, layout = view.textLayoutManager!
-            var slip: CGFloat = 0
-            for _ in 0..<steps {
-                let middle = view.contentOffset.y + view.bounds.height / 2 - view.textContainerInset.top
-                guard let watched = layout.textLayoutFragment(for: CGPoint(x: 5, y: middle)) else { return .infinity }
-                let paragraph = watched.rangeInElement.location, before = watched.layoutFragmentFrame.minY - view.contentOffset.y
-                view.setContentOffset(CGPoint(x: 0, y: view.contentOffset.y - 30), animated: false)
-                view.layoutIfNeeded()
-                guard let now = layout.textLayoutFragment(for: paragraph) else { return .infinity }
-                slip = max(slip, abs(now.layoutFragmentFrame.minY - view.contentOffset.y - before - 30))
+        /// 手指走一步：往上翻是负的。
+        func drag(_ distance: Int) {
+            let view = editor.textView
+            view.contentOffset.y += CGFloat(distance)
+            view.layoutIfNeeded()
+        }
+
+        /// 正文那一栏此刻的样子。
+        func picture() -> Picture {
+            let view = editor.textView, height = Int(view.bounds.height), left = view.textContainerInset.left
+            var cells = [UInt8](repeating: 255, count: Picture.columns * height)
+            cells.withUnsafeMutableBytes { bytes in
+                let context = CGContext(
+                    data: bytes.baseAddress, width: Picture.columns, height: height, bitsPerComponent: 8, bytesPerRow: Picture.columns,
+                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0
+                )!
+                context.translateBy(x: 0, y: CGFloat(height))
+                context.scaleBy(x: CGFloat(Picture.columns) / (view.bounds.width - left - view.textContainerInset.right), y: -1)
+                context.translateBy(x: -left, y: -view.contentOffset.y)
+                view.layer.render(in: context)
             }
-            return slip
+            return Picture(cells: cells)
         }
 
         /// 看得见的最后一段是不是文稿的最后一段。
@@ -133,6 +141,24 @@ final class EditorPlaceTests: XCTestCase {
             let view = editor.textView, layout = view.textLayoutManager!
             view.layoutIfNeeded()
             return layout.textViewportLayoutController.viewportRange!.endLocation.compare(layout.documentRange.endLocation) != .orderedAscending
+        }
+    }
+
+    /// 正文画成一张窄条，竖着一点一格，横着压成 24 格。跳没跳只看它：没排过的那一片，TextKit 报的坐标和画出来的不是一回事。
+    private struct Picture {
+        static let columns = 24
+        let cells: [UInt8]
+
+        /// 和 `old` 整个往下挪 `distance` 点比，平均每格差多少（0 到 255）。`rows`：只比最上面这么多点。
+        func difference(from old: Picture, movedDown distance: Int = 0, rows: Int = .max) -> Double {
+            let gap = distance * Self.columns, count = min(cells.count - gap, rows == .max ? .max : rows * Self.columns)
+            return cells.withUnsafeBufferPointer { new in
+                old.cells.withUnsafeBufferPointer { old in
+                    var total = 0
+                    for index in 0..<count { total += abs(Int(new[index + gap]) - Int(old[index])) }
+                    return Double(total) / Double(count)
+                }
+            }
         }
     }
 
@@ -379,33 +405,89 @@ final class EditorPlaceTests: XCTestCase {
         }
     }
 
-    /// 停下来接着往上滚，正文跟着手走，不突然跳一下。从大纲跳过去、再打开、换了宽度停下的都一样：上面都是没排过的段落，高度是估的。
-    /// 段落长短差得多的长文，TextKit 自己前后估得不一样，偶尔还会跳一次，没有办法：10万字的12次里容两次。
-    func testScrollingUpFromWhereItStoppedDoesNotSkip() async throws {
+    /// 停下来接着往上滚，手指走多少，正文就走多少，不自己跳开。从大纲跳过去、再打开、换了宽度停下的都一样：上面都是没排过的段落，高度是估的。
+    /// 手机横屏并排那一栏又窄又矮，最容易跳。跟着滚动走的两样也看住：顶栏往上滚不缩回去，报给预览的行号不倒着走。
+    func testScrollingUpFollowsTheFinger() async throws {
         var random = SplitMix(state: 30)
-        for (name, text, allowed) in [("600行", Self.short, 0), ("10万字", Self.long, 2)] {
-            var skips: [String] = []
-            func scrollUp(_ page: Page, _ how: String) {
-                let slip = page.largestSlip(scrollingUp: 50)
-                if slip >= 1 { skips.append("\(how)，跳了\(slip)点") }
-            }
-            for _ in 0..<4 {
-                let line = Int.random(in: 100...500, using: &random)
-                let opened = try await open(text, .portrait, topLine: Double(line))
-                scrollUp(opened, "再打开停在第\(line)行")
-                opened.close()
-                let jumped = try await open(text, .portrait)
-                jumped.editor.scrollToZeroBasedLine(line)
+        for (name, text, shape, count) in [("10万字", Self.long, Shape.split, 6), ("10万字", Self.long, .padSplit, 3), ("600行", Self.short, .portrait, 3)] {
+            let lines = text.split(separator: "\n", omittingEmptySubsequences: false).count
+            for round in 0..<count {
+                let line = Int.random(in: lines / 4...lines - 100, using: &random), way = ["再打开", "跳过去", "换了宽"][round % 3]
+                let page = try await open(text, way == "换了宽" ? .landscape : shape, topLine: way == "再打开" ? Double(line) : nil)
+                if way != "再打开" { page.editor.scrollToZeroBasedLine(line) }
+                if way == "换了宽" { page.change(to: shape) }
                 try await settle()
-                scrollUp(jumped, "跳到第\(line)行")
-                jumped.editor.scrollToZeroBasedLine(line)
-                try await settle()
-                jumped.change(to: .landscape)
-                scrollUp(jumped, "停在第\(line)行换宽")
-                jumped.close()
+
+                let chrome = Chrome()
+                page.editor.onScrollChromeUpdate = { chrome.model.handle($0) }
+                page.editor.onTopLineChanged = { chrome.lines.append($0) }
+                page.editor.scrollViewWillBeginDragging(page.editor.textView)
+                var before = page.picture()
+                for step in 0..<24 {
+                    let distance = Int.random(in: 20...90, using: &random), where_ = "\(name)，\(shape.name)，\(way)停在第\(line)行，往上第\(step)步"
+                    page.drag(-distance)
+                    // 对上了的差不过 4，跳了的都在 30 以上
+                    let after = page.picture()
+                    XCTAssertLessThan(after.difference(from: before, movedDown: distance), 8, where_)
+                    XCTAssertEqual(chrome.model.progress, 1, "顶栏缩回去了：\(where_)")
+                    before = after
+                    // 真手指每走一步都隔着一轮运行循环
+                    await Task.yield()
+                }
+                XCTAssertEqual(chrome.lines, chrome.lines.sorted(by: >), "\(name)，\(shape.name)，\(way)停在第\(line)行")
+                page.close()
             }
-            XCTAssertLessThanOrEqual(skips.count, allowed, "\(name)：\(skips.joined(separator: "；"))")
         }
+    }
+
+    /// 从大纲跳到远处，往上滚一点，按回车、打字、删字：插入点上面的正文一点不动。打字也会让上面没排过的段落重新估高，
+    /// 文本视图自己会补，我们再补一遍就跳了。停在哪几行、插入点多高，是挨个试出来的：只有刚好挨着没排过的那一片才碰得到。
+    func testTypingFarDownLeavesTheTextAboveAlone() async throws {
+        for (line, drags, height) in [(422, 5, 185), (1105, 4, 185), (801, 4, 225), (515, 5, 185), (1382, 3, 185)] {
+            let page = try await open(Self.long, .split), view = page.editor.textView
+            page.editor.scrollToZeroBasedLine(line)
+            try await settle()
+            for _ in 0..<drags { page.drag(-40) }
+            view.becomeFirstResponder()
+            let point = CGPoint(x: view.textContainerInset.left + 80, y: view.contentOffset.y + CGFloat(height))
+            let caret = try XCTUnwrap(view.closestPosition(to: point))
+            view.selectedTextRange = view.textRange(from: caret, to: caret)
+            try await settle()
+            for (step, text) in ["\n", "字", "\n", "", "一句话，"].enumerated() {
+                let before = page.picture(), top = view.caretRect(for: try XCTUnwrap(view.selectedTextRange).start).minY - view.contentOffset.y
+                if text.isEmpty { view.deleteBackward() } else { view.insertText(text) }
+                view.layoutIfNeeded()
+                try await settle()
+                let difference = page.picture().difference(from: before, rows: Int(top) - 30)
+                XCTAssertLessThan(difference, 6, "停在第\(line)行，第\(step)下\(text.isEmpty ? "删字" : "输入「\(text)」")")
+            }
+            view.resignFirstResponder()
+            page.close()
+        }
+    }
+
+    /// 紧挨着屏幕上沿的那一段多了一个字（查找替换、写作工具）：看着的正文一点不动。
+    func testAddingACharacterJustAboveLeavesTheScreenAlone() async throws {
+        let page = try await open(Self.long, .split), view = page.editor.textView
+        let paragraphs = Self.long.components(separatedBy: "\n")
+        for from in [420, 600, 780, 960, 1140] {
+            // 上面隔一个空行就是一段长的
+            let line = try XCTUnwrap((from...).first { paragraphs[$0 - 1].isEmpty && paragraphs[$0 - 2].count > 100 })
+            page.editor.scrollToZeroBasedLine(line)
+            try await settle()
+            let offset = paragraphs.prefix(line - 2).reduce(0) { $0 + $1.utf16.count + 1 } + 12
+            let start = try XCTUnwrap(view.position(from: view.beginningOfDocument, offset: offset)), before = page.picture()
+            view.replace(try XCTUnwrap(view.textRange(from: start, to: start)), withText: "字")
+            view.layoutIfNeeded()
+            try await settle()
+            XCTAssertLessThan(page.picture().difference(from: before), 6, "停在第\(line)行")
+        }
+        page.close()
+    }
+
+    /// 接在编辑器后面的：顶栏收起的进度，报给预览的行号。
+    private final class Chrome {
+        var model = ScrollChromeModel(), lines: [Double] = []
     }
 
     /// 点哪一段，光标就落在哪一段。正文总是在上屏以前、宽度还是 0 的时候载入的，容器的尺寸不对时点哪里都落到第一段。

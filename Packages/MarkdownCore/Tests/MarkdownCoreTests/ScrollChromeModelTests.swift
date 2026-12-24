@@ -212,6 +212,30 @@ final class ScrollChromeModelTests: XCTestCase {
         XCTAssertFalse(short.canCollapseToolbar)
     }
 
+    /// 滚到没排过的地方，滚动位置补来补去，正文在屏幕上没动：顶栏只认手指走的那些。往上、往下滚，收着、展开、收到一半都一样。
+    func testShiftedContentDoesNotCountAsScrolling() {
+        var random = SeededGenerator(seed: 7)
+        for _ in 0..<200 {
+            var plain = ScrollChromeModel(), shifted = ScrollChromeModel(), offset = 5000.0, shift = 0.0
+            for model in [0, 1] {
+                if model == 0 { plain.handle(editor(.dragBegan, offset)) } else { shifted.handle(editor(.dragBegan, offset)) }
+            }
+            for _ in 0..<40 {
+                offset += Double(Int.random(in: -60...60, using: &random))
+                plain.handle(editor(.scrolled, offset))
+                shifted.handle(editor(.scrolled, offset + shift))
+                // 一步里可能补几次，方向不一定
+                for _ in 0..<Int.random(in: 0...3, using: &random) {
+                    shift += Double(Int.random(in: -300...300, using: &random))
+                    shifted.handle(editor(.contentShifted, offset + shift))
+                }
+                XCTAssertEqual(shifted.progress, plain.progress, accuracy: 1e-9)
+            }
+            XCTAssertEqual(shifted.handle(editor(.scrollEnded, offset + shift)), plain.handle(editor(.scrollEnded, offset)))
+            XCTAssertEqual(shifted.progress, plain.progress)
+        }
+    }
+
     func testProgrammaticScrollDoesNotMoveToolbar() {
         var model = ScrollChromeModel(toolbarHeightDelta: 40, collapseThreshold: 0)
         model.topInset = 60

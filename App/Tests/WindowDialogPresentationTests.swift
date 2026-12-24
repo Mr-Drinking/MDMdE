@@ -90,16 +90,8 @@ final class WindowDialogPresentationTests: XCTestCase {
         try await launch()
         _ = try await openPlainDocument()
         func showKeyboard(leaving visible: CGFloat) async throws {
-            let height = window.bounds.height - window.safeAreaInsets.top - 56 - visible
-            NotificationCenter.default.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil, userInfo: [
-                UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: window.bounds.height - height, width: window.bounds.width, height: height)),
-            ])
+            postKeyboard(height: window.bounds.height - window.safeAreaInsets.top - 56 - visible)
             try await Task.sleep(for: .milliseconds(300))
-        }
-        func hideKeyboard() {
-            for name in [UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification] {
-                NotificationCenter.default.post(name: name, object: nil)
-            }
         }
         model.toastMessage = nil
         try await showKeyboard(leaving: 300)
@@ -190,33 +182,33 @@ final class WindowDialogPresentationTests: XCTestCase {
         }
     }
 
-    /// 弹窗、关页前存盘（多半接着就要问）的时候，文件面板保持原样：弹窗自己的键盘出来，面板不收走；存盘时收了键盘，面板不弹上来。
+    /// 弹窗、关页前存盘（多半接着就要问）的时候，文件面板保持原样：拉起来的，弹窗自己的键盘出来也不收走；存盘时收了键盘，面板不弹上来。
+    /// 只有收着的底栏和打字时一样让给弹窗的键盘，键盘一收起就回来，不用等弹窗答完。
     func testThePanelStaysPutUnderADialog() async throws {
         try await launch()
         let session = try await openPlainDocument()
-        func showKeyboard() {
-            NotificationCenter.default.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil, userInfo: [
-                UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: window.bounds.height - 300, width: window.bounds.width, height: 300)),
-            ])
-        }
-        func hideKeyboard() {
-            for name in [UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification] {
-                NotificationCenter.default.post(name: name, object: nil)
+        for detent in [PresentationDetent.medium, WindowModel.collapsedFileSheetDetent] {
+            model.fileTreeDetent = detent
+            let id = ask("还没答")
+            try await expect("还没答")
+            postKeyboard(height: 300)
+            if detent == .medium {
+                try await Task.sleep(for: .milliseconds(600))
+                XCTAssertEqual(chain.count, restingCount, "拉起来的面板还在")
+            } else {
+                try await waitUntil("收着的底栏让给键盘") { self.chain.count == self.restingCount - 1 }
             }
+            hideKeyboard()
+            try await waitUntil("面板在，\(situation)") { self.chain.count == self.restingCount && self.isMainSettled }
+            try await expect("还没答", "弹窗没有跟着没")
+            model.cancelDialog(id)
+            try await expectNothing()
         }
-        let id = ask("还没答")
-        try await expect("还没答")
-        showKeyboard()
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertEqual(chain.count, restingCount, "面板还在")
-        hideKeyboard()
-        model.cancelDialog(id)
-        try await expectNothing()
 
         session.applyExternalBatchReplacement("还没存\n")
         let release = try await holdReading(session)
         defer { release.signal() }
-        showKeyboard()
+        postKeyboard(height: 300)
         try await waitUntil("打字时面板收走") { self.chain.count == 1 }
         model.closeTab(model.selectedID)
         XCTAssertTrue(model.isSavingBeforeClose)
@@ -409,6 +401,11 @@ final class WindowDialogPresentationTests: XCTestCase {
         model.shareFileTreeItem(path)
         try await waitUntil("共享表单") { self.chain.last is UIActivityViewController && self.isMainSettled }
         XCTAssertTrue(model.isShareSheetOnScreen)
+        // 共享表单里打字：面板收着也不能收走，不然把表单一起带走
+        postKeyboard(height: 300)
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertTrue(chain.last is UIActivityViewController && isMainSettled, situation)
+        hideKeyboard()
         let last = ask("共享表单收了以后")
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertNil(top)
@@ -863,6 +860,19 @@ final class WindowDialogPresentationTests: XCTestCase {
         try await waitUntil("打开旧编码") { session.isLoaded }
         XCTAssertTrue(session.requiresUTF8Conversion)
         return session
+    }
+
+    /// 只发键盘的通知，不真弹：外壳按通知算键盘有多高。
+    private func postKeyboard(height: CGFloat) {
+        NotificationCenter.default.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil, userInfo: [
+            UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: window.bounds.height - height, width: window.bounds.width, height: height)),
+        ])
+    }
+
+    private func hideKeyboard() {
+        for name in [UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification] {
+            NotificationCenter.default.post(name: name, object: nil)
+        }
     }
 
     private func ask(_ title: String) -> UUID {

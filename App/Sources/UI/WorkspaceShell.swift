@@ -166,14 +166,18 @@ struct WorkspaceShell: View {
     }
 
     /// 窄屏常驻文件面板此刻是否显示：编辑正文、编辑地址栏或显示顶层表单（设置/大纲/统计/移动）时收起，
-    /// 键盘和格式条完全退下后才出来；有共享表单、弹窗时保持它们出来那一刻的状态。
+    /// 键盘和格式条完全退下后才出来；有共享表单、弹窗时保持它们出来那一刻的状态，只有收着的底栏照样让给弹窗的键盘。
     /// 往下滚时不收，只收顶栏（作者定，2026-12-10）。
     private func persistentSheetVisible(usesSidebar: Bool) -> Bool {
         guard !usesSidebar else { return false }
         // 顶层表单等面板收走才弹得出来，这时后到的弹窗不能把面板钉住
         guard model.activeSheet == nil, model.pendingActiveSheet == nil else { return false }
         // 总览开着时面板是它的底栏，不能钉在收起的样子上（正在打字时关标签页，存盘一直不回来，这时又打开总览）
-        if let pinned = pinnedSheetVisibility, pinned || !model.showsOverview { return pinned }
+        if let pinned = pinnedSheetVisibility, pinned || !model.showsOverview {
+            // 新建文稿输名字时，收着的底栏和打字时一样让给键盘，收起键盘再回来（作者定，2026-12-24）。留着会被键盘整块盖住，
+            // 量不出高度，盖上来之前闪出文件列表的标题。拉起来的面板不动；共享表单是从面板上弹的，也不能动
+            return pinned && !(isSoftwareKeyboardShown && !model.isFileSheetExpanded && !model.isShareSheetOnScreen)
+        }
         return model.pendingFind == nil && findingEditor == nil
             && focusedEditor == nil && formatBarEditor == nil && !model.isAddressEditing
             && !isSoftwareKeyboardShown

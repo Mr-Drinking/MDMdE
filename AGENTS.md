@@ -105,6 +105,9 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
     （`git tag -a --cleanup=verbatim`），不用轻量标签；标签说明首行为版本摘要（如 `0.3.4（39）：发布 TestFlight`），
     空一行后同步写入该构建在 `scripts/testflight.mjs` 中对应的 `zh-Hans` 测试内容（加 `--cleanup=verbatim`
     防止 `# 更新说明` 等行被 `git tag` 当作注释删掉），再推送到远端。
+    说明以 `# 更新说明` 开头，小节用 H3，小节里再分用 H4，不用 H2。
+    标签那份在中西文、数字之间加盘古之白，除空格外和 TestFlight 那份一字不差；TestFlight 那份不加。
+    作者在 App Store Connect 里手改过的，以改过的为准，标签跟着改。
 18. **文档只写现在有效的规则。** 改决定就改原文，被取代的当场删掉，不追加带日期的「补」；为什么改、改了哪些代码、
     怎么验证的写进提交说明，历史靠 `git log -p`，不另建归档。同一个决定只存一处。一个文件要能一次读完（约一万五千字以内），
     超过就按主题拆。写法见 `docs/decisions.md` 开头。

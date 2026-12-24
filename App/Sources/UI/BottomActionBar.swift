@@ -54,14 +54,14 @@ struct SheetControlBar: View {
 /// 竖屏手机开着总览时，常驻面板的胶囊里换成这三样：新建、标签页数、完成。胶囊自己留在原地（照 Safari，底栏不跟着页面走）。
 struct OverviewControlBar: View {
     var body: some View {
-        // 两边的按钮一样宽，标题就在正中；字大了先缩小，不压到按钮上
+        // 两边的按钮一样宽，标题就在正中；字大了先缩小，不压到按钮上。
+        // 面板收起时整体缩小约 0.85，字用大一档的，显示出来和横屏顶栏的 .headline 一样大
         HStack(spacing: 8) {
-            OverviewNewTabButton()
-            OverviewCountTitle().lineLimit(1).minimumScaleFactor(0.6).frame(maxWidth: .infinity)
-            OverviewDoneButton()
+            OverviewNewTabButton(size: .bottomBar)
+            OverviewCountTitle(font: .title3.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.6).frame(maxWidth: .infinity)
+            OverviewDoneButton(size: .bottomBar)
         }
-        .padding(.horizontal, 10)
-        .frame(height: SheetControlBar.height)
+        .padding([.horizontal, .bottom], OverviewButtonSize.bottomBarInset)
         // 高度是定死的，和地址栏封在同一档
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }

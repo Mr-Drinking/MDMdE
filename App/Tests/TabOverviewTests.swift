@@ -767,6 +767,20 @@ final class TabOverviewTests: XCTestCase {
         }
     }
 
+    /// 「＋」「✓」是系统的玻璃按钮，多大靠系统的留白凑出来。留白变了，横屏、iPad 上就和边栏的「＋」（44pt）不一样大，
+    /// 竖屏手机上的圆也不再和胶囊同心。
+    func testRoundButtonsKeepTheirSize() throws {
+        let app = launch(try makeEnvironment())
+        let inCapsule = WindowModel.collapsedFileSheetHeight - 2 * OverviewButtonSize.bottomBarInset
+        for (size, side) in [(OverviewButtonSize.topBar, 44), (.bottomBar, inCapsule)] {
+            for (name, button) in [("＋", AnyView(OverviewNewTabButton(size: size))), ("✓", AnyView(OverviewDoneButton(size: size)))] {
+                let fitted = UIHostingController(rootView: button.environment(app.win)).sizeThatFits(in: CGSize(width: 300, height: 300))
+                XCTAssertEqual(fitted.width, side, accuracy: 0.5, "\(name)的宽，\(size)")
+                XCTAssertEqual(fitted.height, side, accuracy: 0.5, "\(name)的高，\(size)")
+            }
+        }
+    }
+
     /// 轻提示画在页面和总览上面，开着总览照样看得见，转过屏也一样。
     func testToastIsVisibleOverTheOverview() async throws {
         let app = try await launchInAWindow(tabs: 2)

@@ -448,8 +448,6 @@ private struct PersistentFileSheet: View {
 
             if overview.isMounted {
                 OverviewControlBar()
-                    .padding(.horizontal, barInsets.horizontal)
-                    .padding(.bottom, barInsets.bottom)
                     // 整块胶囊都接得住，从按钮、从边上起手都拖不动。点按区加在这一条上，不加在整块面板上：那样会把控制栏的旁白范围也撑大
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .contentShape(Rectangle())

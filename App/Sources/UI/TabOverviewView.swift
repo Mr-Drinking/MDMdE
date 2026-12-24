@@ -90,47 +90,82 @@ struct TabOverviewView: View {
         GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
                 Spacer()
-                OverviewNewTabButton()
-                OverviewDoneButton()
+                OverviewNewTabButton(size: .topBar)
+                OverviewDoneButton(size: .topBar)
             }
-            .overlay { OverviewCountTitle().accessibilityFocused($isTitleFocused) }
+            .overlay { OverviewCountTitle(font: .headline).accessibilityFocused($isTitleFocused) }
         }
     }
 }
 
-/// 两种布局里统一用同一个字号（审计第二节第 6 条）。
+/// 标签页数。两种布局显示出来一样大（审计第二节第 6 条），底栏里的字号要大一档，见 `OverviewControlBar`。
 struct OverviewCountTitle: View {
+    let font: Font
     @Environment(WindowModel.self) private var model
     var body: some View {
         Text("\(model.tabs.count)个标签页")
-            .font(.headline)
+            .font(font)
             .monospacedDigit()
             .accessibilityAddTraits(.isHeader)
     }
 }
 
+/// 「＋」「✓」两个圆多大。用系统的玻璃按钮，圆是图标那一格加系统的留白（`.regular` 共 14pt，iOS 27.3 模拟器）。
+/// 图标那一格要定死：不定的话 `.large` 的圆比边栏的「＋」大一圈，图标反而小一圈（`.extraLarge` 和它一样大）。
+enum OverviewButtonSize {
+    /// 横屏、iPad 的顶栏：圆 44pt，图标 22pt，和系统工具栏的按钮一模一样。iPad 上它和边栏的「＋」并排看得见
+    case topBar
+    /// 竖屏手机的胶囊：圆 52pt，图标 26pt。面板收起时整体缩小约 0.85，显示出来和顶栏的一样大。
+    /// 再大就嫌挤，外面还套着一层胶囊（作者定，试过 60pt）
+    case bottomBar
+
+    /// 胶囊里按钮离边多远，四周一样，圆和胶囊的圆头同心：（胶囊高 80 − 圆 52）÷ 2
+    static let bottomBarInset: CGFloat = 14
+
+    var iconSlot: CGFloat { self == .topBar ? 30 : 38 }
+    var iconSize: CGFloat { self == .topBar ? 22 : 26 }
+}
+
+private struct OverviewButtonLabel: View {
+    let title: String
+    let symbol: String
+    let size: OverviewButtonSize
+
+    var body: some View {
+        Label(title, systemImage: symbol)
+            .labelStyle(.iconOnly)
+            .font(.system(size: size.iconSize))
+            .frame(width: size.iconSlot, height: size.iconSlot)
+    }
+}
+
 struct OverviewNewTabButton: View {
+    let size: OverviewButtonSize
     @Environment(WindowModel.self) private var model
     var body: some View {
-        Button("新建标签页", systemImage: "plus") {
+        Button {
             model.newTab()
+        } label: {
+            OverviewButtonLabel(title: "新建标签页", symbol: "plus", size: size)
         }
-        .labelStyle(.iconOnly)
         .buttonStyle(.glass)
         .buttonBorderShape(.circle)
-        .controlSize(.large)
+        .controlSize(.regular)
     }
 }
 
 struct OverviewDoneButton: View {
+    let size: OverviewButtonSize
     @Environment(WindowModel.self) private var model
     var body: some View {
         Button(role: .confirm) {
             model.closeTabOverview()
+        } label: {
+            OverviewButtonLabel(title: "完成", symbol: "checkmark", size: size)
         }
         .buttonStyle(.glassProminent)
         .buttonBorderShape(.circle)
-        .controlSize(.large)
+        .controlSize(.regular)
         .keyboardShortcut(.cancelAction)
     }
 }

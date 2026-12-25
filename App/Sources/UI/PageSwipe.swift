@@ -32,6 +32,8 @@ final class PageSwipe {
 
     /// 从手指动了到页面停稳、盖着的撤掉为止，其余时候为 nil。
     private(set) var destination: Destination?
+    /// 手松开了、算走，要去的那个标签页停在哪一页。地址栏当场就写它，不等页面滑完（`WindowModel.addressTab`）。手指还按着、弹回去时为 nil。
+    private(set) var heading: BrowserTab?
     /// 当前页挪开了多少，往右为正。
     private(set) var offset: CGFloat = 0
     /// 换好页了，露出来的那一层盖着哪一页。没换以前为 nil。
@@ -91,6 +93,7 @@ final class PageSwipe {
             model.endAddressEditing()
             return
         }
+        heading = model.trailTab(back: destination.isBack)
         // 趁还在滑，先把要去的那一篇打开
         model.openTrailDocument(destination.page, in: destination.opener)
         slide(to: pageWidth * sign, velocity: velocity) { $0.turnPage(in: model) }
@@ -98,6 +101,7 @@ final class PageSwipe {
 
     /// 弹回原位，哪儿也不去。
     func comeBack(velocity: CGFloat = 0, in model: WindowModel) {
+        heading = nil
         slide(to: 0, velocity: velocity) { $0.stop(in: model) }
     }
 
@@ -136,6 +140,7 @@ final class PageSwipe {
     /// 页面归位。编辑区、起始页当场就画好了，不用盖；网页要等一会儿，读盘也要。
     /// 没有东西可盖的也不盖：文字还没读出来时，与其盖着一张白纸，不如照实显示「正在打开…」。
     private func land(in model: WindowModel) {
+        heading = nil
         let here = Place(model)
         let text = destination?.page?.documentPath.map { model.trailSnippet(for: $0, opener: destination?.opener) } ?? ""
         guard !model.isCurrentPageFinished, destination?.picture != nil || !text.isEmpty else { return stop(in: model) }

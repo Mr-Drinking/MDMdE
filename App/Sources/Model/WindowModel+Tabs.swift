@@ -274,7 +274,7 @@ extension WindowModel {
         case .change(let display): display
         case .select(let id): tabs.first { $0.id == id }?.display ?? .edit
         case .open(let page): TabHistoryEntry(page: page).display
-        case .close: .edit
+        case .close(_, let display): display
         }
         // 只剩预览才收键盘。还看得到编辑区的，是同一个编辑区，正在打的字接着打
         if next == .preview { dismissKeyboard() }
@@ -288,8 +288,8 @@ extension WindowModel {
                 newTab(page: page, openerID: selectedID, keepsKeyboard: true)
                 // 从断开的旧页开出来的，看的也是那一份
                 sessionIDByTab[selectedID] = session?.id
-            case .close(let home):
-                closePreviewTab(returningTo: home)
+            case .close(let home, let display):
+                closePreviewTab(returningTo: home, showing: display)
             }
         }
     }

@@ -201,7 +201,7 @@ final class EditorViewController: UIViewController,
     /// 正文那一栏换宽（转屏、拉窗口、开关边栏和并排）一口气做完：先滚到顶，宽度和左右边距一起换，当场排好，不带动画，再跳回原来那一行。
     ///
     /// 分两步换、中间没排版的话，TextKit 会把某一段答成 y = 0，以后也一直这么答：正好是顶端那一段时，`UITextView` 照着滚就回到了文首；
-    /// 是末段时，内容高度塌掉。带着动画的话，它要等动画完了才把位置找回来，滚动位置还一路滑过去，转屏时正文是空白的
+    /// 是文末那几段时，它们从头排起，内容高度塌掉。带着动画的话，它要等动画完了才把位置找回来，滚动位置还一路滑过去，转屏时正文是空白的
     /// （docs/pitfalls/editor-layout.md）。
     private func changeColumn(_ change: () -> Void) {
         // 刚载入、第一次拿到真实宽度：没有要守的位置，排好以后由 performRealWidthLayoutSync 恢复
@@ -209,8 +209,12 @@ final class EditorViewController: UIViewController,
         scrollingProgrammatically {
             UIView.performWithoutAnimation {
                 // 文本视图自己也记着顶端那一段，换宽以后从文首附近一屏一屏排过去找它，停得越深找得越久，开关并排的动画就卡了。
-                // 滚到顶，它就没什么可找的
-                if line != nil { textView.setContentOffset(CGPoint(x: 0, y: -textView.adjustedContentInset.top), animated: false) }
+                // 滚到顶，它就没什么可找的。滚过去要先排一次再换：文末还留在视口里就换的话，内容高度会塌掉
+                let top = -textView.adjustedContentInset.top
+                if line != nil, textView.contentOffset.y != top {
+                    textView.setContentOffset(CGPoint(x: 0, y: top), animated: false)
+                    textView.layoutIfNeeded()
+                }
                 change()
                 textView.layoutIfNeeded()
                 guard let line else { return }
@@ -438,7 +442,7 @@ final class EditorViewController: UIViewController,
     /// 正文那一栏的左右边距，和行号栏摆在哪。横着放在哪由 `MarkdownCore.ReadingColumn` 算。还没拿到宽度时为 nil。
     private func readingColumn() -> (insets: UIEdgeInsets, gutter: CGRect, isGutterAtEdge: Bool)? {
         let visibleWidth = view.bounds.width - safeLeadingInset - safeTrailingInset
-        // 行号字号跟着正文字号走，行数多一位也会变宽，每次现问
+        // 行号字号跟着正文字号走，每次现问
         gutterWidth = lineNumberModule.preferredWidth
         guard visibleWidth > gutterWidth else { return nil }
         // 字离屏幕边至少 16 点，系统的标准边距；容器自己还让出 padding
@@ -546,7 +550,7 @@ final class EditorViewController: UIViewController,
         }
     }
 
-    /// 行数多了或少了一位，行号栏的宽窄跟着变，正文那一栏要重摆。
+    /// 行号栏的宽窄变了，正文那一栏要重摆。
     private func checkGutterWidth() {
         if lineNumberModule.preferredWidth != gutterWidth { view.setNeedsLayout() }
     }
@@ -1168,6 +1172,7 @@ final class EditorViewController: UIViewController,
         changeNeedsHandling = false
         keptTopLine = nil
         structureModule.flushPendingRestyleIfNeeded()
+        lineNumberModule.textDidChange()
         checkGutterWidth()
         lineNumberModule.refreshFromCurrentViewport()
         formatBarModule.updateUndoRedoButtons()

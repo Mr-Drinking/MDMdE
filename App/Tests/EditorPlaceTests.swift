@@ -268,6 +268,36 @@ final class EditorPlaceTests: XCTestCase {
         return " → \(to.name)（留白\(["先到", "一起到", "后到"][order])，\(["带动画", "带属性动画", "一步到位", "一帧帧"][way])）"
     }
 
+    /// 停在文末，视图一样宽，只换左右留白（开关边栏、行号栏变宽）：全篇高度不能塌，还在文末附近。
+    /// 以前文末那几段会从头排起，全篇高度只剩一屏多，画面跳回开头几行，还滚不下去；打着字碰上行号多一位就这样（作者报的，2026-12-25）。
+    func testChangingTheSidesAtTheEndKeepsTheWholeText() async throws {
+        func shape(_ leading: CGFloat) -> Shape {
+            Shape(name: "左边让\(leading)", width: 375, height: 812, top: 106, bottom: 114, leading: leading, trailing: 0)
+        }
+        for (name, text) in [("600行", Self.short), ("10万字", Self.long)] {
+            let count = text.split(separator: "\n", omittingEmptySubsequences: false).count
+            for back in [2, 6, 14] {
+                let page = try await open(text, shape(0)), view = page.editor.textView
+                page.editor.scrollToZeroBasedLine(count - back)
+                try await settle()
+                let line = page.topLine
+                XCTAssertGreaterThan(line, Double(count) * 0.9, name)
+                for (step, leading) in [30, 0, 44, 0, 20, 0].enumerated() as EnumeratedSequence<[CGFloat]> {
+                    let what = "\(name)，离文末\(back)行，第\(step + 1)次"
+                    if step.isMultiple(of: 2) { view.insertText("\n") }
+                    page.change(to: shape(leading))
+                    try await settle()
+                    // 每行至少一行高，比这还矮就是有几段叠到开头去了
+                    XCTAssertGreaterThan(view.contentSize.height, CGFloat(count) * 13, what)
+                    XCTAssertGreaterThan(view.contentOffset.y, CGFloat(count) * 13, what)
+                    // 变宽了行数变少，会被底边截住，上面多露出几行
+                    XCTAssertGreaterThan(page.topLine, line - 16, what)
+                }
+                page.close()
+            }
+        }
+    }
+
     /// 停得再深，换宽也是直接到位。由着文本视图自己找的话，它从文首附近一屏一屏排过去，停在第1000行要挪六十来次，开关并排的动画只剩十几帧。
     func testChangingWidthDoesNotWalkFromTheTop() async throws {
         let page = try await open(Self.long, .padSidebar)

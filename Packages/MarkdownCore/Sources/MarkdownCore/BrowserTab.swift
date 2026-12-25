@@ -25,14 +25,14 @@ public enum DocDisplay: String, Codable, Hashable, Sendable {
     }
 }
 
-/// 标签页停在哪种页上。预览标签页、并排预览标签页是从文稿页另开出来的，关掉预览就回文稿页。
+/// 标签页停在哪种页上。文稿页和并排预览是同一个标签页的两种样子，在原位互相换；预览标签页是另开出来的，关掉预览就回文稿页。
 public enum TabPage: Hashable, Codable, Sendable {
     case startPage
     /// 文稿页。编辑和预览在这一页里来回切（`TabHistoryEntry.display`）。
     case document(String)
-    /// 预览标签页。
+    /// 另开的预览标签页。
     case preview(String)
-    /// 并排预览标签页：左边编辑区，右边预览。放不下时只有预览。
+    /// 并排预览：左边编辑区，右边预览。放不下时只有预览。
     case splitPreview(String)
 
     public var documentPath: String? {
@@ -46,7 +46,7 @@ public enum TabPage: Hashable, Codable, Sendable {
         if case .document = self { true } else { false }
     }
 
-    /// 从文稿页另开出来的那两种。
+    /// 看着预览的那两种，和文稿页同名，列出来时要写明是哪一种。
     public var isPreviewTab: Bool { documentPath != nil && !isDocumentPage }
 
     /// 同一种页，换成另一篇文稿。起始页不变。
@@ -71,7 +71,7 @@ public struct TabHistoryEntry: Hashable, Sendable {
         self.display = display ?? self.display
     }
 
-    /// 此刻怎么摆。改它是在原位换：文稿页在编辑和预览之间切，还是文稿页；别的换法会变成另一种页。起始页没有可换的。
+    /// 此刻怎么摆。改它是在原位换：编辑、预览是文稿页，并排是并排预览；另开的预览标签页换成预览时不变。起始页没有可换的。
     /// 不能预览的文稿（`DocDisplay.canPreview`）怎么换都是编辑着的文稿页，读进旧版本存下的、改名换了扩展名的也一样。
     public var display: DocDisplay {
         get {
@@ -87,7 +87,7 @@ public struct TabHistoryEntry: Hashable, Sendable {
             let display = DocDisplay.canPreview(path) ? newValue : .edit
             switch display {
             case .edit: page = .document(path)
-            case .preview: if !page.isDocumentPage { page = .preview(path) }
+            case .preview: if page == .splitPreview(path) { page = .document(path) }
             case .split: page = .splitPreview(path)
             }
             isPreviewing = display == .preview && page.isDocumentPage
@@ -103,7 +103,7 @@ public struct TabHistoryEntry: Hashable, Sendable {
 extension TabHistoryEntry: Codable {
     private enum CodingKeys: String, CodingKey { case page, display }
 
-    /// 0.3.10 以前没有并排预览标签页，并排是文稿页的一种显示方式（`document` 配 `split`），读进来就是并排预览标签页。
+    /// 0.3.10 以前没有 `splitPreview`，并排存成 `document` 配 `split`，读进来换成 `splitPreview`。
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(page: try c.decode(TabPage.self, forKey: .page), display: try c.decode(DocDisplay.self, forKey: .display))

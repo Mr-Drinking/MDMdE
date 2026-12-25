@@ -614,6 +614,84 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertLessThan(textView.textContainerInset.left, gutter.frame.maxX + 17)
     }
 
+    /// 文末的空行、空文稿和别的行一样高：打第一个字之前、之后，光标和行号都在原处；一行行往下，行号隔得一样远。
+    /// 以前文末的空行矮一截，最后两个行号叠在一起（作者报的，2026-12-25）。
+    func testTheEmptyLastLineIsAsTallAsTheOthers() throws {
+        for (showsNumbers, size) in [(true, 0), (true, -4), (true, 8), (false, 0), (false, 8)] as [(Bool, Double)] {
+            let (editor, close) = try showEditor(EditorPreferences(showsLineNumbers: showsNumbers, fontSizeOffset: size))
+            defer { close() }
+            let view = editor.textView, gutter = try XCTUnwrap(view.subviews.compactMap { $0 as? GutterCanvasView }.first)
+            view.becomeFirstResponder()
+            func place() -> (caret: CGRect, numbers: [CGFloat]) {
+                view.layoutIfNeeded()
+                return (view.caretRect(for: view.endOfDocument), showsNumbers ? gutter.entries.map(\.firstLineBaselineY) : [])
+            }
+            for text in ["", "\n", "甲\n", "甲\n\n", "甲\r\n\r\n", "# 甲\n", "- 甲\n\n\n"] {
+                let what = "行号\(showsNumbers)，字号\(size)，\(text.debugDescription)"
+                editor.loadDocumentText(text, restoreCaret: (text as NSString).length, restoreScrollY: nil)
+                for step in ["载入", "再打一个回车"] {
+                    if step != "载入" { view.insertText("\n") }
+                    let before = place()
+                    view.insertText("a")
+                    let after = place()
+                    XCTAssertEqual(before.caret.minY, after.caret.minY, accuracy: 0.5, "\(what)，\(step)，光标")
+                    XCTAssertEqual(before.caret.height, after.caret.height, accuracy: 1, "\(what)，\(step)，光标")
+                    XCTAssertEqual(before.numbers.count, after.numbers.count, "\(what)，\(step)")
+                    for (old, new) in zip(before.numbers, after.numbers) { XCTAssertEqual(old, new, accuracy: 0.5, "\(what)，\(step)，行号") }
+                    let gaps = zip(before.numbers.dropFirst(), before.numbers).map { $0 - $1 }
+                    for gap in gaps { XCTAssertEqual(gap, gaps[0], accuracy: 0.5, "\(what)，\(step)，隔得不一样远：\(gaps)") }
+                    view.deleteBackward()
+                }
+            }
+        }
+    }
+
+    /// 打着字行号多了一位、又删回去，栏宽都不变，正文一点不动，数字也放得下；一下粘贴一大段才变宽；重新载入照行数来。
+    /// 以前当场变宽，每行可能少放一个字，整篇在手底下重新折行（作者报的，2026-12-25）。
+    func testTypingPastARoundNumberKeepsTheColumn() throws {
+        let line = "海面上没有风，船身却一直在轻轻地晃，写到这里会折行，再写长一点也还是这样，远处的灯一明一灭。"
+        for size in [-4, 0, 8] as [Double] {
+            for count in [99, 999] {
+                let (editor, close) = try showEditor(EditorPreferences(showsLineNumbers: true, fontSizeOffset: size))
+                defer { close() }
+                let view = editor.textView, gutter = try XCTUnwrap(view.subviews.compactMap { $0 as? GutterCanvasView }.first)
+                /// 栏宽放得下最大的那个行号
+                func assertNumbersFit(_ what: String) {
+                    let widest = (String(LineIndex(text: view.text).lineCount) as NSString).size(withAttributes: [.font: gutter.gutterFont]).width
+                    XCTAssertLessThanOrEqual(widest, gutter.bounds.width, "字号\(size)，\(count)行，\(what)")
+                }
+                let text = Array(repeating: line, count: count).joined(separator: "\n")
+                editor.loadDocumentText(text, restoreCaret: (text as NSString).length, restoreScrollY: nil)
+                editor.view.layoutIfNeeded()
+                editor.scrollToZeroBasedLine(count - 1)
+                view.becomeFirstResponder()
+                view.primarySelectedRange = NSRange(location: (view.text as NSString).length, length: 0)
+                editor.view.layoutIfNeeded()
+                let inset = view.textContainerInset, top = editor.currentTopLine, offset = view.contentOffset.y
+                for step in 1...3 {
+                    view.insertText("\n")
+                    editor.view.layoutIfNeeded()
+                    XCTAssertEqual(view.textContainerInset.left, inset.left, "字号\(size)，\(count)行，打第\(step)个回车")
+                    XCTAssertEqual(view.textContainerInset.right, inset.right)
+                    XCTAssertGreaterThanOrEqual(view.contentOffset.y, offset - 1)
+                    XCTAssertGreaterThanOrEqual(editor.currentTopLine, top - 0.1)
+                    assertNumbersFit("打第\(step)个回车")
+                }
+                for _ in 1...3 { view.deleteBackward() }
+                editor.view.layoutIfNeeded()
+                XCTAssertEqual(view.textContainerInset.left, inset.left, "删回去")
+
+                view.insertText(String(repeating: "\n字", count: count * 11))
+                editor.view.layoutIfNeeded()
+                XCTAssertGreaterThan(view.textContainerInset.left, inset.left, "多了两位，放不下，要变宽")
+                assertNumbersFit("粘贴一大段")
+                editor.loadDocumentText("甲", restoreCaret: 0, restoreScrollY: nil)
+                editor.view.layoutIfNeeded()
+                XCTAssertLessThanOrEqual(view.textContainerInset.left, inset.left, "重新载入，照行数来")
+            }
+        }
+    }
+
     /// 行号只收看得见的那几段：下面的段落没排过版，多收一段就要多生成一段的显示副本，长文里打开、打每个字都会卡。
     /// 排好以后屏幕上每一行都有号，对着那一行的字；回车、删行当场就改，组着字也一样；文末的空行、空文稿也有。
     func testLineNumbersCoverTheScreenAndNothingMore() throws {
@@ -632,8 +710,7 @@ final class EditorInteractionTests: XCTestCase {
             let shown = try line(at: view.adjustedContentInset.top + 1)...line(at: view.bounds.height - 1)
             XCTAssertEqual(numbers.filter(shown.contains), Array(shown), step)
             XCTAssertEqual(gutter.frame.minY - gutter.originY, view.textContainerInset.top, accuracy: 0.5, "\(step)，画布和正文错开了")
-            // 文末空行的基线，TextKit 要到下一轮才给准，最后一行只看号码
-            for entry in gutter.entries where shown.contains(entry.lineNumber) && entry.lineNumber < lines.lineCount {
+            for entry in gutter.entries where shown.contains(entry.lineNumber) {
                 let start = try XCTUnwrap(view.position(from: view.beginningOfDocument, offset: lines.lineStarts[entry.lineNumber - 1]))
                 let caret = view.caretRect(for: start), baseline = entry.firstLineBaselineY + view.textContainerInset.top
                 XCTAssertTrue(caret.minY...caret.maxY ~= baseline, "\(step)，第\(entry.lineNumber)行的号画在\(baseline)，字在\(caret)")

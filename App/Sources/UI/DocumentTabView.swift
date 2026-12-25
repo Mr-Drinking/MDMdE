@@ -293,7 +293,7 @@ private struct DocumentSessionContentView: View {
         }
     }
 
-    /// 进入并排：由编辑区领头；刚才在仅预览里滚过的话（切到并排的标签页、长按改成并排），两边都对到预览正看着的那一行。
+    /// 进入并排：由编辑区领头；刚才在仅预览里滚过的话（长按改成并排、切到并排着的标签页），两边都对到预览正看着的那一行。
     /// 等这一轮布局和换宽的动画过去再对：编辑区和预览都变成半宽，按旧宽度算的位置换行一变就不准了。
     private func alignForSplit() {
         let winID = model.windowID

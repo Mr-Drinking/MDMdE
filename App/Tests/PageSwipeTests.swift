@@ -77,6 +77,34 @@ final class PageSwipeTests: SwipeTestCase {
 
     // MARK: - 真窗口
 
+    /// 照Safari：手指还按着时地址栏不变，滑得再远也一样；手一松，算走的当场换成要去的那一页，页面还在滑；弹回去的一直不变。
+    /// 自己的上一页、退到起始页、前进、回来源标签页（关掉自己）都一样。
+    func testTheAddressChangesTheMomentTheFingerLifts() async throws {
+        for inNewTab in [false, true] {
+            let app = try await openInAWindow(.phone, inNewTab: inNewTab), win = app.win
+            func go(back: Bool, to expected: String?, line: UInt = #line) async throws {
+                let old = win.currentDocument, sign: CGFloat = back ? 1 : -1
+                for (distance, velocity, turns) in [(CGFloat(300), CGFloat(-900), false), (60, 900, true)] {
+                    app.hand.onBegan(back ? .content : .rightEdge)
+                    try await drag(app.hand, to: distance * sign)
+                    XCTAssertEqual(win.addressTab.documentPath, old, "手指还按着", line: line)
+                    app.hand.onEnded(velocity * sign, 0)
+                    XCTAssertEqual(win.currentDocument, old, "页面还没换", line: line)
+                    while app.swipe.isActive {
+                        XCTAssertEqual(win.addressTab.documentPath, turns ? expected : old, "松手以后", line: line)
+                        await Task.yield()
+                    }
+                }
+                XCTAssertEqual(win.currentDocument, expected, line: line)
+                XCTAssertNil(app.swipe.heading, line: line)
+            }
+            try await go(back: true, to: app.docs[0])
+            if !inNewTab { try await go(back: false, to: app.docs[1]) }
+            while win.currentPage != .startPage { try await go(back: true, to: win.trailTab(back: true).documentPath) }
+            app.close()
+        }
+    }
+
     /// 没滑走、弹回来了：滑着的时候轮到的那一张没拍成（比如网页这时才画好），停稳以后补上。
     func testPictureMissedWhileSwipingIsTakenAfterComingBack() async throws {
         let app = try await openInAWindow(.phone)
@@ -248,6 +276,7 @@ final class PageSwipeTests: SwipeTestCase {
             XCTAssertEqual(win.selectedID, tab)
             XCTAssertEqual(win.tabs.map(\.id), tabs)
             XCTAssertEqual(win.currentDocument, app.docs[1])
+            XCTAssertEqual(win.addressTab.documentPath, app.docs[1], "没走成，地址栏换回来")
             win.endSettlingTabs(elsewhere)
             win.cancelUnsavedClose()
         }

@@ -76,11 +76,11 @@ final class BrowserTabTests: XCTestCase {
 
     // MARK: 在原位换样子
 
-    /// 文稿页在编辑和预览之间切，还是文稿页；别的换法变成另一种页，还是那一篇、还在记录里的老地方。
+    /// 在编辑、预览、并排之间换，还是那一篇、还在记录里的老地方；从并排换成预览是文稿页，不是另开的预览标签页。
     func testChangingTheDisplayStaysOnTheSameEntry() {
         var tab = BrowserTab(historyEntries: [entry(.startPage), entry(.document("甲.md")), entry(.document("乙.md"))], historyIndex: 1)
         let steps: [(DocDisplay, TabPage)] = [
-            (.preview, .document("甲.md")), (.edit, .document("甲.md")), (.split, .splitPreview("甲.md")), (.preview, .preview("甲.md")),
+            (.preview, .document("甲.md")), (.edit, .document("甲.md")), (.split, .splitPreview("甲.md")), (.preview, .document("甲.md")),
             (.split, .splitPreview("甲.md")), (.edit, .document("甲.md")), (.preview, .document("甲.md")), (.split, .splitPreview("甲.md")),
         ]
         for (display, page) in steps {
@@ -91,6 +91,10 @@ final class BrowserTabTests: XCTestCase {
         }
         tab.display = .edit
         XCTAssertEqual(tab.currentEntry, entry(.document("甲.md")), "从并排预览回来，不留着「正在预览」")
+
+        var preview = BrowserTab(page: .preview("甲.md"))
+        preview.display = .preview
+        XCTAssertEqual(preview.currentPage, .preview("甲.md"))
 
         var start = BrowserTab()
         start.display = .split

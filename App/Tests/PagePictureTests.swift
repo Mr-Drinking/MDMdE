@@ -403,15 +403,16 @@ final class PagePictureTests: SwipeTestCase {
         XCTAssertEqual(win.tabs.map(\.id), [opener.id])
     }
 
-    /// 从并排预览滑回文稿页：两个标签页共用一个编辑区，变成半宽、标签条出来都不算动过，底下是离开时的画面，落地以后正文还在原处。
-    /// 在并排里滚到了别处，就不是那一张了。
+    /// 同一篇开着两个标签页，从并排的滑回文稿页（以前并排是另开的，升级后可能还开着）：两个标签页共用一个编辑区，变成半宽、标签条出来
+    /// 都不算动过，底下是离开时的画面，落地以后正文还在原处。在并排里滚到了别处，就不是那一张了。
     func testGoingBackFromSplitPreviewShowsThePageAsItWasLeft() async throws {
         for layout in [Layout.landscape, .wide] {
             let app = try await openInAWindow(layout, texts: [texts[0]], displays: [.edit]), win = app.win, name = layout.rawValue
             try await scroll(app, to: 900)
             try await expandTopChrome(app)
             let before = screenshot(app)
-            try await go(app) { $0.tapPreview(allowsSplit: true) }
+            func openSplit(_ win: WindowModel) { win.newTab(page: .splitPreview(app.docs[0]), openerID: win.selectedID) }
+            try await go(app, openSplit)
             XCTAssertEqual(win.currentDisplay, .split, name)
             try await letGo(app)
             XCTAssertNotNil(app.swipe.destination?.picture, "\(name)：应该有画面")
@@ -419,7 +420,7 @@ final class PagePictureTests: SwipeTestCase {
             // 标签条收起来的那一下，顶栏自己还在变
             try await assertStaysLike(before, app, name, below: 32)
 
-            try await go(app) { $0.tapPreview(allowsSplit: true) }
+            try await go(app, openSplit)
             try await scroll(app, to: 2400)
             app.hand.onBegan(.content)
             XCTAssertNotNil(app.swipe.destination, name)

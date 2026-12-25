@@ -311,7 +311,8 @@ private struct AddressCapsule: View {
     /// `collapse`：0 = 展开，1 = 收起。收起时路径先淡出、再收窄，文件名一直在。
     @ViewBuilder
     private func idleAddressLabel(collapse: CGFloat) -> some View {
-        switch model.currentPage {
+        let tab = model.addressTab
+        switch tab.currentPage {
         case .startPage:
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
@@ -327,7 +328,7 @@ private struct AddressCapsule: View {
             let folder = rel.isEmpty ? "" : WorkspacePath.parent(of: rel)
             let fileName = WorkspacePath.name(of: path)
             HStack(spacing: 6) {
-                Image(systemName: model.kind(of: model.currentTab).symbol)
+                Image(systemName: model.kind(of: tab).symbol)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.secondary)
                 HStack(spacing: 0) {

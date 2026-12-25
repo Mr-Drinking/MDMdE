@@ -27,6 +27,9 @@ final class EditorTextView: UITextView {
     /// 与当前行高倍数同步，用于修正光标长度。
     var lineHeightMultiple: CGFloat = 1.2
 
+    /// 正文一行多高，由样式模块给。
+    var bodyLineHeight: CGFloat = 0
+
     /// 视口布局观察者（通常为 LineNumberModule），弱引用避免循环持有。
     weak var viewportObserver: EditorViewportObserver?
 
@@ -151,11 +154,40 @@ final class EditorTextView: UITextView {
 
     override func caretRect(for position: UITextPosition) -> CGRect {
         var rect = super.caretRect(for: position)
+        if let top = trailingEmptyLineTop(at: position) {
+            // 和系统在别的行上给的一样：上面多出 1 点，下面多出三分之二点
+            rect.origin.y = textContainerInset.top + top - 1
+            rect.size.height = bodyLineHeight + 5 / 3
+        }
         guard lineHeightMultiple > 1, rect.height > 0 else { return rect }
         let height = (rect.height / lineHeightMultiple).rounded()
         rect.origin.y += rect.height - height
         rect.size.height = height
         return rect
+    }
+
+    /// 文末是空行（正文以换行结尾，或者整篇是空的）时，那一行从多高开始（文字容器的坐标）：紧接着上一行。末尾不是空行时为 nil。
+    ///
+    /// TextKit 自己排的不能用：它照接着打字的属性排，里面没有固定行高（样式只在段落副本里，AGENTS.md 规则 8），这一行矮一截，
+    /// 还会和上一行叠着，打了第一个字才归位（docs/pitfalls/editor-layout.md）。行号和光标都从这里问。
+    static func trailingEmptyLineTop(in fragment: NSTextLayoutFragment) -> CGFloat? {
+        let lines = fragment.textLineFragments
+        guard let last = lines.last, last.characterRange.length == 0 else { return nil }
+        return fragment.layoutFragmentFrame.minY + (lines.count > 1 ? lines[lines.count - 2].typographicBounds.maxY : 0)
+    }
+
+    private func trailingEmptyLineTop(at position: UITextPosition) -> CGFloat? {
+        let length = textStorage.length
+        guard bodyLineHeight > 0, compare(position, to: endOfDocument) == .orderedSame,
+              length == 0 || Unicode.Scalar(textStorage.mutableString.character(at: length - 1)).map(CharacterSet.newlines.contains) == true,
+              let layout = textLayoutManager
+        else { return nil }
+        var top: CGFloat?
+        layout.enumerateTextLayoutFragments(from: layout.documentRange.endLocation, options: [.reverse, .ensuresExtraLineFragment]) {
+            top = Self.trailingEmptyLineTop(in: $0)
+            return false
+        }
+        return top
     }
 
     override func paste(_ sender: Any?) {

@@ -65,10 +65,10 @@ final class DocumentTabRulesTests: XCTestCase {
             case .change(let display): tabs[index].display = display
             case .select(let id): selected = id
             case .open(let page): insert(BrowserTab(page: page, openerID: selected))
-            case .close(let home):
+            case .close(let home, let display):
                 tabs.remove(at: index)
                 selected = home
-                tabs[index].display = .edit
+                tabs[index].display = display
             }
         }
     }
@@ -120,34 +120,58 @@ final class DocumentTabRulesTests: XCTestCase {
 
     func testEachModeOpensItsOwnKindOfPage() {
         let expected: [(PreviewMode, Bool, [TabPage])] = [
-            (.auto, true, [.document(a), .splitPreview(a)]), (.auto, false, [.document(a)]),
-            (.split, true, [.document(a), .splitPreview(a)]), (.split, false, [.document(a)]),
+            (.auto, true, [.splitPreview(a)]), (.auto, false, [.document(a)]),
+            (.split, true, [.splitPreview(a)]), (.split, false, [.document(a)]),
             (.newTab, true, [.document(a), .preview(a)]), (.newTab, false, [.document(a), .preview(a)]),
             (.inPlace, true, [.document(a)]), (.inPlace, false, [.document(a)]),
         ]
         for (mode, allowsSplit, pages) in expected {
             var window = Window(BrowserTab(page: .document(a)))
+            let home = window.selected
             (window.mode, window.allowsSplit) = (mode, allowsSplit)
             window.tapPreview()
             XCTAssertEqual(window.pages, pages, "\(mode) \(allowsSplit)")
             XCTAssertEqual(window.current.display, pages.last == .splitPreview(a) ? .split : .preview, "\(mode) \(allowsSplit)")
-            XCTAssertEqual(window.tabs[0].display, pages.count == 1 ? .preview : .edit, "另开标签页时，原来那一页还在编辑")
+            XCTAssertEqual(window.selected == home, mode != .newTab, "只有「在新标签页预览」才离开这个标签页")
+            if mode == .newTab { XCTAssertEqual(window.tabs[0].display, .edit, "原来那一页还在编辑") }
+        }
+    }
+
+    /// 并排是这个标签页自己换个样子：来回换多少次都是它，后退记录、来源都不动，也不管旁边开着同一篇的别的标签页。
+    func testSplitPreviewStaysInTheSameTab() {
+        var tab = BrowserTab(page: .document(b))
+        tab.navigate(to: .document(a))
+        tab.openerID = UUID()
+        for others in [[], [BrowserTab(page: .document(a))], [BrowserTab(page: .splitPreview(a))]] {
+            var window = Window(tab)
+            window.tabs += others
+            let before = window.tabs
+            for how in 1...6 {
+                if how.isMultiple(of: 2) { window.tapPreview() } else { window.show(.split) }
+                XCTAssertEqual(window.current.id, tab.id)
+                XCTAssertEqual(window.current.currentPage, .splitPreview(a))
+                XCTAssertEqual(window.tabs.count, before.count)
+                XCTAssertEqual(window.current.history.previousPage?.page, .document(b))
+                // 并排里再换成只看预览，也还是它
+                if how > 3 { window.show(.inPlace) }
+                XCTAssertEqual(window.tabs.count, before.count)
+                window.tapPreview()
+                XCTAssertEqual(window.tabs, before)
+            }
         }
     }
 
     /// 点标签条回到文稿页，预览标签页还开着：再开预览是切过去，不另开。
     func testAnOpenPreviewTabIsReused() {
-        for mode in [PreviewMode.split, .newTab] {
-            var window = Window(BrowserTab(page: .document(a)))
-            window.mode = mode
+        var window = Window(BrowserTab(page: .document(a)))
+        window.mode = .newTab
+        window.tapPreview()
+        let preview = window.selected
+        for _ in 1...5 {
+            window.selected = window.tabs[0].id
             window.tapPreview()
-            let preview = window.selected
-            for _ in 1...5 {
-                window.selected = window.tabs[0].id
-                window.tapPreview()
-                XCTAssertEqual(window.selected, preview, "\(mode)")
-                XCTAssertEqual(window.tabs.count, 2, "\(mode)")
-            }
+            XCTAssertEqual(window.selected, preview)
+            XCTAssertEqual(window.tabs.count, 2)
         }
     }
 
@@ -164,6 +188,16 @@ final class DocumentTabRulesTests: XCTestCase {
         }
     }
 
+    /// 0.5.1 以前并排是另开的标签页，升级后还开着的：关掉并排就关掉它、回文稿页，不变成两个一样的。
+    func testASplitTabLeftByOlderVersionsClosesItself() {
+        let home = BrowserTab(page: .document(a))
+        var window = Window(home, BrowserTab(page: .splitPreview(a), openerID: home.id))
+        window.selected = window.tabs[1].id
+        window.tapPreview()
+        XCTAssertEqual(window.tabs, [home])
+        XCTAssertEqual(window.selected, home.id)
+    }
+
     /// 开着几个文稿页的（复制过标签页、旧版本留下来的）：回到打开它的那一个，不是排在最前面的。
     func testLeavingAPreviewTabReturnsToTheTabThatOpenedIt() {
         let first = BrowserTab(page: .document(a)), second = BrowserTab(page: .document(a)), third = BrowserTab(page: .document(a))
@@ -171,6 +205,7 @@ final class DocumentTabRulesTests: XCTestCase {
             var window = Window(first, second, third)
             (window.mode, window.selected) = (mode, second.id)
             window.tapPreview()
+            XCTAssertEqual(window.tabs.count, mode == .split ? 3 : 4)
             window.tapPreview()
             XCTAssertEqual(window.selected, second.id, "\(mode)")
             XCTAssertEqual(window.tabs, [first, second, third], "\(mode)")
@@ -192,26 +227,36 @@ final class DocumentTabRulesTests: XCTestCase {
         XCTAssertEqual(window.tabs, before)
     }
 
-    /// 原来那一页正在原位看预览，长按另开了预览标签页：关掉以后回到它那里，是编辑着的。
-    func testReturningToADocumentPageStartsEditing() {
-        var window = Window(BrowserTab(page: .document(a), display: .preview))
-        window.show(.split)
-        XCTAssertEqual(window.pages, [.document(a), .splitPreview(a)])
-        window.tapPreview()
-        XCTAssertEqual(window.pages, [.document(a)])
-        XCTAssertEqual(window.current.display, .edit)
+    /// 另开了预览标签页，再关掉它回来：原来并排着的还并排；在原位看预览的、放不下并排的，回来是编辑着的。
+    func testReturningFromAPreviewTabShowsTheEditor() {
+        for (display, allowsSplit, expected) in [
+            (DocDisplay.edit, true, DocDisplay.edit), (.preview, true, .edit), (.split, true, .split), (.split, false, .edit),
+        ] {
+            var window = Window(BrowserTab(page: .document(a), display: display))
+            window.allowsSplit = allowsSplit
+            let home = window.selected
+            window.show(.newTab)
+            XCTAssertEqual(window.tabs.count, 2)
+            window.tapPreview()
+            XCTAssertEqual(window.tabs.map(\.id), [home])
+            XCTAssertEqual(window.current.display, expected, "\(display) \(allowsSplit)")
+        }
     }
 
-    /// 并排预览里长按选「在当前标签页预览」：这个标签页换成预览标签页，关掉照样回文稿页，不留下第二个文稿页。
-    func testPreviewingInPlaceFromASplitTabStaysAPreviewTab() {
+    /// 在另开的预览标签页里长按选「并排预览」：关掉它，回文稿页去并排，不留下两个能编辑同一篇的。文稿页关掉了就在原位并排。
+    func testSplittingFromAPreviewTabGoesBackToTheDocumentPage() {
         var window = Window(BrowserTab(page: .document(a)))
-        for _ in 1...5 {
-            window.show(.split)
-            window.show(.inPlace)
-            XCTAssertEqual(window.pages, [.document(a), .preview(a)])
-            window.tapPreview()
-            XCTAssertEqual(window.pages, [.document(a)])
-        }
+        let home = window.selected
+        window.show(.newTab)
+        window.show(.split)
+        XCTAssertEqual(window.tabs.map(\.id), [home])
+        XCTAssertEqual(window.pages, [.splitPreview(a)])
+
+        window = Window(BrowserTab(page: .preview(a)))
+        window.show(.split)
+        XCTAssertEqual(window.pages, [.splitPreview(a)])
+        window.tapPreview()
+        XCTAssertEqual(window.pages, [.document(a)])
     }
 
     // MARK: 长按菜单
@@ -243,21 +288,24 @@ final class DocumentTabRulesTests: XCTestCase {
 
     // MARK: 打开文稿
 
-    /// 并排预览里就能编辑：正看着它时，再从文件列表点这一篇，哪儿也不去。放不下并排时只看得见预览，那就去文稿页。
+    /// 并排里就能编辑：再从文件列表点这一篇，还并排着。放不下并排时只看得见预览，那就在这一页切回编辑，不管正看着的是不是它，都不另开。
     func testOpeningADocumentStaysWhereItCanBeEdited() {
-        var window = Window(BrowserTab(page: .document(a)))
-        window.tapPreview()
-        let split = window.selected
-        window.open(a)
-        XCTAssertEqual(window.selected, split)
-        XCTAssertEqual(window.pages, [.document(a), .splitPreview(a)])
-        window.allowsSplit = false
-        window.open(a)
-        XCTAssertEqual(window.current.currentPage, .document(a))
-        XCTAssertEqual(window.pages, [.document(a), .splitPreview(a)], "并排预览标签页还在")
+        for isElsewhere in [false, true] {
+            var window = Window(BrowserTab(page: .document(a)), BrowserTab(page: .document(b)))
+            window.tapPreview()
+            let split = window.selected
+            for allowsSplit in [true, false] {
+                window.allowsSplit = allowsSplit
+                if isElsewhere { window.selected = window.tabs[1].id }
+                window.open(a)
+                XCTAssertEqual(window.selected, split)
+                XCTAssertEqual(window.pages, [allowsSplit ? .splitPreview(a) : .document(a), .document(b)])
+                XCTAssertEqual(window.current.display, allowsSplit ? .split : .edit)
+            }
+        }
     }
 
-    /// 从别的文稿回来：先去文稿页；没有文稿页，放得下并排时去并排预览标签页；只有预览标签页就另开文稿页，预览标签页不改。
+    /// 从别的文稿回来：先去文稿页；没有文稿页就去并排着的那一页，放不下时在那里切回编辑；只有预览标签页就另开文稿页，预览标签页不改。
     func testOpeningADocumentPrefersItsDocumentPageAndLeavesPreviewTabsAlone() {
         let other = BrowserTab(page: .document(b))
         var window = Window(other, BrowserTab(page: .splitPreview(a)), BrowserTab(page: .preview(a)), BrowserTab(page: .document(a), display: .preview))
@@ -273,10 +321,14 @@ final class DocumentTabRulesTests: XCTestCase {
             window.allowsSplit = allowsSplit
             window.selected = other.id
             window.open(a)
-            XCTAssertEqual(window.current.currentPage, allowsSplit ? .splitPreview(a) : .document(a))
+            XCTAssertEqual(window.selected, window.tabs[1].id)
             XCTAssertEqual(window.current.display, allowsSplit ? .split : .edit)
         }
-        XCTAssertEqual(window.pages, [.document(b), .document(a), .splitPreview(a), .preview(a)])
+        XCTAssertEqual(window.pages, [.document(b), .document(a), .preview(a)])
+        window.close(window.tabs[1].id)
+        window.selected = other.id
+        window.open(a)
+        XCTAssertEqual(window.pages, [.document(b), .document(a), .preview(a)])
     }
 
     /// 正看着预览标签页，文稿页已经关了：从文件列表再点这一篇，就在这一页编辑，不另开一个、留下没人看的预览。
@@ -312,10 +364,10 @@ final class DocumentTabRulesTests: XCTestCase {
                 XCTAssertEqual(window.tabs.count, 2, "\(display)")
             }
         }
-        // 只开着编辑的：要并排就另开，要预览就在它那一页里切
+        // 只开着编辑的：要并排、要预览，都在它那一页里换
         var window = Window(BrowserTab(page: .splitPreview(a)), BrowserTab(page: .document(b)))
         window.open(b, .split)
-        XCTAssertEqual(window.pages, [.splitPreview(a), .splitPreview(b), .document(b)])
+        XCTAssertEqual(window.pages, [.splitPreview(a), .splitPreview(b)])
         window = Window(BrowserTab(page: .preview(a)), BrowserTab(page: .document(b)))
         window.open(b, .preview)
         XCTAssertEqual(window.pages, [.preview(a), .document(b)])
@@ -351,7 +403,8 @@ final class DocumentTabRulesTests: XCTestCase {
 
     // MARK: 随机操作
 
-    /// 随便怎么开、关、切、打开、转屏：同一篇的每种页最多一个；「预览」轻点一下，看着预览就变成编辑，编辑着就变成预览。
+    /// 随便怎么开、关、切、打开、转屏：同一篇能编辑的（文稿页或并排着的）最多一个，另开的预览标签页最多一个；只有「在新标签页预览」多出标签页。
+    /// 「预览」轻点一下，看着预览就看得到编辑区，编辑着就看得到预览。
     func testRandomOperationsNeverPileUpTabs() {
         var random = SeededGenerator(seed: 20_261_224)
         for run in 0..<300 {
@@ -361,15 +414,18 @@ final class DocumentTabRulesTests: XCTestCase {
                 switch Int.random(in: 0..<10, using: &random) {
                 case 0...3:
                     guard window.current.documentPath != nil else { continue }
-                    let wasEditing = window.current.display == .edit, path = window.current.documentPath
+                    let wasEditing = window.current.display == .edit, path = window.current.documentPath, count = window.tabs.count
                     window.tapPreview()
                     log.append("轻点")
-                    XCTAssertEqual(window.current.display == .edit, !wasEditing, "第\(run)轮 \(log)")
+                    if wasEditing { XCTAssertNotEqual(window.current.display, .edit, "第\(run)轮 \(log)") }
+                    if !wasEditing { XCTAssertTrue(DocumentTabRules.shows(.edit, window.current, allowsSplit: window.allowsSplit), "第\(run)轮 \(log)") }
+                    if window.mode != .newTab { XCTAssertLessThanOrEqual(window.tabs.count, count, "第\(run)轮 \(log)") }
                     XCTAssertEqual(window.current.documentPath, path, "第\(run)轮 \(log)")
                 case 4, 5:
-                    let mode = PreviewMode.allCases.randomElement(using: &random)!
+                    let mode = PreviewMode.allCases.randomElement(using: &random)!, count = window.tabs.count
                     window.show(mode)
                     log.append("长按选\(mode)")
+                    if mode != .newTab { XCTAssertLessThanOrEqual(window.tabs.count, count, "第\(run)轮 \(log)") }
                 case 6:
                     window.selected = window.tabs.randomElement(using: &random)!.id
                     log.append("切到\(window.index)")
@@ -387,7 +443,9 @@ final class DocumentTabRulesTests: XCTestCase {
                     window.mode = PreviewMode.allCases.randomElement(using: &random)!
                     log.append("放得下\(window.allowsSplit)，默认\(window.mode)")
                 }
-                let documents = window.pages.filter { $0 != .startPage }
+                let documents = window.pages.compactMap { page in
+                    page.documentPath.map { page == .preview($0) ? "预览\($0)" : "编辑\($0)" }
+                }
                 XCTAssertEqual(Set(documents).count, documents.count, "第\(run)轮有重复的页：\(window.pages) \(log)")
             }
         }

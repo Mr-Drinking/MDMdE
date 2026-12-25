@@ -136,6 +136,14 @@ extension WindowModel {
         return tabs.first { $0.id == opener }
     }
 
+    /// 沿「来时路」走一步，会停在哪个标签页的哪一页上。
+    func trailTab(back: Bool) -> BrowserTab {
+        if back, let opener = previousTrailOpener { return opener }
+        var tab = currentTab
+        if !back { _ = tab.history.goForward() } else if !tab.history.goBack() { tab.history.prependAndJumpToRoot(.startPage) }
+        return tab
+    }
+
     /// 没有画面可用时，露出来的是那一页的开头几段字。侧滑一开始就去取：打开着的当场有；没打开的在后台读，读到再填上，先露出空白页。
     func beginTrailPreview() {
         endTrailPreview()
@@ -735,13 +743,13 @@ extension WindowModel {
         }
     }
 
-    /// 关掉当前这个预览标签页、并排预览标签页，回到同一篇的文稿页 `home` 接着编辑。文稿还开在那一页上，不用先存盘。
+    /// 关掉当前这个预览标签页，回到同一篇的文稿页 `home`，那一页换成 `display` 的样子。文稿还开在那一页上，不用先存盘。
     /// 再点一下「预览」就回来了，不记进「最近关闭」。
-    func closePreviewTab(returningTo home: UUID) {
+    func closePreviewTab(returningTo home: UUID, showing display: DocDisplay) {
         guard let homeIndex = tabs.firstIndex(where: { $0.id == home }) else { return }
         let closing = selectedID
         var updated = tabs
-        updated[homeIndex].display = .edit
+        updated[homeIndex].display = display
         // 从这个预览标签页打开的，来源改认文稿页：只是收起预览，那一篇一直开着，右滑、关掉都还要回得去
         for index in updated.indices where updated[index].openerID == closing {
             updated[index].openerID = updated[index].id == home ? nil : home

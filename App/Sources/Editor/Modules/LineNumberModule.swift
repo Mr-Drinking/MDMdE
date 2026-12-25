@@ -7,7 +7,8 @@
 //   · 在 viewportWillLayout / configureRenderingSurfaceFor / viewportDidLayout 期间收集当前视口内的段落首行基线位置；
 //   · 画在文本视图里面，垫在文字下面，数字和正文一起滚。盖在文本视图上面的话，顶栏的边缘虚化在它底下，虚化不到它；
 //   · 固定行高下 TextKit 2 字形靠行盒底部排布，行号按首行真实基线 + 大写字母中线与编辑区精准对齐；
-//   · 按逻辑段落编号（自动折行不重复编号），关闭时宽度归零不占空间。
+//   · 按逻辑段落编号（自动折行不重复编号），关闭时宽度归零不占空间；
+//   · 栏宽载入时定，打字时不跟着行数变。
 
 import MarkdownCore
 import UIKit
@@ -24,6 +25,8 @@ final class LineNumberModule: EditorModule, EditorViewportObserver {
     private var isEnabled: Bool
     private var usesOLEDBlack: Bool
     private var collectedEntries: [GutterEntry] = []
+    /// 栏宽照几位数留。载入、改设置时照行数定，打字时不变：栏宽变一点，每行可能就少放一个字，整篇在手底下重新折行。
+    private var digits = 2
 
     struct GutterEntry: Equatable {
         let lineNumber: Int
@@ -63,6 +66,7 @@ final class LineNumberModule: EditorModule, EditorViewportObserver {
     func preferencesDidChange(_ preferences: EditorPreferences) {
         isEnabled = preferences.showsLineNumbers
         usesOLEDBlack = preferences.usesOLEDBlack
+        digits = neededDigits
         numbers.isHidden = !isEnabled
         updateGutterAppearance()
         if isEnabled {
@@ -71,6 +75,7 @@ final class LineNumberModule: EditorModule, EditorViewportObserver {
     }
 
     func documentDidReload() {
+        digits = neededDigits
         if isEnabled {
             refreshFromCurrentViewport()
         }
@@ -116,12 +121,18 @@ final class LineNumberModule: EditorModule, EditorViewportObserver {
         applyEntries(entries)
     }
 
-    /// 紧凑计算当前文档总行数所需的行号栏宽度（兼顾十万字/万行不截断，同时避免挤占手机正文宽度）。
+    /// 行号栏要多宽：刚好放得下，不多占手机上的正文。
     var preferredWidth: CGFloat {
         guard isEnabled else { return 0 }
-        let digits = max(2, String(max(1, structure.lineIndex.lineCount)).count)
         let digitWidth = numbers.gutterFont.pointSize * 0.65
         return (CGFloat(digits) * digitWidth + 11).rounded()
+    }
+
+    private var neededDigits: Int { max(2, String(structure.lineIndex.lineCount).count) }
+
+    /// 改了字。多出一位借数字两边空着的地方（`GutterCanvasView.draw`），一下多出两位以上（粘贴一大段）才加宽。
+    func textDidChange() {
+        if neededDigits > digits + 1 { digits = neededDigits }
     }
 
     // MARK: - iOS 27 EditorViewportObserver
@@ -150,22 +161,21 @@ final class LineNumberModule: EditorModule, EditorViewportObserver {
         if list.last?.lineNumber != lineNum {
             list.append(makeEntry(lineNumber: lineNum, fragment: fragment))
         }
-        // 文末带尾换行时，若 TextKit 2 将末尾空行合成在末段内作为额外行片段，一并补齐行号
-        if fragment.textLineFragments.count > 1,
-           let extraLine = fragment.textLineFragments.last,
-           extraLine.characterRange.length == 0
-        {
+        // 文末带尾换行时，末尾的空行合在末段里，一并补上行号
+        if fragment.textLineFragments.count > 1, let top = EditorTextView.trailingEmptyLineTop(in: fragment) {
             let nextLine = lineNum + 1
             if nextLine <= structure.lineIndex.lineCount, list.last?.lineNumber != nextLine {
-                let frame = fragment.layoutFragmentFrame
-                let baselineY = frame.minY + extraLine.typographicBounds.minY + extraLine.glyphOrigin.y
-                list.append(GutterEntry(
-                    lineNumber: nextLine,
-                    firstLineBaselineY: baselineY,
-                    firstLineHeight: max(12, extraLine.typographicBounds.height)
-                ))
+                list.append(emptyLineEntry(lineNumber: nextLine, top: top))
             }
         }
+    }
+
+    /// 文末的空行：和打了字以后一样高，数字不跳。固定行高下字靠着行的底边，基线离底边就是字体的下沿那么多。
+    private func emptyLineEntry(lineNumber: Int, top: CGFloat) -> GutterEntry {
+        GutterEntry(
+            lineNumber: lineNumber, firstLineBaselineY: top + textView.bodyLineHeight + (textView.font?.descender ?? 0),
+            firstLineHeight: textView.bodyLineHeight
+        )
     }
 
     func viewportDidLayout(_ controller: NSTextViewportLayoutController) {
@@ -179,6 +189,10 @@ final class LineNumberModule: EditorModule, EditorViewportObserver {
 
     private func makeEntry(lineNumber: Int, fragment: NSTextLayoutFragment) -> GutterEntry {
         let frame = fragment.layoutFragmentFrame
+        // 整篇是空的，只有这一行
+        if fragment.textLineFragments.count == 1, let top = EditorTextView.trailingEmptyLineTop(in: fragment) {
+            return emptyLineEntry(lineNumber: lineNumber, top: top)
+        }
         if let firstLine = fragment.textLineFragments.first {
             // TextKit 2 固定行高下，字形基线位于 typographicBounds.minY + glyphOrigin.y（靠近行盒底部而非垂直正中）
             let baselineY = frame.minY + firstLine.typographicBounds.minY + firstLine.glyphOrigin.y
@@ -206,6 +220,7 @@ final class LineNumberModule: EditorModule, EditorViewportObserver {
 
     private func applyEntries(_ entries: [GutterEntry]) {
         syncTypographyMetrics()
+        numbers.digits = neededDigits
         numbers.entries = entries
         guard let first = entries.first, let last = entries.last else { return }
         // 只画收到的这几行。上下多留一点，头尾两个号不被裁掉
@@ -227,6 +242,10 @@ final class GutterCanvasView: UIView {
     var originY: CGFloat = 0
     var gutterFont: UIFont = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
     var editorCapHeight: CGFloat = 12
+    /// 最大的行号有几位
+    var digits = 2 {
+        didSet { if digits != oldValue { setNeedsDisplay() } }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -248,12 +267,16 @@ final class GutterCanvasView: UIView {
         // 将行号数字的视觉中心（大写字母高度中点）对准正文字符的视觉中心（兼顾中英文与不同行高倍数）
         let verticalOffsetFromBaseline = -(editorCapHeight * 0.5) - (gutterFont.ascender - gutterFont.capHeight * 0.5)
 
+        // 数字右边空 5.5 点。位数比栏宽留的多时往右让一点，左边才不被裁掉
+        let widest = (String(repeating: "0", count: digits) as NSString).size(withAttributes: attributes).width
+        let trailing = min(5.5, bounds.width - widest)
+
         for entry in entries {
             let label = String(entry.lineNumber) as NSString
             let size = label.size(withAttributes: attributes)
             let rawY = entry.firstLineBaselineY - originY + verticalOffsetFromBaseline
             let alignedY = (rawY * scale).rounded() / scale
-            label.draw(at: CGPoint(x: bounds.width - size.width - 5.5, y: alignedY), withAttributes: attributes)
+            label.draw(at: CGPoint(x: bounds.width - size.width - trailing, y: alignedY), withAttributes: attributes)
         }
     }
 }

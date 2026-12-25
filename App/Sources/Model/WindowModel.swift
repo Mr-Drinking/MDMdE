@@ -560,8 +560,11 @@ final class WindowModel {
         return defaultToolbarDestination
     }
 
+    /// 地址栏写的是哪一页。平常就是当前这一页；滑着返回、前进，手一松就写要去的那一页，页面还在滑（照 Safari）。
+    var addressTab: BrowserTab { screen.swipe.heading ?? currentTab }
+
     var currentAddressDisplayText: String {
-        guard let path = currentDocument else { return "" }
+        guard let path = addressTab.documentPath else { return "" }
         let rel = WorkspacePath.relative(path)
         return rel.isEmpty ? WorkspacePath.name(of: path) : rel
     }

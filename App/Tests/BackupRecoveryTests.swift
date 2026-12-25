@@ -98,8 +98,8 @@ final class BackupRecoveryTests: XCTestCase {
         _ = await doc.closeDocument()
     }
 
-    /// 在并排预览标签页里写的字没存进去，原文件又没了：重开以后只留文稿页那一个标签页，字恢复在它上面，而且就在眼前，不落到别的标签页。
-    func testDraftFromASplitPreviewTabComesBackInFront() async throws {
+    /// 看着预览标签页退出，写的字没存进去，原文件又没了：重开以后只留文稿页那一个标签页，字恢复在它上面，而且就在眼前，不落到别的标签页。
+    func testDraftBehindAPreviewTabComesBackInFront() async throws {
         let env = try makeFixture()
         try Data("别的\n".utf8).write(to: env.root.appending(path: "Documents/别的.md"))
         let first = env.launch(), before = WindowModel(shared: first)
@@ -107,7 +107,7 @@ final class BackupRecoveryTests: XCTestCase {
         before.openFile(env.path, inNewTab: true)
         let home = before.selectedID, doc = try XCTUnwrap(before.documentSession(for: env.path))
         await doc.waitForOpening()
-        before.showPreview(.split, allowsSplit: true)
+        before.showPreview(.newTab, allowsSplit: true)
         XCTAssertEqual(before.tabs.count, 3)
         doc.applyExternalBatchReplacement("新字\n")
         first.sessions.backUpAll()

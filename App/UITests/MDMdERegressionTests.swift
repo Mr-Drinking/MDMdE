@@ -4,7 +4,7 @@
 
 // v0.1.3 审计第一节三条 P0 的界面回归测试。按中文无障碍标签找控件：改文案要同步改这里。
 //   · iPad 横屏：弹键盘、开查找、再进并排预览不闪退；
-//   · 同一篇文稿的文稿页和并排预览标签页来回切换不闪退，反复开关预览不多出标签页；
+//   · 同一篇文稿反复开关并排、预览标签页不闪退，不多出标签页；
 //   · iPad 竖屏轻点正文后正文还在；
 //   · 新建文稿后立刻改名：新名字的文稿里有刚输入的字，旧名字不会复活；收尾左滑删除，确认框开着时列表不少行，确认后不闪退；
 //   · 滑动按钮只归滑的那一行：子文件夹、根文件夹的按钮都不渗到下面的行上。
@@ -360,10 +360,10 @@ final class MDMdERegressionTests: XCTestCase {
         }
     }
 
-    /// 审计第十节第 3 部分：同一篇文稿的文稿页和并排预览标签页，来回切换不能闪退。
-    /// 在新标签页预览、并排预览，关掉都回到原来那一页，不多出标签页（作者报过越开越多，2026-12-24）。
+    /// 审计第十节第 3 部分：同一篇文稿反复开关并排，不能闪退。
+    /// 「在新标签页预览」关掉回到原来那一页；并排就在这个标签页里，从头到尾不多出标签页（作者报的）。
     @MainActor
-    func testSwitchingBetweenEditAndSplitTabsOfSameDocument() throws {
+    func testTogglingPreviewsOfTheSameDocument() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = launchApp(arguments: ["-mdmde_previewMode_v1", "auto"])
         try requireRegularWidth(app)
@@ -385,25 +385,15 @@ final class MDMdERegressionTests: XCTestCase {
             XCTAssertTrue(preview.waitForExistence(timeout: 3))
             XCTAssertEqual(tabCount(app), before, "第\(round)次")
         }
-        preview.tap()
-        XCTAssertTrue(web.waitForExistence(timeout: 4))
-        XCTAssertEqual(tabCount(app), before + 1)
-
-        // 用 ⌃Tab 之外的办法切：点标签条上的标签
-        func tab(_ kind: String) -> XCUIElement {
-            app.buttons.matching(NSPredicate(format: "label == 'CJK强调测试.md' AND value == %@", kind)).firstMatch
-        }
-        for _ in 0..<4 {
-            tab("编辑").tap()
-            XCTAssertTrue(web.waitForNonExistence(timeout: 3), "文稿页只有编辑区")
-            XCTAssertTrue(editor.exists)
-            tab("并排预览").tap()
+        for round in 1...4 {
+            preview.tap()
             XCTAssertTrue(web.waitForExistence(timeout: 4))
-            XCTAssertTrue(editor.exists)
+            XCTAssertTrue(editor.exists, "并排时编辑区还在")
+            XCTAssertEqual(tabCount(app), before, "并排第\(round)次")
+            exitPreview.tap()
+            XCTAssertTrue(web.waitForNonExistence(timeout: 3), "只剩编辑区")
+            XCTAssertEqual(tabCount(app), before, "并排第\(round)次")
         }
-        exitPreview.tap()
-        XCTAssertTrue(web.waitForNonExistence(timeout: 3))
-        XCTAssertEqual(tabCount(app), before)
         XCTAssertEqual(app.state, .runningForeground, "来回切换后 App 不应退出")
         XCTAssertTrue(editor.exists)
     }
@@ -637,9 +627,7 @@ final class MDMdERegressionTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(arguments: ["-mdmde_previewMode_v1", "inPlace"])
         let tabs = app.buttons["标签页"].firstMatch, editor = app.textViews.firstMatch, web = app.webViews.firstMatch
-        for (orientation, way) in [
-            (UIDeviceOrientation.portrait, "在新标签页预览"), (.landscapeLeft, "在新标签页预览"), (.landscapeLeft, "并排预览（宽屏）"),
-        ] {
+        for (orientation, way) in [(UIDeviceOrientation.portrait, "在新标签页预览"), (.landscapeLeft, "在新标签页预览")] {
             let name = (orientation == .portrait ? "竖屏" : "横屏") + way
             XCUIDevice.shared.orientation = .portrait
             sleep(2)

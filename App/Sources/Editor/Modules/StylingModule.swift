@@ -197,6 +197,7 @@ final class StylingModule: EditorModule {
             textView.font = typography.baseFont
         }
         textView.lineHeightMultiple = CGFloat(preferences.lineHeightMultiple)
+        textView.bodyLineHeight = typography.bodyParagraphStyle.minimumLineHeight
         textView.overrideUserInterfaceStyle = preferences.theme.uiStyle
         switch preferences.theme {
         case .system: textView.keyboardAppearance = .default

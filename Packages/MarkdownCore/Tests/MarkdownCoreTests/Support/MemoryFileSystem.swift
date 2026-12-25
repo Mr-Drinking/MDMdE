@@ -122,6 +122,8 @@ final class MemoryFileSystem: SessionFileSystem {
     var writeFailure: Failure?
     var moveFailure: Failure?
     var readFailure: Failure?
+    /// 修改时间看得到，内容却读不出来。
+    var contentFailure: Failure?
     private(set) var interruptedBytes: Data?
     private var activeWrites = 0
     private(set) var peakWrites = 0
@@ -251,6 +253,7 @@ final class MemoryFileSystem: SessionFileSystem {
     func read(at url: URL, version: Bool = false) async throws -> SessionFileContents {
         try await coordinateCancellably()
         let entry = try entry(at: url)
+        if let contentFailure { throw contentFailure }
         guard !entry.placeholder else { throw Failure.notDownloaded }
         return SessionFileContents(data: entry.data, modDate: entry.date)
     }

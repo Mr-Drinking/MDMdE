@@ -54,7 +54,6 @@ public protocol SessionDocument: SessionFileEvents {
     var hasUnsavedChanges: Bool { get }
     var isEditingDisabled: Bool { get }
     var isOriginalClosed: Bool { get }
-    var inConflict: Bool { get }
     var hasConflictVersions: Bool { get }
     var encoding: DocumentEncoding { get }
     var fileModificationDate: Date? { get set }
@@ -75,6 +74,5 @@ public protocol SessionDocument: SessionFileEvents {
     func recordDiskFingerprint(_ fingerprint: Data?)
     func openOriginal() async -> Bool
     func saveOriginal(overwriting fingerprint: Data) async -> SessionSaveResult
-    func revertOriginal() async -> Bool
     func closeOriginal() async -> Bool
 }

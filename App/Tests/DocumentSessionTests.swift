@@ -420,10 +420,9 @@ final class DocumentSessionTests: XCTestCase {
         _ = await session.closeDocument()
     }
 
-    /// 修复重构计划 2B：写回所选版本后 UIDocument 重读原件（revert）。revert 时冲突标记还没清，重读到的内容进不了编辑器；
-    /// 不能再拿写之前读到的所选版本盖回去，要用 revert 读到的那一版。这里让写入的闭包直接写成另一版，
-    /// 模拟「写完到 revert 读到之间，磁盘上已经不是所选的那一版」（另一台设备紧接着又存了一次）。
-    func testResolveConflictUsingVersionShowsWhatRevertRead() async throws {
+    /// 修复重构计划 2B：写回所选版本后会话再读一遍原件，编辑器用读到的那一版，不能拿写之前读到的所选版本盖回去。
+    /// 这里让写入的闭包直接写成另一版，模拟「写完到再读之间，磁盘上已经不是所选的那一版」（另一台设备紧接着又存了一次）。
+    func testResolveConflictUsingVersionShowsWhatIsOnDisk() async throws {
         let (directory, url) = try makeDocument()
         defer { try? FileManager.default.removeItem(at: directory) }
         let session = await openSession(url)
@@ -438,8 +437,8 @@ final class DocumentSessionTests: XCTestCase {
         _ = await session.closeDocument()
     }
 
-    /// 同上，「重新载入磁盘版本」：revert 期间磁盘又变了，编辑器用 revert 读到的那一版，不用备份前读到的旧内容。
-    func testResolveConflictByReloadingDiskShowsWhatRevertRead() async throws {
+    /// 同上，「重新载入磁盘版本」：备份之后磁盘又变了，编辑器用收尾时读到的那一版，不用备份前读到的旧内容。
+    func testResolveConflictByReloadingDiskShowsWhatIsOnDisk() async throws {
         let (directory, url) = try makeDocument()
         defer { try? FileManager.default.removeItem(at: directory) }
         let session = await openSession(url)
@@ -450,7 +449,7 @@ final class DocumentSessionTests: XCTestCase {
 
         await session.resolveConflictByReloadingDisk()
 
-        XCTAssertTrue(interloper.didFire, "revert 应经过协调读取")
+        XCTAssertTrue(interloper.didFire, "收尾应再经过一次协调读取")
         XCTAssertEqual(session.currentText, "重读时磁盘上最新的一版。\n")
         XCTAssertFalse(session.hasExternalConflict)
         _ = await session.closeDocument()
@@ -690,9 +689,9 @@ final class DocumentSessionTests: XCTestCase {
         _ = await session.closeDocument()
     }
 
-    /// 磁盘版本载入后 UIDocument 还要 revert 一次：系统刚放开编辑、检查还没收尾的这一拍里键入的字不能被旧快照盖掉。
-    /// 键入走编辑器的真实路径（`handleUserTextEdit`），这条路上 `textRevision` 要等 260 毫秒防抖才变。
-    func testTypingDuringExternalReloadOrRevertNotOverwritten() async throws {
+    /// 文件在别处改了，系统自己重读：交来的新内容当场换上，系统刚放开编辑的这一拍里键入的字不能被随后的检查盖掉，也不能丢了改动标记。
+    /// 键入走编辑器的真实路径（`handleUserTextEdit`）。
+    func testTypingRightAfterSystemRereadIsKept() async throws {
         let (directory, url) = try makeDocument()
         defer { try? FileManager.default.removeItem(at: directory) }
         let session = await openSession(url)
@@ -713,16 +712,18 @@ final class DocumentSessionTests: XCTestCase {
             editor.textView.insertText("重载期间的新输入。")
             typedText = editor.textView.text
         }
-        let revisionBefore = session.textRevision
-        await session.scheduleExternalModificationCheck().value
+        let reread = SystemReread(session.document)
+        reread.start()
+        try await waitUntil("系统自己的重读") { reread.finished != nil }
+        await session.scheduleExternalModificationCheck(force: true).value
 
-        let typed = try XCTUnwrap(typedText, "重载磁盘版本时应经过一次 UIDocument 的禁编与放开")
+        let typed = try XCTUnwrap(typedText, "系统重读时应经过一次禁编与放开")
         XCTAssertTrue(typed.contains("磁盘更新。"), typed)
         XCTAssertTrue(typed.contains("重载期间的新输入。"), typed)
-        XCTAssertEqual(session.currentText, typed, "重载收尾时不能拿旧的磁盘快照盖掉期间键入的字")
+        XCTAssertEqual(session.currentText, typed, "随后的检查不能拿磁盘上的内容盖掉键入的字")
         XCTAssertEqual(editor.textView.text, typed)
         XCTAssertFalse(session.hasExternalConflict)
-        XCTAssertLessThanOrEqual(session.textRevision, revisionBefore + 1, "键入之后不该再整篇重载一次")
+        XCTAssertTrue(session.document.hasUnsavedChanges)
 
         let saved = await session.flushSaveIfNeeded()
         XCTAssertTrue(saved)
@@ -731,6 +732,110 @@ final class DocumentSessionTests: XCTestCase {
             DocumentSaveSnapshot(editorText: typed, isMarkdown: true).diskText
         )
         _ = await session.closeDocument()
+    }
+
+    /// 系统重读不看有没有没存的字，读完一律清掉改动标记。内容没变时本机的字还在编辑器里，标记要补回来，系统的自动保存才会存。
+    func testSystemRereadKeepsUnsavedTextMarkedForAutosave() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        session.applyExternalBatchReplacement("还没存的字。")
+        let reread = SystemReread(session.document)
+        reread.start()
+        try await waitUntil("系统自己的重读") { reread.finished != nil }
+        XCTAssertEqual(session.currentText, "还没存的字。")
+        XCTAssertFalse(session.hasExternalConflict)
+        XCTAssertTrue(session.document.hasUnsavedChanges)
+
+        let autosaved = await withCheckedContinuation { continuation in
+            session.document.autosave { continuation.resume(returning: $0) }
+        }
+        XCTAssertTrue(autosaved)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "还没存的字。\n")
+        let closed = await session.closeDocument()
+        XCTAssertTrue(closed)
+    }
+
+    /// TestFlight 构建 50～52 的崩溃：文件在别处改了，系统自己的重读还在途，我们的检查已经读完、正要换上新内容。
+    /// 同一篇 `UIDocument` 不许同时有两次打开或重读，撞上就抛异常、进程退出（用例会连测试进程一起崩），所以会话自己不能再叫它重读。
+    func testReloadWhileSystemRereadIsInFlight() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        try replaceDiskText("别处改的。\n", at: url)
+        let reread = SystemReread(session.document)
+        withObservationTracking { _ = session.textRevision } onChange: {
+            MainActor.assumeIsolated { reread.start() }
+        }
+
+        await session.scheduleExternalModificationCheck().value
+
+        XCTAssertTrue(reread.started, "没有赶在换内容的那一刻发起系统重读，这条用例什么也没测")
+        try await waitUntil("系统自己的重读") { reread.finished != nil }
+        XCTAssertEqual(reread.finished, true)
+        XCTAssertEqual(session.currentText, "别处改的。\n")
+        XCTAssertFalse(session.hasExternalConflict)
+        XCTAssertFalse(session.hasUnsavedChanges)
+
+        // 撞上以后照常能写能存能关
+        session.applyExternalBatchReplacement("接着写。")
+        let saved = await session.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "接着写。\n")
+        let closed = await session.closeDocument()
+        XCTAssertTrue(closed)
+    }
+
+    /// 同上，「重新载入磁盘版本」收尾要再读一遍原件，系统的重读赶在那一刻开始。
+    func testReloadingInConflictWhileSystemRereadIsInFlight() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        try await enterConflict(session, url: url)
+        let reread = SystemReread(session.document)
+        let reader = ReadAfterBackupWaiter(url: url) {
+            DispatchQueue.main.sync { MainActor.assumeIsolated { reread.start() } }
+        }
+        NSFileCoordinator.addFilePresenter(reader)
+        defer { NSFileCoordinator.removeFilePresenter(reader) }
+
+        await session.resolveConflictByReloadingDisk()
+
+        try await expectSettled(session, reread, on: "另一台设备的版本。\n", url: url)
+    }
+
+    /// 同上，「选用某个冲突版本」：所选版本正在写进原件时系统开始重读，写完我们也要再读一遍。
+    func testChoosingVersionWhileSystemRereadIsInFlight() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await openSession(url)
+        try await enterConflict(session, url: url)
+        let chosen = try makeChosenVersionFile(in: directory, text: "所选的历史版本。\n")
+        let reread = SystemReread(session.document)
+
+        await session.resolveConflict(choosingVersionAt: chosen) { target in
+            DispatchQueue.main.sync { MainActor.assumeIsolated { reread.start() } }
+            try Data(contentsOf: chosen).write(to: target, options: .atomic)
+        }
+
+        try await expectSettled(session, reread, on: "所选的历史版本。\n", url: url)
+    }
+
+    /// 冲突处理完、系统的重读也做完以后：停在 `text`，不再回到冲突，能写能存能关。
+    private func expectSettled(_ session: DocumentSession, _ reread: SystemReread, on text: String, url: URL) async throws {
+        XCTAssertTrue(reread.started, "没有赶在那一刻发起系统重读，这条用例什么也没测")
+        try await waitUntil("系统自己的重读") { reread.finished != nil }
+        await session.scheduleExternalModificationCheck(force: true).value
+        XCTAssertEqual(session.currentText, text)
+        XCTAssertFalse(session.hasExternalConflict)
+        XCTAssertFalse(session.hasUnsavedChanges)
+
+        session.applyExternalBatchReplacement("接着写。")
+        let saved = await session.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "接着写。\n")
+        let closed = await session.closeDocument()
+        XCTAssertTrue(closed)
     }
 
     /// 审计跟进（1A）：原件已在别处被删或移走以后，会话停在用户最后看到的样子。这时不接受「转成 UTF-8 再编辑」
@@ -1468,6 +1573,49 @@ final class DocumentSessionTests: XCTestCase {
 @MainActor
 private final class MessageRecorder {
     var messages: [String] = []
+}
+
+/// 替系统发起一次重读（文件在别处改了以后 `UIDocument` 自己会这样做），记下做没做完。只发起一次。
+@MainActor
+private final class SystemReread {
+    private let document: MarkdownDocument
+    private(set) var started = false
+    private(set) var finished: Bool?
+
+    init(_ document: MarkdownDocument) { self.document = document }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        document.revert(toContentsOf: document.fileURL) { success in
+            MainActor.assumeIsolated { self.finished = success }
+        }
+    }
+}
+
+/// 冲突副本写出以后第一次有人要读原件、正等着这边让开的时候，做一件事再让开。只做一次。
+private final class ReadAfterBackupWaiter: NSObject, NSFilePresenter, @unchecked Sendable {
+    let presentedItemURL: URL?
+    let presentedItemOperationQueue = OperationQueue()
+    private let action: @Sendable () -> Void
+    private let lock = NSLock()
+    private var fired = false
+
+    init(url: URL, action: @escaping @Sendable () -> Void) {
+        presentedItemURL = url
+        self.action = action
+        super.init()
+        presentedItemOperationQueue.maxConcurrentOperationCount = 4
+    }
+
+    func relinquishPresentedItem(toReader reader: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+        let folder = presentedItemURL?.deletingLastPathComponent().path ?? ""
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+        if names.contains(where: { $0.contains("冲突副本") }), lock.withLock({ defer { fired = true }; return !fired }) {
+            action()
+        }
+        reader(nil)
+    }
 }
 
 /// 别的对象要写原件、正等着这边让开的时候，做一件事再让开。

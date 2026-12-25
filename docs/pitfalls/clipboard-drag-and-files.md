@@ -55,11 +55,18 @@
 - 文件的修改时间变了不等于内容变了：同步服务、别的设备存了同样的内容，都会只动时间戳。看到时间变了就 `revert` 再拿磁盘内容盖编辑器，
   会抹掉没保存的输入和文末留着的空行（0.3.2 构建 36 丢稿的原因）。时间只当「该去读盘」的信号，读出来比内容（`MarkdownCore.DiskReloadResult`）。
   读修改时间只用一个口径（先 `removeAllCachedResourceValues()` 再读 `contentModificationDateKey`），不要和 `attributesOfItem[.modificationDate]` 混着比。
-- `await UIDocument.revert(toContentsOf:)` 恢复执行的时候，系统早已调过 `enableEditing()`：放开编辑到调用方恢复之间用户已经能打字
-  （iOS 27.3 模拟器，`testTypingDuringExternalReloadOrRevertNotOverwritten`）。revert 之后不要再拿 revert 之前读到的内容去盖编辑器。
-  revert 还会重入 `load(fromContents:)`，要不要换成磁盘内容在那里按当时读到的内容判别。
-  冲突处理里调用 revert 时冲突标记还没清，`handleExternalReload` 的守卫会把读到的内容挡掉：要用就自己截下来
-  （`DocumentSessionCore.revertCapturingContents()`）。
+- **不要自己调 `UIDocument.revert(toContentsOf:)`。** 别的程序协调着写完文件，`UIDocument` 会自己重读；回到前台时，磁盘的修改时间和它记的
+  `fileModificationDate` 不一样，也会自己重读。同一篇同时有两次打开或重读，就抛 `NSInternalInconsistencyException`
+  （「attempt to open or a revert document that already has an open or revert operation in flight」），Swift 里接不住，进程退出
+  （TestFlight 构建 50～52，iOS 27.4；iOS 27.3 模拟器复现，`testReloadWhileSystemRereadIsInFlight`）。有没有正在读没有公开接口可查，
+  要最新的内容就自己协调着读。
+- `UIDocument` 自己重读时（iOS 27.3 反汇编，有测试名的另在模拟器上试过）：
+  - 不看有没有没存的字。`load(fromContents:)` 之后先清掉改动标记，再放开编辑。编辑器里还有没存的字，要在 `enableEditing()` 里补标，
+    不然系统的自动保存当成没有改动，不写盘却报成功（`testSystemRereadKeepsUnsavedTextMarkedForAutosave`）。
+  - 写 `fileModificationDate` 只能免掉回前台那一次，挡不住别的程序写完以后的那一次；保存也不看它。
+  - 重读失败会把文稿变成已关闭，也不放开编辑。对已关闭的文稿再调 `close`，完成回调不会来，关之前先看 `documentState`。
+- `UIDocument` 的 `.inConflict` 就是「有没有未解决的冲突版本」这次查询的结果，在后台晚一拍更新：冲突版本刚清完时它可能还是真的
+  （iOS 27.3 反汇编，真的 iCloud 冲突上未验证）。要判断就直接查 `NSFileVersion.unresolvedConflictVersionsOfItem(at:)`。
 - 拿 `NSFileVersion.currentVersionOfItem(at:)` 当成要选用的版本去 `replaceItem(at:options:)`，抛 Objective-C 异常
   （`NSGenericException`，「You can't use it with current versions」），Swift 里接不住，进程直接退出（iOS 27.3 模拟器）。
   模拟器上本地文件也拿不到真的冲突版本：测「选用某个版本」时把版本内容放在普通文件里，换进原件的动作由调用方传

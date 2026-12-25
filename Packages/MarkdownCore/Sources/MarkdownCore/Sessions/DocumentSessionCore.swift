@@ -428,7 +428,7 @@ open class DocumentSessionCore {
                     fingerprint: freshDoc.lastSavedContents.text.fingerprint, encoding: freshDoc.encoding, at: origin
                 )
                 if decision == .readOnly { return disconnect() }
-                if freshDoc.inConflict || freshDoc.hasConflictVersions || decision == .conflict {
+                if freshDoc.hasConflictVersions || decision == .conflict {
                     outcome = .enteredConflict
                 } else {
                     outcome = decision == .alreadySaved ? .alreadySaved : .resumedDirty
@@ -512,7 +512,7 @@ open class DocumentSessionCore {
             activeText = loaded
             encoding = freshDoc.encoding
             state.load = .loaded
-            let hasConflict = freshDoc.inConflict || freshDoc.hasConflictVersions
+            let hasConflict = freshDoc.hasConflictVersions
             _ = state.changeConnection(to: hasConflict ? .conflict : .attached, allowingExitFromFrozen: true)
             updateWriteGateAndEditableState()
             if !wasLoaded {
@@ -566,12 +566,10 @@ open class DocumentSessionCore {
         doc.textProvider = { [weak self] in self?.latestTextSnapshot() }
         doc.onExternalReload = { [weak self] decoded in
             guard let self, ObjectIdentifier(self.backing as AnyObject) == docID else { return }
-            if readingOriginal || isCapturingRevertRead || !operations.isBusy {
-                handleExternalReload(decoded)
-            } else {
-                // 系统在本篇操作期间自行重读。轮到时以磁盘为准，不能回放可能已经过期的正文。
-                scheduleExternalModificationCheck(force: true)
-            }
+            // 没有操作在途就当场换上：系统这时还没放开编辑，用户不会在旧文上接着写。
+            if readingOriginal || !operations.isBusy { handleExternalReload(decoded) }
+            // 系统自行重读和我们的检查谁先读完没有定数，交来的可能已经过期：再排一次检查，最后以磁盘为准。
+            if !readingOriginal { scheduleExternalModificationCheck(force: true) }
         }
         doc.onSaveRefused = { [weak self] in
             guard let self, ObjectIdentifier(self.backing as AnyObject) == docID, !self.backing.isWriteBlocked else { return }
@@ -592,6 +590,8 @@ open class DocumentSessionCore {
         doc.onEditingDisabledChanged = { [weak self] disabled in
             guard let self, ObjectIdentifier(self.backing as AnyObject) == docID else { return }
             self.isSystemEditingDisabled = disabled
+            // 系统自己重读完，先清掉改动标记再放开编辑。编辑器里还有没存的字就补标，系统的自动保存才带得上
+            if !disabled, !backing.hasUnsavedChanges, hasUnsavedChanges { backing.noteUserEdit() }
         }
         doc.onDidSaveToDisk = { [weak self] in
             guard let self, ObjectIdentifier(self.backing as AnyObject) == docID else { return }
@@ -635,7 +635,7 @@ open class DocumentSessionCore {
     @ObservationIgnored private var downloadTask: Task<URL, Error>?
     @ObservationIgnored private let operations = SessionOperationQueue()
     @ObservationIgnored private var readingOriginal = false
-    /// 文字每被改一次就同步加一（键入、整篇换文字、确认转成 UTF-8）。读盘、revert 这些异步操作回来后靠它看期间有没有新输入；
+    /// 文字每被改一次就同步加一（键入、整篇换文字、确认转成 UTF-8）。读盘这些异步操作回来后靠它看期间有没有新输入；
     /// 不能用 `textRevision`：键入时它要等 260 毫秒防抖才变，这段时间里的输入会漏掉。
     @ObservationIgnored public private(set) var mutationRevision = 0
     public var isClosed: Bool { state.exit != nil }
@@ -644,10 +644,6 @@ open class DocumentSessionCore {
     public internal(set) var showsLineNumbers: Bool? {
         didSet { if showsLineNumbers != oldValue { lineNumbersDidChange() } }
     }
-    /// 冲突处理里调用 revert 期间为 true：UIDocument 重读到的内容记进 `revertReadContents`，由冲突处理自己决定怎么用。
-    /// 这时冲突标记还没清，照常交给 `handleExternalReload` 会被它的守卫挡掉（修复重构计划 2B）。
-    @ObservationIgnored private var isCapturingRevertRead = false
-    @ObservationIgnored private var revertReadContents: DecodedDocumentText?
     public init(
         id: SessionID = SessionID(),
         logicalPath: String,
@@ -1166,7 +1162,7 @@ open class DocumentSessionCore {
             state.load = .loaded
             textRevision += 1
             knownDiskModificationDate = currentDiskModificationDate()
-            if backing.inConflict || backing.hasConflictVersions {
+            if backing.hasConflictVersions {
                 refreshConflictState()
             }
         } else {
@@ -1343,8 +1339,13 @@ open class DocumentSessionCore {
     /// 别处一律问 `hasUnsavedChanges`，免得文稿还没打开就被当成有改动（修复重构计划 1B）。
     private var hasPendingChanges: Bool {
         recoveredChanges || (isFrozen && frozenHadUnsavedChanges) || backing.lastSavedContents.text.hasUnsavedChanges(
-            in: latestTextSnapshot(), documentIsDirty: backing.hasUnsavedChanges
+            in: latestTextSnapshot(), documentIsDirty: documentIsDirty
         )
+    }
+
+    /// 系统的改动标记，或者已经确认转成 UTF-8、原件还是旧编码。转换不动正文，而标记会被系统自己的重读清掉，所以另看两边的编码。
+    private var documentIsDirty: Bool {
+        backing.hasUnsavedChanges || (encoding == .utf8 && backing.lastSavedContents.encoding.canConvertToUTF8)
     }
 
     /// 编辑器里有还没存进磁盘的改动（没载入完的会话不算，免得还没打开就弹补救框）。
@@ -1632,7 +1633,7 @@ open class DocumentSessionCore {
         guard isLoaded, !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently,
               state.pendingMoveSequence == nil, !state.checkingRemoval, !Task.isCancelled else { return }
         requestCloudUpdate()
-        if backing.inConflict || backing.hasConflictVersions {
+        if backing.hasConflictVersions {
             refreshConflictState()
             return
         }
@@ -1665,7 +1666,7 @@ open class DocumentSessionCore {
         // 判别用的是读完这一刻编辑器里的文字，读盘期间的新输入已经算在里面
         switch classifyDiskContents(decoded) {
         case .unchanged:
-            // 只是修改时间变了（或仅BOM/换行符差异）：编辑器里的文字、没保存的输入、文末留着的空行都不动，不 revert 也不重载，
+            // 只是修改时间变了（或仅BOM/换行符差异）：编辑器里的文字、没保存的输入、文末留着的空行都不动，不重载，
             // 但须同步当前磁盘的原始字节指纹，免得下次保存协调核对误判外部修改。
             let fingerprintChanged = adoptDiskFingerprint(decoded.fingerprint)
             knownDiskModificationDate = diskDate
@@ -1684,32 +1685,18 @@ open class DocumentSessionCore {
         case .reloaded:
             // 判别和载入在同一拍里做完，中间没有 await，载入的一定是判别时看到的那个状态
             applyReloadedContents(decoded)
-            knownDiskModificationDate = diskDate
-            await refreshDocumentAfterReload(diskDate: diskDate)
+            noteAdoptedDiskDate(diskDate)
             return .reloaded
         }
     }
 
-    /// 载入磁盘版本之后让 UIDocument 也重读一次，刷新它自己记的修改时间和冲突状态，避免下次保存时拿陈旧的时间戳去比。
+    /// 编辑器换成了磁盘上的这一版：会话和系统文稿都记下它的修改时间。系统文稿回到前台时拿自己记的和磁盘比，不一样就再重读一遍。
     ///
-    /// revert 会重入 `load(fromContents:)` → `handleExternalReload`，那里按 UIDocument 当时读到的内容重新判别
-    /// （这期间磁盘又变了就载入更新的那一版或报冲突）。所以 revert 回来以后不再拿这一轮读到的内容覆盖一遍：
-    /// 系统放开编辑到这里恢复执行之间，用户可能已经又打了字。
-    private func refreshDocumentAfterReload(diskDate: Date?) async {
-        guard !backing.isOriginalClosed else { return }
-        let revision = mutationRevision
-        readingOriginal = true
-        defer { readingOriginal = false }
-        let reverted = await backing.revertOriginal()
-        guard !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently,
-              state.pendingMoveSequence == nil, !state.checkingRemoval, !hasExternalConflict else { return }
-        if mutationRevision != revision {
-            // revert 期间有新输入：revert 收尾时会清掉 UIDocument 的改动标记，这里补标一次，系统自己的自动保存才会带上这些字
-            if hasPendingChanges { backing.noteUserEdit() }
-        } else if !reverted, !hasPendingChanges, !backing.isOriginalClosed {
-            // UIDocument 没读成（文件一时读不了）：内容已经载入，只把它记的修改时间对上
-            backing.fileModificationDate = diskDate
-        }
+    /// 不叫系统文稿重读（`UIDocument.revert`）：文件在别处改了以后它会自己读，什么时候开始、读没读完都没有公开接口可查，
+    /// 而同一篇不许同时有两次打开或重读，撞上就抛异常、进程退出（TestFlight 构建 50～52）。
+    private func noteAdoptedDiskDate(_ date: Date?) {
+        knownDiskModificationDate = date
+        if let date, !backing.isOriginalClosed { backing.fileModificationDate = date }
     }
 
     /// 读修改时间统一走 `MarkdownDocument.contentModificationDate(of:)`，和写盘、协调读取时读到的是同一个口径。
@@ -1788,20 +1775,6 @@ open class DocumentSessionCore {
         knownDiskModificationDate = date ?? currentDiskModificationDate()
     }
 
-    /// 冲突处理写完以后让 UIDocument 重读原件（刷新它自己记的修改时间和冲突状态），返回它重读到的内容；没读成为 nil。
-    ///
-    /// revert 时冲突标记还没清（要到 `refreshRemainingConflictStateAfterResolution()`），读到的内容进不了
-    /// `handleExternalReload`，所以在这里截下来交给调用方。调用方用它，不用写之前读到的那一版：这期间磁盘可能又变了。
-    private func revertCapturingContents() async -> DecodedDocumentText? {
-        isCapturingRevertRead = true
-        revertReadContents = nil
-        _ = await backing.revertOriginal()
-        let contents = revertReadContents
-        isCapturingRevertRead = false
-        revertReadContents = nil
-        return contents
-    }
-
     /// 本机还没存进磁盘的改动，按存盘时的写法编成数据，留冲突副本用；没有改动为 nil。
     public var unsavedLocalDataForBackup: Data? {
         hasPendingChanges
@@ -1810,17 +1783,17 @@ open class DocumentSessionCore {
     }
 
     /// 冲突处理已经让磁盘上的原件成了要留的那一版之后收尾（「重新载入磁盘版本」「选用某个冲突版本」共用）：
-    /// 让 UIDocument 重读原件，编辑器换成它读到的那一版，没读成才用 `fallback`；再记下修改时间、看还剩不剩冲突版本、通知文件列表。
-    /// 重读期间会话关了，或者和原件断开了，就什么都不改。
-    /// - Parameter modDate: 记成已知的磁盘修改时间（调用方读到或写下原件的那一次）；nil 就现读一次。
+    /// 再读一遍原件，编辑器换成读到的那一版（备份之后磁盘可能又变了），没读成才用 `fallback`；再记下修改时间、看还剩不剩冲突版本、
+    /// 通知文件列表。读盘期间会话关了，或者和原件断开了，就什么都不改。
+    /// - Parameter modDate: `fallback` 那一版的修改时间，没读成时用；也没有的话留空，下次比对一定会去读。
     public func finishConflictResolutionAdoptingDisk(fallback: DecodedDocumentText, modDate: Date?) async {
         guard isStillResolvable else { return }
         let target = ConflictTarget(self)
-        let reread = await revertCapturingContents()
+        let reread = await coordinatedReadDataWithModDate()
         guard isStillResolvable, target.isCurrent else { return }
         retireBackup(through: mutationRevision)
-        applyReloadedContents(reread ?? fallback)
-        noteKnownDiskModificationDate(modDate)
+        applyReloadedContents(reread.map { DecodedDocumentText(decoding: $0.data) } ?? fallback)
+        noteAdoptedDiskDate(reread.map(\.modDate) ?? modDate)
         refreshRemainingConflictStateAfterResolution()
         onFilesChanged()
     }
@@ -1882,15 +1855,11 @@ open class DocumentSessionCore {
         }
     }
 
-    /// UIDocument 自己重读了文件（系统收到文件变化后发起的，或这里调用的 revert）：按读到的内容判别，不看修改时间。
+    /// UIDocument 重读了文件（系统收到文件变化后自己发起的，或关稿没关成又重新打开）：按读到的内容判别，不看修改时间。
     ///
     /// 和原件断开以后（在别处被删或移走、iCloud 用不了）不再跟着换内容：同一位置后来出现的文件是另一个文件，
     /// 或者是别的设备改过的版本，这个会话只留着给用户另存或放弃。
     private func handleExternalReload(_ decoded: DecodedDocumentText) {
-        if isCapturingRevertRead {
-            revertReadContents = decoded
-            return
-        }
         guard isLoaded, !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently,
               state.pendingMoveSequence == nil, !state.checkingRemoval, !hasExternalConflict else { return }
         switch classifyDiskContents(decoded) {
@@ -1914,7 +1883,7 @@ open class DocumentSessionCore {
             saved: persisted.text,
             savedEncoding: persisted.encoding,
             editorText: latestTextSnapshot(),
-            documentIsDirty: backing.hasUnsavedChanges
+            documentIsDirty: documentIsDirty
         )
     }
 
@@ -1939,11 +1908,11 @@ open class DocumentSessionCore {
         textRevision += 1
     }
 
-    /// 重新取一次没处理的冲突版本；有，或者 UIDocument 标着冲突，就进冲突（只进不出，出冲突走
-    /// `refreshRemainingConflictStateAfterResolution()`）。
+    /// 重新取一次没处理的冲突版本，有就进冲突（只进不出，出冲突走 `refreshRemainingConflictStateAfterResolution()`）。
+    /// 不看 UIDocument 的 `.inConflict`：它就是这次查询的结果，但晚一拍才更新，版本刚清完时照它判会又被拉回冲突里。
     public func refreshConflictState() {
         guard !isClosed, !isDetached, !isFrozen else { return }
-        if readConflictVersions() || backing.inConflict { hasExternalConflict = true }
+        if readConflictVersions() { hasExternalConflict = true }
     }
 
     // MARK: - 读盘

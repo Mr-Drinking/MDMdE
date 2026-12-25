@@ -16,7 +16,6 @@ final class MemoryDocument: SessionDocument {
     var isMarkdown = false
     var isOriginalClosed = true
     var isEditingDisabled = false
-    var inConflict = false
     var hasConflictVersions = false
     var encoding = DocumentEncoding.utf8
     var fileModificationDate: Date?
@@ -113,6 +112,8 @@ final class MemoryDocument: SessionDocument {
     private var hasOpened = false
 
     func openOriginal() async -> Bool {
+        guard beginReading() else { return false }
+        defer { isReading = false }
         guard let disk = try? await files.read(at: fileURL) else { return false }
         isOriginalClosed = false
         fileModificationDate = disk.modDate
@@ -145,10 +146,36 @@ final class MemoryDocument: SessionDocument {
         return .saved
     }
 
-    func revertOriginal() async -> Bool {
-        guard let disk = try? await files.read(at: fileURL) else { return false }
-        onExternalReload?(DecodedDocumentText(decoding: disk.data))
+    /// 同一篇不许同时有两次打开或重读：真的 `UIDocument` 撞上就抛异常、进程退出。这里记下来，用例核对一次也没有。
+    private(set) var readCollisions = 0
+    private var isReading = false
+
+    private func beginReading() -> Bool {
+        guard !isReading else { readCollisions += 1; return false }
+        isReading = true
         return true
+    }
+
+    /// 文件在别处改了以后，`UIDocument` 会不问任何人就自己重读：途中禁编；读到的交给会话，再清掉改动标记、放开编辑（iOS 27.3 反汇编）。
+    /// 不看有没有没存的字，已经在读就不重复发起。没读成的话文稿变成已关闭，也不放开编辑。
+    /// `beforeDelivery`：已经读到、还没交出去的那一刻。
+    func rereadBySystem(beforeDelivery: () async -> Void = {}) async {
+        guard !isOriginalClosed, !isReading, beginReading() else { return }
+        defer { isReading = false }
+        setEditingDisabled(true)
+        guard let disk = try? await files.read(at: fileURL) else { isOriginalClosed = true; return }
+        defer { setEditingDisabled(false) }
+        await beforeDelivery()
+        guard !isOriginalClosed else { return }
+        onExternalReload?(DecodedDocumentText(decoding: disk.data))
+        fileModificationDate = disk.modDate
+        await Task.yield()
+        clearChanges()
+    }
+
+    private func setEditingDisabled(_ disabled: Bool) {
+        isEditingDisabled = disabled
+        onEditingDisabledChanged?(disabled)
     }
 
     var onOpened: (() -> Void)?

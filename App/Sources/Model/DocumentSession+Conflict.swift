@@ -40,9 +40,7 @@ extension DocumentSession {
         }
         guard isStillResolvable else { return }
         await removeConflictVersionsOnBackground(snapshotVersions)
-        // 通过 UIDocument.revert 同步刷新内部 fileModificationDate 与 .inConflict 状态。编辑器换成 revert 读到的那一版：
-        // 备份之后磁盘又变了的话就是更新的那一版；没读成才用备份前读到的。
-        // 修改时间仍记备份前读到的那次：revert 读到更新的版本时，下次比对会再读一次内容，按内容判定为没变
+        // 收尾时再读一遍，编辑器换成读到的那一版：备份之后磁盘又变了的话就是更新的那一版；没读成才用备份前读到的
         await finishConflictResolutionAdoptingDisk(fallback: decoded, modDate: diskResult.modDate)
     }
 
@@ -179,8 +177,7 @@ extension DocumentSession {
             return
         }
 
-        // 通过 UIDocument.revert 同步刷新内部 fileModificationDate，避免下次编辑触发陈旧时间戳冲突。
-        // 编辑器换成 revert 读到的那一版（这期间磁盘又变了就是更新的那一版），没读成才用写进去的所选版本
+        // 收尾时再读一遍，编辑器换成读到的那一版（这期间磁盘又变了就是更新的那一版），没读成才用写进去的所选版本
         await finishConflictResolutionAdoptingDisk(fallback: chosenDecoded, modDate: writtenModDate)
     }
 

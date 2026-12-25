@@ -530,7 +530,6 @@ final class MarkdownDocument: UIDocument {
 
 extension MarkdownDocument: SessionDocument {
     var isOriginalClosed: Bool { documentState.contains(.closed) }
-    var inConflict: Bool { documentState.contains(.inConflict) }
     var hasConflictVersions: Bool { !unresolvedConflictVersions().isEmpty }
     func clearChanges() { updateChangeCount(.cleared) }
     func openOriginal() async -> Bool { await open() }
@@ -552,7 +551,6 @@ extension MarkdownDocument: SessionDocument {
         if diskChanged { return .diskChanged }
         return success ? .saved : .failed
     }
-    func revertOriginal() async -> Bool { await revert(toContentsOf: fileURL) }
     func closeOriginal() async -> Bool {
         closingOriginal = true
         defer { closingOriginal = false }

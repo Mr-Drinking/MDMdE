@@ -18,6 +18,7 @@ extension SessionTimingTests {
             let w = World()
             let draft = try await w.open("交错")
             let url = draft.fileURL
+            let document = try XCTUnwrap(draft.backing as? MemoryDocument)
             var latest: String?
             var detachedAt: Int?
             var tasks: [Task<Void, Never>] = []
@@ -33,7 +34,7 @@ extension SessionTimingTests {
             }
 
             for step in 0..<30 {
-                switch Int.random(in: 0..<12, using: &rng) {
+                switch Int.random(in: 0..<14, using: &rng) {
                 case 0...2:
                     let text = "输入\(step)"
                     trace.record(text)
@@ -67,6 +68,13 @@ extension SessionTimingTests {
                     let fault = faults.randomElement(using: &rng)!
                     trace.record("写入故障" + (fault.map { "\($0)" } ?? "清除"))
                     w.files.writeFailure = fault
+                case 11...12:
+                    // 可以停在读盘上，也可以读到了还没交出来
+                    let turns = Int.random(in: 0...12, using: &rng)
+                    trace.record("系统自行重读，读到后隔\(turns)拍交出")
+                    tasks.append(Task {
+                        await document.rereadBySystem { for _ in 0..<turns { await Task.yield() } }
+                    })
                 default:
                     if step >= 20, detachedAt == nil {
                         trace.record("断开")
@@ -81,6 +89,10 @@ extension SessionTimingTests {
                     w.files.releaseCoordination()
                     return XCTFail(trace.failure(message))
                 }
+                if document.readCollisions > 0 {
+                    w.files.releaseCoordination()
+                    return XCTFail(trace.failure("系统的重读在途，会话又叫它读了一次"))
+                }
             }
 
             // 收尾：放开协调、清掉故障、走完时钟，等所有任务结束；没断开、没冲突时最后一次保存必须存得进去。
@@ -91,6 +103,15 @@ extension SessionTimingTests {
                 await w.files.clock.advance(by: 5000, waiting: false)
                 await settle()
                 for task in tasks + w.files.clock.startedActions { await task.value }
+            }
+            if !draft.isDetached, !draft.hasExternalConflict {
+                let disk = w.files.text(at: url) ?? ""
+                if !draft.hasUnsavedChanges, Self.trimmed(disk) != Self.trimmed(draft.currentText) {
+                    return XCTFail(trace.failure("信号都停下、没有要存的字，编辑器里却不是磁盘上的这一版“\(disk)”"))
+                }
+                if draft.hasUnsavedChanges, !document.hasUnsavedChanges {
+                    return XCTFail(trace.failure("还有没存的字，系统文稿却当成没有改动"))
+                }
             }
             let saved = await draft.flushSaveIfNeeded()
             if let message = violation() { return XCTFail(trace.failure(message)) }

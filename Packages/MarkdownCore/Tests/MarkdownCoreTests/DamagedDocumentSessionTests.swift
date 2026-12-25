@@ -113,6 +113,25 @@ final class DamagedDocumentSessionTests: XCTestCase {
         XCTAssertEqual(session.encoding, .utf8)
     }
 
+    /// 点了转换、还没打字，系统自己重读了一次（别的程序原样写回原件）：重读会清掉改动标记，转换照样要写进原件。
+    /// 没点转换的，重读以后不能变成有改动。
+    func testConversionSurvivesSystemReread() async throws {
+        let session = try await open(gb18030)
+        let document = try XCTUnwrap(session.backing as? MemoryDocument)
+        await document.rereadBySystem()
+        await session.scheduleExternalModificationCheck(force: true).value
+        XCTAssertFalse(session.hasUnsavedChanges || document.hasUnsavedChanges)
+
+        session.confirmConvertToUTF8AndEdit()
+        await document.rereadBySystem()
+        await session.scheduleExternalModificationCheck(force: true).value
+        XCTAssertTrue(session.hasUnsavedChanges)
+        XCTAssertTrue(document.hasUnsavedChanges)
+        let closed = await session.closeDocument()
+        XCTAssertTrue(closed)
+        XCTAssertEqual(files.text(at: url), "你好，旧编码写的稿子。\n")
+    }
+
     /// 本机有没存的字，原件在别处变成了坏的：进冲突。保留本机的，坏的那一版按原始字节另存；不当成一样的丢掉。
     func testKeepingLocalChangesSavesTheDamagedBytesFirst() async throws {
         let session = try await open(Data(intact.utf8))
@@ -302,21 +321,21 @@ final class DamagedDocumentSessionTests: XCTestCase {
             let pool = SessionPool<DocumentSessionCore>(workspace: files, files: files, backups: SessionBackups(storage: MemoryBackups()))
             pool.backupOrigin = { _, url in BackupOrigin(url: url, fileID: url.path) }
             files.install(versions.randomElement(using: &rng)!, at: url)
+            let document = MemoryDocument(fileURL: url, files: files)
             let session = try XCTUnwrap(pool.obtain(path: "坏稿.md", fileURL: url, reuse: { _ in }) {
-                DocumentSessionCore(
-                    logicalPath: "坏稿.md", document: MemoryDocument(fileURL: self.url, files: files), files: files, clock: files.clock
-                )
+                DocumentSessionCore(logicalPath: "坏稿.md", document: document, files: files, clock: files.clock)
             })
             await session.waitForOpening()
             var tasks: [Task<Void, Never>] = []
 
             func violation() -> String? {
+                if document.readCollisions > 0 { return "系统的重读在途，会话又叫它读了一次" }
                 let copies = files.copies.compactMap(files.data(at:))
                 return files.overwritten.contains { unreadable.contains($0) && !copies.contains($0) } ? "盖掉了坏稿的字节，没有留副本" : nil
             }
 
             for step in 0..<24 {
-                switch Int.random(in: 0..<11, using: &rng) {
+                switch Int.random(in: 0..<13, using: &rng) {
                 case 0...2:
                     let index = Int.random(in: versions.indices, using: &rng)
                     trace.record("外部写成第\(index)份")
@@ -342,6 +361,10 @@ final class DamagedDocumentSessionTests: XCTestCase {
                     let fault: MemoryFileSystem.Failure? = Bool.random(using: &rng) ? .noSpace : nil
                     trace.record(fault == nil ? "写入正常" : "空间满")
                     files.writeFailure = fault
+                case 10...11:
+                    let turns = Int.random(in: 0...12, using: &rng)
+                    trace.record("系统自行重读，读到后隔\(turns)拍交出")
+                    tasks.append(Task { await document.rereadBySystem { for _ in 0..<turns { await Task.yield() } } })
                 default:
                     let milliseconds = Int.random(in: 0...3000, using: &rng)
                     trace.record("推进\(milliseconds)毫秒")

@@ -56,7 +56,7 @@ extension SessionTimingTests {
         w.files.changeObservers.append { _ in
             guard armed.raised else { return }
             armed.raised = false
-            document.inConflict = true
+            document.hasConflictVersions = true
             draft.documentStateChanged(inConflict: true, savingError: false)
         }
         let closed = await draft.closeDocument()
@@ -65,6 +65,109 @@ extension SessionTimingTests {
         XCTAssertTrue(draft.hasExternalConflict)
         XCTAssertTrue(w.pool.session(id: draft.id) === draft)
         XCTAssertEqual(draft.currentText, "关页前的输入")
+    }
+
+    /// TestFlight 构建 50～52 的崩溃：文件在别处改了，系统自己的重读还没读完，我们的检查先载入了新内容。
+    /// 会话不能再叫系统文稿读一次，同一篇同时读两次会抛异常退出。
+    func testCheckLoadsNewContentWhileSystemRereadIsInFlight() async throws {
+        let w = World()
+        let draft = try await w.open("两边都在读")
+        let document = try XCTUnwrap(draft.backing as? MemoryDocument)
+        w.files.writeExternally("别处改的\n", at: draft.fileURL)
+        await document.rereadBySystem {
+            await draft.scheduleExternalModificationCheck(force: true).value
+            XCTAssertEqual(draft.currentText, "别处改的\n", "检查要在系统读完之前载入，不然什么也没测")
+        }
+        await draft.scheduleExternalModificationCheck(force: true).value
+        XCTAssertEqual(document.readCollisions, 0)
+        XCTAssertEqual(draft.currentText, "别处改的\n")
+        XCTAssertFalse(draft.hasExternalConflict || draft.hasUnsavedChanges)
+        XCTAssertEqual(document.fileModificationDate, w.files.modificationDate(at: draft.fileURL))
+
+        draft.applyExternalBatchReplacement("接着写")
+        let saved = await draft.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(w.files.text(at: draft.fileURL), "接着写\n")
+        let closed = await draft.closeDocument()
+        XCTAssertTrue(closed)
+    }
+
+    /// 系统读到的是前一版，交出来之前磁盘又变了、我们的检查已经载入新的一版：编辑器最后要停在磁盘上的这一版。
+    func testStaleSystemRereadDoesNotStick() async throws {
+        let w = World()
+        let draft = try await w.open("交来的过期了")
+        let document = try XCTUnwrap(draft.backing as? MemoryDocument)
+        w.files.writeExternally("第二版\n", at: draft.fileURL)
+        await document.rereadBySystem {
+            w.files.writeExternally("第三版\n", at: draft.fileURL)
+            await draft.scheduleExternalModificationCheck(force: true).value
+            XCTAssertEqual(draft.currentText, "第三版\n")
+        }
+        await draft.scheduleExternalModificationCheck().value
+        XCTAssertEqual(draft.currentText, "第三版\n")
+        XCTAssertFalse(draft.hasExternalConflict || draft.hasUnsavedChanges)
+        XCTAssertEqual(document.readCollisions, 0)
+    }
+
+    /// 系统重读完会清掉改动标记，不管编辑器里有没有没存的字。放开编辑时要补标，不然系统的自动保存以为没有改动。
+    func testUnsavedTextStaysMarkedAfterSystemReread() async throws {
+        let w = World()
+        let draft = try await w.open("还没存")
+        let document = try XCTUnwrap(draft.backing as? MemoryDocument)
+        await document.rereadBySystem()
+        XCTAssertFalse(document.hasUnsavedChanges, "没有改动的不能标成有改动")
+        draft.applyExternalBatchReplacement("还没存的字")
+        await document.rereadBySystem()
+        XCTAssertEqual(draft.currentText, "还没存的字")
+        XCTAssertFalse(draft.hasExternalConflict)
+        XCTAssertTrue(document.hasUnsavedChanges)
+        let saved = await draft.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertFalse(document.hasUnsavedChanges)
+    }
+
+    /// 冲突版本清掉以后，系统的「冲突中」标记晚一拍才更新：照它判会被拉回冲突里，没有版本可选，也出不来。
+    /// 真的又来了冲突版本，照常要进冲突。
+    func testLateConflictSignalAfterResolutionDoesNotReenterConflict() async throws {
+        let w = World()
+        let draft = try await w.open("晚到的标记")
+        let document = try XCTUnwrap(draft.backing as? MemoryDocument)
+        document.hasConflictVersions = true
+        draft.documentStateChanged(inConflict: true, savingError: false)
+        XCTAssertTrue(draft.hasExternalConflict)
+        await draft.resolveConflictInQueue {
+            document.hasConflictVersions = false
+            await draft.finishConflictResolutionAdoptingDisk(fallback: DecodedDocumentText(decoding: Data("原文\n".utf8)), modDate: nil)
+        }
+        XCTAssertFalse(draft.hasExternalConflict)
+
+        draft.documentStateChanged(inConflict: true, savingError: false)
+        await draft.scheduleExternalModificationCheck(force: true).value
+        XCTAssertFalse(draft.hasExternalConflict)
+        XCTAssertTrue(draft.canEdit)
+
+        document.hasConflictVersions = true
+        await draft.scheduleExternalModificationCheck(force: true).value
+        XCTAssertTrue(draft.hasExternalConflict)
+    }
+
+    /// 冲突处理收尾那次读盘没读成：先用手上的一版，但不能把磁盘现在的时间当成读过的，下次比对要去读。
+    func testUnreadFinalVersionIsReadByTheNextCheck() async throws {
+        let w = World()
+        let draft = try await w.open("收尾没读成")
+        let url = draft.fileURL
+        draft.hasExternalConflict = true
+        w.files.writeExternally("没读到的一版\n", at: url)
+        await draft.resolveConflictInQueue {
+            w.files.contentFailure = .interrupted
+            await draft.finishConflictResolutionAdoptingDisk(fallback: DecodedDocumentText(decoding: Data("手上的一版\n".utf8)), modDate: nil)
+            w.files.contentFailure = nil
+        }
+        XCTAssertFalse(draft.hasExternalConflict)
+        XCTAssertEqual(draft.currentText, "手上的一版\n")
+        await draft.scheduleExternalModificationCheck().value
+        XCTAssertEqual(draft.currentText, "没读到的一版\n")
+        XCTAssertFalse(draft.hasExternalConflict)
     }
 
     /// R6：文件操作关闭目录内文稿期间，乙在外部被移进这个目录。乙不跟随外部移动，

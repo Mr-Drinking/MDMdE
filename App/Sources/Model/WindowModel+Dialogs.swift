@@ -265,7 +265,7 @@ extension WindowModel {
             sessions.session(id: request.sessionID)?.needsAttentionBeforeLeaving != true
                 || !tabs.contains { request.tabIDs.contains($0.id) && sessionIDByTab[$0.id] == request.sessionID }
         case .conflictReload(let request): request.target(in: sessions)?.hasExternalConflict != true
-        case .utf8Convert(let request): request.target(in: sessions)?.requiresUTF8Conversion != true
+        case .utf8Convert(let request): request.target(in: sessions)?.encoding.canConvertToUTF8 != true
         case .deleteSection(let request): request.target(in: sessions) == nil
         // 标题里写着名字，换了名字也作废
         case .removeWorkspace(let request):

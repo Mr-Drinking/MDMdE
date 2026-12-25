@@ -18,11 +18,10 @@ final class MemoryDocument: SessionDocument {
     var isEditingDisabled = false
     var inConflict = false
     var hasConflictVersions = false
-    var isLossyOrLegacy = false
-    var detectedLegacyEncodingName: String?
+    var encoding = DocumentEncoding.utf8
     var fileModificationDate: Date?
     var lastWrittenModificationDate: Date?
-    var lastSavedContents = (text: DocumentSaveSnapshot(loadedText: ""), legacyEncodingName: String?.none)
+    var lastSavedContents = (text: DocumentSaveSnapshot(loadedText: ""), encoding: DocumentEncoding.utf8)
     var revisionProvider: (() -> Int)?
     var textProvider: (() -> String?)?
     var onExternalReload: ((DecodedDocumentText) -> Void)?
@@ -95,24 +94,15 @@ final class MemoryDocument: SessionDocument {
     func lockWritesPermanently() { permanent = true }
     func clearChanges() { savedEdits = edits }
 
-    func decode(_ data: Data) -> DecodedDocumentText {
-        let value = TextNormalizer.decodeUTF8(data)
-        return DecodedDocumentText(
-            text: value?.text ?? String(decoding: data, as: UTF8.self), report: value?.report ?? NormalizationReport(),
-            legacyEncodingName: value == nil ? "未知" : nil, isLossyOrLegacy: value == nil, fingerprint: SessionBackup.digest(data)
-        )
-    }
-
     func acceptDiskContents(_ decoded: DecodedDocumentText) {
         text = decoded.text
-        isLossyOrLegacy = decoded.isLossyOrLegacy
-        detectedLegacyEncodingName = decoded.legacyEncodingName
-        lastSavedContents = (DocumentSaveSnapshot(loadedText: decoded.text, fingerprint: decoded.fingerprint), detectedLegacyEncodingName)
+        encoding = decoded.encoding
+        lastSavedContents = (DocumentSaveSnapshot(loadedText: decoded.text, fingerprint: decoded.fingerprint), decoded.encoding)
         files.noteAdopted(decoded.text, at: fileURL)
     }
 
-    func recordSavedSnapshot(_ snapshot: DocumentSaveSnapshot, legacyEncodingName: String?) {
-        lastSavedContents = (snapshot, legacyEncodingName)
+    func recordSavedSnapshot(_ snapshot: DocumentSaveSnapshot, encoding: DocumentEncoding) {
+        lastSavedContents = (snapshot, encoding)
     }
 
     func recordDiskFingerprint(_ fingerprint: Data?) {
@@ -127,10 +117,10 @@ final class MemoryDocument: SessionDocument {
         isOriginalClosed = false
         fileModificationDate = disk.modDate
         if hasOpened {
-            onExternalReload?(decode(disk.data))
+            onExternalReload?(DecodedDocumentText(decoding: disk.data))
         } else {
             hasOpened = true
-            acceptDiskContents(decode(disk.data))
+            acceptDiskContents(DecodedDocumentText(decoding: disk.data))
         }
         onOpened?()
         return true
@@ -149,7 +139,7 @@ final class MemoryDocument: SessionDocument {
         } catch MemoryFileSystem.Failure.changed { return .diskChanged }
         catch { return .failed }
         savedEdits = revision
-        lastSavedContents = (copy, nil)
+        lastSavedContents = (copy, .utf8)
         lastWrittenModificationDate = files.modificationDate(at: fileURL)
         onDidSaveToDisk?()
         return .saved
@@ -157,7 +147,7 @@ final class MemoryDocument: SessionDocument {
 
     func revertOriginal() async -> Bool {
         guard let disk = try? await files.read(at: fileURL) else { return false }
-        onExternalReload?(decode(disk.data))
+        onExternalReload?(DecodedDocumentText(decoding: disk.data))
         return true
     }
 

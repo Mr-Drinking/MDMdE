@@ -72,7 +72,7 @@ final class DocumentSessionTests: XCTestCase {
         let legacy = try XCTUnwrap("原文。\n".data(using: .utf16))
         try legacy.write(to: url)
         let session = await openSession(url)
-        XCTAssertTrue(session.requiresUTF8Conversion)
+        XCTAssertTrue(session.encoding.canConvertToUTF8)
         session.confirmConvertToUTF8AndEdit()
         session.applyExternalBatchReplacement("编辑。\n\n")
 
@@ -83,6 +83,46 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "编辑。\n")
         XCTAssertFalse(session.hasExternalConflict)
         _ = await session.closeDocument()
+    }
+
+    /// 少了一个字节的中文稿：按 UTF-8 显示，只读，不能转换，重读、离开都不动原件。
+    /// 没打开时读到的（全文搜索、反向链接）和打开看到的是同一份字。原件修好了就能写。
+    func testUTF8DocumentMissingAByteStaysReadOnlyUntilRepaired() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let short = "# 周记\n\n今天把第三章的草稿改完了，明天开始写第四章。下午去了一趟图书馆。\n"
+        let long = String(repeating: short + "\n- 买牛奶\n- 回信\n\n", count: 18)
+        for (text, offset) in [(short, 12), (short, 40), (short, 61), (long, 700), (long, 1501), (long, 2002)] {
+            var bytes = Data(text.utf8)
+            // 往后找到汉字的字节再去掉
+            while bytes[bytes.startIndex + offset] < 0x80 { bytes.insert(contentsOf: "字".utf8, at: bytes.startIndex + offset) }
+            let intact = bytes
+            bytes.remove(at: bytes.startIndex + offset)
+            try bytes.write(to: url)
+
+            let session = await openSession(url)
+            XCTAssertEqual(session.encoding, .damaged, "\(offset)")
+            XCTAssertTrue(session.currentText.contains("\u{FFFD}"))
+            XCTAssertTrue(session.currentText.contains("下午去了一趟图书馆。"))
+            let unopened = try await WorkspaceStore.loadText(from: url)
+            XCTAssertEqual(unopened, session.currentText)
+            session.confirmConvertToUTF8AndEdit()
+            session.applyExternalBatchReplacement("改过的字")
+            XCTAssertFalse(session.canEdit || session.hasUnsavedChanges)
+            await session.scheduleExternalModificationCheck(force: true).value
+            let left = await session.flushSaveIfNeeded()
+            XCTAssertTrue(left)
+            XCTAssertEqual(try Data(contentsOf: url), bytes)
+
+            try intact.write(to: url)
+            await session.scheduleExternalModificationCheck(force: true).value
+            XCTAssertTrue(session.canEdit)
+            session.applyExternalBatchReplacement("接着写。")
+            let saved = await session.flushSaveIfNeeded()
+            XCTAssertTrue(saved)
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "接着写。\n")
+            _ = await session.closeDocument()
+        }
     }
 
     func testDirtySessionKeepsItsTextWhenExternalChangesPreventClosing() async throws {
@@ -703,11 +743,11 @@ final class DocumentSessionTests: XCTestCase {
         let legacyURL = directory.appending(path: "旧编码.md")
         try XCTUnwrap("旧编码正文。\n".data(using: .utf16)).write(to: legacyURL)
         let legacy = await openSession(legacyURL, path: "笔记/旧编码.md")
-        XCTAssertTrue(legacy.requiresUTF8Conversion)
+        XCTAssertTrue(legacy.encoding.canConvertToUTF8)
         legacy.detach(.deletedRemotely)
         let revisionBefore = legacy.mutationRevision
         legacy.confirmConvertToUTF8AndEdit()
-        XCTAssertTrue(legacy.requiresUTF8Conversion, "原件已经没了，不该再放开编辑")
+        XCTAssertTrue(legacy.encoding.canConvertToUTF8, "原件已经没了，不该再放开编辑")
         XCTAssertEqual(legacy.mutationRevision, revisionBefore)
         XCTAssertFalse(legacy.hasUnsavedChanges, "没有改动的已删文稿不该变成有改动")
         await legacy.discardAndCloseDocument()
@@ -934,7 +974,7 @@ final class DocumentSessionTests: XCTestCase {
         win.openFile(legacyPath)
         let legacy = try XCTUnwrap(win.documentSession(for: legacyPath))
         try await waitUntil { legacy.isLoaded }
-        XCTAssertTrue(legacy.requiresUTF8Conversion)
+        XCTAssertTrue(legacy.encoding.canConvertToUTF8)
         let legacyFlushed = await legacy.flushSaveIfNeeded()
         XCTAssertTrue(legacyFlushed)
         let legacyTab = win.selectedID
@@ -950,7 +990,7 @@ final class DocumentSessionTests: XCTestCase {
         win.openFile(importedPath)
         let imported = try XCTUnwrap(win.documentSession(for: importedPath))
         try await waitUntil { imported.isLoaded }
-        XCTAssertTrue(imported.requiresUTF8Conversion)
+        XCTAssertTrue(imported.encoding.canConvertToUTF8)
         let importedTab = win.selectedID
         win.closeTab(importedTab)
         try await waitUntil { !win.tabs.contains { $0.id == importedTab } }

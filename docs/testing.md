@@ -104,6 +104,7 @@ test "$(plutil -extract LSSupportsOpeningDocumentsInPlace raw "$APP/Info.plist")
 | 组 | 测什么 | 用例 |
 | --- | --- | --- |
 | `SESSION` | 会话打开、保存、关闭 | 包：`testRandomSessionSequences` |
+| `DAMAGE` | 原件坏了又修好时的输入、转换、冲突处理 | 包：`testRandomDamageSequencesNeverLoseBytes` |
 | `RETENTION` | 会话去留 | 包：`testRandomRetentionSequences` |
 | `BACKUP` | 备份写到一半中断 | 包：`testRandomBackupSequences` |
 | `INTERLEAVE`、`QUEUE` | 等待途中插进别的操作、排队 | 包：`testRandomInterleavedSessionSequences`、`testRandomQueuedSessionSequences` |

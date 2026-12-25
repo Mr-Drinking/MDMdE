@@ -4,7 +4,7 @@
 
 // 更改写不回原文件时的几处界面文字（修复重构计划 3E-6、R11）：
 //   · 关标签页、切走文稿时这一篇离不开，弹的补救框（`WindowDialogs`）：四种原因各自的标题、说明和按钮；
-//   · 文稿页顶部的横幅（`DocumentTabView`）：iCloud 冻结（不正常、恢复待重载）、和原件断开（已在别处被删除/移走）、有冲突没解决。
+//   · 文稿页顶部的横幅（`DocumentTabView`）：iCloud 冻结（不正常、恢复待重载）、和原件断开（已在别处被删除/移走）、有冲突没解决、因编码只读。
 // 界面只取用，模型测试逐字钉住（`UnsavedChangesWordingTests`）；文件操作被挡下时的说明在 `FileOperationBlocked`。
 
 import Foundation
@@ -156,4 +156,17 @@ struct DocumentBannerWording: Equatable {
         title: "这篇文稿已在别处被修改",
         message: "解决冲突后可继续编辑。未选中的不同版本会自动另存为“冲突副本”。"
     )
+
+    /// 因为编码只读。只有完好的旧编码有「转为UTF-8并编辑」（`DocumentEncoding.canConvertToUTF8`）。
+    static func readOnly(_ encoding: DocumentEncoding) -> DocumentBannerWording {
+        let message = switch encoding {
+        case .utf8, .legacy:
+            "这篇文稿不是UTF-8编码\(encoding.legacyName.map { "（检测为\($0)）" } ?? "")。直接编辑可能导致部分文字丢失。"
+        case .damaged:
+            "文件有损坏，无法读出的文字显示为“\u{FFFD}”。为保留原来的内容，无法编辑。"
+        case .undetermined:
+            "无法确定文字编码，文件也可能有损坏，显示的文字可能不正确。为保留原来的内容，无法编辑。"
+        }
+        return DocumentBannerWording(title: "以只读方式打开", message: message)
+    }
 }

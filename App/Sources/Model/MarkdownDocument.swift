@@ -4,8 +4,8 @@
 
 // 每篇打开的文稿对应一个 UIDocument（ADR-007）：
 //   · 自动保存、安全原子写入；
-//   · 读入先按严格 UTF-8（去 BOM、统一 LF），失败再按非有损 GB 18030 / Big5 / UTF-16 探测；
-//   · 非 UTF-8 或解码有损文件以只读态打开，需用户确认「转为 UTF-8 并编辑」后才允许写盘；
+//   · 读入怎么认编码在 `MarkdownCore.DecodedDocumentText`；
+//   · 不是 UTF-8 的以只读态打开：完好的旧编码由用户确认「转为 UTF-8 并编辑」后才允许写盘，有损坏的不能转换；
 //   · 外部修改冲突期间严格锁死写盘（暂停 autosave 与保存），覆写 presentedItemDidChange 感知前台外部修改，
 //     支持 NSFileVersion 冲突版本查看与解决，每次落盘同步回调更新修改时间。
 
@@ -25,7 +25,7 @@ private nonisolated final class DocumentWriteState: Sendable {
         var eventSequence: UInt64 = 0
         var confirmedEvent: UInt64 = 0
         var completed: (sequence: UInt64, destination: URL?)?
-        var saved = (text: DocumentSaveSnapshot(loadedText: ""), legacyEncodingName: String?.none)
+        var saved = (text: DocumentSaveSnapshot(loadedText: ""), encoding: DocumentEncoding.utf8)
         var writtenModificationDate: Date?
     }
 
@@ -89,13 +89,13 @@ private nonisolated final class DocumentWriteState: Sendable {
         return guardClosure?() ?? true
     }
 
-    var lastSavedContents: (text: DocumentSaveSnapshot, legacyEncodingName: String?) {
+    var lastSavedContents: (text: DocumentSaveSnapshot, encoding: DocumentEncoding) {
         state.withLock { $0.saved }
     }
 
-    func recordSavedSnapshot(_ snapshot: DocumentSaveSnapshot, legacyEncodingName: String?) {
+    func recordSavedSnapshot(_ snapshot: DocumentSaveSnapshot, encoding: DocumentEncoding) {
         state.withLock {
-            $0.saved = (snapshot, legacyEncodingName)
+            $0.saved = (snapshot, encoding)
             $0.writtenModificationDate = nil
         }
     }
@@ -123,7 +123,7 @@ private nonisolated final class DocumentWriteState: Sendable {
         replacing before: ImportDiskIdentity?, with after: ImportDiskIdentity?
     ) {
         state.withLock {
-            $0.saved = (snapshot, nil)
+            $0.saved = (snapshot, .utf8)
             $0.writtenModificationDate = modificationDate
             if let before, let after { $0.ownReplacements = $0.ownReplacements.suffix(255) + [(before, after)] }
         }
@@ -159,16 +159,13 @@ final class MarkdownDocument: UIDocument {
     /// 最近一次读入时的换行与 BOM 归一化报告。
     private(set) var lastNormalizationReport = NormalizationReport()
 
-    /// 若读入时非 UTF-8 或解码存在替换字符，记录编码名称。
-    private(set) var detectedLegacyEncodingName: String?
-
-    /// 是否非 UTF-8 或存在有损解码（为 true 时禁止静默写盘，需用户明确确认转换）。
-    private(set) var isLossyOrLegacy = false
+    /// 最近一次读入的原件是什么编码。
+    private(set) var encoding = DocumentEncoding.utf8
 
     /// 是否已经完成首次打开。
     private(set) var hasOpened = false
 
-    var lastSavedContents: (text: DocumentSaveSnapshot, legacyEncodingName: String?) { writeState.lastSavedContents }
+    var lastSavedContents: (text: DocumentSaveSnapshot, encoding: DocumentEncoding) { writeState.lastSavedContents }
 
     /// 最近一次写盘完成时文件的修改时间（写盘队列上当场读的）。保存一返回就能同步取到，不必等 `onDidSaveToDisk` 回主线程。
     var lastWrittenModificationDate: Date? { writeState.lastWrittenModificationDate }
@@ -205,7 +202,7 @@ final class MarkdownDocument: UIDocument {
     var textProvider: (() -> String?)?
 
     /// 先将读到的外部版本交给会话判断，再决定是否替换当前文本及保存基准。
-    var onExternalReload: ((DecodedTextResult) -> Void)?
+    var onExternalReload: ((DecodedDocumentText) -> Void)?
 
     /// UIDocument 状态变化（如冲突、保存失败）回调。
     var onStateChanged: ((UIDocument.State) -> Void)?
@@ -486,7 +483,7 @@ final class MarkdownDocument: UIDocument {
             throw CocoaError(.fileReadCorruptFile)
         }
 
-        let decoded = Self.decodeText(from: rawData)
+        let decoded = DecodedDocumentText(decoding: rawData)
         if hasOpened {
             onExternalReload?(decoded)
         } else {
@@ -495,16 +492,15 @@ final class MarkdownDocument: UIDocument {
         }
     }
 
-    func acceptDiskContents(_ decoded: DecodedTextResult) {
+    func acceptDiskContents(_ decoded: DecodedDocumentText) {
         lastNormalizationReport = decoded.report
-        detectedLegacyEncodingName = decoded.legacyEncodingName
-        isLossyOrLegacy = decoded.isLossyOrLegacy
+        encoding = decoded.encoding
         text = decoded.text
-        writeState.recordSavedSnapshot(DocumentSaveSnapshot(loadedText: decoded.text, fingerprint: decoded.fingerprint), legacyEncodingName: decoded.legacyEncodingName)
+        writeState.recordSavedSnapshot(DocumentSaveSnapshot(loadedText: decoded.text, fingerprint: decoded.fingerprint), encoding: decoded.encoding)
     }
 
-    func recordSavedSnapshot(_ snapshot: DocumentSaveSnapshot, legacyEncodingName: String?) {
-        writeState.recordSavedSnapshot(snapshot, legacyEncodingName: legacyEncodingName)
+    func recordSavedSnapshot(_ snapshot: DocumentSaveSnapshot, encoding: DocumentEncoding) {
+        writeState.recordSavedSnapshot(snapshot, encoding: encoding)
     }
 
     func recordDiskFingerprint(_ fingerprint: Data?) {
@@ -530,72 +526,6 @@ final class MarkdownDocument: UIDocument {
             try? version.remove()
         }
     }
-
-    // MARK: - 严格无损解码：严格 UTF-8 优先，失败再按非有损 GB 18030 / Big5 / UTF-16 探测（ADR-007）
-
-    typealias DecodedTextResult = DecodedDocumentText
-
-    /// 纯函数，任何线程都能调用（全文搜索在后台任务里用它解码磁盘上的文稿）。
-    nonisolated static func decodeText(from data: Data) -> DecodedTextResult {
-        if let utf8 = TextNormalizer.decodeUTF8(data) {
-            return DecodedTextResult(text: utf8.text, report: utf8.report, legacyEncodingName: nil, isLossyOrLegacy: false, fingerprint: SessionBackup.digest(data))
-        }
-
-        // 非 UTF-8 候选编码（禁用有损转换，去掉无条件匹配任意字节的 ISO-8859-1）
-        let gb18030 = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
-        let big5 = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.big5.rawValue))
-        let candidates: [(String.Encoding, String)] = [
-            (String.Encoding(rawValue: gb18030), "GB18030"),
-            (String.Encoding(rawValue: big5), "Big5"),
-            (.utf16, "UTF-16"),
-            (.utf16LittleEndian, "UTF-16 LE"),
-            (.utf16BigEndian, "UTF-16 BE"),
-        ]
-
-        var converted: NSString?
-        var usedLossy: ObjCBool = false
-        let suggestedRaw = NSString.stringEncoding(
-            for: data,
-            encodingOptions: [
-                .suggestedEncodingsKey: candidates.map { $0.0.rawValue },
-                .useOnlySuggestedEncodingsKey: true,
-                .allowLossyKey: false,
-            ],
-            convertedString: &converted,
-            usedLossyConversion: &usedLossy
-        )
-
-        if let converted, !usedLossy.boolValue {
-            let normalized = normalizeNewlinesOnly(converted as String)
-            let name = candidates.first(where: { $0.0.rawValue == suggestedRaw })?.1 ?? "传统编码"
-            return DecodedTextResult(text: normalized.text, report: normalized.report, legacyEncodingName: name, isLossyOrLegacy: true, fingerprint: SessionBackup.digest(data))
-        }
-
-        for (encoding, name) in candidates {
-            if let str = String(data: data, encoding: encoding) {
-                let normalized = normalizeNewlinesOnly(str)
-                return DecodedTextResult(text: normalized.text, report: normalized.report, legacyEncodingName: name, isLossyOrLegacy: true, fingerprint: SessionBackup.digest(data))
-            }
-        }
-
-        // 只读容错展示：包含无法识别字节时绝不静默写回磁盘
-        let fallback = String(decoding: data, as: UTF8.self)
-        let normalized = normalizeNewlinesOnly(fallback)
-        return DecodedTextResult(
-            text: normalized.text,
-            report: normalized.report,
-            legacyEncodingName: "包含无法识别字节的编码",
-            isLossyOrLegacy: true, fingerprint: SessionBackup.digest(data)
-        )
-    }
-
-    nonisolated private static func normalizeNewlinesOnly(_ raw: String) -> (text: String, report: NormalizationReport) {
-        let data = Data(raw.utf8)
-        if let result = TextNormalizer.decodeUTF8(data) {
-            return result
-        }
-        return (raw, NormalizationReport())
-    }
 }
 
 extension MarkdownDocument: SessionDocument {
@@ -603,7 +533,6 @@ extension MarkdownDocument: SessionDocument {
     var inConflict: Bool { documentState.contains(.inConflict) }
     var hasConflictVersions: Bool { !unresolvedConflictVersions().isEmpty }
     func clearChanges() { updateChangeCount(.cleared) }
-    func decode(_ data: Data) -> DecodedDocumentText { Self.decodeText(from: data) }
     func openOriginal() async -> Bool { await open() }
     func saveOriginal(overwriting fingerprint: Data) async -> SessionSaveResult {
         let attempt = WriteAttempt(expected: fingerprint)

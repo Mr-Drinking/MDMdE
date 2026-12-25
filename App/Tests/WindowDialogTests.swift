@@ -241,9 +241,9 @@ final class WindowDialogTests: XCTestCase {
             for button in ["取消", title] {
                 win.ask(dialog(PendingDocumentAction(path: path, sessionID: session.id, revision: session.mutationRevision)))
                 XCTAssertTrue(win.press(button))
-                if button == "取消" { XCTAssertTrue(session.hasExternalConflict || session.requiresUTF8Conversion) }
+                if button == "取消" { XCTAssertTrue(session.hasExternalConflict || session.encoding.isReadOnly) }
             }
-            try await waitUntil { !session.hasExternalConflict && !session.requiresUTF8Conversion && session.canEdit }
+            try await waitUntil { !session.hasExternalConflict && !session.encoding.isReadOnly && session.canEdit }
             XCTAssertEqual(session.currentText, path == conflicted ? "磁盘上的\n" : "旧编码的字\n")
         }
     }
@@ -325,7 +325,24 @@ final class WindowDialogTests: XCTestCase {
         await app.store.rescanAllWorkspacesAsync()
         app.second.openFile(legacy)
         let old = try await loadedSession(legacy, in: app.second)
-        XCTAssertTrue(old.requiresUTF8Conversion)
+        XCTAssertTrue(old.encoding.canConvertToUTF8)
+        // 问着的时候原件在别处坏了一个字节：不能转换了，撤下；晚到的确认也不算
+        let url = try XCTUnwrap(app.store.url(for: legacy)), intact = try Data(contentsOf: url)
+        var damaged = Data("中文内容，坏了一个字节，不能转换。\n".utf8)
+        damaged.remove(at: 7)
+        let convert = PendingDocumentAction(path: legacy, sessionID: old.id, revision: old.mutationRevision)
+        win.ask(.utf8Convert(convert))
+        try damaged.write(to: url)
+        await old.scheduleExternalModificationCheck(force: true).value
+        XCTAssertEqual(old.encoding, .damaged)
+        try await waitUntil { win.pendingUTF8Convert == nil }
+        win.confirmUTF8Conversion(convert)
+        XCTAssertFalse(old.canEdit)
+        XCTAssertEqual(try Data(contentsOf: url), damaged)
+        try intact.write(to: url)
+        await old.scheduleExternalModificationCheck(force: true).value
+        XCTAssertTrue(old.encoding.canConvertToUTF8)
+
         win.ask(.utf8Convert(PendingDocumentAction(path: legacy, sessionID: old.id, revision: old.mutationRevision)))
         old.confirmConvertToUTF8AndEdit()
         try await waitUntil { win.pendingUTF8Convert == nil }

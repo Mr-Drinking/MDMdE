@@ -80,9 +80,11 @@ public struct SessionBackup: Codable, Sendable {
     /// 分不出来，交给用户在冲突里选，不悄悄写进去。
     @available(macOS 14, iOS 17, *)
     @MainActor
-    func recovery(fingerprint current: Data?, at location: BackupOrigin?) -> Recovery {
+    func recovery(fingerprint current: Data?, encoding: DocumentEncoding, at location: BackupOrigin?) -> Recovery {
         let decision = recovery(fingerprint: current)
-        return decision == .resume && !origin.matches(location) ? .conflict : decision
+        // 指纹一样就是同一串字节，认出来的编码却和写备份时不同：备份里的字是照错的编码读的，接着存就盖掉了原件
+        let isSameReading = encoding.isIntact && encoding.legacyName == legacyEncoding
+        return decision == .resume && !(isSameReading && origin.matches(location)) ? .conflict : decision
     }
 
     @available(macOS 14, iOS 17, *)

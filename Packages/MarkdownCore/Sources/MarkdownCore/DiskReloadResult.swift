@@ -17,20 +17,21 @@ public enum DiskReloadResult: Sendable, Equatable {
 
     /// - Parameters:
     ///   - diskText: 刚从磁盘读到并解码的文字（已去 BOM、统一成 LF）。
-    ///   - diskEncodingName: 磁盘版本的非 UTF-8 编码名；UTF-8 为 nil。
+    ///   - diskEncoding: 磁盘版本的编码。
     ///   - saved: 上次读入或保存的版本。
-    ///   - savedEncodingName: 上次读入时的非 UTF-8 编码名；UTF-8 为 nil。
+    ///   - savedEncoding: 上次读入或保存时的编码。
     ///   - editorText: 编辑器里现在的文字。
     ///   - documentIsDirty: 文稿是否标着有改动（文字改回原样时这个标记还在）。
     public static func classify(
         diskText: String,
-        diskEncodingName: String?,
+        diskEncoding: DocumentEncoding,
         saved: DocumentSaveSnapshot,
-        savedEncodingName: String?,
+        savedEncoding: DocumentEncoding,
         editorText: String,
         documentIsDirty: Bool
     ) -> DiskReloadResult {
-        let sameEncoding = diskEncodingName == savedEncodingName
+        // 不完好的不按文字比：字节一样的，调用方先按指纹认出来了
+        let sameEncoding = diskEncoding.isIntact && diskEncoding == savedEncoding
         if sameEncoding, DocumentSaveSnapshot.sameText(diskText, saved.diskText) {
             return .unchanged
         }

@@ -308,7 +308,7 @@ final class WindowPendingRequestTests: XCTestCase {
         await app.store.rescanAllWorkspacesAsync()
         app.second.openFile(legacy)
         let legacySession = try await loadedSession(legacy, in: app.second)
-        XCTAssertTrue(legacySession.requiresUTF8Conversion)
+        XCTAssertTrue(legacySession.encoding.canConvertToUTF8)
         func raiseFollowingRequests() {
             for (session, isConversion) in [(insideSession, false), (legacySession, true)] {
                 let request = PendingDocumentAction(path: session.logicalPath, sessionID: session.id, revision: session.mutationRevision)

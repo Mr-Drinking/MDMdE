@@ -25,22 +25,6 @@ public struct SavedViewportSnapshot: Codable, Equatable, Sendable {
     }
 }
 
-public struct DecodedDocumentText: Sendable {
-    public let text: String
-    public let report: NormalizationReport
-    public let legacyEncodingName: String?
-    public let isLossyOrLegacy: Bool
-    public let fingerprint: Data?
-
-    public init(text: String, report: NormalizationReport, legacyEncodingName: String?, isLossyOrLegacy: Bool, fingerprint: Data? = nil) {
-        self.fingerprint = fingerprint
-        self.text = text
-        self.report = report
-        self.legacyEncodingName = legacyEncodingName
-        self.isLossyOrLegacy = isLossyOrLegacy
-    }
-}
-
 public enum UnsavedCloseReason: Equatable, Sendable {
     /// 改动存不进原件（原件暂时用不了、没有权限、磁盘满）。
     case saveFailed
@@ -72,11 +56,10 @@ public protocol SessionDocument: SessionFileEvents {
     var isOriginalClosed: Bool { get }
     var inConflict: Bool { get }
     var hasConflictVersions: Bool { get }
-    var isLossyOrLegacy: Bool { get }
-    var detectedLegacyEncodingName: String? { get }
+    var encoding: DocumentEncoding { get }
     var fileModificationDate: Date? { get set }
     var lastWrittenModificationDate: Date? { get }
-    var lastSavedContents: (text: DocumentSaveSnapshot, legacyEncodingName: String?) { get }
+    var lastSavedContents: (text: DocumentSaveSnapshot, encoding: DocumentEncoding) { get }
     var revisionProvider: (() -> Int)? { get set }
     /// 编辑器里的正文。会话已经释放时返回空，这时不写盘。
     var textProvider: (() -> String?)? { get set }
@@ -87,9 +70,8 @@ public protocol SessionDocument: SessionFileEvents {
     func noteUserEdit()
     func lockWritesPermanently()
     func clearChanges()
-    func decode(_ data: Data) -> DecodedDocumentText
     func acceptDiskContents(_ decoded: DecodedDocumentText)
-    func recordSavedSnapshot(_ snapshot: DocumentSaveSnapshot, legacyEncodingName: String?)
+    func recordSavedSnapshot(_ snapshot: DocumentSaveSnapshot, encoding: DocumentEncoding)
     func recordDiskFingerprint(_ fingerprint: Data?)
     func openOriginal() async -> Bool
     func saveOriginal(overwriting fingerprint: Data) async -> SessionSaveResult

@@ -890,7 +890,7 @@ extension ExternalDocumentMoveTests {
         try XCTUnwrap("原文。\n".data(using: .utf16)).write(to: url)
         app.first.openFile(doc)
         let session = try await loadedSession(doc, in: app.first)
-        XCTAssertTrue(session.requiresUTF8Conversion)
+        XCTAssertTrue(session.encoding.canConvertToUTF8)
         let renamedURL = url.deletingLastPathComponent().appending(path: "旧编码改名.md")
         let action = PendingDocumentAction(path: doc, sessionID: session.id, revision: session.mutationRevision)
         let before = try Data(contentsOf: url)
@@ -898,7 +898,7 @@ extension ExternalDocumentMoveTests {
         session.document.presentedItemDidMove(to: renamedURL)
         XCTAssertNil(action.target(in: app.shared.sessions))
         session.confirmConvertToUTF8AndEdit()
-        XCTAssertTrue(session.requiresUTF8Conversion)
+        XCTAssertTrue(session.encoding.canConvertToUTF8)
         XCTAssertEqual(session.mutationRevision, action.revision)
         try await waitUntil { session.isDetached }
         XCTAssertEqual(try Data(contentsOf: renamedURL), before)
@@ -1500,7 +1500,7 @@ extension ExternalDocumentMoveTests {
         let fresh = try await loadedSession(source, in: win)
         XCTAssertNotEqual(fresh.id, original.id)
         XCTAssertEqual(fresh.currentText, "同名的新文件。\n")
-        XCTAssertTrue(fresh.requiresUTF8Conversion)
+        XCTAssertTrue(fresh.encoding.canConvertToUTF8)
         win.pendingUTF8Convert = PendingDocumentAction(path: source, sessionID: fresh.id, revision: fresh.mutationRevision)
         try await waitUntil { original.isDetached }
         try await settle()

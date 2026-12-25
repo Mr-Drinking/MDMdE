@@ -240,7 +240,7 @@ extension SessionTimingTests {
         func backup() async -> Bool {
             await draft.saveConflictBackups(
                 for: [.init(url: other, device: "手机"), .init(url: duplicate, device: nil)],
-                excludingContents: ["保留"], extraDiskData: Data("原文\n".utf8),
+                excludingContents: ConflictContent(editorText: "保留"), extraDiskData: Data("原文\n".utf8),
                 extraLocalData: draft.unsavedLocalDataForBackup
             )
         }

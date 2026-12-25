@@ -249,7 +249,7 @@ extension WorkspaceStore {
         defer { withExtendedLifetime(access) {} }
         do {
             let data = try await FileCoordination.coordinate([.reading(url)]) { try Data(contentsOf: $0.urls[0]) }
-            return MarkdownDocument.decodeText(from: data).text
+            return DecodedDocumentText(decoding: data).text
         } catch let error as CancellationError {
             throw error
         } catch {

@@ -9,17 +9,17 @@ final class DiskReloadResultTests: XCTestCase {
 
     private func classify(
         disk: String,
-        diskEncoding: String? = nil,
+        diskEncoding: DocumentEncoding = .utf8,
         saved: DocumentSaveSnapshot,
-        savedEncoding: String? = nil,
+        savedEncoding: DocumentEncoding = .utf8,
         editor: String,
         dirty: Bool = false
     ) -> DiskReloadResult {
         DiskReloadResult.classify(
             diskText: disk,
-            diskEncodingName: diskEncoding,
+            diskEncoding: diskEncoding,
             saved: saved,
-            savedEncodingName: savedEncoding,
+            savedEncoding: savedEncoding,
             editorText: editor,
             documentIsDirty: dirty
         )
@@ -71,16 +71,16 @@ final class DiskReloadResultTests: XCTestCase {
         let saved = DocumentSaveSnapshot(loadedText: "原文。\n")
         // 文字一样，但磁盘上换了编码
         XCTAssertEqual(
-            classify(disk: "原文。\n", diskEncoding: "UTF-16", saved: saved, savedEncoding: nil, editor: "原文。\n"),
+            classify(disk: "原文。\n", diskEncoding: .legacy("UTF-16"), saved: saved, editor: "原文。\n"),
             .reloaded
         )
         XCTAssertEqual(
-            classify(disk: "原文。\n", diskEncoding: "UTF-16", saved: saved, savedEncoding: nil, editor: "原文。\n", dirty: true),
+            classify(disk: "原文。\n", diskEncoding: .legacy("UTF-16"), saved: saved, editor: "原文。\n", dirty: true),
             .conflict
         )
         // 编码没变、文字没变
         XCTAssertEqual(
-            classify(disk: "原文。\n", diskEncoding: "GB18030", saved: saved, savedEncoding: "GB18030", editor: "原文。\n"),
+            classify(disk: "原文。\n", diskEncoding: .legacy("GB18030"), saved: saved, savedEncoding: .legacy("GB18030"), editor: "原文。\n"),
             .unchanged
         )
     }

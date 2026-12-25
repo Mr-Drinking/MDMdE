@@ -209,8 +209,8 @@ private struct DocumentSessionContentView: View {
                             detachedBanner(detachment)
                         } else if session.hasExternalConflict {
                             externalConflictBanner
-                        } else if session.requiresUTF8Conversion {
-                            legacyEncodingBanner
+                        } else if session.encoding.isReadOnly {
+                            readOnlyBanner
                         } else if session.showsRecoveryNotice {
                             recoveryBanner
                         }
@@ -616,20 +616,27 @@ private struct DocumentSessionContentView: View {
         }
     }
 
-    private var legacyEncodingBanner: some View {
-        BannerCard(tint: .blue, symbol: "lock.fill") {
-            Text("以只读方式打开")
+    @ViewBuilder
+    private var readOnlyBanner: some View {
+        let wording = DocumentBannerWording.readOnly(session.encoding)
+        let text = Group {
+            Text(wording.title)
                 .font(.subheadline.weight(.semibold))
-            Text("这篇文稿不是UTF-8编码\(session.legacyEncodingName.map { "（检测为\($0)）" } ?? "")。直接编辑可能导致部分文字丢失。")
+            Text(wording.message)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-        } actions: {
-            Button("转为UTF-8并编辑…") {
-                model.ask(.utf8Convert(PendingDocumentAction(
-                    path: path, sessionID: session.id, revision: session.mutationRevision
-                )))
+        }
+        if session.encoding.canConvertToUTF8 {
+            BannerCard(tint: .blue, symbol: "lock.fill") { text } actions: {
+                Button("转为UTF-8并编辑…") {
+                    model.ask(.utf8Convert(PendingDocumentAction(
+                        path: path, sessionID: session.id, revision: session.mutationRevision
+                    )))
+                }
+                .buttonStyle(.borderedProminent)
             }
-            .buttonStyle(.borderedProminent)
+        } else {
+            BannerCard(tint: .orange, symbol: "exclamationmark.triangle.fill") { text } actions: { EmptyView() }
         }
     }
 

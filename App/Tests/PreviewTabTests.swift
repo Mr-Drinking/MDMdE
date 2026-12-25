@@ -373,7 +373,7 @@ final class PreviewTabTests: XCTestCase {
         session.applyExternalBatchReplacement(text)
 
         for (name, block, allow) in [
-            ("只读", { session.requiresUTF8Conversion = true }, { session.requiresUTF8Conversion = false }),
+            ("只读", { session.encoding = .legacy("GB18030") }, { session.encoding = .utf8 }),
             ("冲突", { session.hasExternalConflict = true }, { session.hasExternalConflict = false }),
         ] as [(String, () -> Void, () -> Void)] {
             block()

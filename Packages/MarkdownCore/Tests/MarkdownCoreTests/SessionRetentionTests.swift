@@ -255,7 +255,7 @@ extension SessionTimingTests {
         w.files.writeFailure = nil
         draft.hasExternalConflict = true
         XCTAssertTrue(draft.beginConflictResolution())
-        await draft.finishConflictResolutionAdoptingDisk(fallback: draft.backing.decode(Data("原文\n".utf8)), modDate: nil)
+        await draft.finishConflictResolutionAdoptingDisk(fallback: DecodedDocumentText(decoding: Data("原文\n".utf8)), modDate: nil)
         draft.endConflictResolution()
         XCTAssertEqual(draft.currentText, "原文\n")
         XCTAssertNil(draft.lastSaveError)

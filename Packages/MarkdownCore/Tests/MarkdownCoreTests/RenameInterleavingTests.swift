@@ -450,9 +450,9 @@ private final class Simulation {
     private func reload(_ session: World.Session) async {
         await session.resolveConflictInQueue {
             guard let disk = await session.coordinatedReadDataWithModDate(), session.isStillResolvable else { return }
-            let decoded = session.backing.decode(disk.data)
+            let decoded = DecodedDocumentText(decoding: disk.data)
             guard await session.saveConflictBackups(
-                for: [], excludingContents: [decoded.text], extraDiskData: nil, extraLocalData: session.unsavedLocalDataForBackup
+                for: [], excludingContents: ConflictContent(decoded), extraDiskData: nil, extraLocalData: session.unsavedLocalDataForBackup
             ), session.isStillResolvable else { return }
             await session.finishConflictResolutionAdoptingDisk(fallback: decoded, modDate: disk.modDate)
         }
@@ -463,7 +463,7 @@ private final class Simulation {
         await session.resolveConflictInQueue {
             let mine = session.latestTextSnapshot()
             guard let disk = await session.coordinatedReadDataWithModDate(), session.isStillResolvable,
-                  await session.saveConflictBackups(for: [], excludingContents: [mine], extraDiskData: disk.data),
+                  await session.saveConflictBackups(for: [], excludingContents: ConflictContent(editorText: mine), extraDiskData: disk.data),
                   session.isStillResolvable else { return }
             session.noteKnownDiskModificationDate(disk.modDate)
             switch await session.saveLocalConflictVersion(overwriting: SessionBackup.digest(disk.data)) {

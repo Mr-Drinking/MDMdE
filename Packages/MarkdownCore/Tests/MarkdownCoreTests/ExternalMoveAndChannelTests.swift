@@ -618,7 +618,7 @@ extension ExternalMoveAndChannelTests {
         doc.userEdited("本机输入") {}
         doc.hasExternalConflict = true
         let old = doc.fileURL
-        let chosen = doc.backing.decode(Data("选择版本\n".utf8))
+        let chosen = DecodedDocumentText(decoding: Data("选择版本\n".utf8))
         let barrier = w.files.suspendCoordination()
         let task = try await barrier.start {
             await doc.resolveConflictInQueue {
@@ -710,7 +710,7 @@ extension ExternalMoveAndChannelTests {
         let task = try await barrier.start {
             await doc.resolveConflictInQueue {
                 let copied = await doc.saveConflictBackups(
-                    for: [], excludingContents: [], extraDiskData: nil, extraLocalData: doc.unsavedLocalDataForBackup
+                    for: [], extraDiskData: nil, extraLocalData: doc.unsavedLocalDataForBackup
                 )
                 XCTAssertFalse(copied)
             }

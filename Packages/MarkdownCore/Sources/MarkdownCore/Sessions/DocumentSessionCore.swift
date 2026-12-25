@@ -74,11 +74,10 @@ open class DocumentSessionCore {
     }
     /// 供预览页、大纲、缩略图按需刷新，不把整篇大字符串塞进 SwiftUI 属性。
     public private(set) var textRevision: Int = 0
-    /// 非 UTF-8 或解码存在替换字节时默认只读，需用户确认「转为 UTF-8 并编辑」。
-    public var requiresUTF8Conversion = false {
+    /// 原件的编码。不是 UTF-8 的只读：完好的旧编码由用户确认「转为 UTF-8 并编辑」后才能写，有损坏的、分不清的不能转换。
+    public var encoding = DocumentEncoding.utf8 {
         didSet { updateWriteGateAndEditableState() }
     }
-    public private(set) var legacyEncodingName: String?
     /// 外部磁盘已修改且本地存在未保存编辑时置为 true，由界面展示冲突横幅并禁止写盘。
     public var hasExternalConflict: Bool {
         get { state.connection == .conflict }
@@ -214,10 +213,7 @@ open class DocumentSessionCore {
             frozenHadUnsavedChanges = hasUnsavedChanges
             // 冲突时新文稿持有远端版本，不能拿它覆盖用户编辑时的原始基线。
             unresolvedFrozenConflict = hasExternalConflict || state.resolving
-            if frozenBaselineFingerprint == nil {
-                frozenBaselineFingerprint = recoveryBase?.fingerprint ?? backing.lastSavedContents.text.fingerprint
-                frozenLegacyEncoding = recoveryBase?.legacyEncoding ?? backing.lastSavedContents.legacyEncodingName
-            }
+            if frozenBaselineFingerprint == nil { (frozenBaselineFingerprint, frozenLegacyEncoding) = baseline }
             if backupOrigin == nil {
                 backupOrigin = currentOrigin?()
             }
@@ -356,7 +352,7 @@ open class DocumentSessionCore {
                 return .temporarilyUnavailable
             }
             if SessionBackup.digest(disk.data) != doc.lastSavedContents.text.fingerprint {
-                doc.acceptDiskContents(doc.decode(disk.data))
+                doc.acceptDiskContents(DecodedDocumentText(decoding: disk.data))
             }
             staged.readDate = disk.modDate
             return nil
@@ -424,13 +420,15 @@ open class DocumentSessionCore {
                 return .stayedFrozen
             case .mismatch: return disconnect()
             case .matches(let origin):
+                let base = baseline
                 let draft = SessionBackup(
                     id: id, revision: mutationRevision, text: latest, logicalPath: logicalPath,
-                    origin: saved ?? origin, fingerprint: frozenBaselineFingerprint ?? backing.lastSavedContents.text.fingerprint,
-                    legacyEncoding: frozenLegacyEncoding, detached: false, tabIDs: savedTabIDs,
+                    origin: saved ?? origin, fingerprint: base.fingerprint, legacyEncoding: base.legacyEncoding, detached: false, tabIDs: savedTabIDs,
                     unresolvedConflict: unresolvedFrozenConflict ? true : nil
                 )
-                let decision = draft.recovery(fingerprint: freshDoc.lastSavedContents.text.fingerprint, at: origin)
+                let decision = draft.recovery(
+                    fingerprint: freshDoc.lastSavedContents.text.fingerprint, encoding: freshDoc.encoding, at: origin
+                )
                 if decision == .readOnly { return disconnect() }
                 if freshDoc.inConflict || freshDoc.hasConflictVersions || decision == .conflict {
                     outcome = .enteredConflict
@@ -463,11 +461,10 @@ open class DocumentSessionCore {
                     fingerprint: diskFingerprint,
                     revision: rev
                 ),
-                legacyEncodingName: freshDoc.detectedLegacyEncodingName
+                encoding: freshDoc.encoding
             )
             freshDoc.clearChanges()
-            legacyEncodingName = freshDoc.detectedLegacyEncodingName
-            requiresUTF8Conversion = freshDoc.isLossyOrLegacy
+            encoding = freshDoc.encoding
             _ = state.changeConnection(to: .attached, allowingExitFromFrozen: true)
             unresolvedFrozenConflict = false
             frozenHadUnsavedChanges = false
@@ -515,8 +512,7 @@ open class DocumentSessionCore {
             lastSaveError = nil
             state.copy = nil
             activeText = loaded
-            legacyEncodingName = freshDoc.detectedLegacyEncodingName
-            requiresUTF8Conversion = freshDoc.isLossyOrLegacy
+            encoding = freshDoc.encoding
             state.load = .loaded
             let hasConflict = freshDoc.inConflict || freshDoc.hasConflictVersions
             _ = state.changeConnection(to: hasConflict ? .conflict : .attached, allowingExitFromFrozen: true)
@@ -726,11 +722,10 @@ open class DocumentSessionCore {
               forAccountChange ? hasUnsavedChanges : hasUnkeptChanges else { return nil }
         let ids = backupTabs?() ?? []
         if !ids.isEmpty { savedTabIDs = ids }
-        let base = backing.lastSavedContents
+        let base = baseline
         let draft = SessionBackup(
             id: id, revision: mutationRevision, text: latestTextSnapshot(), logicalPath: logicalPath,
-            origin: origin, fingerprint: recoveryBase?.fingerprint ?? frozenBaselineFingerprint ?? base.text.fingerprint,
-            legacyEncoding: recoveryBase?.legacyEncoding ?? frozenLegacyEncoding ?? base.legacyEncodingName,
+            origin: origin, fingerprint: base.fingerprint, legacyEncoding: base.legacyEncoding,
             detached: isDetached || state.pendingMoveSequence != nil || (!isFrozen && (state.checkingRemoval || backing.isWriteLockedPermanently)),
             tabIDs: savedTabIDs,
             unresolvedConflict: (hasExternalConflict || unresolvedFrozenConflict) ? true : nil
@@ -751,6 +746,14 @@ open class DocumentSessionCore {
     // 冲突、只读稿再次退出时保留原指纹和编码，不能把外部版本或空文稿当成本机基线。
     @ObservationIgnored private var recoveryBase: SessionBackup?
 
+    /// 本机的字是照着哪一版原件写的。指纹和编码要取自同一版，恢复时靠这两样认原件。
+    private var baseline: (fingerprint: Data, legacyEncoding: String?) {
+        if let recoveryBase { return (recoveryBase.fingerprint, recoveryBase.legacyEncoding) }
+        if let frozenBaselineFingerprint { return (frozenBaselineFingerprint, frozenLegacyEncoding) }
+        let saved = backing.lastSavedContents
+        return (saved.text.fingerprint, saved.encoding.legacyName)
+    }
+
     private func finishRecovery(_ draft: SessionBackup) {
         pendingRecovery = nil
         savedTabIDs = draft.tabIDs
@@ -765,8 +768,7 @@ open class DocumentSessionCore {
             backupOrigin = draft.origin
             activeText = draft.text
             recoveredChanges = true
-            requiresUTF8Conversion = false
-            legacyEncodingName = nil
+            encoding = .utf8
             state.load = .loaded
             showsRecoveryNotice = true
             updateWriteGateAndEditableState()
@@ -777,7 +779,9 @@ open class DocumentSessionCore {
         let current = currentOrigin?()
         var decision: SessionBackup.Recovery = .readOnly
         if isLoaded, !isDetached, !state.checkingRemoval, draft.origin.sameLocation(current) {
-            decision = draft.recovery(fingerprint: backing.lastSavedContents.text.fingerprint, at: current)
+            decision = draft.recovery(
+                fingerprint: backing.lastSavedContents.text.fingerprint, encoding: backing.encoding, at: current
+            )
         }
         if decision == .alreadySaved {
             refreshFileIdentity()
@@ -788,8 +792,7 @@ open class DocumentSessionCore {
             if decision == .readOnly || decision == .conflict { recoveryBase = draft }
             activeText = draft.text
             recoveredChanges = true
-            requiresUTF8Conversion = false
-            legacyEncodingName = nil
+            encoding = .utf8
             state.load = .loaded
             showsRecoveryNotice = true
             if !isDetached && !hasExternalConflict {
@@ -1082,14 +1085,14 @@ open class DocumentSessionCore {
     }
 
     public var canEdit: Bool {
-        !isClosed && !state.closing && !requiresUTF8Conversion && !hasExternalConflict
+        !isClosed && !state.closing && !encoding.isReadOnly && !hasExternalConflict
             && !isSystemEditingDisabled && !isDetached && !isFrozen && !state.resolving
             && !backing.isWriteLockedPermanently
     }
 
     private func updateWriteGateAndEditableState() {
-        backing.isWriteBlocked = isClosed || hasExternalConflict || requiresUTF8Conversion || isDetached || isFrozen || state.checkingRemoval
-        let resignKeyboard = isClosed || hasExternalConflict || requiresUTF8Conversion || isDetached || isFrozen || state.closing || state.resolving || state.pendingMoveSequence != nil
+        backing.isWriteBlocked = isClosed || hasExternalConflict || encoding.isReadOnly || isDetached || isFrozen || state.checkingRemoval
+        let resignKeyboard = isClosed || hasExternalConflict || encoding.isReadOnly || isDetached || isFrozen || state.closing || state.resolving || state.pendingMoveSequence != nil
         updateEditors(resignKeyboard: resignKeyboard)
     }
 
@@ -1156,8 +1159,7 @@ open class DocumentSessionCore {
         if success {
             let loaded = backing.text
             activeText = loaded
-            legacyEncodingName = backing.detectedLegacyEncodingName
-            requiresUTF8Conversion = backing.isLossyOrLegacy
+            encoding = backing.encoding
 
             if pendingRecovery == nil {
                 refreshFileIdentity()
@@ -1178,12 +1180,11 @@ open class DocumentSessionCore {
 
     public func confirmConvertToUTF8AndEdit() {
         // 和原件断开或处于 iCloud 冻结态的会话停在用户最后看到的样子：这时放开编辑只会多出一笔存不进去的改动
-        guard isLoaded, !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently, requiresUTF8Conversion,
+        guard isLoaded, !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently, encoding.canConvertToUTF8,
               !hasExternalConflict, !state.closing
         else { return }
         mutationRevision += 1
-        requiresUTF8Conversion = false
-        legacyEncodingName = nil
+        encoding = .utf8
         backing.noteUserEdit()
         scheduleBackup()
         textRevision += 1
@@ -1265,6 +1266,12 @@ open class DocumentSessionCore {
                 backUpNow()
                 return .failed
             }
+        }
+        // 总闸：原件有读不出的字节时，只有冲突处理先把原始字节另存过了才能覆盖
+        guard backedUp != nil || backing.lastSavedContents.encoding.isIntact else {
+            hasExternalConflict = true
+            backUpNow()
+            return .failed
         }
         var retriedUnchanged = false
         while true {
@@ -1637,8 +1644,8 @@ open class DocumentSessionCore {
 
     /// 外部只改了换行符或BOM，正文判为没变：基线换成磁盘当前的字节，返回指纹变没变。
     /// 变了的话调用方要补写备份：重启恢复按原始字节比，备份里还记着旧指纹就会误进冲突（备份没什么要留时不写）。
-    private func adoptDiskFingerprint(_ fingerprint: Data?) -> Bool {
-        guard let fingerprint, fingerprint != backing.lastSavedContents.text.fingerprint else { return false }
+    private func adoptDiskFingerprint(_ fingerprint: Data) -> Bool {
+        guard fingerprint != backing.lastSavedContents.text.fingerprint else { return false }
         backing.recordDiskFingerprint(fingerprint)
         return true
     }
@@ -1655,7 +1662,7 @@ open class DocumentSessionCore {
         // 读盘期间会话可能关了、和原件断开了，或者 UIDocument 自己先重读并报了冲突
         guard isLoaded, !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently,
               state.pendingMoveSequence == nil, !state.checkingRemoval, !hasExternalConflict else { return .skipped }
-        let decoded = backing.decode(disk.data)
+        let decoded = DecodedDocumentText(decoding: disk.data)
         let diskDate = disk.modDate
         // 判别用的是读完这一刻编辑器里的文字，读盘期间的新输入已经算在里面
         switch classifyDiskContents(decoded) {
@@ -1902,12 +1909,12 @@ open class DocumentSessionCore {
     /// 磁盘上读到的版本和会话此刻的状态比对（判定规则与单元测试在 `MarkdownCore.DiskReloadResult`）。只判定，不改任何状态。
     private func classifyDiskContents(_ decoded: DecodedDocumentText) -> DiskReloadResult {
         let persisted = backing.lastSavedContents
-        if let fingerprint = decoded.fingerprint, fingerprint == persisted.text.fingerprint { return .unchanged }
+        if decoded.fingerprint == persisted.text.fingerprint { return .unchanged }
         return DiskReloadResult.classify(
             diskText: decoded.text,
-            diskEncodingName: decoded.legacyEncodingName,
+            diskEncoding: decoded.encoding,
             saved: persisted.text,
-            savedEncodingName: persisted.legacyEncodingName,
+            savedEncoding: persisted.encoding,
             editorText: latestTextSnapshot(),
             documentIsDirty: backing.hasUnsavedChanges
         )
@@ -1928,8 +1935,7 @@ open class DocumentSessionCore {
         refreshFileIdentity()
         backing.clearChanges()
         activeText = decoded.text
-        legacyEncodingName = decoded.legacyEncodingName
-        requiresUTF8Conversion = decoded.isLossyOrLegacy
+        encoding = decoded.encoding
         guard changed else { return }
         reloadEditors(decoded.text)
         textRevision += 1

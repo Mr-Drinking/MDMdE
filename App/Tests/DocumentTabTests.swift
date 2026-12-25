@@ -496,7 +496,7 @@ final class DocumentTabTests: SwipeTestCase {
 
             var banners: [(name: String, show: () -> Void, hide: (() -> Void)?)] = [
                 ("冲突", { session.hasExternalConflict = true }, { session.hasExternalConflict = false }),
-                ("只读", { session.requiresUTF8Conversion = true }, { session.requiresUTF8Conversion = false }),
+                ("只读", { session.encoding = .legacy("GB18030") }, { session.encoding = .utf8 }),
             ]
             if web != nil { banners.append(("预览停下", { win.screen.previewStopped(id) }, { win.screen.previewStopped(nil) })) }
             // 断开了接不回来，放最后

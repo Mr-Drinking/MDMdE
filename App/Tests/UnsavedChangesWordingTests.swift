@@ -7,7 +7,7 @@ import XCTest
 @testable import MDMdE
 
 // 更改写不回原文件时的界面文字，逐字钉住（修复重构计划 3E-6、R11）：关标签页、切走文稿时的补救框
-// （`UnsavedCloseWording`，四种原因），文稿页上和原件断开、iCloud 冻结、有冲突的横幅（`DocumentBannerWording`）。
+// （`UnsavedCloseWording`，四种原因），文稿页上和原件断开、iCloud 冻结、有冲突、因编码只读的横幅（`DocumentBannerWording`）。
 //
 // iCloud 冻结的那一种，补救框标题按 iCloud 此刻是否仍不正常（含连接中）决定是否带「iCloud不可用，」（决定二12）。
 // 其余几种原因不随 iCloud 状态变。
@@ -138,6 +138,25 @@ final class UnsavedChangesWordingTests: XCTestCase {
         let recoveredSwitchClean = DocumentBannerWording.frozen(hasUnsavedChanges: false, isRecovered: true, recoveryKind: .accountChanged)
         XCTAssertEqual(recoveredSwitchClean.title, "iCloud已恢复")
         XCTAssertTrue(recoveredSwitchClean.message.contains("当前账号"))
+    }
+
+    /// 因为编码只读：有损坏的说清是文件坏了，不说成别的编码。
+    func testBannerForReadOnlyEncoding() {
+        XCTAssertEqual(
+            DocumentBannerWording.readOnly(.legacy("GB18030")).message,
+            "这篇文稿不是UTF-8编码（检测为GB18030）。直接编辑可能导致部分文字丢失。"
+        )
+        XCTAssertEqual(
+            DocumentBannerWording.readOnly(.damaged).message,
+            "文件有损坏，无法读出的文字显示为“\u{FFFD}”。为保留原来的内容，无法编辑。"
+        )
+        XCTAssertEqual(
+            DocumentBannerWording.readOnly(.undetermined).message,
+            "无法确定文字编码，文件也可能有损坏，显示的文字可能不正确。为保留原来的内容，无法编辑。"
+        )
+        for encoding in [DocumentEncoding.legacy("Big5"), .damaged, .undetermined] {
+            XCTAssertEqual(DocumentBannerWording.readOnly(encoding).title, "以只读方式打开")
+        }
     }
 
     /// 有冲突没解决：说明不变。

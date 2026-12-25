@@ -126,6 +126,8 @@ final class MemoryFileSystem: SessionFileSystem {
     private var activeWrites = 0
     private(set) var peakWrites = 0
     private(set) var originalAttempts = 0
+    /// 会话写原件时盖掉的那些字节，按先后记。
+    private(set) var overwritten: [Data] = []
 
     private func startWrite() {
         activeWrites += 1
@@ -188,9 +190,11 @@ final class MemoryFileSystem: SessionFileSystem {
     func noteAdopted(_ text: String, at url: URL) { histories[key(url), default: []].append(.adopted(text)) }
 
     /// 别的程序或设备写进同一地址：立刻生效，再发文件变化通知。
-    func writeExternally(_ text: String, at url: URL) {
-        commit(Data(text.utf8), at: url)
-        histories[key(url), default: []].append(.external(text))
+    func writeExternally(_ text: String, at url: URL) { writeExternally(Data(text.utf8), at: url) }
+
+    func writeExternally(_ data: Data, at url: URL) {
+        commit(data, at: url)
+        histories[key(url), default: []].append(.external(String(decoding: data, as: UTF8.self)))
         for observer in changeObservers { observer(url) }
     }
 
@@ -228,6 +232,7 @@ final class MemoryFileSystem: SessionFileSystem {
         let parent = key(url.deletingLastPathComponent())
         return !inaccessibleParentURLs.contains { key($0) == parent }
     }
+    func data(at url: URL) -> Data? { entries[key(url)]?.data }
     func text(at url: URL) -> String? { entries[key(url)].flatMap { String(data: $0.data, encoding: .utf8) } }
 
     private func checkAccess(_ url: URL) throws {
@@ -251,8 +256,12 @@ final class MemoryFileSystem: SessionFileSystem {
     }
 
     func install(_ text: String, at url: URL, placeholder: Bool = false) {
-        commit(Data(text.utf8), at: url, placeholder: placeholder)
-        histories[key(url), default: []].append(.external(text))
+        install(Data(text.utf8), at: url, placeholder: placeholder)
+    }
+
+    func install(_ data: Data, at url: URL, placeholder: Bool = false) {
+        commit(data, at: url, placeholder: placeholder)
+        histories[key(url), default: []].append(.external(String(decoding: data, as: UTF8.self)))
     }
 
     private func commit(_ data: Data, at url: URL, placeholder: Bool = false) {
@@ -281,6 +290,7 @@ final class MemoryFileSystem: SessionFileSystem {
         }
         guard !Task.isCancelled, canWrite() else { throw Failure.permissionDenied }
         try checkWrite(data, at: url)
+        if let old = entries[key(url)]?.data { overwritten.append(old) }
         commit(data, at: url)
         let written = String(decoding: data, as: UTF8.self)
         writeLog.append(WriteEvent(url: url, text: written, writerID: writerID))

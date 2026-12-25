@@ -153,7 +153,7 @@ final class LongTextComparisonTests: XCTestCase {
         XCTAssertEqual(disk, "甲\u{FFFD}乙\n")
         XCTAssertFalse(DocumentSaveSnapshot(loadedText: disk).hasUnsavedChanges(in: editor, documentIsDirty: false))
         let result = DiskReloadResult.classify(
-            diskText: disk, diskEncodingName: nil, saved: DocumentSaveSnapshot(loadedText: editor), savedEncodingName: nil,
+            diskText: disk, diskEncoding: .utf8, saved: DocumentSaveSnapshot(loadedText: editor), savedEncoding: .utf8,
             editorText: editor, documentIsDirty: false
         )
         XCTAssertEqual(result, .unchanged)

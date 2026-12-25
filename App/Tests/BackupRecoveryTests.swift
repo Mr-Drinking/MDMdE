@@ -57,7 +57,7 @@ final class BackupRecoveryTests: XCTestCase {
         let doc = try XCTUnwrap(window.documentSession(for: env.path))
         await doc.waitForOpening()
         if convert {
-            XCTAssertTrue(doc.requiresUTF8Conversion)
+            XCTAssertTrue(doc.encoding.canConvertToUTF8)
             doc.confirmConvertToUTF8AndEdit()
         }
         doc.applyExternalBatchReplacement("新字e\u{301}\n\n")
@@ -133,7 +133,7 @@ final class BackupRecoveryTests: XCTestCase {
         let window = WindowModel(shared: app)
         try await waitUntil { app.sessions.session(id: id)?.isLoaded == true }
         let doc = try XCTUnwrap(window.existingSession(for: window.currentTab))
-        XCTAssertFalse(doc.requiresUTF8Conversion)
+        XCTAssertFalse(doc.encoding.isReadOnly)
         XCTAssertTrue(doc.canEdit)
         let saved = await doc.flushSaveIfNeeded()
         XCTAssertTrue(saved)

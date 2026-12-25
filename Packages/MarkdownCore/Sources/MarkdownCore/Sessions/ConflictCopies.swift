@@ -41,20 +41,20 @@ public struct ConflictCopySource: Sendable {
 
 @available(macOS 14, iOS 17, *)
 extension DocumentSessionCore {
-    /// 先读齐会被覆盖的各版，按解码后的正文去重。任何一份读不出或写不进，都不能继续解决冲突。
+    /// 先读齐会被覆盖的各版，按内容去重（`ConflictContent`）。任何一份读不出或写不进，都不能继续解决冲突。
     public func saveConflictBackups(
         for versions: [ConflictCopySource],
-        excludingContents winningTexts: Set<String>,
+        excludingContents winner: ConflictContent? = nil,
         extraDiskData: Data?,
         extraLocalData: Data? = nil
     ) async -> Bool {
         guard isStillResolvable else { return false }
         let target = conflictTarget ?? ConflictTarget(self)
-        var seen = winningTexts
+        var seen = Set([winner].compactMap(\.self))
         var copies: [(label: String, data: Data)] = []
 
         func append(_ data: Data, label: String) {
-            guard seen.insert(backing.decode(data).text).inserted else { return }
+            guard seen.insert(ConflictContent(DecodedDocumentText(decoding: data))).inserted else { return }
             copies.append((label, data))
         }
 

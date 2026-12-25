@@ -26,12 +26,12 @@ extension DocumentSession {
 
     private func reloadDisk() async {
         guard let diskResult = await readForResolving(orToast: "无法读取磁盘上的版本，请稍后重试。") else { return }
-        let decoded = MarkdownDocument.decodeText(from: diskResult.data)
+        let decoded = DecodedDocumentText(decoding: diskResult.data)
         let snapshotVersions = document.unresolvedConflictVersions()
         let localUnsavedData = unsavedLocalDataForBackup
         guard await saveConflictBackups(
             for: copySources(snapshotVersions),
-            excludingContents: [decoded.text],
+            excludingContents: ConflictContent(decoded),
             extraDiskData: nil,
             extraLocalData: localUnsavedData
         ) else {
@@ -52,20 +52,21 @@ extension DocumentSession {
     /// 只允许覆盖留过冲突副本的那一版。写入时还要在协调区内按原始字节指纹比一次。
     func resolveConflictByKeepingLocal() async {
         guard canStartConflictResolution else { return }
-        if requiresUTF8Conversion {
-            notifyShowToast("非UTF-8文稿在冲突期间不能直接覆盖，请先“重新载入”或选择其他版本。")
-            return
-        }
         await resolveConflictInQueue { await keepLocal() }
     }
 
     private func keepLocal() async {
+        // 轮到时才查：排在前面的那次处理可能刚载入了只读的版本
+        guard !encoding.isReadOnly else {
+            notifyShowToast("以只读方式打开的文稿无法覆盖原文件，请先“重新载入”或选择其他版本。")
+            return
+        }
         let localText = latestTextSnapshot()
         guard let diskResult = await readForResolving(orToast: "无法读取磁盘上的版本，请稍后重试。") else { return }
         let snapshotVersions = document.unresolvedConflictVersions()
         guard await saveConflictBackups(
             for: copySources(snapshotVersions),
-            excludingContents: [localText],
+            excludingContents: ConflictContent(editorText: localText),
             extraDiskData: diskResult.data
         ) else {
             notifyShowToast("无法保存冲突副本，请检查磁盘空间或权限后重试。")
@@ -109,7 +110,7 @@ extension DocumentSession {
 
     private func chooseVersion(at versionURL: URL, replaceItem: @escaping @Sendable (URL) throws -> Void) async {
         guard let data = await readForResolving(versionURL, orToast: "无法读取所选冲突版本，请稍后重试。")?.data else { return }
-        let chosenDecoded = MarkdownDocument.decodeText(from: data)
+        let chosenDecoded = DecodedDocumentText(decoding: data)
         let snapshotVersions = document.unresolvedConflictVersions()
         let otherVersions = snapshotVersions.filter { $0.url.standardizedFileURL != versionURL.standardizedFileURL }
         let diskResult = await coordinatedReadDataWithModDate()
@@ -122,7 +123,7 @@ extension DocumentSession {
 
         guard await saveConflictBackups(
             for: copySources(otherVersions),
-            excludingContents: [chosenDecoded.text],
+            excludingContents: ConflictContent(chosenDecoded),
             extraDiskData: diskResult?.data,
             extraLocalData: localUnsavedData
         ) else {

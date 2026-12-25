@@ -15,6 +15,16 @@
   数到`textViewportLayoutController.viewportRange`的末尾就停（`EditorViewController.currentTopLine`、`LineNumberModule.refreshFromCurrentViewport`）。
   先处理这一段，再看它的末尾到没到：文末的空行合在末段里，空文稿的视口是空的，先比起点会漏掉。
   一下跳出视口的，按坐标问`textLayoutFragment(for:)`，答的是估的（10万字长文跳6万点，差二十几到五十几行），等视口排好再读才准。拖滚动条松手以后不会再报一次，所以报给预览的行号也等到那时（`EditorViewController.viewportDidLayout`）。
+- 屏幕上的坐标不能直接拿去问TextKit那里是哪个字。没排过版的段落高度是估的，谁碰了屏幕外的段落，TextKit就现去排、重新估高，后面各段的坐标跟着变，画面却不重排，
+  直到下一次视口排版。这中间照手指的位置找，找到的是几段到上千段以外的字，接着打的字也写到那里。原生`UITextView`也一样（iOS 27.3模拟器）。
+  段落又长又齐的样例碰不到，要用长短不一的长文试：13万字、2400段，拖滚动条跳到远处点一下，五次错三次。
+  - 系统自己常去碰屏幕外的：每次单击先问(0,0)，答案不用，只为逼着把版排完；按住空格把光标拖出屏幕；查找开着时问可见区域的右下角，正好压在下沿上；选了好几屏再拖选择柄。
+  - `UITextView`按坐标找字，最后都走`NSTextLayoutManager.textSelectionNavigation`的`textSelections(interactingAt:…)`，这个对象可以换成自己的子类。`HitTestingModule`守在这里：
+    先看这一点落在画面上哪一段，再按那一段此刻的坐标去问；屏幕外的按屏幕边上算。只覆写`closestPosition(to:)`不够，拖选择柄不经过它。
+    各段错开的量不一样，要按手指底下那一段换算，全用一个量换算还有两成是错的。
+  - 抓起选择柄时，系统把`selectionRects(for:)`刚报的两头（开头那一行左边、末尾那一行右边的中点）拿回来问是哪个字，另一头常在屏幕外。照报的时候答，再找一遍的话选区会被截短。
+    末尾前面是换行的，答换行前面，和系统自己找到的一样；答成换行后面，它再算选区时会少选几个字。
+  - 坐标错开时，系统照坐标画的光标、选择柄也会画歪，到下一次视口排版才对上，没有管。
 - 代码与正文要同字号、同一个固定行高，否则段落在代码和正文之间切换时行高变化，下面的内容会挪。行高倍数（`lineHeightMultiple`）
   乘的是每行自己的自然高度，等宽字体的行比含汉字的正文行矮，不能用它。
 - 带文字样式的正文字体（`preferredFont(forTextStyle: .body)`）自带约 1.72 点行距，TextKit 2 会把它叠在固定行高之上。

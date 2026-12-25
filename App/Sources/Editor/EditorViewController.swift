@@ -35,6 +35,7 @@ final class EditorViewController: UIViewController,
     private var writingToolsModule: WritingToolsModule!
     private var findModule: FindModule!
     private var scrollAnchorModule: ScrollAnchorModule!
+    private var hitTestingModule: HitTestingModule!
     private var caretModule: CaretModule!
     private var modules: [EditorModule] = []
 
@@ -322,6 +323,7 @@ final class EditorViewController: UIViewController,
         writingToolsModule = WritingToolsModule(textView: textView, structure: structureModule)
         findModule = FindModule(textView: textView) { [weak self] in self?.bringIntoLayout(utf16Offset: $0) }
         scrollAnchorModule = ScrollAnchorModule(textView: textView) { [weak self] in self?.isProgrammaticScroll == true }
+        hitTestingModule = HitTestingModule(textView: textView) { [weak self] in self?.scrollAnchorModule.drawn ?? [] }
         caretModule = CaretModule(
             textView: textView,
             drawn: { [weak self] in self?.scrollAnchorModule.drawn ?? [] },
@@ -345,6 +347,7 @@ final class EditorViewController: UIViewController,
             writingToolsModule,
             findModule,
             scrollAnchorModule,
+            hitTestingModule,
             caretModule,
         ]
         for module in modules {

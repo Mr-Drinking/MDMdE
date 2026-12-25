@@ -9,7 +9,8 @@
 //   3. 转发 paste(_:) 给粘贴辅助模块（选中文字粘贴网址自动变 Markdown 链接，粘贴图片和文件存附件文件夹），
 //      剪贴板里只有图片或文件时也放行「粘贴」；
 //   4. 转发系统查找会话的开始与结束，系统要滚到光标、匹配处时先问光标、查找模块；
-//   5. 外接键盘的 Shift+Tab 转给列表模块，光标不在列表项上时不拦。
+//   5. 外接键盘的 Shift+Tab 转给列表模块，光标不在列表项上时不拦；
+//   6. 报出去的选区矩形、按坐标找字先问按坐标找字模块。
 
 import UIKit
 import UniformTypeIdentifiers
@@ -100,6 +101,7 @@ final class EditorTextView: UITextView {
     weak var caretModule: CaretModule?
     weak var codeBackground: CodeBackgroundModule?
     weak var listModule: ListEditingModule?
+    weak var hitTesting: HitTestingModule?
 
     override func findInteraction(_ interaction: UIFindInteraction, didBegin session: UIFindSession) {
         super.findInteraction(interaction, didBegin: session)
@@ -119,6 +121,16 @@ final class EditorTextView: UITextView {
 
     override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
         if caretModule?.handlesScroll(to: rect, animated: animated) != true { super.scrollRectToVisible(rect, animated: animated) }
+    }
+
+    override func selectionRects(for range: UITextRange) -> [UITextSelectionRect] {
+        let rects = super.selectionRects(for: range)
+        hitTesting?.didReport(rects, of: range)
+        return rects
+    }
+
+    override func closestPosition(to point: CGPoint) -> UITextPosition? {
+        hitTesting?.reportedEnd(at: point) ?? super.closestPosition(to: point)
     }
 
     override func caretRect(for position: UITextPosition) -> CGRect {

@@ -660,6 +660,157 @@ final class EditorInteractionTests: XCTestCase {
         }
     }
 
+    /// 长文拖滚动条跳到远处，点哪一段就选中哪一段；按住空格把光标拖出屏幕、选了好几屏再拖选择柄，也都接着眼前的字走。
+    ///
+    /// 这几种操作里，系统都会去碰屏幕外的段落，TextKit 的坐标就和画面错开（`HitTestingModule`）。照错开的坐标找，选中的是几段到上千段以外的字，
+    /// 接着打的字也写到那里。这里按系统实际的问法各问一遍，每次都把屏幕上的段落挨个点一下。
+    func testPointsMapToWhatIsOnScreenAfterJumpingFar() throws {
+        // 段落有长有短，没排过的才估不准；整齐的样例里碰不到
+        var random = SplitMix(state: 3)
+        let text = (1...2400).map { "【\($0)】" + String(repeating: "这一段有长有短，占的行数各不相同。", count: .random(in: 0...6, using: &random)) }
+            .joined(separator: "\n\n") as NSString
+        let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView
+        defer { close() }
+        editor.loadDocumentText(text as String, restoreCaret: 0, restoreScrollY: nil)
+        view.layoutIfNeeded()
+        let layout = try XCTUnwrap(view.textLayoutManager)
+        func scroll(by distance: CGFloat, steps: Int) {
+            let start = view.contentOffset.y
+            for step in 1...steps {
+                view.contentOffset.y = start + distance * CGFloat(step) / CGFloat(steps)
+                view.layoutIfNeeded()
+            }
+        }
+        func offset(at point: CGPoint) throws -> Int { view.offset(from: view.beginningOfDocument, to: try XCTUnwrap(view.closestPosition(to: point))) }
+        /// 屏幕上从头到尾露出来的各段
+        func shown() throws -> [ScrollAnchor.Paragraph] {
+            try XCTUnwrap(view.scrollAnchor).drawn.filter { $0.minY >= view.bounds.minY && $0.minY + $0.height <= view.bounds.maxY }
+        }
+        func assertEveryParagraphIsUnderTheFinger(_ what: String) throws {
+            let shown = try shown()
+            XCTAssertGreaterThan(shown.count, 5, what)
+            for paragraph in shown {
+                let found = try offset(at: CGPoint(x: 120, y: paragraph.minY + paragraph.height / 2))
+                XCTAssertEqual(text.paragraphRange(for: NSRange(location: found, length: 0)).location, paragraph.start, what)
+            }
+        }
+        /// 手指出了上沿、下沿：停在屏幕边上，由系统接着滚
+        func assertStopsAtTheEdges(_ what: String) throws {
+            let shown = try shown()
+            for beyond in [40, 150] as [CGFloat] {
+                XCTAssertEqual(try offset(at: CGPoint(x: 120, y: view.bounds.minY - beyond)), try XCTUnwrap(shown.first).start, accuracy: 300, "\(what)，上沿外")
+                XCTAssertEqual(try offset(at: CGPoint(x: 120, y: view.bounds.maxY + beyond)), try XCTUnwrap(shown.last).start, accuracy: 300, "\(what)，下沿外")
+            }
+        }
+        var strayed = 0
+        for stop in 1...8 {
+            // 拖过去，松手以后还滑一小段
+            scroll(by: view.contentSize.height * .random(in: 0.1...0.7, using: &random) - view.contentOffset.y, steps: 8)
+            scroll(by: 600, steps: 10)
+            // 点一下：系统先问 (0,0)
+            _ = view.closestPosition(to: .zero)
+            try assertEveryParagraphIsUnderTheFinger("第\(stop)处，点一下")
+            // 按住空格移光标
+            try assertStopsAtTheEdges("第\(stop)处，移光标")
+            try assertEveryParagraphIsUnderTheFinger("第\(stop)处，移完光标")
+
+            // 从眼前往下选五屏，先抓末尾的选择柄，再滚回来抓开头的
+            let from = try XCTUnwrap(shown().first).start
+            scroll(by: 5 * view.bounds.height, steps: 40)
+            let to = try XCTUnwrap(shown().dropFirst(3).first).start + 2
+            view.selectedRanges = [NSRange(location: from, length: to - from)]
+            view.layoutIfNeeded()
+            for handle in ["末尾", "开头"] {
+                let what = "第\(stop)处，拖\(handle)的选择柄"
+                if handle == "开头" { scroll(by: -5 * view.bounds.height, steps: 40) }
+                // 抓起来时，系统按两头画在哪儿反查选区的起止
+                let rects = view.selectionRects(for: try XCTUnwrap(view.selectedTextRange))
+                let first = try XCTUnwrap(rects.first { $0.containsStart }).rect, last = try XCTUnwrap(rects.first { $0.containsEnd }).rect
+                XCTAssertEqual(try offset(at: CGPoint(x: first.minX, y: first.midY)), from, "\(what)，开头变了")
+                XCTAssertEqual(try offset(at: CGPoint(x: last.maxX, y: last.midY)), to, "\(what)，末尾变了")
+                // 拖着的时候，它拿手指的位置直接问 TextKit，出了屏幕也照问
+                for y in [view.bounds.minY - 40, view.bounds.maxY + 40] {
+                    _ = layout.textSelectionNavigation.textSelections(
+                        interactingAt: CGPoint(x: 120, y: y - view.textContainerInset.top), inContainerAt: layout.documentRange.location,
+                        anchors: [], modifiers: [], selecting: true, bounds: .infinite
+                    )
+                }
+                try assertEveryParagraphIsUnderTheFinger(what)
+                // 在键盘上拖着选也一样停在边上，不跳到选区的另一头去
+                try assertStopsAtTheEdges(what)
+            }
+            view.selectedRanges = [NSRange(location: from, length: 0)]
+
+            // 别处照系统原来的问法碰了屏幕外的段落，坐标已经错开了，手指底下照样找得对
+            let middle = try XCTUnwrap(shown().dropFirst(3).first)
+            for y in [view.bounds.minY - 1500, view.bounds.minY - 500, view.bounds.minY - 60, view.bounds.maxY + 60, view.bounds.maxY + 500, view.bounds.maxY + 1500] {
+                _ = NSTextSelectionNavigation(dataSource: layout).textSelections(
+                    interactingAt: CGPoint(x: 120, y: y), inContainerAt: layout.documentRange.location,
+                    anchors: [], modifiers: [], selecting: false, bounds: .infinite
+                )
+            }
+            let location = try XCTUnwrap(layout.location(layout.documentRange.location, offsetBy: middle.start))
+            let now = try XCTUnwrap(layout.textLayoutFragment(for: location)).layoutFragmentFrame.minY + view.textContainerInset.top
+            if abs(now - middle.minY) > 1 { strayed += 1 }
+            try assertEveryParagraphIsUnderTheFinger("第\(stop)处，坐标错开\(now - middle.minY)点")
+        }
+        XCTAssertGreaterThan(strayed, 0, "一次都没错开，最后那几句等于没测")
+    }
+
+    /// 短文全排过、没有估算，按坐标找字处处和系统原来的答案一样：屏幕上哪一处都是，抓选择柄时反查选区的两头也是。
+    func testShortDocumentsHitTestLikeTheSystem() throws {
+        let text = "# 标题\n\n第一段有`几个`字。\n\n第二段长一些，要折行才放得下，所以多写几个字，再多写几个字，凑够两三行👨‍👩‍👧‍👦才行。\n"
+            + "第三段紧挨着 with English words，行尾有空格  \n\n\n\n- 一项\n- 两项\n\n末尾\n" as NSString
+        func answers(ofSystem: Bool) throws -> [(point: CGPoint, found: Int)] {
+            let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView
+            defer { close() }
+            editor.loadDocumentText(text as String, restoreCaret: 0, restoreScrollY: nil)
+            view.layoutIfNeeded()
+            if ofSystem {
+                let layout = try XCTUnwrap(view.textLayoutManager)
+                view.hitTesting = nil
+                layout.textSelectionNavigation = NSTextSelectionNavigation(dataSource: layout)
+            }
+            var found: [(point: CGPoint, found: Int)] = []
+            func ask(_ x: CGFloat, _ y: CGFloat) throws {
+                let point = CGPoint(x: x, y: y)
+                found.append((point, view.offset(from: view.beginningOfDocument, to: try XCTUnwrap(view.closestPosition(to: point)))))
+            }
+            for y in stride(from: view.bounds.minY, to: view.bounds.maxY, by: 11) {
+                for x in stride(from: 0, to: view.bounds.width, by: 23) { try ask(x, y) }
+            }
+            let stops = (0...text.length).filter { $0 == text.length || text.rangeOfComposedCharacterSequence(at: $0).location == $0 }
+            for (index, start) in stops.enumerated() {
+                for end in stops[(index + 1)...] where (start + end).isMultiple(of: 7) || end - start < 3 {
+                    view.selectedRanges = [NSRange(location: start, length: end - start)]
+                    let rects = view.selectionRects(for: try XCTUnwrap(view.selectedTextRange))
+                    let first = try XCTUnwrap(rects.first { $0.containsStart }).rect, last = try XCTUnwrap(rects.first { $0.containsEnd }).rect
+                    // 开头在行尾空格后面的换行上时，系统会报成文首扁扁的一块，照着反查就跑到文首去了，不能拿它当标准
+                    if first.height > 5 { try ask(first.minX, first.midY) }
+                    if last.height > 5 { try ask(last.maxX, last.midY) }
+                    if !ofSystem {
+                        let begins = try XCTUnwrap(view.closestPosition(to: CGPoint(x: first.minX, y: first.midY)))
+                        XCTAssertEqual(view.offset(from: view.beginningOfDocument, to: begins), start, "选\(start)到\(end)，开头变了")
+                    }
+                }
+            }
+            // 没选中东西，光标在文首、文末
+            for caret in [0, text.length] {
+                view.selectedRanges = [NSRange(location: caret, length: 0)]
+                for rect in view.selectionRects(for: try XCTUnwrap(view.selectedTextRange)).map(\.rect) {
+                    try ask(rect.minX, rect.midY)
+                    try ask(rect.maxX, rect.midY)
+                }
+            }
+            return found
+        }
+        let system = try answers(ofSystem: true), ours = try answers(ofSystem: false)
+        XCTAssertGreaterThan(Set(system.map(\.found)).count, text.length / 2)
+        XCTAssertEqual(ours.count, system.count)
+        let differences = zip(ours, system).filter { $0.found != $1.found }.map { "\($0.point)处答\($0.found)，系统答\($1.found)" }
+        XCTAssertTrue(differences.isEmpty, "问了\(system.count)处，\(differences.count)处不一样：\(differences.prefix(5))")
+    }
+
     /// 灰底只垫代码、公式的内容，不垫 ` 和 $；选中以后，灰底上照样看得见选区的蓝色，行内的、整块的都一样。
     func testCodeBackgroundLeavesMarkersAndSelectionVisible() async throws {
         let (editor, close) = try showEditor(EditorPreferences(theme: .light)), view = editor.textView

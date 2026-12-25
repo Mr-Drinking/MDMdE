@@ -78,7 +78,8 @@ struct TabOverviewView: View {
                     .allowsHitTesting(metrics.usesTopBar)
                     .accessibilityHidden(true, isEnabled: !metrics.usesTopBar)
             }
-            .background(Self.background.ignoresSafeArea())
+            // 底色不接触摸：它从第一帧起就不透明，刚打开时网格还淡得几乎看不见，争不过它，点卡片就落空了
+            .background(Self.background.ignoresSafeArea().allowsHitTesting(false))
             .accessibilityHidden(true, isEnabled: !model.showsOverview)
             // iPad 的边栏排在总览前面，画面一换旁白会先落到边栏上，要划过整个文件列表才到总览
             .onChange(of: overview.isLanded) { _, isLanded in

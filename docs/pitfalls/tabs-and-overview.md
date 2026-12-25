@@ -56,7 +56,11 @@
   Mac 上用 `NSHostingView` 试，按钮一律按停稳的位置接，这个结果不能拿来推断手机。
 - UIKit 动画（`UIView.animate(.spring(…))` 改 `transform`）相反：一开始就按停稳的位置接，玻璃效果和长按菜单从按钮此刻飞到的位置出来，Safari 就是这样（iOS 27.3 模拟器，小实验）。
   这样缩放装着 `UIHostingController` 的容器，安全区会跟着重算、页面重排；`safeAreaRegions` 设成 `[]`，再从外面传 `safeAreaPadding` 进去，就不重排。
+- 由排版带着动的视图（`withAnimation`里增删、换次序），SwiftUI按画面此刻的位置接触摸，`onGeometryChange`报的却是停稳的位置，动画一开始就报（iOS 27.3模拟器）。
+  所以关掉一张卡片，后面的滑过来补位，隔100、150毫秒在原处再点「×」，点中的是正滑过去的缩略图，会打开它。就按这样，不另外处理（作者定）。
 - 完全透明的视图收不到触摸。要从第一帧起就点得到，最淡也留 0.02（`OverviewTransition.faintest`），看不出来。
+  后面垫着接触摸的底色（`Color`）时还不够：淡到1/16以下就争不过它，点卡片落在底色上，冷启动第一次打开总览，头0.2秒里全丢。底色要写`allowsHitTesting(false)`。
+  在变淡的外面紧跟一层`allowsHitTesting(…)`也管用，但这条没有文档，修饰符挪一下就又丢了（iOS 27.3模拟器）。
 - 点得很快时，下一下在画面更新以前就送到了，还落在原来的按钮上。两个叠在一处、轮流出现的按钮，做的都要写成「切换」，不能一个只管开、一个只管收。
 - App 退到后台时，系统会临时换一次深浅色，各拍一张多任务快照。不要在 `colorScheme` 变化时清掉缓存的截图，那样每切出去一次就全没了。
 - 系统的缩放转场（`preferredTransition = .zoom`，总览作导航控制器的底层、页面推上去）做过原型，没有用。27.3 模拟器上：退场约 0.8 秒才收尾，
@@ -75,6 +79,8 @@
 - XCUITest 的 `doubleTap()` 两下只隔几毫秒，第二下还落在原来的东西上，测不到「第二下点到刚换上来的东西」。用模型测试在真窗口里做 `hitTest`，看手指底下是谁
   （`testPageTakesTouchesOnlyWhenNearlyInPlace`）。SwiftUI 的点按区没有自己的视图，点到它时返回的是装着整页的那一层；按钮、顶栏、正文各有各的
   （`testSpotOfTheToggleBelongsToItAllTheWay`）。
+- 要让两下点按真隔开一百来毫秒，没有公开的办法，只能在扔掉的临时用例里合成手指。用XCTest的私有接口合成时，没有手指按着的空档会被压掉，两下之间实际隔0毫秒：
+  让另一根手指按在屏幕外（-100，-100）垫满空档就准了，App收不到它（iOS 27.3模拟器）。隔了多久以App里的`touch.timestamp`为准。
 - XCUITest 的 `isHittable` 会误判。iPad 上从总览回到页面以后，顶栏的「标签页」「更多」一直报点不到（iOS 27.3 模拟器），手指点有反应，旁白摸也念得对，
   App 里用 `accessibilityHitTest(_:event:)` 查也找得到。出不出这个毛病看不出规律：`TabDetailWorkspace` 的侧滑状态从 `@State` 换成窗口共用的对象就出，换回去又没了。
   这两个按钮在用例里按坐标点，再看总览开没开；怀疑真的点不到时，开旁白或用 `accessibilityHitTest` 核对，不要照着它改 App。

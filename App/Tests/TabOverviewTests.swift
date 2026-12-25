@@ -957,6 +957,27 @@ final class TabOverviewTests: XCTestCase {
         XCTAssertGreaterThan(scale, 0.9, "页面才放大到这么大就接触摸了")
     }
 
+    /// 总览一挂上，卡片就点得到。这时网格还淡得几乎看不见，底下不透明的底色不能把这一下接走。
+    func testCardsTakeTouchesFromTheFirstFrame() async throws {
+        let app = try await launchInAWindow(tabs: 2)
+        for shape in [Shape.portrait, .landscape] {
+            resize(app.window, to: shape)
+            try await Task.sleep(for: .milliseconds(600))
+            app.win.openTabOverview()
+            // 当场排好，不让出主线程：动画还没开始，网格停在最淡的样子
+            app.window.layoutIfNeeded()
+            XCTAssertEqual(app.win.overview.gridOpacity, OverviewTransition.faintest, "\(shape)：动画已经开始了，看不到最淡的那一刻")
+            let card = try XCTUnwrap(app.win.overview.cardFrame, "\(shape)：卡片还没排出来")
+            let hit = app.window.hitTest(CGPoint(x: card.midX, y: card.midY), with: nil)
+            // 卡片自己没有单独的视图，点到它时返回的是网格的滚动视图里面的
+            let isInTheGrid = sequence(first: hit, next: { $0?.superview }).prefix { $0 != nil }.contains { $0 is UIScrollView && !($0 is UITextView) }
+            XCTAssertTrue(isInTheGrid, "\(shape)：点到的是\(hit.map { "\(type(of: $0))" } ?? "空的")")
+            try await waitUntil("总览开好") { app.win.overview.isLanded }
+            app.win.closeTabOverview()
+            try await waitUntil("收好") { !app.win.overview.isMounted }
+        }
+    }
+
     /// 横屏、iPad 过渡途中，手指停在切换按钮停稳的那一处接着点：按钮还没飞到就点空，什么也不做，不能点到底下的正文、弹出键盘。
     /// 返回时页面一接触摸，那一处就得是「标签页」。
     func testTappingTheToggleSpotHalfwayNeverReachesThePage() async throws {

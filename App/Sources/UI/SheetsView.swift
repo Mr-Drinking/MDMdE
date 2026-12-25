@@ -818,27 +818,34 @@ struct SettingsSheet: View {
 
 // MARK: - 文稿大纲面板（基于 MarkdownCore.OutlineScanner，点击精准跳到对应源码行）
 
+/// 列表照文件面板：标题按级别套着，有下级的右边有系统的收起箭头，前面的图标是 H1 到 H6。
+/// 和文件夹行不同，点标题是跳过去，只有点箭头才收起、展开。
 struct OutlineSheet: View {
     let documentPath: String
     @Environment(WindowModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var textOnDisk: String?
+    /// 这次打开以后改过的；没改过为 nil，用这个窗口记着的
+    @State private var changedCollapsed: Set<String>?
 
     var body: some View {
         let headings = OutlineScanner.headings(in: model.openText(of: documentPath) ?? textOnDisk ?? "")
-        // 正看着的那一节；在第一个标题之前时哪一行都不标。表单开着时正文滚不动，不用跟着更新
+        let tree = OutlineTree(headings)
+        let collapsed = changedCollapsed ?? model.collapsedHeadings(inDocument: documentPath)
+        // 正看着的那一节，收起来了就标收着它的那一行；在第一个标题之前时哪一行都不标。表单开着时正文滚不动，不用跟着更新
         let current = model.readingLine(inDocument: documentPath)
             .flatMap { OutlineScanner.headingIndex(atLine: $0, in: headings) }
+            .map { tree.visibleIndex(of: $0, collapsed: collapsed) }
 
         NavigationStack {
             ScrollViewReader { proxy in
                 // 选中底色交给系统画（同文件列表）。选择只用来标当前位置，点按由按钮处理
                 List(selection: .constant(current)) {
-                    ForEach(Array(headings.enumerated()), id: \.offset) { index, heading in
-                        row(for: heading)
-                            .tag(Optional(index))
-                            .accessibilityAddTraits(index == current ? .isSelected : [])
-                    }
+                    OutlineRows(
+                        nodes: tree.roots, current: current, collapsed: collapsed,
+                        separatorOutdents: tree.separatorOutdents(collapsed: collapsed),
+                        setCollapsed: setCollapsed, open: open
+                    )
                 }
                 .onAppear {
                     guard let current else { return }
@@ -864,27 +871,81 @@ struct OutlineSheet: View {
         }
     }
 
-    private func row(for heading: MarkdownCore.Heading) -> some View {
-        Button {
-            dismiss()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-                model.jumpToHeading(line: heading.line, inDocument: documentPath)
-                // 不用等面板收完：拉到全高时，它一开始收就让开标题了
-                model.flashHeading(heading, inDocument: documentPath)
+    private func setCollapsed(_ key: String, _ isCollapsed: Bool) {
+        var keys = changedCollapsed ?? model.collapsedHeadings(inDocument: documentPath)
+        if isCollapsed { keys.insert(key) } else { keys.remove(key) }
+        changedCollapsed = keys
+        model.setCollapsedHeadings(keys, inDocument: documentPath)
+    }
+
+    private func open(_ heading: MarkdownCore.Heading) {
+        dismiss()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            model.jumpToHeading(line: heading.line, inDocument: documentPath)
+            // 不用等面板收完：拉到全高时，它一开始收就让开标题了
+            model.flashHeading(heading, inDocument: documentPath)
+        }
+    }
+}
+
+private struct OutlineRows: View {
+    let nodes: [OutlineNode]
+    let current: Int?
+    let collapsed: Set<String>
+    let separatorOutdents: [Int: Int]
+    let setCollapsed: (String, Bool) -> Void
+    let open: (MarkdownCore.Heading) -> Void
+
+    var body: some View {
+        ForEach(nodes) { node in
+            if node.children.isEmpty {
+                row(node)
+            } else {
+                DisclosureGroup(isExpanded: Binding(
+                    get: { !collapsed.contains(node.key) },
+                    set: { setCollapsed(node.key, !$0) }
+                )) {
+                    OutlineRows(
+                        nodes: node.children, current: current, collapsed: collapsed,
+                        separatorOutdents: separatorOutdents, setCollapsed: setCollapsed, open: open
+                    )
+                } label: {
+                    row(node)
+                }
             }
+        }
+    }
+
+    private func row(_ node: OutlineNode) -> some View {
+        Button {
+            open(node.heading)
         } label: {
-            HStack {
-                Text(heading.title)
-                    .font(heading.level == 1 ? .headline : .body)
-                    .foregroundStyle(.primary)
-                    .padding(.leading, CGFloat(max(0, heading.level - 1)) * 16)
-                Spacer()
-                Text("第\(heading.line + 1)行")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+            Label {
+                HStack {
+                    Text(node.heading.title)
+                        .font(node.heading.level == 1 ? .headline : .body)
+                        .foregroundStyle(Color.primary)
+                    Spacer()
+                    Text("第\(node.heading.line + 1)行")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            } icon: {
+                // 系统图标里没有 H1 到 H6。颜色同文稿行的图标，不用强调色（作者定）
+                Text("H\(node.heading.level)")
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(Color.primary)
+                    .accessibilityHidden(true)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .alignmentGuide(.listRowSeparatorLeading) { dimensions in
+            dimensions[.listRowSeparatorLeading] - CGFloat(separatorOutdents[node.index] ?? 0) * FileTreePanel.disclosureIndentStep
+        }
+        .tag(Optional(node.index))
+        .id(node.index)
+        .accessibilityValue("\(node.heading.level)级标题")
+        .accessibilityAddTraits(node.index == current ? .isSelected : [])
     }
 }

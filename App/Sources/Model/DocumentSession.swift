@@ -60,6 +60,8 @@ final class DocumentSession: DocumentSessionCore {
         var previewReadingLine: Int?
         /// 文稿载入完、编辑器接上以后要跳到的行，用过就清。
         var pendingJumpLine: Int?
+        /// 大纲里收起了哪几个标题（`OutlineNode.key`）。
+        var collapsedHeadings: Set<String> = []
     }
     @ObservationIgnored private var windows: [UUID: WindowState] = [:]
     /// 发给 `WindowState.editorAccessStamp` 的最后一个号，只增不减。
@@ -107,6 +109,14 @@ final class DocumentSession: DocumentSessionCore {
         if previewOnly, let line = window.previewReadingLine { return line }
         if let controller = window.editor, controller.isViewLoaded, window.editorHasText { return controller.readingLine }
         return Int(window.liveTopLine)
+    }
+
+    func collapsedHeadings(for windowID: UUID) -> Set<String> {
+        windows[windowID]?.collapsedHeadings ?? []
+    }
+
+    func setCollapsedHeadings(_ keys: Set<String>, for windowID: UUID) {
+        windows[windowID, default: WindowState()].collapsedHeadings = keys
     }
 
     func setPreviewView(_ provider: (() -> UIView?)?, for windowID: UUID) {

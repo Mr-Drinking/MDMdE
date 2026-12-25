@@ -1282,17 +1282,8 @@ final class MDMdERegressionTests: XCTestCase {
         func chapter(_ row: XCUIElement) -> Int { Int(row.label.split(separator: " ")[1]) ?? -1 }
 
         func openOutline() {
-            // iPad 往下滚以后顶栏收起，「更多」点不到
-            let pill = app.buttons["展开地址栏与工具栏"].firstMatch
-            if pill.exists && pill.isHittable { pill.tap() }
-            let more = app.buttons["更多"].firstMatch
-            XCTAssertTrue(more.wait(for: \.isHittable, toEqual: true, timeout: 4))
-            more.tap()
-            let item = app.buttons["大纲"].firstMatch
-            XCTAssertTrue(item.waitForExistence(timeout: 3))
-            item.tap()
+            self.openOutline(app)
             XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 4))
-            sleep(1)
         }
         func markedChapter(_ step: String) throws -> Int {
             snap("outline-\(step)")
@@ -1380,6 +1371,71 @@ final class MDMdERegressionTests: XCTestCase {
 
         MDMdEUITestSupport.showFileList(app)
         deleteBySwipe("\(name).md", in: app)
+    }
+
+    /// 大纲里有下级的标题：点箭头收起、展开，点标题（字的上下空白也算）还是跳过去。收起了哪几个，再打开还记着；
+    /// 正看着的那一节收起来了，标的是收着它的那一行。
+    @MainActor
+    func testOutlineSectionsCollapse() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        MDMdEUITestSupport.resetToStartPage(app)
+        XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "欢迎使用斟酌.md", in: app))
+        let nav = app.navigationBars["大纲"]
+        func row(_ title: String) -> XCUIElement {
+            app.cells.containing(NSPredicate(format: "label MATCHES %@", "\(title)、第[0-9]+行")).firstMatch
+        }
+        func toggle(_ title: String) {
+            row(title).coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: -24, dy: 0)).tap()
+        }
+        func assertMarked(_ title: String, _ step: String) {
+            snap("outline-collapse-\(step)")
+            let marked = app.cells.allElementsBoundByIndex.map(\.buttons.firstMatch)
+                .filter { $0.isSelected && $0.label.contains("、第") }.map(\.label)
+            XCTAssertEqual(marked.count, 1, step)
+            XCTAssertTrue(marked.first?.hasPrefix("\(title)、") == true, "\(step)：标着的是\(marked)")
+        }
+        let parent = "Markdown常用写法", child = "强调"
+
+        openOutline(app)
+        XCTAssertTrue(row(child).waitForExistence(timeout: 3), "一开始应全部展开")
+        toggle(parent)
+        XCTAssertTrue(row(child).waitForNonExistence(timeout: 3), "点箭头应收起下级")
+        XCTAssertTrue(nav.exists && row("认识斟酌").exists, "点箭头不跳走，后面同级的标题还在")
+
+        // 点在字的上面一点，不在字上
+        row(parent).coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0)).withOffset(CGVector(dx: 0, dy: 6)).tap()
+        XCTAssertTrue(nav.waitForNonExistence(timeout: 4), "点标题应跳过去、关掉大纲")
+        openOutline(app)
+        XCTAssertFalse(row(child).exists, "收起了哪几个，再打开应还记着")
+        assertMarked(parent, "reopened")
+
+        toggle(parent)
+        XCTAssertTrue(row(child).waitForExistence(timeout: 3), "再点箭头应展开")
+        row(child).tap()
+        XCTAssertTrue(nav.waitForNonExistence(timeout: 4))
+        openOutline(app)
+        assertMarked(child, "child")
+        toggle(parent)
+        XCTAssertTrue(row(child).waitForNonExistence(timeout: 3))
+        assertMarked(parent, "hidden-child")
+        nav.buttons.firstMatch.tap()
+    }
+
+    /// 从「更多」打开大纲，等它停下
+    @MainActor
+    private func openOutline(_ app: XCUIApplication) {
+        // iPad 往下滚以后顶栏收起，「更多」点不到
+        let pill = app.buttons["展开地址栏与工具栏"].firstMatch
+        if pill.exists && pill.isHittable { pill.tap() }
+        let more = app.buttons["更多"].firstMatch
+        XCTAssertTrue(more.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        more.tap()
+        let item = app.buttons["大纲"].firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 3))
+        item.tap()
+        XCTAssertTrue(app.navigationBars["大纲"].waitForExistence(timeout: 4))
+        sleep(1)
     }
 
     /// 验证文件面板分区标题（「本地工作区」）、「＋」菜单不再含「在iCloud新建文件夹」，以及打开文稿后文件树选中状态。

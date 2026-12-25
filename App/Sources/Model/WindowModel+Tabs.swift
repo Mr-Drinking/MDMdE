@@ -347,6 +347,18 @@ extension WindowModel {
         return session.readingLine(for: windowID, previewOnly: currentTab.display.showsPreviewOnly(allowsSplit: usesSidebarLayout))
     }
 
+    /// 大纲里收起了哪几个标题。这个窗口还开着这篇文稿就记着，下次打开大纲照旧；不存盘，
+    /// 在App里改名、移动会换一个会话，从全部展开重新开始。
+    func collapsedHeadings(inDocument path: String) -> Set<String> {
+        guard currentDocument == path else { return [] }
+        return existingSession(for: currentTab)?.collapsedHeadings(for: windowID) ?? []
+    }
+
+    func setCollapsedHeadings(_ keys: Set<String>, inDocument path: String) {
+        guard currentDocument == path else { return }
+        existingSession(for: currentTab)?.setCollapsedHeadings(keys, for: windowID)
+    }
+
     // MARK: 标题与元信息
 
     func title(of page: TabPage) -> String {

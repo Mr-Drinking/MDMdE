@@ -75,7 +75,7 @@ final class CodeBlockMapTests: XCTestCase {
         XCTAssertNil(map.range(containing: location(of: "后文", in: doc)))
     }
 
-    /// 代码块里哪几截是标记（变灰），其余是内容：围栏、YAML 头的 `---` 是一整行，公式块只有 `$$`；没闭合的末行、缩进代码块都是内容。
+    /// 代码块里哪几截是标记（变灰），其余是内容：围栏、YAML 头的 `---` 是一整行，公式只有 `$$`、`\[`；没闭合的末行、缩进代码块、`\begin{…}` 都是内容。
     func testMarkersInsideCodeBlocks() {
         /// 逐行列出是标记的那几截，不在代码块里的是 nil
         func markers(_ text: String) -> [[String]?] {
@@ -101,8 +101,11 @@ final class CodeBlockMapTests: XCTestCase {
             ("    a\n\n    b\n", [[], [], []]),
             ("$$\nx\n$$\n正文", [["$$"], [], ["$$"], nil]),
             ("  $$ x $$ \n", [["$$", "$$"]]),
-            ("$$ a\nb $$$ \n", [["$$"], ["$$"]]),
-            ("$$\nx", [["$$"], []]),
+            ("$$ a\nb $$ \n", [["$$"], ["$$"]]),
+            ("\\[\nx\n\\]\n正文", [["\\["], [], ["\\]"], nil]), (" \\[ x \\] ", [["\\[", "\\]"]]),
+            ("\\begin{align}\nx\n\\end{align}\n正文", [[], [], [], nil]),
+            // 没有收尾的、收尾后面还有字的不是独占几行的公式，和预览一样
+            ("$$\nx", [nil, nil]), ("\\[\nx", [nil, nil]), ("\\begin{align}\nx", [nil, nil]), ("$$x$$ 后\n正文\n甲 $$", [nil, nil, nil]),
         ]
         for (text, expected) in samples { XCTAssertEqual(markers(text), expected, text.debugDescription) }
     }
@@ -155,12 +158,11 @@ final class CodeBlockMapTests: XCTestCase {
 
     /// 文末未闭合的代码块往下接着写，上面的内容没变，只重套新写的。
     func testExtendingAnUnclosedBlockRestylesOnlyWhatIsNew() {
-        for open in ["正文\n\n```\ncode\n", "$$\nE = mc^2\n"] {
-            let old = CodeBlockMap(text: open)
-            let (text, edit) = apply(open, replacing: NSRange(location: length(open), length: 0), with: "x")
-            let range = CodeBlockMap(text: text).restyleRange(comparedTo: old, edit: edit)
-            XCTAssertEqual(range, NSRange(location: length(open), length: 1), open.debugDescription)
-        }
+        let open = "正文\n\n```\ncode\n"
+        let old = CodeBlockMap(text: open)
+        let (text, edit) = apply(open, replacing: NSRange(location: length(open), length: 0), with: "x")
+        let range = CodeBlockMap(text: text).restyleRange(comparedTo: old, edit: edit)
+        XCTAssertEqual(range, NSRange(location: length(open), length: 1))
     }
 
     /// 代码块占的那一段没变，里面的一行却从内容变成了围栏，也要重套：开头少一个反引号，文末那一行就算闭合了；删掉开头那一行，下一行接着当开头。
@@ -257,21 +259,31 @@ final class CodeBlockMapTests: XCTestCase {
         XCTAssertFalse(map.isCode(at: location(of: "正文", in: text)))
     }
 
-    func testOpeningAndClosingDollarMathBlockRestylesIncrementally() {
-        let base = "前文\n\n公式行\n后文\n"
-        let old = CodeBlockMap(text: base)
-        let at = location(of: "公式行", in: base)
-        let (opened, editOpen) = apply(base, replacing: NSRange(location: at, length: 0), with: "$$\n")
-        let openMap = CodeBlockMap(text: opened)
-        let restyle1 = openMap.restyleRange(comparedTo: old, edit: editOpen)
-        XCTAssertEqual(restyle1, NSRange(location: at, length: length(opened) - at))
+    /// 写着开头、还没收尾时，下面的正文不动；收了尾，从开头那一行起整块重套，后面的不动。
+    func testMathBlockRestylesOnlyOnceItIsClosed() {
+        for (opener, closer) in [("$$", "$$"), ("\\[", "\\]"), ("\\begin{align}", "\\end{align}")] {
+            let base = "前文\n\n公式行\n后文\n", old = CodeBlockMap(text: base), at = location(of: "公式行", in: base)
+            let (opened, editOpen) = apply(base, replacing: NSRange(location: at, length: 0), with: opener + "\n")
+            let openMap = CodeBlockMap(text: opened)
+            XCTAssertNil(openMap.restyleRange(comparedTo: old, edit: editOpen), opener)
+            XCTAssertEqual(openMap.entries, [], opener)
 
-        let afterFormula = location(of: "后文", in: opened)
-        let (closed, editClose) = apply(opened, replacing: NSRange(location: afterFormula, length: 0), with: "$$\n")
-        let closeMap = CodeBlockMap(text: closed)
-        let restyle2 = closeMap.restyleRange(comparedTo: openMap, edit: editClose)
-        XCTAssertEqual(restyle2, NSRange(location: afterFormula, length: length(closed) - afterFormula))
-        XCTAssertFalse(closeMap.isCode(at: location(of: "后文", in: closed)))
+            let afterFormula = location(of: "后文", in: opened)
+            let (closed, editClose) = apply(opened, replacing: NSRange(location: afterFormula, length: 0), with: closer + "\n")
+            let closeMap = CodeBlockMap(text: closed), end = afterFormula + length(closer) + 1
+            XCTAssertEqual(closeMap.restyleRange(comparedTo: openMap, edit: editClose), NSRange(location: at, length: end - at), opener)
+            XCTAssertEqual(closeMap.ranges, [NSRange(location: at, length: end - at)], opener)
+        }
+    }
+
+    /// 许多个不收尾的、收尾后面有字的，不用每个都从头找到底。
+    func testManyUnclosedFormulasAreNotSlow() {
+        for text in [String(repeating: "\\[a\n", count: 20_000), String(repeating: "\\[a\n", count: 20_000) + "\\] 后", String(repeating: "$$a\n", count: 20_000),
+                     MathRules.bareEnvironments.map { "\\begin{\($0)}\n" }.joined() + String(repeating: "\\begin{align}\n", count: 20_000)] {
+            let start = ContinuousClock.now
+            XCTAssertEqual(CodeBlockMap(text: text).entries, [])
+            XCTAssertLessThan(start.duration(to: .now), .seconds(2), text.prefix(12).debugDescription)
+        }
     }
 }
 

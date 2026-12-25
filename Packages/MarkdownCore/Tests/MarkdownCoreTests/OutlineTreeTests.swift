@@ -231,7 +231,6 @@ final class OutlineRemovalTests: XCTestCase {
     func testSectionsTheOutlineMisreadsAreNotRemoved() async throws {
         let refused = [
             ("安装", "# 安装\n1. ```bash\n   npm i\n   ```\n2. 完成\n\n# 用法\n很多字\n\n# 许可证\nMIT\n"),
-            ("价格", "# 价格\n$$100一张，不退\n\n# 地址\n某处\n"),
             ("甲", "# 甲\n<!--\n# 旧版\n旧文\n-->\n正文\n\n# 乙\n二\n"), ("旧版", "# 甲\n<!--\n# 旧版\n旧文\n-->\n正文\n\n# 乙\n二\n"),
         ]
         for (title, text) in refused {
@@ -241,6 +240,11 @@ final class OutlineRemovalTests: XCTestCase {
         // 后面没有别的标题了，删完再认一遍看不出来，只有删之前看得出
         let last = try await remove("旧版", from: "# 甲\n<!--\n# 旧版\n旧文\n-->\n正文\n")
         XCTAssertNil(last)
+        // 行首没有收尾的 `$$`、`\\[` 不是公式，后面的标题认得出来，能删
+        for price in ["$$100一张，不退", "\\[1\\] 说明"] {
+            let rest = try await remove("价格", all: true, from: "# 价格\n\(price)\n\n# 地址\n某处\n")
+            XCTAssertEqual(rest, "# 地址\n某处\n", price)
+        }
         // 同一篇里认得准的那一节照样能删
         let other = try await remove("乙", from: "# 甲\n<!--\n# 旧版\n旧文\n-->\n正文\n\n# 乙\n二\n")
         XCTAssertEqual(other, "# 甲\n<!--\n# 旧版\n旧文\n-->\n正文\n\n")

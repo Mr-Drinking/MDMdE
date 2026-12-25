@@ -20,7 +20,7 @@ public enum GitHubAlertKind: String, Equatable, Hashable, Sendable {
 /// 单个段落的块级类型。
 public enum ParagraphBlockKind: Equatable, Hashable, Sendable {
     case paragraph
-    /// 代码块、YAML 头、`$$` 公式块里的一段。`markerRanges` 是标记（围栏、`---`、`$$`），其余都是内容。
+    /// 代码块、YAML 头、独占几行的公式里的一段。`markerRanges` 是标记（围栏、`---`、`$$`、`\[`），其余都是内容。
     case codeBlock(markerRanges: [NSRange])
     case heading(level: Int, markerRange: NSRange, closingMarkerRange: NSRange?)
     case blockquote(level: Int, markerRange: NSRange, alert: GitHubAlertKind?, alertMarkerRange: NSRange?)
@@ -492,6 +492,12 @@ public enum InlineParser {
         var delimiters: [DelimiterRun] = []
         var brackets: [BracketOpener] = []
         var htmlOpeners: [HTMLOpener] = []
+        /// 最后一个 `\)`、`\]` 在哪儿，没有是 -1。头一次用到才找。
+        private var lastBackslashed: [Unicode.Scalar: Int] = [:]
+
+        init(table: ScalarTable, start: Int, end: Int) {
+            (self.table, self.start, self.end) = (table, start, end)
+        }
 
         mutating func scan() -> [InlineSpan] {
             let s = table.scalars
@@ -499,6 +505,13 @@ public enum InlineParser {
 
             while i < end {
                 let ch = s[i]
+
+                // 0. `\(…\)`、`\[…\]` 公式，先于转义：没有收尾的才是转义的括号
+                if ch == "\\", let math = parseBackslashMath(from: i) {
+                    spans.append(math.span)
+                    i = math.nextIndex
+                    continue
+                }
 
                 // 1. 反斜杠转义（后跟 ASCII 标点）
                 if ch == "\\", i + 1 < end, isASCIIPunctuation(s[i + 1]) {
@@ -540,10 +553,6 @@ public enum InlineParser {
                     if let math = parseInlineMath(from: i) {
                         spans.append(math.span)
                         i = math.nextIndex
-                        continue
-                    }
-                    if i + 1 < end && s[i + 1] == "$" {
-                        i += 2
                         continue
                     }
                 }
@@ -682,6 +691,31 @@ public enum InlineParser {
             return nil
         }
 
+        /// `\(…\)`、`\[…\]`，中间不能是空的。
+        private mutating func parseBackslashMath(from index: Int) -> (span: InlineSpan, nextIndex: Int)? {
+            let s = table.scalars
+            guard index + 1 < end, s[index + 1] == "(" || s[index + 1] == "[" else { return nil }
+            let closer: Unicode.Scalar = s[index + 1] == "(" ? ")" : "]"
+            // 后面已经没有收尾的就不找了，不然许多个不收尾的凑在一起，每个都要从头找到底
+            let last = lastBackslashed[closer] ?? (start..<end - 1).last { s[$0] == "\\" && s[$0 + 1] == closer } ?? -1
+            lastBackslashed[closer] = last
+            guard last >= index + 2 else { return nil }
+            var j = index + 2
+            while j + 1 < end {
+                guard s[j] == "\\" else { j += 1; continue }
+                guard s[j + 1] == closer else { j += 2; continue }
+                guard !s[index + 2..<j].allSatisfy(MathRules.isTrimmed) else { return nil }
+                return (InlineSpan(
+                    kind: .mathSpan,
+                    wholeRange: table.range(index, j + 2),
+                    openMarkerRange: table.range(index, index + 2),
+                    contentRange: table.range(index + 2, j),
+                    closeMarkerRange: table.range(j, j + 2)
+                ), j + 2)
+            }
+            return nil
+        }
+
         private func parseInlineMath(from index: Int) -> (span: InlineSpan, nextIndex: Int)? {
             let s = table.scalars
             guard index < end, s[index] == "$" else { return nil }
@@ -695,7 +729,7 @@ public enum InlineParser {
                         continue
                     }
                     if s[j] == "$" && s[j + 1] == "$" {
-                        guard j > index + 2 else { return nil }
+                        guard !s[index + 2..<j].allSatisfy(MathRules.isTrimmed) else { return nil }
                         let span = InlineSpan(
                             kind: .mathSpan,
                             wholeRange: table.range(index, j + 2),

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 整篇文档里「不做行内解析」的区间（已闭合的 YAML 头、围栏代码块、缩进代码块、`$$` 块级公式），
+// 整篇文档里「不做行内解析」的区间（已闭合的 YAML 头、围栏代码块、缩进代码块、独占几行的公式），
 // 以及文本改动之后哪些地方要重新套样式。
 // 坐标一律是 UTF-16 偏移，与 NSString、NSRange、NSTextStorage 一致。
 
@@ -61,7 +61,8 @@ public struct TextEdit: Equatable, Sendable {
     }
 }
 
-/// 整篇文档里「不做行内解析」的区间：已闭合的 YAML 头、围栏代码块、缩进代码块与 `$$` 块级公式，按位置排好序。
+/// 整篇文档里「不做行内解析」的区间：已闭合的 YAML 头、围栏代码块、缩进代码块与独占几行的公式，按位置排好序。
+/// 公式照预览认（`MathRules`）：`$$…$$`、`\[…\]`、不带 `$` 的 `\begin{…}`，没有收尾的不算。围栏照 CommonMark，没闭合的一直到文末。
 /// 标记按码元认，不按 `Character`：后面跟着组合附加符号（U+0301、U+FE0F、U+200D）的照样是标记，U+1FEF 不是反引号。
 /// CommonMark 和预览用的 markdown-it 都按码位看，编辑器里哪些算代码这样才和预览一致。
 public struct CodeBlockMap: Equatable, Sendable {
@@ -75,12 +76,13 @@ public struct CodeBlockMap: Equatable, Sendable {
     public struct Entry: Equatable, Sendable {
         public let range: NSRange
         public let kind: BlockKind
-        /// 开头、结尾的标记，其余都是内容：围栏、YAML 头的 `---` 是一整行，公式块只有 `$$`。缩进代码块没有；没闭合的没有结尾。
+        /// 开头、结尾的标记，其余都是内容：围栏、YAML 头的 `---` 是一整行，公式只有 `$$`、`\[`、`\]`。
+        /// 缩进代码块、`\begin{…}` 没有；没闭合的没有结尾。
         var opening, closing: NSRange?
     }
 
     public private(set) var entries: [Entry] = []
-    /// 文末是否存在未闭合的围栏代码块或 `$$` 公式块（用于区分文末空行是否仍在块内）。
+    /// 文末是否存在未闭合的围栏代码块（用于区分文末空行是否仍在块内）。
     public private(set) var isUnclosedAtEnd: Bool = false
     public var ranges: [NSRange] { entries.map(\.range) }
 
@@ -114,10 +116,11 @@ public struct CodeBlockMap: Equatable, Sendable {
             }
         }
 
-        // 2. 扫描围栏代码块、`$$` 公式块与 4 空格/Tab 缩进代码块
+        // 2. 扫描围栏代码块、公式与 4 空格/Tab 缩进代码块
         var fenceStart: Int?, opening = NSRange()
         var fenceMarker: Unicode.Scalar = "`", fenceLength = 0
-        var fenceKind: BlockKind = .fencedCode
+        /// 从这个位置往后才可能是公式的开头，前面的往下找过了。许多个不收尾的凑在一起，也不用每个都从头找到底
+        var mathSearchStart: [MathRules.BlockOpener: Int] = [:]
 
         var indentedStart: Int?
         var indentedLastNonBlankEnd: Int?
@@ -138,21 +141,11 @@ public struct CodeBlockMap: Equatable, Sendable {
             let lineRange = line.range, indentCols = line.indentCols
 
             if let start = fenceStart {
-                if fenceMarker == "$" {
-                    if let close = Self.closingDollars(in: line) {
-                        entries.append(Entry(
-                            range: NSRange(location: start, length: NSMaxRange(lineRange) - start), kind: .mathBlock,
-                            opening: opening, closing: line.dollars(at: close)
-                        ))
-                        fenceStart = nil
-                        canInterruptWithIndented = true
-                        inListContext = false
-                    }
-                } else if indentCols <= 3 {
+                if indentCols <= 3 {
                     let run = line.run(of: fenceMarker)
                     if run >= fenceLength && line.isBlank(from: run) {
                         entries.append(Entry(
-                            range: NSRange(location: start, length: NSMaxRange(lineRange) - start), kind: fenceKind, opening: opening, closing: lineRange
+                            range: NSRange(location: start, length: NSMaxRange(lineRange) - start), kind: .fencedCode, opening: opening, closing: lineRange
                         ))
                         fenceStart = nil
                         canInterruptWithIndented = true
@@ -187,7 +180,6 @@ public struct CodeBlockMap: Equatable, Sendable {
                 if run >= 3 && !(marker == "`" && (run..<line.count).contains { line[$0] == "`" }) {
                     fenceMarker = marker
                     fenceLength = run
-                    fenceKind = .fencedCode
                     fenceStart = lineRange.location
                     opening = lineRange
                     canInterruptWithIndented = false
@@ -197,23 +189,18 @@ public struct CodeBlockMap: Equatable, Sendable {
                 }
             }
 
-            // 块级公式（0–3 空格缩进，`$$` 开头）
-            if indentCols <= 3, line[0] == "$", line[1] == "$" {
-                opening = line.dollars(at: 0)
-                // 独立一行的 `$$ ... $$`；中间是空的 `$$$$` 不算
-                if let close = Self.closingDollars(in: line), close > 2 {
-                    entries.append(Entry(range: lineRange, kind: .mathBlock, opening: opening, closing: line.dollars(at: close)))
+            // 公式（0–3 空格缩进），可以紧接在段落后面
+            if indentCols <= 3, let opener = Self.mathOpener(of: line), location >= mathSearchStart[opener, default: 0] {
+                switch Self.mathBlock(startingWith: opener, at: line, in: units) {
+                case .found(let entry):
+                    entries.append(entry)
                     canInterruptWithIndented = true
                     inListContext = false
-                } else {
-                    fenceMarker = "$"
-                    fenceKind = .mathBlock
-                    fenceStart = lineRange.location
-                    canInterruptWithIndented = false
-                    inListContext = false
+                    location = NSMaxRange(entry.range)
+                    continue
+                case .notFound(let next):
+                    mathSearchStart[opener] = next
                 }
-                location = NSMaxRange(lineRange)
-                continue
             }
 
             // 缩进代码块（>= 4 列缩进，且不能打断普通段落，也不能误把嵌套列表项当成缩进代码块）
@@ -244,10 +231,10 @@ public struct CodeBlockMap: Equatable, Sendable {
         }
 
         flushIndentedIfNeeded()
-        // 未闭合的围栏（或 $$ 块）一直延伸到文末
+        // 未闭合的围栏一直延伸到文末
         if let start = fenceStart {
             isUnclosedAtEnd = true
-            entries.append(Entry(range: NSRange(location: start, length: totalLength - start), kind: fenceKind, opening: opening))
+            entries.append(Entry(range: NSRange(location: start, length: totalLength - start), kind: .fencedCode, opening: opening))
         }
     }
 
@@ -285,8 +272,39 @@ public struct CodeBlockMap: Equatable, Sendable {
             offset >= 0 && offset < count ? Unicode.Scalar(units[first + offset]) ?? "\u{FFFD}" : nil
         }
 
-        /// 从缩进以后第 `offset` 个码元起的 `$$`，在全文里的区间。
-        func dollars(at offset: Int) -> NSRange { NSRange(location: first + offset, length: 2) }
+        /// 从缩进以后第 `offset` 个码元起的 `$$`、`\[`、`\]`，在全文里的区间。
+        func marker(at offset: Int) -> NSRange { NSRange(location: first + offset, length: 2) }
+
+        /// 从第 `offset` 个码元起，是不是正好写着 `other`。
+        func starts(with other: some Collection<UInt16>, at offset: Int) -> Bool {
+            offset + other.count <= count && units[(first + offset)...].starts(with: other)
+        }
+
+        /// 有没有写着 `tag`。逐个比之前先比头一个码元，长文里快得多。
+        func contains(_ tag: [UInt16]) -> Bool {
+            var index = 0
+            while index + tag.count <= count {
+                if units[first + index] == tag[0], starts(with: tag, at: index) { return true }
+                index += 1
+            }
+            return false
+        }
+
+        /// 从第 `offset` 个码元起，头一个没转义的 `marker` 在哪儿。反斜杠连着后面那个字一起跳过，`marker` 自己可以是反斜杠开头的。
+        func firstUnescaped(_ marker: (UInt16, UInt16), from offset: Int) -> Int? {
+            var index = offset
+            while index + 1 < count {
+                let unit = units[first + index]
+                if unit == marker.0, units[first + index + 1] == marker.1 { return index }
+                index += unit == 0x5C ? 2 : 1
+            }
+            return nil
+        }
+
+        /// 这一截都是空白，口径同预览。
+        func isTrimmed(_ offsets: Range<Int>) -> Bool {
+            offsets.allSatisfy { self[$0].map(MathRules.isTrimmed) ?? true }
+        }
 
         /// 缩进以后连着几个 `marker`。
         func run(of marker: Unicode.Scalar) -> Int {
@@ -332,14 +350,53 @@ public struct CodeBlockMap: Equatable, Sendable {
         return line[0] == ">" || InlineParser.isThematicBreak((0..<line.count).lazy.map { line[$0]! })
     }
 
-    /// 裁掉行尾空白以后，末尾没被反斜杠转义的 `$$` 是第几个码元；没有是 nil。全角空格、U+00A0 也算空白：直接问集合，不自己列。
-    private static func closingDollars(in line: Line) -> Int? {
-        var close = line.count - 2
-        while let last = line[close + 1], CharacterSet.whitespaces.contains(last) { close -= 1 }
-        guard line[close] == "$", line[close + 1] == "$" else { return nil }
-        var backslashes = 0
-        while line[close - 1 - backslashes] == "\\" { backslashes += 1 }
-        return (backslashes & 1) == 0 ? close : nil
+    // MARK: - 公式
+
+    private enum MathSearch {
+        case found(Entry)
+        /// 不算公式。同样的开头要到这个位置往后才可能算。
+        case notFound(next: Int)
+    }
+
+    /// 这一行是不是公式的开头。
+    private static func mathOpener(of line: Line) -> MathRules.BlockOpener? {
+        switch (line[0], line[1]) {
+        case ("$", "$"): return .dollars
+        case ("\\", "["): return .bracket
+        case ("\\", "b"):
+            let head = "\\begin{", names = MathRules.bareEnvironments
+            guard line.starts(with: head.utf16, at: 0) else { return nil }
+            return names.first { line.starts(with: "\($0)}".utf16, at: head.utf16.count) }.map(MathRules.BlockOpener.environment)
+        default: return nil
+        }
+    }
+
+    /// 从 `line` 起往下找收尾。`$$`、`\[` 找头一个没转义的，它后面到行尾没有别的字才算独占几行；还有字的整段交给行内。
+    private static func mathBlock(startingWith opener: MathRules.BlockOpener, at line: Line, in units: [UInt16]) -> MathSearch {
+        let start = line.range.location
+        func entry(to end: Int, opening: NSRange? = nil, closing: NSRange? = nil) -> MathSearch {
+            .found(Entry(range: NSRange(location: start, length: end - start), kind: .mathBlock, opening: opening, closing: closing))
+        }
+        let closer: (UInt16, UInt16), endTag: [UInt16]
+        switch opener {
+        case .dollars: (closer, endTag) = ((0x24, 0x24), [])
+        case .bracket: (closer, endTag) = ((0x5C, 0x5D), [])
+        case .environment(let name): (closer, endTag) = ((0, 0), Array("\\end{\(name)}".utf16))
+        }
+        var current = line
+        while true {
+            let isFirst = current.range.location == start, next = NSMaxRange(current.range)
+            if !endTag.isEmpty {
+                if current.contains(endTag) { return entry(to: next) }
+            } else if let close = current.firstUnescaped(closer, from: isFirst ? 2 : 0) {
+                let isLast = current.isTrimmed(close + 2..<current.count), isEmpty = isFirst && current.isTrimmed(2..<close)
+                if isLast, !isEmpty { return entry(to: next, opening: line.marker(at: 0), closing: current.marker(at: close)) }
+                // `$$` 两头一样：放在行首的收尾是上面那个的，不能又当成新的开头
+                return .notFound(next: isFirst || opener == .dollars && close == 0 ? next : current.range.location)
+            }
+            guard next < units.count else { return .notFound(next: .max) }
+            current = Line(units, at: next)
+        }
     }
 
     /// 这个位置是否在代码块或 YAML 头里。

@@ -20,13 +20,16 @@ export const escapeHtml = (s) => String(s)
 
 const isWs = (code) => code === 0x20 || code === 0x09 || code === 0x0A || code === 0x0D;
 const isDigit = (code) => code >= 0x30 && code <= 0x39;
-const hasOddLeadingBackslashes = (str, idx) => {
-  let count = 0;
-  for (let i = idx - 1; i >= 0 && str.charCodeAt(i) === 0x5C; i--) count++;
-  return (count & 1) === 1;
+// 从 from 起头一个没被反斜杠转义的 delim，没有是 -1。反斜杠连着后面那个字一起跳过，`\\` 后面的不算转义；delim 自己可以是反斜杠开头的。
+const indexOfUnescaped = (str, delim, from) => {
+  for (let i = from; i < str.length; i++) {
+    if (str.startsWith(delim, i)) return i;
+    if (str.charCodeAt(i) === 0x5C) i++;
+  }
+  return -1;
 };
 
-const BARE_MATH_ENVS = new Set([
+export const BARE_MATH_ENVS = new Set([
   'equation', 'equation*', 'align', 'align*', 'aligned', 'alignat', 'alignat*',
   'gather', 'gather*', 'gathered', 'multline', 'multline*', 'eqnarray', 'eqnarray*',
   'flalign', 'flalign*', 'split', 'cases', 'dcases', 'rcases',
@@ -41,75 +44,47 @@ function mathPlugin(md) {
     const max = state.eMarks[startLine];
     const firstLine = state.src.slice(pos, max);
 
-    // 1. $$ ... $$ 与 \[ ... \]（支持单行、多行、紧接正文段落且无需前面空行）
-    let openDelim = null;
-    let closeDelim = null;
-    if (firstLine.startsWith('$$')) {
-      openDelim = '$$';
-      closeDelim = '$$';
-    } else if (firstLine.startsWith('\\[')) {
-      openDelim = '\\[';
-      closeDelim = '\\]';
-    }
-
+    // 1. $$ ... $$ 与 \[ ... \]（支持单行、多行、紧接正文段落且无需前面空行）。
+    // 往下找头一个没转义的收尾，它后面到行尾没有别的字才独占几行；还有字的（`$$a$$ 是甲`）整行交给行内。
+    // 不能只看行尾是不是收尾：前面收过又接着写字的，会一直吞到下一个恰好在行尾的收尾，中间的正文都没了
+    const openDelim = firstLine.startsWith('$$') ? '$$' : firstLine.startsWith('\\[') ? '\\[' : null;
     if (openDelim) {
-      const rest = firstLine.slice(openDelim.length);
-      const trimmedRest = rest.trimEnd();
-      if (trimmedRest.length >= closeDelim.length && trimmedRest.endsWith(closeDelim)) {
-        const closePos = trimmedRest.length - closeDelim.length;
-        if (!hasOddLeadingBackslashes(trimmedRest, closePos)) {
-          const inner = trimmedRest.slice(0, closePos).trim();
-          if (inner.length > 0) {
-            if (silent) return true;
-            const token = state.push('math_block', 'div', 0);
-            token.block = true;
-            token.content = inner;
-            token.map = [startLine, startLine + 1];
-            token.markup = openDelim;
-            state.line = startLine + 1;
-            return true;
-          }
-        }
-      }
+      const closeDelim = openDelim === '$$' ? '$$' : '\\]';
+      if (closeDelim === openDelim && state.mathClosers?.has(startLine)) return false;
+      // 上一个往下找过这几行，没有找到能用的：不用每一行都从头找到底，不然许多个不收尾的凑在一起会慢得没有头
+      const failed = state.failedMath?.[closeDelim];
+      if (failed && startLine >= failed.from && startLine < failed.to
+        && state.blkIndent === failed.indent && endLine === failed.end) return false;
 
-      // 上一个没有收尾的已经往下找过这几行：不用每一行都从头找到底，不然许多个不收尾的凑在一起会慢得没有头
-      const unclosed = state.unclosedMath?.[closeDelim];
-      if (unclosed && startLine >= unclosed.from && startLine < unclosed.to
-        && state.blkIndent === unclosed.indent && endLine === unclosed.end) return false;
-
-      let nextLine = startLine + 1;
-      let closingLineText = null;
+      let nextLine = startLine;
+      let closePos = -1;
+      let lineStr = '';
       for (; nextLine < endLine; nextLine++) {
-        if (state.sCount[nextLine] < state.blkIndent) break;
-        const lPos = state.bMarks[nextLine] + state.tShift[nextLine];
-        const lMax = state.eMarks[nextLine];
-        const lineStr = state.src.slice(lPos, lMax);
-        const trimmed = lineStr.trimEnd();
-        if (trimmed.endsWith(closeDelim)) {
-          const closePos = trimmed.length - closeDelim.length;
-          if (!hasOddLeadingBackslashes(trimmed, closePos)) {
-            closingLineText = trimmed.slice(0, closePos);
-            break;
-          }
-        }
+        if (nextLine > startLine && state.sCount[nextLine] < state.blkIndent) break;
+        lineStr = state.src.slice(state.bMarks[nextLine] + state.tShift[nextLine], state.eMarks[nextLine]);
+        closePos = indexOfUnescaped(lineStr, closeDelim, nextLine === startLine ? openDelim.length : 0);
+        if (closePos >= 0) break;
       }
-      if (closingLineText === null) {
-        state.unclosedMath ??= {};
-        state.unclosedMath[closeDelim] = { from: startLine, to: nextLine, indent: state.blkIndent, end: endLine };
+      const isOneLine = nextLine === startLine;
+      const inner = closePos < 0 ? '' : lineStr.slice(isOneLine ? openDelim.length : 0, closePos);
+      if (closePos < 0 || lineStr.slice(closePos + closeDelim.length).trim() || (isOneLine && !inner.trim())) {
+        // `$$` 两头一样：放在行首的收尾是上面那个的，不能又当成新的开头。单独记着，同一行会被反复问，不能让后来的盖掉
+        if (closePos === 0 && closeDelim === openDelim) (state.mathClosers ??= new Set()).add(nextLine);
+        state.failedMath ??= {};
+        state.failedMath[closeDelim] = { from: startLine, to: nextLine, indent: state.blkIndent, end: endLine };
         return false;
       }
       if (silent) return true;
 
-      const bodyLines = [];
-      if (rest.trim().length > 0) bodyLines.push(rest);
+      const bodyLines = isOneLine ? [] : [firstLine.slice(openDelim.length)];
       if (nextLine > startLine + 1) {
         bodyLines.push(state.getLines(startLine + 1, nextLine, state.blkIndent, false));
       }
-      if (closingLineText.trim().length > 0) bodyLines.push(closingLineText);
+      bodyLines.push(inner);
 
       const token = state.push('math_block', 'div', 0);
       token.block = true;
-      token.content = bodyLines.join('\n').trim();
+      token.content = bodyLines.filter((line) => line.trim()).join('\n').trim();
       token.map = [startLine, nextLine + 1];
       token.markup = openDelim;
       state.line = nextLine + 1;

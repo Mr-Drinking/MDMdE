@@ -85,13 +85,22 @@ public enum AttachmentMarkup {
         return FileNameCollisionRules.normalizedNFC(name)
     }
 
-    /// 链接文字里的 `\`、`[`、`]` 要转义，否则链接在 Markdown 里断开。
+    /// 链接文字里的方括号配得上对的照原样写，配不上的会让链接断开，写成 HTML 实体。
+    /// 不写成 `\[`、`\]`：预览把一对 `\[…\]` 当公式。
     static func escapedLinkText(_ text: String) -> String {
-        var result = ""
+        var depth = 0, isBalanced = !text.contains("](") && !text.contains("[^")
         for character in text {
-            if character == "\\" || character == "[" || character == "]" { result.append("\\") }
-            result.append(character)
+            if character == "[" { depth += 1 } else if character == "]" { depth -= 1 }
+            if depth < 0 { isBalanced = false }
         }
-        return result
+        isBalanced = isBalanced && depth == 0
+        return text.reduce(into: "") { result, character in
+            switch character {
+            case "\\": result += "\\\\"
+            case "[" where !isBalanced: result += "&#91;"
+            case "]" where !isBalanced: result += "&#93;"
+            default: result.append(character)
+            }
+        }
     }
 }

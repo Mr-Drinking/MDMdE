@@ -199,7 +199,14 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertEqual(M.markup(kind: .video, linkPath: "../assets/%E7.mov", fileName: "x.mov"), "<video src=\"../assets/%E7.mov\" controls></video>")
         XCTAssertEqual(M.markup(kind: .audio, linkPath: "assets/a.m4a", fileName: "a.m4a"), "<audio src=\"assets/a.m4a\" controls></audio>")
         XCTAssertEqual(M.markup(kind: .file, linkPath: "assets/%E5%90%88%E5%90%8C.pdf", fileName: "合同[终版].pdf"),
-                       "[合同\\[终版\\].pdf](assets/%E5%90%88%E5%90%8C.pdf)")
+                       "[合同[终版].pdf](assets/%E5%90%88%E5%90%8C.pdf)")
+        // 配不上对的、会认成别的链接的，写成实体；不能写成 `\[…\]`，预览当公式
+        for (name, text) in [("a]b[c", "a&#93;b&#91;c"), ("[a", "&#91;a"), ("[a](b)", "&#91;a&#93;(b)"), ("a[^1]", "a&#91;^1&#93;"), ("a\\b", "a\\\\b")] {
+            XCTAssertEqual(M.markup(kind: .file, linkPath: "a", fileName: name), "[\(text)](a)")
+            let spans = InlineParser.parse("[\(text)](a)").spans
+            XCTAssertEqual(spans.compactMap(\.kind.linkURL), ["a"], name)
+            XCTAssertFalse(spans.contains { $0.kind == .mathSpan }, name)
+        }
     }
 
     func testAttachmentKeepsOriginalNameWhenKnown() {

@@ -188,7 +188,7 @@ public struct ParagraphIndex: Sendable {
 
     /// 计算需要重新向 TextKit 2 索取段落副本的最小 UTF-16 范围（含代码块切换、跨行段落、Setext 标题变化）。
     public func restyleRange(comparedTo previousCodeBlocks: CodeBlockMap, edit: TextEdit) -> NSRange? {
-        var dirty = codeBlocks.restyleRange(comparedTo: previousCodeBlocks, edit: edit)
+        var dirty = codeBlocks.restyleRange(comparedTo: previousCodeBlocks, edit: edit).map(includingAdjacentParagraphs)
 
         let totalLen = utf16Units.count
         guard totalLen > 0 else { return dirty }
@@ -207,6 +207,22 @@ public struct ParagraphIndex: Sendable {
             dirty = dirty.map { NSUnionRange($0, groupDirty) } ?? groupDirty
         }
         return dirty
+    }
+
+    /// 公式整块出现、消失时，紧挨着的上一段、下一段不再和它分开，或者分开了：跨行的强调、公式配对会变，要一起重套。
+    private func includingAdjacentParagraphs(_ range: NSRange) -> NSRange {
+        func isPartOfParagraph(_ line: Int) -> Bool {
+            let start = lineIndex.utf16Offset(forZeroBasedLine: line), text = lineText(forZeroBasedLine: line)
+            return canStartGroup(text, at: start).allowed || !codeBlocks.isCode(at: start) && InlineParser.setextUnderlineLevel(of: text) != nil
+        }
+        // 24 行同 `paragraphContext`
+        let first = lineIndex.zeroBasedLine(atUTF16Offset: range.location), last = lineIndex.zeroBasedLine(atUTF16Offset: NSMaxRange(range) - 1)
+        var top = first, bottom = last
+        while top > max(0, first - 24), isPartOfParagraph(top - 1) { top -= 1 }
+        while bottom < min(lineIndex.lineCount - 1, last + 24), isPartOfParagraph(bottom + 1) { bottom += 1 }
+        let start = top < first ? lineIndex.utf16Offset(forZeroBasedLine: top) : range.location
+        let end = bottom > last ? lineEndUTF16(forZeroBasedLine: bottom) : NSMaxRange(range)
+        return NSRange(location: start, length: end - start)
     }
 
     private func adjacentMultiLineOrSetextRange(lines: ClosedRange<Int>) -> NSRange? {

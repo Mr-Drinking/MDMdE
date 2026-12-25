@@ -3,7 +3,7 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 大纲：扫描 ATX 标题（# 开头）与 Setext 标题（=== / --- 下划线），
-// 复用 CodeBlockMap 跳过已闭合的 YAML 头、围栏代码块、缩进代码块和 $$ 公式块。
+// 复用 CodeBlockMap 跳过已闭合的 YAML 头、围栏代码块、缩进代码块和独占几行的公式。
 
 import Foundation
 

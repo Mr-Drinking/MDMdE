@@ -74,6 +74,21 @@ final class RichTextAndStatsTests: XCTestCase {
         XCTAssertTrue(doc.contains("<pre><code>a^2 + b^2 = c^2</code></pre>"))
     }
 
+    /// 公式照编辑区认：各种写法都留干净的源码，里面的 `*`、`_`、`\\\\` 不当标记；没有收尾的 `$$` 不吞下面的正文。
+    func testEveryKindOfFormulaIsCopiedAsSource() {
+        let tex = "a_1 * b * c \\\\ d"
+        for (open, close) in [("$$", "$$"), ("\\[", "\\]")] {
+            XCTAssertEqual(RichTextHTMLRenderer.renderBodyFragment("甲\n\(open)\n\(tex)\n\(close)\n乙"), "<p>甲</p>\n<pre><code>\(tex)</code></pre>\n<p>乙</p>", open)
+            XCTAssertEqual(RichTextHTMLRenderer.renderBodyFragment("甲\n\n\(open) \(tex) \(close)"), "<p>甲</p>\n<pre><code>\(tex)</code></pre>", open)
+            XCTAssertEqual(RichTextHTMLRenderer.renderBodyFragment("\(open)x\(close) 后文\n\n乙"), "<p><code>x</code> 后文</p>\n<p>乙</p>", open)
+        }
+        let environment = "\\begin{align}\n\(tex)\n\\end{align}", oneLine = "\\begin{align}\(tex)\\end{align}"
+        XCTAssertEqual(RichTextHTMLRenderer.renderBodyFragment("甲\n\(environment)\n乙"), "<p>甲</p>\n<pre><code>\(environment)</code></pre>\n<p>乙</p>")
+        XCTAssertEqual(RichTextHTMLRenderer.renderBodyFragment(oneLine), "<pre><code>\(oneLine)</code></pre>")
+        XCTAssertEqual(RichTextHTMLRenderer.renderBodyFragment("行内\\(\(tex)\\)"), "行内<code>\(tex)</code>")
+        XCTAssertEqual(RichTextHTMLRenderer.renderBodyFragment("$$100一张\n\n**粗体**"), "<p>$$100一张</p>\n<p><strong>粗体</strong></p>")
+    }
+
     func testRichTextFiltersUnsafeLinks() {
         let html = RichTextHTMLRenderer.renderBodyFragment("[点我](javascript:alert(1))")
         XCTAssertEqual(html, "点我")

@@ -95,7 +95,7 @@ final class CodeBlockMapReferenceTests: XCTestCase {
         return found
     }
 
-    /// 标记该在哪：围栏、YAML 头是头尾两行，公式块是头一行最前面、末一行最后面的 `$$`；没闭合的没有结尾，缩进代码块两头都没有。
+    /// 标记该在哪：围栏、YAML 头是头尾两行，公式是头一行最前面的 `$$`、`\[` 和末一行最后面配得上的那个；没闭合的没有结尾，缩进代码块、`\begin{…}` 两头都没有。
     private static func hasExpectedMarkers(_ entry: CodeBlockMap.Entry, in map: CodeBlockMap, text: NSString) -> Bool {
         let first = text.lineRange(for: NSRange(location: entry.range.location, length: 0))
         let last = text.lineRange(for: NSRange(location: NSMaxRange(entry.range) - 1, length: 0))
@@ -104,8 +104,12 @@ final class CodeBlockMapReferenceTests: XCTestCase {
         case .indentedCode: return entry.opening == nil && entry.closing == nil
         case .frontmatter, .fencedCode: return entry.opening == first && entry.closing == (isClosed ? last : nil)
         case .mathBlock:
-            return entry.opening == text.range(of: "$$", options: .literal, range: first)
-                && entry.closing == (isClosed ? text.range(of: "$$", options: [.literal, .backwards], range: last) : nil)
+            let indent = text.rangeOfCharacter(from: CharacterSet(charactersIn: " \t").inverted, range: first).location
+            let opening = NSRange(location: indent, length: 2)
+            guard let closer = ["$$": "$$", "\\[": "\\]"][text.substring(with: opening)] else { return entry.opening == nil && entry.closing == nil }
+            guard entry.opening == opening, let closing = entry.closing, NSIntersectionRange(closing, last) == closing else { return false }
+            let rest = NSRange(location: NSMaxRange(closing), length: NSMaxRange(last) - NSMaxRange(closing))
+            return text.substring(with: closing) == closer && ReferenceCodeBlockMap.isTrimmed(text.substring(with: rest))
         }
     }
 
@@ -120,12 +124,13 @@ final class CodeBlockMapReferenceTests: XCTestCase {
         "`", "``", "```", "````", "`````", "~~", "~~~", "~~~~", "~~~~~", "```swift", "```a`b", "~~~a`b",
         "-", "--", "---", "----", "...", "....", "- - -", "***", "* * *", "**", "___", "_ _ _",
         "$", "$$", "$$$", "$$$$", "$$$$$", "$$x$$", "$$x\\$$", "$$x\\\\$$", "\\", "\\$$", "\\\\$$",
+        "\\[", "\\]", "\\[x\\]", "\\[x\\] 后", "$$x$$ 后", "\\\\]", "\\begin{align}", "\\end{align}", "\\begin{align}x\\end{align}", "\\begin{foo}", "\\begin{align*}",
         "- 甲", "-\t", "* ", "*", "+ 乙", "+", "1. 丙", "1.", "1)", "2) ", "1.丁", "123456789. ", "1234567890. ", "12345678901234567890",
         "#", "# ", "## 标题", "######", "#######", "####### ", "#标题", ">", "> 引用", ">引用",
         "正文", "a", "\0", "😀", "𠮷",
     ].map { Array($0.utf16) } + joiners.map { [$0] } + [[0xD83D], [0xDE00]]
 
-    /// 行尾空白。只有空格和 Tab 算空行、算围栏闭合；`$$` 后面的全角空格、U+00A0、零宽空格也裁掉。
+    /// 行尾空白。只有空格和 Tab 算空行、算围栏闭合；`$$` 后面的全角空格、U+00A0 也裁掉，零宽空格不裁，和预览一样。
     private static let spaces: [UInt16] = [0x20, 0x20, 0x09, 0x3000, 0x00A0, 0x200B]
 
     /// 一行：缩进、零到三个片段、行尾空白、断行，除了片段都可以没有。
@@ -154,7 +159,7 @@ final class CodeBlockMapReferenceTests: XCTestCase {
     }
 }
 
-/// 对照：逐行取出字符串、按 `Character` 比。照原样留着，不要跟着 `CodeBlockMap` 一起改。
+/// 对照：逐行取出字符串、按 `Character` 比。不要为了提速跟着 `CodeBlockMap` 一起改；认的规则变了才改，还按最直白的写法。
 private struct ReferenceCodeBlockMap {
     typealias BlockKind = CodeBlockMap.BlockKind
     typealias Entry = CodeBlockMap.Entry
@@ -190,10 +195,11 @@ private struct ReferenceCodeBlockMap {
             }
         }
 
-        // 2. 扫描围栏代码块、`$$` 公式块与 4 空格/Tab 缩进代码块
+        // 2. 扫描围栏代码块、公式与 4 空格/Tab 缩进代码块
         var fenceStart: Int?
         var fenceMarker = ""
-        var fenceKind: BlockKind = .fencedCode
+        /// 上面没算成的 `$$` 的收尾，不能又当成开头
+        var closers: Set<Int> = []
 
         var indentedStart: Int?
         var indentedLastNonBlankEnd: Int?
@@ -217,22 +223,14 @@ private struct ReferenceCodeBlockMap {
             let trimmedLeft = Self.dropLeadingSpacesAndTabs(rawLine)
 
             if let start = fenceStart {
-                if fenceMarker == "$$" {
-                    let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-                    if Self.isClosingDollarFence(trimmed) {
-                        entries.append(Entry(range: NSRange(location: start, length: NSMaxRange(lineRange) - start), kind: .mathBlock))
-                        fenceStart = nil
-                        canInterruptWithIndented = true
-                        inListContext = false
-                    }
-                } else if indentCols <= 3,
+                if indentCols <= 3,
                           let ch = fenceMarker.first,
                           trimmedLeft.hasPrefix(fenceMarker)
                 {
                     let run = trimmedLeft.prefix(while: { $0 == ch }).count
                     let afterClose = trimmedLeft.dropFirst(run)
                     if run >= fenceMarker.count && afterClose.allSatisfy({ $0 == " " || $0 == "\t" }) {
-                        entries.append(Entry(range: NSRange(location: start, length: NSMaxRange(lineRange) - start), kind: fenceKind))
+                        entries.append(Entry(range: NSRange(location: start, length: NSMaxRange(lineRange) - start), kind: .fencedCode))
                         fenceStart = nil
                         canInterruptWithIndented = true
                         inListContext = false
@@ -267,7 +265,6 @@ private struct ReferenceCodeBlockMap {
                 let info = trimmedLeft.dropFirst(run)
                 if !(marker == "`" && info.contains("`")) {
                     fenceMarker = String(repeating: marker, count: run)
-                    fenceKind = .fencedCode
                     fenceStart = lineRange.location
                     canInterruptWithIndented = false
                     inListContext = false
@@ -276,21 +273,12 @@ private struct ReferenceCodeBlockMap {
                 }
             }
 
-            // 块级公式（0–3 空格缩进，`$$` 开头）
-            if indentCols <= 3, trimmedLeft.hasPrefix("$$") {
-                let trimmed = trimmedLeft.trimmingCharacters(in: .whitespaces)
-                if Self.isSingleLineDollarBlock(trimmed) {
-                    entries.append(Entry(range: lineRange, kind: .mathBlock))
-                    canInterruptWithIndented = true
-                    inListContext = false
-                } else {
-                    fenceMarker = "$$"
-                    fenceKind = .mathBlock
-                    fenceStart = lineRange.location
-                    canInterruptWithIndented = false
-                    inListContext = false
-                }
-                location = NSMaxRange(lineRange)
+            // 公式（0–3 空格缩进）
+            if indentCols <= 3, !closers.contains(location), let end = Self.mathEnd(from: location, in: content, closers: &closers) {
+                entries.append(Entry(range: NSRange(location: location, length: end - location), kind: .mathBlock))
+                canInterruptWithIndented = true
+                inListContext = false
+                location = end
                 continue
             }
 
@@ -322,10 +310,10 @@ private struct ReferenceCodeBlockMap {
         }
 
         flushIndentedIfNeeded()
-        // 未闭合的围栏（或 $$ 块）一直延伸到文末
+        // 未闭合的围栏一直延伸到文末
         if let start = fenceStart {
             isUnclosedAtEnd = true
-            entries.append(Entry(range: NSRange(location: start, length: totalLength - start), kind: fenceKind))
+            entries.append(Entry(range: NSRange(location: start, length: totalLength - start), kind: .fencedCode))
         }
     }
 
@@ -391,24 +379,46 @@ private struct ReferenceCodeBlockMap {
         return InlineParser.isThematicBreak(trimmedLeft.unicodeScalars)
     }
 
-    /// 独立一行的 `$$ ... $$` 公式块（不含 `$$$$` 空块或被反斜杠转义的 `\$$`）。
-    private static func isSingleLineDollarBlock(_ trimmedLine: String) -> Bool {
-        guard trimmedLine.count > 4, trimmedLine.hasPrefix("$$"), trimmedLine.hasSuffix("$$") else { return false }
-        let beforeClose = trimmedLine.dropLast(2)
-        return !hasOddTrailingBackslashes(beforeClose)
-    }
-
-    private static func isClosingDollarFence(_ trimmedLine: String) -> Bool {
-        guard trimmedLine.hasSuffix("$$") else { return false }
-        let beforeClose = trimmedLine.dropLast(2)
-        return !hasOddTrailingBackslashes(beforeClose)
-    }
-
-    private static func hasOddTrailingBackslashes<S: StringProtocol>(_ text: S) -> Bool {
-        var count = 0
-        for scalar in text.unicodeScalars.reversed() {
-            if scalar == "\\" { count += 1 } else { break }
+    /// 从这一行开始的公式到哪儿为止；不是公式、不算数的是 nil。
+    private static func mathEnd(from start: Int, in content: NSString, closers: inout Set<Int>) -> Int? {
+        var location = start, closer: [Unicode.Scalar] = [], endTag = ""
+        while location < content.length {
+            let range = content.lineRange(for: NSRange(location: location, length: 0))
+            let line = String(dropLeadingSpacesAndTabs(stripTrailingNewlines(content.substring(with: range))))
+            var scalars = Array(line.unicodeScalars), isEmpty = false
+            if location == start {
+                if line.hasPrefix("$$") {
+                    closer = ["$", "$"]
+                } else if line.hasPrefix("\\[") {
+                    closer = ["\\", "]"]
+                } else if let name = line.wholeMatch(of: /\\begin\{([A-Za-z*]+)\}.*/.dotMatchesNewlines())?.1, MathRules.bareEnvironments.contains(String(name)) {
+                    endTag = "\\end{\(name)}"
+                } else {
+                    return nil
+                }
+                if !closer.isEmpty { scalars.removeFirst(2) }
+            }
+            if !endTag.isEmpty {
+                if line.contains(endTag) { return NSMaxRange(range) }
+            } else {
+                var index = 0
+                while index < scalars.count, Array(scalars[index...].prefix(2)) != closer { index += scalars[index] == "\\" ? 2 : 1 }
+                if index < scalars.count {
+                    func string(_ part: ArraySlice<Unicode.Scalar>) -> String { String(String.UnicodeScalarView(part)) }
+                    isEmpty = location == start && isTrimmed(string(scalars[..<index]))
+                    if !isEmpty, isTrimmed(string(scalars[(index + 2)...])) { return NSMaxRange(range) }
+                    if closer == ["$", "$"], index == 0, location != start { closers.insert(location) }
+                    return nil
+                }
+            }
+            location = NSMaxRange(range)
         }
-        return (count & 1) == 1
+        return nil
+    }
+
+    /// 都是 JavaScript 的 `trim()` 会去掉的。
+    static func isTrimmed(_ text: String) -> Bool {
+        let blanks = "\t\n\u{0B}\u{0C}\r \u{A0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}"
+        return text.unicodeScalars.allSatisfy(blanks.unicodeScalars.contains)
     }
 }

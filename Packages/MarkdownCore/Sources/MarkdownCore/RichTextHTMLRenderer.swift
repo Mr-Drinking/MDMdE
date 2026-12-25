@@ -51,8 +51,9 @@ public enum RichTextHTMLRenderer {
         let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         guard !lines.isEmpty else { return "" }
 
-        // 单行且不含块级前缀时，直接输出干净行内片段（在备忘录里粘贴行内选区不会强行多出一个换行段落）
-        if lines.count == 1 {
+        // 单行且不含块级前缀时（`\begin{…}` 只有独占一行才认，不在内），直接输出干净行内片段（在备忘录里粘贴行内选区不会强行多出一个换行段落）
+        let codeMap = CodeBlockMap(text: normalized)
+        if lines.count == 1, !codeMap.entries.contains(where: { $0.kind == .mathBlock && $0.opening == nil }) {
             let parsed = InlineParser.parse(lines[0])
             if case .paragraph = parsed.blockKind {
                 return renderInline(lines[0], parsed: parsed)
@@ -63,7 +64,6 @@ public enum RichTextHTMLRenderer {
         var i = 0
 
         // 复用 CodeBlockMap 判定已闭合的 YAML Frontmatter（无缩进 `---` 且有闭合线）
-        let codeMap = CodeBlockMap(text: normalized)
         if let firstEntry = codeMap.entries.first, firstEntry.kind == .frontmatter {
             let ns = normalized as NSString
             let fmBlock = ns.substring(with: firstEntry.range)
@@ -75,7 +75,22 @@ public enum RichTextHTMLRenderer {
             }
         }
 
+        // 独占几行的公式照编辑区认，不在这里另写一套：从第几行起，到第几行为止，去掉标记的源码
+        let lineIndex = LineIndex(text: normalized), source = normalized as NSString
+        var formulas: [Int: (end: Int, tex: String)] = [:]
+        for entry in codeMap.entries where entry.kind == .mathBlock {
+            let start = entry.opening.map(NSMaxRange) ?? entry.range.location, end = entry.closing?.location ?? NSMaxRange(entry.range)
+            let tex = source.substring(with: NSRange(location: start, length: end - start)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let last = lineIndex.zeroBasedLine(atUTF16Offset: NSMaxRange(entry.range) - 1)
+            formulas[lineIndex.zeroBasedLine(atUTF16Offset: entry.range.location)] = (last + 1, tex)
+        }
+
         while i < lines.count {
+            if let formula = formulas[i] {
+                out.append("<pre><code>\(escapeHTML(formula.tex))</code></pre>")
+                i = formula.end
+                continue
+            }
             let line = lines[i]
             let indentCols = CodeBlockMap.leadingIndentColumns(line)
             let trimmedLeft = line.drop(while: { $0 == " " || $0 == "\t" })
@@ -137,28 +152,6 @@ public enum RichTextHTMLRenderer {
                 }
                 let body = escapeHTML(codeLines.joined(separator: "\n"))
                 out.append("<pre><code>\(body)</code></pre>")
-                continue
-            }
-
-            // 块级公式 `$$ ... $$`
-            if indentCols <= 3, trimmed == "$$" {
-                var mathLines: [String] = []
-                i += 1
-                while i < lines.count && lines[i].trimmingCharacters(in: .whitespaces) != "$$" {
-                    mathLines.append(lines[i])
-                    i += 1
-                }
-                if i < lines.count { i += 1 }
-                let expr = escapeHTML(mathLines.joined(separator: "\n"))
-                out.append("<pre><code>\(expr)</code></pre>")
-                continue
-            }
-            if trimmed.hasPrefix("$$") && trimmed.hasSuffix("$$") && trimmed.count > 4 {
-                let startIdx = trimmed.index(trimmed.startIndex, offsetBy: 2)
-                let endIdx = trimmed.index(trimmed.endIndex, offsetBy: -2)
-                let inner = String(trimmed[startIdx..<endIdx]).trimmingCharacters(in: .whitespaces)
-                out.append("<pre><code>\(escapeHTML(inner))</code></pre>")
-                i += 1
                 continue
             }
 
@@ -252,7 +245,7 @@ public enum RichTextHTMLRenderer {
                     let curIndent = CodeBlockMap.leadingIndentColumns(cur)
                     let curLeft = cur.drop(while: { $0 == " " || $0 == "\t" })
                     let curTrim = cur.trimmingCharacters(in: .whitespaces)
-                    if curTrim.isEmpty || (curIndent <= 3 && (curLeft.hasPrefix("```") || curLeft.hasPrefix("~~~"))) || curTrim == "$$" {
+                    if curTrim.isEmpty || (curIndent <= 3 && (curLeft.hasPrefix("```") || curLeft.hasPrefix("~~~"))) || formulas[i] != nil {
                         break
                     }
                     if !paraRawLines.isEmpty, let uLevel = InlineParser.setextUnderlineLevel(of: cur) {

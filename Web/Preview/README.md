@@ -16,7 +16,7 @@ npm test
 
 **更新产物。** 修改源码、依赖或构建脚本后，用`node build.mjs`生成产物，再运行`node build.mjs --check && npm test`。提交前用`git status --short`检查新增和删除的文件，将源码、锁文件和相应产物一起提交。替换失败时的处理见[ADR-007](../../docs/decisions/007-workspace/code-conventions.md#预览前端)。
 
-**检查构建脚本。** `npm test`先跑[构建测试](test/build.test.mjs)和[强调测试](test/emphasis.test.mjs)，再用`node test/verify.mjs`跑WebKit回归。只跑构建测试可用`node --test test/build.test.mjs`。改动构建流程时，保留以下三类断言。
+**检查构建脚本。** `npm test`先跑[构建测试](test/build.test.mjs)和[强调测试](test/emphasis.test.mjs)、[公式测试](test/math.test.mjs)，再用`node test/verify.mjs`跑WebKit回归。只跑构建测试可用`node --test test/build.test.mjs`。改动构建流程时，保留以下三类断言。
 
 - **内容正确。** 在软链接依赖的副本中生成声明，校验组件和许可证，逐个确认列出的产物存在，再与仓库里的两份声明比对。
 - **路径变化不影响结果。** 从其他目录经软链接启动，覆盖中文、空格和相对`TMPDIR`。演示服务能读取页面与样例，越界请求仍返回404。
@@ -47,6 +47,8 @@ npm test
 7. **强调能否生效照 GitHub，不照 markdown-it。** `src/emphasis.mjs` 重写了 markdown-it 的 `scanDelims`，规则见
    [ADR-003](../../docs/decisions/003-preview-pipeline.md#结论)。升级 markdown-it 后它若不再起作用，`test/emphasis.test.mjs` 会失败。
    对照用例和编辑区共用，在 `Packages/MarkdownCore/Tests/MarkdownCoreTests/Fixtures/`，用 `node scripts/gen-github-fixtures.mjs` 重新取。
+8. **编辑区认公式照这里。** 改了`src/markdown.mjs`的`mathPlugin`，在仓库根目录跑`node scripts/gen-math-fixtures.mjs`重新取答案，`MarkdownCore`跟着改到`MathParityTests`通过。
+   markdown-it会拿同一行反复问「是不是公式的开头」，记在`state`上的东西不能被后来的盖掉。
 
 ## 原生端怎么接
 

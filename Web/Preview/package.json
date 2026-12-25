@@ -8,7 +8,7 @@
     "test": "test"
   },
   "scripts": {
-    "test": "node --test test/build.test.mjs test/emphasis.test.mjs && node test/verify.mjs"
+    "test": "node --test test/build.test.mjs test/emphasis.test.mjs test/math.test.mjs && node test/verify.mjs"
   },
   "keywords": [],
   "author": "Mr. Drinking",

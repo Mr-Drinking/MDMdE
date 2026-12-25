@@ -92,7 +92,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
    反过来，`<strong>`、`<em>`、`<del>` 这类 GitHub 会渲染的标签，编辑器里也显示出对应的样式，标签本身变淡。
    这条管的是标记是否生效，不管字形：中文不做斜体是有意的差异。
 10. **预览与语言服务是 JavaScript。** 审计预览时保留原产物，先运行`--check`。先覆盖再比对会漏掉过期或漏提交的文件。
-    改了`Web/Preview/`的源码、页面或构建脚本，重新生成产物后跑上面的核对和测试。改了`spikes/03-language-service/src`要重跑两套测试。
+    改了`Web/Preview/`的源码、页面或构建脚本，重新生成产物后跑上面的核对和测试。改了公式的认法，编辑区跟着改（ADR-003「公式与图表」）。改了`spikes/03-language-service/src`要重跑两套测试。
     改了共享声明生成器，还要跑声明脚本测试，并重新构建预览页和语言服务，核对两份声明。
     语言服务没有`--check`，构建直接覆盖已提交的`dist/`：在没有未提交更改的工作树里构建，再用`git diff --exit-code`比对。
 11. **不确定就写下来。** 没验证过的东西标「未验证」，不要写成事实；实验结论和踩到的坑写回对应的 README。

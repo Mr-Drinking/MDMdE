@@ -114,6 +114,7 @@ test "$(plutil -extract LSSupportsOpeningDocumentsInPlace raw "$APP/Info.plist")
 | `RENAME_INTERLEAVING`、`WORKSPACE_RENAME` | 外部文件夹换名时的在途操作 | 包：`RenameInterleavingTests`、`WorkspaceRenameTests` |
 | `COORDINATION`、`FILE_OPERATION` | 文件协调、文件操作随机停 | 包：`FileCoordinationTests`、`FileOperationTests` |
 | `DIALOG`、`NOTICE` | 弹窗、横幅的先后 | 包：`DialogSequenceTests`、`NoticeBoardTests` |
+| `MATH` | 公式出现、消失以后，没重套的段落样式不过期 | 包：`MathParityTests` |
 | `CODE_BLOCKS`、`LONG_TEXT` | 长文的快写法和原来的逐项一样 | 包：`CodeBlockMapReferenceTests`、`LongTextComparisonTests` |
 | `TARGET`、`DIALOG_UI` | 回答落在谁身上、真的弹出来 | 模拟器：`WindowDialogTests`、`WindowDialogPresentationTests` |
 | `LAUNCH` | 启动时各份数据的先后 | 模拟器：`LaunchStageSequenceTests` |

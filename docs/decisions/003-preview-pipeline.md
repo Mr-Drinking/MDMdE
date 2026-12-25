@@ -22,7 +22,9 @@
 ## 公式与图表
 
 - **公式用MathJax 4**（`mathjax@4.1.3`），字体跟上游默认用NewCM，化学式另带mhchem的字形扩展。用第4版，图的是更全的数学符号（小写黑板体、西里尔字母等，第3版会退回系统字体）和与上游一致。
-- 不用KaTeX：真机上试过，它对复杂的LaTeX环境、化学式（`\ce`）、紧接段落没有空行的`$$`块、`\(...\)`和`\[...\]`、部分紧挨中文的公式兼容不好。公式的各种写法由`markdown.mjs`的`mathPlugin`识别，认得比GitHub宽：`\(…\)`、`\[…\]`和紧挨中文的`中文$x$中文`，在GitHub上都不是公式；`\[1\]`在GitHub上显示成`[1]`，这里会变成公式。
+- 不用KaTeX：真机上试过，它对复杂的LaTeX环境、化学式（`\ce`）、紧接段落没有空行的`$$`块、`\(...\)`和`\[...\]`、部分紧挨中文的公式兼容不好。公式的各种写法由`markdown.mjs`的`mathPlugin`识别，认得比GitHub宽：`\(…\)`、`\[…\]`和紧挨中文的`中文$x$中文`，在GitHub上都不是公式；`\[1\]`在GitHub上显示成`[1]`，这里会变成公式。所以App自己插入的链接文字不写`\[`、`\]`（`AttachmentMarkup`）。
+- **独占几行的公式**：`$$`、`\[`从行首开始，往下找头一个没转义的收尾，它后面到行尾没有别的字才算；还有字的（`$$E=mc^2$$ 是质能方程`）交给行内，照样是公式，后面的字留在正文里。不能只找在行尾的收尾，那样会一直吞到下一个公式。
+- 编辑区认的公式和预览一样（[ADR-002](002-semantic-styling.md)）。改了`mathPlugin`，`MarkdownCore`的`MathRules`、`CodeBlockMap`、`InlineParser`跟着改，用`scripts/gen-math-fixtures.mjs`重新取答案，两边的测试共用它。
 - MathJax和Mermaid都只在文稿里用到时才加载，MathJax的扩展和字形也是用到哪块才从包里读哪块。能用哪些TeX扩展只看`src/mathjax.mjs`里的清单，构建脚本和预览页共用；自动加载和`\require`只放行随包分发的，不放行`texhtml`、`setoptions`。
 - 公式的朗读靠隐藏的MathML，交给系统。MathJax自带的语音、盲文和公式浏览要另起Web Worker，关掉。
 - Mermaid图放在卡片里按自然大小显示，比正文宽才缩小，不放大，也不另加按钮。打包时去掉ELK，见[ADR-009](009-license/dependencies.md#为什么不带elk)。

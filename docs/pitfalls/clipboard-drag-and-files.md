@@ -113,7 +113,7 @@
   挂两个这样的文件夹，列表里是「Documents」和「Documents 2」（读代码看到的），只能展开看内容猜是哪个 App；外部文件夹的根现在也改不了名
   （`FolderContextMenuItems.canRename` 只给 App 自己管的根）。要让列表里出现 App 名只能换设计（比如让用户自己起名），作者 2026-12-17 早上定照现状：仍显示「Documents」，不做改名，挂上时也不问名字
   （`docs/decisions/007-workspace/open-and-workspaces.md`「外部文件夹」）。iOS 27 真机上选到的确切路径和各个名字键的值没有亲眼看到，**未验证**；
-  核对步骤在 `~/Downloads/MDMdE 未来文档/真机清单.md`「外部文件夹」。
+  核对步骤在斟酌的iCloud文件夹里的`MDMdE 未来文档/真机清单.md`「外部文件夹」。
 - 用「打开文件夹…」挂整个「我的iPhone」（选「我的iPhone」本身），「文件」App 在它下面列的各个 App 的文件夹，斟酌里一个都不显示
   （作者 2026-12-16 iPhone 真机上看到）。「我的iPhone」不是磁盘上的一个目录，是「文件」App 把两样东西拼成的一节：一是系统本机文件提供器自己的存储目录，
   形如 `/private/var/mobile/Containers/Shared/AppGroup/<UUID>/File Provider Storage/`（共享容器 `group.com.apple.FileProvider.LocalStorage`，第三方 App 加入不了），
@@ -140,6 +140,6 @@
   之后修没修没查到）：存下来的「我的iPad」书签过一阵还解析得回来、不报过期，但开始访问返回 false，读出来是空的，重新选一次就好；
   二是 DTS 在论坛 797469 提到的首次列目录偶尔为空（r.150542999），目录为空时可以重试一次，而斟酌读出空目录就当空，只在读失败时协调着再读一次。
   iOS 27 真机上选「我的iPhone」拿到的是不是还是这个目录（给出路径的资料是 2020、2022 年的），作者看到的「不显示」里有没有掺着 FB21290658，
-  都**未验证**；核对步骤在 `~/Downloads/MDMdE 未来文档/真机清单.md`「外部文件夹」。
+  都**未验证**；核对步骤在斟酌的iCloud文件夹里的`MDMdE 未来文档/真机清单.md`「外部文件夹」。
 - 模拟器会和Mac同步剪贴板，两台同时跑贴图用例会互相顶掉内容，随机哪一条报「等待异步粘贴完成超时」（iOS 27.3 模拟器）。`AttachmentPasteTests`、`EditorInteractionTests` 要在同一台上先后跑，
   另一台这时别跑它们。

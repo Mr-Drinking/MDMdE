@@ -80,6 +80,93 @@ final class TabOverviewTests: XCTestCase {
         try await waitUntil("一个都没有了就回到起始页") { !app.win.showsOverview }
     }
 
+    // MARK: - 关标签页
+
+    /// 只看换了标签页的那一刻带着什么动画。
+    private struct ClosingProbe: View {
+        let win: WindowModel
+        let record: (Animation?) -> Void
+        var body: some View {
+            let tabs = win.tabs.map(\.id)
+            Text(tabs.description).transaction(value: tabs) { record($0.animation) }
+        }
+    }
+
+    /// 没存的字要先存盘，存好才拿掉那一页，那时已经出了按钮的动作：照样带着动画，总览里和页面上各是各的。一次关掉几个也一样。
+    /// 滑动返回时页面已经跟着手指滑出去了，不再动一次；总览里一个都不剩时，起始页在原处换上再放大，旧的不能边缩边淡叠在上面。
+    func testClosingTabsAnimatesEvenAfterSaving() async throws {
+        let app = launch(try makeEnvironment()), win = app.win
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene), window = UIWindow(windowScene: scene)
+        var animations: [Animation?] = []
+        window.rootViewController = UIHostingController(rootView: ClosingProbe(win: win) { animations.append($0) })
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        func check(
+            _ name: String, inOverview: Bool, isDirty: Bool, isLast: Bool = false, expected: Animation?, line: UInt = #line, _ close: (UUID) -> Void
+        ) async throws {
+            let doc = try await app.store.createDocument(in: folder, named: name), other = try await app.store.createDocument(in: folder, named: name + "旁边")
+            if !isLast { win.openFile(other, inNewTab: true) }
+            win.openFile(doc, inNewTab: !isLast)
+            let session = try await loadedSession(doc, in: win), before = win.tabs.map(\.id)
+            if isDirty { session.applyExternalBatchReplacement("改过还没存") }
+            if inOverview { win.openTabOverview() }
+            try await Task.sleep(for: .milliseconds(100))
+            animations = []
+            close(win.selectedID)
+            if isDirty { XCTAssertEqual(win.tabs.map(\.id), before, "\(name)：先存盘", line: line) }
+            try await waitUntil("\(name)：拿掉") { win.tabs.map(\.id) != before && !animations.isEmpty }
+            XCTAssertEqual(animations, [expected], name, line: line)
+            win.closeTabOverview()
+        }
+        let onPage = Animation.snappy(duration: 0.22)
+        try await check("总览里关存过的", inOverview: true, isDirty: false, expected: .overviewClose) { win.closeTab($0) }
+        try await check("总览里关没存的", inOverview: true, isDirty: true, expected: .overviewClose) { win.closeTab($0) }
+        try await check("总览里关掉别的", inOverview: true, isDirty: false, expected: .overviewClose) { win.closeOtherTabs(except: $0) }
+        try await check("页面上关没存的", inOverview: false, isDirty: true, expected: onPage) { win.closeTab($0) }
+        try await check("滑动返回", inOverview: false, isDirty: false, expected: nil) { win.closeTab($0, animated: false) }
+        try await check("总览里全关掉", inOverview: true, isDirty: true, expected: nil) { _ in win.closeAllTabs() }
+        try await check("总览里从菜单全关掉", inOverview: true, isDirty: false, expected: nil) { _ in withAnimation { win.closeAllTabs() } }
+        try await check("总览里关最后一个", inOverview: true, isDirty: false, isLast: true, expected: nil) { win.closeTab($0) }
+        try await check("页面上关最后一个", inOverview: false, isDirty: true, isLast: true, expected: onPage) { win.closeTab($0) }
+    }
+
+    /// 宽屏上关到一个不剩，标签条也跟着收走。它自己的那条动画不能带到总览里：旧卡片当场就没了，不边缩边淡叠在放大的页面上。
+    func testTheTabStripDoesNotAnimateTheOverview() async throws {
+        let app = try await launchInAWindow(tabs: 2, shape: .unfoldedSideways)
+        app.win.openTabOverview()
+        try await waitUntil("总览开好") { app.win.overview.isLanded }
+        // 看选中的第二张卡片的右半边，那里只有它的蓝框是蓝的
+        let card = try XCTUnwrap(app.win.overview.cardFrame), half = CGRect(x: card.midX, y: card.minY, width: card.width / 2, height: card.height)
+        func blue() -> Int { app.window.countPoints(in: half) { $0 < 120 && $1 < 170 && $2 > 200 } }
+        let before = blue()
+        XCTAssertGreaterThan(before, 100, "看得到蓝框")
+        app.win.closeAllTabs()
+        var seen: [Int] = []
+        for _ in 0..<24 {
+            seen.append(blue())
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        // 放大着的页面经过时可能带进来几个点
+        XCTAssertLessThan(seen[23], 20, "卡片还在")
+        XCTAssertEqual(seen.filter { $0 != before && $0 > before / 10 }, [], "蓝框一点点没的，原来有\(before)")
+    }
+
+    /// 长按「✓」和标签页按钮，写明要关掉几个；只剩一个起始页就没有可关的。
+    func testClosingAllSaysHowMany() async throws {
+        let app = launch(try makeEnvironment())
+        XCTAssertFalse(app.win.hasClosableTab)
+        app.win.openFile(try await app.store.createDocument(in: folder, named: "甲"))
+        XCTAssertTrue(app.win.hasClosableTab)
+        XCTAssertEqual(app.win.closeAllTabsTitle, "关闭标签页")
+        app.win.newTab()
+        app.win.newTab()
+        XCTAssertEqual(app.win.closeAllTabsTitle, "关闭所有3个标签页")
+        app.win.closeAllTabs()
+        try await waitUntil("都关了") { app.win.tabs.count == 1 }
+        XCTAssertFalse(app.win.hasClosableTab)
+    }
+
     // MARK: - 卡片上的画面
 
     /// 标签页换了页，原来的画面不是它的；换回来又是。

@@ -28,7 +28,19 @@
   页面先偏一点再归位。要在修饰符里当场截住（`PageSwipe.swift` 的 `PageShift.isStill`）。
 - SwiftUI 的 `reorderContainer(for: Item.self)` 按元素类型认条目：`.reorderable()` 所在的 `ForEach` 要直接遍历 `[Item]`。
   iOS 27.2 模拟器上，`LazyVGrid` 从前往后拖，松手时卡片会短暂消失，去掉 `.contextMenu` 也一样。
-  总览用非懒加载的 `TabOverviewGridLayout` 保留长按菜单和系统重排；宽屏标签栏改回纯 SwiftUI 非惰性 `HStack` 配合 `.reorderable()` 与静态玻璃 `.glassEffect(.regular, in: Capsule())`（按下不整条回弹，见 `docs/decisions.md`；真机拖拽手感与重排未验证）。`.contextMenuPreview` 要包含名称，`.dragPreview` 只包含圆角缩略图。
+  总览用非懒加载的 `TabOverviewGridLayout` 保留长按菜单和系统重排；宽屏标签栏改回纯 SwiftUI 非惰性 `HStack` 配合 `.reorderable()` 与静态玻璃 `.glassEffect(.regular, in: Capsule())`（按下不整条回弹，见 `docs/decisions.md`；真机拖拽手感与重排未验证）。`.contextMenuPreview`、`.dragPreview` 都只包含圆角缩略图：系统照这个轮廓投影，圈进没有底的文字，文字后面就透出一块灰。
+- 用了 `.reorderable()` 的 `ForEach`，`.transition(…)` 写在每一项上不起作用，删掉的那一项只会默认地淡出；要写在 `.reorderable()` 外面（iOS 27.3 模拟器）。
+- 删掉的那一项淡出的途中还在求值。它要是自己去模型里查内容，这时已经查不到，会换成另一幅，和原来那幅叠成重影。
+  `ForEach` 的闭包对删掉的项不再执行，把内容当值从闭包里传进去就定住了（`OverviewPicture`）。
+- 菜单收回时，系统把它缩回弹出它的那个按钮，动画走完才撤掉画着按钮的那一层。选了一项、按钮所在的栏同时在退场，按钮就在新页面上多停半秒（iOS 27.3 模拟器）。
+  选的那一刻给 `Menu` 换个 `.id`，它没有可缩回的，菜单就地淡掉（`OverviewMenuButton`）。
+- `.transaction(value:)` 里设的动画管它里面的所有东西，里面明写了 `withAnimation(nil)` 或者别的弹簧也被换掉。标签条冒出来、收走的那条动画套在整个详情列上，
+  iPad 上两页关成一页时，总览的卡片也跟着变成 0.24 秒那一条。总览开着时不套（`TabDetailWorkspace` 的 `wantsTabStrip`）。
+- 由排版带着滑动的视图，途中换上来的内容直接出现在终点，要在它外面加 `.geometryGroup()`，才跟着一起走（iOS 27.3 模拟器）。
+- **紧挨着的两笔更改，后一笔可能永远画不出来**（iOS 27.3 模拟器）。前一笔（收起文件面板）还没画，又带着另一种动画改 `@Observable` 的属性（换标签页）时，
+  SwiftUI 会在新值写进去之前先把前一笔画掉，有时在同一次通知里连画两遍：第二遍把「选中的变了」也用掉了，读到的却还是旧值。写进去以后没有人再通知，页面就停在旧的一篇上，
+  直到别的事让它重画。同一条操作路径（在大纲里取消一次删除，再从「链接与引用」跳到开着的另一篇）重放 16 次，至少 7 次这样；单独搭的小例子一次都没有复现。
+  所以决定屏幕上是哪一页、上面盖着什么的几样，改完再通知一次（`WindowModel.announceAgain`）。加这一类状态时也这样做，再补进 `testPagesDrawnTooEarlyAreToldAgain`。
 - 不要用 if/else 按尺寸给整页套两种结构。转屏时新旧两棵视图树会同时活一阵：退场的那棵还会再排一次、再更新一次，和新的谁先谁后不一定，往共用的对象里写的都是错的；
   横屏转竖屏时，退场的分栏还会把详情列重建一次，迟迟不拆，把编辑器带走；刚转过去又转回来时，系统接着用正在退场的那一棵，不会再来一次 `onAppear`（iOS 27.3 模拟器）。
   所以外壳只有一棵树，按尺寸只换参数（`WorkspaceShell.swift` 的 `SidebarShell`、`OverviewPageLayer`）。

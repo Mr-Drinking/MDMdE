@@ -6,7 +6,7 @@
 //   · 垫在详情列里、页面下面，进出的过渡见 TabOverviewTransition.swift；
 //   · 自定义 Layout 一次排好全部卡片，交给 SwiftUI 的 .reorderable() 处理让位和落位。
 //     用 LazyVGrid 从前往后拖，松手时卡片会短暂消失（iOS 27.2 模拟器，见 ADR-006）。
-//     长按预览保留名称和文件夹，拖动时只抬起圆角缩略图；
+//     长按、拖动都只抬起圆角缩略图，名称留在原地；
 //   · 横屏、iPad 的卡片和内容区一个比例，整页等比缩小，不裁正文；竖屏手机固定 0.74，裁掉底部；
 //   · 卡片只放纯内容区截图或轻量矢量预览，不出现顶栏、底栏套娃；
 //   · 竖屏手机的「＋」「✓」在常驻面板的胶囊里（BottomActionBar.swift 的 OverviewControlBar），其余在这一层的顶栏里；
@@ -16,25 +16,37 @@ import MarkdownCore
 import SwiftUI
 import UIKit
 
+/// 一个标签页的画面，照它此刻的样子算好（`WindowModel.overviewPicture(of:isDark:)`）整个交给卡片。
+/// 卡片不自己去模型里查：关掉的那一张还要淡出一会儿，那时截图和会话都清掉了，边淡边查会换成另一幅，两幅叠成重影。
+struct OverviewPicture {
+    enum Content {
+        case shot(UIImage)
+        /// 没有合用的截图，画个替身：起始页跟着 `StartPageView` 画，打开着的文稿画开头的字，没打开过的不去读盘、只写名字。
+        case startPage(recent: [String])
+        case text(String, isEditing: Bool)
+        case name(String)
+    }
+
+    let background: Color
+    let content: Content
+}
+
 /// 缩略图，和过渡时盖在页面上的那一张共用。
 /// 截图和卡片一样宽、贴着顶（照 Safari）：比卡片长的裁掉下面，比卡片短的（转屏前拍的横屏截图）用页面底色补齐。
-/// 没有合用的截图时用矢量预览（`TabThumbnailPreview`）。
 struct OverviewImage: View {
-    let tab: BrowserTab
+    let picture: OverviewPicture
     let virtualWidth: CGFloat
-    @Environment(WindowModel.self) private var model
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        model.pageBackground(of: tab)
+        picture.background
             .overlay(alignment: .top) {
-                if let shot = model.thumbnail(of: tab, isDark: colorScheme == .dark) {
-                    Image(uiImage: shot.image)
+                if case .shot(let image) = picture.content {
+                    Image(uiImage: image)
                         .resizable()
                         .scaledToFit()
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    TabThumbnailPreview(tab: tab, virtualWidth: virtualWidth)
+                    TabThumbnailPreview(content: picture.content, virtualWidth: virtualWidth)
                 }
             }
             .clipped()
@@ -131,58 +143,85 @@ enum OverviewButtonSize {
     var iconSize: CGFloat { self == .topBar ? 22 : 26 }
 }
 
-private struct OverviewButtonLabel: View {
+/// 总览的圆按钮，长按出菜单。选了菜单里的一项要告诉 `pick`。
+private struct OverviewMenuButton<Items: View>: View {
     let title: String
     let symbol: String
     let size: OverviewButtonSize
+    let action: () -> Void
+    @ViewBuilder let items: (_ pick: @escaping () -> Void) -> Items
+
+    /// 菜单收回时系统要把它缩回按钮上，总览已经走了，按钮还停在新页面上半秒。选了一项就换一个新的按钮，菜单没有可缩回的，就地淡掉（iOS 27.3 模拟器）
+    @State private var picks = 0
 
     var body: some View {
-        Label(title, systemImage: symbol)
-            .labelStyle(.iconOnly)
-            .font(.system(size: size.iconSize))
-            .frame(width: size.iconSlot, height: size.iconSlot)
-            // 胶囊里点按区铺到四边：「标签页」的图标比「✓」偏左 16pt，在同一处连点，两个都要点得中
-            .contentShape(Rectangle().inset(by: size == .bottomBar ? -(OverviewButtonSize.bottomBarInset + 7) : 0))
+        Menu {
+            items { picks += 1 }
+        } label: {
+            Label(title, systemImage: symbol)
+                .labelStyle(.iconOnly)
+                .font(.system(size: size.iconSize))
+                .frame(width: size.iconSlot, height: size.iconSlot)
+                // 胶囊里点按区铺到四边：「标签页」的图标比「✓」偏左 16pt，在同一处连点，两个都要点得中
+                .contentShape(Rectangle().inset(by: size == .bottomBar ? -(OverviewButtonSize.bottomBarInset + 7) : 0))
+        } primaryAction: {
+            action()
+        }
+        .id(picks)
+        .menuStyle(.button)
+        .buttonBorderShape(.circle)
+        .controlSize(.regular)
     }
 }
 
+/// 长按列出最近关闭的标签页（照 Safari，作者定）。一个都没有就没有菜单。
 struct OverviewNewTabButton: View {
     let size: OverviewButtonSize
     @Environment(WindowModel.self) private var model
     var body: some View {
-        Button {
+        OverviewMenuButton(title: "新建标签页", symbol: "plus", size: size) {
             model.newTab()
-        } label: {
-            OverviewButtonLabel(title: "新建标签页", symbol: "plus", size: size)
+        } items: { pick in
+            if !model.recentlyClosed.isEmpty {
+                Section("最近关闭的标签页") { RecentlyClosedTabButtons(onPick: pick) }
+            }
         }
         .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .controlSize(.regular)
     }
 }
 
+/// 长按可以关掉全部标签页，写明有几个（照 Safari，作者定）。
 struct OverviewDoneButton: View {
     let size: OverviewButtonSize
     @Environment(WindowModel.self) private var model
     var body: some View {
-        Button(role: .confirm) {
+        OverviewMenuButton(title: "完成", symbol: "checkmark", size: size) {
             // 同「标签页」：点得很快时总览已经收了，这一下是要再打开
             model.toggleTabOverview()
-        } label: {
-            OverviewButtonLabel(title: "完成", symbol: "checkmark", size: size)
+        } items: { pick in
+            if model.hasClosableTab {
+                Button(model.closeAllTabsTitle, systemImage: "xmark", role: .destructive) {
+                    pick()
+                    model.closeAllTabs()
+                }
+            }
         }
         .buttonStyle(.glassProminent)
-        .buttonBorderShape(.circle)
-        .controlSize(.regular)
-        // 正在收的时候按钮还在，Esc 只管收，不能又打开
-        .keyboardShortcut(model.showsOverview ? .cancelAction : nil)
+        // `Menu` 不接快捷键，Esc 由后面这个看不见的按钮接。正在收的时候它还在，只管收，不能又打开
+        .background {
+            Button("完成") { model.closeTabOverview() }
+                .keyboardShortcut(model.showsOverview ? .cancelAction : nil)
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 }
 
 // MARK: - 卡片网格（自定义非 Lazy Layout + iOS 27 .reorderable）
 
 private nonisolated enum OverviewSpace {
-    case grid, card
+    case grid
 }
 
 private struct TabOverviewGrid: View {
@@ -190,6 +229,7 @@ private struct TabOverviewGrid: View {
     let overview: OverviewTransition
 
     @Environment(WindowModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
     @State private var didInitialScroll = false
 
     var body: some View {
@@ -204,6 +244,10 @@ private struct TabOverviewGrid: View {
                     ForEach(model.tabs) { tab in
                         TabOverviewCard(
                             tab: tab,
+                            picture: model.overviewPicture(of: tab, isDark: colorScheme == .dark),
+                            isSelected: tab.id == model.selectedID,
+                            // 只剩一个起始页标签时没有可关闭的东西（审计第四节 P3）
+                            isClosable: model.tabs.count > 1 || tab.currentPage != .startPage,
                             aspectRatio: metrics.aspectRatio,
                             virtualWidth: metrics.virtualWidth,
                             isLandscape: metrics.isLandscape,
@@ -212,6 +256,9 @@ private struct TabOverviewGrid: View {
                         )
                     }
                     .reorderable()
+                    // 被关的那张在原地缩小、淡出，压在滑过来补位的下面（照 Safari，曲线见 `Animation.overviewClose`）。
+                    // 要写在 `.reorderable()` 外面，写在卡片上不起作用
+                    .transition(.scale(0.85).combined(with: .opacity))
                 }
                 .reorderContainer(for: BrowserTab.self, isEnabled: model.tabs.count > 1) { difference in
                     let target: UUID? = switch difference.destination.position {
@@ -277,23 +324,16 @@ private nonisolated struct TabOverviewGridLayout: Layout {
     }
 }
 
-/// 长按轮廓分开包住缩略图和文字，避免给两者之间的透明部分投影。拖动只用缩略图。
-private nonisolated struct TabOverviewPreviewShape: Shape {
+/// 长按、拖动时抬起来的只有缩略图：影子照这个轮廓投，带上没有底的名称，名称后面就透出一块灰。
+private nonisolated struct TabOverviewLiftShape: Shape {
     let aspectRatio: CGFloat
     let cornerRadius: CGFloat
-    var caption: CGRect = .zero
 
     func path(in rect: CGRect) -> Path {
-        let thumbHeight = min(rect.height, rect.width / max(aspectRatio, 0.01))
-        let thumbRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: thumbHeight)
-        var path = Path(roundedRect: thumbRect, cornerRadius: cornerRadius, style: .continuous)
-        if !caption.isEmpty {
-            let label = caption.offsetBy(dx: rect.minX, dy: rect.minY).insetBy(dx: -4, dy: -2)
-            if rect.intersects(label) {
-                path.addRoundedRect(in: label.intersection(rect), cornerSize: CGSize(width: 6, height: 6))
-            }
-        }
-        return path
+        let height = min(rect.height, rect.width / max(aspectRatio, 0.01))
+        return Path(
+            roundedRect: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: height), cornerRadius: cornerRadius, style: .continuous
+        )
     }
 }
 
@@ -330,6 +370,9 @@ struct OverviewCloseBadge: View {
 /// 一张卡片：缩略图（右上角关闭按钮）加两行字。
 struct TabOverviewCard: View {
     let tab: BrowserTab
+    let picture: OverviewPicture
+    let isSelected: Bool
+    let isClosable: Bool
     let aspectRatio: CGFloat
     let virtualWidth: CGFloat
     let isLandscape: Bool
@@ -337,133 +380,37 @@ struct TabOverviewCard: View {
     let onSelect: () -> Void
 
     @Environment(WindowModel.self) private var model
-    @Environment(\.colorScheme) private var colorScheme
-
-    @State private var captionFrame: CGRect = .zero
 
     static func cornerRadius(isLandscape: Bool) -> CGFloat {
         isLandscape ? 16 : 22
     }
 
-    /// 只剩一个起始页标签时没有可关闭的东西（审计第四节 P3）。
-    private var isClosable: Bool {
-        model.tabs.count > 1 || tab.currentPage != .startPage
-    }
+    private var spacing: CGFloat { isLandscape ? 6 : 8 }
 
-    private func close() {
-        withAnimation(.snappy(duration: 0.25)) {
-            model.closeTab(tab.id)
-        }
-    }
+    private func close() { model.closeTab(tab.id) }
 
     var body: some View {
-        let isSelected = tab.id == model.selectedID
         let cornerRadius = Self.cornerRadius(isLandscape: isLandscape)
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let dragShape = TabOverviewPreviewShape(aspectRatio: aspectRatio, cornerRadius: cornerRadius)
-
-        VStack(spacing: isLandscape ? 6 : 8) {
-            ZStack(alignment: .topTrailing) {
-                OverviewImage(tab: tab, virtualWidth: virtualWidth)
-                    .aspectRatio(aspectRatio, contentMode: .fit)
-                    .clipShape(shape)
-                    .background {
-                        // 只有圆角底板投影，截图和文字不再各自投影。
-                        shape.fill(Color(.systemBackground))
-                            .overviewCardShadow(isSelected: isSelected)
-                    }
-                    .onGeometryChange(for: CGRect.self) { proxy in
-                        proxy.frame(in: .named(OverviewSpace.grid))
-                    } action: { frame in
-                        overview.cards.moved(tab.id, to: frame)
-                    }
-                    // 页面还没落进来时先空着
-                    .overviewSlot(overview, of: tab.id)
-                    .contentShape(shape)
+        let liftShape = TabOverviewLiftShape(aspectRatio: aspectRatio, cornerRadius: cornerRadius)
+        // 名称画在长按菜单的外面，长按时留在原地（照 Safari）。里面留着它的空位，按在名称上也出菜单
+        ZStack(alignment: .top) {
+            VStack(spacing: spacing) {
+                thumbnail(cornerRadius: cornerRadius)
+                caption.hidden()
+                    .contentShape(Rectangle())
                     .onTapGesture(perform: onSelect)
+            }
+            .frame(maxHeight: .infinity, alignment: .top)
+            .contentShape(.contextMenuPreview, liftShape)
+            .contextMenu { menu }
 
-                if isClosable {
-                    // 透明的只是里面的图案：页面还没落进来时，飞着的那一张上已经画出「×」了，点得到
-                    Button(action: close) {
-                        OverviewCloseBadge().overviewSlot(overview, of: tab.id).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHidden(true)
-                }
+            VStack(spacing: spacing) {
+                Color.clear.aspectRatio(aspectRatio, contentMode: .fit)
+                caption
             }
-            // 框画在「×」上面：「×」贴着角，压在上面会把选中的蓝框盖掉一截
-            .overlay {
-                OverviewCardBorder(isSelected: isSelected, cornerRadius: cornerRadius).overviewSlot(overview, of: tab.id).allowsHitTesting(false)
-            }
-
-            let subtitle = model.subtitle(of: tab)
-            // 只量可见的文字，起始页为第二行预留的空白不进入长按预览。
-            VStack(spacing: 2) {
-                VStack(spacing: 2) {
-                    HStack(spacing: 5) {
-                        Image(systemName: model.kind(of: tab).symbol)
-                            .font(.caption)
-                            .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                        Text(model.title(of: tab))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                    }
-                    if let sub = subtitle {
-                        Text(sub)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                    }
-                }
-                .onGeometryChange(for: CGRect.self) { proxy in
-                    proxy.frame(in: .named(OverviewSpace.card))
-                } action: { frame in
-                    captionFrame = frame
-                }
-                if subtitle == nil {
-                    Text(" ").font(.caption2).hidden()
-                }
-            }
-            .padding(.horizontal, 4)
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onSelect)
+            .allowsHitTesting(false)
         }
-        .frame(maxHeight: .infinity, alignment: .top)
-        .coordinateSpace(.named(OverviewSpace.card))
-        .contentShape(.contextMenuPreview, TabOverviewPreviewShape(
-            aspectRatio: aspectRatio, cornerRadius: cornerRadius, caption: captionFrame
-        ))
-        .contentShape(.dragPreview, dragShape)
-        // 长按菜单：拷贝路径、复制标签页，再是两个红色的关闭项（作者定，2026-12-09）
-        .contextMenu {
-            Section {
-                if let doc = tab.documentPath {
-                    Button("拷贝路径", systemImage: "link") {
-                        UIPasteboard.general.string = model.copyablePath(of: doc)
-                    }
-                }
-                Button("复制标签页", systemImage: "plus.square.on.square") {
-                    withAnimation(.snappy(duration: 0.25)) {
-                        model.duplicateTab(tab.id)
-                    }
-                }
-            }
-            Section {
-                if isClosable {
-                    Button("关闭标签页", systemImage: "xmark", role: .destructive, action: close)
-                }
-                if model.tabs.count > 1 {
-                    Button("关闭其他标签页", systemImage: "xmark.square", role: .destructive) {
-                        withAnimation(.snappy(duration: 0.25)) {
-                            model.closeOtherTabs(except: tab.id)
-                        }
-                    }
-                }
-            }
-        }
+        .contentShape(.dragPreview, liftShape)
         // 缩略图、标题、所在文件夹合成一个元素；关闭做成自定义操作（审计第十节第 6 部分）
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("overviewTab.\(tab.id)")
@@ -477,12 +424,99 @@ struct TabOverviewCard: View {
             }
         }
     }
+
+    private func thumbnail(cornerRadius: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return ZStack(alignment: .topTrailing) {
+            OverviewImage(picture: picture, virtualWidth: virtualWidth)
+                // 滑过去补位的途中读出了正文，换上来的字要跟着卡片走，不能先到终点等着
+                .geometryGroup()
+                .aspectRatio(aspectRatio, contentMode: .fit)
+                .clipShape(shape)
+                .background {
+                    // 只有圆角底板投影，截图和文字不再各自投影。
+                    shape.fill(Color(.systemBackground))
+                        .overviewCardShadow(isSelected: isSelected)
+                }
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .named(OverviewSpace.grid))
+                } action: { frame in
+                    overview.cards.moved(tab.id, to: frame)
+                }
+                // 页面还没落进来时先空着
+                .overviewSlot(overview, of: tab.id)
+                .contentShape(shape)
+                .onTapGesture(perform: onSelect)
+
+            if isClosable {
+                // 透明的只是里面的图案：页面还没落进来时，飞着的那一张上已经画出「×」了，点得到
+                Button(action: close) {
+                    OverviewCloseBadge().overviewSlot(overview, of: tab.id).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHidden(true)
+            }
+        }
+        // 框画在「×」上面：「×」贴着角，压在上面会把选中的蓝框盖掉一截
+        .overlay {
+            OverviewCardBorder(isSelected: isSelected, cornerRadius: cornerRadius).overviewSlot(overview, of: tab.id).allowsHitTesting(false)
+        }
+    }
+
+    /// 名称和所在文件夹。起始页没有第二行，也给它留着，每张卡片一样高。
+    private var caption: some View {
+        VStack(spacing: 2) {
+            HStack(spacing: 5) {
+                Image(systemName: model.kind(of: tab).symbol)
+                    .font(.caption)
+                    .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                Text(model.title(of: tab))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+            Text(model.subtitle(of: tab) ?? " ")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.head)
+        }
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity)
+    }
+
+    /// 长按菜单：拷贝路径、复制标签页，再是两个红色的关闭项（作者定，2026-12-09）。
+    /// 顶上写着名称：第一排的卡片抬起来时被系统往下挪，会把留在原地的名称盖住。
+    @ViewBuilder
+    private var menu: some View {
+        Section(model.title(of: tab)) {
+            if let doc = tab.documentPath {
+                Button("拷贝路径", systemImage: "link") {
+                    UIPasteboard.general.string = model.copyablePath(of: doc)
+                }
+            }
+            Button("复制标签页", systemImage: "plus.square.on.square") {
+                withAnimation(.snappy(duration: 0.25)) {
+                    model.duplicateTab(tab.id)
+                }
+            }
+        }
+        Section {
+            if isClosable {
+                Button("关闭标签页", systemImage: "xmark", role: .destructive, action: close)
+            }
+            if model.tabs.count > 1 {
+                Button("关闭其他标签页", systemImage: "xmark.square", role: .destructive) {
+                    model.closeOtherTabs(except: tab.id)
+                }
+            }
+        }
+    }
 }
 
 struct TabThumbnailPreview: View {
-    let tab: BrowserTab
+    let content: OverviewPicture.Content
     let virtualWidth: CGFloat
-    @Environment(WindowModel.self) private var model
 
     var body: some View {
         GeometryReader { geometry in
@@ -491,16 +525,15 @@ struct TabThumbnailPreview: View {
                 .frame(width: virtualWidth, height: geometry.size.height / max(scale, 0.01), alignment: .topLeading)
                 .scaleEffect(scale, anchor: .topLeading)
         }
-        .background(tab.currentPage == .startPage ? Color(.systemGroupedBackground) : Color(.systemBackground))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
     @ViewBuilder
     private var thumbnailContent: some View {
-        switch tab.currentPage {
-        case .startPage:
-            // 截不到起始页时的替身，样子跟着起始页走（StartPageView）
+        switch content {
+        case .shot: EmptyView()
+        case .startPage(let recent):
             VStack(alignment: .leading, spacing: 18) {
                 Text("斟酌").font(.largeTitle.bold())
                 VStack(spacing: 12) {
@@ -514,10 +547,10 @@ struct TabThumbnailPreview: View {
                         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: StartPageView.cardCornerRadius, style: .continuous))
                 }
                 .font(.subheadline.weight(.semibold))
-                if !model.recent.isEmpty {
+                if !recent.isEmpty {
                     Text("最近项目").font(.title3.bold())
                     VStack(alignment: .leading, spacing: 10) {
-                        ForEach(model.recent.prefix(4), id: \.self) { path in
+                        ForEach(recent, id: \.self) { path in
                             Label(WorkspacePath.name(of: path), systemImage: "doc.text")
                                 .lineLimit(1)
                         }
@@ -531,26 +564,28 @@ struct TabThumbnailPreview: View {
             .padding(.top, 26)
             .frame(maxWidth: .infinity, alignment: .leading)
 
-        case .document(let path), .preview(let path), .splitPreview(let path):
-            // 只用已打开文稿内存里的文字；没打开的不去读盘，只显示名称
-            let snippet = model.existingSession(for: tab).map { String($0.currentText.prefix(1200)) }
-            VStack(alignment: .leading, spacing: 8) {
-                if let snippet {
-                    Text(snippet)
-                        .font(tab.display == .edit ? .body : .callout)
-                        .foregroundStyle(.primary)
-                } else {
-                    Image(systemName: "doc.text")
-                        .font(.system(size: 44))
-                        .foregroundStyle(.tertiary)
-                    Text(WorkspacePath.name(of: path))
-                        .font(.title3.bold())
-                }
+        case .text(let text, let isEditing):
+            document {
+                Text(text)
+                    .font(isEditing ? .body : .callout)
+                    .foregroundStyle(.primary)
             }
+        case .name(let name):
+            document {
+                Image(systemName: "doc.text")
+                    .font(.system(size: 44))
+                    .foregroundStyle(.tertiary)
+                Text(name)
+                    .font(.title3.bold())
+            }
+        }
+    }
+
+    private func document(@ViewBuilder _ content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 8, content: content)
             .padding(.leading, 20)
             .padding(.trailing, 56)
             .padding(.top, 24)
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
     }
 }

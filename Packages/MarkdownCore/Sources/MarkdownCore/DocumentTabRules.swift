@@ -72,9 +72,9 @@ public enum DocumentTabRules {
         return .close(returningTo: home.id)
     }
 
-    /// 指定一种方式打开预览。已经是那个样子的返回 nil。
+    /// 指定一种方式打开预览。已经是那个样子的、这篇不能预览的返回 nil。
     public static func showingPreview(_ mode: PreviewMode, of current: BrowserTab, among tabs: [BrowserTab], allowsSplit: Bool) -> PreviewStep? {
-        guard let path = current.documentPath else { return nil }
+        guard let path = current.documentPath, DocDisplay.canPreview(path) else { return nil }
         func go(to page: TabPage, otherwise step: PreviewStep) -> PreviewStep? {
             guard current.currentPage != page else { return nil }
             return tabs.first { $0.id != current.id && $0.currentPage == page }.map { .select($0.id) } ?? step

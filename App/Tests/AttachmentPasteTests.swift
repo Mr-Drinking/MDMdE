@@ -284,7 +284,7 @@ final class AttachmentPasteTests: XCTestCase {
         try await app.waitUntilSaving()
         var asked = await app.win.deleteInOutline("甲", in: app.path)
         XCTAssertFalse(asked)
-        XCTAssertEqual(app.win.pendingErrorAlert?.message, "附件还没有存好，请稍后再试。")
+        XCTAssertEqual(app.win.pendingErrorAlert?.message, "附件尚未保存，请稍后再试。")
         app.win.pendingErrorAlert = nil
         held.signal()
         try await waitUntil { !app.session.hasPendingAttachments }

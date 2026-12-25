@@ -368,6 +368,56 @@ final class DocumentTabTests: SwipeTestCase {
         }
     }
 
+    /// 照SwiftUI的做法读窗口：一有通知当场重读、重新登记，不等新值写进去。
+    @MainActor
+    private final class EagerScreen {
+        private let win: WindowModel
+        private(set) var drawn = ""
+
+        init(_ win: WindowModel) {
+            self.win = win
+            draw()
+        }
+
+        var current: String {
+            "\(win.currentDocument ?? "起始页") \(win.currentDisplay) \(win.tabs.map { $0.documentPath ?? "起始页" }) 总览\(win.showsOverview) 地址栏\(win.isAddressEditing)"
+        }
+
+        private func draw() {
+            drawn = withObservationTracking { current } onChange: { [weak self] in MainActor.assumeIsolated { self?.draw() } }
+        }
+    }
+
+    /// 在「链接与引用」里点一行，切过去的标签页有时还画着原来那一篇。SwiftUI会赶在新值写进去之前先重画，读到的是旧的，
+    /// 写进去以后要再告诉它一次：每做完一件事，画着的都得是最新的。
+    func testPagesDrawnTooEarlyAreToldAgain() async throws {
+        let app = try makeTwoWindowApp(), win = app.first
+        let doc = try await app.store.createDocument(in: folder, named: "甲"), other = try await app.store.createDocument(in: folder, named: "乙")
+        let screen = EagerScreen(win)
+        func check(_ name: String, line: UInt = #line, _ action: () -> Void) {
+            let before = screen.current
+            action()
+            XCTAssertNotEqual(screen.current, before, "\(name)：没有动", line: line)
+            XCTAssertEqual(screen.drawn, screen.current, name, line: line)
+        }
+        check("打开文稿") { win.openFile(doc) }
+        _ = try await loadedSession(doc, in: win)
+        check("在新标签页打开") { win.openFile(other, inNewTab: true) }
+        _ = try await loadedSession(other, in: win)
+        check("切到开着的那一页") { win.openFile(doc) }
+        check("开预览") { win.showPreview(.inPlace, allowsSplit: false) }
+        check("关预览") { win.tapPreview(allowsSplit: false) }
+        check("后退") { win.goBackAlongTrail() }
+        check("前进") { win.goForwardAlongTrail() }
+        check("打开总览") { win.openTabOverview() }
+        check("关掉别的一页") { win.closeTab(win.tabs[1].id) }
+        check("回到页面") { win.closeTabOverview() }
+        check("编辑地址栏") { win.beginAddressEditing() }
+        check("退出地址栏") { win.endAddressEditing() }
+        check("新建标签页") { win.newTab() }
+        check("关掉当前页") { win.closeTab(win.selectedID) }
+    }
+
     /// 手滚到中间，反复开关并排，正文一点不漂：开的时候先是标签条出来、顶部留白变高，再是编辑区变窄，关的时候反过来，
     /// 每一步都要守着最初那一行。只差一行看不出来，开关十次就差十行。从标签条上关掉也一样。
     func testTogglingSplitPreviewDoesNotDriftTheText() async throws {

@@ -321,7 +321,7 @@ final class LinkCheckTests: XCTestCase {
         app.window.openFile("斟酌笔记/稿.md")
         XCTAssertEqual(panel.check, .running)
         let tasks = [
-            Task { await panel.checkLinks(in: "斟酌笔记/稿.md", window: app.window) },
+            Task { await panel.checkLinks(in: "斟酌笔记/稿.md", tab: app.window.selectedID, window: app.window) },
             Task { await panel.findReferences(to: "斟酌笔记/稿.md", in: app.shared) },
         ]
         func broken() -> [String]? { if case .done(let report) = panel.check { report.broken.map(\.source) } else { nil } }
@@ -353,7 +353,7 @@ final class LinkCheckTests: XCTestCase {
         let app = makeApp(env), panel = LinksPanel()
         let release = await occupy(folder.appending(path: "稿.md"))
         app.window.openFile("斟酌笔记/稿.md")
-        let task = Task { await panel.checkLinks(in: "斟酌笔记/稿.md", window: app.window) }
+        let task = Task { await panel.checkLinks(in: "斟酌笔记/稿.md", tab: app.window.selectedID, window: app.window) }
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(panel.check, .running)
         release.signal()
@@ -377,7 +377,7 @@ final class LinkCheckTests: XCTestCase {
         app.window.openFile("斟酌笔记/稿.md")
         let session = try XCTUnwrap(app.window.documentSession(for: "斟酌笔记/稿.md"))
         try await waitUntil { session.loadError != nil }
-        let task = Task { await panel.checkLinks(in: "斟酌笔记/稿.md", window: app.window) }
+        let task = Task { await panel.checkLinks(in: "斟酌笔记/稿.md", tab: app.window.selectedID, window: app.window) }
         try await waitUntil { panel.check == .unavailable }
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
         session.retryOpening()
@@ -387,6 +387,63 @@ final class LinkCheckTests: XCTestCase {
         try await waitUntil { broken() == ["2 [坏](没有.md)", "4 [又坏](也没有.md)"] }
         task.cancel()
         await task.value
+    }
+
+    /// 从文件列表里打开面板：没打开的那一篇照盘上的字查，不为它建会话；打开着的用编辑器里的字，没存盘的也算。
+    /// 面板开着时才在别的窗口打开的，也换成那边正在写的字。
+    func testPanelChecksDocumentsThatAreNotOpen() async throws {
+        let env = try makeFolderEnvironment()
+        let folder = try makeFolder(env, "Documents/斟酌笔记", ["稿.md": "[坏](没有.md)\n", "别的.md": ""])
+        let app = makeApp(env), path = "斟酌笔记/稿.md"
+        _ = try await loadedSession("斟酌笔记/别的.md", in: app.window)
+        func broken(_ panel: LinksPanel) -> [String]? { if case .done(let report) = panel.check { report.broken.map(\.source) } else { nil } }
+
+        let panel = LinksPanel(), task = Task { await panel.checkLinks(in: path, tab: nil, window: app.window) }
+        try await waitUntil { broken(panel) == ["[坏](没有.md)"] }
+        XCTAssertNil(app.shared.sessions.existingSession(for: path), "只是看一眼，不打开它")
+        try Data().write(to: folder.appending(path: "没有.md"))
+        await app.store.rescanAllWorkspacesAsync()
+        try await waitUntil { broken(panel) == [] }
+
+        let session = try await loadedSession(path, in: app.window)
+        session.applyExternalBatchReplacement("[又坏](也没有.md)\n")
+        try await waitUntil("后来才打开的") { broken(panel) == ["[又坏](也没有.md)"] }
+        task.cancel()
+        await task.value
+        let again = LinksPanel(), next = Task { await again.checkLinks(in: path, tab: nil, window: app.window) }
+        try await waitUntil { broken(again) == ["[又坏](也没有.md)"] }
+        next.cancel()
+        await next.value
+    }
+
+    /// 从文件列表里打开的，查的是列表里现在这一个：当前页也叫这个名字，却是和原件断开的旧页时，不看旧页的字。没下载的说查不了，不去下载。
+    func testPanelFromTheFileListLooksAtTheListedFile() async throws {
+        let env = try makeFolderEnvironment(), gate = DownloadGate()
+        let folder = try makeFolder(env, "Documents/斟酌笔记", ["稿.md": "[旧](旧的没有.md)\n"]), path = "斟酌笔记/稿.md"
+        let notes = try makeFolder(env, "Cloud/随笔", [:])
+        try Data().write(to: notes.appending(path: ICloudPlaceholder.placeholderName(forRealFileName: "云.md")))
+        let app = makeApp(env, cloud: env.root.appending(path: "Cloud", directoryHint: .isDirectory), gate: gate)
+        let old = try await loadedSession(path, in: app.window), moved = env.documents.appending(path: "移走的.md")
+        app.window.openFile(path)
+        try FileManager.default.moveItem(at: folder.appending(path: "稿.md"), to: moved)
+        old.document.presentedItemDidMove(to: moved)
+        try await waitUntil { old.isDetached }
+        try Data("[新](新的没有.md)\n".utf8).write(to: folder.appending(path: "稿.md"))
+        await app.store.rescanAllWorkspacesAsync()
+        XCTAssertEqual(app.window.currentDocument, path)
+
+        let listed = LinksPanel(), page = LinksPanel(), cloud = LinksPanel()
+        let tasks = [
+            Task { await listed.checkLinks(in: path, tab: nil, window: app.window) },
+            Task { await page.checkLinks(in: path, tab: app.window.selectedID, window: app.window) },
+            Task { await cloud.checkLinks(in: "iCloud:随笔/云.md", tab: nil, window: app.window) },
+        ]
+        try await waitUntil { if case .done(let report) = listed.check { report.broken.map(\.source) == ["[新](新的没有.md)"] } else { false } }
+        try await waitUntil { page.check == .unavailable && cloud.check == .unavailable }
+        XCTAssertEqual(gate.callCount, 0, "不触发下载")
+        for task in tasks { task.cancel() }
+        for task in tasks { await task.value }
+        await old.discardAndCloseDocument()
     }
 
     /// 每种断链怎么说。
@@ -401,7 +458,7 @@ final class LinkCheckTests: XCTestCase {
         XCTAssertEqual(words("库/readme", .wrongCase(actual: "库/README.md")), "大小写不一致，应为“README.md”")
         XCTAssertEqual(words("库/Docs/a.md", .wrongCase(actual: "库/docs/a.md")), "大小写不一致，应为“docs/a.md”")
         XCTAssertEqual(words("iCloud:readme.md", .wrongCase(actual: "iCloud:README.md"), in: "iCloud:稿.md"), "大小写不一致，应为“README.md”")
-        XCTAssertEqual(words("库/稿.md", .noAnchor("节")), "这一篇里没有标题“节”")
+        XCTAssertEqual(words("库/稿.md", .noAnchor("节")), "此文件里没有标题“节”")
         XCTAssertEqual(words("库/乙.md", .noAnchor("节")), "“乙.md”里没有标题“节”")
     }
 

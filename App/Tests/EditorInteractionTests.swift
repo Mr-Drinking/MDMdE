@@ -1084,6 +1084,27 @@ final class EditorInteractionTests: XCTestCase {
         for key in ["\n", "退格", "\t", "Shift+Tab"] { XCTAssertEqual(try press(key, "```\n- a\n- |\n```\n"), "系统", "代码块里按\(key.debugDescription)") }
     }
 
+    /// 格式条上的「项目符号列表」：按一下加上，再按缩进到第二级，再按恢复成正文（作者定），插入点跟着字走。代码块里不动。
+    func testBulletButtonGoesTwoLevelsDeepThenBack() throws {
+        let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView
+        defer { close() }
+        func button(in view: UIView) -> UIButton? {
+            (view as? UIButton).flatMap { $0.accessibilityLabel == "项目符号列表" ? $0 : nil } ?? view.subviews.lazy.compactMap(button).first
+        }
+        let bullet = try XCTUnwrap(view.inputAccessoryView.flatMap(button))
+        editor.loadDocumentText("甲\n乙丙", restoreCaret: 3, restoreScrollY: nil)
+        for expected in ["甲\n- 乙|丙", "甲\n  - 乙|丙", "甲\n乙|丙", "甲\n- 乙|丙"] {
+            bullet.performPrimaryAction()
+            let shown = NSMutableString(string: view.text)
+            shown.insert("|", at: view.primarySelectedRange.location)
+            XCTAssertEqual(shown as String, expected)
+        }
+        let code = "```\n甲\n```\n"
+        editor.loadDocumentText(code, restoreCaret: 4, restoreScrollY: nil)
+        bullet.performPrimaryAction()
+        XCTAssertEqual(view.text, code)
+    }
+
     /// iPad 接着实体键盘时，系统的快捷栏（B、I、U、听写……）收走，只留格式条这一条，撤销、重做、「完成」由它给；
     /// 拔掉键盘、关掉文稿，都原样放回去。
     func testHardwareKeyboardLeavesOnlyOurBar() throws {

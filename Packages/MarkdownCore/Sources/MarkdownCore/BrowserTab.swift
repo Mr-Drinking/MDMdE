@@ -13,6 +13,12 @@ import Foundation
 public enum DocDisplay: String, Codable, Hashable, Sendable {
     case edit, preview, split
 
+    /// 这篇文稿能不能预览：只有 Markdown 和 TextBundle 能（作者定）。别的纯文本照 Markdown 排，
+    /// `#` 开头的注释会变成标题，换行也没了。
+    public static func canPreview(_ path: String) -> Bool {
+        WorkspacePath.isMarkdownFile(path) || (path as NSString).pathExtension.lowercased() == "textbundle"
+    }
+
     /// 只显示预览：选了预览，或选了并排但放不下。
     public func showsPreviewOnly(allowsSplit: Bool) -> Bool {
         self == .preview || (self == .split && !allowsSplit)
@@ -62,10 +68,11 @@ public struct TabHistoryEntry: Hashable, Sendable {
     /// `display` 不给就照这种页自己的样子。
     public init(page: TabPage, display: DocDisplay? = nil) {
         self.page = page
-        if let display { self.display = display }
+        self.display = display ?? self.display
     }
 
     /// 此刻怎么摆。改它是在原位换：文稿页在编辑和预览之间切，还是文稿页；别的换法会变成另一种页。起始页没有可换的。
+    /// 不能预览的文稿（`DocDisplay.canPreview`）怎么换都是编辑着的文稿页，读进旧版本存下的、改名换了扩展名的也一样。
     public var display: DocDisplay {
         get {
             switch page {
@@ -77,16 +84,17 @@ public struct TabHistoryEntry: Hashable, Sendable {
         }
         set {
             guard let path = page.documentPath else { return }
-            switch newValue {
+            let display = DocDisplay.canPreview(path) ? newValue : .edit
+            switch display {
             case .edit: page = .document(path)
             case .preview: if !page.isDocumentPage { page = .preview(path) }
             case .split: page = .splitPreview(path)
             }
-            isPreviewing = newValue == .preview && page.isDocumentPage
+            isPreviewing = display == .preview && page.isDocumentPage
         }
     }
 
-    fileprivate mutating func moveDocument(to path: String) { page = page.showing(path) }
+    fileprivate mutating func moveDocument(to path: String) { self = TabHistoryEntry(page: page.showing(path), display: display) }
 
     /// 文稿不在了的时候拿它顶替。
     public static let startPage = TabHistoryEntry(page: .startPage)

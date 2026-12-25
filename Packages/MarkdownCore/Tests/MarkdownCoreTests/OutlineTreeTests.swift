@@ -205,7 +205,7 @@ final class OutlineRemovalTests: XCTestCase {
         await OutlineSection.checkedRemoval(of: lines, from: text) { [analyzer] in await analyzer.analysis(of: $0)?.headings }?.text
     }
 
-    /// 长按 `title` 点「删除这一节」（`all`：及下级）以后的全文，不让删为 nil。
+    /// 长按 `title` 点「删除章节」（`all`：及其子章节）以后的全文，不让删为 nil。
     private func remove(_ title: String, all: Bool = false, from text: String) async throws -> String? {
         let headings = OutlineScanner.headings(in: text)
         let index = try XCTUnwrap(headings.firstIndex { $0.title == title }, title)

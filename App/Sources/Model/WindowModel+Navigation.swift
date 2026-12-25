@@ -191,7 +191,7 @@ extension WindowModel {
             stepInHistory(animated: false) { $0.goBack() }
         } else if previousTrailOpener != nil {
             // 关掉以后选中的就是来源（`TabListLogic.selectionAfterClosing`）
-            closeTab(selectedID)
+            closeTab(selectedID, animated: false)
         } else if currentPage != .startPage {
             stepInHistory(animated: false) { history in
                 history.prependAndJumpToRoot(.startPage)
@@ -223,7 +223,8 @@ extension WindowModel {
         _ path: String, display: DocDisplay? = nil, inNewTab: Bool = false,
         onOpened: ((UUID) -> Void)? = nil
     ) {
-        let display = display ?? (showsEditor && currentDisplay == .split ? .split : .edit)
+        // 不能预览的（.txt、.json……）只有编辑
+        let display = DocDisplay.canPreview(path) ? display ?? (showsEditor && currentDisplay == .split ? .split : .edit) : .edit
         if store.workspaceNeedsReauth(forPath: path),
            let ws = store.workspace(named: WorkspacePath.workspace(of: path))
         {
@@ -610,10 +611,11 @@ extension WindowModel {
 
     // MARK: 关标签页
 
-    func closeTab(_ id: UUID) {
+    /// 侧滑返回关掉自己时不加动画（`animated`），页面已经跟着手指滑过去了。
+    func closeTab(_ id: UUID, animated: Bool = true) {
         closeAfterSavingTabs([id]) { outcome in
             guard outcome.tabIDs.contains(id), let tab = self.tabs.first(where: { $0.id == id }) else { return }
-            self.finishClosingTab(id, recordInHistory: outcome.recordsInHistory(tab))
+            self.finishClosingTab(id, recordInHistory: outcome.recordsInHistory(tab), animated: animated)
         }
     }
 
@@ -745,31 +747,33 @@ extension WindowModel {
     }
 
     /// `home`：关掉以后去哪一个，不收键盘。不给就按 `TabListLogic` 选。
-    func finishClosingTab(_ id: UUID, recordInHistory: Bool = true, returningTo home: UUID? = nil) {
+    func finishClosingTab(_ id: UUID, recordInHistory: Bool = true, returningTo home: UUID? = nil, animated: Bool = true) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         if home == nil { dismissKeyboard() }
         let closing = tabs[index]
-        setThumbnail(nil, for: closing.id)
-        if recordInHistory {
-            recordClosed(closing)
-        }
+        withCloseAnimation(animated, leavingNone: tabs.count == 1) {
+            setThumbnail(nil, for: closing.id)
+            if recordInHistory {
+                recordClosed(closing)
+            }
 
-        if tabs.count == 1 {
-            let fresh = BrowserTab()
-            tabs = [fresh]
-            selectedID = fresh.id
-            closeTabOverview()
-        } else {
-            // 关掉后选哪个由 MarkdownCore.TabListLogic 决定（有单元测试）
-            let next = home ?? TabListLogic.selectionAfterClosing(
-                closing.id,
-                in: tabs.map(\.id),
-                selected: selectedID,
-                opener: closing.openerID
-            )
-            tabs.remove(at: index)
-            if let next, next != selectedID {
-                selectedID = next
+            if tabs.count == 1 {
+                let fresh = BrowserTab()
+                tabs = [fresh]
+                selectedID = fresh.id
+                closeTabOverview()
+            } else {
+                // 关掉后选哪个由 MarkdownCore.TabListLogic 决定（有单元测试）
+                let next = home ?? TabListLogic.selectionAfterClosing(
+                    closing.id,
+                    in: tabs.map(\.id),
+                    selected: selectedID,
+                    opener: closing.openerID
+                )
+                tabs.remove(at: index)
+                if let next, next != selectedID {
+                    selectedID = next
+                }
             }
         }
         shared.pruneAllUnusedSessions()
@@ -794,12 +798,14 @@ extension WindowModel {
         closeAfterSavingTabs(ids) { outcome in
             guard self.tabs.contains(where: { $0.id == keepID }) else { return }
             let closing = outcome.tabIDs
-            for tab in self.tabs where closing.contains(tab.id) {
-                self.setThumbnail(nil, for: tab.id)
-                if outcome.recordsInHistory(tab) { self.recordClosed(tab) }
+            self.withCloseAnimation {
+                for tab in self.tabs where closing.contains(tab.id) {
+                    self.setThumbnail(nil, for: tab.id)
+                    if outcome.recordsInHistory(tab) { self.recordClosed(tab) }
+                }
+                self.tabs.removeAll { closing.contains($0.id) }
+                self.selectedID = keepID
             }
-            self.tabs.removeAll { closing.contains($0.id) }
-            self.selectedID = keepID
             self.shared.pruneAllUnusedSessions()
         }
     }
@@ -809,14 +815,16 @@ extension WindowModel {
         let ids = Set(tabs.map(\.id))
         closeAfterSavingTabs(ids) { outcome in
             let closing = outcome.tabIDs
-            for tab in self.tabs.reversed() where closing.contains(tab.id) {
-                if outcome.recordsInHistory(tab) { self.recordClosed(tab) }
-                self.setThumbnail(nil, for: tab.id)
-            }
             let remaining = self.tabs.filter { !closing.contains($0.id) }
-            self.tabs = remaining.isEmpty ? [BrowserTab()] : remaining
-            if !self.tabs.contains(where: { $0.id == self.selectedID }) { self.selectedID = self.tabs[0].id }
-            self.closeTabOverview()
+            self.withCloseAnimation(leavingNone: remaining.isEmpty) {
+                for tab in self.tabs.reversed() where closing.contains(tab.id) {
+                    if outcome.recordsInHistory(tab) { self.recordClosed(tab) }
+                    self.setThumbnail(nil, for: tab.id)
+                }
+                self.tabs = remaining.isEmpty ? [BrowserTab()] : remaining
+                if !self.tabs.contains(where: { $0.id == self.selectedID }) { self.selectedID = self.tabs[0].id }
+                self.closeTabOverview()
+            }
             self.shared.pruneAllUnusedSessions()
         }
     }

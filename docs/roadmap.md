@@ -27,7 +27,7 @@ Apple 开发者计划，建好发布证书，再办备案，最后上架。付�
 
 - **英文本地化**：接入`.xcstrings`和`String(localized:)`，覆盖界面、模型层的提示和默认文件名。恢复、换号、备份几处提示的中文用词也在这时定稿（ADR-007「未定」）。
   `CFBundleLocalizations`里的`en`先留着：去掉的话，英文系统的iCloud云盘里就不显示「MDMdE」了。
-- **链接**：断链检查、反向链接已经做好，在「链接」面板里；路径和锚点补全、改名同步引用没做。见[ADR-004](decisions/004-language-service.md)。
+- **链接**：断链检查、反向链接已经做好，在「链接与引用」面板里；路径和锚点补全、改名同步引用没做。见[ADR-004](decisions/004-language-service.md)。
 - **iPhone Duo布局**：见上面的上架要求和`docs/safari-tabs.md`。
 - **合规与发行**：隐私政策网址、ICP备案、欧盟经营者申报、律师审阅，见[ADR-009合规待办](decisions/009-license/compliance.md)。
 

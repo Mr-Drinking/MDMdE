@@ -395,14 +395,14 @@ private struct AddressCapsule: View {
             withAnimation(.snappy(duration: 0.22)) { model.newTab() }
         }
 
-        if model.tabs.count > 1 || model.currentPage != .startPage {
+        if model.hasClosableTab {
             Divider()
             Button("关闭标签页", systemImage: "xmark", role: .destructive) {
-                withAnimation(.snappy(duration: 0.22)) { model.closeCurrentTab() }
+                model.closeCurrentTab()
             }
             if model.tabs.count > 1 {
-                Button("关闭所有标签页", systemImage: "xmark.square", role: .destructive) {
-                    withAnimation(.snappy(duration: 0.22)) { model.closeAllTabs() }
+                Button(model.closeAllTabsTitle, systemImage: "xmark.square", role: .destructive) {
+                    model.closeAllTabs()
                 }
             }
         }

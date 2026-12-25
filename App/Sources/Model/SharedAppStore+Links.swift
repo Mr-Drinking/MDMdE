@@ -43,18 +43,29 @@ extension SharedAppStore {
     /// 一篇文稿里的断链，照它此刻的正文和文件索引算。没载入完、算不出来、途中关掉或者取消了为空。
     /// 和原件断开的、冻结的旧页也为空：它在的那个位置，现在放着的也许是别的文件夹、别的账号里的东西，查到的不算。
     func linkReport(for session: DocumentSession) async -> LinkCheck.Report? {
-        let text = session.currentText
-        guard session.isLoaded, !session.isDetached, !session.isFrozen,
-              let analysis = await linkAnalyzer.analysis(of: text) else { return nil }
+        guard session.isLoaded, !session.isDetached, !session.isFrozen else { return nil }
         let path = session.logicalPath
-        let report = await LinkCheck.report(
+        let report = await linkReport(on: session.currentText, at: path)
+        // 查的途中断开了、冻结了，或者它所在的文件夹换了名字、移除了：原来的名字可能已经归了别的文件夹，查到的不算
+        let isInPlace = !session.isClosed && !session.isDetached && !session.isFrozen && session.logicalPath == path
+        return Task.isCancelled || !isInPlace ? nil : report
+    }
+
+    /// 没打开的一篇，照盘上的字查。没下载的、读不出的为空，也不触发下载。
+    func linkReport(ofUnopened path: String) async -> LinkCheck.Report? {
+        guard let url = store.url(for: path), let text = await store.loadText(at: path) else { return nil }
+        let report = await linkReport(on: text, at: path)
+        // 同上：途中这个路径归了别的文件，查到的不算
+        return Task.isCancelled || store.url(for: path) != url ? nil : report
+    }
+
+    private func linkReport(on text: String, at path: String) async -> LinkCheck.Report? {
+        guard let analysis = await linkAnalyzer.analysis(of: text) else { return nil }
+        return await LinkCheck.report(
             on: analysis, of: text, at: path, files: store.files, folders: store.folders,
             presence: { [store, linkCheckLimit] paths in await store.presenceOnDisk(of: paths, atMost: linkCheckLimit) },
             analyses: { [weak self] paths in await self?.linkAnalyses(of: paths) ?? [:] }
         )
-        // 查的途中断开了、冻结了，或者它所在的文件夹换了名字、移除了：原来的名字可能已经归了别的文件夹，查到的不算
-        let isInPlace = !session.isClosed && !session.isDetached && !session.isFrozen && session.logicalPath == path
-        return Task.isCancelled || !isInPlace ? nil : report
     }
 
     /// 这些文稿里有哪些锚点。没下载的、到时限还没读到的，不交回；云端有更新、还没下来的也不交回：新的那份里也许就有。

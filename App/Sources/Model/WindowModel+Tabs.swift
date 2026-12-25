@@ -18,6 +18,15 @@ extension WindowModel {
         withAnimation(animated && !showsOverview ? .snappy(duration: 0.22) : nil, change)
     }
 
+    /// 从列表里拿掉标签页时的动画，总览里照 Safari。没存的字要先存盘，存好才拿掉，那时已经出了按钮的动作，
+    /// 所以动画写在拿掉的这一步，不由按钮包在外面。
+    /// `leavingNone`：一个都不剩，换上一个起始页。总览里这时不带动画，起始页在原处换上、直接放大出来；旧的边缩边淡，会和放大着的叠在一起。
+    /// 不带动画的也写明，外面套着动画时不跟着动。
+    func withCloseAnimation(_ animated: Bool = true, leavingNone: Bool = false, _ change: () -> Void) {
+        let animation: Animation? = !animated || (leavingNone && showsOverview) ? nil : showsOverview ? .overviewClose : .snappy(duration: 0.22)
+        withAnimation(animation, change)
+    }
+
     /// `keepsKeyboard`：不收键盘，开关预览时用（`takePreviewStep`）。
     func selectTab(_ id: UUID, animated: Bool = true, keepsKeyboard: Bool = false) {
         guard id != selectedID,
@@ -78,6 +87,12 @@ extension WindowModel {
         guard tabs.indices.contains(index) else { return }
         selectTab(tabs[index].id)
     }
+
+    /// 只剩一个起始页标签时没有可以关的，不给关闭的菜单项（审计第四节 P3）。
+    var hasClosableTab: Bool { tabs.count > 1 || currentPage != .startPage }
+
+    /// 写明有几个（照 Safari）。
+    var closeAllTabsTitle: String { tabs.count > 1 ? "关闭所有\(tabs.count)个标签页" : "关闭标签页" }
 
     // MARK: 重新打开关掉的标签页
 
@@ -165,6 +180,20 @@ extension WindowModel {
         return tab.documentPath != nil && existingSession(for: tab)?.isLoaded != true ? shot : nil
     }
 
+    /// 卡片上画什么。没有合用的截图就画个替身，只用打开着的文稿里的字，不为它读盘。
+    func overviewPicture(of tab: BrowserTab, isDark: Bool) -> OverviewPicture {
+        let content: OverviewPicture.Content = if let shot = thumbnail(of: tab, isDark: isDark) {
+            .shot(shot.image)
+        } else if let session = existingSession(for: tab) {
+            .text(String(session.currentText.prefix(1200)), isEditing: tab.display == .edit)
+        } else if let path = tab.documentPath {
+            .name(WorkspacePath.name(of: path))
+        } else {
+            .startPage(recent: Array(recent.prefix(4)))
+        }
+        return OverviewPicture(background: pageBackground(of: tab), content: content)
+    }
+
     /// 重开 App 后还没去看过的、内存吃紧时放掉的，画面从磁盘取。等打开总览才取，不拖慢启动，也不白占内存。
     private func loadStoredThumbnails() {
         guard isPrimaryTabPersistence, let disk = shared.thumbnailDisk else { return }
@@ -229,6 +258,9 @@ extension WindowModel {
         takePreviewStep(DocumentTabRules.showingPreview(mode, of: currentTab, among: tabsOnCurrentDocument, allowsSplit: allowsSplit))
     }
 
+    /// 当前这一篇能不能预览。
+    var canPreview: Bool { currentDocument.map(DocDisplay.canPreview) ?? false }
+
     /// 长按「预览」列出的几种方式。
     func previewAlternatives(allowsSplit: Bool) -> [PreviewMode] {
         DocumentTabRules.previewAlternatives(to: previewMode, of: currentTab, among: tabsOnCurrentDocument, allowsSplit: allowsSplit)
@@ -291,7 +323,7 @@ extension WindowModel {
         session.editorController(for: windowID, preferences: editorPreferences).presentFindNavigator()
     }
 
-    /// 跳到源码第 line 行（0 基）：大纲、「链接」面板、带 `#标题` 的链接、搜索结果都走这里。写下的位置由 `readingLine(inDocument:)` 读。
+    /// 跳到源码第 line 行（0 基）：大纲、「链接与引用」面板、带 `#标题` 的链接、搜索结果都走这里。写下的位置由 `readingLine(inDocument:)` 读。
     /// `range` 是这一行里要露出来的几个字：段落很长、对准段首还看不到它时，编辑区再往下滚一点。
     func jumpToHeading(line: Int, inDocument path: String, tabID: UUID? = nil, showing range: NSRange? = nil) {
         let id = tabID ?? selectedID
@@ -328,7 +360,18 @@ extension WindowModel {
         if currentTab.display != .edit { session.flashPreviewHeading(atLine: heading.line, windowID: windowID) }
     }
 
-    /// 从「链接」面板跳到一处断链，编辑区里它也弹一下。预览里只滚过去。
+    /// 从文件列表打开的「链接与引用」面板里点一处断链。当前页就是这一篇的，在这一页上跳；别的先打开它，停在那一行。
+    func openLink(_ item: LinkCheck.BrokenLink, inDocument path: String) {
+        guard currentDocument == path, let session = existingSession(for: currentTab), session === sessions.existingSession(for: path) else {
+            return openFile(path, atOneBasedLine: item.link.line + 1)
+        }
+        closeTabOverview()
+        endAddressEditing()
+        collapsePersistentFileSheet()
+        jumpToLink(item, inDocument: path)
+    }
+
+    /// 从「链接与引用」面板跳到一处断链，编辑区里它也弹一下。预览里只滚过去。
     func jumpToLink(_ item: LinkCheck.BrokenLink, inDocument path: String) {
         guard currentDocument == path, let session = existingSession(for: currentTab) else { return }
         let link = item.link
@@ -375,13 +418,13 @@ extension WindowModel {
         let removal = await OutlineSection.checkedRemoval(of: lines, from: text) { [analyzer = shared.linkAnalyzer] in
             await analyzer.analysis(of: $0)?.headings
         }
-        func refuse(_ reason: String) { showError(title: "无法删除这一节", message: reason) }
+        func refuse(_ reason: String) { showError(title: "无法删除章节", message: reason) }
         guard canDeleteFromOutline(ofDocument: path), existingSession(for: currentTab) === session,
               DocumentSaveSnapshot.sameText(session.currentText, text)
         else { return refuse("文稿刚刚更改过，请再试一次。") }
         // 存好以后链接要插回粘贴的地方，那里删掉了，会插到下一节的标题里
-        guard !session.hasPendingAttachments else { return refuse("附件还没有存好，请稍后再试。") }
-        guard let removal else { return refuse("无法确定这一节到哪里结束，请在正文里删除。") }
+        guard !session.hasPendingAttachments else { return refuse("附件尚未保存，请稍后再试。") }
+        guard let removal else { return refuse("无法确定此章节的范围，请在正文中删除。") }
         ask(.deleteSection(PendingSectionDeletion(
             document: PendingDocumentAction(path: path, sessionID: session.id, revision: session.mutationRevision),
             heading: heading.title, lineCount: lines.count, includesSubsections: includesSubsections,

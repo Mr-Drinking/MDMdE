@@ -2,10 +2,11 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
+import Foundation
 import MarkdownCore
 import Observation
 
-/// 「链接」面板（`LinksSheet`）里列的东西：一篇里断了的链接，和引用它的文稿。
+/// 「链接与引用」面板（`LinksSheet`）里列的东西：一篇里断了的链接，和引用它的文稿。
 ///
 /// 两样各查各的，面板开着时文件列表换过就再查一遍：别的窗口里改了名、删掉的跟着变，刚扫到的也算进来。
 /// 用它的任务取消了就停。
@@ -13,7 +14,7 @@ import Observation
 final class LinksPanel {
     enum Check: Equatable {
         case running
-        /// 没打开、算不出来，或者查的途中和原件断开了。
+        /// 没下载、读不出、算不出来，或者查的途中和原件断开了。
         case unavailable
         case done(LinkCheck.Report)
     }
@@ -23,35 +24,48 @@ final class LinksPanel {
     /// 头一遍还没找完。
     private(set) var isSearching = true
 
-    /// 查当前标签页里这一篇的断链。还没载入完的等它；打不开的，等它重新打开。正文改了也再查一遍。
-    func checkLinks(in path: String, window: WindowModel) async {
+    /// 查一篇里的断链。`tab` 是在哪一页上打开的面板，查那一页；从文件列表里打开的为空，打开着就用编辑器里的字，没打开就读盘。
+    /// 还没载入完的等它；打不开的，等它重新打开。正文改了也再查一遍。
+    func checkLinks(in path: String, tab: UUID?, window: WindowModel) async {
         check = .running
-        let tabID = window.selectedID
         while !Task.isCancelled {
             // 每一遍都重新取：所在的文件夹扫到以后才有会话，出错重开以后也可能换了一个
-            let session = window.menuSession(for: path, inTab: tabID)
+            let session = if let tab { window.menuSession(for: path, inTab: tab) } else { Self.openSession(for: path, in: window) }
             let page = Page(path, session, in: window)
-            if let session, page.isLoaded {
-                let report = await window.shared.linkReport(for: session)
+            if page.isOpening {
+                check = .running
+            } else {
+                let report: LinkCheck.Report? = if let session {
+                    page.isLoaded ? await window.shared.linkReport(for: session) : nil
+                } else {
+                    tab == nil ? await window.shared.linkReport(ofUnopened: path) : nil
+                }
                 guard !Task.isCancelled else { return }
                 check = report.map(Check.done) ?? .unavailable
-            } else {
-                check = page.isOpening ? .running : .unavailable
             }
-            // 和开始时比，查的途中变了的也算
-            for await now in Observations({ Page(path, session, in: window) }) where now != page { break }
+            // 和开始时比，查的途中变了的也算。没打开的，在别的窗口打开了就换成那边正在写的
+            for await now in Observations({ Page(path, tab == nil ? Self.openSession(for: path, in: window) : session, in: window) })
+            where now != page { break }
         }
+    }
+
+    /// 这一篇此刻打开着的会话，哪个窗口的都行。打开、关掉都看得见。
+    private static func openSession(for path: String, in window: WindowModel) -> DocumentSession? {
+        _ = window.sessions.openedSessionRevision
+        return window.sessions.existingSession(for: path)
     }
 
     /// 断链照着这些算，哪样变了就再查。
     private struct Page: Equatable {
         let listing: Listing
+        let session: SessionID?
         /// 正在打开，会自己好。
         let isOpening: Bool
         var isLoaded = false, isOldPage = false, textRevision = 0
 
         init(_ path: String, _ session: DocumentSession?, in window: WindowModel) {
             listing = Listing(path, in: window.store)
+            self.session = session?.id
             if let session, !session.isClosed {
                 isOpening = !session.isLoaded && session.loadError == nil
                 isLoaded = session.isLoaded

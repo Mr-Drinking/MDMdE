@@ -2,29 +2,29 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 「链接」面板：这一篇里断了的链接，和引用这一篇的文稿（ADR-004「界面」）。轻点一行就跳过去。
-// 在文件列表里长按一个文件选「查找引用」，打开的也是它，只有后一节。
+// 「链接与引用」面板：一篇里断了的链接，和引用它的文稿（ADR-004「界面」）。轻点一行就跳过去。
+// 从「更多」和文件列表的长按菜单打开的是同一个。图片、附件和别的纯文本里没有链接可查，只有后一节。
 
 import MarkdownCore
 import SwiftUI
 
 struct LinksSheet: View {
     let path: String
-    /// 从文件列表查的：不看这个文件里面写了什么，只找谁引用了它。
-    var onlyReferences = false
+    /// 在哪一页上打开的。从文件列表里打开的为空：那时当前页就算也叫这个名字，也可能是和原件断开的旧页，不看它
+    let tabID: UUID?
     @Environment(WindowModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var panel = LinksPanel()
 
     var body: some View {
         // 和原件断开的、冻结的旧页：它的位置上现在也许是别的东西，两节都不看
-        let page = onlyReferences ? nil : model.existingSession(for: model.currentTab)
+        let page = model.tabs.first { $0.id == tabID }.flatMap(model.existingSession(for:))
         let isOldPage = page.map { $0.isDetached || $0.isFrozen } ?? false
 
         NavigationStack {
             List {
                 if !isOldPage {
-                    if !onlyReferences { brokenLinks }
+                    if checksLinks { brokenLinks }
                     if !showsNothing { referencingDocuments }
                 }
             }
@@ -39,7 +39,8 @@ struct LinksSheet: View {
                     )
                 }
             }
-            .navigationTitle(onlyReferences ? "引用" : "链接")
+            .navigationTitle("链接与引用")
+            .navigationSubtitle(WorkspacePath.name(of: path))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -47,11 +48,14 @@ struct LinksSheet: View {
                 }
             }
         }
-        .task(id: path) { if !onlyReferences { await panel.checkLinks(in: path, window: model) } }
+        .task(id: path) { if checksLinks { await panel.checkLinks(in: path, tab: tabID, window: model) } }
         .task(id: path) { await panel.findReferences(to: path, in: model.shared) }
     }
 
     // MARK: - 断链
+
+    /// 预览里点得动的才算链接，不能预览的没有。
+    private var checksLinks: Bool { WorkspacePath.isMarkdownFile(path) }
 
     private var brokenLinks: some View {
         Section {
@@ -59,12 +63,12 @@ struct LinksSheet: View {
             case .running:
                 waiting("正在检查…")
             case .unavailable:
-                note("无法检查")
+                note(model.store.isCloudOnlyFile(path) ? "尚未下载，无法检查" : "无法检查")
             case .done(let report):
                 if report.broken.isEmpty { note("没有断链") }
                 ForEach(Array(report.broken.enumerated()), id: \.offset) { _, item in
                     row(item.source, item.explanation(in: path), line: item.link.line) {
-                        model.jumpToLink(item, inDocument: path)
+                        if tabID == nil { model.openLink(item, inDocument: path) } else { model.jumpToLink(item, inDocument: path) }
                     }
                 }
             }
@@ -94,17 +98,17 @@ struct LinksSheet: View {
                 // 盘一直不回应时会等很久，说清楚在等什么
                 waiting(stage == .waiting ? "正在读取文件列表…" : "正在查找…")
             } else if links.isEmpty {
-                note(canSearch ? "没有文稿引用这一篇" : "无法查找")
+                note(canSearch ? "没有引用" : "无法查找")
             }
         } header: {
-            Text(onlyReferences ? "引用“\(WorkspacePath.name(of: path))”的文稿" : "引用这一篇的文稿")
+            Text("引用此文件的文稿")
         } footer: {
             if !panel.isSearching, !notSearched.isEmpty { Text(notSearched.joined(separator: "\n")) }
         }
     }
 
-    /// 只查引用、又一处都没有：整页说明，不留一个空的节。
-    private var showsNothing: Bool { onlyReferences && !panel.isSearching && panel.references.links.isEmpty }
+    /// 只有引用这一节、又一处都没有：整页说明，不留一个空的节。
+    private var showsNothing: Bool { !checksLinks && !panel.isSearching && panel.references.links.isEmpty }
 
     private var stage: DataStage { model.store.stage(of: model.store.indexPart(of: path)) }
 
@@ -177,7 +181,7 @@ extension LinkCheck.BrokenLink {
             let expected = found.dropFirst(min(start, found.count - 1)).joined(separator: "/")
             return "大小写不一致，应为“\(WorkspacePath.stripScopePrefix(expected))”"
         case .noAnchor(let id):
-            return target == documentPath ? "这一篇里没有标题“\(id)”" : "“\(name)”里没有标题“\(id)”"
+            return target == documentPath ? "此文件里没有标题“\(id)”" : "“\(name)”里没有标题“\(id)”"
         }
     }
 }

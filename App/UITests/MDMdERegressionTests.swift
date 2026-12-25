@@ -57,10 +57,10 @@ enum MDMdEUITestSupport {
         for _ in 0..<3 {
             if isReset() { return }
             tabs.press(forDuration: 1.0)
-            // 只有一个标签页时菜单里没有「关闭所有标签页」
-            let close = app.buttons.matching(NSPredicate(format: "label IN {'关闭所有标签页', '关闭标签页'}"))
+            // 只有一个标签页时菜单里没有「关闭所有N个标签页」
+            let close = app.buttons.matching(NSPredicate(format: "label MATCHES '关闭(所有[0-9]+个)?标签页'"))
             if close.firstMatch.waitForExistence(timeout: 2) {
-                let closeAll = close.matching(NSPredicate(format: "label == '关闭所有标签页'")).firstMatch
+                let closeAll = close.matching(NSPredicate(format: "label BEGINSWITH '关闭所有'")).firstMatch
                 (closeAll.exists ? closeAll : close.firstMatch).tap()
                 sleep(1)
             } else if let done = hittableButton("完成", in: app, timeout: 1) {
@@ -277,6 +277,51 @@ final class MDMdERegressionTests: XCTestCase {
         center(of: done).doubleTap()
         sleep(1)
         XCTAssertTrue(done.isHittable, "连点两下「完成」，总览收起来了")
+    }
+
+    /// 总览的两个按钮长按出菜单（照 Safari）：「＋」列出最近关闭的标签页，点一个就重新打开、回到那一页；「完成」关掉全部，写明有几个。
+    @MainActor
+    func testOverviewButtonsHaveMenus() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        MDMdEUITestSupport.resetToStartPage(app)
+        XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "欢迎使用斟酌", in: app))
+        let overview = app.buttons["标签页"].firstMatch
+        let add = MDMdEUITestSupport.overviewButton("新建标签页", in: app), done = MDMdEUITestSupport.overviewButton("完成", in: app)
+        func openOverview() {
+            XCTAssertTrue(overview.waitForExistence(timeout: 5))
+            overview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        }
+        openOverview()
+        add.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        openOverview()
+        let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'overviewTab.' AND label BEGINSWITH '欢迎使用斟酌'")).firstMatch
+        card.press(forDuration: 1)
+        let close = app.buttons["关闭标签页"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 3))
+        close.tap()
+        XCTAssertTrue(card.waitForNonExistence(timeout: 4))
+        sleep(1)
+
+        add.press(forDuration: 1)
+        XCTAssertTrue(app.staticTexts["最近关闭的标签页"].waitForExistence(timeout: 3))
+        snap("overview-add-menu")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH '欢迎使用斟酌'")).firstMatch.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5), "重新打开以后应到那一页")
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 4))
+
+        // 上一条用例留下的起始页还能后退的话，前面打开文稿会另开一页，数目不写死
+        let count = try XCTUnwrap(overview.value as? String)
+        openOverview()
+        done.press(forDuration: 1)
+        let closeAll = app.buttons["关闭所有\(count)标签页"].firstMatch
+        XCTAssertTrue(closeAll.waitForExistence(timeout: 3), app.buttons.allElementsBoundByIndex.map(\.label).joined(separator: "|"))
+        snap("overview-done-menu")
+        closeAll.tap()
+        XCTAssertTrue(app.buttons["打开文件夹…"].firstMatch.waitForExistence(timeout: 5), "全关掉以后回到起始页")
+        XCTAssertEqual(overview.value as? String, "1个")
     }
 
     /// 旁白用手指点得到总览里的东西。总览垫在页面那一层下面，那一层光是看不见不够，还要不接触摸、对旁白隐藏，
@@ -1278,7 +1323,7 @@ final class MDMdERegressionTests: XCTestCase {
         let app = launchApp()
         MDMdEUITestSupport.resetToStartPage(app)
         XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "10万字长文.md", in: app))
-        let rows = app.buttons.matching(NSPredicate(format: "label MATCHES %@", "第 [0-9]+ 章、第[0-9]+行"))
+        let rows = app.buttons.matching(NSPredicate(format: "label MATCHES '第 [0-9]+ 章' AND value ENDSWITH '级标题'"))
         func chapter(_ row: XCUIElement) -> Int { Int(row.label.split(separator: " ")[1]) ?? -1 }
 
         func openOutline() {
@@ -1314,10 +1359,10 @@ final class MDMdERegressionTests: XCTestCase {
         app.navigationBars["大纲"].buttons.firstMatch.tap()
     }
 
-    /// 「更多」里的「链接」列出断链，点一行就回到正文；在文件列表里长按一篇选「查找引用」，列出引用它的文稿，点一行打开那一篇。
+    /// 「链接与引用」从「更多」和文件列表的长按菜单里打开的是同一个面板：列出断链，点一行就回到正文；列出引用它的文稿，点一行打开那一篇。
     /// 分节标题不带数量（作者定）。
     @MainActor
-    func testLinksPanelAndFindReferences() throws {
+    func testLinksAndReferencesPanel() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp()
         MDMdEUITestSupport.resetToStartPage(app)
@@ -1329,32 +1374,29 @@ final class MDMdERegressionTests: XCTestCase {
         let more = app.buttons["更多"].firstMatch
         XCTAssertTrue(more.wait(for: \.isHittable, toEqual: true, timeout: 4))
         more.tap()
-        let links = app.buttons["链接"].firstMatch
+        let links = app.buttons["链接与引用"].firstMatch
         XCTAssertTrue(links.waitForExistence(timeout: 3))
         links.tap()
-        let panel = app.navigationBars["链接"]
+        let panel = app.navigationBars["链接与引用"]
         XCTAssertTrue(panel.waitForExistence(timeout: 4))
         let broken = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "[坏](没有.md)、找不到“没有.md”、第")).firstMatch
         XCTAssertTrue(broken.waitForExistence(timeout: 4), "刚写下、还没存盘的断链也要列出来")
-        for title in ["断链", "引用这一篇的文稿"] { XCTAssertTrue(app.staticTexts[title].exists, title) }
+        for title in ["断链", "引用此文件的文稿", "\(name).md"] { XCTAssertTrue(app.staticTexts[title].exists, title) }
         snap("links-panel")
         broken.tap()
         XCTAssertTrue(panel.waitForNonExistence(timeout: 4), "点一行就收起面板")
 
         MDMdEUITestSupport.showFileList(app)
         fileListRow("欢迎使用斟酌.md", in: app).press(forDuration: 1.2)
-        let find = app.buttons["查找引用"].firstMatch
-        XCTAssertTrue(find.waitForExistence(timeout: 3))
-        find.tap()
-        let references = app.navigationBars["引用"]
-        XCTAssertTrue(references.waitForExistence(timeout: 4))
-        XCTAssertTrue(app.staticTexts["引用“欢迎使用斟酌.md”的文稿"].waitForExistence(timeout: 4))
-        XCTAssertFalse(app.staticTexts["断链"].exists)
+        XCTAssertTrue(links.waitForExistence(timeout: 3))
+        links.tap()
+        XCTAssertTrue(panel.waitForExistence(timeout: 4))
+        for title in ["断链", "引用此文件的文稿"] { XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 4), title) }
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "、\(name).md、第")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 4))
         snap("references-panel")
         row.tap()
-        XCTAssertTrue(references.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 4))
         XCTAssertTrue(editor.waitForExistence(timeout: 4))
         XCTAssertTrue((editor.value as? String)?.contains("[坏](没有.md)") == true, "打开的是引用它的那一篇")
 
@@ -1372,17 +1414,17 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "欢迎使用斟酌.md", in: app))
         let nav = app.navigationBars["大纲"]
         func row(_ title: String) -> XCUIElement {
-            app.cells.containing(NSPredicate(format: "label MATCHES %@", "\(title)、第[0-9]+行")).firstMatch
+            app.cells.containing(NSPredicate(format: "label == %@ AND value ENDSWITH '级标题'", title)).firstMatch
         }
         func toggle(_ title: String) {
             row(title).coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: -24, dy: 0)).tap()
         }
         func assertMarked(_ title: String, _ step: String) {
             snap("outline-collapse-\(step)")
+            // 有下级的行里外各有一个按钮，按行数
             let marked = app.cells.allElementsBoundByIndex.map(\.buttons.firstMatch)
-                .filter { $0.isSelected && $0.label.contains("、第") }.map(\.label)
-            XCTAssertEqual(marked.count, 1, step)
-            XCTAssertTrue(marked.first?.hasPrefix("\(title)、") == true, "\(step)：标着的是\(marked)")
+                .filter { ($0.value as? String)?.hasSuffix("级标题") == true && $0.isSelected }.map(\.label)
+            XCTAssertEqual(marked, [title], step)
         }
         let parent = "Markdown常用写法", child = "强调"
 
@@ -1411,7 +1453,7 @@ final class MDMdERegressionTests: XCTestCase {
         nav.buttons.firstMatch.tap()
     }
 
-    /// 长按大纲里的一行：有下级的多出连同下级的两项，写着各有几行；删掉一节，列表当场跟着变，回到正文能撤销。
+    /// 长按大纲里的一行：写着在第几行，有子章节的多出连同子章节的两项，各写着有几行；删掉一章，列表当场跟着变，回到正文能撤销。
     @MainActor
     func testOutlineRowMenuDeletesASection() throws {
         XCUIDevice.shared.orientation = .portrait
@@ -1424,30 +1466,34 @@ final class MDMdERegressionTests: XCTestCase {
         MDMdEUITestSupport.hittableButton("隐藏键盘", "完成", in: app)?.tap()
 
         func row(_ title: String) -> XCUIElement {
-            app.cells.containing(NSPredicate(format: "label MATCHES %@", "\(title)、第[0-9]+行")).firstMatch
+            app.cells.containing(NSPredicate(format: "label == %@ AND value ENDSWITH '级标题'", title)).firstMatch
         }
         func item(_ title: String, _ lines: Int) -> XCUIElement {
-            app.buttons.matching(NSPredicate(format: "label MATCHES %@", "\(title)[、, ]+共\(lines)行")).firstMatch
+            app.buttons.matching(NSPredicate(format: "label MATCHES %@", "\(title)[、, ]+\(lines)行")).firstMatch
         }
         openOutline(app)
         row("甲").press(forDuration: 0.8)
-        XCTAssertTrue(item("删除这一节及下级", 5).waitForExistence(timeout: 3), app.buttons.allElementsBoundByIndex.map(\.label).joined(separator: "|"))
-        for (title, lines) in [("拷贝这一节", 2), ("拷贝这一节及下级", 5), ("删除这一节", 2)] { XCTAssertTrue(item(title, lines).exists, title) }
+        XCTAssertTrue(
+            item("删除章节及其子章节", 5).waitForExistence(timeout: 3), app.buttons.allElementsBoundByIndex.map(\.label).joined(separator: "|")
+        )
+        for (title, lines) in [("拷贝章节", 2), ("拷贝章节及其子章节", 5), ("删除章节", 2)] { XCTAssertTrue(item(title, lines).exists, title) }
+        let line = try XCTUnwrap(text.components(separatedBy: "\n").firstIndex(of: "# 甲")) + 1
+        XCTAssertTrue(app.staticTexts["第\(line)行"].exists, "在第几行写在菜单顶上")
         snap("outline-menu")
-        item("删除这一节", 2).tap()
+        item("删除章节", 2).tap()
         let alert = app.alerts["删除“甲”？"]
         XCTAssertTrue(alert.waitForExistence(timeout: 4), "删之前应先问")
         XCTAssertTrue(alert.staticTexts["共2行。删除后可以在编辑区撤销。"].exists)
         snap("outline-menu-confirm")
         alert.buttons["删除"].tap()
         XCTAssertTrue(row("甲").waitForNonExistence(timeout: 4), "删掉的那一行应从大纲里消失")
-        XCTAssertTrue(row("乙").exists && row("丙").exists, "只删这一节，下级还在")
+        XCTAssertTrue(row("乙").exists && row("丙").exists, "只删这一章，子章节还在")
         snap("outline-menu-deleted")
 
         row("丙").press(forDuration: 0.8)
-        XCTAssertTrue(item("删除这一节", 2).waitForExistence(timeout: 3))
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS '及下级'")).firstMatch.exists, "没有下级的不列「及下级」")
-        item("拷贝这一节", 2).tap()
+        XCTAssertTrue(item("删除章节", 2).waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS '子章节'")).firstMatch.exists, "没有子章节的不列")
+        item("拷贝章节", 2).tap()
         app.navigationBars["大纲"].buttons.firstMatch.tap()
         XCTAssertTrue(app.navigationBars["大纲"].waitForNonExistence(timeout: 4))
         XCTAssertEqual(editor.value as? String, text.replacingOccurrences(of: "# 甲\n一\n", with: ""))
@@ -1540,7 +1586,7 @@ final class MDMdERegressionTests: XCTestCase {
             let row = documentRow("全特性样例.md", in: app.collectionViews[list])
             XCTAssertTrue(row.waitForExistence(timeout: 4))
             row.press(forDuration: 1.2)
-            for item in ["拷贝", "剪切", "共享", "查找引用", "移动到…", "重新命名", "删除"] {
+            for item in ["拷贝", "剪切", "共享", "链接与引用", "移动到…", "重新命名", "删除"] {
                 XCTAssertTrue(app.buttons[item].firstMatch.waitForExistence(timeout: 3), "\(list) 的长按菜单里应有「\(item)」")
             }
             snap("menu-\(list)")

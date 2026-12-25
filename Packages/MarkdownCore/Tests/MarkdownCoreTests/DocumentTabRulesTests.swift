@@ -97,6 +97,27 @@ final class DocumentTabRulesTests: XCTestCase {
         }
     }
 
+    /// 只有 Markdown 和 TextBundle 能预览。别的文稿点「预览」、长按、从预览着的页面打开，都还是编辑着的文稿页。
+    func testOnlyMarkdownAndTextBundleCanBePreviewed() {
+        for name in ["稿.md", "稿.MARKDOWN", "夹/稿.mkd", "iCloud:稿.md", "稿.textbundle", "稿.TextBundle"] {
+            XCTAssertTrue(DocDisplay.canPreview(name), name)
+        }
+        for name in ["稿.txt", "设置.json", "脚本.py", "README", "稿.md.txt", "稿.md/图.png", "md", "textbundle"] {
+            XCTAssertFalse(DocDisplay.canPreview(name), name)
+            for allowsSplit in [true, false] {
+                var window = Window(BrowserTab(page: .document(name)))
+                window.allowsSplit = allowsSplit
+                window.tapPreview()
+                for mode in [PreviewMode.auto, .inPlace, .split, .newTab] { window.show(mode) }
+                XCTAssertEqual(window.pages, [.document(name)], name)
+                XCTAssertEqual(window.current.display, .edit, name)
+                XCTAssertEqual(DocumentTabRules.previewAlternatives(
+                    to: .auto, of: window.current, among: window.tabs, allowsSplit: allowsSplit
+                ), [], name)
+            }
+        }
+    }
+
     func testEachModeOpensItsOwnKindOfPage() {
         let expected: [(PreviewMode, Bool, [TabPage])] = [
             (.auto, true, [.document(a), .splitPreview(a)]), (.auto, false, [.document(a)]),

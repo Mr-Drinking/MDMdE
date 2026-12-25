@@ -458,6 +458,12 @@ nonisolated struct CardClip: Shape {
     }
 }
 
+extension Animation {
+    /// 总览里关标签页（照 Safari）：被关的缩小、淡出，后面的滑过来补位，都走这一条。
+    /// 从 iOS 27.3 模拟器的 Safari 录屏逐帧量出来再拟合，误差约 1 像素；关行首、行尾的都一样。
+    static let overviewClose = Animation.spring(response: 0.45, dampingFraction: 0.86)
+}
+
 // MARK: - 总览和两条栏
 
 extension View {

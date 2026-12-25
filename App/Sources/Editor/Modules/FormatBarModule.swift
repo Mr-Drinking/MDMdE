@@ -239,7 +239,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         // 按使用频率排序：放大后竖屏一屏只露四五个按钮
         let bold = makeBarButton(symbol: "bold", label: "粗体") { [weak self] in self?.toggleInline(.strong) }
         let heading = makeBarButton(symbol: "number", label: "标题") { [weak self] in self?.cycleHeading() }
-        let bullet = makeBarButton(symbol: "list.bullet", label: "项目符号列表") { [weak self] in self?.toggleBlock(.bulletList) }
+        let bullet = makeBarButton(symbol: "list.bullet", label: "项目符号列表") { [weak self] in self?.cycleBullet() }
         let checklist = makeBarButton(symbol: "checklist", label: "核对清单") { [weak self] in self?.toggleBlock(.taskList) }
         let italic = makeBarButton(symbol: "italic", label: "斜体") { [weak self] in self?.toggleInline(.emphasis) }
         let link = makeBarButton(symbol: "link", label: "添加链接") { [weak self] in self?.insertLinkTemplate() }
@@ -350,6 +350,12 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         guard let para = currentParagraph() else { return }
         let edit = FormatToggle.cycleHeading(in: para.text, selection: para.localSelection, maxLevel: 4)
         applyLocalEdit(edit, paragraphOffset: para.range.location)
+    }
+
+    /// 项目符号循环：正文 → 一级 → 二级 → 正文（作者定，最多两级）。
+    private func cycleBullet() {
+        guard isFormattingAllowed else { return }
+        applyDocumentEdit(ListEditing.cycleBullet(in: textView.textStorage.string as NSString, selection: textView.primarySelectedRange))
     }
 
     private func toggleBlock(_ style: BlockFormatStyle) {

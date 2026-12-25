@@ -47,8 +47,8 @@ extension WindowDialog {
             let subject = request.paths.count == 1 ? "“\(name(request.paths[0]))”" : "\(request.paths.count)个项目"
             return request.isPermanentFallback ? "永久删除\(subject)？" : "删除\(subject)？"
         case .deleteSection(let request):
-            let subject = request.heading.isEmpty ? "这一节" : "“\(request.heading)”"
-            return request.includesSubsections ? "删除\(subject)及下级？" : "删除\(subject)？"
+            let subject = request.heading.isEmpty ? "此章节" : "“\(request.heading)”"
+            return request.includesSubsections ? "删除\(subject)及其子章节？" : "删除\(subject)？"
         case .moveConflict(let request): return "“\(name(request.conflict.existingPath))”已存在"
         case .removeWorkspace(let request): return "从列表中移除“\(name(request.name))”？"
         case .externalURL: return "打开外部链接？"

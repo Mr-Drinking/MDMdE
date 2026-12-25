@@ -73,6 +73,8 @@ open class SessionPool<Session: DocumentSessionCore> {
     /// 每借出一次加一。修剪关到一半时比一下，就知道期间有没有被借走。
     @ObservationIgnored private var borrowMarks: [SessionID: Int] = [:]
     private var closedSessionRevision = 0
+    /// 新建过几次会话。只给要等「这一篇打开了」的地方看（「链接与引用」面板），界面不要读：求值时也会新建会话，读了就跟着重画。
+    public private(set) var openedSessionRevision = 0
     private var maxCachedInactiveSessions: Int { 6 }
     private let store: (any SessionWorkspace)?
     private let files: any SessionFileSystem
@@ -285,6 +287,7 @@ open class SessionPool<Session: DocumentSessionCore> {
     }
 
     private func register(_ created: Session, path: String) {
+        openedSessionRevision += 1
         created.backups = backups
         created.currentOrigin = { [weak self, weak created] in
             guard let created else { return nil }

@@ -77,7 +77,7 @@ extension WindowModel {
         first { if case .deleteSection(let request) = $0 { request } else { nil } }
     }
 
-    /// 在大纲里长按 `title`，点「删除这一节」（`all`：及下级），再在确认框里点「删除」。没有问的返回 false。
+    /// 在大纲里长按 `title`，点「删除章节」（`all`：及其子章节），再在确认框里点「删除」。没有问的返回 false。
     @discardableResult
     func deleteInOutline(_ title: String, all: Bool = false, in path: String, beforeConfirming: () -> Void = {}) async -> Bool {
         guard let text = openText(of: path) else { return false }

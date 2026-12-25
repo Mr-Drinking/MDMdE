@@ -674,7 +674,7 @@ private struct TabDetailWorkspace: View {
                         OverviewFlightView(
                             overview: overview, tab: tab.id, flight: overview.flight(of: tab.id), stage: stage,
                             cardRadius: TabOverviewCard.cornerRadius(isLandscape: metrics.isLandscape), isClosable: model.tabs.count > 1
-                        ) { OverviewImage(tab: tab, virtualWidth: metrics.virtualWidth) }
+                        ) { OverviewImage(picture: model.overviewPicture(of: tab, isDark: colorScheme == .dark), virtualWidth: metrics.virtualWidth) }
                     }
                 }
                 OverviewPageLayer(
@@ -784,9 +784,10 @@ private struct TabDetailWorkspace: View {
                 )
             }
             .animation(.easeInOut(duration: 0.22), value: model.isAddressEditing)
-            // 只管标签条自己冒出来、收走。转屏时它跟着换了布局才出现，不能算：那样整页会套上这条动画，编辑区一帧帧地改宽度、重排
+            // 只管标签条自己冒出来、收走。转屏时它跟着换了布局才出现，不能算：那样整页会套上这条动画，编辑区一帧帧地改宽度、重排。
+            // 总览开着时也不能：卡片的缩小、补位会换成这一条，关到一个都不剩时旧卡片还会淡着叠在放大的页面上
             .transaction(value: wantsTabStrip) { transaction in
-                if usesSidebar, !transaction.disablesAnimations { transaction.animation = .snappy(duration: 0.24) }
+                if usesSidebar, !overview.isMounted, !transaction.disablesAnimations { transaction.animation = .snappy(duration: 0.24) }
             }
             .onChange(of: layout, initial: true) { _, layout in model.screen.layout = layout }
             .onChange(of: [topSafe, noticeInset], initial: true) { _, _ in
@@ -1049,6 +1050,7 @@ private struct OverviewPageLayer<Page: View, Chrome: View>: View {
 
     @Environment(WindowModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         // 原生 iOS 26/27 顶栏安全区条：自动在顶部悬浮栏与标签条后方提供系统柔和边缘虚化，防止下方文字生硬映出
@@ -1075,7 +1077,7 @@ private struct OverviewPageLayer<Page: View, Chrome: View>: View {
             isClosable: model.tabs.count > 1 || tab.currentPage != .startPage,
             isPageDrawn: model.canUncoverPage
         ) {
-            OverviewImage(tab: tab, virtualWidth: metrics.virtualWidth)
+            OverviewImage(picture: model.overviewPicture(of: tab, isDark: colorScheme == .dark), virtualWidth: metrics.virtualWidth)
         }
     }
 }

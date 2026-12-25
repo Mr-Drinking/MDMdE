@@ -9,11 +9,21 @@ import XCTest
 final class ListEditingTests: XCTestCase {
     private enum Key { case enter, backspace, tab, shiftTab }
 
+    private func unmark(_ marked: String) -> (text: NSString, selection: NSRange) {
+        let parts = marked.components(separatedBy: "|")
+        return (parts.joined() as NSString, NSRange(location: parts[0].utf16.count, length: parts.count > 2 ? parts[1].utf16.count : 0))
+    }
+
+    private func result(of edit: FormatEdit, in text: NSString) -> String {
+        let result = NSMutableString(string: text.replacingCharacters(in: edit.replaceRange, with: edit.replacement))
+        if edit.newSelection.length > 0 { result.insert("|", at: NSMaxRange(edit.newSelection)) }
+        result.insert("|", at: edit.newSelection.location)
+        return result as String
+    }
+
     /// 按下以后的样子。照系统来的写成「系统」，什么都不做的写成「不动」。
     private func press(_ key: Key, _ marked: String) -> String {
-        let parts = marked.components(separatedBy: "|"), text = parts.joined() as NSString
-        let start = parts[0].utf16.count, length = parts.count > 2 ? parts[1].utf16.count : 0
-        let selection = NSRange(location: start, length: length)
+        let (text, selection) = unmark(marked), start = selection.location
         let outcome = switch key {
         case .enter: ListEditing.enter(in: text, caret: start)
         case .backspace: ListEditing.backspace(in: text, caret: start)
@@ -23,11 +33,7 @@ final class ListEditingTests: XCTestCase {
         switch outcome {
         case .system: return "系统"
         case .nothing: return "不动"
-        case .edit(let edit):
-            let result = NSMutableString(string: text.replacingCharacters(in: edit.replaceRange, with: edit.replacement))
-            if edit.newSelection.length > 0 { result.insert("|", at: NSMaxRange(edit.newSelection)) }
-            result.insert("|", at: edit.newSelection.location)
-            return result as String
+        case .edit(let edit): return result(of: edit, in: text)
         }
     }
 
@@ -96,7 +102,9 @@ final class ListEditingTests: XCTestCase {
 
     /// 标记那一行空着，底下却有缩进进来的内容，不算空。
     func testAnItemWithContentBelowIsNotEmpty() {
-        check(.enter, [("- |\n  子段落", "- \n- |\n  子段落"), ("- |\n  - 子项", "- \n- |\n  - 子项")])
+        check(.enter, [
+            ("- |\n  子段落", "- \n- |\n  子段落"), ("- |\n  - 子项", "- \n- |\n  - 子项"), ("- |\n  > 引用", "- \n- |\n  > 引用"),
+        ])
     }
 
     func testEnterInQuotes() {
@@ -144,9 +152,30 @@ final class ListEditingTests: XCTestCase {
             // 有序列表要缩到上一项的正文底下才算下一级
             ("1. 甲\n2. 乙|", "1. 甲\n   2. 乙|"),
             ("10. 甲\n11. 乙|", "10. 甲\n    11. 乙|"),
+            // 编号底下接项目符号也一样，少一格都进不去；已经缩了两格的补足
+            ("1. 甲\n- 乙|", "1. 甲\n   - 乙|"),
+            ("1. 甲\n  - 乙|", "1. 甲\n   - 乙|"),
+            ("1. 甲\n   - 子\n- 乙|", "1. 甲\n   - 子\n   - 乙|"),
             // 用 Tab 字符缩进的照旧
             ("- 甲\n\t- 子\n- 乙|", "- 甲\n\t- 子\n\t- 乙|"),
             ("- 甲\n\t- 子\n\t- 乙|", "- 甲\n\t- 子\n\t\t- 乙|"),
+        ])
+    }
+
+    /// 一项里面带着引用、代码块：都是它的内容，跟着一起进、一起退，中间不断开。
+    func testQuotesInsideAnItemMoveWithIt() {
+        check(.tab, [
+            ("- 甲\n- 乙|\n  > 摘录\n  - 补充\n- 丙", "- 甲\n  - 乙|\n    > 摘录\n    - 补充\n- 丙"),
+            ("- 甲\n- 乙|\n  ```\n  > npm install\n  ```\n- 丙", "- 甲\n  - 乙|\n    ```\n    > npm install\n    ```\n- 丙"),
+            ("- 甲\n|- 乙\n  > 摘录|", "- 甲\n|  - 乙\n    > 摘录|"),
+            ("> - 甲\n> - 乙|\n>   > 两层\n\n外面", "> - 甲\n>   - 乙|\n>     > 两层\n\n外面"),
+            // 隔着上一项里的引用，也认得出缩到哪儿
+            ("1. 甲\n   > 摘录\n2. 乙|", "1. 甲\n   > 摘录\n   2. 乙|"),
+            // 顶格的引用不是上一项的，列表到那里就断了
+            ("1. 甲\n> 引用\n- 乙|", "1. 甲\n> 引用\n  - 乙|"),
+        ])
+        check(.shiftTab, [
+            ("1. 甲\n   > 摘录\n   - 乙|\n     > 两层", "1. 甲\n   > 摘录\n- 乙|\n  > 两层"),
         ])
     }
 
@@ -187,5 +216,82 @@ final class ListEditingTests: XCTestCase {
     /// 普通段落里 Tab 不归这里管。
     func testTabLeavesOrdinaryLinesAlone() {
         check(.tab, [("普通|段落", "系统"), ("|一行\n两行|", "系统"), ("* * *|", "系统")])
+    }
+
+    // MARK: 格式栏的「项目符号列表」
+
+    /// 连着点几下，每一下以后的样子。
+    private func tapBullet(_ marked: String, _ expected: [String], file: StaticString = #filePath, line: UInt = #line) {
+        var current = marked
+        for (index, after) in expected.enumerated() {
+            let (text, selection) = unmark(current)
+            current = result(of: ListEditing.cycleBullet(in: text, selection: selection), in: text)
+            XCTAssertEqual(current, after, "\(marked)，第\(index + 1)下", file: file, line: line)
+        }
+    }
+
+    /// 正文 → 一级 → 二级 → 正文，三下回到原样，光标一直跟着字。
+    func testBulletButtonGoesTwoLevelsDeepThenBackToText() {
+        tapBullet("买牛|奶", ["- 买牛|奶", "  - 买牛|奶", "买牛|奶"])
+        tapBullet("|", ["- |", "  - |", "|"])
+        tapBullet("- 甲\n乙|", ["- 甲\n- 乙|", "- 甲\n  - 乙|", "- 甲\n乙|"])
+        tapBullet("上一段\r\n买|牛奶\r\n下一段", ["上一段\r\n- 买|牛奶\r\n下一段", "上一段\r\n  - 买|牛奶\r\n下一段", "上一段\r\n买|牛奶\r\n下一段"])
+        tapBullet("买|牛|奶", ["- 买|牛|奶", "  - 买|牛|奶", "买|牛|奶"])
+        tapBullet("> - 引|用", [">   - 引|用", "> 引|用"])
+    }
+
+    /// 缩到上一项的正文底下，和 Tab 一样；用 Tab 字符缩进的照旧用 Tab 字符。`*`、`+` 也是项目符号。
+    func testBulletButtonIndentsLikeTab() {
+        tapBullet("-   空了三格\n-   乙|", ["-   空了三格\n    -   乙|", "-   空了三格\n乙|"])
+        tapBullet("* 甲\n\t* 子\n* 乙|", ["* 甲\n\t* 子\n\t* 乙|", "* 甲\n\t* 子\n乙|"])
+        tapBullet("+ 甲|", ["  + 甲|", "甲|"])
+    }
+
+    /// 编号底下要缩三格、四格才算下一级，少了还是顶层的圆点，编号也断成两截。
+    func testBulletButtonNestsUnderNumbers() {
+        tapBullet("1. 甲\n乙|", ["1. 甲\n- 乙|", "1. 甲\n   - 乙|", "1. 甲\n乙|"])
+        tapBullet("10. 甲\n- 乙|", ["10. 甲\n    - 乙|", "10. 甲\n乙|"])
+        tapBullet("1. 甲\n2. 乙|", ["1. 甲\n- 乙|", "1. 甲\n   - 乙|"])
+    }
+
+    /// 子项跟着进、跟着退。恢复成正文时退一级，接替它的位置，和本来同级的还是同级。
+    func testBulletButtonTakesTheChildrenAlong() {
+        tapBullet("- 甲\n- 乙|\n  - 丙\n\n    续\n- 丁", [
+            "- 甲\n  - 乙|\n    - 丙\n\n      续\n- 丁",
+            "- 甲\n乙|\n  - 丙\n\n    续\n- 丁",
+        ])
+        tapBullet("- 甲\n  - 乙|\n    - 丙\n  - 丁", ["- 甲\n乙|\n  - 丙\n  - 丁"])
+        tapBullet("- 甲\n\t- 乙|\n\t\t- 丙\n\t- 丁", ["- 甲\n乙|\n\t- 丙\n\t- 丁"])
+        tapBullet("- 甲\n- 乙|\n  > 摘录", ["- 甲\n  - 乙|\n    > 摘录", "- 甲\n乙|\n  > 摘录"])
+    }
+
+    /// 上面没有它归的那一项，或者空着一行、列表到这里就断了：子项退到外面，留在四格深的地方会变成代码。
+    func testChildrenComeAllTheWayOutWhenTheListEnds() {
+        tapBullet("- 乙|\n    - 丙", ["  - 乙|\n      - 丙", "乙|\n  - 丙"])
+        tapBullet("- 乙|\n  - 丙", ["  - 乙|\n    - 丙", "乙|\n- 丙"])
+        tapBullet("- 甲\n\n  - 乙|\n    - 丙", ["- 甲\n\n乙|\n- 丙"])
+        tapBullet("- 甲\n\n\t- 乙|\n\t\t- 丙", ["- 甲\n\n乙|\n  - 丙"])
+    }
+
+    /// 手打得更深的也算到头了，再点就恢复。
+    func testBulletButtonRestoresAnyDeeperLevel() {
+        tapBullet("- 甲\n  - 乙\n    - 丙|", ["- 甲\n  - 乙\n丙|"])
+        tapBullet("1. 甲\n   - 乙|", ["1. 甲\n乙|"])
+    }
+
+    /// 编号、核对清单先换成项目符号，在第几级还在第几级；标题、引用照旧换掉。
+    func testBulletButtonReplacesOtherMarkers() {
+        tapBullet("1. 甲|", ["- 甲|", "  - 甲|", "甲|"])
+        tapBullet("- [x] 甲|", ["- 甲|"])
+        tapBullet("- 甲\n    3) 乙|", ["- 甲\n    - 乙|", "- 甲\n乙|"])
+        tapBullet("## 甲|", ["- 甲|"])
+        tapBullet("> 甲|", ["- 甲|"])
+    }
+
+    /// 光标停在标记里也一样，恢复以后落在字的前面。选中好几行时只动头一行。
+    func testBulletButtonWithTheCaretInTheMarker() {
+        tapBullet("|- 甲", ["  |- 甲", "|甲"])
+        tapBullet("- 甲\n -| 乙", ["- 甲\n  -| 乙", "- 甲\n|乙"])
+        tapBullet("- 甲|甲\n- 乙|乙", ["  - 甲|甲\n- 乙|乙"])
     }
 }

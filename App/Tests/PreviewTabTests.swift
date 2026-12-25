@@ -415,7 +415,7 @@ final class PreviewTabTests: XCTestCase {
         let deleted = await model.deleteInOutline("安装", in: env.docA)
         XCTAssertFalse(deleted)
         XCTAssertEqual(session.currentText, misread)
-        XCTAssertEqual(reason(), "无法确定这一节到哪里结束，请在正文里删除。")
+        XCTAssertEqual(reason(), "无法确定此章节的范围，请在正文中删除。")
 
         session.applyExternalBatchReplacement(text)
         let ordinary = await model.deleteInOutline("甲", in: env.docA)

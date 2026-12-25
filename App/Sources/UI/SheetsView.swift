@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 辅助面板集合：设置、大纲（标出当前位置，点按跳到对应行）、文稿统计、移动到文件夹；「链接」在 LinksSheet.swift。
+// 辅助面板集合：设置、大纲（标出当前位置，点按跳到对应行）、文稿统计、移动到文件夹；「链接与引用」在 LinksSheet.swift。
 // 非文本文件用系统的全屏快速查看（DialogPresenter）。
 // 共享与导出不再有中间页：菜单里的「共享…」直接弹系统共享表单（审计第五节）。
 
@@ -26,10 +26,8 @@ struct SheetRouter: View {
             OutlineSheet(documentPath: path).presentationDetents(startsAtHalfHeight ? [.medium, .large] : [.large])
         case .stats(let path):
             DocumentStatsSheet(documentPath: path).presentationDetents(startsAtHalfHeight ? [.medium, .large] : [.large])
-        case .links(let path):
-            LinksSheet(path: path).presentationDetents(startsAtHalfHeight ? [.medium, .large] : [.large])
-        case .references(let path):
-            LinksSheet(path: path, onlyReferences: true).presentationDetents(startsAtHalfHeight ? [.medium, .large] : [.large])
+        case .links(let path, let tab):
+            LinksSheet(path: path, tabID: tab).presentationDetents(startsAtHalfHeight ? [.medium, .large] : [.large])
         case .movePicker(let request):
             MovePickerSheet(request: request)
         }
@@ -819,7 +817,7 @@ struct SettingsSheet: View {
 // MARK: - 文稿大纲面板（基于 MarkdownCore.OutlineScanner，点击精准跳到对应源码行）
 
 /// 列表照文件面板：标题按级别套着，有下级的右边有系统的收起箭头，前面的图标是 H1 到 H6。
-/// 和文件夹行不同，点标题是跳过去，只有点箭头才收起、展开。长按出菜单：拷贝、删掉这一节，连不连下级各一项，写明有几行。
+/// 和文件夹行不同，点标题是跳过去，只有点箭头才收起、展开。长按出菜单：在第几行，拷贝、删掉这一节，连不连下级各一项，写明有几行。
 struct OutlineSheet: View {
     let documentPath: String
     @Environment(WindowModel.self) private var model
@@ -935,15 +933,10 @@ private struct OutlineRows: View {
             open(node.heading)
         } label: {
             Label {
-                HStack {
-                    Text(node.heading.title)
-                        .font(node.heading.level == 1 ? .headline : .body)
-                        .foregroundStyle(Color.primary)
-                    Spacer()
-                    Text("第\(node.heading.line + 1)行")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                }
+                Text(node.heading.title)
+                    .font(node.heading.level == 1 ? .headline : .body)
+                    .foregroundStyle(Color.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             } icon: {
                 // 系统图标里没有 H1 到 H6。颜色同文稿行的图标，不用强调色（作者定）
                 Text("H\(node.heading.level)")
@@ -965,7 +958,7 @@ private struct OutlineRows: View {
     }
 }
 
-/// 长按大纲里的一行。没有下级的只有「这一节」。
+/// 长按大纲里的一行。没有下级的不列「及其子章节」。用词照系统 App：「提醒事项」里是「删除提醒事项及其子任务」。
 private struct OutlineRowMenu: View {
     let documentPath: String
     let text: String
@@ -977,14 +970,14 @@ private struct OutlineRowMenu: View {
         let lineCount = OutlineSection.lineCount(of: text)
         let own = tree.lines(of: node.index, withSubsections: false, lineCount: lineCount)
         let all = node.children.isEmpty ? nil : tree.lines(of: node.index, withSubsections: true, lineCount: lineCount)
-        Section {
-            item("拷贝这一节", "doc.on.doc", own) { copy(own) }
-            if let all { item("拷贝这一节及下级", "doc.on.doc", all) { copy(all) } }
+        Section("第\(node.heading.line + 1)行") {
+            item("拷贝章节", "doc.on.doc", own) { copy(own) }
+            if let all { item("拷贝章节及其子章节", "doc.on.doc", all) { copy(all) } }
         }
         if model.canDeleteFromOutline(ofDocument: documentPath) {
             Section {
-                item("删除这一节", "trash", own, role: .destructive) { delete(own, withSubsections: false) }
-                if let all { item("删除这一节及下级", "trash", all, role: .destructive) { delete(all, withSubsections: true) } }
+                item("删除章节", "trash", own, role: .destructive) { delete(own, withSubsections: false) }
+                if let all { item("删除章节及其子章节", "trash", all, role: .destructive) { delete(all, withSubsections: true) } }
             }
         }
     }
@@ -994,7 +987,7 @@ private struct OutlineRowMenu: View {
     ) -> some View {
         Button(role: role, action: action) {
             Text(title)
-            Text("共\(lines.count)行")
+            Text("\(lines.count)行")
             Image(systemName: symbol)
         }
     }

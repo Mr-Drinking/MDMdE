@@ -8,7 +8,7 @@ import Foundation
 import MarkdownCore
 import SwiftUI
 
-/// 没查到的怎么说，全文搜索和「链接」面板共用。
+/// 没查到的怎么说，全文搜索和「链接与引用」面板共用。
 enum SearchGap {
     static func unread(_ count: Int) -> String? { count > 0 ? "有\(count)篇尚未下载或无法读取，没有查找。" : nil }
     static let unlistedFolders = "有的文件夹无法读取，里面的文稿没有查找。"

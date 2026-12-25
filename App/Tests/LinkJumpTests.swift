@@ -8,7 +8,7 @@ import WebKit
 import XCTest
 @testable import MDMdE
 
-/// 从「链接」面板、带 `#标题` 的链接、「引用」里的一行跳过去，在真窗口里停在哪儿、看不看得见。
+/// 从「链接与引用」面板、带 `#标题` 的链接跳过去，在真窗口里停在哪儿、看不看得见。
 /// 打开的是哪一篇、第几行，在 `DocumentTabTests`、`LinkCheckTests` 里核对。
 @MainActor
 final class LinkJumpTests: SwipeTestCase {
@@ -41,6 +41,8 @@ final class LinkJumpTests: SwipeTestCase {
             XCTAssertEqual(win.currentDisplay, .split, name)
             let editor = try XCTUnwrap(target.existingEditorController(for: win.windowID))
             try await waitUntil("\(name)：编辑区跳到，停在\(editor.currentTopLine)") { abs(editor.currentTopLine - 202) < 3 }
+            // 机器忙的时候网页一秒还没载入完
+            try await waitUntil("\(name)：预览画好") { win.isCurrentPageDrawn }
             // 对过去的那一下在切到这一页 0.3 秒以后
             try await Task.sleep(for: .milliseconds(800))
             XCTAssertEqual(editor.currentTopLine, 202, accuracy: 3, name)
@@ -51,6 +53,7 @@ final class LinkJumpTests: SwipeTestCase {
     }
 
     /// 断链在编辑区里弹一下。在很长的一段末尾也滚到看得见的地方；正文已经改过、那里不是它了就不弹；预览里不弹。
+    /// 面板是从文件列表打开的也一样，只要点的就是当前页这一篇。
     func testBrokenLinksFlashWhereTheyCanBeSeen() async throws {
         let paragraph = String(repeating: "海面上没有风，船身却一直在轻轻地晃。", count: 70)
         let app = try await openInAWindow(
@@ -61,9 +64,9 @@ final class LinkJumpTests: SwipeTestCase {
         let items = try XCTUnwrap(found).broken
         XCTAssertEqual(items.map(\.source), ["[短](没有甲.md)", "[长](没有乙.md)"])
         let textView = try XCTUnwrap(session.existingEditorController(for: win.windowID)).textView
-        for item in items {
+        for (item, jump) in [(items[0], win.jumpToLink), (items[1], win.jumpToLink), (items[0], win.openLink), (items[1], win.openLink)] {
             XCTAssertEqual(app.window.highlightedPoints, 0, "\(item.source)：还没弹")
-            win.jumpToLink(item, inDocument: path)
+            jump(item, path)
             try await waitUntil("\(item.source)弹出来") { app.window.highlightedPoints > 500 }
             try await waitUntil("\(item.source)收掉", timeout: 5) { app.window.highlightedPoints == 0 }
             // 后面几轮布局没有把它挪走，也没有停在底栏后面
@@ -84,6 +87,8 @@ final class LinkJumpTests: SwipeTestCase {
         let moved = try XCTUnwrap(XCTUnwrap(again).broken.first)
         win.jumpToLink(moved, inDocument: path)
         XCTAssertEqual(session.readingLine(for: win.windowID, previewOnly: true), moved.link.line)
+        win.openLink(moved, inDocument: path)
+        XCTAssertEqual(win.currentDisplay, .preview, "正看着预览，不切成编辑")
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(app.window.highlightedPoints, 0, "预览里只滚过去")
     }

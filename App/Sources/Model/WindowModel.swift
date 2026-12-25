@@ -171,6 +171,8 @@ final class WindowModel {
             saveTabs()
             // 关掉的、换了页的，磁盘上的画面当场删，不管有没有取回来过
             if isPrimaryTabPersistence { shared.thumbnailDisk?.keepOnly(documentsByTab) }
+            // 拿掉的是当前页时先不说，等选好接替的那一页一起说
+            if live.contains(selectedID) { announceAgain(\.tabs) }
         }
     }
 
@@ -183,7 +185,16 @@ final class WindowModel {
             }
             overview.heroID = selectedID
             saveTabs()
+            announceAgain(\.tabs)
+            announceAgain(\.selectedID)
         }
+    }
+
+    /// 改完再通知一次界面。前面还有没画出来的更改（刚收起文件面板，接着就换页），SwiftUI会赶在新值写进去之前先重画，有时连着两遍：
+    /// 界面读到的还是旧值，这一次的通知却已经用掉了，写进去以后没有人再告诉它，就一直停在旧的一页上（docs/pitfalls/tabs-and-overview.md）。
+    /// 决定屏幕上是哪一页、上面盖着什么的几样都这样做。
+    private func announceAgain<Value>(_ keyPath: KeyPath<WindowModel, Value>) {
+        withMutation(keyPath: keyPath) {}
     }
 
     var recentlyClosed: [BrowserTab] = [] {
@@ -207,7 +218,9 @@ final class WindowModel {
     // MARK: 界面交互状态
 
     var quickOpenMode: QuickOpenMode = .files
-    var isAddressEditing = false
+    var isAddressEditing = false {
+        didSet { announceAgain(\.isAddressEditing) }
+    }
     var pendingFind: (tabID: UUID, sessionID: SessionID)?
     var addressQuery = ""
     var addressOriginal = ""
@@ -226,6 +239,7 @@ final class WindowModel {
             overview.heroID = selectedID
             overview.scalesChrome = usesSidebarLayout
             overview.follow(isOpen: showsOverview, isPageDrawn: canUncoverPage)
+            announceAgain(\.showsOverview)
         }
     }
     /// 进出总览走到哪一步。

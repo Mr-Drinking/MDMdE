@@ -54,7 +54,7 @@ final class LaunchStageTests: XCTestCase {
         try await waitUntil { app.window.documentSession(for: "Device:网盘/盘.md")?.isLoaded == true }
     }
 
-    /// 重新打开 App，当前页所在的外部文件夹还没扫到就打开「链接」面板：等着，扫到以后两节都有结果。
+    /// 重新打开 App，当前页所在的外部文件夹还没扫到就打开「链接与引用」面板：等着，扫到以后两节都有结果。
     func testLinksPanelWaitsForTheFolder() async throws {
         let env = try makeEnvironment()
         let drive = try makeFolder(env, "外面/网盘", ["盘.md": "[坏](没有.md)\n", "引.md": "[盘](盘.md)\n"])
@@ -67,7 +67,7 @@ final class LaunchStageTests: XCTestCase {
         let stuck = try await StuckFolder(drive), app = makeApp(env), path = "Device:网盘/盘.md", panel = LinksPanel()
         XCTAssertEqual(app.window.placeholder(for: path), .openingFolder)
         let tasks = [
-            Task { await panel.checkLinks(in: path, window: app.window) }, Task { await panel.findReferences(to: path, in: app.shared) },
+            Task { await panel.checkLinks(in: path, tab: app.window.selectedID, window: app.window) }, Task { await panel.findReferences(to: path, in: app.shared) },
         ]
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(panel.check, .running)
@@ -234,6 +234,8 @@ final class LaunchStageTests: XCTestCase {
         let again = Task { await app.shared.reloadFrozenICloudSessions() }
         await Task.yield()
         XCTAssertTrue(app.shared.isReloadingFrozenICloud)
+        XCTAssertEqual(app.window.placeholder(for: "iCloud:别的云稿.md"), .working)
+        XCTAssertEqual(app.window.placeholder(for: "斟酌笔记/本机的.md"), .missing, "本机的不用等iCloud")
         stuck.release()
         await first.value
         await again.value

@@ -93,7 +93,7 @@ final class FindModule: NSObject, EditorModule {
         return max(keyboardOverlap, height - (window.bounds.maxY - textView.convert(textView.bounds, to: nil).maxY))
     }
 
-    /// 从大纲、「链接」面板跳到的那几个字弹一下，用的就是「下一个结果」的黄色气泡。没在查找时系统过半秒自己收掉，不用管。
+    /// 从大纲、「链接与引用」面板跳到的那几个字弹一下，用的就是「下一个结果」的黄色气泡。没在查找时系统过半秒自己收掉，不用管。
     /// 正在查找时不弹：气泡会一直留着，像是又找到了一处。
     func flash(_ range: NSRange) {
         guard !isSessionActive, let start = textView.position(from: textView.beginningOfDocument, offset: range.location),

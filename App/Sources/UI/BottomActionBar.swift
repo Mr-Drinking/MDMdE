@@ -125,6 +125,21 @@ struct PageMenuButton: View {
     }
 }
 
+/// 最近关闭的几个标签页，点一个就重新打开。几处长按菜单共用。
+struct RecentlyClosedTabButtons: View {
+    var onPick: () -> Void = {}
+    @Environment(WindowModel.self) private var model
+
+    var body: some View {
+        ForEach(model.recentlyClosed.prefix(6)) { closed in
+            PageMenuButton(page: closed.currentPage, symbol: model.kind(of: closed).symbol) {
+                onPick()
+                withAnimation(.snappy(duration: 0.22)) { model.reopenClosedTab(closed.id) }
+            }
+        }
+    }
+}
+
 /// 返回按钮。轻点不可用时只把图标变灰，按住仍能打开菜单切换「返回和前进按钮」的行为（审计第十节第 3 部分）。
 struct BackNavButton: View {
     let usesSidebar: Bool
@@ -214,13 +229,7 @@ struct ForwardNavButton: View {
         Menu {
             if actsAsPlus {
                 if !model.recentlyClosed.isEmpty {
-                    Section("最近关闭的标签页") {
-                        ForEach(model.recentlyClosed.prefix(6)) { closed in
-                            PageMenuButton(page: closed.currentPage, symbol: model.kind(of: closed).symbol) {
-                                withAnimation(.snappy(duration: 0.22)) { model.reopenClosedTab(closed.id) }
-                            }
-                        }
-                    }
+                    Section("最近关闭的标签页") { RecentlyClosedTabButtons() }
                 }
                 Button("新建标签页", systemImage: "plus") {
                     withAnimation(.snappy(duration: 0.22)) { model.newTab() }
@@ -308,8 +317,8 @@ struct MoreMenuButton: View {
                     Button("文稿统计", systemImage: "chart.bar.doc.horizontal") {
                         model.presentSheet(.stats(doc))
                     }
-                    Button("链接", systemImage: "link") {
-                        model.presentSheet(.links(doc))
+                    Button("链接与引用", systemImage: "link") {
+                        model.presentSheet(.links(doc, tab: model.selectedID))
                     }
                     if model.showsEditor {
                         Button(model.showsLineNumbers ? "隐藏行号" : "显示行号", systemImage: "list.number") {
@@ -385,7 +394,7 @@ struct PreviewToggleButton: View {
     @Environment(WindowModel.self) private var model
 
     var body: some View {
-        if model.currentDocument != nil {
+        if model.canPreview {
             let isPreviewing = model.currentDisplay != .edit
             let alternatives = model.previewAlternatives(allowsSplit: allowsSplit)
             Menu {
@@ -431,30 +440,23 @@ struct TabsOverviewButton: View {
     @Environment(WindowModel.self) private var model
 
     var body: some View {
-        let hasClosableTab = model.tabs.count > 1 || model.currentPage != .startPage
-
         Menu {
             Button("新建标签页", systemImage: "plus") {
                 withAnimation(.snappy(duration: 0.22)) { model.newTab() }
             }
             if !model.recentlyClosed.isEmpty {
                 Menu("最近关闭的标签页", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90") {
-                    ForEach(model.recentlyClosed.prefix(6)) { closed in
-                        PageMenuButton(page: closed.currentPage, symbol: model.kind(of: closed).symbol) {
-                            withAnimation(.snappy(duration: 0.22)) { model.reopenClosedTab(closed.id) }
-                        }
-                    }
+                    RecentlyClosedTabButtons()
                 }
             }
-            // 只有一个起始页标签时没有可关闭的标签，不给红色关闭项（审计第四节 P3）
-            if hasClosableTab {
+            if model.hasClosableTab {
                 Divider()
                 Button("关闭标签页", systemImage: "xmark", role: .destructive) {
-                    withAnimation(.snappy(duration: 0.22)) { model.closeCurrentTab() }
+                    model.closeCurrentTab()
                 }
                 if model.tabs.count > 1 {
-                    Button("关闭所有标签页", systemImage: "xmark.square", role: .destructive) {
-                        withAnimation(.snappy(duration: 0.22)) { model.closeAllTabs() }
+                    Button(model.closeAllTabsTitle, systemImage: "xmark.square", role: .destructive) {
+                        model.closeAllTabs()
                     }
                 }
             }

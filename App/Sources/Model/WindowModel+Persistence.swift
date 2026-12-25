@@ -108,10 +108,8 @@ extension WindowModel {
             return .outline(rewritten(path) ?? path)
         case .stats(let path):
             return .stats(rewritten(path) ?? path)
-        case .links(let path):
-            return .links(rewritten(path) ?? path)
-        case .references(let path):
-            return .references(rewritten(path) ?? path)
+        case .links(let path, let tab):
+            return .links(rewritten(path) ?? path, tab: tab)
         case .movePicker(let req):
             let mapped = req.paths.map { rewritten($0) ?? $0 }
             return mapped.elementsEqual(req.paths, by: { $0.utf8.elementsEqual($1.utf8) }) ? sheet : .movePicker(MoveRequest(paths: mapped))
@@ -122,7 +120,7 @@ extension WindowModel {
         switch sheet {
         case .settings:
             return false
-        case .outline(let path), .stats(let path), .links(let path), .references(let path):
+        case .outline(let path), .stats(let path), .links(let path, _):
             return predicate(path)
         case .movePicker(let req):
             return req.paths.contains(where: predicate)
@@ -258,7 +256,7 @@ extension WindowModel {
     }
 
     func placeholder(for path: String) -> PagePlaceholder {
-        if shared.isReloadingFrozenICloud { return .working }
+        if shared.isReloadingFrozenICloud, WorkspacePath.isICloudContainerPath(path) { return .working }
         if store.isFrozenICloudPath(path) { return shared.isICloudRecoveredAwaitingReload ? .iCloudRecovered : .iCloudUnavailable }
         let stage = store.stage(ofPath: path)
         if stage == .waiting { return WorkspacePath.isICloudContainerPath(path) ? .connectingICloud : .openingFolder }

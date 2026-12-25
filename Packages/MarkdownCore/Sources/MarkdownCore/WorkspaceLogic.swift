@@ -125,6 +125,13 @@ public enum WorkspacePath {
         path.split(separator: "/").first.map(String.init) ?? ""
     }
 
+    /// Markdown 文稿的扩展名。
+    public static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn"]
+
+    public static func isMarkdownFile(_ path: String) -> Bool {
+        markdownExtensions.contains((name(of: path) as NSString).pathExtension.lowercased())
+    }
+
     /// 末段展示名：对根目录与根散文件自动剥离内部作用域前缀，子项直接返回最后一段。
     public static func name(of path: String) -> String {
         guard let last = path.split(separator: "/").last else {

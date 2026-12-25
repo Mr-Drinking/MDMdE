@@ -170,9 +170,7 @@ private struct TabStripSegment: View {
         .overlay(alignment: .leading) {
             if showsCloseButton {
                 Button {
-                    withAnimation(.snappy(duration: 0.22)) {
-                        model.closeTab(tab.id)
-                    }
+                    model.closeTab(tab.id)
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: compact ? 10 : 11, weight: .semibold))
@@ -196,16 +194,12 @@ private struct TabStripSegment: View {
         .contextMenu {
             if isClosable {
                 Button("关闭标签页", systemImage: "xmark", role: .destructive) {
-                    withAnimation(.snappy(duration: 0.22)) {
-                        model.closeTab(tab.id)
-                    }
+                    model.closeTab(tab.id)
                 }
             }
             if model.tabs.count > 1 {
                 Button("关闭其他标签页", systemImage: "xmark.square", role: .destructive) {
-                    withAnimation(.snappy(duration: 0.22)) {
-                        model.closeOtherTabs(except: tab.id)
-                    }
+                    model.closeOtherTabs(except: tab.id)
                 }
             }
         }
@@ -219,9 +213,7 @@ private struct TabStripSegment: View {
         .accessibilityActions {
             if isClosable {
                 Button("关闭标签页") {
-                    withAnimation(.snappy(duration: 0.22)) {
-                        model.closeTab(tab.id)
-                    }
+                    model.closeTab(tab.id)
                 }
             }
         }

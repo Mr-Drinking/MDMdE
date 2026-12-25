@@ -57,8 +57,8 @@ final class BackupRecoveryTests: XCTestCase {
         let doc = try XCTUnwrap(window.documentSession(for: env.path))
         await doc.waitForOpening()
         if convert {
-            XCTAssertTrue(doc.encoding.canConvertToUTF8)
-            doc.confirmConvertToUTF8AndEdit()
+            XCTAssertNotNil(doc.encoding.shownAs)
+            await doc.convertToUTF8AndEdit(from: doc.encoding.shownAs ?? "")
         }
         doc.applyExternalBatchReplacement("新字e\u{301}\n\n")
         app.sessions.backUpAll()

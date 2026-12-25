@@ -3,7 +3,8 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 不是合法 UTF-8 的字节怎么读（ADR-007「编码」）：是坏了几个字节的 UTF-8，还是 GB 18030、Big5、UTF-16 写的旧稿。
-// 认错的代价不一样：旧稿少给一次转换只是不方便，坏稿给了转换，原来的字节就没了。所以分不清的一律不给。
+// 认错的代价不一样：旧稿说成分不清，用户多看一眼就能转换；坏稿当成完好的，原来的字节就没了。所以拿不准的一律算分不清，
+// 猜一种显示出来给用户核对。
 // 先数合法和坏掉的多字节序列，做法参考妙言的 NoteText，没有搬代码。
 
 import Foundation
@@ -14,49 +15,82 @@ enum LegacyTextReading {
 
     /// 前提：`data` 不是合法的 UTF-8。
     static func read(_ data: Data) -> (text: String, encoding: DocumentEncoding) {
+        if LegacyEncoding.utf16Mark(data) != nil {
+            let text = LegacyEncoding.utf16.read(data)
+            // 少一个字节，后面就全错位了，显示的字大半不对
+            return (text ?? markedUTF16Text(data), text == nil ? .undetermined(guess: nil) : .legacy(LegacyEncoding.utf16.id))
+        }
         let bytes = [UInt8](data)
-        if let marked = readMarkedUTF16(bytes) { return marked }
-
         let tolerant = String(decoding: bytes, as: UTF8.self)
         let utf8 = utf8Share(of: bytes)
         if utf8 == .most { return (tolerant, .damaged) }
 
-        // UTF-16 的换行、空格、西文字母都带一个 0x00，另外两种编码的文字里没有 0x00
-        let isUTF16 = bytes.contains(0)
-        let candidates: [Candidate] = isUTF16 ? [.utf16LittleEndian, .utf16BigEndian] : [.gb18030, .big5]
-        let readings = candidates.compactMap { reading(of: data, as: $0) }
-        var convincing = readings.filter { $0.isPlausible && $0.commonHan >= minimumCommonHan }
-        // 两种都像，留常用汉字多的，一样多就都不认
-        if let most = convincing.map(\.commonHan).max() { convincing.removeAll { $0.commonHan < most } }
-        if convincing.count > 1 { convincing = [] }
-        // GB 18030、Big5 都读得通的短稿，系统也得猜同一种：丢了一两个字节的 GBK，按 Big5 读会碰巧像样。
-        // 长稿不会，系统猜一次又要几百毫秒
-        if let one = convincing.first, readings.count > 1, !isUTF16, bytes.count <= 1024,
-           systemGuess(data, readings.map(\.candidate)) != one.candidate {
-            convincing = []
+        // UTF-16 的换行、空格、西文字母都带一个 0x00，别的编码的文字里没有 0x00
+        guard let guess = bytes.contains(0) ? guessUTF16(data) : guessByteEncoding(data, bytes) else {
+            return (tolerant, .undetermined(guess: nil))
         }
-        if utf8 == .none, let reading = convincing.first { return (reading.text, .legacy(reading.candidate.name)) }
-        // 只管显示：有像样的照它显示
-        let shown = readings.filter(\.isPlausible).max { $0.commonHan < $1.commonHan }
-        return (shown?.text ?? tolerant, .undetermined)
+        let isSure = utf8 == .none && guess.isStable && guess.reading.isPlausible && guess.reading.commonHan >= minimumCommonHan
+            // 另一种中文编码也读得像，就要比它多
+            && guess.rivals.allSatisfy { rival in
+                guard let text = rival.read(data) else { return true }
+                let other = Reading(rival, text)
+                return !other.isPlausible || other.commonHan < guess.reading.commonHan
+            }
+        let id = guess.reading.encoding.id
+        return (guess.reading.text, isSure ? .legacy(id) : .undetermined(guess: id))
     }
 
-    // MARK: - 带 BOM 的 UTF-16
+    private struct Guess {
+        let reading: Reading
+        /// 中文的才有对手，别的不算认得准。
+        let rivals: [LegacyEncoding]
+        /// 系统的答案跟着候选的先后变，倒过来问还是它才算准。
+        let isStable: Bool
+    }
 
-    private static func readMarkedUTF16(_ bytes: [UInt8]) -> (text: String, encoding: DocumentEncoding)? {
-        let isLittleEndian: Bool
-        switch bytes.prefix(2) {
-        case [0xFF, 0xFE]: isLittleEndian = true
-        case [0xFE, 0xFF]: isLittleEndian = false
-        default: return nil
+    /// 没有标记的 UTF-16，看哪种字节序读出来 ASCII 多。
+    private static func guessUTF16(_ data: Data) -> Guess? {
+        let readings = [LegacyEncoding.utf16LittleEndian, .utf16BigEndian].compactMap { order in order.read(data).map { Reading(order, $0) } }
+        return readings.max { $0.ascii < $1.ascii }.map { best in
+            Guess(reading: best, rivals: readings.map(\.encoding).filter { $0 != best.encoding }, isStable: true)
         }
-        let units = stride(from: 2, to: bytes.count - 1, by: 2).map { i in
-            isLittleEndian ? UInt16(bytes[i + 1]) << 8 | UInt16(bytes[i]) : UInt16(bytes[i]) << 8 | UInt16(bytes[i + 1])
+    }
+
+    /// 先拿一段问系统，猜中的那种再读整篇，读不通就从候选里去掉再问。整篇只读一两遍：打开、重读都在主线程上，八种全读一遍长稿要停住。
+    private static func guessByteEncoding(_ data: Data, _ bytes: [UInt8]) -> Guess? {
+        let sample = sample(of: bytes)
+        var candidates = LegacyEncoding.guessable.filter { $0 != .big5HKSCS && $0.read(sample) != nil }
+        // 两种 Big5 都读得通时读出来一样，只留一种。先后照菜单：GB 18030、Big5、别的
+        func addHKSCS() {
+            if LegacyEncoding.big5HKSCS.read(sample) != nil { candidates.insert(.big5HKSCS, at: candidates.first == .gb18030 ? 1 : 0) }
         }
-        let text = String(decoding: units, as: UTF16.self)
-        // 少一个字节，后面就全错位了，显示的字大半不对。字节数要自己数：系统的解码遇到奇数个字节，悄悄丢掉最后一个
-        let isIntact = bytes.count.isMultiple(of: 2) && text.utf16.elementsEqual(units) && text.unicodeScalars.allSatisfy(isOrdinary)
-        return (text, isIntact ? .legacy("UTF-16") : .undetermined)
+        if !candidates.contains(.big5) { addHKSCS() }
+        while let guess = systemGuess(sample, candidates) {
+            guard let text = guess.read(data) else {
+                candidates.removeAll { $0 == guess }
+                if guess == .big5 { addHKSCS() }
+                continue
+            }
+            let rivals: [LegacyEncoding]? = switch guess {
+            case .gb18030: [.big5]
+            case .big5, .big5HKSCS: [.gb18030]
+            default: nil
+            }
+            return Guess(
+                reading: Reading(guess, text), rivals: rivals ?? [],
+                isStable: rivals != nil && systemGuess(sample, candidates.reversed()) == guess
+            )
+        }
+        return nil
+    }
+
+    static func isDamagedUTF8(_ data: Data) -> Bool {
+        LegacyEncoding.utf16Mark(data) == nil && utf8Share(of: [UInt8](data)) == .most
+    }
+
+    /// 有标记、但读不通的 UTF-16，只用来显示。
+    private static func markedUTF16Text(_ data: Data) -> String {
+        String(decoding: LegacyEncoding.units(of: data.dropFirst(2), littleEndian: LegacyEncoding.utf16Mark(data) == true) as [UInt16], as: UTF16.self)
     }
 
     // MARK: - 坏了几个字节的 UTF-8
@@ -96,87 +130,66 @@ enum LegacyTextReading {
 
     // MARK: - 旧编码
 
-    private enum Candidate {
-        case gb18030, big5, utf16LittleEndian, utf16BigEndian
-
-        var name: String {
-            switch self {
-            case .gb18030: "GB18030"
-            case .big5: "Big5"
-            case .utf16LittleEndian: "UTF-16 LE"
-            case .utf16BigEndian: "UTF-16 BE"
-            }
-        }
-
-        var encoding: String.Encoding {
-            switch self {
-            case .gb18030: .gb18030
-            case .big5: .big5
-            case .utf16LittleEndian: .utf16LittleEndian
-            case .utf16BigEndian: .utf16BigEndian
-            }
-        }
-    }
-
     private struct Reading {
-        let candidate: Candidate
+        let encoding: LegacyEncoding
         let text: String
-        let commonHan: Int
-        /// 像中文：没有控制字符、私用区和未分配的码点，ASCII 以外的文字里常用汉字占四分之三以上。
+        private(set) var commonHan = 0
+        private(set) var ascii = 0
+        /// 像中文：除了换行、制表这几个没有控制字符，没有私用区的字，ASCII 以外的文字里常用汉字占四分之三以上。
         let isPlausible: Bool
-    }
 
-    /// 有一个字节读不出就是空。
-    private static func reading(of data: Data, as candidate: Candidate) -> Reading? {
-        if candidate == .utf16LittleEndian || candidate == .utf16BigEndian, !data.count.isMultiple(of: 2) { return nil }
-        guard let text = String(data: data, encoding: candidate.encoding) else { return nil }
-        var letters = 0, commonHan = 0
-        for scalar in text.unicodeScalars where scalar.value >= 0x80 || scalar.value < 0x20 || scalar.value == 0x7F {
-            guard isOrdinary(scalar) else {
-                // 代码页 950 没有定义的字节，macOS 读不出，iOS 读成私用区或控制字符，统一算读不出
-                return candidate == .big5 ? nil : Reading(candidate: candidate, text: text, commonHan: commonHan, isPlausible: false)
+        init(_ encoding: LegacyEncoding, _ text: String) {
+            self.encoding = encoding
+            self.text = text
+            var letters = 0, hasOddity = false
+            for scalar in text.unicodeScalars {
+                if scalar.value < 0x80 {
+                    ascii += 1
+                    if scalar.value == 0x7F || scalar.value < 0x20 && ![0x09, 0x0A, 0x0C, 0x0D].contains(scalar.value) { hasOddity = true }
+                } else if CommonHan.contains(scalar) {
+                    letters += 1
+                    commonHan += 1
+                } else if scalar.properties.generalCategory == .privateUse {
+                    hasOddity = true
+                } else if scalar.properties.isAlphabetic {
+                    letters += 1
+                }
             }
-            if CommonHan.contains(scalar) {
-                letters += 1
-                commonHan += 1
-            } else if scalar.value >= 0x80, scalar.properties.isAlphabetic {
-                letters += 1
-            }
+            isPlausible = !hasOddity && commonHan > 0 && commonHan * 4 >= letters * 3
         }
-        return Reading(candidate: candidate, text: text, commonHan: commonHan, isPlausible: commonHan > 0 && commonHan * 4 >= letters * 3)
     }
 
-    /// 系统在给定的几种里猜一种。它的答案跟着候选的先后变，两种先后答得一样才算。
-    private static func systemGuess(_ data: Data, _ candidates: [Candidate]) -> Candidate? {
+    /// 系统在给定的几种里猜一种。
+    private static func systemGuess(_ sample: Data, _ candidates: [LegacyEncoding]) -> LegacyEncoding? {
         #if canImport(Darwin)
-        func ask(_ order: [Candidate]) -> Candidate? {
-            let answer = NSString.stringEncoding(
-                for: data,
-                encodingOptions: [
-                    .suggestedEncodingsKey: order.map(\.encoding.rawValue),
-                    .useOnlySuggestedEncodingsKey: true,
-                    .allowLossyKey: false,
-                ],
-                convertedString: nil, usedLossyConversion: nil
-            )
-            return order.first { $0.encoding.rawValue == answer }
-        }
-        let first = ask(candidates)
-        return first == ask(candidates.reversed()) ? first : nil
+        guard candidates.count > 1 else { return candidates.first }
+        let answer = NSString.stringEncoding(
+            for: sample,
+            encodingOptions: [
+                .suggestedEncodingsKey: candidates.map(\.encoding.rawValue),
+                .useOnlySuggestedEncodingsKey: true,
+                .allowLossyKey: false,
+            ],
+            convertedString: nil, usedLossyConversion: nil
+        )
+        return candidates.first { $0.encoding.rawValue == answer }
         #else
-        return nil
+        return candidates.first
         #endif
     }
 
-    private static func isOrdinary(_ scalar: Unicode.Scalar) -> Bool {
-        switch scalar.value {
-        case 0x09, 0x0A, 0x0C, 0x0D, 0x20...0x7E, 0x4E00...0x9FA5: return true
-        default: break
+    /// 长稿只拿约 4KB 去问：准不准看几百个字节就够，整篇问一次要几百毫秒。只取带 0x80 以上字节的那几截，
+    /// 开头常有大段英文、链接、代码，拿那些去问等于瞎猜。
+    /// 这几种编码里，小于 0x30 的字节一定是单独的一个字符，在那里切不会切开一个字。
+    private static func sample(of bytes: [UInt8]) -> Data {
+        guard bytes.count > 4096 else { return Data(bytes) }
+        var picked = Data()
+        for piece in bytes.split(whereSeparator: { $0 < 0x30 }) where piece.contains(where: { $0 >= 0x80 }) {
+            picked += piece
+            picked.append(0x0A)
+            if picked.count >= 4096 { break }
         }
-        switch scalar.properties.generalCategory {
-        case .control, .privateUse, .surrogate, .unassigned: return false
-        default: return true
-        }
+        return picked
     }
 
     // MARK: - 常用汉字
@@ -195,8 +208,8 @@ enum LegacyTextReading {
                 guard let text = String(data: Data(bytes), encoding: encoding) else { return assertionFailure("常用字表没解出来") }
                 for scalar in text.unicodeScalars where (first...0x9FFF).contains(scalar.value) { table[Int(scalar.value - first)] = true }
             }
-            add(0xB0...0xD7, Array(0xA1...0xFE), endingBefore: [0xD7, 0xFA], .gb18030)
-            add(0xA4...0xC6, Array(0x40...0x7E) + Array(0xA1...0xFE), endingBefore: [0xC6, 0x7F], .big5)
+            add(0xB0...0xD7, Array(0xA1...0xFE), endingBefore: [0xD7, 0xFA], LegacyEncoding.gb18030.encoding)
+            add(0xA4...0xC6, Array(0x40...0x7E) + Array(0xA1...0xFE), endingBefore: [0xC6, 0x7F], LegacyEncoding.big5.encoding)
             return table
         }()
 
@@ -204,11 +217,4 @@ enum LegacyTextReading {
             (first...0x9FFF).contains(scalar.value) && table[Int(scalar.value - first)]
         }
     }
-}
-
-/// Foundation 没给名字的编码，值是 `CFStringEncodings` 的编号加上 0x80000000。
-extension String.Encoding {
-    static let gb18030 = Self(rawValue: 0x8000_0632)
-    /// 用 Windows 繁体的代码页 950（`dosChineseTrad`）。`CFStringEncodings.big5` 少了「裏」「恒」「碁」等字，遇到一个就整篇读不出。
-    static let big5 = Self(rawValue: 0x8000_0423)
 }

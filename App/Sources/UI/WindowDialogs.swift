@@ -120,7 +120,9 @@ extension WindowDialog {
             case .iCloudDefaultFolder:
                 "如果在其他设备上使用过斟酌，可等待文稿同步；首次使用可新建此文件夹。"
             }
-        case .utf8Convert: return "保存时会改用UTF-8编码写回这个文件。只用旧编码打开它的其他App可能显示乱码。"
+        case .utf8Convert(let request):
+            let name = request.target(in: model.sessions)?.encoding.shownAs.flatMap { LegacyEncoding.named($0)?.name } ?? "当前编码"
+            return "请先确认文字按“\(name)”显示正确。转换前的原件会另存在同一文件夹。只用旧编码打开这个文件的其他App可能显示乱码。"
         case .fileImporter, .quickLook: return nil
         }
     }

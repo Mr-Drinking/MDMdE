@@ -157,15 +157,17 @@ struct DocumentBannerWording: Equatable {
         message: "解决冲突后可继续编辑。未选中的不同版本会自动另存为“冲突副本”。"
     )
 
-    /// 因为编码只读。只有完好的旧编码有「转为UTF-8并编辑」（`DocumentEncoding.canConvertToUTF8`）。
+    /// 因为编码只读。有损坏的UTF-8不能换编码，也不能转换（`DocumentEncoding.isSelectable`）。
     static func readOnly(_ encoding: DocumentEncoding) -> DocumentBannerWording {
         let message = switch encoding {
         case .utf8, .legacy:
-            "这篇文稿不是UTF-8编码\(encoding.legacyName.map { "（检测为\($0)）" } ?? "")。直接编辑可能导致部分文字丢失。"
+            "这篇文稿不是UTF-8编码。文字显示正确时，可以转为UTF-8并编辑。"
         case .damaged:
             "文件有损坏，无法读出的文字显示为“\u{FFFD}”。为保留原来的内容，无法编辑。"
-        case .undetermined:
-            "无法确定文字编码，文件也可能有损坏，显示的文字可能不正确。为保留原来的内容，无法编辑。"
+        case .undetermined(.some):
+            "无法确定文字编码，正在按推测的编码显示。请核对文字，不正确时选择其他编码。"
+        case .undetermined(nil):
+            "无法确定文字编码，文件也可能有损坏。请选择能正常显示文字的编码。"
         }
         return DocumentBannerWording(title: "以只读方式打开", message: message)
     }

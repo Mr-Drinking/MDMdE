@@ -265,11 +265,14 @@ struct PendingDocumentAction: Identifiable {
     var path: String
     let sessionID: SessionID
     let revision: Int
+    /// 转UTF-8：用户核对的是哪一份字（`textRevision`）。原件在别处换了会重新载入，编辑版本不变，只有它变。
+    var shownText: Int?
 
     func target(in pool: DocumentSessionPool) -> DocumentSession? {
         // 外部移动在呈现者入口就永久锁写，主线程的断开晚一拍；冻结后同样失效。
         guard let session = pool.session(id: sessionID), !session.isClosed, !session.isDetached, !session.isFrozen,
-              !session.backing.isWriteLockedPermanently, session.mutationRevision == revision else { return nil }
+              !session.backing.isWriteLockedPermanently, session.mutationRevision == revision,
+              shownText == nil || session.textRevision == shownText else { return nil }
         return session
     }
 }

@@ -144,17 +144,21 @@ final class UnsavedChangesWordingTests: XCTestCase {
     func testBannerForReadOnlyEncoding() {
         XCTAssertEqual(
             DocumentBannerWording.readOnly(.legacy("GB18030")).message,
-            "这篇文稿不是UTF-8编码（检测为GB18030）。直接编辑可能导致部分文字丢失。"
+            "这篇文稿不是UTF-8编码。文字显示正确时，可以转为UTF-8并编辑。"
         )
         XCTAssertEqual(
             DocumentBannerWording.readOnly(.damaged).message,
             "文件有损坏，无法读出的文字显示为“\u{FFFD}”。为保留原来的内容，无法编辑。"
         )
         XCTAssertEqual(
-            DocumentBannerWording.readOnly(.undetermined).message,
-            "无法确定文字编码，文件也可能有损坏，显示的文字可能不正确。为保留原来的内容，无法编辑。"
+            DocumentBannerWording.readOnly(.undetermined(guess: "EUC-KR")).message,
+            "无法确定文字编码，正在按推测的编码显示。请核对文字，不正确时选择其他编码。"
         )
-        for encoding in [DocumentEncoding.legacy("Big5"), .damaged, .undetermined] {
+        XCTAssertEqual(
+            DocumentBannerWording.readOnly(.undetermined(guess: nil)).message,
+            "无法确定文字编码，文件也可能有损坏。请选择能正常显示文字的编码。"
+        )
+        for encoding in [DocumentEncoding.legacy("Big5"), .damaged, .undetermined(guess: nil)] {
             XCTAssertEqual(DocumentBannerWording.readOnly(encoding).title, "以只读方式打开")
         }
     }

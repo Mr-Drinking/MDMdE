@@ -72,7 +72,7 @@ open class DocumentSessionCore {
     }
     /// 供预览页、大纲、缩略图按需刷新，不把整篇大字符串塞进 SwiftUI 属性。
     public private(set) var textRevision: Int = 0
-    /// 原件的编码。不是 UTF-8 的只读：完好的旧编码由用户确认「转为 UTF-8 并编辑」后才能写，有损坏的、分不清的不能转换。
+    /// 原件的编码。不是 UTF-8 的只读：旧编码由用户核对文字、确认「转为 UTF-8 并编辑」后才能写，有损坏的不能转换。
     public var encoding = DocumentEncoding.utf8 {
         didSet { updateWriteGateAndEditableState() }
     }
@@ -314,6 +314,7 @@ open class DocumentSessionCore {
             }
             doc.isMarkdown = isMarkdown
             doc.isWriteBlocked = true
+            doc.chosenEncoding = backing.chosenEncoding
             guard let opened = await step.waiting(
                 for: { await doc.openOriginal() }, late: { [weak self] _ in self?.closeStagedDocument(doc) }
             ) else { return isClosed ? .skipped : .stayedFrozen }
@@ -350,7 +351,7 @@ open class DocumentSessionCore {
                 return .temporarilyUnavailable
             }
             if SessionBackup.digest(disk.data) != doc.lastSavedContents.text.fingerprint {
-                doc.acceptDiskContents(DecodedDocumentText(decoding: disk.data))
+                doc.acceptDiskContents(DecodedDocumentText(decoding: disk.data, preferring: doc.chosenEncoding))
             }
             staged.readDate = disk.modDate
             return nil
@@ -422,7 +423,8 @@ open class DocumentSessionCore {
                 let draft = SessionBackup(
                     id: id, revision: mutationRevision, text: latest, logicalPath: logicalPath,
                     origin: saved ?? origin, fingerprint: base.fingerprint, legacyEncoding: base.legacyEncoding, detached: false, tabIDs: savedTabIDs,
-                    unresolvedConflict: unresolvedFrozenConflict ? true : nil
+                    unresolvedConflict: unresolvedFrozenConflict ? true : nil,
+                    isEncodingConfirmed: isConfirmed(base.legacyEncoding)
                 )
                 let decision = draft.recovery(
                     fingerprint: freshDoc.lastSavedContents.text.fingerprint, encoding: freshDoc.encoding, at: origin
@@ -722,7 +724,8 @@ open class DocumentSessionCore {
             origin: origin, fingerprint: base.fingerprint, legacyEncoding: base.legacyEncoding,
             detached: isDetached || state.pendingMoveSequence != nil || (!isFrozen && (state.checkingRemoval || backing.isWriteLockedPermanently)),
             tabIDs: savedTabIDs,
-            unresolvedConflict: (hasExternalConflict || unresolvedFrozenConflict) ? true : nil
+            unresolvedConflict: (hasExternalConflict || unresolvedFrozenConflict) ? true : nil,
+            isEncodingConfirmed: isConfirmed(base.legacyEncoding)
         )
         backupRequested = true
         return backups.write(draft, reporting: !forAccountChange)
@@ -746,6 +749,11 @@ open class DocumentSessionCore {
         if let frozenBaselineFingerprint { return (frozenBaselineFingerprint, frozenLegacyEncoding) }
         let saved = backing.lastSavedContents
         return (saved.text.fingerprint, saved.encoding.legacyName)
+    }
+
+    /// 备份里只记真的，没有就空着，旧格式的校验和不变。
+    private func isConfirmed(_ legacyEncoding: String?) -> Bool? {
+        legacyEncoding != nil && legacyEncoding == backing.chosenEncoding ? true : nil
     }
 
     private func finishRecovery(_ draft: SessionBackup) {
@@ -1170,18 +1178,103 @@ open class DocumentSessionCore {
         }
     }
 
-    // MARK: - 非 UTF-8 文稿确认转换
+    // MARK: - 非 UTF-8 文稿：换编码、转成 UTF-8
 
-    public func confirmConvertToUTF8AndEdit() {
-        // 和原件断开或处于 iCloud 冻结态的会话停在用户最后看到的样子：这时放开编辑只会多出一笔存不进去的改动
-        guard isLoaded, !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently, encoding.canConvertToUTF8,
-              !hasExternalConflict, !state.closing
-        else { return }
+    /// 原件的字节怎么读成文字：选过编码的照选的读。会话里读到的原件都走这里，不然同样的字节两处读出两样，会误报冲突。
+    public func decode(_ data: Data) -> DecodedDocumentText {
+        DecodedDocumentText(decoding: data, preferring: backing.chosenEncoding)
+    }
+
+    /// 能不能换编码、转成 UTF-8。和原件断开或处于 iCloud 冻结态的会话停在用户最后看到的样子：这时放开编辑只会多出一笔存不进去的改动。
+    public var canChooseEncoding: Bool {
+        isLoaded && !isClosed && !isDetached && !isFrozen && !backing.isWriteLockedPermanently && encoding.isSelectable
+            && !hasExternalConflict && !state.closing && !state.converting && !state.checkingRemoval && state.pendingMoveSequence == nil
+            && !hasUnsavedChanges
+    }
+
+    public var isConvertingToUTF8: Bool { state.converting }
+
+    /// 能换编码的只读稿的原始字节，编码菜单照它列。换了内容，`textRevision`跟着变，界面靠它知道要重新取。
+    public var originalBytes: Data? {
+        _ = textRevision
+        return backing.originalBytes
+    }
+
+    /// 换一种编码显示，只换显示，不动原件。照手上的字节重读，读不通的不换。
+    @discardableResult
+    public func chooseEncoding(_ id: String) -> Bool {
+        guard canChooseEncoding, let bytes = backing.originalBytes,
+              let decoded = DecodedDocumentText(decoding: bytes, as: id) else { return false }
+        backing.chosenEncoding = id
+        // 换了以后，照着原来的字问的「转为 UTF-8」作废
         mutationRevision += 1
-        encoding = .utf8
-        backing.noteUserEdit()
-        scheduleBackup()
-        textRevision += 1
+        applyReloadedContents(decoded)
+        return true
+    }
+
+    public enum ConversionOutcome: Equatable, Sendable {
+        case converted
+        /// 等的时候文稿变了、关了，或者原件已经不是用户看到的那些字。
+        case outdated
+        case unreadable
+        /// 原件没能另存，没有转换。
+        case copyFailed
+    }
+
+    /// 把现在按 `id` 显示的字转成 UTF-8，放开编辑。先把原件的字节原样另存在旁边，存不下就不转：编码选错了、
+    /// 有几个字节其实是坏的，都还找得回来。
+    /// `shown` 是用户核对文字时的 `textRevision`：弹窗开着、或者在队列里等的时候原件在别处换了，正文跟着换，那些字没人看过，不能转。
+    @discardableResult
+    public func convertToUTF8AndEdit(from id: String, showing shown: Int? = nil) async -> ConversionOutcome {
+        let shown = shown ?? textRevision
+        return await operations.run(cancellable: true, rejectingWith: .outdated) {
+            var isCurrent: Bool { !Task.isCancelled && canChooseEncoding && encoding.shownAs == id && textRevision == shown }
+            guard isCurrent else { return .outdated }
+            // 从这里起不能再换编码，也不能再发起一次
+            let revision = mutationRevision
+            state.converting = true
+            let outcome = await copyOriginal(shownAs: id)
+            state.converting = false
+            guard case .success(let (decoded, date)) = outcome else {
+                if case .failure(let reason) = outcome, reason != .outdated, isCurrent { return reason == .unreadable ? .unreadable : .copyFailed }
+                // 原件变了：照平常的办法载入新的
+                _ = await checkDiskForChanges(force: true)
+                return .outdated
+            }
+            // 另存期间原件又在别处改了的，系统重读排在这次操作后面，到时按有未保存的更改处理，进冲突
+            guard isCurrent, mutationRevision == revision else { return .outdated }
+            backing.chosenEncoding = id
+            backing.acceptDiskContents(decoded)
+            noteAdoptedDiskDate(date)
+            mutationRevision += 1
+            encoding = .utf8
+            backing.noteUserEdit()
+            scheduleBackup()
+            scheduleAutosave()
+            textRevision += 1
+            onFilesChanged()
+            return .converted
+        }
+    }
+
+    private enum CopyFailure: Error { case outdated, unreadable, copyFailed }
+
+    /// 重新读一遍原件，确认读出来还是屏幕上那些字，再原样另存。返回读到的这一版。
+    private func copyOriginal(shownAs id: String) async -> Result<(DecodedDocumentText, Date?), CopyFailure> {
+        let target = ConflictTarget(self)
+        guard let disk = await coordinatedReadDataWithModDate() else { return .failure(target.isCurrent ? .unreadable : .outdated) }
+        guard target.isCurrent, let decoded = DecodedDocumentText(decoding: disk.data, as: id),
+              DocumentSaveSnapshot.sameText(decoded.text, latestTextSnapshot()) else { return .failure(.outdated) }
+        let ext = target.url.pathExtension.isEmpty ? "" : ".\(target.url.pathExtension)"
+        let base = BackupFileName.originalBeforeConversion(
+            stem: target.url.deletingPathExtension().lastPathComponent, stamp: FileNameTimestamp.compact(clock.now), ext: ext
+        )
+        do {
+            _ = try await files.writeCopy(
+                disk.data, in: target.url.deletingLastPathComponent(), base: base, ext: ext, createDirectory: false, guarding: target
+            )
+        } catch { return .failure(target.isCurrent ? .copyFailed : .outdated) }
+        return .success((decoded, disk.modDate))
     }
 
     // MARK: - 保存（同一时刻只有一笔）
@@ -1333,6 +1426,8 @@ open class DocumentSessionCore {
         if let written = backing.lastWrittenModificationDate {
             knownDiskModificationDate = written
         }
+        // 原件已经是 UTF-8 了，选过的编码用完了
+        if backing.lastSavedContents.encoding == .utf8 { backing.chosenEncoding = nil }
     }
 
     /// 编辑器里的文字和上次存进磁盘的不一样，或者 UIDocument 标着有改动。不看会话载入完没有，所以只在这个文件里用：
@@ -1345,7 +1440,7 @@ open class DocumentSessionCore {
 
     /// 系统的改动标记，或者已经确认转成 UTF-8、原件还是旧编码。转换不动正文，而标记会被系统自己的重读清掉，所以另看两边的编码。
     private var documentIsDirty: Bool {
-        backing.hasUnsavedChanges || (encoding == .utf8 && backing.lastSavedContents.encoding.canConvertToUTF8)
+        backing.hasUnsavedChanges || (encoding == .utf8 && backing.lastSavedContents.encoding.legacyName != nil)
     }
 
     /// 编辑器里有还没存进磁盘的改动（没载入完的会话不算，免得还没打开就弹补救框）。
@@ -1661,7 +1756,7 @@ open class DocumentSessionCore {
         // 读盘期间会话可能关了、和原件断开了，或者 UIDocument 自己先重读并报了冲突
         guard isLoaded, !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently,
               state.pendingMoveSequence == nil, !state.checkingRemoval, !hasExternalConflict else { return .skipped }
-        let decoded = DecodedDocumentText(decoding: disk.data)
+        let decoded = decode(disk.data)
         let diskDate = disk.modDate
         // 判别用的是读完这一刻编辑器里的文字，读盘期间的新输入已经算在里面
         switch classifyDiskContents(decoded) {
@@ -1792,7 +1887,7 @@ open class DocumentSessionCore {
         let reread = await coordinatedReadDataWithModDate()
         guard isStillResolvable, target.isCurrent else { return }
         retireBackup(through: mutationRevision)
-        applyReloadedContents(reread.map { DecodedDocumentText(decoding: $0.data) } ?? fallback)
+        applyReloadedContents(reread.map { decode($0.data) } ?? fallback)
         noteAdoptedDiskDate(reread.map(\.modDate) ?? modDate)
         refreshRemainingConflictStateAfterResolution()
         onFilesChanged()
@@ -1903,6 +1998,7 @@ open class DocumentSessionCore {
         backing.clearChanges()
         activeText = decoded.text
         encoding = decoded.encoding
+        if encoding == .utf8 { backing.chosenEncoding = nil }
         guard changed else { return }
         reloadEditors(decoded.text)
         textRevision += 1

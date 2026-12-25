@@ -87,7 +87,7 @@ final class DecodedDocumentTextTests: XCTestCase {
                     guard String(bytes: bytes, encoding: .utf8) == nil else { continue }
                     damaged += 1
                     let decoded = decode(bytes)
-                    XCTAssertFalse(decoded.encoding.canConvertToUTF8, "\(bytes) 认成了 \(decoded.encoding)：\(decoded.text)")
+                    XCTAssertNil(decoded.encoding.legacyName, "\(bytes) 认成了 \(decoded.encoding)：\(decoded.text)")
                 }
             }
         }
@@ -108,7 +108,7 @@ final class DecodedDocumentTextTests: XCTestCase {
                 var broken = bytes
                 broken.remove(at: i)
                 let decoded = decode(broken)
-                XCTAssertTrue([.damaged, .undetermined].contains(decoded.encoding), "\(text) \(i)")
+                XCTAssertTrue([.damaged, .undetermined].contains(decoded.encoding.kind), "\(text) \(i)")
                 XCTAssertTrue(Self.isTextWithGaps(decoded.text, of: text), decoded.text)
                 XCTAssertEqual(decode(Array(repeating: text, count: 3).joined().utf8 + broken).encoding, .damaged, "\(text) \(i)")
             }
@@ -123,7 +123,7 @@ final class DecodedDocumentTextTests: XCTestCase {
                 for (b, j) in high.enumerated() where b > a {
                     for k in [nil] + high[(b + 1)...].map(Optional.some) {
                         let left = bytes.indices.filter { $0 != i && $0 != j && $0 != k }.map { bytes[$0] }
-                        XCTAssertFalse(decode(left).encoding.canConvertToUTF8, "\(title) \(i) \(j) \(k ?? -1)：\(decode(left).text)")
+                        XCTAssertNil(decode(left).encoding.legacyName, "\(title) \(i) \(j) \(k ?? -1)：\(decode(left).text)")
                     }
                 }
             }
@@ -159,7 +159,7 @@ final class DecodedDocumentTextTests: XCTestCase {
             (Self.text.replacingOccurrences(of: "\n", with: "\r\n").data(using: .gb18030), "GB18030", Self.text),
         ]
         for (index, (data, name, text)) in samples.enumerated() {
-            let decoded = data.map(DecodedDocumentText.init(decoding:))
+            let decoded = data.map { DecodedDocumentText(decoding: $0) }
             XCTAssertEqual(decoded?.encoding, .legacy(name), "\(index)")
             XCTAssertTrue(decoded?.text == text, "\(index)")
         }
@@ -170,8 +170,8 @@ final class DecodedDocumentTextTests: XCTestCase {
         for (text, isRecognized) in [
             ("# 学习笔记\n", true), ("旧编码的字\n", true), ("同名的新文件。\n", true), ("中文内容，转码前只读。\n", true), ("# 日记\n", false),
         ] {
-            let decoded = text.data(using: .gb18030).map(DecodedDocumentText.init(decoding:))
-            XCTAssertEqual(decoded?.encoding, isRecognized ? .legacy("GB18030") : .undetermined, text)
+            let decoded = text.data(using: .gb18030).map { DecodedDocumentText(decoding: $0) }
+            XCTAssertEqual(decoded?.encoding.kind, isRecognized ? .legacy : .undetermined, text)
             XCTAssertEqual(decoded?.text, text, "分不清也照读得通的那种显示")
         }
         for text in ["短。\n", "日記"] {
@@ -217,8 +217,8 @@ final class DecodedDocumentTextTests: XCTestCase {
     /// 按 GB 18030 和 Big5 都读成常用汉字的几个字：拿不准就说分不清，不能认成另一种。
     func testAmbiguousShortTextIsNotGuessed() {
         for text in ["双键玻璃胶囊\n", "不会崩溃", "顶栏胶囊"] {
-            let decoded = text.data(using: .gb18030).map(DecodedDocumentText.init(decoding:))
-            XCTAssertEqual(decoded?.encoding, .undetermined, text)
+            let decoded = text.data(using: .gb18030).map { DecodedDocumentText(decoding: $0) }
+            XCTAssertEqual(decoded?.encoding.kind, .undetermined, text)
         }
     }
 
@@ -231,11 +231,11 @@ final class DecodedDocumentTextTests: XCTestCase {
             for i in stride(from: 2, to: bytes.count, by: 7) {
                 var broken = bytes
                 broken.remove(at: i)
-                XCTAssertEqual(DecodedDocumentText(decoding: broken).encoding, .undetermined, "\(i)")
+                XCTAssertEqual(DecodedDocumentText(decoding: broken).encoding.kind, .undetermined, "\(i)")
             }
         }
-        XCTAssertEqual(decode([0xFF, 0xFE, 0x2D, 0x4E, 0x00, 0xD8, 0x0A, 0x00]).encoding, .undetermined, "落单的代理项")
-        XCTAssertEqual(decode([0xFF, 0xFE, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00]).encoding, .undetermined, "UTF-32")
+        XCTAssertEqual(decode([0xFF, 0xFE, 0x2D, 0x4E, 0x00, 0xD8, 0x0A, 0x00]).encoding.kind, .undetermined, "落单的代理项")
+        XCTAssertEqual(decode([0xFF, 0xFE, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00]).encoding.kind, .undetermined, "UTF-32")
     }
 
     /// 坏了一个字节的 GBK 稿不能落到 UTF-16 里去。
@@ -245,7 +245,7 @@ final class DecodedDocumentTextTests: XCTestCase {
             var broken = bytes
             broken.remove(at: i)
             let decoded = decode(broken)
-            XCTAssertTrue([.legacy("GB18030"), .undetermined].contains(decoded.encoding), "\(i) \(decoded.encoding)")
+            XCTAssertTrue(decoded.encoding == .legacy("GB18030") || decoded.encoding.kind == .undetermined, "\(i) \(decoded.encoding)")
         }
     }
 
@@ -254,18 +254,18 @@ final class DecodedDocumentTextTests: XCTestCase {
         let gbk = try XCTUnwrap(Self.text.data(using: .gb18030))
         let mixed = Data((0..<20).flatMap { _ in gbk }) + Data("这一段是后来补的\n".utf8) + gbk
         XCTAssertNotNil(String(data: mixed, encoding: .gb18030), "按 GB 18030 读得通，才算测到")
-        XCTAssertEqual(DecodedDocumentText(decoding: mixed).encoding, .undetermined)
+        XCTAssertEqual(DecodedDocumentText(decoding: mixed).encoding.kind, .undetermined)
     }
 
-    /// 日文的旧编码按 GB 18030 也读得通，读出来是另一些字。韩文的分不出来，照旧认成 GB 18030（ADR-007「编码」）。
+    /// 日文的旧编码按 GB 18030 也读得通，读出来是另一些字：不算认得准，猜出来的那种由用户核对。
     func testJapaneseLegacyTextIsNotConverted() throws {
         let text = "今日は第三章の下書きを直した。明日から第四章を書き始める。図書館で庭園の本を二冊借りた。\n"
         let data = try XCTUnwrap(text.data(using: .japaneseEUC))
         XCTAssertNotNil(String(data: data, encoding: .gb18030), "按 GB 18030 读得通，才算测到")
-        XCTAssertEqual(DecodedDocumentText(decoding: data).encoding, .undetermined)
+        XCTAssertEqual(DecodedDocumentText(decoding: data).encoding.kind, .undetermined)
     }
 
     func testWesternSingleByteTextIsNotConverted() {
-        XCTAssertEqual(decode(Array("caf".utf8) + [0xE9] + Array(" au lait\n".utf8)).encoding, .undetermined)
+        XCTAssertEqual(decode(Array("caf".utf8) + [0xE9] + Array(" au lait\n".utf8)).encoding.kind, .undetermined)
     }
 }

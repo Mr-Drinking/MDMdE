@@ -72,8 +72,8 @@ final class DocumentSessionTests: XCTestCase {
         let legacy = try XCTUnwrap("原文。\n".data(using: .utf16))
         try legacy.write(to: url)
         let session = await openSession(url)
-        XCTAssertTrue(session.encoding.canConvertToUTF8)
-        session.confirmConvertToUTF8AndEdit()
+        XCTAssertNotNil(session.encoding.shownAs)
+        await session.convertToUTF8AndEdit(from: session.encoding.shownAs ?? "")
         session.applyExternalBatchReplacement("编辑。\n\n")
 
         let saved = await session.flushSaveIfNeeded()
@@ -106,7 +106,7 @@ final class DocumentSessionTests: XCTestCase {
             XCTAssertTrue(session.currentText.contains("下午去了一趟图书馆。"))
             let unopened = try await WorkspaceStore.loadText(from: url)
             XCTAssertEqual(unopened, session.currentText)
-            session.confirmConvertToUTF8AndEdit()
+            await session.convertToUTF8AndEdit(from: session.encoding.shownAs ?? "")
             session.applyExternalBatchReplacement("改过的字")
             XCTAssertFalse(session.canEdit || session.hasUnsavedChanges)
             await session.scheduleExternalModificationCheck(force: true).value
@@ -848,11 +848,11 @@ final class DocumentSessionTests: XCTestCase {
         let legacyURL = directory.appending(path: "旧编码.md")
         try XCTUnwrap("旧编码正文。\n".data(using: .utf16)).write(to: legacyURL)
         let legacy = await openSession(legacyURL, path: "笔记/旧编码.md")
-        XCTAssertTrue(legacy.encoding.canConvertToUTF8)
+        XCTAssertNotNil(legacy.encoding.shownAs)
         legacy.detach(.deletedRemotely)
         let revisionBefore = legacy.mutationRevision
-        legacy.confirmConvertToUTF8AndEdit()
-        XCTAssertTrue(legacy.encoding.canConvertToUTF8, "原件已经没了，不该再放开编辑")
+        await legacy.convertToUTF8AndEdit(from: legacy.encoding.shownAs ?? "")
+        XCTAssertNotNil(legacy.encoding.shownAs, "原件已经没了，不该再放开编辑")
         XCTAssertEqual(legacy.mutationRevision, revisionBefore)
         XCTAssertFalse(legacy.hasUnsavedChanges, "没有改动的已删文稿不该变成有改动")
         await legacy.discardAndCloseDocument()
@@ -1079,7 +1079,7 @@ final class DocumentSessionTests: XCTestCase {
         win.openFile(legacyPath)
         let legacy = try XCTUnwrap(win.documentSession(for: legacyPath))
         try await waitUntil { legacy.isLoaded }
-        XCTAssertTrue(legacy.encoding.canConvertToUTF8)
+        XCTAssertNotNil(legacy.encoding.shownAs)
         let legacyFlushed = await legacy.flushSaveIfNeeded()
         XCTAssertTrue(legacyFlushed)
         let legacyTab = win.selectedID
@@ -1095,7 +1095,7 @@ final class DocumentSessionTests: XCTestCase {
         win.openFile(importedPath)
         let imported = try XCTUnwrap(win.documentSession(for: importedPath))
         try await waitUntil { imported.isLoaded }
-        XCTAssertTrue(imported.encoding.canConvertToUTF8)
+        XCTAssertNotNil(imported.encoding.shownAs)
         let importedTab = win.selectedID
         win.closeTab(importedTab)
         try await waitUntil { !win.tabs.contains { $0.id == importedTab } }

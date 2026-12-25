@@ -325,12 +325,12 @@ final class WindowDialogTests: XCTestCase {
         await app.store.rescanAllWorkspacesAsync()
         app.second.openFile(legacy)
         let old = try await loadedSession(legacy, in: app.second)
-        XCTAssertTrue(old.encoding.canConvertToUTF8)
+        XCTAssertNotNil(old.encoding.shownAs)
         // 问着的时候原件在别处坏了一个字节：不能转换了，撤下；晚到的确认也不算
         let url = try XCTUnwrap(app.store.url(for: legacy)), intact = try Data(contentsOf: url)
         var damaged = Data("中文内容，坏了一个字节，不能转换。\n".utf8)
         damaged.remove(at: 7)
-        let convert = PendingDocumentAction(path: legacy, sessionID: old.id, revision: old.mutationRevision)
+        let convert = PendingDocumentAction(path: legacy, sessionID: old.id, revision: old.mutationRevision, shownText: old.textRevision)
         win.ask(.utf8Convert(convert))
         try damaged.write(to: url)
         await old.scheduleExternalModificationCheck(force: true).value
@@ -341,10 +341,10 @@ final class WindowDialogTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), damaged)
         try intact.write(to: url)
         await old.scheduleExternalModificationCheck(force: true).value
-        XCTAssertTrue(old.encoding.canConvertToUTF8)
+        XCTAssertNotNil(old.encoding.shownAs)
 
-        win.ask(.utf8Convert(PendingDocumentAction(path: legacy, sessionID: old.id, revision: old.mutationRevision)))
-        old.confirmConvertToUTF8AndEdit()
+        win.ask(.utf8Convert(PendingDocumentAction(path: legacy, sessionID: old.id, revision: old.mutationRevision, shownText: old.textRevision)))
+        await old.convertToUTF8AndEdit(from: old.encoding.shownAs ?? "")
         try await waitUntil { win.pendingUTF8Convert == nil }
     }
 

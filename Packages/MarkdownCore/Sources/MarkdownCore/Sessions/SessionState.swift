@@ -39,6 +39,8 @@ extension DocumentSessionCore {
         var writingOriginal = false
         var closing = false
         var resolving = false
+        /// 正在转成 UTF-8：另存原件要等写盘。
+        var converting = false
         var copy: DocumentSaveSnapshot?
         private(set) var exit: Exit?
 

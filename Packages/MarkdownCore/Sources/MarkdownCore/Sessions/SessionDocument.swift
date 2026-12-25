@@ -56,6 +56,10 @@ public protocol SessionDocument: SessionFileEvents {
     var isOriginalClosed: Bool { get }
     var hasConflictVersions: Bool { get }
     var encoding: DocumentEncoding { get }
+    /// 能换编码的只读稿留着原始字节，别的为空。
+    var originalBytes: Data? { get }
+    /// 用户给这篇选定的编码。打开、系统自己重读都照它读（`DecodedDocumentText.init(decoding:preferring:)`）。
+    var chosenEncoding: String? { get set }
     var fileModificationDate: Date? { get set }
     var lastWrittenModificationDate: Date? { get }
     var lastSavedContents: (text: DocumentSaveSnapshot, encoding: DocumentEncoding) { get }

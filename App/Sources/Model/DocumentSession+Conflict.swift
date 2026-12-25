@@ -26,7 +26,7 @@ extension DocumentSession {
 
     private func reloadDisk() async {
         guard let diskResult = await readForResolving(orToast: "无法读取磁盘上的版本，请稍后重试。") else { return }
-        let decoded = DecodedDocumentText(decoding: diskResult.data)
+        let decoded = decode(diskResult.data)
         let snapshotVersions = document.unresolvedConflictVersions()
         let localUnsavedData = unsavedLocalDataForBackup
         guard await saveConflictBackups(
@@ -108,7 +108,7 @@ extension DocumentSession {
 
     private func chooseVersion(at versionURL: URL, replaceItem: @escaping @Sendable (URL) throws -> Void) async {
         guard let data = await readForResolving(versionURL, orToast: "无法读取所选冲突版本，请稍后重试。")?.data else { return }
-        let chosenDecoded = DecodedDocumentText(decoding: data)
+        let chosenDecoded = decode(data)
         let snapshotVersions = document.unresolvedConflictVersions()
         let otherVersions = snapshotVersions.filter { $0.url.standardizedFileURL != versionURL.standardizedFileURL }
         let diskResult = await coordinatedReadDataWithModDate()

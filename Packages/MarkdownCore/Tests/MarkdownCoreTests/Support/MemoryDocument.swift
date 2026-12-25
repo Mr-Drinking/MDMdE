@@ -18,6 +18,8 @@ final class MemoryDocument: SessionDocument {
     var isEditingDisabled = false
     var hasConflictVersions = false
     var encoding = DocumentEncoding.utf8
+    private(set) var originalBytes: Data?
+    var chosenEncoding: String?
     var fileModificationDate: Date?
     var lastWrittenModificationDate: Date?
     var lastSavedContents = (text: DocumentSaveSnapshot(loadedText: ""), encoding: DocumentEncoding.utf8)
@@ -96,6 +98,7 @@ final class MemoryDocument: SessionDocument {
     func acceptDiskContents(_ decoded: DecodedDocumentText) {
         text = decoded.text
         encoding = decoded.encoding
+        originalBytes = decoded.original
         lastSavedContents = (DocumentSaveSnapshot(loadedText: decoded.text, fingerprint: decoded.fingerprint), decoded.encoding)
         files.noteAdopted(decoded.text, at: fileURL)
     }
@@ -118,10 +121,10 @@ final class MemoryDocument: SessionDocument {
         isOriginalClosed = false
         fileModificationDate = disk.modDate
         if hasOpened {
-            onExternalReload?(DecodedDocumentText(decoding: disk.data))
+            onExternalReload?(DecodedDocumentText(decoding: disk.data, preferring: chosenEncoding))
         } else {
             hasOpened = true
-            acceptDiskContents(DecodedDocumentText(decoding: disk.data))
+            acceptDiskContents(DecodedDocumentText(decoding: disk.data, preferring: chosenEncoding))
         }
         onOpened?()
         return true
@@ -167,7 +170,7 @@ final class MemoryDocument: SessionDocument {
         defer { setEditingDisabled(false) }
         await beforeDelivery()
         guard !isOriginalClosed else { return }
-        onExternalReload?(DecodedDocumentText(decoding: disk.data))
+        onExternalReload?(DecodedDocumentText(decoding: disk.data, preferring: chosenEncoding))
         fileModificationDate = disk.modDate
         await Task.yield()
         clearChanges()

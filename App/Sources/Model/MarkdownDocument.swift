@@ -5,7 +5,7 @@
 // 每篇打开的文稿对应一个 UIDocument（ADR-007）：
 //   · 自动保存、安全原子写入；
 //   · 读入怎么认编码在 `MarkdownCore.DecodedDocumentText`；
-//   · 不是 UTF-8 的以只读态打开：完好的旧编码由用户确认「转为 UTF-8 并编辑」后才允许写盘，有损坏的不能转换；
+//   · 不是 UTF-8 的以只读态打开：旧编码由用户核对文字、确认「转为 UTF-8 并编辑」后才允许写盘，有损坏的不能转换；
 //   · 外部修改冲突期间严格锁死写盘（暂停 autosave 与保存），覆写 presentedItemDidChange 感知前台外部修改，
 //     支持 NSFileVersion 冲突版本查看与解决，每次落盘同步回调更新修改时间。
 
@@ -161,6 +161,8 @@ final class MarkdownDocument: UIDocument {
 
     /// 最近一次读入的原件是什么编码。
     private(set) var encoding = DocumentEncoding.utf8
+    private(set) var originalBytes: Data?
+    var chosenEncoding: String?
 
     /// 是否已经完成首次打开。
     private(set) var hasOpened = false
@@ -483,7 +485,7 @@ final class MarkdownDocument: UIDocument {
             throw CocoaError(.fileReadCorruptFile)
         }
 
-        let decoded = DecodedDocumentText(decoding: rawData)
+        let decoded = DecodedDocumentText(decoding: rawData, preferring: chosenEncoding)
         if hasOpened {
             onExternalReload?(decoded)
         } else {
@@ -495,6 +497,7 @@ final class MarkdownDocument: UIDocument {
     func acceptDiskContents(_ decoded: DecodedDocumentText) {
         lastNormalizationReport = decoded.report
         encoding = decoded.encoding
+        originalBytes = decoded.original
         text = decoded.text
         writeState.recordSavedSnapshot(DocumentSaveSnapshot(loadedText: decoded.text, fingerprint: decoded.fingerprint), encoding: decoded.encoding)
     }

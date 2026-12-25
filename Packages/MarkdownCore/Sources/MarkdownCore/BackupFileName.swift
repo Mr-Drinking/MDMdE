@@ -26,6 +26,11 @@ public enum BackupFileName {
         boundedBaseName(stem: stem, suffix: " (未保存的更改 \(stamp))", ext: ext)
     }
 
+    /// 转成 UTF-8 之前另存的原件：`<原名> (转换前的原件 <时间>)`。
+    public static func originalBeforeConversion(stem: String, stamp: String, ext: String) -> String {
+        boundedBaseName(stem: stem, suffix: " (转换前的原件 \(stamp))", ext: ext)
+    }
+
     /// 清理备份文件名中的路径分隔符、控制符与换行（设备名里组合表情的零宽连接符留着），并按字符边界截断至给定 UTF-8 字节上限。
     public static func sanitizedComponent(_ raw: String, maxUTF8Bytes: Int) -> String {
         var cleaned = String.UnicodeScalarView()

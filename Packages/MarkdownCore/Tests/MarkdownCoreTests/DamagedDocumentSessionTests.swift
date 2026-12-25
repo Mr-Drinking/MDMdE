@@ -59,7 +59,7 @@ final class DamagedDocumentSessionTests: XCTestCase {
 
         // 按钮不在，晚到的确认、别处调用也不放行
         let revision = session.mutationRevision
-        session.confirmConvertToUTF8AndEdit()
+        await session.convertShownText()
         XCTAssertEqual(session.encoding, .damaged)
         XCTAssertEqual(session.mutationRevision, revision)
         session.applyExternalBatchReplacement("改过的字\n")
@@ -95,7 +95,7 @@ final class DamagedDocumentSessionTests: XCTestCase {
         files.writeExternally(bytes, at: url)
         await session.scheduleExternalModificationCheck().value
         XCTAssertEqual(session.encoding, .damaged)
-        session.confirmConvertToUTF8AndEdit()
+        await session.convertShownText()
         XCTAssertFalse(session.canEdit)
         await files.clock.advance(by: 20000)
         XCTAssertEqual(files.data(at: url), bytes)
@@ -105,7 +105,7 @@ final class DamagedDocumentSessionTests: XCTestCase {
     func testIntactLegacyOriginalStillConverts() async throws {
         let session = try await open(gb18030)
         XCTAssertFalse(session.canEdit)
-        session.confirmConvertToUTF8AndEdit()
+        await session.convertShownText()
         XCTAssertTrue(session.canEdit)
         session.applyExternalBatchReplacement(session.currentText + "续写。\n")
         await files.clock.advance(by: 5000)
@@ -122,7 +122,7 @@ final class DamagedDocumentSessionTests: XCTestCase {
         await session.scheduleExternalModificationCheck(force: true).value
         XCTAssertFalse(session.hasUnsavedChanges || document.hasUnsavedChanges)
 
-        session.confirmConvertToUTF8AndEdit()
+        await session.convertShownText()
         await document.rereadBySystem()
         await session.scheduleExternalModificationCheck(force: true).value
         XCTAssertTrue(session.hasUnsavedChanges)
@@ -300,8 +300,8 @@ final class DamagedDocumentSessionTests: XCTestCase {
 
     // MARK: - 随机序列
 
-    /// 原件在好的、两种坏的、写着 U+FFFD 的、旧编码的之间随机变，中间夹着输入、转换、保存、冲突处理和写入故障。
-    /// 不变量：会话盖掉的每一份读不全的字节，都在某份冲突副本里；故障停下以后能接着写、关得掉。
+    /// 原件在好的、两种坏的、写着 U+FFFD 的、两种旧编码的之间随机变，中间夹着输入、换编码、转换、保存、冲突处理和写入故障。
+    /// 不变量：会话盖掉的每一份不是 UTF-8 的字节，都原样留在某份副本里；故障停下以后能接着写、关得掉。
     func testRandomDamageSequencesNeverLoseBytes() async throws {
         let lossy = String(decoding: damaged(at: 10), as: UTF8.self)
         // 坏在同一个字上的两种坏法，显示出来一样
@@ -309,9 +309,10 @@ final class DamagedDocumentSessionTests: XCTestCase {
         other.replaceSubrange(9...10, with: Data(intact.utf8)[9...9])
         XCTAssertEqual(String(decoding: other, as: UTF8.self), lossy)
         other[9] = 0xE9
-        let versions = [Data(intact.utf8), damaged(at: 10), other, Data(lossy.utf8), gb18030, Data("另一篇好的。\n".utf8)]
-        let unreadable = versions.filter { !DecodedDocumentText(decoding: $0).encoding.isIntact }
-        XCTAssertEqual(unreadable.count, 2)
+        let versions = [Data(intact.utf8), damaged(at: 10), other, Data(lossy.utf8), gb18030, Data("另一篇好的。\n".utf8),
+                        try XCTUnwrap("今日は庭園の本を二冊借りた。\n".data(using: .japaneseEUC))]
+        let legacy = versions.filter { DecodedDocumentText(decoding: $0).encoding != .utf8 }
+        XCTAssertEqual(legacy.count, 4)
 
         let seeds = SequenceRun.seeds("DAMAGE")
         for seed in seeds {
@@ -331,11 +332,11 @@ final class DamagedDocumentSessionTests: XCTestCase {
             func violation() -> String? {
                 if document.readCollisions > 0 { return "系统的重读在途，会话又叫它读了一次" }
                 let copies = files.copies.compactMap(files.data(at:))
-                return files.overwritten.contains { unreadable.contains($0) && !copies.contains($0) } ? "盖掉了坏稿的字节，没有留副本" : nil
+                return files.overwritten.contains { legacy.contains($0) && !copies.contains($0) } ? "盖掉了不是UTF-8的字节，没有留副本" : nil
             }
 
             for step in 0..<24 {
-                switch Int.random(in: 0..<13, using: &rng) {
+                switch Int.random(in: 0..<15, using: &rng) {
                 case 0...2:
                     let index = Int.random(in: versions.indices, using: &rng)
                     trace.record("外部写成第\(index)份")
@@ -347,7 +348,7 @@ final class DamagedDocumentSessionTests: XCTestCase {
                     session.userEdited(text) {}
                 case 5:
                     trace.record("转换")
-                    session.confirmConvertToUTF8AndEdit()
+                    tasks.append(Task { await session.convertShownText() })
                 case 6:
                     trace.record("保存")
                     tasks.append(Task { _ = await session.flushSaveIfNeeded() })
@@ -365,6 +366,10 @@ final class DamagedDocumentSessionTests: XCTestCase {
                     let turns = Int.random(in: 0...12, using: &rng)
                     trace.record("系统自行重读，读到后隔\(turns)拍交出")
                     tasks.append(Task { await document.rereadBySystem { for _ in 0..<turns { await Task.yield() } } })
+                case 12...13:
+                    let id = ["GB18030", "EUC-JP", "Windows-1251", "CP437"].randomElement(using: &rng)!
+                    trace.record("换成\(id)")
+                    session.chooseEncoding(id)
                 default:
                     let milliseconds = Int.random(in: 0...3000, using: &rng)
                     trace.record("推进\(milliseconds)毫秒")
@@ -395,7 +400,7 @@ final class DamagedDocumentSessionTests: XCTestCase {
             if keepingMine, session.encoding.isReadOnly { return }
             let mine = session.latestTextSnapshot()
             guard let disk = await session.coordinatedReadDataWithModDate(), session.isStillResolvable else { return }
-            let decoded = DecodedDocumentText(decoding: disk.data)
+            let decoded = session.decode(disk.data)
             guard await session.saveConflictBackups(
                 for: [], excludingContents: keepingMine ? ConflictContent(editorText: mine) : ConflictContent(decoded),
                 extraDiskData: keepingMine ? disk.data : nil,

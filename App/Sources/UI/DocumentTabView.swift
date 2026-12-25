@@ -630,14 +630,19 @@ private struct DocumentSessionContentView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
-        if session.encoding.canConvertToUTF8 {
-            BannerCard(tint: .blue, symbol: "lock.fill") { text } actions: {
-                Button("转为UTF-8并编辑…") {
-                    model.ask(.utf8Convert(PendingDocumentAction(
-                        path: path, sessionID: session.id, revision: session.mutationRevision
-                    )))
+        if session.encoding.isSelectable {
+            let isSure = session.encoding.legacyName != nil
+            BannerCard(tint: isSure ? .blue : .orange, symbol: isSure ? "lock.fill" : "exclamationmark.triangle.fill") { text } actions: {
+                EncodingMenu(session: session)
+                if session.encoding.shownAs != nil {
+                    Button("转为UTF-8并编辑…") {
+                        model.ask(.utf8Convert(PendingDocumentAction(
+                            path: path, sessionID: session.id, revision: session.mutationRevision, shownText: session.textRevision
+                        )))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!session.canChooseEncoding)
                 }
-                .buttonStyle(.borderedProminent)
             }
         } else {
             BannerCard(tint: .orange, symbol: "exclamationmark.triangle.fill") { text } actions: { EmptyView() }
@@ -747,7 +752,8 @@ struct BannerCard<Content: View, Actions: View>: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .padding(14)
         .frame(maxWidth: 640)
-        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        // 不用`.interactive()`：卡片上的菜单（编码、选择版本）弹出来盖着卡片的那一截，会点不中
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .accessibilityElement(children: .contain)
     }
 }

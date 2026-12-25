@@ -47,6 +47,10 @@ public struct SessionBackup: Codable, Sendable {
     public let tabIDs: [UUID]
     /// 旧备份没有此字段，空值不编码，保持原校验和。冲突未处理时不能仅凭磁盘字节相同恢复写入。
     var unresolvedConflict: Bool? = nil
+    /// `legacyEncoding` 是用户看过、确认了的，恢复时照它读原件。旧备份没有此字段，那里面记的是 App 自己认的，可能认错，仍要和现在认出来的对得上。
+    var isEncodingConfirmed: Bool? = nil
+
+    var confirmedEncoding: String? { isEncodingConfirmed == true ? legacyEncoding : nil }
 
     public static func digest(_ bytes: Data) -> Data {
         #if canImport(CryptoKit)

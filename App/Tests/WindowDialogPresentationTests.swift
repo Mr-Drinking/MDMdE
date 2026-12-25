@@ -862,7 +862,7 @@ final class WindowDialogPresentationTests: XCTestCase {
         model.openFile("笔记/旧编码.md")
         let session = try XCTUnwrap(model.documentSession(for: "笔记/旧编码.md"))
         try await waitUntil("打开旧编码") { session.isLoaded }
-        XCTAssertTrue(session.encoding.canConvertToUTF8)
+        XCTAssertNotNil(session.encoding.shownAs)
         return session
     }
 

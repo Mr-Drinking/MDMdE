@@ -9,7 +9,8 @@
 | 文件 | 管什么 |
 | --- | --- |
 | [open-and-workspaces.md](open-and-workspaces.md) | 工作区的种类与分区、打开与导入、外部文件夹（书签、挂载、取名）、文件类型、路径的显示与输入 |
-| [sessions-and-saving.md](sessions-and-saving.md) | 文稿会话、编码、保存、外部修改与冲突、和原件断开、补救框、外部移动与文件变化通道、iCloud整块冻结与恢复、多窗口 |
+| [sessions-and-saving.md](sessions-and-saving.md) | 文稿会话、保存、外部修改与冲突、和原件断开、补救框、外部移动与文件变化通道、iCloud整块冻结与恢复、多窗口 |
+| [encoding.md](encoding.md) | 不是UTF-8的原件怎么认、怎么选编码、怎么转成UTF-8 |
 | [dialogs-and-notices.md](dialogs-and-notices.md) | 提示框、文件选择器、快速查看怎么排队、目标变了怎么办，后台出的错用横幅 |
 | [file-operations.md](file-operations.md) | 删除、移动、拷贝、同名替换、被文稿挡下、文件名规则、附件与图片粘贴、剪贴板 |
 | [icloud-and-sync.md](icloud-and-sync.md) | 专属iCloud容器、开关、「斟酌笔记」、与Git互斥、设置与收藏同步、收藏的显示 |

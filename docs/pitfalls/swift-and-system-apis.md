@@ -5,6 +5,10 @@
 - Xcode 27.3在通用模拟器构建界面测试包时也运行App Intents元数据提取。若只在`MDMdEUITests`看到`Metadata extraction skipped, no AppIntents.framework dependency found`，核对该测试目标的系统框架依赖（`project.yml`）。正式App无需为此加依赖。
 
 - Swift 调不了 C 的可变参数函数，比如 libgit2 的 `git_libgit2_opts`：要在 C 里包一层不带可变参数的函数。
+- 旧编码（iOS 27.3模拟器，和同时期的macOS对照过）：
+  - `String.localizedName(of:)`在iOS上只认Unicode那几种，GB 18030、Big5这些都返回空字符串；macOS上有名字。`availableStringEncodings`也不一样，iOS有88种，macOS有105种。
+  - 同一种编码两边的宽严不同：遇到代码页950没定义的字节，macOS读不出（返回`nil`），iOS读成私用区的字，不报错，显示时那些字就没了。
+    要判断读没读通，解出来以后再查有没有私用区、未分配的码点和0x80以上的控制字符（`LegacyEncoding.read`）。认编码的改动要在模拟器上跑，不能只看`swift test`。
 - 系统框架的行为看不懂时，在自己的代码里下断点看调用栈里的方法名，或者对框架方法下符号断点。
 - App数据容器的绝对地址会变，不要存进偏好或磁盘留到下次启动比。iOS 27.3模拟器上每次`simctl install`（同版本重装、升级、降级都算）都换一个目录名，
   里面的文件原样搬过去，inode和时间不变；真机更新App时变不变**未验证**。苹果DTS说iOS一直是这样，什么时候变没有文档，不该用绝对地址记自家容器里的东西

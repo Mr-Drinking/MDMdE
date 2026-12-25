@@ -205,8 +205,16 @@ extension WindowModel {
     }
 
     func confirmUTF8Conversion(_ request: PendingDocumentAction) {
-        guard finishDialog(request.id) else { return }
-        request.target(in: sessions)?.confirmConvertToUTF8AndEdit()
+        guard finishDialog(request.id), let session = request.target(in: sessions), let encoding = session.encoding.shownAs else { return }
+        Task {
+            switch await session.convertToUTF8AndEdit(from: encoding, showing: request.shownText) {
+            case .converted: break
+            // 关了、断开了、进了冲突的，有别的提示
+            case .outdated: if session.canChooseEncoding { showToast("文稿刚刚有变化，没有转换。请核对文字后重试。") }
+            case .unreadable: showToast("无法读取原文件，请稍后重试。")
+            case .copyFailed: showToast("无法另存原件，没有转换。请检查磁盘空间或权限后重试。")
+            }
+        }
     }
 
     /// 被打开着的文稿挡下了：直接打开那一篇。提示框可能弹在设置、大纲这些表单上，先收起表单。
@@ -265,7 +273,7 @@ extension WindowModel {
             sessions.session(id: request.sessionID)?.needsAttentionBeforeLeaving != true
                 || !tabs.contains { request.tabIDs.contains($0.id) && sessionIDByTab[$0.id] == request.sessionID }
         case .conflictReload(let request): request.target(in: sessions)?.hasExternalConflict != true
-        case .utf8Convert(let request): request.target(in: sessions)?.encoding.canConvertToUTF8 != true
+        case .utf8Convert(let request): request.target(in: sessions)?.encoding.shownAs == nil
         case .deleteSection(let request): request.target(in: sessions) == nil
         // 标题里写着名字，换了名字也作废
         case .removeWorkspace(let request):

@@ -277,6 +277,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         let created = create()
         guard created.id == draft.id, created.logicalPath == path else { return nil }
         created.pendingRecovery = draft
+        created.backing.chosenEncoding = draft.confirmedEncoding
         if shouldRestoreFrozen {
             created.freeze(generation: max(freezeGeneration, 1))
         } else if !attach {

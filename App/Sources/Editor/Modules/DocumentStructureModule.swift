@@ -42,7 +42,7 @@ final class DocumentStructureModule: EditorModule {
         resetIndex(for: textView.text ?? "")
     }
 
-    /// 在写入 textView.text 之前预先重建跨段索引，确保首屏 YAML 头、代码块与 $$ 公式块首次渲染即命中底色样式。
+    /// 在写入 textView.text 之前预先重建跨段索引，确保首屏 YAML 头、代码块与 $$ 公式块首次渲染就是代码的样式。
     func resetIndex(for text: String) {
         index.reset(text: text)
         styledCodeBlocks = index.codeBlocks

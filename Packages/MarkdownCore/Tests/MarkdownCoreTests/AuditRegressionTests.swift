@@ -363,7 +363,7 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertEqual(match, .missing(suggestedPath: nil))
     }
 
-    func testCodeBlockMapRestylesYAMLFrontmatterCloseAndIndentedBlockShrink() {
+    func testCodeBlockMapRestylesYAMLFrontmatterCloseAndIndentedBlockShrink() throws {
         // 闭合 YAML 头：必须从 0 起重套整段 frontmatter
         let openYAML = "---\ntitle: hi\n--"
         let oldMap = CodeBlockMap(text: openYAML)
@@ -377,13 +377,12 @@ final class AuditRegressionTests: XCTestCase {
         let breakDirty = CodeBlockMap(text: openYAML).restyleRange(comparedTo: CodeBlockMap(text: closedYAML), edit: brokenEdit)
         XCTAssertEqual(breakDirty?.location, 0)
 
-        // 缩短缩进代码块尾部：必须回退覆盖新末行以重绘下圆角
+        // 缩短缩进代码块尾部：不再是代码的那一行必须重套
         let twoLineCode = "    a\n    b\n"
         let unindented = "    a\nb\n"
         let shrinkEdit = TextEdit(range: NSRange(location: 6, length: 0), changeInLength: -4)
         let shrinkDirty = CodeBlockMap(text: unindented).restyleRange(comparedTo: CodeBlockMap(text: twoLineCode), edit: shrinkEdit)
-        XCTAssertNotNil(shrinkDirty)
-        XCTAssertLessThan(shrinkDirty!.location, 6, "应覆盖前一行 `    a\\n` 以重绘 .bottom 圆角")
+        XCTAssertEqual(try XCTUnwrap(shrinkDirty), NSRange(location: 6, length: 2))
     }
 
     func testParagraphIndexRestylesPrecedingLineWhenSetextOrMultilineEmphasisBreaks() {

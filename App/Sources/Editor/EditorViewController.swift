@@ -28,7 +28,6 @@ final class EditorViewController: UIViewController,
     private var stylingModule: StylingModule!
     private var lineNumberModule: LineNumberModule!
     private var listModule: ListEditingModule!
-    private var codeBackgroundModule: CodeBackgroundModule!
     private var formatBarModule: FormatBarModule!
     private var clipboardModule: ClipboardModule!
     private var linkActionModule: LinkActionModule!
@@ -298,7 +297,6 @@ final class EditorViewController: UIViewController,
         structureModule = DocumentStructureModule(textView: textView)
         stylingModule = StylingModule(textView: textView, structure: structureModule, preferences: preferences)
         lineNumberModule = LineNumberModule(textView: textView, structure: structureModule, preferences: preferences)
-        codeBackgroundModule = CodeBackgroundModule(textView: textView)
         listModule = ListEditingModule(textView: textView, structure: structureModule) { [weak self] in
             self?.handleTextDidChange()
         }
@@ -338,7 +336,6 @@ final class EditorViewController: UIViewController,
         modules = [
             structureModule,
             stylingModule,
-            codeBackgroundModule,
             lineNumberModule,
             listModule,
             formatBarModule,
@@ -429,7 +426,6 @@ final class EditorViewController: UIViewController,
             characterWidth: Double(stylingModule.characterWidth), punctuationExcess: Double(stylingModule.punctuationExcess),
             scale: Double(max(1, traitCollection.displayScale))
         )
-        codeBackgroundModule.place(gridWidth: column.gridWidth, outset: column.blockOutset)
         // 文末到底边留的空。键盘、格式条盖住的那一截算在 contentInset 里（`updateBottomInset`），这里只要剩下的
         let covered = keyboardOverlapHeight, left = safeLeadingInset + column.leading
         let insets = UIEdgeInsets(
@@ -886,7 +882,7 @@ final class EditorViewController: UIViewController,
         loadViewIfNeeded()
         isProgrammaticReload = true
         keptTopLine = nil
-        // 先于 textView.text 赋值重建跨段代码块/公式块/YAML 索引，避免首屏段落首次生成时漏掉底色；
+        // 先于 textView.text 赋值重建跨段代码块/公式块/YAML 索引，避免首屏段落首次生成时漏掉代码的样式；
         // 随后通知其余模块重载，避免 DocumentStructureModule 重复解析整篇文档
         structureModule.resetIndex(for: text)
         textView.text = text

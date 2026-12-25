@@ -8,18 +8,6 @@
 
 import Foundation
 
-/// 代码块段落位于整块圆角卡片的上边、下边还是中间。
-public struct CodeBlockEdges: OptionSet, Equatable, Hashable, Sendable {
-    public let rawValue: Int
-
-    public init(rawValue: Int) {
-        self.rawValue = rawValue
-    }
-
-    public static let top = CodeBlockEdges(rawValue: 1 << 0)
-    public static let bottom = CodeBlockEdges(rawValue: 1 << 1)
-}
-
 /// GitHub 提示块类型（`> [!NOTE]` 等）。
 public enum GitHubAlertKind: String, Equatable, Hashable, Sendable {
     case note = "NOTE"
@@ -32,7 +20,8 @@ public enum GitHubAlertKind: String, Equatable, Hashable, Sendable {
 /// 单个段落的块级类型。
 public enum ParagraphBlockKind: Equatable, Hashable, Sendable {
     case paragraph
-    case codeBlock(edges: CodeBlockEdges)
+    /// 代码块、YAML 头、`$$` 公式块里的一段。`markerRanges` 是标记（围栏、`---`、`$$`），其余都是内容。
+    case codeBlock(markerRanges: [NSRange])
     case heading(level: Int, markerRange: NSRange, closingMarkerRange: NSRange?)
     case blockquote(level: Int, markerRange: NSRange, alert: GitHubAlertKind?, alertMarkerRange: NSRange?)
     case listItem(markerRange: NSRange, checkboxRange: NSRange?, isChecked: Bool?)

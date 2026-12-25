@@ -7,6 +7,7 @@ import ImageIO
 import MarkdownCore
 import UIKit
 import UniformTypeIdentifiers
+import WebKit
 import XCTest
 @testable import MDMdE
 
@@ -18,7 +19,8 @@ final class EditorInteractionTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(80))
     }
 
-    func testMarkedTextUsesQuoteColorOnlyWhileInsideQuote() throws {
+    /// 组着字，颜色和选好字以后一样：标题、引用、行内代码、围栏的语言名、链接，第一个字母起就对。和正文一样的（代码块、公式也是）照系统的来。
+    func testMarkedTextHasTheColorItWillEndUpWith() throws {
         let editor = EditorViewController(preferences: EditorPreferences())
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
@@ -29,39 +31,61 @@ final class EditorInteractionTests: XCTestCase {
             window.isHidden = true
         }
         let view = editor.textView
-        editor.loadDocumentText("> 引用", restoreCaret: 4, restoreScrollY: nil)
         view.becomeFirstResponder()
         let layout = try XCTUnwrap(view.textLayoutManager)
 
-        // 段落副本的颜色在修复前也是灰色，只有实际绘制时能看出组字串被系统画成了黑色。
+        // 段落副本的颜色在修复前也是对的，只有实际绘制时能看出组字串被系统画成了黑色。
         func renderedLine() throws -> Data {
             view.layoutIfNeeded()
             layout.ensureLayout(for: layout.documentRange)
-            let fragment = try XCTUnwrap(layout.textLayoutFragment(for: layout.documentRange.location))
-            let line = try XCTUnwrap(fragment.textLineFragments.first)
+            let caret = try XCTUnwrap(layout.textContentManager?.location(layout.documentRange.location, offsetBy: view.primarySelectedRange.location - 1))
+            let line = try XCTUnwrap(layout.textLayoutFragment(for: caret)?.textLineFragments.first)
             return UIGraphicsImageRenderer(size: CGSize(width: 240, height: 60)).pngData { context in
                 line.draw(at: CGPoint(x: 4, y: 32), in: context.cgContext)
             }
         }
 
-        view.setMarkedText("pin", selectedRange: NSRange(location: 3, length: 0))
-        XCTAssertNotNil(view.markedTextRange)
-        let composing = try renderedLine()
-        view.unmarkText()
-        XCTAssertEqual(try renderedLine(), composing)
-        view.setAttributedMarkedText(NSAttributedString(string: "音"), selectedRange: NSRange(location: 1, length: 0))
-        XCTAssertNotNil(view.markedTextRange)
-        let choosing = try renderedLine()
-        view.unmarkText()
-        XCTAssertEqual(try renderedLine(), choosing)
-        XCTAssertEqual(view.text, "> 引用pin音")
-        XCTAssertEqual(view.textStorage.attribute(.foregroundColor, at: 4, effectiveRange: nil) as? UIColor,
-                       view.textStorage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+        // `|` 是光标
+        for before in [
+            "# 标题|", "标题|\n===", "# 标题$x|$", "> 引用|", "前`代码|`后", "前`|`后", "> 引用`|代码`", "字<kbd>键|</kbd>",
+            "```|", "~~~|\n代码\n~~~", "[链接|](https://a.b)", "~~删掉|~~", "- [x] 完成|",
+        ] {
+            let parts = before.components(separatedBy: "|"), caret = parts[0].utf16.count
+            editor.loadDocumentText(parts.joined(), restoreCaret: caret, restoreScrollY: nil)
+            view.selectedRanges = [NSRange(location: caret, length: 0)]
+            view.setMarkedText("pin", selectedRange: NSRange(location: 3, length: 0))
+            XCTAssertNotNil(view.markedTextRange, before)
+            XCTAssertNotNil(view.markedTextColor?("pin"), before)
+            let composing = try renderedLine()
+            view.unmarkText()
+            XCTAssertEqual(try renderedLine(), composing, before)
+            view.setAttributedMarkedText(NSAttributedString(string: "音"), selectedRange: NSRange(location: 1, length: 0))
+            XCTAssertNotNil(view.markedTextRange, before)
+            let choosing = try renderedLine()
+            view.unmarkText()
+            XCTAssertEqual(try renderedLine(), choosing, before)
+            XCTAssertEqual(view.text, parts.joined(separator: "pin音"))
+            XCTAssertEqual(view.textStorage.attribute(.foregroundColor, at: caret, effectiveRange: nil) as? UIColor,
+                           view.textStorage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor, "\(before)，颜色写进了文本存储")
+        }
 
-        editor.loadDocumentText("> 引用\n", restoreCaret: 5, restoreScrollY: nil)
-        XCTAssertNil(view.markedTextColor?())
-        editor.loadDocumentText("```\n> code\n```", restoreCaret: 10, restoreScrollY: nil)
-        XCTAssertNil(view.markedTextColor?())
+        // 自己带着颜色来的（英文键盘的行内预测，还没打的字是灰的）原样画，不跟着变成代码的颜色
+        editor.loadDocumentText("`let`", restoreCaret: 4, restoreScrollY: nil)
+        view.selectedRanges = [NSRange(location: 4, length: 0)]
+        let predicted = NSMutableAttributedString(string: "ter")
+        predicted.addAttribute(.foregroundColor, value: UIColor.systemGray, range: NSRange(location: 1, length: 2))
+        view.setAttributedMarkedText(predicted, selectedRange: NSRange(location: 1, length: 0))
+        let predicting = try renderedLine()
+        view.setAttributedMarkedText(NSAttributedString(string: "ter"), selectedRange: NSRange(location: 1, length: 0))
+        XCTAssertNotEqual(try renderedLine(), predicting)
+        view.unmarkText()
+
+        for before in ["> 引用\n|", "前`代码`后|", "|前`代码`", "# 标题\n|", "- 列表|", "```\n代码|\n```", "```\n|", "---\nt: |\n---", "    代码|", "前$x|$"] {
+            let parts = before.components(separatedBy: "|"), caret = parts[0].utf16.count
+            editor.loadDocumentText(parts.joined(), restoreCaret: caret, restoreScrollY: nil)
+            view.selectedRanges = [NSRange(location: caret, length: 0)]
+            XCTAssertNil(view.markedTextColor?("pin"), before)
+        }
     }
 
     /// 顶部留白变大（横幅出来）、变回去：没在打字时，停在最顶的跟着让位，滚到中间的不动；
@@ -525,7 +549,7 @@ final class EditorInteractionTests: XCTestCase {
         let view = editor.textView, layout = try XCTUnwrap(view.textLayoutManager)
         let plain = String(repeating: "斟酌是一款原生的写作编辑器", count: 20)
         let prose = String(repeating: "写作时先把想到的记下来，长短不必计较；写完再回头看，哪里啰唆就删掉，哪里含糊就补上一句。改到自己读着顺了，再给别人看，别人停下来的地方，多半没写清楚。", count: 4)
-        editor.loadDocumentText("```\n代码\n```\n\(plain)\n\(prose)", restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText("\(plain)\n\(prose)", restoreCaret: 0, restoreScrollY: nil)
         for (width, side) in [(375, 0), (390, 0), (402, 0), (440, 0), (812, 50), (834, 0), (1194, 0)] as [(CGFloat, CGFloat)] {
             host.place(container, width: width, height: 844)
             editor.updateChromeInsets(top: 100, bottom: 80, leading: side, trailing: side)
@@ -538,27 +562,23 @@ final class EditorInteractionTests: XCTestCase {
                 let isGutterAtEdge = showsNumbers && gutter.minX < side + 1, edge = isGutterAtEdge ? gutter.maxX : side
                 var paragraphs: [NSTextLayoutFragment] = []
                 layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) { paragraphs.append($0); return true }
-                XCTAssertEqual(paragraphs.count, 5, what)
-                let lines = paragraphs[3].textLineFragments.dropLast()
+                XCTAssertEqual(paragraphs.count, 2, what)
+                let lines = paragraphs[0].textLineFragments.dropLast()
                 let characters = try XCTUnwrap(lines.first).characterRange.length
                 XCTAssertGreaterThan(lines.count, 3, what)
                 for line in lines {
-                    let start = view.textContainerInset.left + paragraphs[3].layoutFragmentFrame.minX + line.typographicBounds.minX
+                    let start = view.textContainerInset.left + paragraphs[0].layoutFragmentFrame.minX + line.typographicBounds.minX
                     let end = start + line.typographicBounds.width
                     XCTAssertEqual(start - edge, width - side - end, accuracy: 1, what)
                     XCTAssertGreaterThan(start - edge, isGutterAtEdge ? 12 : 15.5, what)
                     XCTAssertLessThanOrEqual(end - start, 700, "\(what)，超过「正文宽度」")
                 }
                 // 只有下一个字是标点时才少一个：标点不能放在行首，前一个字跟着它换行
-                for line in paragraphs[4].textLineFragments.dropLast() {
+                for line in paragraphs[1].textLineFragments.dropLast() {
                     let start = line.characterRange.location, count = line.characterRange.length
                     let next = (prose as NSString).substring(with: NSRange(location: start + characters, length: 1))
                     XCTAssertEqual(count, "，。；".contains(next) ? characters - 1 : characters, "\(what)，第\(start)个字起的那一行")
                 }
-                let block = try XCTUnwrap(view.subviews.flatMap(\.subviews).first { $0.backgroundColor == .secondarySystemFill && !$0.isHidden })
-                let gray = block.convert(block.bounds, to: view)
-                XCTAssertEqual(gray.minX - edge, width - side - gray.maxX, accuracy: 1, "\(what)，代码块的灰底")
-                XCTAssertGreaterThanOrEqual(gray.minX - edge, 7.5, "\(what)，代码块的灰底贴着边了")
                 if showsNumbers { XCTAssertGreaterThanOrEqual(gutter.minX, side, "\(what)，行号让开刘海") }
             }
         }
@@ -811,55 +831,214 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertTrue(differences.isEmpty, "问了\(system.count)处，\(differences.count)处不一样：\(differences.prefix(5))")
     }
 
-    /// 灰底只垫代码、公式的内容，不垫 ` 和 $；选中以后，灰底上照样看得见选区的蓝色，行内的、整块的都一样。
-    func testCodeBackgroundLeavesMarkersAndSelectionVisible() async throws {
-        let (editor, close) = try showEditor(EditorPreferences(theme: .light)), view = editor.textView
+    /// 代码、公式：内容是等宽字体，大小、粗细、斜不斜跟着所在的文字；反引号、$、围栏、标签和别的标记一样灰（作者定）。
+    /// 显示行号时文字本来就是等宽字体，一点不变。
+    func testCodeKeepsTheSizeAndWeightAroundIt() throws {
+        let (editor, close) = try showEditor(EditorPreferences())
         defer { close() }
-        let text = "一段`行内代码`和$a+b+c+d$在一起\n\n```\nlet answer = 42\n```\n\n末尾" as NSString
-        editor.loadDocumentText(text as String, restoreCaret: 0, restoreScrollY: nil)
-        view.layoutIfNeeded()
-        /// 这几个字占的那一块，去掉上下的行距
-        func area(of string: String) throws -> CGRect {
-            let range = text.range(of: string)
-            let start = try XCTUnwrap(view.position(from: view.beginningOfDocument, offset: range.location))
-            let end = try XCTUnwrap(view.position(from: start, offset: range.length))
-            let rect = view.firstRect(for: try XCTUnwrap(view.textRange(from: start, to: end)))
-            return CGRect(x: rect.minX, y: rect.maxY - 18, width: rect.width, height: 14)
-        }
-        func share(of string: String, where matches: @escaping (UInt8, UInt8, UInt8) -> Bool) throws -> Double {
-            let area = try area(of: string)
-            return Double(view.countPoints(in: area, where: matches)) / Double(area.width * area.height)
-        }
-        let isGray = { (r: UInt8, g: UInt8, b: UInt8) in (220...245).contains(r) && abs(Int(r) - Int(b)) < 8 }
-        let isBlue = { (r: UInt8, g: UInt8, b: UInt8) in Int(b) - Int(r) > 25 }
-        let codes = ["行内代码", "a+b+c+d", "let answer = 42"]
-        try await waitUntil("画出来") { (try? share(of: codes[2], where: isGray)) ?? 0 > 0.4 }
-        for code in codes { XCTAssertGreaterThan(try share(of: code, where: isGray), 0.4, "\(code)要有灰底") }
-        for marker in ["`", "$"] { XCTAssertLessThan(try share(of: marker, where: isGray), 0.35, "\(marker)不垫灰底") }
-        XCTAssertLessThan(try share(of: "末尾", where: isGray), 0.2)
-
-        view.becomeFirstResponder()
-        view.selectedRanges = [NSRange(location: 0, length: text.length)]
-        try await waitUntil("选上") { (try? share(of: "末尾", where: isBlue)) ?? 0 > 0.4 }
-        for code in codes { XCTAssertGreaterThan(try share(of: code, where: isBlue), 0.4, "选中\(code)，看不见选区") }
-    }
-
-    /// 标记紧挨着灰底，前面是字、标点、空格都一样：逗号、句号自带的半格空白留在它自己后面，不跑到标记和灰底之间去。
-    func testMarkersStayNextToTheCodeBackground() throws {
-        let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView
-        defer { close() }
-        let layout = try XCTUnwrap(view.textLayoutManager)
-        for marker in ["`", "$"] {
-            var usual: CGFloat?
-            for before in ["字", "，", "。", "；", "（", "”", "a", " "] {
-                editor.loadDocumentText("\(before)\(marker)代码\(marker)后", restoreCaret: 0, restoreScrollY: nil)
-                view.layoutIfNeeded()
-                let line = try XCTUnwrap(layout.textLayoutFragment(for: layout.documentRange.location)?.textLineFragments.first)
-                let width = line.locationForCharacter(at: 2).x - line.locationForCharacter(at: 1).x
-                XCTAssertEqual(width, usual ?? width, accuracy: 0.5, "\(before)\(marker)")
-                usual = usual ?? width
+        // 一篇里：旁边的字（没有就和正文比）、是代码的、是标记的
+        let samples: [(text: String, beside: String?, code: [String], markers: [String])] = [
+            ("字`甲`", "字", ["甲"], ["`"]), ("字$x$", "字", ["x"], ["$"]),
+            ("字<code>甲</code><kbd>乙</kbd>", "字", ["甲", "乙"], ["<code>", "</code>", "<kbd>", "</kbd>"]),
+            ("**粗`甲`$x$**", "粗", ["甲", "x"], ["`", "$", "**"]), ("*斜`甲`*", "斜", ["甲"], ["`"]), ("***粗斜`甲`***", "粗斜", ["甲"], ["`"]),
+            ("# 题`甲`<kbd>乙</kbd>$x$", "题", ["甲", "乙", "x"], ["#", "`", "<kbd>", "$"]), ("##### 题`甲`", "题", ["甲"], ["`"]), ("## *斜`甲`*", "斜", ["甲"], ["`"]),
+            ("[链`甲`](https://a.b)", "链", ["甲"], ["[", "`", "](https://a.b)"]), ("~~删`甲`~~", "删", ["甲"], ["`"]),
+            ("> 引`甲`", "引", ["甲"], [">", "`"]), ("- [x] 完`甲`", "完", ["甲"], ["`"]), ("前`甲\n乙`后", "前", ["甲", "乙"], ["`"]),
+            ("```swift\n甲\n```", nil, ["甲"], ["```swift", "```"]), ("~~~\n甲", nil, ["甲"], ["~~~"]), ("    甲", nil, ["甲"], []),
+            ("---\n甲: 乙\n---", nil, ["甲: 乙"], ["---"]), ("$$\nx\n$$", nil, ["x"], ["$$"]), ("$$ x $$", nil, ["x"], ["$$"]),
+        ]
+        for (showsNumbers, theme, isBlack) in [(false, AppTheme.light, false), (true, .dark, false), (false, .dark, true)] {
+            editor.updatePreferences(EditorPreferences(showsLineNumbers: showsNumbers, usesOLEDBlack: isBlack, theme: theme))
+            let traits = editor.textView.traitCollection
+            editor.loadDocumentText("正文", restoreCaret: 0, restoreScrollY: nil)
+            let body = try XCTUnwrap(try displayedParagraphs(in: editor).first?.text.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+            for sample in samples {
+                editor.loadDocumentText(sample.text, restoreCaret: 0, restoreScrollY: nil)
+                let shown = try shownText(in: editor), what = "行号\(showsNumbers)，\(theme)，\(sample.text.debugDescription)"
+                let beside = try sample.beside.map { try XCTUnwrap(values(.font, as: UIFont.self, of: $0, in: shown).first) } ?? body
+                for word in sample.code {
+                    let fonts = values(.font, as: UIFont.self, of: word, in: shown), font = try XCTUnwrap(fonts.first, "\(what)，\(word)")
+                    XCTAssertEqual(fonts.count, 1, "\(what)，\(word)的字体")
+                    if showsNumbers {
+                        XCTAssertEqual(font, beside, "\(what)，\(word)的字体")
+                    } else {
+                        XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace), "\(what)，\(word)不是等宽字体")
+                        XCTAssertEqual(font.pointSize, beside.pointSize, accuracy: 0.01, "\(what)，\(word)的字号")
+                        XCTAssertEqual(weight(of: font), weight(of: beside), accuracy: 0.01, "\(what)，\(word)的字重")
+                        XCTAssertEqual(
+                            font.fontDescriptor.symbolicTraits.contains(.traitItalic), beside.fontDescriptor.symbolicTraits.contains(.traitItalic),
+                            "\(what)，\(word)斜不斜"
+                        )
+                    }
+                }
+                for marker in sample.markers {
+                    let colors = Set(values(.foregroundColor, as: UIColor.self, of: marker, in: shown).map { $0.resolvedColor(with: traits) })
+                    XCTAssertEqual(colors, [UIColor.tertiaryLabel.resolvedColor(with: traits)], "\(what)，\(marker)的颜色")
+                }
             }
         }
+    }
+
+    /// 各种文字的颜色照 VS Code 的 Light 2026、Dark 2026（作者定），数值是用它自己的语法和主题给 Markdown 上色量出来的。
+    /// 做完的待办、删掉的字是灰的；代码块、公式、YAML 头不另上色。显示行号也是这一套。
+    func testColorsFollowTheVSCodeTheme() throws {
+        let (editor, close) = try showEditor(EditorPreferences())
+        defer { close() }
+        // 每种都是浅色、深色各一个
+        func theme(_ light: Int, _ dark: Int) -> [UIColor] {
+            [light, dark].map { UIColor(red: CGFloat($0 >> 16) / 255, green: CGFloat($0 >> 8 & 0xFF) / 255, blue: CGFloat($0 & 0xFF) / 255, alpha: 1) }
+        }
+        func system(_ color: UIColor) -> [UIColor] { [.light, .dark].map { color.resolvedColor(with: UITraitCollection(userInterfaceStyle: $0)) } }
+        let blue = theme(0x0550AE, 0x79C0FF), navy = theme(0x0A3069, 0xA5D6FF), green = theme(0x116329, 0x7EE787), orange = theme(0x953800, 0xFFA657)
+        let purple = theme(0x8250DF, 0xD2A8FF), red = theme(0xCF222E, 0xFF7B72), body = system(.label), dimmed = system(.secondaryLabel)
+        let samples: [(text: String, word: String, colors: [UIColor])] = [
+            ("# 题", "题", blue), ("###### 题", "题", blue), ("题\n===", "题", blue), ("## **粗**", "粗", blue), ("# 题$x$", "x", blue),
+            ("字`甲`", "甲", blue), ("字<code>甲</code><kbd>乙</kbd>", "乙", blue), ("[`甲`](b)", "甲", blue), ("> 引`甲`", "甲", blue), ("~~删`甲`~~", "甲", blue),
+            ("[链](https://a.b)", "链", navy), ("![图](a.png)", "图", navy), ("<https://a.b>", "https://a.b", navy), ("> [链](b)", "链", navy),
+            ("> 引**粗**", "引", green), ("> 引**粗**", "粗", green), ("> 引$x$", "x", green),
+            ("- 项", "-", orange), ("1. 项", "1.", orange), ("- [x] 完", "-", orange),
+            ("> [!NOTE]\n> 提", "[!NOTE]", blue), ("> [!TIP]\n> 提", "[!TIP]", green), ("> [!IMPORTANT]\n> 提", "[!IMPORTANT]", purple),
+            ("> [!WARNING]\n> 提", "[!WARNING]", orange), ("> [!CAUTION]\n> 提", "[!CAUTION]", red), ("> [!NOTE]\n> 提", "提", green),
+            ("字**粗***斜*", "粗", body), ("字**粗***斜*", "斜", body), ("- 项", "项", body), ("- [ ] 没", "[ ] 没", body), ("字$x$", "x", body),
+            ("```\n甲\n```", "甲", body), ("    甲", "甲", body), ("---\n甲: 乙\n---", "甲: 乙", body), ("$$\nx\n$$", "x", body),
+            ("- [x] 完", "[x] 完", dimmed), ("~~删~~", "删", dimmed),
+        ]
+        for (index, theme) in [AppTheme.light, .dark].enumerated() {
+            for showsNumbers in [false, true] {
+                editor.updatePreferences(EditorPreferences(showsLineNumbers: showsNumbers, theme: theme))
+                for sample in samples {
+                    editor.loadDocumentText(sample.text, restoreCaret: 0, restoreScrollY: nil)
+                    let found = values(.foregroundColor, as: UIColor.self, of: sample.word, in: try shownText(in: editor))
+                    XCTAssertEqual(
+                        Set(found.map { $0.resolvedColor(with: editor.textView.traitCollection) }), [sample.colors[index]],
+                        "\(theme)，行号\(showsNumbers)，\(sample.text.debugDescription)里的\(sample.word)"
+                    )
+                }
+            }
+        }
+    }
+
+    /// 全文显示出来的样子。
+    private func shownText(in editor: EditorViewController) throws -> NSAttributedString {
+        let shown = NSMutableAttributedString()
+        for paragraph in try displayedParagraphs(in: editor) { shown.append(paragraph.text) }
+        return shown
+    }
+
+    /// `word` 出现的每一处、从头到尾，这一项属性都有哪几种值。
+    private func values<Value: Hashable>(_ key: NSAttributedString.Key, as type: Value.Type, of word: String, in shown: NSAttributedString) -> Set<Value> {
+        var found: Set<Value> = []
+        for range in shown.string.ranges(of: word) {
+            shown.enumerateAttribute(key, in: NSRange(range, in: shown.string)) { value, _, _ in if let value = value as? Value { found.insert(value) } }
+        }
+        return found
+    }
+
+    /// 显示行号时一个字符占一格，用空格补齐的表格，带代码的那几行也对得上。
+    func testTablesWithCodeStayAlignedWhenLineNumbersAreShown() throws {
+        let (editor, close) = try showEditor(EditorPreferences(showsLineNumbers: true)), layout = try XCTUnwrap(editor.textView.textLayoutManager)
+        defer { close() }
+        editor.loadDocumentText("| name   | note |\n| ------ | ---- |\n| `code` | $x$  |\n| plain  | word |", restoreCaret: 0, restoreScrollY: nil)
+        editor.textView.layoutIfNeeded()
+        var rows: [[CGFloat]] = []
+        layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) { fragment in
+            guard let line = fragment.textLineFragments.first else { return true }
+            rows.append(line.attributedString.string.enumerated().filter { $0.element == "|" }.map { line.locationForCharacter(at: $0.offset).x })
+            return true
+        }
+        XCTAssertEqual(rows.count, 4)
+        for row in rows {
+            XCTAssertEqual(row.count, 3)
+            for (found, expected) in zip(row, rows[0]) { XCTAssertEqual(found, expected, accuracy: 0.1) }
+        }
+    }
+
+    /// 各级字重照预览（作者定）：打开包里那份预览页，读网页算出来的样式，和编辑区显示的逐项比。字号两边本来就不一样，不比。
+    func testLooksLikeThePreview() async throws {
+        let (editor, close) = try showEditor(EditorPreferences()), web = WKWebView(frame: editor.textView.bounds)
+        defer {
+            web.removeFromSuperview()
+            close()
+        }
+        try XCTUnwrap(editor.textView.window).insertSubview(web, at: 0)
+        let page = try XCTUnwrap(Bundle.main.url(forResource: "dist", withExtension: nil))
+        web.loadFileURL(page.appending(path: "index.html"), allowingReadAccessTo: page)
+        let text = "正文**加粗`戊`**、***叠用***、*斜体`辛`*\n\n代码`甲`\n\n# 一级`丙`*侧*\n\n## 二级\n\n### 三级\n\n#### 四级\n\n##### 五级\n\n###### 六级\n\n"
+            + "> [!NOTE]\n> 提示\n\n```\n丁\n```"
+        // 网页里的哪一处，对着编辑区里的哪几个字
+        let places = [
+            "p": "正文", "p > strong": "加粗", "p strong code": "戊", "p em strong": "叠用", "p > em": "斜体", "p > em code": "辛", "p > code": "甲",
+            "h1": "一级", "h1 code": "丙", "h1 em": "侧", "h2": "二级", "h3": "三级", "h4": "四级", "h5": "五级", "h6": "六级",
+            ".markdown-alert-title": "[!NOTE]", "pre code": "丁",
+        ]
+        let weights: [String: UIFont.Weight] = ["400": .regular, "500": .medium, "600": .semibold]
+        editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: nil)
+        let paragraphs = try displayedParagraphs(in: editor).map(\.text)
+        func font(of word: String) throws -> UIFont {
+            let paragraph = try XCTUnwrap(paragraphs.first { $0.string.contains(word) }, word)
+            return try XCTUnwrap(paragraph.attribute(.font, at: (paragraph.string as NSString).range(of: word).location, effectiveRange: nil) as? UIFont)
+        }
+        let styles = try await previewStyles(of: Array(places.keys), rendering: text, in: web)
+        for (place, word) in places {
+            let font = try font(of: word), style = try XCTUnwrap(styles[place], place)
+            let expected = try XCTUnwrap(weights[try XCTUnwrap(style["fontWeight"])], place)
+            XCTAssertEqual(weight(of: font), Double(expected.rawValue), accuracy: 0.01, "\(word)的字重")
+            XCTAssertEqual(font.fontDescriptor.symbolicTraits.contains(.traitItalic), style["fontStyle"] == "italic", "\(word)斜不斜")
+        }
+    }
+
+    /// 常规体的斜体字体里查不到字重这一项，就是 0。
+    private func weight(of font: UIFont) -> Double {
+        (font.fontDescriptor.object(forKey: .traits) as? [UIFontDescriptor.TraitKey: Any])?[.weight] as? Double ?? 0
+    }
+
+    /// 预览页画好 `text` 以后，这几处算出来的样式。
+    private func previewStyles(of selectors: [String], rendering text: String, in web: WKWebView) async throws -> [String: [String: String]] {
+        let deadline = Date(timeIntervalSinceNow: 15)
+        while await (try? web.callAsyncJavaScript("return !!window.MDPreview", arguments: [:], in: nil, contentWorld: .page)) as? Bool != true {
+            guard Date() < deadline else {
+                XCTFail("预览页没有载入")
+                throw CancellationError()
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let script = """
+            await MDPreview.render(text);
+            return Object.fromEntries(selectors.map((selector) => {
+              const { fontWeight, fontStyle } = getComputedStyle(document.querySelector('#content ' + selector));
+              return [selector, { fontWeight, fontStyle }];
+            }));
+            """
+        let found = try await web.callAsyncJavaScript(script, arguments: ["selectors": selectors, "text": text], in: nil, contentWorld: .page)
+        return try XCTUnwrap(found as? [String: [String: String]])
+    }
+
+    /// 代码和正文每行一样高：段落变成代码、变回正文，只要占的行数没变，下面的内容就不挪。行高、字号怎么设，开没开行号都一样。
+    func testCodeLinesAreAsTallAsBodyLines() throws {
+        let (editor, close) = try showEditor(EditorPreferences())
+        defer { close() }
+        for multiple in SemanticStyle.lineHeightChoices {
+            for (size, showsNumbers) in [(0.0, false), (0, true), (-4, false), (8, false), (8, true)] {
+                editor.updatePreferences(EditorPreferences(showsLineNumbers: showsNumbers, lineHeightMultiple: multiple, fontSizeOffset: size))
+                editor.loadDocumentText("正文\n正文`代码`$x$\n# 标题\n# 标题`代码`\n```\n代码 code\n```", restoreCaret: 0, restoreScrollY: nil)
+                let heights = try displayedParagraphs(in: editor).map(\.height), what = "行高\(multiple)倍，字号加\(size)，行号\(showsNumbers)"
+                XCTAssertEqual(heights.count, 7, what)
+                for index in [1, 4, 5, 6] { XCTAssertEqual(heights[index], heights[0], accuracy: 0.01, "\(what)，第\(index + 1)行") }
+                XCTAssertEqual(heights[3], heights[2], accuracy: 0.01, "\(what)，标题里有没有代码")
+            }
+        }
+    }
+
+    /// 排好版的各段：显示出来的文字（带样式）和高度。
+    private func displayedParagraphs(in editor: EditorViewController) throws -> [(text: NSAttributedString, height: CGFloat)] {
+        editor.textView.layoutIfNeeded()
+        let layout = try XCTUnwrap(editor.textView.textLayoutManager)
+        var paragraphs: [(NSAttributedString, CGFloat)] = []
+        layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) { fragment in
+            if let paragraph = fragment.textElement as? NSTextParagraph { paragraphs.append((paragraph.attributedString, fragment.layoutFragmentFrame.height)) }
+            return true
+        }
+        return paragraphs
     }
 
     /// 列表里的回车、退格、Tab、Shift+Tab 从键盘进来，都交给列表的规则，一次撤销就回去；代码块里的 `- `、普通段落照系统的来。

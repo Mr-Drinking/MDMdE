@@ -16,8 +16,6 @@ public struct ReadingColumn: Equatable, Sendable {
     public let isGutterAtEdge: Bool
     /// 汉字网格多宽。
     public let gridWidth: Double
-    /// 代码块的灰底从网格的左右两边各往外多出多少。边上不够宽时少出一点，离屏幕边、行号栏都不少于 8 点。
-    public let blockOutset: Double
 
     /// - Parameters:
     ///   - width: 看得见的宽度。
@@ -39,11 +37,11 @@ public struct ReadingColumn: Equatable, Sendable {
         let characters = characterWidth > 0 ? (line / characterWidth).rounded(.down) : 0
         gridWidth = characters >= 1 ? characters * characterWidth : line
         leading = ((left + (line - gridWidth) / 2) * scale).rounded() / scale
-        blockOutset = max(0, min(13, leading + padding - (isGutterAtEdge ? gutter - margin : 0) - 8))
         // 一行里的标点总共比汉字多占多少：按每四个字一个标点算，真实的文章里很少有这么密的。至少半点：差在浮点误差上，最后一个字也会被挤到下一行。
-        // 代码也会用到这块地方，不能伸出灰底
-        let room = max(0.5, min(blockOutset - 2, (characters / 4).rounded(.up) * punctuationExcess))
-        trailing = ((width - leading - 2 * padding - gridWidth - room) * scale).rounded(.down) / scale
+        // 中西混排的行、代码也会伸进这块地方，离屏幕边要留够 10 点
+        let space = width - leading - padding - gridWidth
+        let room = max(0.5, min(space - 10, (characters / 4).rounded(.up) * punctuationExcess))
+        trailing = ((space - padding - room) * scale).rounded(.down) / scale
     }
 
     /// 文末到页面底边留多少空。`chrome`：底栏连同安全区。`covered`：键盘、格式条盖住的，没有就是 0。

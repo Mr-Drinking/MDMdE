@@ -7,6 +7,7 @@ import XCTest
 @testable import MarkdownCore
 
 /// `CodeBlockMap`、`LineIndex` 整篇只看码元。拿逐行取出字符串再比的写法（文件末尾）当对照：刁钻的片段随机拼成文稿，连着随机改，每改一次逐项比。
+/// 每改一次还核对该重套的都重套了：没重套的段落，是不是代码、哪几截是标记，都和改之前一样。
 final class CodeBlockMapReferenceTests: XCTestCase {
     /// 重放一组：MDMDE_CODE_BLOCKS_SEED=种子；改组数：MDMDE_CODE_BLOCKS_SEQUENCES=n。对照很慢，默认只跑 500 篇。
     func testRandomEditsMatchTheReference() {
@@ -21,11 +22,13 @@ final class CodeBlockMapReferenceTests: XCTestCase {
             let storage = NSMutableAttributedString(string: Self.string(units))
             var index = ParagraphIndex(text: storage.mutableString as String)
 
+            var shown = Self.codeParagraphs(in: storage.string, index: &index)
             for step in 0...30 {
                 let text = storage.mutableString as String
                 let expected = ReferenceCodeBlockMap(text: Self.string(units.map { Self.joiners.contains($0) ? 0x6C49 : $0 }))
                 guard text.utf16Units == units,
-                      index.codeBlocks.entries == expected.entries,
+                      index.codeBlocks.entries.map({ .init(range: $0.range, kind: $0.kind) }) == expected.entries,
+                      index.codeBlocks.entries.allSatisfy({ Self.hasExpectedMarkers($0, in: index.codeBlocks, text: text as NSString) }),
                       index.codeBlocks.isUnclosedAtEnd == expected.isUnclosedAtEnd,
                       index.lineIndex.lineStarts == Self.referenceLineStarts(text)
                 else {
@@ -42,8 +45,29 @@ final class CodeBlockMapReferenceTests: XCTestCase {
                                 Self.line(of: palette, using: &random)].randomElement(using: &random)!
                 units.replaceSubrange(start..<(start + removed), with: inserted)
                 storage.replaceCharacters(in: NSRange(location: start, length: removed), with: Self.string(inserted))
-                index.update(after: TextEdit(range: NSRange(location: start, length: inserted.count), changeInLength: inserted.count - removed),
-                             newText: storage.mutableString as String)
+                let edit = TextEdit(range: NSRange(location: start, length: inserted.count), changeInLength: inserted.count - removed)
+                let previous = index.codeBlocks
+                index.update(after: edit, newText: storage.mutableString as String)
+
+                let restyled = index.codeBlocks.restyleRange(comparedTo: previous, edit: edit) ?? NSRange(location: 0, length: 0)
+                var rebuilt = ParagraphIndex(text: storage.string)
+                let now = Self.codeParagraphs(in: storage.string, index: &rebuilt)
+                guard Self.codeParagraphs(in: storage.string, index: &index) == now else {
+                    return XCTFail("种子 \(seed) 第 \(step) 步以后，缓存里的段落过期了，全文 \(storage.string.debugDescription)")
+                }
+                for (range, markers) in now where NSIntersectionRange(range, restyled).length == 0 {
+                    // 改到的那一段，系统自己会重新生成
+                    guard NSMaxRange(range) <= start || range.location >= NSMaxRange(edit.range) else { continue }
+                    let old = NSRange(location: range.location - (range.location < NSMaxRange(edit.range) ? 0 : edit.changeInLength), length: range.length)
+                    guard let before = shown[old] else { continue }
+                    if before != markers {
+                        return XCTFail("""
+                        种子 \(seed) 第 \(step) 步以后，没有重套 \(range)：标记原来是 \(String(describing: before))，现在是 \(String(describing: markers))
+                        改动 \(edit)，重套了 \(restyled)，全文 \(storage.string.debugDescription)
+                        """)
+                    }
+                }
+                shown = now
             }
         }
     }
@@ -53,6 +77,36 @@ final class CodeBlockMapReferenceTests: XCTestCase {
     func testMarkersAreMatchedByCodePoint() {
         XCTAssertEqual(CodeBlockMap(text: "```\u{301}\n正文").entries.map(\.kind), [.fencedCode])
         XCTAssertEqual(CodeBlockMap(text: "\u{1FEF}\u{1FEF}\u{1FEF}\n正文").entries, [])
+    }
+
+    /// 每一段是不是代码、哪几截是标记；不是代码的是 nil。
+    private static func codeParagraphs(in text: String, index: inout ParagraphIndex) -> [NSRange: [NSRange]?] {
+        let text = text as NSString
+        var found: [NSRange: [NSRange]?] = [:], start = 0
+        while start < text.length {
+            let range = text.paragraphRange(for: NSRange(location: start, length: 0))
+            if case .codeBlock(let markers) = index.parsedParagraph(text: text.substring(with: range), at: range.location).blockKind {
+                found.updateValue(markers, forKey: range)
+            } else {
+                found.updateValue(nil, forKey: range)
+            }
+            start = max(NSMaxRange(range), start + 1)
+        }
+        return found
+    }
+
+    /// 标记该在哪：围栏、YAML 头是头尾两行，公式块是头一行最前面、末一行最后面的 `$$`；没闭合的没有结尾，缩进代码块两头都没有。
+    private static func hasExpectedMarkers(_ entry: CodeBlockMap.Entry, in map: CodeBlockMap, text: NSString) -> Bool {
+        let first = text.lineRange(for: NSRange(location: entry.range.location, length: 0))
+        let last = text.lineRange(for: NSRange(location: NSMaxRange(entry.range) - 1, length: 0))
+        let isClosed = !(map.isUnclosedAtEnd && NSMaxRange(entry.range) == text.length && entry == map.entries.last)
+        switch entry.kind {
+        case .indentedCode: return entry.opening == nil && entry.closing == nil
+        case .frontmatter, .fencedCode: return entry.opening == first && entry.closing == (isClosed ? last : nil)
+        case .mathBlock:
+            return entry.opening == text.range(of: "$$", options: .literal, range: first)
+                && entry.closing == (isClosed ? text.range(of: "$$", options: [.literal, .backwards], range: last) : nil)
+        }
     }
 
     // MARK: - 随机文稿

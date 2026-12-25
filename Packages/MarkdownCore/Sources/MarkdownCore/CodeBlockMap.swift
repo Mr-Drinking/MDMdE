@@ -63,7 +63,7 @@ public struct TextEdit: Equatable, Sendable {
 
 /// 整篇文档里「不做行内解析」的区间：已闭合的 YAML 头、围栏代码块、缩进代码块与 `$$` 块级公式，按位置排好序。
 /// 标记按码元认，不按 `Character`：后面跟着组合附加符号（U+0301、U+FE0F、U+200D）的照样是标记，U+1FEF 不是反引号。
-/// CommonMark 和预览用的 markdown-it 都按码位看，编辑器的代码底色这样才和预览一致。
+/// CommonMark 和预览用的 markdown-it 都按码位看，编辑器里哪些算代码这样才和预览一致。
 public struct CodeBlockMap: Equatable, Sendable {
     public enum BlockKind: Equatable, Sendable {
         case frontmatter
@@ -75,6 +75,8 @@ public struct CodeBlockMap: Equatable, Sendable {
     public struct Entry: Equatable, Sendable {
         public let range: NSRange
         public let kind: BlockKind
+        /// 开头、结尾的标记，其余都是内容：围栏、YAML 头的 `---` 是一整行，公式块只有 `$$`。缩进代码块没有；没闭合的没有结尾。
+        var opening, closing: NSRange?
     }
 
     public private(set) var entries: [Entry] = []
@@ -97,23 +99,23 @@ public struct CodeBlockMap: Equatable, Sendable {
         let firstLine = Line(units, at: 0)
         if Self.isExactUnindentedMarker(firstLine, marker: "-") {
             var scanLoc = NSMaxRange(firstLine.range)
-            var foundCloseEnd: Int?
+            var closing: NSRange?
             while scanLoc < totalLength {
                 let line = Line(units, at: scanLoc)
                 if Self.isExactUnindentedMarker(line, marker: "-") || Self.isExactUnindentedMarker(line, marker: ".") {
-                    foundCloseEnd = NSMaxRange(line.range)
+                    closing = line.range
                     break
                 }
                 scanLoc = NSMaxRange(line.range)
             }
-            if let closeEnd = foundCloseEnd {
-                entries.append(Entry(range: NSRange(location: 0, length: closeEnd), kind: .frontmatter))
-                location = closeEnd
+            if let closing {
+                location = NSMaxRange(closing)
+                entries.append(Entry(range: NSRange(location: 0, length: location), kind: .frontmatter, opening: firstLine.range, closing: closing))
             }
         }
 
         // 2. 扫描围栏代码块、`$$` 公式块与 4 空格/Tab 缩进代码块
-        var fenceStart: Int?
+        var fenceStart: Int?, opening = NSRange()
         var fenceMarker: Unicode.Scalar = "`", fenceLength = 0
         var fenceKind: BlockKind = .fencedCode
 
@@ -137,8 +139,11 @@ public struct CodeBlockMap: Equatable, Sendable {
 
             if let start = fenceStart {
                 if fenceMarker == "$" {
-                    if Self.closingDollars(in: line) != nil {
-                        entries.append(Entry(range: NSRange(location: start, length: NSMaxRange(lineRange) - start), kind: .mathBlock))
+                    if let close = Self.closingDollars(in: line) {
+                        entries.append(Entry(
+                            range: NSRange(location: start, length: NSMaxRange(lineRange) - start), kind: .mathBlock,
+                            opening: opening, closing: line.dollars(at: close)
+                        ))
                         fenceStart = nil
                         canInterruptWithIndented = true
                         inListContext = false
@@ -146,7 +151,9 @@ public struct CodeBlockMap: Equatable, Sendable {
                 } else if indentCols <= 3 {
                     let run = line.run(of: fenceMarker)
                     if run >= fenceLength && line.isBlank(from: run) {
-                        entries.append(Entry(range: NSRange(location: start, length: NSMaxRange(lineRange) - start), kind: fenceKind))
+                        entries.append(Entry(
+                            range: NSRange(location: start, length: NSMaxRange(lineRange) - start), kind: fenceKind, opening: opening, closing: lineRange
+                        ))
                         fenceStart = nil
                         canInterruptWithIndented = true
                         inListContext = false
@@ -182,6 +189,7 @@ public struct CodeBlockMap: Equatable, Sendable {
                     fenceLength = run
                     fenceKind = .fencedCode
                     fenceStart = lineRange.location
+                    opening = lineRange
                     canInterruptWithIndented = false
                     inListContext = false
                     location = NSMaxRange(lineRange)
@@ -191,9 +199,10 @@ public struct CodeBlockMap: Equatable, Sendable {
 
             // 块级公式（0–3 空格缩进，`$$` 开头）
             if indentCols <= 3, line[0] == "$", line[1] == "$" {
+                opening = line.dollars(at: 0)
                 // 独立一行的 `$$ ... $$`；中间是空的 `$$$$` 不算
                 if let close = Self.closingDollars(in: line), close > 2 {
-                    entries.append(Entry(range: lineRange, kind: .mathBlock))
+                    entries.append(Entry(range: lineRange, kind: .mathBlock, opening: opening, closing: line.dollars(at: close)))
                     canInterruptWithIndented = true
                     inListContext = false
                 } else {
@@ -238,7 +247,7 @@ public struct CodeBlockMap: Equatable, Sendable {
         // 未闭合的围栏（或 $$ 块）一直延伸到文末
         if let start = fenceStart {
             isUnclosedAtEnd = true
-            entries.append(Entry(range: NSRange(location: start, length: totalLength - start), kind: fenceKind))
+            entries.append(Entry(range: NSRange(location: start, length: totalLength - start), kind: fenceKind, opening: opening))
         }
     }
 
@@ -275,6 +284,9 @@ public struct CodeBlockMap: Equatable, Sendable {
         subscript(offset: Int) -> Unicode.Scalar? {
             offset >= 0 && offset < count ? Unicode.Scalar(units[first + offset]) ?? "\u{FFFD}" : nil
         }
+
+        /// 从缩进以后第 `offset` 个码元起的 `$$`，在全文里的区间。
+        func dollars(at offset: Int) -> NSRange { NSRange(location: first + offset, length: 2) }
 
         /// 缩进以后连着几个 `marker`。
         func run(of marker: Unicode.Scalar) -> Int {
@@ -357,57 +369,45 @@ public struct CodeBlockMap: Equatable, Sendable {
         return nil
     }
 
-    /// 文本改动之后，哪一段文字「是不是代码」可能和改动之前不同，需要重新套样式；没有返回 nil。
+    /// 文本改动之后，哪一段文字「是不是代码、是不是标记」可能和改动之前不同，需要重新套样式；没有返回 nil。
     public func restyleRange(comparedTo previous: CodeBlockMap, edit: TextEdit) -> NSRange? {
-        let mapped = previous.entries.map { entry -> NSRange in
+        // 起止没变，内容也可能变成标记：删掉开头那一行，下一行接着当开头；开头少一个反引号，文末那一行就算闭合了
+        struct Block: Equatable { let start, end: Int, openingEnd: Int?, isClosed: Bool }
+        let mapped = previous.entries.map { entry -> Block in
             let start = edit.mapStart(entry.range.location)
-            let end = max(start, edit.mapEnd(NSMaxRange(entry.range)))
-            return NSRange(location: start, length: end - start)
+            return Block(
+                start: start, end: max(start, edit.mapEnd(NSMaxRange(entry.range))),
+                openingEnd: entry.opening.map { edit.mapEnd(NSMaxRange($0)) }, isClosed: entry.closing != nil
+            )
         }
-        let currentRanges = ranges
-        if mapped == currentRanges { return nil }
+        let current = entries.map {
+            Block(start: $0.range.location, end: NSMaxRange($0.range), openingEnd: $0.opening.map(NSMaxRange), isClosed: $0.closing != nil)
+        }
+        if mapped == current { return nil }
 
         var head = 0
-        while head < mapped.count, head < currentRanges.count, mapped[head] == currentRanges[head] { head += 1 }
+        while head < mapped.count, head < current.count, mapped[head] == current[head] { head += 1 }
         var mappedTail = mapped.count - 1
-        var currentTail = currentRanges.count - 1
-        while mappedTail >= head, currentTail >= head, mapped[mappedTail] == currentRanges[currentTail] {
+        var currentTail = current.count - 1
+        while mappedTail >= head, currentTail >= head, mapped[mappedTail] == current[currentTail] {
             mappedTail -= 1
             currentTail -= 1
         }
-        var changed: [NSRange] = []
+        var changed: [Block] = []
         if head <= mappedTail { changed += mapped[head...mappedTail] }
-        if head <= currentTail { changed += currentRanges[head...currentTail] }
-        guard let lowest = changed.map(\.location).min(), let highest = changed.map(NSMaxRange).max() else { return nil }
+        if head <= currentTail { changed += current[head...currentTail] }
+        guard var lower = changed.map(\.start).min(), var highest = changed.map(\.end).max() else { return nil }
 
-        // 若变更首段是「起点未变、仅尾部伸长或缩短的同一个代码块」，改动之前的内容并未改变归属，不必从块起点整块重套。
-        // 但新旧两个结尾里靠前的那一行要重绘，所以从它的最后一个码元起算（碰到这一段，内容存储就会重新生成它）：
-        //   · 缩短：新结尾落在编辑位置之前或正好在那里，新末行要加上下圆角；
-        //   · 伸长：旧末行完好（旧结尾不在改动范围里）时，它要去掉下圆角。缩进代码块隔着空行接上下一段时，
-        //     中间的空行也从这里起被盖住。旧末行本身被改掉（删掉闭合围栏）时不用，改动处起算就够了。
-        // 若是整块新出现或消失（如闭合/破坏 YAML 头），必须从 lowest（含第 0 行）起全段重套。
-        let lower: Int
-        if head <= mappedTail,
-           head <= currentTail,
-           mapped[head].location == currentRanges[head].location,
-           mapped[head].location < edit.range.location
-        {
-            let mappedEnd = NSMaxRange(mapped[head])
-            let newEnd = NSMaxRange(currentRanges[head])
-            let previousEnd = NSMaxRange(previous.entries[head].range)
-            let boundary: Int?
-            if newEnd < mappedEnd {
-                boundary = newEnd <= edit.range.location ? newEnd : nil
-            } else {
-                boundary = previousEnd <= edit.range.location ? mappedEnd : nil
-            }
-            if let boundary, boundary > mapped[head].location {
-                lower = boundary - 1
-            } else {
-                lower = max(lowest, edit.range.location)
-            }
-        } else {
-            lower = lowest
+        // 起点没变、只是尾部伸长或缩短的同一个代码块，改动之前的内容归属没变，不从块的起点整块重套，从改动处起。
+        // 缩进代码块隔着空行接上、断开下一段时，变的是中间那几行，从新旧两个结尾里靠前的那个起。
+        // 整块新出现或消失的（闭合、拆掉 YAML 头），还是从块的起点（含第 0 行）起全段重套。
+        if head <= mappedTail, head <= currentTail, mapped[head].start == current[head].start, lower < edit.range.location {
+            lower = min(edit.range.location, mapped[head].end, current[head].end)
+        }
+        // 起止、闭没闭合都一样，只是开头那一行变长变短、换了一行（在围栏末尾回车），再下面的内容没变，到开头为止。
+        if head == mappedTail, head == currentTail, mapped[head].start == current[head].start, mapped[head].end == current[head].end,
+           mapped[head].isClosed == current[head].isClosed {
+            highest = max(mapped[head].openingEnd ?? 0, current[head].openingEnd ?? 0)
         }
         guard highest > lower else { return nil }
         return NSRange(location: lower, length: highest - lower)

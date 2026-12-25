@@ -93,16 +93,16 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         XCTAssertTrue(createdCell.waitForNonExistence(timeout: 6), "删除后文稿不应再存在")
         snap("07_after_swipe_delete")
 
-        // 5. 打开「全特性样例.md」测试编辑器公式变灰、打字不跳首行与拷贝菜单
+        // 5. 打开「全特性样例.md」测试编辑器里公式的样子、打字不跳首行与拷贝菜单
         XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "全特性样例.md", in: app))
         let textView = app.textViews.firstMatch
         XCTAssertTrue(textView.waitForExistence(timeout: 4))
-        // 向下滚动两屏到「数学公式」一节，检查 $ 与 $$ 变灰效果
+        // 向下滚动两屏到「数学公式」一节，检查 $ 与 $$ 变灰
         textView.swipeUp()
         sleep(1)
         textView.swipeUp()
         sleep(1)
-        snap("08_editor_math_gray")
+        snap("08_editor_math")
 
         // 点击文本中段打字，确认绝不跳回首行，再撤销掉，样例保持原样
         let original = textView.value as? String
@@ -375,7 +375,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
 
         selectTheme("深色", snapshot: "ts2_01_settings_inapp_dark")
 
-        // 检查编辑器、行号、YAML 代码块底色
+        // 检查编辑器、行号、YAML 头和代码的颜色
         snap("ts2_02_editor_inapp_dark")
 
         // 唤出键盘与格式栏检查深色 + 点表格看修复高度后的表格弹窗

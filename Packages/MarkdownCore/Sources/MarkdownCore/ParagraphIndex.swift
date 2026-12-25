@@ -96,7 +96,7 @@ public struct ParagraphIndex: Sendable {
 
     private struct CacheEntry: Sendable {
         let text: String
-        let edges: CodeBlockEdges?
+        let codeMarkers: [NSRange]?
         let contextKey: Int
         let parsed: ParsedParagraph
     }
@@ -240,31 +240,32 @@ public struct ParagraphIndex: Sendable {
         return nil
     }
 
-    /// 计算某个段落在整篇代码块区间里的边缘标记；不在代码块里返回 nil。
-    public func codeBlockEdges(for location: Int, utf16Length: Int) -> CodeBlockEdges? {
-        guard let block = codeBlocks.range(containing: location) else { return nil }
-        var edges: CodeBlockEdges = []
-        if location == block.location { edges.insert(.top) }
-        if location + utf16Length >= NSMaxRange(block) { edges.insert(.bottom) }
-        return edges
+    /// 代码块里的某个段落，哪几截是标记（坐标相对段首）；不在代码块里返回 nil。
+    private func codeMarkers(at location: Int, utf16Length: Int) -> [NSRange]? {
+        guard let block = codeBlocks.entry(containing: location) else { return nil }
+        let paragraph = NSRange(location: location, length: utf16Length)
+        return [block.opening, block.closing].compactMap { $0 }
+            .map { NSIntersectionRange($0, paragraph) }
+            .filter { $0.length > 0 }
+            .map { NSRange(location: $0.location - location, length: $0.length) }
     }
 
-    /// 查询或懒解析单个段落的结构（按位置缓存，并校验文本、代码块边缘与跨行上下文）。
+    /// 查询或懒解析单个段落的结构（按位置缓存，并校验文本、代码块的标记与跨行上下文）。
     public mutating func parsedParagraph(text: String, at location: Int) -> ParsedParagraph {
         let utf16Len = text.utf16.count
-        let edges = codeBlockEdges(for: location, utf16Length: utf16Len)
-        let ctx = edges == nil ? paragraphContext(atLocation: location, expectedLength: utf16Len) : nil
+        let codeMarkers = codeMarkers(at: location, utf16Length: utf16Len)
+        let ctx = codeMarkers == nil ? paragraphContext(atLocation: location, expectedLength: utf16Len) : nil
         let ctxKey = ctx?.signature ?? 0
 
-        if let hit = cache[location], hit.edges == edges, hit.contextKey == ctxKey, hit.text == text {
+        if let hit = cache[location], hit.codeMarkers == codeMarkers, hit.contextKey == ctxKey, hit.text == text {
             return hit.parsed
         }
 
-        let parsed = buildParsedParagraph(text: text, location: location, edges: edges, context: ctx)
+        let parsed = buildParsedParagraph(text: text, location: location, codeMarkers: codeMarkers, context: ctx)
         if cache.count >= Self.maxCacheEntries {
             cache.removeAll(keepingCapacity: true)
         }
-        cache[location] = CacheEntry(text: text, edges: edges, contextKey: ctxKey, parsed: parsed)
+        cache[location] = CacheEntry(text: text, codeMarkers: codeMarkers, contextKey: ctxKey, parsed: parsed)
         return parsed
     }
 
@@ -453,11 +454,11 @@ public struct ParagraphIndex: Sendable {
     private func buildParsedParagraph(
         text: String,
         location: Int,
-        edges: CodeBlockEdges?,
+        codeMarkers: [NSRange]?,
         context: ParagraphContext?
     ) -> ParsedParagraph {
-        if let edges {
-            return ParsedParagraph(utf16Length: text.utf16.count, blockKind: .codeBlock(edges: edges), spans: [])
+        if let codeMarkers {
+            return ParsedParagraph(utf16Length: text.utf16.count, blockKind: .codeBlock(markerRanges: codeMarkers), spans: [])
         }
         guard let context else {
             return InlineParser.parse(text)

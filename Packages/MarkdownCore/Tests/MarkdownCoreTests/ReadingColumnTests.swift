@@ -79,25 +79,16 @@ final class ReadingColumnTests: XCTestCase {
         }
     }
 
-    /// 代码块的灰底比字宽出一圈，两边离屏幕边（贴着边的行号栏）一样远，都不少于 8 点；代码再长也不伸出灰底。
-    /// 「正文宽度」选「铺满」、字号大时一行的字最多，给标点留的地方也最宽。
-    func testCodeBlocksStayOffTheEdges() {
+    /// 给标点留的地方，中西混排的行、代码也会伸进去，再宽也离屏幕边 10 点。「正文宽度」选「铺满」、字号大时一行的字最多，留得最宽。
+    func testNothingRunsIntoTheEdge() {
         for width in stride(from: 320.0, through: 1400, by: 1) {
             for (character, share) in sizes {
                 for (maxWidth, gutter) in [(700.0, 0.0), (700, 45), (2000, 0), (2000, 45)] {
                     let column = column(width, maxWidth: maxWidth, margin: gutter > 0 ? 8 : 11, gutter: gutter, character: character, excess: character * share)
-                    let what = "宽\(width)，最宽\(maxWidth)，字宽\(character)，行号\(gutter)"
-                    let start = column.leading + padding - column.blockOutset, end = start + column.gridWidth + 2 * column.blockOutset
-                    let left = start - (column.isGutterAtEdge ? gutter - 8 : 0), right = width - end
-                    // 宽到有上限、空白又还不够挂行号的那一小段，多出来的都在右边
-                    if !(column.isGutterAtEdge && width > maxWidth + gutter + 8) { XCTAssertEqual(left, right, accuracy: 0.5, what) }
-                    XCTAssertGreaterThanOrEqual(min(left, right), 8 - 0.4, what)
-                    XCTAssertGreaterThanOrEqual(column.blockOutset, 4.6, "\(what)，字离灰底的边太近")
-                    XCTAssertLessThan(width - column.trailing - padding, end - 1.6, "\(what)，代码伸出了灰底")
+                    XCTAssertGreaterThanOrEqual(column.trailing + padding, 10 - 0.4, "宽\(width)，最宽\(maxWidth)，字宽\(character)，行号\(gutter)")
                 }
             }
         }
-        XCTAssertEqual(column(1194).blockOutset, 13)
     }
 
     /// 文末总露得出底栏、键盘上面，没有它们时也不贴着底边。

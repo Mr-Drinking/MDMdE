@@ -5,7 +5,7 @@
 // 薄文本视图子类（ADR-012）：
 // 只做必须由 UITextView 子类覆写的事：
 //   1. 行高加大后将系统光标高度缩回字本身的高度（实验 01 经验）；
-//   2. 转发 iOS 27 原生 NSTextViewportLayoutControllerDelegate 回调给行号、滚动锚定、代码底色模块（一律调用 super）；
+//   2. 转发 iOS 27 原生 NSTextViewportLayoutControllerDelegate 回调给行号、滚动锚定模块（一律调用 super）；
 //   3. 转发 paste(_:) 给粘贴辅助模块（选中文字粘贴网址自动变 Markdown 链接，粘贴图片和文件存附件文件夹），
 //      剪贴板里只有图片或文件时也放行「粘贴」；
 //   4. 转发系统查找会话的开始与结束，系统要滚到光标、匹配处时先问光标、查找模块；
@@ -69,11 +69,11 @@ final class EditorTextView: UITextView {
         }
     }
 
-    /// 组字中的文字由输入法单独绘制，颜色交给样式模块决定。
-    var markedTextColor: (() -> UIColor?)?
+    /// 组字中的文字由输入法单独绘制，颜色交给样式模块决定；和正文一样时是 nil。
+    var markedTextColor: ((String) -> UIColor?)?
 
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
-        guard let markedText, !markedText.isEmpty, let color = markedTextColor?() else {
+        guard let markedText, !markedText.isEmpty, let color = markedTextColor?(markedText) else {
             super.setMarkedText(markedText, selectedRange: selectedRange)
             return
         }
@@ -84,12 +84,15 @@ final class EditorTextView: UITextView {
     }
 
     override func setAttributedMarkedText(_ markedText: NSAttributedString?, selectedRange: NSRange) {
-        guard let markedText, markedText.length > 0, let color = markedTextColor?() else {
+        guard let markedText, markedText.length > 0, let color = markedTextColor?(markedText.string) else {
             super.setAttributedMarkedText(markedText, selectedRange: selectedRange)
             return
         }
         let display = NSMutableAttributedString(attributedString: markedText)
-        display.addAttribute(.foregroundColor, value: color, range: NSRange(location: 0, length: display.length))
+        // 自己带着颜色来的不盖：英文键盘的行内预测也走这里，还没打的那几个字是灰的
+        markedText.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: markedText.length)) { given, range, _ in
+            if given == nil { display.addAttribute(.foregroundColor, value: color, range: range) }
+        }
         super.setAttributedMarkedText(display, selectedRange: selectedRange)
     }
 
@@ -99,7 +102,6 @@ final class EditorTextView: UITextView {
     weak var findModule: FindModule?
     weak var scrollAnchor: ScrollAnchorModule?
     weak var caretModule: CaretModule?
-    weak var codeBackground: CodeBackgroundModule?
     weak var listModule: ListEditingModule?
     weak var hitTesting: HitTestingModule?
 
@@ -247,7 +249,6 @@ final class EditorTextView: UITextView {
     override func textViewportLayoutControllerDidLayout(_ textViewportLayoutController: NSTextViewportLayoutController) {
         super.textViewportLayoutControllerDidLayout(textViewportLayoutController)
         scrollAnchor?.viewportDidLayout()
-        codeBackground?.viewportDidLayout()
         viewportObserver?.viewportDidLayout(textViewportLayoutController)
         onViewportLayout?()
     }

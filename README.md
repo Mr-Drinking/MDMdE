@@ -2,7 +2,7 @@
 
 一个面向写作的、iOS / iPadOS 原生纯 Markdown 编辑器：工作区是普通文件夹，主界面参照 Safari 的标签页，支持 GFM 实时预览，并计划在后续阶段内置 Git（libgit2）。不做终端。
 
-当前处于**阶段 1（写作核心，v0.4.x）**，正式工程已可构建并已开始在 TestFlight 测试；完整路线图见 `docs/roadmap.md`，范围与对照见 `docs/scope.md`，技术决策见 `docs/decisions.md`，命名约定见 `docs/naming.md`。
+当前处于**阶段 1（写作核心，v0.5.x）**，正式工程已可构建并已开始在 TestFlight 测试；完整路线图见 `docs/roadmap.md`，范围与对照见 `docs/scope.md`，技术决策见 `docs/decisions.md`，命名约定见 `docs/naming.md`。
 
 ## 当前功能（阶段 1）
 

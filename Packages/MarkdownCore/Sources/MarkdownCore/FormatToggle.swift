@@ -6,6 +6,7 @@
 //   · 加粗、斜体、删除线：选区在同种样式内就去掉标记（`**` 和 `<strong>` 都认），不在就加上，精确保持选区；
 //     插之前先在内存里插一遍、重新解析，变样的不正好是选中的字就改插 HTML 标签（`AGENTS.md` 第 9 条）；
 //   · 互斥的块级前缀（标题、引用、列表）先去旧再加新；
+//   · 链接插入 `[]()`，已经在链接里的只挪插入点：文字、地址、链接后面，点一次走一步；
 //   · 选中文字粘贴网址自动变成 Markdown 链接；
 //   · 表格对齐后把光标放回原来的单元格。
 
@@ -443,37 +444,49 @@ public enum FormatToggle {
 
     // MARK: - 链接模板与粘贴网址自动变成 Markdown 链接
 
-    /// 插入 `[]( )` 链接模板；若选区跨多行，仅在首行（换行前）加链接标记，避免生成跨行破坏结构的 `[a\nb]()`。
-    public static func insertLink(in text: String, selection: NSRange) -> FormatEdit {
-        let ns = text as NSString
-        let loc = min(max(0, selection.location), ns.length)
-        let len = min(max(0, selection.length), ns.length - loc)
-        var effectiveSel = NSRange(location: loc, length: len)
-        if effectiveSel.length > 0 {
-            let raw = ns.substring(with: effectiveSel)
-            if containsNewline(raw) {
-                var firstLineUTF16 = 0
-                for scalar in raw.unicodeScalars {
-                    if scalar == "\n" || scalar == "\r" { break }
-                    firstLineUTF16 += scalar.utf16.count
-                }
-                effectiveSel = NSRange(location: loc, length: firstLineUTF16)
-            }
+    /// 点「添加链接」。不在链接里的插入 `[]()`：有选中的字就套上它，插入点停在圆括号里；没有就停在方括号里，先写文字。
+    /// 选中几行的只管第一行，免得生成跨行破坏结构的 `[a\nb]()`。
+    ///
+    /// 已经在一个链接里的不再套一个，只挪插入点，往后走一步：从文字到地址末尾，从地址到链接后面。手机上挪插入点不方便，写完文字、选好文件都接着点它。
+    /// 选中的字跨着链接的边、里面夹着链接的交回 nil：链接不能套链接，插进去原来的就坏了。
+    /// 只认写在一行里的 `[文字](地址)`，引用式的、HTML 写的不认（`InlineParser`）。
+    public static func insertLink(selection: NSRange, in index: ParagraphIndex) -> FormatEdit? {
+        let text = index.structure, start = min(max(0, selection.location), text.units.count), end = min(max(start, NSMaxRange(selection)), text.units.count)
+        let words = text.units[start..<end].prefix { $0 != 0x0A && $0 != 0x0D }, selected = NSRange(words.indices)
+        let links = text.inlineSpans(around: text.lines.zeroBasedLine(atUTF16Offset: start)).filter { if case .link = $0.kind { true } else { false } }
+        // 几层都是时取最里面的。正好选中一整个链接的，也算在它的文字里；图片可以再套一层链接
+        let around = links.filter { link in
+            NSMaxRange(link.openMarkerRange) <= start && NSMaxRange(selected) < NSMaxRange(link.wholeRange) || link.wholeRange == selected && !isImage(link)
+        }.min { $0.wholeRange.length < $1.wholeRange.length }
+        if let link = around {
+            // `](` 后面到 `)` 前面：地址，也许还有标题
+            let inside = text.units[link.closeMarkerRange.location + 2..<NSMaxRange(link.wholeRange) - 1]
+            let isInText = NSMaxRange(selected) < inside.startIndex || link.wholeRange == selected
+            let caret = NSRange(location: isInText ? addressEnd(in: inside) : NSMaxRange(link.wholeRange), length: 0)
+            return FormatEdit(replaceRange: caret, replacement: "", newSelection: caret)
         }
-        if effectiveSel.length > 0 {
-            let selected = ns.substring(with: effectiveSel)
-            let replacement = "[\(selected)]()"
-            return FormatEdit(
-                replaceRange: effectiveSel,
-                replacement: replacement,
-                newSelection: NSRange(location: effectiveSel.location + (selected as NSString).length + 3, length: 0)
-            )
-        }
+        guard links.allSatisfy({ link in
+            let shared = NSIntersectionRange(link.wholeRange, selected)
+            return shared.length == 0 || isImage(link) && shared == link.wholeRange
+        }) else { return nil }
         return FormatEdit(
-            replaceRange: effectiveSel,
-            replacement: "[]()",
-            newSelection: NSRange(location: effectiveSel.location + 1, length: 0)
+            replaceRange: selected, replacement: "[" + String(decoding: words, as: UTF16.self) + "]()",
+            newSelection: NSRange(location: start + (words.isEmpty ? 1 : words.count + 3), length: 0)
         )
+    }
+
+    private static func isImage(_ span: InlineSpan) -> Bool { if case .link(_, isImage: true) = span.kind { true } else { false } }
+
+    /// 圆括号里，地址到哪儿为止：空白前面；尖括号括着的到收尾的尖括号前面，转义的不算。
+    private static func addressEnd(in inside: ArraySlice<UInt16>) -> Int {
+        func isBlank(_ unit: UInt16) -> Bool { unit == 0x20 || unit == 0x09 }
+        guard let start = inside.firstIndex(where: { !isBlank($0) }) else { return inside.endIndex }
+        guard inside[start] == 0x3C else { return inside[start...].firstIndex(where: isBlank) ?? inside.endIndex }
+        var isEscaped = false
+        return inside[start...].firstIndex { unit in
+            defer { isEscaped = unit == 0x5C && !isEscaped }
+            return unit == 0x3E && !isEscaped
+        } ?? inside.endIndex
     }
 
     private static func containsNewline(_ text: String) -> Bool {

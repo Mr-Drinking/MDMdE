@@ -69,6 +69,19 @@ final class EditorTextView: UITextView {
         }
     }
 
+    /// 还没上屏的字，到插入点为止（日文变换时选中了一段的，到那一段末尾）。英文键盘的灰字预测也是系统标记着的文字（`markedTextRange`），
+    /// 但它在插入点后面，不算正在组字。
+    var composedRange: NSRange? {
+        guard let marked = markedTextRange else { return nil }
+        let start = offset(from: beginningOfDocument, to: marked.start), caret = NSMaxRange(primarySelectedRange)
+        return start < caret ? NSRange(location: start, length: caret - start) : nil
+    }
+
+    /// 替用户改字以前先把灰字预测拿掉，不然它会留在正文里。正在组的字不动。
+    func discardPrediction() {
+        if markedTextRange != nil, composedRange == nil { setMarkedText("", selectedRange: NSRange(location: 0, length: 0)) }
+    }
+
     /// 组字中的文字由输入法单独绘制，颜色交给样式模块决定；和正文一样时是 nil。
     var markedTextColor: ((String) -> UIColor?)?
 

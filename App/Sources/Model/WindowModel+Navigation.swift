@@ -387,7 +387,7 @@ extension WindowModel {
         }
     }
 
-    /// 打开文稿里的链接。指向别的文稿时按设置在新标签页或当前标签页打开；长按菜单里可以指定（inNewTab）。
+    /// 打开文稿里的链接。指向别的文稿时按设置在新标签页或当前标签页打开；长按菜单里可以指定（inNewTab）。指着文件夹的，在文件列表里展开它。
     func openMarkdownLink(_ rawLink: String, fromDocument sourcePath: String, inNewTab: Bool? = nil) {
         let newTab = inNewTab ?? opensFileLinksInNewTab
         var trimmed = rawLink.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -421,6 +421,9 @@ extension WindowModel {
                 self?.followFragment(of: trimmed, inDocument: matched, tabID: tabID)
             }
             return
+        case .folder(let folder):
+            // GitHub 上点开的是那个文件夹，这里在文件列表里展开它
+            return revealInFileTree(folder, usesSidebar: usesSidebarLayout)
         case .caseMismatch(let actualPath):
             request = PendingMissingLink(rawLink: trimmed, suggestedPath: nil, caseMismatchPath: actualPath, openInNewTab: newTab)
         case .missing(let suggested):
@@ -465,10 +468,11 @@ extension WindowModel {
             }
         }
         guard let path = (request.caseMismatchPath ?? request.suggestedPath).flatMap({ store.listedPath($0, since: request.names) }) else {
-            showToast("找不到“\(request.rawLink)”。它可能已被移动或删除。")
+            showToast("找不到“\(request.shownLink)”。它可能已被移动或删除。")
             return
         }
         if request.caseMismatchPath != nil {
+            if store.isFolder(path) { return revealInFileTree(path, usesSidebar: usesSidebarLayout) }
             openFile(path, display: currentDisplay, inNewTab: request.openInNewTab) { [weak self] tabID in
                 self?.followFragment(of: request.rawLink, inDocument: path, tabID: tabID)
             }

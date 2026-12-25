@@ -151,7 +151,7 @@ final class LinkAnalyzerTests: XCTestCase {
         let analysis = try XCTUnwrap(result), files: Set<String> = ["库/甲.md", "库/乙.md"]
         let report = await LinkCheck.report(on: analysis, of: text, at: "库/甲.md", files: files, folders: ["库"], presence: { _ in [:] }, analyses: { _ in ["库/乙.md": analysis] })
         XCTAssertEqual(report, .init())
-        XCTAssertEqual(Backlinks.links(to: "库/乙.md", in: analysis, at: "库/甲.md", text: text, files: files).count, 1)
+        XCTAssertEqual(Backlinks.links(to: "库/乙.md", in: analysis, at: "库/甲.md", text: text, files: files, folders: ["库"]).count, 1)
     }
 
     /// HTML 的元素名恰好和 JavaScript 对象自带的属性同名，也不能让整篇算不出来。
@@ -232,7 +232,7 @@ final class LinkAnalyzerTests: XCTestCase {
             let destination = [encoded, "<\(escaped)>".replacingOccurrences(of: "%", with: "%25").replacingOccurrences(of: "\\#", with: "%23"), entities.replacingOccurrences(of: "&#37;", with: "%25").replacingOccurrences(of: "&#35;", with: "%23").replacingOccurrences(of: "&#32;", with: "%20")].randomElement(using: &random)!
             let text = "正文[链接](\(destination))。"
             let result = await analyzer.analysis(of: text)
-            let links = Backlinks.links(to: target, in: try XCTUnwrap(result), at: "库/稿.md", text: text, files: [target, "库/稿.md"])
+            let links = Backlinks.links(to: target, in: try XCTUnwrap(result), at: "库/稿.md", text: text, files: [target, "库/稿.md"], folders: ["库"])
             guard !links.isEmpty else { continue }
             found += 1
             XCTAssertTrue(Backlinks.mightLink(text, to: target), "种子\(seed)，第\(round)轮：\(text) → \(target)")

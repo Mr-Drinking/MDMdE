@@ -141,6 +141,42 @@ final class LinkCompletionTests: XCTestCase {
         }
     }
 
+    /// 格式栏「添加链接」从头写一个链接，插入点不用自己挪：写完文字点一下到圆括号里，选好文件再点一下到链接后面。只挪插入点的不算改过。
+    func testTheLinkButtonWalksThroughTheLink() async throws {
+        let shown = try await show("见|。")
+        defer { shown.close() }
+        func button(in view: UIView) -> UIButton? {
+            (view as? UIButton).flatMap { $0.accessibilityLabel == "添加链接" ? $0 : nil } ?? view.subviews.lazy.compactMap(button).first
+        }
+        let link = try XCTUnwrap(shown.view.inputAccessoryView.flatMap(button))
+        func tap() { link.performPrimaryAction() }
+        tap()
+        XCTAssertEqual(shown.text, "见[|]()。")
+        shown.view.insertText("读书")
+        var edits = 0
+        shown.editor.onUserTextEdit = { edits += 1 }
+        tap()
+        XCTAssertEqual(shown.text, "见[读书](|)。")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(shown.titles, [], "到了圆括号里也要打了字才出来")
+        XCTAssertEqual(edits, 0)
+        for letter in "./" { shown.view.insertText(String(letter)) }
+        try await waitUntil { shown.titles == Self.all }
+        shown.module.bubble.content.onChoose(shown.module.bubble.content.rows[3])
+        XCTAssertEqual(shown.text, "见[读书](./读书笔记.md|)。")
+        edits = 0
+        tap()
+        XCTAssertEqual(shown.text, "见[读书](./读书笔记.md)|。")
+        XCTAssertEqual(edits, 0)
+        // 列着候选时点它，收起，到链接后面
+        shown.editor.loadDocumentText("[甲](.)乙", restoreCaret: 5, restoreScrollY: nil)
+        shown.view.insertText("/")
+        try await waitUntil { shown.titles == Self.all }
+        tap()
+        XCTAssertEqual(shown.text, "[甲](./)|乙")
+        XCTAssertEqual(shown.titles, [])
+    }
+
     /// 「..」在最前面，默认不选，往上按才选得到；选了回上一级接着列。只剩它时没有选中的，回车照样换行。
     func testGoingUpAFolder() async throws {
         let shown = try await show("[甲](docs|)")

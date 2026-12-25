@@ -33,16 +33,16 @@ public enum Backlinks {
         }
     }
 
-    /// 在这些文稿里找指向 `target` 的链接，一次次交出目前找到的全部，都看完了结束。`files` 是索引里的全部文件。
+    /// 在这些文稿里找指向 `target` 的链接，一次次交出目前找到的全部，都看完了结束。`files`、`folders` 是索引里的全部文件、文件夹。
     public static func reports(
-        for target: String, in sources: [DocumentSweep.Source], files: Set<String>,
+        for target: String, in sources: [DocumentSweep.Source], files: Set<String>, folders: Set<String>,
         reading read: @escaping @Sendable (String) async -> String?, analyzing analyze: @escaping @Sendable (String) async -> LinkAnalysis?
     ) -> AsyncMapSequence<AsyncStream<[Report]>, Report> {
         DocumentSweep.results(in: sources, reading: read) { path, text in
             guard let text else { return [Report(unread: 1)] }
             guard mightLink(text, to: target) else { return [] }
             guard let analysis = await analyze(text) else { return [Report(unread: 1)] }
-            let links = links(to: target, in: analysis, at: path, text: text, files: files)
+            let links = links(to: target, in: analysis, at: path, text: text, files: files, folders: folders)
             return links.isEmpty ? [] : [Report(links: links)]
         }.map { reports in Report(links: reports.flatMap(\.links), unread: reports.reduce(0) { $0 + $1.unread }) }
     }
@@ -80,12 +80,12 @@ public enum Backlinks {
 
     /// 一篇文稿里指向 `target` 的链接。`text` 是算出 `analysis` 的那份正文。
     public static func links(
-        to target: String, in analysis: LinkAnalysis, at path: String, text: String, files: Set<String>
+        to target: String, in analysis: LinkAnalysis, at path: String, text: String, files: Set<String>, folders: Set<String>
     ) -> [Backlink] {
         analysis.links.compactMap { link in
             guard case .path(let written, _) = LinkDestination(href: link.href, in: path) else { return nil }
-            let names = link.kind == .link ? LocalLinkMatch.fileNames(writtenAs: written) : [written]
-            guard names.first(where: files.contains) == target else { return nil }
+            let names = LocalLinkMatch.names(writtenAs: written, in: link.href, isMedia: link.kind == .media)
+            guard LocalLinkMatch.listed(names, writtenAs: link.href, files: files, folders: folders) == .file(target) else { return nil }
             return Backlink(path: path, link: link, excerpt: excerpt(of: link, in: text as NSString))
         }
     }

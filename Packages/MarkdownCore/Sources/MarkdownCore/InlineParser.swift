@@ -241,6 +241,8 @@ public enum InlineParser {
         let markerStart: Int
         let textStart: Int
         let delimiterStackIndex: Int
+        /// 到这里为止认出了几个。后面的都写在它里面。
+        let spanCount: Int
         var active: Bool
     }
 
@@ -366,6 +368,7 @@ public enum InlineParser {
                         markerStart: i,
                         textStart: i + 2,
                         delimiterStackIndex: delimiters.count,
+                        spanCount: spans.count,
                         active: true
                     ))
                     i += 2
@@ -377,6 +380,7 @@ public enum InlineParser {
                         markerStart: i,
                         textStart: i + 1,
                         delimiterStackIndex: delimiters.count,
+                        spanCount: spans.count,
                         active: true
                     ))
                     i += 1
@@ -822,6 +826,8 @@ public enum InlineParser {
                 delimiters.removeSubrange(opener.delimiterStackIndex..<delimiters.count)
             }
 
+            // 链接文字里的裸网址只是字，不另外成一个链接（同预览）
+            spans[opener.spanCount...].removeAll { if case .autolink = $0.kind { $0.openMarkerRange.length == 0 } else { false } }
             let closeEnd = dest.closeParenIndex + 1
             spans.append(InlineSpan(
                 kind: .link(url: dest.url, isImage: opener.isImage),
@@ -950,7 +956,7 @@ public enum InlineParser {
                 return nil
             }
             var j = index + schemeLen
-            var openParens = 0
+            var openParens = 0, openBrackets = 0
             while j < end {
                 let c = s[j]
                 if c == " " || c == "\t" || c == "\n" || c == "\r" || c == "<" || c == ">" || c == "\"" || c == "'" {
@@ -964,12 +970,18 @@ public enum InlineParser {
                     if openParens == 0 { break }
                     openParens -= 1
                 }
+                // 方括号也要成对：`[https://a.com](b.md)` 里的网址到 `]` 为止（同预览）
+                if c == "[" { openBrackets += 1 }
+                if c == "]" {
+                    if openBrackets == 0 { break }
+                    openBrackets -= 1
+                }
                 j += 1
             }
             // 去掉末尾常见的句末标点
             while j > index + schemeLen {
                 let last = s[j - 1]
-                if last == "." || last == "," || last == ";" || last == ":" || last == "!" || last == "?" || last == "]" {
+                if last == "." || last == "," || last == ";" || last == ":" || last == "!" || last == "?" {
                     j -= 1
                 } else {
                     break

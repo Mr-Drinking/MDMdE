@@ -80,11 +80,11 @@ public enum LinkCheck {
             case .unreachable: report.unchecked += 1
             case .here(let fragment): anchored.append((link, documentPath, fragment))
             case .path(let path, let fragment):
-                let names = link.kind == .link ? LocalLinkMatch.fileNames(writtenAs: path) : [path]
-                if let file = names.first(where: files.contains) {
-                    if let fragment = heading(fragment, in: file, for: link) { anchored.append((link, file, fragment)) }
-                } else if !folders.contains(path) {
-                    unlisted.append((link, names, fragment))
+                let names = LocalLinkMatch.names(writtenAs: path, in: link.href, isMedia: link.kind == .media)
+                switch LocalLinkMatch.listed(names, writtenAs: link.href, files: files, folders: folders) {
+                case .file(let file): if let fragment = heading(fragment, in: file, for: link) { anchored.append((link, file, fragment)) }
+                case .folder: break
+                case nil: unlisted.append((link, names, fragment))
                 }
             }
         }
@@ -92,13 +92,14 @@ public enum LinkCheck {
         if !unlisted.isEmpty {
             let known = await presence(Set(unlisted.flatMap(\.names)))
             let absent = unlisted.filter { $0.names.allSatisfy { known[$0] == .absent } }
-            let actual = LocalLinkMatch.caseVariants(of: Set(absent.flatMap(\.names)), in: files.union(folders))
+            let actualFiles = LocalLinkMatch.caseVariants(of: Set(absent.flatMap(\.names)), in: files)
+            let actualFolders = LocalLinkMatch.caseVariants(of: Set(absent.map { $0.names[0] }), in: folders)
             for (link, names, fragment) in unlisted {
                 if let file = names.first(where: { known[$0] == .present }) {
                     // 不在索引里的不去读，里面有没有这个标题不知道
                     if heading(fragment, in: file, for: link) != nil { report.unchecked += 1 }
                 } else if names.allSatisfy({ known[$0] == .absent }) {
-                    let variant = names.lazy.compactMap { actual[$0] }.first
+                    let variant = LocalLinkMatch.caseVariant(of: names, writtenAs: link.href, files: actualFiles, folders: actualFolders)
                     add(link, names[0], variant.map { .wrongCase(actual: $0) } ?? .noFile)
                 } else {
                     report.unchecked += 1

@@ -74,6 +74,41 @@ final class LinkCheckTests: XCTestCase {
         XCTAssertEqual(result.unchecked, 0)
     }
 
+    /// `甲.md` 旁边有个 `甲` 文件夹：`甲/` 是文件夹，不去 `甲.md` 里找标题；`甲` 是省了 `.md` 的那一篇。点链接时也是这样认的。
+    func testFolderBesideADocumentOfTheSameName() async {
+        let result = await check(
+            [link("甲/"), link("甲/#没有"), link("甲"), link("甲#没有"), link("甲/", .media)], files: ["库/文/稿.md", "库/文/甲.md"],
+            folders: ["库", "库/文", "库/文/甲"], others: ["库/文/甲.md": analysis(headings: ["标题"])]
+        )
+        XCTAssertEqual(result.broken, ["甲#没有": .noAnchor("没有")])
+        XCTAssertEqual(result.unchecked, 0)
+    }
+
+    /// 断链检查和点链接说的是同一回事：打得开的不报，报的真名就是点了以后说的那个。
+    func testCheckAgreesWithFollowingTheLink() async {
+        let files: Set<String> = ["库/文/稿.md", "库/文/甲.md", "库/文/docs.md", "库/文/DOCS.md", "库/文/没扩展名", "库/README.md"]
+        let folders: Set<String> = ["库", "库/文", "库/文/甲", "库/文/Docs", "库/文/图"]
+        var seen: Set<String> = []
+        for name in ["甲", "甲.md", "docs", "Docs", "dOCS", "DOCS.md", "图", "没扩展名", "没有", "没有.md", "../README", "../readme.md", "..", ".", "../文"] {
+            for link in [name, name + "/", "./" + name, name + "/#节"] {
+                let path = WorkspacePath.resolveLink(link, from: "库/文/稿.md")!, places = [path, path + ".md"].map { ($0, DiskPresence.absent) }
+                let result = await check([self.link(link)], files: files, folders: folders, disk: Dictionary(uniqueKeysWithValues: places))
+                let (kind, expected): (String, Reason?) = switch LocalLinkMatch.resolve(link, from: "库/文/稿.md", files: files, folders: folders) {
+                case .exact, .folder: ("打得开", nil)
+                case .caseMismatch(let actual): ("大小写", .wrongCase(actual: actual))
+                case .missing: ("没有", .noFile)
+                }
+                XCTAssertEqual(result.broken[link], expected, link)
+                XCTAssertEqual(result.unchecked, 0, link)
+                seen.insert(kind)
+            }
+        }
+        XCTAssertEqual(seen, ["打得开", "大小写", "没有"], "三种都要碰到")
+        // 隐藏的文件夹不在索引里，磁盘上有就是好的
+        let hidden = await check([link(".github/")], files: files, folders: folders, disk: ["库/文/.github": .present])
+        XCTAssertEqual(hidden.broken, [:])
+    }
+
     func testBrokenLinksSayWhy() async {
         let links = [
             link("没有.md"), link("没有"), link("readme.md"), link("b", .media), link("#没有"), link("#Here"), link("b.md#%E6%B2%A1%E6%9C%89"),
@@ -179,20 +214,29 @@ final class LinkCheckTests: XCTestCase {
         let hrefs: [(String, LinkAnalysis.Link.Kind)] = [("甲.md#节", .link), ("甲", .link), ("乙.md", .link), ("甲.md", .media)]
         let links = hrefs.enumerated().map { link($1.0, $1.1, at: $0) }
         func found(_ files: Set<String>) -> [Int] {
-            Backlinks.links(to: "库/甲.md", in: analysis(links), at: "库/稿.md", text: text, files: files).map(\.link.start)
+            Backlinks.links(to: "库/甲.md", in: analysis(links), at: "库/稿.md", text: text, files: files, folders: ["库"]).map(\.link.start)
         }
         XCTAssertEqual(found(["库/甲.md", "库/乙.md"]), [0, 1, 3])
         // 真有一个没有扩展名的「甲」时，省了扩展名的指的是它
         XCTAssertEqual(found(["库/甲.md", "库/甲"]), [0, 3])
     }
 
+    /// `甲/` 指的是文件夹，有没有这个文件夹都不算引用了 `甲.md`。
+    func testLinksToAFolderAreNotLinksToTheDocumentBesideIt() {
+        let links = ["甲/", "甲", "甲.md", "./甲/#节"].enumerated().map { link($1, at: $0) }, text = "见甲"
+        for folders in [["库", "库/甲"], ["库"]] as [Set<String>] {
+            let found = Backlinks.links(to: "库/甲.md", in: analysis(links), at: "库/稿.md", text: text, files: ["库/甲.md"], folders: folders)
+            XCTAssertEqual(found.map(\.link.start), [1, 2])
+        }
+    }
+
     func testExcerptKeepsTheLinkInSight() {
         let before = String(repeating: "前", count: 100), after = String(repeating: "后", count: 200)
         let text = "上一行\n\(before)[甲](甲.md)\(after)\n下一行"
         let start = (text as NSString).range(of: "[甲]").location
-        let result = Backlinks.links(to: "库/甲.md", in: analysis([link("甲.md", at: start)]), at: "库/稿.md", text: text, files: ["库/甲.md"])
+        let result = Backlinks.links(to: "库/甲.md", in: analysis([link("甲.md", at: start)]), at: "库/稿.md", text: text, files: ["库/甲.md"], folders: ["库"])
         XCTAssertEqual(result.map(\.excerpt), ["…" + String(repeating: "前", count: 24) + "[甲](甲.md)" + String(repeating: "后", count: 111) + "…"])
-        let short = Backlinks.links(to: "库/甲.md", in: analysis([link("甲.md", at: 2)]), at: "库/稿.md", text: "  [甲](甲.md) \n", files: ["库/甲.md"])
+        let short = Backlinks.links(to: "库/甲.md", in: analysis([link("甲.md", at: 2)]), at: "库/稿.md", text: "  [甲](甲.md) \n", files: ["库/甲.md"], folders: ["库"])
         XCTAssertEqual(short.map(\.excerpt), ["[甲](甲.md)"])
     }
 

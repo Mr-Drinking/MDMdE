@@ -360,14 +360,14 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertNil(WorkspacePath.resolveLink("Device%3A外部/a.md", from: "草稿.md"))
         XCTAssertNil(WorkspacePath.resolveLink("iCloud%3Afoo.md", from: "斟酌笔记/a.md"))
 
-        // 文件夹不区分大小写判重：已存在 Archive.v1 时不得建议新建 archive.v1
+        // 文件夹不区分大小写判重：已存在 Archive.v1 时不得建议新建 archive.v1，说出真名
         let match = LocalLinkMatch.resolve(
             "archive.v1",
             from: "斟酌笔记/a.md",
             files: ["斟酌笔记/a.md"],
             folders: ["斟酌笔记", "斟酌笔记/Archive.v1"]
         )
-        XCTAssertEqual(match, .missing(suggestedPath: nil))
+        XCTAssertEqual(match, .caseMismatch(actualPath: "斟酌笔记/Archive.v1"))
     }
 
     func testListContinuationIsNotAnUnderlinedHeading() {

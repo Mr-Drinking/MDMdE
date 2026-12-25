@@ -98,7 +98,7 @@ extension SharedAppStore {
         // 看的时候文件夹可能换了名字
         let names = store.folderNames()
         let texts = documentTexts(of: Backlinks.candidates(for: target, in: files))
-        let reports = Backlinks.reports(for: target, in: texts.sources, files: files, reading: texts.read) { [linkAnalyzer] text in
+        let reports = Backlinks.reports(for: target, in: texts.sources, files: files, folders: store.folders, reading: texts.read) { [linkAnalyzer] text in
             await linkAnalyzer.analysis(of: text)
         }
         for await report in reports {
@@ -128,7 +128,7 @@ extension SharedAppStore {
         case .headings(let written):
             var path: String? = document
             if !written.isEmpty {
-                path = if case .exact(let file) = LocalLinkMatch.resolve(written, from: document, files: store.files) { file } else { nil }
+                path = if case .exact(let file) = LocalLinkMatch.resolve(written, from: document, files: store.files, folders: store.folders) { file } else { nil }
             }
             guard let path, WorkspacePath.isMarkdownFile(path) else { return .ready([]) }
             return .arriving(headingItems(in: [[path]], within: linkCheckLimit, at: place, from: document))

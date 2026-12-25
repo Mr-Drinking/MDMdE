@@ -539,6 +539,51 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(existing, readme)
     }
 
+    /// 点指着文件夹的链接，在文件列表里展开它，页面不动：窄屏拉出文件面板，宽屏露出边栏。
+    func testMarkdownLinkToAFolderRevealsIt() async throws {
+        let model = try makeWindow(), store = model.store
+        let work = try await store.createFolder(at: .appDocumentsRoot, named: "work"), docs = try await store.createFolder(in: work, named: "Docs")
+        let deep = try await store.createFolder(in: docs, named: "深"), index = try await store.createDocument(in: docs, named: "Index")
+        // 旁边有一篇同名的文稿，`Docs/` 指的不是它
+        let beside = try await store.createDocument(in: work, named: "Docs")
+        model.openFile(index)
+        for usesSidebar in [false, true] {
+            model.usesSidebarLayout = usesSidebar
+            for (link, folder) in [("深/", deep), ("../Docs/", docs), ("..", work), ("/", work), ("mdmde-asset://ws/Docs/%E6%B7%B1/", deep)] {
+                let requests = model.revealSidebarRequestID
+                model.expanded = []
+                model.revealTarget = nil
+                model.fileTreeDetent = WindowModel.collapsedFileSheetDetent
+                model.openMarkdownLink(link, fromDocument: index)
+                XCTAssertNil(model.pendingMissingLocalLink, link)
+                XCTAssertEqual(model.revealTarget, folder, link)
+                XCTAssertEqual(model.expanded, Set([folder] + WorkspacePath.ancestors(of: folder)), link)
+                XCTAssertEqual(model.fileTreeDetent == .medium, !usesSidebar, link)
+                XCTAssertEqual(model.revealSidebarRequestID - requests, usesSidebar ? 1 : 0, link)
+                XCTAssertEqual(model.tabs.map(\.documentPath), [index], link)
+            }
+        }
+        // 只差大小写的先说真名，和文稿一样；点了「打开」也是在文件列表里展开
+        model.openMarkdownLink("../docs/", fromDocument: index)
+        let request = try XCTUnwrap(model.pendingMissingLocalLink)
+        XCTAssertEqual(request.caseMismatchPath, docs)
+        XCTAssertEqual(WindowDialog.missingLink(request).message(in: model)?.contains("文件夹“Docs”"), true)
+        model.revealTarget = nil
+        model.confirmMissingLink(request)
+        XCTAssertEqual(model.revealTarget, docs)
+        // 没有这个文件夹：说的是文件夹，不建议新建一篇同名的文稿
+        model.openMarkdownLink("%E6%B2%A1%E6%9C%89/", fromDocument: index)
+        let missing = try XCTUnwrap(model.pendingMissingLocalLink), dialog = WindowDialog.missingLink(missing)
+        XCTAssertNil(missing.suggestedPath)
+        XCTAssertEqual(dialog.title(in: model), "找不到文件夹")
+        XCTAssertEqual(dialog.message(in: model), "链接“没有/”指向的文件夹不存在或已被移动。")
+        XCTAssertEqual(dialog.buttons.map(\.title), ["好"])
+        XCTAssertEqual(model.tabs.map(\.documentPath), [index])
+        model.pendingMissingLocalLink = nil
+        model.openMarkdownLink("../Docs", fromDocument: index, inNewTab: false)
+        XCTAssertEqual(model.currentDocument, beside, "没有`/`的是省了`.md`的那一篇")
+    }
+
     func testPreviewAssetHandlerRequiresExactDiskCase() throws {
         let root = URL.temporaryDirectory.appending(path: "mdmde.preview.\(UUID().uuidString)", directoryHint: .isDirectory)
         let assets = root.appending(path: "Assets", directoryHint: .isDirectory)

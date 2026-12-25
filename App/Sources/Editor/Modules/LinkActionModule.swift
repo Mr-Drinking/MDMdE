@@ -71,22 +71,21 @@ final class LinkActionModule: EditorModule {
             symbol = "message"
         } else {
             subtitle = urlString
-            symbol = "doc.text"
+            symbol = WorkspacePath.isFolderLink(urlString) ? "folder" : "doc.text"
         }
 
         let openAction = UIAction(title: "打开链接", subtitle: subtitle, image: UIImage(systemName: symbol)) { [onOpenLink] _ in
             onOpenLink(urlString, nil)
         }
         var children: [UIMenuElement] = [openAction]
-        if !isExternalScheme {
-            children.append(Self.alternateTabAction(for: urlString, onOpenLink: onOpenLink))
-        }
+        if !isExternalScheme, let alternate = Self.alternateTabAction(for: urlString, onOpenLink: onOpenLink) { children.append(alternate) }
         children.append(copyAction)
         return UIMenu(options: .displayInline, children: children)
     }
 
-    /// 指向别的文稿的链接的另一种打开方式（和设置里的默认相反）。预览的链接长按菜单也用它。
-    static func alternateTabAction(for link: String, onOpenLink: @escaping (String, Bool?) -> Void) -> UIAction {
+    /// 指向别的文稿的链接的另一种打开方式（和设置里的默认相反）。预览的链接长按菜单也用它。指着文件夹的没有：它在文件列表里打开。
+    static func alternateTabAction(for link: String, onOpenLink: @escaping (String, Bool?) -> Void) -> UIAction? {
+        if WorkspacePath.isFolderLink(link) { return nil }
         let defaultNewTab = SharedAppStore.opensFileLinksInNewTabSetting
         let title = defaultNewTab ? "在当前标签页中打开" : "在新标签页中打开"
         let symbol = defaultNewTab ? "arrow.up.forward.square" : "plus.square.on.square"

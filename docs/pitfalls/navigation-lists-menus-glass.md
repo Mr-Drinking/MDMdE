@@ -68,4 +68,8 @@
 - 弹出框（`permittedArrowDirections = []`）的圆角是34点，一个角要占1.53倍半径的高，矮于104点时放不下，系统就画小，画出来是「高÷3.06」。
   报给里面的（`concentricCornerRadii`、`effectiveRadius(corner:)`）还是34，内容也照34裁。里面的东西要和外框同心，自己照着改过来（`LinkCompletionList`，iOS 27.3模拟器）。
 - 不带箭头的弹出框设了`backgroundColor`，外框的形状就不对了：矮的变成胶囊，高的变成直角（iOS 27.3模拟器）。
+- 系统的弹出框按下去没有玻璃的触摸响应（整张鼓起、手指底下一团光），也没有公开的开关。留着弹出框又想要响应，试过的都不行（iOS 27.3模拟器）：
+  - `backgroundEffect`给一个`isInteractive`的`UIGlassEffect`：按下去照样不动，内容盖在玻璃上面，触摸到不了它；描边和阴影也没有了。
+  - `backgroundEffect`给空的`UIVisualEffect`，内容自己带`.glassEffect(.regular.interactive(), in: …)`：有响应，可是弹出框照自己的形状裁内容，描边、阴影、鼓出来的边都裁掉了。
+  - 要响应就不能用弹出框，得自己摆一块`UIGlassEffect`：不被裁的话，静止时和弹出框看不出差别。
 - `ConcentricRectangle`、`containerConcentric`只管贴着容器角的那几个角，列表中间的行算出来是直角，要给`minimum`。

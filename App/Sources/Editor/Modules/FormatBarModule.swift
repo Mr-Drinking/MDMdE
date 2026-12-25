@@ -171,7 +171,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
 
     /// 撤销、重做与格式按钮的可用状态；只在状态真的变化时才重设按钮配置（每次击键都会调用）。
     func updateUndoRedoButtons() {
-        let canMutate = textView.isEditable && textView.markedTextRange == nil
+        let canMutate = textView.isEditable && textView.composedRange == nil
         let canUndo = canMutate && (textView.undoManager?.canUndo ?? false)
         let canRedo = canMutate && (textView.undoManager?.canRedo ?? false)
         if lastUndoState.map({ $0 != (canUndo, canRedo) }) ?? true {
@@ -191,7 +191,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
     /// 组字中不动文本；光标在代码块或 YAML 头里时不套 Markdown 标记（审计第十节第 4 部分）。
     /// 文末已闭合块之后换行得到的新空行允许套格式，但未闭合的围栏/公式块仍保持禁用。
     var isFormattingAllowed: Bool {
-        guard textView.isEditable, textView.markedTextRange == nil else { return false }
+        guard textView.isEditable, textView.composedRange == nil else { return false }
         let location = textView.primarySelectedRange.location
         let length = textView.textStorage.length
         guard length > 0 else { return true }
@@ -217,13 +217,13 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
 
     private func buildAccessoryBar() -> FormatAccessoryBar {
         let undoBtn = makeBarButton(symbol: "arrow.uturn.backward", label: "撤销") { [weak self] in
-            guard let self, self.textView.isEditable, self.textView.markedTextRange == nil else { return }
+            guard let self, self.textView.isEditable, self.textView.composedRange == nil else { return }
             self.textView.undoManager?.undo()
             self.onDidProgrammaticEdit()
             self.updateUndoRedoButtons()
         }
         let redoBtn = makeBarButton(symbol: "arrow.uturn.forward", label: "重做") { [weak self] in
-            guard let self, self.textView.isEditable, self.textView.markedTextRange == nil else { return }
+            guard let self, self.textView.isEditable, self.textView.composedRange == nil else { return }
             self.textView.undoManager?.redo()
             self.onDidProgrammaticEdit()
             self.updateUndoRedoButtons()
@@ -277,7 +277,10 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         // 符号跟随动态字体（body 文字样式约 17–19pt），大字号下一起放大
         config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .body, scale: .large)
         config.image = UIImage(systemName: symbol)
-        let button = UIButton(configuration: config, primaryAction: UIAction { _ in action() })
+        let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in
+            self?.textView.discardPrediction()
+            action()
+        })
         button.accessibilityLabel = label
         button.showsLargeContentViewer = true
         button.largeContentTitle = label
@@ -307,12 +310,14 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
 
     /// 外接键盘 ⌘B。
     func toggleBoldface() {
+        textView.discardPrediction()
         guard isFormattingAllowed else { return }
         toggleInline(.strong)
     }
 
     /// 外接键盘 ⌘I。
     func toggleItalics() {
+        textView.discardPrediction()
         guard isFormattingAllowed else { return }
         toggleInline(.emphasis)
     }
@@ -362,11 +367,14 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         applyLocalEdit(edit, paragraphOffset: para.range.location)
     }
 
-    /// 选区跨行时只给第一行加链接，不生成跨行的 `[a\nb]()`。
+    /// 插入链接。已经在链接里的只挪插入点：写完文字再点一下就到圆括号里，接着打 `./` 列出文件；选好了再点一下，到链接后面接着写。
     private func insertLinkTemplate() {
         guard isFormattingAllowed else { return }
-        let edit = FormatToggle.insertLink(in: textView.textStorage.string, selection: textView.primarySelectedRange)
-        applyDocumentEdit(edit)
+        guard let edit = FormatToggle.insertLink(selection: textView.primarySelectedRange, in: structure.index) else { return }
+        guard edit.replacement.isEmpty else { return applyDocumentEdit(edit) }
+        // 字没变，不当成改过
+        textView.primarySelectedRange = edit.newSelection
+        if let caret = textView.selectedTextRange?.end { textView.scrollRectToVisible(textView.caretRect(for: caret), animated: true) }
     }
 
     // MARK: - 表格新建（选行列数）与对齐弹窗
@@ -383,6 +391,8 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         let picker = TablePickerViewController(
             canAlignCurrentTable: insideTable,
             onInsert: { [weak self] rows, cols in
+                // 选行列数的这一会儿，灰字预测可能又冒出来了
+                self?.textView.discardPrediction()
                 guard let self, self.isFormattingAllowed else { return }
                 let edit = FormatToggle.insertTable(
                     rows: rows,
@@ -394,6 +404,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
                 self.textView.becomeFirstResponder()
             },
             onAlignCurrentTable: { [weak self] in
+                self?.textView.discardPrediction()
                 guard let self, self.isFormattingAllowed else { return }
                 self.alignTable()
                 self.textView.becomeFirstResponder()

@@ -42,7 +42,7 @@ final class LinkCompletionAddressTests: XCTestCase {
                     on: analysis, of: text, at: document, files: [document, path], folders: ["库", "库/文"],
                     presence: { Dictionary(uniqueKeysWithValues: $0.map { ($0, .absent) }) }, analyses: { _ in [:] }
                 )
-                XCTAssertEqual(Backlinks.links(to: path, in: analysis, at: document, text: text, files: [document, path]).count, 1, text)
+                XCTAssertEqual(Backlinks.links(to: path, in: analysis, at: document, text: text, files: [document, path], folders: ["库", "库/文"]).count, 1, text)
                 XCTAssertTrue(report.broken.isEmpty && report.unchecked == 0, text)
             }
         }

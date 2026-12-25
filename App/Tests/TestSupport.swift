@@ -142,13 +142,14 @@ extension XCTestCase {
 
 extension XCTestCase {
     /// 占满一个手机竖屏窗口的编辑器。用完调一次返回的 `close`。
-    /// `fitsWindow`：不高过真的窗口（横着的 iPad）。要看键盘的用例都要给：高出去的那一截也算在键盘盖住的里面，光标滚不到键盘上面。
+    /// `fitsWindow`：正好和真的窗口一样高。要看键盘的用例都要给：高出去的那一截也算在键盘盖住的里面，光标滚不到键盘上面（横着的 iPad）；
+    /// 矮了够不着屏幕底下的格式条（竖着的 iPad、大屏手机）。
     @MainActor @nonobjc
     func showEditor(
         _ preferences: EditorPreferences = EditorPreferences(), fitsWindow: Bool = false
     ) throws -> (editor: EditorViewController, close: () -> Void) {
         let host = try FixedSizeHost(), container = EditorContainerController(), editor = EditorViewController(preferences: preferences)
-        host.place(container, width: 390, height: fitsWindow ? min(844, host.window.bounds.height) : 844)
+        host.place(container, width: 390, height: fitsWindow ? host.window.bounds.height : 844)
         container.claim(editor)
         editor.updateChromeInsets(top: 118, bottom: 114)
         container.view.layoutIfNeeded()

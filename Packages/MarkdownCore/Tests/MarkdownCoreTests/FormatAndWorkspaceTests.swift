@@ -225,6 +225,55 @@ final class FormatToggleTests: XCTestCase {
         XCTAssertEqual(TextNormalizer.normalizeMarkdownTrailingNewline("硬换行  \n\n"), "硬换行  \n")
         XCTAssertEqual(TextNormalizer.normalizeMarkdownTrailingNewline("第一行\r\n第二行\r\n\r\n"), "第一行\n第二行\n")
     }
+
+    /// 点「添加链接」。`|` 是插入点，一对 `|` 之间是选中的字。
+    func testAddingALink() {
+        func press(_ marked: String) -> String {
+            let parts = marked.components(separatedBy: "|"), text = parts.joined() as NSString, start = parts[0].utf16.count
+            let selection = NSRange(location: start, length: parts.count > 2 ? parts[1].utf16.count : 0)
+            guard let edit = FormatToggle.insertLink(selection: selection, in: ParagraphIndex(text: text as String)) else { return "不动" }
+            XCTAssertEqual(edit.newSelection.length, 0)
+            let result = NSMutableString(string: text.replacingCharacters(in: edit.replaceRange, with: edit.replacement))
+            result.insert("|", at: edit.newSelection.location)
+            return result as String
+        }
+        // 从头写一个链接：点一下，写文字，点一下，写地址，点一下，接着写
+        for (before, after) in [
+            ("|", "[|]()"), ("甲\n|", "甲\n[|]()"), ("见|。", "见[|]()。"), ("见[文字|]()。", "见[文字](|)。"), ("见[文字](./笔记.md|)。", "见[文字](./笔记.md)|。"),
+            // 先选中文字的直接到圆括号里，选中几行的只管第一行
+            ("见|文字|。", "见[文字](|)。"), ("甲|乙\n丙|丁", "甲[乙](|)\n丙丁"), ("甲|乙\r\n丙|丁", "甲[乙](|)\r\n丙丁"), ("甲|\n丙|", "甲[|]()\n丙"), ("🚀|火箭🚀|", "🚀[火箭🚀](|)"),
+            // 在文字里的哪儿都行，选中了也行
+            ("[|]()", "[](|)"), ("[|文字]()", "[文字](|)"), ("[文|字|]()", "[文字](|)"), ("[|文字|]()", "[文字](|)"), ("[文字]|()", "[文字](|)"), ("[a[b|]c]()", "[a[b]c](|)"),
+            ("[**文|字**]()", "[**文字**](|)"), ("[第一\n第|二]()", "[第一\n第二](|)"),
+            // 原来有地址的，停在地址末尾，不是标题末尾
+            ("[文|字](a.md)", "[文字](a.md|)"), ("[文|字]( a.md \"标题\")", "[文字]( a.md| \"标题\")"), ("[文|字](<a b.md> '标题')", "[文字](<a b.md|> '标题')"),
+            ("[文|字](a(1).md)", "[文字](a(1).md|)"), ("[文|字](  )", "[文字](  |)"), ("[文|字](<a\\>b.md>)", "[文字](<a\\>b.md|>)"),
+            // 拿网址当文字的：网址到 `]` 为止，不把后面的地址吞进去
+            ("[https://a.com|]()", "[https://a.com](|)"), ("[https://a.com](|)", "[https://a.com]()|"), ("[见https://a.com/x|](https://a.com/x)", "[见https://a.com/x](https://a.com/x|)"),
+            ("![https://a.com|](b.png)", "![https://a.com](b.png|)"),
+            // 在圆括号里的哪儿都行
+            ("[文字](|)后", "[文字]()|后"), ("[文字](|a.md)后", "[文字](a.md)|后"), ("[文字](a(1|).md)后", "[文字](a(1).md)|后"), ("[文字](a.md \"标|题\")", "[文字](a.md \"标题\")|"),
+            ("[文字](|a.md|)后", "[文字](a.md)|后"),
+            // 图片一样；套着图片的链接先走完里面的
+            ("![图|](a.png)", "![图](a.png|)"), ("[![图|](a.png)](b.md)", "[![图](a.png|)](b.md)"), ("[![图](a.png|)](b.md)", "[![图](a.png)|](b.md)"), ("[![图](a.png)|](b.md)", "[![图](a.png)](b.md|)"),
+            // 列表、引用、标题、表格里一样
+            ("> - 见[文|字](a.md)", "> - 见[文字](a.md|)"), ("## [文|字]()", "## [文字](|)"),
+            // 挨在外面的不算在里面，照样插一个
+            ("|[文字](a.md)", "[|]()[文字](a.md)"), ("[文字](a.md)|", "[文字](a.md)[|]()"), ("[甲](a.md)|[乙](b.md)", "[甲](a.md)[|]()[乙](b.md)"),
+            // 不是链接的
+            ("（甲|）(乙)", "（甲[|]()）(乙)"), ("[ ] 待|办", "[ ] 待[|]()办"), ("见|https://a.com|。", "见[https://a.com](|)。"),
+            // 正好选中一整个链接的，当成在它的文字里；图片外面可以套链接
+            ("见|[文字](a.md)|。", "见[文字](a.md|)。"), ("|![图](a.png)|", "[![图](a.png)](|)"), ("看|图![图](a.png)吧|", "看[图![图](a.png)吧](|)"),
+            // 跨着链接的边、里面夹着链接的，插进去原来的就坏了
+            ("[文字](a|.md)后|面", "不动"), ("[文|字](a.md)后|面", "不动"), ("见|[文|字](a.md)", "不动"), ("|见[文字](a.md)。|", "不动"), ("![图|](a.png)后|", "不动"),
+            ("|[文字](a.md)\n下一行|", "[文字](a.md|)\n下一行"),
+        ] {
+            XCTAssertEqual(press(before), after, before.debugDescription)
+        }
+        // 表格里的竖线和插入点的记号撞了，单独写
+        let table = "| 甲 | 乙 |\n| --- | --- |\n| [文字]() | x |", caret = (table as NSString).range(of: "字").upperBound
+        XCTAssertEqual(FormatToggle.insertLink(selection: NSRange(location: caret, length: 0), in: ParagraphIndex(text: table))?.newSelection.location, caret + 2)
+    }
 }
 
 final class WorkspaceLogicTests: XCTestCase {
@@ -351,6 +400,31 @@ final class WorkspaceLogicTests: XCTestCase {
             LocalLinkMatch.resolve("../../outside.md", from: "MDMdE/Docs/Guide.md", files: files, folders: folders),
             .missing(suggestedPath: nil)
         )
+    }
+
+    /// 指着文件夹的各种写法。以 `/` 收尾的只认文件夹；别的先看文稿，有同名的挨着时（`甲.md` 和 `甲`），是省了 `.md` 的那一篇。
+    func testLinksToFolders() {
+        let files: Set<String> = ["库/稿.md", "库/甲.md", "库/甲/乙.md", "库.md"], folders: Set<String> = ["库", "库/甲", "库/甲/a b", "库/Docs"]
+        for (link, source, folder) in [
+            ("甲/", "库/稿.md", "库/甲"), ("./甲/", "库/稿.md", "库/甲"), ("%E7%94%B2/", "库/稿.md", "库/甲"), ("甲%2F", "库/稿.md", "库/甲"), ("甲/#节", "库/稿.md", "库/甲"),
+            ("甲/?plain=1", "库/稿.md", "库/甲"), ("甲/a%20b", "库/稿.md", "库/甲/a b"), ("甲/.", "库/稿.md", "库/甲"), ("Docs", "库/稿.md", "库/Docs"),
+            // 根文件夹旁边有一篇同名的散文稿，也不是它
+            ("..", "库/甲/乙.md", "库"), ("../", "库/甲/乙.md", "库"), ("./", "库/稿.md", "库"), (".", "库/甲/乙.md", "库/甲"), ("/", "库/甲/乙.md", "库"), ("库/", "库.md", "库"),
+        ] {
+            XCTAssertEqual(LocalLinkMatch.resolve(link, from: source, files: files, folders: folders), .folder(folder), link)
+        }
+        XCTAssertEqual(LocalLinkMatch.resolve("甲", from: "库/稿.md", files: files, folders: folders), .exact("库/甲.md"))
+        XCTAssertEqual(LocalLinkMatch.resolve("甲#节", from: "库/稿.md", files: files, folders: folders), .exact("库/甲.md"))
+        XCTAssertEqual(LocalLinkMatch.resolve("甲.md", from: "库/稿.md", files: files, folders: folders), .exact("库/甲.md"))
+        // 只差大小写的先说真名，和文稿一样
+        for (link, beside, actual) in [("docs/", "库/docs.md", "库/Docs"), ("docs/", "库/DOCS.md", "库/Docs"), ("docs", "库/DOCS.md", "库/DOCS.md"), ("docs", "库/别的.md", "库/Docs")] {
+            XCTAssertEqual(LocalLinkMatch.resolve(link, from: "库/稿.md", files: files.union([beside]), folders: folders), .caseMismatch(actualPath: actual), "\(link) \(beside)")
+        }
+        // 没有这个文件夹的，旁边有同名的文稿也不是它，也不建议新建一篇
+        for link in ["../", "没有/", "稿/"] {
+            XCTAssertEqual(LocalLinkMatch.resolve(link, from: "库/稿.md", files: files, folders: folders), .missing(suggestedPath: nil), link)
+        }
+        for link in ["", "#节", "甲", "甲.md", "甲/乙.md", "https://example.com", "...", "甲/..乙", "?a=/", "#/"] { XCTAssertFalse(WorkspacePath.isFolderLink(link), link) }
     }
 
     func testSuggestedNewDocumentPathCanonicalizesExistingAncestorsAndUppercaseExtension() {

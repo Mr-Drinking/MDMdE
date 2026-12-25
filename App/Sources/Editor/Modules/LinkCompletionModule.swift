@@ -100,12 +100,7 @@ final class LinkCompletionModule: EditorModule {
         return text.substring(with: text.rangeOfComposedCharacterSequence(at: caret - 1)).first
     }
 
-    /// 还没上屏的字。英文键盘的行内预测也走组字，但它在光标后面，不算。
-    private var composing: NSRange? {
-        guard let marked = textView.markedTextRange else { return nil }
-        let start = textView.offset(from: textView.beginningOfDocument, to: marked.start), caret = textView.primarySelectedRange.location
-        return start < caret ? NSRange(location: start, length: caret - start) : nil
-    }
+    private var composing: NSRange? { textView.composedRange }
 
     /// 光标停在哪个链接的哪儿。代码里的不是链接。
     private var place: LinkCompletion.Place? {

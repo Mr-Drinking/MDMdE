@@ -60,6 +60,9 @@
 - 实体键盘开着拼音，`docs/ro.md#a`这样的整串都不上屏，`/`、`.`、`#`也在里面。音节之间垫着细空格（U+2006）：打`docs/`，先来的是`do c s/`，
   过一会儿才是理好的`docs/`；接着打的头一个字母前面也先垫一个。拿没上屏的字去认路径，要先去掉，不然找的是一个没有的文件夹；
   也不能直接`unmarkText`，细空格会留在正文里（iOS 27.3模拟器，`LinkCompletion.place(in:composing:allowsSpaces:)`）。
+- 英文键盘的灰字预测也是`markedTextRange`，停下来不打字也会自己冒出来，在插入点后面。判断是不是正在组字，不能只看它是不是空的，要看插入点前面有没有标记着的字
+  （`EditorTextView.composedRange`），不然一冒灰字，整条格式栏就变灰。替用户改字以前先把它清掉（`discardPrediction`），不清会留在正文里（iOS 27.3模拟器）。
+  日文变换时选中的可能是开头一段，要看到选区末尾，不能只看选区开头（没用真的日文键盘试过，**未验证**）。
 - 系统的弹出框自己也躲键盘，连格式条一起算，要离16点。不带箭头、自己算位置的，离得比这近就会被它往上挪，压住正在写的那一行
   （iOS 27.3模拟器，`EditorViewController.completionSurroundings`）。iPad上只剩格式条、底下还叠着系统的快捷栏时，它躲得更远，多44点，弹出途中还会变。
   所以弹出来以后要读它真的摆在哪（`frameOfPresentedViewInContainerView`，`present`刚调完时还是零，要到过渡协调器里读），压住了就照它留的再摆一次（`LinkCompletionModule.arrange`）。

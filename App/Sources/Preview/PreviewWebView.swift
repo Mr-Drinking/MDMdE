@@ -1239,10 +1239,9 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 }
                 // 指向工作区里别的文稿的链接（经 <base> 解析成 mdmde-asset://）另给一种打开方式
                 var children: [UIMenuElement] = [openAction]
-                if href.lowercased().hasPrefix(WorkspaceAssetSchemeHandler.origin) {
-                    children.append(LinkActionModule.alternateTabAction(for: href) { link, inNewTab in
-                        self?.parent.onOpenLink(link, inNewTab)
-                    })
+                if href.lowercased().hasPrefix(WorkspaceAssetSchemeHandler.origin),
+                   let alternate = LinkActionModule.alternateTabAction(for: href, onOpenLink: { self?.parent.onOpenLink($0, $1) }) {
+                    children.append(alternate)
                 }
                 children.append(copyAction)
                 return UIMenu(children: children)

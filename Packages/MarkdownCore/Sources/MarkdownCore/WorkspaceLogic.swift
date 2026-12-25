@@ -191,9 +191,20 @@ public enum WorkspacePath {
         return result
     }
 
+    /// 链接里写路径的那一截：`#`、`?` 前面的。
+    private static func place(in link: String) -> String {
+        link.split(atFirst: "#").before.split(atFirst: "?").before.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 链接写的是文件夹：以 `/`、`.`、`..` 收尾。
+    public static func isFolderLink(_ link: String) -> Bool {
+        let place = place(in: link), last = (place.removingPercentEncoding ?? place).split(separator: "/", omittingEmptySubsequences: false).last
+        return !place.isEmpty && ["", ".", ".."].contains(last)
+    }
+
     /// 把文稿内的相对链接解析为完整逻辑路径；锚点、外部协议或越出工作区边界时返回 nil。
     public static func resolveLink(_ link: String, from documentPath: String) -> String? {
-        let trimmed = link.split(atFirst: "#").before.split(atFirst: "?").before.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = place(in: link)
         guard !trimmed.isEmpty else { return nil }
 
         // 拒绝带 scheme 的外部链接（如 https://、mailto:、tel:、sms:、javascript:）
@@ -372,15 +383,34 @@ extension String {
 }
 
 /// 文稿内本地相对链接的匹配结果：严格按精确大小写命中（与 GitHub 及真机 APFS 对齐）；
-/// 仅大小写不同时提示现有文稿，不静默跳转、也不引导新建撞名文件。
+/// 仅大小写不同时提示现有的，不静默跳转、也不引导新建撞名文件。以 `/`、`.`、`..` 收尾的只认文件夹。
 public enum LocalLinkMatch: Equatable, Sendable {
     case exact(String)
+    /// 指着一个文件夹。
+    case folder(String)
+    /// 真名是这个文件或者文件夹。
     case caseMismatch(actualPath: String)
     case missing(suggestedPath: String?)
 
-    /// 链接写的路径可能是哪几个文件：就是它，或者省略了 `.md`。
-    static func fileNames(writtenAs path: String) -> [String] {
-        path.hasSuffix(".md") ? [path] : [path, path + ".md"]
+    /// 索引里有的一项。
+    enum Listed: Equatable { case file(String), folder(String) }
+
+    /// 链接写的 `path`（`WorkspacePath.resolveLink` 认出来的）可能是哪几个：头一个就是它，再是省略了 `.md` 的。图片（`isMedia`）、写成文件夹的没有省。
+    static func names(writtenAs path: String, in link: String, isMedia: Bool = false) -> [String] {
+        isMedia || path.hasSuffix(".md") || WorkspacePath.isFolderLink(link) ? [path] : [path, path + ".md"]
+    }
+
+    /// 在索引里是哪个文件、哪个文件夹，都不是为空。点链接、断链检查、反向链接都照它认。
+    /// `docs.md` 和 `docs` 文件夹都有时，`docs` 是省了 `.md` 的那一篇，`docs/` 才是文件夹。
+    static func listed(_ names: [String], writtenAs link: String, files: Set<String>, folders: Set<String>) -> Listed? {
+        let file = WorkspacePath.isFolderLink(link) ? nil : names.first(where: files.contains)
+        return file.map(Listed.file) ?? (folders.contains(names[0]) ? .folder(names[0]) : nil)
+    }
+
+    /// 只差大小写时，真名是哪一个，先后同 `listed`。`files`、`folders` 是 `caseVariants` 查到的。
+    static func caseVariant(of names: [String], writtenAs link: String, files: [String: String], folders: [String: String]) -> String? {
+        let file = WorkspacePath.isFolderLink(link) ? nil : names.lazy.compactMap { files[$0] }.first
+        return file ?? folders[names[0]]
     }
 
     /// 这些路径里，索引中有只差大小写的，各是哪个。索引只过一遍，一次可以查一批。有几个都对得上时取排在前面的。
@@ -406,19 +436,20 @@ public enum LocalLinkMatch: Equatable, Sendable {
         guard let resolved = WorkspacePath.resolveLink(link, from: sourcePath) else {
             return .missing(suggestedPath: nil)
         }
-        let candidates = fileNames(writtenAs: resolved)
-        if let hit = candidates.first(where: files.contains) {
-            return .exact(hit)
+        let candidates = names(writtenAs: resolved, in: link)
+        switch listed(candidates, writtenAs: link, files: files, folders: folders) {
+        case .file(let path): return .exact(path)
+        case .folder(let path): return .folder(path)
+        case nil: break
         }
-        let actual = caseVariants(of: Set(candidates), in: files)
-        if let hit = candidates.lazy.compactMap({ actual[$0] }).first {
+        if let hit = caseVariant(
+            of: candidates, writtenAs: link, files: caseVariants(of: Set(candidates), in: files), folders: caseVariants(of: [resolved], in: folders)
+        ) {
             return .caseMismatch(actualPath: hit)
         }
 
-        // 避免对目录本身、工作区根路径建议必败的新建路径
-        let resolvedToFolderOrRoot = FileNameCollisionRules.containsCaseInsensitively(resolved, in: folders)
-            || (!WorkspacePath.parent(of: sourcePath).isEmpty && !resolved.contains("/"))
-        if resolvedToFolderOrRoot {
+        // 写成文件夹的不建议新建文稿；工作区根路径也不建议，新建必败
+        if WorkspacePath.isFolderLink(link) || !WorkspacePath.parent(of: sourcePath).isEmpty && !resolved.contains("/") {
             return .missing(suggestedPath: nil)
         }
         // 只对首段剥离与源文稿一致的作用域前缀，其余段严禁包含 `:`

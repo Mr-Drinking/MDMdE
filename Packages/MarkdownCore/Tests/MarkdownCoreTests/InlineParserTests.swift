@@ -203,6 +203,27 @@ final class InlineParserTests: XCTestCase {
         XCTAssertNil(parsed.linkSpan(for: NSRange(location: plainRange.location, length: 0)))
     }
 
+    /// 裸网址到哪儿为止、写在链接文字里算不算链接。预期是预览的 markdown-it 对同一段字渲染出来的。
+    func testBareAddressesStopAtTheBracket() {
+        for (text, addresses, links) in [
+            ("[https://a.com](b.md)", [], ["b.md"]), ("[见https://a.com/x](b.md)", [], ["b.md"]), ("[https://a.com]()", [], [""]), ("![https://a.com](b.png)", [], ["b.png"]),
+            ("[https://a.com](https://a.com)", [], ["https://a.com"]), ("[https://a.com **粗**](b.md)和https://c.com", ["https://c.com"], ["b.md"]),
+            ("[https://a.com/a[1]](b.md)", [], ["b.md"]), ("[https://a.com]", ["https://a.com"], []), ("[a https://a.com", ["https://a.com"], []),
+            ("https://a.com/[x]", ["https://a.com/[x]"], []), ("https://a.com/[x]y", ["https://a.com/[x]y"], []), ("https://a.com/a_[b](c)", ["https://a.com/a_[b](c)"], []),
+            ("https://a.com/x]y", ["https://a.com/x"], []), ("https://a.com/x].", ["https://a.com/x"], []),
+            // 尖括号括着的写在链接文字里，照样是一个链接
+            ("[<https://a.com>](b.md)", ["https://a.com"], ["b.md"]),
+        ] as [(String, [String], [String])] {
+            let spans = InlineParser.parse(text).spans
+            XCTAssertEqual(spans.compactMap { if case .autolink(let url) = $0.kind { url } else { nil } }, addresses, text)
+            XCTAssertEqual(spans.compactMap { if case .link(let url, _) = $0.kind { url } else { nil } }, links, text)
+        }
+        XCTAssertEqual(
+            RichTextHTMLRenderer.renderDocument("[https://a.com](https://a.com/b)").components(separatedBy: "<a href=\"").dropFirst().map { $0.prefix { $0 != "\"" } },
+            ["https://a.com/b"], "拷贝成富文本也只有一个链接"
+        )
+    }
+
     func testNoNestedLinks() {
         let text = "[外层 [内层](https://inner.example) 尾部](docs/outer.md)"
         let parsed = InlineParser.parse(text)

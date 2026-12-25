@@ -1109,6 +1109,57 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(view.text, code)
     }
 
+    /// 英文键盘冒出灰字预测时，格式条照样能用，灰字不留在正文里。拼音还没上屏时不能用。
+    func testGreyPredictionDoesNotTurnOffTheFormatBar() throws {
+        let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView
+        defer { close() }
+        func button(_ label: String, in view: UIView) -> UIButton? {
+            (view as? UIButton).flatMap { $0.accessibilityLabel == label ? $0 : nil } ?? view.subviews.lazy.compactMap { button(label, in: $0) }.first
+        }
+        let bar = try XCTUnwrap(view.inputAccessoryView)
+        for (label, before, after, caret) in [("添加链接", "[very mu]()", "[very mu]()", 10), ("粗体", "very mu", "very mu****", 9), ("项目符号列表", "very mu", "- very mu", 9)] {
+            let button = try XCTUnwrap(button(label, in: bar)), typed = (before as NSString).range(of: "mu").upperBound
+            editor.loadDocumentText(before, restoreCaret: typed, restoreScrollY: nil)
+            view.setMarkedText("ch", selectedRange: NSRange(location: 0, length: 0))
+            XCTAssertNotNil(view.markedTextRange, "前提：灰字在")
+            XCTAssertTrue(button.isEnabled, label)
+            button.performPrimaryAction()
+            XCTAssertEqual(view.text, after, label)
+            XCTAssertEqual(view.primarySelectedRange, NSRange(location: caret, length: 0), label)
+            XCTAssertNil(view.markedTextRange, label)
+        }
+        let undo = try XCTUnwrap(button("撤销", in: bar))
+        editor.loadDocumentText("甲", restoreCaret: 1, restoreScrollY: nil)
+        view.insertText("very mu")
+        view.setMarkedText("ch", selectedRange: NSRange(location: 0, length: 0))
+        XCTAssertTrue(undo.isEnabled)
+        undo.performPrimaryAction()
+        XCTAssertEqual(view.text, "甲")
+        // 列表里回车、⇧Tab 照样管用
+        for (key, after) in [("\n", "- 甲\n  - very mu\n  - "), ("\t", "- 甲\n- very mu")] {
+            editor.loadDocumentText("- 甲\n  - very mu", restoreCaret: 15, restoreScrollY: nil)
+            view.setMarkedText("ch", selectedRange: NSRange(location: 0, length: 0))
+            if key == "\t" {
+                let command = try XCTUnwrap(view.keyCommands?.first { $0.input == key && $0.modifierFlags == .shift }), action = try XCTUnwrap(command.action)
+                XCTAssertTrue(view.canPerformAction(action, withSender: command))
+                view.perform(action, with: command)
+            } else {
+                XCTAssertFalse(editor.textView(view, shouldChangeTextInRanges: [NSValue(range: view.primarySelectedRange)], replacementText: key))
+            }
+            XCTAssertEqual(view.text, after, key.debugDescription)
+            XCTAssertNil(view.markedTextRange)
+        }
+        // 正在组的字不算灰字：拼音插入点在末尾，日文变换时选中的是开头一段
+        editor.loadDocumentText("甲", restoreCaret: 1, restoreScrollY: nil)
+        for (letters, selected) in [("pin", NSRange(location: 3, length: 0)), ("今日は", NSRange(location: 0, length: 2))] {
+            view.setMarkedText(letters, selectedRange: selected)
+            XCTAssertFalse(try XCTUnwrap(button("粗体", in: bar)).isEnabled, letters)
+            view.toggleBoldface(nil)
+            XCTAssertEqual(view.text, "甲" + letters, "⌘B也不动它")
+            view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
+        }
+    }
+
     /// iPad 接着实体键盘时，系统的快捷栏（B、I、U、听写……）收走，只留格式条这一条，撤销、重做、「完成」由它给；
     /// 拔掉键盘、关掉文稿，都原样放回去。
     func testHardwareKeyboardLeavesOnlyOurBar() throws {

@@ -10,6 +10,11 @@
 
 - iOS 27.1 起 `UIView` 的默认布局边距是 0（27.2 发布说明；iOS 27.3 模拟器复测仍如此）。视图控制器的根视图仍有系统给的最小边距，
   子视图要沿用就设 `preservesSuperviewLayoutMargins = true`。
+  SwiftUI 的 `List(.insetGrouped)` 也一样：放在 `NavigationStack` 里有边距，直接铺在页面上（起始页、搜索结果）左右是 0，卡片顶到屏幕边，要自己给。
+  - `.contentMargins(.leading / .trailing, …, for: .scrollContent)` 从屏幕边算起，不加安全区：只给边距时，横屏手机的卡片伸进刘海那一截，iPad 的钻到边栏底下。要把安全区加进去。
+  - `.listSectionMargins(.horizontal, …)` 挂在整个 `List` 上没有作用（iOS 27.3 模拟器）。
+  - 顶上的留白有两种给法，各有各的坑：写进 `.contentMargins(.top, …)`，停在最顶时系统也当成内容滚到了顶栏底下，第一行的字顶被顶栏的虚化糊掉（`ScrollView` 不会）；
+    写进 `.safeAreaPadding(.top, …)`，留白一变，滚到中间的内容也跟着跳。所以顶栏那段用安全区，会变的横幅那段用内容边距（`StartPageView`，`testStartPageOnlyMovesWhenItIsAtTheTop`）。
 - 滚动条的安全区和正文的安全区是两个开关：`contentInsetAdjustmentBehavior = .never`只管正文，滚动视图身上还带着安全区时，系统照样往滚动条的边距上再加一份，
   `verticalScrollIndicatorInsets`里读不出来。要自己定位置就把`automaticallyAdjustsScrollIndicatorInsets`也关掉，上下的安全区跟着自己算。
   用例里给根控制器加`additionalSafeAreaInsets`量到的（`UITextView`和`WKWebView`都这样，iOS 27.3模拟器）；App里改之前没有叠加，外层大概已经把安全区去掉了（未验证）。

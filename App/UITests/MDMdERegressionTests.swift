@@ -1500,6 +1500,95 @@ final class MDMdERegressionTests: XCTestCase {
         sleep(1)
     }
 
+    /// 点顶栏进搜索，结果卡片和起始页的卡片左右对齐：不顶到屏幕边，也不伸到刘海、iPad 的边栏底下。
+    @MainActor
+    func testSearchResultsLineUpWithTheStartPage() {
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launchApp()
+        openThenReturnToStartPage("全特性样例.md", in: app)
+
+        for (orientation, name) in [(UIDeviceOrientation.portrait, "portrait"), (.landscapeLeft, "landscape")] {
+            XCUIDevice.shared.orientation = orientation
+            sleep(2)
+            // 搜索时底下的起始页还在界面树里，要按列表分开找，不然两次量的是同一行
+            let onStartPage = documentRow("全特性样例.md", in: app.collectionViews["startPage"])
+            XCTAssertTrue(onStartPage.waitForExistence(timeout: 4), "起始页上应有「最近项目」")
+            snap("start-page-\(name)")
+            let expected = onStartPage.frame
+
+            app.buttons["搜索或输入路径"].firstMatch.tap()
+            let result = documentRow("全特性样例.md", in: app.collectionViews["searchResults"])
+            XCTAssertTrue(result.waitForExistence(timeout: 4), "搜索里应有「最近打开」")
+            sleep(1)
+            snap("search-\(name)")
+            XCTAssertEqual(result.frame.minX, expected.minX, accuracy: 1, "\(name)：左边应和起始页对齐")
+            XCTAssertEqual(result.frame.maxX, expected.maxX, accuracy: 1, "\(name)：右边应和起始页对齐")
+            app.buttons["取消"].firstMatch.tap()
+            XCTAssertTrue(result.waitForNonExistence(timeout: 4))
+        }
+    }
+
+    /// 起始页、搜索结果里的文稿，长按出来的是文件面板的那份菜单，点了管用。在搜索里新建文稿，建好就到那一页，搜索收起来。
+    @MainActor
+    func testStartPageAndSearchUseTheFilePanelMenu() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        openThenReturnToStartPage("全特性样例.md", in: app)
+
+        func openMenu(in list: String) {
+            let row = documentRow("全特性样例.md", in: app.collectionViews[list])
+            XCTAssertTrue(row.waitForExistence(timeout: 4))
+            row.press(forDuration: 1.2)
+            for item in ["拷贝", "剪切", "共享", "查找引用", "移动到…", "重新命名", "删除"] {
+                XCTAssertTrue(app.buttons[item].firstMatch.waitForExistence(timeout: 3), "\(list) 的长按菜单里应有「\(item)」")
+            }
+            snap("menu-\(list)")
+        }
+
+        openMenu(in: "startPage")
+        app.buttons["重新命名"].firstMatch.tap()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 5), "应弹出改名的提示框")
+        alert.buttons["取消"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+
+        app.buttons["搜索或输入路径"].firstMatch.tap()
+        openMenu(in: "searchResults")
+        app.buttons["在此目录…"].firstMatch.tap()
+        let create = app.buttons["新建文稿"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 3))
+        create.tap()
+        XCTAssertTrue(alert.waitForExistence(timeout: 5), "应弹出命名的提示框")
+        let name = "从搜索里新建\(Int(Date().timeIntervalSince1970) % 100_000)"
+        let field = alert.textFields.firstMatch
+        field.replaceText(with: name)
+        snap("create-from-search")
+        alert.buttons.element(boundBy: alert.buttons.count - 1).tap()
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 6), "建好以后应到那篇文稿")
+        XCTAssertTrue(app.collectionViews["searchResults"].waitForNonExistence(timeout: 4), "搜索应收起来")
+        snap("created-from-search")
+
+        // 留着的话文件列表越来越长，别的用例在小屏幕上会找不到要点的那一行
+        MDMdEUITestSupport.resetToStartPage(app)
+        MDMdEUITestSupport.showFileList(app)
+        deleteBySwipe("\(name).md", in: app)
+    }
+
+    /// 打开过的才会列在「最近项目」「最近打开」里。
+    @MainActor
+    private func openThenReturnToStartPage(_ name: String, in app: XCUIApplication) {
+        MDMdEUITestSupport.resetToStartPage(app)
+        XCTAssertTrue(MDMdEUITestSupport.openDocument(named: name, in: app))
+        MDMdEUITestSupport.resetToStartPage(app)
+    }
+
+    /// 起始页（`startPage`）或搜索结果（`searchResults`）里的一篇文稿，念作「文件名、所在文件夹」。
+    @MainActor
+    private func documentRow(_ name: String, in list: XCUIElement) -> XCUIElement {
+        list.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+    }
+
     /// 验证文件面板分区标题（「本地工作区」）、「＋」菜单不再含「在iCloud新建文件夹」，以及打开文稿后文件树选中状态。
     @MainActor
     func testFileTreeSectionsAndToolbarMenu() {

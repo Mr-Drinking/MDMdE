@@ -540,6 +540,8 @@ final class EscapableTextField: UITextField {
 
 struct QuickOpenOverlay: View {
     let usesSidebar: Bool
+    /// 卡片离屏幕左右边多远，连同安全区。起始页用同一份，点顶栏前后卡片在同一处（`StartPageView.cardMargins`）。
+    let cardMargins: EdgeInsets
     /// 键盘高度：结果列表底部留出这么多，横屏时不被键盘整块挡住（审计第四节 P1）。
     var bottomKeyboardInset: CGFloat = 0
     @Environment(WindowModel.self) private var model
@@ -737,8 +739,11 @@ struct QuickOpenOverlay: View {
             }
         }
         .listStyle(.insetGrouped)
+        .accessibilityIdentifier("searchResults")
         // 顶部安全区已经包含地址栏（safeAreaBar），不再额外加一层留白，结果紧贴搜索框（审计第四节 P1）
         .contentMargins(.top, 4, for: .scrollContent)
+        // 要自己给：列表直接铺在页面上，系统不留左右边距，卡片会顶到屏幕边（docs/pitfalls/layout-and-sizing.md）
+        .contentMargins(.horizontal, cardMargins, for: .scrollContent)
         .contentMargins(.bottom, bottomKeyboardInset + 12, for: .scrollContent)
         .scrollDismissesKeyboard(.interactively)
         .scrollEdgeEffectStyle(.soft, for: .top)

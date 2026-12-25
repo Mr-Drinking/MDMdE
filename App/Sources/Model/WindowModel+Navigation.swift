@@ -271,8 +271,11 @@ extension WindowModel {
             return
         }
 
-        // 开着总览时从边栏、「文件」App 等处打开文稿：切好以后收起总览，直接到那一页
-        defer { closeTabOverview() }
+        // 开着总览、正在搜索时从边栏、长按菜单、「文件」App 等处打开文稿：切好以后收起它们，直接到那一页
+        defer {
+            closeTabOverview()
+            endAddressEditing()
+        }
         collapsePersistentFileSheet()
         pendingQuickLookTask?.cancel()
         overlayAutoDismissID += 1

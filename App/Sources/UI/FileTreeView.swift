@@ -704,11 +704,20 @@ private struct ICloudStatusBadgeView: View {
     }
 }
 
+private extension WindowModel {
+    /// 长按菜单给不给拷贝、移动、删除这些。文件面板里的行都找得到；起始页、搜索里的可能还没扫到、已经不在了、
+    /// 要重新授权，或者 iCloud 用不了，这时只留收藏和路径。
+    func offersFileActions(on path: String) -> Bool {
+        !isICloudItemDimmed(path) && (store.isFile(path) || store.isFolder(path)) && !store.workspaceNeedsReauth(forPath: path)
+    }
+}
+
 // MARK: - 文件夹长按菜单
+// 起始页、搜索结果也用这两份菜单（`DocumentRow`）。
 // 整体照 0.1.3（作者要求换回，2026-12-10）：拷贝、剪切、共享并排 → 粘贴、复制、在此处…、在“文件”中显示、收藏 →
 // 打开 Git（根文件夹）或打开时间线 → 拷贝路径 → 重新命名、删除。用词按 Apple 的叫法；用不了的项隐藏，不变灰（HIG）。
 
-private struct FolderContextMenuItems: View {
+struct FolderContextMenuItems: View {
     let path: String
     let workspace: WorkspaceRecord?
     let anchor: ShareAnchor
@@ -719,11 +728,9 @@ private struct FolderContextMenuItems: View {
     private var canRename: Bool { workspace == nil || workspace?.isManagedRootFolder == true }
     private var isInICloud: Bool { model.store.isInICloudWorkspace(path) }
 
-    private var isDimmed: Bool { model.isICloudItemDimmed(path) }
-
     var body: some View {
         CancelActivityButtons(activities: model.fileActivities(on: path))
-        if isDimmed {
+        if !model.offersFileActions(on: path) {
             if model.isFavorite(path) {
                 FavoriteMenuButton(path: path)
             }
@@ -833,7 +840,7 @@ private struct FolderContextMenuItems: View {
 // 整体照 0.1.3（作者要求换回，2026-12-10），去掉「打开方式」「预览」，加上查找引用、收藏：拷贝、剪切、共享并排 →
 // 在“文件”中显示、查找引用、收藏 → 粘贴、复制、在此目录… → 打开时间线 → 拷贝路径 → 重新命名、删除。
 
-private struct FileContextMenuItems: View {
+struct FileContextMenuItems: View {
     let path: String
     let anchor: ShareAnchor
     @Environment(WindowModel.self) private var model
@@ -847,11 +854,9 @@ private struct FileContextMenuItems: View {
         return WorkspacePath.isICloudContainerPath(path) ? .iCloudDocumentsRoot : .appDocumentsRoot
     }
 
-    private var isDimmed: Bool { model.isICloudItemDimmed(path) }
-
     var body: some View {
         CancelActivityButtons(activities: model.fileActivities(on: path))
-        if isDimmed {
+        if !model.offersFileActions(on: path) {
             if model.isFavorite(path) {
                 FavoriteMenuButton(path: path)
             }

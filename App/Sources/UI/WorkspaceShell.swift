@@ -662,6 +662,9 @@ private struct TabDetailWorkspace: View {
                 containerGeo, hasFloatingSidebar: verticalSizeClass != .compact, topChrome: expandedTopChromeInset
             )
             let layout = pageLayout(in: containerGeo, tabCount: model.tabs.count)
+            let cardMargins = StartPageView.cardMargins(
+                in: containerGeo.size.width, safeArea: containerGeo.safeAreaInsets, isRegularWidth: isRegularWidth
+            )
 
             ZStack {
                 if overview.isMounted {
@@ -695,8 +698,7 @@ private struct TabDetailWorkspace: View {
                         indicatorBottomInset: scrollIndicatorBottom,
                         topSafeArea: topSafe,
                         bottomSafeArea: bottomSafe,
-                        leadingSafeArea: containerGeo.safeAreaInsets.leading,
-                        trailingSafeArea: containerGeo.safeAreaInsets.trailing
+                        cardMargins: cardMargins
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     // 快速打开时背后的页面不给 VoiceOver 读、也不能被激活（审计第十节第 6 部分）
@@ -709,7 +711,8 @@ private struct TabDetailWorkspace: View {
                                 topInset: expandedTopChromeInset + noticeInset,
                                 bottomInset: expandedBottomChromeInset,
                                 topSafeArea: topSafe,
-                                bottomSafeArea: bottomSafe
+                                bottomSafeArea: bottomSafe,
+                                cardMargins: cardMargins
                             )
                         }
                     }
@@ -724,6 +727,7 @@ private struct TabDetailWorkspace: View {
                     if model.isAddressEditing {
                         QuickOpenOverlay(
                             usesSidebar: usesSidebar,
+                            cardMargins: cardMargins,
                             bottomKeyboardInset: keyboardHeight
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -929,22 +933,20 @@ private struct TabDetailWorkspace: View {
         indicatorBottomInset: CGFloat,
         topSafeArea: CGFloat,
         bottomSafeArea: CGFloat,
-        leadingSafeArea: CGFloat,
-        trailingSafeArea: CGFloat
+        cardMargins: EdgeInsets
     ) -> some View {
         switch page {
         case .startPage:
             StartPageSnapshotHost(
                 usesSidebar: usesSidebar,
-                isRegularWidth: isRegularWidth,
-                chromeTopInset: topInset,
+                cardMargins: cardMargins,
+                chromeTopInset: topInset - noticeInset,
+                noticeInset: noticeInset,
                 chromeBottomInset: bottomInset,
                 topSafeArea: topSafeArea,
-                bottomSafeArea: bottomSafeArea,
-                leadingSafeArea: leadingSafeArea,
-                trailingSafeArea: trailingSafeArea
+                bottomSafeArea: bottomSafeArea
             )
-            // 铺满整个窗口，左右的浮动边栏、横屏刘海由起始页自己往里缩（leadingSafeArea、trailingSafeArea）：
+            // 铺满整个窗口，左右的浮动边栏、横屏刘海由起始页自己往里缩（cardMargins）：
             // 只忽略上下两边时，横屏顶栏后面的边缘虚化在两侧断开（作者指出，对照「Claude」App的顶栏）；
             // 与.keyboard合并在同一次调用里，避免编辑地址栏弹键盘时底部退缩34pt（主屏指示条高度）。
             .ignoresSafeArea([.container, .keyboard])
@@ -975,14 +977,16 @@ private struct TabDetailWorkspace: View {
         topInset: CGFloat,
         bottomInset: CGFloat,
         topSafeArea: CGFloat,
-        bottomSafeArea: CGFloat
+        bottomSafeArea: CGFloat,
+        cardMargins: EdgeInsets
     ) -> some View {
         switch page {
         case .startPage:
             StartPageView(
                 usesSidebar: usesSidebar,
-                isRegularWidth: isRegularWidth,
-                chromeTopInset: topInset,
+                cardMargins: cardMargins,
+                chromeTopInset: topInset - noticeInset,
+                noticeInset: noticeInset,
                 chromeBottomInset: bottomInset,
                 topSafeArea: topSafeArea,
                 bottomSafeArea: bottomSafeArea

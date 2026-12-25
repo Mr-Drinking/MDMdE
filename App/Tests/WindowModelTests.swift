@@ -787,6 +787,19 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(broken.historyIndex, 0)
     }
 
+    // MARK: - 搜索
+
+    /// 正在搜索时从边栏、结果的长按菜单里打开文稿：到那一页，搜索收起来。不收的话页面在搜索底下换了，看不见。
+    func testOpeningADocumentEndsTheSearch() async throws {
+        let app = launch(try makeEnvironment(), primary: true)
+        let doc = try await app.store.createDocument(in: folder, named: "甲")
+        app.win.beginAddressEditing()
+        XCTAssertTrue(app.win.isAddressEditing)
+        app.win.openFile(doc)
+        XCTAssertEqual(app.win.currentDocument, doc)
+        XCTAssertFalse(app.win.isAddressEditing)
+    }
+
     // MARK: - 快速查看
 
     func testNonTextFileOpensInQuickLookWithoutChangingTab() async throws {

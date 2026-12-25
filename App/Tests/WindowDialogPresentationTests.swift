@@ -229,10 +229,12 @@ final class WindowDialogPresentationTests: XCTestCase {
         let page = try XCTUnwrap(window.rootViewController?.view)
         try await waitUntil("起始页排好") { all(page).contains { ($0 as? UIScrollView)?.contentSize.height ?? 0 > 700 } }
         try await Task.sleep(for: .milliseconds(400))
-        let scroll = try XCTUnwrap(all(page).compactMap { $0 as? UIScrollView }.max { $0.contentSize.height < $1.contentSize.height })
-        // 拿一行当记号，看它在屏幕上挪没挪
-        let mark = try XCTUnwrap(all(scroll).first { (12...90).contains($0.bounds.height) && $0.bounds.width > 100 })
-        func top() -> CGFloat { mark.convert(mark.bounds, to: nil).minY }
+        let scroll = try XCTUnwrap(
+            all(page).compactMap { $0 as? UICollectionView }.max { $0.contentSize.height < $1.contentSize.height }
+        )
+        // 拿屏幕上的一行当记号，看它挪没挪。按行号找，不拿单元格当记号：滚出去的单元格会换给别的行用
+        var mark = IndexPath()
+        func top() -> CGFloat { (scroll.layoutAttributesForItem(at: mark)?.frame.minY ?? .nan) - scroll.contentOffset.y }
         func move(_ change: () -> Void) async throws -> CGFloat {
             let before = top()
             change()
@@ -242,6 +244,8 @@ final class WindowDialogPresentationTests: XCTestCase {
         for (note, offset) in [("最顶", -scroll.adjustedContentInset.top), ("中间", 180)] as [(String, CGFloat)] {
             scroll.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
             try await Task.sleep(for: .milliseconds(200))
+            let visible = scroll.indexPathsForVisibleItems.sorted()
+            mark = try XCTUnwrap(visible.isEmpty ? nil : visible[visible.count / 2])
             let shown = try await move { app.report(SessionBackups.Issue.writeFailed) }
             let hidden = try await move { app.backupRecovered(from: .writeFailed) }
             if note == "最顶" {

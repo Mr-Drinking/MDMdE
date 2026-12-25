@@ -6,7 +6,7 @@ import XCTest
 import Foundation
 @testable import MarkdownCore
 
-// MARK: - 代码块区间，以及改动后要重新套样式的范围
+// MARK: - 代码块区间
 
 final class CodeBlockMapTests: XCTestCase {
 
@@ -27,14 +27,6 @@ final class CodeBlockMapTests: XCTestCase {
     更多后文。
 
     """
-
-    /// 把 text 里的 range 换成 replacement，返回新文本和 NSTextStorage 会报告的那次改动。
-    private func apply(_ text: String, replacing range: NSRange, with replacement: String) -> (String, TextEdit) {
-        let result = (text as NSString).replacingCharacters(in: range, with: replacement)
-        let inserted = (replacement as NSString).length
-        return (result, TextEdit(range: NSRange(location: range.location, length: inserted),
-                                 changeInLength: inserted - range.length))
-    }
 
     private func location(of needle: String, in text: String, from start: Int = 0) -> Int {
         let ns = text as NSString
@@ -110,126 +102,6 @@ final class CodeBlockMapTests: XCTestCase {
         for (text, expected) in samples { XCTAssertEqual(markers(text), expected, text.debugDescription) }
     }
 
-    /// 实验 01 的真机缺陷：在代码块前面打字，后面的区间只是整体平移，不该整篇重新套样式。
-    func testTypingBeforeACodeBlockIsOnlyAShift() {
-        let old = CodeBlockMap(text: doc)
-        let (text, edit) = apply(doc, replacing: NSRange(location: location(of: "正文", in: doc), length: 0), with: "你好")
-        XCTAssertNil(CodeBlockMap(text: text).restyleRange(comparedTo: old, edit: edit))
-    }
-
-    func testTypingInsideACodeBlockChangesNothingElse() {
-        let old = CodeBlockMap(text: doc)
-        let at = location(of: "= 1", in: doc) + 3
-        let (text, edit) = apply(doc, replacing: NSRange(location: at, length: 0), with: "23")
-        XCTAssertNil(CodeBlockMap(text: text).restyleRange(comparedTo: old, edit: edit))
-    }
-
-    func testTypingInsideFrontMatterChangesNothingElse() {
-        let old = CodeBlockMap(text: doc)
-        let (text, edit) = apply(doc, replacing: NSRange(location: location(of: "样例", in: doc), length: 2), with: "长文样例")
-        XCTAssertNil(CodeBlockMap(text: text).restyleRange(comparedTo: old, edit: edit))
-    }
-
-    func testOpeningAFenceRestylesFromThereToTheEnd() {
-        let old = CodeBlockMap(text: doc)
-        let at = location(of: "后文", in: doc)
-        let (text, edit) = apply(doc, replacing: NSRange(location: at, length: 0), with: "```\n")
-        let range = CodeBlockMap(text: text).restyleRange(comparedTo: old, edit: edit)
-        XCTAssertEqual(range, NSRange(location: at, length: length(text) - at))
-    }
-
-    /// 删掉闭合的围栏：代码块延伸到文末。代码块开头在改动之前，状态没变，不该从那里开始重新套样式。
-    func testDeletingTheClosingFenceRestylesFromThereToTheEnd() {
-        let old = CodeBlockMap(text: doc)
-        let closing = location(of: "```\n", in: doc, from: location(of: "let a", in: doc))
-        let (text, edit) = apply(doc, replacing: NSRange(location: closing, length: 4), with: "")
-        let range = CodeBlockMap(text: text).restyleRange(comparedTo: old, edit: edit)
-        XCTAssertEqual(range, NSRange(location: closing, length: length(text) - closing))
-    }
-
-    func testClosingAnOpenFenceRestylesTheTextThatLeavesTheBlock() {
-        let open = "正文\n\n```\ncode\n后文\n\n更多\n"
-        let old = CodeBlockMap(text: open)
-        let at = location(of: "后文", in: open)
-        let (text, edit) = apply(open, replacing: NSRange(location: at, length: 0), with: "```\n")
-        let range = CodeBlockMap(text: text).restyleRange(comparedTo: old, edit: edit)
-        XCTAssertEqual(range, NSRange(location: at, length: length(text) - at))
-    }
-
-    /// 文末未闭合的代码块往下接着写，上面的内容没变，只重套新写的。
-    func testExtendingAnUnclosedBlockRestylesOnlyWhatIsNew() {
-        let open = "正文\n\n```\ncode\n"
-        let old = CodeBlockMap(text: open)
-        let (text, edit) = apply(open, replacing: NSRange(location: length(open), length: 0), with: "x")
-        let range = CodeBlockMap(text: text).restyleRange(comparedTo: old, edit: edit)
-        XCTAssertEqual(range, NSRange(location: length(open), length: 1))
-    }
-
-    /// 代码块占的那一段没变，里面的一行却从内容变成了围栏，也要重套：开头少一个反引号，文末那一行就算闭合了；删掉开头那一行，下一行接着当开头。
-    func testLinesThatBecomeFencesAreRestyled() throws {
-        for (open, removed, changed) in [("````\ncode\n```", NSRange(location: 3, length: 1), "\n```"), ("```\n```swift\ncode", NSRange(location: 0, length: 4), "```swift")] {
-            let (text, edit) = apply(open, replacing: removed, with: "")
-            let range = try XCTUnwrap(CodeBlockMap(text: text).restyleRange(comparedTo: CodeBlockMap(text: open), edit: edit), open.debugDescription)
-            XCTAssertTrue(NSIntersectionRange(range, NSRange(location: location(of: changed, in: text), length: length(changed))).length > 1, open.debugDescription)
-        }
-    }
-
-    /// 给围栏写上语言名、在它末尾回车、把下一行接上来，再下面的内容没变，不重套。没闭合的也一样，不然长文里从这里到文末都要重来一遍。
-    func testEditingTheOpeningFenceLeavesTheRestAlone() {
-        for rest in ["\ncode\n更多\n```\n正文", "\ncode\n更多\n一直到文末"] {
-            for (removed, inserted, changed) in [(0, "swift", "```swift\n"), (0, "\n", "```\n\n"), (0, "\n  a\n  b", "```\n  a\n  b\n"), (1, "", "```code\n")] {
-                let (text, edit) = apply("```" + rest, replacing: NSRange(location: 3, length: removed), with: inserted)
-                let range = CodeBlockMap(text: text).restyleRange(comparedTo: CodeBlockMap(text: "```" + rest), edit: edit) ?? NSRange(location: 0, length: 0)
-                XCTAssertTrue(text.hasPrefix(changed))
-                XCTAssertLessThanOrEqual(NSMaxRange(range), length(changed), text.debugDescription)
-            }
-        }
-    }
-
-    /// 缩进代码块隔着空行接上下一段：中间的空行变成代码块里的一行，也要重套。
-    func testIndentedBlockGrowingAcrossABlankLineRestylesTheGap() {
-        let base = "    a\n\nb\n"
-        let old = CodeBlockMap(text: base)
-        let at = location(of: "b", in: base)
-        let (text, edit) = apply(base, replacing: NSRange(location: at, length: 0), with: "    ")
-        let map = CodeBlockMap(text: text)
-        XCTAssertEqual(map.ranges, [NSRange(location: 0, length: length(text))])
-        let range = map.restyleRange(comparedTo: old, edit: edit)
-        XCTAssertEqual(range, NSRange(location: length("    a\n"), length: length(text) - length("    a\n")))
-    }
-
-    func testRemovingTheFrontMatterRestylesFromTheTop() {
-        let old = CodeBlockMap(text: doc)
-        let (text, edit) = apply(doc, replacing: NSRange(location: 0, length: 4), with: "")
-        let range = CodeBlockMap(text: text).restyleRange(comparedTo: old, edit: edit)
-        XCTAssertEqual(range?.location, 0)
-    }
-
-    /// 拼音组字：n → ni → nihao → 你好，四次改动合成一次，等于直接插入「你好」。
-    func testMergesAPinyinCompositionIntoOneEdit() {
-        let at = location(of: "正文", in: doc)
-        var text = doc
-        var merged: TextEdit?
-        for (range, replacement) in [(NSRange(location: at, length: 0), "n"),
-                                     (NSRange(location: at, length: 1), "ni"),
-                                     (NSRange(location: at, length: 2), "nihao"),
-                                     (NSRange(location: at, length: 5), "你好")] {
-            let (next, edit) = apply(text, replacing: range, with: replacement)
-            text = next
-            merged = merged.map { $0.followed(by: edit) } ?? edit
-        }
-        XCTAssertEqual(merged, TextEdit(range: NSRange(location: at, length: 2), changeInLength: 2))
-        XCTAssertNil(CodeBlockMap(text: text).restyleRange(comparedTo: CodeBlockMap(text: doc), edit: merged!))
-    }
-
-    func testMergedEditsCoverBothChanges() {
-        let first = TextEdit(range: NSRange(location: 10, length: 3), changeInLength: 3)   // 在 10 处插入 3 个字
-        let second = TextEdit(range: NSRange(location: 2, length: 0), changeInLength: -4)  // 再删掉 2..<6
-        let merged = first.followed(by: second)
-        XCTAssertEqual(merged.changeInLength, -1)
-        XCTAssertEqual(merged.range, NSRange(location: 2, length: 7))                     // 覆盖到原来插入的那段（平移到 6..<9）
-    }
-
     func testFindsMultiLineAndSingleLineDollarMathBlocks() {
         let text = """
         正文。
@@ -259,30 +131,48 @@ final class CodeBlockMapTests: XCTestCase {
         XCTAssertFalse(map.isCode(at: location(of: "正文", in: text)))
     }
 
-    /// 写着开头、还没收尾时，下面的正文不动；收了尾，从开头那一行起整块重套，后面的不动。
-    func testMathBlockRestylesOnlyOnceItIsClosed() {
-        for (opener, closer) in [("$$", "$$"), ("\\[", "\\]"), ("\\begin{align}", "\\end{align}")] {
-            let base = "前文\n\n公式行\n后文\n", old = CodeBlockMap(text: base), at = location(of: "公式行", in: base)
-            let (opened, editOpen) = apply(base, replacing: NSRange(location: at, length: 0), with: opener + "\n")
-            let openMap = CodeBlockMap(text: opened)
-            XCTAssertNil(openMap.restyleRange(comparedTo: old, edit: editOpen), opener)
-            XCTAssertEqual(openMap.entries, [], opener)
+    /// 引用、列表里的代码和公式也算，缩进多少都行。`quoteDepth` 是在几层引用里；和列表标记写在同一行的，从围栏那里起。
+    func testCodeInsideQuotesAndLists() {
+        let text = """
+        > ```sh
+        > ls -l
+        > ```
+        > 引用里的正文
+        > > $$
+        > > x
+        > > $$
 
-            let afterFormula = location(of: "后文", in: opened)
-            let (closed, editClose) = apply(opened, replacing: NSRange(location: afterFormula, length: 0), with: closer + "\n")
-            let closeMap = CodeBlockMap(text: closed), end = afterFormula + length(closer) + 1
-            XCTAssertEqual(closeMap.restyleRange(comparedTo: openMap, edit: editClose), NSRange(location: at, length: end - at), opener)
-            XCTAssertEqual(closeMap.ranges, [NSRange(location: at, length: end - at)], opener)
-        }
+        1. ```sh
+           npm i
+           ```
+        - 甲
+            - 乙
+
+              ```
+              # 不是标题
+              ```
+
+        后文
+        """
+        let map = CodeBlockMap(text: text), ns = text as NSString
+        XCTAssertEqual(map.entries.map(\.kind), [.fencedCode, .mathBlock, .fencedCode, .fencedCode])
+        XCTAssertEqual(map.entries.map(\.quoteDepth), [1, 2, 0, 0])
+        XCTAssertEqual(map.ranges.map { ns.substring(with: $0) }, [
+            "```sh\n> ls -l\n> ```\n", "$$\n> > x\n> > $$\n", "```sh\n   npm i\n   ```\n", "      ```\n      # 不是标题\n      ```\n",
+        ])
+        for word in ["引用里", "甲", "乙", "后文"] { XCTAssertFalse(map.isCode(at: location(of: word, in: text)), word) }
+        XCTAssertFalse(map.isCode(at: location(of: "1. ```", in: text)))
     }
 
-    /// 许多个不收尾的、收尾后面有字的，不用每个都从头找到底。
-    func testManyUnclosedFormulasAreNotSlow() {
-        for text in [String(repeating: "\\[a\n", count: 20_000), String(repeating: "\\[a\n", count: 20_000) + "\\] 后", String(repeating: "$$a\n", count: 20_000),
-                     MathRules.bareEnvironments.map { "\\begin{\($0)}\n" }.joined() + String(repeating: "\\begin{align}\n", count: 20_000)] {
-            let start = ContinuousClock.now
-            XCTAssertEqual(CodeBlockMap(text: text).entries, [])
-            XCTAssertLessThan(start.duration(to: .now), .seconds(2), text.prefix(12).debugDescription)
+    /// 插入点停在哪儿算在代码里。文末换了行以后，只有没闭合的围栏还接着是代码；引用里没闭合的，换一行就出来了。
+    func testCaretInsideCode() {
+        // 「|」是插入点
+        for (marked, quotes) in [
+            ("```\na|\n```", 0), ("```\na\n```|", 0), ("```\na\n```\n|", nil), ("```\na\n|", 0), ("```|", 0), ("前\n|```\na\n```", 0), ("前|\n```\na\n```", nil),
+            ("1. ```sh|", 0), ("1.| ```sh", nil), ("> ```\n> a|", 1), ("> ```\n> a\n|", nil), ("> > ```sh|\n", 2), ("    a|", 0), ("    a\n|", nil), ("|", nil), ("字|", nil),
+        ] as [(String, Int?)] {
+            let caret = location(of: "|", in: marked), text = marked.replacingOccurrences(of: "|", with: "")
+            XCTAssertEqual(CodeBlockMap(text: text).entry(atCaret: caret, in: text as NSString)?.quoteDepth, quotes, marked.debugDescription)
         }
     }
 }

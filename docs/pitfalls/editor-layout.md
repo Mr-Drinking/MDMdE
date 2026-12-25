@@ -8,8 +8,12 @@
 - 一个段落只认第一个字符上的段落样式：段落样式要加在整段的范围上。
 - 内容存储代理（`textContentStorage(_:textParagraphWith:)`）只在段落重新生成时被调用。`textLayoutManager.invalidateLayout(for:)`
   只重新排版，样式会停在旧的状态；要重新套样式，在 `performEditingTransaction` 里对文本存储标记一次属性改动（见实验 01 的 `restyle(_:)`；iOS 27.3 模拟器复测仍如此）。
-- 重套样式的范围要小，只从改动处往后：让整篇失效，TextKit 2 会重新估算视口外的高度，长文里滚动位置会乱跳。
-  判断代码块变了没有要先按改动换算位置再比较，在代码块前面打字只是平移（`MarkdownCore.CodeBlockMap.restyleRange`）。
+- 重套样式的范围要小，只标样子真的变了的段落：让整篇失效，TextKit 2 会重新估算视口外的高度，长文里滚动位置会乱跳。
+  哪几段变了，由`MarkdownCore.ParagraphIndex`拿新旧两次解析逐行对出来（ADR-002）。
+  - 改到的段落，还有紧挨着改动两头的，文本视图自己会重新生成，别的都要标（macOS 27.4、iOS 27.3模拟器上都试过）。
+  - 标一段时不带末尾的换行：带上的话，紧跟着的那一段也会重新生成。空行只有一个换行，避不开。
+  - 分开的几段可以在同一个`performEditingTransaction`里各标各的，不会并成一整截；一次一二十微秒，几百截就嫌慢了。
+- 文本视图分段认LF、CR、CRLF和U+2029，不认U+0085、U+2028（`NSString.paragraphRange`一样，`lineRange`还认后两个）。预览分行只认前三种，一行里有U+2029时，代理会分两次来问。
 - `enumerateTextLayoutFragments`要自己给尽头。没排过版的段落坐标不往下长，照坐标判断停不下来，会一直数到文末，还把沿途每一段的显示副本都生成一遍：
   108万字往下跳2000点要两百多毫秒，答出来的也是文末那一行；开着行号，打开时多停200毫秒，拼音每个字母多30毫秒（iOS 27.3模拟器）。
   数到`textViewportLayoutController.viewportRange`的末尾就停（`EditorViewController.currentTopLine`、`LineNumberModule.refreshFromCurrentViewport`）。

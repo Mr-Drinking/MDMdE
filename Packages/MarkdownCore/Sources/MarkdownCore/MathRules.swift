@@ -3,19 +3,11 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 哪些算公式，照预览的 `Web/Preview/src/markdown.mjs`（`mathPlugin`），改一边就改另一边。
-// 独占几行的在 `CodeBlockMap`，夹在字里的在 `InlineParser`；两边的测试共用 scripts/gen-math-fixtures.mjs 从预览取的答案。
+// 独占几行的在 `BlockParser`，夹在字里的在 `InlineParser`；两边的测试共用 scripts/gen-math-fixtures.mjs 从预览取的答案。
 
 import Foundation
 
 enum MathRules {
-    /// 独占几行的公式怎么开头。
-    enum BlockOpener: Hashable {
-        case dollars
-        case bracket
-        /// 不带 `$` 的 `\begin{…}`，花括号里的名字。
-        case environment(String)
-    }
-
     /// 可以不带 `$` 直接写的环境。同预览的 `BARE_MATH_ENVS`。
     static let bareEnvironments: Set<String> = [
         "equation", "equation*", "align", "align*", "aligned", "alignat", "alignat*",

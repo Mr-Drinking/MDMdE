@@ -48,7 +48,7 @@ final class EditorInteractionTests: XCTestCase {
         // `|` 是光标
         for before in [
             "# 标题|", "标题|\n===", "# 标题$x|$", "> 引用|", "前`代码|`后", "前`|`后", "> 引用`|代码`", "字<kbd>键|</kbd>",
-            "```|", "~~~|\n代码\n~~~", "[链接|](https://a.b)", "~~删掉|~~", "- [x] 完成|",
+            "```|", "~~~|\n代码\n~~~", "[链接|](https://a.b)", "~~删掉|~~", "- [x] 完成|", "> 引用\n|", "> # 标题|", "- # 标题|",
         ] {
             let parts = before.components(separatedBy: "|"), caret = parts[0].utf16.count
             editor.loadDocumentText(parts.joined(), restoreCaret: caret, restoreScrollY: nil)
@@ -80,7 +80,7 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertNotEqual(try renderedLine(), predicting)
         view.unmarkText()
 
-        for before in ["> 引用\n|", "前`代码`后|", "|前`代码`", "# 标题\n|", "- 列表|", "```\n代码|\n```", "```\n|", "---\nt: |\n---", "    代码|", "前$x|$"] {
+        for before in ["> 引用\n\n|", "前`代码`后|", "|前`代码`", "# 标题\n|", "- 列表|", "```\n代码|\n```", "```\n|", "---\nt: |\n---", "    代码|", "前$x|$", "> ```\n> 代码|", "- 列表\n  接着|"] {
             let parts = before.components(separatedBy: "|"), caret = parts[0].utf16.count
             editor.loadDocumentText(parts.joined(), restoreCaret: caret, restoreScrollY: nil)
             view.selectedRanges = [NSRange(location: caret, length: 0)]
@@ -1077,11 +1077,15 @@ final class EditorInteractionTests: XCTestCase {
             ("\n", "- 甲|乙", "- 甲\n- |乙"), ("\n", "- 甲\n  - |", "- 甲\n- |"), ("\n", "- 甲\n- |", "- 甲\n\n|"),
             ("退格", "- 甲\n- |乙", "- 甲\n|乙"), ("\t", "- 甲\n- 乙|", "- 甲\n  - 乙|"), ("Shift+Tab", "- 甲\n  - 乙|", "- 甲\n- 乙|"),
             ("Shift+Tab", "- 甲|", "- 甲|"),
+            // 引用里的代码：里面的 `- ` 不是列表，外面的 `>` 照样接下去
+            ("\n", "> ```\n> - 甲|\n> ```", "> ```\n> - 甲\n> |\n> ```"),
         ] { XCTAssertEqual(try press(key, before), after, "\(before) 按\(key.debugDescription)") }
-        for (key, before) in [("\n", "一段字|"), ("退格", "- 甲|"), ("\t", "一段字|"), ("Shift+Tab", "一段字|")] {
+        for (key, before) in [("\n", "一段字|"), ("退格", "- 甲|"), ("\t", "一段字|"), ("Shift+Tab", "一段字|"), ("\n", "1. ```sh|")] {
             XCTAssertEqual(try press(key, before), "系统", before)
         }
-        for key in ["\n", "退格", "\t", "Shift+Tab"] { XCTAssertEqual(try press(key, "```\n- a\n- |\n```\n"), "系统", "代码块里按\(key.debugDescription)") }
+        for code in ["```\n- a\n- |\n```\n", "- 甲\n  - 乙\n\n    ```\n    - a\n    - |\n    ```\n"] {
+            for key in ["\n", "退格", "\t", "Shift+Tab"] { XCTAssertEqual(try press(key, code), "系统", "代码块里按\(key.debugDescription)") }
+        }
     }
 
     /// 格式条上的「项目符号列表」：按一下加上，再按缩进到第二级，再按恢复成正文（作者定），插入点跟着字走。代码块里不动。

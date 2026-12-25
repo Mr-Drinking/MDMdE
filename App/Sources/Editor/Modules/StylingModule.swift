@@ -236,23 +236,20 @@ final class StylingModule: EditorModule {
         if case .codeBlock(let markerRanges) = parsed.blockKind {
             paragraph.addAttribute(.font, value: typography.codeFont(in: typography.baseFont), range: full)
             for range in markerRanges { paragraph.addAttribute(.foregroundColor, value: markupColor, range: range) }
+            colorContainerMarkers(of: parsed, in: paragraph)
             return
         }
 
-        // 3. 块级前缀样式
+        // 3. 块级样式。引用里的字先都上引用的颜色，标题这些再盖上去
+        if parsed.isQuoted { paragraph.addAttribute(.foregroundColor, value: Palette.green, range: full) }
         var headingLevel: Int?
         switch parsed.blockKind {
         case .paragraph, .codeBlock:
             break
 
-        case .thematicBreak:
+        case .thematicBreak, .setextUnderline:
+            // 分隔线、下划线式标题的 `===`、`---`：和其他标记一样变淡
             paragraph.addAttribute(.foregroundColor, value: markupColor, range: full)
-            return
-
-        case .setextUnderline:
-            // Setext 标题的 `===` / `---` 下划线：和其他标记一样变淡
-            paragraph.addAttribute(.foregroundColor, value: markupColor, range: full)
-            return
 
         case .heading(let level, let markerRange, let closingRange):
             headingLevel = level
@@ -265,9 +262,7 @@ final class StylingModule: EditorModule {
                 paragraph.addAttribute(.foregroundColor, value: markupColor, range: closingRange)
             }
 
-        case .blockquote(_, let markerRange, let alert, let alertRange):
-            paragraph.addAttribute(.foregroundColor, value: Palette.green, range: full)
-            paragraph.addAttribute(.foregroundColor, value: markupColor, range: markerRange)
+        case .blockquote(_, _, let alert, let alertRange):
             if let alert, let alertRange {
                 paragraph.addAttributes([
                     .font: typography.alertTitleFont,
@@ -275,7 +270,7 @@ final class StylingModule: EditorModule {
                 ], range: alertRange)
             }
 
-        case .listItem(let markerRange, let checkboxRange, let isChecked):
+        case .listItem(_, let checkboxRange, let isChecked):
             // 悬挂缩进：折行后的文字对齐到正文第一个字下方（段落样式加在整段上）
             if let contentStart = parsed.listContentStartUTF16, contentStart > 0, contentStart <= full.length {
                 let prefix = (paragraph.string as NSString).substring(to: contentStart)
@@ -285,8 +280,8 @@ final class StylingModule: EditorModule {
             if isChecked == true, let checkboxRange {
                 paragraph.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: NSRange(location: checkboxRange.location, length: full.length - checkboxRange.location))
             }
-            paragraph.addAttribute(.foregroundColor, value: Palette.orange, range: markerRange)
         }
+        colorContainerMarkers(of: parsed, in: paragraph)
 
         guard !parsed.spans.isEmpty else { return }
 
@@ -372,6 +367,13 @@ final class StylingModule: EditorModule {
             paragraph.enumerateAttribute(.font, in: r) { font, part, _ in
                 if let font = font as? UIFont { paragraph.addAttribute(.font, value: typography.codeFont(in: font), range: part) }
             }
+        }
+    }
+
+    /// 行首的 `>` 和别的标记一样变淡，列表的标记有自己的颜色。
+    private func colorContainerMarkers(of parsed: ParsedParagraph, in paragraph: NSMutableAttributedString) {
+        for marker in parsed.containerMarkers {
+            paragraph.addAttribute(.foregroundColor, value: marker.kind == .list ? Palette.orange : UIColor.tertiaryLabel, range: marker.range)
         }
     }
 

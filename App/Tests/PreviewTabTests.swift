@@ -409,12 +409,12 @@ final class PreviewTabTests: XCTestCase {
         XCTAssertEqual(session.currentText, newer + "又一行\n")
         XCTAssertNil(model.pendingSectionDeletion)
 
-        // 列表里开的代码围栏，大纲漏认了后面的标题，会把「用法」也算进来
-        let misread = "# 安装\n1. ```bash\n   npm i\n   ```\n\n# 用法\n很多字\n"
-        session.applyExternalBatchReplacement(misread)
-        let deleted = await model.deleteInOutline("安装", in: env.docA)
+        // 头一行的 `$$` 没配上；中间一节没了，它就和「字 $$」配上，「二」成了公式里的字
+        let formula = "$$ 甲\n# 一\n$$ 后\n# 二\n字 $$\n# 三\n"
+        session.applyExternalBatchReplacement(formula)
+        let deleted = await model.deleteInOutline("一", in: env.docA)
         XCTAssertFalse(deleted)
-        XCTAssertEqual(session.currentText, misread)
+        XCTAssertEqual(session.currentText, formula)
         XCTAssertEqual(reason(), "无法确定此章节的范围，请在正文中删除。")
 
         session.applyExternalBatchReplacement(text)

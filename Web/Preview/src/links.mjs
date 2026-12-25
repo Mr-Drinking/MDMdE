@@ -242,4 +242,5 @@ function analyze(text) {
   return { links, anchors, headings };
 }
 
-globalThis.MDLinks = { analyze: (markdown) => JSON.stringify(analyze(markdown)) };
+// md 只给 MarkdownCore 的测试用：编辑区的块级解析（BlockParser.swift）是照它移植的，拿它的结果逐块对（BlockParityTests）
+globalThis.MDLinks = { analyze: (markdown) => JSON.stringify(analyze(markdown)), md };

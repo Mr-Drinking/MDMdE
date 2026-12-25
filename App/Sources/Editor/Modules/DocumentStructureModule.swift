@@ -4,7 +4,7 @@
 
 // 段落结构索引模块（ADR-002 / ADR-012）：
 // 持有纯 Swift 旁路结构（MarkdownCore.ParagraphIndex），监听 NSTextStorage 的真实改动，
-// 负责在输入法组字结束后，按 CodeBlockMap.restyleRange 做最小范围样式刷新，防止长文滚动乱跳。
+// 组字结束后只重套样子真的变了的段落，免得长文滚动乱跳。
 
 import MarkdownCore
 import UIKit
@@ -12,14 +12,8 @@ import UIKit
 final class DocumentStructureModule: EditorModule {
     private unowned let textView: EditorTextView
 
-    /// 旁路结构索引：跨段代码块区间 + UTF-16 行号索引 + 按段缓存的 ParsedParagraph。
+    /// 旁路结构索引：每一段是什么样，哪几段等着重套。
     private(set) var index = ParagraphIndex(text: "")
-
-    /// 上一次已经完成套样式的代码块区间快照，用于与最新 index.codeBlocks 对比。
-    private var styledCodeBlocks = CodeBlockMap(text: "")
-
-    /// 输入法组字期间攒下的改动，等 markedTextRange == nil 时再合并判断是否重套。
-    private var pendingEdit: TextEdit?
 
     /// 供重套样式时只触发最小范围的段落重建，避免整篇重排。
     private var contentStorage: NSTextContentStorage? {
@@ -34,9 +28,7 @@ final class DocumentStructureModule: EditorModule {
         documentDidReload()
     }
 
-    func teardown() {
-        pendingEdit = nil
-    }
+    func teardown() {}
 
     func documentDidReload() {
         resetIndex(for: textView.text ?? "")
@@ -45,8 +37,6 @@ final class DocumentStructureModule: EditorModule {
     /// 在写入 textView.text 之前预先重建跨段索引，确保首屏 YAML 头、代码块与 $$ 公式块首次渲染就是代码的样式。
     func resetIndex(for text: String) {
         index.reset(text: text)
-        styledCodeBlocks = index.codeBlocks
-        pendingEdit = nil
     }
 
     // MARK: - NSTextStorageDelegate 转发入口
@@ -54,36 +44,34 @@ final class DocumentStructureModule: EditorModule {
     /// 文本存储处理完文字改动、内容存储重建段落之前调用。
     func textStorageDidProcessEditing(editedMask: NSTextStorage.EditActions, range editedRange: NSRange, changeInLength delta: Int) {
         guard editedMask.contains(.editedCharacters) else { return }
-        let edit = TextEdit(range: editedRange, changeInLength: delta)
-        index.update(after: edit, newText: textView.textStorage.string)
-        pendingEdit = pendingEdit.map { $0.followed(by: edit) } ?? edit
+        index.update(after: TextEdit(range: editedRange, changeInLength: delta), newText: textView.textStorage.string)
     }
 
-    /// UITextViewDelegate.textViewDidChange 转发入口：组字结束时只重套真正发生代码块状态切换的最小范围。
+    /// UITextViewDelegate.textViewDidChange 转发入口：重套没有改到、样子却变了的段落。组着字时先攒着。
     func flushPendingRestyleIfNeeded() {
-        guard textView.markedTextRange == nil, let edit = pendingEdit else { return }
-        pendingEdit = nil
-        // 除代码块切换外，还包括跨行强调与 Setext 标题所在的整段（ParagraphIndex.restyleRange）
-        if let dirtyRange = index.restyleRange(comparedTo: styledCodeBlocks, edit: edit) {
-            restyle(dirtyRange)
-        }
-        index.clearPendingRestyleHint()
-        styledCodeBlocks = index.codeBlocks
+        guard textView.markedTextRange == nil else { return }
+        restyle(index.takeRestyleRanges())
     }
 
-    /// 让内容存储丢弃指定范围内已生成的段落副本，重新向代理索取。
+    /// 让内容存储丢弃这几截里已生成的段落副本，重新向代理索取。
     /// 只调用 invalidateLayout 不够，必须在编辑事务中标记 .editedAttributes（docs/pitfalls.md）。
-    func restyle(_ range: NSRange) {
+    func restyle(_ ranges: [NSRange]) {
         guard let storage = contentStorage, let textStorage = storage.textStorage else { return }
-        let clipped = NSIntersectionRange(range, NSRange(location: 0, length: textStorage.length))
-        guard clipped.length > 0 else { return }
+        let whole = NSRange(location: 0, length: textStorage.length)
+        let clipped = ranges.map { NSIntersectionRange($0, whole) }.filter { $0.length > 0 }
+        guard !clipped.isEmpty else { return }
         storage.performEditingTransaction {
-            textStorage.edited(.editedAttributes, range: clipped, changeInLength: 0)
+            for var range in clipped {
+                // 不标末尾的换行：标了，紧跟着的那一段也会重新生成
+                let last = textStorage.mutableString.character(at: NSMaxRange(range) - 1)
+                if range.length > 1, last == 0x0A || last == 0x0D || last == 0x2029 { range.length -= 1 }
+                textStorage.edited(.editedAttributes, range: range, changeInLength: 0)
+            }
         }
     }
 
     func restyleEntireDocument() {
-        restyle(NSRange(location: 0, length: textView.textStorage.length))
+        restyle([NSRange(location: 0, length: textView.textStorage.length)])
     }
 
     /// 仅重套当前视口附近的段落，用于前后台切换或深浅模式切换时刷新缓存渲染面，避免长文滚动跳动。
@@ -99,11 +87,11 @@ final class DocumentStructureModule: EditorModule {
             let expandedStart = max(0, start - 2000)
             let expandedEnd = min(total, end + 2000)
             if expandedEnd > expandedStart {
-                restyle(NSRange(location: expandedStart, length: expandedEnd - expandedStart))
+                restyle([NSRange(location: expandedStart, length: expandedEnd - expandedStart)])
                 return
             }
         }
-        restyle(NSRange(location: 0, length: min(total, 6000)))
+        restyle([NSRange(location: 0, length: min(total, 6000))])
     }
 
     // MARK: - 结构查询（供 StylingModule / LinkActionModule / FormatBarModule 共用）

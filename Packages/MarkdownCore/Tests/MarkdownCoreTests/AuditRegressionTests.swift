@@ -370,49 +370,7 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertEqual(match, .missing(suggestedPath: nil))
     }
 
-    func testCodeBlockMapRestylesYAMLFrontmatterCloseAndIndentedBlockShrink() throws {
-        // 闭合 YAML 头：必须从 0 起重套整段 frontmatter
-        let openYAML = "---\ntitle: hi\n--"
-        let oldMap = CodeBlockMap(text: openYAML)
-        let closedYAML = "---\ntitle: hi\n---"
-        let closeEdit = TextEdit(range: NSRange(location: 14, length: 1), changeInLength: 1)
-        let closeDirty = CodeBlockMap(text: closedYAML).restyleRange(comparedTo: oldMap, edit: closeEdit)
-        XCTAssertEqual(closeDirty, NSRange(location: 0, length: (closedYAML as NSString).length))
-
-        // 破坏已闭合 YAML 头：同样必须从 0 起重套
-        let brokenEdit = TextEdit(range: NSRange(location: 14, length: 0), changeInLength: -1)
-        let breakDirty = CodeBlockMap(text: openYAML).restyleRange(comparedTo: CodeBlockMap(text: closedYAML), edit: brokenEdit)
-        XCTAssertEqual(breakDirty?.location, 0)
-
-        // 缩短缩进代码块尾部：不再是代码的那一行必须重套
-        let twoLineCode = "    a\n    b\n"
-        let unindented = "    a\nb\n"
-        let shrinkEdit = TextEdit(range: NSRange(location: 6, length: 0), changeInLength: -4)
-        let shrinkDirty = CodeBlockMap(text: unindented).restyleRange(comparedTo: CodeBlockMap(text: twoLineCode), edit: shrinkEdit)
-        XCTAssertEqual(try XCTUnwrap(shrinkDirty), NSRange(location: 6, length: 2))
-    }
-
-    func testParagraphIndexRestylesPrecedingLineWhenSetextOrMultilineEmphasisBreaks() {
-        // 删除 Setext 下划线后，第 0 行必须收到重套范围
-        var idx1 = ParagraphIndex(text: "Title\n===")
-        let prevCB1 = idx1.codeBlocks
-        let delEdit = TextEdit(range: NSRange(location: 6, length: 0), changeInLength: -3)
-        idx1.update(after: delEdit, newText: "Title\n")
-        let dirty1 = idx1.restyleRange(comparedTo: prevCB1, edit: delEdit)
-        XCTAssertNotNil(dirty1)
-        XCTAssertEqual(dirty1?.location, 0)
-        XCTAssertGreaterThanOrEqual(NSMaxRange(dirty1!), 5)
-
-        // 插入空行拆断跨行加粗后，上下两行都必须重套
-        var idx2 = ParagraphIndex(text: "**hello\nworld**")
-        let prevCB2 = idx2.codeBlocks
-        let splitEdit = TextEdit(range: NSRange(location: 8, length: 1), changeInLength: 1)
-        idx2.update(after: splitEdit, newText: "**hello\n\nworld**")
-        let dirty2 = idx2.restyleRange(comparedTo: prevCB2, edit: splitEdit)
-        XCTAssertNotNil(dirty2)
-        XCTAssertEqual(dirty2?.location, 0)
-        XCTAssertGreaterThanOrEqual(NSMaxRange(dirty2!), 15)
-
+    func testListContinuationIsNotAnUnderlinedHeading() {
         // 列表项懒续行后接 `---` 不应成为 Setext 标题或下划线
         let listDoc = "- item\ncontinuation\n---\n"
         XCTAssertTrue(OutlineScanner.headings(in: listDoc).isEmpty)

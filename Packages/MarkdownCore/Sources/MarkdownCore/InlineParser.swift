@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 手写轻量 GFM 段落行内扫描器与段落结构层（ADR-002）。
-// 坐标一律采用相对本段起点的 UTF-16 偏移（NSRange），与 NSTextStorage、NSString 保持一致。
+// 手写轻量 GFM 行内扫描器（ADR-002）。一行是什么块由 BlockParser 定，这里只管里面的强调、代码、链接。
+// 坐标一律是 UTF-16 偏移（NSRange），与 NSTextStorage、NSString 保持一致。
 // 强调定界直接复用 EmphasisRules 的 GitHub 口径，编辑器高亮、去掉已有标记和 GitHub、预览保持一致。
 
 import Foundation
@@ -97,25 +97,25 @@ public struct InlineSpan: Equatable, Hashable, Sendable {
     }
 }
 
+/// 行首的一个 `>`、`-`、`1.`。
+public struct ContainerMarker: Equatable, Hashable, Sendable {
+    public enum Kind: Equatable, Hashable, Sendable { case quote, list }
+    public let kind: Kind
+    public let range: NSRange
+}
+
 /// 单个段落的结构化解析结果：供样式层、格式栏切换、编辑菜单「打开链接」共同读取。
 public struct ParsedParagraph: Equatable, Sendable {
     public let utf16Length: Int
+    /// 引用、列表里的标题、代码、分隔线照它们自己算；别的在列表标记后面的算列表项，在 `>` 后面的算引用。
     public let blockKind: ParagraphBlockKind
     public let spans: [InlineSpan]
     /// 若本段为列表项，表示行首到列表正文起点的 UTF-16 偏移（用于编辑器悬挂缩进）；否则为 nil。
     public let listContentStartUTF16: Int?
-
-    public init(
-        utf16Length: Int,
-        blockKind: ParagraphBlockKind,
-        spans: [InlineSpan],
-        listContentStartUTF16: Int? = nil
-    ) {
-        self.utf16Length = utf16Length
-        self.blockKind = blockKind
-        self.spans = spans
-        self.listContentStartUTF16 = listContentStartUTF16
-    }
+    /// 行首的引用、列表标记，从左到右。`> - 甲` 有两个。
+    public let containerMarkers: [ContainerMarker]
+    /// 在引用里。接着上一行写、没有 `>` 的也算。
+    public let isQuoted: Bool
 
     /// 查找命中指定段内 UTF-16 偏移（或与选区相交）的链接或自动链接。
     public func linkSpan(for selection: NSRange) -> InlineSpan? {
@@ -154,113 +154,82 @@ public enum InlineParser {
     /// 开合判定照 GitHub，和预览的 `Web/Preview/src/emphasis.mjs` 一致。
     private static let punctuationRule = PunctuationRule.spec029
 
-    /// 解析单个段落（可含尾部 `\n`）。代码块里的段落不走这里，由 `ParagraphIndex` 按 `CodeBlockMap` 生成。
+    /// 单独一段字是什么样，当它前后没有别的字。文稿里的一段要问 `ParagraphIndex`：在不在代码里、接着哪一段，单看它自己看不出来。
     public static func parse(_ text: String) -> ParsedParagraph {
-        let table = ScalarTable(text)
-
-        // 去掉末尾单个换行符不参与块/行内扫描
-        var contentEnd = table.count
-        if contentEnd > 0 && table.scalars[contentEnd - 1] == "\n" {
-            contentEnd -= 1
-        }
-        if contentEnd > 0 && table.scalars[contentEnd - 1] == "\r" {
-            contentEnd -= 1
-        }
-
-        let (blockKind, inlineStart, inlineEnd, listContentUTF16) = detectBlockPrefix(in: table, limit: contentEnd)
-        if case .thematicBreak = blockKind {
-            return ParsedParagraph(utf16Length: table.utf16Length, blockKind: blockKind, spans: [])
-        }
-        if case .setextUnderline = blockKind {
-            return ParsedParagraph(utf16Length: table.utf16Length, blockKind: blockKind, spans: [])
-        }
-
-        var scanner = Scanner(table: table, start: inlineStart, end: inlineEnd)
-        let spans = scanner.scan()
-        return ParsedParagraph(
-            utf16Length: table.utf16Length,
-            blockKind: blockKind,
-            spans: spans,
-            listContentStartUTF16: listContentUTF16
-        )
+        var index = ParagraphIndex(text: text)
+        return index.parsedParagraph(text: text, at: 0)
     }
 
-    /// 仅检测段落的块级类型（不运行行内扫描，供 ParagraphIndex 与 OutlineScanner 快速判断使用）。
-    public static func detectBlockKind(_ text: String) -> ParagraphBlockKind {
-        let table = ScalarTable(text)
-        var contentEnd = table.count
-        if contentEnd > 0 && table.scalars[contentEnd - 1] == "\n" {
-            contentEnd -= 1
-        }
-        if contentEnd > 0 && table.scalars[contentEnd - 1] == "\r" {
-            contentEnd -= 1
-        }
-        return detectBlockPrefix(in: table, limit: contentEnd).0
+    /// 只看强调、代码、链接，整段字当成一个段落，不管行首写了什么。
+    public static func parseInlineOnly(_ text: String) -> [InlineSpan] {
+        let units = text.utf16Units
+        return spans(in: units, pieces: [Piece(start: 0, end: units.count)])
     }
 
-    /// 仅按给定起始行内偏移与跨度直接解析整段（允许内部含 `\n` 软换行，供跨行强调与 Setext 标题使用）。
-    public static func parseInlineOnly(
-        _ text: String,
-        fromUTF16 inlineStartUTF16: Int = 0
-    ) -> [InlineSpan] {
-        let table = ScalarTable(text)
-        var contentEnd = table.count
-        if contentEnd > 0 && table.scalars[contentEnd - 1] == "\n" { contentEnd -= 1 }
-        if contentEnd > 0 && table.scalars[contentEnd - 1] == "\r" { contentEnd -= 1 }
-        var startIdx = 0
-        while startIdx < contentEnd && table.utf16Starts[startIdx] < inlineStartUTF16 {
-            startIdx += 1
-        }
-        var scanner = Scanner(table: table, start: startIdx, end: contentEnd)
+    /// 哪些写法算数。
+    enum Syntax {
+        case markdown
+        /// 表格的一格。里面的 `\|` 就是竖线。
+        case tableCell
+        /// HTML 块：里面只有标签，`**` 就是星号。
+        case html
+        /// 链接定义：只有写着的地址点得开。
+        case addresses
+    }
+
+    /// `pieces` 是一个块里的字，一行一截，行首的 `>`、缩进已经去掉。交回的坐标是 `units` 里的；跨行的，中间那些行首也算在区间里。
+    static func spans(in units: [UInt16], pieces: some Collection<Piece>, syntax: Syntax = .markdown) -> [InlineSpan] {
+        let table = ScalarTable(units, pieces: pieces, readsEscapedPipes: syntax == .tableCell)
+        var scanner = Scanner(table: table, syntax: syntax)
         return scanner.scan()
-    }
-
-    /// 判断一行纯文本（不含末尾换行）是否为 Setext 标题下划线（0–3 空格缩进，纯 `=` 或 `-` 后仅可跟空白），返回对应级别（1 或 2）。
-    public static func setextUnderlineLevel(of line: String) -> Int? {
-        var scalars = Array(line.unicodeScalars)
-        while let last = scalars.last, last == "\n" || last == "\r" {
-            scalars.removeLast()
-        }
-        var i = 0
-        var leadingSpaces = 0
-        while i < scalars.count && scalars[i] == " " {
-            leadingSpaces += 1
-            i += 1
-        }
-        guard leadingSpaces <= 3, i < scalars.count else { return nil }
-        let ch = scalars[i]
-        guard ch == "=" || ch == "-" else { return nil }
-        while i < scalars.count && scalars[i] == ch { i += 1 }
-        while i < scalars.count {
-            if scalars[i] != " " && scalars[i] != "\t" { return nil }
-            i += 1
-        }
-        return ch == "=" ? 1 : 2
     }
 
     // MARK: - UTF-16 标量表（O(1) 坐标映射，避开 Swift Character 把 \r\n 合并的坑）
 
     private struct ScalarTable {
-        let scalars: [Unicode.Scalar]
-        let utf16Starts: [Int]
+        private(set) var scalars: [Unicode.Scalar] = []
+        /// 每个标量在原文里从哪儿开始，末尾多一个终点。
+        private(set) var utf16Starts: [Int] = []
+        /// 写成 `\|` 的竖线是第几个标量。
+        private(set) var escapedPipes: [Int] = []
         var count: Int { scalars.count }
-        var utf16Length: Int { utf16Starts[scalars.count] }
 
-        init(_ text: String) {
-            let count = text.unicodeScalars.count
-            var scalars: [Unicode.Scalar] = []
-            var starts: [Int] = []
-            scalars.reserveCapacity(count)
-            starts.reserveCapacity(count + 1)
-            var offset = 0
-            for s in text.unicodeScalars {
-                scalars.append(s)
-                starts.append(offset)
-                offset += s.utf16.count
+        init(_ units: [UInt16], pieces: some Collection<Piece>, readsEscapedPipes: Bool) {
+            let capacity = pieces.reduce(0) { $0 + $1.end - $1.start + 1 }
+            scalars.reserveCapacity(capacity)
+            utf16Starts.reserveCapacity(capacity + 1)
+            var end: Int?
+            for piece in pieces {
+                // 前一截末尾的换行
+                if let end { append("\n", at: end) }
+                var offset = piece.start
+                while offset < piece.end {
+                    let unit = units[offset], next = offset + 1 < piece.end ? units[offset + 1] : 0
+                    if let scalar = Unicode.Scalar(unit) {
+                        if readsEscapedPipes, scalar == "\\", next == 0x7C {
+                            escapedPipes.append(count)
+                            append("|", at: offset)
+                            offset += 2
+                        } else {
+                            append(scalar, at: offset)
+                            offset += 1
+                        }
+                    } else if UTF16.isLeadSurrogate(unit), UTF16.isTrailSurrogate(next) {
+                        append(Unicode.Scalar(0x10000 + UInt32(unit & 0x3FF) << 10 + UInt32(next & 0x3FF))!, at: offset)
+                        offset += 2
+                    } else {
+                        append("\u{FFFD}", at: offset)
+                        offset += 1
+                    }
+                }
+                end = piece.end
             }
-            starts.append(offset)
-            self.scalars = scalars
-            self.utf16Starts = starts
+            utf16Starts.append(end ?? 0)
+        }
+
+        private mutating func append(_ scalar: Unicode.Scalar, at offset: Int) {
+            scalars.append(scalar)
+            utf16Starts.append(offset)
         }
 
         func range(_ start: Int, _ end: Int) -> NSRange {
@@ -278,182 +247,6 @@ public enum InlineParser {
             }
             return String(view)
         }
-    }
-
-    // MARK: - 块级前缀识别
-
-    static func isThematicBreak(_ scalars: some Collection<Unicode.Scalar>) -> Bool {
-        guard let marker = scalars.first, marker == "*" || marker == "-" || marker == "_" else { return false }
-        var count = 0
-        for scalar in scalars {
-            if scalar == marker {
-                count += 1
-            } else if scalar != " " && scalar != "\t" {
-                return false
-            }
-        }
-        return count >= 3
-    }
-
-    private static func detectBlockPrefix(
-        in table: ScalarTable,
-        limit: Int
-    ) -> (ParagraphBlockKind, Int, Int, Int?) {
-        let s = table.scalars
-        var i = 0
-        var leadingSpaces = 0
-        while i < limit && s[i] == " " {
-            leadingSpaces += 1
-            i += 1
-        }
-
-        // 1. 分隔线（0–3 空格，至少 3 个相同的 * / - / _，中间可夹空白）
-        if leadingSpaces <= 3 && isThematicBreak(s[i..<limit]) {
-            return (.thematicBreak, limit, limit, nil)
-        }
-
-        // 2. ATX 标题（0–3 空格，1–6 个 #，后接空白或行尾）
-        if leadingSpaces <= 3 && i < limit && s[i] == "#" {
-            let hashStart = i
-            while i < limit && s[i] == "#" { i += 1 }
-            let level = i - hashStart
-            if level <= 6 && (i == limit || s[i] == " " || s[i] == "\t") {
-                let markerRange = table.range(hashStart, i)
-                var contentStart = i
-                while contentStart < limit && (s[contentStart] == " " || s[contentStart] == "\t") {
-                    contentStart += 1
-                }
-                // 识别可选的闭合井号：「## 标题 ##」
-                var contentEnd = limit
-                var closingRange: NSRange?
-                var tail = limit
-                while tail > contentStart && (s[tail - 1] == " " || s[tail - 1] == "\t") {
-                    tail -= 1
-                }
-                var closeStart = tail
-                while closeStart > contentStart && s[closeStart - 1] == "#" {
-                    closeStart -= 1
-                }
-                if closeStart < tail && (closeStart == contentStart || s[closeStart - 1] == " " || s[closeStart - 1] == "\t") {
-                    closingRange = table.range(closeStart, tail)
-                    contentEnd = closeStart
-                }
-                return (.heading(level: level, markerRange: markerRange, closingMarkerRange: closingRange), contentStart, contentEnd, nil)
-            }
-            i = hashStart
-        }
-
-        // 3. 引用块（0–3 空格，一个或多个 `>`，支持 GitHub 提示块 `> [!NOTE]`）
-        if leadingSpaces <= 3 && i < limit && s[i] == ">" {
-            let quoteStart = i
-            var level = 0
-            var markerEnd = i
-            var j = i
-            while j < limit {
-                if s[j] == ">" {
-                    level += 1
-                    j += 1
-                    markerEnd = j
-                    if j < limit && (s[j] == " " || s[j] == "\t") {
-                        j += 1
-                    }
-                } else if s[j] == " " {
-                    // 允许嵌套引用间有最多 3 个空格
-                    var sp = j
-                    while sp < limit && s[sp] == " " && sp - j < 3 { sp += 1 }
-                    if sp < limit && s[sp] == ">" {
-                        j = sp
-                    } else {
-                        break
-                    }
-                } else {
-                    break
-                }
-            }
-            let markerRange = table.range(quoteStart, markerEnd)
-            let inlineStart = j
-
-            // 检查是否整行是 GitHub 提示块头部（> [!NOTE] 等）
-            if level == 1, let (alert, alertRange, afterAlert) = parseGitHubAlert(in: table, from: inlineStart, limit: limit) {
-                return (.blockquote(level: level, markerRange: markerRange, alert: alert, alertMarkerRange: alertRange), afterAlert, limit, nil)
-            }
-            return (.blockquote(level: level, markerRange: markerRange, alert: nil, alertMarkerRange: nil), inlineStart, limit, nil)
-        }
-
-        // 4. 列表项（任意缩进的 `-` / `*` / `+` 或 1–9 位数字加 `.`/`)`，后接空白，支持任务复选框）
-        var listPos = 0
-        while listPos < limit && (s[listPos] == " " || s[listPos] == "\t") {
-            listPos += 1
-        }
-        if listPos < limit {
-            let markerStart = listPos
-            var markerEnd: Int?
-            if s[listPos] == "-" || s[listPos] == "*" || s[listPos] == "+" {
-                let next = listPos + 1
-                if next < limit && (s[next] == " " || s[next] == "\t") {
-                    markerEnd = next
-                }
-            } else if isASCIIDigit(s[listPos]) {
-                var d = listPos
-                while d < limit && isASCIIDigit(s[d]) && d - listPos < 9 { d += 1 }
-                if d < limit && (s[d] == "." || s[d] == ")") {
-                    let next = d + 1
-                    if next < limit && (s[next] == " " || s[next] == "\t") {
-                        markerEnd = next
-                    }
-                }
-            }
-
-            if let mEnd = markerEnd {
-                var contentStart = mEnd + 1
-                while contentStart < limit && (s[contentStart] == " " || s[contentStart] == "\t") {
-                    contentStart += 1
-                }
-                var checkboxRange: NSRange?
-                var isChecked: Bool?
-                if contentStart + 2 < limit
-                    && s[contentStart] == "["
-                    && (s[contentStart + 1] == " " || s[contentStart + 1] == "x" || s[contentStart + 1] == "X")
-                    && s[contentStart + 2] == "]"
-                    && (contentStart + 3 == limit || s[contentStart + 3] == " " || s[contentStart + 3] == "\t")
-                {
-                    checkboxRange = table.range(contentStart, contentStart + 3)
-                    isChecked = s[contentStart + 1] != " "
-                    contentStart += 3
-                    while contentStart < limit && (s[contentStart] == " " || s[contentStart] == "\t") {
-                        contentStart += 1
-                    }
-                }
-                return (
-                    .listItem(markerRange: table.range(markerStart, mEnd), checkboxRange: checkboxRange, isChecked: isChecked),
-                    contentStart,
-                    limit,
-                    table.utf16Starts[contentStart]
-                )
-            }
-        }
-
-        return (.paragraph, 0, limit, nil)
-    }
-
-    private static func parseGitHubAlert(
-        in table: ScalarTable,
-        from start: Int,
-        limit: Int
-    ) -> (GitHubAlertKind, NSRange, Int)? {
-        let s = table.scalars
-        var i = start
-        while i < limit && (s[i] == " " || s[i] == "\t") { i += 1 }
-        guard i + 3 < limit, s[i] == "[", s[i + 1] == "!" else { return nil }
-        var j = i + 2
-        while j < limit && s[j] != "]" && isASCIIAlpha(s[j]) { j += 1 }
-        guard j < limit, s[j] == "]" else { return nil }
-        let name = table.string(i + 2, j).uppercased()
-        guard let kind = GitHubAlertKind(rawValue: name) else { return nil }
-        var tail = j + 1
-        while tail < limit && (s[tail] == " " || s[tail] == "\t") { tail += 1 }
-        guard tail == limit else { return nil }
-        return (kind, table.range(i, j + 1), tail)
     }
 
     // MARK: - 行内扫描器（CommonMark 优先级 + 定界符栈）
@@ -485,7 +278,8 @@ public enum InlineParser {
 
     private struct Scanner {
         let table: ScalarTable
-        let start: Int
+        let syntax: Syntax
+        let start = 0
         let end: Int
 
         var spans: [InlineSpan] = []
@@ -495,8 +289,8 @@ public enum InlineParser {
         /// 最后一个 `\)`、`\]` 在哪儿，没有是 -1。头一次用到才找。
         private var lastBackslashed: [Unicode.Scalar: Int] = [:]
 
-        init(table: ScalarTable, start: Int, end: Int) {
-            (self.table, self.start, self.end) = (table, start, end)
+        init(table: ScalarTable, syntax: Syntax) {
+            (self.table, self.syntax, end) = (table, syntax, table.count)
         }
 
         mutating func scan() -> [InlineSpan] {
@@ -505,6 +299,24 @@ public enum InlineParser {
 
             while i < end {
                 let ch = s[i]
+
+                switch syntax {
+                case .markdown, .tableCell:
+                    break
+                case .html:
+                    if ch == "<", let html = parseHTMLTag(from: i) {
+                        handleHTMLTag(html)
+                        i = html.nextIndex
+                    } else {
+                        i += 1
+                    }
+                    continue
+                case .addresses:
+                    let address = ch == "<" ? parseAngleAutolink(from: i) : ch == "h" || ch == "H" ? parseBareURL(from: i) : nil
+                    if let address { spans.append(address.span) }
+                    i = address?.nextIndex ?? i + 1
+                    continue
+                }
 
                 // 0. `\(…\)`、`\[…\]` 公式，先于转义：没有收尾的才是转义的括号
                 if ch == "\\", let math = parseBackslashMath(from: i) {
@@ -661,6 +473,17 @@ public enum InlineParser {
                     openMarkerRange: opener.openRange,
                     contentRange: NSRange(location: NSMaxRange(opener.openRange), length: 0),
                     closeMarkerRange: NSRange(location: NSMaxRange(opener.openRange), length: 0)
+                ))
+            }
+
+            // `\|` 的反斜杠和别的转义一样变淡，在代码、公式里的不动
+            for index in table.escapedPipes {
+                let whole = table.range(index, index + 1)
+                guard !spans.contains(where: { ($0.kind == .codeSpan || $0.kind == .mathSpan) && NSLocationInRange(whole.location, $0.wholeRange) }) else { continue }
+                let marker = NSRange(location: whole.location, length: 1), pipe = NSRange(location: whole.location + 1, length: 1)
+                spans.append(InlineSpan(
+                    kind: .escape, wholeRange: whole, openMarkerRange: marker, contentRange: pipe,
+                    closeMarkerRange: NSRange(location: NSMaxRange(whole), length: 0)
                 ))
             }
 

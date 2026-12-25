@@ -4,7 +4,7 @@
 
 // 同步富文本 HTML 生成器（ADR-007）：
 // 专供编辑器「默认复制富文本」与「导出富文本」使用，纯 Swift 同步执行（无需拉起 WKWebView）：
-//   · 复用 InlineParser 与 TableFormatter 保持与编辑器/GitHub 相同的强调定界口径；
+//   · 照 BlockParser 切成的块、InlineParser 认的强调写，和编辑器、预览一样；
 //   · 输出不依赖外部 CSS 的干净语义 HTML（适合直接粘贴进系统备忘录、邮件、Pages、微信等）；
 //   · 不输出 KaTeX 双重 DOM（.katex-mathml + .katex-html），避免公式粘贴到外部 App 后重复和版面炸裂；
 //   · 中文保留 font-synthesis-style: none（ADR-013），且不写死深色模式浅色文字。
@@ -45,237 +45,109 @@ public enum RichTextHTMLRenderer {
 
     /// 仅渲染 `<body>` 内部 HTML 片段，便于单元测试直接校验结构。
     public static func renderBodyFragment(_ markdown: String) -> String {
-        let normalized = markdown
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        guard !lines.isEmpty else { return "" }
+        let source = Source(markdown), blocks = source.document.blocks
+        // 一行里的几个字：不套段落，在备忘录里粘贴行内选区不会强行多出一个换行
+        if blocks.count == 1, source.document.lineStarts.count == 1, blocks[0].kind == .paragraph || blocks[0].kind == .html {
+            return source.inline(blocks[0])
+        }
+        return source.render(blocks.indices).joined(separator: "\n")
+    }
 
-        // 单行且不含块级前缀时（`\begin{…}` 只有独占一行才认，不在内），直接输出干净行内片段（在备忘录里粘贴行内选区不会强行多出一个换行段落）
-        let codeMap = CodeBlockMap(text: normalized)
-        if lines.count == 1, !codeMap.entries.contains(where: { $0.kind == .mathBlock && $0.opening == nil }) {
-            let parsed = InlineParser.parse(lines[0])
-            if case .paragraph = parsed.blockKind {
-                return renderInline(lines[0], parsed: parsed)
-            }
+    /// 切好块的一篇文稿。
+    private struct Source {
+        let units: [UInt16]
+        let document: BlockDocument
+
+        init(_ markdown: String) {
+            units = markdown.utf16Units
+            document = BlockDocument(units: units)
         }
 
-        var out: [String] = []
-        var i = 0
-
-        // 复用 CodeBlockMap 判定已闭合的 YAML Frontmatter（无缩进 `---` 且有闭合线）
-        if let firstEntry = codeMap.entries.first, firstEntry.kind == .frontmatter {
-            let ns = normalized as NSString
-            let fmBlock = ns.substring(with: firstEntry.range)
-            let fmLines = fmBlock.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-            if fmLines.count >= 2 {
-                let inner = Array(fmLines.dropFirst().dropLast(fmLines.last?.isEmpty == true ? 2 : 1))
-                out.append(renderFrontmatter(inner))
-                i = fmLines.count - (fmLines.last?.isEmpty == true ? 1 : 0)
-            }
+        /// 这一块的字，一行一个。
+        private func lines(of block: Block) -> [String] {
+            document.pieces[block.pieces].map { String(repeating: " ", count: $0.padding) + String(decoding: units[$0.start..<$0.end], as: UTF16.self) }
         }
 
-        // 独占几行的公式照编辑区认，不在这里另写一套：从第几行起，到第几行为止，去掉标记的源码
-        let lineIndex = LineIndex(text: normalized), source = normalized as NSString
-        var formulas: [Int: (end: Int, tex: String)] = [:]
-        for entry in codeMap.entries where entry.kind == .mathBlock {
-            let start = entry.opening.map(NSMaxRange) ?? entry.range.location, end = entry.closing?.location ?? NSMaxRange(entry.range)
-            let tex = source.substring(with: NSRange(location: start, length: end - start)).trimmingCharacters(in: .whitespacesAndNewlines)
-            let last = lineIndex.zeroBasedLine(atUTF16Offset: NSMaxRange(entry.range) - 1)
-            formulas[lineIndex.zeroBasedLine(atUTF16Offset: entry.range.location)] = (last + 1, tex)
+        /// 这一块里的字，换行写成 `<br>`。
+        func inline(_ block: Block) -> String {
+            inline(lines(of: block), syntax: block.kind == .html ? .html : block.kind == .reference ? .addresses : .markdown)
         }
 
-        while i < lines.count {
-            if let formula = formulas[i] {
-                out.append("<pre><code>\(escapeHTML(formula.tex))</code></pre>")
-                i = formula.end
-                continue
+        private func inline(_ lines: [String], syntax: InlineParser.Syntax = .markdown) -> String {
+            let text = lines.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\n"), units = text.utf16Units
+            let spans = InlineParser.spans(in: units, pieces: CollectionOfOne(Piece(start: 0, end: units.count)), syntax: syntax)
+            return renderSlice(ns: text as NSString, range: NSRange(location: 0, length: units.count), spans: spans).replacingOccurrences(of: "\n", with: "<br>")
+        }
+
+        /// 并排的几块，一块一段 HTML。
+        func render(_ range: Range<Int>) -> [String] {
+            var html: [String] = [], index = range.lowerBound
+            while index < range.upperBound {
+                // 后面层数更大的都在这一块里面
+                let block = document.blocks[index]
+                let end = (index + 1..<range.upperBound).first { document.blocks[$0].level <= block.level } ?? range.upperBound
+                html.append(render(block, contents: index + 1..<end))
+                index = end
             }
-            let line = lines[i]
-            let indentCols = CodeBlockMap.leadingIndentColumns(line)
-            let trimmedLeft = line.drop(while: { $0 == " " || $0 == "\t" })
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty {
-                i += 1
-                continue
-            }
+            return html.filter { !$0.isEmpty }
+        }
 
-            // 围栏代码块（0–3 空格缩进，反引号 info string 不能含反引号）
-            if indentCols <= 3, trimmedLeft.hasPrefix("```") || trimmedLeft.hasPrefix("~~~") {
-                let fenceChar = trimmedLeft.first!
-                let fenceLen = trimmedLeft.prefix(while: { $0 == fenceChar }).count
-                let info = trimmedLeft.dropFirst(fenceLen)
-                if !(fenceChar == "`" && info.contains("`")) {
-                    var codeLines: [String] = []
-                    i += 1
-                    while i < lines.count {
-                        let cIndent = CodeBlockMap.leadingIndentColumns(lines[i])
-                        let cLeft = lines[i].drop(while: { $0 == " " || $0 == "\t" })
-                        let cRun = cLeft.prefix(while: { $0 == fenceChar }).count
-                        if cIndent <= 3, cRun >= fenceLen,
-                           cLeft.dropFirst(cRun).allSatisfy({ $0 == " " || $0 == "\t" })
-                        {
-                            i += 1
-                            break
-                        }
-                        codeLines.append(lines[i])
-                        i += 1
-                    }
-                    let body = escapeHTML(codeLines.joined(separator: "\n"))
-                    out.append("<pre><code>\(body)</code></pre>")
-                    continue
-                }
-            }
-
-            // 缩进代码块（4 空格或 Tab，不打断前序段落）
-            if indentCols >= 4 {
-                var codeLines: [String] = []
-                while i < lines.count {
-                    let cur = lines[i]
-                    if cur.trimmingCharacters(in: .whitespaces).isEmpty {
-                        var peek = i + 1
-                        while peek < lines.count && lines[peek].trimmingCharacters(in: .whitespaces).isEmpty {
-                            peek += 1
-                        }
-                        if peek < lines.count && CodeBlockMap.leadingIndentColumns(lines[peek]) >= 4 {
-                            while i < peek {
-                                codeLines.append("")
-                                i += 1
-                            }
-                            continue
-                        }
-                        break
-                    }
-                    guard CodeBlockMap.leadingIndentColumns(cur) >= 4 else { break }
-                    codeLines.append(stripFourIndentColumns(cur))
-                    i += 1
-                }
-                let body = escapeHTML(codeLines.joined(separator: "\n"))
-                out.append("<pre><code>\(body)</code></pre>")
-                continue
-            }
-
-            // GFM 表格
-            if i + 1 < lines.count,
-               let headerCells = TableFormatter.cells(of: lines[i]),
-               let delimCells = TableFormatter.cells(of: lines[i + 1]),
-               headerCells.count == delimCells.count,
-               delimCells.allSatisfy({ TableFormatter.alignment(of: $0) != nil })
-            {
-                var tableHTML = "<table><thead><tr>"
-                for cell in headerCells {
-                    tableHTML += "<th>\(renderInline(cell))</th>"
-                }
-                tableHTML += "</tr></thead><tbody>"
-                i += 2
-                while i < lines.count, let row = TableFormatter.cells(of: lines[i]), !lines[i].trimmingCharacters(in: .whitespaces).isEmpty {
-                    tableHTML += "<tr>"
-                    for col in 0..<headerCells.count {
-                        let cell = col < row.count ? row[col] : ""
-                        tableHTML += "<td>\(renderInline(cell))</td>"
-                    }
-                    tableHTML += "</tr>"
-                    i += 1
-                }
-                tableHTML += "</tbody></table>"
-                out.append(tableHTML)
-                continue
-            }
-
-            let parsed = InlineParser.parse(line)
-            switch parsed.blockKind {
-            case .thematicBreak:
-                out.append("<hr>")
-                i += 1
-
-            case .heading(let level, let markerRange, let closingRange):
-                let ns = line as NSString
-                let start = NSMaxRange(markerRange)
-                let end = closingRange?.location ?? ns.length
-                let content = ns.substring(with: NSRange(location: start, length: max(0, end - start)))
-                    .trimmingCharacters(in: .whitespaces)
-                out.append("<h\(level)>\(renderInline(content))</h\(level)>")
-                i += 1
-
+        private func render(_ block: Block, contents: Range<Int>) -> String {
+            switch block.kind {
+            case .paragraph, .html, .reference:
+                return "<p>\(inline(block))</p>"
+            case .heading(let level), .underlinedHeading(let level):
+                return "<h\(level)>\(inline(block))</h\(level)>"
+            case .hr:
+                return "<hr>"
+            case .frontMatter:
+                return renderFrontmatter(lines(of: block))
+            case .codeBlock, .fence:
+                return "<pre><code>\(escapeHTML(lines(of: block).joined(separator: "\n")))</code></pre>"
+            case .math:
+                return "<pre><code>\(escapeHTML(lines(of: block).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)))</code></pre>"
             case .blockquote:
-                var quoteLines: [String] = []
-                while i < lines.count {
-                    let p = InlineParser.parse(lines[i])
-                    guard case .blockquote(_, let markerRange, _, _) = p.blockKind else { break }
-                    let ns = lines[i] as NSString
-                    let rest = ns.substring(from: min(ns.length, NSMaxRange(markerRange)))
-                        .trimmingCharacters(in: .whitespaces)
-                    quoteLines.append(rest)
-                    i += 1
+                return "<blockquote>\(render(contents).joined(separator: "\n"))</blockquote>"
+            case .footnote:
+                // 开头的 `[^1]:` 照原样写在头一段前面
+                let marker = document.markers(on: block.start).last { $0.kind == .footnote }
+                var label = marker.map { escapeHTML(String(decoding: units[$0.start..<$0.end], as: UTF16.self)) } ?? "", rest = contents
+                if let first = contents.first, document.blocks[first].kind == .paragraph {
+                    label += " " + inline(document.blocks[first])
+                    rest = first + 1..<contents.upperBound
                 }
-                let inner = quoteLines.map { renderInline($0) }.joined(separator: "<br>")
-                out.append("<blockquote><p>\(inner)</p></blockquote>")
-
-            case .listItem(let markerRange, _, _):
-                let nsLine = line as NSString
-                let markerStr = nsLine.substring(with: markerRange)
-                let isOrdered = markerStr.first?.isNumber == true
-                let tag = isOrdered ? "ol" : "ul"
-                var itemsHTML = "<\(tag)>"
-                while i < lines.count {
-                    let p = InlineParser.parse(lines[i])
-                    guard case .listItem(let mRange, let boxRange, let checked) = p.blockKind else { break }
-                    let ns = lines[i] as NSString
-                    let m = ns.substring(with: mRange)
-                    if (m.first?.isNumber == true) != isOrdered { break }
-                    let start = boxRange.map(NSMaxRange) ?? NSMaxRange(mRange)
-                    let content = ns.substring(from: min(ns.length, start)).trimmingCharacters(in: .whitespaces)
-                    let boxPrefix: String
-                    if let checked {
-                        boxPrefix = checked ? "☑ " : "☐ "
-                    } else {
-                        boxPrefix = ""
-                    }
-                    itemsHTML += "<li>\(boxPrefix)\(renderInline(content))</li>"
-                    i += 1
-                }
-                itemsHTML += "</\(tag)>"
-                out.append(itemsHTML)
-
-            case .paragraph, .codeBlock, .setextUnderline:
-                var paraRawLines: [String] = []
-                var setextLevel: Int?
-                while i < lines.count {
-                    let cur = lines[i]
-                    let curIndent = CodeBlockMap.leadingIndentColumns(cur)
-                    let curLeft = cur.drop(while: { $0 == " " || $0 == "\t" })
-                    let curTrim = cur.trimmingCharacters(in: .whitespaces)
-                    if curTrim.isEmpty || (curIndent <= 3 && (curLeft.hasPrefix("```") || curLeft.hasPrefix("~~~"))) || formulas[i] != nil {
-                        break
-                    }
-                    if !paraRawLines.isEmpty, let uLevel = InlineParser.setextUnderlineLevel(of: cur) {
-                        setextLevel = uLevel
-                        i += 1
-                        break
-                    }
-                    let p = InlineParser.parse(cur)
-                    if case .paragraph = p.blockKind {
-                        paraRawLines.append(curTrim)
-                        i += 1
-                    } else {
-                        break
-                    }
-                }
-                if !paraRawLines.isEmpty {
-                    let joined = paraRawLines.joined(separator: "\n")
-                    let rendered = renderInline(joined).replacingOccurrences(of: "\n", with: "<br>")
-                    if let level = setextLevel {
-                        out.append("<h\(level)>\(rendered)</h\(level)>")
-                    } else {
-                        out.append("<p>\(rendered)</p>")
-                    }
-                } else {
-                    i += 1
-                }
+                return (["<p>\(label)</p>"] + render(rest)).joined(separator: "\n")
+            case .bulletList:
+                return "<ul>\(render(contents).joined())</ul>"
+            case .orderedList(let start):
+                return (start == 1 ? "<ol>" : "<ol start=\"\(start)\">") + render(contents).joined() + "</ol>"
+            case .listItem:
+                return "<li>\(renderItem(contents))</li>"
+            case .table:
+                let rows = contents.map { row(document.blocks[$0], tag: $0 == contents.lowerBound ? "th" : "td") }
+                return "<table><thead>\(rows[0])</thead><tbody>\(rows.dropFirst().joined())</tbody></table>"
+            case .tableRow:
+                return ""
             }
         }
 
-        return out.joined(separator: "\n")
+        /// 头一段直接写在 `<li>` 里，后面的照常。
+        private func renderItem(_ contents: Range<Int>) -> String {
+            guard let first = contents.first, document.blocks[first].kind == .paragraph else { return render(contents).joined() }
+            var lines = lines(of: document.blocks[first]), box = ""
+            let words = lines[0].utf16Units
+            if let checkbox = ParagraphIndex.Structure.checkbox(in: words, from: 0, to: words.count) {
+                box = checkbox.isChecked ? "☑ " : "☐ "
+                lines[0] = String(decoding: words[checkbox.end...], as: UTF16.self)
+            }
+            return box + inline(lines) + render(first + 1..<contents.upperBound).joined()
+        }
+
+        private func row(_ block: Block, tag: String) -> String {
+            // 格子里的 `\|` 就是竖线
+            let cells = lines(of: block).map { "<\(tag)>\(inline([$0.replacingOccurrences(of: "\\|", with: "|")]))</\(tag)>" }
+            return "<tr>\(cells.joined())</tr>"
+        }
     }
 
     private static func renderFrontmatter(_ yamlLines: [String]) -> String {
@@ -291,12 +163,6 @@ public enum RichTextHTMLRenderer {
         }
         guard !rows.isEmpty else { return "" }
         return "<table><tbody>\(rows.joined())</tbody></table>"
-    }
-
-    private static func renderInline(_ text: String, parsed: ParsedParagraph? = nil) -> String {
-        let structure = parsed ?? InlineParser.parse(text)
-        let ns = text as NSString
-        return renderSlice(ns: ns, range: NSRange(location: 0, length: ns.length), spans: structure.spans)
     }
 
     private static func renderSlice(ns: NSString, range: NSRange, spans: [InlineSpan]) -> String {
@@ -410,24 +276,5 @@ public enum RichTextHTMLRenderer {
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
             .replacingOccurrences(of: "\"", with: "&quot;")
-    }
-
-    private static func stripFourIndentColumns(_ line: String) -> String {
-        var cols = 0
-        var idx = line.unicodeScalars.startIndex
-        let end = line.unicodeScalars.endIndex
-        while idx < end && cols < 4 {
-            let s = line.unicodeScalars[idx]
-            if s == " " {
-                cols += 1
-                idx = line.unicodeScalars.index(after: idx)
-            } else if s == "\t" {
-                cols += 4 - (cols % 4)
-                idx = line.unicodeScalars.index(after: idx)
-            } else {
-                break
-            }
-        }
-        return String(line.unicodeScalars[idx...])
     }
 }

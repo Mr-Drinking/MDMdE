@@ -7,7 +7,7 @@
 // 编辑区的测试是 MathParityTests；Web/Preview/test/math.test.mjs 核对这份答案和现在的预览一致，改了 mathPlugin 要重新生成。
 //
 // 用法：node scripts/gen-math-fixtures.mjs（先在 Web/Preview 里 npm ci）
-// 只收没有引用、列表、表格、HTML 的样例：那几种里面的多行公式，编辑区本来就不认（docs/known-issues.md）。
+// 只收没有引用、列表、表格、HTML 的样例。套在它们里面的公式由 BlockParityTests 拿随机文稿和预览当场对。
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { BARE_MATH_ENVS, createMarkdown } from '../Web/Preview/src/markdown.mjs';

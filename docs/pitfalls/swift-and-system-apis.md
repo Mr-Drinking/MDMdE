@@ -21,7 +21,7 @@
   按UTF-8字节比一遍约100毫秒，逐行`lineRange`加`substring`再按`Character`看约70毫秒（Mac，发布构建）。要看全文就先整块取成码元，不到0.1毫秒，再在数组上看
   （`MarkdownCore`的`String.utf16Units`）。先`makeContiguousUTF8()`没有用，光转换就要45毫秒。
   - 按码元看和按`Character`看，结果会不一样：`Character`把后面的组合附加符号、变体选择符算在一起，还认规范等价（U+1FEF等于反引号）。
-    认Markdown标记一律按码元，和预览用的markdown-it一致（`CodeBlockMap`）。
+    认Markdown标记一律按码元，和预览用的markdown-it一致（`BlockParser`）。
     链接里的`#`、`?`也是：「## ⚙️ 设置」的锚点以U+FE0F开头，HTML里照原样写时和`#`凑成一个`Character`，`split(separator: "#")`、`hasPrefix("#")`都认不出
     （`String.split(atFirst:)`按Unicode标量切）。
   - 半个代理项只有系统字符串留得住，写成UTF-8、换成Swift原生串都变成U+FFFD。测这种情形要用`NSString(characters:length:)`造。

@@ -99,7 +99,7 @@ test "$(plutil -extract LSSupportsOpeningDocumentsInPlace raw "$APP/Info.plist")
 ## 随机序列
 
 失败时打印种子和步骤。`MDMDE_<组>_SEED=<种子>`重放一组，`MDMDE_<组>_SEQUENCES=<组数>`改组数。模拟器里跑的，变量名前面都要加`TEST_RUNNER_`。
-改到哪一块，就把那一组多跑一些：包里的跑到5000组，模拟器上的多跑几百组。
+改到哪一块，就把那一组多跑一些：包里的跑到5000组，模拟器上的多跑几百组。升级markdown-it或改了`BlockParser`，`BLOCKS`跑到50万篇（约一分钟）。
 
 | 组 | 测什么 | 用例 |
 | --- | --- | --- |
@@ -114,8 +114,9 @@ test "$(plutil -extract LSSupportsOpeningDocumentsInPlace raw "$APP/Info.plist")
 | `RENAME_INTERLEAVING`、`WORKSPACE_RENAME` | 外部文件夹换名时的在途操作 | 包：`RenameInterleavingTests`、`WorkspaceRenameTests` |
 | `COORDINATION`、`FILE_OPERATION` | 文件协调、文件操作随机停 | 包：`FileCoordinationTests`、`FileOperationTests` |
 | `DIALOG`、`NOTICE` | 弹窗、横幅的先后 | 包：`DialogSequenceTests`、`NoticeBoardTests` |
-| `MATH` | 公式出现、消失以后，没重套的段落样式不过期 | 包：`MathParityTests` |
-| `CODE_BLOCKS`、`LONG_TEXT` | 长文的快写法和原来的逐项一样 | 包：`CodeBlockMapReferenceTests`、`LongTextComparisonTests` |
+| `BLOCKS`、`EMPHASIS` | 编辑区切的块、块里的强调和预览一样，一个种子一篇 | 包：`BlockParityTests` |
+| `RESTYLE` | 改字以后，变了样的段落都重套，没变的不重套 | 包：`RestyleTests` |
+| `LONG_TEXT` | 长文的快写法和原来的逐项一样 | 包：`LongTextComparisonTests` |
 | `TARGET`、`DIALOG_UI` | 回答落在谁身上、真的弹出来 | 模拟器：`WindowDialogTests`、`WindowDialogPresentationTests` |
 | `LAUNCH` | 启动时各份数据的先后 | 模拟器：`LaunchStageSequenceTests` |
 | `MOUNT`、`FOLDER` | 外部文件夹挂载、换名 | 模拟器：`ExternalFolderMountTests`、`ExternalFolderSequenceTests` |

@@ -79,7 +79,6 @@ npm packages that another package bundled into its own files (such as mhchempars
 | [lodash-es](https://lodash.com/custom-builds) | 4.18.1 | MIT | vendor/mermaid.min.js |
 | [markdown-it](https://github.com/markdown-it/markdown-it) | 15.0.3 | MIT | preview.js、links.js |
 | [markdown-it-footnote](https://github.com/markdown-it/markdown-it-footnote) | 4.0.0 | MIT | preview.js、links.js |
-| [markdown-it-front-matter](https://github.com/ParkSB/markdown-it-front-matter) | 0.2.4 | MIT | preview.js、links.js |
 | [markdown-it-github-alerts](https://github.com/antfu/markdown-it-github-alerts#readme) | 1.0.1 | MIT | preview.js、links.js |
 | [markdown-it-task-lists](https://github.com/revin/markdown-it-task-lists#readme) | 2.1.1 | ISC | preview.js、links.js |
 | [marked](https://marked.js.org) | 16.4.2 | MIT | vendor/mermaid.min.js |
@@ -4150,41 +4149,6 @@ LICENSE：
 
 ````text
 Copyright (c) 2014-2015 Vitaly Puzrin, Alex Kocharin.
-
-Permission is hereby granted, free of charge, to any person
-obtaining a copy of this software and associated documentation
-files (the "Software"), to deal in the Software without
-restriction, including without limitation the rights to use,
-copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the
-Software is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice shall be
-included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
-OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
-HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
-WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
-OTHER DEALINGS IN THE SOFTWARE.
-````
-
----
-
-## markdown-it-front-matter 0.2.4
-
-- 许可证：MIT
-- 来源：https://github.com/ParkSB/markdown-it-front-matter
-- 所在文件：preview.js、links.js
-
-LICENSE：
-
-````text
-Copyright (c) 2016-2020 ParkSB.
 
 Permission is hereby granted, free of charge, to any person
 obtaining a copy of this software and associated documentation

@@ -30,7 +30,8 @@ test('收尾后面还有字的，不会吞掉下面的正文', () => {
 });
 
 test('许多个不收尾、收尾后面有字的，不会越来越慢', () => {
-  for (const text of ['\\[a\n'.repeat(20_000), `${'\\[a\n'.repeat(20_000)}\\] 后`, '$$a\n'.repeat(20_000), `${'\\[a\n\n'.repeat(20_000)}\\] 后`]) {
+  for (const text of ['\\[a\n'.repeat(20_000), `${'\\[a\n'.repeat(20_000)}\\] 后`, '$$a\n'.repeat(20_000), `${'\\[a\n\n'.repeat(20_000)}\\] 后`,
+    '\\begin{align}\n'.repeat(20_000), '\\begin{align}\n\n'.repeat(20_000), '\\begin{align}\n\\begin{cases}\n'.repeat(10_000)]) {
     const start = performance.now();
     md.parse(text, {});
     assert.ok(performance.now() - start < 1500, JSON.stringify(text.slice(0, 12)));

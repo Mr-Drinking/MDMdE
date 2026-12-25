@@ -4,12 +4,12 @@
 
 // 旁路段落结构索引（ADR-002）：
 // 严格遵守「文本存储只放纯文本」，不向 NSTextStorage 写自定义属性。
-// 内部组合：全篇 CodeBlockMap + UTF-16 行起始索引 LineIndex + 按段缓存的 ParsedParagraph
-// （支持跨行软换行强调 `**a\nb**` 与 Setext 标题 `===` / `---`）。
+// 每改一次字整篇重新切一遍块（BlockParser），再拿新旧两份逐行对，找出没改到、样子却变了的段落，只有它们要重套。
+// 行内的强调、代码、链接用到哪一块才扫哪一块。
 
 import Foundation
 
-/// UTF-16 行起始偏移索引。按 UTF-16 码元扫描 `\n`、`\r\n` 与独立 `\r`，线性构建、二分查找。
+/// UTF-16 行起始偏移索引。分行只认 `\n`、`\r\n` 与独立 `\r`，和预览一样；二分查找。
 public struct LineIndex: Equatable, Sendable {
     /// 每行起始的 UTF-16 偏移（下标即从 0 数的行号）。
     public private(set) var lineStarts: [Int]
@@ -18,6 +18,10 @@ public struct LineIndex: Equatable, Sendable {
 
     public init(text: String) {
         self.init(utf16Units: text.utf16Units)
+    }
+
+    init(lineStarts: [Int]) {
+        self.lineStarts = lineStarts
     }
 
     init(utf16Units units: [UInt16]) {
@@ -88,466 +92,432 @@ public struct LineIndex: Equatable, Sendable {
     }
 }
 
-/// 编辑器旁路结构索引：跨段代码块区间 + 行号索引 + 按段落缓存的行内结构。
-/// 非 UIKit 纯值类型，可在任何线程构建和单测。
+/// 编辑器的旁路结构索引：每一段是什么样，改字以后哪几段要重套。非 UIKit 纯值类型，可在任何线程构建和单测。
 public struct ParagraphIndex: Sendable {
-    public private(set) var codeBlocks: CodeBlockMap
-    public private(set) var lineIndex: LineIndex
+    private var structure: Structure
+    /// 改过字、还没重套的段落。组着字时会攒着。
+    private var pending: [NSRange] = []
 
-    private struct CacheEntry: Sendable {
-        let text: String
-        let codeMarkers: [NSRange]?
-        let contextKey: Int
-        let parsed: ParsedParagraph
-    }
-
-    private var utf16Units: [UInt16]
-    private var cache: [Int: CacheEntry] = [:]
-    private static let maxCacheEntries = 2000
-    /// 记录上一轮编辑前受多行段落/Setext 标题影响、经本次编辑坐标映射后的区间，
-    /// 防止删除 `===` 或拆开 `**a\nb**` 后因编辑后变成普通单行段而漏掉前置行重套。
-    private var pendingPreEditDirtyRange: NSRange?
+    public var codeBlocks: CodeBlockMap { structure.codeBlocks }
+    public var lineIndex: LineIndex { structure.lines }
 
     public init(text: String = "") {
-        let units = text.utf16Units
-        self.utf16Units = units
-        self.codeBlocks = CodeBlockMap(utf16Units: units)
-        self.lineIndex = LineIndex(utf16Units: units)
+        structure = Structure(units: text.utf16Units)
     }
 
     /// 重载整篇文档时调用。
     public mutating func reset(text: String) {
-        let units = text.utf16Units
-        utf16Units = units
-        codeBlocks = CodeBlockMap(utf16Units: units)
-        lineIndex = LineIndex(utf16Units: units)
-        cache.removeAll(keepingCapacity: true)
-        pendingPreEditDirtyRange = nil
+        self = ParagraphIndex(text: text)
     }
 
-    /// 重套样式完成后清空前序多行段落提示，避免后续无关单行输入重复重套。
-    public mutating func clearPendingRestyleHint() {
-        pendingPreEditDirtyRange = nil
-    }
-
-    /// 文本存储发生改动后同步更新索引，并平移或局部失效段落缓存。
+    /// 文本存储发生改动后同步更新索引，记下哪几段要重套。
     public mutating func update(after edit: TextEdit, newText: String) {
-        let units = newText.utf16Units
-        let newLen = units.count
-
-        // 先在旧文本索引上捕获可能被本次编辑破坏的多行段落或 Setext 标题区间，再映射到新文本坐标
-        var mappedPending: NSRange?
-        if let existing = pendingPreEditDirtyRange {
-            let s = min(max(0, edit.mapStart(existing.location)), newLen)
-            let e = min(max(s, edit.mapEnd(NSMaxRange(existing))), newLen)
-            if e > s {
-                mappedPending = NSRange(location: s, length: e - s)
-            }
+        var old = structure
+        structure = Structure(units: newText.utf16Units)
+        guard structure.units.count == old.units.count + edit.changeInLength else {
+            // 报来的改动和正文对不上，没法比，全部重套
+            pending = [NSRange(location: 0, length: structure.units.count)]
+            return
         }
-        if !utf16Units.isEmpty {
-            let oldLen = utf16Units.count
-            let oldProbeStart = min(max(0, edit.range.location), oldLen - 1)
-            let oldProbeEnd = min(max(oldProbeStart, edit.oldEnd), oldLen - 1)
-            let oldStartLine = max(0, lineIndex.zeroBasedLine(atUTF16Offset: oldProbeStart) - 1)
-            let oldEndLine = min(lineIndex.lineCount - 1, lineIndex.zeroBasedLine(atUTF16Offset: oldProbeEnd) + 1)
-            if let oldSpan = adjacentMultiLineOrSetextRange(lines: oldStartLine...oldEndLine) {
-                let s = min(max(0, edit.mapStart(oldSpan.location)), newLen)
-                let e = min(max(s, edit.mapEnd(NSMaxRange(oldSpan))), newLen)
-                if e > s {
-                    let mapped = NSRange(location: s, length: e - s)
-                    mappedPending = mappedPending.map { NSUnionRange($0, mapped) } ?? mapped
-                }
-            }
+        pending = pending.map {
+            let start = edit.mapStart($0.location)
+            return NSRange(location: start, length: max(0, edit.mapEnd(NSMaxRange($0)) - start))
         }
-        pendingPreEditDirtyRange = mappedPending
-
-        utf16Units = units
-        codeBlocks = CodeBlockMap(utf16Units: units)
-        lineIndex = LineIndex(utf16Units: units)
-
-        guard !cache.isEmpty else { return }
-        let dirtyStart = edit.range.location
-        let dirtyOldEnd = edit.oldEnd
-        let delta = edit.changeInLength
-
-        var nextCache: [Int: CacheEntry] = [:]
-        nextCache.reserveCapacity(cache.count)
-        for (loc, entry) in cache {
-            let oldEnd = loc + entry.parsed.utf16Length
-            if oldEnd <= dirtyStart {
-                nextCache[loc] = entry
-            } else if loc >= dirtyOldEnd {
-                let shifted = loc + delta
-                if shifted >= 0 {
-                    nextCache[shifted] = entry
-                }
-            }
-        }
-        cache = nextCache
+        pending += Structure.changedParagraphs(from: &old, to: &structure, by: edit)
     }
 
-    /// 计算需要重新向 TextKit 2 索取段落副本的最小 UTF-16 范围（含代码块切换、跨行段落、Setext 标题变化）。
-    public func restyleRange(comparedTo previousCodeBlocks: CodeBlockMap, edit: TextEdit) -> NSRange? {
-        var dirty = codeBlocks.restyleRange(comparedTo: previousCodeBlocks, edit: edit).map(includingAdjacentParagraphs)
-
-        let totalLen = utf16Units.count
-        guard totalLen > 0 else { return dirty }
-        if let pending = pendingPreEditDirtyRange {
-            let clipped = NSIntersectionRange(pending, NSRange(location: 0, length: totalLen))
-            if clipped.length > 0 {
-                dirty = dirty.map { NSUnionRange($0, clipped) } ?? clipped
-            }
-        }
-        let probeStart = min(max(0, edit.range.location), totalLen - 1)
-        let probeEnd = min(max(probeStart, NSMaxRange(edit.range)), totalLen - 1)
-        let startLine = max(0, lineIndex.zeroBasedLine(atUTF16Offset: probeStart) - 1)
-        let endLine = min(lineIndex.lineCount - 1, lineIndex.zeroBasedLine(atUTF16Offset: probeEnd) + 1)
-
-        if let groupDirty = adjacentMultiLineOrSetextRange(lines: startLine...endLine) {
-            dirty = dirty.map { NSUnionRange($0, groupDirty) } ?? groupDirty
-        }
-        return dirty
-    }
-
-    /// 公式整块出现、消失时，紧挨着的上一段、下一段不再和它分开，或者分开了：跨行的强调、公式配对会变，要一起重套。
-    private func includingAdjacentParagraphs(_ range: NSRange) -> NSRange {
-        func isPartOfParagraph(_ line: Int) -> Bool {
-            let start = lineIndex.utf16Offset(forZeroBasedLine: line), text = lineText(forZeroBasedLine: line)
-            return canStartGroup(text, at: start).allowed || !codeBlocks.isCode(at: start) && InlineParser.setextUnderlineLevel(of: text) != nil
-        }
-        // 24 行同 `paragraphContext`
-        let first = lineIndex.zeroBasedLine(atUTF16Offset: range.location), last = lineIndex.zeroBasedLine(atUTF16Offset: NSMaxRange(range) - 1)
-        var top = first, bottom = last
-        while top > max(0, first - 24), isPartOfParagraph(top - 1) { top -= 1 }
-        while bottom < min(lineIndex.lineCount - 1, last + 24), isPartOfParagraph(bottom + 1) { bottom += 1 }
-        let start = top < first ? lineIndex.utf16Offset(forZeroBasedLine: top) : range.location
-        let end = bottom > last ? lineEndUTF16(forZeroBasedLine: bottom) : NSMaxRange(range)
-        return NSRange(location: start, length: end - start)
-    }
-
-    private func adjacentMultiLineOrSetextRange(lines: ClosedRange<Int>) -> NSRange? {
-        var multiStart: Int?
-        var multiEnd: Int?
-        var line = lines.lowerBound
-        while line <= lines.upperBound {
-            if let ctx = paragraphContext(atLine: line) {
-                // 仅当涉及多行段落组、Setext 标题或 Setext 下划线时才需要重套相邻行
-                let touchesAdjacent = ctx.groupStartLine < ctx.groupEndLine
-                    || ctx.setextLevel != nil
-                    || ctx.isSetextUnderline
-                if touchesAdjacent {
-                    let gStart = lineIndex.utf16Offset(forZeroBasedLine: ctx.groupStartLine)
-                    let gEnd = lineEndUTF16(forZeroBasedLine: ctx.groupEndLine)
-                    multiStart = min(multiStart ?? gStart, gStart)
-                    multiEnd = max(multiEnd ?? gEnd, gEnd)
-                    if ctx.setextLevel != nil, ctx.groupEndLine + 1 < lineIndex.lineCount {
-                        let uEnd = lineEndUTF16(forZeroBasedLine: ctx.groupEndLine + 1)
-                        multiEnd = max(multiEnd ?? uEnd, uEnd)
-                    }
-                    line = ctx.groupEndLine + 1
-                    continue
-                }
-            }
-            line += 1
-        }
-        if let s = multiStart, let e = multiEnd, e > s {
-            return NSRange(location: s, length: e - s)
-        }
-        return nil
-    }
-
-    /// 代码块里的某个段落，哪几截是标记（坐标相对段首）；不在代码块里返回 nil。
-    private func codeMarkers(at location: Int, utf16Length: Int) -> [NSRange]? {
-        guard let block = codeBlocks.entry(containing: location) else { return nil }
-        let paragraph = NSRange(location: location, length: utf16Length)
-        return [block.opening, block.closing].compactMap { $0 }
-            .map { NSIntersectionRange($0, paragraph) }
-            .filter { $0.length > 0 }
-            .map { NSRange(location: $0.location - location, length: $0.length) }
-    }
-
-    /// 查询或懒解析单个段落的结构（按位置缓存，并校验文本、代码块的标记与跨行上下文）。
-    public mutating func parsedParagraph(text: String, at location: Int) -> ParsedParagraph {
-        let utf16Len = text.utf16.count
-        let codeMarkers = codeMarkers(at: location, utf16Length: utf16Len)
-        let ctx = codeMarkers == nil ? paragraphContext(atLocation: location, expectedLength: utf16Len) : nil
-        let ctxKey = ctx?.signature ?? 0
-
-        if let hit = cache[location], hit.codeMarkers == codeMarkers, hit.contextKey == ctxKey, hit.text == text {
-            return hit.parsed
-        }
-
-        let parsed = buildParsedParagraph(text: text, location: location, codeMarkers: codeMarkers, context: ctx)
-        if cache.count >= Self.maxCacheEntries {
-            cache.removeAll(keepingCapacity: true)
-        }
-        cache[location] = CacheEntry(text: text, codeMarkers: codeMarkers, contextKey: ctxKey, parsed: parsed)
-        return parsed
-    }
-
-    /// 供单元测试核对缓存命中与失效行为。
-    public var cachedParagraphCount: Int { cache.count }
-
-    // MARK: - 跨行段落组与 Setext 标题辅助
-
-    private struct ParagraphContext {
-        let targetLine: Int
-        let groupStartLine: Int
-        let groupEndLine: Int
-        let setextLevel: Int?
-        let isSetextUnderline: Bool
-        let signature: Int
-    }
-
-    private func lineEndUTF16(forZeroBasedLine line: Int) -> Int {
-        if line + 1 < lineIndex.lineCount {
-            return lineIndex.lineStarts[line + 1]
-        }
-        return utf16Units.count
-    }
-
-    private func lineRangeUTF16(forZeroBasedLine line: Int) -> NSRange {
-        let start = lineIndex.utf16Offset(forZeroBasedLine: line)
-        let end = lineEndUTF16(forZeroBasedLine: line)
-        return NSRange(location: start, length: max(0, end - start))
-    }
-
-    private func lineText(forZeroBasedLine line: Int) -> String {
-        let r = lineRangeUTF16(forZeroBasedLine: line)
-        guard r.length > 0, r.location + r.length <= utf16Units.count else { return "" }
-        return String(decoding: utf16Units[r.location..<(r.location + r.length)], as: UTF16.self)
-    }
-
-    private func isLineBlank(_ text: String) -> Bool {
-        text.unicodeScalars.allSatisfy { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" }
-    }
-
-    private func isPlainParagraphText(_ text: String, at lineStart: Int) -> Bool {
-        let start = canStartGroup(text, at: lineStart)
-        return start.allowed && !start.isListItem
-    }
-
-    private func canStartGroup(_ text: String, at lineStart: Int) -> (allowed: Bool, isListItem: Bool) {
-        if codeBlocks.isCode(at: lineStart) { return (false, false) }
-        if isLineBlank(text) { return (false, false) }
-        if InlineParser.setextUnderlineLevel(of: text) != nil { return (false, false) }
-        switch InlineParser.detectBlockKind(text) {
-        case .paragraph: return (true, false)
-        case .listItem: return (true, true)
-        default: return (false, false)
-        }
-    }
-
-    /// 检查给定普通段落行向上追溯是否归属于列表项懒续行（列表项及其续行不升级为 Setext 标题）。
-    private func isInsideListContinuation(atLine lineIdx: Int) -> Bool {
-        var cursor = lineIdx
-        let minLine = max(0, lineIdx - 24)
-        while cursor > minLine {
-            let prevLine = cursor - 1
-            let prevLoc = lineIndex.utf16Offset(forZeroBasedLine: prevLine)
-            let prevText = lineText(forZeroBasedLine: prevLine)
-            let prevKind = canStartGroup(prevText, at: prevLoc)
-            if !prevKind.allowed { return false }
-            if prevKind.isListItem { return true }
-            cursor = prevLine
-        }
-        return false
-    }
-
-    private func paragraphContext(atLocation location: Int, expectedLength: Int) -> ParagraphContext? {
-        guard location >= 0, location <= utf16Units.count else { return nil }
-        let lineIdx = lineIndex.zeroBasedLine(atUTF16Offset: location)
-        let r = lineRangeUTF16(forZeroBasedLine: lineIdx)
-        guard r.location == location, r.length == expectedLength else { return nil }
-        return paragraphContext(atLine: lineIdx)
-    }
-
-    private func paragraphContext(atLine lineIdx: Int) -> ParagraphContext? {
-        guard lineIdx >= 0, lineIdx < lineIndex.lineCount else { return nil }
-        let lr = lineRangeUTF16(forZeroBasedLine: lineIdx)
-        guard !codeBlocks.isCode(at: lr.location) else { return nil }
-        let currentText = lineText(forZeroBasedLine: lineIdx)
-        guard !isLineBlank(currentText) else { return nil }
-
-        // 1. 当前行是否作为前一段落组的 Setext 下划线（列表项懒续行后不视为 Setext 下划线）
-        if let uLevel = InlineParser.setextUnderlineLevel(of: currentText), lineIdx > 0 {
-            let prevLoc = lineIndex.utf16Offset(forZeroBasedLine: lineIdx - 1)
-            let prevText = lineText(forZeroBasedLine: lineIdx - 1)
-            if isPlainParagraphText(prevText, at: prevLoc), !isInsideListContinuation(atLine: lineIdx - 1) {
-                var hasher = Hasher()
-                hasher.combine(2)
-                hasher.combine(uLevel)
-                hasher.combine(lineIdx)
-                return ParagraphContext(
-                    targetLine: lineIdx,
-                    groupStartLine: lineIdx,
-                    groupEndLine: lineIdx,
-                    setextLevel: nil,
-                    isSetextUnderline: true,
-                    signature: hasher.finalize()
-                )
-            }
-            // 上一行是普通文本之外的块（例如 `---` 分隔线或独立 `===`）
-            if currentText.unicodeScalars.contains("-") {
-                return nil
-            }
-        }
-
-        let currentKind = canStartGroup(currentText, at: lr.location)
-        guard currentKind.allowed else { return nil }
-
-        // 2. 向上寻找段落组起点（最多回溯 24 行，避免超长连续无空行段落引起大范围重算）
-        var startLine = lineIdx
-        var startedWithListItem = currentKind.isListItem
-        if !startedWithListItem {
-            let minLine = max(0, lineIdx - 24)
-            while startLine > minLine {
-                let prevLine = startLine - 1
-                let prevLoc = lineIndex.utf16Offset(forZeroBasedLine: prevLine)
-                let prevText = lineText(forZeroBasedLine: prevLine)
-                let prevKind = canStartGroup(prevText, at: prevLoc)
-                if !prevKind.allowed { break }
-                startLine = prevLine
-                if prevKind.isListItem {
-                    startedWithListItem = true
-                    break
-                }
-            }
-        }
-
-        // 3. 向下寻找段落组终点（最多前瞻 24 行）
-        var endLine = lineIdx
-        let maxLine = min(lineIndex.lineCount - 1, startLine + 24)
-        while endLine < maxLine {
-            let nextLine = endLine + 1
-            let nextLoc = lineIndex.utf16Offset(forZeroBasedLine: nextLine)
-            let nextText = lineText(forZeroBasedLine: nextLine)
-            if isPlainParagraphText(nextText, at: nextLoc) {
-                endLine = nextLine
+    /// 交出要重套的段落，从前到后，互不重叠。没有改到、样子也没变的段落不在里面；改到的那一段系统自己会重新生成，也不在里面。
+    public mutating func takeRestyleRanges() -> [NSRange] {
+        defer { pending = [] }
+        var merged: [NSRange] = []
+        for range in pending.sorted(by: { $0.location < $1.location }) where range.length > 0 {
+            if let last = merged.last, range.location <= NSMaxRange(last) {
+                merged[merged.count - 1] = NSUnionRange(last, range)
             } else {
-                break
+                merged.append(range)
             }
         }
+        // 一截一截地标很慢，截数太多时后面的并成一截。前面的不并：重套没变的段落，看着的正文会挪
+        guard let last = merged.last, merged.count > Self.maxRanges else { return merged }
+        return Array(merged.prefix(Self.maxRanges - 1)) + [NSUnionRange(merged[Self.maxRanges - 1], last)]
+    }
 
-        // 4. 检查紧随其后的行是否为 Setext 标题下划线（仅对普通段落组生效，列表项不升为 Setext 标题）
-        var setextLevel: Int?
-        if !startedWithListItem, endLine + 1 < lineIndex.lineCount {
-            let afterLoc = lineIndex.utf16Offset(forZeroBasedLine: endLine + 1)
-            if !codeBlocks.isCode(at: afterLoc) {
-                let afterText = lineText(forZeroBasedLine: endLine + 1)
-                if let level = InlineParser.setextUnderlineLevel(of: afterText) {
-                    setextLevel = level
+    private static let maxRanges = 64
+
+    /// 从 `location` 开始的一段是什么样。`text` 是这一段的字，和正文对不上时当它单独一段。
+    public mutating func parsedParagraph(text: String, at location: Int) -> ParsedParagraph {
+        let units = text.utf16Units
+        guard location >= 0, location + units.count <= structure.units.count,
+              structure.units[location..<location + units.count].elementsEqual(units)
+        else { return InlineParser.parse(text) }
+        return structure.paragraph(NSRange(location: location, length: units.count))
+    }
+}
+
+// MARK: - 某一刻的结构
+
+extension ParagraphIndex {
+    /// 一篇文稿某一刻切成的块，和每一行属于哪一块。
+    struct Structure: Sendable {
+        let units: [UInt16]
+        let document: BlockDocument
+        let lines: LineIndex
+        let codeBlocks: CodeBlockMap
+        /// 每一行在第几块里，说的是装着字的那一块，不是外面的引用、列表。空行是 -1。
+        private let leaves: [Int]
+        /// 除了字以外，决定这一行长什么样的：哪一种块的第几行、离块尾几行、在不在引用里、行首有哪些标记。
+        /// 两份里这个数相同，字又没有改，样子就相同。
+        private let roles: [UInt64]
+        /// 扫过的块。字和块都不会变，不用管过期。
+        private var scans: [Int: Scan] = [:]
+        private var scannedUnits = 0
+
+        init(units: [UInt16]) {
+            let document = BlockDocument(units: units)
+            self.units = units
+            self.document = document
+            lines = LineIndex(lineStarts: document.lineStarts)
+            codeBlocks = CodeBlockMap(document, units: units)
+            (leaves, roles) = Self.readLines(of: document)
+        }
+    }
+}
+
+// MARK: 每一行属于哪一块
+
+extension ParagraphIndex.Structure {
+    /// 太长的一段（没有空行的整本小说就是一段）不能每改一个字都从头扫到尾，只看前后几行：跨得更远的强调认不出来。
+    static let longBlock = 20_000, reach = 8
+
+    private static func isLong(_ block: Block, in document: BlockDocument) -> Bool {
+        guard block.pieces.count > 1 else { return false }
+        return document.pieces[block.pieces.upperBound - 1].end - document.pieces[block.pieces.lowerBound].start > longBlock
+    }
+
+    /// 几行合起来扫的：里面哪一行改了字，别的行都可能跟着变样。
+    private static func isFlowing(_ kind: Block.Kind) -> Bool {
+        switch kind {
+        case .paragraph, .underlinedHeading, .html, .reference: true
+        default: false
+        }
+    }
+
+    private static func readLines(of document: BlockDocument) -> ([Int], [UInt64]) {
+        var leaves = [Int](repeating: -1, count: document.lineStarts.count), roles = [UInt64](repeating: 0, count: document.lineStarts.count)
+        for (index, block) in document.blocks.enumerated() {
+            let kind: Int, start = block.start, end = block.end
+            switch block.kind {
+            case .blockquote, .orderedList, .bulletList, .listItem, .footnote: continue
+            case .table: kind = 1
+            case .tableRow: kind = 2 + block.pieces.count << 8
+            case .heading(let level): kind = 3 + level << 8
+            case .underlinedHeading(let level): kind = 4 + level << 8
+            case .paragraph: kind = isAlertTitle(index, in: document) ? 6 : 5
+            case .html: kind = 7
+            case .reference: kind = 8
+            case .hr: kind = 9
+            case .frontMatter: kind = 10
+            case .codeBlock: kind = 11
+            case .fence(let isClosed): kind = isClosed ? 13 : 12
+            case .math(let hasDelimiters): kind = hasDelimiters ? 15 : 14
+            }
+            var role = mix(UInt64(kind), UInt64(block.quotes))
+            if block.kind == .table {
+                // 只有表头下面那一行是表格自己的
+                (leaves[start + 1], roles[start + 1]) = (index, role)
+            } else if isFlowing(block.kind) {
+                let isLong = isLong(block, in: document), limit = isLong ? reach + 1 : Int.max
+                if isLong { role = mix(role, 1) }
+                for line in start..<end {
+                    leaves[line] = index
+                    roles[line] = mix(mix(role, UInt64(min(line - start, limit))), UInt64(min(end - line, limit)))
+                }
+            } else {
+                for line in start..<end {
+                    leaves[line] = index
+                    roles[line] = mix(role, (line == start ? 1 : 0) + (line == end - 1 ? 2 : 0))
                 }
             }
         }
+        for marker in document.markers {
+            let line = marker.line, start = document.lineStarts[line]
+            let kind: UInt64 = switch marker.kind { case .quote: 1; case .list: 2; case .footnote: 3 }
+            roles[line] = mix(mix(roles[line], kind), UInt64(marker.start - start) << 32 | UInt64(marker.end - start))
+        }
+        return (leaves, roles)
+    }
 
-        if startLine == endLine && setextLevel == nil {
+    private static func mix(_ hash: UInt64, _ value: UInt64) -> UInt64 {
+        let product = (hash ^ value &+ 0x9E37_79B9_7F4A_7C15) &* 0xFF51_AFD7_ED55_8CCD
+        return product ^ product >> 32
+    }
+
+    /// 是不是最外层引用里的头一段。提示块的标题 `[!NOTE]` 只能写在这里，GitHub 不认套在列表里的。
+    private static func isAlertTitle(_ index: Int, in document: BlockDocument) -> Bool {
+        index > 0 && document.blocks[index - 1].kind == .blockquote && document.blocks[index - 1].level == 0
+    }
+}
+
+// MARK: 一段是什么样
+
+extension ParagraphIndex.Structure {
+    /// `range` 是文本视图的一段，按 LF、CR、CRLF 和 U+2029 分：一般就是一行，行里有 U+2029 时是半行。
+    mutating func paragraph(_ range: NSRange) -> ParsedParagraph {
+        frame(of: range, spans: spans(in: range))
+    }
+
+    /// 除了行内的强调、代码、链接。
+    private func frame(of range: NSRange, spans: [InlineSpan] = []) -> ParsedParagraph {
+        let line = lines.zeroBasedLine(atUTF16Offset: range.location), limit = NSMaxRange(range)
+        /// 换成从这一段开头数的，不在这一段里的部分去掉。
+        func local(_ start: Int, _ end: Int) -> NSRange? {
+            let start = max(start, range.location), end = min(end, limit)
+            return start < end ? NSRange(location: start - range.location, length: end - start) : nil
+        }
+        let markers = document.markers(on: line), quotes = markers.filter { $0.kind == .quote }
+        // 这一行的字，去掉行首的标记和空白、行尾的换行
+        let end = document.lines[line].eMark, start = skipBlanks(from: markers.last?.end ?? lines.lineStarts[line], to: end)
+        let block = leaves[line] >= 0 ? document.blocks[leaves[line]] : nil
+
+        var kind = block.flatMap { block in
+            blockKind(of: block, line: line, words: start..<end, whole: (markers.isEmpty ? lines.lineStarts[line] : start)..<lineEnd(line), local: local)
+        }
+        var contentStart: Int?
+        if kind == nil, let marker = markers.last(where: { $0.kind == .list }), let markerRange = local(marker.start, marker.end) {
+            let box = block?.kind == .paragraph && line == block?.start ? Self.checkbox(in: units, from: start, to: end) : nil
+            contentStart = box.map { skipBlanks(from: $0.end, to: end) } ?? start
+            kind = .listItem(markerRange: markerRange, checkboxRange: box.flatMap { local($0.start, $0.end) }, isChecked: box?.isChecked)
+        } else if kind == nil, let first = quotes.first, let last = quotes.last, let markerRange = local(first.start, last.end) {
+            let isTitle = block?.kind == .paragraph && line == block?.start && Self.isAlertTitle(leaves[line], in: document)
+            let alert = isTitle ? alertTitle(from: start, to: end) : nil
+            kind = .blockquote(
+                level: quotes.count, markerRange: markerRange, alert: alert?.kind, alertMarkerRange: alert.flatMap { local($0.start, $0.end) }
+            )
+        }
+        return ParsedParagraph(
+            utf16Length: range.length,
+            blockKind: kind ?? .paragraph,
+            spans: spans,
+            listContentStartUTF16: contentStart.map { max(0, $0 - range.location) },
+            containerMarkers: markers.filter { $0.kind != .footnote }.compactMap { marker in
+                local(marker.start, marker.end).map { ContainerMarker(kind: marker.kind == .quote ? .quote : .list, range: $0) }
+            },
+            isQuoted: !quotes.isEmpty || (block?.quotes ?? 0) > 0
+        )
+    }
+
+    /// 标题、代码、分隔线照它们自己算；段落这些没有自己的样子，看行首的标记，交回 nil。
+    /// `words` 是这一行的字，`whole` 是整行：没有行首标记时连缩进、换行都算。
+    private func blockKind(of block: Block, line: Int, words: Range<Int>, whole: Range<Int>, local: (Int, Int) -> NSRange?) -> ParagraphBlockKind? {
+        let none = NSRange(location: 0, length: 0), pieces = document.pieces[block.pieces]
+        switch block.kind {
+        case .heading(let level):
+            let closing = skipBlanks(from: pieces.last?.end ?? words.upperBound, to: words.upperBound)
+            let closingEnd = units[closing..<words.upperBound].firstIndex { $0 != 0x23 } ?? words.upperBound
+            return .heading(
+                level: level, markerRange: local(words.lowerBound, words.lowerBound + level) ?? none, closingMarkerRange: local(closing, closingEnd)
+            )
+        case .underlinedHeading(let level):
+            return line == block.end - 1 ? .setextUnderline(level: level) : .heading(level: level, markerRange: none, closingMarkerRange: nil)
+        case .hr:
+            return .thematicBreak
+        case .codeBlock, .math(hasDelimiters: false):
+            return .codeBlock(markerRanges: [])
+        case .math(hasDelimiters: true):
+            guard let opening = pieces.first?.start, let closing = pieces.last?.end else { return .codeBlock(markerRanges: []) }
+            return .codeBlock(markerRanges: [local(opening - 2, opening), local(closing, closing + 2)].compactMap { $0 })
+        case .fence, .frontMatter:
+            let isMarker = line == block.start || line == block.end - 1 && block.kind != .fence(isClosed: false)
+            return .codeBlock(markerRanges: isMarker ? [local(whole.lowerBound, whole.upperBound)].compactMap { $0 } : [])
+        default:
             return nil
         }
-
-        let groupStartUTF16 = lineIndex.utf16Offset(forZeroBasedLine: startLine)
-        let groupEndUTF16 = lineEndUTF16(forZeroBasedLine: endLine)
-        var hasher = Hasher()
-        hasher.combine(1)
-        hasher.combine(startLine)
-        hasher.combine(endLine)
-        hasher.combine(setextLevel ?? 0)
-        if groupEndUTF16 <= utf16Units.count && groupStartUTF16 < groupEndUTF16 {
-            for unit in utf16Units[groupStartUTF16..<groupEndUTF16] {
-                hasher.combine(unit)
-            }
-        }
-        return ParagraphContext(
-            targetLine: lineIdx,
-            groupStartLine: startLine,
-            groupEndLine: endLine,
-            setextLevel: setextLevel,
-            isSetextUnderline: false,
-            signature: hasher.finalize()
-        )
     }
 
-    private func buildParsedParagraph(
-        text: String,
-        location: Int,
-        codeMarkers: [NSRange]?,
-        context: ParagraphContext?
-    ) -> ParsedParagraph {
-        if let codeMarkers {
-            return ParsedParagraph(utf16Length: text.utf16.count, blockKind: .codeBlock(markerRanges: codeMarkers), spans: [])
+    /// 第 `line` 行到哪儿为止，连同换行。
+    private func lineEnd(_ line: Int) -> Int { line + 1 < lines.lineCount ? lines.lineStarts[line + 1] : units.count }
+
+    private func skipBlanks(from start: Int, to end: Int) -> Int {
+        var offset = start
+        while offset < end, units[offset] == 0x20 || units[offset] == 0x09 { offset += 1 }
+        return offset
+    }
+
+    /// `[ ]`、`[x]`，后面是空白或行尾。
+    static func checkbox(in units: [UInt16], from start: Int, to end: Int) -> (start: Int, end: Int, isChecked: Bool)? {
+        guard start + 3 <= end, units[start] == 0x5B, units[start + 2] == 0x5D, start + 3 == end || units[start + 3] == 0x20 || units[start + 3] == 0x09
+        else { return nil }
+        switch units[start + 1] {
+        case 0x20: return (start, start + 3, false)
+        case 0x78, 0x58: return (start, start + 3, true)
+        default: return nil
         }
-        guard let context else {
-            return InlineParser.parse(text)
+    }
+
+    /// 整行只有 `[!NOTE]` 这样一个标题。
+    private func alertTitle(from start: Int, to end: Int) -> (kind: GitHubAlertKind, start: Int, end: Int)? {
+        guard start + 3 < end, units[start] == 0x5B, units[start + 1] == 0x21,
+              let close = units[start..<end].firstIndex(of: 0x5D), skipBlanks(from: close + 1, to: end) == end,
+              let kind = GitHubAlertKind(rawValue: String(decoding: units[start + 2..<close], as: UTF16.self).uppercased())
+        else { return nil }
+        return (kind, start, close + 1)
+    }
+}
+
+// MARK: 行内
+
+extension ParagraphIndex.Structure {
+    struct Scan: Sendable {
+        /// 坐标是原文的，按开头排。
+        var spans: [InlineSpan] = []
+        /// 到这一个为止最远到哪儿。跨行的强调很长，不能只看开头找。
+        var furthest: [Int] = []
+    }
+
+    /// 这一段里的强调、代码、链接，坐标从这一段的开头数。跨了几行的只留落在这一段里的那一截。
+    private mutating func spans(in range: NSRange) -> [InlineSpan] {
+        guard range.length > 0 else { return [] }
+        let first = lines.zeroBasedLine(atUTF16Offset: range.location), last = lines.zeroBasedLine(atUTF16Offset: NSMaxRange(range) - 1)
+        guard first == last else {
+            // 问的是好几行（拿一段字单独解析），一块一块地接起来
+            return (first...last).filter { $0 == first || leaves[$0] != leaves[$0 - 1] }.flatMap { spans(ofBlockAt: $0, in: range, isWhole: true) }
         }
-        if context.isSetextUnderline {
-            let level = InlineParser.setextUnderlineLevel(of: text) ?? 2
-            return ParsedParagraph(
-                utf16Length: text.utf16.count,
-                blockKind: .setextUnderline(level: level),
-                spans: []
-            )
+        return spans(ofBlockAt: first, in: range, isWhole: false)
+    }
+
+    private mutating func spans(ofBlockAt line: Int, in range: NSRange, isWhole: Bool) -> [InlineSpan] {
+        guard leaves[line] >= 0 else { return [] }
+        let index = leaves[line], block = document.blocks[index], scan = scan(index, around: line)
+        guard !scan.spans.isEmpty else { return [] }
+        // 跨行的强调不把行首的 `>`、缩进算进来，行尾的换行算
+        var lower = range.location, upper = NSMaxRange(range)
+        if !isWhole, block.end - block.start > 1, line - block.start < block.pieces.count {
+            let piece = document.pieces[block.pieces.lowerBound + line - block.start]
+            lower = max(lower, skipBlanks(from: piece.start, to: piece.end))
+            if line - block.start == block.pieces.count - 1 { upper = min(upper, piece.end) }
         }
-
-        let groupStart = lineIndex.utf16Offset(forZeroBasedLine: context.groupStartLine)
-        let groupEnd = lineEndUTF16(forZeroBasedLine: context.groupEndLine)
-        guard groupEnd > groupStart, groupEnd <= utf16Units.count else {
-            return InlineParser.parse(text)
-        }
-
-        let groupText = String(decoding: utf16Units[groupStart..<groupEnd], as: UTF16.self)
-        let firstLineParsed = InlineParser.parse(lineText(forZeroBasedLine: context.groupStartLine))
-        let inlineStartInGroup = firstLineParsed.listContentStartUTF16 ?? 0
-        let allSpans = InlineParser.parseInlineOnly(groupText, fromUTF16: inlineStartInGroup)
-
-        let lineRelStart = location - groupStart
-        let lineLen = text.utf16.count
-        let lineRel = NSRange(location: lineRelStart, length: lineLen)
-
-        let projectedSpans: [InlineSpan] = allSpans.compactMap { span in
-            let wholeHit = NSIntersectionRange(span.wholeRange, lineRel)
-            guard wholeHit.length > 0 else { return nil }
-            let isFragment = wholeHit.length < span.wholeRange.length
-
-            func shiftClip(_ range: NSRange, fallbackLocation: Int) -> NSRange {
-                let hit = NSIntersectionRange(range, lineRel)
-                if hit.length > 0 {
-                    return NSRange(location: hit.location - lineRelStart, length: hit.length)
-                }
-                return NSRange(location: fallbackLocation, length: 0)
+        var found: [InlineSpan] = [], next = scan.furthest.partitioningIndex { $0 > lower }
+        while next < scan.spans.count, scan.spans[next].wholeRange.location < upper {
+            let span = scan.spans[next]
+            next += 1
+            let start = max(span.wholeRange.location, lower), end = min(NSMaxRange(span.wholeRange), upper)
+            guard start < end else { continue }
+            func clip(_ part: NSRange, orAt fallback: Int) -> NSRange {
+                let partStart = max(part.location, start), partEnd = min(NSMaxRange(part), end)
+                return partStart < partEnd ? NSRange(location: partStart - range.location, length: partEnd - partStart) : NSRange(location: fallback, length: 0)
             }
-
-            let shiftedWhole = NSRange(location: wholeHit.location - lineRelStart, length: wholeHit.length)
-            let shiftedOpen = shiftClip(span.openMarkerRange, fallbackLocation: shiftedWhole.location)
-            let shiftedContent = shiftClip(span.contentRange, fallbackLocation: NSMaxRange(shiftedOpen))
-            let shiftedClose = shiftClip(span.closeMarkerRange, fallbackLocation: NSMaxRange(shiftedWhole))
-            return InlineSpan(
+            let open = clip(span.openMarkerRange, orAt: start - range.location)
+            found.append(InlineSpan(
                 kind: span.kind,
-                wholeRange: shiftedWhole,
-                openMarkerRange: shiftedOpen,
-                contentRange: shiftedContent,
-                closeMarkerRange: shiftedClose,
-                isMultilineFragment: isFragment
-            )
+                wholeRange: NSRange(location: start - range.location, length: end - start),
+                openMarkerRange: open,
+                contentRange: clip(span.contentRange, orAt: NSMaxRange(open)),
+                closeMarkerRange: clip(span.closeMarkerRange, orAt: end - range.location),
+                isMultilineFragment: end - start < span.wholeRange.length
+            ))
+        }
+        return found
+    }
+
+    private mutating func scan(_ index: Int, around line: Int) -> Scan {
+        let block = document.blocks[index], isLong = Self.isLong(block, in: document)
+        // 太长的一段，每一行看到的都不一样，各记各的
+        let key = isLong ? -1 - line : index
+        if let scan = scans[key] { return scan }
+        // 一路滚下来不改字，看过的都会留着
+        if scans.count >= 1000 { scans.removeAll(keepingCapacity: true) }
+        var pieces = block.pieces
+        if isLong {
+            let own = min(pieces.lowerBound + line - block.start, pieces.upperBound - 1)
+            pieces = max(pieces.lowerBound, own - Self.reach)..<min(pieces.upperBound, own + Self.reach + 1)
+        }
+        var scan = Scan()
+        switch block.kind {
+        case .paragraph, .heading, .underlinedHeading: scan.spans = InlineParser.spans(in: units, pieces: document.pieces[pieces])
+        case .tableRow: scan.spans = document.pieces[pieces].flatMap { InlineParser.spans(in: units, pieces: CollectionOfOne($0), syntax: .tableCell) }
+        case .html: scan.spans = InlineParser.spans(in: units, pieces: document.pieces[pieces], syntax: .html)
+        case .reference: scan.spans = InlineParser.spans(in: units, pieces: document.pieces[pieces], syntax: .addresses)
+        default: return scan
+        }
+        var furthest = 0
+        scan.furthest = scan.spans.map { furthest = max(furthest, NSMaxRange($0.wholeRange)); return furthest }
+        for piece in document.pieces[pieces] { scannedUnits += piece.end - piece.start + 1 }
+        scans[key] = scan
+        return scan
+    }
+}
+
+// MARK: 改字以后哪几段变了样
+
+extension ParagraphIndex.Structure {
+    /// 没有改到、样子却和原来不一样的段落，从前到后。改到的那一段，文本视图自己会重新生成。
+    ///
+    /// 要比的只有两种行：身份（`roles`）变了的；和改到的行同在一段里、合起来扫的。逐段比过样子才算，不凭身份变了就算：
+    /// 上面的段落要是没变也重套，看着的正文会挪。
+    static func changedParagraphs(from old: inout Self, to new: inout Self, by edit: TextEdit) -> [NSRange] {
+        let shift = new.lines.lineCount - old.lines.lineCount
+        // 改到的那几行，两头都算
+        let top = min(old.lines.zeroBasedLine(atUTF16Offset: edit.range.location), new.lines.zeroBasedLine(atUTF16Offset: edit.range.location))
+        let bottom = new.lines.zeroBasedLine(atUTF16Offset: NSMaxRange(edit.range))
+
+        // 和改到的行同在一段里的。原来同在一段、现在不在了的，离块尾的远近变了，身份就不一样
+        var nearby = top...bottom
+        for line in [top, bottom] where new.leaves[line] >= 0 {
+            let block = new.document.blocks[new.leaves[line]], isLong = isLong(block, in: new.document)
+            guard isFlowing(block.kind) else { continue }
+            let first = isLong ? max(block.start, line - reach) : block.start, last = isLong ? min(block.end - 1, line + reach) : block.end - 1
+            nearby = min(nearby.lowerBound, first)...max(nearby.upperBound, last)
         }
 
-        let blockKind: ParagraphBlockKind
-        let listContentStart: Int?
-        if let level = context.setextLevel {
-            blockKind = .heading(level: level, markerRange: NSRange(location: 0, length: 0), closingMarkerRange: nil)
-            listContentStart = nil
-        } else if context.targetLine == context.groupStartLine {
-            blockKind = firstLineParsed.blockKind
-            listContentStart = firstLineParsed.listContentStartUTF16
-        } else {
-            blockKind = .paragraph
-            listContentStart = nil
+        var changed: [NSRange] = []
+        let budget = old.scannedUnits + new.scannedUnits + 500_000
+        func check(_ line: Int) {
+            for paragraph in new.textParagraphs(in: line) {
+                let isAbove = NSMaxRange(paragraph) <= edit.range.location, isBelow = paragraph.location >= NSMaxRange(edit.range)
+                guard isAbove || isBelow else { continue }
+                let before = NSRange(location: paragraph.location - (isAbove ? 0 : edit.changeInLength), length: paragraph.length)
+                // 原来不是这样一段：接上了、拆开了，文本视图也会重新生成
+                guard old.isTextParagraph(before) else { continue }
+                if old.scannedUnits + new.scannedUnits > budget || old.frame(of: before) != new.frame(of: paragraph)
+                    || old.spans(in: before) != new.spans(in: paragraph) {
+                    changed.append(paragraph)
+                }
+            }
         }
+        // 上面的先比。一下子变了很多时（百万字开头敲了 `<!--`），扫的字数超过预算，剩下的不比了，都算变了
+        for line in 0..<top where nearby.contains(line) || old.roles[line] != new.roles[line] { check(line) }
+        for line in top...bottom { check(line) }
+        for line in bottom + 1..<max(bottom + 1, new.lines.lineCount) where nearby.contains(line) || old.roles[line - shift] != new.roles[line] { check(line) }
+        return changed
+    }
 
-        return ParsedParagraph(
-            utf16Length: lineLen,
-            blockKind: blockKind,
-            spans: projectedSpans,
-            listContentStartUTF16: listContentStart
-        )
+    /// 这一行里文本视图的各段。只有行里有 U+2029 时才不止一段。
+    private func textParagraphs(in line: Int) -> [NSRange] {
+        var start = lines.lineStarts[line], found: [NSRange] = []
+        let end = lineEnd(line)
+        while start < end {
+            let next = units[start..<end].firstIndex(of: 0x2029).map { $0 + 1 } ?? end
+            found.append(NSRange(location: start, length: next - start))
+            start = next
+        }
+        return found
+    }
+
+    /// 正好是文本视图的一段。
+    private func isTextParagraph(_ range: NSRange) -> Bool {
+        guard range.location >= 0, range.length > 0, NSMaxRange(range) <= units.count else { return false }
+        return textParagraphs(in: lines.zeroBasedLine(atUTF16Offset: range.location)).contains(range)
+    }
+}
+
+private extension Array {
+    /// 前面的都不满足、从这里起都满足 `belongsAfter`，二分查找。
+    func partitioningIndex(where belongsAfter: (Element) -> Bool) -> Int {
+        var low = 0, high = count
+        while low < high {
+            let middle = (low + high) / 2
+            if belongsAfter(self[middle]) { high = middle } else { low = middle + 1 }
+        }
+        return low
     }
 }

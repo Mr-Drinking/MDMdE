@@ -29,7 +29,8 @@ final class ListEditingModule: EditorModule {
         let selection = textView.primarySelectedRange
         switch text {
         case "\n" where range.length == 0:
-            return !press(at: range.location) { ListEditing.enter(in: $0, caret: range.location) }
+            let code = structure.index.codeBlocks.entry(atCaret: range.location, in: textView.textStorage.mutableString)
+            return !press(at: range.location, isCodeAllowed: true) { ListEditing.enter(in: $0, caret: range.location, codeQuoteDepth: code?.quoteDepth) }
         case "" where range.length == 1 && selection == NSRange(location: NSMaxRange(range), length: 0):
             return !press(at: range.location) { ListEditing.backspace(in: $0, caret: selection.location) }
         case "\t" where range == selection:
@@ -51,8 +52,8 @@ final class ListEditingModule: EditorModule {
     }
 
     /// 返回 true 是这个键归这里管，已经处理了。
-    private func press(at location: Int, _ rule: (NSString) -> ListEditing.Outcome) -> Bool {
-        guard let content = editableText(at: location) else { return false }
+    private func press(at location: Int, isCodeAllowed: Bool = false, _ rule: (NSString) -> ListEditing.Outcome) -> Bool {
+        guard let content = editableText(at: location, isCodeAllowed: isCodeAllowed) else { return false }
         switch rule(content) {
         case .system:
             return false
@@ -71,11 +72,11 @@ final class ListEditingModule: EditorModule {
     }
 
     /// 组着字、选了几段时不管。代码块和 YAML 头里的 `- `、`> `、`1. `（diff、命令行提示符）也不是列表。
-    private func editableText(at location: Int) -> NSString? {
+    private func editableText(at location: Int, isCodeAllowed: Bool = false) -> NSString? {
         guard textView.isEditable, textView.markedTextRange == nil, textView.selectedRanges.count == 1 else { return nil }
         let content = textView.textStorage.string as NSString
         guard location <= content.length else { return nil }
         let line = content.lineRange(for: NSRange(location: location, length: 0))
-        return line.location < content.length && structure.index.codeBlocks.isCode(at: line.location) ? nil : content
+        return !isCodeAllowed && line.location < content.length && structure.index.codeBlocks.isCode(at: line.location) ? nil : content
     }
 }

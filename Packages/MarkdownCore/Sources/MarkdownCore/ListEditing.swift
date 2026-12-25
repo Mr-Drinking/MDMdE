@@ -49,7 +49,12 @@ public enum ListEditing {
     // MARK: 回车
 
     /// 光标在 `caret` 处按回车。列表项接着开下一项，光标后面的字跟过去；空的那一项先退一级，退到头了就结束列表。
-    public static func enter(in text: NSString, caret: Int) -> Outcome {
+    /// `codeQuoteDepth`：光标在代码里时，代码外面有几层引用。代码里的 `- `、`1. ` 不是列表，只把外面的引用接下去，空着的那一行也接。
+    public static func enter(in text: NSString, caret: Int, codeQuoteDepth: Int? = nil) -> Outcome {
+        if let codeQuoteDepth {
+            let line = Line(at: caret, in: text, depthLimit: codeQuoteDepth)
+            return line.quoteDepth > 0 && caret >= line.contentStart ? continueQuote(line, caret: caret, in: text) : .system
+        }
         let line = Line(at: caret, in: text)
         guard let item = line.item else { return quoteEnter(line, caret: caret, in: text) }
         if caret < (item.isTask ? item.contentStart : item.markerEnd) {
@@ -71,7 +76,10 @@ public enum ListEditing {
     /// 引用里回车：下一行接着引用；只剩 `>` 的那一行结束引用。
     private static func quoteEnter(_ line: Line, caret: Int, in text: NSString) -> Outcome {
         guard line.quoteDepth > 0, caret >= line.indentEnd else { return .system }
-        if line.isBlank { return .edit(exitToParagraph(line, in: text)) }
+        return line.isBlank ? .edit(exitToParagraph(line, in: text)) : continueQuote(line, caret: caret, in: text)
+    }
+
+    private static func continueQuote(_ line: Line, caret: Int, in text: NSString) -> Outcome {
         let prefix = trimmingTrailingBlanks(text.substring(from: line.start, to: line.contentStart))
         return insert("\n\(prefix) ", at: caret, caret: caret, in: text)
     }
@@ -334,7 +342,7 @@ public enum ListEditing {
             guard let first = unit(start) else { return nil }
             var cursor = start
             if first == 0x2D || first == 0x2A || first == 0x2B {
-                guard !InlineParser.isThematicBreak(text.substring(from: start, to: end).unicodeScalars) else { return nil }
+                guard !isThematicBreak(from: start, to: end, in: text) else { return nil }
                 cursor += 1
             } else {
                 while let digit = unit(cursor), (0x30...0x39).contains(digit), cursor - start < 9 { cursor += 1 }
@@ -358,6 +366,12 @@ public enum ListEditing {
                 marker: marker, markerStart: start, markerEnd: cursor, contentStart: contentStart, isTask: isTask,
                 contentColumn: indent + marker.utf16.count + gap
             )
+        }
+
+        /// 一行只有三个以上同样的 `*`、`-`、`_`，中间可以有空白。
+        private static func isThematicBreak(from start: Int, to end: Int, in text: NSString) -> Bool {
+            let marks = (start..<end).map(text.character(at:)).filter { !$0.isBlank }
+            return marks.count >= 3 && marks.allSatisfy { $0 == marks[0] }
         }
 
         func isIndentedWithTab(in text: NSString) -> Bool { indentEnd > contentStart && text.character(at: contentStart) == 0x09 }

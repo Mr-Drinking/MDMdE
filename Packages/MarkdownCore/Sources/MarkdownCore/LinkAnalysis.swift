@@ -72,7 +72,7 @@ public struct LinkAnalysis: Equatable, Sendable, Decodable {
 
     public let links: [Link]
     public let anchors: [Anchor]
-    /// 大纲自己认标题（`OutlineScanner`），少数写法和预览认得不一样。要照着标题改正文的，以这里为准。
+    /// 预览里显示出来的全部标题，大纲不列的（引用里的）也在内。要照着标题改正文的，以这里为准。
     public let headings: [Heading]
 
     init(links: [Link], anchors: [Anchor], headings: [Heading] = []) {

@@ -25,7 +25,8 @@ final class ListEditingTests: XCTestCase {
     private func press(_ key: Key, _ marked: String) -> String {
         let (text, selection) = unmark(marked), start = selection.location
         let outcome = switch key {
-        case .enter: ListEditing.enter(in: text, caret: start)
+        // 光标在不在代码里，和编辑器一样问同一份结果
+        case .enter: ListEditing.enter(in: text, caret: start, codeQuoteDepth: CodeBlockMap(text: text as String).entry(atCaret: start, in: text)?.quoteDepth)
         case .backspace: ListEditing.backspace(in: text, caret: start)
         case .tab: ListEditing.indent(in: text, selection: selection)
         case .shiftTab: ListEditing.outdent(in: text, selection: selection)
@@ -49,10 +50,26 @@ final class ListEditingTests: XCTestCase {
             ("3. 第三条|", "3. 第三条\n4. |"),
             ("9) 第九条|", "9) 第九条\n10) |"),
             ("- [x] 已完成|", "- [x] 已完成\n- [ ] |"),
-            ("\t- [ ] 缩进的待办|", "\t- [ ] 缩进的待办\n\t- [ ] |"),
+            ("- 上\n\t- [ ] 缩进的待办|", "- 上\n\t- [ ] 缩进的待办\n\t- [ ] |"),
             ("> - 引用里的列表|", "> - 引用里的列表\n> - |"),
             ("-   空了三格|", "-   空了三格\n- |"),
             ("- 上\r\n- 下|\r\n", "- 上\r\n- 下\n- |\r\n"),
+        ])
+    }
+
+    /// 代码里的 `- `、`1. ` 不是列表；代码在引用里时，只把引用接下去，几层就接几层，空着的那一行也接。
+    func testEnterInsideCode() {
+        check(.enter, [
+            ("```yaml\n- 名字|\n```", "系统"),
+            ("- 甲\n\n  ```yaml\n  - 名字|\n  ```", "系统"),
+            ("1. ```sh|", "系统"),
+            ("> ```yaml|", "> ```yaml\n> |"),
+            ("> ```yaml\n> - 名字|\n> ```", "> ```yaml\n> - 名字\n> |\n> ```"),
+            ("> ```yaml\n> |\n> ```", "> ```yaml\n> \n> |\n> ```"),
+            ("> > ```\n> > > 字|", "> > ```\n> > > 字\n> > |"),
+            ("> $$\n> - x|\n> $$", "> $$\n> - x\n> |\n> $$"),
+            // 出了代码照旧
+            ("> ```\n> 字\n> ```\n> - 甲|", "> ```\n> 字\n> ```\n> - 甲\n> - |"),
         ])
     }
 

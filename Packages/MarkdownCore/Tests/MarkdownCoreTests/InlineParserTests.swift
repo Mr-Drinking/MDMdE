@@ -123,6 +123,62 @@ final class InlineParserTests: XCTestCase {
         XCTAssertEqual(isChecked, true)
     }
 
+    /// 引用、列表套着别的块时，每一行是什么。一行写成：种类、行首的标记、在不在引用里（「引」）。
+    func testBlocksInsideQuotesAndLists() {
+        func describe(_ text: String) -> [String] {
+            var index = ParagraphIndex(text: text)
+            let ns = text as NSString, lines = text.components(separatedBy: "\n")
+            return lines.enumerated().map { number, line in
+                let start = index.lineIndex.utf16Offset(forZeroBasedLine: number)
+                let parsed = index.parsedParagraph(text: number == lines.count - 1 ? line : line + "\n", at: start)
+                func words(_ range: NSRange) -> String { ns.substring(with: NSRange(location: start + range.location, length: range.length)).trimmingCharacters(in: .newlines) }
+                let kind = switch parsed.blockKind {
+                case .paragraph: "字"
+                case .codeBlock(let markers): "代码" + markers.map { "[\(words($0))]" }.joined()
+                case .heading(let level, let marker, _): "标题\(level)[\(words(marker))]"
+                case .blockquote(let level, _, let alert, _): "引用\(level)\(alert?.rawValue ?? "")"
+                case .listItem(let marker, _, let isChecked): "列表[\(words(marker))]\(isChecked.map { $0 ? "完" : "未" } ?? "")"
+                case .thematicBreak: "线"
+                case .setextUnderline(let level): "下划线\(level)"
+                }
+                return ([kind] + parsed.containerMarkers.map { words($0.range) } + (parsed.isQuoted ? ["引"] : [])).joined(separator: " ")
+            }
+        }
+        for (text, expected) in [
+            ("> 甲\n接着\n\n乙", ["引用1 > 引", "字 引", "字", "字"]),
+            ("> # 题 #\n> 甲\n> ===\n> ---", ["标题1[#] > 引", "标题1[] > 引", "下划线1 > 引", "线 > 引"]),
+            ("> - 甲\n>   乙\n> > 丙", ["列表[-] > - 引", "引用1 > 引", "引用2 > > 引"]),
+            ("- # 题\n- [x] 甲\n- > 乙\n- - 丙\n-", ["标题1[#] -", "列表[-]完 -", "列表[-] - > 引", "列表[-] - -", "列表[-] -"]),
+            ("1. ```sh\n   ls\n   ```", ["代码[```sh] 1.", "代码", "代码[   ```]"]),
+            ("> ```\n> - 甲\n> ```", ["代码[```] > 引", "代码 > 引", "代码[```] > 引"]),
+            ("- $$\n  x\n  $$", ["代码[$$] -", "代码", "代码[$$]"]),
+            // 提示块的标题只能是最外层引用的头一段
+            ("> [!TIP]\n> 甲\n>\n> [!NOTE]", ["引用1TIP > 引", "引用1 > 引", "引用1 > 引", "引用1 > 引"]), ("- > [!TIP]", ["列表[-] - > 引"]),
+            ("| 甲 |\n| - |\n| 乙 |\n\n[a]: b\n<div>\n# 甲", ["字", "字", "字", "字", "字", "字", "字"]),
+            ("[^a]: # 题\n\n    甲", ["标题1[#]", "字", "字"]),
+        ] { XCTAssertEqual(describe(text), expected, text.debugDescription) }
+    }
+
+    /// 跨行的强调切成一行一截：行首的 `>`、缩进不算，前面几行连着换行。
+    func testSpansAcrossLinesSkipTheLineStarts() {
+        let text = "> - ~~甲\n>     乙\n>   丙~~ 丁", ns = text as NSString
+        var index = ParagraphIndex(text: text), start = 0, found: [[String]] = []
+        while start < ns.length {
+            let range = ns.paragraphRange(for: NSRange(location: start, length: 0)), line = ns.substring(with: range) as NSString
+            found += index.parsedParagraph(text: line as String, at: start).spans.map { [$0.wholeRange, $0.openMarkerRange, $0.contentRange, $0.closeMarkerRange].map(line.substring(with:)) }
+            start = NSMaxRange(range)
+        }
+        XCTAssertEqual(found, [["~~甲\n", "~~", "甲\n", ""], ["乙\n", "", "乙\n", ""], ["丙~~", "", "丙", "~~"]])
+    }
+
+    /// 折行后对齐到正文第一个字：行首的引用标记也算在前面。
+    func testHangingIndentCountsEverythingBeforeTheWords() {
+        for (text, start) in [("- 甲", 2), ("> - 甲", 4), ("> 1.  [ ] 甲", 10), ("- - 甲", 4), ("- ", 2), ("-", 1)] {
+            XCTAssertEqual(InlineParser.parse(text).listContentStartUTF16, start, text)
+        }
+        for text in ["> 甲", "甲", "- # 题", "- ```"] { XCTAssertNil(InlineParser.parse(text).listContentStartUTF16, text) }
+    }
+
     func testLinkLookupForEditMenu() {
         let text = "请看 [设计说明](docs/safari-tabs.md) 以及 https://example.com/path。"
         let ns = text as NSString
@@ -151,7 +207,7 @@ final class InlineParserTests: XCTestCase {
         XCTAssertEqual(mdLinks, ["https://inner.example"])
     }
 
-    func testParagraphIndexCacheAndEditShift() {
+    func testParagraphIndexFollowsEdits() {
         let doc = "# 标题\n\n第一段**加粗**\n\n```\nlet x = 1\n```\n\n尾段*斜体*"
         var index = ParagraphIndex(text: doc)
         let ns = doc as NSString
@@ -168,20 +224,17 @@ final class InlineParserTests: XCTestCase {
 
         let pTail = index.parsedParagraph(text: ns.substring(with: pTailRange), at: pTailRange.location)
         XCTAssertTrue(pTail.spans.contains { $0.kind == .emphasis })
-        XCTAssertEqual(index.cachedParagraphCount, 3)
 
-        // 在第一段插入 2 个字：第一段失效，尾段和代码段偏移自动平移保留
+        // 在第一段插入 2 个字：后面的只是平移
         let insertLoc = p1Range.location + 3
         let edited = ns.replacingCharacters(in: NSRange(location: insertLoc, length: 0), with: "新增")
         let edit = TextEdit(range: NSRange(location: insertLoc, length: 2), changeInLength: 2)
         index.update(after: edit, newText: edited)
-        XCTAssertEqual(index.cachedParagraphCount, 2)
 
         let newTailLoc = pTailRange.location + 2
         let tailText = (edited as NSString).substring(with: NSRange(location: newTailLoc, length: pTailRange.length))
         let pTailAgain = index.parsedParagraph(text: tailText, at: newTailLoc)
         XCTAssertEqual(pTailAgain, pTail)
-        XCTAssertEqual(index.cachedParagraphCount, 2) // 命中平移后的缓存
     }
 
     func testLineIndexLookupAndReverse() {

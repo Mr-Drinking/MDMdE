@@ -8,13 +8,35 @@
 import MarkdownIt from 'markdown-it';
 import footnote from 'markdown-it-footnote';
 import taskLists from 'markdown-it-task-lists';
-import frontMatter from 'markdown-it-front-matter';
 import alertsPlugin from 'markdown-it-github-alerts';
 import { githubEmphasis } from './emphasis.mjs';
 
 const pick = (m) => (m && m.default) || m;
 export const escapeHtml = (s) => String(s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+// ---------- YAML 头 ----------
+
+// 只认已经收尾的：头一行正好是 `---`，下面有一行正好是 `---` 或 `...`，都不缩进，后面可以有空格和 Tab。没有收尾的 `---` 是分隔线。
+// 编辑区照同一条认（MarkdownCore 的 BlockParser），改一边就改另一边。
+// 不用 markdown-it-front-matter：没有收尾的它一直算到文末，整篇正文都没了；`----`、`--- 甲` 它也当成开头。
+function frontMatterPlugin(md) {
+  md.block.ruler.before('table', 'front_matter', (state, startLine, endLine, silent) => {
+    const isFence = (line, pattern) => pattern.test(state.src.slice(state.bMarks[line], state.eMarks[line]));
+    if (startLine !== 0 || state.bMarks[0] + state.tShift[0] !== 0 || !isFence(0, /^---[ \t]*$/)) return false;
+    let nextLine = 1;
+    while (nextLine < endLine && !isFence(nextLine, /^(---|\.\.\.)[ \t]*$/)) nextLine++;
+    if (nextLine >= endLine) return false;
+    if (silent) return true;
+
+    const token = state.push('front_matter', '', 0);
+    token.hidden = true;
+    token.meta = state.getLines(1, nextLine, 0, false);
+    token.map = [0, nextLine + 1];
+    state.line = nextLine + 1;
+    return true;
+  });
+}
 
 // ---------- 数学公式解析插件（与 GitHub / Obsidian / LaTeX 高度兼容，交由 MathJax 渲染） ----------
 
@@ -44,6 +66,15 @@ function mathPlugin(md) {
     const max = state.eMarks[startLine];
     const firstLine = state.src.slice(pos, max);
 
+    // 往下找过收尾、没有找到能用的，记住找过哪几行：里面同样的开头不用各自从头找到底，不然许多个不收尾的凑在一起会慢得没有头
+    const hasFailed = (closer) => {
+      const failed = state.failedMath?.[closer];
+      return failed && startLine >= failed.from && startLine < failed.to && state.blkIndent === failed.indent && endLine === failed.end;
+    };
+    const rememberFailure = (closer, nextLine) => {
+      (state.failedMath ??= {})[closer] = { from: startLine, to: nextLine, indent: state.blkIndent, end: endLine };
+    };
+
     // 1. $$ ... $$ 与 \[ ... \]（支持单行、多行、紧接正文段落且无需前面空行）。
     // 往下找头一个没转义的收尾，它后面到行尾没有别的字才独占几行；还有字的（`$$a$$ 是甲`）整行交给行内。
     // 不能只看行尾是不是收尾：前面收过又接着写字的，会一直吞到下一个恰好在行尾的收尾，中间的正文都没了
@@ -51,10 +82,7 @@ function mathPlugin(md) {
     if (openDelim) {
       const closeDelim = openDelim === '$$' ? '$$' : '\\]';
       if (closeDelim === openDelim && state.mathClosers?.has(startLine)) return false;
-      // 上一个往下找过这几行，没有找到能用的：不用每一行都从头找到底，不然许多个不收尾的凑在一起会慢得没有头
-      const failed = state.failedMath?.[closeDelim];
-      if (failed && startLine >= failed.from && startLine < failed.to
-        && state.blkIndent === failed.indent && endLine === failed.end) return false;
+      if (hasFailed(closeDelim)) return false;
 
       let nextLine = startLine;
       let closePos = -1;
@@ -70,8 +98,7 @@ function mathPlugin(md) {
       if (closePos < 0 || lineStr.slice(closePos + closeDelim.length).trim() || (isOneLine && !inner.trim())) {
         // `$$` 两头一样：放在行首的收尾是上面那个的，不能又当成新的开头。单独记着，同一行会被反复问，不能让后来的盖掉
         if (closePos === 0 && closeDelim === openDelim) (state.mathClosers ??= new Set()).add(nextLine);
-        state.failedMath ??= {};
-        state.failedMath[closeDelim] = { from: startLine, to: nextLine, indent: state.blkIndent, end: endLine };
+        rememberFailure(closeDelim, nextLine);
         return false;
       }
       if (silent) return true;
@@ -95,29 +122,18 @@ function mathPlugin(md) {
     const envMatch = firstLine.match(/^\\begin\{([A-Za-z*]+)\}/);
     if (envMatch && BARE_MATH_ENVS.has(envMatch[1])) {
       const endTag = `\\end{${envMatch[1]}}`;
-      if (firstLine.includes(endTag)) {
-        if (silent) return true;
-        const token = state.push('math_block', 'div', 0);
-        token.block = true;
-        token.content = firstLine.trim();
-        token.map = [startLine, startLine + 1];
-        token.markup = envMatch[1];
-        state.line = startLine + 1;
-        return true;
-      }
-
-      let nextLine = startLine + 1;
+      if (hasFailed(endTag)) return false;
+      let nextLine = startLine;
       let found = false;
       for (; nextLine < endLine; nextLine++) {
-        if (state.sCount[nextLine] < state.blkIndent) break;
-        const lPos = state.bMarks[nextLine] + state.tShift[nextLine];
-        const lMax = state.eMarks[nextLine];
-        if (state.src.slice(lPos, lMax).includes(endTag)) {
-          found = true;
-          break;
-        }
+        if (nextLine > startLine && state.sCount[nextLine] < state.blkIndent) break;
+        found = state.src.slice(state.bMarks[nextLine] + state.tShift[nextLine], state.eMarks[nextLine]).includes(endTag);
+        if (found) break;
       }
-      if (!found) return false;
+      if (!found) {
+        rememberFailure(endTag, nextLine);
+        return false;
+      }
       if (silent) return true;
 
       const token = state.push('math_block', 'div', 0);
@@ -247,7 +263,7 @@ export function createMarkdown(options) {
     .use(githubEmphasis)
     .use(footnote)
     .use(taskLists, { enabled: false, label: false })
-    .use(frontMatter, () => {})
+    .use(frontMatterPlugin)
     .use(pick(alertsPlugin))
     .use(mathPlugin);
 }

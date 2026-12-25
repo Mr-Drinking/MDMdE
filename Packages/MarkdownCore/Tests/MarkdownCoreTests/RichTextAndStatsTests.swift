@@ -56,6 +56,21 @@ final class RichTextAndStatsTests: XCTestCase {
         XCTAssertTrue(html.contains("<table><thead><tr><th>列一</th><th>列二</th></tr></thead><tbody><tr><td>A</td><td>B</td></tr></tbody></table>"))
     }
 
+    /// 照块的结构写：列表套列表、引用和列表里的代码、公式、表格都在原来的位置。
+    func testRichTextKeepsTheStructure() {
+        for (text, html) in [
+            ("- 甲\n  - 乙\n    1. 丙\n- 丁", "<ul><li>甲<ul><li>乙<ol><li>丙</li></ol></li></ul></li><li>丁</li></ul>"),
+            ("3. 甲\n4. 乙", "<ol start=\"3\"><li>甲</li><li>乙</li></ol>"),
+            ("1. 甲\n   ```sh\n   # 注释\n     ls\n   ```\n2. [ ] 乙", "<ol><li>甲<pre><code># 注释\n  ls</code></pre></li><li>☐ 乙</li></ol>"),
+            ("- 甲\n\n  乙", "<ul><li>甲<p>乙</p></li></ul>"),
+            ("> **甲\n> 乙**\n>\n> ```\n> > 丙\n> ```\n>\n> $$\n> x\n> $$", "<blockquote><p><strong>甲<br>乙</strong></p>\n<pre><code>&gt; 丙</code></pre>\n<pre><code>x</code></pre></blockquote>"),
+            ("| a\\|b | `c\\|d` |\n|-|-|\n| **e | f** | 多 |\n", "<table><thead><tr><th>a|b</th><th><code>c|d</code></th></tr></thead><tbody><tr><td>**e</td><td>f**</td></tr></tbody></table>"),
+            ("甲\n<!-- # 不是标题 -->\n\n<div>\n**乙**\n</div>", "<p>甲</p>\n<p>&lt;!-- # 不是标题 --&gt;</p>\n<p>&lt;div&gt;<br>**乙**<br>&lt;/div&gt;</p>"),
+            ("[^1]: 甲\n\n    乙", "<p>[^1]: 甲</p>\n<p>乙</p>"), ("---\n没有收尾", "<hr>\n<p>没有收尾</p>"),
+        ] { XCTAssertEqual(RichTextHTMLRenderer.renderBodyFragment(text), html, text.debugDescription) }
+        XCTAssertEqual(RichTextHTMLRenderer.renderBodyFragment("> 甲\r\n> 乙\r\n"), "<blockquote><p>甲<br>乙</p></blockquote>")
+    }
+
     func testRichTextMathStaysCleanWithoutKaTeXDuplication() {
         let md = """
         行内公式 $E = mc^2$ 测试。

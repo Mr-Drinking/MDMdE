@@ -12,6 +12,8 @@
   - 哪些字算标点是写死的一张表。GitHub的表停在旧版Unicode，后来新加的标点它不认，用系统或正则的`\p{P}`都对不上。
   - 扫`*`、`_`时当旁边的`~`不存在，扫`~~`时照常看：`中**~~重点~~**中`生效，`中~~**“重点”**~~中`里的`**`不生效。三个以上连着的`~`不是删除线。
   - 对照用例由`scripts/gen-github-fixtures.mjs`向GitHub的接口取，编辑区和预览的测试共用。已知和GitHub不一样的列在脚本的`DIFFERENT`里：单个`~`，GitHub当删除线，我们原样显示；随机串里有一条，开头结尾的配对不一样。
+- **编辑区切块是照这里移植的**（`MarkdownCore.BlockParser`，[ADR-002](002-semantic-styling.md)）。升级markdown-it、改了`src/markdown.mjs`里块的认法，重新生成产物以后跑`BlockParityTests`，不过就跟着改。`links.js`为此多交出一个`MDLinks.md`，只给测试用。
+- **YAML头只认已闭合的**，规则见ADR-002「贴齐GitHub」。
 - 滚动同步用「块级元素带源码行号、相邻标记之间插值」的做法。并排时哪一边带哪一边见[ADR-006](006-main-ui-tabs.md#预览与编辑区)。
 - **页面自己不铺底色**，露出网页视图的底色，和编辑区是同一个系统颜色：换深浅色、开纯黑背景、iPad窗口化时系统把深色底从纯黑抬成深灰，两边都一起变。代码块、表格、边框用半透明的灰，垫在哪种底色上都合适。
 - 文末底下留的空：并排时和编辑区同一个数（`MarkdownCore.ReadingColumn.spaceAfterEnd`），一边滚到底，另一边也到底（文末是长表格时预览还差一截，见[已知问题](../known-issues.md#编辑器和预览)）；只看预览时留大半页，文末的短章节也滚得到顶。
@@ -24,7 +26,7 @@
 - **公式用MathJax 4**（`mathjax@4.1.3`），字体跟上游默认用NewCM，化学式另带mhchem的字形扩展。用第4版，图的是更全的数学符号（小写黑板体、西里尔字母等，第3版会退回系统字体）和与上游一致。
 - 不用KaTeX：真机上试过，它对复杂的LaTeX环境、化学式（`\ce`）、紧接段落没有空行的`$$`块、`\(...\)`和`\[...\]`、部分紧挨中文的公式兼容不好。公式的各种写法由`markdown.mjs`的`mathPlugin`识别，认得比GitHub宽：`\(…\)`、`\[…\]`和紧挨中文的`中文$x$中文`，在GitHub上都不是公式；`\[1\]`在GitHub上显示成`[1]`，这里会变成公式。所以App自己插入的链接文字不写`\[`、`\]`（`AttachmentMarkup`）。
 - **独占几行的公式**：`$$`、`\[`从行首开始，往下找头一个没转义的收尾，它后面到行尾没有别的字才算；还有字的（`$$E=mc^2$$ 是质能方程`）交给行内，照样是公式，后面的字留在正文里。不能只找在行尾的收尾，那样会一直吞到下一个公式。
-- 编辑区认的公式和预览一样（[ADR-002](002-semantic-styling.md)）。改了`mathPlugin`，`MarkdownCore`的`MathRules`、`CodeBlockMap`、`InlineParser`跟着改，用`scripts/gen-math-fixtures.mjs`重新取答案，两边的测试共用它。
+- 编辑区认的公式和预览一样（[ADR-002](002-semantic-styling.md)）。改了`mathPlugin`，`MarkdownCore`的`BlockParser`（独占几行的）、`InlineParser`（夹在字里的）跟着改，用`scripts/gen-math-fixtures.mjs`重新取答案，两边的测试共用它。
 - MathJax和Mermaid都只在文稿里用到时才加载，MathJax的扩展和字形也是用到哪块才从包里读哪块。能用哪些TeX扩展只看`src/mathjax.mjs`里的清单，构建脚本和预览页共用；自动加载和`\require`只放行随包分发的，不放行`texhtml`、`setoptions`。
 - 公式的朗读靠隐藏的MathML，交给系统。MathJax自带的语音、盲文和公式浏览要另起Web Worker，关掉。
 - Mermaid图放在卡片里按自然大小显示，比正文宽才缩小，不放大，也不另加按钮。打包时去掉ELK，见[ADR-009](009-license/dependencies.md#为什么不带elk)。

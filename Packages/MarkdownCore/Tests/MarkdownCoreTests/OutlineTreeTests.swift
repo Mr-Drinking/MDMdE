@@ -42,6 +42,14 @@ final class OutlineTreeTests: XCTestCase {
         return try XCTUnwrap(found, path.joined(separator: "/")).key
     }
 
+    /// 引用、脚注里的不列，和列表标记写在同一行的也不列；列表里单独起一行的照列。
+    func testWhichHeadingsAreListed() {
+        let text = "# 甲\n> ## 引用里\n\n- ## 同一行\n\n  ## 另起一行\n    - 乙\n\n      ### 深的\n\n[^a]: # 脚注\n\n      # 脚注里\n\n丙\n---\n    # 缩进代码\n"
+        XCTAssertEqual(OutlineScanner.headings(in: text), [
+            Heading(level: 1, title: "甲", line: 0), Heading(level: 2, title: "另起一行", line: 5), Heading(level: 3, title: "深的", line: 8), Heading(level: 2, title: "丙", line: 14),
+        ])
+    }
+
     func testEachHeadingHangsUnderTheNearestHigherOne() {
         XCTAssertEqual(
             rows(document),
@@ -227,30 +235,46 @@ final class OutlineRemovalTests: XCTestCase {
         }
     }
 
-    /// 大纲漏掉的标题会被算进上一节，把注释里的字当成标题会从注释中间切开：都不能删，不然后面几节一起没了、或者藏着的字露出来。
-    func testSectionsTheOutlineMisreadsAreNotRemoved() async throws {
-        let refused = [
-            ("安装", "# 安装\n1. ```bash\n   npm i\n   ```\n2. 完成\n\n# 用法\n很多字\n\n# 许可证\nMIT\n"),
-            ("甲", "# 甲\n<!--\n# 旧版\n旧文\n-->\n正文\n\n# 乙\n二\n"), ("旧版", "# 甲\n<!--\n# 旧版\n旧文\n-->\n正文\n\n# 乙\n二\n"),
-        ]
-        for (title, text) in refused {
+    /// 代码、注释里的 `#` 不是标题，跟着它在的那一节走；列表项同一行开的围栏后面，标题一个不漏。
+    func testCodeAndCommentsBelongToTheirSection() async throws {
+        let fence = "# 安装\n1. ```bash\n   # 注释\n   npm i\n   ```\n2. 完成\n\n# 用法\n很多字\n\n# 许可证\nMIT\n"
+        let comment = "# 甲\n<!--\n# 旧版\n旧文\n-->\n正文\n\n# 乙\n二\n"
+        XCTAssertEqual(OutlineScanner.headings(in: fence).map(\.title), ["安装", "用法", "许可证"])
+        XCTAssertEqual(OutlineScanner.headings(in: comment).map(\.title), ["甲", "乙"])
+        for (title, text, left) in [
+            ("安装", fence, "# 用法\n很多字\n\n# 许可证\nMIT\n"), ("甲", comment, "# 乙\n二\n"), ("乙", comment, "# 甲\n<!--\n# 旧版\n旧文\n-->\n正文\n\n"),
+            // 行首没有收尾的 `$$`、`\\[` 不是公式，后面的标题认得出来
+            ("价格", "# 价格\n$$100一张，不退\n\n# 地址\n某处\n", "# 地址\n某处\n"), ("价格", "# 价格\n\\[1\\] 说明\n\n# 地址\n某处\n", "# 地址\n某处\n"),
+        ] {
             let result = try await remove(title, all: true, from: text)
-            XCTAssertNil(result, "\(title)：\(text.debugDescription)")
+            XCTAssertEqual(result, left, title)
         }
-        // 后面没有别的标题了，删完再认一遍看不出来，只有删之前看得出
-        let last = try await remove("旧版", from: "# 甲\n<!--\n# 旧版\n旧文\n-->\n正文\n")
-        XCTAssertNil(last)
-        // 行首没有收尾的 `$$`、`\\[` 不是公式，后面的标题认得出来，能删
-        for price in ["$$100一张，不退", "\\[1\\] 说明"] {
-            let rest = try await remove("价格", all: true, from: "# 价格\n\(price)\n\n# 地址\n某处\n")
-            XCTAssertEqual(rest, "# 地址\n某处\n", price)
+    }
+
+    /// 预览认得和大纲不一样、删完以后别的标题多了少了、认不出来，都不删。
+    func testNothingIsRemovedWhenThePreviewDisagrees() async throws {
+        typealias Heading = LinkAnalysis.Heading
+        let text = "# 甲\n一\n# 乙\n二\n# 丙\n", first = 0..<2
+        let all = [0, 2, 4].map { Heading(line: $0, isNested: false) }, rest = [0, 2].map { Heading(line: $0, isNested: false) }
+        func removal(_ before: [Heading]?, _ after: [Heading]?) async -> String? {
+            let removal = await OutlineSection.checkedRemoval(of: first, from: text) { $0 == text ? before : after }
+            return removal?.text
         }
-        // 同一篇里认得准的那一节照样能删
-        let other = try await remove("乙", from: "# 甲\n<!--\n# 旧版\n旧文\n-->\n正文\n\n# 乙\n二\n")
-        XCTAssertEqual(other, "# 甲\n<!--\n# 旧版\n旧文\n-->\n正文\n\n")
-        // 认不出来不等于没有
-        let unknown = await OutlineSection.checkedRemoval(of: 0..<1, from: "# 甲\n") { _ in nil }
-        XCTAssertNil(unknown)
+        let agreed = await removal(all, rest)
+        XCTAssertEqual(agreed, "# 乙\n二\n# 丙\n")
+        let disagreements: [([Heading]?, [Heading]?)] = [
+            (nil, rest), (all, nil), (Array(all.dropFirst()), rest), ([all[0], Heading(line: 1, isNested: false)] + all[1...], rest), (all, Array(rest.dropLast())), (all, rest + rest),
+        ]
+        for (before, after) in disagreements {
+            let result = await removal(before, after)
+            XCTAssertNil(result, "\(String(describing: before)) \(String(describing: after))")
+        }
+        // 头一行的 `$$` 没配上；中间一节没了，它就和「字 $$」配上，「二」成了公式里的字
+        let formula = "$$ 甲\n# 一\n$$ 后\n# 二\n字 $$\n# 三\n"
+        XCTAssertEqual(OutlineScanner.headings(in: formula).map(\.title), ["一", "二", "三"])
+        let swallowed = try await remove("一", from: formula), last = try await remove("三", from: formula)
+        XCTAssertNil(swallowed)
+        XCTAssertEqual(last, "$$ 甲\n# 一\n$$ 后\n# 二\n字 $$\n")
     }
 
     /// 上面一段后面没有空行、下面是下划线式标题：接上去会并成一个标题，或者并进引用里。中间留一个空行，换行符照原来的。
@@ -304,7 +328,7 @@ final class OutlineRemovalTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(removed, 500)
-        XCTAssertGreaterThan(refused, 50, "也要碰得到不让删的")
+        XCTAssertLessThan(refused, removed / 20, "两边认得一样，刁钻的写法也很少有不能删的")
     }
 }
 #endif

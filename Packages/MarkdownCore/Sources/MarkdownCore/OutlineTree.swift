@@ -141,9 +141,9 @@ public enum OutlineSection {
 
     /// 删掉大纲里的一节，前后都照预览认的标题核对。对不上、核对不了时为 nil，不能删。
     ///
-    /// 大纲自己认标题，少数写法和预览不一样：漏掉的标题会被算进上一节，照着删就连后面几节一起没了；
-    /// 把注释里的字当成标题，会从注释中间切开。所以删之前要求这一节里的标题两边认得一样，
-    /// 删完再认一遍，别的标题要一个不多、一个不少（从注释、代码中间切开的，这时会多出来或者少掉）。上一段字和下面的下划线式标题会并在一起时，中间留一个空行，此外一个字不动。
+    /// 删掉几行以后，留下的字会重新接上：上面没配上的 `$$`，中间一节没了，就可能和下面的配上，后面几节都成了公式。所以删完再认一遍，别的标题要一个不多、一个不少。
+    /// 大纲和预览照同一套规则认标题（`BlockParser`），删之前也对一遍：万一两边认得不一样，漏掉的标题会被算进上一节，照着删就连后面几节一起没了。
+    /// 上一段字和下面的下划线式标题会并在一起时，中间留一个空行，此外一个字不动。
     /// `headings` 交回预览认的标题（`LinkAnalyzer`），认不出为 nil。
     public static func checkedRemoval(
         of lines: Range<Int>, from text: String, headings: @Sendable (String) async -> [LinkAnalysis.Heading]?
@@ -151,7 +151,7 @@ public enum OutlineSection {
         guard let seen = await headings(text) else { return nil }
         let listed = Set(OutlineScanner.headings(in: text).map(\.line).filter(lines.contains))
         let shown = Set(seen.map(\.line))
-        // 套在引用、列表里的，大纲不一定列，它们也不是一节的边界
+        // 套在引用、列表里的，大纲不都列，它们也不是一节的边界
         let outermost = Set(seen.filter { !$0.isNested }.map(\.line).filter(lines.contains))
         guard listed.contains(lines.lowerBound), listed.isSubset(of: shown), outermost.isSubset(of: listed) else { return nil }
 

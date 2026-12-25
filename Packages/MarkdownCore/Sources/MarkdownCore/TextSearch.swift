@@ -21,16 +21,32 @@ public enum TextSearch {
         }
     }
 
+    public struct Report: Equatable, Sendable {
+        /// 按路径的先后排。
+        public var hits: [Hit] = []
+        /// 读不出的有几篇。它们里面有没有，不知道。找够 `limit` 处就停了，后面的没有看，这时数不全。
+        public var unread = 0
+
+        public init(hits: [Hit] = [], unread: Int = 0) {
+            self.hits = hits
+            self.unread = unread
+        }
+    }
+
     /// 最多给多少处。
     public static let limit = 200
 
     /// 按路径的先后，一次次交出目前找到的全部；都读完了结束。不再要了（任务取消），在读的一起取消。
     /// `read`：读一篇的正文，读不出为空，取消了要马上返回。
-    public static func hits(
+    public static func reports(
         for needle: String, in sources: [DocumentSweep.Source], reading read: @escaping @Sendable (String) async -> String?
-    ) -> AsyncStream<[Hit]> {
-        DocumentSweep.results(in: sources, limit: limit, reading: read) { path, text in
-            text.map { matches(for: needle, in: $0, at: path) } ?? []
+    ) -> AsyncMapSequence<AsyncStream<[Report]>, Report> {
+        DocumentSweep.results(in: sources, limit: limit, counting: \.hits.count, reading: read) { path, text in
+            guard let text else { return [Report(unread: 1)] }
+            let hits = matches(for: needle, in: text, at: path)
+            return hits.isEmpty ? [] : [Report(hits: hits)]
+        }.map { reports in
+            Report(hits: Array(reports.flatMap(\.hits).prefix(limit)), unread: reports.reduce(0) { $0 + $1.unread })
         }
     }
 

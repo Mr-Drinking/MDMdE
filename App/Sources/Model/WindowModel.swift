@@ -212,6 +212,8 @@ final class WindowModel {
     var addressQuery = ""
     var addressOriginal = ""
     var searchHits: [TextHit] = []
+    /// 没查成的有几篇：没下载、读不出。
+    var searchUnread = 0
     /// `searchHits` 查的是哪个词。
     @ObservationIgnored var searchedText = ""
     var isSearchingText = false

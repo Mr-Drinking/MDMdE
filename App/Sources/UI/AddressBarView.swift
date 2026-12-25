@@ -707,6 +707,10 @@ struct QuickOpenOverlay: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                } footer: {
+                    // 放在上面这一节：排在结果后面，要滚到底才看得见
+                    let gaps = model.textSearchGaps
+                    if !gaps.isEmpty { Text(gaps.joined(separator: "\n")) }
                 }
 
                 Section("正文") {
@@ -748,11 +752,18 @@ struct QuickOpenOverlay: View {
         .scrollDismissesKeyboard(.interactively)
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
-        .task(id: activeMode == .text ? searchNeedle : "") {
-            // 正文搜索：防抖、后台读盘、新输入取消旧任务（`WindowModel.updateTextSearchQuery`）
+        .task(id: activeMode == .text ? TextSearchKey(needle: searchNeedle, unlisted: model.store.unlistedStages) : nil) {
+            // 正文搜索：防抖、后台读盘、新输入取消旧任务（`WindowModel.updateTextSearchQuery`）。
+            // 文件夹读完了、访问不到了，也再查一遍
             if activeMode == .text {
                 model.updateTextSearchQuery(searchNeedle)
             }
         }
     }
+}
+
+/// 这几样变了就再查一遍正文。
+private struct TextSearchKey: Equatable {
+    let needle: String
+    let unlisted: [IndexPart: DataStage]
 }

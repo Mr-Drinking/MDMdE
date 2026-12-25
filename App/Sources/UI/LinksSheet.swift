@@ -113,13 +113,12 @@ struct LinksSheet: View {
 
     /// 哪些没查到，各一句。
     private var notSearched: [String] {
-        let unread = panel.references.unread > 0 ? "有\(panel.references.unread)篇尚未下载或无法读取，没有查找。" : nil
         let unlisted: String? = switch stage {
         case .complete, .waiting: nil
-        case .incomplete: "有的文件夹无法读取，里面的文稿没有查找。"
+        case .incomplete: SearchGap.unlistedFolders
         case .unavailable, .absent: "暂时无法访问这个位置，没有查找。"
         }
-        return [unread, unlisted].compactMap(\.self)
+        return [SearchGap.unread(panel.references.unread), unlisted].compactMap(\.self)
     }
 
     // MARK: - 各行

@@ -377,6 +377,36 @@ final class FolderScanTests: XCTestCase {
         }
     }
 
+    /// 读不出的文稿、列不出的文件夹，搜索要说没有查，找到、没找到都说；都读得出了就不说。
+    func testSearchSaysWhatItCouldNotRead() async throws {
+        let env = try makeFolderEnvironment(), fm = FileManager.default
+        let folder = try makeFolder(env, "一/资料", ["稿.md": "苹果\n", "读不出.md": "苹果\n"])
+        let locked = try makeFolder(env, "一/资料/锁着的", ["里面.md": "苹果\n"]), unreadable = folder.appending(path: "读不出.md")
+        func setLocked(_ isLocked: Bool) throws {
+            try fm.setAttributes([.posixPermissions: isLocked ? 0 : 0o644], ofItemAtPath: unreadable.path)
+            try fm.setAttributes([.posixPermissions: isLocked ? 0 : 0o755], ofItemAtPath: locked.path)
+        }
+        try setLocked(true)
+        defer { try? setLocked(false) }
+        let (store, window) = makeApp(env)
+        try await pick(folder, in: window)
+        // 这个环境没有接iCloud的服务，一直算冻结着。iCloud那一句在`ICloudFreezeIntegrationTests`里测
+        func gaps() -> [String] { window.textSearchGaps.filter { !$0.hasPrefix("iCloud") } }
+        for (word, found) in [("苹果", 1), ("没有这个词", 0)] {
+            window.updateTextSearchQuery(word)
+            XCTAssertEqual(window.textSearchGaps, [], "还在查，数不全，先不说")
+            try await waitUntil { !window.isSearchingText }
+            XCTAssertEqual(window.searchHits.count, found)
+            XCTAssertEqual(gaps(), ["有1篇尚未下载或无法读取，没有查找。", "有的文件夹无法读取，里面的文稿没有查找。"])
+        }
+        try setLocked(false)
+        await store.rescanAllWorkspacesAsync()
+        window.updateTextSearchQuery("苹果")
+        try await waitUntil { !window.isSearchingText }
+        XCTAssertEqual(window.searchHits.count, 3)
+        XCTAssertEqual(gaps(), [])
+    }
+
     /// 搜索结果开着，前面的「资料」移除了：它的结果拿掉，顶上来的那个的结果跟着改名，点开的是自己那一篇。
     func testSearchResultsFollowTheirFolder() async throws {
         let env = try makeFolderEnvironment()

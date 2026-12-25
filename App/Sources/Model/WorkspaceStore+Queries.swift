@@ -97,6 +97,11 @@ extension WorkspaceStore {
         }
     }
 
+    /// 哪几份没齐，各到了哪一步。里面的文稿没有都列出来，查的时候会漏。
+    var unlistedStages: [IndexPart: DataStage] {
+        Dictionary(uniqueKeysWithValues: indexParts.map { ($0, stage(of: $0)) }.filter { !$0.1.isConclusive })
+    }
+
     /// 这条路径查不到的时候，是没有，还是不知道。只有一部分列不出的，列得出的那部分照常。
     func stage(ofPath path: String) -> DataStage {
         guard let part = listedPart(of: path) else { return .absent }

@@ -8,6 +8,12 @@ import Foundation
 import MarkdownCore
 import SwiftUI
 
+/// 没查到的怎么说，全文搜索和「链接」面板共用。
+enum SearchGap {
+    static func unread(_ count: Int) -> String? { count > 0 ? "有\(count)篇尚未下载或无法读取，没有查找。" : nil }
+    static let unlistedFolders = "有的文件夹无法读取，里面的文稿没有查找。"
+}
+
 extension WindowModel {
     // MARK: 路径直达与异步防抖全文搜索
 
@@ -70,17 +76,32 @@ extension WindowModel {
         let texts = shared.documentTexts(of: store.files.lazy.filter { [store] in store.isEditableTextFile($0) })
         // 查的时候文件夹可能换了名字
         let names = store.folderNames()
-        let results = TextSearch.hits(for: needle, in: texts.sources, reading: texts.read)
-        for await hits in results {
+        for await report in TextSearch.reports(for: needle, in: texts.sources, reading: texts.read) {
             guard !Task.isCancelled else { return }
             searchedText = needle
-            searchHits = hits.map { TextHit(path: store.currentPath($0.path, since: names), lineNumber: $0.lineNumber, line: $0.line) }
+            searchHits = report.hits.map { TextHit(path: store.currentPath($0.path, since: names), lineNumber: $0.lineNumber, line: $0.line) }
+            searchUnread = report.unread + texts.skipped
         }
         if !Task.isCancelled { isSearchingText = false }
     }
 
+    /// 全文搜索哪些没查到，各一句。还在查的、找够数就停了的，数不全，不说。
+    var textSearchGaps: [String] {
+        guard !isSearchingText, searchHits.count < TextSearch.limit else { return [] }
+        let stages = store.unlistedStages
+        // iCloud看冻没冻结：从没用过iCloud云盘的设备也答`unavailable`，不能每次搜索都提它
+        let isFolderUnreadable = stages.contains { $0.value == .incomplete || $0.value == .unavailable && $0.key != .iCloud }
+        return [
+            SearchGap.unread(searchUnread),
+            store.isICloudFrozen ? "iCloud不可用，里面的文稿没有查找。" : nil,
+            isFolderUnreadable ? SearchGap.unlistedFolders : nil,
+            stages.values.contains(.waiting) ? "有的文件夹正在读取，里面的文稿还没有查找。" : nil,
+        ].compactMap(\.self)
+    }
+
     private func clearTextSearch() {
         searchHits = []
+        searchUnread = 0
         searchedText = ""
         isSearchingText = false
     }

@@ -16,9 +16,9 @@ final class TextSearchTests: XCTestCase {
         reading read: @escaping @Sendable (String) async -> String?
     ) async -> [TextSearch.Hit]? {
         var last: [TextSearch.Hit]?
-        for await hits in TextSearch.hits(for: needle, in: sources, reading: read) {
-            each(hits)
-            last = hits
+        for await report in TextSearch.reports(for: needle, in: sources, reading: read) {
+            each(report.hits)
+            last = report.hits
         }
         return last
     }
@@ -27,15 +27,30 @@ final class TextSearchTests: XCTestCase {
         let onDisk = ["乙/2.md": "苹果\n梨\n青苹果", "乙/10.md": "苹果"]
         let list = [DocumentSweep.Source(path: "甲.md", text: "梨\nApple 苹果")] + sources(["乙/10.md", "乙/2.md", "读不出.md"])
         var last: [TextSearch.Hit] = []
-        for await hits in TextSearch.hits(for: "苹果", in: list, reading: { onDisk[$0] }) { last = hits }
+        for await report in TextSearch.reports(for: "苹果", in: list, reading: { onDisk[$0] }) { last = report.hits }
         XCTAssertEqual(last, [
             .init(path: "甲.md", lineNumber: 2, line: "Apple 苹果"),
             .init(path: "乙/2.md", lineNumber: 1, line: "苹果"), .init(path: "乙/2.md", lineNumber: 3, line: "青苹果"),
             .init(path: "乙/10.md", lineNumber: 1, line: "苹果"),
         ].sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending })
         var english: [TextSearch.Hit] = []
-        for await hits in TextSearch.hits(for: "APPLE", in: list, reading: { onDisk[$0] }) { english = hits }
+        for await report in TextSearch.reports(for: "APPLE", in: list, reading: { onDisk[$0] }) { english = report.hits }
         XCTAssertEqual(english.map(\.lineNumber), [2])
+    }
+
+    /// 读不出的数得出来，最后才读到的也算；它们不占「最多给多少处」的名额，再多也不挡着后面的。
+    func testDocumentsThatCannotBeReadAreCounted() async {
+        let missing = (0..<TextSearch.limit + 50).map { "a/\($0).md" }
+        let read: @Sendable (String) async -> String? = { path in
+            if path == "b/最后.md" { try? await Task.sleep(for: .milliseconds(300)); return nil }
+            return path.hasPrefix("a/") ? nil : "苹果"
+        }
+        var last = TextSearch.Report()
+        for await report in TextSearch.reports(for: "苹果", in: sources(missing + ["b/1.md", "b/最后.md"]), reading: read) { last = report }
+        XCTAssertEqual(last, .init(hits: [.init(path: "b/1.md", lineNumber: 1, line: "苹果")], unread: missing.count + 1))
+        // 都读得出的，一篇也不报
+        for await report in TextSearch.reports(for: "苹果", in: sources(["b/1.md"]), reading: read) { last = report }
+        XCTAssertEqual(last.unread, 0)
     }
 
     /// 卡住的比同时读的还多：等一会儿就让出位置，别的都出来；一直没读完，也就一直没结束。取消了马上停。
@@ -71,7 +86,7 @@ final class TextSearchTests: XCTestCase {
             return "没有"
         }
         var last: [TextSearch.Hit]?
-        for await hits in TextSearch.hits(for: "苹果", in: sources((0..<200).map { "\($0).md" }), reading: read) { last = hits }
+        for await report in TextSearch.reports(for: "苹果", in: sources((0..<200).map { "\($0).md" }), reading: read) { last = report.hits }
         XCTAssertEqual(last, [], "没找到也要交一次，好换掉上一个词的结果")
         XCTAssertLessThanOrEqual(state.withLock { $0.most }, DocumentSweep.concurrentReads)
         XCTAssertGreaterThan(state.withLock { $0.most }, 1)
@@ -84,10 +99,10 @@ final class TextSearchTests: XCTestCase {
             return Array(repeating: "苹果", count: 150).joined(separator: "\n")
         }
         var last: [TextSearch.Hit] = []
-        for await hits in TextSearch.hits(for: "苹果", in: sources((0..<500).map { "\($0).md" }), reading: read) { last = hits }
+        for await report in TextSearch.reports(for: "苹果", in: sources((0..<500).map { "\($0).md" }), reading: read) { last = report.hits }
         XCTAssertEqual(last.count, TextSearch.limit)
         XCTAssertLessThan(reads.withLock { $0 }, 50, "够了就不再读")
-        for await _ in TextSearch.hits(for: "苹果", in: [], reading: read) {}
+        for await _ in TextSearch.reports(for: "苹果", in: [], reading: read) {}
     }
 
     /// 够数就停时，留下的总是排在前面的几篇：开着的几篇一起查，谁先查完不能决定列出谁。按回车打开的是第一处。

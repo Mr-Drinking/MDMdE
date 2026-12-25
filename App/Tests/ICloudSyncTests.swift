@@ -584,6 +584,7 @@ final class ICloudSyncTests: XCTestCase {
         window.updateTextSearchQuery("cloud-placeholder-secret-token")
         try await Task.sleep(for: .milliseconds(320))
         XCTAssertTrue(window.searchHits.isEmpty, "未下载的云端文件不应被全文搜索读取")
+        XCTAssertEqual(window.textSearchGaps.first, "有1篇尚未下载或无法读取，没有查找。")
 
         window.updateTextSearchQuery("searchable-token")
         try await Task.sleep(for: .milliseconds(320))

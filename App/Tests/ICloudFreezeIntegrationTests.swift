@@ -238,6 +238,7 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
             sync.onIdentityDidChange?()
             sync.refreshContainer(reportUnchanged: true)
             try await waitUntil { shared.isICloudFrozen && store.iCloudState == .unavailable(.notSignedIn) }
+            XCTAssertEqual(win.textSearchGaps, ["iCloud不可用，里面的文稿没有查找。"], "全文搜索查不到冻结的文稿，要说")
             XCTAssertEqual(env.defaults.data(forKey: ICloudSyncService.lastIdentityTokenDefaultsKey), tokenA, "读不出时必须保留已确认账号")
             XCTAssertEqual(shared.iCloudFreeze.confirmedAccount, tokenA)
             XCTAssertTrue(draft.isFrozen)
@@ -772,6 +773,19 @@ extension ICloudFreezeIntegrationTests {
 }
 
 extension ICloudFreezeIntegrationTests {
+    /// 没登录、也从没用过iCloud云盘的设备，全文搜索不提iCloud。
+    func testSearchDoesNotMentionICloudWhereItWasNeverUsed() async throws {
+        let e = try makeEnv()
+        e.defaults.removeObject(forKey: ICloudSyncService.userEnabledDefaultsKey)
+        let store = WorkspaceStore(defaults: e.defaults, documentsDirectoryURL: e.localDocs, initialICloudState: .loading)
+        let sync = ICloudSyncService(startsMetadataQuery: false, defaults: e.defaults, identityTokenData: { nil }, containerResolver: { _ in nil })
+        let shared = SharedAppStore(store: store, defaults: e.defaults, iCloudSync: sync, backupDirectory: e.backups)
+        let win = WindowModel(shared: shared, isPrimaryWindow: false)
+        try await waitUntil { store.stage(of: .iCloud) != .waiting }
+        XCTAssertEqual(store.stage(of: .iCloud), .unavailable)
+        XCTAssertEqual(win.textSearchGaps, [])
+    }
+
     func testR11AuditAutoEnableAfterEmptyProbe() async throws {
         let e = try makeEnv()
         e.defaults.removeObject(forKey: ICloudSyncService.userEnabledDefaultsKey)

@@ -12,8 +12,8 @@ extension SharedAppStore {
     /// 在后台看一批文稿要用的（交给 `DocumentSweep`）。打开着的用编辑器里的字，没存盘的也算；没打开的到磁盘上读。
     struct DocumentTexts {
         fileprivate(set) var sources: [DocumentSweep.Source] = []
-        /// 没下载的有几篇。没有列进来，也不触发下载。
-        fileprivate(set) var undownloaded = 0
+        /// 没有列进来的有几篇：没下载的，不触发下载；不知道在磁盘上哪儿的。
+        fileprivate(set) var skipped = 0
         fileprivate var urls: [String: URL] = [:]
 
         /// 读一篇没打开的。
@@ -30,11 +30,11 @@ extension SharedAppStore {
         for path in paths {
             if let session = sessions.existingSession(for: path), session.isLoaded {
                 texts.sources.append(.init(path: path, text: session.currentText))
-            } else if store.isCloudOnlyFile(path) {
-                texts.undownloaded += 1
-            } else if let url = store.url(for: path) {
+            } else if !store.isCloudOnlyFile(path), let url = store.url(for: path) {
                 texts.urls[path] = url
                 texts.sources.append(.init(path: path, text: nil))
+            } else {
+                texts.skipped += 1
             }
         }
         return texts
@@ -88,7 +88,7 @@ extension SharedAppStore {
                 links: report.links.compactMap { link in
                     store.listedPath(link.path, since: names).map { .init(path: $0, link: link.link, excerpt: link.excerpt) }
                 },
-                unread: report.unread + texts.undownloaded
+                unread: report.unread + texts.skipped
             ))
         }
     }

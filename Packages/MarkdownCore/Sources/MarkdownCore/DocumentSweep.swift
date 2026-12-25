@@ -28,16 +28,17 @@ public enum DocumentSweep {
 
     /// 按路径的先后，一次次交出目前找到的全部；都看完了，或者找够 `limit` 个就结束。不再要了（任务取消），在读的一起取消。
     /// - Parameters:
+    ///   - size: 一个算 `limit` 里的几个。算 0 个的有多少交多少。
     ///   - time: 最多看这么久，到时限就交出已经找到的、马上结束，不等在读、在看的那几篇。不给就等到都看完。
     ///   - read: 读一篇的正文，读不出为空，取消了要马上返回。
     ///   - look: 从一篇的正文里找要的东西。读不出的，正文是空的。
     public static func results<Item: Sendable>(
-        in sources: [Source], limit: Int = .max, within time: Duration? = nil,
+        in sources: [Source], limit: Int = .max, counting size: @escaping @Sendable (Item) -> Int = { _ in 1 }, within time: Duration? = nil,
         reading read: @escaping @Sendable (String) async -> String?,
         looking look: @escaping @Sendable (_ path: String, _ text: String?) async -> [Item]
     ) -> AsyncStream<[Item]> {
         AsyncStream { continuation in
-            let task = Task { await run(sources, limit, time, read, look, continuation) }
+            let task = Task { await run(sources, limit, size, time, read, look, continuation) }
             continuation.onTermination = { _ in task.cancel() }
         }
     }
@@ -48,7 +49,8 @@ public enum DocumentSweep {
     }
 
     private static func run<Item: Sendable>(
-        _ sources: [Source], _ limit: Int, _ time: Duration?, _ read: @escaping @Sendable (String) async -> String?,
+        _ sources: [Source], _ limit: Int, _ size: @Sendable (Item) -> Int, _ time: Duration?,
+        _ read: @escaping @Sendable (String) async -> String?,
         _ look: @escaping @Sendable (String, String?) async -> [Item], _ results: AsyncStream<[Item]>.Continuation
     ) async {
         let start = ContinuousClock.now
@@ -84,7 +86,12 @@ public enum DocumentSweep {
             func publishNews() {
                 guard hasNews else { return }
                 hasNews = false
-                results.yield(Array(found.sorted { $0.key < $1.key }.flatMap(\.value).prefix(limit)))
+                var left = limit
+                results.yield(found.sorted { $0.key < $1.key }.flatMap(\.value).filter { item in
+                    let size = size(item)
+                    defer { left -= size }
+                    return size == 0 || left > 0
+                })
             }
 
             readMore()
@@ -96,7 +103,7 @@ public enum DocumentSweep {
                         reading[index] = nil
                         if !items.isEmpty {
                             found[index] = items
-                            total += items.count
+                            total += items.reduce(0) { $0 + size($1) }
                             hasNews = true
                         }
                     }

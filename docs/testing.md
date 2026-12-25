@@ -85,7 +85,7 @@ DEBUG_APP="$check_dir/debug/Build/Products/Debug-iphonesimulator/MDMdE.app"
 APP="$check_dir/rel/Build/Products/Release-iphonesimulator/MDMdE.app"
 test -d "$DEBUG_APP/samples" && test ! -e "$APP/samples"
 diff -qr Web/Preview/dist "$DEBUG_APP/dist" && diff -qr Web/Preview/dist "$APP/dist"
-test "$(ls -1A "$APP/dist" | LC_ALL=C sort | paste -sd ' ' -)" = 'index.html preview.css preview.js third-party-notices.json vendor'
+test "$(ls -1A "$APP/dist" | LC_ALL=C sort | paste -sd ' ' -)" = 'index.html links.js preview.css preview.js third-party-notices.json vendor'
 test "$(plutil -extract LSSupportsOpeningDocumentsInPlace raw "$APP/Info.plist")" = true
 ```
 

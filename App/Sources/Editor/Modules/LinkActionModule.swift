@@ -45,8 +45,8 @@ final class LinkActionModule: EditorModule {
         let copyAction = UIAction(title: "拷贝链接", image: UIImage(systemName: "link")) { _ in
             UIPasteboard.general.string = urlString
         }
-        // 页内 #锚点 仅在预览中跳转，编辑器内不提供无响应的「打开链接」
-        if lowered.hasPrefix("#") {
+        // 页内 #锚点 仅在预览中跳转，编辑器内不提供无响应的「打开链接」。按 Unicode 标量认，理由见 `openMarkdownLink`
+        if urlString.unicodeScalars.first == "#" {
             return UIMenu(options: .displayInline, children: [copyAction])
         }
 

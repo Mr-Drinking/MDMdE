@@ -95,7 +95,7 @@ final class FileActivityTests: XCTestCase {
             try Data("\(name)\n".utf8).write(to: url)
             return url
         }
-        let release = try await hold(sources[1])
+        let release = await occupy(sources[1])
         let target = try env.store.importDestinationSnapshot(.folder("甲夹"))
         env.window.handlePicked(sources, for: .importFiles(into: target))
         try await waitUntil { env.has("甲夹/一.md") && env.window.fileActivities(on: "甲夹").first?.canCancel == true }
@@ -115,7 +115,7 @@ final class FileActivityTests: XCTestCase {
         env.window.openFile("甲夹/另一篇.md")
         let session = try XCTUnwrap(env.window.documentSession(for: "甲夹/另一篇.md"))
         try await waitUntil { session.isLoaded }
-        let release = try await hold(env.documents.appending(path: "甲夹/稿.md"))
+        let release = await occupy(env.documents.appending(path: "甲夹/稿.md"))
         env.window.move(paths: ["甲夹/另一篇.md", "甲夹/稿.md"], toFolder: "乙夹")
         try await waitUntil { env.has("乙夹/另一篇.md") && env.window.fileActivities(on: "甲夹/稿.md").first?.canCancel == true }
         env.window.shared.fileActivities.cancel(try XCTUnwrap(env.window.fileActivities(on: "甲夹/稿.md").first))
@@ -138,7 +138,7 @@ final class FileActivityTests: XCTestCase {
             let session = try XCTUnwrap(env.window.documentSession(for: path))
             try await waitUntil { session.isLoaded }
             // 占着读：写不进去，编辑照常。占着写的话，系统会先锁住编辑，打不进字
-            let lock = try await hold(env.documents.appending(path: path), reading: true)
+            let lock = await occupy(env.documents.appending(path: path), reading: true)
             session.applyExternalBatchReplacement("没存的字\n")
             XCTAssertTrue(session.hasUnsavedChanges)
             env.window.rename(path: path, to: "改了.md")
@@ -274,24 +274,5 @@ final class FileActivityTests: XCTestCase {
             root: root, documents: documents, cloud: cloud, store: store,
             window: WindowModel(shared: SharedAppStore(store: store, defaults: defaults), isPrimaryWindow: false)
         )
-    }
-
-    /// 像别的程序正在写（或者正在读）那样占住一个文件。
-    private func hold(_ url: URL, reading: Bool = false) async throws -> DispatchSemaphore {
-        let release = DispatchSemaphore(value: 0)
-        await withCheckedContinuation { continuation in
-            let occupy: @Sendable (URL) -> Void = { _ in
-                continuation.resume()
-                _ = release.wait(timeout: .now() + holdLimit)
-            }
-            Thread.detachNewThread {
-                if reading {
-                    NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: nil, byAccessor: occupy)
-                } else {
-                    NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: nil, byAccessor: occupy)
-                }
-            }
-        }
-        return release
     }
 }

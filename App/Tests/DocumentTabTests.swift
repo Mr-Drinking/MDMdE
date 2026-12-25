@@ -142,6 +142,21 @@ final class DocumentTabTests: SwipeTestCase {
         }
     }
 
+    /// 「## ⚙️ 设置」的锚点以变体选择符开头，HTML 里照原样写，和 `#` 凑成一个字符：本篇的不当成文件名去问要不要新建，别篇的照常打开。
+    func testRawAnchorsThatStartWithAVariationSelector() async throws {
+        let app = try makeTwoWindowApp(), win = app.first
+        let a = try await app.store.createDocument(in: folder, named: "甲"), b = try await app.store.createDocument(in: folder, named: "乙")
+        win.openFile(a)
+        _ = try await loadedSession(a, in: win)
+        for link in ["#\u{FE0F}-设置", WorkspaceAssetSchemeHandler.origin + "\(folder)/#\u{FE0F}-设置"] {
+            win.openMarkdownLink(link, fromDocument: a, inNewTab: true)
+            XCTAssertNil(win.pendingMissingLocalLink, link)
+            XCTAssertEqual(win.tabs.map(\.currentPage), [.document(a)], link)
+        }
+        win.openMarkdownLink("乙.md#\u{FE0F}-设置", fromDocument: a, inNewTab: true)
+        XCTAssertEqual(win.currentDocument, b)
+    }
+
     /// 编辑着、看着预览、并排着，点链接打开的也是那个样子；大小写对不上、先问一句再打开的也一样。反复点同一个链接不越开越多。
     func testLinksOpenTheWayTheSourceIsShown() async throws {
         let app = try makeTwoWindowApp(), win = app.first

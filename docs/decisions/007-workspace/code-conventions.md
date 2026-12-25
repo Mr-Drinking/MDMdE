@@ -20,7 +20,7 @@
 - 等待期间条件会变（换号、冻结、目标换了），写之前在块里再核对一次；只用`grant.urls`里的地址。iCloud的许可作废了，开始前、几步之间、等协调时发现的都报`FileImportIssue.iCloudUnavailable`，不报成取消。
 - 移动用`grant.moveItem`：`willMoveTo`、移动、`didMoveTo`按这个先后，移动失败不发`didMoveTo`。系统头文件写明`willMoveTo`在iOS上不起作用，照着配对写着没有坏处。
 - 只有同步写法、或者可能一直不回的系统调用（`setUbiquitous`、`trashItem`、取iCloud容器地址、扫目录）用`FileCoordination.offPool`挪到另一条专用队列，执行期间取消不了。前两个会改磁盘，用`offPoolUnlessCancelled`：还没开始就取消了便不做；开始以后由系统自己协调，等提供器也算在做。它们外面仍不包协调（见[文件操作](file-operations.md#删除)）。
-- **主线程上不协调，也不列目录。** 没打开的文稿取正文用`WorkspaceStore.loadText`；查重名、取名用`findEntry`、`hasConflictingEntry`、`findUniqueFileName`，移进iCloud以前找`.git`用`rejectGitRepositories`，都在后台；命名框里的建议名照索引算，真正建的时候再判重。`directoryEntryNames`在主线程上调会触发断言。主线程停没停住用`MainThreadTests`量。
+- **主线程上不协调，也不列目录。** 没打开的文稿取正文用`WorkspaceStore.loadText`，在后台看很多篇用`SharedAppStore.documentTexts(of:)`加`MarkdownCore.DocumentSweep`；打开着的用编辑器里的字，不去协调着读它：那会逼着它先存盘。查重名、取名用`findEntry`、`hasConflictingEntry`、`findUniqueFileName`，移进iCloud以前找`.git`用`rejectGitRepositories`，都在后台；命名框里的建议名照索引算，真正建的时候再判重。`directoryEntryNames`在主线程上调会触发断言。主线程停没停住用`MainThreadTests`量。
 - 时序用包里的`FileCoordinationTests`（真协调器、假协调器和随机交错，`MDMDE_COORDINATION_SEED`、`MDMDE_COORDINATION_SEQUENCES`），各个文件操作的接线用`FileCoordinationIntegrationTests`。iCloud和第三方提供器响应慢时的表现真机**未验证**。
 
 ## iCloud的同步状态
@@ -53,7 +53,7 @@
 
 ## 预览前端
 
-- 正式工程直接打包`Web/Preview/dist/`。前端按白名单生成`index.html`、`preview.js`、`preview.css`、`third-party-notices.json`和`vendor/`。演示页和供人阅读的声明放在包外。声明的生成与核对见[ADR-009](../009-license/notices.md)。
+- 正式工程直接打包`Web/Preview/dist/`。前端按白名单生成`index.html`、`preview.js`、`preview.css`、`links.js`（断链检查用，网页不加载）、`third-party-notices.json`和`vendor/`。演示页和供人阅读的声明放在包外。声明的生成与核对见[ADR-009](../009-license/notices.md)。
 - 仓库顶层的`samples/`单独打包给Debug和DeviceBench，正式工程只在Release移除它。测试服务器和DeviceBench把`/samples/`映射到各自的样例目录，文稿里的相对路径随文稿解析。
 - `node Web/Preview/build.mjs --check`在系统临时目录重建，逐项核对整个`dist/`和同级的`THIRD-PARTY-NOTICES.md`，包括名称、类型和文件字节。检查结束后清理临时目录，遇到差异返回失败并保留原产物。
 - 普通构建在`Web/Preview/`下的临时目录中生成并校验全部产物，再依次替换`dist/`和声明文件。声明替换失败时还原旧资源目录。

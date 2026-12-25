@@ -2,13 +2,14 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 用无头 WebKit 实测预览页：功能覆盖、HTML/MathJax 安全过滤、内容安全策略、滚动同步精度、长文耗时。
+// 用无头 WebKit 实测预览页：功能覆盖、HTML/MathJax 安全过滤、内容安全策略、滚动同步精度、长文耗时，链接分析和渲染结果一致。
 // 用法：node test/verify.mjs（先执行node build.mjs），加--serve只启动本地演示。
 // 需要 Playwright WebKit。结果打印到终端，截图存到系统临时目录（不写入仓库）。
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +19,7 @@ const dist = fs.realpathSync(path.join(root, 'dist'));
 const samples = fs.realpathSync(path.resolve(root, '../../samples'));
 const demo = path.join(root, 'public/demo.html');
 assert.deepEqual(fs.readdirSync(dist).sort(),
-  ['index.html', 'preview.css', 'preview.js', 'third-party-notices.json', 'vendor'],
+  ['index.html', 'links.js', 'preview.css', 'preview.js', 'third-party-notices.json', 'vendor'],
   'dist/只放App运行时需要的文件');
 
 const TYPES = {
@@ -707,6 +708,185 @@ assert.deepEqual(themesAfterSwitch, Array(diagramCount).fill('dark'), 'render() 
 assert.equal(formulasRendered, true, '切换深浅色不应打断公式的按需渲染');
 assert.equal(themeStatsBack.diagrams, diagramCount);
 assert.deepEqual(themesBack, Array(diagramCount).fill('light'), '切回浅色后不应拿到串色的缓存');
+
+// ---- 10. 链接分析（links.js）和预览渲染出来的逐一比 ----
+// App 的断链检查、反向链接靠它。App 里跑在 JSContext，没有网页对象，这里也放进空的环境里跑。
+// 预览里点得动的才算链接，一个不能多、一个不能少；标题的锚点也一样。脚注自己生成的链接不算。
+const linksWorld = vm.createContext({});
+vm.runInContext(fs.readFileSync(path.join(dist, 'links.js'), 'utf8'), linksWorld);
+const analyzeLinks = (text) => JSON.parse(linksWorld.MDLinks.analyze(text));
+const linkCases = String.raw`---
+tags: [甲, 乙]
+---
+# 🚀 开始
+## Q & A
+## Q & A
+### ![图标](a.png) ${'`'}代码${'`'}、$x^2$
+
+[一](a%20b.md)[二](<a b.md>)[转义](a\(1\).md)[实体](a&amp;b.md)[空的]()[查询](a.md?raw=1#节)[锚点](#开始)
+[跨行
+文字](b.md "标题")，[地址换行](
+c.md)，[引用][Ref]，[ref]，[没有定义][nope]，write[s]，README.md，https://example.com/a.md
+
+> 引用里[换
+> 行](d.md)
+
+> [!NOTE]
+> 提示块[三](e.md)
+
+| 表 | 头 |
+| --- | --- |
+| [a\|b](f.md) | [同样](g.md) [同样](g.md) |
+
+- [ ] 任务[四](h.md)
+  [![图](i.png)](j.md)
+
+<p><a href="k.md?a=1&amp;b=2"><img src='l.png'></a><!-- <img src="no.png"> --><video src="m.mp4" poster="n.png"></video></p>
+
+行内<a href=o.md>五</a>和<!-- [注释](no.md) --><img src="p.png" alt="[x](no.md)">，行内脚注^[里面[六](q.md)]，脚注[^1]
+
+脚注套脚注^[外面^[头一个不显示[九](no.md)]和^[第二个[十](u.md)]]，图片说明里的![图^[说明[十一](v.md)]](w.png)
+
+${'`'}[代码](no.md)${'`'}，$f[x](no.md)$，\([y](no.md)\)，\[不是](r.md)，[脚本](javascript:alert(1))
+
+$$
+\left[ a \right](no.md)
+$$
+
+    [缩进代码](no.md)
+
+[ref]: s.md
+[没用到]: no.md
+
+[^1]: 脚注里[七](t.md)
+[^2]: 没引用的脚注[八](no.md)
+`;
+// 不规范的、看不见的 HTML：浏览器怎么认，这里就得怎么认
+const htmlCases = String.raw`<p align="center"><img src="a.png"width="200"><img src="b.png" src="no.png"><img alt="他说"好"的图" src="c.png">
+<a href=d.md?x=1>甲</a><img/src="e.png"/width=2><a @click="x" 名="y" HREF="f.md">乙</a><a href>空的</a></p>
+
+<div><!-- <a href="no.md">x</a> --!><a href="g.md">丙</a><!--><a href="h.md">丁</a><?php echo "<a href=no.md>" ?><!X y><a href="i.md">戊</a></div>
+
+<table>
+<tr><td><a href="j.md">己</a></td></tr>
+<!--
+<tr><td><a href="no.md">x</a></td></tr>
+
+<tr><td><a href="no.md">x</a></td></tr>
+
+[藏着](no.md)![藏着](no.png)
+
+# 藏着的标题
+
+-->
+
+<p>-->
+</table>
+
+## 露出来的标题
+
+${['script', 'style', 'textarea', 'title', 'noscript', 'iframe', 'xmp', 'template', 'noembed', 'noframes'].map((tag) => `<${tag}>
+s = '<img src="' + base + '/no.png">';
+
+t = "<a href='no.md'>x</a>"; [x](no.md)
+
+</${tag}>
+
+字<${tag}><a href="no.md">x</a></${tag}>[${tag}后面](${tag}.md)
+`).join('\n')}
+<constructor name="x" length="3"><a href="k.md">庚</a></constructor>
+
+> [!NOTE] 见<a href="l.md">辛</a>和[不是](no.md)
+> [壬](m.md)
+
+<div>
+<!没有收尾
+
+[癸](n.md)
+`;
+const linkTexts = [['各种写法', linkCases], ['怪HTML', htmlCases], ...fs.readdirSync(samples).filter((name) => name.endsWith('.md')).sort()
+  .map((name) => [name, fs.readFileSync(path.join(samples, name), 'utf8')])];
+report.linkAnalysis = {};
+for (const [name, text] of linkTexts) {
+  const rendered = await page.evaluate((t) => {
+    const box = document.createElement('template');
+    box.innerHTML = window.MDPreview.toHtml(t);
+    const links = [];
+    for (const [selector, attribute] of [['a[href], area[href]', 'href'], ['img, video, audio, source, track', 'src'], ['video', 'poster']]) {
+      for (const el of box.content.querySelectorAll(selector)) {
+        if (el.hasAttribute(attribute) && !el.matches('.footnote-ref a, .footnote-backref')) links.push(el.getAttribute(attribute));
+      }
+    }
+    return { links, headings: Array.from(box.content.querySelectorAll('h1, h2, h3, h4, h5, h6'), (el) => el.id) };
+  }, text);
+  const analyzed = analyzeLinks(text);
+  const isLocal = (href) => !/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(href);
+  const local = (hrefs) => hrefs.filter(isLocal).sort();
+  assert.deepEqual(local(analyzed.links.map((link) => link.href)), local(rendered.links), `${name}：链接应和预览一致`);
+  const headings = analyzed.anchors.filter((anchor) => anchor.kind === 'heading').map((anchor) => `user-content-${anchor.id}`);
+  assert.deepEqual(headings, rendered.headings, `${name}：标题锚点应和预览一致`);
+  for (const link of analyzed.links) assert.ok(link.length > 0, `${name}：没有找到 ${link.href} 在哪儿`);
+  report.linkAnalysis[name] = { 链接: local(rendered.links).length, 标题: headings.length };
+}
+assert.equal(report.linkAnalysis.各种写法.链接, 31, '两边都少认了也要看得出来');
+assert.equal(report.linkAnalysis.怪HTML.链接, 25, '两边都少认了也要看得出来');
+assert.ok(report.linkAnalysis['long-100k.md'].标题 > 50);
+assert.ok(analyzeLinks('<div><noscript>没有收尾</div>\n\n[后面](a.md)\n').links.some((link) => link.href === 'a.md'), '没有收尾的<noscript>只藏到外层标签为止，后面的不能丢');
+
+// 每个链接写在哪儿：⟦⟧ 圈出真正的链接，去掉以后才是正文。一样的字在代码、图片、别的链接里也有，不能指到那里去
+const marked = String.raw`| 写法 | 效果 |
+| --- | --- |
+| ${'`'}[文字](a.md)${'`'} | ⟦[文字](a.md)⟧ |
+| ⟦[甲\|乙](a.md)⟧ | ${'`'}[甲\|乙](a.md)${'`'}⟦[甲\|乙](a.md)⟧ |
+
+${'`'}[文字](a.md)${'`'}\[文字](a.md)$[文字](a.md)$
+⟦[文字](a.md)⟧和⟦[文字](a.md)⟧
+
+⟦![图](a.png)⟧，原图见⟦[图](a.png)⟧，⟦[⟦![图](a.png)⟧](a.png)⟧
+
+见⟦[手册][m]⟧，下文简称⟦[m]⟧。⟦[手册
+  手册](a.md)⟧和⟦[手册
+手册](a.md)⟧
+
+> 第一行⟦[手册
+> 　手册](a.md)⟧
+> - [ ] ${'`'}[手册](a.md)${'`'}⟦[手册](a.md)⟧
+
+第一章⟦[书](a.md)⟧，^[脚注⟦[书](a.md)⟧]
+
+第二章^[参考⟦[书](a.md)⟧第3页，⟦<a href="a.md">⟧书</a>]⟦[书](a.md)⟧^[又见⟦[书](a.md)⟧]，⟦<a href="a.md">⟧书</a>
+
+套着的^[外^[不显示[书](a.md)]^[显示⟦[书](a.md)⟧]]⟦![书^[⟦[书](a.md)⟧]](a.png)⟧⟦[书](a.md)⟧
+
+> [!NOTE] 标题里⟦<a href="a.md">⟧书</a>和[书](a.md)
+> 正文⟦<a href="a.md">⟧书</a>⟦[书](a.md)⟧
+>
+> 第二段⟦[书](a.md)⟧
+
+<!-- <a href="a.md"> --><!-- 注释 -->⟦<a href="a.md">⟧书</a>
+
+[m]: a.md
+`;
+const expected = [];
+const opened = [];
+let unmarked = '';
+for (const char of marked) {
+  if (char === '⟦') opened.push(unmarked.length);
+  else if (char === '⟧') { const start = opened.pop(); expected.push([start, unmarked.slice(start), unmarked.slice(0, start).split('\n').length - 1]); } else unmarked += char;
+}
+assert.deepEqual(
+  analyzeLinks(unmarked).links.map(({ start, length, line }) => [start, unmarked.slice(start, start + length), line]),
+  expected.sort((a, b) => a[0] - b[0]), '每个链接都应指到自己写的地方',
+);
+
+// 哪些锚点跳得到：同一张表，这里问预览，包测试 LinkAnalyzerTests 问断链检查用的 reaches
+for (const { markdown, reaches, misses } of JSON.parse(fs.readFileSync(new URL('anchors.json', import.meta.url), 'utf8'))) {
+  const jumps = await page.evaluate(async ({ text, ids }) => {
+    await window.MDPreview.render(text);
+    return ids.filter((id) => window.MDPreview.scrollToAnchor(id, { behavior: 'instant' }));
+  }, { text: markdown, ids: [...reaches, ...misses] });
+  assert.deepEqual(jumps, reaches, `${JSON.stringify(markdown)}：跳得到的应和表里一致`);
+}
 
 report.过滤测试阶段的日志 = problems.filter((p) => p.phase === '过滤测试').map((p) => p.text.slice(0, 90));
 report.控制台错误 = problems.filter((p) => p.phase === '常规').map((p) => p.text);

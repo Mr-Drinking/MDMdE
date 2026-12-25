@@ -168,27 +168,32 @@ extension WorkspaceStore {
         under root: URL,
         allowICloudPlaceholder: Bool = false
     ) -> Bool {
-        var current = root
-        for (index, component) in relativeComponents.enumerated() {
-            let next = current.appending(path: component)
-            if let actualName = (try? next.resourceValues(forKeys: [.nameKey]))?.name,
-               actualName == component
-            {
-                current = next
-                continue
+        presence(ofExactCasePath: relativeComponents, under: root, allowICloudPlaceholder: allowICloudPlaceholder) == .present
+    }
+
+    /// 同上，另外分清确实没有和读不出。会读盘，放后台。
+    nonisolated static func presence(
+        ofExactCasePath components: [String], under root: URL, allowICloudPlaceholder: Bool = false
+    ) -> DiskPresence {
+        func look(for name: String, in folder: URL) -> DiskPresence {
+            do {
+                return try folder.appending(path: name).resourceValues(forKeys: [.nameKey]).name == name ? .present : .absent
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                return .absent
+            } catch {
+                return .unknown
             }
-            if allowICloudPlaceholder, index == relativeComponents.count - 1 {
-                let placeholderName = ICloudPlaceholder.placeholderName(forRealFileName: component)
-                let placeholderURL = current.appending(path: placeholderName)
-                if let actualName = (try? placeholderURL.resourceValues(forKeys: [.nameKey]))?.name,
-                   actualName == placeholderName
-                {
-                    return true
-                }
-            }
-            return false
         }
-        return true
+        var current = root
+        for (index, component) in components.enumerated() {
+            var found = look(for: component, in: current)
+            if found == .absent, allowICloudPlaceholder, index == components.count - 1 {
+                found = look(for: ICloudPlaceholder.placeholderName(forRealFileName: component), in: current)
+            }
+            guard found == .present else { return found }
+            current = current.appending(path: component)
+        }
+        return .present
     }
 
     /// 这个目录本身是不是 Git 仓库（里面直接有 `.git`）。合成工作区列表时用。

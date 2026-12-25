@@ -42,12 +42,13 @@
 
 ## 文件名
 
-- **大小写**：iOS真机内置APFS区分大小写，模拟器（macOS）、多数外接盘和SMB不区分，iCloud云盘在同步层按不区分大小写判重。统一口径：
+- **大小写**：iOS真机内置APFS区分大小写，多数外接盘和SMB不区分，iOS 27.3的模拟器里也区分（宿主机的卷不区分，在Mac上直接看是另一个结果），iCloud云盘在同步层按不区分大小写判重。统一口径：
   - 保留大小写；写操作（新建、改名、导入、移动、粘贴、附件取名）按同目录不区分大小写判重（`MarkdownCore.FileNameCollisionRules`、`ExternalDocumentRules.uniqueName`），不在真机上造出只差大小写的同名项。协调建文件、目录时在锁里复查大小写冲突；批内替换也拦大小写撞名。
   - 只改大小写的重命名放行；外接盘或第三方提供器拒绝原地改名时经临时名两步改名，两步在同一次协调里连着做，中间不等、不会遇上冻结，失败改回原名。iCloud云盘上的表现**未验证**。
   - 扫描索引、会话池和已有目录按精确大小写保留，不统一转小写。判断两个URL是不是同一个文件或父子目录用`URLResourceKey.fileResourceIdentifierKey`。
   - 读与引用严格对齐磁盘真实大小写：预览媒体（`WorkspaceAssetSchemeHandler`）和文稿内链接跳转（`MarkdownCore.LocalLinkMatch`）严格校验，免得在模拟器上掩盖真机和GitHub上会断的链接；链接只差大小写时弹窗提示真实文稿、可直接打开，不引导新建撞名文件。地址栏和搜索先精确、后不区分大小写兜底。
-  - 以后接链接语言服务，宿主的`stat`也要逐段核对真实大小写；接libgit2时注意模拟器探测到`core.ignorecase = true`，真机是`false`。
+  - 断链检查也逐段核对真实大小写（`WorkspaceStore.presence(ofExactCasePath:under:)`，[ADR-004](../004-language-service.md)）。
+  - 接libgit2时注意`core.ignorecase`：它建仓库时拿改了大小写的文件名试一次，iOS 27.3的模拟器里照这个办法试出来是区分的（没有跑libgit2本身），和真机一样；在Mac上建好拷进来的仓库里写着`true`。
 - **NFC与路径身份**：NFC与大小写判断集中在`MarkdownCore.PathIdentity`，口径不变（保留磁盘精确大小写，写盘判重和收藏同步按不区分大小写的NFC规范身份比较，仅大小写/NFC写法变化由`PathIdentity.isCaseOrNFCOnlyChange`识别）。判断不看卷区不区分大小写。新建和改名统一NFC规范化。
 - **不许出现的字符**只有Unicode一般类别Cc的控制符（U+0000–001F、U+007F–009F）和各种换行（含U+2028、U+2029）；Cf格式字符全部放行（零宽连接符组合的表情、带U+200C的波斯文等），和APFS、Finder一致。判断只在`MarkdownCore.FileNameCollisionRules.isDisallowedControlScalar`一处，文件和文件夹名、附件文件夹名、附件名、冲突副本里的设备名都调它。双向控制符和只由零宽字符组成的名字有意不拦。
 - 不许把含`.git`的文件夹移入、拷贝或导入iCloud（见[icloud-and-sync.md](icloud-and-sync.md)）。

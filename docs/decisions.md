@@ -18,7 +18,7 @@
 | ADR-001 | 编辑器内核：UITextView + TextKit 2（已定） | [001-editor-textkit2.md](decisions/001-editor-textkit2.md) |
 | ADR-002 | 高亮与语义化样式：段落级、只影响显示（已定） | [002-semantic-styling.md](decisions/002-semantic-styling.md) |
 | ADR-003 | 预览管线：WKWebView里的markdown-it（已验证） | [003-preview-pipeline.md](decisions/003-preview-pipeline.md) |
-| ADR-004 | 链接语言服务的运行环境：JSContext（已验证） | [004-language-service.md](decisions/004-language-service.md) |
+| ADR-004 | 链接：断链检查、反向链接、补全、改名同步引用 | [004-language-service.md](decisions/004-language-service.md) |
 | ADR-005 | Git：libgit2，首版只做HTTPS（已定方向） | [005-git-libgit2.md](decisions/005-git-libgit2.md) |
 | ADR-006 | 主界面与标签页：纯SwiftUI优先 + Safari式总览（已定） | [006-main-ui-tabs.md](decisions/006-main-ui-tabs.md) |
 | ADR-007 | 工作区与文件（分八篇：打开与工作区、会话与保存、弹窗和横幅、文件操作、iCloud与同步、文件索引与挂载、数据安全、代码约定） | [007-workspace/](decisions/007-workspace/README.md) |

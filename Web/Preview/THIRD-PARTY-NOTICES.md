@@ -67,7 +67,7 @@ npm packages that another package bundled into its own files (such as mhchempars
 | [dagre-d3-es](https://github.com/tbo47/dagre-es) | 7.0.14 | MIT | vendor/mermaid.min.js |
 | [dayjs](https://day.js.org) | 1.11.23 | MIT | vendor/mermaid.min.js |
 | [dompurify](https://github.com/cure53/DOMPurify) | 3.5.1 | Apache-2.0（原文 `(MPL-2.0 OR Apache-2.0)`，选用 Apache-2.0） | preview.js、vendor/mermaid.min.js |
-| [entities](https://github.com/fb55/entities) | 8.1.0 | BSD-2-Clause | preview.js |
+| [entities](https://github.com/fb55/entities) | 8.1.0 | BSD-2-Clause | preview.js、links.js |
 | [es-toolkit](https://es-toolkit.dev) | 1.53.2 | MIT | vendor/mermaid.min.js |
 | [github-markdown-css](https://github.com/sindresorhus/github-markdown-css) | 5.9.0 | MIT | vendor/github-markdown.css |
 | [highlight.js](https://highlightjs.org/) | 11.12.0 | BSD-3-Clause | preview.js、preview.css |
@@ -75,24 +75,24 @@ npm packages that another package bundled into its own files (such as mhchempars
 | [khroma](https://github.com/fabiospampinato/khroma) | 2.1.0 | MIT | vendor/mermaid.min.js |
 | [layout-base](https://github.com/iVis-at-Bilkent/layout-base#readme) | 1.0.2 | MIT | vendor/mermaid.min.js |
 | [layout-base](https://github.com/iVis-at-Bilkent/layout-base#readme) | 2.0.1 | MIT | vendor/mermaid.min.js |
-| [linkify-it](https://github.com/markdown-it/linkify-it) | 6.1.0 | MIT | preview.js |
+| [linkify-it](https://github.com/markdown-it/linkify-it) | 6.1.0 | MIT | preview.js、links.js |
 | [lodash-es](https://lodash.com/custom-builds) | 4.18.1 | MIT | vendor/mermaid.min.js |
-| [markdown-it](https://github.com/markdown-it/markdown-it) | 15.0.3 | MIT | preview.js |
-| [markdown-it-footnote](https://github.com/markdown-it/markdown-it-footnote) | 4.0.0 | MIT | preview.js |
-| [markdown-it-front-matter](https://github.com/ParkSB/markdown-it-front-matter) | 0.2.4 | MIT | preview.js |
-| [markdown-it-github-alerts](https://github.com/antfu/markdown-it-github-alerts#readme) | 1.0.1 | MIT | preview.js |
-| [markdown-it-task-lists](https://github.com/revin/markdown-it-task-lists#readme) | 2.1.1 | ISC | preview.js |
+| [markdown-it](https://github.com/markdown-it/markdown-it) | 15.0.3 | MIT | preview.js、links.js |
+| [markdown-it-footnote](https://github.com/markdown-it/markdown-it-footnote) | 4.0.0 | MIT | preview.js、links.js |
+| [markdown-it-front-matter](https://github.com/ParkSB/markdown-it-front-matter) | 0.2.4 | MIT | preview.js、links.js |
+| [markdown-it-github-alerts](https://github.com/antfu/markdown-it-github-alerts#readme) | 1.0.1 | MIT | preview.js、links.js |
+| [markdown-it-task-lists](https://github.com/revin/markdown-it-task-lists#readme) | 2.1.1 | ISC | preview.js、links.js |
 | [marked](https://marked.js.org) | 16.4.2 | MIT | vendor/mermaid.min.js |
 | [mathjax](https://github.com/mathjax/MathJax) | 4.1.3 | Apache-2.0 | vendor/mathjax/tex-svg.js、vendor/mathjax/ui/safe.js、vendor/mathjax/a11y/assistive-mml.js、vendor/mathjax/input/tex/extensions/cases.js、vendor/mathjax/input/tex/extensions/centernot.js、vendor/mathjax/input/tex/extensions/colortbl.js、vendor/mathjax/input/tex/extensions/empheq.js、vendor/mathjax/input/tex/extensions/gensymb.js、vendor/mathjax/input/tex/extensions/mathtools.js、vendor/mathjax/input/tex/extensions/textcomp.js、vendor/mathjax/input/tex/extensions/upgreek.js、vendor/mathjax/input/tex/extensions/action.js、vendor/mathjax/input/tex/extensions/amscd.js、vendor/mathjax/input/tex/extensions/bbox.js、vendor/mathjax/input/tex/extensions/boldsymbol.js、vendor/mathjax/input/tex/extensions/braket.js、vendor/mathjax/input/tex/extensions/bussproofs.js、vendor/mathjax/input/tex/extensions/cancel.js、vendor/mathjax/input/tex/extensions/color.js、vendor/mathjax/input/tex/extensions/enclose.js、vendor/mathjax/input/tex/extensions/extpfeil.js、vendor/mathjax/input/tex/extensions/html.js、vendor/mathjax/input/tex/extensions/mhchem.js、vendor/mathjax/input/tex/extensions/unicode.js、vendor/mathjax/input/tex/extensions/verb.js |
-| [mdurl](https://github.com/markdown-it/mdurl) | 2.1.0 | MIT | preview.js |
+| [mdurl](https://github.com/markdown-it/mdurl) | 2.1.0 | MIT | preview.js、links.js |
 | [mermaid](https://github.com/mermaid-js/mermaid) | 12.4.1 | MIT | vendor/mermaid.min.js |
 | [mhchemparser](https://github.com/mhchem/mhchemParser) | 4.2.1 | Apache-2.0 | vendor/mathjax/input/tex/extensions/mhchem.js |
 | [New Computer Modern（MathJax 转换的 SVG 字形）](https://ctan.org/pkg/newcomputermodern) | 4.1.3 | LPPL-1.3c | vendor/mathjax/tex-svg.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/PUA.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/accents-b-i.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/accents.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/arabic.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/arrows.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/braille-d.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/braille.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/calligraphic.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/cherokee.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/cyrillic-ss.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/cyrillic.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/devanagari.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/double-struck.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/fraktur.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/greek-ss.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/greek.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/hebrew.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/latin-b.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/latin-bi.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/latin-i.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/latin.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/marrows.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/math.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/monospace-ex.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/monospace-l.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/monospace.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/mshapes.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/phonetics-ss.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/phonetics.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/sans-serif-b.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/sans-serif-bi.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/sans-serif-ex.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/sans-serif-i.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/sans-serif-r.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/sans-serif.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/script.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/shapes.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/symbols-b-i.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/symbols.js、vendor/mathjax/fonts/mathjax-newcm-font/svg/dynamic/variants.js、vendor/mathjax/fonts/mathjax-mhchem-font-extension/svg.js |
-| [punycode.js](https://mths.be/punycode) | 2.3.1 | MIT | preview.js |
+| [punycode.js](https://mths.be/punycode) | 2.3.1 | MIT | preview.js、links.js |
 | [roughjs](https://roughjs.com) | 4.6.6 | MIT | vendor/mermaid.min.js |
 | [stylis](https://github.com/thysultan/stylis.js) | 4.4.0 | MIT | vendor/mermaid.min.js |
 | [ts-dedent](https://github.com/tamino-martinius/node-ts-dedent) | 2.3.0 | MIT | vendor/mermaid.min.js |
-| [uc.micro](https://github.com/markdown-it/uc.micro) | 3.0.0 | MIT | preview.js |
+| [uc.micro](https://github.com/markdown-it/uc.micro) | 3.0.0 | MIT | preview.js、links.js |
 | [yaml](https://eemeli.org/yaml/) | 2.9.1 | ISC | preview.js |
 
 ---
@@ -3712,7 +3712,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 - 许可证：BSD-2-Clause
 - 来源：https://github.com/fb55/entities
-- 所在文件：preview.js
+- 所在文件：preview.js、links.js
 
 LICENSE：
 
@@ -4014,7 +4014,7 @@ SOFTWARE.
 
 - 许可证：MIT
 - 来源：https://github.com/markdown-it/linkify-it
-- 所在文件：preview.js
+- 所在文件：preview.js、links.js
 
 LICENSE：
 
@@ -4109,7 +4109,7 @@ terms above.
 
 - 许可证：MIT
 - 来源：https://github.com/markdown-it/markdown-it
-- 所在文件：preview.js
+- 所在文件：preview.js、links.js
 
 LICENSE：
 
@@ -4144,7 +4144,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 - 许可证：MIT
 - 来源：https://github.com/markdown-it/markdown-it-footnote
-- 所在文件：preview.js
+- 所在文件：preview.js、links.js
 
 LICENSE：
 
@@ -4179,7 +4179,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 - 许可证：MIT
 - 来源：https://github.com/ParkSB/markdown-it-front-matter
-- 所在文件：preview.js
+- 所在文件：preview.js、links.js
 
 LICENSE：
 
@@ -4214,7 +4214,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 - 许可证：MIT
 - 来源：https://github.com/antfu/markdown-it-github-alerts#readme
-- 所在文件：preview.js
+- 所在文件：preview.js、links.js
 
 LICENSE：
 
@@ -4248,7 +4248,7 @@ SOFTWARE.
 
 - 许可证：ISC
 - 来源：https://github.com/revin/markdown-it-task-lists#readme
-- 所在文件：preview.js
+- 所在文件：preview.js、links.js
 
 LICENSE：
 
@@ -4546,7 +4546,7 @@ LICENSE：
 
 - 许可证：MIT
 - 来源：https://github.com/markdown-it/mdurl
-- 所在文件：preview.js
+- 所在文件：preview.js、links.js
 
 LICENSE：
 
@@ -5141,7 +5141,7 @@ in that place. In the absence of an unequivocal list it might be impossible for 
 
 - 许可证：MIT
 - 来源：https://mths.be/punycode
-- 所在文件：preview.js
+- 所在文件：preview.js、links.js
 
 LICENSE-MIT.txt：
 
@@ -5276,7 +5276,7 @@ SOFTWARE.
 
 - 许可证：MIT
 - 来源：https://github.com/markdown-it/uc.micro
-- 所在文件：preview.js
+- 所在文件：preview.js、links.js
 
 LICENSE.txt：
 

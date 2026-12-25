@@ -8,11 +8,11 @@ import XCTest
 
 @available(macOS 15, *)
 final class TextSearchTests: XCTestCase {
-    private func sources(_ paths: [String]) -> [TextSearch.Source] { paths.map { .init(path: $0, text: nil) } }
+    private func sources(_ paths: [String]) -> [DocumentSweep.Source] { paths.map { .init(path: $0, text: nil) } }
 
     /// 查完为止，交出来的最后一份；中途每交一次调一次 `each`。
     private static func last(
-        _ needle: String, _ sources: [TextSearch.Source], each: @Sendable ([TextSearch.Hit]) -> Void = { _ in },
+        _ needle: String, _ sources: [DocumentSweep.Source], each: @Sendable ([TextSearch.Hit]) -> Void = { _ in },
         reading read: @escaping @Sendable (String) async -> String?
     ) async -> [TextSearch.Hit]? {
         var last: [TextSearch.Hit]?
@@ -25,7 +25,7 @@ final class TextSearchTests: XCTestCase {
 
     func testHitsComeInPathOrderFromOpenAndSavedDocuments() async {
         let onDisk = ["乙/2.md": "苹果\n梨\n青苹果", "乙/10.md": "苹果"]
-        let list = [TextSearch.Source(path: "甲.md", text: "梨\nApple 苹果")] + sources(["乙/10.md", "乙/2.md", "读不出.md"])
+        let list = [DocumentSweep.Source(path: "甲.md", text: "梨\nApple 苹果")] + sources(["乙/10.md", "乙/2.md", "读不出.md"])
         var last: [TextSearch.Hit] = []
         for await hits in TextSearch.hits(for: "苹果", in: list, reading: { onDisk[$0] }) { last = hits }
         XCTAssertEqual(last, [
@@ -41,7 +41,7 @@ final class TextSearchTests: XCTestCase {
     /// 卡住的比同时读的还多：等一会儿就让出位置，别的都出来；一直没读完，也就一直没结束。取消了马上停。
     func testStuckDocumentsDoNotHideTheOthers() async {
         // 卡住的排在前面，先占满位置
-        let stuck = (0..<TextSearch.concurrentReads + 3).map { "a/\($0).md" }, free = (0..<30).map { "b/\($0).md" }
+        let stuck = (0..<DocumentSweep.concurrentReads + 3).map { "a/\($0).md" }, free = (0..<30).map { "b/\($0).md" }
         let cancelled = Mutex(0)
         let read: @Sendable (String) async -> String? = { path in
             guard path.hasPrefix("a/") else { return "苹果" }
@@ -73,7 +73,7 @@ final class TextSearchTests: XCTestCase {
         var last: [TextSearch.Hit]?
         for await hits in TextSearch.hits(for: "苹果", in: sources((0..<200).map { "\($0).md" }), reading: read) { last = hits }
         XCTAssertEqual(last, [], "没找到也要交一次，好换掉上一个词的结果")
-        XCTAssertLessThanOrEqual(state.withLock { $0.most }, TextSearch.concurrentReads)
+        XCTAssertLessThanOrEqual(state.withLock { $0.most }, DocumentSweep.concurrentReads)
         XCTAssertGreaterThan(state.withLock { $0.most }, 1)
     }
 
@@ -88,5 +88,19 @@ final class TextSearchTests: XCTestCase {
         XCTAssertEqual(last.count, TextSearch.limit)
         XCTAssertLessThan(reads.withLock { $0 }, 50, "够了就不再读")
         for await _ in TextSearch.hits(for: "苹果", in: [], reading: read) {}
+    }
+
+    /// 够数就停时，留下的总是排在前面的几篇：开着的几篇一起查，谁先查完不能决定列出谁。按回车打开的是第一处。
+    func testTheLimitKeepsTheFirstOpenDocuments() async {
+        let text = Array(repeating: "苹果", count: 150).joined(separator: "\n")
+        let open = (0..<10).map { DocumentSweep.Source(path: "0\($0).md", text: text) }
+        // 盘上那几篇读得慢，不等它们
+        let read: @Sendable (String) async -> String? = { _ in try? await Task.sleep(for: .seconds(2)); return nil }
+        let start = ContinuousClock.now
+        for _ in 0..<30 {
+            let last = await Self.last("苹果", open + sources(["00 盘上.md", "1.md"]), reading: read) ?? []
+            XCTAssertEqual(last.map(\.path), Array(repeating: "00.md", count: 150) + Array(repeating: "01.md", count: 50))
+        }
+        XCTAssertLessThan(start.duration(to: .now), .seconds(10))
     }
 }

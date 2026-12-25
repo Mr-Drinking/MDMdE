@@ -67,23 +67,10 @@ extension WindowModel {
     }
 
     private func searchText(_ needle: String) async {
-        // 尚未下载的云端文件跳过，不触发静默全量下载
-        var urls: [String: URL] = [:]
-        var sources: [TextSearch.Source] = []
-        for path in store.files where store.isEditableTextFile(path) {
-            if let session = sessions.existingSession(for: path), session.isLoaded {
-                sources.append(.init(path: path, text: session.currentText))
-            } else if !store.isCloudOnlyFile(path), let url = store.url(for: path) {
-                urls[path] = url
-                sources.append(.init(path: path, text: nil))
-            }
-        }
+        let texts = shared.documentTexts(of: store.files.lazy.filter { [store] in store.isEditableTextFile($0) })
         // 查的时候文件夹可能换了名字
         let names = store.folderNames()
-        let results = TextSearch.hits(for: needle, in: sources) { [urls] path in
-            guard let url = urls[path] else { return nil }
-            return try? await WorkspaceStore.loadText(from: url)
-        }
+        let results = TextSearch.hits(for: needle, in: texts.sources, reading: texts.read)
         for await hits in results {
             guard !Task.isCancelled else { return }
             searchedText = needle

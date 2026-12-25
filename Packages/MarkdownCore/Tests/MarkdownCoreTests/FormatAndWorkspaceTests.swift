@@ -274,6 +274,12 @@ final class WorkspaceLogicTests: XCTestCase {
             LocalLinkMatch.resolve("Guide", from: "MDMdE/Docs/Note.MD", files: files, folders: folders),
             .exact("MDMdE/Docs/Guide.md")
         )
+        // HTML 里写的锚点没有编码，`#` 后面可能紧跟着变体选择符
+        XCTAssertEqual(
+            LocalLinkMatch.resolve("Guide.md#\u{FE0F}-设置", from: "MDMdE/Docs/Note.MD", files: files, folders: folders),
+            .exact("MDMdE/Docs/Guide.md")
+        )
+        XCTAssertEqual(LocalLinkMatch.resolve("a.MD", from: "MDMdE/b.md", files: ["MDMdE/a.MD.md"]), .exact("MDMdE/a.MD.md"), "省了`.md`的名字自己也像带着")
         // 仅大小写不同：报 caseMismatch 而不是静默打开或建议新建撞名文件
         XCTAssertEqual(
             LocalLinkMatch.resolve("../readme.md", from: "MDMdE/Docs/Guide.md", files: files, folders: folders),

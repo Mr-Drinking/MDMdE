@@ -22,6 +22,8 @@
   （`MarkdownCore`的`String.utf16Units`）。先`makeContiguousUTF8()`没有用，光转换就要45毫秒。
   - 按码元看和按`Character`看，结果会不一样：`Character`把后面的组合附加符号、变体选择符算在一起，还认规范等价（U+1FEF等于反引号）。
     认Markdown标记一律按码元，和预览用的markdown-it一致（`CodeBlockMap`）。
+    链接里的`#`、`?`也是：「## ⚙️ 设置」的锚点以U+FE0F开头，HTML里照原样写时和`#`凑成一个`Character`，`split(separator: "#")`、`hasPrefix("#")`都认不出
+    （`String.split(atFirst:)`按Unicode标量切）。
   - 半个代理项只有系统字符串留得住，写成UTF-8、换成Swift原生串都变成U+FFFD。测这种情形要用`NSString(characters:length:)`造。
 - 等一件异步的事办完，不要用 `.onChange(of:)` 盯一个布尔值：界面刷新之前变真又变回假的，看不到；几件事共用这个值时，别的事没完它就一直是真，一直等不到。
   用 `Observations` 直接等要的那个事实，它先给现在的值，之后变了再给（`PageSwipe.turnPage` 等标签页存完盘，`testPageComesBackOnScreenWhenLeavingIsRefused`）。

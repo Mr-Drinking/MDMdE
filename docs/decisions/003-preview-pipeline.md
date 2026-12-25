@@ -18,7 +18,7 @@
 ## 公式与图表
 
 - **公式用MathJax 4**（`mathjax@4.1.3`），字体跟上游默认用NewCM，化学式另带mhchem的字形扩展。用第4版，图的是更全的数学符号（小写黑板体、西里尔字母等，第3版会退回系统字体）和与上游一致。
-- 不用KaTeX：真机上试过，它对复杂的LaTeX环境、化学式（`\ce`）、紧接段落没有空行的`$$`块、`\(...\)`和`\[...\]`、部分紧挨中文的公式兼容不好。公式的各种写法由`preview.js`的`mathPlugin`识别。
+- 不用KaTeX：真机上试过，它对复杂的LaTeX环境、化学式（`\ce`）、紧接段落没有空行的`$$`块、`\(...\)`和`\[...\]`、部分紧挨中文的公式兼容不好。公式的各种写法由`markdown.mjs`的`mathPlugin`识别。
 - MathJax和Mermaid都只在文稿里用到时才加载，MathJax的扩展和字形也是用到哪块才从包里读哪块。能用哪些TeX扩展只看`src/mathjax.mjs`里的清单，构建脚本和预览页共用；自动加载和`\require`只放行随包分发的，不放行`texhtml`、`setoptions`。
 - 公式的朗读靠隐藏的MathML，交给系统。MathJax自带的语音、盲文和公式浏览要另起Web Worker，关掉。
 - Mermaid图放在卡片里按自然大小显示，比正文宽才缩小，不放大，也不另加按钮。打包时去掉ELK，见[ADR-009](009-license/dependencies.md#为什么不带elk)。
@@ -27,13 +27,13 @@
 
 ## 标题锚点
 
-- **规则同GitHub用的`github-slugger`**（`preview.js`的`slugifyHeading`）：转小写；只留字母（Unicode的Alphabetic）、组合附加符号、十进制数字、连接标点（如`_`）、连字符和ASCII空格；空格逐个换成连字符，不合并、不去首尾。比如`# Q & A`是`q--a`，`# 第一章 · 总论`是`第一章--总论`，`# 🚀 Features`是`-features`。
+- **规则同GitHub用的`github-slugger`**（`markdown.mjs`的`slugifyHeading`）：转小写；只留字母（Unicode的Alphabetic）、组合附加符号、十进制数字、连接标点（如`_`）、连字符和ASCII空格；空格逐个换成连字符，不合并、不去首尾。比如`# Q & A`是`q--a`，`# 第一章 · 总论`是`第一章--总论`，`# 🚀 Features`是`-features`。
 - 同名标题顺延`-1`、`-2`，顺延出来的号和已有的撞了（`# a`、`# a-1`、`# a`）就接着往后数，第三个是`a-2`。
 - 标题里的公式按源码算（`# 质能 $E=mc^2$`是`质能-emc2`），这是照GitHub推断的，没在GitHub上核对。
 - **id加`user-content-`前缀**（同GitHub），文稿里的链接照常写`#slug`。不加的话，`# Links`、`# Images`、`# Name`这类标题的id会被DOMPurify删掉，`# content`又和外壳的`<article id="content">`撞名。
 - 链接由`MDPreview.anchorTarget`解析：先找带前缀的标题（大小写不同也算），再在`#content`里找原样的`id`、`name`（脚注和原始HTML的锚点不加前缀）。`scrollToAnchor`滚过去；找不到时，空锚点和`#top`回到页首（同浏览器），其余不动。
 - 解析和滚动只在`preview.js`做，App的桥接脚本对`#`链接只拦默认行为，原因见[预览的坑](../pitfalls/preview-and-language-service.md)。
-- **和链接语言服务的差别，接入时处理**：实验03用的VS Code `githubSlugifier`去首尾空格、同名顺延不查撞号、正则按较旧的Unicode版本，取标题文字时还把图片的替代文字算进去。接入时给它传一个和预览一致的slugifier；标题文字的取法在它内部，改不了。
+- 解析规则、公式和标题锚点都在`src/markdown.mjs`，断链检查用的`links.js`和预览共用这一份（[ADR-004](004-language-service.md)）。
 
 ## 对不可信文稿设防
 

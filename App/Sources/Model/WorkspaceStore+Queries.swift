@@ -21,15 +21,19 @@ extension WorkspaceStore {
     func candidateFileAddress(for path: String) -> URL? {
         guard !path.isEmpty else { return nil }
         if let indexed = url(for: path) { return indexed }
-        let name = WorkspacePath.workspace(of: path)
-        if let folder = workspace(named: name)?.rootURL {
-            let relative = WorkspacePath.relative(path)
-            return relative.isEmpty ? folder : folder.appending(path: relative)
+        guard let place = diskPlace(of: path) else { return nil }
+        return place.parts.isEmpty ? place.root : place.root.appending(path: place.parts.joined(separator: "/"))
+    }
+
+    /// 逻辑路径在哪个根目录下面、往下各段叫什么。只推算，不看磁盘。
+    private func diskPlace(of path: String) -> (root: URL, parts: [String])? {
+        if let folder = workspace(named: WorkspacePath.workspace(of: path))?.rootURL {
+            return (folder, WorkspacePath.relative(path).split(separator: "/").map(String.init))
         }
         // 根散文件、新出现的整个文件夹还不在工作区表里。失效的外部挂载不能回落到本地同名目录。
         guard !WorkspacePath.isDeviceScopePath(path) else { return nil }
         let root = WorkspacePath.isICloudContainerPath(path) ? iCloudDocumentsDirectoryURL : documentsDirectoryURL
-        return root?.appending(path: WorkspacePath.stripScopePrefix(path))
+        return root.map { ($0, WorkspacePath.stripScopePrefix(path).split(separator: "/").map(String.init)) }
     }
 
     /// 重扫前也要识别原址上的新文件，包括尚未下载的云端占位符。
@@ -112,6 +116,36 @@ extension WorkspaceStore {
 
     /// 知道 iCloud 里有什么，可以往里面放新的。
     var acceptsNewICloudItems: Bool { stage(ofPath: Self.iCloudDefaultWorkspacePath) == .complete }
+
+    /// 索引里没有的这些路径，磁盘上有没有。
+    ///
+    /// 索引齐了也不能凭它说没有：扫描不收隐藏的、指向文件夹的符号链接和文件包里面的，刚存下的也晚一拍才收。
+    /// 不交回的就是不知道：它那一份没齐，根目录不在了（盘刚拔下），在没下载的文件包里面，或者到 `limit` 还没有回应。
+    func presenceOnDisk(of paths: Set<String>, atMost limit: Duration) async -> [String: DiskPresence] {
+        let account = cloudAccountCheck?()
+        /// 冻结了、文件夹移除了，那里有什么就不知道了。账号退出或者换了，通知也许还没到，容器里却已经空了、是别人的：再核对一次实时身份。
+        func conclusive(among paths: some Collection<String>) -> Set<String> {
+            let known = paths.filter { stage(ofPath: $0) == .complete }
+            guard known.contains(where: WorkspacePath.isICloudContainerPath), account?.isCurrent == false else { return Set(known) }
+            return Set(known.filter { !WorkspacePath.isICloudContainerPath($0) })
+        }
+        let places = conclusive(among: paths).filter { !WorkspacePath.ancestors(of: $0).contains(where: isCloudOnlyFile) }
+            .compactMap { path in diskPlace(of: path).map { (path, $0.root, $0.parts) } }
+        let check = Task {
+            await FileCoordination.offPool {
+                places.reduce(into: [String: DiskPresence]()) { found, place in
+                    let (path, root, parts) = place
+                    let access = SecurityScopedFileAccess(root)
+                    defer { withExtendedLifetime(access) {} }
+                    guard (try? root.checkResourceIsReachable()) == true else { return }
+                    found[path] = Self.presence(ofExactCasePath: parts, under: root, allowICloudPlaceholder: true)
+                }
+            }
+        }
+        let found = await check.value(atMost: limit) ?? [:]
+        let valid = conclusive(among: found.keys)
+        return found.filter { valid.contains($0.key) }
+    }
 
     /// 等这一份有结果，最多等 `limit`。到时限、任务取消了也返回，返回这时的阶段。换了账号、重新连接的不用另外分辨：看的总是现在这一份。
     @discardableResult

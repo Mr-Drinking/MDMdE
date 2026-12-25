@@ -63,6 +63,10 @@ async function buildPreview(outputRoot) {
   const previewBuild = await build({
     ...common, entryPoints: ['src/preview.js'], outfile: path.join(dist, 'preview.js'),
   });
+  // 链接分析：和预览共用一份解析规则，App 放进 JSContext 里跑，网页不加载它
+  const linksBuild = await build({
+    ...common, entryPoints: ['src/links.mjs'], outfile: path.join(dist, 'links.js'),
+  });
 
   const mermaidFile = path.join(dist, 'vendor/mermaid.min.js');
   // Mermaid：自己打包（入口 src/mermaid-entry.js），单独一个文件，文档里出现 mermaid 代码块时才加载
@@ -117,6 +121,7 @@ async function buildPreview(outputRoot) {
     root,
     bundles: [
       { metafile: previewBuild.metafile, label: toDist },
+      { metafile: linksBuild.metafile, label: toDist },
       { metafile: mermaidBuild.metafile, label: toDist },
     ],
     copied: [
@@ -144,6 +149,7 @@ async function buildPreview(outputRoot) {
     return `${(raw / 1024).toFixed(0)} KiB（gzip ${(gz / 1024).toFixed(0)} KiB）`;
   };
   console.log('preview.js               ', size('preview.js'));
+  console.log('links.js                 ', size('links.js'));
   console.log('vendor/mathjax/tex-svg.js', size('vendor/mathjax/tex-svg.js'));
   console.log('MathJax（含扩展和字形）   ', size(...mathFiles.map(({ file }) => file)));
   console.log('vendor/mermaid.min.js    ', size('vendor/mermaid.min.js'));

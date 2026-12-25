@@ -46,13 +46,15 @@ test('预览构建只复制指定资源，软链接依赖生成的两份声明�
   const result = build();
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(fs.readdirSync(file('dist')).sort(),
-    ['index.html', 'preview.css', 'preview.js', 'third-party-notices.json', 'vendor']);
+    ['index.html', 'links.js', 'preview.css', 'preview.js', 'third-party-notices.json', 'vendor']);
   const { problems, components } = checkNoticesFiles({ markdown: file(notices), json: file(manifest) });
   assert.deepEqual(problems, []);
   assert.equal(JSON.parse(fs.readFileSync(file(manifest), 'utf8')).generator, 'Web/Preview/build.mjs');
   for (const component of components) {
     for (const name of component.files) assert.ok(fs.statSync(file('dist/' + name)).isFile(), name);
   }
+  const parser = components.find((component) => component.name === 'markdown-it');
+  assert.deepEqual(parser.files, ['preview.js', 'links.js'], '每个打包出来的脚本都要列进声明');
   for (const name of [notices, manifest]) {
     assert.ok(fs.readFileSync(file(name)).equals(fs.readFileSync(path.join(root, name))), name);
   }

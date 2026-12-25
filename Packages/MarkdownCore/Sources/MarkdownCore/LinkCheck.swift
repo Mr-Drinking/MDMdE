@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+import Foundation
+
+/// 磁盘上有没有。
+public enum DiskPresence: Equatable, Sendable {
+    case present
+    /// 确实没有。
+    case absent
+    /// 读不出，或者连根文件夹都不在了：不知道有没有。
+    case unknown
+}
+
+/// 断链检查：一篇文稿里，哪些链接指向的文件、标题确实没有。
+///
+/// 只报确实没有的。索引没齐、出了根文件夹、目标没下载或者读不出的，都是不知道，另外数出来，不当成断链。
+@available(macOS 14, iOS 17, *)
+public enum LinkCheck {
+    public struct BrokenLink: Equatable, Sendable {
+        public enum Reason: Equatable, Sendable {
+            /// 没有这个文件。iCloud 里的（`target` 带着 `iCloud:`）也可能只是还没同步到这台设备，App 分不出来，界面上要这样说。
+            case noFile
+            /// 只差大小写，后面是真名。GitHub 和 iPhone 上都分大小写，这样写打不开。
+            case wrongCase(actual: String)
+            /// 文件在，里面没有这个标题。
+            case noAnchor(String)
+        }
+
+        public let link: LinkAnalysis.Link
+        /// 链接写的那个路径（逻辑路径）；指向本篇标题的是本篇。
+        public let target: String
+        public let reason: Reason
+    }
+
+    public struct Report: Equatable, Sendable {
+        /// 按在正文里的先后排。
+        public var broken: [BrokenLink] = []
+        /// 不知道有没有的有几处。
+        public var unchecked = 0
+    }
+
+    /// - Parameters:
+    ///   - documentPath: 这篇文稿的逻辑路径。
+    ///   - files: 索引里的全部文件。
+    ///   - folders: 索引里的全部文件夹。
+    ///   - presence: 索引里没有的这些路径，磁盘上有没有。没交回的当作不知道。
+    ///   - analyses: 这些文稿里有哪些锚点。没下载、读不出的不交回。
+    public static func report(
+        on analysis: LinkAnalysis, at documentPath: String, files: Set<String>, folders: Set<String>,
+        presence: @Sendable (Set<String>) async -> [String: DiskPresence],
+        analyses: @Sendable (Set<String>) async -> [String: LinkAnalysis]
+    ) async -> Report {
+        var report = Report()
+        var unlisted: [(link: LinkAnalysis.Link, names: [String], fragment: String?)] = []
+        var anchored: [(link: LinkAnalysis.Link, file: String, fragment: String)] = []
+        /// 文件在。还要看它的正文才知道跳不跳得到时，交回 `#` 后面那一段。
+        func heading(_ fragment: String?, in file: String, for link: LinkAnalysis.Link) -> String? {
+            fragment.flatMap { link.kind == .link && DocumentSessionCore.isMarkdownFile(file) && !LinkAnalysis.needsNoAnchor($0) ? $0 : nil }
+        }
+
+        for link in analysis.links {
+            switch LinkDestination(href: link.href, in: documentPath) {
+            case .external: break
+            case .unreachable: report.unchecked += 1
+            case .here(let fragment): anchored.append((link, documentPath, fragment))
+            case .path(let path, let fragment):
+                let names = link.kind == .link ? LocalLinkMatch.fileNames(writtenAs: path) : [path]
+                if let file = names.first(where: files.contains) {
+                    if let fragment = heading(fragment, in: file, for: link) { anchored.append((link, file, fragment)) }
+                } else if !folders.contains(path) {
+                    unlisted.append((link, names, fragment))
+                }
+            }
+        }
+
+        if !unlisted.isEmpty {
+            let known = await presence(Set(unlisted.flatMap(\.names)))
+            let absent = unlisted.filter { $0.names.allSatisfy { known[$0] == .absent } }
+            let actual = LocalLinkMatch.caseVariants(of: Set(absent.flatMap(\.names)), in: files.union(folders))
+            for (link, names, fragment) in unlisted {
+                if let file = names.first(where: { known[$0] == .present }) {
+                    // 不在索引里的不去读，里面有没有这个标题不知道
+                    if heading(fragment, in: file, for: link) != nil { report.unchecked += 1 }
+                } else if names.allSatisfy({ known[$0] == .absent }) {
+                    let variant = names.lazy.compactMap { actual[$0] }.first
+                    report.broken.append(.init(link: link, target: names[0], reason: variant.map { .wrongCase(actual: $0) } ?? .noFile))
+                } else {
+                    report.unchecked += 1
+                }
+            }
+        }
+
+        if !anchored.isEmpty {
+            var known = await analyses(Set(anchored.map(\.file)).subtracting([documentPath]))
+            known[documentPath] = analysis
+            for (link, file, fragment) in anchored {
+                guard let target = known[file] else {
+                    report.unchecked += 1
+                    continue
+                }
+                guard !target.reaches(fragment) else { continue }
+                report.broken.append(.init(link: link, target: file, reason: .noAnchor(fragment.removingPercentEncoding ?? fragment)))
+            }
+        }
+
+        report.broken.sort { $0.link.start < $1.link.start }
+        return report
+    }
+}

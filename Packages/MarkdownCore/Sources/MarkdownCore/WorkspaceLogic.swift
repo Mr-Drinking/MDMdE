@@ -186,9 +186,7 @@ public enum WorkspacePath {
 
     /// 把文稿内的相对链接解析为完整逻辑路径；锚点、外部协议或越出工作区边界时返回 nil。
     public static func resolveLink(_ link: String, from documentPath: String) -> String? {
-        let noFragment = link.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? link
-        let noQuery = noFragment.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? noFragment
-        let trimmed = noQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = link.split(atFirst: "#").before.split(atFirst: "?").before.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
         // 拒绝带 scheme 的外部链接（如 https://、mailto:、tel:、sms:、javascript:）
@@ -247,7 +245,7 @@ public enum WorkspacePath {
         return parts.first == workspace ? parts.joined(separator: "/") : nil
     }
 
-    private static func hasExternalURIScheme(_ text: String) -> Bool {
+    static func hasExternalURIScheme(_ text: String) -> Bool {
         guard let colonIdx = text.firstIndex(of: ":") else { return false }
         let prefix = text[..<colonIdx]
         guard !prefix.isEmpty,
@@ -355,12 +353,42 @@ public enum FileNameCollisionRules {
     }
 }
 
+extension String {
+    /// 在头一个 `mark` 处分成前后两截，没有它时后一截为空。
+    ///
+    /// 链接里的 `#`、`?` 要按 Unicode 标量找：「⚙️ 设置」的锚点是 `#`、变体选择符 U+FE0F、「-设置」，前两个凑成一个 `Character`，
+    /// 按字符找不到 `#`。
+    func split(atFirst mark: Unicode.Scalar) -> (before: String, after: String?) {
+        guard let index = unicodeScalars.firstIndex(of: mark) else { return (self, nil) }
+        return (String(unicodeScalars[..<index]), String(unicodeScalars[unicodeScalars.index(after: index)...]))
+    }
+}
+
 /// 文稿内本地相对链接的匹配结果：严格按精确大小写命中（与 GitHub 及真机 APFS 对齐）；
 /// 仅大小写不同时提示现有文稿，不静默跳转、也不引导新建撞名文件。
 public enum LocalLinkMatch: Equatable, Sendable {
     case exact(String)
     case caseMismatch(actualPath: String)
     case missing(suggestedPath: String?)
+
+    /// 链接写的路径可能是哪几个文件：就是它，或者省略了 `.md`。
+    static func fileNames(writtenAs path: String) -> [String] {
+        path.hasSuffix(".md") ? [path] : [path, path + ".md"]
+    }
+
+    /// 这些路径里，索引中有只差大小写的，各是哪个。索引只过一遍，一次可以查一批。有几个都对得上时取排在前面的。
+    static func caseVariants(of paths: Set<String>, in names: Set<String>) -> [String: String] {
+        let wanted = Dictionary(paths.map { (PathIdentity.canonicalKey(for: $0), [$0]) }, uniquingKeysWith: +)
+        guard !wanted.isEmpty else { return [:] }
+        var found: [String: String] = [:]
+        for name in names {
+            for path in wanted[PathIdentity.canonicalKey(for: name)] ?? [] {
+                if let known = found[path], known.localizedStandardCompare(name) != .orderedDescending { continue }
+                found[path] = name
+            }
+        }
+        return found
+    }
 
     public static func resolve(
         _ link: String,
@@ -371,22 +399,13 @@ public enum LocalLinkMatch: Equatable, Sendable {
         guard let resolved = WorkspacePath.resolveLink(link, from: sourcePath) else {
             return .missing(suggestedPath: nil)
         }
-        if files.contains(resolved) {
-            return .exact(resolved)
+        let candidates = fileNames(writtenAs: resolved)
+        if let hit = candidates.first(where: files.contains) {
+            return .exact(hit)
         }
-        if !resolved.hasSuffix(".md"), files.contains(resolved + ".md") {
-            return .exact(resolved + ".md")
-        }
-
-        let sortedFiles = files.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        var caseCandidates = [resolved]
-        if !resolved.lowercased().hasSuffix(".md") {
-            caseCandidates.append(resolved + ".md")
-        }
-        for candidate in caseCandidates {
-            if let hit = sortedFiles.first(where: { FileNameCollisionRules.equalsCaseInsensitively($0, candidate) }) {
-                return .caseMismatch(actualPath: hit)
-            }
+        let actual = caseVariants(of: Set(candidates), in: files)
+        if let hit = candidates.lazy.compactMap({ actual[$0] }).first {
+            return .caseMismatch(actualPath: hit)
         }
 
         // 避免对目录本身、工作区根路径建议必败的新建路径

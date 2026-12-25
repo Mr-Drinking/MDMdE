@@ -27,7 +27,7 @@ Apple 开发者计划，建好发布证书，再办备案，最后上架；现�
 
 - **英文本地化**：接入`.xcstrings`和`String(localized:)`，覆盖界面、模型层的提示和默认文件名。恢复、换号、备份几处提示的中文用词也在这时定稿（ADR-007「未定」）。
   `CFBundleLocalizations`里的`en`先留着：去掉的话，英文系统的iCloud云盘里就不显示「MDMdE」了。
-- **接入链接语言服务**：把`spikes/03-language-service`迁到`Web/LanguageService/`，经`JSContext`接进App，做断链检查、反向链接、路径和锚点补全、改名同步引用。标题锚点要和预览一致，见[ADR-003](decisions/003-preview-pipeline.md)。
+- **链接**：断链检查、反向链接的判断已经接进App，还差界面；路径和锚点补全、改名同步引用没做。见[ADR-004](decisions/004-language-service.md)。
 - **iPhone Duo布局**：见上面的上架要求和`docs/safari-tabs.md`。
 - **合规与发行**：隐私政策网址、ICP备案、欧盟经营者申报、律师审阅，见[ADR-009合规待办](decisions/009-license/compliance.md)。
 
@@ -69,8 +69,7 @@ Bonjour 广播，Tailscale 不转发它，`devicectl` 也没有按地址连接�
 
 实验 05 的原型切换标签页时会销毁重建文稿视图，每次按键都把整篇文字写回模型，正式工程不能照搬这两点；这条流程就是为了尽早碰上它们。
 主界面的视图从实验 05 挑着搬；路径直达的解析、逐标签页的浏览历史、词级 Diff 是纯逻辑，抽进 `Packages/` 配单元测试（`AGENTS.md` 第 1 条）。
-格式栏、预览、大纲、iPhone Duo 布局等这条流程跑通之后再加。`docs/feature-backlog.md` 第一档的断链检查、反向链接要用链接语言服务，
-所以实验 03 的 JSContext 宿主在阶段 1 就要接进来，不必等到阶段 2。
+格式栏、预览、大纲、iPhone Duo 布局等这条流程跑通之后再加。
 
 iPhone 先打磨，iPad 跟进（2026-12-08 定）：主要验收设备是 iPhone 13 mini；iPhone Duo 展开后的布局算在 iPhone 这边，作者没有 Duo，
 在模拟器上做。实验 01 没在真机上试的四题（第 7、13、14、16 题）和预览里的音频，在正式工程里补看；作者的设备用不了 Apple 智能，

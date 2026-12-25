@@ -27,6 +27,10 @@ final class SharedAppStore {
     @ObservationIgnored let thumbnailDisk: TabThumbnailDisk?
     /// 离开各页时留下的画面，侧滑时垫底用，各窗口共用一个上限（50MB，和 WebKit 的一样大）。只放内存，不写盘
     @ObservationIgnored var pagePictures = ByteCappedCache<PagePictureKey, PagePicture>(capacity: 50 * 1024 * 1024)
+    /// 断链检查、反向链接用（`SharedAppStore+Links.swift`）。用到了才载入脚本。
+    @ObservationIgnored let linkAnalyzer = LinkAnalyzer(script: Bundle.main.bundleURL.appending(path: "dist/links.js"))
+    /// 断链检查最多等目标文稿、磁盘这么久。到时限还没有回应的算不知道。
+    @ObservationIgnored var linkCheckLimit: Duration = .seconds(10)
     /// 按账号整理收藏时（去掉旧账号的 iCloud 条目）只改本机，这一下不触发同步合并（`reconcileFavoriteAccount`）。
     @ObservationIgnored private var isChangingFavoritesLocallyOnly = false
     /// 正在异步关闭 iCloud 云盘并驱逐本地副本，阻止并发重入与中途开关回弹。

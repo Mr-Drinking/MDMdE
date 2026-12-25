@@ -227,37 +227,6 @@ final class MainThreadTests: XCTestCase {
     }
 }
 
-/// 在后台线程上不停往主线程投，记下主线程最长多久没有理会。
-private nonisolated final class MainWatch: @unchecked Sendable {
-    private let lock = NSLock()
-    private var last = ContinuousClock.now
-    private var longest = Duration.zero
-    private var isStopped = false
-
-    init() {
-        Thread.detachNewThread { [self] in
-            while !lock.withLock({ isStopped }) {
-                DispatchQueue.main.async { [self] in
-                    lock.withLock {
-                        longest = max(longest, last.duration(to: .now))
-                        last = .now
-                    }
-                }
-                usleep(5_000)
-            }
-        }
-    }
-
-    func reset() { lock.withLock { longest = .zero; last = .now } }
-
-    func finish() -> Double {
-        lock.withLock {
-            isStopped = true
-            return Double(longest.components.seconds) + Double(longest.components.attoseconds) / 1e18
-        }
-    }
-}
-
 private nonisolated final class Labels: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: [(String, String)] = []

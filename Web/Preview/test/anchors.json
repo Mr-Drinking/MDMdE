@@ -1,0 +1,12 @@
+[
+  { "markdown": "# 设置\n", "reaches": ["设置", "%E8%AE%BE%E7%BD%AE", "user-content-设置"], "misses": ["设", "设置-1"] },
+  { "markdown": "# Setup Guide\n# Setup Guide\n", "reaches": ["setup-guide", "Setup-Guide", "user-content-setup-guide", "setup-guide-1"], "misses": ["user-content-Setup-Guide", "setup-guide-2", "setup"] },
+  { "markdown": "# User Content Policy\n", "reaches": ["user-content-policy", "User-Content-Policy", "user-content-user-content-policy"], "misses": ["policy", "user-content-"] },
+  { "markdown": "## ⚙️ 设置\n", "reaches": ["\uFE0F-设置", "%EF%B8%8F-%E8%AE%BE%E7%BD%AE", "user-content-\uFE0F-设置"], "misses": ["-设置", "设置"] },
+  { "markdown": "# Cafe\u0301\n", "reaches": ["cafe\u0301", "Cafe%CC%81"], "misses": ["caf\u00E9", "caf%C3%A9"] },
+  { "markdown": "<a id=\"Here\"></a><a name=\"旧 名\"></a>\n", "reaches": ["Here", "旧 名", "%E6%97%A7%20%E5%90%8D"], "misses": ["here", "旧"] },
+  { "markdown": "<h2><a id=\"user-content-安装\"></a>安装</h2>\n\n<a id=\"user-content-Install\"></a>\n\n<a id=\"user-content-usage\"></a>\n", "reaches": ["安装", "user-content-安装", "Install", "usage", "Usage"], "misses": ["install", "user-content-Usage"] },
+  { "markdown": "<a name=\"user-content-old\"></a>\n", "reaches": ["user-content-old"], "misses": ["old"] },
+  { "markdown": "<a id=\"100%\"></a>\n\n# 50%\n", "reaches": ["100%", "50"], "misses": ["50%"] },
+  { "markdown": "正文\n", "reaches": ["", "top", "Top"], "misses": ["user-content-top", "正文"] }
+]

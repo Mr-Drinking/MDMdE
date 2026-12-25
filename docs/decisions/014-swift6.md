@@ -16,7 +16,7 @@
 
 - 新工程只支持 iOS 27，没有旧代码要迁移，现在切成本最低；以后再切，要回头改已经写好的代码。
 - Swift 6 模式把数据竞争变成编译错误。代码由代理写、一人验收，这类问题在审阅时最难看出来，出了问题也最难复现。
-- 项目里有真实的跨线程场景：语言服务在后台队列的 JSContext 里运行（ADR-004），libgit2 的耗时操作在后台（ADR-005），
+- 项目里有真实的跨线程场景：链接分析在自己队列上的 JSContext 里运行（ADR-004），libgit2 的耗时操作在后台（ADR-005），
   `UIDocument` 读写文件要协调，预览与 WKWebView 之间要传消息。
 
 **实测**（2026-12-05，在 Mac 上把现有代码换成 Swift 6 模式试编译）：
@@ -26,7 +26,7 @@
 - 实验 01：1 个错误，控制器对 `NSTextContentStorageDelegate` 的遵从跨进了主 actor；打开 Approachable Concurrency 后消失
   （编译器把这个遵从推断为只在主线程）。
 - 实验 03 的 Swift 宿主：没有错误，6 个警告，都是在后台队列和回调之间传递不能跨线程共享的值（`[String: Any]`、回调闭包、`self`）。
-  正式实现要给语言服务设计好隔离，比如把它做成一个 actor（未验证）。
+  正式实现（`MarkdownCore.LinkAnalyzer`）做成了一个用自己队列的 actor，没有警告。
 
 **备选。** 和 Xcode 模板一样用 Swift 5 模式加 Approachable Concurrency：迁移压力小，但数据竞争不会挡住构建。
 

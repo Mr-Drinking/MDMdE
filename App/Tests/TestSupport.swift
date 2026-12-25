@@ -103,6 +103,26 @@ extension XCTestCase {
         return (root, MemoryDefaults())
     }
 
+    /// 像别的程序正在写（或者正在读）那样占住一个文件，占上了才返回，`signal` 以后放开。
+    @MainActor @nonobjc
+    func occupy(_ url: URL, reading: Bool = false) async -> DispatchSemaphore {
+        let release = DispatchSemaphore(value: 0)
+        await withCheckedContinuation { continuation in
+            let occupy: @Sendable (URL) -> Void = { _ in
+                continuation.resume()
+                _ = release.wait(timeout: .now() + holdLimit)
+            }
+            Thread.detachNewThread {
+                if reading {
+                    NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: nil, byAccessor: occupy)
+                } else {
+                    NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: nil, byAccessor: occupy)
+                }
+            }
+        }
+        return release
+    }
+
     /// 窗口里这一篇的会话，等它读完。
     @MainActor @nonobjc
     func loadedSession(_ path: String, in win: WindowModel) async throws -> DocumentSession {
@@ -168,4 +188,35 @@ func coordinatedMove(_ source: URL, to destination: URL, isCaseOnly: Bool = fals
         }
         if let error = coordError ?? moveError { throw error }
     }.value
+}
+
+/// 在后台线程上不停往主线程投，记下主线程最长多久没有理会。
+nonisolated final class MainWatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = ContinuousClock.now
+    private var longest = Duration.zero
+    private var isStopped = false
+
+    init() {
+        Thread.detachNewThread { [self] in
+            while !lock.withLock({ isStopped }) {
+                DispatchQueue.main.async { [self] in
+                    lock.withLock {
+                        longest = max(longest, last.duration(to: .now))
+                        last = .now
+                    }
+                }
+                usleep(5_000)
+            }
+        }
+    }
+
+    func reset() { lock.withLock { longest = .zero; last = .now } }
+
+    func finish() -> Double {
+        lock.withLock {
+            isStopped = true
+            return Double(longest.components.seconds) + Double(longest.components.attoseconds) / 1e18
+        }
+    }
 }

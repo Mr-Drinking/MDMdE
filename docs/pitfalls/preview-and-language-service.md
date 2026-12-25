@@ -39,6 +39,12 @@
 - App传输安全不拦本机地址：预览里`http://127.0.0.1`的图片，去掉`project.yml`里的`NSAllowsArbitraryLoadsInWebContent`照样能加载，换成真实域名才被拦（iOS 27.3模拟器）。
   用本机服务写的用例证明不了这一项有没有用，所以`PreviewTabTests`另外直接核对`Info.plist`。手动对照时要先清掉App的WebKit缓存，否则上一轮加载过的图会从缓存里出来，看着像没拦。
 - 语言服务用的 Markdown 解析器必须识别 YAML 头，否则它会被当成二级标题。
+- `vscode-markdown-languageservice`（0.5.0）的断链检查用正则找链接，只管 CommonMark：正文里的`write[s]`、脚注`[^1]`、YAML 头里的列表都报成断链。
+  App 的断链检查不用它，用预览的解析（[ADR-004](../decisions/004-language-service.md)）。
+- markdown-it 的行内记号不带位置，表格单元格的`inline`连行号都没有（`map`是空的），行内脚注`^[…]`的字还会挪到文末。要知道链接写在哪儿，在规则认出它的时候记下
+  它是这一段内容的第几个字，再换算回源码（`Web/Preview/src/links.mjs`）。只拿原文去找会指错：一样的字可能先在代码、图片、别的链接里出现。跨行的链接，源码的行首多出缩进和引用的`>`；表格里的竖线，源码写的是`\|`。
+- `JSContext`里没有`URL`、`TextDecoder`、`setTimeout`、`structuredClone`、`performance`，有`console`、`Intl`、`Promise`和`\p{…}`正则（macOS 27上试的，iOS 上没逐个试）。
+  能限制执行时间的`JSContextGroupSetExecutionTimeLimit`是私有接口，不能用。
 - 构建脚本里不带语言环境参数的 `localeCompare`（`Intl.Collator()` 同此）跟着 `LC_ALL`、`LANG` 走：丹麦语环境把 `aa` 排在 `z` 后面。
   要在别的机器上重新生成也一字不差的文件（第三方声明），排序固定写 `'en'`（`scripts/third-party-notices.mjs` 的 `compareComponents`）。
 - 判断「是不是直接运行本文件」要比真实路径：主模块的 `import.meta.url` 是解析过链接的路径，`process.argv[1]` 没解析。macOS 的 `/tmp`、`/var` 本身是链接，

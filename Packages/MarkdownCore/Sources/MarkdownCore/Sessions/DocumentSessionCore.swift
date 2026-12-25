@@ -14,9 +14,9 @@ open class DocumentSessionCore {
     public private(set) var files: any SessionFileSystem
     public let clock: any SessionClock
     public let onFilesChanged: () -> Void
-    public static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn"]
+    nonisolated public static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn"]
 
-    public static func isMarkdownFile(_ path: String) -> Bool {
+    nonisolated public static func isMarkdownFile(_ path: String) -> Bool {
         markdownExtensions.contains((WorkspacePath.name(of: path) as NSString).pathExtension.lowercased())
     }
 

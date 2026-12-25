@@ -387,19 +387,15 @@ extension WindowModel {
     func openMarkdownLink(_ rawLink: String, fromDocument sourcePath: String, inNewTab: Bool? = nil) {
         let newTab = inNewTab ?? opensFileLinksInNewTab
         var trimmed = rawLink.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return }
+        // `#` 后面也许紧跟着变体选择符（「⚙️ 设置」的锚点），两个凑成一个字符，按 Unicode 标量认
+        guard !trimmed.isEmpty, trimmed.unicodeScalars.first != "#" else { return }
 
         // 预览页长按链接给出的是按 <base> 解析后的绝对地址（mdmde-asset://ws/…），换回相对工作区根目录的路径
         let assetOrigin = WorkspaceAssetSchemeHandler.origin
         if trimmed.lowercased().hasPrefix(assetOrigin) {
             trimmed = "/" + trimmed.dropFirst(assetOrigin.count)
             // 页内 #锚点 被 WebKit 按 <base href="mdmde-asset://ws/目录/"> 解析成了 "/目录/#锚点" 或 "/#锚点"，不误当其他文稿
-            if let hashIdx = trimmed.firstIndex(of: "#") {
-                let beforeHash = String(trimmed[..<hashIdx])
-                if beforeHash.hasSuffix("/") {
-                    return
-                }
-            }
+            if let hashIdx = trimmed.unicodeScalars.firstIndex(of: "#"), trimmed.unicodeScalars[..<hashIdx].last == "/" { return }
         } else if trimmed.lowercased().hasPrefix(PreviewSchemeHandler.origin) {
             return
         }

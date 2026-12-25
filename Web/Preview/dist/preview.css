@@ -30,6 +30,8 @@ pre code.hljs{display:block;overflow-x:auto;padding:1em}code.hljs{padding:3px 5p
   /* 横屏刘海、iPad 浮动边栏占掉的左右宽度：预览铺满整个宽度（顶栏后面的边缘虚化才不会在两侧断掉），文字往里缩这么多 */
   --mdmde-left-inset: 0px;
   --mdmde-right-inset: 0px;
+  /* 一个汉字排下来多宽，由 preview.js 按字号量好填进来 */
+  --mdmde-han-width: 1em;
 }
 /* 网页自己不铺底色，露出来的是网页视图的底色，和编辑区是同一个系统颜色：深浅色、纯黑背景、iPad 窗口化时系统把深色底抬成深灰，都一起变。
    在这里写死一个颜色就对不上了。代码块、表格、边框也用半透明的颜色，垫在哪种底色上都合适 */
@@ -39,9 +41,15 @@ html, body { margin: 0; background: transparent; touch-action: pan-x pan-y; -web
   box-sizing: border-box;
   max-width: calc(860px + var(--mdmde-left-inset) + var(--mdmde-right-inset));
   margin: 0 auto;
-  padding: var(--mdmde-top-inset) calc(var(--mdmde-right-inset) + 20px) var(--mdmde-bottom-inset) calc(var(--mdmde-left-inset) + 20px);
+  /* 汉字排成网格，左对齐时两边都齐、也一样宽，和编辑区同一条规矩（ADR-006「正文那一栏」）：离看得见的两边至少 16px，放得下几个字就是几个，剩下的平分到两侧。
+     标点在网页里正好占一格，不用像编辑区那样另外让；多给的半个像素是怕差在取整上，最后一个字被挤到下一行 */
+  --mdmde-visible-width: min(100% - var(--mdmde-left-inset) - var(--mdmde-right-inset), 860px);
+  --mdmde-side: calc((var(--mdmde-visible-width) - round(down, var(--mdmde-visible-width) - 32px, var(--mdmde-han-width)) - .5px) / 2);
+  padding: var(--mdmde-top-inset) calc(var(--mdmde-right-inset) + var(--mdmde-side)) var(--mdmde-bottom-inset) calc(var(--mdmde-left-inset) + var(--mdmde-side));
   font-size: var(--mdmde-font-size);
 }
+/* 列表缩进两个汉字，列表里的字也在网格上。原来的 2em 比两个字宽一点，大字号时每行又会少一个字 */
+.markdown-body ul, .markdown-body ol { padding-left: calc(2 * var(--mdmde-han-width)); }
 /* 中西文之间的间距：编辑器里由系统排版处理，网页要显式打开（Safari 18.4 起支持）。代码保持等宽对齐，不加间距。 */
 .markdown-body { text-autospace: normal; }
 .markdown-body pre, .markdown-body code, .markdown-body kbd, .markdown-body samp { text-autospace: no-autospace; }

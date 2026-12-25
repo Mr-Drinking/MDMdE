@@ -775,6 +775,40 @@ final class PreviewTabTests: XCTestCase {
         try await assertIndicator(.black, onDark: false, in: web, "跟随系统，系统换回浅色")
     }
 
+    /// 手机上编辑区和预览的字左边对齐、每行放得下的字一样多：来回切换时正文不往旁边挪，纯中文的段落也不重新换行。
+    func testTextStaysPutBetweenEditorAndPreviewOnPhones() async throws {
+        let env = try await makeEnvironment()
+        env.first.openFile(env.docA, display: .preview)
+        let session = try XCTUnwrap(env.first.documentSession(for: env.docA))
+        try await waitUntil { session.isLoaded }
+        let window = try host(env.first)
+        defer { window.isHidden = true }
+        window.rootViewController?.traitOverrides.horizontalSizeClass = .compact
+        let web = try await waitForPreview(in: window, containing: "甲文第1段")
+        let editor = try XCTUnwrap(Self.first(UITextView.self, in: window), "只看预览时编辑区也在")
+        let character = ("国" as NSString).size(withAttributes: [.font: try XCTUnwrap(editor.font)]).width
+        for width in [375, 390, 402, 440] as [CGFloat] {
+            window.frame = CGRect(x: 0, y: 0, width: width, height: 812)
+            window.layoutIfNeeded()
+            var page: [Double] = []
+            let deadline = Date().addingTimeInterval(5)
+            while page.first != Double(width) || editor.bounds.width != width, Date() < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+                page = try await web.callAsyncJavaScript(
+                    """
+                    const a = document.getElementById('content'), s = getComputedStyle(a), left = parseFloat(s.paddingLeft);
+                    return [a.clientWidth, left, a.clientWidth - left - parseFloat(s.paddingRight)];
+                    """, arguments: [:], in: nil, contentWorld: .page
+                ) as? [Double] ?? []
+            }
+            XCTAssertEqual(page.first, Double(width), "网页没换到这个宽度")
+            guard page.count == 3 else { return }
+            XCTAssertEqual(editor.textContainerInset.left + editor.textContainer.lineFragmentPadding, page[1], accuracy: 0.6, "宽\(width)，左边没对齐")
+            let editorText = editor.textContainer.size.width - 2 * editor.textContainer.lineFragmentPadding
+            XCTAssertEqual((editorText / character).rounded(.down), (page[2] / character).rounded(.down), "宽\(width)，每行的字数不一样")
+        }
+    }
+
     /// 横屏时滚动条贴着屏幕边，和Safari一样，只有正文避开刘海那一侧的安全区。预览、编辑区一致；
     /// 建立时就有安全区、转屏后才有，都一样。量的是滚动条实际画在哪儿：系统可能自己再加安全区，看设置的值看不出来。
     func testScrollIndicatorsHugTheScreenEdgeBesideTheNotch() async throws {
@@ -789,9 +823,10 @@ final class PreviewTabTests: XCTestCase {
 
         for inset in [62.0, 40] {
             window.rootViewController?.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: inset, bottom: 0, right: inset)
+            // 正文离安全区至少16点，多出来的不到半个字（整数个汉字宽，剩下的平分到两侧）
             var padding = 0.0
-            let deadline = Date().addingTimeInterval(5)
-            while abs(padding - inset - 20) > 0.5, Date() < deadline {
+            let expected = inset + 15.5...inset + 25, deadline = Date().addingTimeInterval(5)
+            while !(expected ~= padding), Date() < deadline {
                 // 只改安全区、窗口大小不变，SwiftUI偶尔不重新量，催它排一次（真转屏时大小会变）
                 window.rootViewController?.view.setNeedsLayout()
                 window.layoutIfNeeded()
@@ -802,7 +837,7 @@ final class PreviewTabTests: XCTestCase {
                 )
                 padding = (raw as? NSNumber)?.doubleValue ?? 0
             }
-            XCTAssertEqual(padding, inset + 20, accuracy: 0.5, "预览的正文照旧避开安全区")
+            XCTAssertTrue(expected ~= padding, "预览的正文照旧避开安全区\(inset)，实际空了\(padding)")
             XCTAssertGreaterThanOrEqual(editor.textContainerInset.right, inset, "编辑区的正文照旧避开安全区")
             for (name, view) in [("预览", web.scrollView), ("编辑区", editor)] as [(String, UIScrollView)] {
                 let gap = try await indicatorGap(in: view)

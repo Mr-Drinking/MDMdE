@@ -22,7 +22,6 @@ final class CodeBackgroundModule: EditorModule {
     /// 胶囊比字多出多少。紧挨着的字由 StylingModule 让开这么宽。
     static let inlinePadding = CGSize(width: 3, height: 1)
     private static let inlineCornerRadius: CGFloat = 5
-    private static let blockOutset: CGFloat = 8
     private static let blockCornerRadius: CGFloat = 8
 
     private struct Patch: Equatable {
@@ -35,6 +34,8 @@ final class CodeBackgroundModule: EditorModule {
     /// 色块都放在它里面，自己没有大小。
     private let canvas = UIView()
     private var patches: [Patch] = []
+    /// 汉字网格多宽，代码块的灰底从它左右两边各往外多出多少（`MarkdownCore.ReadingColumn`）。
+    private var gridWidth: CGFloat = 0, blockOutset: CGFloat = 0
 
     init(textView: EditorTextView) { self.textView = textView }
 
@@ -48,6 +49,9 @@ final class CodeBackgroundModule: EditorModule {
         textView.codeBackground = nil
         canvas.removeFromSuperview()
     }
+
+    /// 换宽、换字号之前先给，接着排版时就照新的摆。
+    func place(gridWidth: CGFloat, outset: CGFloat) { (self.gridWidth, blockOutset) = (gridWidth, outset) }
 
     /// 视口排完一轮：排好的各段都在手里，照它们的位置摆。
     func viewportDidLayout() {
@@ -76,9 +80,10 @@ final class CodeBackgroundModule: EditorModule {
 
     /// 同一个代码块的各段连成一整块：一段一块的话，缩放时接缝处会露出细线。
     private func addBlock(_ edges: CodeBlockEdges, frame: CGRect, continuing: Bool, to patches: inout [Patch]) {
-        let width = textView.textLayoutManager?.textContainer?.size.width ?? frame.width
         if !continuing || edges.contains(.top) || patches.isEmpty {
-            let rect = CGRect(x: -Self.blockOutset, y: frame.minY, width: width + 2 * Self.blockOutset, height: 0)
+            let rect = CGRect(
+                x: textView.textContainer.lineFragmentPadding - blockOutset, y: frame.minY, width: gridWidth + 2 * blockOutset, height: 0
+            )
             patches.append(Patch(rect: rect, radius: Self.blockCornerRadius, corners: edges.contains(.top) ? [.layerMinXMinYCorner, .layerMaxXMinYCorner] : []))
         }
         let last = patches.count - 1

@@ -846,30 +846,40 @@ function topLine() {
 // 平时记着顶上是哪一行，正文一换宽就滚回去。能早就早：窗口换尺寸、换留白时当场就滚，赶在系统自己挪滚动位置、发 scroll 事件之前，
 // 不然挪到的地方会被当成人滚到的报上去；别的情形由 ResizeObserver 兜着，它也在上屏之前。
 // 看正文那一栏的宽度，不看窗口的、也不算留白：iPad 开关边栏时网页一样宽，变的是左边的留白，窗口够宽时正文只是平移，换行不变。
+// 那一栏是整数个汉字宽（extra.css），变就至少变一个字；不到一个像素的差是取整来的，不算换宽。
 const article = document.getElementById('content');
 const textWidth = () => {
   const style = getComputedStyle(article);
   return article.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
 };
 let keptWidth = null;
+const isKeptWidth = (width) => keptWidth !== null && Math.abs(width - keptWidth) < 1;
 let keepRaf = 0;
 window.addEventListener('scroll', () => {
   if (keepRaf) return;
   keepRaf = requestAnimationFrame(() => {
     keepRaf = 0;
     // 已经换了宽度、还没滚回去：这时读到的是别的段落，不记
-    if (textWidth() === keptWidth) keptLine = topLine();
+    if (isKeptWidth(textWidth())) keptLine = topLine();
   });
 }, { passive: true });
 function followWidth() {
   const width = textWidth();
-  if (width === keptWidth) return;
+  if (isKeptWidth(width)) return;
   const isFirst = keptWidth === null;
   keptWidth = width;
   if (!isFirst) scrollToLine(keptLine);
 }
 window.addEventListener('resize', followWidth);
 new ResizeObserver(followWidth).observe(article);
+
+// 一个汉字排下来多宽，样式表照它把正文排成网格。不等于字号，写 1em、1ic 都不准：系统字体里的汉字做得比字号窄，17px 时是 16.85。
+function measureHan() {
+  const context = document.createElement('canvas').getContext('2d');
+  context.font = getComputedStyle(article).font;
+  document.documentElement.style.setProperty('--mdmde-han-width', `${context.measureText('国').width}px`);
+}
+measureHan();
 
 let scrollRaf = 0;
 const hasDirectHandler = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.preview);
@@ -1020,6 +1030,8 @@ window.MDPreview = {
     const size = Number(px);
     if (Number.isFinite(size) && size >= 11 && size <= 32) {
       document.documentElement.style.setProperty('--mdmde-font-size', `${size}px`);
+      measureHan();
+      followWidth();
     }
   },
   // 顶部与底部悬浮玻璃栏穿透留白；anchorOffset 控制滚到指定源码行时的顶部避让。

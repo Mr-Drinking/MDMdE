@@ -418,12 +418,15 @@ final class EditorViewController: UIViewController,
         // 行号字号跟着正文字号走，行数多一位也会变宽，每次现问
         gutterWidth = lineNumberModule.preferredWidth
         guard visibleWidth > gutterWidth else { return nil }
-        let gap: CGFloat = 8
+        // 字离屏幕边至少 16 点，系统的标准边距；容器自己还让出 padding
+        let gap: CGFloat = 8, padding = Double(textView.textContainer.lineFragmentPadding)
         let column = ReadingColumn(
-            width: Double(visibleWidth), maxWidth: max(420, preferences.maxLineWidth), margin: gutterWidth > 0 ? Double(gap) : 16,
-            gutter: gutterWidth > 0 ? Double(gutterWidth + gap) : 0, padding: Double(textView.textContainer.lineFragmentPadding),
-            characterWidth: Double(stylingModule.characterWidth), scale: Double(max(1, traitCollection.displayScale))
+            width: Double(visibleWidth), maxWidth: max(420, preferences.maxLineWidth), margin: gutterWidth > 0 ? Double(gap) : 16 - padding,
+            gutter: gutterWidth > 0 ? Double(gutterWidth + gap) : 0, padding: padding,
+            characterWidth: Double(stylingModule.characterWidth), punctuationExcess: Double(stylingModule.punctuationExcess),
+            scale: Double(max(1, traitCollection.displayScale))
         )
+        codeBackgroundModule.place(gridWidth: column.gridWidth, outset: column.blockOutset)
         // 文末到底边留的空。键盘、格式条盖住的那一截算在 contentInset 里（`updateBottomInset`），这里只要剩下的
         let covered = keyboardOverlapHeight, left = safeLeadingInset + column.leading
         let insets = UIEdgeInsets(

@@ -466,13 +466,13 @@ final class EditorInteractionTests: XCTestCase {
         rotate(toWidth: 375, height: 812, top: 106, bottom: 114, sides: 0)
         try assertHealthyHeight("横屏转竖屏", width: 375)
         XCTAssertEqual(editor.textView.contentInset.top, 106, accuracy: 0.5)
-        assertMargins(editor.textView, atLeast: 16)
+        assertMargins(editor.textView, atLeast: 11)
         XCTAssertEqual(editor.textView.textContainerInset.bottom, 142, accuracy: 0.5)
 
         rotate(toWidth: 812, height: 375, top: 58, bottom: 41, sides: 44)
         try assertHealthyHeight("竖屏转回横屏", width: 812)
         XCTAssertEqual(editor.textView.contentInset.top, 58, accuracy: 0.5)
-        assertMargins(editor.textView, atLeast: 16, leading: 44, trailing: 44)
+        assertMargins(editor.textView, atLeast: 11, leading: 44, trailing: 44)
         XCTAssertEqual(editor.textView.textContainerInset.bottom, 140, accuracy: 0.5)
     }
 
@@ -500,18 +500,19 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(applied.last, "旧的又更新一次")
     }
 
-    /// 正文左右两边到安全区的空一样宽，不少于 `margin`，多出来的不到半个字（那一栏取整数个字）。
+    /// 正文左右两边到安全区的空差不多宽，不少于 `margin`，多出来的不到半个字（那一栏取整数个字）。右边少的那一点留给标点，
+    /// 字齐不齐在 `testAParagraphSitsInTheMiddle` 里量。
     private func assertMargins(
         _ view: UITextView, atLeast margin: CGFloat, leading: CGFloat = 0, trailing: CGFloat = 0,
         file: StaticString = #filePath, line: UInt = #line
     ) {
         let left = view.textContainerInset.left - leading, right = view.textContainerInset.right - trailing
-        XCTAssertEqual(left, right, accuracy: 0.5, file: file, line: line)
+        XCTAssertTrue(0...4 ~= left - right, "左边空了\(left)，右边\(right)", file: file, line: line)
         XCTAssertTrue(margin - 0.5...margin + 9 ~= left, "左边空了\(left)", file: file, line: line)
     }
 
-    /// 左对齐的一段字，左边、右边空得一样宽：各种宽度、字号，开没开行号都一样，也都不超过「正文宽度」。
-    /// 开着行号又窄得放不下时，左边从行号栏的细线算起。量的是排出来的字，不是设置的边距：汉字不是正好一个字号那么宽，差在哪边都看得出来。
+    /// 左对齐的中文排成网格，左边、右边空得一样宽，夹着标点的行也排满：各种宽度、字号，开没开行号都一样，也都不超过「正文宽度」。
+    /// 开着行号又窄得放不下时，左边从行号栏的细线算起。量的是排出来的字，不是设置的边距：汉字不是正好一个字号那么宽，标点又比汉字宽一点，差在哪边都看得出来。
     func testAParagraphSitsInTheMiddle() throws {
         let host = try FixedSizeHost(), container = EditorContainerController(), editor = EditorViewController(preferences: EditorPreferences())
         defer {
@@ -522,8 +523,10 @@ final class EditorInteractionTests: XCTestCase {
         host.place(container, width: 390, height: 844)
         container.claim(editor)
         let view = editor.textView, layout = try XCTUnwrap(view.textLayoutManager)
-        editor.loadDocumentText(String(repeating: "斟酌是一款原生的写作编辑器", count: 40), restoreCaret: 0, restoreScrollY: nil)
-        for (width, side) in [(375, 0), (393, 0), (402, 0), (440, 0), (812, 50), (834, 0), (1194, 0)] as [(CGFloat, CGFloat)] {
+        let plain = String(repeating: "斟酌是一款原生的写作编辑器", count: 20)
+        let prose = String(repeating: "写作时先把想到的记下来，长短不必计较；写完再回头看，哪里啰唆就删掉，哪里含糊就补上一句。改到自己读着顺了，再给别人看，别人停下来的地方，多半没写清楚。", count: 4)
+        editor.loadDocumentText("```\n代码\n```\n\(plain)\n\(prose)", restoreCaret: 0, restoreScrollY: nil)
+        for (width, side) in [(375, 0), (390, 0), (402, 0), (440, 0), (812, 50), (834, 0), (1194, 0)] as [(CGFloat, CGFloat)] {
             host.place(container, width: width, height: 844)
             editor.updateChromeInsets(top: 100, bottom: 80, leading: side, trailing: side)
             for (size, showsNumbers) in [(0.0, false), (0, true), (-4, false), (-4, true), (4, false), (4, true)] {
@@ -532,17 +535,30 @@ final class EditorInteractionTests: XCTestCase {
                 view.layoutIfNeeded()
                 let what = "宽\(width)，字号\(size)，行号\(showsNumbers)"
                 let gutter = try XCTUnwrap(view.subviews.compactMap { $0 as? GutterCanvasView }.first).frame
-                let edge = showsNumbers && gutter.minX < side + 1 ? gutter.maxX : side
-                let fragment = try XCTUnwrap(layout.textLayoutFragment(for: layout.documentRange.location))
-                let lines = fragment.textLineFragments.dropLast()
-                XCTAssertGreaterThan(lines.count, 5, what)
+                let isGutterAtEdge = showsNumbers && gutter.minX < side + 1, edge = isGutterAtEdge ? gutter.maxX : side
+                var paragraphs: [NSTextLayoutFragment] = []
+                layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) { paragraphs.append($0); return true }
+                XCTAssertEqual(paragraphs.count, 5, what)
+                let lines = paragraphs[3].textLineFragments.dropLast()
+                let characters = try XCTUnwrap(lines.first).characterRange.length
+                XCTAssertGreaterThan(lines.count, 3, what)
                 for line in lines {
-                    let start = view.textContainerInset.left + fragment.layoutFragmentFrame.minX + line.typographicBounds.minX
+                    let start = view.textContainerInset.left + paragraphs[3].layoutFragmentFrame.minX + line.typographicBounds.minX
                     let end = start + line.typographicBounds.width
                     XCTAssertEqual(start - edge, width - side - end, accuracy: 1, what)
-                    XCTAssertGreaterThan(start - edge, 12, what)
+                    XCTAssertGreaterThan(start - edge, isGutterAtEdge ? 12 : 15.5, what)
                     XCTAssertLessThanOrEqual(end - start, 700, "\(what)，超过「正文宽度」")
                 }
+                // 只有下一个字是标点时才少一个：标点不能放在行首，前一个字跟着它换行
+                for line in paragraphs[4].textLineFragments.dropLast() {
+                    let start = line.characterRange.location, count = line.characterRange.length
+                    let next = (prose as NSString).substring(with: NSRange(location: start + characters, length: 1))
+                    XCTAssertEqual(count, "，。；".contains(next) ? characters - 1 : characters, "\(what)，第\(start)个字起的那一行")
+                }
+                let block = try XCTUnwrap(view.subviews.flatMap(\.subviews).first { $0.backgroundColor == .secondarySystemFill && !$0.isHidden })
+                let gray = block.convert(block.bounds, to: view)
+                XCTAssertEqual(gray.minX - edge, width - side - gray.maxX, accuracy: 1, "\(what)，代码块的灰底")
+                XCTAssertGreaterThanOrEqual(gray.minX - edge, 7.5, "\(what)，代码块的灰底贴着边了")
                 if showsNumbers { XCTAssertGreaterThanOrEqual(gutter.minX, side, "\(what)，行号让开刘海") }
             }
         }
@@ -1010,7 +1026,7 @@ final class EditorInteractionTests: XCTestCase {
         editor.updateChromeInsets(top: 58, bottom: 41, leading: 320, trailing: 62)
         container.view.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        assertMargins(tv, atLeast: 16, leading: 320, trailing: 62)
+        assertMargins(tv, atLeast: 11, leading: 320, trailing: 62)
         XCTAssertEqual(tv.textContainerInset.bottom, 140, accuracy: 0.5)
 
         // 边栏随转屏一起收起，底部 114 + 28 超过最小留白
@@ -1029,7 +1045,7 @@ final class EditorInteractionTests: XCTestCase {
         let lastFragment = try XCTUnwrap(tlm.textLayoutFragment(for: prevLoc))
         XCTAssertGreaterThan(tv.contentSize.height, 2000)
         XCTAssertGreaterThan(lastFragment.layoutFragmentFrame.minY, 1500)
-        assertMargins(tv, atLeast: 16)
+        assertMargins(tv, atLeast: 11)
         XCTAssertEqual(tv.textContainerInset.bottom, 142, accuracy: 0.5)
     }
 

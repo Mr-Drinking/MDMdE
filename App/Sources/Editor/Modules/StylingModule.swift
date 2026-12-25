@@ -32,6 +32,8 @@ final class StylingModule: EditorModule {
         let codeFont: UIFont
         /// 一个汉字排下来多宽。系统字体里的汉字用界面版苹方，做得比字号窄，17 号字是 16.85，不等于字号。
         let characterWidth: CGFloat
+        /// 夹在汉字中间的逗号比汉字宽多少。句号、顿号、冒号这些都一样；引号、括号成对时反而窄。
+        let punctuationExcess: CGFloat
         let headingFonts: [UIFont]
         let headingItalicFonts: [UIFont]
         let bodyParagraphStyle: NSParagraphStyle
@@ -47,7 +49,10 @@ final class StylingModule: EditorModule {
                 ? .monospacedSystemFont(ofSize: pointSize, weight: .regular)
                 : .systemFont(ofSize: pointSize, weight: .regular)
             self.baseFont = base
-            self.characterWidth = ("国" as NSString).size(withAttributes: [.font: base]).width
+            func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: base]).width }
+            self.characterWidth = width("国")
+            // 标点单独量、放在末尾量都只有半个字宽，要夹在中间量
+            self.punctuationExcess = width("国，国") - width("国国国")
             self.boldFont = Self.font(base, adding: .traitBold)
             // 中文不做斜体（ADR-013）：系统斜体字体只影响西文，汉字落回苹方正体。
             self.italicFont = Self.font(base, adding: .traitItalic)
@@ -98,8 +103,9 @@ final class StylingModule: EditorModule {
         self.typography = TypographyCache(preferences: preferences)
     }
 
-    /// 正文里一个汉字的宽度，正文那一栏照它取整（`MarkdownCore.ReadingColumn`）。
+    /// 正文里一个汉字的宽度、夹在中间的标点比它宽多少，正文那一栏照着排成网格（`MarkdownCore.ReadingColumn`）。
     var characterWidth: CGFloat { typography.characterWidth }
+    var punctuationExcess: CGFloat { typography.punctuationExcess }
 
     func install() {
         textView.markedTextColor = { [weak self] in self?.compositionColor() }

@@ -331,6 +331,57 @@ assert.equal(reported, 0, '自己滚回去的、系统挪的都不能当成人�
 assert.ok(scrolledTo > 220);
 assert.ok(Math.abs(afterScroll - scrolledTo) < 0.5, '应留在人滚到的那一行');
 await setLeft(0);
+
+// ---- 2c. 汉字排成网格 ----
+// 左对齐的中文两边都齐，也一样宽：离看得见的两边至少 16px，再多一个字就放不下。夹着标点的行也排满，只有下一个字是标点的行才少一个字
+// （标点不能放在行首）。列表里的字，右边和正文对齐。各种宽度、字号、两侧留白都一样。
+const plainHan = '斟酌是一款原生的写作编辑器'.repeat(20);
+const prose = '写作时先把想到的记下来，长短不必计较；写完再回头看，哪里啰唆就删掉，哪里含糊就补上一句。改到自己读着顺了，再给别人看，别人停下来的地方，多半没写清楚。'.repeat(3);
+await page.evaluate((t) => window.MDPreview.render(t), `${plainHan}\n\n${prose}\n\n- ${plainHan}\n`);
+const gridRows = (size) => page.evaluate((px) => {
+  window.MDPreview.setFontSize(px);
+  return [...document.querySelectorAll('#content > p, #content li')].map((el) => {
+    const node = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode();
+    const range = document.createRange();
+    const rows = [];
+    for (let i = 0; i < node.length; i++) {
+      range.setStart(node, i);
+      range.setEnd(node, i + 1);
+      const box = range.getBoundingClientRect();
+      const row = rows.at(-1);
+      if (!row || box.top > row.top + 5) rows.push({ start: i, count: 1, top: box.top, left: box.left, right: box.right });
+      else { row.count += 1; row.right = box.right; }
+    }
+    return rows.slice(0, -1); // 段末那一行本来就不满
+  });
+}, size);
+const gridReport = [];
+for (const [width, left, right] of [[320, 0, 0], [375, 0, 0], [390, 0, 0], [402, 0, 0], [440, 0, 0], [812, 50, 50], [834, 320, 0], [1194, 0, 0]]) {
+  await page.setViewportSize({ width, height: 800 });
+  await page.evaluate(([l, r]) => window.MDPreview.setContentInsets(0, 0, 0, l, r), [left, right]);
+  for (const size of [13, 17, 21, 25]) {
+    const [plain, mixed, list] = await gridRows(size);
+    const what = `宽${width}，留白${left}和${right}，字号${size}`;
+    const count = plain[0].count;
+    const han = (plain[0].right - plain[0].left) / count;
+    const visible = width - left - right;
+    const room = Math.min(visible, 860) - 32;
+    gridReport.push(count);
+    assert.ok(plain.length > 2 && list.length > 2, what);
+    assert.ok(count * han <= room + 0.5 && (count + 1) * han > room, `${what}：一行${count}个字，不是放得下的那么多`);
+    for (const row of plain) {
+      assert.equal(row.count, count, `${what}：每行一样多`);
+      assert.ok(Math.abs((row.left - left) - (width - right - row.right)) <= 1, `${what}：左边空${row.left - left}，右边空${width - right - row.right}`);
+    }
+    for (const row of mixed) {
+      const isBeforeMark = '，。；'.includes(prose[row.start + count]);
+      assert.equal(row.count, isBeforeMark ? count - 1 : count, `${what}：第${row.start}个字起的那一行`);
+    }
+    for (const row of list) assert.ok(Math.abs(row.right - plain[0].right) <= 1, `${what}：列表的右边差${row.right - plain[0].right}`);
+  }
+}
+report.每行几个字 = gridReport.join(' ');
+await page.evaluate(() => { window.MDPreview.setFontSize(16); window.MDPreview.setContentInsets(0, 0, 0, 0, 0); });
 await page.setViewportSize(viewport);
 
 // ---- 3. 过滤与安全加固回归测试 ----

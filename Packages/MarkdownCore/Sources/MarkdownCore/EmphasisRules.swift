@@ -2,8 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 格式栏的核心判断：给选区两侧加上 ** / * / ~~ 之后，CommonMark 会不会把它解析成强调？
-// 不会的话（典型情况：定界符紧邻中文标点），改用 <strong> / <em> / <del>。
+// 一串 `*`、`_`、`~~` 能不能开、能不能合。
 //
 // 规则出处：CommonMark 规范「Emphasis and strong emphasis」一节的 left-flanking / right-flanking 定义。
 // 哪些字算标点有两种口径，见 PunctuationRule。编辑区（InlineParser）和预览（Web/Preview/src/emphasis.mjs）都照 GitHub 的那种，
@@ -21,13 +20,6 @@ public enum InlineMarker: String, CaseIterable, Sendable {
         case .strikethrough: return "del"
         }
     }
-}
-
-public enum WrapDecision: Equatable, Sendable {
-    /// 用 Markdown 定界符包裹
-    case markdown(String)
-    /// 定界符会失效，改用这个 HTML 标签
-    case html(tag: String)
 }
 
 /// 判断开合的两种口径，主要差在哪些字算标点。
@@ -92,66 +84,15 @@ public enum EmphasisRules {
         rule == .spec031 || marker == "~" || scalar != "~"
     }
 
-    public static func isLeftFlanking(before: Unicode.Scalar?, after: Unicode.Scalar?,
-                                      rule: PunctuationRule = .spec031) -> Bool {
+    public static func isLeftFlanking(before: Unicode.Scalar?, after: Unicode.Scalar?, rule: PunctuationRule) -> Bool {
         if isWhitespace(after) { return false }
         if !isPunctuation(after, rule: rule) { return true }
         return isWhitespace(before) || isPunctuation(before, rule: rule)
     }
 
-    public static func isRightFlanking(before: Unicode.Scalar?, after: Unicode.Scalar?,
-                                       rule: PunctuationRule = .spec031) -> Bool {
+    public static func isRightFlanking(before: Unicode.Scalar?, after: Unicode.Scalar?, rule: PunctuationRule) -> Bool {
         if isWhitespace(before) { return false }
         if !isPunctuation(before, rule: rule) { return true }
         return isWhitespace(after) || isPunctuation(after, rule: rule)
-    }
-
-    /// 选区两端如果带空白，先收缩掉：定界符贴着空白一定失效。
-    public static func trimmed(_ selection: Range<String.Index>, in text: String) -> Range<String.Index> {
-        var lower = selection.lowerBound
-        var upper = selection.upperBound
-        while lower < upper, text[lower].isWhitespace { lower = text.index(after: lower) }
-        while lower < upper, text[text.index(before: upper)].isWhitespace { upper = text.index(before: upper) }
-        return lower..<upper
-    }
-
-    /// 包裹之后能否被解析成强调。selection 应当已经收缩过空白，且在同一个段落内。
-    public static func wrapsCorrectly(_ marker: InlineMarker, in text: String,
-                                      selection: Range<String.Index>, rule: PunctuationRule) -> Bool {
-        guard !selection.isEmpty else { return true }
-        let scalars = text.unicodeScalars
-        let start = selection.lowerBound.samePosition(in: scalars) ?? selection.lowerBound
-        let end = selection.upperBound.samePosition(in: scalars) ?? selection.upperBound
-
-        let outside = (before: scalars[..<start], after: scalars[end...])
-        let inside = scalars[start..<end]
-
-        // 紧邻同种定界符时，定界符串会合并，规则复杂得多；保守地判为不可靠。
-        let markerScalar = marker.rawValue.unicodeScalars.first!
-        if outside.before.last == markerScalar || outside.after.first == markerScalar { return false }
-        if inside.first == markerScalar || inside.last == markerScalar { return false }
-
-        let sees = { Self.sees($0, from: markerScalar, rule: rule) }
-        let outerBefore = outside.before.last(where: sees)
-        let innerFirst = inside.first(where: sees)
-        let innerLast = inside.last(where: sees)
-        let outerAfter = outside.after.first(where: sees)
-
-        // 换行在定界规则里算空白
-        let before = outerBefore.flatMap { $0.properties.generalCategory == .control ? nil : $0 }
-        let after = outerAfter.flatMap { $0.properties.generalCategory == .control ? nil : $0 }
-
-        let canOpen = isLeftFlanking(before: before, after: innerFirst, rule: rule)
-        let canClose = isRightFlanking(before: innerLast, after: after, rule: rule)
-        return canOpen && canClose
-    }
-
-    /// 格式栏调用的入口。默认要求两种口径下都成立，才使用 Markdown 定界符：插出来的在 GitHub 和别的 Markdown 软件里都生效。
-    public static func decision(for marker: InlineMarker, in text: String,
-                                selection: Range<String.Index>,
-                                rules: [PunctuationRule] = [.spec031, .spec029]) -> WrapDecision {
-        let range = trimmed(selection, in: text)
-        let ok = rules.allSatisfy { wrapsCorrectly(marker, in: text, selection: range, rule: $0) }
-        return ok ? .markdown(marker.rawValue) : .html(tag: marker.htmlTag)
     }
 }

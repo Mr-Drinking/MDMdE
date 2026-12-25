@@ -116,6 +116,7 @@ test "$(plutil -extract LSSupportsOpeningDocumentsInPlace raw "$APP/Info.plist")
 | `DIALOG`、`NOTICE` | 弹窗、横幅的先后 | 包：`DialogSequenceTests`、`NoticeBoardTests` |
 | `BLOCKS`、`EMPHASIS` | 编辑区切的块、块里的强调和预览一样，一个种子一篇 | 包：`BlockParityTests` |
 | `RESTYLE` | 改字以后，变了样的段落都重套，没变的不重套 | 包：`RestyleTests` |
+| `FORMAT` | 格式栏加粗、斜体、划掉的正好是选中的字，拿预览的解析器核对 | 包：`FormatBarParityTests` |
 | `LONG_TEXT` | 长文的快写法和原来的逐项一样 | 包：`LongTextComparisonTests` |
 | `TARGET`、`DIALOG_UI` | 回答落在谁身上、真的弹出来 | 模拟器：`WindowDialogTests`、`WindowDialogPresentationTests` |
 | `LAUNCH` | 启动时各份数据的先后 | 模拟器：`LaunchStageSequenceTests` |

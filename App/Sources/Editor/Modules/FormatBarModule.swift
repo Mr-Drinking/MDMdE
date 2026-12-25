@@ -332,10 +332,8 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
     }
 
     private func toggleInline(_ marker: InlineMarker) {
-        guard let para = currentParagraph() else { return }
-        let parsed = structure.parsedParagraph(text: para.text, at: para.range.location)
-        let edit = FormatToggle.toggleInline(marker, in: para.text, selection: para.localSelection, parsed: parsed)
-        applyLocalEdit(edit, paragraphOffset: para.range.location)
+        guard isFormattingAllowed, let edit = FormatToggle.toggleInline(marker, selection: textView.primarySelectedRange, in: structure.index) else { return }
+        applyDocumentEdit(edit)
     }
 
     private func toggleInlineCode() {

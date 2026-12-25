@@ -29,71 +29,19 @@ final class EmphasisRulesTests: XCTestCase {
 
         var mismatches: [String] = []
         for c in cases {
-            let marker = try XCTUnwrap(InlineMarker(rawValue: c.marker))
-            let text = c.before + c.inner + c.after
-            let start = text.index(text.startIndex, offsetBy: c.before.count)
-            let selection = start..<text.index(start, offsetBy: c.inner.count)
-            for (name, rule, expected) in [("GitHub", PunctuationRule.spec029, c.github), ("CommonMark", .spec031, c.commonMark)]
-            where EmphasisRules.wrapsCorrectly(marker, in: text, selection: selection, rule: rule) != expected {
-                mismatches.append("「\(c.before)\(c.marker)\(c.inner)\(c.marker)\(c.after)」\(name)=\(expected)")
+            let marker = try XCTUnwrap(InlineMarker(rawValue: c.marker)), source = c.before + c.marker + c.inner + c.marker + c.after
+            let selection = NSRange(location: c.before.utf16.count, length: c.inner.utf16.count)
+            let whole = NSRange(location: selection.location, length: selection.length + 2 * c.marker.utf16.count)
+            for (name, rule, expected) in [("GitHub", PunctuationRule.spec029, c.github), ("CommonMark", .spec031, c.commonMark)] {
+                let spans = InlineParser.spans(in: Array(source.utf16), pieces: [Piece(start: 0, end: source.utf16.count)], rule: rule)
+                if spans.contains(where: { $0.kind.emphasisMarker == marker && $0.wholeRange == whole }) != expected { mismatches.append("「\(source)」\(name)=\(expected)") }
             }
             // 格式栏只在两边都生效时才插定界符
-            let decision: WrapDecision = c.github && c.commonMark ? .markdown(c.marker) : .html(tag: marker.htmlTag)
-            if EmphasisRules.decision(for: marker, in: text, selection: selection) != decision {
-                mismatches.append("「\(c.before)|\(c.inner)|\(c.after)」应插\(decision)")
-            }
+            let inserted = c.github && c.commonMark ? source : "\(c.before)<\(marker.htmlTag)>\(c.inner)</\(marker.htmlTag)>\(c.after)"
+            let actual = FormatBar.press(marker, on: c.before + c.inner + c.after, selecting: selection)?.text
+            if actual != inserted { mismatches.append("应插成「\(inserted)」，现在\(actual ?? "没有动")") }
         }
         XCTAssertTrue(mismatches.isEmpty, "不一致 \(mismatches.count) 个：\(mismatches.prefix(12))")
-    }
-
-    private func range(of inner: String, in text: String) -> Range<String.Index> {
-        text.range(of: inner)!
-    }
-
-    func testChinesePunctuationFallsBackToHTML() {
-        let text = "这是“重点”后文"
-        let selection = range(of: "“重点”", in: text)
-        XCTAssertEqual(EmphasisRules.decision(for: .strong, in: text, selection: selection), .html(tag: "strong"))
-        XCTAssertEqual(EmphasisRules.decision(for: .emphasis, in: text, selection: selection), .html(tag: "em"))
-        XCTAssertEqual(EmphasisRules.decision(for: .strikethrough, in: text, selection: selection), .html(tag: "del"))
-    }
-
-    func testTrailingFullStopInsideSelection() {
-        let text = "这是重点。后文"
-        XCTAssertEqual(EmphasisRules.decision(for: .strong, in: text, selection: range(of: "重点。", in: text)), .html(tag: "strong"))
-        // 句号留在外面就没问题
-        XCTAssertEqual(EmphasisRules.decision(for: .strong, in: text, selection: range(of: "重点", in: text)), .markdown("**"))
-    }
-
-    func testAdjacentDelimiterIsTreatedAsUnsafe() {
-        let text = "a*b*c"
-        XCTAssertEqual(EmphasisRules.decision(for: .emphasis, in: text, selection: range(of: "b", in: text)), .html(tag: "em"))
-    }
-
-    /// 两种标点口径的差别：非 ASCII 的符号（如 ¥、℃）在 0.31 里算标点，在 GitHub 上不算。
-    /// 格式栏要求两种都成立：插出来的放到别的 Markdown 软件里也得生效，所以照旧插 HTML 标签。
-    func testSymbolsFallBackToHTMLInTheFormatBar() {
-        for (text, inner) in [("价格¥100元", "¥100"), ("价格￥100元", "￥100"), ("温度30℃以上", "30℃"), ("重点→后文", "重点→")] {
-            let selection = range(of: inner, in: text)
-            XCTAssertFalse(EmphasisRules.wrapsCorrectly(.strong, in: text, selection: selection, rule: .spec031), text)
-            XCTAssertTrue(EmphasisRules.wrapsCorrectly(.strong, in: text, selection: selection, rule: .spec029), text)
-            for marker in InlineMarker.allCases {
-                XCTAssertEqual(EmphasisRules.decision(for: marker, in: text, selection: selection), .html(tag: marker.htmlTag), text)
-            }
-        }
-    }
-
-    /// GitHub 判断 `*` 时当旁边的 `~` 不存在：`中~~**“重点”**~~中` 不生效，要插标签；`中~~**重点**~~中` 生效。
-    func testFormatBarLooksPastTildesLikeGitHub() {
-        for (text, inner, strong) in [
-            ("中~~“重点”~~中", "“重点”", WrapDecision.html(tag: "strong")),
-            ("中~~重点~~中", "重点", .markdown("**")),
-            ("~~“重点”~~", "“重点”", .markdown("**")),
-        ] {
-            XCTAssertEqual(EmphasisRules.decision(for: .strong, in: text, selection: range(of: inner, in: text)), strong, text)
-        }
-        // 反过来不跳过：`中**~~“重点”~~**中` 的删除线在 GitHub 上生效
-        XCTAssertEqual(EmphasisRules.decision(for: .strikethrough, in: "中**“重点”**中", selection: range(of: "“重点”", in: "中**“重点”**中")), .markdown("~~"))
     }
 }
 

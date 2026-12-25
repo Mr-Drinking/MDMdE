@@ -4,7 +4,7 @@
 
 // 手写轻量 GFM 行内扫描器（ADR-002）。一行是什么块由 BlockParser 定，这里只管里面的强调、代码、链接。
 // 坐标一律是 UTF-16 偏移（NSRange），与 NSTextStorage、NSString 保持一致。
-// 强调定界直接复用 EmphasisRules 的 GitHub 口径，编辑器高亮、去掉已有标记和 GitHub、预览保持一致。
+// 强调照 EmphasisRules 的 GitHub 口径，和预览一致；格式栏插标记之前，另拿 CommonMark 0.31 的口径也扫一遍。
 
 import Foundation
 
@@ -77,23 +77,13 @@ public struct InlineSpan: Equatable, Hashable, Sendable {
     public let contentRange: NSRange
     /// 结束标记范围（如 `**`、`</strong>`、`](url)`、`` ` ``；无结束标记时长度为 0）。
     public let closeMarkerRange: NSRange
-    /// 是否是跨行强调/行内结构切分后落在单行内的局部片段（避免单行格式切换误删半边标记）。
-    public let isMultilineFragment: Bool
 
-    public init(
-        kind: InlineSpanKind,
-        wholeRange: NSRange,
-        openMarkerRange: NSRange,
-        contentRange: NSRange,
-        closeMarkerRange: NSRange,
-        isMultilineFragment: Bool = false
-    ) {
+    public init(kind: InlineSpanKind, wholeRange: NSRange, openMarkerRange: NSRange, contentRange: NSRange, closeMarkerRange: NSRange) {
         self.kind = kind
         self.wholeRange = wholeRange
         self.openMarkerRange = openMarkerRange
         self.contentRange = contentRange
         self.closeMarkerRange = closeMarkerRange
-        self.isMultilineFragment = isMultilineFragment
     }
 }
 
@@ -131,28 +121,10 @@ public struct ParsedParagraph: Equatable, Sendable {
         }
         return nil
     }
-
-    /// 返回包含或紧贴指定选区的某种强调（同时识别 Markdown 定界符与 HTML 强调标签）。
-    public func enclosingEmphasis(marker: InlineMarker, for selection: NSRange) -> InlineSpan? {
-        let candidates = spans.filter { !$0.isMultilineFragment && $0.kind.emphasisMarker == marker }
-        // 优先取最内层（长度最短）完全包住选区的强调
-        let matching = candidates.filter { span in
-            if selection.length == 0 {
-                return selection.location >= span.wholeRange.location && selection.location <= NSMaxRange(span.wholeRange)
-            }
-            let inWhole = selection.location >= span.wholeRange.location && NSMaxRange(selection) <= NSMaxRange(span.wholeRange)
-            let inContent = selection.location >= span.contentRange.location && NSMaxRange(selection) <= NSMaxRange(span.contentRange)
-            return inContent || inWhole
-        }
-        return matching.min { $0.wholeRange.length < $1.wholeRange.length }
-    }
 }
 
 /// 轻量 GFM 段落扫描器。
 public enum InlineParser {
-
-    /// 开合判定照 GitHub，和预览的 `Web/Preview/src/emphasis.mjs` 一致。
-    private static let punctuationRule = PunctuationRule.spec029
 
     /// 单独一段字是什么样，当它前后没有别的字。文稿里的一段要问 `ParagraphIndex`：在不在代码里、接着哪一段，单看它自己看不出来。
     public static func parse(_ text: String) -> ParsedParagraph {
@@ -178,9 +150,12 @@ public enum InlineParser {
     }
 
     /// `pieces` 是一个块里的字，一行一截，行首的 `>`、缩进已经去掉。交回的坐标是 `units` 里的；跨行的，中间那些行首也算在区间里。
-    static func spans(in units: [UInt16], pieces: some Collection<Piece>, syntax: Syntax = .markdown) -> [InlineSpan] {
+    /// 强调的开合照 `rule`。编辑区一律照 GitHub，和预览的 `Web/Preview/src/emphasis.mjs` 一致。
+    static func spans(
+        in units: [UInt16], pieces: some Collection<Piece>, syntax: Syntax = .markdown, rule: PunctuationRule = .spec029
+    ) -> [InlineSpan] {
         let table = ScalarTable(units, pieces: pieces, readsEscapedPipes: syntax == .tableCell)
-        var scanner = Scanner(table: table, syntax: syntax)
+        var scanner = Scanner(table: table, syntax: syntax, rule: rule)
         return scanner.scan()
     }
 
@@ -279,6 +254,7 @@ public enum InlineParser {
     private struct Scanner {
         let table: ScalarTable
         let syntax: Syntax
+        let rule: PunctuationRule
         let start = 0
         let end: Int
 
@@ -289,8 +265,8 @@ public enum InlineParser {
         /// 最后一个 `\)`、`\]` 在哪儿，没有是 -1。头一次用到才找。
         private var lastBackslashed: [Unicode.Scalar: Int] = [:]
 
-        init(table: ScalarTable, syntax: Syntax) {
-            (self.table, self.syntax, end) = (table, syntax, table.count)
+        init(table: ScalarTable, syntax: Syntax, rule: PunctuationRule) {
+            (self.table, self.syntax, self.rule, end) = (table, syntax, rule, table.count)
         }
 
         mutating func scan() -> [InlineSpan] {
@@ -423,16 +399,16 @@ public enum InlineParser {
                     while runEnd < end && s[runEnd] == ch { runEnd += 1 }
                     let runLen = runEnd - i
                     if ch != "~" || runLen == 2 {
-                        let sees = { EmphasisRules.sees($0, from: ch, rule: punctuationRule) }
+                        let sees = { EmphasisRules.sees($0, from: ch, rule: rule) }
                         let before = s[start..<i].last(where: sees)
                         let after = s[runEnd..<end].first(where: sees)
-                        let left = EmphasisRules.isLeftFlanking(before: before, after: after, rule: punctuationRule)
-                        let right = EmphasisRules.isRightFlanking(before: before, after: after, rule: punctuationRule)
+                        let left = EmphasisRules.isLeftFlanking(before: before, after: after, rule: rule)
+                        let right = EmphasisRules.isRightFlanking(before: before, after: after, rule: rule)
                         let canOpen: Bool
                         let canClose: Bool
                         if ch == "_" {
-                            canOpen = left && (!right || EmphasisRules.isPunctuation(before, rule: punctuationRule))
-                            canClose = right && (!left || EmphasisRules.isPunctuation(after, rule: punctuationRule))
+                            canOpen = left && (!right || EmphasisRules.isPunctuation(before, rule: rule))
+                            canClose = right && (!left || EmphasisRules.isPunctuation(after, rule: rule))
                         } else {
                             canOpen = left
                             canClose = right

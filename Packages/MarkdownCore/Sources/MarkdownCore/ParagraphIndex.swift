@@ -94,7 +94,7 @@ public struct LineIndex: Equatable, Sendable {
 
 /// 编辑器的旁路结构索引：每一段是什么样，改字以后哪几段要重套。非 UIKit 纯值类型，可在任何线程构建和单测。
 public struct ParagraphIndex: Sendable {
-    private var structure: Structure
+    private(set) var structure: Structure
     /// 改过字、还没重套的段落。组着字时会攒着。
     private var pending: [NSRange] = []
 
@@ -190,7 +190,7 @@ extension ParagraphIndex.Structure {
     static let longBlock = 20_000, reach = 8
 
     private static func isLong(_ block: Block, in document: BlockDocument) -> Bool {
-        guard block.pieces.count > 1 else { return false }
+        guard block.pieces.count > 1, isFlowing(block.kind) else { return false }
         return document.pieces[block.pieces.upperBound - 1].end - document.pieces[block.pieces.lowerBound].start > longBlock
     }
 
@@ -412,8 +412,7 @@ extension ParagraphIndex.Structure {
                 wholeRange: NSRange(location: start - range.location, length: end - start),
                 openMarkerRange: open,
                 contentRange: clip(span.contentRange, orAt: NSMaxRange(open)),
-                closeMarkerRange: clip(span.closeMarkerRange, orAt: end - range.location),
-                isMultilineFragment: end - start < span.wholeRange.length
+                closeMarkerRange: clip(span.closeMarkerRange, orAt: end - range.location)
             ))
         }
         return found
@@ -426,25 +425,71 @@ extension ParagraphIndex.Structure {
         if let scan = scans[key] { return scan }
         // 一路滚下来不改字，看过的都会留着
         if scans.count >= 1000 { scans.removeAll(keepingCapacity: true) }
-        var pieces = block.pieces
-        if isLong {
-            let own = min(pieces.lowerBound + line - block.start, pieces.upperBound - 1)
-            pieces = max(pieces.lowerBound, own - Self.reach)..<min(pieces.upperBound, own + Self.reach + 1)
-        }
-        var scan = Scan()
-        switch block.kind {
-        case .paragraph, .heading, .underlinedHeading: scan.spans = InlineParser.spans(in: units, pieces: document.pieces[pieces])
-        case .tableRow: scan.spans = document.pieces[pieces].flatMap { InlineParser.spans(in: units, pieces: CollectionOfOne($0), syntax: .tableCell) }
-        case .html: scan.spans = InlineParser.spans(in: units, pieces: document.pieces[pieces], syntax: .html)
-        case .reference: scan.spans = InlineParser.spans(in: units, pieces: document.pieces[pieces], syntax: .addresses)
-        default: return scan
-        }
+        let pieces = document.pieces[pieces(around: line)]
+        guard let spans = Self.inlineSpans(block.kind, pieces, in: units) else { return Scan() }
+        var scan = Scan(spans: spans)
         var furthest = 0
         scan.furthest = scan.spans.map { furthest = max(furthest, NSMaxRange($0.wholeRange)); return furthest }
-        for piece in document.pieces[pieces] { scannedUnits += piece.end - piece.start + 1 }
+        for piece in pieces { scannedUnits += piece.end - piece.start + 1 }
         scans[key] = scan
         return scan
     }
+
+    /// 和 `line` 行同在一块、要合起来扫的那几截字。太长的一段只有前后几行。
+    func pieces(around line: Int) -> Range<Int> {
+        let block = document.blocks[leaves[line]]
+        guard Self.isLong(block, in: document) else { return block.pieces }
+        let own = min(block.pieces.lowerBound + line - block.start, block.pieces.upperBound - 1)
+        return max(block.pieces.lowerBound, own - Self.reach)..<min(block.pieces.upperBound, own + Self.reach + 1)
+    }
+
+    /// `line` 行所在的那一块里的强调、代码、链接，坐标是原文的，跨行的不切开。
+    func inlineSpans(around line: Int, rule: PunctuationRule = .spec029) -> [InlineSpan] {
+        guard leaves[line] >= 0 else { return [] }
+        return Self.inlineSpans(document.blocks[leaves[line]].kind, document.pieces[pieces(around: line)], in: units, rule: rule) ?? []
+    }
+
+    /// 这几截字里的强调、代码、链接。表格一格一格地扫，别的合起来扫。代码、分隔线这些里面没有行内写法的，交回 nil。
+    static func inlineSpans(_ kind: Block.Kind, _ pieces: ArraySlice<Piece>, in units: [UInt16], rule: PunctuationRule = .spec029) -> [InlineSpan]? {
+        switch kind {
+        case .paragraph, .heading, .underlinedHeading: InlineParser.spans(in: units, pieces: pieces, rule: rule)
+        case .tableRow: pieces.flatMap { InlineParser.spans(in: units, pieces: CollectionOfOne($0), syntax: .tableCell, rule: rule) }
+        case .html: InlineParser.spans(in: units, pieces: pieces, syntax: .html, rule: rule)
+        case .reference: InlineParser.spans(in: units, pieces: pieces, syntax: .addresses, rule: rule)
+        default: nil
+        }
+    }
+}
+
+// MARK: 格式栏要改的是哪些字
+
+extension ParagraphIndex.Structure {
+    /// 选中的里面真正是字的那一截，和它在哪一行、是哪种块。两头的空白，行首的 `>`、`-`、`#`、`[ ]`，表格的竖线都不算。
+    /// 只管头一个有字的行，表格只管头一格。没有字，或者是代码、提示块的标题，交回 nil。
+    func words(in selection: NSRange) -> (range: Range<Int>, line: Int, kind: Block.Kind)? {
+        let start = min(max(0, selection.location), units.count), end = min(max(start, NSMaxRange(selection)), units.count)
+        guard start < end else { return nil }
+        for line in lines.zeroBasedLine(atUTF16Offset: start)...lines.zeroBasedLine(atUTF16Offset: end - 1) where leaves[line] >= 0 {
+            let block = document.blocks[leaves[line]], own = block.pieces.lowerBound + line - block.start
+            let pieces: ArraySlice<Piece> = switch block.kind {
+            case .tableRow: document.pieces[block.pieces]
+            case .paragraph, .heading, .underlinedHeading, .html, .reference: block.pieces.contains(own) ? document.pieces[own...own] : []
+            default: []
+            }
+            guard !pieces.isEmpty else { continue }
+            let lineStart = lines.lineStarts[line], frame = frame(of: NSRange(location: lineStart, length: lineEnd(line) - lineStart))
+            if case .blockquote(_, _, .some, _) = frame.blockKind { continue }
+            for piece in pieces {
+                var lower = max(start, piece.start, lineStart + (frame.listContentStartUTF16 ?? 0)), upper = min(end, piece.end)
+                while lower < upper, isBlank(lower) { lower += 1 }
+                while lower < upper, isBlank(upper - 1) { upper -= 1 }
+                if lower < upper { return (lower..<upper, line, block.kind) }
+            }
+        }
+        return nil
+    }
+
+    private func isBlank(_ offset: Int) -> Bool { Unicode.Scalar(units[offset])?.properties.isWhitespace == true }
 }
 
 // MARK: 改字以后哪几段变了样

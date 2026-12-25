@@ -171,6 +171,13 @@ final class InlineParserTests: XCTestCase {
         XCTAssertEqual(found, [["~~甲\n", "~~", "甲\n", ""], ["乙\n", "", "乙\n", ""], ["丙~~", "", "丙", "~~"]])
     }
 
+    /// 一行表格再长，每一格照样看；只有合起来扫的长段落才只看前后几行。
+    func testEveryCellOfALongTableRow() {
+        let cells = (0..<30).map { "\(String(repeating: "字", count: 800))**第\($0)格**" }, row = "|" + cells.joined(separator: "|") + "|\n"
+        let parsed = InlineParser.parse(row + String(repeating: "|-", count: 30) + "|\n")
+        XCTAssertEqual(parsed.spans.filter { $0.kind == .strong }.count, 30)
+    }
+
     /// 折行后对齐到正文第一个字：行首的引用标记也算在前面。
     func testHangingIndentCountsEverythingBeforeTheWords() {
         for (text, start) in [("- 甲", 2), ("> - 甲", 4), ("> 1.  [ ] 甲", 10), ("- - 甲", 4), ("- ", 2), ("-", 1)] {

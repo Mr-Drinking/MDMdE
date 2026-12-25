@@ -2,16 +2,12 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 编辑区切的块和预览一样。答案当场跑预览的解析器取，不存成文件：`Web/Preview/dist/links.js` 和预览页用的是同一份 `src/markdown.mjs`，
-// 升级 markdown-it、改了解析规则，重新生成产物以后这里就按新的比，不会因为忘了重新取答案而漏掉；随机文稿也不限于存下来的那几篇。
+// 编辑区切的块和预览一样，块里面强调的也是同一些字。答案当场问预览的解析器（PreviewParser）。
 #if canImport(JavaScriptCore)
-import JavaScriptCore
 import XCTest
 @testable import MarkdownCore
 
 final class BlockParityTests: XCTestCase {
-    private static let repository = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../..").standardizedFileURL
-
     /// 预览切成的块，一篇一组，一块一行：种类、套了几层、在几层引用里、起止行、里面的字。
     private static let listing = #"""
     (texts) => {
@@ -50,15 +46,6 @@ final class BlockParityTests: XCTestCase {
       }));
     }
     """#
-
-    /// 用预览的解析器跑 `script`，一篇交回一组字。
-    private func preview(_ script: String, _ texts: [String]) throws -> [[String]] {
-        let parser = Self.repository.appending(path: "Web/Preview/dist/links.js"), context = try XCTUnwrap(JSContext())
-        context.evaluateScript(try String(contentsOf: parser, encoding: .utf8))
-        let json = context.evaluateScript(script)?.call(withArguments: [texts]).toString()
-        XCTAssertNil(context.exception, "\(context.exception!)")
-        return try JSONDecoder().decode([[String]].self, from: Data(XCTUnwrap(json).utf8))
-    }
 
     /// 编辑区切成的块，写法同上。
     private func editor(_ text: String) -> [String] {
@@ -114,7 +101,7 @@ final class BlockParityTests: XCTestCase {
     }
 
     private func check(_ texts: [(name: String, text: String)], against script: String = listing, _ editor: ((String) -> [String])? = nil) throws {
-        let expected = try preview(script, texts.map(\.text)), editor = editor ?? self.editor
+        let expected: [[String]] = try PreviewParser.run(script, texts.map(\.text)), editor = editor ?? self.editor
         var wrong: [(name: String, text: String, detail: String)] = []
         for ((name, text), expected) in zip(texts, expected) {
             let actual = editor(text)
@@ -133,7 +120,7 @@ final class BlockParityTests: XCTestCase {
     func testDocumentsInThisRepository() throws {
         var texts: [(String, String)] = []
         for folder in ["samples", "docs", "Web/Preview", "."] {
-            let root = Self.repository.appending(path: folder)
+            let root = PreviewParser.repository.appending(path: folder)
             let files = folder == "docs" ? FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
                 : try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
             for file in files where file.pathExtension == "md" {

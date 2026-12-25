@@ -118,12 +118,12 @@ final class AuditRegressionTests: XCTestCase {
         let line0Loc = 0
         let line0Text = "第一行 **跨行\n"
         let p0 = index.parsedParagraph(text: line0Text, at: line0Loc)
-        XCTAssertTrue(p0.spans.contains { $0.kind == .strong && $0.isMultilineFragment })
+        XCTAssertTrue(p0.spans.contains { $0.kind == .strong })
 
         let line1Loc = (line0Text as NSString).length
         let line1Text = "加粗** 结束"
         let p1 = index.parsedParagraph(text: line1Text, at: line1Loc)
-        XCTAssertTrue(p1.spans.contains { $0.kind == .strong && $0.isMultilineFragment })
+        XCTAssertTrue(p1.spans.contains { $0.kind == .strong })
 
         let html = RichTextHTMLRenderer.renderBodyFragment(md)
         XCTAssertEqual(html, "<p>第一行 <strong>跨行<br>加粗</strong> 结束</p>")
@@ -380,12 +380,7 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertEqual(dashParsed.blockKind, .thematicBreak)
     }
 
-    func testFormatToggleAndAttachmentAndTableEdgeCases() {
-        // 仅选中闭合 ** 取消加粗时，新选区应为正文而非越界/右移
-        let unwrapped = FormatToggle.toggleInline(.strong, in: "**hello** world", selection: NSRange(location: 7, length: 2))
-        XCTAssertEqual(unwrapped.replacement, "hello")
-        XCTAssertEqual(unwrapped.newSelection, NSRange(location: 0, length: 5))
-
+    func testInlineCodeAndAttachmentAndTableEdgeCases() {
         // 行内代码跨段选区不包裹尾换行
         let codeEdit = FormatToggle.toggleInlineCode(in: "abc\ndef", selection: NSRange(location: 2, length: 2))
         XCTAssertEqual(codeEdit.replaceRange, NSRange(location: 2, length: 1))

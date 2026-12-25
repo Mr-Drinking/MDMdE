@@ -1752,6 +1752,26 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(tv.text, unclosedFence)
     }
 
+    /// ⌘B 插之前整段试过：同一段的上一行有失效的 `**`，改插标签；跨两行的粗体一次去掉；代码里加不上，不动，也不留一步撤销。
+    func testBoldLooksAtTheWholeParagraph() throws {
+        let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView
+        defer { close() }
+        view.becomeFirstResponder()
+        for (text, words, expected) in [
+            ("> 这是**“重点”**后文，\n> 还有别的", "别的", "> 这是**“重点”**后文，\n> 还有<strong>别的</strong>"),
+            ("前面\n\n**甲\n乙** 丙", "乙", "前面\n\n甲\n乙 丙"), ("装`npm install`就行", "npm", "装`npm install`就行"),
+        ] {
+            editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: nil)
+            view.primarySelectedRange = (text as NSString).range(of: words)
+            editor.toggleBoldfaceFromKeyboard()
+            XCTAssertEqual(view.text, expected)
+            XCTAssertEqual((view.text as NSString).substring(with: view.primarySelectedRange), words)
+            XCTAssertEqual(view.undoManager?.canUndo, text != expected, text)
+            if text != expected { view.undoManager?.undo() }
+            XCTAssertEqual(view.text, text)
+        }
+    }
+
     func testClipboardTreatsTextConformingFileReferenceAsAttachment() {
         let jsonFromFiles = ClipboardModule.candidateTypes(
             for: [.json, .fileURL, .url],

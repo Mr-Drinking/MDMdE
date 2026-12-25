@@ -6,96 +6,125 @@ import XCTest
 import Foundation
 @testable import MarkdownCore
 
+/// 点格式栏的加粗、斜体、删除线。
+enum FormatBar {
+    static func press(_ marker: InlineMarker, on text: String, selecting selection: NSRange) -> (text: String, selection: NSRange)? {
+        FormatToggle.toggleInline(marker, selection: selection, in: ParagraphIndex(text: text)).map {
+            ((text as NSString).replacingCharacters(in: $0.replaceRange, with: $0.replacement), $0.newSelection)
+        }
+    }
+
+    /// `«»` 圈着选中的字，`‸` 是光标。
+    static func read(_ marked: String) -> (String, NSRange) {
+        let parts = marked.components(separatedBy: CharacterSet(charactersIn: "«»‸"))
+        return (parts.joined(), NSRange(location: parts[0].utf16.count, length: parts.count > 2 ? parts[1].utf16.count : 0))
+    }
+
+    static func write(_ text: String, _ selection: NSRange) -> String {
+        let marked = NSMutableString(string: text)
+        if selection.length > 0 { marked.insert("»", at: NSMaxRange(selection)) }
+        marked.insert(selection.length > 0 ? "«" : "‸", at: selection.location)
+        return marked as String
+    }
+}
+
 final class FormatToggleTests: XCTestCase {
 
     private func apply(_ edit: FormatEdit, to text: String) -> String {
         (text as NSString).replacingCharacters(in: edit.replaceRange, with: edit.replacement)
     }
 
-    func testToggleStrongMarkdownAddAndRemove() {
-        let original = "中文加粗中文"
-        let sel = (original as NSString).range(of: "加粗")
-        let added = FormatToggle.toggleInline(.strong, in: original, selection: sel)
-        let afterAdd = apply(added, to: original)
-        XCTAssertEqual(afterAdd, "中文**加粗**中文")
-        XCTAssertEqual((afterAdd as NSString).substring(with: added.newSelection), "加粗")
-
-        // 用上次返回的新选区再切一次：干净还原
-        let removed = FormatToggle.toggleInline(.strong, in: afterAdd, selection: added.newSelection)
-        let afterRemove = apply(removed, to: afterAdd)
-        XCTAssertEqual(afterRemove, original)
-        XCTAssertEqual((afterRemove as NSString).substring(with: removed.newSelection), "加粗")
+    /// 点一次以后是什么样。`«»` 圈着选中的字，`‸` 是光标。加上去的再点一次就还原。
+    private func check(_ marker: InlineMarker, _ before: String, _ after: String, line: UInt = #line) {
+        let (text, selection) = FormatBar.read(before)
+        guard let once = FormatBar.press(marker, on: text, selecting: selection) else { return XCTFail("没有动：\(before)", line: line) }
+        XCTAssertEqual(FormatBar.write(once.text, once.selection), after, line: line)
+        guard once.text.utf16.count > text.utf16.count else { return }
+        XCTAssertEqual(FormatBar.press(marker, on: once.text, selecting: once.selection)?.text, text, "再点一次，\(once.text)", line: line)
     }
 
-    func testToggleTrimsTheSelectionAndUsesOneAsteriskForEmphasis() {
-        for (kind, original, selected, expected) in [
-            (InlineMarker.strong, "选中 带空格 的词", " 带空格 ", "选中 **带空格** 的词"),
-            (.emphasis, "make this bold now", "bold", "make this *bold* now"),
+    /// 变样的正好是选中的字：标记两边是标点、同一段前面有失效的 `**`，插 `**` 会变错字，就插标签。
+    func testStylesExactlyTheSelectedWords() {
+        for (marker, before, after) in [
+            (InlineMarker.strong, "中文«加粗»中文", "中文**«加粗»**中文"), (.emphasis, "make this «bold» now", "make this *«bold»* now"),
+            (.strong, "选中« 带空格 »的词", "选中 **«带空格»** 的词"),
+            (.strong, "这是«“重点”»后文", "这是<strong>«“重点”»</strong>后文"), (.emphasis, "这是«“重点”»后文", "这是<em>«“重点”»</em>后文"),
+            (.strikethrough, "这是«“重点”»后文", "这是<del>«“重点”»</del>后文"),
+            (.strong, "这是«重点。»后文", "这是<strong>«重点。»</strong>后文"), (.strong, "这是«重点»。后文", "这是**«重点»**。后文"),
+            // ¥ 在 CommonMark 0.31 里算标点，GitHub 上不算：两边都要生效
+            (.strong, "价格«¥100»元", "价格<strong>«¥100»</strong>元"), (.strong, "重点«→»后文", "重点<strong>«→»</strong>后文"),
+            // GitHub 判断 `*` 时当旁边的 `~` 不存在，反过来不跳过
+            (.strong, "中~~«“重点”»~~中", "中~~<strong>«“重点”»</strong>~~中"), (.strong, "他~~«重点»~~ 他", "他<strong>~~«重点»~~</strong> 他"),
+            (.strikethrough, "中**«“重点”»**中", "中**~~«“重点”»~~**中"),
+            // 前面、后面有失效的 `**`
+            (.strong, "这是**“重点”**后文，还有«别的»", "这是**“重点”**后文，还有<strong>«别的»</strong>"),
+            (.emphasis, "这是*“重点”*后文，还有«别的»", "这是*“重点”*后文，还有<em>«别的»</em>"),
+            (.strikethrough, "这是~~“重点”~~后文，还有«别的»", "这是~~“重点”~~后文，还有<del>«别的»</del>"),
+            (.strikethrough, "这是**“重点”**后文，还有«别的»", "这是**“重点”**后文，还有~~«别的»~~"),
+            (.strong, "先是«别的»，再**“重点”**后文", "先是**«别的»**，再**“重点”**后文"),
+            // GitHub 上生效、CommonMark 0.31 里失效的
+            (.strong, "价格**¥100**元，还有«别的»", "价格**¥100**元，还有<strong>«别的»</strong>"),
+            // 一段有几行；隔着空行、在别的格里的不相干
+            (.strong, "> 这是**“重点”**后文，\r\n> 还有«别的»", "> 这是**“重点”**后文，\r\n> 还有<strong>«别的»</strong>"),
+            (.strong, "这是**“重点”**后文\n\n还有«别的»", "这是**“重点”**后文\n\n还有**«别的»**"),
+            (.strong, "| 甲**“乙”**丙 | 丁«戊» |\n| - | - |", "| 甲**“乙”**丙 | 丁**«戊»** |\n| - | - |"),
+            // 挨着别的样式、里面套着同一种
+            (.strong, "*«重点»*", "***«重点»***"), (.emphasis, "a**«b»**c", "a***«b»***c"), (.strong, "«[官网](u)»后", "«[**官网**](u)»后"),
+            (.strong, "«甲**乙**丙»", "<strong>«甲**乙**丙»</strong>"),
+            // 边上挨着一对标记，插在里面那一对会失效，或者里面不认标记，就插在外面
+            (.strong, "中~~«重点»~~中", "中<strong>~~«重点»~~</strong>中"), (.strikethrough, "中**«重点»**中", "中<del>**«重点»**</del>中"),
+            (.strong, "中~~重«点»~~中", "中~~重<strong>«点»~~</strong>中"), (.strong, "中~«~重点»~~中", "中<strong>~«~重点»~~</strong>中"),
+            (.strikethrough, "中***«重点»***中", "中<del>***«重点»***</del>中"), (.strong, "用`«npm install»`装", "用<strong>`«npm install»`</strong>装"),
+            (.strong, "\\«*»甲", "<strong>\\«*»</strong>甲"), (.strong, "«$x$甲»", "**«$x$甲»**"),
+            // 紧挨着失效的 `**`，插什么都会让它跟着生效
+            (.strong, "还有«别的»**“重点”**，后文", "还有<strong>«别的»</strong>**“重点”**，后文"),
+            // 网址后面紧跟着中文
+            (.strong, "见https://a.com/b«后文»", "见https://a.com/b<strong>«后文»</strong>"), (.strong, "见«https://a.com/b»后文", "见<strong>«https://a.com/b»</strong>后文"),
+            // HTML 块里 `**` 就是星号
+            (.strong, "<div>\n甲«乙»\n</div>", "<div>\n甲<strong>«乙»</strong>\n</div>"),
+        ] { check(marker, before, after) }
+    }
+
+    /// 选中整行时，行首的标记、表格的竖线不算在内；选中几行时只管头一行有字的，表格只管一格。
+    func testLeavesLineMarkersAlone() {
+        for (before, after) in [
+            ("«- 甲乙»", "- **«甲乙»**"), ("«1. [x] 甲乙\n»", "1. [x] **«甲乙»**\n"), ("«> - 甲乙»", "> - **«甲乙»**"), ("«## 题 ##»", "## **«题»** ##"),
+            ("甲«\n\n- 乙\n丙»", "甲\n\n- **«乙»**\n丙"), ("«甲\n===»", "**«甲»**\n==="), ("| 甲 | 乙 |\n| - | - |\n«| 丙 | 丁 |»", "| 甲 | 乙 |\n| - | - |\n| **«丙»** | 丁 |"),
+            ("«[^1]: 注»", "[^1]: **«注»**"),
+        ] { check(.strong, before, after) }
+    }
+
+    /// 选中的字已经是这种样式：去掉。`**`、标签都认，跨几行的整个去掉。
+    func testRemovesTheStyleAroundTheSelection() {
+        for (before, after) in [
+            ("中**«重点»**中", "中«重点»中"), ("中**重‸点**中", "中重‸点中"), ("**重«点»**", "重«点»"), ("«**重点**»", "«重点»"), ("**hello«**» world", "«hello» world"),
+            ("<b class=\"a\">«重点»</b>", "«重点»"), ("**外<strong>«内»</strong>外**", "**外«内»外**"),
+            // 手打的 `**¥100**` 在 GitHub 上是粗体，编辑区也认
+            ("价格**«¥100»**元", "价格«¥100»元"), ("温度**30‸℃**以上", "温度30‸℃以上"), ("中**«~~重点~~»**中", "中«~~重点~~»中"),
+            ("> **甲\n> 乙«丙»\n> 丁** 戊", "> 甲\n> 乙«丙»\n> 丁 戊"), ("**甲\n乙‸丙**", "甲\n乙‸丙"), ("- **甲\n«  乙»**", "- 甲\n  «乙»"),
+        ] { check(.strong, before, after) }
+    }
+
+    /// 没有选中时插一对空的，光标在中间；接下来打的字会让别的变样，就插标签。夹在空的一对中间再点，拿掉这一对。
+    func testCaretBetweenAPair() {
+        for (marker, before, after) in [
+            (InlineMarker.strong, "前缀 ‸后缀", "前缀 **‸**后缀"), (.strong, "‸", "**‸**"), (.strikethrough, "甲\n‸\n乙", "甲\n~~‸~~\n乙"),
+            (.strong, "这是**“重点”**后文，还有‸", "这是**“重点”**后文，还有<strong>‸</strong>"), (.strong, "这是**“重点”**后文，‸", "这是**“重点”**后文，**‸**"),
+            // 先点粗体再点斜体，一个字都没打
+            (.emphasis, "前**‸**后", "前***‸***后"), (.strong, "前***‸***后", "前*‸*后"), (.emphasis, "前***‸***后", "前**‸**后"),
+            (.strong, "前<strong>‸</strong>后", "前‸后"), (.emphasis, "前<em>‸</em>后", "前‸后"), (.strikethrough, "前<del>‸</del>后", "前‸后"),
+        ] { check(marker, before, after) }
+    }
+
+    /// 插进去只会变成字的地方不动：代码、公式、网址、标签、注释里的一截，提示块的标题；没有选中字的也不动。
+    func testLeavesTheTextAloneWhereNothingWorks() {
+        for before in [
+            "甲`乙«丙»`", "甲`乙‸丙`", "$a«b»c$", "[官网](https://a.com/«b»)", "见 https://a.com/«b»c", "<https://a.com/«b»>", "<a href=\"«b»\">", "<!-- 甲«乙»\n丙 -->",
+            "> «[!NOTE]»", "[甲]: «https»://a.com", "```\n甲«乙»\n```", "甲« »乙", "«- »甲", "«\n»甲", "| 甲«|»乙 |\n| - | - |",
         ] {
-            let edit = FormatToggle.toggleInline(kind, in: original, selection: (original as NSString).range(of: selected))
-            XCTAssertEqual(apply(edit, to: original), expected)
+            let (text, selection) = FormatBar.read(before)
+            for marker in InlineMarker.allCases { XCTAssertNil(FormatBar.press(marker, on: text, selecting: selection)?.text, before) }
         }
-    }
-
-    func testToggleStrongChinesePunctuationHTMLRoundTrip() {
-        let original = "这是“重点”后文"
-        let sel = (original as NSString).range(of: "“重点”")
-        let added = FormatToggle.toggleInline(.strong, in: original, selection: sel)
-        let afterAdd = apply(added, to: original)
-        XCTAssertEqual(afterAdd, "这是<strong>“重点”</strong>后文")
-        XCTAssertEqual((afterAdd as NSString).substring(with: added.newSelection), "“重点”")
-
-        // 识别 <strong> 标签并一键去除
-        let removed = FormatToggle.toggleInline(.strong, in: afterAdd, selection: added.newSelection)
-        let afterRemove = apply(removed, to: afterAdd)
-        XCTAssertEqual(afterRemove, original)
-    }
-
-    /// 手打的 `**¥100**` 在 GitHub 上是粗体，编辑区也认：再点一次粗体能去掉，不会又套一层
-    func testToggleRemovesHandTypedMarkersAroundSymbols() {
-        for (text, inner, plain) in [("价格**¥100**元", "¥100", "价格¥100元"), ("温度**30℃**以上", "30℃", "温度30℃以上"), ("中**~~重点~~**中", "重点", "中~~重点~~中")] {
-            for selection in [(text as NSString).range(of: inner), NSRange(location: (text as NSString).range(of: inner).location + 1, length: 0)] {
-                let edit = FormatToggle.toggleInline(.strong, in: text, selection: selection)
-                XCTAssertEqual(apply(edit, to: text), plain)
-            }
-        }
-    }
-
-    /// 格式栏加上的样式，编辑区都认得出来，再点一次就还原
-    func testToggleTwiceRestoresTheTextNextToAnySymbol() {
-        for original in ["价格¥100元", "温度30℃以上", "这是“重点”后文", "中~~“重点”~~中", "中~~重点~~中", "中**“重点”**中", "a→b"] {
-            let inner = ["¥100", "30℃", "“重点”", "重点", "→"].first(where: original.contains)!
-            for marker in InlineMarker.allCases where !original.contains(marker.rawValue) {
-                let added = FormatToggle.toggleInline(marker, in: original, selection: (original as NSString).range(of: inner))
-                let styled = apply(added, to: original)
-                XCTAssertNotNil(InlineParser.parse(styled).enclosingEmphasis(marker: marker, for: added.newSelection), "\(styled)应当生效")
-                let removed = FormatToggle.toggleInline(marker, in: styled, selection: added.newSelection)
-                XCTAssertEqual(apply(removed, to: styled), original)
-            }
-        }
-    }
-
-    func testToggleCancelsAnEmptyHTMLPair() {
-        for (marker, tag) in [(InlineMarker.strong, "strong"), (.emphasis, "em"), (.strikethrough, "del")] {
-            let text = "前<\(tag)></\(tag)>后"
-            let caret = NSRange(location: 1 + tag.count + 2, length: 0)
-            let edit = FormatToggle.toggleInline(marker, in: text, selection: caret)
-            XCTAssertEqual(apply(edit, to: text), "前后", tag)
-            XCTAssertEqual(edit.newSelection, NSRange(location: 1, length: 0), tag)
-        }
-    }
-
-    func testToggleEmptyCaretInsertsAndCancelsPair() {
-        let original = "前缀 后缀"
-        let caret = NSRange(location: 3, length: 0)
-        let inserted = FormatToggle.toggleInline(.strong, in: original, selection: caret)
-        let afterInsert = apply(inserted, to: original)
-        XCTAssertEqual(afterInsert, "前缀 ****后缀")
-        XCTAssertEqual(inserted.newSelection, NSRange(location: 5, length: 0))
-
-        let canceled = FormatToggle.toggleInline(.strong, in: afterInsert, selection: inserted.newSelection)
-        XCTAssertEqual(apply(canceled, to: afterInsert), original)
-        XCTAssertEqual(canceled.newSelection, caret)
     }
 
     func testToggleInlineCodeHandlesBackticksInside() {

@@ -128,7 +128,7 @@ private struct DocumentSessionContentView: View {
 
     @Environment(WindowModel.self) private var model
     @Environment(\.displayScale) private var displayScale
-    @State private var recoveryHeight: CGFloat = 0
+    @State private var bannerHeight: CGFloat = 0
     @State private var slowSaveID: SessionID?
 
     private var savingID: SessionID? {
@@ -219,7 +219,7 @@ private struct DocumentSessionContentView: View {
                         previewCrashedBanner
                     }
                 }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { recoveryHeight = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
                 // 浮层显示，不挤开正文和预览；已有横幅时排在下方，不拦截点按。
                 if showsProgress {
                     HStack(spacing: 6) {
@@ -386,17 +386,14 @@ private struct DocumentSessionContentView: View {
         }
     }
 
-    private var recoveryInset: CGFloat {
-        (session.showsRecoveryNotice || session.isFrozen || model.shared.isICloudRecoveredAwaitingReload)
-            ? recoveryHeight + 8
-            : 0
-    }
+    /// 哪一种横幅出来都让位，只看它们实际占了多高：按种类列条件，添一种就会漏一种，正文开头几行一直压在底下。
+    private var bannerInset: CGFloat { bannerHeight > 0 ? bannerHeight + 8 : 0 }
 
     private func editorSurface(leading: CGFloat, trailing: CGFloat) -> some View {
         EditorHostView(
             editorController: editorController,
             preferences: model.editorPreferences,
-            chromeTopInset: topSafeArea + chromeTopInset + recoveryInset,
+            chromeTopInset: topSafeArea + chromeTopInset + bannerInset,
             chromeBottomInset: bottomSafeArea + chromeBottomInset,
             // 顶栏收到哪儿滚动条就跟到哪儿，不经这里逐帧更新（`WindowModel.moveScrollIndicators`），取用时现读
             scrollIndicatorTopInset: model.screen.indicatorTop,
@@ -421,7 +418,7 @@ private struct DocumentSessionContentView: View {
             initialLine: { [session] in session.previewStartLine(for: windowID) },
             remoteMedia: model.remoteMedia,
             bodyFontSize: model.editorPreferences.resolvedBodyPointSize,
-            topContentInset: topSafeArea + chromeTopInset + recoveryInset + 4,
+            topContentInset: topSafeArea + chromeTopInset + bannerInset + 4,
             bottomContentInset: bottomSafeArea + chromeBottomInset,
             spaceAfterEnd: showsSplit
                 ? ReadingColumn.spaceAfterEnd(chrome: bottomSafeArea + chromeBottomInset, covered: coveredHeight) : nil,
@@ -498,7 +495,7 @@ private struct DocumentSessionContentView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(maxWidth: 640)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     /// iCloud 整块冻结横幅（R11 拟稿，待作者按九1确认）：
@@ -737,7 +734,7 @@ struct BannerCard<Content: View, Actions: View>: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .padding(14)
         .frame(maxWidth: 640)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .accessibilityElement(children: .contain)
     }
 }

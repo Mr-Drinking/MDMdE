@@ -362,6 +362,90 @@ final class DocumentTabTests: SwipeTestCase {
         }
     }
 
+    /// 哪一种横幅出来，停在最顶的正文和预览都让到它下面，收起就还回去；滚到中间的画面不动。
+    /// 以前只有恢复、iCloud那几种让，「以只读方式打开」一直压着开头几行，往下拉也拉不出来。
+    func testEveryBannerMakesRoomForTheText() async throws {
+        let long = (1...80).map { "第\($0)段。" }.joined(separator: "\n\n")
+        for (layout, display) in [(.phone, .edit), (.phone, .preview), (.wide, .split)] as [(Layout, DocDisplay)] {
+            let app = try await openInAWindow(layout, texts: [long], displays: [display]), win = app.win
+            let session = try XCTUnwrap(win.existingSession(for: win.currentTab)), id = ObjectIdentifier(session)
+            let text = try XCTUnwrap(session.existingEditorController(for: win.windowID)).textView
+            let web = display == .edit ? nil : try XCTUnwrap(first(WKWebView.self, in: app.window))
+            let pages: [UIView] = (display == .preview ? [] : [text]) + (web.map { [$0] } ?? [])
+            let middle = pages.map { $0.convert($0.bounds, to: nil) }.reduce(CGRect.null) { $0.union($1) }.midX
+
+            /// 第一段在窗口里多高的地方，看得见的每一边各一个
+            func tops() async throws -> [CGFloat] {
+                var tops: [CGFloat] = []
+                if display != .preview { tops.append(text.convert(text.caretRect(for: text.beginningOfDocument), to: nil).minY) }
+                if let web {
+                    let raw = try await web.callAsyncJavaScript(
+                        "return document.querySelector('p').getBoundingClientRect().top", arguments: [:], in: nil, contentWorld: .page
+                    )
+                    tops.append(web.convert(CGPoint(x: 0, y: try XCTUnwrap(raw as? Double)), to: nil).y)
+                }
+                return tops
+            }
+            /// 等它停稳：连着两次量到的一样
+            func settled() async throws -> [CGFloat] {
+                try await Task.sleep(for: .milliseconds(400))
+                var last = try await tops()
+                for _ in 0..<40 {
+                    try await Task.sleep(for: .milliseconds(100))
+                    let now = try await tops()
+                    if now == last { return now }
+                    last = now
+                }
+                return last
+            }
+            /// 横幅居中，所以在正中间按：第一段那一行点得到正文，就是没被盖住
+            func isUncovered(_ y: CGFloat) -> Bool {
+                guard let hit = app.window.hitTest(CGPoint(x: middle, y: y + 6), with: nil) else { return false }
+                return pages.contains { hit.isDescendant(of: $0) }
+            }
+            func scroll(to y: CGFloat?) {
+                for scroll in [text, web?.scrollView].compactMap(\.self) {
+                    scroll.setContentOffset(CGPoint(x: 0, y: y ?? -scroll.adjustedContentInset.top), animated: false)
+                }
+            }
+
+            var banners: [(name: String, show: () -> Void, hide: (() -> Void)?)] = [
+                ("冲突", { session.hasExternalConflict = true }, { session.hasExternalConflict = false }),
+                ("只读", { session.requiresUTF8Conversion = true }, { session.requiresUTF8Conversion = false }),
+            ]
+            if web != nil { banners.append(("预览停下", { win.screen.previewStopped(id) }, { win.screen.previewStopped(nil) })) }
+            // 断开了接不回来，放最后
+            banners.append(("断开", { session.detach(.deletedRemotely) }, nil))
+            // 滚到中间不动，各种横幅走的是同一段代码，量一种就够
+            scroll(to: 700)
+            let away = try await settled()
+            session.hasExternalConflict = true
+            let awayShown = try await settled()
+            session.hasExternalConflict = false
+            let awayHidden = try await settled()
+            for (old, new) in zip(away + away, awayShown + awayHidden) {
+                XCTAssertEqual(new, old, accuracy: 1, "\(layout.rawValue) \(display)，滚到中间，横幅出来、收起")
+            }
+
+            scroll(to: nil)
+            let before = try await settled()
+            XCTAssertTrue(before.allSatisfy(isUncovered), "\(layout.rawValue) \(display)，前提：没有横幅时看得见第一段")
+            for (name, show, hide) in banners {
+                let what = "\(layout.rawValue) \(display) \(name)"
+                show()
+                let shown = try await settled()
+                for (old, new) in zip(before, shown) { XCTAssertGreaterThan(new, old + 50, "\(what)，让出地方") }
+                XCTAssertTrue(shown.allSatisfy(isUncovered), "\(what)，第一段还压在横幅底下")
+                guard let hide else { continue }
+                hide()
+                let after = try await settled()
+                for (old, new) in zip(before, after) { XCTAssertEqual(new, old, accuracy: 1, "\(what)，收起还回去") }
+            }
+            await session.discardAndCloseDocument()
+            app.close()
+        }
+    }
+
     /// 从大纲跳到的标题，看得见的那一边弹一下：只编辑、只看预览各弹各的，并排时两边都弹，窄屏排不下并排时只有预览。
     func testHeadingFromTheOutlinePopsWhereverItShows() async throws {
         let text = (1...20).map { "## 第\($0)节\n\n" + String(repeating: "一段字，把文稿撑长。\n\n", count: 20) }.joined()

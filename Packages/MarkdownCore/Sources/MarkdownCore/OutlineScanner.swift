@@ -42,11 +42,22 @@ public enum OutlineScanner {
         var footnoteEnd = 0
         return document.blocks.compactMap { block in
             if block.kind == .footnote { footnoteEnd = max(footnoteEnd, block.end) }
-            guard let level = block.kind.headingLevel, block.quotes == 0, block.start >= footnoteEnd, document.markers(on: block.start).isEmpty else { return nil }
-            // 下划线式标题的字可以占几行，接成一行
-            let words = document.pieces[block.pieces].map { String(decoding: units[$0.start..<$0.end], as: UTF16.self).trimmingCharacters(in: .whitespaces) }
-            return Heading(level: level, title: words.joined(separator: " "), line: block.start)
+            guard block.quotes == 0, block.start >= footnoteEnd, document.markers(on: block.start).isEmpty else { return nil }
+            return heading(block, in: document, units)
         }
+    }
+
+    /// 全部标题，大纲不列的也在内：预览里一样跳得到。
+    static func everyHeading(in text: String) -> [Heading] {
+        let units = text.utf16Units, document = BlockDocument(units: units)
+        return document.blocks.compactMap { heading($0, in: document, units) }
+    }
+
+    private static func heading(_ block: Block, in document: BlockDocument, _ units: [UInt16]) -> Heading? {
+        guard let level = block.kind.headingLevel else { return nil }
+        // 下划线式标题的字可以占几行，接成一行
+        let words = document.pieces[block.pieces].map { String(decoding: units[$0.start..<$0.end], as: UTF16.self).trimmingCharacters(in: .whitespaces) }
+        return Heading(level: level, title: words.joined(separator: " "), line: block.start)
     }
 
     /// 第 `line` 行（从 0 数）属于第几个标题：这一行或它上面离得最近的那个。大纲标出「当前位置」用。

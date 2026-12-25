@@ -769,8 +769,9 @@ private struct TabDetailWorkspace: View {
                     ownsLeftEdge: !usesSidebar || (verticalSizeClass == .compact && overview.isMounted),
                     isBusy: swipe.isActive,
                     onBegan: { start in
-                        // 从页面中间滑，打着字时容易碰到：先不收键盘，退回来还能接着写，真返回了再收
+                        // 从页面中间滑，打着字时容易碰到：先不收键盘，退回来还能接着写，真返回了再收。候选列表不跟着页面走，先收起
                         if start != .content { model.dismissKeyboard() }
+                        model.existingSession(for: model.currentTab)?.existingEditorController(for: model.windowID)?.dismissLinkCompletion()
                         restoreChrome()
                         let isBack = start != .rightEdge, closesTab = isBack && model.previousTrailOpener != nil
                         swipe.begin(

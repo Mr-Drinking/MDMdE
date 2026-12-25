@@ -70,33 +70,8 @@ public enum AssetFolderRules {
         return (placement == .nearest ? 0 : top, preferredName, true)
     }
 
-    /// 插进文稿的相对链接：往上几级就加几个 `../`。空格、括号、尖括号、引号和 `%`、`#`、`?`、`&` 转成百分号编码，
-    /// 免得链接在 Markdown 里断开或被当成锚点、查询串；汉字照原样写，GitHub 和预览都认。
+    /// 插进文稿的相对链接：往上几级就加几个 `../`。
     public static func linkPath(levelsUp: Int, folderName: String, fileName: String) -> String {
-        let raw = String(repeating: "../", count: max(levelsUp, 0)) + folderName + "/" + fileName
-        var result = ""
-        for scalar in raw.unicodeScalars {
-            switch scalar {
-            case " ": result += "%20"
-            case "%": result += "%25"
-            case "#": result += "%23"
-            case "?": result += "%3F"
-            case "(": result += "%28"
-            case ")": result += "%29"
-            case "<": result += "%3C"
-            case ">": result += "%3E"
-            // 视频、音频的链接写在 HTML 属性里
-            case "\"": result += "%22"
-            case "&": result += "%26"
-            case "\\": result += "%5C"
-            default:
-                if scalar.value < 0x20 || scalar.value == 0x7F {
-                    result += String(format: "%%%02X", scalar.value)
-                } else {
-                    result.unicodeScalars.append(scalar)
-                }
-            }
-        }
-        return result
+        LinkAddress.encoded(String(repeating: "../", count: max(levelsUp, 0)) + folderName + "/" + fileName)
     }
 }

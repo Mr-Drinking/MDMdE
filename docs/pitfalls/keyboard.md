@@ -53,3 +53,13 @@
 - 模型测试里弹过键盘的，等 `keyboardDidHide` 以后再关窗口。收到一半就关，同一个进程里后开的窗口，页面底下一直少 34 点（底部安全区那么高，
   iOS 27.3 模拟器），总览的画面拍不成，后面的用例都「等不到：开窗」，单独跑又能过。
 - 屏幕底部有主屏指示条（如iPhone的34pt、iPad的20pt）时，全屏内容视图如果只写`.ignoresSafeArea(.container)`，或把`.ignoresSafeArea(.container)`与`.ignoresSafeArea(.keyboard, edges: .bottom)`分两次写，键盘弹起期间系统仍会让底部退缩一个安全区的高度，直到`keyboardDidHide`才恢复；收键盘时底端文字会被齐齐截断约0.25秒（iOS 27.3模拟器实测，起始页、编辑区、预览网页、并排双栏都复现，真机**未验证**）。必须合并在同一次调用里写成`.ignoresSafeArea([.container, .keyboard])`（保留左右安全区时加`edges: [.top, .bottom]`）（`DocumentTabView`、`WorkspaceShell`、`StartPageView`）。
+- 同一个键连同修饰键登记了两条`UIKeyCommand`，系统只认排在前面的那条：它的`canPerformAction`答不归自己，后面那条也轮不到（iOS 27.3）。
+  两个模块都要的键只登记一条，按下时再分（Shift+Tab，`EditorTextView.stepOutOfList`）。
+- 有条件才用的键也一直登记着，归不归自己到按下时由`canPerformAction`答。临时才放进`keyCommands`的，系统还记着上一次问到的，
+  马上按就没认出来：候选列表刚弹出来按下键，插入点跑到了下一行（iOS 27.3模拟器，`LinkCompletionModule.keyCommands`）。
+- 实体键盘开着拼音，`docs/ro.md#a`这样的整串都不上屏，`/`、`.`、`#`也在里面。音节之间垫着细空格（U+2006）：打`docs/`，先来的是`do c s/`，
+  过一会儿才是理好的`docs/`；接着打的头一个字母前面也先垫一个。拿没上屏的字去认路径，要先去掉，不然找的是一个没有的文件夹；
+  也不能直接`unmarkText`，细空格会留在正文里（iOS 27.3模拟器，`LinkCompletion.place(in:composing:allowsSpaces:)`）。
+- 系统的弹出框自己也躲键盘，连格式条一起算，要离16点。不带箭头、自己算位置的，离得比这近就会被它往上挪，压住正在写的那一行
+  （iOS 27.3模拟器，`EditorViewController.completionSurroundings`）。iPad上只剩格式条、底下还叠着系统的快捷栏时，它躲得更远，多44点，弹出途中还会变。
+  所以弹出来以后要读它真的摆在哪（`frameOfPresentedViewInContainerView`，`present`刚调完时还是零，要到过渡协调器里读），压住了就照它留的再摆一次（`LinkCompletionModule.arrange`）。

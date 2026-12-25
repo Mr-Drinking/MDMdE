@@ -9,7 +9,7 @@
 //   3. 转发 paste(_:) 给粘贴辅助模块（选中文字粘贴网址自动变 Markdown 链接，粘贴图片和文件存附件文件夹），
 //      剪贴板里只有图片或文件时也放行「粘贴」；
 //   4. 转发系统查找会话的开始与结束，系统要滚到光标、匹配处时先问光标、查找模块；
-//   5. 外接键盘的 Shift+Tab 转给列表模块，光标不在列表项上时不拦；
+//   5. 外接键盘的 Shift+Tab 转给列表模块，光标不在列表项上时不拦；写链接时的候选开着，上下键、Esc 这些转给补全模块；
 //   6. 报出去的选区矩形、按坐标找字先问按坐标找字模块。
 
 import UIKit
@@ -103,6 +103,7 @@ final class EditorTextView: UITextView {
     weak var scrollAnchor: ScrollAnchorModule?
     weak var caretModule: CaretModule?
     weak var listModule: ListEditingModule?
+    weak var linkCompletion: LinkCompletionModule?
     weak var hitTesting: HitTestingModule?
 
     override func findInteraction(_ interaction: UIFindInteraction, didBegin session: UIFindSession) {
@@ -192,12 +193,18 @@ final class EditorTextView: UITextView {
         return command
     }()
 
-    override var keyCommands: [UIKeyCommand]? { (super.keyCommands ?? []) + [Self.stepOutCommand] }
+    override var keyCommands: [UIKeyCommand]? { (super.keyCommands ?? []) + LinkCompletionModule.keyCommands + [Self.stepOutCommand] }
 
-    @objc private func stepOutOfList(_ sender: Any?) { listModule?.stepOut() }
+    /// Shift+Tab 补全也要。同一个键系统只认头一条命令，头一条说不归它，后面的也轮不到，所以只登记这一条，按下时先问补全。
+    @objc private func stepOutOfList(_ command: UIKeyCommand) {
+        if linkCompletion?.takes(command) == true { linkCompletion?.press(command) } else { listModule?.stepOut() }
+    }
+
+    @objc func pressCompletionKey(_ command: UIKeyCommand) { linkCompletion?.press(command) }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if action == #selector(stepOutOfList(_:)) { return listModule?.canStepOut == true }
+        if action == #selector(pressCompletionKey(_:)) { return linkCompletion?.takes(sender) == true }
+        if action == #selector(stepOutOfList(_:)) { return linkCompletion?.takes(sender) == true || listModule?.canStepOut == true }
         if action == #selector(toggleBoldface(_:)) || action == #selector(toggleItalics(_:)) {
             return isEditable
         }

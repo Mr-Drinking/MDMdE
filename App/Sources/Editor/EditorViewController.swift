@@ -28,6 +28,7 @@ final class EditorViewController: UIViewController,
     private var stylingModule: StylingModule!
     private var lineNumberModule: LineNumberModule!
     private var listModule: ListEditingModule!
+    private var linkCompletionModule: LinkCompletionModule!
     private var formatBarModule: FormatBarModule!
     private var clipboardModule: ClipboardModule!
     private var linkActionModule: LinkActionModule!
@@ -97,6 +98,8 @@ final class EditorViewController: UIViewController,
     var onSaveAttachment: ((URL, String?, AttachmentMarkup.Kind) async -> SavedAttachment?)?
     /// 粘贴或拖入图片的保存格式（全局设置，默认原图）
     var imagePasteFormat: (() -> ImagePasteFormat)?
+    /// 写链接写到这里时，该列出哪些文件、标题
+    var linkCompletionItems: ((LinkCompletion.Place) -> LinkCompletionItems)?
     var onTopLineChanged: ((Double) -> Void)?
     /// 键盘、格式条盖住正文多高，变了报一次。并排时预览的文末和滚动条照着让
     private(set) var coveredHeight: CGFloat = 0
@@ -297,19 +300,22 @@ final class EditorViewController: UIViewController,
         structureModule = DocumentStructureModule(textView: textView)
         stylingModule = StylingModule(textView: textView, structure: structureModule, preferences: preferences)
         lineNumberModule = LineNumberModule(textView: textView, structure: structureModule, preferences: preferences)
-        listModule = ListEditingModule(textView: textView, structure: structureModule) { [weak self] in
-            self?.handleTextDidChange()
-        }
+        listModule = ListEditingModule(textView: textView, structure: structureModule) { [weak self] in self?.didEditForUser() }
+        linkCompletionModule = LinkCompletionModule(
+            textView: textView, structure: structureModule, items: { [weak self] in self?.linkCompletionItems?($0) ?? .ready([]) },
+            surroundings: { [weak self] in self?.completionSurroundings },
+            onDidProgrammaticEdit: { [weak self] in self?.handleTextDidChange() }
+        )
         formatBarModule = FormatBarModule(
             textView: textView,
             structure: structureModule,
             preferences: preferences,
-            onDidProgrammaticEdit: { [weak self] in self?.handleTextDidChange() }
+            onDidProgrammaticEdit: { [weak self] in self?.didEditForUser() }
         )
         clipboardModule = ClipboardModule(
             textView: textView,
             preferences: preferences,
-            onDidProgrammaticEdit: { [weak self] in self?.handleTextDidChange() },
+            onDidProgrammaticEdit: { [weak self] in self?.didEditForUser() },
             onShowToast: { [weak self] msg in self?.onShowToast?(msg) },
             onSaveAttachment: { [weak self] url, name, kind in await self?.onSaveAttachment?(url, name, kind) },
             imagePasteFormat: { [weak self] in self?.imagePasteFormat?() ?? .original }
@@ -338,6 +344,7 @@ final class EditorViewController: UIViewController,
             stylingModule,
             lineNumberModule,
             listModule,
+            linkCompletionModule,
             formatBarModule,
             clipboardModule,
             linkActionModule,
@@ -351,6 +358,22 @@ final class EditorViewController: UIViewController,
             module.install()
         }
         updateContainerBackground()
+    }
+
+    /// 缩进、格式栏、粘贴改完了字。光标前面碰巧是 `/` 的，不是人打的，写链接时的候选不出来，开着的也收起。
+    private func didEditForUser() {
+        handleTextDidChange()
+        linkCompletionModule.close()
+    }
+
+    /// 写链接时的候选能摆在哪：窗口的安全区以内，键盘和格式条上面。
+    private var completionSurroundings: LinkCompletionModule.Surroundings? {
+        guard let window = view.window else { return nil }
+        let own = view.convert(view.bounds, to: nil), covered = keyboardOverlapHeight
+        var area = window.bounds.inset(by: window.safeAreaInsets).insetBy(dx: 16, dy: 0)
+        // 系统的弹出框自己也躲键盘，要离开 16 点：留得少了会被它往上挪，压住正在写的那一行（iOS 27.3 模拟器）
+        area.size.height = (covered > 0 ? min(own.maxY, window.bounds.maxY) - covered - 16 : area.maxY) - area.minY
+        return .init(area: area, chromeBottom: own.minY + textView.adjustedContentInset.top)
     }
 
     private func layoutViews() {
@@ -460,6 +483,7 @@ final class EditorViewController: UIViewController,
 
         applyScrollIndicatorInsets()
         findModule.viewportChanged(keyboardOverlap: covered)
+        linkCompletionModule.layoutDidChange()
         if coveredHeight != covered {
             coveredHeight = covered
             onCoveredHeightChanged?(covered)
@@ -715,6 +739,7 @@ final class EditorViewController: UIViewController,
         // onShowToast 留着：拆的时候还在读的图片粘贴不进来了，要告诉用户
         onSaveAttachment = nil
         imagePasteFormat = nil
+        linkCompletionItems = nil
         onTopLineChanged = nil
         onCoveredHeightChanged = nil
         onUserInteraction = nil
@@ -739,6 +764,12 @@ final class EditorViewController: UIViewController,
     func dismissFindNavigatorIfActive() {
         guard isViewLoaded, let find = textView.findInteraction, find.isFindNavigatorVisible else { return }
         find.dismissFindNavigator()
+    }
+
+    /// 收起写链接时列着的候选，键盘不动。
+    func dismissLinkCompletion() {
+        guard isViewLoaded else { return }
+        linkCompletionModule.close(animated: false)
     }
 
     /// 当前视口顶部对应的 0 基源码行号（带小数插值，供预览双向同步滚动）。
@@ -1030,6 +1061,7 @@ final class EditorViewController: UIViewController,
         structureModule.textStorageDidProcessEditing(editedMask: editedMask, range: editedRange, changeInLength: delta)
         if editedMask.contains(.editedCharacters) {
             clipboardModule.textStorageDidProcessEditing(range: editedRange, changeInLength: delta)
+            linkCompletionModule.textStorageDidProcessEditing(range: editedRange, changeInLength: delta)
         }
         // 样式重套与标脏挂在文本的变化上，不挂在按键上（规则 15）：在这里登记，下一轮运行循环合并处理一次。
         // 平常打字时 textViewDidChange 会先处理掉，这里就什么也不做；写作工具、拖放等不发那个回调的路径由这里兜底。
@@ -1058,7 +1090,7 @@ final class EditorViewController: UIViewController,
         shouldChangeTextInRanges ranges: [NSValue],
         replacementText text: String
     ) -> Bool {
-        listModule.shouldChangeText(in: ranges, replacementText: text)
+        linkCompletionModule.shouldChangeText(in: ranges, replacementText: text) && listModule.shouldChangeText(in: ranges, replacementText: text)
     }
 
     func textViewDidChange(_ textView: UITextView) {
@@ -1066,8 +1098,14 @@ final class EditorViewController: UIViewController,
         handleTextDidChange()
     }
 
+    func textViewDidEndEditing(_ textView: UITextView) {
+        // 不带动画：接着就要出来的常驻文件面板、另一页，不能和它叠在一起
+        linkCompletionModule.close(animated: false)
+    }
+
     func textViewDidChangeSelection(_ textView: UITextView) {
         formatBarModule.updateUndoRedoButtons()
+        linkCompletionModule.selectionDidChange()
         // 用户在编辑区里挪插入点（点按、方向键），编辑区会跟着插入点滚，这时该由编辑区带预览
         if textView.isFirstResponder, !isProgrammaticReload, !isProgrammaticScroll, !isApplyingSessionEdit {
             onUserInteraction?()
@@ -1092,6 +1130,7 @@ final class EditorViewController: UIViewController,
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         lineNumberModule.scrollViewDidScroll()
+        linkCompletionModule.layoutDidChange()
         // 滚动位置在补，看着的正文没动：不是人滚的，顶端还是那一行
         if scrollAnchorModule.isCorrecting {
             onScrollChromeUpdate?(ScrollChromeSample(.contentShifted, scrollView: scrollView))
@@ -1133,6 +1172,7 @@ final class EditorViewController: UIViewController,
         lineNumberModule.refreshFromCurrentViewport()
         formatBarModule.updateUndoRedoButtons()
         clipboardModule.textDidChange()
+        if notifySession { linkCompletionModule.textDidChange() } else { linkCompletionModule.close() }
         if notifySession {
             onUserTextEdit?()
         }

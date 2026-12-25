@@ -21,6 +21,7 @@
 | FSNotes、Runestone、SwiftTerm、妙言（MiaoYan） | MIT | 可以。只参考做法，没有搬代码（抽查过，没有逐一比对） |
 | Chromium iOS的全屏模型（`ios/chrome/browser/fullscreen/`，2026-12-10主干） | BSD-3-Clause | 可以。移植成Swift，在`MarkdownCore.ScrollChromeModel`；取自哪几个文件、没搬什么写在源文件头，那里也保留着Chromium的版权声明和许可证全文。以二进制分发时的声明放在App的「设置 › 关于斟酌 › 法律信息 › 移植的代码」（`LegalInfoView.swift`的`chromiumNotice`） |
 | VS Code内置的Markdown编辑器（npm包`@vscode/markdown-editor@0.0.2-205`的`src/commands/editCommands.ts`） | MIT | 可以。列表、引用里的回车、退格、Tab规则移植成Swift，在`MarkdownCore.ListEditing`；取自哪几个函数、哪里有意不一样写在源文件头，那里也保留着微软的版权声明和许可证全文。App里的声明同上（`LegalInfoView.swift`的`vscodeNotice`）。包里没带许可证全文，取自VS Code 1.151.1的`ThirdPartyNotices.txt` |
+| VS Code 1.151.1的`src/vs/base/common/filters.ts`（`fuzzyScore`、`fuzzyScoreGracefulAggressive`） | MIT | 可以。写链接时筛候选的打分移植成Swift，在`MarkdownCore.FuzzyMatch`；源文件头写着移植了什么，保留着微软的版权声明和许可证全文。对照数据用它的源码跑出来（`scripts/gen-fuzzy-fixtures.mjs`）。App里的声明同上（`LegalInfoView.swift`的`vscodeMatchingNotice`） |
 | markdown-it 15.0.3的块级解析（`rules_block`、`parser_block`和它们用到的几个辅助函数），markdown-it-footnote 4.0.0的`footnote_def` | MIT | 可以。逐条移植成Swift，在`MarkdownCore.BlockParser`；取自哪些文件、哪里有意不一样写在源文件头，那里也保留着版权声明和许可证全文。App里的声明同上（`LegalInfoView.swift`的`markdownItNotice`），取自npm包里的`LICENSE`。预览页里打包的那一份另在`Web/Preview/THIRD-PARTY-NOTICES.md` |
 | Firefox iOS、Brave的代码 | MPL-2.0 | 可以（前提是不带Exhibit B的「与次级许可证不兼容」声明；原文件保持MPL-2.0） |
 | DuckDuckGo、swift-markdown、OpenSSL 3 | Apache-2.0 | 可以 |

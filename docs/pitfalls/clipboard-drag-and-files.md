@@ -42,7 +42,8 @@
   （只看类型，不弹粘贴提示；`EditorTextView.acceptsFilePaste`；iOS 27.3 模拟器复测仍复现）。
 - `UITextPasteItem.setResult` 以后，UIKit 要到下一轮主队列才调 `performPasteOf` 插入，编辑器不在窗口上也照样调。给的范围是那一刻的选区，不是粘贴时的：
   图片存得慢，这时选中的字会被换掉。返回以后它把光标放到返回范围的末尾，选中的字变成没选中（iOS 27.3 模拟器）。粘贴代理分不出内容是粘贴的还是拖进来的，
-  `transform` 在 `paste(_:)` 里面同步调，靠这一点认（`EditorTextView.isPerformingPaste`）。拖放的先后在模拟器里没触发出来，**未验证**。
+  `transform` 在 `paste(_:)` 里面同步调，靠这一点认（`EditorTextView.isPerformingPaste`）。字真插进去时 `paste(_:)` 早就返回了，那时再问已经是假，
+  要知道「这次改字是粘贴的」，由插入的那一处自己说（`EditorViewController.didEditForUser`）。拖放的先后在模拟器里没触发出来，**未验证**。
 - 用输入法组字的时候 `UITextView.replace` 会打断它，没组完的拼音留在正文里（iOS 27.3 模拟器）。
 - iPad 键盘快捷栏（键盘上方那一排）的「粘贴」按钮交来的内容，App 读不出图片和文件：`NSItemProvider` 和同步读 `UIPasteboard` 都报未授权
   （PBErrorDomain 13，iOS 27.2 模拟器）；长按菜单里的「粘贴」和 ⌘V 可以。读不出来时提示改用这两种（`ClipboardModule`）。

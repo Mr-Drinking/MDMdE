@@ -38,7 +38,7 @@ Markdown用简单的符号标明格式：行首的`#`是标题，文字两边的
 
 ### 链接和图片
 
-`[文字](地址)`是链接，例如[GitHub的写作指南](https://docs.github.com/zh/get-started/writing-on-github)。地址也可以是另一篇文稿，例如`[购物清单](购物清单.md)`。
+`[文字](地址)`是链接，例如[GitHub的写作指南](https://docs.github.com/zh/get-started/writing-on-github)。地址也可以是另一篇文稿，例如`[购物清单](购物清单.md)`。写地址时输入`./`会列出文件，输入`#`会列出标题，选一个就写好了。
 
 图片直接粘贴或拖进来就行，斟酌会把它存进附件文件夹，并在正文里写好引用。
 

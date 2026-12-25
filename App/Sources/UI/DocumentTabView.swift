@@ -330,12 +330,16 @@ private struct DocumentSessionContentView: View {
         }
     }
 
-    /// 编辑器要告诉这一页的两件事。不抓住窗口、会话，窗口关闭后不留引用环。
+    /// 编辑器要告诉这一页的、要问这一页的。不抓住窗口、会话，窗口关闭后不留引用环。
     private func wireEditor() {
         let window = model, editor = editorController, session = session, covered = $coveredHeight
         // ⌘W 交给本窗口：关当前标签页，最后一个标签页才关窗口
         editor.onPerformClose = { [weak window] in
             window?.performCloseCommand()
+        }
+        editor.linkCompletionItems = { [weak window, weak session] place in
+            guard let window, let session else { return .ready([]) }
+            return window.shared.linkCompletionItems(at: place, in: session)
         }
         coveredHeight = editor.coveredHeight
         // 编辑器正在布局，等这一轮过了再改状态。到那时可能已经换了文稿，前一篇收键盘不算

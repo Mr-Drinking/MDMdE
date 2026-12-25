@@ -63,3 +63,9 @@
   界面测试（XCUITest）重现不了：它的触摸不带屏幕边缘标记，落下就滑时边缘手势根本不识别，先按住 0.02 秒才识别，那时已经有速度。模拟器工具从屏幕边 3pt 内起手的滑动带这个标记。
 - `UISplitViewController.presentsWithGesture` 设成 `false` 关不住 SwiftUI 的 `NavigationSplitView`：翻几页以后又变回 `true`，左边缘照样拉出边栏（iOS 27.3 模拟器）。
   不想让它拉出来，就自己一直占住左边缘的手势（`PageSwipeInstaller.ownsLeftEdge`）。
+- 系统玻璃越小越透，是慢慢变的：弹出框68点高（一行）时底下的字还读得出，到104点左右才和文件面板一样糊成一片（iOS 27.3模拟器）。
+  这是系统的样子，不要另外垫底去补（作者定）：垫在内容里的和外框对不齐，露出两圈圆角；换成`backgroundEffect`就不是玻璃了，描边和阴影也没有。
+- 弹出框（`permittedArrowDirections = []`）的圆角是34点，一个角要占1.53倍半径的高，矮于104点时放不下，系统就画小，画出来是「高÷3.06」。
+  报给里面的（`concentricCornerRadii`、`effectiveRadius(corner:)`）还是34，内容也照34裁。里面的东西要和外框同心，自己照着改过来（`LinkCompletionList`，iOS 27.3模拟器）。
+- 不带箭头的弹出框设了`backgroundColor`，外框的形状就不对了：矮的变成胶囊，高的变成直角（iOS 27.3模拟器）。
+- `ConcentricRectangle`、`containerConcentric`只管贴着容器角的那几个角，列表中间的行算出来是直角，要给`minimum`。

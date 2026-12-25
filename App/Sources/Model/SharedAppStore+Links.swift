@@ -2,11 +2,19 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 断链检查和反向链接的接线：看哪些文稿、用谁的字、磁盘上有没有，从工作区和会话池取。
-// 怎么判断在包里（`LinkCheck`、`Backlinks`），链接由 `LinkAnalyzer` 认。只读，不写盘，也不触发下载。
+// 断链检查、反向链接和写链接时补全的接线：看哪些文稿、用谁的字、磁盘上有没有，从工作区和会话池取。
+// 怎么判断在包里（`LinkCheck`、`Backlinks`、`LinkCompletion`），链接由 `LinkAnalyzer` 认。只读，不写盘，也不触发下载。
 
 import Foundation
 import MarkdownCore
+
+/// 写链接时列出来的（`LinkCompletion`）。
+enum LinkCompletionItems {
+    /// 文件夹里有什么，索引里当场查得到。
+    case ready([LinkCompletion.Item])
+    /// 标题要读正文，算好一批交一批，接在已经交出来的后面。
+    case arriving(AsyncStream<[LinkCompletion.Item]>)
+}
 
 extension SharedAppStore {
     /// 在后台看一批文稿要用的（交给 `DocumentSweep`）。打开着的用编辑器里的字，没存盘的也算；没打开的到磁盘上读。
@@ -101,6 +109,58 @@ extension SharedAppStore {
                 },
                 unread: report.unread + texts.skipped
             ))
+        }
+    }
+
+    /// 在 `session` 这一篇里写链接，写到 `place` 这里时该列什么。不是 Markdown 的不列；和原件断开的、冻结的旧页也不列，理由同上。
+    /// 标题读的是打开着的编辑器里的字，没打开的读盘；没下载的不去下载，也就没有它的标题。
+    func linkCompletionItems(at place: LinkCompletion.Place, in session: DocumentSession) -> LinkCompletionItems {
+        let document = session.logicalPath
+        guard WorkspacePath.isMarkdownFile(document), session.isLoaded, !session.isDetached, !session.isFrozen else { return .ready([]) }
+        switch place.request {
+        case .folder(let written):
+            guard let folder = LinkCompletion.folder(writtenAs: written, in: document) else { return .ready([]) }
+            // 分区的根那一层，列的是各个根文件夹和散文件
+            let section: WorkspaceSection? = folder.isEmpty ? .workspace : folder == WorkspacePath.iCloudScopePrefix ? .iCloud : nil
+            guard section != nil || store.isFolder(folder) else { return .ready([]) }
+            let children = section.map { store.workspaces(in: $0).map(\.name) + store.rootLooseFiles(in: $0) } ?? store.children(of: folder)
+            return .ready(LinkCompletion.items(for: children, folders: store.folders, at: place, in: document))
+        case .headings(let written):
+            var path: String? = document
+            if !written.isEmpty {
+                path = if case .exact(let file) = LocalLinkMatch.resolve(written, from: document, files: store.files) { file } else { nil }
+            }
+            guard let path, WorkspacePath.isMarkdownFile(path) else { return .ready([]) }
+            return .arriving(headingItems(in: [[path]], within: linkCheckLimit, at: place, from: document))
+        case .allHeadings:
+            // 本篇的先列出来，别的读到一篇接一篇。没有时限：列表开着就接着读，收起就停
+            let others = LinkCompletion.reachableDocuments(from: document, in: store.files)
+            return .arriving(headingItems(in: [[document], others], within: nil, at: place, from: document))
+        }
+    }
+
+    /// 一组一组地看这些文稿里的标题。
+    private func headingItems(
+        in groups: [[String]], within time: Duration?, at place: LinkCompletion.Place, from document: String
+    ) -> AsyncStream<[LinkCompletion.Item]> {
+        AsyncStream { continuation in
+            let task = Task {
+                for paths in groups where !Task.isCancelled {
+                    let texts = documentTexts(of: paths)
+                    let results = DocumentSweep.results(in: texts.sources, within: time, reading: texts.read) { [linkAnalyzer] path, text in
+                        guard let text, let analysis = await linkAnalyzer.analysis(of: text) else { return [(path: String, items: [LinkCompletion.Item])]() }
+                        return [(path, LinkCompletion.items(for: LinkCompletion.targets(in: text, analysis), in: path, at: place, from: document))]
+                    }
+                    // 每次交出来的是目前的全部，按路径排的；已经列出来的不能挪，只取新来的
+                    var seen: Set<String> = []
+                    for await found in results {
+                        let news = found.filter { seen.insert($0.path).inserted }.flatMap(\.items)
+                        if !news.isEmpty { continuation.yield(news) }
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 }

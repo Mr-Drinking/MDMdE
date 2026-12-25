@@ -81,6 +81,32 @@ enum LegalResources {
         SOFTWARE
         """
 
+    /// 移植进来的 VS Code 代码（MarkdownCore/FuzzyMatch.swift，写链接时筛候选的打分）的版权声明与许可证，取自 VS Code 1.151.1 仓库的 LICENSE.txt。
+    /// 和上面那份分开放：版权那一行不一样
+    static let vscodeMatchingNotice = """
+        MIT License
+
+        Copyright (c) 2015 - present Microsoft Corporation
+
+        Permission is hereby granted, free of charge, to any person obtaining a copy
+        of this software and associated documentation files (the "Software"), to deal
+        in the Software without restriction, including without limitation the rights
+        to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+        copies of the Software, and to permit persons to whom the Software is
+        furnished to do so, subject to the following conditions:
+
+        The above copyright notice and this permission notice shall be included in all
+        copies or substantial portions of the Software.
+
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+        IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+        FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+        AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+        LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+        OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+        SOFTWARE.
+        """
+
     /// 移植进来的 markdown-it 代码（MarkdownCore/BlockParser.swift，文稿怎么切成段落、标题、列表）的版权声明与许可证，取自 npm 包 15.0.3 的 LICENSE。
     /// 脚注那一条规则出自 markdown-it-footnote 4.0.0，许可证的文字一样，只有年份不同
     static let markdownItNotice = """
@@ -172,6 +198,9 @@ struct LegalInfoView: View {
                 }
                 NavigationLink("VS Code（列表里的回车、退格和Tab）") {
                     LegalPlainTextView(title: "VS Code", text: LegalResources.vscodeNotice, missing: "")
+                }
+                NavigationLink("VS Code（写链接时筛候选）") {
+                    LegalPlainTextView(title: "VS Code", text: LegalResources.vscodeMatchingNotice, missing: "")
                 }
                 NavigationLink("markdown-it（认标题、列表和代码块）") {
                     LegalPlainTextView(title: "markdown-it", text: LegalResources.markdownItNotice, missing: "")

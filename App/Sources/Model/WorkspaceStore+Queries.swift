@@ -195,9 +195,11 @@ extension WorkspaceStore {
         workspaces.contains { $0.name == path }
     }
 
-    func isEditableTextFile(_ path: String) -> Bool {
+    func isEditableTextFile(_ path: String) -> Bool { Self.isEditableTextFile(path) }
+
+    static func isEditableTextFile(_ path: String) -> Bool {
         let ext = (WorkspacePath.name(of: path) as NSString).pathExtension.lowercased()
-        return ext.isEmpty || Self.markdownExtensions.contains(ext) || Self.plainTextExtensions.contains(ext)
+        return ext.isEmpty || markdownExtensions.contains(ext) || plainTextExtensions.contains(ext)
     }
 
     func children(of folder: String) -> [String] {

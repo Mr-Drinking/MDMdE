@@ -1150,20 +1150,6 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(shortcuts.trailingBarButtonGroups, trailing, "关掉文稿")
     }
 
-    /// 占满一个手机竖屏窗口的编辑器。用完调一次返回的 `close`。
-    private func showEditor(_ preferences: EditorPreferences) throws -> (editor: EditorViewController, close: () -> Void) {
-        let host = try FixedSizeHost(), container = EditorContainerController(), editor = EditorViewController(preferences: preferences)
-        host.place(container, width: 390, height: 844)
-        container.claim(editor)
-        editor.updateChromeInsets(top: 118, bottom: 114)
-        container.view.layoutIfNeeded()
-        return (editor, {
-            container.releaseClaim()
-            editor.teardown()
-            host.window.isHidden = true
-        })
-    }
-
     private func longSample() throws -> String {
         let samples = try XCTUnwrap(Bundle.main.url(forResource: "samples", withExtension: nil))
         return try String(contentsOf: samples.appending(path: "long-100k.md"), encoding: .utf8)
@@ -1886,41 +1872,6 @@ final class EditorInteractionTests: XCTestCase {
         }
         XCTAssertTrue(CGImageDestinationFinalize(dest))
         return data as Data
-    }
-}
-
-/// 大小由测试说了算的容器区域，模拟转屏、开关边栏时的布局尺寸。
-/// 不改窗口的 `frame`：iPhone 上尺寸恰好等于屏幕转 90 度的窗口会被系统改回场景大小（docs/pitfalls/layout-and-sizing.md），
-/// 写死的横屏尺寸碰上同尺寸的机器，要么断言失败，要么一直在竖屏宽度下空过。
-@MainActor
-private final class FixedSizeHost {
-    let window: UIWindow
-    private let root = UIViewController()
-
-    init() throws {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-        window = UIWindow(windowScene: scene)
-        window.rootViewController = root
-        window.makeKeyAndVisible()
-    }
-
-    /// 放上容器，或者给已经放上的容器改大小。
-    func place(_ container: EditorContainerController, width: CGFloat, height: CGFloat) {
-        if container.parent !== root {
-            root.addChild(container)
-            container.view.autoresizingMask = []
-            root.view.addSubview(container.view)
-            container.didMove(toParent: root)
-        }
-        container.view.frame = CGRect(x: 0, y: 0, width: width, height: height)
-    }
-
-    /// 拆掉容器并放弃认领，同 SwiftUI 拆旧视图树（`EditorHostView.dismantleUIViewController`）。
-    func dismantle(_ container: EditorContainerController) {
-        container.willMove(toParent: nil)
-        container.view.removeFromSuperview()
-        container.removeFromParent()
-        container.releaseClaim()
     }
 }
 

@@ -374,6 +374,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
     private func presentTablePicker() {
         guard isFormattingAllowed, let host = hostingViewController() else { return }
         if host.presentedViewController != nil { return }
+        textView.linkCompletion?.close()
 
         let fullText = textView.textStorage.string
         let caret = textView.primarySelectedRange.location

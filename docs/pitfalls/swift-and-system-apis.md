@@ -52,3 +52,5 @@
   只想拦控制符就按标量看 `properties.generalCategory == .control`，换行另外用 `CharacterSet.newlines`
   （`MarkdownCore.FileNameCollisionRules.isDisallowedControlScalar`）。测这类规则时把字符放在名字中间：放在首尾会先被去空白那一步裁掉；
   比较结果按标量逐个比：Swift 的字符串相等按规范等价算，文件系统还回来的名字换了规范化形式也看不出来。
+- 取消正在`for await`一个`AsyncStream`的任务，取消以前`yield`进去的那些照样会收到。旧的作废、换新的一份时，循环里每次先看`Task.isCancelled`：
+  连打两个`#`，上一个`#`的标题混进新列表，选了就写成断链（`LinkCompletionModule.load`）。

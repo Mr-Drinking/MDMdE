@@ -4,7 +4,7 @@
 
 // 手写轻量 GFM 段落行内扫描器与段落结构层（ADR-002）。
 // 坐标一律采用相对本段起点的 UTF-16 偏移（NSRange），与 NSTextStorage、NSString 保持一致。
-// 强调定界直接复用 EmphasisRules，确保编辑器高亮、格式栏切换与 GitHub / 预览管线保持同一口径。
+// 强调定界直接复用 EmphasisRules 的 GitHub 口径，编辑器高亮、去掉已有标记和 GitHub、预览保持一致。
 
 import Foundation
 
@@ -151,8 +151,8 @@ public struct ParsedParagraph: Equatable, Sendable {
 /// 轻量 GFM 段落扫描器。
 public enum InlineParser {
 
-    /// 标点判定口径：CommonMark 0.31，和预览管线的 markdown-it 一致。
-    private static let punctuationRule = PunctuationRule.spec031
+    /// 开合判定照 GitHub，和预览的 `Web/Preview/src/emphasis.mjs` 一致。
+    private static let punctuationRule = PunctuationRule.spec029
 
     /// 解析单个段落（可含尾部 `\n`）。代码块里的段落不走这里，由 `ParagraphIndex` 按 `CodeBlockMap` 生成。
     public static func parse(_ text: String) -> ParsedParagraph {
@@ -602,8 +602,9 @@ public enum InlineParser {
                     while runEnd < end && s[runEnd] == ch { runEnd += 1 }
                     let runLen = runEnd - i
                     if ch != "~" || runLen == 2 {
-                        let before: Unicode.Scalar? = i > start ? s[i - 1] : (i > 0 ? s[i - 1] : nil)
-                        let after: Unicode.Scalar? = runEnd < end ? s[runEnd] : nil
+                        let sees = { EmphasisRules.sees($0, from: ch, rule: punctuationRule) }
+                        let before = s[start..<i].last(where: sees)
+                        let after = s[runEnd..<end].first(where: sees)
                         let left = EmphasisRules.isLeftFlanking(before: before, after: after, rule: punctuationRule)
                         let right = EmphasisRules.isRightFlanking(before: before, after: after, rule: punctuationRule)
                         let canOpen: Bool

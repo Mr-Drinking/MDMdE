@@ -38,6 +38,8 @@
   所以页面不铺底色，露出网页视图的底色；代码块、边框也用半透明的灰（`extra.css`）。测试里用`traitOverrides.userInterfaceLevel = .elevated`造得出来。
 - App传输安全不拦本机地址：预览里`http://127.0.0.1`的图片，去掉`project.yml`里的`NSAllowsArbitraryLoadsInWebContent`照样能加载，换成真实域名才被拦（iOS 27.3模拟器）。
   用本机服务写的用例证明不了这一项有没有用，所以`PreviewTabTests`另外直接核对`Info.plist`。手动对照时要先清掉App的WebKit缓存，否则上一轮加载过的图会从缓存里出来，看着像没拦。
+- 改 markdown-it 判断强调的规则，换`md.utils`里的`isPunctChar`没用：`StateInline.scanDelims`直接调模块里的函数。要换成`md.inline.State`的子类、重写`scanDelims`，
+  它挂在每个实例上，不影响别的实例（15.0.3，`Web/Preview/src/emphasis.mjs`）。脚注、任务列表、提示块、YAML头这几个插件自己不判断标点。
 - 语言服务用的 Markdown 解析器必须识别 YAML 头，否则它会被当成二级标题。
 - `vscode-markdown-languageservice`（0.5.0）的断链检查用正则找链接，只管 CommonMark：正文里的`write[s]`、脚注`[^1]`、YAML 头里的列表都报成断链。
   App 的断链检查不用它，用预览的解析（[ADR-004](../decisions/004-language-service.md)）。

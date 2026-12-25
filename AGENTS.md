@@ -84,8 +84,10 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
    - 开启行号时标题不放大字号，只加粗着色。倍数由 `MarkdownCore.SemanticStyle` 给出，不要在界面层另写一套。
    - 中文不做斜体（ADR-013）。编辑器里不给汉字加倾斜矩阵；预览的样式表保留 `font-synthesis-style: none`。
      看到「汉字没有变斜」不要当成缺陷去修。
-9. **与 GitHub 的渲染保持一致。** 加粗、斜体、删除线能否生效以 `MarkdownCore.EmphasisRules` 为准；
-   GitHub 不会渲染成粗体的文字，编辑器里也不显示成粗体，格式栏改插 HTML 标签。
+9. **与 GitHub 的渲染保持一致。** 加粗、斜体、删除线能否生效照 GitHub 的实际判定，不照 CommonMark 新版：¥、℃ 这类符号不算标点。
+   编辑器用 `MarkdownCore.EmphasisRules`，预览用 `Web/Preview/src/emphasis.mjs`，改一边就改另一边；
+   两边的测试都拿 `scripts/gen-github-fixtures.mjs` 向 GitHub 取回的结果核对，预期不从自己的实现或 markdown-it 推。
+   GitHub 不会渲染成粗体的文字，编辑器里也不显示成粗体，格式栏改插 HTML 标签；格式栏还要求在 CommonMark 0.31 下也生效，插出来的放到别的 Markdown 软件里也认。
    反过来，`<strong>`、`<em>`、`<del>` 这类 GitHub 会渲染的标签，编辑器里也显示出对应的样式，标签本身变淡。
    这条管的是标记是否生效，不管字形：中文不做斜体是有意的差异。
 10. **预览与语言服务是 JavaScript。** 审计预览时保留原产物，先运行`--check`。先覆盖再比对会漏掉过期或漏提交的文件。

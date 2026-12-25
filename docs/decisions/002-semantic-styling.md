@@ -41,7 +41,7 @@
 **依据。** cmark-gfm 解析 100 KB 约 1.7 毫秒，瓶颈在套属性而不在解析；FSNotes 与 Paper 都是按段落更新。
 
 **行内扫描器与结构层（已定，2026-12-08）。**
-- **行内扫描器：手写轻量段落扫描器，放进 `Packages/MarkdownCore`。** 直接复用 `EmphasisRules`（`AGENTS.md` 第 9 条），与格式栏共用同一套定界规则；直接产出开/内容/闭标记的精确 UTF-16 范围；原生配对 `<strong>`、`<em>`、`<del>` 等行内 HTML 强调标签；零 C 依赖，用 `markdown-it` 生成黄金对照用例由 `swift test` 持续校验。不引入 `cmark-gfm` 逐段解析（丢缩进列表上下文、UTF-8 行列换算复杂、HTML 强调只给零散标签、规则口径与 `EmphasisRules` 分裂）。
+- **行内扫描器：手写轻量段落扫描器，放进 `Packages/MarkdownCore`。** 直接复用 `EmphasisRules`（`AGENTS.md` 第 9 条）里 GitHub 的那种口径，和预览一致（[ADR-003](003-preview-pipeline.md#结论)）；直接产出开/内容/闭标记的精确 UTF-16 范围；原生配对 `<strong>`、`<em>`、`<del>` 等行内 HTML 强调标签；零 C 依赖，对照用例是向 GitHub 取回的真实结果（`scripts/gen-github-fixtures.mjs`），由 `swift test` 持续校验。不引入 `cmark-gfm` 逐段解析（丢缩进列表上下文、UTF-8 行列换算复杂、HTML 强调只给零散标签、规则口径与 `EmphasisRules` 分裂）。
 - **结构层：纯 Swift 旁路索引，放进 `Packages/MarkdownCore`。** 严格守住「文本存储里只放纯文本」（`AGENTS.md` 第 8 条），不往 `NSTextStorage` 写自定义属性。以 `CodeBlockMap` 维护全篇跨段代码区间，叠加按段落缓存的 `ParsedParagraph`（在 `didProcessEditing` 随改动范围局部失效），供样式器、格式栏切换语义、编辑菜单「打开链接」共同读取。切换深浅色时结构不动，只更新颜色并重生成显示副本。
   - 代码块区间和行号每改一次字都整篇重建，不做增量：108万字约2毫秒（iOS 27.3模拟器）。快在取字和认行：全文整块取成码元，每行只看行首几个码元，围栏开头、`$$`、可能是分隔线的行才看到行尾。
   - 标记按码元认，后面跟着组合附加符号也算，和预览用的markdown-it一致。两份索引分行的口径不同：代码块区间照`NSString.lineRange`，还认U+0085、U+2028、U+2029；行号只认LF、CR、CRLF。

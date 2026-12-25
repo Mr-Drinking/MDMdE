@@ -16,7 +16,7 @@ npm test
 
 **更新产物。** 修改源码、依赖或构建脚本后，用`node build.mjs`生成产物，再运行`node build.mjs --check && npm test`。提交前用`git status --short`检查新增和删除的文件，将源码、锁文件和相应产物一起提交。替换失败时的处理见[ADR-007](../../docs/decisions/007-workspace/code-conventions.md#预览前端)。
 
-**检查构建脚本。** `npm test`先跑[构建测试](test/build.test.mjs)，再用`node test/verify.mjs`跑WebKit回归。只跑构建测试可用`node --test test/build.test.mjs`。改动构建流程时，保留以下三类断言。
+**检查构建脚本。** `npm test`先跑[构建测试](test/build.test.mjs)和[强调测试](test/emphasis.test.mjs)，再用`node test/verify.mjs`跑WebKit回归。只跑构建测试可用`node --test test/build.test.mjs`。改动构建流程时，保留以下三类断言。
 
 - **内容正确。** 在软链接依赖的副本中生成声明，校验组件和许可证，逐个确认列出的产物存在，再与仓库里的两份声明比对。
 - **路径变化不影响结果。** 从其他目录经软链接启动，覆盖中文、空格和相对`TMPDIR`。演示服务能读取页面与样例，越界请求仍返回404。
@@ -43,6 +43,10 @@ npm test
    由 `MDPreview.anchorTarget` 解析（`test/verify.mjs` 第 8 节）。
 6. **`mermaid.initialize` 是全局配置。**（同上）要和 `mermaid.render` 放在同一个串行任务里，否则画到一半换深浅色，
    排着队的图按新主题画、却存进旧主题的缓存键（`test/verify.mjs` 第 9 节）。
+
+7. **强调能否生效照 GitHub，不照 markdown-it。** `src/emphasis.mjs` 重写了 markdown-it 的 `scanDelims`，规则见
+   [ADR-003](../../docs/decisions/003-preview-pipeline.md#结论)。升级 markdown-it 后它若不再起作用，`test/emphasis.test.mjs` 会失败。
+   对照用例和编辑区共用，在 `Packages/MarkdownCore/Tests/MarkdownCoreTests/Fixtures/`，用 `node scripts/gen-github-fixtures.mjs` 重新取。
 
 ## 原生端怎么接
 

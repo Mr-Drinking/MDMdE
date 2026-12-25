@@ -3,13 +3,14 @@
  * Copyright (c) 2026 Mr. Drinking.
  * Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
  */
-// Markdown 怎么解析，只在这里定：语法扩展、公式、标题锚点。预览页（preview.js）和链接分析（links.mjs）用的是同一份，
+// Markdown 怎么解析，只在这里定：语法扩展、强调（emphasis.mjs）、公式、标题锚点。预览页（preview.js）和链接分析（links.mjs）用的是同一份，
 // 预览里点得动的才算链接，预览里跳得到的才算锚点，不会各认各的。
 import MarkdownIt from 'markdown-it';
 import footnote from 'markdown-it-footnote';
 import taskLists from 'markdown-it-task-lists';
 import frontMatter from 'markdown-it-front-matter';
 import alertsPlugin from 'markdown-it-github-alerts';
+import { githubEmphasis } from './emphasis.mjs';
 
 const pick = (m) => (m && m.default) || m;
 export const escapeHtml = (s) => String(s)
@@ -268,6 +269,7 @@ function mathPlugin(md) {
 
 export function createMarkdown(options) {
   return new MarkdownIt({ html: true, linkify: true, ...options })
+    .use(githubEmphasis)
     .use(footnote)
     .use(taskLists, { enabled: false, label: false })
     .use(frontMatter, () => {})

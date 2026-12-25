@@ -1,371 +1,48 @@
 [
-  {
-    "input": "中文**加粗**后文",
-    "hasStrong": true,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "中文*斜体*后文",
-    "hasStrong": false,
-    "hasEmphasis": true,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "中文***粗斜体***后文",
-    "hasStrong": true,
-    "hasEmphasis": true,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "**外层*内层*外层**",
-    "hasStrong": true,
-    "hasEmphasis": true,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "*外层**内层**外层*",
-    "hasStrong": true,
-    "hasEmphasis": true,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "Make **bold** and *italic* and ~~strike~~ text",
-    "hasStrong": true,
-    "hasEmphasis": true,
-    "hasStrike": true,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "__double underscore__ and _single underscore_",
-    "hasStrong": true,
-    "hasEmphasis": true,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "foo_bar_baz",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "foo__bar__baz",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "variable_name_here",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "（_中文_）",
-    "hasStrong": false,
-    "hasEmphasis": true,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "这是**“重点”**后文",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "这是*“重点”*后文",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "这是~~“重点”~~后文",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "这是 **“重点”** 后文",
-    "hasStrong": true,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "这是<strong>“重点”</strong>后文",
-    "hasStrong": true,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "这是<em>“重点”</em>后文",
-    "hasStrong": false,
-    "hasEmphasis": true,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "这是<del>“重点”</del>后文",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": true,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "价格**￥100**元",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "\\*不是斜体\\* 但 *这是斜体*",
-    "hasStrong": false,
-    "hasEmphasis": true,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "\\**不是粗体\\**",
-    "hasStrong": false,
-    "hasEmphasis": true,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "`**不是粗体**` 但 **这是粗体**",
-    "hasStrong": true,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": true,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "``包含 `反引号` 和 *星号*``",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": true,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "`<strong>代码里的标签</strong>`",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": true,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "\\[不是链接\\](docs/a.md)",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "\\[不是链接\\](https://example.com)",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": true,
-    "hasImage": false
-  },
-  {
-    "input": "查看 [文档](docs/scope.md) 和 [官网](https://example.com \"标题\")",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": true,
-    "hasImage": false
-  },
-  {
-    "input": "带 [**粗体** 与 `代码`](https://example.com) 的链接",
-    "hasStrong": true,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": true,
-    "hasLink": true,
-    "hasImage": false
-  },
-  {
-    "input": "维基 [Markdown](https://en.wikipedia.org/wiki/Markdown_(markup)) 链接",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": true,
-    "hasImage": false
-  },
-  {
-    "input": "图片 ![架构图](assets/arch.png \"说明\") 正文",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": true
-  },
-  {
-    "input": "自动链接 <https://example.com/a> 与 <user@example.com>",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": true,
-    "hasImage": false
-  },
-  {
-    "input": "~~有效删除~~",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": true,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "~单波浪不是删除~",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "~~~三波浪不是删除~~~",
-    "hasStrong": false,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "a***b***c",
-    "hasStrong": true,
-    "hasEmphasis": true,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "***a**b*",
-    "hasStrong": true,
-    "hasEmphasis": true,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "a**b*c**d",
-    "hasStrong": true,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "😀 **表情后加粗** 🎉 *斜体* 和 `code`",
-    "hasStrong": true,
-    "hasEmphasis": true,
-    "hasStrike": false,
-    "hasCode": true,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "## 标题里的 **加粗** 与 `代码`",
-    "hasStrong": true,
-    "hasEmphasis": false,
-    "hasStrike": false,
-    "hasCode": true,
-    "hasLink": false,
-    "hasImage": false
-  },
-  {
-    "input": "> 引用里的 *强调* 与 [链接](a.md)",
-    "hasStrong": false,
-    "hasEmphasis": true,
-    "hasStrike": false,
-    "hasCode": false,
-    "hasLink": true,
-    "hasImage": false
-  },
-  {
-    "input": "- [x] 任务里的 ~~已完成~~ 与 **重点**",
-    "hasStrong": true,
-    "hasEmphasis": false,
-    "hasStrike": true,
-    "hasCode": false,
-    "hasLink": false,
-    "hasImage": false
-  }
+{"input":"中文**加粗**后文","hasStrong":true,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"中文*斜体*后文","hasStrong":false,"hasEmphasis":true,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"中文***粗斜体***后文","hasStrong":true,"hasEmphasis":true,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"**外层*内层*外层**","hasStrong":true,"hasEmphasis":true,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"*外层**内层**外层*","hasStrong":true,"hasEmphasis":true,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"Make **bold** and *italic* and ~~strike~~ text","hasStrong":true,"hasEmphasis":true,"hasStrike":true,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"__double underscore__ and _single underscore_","hasStrong":true,"hasEmphasis":true,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"foo_bar_baz","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"foo__bar__baz","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"variable_name_here","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"（_中文_）","hasStrong":false,"hasEmphasis":true,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"这是**“重点”**后文","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"这是*“重点”*后文","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"这是~~“重点”~~后文","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"这是 **“重点”** 后文","hasStrong":true,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"这是<strong>“重点”</strong>后文","hasStrong":true,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"这是<em>“重点”</em>后文","hasStrong":false,"hasEmphasis":true,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"这是<del>“重点”</del>后文","hasStrong":false,"hasEmphasis":false,"hasStrike":true,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"价格**￥100**元","hasStrong":true,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"中文**加粗**中文","hasStrong":true,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"他说*“好的”*然后离开","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"价格~~（原价）~~已调整","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"\\*不是斜体\\* 但 *这是斜体*","hasStrong":false,"hasEmphasis":true,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"\\**不是粗体\\**","hasStrong":false,"hasEmphasis":true,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"`**不是粗体**` 但 **这是粗体**","hasStrong":true,"hasEmphasis":false,"hasStrike":false,"hasCode":true,"hasLink":false,"hasImage":false},
+{"input":"``包含 `反引号` 和 *星号*``","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":true,"hasLink":false,"hasImage":false},
+{"input":"`<strong>代码里的标签</strong>`","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":true,"hasLink":false,"hasImage":false},
+{"input":"\\[不是链接\\](docs/a.md)","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"\\[不是链接\\](https://example.com)","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":true,"hasImage":false},
+{"input":"查看 [文档](docs/scope.md) 和 [官网](https://example.com \"标题\")","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":true,"hasImage":false},
+{"input":"带 [**粗体** 与 `代码`](https://example.com) 的链接","hasStrong":true,"hasEmphasis":false,"hasStrike":false,"hasCode":true,"hasLink":true,"hasImage":false},
+{"input":"维基 [Markdown](https://en.wikipedia.org/wiki/Markdown_(markup)) 链接","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":true,"hasImage":false},
+{"input":"图片 ![架构图](assets/arch.png \"说明\") 正文","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":true},
+{"input":"自动链接 <https://example.com/a> 与 <user@example.com>","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":true,"hasImage":false},
+{"input":"~~有效删除~~","hasStrong":false,"hasEmphasis":false,"hasStrike":true,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"~单波浪不是删除~","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false,"github":{"hasStrike":true}},
+{"input":"~~~三波浪不是删除~~~","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"a***b***c","hasStrong":true,"hasEmphasis":true,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"***a**b*","hasStrong":true,"hasEmphasis":true,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"a**b*c**d","hasStrong":true,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"😀 **表情后加粗** 🎉 *斜体* 和 `code`","hasStrong":true,"hasEmphasis":true,"hasStrike":false,"hasCode":true,"hasLink":false,"hasImage":false},
+{"input":"## 标题里的 **加粗** 与 `代码`","hasStrong":true,"hasEmphasis":false,"hasStrike":false,"hasCode":true,"hasLink":false,"hasImage":false},
+{"input":"> 引用里的 *强调* 与 [链接](a.md)","hasStrong":false,"hasEmphasis":true,"hasStrike":false,"hasCode":false,"hasLink":true,"hasImage":false},
+{"input":"- [x] 任务里的 ~~已完成~~ 与 **重点**","hasStrong":true,"hasEmphasis":false,"hasStrike":true,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":"# ¥_甲_ 乙","hasStrong":false,"hasEmphasis":false,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false},
+{"input":">*“甲**","hasStrong":false,"hasEmphasis":true,"hasStrike":false,"hasCode":false,"hasLink":false,"hasImage":false}
 ]

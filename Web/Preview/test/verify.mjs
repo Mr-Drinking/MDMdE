@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 用无头 WebKit 实测预览页：功能覆盖、HTML/MathJax 安全过滤、内容安全策略、滚动同步精度、长文耗时，链接分析和渲染结果一致。
+// 用无头 WebKit 实测预览页：功能覆盖、HTML/MathJax 安全过滤、内容安全策略、滚动同步精度、长文耗时，链接分析和渲染结果一致，强调和 GitHub 一致。
 // 用法：node test/verify.mjs（先执行node build.mjs），加--serve只启动本地演示。
 // 需要 Playwright WebKit。结果打印到终端，截图存到系统临时目录（不写入仓库）。
 import http from 'node:http';
@@ -895,6 +895,15 @@ for (const { markdown, reaches, misses } of JSON.parse(fs.readFileSync(new URL('
   }, { text: markdown, ids: [...reaches, ...misses] });
   assert.deepEqual(jumps, reaches, `${JSON.stringify(markdown)}：跳得到的应和表里一致`);
 }
+
+// ---- 11. 强调和 GitHub 一致：源码在 emphasis.test.mjs 里核对过，这里核对打包出来的 preview.js、links.js ----
+const { styled } = await import('../../../scripts/gen-github-fixtures.mjs');
+const styledCases = Object.values(JSON.parse(fs.readFileSync(
+  new URL('../../../Packages/MarkdownCore/Tests/MarkdownCoreTests/Fixtures/styled-cases.json', import.meta.url), 'utf8'))).flat();
+const styledHtml = await page.evaluate((texts) => texts.map((text) => window.MDPreview.toHtml(text)), styledCases.map(([input]) => input));
+assert.deepEqual(styledHtml.map((html) => styled(html).trimEnd()), styledCases.map(([, github, ours]) => ours ?? github));
+report.强调对照 = styledCases.length;
+assert.equal(analyzeLinks('# ¥_甲_ 乙\n').anchors[0].id, '_甲_-乙', '¥不算标点，后面的_开不了，留在标题里');
 
 report.过滤测试阶段的日志 = problems.filter((p) => p.phase === '过滤测试').map((p) => p.text.slice(0, 90));
 report.控制台错误 = problems.filter((p) => p.phase === '常规').map((p) => p.text);

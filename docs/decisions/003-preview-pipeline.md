@@ -8,6 +8,10 @@
 
 - 预览是一个随包分发的网页：markdown-it加插件、MathJax、Mermaid、highlight.js、DOMPurify、github-markdown-css，渲染不联网。许可证见[ADR-009](009-license/dependencies.md)。
 - 不用原生渲染：Mermaid需要浏览器的DOM；现有的原生渲染库都不支持内联HTML与脚注。
+- **加粗、斜体、删除线能否生效照GitHub**，不照markdown-it。markdown-it照CommonMark 0.31，把¥、℃、→这类符号也算标点，`价格**¥100**元`在它那里显示星号，GitHub上是粗体。`src/emphasis.mjs`换掉它的判断，编辑区的`MarkdownCore.EmphasisRules`是同一套：
+  - 哪些字算标点是写死的一张表。GitHub的表停在旧版Unicode，后来新加的标点它不认，用系统或正则的`\p{P}`都对不上。
+  - 扫`*`、`_`时当旁边的`~`不存在，扫`~~`时照常看：`中**~~重点~~**中`生效，`中~~**“重点”**~~中`里的`**`不生效。三个以上连着的`~`不是删除线。
+  - 对照用例由`scripts/gen-github-fixtures.mjs`向GitHub的接口取，编辑区和预览的测试共用。已知和GitHub不一样的列在脚本的`DIFFERENT`里：单个`~`，GitHub当删除线，我们原样显示；随机串里有一条，开头结尾的配对不一样。
 - 滚动同步用「块级元素带源码行号、相邻标记之间插值」的做法。并排时哪一边带哪一边见[ADR-006](006-main-ui-tabs.md#预览与编辑区)。
 - **页面自己不铺底色**，露出网页视图的底色，和编辑区是同一个系统颜色：换深浅色、开纯黑背景、iPad窗口化时系统把深色底从纯黑抬成深灰，两边都一起变。代码块、表格、边框用半透明的灰，垫在哪种底色上都合适。
 - 文末底下留的空：并排时和编辑区同一个数（`MarkdownCore.ReadingColumn.spaceAfterEnd`），一边滚到底，另一边也到底（文末是长表格时预览还差一截，见[已知问题](../known-issues.md#编辑器和预览)）；只看预览时留大半页，文末的短章节也滚得到顶。

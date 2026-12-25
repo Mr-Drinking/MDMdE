@@ -18,8 +18,8 @@ final class InlineParserTests: XCTestCase {
         let hasImage: Bool
     }
 
-    /// 逐条对照 markdown-it（CommonMark 0.31 + strikethrough + html）的实际渲染结果。
-    func testMatchesMarkdownItInlineFixtures() throws {
+    /// 逐条对照 GitHub 的实际渲染结果（scripts/gen-github-fixtures.mjs 生成）。有意不一样的那条另带 `github` 一项，这里按现在的行为核对。
+    func testMatchesGitHubInlineFixtures() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "inline-cases", withExtension: "json", subdirectory: "Fixtures"))
         let cases = try JSONDecoder().decode([FixtureCase].self, from: Data(contentsOf: url))
         XCTAssertGreaterThanOrEqual(cases.count, 35)
@@ -57,7 +57,7 @@ final class InlineParserTests: XCTestCase {
                 """)
             }
         }
-        XCTAssertTrue(mismatches.isEmpty, "与 markdown-it 不一致 \(mismatches.count) 条：\n\(mismatches.joined(separator: "\n"))")
+        XCTAssertTrue(mismatches.isEmpty, "与 GitHub 不一致 \(mismatches.count) 条：\n\(mismatches.joined(separator: "\n"))")
     }
 
     func testExactUTF16RangesWithEmojiAndCJK() {

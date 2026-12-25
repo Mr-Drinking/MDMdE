@@ -51,6 +51,30 @@ final class FormatToggleTests: XCTestCase {
         XCTAssertEqual(afterRemove, original)
     }
 
+    /// 手打的 `**¥100**` 在 GitHub 上是粗体，编辑区也认：再点一次粗体能去掉，不会又套一层
+    func testToggleRemovesHandTypedMarkersAroundSymbols() {
+        for (text, inner, plain) in [("价格**¥100**元", "¥100", "价格¥100元"), ("温度**30℃**以上", "30℃", "温度30℃以上"), ("中**~~重点~~**中", "重点", "中~~重点~~中")] {
+            for selection in [(text as NSString).range(of: inner), NSRange(location: (text as NSString).range(of: inner).location + 1, length: 0)] {
+                let edit = FormatToggle.toggleInline(.strong, in: text, selection: selection)
+                XCTAssertEqual(apply(edit, to: text), plain)
+            }
+        }
+    }
+
+    /// 格式栏加上的样式，编辑区都认得出来，再点一次就还原
+    func testToggleTwiceRestoresTheTextNextToAnySymbol() {
+        for original in ["价格¥100元", "温度30℃以上", "这是“重点”后文", "中~~“重点”~~中", "中~~重点~~中", "中**“重点”**中", "a→b"] {
+            let inner = ["¥100", "30℃", "“重点”", "重点", "→"].first(where: original.contains)!
+            for marker in InlineMarker.allCases where !original.contains(marker.rawValue) {
+                let added = FormatToggle.toggleInline(marker, in: original, selection: (original as NSString).range(of: inner))
+                let styled = apply(added, to: original)
+                XCTAssertNotNil(InlineParser.parse(styled).enclosingEmphasis(marker: marker, for: added.newSelection), "\(styled)应当生效")
+                let removed = FormatToggle.toggleInline(marker, in: styled, selection: added.newSelection)
+                XCTAssertEqual(apply(removed, to: styled), original)
+            }
+        }
+    }
+
     func testToggleCancelsAnEmptyHTMLPair() {
         for (marker, tag) in [(InlineMarker.strong, "strong"), (.emphasis, "em"), (.strikethrough, "del")] {
             let text = "前<\(tag)></\(tag)>后"

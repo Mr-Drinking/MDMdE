@@ -29,7 +29,7 @@
 
 ## 容器状态与下载
 
-- 后台异步解析`url(forUbiquityContainerIdentifier:)`。冷启动还没有结果的时候，上次的云端标签页和最近记录都留着，首次接上正常、扫完以后自动打开并清理失效项（[各份数据齐不齐](index-and-mounts.md#各份数据齐不齐)；收藏不清，见下）；首次接上即不正常或运行中发生异常时进入整块冻结，不清理云端标签页和最近记录，保留灰显快照直到用户轻点「重新载入」（详见[会话与保存 · iCloud整块冻结与恢复](sessions-and-saving.md#iCloud整块冻结与恢复)）。
+- 后台异步解析`url(forUbiquityContainerIdentifier:)`。冷启动还没有结果的时候，上次的云端标签页和最近记录都留着，首次接上正常、扫完以后自动打开并清理失效项（[各份数据齐不齐](index-and-mounts.md#各份数据齐不齐)；收藏不清，见下）；首次接上即不正常或运行中发生异常时进入整块冻结，不清理云端标签页和最近记录，保留灰显快照直到用户轻点「重新载入」（详见[会话与保存 · iCloud整块冻结与恢复](sessions-and-saving.md#icloud整块冻结与恢复)）。
 - 账号标识暂时读不出时不抹掉`mdmde_lastUbiquityIdentityToken_v1`里已确认的账号标识，按不正常冻结；后续恢复读出后再比对是否换号。`WorkspaceStore`同时记住`lastKnownICloudDocumentsDirectoryURL`，冻结或关闭云盘期间仍准确识别自家容器文件并拒绝静默导入本地。
 - 断网、iCloud空间满、占位符尚未下载均不触发冻结，编辑照常进行，联网后由系统上传；App内手动关「使用iCloud云盘」照旧走关闭与驱逐流程，不经过冻结。
 - `NSMetadataQuery`跑在专用的串行后台`OperationQueue`上，重建前先停旧的；纯进度变化只刷新徽标，不触发全盘重扫。
@@ -67,7 +67,7 @@
 - 收藏每条一个KVS键：`mdmde_fav_v2_`加规范路径身份（NFC、不区分大小写）的SHA-256前16字节，值含`path`、`folder`、`addedAt`。只同步专属iCloud容器里的收藏。同步的收藏最多800条，是本机往云端新增的软上限：两台设备同时新增可能略超，不删任何一方。
 - **本机数据读不出**：收藏条目（`mdmde_favoriteEntries_v2`）分没有、读得出、读不出三种（`MarkdownCore.FavoriteEntryStorage`）；读不出时原数据追加另存到`mdmde_unreadableFavoriteEntries_v1`，能逐条认出的留着；编辑器设置解码失败同样另存（`mdmde_unreadableEditorPrefs_v1`）、先用默认值。两种都记`mdmde_localSyncDataUnreadable_v1`，同步不把这时的本机当成真实状态：前提满足时以云端为准套用一次（云端有的套到本机，本机独有的留着，这次不往云端写内容），和云端对上以后清掉标记。提示「个人收藏或设置无法读取……原有数据已另外保存。」
 - **提示**：超限、空间满、读不出用横幅说，在窗口里露出来过才算提示过，冷启动等第一个窗口（见[弹窗和横幅](dialogs-and-notices.md#横幅)）。
-- 旧键`mdmde_synced_icloud_favorites_v1`、`mdmde_synced_icloud_favorite_folders_v1`和R1的`_v2`基线不再读写、不迁移。本机旧的路径数组和文件夹类型表启动时转成条目，新数据写好并读回核对以后才删旧键。
+- 旧键`mdmde_synced_icloud_favorites_v1`、`mdmde_synced_icloud_favorite_folders_v1`和旧版的`_v2`基线不再读写、不迁移。本机旧的路径数组和文件夹类型表启动时转成条目，新数据写好并读回核对以后才删旧键。
 
 **换Apple账号**：不靠两个信号的先后。收到`AccountChange`立刻处理并返回，不接着读写；iCloud云盘报身份变化时，认得出新账号、和记下的不一样也按换号处理，认不出不算。换号时清掉确认标记和基线，原先开着的自动关闭并提示一次（没看到就关了App的下次补上），原先关着的不提示；本机去掉不属于新账号的iCloud收藏，不往云端写。启动时先比iCloud云盘记下的上次账号（`mdmde_lastUbiquityIdentityToken_v1`）和确认标记，对不上就先按换号处理、去掉旧账号的条目，再第一次合并。
 
@@ -87,4 +87,4 @@
 
 ## 未验证
 
-双真机文件同步、dataless文件和`.icloud`占位符按需下载、自动开启、关闭时`evictUbiquitousItem`回收、两台设备增删收藏、离线设备能否收到KVS删除（不可靠就改删除标记）、升级后第一次合并、800条上限、超时后点「以本机开始同步」之后系统发来`ServerChange`的情形、「文件」App里「iCloud云盘 › 斟酌」的本地化显示。R1b的：两个Apple账号的实际通知先后、超额写入是否在`set`后立即读不到、服务器拒写后本机缓存是否保留那个键、缓存未加载时读不到云端标记的时长、两台设备同时用掉最后的名额、文件树和多窗口的星标刷新、冷启动超限提示、「差别很大」弹框和读不出提示的样子。R11的：真机退出iCloud、系统设置关斟酌iCloud云盘与切换测试账号时`ubiquityIdentityToken`的变化与双信号先后、冷启动接上iCloud的耗时、账号标识是否短暂读不出及其频次、iCloud空间满时本机照常写入的表现，以及冻结/恢复横幅与灰显文件树在真机浅深色和旁白下的观感。
+双真机文件同步、dataless文件和`.icloud`占位符按需下载、自动开启、关闭时`evictUbiquitousItem`回收、两台设备增删收藏、离线设备能否收到KVS删除（不可靠就改删除标记）、升级后第一次合并、800条上限、超时后点「以本机开始同步」之后系统发来`ServerChange`的情形、「文件」App里「iCloud云盘 › 斟酌」的本地化显示。同步的前提：两个Apple账号的实际通知先后、超额写入是否在`set`后立即读不到、服务器拒写后本机缓存是否保留那个键、缓存未加载时读不到云端标记的时长、两台设备同时用掉最后的名额、文件树和多窗口的星标刷新、冷启动超限提示、「差别很大」弹框和读不出提示的样子。整块冻结：真机退出iCloud、系统设置关斟酌iCloud云盘与切换测试账号时`ubiquityIdentityToken`的变化与双信号先后、冷启动接上iCloud的耗时、账号标识是否短暂读不出及其频次、iCloud空间满时本机照常写入的表现，以及冻结/恢复横幅与灰显文件树在真机浅深色和旁白下的观感。

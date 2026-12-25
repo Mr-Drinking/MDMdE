@@ -78,7 +78,7 @@
   用例先开一个窗口扔掉（`SwipeTestCase.openInAWindow`）。
 - XCUITest 的 `doubleTap()` 两下只隔几毫秒，第二下还落在原来的东西上，测不到「第二下点到刚换上来的东西」。用模型测试在真窗口里做 `hitTest`，看手指底下是谁
   （`testPageTakesTouchesOnlyWhenNearlyInPlace`）。SwiftUI 的点按区没有自己的视图，点到它时返回的是装着整页的那一层；按钮、顶栏、正文各有各的
-  （`testSpotOfTheToggleBelongsToItAllTheWay`）。
+  （`testTappingTheToggleSpotHalfwayNeverReachesThePage`）。
 - 要让两下点按真隔开一百来毫秒，没有公开的办法，只能在扔掉的临时用例里合成手指。用XCTest的私有接口合成时，没有手指按着的空档会被压掉，两下之间实际隔0毫秒：
   让另一根手指按在屏幕外（-100，-100）垫满空档就准了，App收不到它（iOS 27.3模拟器）。隔了多久以App里的`touch.timestamp`为准。
 - XCUITest 的 `isHittable` 会误判。iPad 上从总览回到页面以后，顶栏的「标签页」「更多」一直报点不到（iOS 27.3 模拟器），手指点有反应，旁白摸也念得对，

@@ -23,6 +23,14 @@ Apple 开发者计划，建好发布证书，再办备案，最后上架；现�
 要申报地址（可以是邮政信箱）、电话和邮箱，这些会公开显示在欧盟区的产品页上，作者接受公开（ADR-009 的合规待办）。界面目前只有简体中文，
 作者愿意做本地化，语言和范围另定。
 
+## 首次上架前还要做的
+
+- **英文本地化**：接入`.xcstrings`和`String(localized:)`，覆盖界面、模型层的提示和默认文件名。恢复、换号、备份几处提示的中文用词也在这时定稿（ADR-007「未定」）。
+  `CFBundleLocalizations`里的`en`先留着：去掉的话，英文系统的iCloud云盘里就不显示「MDMdE」了。
+- **接入链接语言服务**：把`spikes/03-language-service`迁到`Web/LanguageService/`，经`JSContext`接进App，做断链检查、反向链接、路径和锚点补全、改名同步引用。标题锚点要和预览一致，见[ADR-003](decisions/003-preview-pipeline.md)。
+- **iPhone Duo布局**：见上面的上架要求和`docs/safari-tabs.md`。
+- **合规与发行**：隐私政策网址、ICP备案、欧盟经营者申报、律师审阅，见[ADR-009合规待办](decisions/009-license/compliance.md)。
+
 ## 阶段 0 收尾（2026-12-07）
 
 过关标准里的「编辑器内核定案」已经达到（ADR-001）。`docs/decisions.md` 各项的状态：

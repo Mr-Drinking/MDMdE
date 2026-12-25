@@ -32,6 +32,8 @@ xcodegen generate && xcodebuild -scheme MDMdE -destination 'generic/platform=iOS
 node --test scripts/cla.test.mjs scripts/third-party-notices.test.mjs && node scripts/third-party-notices.mjs --check
 ```
 
+发布前的全量验收见[全量验收](docs/testing.md)。
+
 核对现有预览产物（首次安装WebKit和更新产物见[预览前端](Web/Preview/README.md#构建与验证)）。
 
 ```bash
@@ -121,6 +123,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
     加拦截的修复同时测放行方向：条件恢复以后照常能走通，否则「一直拦着」也能通过全部测试。
     新用例要反向核对：临时改回旧写法，它必须失败。随机序列里操作的先后也要随机，不能按实现预想的次序给。
     改了测试共用的操作，重跑用到它的全部用例，核对实际执行的结果。
+    读写用户数据的改动，开工前先按[数据安全](docs/decisions/007-workspace/data-safety.md)写失败情况表，写进提交说明。
 20. **排队等待不等于正在执行。** 在队列里等着的请求，可以算进界面上的进度，但能不能开始别的操作只看正在执行的。
     能取消的等待，取消时要立刻出队。几个请求合并时只共享对每一个都成立的结果（比如失败），成功后各自再复核。
     全局流程（重扫、状态处理）只把请求排进各自的队列，不等它们轮到：一条队列卡住，不能拖住全部。

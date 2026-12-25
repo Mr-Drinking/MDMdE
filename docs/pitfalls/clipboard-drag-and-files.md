@@ -13,14 +13,14 @@
   重启恢复也按原始字节比，备份里记的原件指纹要一起换（`testUnchangedCRLFRefreshesBackupFingerprintForRestart`）。
 - `Task {}`会继承任务局部值。取快照时同步回调另起的共享任务，若继承队列占用标记，会被误当成队列在等自己。只在取快照的同步回调里清掉标记。用`testIndependentRequestFromSnapshotCallback`、`testTransferWaitsForEditsMadeDuringEarlierSave`和`testNestedSessionOperation`一起核对。
 - 关稿发现冲突时可以同步返回，`Task.yield()`不保证能看到正在关闭的状态。验证关闭云盘期间再开开关时，先挂住同篇另存的目标目录，等关稿占用路径再拨开关（`SharedAppStoreCloudStateTests.enableDuringDisable`）。
-- 测试慢速另存时，将原件放在救稿目录之外。协调写整个目录时，里面打开的原件也会暂停编辑；只想占着文件夹不放，协调写的选项留空（`holdCopyDirectory(_:options:)`）。
+- 测试慢速另存时，将原件放在存副本的目录之外。协调写整个目录时，里面打开的原件也会暂停编辑；只想占着文件夹不放，协调写的选项留空（`holdCopyDirectory(_:options:)`）。
   `testReviewEditsWhileSavingCopyOnClose` 在解除阻塞前先确认第二行真的进入会话。
 - 批量关闭中，前面存好的文稿还能收到输入。关页前按整批核对，见 `testReleaseRevisitsEditsToAlreadySavedDocument`。最后一个窗口被系统注销后，只保留池内 ID 不够，
   备份写不进去还要给用户一个能打开的页面。正在关闭的空起始页也不能复用。
 - 编辑器正文可能比变化通知早到。拆掉最后一个编辑器前要取当前文本，即使没有备份目录也要保留在会话里（`testReleasingLastEditorKeepsTextBeforeNotification`）。
-  模拟器上直接改文本存储后立刻换号，备份完成时编辑版本已变。换号确认备份前要同时比版本和全文，必要时补写（`testAccountChangeDoesNotCopyAgainWhatWasAlreadySavedAsACopy`）。
+  模拟器上直接改文本存储后立刻换号，备份完成时编辑版本已变。换号确认备份前要同时比版本和全文，必要时补写（`testAccountChangeAfterSaveCopyBacksUpOnlyRetypedDocument`）。
 - 等实际显示的窗口接收备份。原文件不在时，历史页会先换成起始页，需要按原标签页ID绑回只读稿。用`testRestoreWaitsForPresentedWindow`检查未显示的窗口不能消费恢复清单。
-- iCloud 发出连接通知后，主线程的工作区状态可能还是上一次的。R1 起收藏存规范路径、三方合并，不看文件索引，
+- iCloud 发出连接通知后，主线程的工作区状态可能还是上一次的。收藏存规范路径、三方合并，不看文件索引，
   所以不用再等连接落定；显示路径（大小写、带序号的顶级文件夹名）由条目现算。
   `testChangesAfterReconnectNotificationWaitForConfirmation` 在通知后立即取消收藏，验证只删这一条、其他设备的新增条目仍在。
 - 拷贝、共享先存盘，系统的保存失败回调可能先到。它进横幅，操作没做成另弹提示框，互不顶替，提示框上的「打开文稿」认原会话。
@@ -39,7 +39,7 @@
 
 - 不打开 `allowsEditingTextAttributes` 的 `UITextView` 只在剪贴板有文字或网址时给「粘贴」：从「照片」拷贝、截屏「拷贝并删除」的剪贴板只有图片，
   编辑菜单、⌘V、键盘上的粘贴按钮都不可用，设了 `pasteConfiguration` 也一样。要在 `canPerformAction` 里按 `UIPasteboard.hasImages` 放行
-  （只看类型，不弹粘贴提示；`EditorTextView.acceptsImageOnlyPaste`；iOS 27.3 模拟器复测仍复现）。
+  （只看类型，不弹粘贴提示；`EditorTextView.acceptsFilePaste`；iOS 27.3 模拟器复测仍复现）。
 - `UITextPasteItem.setResult` 以后，UIKit 要到下一轮主队列才调 `performPasteOf` 插入，编辑器不在窗口上也照样调。给的范围是那一刻的选区，不是粘贴时的：
   图片存得慢，这时选中的字会被换掉。返回以后它把光标放到返回范围的末尾，选中的字变成没选中（iOS 27.3 模拟器）。粘贴代理分不出内容是粘贴的还是拖进来的，
   `transform` 在 `paste(_:)` 里面同步调，靠这一点认（`EditorTextView.isPerformingPaste`）。拖放的先后在模拟器里没触发出来，**未验证**。
@@ -72,7 +72,7 @@
   往用户的文件夹里放东西用 `MarkdownCore.UnfinishedItem`。
 - 书签先按地址解析，地址上没有东西了才去找改了名、挪了位置的原件（iOS 27.3 模拟器）。挂着的文件夹在外面改了名、旧地址上又有了同名的新文件夹，
   原来的书签解析出来的是新来的那个，认不出是换了一个，要认只能比打开时记下的文件标识。新来的那个以后删掉了，同一份书签又会找回原先改了名的那个。
-- `super.presentedItemDidMove(to:)` 返回时 `fileURL` 已换成新地址。R6 不再跟随外部移动，必须在 `super.presentedItemDidMove(to:)` 之前同步永久锁写（仅大小写/NFC与已确认云端工作区的对应占位符除外），随后经100ms核对断开。
+- `super.presentedItemDidMove(to:)` 返回时 `fileURL` 已换成新地址。不跟随外部移动，必须在 `super.presentedItemDidMove(to:)` 之前同步永久锁写（仅大小写/NFC与已确认云端工作区的对应占位符除外），随后经100ms核对断开。
 - iOS 27.3模拟器上，应用内改名后马上打开、再经另一协调器移动，两个操作共用中间地址。按近期操作地址放行回调会把输入存到外部终点，内容指纹一样也挡不住。用`testR6AuditRegistryGraceMustNotLetOldDraftWriteAtExternalDestination`读回终点核对。冲突副本和版本替换另有写入入口，不能只靠`UIDocument.writeContents`。
 - 删除确认期间换入同名稿，扫描前后的路径集合会完全一样（`testR6AuditPermanentConfirmationCannotDeleteNewOccupant`）。核对原件身份时还要考虑本会话关稿保存换了文件标识，见`testDeleteAllowsSaveByTheSameSessionOnClose`。
 - 100ms 外部移动核对期内，`onWillUnbindPath` 已解绑旧路径槽位但重扫可能尚未结束，`isDetached` 仍为 `false`。若 `WindowModel.documentSession` 只检查 `isDetached`，SwiftUI 下一帧重画会漏进 `sessions.obtain`、新建幽灵会话并覆盖 `sessionIDByTab`（iOS 27.3 模拟器，`PreviewTabTests.testExternalRenameAndMoveKeepPreviewReadingPosition` 复现）。须同时保护 `isPendingExternalMoveDetach`、`isCheckingExternalRemoval` 与 `backing.isWriteLockedPermanently`（`ExternalDocumentMoveTests.testQueryingTabSessionDuringPendingExternalMoveKeepsOriginalSession`）。
@@ -113,7 +113,7 @@
   挂两个这样的文件夹，列表里是「Documents」和「Documents 2」（读代码看到的），只能展开看内容猜是哪个 App；外部文件夹的根现在也改不了名
   （`FolderContextMenuItems.canRename` 只给 App 自己管的根）。要让列表里出现 App 名只能换设计（比如让用户自己起名），作者 2026-12-17 早上定照现状：仍显示「Documents」，不做改名，挂上时也不问名字
   （`docs/decisions/007-workspace/open-and-workspaces.md`「外部文件夹」）。iOS 27 真机上选到的确切路径和各个名字键的值没有亲眼看到，**未验证**；
-  核对步骤在交接目录 `验收.md`「外部文件夹」。
+  核对步骤在 `~/Downloads/MDMdE 未来文档/真机清单.md`「外部文件夹」。
 - 用「打开文件夹…」挂整个「我的iPhone」（选「我的iPhone」本身），「文件」App 在它下面列的各个 App 的文件夹，斟酌里一个都不显示
   （作者 2026-12-16 iPhone 真机上看到）。「我的iPhone」不是磁盘上的一个目录，是「文件」App 把两样东西拼成的一节：一是系统本机文件提供器自己的存储目录，
   形如 `/private/var/mobile/Containers/Shared/AppGroup/<UUID>/File Provider Storage/`（共享容器 `group.com.apple.FileProvider.LocalStorage`，第三方 App 加入不了），
@@ -126,7 +126,7 @@
   700624（2022 年，给出同样的路径和共享容器）；Stack Overflow 62873254（2020 年，同样的路径，`FileManager.displayName` 也只给「File Provider Storage」）；
   本机 iOS 27.3 SDK 头文件；本机 iOS 27.3 模拟器的数据目录（只读看过，没有启动模拟器：这个共享容器下的 `File Provider Storage` 是空的，
   开了文件共享的 App 的 `Documents` 在 `data/Containers/Data/Application/<UUID>/Documents`，不在它下面）。
-  对斟酌：`WorkspaceStore+Scanning.swift` 的 `scanDirectory` 按目录一层层读，只读得到这个目录里真有的东西，点开头的跳过（所以 `.Trash` 不显示）；
+  对斟酌：`WorkspaceStore+Scanning.swift` 的 `scanLevel` 按目录一层层读，只读得到这个目录里真有的东西，点开头的跳过（所以 `.Trash` 不显示）；
   不是斟酌滤掉的，论坛楼主没有过滤也只读到废纸篓目录。补不出各个 App 的文件夹，只能照样挂上；
   作者 2026-12-17 早上定照样挂、不加一次性的说明。
   这一行的名字：作者 2026-12-17 早上定叫「我的iPhone」（iPad 上叫「我的iPad」，和「文件」一致，也和文件面板这一节的标题同名），
@@ -140,6 +140,6 @@
   之后修没修没查到）：存下来的「我的iPad」书签过一阵还解析得回来、不报过期，但开始访问返回 false，读出来是空的，重新选一次就好；
   二是 DTS 在论坛 797469 提到的首次列目录偶尔为空（r.150542999），目录为空时可以重试一次，而斟酌读出空目录就当空，只在读失败时协调着再读一次。
   iOS 27 真机上选「我的iPhone」拿到的是不是还是这个目录（给出路径的资料是 2020、2022 年的），作者看到的「不显示」里有没有掺着 FB21290658，
-  都**未验证**；核对步骤在交接目录 `验收.md`「外部文件夹」。
+  都**未验证**；核对步骤在 `~/Downloads/MDMdE 未来文档/真机清单.md`「外部文件夹」。
 - 模拟器会和Mac同步剪贴板，两台同时跑贴图用例会互相顶掉内容，随机哪一条报「等待异步粘贴完成超时」（iOS 27.3 模拟器）。`AttachmentPasteTests`、`EditorInteractionTests` 要在同一台上先后跑，
   另一台这时别跑它们。

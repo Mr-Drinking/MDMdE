@@ -14,13 +14,27 @@
 | [file-operations.md](file-operations.md) | 删除、移动、拷贝、同名替换、被文稿挡下、文件名规则、附件与图片粘贴、剪贴板 |
 | [icloud-and-sync.md](icloud-and-sync.md) | 专属iCloud容器、开关、「斟酌笔记」、与Git互斥、设置与收藏同步、收藏的显示 |
 | [index-and-mounts.md](index-and-mounts.md) | 文件索引怎么分份扫描、什么时候换上，启动时各份数据怎么等、什么时候才能清理记录，外部文件夹的挂载表 |
+| [data-safety.md](data-safety.md) | 读写用户数据的六条总则，失败情况表、故障注入和随机序列怎么写 |
 | [code-conventions.md](code-conventions.md) | `WorkspaceStore`、文件协调、同步状态表、会话按窗口的状态、预览前端的资源布局等 |
 
-## 重构期间（2026-12-18起）
+## 重构编号
 
-借鉴VS Code的重构正在进行，已实施R1（设置与收藏同步改三方合并）、R1b（同步前提）、R2（[会话与会话池](code-conventions.md#会话和会话池)）、R3（[本地备份与恢复](sessions-and-saving.md#本地备份与恢复)）、R4（[会话去留](sessions-and-saving.md#会话去留)）、S4（[预览前端](code-conventions.md#预览前端)）、R5（含G1，[保存](sessions-and-saving.md#保存)）、R6（[外部移动与文件变化通道](sessions-and-saving.md#外部移动与文件变化通道)、[路径身份](file-operations.md#文件名)）、R11（[iCloud整块冻结与恢复](sessions-and-saving.md#iCloud整块冻结与恢复)）、G2（[文件协调](code-conventions.md#文件协调)）、G3（[外部文件夹的挂载表](index-and-mounts.md#外部文件夹的挂载表)）、R8（[弹窗和横幅](dialogs-and-notices.md)）和R9（[各份数据齐不齐](index-and-mounts.md#各份数据齐不齐)）。
-**待实施的决定只以交接目录`~/Downloads/MDMdE 未来文档/重构交接/决定.md`为准**，这里不复述；这里写的是代码现在的样子。`决定.md`只放还没实施的，做完一项就把规则写进这里、从`决定.md`删掉，同一条不在两处。
-某条现状会被重构取代的，在原处标「将被Rx取代」，改那一处之前先读`决定.md`的对应条目。做完一项，把这里的现状改成新规则、去掉标记。现在没有标出的。
+借鉴VS Code的重构，各项都已实施，规则写在对应的几篇里。代码注释、用例和提交说明里还留着当时的编号：
+
+| 编号 | 规则在哪 |
+| --- | --- |
+| R1、R1b | [设置与收藏同步](icloud-and-sync.md#设置与收藏同步) |
+| R2 | [会话和会话池](code-conventions.md#会话和会话池) |
+| R3、R4 | [本地备份与恢复](sessions-and-saving.md#本地备份与恢复)、[会话去留](sessions-and-saving.md#会话去留) |
+| R5、G1 | [保存](sessions-and-saving.md#保存) |
+| R6 | [外部移动与文件变化通道](sessions-and-saving.md#外部移动与文件变化通道)、[路径身份](file-operations.md#文件名) |
+| R8 | [弹窗和横幅](dialogs-and-notices.md) |
+| R9 | [各份数据齐不齐](index-and-mounts.md#各份数据齐不齐) |
+| R11 | [iCloud整块冻结与恢复](sessions-and-saving.md#icloud整块冻结与恢复) |
+| G2、G3 | [文件协调](code-conventions.md#文件协调)、[外部文件夹的挂载表](index-and-mounts.md#外部文件夹的挂载表) |
+| S4 | [预览前端](code-conventions.md#预览前端) |
+
+R7、R10取消了，编号不再用。注释里的「决定N」「审查NN」「施工细则」是当时的决定表、构建39的审查报告和施工文档，都已删掉，以注释里写的内容为准。设计的来源见[调研笔记](../../research/vscode-document-model.md)。
 
 ## 界面用词
 
@@ -30,11 +44,14 @@
 
 ## 未定
 
+- iCloud冻结、恢复的横幅和灰显的文件树，后台错误的横幅，转UTF-8的确认框：没有作者定稿的记录，现在的样子以代码为准。
+- 恢复备份的横幅，「“X”的原文件不可用」补救框，换号、备份写不进、备份认不出的提示：用词随英文本地化一起定（作者定），现用文案在代码里。
+- 冻结要不要加缓冲，等真机数字：冷启动到接上iCloud要多久（这段时间iCloud的页只读）；账号标识会不会短暂读不出、多久一次（会的话就会误冻结，要点一次「重新载入」）。
 - 地址栏只写「我的iPhone/a.md」时，「我的iPhone」被当成分区前缀，会落到分区里排在前面的同名文稿，不一定是叫「我的iPhone」的那个根文件夹（见[open-and-workspaces.md](open-and-workspaces.md)）。
 - 别的App的文件夹挂上后显示「Documents」、挂整个「我的iPhone」看不到各App的文件夹：系统限制，作者定照现状；以后要改先问作者（见[open-and-workspaces.md](open-and-workspaces.md)）。
 
 ## 已知问题
 
-「我的iPad」上的书签过一段时间后访问失败是系统缺陷（论坛807611，FB21290658），要有重新选择文件夹的引导（外部文件夹那一行给「重新选择…」）。
+「我的iPad」上的书签过一段时间后访问失败是系统缺陷（论坛807611，FB21290658），要有重新选择文件夹的引导（外部文件夹那一行给「重新选择…」）。别的见[已知问题与观察项](../../known-issues.md)。
 
-真机验收的步骤和清单在交接目录`验收.md`。
+真机要验的都在`~/Downloads/MDMdE 未来文档/真机清单.md`，没勾的都没有在真机上验证过。

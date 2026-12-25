@@ -4,6 +4,7 @@
 
 MDMdE（Mr. Drinking's Markdown Editor，中文区叫「斟酌」）：iOS / iPadOS 27 上的原生 Markdown 写作编辑器，文件夹工作区、Safari 式标签页、GFM 预览、内置 Git（libgit2）。
 不做终端。许可证 `GPL-3.0-only`（附 `libgit2` 链接例外），作者署名一律写 Mr. Drinking。范围见 `docs/scope.md`，技术决策见 `docs/decisions.md`，主界面见 `docs/safari-tabs.md`，命名见 `docs/naming.md`。
+知道、但没修的问题只记在 `docs/known-issues.md`，修掉就从那里删，别的文档不另记。
 
 ## 目录约定
 

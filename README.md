@@ -95,7 +95,7 @@ MDMdE/
 │                             文稿会话与会话池、设置与收藏同步、附件规则、顶栏滚动模型与法律信息整理，带单元测试
 ├── docs/
 │   ├── naming.md             名称、副标题、包名的约定
-│   ├── scope.md              范围与 Xed-Editor 对照
+│   ├── scope.md              范围，与妙言、Xed-Editor的对照
 │   ├── decisions.md          技术决策目录与写法（每项一个文件，在 decisions/ 里）
 │   ├── pitfalls.md           系统框架与依赖里踩过的坑的目录
 │   ├── pitfalls/             按区域分篇的坑（编辑器排版、键盘、文件、Swift 与系统接口等）

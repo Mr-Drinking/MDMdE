@@ -10,7 +10,7 @@
 - 不用原生渲染：Mermaid需要浏览器的DOM；现有的原生渲染库都不支持内联HTML与脚注。
 - 滚动同步用「块级元素带源码行号、相邻标记之间插值」的做法。并排时哪一边带哪一边见[ADR-006](006-main-ui-tabs.md#预览与编辑区)。
 - **页面自己不铺底色**，露出网页视图的底色，和编辑区是同一个系统颜色：换深浅色、开纯黑背景、iPad窗口化时系统把深色底从纯黑抬成深灰，两边都一起变。代码块、表格、边框用半透明的灰，垫在哪种底色上都合适。
-- 文末底下留的空：并排时和编辑区同一个数（`MarkdownCore.ReadingColumn.spaceAfterEnd`），一边滚到底，另一边也到底；只看预览时留大半页，文末的短章节也滚得到顶。
+- 文末底下留的空：并排时和编辑区同一个数（`MarkdownCore.ReadingColumn.spaceAfterEnd`），一边滚到底，另一边也到底（文末是长表格时预览还差一截，见[已知问题](../known-issues.md#编辑器和预览)）；只看预览时留大半页，文末的短章节也滚得到顶。
 - **正文宽度取整数个汉字**，摆在正中，离看得见的两边至少16px，和编辑区同一条规矩（[ADR-006](006-main-ui-tabs.md#预览与编辑区)「正文那一栏」，作者定）。列表缩进两个汉字，列表里的字右边也齐。一个汉字多宽由`preview.js`的`measureHan`按字号量，摆在哪儿全由样式表算，换宽时不用等脚本。
 - 不做「自动加空格」：中西文之间的间距，编辑器里由系统排版处理，预览页在样式表里打开`text-autospace`，都不改动源文件。
 - 前端在`Web/Preview/`，App从包内的`dist/index.html`加载页面。构建和样例目录的约定见[ADR-007](007-workspace/code-conventions.md#预览前端)。改前端以前先读[维护注意事项](../../Web/Preview/README.md#维护注意事项)和[预览的坑](../pitfalls/preview-and-language-service.md)；回归在`Web/Preview/test/verify.mjs`，跑法见同一份README。
@@ -18,7 +18,7 @@
 ## 公式与图表
 
 - **公式用MathJax 4**（`mathjax@4.1.3`），字体跟上游默认用NewCM，化学式另带mhchem的字形扩展。用第4版，图的是更全的数学符号（小写黑板体、西里尔字母等，第3版会退回系统字体）和与上游一致。
-- 不用KaTeX：真机上试过，它对复杂的LaTeX环境、化学式（`\ce`）、紧接段落没有空行的`$$`块、`\(...\)`和`\[...\]`、部分紧挨中文的公式兼容不好。公式的各种写法由`markdown.mjs`的`mathPlugin`识别。
+- 不用KaTeX：真机上试过，它对复杂的LaTeX环境、化学式（`\ce`）、紧接段落没有空行的`$$`块、`\(...\)`和`\[...\]`、部分紧挨中文的公式兼容不好。公式的各种写法由`markdown.mjs`的`mathPlugin`识别，认得比GitHub宽：`\(…\)`、`\[…\]`和紧挨中文的`中文$x$中文`，在GitHub上都不是公式；`\[1\]`在GitHub上显示成`[1]`，这里会变成公式。
 - MathJax和Mermaid都只在文稿里用到时才加载，MathJax的扩展和字形也是用到哪块才从包里读哪块。能用哪些TeX扩展只看`src/mathjax.mjs`里的清单，构建脚本和预览页共用；自动加载和`\require`只放行随包分发的，不放行`texhtml`、`setoptions`。
 - 公式的朗读靠隐藏的MathML，交给系统。MathJax自带的语音、盲文和公式浏览要另起Web Worker，关掉。
 - Mermaid图放在卡片里按自然大小显示，比正文宽才缩小，不放大，也不另加按钮。打包时去掉ELK，见[ADR-009](009-license/dependencies.md#为什么不带elk)。
@@ -29,7 +29,7 @@
 
 - **规则同GitHub用的`github-slugger`**（`markdown.mjs`的`slugifyHeading`）：转小写；只留字母（Unicode的Alphabetic）、组合附加符号、十进制数字、连接标点（如`_`）、连字符和ASCII空格；空格逐个换成连字符，不合并、不去首尾。比如`# Q & A`是`q--a`，`# 第一章 · 总论`是`第一章--总论`，`# 🚀 Features`是`-features`。
 - 同名标题顺延`-1`、`-2`，顺延出来的号和已有的撞了（`# a`、`# a-1`、`# a`）就接着往后数，第三个是`a-2`。
-- 标题里的公式按源码算（`# 质能 $E=mc^2$`是`质能-emc2`），这是照GitHub推断的，没在GitHub上核对。
+- 标题里的公式按源码算（`# 质能 $E=mc^2$`是`质能-emc2`），和GitHub一致（2026-12-25用GitHub的Markdown接口核对过）。
 - **id加`user-content-`前缀**（同GitHub），文稿里的链接照常写`#slug`。不加的话，`# Links`、`# Images`、`# Name`这类标题的id会被DOMPurify删掉，`# content`又和外壳的`<article id="content">`撞名。
 - 链接由`MDPreview.anchorTarget`解析：先找带前缀的标题（大小写不同也算），再在`#content`里找原样的`id`、`name`（脚注和原始HTML的锚点不加前缀）。`scrollToAnchor`滚过去；找不到时，空锚点和`#top`回到页首（同浏览器），其余不动。
 - 解析和滚动只在`preview.js`做，App的桥接脚本对`#`链接只拦默认行为，原因见[预览的坑](../pitfalls/preview-and-language-service.md)。

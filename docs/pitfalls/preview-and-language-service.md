@@ -51,3 +51,4 @@
   `node /tmp/x.mjs` 时 `path.resolve(process.argv[1])` 是 `/tmp/x.mjs`，`import.meta.url` 是 `/private/tmp/x.mjs`，两者对不上，入口就悄悄不执行
   （Node 26 实测）。用 `fs.realpathSync(process.argv[1])` 去比（`scripts/third-party-notices.mjs` 的 `isMain`）。
 - MPL-2.0 标准全文自带 Exhibit B 的模板，正文好几处也写着「Incompatible With Secondary Licenses」：按关键词查 Exhibit B，凡附了标准全文的包都会被误拦（[ADR-009](../decisions/009-license/notices.md#构建时拦什么)）。
+- 拿GitHub的Markdown接口（`POST https://api.github.com/markdown`）核对渲染，要传`mode: gfm`。`markdown`模式不渲染提示块、任务列表和公式，标准写法也原样返回，会误当成GitHub不支持。`gfm`是评论用的规则，单个换行会变成`<br>`，文件里不会。不登录一小时只能调60次。

@@ -46,6 +46,9 @@ extension WindowDialog {
             if request.isRootFolder { return "删除文件夹“\(name(request.paths[0]))”？" }
             let subject = request.paths.count == 1 ? "“\(name(request.paths[0]))”" : "\(request.paths.count)个项目"
             return request.isPermanentFallback ? "永久删除\(subject)？" : "删除\(subject)？"
+        case .deleteSection(let request):
+            let subject = request.heading.isEmpty ? "这一节" : "“\(request.heading)”"
+            return request.includesSubsections ? "删除\(subject)及下级？" : "删除\(subject)？"
         case .moveConflict(let request): return "“\(name(request.conflict.existingPath))”已存在"
         case .removeWorkspace(let request): return "从列表中移除“\(name(request.name))”？"
         case .externalURL: return "打开外部链接？"
@@ -89,6 +92,7 @@ extension WindowDialog {
             return isInICloud
                 ? "项目会移到“最近删除”，并从iCloud云盘及所有设备移除，可以在“文件”App中恢复。"
                 : "项目会移到“最近删除”，可以在“文件”App中恢复。"
+        case .deleteSection(let request): return "共\(request.lineCount)行。删除后可以在编辑区撤销。"
         case .moveConflict: return "目标文件夹里已有同名项目。替换会把原有项目移到“最近删除”。"
         case .removeWorkspace: return "只从斟酌的列表中移除，不会删除这个文件夹里的文件。"
         case .externalURL(let url, _): return url.absoluteString
@@ -142,6 +146,8 @@ extension WindowDialog {
             return [cancel, DialogButton("好") { model, name in model.confirmRename(request, to: name) }]
         case .delete(let request):
             return [cancel, DialogButton(request.isPermanentFallback ? "永久删除" : "删除", .destructive) { model, _ in model.confirmDelete(request) }]
+        case .deleteSection(let request):
+            return [cancel, DialogButton("删除", .destructive) { model, _ in model.confirmDeleteFromOutline(request) }]
         case .moveConflict(let request):
             return [
                 DialogButton("替换", .destructive) { model, _ in model.resolveMoveConflict(request, policy: .replace) },

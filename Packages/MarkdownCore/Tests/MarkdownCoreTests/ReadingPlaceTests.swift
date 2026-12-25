@@ -82,6 +82,21 @@ final class ReadingPlaceTests: XCTestCase {
         XCTAssertEqual(moved(80.5) { $0.swapAt(20, 90); $0.append("新") }, 80.5, "前后两行调换过")
     }
 
+    /// 知道删的是哪几行：挨着的两节开头一样时，光比两份正文会以为删的是后面几行。对不上的不用，照旧去比。
+    func testAKnownEditIsNotGuessed() {
+        let day = ["## 今天", "### 完成"], old = (day + ["- 甲"] + day + ["- 丙", "末"]).joined(separator: "\n")
+        let new = (day + ["- 丙", "末"]).joined(separator: "\n"), removed = (day + ["- 甲", ""]).joined(separator: "\n").utf16.count
+        let edit = TextEdit(range: NSRange(location: 0, length: 0), changeInLength: -removed)
+        XCTAssertNotEqual(PlaceFollower(from: old, to: new).line(3), 0, "前提：光比会认错")
+        let follower = PlaceFollower(from: old, to: new, edit: edit)
+        XCTAssertEqual((1...6).map { follower.line(Double($0)) }, [0, 0, 0, 1, 2, 3])
+        XCTAssertEqual(follower.line(1.5), 0, "删掉的，停到它下面那一行的开头")
+        XCTAssertEqual(follower.offset(removed + 3), 3)
+        XCTAssertEqual(follower.offset(5), 0)
+        let wrong = TextEdit(range: NSRange(location: 0, length: 0), changeInLength: 1 - removed)
+        XCTAssertEqual(PlaceFollower(from: old, to: new, edit: wrong).edit, PlaceFollower(from: old, to: new).edit)
+    }
+
     /// 停在最顶的，前面加了什么都还在最顶，从加的那里看起；空文稿写进一篇长的，也从头看。
     func testTheVeryTopStaysAtTheTop() {
         let text = Self.hundred.joined(separator: "\n")

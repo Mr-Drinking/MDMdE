@@ -440,6 +440,7 @@ private struct DocumentSessionContentView: View {
                 }
             }
         )
+        preview.lineAfterReplacement = { session.takePreviewLineAfterReplacement(for: windowID) }
         preview.onUserBeganScrolling = {
             session.previewUserDidInteract(windowID: model.windowID)
         }

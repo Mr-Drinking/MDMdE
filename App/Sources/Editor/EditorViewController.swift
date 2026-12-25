@@ -640,28 +640,28 @@ final class EditorViewController: UIViewController,
     }
 
     /// 会话整篇换文字（`DocumentSession.applyExternalBatchReplacement`）：作为一次可撤销的编辑。
-    func applyBatchReplacementPreservingUndo(_ newText: String) {
-        replaceDifferingRange(with: newText, registerUndo: true)
+    func applyBatchReplacementPreservingUndo(_ newText: String, edit: TextEdit? = nil) {
+        replaceDifferingRange(with: newText, edit: edit, registerUndo: true)
     }
 
     /// 同一篇文稿在另一个窗口里被编辑：同步文字，不进本窗口的撤销栈。
     /// 本窗口原有的撤销记录指向旧位置，同步后会错位，所以一并清空。
-    func syncTextFromPeerWindow(_ newText: String) {
-        guard replaceDifferingRange(with: newText, registerUndo: false) else { return }
+    func syncTextFromPeerWindow(_ newText: String, edit: TextEdit? = nil) {
+        guard replaceDifferingRange(with: newText, edit: edit, registerUndo: false) else { return }
         textView.undoManager?.removeAllActions()
         formatBarModule.updateUndoRedoButtons()
     }
 
-    /// 只替换新旧文本不同的那一段（UTF-16 公共前缀与后缀之外）。光标、顶端看着的那一行都跟着原来的文字走。
+    /// 只替换新旧文本不同的那一段（UTF-16 公共前缀与后缀之外；知道改了哪一段的给 `edit`）。光标、顶端看着的那一行都跟着原来的文字走。
     @discardableResult
-    private func replaceDifferingRange(with newText: String, registerUndo: Bool) -> Bool {
+    private func replaceDifferingRange(with newText: String, edit known: TextEdit?, registerUndo: Bool) -> Bool {
         loadViewIfNeeded()
         guard !isTornDown else { return false }
         // 若正在输入法组字，先提交/取消临时态再替换，避免破坏 markedText 范围
         if textView.markedTextRange != nil {
             textView.unmarkText()
         }
-        let follower = PlaceFollower(from: textView.textStorage.string, to: newText)
+        let follower = PlaceFollower(from: textView.textStorage.string, to: newText, edit: known)
         guard let edit = follower.edit else { return false }
         let oldRange = edit.oldRange, replacement = (newText as NSString).substring(with: edit.range)
         guard let start = textView.position(from: textView.beginningOfDocument, offset: oldRange.location),

@@ -3,7 +3,7 @@
  * Copyright (c) 2026 Mr. Drinking.
  * Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
  */
-// 链接分析：一篇文稿里有哪些链接、各写在哪儿，有哪些锚点可以跳到。断链检查和反向链接靠它。
+// 链接分析：一篇文稿里有哪些链接、各写在哪儿，有哪些锚点可以跳到。断链检查和反向链接靠它；从大纲里删掉一节以前，也靠它核对标题。
 // App 在 JSContext 里跑 dist/links.js，那里没有网页，也没有 URL、setTimeout 这些，所以这里不能用。
 // 解析和预览共用 markdown.mjs。链接指向哪个文件、文件在不在，由 App 按自己的文件索引判断，这里不管。
 import { createMarkdown, HEADING_ID_PREFIX, headingAnchors } from './markdown.mjs';
@@ -103,16 +103,18 @@ const HTML_CLOSE = /[\s/]*>/y;
 // unescapeAll 连反斜杠转义一起解，HTML 属性里的反斜杠就是反斜杠，先写成两个
 const decodeEntities = (value) => (value.includes('&') ? md.utils.unescapeAll(value.replace(/\\/g, '\\\\')) : value);
 
-// 返回 { links, anchors }。行号从 0 数；start、length 按 UTF-16 数，和 NSString 一致。正文的换行必须已经是 LF。
+// 返回 { links, anchors, headings }。行号从 0 数；start、length 按 UTF-16 数，和 NSString 一致。正文的换行必须已经是 LF。
 //   links：href 是预览里 <a href>、<img src> 的那个值；kind 是 link（点得开的）或 media（图片、音视频）。自动识别的网址不列，它们总是外部的
 //   anchors：id 是链接里 # 后面写的（标题的不带 user-content- 前缀）；kind 是 heading（标题），或者 id、name（HTML 里写的）。
 //            脚注的 fn1、fnref1 不列：那是预览自己起的名字，GitHub 上叫别的
+//   headings：预览里显示出来的每个标题在哪一行，没有字的也算；isNested 是套在列表、引用、脚注里面
 function analyze(text) {
   const markdown = text.replace(/\0/g, '\uFFFD'); // 和 markdown-it 一样换掉，位置才对得上
   const env = {};
   const tokens = md.parse(markdown, env);
   const links = [];
   const anchors = [];
+  const headings = [];
 
   const lineStarts = [0];
   for (let i = markdown.indexOf('\n'); i >= 0; i = markdown.indexOf('\n', i + 1)) lineStarts.push(i + 1);
@@ -218,8 +220,10 @@ function analyze(text) {
       enter(token.map, token.content);
       readHTML(token.content, 0);
     }
-    if (token.type === 'heading_open' && token.attrGet('id') && !hiddenUntil) {
-      anchors.push({ id: token.attrGet('id').slice(HEADING_ID_PREFIX.length), kind: 'heading', line: token.map[0] });
+    if (token.type === 'heading_open' && !hiddenUntil) {
+      headings.push({ line: token.map[0], isNested: token.level > 0 });
+      const id = token.attrGet('id');
+      if (id) anchors.push({ id: id.slice(HEADING_ID_PREFIX.length), kind: 'heading', line: token.map[0] });
     }
     if (token.type !== 'inline') continue;
     const place = token.meta?.place ?? footnote.place;
@@ -235,7 +239,7 @@ function analyze(text) {
     }
   }
   links.sort((a, b) => a.start - b.start);
-  return { links, anchors };
+  return { links, anchors, headings };
 }
 
 globalThis.MDLinks = { analyze: (markdown) => JSON.stringify(analyze(markdown)) };

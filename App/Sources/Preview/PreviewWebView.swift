@@ -677,6 +677,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
     let onScrollToLine: ((_ topLine: Double, _ readingLine: Int) -> Void)?
     /// 用户开始拖动预览：并排时从这时起由预览带编辑区滚（ScrollSyncLogic，和编辑区那一头同一套规则）
     var onUserBeganScrolling: (() -> Void)?
+    /// 同一篇重画之前问一次要停在哪一行。平时没有，停在原处；整篇换过文字的才有。
+    var lineAfterReplacement: (() -> Double?)?
     /// 滚动状态报给顶栏收起逻辑（ScrollChromeState）。取自网页视图自己的滚动视图，能分清按下、松手、停稳
     var onScrollChromeUpdate: ((ScrollChromeSample) -> Void)?
     /// 网页接连没了两次，停下了没有（`PreviewCrashLimit.hasStopped`）。停下、开始载入、画好、拆掉时各报一次
@@ -1125,8 +1127,11 @@ struct GFMPreviewWebView: UIViewRepresentable {
             let firstRender = switchesDocument || lastRenderedRevision == -1
             lastRenderedDocumentIdentity = parent.documentIdentity
             lastRenderedRevision = parent.revision
-            let targetLine = firstRender ? (lastSyncedLine ?? parent.initialLine()) : nil
+            let keptLine = parent.lineAfterReplacement?()
+            let targetLine = firstRender ? (keptLine ?? lastSyncedLine ?? parent.initialLine()) : keptLine
             if let targetLine { lastReportedTopLine = targetLine }
+            // 以前跳到的行号是照旧文字数的，留着的话，再跳到同一个行号会被当成已经在那儿了
+            if keptLine != nil { lastSyncedLine = nil }
             renderMarkdown(parent.markdown(), line: targetLine)
         }
 

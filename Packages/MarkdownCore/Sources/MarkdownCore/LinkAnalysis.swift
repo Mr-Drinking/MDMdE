@@ -58,8 +58,28 @@ public struct LinkAnalysis: Equatable, Sendable, Decodable {
         public let line: Int
     }
 
+    /// 预览里显示出来的一个标题，没有字的也算。
+    public struct Heading: Equatable, Hashable, Sendable, Decodable {
+        public let line: Int
+        /// 套在列表、引用、脚注里面。
+        public let isNested: Bool
+
+        public init(line: Int, isNested: Bool) {
+            self.line = line
+            self.isNested = isNested
+        }
+    }
+
     public let links: [Link]
     public let anchors: [Anchor]
+    /// 大纲自己认标题（`OutlineScanner`），少数写法和预览认得不一样。要照着标题改正文的，以这里为准。
+    public let headings: [Heading]
+
+    init(links: [Link], anchors: [Anchor], headings: [Heading] = []) {
+        self.links = links
+        self.anchors = anchors
+        self.headings = headings
+    }
 
     /// 链接里 `#` 后面那一段（可以是百分号编码）跳到第几行（从 0 数），跳不到为空。
     ///

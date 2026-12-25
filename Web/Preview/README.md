@@ -52,7 +52,7 @@ npm test
 - 渲染：`MDPreview.render(markdown, { line })`；编辑器滚动时：`MDPreview.scrollToLine(line)`，`line` 可带小数。
 - 转屏、改窗口大小、开关边栏不用原生端管位置：正文那一栏变宽变窄时，页面自己滚回原来那一行，也不会当成人滚的上报。
 - 从大纲跳到标题：先`scrollToLine(line)`，紧接着`MDPreview.flashHeading(line)`让那一行的标题弹一下，样子照系统查找的气泡，过后自己收掉。不是标题的行不弹。
-- 断链检查和反向链接用`dist/links.js`（源码`src/links.mjs`）：`MDLinks.analyze(markdown)`交回一段JSON，列出链接、各在哪儿、有哪些锚点。
+- 断链检查和反向链接用`dist/links.js`（源码`src/links.mjs`）：`MDLinks.analyze(markdown)`交回一段JSON，列出链接、各在哪儿、有哪些锚点、标题各在哪一行（从大纲里删掉一节以前核对用）。
   App在`JSContext`里跑，那里没有`document`、`URL`、`setTimeout`，网页不加载它。解析规则在`src/markdown.mjs`，和预览共用：加语法扩展改这一处，`test/verify.mjs`第10节核对两边认得一样。
   哪些锚点跳得到，对照表是`test/anchors.json`，`Packages/MarkdownCore`的测试也用它。
 - 页内锚点：`MDPreview.scrollToAnchor(id)`（不带 `#`），`MDPreview.anchorTarget(id)` 只找不滚。点 `#` 链接时页面自己调它；

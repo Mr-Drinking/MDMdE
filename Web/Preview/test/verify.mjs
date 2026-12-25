@@ -817,7 +817,8 @@ for (const [name, text] of linkTexts) {
         if (el.hasAttribute(attribute) && !el.matches('.footnote-ref a, .footnote-backref')) links.push(el.getAttribute(attribute));
       }
     }
-    return { links, headings: Array.from(box.content.querySelectorAll('h1, h2, h3, h4, h5, h6'), (el) => el.id) };
+    const headings = Array.from(box.content.querySelectorAll('h1, h2, h3, h4, h5, h6'));
+    return { links, headings: headings.map((el) => el.id), headingLines: headings.map((el) => Number(el.dataset.line)) };
   }, text);
   const analyzed = analyzeLinks(text);
   const isLocal = (href) => !/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(href);
@@ -825,6 +826,7 @@ for (const [name, text] of linkTexts) {
   assert.deepEqual(local(analyzed.links.map((link) => link.href)), local(rendered.links), `${name}：链接应和预览一致`);
   const headings = analyzed.anchors.filter((anchor) => anchor.kind === 'heading').map((anchor) => `user-content-${anchor.id}`);
   assert.deepEqual(headings, rendered.headings, `${name}：标题锚点应和预览一致`);
+  assert.deepEqual(analyzed.headings.map((heading) => heading.line), rendered.headingLines, `${name}：标题在哪一行应和预览一致`);
   for (const link of analyzed.links) assert.ok(link.length > 0, `${name}：没有找到 ${link.href} 在哪儿`);
   report.linkAnalysis[name] = { 链接: local(rendered.links).length, 标题: headings.length };
 }
@@ -832,6 +834,12 @@ assert.equal(report.linkAnalysis.各种写法.链接, 31, '两边都少认了也
 assert.equal(report.linkAnalysis.怪HTML.链接, 25, '两边都少认了也要看得出来');
 assert.ok(report.linkAnalysis['long-100k.md'].标题 > 50);
 assert.ok(analyzeLinks('<div><noscript>没有收尾</div>\n\n[后面](a.md)\n').links.some((link) => link.href === 'a.md'), '没有收尾的<noscript>只藏到外层标签为止，后面的不能丢');
+
+// 从大纲里删掉一节以前核对的标题：没有字的也算，套在列表、引用里的标出来，代码、注释里的不算
+assert.deepEqual(
+  analyzeLinks('# 甲\n1. ```sh\n   # 代码\n   ```\n\n#\n\n$$100\n\n> # 引用里\n\n- 项\n\n  ## 列表里\n\n<!--\n# 注释里\n-->\n\n乙\n===\n').headings,
+  [[0, false], [5, false], [9, true], [13, true], [19, false]].map(([line, isNested]) => ({ line, isNested })),
+);
 
 // 每个链接写在哪儿：⟦⟧ 圈出真正的链接，去掉以后才是正文。一样的字在代码、图片、别的链接里也有，不能指到那里去
 const marked = String.raw`| 写法 | 效果 |

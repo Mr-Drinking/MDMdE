@@ -819,23 +819,26 @@ struct SettingsSheet: View {
 // MARK: - 文稿大纲面板（基于 MarkdownCore.OutlineScanner，点击精准跳到对应源码行）
 
 /// 列表照文件面板：标题按级别套着，有下级的右边有系统的收起箭头，前面的图标是 H1 到 H6。
-/// 和文件夹行不同，点标题是跳过去，只有点箭头才收起、展开。
+/// 和文件夹行不同，点标题是跳过去，只有点箭头才收起、展开。长按出菜单：拷贝、删掉这一节，连不连下级各一项，写明有几行。
 struct OutlineSheet: View {
     let documentPath: String
     @Environment(WindowModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var textOnDisk: String?
-    /// 这次打开以后改过的；没改过为 nil，用这个窗口记着的
-    @State private var changedCollapsed: Set<String>?
+    /// 这次打开以后收起、展开过的，和那时的正文是第几版。没动过、正文换过以后用这个窗口记着的：删掉一节时它跟着换
+    @State private var changedCollapsed: (keys: Set<String>, revision: Int?)?
 
     var body: some View {
-        let headings = OutlineScanner.headings(in: model.openText(of: documentPath) ?? textOnDisk ?? "")
+        // 正文改了（在这里删掉一节、另一个窗口在写）就重新列
+        let revision = textRevision
+        let text = model.openText(of: documentPath) ?? textOnDisk ?? ""
+        let headings = OutlineScanner.headings(in: text)
         let tree = OutlineTree(headings)
-        let collapsed = changedCollapsed ?? model.collapsedHeadings(inDocument: documentPath)
+        let collapsed = collapsed(at: revision)
         // 正看着的那一节，收起来了就标收着它的那一行；在第一个标题之前时哪一行都不标。表单开着时正文滚不动，不用跟着更新
         let current = model.readingLine(inDocument: documentPath)
             .flatMap { OutlineScanner.headingIndex(atLine: $0, in: headings) }
-            .map { tree.visibleIndex(of: $0, collapsed: collapsed) }
+            .map { tree.keys[tree.visibleIndex(of: $0, collapsed: collapsed)] }
 
         NavigationStack {
             ScrollViewReader { proxy in
@@ -845,8 +848,11 @@ struct OutlineSheet: View {
                         nodes: tree.roots, current: current, collapsed: collapsed,
                         separatorOutdents: tree.separatorOutdents(collapsed: collapsed),
                         setCollapsed: setCollapsed, open: open
-                    )
+                    ) { node in
+                        OutlineRowMenu(documentPath: documentPath, text: text, tree: tree, node: node)
+                    }
                 }
+                .animation(.snappy(duration: 0.25), value: tree.keys)
                 .onAppear {
                     guard let current else { return }
                     // iPad 上这时列表还是整个窗口那么高，随后才缩到面板大小，当场滚会丢，等下一轮再滚
@@ -872,10 +878,17 @@ struct OutlineSheet: View {
     }
 
     private func setCollapsed(_ key: String, _ isCollapsed: Bool) {
-        var keys = changedCollapsed ?? model.collapsedHeadings(inDocument: documentPath)
+        var keys = collapsed(at: textRevision)
         if isCollapsed { keys.insert(key) } else { keys.remove(key) }
-        changedCollapsed = keys
+        changedCollapsed = (keys, textRevision)
         model.setCollapsedHeadings(keys, inDocument: documentPath)
+    }
+
+    private var textRevision: Int? { model.existingSession(for: model.currentTab)?.textRevision }
+
+    private func collapsed(at revision: Int?) -> Set<String> {
+        if let changedCollapsed, changedCollapsed.revision == revision { return changedCollapsed.keys }
+        return model.collapsedHeadings(inDocument: documentPath)
     }
 
     private func open(_ heading: MarkdownCore.Heading) {
@@ -890,11 +903,12 @@ struct OutlineSheet: View {
 
 private struct OutlineRows: View {
     let nodes: [OutlineNode]
-    let current: Int?
+    let current: String?
     let collapsed: Set<String>
     let separatorOutdents: [Int: Int]
     let setCollapsed: (String, Bool) -> Void
     let open: (MarkdownCore.Heading) -> Void
+    let menu: (OutlineNode) -> OutlineRowMenu
 
     var body: some View {
         ForEach(nodes) { node in
@@ -907,7 +921,7 @@ private struct OutlineRows: View {
                 )) {
                     OutlineRows(
                         nodes: node.children, current: current, collapsed: collapsed,
-                        separatorOutdents: separatorOutdents, setCollapsed: setCollapsed, open: open
+                        separatorOutdents: separatorOutdents, setCollapsed: setCollapsed, open: open, menu: menu
                     )
                 } label: {
                     row(node)
@@ -943,9 +957,57 @@ private struct OutlineRows: View {
         .alignmentGuide(.listRowSeparatorLeading) { dimensions in
             dimensions[.listRowSeparatorLeading] - CGFloat(separatorOutdents[node.index] ?? 0) * FileTreePanel.disclosureIndentStep
         }
-        .tag(Optional(node.index))
-        .id(node.index)
+        .contextMenu { menu(node) }
+        .tag(Optional(node.key))
+        .id(node.key)
         .accessibilityValue("\(node.heading.level)级标题")
-        .accessibilityAddTraits(node.index == current ? .isSelected : [])
+        .accessibilityAddTraits(node.key == current ? .isSelected : [])
+    }
+}
+
+/// 长按大纲里的一行。没有下级的只有「这一节」。
+private struct OutlineRowMenu: View {
+    let documentPath: String
+    let text: String
+    let tree: OutlineTree
+    let node: OutlineNode
+    @Environment(WindowModel.self) private var model
+
+    var body: some View {
+        let lineCount = OutlineSection.lineCount(of: text)
+        let own = tree.lines(of: node.index, withSubsections: false, lineCount: lineCount)
+        let all = node.children.isEmpty ? nil : tree.lines(of: node.index, withSubsections: true, lineCount: lineCount)
+        Section {
+            item("拷贝这一节", "doc.on.doc", own) { copy(own) }
+            if let all { item("拷贝这一节及下级", "doc.on.doc", all) { copy(all) } }
+        }
+        if model.canDeleteFromOutline(ofDocument: documentPath) {
+            Section {
+                item("删除这一节", "trash", own, role: .destructive) { delete(own, withSubsections: false) }
+                if let all { item("删除这一节及下级", "trash", all, role: .destructive) { delete(all, withSubsections: true) } }
+            }
+        }
+    }
+
+    private func item(
+        _ title: String, _ symbol: String, _ lines: Range<Int>, role: ButtonRole? = nil, action: @escaping () -> Void
+    ) -> some View {
+        Button(role: role, action: action) {
+            Text(title)
+            Text("共\(lines.count)行")
+            Image(systemName: symbol)
+        }
+    }
+
+    private func copy(_ lines: Range<Int>) {
+        UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: OutlineSection.source(of: lines, in: text)]], options: [:])
+    }
+
+    private func delete(_ lines: Range<Int>, withSubsections: Bool) {
+        Task {
+            await model.requestDeleteFromOutline(
+                node.heading, lines, includesSubsections: withSubsections, of: text, inDocument: documentPath
+            )
+        }
     }
 }

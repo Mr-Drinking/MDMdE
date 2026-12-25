@@ -24,6 +24,8 @@ enum WindowDialog: Identifiable {
     case create(CreateItemRequest)
     case rename(RenameRequest)
     case delete(PendingDeleteRequest)
+    /// 从大纲里删掉一节。
+    case deleteSection(PendingSectionDeletion)
     case moveConflict(PendingMoveConflict)
     case removeWorkspace(RemoveWorkspaceRequest)
     case externalURL(URL, id: UUID = UUID())
@@ -41,6 +43,7 @@ enum WindowDialog: Identifiable {
         case .create(let request): request.id
         case .rename(let request): request.id
         case .delete(let request): request.id
+        case .deleteSection(let request): request.id
         case .moveConflict(let request): request.id
         case .removeWorkspace(let request): request.id
         case .missingLink(let request): request.id
@@ -53,7 +56,7 @@ enum WindowDialog: Identifiable {
 
     /// 用户亲手发起的，同一种只留一个：连按两次快捷键不弹两遍。出错、同名冲突、离不开文稿这些各是各的，一个都不能少。
     fileprivate enum UserRequest {
-        case conflictReload, utf8Convert, create, rename, delete, removeWorkspace, externalURL, missingLink
+        case conflictReload, utf8Convert, create, rename, delete, deleteSection, removeWorkspace, externalURL, missingLink
         case turnOffICloudDrive, fileImporter, quickLook
     }
 
@@ -65,6 +68,7 @@ enum WindowDialog: Identifiable {
         case .rename: .rename
         // 移不进「最近删除」以后接着问的，是上一次操作的结果，不是新发起的
         case .delete(let request): request.isPermanentFallback ? nil : .delete
+        case .deleteSection: .deleteSection
         case .removeWorkspace: .removeWorkspace
         case .externalURL: .externalURL
         case .missingLink: .missingLink
@@ -79,7 +83,7 @@ enum WindowDialog: Identifiable {
     /// 这个路径的另一个项目上，所以这次提问作废，用户在文件列表里看到变化以后再发起。
     ///
     /// 不在这里的：
-    /// - 重新载入、转UTF-8：认会话，标题里不带名字。外部文件夹换名字时跟着改（`follow`），应用内改名先关稿，会话没了就收起
+    /// - 重新载入、转UTF-8、从大纲里删掉一节：认会话，标题里不带文稿的名字。外部文件夹换名字时跟着改（`follow`），应用内改名先关稿，会话没了就收起
     ///   （`isStale`），删掉时收起（`concernsDocument`）；
     /// - 新建、导入到某个文件夹，找不到的链接：回答的时候按当时的文件列表去找，文件夹没了就报错，不会动到别的项目；
     /// - 出错的提示：说的是已经发生的事。「打开文稿」认会话，点的时候已经关掉了就说明；
@@ -94,15 +98,16 @@ enum WindowDialog: Identifiable {
         case .moveConflict(let request):
             isAffected(request.conflict.sourcePath) || isAffected(request.conflict.destinationFolder)
                 || request.remainingPaths.contains(where: isAffected)
-        case .conflictReload, .utf8Convert, .create, .removeWorkspace, .externalURL, .missingLink, .error,
+        case .conflictReload, .utf8Convert, .deleteSection, .create, .removeWorkspace, .externalURL, .missingLink, .error,
              .turnOffICloudDrive, .question, .fileImporter, .quickLook: false
         }
     }
 
-    /// 重新载入、转UTF-8说的那一篇，删掉以后也没有对象了。
+    /// 重新载入、转UTF-8、从大纲里删掉一节说的那一篇，删掉以后也没有对象了。
     fileprivate func concernsDocument(_ isGone: (String) -> Bool) -> Bool {
         switch self {
         case .conflictReload(let request), .utf8Convert(let request): isGone(request.path)
+        case .deleteSection(let request): isGone(request.document.path)
         default: false
         }
     }
@@ -112,6 +117,7 @@ enum WindowDialog: Identifiable {
         let isICloud = WorkspacePath.isICloudContainerPath
         return switch self {
         case .conflictReload(let request), .utf8Convert(let request): isICloud(request.path)
+        case .deleteSection(let request): isICloud(request.document.path)
         case .create(let request): request.targetsICloud
         case .missingLink(let request): request.targetsICloud
         case .fileImporter(let request, _): request.targetsICloud
@@ -127,6 +133,8 @@ enum WindowDialog: Identifiable {
             if let next = rewritten(request.path) { request.path = next; self = .conflictReload(request) }
         case .utf8Convert(var request):
             if let next = rewritten(request.path) { request.path = next; self = .utf8Convert(request) }
+        case .deleteSection(var request):
+            if let next = rewritten(request.document.path) { request.document.path = next; self = .deleteSection(request) }
         case .unsavedClose, .create, .rename, .delete, .moveConflict, .removeWorkspace, .externalURL, .error, .missingLink,
              .turnOffICloudDrive, .question, .fileImporter, .quickLook: break
         }
@@ -258,6 +266,7 @@ extension WindowModel {
                 || !tabs.contains { request.tabIDs.contains($0.id) && sessionIDByTab[$0.id] == request.sessionID }
         case .conflictReload(let request): request.target(in: sessions)?.hasExternalConflict != true
         case .utf8Convert(let request): request.target(in: sessions)?.requiresUTF8Conversion != true
+        case .deleteSection(let request): request.target(in: sessions) == nil
         // 标题里写着名字，换了名字也作废
         case .removeWorkspace(let request):
             store.workspaces.first { $0.id == request.workspaceID }?.name != request.name

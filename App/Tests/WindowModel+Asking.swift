@@ -72,6 +72,25 @@ extension WindowModel {
         set { replace({ if case .conflictReload = $0 { true } else { false } }, with: newValue.map(WindowDialog.conflictReload)) }
     }
 
+    /// 从大纲里删掉一节的确认框。
+    var pendingSectionDeletion: PendingSectionDeletion? {
+        first { if case .deleteSection(let request) = $0 { request } else { nil } }
+    }
+
+    /// 在大纲里长按 `title`，点「删除这一节」（`all`：及下级），再在确认框里点「删除」。没有问的返回 false。
+    @discardableResult
+    func deleteInOutline(_ title: String, all: Bool = false, in path: String, beforeConfirming: () -> Void = {}) async -> Bool {
+        guard let text = openText(of: path) else { return false }
+        let headings = OutlineScanner.headings(in: text)
+        guard let index = headings.firstIndex(where: { $0.title == title }) else { return false }
+        let lines = OutlineTree(headings).lines(of: index, withSubsections: all, lineCount: OutlineSection.lineCount(of: text))
+        await requestDeleteFromOutline(headings[index], lines, includesSubsections: all, of: text, inDocument: path)
+        guard let request = pendingSectionDeletion else { return false }
+        beforeConfirming()
+        confirmDeleteFromOutline(request)
+        return true
+    }
+
     var pendingUTF8Convert: PendingDocumentAction? {
         get { first { if case .utf8Convert(let request) = $0 { request } else { nil } } }
         set { replace({ if case .utf8Convert = $0 { true } else { false } }, with: newValue.map(WindowDialog.utf8Convert)) }

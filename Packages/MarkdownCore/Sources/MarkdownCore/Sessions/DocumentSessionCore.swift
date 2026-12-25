@@ -815,7 +815,7 @@ open class DocumentSessionCore {
 
     open func editorText() -> String? { nil }
     open func loadEditors(_ text: String, snapshot: SavedViewportSnapshot?) {}
-    open func replaceInEditors(_ text: String) {}
+    open func replaceInEditors(_ text: String, edit: TextEdit?) {}
     open func reloadEditors(_ text: String) {}
     open func updateEditors(resignKeyboard: Bool) {}
     open func lineNumbersDidChange() {}
@@ -1836,12 +1836,12 @@ open class DocumentSessionCore {
     // MARK: - 整篇换文字
 
     /// 把整篇文字换成新的：最近取过编辑器的那个窗口记进撤销栈，别的窗口跟着换；标脏，排 2 秒后自动保存。
-    /// 原来给全局替换用，全局替换 2026-12-16 去掉了（作者定）；现在只有测试拿它模拟一次编辑。
-    public func applyExternalBatchReplacement(_ newText: String) {
+    /// 从大纲里删掉一节走这里，`edit` 是改的那一段；测试也拿它模拟一次编辑。
+    public func applyExternalBatchReplacement(_ newText: String, edit: TextEdit? = nil) {
         guard isLoaded, canEdit, !DocumentSaveSnapshot.sameText(newText, latestTextSnapshot()) else { return }
         mutationRevision += 1
         activeText = newText
-        replaceInEditors(newText)
+        replaceInEditors(newText, edit: edit)
         backing.noteUserEdit()
         textRevision += 1
         scheduleBackup()

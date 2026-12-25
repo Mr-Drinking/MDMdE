@@ -359,6 +359,48 @@ extension WindowModel {
         existingSession(for: currentTab)?.setCollapsedHeadings(keys, for: windowID)
     }
 
+    /// 大纲的长按菜单里有没有「删除」。只读、冲突、断开了的没有。
+    func canDeleteFromOutline(ofDocument path: String) -> Bool {
+        guard currentDocument == path, let session = existingSession(for: currentTab) else { return false }
+        return session.isLoaded && session.canEdit
+    }
+
+    /// 从大纲里删掉一节：先核对这一节到哪里为止，对得上再问，用户点了「删除」才删。不能删的说明原因。
+    ///
+    /// `text` 是列出大纲时的正文，`lines` 按它数。菜单弹着、核对的时候正文可能在另一个窗口、别的 App 里改了，行号就对不上。
+    func requestDeleteFromOutline(
+        _ heading: Heading, _ lines: Range<Int>, includesSubsections: Bool, of text: String, inDocument path: String
+    ) async {
+        guard canDeleteFromOutline(ofDocument: path), let session = existingSession(for: currentTab) else { return }
+        let removal = await OutlineSection.checkedRemoval(of: lines, from: text) { [analyzer = shared.linkAnalyzer] in
+            await analyzer.analysis(of: $0)?.headings
+        }
+        func refuse(_ reason: String) { showError(title: "无法删除这一节", message: reason) }
+        guard canDeleteFromOutline(ofDocument: path), existingSession(for: currentTab) === session,
+              DocumentSaveSnapshot.sameText(session.currentText, text)
+        else { return refuse("文稿刚刚更改过，请再试一次。") }
+        // 存好以后链接要插回粘贴的地方，那里删掉了，会插到下一节的标题里
+        guard !session.hasPendingAttachments else { return refuse("附件还没有存好，请稍后再试。") }
+        guard let removal else { return refuse("无法确定这一节到哪里结束，请在正文里删除。") }
+        ask(.deleteSection(PendingSectionDeletion(
+            document: PendingDocumentAction(path: path, sessionID: session.id, revision: session.mutationRevision),
+            heading: heading.title, lineCount: lines.count, includesSubsections: includesSubsections,
+            lines: lines, text: text, removal: removal
+        )))
+    }
+
+    /// 点了「删除」。能在编辑区里撤销。
+    func confirmDeleteFromOutline(_ request: PendingSectionDeletion) {
+        guard finishDialog(request.id), let session = request.target(in: sessions), existingSession(for: currentTab) === session,
+              !session.hasPendingAttachments, DocumentSaveSnapshot.sameText(session.currentText, request.text) else { return }
+        let old = OutlineTree(OutlineScanner.headings(in: request.text)), new = OutlineTree(OutlineScanner.headings(in: request.removal.text))
+        let collapsed = session.collapsedHeadings(for: windowID)
+        session.setCollapsedHeadings(old.collapsed(collapsed, afterRemoving: request.lines, in: new), for: windowID)
+        // 撤销记在这个窗口的编辑器里。只看过预览的还没有编辑器，先建好
+        _ = session.editorController(for: windowID, preferences: editorPreferences)
+        session.applyExternalBatchReplacement(request.removal.text, edit: request.removal.edit)
+    }
+
     // MARK: 标题与元信息
 
     func title(of page: TabPage) -> String {

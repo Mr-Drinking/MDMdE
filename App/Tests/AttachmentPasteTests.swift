@@ -273,6 +273,27 @@ final class AttachmentPasteTests: XCTestCase {
         app.session.hasExternalConflict = false
     }
 
+    /// 图片还没存好，从大纲里删不掉一节：链接要插回粘贴的地方，那里没了就会插进下一节的标题。存好以后照常能删。
+    func testDeletingASectionWaitsForAttachments() async throws {
+        let app = try await open()
+        app.reset(select: NSRange(location: 0, length: 0))
+        app.session.applyExternalBatchReplacement("# 甲\n一\n\n# 乙\n二\n")
+        app.textView.primarySelectedRange = NSRange(location: 5, length: 0)
+        let held = try await holdCopyDirectory(app.folder, options: [])
+        app.paste()
+        try await app.waitUntilSaving()
+        var asked = await app.win.deleteInOutline("甲", in: app.path)
+        XCTAssertFalse(asked)
+        XCTAssertEqual(app.win.pendingErrorAlert?.message, "附件还没有存好，请稍后再试。")
+        app.win.pendingErrorAlert = nil
+        held.signal()
+        try await waitUntil { !app.session.hasPendingAttachments }
+        XCTAssertTrue(app.session.currentText.contains("](assets/"))
+        asked = await app.win.deleteInOutline("甲", in: app.path)
+        XCTAssertTrue(asked)
+        XCTAssertEqual(app.session.currentText, "# 乙\n二\n")
+    }
+
     /// 还在读图片，文稿就不能编辑了：不往文件夹里存，也说一声。
     func testPasteThatCannotStartIsReported() async throws {
         let app = try await open()

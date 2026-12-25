@@ -20,6 +20,8 @@
   因部署目标仍为 27.2，且共享前要先落盘、弹的时候要钉住窄屏常驻面板，文件面板与地址栏的共享继续用普通 `Button` 调 `WindowModel.shareFileTreeItem(_:)`（先落盘再由 `ShareSheetPresenter` 呈现 `UIActivityViewController`，并算进 `hasAnyModalPresented`）。
 - 窄屏 `List(.sidebar)` 里嵌套 `DisclosureGroup` 时，每行底部分隔线默认对齐该行自己的文字左缘，子目录末项下方接较浅层级行时细线会缩在右边错位；
   按相邻两行里较浅的层级通过 `.alignmentGuide(.listRowSeparatorLeading)` 向左回退对应级数（每级 20pt，规则见 `MarkdownCore.FileTreeSeparatorRules`）。
+- 字号调到辅助功能那几档（AX1 起）时，列表行里的 `Label` 改成文字绕着图标排：换行以后从图标底下写起，行分隔线也跟着从图标左边起。
+  平时分隔线对齐文字，这时看着像图标「压在线上」。文件面板、大纲都这样，是系统的排法，不用改（iOS 27.3 模拟器，辅助功能「大」一档截图对照）。
 - SwiftUI 用 `.blendMode(.destinationOut)` + `.compositingGroup()` 做的镂空角标图标放进 iPad `NavigationSplitView` 液态玻璃侧边栏时，
   侧边栏 vibrancy 会把镂空缝隙糊淡；在 `.foregroundStyle` 之后加随动态字体缩放的留白包裹 `.padding(canvasPadding).drawingGroup().padding(-canvasPadding)` 先离屏栅格化再交给侧边栏着色即可保持锐利且在 AX3–AX5 大字号下不裁切；另外对非正方形图标（如 `icloud.fill`）不能用放大一份做镂空（横竖间距不等），须用等比例 12 方向径向偏移扩展保证四周间距一致（`ICloudFolderIcon`）。
 - SwiftUI `List(.sidebar)` 中，`DisclosureGroup` 的 `label:` 上挂 `.listRowBackground(...)` 会被系统忽略；必须挂在 `DisclosureGroup` 本身上，并在子行未高亮时显式恢复默认底色（窄屏分组卡片为 `Color(.secondarySystemGroupedBackground)`，宽屏边栏为 `Color.clear`），否则父级高亮会继承渗透给无关的兄弟子行（曾在 0.3.2 的路径高亮中实测，iOS 27.3 模拟器复测仍被忽略；现已改回单行 `List(selection:)`，不再需要）。

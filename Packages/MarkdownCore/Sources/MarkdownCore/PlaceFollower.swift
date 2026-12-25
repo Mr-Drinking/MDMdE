@@ -13,9 +13,14 @@ public struct PlaceFollower {
     public let edit: TextEdit?
     private let old: NSString, new: NSString
     private let oldLines: LineIndex, newLines: LineIndex
+    /// `edit` 是改的人说的，不是比出来的：里面的都换掉了，不用再按内容认。
+    private let isEditKnown: Bool
 
-    public init(from old: String, to new: String) {
-        edit = TextEdit(from: old, to: new)
+    /// `edit`：知道改了哪一段时给它。两节开头写得一样、删掉前一节，光比两份正文会以为删的是后面几行。和两份正文对不上的不用。
+    public init(from old: String, to new: String, edit known: TextEdit? = nil) {
+        let known = known.flatMap { Self.fits($0, old as NSString, new as NSString) ? $0 : nil }
+        isEditKnown = known != nil
+        edit = known ?? TextEdit(from: old, to: new)
         self.old = old as NSString
         self.new = new as NSString
         oldLines = LineIndex(text: old)
@@ -29,6 +34,7 @@ public struct PlaceFollower {
         let base = Int(line), fraction = line - Double(base), start = oldLines.utf16Offset(forZeroBasedLine: base)
         if start < edit.range.location { return line }
         if start >= edit.oldEnd { return Double(newLines.zeroBasedLine(atUTF16Offset: start + edit.changeInLength)) + fraction }
+        if isEditKnown { return Double(newLines.zeroBasedLine(atUTF16Offset: NSMaxRange(edit.range))) }
         let now = whereabouts(of: base, in: edit)
         return now.isGone ? Double(now.line) : Double(now.line) + fraction
     }
@@ -36,12 +42,21 @@ public struct PlaceFollower {
     /// 光标、选区的一头。
     public func offset(_ offset: Int) -> Int {
         guard let edit, offset > edit.range.location, offset < edit.oldEnd else { return edit?.mapEnd(offset) ?? offset }
+        if isEditKnown { return NSMaxRange(edit.range) }
         let line = oldLines.zeroBasedLine(atUTF16Offset: offset), now = whereabouts(of: line, in: edit)
         // 只改了这一处：停到换上的字后面
         guard now.isRecognized else { return edit.mapEnd(offset) }
         // 这一行自己也改了，就停在行首：照原来那一列放，可能把一个字从中间切开
         let start = newLines.utf16Offset(forZeroBasedLine: now.line)
         return now.isSame ? start + offset - oldLines.utf16Offset(forZeroBasedLine: line) : start
+    }
+
+    /// 除了 `edit` 那一段，两份正文一个字不差。
+    private static func fits(_ edit: TextEdit, _ old: NSString, _ new: NSString) -> Bool {
+        let start = edit.range.location, end = edit.oldEnd
+        guard start >= 0, edit.range.length >= 0, end >= start, end <= old.length, old.length + edit.changeInLength == new.length else { return false }
+        return DocumentSaveSnapshot.sameText(old.substring(to: start), new.substring(to: start))
+            && DocumentSaveSnapshot.sameText(old.substring(from: end), new.substring(from: NSMaxRange(edit.range)))
     }
 
     private struct Whereabouts {

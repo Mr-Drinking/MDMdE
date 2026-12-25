@@ -127,4 +127,180 @@ final class OutlineTreeTests: XCTestCase {
         let last = headings.count - 1
         XCTAssertEqual(tree.visibleIndex(of: last, collapsed: [try key(["附录"], in: document)]), last)
     }
+
+    // MARK: 拷贝、删掉一节
+
+    private func lines(of title: String, withSubsections: Bool, in text: String) throws -> Range<Int> {
+        let (tree, headings) = tree(text)
+        let index = try XCTUnwrap(headings.firstIndex { $0.title == title }, title)
+        return tree.lines(of: index, withSubsections: withSubsections, lineCount: OutlineSection.lineCount(of: text))
+    }
+
+    private let book = """
+        开头
+
+        # 书名
+        简介
+
+        ## 第一章
+        一
+
+        ### 示例
+        例
+
+        ## 第二章
+        二
+        """
+
+    func testASectionRunsToTheNextHeading() throws {
+        // 每一行：标题，只有自己那几行，连同下级
+        for (title, own, all) in [("书名", 2..<5, 2..<13), ("第一章", 5..<8, 5..<11), ("示例", 8..<11, 8..<11), ("第二章", 11..<13, 11..<13)] {
+            XCTAssertEqual(try lines(of: title, withSubsections: false, in: book), own, title)
+            XCTAssertEqual(try lines(of: title, withSubsections: true, in: book), all, title)
+        }
+        // 末尾的换行后面没有字，不算一行；空标题、只有一行的也至少有一行
+        XCTAssertEqual(try lines(of: "第二章", withSubsections: true, in: book + "\n"), 11..<13)
+        XCTAssertEqual(try lines(of: "尾", withSubsections: false, in: "# 尾"), 0..<1)
+        XCTAssertEqual(OutlineSection.lineCount(of: "一\r\n二\r\n"), 2)
+        XCTAssertEqual(OutlineSection.lineCount(of: "一\n\n"), 2)
+    }
+
+    func testRemovingASectionLeavesEverythingElseAlone() throws {
+        let chapter = try lines(of: "第一章", withSubsections: false, in: book)
+        XCTAssertEqual(OutlineSection.source(of: chapter, in: book), "## 第一章\n一\n\n")
+        for (title, all, left) in [
+            ("第一章", false, "开头\n\n# 书名\n简介\n\n### 示例\n例\n\n## 第二章\n二"),
+            ("第一章", true, "开头\n\n# 书名\n简介\n\n## 第二章\n二"), ("书名", true, "开头\n\n"),
+        ] {
+            let removal = OutlineSection.removal(of: try lines(of: title, withSubsections: all, in: book), from: book)
+            XCTAssertEqual(removal.text, left)
+            XCTAssertEqual((book as NSString).replacingCharacters(in: removal.edit.oldRange, with: ""), left, "改动的地方")
+        }
+    }
+
+    /// 同名的按先后编号，删掉前面一个，后面的号都往前挪：收起的还得是原来那几个。
+    func testCollapsedHeadingsSurviveRemovingATwin() throws {
+        let text = "## 小结\n### 甲\n## 小结\n### 乙\n## 小结\n### 丙\n"
+        let (old, headings) = tree(text)
+        func left(removing title: Int, collapsed: [Int]) -> [String] {
+            let lines = old.lines(of: title, withSubsections: true, lineCount: OutlineSection.lineCount(of: text))
+            let new = OutlineSection.removal(of: lines, from: text).text
+            let keys = old.collapsed(Set(collapsed.map { old.keys[$0] }), afterRemoving: lines, in: tree(new).tree)
+            return rows(new, collapsed: keys)
+        }
+        XCTAssertEqual(headings.count, 6)
+        XCTAssertEqual(left(removing: 0, collapsed: [0]), ["小结", "·乙", "小结", "·丙"], "收起的就是删掉的")
+        XCTAssertEqual(left(removing: 0, collapsed: [2]), ["小结", "小结", "·丙"])
+        XCTAssertEqual(left(removing: 2, collapsed: [0, 4]), ["小结", "小结"])
+    }
 }
+
+/// 删掉一节以前，照预览认的标题核对。跑的是仓库里提交的 `Web/Preview/dist/links.js`。
+#if canImport(JavaScriptCore)
+final class OutlineRemovalTests: XCTestCase {
+    private static let repository = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../..").standardizedFileURL
+    private let analyzer = LinkAnalyzer(script: repository.appending(path: "Web/Preview/dist/links.js"))
+
+    private func removal(_ lines: Range<Int>, _ text: String) async -> String? {
+        await OutlineSection.checkedRemoval(of: lines, from: text) { [analyzer] in await analyzer.analysis(of: $0)?.headings }?.text
+    }
+
+    /// 长按 `title` 点「删除这一节」（`all`：及下级）以后的全文，不让删为 nil。
+    private func remove(_ title: String, all: Bool = false, from text: String) async throws -> String? {
+        let headings = OutlineScanner.headings(in: text)
+        let index = try XCTUnwrap(headings.firstIndex { $0.title == title }, title)
+        return await removal(OutlineTree(headings).lines(of: index, withSubsections: all, lineCount: OutlineSection.lineCount(of: text)), text)
+    }
+
+    func testOrdinarySectionsCanBeRemoved() async throws {
+        let text = "---\ntags: 一\n---\n# 甲\n一\n\n```sh\n# 注释\n```\n\n> # 引用里的\n\n## 乙\n二\n\n#\n\n丙\n===\n三"
+        let cases: [(title: String, all: Bool, left: String)] = [
+            ("甲", false, "---\ntags: 一\n---\n## 乙\n二\n\n#\n\n丙\n===\n三"), ("甲", true, "---\ntags: 一\n---\n#\n\n丙\n===\n三"),
+            ("乙", false, "---\ntags: 一\n---\n# 甲\n一\n\n```sh\n# 注释\n```\n\n> # 引用里的\n\n#\n\n丙\n===\n三"),
+            ("丙", true, "---\ntags: 一\n---\n# 甲\n一\n\n```sh\n# 注释\n```\n\n> # 引用里的\n\n## 乙\n二\n\n#\n\n"),
+        ]
+        for (title, all, left) in cases {
+            for newline in ["\n", "\r\n"] {
+                let result = try await remove(title, all: all, from: text.replacingOccurrences(of: "\n", with: newline))
+                XCTAssertEqual(result, left.replacingOccurrences(of: "\n", with: newline), title)
+            }
+        }
+    }
+
+    /// 大纲漏掉的标题会被算进上一节，把注释里的字当成标题会从注释中间切开：都不能删，不然后面几节一起没了、或者藏着的字露出来。
+    func testSectionsTheOutlineMisreadsAreNotRemoved() async throws {
+        let refused = [
+            ("安装", "# 安装\n1. ```bash\n   npm i\n   ```\n2. 完成\n\n# 用法\n很多字\n\n# 许可证\nMIT\n"),
+            ("价格", "# 价格\n$$100一张，不退\n\n# 地址\n某处\n"),
+            ("甲", "# 甲\n<!--\n# 旧版\n旧文\n-->\n正文\n\n# 乙\n二\n"), ("旧版", "# 甲\n<!--\n# 旧版\n旧文\n-->\n正文\n\n# 乙\n二\n"),
+        ]
+        for (title, text) in refused {
+            let result = try await remove(title, all: true, from: text)
+            XCTAssertNil(result, "\(title)：\(text.debugDescription)")
+        }
+        // 后面没有别的标题了，删完再认一遍看不出来，只有删之前看得出
+        let last = try await remove("旧版", from: "# 甲\n<!--\n# 旧版\n旧文\n-->\n正文\n")
+        XCTAssertNil(last)
+        // 同一篇里认得准的那一节照样能删
+        let other = try await remove("乙", from: "# 甲\n<!--\n# 旧版\n旧文\n-->\n正文\n\n# 乙\n二\n")
+        XCTAssertEqual(other, "# 甲\n<!--\n# 旧版\n旧文\n-->\n正文\n\n")
+        // 认不出来不等于没有
+        let unknown = await OutlineSection.checkedRemoval(of: 0..<1, from: "# 甲\n") { _ in nil }
+        XCTAssertNil(unknown)
+    }
+
+    /// 上面一段后面没有空行、下面是下划线式标题：接上去会并成一个标题，或者并进引用里。中间留一个空行，换行符照原来的。
+    func testTheNextUnderlinedHeadingStaysAHeading() async throws {
+        for above in ["一段字", "> 引用", "> [!NOTE]\n> 提示", "- 列表"] {
+            for newline in ["\n", "\r\n"] {
+                func text(_ middle: String) -> String { "# 甲\n\(above)\n\(middle)丙\n===\n三\n".replacingOccurrences(of: "\n", with: newline) }
+                let result = try await remove("乙", from: text("## 乙\n二\n\n"))
+                XCTAssertEqual(result, text("\n"), above)
+                // 本来就有空行的不多加
+                let spaced = try await remove("乙", from: text("\n## 乙\n二\n\n"))
+                XCTAssertEqual(spaced, text("\n"), above)
+            }
+        }
+    }
+
+    /// 随便拼的文稿，删掉随便哪一节：让删的，预览里别的标题一个不多、一个不少，字也只少了那几行。写法平常的都要让删。
+    func testRemovingAnySectionKeepsTheOtherHeadings() async throws {
+        var random = SeededGenerator(seed: 20_261_225)
+        let plain = ["# 一", "## 二", "### 三", "二级\n---", "一级\n===", "字", "- 列表", "> 引用", "", "", "```\n# 代码\n```", "| a |\n| - |", "#"]
+        let odd = ["    # 缩进", "1. ```sh\n   # 代码\n   ```", "$$100", "$$\n# 公式\n$$", "<!--", "-->", "> # 引用里", "- # 列表里", "<div>", "</div>", "```"]
+        var refused = 0, removed = 0
+        for round in 0..<300 {
+            let isPlain = round % 3 == 0, pieces = isPlain ? plain : plain + odd
+            // 平常的写法每样之间空一行，不会接在一起
+            let text = (0..<Int.random(in: 1...12, using: &random)).map { _ in pieces.randomElement(using: &random)! }
+                .joined(separator: isPlain ? "\n\n" : "\n")
+            let headings = OutlineScanner.headings(in: text), tree = OutlineTree(headings), found = await analyzer.analysis(of: text)
+            let before = try XCTUnwrap(found).headings.map(\.line), source = text as NSString, lines = LineIndex(text: text)
+            func words(_ line: Int, _ text: NSString, _ lines: LineIndex) -> String {
+                text.substring(from: lines.utf16Offset(forZeroBasedLine: line)).components(separatedBy: "\n")[0]
+            }
+            for index in headings.indices {
+                for all in [false, true] {
+                    let section = tree.lines(of: index, withSubsections: all, lineCount: OutlineSection.lineCount(of: text))
+                    guard let left = await removal(section, text) else {
+                        XCTAssertFalse(isPlain, "平常的写法应能删：\(text.debugDescription) 删 \(section)")
+                        refused += 1
+                        continue
+                    }
+                    removed += 1
+                    let analysis = await analyzer.analysis(of: left), after = try XCTUnwrap(analysis).headings.map(\.line)
+                    let leftSource = left as NSString, leftLines = LineIndex(text: left)
+                    XCTAssertEqual(
+                        after.map { words($0, leftSource, leftLines) },
+                        before.filter { !section.contains($0) }.map { words($0, source, lines) }, "\(text.debugDescription) 删 \(section)"
+                    )
+                    let gone = OutlineSection.source(of: section, in: text)
+                    XCTAssertTrue([0, 1].contains(left.utf16.count + gone.utf16.count - text.utf16.count), "\(text.debugDescription) 删 \(section)")
+                }
+            }
+        }
+        XCTAssertGreaterThan(removed, 500)
+        XCTAssertGreaterThan(refused, 50, "也要碰得到不让删的")
+    }
+}
+#endif

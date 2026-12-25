@@ -272,6 +272,266 @@ final class PreviewTabTests: XCTestCase {
         XCTAssertEqual(current(), "短2", "预览里跳转以后切回编辑区")
     }
 
+    /// 从大纲里删掉一节：先问，问的时候正文不动；点了「删除」别处也一个字不动，另一个窗口跟着换，能撤销，会存盘。
+    func testDeletingASectionFromTheOutline() async throws {
+        let env = try await makeEnvironment(), model = env.first
+        let text = "开头\n\n# 甲\n一\n\n## 乙\n二\n\n# 丙\n三\n", url = try XCTUnwrap(env.store.url(for: env.docA))
+        try Data(text.utf8).write(to: url)
+        for display in [DocDisplay.edit, .preview] {
+            model.openFile(env.docA, display: display)
+            let session = try XCTUnwrap(model.documentSession(for: env.docA))
+            try await waitUntil { session.isLoaded }
+            env.second.openFile(env.docA)
+            let peer = try XCTUnwrap(env.second.documentSession(for: env.docA))
+                .editorController(for: env.second.windowID, preferences: env.second.editorPreferences)
+
+            await model.requestDeleteFromOutline(Heading(level: 1, title: "甲", line: 2), 2..<5, includesSubsections: false, of: text, inDocument: env.docA)
+            let request = try XCTUnwrap(model.pendingSectionDeletion), dialog = WindowDialog.deleteSection(request)
+            XCTAssertEqual(dialog.title(in: model), "删除“甲”？")
+            XCTAssertEqual(dialog.message(in: model), "共3行。删除后可以在编辑区撤销。")
+            XCTAssertEqual(session.currentText, text, "还没点「删除」")
+            model.cancelDialog(request.id)
+            model.confirmDeleteFromOutline(request)
+            XCTAssertEqual(session.currentText, text, "点了「取消」")
+
+            let asked = await model.deleteInOutline("甲", in: env.docA)
+            XCTAssertTrue(asked)
+            let left = "开头\n\n## 乙\n二\n\n# 丙\n三\n"
+            XCTAssertEqual(session.currentText, left)
+            XCTAssertEqual(peer.currentText, left, "另一个窗口")
+            _ = await session.flushSaveIfNeeded()
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), left, "存盘")
+
+            let undo = try XCTUnwrap(session.existingEditorController(for: model.windowID)?.textView.undoManager)
+            XCTAssertTrue(undo.canUndo)
+            undo.undo()
+            XCTAssertEqual(session.currentText, text, "撤销，\(display)")
+            XCTAssertEqual(peer.currentText, text, "撤销以后另一个窗口，\(display)")
+            _ = await session.flushSaveIfNeeded()
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), text, "撤销以后存盘")
+        }
+    }
+
+    /// 另一个窗口正在用输入法组字：两个窗口删完一样，这个窗口还能撤销。
+    func testDeletingWhileAnotherWindowIsComposing() async throws {
+        let env = try await makeEnvironment(), model = env.first
+        model.openFile(env.docA)
+        let session = try XCTUnwrap(model.documentSession(for: env.docA))
+        try await waitUntil { session.isLoaded }
+        let editor = session.editorController(for: model.windowID, preferences: model.editorPreferences)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        for round in 0..<2 {
+            session.applyExternalBatchReplacement("# 甲\n一\n\n# 乙\n二\n")
+            let other = WindowModel(shared: env.shared, isPrimaryWindow: false)
+            other.openFile(env.docA)
+            let peer = session.editorController(for: other.windowID, preferences: other.editorPreferences)
+            // 真的在屏幕上打字，提交组字才会报上来
+            let window = UIWindow(windowScene: scene)
+            window.rootViewController = peer
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            XCTAssertTrue(peer.textView.becomeFirstResponder())
+            peer.textView.primarySelectedRange = NSRange(location: 10, length: 0)
+            peer.textView.setMarkedText("pin", selectedRange: NSRange(location: 3, length: 0))
+            try await waitUntil { editor.currentText.contains("pin") }
+            // 拿这个窗口来删，撤销该记在它这里
+            _ = session.editorController(for: model.windowID, preferences: model.editorPreferences)
+            let before = session.currentText
+            let asked = await model.deleteInOutline("甲", in: env.docA) {
+                XCTAssertNotNil(peer.textView.markedTextRange, "前提：点「删除」时还在组字")
+            }
+            XCTAssertTrue(asked)
+            try await Task.sleep(for: .milliseconds(30))
+            for (name, text) in [("这个窗口", editor.currentText), ("另一个窗口", peer.currentText), ("会话", session.currentText)] {
+                XCTAssertFalse(text.contains("甲"), "第\(round)遍，\(name)")
+                XCTAssertTrue(text.contains("乙"), "第\(round)遍，\(name)")
+            }
+            editor.textView.undoManager?.undo()
+            XCTAssertEqual(session.currentText, before, "第\(round)遍，撤销")
+            session.releaseEditorController(for: other.windowID)
+        }
+    }
+
+    /// 不能改的、行号已经对不上的、大纲认错了边界的，一个字都不删，说明原因；能删了以后照常能删。
+    func testDeletingFromTheOutlineStopsWhenItCannotBeSure() async throws {
+        let env = try await makeEnvironment(), model = env.first
+        model.openFile(env.docA)
+        let text = "# 甲\n一\n\n# 乙\n二\n", heading = Heading(level: 1, title: "甲", line: 0)
+        func request(_ lines: Range<Int> = 0..<3, of text: String, in path: String? = nil) async -> PendingSectionDeletion? {
+            await model.requestDeleteFromOutline(heading, lines, includesSubsections: false, of: text, inDocument: path ?? env.docA)
+            return model.pendingSectionDeletion
+        }
+        /// 刚弹的出错提示，看过就收
+        func reason() -> String? {
+            defer { model.pendingErrorAlert = nil }
+            return model.pendingErrorAlert?.message
+        }
+        var asked = await request(of: text)
+        XCTAssertNil(asked, "还没载入")
+        let session = try XCTUnwrap(model.documentSession(for: env.docA))
+        try await waitUntil { session.isLoaded }
+        session.applyExternalBatchReplacement(text)
+
+        for (name, block, allow) in [
+            ("只读", { session.requiresUTF8Conversion = true }, { session.requiresUTF8Conversion = false }),
+            ("冲突", { session.hasExternalConflict = true }, { session.hasExternalConflict = false }),
+        ] as [(String, () -> Void, () -> Void)] {
+            block()
+            XCTAssertFalse(model.canDeleteFromOutline(ofDocument: env.docA), name)
+            asked = await request(of: text)
+            XCTAssertNil(asked, name)
+            allow()
+            XCTAssertTrue(model.canDeleteFromOutline(ofDocument: env.docA), "\(name)解除")
+            // 问着的时候变成这样，按钮不再管用
+            asked = await request(of: text)
+            let pending = try XCTUnwrap(asked, "\(name)解除")
+            block()
+            model.confirmDeleteFromOutline(pending)
+            XCTAssertEqual(session.currentText, text, name)
+            allow()
+            model.withdrawStaleDialogs()
+        }
+        asked = await request(of: text, in: env.docB)
+        XCTAssertNil(asked, "不在当前标签页")
+        XCTAssertNil(reason())
+
+        // 菜单弹着的时候，前面多了一行
+        let newer = "新加的\n" + text
+        session.applyExternalBatchReplacement(newer)
+        asked = await request(of: text)
+        XCTAssertNil(asked, "正文换过了")
+        XCTAssertEqual(reason(), "文稿刚刚更改过，请再试一次。")
+        // 问着的时候又改了：自动撤下，按钮也不管用
+        asked = await request(1..<4, of: newer)
+        let stale = try XCTUnwrap(asked)
+        session.applyExternalBatchReplacement(newer + "又一行\n")
+        model.confirmDeleteFromOutline(stale)
+        XCTAssertEqual(session.currentText, newer + "又一行\n")
+        XCTAssertNil(model.pendingSectionDeletion)
+
+        // 列表里开的代码围栏，大纲漏认了后面的标题，会把「用法」也算进来
+        let misread = "# 安装\n1. ```bash\n   npm i\n   ```\n\n# 用法\n很多字\n"
+        session.applyExternalBatchReplacement(misread)
+        let deleted = await model.deleteInOutline("安装", in: env.docA)
+        XCTAssertFalse(deleted)
+        XCTAssertEqual(session.currentText, misread)
+        XCTAssertEqual(reason(), "无法确定这一节到哪里结束，请在正文里删除。")
+
+        session.applyExternalBatchReplacement(text)
+        let ordinary = await model.deleteInOutline("甲", in: env.docA)
+        XCTAssertTrue(ordinary)
+        XCTAssertEqual(session.currentText, "# 乙\n二\n")
+        session.detach(.deletedRemotely)
+        XCTAssertFalse(model.canDeleteFromOutline(ofDocument: env.docA), "断开")
+    }
+
+    /// 删掉的后面有同名的：收起的还是原来那几个。
+    func testDeletingKeepsTheOtherHeadingsCollapsed() async throws {
+        let env = try await makeEnvironment(), model = env.first
+        model.openFile(env.docA)
+        let session = try XCTUnwrap(model.documentSession(for: env.docA))
+        try await waitUntil { session.isLoaded }
+        session.applyExternalBatchReplacement("## 小结\n### 甲\n## 小结\n### 乙\n")
+        func tree() -> OutlineTree { OutlineTree(OutlineScanner.headings(in: session.currentText)) }
+        model.setCollapsedHeadings([tree().keys[2]], inDocument: env.docA)
+        let asked = await model.deleteInOutline("小结", all: true, in: env.docA)
+        XCTAssertTrue(asked)
+        XCTAssertEqual(model.collapsedHeadings(inDocument: env.docA), [tree().keys[0]])
+    }
+
+    /// 只看预览时从大纲删掉一节：删在上面的，预览还停在正看着的那一节，大纲也还标着它；删掉的就是正看着的，停到它下面那一节；
+    /// 删在下面的一点不动。再从大纲跳转，行号和以前跳过的一样也要跳。
+    func testPreviewStaysPutWhenASectionIsDeleted() async throws {
+        let env = try await makeEnvironment(), model = env.first
+        let sections = (1...5).map { mark in
+            "# 长\(mark)\n\n" + (1...30).map { "长\(mark)第\($0)段。" }.joined(separator: "\n\n") + "\n\n"
+        }
+        // 一段比一屏还长，后面只剩一节
+        let paragraph = String(repeating: "很长的一段，看到中间。", count: 400)
+        let text = sections.joined() + "# 长段\n\n\(paragraph)\n\n# 末节\n\n末节第1段\n"
+        try Data(text.utf8).write(to: try XCTUnwrap(env.store.url(for: env.docA)))
+        model.openFile(env.docA, display: .preview)
+        let session = try XCTUnwrap(model.documentSession(for: env.docA))
+        try await waitUntil { session.isLoaded }
+        let window = try host(model)
+        defer { window.isHidden = true }
+        let web = try await waitForPreview(in: window, containing: "末节第1段")
+        _ = try await settledScrollY(web)
+
+        func headings() -> [Heading] { OutlineScanner.headings(in: session.currentText) }
+        func marked() -> String? {
+            let headings = headings()
+            return model.readingLine(inDocument: env.docA).flatMap { OutlineScanner.headingIndex(atLine: $0, in: headings) }.map { headings[$0].title }
+        }
+        /// 网页顶上正好是哪个标题
+        func onTop() async throws -> String? {
+            _ = try await settledScrollY(web)
+            return try await web.callAsyncJavaScript(
+                """
+                const anchor = Number(document.documentElement.dataset.scrollAnchorOffset || 0);
+                return [...document.querySelectorAll('#content h1')].find((h) => Math.abs(h.getBoundingClientRect().top - anchor) < 3)?.textContent.trim() ?? null;
+                """, arguments: [:], in: nil, contentWorld: .page
+            ) as? String
+        }
+        func delete(_ title: String) async throws {
+            let asked = await model.deleteInOutline(title, all: true, in: env.docA)
+            XCTAssertTrue(asked, title)
+            for _ in 0..<150 {
+                let raw = try await web.callAsyncJavaScript(
+                    "return document.getElementById('content').textContent.includes(m)", arguments: ["m": "\(title)第1段"], in: nil, contentWorld: .page
+                )
+                if raw as? Bool == false { return }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTFail("删掉\(title)以后预览没有重画")
+        }
+        func jump(to title: String) throws {
+            model.jumpToHeading(line: try XCTUnwrap(headings().first { $0.title == title }).line, inDocument: env.docA)
+        }
+
+        // 看着长段中间，删掉它后面的末节
+        try jump(to: "长段")
+        _ = try await settledScrollY(web)
+        _ = try await web.callAsyncJavaScript(
+            "document.documentElement.dataset.ignoreScrollUntil = '0'; window.scrollBy(0, 900)", arguments: [:], in: nil, contentWorld: .page
+        )
+        let middle = try await settledScrollY(web)
+        try await delete("末节")
+        let after = try await settledScrollY(web)
+        XCTAssertEqual(after, middle, accuracy: 1, "删在下面，不该动")
+
+        try jump(to: "长3")
+        var top = try await onTop()
+        XCTAssertEqual(top, "长3")
+        try await delete("长1")
+        top = try await onTop()
+        XCTAssertEqual(top, "长3", "删掉上面一节")
+        XCTAssertEqual(marked(), "长3")
+        try await delete("长3")
+        top = try await onTop()
+        XCTAssertEqual(top, "长4", "删掉正看着的")
+        XCTAssertEqual(marked(), "长4")
+
+        // 长4在第62行，跳过去；删掉长2以后，长5也在第62行
+        try jump(to: "长4")
+        try await delete("长2")
+        XCTAssertEqual(marked(), "长4")
+        try jump(to: "长5")
+        top = try await onTop()
+        XCTAssertEqual(top, "长5", "行号和上次跳的一样")
+        XCTAssertEqual(marked(), "长5")
+
+        // 网页没了，还没重新画好的时候删掉上面一节
+        let coordinator = try XCTUnwrap(web.navigationDelegate as? GFMPreviewWebView.Coordinator)
+        coordinator.now = { .now + .seconds(60) }
+        coordinator.webViewWebContentProcessDidTerminate(web)
+        let asked = await model.deleteInOutline("长4", all: true, in: env.docA)
+        XCTAssertTrue(asked)
+        try await waitUntil("重新画好") { model.isCurrentPageDrawn }
+        top = try await onTop()
+        XCTAssertEqual(top, "长5", "重新载入以后")
+    }
+
     /// 同一个窗口里一个标签页编辑、一个标签页预览同一篇：大纲各标各的，不把预览看到的地方当成编辑区的。
     /// 选了并排时，窄屏只显示预览，宽屏显示着编辑区：跳转和大纲按同一个条件分。
     func testReadingLineKeepsEditingAndPreviewTabsApart() async throws {

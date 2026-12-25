@@ -60,6 +60,8 @@ final class DocumentSession: DocumentSessionCore {
         var previewReadingLine: Int?
         /// 文稿载入完、编辑器接上以后要跳到的行，用过就清。
         var pendingJumpLine: Int?
+        /// 整篇换过文字，预览还没照新的画：画好以后停回原来看着的那一段，用过就清。
+        var previewKeepsPlace = false
         /// 大纲里收起了哪几个标题（`OutlineNode.key`）。
         var collapsedHeadings: Set<String> = []
     }
@@ -384,16 +386,35 @@ final class DocumentSession: DocumentSessionCore {
         return jumpLine
     }
 
-    override func replaceInEditors(_ newText: String) {
-        let editors = windowEditors
+    override func replaceInEditors(_ newText: String, edit: TextEdit?) {
+        let editors = windowEditors, oldText = editors.first?.editor.currentText
+        // 预览此刻停在哪儿，要赶在编辑器换掉文字之前记
+        let previews = windows.keys.filter { windows[$0]?.previewScrollHandler != nil }.map { (id: $0, line: previewStartLine(for: $0)) }
         let primaryID = mostRecentEditorWindowID(havingEditor: true) ?? editors.first?.windowID
-        for (windowID, controller) in editors {
-            if windowID == primaryID {
-                controller.applyBatchReplacementPreservingUndo(newText)
-            } else {
-                controller.syncTextFromPeerWindow(newText)
-            }
+        // 别的窗口正在组字的话，换文字前要先提交，那一下会报成它在打字，把还没换的全文又交回来，盖掉已经换好的
+        isSyncingPeerController = true
+        editors.first { $0.windowID == primaryID }?.editor.applyBatchReplacementPreservingUndo(newText, edit: edit)
+        for (windowID, controller) in editors where windowID != primaryID {
+            controller.syncTextFromPeerWindow(newText, edit: edit)
         }
+        isSyncingPeerController = false
+
+        guard let oldText else { return }
+        let follower = PlaceFollower(from: oldText, to: newText, edit: edit)
+        for id in Array(windows.keys) {
+            guard let line = windows[id]?.previewScrolledLine else { continue }
+            let reading = windows[id]?.previewReadingLine ?? Int(line)
+            setPreviewScrolledLine(follower.line(line), reading: Int(follower.line(Double(reading))), for: id)
+        }
+        // 网页重画以后按像素停着，上面少了几段就会落到别的段落，等它画好再滚过去。改在下面的不用动
+        for (id, line) in previews where follower.line(line) != line { windows[id]?.previewKeepsPlace = true }
+    }
+
+    /// 预览照新的文字重画时问一次：要停在哪一行。平时为 nil，网页自己停在原处。
+    func takePreviewLineAfterReplacement(for windowID: UUID) -> Double? {
+        guard windows[windowID]?.previewKeepsPlace == true else { return nil }
+        windows[windowID]?.previewKeepsPlace = false
+        return previewStartLine(for: windowID)
     }
 
     override func reloadEditors(_ text: String) {

@@ -1322,18 +1322,7 @@ final class MDMdERegressionTests: XCTestCase {
         let app = launchApp()
         MDMdEUITestSupport.resetToStartPage(app)
         let name = "链接回归\(Int(Date().timeIntervalSince1970) % 100_000)"
-        let create = app.buttons["新建文稿"].firstMatch
-        XCTAssertTrue(create.waitForExistence(timeout: 4))
-        create.tap()
-        let nameField = app.alerts.textFields.firstMatch
-        XCTAssertTrue(nameField.waitForExistence(timeout: 3))
-        nameField.typeText(name + "\n")
-        let alert = app.alerts["新建文稿"]
-        if alert.waitForExistence(timeout: 1.5) { alert.buttons["创建"].tap() }
-        let editor = app.textViews.firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 4))
-        sleep(1)
-        editor.tap()
+        let editor = createDocument(named: name, in: app)
         editor.typeText("[坏](没有.md)和[好](欢迎使用斟酌.md)")
         MDMdEUITestSupport.hittableButton("隐藏键盘", "完成", in: app)?.tap()
 
@@ -1420,6 +1409,79 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertTrue(row(child).waitForNonExistence(timeout: 3))
         assertMarked(parent, "hidden-child")
         nav.buttons.firstMatch.tap()
+    }
+
+    /// 长按大纲里的一行：有下级的多出连同下级的两项，写着各有几行；删掉一节，列表当场跟着变，回到正文能撤销。
+    @MainActor
+    func testOutlineRowMenuDeletesASection() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        MDMdEUITestSupport.resetToStartPage(app)
+        let name = "大纲回归\(Int(Date().timeIntervalSince1970) % 100_000)"
+        let editor = createDocument(named: name, in: app)
+        editor.typeText("# 甲\n一\n## 乙\n二\n三\n# 丙\n四")
+        let text = try XCTUnwrap(editor.value as? String)
+        MDMdEUITestSupport.hittableButton("隐藏键盘", "完成", in: app)?.tap()
+
+        func row(_ title: String) -> XCUIElement {
+            app.cells.containing(NSPredicate(format: "label MATCHES %@", "\(title)、第[0-9]+行")).firstMatch
+        }
+        func item(_ title: String, _ lines: Int) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label MATCHES %@", "\(title)[、, ]+共\(lines)行")).firstMatch
+        }
+        openOutline(app)
+        row("甲").press(forDuration: 0.8)
+        XCTAssertTrue(item("删除这一节及下级", 5).waitForExistence(timeout: 3), app.buttons.allElementsBoundByIndex.map(\.label).joined(separator: "|"))
+        for (title, lines) in [("拷贝这一节", 2), ("拷贝这一节及下级", 5), ("删除这一节", 2)] { XCTAssertTrue(item(title, lines).exists, title) }
+        snap("outline-menu")
+        item("删除这一节", 2).tap()
+        let alert = app.alerts["删除“甲”？"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 4), "删之前应先问")
+        XCTAssertTrue(alert.staticTexts["共2行。删除后可以在编辑区撤销。"].exists)
+        snap("outline-menu-confirm")
+        alert.buttons["删除"].tap()
+        XCTAssertTrue(row("甲").waitForNonExistence(timeout: 4), "删掉的那一行应从大纲里消失")
+        XCTAssertTrue(row("乙").exists && row("丙").exists, "只删这一节，下级还在")
+        snap("outline-menu-deleted")
+
+        row("丙").press(forDuration: 0.8)
+        XCTAssertTrue(item("删除这一节", 2).waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS '及下级'")).firstMatch.exists, "没有下级的不列「及下级」")
+        item("拷贝这一节", 2).tap()
+        app.navigationBars["大纲"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["大纲"].waitForNonExistence(timeout: 4))
+        XCTAssertEqual(editor.value as? String, text.replacingOccurrences(of: "# 甲\n一\n", with: ""))
+
+        editor.tap()
+        // 等键盘停稳：还在往上弹的时候，问快捷栏的按钮点不点得到会直接报错
+        sleep(1)
+        // iPad 上格式栏的「撤销」藏着，用键盘自带的快捷栏
+        let undo = MDMdEUITestSupport.hittableButton("撤销", "还原", in: app, timeout: 4)
+        XCTAssertNotNil(undo, app.buttons.allElementsBoundByIndex.map(\.label).joined(separator: "|"))
+        undo?.tap()
+        XCTAssertEqual(editor.value as? String, text, "撤销以后整节都回来")
+        MDMdEUITestSupport.hittableButton("隐藏键盘", "完成", in: app)?.tap()
+
+        MDMdEUITestSupport.showFileList(app)
+        deleteBySwipe("\(name).md", in: app)
+    }
+
+    /// 从起始页新建一篇，返回点进去了的编辑区
+    @MainActor
+    private func createDocument(named name: String, in app: XCUIApplication) -> XCUIElement {
+        let create = app.buttons["新建文稿"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 4))
+        create.tap()
+        let nameField = app.alerts.textFields.firstMatch
+        XCTAssertTrue(nameField.waitForExistence(timeout: 3))
+        nameField.typeText(name + "\n")
+        let alert = app.alerts["新建文稿"]
+        if alert.waitForExistence(timeout: 1.5) { alert.buttons["创建"].tap() }
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 4))
+        sleep(1)
+        editor.tap()
+        return editor
     }
 
     /// 从「更多」打开大纲，等它停下

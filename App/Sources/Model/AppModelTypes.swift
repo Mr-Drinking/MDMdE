@@ -271,6 +271,25 @@ struct PendingDocumentAction: Identifiable {
     }
 }
 
+/// 从大纲里删掉一节，已经核对过、算好了，等用户确认。正文在这以后变了就作废。
+struct PendingSectionDeletion: Identifiable {
+    var document: PendingDocumentAction
+    let heading: String
+    let lineCount: Int
+    /// 连同下级标题
+    let includesSubsections: Bool
+    /// 要删的那几行，按 `text` 数
+    let lines: Range<Int>
+    let text: String
+    let removal: OutlineSection.Removal
+
+    var id: UUID { document.id }
+
+    func target(in pool: DocumentSessionPool) -> DocumentSession? {
+        document.target(in: pool).flatMap { $0.canEdit ? $0 : nil }
+    }
+}
+
 struct PendingErrorAlert: Identifiable, Equatable {
     let id = UUID()
     let title: String

@@ -392,7 +392,6 @@ private struct DocumentSessionContentView: View {
     private func editorSurface(leading: CGFloat, trailing: CGFloat) -> some View {
         EditorHostView(
             editorController: editorController,
-            preferences: model.editorPreferences,
             chromeTopInset: topSafeArea + chromeTopInset + bannerInset,
             chromeBottomInset: bottomSafeArea + chromeBottomInset,
             // 顶栏收到哪儿滚动条就跟到哪儿，不经这里逐帧更新（`WindowModel.moveScrollIndicators`），取用时现读

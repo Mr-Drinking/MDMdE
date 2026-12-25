@@ -1402,6 +1402,32 @@ extension ICloudFreezeIntegrationTests {
         XCTAssertEqual(try String(contentsOf: d.env.docsB.appending(path: "甲.md"), encoding: .utf8), "在账号B里刚写的字\n")
     }
 
+    /// App开着时换了账号：同一个路径在新账号里是另一篇，行号从头算，开着的那一页和记下来的都是。本机的不动。
+    func testSwitchingAccountsForgetsLineNumbersOfCloudDocuments() async throws {
+        let d = try await auditDevice()
+        let local = d.env.localDocs.appending(path: "本机稿.md")
+        try Data("本机\n".utf8).write(to: local)
+        await d.store.rescanAllWorkspacesAsync()
+        let localPath = try XCTUnwrap(d.store.existingLogicalPath(forFileURL: local, incoming: true))
+        _ = try await open(localPath, in: d.win)
+        d.win.toggleLineNumbers()
+        let s = try await open("iCloud:甲.md", in: d.win)
+        d.win.toggleLineNumbers()
+        XCTAssertTrue(d.win.showsLineNumbers)
+
+        d.token.value = Data("account-B".utf8)
+        d.root.value = d.env.containerB
+        NotificationCenter.default.post(name: .NSUbiquityIdentityDidChange, object: nil)
+        try await waitUntil { d.shared.isICloudRecoveredAwaitingReload && d.store.iCloudDocumentsDirectoryURL == d.env.docsB }
+        await d.shared.reloadFrozenICloudSessions()
+        XCTAssertTrue(s.canEdit)
+        XCTAssertEqual(d.win.currentDocument, "iCloud:甲.md")
+        XCTAssertFalse(d.win.showsLineNumbers)
+        XCTAssertNil(s.showsLineNumbers)
+        XCTAssertNil(d.shared.sessions.showsLineNumbers(for: "iCloud:甲.md"))
+        XCTAssertEqual(d.shared.sessions.showsLineNumbers(for: localPath), true)
+    }
+
     /// 1：App没在运行时换了号。冷启动接上B、开始写，KVS再报换号。
     func testColdStartSwitchThenLateKVSDoesNotFreeze() async throws {
         let e = try makeEnv(filesB: ["乙.md": "乙原文\n"])

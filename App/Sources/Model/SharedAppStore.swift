@@ -677,6 +677,7 @@ final class SharedAppStore {
         if let previousAccount, let account = iCloudFreeze.confirmedAccount, !SyncAccountIdentity.isSame(previousAccount, account) {
             uncheckedParts[.iCloud] = .accountChanged
             discardICloudThumbnails()
+            sessions.forgetRecords(matching: WorkspacePath.isICloudContainerPath)
         }
         // 空容器换址时同一信号需要先锁旧容器，再启用新容器。
         if transition.didBecomeUsable {
@@ -1013,7 +1014,7 @@ final class SharedAppStore {
             WorkspacePath.isICloudContainerPath(path)
                 || roots.contains(where: { WorkspacePathMigration.matches(path, prefix: $0) })
         }
-        sessions.forgetSnapshots(matching: matchesICloud)
+        sessions.forgetRecords(matching: matchesICloud)
 
         recent.removeAll(where: matchesICloud)
         expanded = Set(expanded.filter { !matchesICloud($0) })

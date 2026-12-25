@@ -146,7 +146,7 @@ extension WindowModel {
         PageFacts(
             session: session.id, textRevision: session.textRevision,
             scroll: session.scrollPlace(display: shownDisplay(display), windowID: windowID), layout: layout,
-            preferences: editorPreferences, bodySize: editorPreferences.resolvedBodyPointSize, remoteMedia: remoteMedia
+            preferences: session.editorPreferences(basedOn: editorPreferences), bodySize: editorPreferences.resolvedBodyPointSize, remoteMedia: remoteMedia
         )
     }
 

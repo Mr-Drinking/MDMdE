@@ -65,7 +65,9 @@ public enum FileOperationBlocked: LocalizedError {
 open class SessionPool<Session: DocumentSessionCore> {
     @ObservationIgnored private var sessions: [SessionID: Session] = [:]
     @ObservationIgnored private var sessionIDByPath: [PathIdentity: SessionID] = [:]
-    @ObservationIgnored private var snapshots: [PathIdentity: (path: String, snapshot: SavedViewportSnapshot)] = [:]
+    @ObservationIgnored private var snapshots: PathRecords<SavedViewportSnapshot>
+    /// 单独设过显不显示行号的文稿。没和原件断开的会话，它的`showsLineNumbers`总和这里记的一样。
+    private var lineNumbers: PathRecords<Bool>
     @ObservationIgnored private var accessOrder: [SessionID] = []
     @ObservationIgnored private var closingInactiveIDs: Set<SessionID> = []
     /// 每借出一次加一。修剪关到一半时比一下，就知道期间有没有被借走。
@@ -82,6 +84,7 @@ open class SessionPool<Session: DocumentSessionCore> {
     @ObservationIgnored public var isCloudUnavailableForSession: ((String) -> Bool)?
     @ObservationIgnored public var isWorkspaceInaccessible: ((String) -> Bool)?
     private let persist: ([String: SavedViewportSnapshot]) -> Void
+    private let persistLineNumbers: ([String: Bool]) -> Void
 
     private static func pathKey(_ path: String) -> PathIdentity {
         PathIdentity(path, caseSensitive: true)
@@ -90,19 +93,19 @@ open class SessionPool<Session: DocumentSessionCore> {
     public init(
         workspace: (any SessionWorkspace)? = nil, files: any SessionFileSystem,
         backups: SessionBackups? = nil, snapshots: [String: SavedViewportSnapshot] = [:],
+        lineNumbers: [String: Bool] = [:],
         fileChanges: FileChangeChannel = FileChangeChannel(),
-        persist: @escaping ([String: SavedViewportSnapshot]) -> Void = { _ in }
+        persist: @escaping ([String: SavedViewportSnapshot]) -> Void = { _ in },
+        persistLineNumbers: @escaping ([String: Bool]) -> Void = { _ in }
     ) {
         self.backups = backups
         self.fileChanges = fileChanges
         store = workspace
         self.files = files
-        var keyed: [PathIdentity: (path: String, snapshot: SavedViewportSnapshot)] = [:]
-        for (path, snapshot) in snapshots {
-            keyed[Self.pathKey(path)] = (path, snapshot)
-        }
-        self.snapshots = keyed
+        self.snapshots = PathRecords(snapshots)
+        self.lineNumbers = PathRecords(lineNumbers)
         self.persist = persist
+        self.persistLineNumbers = persistLineNumbers
         self.fileChangeSubscription = fileChanges.subscribe { [weak self] batch in
             self?.applyFileChanges(batch)
         }
@@ -114,22 +117,19 @@ open class SessionPool<Session: DocumentSessionCore> {
         }
     }
 
-    private func saveSnapshots() {
-        var flat: [String: SavedViewportSnapshot] = [:]
-        flat.reserveCapacity(snapshots.count)
-        for entry in snapshots.values { flat[entry.path] = entry.snapshot }
-        persist(flat)
-    }
+    private func saveSnapshots() { persist(snapshots.byPath) }
+    private func saveLineNumbers() { persistLineNumbers(lineNumbers.byPath) }
 
     private func applyFileChanges(_ batch: FileChangeBatch) {
         // 先清理同一批次里的内部删除（例如同名替换时被盖掉的目标），再迁移改名/移动的快照，避免新快照被误清。
         for event in batch.changes where event.operationID != nil && event.kind == .deleted {
             if batch.internalRewrites[event.path] == nil {
-                forgetSnapshots(under: event.path)
+                forgetRecords { WorkspacePathMigration.matches($0, prefix: event.path) }
             }
         }
         if !batch.internalRewrites.isEmpty {
-            migrateSnapshots(using: batch.internalRewrites)
+            if snapshots.follow(batch.internalRewrites) { saveSnapshots() }
+            if lineNumbers.follow(batch.internalRewrites) { saveLineNumbers() }
         }
         if !batch.caseOrNFCRenames.isEmpty {
             for (oldPath, newPath) in batch.caseOrNFCRenames.sorted(by: { $0.key < $1.key }) {
@@ -143,11 +143,11 @@ open class SessionPool<Session: DocumentSessionCore> {
                     session.refreshPathSpelling(newPath)
                     closedSessionRevision += 1
                 }
-                if let entry = snapshots.removeValue(forKey: oldKey) {
-                    snapshots[newKey] = (newPath, entry.snapshot)
-                }
+                snapshots.respell(oldPath, as: newPath)
+                lineNumbers.respell(oldPath, as: newPath)
             }
             saveSnapshots()
+            saveLineNumbers()
         }
         for event in batch.changes {
             if event.operationID != nil { continue }
@@ -317,7 +317,8 @@ open class SessionPool<Session: DocumentSessionCore> {
         sessions[created.id] = created
         if !created.isDetached && !created.isFrozen { sessionIDByPath[Self.pathKey(path)] = created.id }
         touchSessionOrder(created.id)
-        created.startOpening(snapshot: snapshots[Self.pathKey(path)]?.snapshot)
+        created.showsLineNumbers = lineNumbers[path]
+        created.startOpening(snapshot: snapshots[path])
     }
 
     public func backUpAll() {
@@ -376,7 +377,7 @@ open class SessionPool<Session: DocumentSessionCore> {
 
     public func snapshotAllAndPersist() {
         for session in sessions.values where session.isLoaded && sessionIDByPath[Self.pathKey(session.logicalPath)] == session.id {
-            snapshots[Self.pathKey(session.logicalPath)] = (session.logicalPath, session.viewportSnapshot())
+            snapshots[session.logicalPath] = session.viewportSnapshot()
         }
         saveSnapshots()
     }
@@ -391,12 +392,24 @@ open class SessionPool<Session: DocumentSessionCore> {
         }
     }
 
-    public func forgetSnapshots(matching predicate: (String) -> Bool) {
-        let next = snapshots.filter { !predicate($0.value.path) }
-        if next.count != snapshots.count {
-            snapshots = next
-            saveSnapshots()
-        }
+    /// 按路径记着的都去掉：看到哪儿、显不显示行号。
+    public func forgetRecords(matching isGone: (String) -> Bool) {
+        if snapshots.remove(where: isGone) { saveSnapshots() }
+        guard lineNumbers.remove(where: isGone) else { return }
+        saveLineNumbers()
+        for session in sessions.values where !session.isDetached && isGone(session.logicalPath) { session.showsLineNumbers = nil }
+    }
+
+    /// 这一篇单独设的显不显示行号；没设过为 nil。还没有会话时也答得出，菜单可能先于会话求值。
+    public func showsLineNumbers(for path: String) -> Bool? { lineNumbers[path] }
+
+    /// 这一篇显不显示行号，它开着的窗口一起变，以后再打开也是这样。
+    public func setShowsLineNumbers(_ shows: Bool, for session: Session) {
+        session.showsLineNumbers = shows
+        // 和原件断开的旧页只改它自己：这个路径现在可能是另一篇的。冻结的还占着路径，照记
+        guard session.isFrozen || sessionIDByPath[Self.pathKey(session.logicalPath)] == session.id else { return }
+        lineNumbers[session.logicalPath] = shows
+        saveLineNumbers()
     }
 
     /// 共享与拷贝都要覆盖子文稿。之前的保存可能已取过旧快照，等待后再补存一次。
@@ -779,11 +792,6 @@ open class SessionPool<Session: DocumentSessionCore> {
         return PathIdentity.equalsDiskURL(lhs, rhs)
     }
 
-    public func forgetSnapshots(under prefix: String) {
-        snapshots = snapshots.filter { !WorkspacePathMigration.matches($0.value.path, prefix: prefix) }
-        saveSnapshots()
-    }
-
     /// 改名、移动或取消挂载外部工作区前，必须先等待受影响会话保存并关闭，杜绝写回旧路径复活文件。
     private func closeSessions(_ ids: Set<SessionID>) async throws {
         // 先保护不能写回的旧页、冻结中的脏页和已收到外部移动回调的稿，避免提前关闭同名新页。
@@ -804,7 +812,7 @@ open class SessionPool<Session: DocumentSessionCore> {
                 continue
             }
             if session.isLoaded, sessionIDByPath[Self.pathKey(session.logicalPath)] == id {
-                snapshots[Self.pathKey(session.logicalPath)] = (session.logicalPath, session.viewportSnapshot())
+                snapshots[session.logicalPath] = session.viewportSnapshot()
             }
             if #available(macOS 15, iOS 18, *) {
                 FileOperation.current?.whenCancelled { [weak session] in session?.stopClosing() }
@@ -851,7 +859,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         return session.beginClosingWithoutSaving(decision) {
             willClose()
             if sessionIDByPath[Self.pathKey(session.logicalPath)] == id {
-                snapshots.removeValue(forKey: Self.pathKey(session.logicalPath))
+                snapshots[session.logicalPath] = nil
             }
             session.retireBackup(through: session.mutationRevision)
         }
@@ -860,24 +868,6 @@ open class SessionPool<Session: DocumentSessionCore> {
     private func completeRelease(_ session: Session) async {
         await session.completeClosingWithoutSaving()
         removeClosedSession(session)
-    }
-
-    /// 迁移本地视口快照键（应用内改名/移动之后）。
-    public func migrateSnapshots(using mappings: [String: String]) {
-        var next = snapshots.filter { WorkspacePathMigration.rewritten($0.value.path, using: mappings) == nil }
-        for entry in snapshots.values.sorted(by: { $0.path < $1.path }) {
-            if let target = WorkspacePathMigration.rewritten(entry.path, using: mappings) {
-                let targetKey = Self.pathKey(target)
-                if next[targetKey] == nil { next[targetKey] = (target, entry.snapshot) }
-            }
-        }
-        let changed = next.count != snapshots.count || next.contains { key, value in
-            snapshots[key]?.path != value.path || snapshots[key]?.snapshot != value.snapshot
-        }
-        if changed {
-            snapshots = next
-            saveSnapshots()
-        }
     }
 
     /// 引用只决定哪些会话进入缓存。重新借出或再次显示时撤销尚未开始的清理；关到一半时又被借走或显示，
@@ -917,7 +907,7 @@ open class SessionPool<Session: DocumentSessionCore> {
             return borrowMarks[id] == mark && isStillUnused(id)
         }
         if session.isLoaded, sessionIDByPath[Self.pathKey(session.logicalPath)] == id {
-            snapshots[Self.pathKey(session.logicalPath)] = (session.logicalPath, session.viewportSnapshot())
+            snapshots[session.logicalPath] = session.viewportSnapshot()
         }
         if session.isDetached || session.isFrozen {
             if await session.closeIfKept(stillAllowed: stillUnused) { removeClosedSession(session) }

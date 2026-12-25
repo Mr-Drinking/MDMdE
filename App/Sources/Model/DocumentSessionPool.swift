@@ -7,10 +7,12 @@ import MarkdownCore
 
 extension WorkspaceStore: SessionWorkspace {}
 
-/// App提供会话工厂、窗口回调、工作区查询和视口的持久化。
+/// App提供会话工厂、窗口回调、工作区查询，存下每篇看到哪儿、显不显示行号。
 final class DocumentSessionPool: SessionPool<DocumentSession> {
     private let store: WorkspaceStore?
     private static let snapshotsKey = "mdmde_viewportSnapshots_v1"
+    /// 只记单独设过的，只存本机：设置里的那一项随iCloud同步，管没设过的。
+    private static let lineNumbersKey = "mdmde_documentLineNumbers_v1"
 
     init(store: WorkspaceStore? = nil, backups: SessionBackups? = nil, fileChanges: FileChangeChannel = FileChangeChannel()) {
         self.store = store
@@ -39,8 +41,10 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
             files: store?.sessionFiles ?? CoordinatedSessionFiles(),
             backups: backups,
             snapshots: snapshots,
+            lineNumbers: (defaults.dictionary(forKey: Self.lineNumbersKey) ?? [:]).compactMapValues { $0 as? Bool },
             fileChanges: fileChanges,
-            persist: save
+            persist: save,
+            persistLineNumbers: { defaults.set($0, forKey: Self.lineNumbersKey) }
         )
     }
 

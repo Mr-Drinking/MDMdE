@@ -11,7 +11,6 @@ import UIKit
 
 struct EditorHostView: UIViewControllerRepresentable {
     let editorController: EditorViewController
-    let preferences: EditorPreferences
     var chromeTopInset: CGFloat = 0
     var chromeBottomInset: CGFloat = 0
     var scrollIndicatorTopInset: CGFloat = 0
@@ -28,7 +27,6 @@ struct EditorHostView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ container: EditorContainerController, context: Context) {
         container.configure = { editor in
-            editor.updatePreferences(preferences)
             editor.updateChromeInsets(
                 top: chromeTopInset,
                 bottom: chromeBottomInset,
@@ -51,7 +49,7 @@ final class EditorContainerController: UIViewController {
     private weak var currentChild: EditorViewController?
     /// 本容器认领的编辑器。认领了不一定挂着：同一个编辑器被更新的容器认领时，让给那个容器。
     private weak var claimedEditor: EditorViewController?
-    /// 这个容器要编辑器摆成什么样（外观、上下左右的留白）。编辑器挂在这里才照它摆：退场的那一边还会再更新一次，
+    /// 这个容器要编辑器四周留多少白。编辑器挂在这里才照它摆：退场的那一边还会再更新一次，
     /// 它的留白是错的，不能盖掉新的这一边。
     var configure: ((EditorViewController) -> Void)?
 

@@ -309,11 +309,8 @@ struct MoreMenuButton: View {
                         model.presentSheet(.stats(doc))
                     }
                     if model.showsEditor {
-                        Button(
-                            model.editorPreferences.showsLineNumbers ? "隐藏行号" : "显示行号",
-                            systemImage: "list.number"
-                        ) {
-                            model.editorPreferences.showsLineNumbers.toggle()
+                        Button(model.showsLineNumbers ? "隐藏行号" : "显示行号", systemImage: "list.number") {
+                            model.toggleLineNumbers()
                         }
                     }
                 }

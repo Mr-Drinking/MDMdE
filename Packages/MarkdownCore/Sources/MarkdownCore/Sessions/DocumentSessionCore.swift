@@ -646,6 +646,10 @@ open class DocumentSessionCore {
     @ObservationIgnored public private(set) var mutationRevision = 0
     public var isClosed: Bool { state.exit != nil }
     @ObservationIgnored public private(set) var pendingSnapshot: SavedViewportSnapshot?
+    /// 这一篇单独设的显不显示行号；没设过为 nil，照设置里的来。用户改它走 `SessionPool.setShowsLineNumbers`，那里会记下来。
+    public internal(set) var showsLineNumbers: Bool? {
+        didSet { if showsLineNumbers != oldValue { lineNumbersDidChange() } }
+    }
     /// 冲突处理里调用 revert 期间为 true：UIDocument 重读到的内容记进 `revertReadContents`，由冲突处理自己决定怎么用。
     /// 这时冲突标记还没清，照常交给 `handleExternalReload` 会被它的守卫挡掉（修复重构计划 2B）。
     @ObservationIgnored private var isCapturingRevertRead = false
@@ -814,6 +818,7 @@ open class DocumentSessionCore {
     open func replaceInEditors(_ text: String) {}
     open func reloadEditors(_ text: String) {}
     open func updateEditors(resignKeyboard: Bool) {}
+    open func lineNumbersDidChange() {}
     open func notifySaveError(_ message: String) {}
     open func releaseEditorControllers(notIn activeWindowIDs: Set<UUID>) {}
     open func releaseEditorController(for windowID: UUID) {}

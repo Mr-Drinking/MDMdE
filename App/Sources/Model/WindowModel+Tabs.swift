@@ -262,6 +262,19 @@ extension WindowModel {
         }
     }
 
+    /// 当前这一篇显不显示行号：单独设过就照它自己的，没设过照设置。会话还没建好时按记着的答（原因见`menuSession`）。
+    var showsLineNumbers: Bool {
+        guard let path = currentDocument else { return editorPreferences.showsLineNumbers }
+        let own = existingSession(for: currentTab).map(\.showsLineNumbers) ?? sessions.showsLineNumbers(for: path)
+        return own ?? editorPreferences.showsLineNumbers
+    }
+
+    /// 只改这一篇，设置和别的文稿不动。
+    func toggleLineNumbers() {
+        guard showsEditor, let path = currentDocument, let session = menuSession(for: path, inTab: selectedID) else { return }
+        sessions.setShowsLineNumbers(!showsLineNumbers, for: session)
+    }
+
     func triggerFindInCurrentDocument() {
         guard let doc = currentDocument, let session = documentSession(for: doc, tabID: selectedID) else { return }
         collapsePersistentFileSheet()

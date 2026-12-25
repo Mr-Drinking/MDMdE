@@ -44,7 +44,7 @@
 
 ## 设置与收藏同步
 
-编排在`MarkdownCore.PreferencesSyncEngine`（含`KeyValueCloudStoring`协议），App的`CloudPreferencesSync`只挂系统通知和等云端的定时器、读设备类别和账号标识。经`NSUbiquitousKeyValueStore`同步14项通用设置和专属容器里的个人收藏。设置按设备类别分桶（`SyncDeviceFamily`：iPhone只和iPhone同步，iPad只和iPad同步）；收藏在所有设备间同步。「远程图片和媒体」只存本机，不同步（见[ADR-003](../003-preview-pipeline.md#对不可信文稿设防)）。
+编排在`MarkdownCore.PreferencesSyncEngine`（含`KeyValueCloudStoring`协议），App的`CloudPreferencesSync`只挂系统通知和等云端的定时器、读设备类别和账号标识。经`NSUbiquitousKeyValueStore`同步14项通用设置和专属容器里的个人收藏。设置按设备类别分桶（`SyncDeviceFamily`：iPhone只和iPhone同步，iPad只和iPad同步）；收藏在所有设备间同步。「远程图片和媒体」只存本机，不同步（见[ADR-003](../003-preview-pipeline.md#对不可信文稿设防)）；行号只同步默认值，单独给哪篇设过的只存本机（见[ADR-006](../006-main-ui-tabs.md#预览与编辑区)）。
 
 **以后要加同步的设置，先改合并**：已经在同步的设备，基线里没有新加的这一项，现在的规则会把本机的默认值当成改过的，盖掉别的设备刚设好的值（`ThreeWayMerge.merge`，2026-12-22用旧基线试过）。
 

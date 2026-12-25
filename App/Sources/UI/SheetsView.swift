@@ -543,7 +543,7 @@ struct SettingsSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Toggle("显示行号", isOn: $model.editorPreferences.showsLineNumbers)
+                    Toggle("默认显示行号", isOn: $model.editorPreferences.showsLineNumbers)
 
                     Picker("行距", selection: $model.editorPreferences.lineHeightMultiple) {
                         ForEach(SemanticStyle.lineHeightChoices, id: \.self) { choice in
@@ -565,7 +565,7 @@ struct SettingsSheet: View {
                 } header: {
                     Text("编辑器")
                 } footer: {
-                    Text("显示行号时标题不放大，拷贝的是Markdown源码；不显示行号时拷贝带格式的文字。正文宽度只在宽屏上起作用。")
+                    Text("每篇文稿可以在“更多”菜单中单独显示或隐藏行号，之后不再跟随默认设置。显示行号时标题不放大，拷贝的是Markdown源码；不显示行号时拷贝带格式的文字。正文宽度只在宽屏上起作用。")
                 }
 
                 Section {

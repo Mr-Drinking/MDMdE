@@ -413,13 +413,21 @@ final class DocumentSession: DocumentSessionCore {
 
     // MARK: - 各窗口的编辑器
 
-    /// 为指定窗口获取或创建独立保活的 EditorViewController（杜绝跨窗口争抢父控制器）。
+    /// 这一篇的编辑器用的偏好：行号单独设过就照这一篇的，别的照设置。
+    func editorPreferences(basedOn settings: EditorPreferences) -> EditorPreferences {
+        var own = settings
+        own.showsLineNumbers = showsLineNumbers ?? settings.showsLineNumbers
+        return own
+    }
+
+    /// 为指定窗口获取或创建独立保活的 EditorViewController（杜绝跨窗口争抢父控制器）。`preferences`传设置里的那一份。
     func editorController(
         for windowID: UUID,
         preferences: EditorPreferences,
         onScrollChromeUpdate: ((ScrollChromeSample) -> Void)? = nil
     ) -> EditorViewController {
         defaultPreferences = preferences
+        let preferences = editorPreferences(basedOn: preferences)
         noteEditorAccess(by: windowID)
 
         if let existing = existingEditorController(for: windowID) {
@@ -529,10 +537,13 @@ final class DocumentSession: DocumentSessionCore {
 
     func updatePreferences(_ preferences: EditorPreferences) {
         defaultPreferences = preferences
+        let own = editorPreferences(basedOn: preferences)
         for (_, controller) in windowEditors {
-            controller.updatePreferences(preferences)
+            controller.updatePreferences(own)
         }
     }
+
+    override func lineNumbersDidChange() { updatePreferences(defaultPreferences) }
 
     /// 这个窗口不再展示这篇文稿：拆掉它的编辑器，它在这篇文稿上记的东西整份丢掉。
     override func releaseEditorController(for windowID: UUID) {

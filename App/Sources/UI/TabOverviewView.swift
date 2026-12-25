@@ -311,17 +311,18 @@ struct OverviewCardBorder: View {
     }
 }
 
-/// 卡片右上角的「×」，点按区 44pt。
+/// 卡片右上角的「×」，点按区 44pt。大小、位置、颜色照 Safari（iOS 27.3 模拟器截图逐像素量的，手机、iPad、横竖屏都一样）。
 struct OverviewCloseBadge: View {
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
         Image(systemName: "xmark")
-            .font(.system(size: 11, weight: .bold))
-            .foregroundStyle(colorScheme == .dark ? .white.opacity(0.9) : .secondary)
-            .frame(width: 24, height: 24)
-            .background(.regularMaterial, in: Circle())
-            .frame(width: 44, height: 44)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.secondary)
+            // 圆底是平的，不是材质，要另外说一声，叉才会带一点底下页面的颜色
+            .environment(\.backgroundMaterial, .regular)
+            .frame(width: 22, height: 22)
+            .background(Color(.secondarySystemBackground).opacity(0.85), in: Circle())
+            .padding(4)
+            .frame(width: 44, height: 44, alignment: .topTrailing)
             .contentShape(Rectangle())
     }
 }
@@ -371,7 +372,6 @@ struct TabOverviewCard: View {
                         shape.fill(Color(.systemBackground))
                             .overviewCardShadow(isSelected: isSelected)
                     }
-                    .overlay { OverviewCardBorder(isSelected: isSelected, cornerRadius: cornerRadius) }
                     .onGeometryChange(for: CGRect.self) { proxy in
                         proxy.frame(in: .named(OverviewSpace.grid))
                     } action: { frame in
@@ -390,6 +390,10 @@ struct TabOverviewCard: View {
                     .buttonStyle(.plain)
                     .accessibilityHidden(true)
                 }
+            }
+            // 框画在「×」上面：「×」贴着角，压在上面会把选中的蓝框盖掉一截
+            .overlay {
+                OverviewCardBorder(isSelected: isSelected, cornerRadius: cornerRadius).overviewSlot(overview, of: tab.id).allowsHitTesting(false)
             }
 
             let subtitle = model.subtitle(of: tab)

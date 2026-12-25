@@ -409,10 +409,10 @@ private struct OverviewPageEffect: ViewModifier {
                 // 卡片的边框、「×」：移动途中就有细边（深色下全靠它分开），快落定时换成选中的蓝框
                 if !isAtRest, !isLanded, card != nil {
                     ZStack(alignment: .topTrailing) {
+                        if isClosable { OverviewCloseBadge().opacity(progress.ramp(0.5, 0.9)) }
                         OverviewCardBorder(isSelected: false, cornerRadius: place.radius)
                             .opacity(progress.ramp(0, 0.1))
                         if isSelected { OverviewCardBorder(isSelected: true, cornerRadius: place.radius).opacity(progress.ramp(0.7, 0.98)) }
-                        if isClosable { OverviewCloseBadge().opacity(progress.ramp(0.5, 0.9)) }
                     }
                     .frame(width: clip.width, height: clip.height)
                     .offset(x: clip.minX, y: clip.minY)

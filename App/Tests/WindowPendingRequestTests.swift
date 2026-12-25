@@ -203,6 +203,25 @@ final class WindowPendingRequestTests: XCTestCase {
         XCTAssertEqual(cSession.currentText, "# 2\n")
     }
 
+    /// 「链接」「查找引用」的面板：改名跟着改，删掉、移除就收起；iCloud 那边清掉时，只收指着云端的。
+    func testLinkPanelsFollowTheirFile() throws {
+        let app = try makeTwoWindowApp(), win = app.first
+        func show(_ path: String) { (win.activeSheet, win.pendingActiveSheet) = (.links("\(path)/稿.md"), .references("\(path)/图.png")) }
+        show("库")
+        app.shared.publishInternalRewrites(["库": "新库"])
+        XCTAssertEqual(win.activeSheet, .links("新库/稿.md"))
+        XCTAssertEqual(win.pendingActiveSheet, .references("新库/图.png"))
+        win.cleanupICloudContainerPaths()
+        XCTAssertNotNil(win.activeSheet)
+        app.shared.publishInternalDelete("新库")
+        XCTAssertNil(win.activeSheet)
+        XCTAssertNil(win.pendingActiveSheet)
+        show("iCloud:库")
+        win.cleanupICloudContainerPaths()
+        XCTAssertNil(win.activeSheet)
+        XCTAssertNil(win.pendingActiveSheet)
+    }
+
     /// 改名、移动、删除广播过来时，哪些请求收起、哪些跟着改、哪些不动。
     func testRequestsFollowOrCloseWhenTheirPathIsRenamedOrDeleted() async throws {
         let app = try makeTwoWindowApp()

@@ -96,12 +96,60 @@ final class LinkAnalyzerTests: XCTestCase {
         }
     }
 
+    /// 跳到哪一行。同一个名字有几处时取写在前面的，带前缀的先找；页首、第几行不用有锚点，有同名的先去那里（同预览）。
+    func testLineOfAnAnchor() async throws {
+        let result = await analyzer.analysis(of: """
+        <a name="设置"></a>
+        <a id="设置"></a>
+        # 设置
+        # 设置
+        <a id="user-content-设置"></a>
+
+        <a id="Top"></a>
+        <a id="user-content-install"></a>
+        <a id="user-content-Install"></a>
+        <a name="旧"></a>
+        <a name="旧"></a>
+        """)
+        let analysis = try XCTUnwrap(result)
+        for (fragment, line) in [
+            ("设置", 2), ("%E8%AE%BE%E7%BD%AE", 2), ("设置-1", 3), ("user-content-设置", 2), ("没有", nil),
+            ("", 0), ("top", 0), ("Top", 6), ("L10", 9), ("L10-L20", 9), ("L0", 0), ("L10x", nil), ("L１０", nil),
+            // 照原样的先于小写的；大得离谱的行号停在文末，不溢出、不当成第 1 行
+            ("Install", 8), ("install", 7), ("旧", 9), ("L9223372036854775807", Int(Int32.max)), ("L99999999999999999999", Int(Int32.max)),
+        ] as [(String, Int?)] {
+            XCTAssertEqual(analysis.line(of: fragment), line, fragment)
+        }
+    }
+
+    /// 给人看的原文：跨行的并成一行，太长的截断，截在整个字上。
+    func testSourceOfALink() async throws {
+        let long = String(repeating: "👨‍👩‍👧", count: 60)
+        let text = "见[跨行的\n  文字](a.md)和[\(long)](b.md)"
+        let result = await analyzer.analysis(of: text)
+        let links = try XCTUnwrap(result).links
+        XCTAssertEqual(links[0].source(in: text as NSString), "[跨行的 文字](a.md)")
+        // 引用块里下一行行首的 `>` 不是链接里的字；HTML 标签自己的收尾是
+        for (quoted, shown) in [
+            ("> 见[跨行的\n> 文字](a.md)", "[跨行的 文字](a.md)"), ("> > 见[跨\n> > 行](a.md)", "[跨 行](a.md)"),
+            ("<div>\n<a href=\"a.md\"\n>文字</a>\n</div>", "<a href=\"a.md\" >"),
+        ] {
+            let result = await analyzer.analysis(of: quoted)
+            XCTAssertEqual(try XCTUnwrap(result).links.map { $0.source(in: quoted as NSString) }, [shown], quoted)
+        }
+        let shown = links[1].source(in: text as NSString)
+        XCTAssertTrue(shown.hasSuffix("👨‍👩‍👧…"), shown)
+        XCTAssertLessThan((shown as NSString).length, 220)
+        XCTAssertEqual(LinkAnalysis.Link(href: "a.md", kind: .link, line: 0, start: 0, length: 0).source(in: "正文"), "a.md")
+        XCTAssertEqual(links[1].source(in: "短了"), "b.md", "正文对不上时给地址")
+    }
+
     /// 没有编码的锚点从头走到尾：解析、断链检查、反向链接。
     func testRawVariationSelectorAfterTheHash() async throws {
         let text = "<p><a href=\"#\u{FE0F}-设置\">设置</a><a href=\"乙.md#\u{FE0F}-设置\">乙</a></p>\n\n## \u{2699}\u{FE0F} 设置\n"
         let result = await analyzer.analysis(of: text)
         let analysis = try XCTUnwrap(result), files: Set<String> = ["库/甲.md", "库/乙.md"]
-        let report = await LinkCheck.report(on: analysis, at: "库/甲.md", files: files, folders: ["库"], presence: { _ in [:] }, analyses: { _ in ["库/乙.md": analysis] })
+        let report = await LinkCheck.report(on: analysis, of: text, at: "库/甲.md", files: files, folders: ["库"], presence: { _ in [:] }, analyses: { _ in ["库/乙.md": analysis] })
         XCTAssertEqual(report, .init())
         XCTAssertEqual(Backlinks.links(to: "库/乙.md", in: analysis, at: "库/甲.md", text: text, files: files).count, 1)
     }

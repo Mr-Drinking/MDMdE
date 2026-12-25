@@ -291,8 +291,9 @@ extension WindowModel {
         session.editorController(for: windowID, preferences: editorPreferences).presentFindNavigator()
     }
 
-    /// 跳到源码第 line 行（0 基）：大纲、锚点链接、搜索结果都走这里。写下的位置由 `readingLine(inDocument:)` 读。
-    func jumpToHeading(line: Int, inDocument path: String, tabID: UUID? = nil) {
+    /// 跳到源码第 line 行（0 基）：大纲、「链接」面板、带 `#标题` 的链接、搜索结果都走这里。写下的位置由 `readingLine(inDocument:)` 读。
+    /// `range` 是这一行里要露出来的几个字：段落很长、对准段首还看不到它时，编辑区再往下滚一点。
+    func jumpToHeading(line: Int, inDocument path: String, tabID: UUID? = nil, showing range: NSRange? = nil) {
         let id = tabID ?? selectedID
         guard let tab = tabs.first(where: { $0.id == id && $0.documentPath == path }),
               let session = documentSession(for: path, tabID: id) else { return }
@@ -304,11 +305,14 @@ extension WindowModel {
         if tab.display.showsPreviewOnly(allowsSplit: usesSidebarLayout) {
             // 预览的程序滚动不回报位置，在这里替它记下：打开大纲、切回编辑区都按跳到的这一行
             session.setPreviewScrolledLine(Double(clamped), for: windowID)
+        } else if tab.display == .split {
+            // 并排着跳：以前在仅预览里看到的地方不算数了，刚切到这一页、正要照它对过去的（`alignForSplit`）也不再对
+            session.setPreviewScrolledLine(nil, for: windowID)
         }
         if tab.display == .preview {
             session.scrollPreview(toLine: Double(clamped), windowID: windowID)
         } else {
-            session.editorController(for: windowID, preferences: editorPreferences).scrollToZeroBasedLine(clamped)
+            session.editorController(for: windowID, preferences: editorPreferences).scrollToZeroBasedLine(clamped, showing: range)
             if tab.display == .split {
                 session.scrollPreview(toLine: Double(clamped), windowID: windowID)
             }
@@ -322,6 +326,18 @@ extension WindowModel {
             session.existingEditorController(for: windowID)?.flashHeading(heading)
         }
         if currentTab.display != .edit { session.flashPreviewHeading(atLine: heading.line, windowID: windowID) }
+    }
+
+    /// 从「链接」面板跳到一处断链，编辑区里它也弹一下。预览里只滚过去。
+    func jumpToLink(_ item: LinkCheck.BrokenLink, inDocument path: String) {
+        guard currentDocument == path, let session = existingSession(for: currentTab) else { return }
+        let link = item.link
+        // 正文刚在别处改过、面板还没来得及重查：那里已经不是这个链接了，只跳到那一行
+        let isThere = link.length > 0 && link.source(in: session.currentText as NSString) == item.source
+        let range = isThere ? NSRange(location: link.start, length: link.length) : nil
+        jumpToHeading(line: link.line, inDocument: path, showing: range)
+        guard let range, !currentTab.display.showsPreviewOnly(allowsSplit: usesSidebarLayout) else { return }
+        session.existingEditorController(for: windowID)?.flash(range)
     }
 
     /// 大纲里标出的「当前位置」：这个窗口正看着第几行（0 基）。和 `jumpToHeading` 是一对，它写下的位置在这里读出来。

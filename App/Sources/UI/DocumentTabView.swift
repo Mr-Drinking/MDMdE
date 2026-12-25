@@ -299,11 +299,13 @@ private struct DocumentSessionContentView: View {
         let winID = model.windowID
         session.resetScrollSync(for: winID)
         guard let line = session.previewScrolledLine(for: winID) else { return }
-        session.setPreviewScrolledLine(nil, for: winID)
         session.setLiveTopLine(line, for: winID)
         let controller = editorController
         let session = session
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            // 等的这会儿又跳去了别处（带 `#标题` 的链接、搜索结果）：记下的已经清掉，不再拉回来
+            guard session.previewScrolledLine(for: winID) == line else { return }
+            session.setPreviewScrolledLine(nil, for: winID)
             controller.syncScroll(toTopLine: line)
             session.scrollPreview(toLine: line, windowID: winID)
         }

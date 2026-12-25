@@ -325,6 +325,8 @@ final class WindowModel {
     @ObservationIgnored var textSearchTask: Task<Void, Never>?
     /// 仅在云端的文件要下载完再用快速查看打开，这是等着的那个任务。打开别的、弹别的之前取消。
     @ObservationIgnored var pendingQuickLookTask: Task<Void, Never>?
+    /// 点了带 `#标题` 的链接，等那一篇载入完再跳。又点了别的链接就取消。
+    @ObservationIgnored var fragmentJump: Task<Void, Never>?
     private var pendingTabClosures: Set<UUID> = []
     @ObservationIgnored private var fileChangeSubscription: UUID?
 
@@ -765,6 +767,13 @@ extension WindowModel {
     func openText(of path: String) -> String? {
         let session = currentDocument == path ? existingSession(for: currentTab) : sessions.existingSession(for: path)
         return session?.currentText
+    }
+
+    /// 这一页的会话，等它载入完。打不开、途中关掉了为空。
+    func openedSession(for path: String, inTab tabID: UUID) async -> DocumentSession? {
+        guard let session = menuSession(for: path, inTab: tabID) else { return nil }
+        for await isSettled in Observations({ session.isLoaded || session.loadError != nil || session.isClosed }) where isSettled { break }
+        return session.isLoaded && !session.isClosed ? session : nil
     }
 
     /// 「共享…」「导出」所在的菜单可能在这一页的会话建好之前求值，建会话不会让菜单刷新。

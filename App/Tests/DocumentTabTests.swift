@@ -142,6 +142,76 @@ final class DocumentTabTests: SwipeTestCase {
         }
     }
 
+    /// 链接带着 `#标题`：打开那一篇以后跳到那个标题，没开过的、开着的都一样，编辑着、看着预览也一样。
+    /// 没有这个标题就停在上次看的地方，说一声。
+    func testLinksWithAHeadingGoToIt() async throws {
+        let app = try makeTwoWindowApp(), win = app.first
+        let a = try await app.store.createDocument(in: folder, named: "甲"), b = try await app.store.createDocument(in: folder, named: "README")
+        let filler = String(repeating: "正文。\n\n", count: 30)
+        try Data("# 开头\n\n\(filler)## 第二节\n\n\(filler)<a id=\"老\"></a>\n".utf8).write(to: XCTUnwrap(app.store.url(for: b)))
+        win.openFile(a)
+        _ = try await loadedSession(a, in: win)
+        func follow(_ link: String, inNewTab: Bool = true) async throws -> DocumentSession {
+            win.openMarkdownLink(link, fromDocument: a, inNewTab: inNewTab)
+            if let question = win.pendingMissingLocalLink { win.confirmMissingLink(question) }
+            XCTAssertEqual(win.currentDocument, b, link)
+            return try await loadedSession(b, in: win)
+        }
+        // 编辑区的插入点放在那一行的开头
+        func caretLine(_ session: DocumentSession) -> Int? {
+            session.existingEditorController(for: win.windowID).map { editor in
+                LineIndex(text: session.currentText).zeroBasedLine(atUTF16Offset: editor.textView.primarySelectedRange.location)
+            }
+        }
+        // 头一次没开过，往后都开着；大小写对不上、先问一句再打开的也一样
+        for (link, line) in [
+            ("README.md#第二节", 62), ("README.md#%E8%80%81", 124), ("README.md#开头", 0), ("readme.md#第二节", 62), ("README.md#top", 0), ("README#L5", 4),
+        ] {
+            let session = try await follow(link)
+            try await waitUntil("\(link)跳到第\(line)行，停在\(caretLine(session) ?? -1)") { caretLine(session) == line }
+            win.selectTab(win.tabs[0].id, animated: false)
+        }
+        win.toastMessage = nil
+        let stayed = try await follow("README.md#没有的")
+        try await waitUntil { win.toastMessage != nil }
+        XCTAssertEqual(win.toastMessage, "“README.md”里没有标题“没有的”。")
+        XCTAssertEqual(caretLine(stayed), 4, "停在原处")
+        // 看着预览点的：打开的也是预览，记下的位置是那个标题
+        win.selectTab(win.tabs[0].id, animated: false)
+        win.tabs[0].display = .preview
+        let previewed = try await follow("README.md#第二节")
+        XCTAssertEqual(win.currentDisplay, .preview)
+        try await waitUntil { previewed.readingLine(for: win.windowID, previewOnly: true) == 62 }
+        // 又点了别的链接：前一个不再跳
+        win.selectTab(win.tabs[0].id, animated: false)
+        win.tabs[0].display = .edit
+        win.openMarkdownLink("README.md#第二节", fromDocument: a, inNewTab: true)
+        win.openMarkdownLink("README.md#开头", fromDocument: a, inNewTab: true)
+        try await waitUntil { caretLine(previewed) == 0 }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(caretLine(previewed), 0)
+    }
+
+    /// 那一篇还没载入完就关掉了：等着跳的跟着结束，不一直占着这个窗口。
+    func testClosingTheTargetEndsTheJump() async throws {
+        let app = try makeTwoWindowApp(), win = app.first
+        let a = try await app.store.createDocument(in: folder, named: "甲"), b = try await app.store.createDocument(in: folder, named: "乙")
+        win.openFile(a)
+        _ = try await loadedSession(a, in: win)
+        let release = await occupy(try XCTUnwrap(app.store.url(for: b)))
+        win.openMarkdownLink("乙.md#第二节", fromDocument: a, inNewTab: true)
+        XCTAssertEqual(win.currentDocument, b)
+        let jump = try XCTUnwrap(win.fragmentJump), session = try XCTUnwrap(win.documentSession(for: b))
+        XCTAssertFalse(session.isLoaded)
+        win.closeTab(win.selectedID)
+        release.signal()
+        let ended = expectation(description: "不再等")
+        Task { await jump.value; ended.fulfill() }
+        await fulfillment(of: [ended], timeout: 10)
+        XCTAssertNil(win.toastMessage)
+        XCTAssertEqual(win.currentDocument, a)
+    }
+
     /// 「## ⚙️ 设置」的锚点以变体选择符开头，HTML 里照原样写，和 `#` 凑成一个字符：本篇的不当成文件名去问要不要新建，别篇的照常打开。
     func testRawAnchorsThatStartWithAVariationSelector() async throws {
         let app = try makeTwoWindowApp(), win = app.first

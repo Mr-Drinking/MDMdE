@@ -935,7 +935,8 @@ final class EditorViewController: UIViewController,
     }
 
     /// 跳到第 line 行（0 基）：插入点放过去，那一行贴在顶部玻璃栏下方。
-    func scrollToZeroBasedLine(_ line: Int) {
+    /// `range` 是这一行里要露出来的几个字：段落很长、对准段首还看不到它时，再往下滚。
+    func scrollToZeroBasedLine(_ line: Int, showing range: NSRange? = nil) {
         loadViewIfNeeded()
         let offset = structureModule.lineIndex.utf16Offset(forZeroBasedLine: max(0, line))
         let clamped = min(offset, textView.textStorage.length)
@@ -944,25 +945,46 @@ final class EditorViewController: UIViewController,
         guard !needsLayoutSyncAfterLoad, view.window != nil else { return pendingPlace = .jump(line) }
         pendingPlace = nil
         keptTopLine = nil
-        settleJump(utf16Offset: clamped, remainingPasses: 3)
+        settleJump(utf16Offset: clamped, showing: range, remainingPasses: 3)
     }
 
     /// 跳到的那一段放在顶栏下面 10 点处。下一轮布局还可能再估一次高，隔一轮再对，对到不动为止。
-    private func settleJump(utf16Offset: Int, remainingPasses: Int) {
+    private func settleJump(utf16Offset: Int, showing range: NSRange?, remainingPasses: Int) {
         var moved: CGFloat = 0
-        scrollingProgrammatically { moved = align(utf16Offset: utf16Offset, headroom: 10) }
+        scrollingProgrammatically {
+            moved = align(utf16Offset: utf16Offset, headroom: 10)
+            if let range { scrollDown(toShow: range) }
+        }
         lineNumberModule.refreshFromCurrentViewport()
         guard remainingPasses > 1, moved > 0.5 || remainingPasses == 3 else { return }
         DispatchQueue.main.async { [weak self] in
-            self?.settleJump(utf16Offset: utf16Offset, remainingPasses: remainingPasses - 1)
+            self?.settleJump(utf16Offset: utf16Offset, showing: range, remainingPasses: remainingPasses - 1)
         }
     }
 
-    /// 从大纲跳到的标题弹一下（`FindModule.flash`）。已经滚走的不弹：没排过版，气泡会摆错地方。
+    /// 这几个字还在屏幕下面、或者被底栏和键盘盖着时，往下滚到露出来的正文中间。已经看得到的不动。所在的段落要先排过版。
+    private func scrollDown(toShow range: NSRange) {
+        guard let start = textView.position(from: textView.beginningOfDocument, offset: range.location),
+              let end = textView.position(from: start, offset: range.length) else { return }
+        let inset = textView.adjustedContentInset, height = textView.bounds.height, x = textView.contentOffset.x
+        let covered = max(inset.bottom, keyboardOverlapHeight, chromeBottomInset)
+        guard textView.caretRect(for: end).maxY - textView.contentOffset.y > height - covered else { return }
+        let y = textView.caretRect(for: start).midY - inset.top - (height - inset.top - covered) / 2
+        let maxY = textView.contentSize.height - height + inset.bottom
+        textView.setContentOffset(CGPoint(x: x, y: max(-inset.top, min(y, maxY))), animated: false)
+        textView.layoutIfNeeded()
+    }
+
+    /// 从大纲跳到的标题弹一下。
     func flashHeading(_ heading: Heading) {
-        guard isViewLoaded, view.window != nil,
-              let range = heading.titleRange(in: textView.textStorage.mutableString, lines: structureModule.lineIndex),
-              isLaidOut(range.location)
+        guard isViewLoaded, let range = heading.titleRange(in: textView.textStorage.mutableString, lines: structureModule.lineIndex)
+        else { return }
+        flash(range)
+    }
+
+    /// 跳到的那几个字弹一下（`FindModule.flash`）。已经滚走的不弹：没排过版，气泡会摆错地方。
+    func flash(_ range: NSRange) {
+        guard isViewLoaded, view.window != nil, range.length > 0, NSMaxRange(range) <= textView.textStorage.length, isLaidOut(range.location)
         else { return }
         // 选区来回改这一下不是人挪的，并排时不改由谁带着滚
         scrollingProgrammatically { findModule.flash(range) }

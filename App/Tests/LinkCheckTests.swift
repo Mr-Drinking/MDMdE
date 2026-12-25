@@ -308,6 +308,103 @@ final class LinkCheckTests: XCTestCase {
         XCTAssertLessThan(try XCTUnwrap(stalls.last), 0.1, "\(stalls)")
     }
 
+    // MARK: - 面板
+
+    /// 面板开着时别处改了名、补上了文件、删掉了文稿，两节都跟着变；关掉以后不再查。
+    func testPanelFollowsTheFileList() async throws {
+        let env = try makeFolderEnvironment()
+        let folder = try makeFolder(env, "Documents/斟酌笔记", [
+            "稿.md": "[坏](没有.md)[差](readme.md)\n", "README.md": "", "甲.md": "见[稿](稿.md)。\n", "乙.md": "[稿](稿.md)\n",
+        ])
+        let app = makeApp(env), panel = LinksPanel()
+        _ = try await loadedSession("斟酌笔记/稿.md", in: app.window)
+        app.window.openFile("斟酌笔记/稿.md")
+        XCTAssertEqual(panel.check, .running)
+        let tasks = [
+            Task { await panel.checkLinks(in: "斟酌笔记/稿.md", window: app.window) },
+            Task { await panel.findReferences(to: "斟酌笔记/稿.md", in: app.shared) },
+        ]
+        func broken() -> [String]? { if case .done(let report) = panel.check { report.broken.map(\.source) } else { nil } }
+        func references() -> Set<String> { Set(panel.references.links.map(\.path)) }
+        try await waitUntil { broken() == ["[坏](没有.md)", "[差](readme.md)"] }
+        try await waitUntil { !panel.isSearching }
+        XCTAssertEqual(references(), ["斟酌笔记/甲.md", "斟酌笔记/乙.md"])
+
+        let files = FileManager.default
+        try Data().write(to: folder.appending(path: "没有.md"))
+        try files.moveItem(at: folder.appending(path: "甲.md"), to: folder.appending(path: "丙.md"))
+        try files.removeItem(at: folder.appending(path: "乙.md"))
+        await app.store.rescanAllWorkspacesAsync()
+        try await waitUntil { broken() == ["[差](readme.md)"] && references() == ["斟酌笔记/丙.md"] }
+        XCTAssertFalse(panel.isSearching, "再查的时候不转圈，旧的先留着")
+
+        for task in tasks { task.cancel() }
+        for task in tasks { await task.value }
+        try files.removeItem(at: folder.appending(path: "丙.md"))
+        await app.store.rescanAllWorkspacesAsync()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(references(), ["斟酌笔记/丙.md"], "面板关掉以后不再查")
+    }
+
+    /// 文稿还没载入完就打开面板：等它，不说成没有断链。查的途中和原件断开了，说查不了。
+    func testPanelWaitsForTheDocument() async throws {
+        let env = try makeFolderEnvironment()
+        let folder = try makeFolder(env, "Documents/斟酌笔记", ["稿.md": "[坏](没有.md)\n"])
+        let app = makeApp(env), panel = LinksPanel()
+        let release = await occupy(folder.appending(path: "稿.md"))
+        app.window.openFile("斟酌笔记/稿.md")
+        let task = Task { await panel.checkLinks(in: "斟酌笔记/稿.md", window: app.window) }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(panel.check, .running)
+        release.signal()
+        try await waitUntil { if case .done(let report) = panel.check { report.broken.count == 1 } else { false } }
+        let session = try await loadedSession("斟酌笔记/稿.md", in: app.window), moved = env.documents.appending(path: "移走的.md")
+        try FileManager.default.moveItem(at: folder.appending(path: "稿.md"), to: moved)
+        session.document.presentedItemDidMove(to: moved)
+        try await waitUntil { session.isDetached }
+        await app.store.rescanAllWorkspacesAsync()
+        try await waitUntil { panel.check == .unavailable }
+        task.cancel()
+        await session.discardAndCloseDocument()
+    }
+
+    /// 打不开的先说查不了，重新打开以后接着查；面板开着时正文改了，也再查一遍。
+    func testPanelRecoversAndFollowsTheText() async throws {
+        let env = try makeFolderEnvironment()
+        let folder = try makeFolder(env, "Documents/斟酌笔记", ["稿.md": "[坏](没有.md)\n"]), file = folder.appending(path: "稿.md")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        let app = makeApp(env), panel = LinksPanel()
+        app.window.openFile("斟酌笔记/稿.md")
+        let session = try XCTUnwrap(app.window.documentSession(for: "斟酌笔记/稿.md"))
+        try await waitUntil { session.loadError != nil }
+        let task = Task { await panel.checkLinks(in: "斟酌笔记/稿.md", window: app.window) }
+        try await waitUntil { panel.check == .unavailable }
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        session.retryOpening()
+        func broken() -> [String] { if case .done(let report) = panel.check { report.broken.map { "\($0.link.line) \($0.source)" } } else { [] } }
+        try await waitUntil { broken() == ["0 [坏](没有.md)"] }
+        session.applyExternalBatchReplacement("开头加了一段\n\n[坏](没有.md)\n\n[又坏](也没有.md)\n")
+        try await waitUntil { broken() == ["2 [坏](没有.md)", "4 [又坏](也没有.md)"] }
+        task.cancel()
+        await task.value
+    }
+
+    /// 每种断链怎么说。
+    func testReasonsReadWell() {
+        func words(_ target: String, _ reason: Reason, in document: String = "库/稿.md") -> String {
+            LinkCheck.BrokenLink(link: .init(href: "", kind: .link, line: 0, start: 0, length: 0), source: "", target: target, reason: reason)
+                .explanation(in: document)
+        }
+        XCTAssertEqual(words("库/图/没有.png", .noFile), "找不到“没有.png”")
+        XCTAssertEqual(words("iCloud:库/没有.md", .noFile, in: "iCloud:库/稿.md"), "找不到“没有.md”，可能尚未从iCloud同步")
+        XCTAssertEqual(words("库/readme.md", .wrongCase(actual: "库/README.md")), "大小写不一致，应为“README.md”")
+        XCTAssertEqual(words("库/readme", .wrongCase(actual: "库/README.md")), "大小写不一致，应为“README.md”")
+        XCTAssertEqual(words("库/Docs/a.md", .wrongCase(actual: "库/docs/a.md")), "大小写不一致，应为“docs/a.md”")
+        XCTAssertEqual(words("iCloud:readme.md", .wrongCase(actual: "iCloud:README.md"), in: "iCloud:稿.md"), "大小写不一致，应为“README.md”")
+        XCTAssertEqual(words("库/稿.md", .noAnchor("节")), "这一篇里没有标题“节”")
+        XCTAssertEqual(words("库/乙.md", .noAnchor("节")), "“乙.md”里没有标题“节”")
+    }
+
     // MARK: - 辅助
 
     private struct App {

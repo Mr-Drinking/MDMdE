@@ -1323,6 +1323,65 @@ final class MDMdERegressionTests: XCTestCase {
         app.navigationBars["大纲"].buttons.firstMatch.tap()
     }
 
+    /// 「更多」里的「链接」列出断链，点一行就回到正文；在文件列表里长按一篇选「查找引用」，列出引用它的文稿，点一行打开那一篇。
+    /// 分节标题不带数量（作者定）。
+    @MainActor
+    func testLinksPanelAndFindReferences() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        MDMdEUITestSupport.resetToStartPage(app)
+        let name = "链接回归\(Int(Date().timeIntervalSince1970) % 100_000)"
+        let create = app.buttons["新建文稿"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 4))
+        create.tap()
+        let nameField = app.alerts.textFields.firstMatch
+        XCTAssertTrue(nameField.waitForExistence(timeout: 3))
+        nameField.typeText(name + "\n")
+        let alert = app.alerts["新建文稿"]
+        if alert.waitForExistence(timeout: 1.5) { alert.buttons["创建"].tap() }
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 4))
+        sleep(1)
+        editor.tap()
+        editor.typeText("[坏](没有.md)和[好](欢迎使用斟酌.md)")
+        MDMdEUITestSupport.hittableButton("隐藏键盘", "完成", in: app)?.tap()
+
+        let more = app.buttons["更多"].firstMatch
+        XCTAssertTrue(more.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        more.tap()
+        let links = app.buttons["链接"].firstMatch
+        XCTAssertTrue(links.waitForExistence(timeout: 3))
+        links.tap()
+        let panel = app.navigationBars["链接"]
+        XCTAssertTrue(panel.waitForExistence(timeout: 4))
+        let broken = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "[坏](没有.md)、找不到“没有.md”、第")).firstMatch
+        XCTAssertTrue(broken.waitForExistence(timeout: 4), "刚写下、还没存盘的断链也要列出来")
+        for title in ["断链", "引用这一篇的文稿"] { XCTAssertTrue(app.staticTexts[title].exists, title) }
+        snap("links-panel")
+        broken.tap()
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 4), "点一行就收起面板")
+
+        MDMdEUITestSupport.showFileList(app)
+        fileListRow("欢迎使用斟酌.md", in: app).press(forDuration: 1.2)
+        let find = app.buttons["查找引用"].firstMatch
+        XCTAssertTrue(find.waitForExistence(timeout: 3))
+        find.tap()
+        let references = app.navigationBars["引用"]
+        XCTAssertTrue(references.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["引用“欢迎使用斟酌.md”的文稿"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts["断链"].exists)
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "、\(name).md、第")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 4))
+        snap("references-panel")
+        row.tap()
+        XCTAssertTrue(references.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(editor.waitForExistence(timeout: 4))
+        XCTAssertTrue((editor.value as? String)?.contains("[坏](没有.md)") == true, "打开的是引用它的那一篇")
+
+        MDMdEUITestSupport.showFileList(app)
+        deleteBySwipe("\(name).md", in: app)
+    }
+
     /// 验证文件面板分区标题（「本地工作区」）、「＋」菜单不再含「在iCloud新建文件夹」，以及打开文稿后文件树选中状态。
     @MainActor
     func testFileTreeSectionsAndToolbarMenu() {

@@ -370,6 +370,10 @@ enum ActiveSheet: Identifiable, Equatable {
     case settings
     case outline(String)
     case stats(String)
+    /// 一篇文稿的断链，和引用它的文稿。
+    case links(String)
+    /// 只看引用一个文件（文稿、图片、附件都行）的文稿。
+    case references(String)
     case movePicker(MoveRequest)
 
     var id: String {
@@ -377,6 +381,8 @@ enum ActiveSheet: Identifiable, Equatable {
         case .settings: return "settings"
         case .outline(let p): return "outline:\(p)"
         case .stats(let p): return "stats:\(p)"
+        case .links(let p): return "links:\(p)"
+        case .references(let p): return "references:\(p)"
         case .movePicker(let req): return "move:\(req.id.uuidString)"
         }
     }

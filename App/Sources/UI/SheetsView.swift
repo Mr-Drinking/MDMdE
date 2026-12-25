@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 辅助面板集合：设置、大纲（标出当前位置，点按跳到对应行）、文稿统计、移动到文件夹。非文本文件用系统的全屏快速查看（DialogPresenter）。
+// 辅助面板集合：设置、大纲（标出当前位置，点按跳到对应行）、文稿统计、移动到文件夹；「链接」在 LinksSheet.swift。
+// 非文本文件用系统的全屏快速查看（DialogPresenter）。
 // 共享与导出不再有中间页：菜单里的「共享…」直接弹系统共享表单（审计第五节）。
 
 import MarkdownCore
@@ -12,7 +13,7 @@ import UniformTypeIdentifiers
 
 struct SheetRouter: View {
     let sheet: ActiveSheet
-    /// 窄屏上统计、大纲先拉到半屏，还看得见正文；iPad 上半屏高的表单贴在窗口底下，只露出一小截内容，
+    /// 窄屏上统计、大纲、链接先拉到半屏，还看得见正文；iPad 上半屏高的表单贴在窗口底下，只露出一小截内容，
     /// 和「设置」一样用系统居中的表单
     let startsAtHalfHeight: Bool
     @Environment(WindowModel.self) private var model
@@ -25,6 +26,10 @@ struct SheetRouter: View {
             OutlineSheet(documentPath: path).presentationDetents(startsAtHalfHeight ? [.medium, .large] : [.large])
         case .stats(let path):
             DocumentStatsSheet(documentPath: path).presentationDetents(startsAtHalfHeight ? [.medium, .large] : [.large])
+        case .links(let path):
+            LinksSheet(path: path).presentationDetents(startsAtHalfHeight ? [.medium, .large] : [.large])
+        case .references(let path):
+            LinksSheet(path: path, onlyReferences: true).presentationDetents(startsAtHalfHeight ? [.medium, .large] : [.large])
         case .movePicker(let request):
             MovePickerSheet(request: request)
         }

@@ -308,6 +308,9 @@ struct MoreMenuButton: View {
                     Button("文稿统计", systemImage: "chart.bar.doc.horizontal") {
                         model.presentSheet(.stats(doc))
                     }
+                    Button("链接", systemImage: "link") {
+                        model.presentSheet(.links(doc))
+                    }
                     if model.showsEditor {
                         Button(model.showsLineNumbers ? "隐藏行号" : "显示行号", systemImage: "list.number") {
                             model.toggleLineNumbers()

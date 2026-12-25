@@ -54,6 +54,37 @@ final class LaunchStageTests: XCTestCase {
         try await waitUntil { app.window.documentSession(for: "Device:网盘/盘.md")?.isLoaded == true }
     }
 
+    /// 重新打开 App，当前页所在的外部文件夹还没扫到就打开「链接」面板：等着，扫到以后两节都有结果。
+    func testLinksPanelWaitsForTheFolder() async throws {
+        let env = try makeEnvironment()
+        let drive = try makeFolder(env, "外面/网盘", ["盘.md": "[坏](没有.md)\n", "引.md": "[盘](盘.md)\n"])
+        // 多放一些，重新找要花一会儿
+        for index in 0..<600 { try Data("说到了盘，没有链接。\n".utf8).write(to: drive.appending(path: "\(index).md")) }
+        try await firstRun(env) { window in
+            try await self.pick(drive, in: window)
+            window.openFile("Device:网盘/盘.md", inNewTab: true)
+        }
+        let stuck = try await StuckFolder(drive), app = makeApp(env), path = "Device:网盘/盘.md", panel = LinksPanel()
+        XCTAssertEqual(app.window.placeholder(for: path), .openingFolder)
+        let tasks = [
+            Task { await panel.checkLinks(in: path, window: app.window) }, Task { await panel.findReferences(to: path, in: app.shared) },
+        ]
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(panel.check, .running)
+        XCTAssertTrue(panel.isSearching)
+        // 列表读完了、引用还在重新找的那一会儿，也不能说没有
+        var saidNone = false
+        stuck.release()
+        try await waitUntil {
+            if !panel.isSearching, panel.references.links.isEmpty { saidNone = true }
+            return panel.references.links.map(\.path) == ["Device:网盘/引.md"] && !panel.isSearching
+        }
+        XCTAssertFalse(saidNone)
+        try await waitUntil { if case .done(let report) = panel.check { report.broken.count == 1 } else { false } }
+        for task in tasks { task.cancel() }
+        for task in tasks { await task.value }
+    }
+
     // MARK: - iCloud 一直没有结果
 
     /// 容器接上了，第一次扫描一直不回来：点里面的文稿、重新打开刚关掉的页都说正在连接，记录都在；

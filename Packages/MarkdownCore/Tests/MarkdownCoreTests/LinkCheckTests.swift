@@ -26,7 +26,7 @@ final class LinkCheckTests: XCTestCase {
         disk: [String: DiskPresence] = [:], others: [String: LinkAnalysis] = [:]
     ) async -> (broken: [String: Reason], unchecked: Int) {
         let report = await LinkCheck.report(
-            on: analysis(links, headings: headings, ids: ids), at: path, files: files, folders: folders,
+            on: analysis(links, headings: headings, ids: ids), of: "", at: path, files: files, folders: folders,
             presence: { paths in disk.filter { paths.contains($0.key) } },
             analyses: { paths in others.filter { paths.contains($0.key) } }
         )
@@ -48,6 +48,14 @@ final class LinkCheckTests: XCTestCase {
         ]
         for (href, path, expected) in cases {
             XCTAssertEqual(LinkDestination(href: href, in: path), expected, href)
+        }
+    }
+
+    func testFragmentOfALink() {
+        for (href, fragment) in [
+            ("b.md#节", "节"), ("b.md?plain=1#L5", "L5"), ("#a#b", "a#b"), ("b.md#", ""), ("b.md", nil), ("a%23b.md", nil), ("b.md#\u{FE0F}-设置", "\u{FE0F}-设置"),
+        ] as [(String, String?)] {
+            XCTAssertEqual(LinkDestination.fragment(of: href), fragment, href)
         }
     }
 
@@ -129,7 +137,7 @@ final class LinkCheckTests: XCTestCase {
 
     func testReportFollowsTheText() async {
         let report = await LinkCheck.report(
-            on: analysis([link("甲.md", at: 30), link("#乙", at: 20), link("丙.md", at: 10)]), at: "库/稿.md", files: ["库/稿.md"], folders: ["库"],
+            on: analysis([link("甲.md", at: 30), link("#乙", at: 20), link("丙.md", at: 10)]), of: "", at: "库/稿.md", files: ["库/稿.md"], folders: ["库"],
             presence: { Dictionary(uniqueKeysWithValues: $0.map { ($0, .absent) }) }, analyses: { _ in [:] }
         )
         XCTAssertEqual(report.broken.map(\.link.start), [10, 20, 30])

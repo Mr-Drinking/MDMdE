@@ -24,6 +24,26 @@ public struct LinkAnalysis: Equatable, Sendable, Decodable {
         /// 整个链接（`[文字](地址)`、`<a …>`）在正文里的位置。长度为 0 是没有找到，只知道在这一行上下。
         public let start: Int
         public let length: Int
+
+        public init(href: String, kind: Kind, line: Int, start: Int, length: Int) {
+            self.href = href
+            self.kind = kind
+            self.line = line
+            self.start = start
+            self.length = length
+        }
+
+        /// 在正文里原样的写法，给人看的：换行连同下一行行首的缩进、引用的 `>` 换成一个空格，太长的截断。没有找到位置的给地址。
+        /// `text` 是算出它的那份正文。
+        public func source(in text: NSString) -> String {
+            guard length > 0, start + length <= text.length else { return href }
+            let limit = 200
+            let range = text.rangeOfComposedCharacterSequences(for: NSRange(location: start, length: min(length, limit)))
+            // 后面没有别的字的 `>` 是 HTML 标签自己的收尾，要留着
+            let lineBreak = #"\s*\n(?:[\s>]*(?=[^\s>])|\s*)"#
+            return text.substring(with: range).replacingOccurrences(of: lineBreak, with: " ", options: .regularExpression)
+                + (range.length < length ? "…" : "")
+        }
     }
 
     public struct Anchor: Equatable, Hashable, Sendable, Decodable {
@@ -41,28 +61,38 @@ public struct LinkAnalysis: Equatable, Sendable, Decodable {
     public let links: [Link]
     public let anchors: [Anchor]
 
-    /// 链接里 `#` 后面那一段（可以是百分号编码）跳不跳得到，规则同预览的 `anchorTarget`：先按 `id` 找带 `user-content-` 前缀的，
-    /// 照原样的、转成小写的都算；再找 `id`、`name` 照原样的。标题在网页里的 `id` 都带这个前缀。
-    public func reaches(_ fragment: String) -> Bool {
-        if Self.needsNoAnchor(fragment) { return true }
+    /// 链接里 `#` 后面那一段（可以是百分号编码）跳到第几行（从 0 数），跳不到为空。
+    ///
+    /// 规则同预览的 `anchorTarget`：先按 `id` 找带 `user-content-` 前缀的，照原样的、转成小写的都算；再找 `id`、`name` 照原样的。
+    /// 标题在网页里的 `id` 都带这个前缀。都没有时，空的和 `top` 是页首，`L10` 是第 10 行。
+    public func line(of fragment: String) -> Int? {
         let id = fragment.removingPercentEncoding ?? fragment, prefix = Self.headingPrefix
-        let ids = [prefix + id, prefix + id.lowercased(), id]
-        let headings = ids.filter { $0.utf8.starts(with: prefix.utf8) }.map { String($0.unicodeScalars.dropFirst(prefix.unicodeScalars.count)) }
-        return anchors.contains { anchor in
-            let wanted = switch anchor.kind {
-            case .heading: headings
-            case .id: ids
-            case .name: [id]
+        // 网页逐码元比：同一个字的两种写法（NFC、NFD）跳不到，`==` 却当成一样
+        for name in [prefix + id, prefix + id.lowercased(), id].map(\.utf8) {
+            let heading = name.starts(with: prefix.utf8) ? name.dropFirst(prefix.utf8.count) : nil
+            let found = anchors.first { anchor in
+                switch anchor.kind {
+                case .heading: heading?.elementsEqual(anchor.id.utf8) == true
+                case .id: name.elementsEqual(anchor.id.utf8)
+                case .name: false
+                }
             }
-            // 网页逐码元比：同一个字的两种写法（NFC、NFD）跳不到，`==` 却当成一样
-            return wanted.contains { $0.utf8.elementsEqual(anchor.id.utf8) }
+            if let found { return found.line }
         }
+        let named = anchors.first { $0.kind == .name && $0.id.utf8.elementsEqual(id.utf8) }
+        return named?.line ?? Self.lineWithoutAnchor(fragment)
     }
 
-    /// 不看有哪些锚点就知道跳得到：空的和 `top` 是回到页首；`L10`、`L10-L20` 说的是第几行，不是标题，不查。
-    static func needsNoAnchor(_ fragment: String) -> Bool {
+    /// 跳不跳得到。
+    public func reaches(_ fragment: String) -> Bool { line(of: fragment) != nil }
+
+    /// 不用有锚点也跳得到的在哪一行：空的和 `top` 是页首；`L10`、`L10-L20` 说的就是第几行。别的为空。
+    static func lineWithoutAnchor(_ fragment: String) -> Int? {
         let id = fragment.removingPercentEncoding ?? fragment
-        return id.isEmpty || id.lowercased() == "top" || id.range(of: #"^L\d+(-L?\d+)?$"#, options: .regularExpression) != nil
+        if id.isEmpty || id.lowercased() == "top" { return 0 }
+        guard id.range(of: "^L[0-9]+(-L?[0-9]+)?$", options: .regularExpression) != nil else { return nil }
+        // 大得 `Int` 装不下的也是「很靠后」，跳的时候停在文末。封顶：再大的转成 `Double` 又转回来会溢出
+        return min(max(0, (Int(id.dropFirst().prefix(while: \.isNumber)) ?? .max) - 1), Int(Int32.max))
     }
 
     private static let headingPrefix = "user-content-"
@@ -78,6 +108,9 @@ public enum LinkDestination: Equatable, Sendable {
     case path(String, fragment: String?)
     /// 出了根文件夹，或者写得不像路径。App 看不到那里，说不出有没有。
     case unreachable
+
+    /// 链接里 `#` 后面那一段，没写为空。
+    public static func fragment(of href: String) -> String? { href.split(atFirst: "#").after }
 
     /// 路径的认法和点链接时是同一个（`WorkspacePath.resolveLink`）。
     public init(href: String, in documentPath: String) {

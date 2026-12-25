@@ -830,8 +830,8 @@ private struct FolderContextMenuItems: View {
 }
 
 // MARK: - 文件长按菜单
-// 整体照 0.1.3（作者要求换回，2026-12-10），去掉「打开方式」「预览」，加上收藏：拷贝、剪切、共享并排 →
-// 在“文件”中显示、收藏 → 粘贴、复制、在此目录… → 打开时间线 → 拷贝路径 → 重新命名、删除。
+// 整体照 0.1.3（作者要求换回，2026-12-10），去掉「打开方式」「预览」，加上查找引用、收藏：拷贝、剪切、共享并排 →
+// 在“文件”中显示、查找引用、收藏 → 粘贴、复制、在此目录… → 打开时间线 → 拷贝路径 → 重新命名、删除。
 
 private struct FileContextMenuItems: View {
     let path: String
@@ -883,6 +883,9 @@ private struct FileContextMenuItems: View {
                     Button("在“文件”中显示", systemImage: "folder") {
                         model.revealInFilesApp(path)
                     }
+                }
+                Button("查找引用", systemImage: "doc.text.magnifyingglass") {
+                    model.presentSheet(.references(path))
                 }
                 FavoriteMenuButton(path: path)
             }

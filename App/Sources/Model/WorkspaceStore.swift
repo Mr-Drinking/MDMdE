@@ -39,8 +39,8 @@ final class WorkspaceStore {
     /// 列表和索引刚一起换上。共享层在这一刻把外部文件夹的名字变化套给会话、标签页和收藏，再给收藏补记类型，
     /// 不在视图求值时写偏好。
     @ObservationIgnored var onIndexApplied: (() -> Void)?
-    /// 列表和索引换过几次。什么都没变的扫描不换。
-    @ObservationIgnored private(set) var indexRevision = 0
+    /// 列表和索引换过几次。什么都没变的扫描不换。照索引算出来的东西（「链接」面板）盯着它重算。
+    private(set) var indexRevision = 0
     /// 统一文件变化通道出口：每扫完一份，连同多了少了哪些文件上报（内部操作通过 `withSuppressedDiff` 过滤自己覆盖的路径）。
     @ObservationIgnored var onFileChanges: ((FileChangeBatch) -> Void)?
     @ObservationIgnored private var suppressedDiffTokens: [UUID: Set<String>] = [:]

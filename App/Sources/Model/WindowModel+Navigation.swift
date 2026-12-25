@@ -413,7 +413,9 @@ extension WindowModel {
         switch LocalLinkMatch.resolve(trimmed, from: sourcePath, files: store.files, folders: store.folders) {
         case .exact(let matched):
             // 打开现有文稿由会话池按冻结状态把关，不需要云端许可。编辑着、看着预览、并排着，打开的也一样
-            openFile(matched, display: currentDisplay, inNewTab: newTab)
+            openFile(matched, display: currentDisplay, inNewTab: newTab) { [weak self] tabID in
+                self?.followFragment(of: trimmed, inDocument: matched, tabID: tabID)
+            }
             return
         case .caseMismatch(let actualPath):
             request = PendingMissingLink(rawLink: trimmed, suggestedPath: nil, caseMismatchPath: actualPath, openInNewTab: newTab)
@@ -432,6 +434,22 @@ extension WindowModel {
         ask(.missingLink(request))
     }
 
+    /// 链接带着 `#标题` 时，等那一篇载入完再跳到那里。没有这个标题就说一声，停在上次看的地方。
+    private func followFragment(of link: String, inDocument path: String, tabID: UUID) {
+        fragmentJump?.cancel()
+        guard let fragment = LinkDestination.fragment(of: link) else { return }
+        fragmentJump = Task { [weak self] in
+            guard let self, let session = await openedSession(for: path, inTab: tabID),
+                  let analysis = await shared.linkAnalyzer.analysis(of: session.currentText),
+                  !Task.isCancelled, let tab = tabs.first(where: { $0.id == tabID }), existingSession(for: tab) === session
+            else { return }
+            guard let line = analysis.line(of: fragment) else {
+                return showToast("“\(WorkspacePath.name(of: path))”里没有标题“\(fragment.removingPercentEncoding ?? fragment)”。")
+            }
+            jumpToHeading(line: line, inDocument: path, tabID: tabID)
+        }
+    }
+
     /// 按钮保留弹出时的请求，换了账号也不改用新账号的位置。
     func confirmMissingLink(_ request: PendingMissingLink) {
         guard finishDialog(request.id) else { return }
@@ -447,7 +465,9 @@ extension WindowModel {
             return
         }
         if request.caseMismatchPath != nil {
-            openFile(path, display: currentDisplay, inNewTab: request.openInNewTab)
+            openFile(path, display: currentDisplay, inNewTab: request.openInNewTab) { [weak self] tabID in
+                self?.followFragment(of: request.rawLink, inDocument: path, tabID: tabID)
+            }
         } else {
             createDocumentAtFullPath(path, cloudPermit: request.cloudPermit)
         }

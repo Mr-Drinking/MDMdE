@@ -43,11 +43,12 @@ extension SharedAppStore {
     /// 一篇文稿里的断链，照它此刻的正文和文件索引算。没载入完、算不出来、途中关掉或者取消了为空。
     /// 和原件断开的、冻结的旧页也为空：它在的那个位置，现在放着的也许是别的文件夹、别的账号里的东西，查到的不算。
     func linkReport(for session: DocumentSession) async -> LinkCheck.Report? {
+        let text = session.currentText
         guard session.isLoaded, !session.isDetached, !session.isFrozen,
-              let analysis = await linkAnalyzer.analysis(of: session.currentText) else { return nil }
+              let analysis = await linkAnalyzer.analysis(of: text) else { return nil }
         let path = session.logicalPath
         let report = await LinkCheck.report(
-            on: analysis, at: path, files: store.files, folders: store.folders,
+            on: analysis, of: text, at: path, files: store.files, folders: store.folders,
             presence: { [store, linkCheckLimit] paths in await store.presenceOnDisk(of: paths, atMost: linkCheckLimit) },
             analyses: { [weak self] paths in await self?.linkAnalyses(of: paths) ?? [:] }
         )

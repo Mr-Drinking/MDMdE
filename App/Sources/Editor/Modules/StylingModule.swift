@@ -18,8 +18,8 @@ final class StylingModule: EditorModule {
 
     private var preferences: EditorPreferences
     private var typography: TypographyCache
-    /// 列表里各种缩进的段落样式，长文里不必每段都新建。`first`、`rest` 是首行和折行以后从哪儿起。
-    private struct Indent: Hashable { let lineHeight, first, rest: CGFloat }
+    /// 列表里各种缩进的段落样式，长文里不必每段都新建。`first`、`rest` 是首行和折行以后从哪儿起，`tabs` 是制表位挪多少。
+    private struct Indent: Hashable { let lineHeight, first, rest, tabs: CGFloat }
     private var indentStyles: [Indent: NSParagraphStyle] = [:]
     /// 列表前缀宽度，按前缀文字缓存（前缀种类有限）。
     private var prefixWidthCache: [String: CGFloat] = [:]
@@ -369,14 +369,20 @@ final class StylingModule: EditorModule {
         // 折行后的文字对齐到正文第一个字下方。编号比同一个列表里最宽的窄多少，这一项的每一行就往右挪多少，正文都从同一条竖线开始（ADR-002）
         let prefix = NSRange(location: 0, length: min(parsed.listContentStartUTF16 ?? 0, paragraph.length))
         let hanging = width(ofPrefix: (paragraph.string as NSString).substring(with: prefix))
-        let shift = parsed.numberGaps.reduce(0) { shift, gap in
-            let own = width(ofPrefix: gap.prefix)
-            return shift + gap.widest.reduce(own) { max($0, width(ofPrefix: $1)) } - own
+        let quotes = parsed.containerMarkers.filter { $0.kind == .quote }
+        /// 一共挪多少，其中整行一起挪的是多少，各个 `>` 后面空出多少
+        var shift: CGFloat = 0, lineShift: CGFloat = 0, spaces: [NSRange: CGFloat] = [:]
+        for gap in parsed.numberGaps {
+            let own = width(ofPrefix: gap.prefix), extra = gap.widest.reduce(own) { max($0, width(ofPrefix: $1)) } - own
+            shift += extra
+            // 列表外面有引用的，那一层的 `>` 不动
+            if let quote = quotes.prefix(gap.quotes).last { spaces[quote.range, default: 0] += extra } else { lineShift += extra }
         }
         guard hanging + shift > 0, let style = paragraph.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle else { return }
         paragraph.addAttribute(.font, value: typography.numberFont, range: prefix)
+        for (range, space) in spaces { paragraph.addAttribute(.tracking, value: space, range: range) }
         paragraph.addAttribute(
-            .paragraphStyle, value: indented(style, first: shift, rest: shift + hanging), range: NSRange(location: 0, length: paragraph.length)
+            .paragraphStyle, value: indented(style, first: lineShift, rest: shift + hanging, tabs: shift), range: NSRange(location: 0, length: paragraph.length)
         )
     }
 
@@ -390,16 +396,16 @@ final class StylingModule: EditorModule {
     }
 
     /// 换成首行从 `first`、折行以后从 `rest` 起，行高不变。
-    private func indented(_ style: NSParagraphStyle, first: CGFloat, rest: CGFloat) -> NSParagraphStyle {
+    private func indented(_ style: NSParagraphStyle, first: CGFloat, rest: CGFloat, tabs: CGFloat) -> NSParagraphStyle {
         // 过深的嵌套不再继续缩进，免得窄屏上正文被挤成一条（不按视图宽度算：离屏载入时宽度是 0）
-        let indent = Indent(lineHeight: style.minimumLineHeight, first: min(first, 180), rest: min(rest, 180))
+        let indent = Indent(lineHeight: style.minimumLineHeight, first: min(first, 180), rest: min(rest, 180), tabs: min(tabs, 180))
         if let cached = indentStyles[indent] { return cached }
         let indented = NSMutableParagraphStyle()
         indented.setParagraphStyle(style)
         indented.firstLineHeadIndent = indent.first
         indented.headIndent = indent.rest
-        // 制表位从栏的左边数，不会跟着首行缩进走。不一起挪，用 Tab 缩进的那几行就留在原处
-        indented.tabStops = style.tabStops.map { NSTextTab(textAlignment: $0.alignment, location: $0.location + indent.first) }
+        // 制表位从栏的左边数，不会跟着首行缩进、字距走。不一起挪，用 Tab 缩进的那几行就留在原处
+        indented.tabStops = style.tabStops.map { NSTextTab(textAlignment: $0.alignment, location: $0.location + indent.tabs) }
         if indentStyles.count > 256 { indentStyles.removeAll() }
         indentStyles[indent] = indented
         return indented

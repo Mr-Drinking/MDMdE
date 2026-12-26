@@ -1083,7 +1083,8 @@ final class EditorInteractionTests: XCTestCase {
             for lines in [
                 ["1. |甲", "8. |乙\(long)", "10. |丙", "11. |丁\(long)"], ["9)  |甲\(long)", " 10) |乙", "100) |丙\(long)", "1)\t|丁"],
                 ["9. |# 题\(long)", "10. |```", "    码", "    ```", "8. |[ ] 办", "7. |> 引"],
-                ["9. 外", "   1. |甲\(long)", "   10. |乙", "10. 外"], ["> 9. |甲\(long)", "> 10. |乙"],
+                ["9. 外", "   1. |甲\(long)", "   10. |乙", "10. 外"], ["> 9. |甲\(long)", "> 10. |乙"], [">\t9. |甲\(long)", ">\t10. |乙"],
+                ["> > 9. |甲\(long)", "> > 10. |乙"],
             ] {
                 let found = load(lines), line = try XCTUnwrap(found.first?.first)
                 XCTAssertGreaterThan(found.map(\.count).max() ?? 0, 1, "\(what)，没有折行 \(lines)")
@@ -1093,6 +1094,11 @@ final class EditorInteractionTests: XCTestCase {
             let nested = load(["|9. 外", "\t- |子", "|10. 外", "\t- |子"]).compactMap(\.first)
             XCTAssertGreaterThan(nested[0], nested[2] + 4, "\(what)，9 要让出一位")
             XCTAssertEqual(nested[1] - nested[0], nested[3] - nested[2], accuracy: 0.5, what)
+            // 引用里的列表，`>` 留在原处，竖着一条线
+            let quotes = load(["|> 9. 甲", "|> 接着", "|>", "|>    > 引", "|> 10. 乙", "|> 字"]).compactMap(\.first)
+            for place in quotes { XCTAssertEqual(place, quotes[0], accuracy: 0.5, "\(what)，\(quotes)") }
+            let inner = load(["> 9. 外", ">    > 1. |甲", ">    > 10. |乙", "> 10. 外"]).compactMap(\.first)
+            XCTAssertEqual(inner[0], inner[1], accuracy: 0.5, "\(what)，引用里的列表里再套一层")
 
             // 打出第 10 项，前面九项当场跟着让；删掉又回到原处
             let nine = (1...9).map { "\($0). |\($0 == 5 ? long : "甲")" }, before = load(nine), end = view.endOfDocument

@@ -23,8 +23,16 @@ final class NumberedListTests: XCTestCase {
             }
         }
 
-        func shift(_ parsed: ParsedParagraph) -> Int {
-            parsed.numberGaps.reduce(0) { $0 + $1.widest.map(width).max()! - width($1.prefix) }
+        func width(_ gap: NumberGap) -> Int { gap.widest.map(width).max()! - width(gap.prefix) }
+
+        func shift(_ parsed: ParsedParagraph) -> Int { parsed.numberGaps.reduce(0) { $0 + width($1) } }
+
+        /// 屏幕上看到的样子，让出来的格子画成 `·`：在行首，列表外面有引用的在那一层的 `>` 后面。
+        func picture(_ line: String, _ parsed: ParsedParagraph) -> String {
+            let quotes = parsed.containerMarkers.filter { $0.kind == .quote }, shown = NSMutableString(string: line)
+            let places = parsed.numberGaps.map { gap in (quotes.prefix(gap.quotes).last.map { NSMaxRange($0.range) } ?? 0, width(gap)) }
+            for (place, count) in places.sorted(by: { $0.0 > $1.0 }) { shown.insert(String(repeating: "·", count: count), at: place) }
+            return shown as String
         }
     }
 
@@ -39,7 +47,7 @@ final class NumberedListTests: XCTestCase {
         }
     }
 
-    /// 屏幕上看到的样子，一个字占一格。左边是源码，往右挪了几格，前面就有几个 `·`。
+    /// 屏幕上看到的样子，一个字占一格，去掉 `·` 就是源码。
     func testNumbersLineUp() {
         for (what, picture) in [
             ("一位和两位", ["·8. 甲", "·9. 乙", "10. 丙", "11. 丁"]),
@@ -58,8 +66,12 @@ final class NumberedListTests: XCTestCase {
             ("套着的几层加起来", ["·9. 甲", "··   1. 一", "··      接着", "·   10. 二", "·       接着", "10. 乙", "·    1. 一", "    10. 二"]),
             ("只有里面的要挪", ["1. 甲", "·   1. 一", "   10. 二", "2. 乙"]),
             ("中间隔着项目符号", ["·9. 甲", "·   - 子项", "··     1. 一", "·     10. 二", "10. 乙"]),
-            ("引用里", ["·> 9. 甲", "·> 接着", "·>", "> 10. 乙", "", "9. 丙"]),
+            // 列表外面的 `>` 不动，竖着一条线。没写 `>` 的那一行没有地方让，整行挪
+            ("引用里", [">· 9. 甲", ">· 接着", ">·", "> 10. 乙", "", "9. 丙"]),
+            ("引用里接着写，没有大于号", [">· 9. 甲", "·接着", "> 10. 乙"]),
+            ("两层引用里接着写，少一个大于号", ["> >· 9. 甲", ">· 接着", "> > 10. 乙"]),
             ("引用在列表里面", ["·9. > 甲", "·   > 乙", "10. 丙"]),
+            ("引用里的列表里还有引用", [">· 9. 甲", ">·", ">·    >· 1. 一", ">·    > 10. 二", "> 10. 乙"]),
             // 行首、编号后面多打了空格，正文照样在一条线上
             ("空格多少不一样", [" 8. 甲", "9.  乙", "10. 丙", "·7. 丁"]),
             ("最宽的是空格多的那一项", ["··1. 甲", "2.   乙", "·10. 丙"]),
@@ -72,7 +84,7 @@ final class NumberedListTests: XCTestCase {
             ("外面的标记写在同一行", ["[^a]: 9. 甲", "·    10. 乙"]),
         ] {
             let text = picture.map { $0.replacingOccurrences(of: "·", with: "") }.joined(separator: "\n"), font = Font()
-            XCTAssertEqual(paragraphs(text).map { String(repeating: "·", count: font.shift($0.parsed)) + $0.line }, picture, what)
+            XCTAssertEqual(paragraphs(text).map { font.picture($0.line, $0.parsed) }, picture, what)
         }
     }
 

@@ -16,6 +16,8 @@
 - 导航栏的大标题（含 `.inlineLarge`）只能在导航栏边距处，挪不动：放进 `ToolbarItem(placement: .title)` 会被居中、系统还另起一行画大标题；
   留着标题再 `.toolbar(removing: .title)` 去不掉，`.topBarLeading` 的项反被挤到右边。要对齐别的东西，就不设系统标题，
   在 `.topBarLeading` 放自己的字（`.sharedBackgroundVisibility(.hidden)`，字要 `.fixedSize()`，否则只给约 36pt 宽、被裁掉）。
+- `List(.insetGrouped)`把每一节的行都照半径26点的圆角卡片裁，行没有底色（`.listRowBackground(Color.clear)`）、边距清零也照裁：贴着左下角的字缺一角，玻璃卡片的描边、阴影全没了。
+  不是卡片的东西（大标题、横幅）放进节的`header`，那里不裁，可以只有`header`没有行。里面没写字号的图标会跟着分区标题变大，补`.font(.body)`（iOS 27.3模拟器，`StartPageView`）。
 - 按钮里的 `.foregroundStyle(.primary)` 是相对当前前景样式的层级，在列表行按钮里等于强调色，文字会变蓝；要黑字用 `Color.primary`。
 - 往下滚时整条导航栏收起、反向滚就恢复（「查找」的效果），用 iOS 27 的 `toolbarMinimizationBehavior(.onScrollDown, for: .navigationBar)`，sheet 里也能用。
 - SwiftUI 的 `ShareLink` 放进 `.contextMenu` 里的 `ControlGroup` 时点击没有任何反应（iOS 27.2 iPhone 与 iPad 模拟器均复现；2026-12-15 iOS 27.3 `iPhone 18 Pro` 模拟器最小复现中，传 `String` 以及在 `sheet` / `NavigationStack` / `List(.sidebar)` 内传真实文件或文件夹 `URL` 均已能弹出 `ActivityListView`，但 iPad、完整 `PersistentFileSheet` 嵌套与真机未验证）。

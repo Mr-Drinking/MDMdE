@@ -76,6 +76,9 @@ struct StartPageView: View {
     /// 自己画的卡片（总览里的替身、文稿统计）的圆角：和 iOS 27 分组列表的分区一样大，连续曲率。
     static let cardCornerRadius: CGFloat = 26
 
+    /// 大标题、标语和各分区的标题离卡片左边多远。都用这一个，左边对齐成一条线（作者定）。
+    private static let headingIndent: CGFloat = 4
+
     /// 起始页、搜索结果的卡片怎么摆。`safeArea`：左右的安全区（横屏刘海、iPad 浮动边栏）；`width`：去掉它们以后的宽度。最宽 720pt，再宽就居中。
     static func cardMargins(in width: CGFloat, safeArea: EdgeInsets, isRegularWidth: Bool) -> EdgeInsets {
         let margin = max(isRegularWidth ? 28 : 16, (width - 720) / 2)
@@ -84,30 +87,30 @@ struct StartPageView: View {
 
     var body: some View {
         List {
+            // 横幅、大标题和标语放在标题区，不当成一行：列表的行都照圆角卡片裁，没有底色也裁，
+            // 标语第一个字的左下角、横幅玻璃的描边和阴影会被切掉
             if model.shared.isICloudRecoveredAwaitingReload {
-                Section { ICloudRecoveryBannerView().modifier(BareRow()) }
-            }
-
-            Section {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("斟酌")
-                        .font(.largeTitle.bold())
-                        .accessibilityAddTraits(.isHeader)
-                        .padding(.leading, 4)
-                    Text("字斟句酌，纯Markdown写作。")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        // 和分区标题对齐
-                        .padding(.leading, 20)
+                Section {} header: {
+                    ICloudRecoveryBannerView()
+                        .font(.body)
+                        .listRowInsets(EdgeInsets())
                 }
-                .padding(.top, 8)
-                .modifier(BareRow())
+                .listSectionSpacing(14)
             }
-            .listSectionSpacing(14)
 
             // 两张卡片上下各占一行（作者定，2026-12-10）：并排时窄屏上「打开文件夹…」放不下
             Section {
                 startAction("新建文稿", symbol: "square.and.pencil", tint: .blue) { model.requestCreateDocument() }
+            } header: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("斟酌")
+                        .font(.largeTitle.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    Text("字斟句酌，纯Markdown写作。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .listRowInsets(EdgeInsets(top: 8, leading: Self.headingIndent, bottom: 13, trailing: 0))
             }
             .listSectionSpacing(12)
             Section {
@@ -156,6 +159,7 @@ struct StartPageView: View {
                                 symbol: model.kind(of: tab).symbol, isDimmed: isDimmed
                             )
                         }
+                        .documentRowInsets()
                         .accessibilityValue(
                             isDimmed ? "iCloud不可用" : tab.currentPage.isPreviewTab ? model.kind(of: tab).label : ""
                         )
@@ -180,22 +184,24 @@ struct StartPageView: View {
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
     }
 
-    /// 分区标题，右边可带「清除」。
+    /// 分区标题，右边可带「清除」。连上系统给的上下留白，正常字号下高 44pt，和系统 App 的一样；字调小了也不矮于 44pt，「清除」才好点。
     private func header(_ title: String, clear: (() -> Void)? = nil) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(title).accessibilityAddTraits(.isHeader)
             Spacer()
             if let clear {
-                // 点按区不小于 44pt（审计第四节 P2）
+                // 点按区盖满标题这一条，不小于 44pt（审计第四节 P2）。多出来的伸进留白里，不把标题撑高
                 Button("清除") { withAnimation(.snappy(duration: 0.2), clear) }
                     .font(.body)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(minWidth: 44, minHeight: 48)
                     .contentShape(Rectangle())
+                    .padding(.vertical, -14)
                     .accessibilityLabel("清除\(title)")
             }
         }
-        // 没有「清除」的也一样高
-        .frame(minHeight: 44)
+        .frame(minHeight: 24)
+        // 系统默认往里缩 20pt
+        .listRowInsets(.leading, Self.headingIndent)
     }
 
     private func startAction(_ title: String, symbol: String, tint: Color, action: @escaping () -> Void) -> some View {
@@ -224,17 +230,6 @@ struct StartPageView: View {
     }
 }
 
-/// 列表里不要卡片底色、不留边距的一行：大标题、横幅。
-private struct BareRow: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-    }
-}
-
 /// 起始页、搜索结果里的一篇文稿或一个文件夹。长按菜单就是文件面板里的那一份（作者定），要加减菜单项改那里。
 struct DocumentRow: View {
     let path: String
@@ -259,7 +254,13 @@ struct DocumentRow: View {
                 FileContextMenuItems(path: path, anchor: anchor)
             }
         }
+        .documentRowInsets()
     }
+}
+
+private extension View {
+    /// 文稿那一行上下各留 10pt，每行高 60pt，照「备忘录」（作者定）。系统默认各留 15pt。
+    func documentRowInsets() -> some View { listRowInsets(.vertical, 10) }
 }
 
 /// 一行的样子：图标、名称，下面一行灰色的文件夹图标加所在文件夹（照「备忘录」列表）。

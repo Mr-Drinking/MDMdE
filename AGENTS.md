@@ -33,7 +33,7 @@ xcodegen generate && xcodebuild -scheme MDMdE -destination 'generic/platform=iOS
 node --test scripts/cla.test.mjs scripts/third-party-notices.test.mjs && node scripts/third-party-notices.mjs --check
 ```
 
-模拟器按[测试与验收](docs/testing.md)选方案，发布前跑全量。
+模拟器只跑和改动有关的测试，选法见[测试与验收](docs/testing.md)。发TestFlight前不另外加跑。
 
 核对现有预览产物（首次安装WebKit和更新产物见[预览前端](Web/Preview/README.md#构建与验证)）。
 

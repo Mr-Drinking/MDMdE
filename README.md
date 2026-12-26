@@ -56,7 +56,7 @@ DEVELOPMENT_TEAM = 你的团队ID
 (cd spikes/03-language-service && npm ci && node build.mjs && node test/bare-vm.test.mjs 1000)
 ```
 
-模拟器分组、真机检查和发布前的命令见[测试与验收](docs/testing.md)。更新预览产物的步骤见[预览前端](Web/Preview/README.md)。`./scripts/bootstrap.sh`检查工具、运行逻辑包和语言服务测试，并核对第三方声明、预览产物和语言服务产物。WebKit回归单独运行。
+模拟器分组、真机检查和全量验收的命令见[测试与验收](docs/testing.md)。更新预览产物的步骤见[预览前端](Web/Preview/README.md)。`./scripts/bootstrap.sh`检查工具、运行逻辑包和语言服务测试，并核对第三方声明、预览产物和语言服务产物。WebKit回归单独运行。
 
 ## 关键设计决定
 
@@ -100,7 +100,7 @@ MDMdE/
 │   ├── pitfalls.md           系统框架与依赖里踩过的坑的目录
 │   ├── pitfalls/             按区域分篇的坑（编辑器排版、键盘、文件、Swift 与系统接口等）
 │   ├── known-issues.md       已知问题与观察项
-│   ├── testing.md            日常测试与发布前验收
+│   ├── testing.md            日常测试与全量验收
 │   ├── roadmap.md            三个阶段与上架计划
 │   ├── safari-tabs.md        主界面与 Safari 式标签页设计
 │   ├── feature-backlog.md    后续功能排期

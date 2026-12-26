@@ -2,9 +2,10 @@
 
 ## 日常怎么选
 
-- 改一处，先跑直接受影响的用例。改纯逻辑收尾跑`./scripts/test-core.sh quick`。改App时按下面的方案选模型用例，界面改动还要在模拟器构建。
+- 改一处，先跑直接受影响的用例。改纯逻辑收尾跑`./scripts/test-core.sh quick`。改App时按下面的方案选模型用例。改到哪块界面，就跑对应的[界面用例](#界面回归)，并在模拟器构建。
 - 涉及读写用户数据、权限、并发、严重回归或共用测试工具，跑`./scripts/test-core.sh full`，按[随机序列](#随机序列)给受影响的组加量，系统接线另跑。反向核对见[工程约定](../AGENTS.md)规则19。
-- 发布前或改动牵连很广时跑全量。下面的逻辑包、脚本、前端、两台模拟器上的完整方案、构建和产物都要过，不能有源码警告。提交说明写明跑了哪档、失败或跳过了什么、真机还有什么没验证。
+- 发TestFlight前不另外加跑。改动牵连很广，或者上架App Store前，才跑全量：下面的逻辑包、脚本、前端、两台模拟器上的完整方案、构建和产物都要过，不能有源码警告。
+- 提交说明写明跑了哪些、失败或跳过了什么、真机还有什么没验证。
 
 ## 真机验收
 
@@ -74,7 +75,7 @@ node scripts/test-simulator.mjs Interaction "$ipad_id"
 
 用到[系统剪贴板](pitfalls/clipboard-drag-and-files.md)的测试只在一台上串行跑，另一台可以同时跑`Models`。
 
-新模型用例自动进`Models`。需要交互环境的，类名或`类名/方法名()`同时放进`Config/Interaction.xctestplan`的`selectedTests`和`Config/Models.xctestplan`的`skippedTests`。只有个别方法要开窗口或写剪贴板时单列方法。调整分组、增删或改名后，以及发布前，让Xcode枚举一次，核对两组合起来恰好是全部模型用例：
+新模型用例自动进`Models`。需要交互环境的，类名或`类名/方法名()`同时放进`Config/Interaction.xctestplan`的`selectedTests`和`Config/Models.xctestplan`的`skippedTests`。只有个别方法要开窗口或写剪贴板时单列方法。调整分组、增删或改名后，以及跑全量时，让Xcode枚举一次，核对两组合起来恰好是全部模型用例：
 
 ```bash
 node scripts/test-simulator.mjs check "$iphone_id"
@@ -84,7 +85,14 @@ node scripts/test-simulator.mjs check "$iphone_id"
 
 ## 界面回归
 
-发布前两台各跑一次`Full`，不要并发。界面回归类是`MDMdEUITests/MDMdERegressionTests`，有的只在iPhone上跑，有的只在iPad上跑，两台合起来每条至少过一次。`MDMdEScenarioTests`是按脚本截图的工具，没给脚本时会跳过，不计入回归。iPad边栏改名另跑五轮：
+类是`MDMdEUITests/MDMdERegressionTests`，有的只在iPhone上跑，有的只在iPad上跑。平时只跑改到的那几条：
+
+```bash
+node scripts/test-simulator.mjs Full "$iphone_id" \
+  -only-testing:MDMdEUITests/MDMdERegressionTests/testCollapsedFileSheetShowsFiveButtons
+```
+
+跑全量时两台先后各跑一次`Full`，不要并发，两台合起来每条至少过一次。`MDMdEScenarioTests`是按脚本截图的工具，没给脚本时会跳过，不计入回归。iPad边栏改名另跑五轮：
 
 ```bash
 node scripts/test-simulator.mjs Full "$iphone_id"

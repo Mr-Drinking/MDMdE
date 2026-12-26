@@ -46,7 +46,7 @@ final class StylingModule: EditorModule {
         }
     }
 
-    /// 排版属性缓存（仅在字号、行高倍数、行号开关或动态字体变化时重建）。
+    /// 排版属性缓存（仅在字号、行号开关或动态字体变化时重建）。
     /// 字重照预览（作者定）：标题和加粗是半粗（600），提示块的标题是中等（500），别处是常规。
     private struct TypographyCache {
         let baseFont: UIFont
@@ -97,22 +97,14 @@ final class StylingModule: EditorModule {
             self.headingItalicFonts = headings.map { text($0.pointSize, .semibold, isItalic: true) }
             self.codeFonts = codeFonts
 
-            let multiple = CGFloat(style.lineHeightMultiple)
-            let bodyHeight = (Self.systemBodyLineHeight(scaledTo: pointSize) * multiple).rounded()
-            self.bodyParagraphStyle = Self.fixedLineHeight(bodyHeight)
-            self.headingParagraphStyles = headings.map { font in
-                let h = (Self.systemBodyLineHeight(scaledTo: font.pointSize) * multiple).rounded()
-                return Self.fixedLineHeight(max(bodyHeight, h))
+            self.bodyParagraphStyle = Self.fixedLineHeight(CGFloat(SemanticStyle.lineHeight(bodySize: Double(pointSize))))
+            self.headingParagraphStyles = (1...6).map {
+                Self.fixedLineHeight(CGFloat(style.headingLineHeight(level: $0, bodySize: Double(pointSize))))
             }
         }
 
         /// 用 `font` 的文字里，代码用什么字体。
         func codeFont(in font: UIFont) -> UIFont { codeFonts[font] ?? font }
-
-        private static func systemBodyLineHeight(scaledTo pointSize: CGFloat) -> CGFloat {
-            let body = UIFont.preferredFont(forTextStyle: .body)
-            return (body.lineHeight + body.leading) * pointSize / body.pointSize
-        }
 
         private static func fixedLineHeight(_ height: CGFloat) -> NSParagraphStyle {
             let para = NSMutableParagraphStyle()
@@ -175,7 +167,7 @@ final class StylingModule: EditorModule {
         }
         applyBaseTextViewProperties(updatingFont: layoutChanged)
         if layoutChanged {
-            // 字号、行高或行号变了，整篇重套显示属性；结构缓存（ParagraphIndex）完全复用，只重新生成显示副本
+            // 字号或行号变了，整篇重套显示属性；结构缓存（ParagraphIndex）完全复用，只重新生成显示副本
             structure.restyleEntireDocument()
         } else if old.theme != newPreferences.theme {
             // 仅切换深浅色时颜色由系统动态解析，只重套视口附近，避免长文滚动位置乱跳（审计第十节第 4 部分）
@@ -196,7 +188,6 @@ final class StylingModule: EditorModule {
         if updatingFont || textView.font != typography.baseFont {
             textView.font = typography.baseFont
         }
-        textView.lineHeightMultiple = CGFloat(preferences.lineHeightMultiple)
         textView.bodyLineHeight = typography.bodyParagraphStyle.minimumLineHeight
         textView.overrideUserInterfaceStyle = preferences.theme.uiStyle
         switch preferences.theme {

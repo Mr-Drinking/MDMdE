@@ -58,6 +58,8 @@ npm test
   打进来的包许可证不在 `AGENTS.md` 第 5 条的白名单里、或者包里没有许可证文本，构建失败（生成器在 `scripts/third-party-notices.mjs`）。
 - 渲染：`MDPreview.render(markdown, { line })`；编辑器滚动时：`MDPreview.scrollToLine(line)`，`line` 可带小数。
 - 转屏、改窗口大小、开关边栏不用原生端管位置：正文那一栏变宽变窄时，页面自己滚回原来那一行，也不会当成人滚的上报。
+- 正文宽度：`MDPreview.setMaxTextWidth(px)`，一行字最宽多少，和编辑区一样；不调就是设置里默认的那一档。
+- 留白：`MDPreview.setContentInsets(top, bottom, anchorOffset, left, right, spaceAfterEnd)`。`anchorOffset`是滚到某一行时那一行停在哪，`top`比它多出来的是文首另外空着的，只有停在最顶时看得到；换算行号时算在正文开头那一行里。
 - 从大纲跳到标题：先`scrollToLine(line)`，紧接着`MDPreview.flashHeading(line)`让那一行的标题弹一下，样子照系统查找的气泡，过后自己收掉。不是标题的行不弹。
 - 断链检查和反向链接用`dist/links.js`（源码`src/links.mjs`）：`MDLinks.analyze(markdown)`交回一段JSON，列出链接、各在哪儿、有哪些锚点、标题各在哪一行（从大纲里删掉一节以前核对用）。
   App在`JSContext`里跑，那里没有`document`、`URL`、`setTimeout`，网页不加载它。解析规则在`src/markdown.mjs`，和预览共用：加语法扩展改这一处，`test/verify.mjs`第10节核对两边认得一样。

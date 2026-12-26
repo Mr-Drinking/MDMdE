@@ -463,13 +463,14 @@ final class PreviewTabTests: XCTestCase {
             let headings = headings()
             return model.readingLine(inDocument: env.docA).flatMap { OutlineScanner.headingIndex(atLine: $0, in: headings) }.map { headings[$0].title }
         }
-        /// 网页顶上正好是哪个标题
+        /// 网页顶上正好是哪个标题。停在最顶时是第一个，它上面还空着文首的留白
         func onTop() async throws -> String? {
             _ = try await settledScrollY(web)
             return try await web.callAsyncJavaScript(
                 """
                 const anchor = Number(document.documentElement.dataset.scrollAnchorOffset || 0);
-                return [...document.querySelectorAll('#content h1')].find((h) => Math.abs(h.getBoundingClientRect().top - anchor) < 3)?.textContent.trim() ?? null;
+                const top = window.scrollY === 0 ? parseFloat(getComputedStyle(document.getElementById('content')).paddingTop) : anchor;
+                return [...document.querySelectorAll('#content h1')].find((h) => Math.abs(h.getBoundingClientRect().top - top) < 3)?.textContent.trim() ?? null;
                 """, arguments: [:], in: nil, contentWorld: .page
             ) as? String
         }
@@ -1035,8 +1036,9 @@ final class PreviewTabTests: XCTestCase {
         try await assertIndicator(.black, onDark: false, in: web, "跟随系统，系统换回浅色")
     }
 
-    /// 手机上编辑区和预览的字左边对齐、每行放得下的字一样多：来回切换时正文不往旁边挪，纯中文的段落也不重新换行。
-    func testTextStaysPutBetweenEditorAndPreviewOnPhones() async throws {
+    /// 编辑区和预览的字左边对齐、每行放得下的字一样多：来回切换时正文不往旁边挪，纯中文的段落也不重新换行。
+    /// 手机上两边都离屏幕边16点；宽屏上都不超过设置里的「正文宽度」，换一档一起变。
+    func testTextStaysPutBetweenEditorAndPreview() async throws {
         let env = try await makeEnvironment()
         env.first.openFile(env.docA, display: .preview)
         let session = try XCTUnwrap(env.first.documentSession(for: env.docA))
@@ -1047,25 +1049,65 @@ final class PreviewTabTests: XCTestCase {
         let web = try await waitForPreview(in: window, containing: "甲文第1段")
         let editor = try XCTUnwrap(Self.first(UITextView.self, in: window), "只看预览时编辑区也在")
         let character = ("国" as NSString).size(withAttributes: [.font: try XCTUnwrap(editor.font)]).width
-        for width in [375, 390, 402, 440] as [CGFloat] {
+        for (width, limit) in [(375, 700), (390, 700), (402, 700), (440, 700), (834, 700), (834, 600), (1194, 820), (1194, 2000), (1194, 700)] as [(CGFloat, Double)] {
             window.frame = CGRect(x: 0, y: 0, width: width, height: 812)
+            env.shared.editorPreferences.maxLineWidth = limit
             window.layoutIfNeeded()
+            // 左边在哪儿只看宽度和「正文宽度」：两边都量到了才比
+            let textWidth = min(Double(width) - 32, limit - 10)
+            let expected = (textWidth / character).rounded(.down) * character
             var page: [Double] = []
             let deadline = Date().addingTimeInterval(5)
-            while page.first != Double(width) || editor.bounds.width != width, Date() < deadline {
+            while page.first != Double(width) || editor.bounds.width != width || abs((page.last ?? 0) - expected) > 1, Date() < deadline {
                 try await Task.sleep(for: .milliseconds(50))
                 page = try await web.callAsyncJavaScript(
                     """
                     const a = document.getElementById('content'), s = getComputedStyle(a), left = parseFloat(s.paddingLeft);
-                    return [a.clientWidth, left, a.clientWidth - left - parseFloat(s.paddingRight)];
+                    return [window.innerWidth, a.getBoundingClientRect().left + left, a.clientWidth - left - parseFloat(s.paddingRight)];
                     """, arguments: [:], in: nil, contentWorld: .page
                 ) as? [Double] ?? []
             }
             XCTAssertEqual(page.first, Double(width), "网页没换到这个宽度")
             guard page.count == 3 else { return }
-            XCTAssertEqual(editor.textContainerInset.left + editor.textContainer.lineFragmentPadding, page[1], accuracy: 0.6, "宽\(width)，左边没对齐")
+            let what = "宽\(width)，正文宽度\(limit)"
+            XCTAssertEqual(page[2], expected, accuracy: 1, "\(what)，预览一行的宽度")
+            XCTAssertEqual(editor.textContainerInset.left + editor.textContainer.lineFragmentPadding, page[1], accuracy: 0.6, "\(what)，左边没对齐")
             let editorText = editor.textContainer.size.width - 2 * editor.textContainer.lineFragmentPadding
-            XCTAssertEqual((editorText / character).rounded(.down), (page[2] / character).rounded(.down), "宽\(width)，每行的字数不一样")
+            XCTAssertEqual((editorText / character).rounded(.down), (page[2] / character).rounded(.down), "\(what)，每行的字数不一样")
+        }
+    }
+
+    /// 停在最顶时，编辑区和预览的第一行一样高，切换时不上下挪。预览的第一行离顶栏至少16点：顶栏后面的虚化一直画着，
+    /// 再近字顶就糊了（iOS 27.3 模拟器，16点起和没有虚化时一样）。开头是大标题、小标题、正文都一样。
+    func testFirstLineSitsAtTheSameHeightInEditorAndPreview() async throws {
+        for (text, selector, size) in [("# 大标题", "h1", 34.0), ("### 小标题", "h3", 21.25), ("正文", "p", 17)] {
+            let env = try await makeEnvironment()
+            try Data("\(text)开头\n\n\(longText("甲"))".utf8).write(to: try XCTUnwrap(env.store.url(for: env.docA)))
+            env.first.openFile(env.docA, display: .preview)
+            let session = try XCTUnwrap(env.first.documentSession(for: env.docA))
+            try await waitUntil { session.isLoaded }
+            let window = try host(env.first)
+            defer { window.isHidden = true }
+            let web = try await waitForPreview(in: window, containing: "甲文第1段")
+            let editor = try XCTUnwrap(Self.first(UITextView.self, in: window), "只看预览时编辑区也在")
+            _ = try await settledScrollY(web)
+            // 网页里一行字的方框上下正好是字体的上沿、下沿
+            let raw = try await web.callAsyncJavaScript(
+                """
+                const range = document.createRange(), first = document.querySelector('#content > ' + selector);
+                range.selectNodeContents(first);
+                return [first.getBoundingClientRect().top, range.getBoundingClientRect().bottom];
+                """, arguments: ["selector": selector], in: nil, contentWorld: .page
+            )
+            let page = try XCTUnwrap(raw as? [Double])
+            XCTAssertGreaterThanOrEqual(page[0], 16, "\(text)")
+            let previewBaseline = page[1] + UIFont.systemFont(ofSize: size).descender
+            let layout = try XCTUnwrap(editor.textLayoutManager)
+            layout.ensureLayout(for: NSTextRange(location: layout.documentRange.location))
+            let fragment = try XCTUnwrap(layout.textLayoutFragment(for: layout.documentRange.location))
+            let line = try XCTUnwrap(fragment.textLineFragments.first)
+            let editorBaseline = editor.textContainerInset.top + fragment.layoutFragmentFrame.minY + line.typographicBounds.minY + line.glyphOrigin.y
+            XCTAssertEqual(previewBaseline, editorBaseline, accuracy: 1.5, "\(text)")
         }
     }
 

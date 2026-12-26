@@ -335,10 +335,10 @@ final class EditorPlaceTests: XCTestCase {
         }
     }
 
-    /// 在屏幕上改字号、行高，开行号：整篇重排，顶端还是原来那一行。
+    /// 在屏幕上改字号、开行号：整篇重排，顶端还是原来那一行。
     func testChangingTextSizeKeepsTheTopLine() async throws {
         let steps: [(String, (inout EditorPreferences) -> Void)] = [
-            ("放大字号", { $0.fontSizeOffset = 5 }), ("放宽行高", { $0.lineHeightMultiple += 0.4 }), ("打开行号", { $0.showsLineNumbers = true }),
+            ("放大字号", { $0.fontSizeOffset = 5 }), ("打开行号", { $0.showsLineNumbers = true }),
             ("缩回字号", { $0.fontSizeOffset = -2 }),
         ]
         for (name, text, line) in [("600行", Self.short, 300), ("10万字", Self.long, 800)] {
@@ -372,6 +372,21 @@ final class EditorPlaceTests: XCTestCase {
             page.change(to: shape)
             try await settle()
             XCTAssertEqual(view.contentOffset.y, -shape.top, accuracy: 0.5, shape.name)
+        }
+        page.close()
+    }
+
+    /// 跳到第一行就是停在最顶，连文首的留白一起露出来：预览滚回最顶再切回编辑、从大纲点第一个标题，走的都是这里。
+    func testJumpingToTheFirstLineStopsAtTheVeryTop() async throws {
+        let page = try await open(Self.short, .portrait), view = page.editor.textView
+        for line in [300, 0, 1] {
+            page.editor.scrollToZeroBasedLine(line)
+            try await settle()
+            if line == 0 {
+                XCTAssertEqual(view.contentOffset.y, -Shape.portrait.top, accuracy: 0.5)
+            } else {
+                XCTAssertGreaterThan(view.contentOffset.y, -Shape.portrait.top + 1, "第\(line)行")
+            }
         }
         page.close()
     }

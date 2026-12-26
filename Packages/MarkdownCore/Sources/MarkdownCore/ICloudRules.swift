@@ -317,7 +317,6 @@ public enum SyncDeviceFamily: String, CaseIterable, Equatable, Hashable, Sendabl
 /// 跨设备同步的单个偏好字段（逐字段独立写入 KVS，避免两台设备改不同设置互相覆盖）。
 public enum SyncedPreferenceField: String, CaseIterable, Equatable, Hashable, Sendable {
     case showsLineNumbers
-    case lineHeightMultiple
     case fontSizeOffset
     case maxLineWidth
     case usesOLEDBlack
@@ -347,7 +346,6 @@ public enum SyncedPreferenceValue: Equatable, Codable, Sendable {
 /// 通过 `NSUbiquitousKeyValueStore` 同类设备间同步的通用偏好设置（不含设备专属书签、标签页和窗口布局）。
 public struct SyncedPreferencesPayload: Equatable, Sendable {
     public var showsLineNumbers: Bool
-    public var lineHeightMultiple: Double
     public var fontSizeOffset: Double
     public var maxLineWidth: Double
     public var usesOLEDBlack: Bool
@@ -363,7 +361,6 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
 
     public init(
         showsLineNumbers: Bool = false,
-        lineHeightMultiple: Double = SemanticStyle().lineHeightMultiple,
         fontSizeOffset: Double = 0,
         maxLineWidth: Double = 700,
         usesOLEDBlack: Bool = false,
@@ -378,7 +375,6 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
         copyPathStyleRaw: String = "relative"
     ) {
         self.showsLineNumbers = showsLineNumbers
-        self.lineHeightMultiple = lineHeightMultiple
         self.fontSizeOffset = fontSizeOffset
         self.maxLineWidth = maxLineWidth
         self.usesOLEDBlack = usesOLEDBlack
@@ -396,7 +392,6 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
     public func value(for field: SyncedPreferenceField) -> SyncedPreferenceValue {
         switch field {
         case .showsLineNumbers: .bool(showsLineNumbers)
-        case .lineHeightMultiple: .double(lineHeightMultiple)
         case .fontSizeOffset: .double(fontSizeOffset)
         case .maxLineWidth: .double(maxLineWidth)
         case .usesOLEDBlack: .bool(usesOLEDBlack)
@@ -419,7 +414,6 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
             guard let value = Self.normalizedValue(raw, for: field) else { continue }
             switch (field, value) {
             case (.showsLineNumbers, .bool(let v)): copy.showsLineNumbers = v
-            case (.lineHeightMultiple, .double(let v)): copy.lineHeightMultiple = v
             case (.fontSizeOffset, .double(let v)): copy.fontSizeOffset = v
             case (.maxLineWidth, .double(let v)): copy.maxLineWidth = v
             case (.usesOLEDBlack, .bool(let v)): copy.usesOLEDBlack = v
@@ -444,8 +438,6 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
         switch (field, value) {
         case (.showsLineNumbers, .bool), (.usesOLEDBlack, .bool), (.opensFileLinksInNewTab, .bool), (.alwaysShowTabStripOnWide, .bool):
             return value
-        case (.lineHeightMultiple, .double(let v)):
-            return SemanticStyle.lineHeightChoices.contains(v) ? value : nil
         case (.fontSizeOffset, .double(let v)):
             return v.isFinite ? .double(min(8, max(-4, v.rounded()))) : nil
         case (.maxLineWidth, .double(let v)):
@@ -471,7 +463,7 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
 
     // MARK: 三方合并用的「键→值」（R1b）
 
-    /// 同步时比的那一份：全部 14 项。默认值也是值（决定第六节第 16 条）：云端明确写了默认值，和「没有这个键」不是一回事。
+    /// 同步时比的那一份：全部 13 项。默认值也是值（决定第六节第 16 条）：云端明确写了默认值，和「没有这个键」不是一回事。
     public var fullMap: [SyncedPreferenceField: SyncedPreferenceValue] {
         Dictionary(uniqueKeysWithValues: SyncedPreferenceField.allCases.map { ($0, value(for: $0)) })
     }

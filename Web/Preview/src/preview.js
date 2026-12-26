@@ -482,6 +482,8 @@ const topOf = (el) => el.getBoundingClientRect().top + window.scrollY;
 
 let ignoreScrollUntil = 0;
 let scrollAnchorOffset = 0;
+// 文首在避让处上面另外空着多少，只有停在最顶时看得到
+let spaceAboveText = 0;
 let lastReportedScrollY = 0;
 let keptLine = 0;
 
@@ -490,6 +492,10 @@ function ignoreOwnScroll() {
   ignoreScrollUntil = performance.now() + 260;
   document.documentElement.dataset.ignoreScrollUntil = String(Date.now() + 260);
 }
+
+// 换算行号时这一项从哪里算起。正文开头那一行连着文首的留白一起算：停在最顶就是它，往下滚也是从它接着数，不会一下跳过留白那一截。
+// App 的桥接脚本（PreviewWebView 的 topLines）照同样的规则算。
+const startOf = (item, items) => (item.line === items[0].line ? topOf(items[0].el) - spaceAboveText : topOf(item.el));
 
 // line 可以带小数：12.5 表示第 12 行与下一个标记行之间的一半。
 function scrollToLine(line) {
@@ -504,12 +510,13 @@ function scrollToLine(line) {
   }
   let y = 0;
   if (previous) {
-    y = topOf(previous.el);
+    y = startOf(previous, items);
     if (next && next.line > previous.line) {
       y += ((line - previous.line) / (next.line - previous.line)) * (topOf(next.el) - y);
     }
   }
-  const targetY = Math.max(0, y - scrollAnchorOffset);
+  // WebKit 滚动时舍掉小数。照行号换算回来的常常差一点点，599.9999 会停在 599，差出一个像素
+  const targetY = Math.max(0, Math.round(y - scrollAnchorOffset));
   ignoreOwnScroll();
   lastReportedScrollY = targetY;
   window.scrollTo(0, targetY);
@@ -548,12 +555,12 @@ function topLine() {
   let previous = null;
   let next = null;
   for (const item of items) {
-    if (topOf(item.el) <= y + 0.5) previous = item;
+    if (startOf(item, items) <= y + 0.5) previous = item;
     else { next = item; break; }
   }
   if (!previous) return 0;
   if (!next || next.line === previous.line) return previous.line;
-  const a = topOf(previous.el);
+  const a = startOf(previous, items);
   const b = topOf(next.el);
   return previous.line + (b > a ? (y - a) / (b - a) : 0) * (next.line - previous.line);
 }
@@ -651,7 +658,10 @@ function scrollToAnchor(rawId, options) {
   const target = anchorTarget(rawId);
   let top = 0;
   if (target) {
-    top = Math.max(0, topOf(target) - scrollAnchorOffset);
+    // 指向正文开头的，回到最顶
+    const first = lineElements()[0];
+    const isAtStart = first && topOf(target) < topOf(first.el) + 1;
+    top = Math.max(0, topOf(target) - scrollAnchorOffset - (isAtStart ? spaceAboveText : 0));
   } else {
     let id = String(rawId || '');
     try { id = decodeURIComponent(id); } catch (e) { /* 按原样比 */ }
@@ -750,7 +760,14 @@ window.MDPreview = {
       followWidth();
     }
   },
-  // 顶部与底部悬浮玻璃栏穿透留白；anchorOffset 控制滚到指定源码行时的顶部避让。
+  // 一行字最宽多少，和编辑区一样，照设置里的「正文宽度」
+  setMaxTextWidth(px) {
+    const width = Number(px);
+    if (!Number.isFinite(width) || width <= 0) return;
+    document.documentElement.style.setProperty('--mdmde-max-text-width', `${width}px`);
+    followWidth();
+  },
+  // 顶部与底部悬浮玻璃栏穿透留白；anchorOffset 控制滚到指定源码行时的顶部避让，比 top 少的那一截是文首另外空着的。
   // 顶部留白变了（横幅出来、收起）：停在最顶的跟着让位，读到中间的画面不动，留白变多少就补滚多少
   // spaceAfterEnd：文末留多少空，并排时由原生给，和编辑区一样；不给就留大半页，文末的短章节也滚得到顶
   setContentInsets(top, bottom, anchorOffset, left, right, spaceAfterEnd) {
@@ -761,7 +778,9 @@ window.MDPreview = {
     document.documentElement.style.setProperty('--mdmde-left-inset', `${Math.max(0, Number(left) || 0)}px`);
     document.documentElement.style.setProperty('--mdmde-right-inset', `${Math.max(0, Number(right) || 0)}px`);
     scrollAnchorOffset = Math.max(0, Number(anchorOffset !== undefined ? anchorOffset : t) || 0);
+    spaceAboveText = Math.max(0, t - scrollAnchorOffset);
     document.documentElement.dataset.scrollAnchorOffset = String(scrollAnchorOffset);
+    document.documentElement.dataset.spaceAboveText = String(spaceAboveText);
     document.documentElement.style.setProperty('--mdmde-top-inset', `${t}px`);
     document.documentElement.style.setProperty(
       '--mdmde-bottom-inset', Number.isFinite(spaceAfterEnd) ? `${spaceAfterEnd}px` : `max(60vh, ${Math.round(b + 80)}px)`,

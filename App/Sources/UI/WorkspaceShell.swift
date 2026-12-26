@@ -1029,7 +1029,7 @@ private extension OverviewStage {
             ),
             safeOrigin: CGPoint(x: safe.leading, y: safe.top),
             sidebarWidth: hasFloatingSidebar ? safe.leading : 0,
-            // 预览的正文比编辑区再低 4pt（DocumentTabView 的 topContentInset），卡片从两者都有内容的地方开始
+            // 滚到中间时，预览的正文从这里开始（DocumentTabView 的 topContentInset），卡片从编辑区、预览都有内容的地方开始
             contentTop: safe.top + topChrome + 4
         )
     }

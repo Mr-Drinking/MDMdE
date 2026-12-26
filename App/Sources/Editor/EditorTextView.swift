@@ -4,7 +4,7 @@
 
 // 薄文本视图子类（ADR-012）：
 // 只做必须由 UITextView 子类覆写的事：
-//   1. 行高加大后将系统光标高度缩回字本身的高度（实验 01 经验）；
+//   1. 正文的行比字高出一截，把系统光标缩回字本身的高度（实验 01 经验）；
 //   2. 转发 iOS 27 原生 NSTextViewportLayoutControllerDelegate 回调给行号、滚动锚定模块（一律调用 super）；
 //   3. 转发 paste(_:) 给粘贴辅助模块（选中文字粘贴网址自动变 Markdown 链接，粘贴图片和文件存附件文件夹），
 //      剪贴板里只有图片或文件时也放行「粘贴」；
@@ -12,6 +12,7 @@
 //   5. 外接键盘的 Shift+Tab 转给列表模块，光标不在列表项上时不拦；写链接时的候选开着，上下键、Esc 这些转给补全模块；
 //   6. 报出去的选区矩形、按坐标找字先问按坐标找字模块。
 
+import MarkdownCore
 import UIKit
 import UniformTypeIdentifiers
 
@@ -24,10 +25,7 @@ protocol EditorViewportObserver: AnyObject {
 }
 
 final class EditorTextView: UITextView {
-    /// 与当前行高倍数同步，用于修正光标长度。
-    var lineHeightMultiple: CGFloat = 1.2
-
-    /// 正文一行多高，由样式模块给。
+    /// 正文一行多高，由样式模块给。光标多长、文末的空行多高都照它算。
     var bodyLineHeight: CGFloat = 0
 
     /// 视口布局观察者（通常为 LineNumberModule），弱引用避免循环持有。
@@ -155,12 +153,15 @@ final class EditorTextView: UITextView {
     override func caretRect(for position: UITextPosition) -> CGRect {
         var rect = super.caretRect(for: position)
         if let top = trailingEmptyLineTop(at: position) {
-            // 和系统在别的行上给的一样：上面多出 1 点，下面多出三分之二点
+            // 和系统在别的行上给的一样：上面多出 1 点，下面多出三分之二点，按像素往下取（iPad 上是半点）
+            let scale = max(1, traitCollection.displayScale)
             rect.origin.y = textContainerInset.top + top - 1
-            rect.size.height = bodyLineHeight + 5 / 3
+            rect.size.height = bodyLineHeight + 1 + (scale * 2 / 3).rounded(.down) / scale
         }
-        guard lineHeightMultiple > 1, rect.height > 0 else { return rect }
-        let height = (rect.height / lineHeightMultiple).rounded()
+        // 标题的行只有字号的1.25倍，系统给的光标正合适；正文的行是1.5倍，缩到一样的比例。
+        // 系统的光标比行高多出不到2点，再高的就是一到三级标题：它们的行至少比正文高1点（`SemanticStyle.headingLineHeight`）
+        guard rect.height > 0, rect.height < bodyLineHeight + 2.25 else { return rect }
+        let height = (rect.height * SemanticStyle.headingLineHeightScale / SemanticStyle.lineHeightScale).rounded()
         rect.origin.y += rect.height - height
         rect.size.height = height
         return rect

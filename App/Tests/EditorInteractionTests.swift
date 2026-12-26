@@ -142,7 +142,7 @@ final class EditorInteractionTests: XCTestCase {
     }
 
     /// 光标在第一行打着字，顶部留白变小又变回去（转成横屏再转回来）：正文仍旧停在最顶。
-    /// 行比光标高，按光标算会差几点，行高、字号越大差得越多；光标在后面几行时照旧不动。
+    /// 行比光标高，按光标算会差几点，字号越大差得越多；光标在后面几行时照旧不动。
     func testTypingOnTheFirstLineStaysAtTheVeryTop() throws {
         let editor = EditorViewController(preferences: EditorPreferences())
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
@@ -158,24 +158,46 @@ final class EditorInteractionTests: XCTestCase {
             editor.updateChromeInsets(top: top, bottom: 80)
             editor.view.layoutIfNeeded()
         }
-        for multiple in SemanticStyle.lineHeightChoices {
-            for size in [0, 8] as [Double] {
-                editor.updatePreferences(EditorPreferences(lineHeightMultiple: multiple, fontSizeOffset: size))
-                editor.loadDocumentText(String(repeating: line, count: 200), restoreCaret: 0, restoreScrollY: nil)
-                inset(115)
-                view.becomeFirstResponder()
-                view.setContentOffset(CGPoint(x: 0, y: -115), animated: false)
-                inset(58)
-                XCTAssertEqual(view.contentOffset.y, -58, accuracy: 0.5)
-                inset(115)
-                XCTAssertEqual(view.contentOffset.y, -115, accuracy: 0.5, "行高\(multiple)倍，字号加\(size)")
-            }
+        for size in [-4, 0, 8] as [Double] {
+            editor.updatePreferences(EditorPreferences(fontSizeOffset: size))
+            editor.loadDocumentText(String(repeating: line, count: 200), restoreCaret: 0, restoreScrollY: nil)
+            inset(115)
+            view.becomeFirstResponder()
+            view.setContentOffset(CGPoint(x: 0, y: -115), animated: false)
+            inset(58)
+            XCTAssertEqual(view.contentOffset.y, -58, accuracy: 0.5)
+            inset(115)
+            XCTAssertEqual(view.contentOffset.y, -115, accuracy: 0.5, "字号加\(size)")
         }
         view.selectedRanges = [NSRange(location: 3 * line.utf16.count, length: 0)]
         view.setContentOffset(CGPoint(x: 0, y: -58), animated: false)
         inset(58)
         inset(100)
         XCTAssertEqual(view.contentOffset.y, -58, accuracy: 0.5, "光标在第4行，没有被盖住")
+    }
+
+    /// 第一段是折成几行的大标题，正在第二行打字，顶上出来横幅：第二行没被盖住，正文不动；在第一行打字的贴着最顶。
+    func testBannerDoesNotPushDownAWrappedHeading() throws {
+        let (editor, close) = try showEditor(EditorPreferences())
+        defer { close() }
+        let view = editor.textView, title = "# " + String(repeating: "很长的标题", count: 20)
+        editor.loadDocumentText(title + "\n\n" + String(repeating: "正文\n", count: 200), restoreCaret: 0, restoreScrollY: nil)
+        func inset(_ top: CGFloat) {
+            editor.updateChromeInsets(top: top, bottom: 80)
+            editor.view.layoutIfNeeded()
+        }
+        inset(60)
+        let layout = try XCTUnwrap(view.textLayoutManager)
+        let lines = try XCTUnwrap(layout.textLayoutFragment(for: layout.documentRange.location)).textLineFragments
+        XCTAssertGreaterThan(lines.count, 1, "前提：标题折行")
+        view.becomeFirstResponder()
+        for (line, moves) in [(0, true), (1, false)] {
+            view.selectedRanges = [NSRange(location: lines[line].characterRange.location + 3, length: 0)]
+            view.setContentOffset(CGPoint(x: 0, y: -60), animated: false)
+            inset(75)
+            XCTAssertEqual(view.contentOffset.y, moves ? -75 : -60, accuracy: 0.5, "光标在第\(line + 1)行")
+            inset(60)
+        }
     }
 
     /// 查找时顶上出来一条横幅：正看着的那一处不能被它盖住。
@@ -1030,7 +1052,8 @@ final class EditorInteractionTests: XCTestCase {
         }
     }
 
-    /// 各级字重照预览（作者定）：打开包里那份预览页，读网页算出来的样式，和编辑区显示的逐项比。字号两边本来就不一样，不比。
+    /// 各级字重、标题的字号和行高照预览（作者定）：打开包里那份预览页，读网页算出来的样式，和编辑区显示的逐项比。
+    /// 代码的字号（预览里是85%）、小标题的行高（编辑区里不比正文矮）两边本来就不一样，不比。
     func testLooksLikeThePreview() async throws {
         let (editor, close) = try showEditor(EditorPreferences()), web = WKWebView(frame: editor.textView.bounds)
         defer {
@@ -1055,12 +1078,23 @@ final class EditorInteractionTests: XCTestCase {
             let paragraph = try XCTUnwrap(paragraphs.first { $0.string.contains(word) }, word)
             return try XCTUnwrap(paragraph.attribute(.font, at: (paragraph.string as NSString).range(of: word).location, effectiveRange: nil) as? UIFont)
         }
-        let styles = try await previewStyles(of: Array(places.keys), rendering: text, in: web)
+        let bodySize = EditorPreferences().resolvedBodyPointSize
+        let styles = try await previewStyles(of: Array(places.keys), rendering: text, fontSize: bodySize, in: web)
+        func number(_ name: String, of place: String) throws -> Double { try XCTUnwrap(Double(try XCTUnwrap(styles[place]?[name]).dropLast(2)), place) }
         for (place, word) in places {
             let font = try font(of: word), style = try XCTUnwrap(styles[place], place)
             let expected = try XCTUnwrap(weights[try XCTUnwrap(style["fontWeight"])], place)
             XCTAssertEqual(weight(of: font), Double(expected.rawValue), accuracy: 0.01, "\(word)的字重")
             XCTAssertEqual(font.fontDescriptor.symbolicTraits.contains(.traitItalic), style["fontStyle"] == "italic", "\(word)斜不斜")
+            if !place.contains("code") { XCTAssertEqual(font.pointSize, try number("fontSize", of: place), accuracy: 0.01, "\(word)的字号") }
+        }
+        // 编辑区的行高取整
+        let bodyHeight = try number("lineHeight", of: "p")
+        for (place, word) in places where place == "p" || place.count == 2 {
+            let paragraph = try XCTUnwrap(paragraphs.first { $0.string.contains(word) }, word)
+            let style = try XCTUnwrap(paragraph.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+            XCTAssertEqual(style.minimumLineHeight, max(bodyHeight, try number("lineHeight", of: place)), accuracy: 0.51, "\(word)的行高")
+            XCTAssertEqual(style.maximumLineHeight, style.minimumLineHeight, "\(word)的行高")
         }
     }
 
@@ -1070,7 +1104,9 @@ final class EditorInteractionTests: XCTestCase {
     }
 
     /// 预览页画好 `text` 以后，这几处算出来的样式。
-    private func previewStyles(of selectors: [String], rendering text: String, in web: WKWebView) async throws -> [String: [String: String]] {
+    private func previewStyles(
+        of selectors: [String], rendering text: String, fontSize: CGFloat, in web: WKWebView
+    ) async throws -> [String: [String: String]] {
         let deadline = Date(timeIntervalSinceNow: 15)
         while await (try? web.callAsyncJavaScript("return !!window.MDPreview", arguments: [:], in: nil, contentWorld: .page)) as? Bool != true {
             guard Date() < deadline else {
@@ -1080,28 +1116,56 @@ final class EditorInteractionTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
         }
         let script = """
+            MDPreview.setFontSize(fontSize);
             await MDPreview.render(text);
             return Object.fromEntries(selectors.map((selector) => {
-              const { fontWeight, fontStyle } = getComputedStyle(document.querySelector('#content ' + selector));
-              return [selector, { fontWeight, fontStyle }];
+              const { fontWeight, fontStyle, fontSize, lineHeight } = getComputedStyle(document.querySelector('#content ' + selector));
+              return [selector, { fontWeight, fontStyle, fontSize, lineHeight }];
             }));
             """
-        let found = try await web.callAsyncJavaScript(script, arguments: ["selectors": selectors, "text": text], in: nil, contentWorld: .page)
+        let found = try await web.callAsyncJavaScript(
+            script, arguments: ["selectors": selectors, "text": text, "fontSize": Double(fontSize)], in: nil, contentWorld: .page
+        )
         return try XCTUnwrap(found as? [String: [String: String]])
     }
 
-    /// 代码和正文每行一样高：段落变成代码、变回正文，只要占的行数没变，下面的内容就不挪。行高、字号怎么设，开没开行号都一样。
+    /// 代码和正文每行一样高：段落变成代码、变回正文，只要占的行数没变，下面的内容就不挪。字号怎么设，开没开行号都一样。
     func testCodeLinesAreAsTallAsBodyLines() throws {
         let (editor, close) = try showEditor(EditorPreferences())
         defer { close() }
-        for multiple in SemanticStyle.lineHeightChoices {
-            for (size, showsNumbers) in [(0.0, false), (0, true), (-4, false), (8, false), (8, true)] {
-                editor.updatePreferences(EditorPreferences(showsLineNumbers: showsNumbers, lineHeightMultiple: multiple, fontSizeOffset: size))
-                editor.loadDocumentText("正文\n正文`代码`$x$\n# 标题\n# 标题`代码`\n```\n代码 code\n```", restoreCaret: 0, restoreScrollY: nil)
-                let heights = try displayedParagraphs(in: editor).map(\.height), what = "行高\(multiple)倍，字号加\(size)，行号\(showsNumbers)"
-                XCTAssertEqual(heights.count, 7, what)
-                for index in [1, 4, 5, 6] { XCTAssertEqual(heights[index], heights[0], accuracy: 0.01, "\(what)，第\(index + 1)行") }
-                XCTAssertEqual(heights[3], heights[2], accuracy: 0.01, "\(what)，标题里有没有代码")
+        for (size, showsNumbers) in [(0.0, false), (0, true), (-4, false), (8, false), (8, true)] {
+            editor.updatePreferences(EditorPreferences(showsLineNumbers: showsNumbers, fontSizeOffset: size))
+            editor.loadDocumentText("正文\n正文`代码`$x$\n# 标题\n# 标题`代码`\n```\n代码 code\n```", restoreCaret: 0, restoreScrollY: nil)
+            let heights = try displayedParagraphs(in: editor).map(\.height), what = "字号加\(size)，行号\(showsNumbers)"
+            XCTAssertEqual(heights.count, 7, what)
+            for index in [1, 4, 5, 6] { XCTAssertEqual(heights[index], heights[0], accuracy: 0.01, "\(what)，第\(index + 1)行") }
+            XCTAssertEqual(heights[3], heights[2], accuracy: 0.01, "\(what)，标题里有没有代码")
+        }
+    }
+
+    /// 光标和那一行的字差不多高：正文的行比字高出一截，光标不跟着变长；标题的行没有高出来的，光标不缩短，盖得住整个字。
+    /// 字号、开没开行号都一样，文末的空行和正文一样。
+    func testCaretIsAsTallAsTheTextOnItsLine() throws {
+        let (editor, close) = try showEditor(EditorPreferences())
+        defer { close() }
+        let view = editor.textView, lines = ["正文", "# 一级", "## 二级", "### 三级", "#### 四级", "##### 五级", "###### 六级", ""]
+        for (size, showsNumbers) in (-4...8).map({ (Double($0), false) }) + [(0, true), (8, true)] {
+            editor.updatePreferences(EditorPreferences(showsLineNumbers: showsNumbers, fontSizeOffset: size))
+            editor.loadDocumentText(lines.joined(separator: "\n"), restoreCaret: 0, restoreScrollY: nil)
+            let paragraphs = try displayedParagraphs(in: editor).map(\.text)
+            var offset = 0, body: CGFloat = 0
+            for (index, line) in lines.enumerated() {
+                let position = try XCTUnwrap(view.position(from: view.beginningOfDocument, offset: offset + line.utf16.count))
+                let caret = view.caretRect(for: position).height, what = "字号加\(size)，行号\(showsNumbers)，\(line)"
+                offset += line.utf16.count + 1
+                if line.isEmpty {
+                    XCTAssertEqual(caret, body, accuracy: 0.5, "\(what)文末的空行")
+                    continue
+                }
+                let font = try XCTUnwrap(paragraphs[index].attribute(.font, at: line.utf16.count - 1, effectiveRange: nil) as? UIFont).pointSize
+                if index == 0 { body = caret }
+                XCTAssertGreaterThan(caret, 1.2 * font, what)
+                XCTAssertLessThan(caret, max(body + 1, 1.45 * font), what)
             }
         }
     }

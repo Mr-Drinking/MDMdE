@@ -225,7 +225,7 @@ final class EditorViewController: UIViewController,
         keptTopLine = line
     }
 
-    /// 字号、行高这些变了，整篇都要重排：停的位置和换宽一样守。不在屏幕上的先不排，回来再去记着的那一行。
+    /// 字号、行号这些变了，整篇都要重排：停的位置和换宽一样守。不在屏幕上的先不排，回来再去记着的那一行。
     /// 正文那一栏按字宽取整，字号变了跟着变，一趟排完。
     private func relayoutEverything(_ change: () -> Void) {
         guard view.window != nil else { return change() }
@@ -329,7 +329,11 @@ final class EditorViewController: UIViewController,
             onOpenLink: { [weak self] url, inNewTab in self?.onOpenLink?(url, inNewTab) }
         )
         writingToolsModule = WritingToolsModule(textView: textView, structure: structureModule)
-        findModule = FindModule(textView: textView) { [weak self] in self?.bringIntoLayout(utf16Offset: $0) }
+        findModule = FindModule(
+            textView: textView,
+            scroll: { [weak self] in self?.scrollThenReport($0) },
+            bringIntoLayout: { [weak self] in self?.bringIntoLayout(utf16Offset: $0) }
+        )
         scrollAnchorModule = ScrollAnchorModule(textView: textView) { [weak self] in self?.isProgrammaticScroll == true }
         hitTestingModule = HitTestingModule(textView: textView) { [weak self] in self?.scrollAnchorModule.drawn ?? [] }
         caretModule = CaretModule(
@@ -439,6 +443,9 @@ final class EditorViewController: UIViewController,
         view.backgroundColor = EditorPreferences.editorBackgroundColor(usesOLEDBlack: preferences.usesOLEDBlack)
     }
 
+    /// 文首在顶栏下面另外空多少。预览的见 `DocumentTabView.previewSurface`，两边的第一行一样高。
+    private static let spaceAboveText: CGFloat = 14
+
     /// 正文那一栏的左右边距，和行号栏摆在哪。横着放在哪由 `MarkdownCore.ReadingColumn` 算。还没拿到宽度时为 nil。
     private func readingColumn() -> (insets: UIEdgeInsets, gutter: CGRect, isGutterAtEdge: Bool)? {
         let visibleWidth = view.bounds.width - safeLeadingInset - safeTrailingInset
@@ -448,7 +455,7 @@ final class EditorViewController: UIViewController,
         // 字离屏幕边至少 16 点，系统的标准边距；容器自己还让出 padding
         let gap: CGFloat = 8, padding = Double(textView.textContainer.lineFragmentPadding)
         let column = ReadingColumn(
-            width: Double(visibleWidth), maxWidth: max(420, preferences.maxLineWidth), margin: gutterWidth > 0 ? Double(gap) : 16 - padding,
+            width: Double(visibleWidth), maxWidth: preferences.maxTextWidth + 2 * padding, margin: gutterWidth > 0 ? Double(gap) : 16 - padding,
             gutter: gutterWidth > 0 ? Double(gutterWidth + gap) : 0, padding: padding,
             characterWidth: Double(stylingModule.characterWidth), punctuationExcess: Double(stylingModule.punctuationExcess),
             scale: Double(max(1, traitCollection.displayScale))
@@ -456,7 +463,7 @@ final class EditorViewController: UIViewController,
         // 文末到底边留的空。键盘、格式条盖住的那一截算在 contentInset 里（`updateBottomInset`），这里只要剩下的
         let covered = keyboardOverlapHeight, left = safeLeadingInset + column.leading
         let insets = UIEdgeInsets(
-            top: 12, left: left, bottom: ReadingColumn.spaceAfterEnd(chrome: chromeBottomInset, covered: covered) - covered,
+            top: Self.spaceAboveText, left: left, bottom: ReadingColumn.spaceAfterEnd(chrome: chromeBottomInset, covered: covered) - covered,
             right: safeTrailingInset + column.trailing
         )
         let gutter = CGRect(x: column.isGutterAtEdge ? safeLeadingInset : left - gap - gutterWidth, y: 0, width: gutterWidth, height: 0)
@@ -504,7 +511,7 @@ final class EditorViewController: UIViewController,
         // 横幅出来时整篇往下推的话，正在写的那一行就到键盘后面去了。
         // 光标在第一行就贴住最顶：行比光标高，按光标算会差几点，打着字从横屏转回竖屏，正文比原来高出一截
         let target = if let caret = visibleCaret(topInset: oldTopInset) {
-            caret.minY - 12 < caret.height ? -chromeTopInset : min(offset, caret.minY - 12 - chromeTopInset)
+            caret.minY < textView.textContainerInset.top + caret.height / 2 ? -chromeTopInset : min(offset, caret.minY - 12 - chromeTopInset)
         } else {
             offset <= -oldTopInset + 4 ? -chromeTopInset : offset
         }
@@ -883,7 +890,17 @@ final class EditorViewController: UIViewController,
             let frame = fragment.layoutFragmentFrame
             let maxY = textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom
             let top = (relocated ?? frame.minY) + fraction * frame.height
-            let y = max(min(top + textView.textContainerInset.top + minY - headroom, maxY), minY)
+            let target = top + textView.textContainerInset.top + minY - headroom
+            // 下面不到一屏了，滚不到那么靠上。文末没排过的话，内容总高也是估的，会差几百点，照它截住就停不到真正的文末，
+            // 下一次排版正文又挪走几千点：把剩下的排出来，下一趟量到的才是真的
+            if target > maxY {
+                var height: CGFloat = 0
+                layoutManager.enumerateTextLayoutFragments(from: fragment.rangeInElement.location, options: [.ensuresLayout]) {
+                    height += $0.layoutFragmentFrame.height
+                    return height < textView.bounds.height
+                }
+            }
+            let y = max(min(target, maxY), minY)
             if relocated == nil, abs(textView.contentOffset.y - y) < 0.5 { break }
             textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: y), animated: false)
             textView.layoutIfNeeded()
@@ -979,11 +996,11 @@ final class EditorViewController: UIViewController,
         settleJump(utf16Offset: clamped, showing: range, remainingPasses: 3)
     }
 
-    /// 跳到的那一段放在顶栏下面 10 点处。下一轮布局还可能再估一次高，隔一轮再对，对到不动为止。
+    /// 跳到的那一段放在顶栏下面 10 点处，跳到开头就是停在最顶，连文首的留白一起露出来。下一轮布局还可能再估一次高，隔一轮再对，对到不动为止。
     private func settleJump(utf16Offset: Int, showing range: NSRange?, remainingPasses: Int) {
         var moved: CGFloat = 0
         scrollingProgrammatically {
-            moved = align(utf16Offset: utf16Offset, headroom: 10)
+            moved = align(utf16Offset: utf16Offset, headroom: utf16Offset == 0 ? textView.textContainerInset.top : 10)
             if let range { scrollDown(toShow: range) }
         }
         lineNumberModule.refreshFromCurrentViewport()

@@ -333,6 +333,23 @@ assert.ok(scrolledTo > 220);
 assert.ok(Math.abs(afterScroll - scrolledTo) < 0.5, '应留在人滚到的那一行');
 await setLeft(0);
 
+// 停在哪儿都行，记下那一行再滚回去，一个像素都不挪：离开一页再回来时，盖着的画面撤掉才看不出来
+const moved = await page.evaluate(async () => {
+  const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
+  const wrong = [];
+  for (let y = 0; y < 1500; y += 13) {
+    window.scrollTo(0, y);
+    await nextFrame();
+    const line = window.MDPreview.topLine();
+    window.scrollTo(0, 3000);
+    window.MDPreview.scrollToLine(line);
+    if (window.scrollY !== y) wrong.push(`${y}→${window.scrollY}`);
+  }
+  return wrong;
+});
+report.来回换算挪了位 = moved.length;
+assert.deepEqual(moved, []);
+
 // ---- 2c. 汉字排成网格 ----
 // 左对齐的中文两边都齐，也一样宽：离看得见的两边至少 16px，再多一个字就放不下。夹着标点的行也排满，只有下一个字是标点的行才少一个字
 // （标点不能放在行首）。列表里的字，右边和正文对齐。各种宽度、字号、两侧留白都一样。
@@ -357,18 +374,25 @@ const gridRows = (size) => page.evaluate((px) => {
   });
 }, size);
 const gridReport = [];
-for (const [width, left, right] of [[320, 0, 0], [375, 0, 0], [390, 0, 0], [402, 0, 0], [440, 0, 0], [812, 50, 50], [834, 320, 0], [1194, 0, 0]]) {
+// 最后几个是设置里的「正文宽度」：窄、宽、铺满。窗口比它窄时照样只离两边16px，不给就是默认的那一档
+for (const [width, left, right, limit = 690] of [
+  [320, 0, 0], [375, 0, 0], [390, 0, 0], [402, 0, 0], [440, 0, 0], [812, 50, 50], [834, 320, 0], [1194, 0, 0],
+  [440, 0, 0, 590], [834, 0, 0, 590], [1194, 320, 0, 810], [1366, 0, 0, 1990],
+]) {
   await page.setViewportSize({ width, height: 800 });
-  await page.evaluate(([l, r]) => window.MDPreview.setContentInsets(0, 0, 0, l, r), [left, right]);
+  await page.evaluate(([l, r, m]) => {
+    if (m !== 690) window.MDPreview.setMaxTextWidth(m);
+    window.MDPreview.setContentInsets(0, 0, 0, l, r);
+  }, [left, right, limit]);
   for (const size of [13, 17, 21, 25]) {
     const [plain, mixed, list] = await gridRows(size);
-    const what = `宽${width}，留白${left}和${right}，字号${size}`;
+    const what = `宽${width}，留白${left}和${right}，最宽${limit}，字号${size}`;
     const count = plain[0].count;
     const han = (plain[0].right - plain[0].left) / count;
     const visible = width - left - right;
-    const room = Math.min(visible, 860) - 32;
+    const room = Math.min(visible - 32, limit);
     gridReport.push(count);
-    assert.ok(plain.length > 2 && list.length > 2, what);
+    assert.ok(plain.length > 1 && list.length > 1, what);
     assert.ok(count * han <= room + 0.5 && (count + 1) * han > room, `${what}：一行${count}个字，不是放得下的那么多`);
     for (const row of plain) {
       assert.equal(row.count, count, `${what}：每行一样多`);
@@ -382,8 +406,50 @@ for (const [width, left, right] of [[320, 0, 0], [375, 0, 0], [390, 0, 0], [402,
   }
 }
 report.每行几个字 = gridReport.join(' ');
-await page.evaluate(() => { window.MDPreview.setFontSize(16); window.MDPreview.setContentInsets(0, 0, 0, 0, 0); });
+await page.evaluate(() => { window.MDPreview.setFontSize(16); window.MDPreview.setMaxTextWidth(690); window.MDPreview.setContentInsets(0, 0, 0, 0, 0); });
 await page.setViewportSize(viewport);
+
+// ---- 2d. 深色的表格 ----
+// 深色的线和底是半透明的，叠两层就更亮：外框和里面的线要一样亮，YAML头左边那一列隔行也一样亮。空的单元格、整行空的也算。
+await page.emulateMedia({ colorScheme: 'dark' });
+await page.evaluate((t) => window.MDPreview.render(t), '---\na: 1\nb:\nc: 2\n---\n\n| 甲 | |\n| --- | --- |\n| | |\n| | 乙 |\n');
+const tableShot = (await page.locator('#content').screenshot()).toString('base64');
+const tableCells = await page.evaluate(() => {
+  const origin = document.getElementById('content').getBoundingClientRect();
+  return [...document.querySelectorAll('#content table')].map((table) => [...table.rows].map((row) => [...row.cells].map((cell) => {
+    const box = cell.getBoundingClientRect();
+    return [box.left - origin.left, box.top - origin.top, box.right - origin.left, box.bottom - origin.top];
+  })));
+});
+const pixels = await browser.newPage();
+const tableColors = await pixels.evaluate(async ([png, tables]) => {
+  const image = new Image();
+  image.src = `data:image/png;base64,${png}`;
+  await image.decode();
+  const canvas = Object.assign(document.createElement('canvas'), { width: image.width, height: image.height });
+  const context = canvas.getContext('2d');
+  context.drawImage(image, 0, 0);
+  // 横着、竖着穿过一格的正中，它四条边上最亮的那个点就是线；格子里靠左下的角上没有字，是底色
+  const brightest = (x, y, w, h) => {
+    const { data } = context.getImageData(Math.round(x), Math.round(y), w, h);
+    let most = 0;
+    for (let i = 0; i < data.length; i += 4) most = Math.max(most, data[i] * data[i + 3] / 255);
+    return Math.round(most);
+  };
+  return tables.map((rows) => rows.map((cells) => cells.map(([l, t, r, b]) => ({
+    lines: [brightest(l - 2, t + 4, 4, 1), brightest(r - 2, t + 4, 4, 1), brightest(l + 4, t - 2, 1, 4), brightest(l + 4, b - 2, 1, 4)],
+    fill: brightest(l + 4, b - 4, 1, 1),
+  }))));
+}, [tableShot, tableCells]);
+await pixels.close();
+// 线底下垫着这一行的底色，差几级看不出来；叠两层会差三十多级
+const lineLevels = tableColors.flat(2).flatMap((cell) => cell.lines);
+report.深色表格的线 = `${Math.min(...lineLevels)}～${Math.max(...lineLevels)}`;
+assert.ok(tableColors.flat(2).every((cell) => Math.min(...cell.lines) - cell.fill > 15), '每一边都要有线');
+assert.ok(Math.max(...lineLevels) - Math.min(...lineLevels) <= 20, `里外的线要一样亮：${JSON.stringify(tableColors)}`);
+const headFills = tableColors[0].map((row) => row[0].fill);
+assert.ok(headFills[0] > 5 && headFills.every((fill) => Math.abs(fill - headFills[0]) <= 1), `YAML头左边那一列要一样亮：${headFills}`);
+await page.emulateMedia({ colorScheme: 'light' });
 
 // ---- 3. 过滤与安全加固回归测试 ----
 const hostile = [
@@ -642,6 +708,55 @@ const insetShift = await page.evaluate(() => {
   return { atTop, reading, scrollY: window.scrollY };
 });
 assert.deepEqual(insetShift, { atTop: [130, -130], reading: [0, 0], scrollY: 300 });
+
+// 文首在避让处上面另外空着：第0行是最顶上，留白照样露出来；别的行停在避让处，不带这一截。停在最顶时读到的也是第0行
+const spaceAboveText = await page.evaluate(() => {
+  window.MDPreview.setContentInsets(52, 0, 40);
+  const headings = document.querySelectorAll('#content h1');
+  window.scrollTo(0, 300);
+  window.MDPreview.scrollToLine(0);
+  const first = { scrollY: window.scrollY, top: headings[0].getBoundingClientRect().top, line: window.MDPreview.topLine() };
+  const line = Number(headings[2].dataset.line);
+  window.MDPreview.scrollToLine(line);
+  return { first, line, top: headings[2].getBoundingClientRect().top, readBack: window.MDPreview.topLine() };
+});
+assert.deepEqual(spaceAboveText.first, { scrollY: 0, top: 52, line: 0 });
+// 从最顶往下滚是连续的：并排时编辑区滚一点，预览也只滚一点，不会一下跳过留白那一截；停在留白里，记下那一行也滚得回来。
+// 开头是列表（外层和第一项是同一行）、前面有空行的也一样。指向正文开头的，回到最顶
+const nearTop = await page.evaluate(async () => {
+  const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
+  const result = {};
+  for (const [name, text] of [['标题', '# 甲\n\n正文\n\n正文\n'], ['列表', '- 甲\n- 乙\n\n正文\n'], ['前面有空行', '\n\n# 甲\n\n正文\n\n[回到顶部](#甲)\n']]) {
+    await window.MDPreview.render(text + '\n正文\n'.repeat(60));
+    const start = Number(document.querySelector('#content [data-line]').dataset.line);
+    const lines = [];
+    const wrong = [];
+    for (let y = 0; y <= 30; y += 1) {
+      window.scrollTo(0, y);
+      await nextFrame();
+      const line = window.MDPreview.topLine();
+      lines.push(line);
+      window.MDPreview.scrollToLine(line);
+      if (window.scrollY !== y) wrong.push(`${y}→${window.scrollY}`);
+    }
+    window.MDPreview.scrollToLine(start + 0.01);
+    const justBelow = window.scrollY;
+    window.scrollTo(0, 200);
+    window.MDPreview.scrollToLine(start);
+    const jump = window.scrollY;
+    window.scrollTo(0, 200);
+    const found = window.MDPreview.scrollToAnchor('甲', { behavior: 'auto' });
+    result[name] = { first: lines[0] - start, rises: lines.every((line, i) => i === 0 || line > lines[i - 1]), wrong, justBelow, jump, anchor: found ? window.scrollY : null };
+  }
+  return result;
+});
+for (const [name, at] of Object.entries(nearTop)) {
+  assert.deepEqual({ first: at.first, rises: at.rises, wrong: at.wrong, jump: at.jump }, { first: 0, rises: true, wrong: [], jump: 0 }, `${name}：${JSON.stringify(at)}`);
+  assert.ok(at.justBelow <= 1, `${name}：滚一点就跳了${at.justBelow}`);
+  assert.equal(at.anchor, name === '列表' ? null : 0, `${name}：页内链接指向开头`);
+}
+assert.ok(Math.abs(spaceAboveText.top - 40) < 1.5, `第${spaceAboveText.line}行应停在避让处（实际${spaceAboveText.top}）`);
+assert.ok(Math.abs(spaceAboveText.readBack - spaceAboveText.line) < 0.1, `读回来应是第${spaceAboveText.line}行（实际${spaceAboveText.readBack}）`);
 await page.evaluate(() => window.MDPreview.setContentInsets(0, 0, 0));
 
 // ---- 9. Mermaid 画到一半切换深浅色：收尾等最新一轮画完，缓存不串色，屏外公式照常按需渲染 ----

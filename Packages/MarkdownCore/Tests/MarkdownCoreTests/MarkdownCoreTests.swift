@@ -263,11 +263,29 @@ final class SemanticStyleTests: XCTestCase {
         for level in 1...6 { XCTAssertEqual(style.headingScale(level: level), 1.0) }
     }
 
-    func testHeadingsAreEnlargedWithoutLineNumbers() {
+    /// 和 GitHub 的样式表一样（预览用的那份），五、六级比正文小。
+    func testHeadingsFollowGitHubWithoutLineNumbers() {
         let style = SemanticStyle(showsLineNumbers: false)
-        XCTAssertEqual(style.headingScale(level: 1), 1.6)
-        XCTAssertEqual(style.headingScale(level: 3), 1.25)
-        XCTAssertEqual(style.headingScale(level: 6), 1.0)
-        XCTAssertEqual(style.headingScale(level: 9), 1.0)
+        XCTAssertEqual((1...6).map { style.headingScale(level: $0) }, [2, 1.5, 1.25, 1, 0.875, 0.85])
+        XCTAssertEqual(style.headingScale(level: 9), 0.85)
+    }
+
+    /// 正文每行是字号的1.5倍，默认的17号是26点；标题是自己字号的1.25倍，不比正文矮。开行号时标题和正文一样大，也一样高。
+    func testLineHeights() {
+        for (size, body, headings) in [
+            (12.0, 18.0, [30.0, 23, 19, 18, 18, 18]), (17, 26, [43, 32, 27, 26, 26, 26]), (25, 38, [63, 47, 39, 38, 38, 38]),
+        ] {
+            XCTAssertEqual(SemanticStyle.lineHeight(bodySize: size), body)
+            XCTAssertEqual((1...6).map { SemanticStyle().headingLineHeight(level: $0, bodySize: size) }, headings, "\(size)号")
+            let numbered = SemanticStyle(showsLineNumbers: true)
+            for level in 1...6 { XCTAssertEqual(numbered.headingLineHeight(level: level, bodySize: size), body) }
+        }
+        for size in 12...32 {
+            for level in 1...3 {
+                XCTAssertGreaterThan(
+                    SemanticStyle().headingLineHeight(level: level, bodySize: Double(size)), SemanticStyle.lineHeight(bodySize: Double(size)), "\(size)号，\(level)级"
+                )
+            }
+        }
     }
 }

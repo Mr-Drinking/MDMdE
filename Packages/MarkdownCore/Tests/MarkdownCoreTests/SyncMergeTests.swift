@@ -347,7 +347,7 @@ final class FavoriteSyncTests: XCTestCase {
     }
 }
 
-/// 设置走同一个合并函数时用的口径（R1b，决定第六节第 16 条）：全部 14 项都列出，默认值也是值；
+/// 设置走同一个合并函数时用的口径（R1b，决定第六节第 16 条）：全部 13 项都列出，默认值也是值；
 /// 云端没有的键、认不出的值当作没变，取基线里的。
 final class SyncedPreferencesSyncMapTests: XCTestCase {
     func testFullMapListsAllFieldsIncludingDefaults() {
@@ -366,8 +366,8 @@ final class SyncedPreferencesSyncMapTests: XCTestCase {
             .navBehaviorRaw: .string("来自未来"),
             .copyPathStyleRaw: .string("也来自未来"),
             .fontSizeOffset: .double(2.4),
-            .lineHeightMultiple: .double(9.9),
-            .maxLineWidth: .bool(true),
+            .maxLineWidth: .double(650),
+            .usesOLEDBlack: .double(1),
         ]
         let baseline: [SyncedPreferenceField: SyncedPreferenceValue] = [
             .navBehaviorRaw: .string("switchTab"), .showsLineNumbers: .bool(true),

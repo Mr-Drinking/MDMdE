@@ -57,25 +57,26 @@ enum AppTheme: String, CaseIterable, Identifiable, Codable, Sendable {
 /// 编辑器外观与排版参数。变更时由各模块按代价分层更新（换色不动排版，换字号不动结构）。
 struct EditorPreferences: Equatable, Sendable {
     var showsLineNumbers: Bool = false
-    var lineHeightMultiple: Double = SemanticStyle().lineHeightMultiple
     /// 相对系统正文字号的微调（点，范围 -4 ... +8）。
     var fontSizeOffset: Double = 0
-    /// 宽屏正文行宽上限（点），参考 Paper 的排版规则，多余宽度平分到两侧。
+    /// 设置里的「正文宽度」：宽屏上正文那一栏最宽多少（点），参考 Paper 的排版规则，多余宽度平分到两侧。编辑区和预览都照它。
     var maxLineWidth: Double = 700
     /// 深色模式下使用 OLED 纯黑背景。
     var usesOLEDBlack: Bool = false
     var theme: AppTheme = .system
 
     var semanticStyle: SemanticStyle {
-        SemanticStyle(showsLineNumbers: showsLineNumbers, lineHeightMultiple: lineHeightMultiple)
+        SemanticStyle(showsLineNumbers: showsLineNumbers)
     }
 
-    /// 决定是否需要重新排版（字体/行高/行号改变）；否则只需刷新颜色。
+    /// 决定是否需要重新排版（字号、行号改变）；否则只需刷新颜色。
     func requiresLayoutRebuild(comparedTo other: EditorPreferences) -> Bool {
         showsLineNumbers != other.showsLineNumbers
-            || lineHeightMultiple != other.lineHeightMultiple
             || fontSizeOffset != other.fontSizeOffset
     }
+
+    /// 一行字最宽多少（点），编辑区和预览共用。「正文宽度」连着编辑区文字容器左右各 5 点的留白（`lineFragmentPadding`）一起算，字要窄 10 点。
+    var maxTextWidth: Double { max(420, maxLineWidth) - 10 }
 
     /// 编辑器与预览页共用的正文实际字号（点），确保编辑与预览切换时字号完全一致。
     @MainActor

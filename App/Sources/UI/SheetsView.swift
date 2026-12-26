@@ -548,12 +548,6 @@ struct SettingsSheet: View {
                 Section {
                     Toggle("默认显示行号", isOn: $model.editorPreferences.showsLineNumbers)
 
-                    Picker("行距", selection: $model.editorPreferences.lineHeightMultiple) {
-                        ForEach(SemanticStyle.lineHeightChoices, id: \.self) { choice in
-                            Text(choice.formatted(.number.precision(.fractionLength(1)))).tag(choice)
-                        }
-                    }
-
                     Stepper(value: $model.editorPreferences.fontSizeOffset, in: -4...8, step: 1) {
                         LabeledContent("字号", value: fontSizeOffsetText(model.editorPreferences.fontSizeOffset))
                     }

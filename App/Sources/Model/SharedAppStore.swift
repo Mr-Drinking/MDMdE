@@ -1119,7 +1119,6 @@ final class SharedAppStore {
     func makeSyncedPreferencesPayload() -> SyncedPreferencesPayload {
         SyncedPreferencesPayload(
             showsLineNumbers: editorPreferences.showsLineNumbers,
-            lineHeightMultiple: editorPreferences.lineHeightMultiple,
             fontSizeOffset: editorPreferences.fontSizeOffset,
             maxLineWidth: editorPreferences.maxLineWidth,
             usesOLEDBlack: editorPreferences.usesOLEDBlack,
@@ -1140,7 +1139,6 @@ final class SharedAppStore {
         do {
             let nextEditor = EditorPreferences(
                 showsLineNumbers: payload.showsLineNumbers,
-                lineHeightMultiple: payload.lineHeightMultiple,
                 fontSizeOffset: payload.fontSizeOffset,
                 maxLineWidth: payload.maxLineWidth,
                 usesOLEDBlack: payload.usesOLEDBlack,
@@ -1675,7 +1673,6 @@ final class SharedAppStore {
 
 private struct EditorPreferencesCodable: Codable {
     var showsLineNumbers: Bool
-    var lineHeightMultiple: Double
     var fontSizeOffset: Double
     var maxLineWidth: Double
     var usesOLEDBlack: Bool
@@ -1683,7 +1680,6 @@ private struct EditorPreferencesCodable: Codable {
 
     init(from prefs: EditorPreferences) {
         self.showsLineNumbers = prefs.showsLineNumbers
-        self.lineHeightMultiple = prefs.lineHeightMultiple
         self.fontSizeOffset = prefs.fontSizeOffset
         self.maxLineWidth = prefs.maxLineWidth
         self.usesOLEDBlack = prefs.usesOLEDBlack
@@ -1693,7 +1689,6 @@ private struct EditorPreferencesCodable: Codable {
     func toPreferences() -> EditorPreferences {
         EditorPreferences(
             showsLineNumbers: showsLineNumbers,
-            lineHeightMultiple: lineHeightMultiple,
             fontSizeOffset: fontSizeOffset,
             maxLineWidth: maxLineWidth,
             usesOLEDBlack: usesOLEDBlack,

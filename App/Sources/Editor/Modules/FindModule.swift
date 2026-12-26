@@ -11,6 +11,8 @@ final class FindModule: NSObject, EditorModule {
     static let gap: CGFloat = 16
 
     private unowned let textView: EditorTextView
+    /// 边排边挪的包在这里面，停稳了才往外报一次。
+    private let scroll: (() -> Void) -> Void
     /// 把正文里的这个位置挪进视口、当场排好。已经排过的不动。
     private let bringIntoLayout: (Int) -> Void
     private var result: UITextRange?
@@ -22,8 +24,9 @@ final class FindModule: NSObject, EditorModule {
     /// 最近一次报告的查找会话状态（`sessionChanged(active:)`）。
     private var isSessionActive = false
 
-    init(textView: EditorTextView, bringIntoLayout: @escaping (Int) -> Void) {
+    init(textView: EditorTextView, scroll: @escaping (() -> Void) -> Void = { $0() }, bringIntoLayout: @escaping (Int) -> Void) {
         self.textView = textView
+        self.scroll = scroll
         self.bringIntoLayout = bringIntoLayout
         super.init()
     }
@@ -109,18 +112,31 @@ final class FindModule: NSObject, EditorModule {
         result = range
         // 没排过版的段落坐标是估的，照着滚会停错地方：先挪过去排好再量
         bringIntoLayout(textView.offset(from: textView.beginningOfDocument, to: range.start))
+        guard var target = offset(showing: range) else { return false }
+        // 滚一点也会排到上面没排过的段落，高度从估的变成真的，匹配处跟着挪走（10万字长文差过八千多点）：当场排好再量，对到不再动为止
+        if abs(target - textView.contentOffset.y) > 0.5 {
+            scroll {
+                for _ in 0..<6 {
+                    textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: target), animated: false)
+                    textView.layoutIfNeeded()
+                    guard let next = offset(showing: range), abs(next - textView.contentOffset.y) > 0.5 else { break }
+                    target = next
+                }
+            }
+        }
+        return true
+    }
+
+    /// 滚到哪儿，匹配处才不被顶栏、键盘和查找栏盖住；本来就露着的，就是现在这儿。量不出匹配处在哪时为 nil。
+    private func offset(showing range: UITextRange) -> CGFloat? {
         let rect = textView.firstRect(for: range)
-        guard !rect.isEmpty, !rect.isInfinite else { return false }
+        guard !rect.isEmpty, !rect.isInfinite else { return nil }
         let inset = textView.adjustedContentInset, height = textView.bounds.height, y = textView.contentOffset.y
         let covered = max(coveredHeight, inset.bottom)
         // 横屏开着软键盘、又连「替换」一起显示时，顶栏和查找栏之间只剩一两点高：不留空了，先让开查找栏，匹配处贴着它的上沿
         let gap = min(Self.gap, max(0, (height - inset.top - covered - rect.height) / 2))
         let clearsBottom = rect.maxY + covered + gap - height, clearsTop = rect.minY - inset.top - gap
         let maxY = max(-inset.top, textView.contentSize.height - height + inset.bottom)
-        let target = min(maxY, max(-inset.top, clearsBottom, min(clearsTop, y)))
-        if abs(target - y) > 0.5 {
-            textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: target), animated: false)
-        }
-        return true
+        return min(maxY, max(-inset.top, clearsBottom, min(clearsTop, y)))
     }
 }

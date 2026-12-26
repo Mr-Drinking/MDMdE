@@ -660,7 +660,12 @@ struct GFMPreviewWebView: UIViewRepresentable {
     let initialLine: () -> Double
     let remoteMedia: RemoteMediaPolicy
     let bodyFontSize: CGFloat
+    /// 一行字最宽多少，和编辑区一样（`EditorPreferences.maxTextWidth`）
+    var maxTextWidth = EditorPreferences().maxTextWidth
+    /// 顶栏占掉的高度。滚到某一行时，那一行停在它下面
     let topContentInset: CGFloat
+    /// 文首另外空多少，只有停在最顶时看得到，和编辑区的 `textContainerInset.top` 是一回事
+    var spaceAboveText: CGFloat = 0
     let bottomContentInset: CGFloat
     /// 文末留多少空。并排时和编辑区一样；不给就留大半页，只看预览时文末的短章节也滚得到顶。
     var spaceAfterEnd: CGFloat?
@@ -854,23 +859,27 @@ struct GFMPreviewWebView: UIViewRepresentable {
       const post = (msg) => { const h = handler(); if (h) h.postMessage(msg); };
       const anchorOffset = () => Number(document.documentElement.dataset.scrollAnchorOffset || 0) || 0;
       const topOf = (el) => el.getBoundingClientRect().top + window.scrollY;
+      // 正文开头那一行连着文首的留白一起算，和 preview.js 的 startOf 一样。
       // 可见区最顶端。line：那里对应的源码行（带小数）。readingLine：最先看到的那一段从哪一行开始；
       // 下一段离顶端不到 24px（标题的上边距）时，上面露出来的只是两段之间的空白，算下一段。
       function topLines() {
         const els = document.querySelectorAll('[data-line]');
         const y = window.scrollY + anchorOffset();
-        let prev = null, prevLine = 0, next = null, nextLine = 0;
+        const space = Number(document.documentElement.dataset.spaceAboveText || 0) || 0;
+        let prev = null, prevLine = 0, prevTop = 0, next = null, nextLine = 0, firstLine = null, firstTop = 0;
         for (const el of els) {
           if (el.closest && el.closest('section.footnotes')) continue;
           const line = Number(el.getAttribute('data-line'));
           if (Number.isNaN(line)) continue;
-          if (topOf(el) <= y + 0.5) { prev = el; prevLine = line; }
+          if (firstLine === null) { firstLine = line; firstTop = topOf(el) - space; }
+          const top = line === firstLine ? firstTop : topOf(el);
+          if (top <= y + 0.5) { prev = el; prevLine = line; prevTop = top; }
           else { next = el; nextLine = line; break; }
         }
         const readingLine = next && topOf(next) <= y + 24 ? nextLine : prevLine;
         if (!prev) return { line: 0, readingLine };
         if (!next || nextLine === prevLine) return { line: prevLine, readingLine };
-        const a = topOf(prev), b = topOf(next);
+        const a = prevTop, b = topOf(next);
         return { line: prevLine + (b > a ? (y - a) / (b - a) : 0) * (nextLine - prevLine), readingLine };
       }
 
@@ -941,6 +950,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
         private var shownDocumentIdentity: ObjectIdentifier?
         private var lastOLED: Bool?
         private var lastFontSize: CGFloat?
+        private var lastMaxTextWidth: Double?
         private var lastTopInset: CGFloat?
         private var lastBottomInset: CGFloat?
         private var lastSpaceAfterEnd: CGFloat?
@@ -1020,6 +1030,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
             lastRenderedRevision = -1
             lastOLED = nil
             lastFontSize = nil
+            lastMaxTextWidth = nil
             lastTopInset = nil
             lastBottomInset = nil
             let suffix = remoteMedia == .blocked ? "" : "?\(PreviewSchemeHandler.remoteMediaQueryName)=\(remoteMedia.rawValue)"
@@ -1097,6 +1108,12 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 webView.evaluateJavaScript("MDPreview.setFontSize(\(bodyFontSize)); 0", in: nil, in: .page, completionHandler: nil)
             }
 
+            let maxTextWidth = parent.maxTextWidth
+            if lastMaxTextWidth != maxTextWidth {
+                lastMaxTextWidth = maxTextWidth
+                webView.evaluateJavaScript("MDPreview.setMaxTextWidth(\(maxTextWidth)); 0", in: nil, in: .page, completionHandler: nil)
+            }
+
             let topInset = parent.topContentInset, bottomInset = parent.bottomContentInset
             let leadingInset = parent.leadingContentInset, trailingInset = parent.trailingContentInset, spaceAfterEnd = parent.spaceAfterEnd
             if lastTopInset == nil
@@ -1113,7 +1130,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
                 lastTrailingInset = trailingInset
                 let end = spaceAfterEnd.map { "\($0)" } ?? "null"
                 webView.evaluateJavaScript(
-                    "MDPreview.setContentInsets(\(topInset), \(bottomInset), \(topInset), \(leadingInset), \(trailingInset), \(end)); 0",
+                    "MDPreview.setContentInsets(\(topInset + parent.spaceAboveText), \(bottomInset), \(topInset), \(leadingInset), \(trailingInset), \(end)); 0",
                     in: nil,
                     in: .page,
                     completionHandler: nil

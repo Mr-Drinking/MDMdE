@@ -10,6 +10,8 @@
   /* 横屏刘海、iPad 浮动边栏占掉的左右宽度：预览铺满整个宽度（顶栏后面的边缘虚化才不会在两侧断掉），文字往里缩这么多 */
   --mdmde-left-inset: 0px;
   --mdmde-right-inset: 0px;
+  /* 一行字最宽多少，由原生给，和编辑区一样；这里的是设置里默认的那一档 */
+  --mdmde-max-text-width: 690px;
   /* 一个汉字排下来多宽，由 preview.js 按字号量好填进来 */
   --mdmde-han-width: 1em;
 }
@@ -19,11 +21,11 @@ html, body { margin: 0; background: transparent; touch-action: pan-x pan-y; -web
 .markdown-body {
   --bgColor-default: transparent;
   box-sizing: border-box;
-  max-width: calc(860px + var(--mdmde-left-inset) + var(--mdmde-right-inset));
+  max-width: calc(var(--mdmde-max-text-width) + 32px + var(--mdmde-left-inset) + var(--mdmde-right-inset));
   margin: 0 auto;
   /* 汉字排成网格，左对齐时两边都齐、也一样宽，和编辑区同一条规矩（ADR-006「正文那一栏」）：离看得见的两边至少 16px，放得下几个字就是几个，剩下的平分到两侧。
      标点在网页里正好占一格，不用像编辑区那样另外让；多给的半个像素是怕差在取整上，最后一个字被挤到下一行 */
-  --mdmde-visible-width: min(100% - var(--mdmde-left-inset) - var(--mdmde-right-inset), 860px);
+  --mdmde-visible-width: min(100% - var(--mdmde-left-inset) - var(--mdmde-right-inset), var(--mdmde-max-text-width) + 32px);
   --mdmde-side: calc((var(--mdmde-visible-width) - round(down, var(--mdmde-visible-width) - 32px, var(--mdmde-han-width)) - .5px) / 2);
   padding: var(--mdmde-top-inset) calc(var(--mdmde-right-inset) + var(--mdmde-side)) var(--mdmde-bottom-inset) calc(var(--mdmde-left-inset) + var(--mdmde-side));
   font-size: var(--mdmde-font-size);
@@ -36,11 +38,13 @@ html, body { margin: 0; background: transparent; touch-action: pan-x pan-y; -web
 /* 中文不做斜体（ADR-013）：字体没有斜体字形时，浏览器默认会把字形推斜来冒充；这里关掉。有真斜体的西文字体不受影响。 */
 .markdown-body { font-synthesis-style: none; }
 .line-marker { height: 0; margin: 0; padding: 0; border: 0; }
+/* 深色的线是半透明的（见文件末尾）。合并边框时相邻两格各画一遍，里面的线就比外框亮：每条线只归一格画，外框的上边、左边归表格 */
+.markdown-body table { border-collapse: separate; border: solid var(--borderColor-default); border-width: 1px 0 0 1px; }
+.markdown-body table th, .markdown-body table td { border-width: 0 1px 1px 0; }
 table.frontmatter {
   font-size: 88%;
   width: 100%;
   display: table;
-  border-collapse: collapse;
   margin-bottom: 18px;
 }
 table.frontmatter th {
@@ -52,6 +56,8 @@ table.frontmatter th {
   background: var(--bgColor-muted, #f6f8fa);
   vertical-align: top;
 }
+/* 隔行的那一行自己有底色，左边这一格不再垫一层：深色的底也是半透明的，叠两层就更亮 */
+table.frontmatter tr:nth-child(2n) th { background: transparent; }
 table.frontmatter td {
   width: auto;
   word-break: break-word;

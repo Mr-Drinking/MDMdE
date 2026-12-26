@@ -176,15 +176,3 @@ final class CodeBlockMapTests: XCTestCase {
         }
     }
 }
-
-final class LineHeightTests: XCTestCase {
-    func testDefaultLineHeightIsOneOfTheChoices() {
-        let style = SemanticStyle()
-        XCTAssertTrue(SemanticStyle.lineHeightChoices.contains(style.lineHeightMultiple))
-        XCTAssertGreaterThanOrEqual(style.lineHeightMultiple, 1.0)
-        XCTAssertEqual(SemanticStyle(showsLineNumbers: true).lineHeightMultiple, style.lineHeightMultiple)
-        XCTAssertEqual(style.lineHeightMultiple, 1.2)                                  // 已定的默认值
-        XCTAssertEqual(SemanticStyle.lineHeightChoices.first, 1.0)                    // 设置项的范围 1.0～1.5
-        XCTAssertEqual(SemanticStyle.lineHeightChoices.last, 1.5)
-    }
-}

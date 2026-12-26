@@ -15,9 +15,11 @@
 - **编辑区切块是照这里移植的**（`MarkdownCore.BlockParser`，[ADR-002](002-semantic-styling.md)）。升级markdown-it、改了`src/markdown.mjs`里块的认法，重新生成产物以后跑`BlockParityTests`，不过就跟着改。`links.js`为此多交出一个`MDLinks.md`，只给测试用。
 - **YAML头只认已闭合的**，规则见ADR-002「贴齐GitHub」。
 - 滚动同步用「块级元素带源码行号、相邻标记之间插值」的做法。并排时哪一边带哪一边见[ADR-006](006-main-ui-tabs.md#预览与编辑区)。
+- **样子照GitHub的Preview页**（作者定）：标题、颜色、代码、引用、表格用github-markdown-css原样的，不往编辑区或系统的样子靠，只换一两样会两头都不像。
+  读起来的宽窄、大小跟设置走，和编辑区一样：字号、正文宽度、深浅色。例外是底色、汉字网格和列表缩进、中文不做斜体（[ADR-013](013-no-cjk-italic.md)），各见那一条。
 - **页面自己不铺底色**，露出网页视图的底色，和编辑区是同一个系统颜色：换深浅色、开纯黑背景、iPad窗口化时系统把深色底从纯黑抬成深灰，两边都一起变。代码块、表格、边框用半透明的灰，垫在哪种底色上都合适。
 - 文末底下留的空：并排时和编辑区同一个数（`MarkdownCore.ReadingColumn.spaceAfterEnd`），一边滚到底，另一边也到底（文末是长表格时预览还差一截，见[已知问题](../known-issues.md#编辑器和预览)）；只看预览时留大半页，文末的短章节也滚得到顶。
-- **正文宽度取整数个汉字**，摆在正中，离看得见的两边至少16px，和编辑区同一条规矩（[ADR-006](006-main-ui-tabs.md#预览与编辑区)「正文那一栏」，作者定）。列表缩进两个汉字，列表里的字右边也齐。一个汉字多宽由`preview.js`的`measureHan`按字号量，摆在哪儿全由样式表算，换宽时不用等脚本。
+- **正文宽度取整数个汉字**，摆在正中，离看得见的两边至少16px，最宽不超过设置里的「正文宽度」（`EditorPreferences.maxTextWidth`），和编辑区同一条规矩（[ADR-006](006-main-ui-tabs.md#预览与编辑区)「正文那一栏」，作者定）。列表缩进两个汉字，列表里的字右边也齐。一个汉字多宽由`preview.js`的`measureHan`按字号量，摆在哪儿全由样式表算，换宽时不用等脚本。
 - 不做「自动加空格」：中西文之间的间距，编辑器里由系统排版处理，预览页在样式表里打开`text-autospace`，都不改动源文件。
 - 前端在`Web/Preview/`，App从包内的`dist/index.html`加载页面。构建和样例目录的约定见[ADR-007](007-workspace/code-conventions.md#预览前端)。改前端以前先读[维护注意事项](../../Web/Preview/README.md#维护注意事项)和[预览的坑](../pitfalls/preview-and-language-service.md)；回归在`Web/Preview/test/verify.mjs`，跑法见同一份README。
 

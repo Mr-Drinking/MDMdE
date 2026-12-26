@@ -423,7 +423,11 @@ private struct DocumentSessionContentView: View {
             initialLine: { [session] in session.previewStartLine(for: windowID) },
             remoteMedia: model.remoteMedia,
             bodyFontSize: model.editorPreferences.resolvedBodyPointSize,
+            maxTextWidth: model.editorPreferences.maxTextWidth,
             topContentInset: topSafeArea + chromeTopInset + bannerInset + 4,
+            // 顶栏后面的虚化往下渐隐约20点，网页停在最顶也画着（留白在网页里，系统不知道底下是空的），第一行要在它下面。
+            // 编辑区同样另外空着（`EditorViewController.spaceAboveText`），两边的第一行一样高
+            spaceAboveText: 12,
             bottomContentInset: bottomSafeArea + chromeBottomInset,
             spaceAfterEnd: showsSplit
                 ? ReadingColumn.spaceAfterEnd(chrome: bottomSafeArea + chromeBottomInset, covered: coveredHeight) : nil,

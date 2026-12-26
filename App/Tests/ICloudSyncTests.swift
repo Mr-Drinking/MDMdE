@@ -1520,7 +1520,7 @@ final class ICloudSyncTests: XCTestCase {
             XCTAssertEqual(relaunched.shared.editorPreferences.theme, .dark)
         }
 
-        // 以本机为准：14 项设置全写，本机的默认值盖得掉云端的改动；云端收藏换成本机的；本机不动
+        // 以本机为准：13 项设置全写，本机的默认值盖得掉云端的改动；云端收藏换成本机的；本机不动
         do {
             let ctx = try makeDivergedContext()
             ctx.shared.resolvePreferencesSync(.useLocal)

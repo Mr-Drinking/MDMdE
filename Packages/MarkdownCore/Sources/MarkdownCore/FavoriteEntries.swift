@@ -459,7 +459,7 @@ public enum FavoriteEntries {
 // MARK: - 收藏同步的上限
 
 public enum FavoriteSyncLimit {
-    /// 同步的收藏最多 800 条（2026-12-18 定）：KVS 最多 1024 个键，设置约占 28 个（14 项 × 2 类设备）。
+    /// 同步的收藏最多 800 条（2026-12-18 定）：KVS 最多 1024 个键，设置约占 26 个（13 项 × 2 类设备）。
     public static let maximum = 800
 
     /// 合并后云端会超过上限时，本机新加、云端还没有的那几条只留本机：不写上云端，也不记进基线

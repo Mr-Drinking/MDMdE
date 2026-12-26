@@ -120,6 +120,40 @@ final class R1AuditTests: XCTestCase {
         XCTAssertEqual((d.defaults.array(forKey: "mdmde_unreadableEditorPrefs_v1") as? [Data])?.first, Data("坏了".utf8))
     }
 
+    /// 行距以前是一项设置，存在本机、基线和云端里。读到带着它的旧数据：别的设置照样读得出、接着同步，云端留给旧版本的那个键不动。
+    func testDataWithTheRemovedLineHeightSettingStillWorks() throws {
+        let d = try Device(test: self)
+        d.enable()
+        let s = d.launch()
+        s.editorPreferences.fontSizeOffset = 3
+        s.editorPreferences.maxLineWidth = 820
+        let removedKey = "mdmde_p_phone_lineHeightMultiple"
+        func edit(_ key: String, _ change: (inout [String: Any]) throws -> Void) throws {
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(d.defaults.data(forKey: key), key)) as? [String: Any])
+            try change(&object)
+            d.defaults.set(try JSONSerialization.data(withJSONObject: object), forKey: key)
+        }
+        try edit("mdmde_editorPrefs_v1") { $0["lineHeightMultiple"] = 1.5 }
+        try edit(CloudPreferencesSync.preferencesBaselineDefaultsKey) {
+            var values = try XCTUnwrap($0["values"] as? [String: Any])
+            values["lineHeightMultiple"] = ["double": ["_0": 1.5]]
+            $0["values"] = values
+        }
+        d.cloud.doubleStorage[removedKey] = 1.5
+        // 别的设备同时改了一项
+        d.cloud.boolStorage[SyncedPreferenceField.usesOLEDBlack.kvsKey(for: .phone)] = true
+        d.cloud.writtenKeys.removeAll()
+
+        let next = d.launch()
+        XCTAssertEqual(next.editorPreferences, EditorPreferences(fontSizeOffset: 3, maxLineWidth: 820, usesOLEDBlack: true))
+        XCTAssertNil(d.defaults.array(forKey: "mdmde_unreadableEditorPrefs_v1"), "不能当成读不出")
+        XCTAssertNil(next.preferencesSyncPrompt)
+        XCTAssertTrue(d.cloud.writtenDataKeys.isEmpty, "没有要往云端写的")
+        next.editorPreferences.fontSizeOffset = 1
+        XCTAssertEqual(d.cloud.writtenDataKeys, [SyncedPreferenceField.fontSizeOffset.kvsKey(for: .phone)])
+        XCTAssertEqual(d.cloud.doubleStorage[removedKey], 1.5, "旧版本的设备还在用")
+    }
+
     func testFileRowObservesMembership() throws {
         let d = try Device(test: self)
         let s = d.launch()

@@ -17,7 +17,16 @@ enum PreviewParser {
         context.evaluateScript(try String(contentsOf: repository.appending(path: "Web/Preview/dist/links.js"), encoding: .utf8))
         let json = context.evaluateScript(script)?.call(withArguments: [inputs]).toString()
         XCTAssertNil(context.exception, "\(context.exception!)")
-        return try JSONDecoder().decode([Answer].self, from: Data(XCTUnwrap(json).utf8))
+        let answers = try JSONDecoder().decode([Answer].self, from: Data(XCTUnwrap(json).utf8))
+        // zip遇到较短的一边就停，不能让漏掉的文稿或选区算作通过。
+        try checkCount(answers.count, expected: inputs.count)
+        return answers
+    }
+
+    static func checkCount(_ actual: Int, expected: Int) throws {
+        guard actual == expected else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "预览应返回\(expected)个答案，收到\(actual)个"))
+        }
     }
 }
 #endif

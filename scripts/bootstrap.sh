@@ -24,7 +24,7 @@ if [ "$MISSING" = 1 ]; then
 fi
 
 echo; echo "1/3 逻辑包单元测试（Packages/MarkdownCore）"
-(cd Packages/MarkdownCore && swift test 2>&1 | tail -5)
+./scripts/test-core.sh full
 
 echo; echo "2/3 预览管线（Web/Preview）"
 # 直接核对工作树里的产物，先重建会掩盖漏提交的更改。

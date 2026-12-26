@@ -1,0 +1,31 @@
+{
+  "configurations" : [
+    {
+      "id" : "63E1CEF7-DBF7-4E3F-A44F-0FAA7A882738",
+      "name" : "Default",
+      "options" : {}
+    }
+  ],
+  "defaultOptions" : {
+    "codeCoverage" : false
+  },
+  "testTargets" : [
+    {
+      "parallelizable" : false,
+      "target" : {
+        "containerPath" : "container:MDMdE.xcodeproj",
+        "identifier" : "5ECD0D09BCA6F75DA0D59E0D",
+        "name" : "MDMdEModelTests"
+      }
+    },
+    {
+      "parallelizable" : false,
+      "target" : {
+        "containerPath" : "container:MDMdE.xcodeproj",
+        "identifier" : "BC3CF463DC528A96F5210089",
+        "name" : "MDMdEUITests"
+      }
+    }
+  ],
+  "version" : 1
+}

@@ -7,7 +7,7 @@ import XCTest
 @testable import MarkdownCore
 
 /// R11「iCloud出问题整块冻结」会话与会话池核心测试：
-/// 逐项覆盖施工细则 R11 失败情况表，并用固定种子随机交错序列（默认 1000 组）验证三条不变量。
+/// 逐项覆盖施工细则 R11 失败情况表，并用固定种子随机交错序列验证三条不变量。
 @available(macOS 14, iOS 17, *)
 @MainActor
 final class SessionFreezeTests: XCTestCase {
@@ -487,7 +487,7 @@ final class SessionFreezeTests: XCTestCase {
         XCTAssertTrue(shownClean.isFrozen)
     }
 
-    // MARK: - 固定种子随机交错序列测试（默认 1000 组，含 holdCoordination() 与故障注入）
+    // MARK: - 固定种子随机交错序列测试（含 holdCoordination() 与故障注入）
     //
     // 每一步核对施工细则 R11 的三条不变量：
     //   1. 冻结以后，冻结前的会话在「重新载入」核对通过之前，不往任何地址写。

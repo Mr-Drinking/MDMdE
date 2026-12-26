@@ -6,6 +6,10 @@
   可能打印出同一个结果包路径。批次 1–3 验收时两份日志分别显示手机和 iPad 的测试，`xcresulttool` 在该路径只读到 iPad。
   并行跑不同设备时给每次运行单独的 `-resultBundlePath`，核对报告中的设备、通过数和跳过数。
 
+- `-only-testing`里的方法名拼错，Xcode 27.3会运行0条并报`TEST SUCCEEDED`。看结果包里的`passedTests`和`skippedTests`。
+  反过来，`swift test --parallel`最后一行的0条可能只指Swift Testing，XCTest的数量看`--xunit-output`写出的报告。
+- 测试方案（`.xctestplan`）的`defaultOptions`里不写`codeCoverage`，Xcode 27.3当成打开，App会带着插桩编译。scheme里不写则是关的。新建方案要写上`"codeCoverage" : false`。
+
 - 2026-12-18 在 iOS 27.3 模拟器运行专项界面测试，iPhone 17e 的 `testScrollChromeRestoresAfterRotationAndForeground` 多次等不到动画完成通知，
   最终断言通过。iPad Pro 11 英寸（M5）的 `testWideDocumentShareAnchorsToAddressAndMore` 在长按地址栏时出现 `UIHostingController`
   子视图层级警告，两个共享入口的断言通过。原因和真机表现均**未验证**。

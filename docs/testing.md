@@ -1,21 +1,25 @@
-# 全量验收
+# 测试与验收
 
-发布前，或者改动牵连很广时跑。平时按改动范围跑受影响的那几条，见`AGENTS.md`「常用命令」。全部通过且没有源码警告才算过。
-跑过的结果写进提交说明，不记在这里。真机要看的在斟酌的iCloud文件夹里的`MDMdE 未来文档/真机清单.md`。
+## 日常怎么选
+
+- 改一处，先跑直接受影响的用例。改纯逻辑收尾跑`./scripts/test-core.sh quick`。改App时按下面的方案选模型用例，界面改动还要在模拟器构建。
+- 涉及读写用户数据、权限、并发、严重回归或共用测试工具，跑`./scripts/test-core.sh full`，按[随机序列](#随机序列)给受影响的组加量，系统接线另跑。反向核对见[工程约定](../AGENTS.md)规则19。
+- 发布前或改动牵连很广时跑全量。下面的逻辑包、脚本、前端、两台模拟器上的完整方案、构建和产物都要过，不能有源码警告。提交说明写明跑了哪档、失败或跳过了什么、真机还有什么没验证。
+
+## 真机验收
+
+步骤和勾选状态只在斟酌的iCloud文件夹`MDMdE 未来文档/真机清单.md`里。每次交付先从相关章节挑出模拟器覆盖不到的步骤，新行为缺的才补。按下面的顺序交给人在真机上验：
+
+1. 可能丢稿或写错位置的路径先验。用可丢弃的副本，两台设备核对iCloud原件和备份，外部文件夹在实际文件提供器里移动、断开、恢复。重开后核对内容，恢复后再写一次。
+2. 输入法、听写、实体键盘、跨App粘贴，按实际改到的输入途径试。涉及窗口与布局，在iPad调整尺寸，试长文、连续操作和中途取消。
+3. 视觉和手势看真实触控及动画。发现问题记下设备、系统、构建号、步骤和结果，能用状态断言复现的再补自动化。只在真机实际通过后勾选。
 
 ## 准备
 
-模拟器会变，用之前先`xcrun simctl list devices available`看；同名的一律用`id=<UDID>`。
-模拟器上装着作者在用的App，跑测试一律用独立包标识，临时的`Testing.xcconfig`不提交：
+模拟器会变，先用`xcrun simctl list devices available`看，型号按本机有的换。以下命令在仓库根目录运行：
 
 ```bash
-check_dir="$(mktemp -d)"
-cat > "$check_dir/Testing.xcconfig" <<'XCCONFIG'
-PRODUCT_BUNDLE_IDENTIFIER = $(TEST_ID_$(TARGET_NAME))
-TEST_ID_MDMdE = org.local.mdmde.refactor
-TEST_ID_MDMdEUITests = org.local.mdmde.refactor.uitests
-TEST_ID_MDMdEModelTests = org.local.mdmde.refactor.modeltests
-XCCONFIG
+xcodegen generate
 # 取模拟器的UDID（同名的取第一台），型号按本机有的换
 iphone_id=$(xcrun simctl list devices available | grep -m1 'iPhone 18 Pro Max' | grep -oE '[0-9A-F-]{36}')
 ipad_id=$(xcrun simctl list devices available | grep -m1 'iPad Pro 11-inch (M5)' | grep -oE '[0-9A-F-]{36}')
@@ -23,8 +27,10 @@ ipad_id=$(xcrun simctl list devices available | grep -m1 'iPad Pro 11-inch (M5)'
 
 ## 纯逻辑包、脚本和前端
 
+两档都用SwiftPM并行跑所有用例。快速档只减少部分随机序列的轮数。完整档保留原有轮数，直接在包里跑`swift test`也默认用完整范围。
+
 ```bash
-(cd Packages/MarkdownCore && swift test)
+./scripts/test-core.sh full
 ```
 
 ```bash
@@ -48,28 +54,44 @@ node --test scripts/cla.test.mjs scripts/third-party-notices.test.mjs && node sc
 
 ## 模型测试
 
-iPhone、iPad各跑一遍：换`id`，`-derivedDataPath`也换一个目录。
+脚本用`Config/Testing.xcconfig`隔离包标识，按模拟器复用各自的构建目录，跑完不论成败都卸掉测试包。模拟器里装有日常使用的斟酌，自己调`xcodebuild`也要带`-xcconfig Config/Testing.xcconfig`，跑完自己卸。同一台一次跑一条命令。
+
+| 方案 | 范围 |
+| --- | --- |
+| `Models` | 日常模型、文件协调、系统文稿等，仍需要App宿主 |
+| `Interaction` | 开真实窗口、呈现网页、使用系统剪贴板等交互。与`Models`互补 |
+| `Full`（默认） | 全部模型和界面测试，含截图工具 |
 
 ```bash
-xcodegen generate
-xcodebuild -scheme MDMdE -xcconfig "$check_dir/Testing.xcconfig" \
-  -destination "platform=iOS Simulator,id=$iphone_id" \
-  -derivedDataPath "$check_dir/dd" -only-testing:MDMdEModelTests test
+# 日常。改了具体交互可以直接点名，指定用例用Full避免被方案过滤
+node scripts/test-simulator.mjs Models "$iphone_id"
+node scripts/test-simulator.mjs Full "$iphone_id" -only-testing:MDMdEModelTests/EditorPlaceTests
+# 交互改动较广
+node scripts/test-simulator.mjs Interaction "$ipad_id"
 ```
 
-- 只跑某几个用例用`-only-testing:MDMdEModelTests/<类名>/<方法名>`，并核对确实执行了，别把零用例当通过。
-- `AttachmentPasteTests`、`EditorInteractionTests`放在同一台上先后跑，两台同时跑会互相顶掉剪贴板（[坑](pitfalls/clipboard-drag-and-files.md)）。
+只跑一条可在类名后加`/方法名`。脚本从结果包核对数量，零条通过会报错。指定多条时还要逐条核对实际执行的方法和跳过原因。失败时保留临时结果包；成功也想保留，传`-resultBundlePath`指定一个尚不存在的路径。
+
+用到[系统剪贴板](pitfalls/clipboard-drag-and-files.md)的测试只在一台上串行跑，另一台可以同时跑`Models`。
+
+新模型用例自动进`Models`。需要交互环境的，类名或`类名/方法名()`同时放进`Config/Interaction.xctestplan`的`selectedTests`和`Config/Models.xctestplan`的`skippedTests`。只有个别方法要开窗口或写剪贴板时单列方法。调整分组、增删或改名后，以及发布前，让Xcode枚举一次，核对两组合起来恰好是全部模型用例：
+
+```bash
+node scripts/test-simulator.mjs check "$iphone_id"
+```
+
+每个阶段收尾时按用时看最慢的几类，核对新增用例是否已有相同前提、操作和断言。只差输入的合成表，保留每个输入和失败位置。批量对照先查答案数量，避免只比较一部分。删用例前核对覆盖它的用例仍会抓到原缺陷。
 
 ## 界面回归
 
-类是`MDMdEUITests/MDMdERegressionTests`，有的只在iPhone上跑，有的只在iPad上跑，两台合起来每条至少过一次。
-两台同时跑时各自指定`-resultBundlePath`，不然Xcode报路径重名。iPad边栏改名那条容易不稳，多跑几轮：
+发布前两台各跑一次`Full`，不要并发。界面回归类是`MDMdEUITests/MDMdERegressionTests`，有的只在iPhone上跑，有的只在iPad上跑，两台合起来每条至少过一次。`MDMdEScenarioTests`是按脚本截图的工具，没给脚本时会跳过，不计入回归。iPad边栏改名另跑五轮：
 
 ```bash
-xcodebuild -scheme MDMdE -xcconfig "$check_dir/Testing.xcconfig" \
-  -destination "platform=iOS Simulator,id=$ipad_id" -derivedDataPath "$check_dir/dd-ipad" \
+node scripts/test-simulator.mjs Full "$iphone_id"
+node scripts/test-simulator.mjs Full "$ipad_id"
+node scripts/test-simulator.mjs Full "$ipad_id" \
   -only-testing:MDMdEUITests/MDMdERegressionTests/testRenameRightAfterCreateKeepsLatestText \
-  -test-iterations 5 test
+  -test-iterations 5
 ```
 
 ## 构建和产物
@@ -77,6 +99,7 @@ xcodebuild -scheme MDMdE -xcconfig "$check_dir/Testing.xcconfig" \
 Debug、Release都不能有源码警告，包里的预览资源要和仓库里逐文件一致：
 
 ```bash
+check_dir="$(mktemp -d)"
 xcodebuild -scheme MDMdE -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath "$check_dir/debug" build-for-testing
 xcodebuild -scheme MDMdE -configuration Release -destination 'generic/platform=iOS Simulator' \
@@ -98,8 +121,15 @@ test "$(plutil -extract LSSupportsOpeningDocumentsInPlace raw "$APP/Info.plist")
 
 ## 随机序列
 
-失败时打印种子和步骤。`MDMDE_<组>_SEED=<种子>`重放一组，`MDMDE_<组>_SEQUENCES=<组数>`改组数。模拟器里跑的，变量名前面都要加`TEST_RUNNER_`。
-改到哪一块，就把那一组多跑一些：包里的跑到5000组，模拟器上的多跑几百组。升级markdown-it或改了`BlockParser`，`BLOCKS`跑到50万篇（约一分钟）。
+包里的轮数在`SequenceRun.seeds`统一定。`MDMDE_TEST_PROFILE=quick`选快速档。单独重放或加量直接运行`swift test`，种子优先于组数，组数优先于档位，只改变指定的那组。整套脚本会检查有没有遗留的重放变量。
+
+```bash
+(cd Packages/MarkdownCore && MDMDE_BACKUP_SEED=673 swift test --filter testRandomBackupSequences)
+(cd Packages/MarkdownCore && MDMDE_SYNC_SEQUENCES=5000 swift test --filter testRandomSequencesKeepTheInvariants)
+```
+
+`MDMDE_<组>_SEED=<种子>`重放一组，`MDMDE_<组>_SEQUENCES=<组数>`改组数。模拟器里跑的，变量名前面都要加`TEST_RUNNER_`。
+改到哪一块，就把那一组多跑一些：包里通常至少跑5000组（完整档更多时保留更多的），模拟器上的多跑几百组。升级markdown-it或改了`BlockParser`，`BLOCKS`跑到50万篇（约一分钟）。
 
 | 组 | 测什么 | 用例 |
 | --- | --- | --- |
@@ -112,6 +142,7 @@ test "$(plutil -extract LSSupportsOpeningDocumentsInPlace raw "$APP/Info.plist")
 | `FREEZE` | iCloud整块冻结与恢复 | 包：`testRandomICloudFreezeSequences` |
 | `SYNC` | 设置与收藏同步 | 包：`testRandomSequencesKeepTheInvariants` |
 | `RENAME_INTERLEAVING`、`WORKSPACE_RENAME` | 外部文件夹换名时的在途操作 | 包：`RenameInterleavingTests`、`WorkspaceRenameTests` |
+| `SCAN` | 各份文件扫描的先后 | 包：`ScanSchedulerTests.testRandomInterleavings` |
 | `COORDINATION`、`FILE_OPERATION` | 文件协调、文件操作随机停 | 包：`FileCoordinationTests`、`FileOperationTests` |
 | `DIALOG`、`NOTICE` | 弹窗、横幅的先后 | 包：`DialogSequenceTests`、`NoticeBoardTests` |
 | `BLOCKS`、`EMPHASIS` | 编辑区切的块、块里的强调和预览一样，一个种子一篇 | 包：`BlockParityTests` |

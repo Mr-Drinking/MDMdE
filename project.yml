@@ -158,13 +158,16 @@ schemes:
     build:
       targets:
         MDMdE: all
+        MDMdEModelTests: [test]
         MDMdEUITests: [test]
     run:
       config: Debug
     test:
       config: Debug
-      targets:
-        - MDMdEModelTests
-        - MDMdEUITests
+      testPlans:
+        - path: Config/Full.xctestplan
+          defaultPlan: true
+        - path: Config/Models.xctestplan
+        - path: Config/Interaction.xctestplan
     archive:
       config: Release

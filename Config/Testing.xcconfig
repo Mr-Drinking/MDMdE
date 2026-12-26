@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+// 只在模拟器测试命令里传入，别覆盖模拟器里日常使用的斟酌。
+PRODUCT_BUNDLE_IDENTIFIER = $(TEST_ID_$(TARGET_NAME))
+TEST_ID_MDMdE = org.local.mdmde.refactor
+TEST_ID_MDMdEUITests = org.local.mdmde.refactor.uitests
+TEST_ID_MDMdEModelTests = org.local.mdmde.refactor.modeltests

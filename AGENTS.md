@@ -22,7 +22,7 @@ MDMdE（Mr. Drinking's Markdown Editor，中文区叫「斟酌」）：iOS / iPa
 ## 常用命令
 
 ```bash
-cd Packages/MarkdownCore && swift test
+./scripts/test-core.sh quick
 ```
 
 ```bash
@@ -33,7 +33,7 @@ xcodegen generate && xcodebuild -scheme MDMdE -destination 'generic/platform=iOS
 node --test scripts/cla.test.mjs scripts/third-party-notices.test.mjs && node scripts/third-party-notices.mjs --check
 ```
 
-发布前的全量验收见[全量验收](docs/testing.md)。
+模拟器按[测试与验收](docs/testing.md)选方案，发布前跑全量。
 
 核对现有预览产物（首次安装WebKit和更新产物见[预览前端](Web/Preview/README.md#构建与验证)）。
 
@@ -60,7 +60,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 ## 规则
 
 1. **逻辑与界面分开。** 能脱离界面的逻辑（解析、格式化、规则判断、编码转换）放进 `Packages/`，必须带单元测试；
-   `swift test` 通过才算完成。
+   平时跑上面的快速档，涉及数据安全、共用测试工具或跨模块的改动还要跑`./scripts/test-core.sh full`。
 2. **界面改动要能构建。** 改完在模拟器上构建通过。涉及输入法、手势、动画、视觉的改动，在说明里列出
    「需要人在真机上验收的清单」，不要自己声称已经验证。
 3. **不手改 `.xcodeproj`。** 工程由 `project.yml` 经 XcodeGen 生成，改工程就改 `project.yml`。
@@ -124,7 +124,11 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
     几个信号先后不定时，不要配对去重，每次都去读那个能直接读到的事实。
     回归测试从使用方的要求推导预期，比如与仓库里已提交的产物比对，不能只让同一套实现生成两次再互比。
     加拦截的修复同时测放行方向：条件恢复以后照常能走通，否则「一直拦着」也能通过全部测试。
-    新用例要反向核对：临时改回旧写法，它必须失败。随机序列里操作的先后也要随机，不能按实现预想的次序给。
+    可能丢字、写错位置、越权、串号的改动，并发时序和严重回归，逐个独立的失败场景反向核对：
+    用修前版本或注入对应故障，确认用例因预期原因失败，修后再过。按钮会删文件，也按这一档。
+    普通缺陷复现一次即可；新功能按可观察的行为验收，输入值的变体合成表，不逐项改坏源码。
+    规则组合在包里测，模拟器测系统接线。新增截图、逐帧检查前先确认普通断言看不出问题。
+    随机序列里操作的先后也要随机，不能按实现预想的次序给。
     改了测试共用的操作，重跑用到它的全部用例，核对实际执行的结果。
     读写用户数据的改动，开工前先按[数据安全](docs/decisions/007-workspace/data-safety.md)写失败情况表，写进提交说明。
 20. **排队等待不等于正在执行。** 在队列里等着的请求，可以算进界面上的进度，但能不能开始别的操作只看正在执行的。
@@ -156,8 +160,8 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   用 `Support/` 下的内存文件系统和假时钟控制先后，系统接线另跑模拟器模型测试（ADR-007「代码约定」）。
 - App模型测试的等待、临时目录和偏好、两个窗口的环境、卡住东西的时限，都用`App/Tests/TestSupport.swift`里共用的，外部文件夹的环境在`FolderAccessLedger.swift`。
   不在新文件里另写，也不新建`UserDefaults(suiteName:)`，原因见那里的注释。等条件成立再核对，不靠固定睡多久。
-- 模型测试里`PagePictureTests`、`WindowDialogPresentationTests`、`TabOverviewTests`真开窗口，占整套约三分之二的时间。
-  没改到滑动返回、弹窗、标签页总览时先不跑（`-skip-testing:MDMdEModelTests/类名`），发布前再全跑。
+- 模拟器测试用独立包标识。日常用`Models`，涉及真实窗口、预览或剪贴板时加跑`Interaction`里的相关用例。
+  新增或改名时核对[测试分组](docs/testing.md#模型测试)，别手写跳过名单。
 - `xcodebuild test-without-building -xctestrun …`要带`-derivedDataPath`，用`build-for-testing`那一步的同一个目录。
   不带的话每跑一次就在`~/Library/Developer/Xcode/DerivedData`里新建一个目录，只带`-resultBundlePath`也一样。
 - 同一会话保存、另存、重载、冲突处理和关闭共用`SessionOperationQueue`，操作内部不排队等自己（规则20）。原件写协调区内核对指纹。排队不能替代对编辑版本、页面、引用和外部变化的复核。

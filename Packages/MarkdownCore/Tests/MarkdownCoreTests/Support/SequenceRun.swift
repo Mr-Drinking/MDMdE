@@ -24,7 +24,20 @@ final class SequenceRun {
     ) -> ClosedRange<UInt64> {
         let prefix = "MDMDE_\(suite)_"
         if let seed = UInt64(environment[prefix + "SEED"] ?? "") { return seed...seed }
-        return 1...max(1, UInt64(environment[prefix + "SEQUENCES"] ?? "") ?? 1000)
+        if let count = UInt64(environment[prefix + "SEQUENCES"] ?? "") { return 1...max(1, count) }
+
+        // 只缩短耗时的组。备份保留全部种子（673能撞到补写失败），格式栏至少试1000次才检查四种结果。
+        let counts: (quick: UInt64, full: UInt64) = switch suite {
+        case "BLOCKS": (2000, 20_000)
+        case "EMPHASIS": (1000, 10_000)
+        case "FORMAT": (1200, 3000)
+        case "RESTYLE": (100, 600)
+        case "SCAN": (20, 100)
+        case "SYNC", "RENAME_INTERLEAVING", "WORKSPACE_RENAME", "EXTERNAL_MOVE",
+             "INTERLEAVE", "QUEUE", "DAMAGE", "RETENTION", "FREEZE": (100, 1000)
+        default: (1000, 1000)
+        }
+        return 1...(environment["MDMDE_TEST_PROFILE"] == "quick" ? counts.quick : counts.full)
     }
 
     private let seed: UInt64

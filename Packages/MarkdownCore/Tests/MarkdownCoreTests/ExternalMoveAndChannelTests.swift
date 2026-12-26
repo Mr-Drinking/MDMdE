@@ -293,11 +293,7 @@ final class ExternalMoveAndChannelTests: XCTestCase {
     // MARK: - 随机交错不变量测试
 
     func testRandomExternalMoveAndDeleteSequences() async throws {
-        let count = Int(ProcessInfo.processInfo.environment["MDMDE_EXTERNAL_MOVE_SEQUENCES"] ?? "") ?? 1000
-        let replay = ProcessInfo.processInfo.environment["MDMDE_EXTERNAL_MOVE_SEED"].flatMap(UInt64.init)
-        let seeds: [UInt64] = replay.map { [$0] } ?? (1...UInt64(count)).map { $0 }
-
-        for seed in seeds {
+        for seed in SequenceRun.seeds("EXTERNAL_MOVE") {
             var rng = SeededGenerator(seed: seed)
             var log: [String] = []
             let w = World()

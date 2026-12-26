@@ -135,8 +135,7 @@ final class BlockParityTests: XCTestCase {
     /// 随机拼的文稿，专挑刁钻的写法。一个种子一篇。
     /// 重放一篇：MDMDE_BLOCKS_SEED=种子；改篇数：MDMDE_BLOCKS_SEQUENCES=n。
     func testRandomDocuments() throws {
-        let environment = ["MDMDE_BLOCKS_SEQUENCES": "20000"].merging(ProcessInfo.processInfo.environment) { $1 }
-        let seeds = SequenceRun.seeds("BLOCKS", environment: environment)
+        let seeds = SequenceRun.seeds("BLOCKS")
         // 分批交给脚本，篇数开得再多也不占内存
         for start in stride(from: seeds.lowerBound, through: seeds.upperBound, by: 20_000) {
             try check((start...min(start + 19_999, seeds.upperBound)).map { seed in
@@ -229,8 +228,7 @@ final class BlockParityTests: XCTestCase {
     func testRandomEmphasis() throws {
         let words = ["**", "**", "*", "~~", "`", "$x$", "甲", "乙", "“丙”", "a", " ", " ", "，", "\\*", "\\|", "|", "|"]
         let starts = ["", "", "", "> ", "> ", "- ", "  ", "| ", "# ", "    "], rows = ["|-|-|", "| - |", "===", "", "", "> "]
-        let environment = ["MDMDE_EMPHASIS_SEQUENCES": "10000"].merging(ProcessInfo.processInfo.environment) { $1 }
-        try check(SequenceRun.seeds("EMPHASIS", environment: environment).map { seed in
+        try check(SequenceRun.seeds("EMPHASIS").map { seed in
             var random = SeededGenerator(seed: seed)
             func phrase(_ words: [String], _ count: ClosedRange<Int>) -> String {
                 (0..<Int.random(in: count, using: &random)).map { _ in words.randomElement(using: &random)! }.joined()

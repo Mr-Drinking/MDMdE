@@ -78,17 +78,22 @@ final class FormatBarParityTests: XCTestCase {
     """#
 
     private func ask(_ questions: [(before: String, after: [String], selected: String, marker: InlineMarker)]) throws -> [Answer] {
-        try PreviewParser.run(Self.compare, questions.map { question in
+        let answers: [Answer] = try PreviewParser.run(Self.compare, questions.map { question in
             let bit = switch question.marker { case .strong: 1; case .emphasis: 2; case .strikethrough: 4 }
             return ["before": question.before, "after": question.after, "selected": question.selected, "bit": bit] as [String: Any]
         })
+        for (question, answer) in zip(questions, answers) {
+            try PreviewParser.checkCount(answer.right.count, expected: question.after.count)
+            try PreviewParser.checkCount(answer.loose.count, expected: question.after.count)
+        }
+        return answers
     }
 
     /// 随机的文稿、随机的选区，点一次：变样的正好是选中的字。能用 `**` 就用 `**`，不行才换标签；没有办法才不动；加上的再点一次还原。
     /// 重放一次：MDMDE_FORMAT_SEED=种子；改次数：MDMDE_FORMAT_SEQUENCES=n。
     func testRandomSelections() throws {
-        let environment = ["MDMDE_FORMAT_SEQUENCES": "3000"].merging(ProcessInfo.processInfo.environment) { $1 }
-        var tries: [Try] = SequenceRun.seeds("FORMAT", environment: environment).compactMap { seed in
+        let seeds = SequenceRun.seeds("FORMAT")
+        var tries: [Try] = seeds.compactMap { seed in
             var random = SeededGenerator(seed: seed)
             return Try(seed, Self.press(using: &random))
         }
@@ -102,7 +107,8 @@ final class FormatBarParityTests: XCTestCase {
 
         let wrong = tries.filter { !$0.problems.isEmpty }.map { "种子 \($0.seed) \($0.press.marker.rawValue) \(FormatBar.write($0.press.text, $0.press.selected).debugDescription)\n  \($0.problems.joined(separator: "\n  "))" }
         XCTAssertEqual(wrong.count, 0, "\(tries.count)次里有\(wrong.count)次不对：\n" + wrong.sorted { $0.count < $1.count }.prefix(8).joined(separator: "\n"))
-        // 几种结果都要常碰到
+        // 刨去选区里没有可比较的字的用例后，仍须有足够多的样本检查四种结果。
+        if seeds.count >= 1200 { XCTAssertGreaterThanOrEqual(tries.count, 1000) }
         let kinds = Dictionary(grouping: tries, by: \.kind).mapValues(\.count)
         if tries.count >= 1000 { for kind in ["标记", "标签", "去掉", "不动"] { XCTAssertGreaterThan(kinds[kind, default: 0] * 500, tries.count, kind) } }
     }

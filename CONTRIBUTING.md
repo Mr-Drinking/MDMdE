@@ -120,7 +120,7 @@ Your GitHub ID, username, time, PR and comment reference, acceptance statement a
 
 代码放在哪里、提交前跑哪些测试、文本文件的格式，都写在 `AGENTS.md` 里，人和编码代理一样遵守。几条最常碰到的：
 
-- 能脱离界面的逻辑放进 `Packages/`，带单元测试，`swift test` 通过才算完成。
+- 能脱离界面的逻辑放进 `Packages/`，带单元测试，按[测试与验收](docs/testing.md)选档。
 - 工程由 `project.yml` 经 XcodeGen 生成，不手改 `.xcodeproj`。
 - 只用公开接口。
 - 文本文件一律 UTF-8、无 BOM、LF。

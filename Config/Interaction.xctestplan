@@ -1,0 +1,44 @@
+{
+  "configurations" : [
+    {
+      "id" : "6DF0798B-7273-4AC9-86EE-E6F3B5F8C97D",
+      "name" : "Default",
+      "options" : {}
+    }
+  ],
+  "defaultOptions" : {
+    "codeCoverage" : false
+  },
+  "testTargets" : [
+    {
+      "parallelizable" : false,
+      "selectedTests" : [
+        "AttachmentPasteTests",
+        "BlockedFileOperationTests/testCopyFailureDoesNotDismissAnIndependentError()",
+        "BlockedFileOperationTests/testOtherBlockedEntriesAlsoNameTheDocument()",
+        "BlockedFileOperationTests/testReviewCopyAndShareReadOnly()",
+        "DocumentSessionTests/testTypingRightAfterSystemRereadIsKept()",
+        "DocumentTabTests",
+        "EditorInteractionTests",
+        "EditorPlaceTests",
+        "EditorRestyleTests",
+        "FileTreeHighlightTests",
+        "LinkCompletionTests",
+        "LinkJumpTests",
+        "PageChromeTests",
+        "PagePictureTests",
+        "PageSwipeTests",
+        "PreviewTabTests",
+        "TabOverviewTests",
+        "WindowDialogPresentationTests",
+        "WindowModelTests/testCopyRecordsClipboardAndPasteKeepsBoth()"
+      ],
+      "target" : {
+        "containerPath" : "container:MDMdE.xcodeproj",
+        "identifier" : "5ECD0D09BCA6F75DA0D59E0D",
+        "name" : "MDMdEModelTests"
+      }
+    }
+  ],
+  "version" : 1
+}

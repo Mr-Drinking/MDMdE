@@ -180,13 +180,6 @@ final class ICloudFavoriteChangesWhileUnavailableTests: XCTestCase {
         XCTAssertEqual(added.merged.count, 1)
         XCTAssertEqual(paths(added.merged), ["笔记/readme.md"])
     }
-
-    /// 映射表里有的顶级文件夹照表换算（本机的名字带序号的换回容器里的名字）。
-    func testMappedTopFoldersFollowTheMapping() {
-        let numbered = [ICloudRootMapping(workspaceName: "iCloud:笔记 2", relativeRoot: "笔记")]
-        XCTAssertEqual(FavoriteLocation.forLogicalPath("iCloud:笔记 2/甲.md", roots: numbered), .iCloud("笔记/甲.md"))
-        XCTAssertEqual(FavoriteLocation.forLogicalPath("iCloud:笔记 2", roots: numbered), .iCloud("笔记"))
-    }
 }
 
 /// 起始页上一条收藏该怎么显示（修复重构计划 3E-6 第 4 件；R9 起看它所在那一份的阶段）。

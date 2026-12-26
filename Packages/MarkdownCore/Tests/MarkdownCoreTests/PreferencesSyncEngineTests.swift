@@ -460,7 +460,7 @@ final class PreferencesSyncRandomSequenceTests: XCTestCase {
     private static let hardLimit = 24
     private static let localLimit = 26
 
-    /// 默认跑 1000 组；`MDMDE_SYNC_SEQUENCES=n` 改组数，`MDMDE_SYNC_SEED=种子` 只重放这一组并打印每一步。
+    /// `MDMDE_SYNC_SEQUENCES=n` 改组数，`MDMDE_SYNC_SEED=种子` 只重放这一组并打印每一步。
     func testRandomSequencesKeepTheInvariants() {
         let seeds = SequenceRun.seeds("SYNC")
         for seed in seeds {

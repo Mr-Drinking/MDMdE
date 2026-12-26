@@ -105,8 +105,39 @@ final class SessionEnvironmentTests: XCTestCase {
         let message = replay.failure("错误")
         XCTAssertTrue(message.contains("123"))
         XCTAssertTrue(message.contains("0: 甲\n1: 乙"))
-        XCTAssertEqual(SequenceRun.seeds("SESSION", environment: ["MDMDE_SESSION_SEED": "123"]), 123...123)
+    }
+
+    func testQuickProfileKeepsRegressionSeedsAndFullPreservesCounts() {
+        let quick = ["MDMDE_TEST_PROFILE": "quick"]
+        // 完整档按原来各用例的范围核对，不从快速档反推。
+        for (suite, count) in [
+            ("BLOCKS", 20_000), ("EMPHASIS", 10_000), ("FORMAT", 3000), ("RESTYLE", 600),
+            ("SCAN", 100), ("RENAME_INTERLEAVING", 1000), ("SYNC", 1000), ("EXTERNAL_MOVE", 1000)
+        ] {
+            let full: ClosedRange<UInt64> = 1...UInt64(count)
+            XCTAssertEqual(SequenceRun.seeds(suite, environment: [:]), full, suite)
+            XCTAssertEqual(SequenceRun.seeds(suite, environment: ["MDMDE_TEST_PROFILE": "full"]), full, suite)
+            let sample = SequenceRun.seeds(suite, environment: quick)
+            XCTAssertEqual(sample.lowerBound, 1, suite)
+            XCTAssertLessThan(sample.upperBound, full.upperBound, suite)
+        }
+        // 备份补写失败后定时器被取消、断开稿离池、外移漏通知。
+        for (suite, seed) in [("BACKUP", 673), ("RETENTION", 90), ("EXTERNAL_MOVE", 10)] {
+            XCTAssertTrue(SequenceRun.seeds(suite, environment: quick).contains(UInt64(seed)), suite)
+        }
+        // 这些组还按出现次数检查各类操作真的走到。
+        XCTAssertGreaterThan(SequenceRun.seeds("DIALOG", environment: quick).count, 100)
+        XCTAssertGreaterThan(SequenceRun.seeds("LONG_TEXT", environment: quick).count, 100)
+        XCTAssertGreaterThanOrEqual(SequenceRun.seeds("FORMAT", environment: quick).count, 1200)
+    }
+
+    func testReplayingOneSeedTakesPriorityOverCountAndProfile() {
         XCTAssertEqual(SequenceRun.seeds("SESSION", environment: [:]), 1...1000)
+        var environment = ["MDMDE_TEST_PROFILE": "quick", "MDMDE_SYNC_SEQUENCES": "5000"]
+        XCTAssertEqual(SequenceRun.seeds("SYNC", environment: environment), 1...5000)
+        environment["MDMDE_SYNC_SEED"] = "823"
+        XCTAssertEqual(SequenceRun.seeds("SYNC", environment: environment), 823...823)
+        XCTAssertEqual(SequenceRun.seeds("RENAME_INTERLEAVING", environment: environment), 1...100)
     }
 }
 

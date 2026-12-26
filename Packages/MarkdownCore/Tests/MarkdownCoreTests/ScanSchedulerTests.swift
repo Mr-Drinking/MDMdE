@@ -126,7 +126,7 @@ final class ScanSchedulerTests: XCTestCase {
     /// 随机地改磁盘、要求扫描、换地址、移除、挂回来、作废票，让扫描按任意先后回来。每个等的人放行时，或者它要的那一份没有了、
     /// 它的票作废了，或者换上过一次在它要求以后才开始的扫描；换上的总是现在的地址。最后所有扫描都回来，没有人还等着。
     func testRandomInterleavings() async {
-        for seed in UInt64(1)...100 {
+        for seed in SequenceRun.seeds("SCAN") {
             var random = SeededGenerator(seed: seed)
             let disk = FakeDisk()
             var waiters: [FakeDisk.Waiter] = []

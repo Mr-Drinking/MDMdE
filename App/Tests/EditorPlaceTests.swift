@@ -306,7 +306,7 @@ final class EditorPlaceTests: XCTestCase {
         for shape in [Shape.padSplit, .padSidebar, .padTall, .landscape] {
             var moves = 0
             let watch = page.editor.textView.observe(\.contentOffset, options: [.old, .new]) { _, change in
-                if change.oldValue != change.newValue { moves += 1 }
+                if change.oldValue != change.newValue { MainActor.assumeIsolated { moves += 1 } }
             }
             page.change(to: shape)
             watch.invalidate()

@@ -283,6 +283,21 @@ extension SessionBackupTests {
 
 @available(macOS 14, iOS 17, *)
 extension SessionBackupTests {
+    /// 断开那一刻的提前补写没写成，原定停笔一秒的那次备份仍要执行。随机序列要到种子673才撞得到。
+    func testFailedBackupOnDetachIsRetriedByTheScheduledOne() async throws {
+        let d = Device()
+        let doc = try await d.open(url)
+        doc.userEdited("断开前写的") {}
+        d.disk.failure = .noSpace
+        doc.detach(.deletedRemotely)
+        await d.backups.drain()
+        XCTAssertNil(d.disk.drafts[doc.id], "提前补写应当没写成")
+        d.disk.failure = nil
+        await d.files.clock.advance(by: 1000)
+        await d.backups.drain()
+        XCTAssertEqual(d.disk.drafts[doc.id]?.text, "断开前写的")
+    }
+
     /// 从每一步的持久状态另起一个会话池，模拟此刻进程消失。原池的协调可以跨多步挂起。
     func testRandomBackupSequences() async throws {
         let seeds = SequenceRun.seeds("BACKUP")

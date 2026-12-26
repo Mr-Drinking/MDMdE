@@ -131,8 +131,7 @@ final class RestyleTests: XCTestCase {
     /// 随便改，每改一次：没重套的段落和重新认一遍的一样；重套的每一截，头尾两段都真的变了。
     /// 重放一组：MDMDE_RESTYLE_SEED=种子；改组数：MDMDE_RESTYLE_SEQUENCES=n。
     func testRandomEditsRestyleExactlyWhatChanged() {
-        let environment = ["MDMDE_RESTYLE_SEQUENCES": "600"].merging(ProcessInfo.processInfo.environment) { $1 }
-        for seed in SequenceRun.seeds("RESTYLE", environment: environment) {
+        for seed in SequenceRun.seeds("RESTYLE") {
             if let failure = Self.run(seed: seed) { return XCTFail("种子 \(seed) \(failure)") }
         }
     }
